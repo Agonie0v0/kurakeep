@@ -1,11 +1,11 @@
-# clean115 初版（Docker + Web 界面 + AI 顾问）
+# rinse 初版（Docker + Web 界面 + AI 顾问）
 
 115 国产资源自动清洗入库：盯着离线下载文件夹，只保留正片、洗掉乱名、
 清光垃圾文件，一资源一文件夹入媒体库，之后 CMS 同步给 Emby。
 
 ## 跑起来
 
-    cd clean115
+    cd rinse
     # 先改 docker-compose.yml 里的 WEB_PASSWORD
     docker compose up -d --build
     # 浏览器打开 http://NAS_IP:8080 ，用户名随意、密码是 WEB_PASSWORD
@@ -45,7 +45,7 @@
 
     pip install -r requirements.txt
     cd app && python3 -m unittest test_app -v
-    CLEAN115_CONFIG_DIR=/tmp/cfg WEB_PASSWORD=test uvicorn web:app --port 8080
+    RINSE_CONFIG_DIR=/tmp/cfg WEB_PASSWORD=test uvicorn web:app --port 8080
 
 ## 说明
 

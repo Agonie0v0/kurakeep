@@ -5,8 +5,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app/ ./
 
-ENV CLEAN115_CONFIG_DIR=/config \
-    WEB_PASSWORD=clean115 \
+ENV RINSE_CONFIG_DIR=/config \
+    WEB_PASSWORD=rinse \
     PYTHONUNBUFFERED=1
 
 VOLUME /config

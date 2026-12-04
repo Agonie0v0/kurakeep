@@ -1,4 +1,4 @@
-"""clean115 初版测试：清洗规则 + 引擎流程（假客户端）+ AI 回退。
+"""rinse 初版测试：清洗规则 + 引擎流程（假客户端）+ AI 回退。
 
 运行：cd app && python3 -m unittest test_app -v
 """

@@ -1,8 +1,8 @@
 services:
-  clean115:
+  rinse:
     build: .
-    # 或直接用构建好的镜像： image: clean115:latest
-    container_name: clean115
+    # 或直接用构建好的镜像： image: rinse:latest
+    container_name: rinse
     restart: unless-stopped
     environment:
       - WEB_PASSWORD=改成你的管理密码

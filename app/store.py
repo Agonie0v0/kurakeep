@@ -8,7 +8,7 @@ from pathlib import Path
 
 from cleaner import default_words
 
-CONFIG_DIR = Path(os.environ.get("CLEAN115_CONFIG_DIR", "/config"))
+CONFIG_DIR = Path(os.environ.get("RINSE_CONFIG_DIR", "/config"))
 CONFIG_FILE = CONFIG_DIR / "config.json"
 HISTORY_FILE = CONFIG_DIR / "history.jsonl"
 

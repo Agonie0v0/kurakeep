@@ -15,7 +15,7 @@ import time
 
 from cleaner import choose_title_source, clean_title, is_video
 
-log = logging.getLogger("clean115")
+log = logging.getLogger("rinse")
 
 
 class StopRun(Exception):
@@ -225,7 +225,7 @@ def run_once(cfg: dict, on_record=lambda r: None) -> dict:
 
         c = Cd2Client(cfg["cd2_address"], cfg["cd2_token"])
     else:
-        cookies = cfg.get("cookies") or os.environ.get("CLEAN115_COOKIES", "")
+        cookies = cfg.get("cookies") or os.environ.get("RINSE_COOKIES", "")
         if not cookies:
             raise StopRun("缺少 115 Cookie")
         c = Client115(cookies)

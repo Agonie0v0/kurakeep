@@ -11,7 +11,7 @@ import json
 import logging
 import urllib.request
 
-log = logging.getLogger("clean115.ai")
+log = logging.getLogger("rinse.ai")
 
 SYSTEM_PROMPT = (
     "你是一个文件元数据整理工具的分类组件。用户在整理本地媒体文件的文件名，"

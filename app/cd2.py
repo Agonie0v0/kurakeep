@@ -11,7 +11,7 @@ import logging
 
 from engine import StopRun
 
-log = logging.getLogger("clean115.cd2")
+log = logging.getLogger("rinse.cd2")
 
 
 def _norm_addr(address: str) -> str:

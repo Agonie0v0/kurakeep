@@ -1,6 +1,6 @@
 """Web 后端：配置/词表/运行/记录 API + 后台调度器。
 
-登录：HTTP Basic，密码来自环境变量 WEB_PASSWORD（默认 clean115，务必修改）。
+登录：HTTP Basic，密码来自环境变量 WEB_PASSWORD（默认 rinse，务必修改）。
 Cookie 与 AI key 只存 /config 卷里的 config.json，接口返回时只给掩码。
 """
 from __future__ import annotations
@@ -27,12 +27,12 @@ logging.basicConfig(
               logging.FileHandler(store.CONFIG_DIR / "cleaner.log", encoding="utf-8")]
     if store.CONFIG_DIR.exists() else [logging.StreamHandler()],
 )
-log = logging.getLogger("clean115.web")
+log = logging.getLogger("rinse.web")
 
-WEB_PASSWORD = os.environ.get("WEB_PASSWORD", "clean115")
+WEB_PASSWORD = os.environ.get("WEB_PASSWORD", "rinse")
 STATIC_DIR = Path(__file__).with_name("static")
 
-app = FastAPI(title="clean115")
+app = FastAPI(title="rinse")
 
 _state = {"running": False, "last_run_at": 0, "last_summary": None, "last_error": ""}
 _run_lock = threading.Lock()
@@ -52,7 +52,7 @@ async def basic_auth(request: Request, call_next):
         if not ok:
             return JSONResponse(
                 {"detail": "需要登录"}, status_code=401,
-                headers={"WWW-Authenticate": 'Basic realm="clean115"'})
+                headers={"WWW-Authenticate": 'Basic realm="rinse"'})
     return await call_next(request)
 
 
