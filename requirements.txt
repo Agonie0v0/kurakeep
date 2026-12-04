@@ -1,0 +1,6 @@
+p115client>=0.0.9
+fastapi==0.115.14
+starlette==0.46.2
+uvicorn[standard]==0.34.2
+grpcio==1.68.1
+protobuf==5.29.3

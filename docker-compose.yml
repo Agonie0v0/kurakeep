@@ -1,0 +1,13 @@
+services:
+  clean115:
+    build: .
+    # 或直接用构建好的镜像： image: clean115:latest
+    container_name: clean115
+    restart: unless-stopped
+    environment:
+      - WEB_PASSWORD=改成你的管理密码
+      - TZ=Asia/Shanghai
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./config:/config   # 配置、词表、处理记录、日志都存这里
