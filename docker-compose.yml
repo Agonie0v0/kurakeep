@@ -11,14 +11,15 @@ services:
     environment:
       # 数据与 SQLite 数据库持久化目录（对应下方 ./data:/data 挂载）
       - KURAKEEP_DATA_DIR=/data
-      # HTTP 服务监听端口
-      - KURAKEEP_PORT=8080
+      # 桥接模式下保持容器内默认 8080，只需修改下方 ports 左侧宿主机端口；仅 host 网络模式才需设置此项
+      # - KURAKEEP_PORT=8080
       # 初次登录管理密码（务必在部署前修改为强密码；同时代码向后兼容 RINSE_PASSWORD / WEB_PASSWORD）
       # 注意：登录后在 Web「系统设置」中修改过密码后，将以数据库内的密码为准
       - KURAKEEP_PASSWORD=kurakeep
       - TZ=Asia/Shanghai
     ports:
-      - "8080:8080"
+      # 宿主机访问端口使用冷门高位端口 18218，避免与 NAS 常见服务（8080/8081）冲突
+      - "18218:8080"
     volumes:
       # 持久化 kurakeep.db（配置、词表、运行记录、入库历史、待确认队列、日志与会话密钥）
       - ./data:/data
@@ -41,7 +42,7 @@ services:
       - ./metatube:/config
     ports:
       # KuraKeep 默认通过同网段内网地址 http://metatube:8080 调用刮削，无需走宿主机端口。
-      # 此 8081:8080 映射供宿主机或局域网内的 Emby / Jellyfin MetaTube 插件直接连接：
-      #   - Emby 与 KuraKeep 不在同一 Docker 网络时：Emby 插件填 http://<NAS_IP>:8081
+      # 此 18219:8080 映射供宿主机或局域网内的 Emby / Jellyfin MetaTube 插件直接连接：
+      #   - Emby 与 KuraKeep 不在同一 Docker 网络时：Emby 插件填 http://<NAS_IP>:18219
       #   - Emby 与本编排共用同一 Docker 网络时：Emby 插件直接填 http://metatube:8080（可注释掉此处 ports）
-      - "8081:8080"
+      - "18219:8080"

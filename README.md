@@ -79,11 +79,12 @@ services:
       - metatube
     environment:
       - KURAKEEP_DATA_DIR=/data
-      - KURAKEEP_PORT=8080
+      # 桥接模式下保持容器内默认 8080，只需修改下方 ports 左侧宿主机端口；仅 host 网络模式才需设置此项
+      # - KURAKEEP_PORT=8080
       - KURAKEEP_PASSWORD=请改成你的强密码
       - TZ=Asia/Shanghai
     ports:
-      - "8080:8080"
+      - "18218:8080"
     volumes:
       - ./data:/data
 
@@ -100,7 +101,7 @@ services:
     volumes:
       - ./metatube:/config
     ports:
-      - "8081:8080"
+      - "18219:8080"
 ```
 
 ### 2. 启动容器
@@ -114,7 +115,7 @@ docker compose up -d
 
 > 若你在本地修改了源码并希望基于本地代码构建，可将 [docker-compose.yml](docker-compose.yml) 中的 `image:` 替换为 `build: .` 后执行 `docker compose up -d --build`。
 
-启动后在浏览器访问 `http://<NAS_IP>:8080`，输入你设置的密码登录控制台：
+启动后在浏览器访问 `http://<NAS_IP>:18218`，输入你设置的密码登录控制台：
 
 1. 进入 **「系统设置」**，选择存储后端（推荐 **CloudDrive2**，填写 `IP:19798` 与具备文件操作权限的 API 令牌；或选择 **115 直连** 填写 Cookie），点击测试连接。
 2. 通过目录「浏览」弹窗选定 `mixed_inbox`（或 `jav_inbox` / `cn_inbox`）与 `jav_library` / `cn_library`。
@@ -126,9 +127,9 @@ docker compose up -d
 本编排自带的 `metatube` 容器不仅服务于 KuraKeep，还可直接被 Emby / Jellyfin 的 **MetaTube 插件** 复用，共享同一份 `/config/metatube.db` 元数据缓存：
 
 - **场景 A：Emby 在宿主机或另一台设备 / 独立 Docker 网络中**
-  - 在 Emby 的 MetaTube 插件设置中，将 **MetaTube Server** 地址填为：`http://<NAS_IP>:8081`
+  - 在 Emby 的 MetaTube 插件设置中，将 **MetaTube Server** 地址填为：`http://<NAS_IP>:18219`
 - **场景 B：Emby 与 KuraKeep 部署在同一 Docker Compose 网络中**
-  - 在 Emby 的 MetaTube 插件设置中，直接填写同网段内网地址：`http://metatube:8080`（此时可把 `docker-compose.yml` 中 `metatube` 的 `ports: ["8081:8080"]` 注释掉，避免额外暴露端口）。
+  - 在 Emby 的 MetaTube 插件设置中，直接填写同网段内网地址：`http://metatube:8080`（此时可把 `docker-compose.yml` 中 `metatube` 的 `ports: ["18219:8080"]` 注释掉，避免额外暴露端口）。
 - **可选 Token 安全加固**：如果在 `metatube` 的 `command` 中启用了 `-token`，请在 KuraKeep「系统设置」的 MetaTube Token 以及 Emby MetaTube 插件中填入相同密钥。
 
 ### 4. 自动构建与多架构镜像
