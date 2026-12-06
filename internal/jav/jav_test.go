@@ -392,6 +392,12 @@ func TestDetectFolderPartsDisambiguation(t *testing.T) {
 	if abSub["SSIS-001-A-C.mp4"] != 1 || abSub["SSIS-001-B-C.mp4"] != 2 {
 		t.Fatalf("A-C/B-C folder parts mismatch: %v", abSub)
 	}
+
+	// Folder with purely numeric serial files (e.g. SSIS-001/01.mp4, SSIS-001/02.mp4)
+	numParts := DetectFolderParts([]string{"01.mp4", "02.mp4", "P3.mp4"})
+	if numParts["01.mp4"] != 1 || numParts["02.mp4"] != 2 || numParts["P3.mp4"] != 3 {
+		t.Fatalf("numeric serial parts mismatch: %v", numParts)
+	}
 }
 
 func TestBuildSuffixAndFormatPartToggles(t *testing.T) {

@@ -87,8 +87,9 @@ var (
 	uncensoredWordRe = regexp.MustCompile(`(?i)(?:^|` + sep + `)(?:UNCENSORED|LEAK)(?:$|` + sep + `)|无码|無碼|破解|流出`)
 
 	// Part markers.
-	cdPartRe       = regexp.MustCompile(`(?i)(?:^|` + sep + `)(?:CD|Part|Disc)[-_ ]?(\d{1,2})(?:$|` + sep + `)`)
-	trailingABDCRe = regexp.MustCompile(`(?i)[-_]([ABD])[-_]C$`)
+	cdPartRe          = regexp.MustCompile(`(?i)(?:^|` + sep + `)(?:CD|Part|Disc)[-_ ]?(\d{1,2})(?:$|` + sep + `)`)
+	numericSerialRe   = regexp.MustCompile(`(?i)^(?:p[-_ ]?)?(\d{1,2})$`)
+	trailingABDCRe    = regexp.MustCompile(`(?i)[-_]([ABD])[-_]C$`)
 	trailingADRe   = regexp.MustCompile(`(?i)[-_]([A-D])$`)
 
 	// Trailing tag stripping on candidate string for number detection (e.g. SSIS-001UC / SSIS-001CH).
@@ -455,6 +456,20 @@ func DetectFolderParts(fileNames []string) map[string]int {
 		}
 		if part > 0 {
 			result[it.name] = part
+		}
+	}
+	if len(result) == 0 && len(fileNames) >= 2 {
+		numericParts := make(map[string]int)
+		for _, name := range fileNames {
+			cleaned := strings.Trim(preprocess(name), " ._-[]()【】（）")
+			if m := numericSerialRe.FindStringSubmatch(cleaned); len(m) == 2 {
+				if n, err := strconv.Atoi(m[1]); err == nil && n >= 1 && n <= 99 {
+					numericParts[name] = n
+				}
+			}
+		}
+		if len(numericParts) >= 2 {
+			return numericParts
 		}
 	}
 	return result

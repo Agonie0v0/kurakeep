@@ -404,6 +404,93 @@ func buildCNPlan(
 ) (*resourcePlan, error) {
 	plan.MediaType = mediaTypeCN
 
+	maxLen := cfg.Jav.MaxTitleLen
+	if maxLen <= 0 {
+		maxLen = 60
+	}
+
+	// Special multi-file case: folder carries keywords while >= 2 qualifying videos are serial numbers (01.mp4, 02.mp4, P1, 第1集, 上/下...).
+	if entry.IsDir && !cleaner.IsGenericDirName(entry.Name) && len(qualifyingVideos) >= 2 {
+		type serialMatch struct {
+			entry storage.Entry
+			info  cleaner.SerialInfo
+		}
+		serialMatches := make([]serialMatch, 0, len(qualifyingVideos))
+		for _, v := range qualifyingVideos {
+			si := cleaner.ParseSerialVideo(v.Name, cfg.Words)
+			if si.IsSerial {
+				serialMatches = append(serialMatches, serialMatch{entry: v, info: si})
+			}
+		}
+
+		if len(serialMatches) >= 2 {
+			folderTitle := cleaner.CleanTitle(entry.Name, maxLen, cfg.Words)
+			if allowAI && advisor != nil && advisor.Enabled() && len([]rune(strings.ReplaceAll(folderTitle, " ", ""))) < 4 {
+				if refined, err := advisor.RefineTitle(ctx, []string{entry.Name}, folderTitle); err == nil {
+					if sanitized := sanitizeCNTitle(refined, maxLen); sanitized != "" {
+						folderTitle = sanitized
+						plan.AiUsed = true
+					}
+				}
+			}
+			folderTitle = sanitizeCNTitle(folderTitle, maxLen)
+			if folderTitle != "" {
+				sort.SliceStable(serialMatches, func(i, j int) bool {
+					if serialMatches[i].info.Order != serialMatches[j].info.Order {
+						return serialMatches[i].info.Order < serialMatches[j].info.Order
+					}
+					return serialMatches[i].entry.Name < serialMatches[j].entry.Name
+				})
+
+				maxOrder := 0
+				for _, sm := range serialMatches {
+					if !sm.info.CustomLabel && sm.info.Order > maxOrder {
+						maxOrder = sm.info.Order
+					}
+				}
+				padWidth := 2
+				if maxOrder >= 100 {
+					padWidth = 3
+				}
+
+				plan.CleanTitle = folderTitle
+				plan.RelDir = folderTitle
+				plan.TargetDir = joinDisplayPath(cfg.CnLibrary, plan.RelDir)
+
+				usedNames := make(map[string]struct{}, len(serialMatches))
+				keptIDs := make(map[string]struct{}, len(serialMatches))
+				plan.Moves = make([]fileMovePlan, 0, len(serialMatches))
+
+				for _, sm := range serialMatches {
+					label := cleaner.FormatSerialLabel(sm.info, padWidth)
+					ext := filepathExtLower(sm.entry.Name)
+					fileStem := sanitizeCNTitle(folderTitle+" "+label, maxLen+len([]rune(label))+1)
+					if fileStem == "" {
+						fileStem = label
+					}
+					targetFile := deduplicateFileName(fileStem+ext, usedNames)
+					usedNames[strings.ToLower(targetFile)] = struct{}{}
+					keptIDs[sm.entry.ID] = struct{}{}
+					plan.Moves = append(plan.Moves, fileMovePlan{
+						Source:     sm.entry,
+						TargetName: targetFile,
+					})
+				}
+
+				for _, f := range files {
+					if f.IsDir {
+						continue
+					}
+					if _, ok := keptIDs[f.ID]; ok {
+						continue
+					}
+					plan.Junk = append(plan.Junk, f)
+				}
+				return plan, nil
+			}
+		}
+	}
+
 	mainIdx := 0
 	if allowAI && len(qualifyingVideos) >= 2 && advisor != nil && advisor.Enabled() {
 		// v1 rule: invoke AI when the second largest video is >= 70% of the largest.
@@ -430,15 +517,10 @@ func buildCNPlan(
 		titleSrc = cleaner.ChooseTitleSource(entry.Name, mainVideo.Name)
 	}
 
-	maxLen := cfg.Jav.MaxTitleLen
-	if maxLen <= 0 {
-		maxLen = 60
-	}
 	cleanTitle := cleaner.CleanTitle(titleSrc, maxLen, cfg.Words)
 
 	if allowAI && advisor != nil && advisor.Enabled() {
-		_, body := cleaner.ExtractDate(cleanTitle)
-		trimmedBody := strings.ReplaceAll(strings.TrimSpace(body), " ", "")
+		trimmedBody := strings.ReplaceAll(strings.TrimSpace(cleanTitle), " ", "")
 		if len([]rune(trimmedBody)) < 4 {
 			origNames := collectUniqueNames(entry.Name, mainVideo.Name)
 			if refined, err := advisor.RefineTitle(ctx, origNames, cleanTitle); err == nil {

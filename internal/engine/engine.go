@@ -1260,7 +1260,18 @@ func (e *Engine) DismissReviewItem(ctx context.Context, id int64) error {
 	return e.db.UpdateReviewItemStatus(ctx, id, "dismissed")
 }
 
-// TestSandbox evaluates input filenames offline or against MetaTube without touching cloud storage.
+// splitSandboxInput splits optional "folder/file" (or "folder\file") input while keeping pure filenames intact.
+func splitSandboxInput(raw string) (dirPart string, baseName string) {
+	normPath := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+	normPath = strings.Trim(normPath, "/")
+	idx := strings.LastIndex(normPath, "/")
+	if idx < 0 {
+		return "", normPath
+	}
+	return strings.TrimSpace(normPath[:idx]), strings.TrimSpace(normPath[idx+1:])
+}
+
+// TestSandbox evaluates input filenames or "folder/file" paths offline or against MetaTube without touching cloud storage.
 func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode string, liveScrape bool) ([]SandboxResultItem, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1275,30 +1286,77 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 		mode = "mixed"
 	}
 
-	// Group -A/-B/-C folder-part disambiguation per detected JAV number so independent lines don't cross-contaminate.
-	parsedList := make([]jav.ParseResult, len(inputs))
-	groupedByNum := make(map[string][]string)
-	for i, raw := range inputs {
-		p := jav.ParseName(raw)
-		parsedList[i] = p
-		if p.IsJAV && p.Number != "" {
-			groupedByNum[p.Number] = append(groupedByNum[p.Number], raw)
-		}
-	}
-	partsByGroup := make(map[string]map[string]int, len(groupedByNum))
-	for num, groupInputs := range groupedByNum {
-		if len(groupInputs) > 1 {
-			partsByGroup[num] = jav.DetectFolderParts(groupInputs)
-		}
+	type sandboxEntry struct {
+		raw      string
+		dirPart  string
+		baseName string
+		parsed   jav.ParseResult
+		serial   cleaner.SerialInfo
 	}
 
-	results := make([]SandboxResultItem, 0, len(inputs))
-	for i, raw := range inputs {
+	entries := make([]sandboxEntry, 0, len(inputs))
+	groupedJavNames := make(map[string][]string)
+	cnMaxOrderByDir := make(map[string]int)
+
+	for _, raw := range inputs {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {
 			continue
 		}
-		parsed := parsedList[i]
+		dirPart, baseName := splitSandboxInput(trimmed)
+		p := jav.ParseName(baseName)
+		if dirPart != "" {
+			dp := jav.ParseName(dirPart)
+			if javMatchRank(dp, false) > javMatchRank(p, true) {
+				p = dp
+			}
+			// Merge suffix flags between directory and file names.
+			baseParsed := jav.ParseName(baseName)
+			if dp.HasChineseSub || baseParsed.HasChineseSub {
+				p.HasChineseSub = true
+			}
+			if dp.IsUncensored || baseParsed.IsUncensored {
+				p.IsUncensored = true
+			}
+		}
+
+		var si cleaner.SerialInfo
+		if dirPart != "" && !cleaner.IsGenericDirName(dirPart) {
+			si = cleaner.ParseSerialVideo(baseName, cfg.Words)
+			if si.IsSerial && !si.CustomLabel && si.Order > cnMaxOrderByDir[dirPart] {
+				cnMaxOrderByDir[dirPart] = si.Order
+			}
+		}
+
+		entries = append(entries, sandboxEntry{
+			raw:      trimmed,
+			dirPart:  dirPart,
+			baseName: baseName,
+			parsed:   p,
+			serial:   si,
+		})
+
+		if p.IsJAV {
+			groupKey := p.Number
+			if dirPart != "" {
+				groupKey = "dir:" + dirPart
+			}
+			if groupKey != "" {
+				groupedJavNames[groupKey] = append(groupedJavNames[groupKey], baseName)
+			}
+		}
+	}
+
+	partsByGroup := make(map[string]map[string]int, len(groupedJavNames))
+	for key, groupInputs := range groupedJavNames {
+		if len(groupInputs) > 1 {
+			partsByGroup[key] = jav.DetectFolderParts(groupInputs)
+		}
+	}
+
+	results := make([]SandboxResultItem, 0, len(entries))
+	for _, ent := range entries {
+		parsed := ent.parsed
 
 		mediaType := mode
 		if mode == "mixed" {
@@ -1310,21 +1368,39 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 		}
 
 		resItem := SandboxResultItem{
-			Input:     trimmed,
+			Input:     ent.raw,
 			MediaType: mediaType,
 		}
 
-		ext := filepathExtLower(trimmed)
+		ext := filepathExtLower(ent.baseName)
 		if mediaType == mediaTypeCN {
-			cleanTitle := cleaner.CleanTitle(trimmed, cfg.Jav.MaxTitleLen, cfg.Words)
-			cleanTitle = sanitizeCNTitle(cleanTitle, cfg.Jav.MaxTitleLen)
+			titleSrc := ent.baseName
+			if ent.dirPart != "" {
+				titleSrc = cleaner.ChooseTitleSource(ent.dirPart, ent.baseName)
+			}
+			maxLen := cfg.Jav.MaxTitleLen
+			if maxLen <= 0 {
+				maxLen = 60
+			}
+			cleanTitle := cleaner.CleanTitle(titleSrc, maxLen, cfg.Words)
+			cleanTitle = sanitizeCNTitle(cleanTitle, maxLen)
 			if cleanTitle == "" {
 				cleanTitle = "未命名视频"
 			}
 			targetDir := joinDisplayPath(cfg.CnLibrary, cleanTitle)
 			targetFile := ""
 			if ext != "" {
-				targetFile = cleanTitle + ext
+				if ent.serial.IsSerial {
+					padWidth := 2
+					if cnMaxOrderByDir[ent.dirPart] >= 100 {
+						padWidth = 3
+					}
+					label := cleaner.FormatSerialLabel(ent.serial, padWidth)
+					fileStem := sanitizeCNTitle(cleanTitle+" "+label, maxLen+len([]rune(label))+1)
+					targetFile = fileStem + ext
+				} else {
+					targetFile = cleanTitle + ext
+				}
 			}
 			resItem.CleanTitle = cleanTitle
 			resItem.TargetDir = targetDir
@@ -1336,9 +1412,13 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 
 		// JAV sandbox path
 		partNum := parsed.Part
-		if cfg.Jav.KeepMultiParts && parsed.Number != "" {
-			if gp, ok := partsByGroup[parsed.Number]; ok {
-				if p, exists := gp[raw]; exists {
+		if cfg.Jav.KeepMultiParts {
+			groupKey := parsed.Number
+			if ent.dirPart != "" {
+				groupKey = "dir:" + ent.dirPart
+			}
+			if gp, ok := partsByGroup[groupKey]; ok {
+				if p, exists := gp[ent.baseName]; exists {
 					partNum = p
 				}
 			}
