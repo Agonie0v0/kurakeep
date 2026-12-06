@@ -1,0 +1,12 @@
+.git
+.github
+bin
+data
+metatube
+frontend/node_modules
+*.exe
+*.db
+*.db-shm
+*.db-wal
+*.log
+dev.ps1
