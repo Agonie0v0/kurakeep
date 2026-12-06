@@ -53,16 +53,16 @@ func TestExtractDate(t *testing.T) {
 func TestCleanTitleFromV1Suite(t *testing.T) {
 	words := config.DefaultWords()
 
-	// Domain and forum bracket removed, date placed first
+	// Domain, forum bracket, and date removed cleanly
 	got1 := CleanTitle("[某某论坛发布] 糖心Vlog 小猫咪的日常 2024.05.01 www.abc123.com.mp4", 60, words)
-	if got1 != "2024-05-01 糖心Vlog 小猫咪的日常" {
-		t.Errorf("got1 = %q, want %q", got1, "2024-05-01 糖心Vlog 小猫咪的日常")
+	if got1 != "糖心Vlog 小猫咪的日常" {
+		t.Errorf("got1 = %q, want %q", got1, "糖心Vlog 小猫咪的日常")
 	}
 
-	// Date preserved at start
+	// Date stripped, subject keywords kept
 	got2 := CleanTitle("主播小美 2023-12-31 直播回放.mp4", 60, words)
-	if got2 != "2023-12-31 主播小美 直播回放" {
-		t.Errorf("got2 = %q, want %q", got2, "2023-12-31 主播小美 直播回放")
+	if got2 != "主播小美 直播回放" {
+		t.Errorf("got2 = %q, want %q", got2, "主播小美 直播回放")
 	}
 
 	// Custom words respected without mutating defaults
@@ -75,10 +75,10 @@ func TestCleanTitleFromV1Suite(t *testing.T) {
 		t.Errorf("default words clean = %q, want 国产剧情 夜店邂逅", got)
 	}
 
-	// NFKC fullwidth, emoji, tech tokens, non-ad bracket content kept, folder domain stripped
+	// NFKC fullwidth, emoji, tech tokens, date, non-ad bracket content kept, folder domain stripped
 	got3 := CleanTitle("【原创】ＡＶＧ　小猫咪🔥 1080P x265 完整版 2024.05.01 www.xx.com", 60, words)
-	if got3 != "2024-05-01 原创 AVG 小猫咪" {
-		t.Errorf("got3 = %q, want %q", got3, "2024-05-01 原创 AVG 小猫咪")
+	if got3 != "原创 AVG 小猫咪" {
+		t.Errorf("got3 = %q, want %q", got3, "原创 AVG 小猫咪")
 	}
 
 	// Fallback to original stem when everything was stripped
@@ -141,12 +141,12 @@ func TestCleanTitleRealWorldNoisyCases(t *testing.T) {
 		{
 			name: "user reported 98T.la + short date + promo + 4K修复版60帧率",
 			raw:  "www.98T.la@3月11日新作日理万机女房东-娜娜（4K修复版60帧率）.mp4",
-			want: "03-11 日理万机女房东 娜娜",
+			want: "日理万机女房东 娜娜",
 		},
 		{
 			name: "hhd800 + full date + promo bracket + 1080P高清60帧无水印版",
 			raw:  "hhd800.com@2024.05.01【最新首发】糖心Vlog-小猫咪的日常(1080P高清60帧无水印版).mp4",
-			want: "2024-05-01 糖心Vlog 小猫咪的日常",
+			want: "糖心Vlog 小猫咪的日常",
 		},
 		{
 			name: "domain in bracket + 重磅新作 + AI修复4K高码率",
@@ -156,17 +156,17 @@ func TestCleanTitleRealWorldNoisyCases(t *testing.T) {
 		{
 			name: "91porn.cc@ + CJK full date + 原画无删减60FPS",
 			raw:  "91porn.cc@极品女神 2025年02月14日 情人节特辑 (原画无删减60FPS).mp4",
-			want: "2025-02-14 极品女神 情人节特辑",
+			want: "极品女神 情人节特辑",
 		},
 		{
 			name: "leading @tag + short date 号 + 蓝光120帧补帧版",
 			raw:  "98T@3月5号最新首发 娜娜 温泉旅行（蓝光120帧补帧版）.mp4",
-			want: "03-05 娜娜 温泉旅行",
+			want: "娜娜 温泉旅行",
 		},
 		{
-			name: "full date present ignores trailing month-day and preserves middle semantic words",
-			raw:  "2024.05.01 娜娜3月特辑 女房东独家秘闻.mp4",
-			want: "2024-05-01 娜娜3月特辑 女房东独家秘闻",
+			name: "year-month and bracketed date stripped while keeping middle semantic words",
+			raw:  "[2024.05.01] 2024年5月 娜娜温泉特辑 女房东独家秘闻.mp4",
+			want: "娜娜温泉特辑 女房东独家秘闻",
 		},
 		{
 			name: "AI4K adjacent and nested promo prefixes",
@@ -182,5 +182,57 @@ func TestCleanTitleRealWorldNoisyCases(t *testing.T) {
 				t.Errorf("CleanTitle(%q) = %q, want %q", tc.raw, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestParseSerialVideo(t *testing.T) {
+	words := config.DefaultWords()
+
+	serialCases := []struct {
+		name      string
+		wantOK    bool
+		wantLabel string
+		wantOrder int
+		padWidth  int
+	}{
+		{"01.mp4", true, "01", 1, 2},
+		{"2.mkv", true, "02", 2, 2},
+		{"010.mp4", true, "10", 10, 2},
+		{"001.mp4", true, "001", 1, 3},
+		{"P1.mp4", true, "01", 1, 2},
+		{"EP02_1080p.mp4", true, "02", 2, 2},
+		{"Part 3 (4K修复版).mkv", true, "03", 3, 2},
+		{"VID_004.mp4", true, "004", 4, 3},
+		{"20240501_02.mp4", true, "02", 2, 2},
+		{"第1集.mp4", true, "01", 1, 2},
+		{"第05部.mp4", true, "05", 5, 2},
+		{"上集.mp4", true, "上", 1, 2},
+		{"下.mp4", true, "下", 3, 2},
+		{"前篇.mp4", true, "前篇", 1, 2},
+		{"后篇.mp4", true, "后篇", 2, 2},
+		{"A.mp4", true, "A", 1, 2},
+		// Non-serial videos must NOT be flagged
+		{"正片.mp4", false, "", 0, 2},
+		{"1080p.mp4", false, "", 0, 2},
+		{"2024-05-01.mp4", false, "", 0, 2},
+		{"日理万机女房东 01.mp4", false, "", 0, 2},
+		{"小美_1.mp4", false, "", 0, 2},
+	}
+
+	for _, tc := range serialCases {
+		got := ParseSerialVideo(tc.name, words)
+		if got.IsSerial != tc.wantOK {
+			t.Errorf("ParseSerialVideo(%q).IsSerial = %v, want %v (got=%+v)", tc.name, got.IsSerial, tc.wantOK, got)
+			continue
+		}
+		if !tc.wantOK {
+			continue
+		}
+		if got.Order != tc.wantOrder {
+			t.Errorf("ParseSerialVideo(%q).Order = %d, want %d", tc.name, got.Order, tc.wantOrder)
+		}
+		if lbl := FormatSerialLabel(got, tc.padWidth); lbl != tc.wantLabel {
+			t.Errorf("FormatSerialLabel(%q) = %q, want %q", tc.name, lbl, tc.wantLabel)
+		}
 	}
 }

@@ -551,9 +551,9 @@ func TestMixedInboxRoutingJavAndCnWithMultiPartsAndSubtitles(t *testing.T) {
 				t.Fatalf("HEYZO target files = %v, want %v", heyzoGot, heyzoWant)
 			}
 
-			// Check CN target folder & renamed main file.
-			cnGot := testNames(ms.listChildrenByPath("/media/cn/2025-02-14 深圳约拍实录"))
-			cnWant := []string{"2025-02-14 深圳约拍实录.mp4"}
+			// Check CN target folder & renamed main file (date stripped).
+			cnGot := testNames(ms.listChildrenByPath("/media/cn/深圳约拍实录"))
+			cnWant := []string{"深圳约拍实录.mp4"}
 			if !slices.Equal(cnGot, cnWant) {
 				t.Fatalf("CN target files = %v, want %v", cnGot, cnWant)
 			}
@@ -1078,5 +1078,142 @@ func TestForcedInboxRoutesAndDryRunPreservation(t *testing.T) {
 	// Dry-run must leave all cloud directories untouched.
 	if !ms.exists(noCodeDir) || !ms.exists(cnDir) {
 		t.Fatalf("dry-run modified cloud storage directories")
+	}
+}
+
+func TestCnFolderKeywordWithSerialSubfiles(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	settledMtime := now.Add(-30 * time.Minute).Unix()
+
+	database := newTestDB(t)
+	ms := newMockStorage(config.BackendCD2)
+	cnInbox := ms.ensurePath("/downloads/cn")
+	ms.ensurePath("/media/cn")
+
+	// Folder contains cleanable keywords, while subfiles inside are purely serial indices + 1 small ad.
+	dir := ms.addDir(cnInbox, "www.98T.la@3月11日新作日理万机女房东-娜娜（4K修复版60帧率）", settledMtime)
+	ms.addFile(dir, "01.mp4", 400*1024*1024, settledMtime)
+	ms.addFile(dir, "02.mp4", 420*1024*1024, settledMtime)
+	ms.addFile(dir, "P3.mkv", 380*1024*1024, settledMtime)
+	ms.addFile(dir, "promo.mp4", 5*1024*1024, settledMtime) // < MinVideoMB, treated as junk
+	ms.addFile(dir, "ad.txt", 128, settledMtime)
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.BackendCD2
+	cfg.Cd2Address = "127.0.0.1:19798"
+	cfg.Cd2Token = "tok"
+	cfg.CnInbox = "/downloads/cn"
+	cfg.CnLibrary = "/media/cn"
+	cfg.Engine.DryRun = false
+	cfg.Engine.MinVideoMB = 50
+	if err := database.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("SaveConfig error = %v", err)
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+		WithNowFunc(func() time.Time { return now }),
+		WithOpDelayOverride(0, 0),
+	)
+
+	rec, err := eng.RunOnce(context.Background(), nil, "manual")
+	if err != nil {
+		t.Fatalf("RunOnce error = %v", err)
+	}
+	if rec.CnCount != 1 || rec.DeletedCount < 2 {
+		t.Fatalf("unexpected RunRecord: %+v", rec)
+	}
+	if ms.exists(dir) {
+		t.Fatalf("source folder should have been removed after ingest")
+	}
+
+	got := testNames(ms.listChildrenByPath("/media/cn/日理万机女房东 娜娜"))
+	want := []string{
+		"日理万机女房东 娜娜 01.mp4",
+		"日理万机女房东 娜娜 02.mp4",
+		"日理万机女房东 娜娜 03.mkv",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("serial folder target files = %v, want %v", got, want)
+	}
+}
+
+func TestJavFolderWithNumericSerialParts(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	settledMtime := now.Add(-30 * time.Minute).Unix()
+
+	database := newTestDB(t)
+	mtSrv := newMockMetaTubeServer(t)
+	ms := newMockStorage(config.BackendCD2)
+	mixedInbox := ms.ensurePath("/downloads/mixed")
+	ms.ensurePath("/media/jav")
+
+	dir := ms.addDir(mixedInbox, "www.98T.la@SSIS-001-C", settledMtime)
+	ms.addFile(dir, "01.mp4", 450*1024*1024, settledMtime)
+	ms.addFile(dir, "02.mp4", 460*1024*1024, settledMtime)
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.BackendCD2
+	cfg.Cd2Address = "127.0.0.1:19798"
+	cfg.Cd2Token = "tok"
+	cfg.MixedInbox = "/downloads/mixed"
+	cfg.JavLibrary = "/media/jav"
+	cfg.MetaTube.BaseURL = mtSrv.URL
+	cfg.MetaTube.TranslateTitle = true
+	cfg.Engine.DryRun = false
+	if err := database.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("SaveConfig error = %v", err)
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+		WithNowFunc(func() time.Time { return now }),
+		WithOpDelayOverride(0, 0),
+	)
+
+	rec, err := eng.RunOnce(context.Background(), nil, "manual")
+	if err != nil {
+		t.Fatalf("RunOnce error = %v", err)
+	}
+	if rec.JavCount != 1 {
+		t.Fatalf("unexpected RunRecord: %+v", rec)
+	}
+	got := testNames(ms.listChildrenByPath("/media/jav/三上悠亚/SSIS-001 日本語タイトル-译"))
+	want := []string{"SSIS-001-C-CD1.mp4", "SSIS-001-C-CD2.mp4"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("JAV numeric serial target files = %v, want %v", got, want)
+	}
+}
+
+func TestSandboxFolderSerialPaths(t *testing.T) {
+	database := newTestDB(t)
+	cfg := config.DefaultConfig()
+	cfg.CnLibrary = "/media/cn"
+	cfg.JavLibrary = "/media/jav"
+	if err := database.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("SaveConfig error = %v", err)
+	}
+
+	eng := New(database, NewHub())
+	results, err := eng.TestSandbox(context.Background(), []string{
+		"www.98T.la@3月11日新作日理万机女房东-娜娜（4K修复版60帧率）/01.mp4",
+		"www.98T.la@3月11日新作日理万机女房东-娜娜（4K修复版60帧率）/02.mp4",
+		"SSIS-001-C/01.mp4",
+		"SSIS-001-C/02.mp4",
+	}, "mixed", false)
+	if err != nil {
+		t.Fatalf("TestSandbox error = %v", err)
+	}
+	if len(results) != 4 {
+		t.Fatalf("expected 4 results, got %d", len(results))
+	}
+	if results[0].TargetPath != "/media/cn/日理万机女房东 娜娜/日理万机女房东 娜娜 01.mp4" {
+		t.Errorf("sandbox CN[0] = %q", results[0].TargetPath)
+	}
+	if results[1].TargetPath != "/media/cn/日理万机女房东 娜娜/日理万机女房东 娜娜 02.mp4" {
+		t.Errorf("sandbox CN[1] = %q", results[1].TargetPath)
+	}
+	if results[2].TargetFile != "SSIS-001-C-CD1.mp4" || results[3].TargetFile != "SSIS-001-C-CD2.mp4" {
+		t.Errorf("sandbox JAV parts = %q, %q", results[2].TargetFile, results[3].TargetFile)
 	}
 }

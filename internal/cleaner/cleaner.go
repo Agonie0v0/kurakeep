@@ -56,9 +56,16 @@ var (
 
 	// Group 1: full date; Group 2/3/4: separated Y/M/D; Group 5/6/7: compact Y/M/D
 	dateRe      = regexp.MustCompile(`(?:^|[^0-9])((20\d{2})[-年./](1[0-2]|0?[1-9])[-月./](3[01]|[12]\d|0?[1-9])日?|(20\d{2})(1[0-2]|0[1-9])(3[01]|[12]\d|0[1-9]))(?:$|[^0-9])`)
+	yearMonthRe = regexp.MustCompile(`(?:^|[^0-9])((20\d{2})\s*年\s*(1[0-2]|0?[1-9])\s*月)`)
 	shortDateRe = regexp.MustCompile(`(?:^|[^0-9])((1[0-2]|0?[1-9])月(3[01]|[12]\d|0?[1-9])[日号])`)
 	// Leading promotional prefixes stripped only from the beginning of the remaining title body.
-	leadingPromoRe = regexp.MustCompile(`^(?:最新新作|重磅新作|最新首发|重磅首发|独家首发|最新流出|内部流出|会员专享|付费资源|精品推荐|强烈推荐|每日更新|新作|新片|首发|独家|最新|重磅)`)
+	leadingPromoRe = regexp.MustCompile(`^(?:最新新作|重磅新作|最新首发|重磅首发|独家首发|全网首发|网盘首发|最新流出|内部流出|会员专享|付费资源|精品推荐|强烈推荐|每日更新|免费观看|在线观看|合集下载|新作|新片|首发|独家|最新|重磅)`)
+
+	// Serial filename patterns (when subfiles inside a named folder are purely numbered/indexed).
+	serialDigitsRe     = regexp.MustCompile(`^(\d{1,3})$`)
+	serialPrefixRe     = regexp.MustCompile(`(?i)^(?:p|ep|part|cd|disc|no|vol|vid|mov|img|rec|video|clip|file|ch|v)\s*(\d{1,3})$`)
+	serialCJKSetRe     = regexp.MustCompile(`(?i)^第\s*(\d{1,3})\s*(?:集|部|段|期|节|话|p)$`)
+	serialSingleCharRe = regexp.MustCompile(`^([A-Za-z])$`)
 
 	bracketRe = regexp.MustCompile(`[【\[「『（(｟{]([^】\]」』）)｠}]*)[】\]」』）)｠}]`)
 	emojiRe   = regexp.MustCompile(`[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{2190}-\x{21FF}\x{FE0F}\x{200D}]`)
@@ -121,19 +128,29 @@ func ExtractDate(text string) (date string, rest string) {
 	return date, rest
 }
 
-func extractShortDate(text string) (date string, rest string) {
-	loc := shortDateRe.FindStringSubmatchIndex(text)
-	if loc == nil {
-		return "", text
+func stripDates(text string) string {
+	for i := 0; i < 4; i++ {
+		d, rest := ExtractDate(text)
+		if d == "" {
+			break
+		}
+		text = rest
 	}
-	mo, err1 := strconv.Atoi(text[loc[4]:loc[5]])
-	da, err2 := strconv.Atoi(text[loc[6]:loc[7]])
-	if err1 != nil || err2 != nil {
-		return "", text
+	for i := 0; i < 4; i++ {
+		loc := yearMonthRe.FindStringSubmatchIndex(text)
+		if loc == nil {
+			break
+		}
+		text = strings.TrimSpace(text[:loc[2]] + " " + text[loc[3]:])
 	}
-	date = fmt.Sprintf("%02d-%02d", mo, da)
-	rest = strings.TrimSpace(text[:loc[2]] + " " + text[loc[3]:])
-	return date, rest
+	for i := 0; i < 4; i++ {
+		loc := shortDateRe.FindStringSubmatchIndex(text)
+		if loc == nil {
+			break
+		}
+		text = strings.TrimSpace(text[:loc[2]] + " " + text[loc[3]:])
+	}
+	return text
 }
 
 func buildTokenRegex(words config.WordsConfig) *regexp.Regexp {
@@ -187,7 +204,7 @@ func stripNoise(s string, customTokRe *regexp.Regexp) string {
 	return s
 }
 
-// CleanTitle cleans a noisy CN file/folder name into a readable title with optional leading date.
+// CleanTitle cleans a noisy CN file/folder name into concise keywords without date clutter.
 func CleanTitle(raw string, maxLen int, words config.WordsConfig) string {
 	if maxLen <= 0 {
 		maxLen = 60
@@ -202,7 +219,7 @@ func CleanTitle(raw string, maxLen int, words config.WordsConfig) string {
 	customTokRe := buildTokenRegex(words)
 
 	// 1) Brackets FIRST (before stripDomains removes domain hints inside brackets):
-	// drop whole block if hint/domain matches or if stripping noise leaves it empty.
+	// drop whole block if hint/domain matches or if stripping noise/dates leaves it empty.
 	text = bracketRe.ReplaceAllStringFunc(text, func(match string) string {
 		sub := bracketRe.FindStringSubmatch(match)
 		if len(sub) < 2 {
@@ -224,6 +241,7 @@ func CleanTitle(raw string, maxLen int, words config.WordsConfig) string {
 			return " "
 		}
 		cleanedInner := stripNoise(inner, customTokRe)
+		cleanedInner = stripDates(cleanedInner)
 		cleanedInner = emojiRe.ReplaceAllString(cleanedInner, " ")
 		cleanedInner = sepRe.ReplaceAllString(cleanedInner, " ")
 		cleanedInner = strings.TrimSpace(spaceRe.ReplaceAllString(cleanedInner, " "))
@@ -236,19 +254,16 @@ func CleanTitle(raw string, maxLen int, words config.WordsConfig) string {
 	// 2) Strip website URLs, domain@ prefixes, www.*, domain suffixes, built-in tech specs & custom words
 	text = stripNoise(text, customTokRe)
 
-	// 4) Extract full YYYY-MM-DD date first; fall back to MM-DD short date if absent
-	date, text := ExtractDate(text)
-	if date == "" {
-		date, text = extractShortDate(text)
-	}
+	// 3) Strip all dates (YYYY-MM-DD / YYYY年MM月 / MM月DD日) to keep only clean subject keywords
+	text = stripDates(text)
 
-	// 5) Strip emojis and normalize separators
+	// 4) Strip emojis and normalize separators
 	text = emojiRe.ReplaceAllString(text, " ")
 	text = sepRe.ReplaceAllString(text, " ")
 	text = spaceRe.ReplaceAllString(text, " ")
 	text = strings.Trim(text, " -")
 
-	// 6) Strip leading promo words (e.g. 新作/最新/首发) without touching middle plot text
+	// 5) Strip leading promo words (e.g. 新作/最新/首发) without touching middle plot text
 	for i := 0; i < 3; i++ {
 		next := strings.TrimSpace(leadingPromoRe.ReplaceAllString(text, ""))
 		next = strings.Trim(next, " -")
@@ -261,13 +276,6 @@ func CleanTitle(raw string, maxLen int, words config.WordsConfig) string {
 	if text == "" {
 		text = strings.TrimSpace(spaceRe.ReplaceAllString(originalStem, " "))
 	}
-	if date != "" && !strings.HasPrefix(text, date) {
-		if text != "" {
-			text = date + " " + text
-		} else {
-			text = date
-		}
-	}
 
 	runes := []rune(text)
 	if len(runes) > maxLen {
@@ -276,13 +284,125 @@ func CleanTitle(raw string, maxLen int, words config.WordsConfig) string {
 	return text
 }
 
+// SerialInfo describes a video filename that carries only an episode/index marker rather than full title keywords.
+type SerialInfo struct {
+	IsSerial    bool   `json:"is_serial"`
+	Order       int    `json:"order"`
+	Label       string `json:"label"`
+	CustomLabel bool   `json:"custom_label"`
+}
+
+// ParseSerialVideo reports whether a video filename is purely an index/episode label (e.g. 01.mp4, P2.mp4, 第1集.mp4, 上.mp4).
+func ParseSerialVideo(name string, words config.WordsConfig) SerialInfo {
+	if words.AdWords == nil && words.BracketHints == nil && words.TechTokens == nil {
+		words = config.DefaultWords()
+	}
+	stem, _ := stripKnownExt(name)
+	text := norm.NFKC.String(stem)
+	customTokRe := buildTokenRegex(words)
+
+	// Drop spam/domain brackets, keep content of ordinary brackets (e.g. [01] or (P2)) for index extraction.
+	text = bracketRe.ReplaceAllStringFunc(text, func(match string) string {
+		sub := bracketRe.FindStringSubmatch(match)
+		if len(sub) < 2 {
+			return " "
+		}
+		inner := sub[1]
+		lowerInner := strings.ToLower(inner)
+		for _, hint := range words.BracketHints {
+			h := strings.TrimSpace(hint)
+			if h != "" && strings.Contains(lowerInner, strings.ToLower(h)) {
+				return " "
+			}
+		}
+		if builtinBracketHint.MatchString(inner) {
+			return " "
+		}
+		if !domainAtRe.MatchString(inner) && (urlRe.MatchString(inner) || wwwDomainRe.MatchString(inner) || domainRe.MatchString(inner)) {
+			return " "
+		}
+		return " " + inner + " "
+	})
+
+	text = stripNoise(text, customTokRe)
+	text = stripDates(text)
+	text = emojiRe.ReplaceAllString(text, " ")
+	text = sepRe.ReplaceAllString(text, " ")
+	text = strings.TrimSpace(spaceRe.ReplaceAllString(text, " "))
+	if text == "" {
+		return SerialInfo{}
+	}
+
+	if m := serialDigitsRe.FindStringSubmatch(text); len(m) == 2 {
+		if n, err := strconv.Atoi(m[1]); err == nil && n >= 0 && n <= 999 {
+			return SerialInfo{IsSerial: true, Order: n}
+		}
+	}
+	if m := serialPrefixRe.FindStringSubmatch(text); len(m) == 2 {
+		if n, err := strconv.Atoi(m[1]); err == nil && n >= 0 && n <= 999 {
+			return SerialInfo{IsSerial: true, Order: n}
+		}
+	}
+	if m := serialCJKSetRe.FindStringSubmatch(text); len(m) == 2 {
+		if n, err := strconv.Atoi(m[1]); err == nil && n >= 0 && n <= 999 {
+			return SerialInfo{IsSerial: true, Order: n}
+		}
+	}
+
+	switch text {
+	case "上", "上集", "上部":
+		return SerialInfo{IsSerial: true, Order: 1, Label: "上", CustomLabel: true}
+	case "中", "中集", "中部":
+		return SerialInfo{IsSerial: true, Order: 2, Label: "中", CustomLabel: true}
+	case "下", "下集", "下部":
+		return SerialInfo{IsSerial: true, Order: 3, Label: "下", CustomLabel: true}
+	case "前篇":
+		return SerialInfo{IsSerial: true, Order: 1, Label: "前篇", CustomLabel: true}
+	case "后篇":
+		return SerialInfo{IsSerial: true, Order: 2, Label: "后篇", CustomLabel: true}
+	}
+
+	if m := serialSingleCharRe.FindStringSubmatch(text); len(m) == 2 {
+		upper := strings.ToUpper(m[1])
+		return SerialInfo{
+			IsSerial:    true,
+			Order:       int(upper[0]-'A') + 1,
+			Label:       upper,
+			CustomLabel: true,
+		}
+	}
+
+	return SerialInfo{}
+}
+
+// FormatSerialLabel renders a normalized file suffix label for serial subfiles (e.g. 01, 02, 上, A).
+func FormatSerialLabel(info SerialInfo, padWidth int) string {
+	if !info.IsSerial {
+		return ""
+	}
+	if info.CustomLabel && info.Label != "" {
+		return info.Label
+	}
+	if padWidth < 2 {
+		padWidth = 2
+	}
+	return fmt.Sprintf("%0*d", padWidth, info.Order)
+}
+
+// IsGenericDirName reports whether dirName is a generic placeholder without useful title keywords.
+func IsGenericDirName(dirName string) bool {
+	trimmed := strings.TrimSpace(dirName)
+	if trimmed == "" {
+		return true
+	}
+	_, isGeneric := genericDirNames[strings.ToLower(trimmed)]
+	return isGeneric
+}
+
 // ChooseTitleSource prefers dirName when it is informative and not a generic folder placeholder.
 func ChooseTitleSource(dirName, videoName string) string {
-	trimmed := strings.TrimSpace(dirName)
-	if trimmed != "" {
-		if _, isGeneric := genericDirNames[strings.ToLower(trimmed)]; !isGeneric {
-			return dirName
-		}
+	if !IsGenericDirName(dirName) {
+		return dirName
 	}
 	return videoName
 }
