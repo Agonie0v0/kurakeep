@@ -1,13 +1,46 @@
 services:
-  rinse:
+  kurakeep:
     build: .
-    # 或直接用构建好的镜像： image: rinse:latest
-    container_name: rinse
+    # 如需直接使用预构建镜像，可注释上方 build 并启用下方 image：
+    # image: kurakeep:latest
+    container_name: kurakeep
     restart: unless-stopped
+    depends_on:
+      - metatube
     environment:
-      - WEB_PASSWORD=改成你的管理密码
+      # 数据与 SQLite 数据库持久化目录（对应下方 ./data:/data 挂载）
+      - KURAKEEP_DATA_DIR=/data
+      # HTTP 服务监听端口
+      - KURAKEEP_PORT=8080
+      # 初次登录管理密码（务必在部署前修改为强密码；同时代码向后兼容 RINSE_PASSWORD / WEB_PASSWORD）
+      # 注意：登录后在 Web「系统设置」中修改过密码后，将以数据库内的密码为准
+      - KURAKEEP_PASSWORD=kurakeep
       - TZ=Asia/Shanghai
     ports:
       - "8080:8080"
     volumes:
-      - ./config:/config   # 配置、词表、处理记录、日志都存这里
+      # 持久化 kurakeep.db（配置、词表、运行记录、入库历史、待确认队列、日志与会话密钥）
+      - ./data:/data
+
+  metatube:
+    image: ghcr.io/metatube-community/metatube-server:latest
+    container_name: metatube
+    restart: unless-stopped
+    # 指定 SQLite DSN，将刮削缓存与元数据持久化到 /config/metatube.db
+    command:
+      - "-dsn"
+      - "/config/metatube.db"
+      # 如需开启接口鉴权，取消下方注释并在 KuraKeep 设置与 Emby 插件中填写一致的 Token：
+      # - "-token"
+      # - "请替换为你的Token"
+    environment:
+      - GIN_MODE=release
+      - TZ=Asia/Shanghai
+    volumes:
+      - ./metatube:/config
+    ports:
+      # KuraKeep 默认通过同网段内网地址 http://metatube:8080 调用刮削，无需走宿主机端口。
+      # 此 8081:8080 映射供宿主机或局域网内的 Emby / Jellyfin MetaTube 插件直接连接：
+      #   - Emby 与 KuraKeep 不在同一 Docker 网络时：Emby 插件填 http://<NAS_IP>:8081
+      #   - Emby 与本编排共用同一 Docker 网络时：Emby 插件直接填 http://metatube:8080（可注释掉此处 ports）
+      - "8081:8080"

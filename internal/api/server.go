@@ -1,0 +1,208 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"mime"
+	"net/http"
+	"path"
+	"path/filepath"
+	"strings"
+
+	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/engine"
+	"github.com/Agonie0v0/kurakeep/web"
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+)
+
+// ServerOption customizes Server construction.
+type ServerOption func(*Server)
+
+// WithInitialPassword overrides the initial password fallback used when no DB hash exists.
+func WithInitialPassword(password string) ServerOption {
+	return func(s *Server) {
+		s.initialPassword = password
+	}
+}
+
+// Server exposes the REST/SSE HTTP API and embedded SPA static assets.
+type Server struct {
+	db              *db.DB
+	engine          *engine.Engine
+	auth            *AuthManager
+	router          chi.Router
+	initialPassword string
+}
+
+// NewServer constructs and wires the HTTP router with auth middleware, API endpoints, and embedded SPA assets.
+func NewServer(database *db.DB, eng *engine.Engine, opts ...ServerOption) (*Server, error) {
+	if database == nil {
+		return nil, errors.New("api: db is nil")
+	}
+	if eng == nil {
+		return nil, errors.New("api: engine is nil")
+	}
+	s := &Server{
+		db:     database,
+		engine: eng,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+
+	am, err := NewAuthManager(database, s.initialPassword)
+	if err != nil {
+		return nil, err
+	}
+	s.auth = am
+	s.router = s.buildRouter()
+	return s, nil
+}
+
+// ServeHTTP implements http.Handler.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.router.ServeHTTP(w, r)
+}
+
+func (s *Server) buildRouter() chi.Router {
+	r := chi.NewRouter()
+	r.Use(middleware.Recoverer)
+
+	r.Route("/api", func(api chi.Router) {
+		api.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		})
+		api.Get("/auth/me", s.handleAuthMe)
+		api.Post("/auth/login", s.handleLogin)
+		api.Post("/auth/logout", s.handleLogout)
+
+		api.Group(func(priv chi.Router) {
+			priv.Use(s.auth.RequireAuth)
+
+			priv.Post("/auth/password", s.handleChangePassword)
+
+			priv.Get("/status", s.handleGetStatus)
+			priv.Get("/dashboard", s.handleGetDashboard)
+
+			priv.Post("/run", s.handleTriggerRun)
+			priv.Post("/run/cancel", s.handleCancelRun)
+			priv.Get("/runs", s.handleListRuns)
+			priv.Get("/logs", s.handleQueryLogs)
+			priv.Get("/events", s.handleSSEEvents)
+
+			priv.Get("/review", s.handleListReview)
+			priv.Post("/review/scan", s.handleScanReview)
+			priv.Post("/review/approve-batch", s.handleApproveReviewBatch)
+			priv.Post("/review/{id}/rescrape", s.handleRescrapeReview)
+			priv.Post("/review/{id}/approve", s.handleApproveReview)
+			priv.Post("/review/{id}/dismiss", s.handleDismissReview)
+
+			priv.Post("/sandbox/test", s.handleTestSandbox)
+
+			priv.Get("/history", s.handleQueryHistory)
+			priv.Get("/history/export", s.handleExportHistory)
+
+			priv.Get("/config", s.handleGetConfig)
+			priv.Put("/config", s.handleUpdateConfig)
+			priv.Get("/words", s.handleGetWords)
+			priv.Put("/words", s.handleUpdateWords)
+			priv.Post("/words/reset", s.handleResetWords)
+
+			priv.Post("/test/storage", s.handleTestStorage)
+			priv.Post("/test/metatube", s.handleTestMetaTube)
+			priv.Get("/dirs", s.handleListDirs)
+			priv.Get("/metatube/image", s.handleMetaTubeImage)
+		})
+
+		api.NotFound(func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, http.StatusNotFound, "not found")
+		})
+	})
+
+	distFS, err := fs.Sub(web.DistFS, "dist")
+	if err == nil {
+		spaHandler := newSPAHandler(distFS)
+		r.Handle("/*", spaHandler)
+	}
+	return r
+}
+
+func newSPAHandler(distFS fs.FS) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		cleaned := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if cleaned == "" {
+			cleaned = "index.html"
+		}
+
+		if info, err := fs.Stat(distFS, cleaned); err == nil && !info.IsDir() {
+			serveEmbeddedFile(w, r, distFS, cleaned)
+			return
+		}
+
+		// SPA fallback to index.html for client-side paths.
+		serveEmbeddedFile(w, r, distFS, "index.html")
+	})
+}
+
+func serveEmbeddedFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) {
+	data, err := fs.ReadFile(fsys, name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if ct := mime.TypeByExtension(filepath.Ext(name)); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	if strings.HasPrefix(name, "assets/") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func readJSON(r *http.Request, dst any) error {
+	if r == nil || r.Body == nil {
+		return io.EOF
+	}
+	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
+	return dec.Decode(dst)
+}
+
+func readOptionalJSON(r *http.Request, dst any) error {
+	if r == nil || r.Body == nil {
+		return nil
+	}
+	err := readJSON(r, dst)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(payload)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
