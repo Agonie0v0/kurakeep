@@ -1,8 +1,9 @@
 services:
   kurakeep:
-    build: .
-    # 如需直接使用预构建镜像，可注释上方 build 并启用下方 image：
-    # image: kurakeep:latest
+    # 默认使用 GitHub Actions 自动构建的多架构镜像（linux/amd64 & linux/arm64）
+    image: ghcr.io/agonie0v0/kurakeep:latest
+    # 如需本地从源码构建，请注释上方 image 并取消下方 build 注释：
+    # build: .
     container_name: kurakeep
     restart: unless-stopped
     depends_on:

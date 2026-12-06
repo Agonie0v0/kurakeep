@@ -71,7 +71,8 @@ cd kurakeep
 ```yaml
 services:
   kurakeep:
-    build: .
+    image: ghcr.io/agonie0v0/kurakeep:latest
+    # 本地从源码构建可改为：build: .
     container_name: kurakeep
     restart: unless-stopped
     depends_on:
@@ -104,9 +105,14 @@ services:
 
 ### 2. 启动容器
 
+默认直接拉取 GitHub Actions 自动构建的 GHCR 多架构镜像（支持 `linux/amd64` 与 `linux/arm64`）：
+
 ```bash
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
+
+> 若你在本地修改了源码并希望基于本地代码构建，可将 [docker-compose.yml](docker-compose.yml) 中的 `image:` 替换为 `build: .` 后执行 `docker compose up -d --build`。
 
 启动后在浏览器访问 `http://<NAS_IP>:8080`，输入你设置的密码登录控制台：
 
@@ -125,9 +131,17 @@ docker compose up -d --build
   - 在 Emby 的 MetaTube 插件设置中，直接填写同网段内网地址：`http://metatube:8080`（此时可把 `docker-compose.yml` 中 `metatube` 的 `ports: ["8081:8080"]` 注释掉，避免额外暴露端口）。
 - **可选 Token 安全加固**：如果在 `metatube` 的 `command` 中启用了 `-token`，请在 KuraKeep「系统设置」的 MetaTube Token 以及 Emby MetaTube 插件中填入相同密钥。
 
-### 4. 多架构镜像构建（可选）
+### 4. 自动构建与多架构镜像
 
-`Dockerfile` 采用三阶段多架构构建（Node 22 Alpine 前端构建 -> Go 1.24 Alpine `CGO_ENABLED=0` 静态编译 -> Alpine 3.21 运行时）：
+仓库内置 [.github/workflows/docker.yml](.github/workflows/docker.yml) 工作流：每次推送到 `main` 分支或创建 `v*` 标签时，会自动运行 Go / TypeScript 检查与全量单测，并构建发布 `linux/amd64` 与 `linux/arm64` 双架构镜像至：
+
+```text
+ghcr.io/agonie0v0/kurakeep:latest
+```
+
+> **提示**：首次通过 Actions 推送 GHCR 镜像包后，请在 GitHub 仓库右侧 **Packages -> kurakeep -> Package settings** 确认包可见性为 **Public**，这样任意 NAS 即可免登录直接 `docker pull`。
+
+本地手动多架构构建（可选）：
 
 ```bash
 docker buildx build --platform linux/amd64,linux/arm64 -t kurakeep:latest .
