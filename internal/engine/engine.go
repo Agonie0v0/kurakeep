@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/ai"
 	"github.com/Agonie0v0/kurakeep/internal/cleaner"
 	"github.com/Agonie0v0/kurakeep/internal/config"
+	"github.com/Agonie0v0/kurakeep/internal/cover"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/jav"
 	"github.com/Agonie0v0/kurakeep/internal/metatube"
@@ -100,10 +103,20 @@ func WithOpDelayOverride(minDelay, maxDelay time.Duration) Option {
 	}
 }
 
+// WithCoverService overrides the cover generation and cache service.
+func WithCoverService(svc *cover.Service) Option {
+	return func(e *Engine) {
+		if svc != nil {
+			e.coverSvc = svc
+		}
+	}
+}
+
 // Engine coordinates inbox scanning, classification, scraping, file organization, review workbench, and scheduling.
 type Engine struct {
 	db             *db.DB
 	hub            *Hub
+	coverSvc       *cover.Service
 	storageFactory func(config.AppConfig) (storage.Client, error)
 	nowFn          func() time.Time
 	delayOverride  bool
@@ -136,9 +149,16 @@ func New(database *db.DB, hub *Hub, opts ...Option) *Engine {
 	if hub == nil {
 		hub = NewHub()
 	}
+	coverDir := "./data"
+	if database != nil && database.Path() != "" && database.Path() != ":memory:" {
+		coverDir = filepath.Dir(database.Path())
+	} else {
+		coverDir = filepath.Join(os.TempDir(), "kurakeep-covers")
+	}
 	e := &Engine{
 		db:             database,
 		hub:            hub,
+		coverSvc:       cover.NewService(coverDir),
 		storageFactory: storage.NewClientFromConfig,
 		nowFn:          time.Now,
 		phase:          "idle",
@@ -156,6 +176,11 @@ func New(database *db.DB, hub *Hub, opts ...Option) *Engine {
 // Hub returns the Engine's SSE event hub.
 func (e *Engine) Hub() *Hub {
 	return e.hub
+}
+
+// CoverService returns the Engine's CN cover service.
+func (e *Engine) CoverService() *cover.Service {
+	return e.coverSvc
 }
 
 // NewStorageClient builds a storage client using the Engine's configured factory.
@@ -614,8 +639,9 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 		}
 
 		e.updateRunProgress("organizing", idx, len(workItems))
-		if err := e.executeStoragePlan(ctx, client, pacer, item.entry, targetLibID, plan, rec.ID); err != nil {
-			return e.abortRun(ctx, rec, pacer, advisor, err)
+		hist, execErr := e.executeIngestWithCover(ctx, cfg, client, pacer, item.entry, targetLibID, joinDisplayPath(item.inboxRef, item.entry.Name), item.entry.Name, plan, rec.ID, dryRun, "")
+		if execErr != nil {
+			return e.abortRun(ctx, rec, pacer, advisor, execErr)
 		}
 
 		if plan.MediaType == mediaTypeJAV {
@@ -625,9 +651,7 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 		}
 		rec.DeletedCount += len(plan.Junk)
 
-		hist := buildHistoryFromPlan(rec.ID, e.nowFn().Unix(), dryRun, joinDisplayPath(item.inboxRef, item.entry.Name), item.entry.Name, plan)
-		_ = e.db.InsertHistory(context.Background(), hist)
-		e.logf("INFO", plan.MediaType, rec.ID, "入库完成 [%s] %s -> %s", plan.MediaType, item.entry.Name, plan.TargetDir)
+		e.logf("INFO", plan.MediaType, rec.ID, "入库完成 [%s] %s -> %s (cover=%s)", plan.MediaType, item.entry.Name, hist.TargetDir, hist.CoverSource)
 		e.updateRunProgress("organizing", idx+1, len(workItems))
 	}
 
@@ -732,6 +756,11 @@ func (e *Engine) handleJavScrapeUnavailable(
 	}
 }
 
+type execStorageResult struct {
+	TargetDirID   string
+	PrimaryFileID string
+}
+
 func (e *Engine) executeStoragePlan(
 	ctx context.Context,
 	client storage.Client,
@@ -740,25 +769,34 @@ func (e *Engine) executeStoragePlan(
 	libDirID string,
 	plan *resourcePlan,
 	runID int64,
-) error {
+) (execStorageResult, error) {
+	var res execStorageResult
 	targetDirID, err := storage.EnsureDir(ctx, client, libDirID, plan.RelDir, pacer)
 	if err != nil {
-		return err
+		return res, err
 	}
+	res.TargetDirID = targetDirID
 
 	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
-	for _, m := range plan.Moves {
+	for i, m := range plan.Moves {
 		curID := m.Source.ID
 		if m.Source.Name != m.TargetName {
 			if err := client.Rename(ctx, curID, m.TargetName, pacer); err != nil {
-				return err
+				return res, err
 			}
 			if isCD2 && strings.HasPrefix(curID, "/") {
 				curID = joinCD2ChildPath(path.Dir(curID), m.TargetName)
 			}
 		}
 		if err := client.Move(ctx, curID, targetDirID, pacer); err != nil {
-			return err
+			return res, err
+		}
+		if i == 0 {
+			if isCD2 && strings.HasPrefix(targetDirID, "/") {
+				res.PrimaryFileID = joinCD2ChildPath(targetDirID, m.TargetName)
+			} else {
+				res.PrimaryFileID = curID
+			}
 		}
 	}
 
@@ -770,11 +808,11 @@ func (e *Engine) executeStoragePlan(
 				junkIDs = append(junkIDs, j.ID)
 			}
 			if err := client.Delete(ctx, junkIDs, pacer, "清理垃圾文件: "+entry.Name); err != nil {
-				return err
+				return res, err
 			}
 		}
 		if err := client.Delete(ctx, []string{entry.ID}, pacer, "清理空源目录: "+entry.Name); err != nil {
-			return err
+			return res, err
 		}
 	}
 
@@ -782,7 +820,7 @@ func (e *Engine) executeStoragePlan(
 		e.logf("DEBUG", plan.MediaType, runID, "已执行云端归档: %s -> %s (%d 个保留文件, %d 个垃圾)",
 			entry.Name, plan.TargetDir, len(plan.Moves), len(plan.Junk))
 	}
-	return nil
+	return res, nil
 }
 
 func (e *Engine) collectInboxWorkItems(ctx context.Context, client storage.Client, cfg config.AppConfig, maxItems int) ([]inboxWorkItem, error) {
@@ -1229,17 +1267,12 @@ func (e *Engine) approveOneWithDeps(
 		return nil, err
 	}
 
-	if err := e.executeStoragePlan(ctx, client, pacer, entry, libDirID, plan, 0); err != nil {
-		return nil, err
-	}
-
-	hist := buildHistoryFromPlan(0, e.nowFn().Unix(), dryRun, joinDisplayPath(item.SourceDir, item.SourceName), item.SourceName, plan)
+	customMsg := "工作台手动批准入库"
 	if dryRun {
-		hist.Message = "工作台预演确认"
-	} else {
-		hist.Message = "工作台手动批准入库"
+		customMsg = "工作台预演确认"
 	}
-	if err := e.db.InsertHistory(ctx, hist); err != nil {
+	hist, err := e.executeIngestWithCover(ctx, cfg, client, pacer, entry, libDirID, joinDisplayPath(item.SourceDir, item.SourceName), item.SourceName, plan, 0, dryRun, customMsg)
+	if err != nil {
 		return nil, err
 	}
 

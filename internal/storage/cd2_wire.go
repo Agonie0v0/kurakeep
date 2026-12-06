@@ -725,3 +725,545 @@ func (r *fileOperationResult) unmarshalWire(b []byte) error {
 	}
 	return nil
 }
+
+type getDownloadUrlPathRequest struct {
+	Path         string
+	Preview      bool
+	LazyRead     bool
+	GetDirectURL bool
+}
+
+func (r getDownloadUrlPathRequest) marshalWire() []byte {
+	var b []byte
+	if r.Path != "" {
+		b = protowire.AppendTag(b, 1, protowire.BytesType)
+		b = protowire.AppendString(b, r.Path)
+	}
+	if r.Preview {
+		b = protowire.AppendTag(b, 2, protowire.VarintType)
+		b = protowire.AppendVarint(b, 1)
+	}
+	if r.LazyRead {
+		b = protowire.AppendTag(b, 3, protowire.VarintType)
+		b = protowire.AppendVarint(b, 1)
+	}
+	if r.GetDirectURL {
+		b = protowire.AppendTag(b, 4, protowire.VarintType)
+		b = protowire.AppendVarint(b, 1)
+	}
+	return b
+}
+
+func (r *getDownloadUrlPathRequest) unmarshalWire(b []byte) error {
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return protowire.ParseError(n)
+		}
+		b = b[n:]
+
+		switch num {
+		case 1:
+			if typ == protowire.BytesType {
+				v, n := protowire.ConsumeString(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				r.Path = v
+				continue
+			}
+		case 2:
+			if typ == protowire.VarintType {
+				v, n := protowire.ConsumeVarint(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				r.Preview = v != 0
+				continue
+			}
+		case 3:
+			if typ == protowire.VarintType {
+				v, n := protowire.ConsumeVarint(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				r.LazyRead = v != 0
+				continue
+			}
+		case 4:
+			if typ == protowire.VarintType {
+				v, n := protowire.ConsumeVarint(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				r.GetDirectURL = v != 0
+				continue
+			}
+		}
+		if n = protowire.ConsumeFieldValue(num, typ, b); n < 0 {
+			return protowire.ParseError(n)
+		}
+		b = b[n:]
+	}
+	return nil
+}
+
+type downloadUrlPathInfo struct {
+	DownloadURLPath   string
+	ExpiresIn         uint64
+	DirectURL         string
+	UserAgent         string
+	AdditionalHeaders map[string]string
+}
+
+func (r downloadUrlPathInfo) marshalWire() []byte {
+	var b []byte
+	if r.DownloadURLPath != "" {
+		b = protowire.AppendTag(b, 1, protowire.BytesType)
+		b = protowire.AppendString(b, r.DownloadURLPath)
+	}
+	if r.ExpiresIn != 0 {
+		b = protowire.AppendTag(b, 2, protowire.VarintType)
+		b = protowire.AppendVarint(b, r.ExpiresIn)
+	}
+	if r.DirectURL != "" {
+		b = protowire.AppendTag(b, 3, protowire.BytesType)
+		b = protowire.AppendString(b, r.DirectURL)
+	}
+	if r.UserAgent != "" {
+		b = protowire.AppendTag(b, 4, protowire.BytesType)
+		b = protowire.AppendString(b, r.UserAgent)
+	}
+	for k, v := range r.AdditionalHeaders {
+		var entry []byte
+		if k != "" {
+			entry = protowire.AppendTag(entry, 1, protowire.BytesType)
+			entry = protowire.AppendString(entry, k)
+		}
+		if v != "" {
+			entry = protowire.AppendTag(entry, 2, protowire.BytesType)
+			entry = protowire.AppendString(entry, v)
+		}
+		b = protowire.AppendTag(b, 5, protowire.BytesType)
+		b = protowire.AppendBytes(b, entry)
+	}
+	return b
+}
+
+func (r *downloadUrlPathInfo) unmarshalWire(b []byte) error {
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return protowire.ParseError(n)
+		}
+		b = b[n:]
+
+		switch num {
+		case 1:
+			if typ == protowire.BytesType {
+				v, n := protowire.ConsumeString(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				r.DownloadURLPath = v
+				continue
+			}
+		case 2:
+			if typ == protowire.VarintType {
+				v, n := protowire.ConsumeVarint(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				r.ExpiresIn = v
+				continue
+			}
+		case 3:
+			if typ == protowire.BytesType {
+				v, n := protowire.ConsumeString(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				r.DirectURL = v
+				continue
+			}
+		case 4:
+			if typ == protowire.BytesType {
+				v, n := protowire.ConsumeString(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				r.UserAgent = v
+				continue
+			}
+		case 5:
+			if typ == protowire.BytesType {
+				sub, n := protowire.ConsumeBytes(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				k, v, err := unmarshalStringPair(sub)
+				if err != nil {
+					return err
+				}
+				if k != "" {
+					if r.AdditionalHeaders == nil {
+						r.AdditionalHeaders = make(map[string]string)
+					}
+					r.AdditionalHeaders[k] = v
+				}
+				continue
+			}
+		}
+		if n = protowire.ConsumeFieldValue(num, typ, b); n < 0 {
+			return protowire.ParseError(n)
+		}
+		b = b[n:]
+	}
+	return nil
+}
+
+func unmarshalStringPair(b []byte) (string, string, error) {
+	var k, v string
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return "", "", protowire.ParseError(n)
+		}
+		b = b[n:]
+		switch num {
+		case 1:
+			if typ == protowire.BytesType {
+				s, n := protowire.ConsumeString(b)
+				if n < 0 {
+					return "", "", protowire.ParseError(n)
+				}
+				b = b[n:]
+				k = s
+				continue
+			}
+		case 2:
+			if typ == protowire.BytesType {
+				s, n := protowire.ConsumeString(b)
+				if n < 0 {
+					return "", "", protowire.ParseError(n)
+				}
+				b = b[n:]
+				v = s
+				continue
+			}
+		}
+		if n = protowire.ConsumeFieldValue(num, typ, b); n < 0 {
+			return "", "", protowire.ParseError(n)
+		}
+		b = b[n:]
+	}
+	return k, v, nil
+}
+
+type createFileRequest struct {
+	ParentPath string
+	FileName   string
+}
+
+func (r createFileRequest) marshalWire() []byte {
+	var b []byte
+	if r.ParentPath != "" {
+		b = protowire.AppendTag(b, 1, protowire.BytesType)
+		b = protowire.AppendString(b, r.ParentPath)
+	}
+	if r.FileName != "" {
+		b = protowire.AppendTag(b, 2, protowire.BytesType)
+		b = protowire.AppendString(b, r.FileName)
+	}
+	return b
+}
+
+func (r *createFileRequest) unmarshalWire(b []byte) error {
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return protowire.ParseError(n)
+		}
+		b = b[n:]
+		switch num {
+		case 1:
+			if typ == protowire.BytesType {
+				v, n := protowire.ConsumeString(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				r.ParentPath = v
+				continue
+			}
+		case 2:
+			if typ == protowire.BytesType {
+				v, n := protowire.ConsumeString(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				r.FileName = v
+				continue
+			}
+		}
+		if n = protowire.ConsumeFieldValue(num, typ, b); n < 0 {
+			return protowire.ParseError(n)
+		}
+		b = b[n:]
+	}
+	return nil
+}
+
+type createFileResult struct {
+	FileHandle uint64
+}
+
+func (r createFileResult) marshalWire() []byte {
+	var b []byte
+	if r.FileHandle != 0 {
+		b = protowire.AppendTag(b, 1, protowire.VarintType)
+		b = protowire.AppendVarint(b, r.FileHandle)
+	}
+	return b
+}
+
+func (r *createFileResult) unmarshalWire(b []byte) error {
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return protowire.ParseError(n)
+		}
+		b = b[n:]
+		if num == 1 && typ == protowire.VarintType {
+			v, n := protowire.ConsumeVarint(b)
+			if n < 0 {
+				return protowire.ParseError(n)
+			}
+			b = b[n:]
+			r.FileHandle = v
+			continue
+		}
+		if n = protowire.ConsumeFieldValue(num, typ, b); n < 0 {
+			return protowire.ParseError(n)
+		}
+		b = b[n:]
+	}
+	return nil
+}
+
+type writeFileRequest struct {
+	FileHandle        uint64
+	StartPos          uint64
+	Length            uint64
+	Buffer            []byte
+	CloseFile         bool
+	UploadImmediately bool
+}
+
+func (r writeFileRequest) marshalWire() []byte {
+	var b []byte
+	if r.FileHandle != 0 {
+		b = protowire.AppendTag(b, 1, protowire.VarintType)
+		b = protowire.AppendVarint(b, r.FileHandle)
+	}
+	if r.StartPos != 0 {
+		b = protowire.AppendTag(b, 2, protowire.VarintType)
+		b = protowire.AppendVarint(b, r.StartPos)
+	}
+	if r.Length != 0 {
+		b = protowire.AppendTag(b, 3, protowire.VarintType)
+		b = protowire.AppendVarint(b, r.Length)
+	}
+	if len(r.Buffer) > 0 {
+		b = protowire.AppendTag(b, 4, protowire.BytesType)
+		b = protowire.AppendBytes(b, r.Buffer)
+	}
+	if r.CloseFile {
+		b = protowire.AppendTag(b, 5, protowire.VarintType)
+		b = protowire.AppendVarint(b, 1)
+	}
+	if r.UploadImmediately {
+		b = protowire.AppendTag(b, 6, protowire.VarintType)
+		b = protowire.AppendVarint(b, 1)
+	}
+	return b
+}
+
+func (r *writeFileRequest) unmarshalWire(b []byte) error {
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return protowire.ParseError(n)
+		}
+		b = b[n:]
+		switch num {
+		case 1:
+			if typ == protowire.VarintType {
+				v, n := protowire.ConsumeVarint(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				r.FileHandle = v
+				continue
+			}
+		case 2:
+			if typ == protowire.VarintType {
+				v, n := protowire.ConsumeVarint(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				r.StartPos = v
+				continue
+			}
+		case 3:
+			if typ == protowire.VarintType {
+				v, n := protowire.ConsumeVarint(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				r.Length = v
+				continue
+			}
+		case 4:
+			if typ == protowire.BytesType {
+				v, n := protowire.ConsumeBytes(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				r.Buffer = append([]byte(nil), v...)
+				continue
+			}
+		case 5:
+			if typ == protowire.VarintType {
+				v, n := protowire.ConsumeVarint(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				r.CloseFile = v != 0
+				continue
+			}
+		case 6:
+			if typ == protowire.VarintType {
+				v, n := protowire.ConsumeVarint(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				r.UploadImmediately = v != 0
+				continue
+			}
+		}
+		if n = protowire.ConsumeFieldValue(num, typ, b); n < 0 {
+			return protowire.ParseError(n)
+		}
+		b = b[n:]
+	}
+	return nil
+}
+
+type writeFileResult struct {
+	BytesWritten uint64
+}
+
+func (r writeFileResult) marshalWire() []byte {
+	var b []byte
+	if r.BytesWritten != 0 {
+		b = protowire.AppendTag(b, 1, protowire.VarintType)
+		b = protowire.AppendVarint(b, r.BytesWritten)
+	}
+	return b
+}
+
+func (r *writeFileResult) unmarshalWire(b []byte) error {
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return protowire.ParseError(n)
+		}
+		b = b[n:]
+		if num == 1 && typ == protowire.VarintType {
+			v, n := protowire.ConsumeVarint(b)
+			if n < 0 {
+				return protowire.ParseError(n)
+			}
+			b = b[n:]
+			r.BytesWritten = v
+			continue
+		}
+		if n = protowire.ConsumeFieldValue(num, typ, b); n < 0 {
+			return protowire.ParseError(n)
+		}
+		b = b[n:]
+	}
+	return nil
+}
+
+type closeFileRequest struct {
+	FileHandle        uint64
+	UploadImmediately bool
+}
+
+func (r closeFileRequest) marshalWire() []byte {
+	var b []byte
+	if r.FileHandle != 0 {
+		b = protowire.AppendTag(b, 1, protowire.VarintType)
+		b = protowire.AppendVarint(b, r.FileHandle)
+	}
+	if r.UploadImmediately {
+		b = protowire.AppendTag(b, 2, protowire.VarintType)
+		b = protowire.AppendVarint(b, 1)
+	}
+	return b
+}
+
+func (r *closeFileRequest) unmarshalWire(b []byte) error {
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return protowire.ParseError(n)
+		}
+		b = b[n:]
+		switch num {
+		case 1:
+			if typ == protowire.VarintType {
+				v, n := protowire.ConsumeVarint(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				r.FileHandle = v
+				continue
+			}
+		case 2:
+			if typ == protowire.VarintType {
+				v, n := protowire.ConsumeVarint(b)
+				if n < 0 {
+					return protowire.ParseError(n)
+				}
+				b = b[n:]
+				r.UploadImmediately = v != 0
+				continue
+			}
+		}
+		if n = protowire.ConsumeFieldValue(num, typ, b); n < 0 {
+			return protowire.ParseError(n)
+		}
+		b = b[n:]
+	}
+	return nil
+}

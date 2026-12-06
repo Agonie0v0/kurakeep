@@ -1,9 +1,11 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/deadblue/elevengo"
@@ -283,6 +285,117 @@ func (c *P115Client) Delete(ctx context.Context, ids []string, pacer *Pacer, wha
 		return wrapStopRun("115 删除文件失败", err)
 	}
 	return nil
+}
+
+// GetDownloadSource creates an authenticated 115 download ticket and captures media duration when available.
+func (c *P115Client) GetDownloadSource(ctx context.Context, fileID string, _ DownloadOptions) (*DownloadSource, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, &StopRunError{Message: "任务已取消", Err: ctx.Err()}
+	}
+	var f elevengo.File
+	if err := c.agent.FileGet(fileID, &f); err != nil {
+		return nil, wrapStopRun("115 获取文件属性失败: "+fileID, err)
+	}
+	if strings.TrimSpace(f.PickCode) == "" {
+		return nil, fmt.Errorf("115 文件缺少 PickCode: %s", fileID)
+	}
+	var ticket elevengo.DownloadTicket
+	if err := c.agent.DownloadCreateTicket(f.PickCode, &ticket); err != nil {
+		return nil, wrapStopRun("115 创建下载链接失败: "+f.Name, err)
+	}
+	if strings.TrimSpace(ticket.Url) == "" {
+		return nil, fmt.Errorf("115 未返回有效下载地址: %s", f.Name)
+	}
+	return &DownloadSource{
+		URL:      ticket.Url,
+		Headers:  ticket.Headers,
+		Duration: f.MediaDuration,
+	}, nil
+}
+
+// DownloadBytes downloads small files (such as bundled cover images) up to maxBytes from 115.
+func (c *P115Client) DownloadBytes(ctx context.Context, fileID string, maxBytes int64, opts DownloadOptions) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = 16 << 20
+	}
+	var f elevengo.File
+	if err := c.agent.FileGet(fileID, &f); err != nil {
+		return nil, wrapStopRun("115 获取文件属性失败: "+fileID, err)
+	}
+	if strings.TrimSpace(f.PickCode) == "" {
+		return nil, fmt.Errorf("115 文件缺少 PickCode: %s", fileID)
+	}
+
+	var ticket elevengo.DownloadTicket
+	if err := c.agent.DownloadCreateTicket(f.PickCode, &ticket); err == nil && strings.TrimSpace(ticket.Url) != "" {
+		if body, fetchErr := c.agent.Fetch(ticket.Url); fetchErr == nil {
+			defer body.Close()
+			data, readErr := io.ReadAll(io.LimitReader(body, maxBytes+1))
+			if readErr == nil && int64(len(data)) <= maxBytes {
+				return data, nil
+			}
+		}
+		if data, dlErr := fetchBytesWithHeaders(ctx, ticket.Url, ticket.Headers, maxBytes); dlErr == nil {
+			return data, nil
+		}
+	}
+
+	if imgURL, imgErr := c.agent.ImageGetUrl(f.PickCode); imgErr == nil && strings.TrimSpace(imgURL) != "" {
+		if body, fetchErr := c.agent.Fetch(imgURL); fetchErr == nil {
+			defer body.Close()
+			data, readErr := io.ReadAll(io.LimitReader(body, maxBytes+1))
+			if readErr != nil {
+				return nil, readErr
+			}
+			if int64(len(data)) > maxBytes {
+				return nil, fmt.Errorf("file size exceeds limit %d bytes", maxBytes)
+			}
+			return data, nil
+		}
+		return fetchBytesWithHeaders(ctx, imgURL, nil, maxBytes)
+	}
+	return nil, fmt.Errorf("115 下载文件内容失败: %s", fileID)
+}
+
+// UploadFile uploads a small cover file into parentDirID via 115 UploadSample, removing any prior duplicate first.
+func (c *P115Client) UploadFile(ctx context.Context, parentDirID, fileName string, data []byte, pacer *Pacer) (string, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return "", &StopRunError{Message: "任务已取消", Err: ctx.Err()}
+	}
+	pid := strings.TrimSpace(parentDirID)
+	if pid == "" || pid == "/" {
+		pid = "0"
+	}
+	fileName = strings.TrimSpace(fileName)
+	if fileName == "" {
+		return "", &StopRunError{Message: "上传文件名不能为空"}
+	}
+
+	if err := pacer.Act(ctx, "上传封面: "+fileName); err != nil {
+		return "", err
+	}
+	if pacer != nil && pacer.DryRun {
+		return "dry-run:" + pid + "/" + fileName, nil
+	}
+
+	// Avoid 115 auto-generating "poster (1).jpg" when updating covers in place.
+	if existing, err := c.ListDir(ctx, pid); err == nil {
+		var dupIDs []string
+		for _, e := range existing {
+			if !e.IsDir && e.Name == fileName {
+				dupIDs = append(dupIDs, e.ID)
+			}
+		}
+		if len(dupIDs) > 0 {
+			_ = c.agent.FileDelete(dupIDs)
+		}
+	}
+
+	fileID, err := c.agent.UploadSample(pid, fileName, int64(len(data)), bytes.NewReader(data))
+	if err != nil {
+		return "", wrapStopRun("115 上传文件失败: "+fileName, err)
+	}
+	return fileID, nil
 }
 
 func stripCookieQuotes(v string) string {

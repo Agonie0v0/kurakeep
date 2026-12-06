@@ -21,8 +21,12 @@ services:
       # 宿主机访问端口使用冷门高位端口 18218，避免与 NAS 常见服务（8080/8081）冲突
       - "18218:8080"
     volumes:
-      # 持久化 kurakeep.db（配置、词表、运行记录、入库历史、待确认队列、日志与会话密钥）
+      # 持久化 kurakeep.db（配置、词表、运行记录、入库历史、待确认队列、日志与会话密钥）及封面缓存
       - ./data:/data
+      # 【可选】开启 Web 面板「检查更新并一键拉取镜像重启替换容器」（零额外常驻容器，失败自动回滚）
+      # - /var/run/docker.sock:/var/run/docker.sock
+      # 【可选】如国产资源封面选择写入本地 CMS/STRM 目录（零网盘写风控），取消注释并填写你的国产 STRM 宿主机路径：
+      # - ./strm_cn:/strm_cn
 
   metatube:
     image: ghcr.io/metatube-community/metatube-server:latest

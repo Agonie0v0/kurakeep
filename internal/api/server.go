@@ -13,6 +13,7 @@ import (
 
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
+	"github.com/Agonie0v0/kurakeep/internal/updater"
 	"github.com/Agonie0v0/kurakeep/web"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -28,10 +29,20 @@ func WithInitialPassword(password string) ServerOption {
 	}
 }
 
+// WithUpdater overrides the self-update Manager (primarily for tests).
+func WithUpdater(mgr *updater.Manager) ServerOption {
+	return func(s *Server) {
+		if mgr != nil {
+			s.updater = mgr
+		}
+	}
+}
+
 // Server exposes the REST/SSE HTTP API and embedded SPA static assets.
 type Server struct {
 	db              *db.DB
 	engine          *engine.Engine
+	updater         *updater.Manager
 	auth            *AuthManager
 	router          chi.Router
 	initialPassword string
@@ -60,6 +71,16 @@ func NewServer(database *db.DB, eng *engine.Engine, opts ...ServerOption) (*Serv
 		return nil, err
 	}
 	s.auth = am
+	if s.updater == nil {
+		s.updater = updater.NewManager(
+			updater.WithFFmpegChecker(func() bool {
+				return s.engine.CoverService() != nil && s.engine.CoverService().FFmpegAvailable()
+			}),
+		)
+	}
+	s.updater.SetProgressCallback(func(st updater.UpdateState) {
+		s.engine.Hub().Publish("update", st)
+	})
 	s.router = s.buildRouter()
 	return s, nil
 }
@@ -117,6 +138,14 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/test/metatube", s.handleTestMetaTube)
 			priv.Get("/dirs", s.handleListDirs)
 			priv.Get("/metatube/image", s.handleMetaTubeImage)
+
+			priv.Get("/system/version", s.handleSystemVersion)
+			priv.Get("/system/update/check", s.handleCheckUpdate)
+			priv.Post("/system/update/apply", s.handleApplyUpdate)
+
+			priv.Get("/cover/{id}", s.handleGetHistoryCover)
+			priv.Post("/history/{id}/cover/capture", s.handleCaptureHistoryCover)
+			priv.Post("/history/{id}/cover/upload", s.handleUploadHistoryCover)
 		})
 
 		api.NotFound(func(w http.ResponseWriter, _ *http.Request) {

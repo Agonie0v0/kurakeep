@@ -6,6 +6,7 @@ require (
 	github.com/deadblue/elevengo v0.7.8
 	github.com/go-chi/chi/v5 v5.5.0
 	golang.org/x/crypto v0.45.0
+	golang.org/x/image v0.33.0
 	golang.org/x/text v0.31.0
 	google.golang.org/grpc v1.73.1
 	google.golang.org/protobuf v1.36.12

@@ -2,10 +2,12 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpCircle,
   Bot,
   CheckCircle2,
   FolderOpen,
   HardDrive,
+  Image as ImageIcon,
   KeyRound,
   Plus,
   Save,
@@ -27,13 +29,19 @@ import { api } from '../lib/api';
 import type {
   AppConfigPatch,
   BackendType,
+  CoverMode,
   MetaTubeTestResponse,
   OnScrapeFailPolicy,
   PublicAppConfig,
   StorageTestResponse,
+  SystemVersionInfo,
+  UpdateCheckResponse,
 } from '../types/api';
 
 interface SettingsPageProps {
+  versionInfo?: SystemVersionInfo | null;
+  updateCheck?: UpdateCheckResponse | null;
+  onOpenUpdate?: () => void;
   onConfigSaved?: () => void;
   onPasswordChanged?: () => void;
 }
@@ -46,6 +54,9 @@ type RouteFieldKey =
   | 'cn_library';
 
 export function SettingsPage({
+  versionInfo,
+  updateCheck,
+  onOpenUpdate,
   onConfigSaved,
   onPasswordChanged,
 }: SettingsPageProps) {
@@ -59,6 +70,7 @@ export function SettingsPage({
   const [cookies115Input, setCookies115Input] = useState('');
   const [metatubeTokenInput, setMetatubeTokenInput] = useState('');
   const [aiApiKeyInput, setAiApiKeyInput] = useState('');
+  const [capturePercentsText, setCapturePercentsText] = useState('15, 30, 50');
 
   // Provider chip input
   const [newProviderInput, setNewProviderInput] = useState('');
@@ -86,6 +98,9 @@ export function SettingsPage({
     try {
       const cfg = await api.getConfig();
       setConfig(cfg);
+      if (cfg.cover?.capture_percents?.length) {
+        setCapturePercentsText(cfg.cover.capture_percents.join(', '));
+      }
     } catch (err) {
       toast.error('加载系统配置失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -122,6 +137,10 @@ export function SettingsPage({
         model: cfg.ai.model,
         assist_jav_number: cfg.ai.assist_jav_number,
       },
+      cover: {
+        ...cfg.cover,
+        capture_percents: parseCapturePercents(capturePercentsText),
+      },
     };
 
     if (cd2TokenInput.trim() !== '') {
@@ -145,6 +164,9 @@ export function SettingsPage({
     try {
       const updated = await api.updateConfig(buildPatch(config));
       setConfig(updated);
+      if (updated.cover?.capture_percents?.length) {
+        setCapturePercentsText(updated.cover.capture_percents.join(', '));
+      }
       setCd2TokenInput('');
       setCookies115Input('');
       setMetatubeTokenInput('');
@@ -756,6 +778,177 @@ export function SettingsPage({
         </div>
       </Card>
 
+      {/* 3.5 CN Cover Generation */}
+      <Card
+        title={
+          <span className="flex items-center gap-2">
+            <ImageIcon className="h-4 w-4 text-[var(--brand)]" />
+            国产资源封面自动生成
+          </span>
+        }
+        subtitle="优先复用资源包内非广告图片，无可用图时通过 ffmpeg 远程分段抽帧生成 2:3 poster.jpg 与 16:9 fanart.jpg"
+        actions={
+          <Badge variant={versionInfo?.ffmpeg_available ? 'ok' : 'warn'}>
+            {versionInfo?.ffmpeg_available ? 'ffmpeg 已就绪' : 'ffmpeg 未就绪'}
+          </Badge>
+        }
+      >
+        <div className="space-y-4">
+          <ToggleSwitch
+            checked={config.cover.enabled}
+            onChange={(v) =>
+              setConfig({ ...config, cover: { ...config.cover, enabled: v } })
+            }
+            label="启用国产资源自动封面生成"
+            description="关闭后仅清洗目录与文件名，不提取或抽取封面图"
+          />
+
+          <div>
+            <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
+              封面输出保存位置 (cover.mode)
+            </label>
+            <div className="grid gap-2 md:grid-cols-3">
+              {(
+                [
+                  ['local_strm', '本地 STRM 目录（推荐）', '零网盘写操作与风控，秒级写入挂载目录'],
+                  ['cloud', '回传 115 / CD2 网盘目录', '封面与视频同目录存放，重装 Emby 不丢'],
+                  ['both', '本地 STRM + 网盘双写', '两处同步落盘，兼顾安全与网盘完整度'],
+                ] as Array<[CoverMode, string, string]>
+              ).map(([val, title, desc]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() =>
+                    setConfig({ ...config, cover: { ...config.cover, mode: val } })
+                  }
+                  className={`rounded-lg border p-3 text-left transition-colors ${
+                    config.cover.mode === val
+                      ? 'border-[var(--brand-soft-border)] bg-[var(--brand-soft)] text-[var(--brand)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">{title}</div>
+                  <div className="mt-0.5 text-[11px] opacity-80">{desc}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                本地 STRM 国产媒体根目录 (local_strm_root)
+              </label>
+              <input
+                type="text"
+                value={config.cover.local_strm_root}
+                onChange={(e) =>
+                  setConfig({
+                    ...config,
+                    cover: { ...config.cover, local_strm_root: e.target.value },
+                  })
+                }
+                placeholder="/strm_cn（需在 Compose 挂载宿主机 CMS 国产 STRM 目录）"
+                className="kk-input h-9 w-full px-3 font-mono text-xs"
+              />
+              <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                留空且模式为 local_strm 时仅保存在 WebUI 本地缓存用于预览
+              </p>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                ffmpeg 抽帧位置百分比 (1~95，逗号分隔)
+              </label>
+              <input
+                type="text"
+                value={capturePercentsText}
+                onChange={(e) => setCapturePercentsText(e.target.value)}
+                placeholder="15, 30, 50"
+                className="kk-input h-9 w-full px-3 font-mono text-xs"
+              />
+              <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                程序按顺序分段抓单帧（仅耗几 MB 流量），自动剔除黑屏并评分择优
+              </p>
+            </div>
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-3">
+            <ToggleSwitch
+              checked={config.cover.prefer_bundled_image}
+              onChange={(v) =>
+                setConfig({
+                  ...config,
+                  cover: { ...config.cover, prefer_bundled_image: v },
+                })
+              }
+              label="优先复用包内自带图片"
+              description="自动剔除二维码、推广横幅与小于 300px 杂图"
+            />
+            <ToggleSwitch
+              checked={config.cover.capture_enabled}
+              onChange={(v) =>
+                setConfig({
+                  ...config,
+                  cover: { ...config.cover, capture_enabled: v },
+                })
+              }
+              label="无可用图时启用远程抽帧"
+              description="通过 HTTP Range 按百分比抽取视频关键帧"
+            />
+            <ToggleSwitch
+              checked={config.cover.generate_fanart}
+              onChange={(v) =>
+                setConfig({
+                  ...config,
+                  cover: { ...config.cover, generate_fanart: v },
+                })
+              }
+              label="同时生成 16:9 fanart.jpg"
+              description="除 2:3 竖版 poster.jpg 外额外输出背景大图"
+            />
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                CD2 HTTP 访问地址覆盖 (可选，cd2_http_base_url)
+              </label>
+              <input
+                type="text"
+                value={config.cover.cd2_http_base_url}
+                onChange={(e) =>
+                  setConfig({
+                    ...config,
+                    cover: { ...config.cover, cd2_http_base_url: e.target.value },
+                  })
+                }
+                placeholder="留空则默认使用 http(s)://<cd2_address>"
+                className="kk-input h-9 w-full px-3 font-mono text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                本地 FUSE 挂载根目录覆盖 (可选，local_mount_prefix)
+              </label>
+              <input
+                type="text"
+                value={config.cover.local_mount_prefix}
+                onChange={(e) =>
+                  setConfig({
+                    ...config,
+                    cover: { ...config.cover, local_mount_prefix: e.target.value },
+                  })
+                }
+                placeholder="例如 /CloudNAS（存在对应文件时免 HTTP 直链零流量抽帧）"
+                className="kk-input h-9 w-full px-3 font-mono text-xs"
+              />
+            </div>
+          </div>
+        </div>
+      </Card>
+
       {/* 4. Risk Control & Scheduler */}
       <Card
         title={
@@ -1003,6 +1196,42 @@ export function SettingsPage({
         </form>
       </Card>
 
+      {/* 7. Version & Self-Update */}
+      <Card
+        title={
+          <span className="flex items-center gap-2">
+            <ArrowUpCircle className="h-4 w-4 text-[var(--brand)]" />
+            系统版本与在线更新
+          </span>
+        }
+        subtitle="支持从 GitHub 检查最新版本，挂载 /var/run/docker.sock 后可在面板一键拉取镜像并平滑切换"
+        actions={
+          <Button size="sm" variant="primary" onClick={onOpenUpdate}>
+            <ArrowUpCircle className="h-3.5 w-3.5" />
+            {updateCheck?.update_available ? '查看新版本并更新' : '检查更新 / 升级'}
+          </Button>
+        }
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="brand">
+              版本 {versionInfo?.current.version || 'dev'}
+            </Badge>
+            <Badge variant="neutral" className="font-mono">
+              Commit {versionInfo?.current.short_commit || 'none'}
+            </Badge>
+            <Badge variant={versionInfo?.can_self_update ? 'ok' : 'warn'}>
+              {versionInfo?.can_self_update
+                ? 'Docker Socket 自动更新可用'
+                : '仅命令行手动更新模式'}
+            </Badge>
+          </div>
+          <span className="tabular-nums text-[var(--text-muted)]">
+            构建时间：{versionInfo?.current.build_time || 'unknown'}
+          </span>
+        </div>
+      </Card>
+
       <DirPickerDialog
         open={pickerTarget !== null}
         title={pickerTarget ? `选择 ${pickerTarget.label}` : '选择目录'}
@@ -1041,4 +1270,18 @@ function NumberField({
       />
     </div>
   );
+}
+
+function parseCapturePercents(raw: string): number[] {
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const part of raw.split(/[,，\s]+/)) {
+    const num = Number.parseInt(part.trim(), 10);
+    if (!Number.isFinite(num) || num < 1 || num > 95 || seen.has(num)) {
+      continue;
+    }
+    seen.add(num);
+    out.push(num);
+  }
+  return out.length > 0 ? out : [15, 30, 50];
 }

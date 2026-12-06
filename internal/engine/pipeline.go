@@ -13,6 +13,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/ai"
 	"github.com/Agonie0v0/kurakeep/internal/cleaner"
 	"github.com/Agonie0v0/kurakeep/internal/config"
+	"github.com/Agonie0v0/kurakeep/internal/cover"
 	"github.com/Agonie0v0/kurakeep/internal/jav"
 	"github.com/Agonie0v0/kurakeep/internal/metatube"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
@@ -29,21 +30,22 @@ type fileMovePlan struct {
 }
 
 type resourcePlan struct {
-	MediaType  string
-	RelDir     string
-	TargetDir  string
-	Moves      []fileMovePlan
-	Junk       []storage.Entry
-	NoVideo    bool
-	Parsed     jav.ParseResult
-	Number     string
-	Suffix     string
-	Movie      *metatube.MovieInfo
-	Candidates []metatube.MovieSearchResult
-	ScrapeErr  string
-	CleanTitle string
-	AiUsed     bool
-	Reason     string
+	MediaType     string
+	RelDir        string
+	TargetDir     string
+	Moves         []fileMovePlan
+	Junk          []storage.Entry
+	BundledImages []storage.Entry
+	NoVideo       bool
+	Parsed        jav.ParseResult
+	Number        string
+	Suffix        string
+	Movie         *metatube.MovieInfo
+	Candidates    []metatube.MovieSearchResult
+	ScrapeErr     string
+	CleanTitle    string
+	AiUsed        bool
+	Reason        string
 }
 
 type scrapedPayload struct {
@@ -403,6 +405,7 @@ func buildCNPlan(
 	plan *resourcePlan,
 ) (*resourcePlan, error) {
 	plan.MediaType = mediaTypeCN
+	plan.BundledImages = cover.FilterBundledCandidates(files)
 
 	maxLen := cfg.Jav.MaxTitleLen
 	if maxLen <= 0 {

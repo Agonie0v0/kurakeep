@@ -7,6 +7,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -29,6 +32,11 @@ type mockCD2Server struct {
 	moved        []moveFileRequest
 	deleted      []multiFileRequest
 	failNext     string
+	downloadInfo map[string]downloadUrlPathInfo
+	uploaded     map[string][]byte
+	nextHandle   uint64
+	openHandles  map[uint64]string
+	openBuffers  map[uint64][]byte
 }
 
 func (m *mockCD2Server) checkAuth(ctx context.Context) error {
@@ -137,6 +145,91 @@ func (m *mockCD2Server) deleteFilesHandler(ctx context.Context, dec func(any) er
 	return &fileOperationResult{Success: true}, nil
 }
 
+func (m *mockCD2Server) getDownloadUrlPathHandler(ctx context.Context, dec func(any) error) (any, error) {
+	if err := m.checkAuth(ctx); err != nil {
+		return nil, err
+	}
+	var req getDownloadUrlPathRequest
+	if err := dec(&req); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	info, ok := m.downloadInfo[req.Path]
+	m.mu.Unlock()
+	if !ok {
+		return &downloadUrlPathInfo{DownloadURLPath: "/static/default.mp4", ExpiresIn: 3600}, nil
+	}
+	return &info, nil
+}
+
+func (m *mockCD2Server) createFileHandler(ctx context.Context, dec func(any) error) (any, error) {
+	if err := m.checkAuth(ctx); err != nil {
+		return nil, err
+	}
+	var req createFileRequest
+	if err := dec(&req); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.nextHandle++
+	h := m.nextHandle
+	if m.openHandles == nil {
+		m.openHandles = make(map[uint64]string)
+	}
+	if m.openBuffers == nil {
+		m.openBuffers = make(map[uint64][]byte)
+	}
+	m.openHandles[h] = joinCD2Path(req.ParentPath, req.FileName)
+	return &createFileResult{FileHandle: h}, nil
+}
+
+func (m *mockCD2Server) writeToFileHandler(ctx context.Context, dec func(any) error) (any, error) {
+	if err := m.checkAuth(ctx); err != nil {
+		return nil, err
+	}
+	var req writeFileRequest
+	if err := dec(&req); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	fullPath := m.openHandles[req.FileHandle]
+	buf := append(m.openBuffers[req.FileHandle], req.Buffer...)
+	m.openBuffers[req.FileHandle] = buf
+	if req.CloseFile && fullPath != "" {
+		if m.uploaded == nil {
+			m.uploaded = make(map[string][]byte)
+		}
+		m.uploaded[fullPath] = buf
+		delete(m.openHandles, req.FileHandle)
+		delete(m.openBuffers, req.FileHandle)
+	}
+	return &writeFileResult{BytesWritten: uint64(len(req.Buffer))}, nil
+}
+
+func (m *mockCD2Server) closeFileHandler(ctx context.Context, dec func(any) error) (any, error) {
+	if err := m.checkAuth(ctx); err != nil {
+		return nil, err
+	}
+	var req closeFileRequest
+	if err := dec(&req); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	fullPath := m.openHandles[req.FileHandle]
+	if fullPath != "" {
+		if m.uploaded == nil {
+			m.uploaded = make(map[string][]byte)
+		}
+		m.uploaded[fullPath] = m.openBuffers[req.FileHandle]
+		delete(m.openHandles, req.FileHandle)
+		delete(m.openBuffers, req.FileHandle)
+	}
+	return &fileOperationResult{Success: true}, nil
+}
+
 func startMockCD2Server(t *testing.T, srv *mockCD2Server) string {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -171,6 +264,30 @@ func startMockCD2Server(t *testing.T, srv *mockCD2Server) string {
 				MethodName: "DeleteFiles",
 				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
 					return srv.deleteFilesHandler(ctx, dec)
+				},
+			},
+			{
+				MethodName: "GetDownloadUrlPath",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					return srv.getDownloadUrlPathHandler(ctx, dec)
+				},
+			},
+			{
+				MethodName: "CreateFile",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					return srv.createFileHandler(ctx, dec)
+				},
+			},
+			{
+				MethodName: "WriteToFile",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					return srv.writeToFileHandler(ctx, dec)
+				},
+			},
+			{
+				MethodName: "CloseFile",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					return srv.closeFileHandler(ctx, dec)
 				},
 			},
 		},
@@ -676,5 +793,80 @@ func TestEnsureDirLiveAndDryRun(t *testing.T) {
 	defer srv.mu.Unlock()
 	if len(srv.created) != 1 || srv.created[0].ParentPath != "/jav/ExistingActor" || srv.created[0].FolderName != "SSIS-001 Title" {
 		t.Fatalf("unexpected created folders: %+v", srv.created)
+	}
+}
+
+func TestCd2ClientDownloadSourceAndUploadFile(t *testing.T) {
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Custom") != "ok" {
+			http.Error(w, "missing header", http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte("bundled-image-bytes"))
+	}))
+	defer httpSrv.Close()
+
+	srv := &mockCD2Server{
+		expectedAuth: "tok",
+		downloadInfo: map[string]downloadUrlPathInfo{
+			"/cn/test/cover.jpg": {
+				DownloadURLPath:   "/files/cover.jpg",
+				UserAgent:         "KuraKeepTest/1.0",
+				AdditionalHeaders: map[string]string{"X-Custom": "ok"},
+			},
+		},
+	}
+	addr := startMockCD2Server(t, srv)
+	client, err := NewCd2Client(addr, "tok")
+	if err != nil {
+		t.Fatalf("NewCd2Client error = %v", err)
+	}
+	defer client.Close()
+
+	ctx := context.Background()
+	opts := DownloadOptions{Cd2HttpBaseURL: httpSrv.URL}
+
+	// Verify wire round-trip and HTTP fetch with custom headers.
+	data, err := client.DownloadBytes(ctx, "/cn/test/cover.jpg", 1024, opts)
+	if err != nil {
+		t.Fatalf("DownloadBytes error = %v", err)
+	}
+	if string(data) != "bundled-image-bytes" {
+		t.Fatalf("DownloadBytes got %q", string(data))
+	}
+
+	// Verify local mount prefix shortcut avoids gRPC/HTTP when mounted file exists.
+	mountDir := t.TempDir()
+	localImg := filepath.Join(mountDir, "cn", "test", "cover.jpg")
+	if err := os.MkdirAll(filepath.Dir(localImg), 0o755); err != nil {
+		t.Fatalf("mkdir local mount: %v", err)
+	}
+	if err := os.WriteFile(localImg, []byte("local-fuse-bytes"), 0o644); err != nil {
+		t.Fatalf("write local file: %v", err)
+	}
+	localSrc, err := client.GetDownloadSource(ctx, "/cn/test/cover.jpg", DownloadOptions{LocalMountPrefix: mountDir})
+	if err != nil || localSrc.LocalPath != localImg {
+		t.Fatalf("expected LocalPath %q, got (%+v, %v)", localImg, localSrc, err)
+	}
+	localData, err := client.DownloadBytes(ctx, "/cn/test/cover.jpg", 1024, DownloadOptions{LocalMountPrefix: mountDir})
+	if err != nil || string(localData) != "local-fuse-bytes" {
+		t.Fatalf("local DownloadBytes = (%q, %v)", string(localData), err)
+	}
+
+	// Verify multi-chunk UploadFile via CreateFile + WriteToFile.
+	payload := bytes.Repeat([]byte("A"), cd2WriteChunkSize+123)
+	pacer := NewPacer(0, 0, 10, false, nil)
+	uploadedPath, err := client.UploadFile(ctx, "/cn/MovieTitle", "poster.jpg", payload, pacer)
+	if err != nil {
+		t.Fatalf("UploadFile error = %v", err)
+	}
+	if uploadedPath != "/cn/MovieTitle/poster.jpg" {
+		t.Fatalf("UploadFile path = %q", uploadedPath)
+	}
+	srv.mu.Lock()
+	gotUploaded := srv.uploaded["/cn/MovieTitle/poster.jpg"]
+	srv.mu.Unlock()
+	if !bytes.Equal(gotUploaded, payload) {
+		t.Fatalf("uploaded payload length = %d, want %d", len(gotUploaded), len(payload))
 	}
 }

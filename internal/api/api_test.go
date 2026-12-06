@@ -7,7 +7,11 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -782,5 +786,55 @@ func TestSandboxReviewHistoryExportDashboardSSEAndSPA(t *testing.T) {
 	_ = json.Unmarshal(batchRaw, &batchRes)
 	if batchRes.OK || batchRes.Approved != 1 || batchRes.Failed != 1 || len(batchRes.Errors) != 1 {
 		t.Fatalf("unexpected approve-batch result: %+v", batchRes)
+	}
+
+	// 9. System version & CN manual cover upload + retrieval endpoints
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/system/version", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"current"`) {
+		t.Fatalf("GET /api/system/version unexpected: status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// Fetch the ingested CN history ID created by step 8 above.
+	_, cnHistRaw := env.doJSON(t, http.MethodGet, "/api/history?media_type=cn&only_live=true", nil)
+	var cnHist struct {
+		Items []db.HistoryItem `json:"items"`
+	}
+	_ = json.Unmarshal(cnHistRaw, &cnHist)
+	if len(cnHist.Items) == 0 {
+		t.Fatalf("expected at least 1 CN history record")
+	}
+	cnID := cnHist.Items[0].ID
+
+	// Build a minimal valid JPEG and upload via multipart/form-data.
+	img := image.NewRGBA(image.Rect(0, 0, 320, 240))
+	for y := 0; y < 240; y++ {
+		for x := 0; x < 320; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: uint8(x % 255), G: uint8(y % 255), B: 120, A: 255})
+		}
+	}
+	var jpgBuf bytes.Buffer
+	_ = jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 85})
+
+	var bodyBuf bytes.Buffer
+	mw := multipart.NewWriter(&bodyBuf)
+	fw, _ := mw.CreateFormFile("file", "custom.jpg")
+	_, _ = fw.Write(jpgBuf.Bytes())
+	_ = mw.Close()
+
+	upReq, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("%s/api/history/%d/cover/upload", env.httpTS.URL, cnID), &bodyBuf)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upResp, err := env.client.Do(upReq)
+	if err != nil {
+		t.Fatalf("POST cover/upload error = %v", err)
+	}
+	upBody, _ := io.ReadAll(upResp.Body)
+	upResp.Body.Close()
+	if upResp.StatusCode != http.StatusOK || !strings.Contains(string(upBody), `"manual"`) {
+		t.Fatalf("POST cover/upload unexpected: status=%d body=%s", upResp.StatusCode, upBody)
+	}
+
+	resp, covBytes := env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/cover/%d", cnID), nil)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/jpeg" || len(covBytes) < 100 {
+		t.Fatalf("GET /api/cover/%d unexpected: status=%d ct=%q len=%d", cnID, resp.StatusCode, resp.Header.Get("Content-Type"), len(covBytes))
 	}
 }

@@ -14,6 +14,9 @@ import type {
   SandboxResultItem,
   StorageTestResponse,
   SystemStatus,
+  SystemVersionInfo,
+  UpdateCheckResponse,
+  UpdateState,
   WordsConfig,
 } from '../types/api';
 
@@ -37,7 +40,7 @@ async function request<T>(
   options: { skipUnauthorized?: boolean } = {},
 ): Promise<T> {
   const headers = new Headers(init.headers);
-  if (init.body && !headers.has('Content-Type')) {
+  if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
   const res = await fetch(path, {
@@ -211,7 +214,46 @@ export const api = {
     request<MetaTubeTestResponse>('/api/test/metatube', { method: 'POST' }),
   listDirs: (ref = '') =>
     request<DirListResponse>(`/api/dirs?ref=${encodeURIComponent(ref)}`),
+
+  // System Version & Self-Update
+  getVersion: () => request<SystemVersionInfo>('/api/system/version'),
+  checkUpdate: (force = false) =>
+    request<UpdateCheckResponse>(`/api/system/update/check?force=${force ? 'true' : 'false'}`),
+  applyUpdate: (force = false) =>
+    request<{ ok: boolean; state: UpdateState }>('/api/system/update/apply', {
+      method: 'POST',
+      body: JSON.stringify({ force }),
+    }),
+
+  // CN Cover Management
+  captureHistoryCover: (id: number, timestamp_sec?: number) =>
+    request<{ ok: boolean; item: HistoryItem }>(`/api/history/${id}/cover/capture`, {
+      method: 'POST',
+      body: JSON.stringify(
+        timestamp_sec !== undefined && !Number.isNaN(timestamp_sec)
+          ? { timestamp_sec }
+          : {},
+      ),
+    }),
+  uploadHistoryCoverFile: (id: number, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request<{ ok: boolean; item: HistoryItem }>(`/api/history/${id}/cover/upload`, {
+      method: 'POST',
+      body: fd,
+    });
+  },
+  uploadHistoryCoverUrl: (id: number, image_url: string) =>
+    request<{ ok: boolean; item: HistoryItem }>(`/api/history/${id}/cover/upload`, {
+      method: 'POST',
+      body: JSON.stringify({ image_url }),
+    }),
 };
+
+export function buildCnCoverUrl(id: number, bust?: string | number): string {
+  const base = `/api/cover/${id}`;
+  return bust !== undefined && bust !== '' ? `${base}?v=${encodeURIComponent(String(bust))}` : base;
+}
 
 export function buildMetaTubeImageUrl(
   provider?: string,
