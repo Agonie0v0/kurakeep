@@ -1,0 +1,300 @@
+package storage
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"path"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/config"
+)
+
+// DefaultMaxCollectDepth is the default maximum subdirectory depth when collecting a resource.
+const DefaultMaxCollectDepth = 6
+
+// Entry describes a file or directory on a remote cloud storage backend.
+type Entry struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	IsDir bool   `json:"is_dir"`
+	Size  int64  `json:"size"`
+	Mtime int64  `json:"mtime"`
+}
+
+// Client abstracts remote file operations across CloudDrive2 and 115 backends.
+type Client interface {
+	BackendName() string
+	TestConnection(ctx context.Context) error
+	ResolveDir(ctx context.Context, ref string) (string, error)
+	ListDir(ctx context.Context, dirID string) ([]Entry, error)
+	Mkdir(ctx context.Context, parentID, name string, pacer *Pacer) (string, error)
+	Rename(ctx context.Context, id, newName string, pacer *Pacer) error
+	Move(ctx context.Context, id, targetDirID string, pacer *Pacer) error
+	Delete(ctx context.Context, ids []string, pacer *Pacer, what string) error
+}
+
+// StopRunError signals a fatal storage/rate-limit/cancellation error that must abort the current run.
+type StopRunError struct {
+	Message string
+	Err     error
+}
+
+// Error implements the error interface.
+func (e *StopRunError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Message != "" && e.Err != nil {
+		return fmt.Sprintf("%s: %v", e.Message, e.Err)
+	}
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return "run stopped"
+}
+
+// Unwrap exposes the underlying error cause if present.
+func (e *StopRunError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+func wrapStopRun(msg string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var stopErr *StopRunError
+	if errors.As(err, &stopErr) {
+		return err
+	}
+	return &StopRunError{Message: msg, Err: err}
+}
+
+// Pacer enforces per-run operation caps, random cooldown delays, and cancellation checks.
+type Pacer struct {
+	DelayMin time.Duration
+	DelayMax time.Duration
+	MaxOps   int
+	DryRun   bool
+	OnOp     func(ops, maxOps int, what string, sleeping bool)
+
+	mu  sync.Mutex
+	ops int
+}
+
+// NewPacer constructs a Pacer with explicit delay, cap, dry-run flag, and callback.
+func NewPacer(delayMin, delayMax time.Duration, maxOps int, dryRun bool, onOp func(ops, maxOps int, what string, sleeping bool)) *Pacer {
+	return &Pacer{
+		DelayMin: delayMin,
+		DelayMax: delayMax,
+		MaxOps:   maxOps,
+		DryRun:   dryRun,
+		OnOp:     onOp,
+	}
+}
+
+// NewPacerFromConfig creates a Pacer configured from EngineConfig.
+func NewPacerFromConfig(cfg config.EngineConfig, dryRun bool, onOp func(ops, maxOps int, what string, sleeping bool)) *Pacer {
+	return &Pacer{
+		DelayMin: time.Duration(cfg.OpDelayMinSec) * time.Second,
+		DelayMax: time.Duration(cfg.OpDelayMaxSec) * time.Second,
+		MaxOps:   cfg.MaxOpsPerRun,
+		DryRun:   dryRun,
+		OnOp:     onOp,
+	}
+}
+
+// Ops returns the number of operations recorded so far.
+func (p *Pacer) Ops() int {
+	if p == nil {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ops
+}
+
+// Act checks cancellation and op limits, emits OnOp, and sleeps in [DelayMin, DelayMax] when not dry-run.
+func (p *Pacer) Act(ctx context.Context, what string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return &StopRunError{Message: "任务已取消", Err: err}
+	}
+	if p == nil {
+		return nil
+	}
+
+	p.mu.Lock()
+	if p.MaxOps > 0 && p.ops >= p.MaxOps {
+		maxOps := p.MaxOps
+		p.mu.Unlock()
+		return &StopRunError{
+			Message: fmt.Sprintf("操作次数已达上限 (%d/%d): %s", maxOps, maxOps, what),
+		}
+	}
+	p.ops++
+	ops := p.ops
+	maxOps := p.MaxOps
+	dryRun := p.DryRun
+	delayMin := p.DelayMin
+	delayMax := p.DelayMax
+	onOp := p.OnOp
+	p.mu.Unlock()
+
+	var delay time.Duration
+	if !dryRun {
+		if delayMin < 0 {
+			delayMin = 0
+		}
+		if delayMax < delayMin {
+			delayMax = delayMin
+		}
+		if delayMax > delayMin {
+			span := int64(delayMax - delayMin)
+			delay = delayMin + time.Duration(rand.Int64N(span+1))
+		} else {
+			delay = delayMin
+		}
+	}
+
+	sleeping := !dryRun && delay > 0
+	if onOp != nil {
+		onOp(ops, maxOps, what, sleeping)
+	}
+
+	if sleeping {
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return &StopRunError{Message: "限速等待被取消", Err: ctx.Err()}
+		case <-timer.C:
+		}
+	}
+	return nil
+}
+
+// CollectResource recursively collects all file entries under entry up to maxDepth subdirectories.
+// When maxDepth <= 0, DefaultMaxCollectDepth (6) is used.
+func CollectResource(ctx context.Context, c Client, entry Entry, maxDepth int) ([]Entry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, &StopRunError{Message: "收集资源已取消", Err: err}
+	}
+	if maxDepth <= 0 {
+		maxDepth = DefaultMaxCollectDepth
+	}
+	if !entry.IsDir {
+		return []Entry{entry}, nil
+	}
+	if c == nil {
+		return nil, &StopRunError{Message: "storage client is nil"}
+	}
+
+	var files []Entry
+	var walk func(dirID string, depth int) error
+	walk = func(dirID string, depth int) error {
+		if err := ctx.Err(); err != nil {
+			return &StopRunError{Message: "收集资源已取消", Err: err}
+		}
+		if depth > maxDepth {
+			return &StopRunError{
+				Message: fmt.Sprintf("目录嵌套超过最大深度 %d: %s", maxDepth, entry.Name),
+			}
+		}
+		children, err := c.ListDir(ctx, dirID)
+		if err != nil {
+			return wrapStopRun("列举目录失败: "+dirID, err)
+		}
+		for _, child := range children {
+			if child.IsDir {
+				if err := walk(child.ID, depth+1); err != nil {
+					return err
+				}
+				continue
+			}
+			files = append(files, child)
+		}
+		return nil
+	}
+
+	if err := walk(entry.ID, 0); err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+// EnsureDir resolves or creates a nested relative path under parentID.
+func EnsureDir(ctx context.Context, c Client, parentID, relPath string, pacer *Pacer) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if c == nil {
+		return "", &StopRunError{Message: "storage client is nil"}
+	}
+	cleaned := path.Clean(strings.ReplaceAll(strings.TrimSpace(relPath), `\`, "/"))
+	cleaned = strings.Trim(cleaned, "/")
+	if cleaned == "" || cleaned == "." {
+		return parentID, nil
+	}
+
+	curID := parentID
+	dryCreated := false
+	for _, seg := range strings.Split(cleaned, "/") {
+		seg = strings.TrimSpace(seg)
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		if !dryCreated {
+			entries, err := c.ListDir(ctx, curID)
+			if err != nil {
+				return "", wrapStopRun("检查目标目录失败: "+seg, err)
+			}
+			foundID := ""
+			for _, e := range entries {
+				if e.IsDir && e.Name == seg {
+					foundID = e.ID
+					break
+				}
+			}
+			if foundID != "" {
+				curID = foundID
+				continue
+			}
+		}
+		nextID, err := c.Mkdir(ctx, curID, seg, pacer)
+		if err != nil {
+			return "", err
+		}
+		curID = nextID
+		if pacer != nil && pacer.DryRun {
+			dryCreated = true
+		}
+	}
+	return curID, nil
+}
+
+// NewClientFromConfig constructs the configured storage Client implementation.
+func NewClientFromConfig(cfg config.AppConfig) (Client, error) {
+	switch strings.ToLower(strings.TrimSpace(cfg.Backend)) {
+	case config.Backend115:
+		return NewP115Client(cfg.Cookies115)
+	case config.BackendCD2, "":
+		return NewCd2Client(cfg.Cd2Address, cfg.Cd2Token)
+	default:
+		return nil, &StopRunError{Message: fmt.Sprintf("不支持的存储后端: %s", cfg.Backend)}
+	}
+}

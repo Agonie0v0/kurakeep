@@ -1,0 +1,217 @@
+package metatube
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/config"
+)
+
+func TestClientScrapeByNumberRankingAndTranslate(t *testing.T) {
+	var authHeader string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHeader = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/providers":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": ProvidersInfo{
+					ActorProviders: map[string]string{"GFRIENDS": "1.0"},
+					MovieProviders: map[string]string{"FANZA": "1.0", "JAVDB": "1.0"},
+				},
+			})
+		case "/v1/movies/search":
+			if got := r.URL.Query().Get("q"); got != "SSIS-001" {
+				t.Errorf("search q = %q, want SSIS-001", got)
+			}
+			if got := r.URL.Query().Get("fallback"); got != "true" {
+				t.Errorf("search fallback = %q, want true", got)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []MovieSearchResult{
+					{ID: "db-1", Number: "SSIS-001", Title: "DB Title", Provider: "JAVDB", Score: 9.5},
+					{ID: "ssis00001", Number: "SSIS-001", Title: "日本語タイトル", Provider: "FANZA", Score: 9.0},
+					{ID: "other", Number: "SSIS-0010", Title: "Partial", Provider: "FANZA", Score: 10.0},
+				},
+			})
+		case "/v1/movies/FANZA/ssis00001":
+			if r.URL.Query().Get("lazy") != "true" {
+				t.Errorf("lazy = %q, want true", r.URL.Query().Get("lazy"))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": MovieInfo{
+					ID:          "ssis00001",
+					Number:      "SSIS-001",
+					Title:       "日本語タイトル",
+					Provider:    "FANZA",
+					Actors:      []string{"三上悠亜"},
+					Maker:       "S1 NO.1 STYLE",
+					ReleaseDate: "2023-05-01T00:00:00Z",
+				},
+			})
+		case "/v1/translate":
+			if r.URL.Query().Get("to") != "zh-CN" {
+				t.Errorf("translate to = %q, want zh-CN", r.URL.Query().Get("to"))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]string{
+					"from":            "ja",
+					"to":              "zh-CN",
+					"translated_text": "中文翻译标题",
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := config.DefaultConfig().MetaTube
+	cfg.BaseURL = srv.URL
+	cfg.Token = "secret-token"
+	client := NewClientFromConfig(cfg)
+
+	prov, err := client.TestConnection(context.Background())
+	if err != nil {
+		t.Fatalf("TestConnection failed: %v", err)
+	}
+	if authHeader != "Bearer secret-token" {
+		t.Errorf("Authorization = %q, want Bearer secret-token", authHeader)
+	}
+	if prov.MovieProviders["FANZA"] != "1.0" {
+		t.Errorf("unexpected providers: %+v", prov)
+	}
+
+	res, err := client.ScrapeByNumber(context.Background(), "SSIS-001", cfg)
+	if err != nil {
+		t.Fatalf("ScrapeByNumber failed: %v", err)
+	}
+	if res.Movie.Provider != "FANZA" || res.Movie.ID != "ssis00001" {
+		t.Errorf("selected movie = %s/%s, want FANZA/ssis00001", res.Movie.Provider, res.Movie.ID)
+	}
+	if res.Movie.Title != "中文翻译标题" {
+		t.Errorf("translated title = %q, want 中文翻译标题", res.Movie.Title)
+	}
+	if len(res.Candidates) != 3 {
+		t.Fatalf("candidates len = %d, want 3", len(res.Candidates))
+	}
+	if res.Candidates[0].Provider != "FANZA" || res.Candidates[1].Provider != "JAVDB" || res.Candidates[2].Number != "SSIS-0010" {
+		t.Errorf("candidates ranking unexpected: %+v", res.Candidates)
+	}
+}
+
+func TestTranslateFailureDoesNotBreakMetadata(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/movies/search":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []MovieSearchResult{
+					{ID: "abp123", Number: "ABP-123", Title: "Original JP", Provider: "JAVBUS"},
+				},
+			})
+		case "/v1/movies/JAVBUS/abp123":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": MovieInfo{
+					ID:       "abp123",
+					Number:   "ABP-123",
+					Title:    "Original JP",
+					Provider: "JAVBUS",
+				},
+			})
+		case "/v1/translate":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":{"code":500,"message":"translator down"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := config.DefaultConfig().MetaTube
+	cfg.BaseURL = srv.URL
+	cfg.TranslateTitle = true
+	client := NewClientFromConfig(cfg)
+
+	res, err := client.ScrapeByNumber(context.Background(), "ABP-123", cfg)
+	if err != nil {
+		t.Fatalf("expected non-fatal translate error, got %v", err)
+	}
+	if res.Movie.Title != "Original JP" {
+		t.Errorf("title = %q, want Original JP", res.Movie.Title)
+	}
+}
+
+func TestScrapeSpecificAndNotFoundAndFetchImage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v1/movies/search":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []MovieSearchResult{}})
+		case r.URL.Path == "/v1/movies/JAVDB/id-99":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": MovieInfo{ID: "id-99", Number: "IPX-099", Title: "Specific Title", Provider: "JAVDB"},
+			})
+		case r.URL.Path == "/v1/images/primary/FANZA/ssis00001":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xE0})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := config.DefaultConfig().MetaTube
+	cfg.BaseURL = srv.URL
+	cfg.TranslateTitle = false
+	client := NewClientFromConfig(cfg)
+
+	_, err := client.ScrapeByNumber(context.Background(), "NONE-999", cfg)
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+
+	info, err := client.ScrapeSpecific(context.Background(), "JAVDB", "id-99", cfg)
+	if err != nil {
+		t.Fatalf("ScrapeSpecific failed: %v", err)
+	}
+	if info.Number != "IPX-099" || info.Title != "Specific Title" {
+		t.Errorf("ScrapeSpecific mismatch: %+v", info)
+	}
+
+	img, ct, err := client.FetchImage(context.Background(), "primary", "FANZA", "ssis00001")
+	if err != nil {
+		t.Fatalf("FetchImage failed: %v", err)
+	}
+	if ct != "image/jpeg" || len(img) != 4 {
+		t.Errorf("FetchImage = (%d bytes, %q), want (4 bytes, image/jpeg)", len(img), ct)
+	}
+}
+
+func TestClientTimeoutAndHTTPError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/providers") {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"code":401,"message":"invalid token"}}`))
+			return
+		}
+		time.Sleep(150 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "", 50*time.Millisecond)
+	_, err := c.TestConnection(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "invalid token") {
+		t.Errorf("expected invalid token error, got %v", err)
+	}
+
+	_, err = c.SearchMovies(context.Background(), "SSIS-001", "", true)
+	if err == nil {
+		t.Fatal("expected timeout error")
+	}
+}

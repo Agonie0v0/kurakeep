@@ -1,0 +1,168 @@
+package api
+
+import (
+	"database/sql"
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/engine"
+	"github.com/go-chi/chi/v5"
+)
+
+func (s *Server) handleListReview(w http.ResponseWriter, r *http.Request) {
+	status := "pending"
+	if r.URL.Query().Has("status") {
+		status = r.URL.Query().Get("status")
+	}
+	items, err := s.db.ListReviewItems(r.Context(), status)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if items == nil {
+		items = []db.ReviewItem{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleScanReview(w http.ResponseWriter, r *http.Request) {
+	scanned, items, err := s.engine.ScanToWorkbench(r.Context())
+	if err != nil {
+		if errors.Is(err, engine.ErrNotConfigured) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if items == nil {
+		items = []db.ReviewItem{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"scanned": scanned,
+		"items":   items,
+	})
+}
+
+func (s *Server) handleRescrapeReview(w http.ResponseWriter, r *http.Request) {
+	id, err := parseReviewID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的条目 ID")
+		return
+	}
+	var req struct {
+		Number   string `json:"number"`
+		Type     string `json:"type"`
+		Provider string `json:"provider"`
+		MovieID  string `json:"movie_id"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+
+	updated, err := s.engine.RescrapeReviewItem(r.Context(), id, req.Number, req.Type, req.Provider, req.MovieID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "待确认条目不存在")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleApproveReview(w http.ResponseWriter, r *http.Request) {
+	id, err := parseReviewID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的条目 ID")
+		return
+	}
+	var req struct {
+		DryRun *bool `json:"dry_run"`
+	}
+	if err := readOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	dryRun := false
+	if req.DryRun != nil {
+		dryRun = *req.DryRun
+	}
+
+	rec, err := s.engine.ApproveReviewItem(r.Context(), id, dryRun)
+	if err != nil {
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			writeError(w, http.StatusNotFound, "待确认条目不存在")
+		case errors.Is(err, engine.ErrAlreadyRunning):
+			writeError(w, http.StatusConflict, err.Error())
+		case errors.Is(err, engine.ErrNotConfigured):
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			writeError(w, http.StatusBadRequest, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"record": rec,
+	})
+}
+
+func (s *Server) handleDismissReview(w http.ResponseWriter, r *http.Request) {
+	id, err := parseReviewID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的条目 ID")
+		return
+	}
+	if err := s.engine.DismissReviewItem(r.Context(), id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "待确认条目不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleApproveReviewBatch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs    []int64 `json:"ids"`
+		DryRun *bool   `json:"dry_run"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if len(req.IDs) == 0 {
+		writeError(w, http.StatusBadRequest, "ids 不能为空")
+		return
+	}
+	dryRun := false
+	if req.DryRun != nil {
+		dryRun = *req.DryRun
+	}
+
+	approved, failed, errs := s.engine.ApproveReviewBatch(r.Context(), req.IDs, dryRun)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       failed == 0,
+		"approved": approved,
+		"failed":   failed,
+		"errors":   errs,
+	})
+}
+
+func parseReviewID(r *http.Request) (int64, error) {
+	raw := chi.URLParam(r, "id")
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, errors.New("invalid id")
+	}
+	return id, nil
+}

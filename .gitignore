@@ -1,5 +1,10 @@
-__pycache__/
-*.pyc
-config/
-config.json
+bin/
+data/
+/config/
+/config.json
+frontend/node_modules/
+*.db
+*.db-shm
+*.db-wal
+*.exe
 *.log

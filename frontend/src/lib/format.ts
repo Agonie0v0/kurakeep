@@ -1,0 +1,230 @@
+import type {
+  MovieInfo,
+  MovieSearchResult,
+  ReviewItem,
+  ScrapeResultPayload,
+} from '../types/api';
+
+export function isTruthyFlag(val: boolean | number | undefined | null): boolean {
+  return val === true || val === 1;
+}
+
+export function formatTimestamp(ts: number | string | null | undefined): string {
+  if (ts === null || ts === undefined || ts === '' || ts === 0) return '—';
+  let date: Date;
+  if (typeof ts === 'number') {
+    const ms = ts < 1e12 ? ts * 1000 : ts;
+    date = new Date(ms);
+  } else {
+    const num = Number(ts);
+    if (!Number.isNaN(num) && /^\d+$/.test(ts.trim())) {
+      const ms = num < 1e12 ? num * 1000 : num;
+      date = new Date(ms);
+    } else {
+      date = new Date(ts);
+    }
+  }
+  if (Number.isNaN(date.getTime())) return String(ts);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+export function formatShortTime(ts: number | string | null | undefined): string {
+  const full = formatTimestamp(ts);
+  if (full === '—' || full.length < 19) return full;
+  return full.slice(5);
+}
+
+export function formatDuration(
+  start: number | string | null | undefined,
+  end: number | string | null | undefined,
+): string {
+  const toMs = (v: number | string | null | undefined): number | null => {
+    if (v === null || v === undefined || v === '' || v === 0) return null;
+    if (typeof v === 'number') return v < 1e12 ? v * 1000 : v;
+    const n = Number(v);
+    if (!Number.isNaN(n) && /^\d+$/.test(v.trim())) return n < 1e12 ? n * 1000 : n;
+    const parsed = Date.parse(v);
+    return Number.isNaN(parsed) ? null : parsed;
+  };
+  const s = toMs(start);
+  const e = toMs(end);
+  if (s === null || e === null || e < s) return '—';
+  const sec = Math.round((e - s) / 1000);
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return `${m}m ${rem}s`;
+}
+
+export function formatBytes(bytes: number | undefined | null): string {
+  if (bytes === undefined || bytes === null || Number.isNaN(bytes) || bytes <= 0) {
+    return '—';
+  }
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+}
+
+export function safeParseJsonArray<T = string>(
+  raw: T[] | string | undefined | null,
+): T[] {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as T[]) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+export interface NormalizedReviewData {
+  effectiveType: 'jav' | 'cn';
+  effectiveNumber: string;
+  files: Array<{ name: string; size?: number; is_dir?: boolean }>;
+  previewFiles: string[];
+  deletedFiles: string[];
+  movie: MovieInfo | null;
+  candidates: MovieSearchResult[];
+  hasChineseSub: boolean;
+  isUncensored: boolean;
+  partBadges: string[];
+}
+
+export function normalizeReviewItem(item: ReviewItem): NormalizedReviewData {
+  const rawType = (item.manual_type || item.detected_type || 'jav').toLowerCase();
+  const effectiveType: 'jav' | 'cn' = rawType === 'cn' ? 'cn' : 'jav';
+  const effectiveNumber = (item.manual_number || item.detected_number || '').trim();
+
+  const rawFiles = item.files ?? safeParseJsonArray(item.files_json);
+  const files = rawFiles.map((f) =>
+    typeof f === 'string'
+      ? { name: f }
+      : { name: f.name || '', size: f.size, is_dir: f.is_dir },
+  );
+
+  const previewFiles =
+    item.preview_files ?? safeParseJsonArray<string>(item.preview_files_json);
+  const deletedFiles =
+    item.deleted_files ?? safeParseJsonArray<string>(item.deleted_files_json);
+
+  let scraped: ScrapeResultPayload | null = item.scraped ?? null;
+  if (!scraped && typeof item.scraped_json === 'string' && item.scraped_json.trim() !== '') {
+    try {
+      scraped = JSON.parse(item.scraped_json) as ScrapeResultPayload;
+    } catch {
+      scraped = null;
+    }
+  }
+
+  let movie: MovieInfo | null = null;
+  if (scraped?.movie) {
+    movie = scraped.movie;
+  } else if (scraped && (scraped.title || scraped.id || scraped.number)) {
+    movie = {
+      id: scraped.id ?? '',
+      number: scraped.number ?? effectiveNumber,
+      title: scraped.title ?? '',
+      provider: scraped.provider ?? '',
+      actors: scraped.actors ?? [],
+      thumb_url: scraped.thumb_url,
+      cover_url: scraped.cover_url,
+      release_date: scraped.release_date,
+    };
+  }
+
+  const candidates = Array.isArray(scraped?.candidates) ? scraped.candidates : [];
+
+  const suffixUpper = (item.jav_suffix || '').toUpperCase();
+  const hasChineseSub =
+    item.has_chinese_sub === true || suffixUpper.includes('C');
+  const isUncensored =
+    item.is_uncensored === true || suffixUpper.includes('U');
+
+  const partBadges: string[] = [];
+  if (item.part_label) {
+    partBadges.push(item.part_label);
+  } else {
+    const partMatch = new Set<string>();
+    for (const pf of previewFiles) {
+      const m = pf.match(/-(CD\d+)/i);
+      if (m?.[1]) partMatch.add(m[1].toUpperCase());
+    }
+    partBadges.push(...partMatch);
+  }
+
+  return {
+    effectiveType,
+    effectiveNumber,
+    files,
+    previewFiles,
+    deletedFiles,
+    movie,
+    candidates,
+    hasChineseSub,
+    isUncensored,
+    partBadges,
+  };
+}
+
+export function actionLabel(action: string): string {
+  switch (action) {
+    case 'ingested':
+      return '已入库';
+    case 'dry_run':
+      return '预演模拟';
+    case 'review':
+      return '待确认';
+    case 'skipped':
+      return '已跳过';
+    case 'dismissed':
+      return '已忽略';
+    case 'error':
+      return '异常';
+    default:
+      return action || '未知';
+  }
+}
+
+export function phaseLabel(phase: string): string {
+  switch (phase) {
+    case 'idle':
+    case '':
+      return '空闲';
+    case 'scanning':
+      return '扫描目录';
+    case 'scraping':
+      return '刮削元数据';
+    case 'organizing':
+      return '云端整理';
+    case 'cleaning':
+      return '清理垃圾';
+    case 'cancelling':
+      return '正在中止';
+    default:
+      return phase;
+  }
+}
+
+export function routeHintLabel(hint: string): string {
+  switch (hint) {
+    case 'mixed':
+      return '混合收件箱';
+    case 'jav':
+      return '日区收件箱';
+    case 'cn':
+      return '国产收件箱';
+    default:
+      return hint || '默认路由';
+  }
+}
