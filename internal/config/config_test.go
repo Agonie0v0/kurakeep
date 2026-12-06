@@ -46,23 +46,23 @@ func TestDefaultConfigAndWords(t *testing.T) {
 	if len(words.AdWords) != 33 {
 		t.Fatalf("expected 33 ad_words, got %d", len(words.AdWords))
 	}
-	if len(words.BracketHints) != len(words.AdWords)+7 {
-		t.Fatalf("expected bracket_hints to contain all ad_words + 7 extras, got %d", len(words.BracketHints))
+	if len(words.BracketHints) < len(words.AdWords)+7 {
+		t.Fatalf("expected bracket_hints to contain all ad_words + extras, got %d", len(words.BracketHints))
 	}
-	if len(words.TechTokens) != 19 {
-		t.Fatalf("expected 19 tech_tokens, got %d", len(words.TechTokens))
+	if len(words.TechTokens) < 19 {
+		t.Fatalf("expected at least 19 tech_tokens, got %d", len(words.TechTokens))
 	}
 	for _, must := range []string{"永久地址", "威尼斯人", "搬运工"} {
 		if !slices.Contains(words.AdWords, must) {
 			t.Fatalf("missing ad word %q", must)
 		}
 	}
-	for _, must := range []string{"论坛", ".com", ".cc"} {
+	for _, must := range []string{"论坛", ".com", ".cc", ".la"} {
 		if !slices.Contains(words.BracketHints, must) {
 			t.Fatalf("missing bracket hint %q", must)
 		}
 	}
-	for _, must := range []string{"1080p", "hevc", "未删减版", "无水印版"} {
+	for _, must := range []string{"1080p", "hevc", "未删减版", "无水印版", "60帧率", "修复版"} {
 		if !slices.Contains(words.TechTokens, must) {
 			t.Fatalf("missing tech token %q", must)
 		}
@@ -142,7 +142,8 @@ func TestNormalize(t *testing.T) {
 	if cfg.Engine.PollSeconds != 1800 || cfg.Engine.MinVideoMB != 50 || cfg.Engine.OpDelayMinSec != 12 || cfg.Engine.OpDelayMaxSec != 12 || cfg.Engine.MaxOpsPerRun != 60 || cfg.Engine.MaxItemsPerRun != 20 || cfg.Engine.SettleMinutes != 10 {
 		t.Fatalf("unexpected normalized Engine config: %+v", cfg.Engine)
 	}
-	if len(cfg.Words.AdWords) != 33 || len(cfg.Words.BracketHints) != 40 || len(cfg.Words.TechTokens) != 19 {
+	defWords := DefaultWords()
+	if len(cfg.Words.AdWords) != len(defWords.AdWords) || len(cfg.Words.BracketHints) != len(defWords.BracketHints) || len(cfg.Words.TechTokens) != len(defWords.TechTokens) {
 		t.Fatalf("expected default words populated on zero config")
 	}
 }
@@ -204,8 +205,8 @@ func TestApplyUpdatePreservesSecretsAndPartialFields(t *testing.T) {
 	if !slices.Equal(cfg.Words.AdWords, []string{"广告词A", "广告词B"}) {
 		t.Fatalf("unexpected ad_words after patch: %v", cfg.Words.AdWords)
 	}
-	if len(cfg.Words.TechTokens) != 19 {
-		t.Fatalf("expected untouched tech_tokens, got %d", len(cfg.Words.TechTokens))
+	if len(cfg.Words.TechTokens) != len(DefaultWords().TechTokens) {
+		t.Fatalf("expected untouched tech_tokens (%d), got %d", len(DefaultWords().TechTokens), len(cfg.Words.TechTokens))
 	}
 
 	// Non-empty secret patch updates only that secret.

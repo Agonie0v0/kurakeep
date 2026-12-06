@@ -123,3 +123,64 @@ func TestPickMainVideo(t *testing.T) {
 		t.Fatalf("expected nil when no video meets minSizeBytes, got %+v", none)
 	}
 }
+
+func TestCleanTitleRealWorldNoisyCases(t *testing.T) {
+	// Deliberately use a minimal legacy WordsConfig (empty custom lists) to verify built-in rules
+	// protect deployments whose SQLite DB still holds older word lists.
+	legacyWords := config.WordsConfig{
+		AdWords:      []string{"永久地址"},
+		BracketHints: []string{"论坛"},
+		TechTokens:   []string{"1080p"},
+	}
+
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "user reported 98T.la + short date + promo + 4K修复版60帧率",
+			raw:  "www.98T.la@3月11日新作日理万机女房东-娜娜（4K修复版60帧率）.mp4",
+			want: "03-11 日理万机女房东 娜娜",
+		},
+		{
+			name: "hhd800 + full date + promo bracket + 1080P高清60帧无水印版",
+			raw:  "hhd800.com@2024.05.01【最新首发】糖心Vlog-小猫咪的日常(1080P高清60帧无水印版).mp4",
+			want: "2024-05-01 糖心Vlog 小猫咪的日常",
+		},
+		{
+			name: "domain in bracket + 重磅新作 + AI修复4K高码率",
+			raw:  "【98堂最新地址 sehuatang.org】重磅新作 玩偶姐姐 森林第一集 [AI修复4K高码率].mkv",
+			want: "玩偶姐姐 森林第一集",
+		},
+		{
+			name: "91porn.cc@ + CJK full date + 原画无删减60FPS",
+			raw:  "91porn.cc@极品女神 2025年02月14日 情人节特辑 (原画无删减60FPS).mp4",
+			want: "2025-02-14 极品女神 情人节特辑",
+		},
+		{
+			name: "leading @tag + short date 号 + 蓝光120帧补帧版",
+			raw:  "98T@3月5号最新首发 娜娜 温泉旅行（蓝光120帧补帧版）.mp4",
+			want: "03-05 娜娜 温泉旅行",
+		},
+		{
+			name: "full date present ignores trailing month-day and preserves middle semantic words",
+			raw:  "2024.05.01 娜娜3月特辑 女房东独家秘闻.mp4",
+			want: "2024-05-01 娜娜3月特辑 女房东独家秘闻",
+		},
+		{
+			name: "AI4K adjacent and nested promo prefixes",
+			raw:  "abc123.fun@最新 独家 玩偶姐姐（AI4K重制版）.mp4",
+			want: "玩偶姐姐",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := CleanTitle(tc.raw, 60, legacyWords)
+			if got != tc.want {
+				t.Errorf("CleanTitle(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}

@@ -222,13 +222,14 @@ var defaultAdWords = []string{
 }
 
 var defaultBracketExtraHints = []string{
-	"论坛", "社区", "发布", "官网", ".com", ".net", ".cc",
+	"论坛", "社区", "发布", "官网", ".com", ".net", ".cc", ".la", ".tv", ".org", ".vip", ".xyz", ".top",
 }
 
 var defaultTechTokens = []string{
 	"1080p", "720p", "2160p", "480p", "4k", "2k", "x264", "x265",
-	"h264", "h265", "hevc", "avc", "aac", "60fps", "高清版", "超清版",
-	"完整版", "未删减版", "无水印版",
+	"h264", "h265", "hevc", "avc", "aac", "60fps", "60帧", "60帧率", "120帧",
+	"高清版", "超清版", "完整版", "未删减版", "未删减", "无水印版", "无水印",
+	"修复版", "AI修复", "高码率", "蓝光", "原画", "国语中字",
 }
 
 // DefaultWords returns a fresh copy of the built-in v1 CN cleaning word lists.

@@ -52,8 +52,8 @@ const sep = `[\s._\-\[\]()【】（）{}「」『』@,/\\|+~～!！?？]`
 
 var (
 	urlRe           = regexp.MustCompile(`(?i)https?://[^\s\]\)】）}]+`)
-	domainAtRe      = regexp.MustCompile(`(?i)(?:^|` + sep + `)(?:www\.)?[a-z0-9][a-z0-9\-]{0,30}\.(?:com|net|cc|tv|org|io|vip|xyz|top|cn|jp|me|co|la|to|ws|info|club|site|one|app|live|us|si|tw|hk|uk|de|ru|pw|gg|ai|bz|fm|sx)\s*@`)
-	domainGeneralRe = regexp.MustCompile(`(?i)(?:^|` + sep + `)(?:www\.[a-z0-9][a-z0-9\-]{0,30}\.[a-z]{2,8}|[a-z0-9][a-z0-9\-]{0,30}\.(?:com|net|cc|tv|org|io|vip|xyz|top|info|club|site|one|app|live|biz|pro|la|to|ws|pw|gg|sx|fm|bz|si|me))(?:/[^\s\]\)】）}]*)?(?:$|` + sep + `)`)
+	domainAtRe      = regexp.MustCompile(`(?i)(?:^|` + sep + `)(?:https?://)?(?:www\.)?[a-z0-9][a-z0-9.\-]{0,40}\.[a-z]{2,10}\s*@`)
+	domainGeneralRe = regexp.MustCompile(`(?i)(?:^|` + sep + `)(?:www\.[a-z0-9][a-z0-9\-]{0,30}\.[a-z]{2,10}|[a-z0-9][a-z0-9\-]{0,30}\.(?:com|net|cc|tv|org|io|vip|xyz|top|info|club|site|one|app|live|biz|pro|la|to|ws|pw|gg|sx|fm|bz|si|me|im|su|fun|icu|cyou|shop|work|link|online|space|world|tech|pub|moe|ac|sh))(?:/[^\s\]\)】）}]*)?(?:$|` + sep + `)`)
 
 	// Tech tokens & dimensions stripped so codes like H264 / X265 / 1080p never look like JAV numbers.
 	techTokenRe = regexp.MustCompile(`(?i)(^|` + sep + `)(?:480[pi]|720[pi]|1080[pi]|2160[pi]|4320[pi]|4k|2k|8k|60fps|30fps|120fps|[xh]\.?26[45]|hevc|avc|aac|ac3|dts|flac|fhd|uhd|hdr10?|dvdrip|bdrip|webrip|web-?dl|bluray|hdtv|hdrip|10bit|8bit|remux|mp4|mkv|avi|mov|wmv|flv|s\d{1,2}e\d{1,4}|\d{3,4}x\d{3,4})($|` + sep + `)`)
