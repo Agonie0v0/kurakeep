@@ -309,6 +309,28 @@ func TestParseNameCorpus(t *testing.T) {
 			wantJAV:  false,
 			wantConf: "low",
 		},
+		{
+			name:       "uncommon TLD watermark www.98T.la@ before JAV code",
+			raw:        "www.98T.la@SSIS-001.mp4",
+			wantJAV:    true,
+			wantNumber: "SSIS-001",
+			wantConf:   "high",
+		},
+		{
+			name:       "uncommon TLD watermark abc999.icu@ before JAV code with -C",
+			raw:        "abc999.icu@IPX-123-C.mp4",
+			wantJAV:    true,
+			wantNumber: "IPX-123",
+			wantSub:    true,
+			wantSuffix: "-C",
+			wantConf:   "high",
+		},
+		{
+			name:     "uncommon TLD watermark www.98T.la@ before CN video",
+			raw:      "www.98T.la@3月11日新作日理万机女房东-娜娜（4K修复版60帧率）.mp4",
+			wantJAV:  false,
+			wantConf: "low",
+		},
 	}
 
 	for _, tc := range tests {
