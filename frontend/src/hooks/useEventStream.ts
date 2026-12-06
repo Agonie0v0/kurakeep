@@ -1,21 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
-import type { LogEntry, SystemStatus } from '../types/api';
+import type { LogEntry, SystemStatus, UpdateState } from '../types/api';
 
 interface UseEventStreamOptions {
   enabled: boolean;
   onStatus?: (status: SystemStatus) => void;
   onLog?: (log: LogEntry) => void;
+  onUpdate?: (state: UpdateState) => void;
 }
 
-export function useEventStream({ enabled, onStatus, onLog }: UseEventStreamOptions) {
+export function useEventStream({ enabled, onStatus, onLog, onUpdate }: UseEventStreamOptions) {
   const [connected, setConnected] = useState(false);
   const [lastPingAt, setLastPingAt] = useState<number | null>(null);
 
   const onStatusRef = useRef(onStatus);
   const onLogRef = useRef(onLog);
+  const onUpdateRef = useRef(onUpdate);
   onStatusRef.current = onStatus;
   onLogRef.current = onLog;
+  onUpdateRef.current = onUpdate;
 
   useEffect(() => {
     if (!enabled) {
@@ -60,6 +63,16 @@ export function useEventStream({ enabled, onStatus, onLog }: UseEventStreamOptio
         try {
           const parsed = JSON.parse((ev as MessageEvent).data) as LogEntry;
           onLogRef.current?.(parsed);
+        } catch {
+          // ignore malformed payload
+        }
+      });
+
+      es.addEventListener('update', (ev) => {
+        if (cancelled) return;
+        try {
+          const parsed = JSON.parse((ev as MessageEvent).data) as UpdateState;
+          onUpdateRef.current?.(parsed);
         } catch {
           // ignore malformed payload
         }

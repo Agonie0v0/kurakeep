@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AppShell } from './components/AppShell';
 import { ToastProvider, useToast } from './components/Toast';
+import { UpdateModal } from './components/UpdateModal';
 import { Skeleton } from './components/ui';
 import { useEventStream } from './hooks/useEventStream';
 import { useTheme } from './hooks/useTheme';
@@ -13,7 +14,14 @@ import { SandboxPage } from './pages/SandboxPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TasksPage } from './pages/TasksPage';
 import { WorkbenchPage } from './pages/WorkbenchPage';
-import type { LogEntry, NavPage, SystemStatus } from './types/api';
+import type {
+  LogEntry,
+  NavPage,
+  SystemStatus,
+  SystemVersionInfo,
+  UpdateCheckResponse,
+  UpdateState,
+} from './types/api';
 
 const VALID_PAGES: NavPage[] = [
   'overview',
@@ -42,6 +50,10 @@ function AppContent() {
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
   const [liveLogs, setLiveLogs] = useState<LogEntry[]>([]);
+  const [versionInfo, setVersionInfo] = useState<SystemVersionInfo | null>(null);
+  const [updateCheck, setUpdateCheck] = useState<UpdateCheckResponse | null>(null);
+  const [liveUpdateState, setLiveUpdateState] = useState<UpdateState | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
 
   const navigate = useCallback((next: NavPage) => {
     setPage(next);
@@ -73,12 +85,15 @@ function AppContent() {
       setAuthenticated(me.authenticated);
       setDefaultPassword(me.default_password);
       if (me.authenticated) {
-        const [st, rev] = await Promise.all([
+        const [st, rev, ver] = await Promise.all([
           api.getStatus().catch(() => null),
           api.listReview('pending').catch(() => ({ items: [] })),
+          api.getVersion().catch(() => null),
         ]);
         if (st) setStatus(st);
         setPendingCount(Array.isArray(rev.items) ? rev.items.length : 0);
+        if (ver) setVersionInfo(ver);
+        void api.checkUpdate(false).then(setUpdateCheck).catch(() => {});
       }
     } catch {
       setAuthenticated(false);
@@ -99,10 +114,15 @@ function AppContent() {
     setLiveLogs((prev) => [...prev.slice(-299), entry]);
   }, []);
 
+  const handleUpdateEvent = useCallback((state: UpdateState) => {
+    setLiveUpdateState(state);
+  }, []);
+
   const { connected: sseConnected } = useEventStream({
     enabled: authenticated,
     onStatus: handleStatusEvent,
     onLog: handleLogEvent,
+    onUpdate: handleUpdateEvent,
   });
 
   const handleTriggerRun = useCallback(
@@ -172,19 +192,23 @@ function AppContent() {
   }
 
   return (
-    <AppShell
-      currentPage={page}
-      onNavigate={navigate}
-      status={status}
-      pendingCount={pendingCount}
-      sseConnected={sseConnected}
-      defaultPassword={defaultPassword}
-      theme={theme}
-      onToggleTheme={toggleTheme}
-      onTriggerRun={handleTriggerRun}
-      onCancelRun={handleCancelRun}
-      onLogout={handleLogout}
-    >
+    <>
+      <AppShell
+        currentPage={page}
+        onNavigate={navigate}
+        status={status}
+        pendingCount={pendingCount}
+        sseConnected={sseConnected}
+        defaultPassword={defaultPassword}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onTriggerRun={handleTriggerRun}
+        onCancelRun={handleCancelRun}
+        onLogout={handleLogout}
+        versionInfo={versionInfo}
+        updateCheck={updateCheck}
+        onOpenUpdate={() => setUpdateModalOpen(true)}
+      >
       {page === 'overview' ? (
         <OverviewPage
           liveStatus={status}
@@ -215,6 +239,9 @@ function AppContent() {
 
       {page === 'settings' ? (
         <SettingsPage
+          versionInfo={versionInfo}
+          updateCheck={updateCheck}
+          onOpenUpdate={() => setUpdateModalOpen(true)}
           onConfigSaved={() => {
             void api.getStatus().then(setStatus).catch(() => {});
           }}
@@ -224,6 +251,16 @@ function AppContent() {
         />
       ) : null}
     </AppShell>
+      <UpdateModal
+        open={updateModalOpen}
+        onClose={() => setUpdateModalOpen(false)}
+        versionInfo={versionInfo}
+        checkResult={updateCheck}
+        liveUpdateState={liveUpdateState}
+        onCheckResult={setUpdateCheck}
+        onVersionInfo={setVersionInfo}
+      />
+    </>
   );
 }
 

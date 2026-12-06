@@ -495,3 +495,72 @@ func TestLogsQueryAndPruning(t *testing.T) {
 		t.Fatalf("QueryLogs(WARN) mismatch: %+v", warns)
 	}
 }
+
+func TestLegacyHistoryMigrationAndCoverUpdate(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "kurakeep.db")
+
+	// Simulate an existing NAS database created BEFORE cover columns were introduced.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy sqlite: %v", err)
+	}
+	_, err = rawDB.Exec(`
+		CREATE TABLE history (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			run_id INTEGER NOT NULL DEFAULT 0,
+			ts INTEGER NOT NULL DEFAULT 0,
+			dry_run INTEGER NOT NULL DEFAULT 0,
+			media_type TEXT NOT NULL DEFAULT '',
+			action TEXT NOT NULL DEFAULT '',
+			original_name TEXT NOT NULL DEFAULT '',
+			source_path TEXT NOT NULL DEFAULT '',
+			jav_number TEXT NOT NULL DEFAULT '',
+			jav_provider TEXT NOT NULL DEFAULT '',
+			jav_id TEXT NOT NULL DEFAULT '',
+			jav_title TEXT NOT NULL DEFAULT '',
+			jav_actors TEXT NOT NULL DEFAULT '[]',
+			jav_cover_url TEXT NOT NULL DEFAULT '',
+			jav_suffix TEXT NOT NULL DEFAULT '',
+			target_dir TEXT NOT NULL DEFAULT '',
+			kept_files TEXT NOT NULL DEFAULT '[]',
+			deleted_files TEXT NOT NULL DEFAULT '[]',
+			ai_used INTEGER NOT NULL DEFAULT 0,
+			message TEXT NOT NULL DEFAULT ''
+		);
+		INSERT INTO history (run_id, ts, dry_run, media_type, action, original_name, target_dir, kept_files)
+		VALUES (1, 1700000000, 0, 'cn', 'ingested', 'legacy.mp4', '/cn/legacy', '["legacy.mp4"]');
+	`)
+	if err != nil {
+		rawDB.Close()
+		t.Fatalf("seed legacy table: %v", err)
+	}
+	rawDB.Close()
+
+	// Opening via db.Open must add missing columns idempotently and read legacy row cleanly.
+	database, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open(migrated) error = %v", err)
+	}
+	defer database.Close()
+
+	ctx := context.Background()
+	item, err := database.GetHistory(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetHistory(1) after migration error = %v", err)
+	}
+	if item.OriginalName != "legacy.mp4" || item.CoverFile != "" || item.CoverSource != "" {
+		t.Fatalf("unexpected migrated item: %+v", item)
+	}
+
+	if err := database.UpdateHistoryCover(ctx, 1, "h_1_poster.jpg", "manual"); err != nil {
+		t.Fatalf("UpdateHistoryCover error = %v", err)
+	}
+	updated, err := database.GetHistory(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetHistory(1) after update error = %v", err)
+	}
+	if updated.CoverFile != "h_1_poster.jpg" || updated.CoverSource != "manual" {
+		t.Fatalf("expected updated cover fields, got %+v", updated)
+	}
+}

@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Film } from 'lucide-react';
 import { buildMetaTubeImageUrl } from '../lib/api';
 
 interface CoverThumbProps {
+  src?: string | null;
   provider?: string;
   movieId?: string;
   kind?: 'primary' | 'thumb' | 'backdrop';
@@ -11,14 +12,19 @@ interface CoverThumbProps {
 }
 
 export function CoverThumb({
+  src: directSrc,
   provider,
   movieId,
   kind = 'thumb',
   alt = '封面缩略图',
   className = 'h-16 w-24',
 }: CoverThumbProps) {
+  const src = directSrc ?? buildMetaTubeImageUrl(provider, movieId, kind);
   const [failed, setFailed] = useState(false);
-  const src = buildMetaTubeImageUrl(provider, movieId, kind);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (!src || failed) {
     return (

@@ -7,10 +7,11 @@ import {
   RefreshCw,
   Search,
 } from 'lucide-react';
+import { CoverThumb } from '../components/CoverThumb';
 import { HistoryDetailDrawer } from '../components/HistoryDetailDrawer';
 import { useToast } from '../components/Toast';
 import { Badge, Button, Card, EmptyState, Skeleton } from '../components/ui';
-import { api } from '../lib/api';
+import { api, buildCnCoverUrl } from '../lib/api';
 import {
   actionLabel,
   formatShortTime,
@@ -280,14 +281,32 @@ export function HistoryPage() {
                           </div>
                         </td>
                         <td className="max-w-xs px-3 py-3">
-                          <p className="truncate font-medium text-[var(--text-primary)]">
-                            {item.jav_title || item.original_name}
-                          </p>
-                          {item.jav_title ? (
-                            <p className="truncate font-mono text-[11px] text-[var(--text-muted)]">
-                              {item.original_name}
-                            </p>
-                          ) : null}
+                          <div className="flex items-center gap-2.5">
+                            {isJav && item.jav_provider && item.jav_id ? (
+                              <CoverThumb
+                                provider={item.jav_provider}
+                                movieId={item.jav_id}
+                                kind="thumb"
+                                className="h-10 w-14"
+                              />
+                            ) : !isJav && item.cover_file ? (
+                              <CoverThumb
+                                src={buildCnCoverUrl(item.id, item.cover_file)}
+                                alt={item.jav_title || item.original_name}
+                                className="h-10 w-14"
+                              />
+                            ) : null}
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate font-medium text-[var(--text-primary)]">
+                                {item.jav_title || item.original_name}
+                              </p>
+                              {item.jav_title ? (
+                                <p className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                                  {item.original_name}
+                                </p>
+                              ) : null}
+                            </div>
+                          </div>
                         </td>
                         <td className="max-w-xs px-3 py-3 font-mono text-[var(--brand)]">
                           <span className="block truncate">
@@ -337,7 +356,14 @@ export function HistoryPage() {
         )}
       </Card>
 
-      <HistoryDetailDrawer item={selected} onClose={() => setSelected(null)} />
+      <HistoryDetailDrawer
+        item={selected}
+        onClose={() => setSelected(null)}
+        onItemUpdated={(updated) => {
+          setSelected(updated);
+          setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
+        }}
+      />
     </div>
   );
 }

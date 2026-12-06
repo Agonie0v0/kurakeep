@@ -1,13 +1,19 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -35,6 +41,8 @@ type mockStorage struct {
 	mu          sync.Mutex
 	backend     string // "cd2" or "115"
 	nodes       map[string]*mockNode
+	blobs       map[string][]byte
+	sources     map[string]*storage.DownloadSource
 	seq         int
 	connErr     error
 	mkdirCalls  []string
@@ -320,6 +328,59 @@ func (m *mockStorage) Delete(ctx context.Context, ids []string, pacer *storage.P
 		deleteRec(id)
 	}
 	return nil
+}
+
+func (m *mockStorage) setBlob(fileID string, data []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.blobs == nil {
+		m.blobs = make(map[string][]byte)
+	}
+	m.blobs[fileID] = slices.Clone(data)
+}
+
+func (m *mockStorage) GetDownloadSource(_ context.Context, fileID string, _ storage.DownloadOptions) (*storage.DownloadSource, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sources != nil {
+		if src, ok := m.sources[fileID]; ok {
+			return src, nil
+		}
+	}
+	return nil, errors.New("no mock download source")
+}
+
+func (m *mockStorage) DownloadBytes(_ context.Context, fileID string, _ int64, _ storage.DownloadOptions) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.blobs != nil {
+		if b, ok := m.blobs[fileID]; ok {
+			return slices.Clone(b), nil
+		}
+	}
+	return nil, errors.New("no mock blob")
+}
+
+func (m *mockStorage) UploadFile(ctx context.Context, parentDirID, fileName string, data []byte, pacer *storage.Pacer) (string, error) {
+	if err := pacer.Act(ctx, "upload:"+fileName); err != nil {
+		return "", err
+	}
+	if pacer != nil && pacer.DryRun {
+		return joinCD2ChildPath(parentDirID, fileName), nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id := fmt.Sprintf("upload-%d", m.seq+1)
+	m.seq++
+	if m.backend == config.BackendCD2 {
+		id = joinCD2ChildPath(parentDirID, fileName)
+	}
+	m.nodes[id] = &mockNode{id: id, parentID: parentDirID, name: fileName, isDir: false, size: int64(len(data))}
+	if m.blobs == nil {
+		m.blobs = make(map[string][]byte)
+	}
+	m.blobs[id] = slices.Clone(data)
+	return id, nil
 }
 
 // --- Test Helpers ---
@@ -1215,5 +1276,116 @@ func TestSandboxFolderSerialPaths(t *testing.T) {
 	}
 	if results[2].TargetFile != "SSIS-001-C-CD1.mp4" || results[3].TargetFile != "SSIS-001-C-CD2.mp4" {
 		t.Errorf("sandbox JAV parts = %q, %q", results[2].TargetFile, results[3].TargetFile)
+	}
+}
+
+func makeEngineTestJPEG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, color.RGBA{
+				R: uint8((x * 255) / max(1, w)),
+				G: uint8((y * 255) / max(1, h)),
+				B: uint8((x + y) % 255),
+				A: 255,
+			})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatalf("encode test jpeg: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestCnBundledCoverLocalStrmCloudUploadAndManualReplace(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	settledMtime := now.Add(-30 * time.Minute).Unix()
+
+	database := newTestDB(t)
+	ms := newMockStorage(config.BackendCD2)
+	cnInbox := ms.ensurePath("/downloads/cn")
+	ms.ensurePath("/media/cn")
+
+	strmRoot := t.TempDir()
+	dir := ms.addDir(cnInbox, "98t.la@高清国产剧情测试", settledMtime)
+	ms.addFile(dir, "main.mp4", 400*1024*1024, settledMtime)
+	qrImg := ms.addFile(dir, "扫码加群二维码.jpg", 80*1024, settledMtime)
+	ms.setBlob(qrImg, makeEngineTestJPEG(t, 600, 600))
+	posterImg := ms.addFile(dir, "poster.jpg", 120*1024, settledMtime)
+	ms.setBlob(posterImg, makeEngineTestJPEG(t, 800, 600))
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.BackendCD2
+	cfg.Cd2Address = "127.0.0.1:19798"
+	cfg.Cd2Token = "tok"
+	cfg.CnInbox = "/downloads/cn"
+	cfg.CnLibrary = "/media/cn"
+	cfg.Engine.DryRun = false
+	cfg.Cover = config.CoverConfig{
+		Enabled:            true,
+		Mode:               config.CoverModeBoth,
+		LocalStrmRoot:      strmRoot,
+		PreferBundledImage: true,
+		CaptureEnabled:     false,
+		CapturePercents:    []int{15, 30, 50},
+		GenerateFanart:     true,
+	}
+	if err := database.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("SaveConfig error = %v", err)
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+		WithNowFunc(func() time.Time { return now }),
+		WithOpDelayOverride(0, 0),
+	)
+
+	rec, err := eng.RunOnce(context.Background(), nil, "manual")
+	if err != nil {
+		t.Fatalf("RunOnce error = %v", err)
+	}
+	if rec.CnCount != 1 {
+		t.Fatalf("expected CnCount=1, got %+v", rec)
+	}
+
+	// Verify local STRM cover files exist (CleanTitle strips domain and "高清").
+	localPoster := filepath.Join(strmRoot, "国产剧情测试", "poster.jpg")
+	localFanart := filepath.Join(strmRoot, "国产剧情测试", "fanart.jpg")
+	if _, err := os.Stat(localPoster); err != nil {
+		t.Fatalf("expected local STRM poster at %s: %v", localPoster, err)
+	}
+	if _, err := os.Stat(localFanart); err != nil {
+		t.Fatalf("expected local STRM fanart at %s: %v", localFanart, err)
+	}
+
+	// Verify cloud folder received poster.jpg & fanart.jpg along with video.
+	cloudFiles := testNames(ms.listChildrenByPath("/media/cn/国产剧情测试"))
+	wantCloud := []string{"fanart.jpg", "poster.jpg", "国产剧情测试.mp4"}
+	if !slices.Equal(cloudFiles, wantCloud) {
+		t.Fatalf("cloud target files = %v, want %v", cloudFiles, wantCloud)
+	}
+
+	// Verify history metadata recorded cover_file & cover_source="bundled".
+	items, _, err := database.QueryHistory(context.Background(), db.HistoryFilter{MediaType: "cn"})
+	if err != nil || len(items) != 1 {
+		t.Fatalf("QueryHistory = (%d, %v)", len(items), err)
+	}
+	if items[0].CoverSource != "bundled" || items[0].CoverFile == "" || items[0].PrimaryFileID == "" {
+		t.Fatalf("unexpected history cover fields: %+v", items[0])
+	}
+
+	// Verify GET cache bytes + manual UploadHistoryCover replacement.
+	cachedBytes, err := eng.GetHistoryCoverBytes(context.Background(), items[0].ID)
+	if err != nil || len(cachedBytes) == 0 {
+		t.Fatalf("GetHistoryCoverBytes error = %v", err)
+	}
+	updated, err := eng.UploadHistoryCover(context.Background(), items[0].ID, makeEngineTestJPEG(t, 640, 480))
+	if err != nil {
+		t.Fatalf("UploadHistoryCover error = %v", err)
+	}
+	if updated.CoverSource != "manual" || updated.CoverFile == "" {
+		t.Fatalf("expected CoverSource=manual after upload, got %+v", updated)
 	}
 }

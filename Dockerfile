@@ -21,6 +21,9 @@ FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS backend-builder
 
 ARG TARGETOS
 ARG TARGETARCH
+ARG VERSION=dev
+ARG COMMIT=none
+ARG BUILD_TIME=unknown
 
 ENV CGO_ENABLED=0
 
@@ -36,19 +39,20 @@ COPY --from=frontend-builder /src/web/dist ./web/dist
 
 RUN MAIN_PKG="./cmd/kurakeep"; \
     if [ ! -d "$MAIN_PKG" ]; then MAIN_PKG="./cmd/..."; fi; \
-    GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w" -o /out/kurakeep "$MAIN_PKG"
+    GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH}" go build -trimpath \
+      -ldflags="-s -w -X 'github.com/Agonie0v0/kurakeep/internal/version.Version=${VERSION}' -X 'github.com/Agonie0v0/kurakeep/internal/version.Commit=${COMMIT}' -X 'github.com/Agonie0v0/kurakeep/internal/version.BuildTime=${BUILD_TIME}'" \
+      -o /out/kurakeep "$MAIN_PKG"
 
 # Stage 3: 最小化运行时镜像
 FROM alpine:3.21
 
-RUN apk add --no-cache ca-certificates tzdata && \
+RUN apk add --no-cache ca-certificates tzdata ffmpeg && \
     mkdir -p /data
 
 COPY --from=backend-builder /out/kurakeep /usr/local/bin/kurakeep
 
 ENV KURAKEEP_DATA_DIR=/data \
     KURAKEEP_PORT=8080 \
-    KURAKEEP_PASSWORD=kurakeep \
     TZ=Asia/Shanghai
 
 VOLUME /data

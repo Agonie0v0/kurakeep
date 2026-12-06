@@ -9,9 +9,11 @@
 ## 核心定位
 
 - **双存储后端**：原生支持 **CloudDrive2 gRPC（推荐）** 与 **115 Cookie 直连**（基于 `elevengo`），全程仅操作网盘元数据（重命名 / 移动 / 回收站），**不下载、不上传视频文件**。
-- **国产智能洗名**：内置三词表清洗流水线（广告词、括号引流整段丢弃、技术参数词）、日期前置与主视频体积筛选，可选接入 OpenAI 兼容 **AI 顾问** 辅助选片与润色。
+- **国产极简洗名与序号批量命名**：内置三词表清洗流水线（网址前缀、广告词、括号引流、技术参数与日期信息），支持提取文件夹关键词并批量重命名 `01/02/P3/第1集` 等纯序号子文件；可选接入 OpenAI 兼容 **AI 顾问** 辅助选片与润色。
+- **国产资源自动封面**：自动复用资源包内非广告合规图片（过滤二维码/横幅），无可用图时通过内置 `ffmpeg` 对视频直链/CD2 远程多帧抽帧评分择优（仅耗数 MB 流量），输出 `2:3` `poster.jpg` 与 `16:9` `fanart.jpg`，同时支持写入本地 STRM 目录或上传回 115/CD2 网盘，并可在面板预览、指定秒数重抽或本地/URL 替换。
+- **Web 面板在线更新**：直接检查 GitHub 最新版本与提交日志；挂载 `/var/run/docker.sock` 后可从面板实时查看拉取进度并通过自举临时容器平滑替换升级（失败自动回滚）。
 - **日区番号解析 + MetaTube Sidecar 刮削**：内置多模式番号正则引擎与多数据源刮削（FANZA / JAVBUS / JAVDB / MGS / FC2 / HEYZO / 1Pondo / Caribbeancom 等），自动翻译标题并按模板归档。
-- **轻量高性能单容器**：后端采用 Go 1.24 + 纯 Go SQLite（`modernc.org/sqlite`，`CGO_ENABLED=0`），通过 `//go:embed` 将 React 19 + Tailwind CSS v4 前端直接内嵌进单个可执行文件，Docker 镜像基于 `alpine:3.21`，资源占用极低。
+- **轻量高性能单容器**：后端采用 Go 1.24 + 纯 Go SQLite（`modernc.org/sqlite`，`CGO_ENABLED=0`），通过 `//go:embed` 将 React 19 + Tailwind CSS v4 前端直接内嵌进单个可执行文件，Docker 镜像基于 `alpine:3.21` 并内置 `ffmpeg`。
 
 ---
 
@@ -87,6 +89,10 @@ services:
       - "18218:8080"
     volumes:
       - ./data:/data
+      # 可选：挂载 docker.sock 以启用 Web 面板一键拉取镜像更新
+      # - /var/run/docker.sock:/var/run/docker.sock
+      # 可选：挂载本地国产 STRM 目录以零网盘写操作输出 poster.jpg / fanart.jpg
+      # - ./strm_cn:/strm_cn
 
   metatube:
     image: ghcr.io/metatube-community/metatube-server:latest
@@ -148,6 +154,14 @@ ghcr.io/agonie0v0/kurakeep:latest
 docker buildx build --platform linux/amd64,linux/arm64 -t kurakeep:latest .
 ```
 
+6. **Web 面板检查更新与平滑自更新**
+   - 侧边栏左下角及 **「系统设置 -> 系统版本与在线更新」** 会自动检查 GitHub 仓库最新提交，展示近期更新摘要。
+   - 若在 `docker-compose.yml` 中挂载了 `/var/run/docker.sock:/var/run/docker.sock`，点击 **「一键拉取更新」** 后系统会实时推送镜像下载进度，拉取完成后通过新版镜像自举一次性临时容器完成无缝切换；若新容器启动异常还会自动回滚恢复旧容器，零额外常驻守护容器。
+7. **国产资源自动封面（Emby 海报墙补全）**
+   - 国产入库时优先提取并校验包内自带合规图片（自动排除 `<20KB` 小图、二维码、发布页横幅和纯色废图）；若无合适图片，则对已归档视频通过 `ffmpeg` 进行 HTTP Range 远程多帧定位抽帧（按配置的百分比分段抓单帧，自动剔除黑屏并择优）并智能裁剪为 `2:3` `poster.jpg` 与 `16:9` `fanart.jpg`。
+   - **保存位置可在设置页灵活三选一**：仅写入本地挂载的 CMS/STRM 目录（`local_strm`，零 115 上传零风控）、直接上传回 115/CD2 同目录（`cloud`）、或两处双写（`both`）。
+   - **面板交互管理**：总览与历史页可直接预览国产封面；点击进入详情抽屉后支持「输入秒数重新抽帧」「本地上传图片」或「输入图片 URL 替换」。
+
 ---
 
 ## 本地开发与测试（Windows PowerShell 7）
@@ -199,6 +213,8 @@ npm run build
 | `KURAKEEP_DATA_DIR` | Docker: `/data`<br>本地开发: `./data` | SQLite 数据库（`kurakeep.db`）存储目录，包含系统配置、词表、运行批次、入库历史、待确认队列、日志与会话密钥（向后兼容 `RINSE_DATA_DIR`）。 |
 | `KURAKEEP_PORT` | `8080` | Web 服务与 API 监听端口（向后兼容 `RINSE_PORT`）。 |
 | `KURAKEEP_PASSWORD` | `kurakeep` | 初始管理员登录密码（首次启动数据库尚无密码记录时生效；部署务必修改；向后兼容 `RINSE_PASSWORD` / `WEB_PASSWORD`）。 |
+| `KURAKEEP_DOCKER_SOCK` | `/var/run/docker.sock` | Docker Engine Socket 路径覆盖，用于非标准 Docker Socket 宿主机开启 Web 在线更新。 |
+| `KURAKEEP_UPDATE_IMAGE` | 自动读取当前容器镜像 | 显式覆盖面板一键更新时拉取的目标镜像名与标签。 |
 | `TZ` | `Asia/Shanghai` | 容器与日志/统计按天聚合所使用的时区。 |
 
 > **安全提示**：登录后可在 Web 控制台 **「系统设置」** 中在线修改管理员密码，修改后的密码哈希持久化在 `kurakeep.db` 中；后端接口返回的敏感凭据（CD2 Token、115 Cookie、MetaTube Token、AI API Key）均经过脱敏掩码处理，且更新配置时留空密钥字段不会覆盖原有凭据。

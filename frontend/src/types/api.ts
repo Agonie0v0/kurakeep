@@ -2,6 +2,7 @@ export type MediaType = 'jav' | 'cn';
 export type BackendType = 'cd2' | '115';
 export type OnScrapeFailPolicy = 'review' | 'fallback_number' | 'skip';
 export type RouteMode = 'mixed' | 'jav' | 'cn';
+export type CoverMode = 'local_strm' | 'cloud' | 'both';
 
 export type NavPage =
   | 'overview'
@@ -56,6 +57,10 @@ export interface HistoryItem {
   deleted_files: string[];
   ai_used: boolean | number;
   message: string;
+  cover_file?: string;
+  cover_source?: string;
+  target_dir_id?: string;
+  primary_file_id?: string;
 }
 
 export interface DashboardTotals {
@@ -276,6 +281,18 @@ export interface WordsConfig {
   tech_tokens: string[];
 }
 
+export interface CoverConfig {
+  enabled: boolean;
+  mode: CoverMode;
+  local_strm_root: string;
+  prefer_bundled_image: boolean;
+  capture_enabled: boolean;
+  capture_percents: number[];
+  generate_fanart: boolean;
+  cd2_http_base_url: string;
+  local_mount_prefix: string;
+}
+
 export interface PublicAppConfig {
   backend: BackendType;
   cd2_address: string;
@@ -293,6 +310,7 @@ export interface PublicAppConfig {
   engine: EngineConfig;
   ai: PublicAiConfig;
   words: WordsConfig;
+  cover: CoverConfig;
 }
 
 export interface AppConfigPatch {
@@ -325,6 +343,7 @@ export interface AppConfigPatch {
     assist_jav_number?: boolean;
   };
   words?: Partial<WordsConfig>;
+  cover?: Partial<CoverConfig>;
 }
 
 export interface DirEntryItem {
@@ -350,4 +369,67 @@ export interface MetaTubeTestResponse {
   movie_providers?: Record<string, string> | string[];
   actor_providers?: Record<string, string> | string[];
   message: string;
+}
+
+export interface VersionBuildInfo {
+  version: string;
+  commit: string;
+  short_commit: string;
+  build_time: string;
+  repo: string;
+  go_version: string;
+}
+
+export interface CommitSummary {
+  sha: string;
+  short_sha: string;
+  message: string;
+  date: string;
+  url: string;
+}
+
+export interface UpdateState {
+  status: 'idle' | 'pulling' | 'recreating' | 'restarting' | 'succeeded' | 'failed';
+  percent: number;
+  stage: string;
+  detail: string;
+  target_image?: string;
+  error?: string;
+  started_at?: number;
+  updated_at?: number;
+}
+
+export interface SystemVersionInfo {
+  current: VersionBuildInfo;
+  in_docker: boolean;
+  docker_socket_available: boolean;
+  docker_socket_path: string;
+  can_self_update: boolean;
+  container_name: string;
+  current_image: string;
+  ffmpeg_available: boolean;
+  state: UpdateState;
+}
+
+export interface UpdateCheckResponse {
+  current: VersionBuildInfo;
+  latest_version: string;
+  latest_commit: string;
+  latest_short_commit: string;
+  latest_message: string;
+  latest_date: string;
+  release_url: string;
+  commits: CommitSummary[];
+  update_available: boolean;
+  is_dev: boolean;
+  in_docker: boolean;
+  docker_socket_available: boolean;
+  docker_socket_path: string;
+  can_self_update: boolean;
+  container_name: string;
+  current_image: string;
+  ffmpeg_available: boolean;
+  update_command: string;
+  checked_at: number;
+  error?: string;
 }

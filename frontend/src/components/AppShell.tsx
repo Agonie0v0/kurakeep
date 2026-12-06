@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowUpCircle,
   FlaskConical,
   History,
   Inbox,
@@ -19,7 +20,12 @@ import {
 } from 'lucide-react';
 import type { ThemeMode } from '../hooks/useTheme';
 import { phaseLabel } from '../lib/format';
-import type { NavPage, SystemStatus } from '../types/api';
+import type {
+  NavPage,
+  SystemStatus,
+  SystemVersionInfo,
+  UpdateCheckResponse,
+} from '../types/api';
 import { Badge, Button } from '../components/ui';
 
 interface AppShellProps {
@@ -34,6 +40,9 @@ interface AppShellProps {
   onTriggerRun: (dryRun: boolean) => Promise<void>;
   onCancelRun: () => Promise<void>;
   onLogout: () => Promise<void>;
+  versionInfo: SystemVersionInfo | null;
+  updateCheck: UpdateCheckResponse | null;
+  onOpenUpdate: () => void;
   children: ReactNode;
 }
 
@@ -66,6 +75,9 @@ export function AppShell({
   onTriggerRun,
   onCancelRun,
   onLogout,
+  versionInfo,
+  updateCheck,
+  onOpenUpdate,
   children,
 }: AppShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -198,6 +210,32 @@ export function AppShell({
             <span className="font-medium text-[var(--text-secondary)]">
               {status?.dry_run ?? true ? '干跑 Dry-Run' : '正式入库'}
             </span>
+          </div>
+          <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-1.5">
+            <span className="font-mono text-[11px] text-[var(--text-muted)]">
+              {versionInfo?.current.short_commit && versionInfo.current.short_commit !== 'none'
+                ? `${versionInfo.current.version}`
+                : versionInfo?.current.version || 'dev'}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false);
+                onOpenUpdate();
+              }}
+              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                updateCheck?.update_available
+                  ? 'bg-[var(--coral-soft)] text-[var(--coral)]'
+                  : 'text-[var(--brand)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              {updateCheck?.update_available ? (
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--coral)]" />
+              ) : (
+                <ArrowUpCircle className="h-3 w-3" />
+              )}
+              {updateCheck?.update_available ? '发现新版本' : '检查更新'}
+            </button>
           </div>
         </div>
       </div>

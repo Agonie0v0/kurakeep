@@ -17,7 +17,7 @@ import { CoverThumb } from '../components/CoverThumb';
 import { HistoryDetailDrawer } from '../components/HistoryDetailDrawer';
 import { Badge, Button, Card, EmptyState, Skeleton } from '../components/ui';
 import { useToast } from '../components/Toast';
-import { api } from '../lib/api';
+import { api, buildCnCoverUrl } from '../lib/api';
 import {
   actionLabel,
   formatShortTime,
@@ -365,6 +365,12 @@ export function OverviewPage({
                       kind="thumb"
                       className="h-14 w-20"
                     />
+                  ) : item.cover_file ? (
+                    <CoverThumb
+                      src={buildCnCoverUrl(item.id, item.cover_file)}
+                      alt={item.jav_title || item.original_name}
+                      className="h-14 w-20"
+                    />
                   ) : (
                     <div className="flex h-14 w-20 shrink-0 items-center justify-center rounded-lg border border-[var(--brand-soft-border)] bg-[var(--brand-soft)] text-xs font-semibold text-[var(--brand)]">
                       国产
@@ -411,6 +417,17 @@ export function OverviewPage({
       <HistoryDetailDrawer
         item={selectedHistory}
         onClose={() => setSelectedHistory(null)}
+        onItemUpdated={(updated) => {
+          setSelectedHistory(updated);
+          setData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  recent: prev.recent.map((r) => (r.id === updated.id ? updated : r)),
+                }
+              : prev,
+          );
+        }}
       />
     </div>
   );

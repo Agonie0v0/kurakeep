@@ -264,3 +264,46 @@ func TestConfigured(t *testing.T) {
 		t.Fatal("expected configured for 115 with cookies_115 and cn route")
 	}
 }
+
+func TestCoverConfigDefaultsNormalizeAndPatch(t *testing.T) {
+	cfg := DefaultConfig()
+	if !cfg.Cover.Enabled || cfg.Cover.Mode != CoverModeLocalStrm || !cfg.Cover.PreferBundledImage || !cfg.Cover.CaptureEnabled || !cfg.Cover.GenerateFanart {
+		t.Fatalf("unexpected default CoverConfig: %+v", cfg.Cover)
+	}
+	if !slices.Equal(cfg.Cover.CapturePercents, []int{15, 30, 50}) {
+		t.Fatalf("unexpected default CapturePercents: %v", cfg.Cover.CapturePercents)
+	}
+
+	// Normalize invalid mode, URL trailing slash, and out-of-range percents.
+	cfg.Cover.Mode = "INVALID"
+	cfg.Cover.Cd2HttpBaseURL = " http://192.168.1.5:19798/ "
+	cfg.Cover.CapturePercents = []int{0, 120, 20, 20, 75}
+	cfg.Normalize()
+	if cfg.Cover.Mode != CoverModeLocalStrm {
+		t.Fatalf("expected invalid mode normalized to local_strm, got %q", cfg.Cover.Mode)
+	}
+	if cfg.Cover.Cd2HttpBaseURL != "http://192.168.1.5:19798" {
+		t.Fatalf("expected trimmed Cd2HttpBaseURL, got %q", cfg.Cover.Cd2HttpBaseURL)
+	}
+	if !slices.Equal(cfg.Cover.CapturePercents, []int{20, 75}) {
+		t.Fatalf("expected deduplicated percents [20 75], got %v", cfg.Cover.CapturePercents)
+	}
+
+	// Partial patch preserves other Cover fields.
+	bothMode := CoverModeBoth
+	root := "/strm_cn"
+	fanart := false
+	cfg.ApplyUpdate(AppConfigPatch{
+		Cover: &CoverConfigPatch{
+			Mode:           &bothMode,
+			LocalStrmRoot:  &root,
+			GenerateFanart: &fanart,
+		},
+	})
+	if cfg.Cover.Mode != CoverModeBoth || cfg.Cover.LocalStrmRoot != "/strm_cn" || cfg.Cover.GenerateFanart {
+		t.Fatalf("Cover patch failed: %+v", cfg.Cover)
+	}
+	if !cfg.Cover.Enabled || !cfg.Cover.CaptureEnabled {
+		t.Fatalf("Cover patch unintentionally cleared untouched flags: %+v", cfg.Cover)
+	}
+}

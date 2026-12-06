@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -18,14 +20,19 @@ import (
 )
 
 const (
-	cd2MethodGetSubFiles  = "/clouddrive.CloudDriveFileSrv/GetSubFiles"
-	cd2MethodCreateFolder = "/clouddrive.CloudDriveFileSrv/CreateFolder"
-	cd2MethodRenameFile   = "/clouddrive.CloudDriveFileSrv/RenameFile"
-	cd2MethodMoveFile     = "/clouddrive.CloudDriveFileSrv/MoveFile"
-	cd2MethodDeleteFiles  = "/clouddrive.CloudDriveFileSrv/DeleteFiles"
+	cd2MethodGetSubFiles        = "/clouddrive.CloudDriveFileSrv/GetSubFiles"
+	cd2MethodCreateFolder       = "/clouddrive.CloudDriveFileSrv/CreateFolder"
+	cd2MethodRenameFile         = "/clouddrive.CloudDriveFileSrv/RenameFile"
+	cd2MethodMoveFile           = "/clouddrive.CloudDriveFileSrv/MoveFile"
+	cd2MethodDeleteFiles        = "/clouddrive.CloudDriveFileSrv/DeleteFiles"
+	cd2MethodGetDownloadUrlPath = "/clouddrive.CloudDriveFileSrv/GetDownloadUrlPath"
+	cd2MethodCreateFile         = "/clouddrive.CloudDriveFileSrv/CreateFile"
+	cd2MethodWriteToFile        = "/clouddrive.CloudDriveFileSrv/WriteToFile"
+	cd2MethodCloseFile          = "/clouddrive.CloudDriveFileSrv/CloseFile"
 
 	cd2ConflictPolicyRename = 1
 	cd2DefaultRPCTimeout    = 30 * time.Second
+	cd2WriteChunkSize       = 512 * 1024
 )
 
 // Cd2Client implements Client against CloudDrive2's gRPC API without generated pb code.
@@ -33,6 +40,7 @@ type Cd2Client struct {
 	conn   *grpc.ClientConn
 	target string
 	token  string
+	useTLS bool
 }
 
 // NormalizeCd2Address strips http:// or https:// scheme prefixes and trailing slashes.
@@ -82,6 +90,7 @@ func NewCd2Client(address, token string) (*Cd2Client, error) {
 		conn:   conn,
 		target: target,
 		token:  strings.TrimSpace(token),
+		useTLS: useTLS,
 	}, nil
 }
 
@@ -329,6 +338,201 @@ func (c *Cd2Client) Delete(ctx context.Context, ids []string, pacer *Pacer, what
 		}
 	}
 	return nil
+}
+
+// GetDownloadSource resolves either a local FUSE path (when LocalMountPrefix matches) or CD2 download URL + headers.
+func (c *Cd2Client) GetDownloadSource(ctx context.Context, fileID string, opts DownloadOptions) (*DownloadSource, error) {
+	filePath := cleanCD2Path(fileID)
+	if prefix := strings.TrimSpace(opts.LocalMountPrefix); prefix != "" {
+		rel := strings.TrimPrefix(filePath, "/")
+		localPath := filepath.Join(prefix, filepath.FromSlash(rel))
+		if info, err := os.Stat(localPath); err == nil && !info.IsDir() {
+			return &DownloadSource{LocalPath: localPath}, nil
+		}
+	}
+
+	callCtx, cancel := c.callContext(ctx)
+	defer cancel()
+
+	req := getDownloadUrlPathRequest{
+		Path:         filePath,
+		LazyRead:     true,
+		GetDirectURL: true,
+	}
+	var resp downloadUrlPathInfo
+	if err := c.conn.Invoke(callCtx, cd2MethodGetDownloadUrlPath, &req, &resp); err != nil {
+		return nil, wrapStopRun("CD2 获取下载直链失败: "+filePath, err)
+	}
+
+	headers := make(map[string]string, len(resp.AdditionalHeaders)+2)
+	for k, v := range resp.AdditionalHeaders {
+		headers[k] = v
+	}
+	if resp.UserAgent != "" {
+		headers["User-Agent"] = resp.UserAgent
+	}
+
+	var resolvedURL string
+	usedCD2Proxy := false
+	switch {
+	case strings.TrimSpace(resp.DirectURL) != "":
+		resolvedURL = strings.TrimSpace(resp.DirectURL)
+	case strings.TrimSpace(resp.DownloadURLPath) != "":
+		dlPath := strings.TrimSpace(resp.DownloadURLPath)
+		if strings.HasPrefix(dlPath, "http://") || strings.HasPrefix(dlPath, "https://") {
+			resolvedURL = dlPath
+		} else {
+			base := strings.TrimRight(strings.TrimSpace(opts.Cd2HttpBaseURL), "/")
+			if base == "" {
+				scheme := "http"
+				if c.useTLS {
+					scheme = "https"
+				}
+				base = scheme + "://" + c.target
+			}
+			if !strings.HasPrefix(dlPath, "/") {
+				dlPath = "/" + dlPath
+			}
+			resolvedURL = base + dlPath
+			usedCD2Proxy = true
+		}
+	default:
+		return nil, fmt.Errorf("CD2 未返回可用下载直链: %s", filePath)
+	}
+
+	if usedCD2Proxy && c.token != "" {
+		hasAuth := false
+		for k := range headers {
+			if strings.EqualFold(k, "authorization") {
+				hasAuth = true
+				break
+			}
+		}
+		if !hasAuth {
+			headers["Authorization"] = "Bearer " + c.token
+		}
+	}
+
+	return &DownloadSource{
+		URL:     resolvedURL,
+		Headers: headers,
+	}, nil
+}
+
+// DownloadBytes fetches file bytes up to maxBytes from local mount or CD2 download URL.
+func (c *Cd2Client) DownloadBytes(ctx context.Context, fileID string, maxBytes int64, opts DownloadOptions) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = 16 << 20
+	}
+	src, err := c.GetDownloadSource(ctx, fileID, opts)
+	if err != nil {
+		return nil, err
+	}
+	if src.LocalPath != "" {
+		f, err := os.Open(src.LocalPath)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(data)) > maxBytes {
+			return nil, fmt.Errorf("file size exceeds limit %d bytes", maxBytes)
+		}
+		return data, nil
+	}
+	return fetchBytesWithHeaders(ctx, src.URL, src.Headers, maxBytes)
+}
+
+// UploadFile creates and uploads a small file under parentDirID via CD2 CreateFile + WriteToFile.
+func (c *Cd2Client) UploadFile(ctx context.Context, parentDirID, fileName string, data []byte, pacer *Pacer) (string, error) {
+	parentPath := cleanCD2Path(parentDirID)
+	fileName = strings.TrimSpace(fileName)
+	if fileName == "" {
+		return "", &StopRunError{Message: "上传文件名不能为空"}
+	}
+	targetPath := joinCD2Path(parentPath, fileName)
+
+	if err := pacer.Act(ctx, "上传封面: "+fileName); err != nil {
+		return "", err
+	}
+	if pacer != nil && pacer.DryRun {
+		return targetPath, nil
+	}
+
+	callCtx, cancel := c.callContext(ctx)
+	defer cancel()
+
+	var createResp createFileResult
+	createReq := createFileRequest{ParentPath: parentPath, FileName: fileName}
+	if err := c.conn.Invoke(callCtx, cd2MethodCreateFile, &createReq, &createResp); err != nil {
+		// If file already exists and CreateFile refused, try deleting old cover once and recreating.
+		if isCD2AlreadyExists(err.Error()) {
+			var delResp fileOperationResult
+			_ = c.conn.Invoke(callCtx, cd2MethodDeleteFiles, &multiFileRequest{Paths: []string{targetPath}}, &delResp)
+			if retryErr := c.conn.Invoke(callCtx, cd2MethodCreateFile, &createReq, &createResp); retryErr != nil {
+				return "", wrapStopRun("CD2 创建文件失败: "+targetPath, retryErr)
+			}
+		} else {
+			return "", wrapStopRun("CD2 创建文件失败: "+targetPath, err)
+		}
+	}
+	if createResp.FileHandle == 0 {
+		return "", &StopRunError{Message: "CD2 CreateFile 未返回有效句柄: " + targetPath}
+	}
+
+	closed := false
+	defer func() {
+		if !closed {
+			closeCtx, cancelClose := c.callContext(context.Background())
+			defer cancelClose()
+			var closeRes fileOperationResult
+			_ = c.conn.Invoke(closeCtx, cd2MethodCloseFile, &closeFileRequest{
+				FileHandle:        createResp.FileHandle,
+				UploadImmediately: true,
+			}, &closeRes)
+		}
+	}()
+
+	total := len(data)
+	if total == 0 {
+		var closeRes fileOperationResult
+		if err := c.conn.Invoke(callCtx, cd2MethodCloseFile, &closeFileRequest{
+			FileHandle:        createResp.FileHandle,
+			UploadImmediately: true,
+		}, &closeRes); err != nil {
+			return "", wrapStopRun("CD2 关闭文件失败: "+targetPath, err)
+		}
+		closed = true
+		return targetPath, nil
+	}
+
+	for offset := 0; offset < total; offset += cd2WriteChunkSize {
+		end := offset + cd2WriteChunkSize
+		if end > total {
+			end = total
+		}
+		isLast := end == total
+		chunk := data[offset:end]
+		writeReq := writeFileRequest{
+			FileHandle:        createResp.FileHandle,
+			StartPos:          uint64(offset),
+			Length:            uint64(len(chunk)),
+			Buffer:            chunk,
+			CloseFile:         isLast,
+			UploadImmediately: isLast,
+		}
+		var writeRes writeFileResult
+		if err := c.conn.Invoke(callCtx, cd2MethodWriteToFile, &writeReq, &writeRes); err != nil {
+			return "", wrapStopRun("CD2 写入文件失败: "+targetPath, err)
+		}
+		if isLast {
+			closed = true
+		}
+	}
+	return targetPath, nil
 }
 
 func cleanCD2Path(p string) string {

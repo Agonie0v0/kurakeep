@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
+	"net/http"
 	"path"
 	"strings"
 	"sync"
@@ -35,6 +37,31 @@ type Client interface {
 	Rename(ctx context.Context, id, newName string, pacer *Pacer) error
 	Move(ctx context.Context, id, targetDirID string, pacer *Pacer) error
 	Delete(ctx context.Context, ids []string, pacer *Pacer, what string) error
+}
+
+// DownloadOptions configures how remote download URLs or local FUSE paths are resolved.
+type DownloadOptions struct {
+	Cd2HttpBaseURL   string
+	LocalMountPrefix string
+}
+
+// DownloadSource represents a local path or authenticated HTTP source readable by ffmpeg or HTTP downloaders.
+type DownloadSource struct {
+	URL       string
+	LocalPath string
+	Headers   map[string]string
+	Duration  float64
+}
+
+// FileAccessClient is an optional storage capability for reading bundled images or resolving video stream URLs.
+type FileAccessClient interface {
+	GetDownloadSource(ctx context.Context, fileID string, opts DownloadOptions) (*DownloadSource, error)
+	DownloadBytes(ctx context.Context, fileID string, maxBytes int64, opts DownloadOptions) ([]byte, error)
+}
+
+// FileUploadClient is an optional storage capability for uploading small cover files back to cloud storage.
+type FileUploadClient interface {
+	UploadFile(ctx context.Context, parentDirID, fileName string, data []byte, pacer *Pacer) (string, error)
 }
 
 // StopRunError signals a fatal storage/rate-limit/cancellation error that must abort the current run.
@@ -297,4 +324,39 @@ func NewClientFromConfig(cfg config.AppConfig) (Client, error) {
 	default:
 		return nil, &StopRunError{Message: fmt.Sprintf("不支持的存储后端: %s", cfg.Backend)}
 	}
+}
+
+func fetchBytesWithHeaders(ctx context.Context, rawURL string, headers map[string]string, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = 16 << 20
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range headers {
+		if strings.TrimSpace(k) != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("file size exceeds limit %d bytes", maxBytes)
+	}
+	return data, nil
 }

@@ -12,6 +12,10 @@ const (
 	OnScrapeFailReview         = "review"
 	OnScrapeFailFallbackNumber = "fallback_number"
 	OnScrapeFailSkip           = "skip"
+
+	CoverModeLocalStrm = "local_strm"
+	CoverModeCloud     = "cloud"
+	CoverModeBoth      = "both"
 )
 
 // AppConfig defines the shared application configuration persisted in SQLite
@@ -33,6 +37,7 @@ type AppConfig struct {
 	Engine   EngineConfig   `json:"engine"`
 	Ai       AiConfig       `json:"ai"`
 	Words    WordsConfig    `json:"words"`
+	Cover    CoverConfig    `json:"cover"`
 }
 
 // MetaTubeConfig configures the MetaTube metadata scraping service.
@@ -90,6 +95,19 @@ type WordsConfig struct {
 	TechTokens   []string `json:"tech_tokens"`
 }
 
+// CoverConfig configures automatic cover extraction and delivery for CN media.
+type CoverConfig struct {
+	Enabled            bool   `json:"enabled"`
+	Mode               string `json:"mode"` // local_strm | cloud | both
+	LocalStrmRoot      string `json:"local_strm_root"`
+	PreferBundledImage bool   `json:"prefer_bundled_image"`
+	CaptureEnabled     bool   `json:"capture_enabled"`
+	CapturePercents    []int  `json:"capture_percents"`
+	GenerateFanart     bool   `json:"generate_fanart"`
+	Cd2HttpBaseURL     string `json:"cd2_http_base_url"`
+	LocalMountPrefix   string `json:"local_mount_prefix"`
+}
+
 // PublicAppConfig is the API-safe configuration view with all secrets masked.
 type PublicAppConfig struct {
 	Backend          string               `json:"backend"`
@@ -108,6 +126,7 @@ type PublicAppConfig struct {
 	Engine           EngineConfig         `json:"engine"`
 	Ai               PublicAiConfig       `json:"ai"`
 	Words            WordsConfig          `json:"words"`
+	Cover            CoverConfig          `json:"cover"`
 }
 
 // PublicMetaTubeConfig is the API-safe view of MetaTubeConfig.
@@ -150,6 +169,7 @@ type AppConfigPatch struct {
 	Engine     *EngineConfigPatch   `json:"engine"`
 	Ai         *AiConfigPatch       `json:"ai"`
 	Words      *WordsConfigPatch    `json:"words"`
+	Cover      *CoverConfigPatch    `json:"cover"`
 }
 
 // MetaTubeConfigPatch represents a partial update payload for MetaTubeConfig.
@@ -205,6 +225,19 @@ type WordsConfigPatch struct {
 	AdWords      *[]string `json:"ad_words"`
 	BracketHints *[]string `json:"bracket_hints"`
 	TechTokens   *[]string `json:"tech_tokens"`
+}
+
+// CoverConfigPatch represents a partial update payload for CoverConfig.
+type CoverConfigPatch struct {
+	Enabled            *bool   `json:"enabled"`
+	Mode               *string `json:"mode"`
+	LocalStrmRoot      *string `json:"local_strm_root"`
+	PreferBundledImage *bool   `json:"prefer_bundled_image"`
+	CaptureEnabled     *bool   `json:"capture_enabled"`
+	CapturePercents    *[]int  `json:"capture_percents"`
+	GenerateFanart     *bool   `json:"generate_fanart"`
+	Cd2HttpBaseURL     *string `json:"cd2_http_base_url"`
+	LocalMountPrefix   *string `json:"local_mount_prefix"`
 }
 
 var defaultProviderPriority = []string{
@@ -281,6 +314,14 @@ func DefaultConfig() AppConfig {
 			SettleMinutes:    10,
 		},
 		Words: DefaultWords(),
+		Cover: CoverConfig{
+			Enabled:            true,
+			Mode:               CoverModeLocalStrm,
+			PreferBundledImage: true,
+			CaptureEnabled:     true,
+			CapturePercents:    []int{15, 30, 50},
+			GenerateFanart:     true,
+		},
 	}
 }
 
@@ -311,6 +352,9 @@ func (c AppConfig) Clone() AppConfig {
 	}
 	if c.Words.TechTokens != nil {
 		out.Words.TechTokens = slices.Clone(c.Words.TechTokens)
+	}
+	if c.Cover.CapturePercents != nil {
+		out.Cover.CapturePercents = slices.Clone(c.Cover.CapturePercents)
 	}
 	return out
 }
@@ -422,6 +466,17 @@ func (c *AppConfig) Normalize() {
 	} else {
 		c.Words.TechTokens = cleanStringSlice(c.Words.TechTokens)
 	}
+
+	c.Cover.Mode = strings.ToLower(strings.TrimSpace(c.Cover.Mode))
+	switch c.Cover.Mode {
+	case CoverModeLocalStrm, CoverModeCloud, CoverModeBoth:
+	default:
+		c.Cover.Mode = CoverModeLocalStrm
+	}
+	c.Cover.LocalStrmRoot = strings.TrimSpace(c.Cover.LocalStrmRoot)
+	c.Cover.Cd2HttpBaseURL = strings.TrimRight(strings.TrimSpace(c.Cover.Cd2HttpBaseURL), "/")
+	c.Cover.LocalMountPrefix = strings.TrimSpace(c.Cover.LocalMountPrefix)
+	c.Cover.CapturePercents = normalizePercents(c.Cover.CapturePercents)
 }
 
 // Configured reports whether backend credentials and at least one inbox->library route are set.
@@ -489,6 +544,7 @@ func (c AppConfig) ToPublic() PublicAppConfig {
 			AssistJavNumber: cloned.Ai.AssistJavNumber,
 		},
 		Words: cloned.Words,
+		Cover: cloned.Cover,
 	}
 }
 
@@ -537,6 +593,9 @@ func (c *AppConfig) ApplyUpdate(patch AppConfigPatch) {
 	}
 	if patch.Words != nil {
 		c.applyWordsPatch(*patch.Words)
+	}
+	if patch.Cover != nil {
+		c.applyCoverPatch(*patch.Cover)
 	}
 
 	c.Normalize()
@@ -660,6 +719,55 @@ func (c *AppConfig) applyWordsPatch(p WordsConfigPatch) {
 	if p.TechTokens != nil {
 		c.Words.TechTokens = cleanStringSlice(*p.TechTokens)
 	}
+}
+
+func (c *AppConfig) applyCoverPatch(p CoverConfigPatch) {
+	if p.Enabled != nil {
+		c.Cover.Enabled = *p.Enabled
+	}
+	if p.Mode != nil {
+		c.Cover.Mode = *p.Mode
+	}
+	if p.LocalStrmRoot != nil {
+		c.Cover.LocalStrmRoot = *p.LocalStrmRoot
+	}
+	if p.PreferBundledImage != nil {
+		c.Cover.PreferBundledImage = *p.PreferBundledImage
+	}
+	if p.CaptureEnabled != nil {
+		c.Cover.CaptureEnabled = *p.CaptureEnabled
+	}
+	if p.CapturePercents != nil {
+		c.Cover.CapturePercents = slices.Clone(*p.CapturePercents)
+	}
+	if p.GenerateFanart != nil {
+		c.Cover.GenerateFanart = *p.GenerateFanart
+	}
+	if p.Cd2HttpBaseURL != nil {
+		c.Cover.Cd2HttpBaseURL = *p.Cd2HttpBaseURL
+	}
+	if p.LocalMountPrefix != nil {
+		c.Cover.LocalMountPrefix = *p.LocalMountPrefix
+	}
+}
+
+func normalizePercents(in []int) []int {
+	seen := make(map[int]struct{}, len(in))
+	out := make([]int, 0, len(in))
+	for _, p := range in {
+		if p < 1 || p > 95 {
+			continue
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	if len(out) == 0 {
+		return []int{15, 30, 50}
+	}
+	return out
 }
 
 func cleanStringSlice(in []string) []string {

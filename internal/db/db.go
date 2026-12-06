@@ -72,11 +72,15 @@ type HistoryItem struct {
 	JavActors    []string `json:"jav_actors"`
 	JavCoverURL  string   `json:"jav_cover_url"`
 	JavSuffix    string   `json:"jav_suffix"`
-	TargetDir    string   `json:"target_dir"`
-	KeptFiles    []string `json:"kept_files"`
-	DeletedFiles []string `json:"deleted_files"`
-	AiUsed       bool     `json:"ai_used"`
-	Message      string   `json:"message"`
+	TargetDir     string   `json:"target_dir"`
+	KeptFiles     []string `json:"kept_files"`
+	DeletedFiles  []string `json:"deleted_files"`
+	AiUsed        bool     `json:"ai_used"`
+	Message       string   `json:"message"`
+	CoverFile     string   `json:"cover_file"`
+	CoverSource   string   `json:"cover_source"`
+	TargetDirID   string   `json:"target_dir_id"`
+	PrimaryFileID string   `json:"primary_file_id"`
 }
 
 // HistoryFilter filters and paginates history queries.
@@ -269,7 +273,11 @@ CREATE TABLE IF NOT EXISTS history (
 	kept_files TEXT NOT NULL DEFAULT '[]',
 	deleted_files TEXT NOT NULL DEFAULT '[]',
 	ai_used INTEGER NOT NULL DEFAULT 0,
-	message TEXT NOT NULL DEFAULT ''
+	message TEXT NOT NULL DEFAULT '',
+	cover_file TEXT NOT NULL DEFAULT '',
+	cover_source TEXT NOT NULL DEFAULT '',
+	target_dir_id TEXT NOT NULL DEFAULT '',
+	primary_file_id TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_history_ts ON history(ts DESC, id DESC);
@@ -314,6 +322,22 @@ CREATE INDEX IF NOT EXISTS idx_logs_id ON logs(id DESC);
 `
 	if _, err := d.sqlDB.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("init schema: %w", err)
+	}
+
+	migrations := []struct {
+		table  string
+		column string
+		def    string
+	}{
+		{"history", "cover_file", "TEXT NOT NULL DEFAULT ''"},
+		{"history", "cover_source", "TEXT NOT NULL DEFAULT ''"},
+		{"history", "target_dir_id", "TEXT NOT NULL DEFAULT ''"},
+		{"history", "primary_file_id", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, mig := range migrations {
+		if err := d.ensureColumn(ctx, mig.table, mig.column, mig.def); err != nil {
+			return fmt.Errorf("migrate column %s.%s: %w", mig.table, mig.column, err)
+		}
 	}
 
 	var count int64
@@ -535,12 +559,14 @@ func (d *DB) InsertHistory(ctx context.Context, item *HistoryItem) error {
 		`INSERT INTO history (
 			run_id, ts, dry_run, media_type, action, original_name, source_path,
 			jav_number, jav_provider, jav_id, jav_title, jav_actors, jav_cover_url,
-			jav_suffix, target_dir, kept_files, deleted_files, ai_used, message
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			jav_suffix, target_dir, kept_files, deleted_files, ai_used, message,
+			cover_file, cover_source, target_dir_id, primary_file_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		item.RunID, item.Ts, boolToInt(item.DryRun), item.MediaType, item.Action,
 		item.OriginalName, item.SourcePath, item.JavNumber, item.JavProvider,
 		item.JavID, item.JavTitle, actorsJSON, item.JavCoverURL, item.JavSuffix,
 		item.TargetDir, keptJSON, deletedJSON, boolToInt(item.AiUsed), item.Message,
+		item.CoverFile, item.CoverSource, item.TargetDirID, item.PrimaryFileID,
 	)
 	if err != nil {
 		return fmt.Errorf("insert history: %w", err)
@@ -579,7 +605,8 @@ func (d *DB) QueryHistory(ctx context.Context, f HistoryFilter) ([]HistoryItem, 
 	selectQuery := `SELECT
 		id, run_id, ts, dry_run, media_type, action, original_name, source_path,
 		jav_number, jav_provider, jav_id, jav_title, jav_actors, jav_cover_url,
-		jav_suffix, target_dir, kept_files, deleted_files, ai_used, message
+		jav_suffix, target_dir, kept_files, deleted_files, ai_used, message,
+		cover_file, cover_source, target_dir_id, primary_file_id
 	FROM history ` + whereSQL + ` ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`
 
 	queryArgs := append(append([]any{}, args...), pageSize, offset)
@@ -590,13 +617,52 @@ func (d *DB) QueryHistory(ctx context.Context, f HistoryFilter) ([]HistoryItem, 
 	return items, total, nil
 }
 
+// GetHistory fetches a single history record by ID.
+func (d *DB) GetHistory(ctx context.Context, id int64) (*HistoryItem, error) {
+	items, err := d.scanHistoryRows(
+		ctx,
+		`SELECT
+			id, run_id, ts, dry_run, media_type, action, original_name, source_path,
+			jav_number, jav_provider, jav_id, jav_title, jav_actors, jav_cover_url,
+			jav_suffix, target_dir, kept_files, deleted_files, ai_used, message,
+			cover_file, cover_source, target_dir_id, primary_file_id
+		FROM history WHERE id = ?`,
+		id,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, sql.ErrNoRows
+	}
+	return &items[0], nil
+}
+
+// UpdateHistoryCover updates cover_file and cover_source on an existing history record.
+func (d *DB) UpdateHistoryCover(ctx context.Context, id int64, coverFile, coverSource string) error {
+	res, err := d.sqlDB.ExecContext(
+		ctx,
+		`UPDATE history SET cover_file = ?, cover_source = ? WHERE id = ?`,
+		coverFile, coverSource, id,
+	)
+	if err != nil {
+		return fmt.Errorf("update history cover %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 // ListAllHistoryForExport returns all matching history items without pagination.
 func (d *DB) ListAllHistoryForExport(ctx context.Context, f HistoryFilter) ([]HistoryItem, error) {
 	whereSQL, args := buildHistoryWhere(f)
 	selectQuery := `SELECT
 		id, run_id, ts, dry_run, media_type, action, original_name, source_path,
 		jav_number, jav_provider, jav_id, jav_title, jav_actors, jav_cover_url,
-		jav_suffix, target_dir, kept_files, deleted_files, ai_used, message
+		jav_suffix, target_dir, kept_files, deleted_files, ai_used, message,
+		cover_file, cover_source, target_dir_id, primary_file_id
 	FROM history ` + whereSQL + ` ORDER BY ts DESC, id DESC`
 
 	return d.scanHistoryRows(ctx, selectQuery, args...)
@@ -624,6 +690,7 @@ func (d *DB) scanHistoryRows(ctx context.Context, query string, args ...any) ([]
 			&item.OriginalName, &item.SourcePath, &item.JavNumber, &item.JavProvider,
 			&item.JavID, &item.JavTitle, &actorsJSON, &item.JavCoverURL, &item.JavSuffix,
 			&item.TargetDir, &keptJSON, &deletedJSON, &aiUsedInt, &item.Message,
+			&item.CoverFile, &item.CoverSource, &item.TargetDirID, &item.PrimaryFileID,
 		); err != nil {
 			return nil, fmt.Errorf("scan history: %w", err)
 		}
@@ -1139,4 +1206,35 @@ func boolToInt(v bool) int {
 		return 1
 	}
 	return 0
+}
+
+func (d *DB) ensureColumn(ctx context.Context, table, colName, colDef string) error {
+	rows, err := d.sqlDB.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			typ        string
+			notNull    int
+			defaultVal sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &defaultVal, &pk); err != nil {
+			return err
+		}
+		if strings.EqualFold(name, colName) {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	_, err = d.sqlDB.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, colName, colDef))
+	return err
 }
