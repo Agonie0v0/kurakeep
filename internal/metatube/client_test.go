@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,9 +15,12 @@ import (
 )
 
 func TestClientScrapeByNumberRankingAndTranslate(t *testing.T) {
+	var authMu sync.Mutex
 	var authHeader string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authMu.Lock()
 		authHeader = r.Header.Get("Authorization")
+		authMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/v1/providers":
@@ -81,8 +85,11 @@ func TestClientScrapeByNumberRankingAndTranslate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TestConnection failed: %v", err)
 	}
-	if authHeader != "Bearer secret-token" {
-		t.Errorf("Authorization = %q, want Bearer secret-token", authHeader)
+	authMu.Lock()
+	gotAuth := authHeader
+	authMu.Unlock()
+	if gotAuth != "Bearer secret-token" {
+		t.Errorf("Authorization = %q, want Bearer secret-token", gotAuth)
 	}
 	if prov.MovieProviders["FANZA"] != "1.0" {
 		t.Errorf("unexpected providers: %+v", prov)
