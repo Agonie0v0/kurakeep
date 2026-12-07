@@ -44,6 +44,7 @@ flowchart LR
 
 1. **混合目录自动分流（三路由模式）**
    - 支持配置统一收件箱 `mixed_inbox`，自动识别日区番号与国产资源并分别投入 `jav_library` 与 `cn_library`。
+   - **嵌套目录安全保护**：自动跳过系统设置中已配置的收件箱与媒体库保留目录，防止将 `jav_inbox` 设为 `mixed_inbox` 子目录时被误扫描并误删同级文件。
    - 同时支持独立 `jav_inbox` 与 `cn_inbox` 精准路由，满足单库或双库并行场景。
 2. **多 CD 分片与外挂字幕保护**
    - 自动提取 `CD1/CD2`、`Part1/Part2`、`Disc1/Disc2` 与 `-A/-B/-C` 分片标记；通过目录多文件上下文消歧，避免将单独的 `-C`（中文字幕标记）误判为分片 3。
@@ -104,6 +105,10 @@ services:
     environment:
       - GIN_MODE=release
       - TZ=Asia/Shanghai
+      - REQUEST_TIMEOUT=15s
+      # - HTTP_PROXY=http://192.168.1.10:7890
+      # - HTTPS_PROXY=http://192.168.1.10:7890
+      # - NO_PROXY=localhost,127.0.0.1,kurakeep,metatube
     volumes:
       - ./metatube:/config
     ports:
@@ -137,6 +142,9 @@ docker compose up -d
 - **场景 B：Emby 与 KuraKeep 部署在同一 Docker Compose 网络中**
   - 在 Emby 的 MetaTube 插件设置中，直接填写同网段内网地址：`http://metatube:8080`（此时可把 `docker-compose.yml` 中 `metatube` 的 `ports: ["18219:8080"]` 注释掉，避免额外暴露端口）。
 - **可选 Token 安全加固**：如果在 `metatube` 的 `command` 中启用了 `-token`，请在 KuraKeep「系统设置」的 MetaTube Token 以及 Emby MetaTube 插件中填入相同密钥。
+- **MetaTube 刮削超时 / 代理配置排查**：
+  - 若工作台出现 `context deadline exceeded` 超时报错，通常是因为容器直连海外数据源受阻或单个站点挂死。建议在 `docker-compose.yml` 的 `metatube.environment` 中配置 `HTTP_PROXY` / `HTTPS_PROXY` 指向局域网代理，并设置 `REQUEST_TIMEOUT=15s`。
+  - 修改后重启容器，在「系统设置」点击「探测 MetaTube」即可实测并发刮削样例番号 `SSIS-001` 的真实连通性与延迟。
 
 ### 4. 自动构建与多架构镜像
 

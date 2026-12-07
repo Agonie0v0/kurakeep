@@ -8,8 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -19,7 +21,15 @@ import (
 // ErrNotFound is returned when MetaTube search yields no matching movie candidates.
 var ErrNotFound = errors.New("metatube: movie not found")
 
-const maxImageBytes = 20 << 20 // 20 MiB safety cap for proxied images
+const (
+	maxImageBytes          = 20 << 20 // 20 MiB safety cap for proxied images
+	defaultFastWinGrace    = 2500 * time.Millisecond
+	defaultPerProviderCap  = 15 * time.Second
+	defaultTranslateCap    = 8 * time.Second
+	defaultMaxDetailTries  = 3
+)
+
+var uncensoredDateCodeRe = regexp.MustCompile(`^\d{6}[-_]\d{2,3}$`)
 
 // ProvidersInfo represents available actor and movie providers returned by GET /v1/providers.
 type ProvidersInfo struct {
@@ -88,6 +98,11 @@ type Client struct {
 	baseURL    string
 	token      string
 	httpClient *http.Client
+
+	provMu        sync.Mutex
+	providersMap  map[string]string
+	providersInit bool
+	fastWinGrace  time.Duration
 }
 
 // NewClient constructs a MetaTube client with the given base URL, bearer token, and timeout.
@@ -97,11 +112,12 @@ func NewClient(baseURL, token string, timeout time.Duration) *Client {
 		base = "http://metatube:8080"
 	}
 	if timeout <= 0 {
-		timeout = 20 * time.Second
+		timeout = 45 * time.Second
 	}
 	return &Client{
-		baseURL: base,
-		token:   strings.TrimSpace(token),
+		baseURL:      base,
+		token:        strings.TrimSpace(token),
+		fastWinGrace: defaultFastWinGrace,
 		httpClient: &http.Client{
 			Timeout: timeout,
 		},
@@ -311,41 +327,331 @@ func (c *Client) maybeTranslateTitle(ctx context.Context, info *MovieInfo, cfg c
 	if !cfg.TranslateTitle || info == nil || strings.TrimSpace(info.Title) == "" {
 		return
 	}
-	translated, err := c.Translate(ctx, info.Title, cfg.TranslateTarget)
+	tCtx, cancel := context.WithTimeout(ctx, defaultTranslateCap)
+	defer cancel()
+	translated, err := c.Translate(tCtx, info.Title, cfg.TranslateTarget)
 	if err == nil && translated != "" {
 		info.Title = translated
 	}
 }
 
-// ScrapeByNumber searches candidates for number, ranks them by number match and provider priority,
-// fetches the top candidate's MovieInfo, optionally translates the title (non-fatal on failure),
-// and returns both the selected MovieInfo and sorted Candidates.
+func (c *Client) getProvidersMap(ctx context.Context) map[string]string {
+	c.provMu.Lock()
+	if c.providersInit {
+		out := make(map[string]string, len(c.providersMap))
+		for k, v := range c.providersMap {
+			out[k] = v
+		}
+		c.provMu.Unlock()
+		return out
+	}
+	c.provMu.Unlock()
+
+	pCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	info, err := c.TestConnection(pCtx)
+
+	m := make(map[string]string)
+	shouldCache := false
+	if err == nil && info != nil {
+		for k := range info.MovieProviders {
+			if uk := strings.ToUpper(strings.TrimSpace(k)); uk != "" {
+				m[uk] = k
+			}
+		}
+		shouldCache = true
+	} else if err != nil && strings.Contains(err.Error(), "metatube HTTP 404") {
+		shouldCache = true
+	}
+
+	if shouldCache {
+		c.provMu.Lock()
+		c.providersMap = m
+		c.providersInit = true
+		c.provMu.Unlock()
+	}
+	return m
+}
+
+func resolveEffectiveProviders(number string, priority []string, avail map[string]string) []string {
+	if len(priority) == 0 {
+		priority = config.DefaultConfig().MetaTube.ProviderPriority
+	}
+	ordered := slices.Clone(priority)
+
+	// Boost studio-specific providers to front when number matches dedicated formats.
+	upNum := strings.ToUpper(strings.TrimSpace(number))
+	var boost []string
+	var skipSpecialty map[string]bool
+	switch {
+	case strings.HasPrefix(upNum, "FC2"):
+		boost = []string{"FC2"}
+	case strings.HasPrefix(upNum, "HEYZO"):
+		boost = []string{"HEYZO"}
+	case uncensoredDateCodeRe.MatchString(upNum):
+		boost = []string{"1PONDO", "CARIBBEANCOM", "10MUSUME", "PACOPACOMAMA"}
+	default:
+		// Standard censored numbers never exist on FC2/HEYZO/1PONDO/CARIBBEANCOM; avoid wasted slow queries.
+		skipSpecialty = map[string]bool{
+			"FC2": true, "HEYZO": true, "1PONDO": true, "CARIBBEANCOM": true,
+			"10MUSUME": true, "PACOPACOMAMA": true, "TOKYOHOT": true,
+		}
+	}
+
+	var boosted []string
+	seen := make(map[string]struct{}, len(ordered)+len(boost))
+	addUpper := func(p string, allowSpecialty bool) {
+		up := strings.ToUpper(strings.TrimSpace(p))
+		if up == "" {
+			return
+		}
+		if !allowSpecialty && skipSpecialty[up] {
+			return
+		}
+		if _, exists := seen[up]; exists {
+			return
+		}
+		seen[up] = struct{}{}
+		boosted = append(boosted, up)
+	}
+	for _, b := range boost {
+		addUpper(b, true)
+	}
+	for _, p := range ordered {
+		addUpper(p, false)
+	}
+	if len(boosted) == 0 {
+		for _, p := range ordered {
+			addUpper(p, true)
+		}
+	}
+
+	var mapped []string
+	for _, up := range boosted {
+		if len(avail) > 0 {
+			if actual, ok := avail[up]; ok {
+				mapped = append(mapped, actual)
+			}
+		} else {
+			mapped = append(mapped, up)
+		}
+	}
+	if len(mapped) == 0 && len(avail) > 0 {
+		// None of configured names matched server's /v1/providers list: query all-source once cleanly.
+		return []string{""}
+	}
+	if len(mapped) == 0 {
+		return []string{""}
+	}
+	return mapped
+}
+
+// ScrapeByNumber concurrently searches configured MetaTube providers with fast-win early stopping
+// (so dead/geo-blocked providers cannot stall scraping), fetches top candidate MovieInfo,
+// optionally translates the title (non-fatal on failure), and returns ranked results.
 func (c *Client) ScrapeByNumber(ctx context.Context, number string, cfg config.MetaTubeConfig) (*ScrapeResult, error) {
 	ctx, cancel := withCfgTimeout(ctx, cfg)
 	defer cancel()
 
-	candidates, err := c.SearchMovies(ctx, number, "", true)
-	if err != nil {
-		return nil, err
+	start := time.Now()
+	avail := c.getProvidersMap(ctx)
+	providers := resolveEffectiveProviders(number, cfg.ProviderPriority, avail)
+
+	perProvTimeout := defaultPerProviderCap
+	if deadline, ok := ctx.Deadline(); ok {
+		if rem := time.Until(deadline); rem > 0 && rem < perProvTimeout {
+			perProvTimeout = rem
+		}
 	}
-	if len(candidates) == 0 {
+
+	searchCtx, searchCancel := context.WithCancel(ctx)
+	defer searchCancel()
+
+	type provResult struct {
+		idx      int
+		provider string
+		cands    []MovieSearchResult
+		err      error
+	}
+	ch := make(chan provResult, len(providers))
+
+	for idx, prov := range providers {
+		go func(i int, p string) {
+			pCtx, pCancel := context.WithTimeout(searchCtx, perProvTimeout)
+			defer pCancel()
+			res, err := c.SearchMovies(pCtx, number, p, true)
+			ch <- provResult{idx: i, provider: p, cands: res, err: err}
+		}(idx, prov)
+	}
+
+	completed := make([]bool, len(providers))
+	doneCount := 0
+	successCount := 0
+	bestMatchIdx := len(providers)
+	var (
+		allCands   []MovieSearchResult
+		errMsgs    []string
+		graceTimer *time.Timer
+		graceCh    <-chan time.Time
+	)
+	stopGrace := func() {
+		if graceTimer != nil {
+			graceTimer.Stop()
+		}
+	}
+	defer stopGrace()
+
+	allHigherFinished := func(upto int) bool {
+		for k := 0; k < upto; k++ {
+			if !completed[k] {
+				return false
+			}
+		}
+		return true
+	}
+
+collectLoop:
+	for doneCount < len(providers) {
+		select {
+		case res := <-ch:
+			doneCount++
+			completed[res.idx] = true
+			if res.err != nil {
+				label := res.provider
+				if label == "" {
+					label = "ALL"
+				}
+				errMsgs = append(errMsgs, fmt.Sprintf("%s: %v", label, res.err))
+			} else {
+				successCount++
+				if len(res.cands) > 0 {
+					allCands = append(allCands, res.cands...)
+					for _, cnd := range res.cands {
+						if numberMatchTier(cnd.Number, number) >= 2 && res.idx < bestMatchIdx {
+							bestMatchIdx = res.idx
+						}
+					}
+				}
+			}
+
+			if bestMatchIdx < len(providers) {
+				if allHigherFinished(bestMatchIdx) {
+					break collectLoop
+				}
+				if graceTimer == nil {
+					grace := c.fastWinGrace
+					if grace <= 0 {
+						grace = defaultFastWinGrace
+					}
+					graceTimer = time.NewTimer(grace)
+					graceCh = graceTimer.C
+				}
+			}
+		case <-graceCh:
+			break collectLoop
+		case <-ctx.Done():
+			if doneCount == 0 {
+				errMsgs = append(errMsgs, ctx.Err().Error())
+			}
+			break collectLoop
+		}
+	}
+	searchCancel()
+
+	// Drain any results that arrived concurrently with loop exit.
+	for {
+		select {
+		case res := <-ch:
+			if res.err == nil {
+				successCount++
+				allCands = append(allCands, res.cands...)
+			}
+		default:
+			goto drained
+		}
+	}
+drained:
+
+	deduped := deduplicateCandidates(allCands)
+	if len(deduped) == 0 {
+		if successCount == 0 && len(errMsgs) > 0 {
+			if len(errMsgs) > 3 {
+				errMsgs = append(errMsgs[:3], fmt.Sprintf("...等共 %d 源异常", len(errMsgs)))
+			}
+			return nil, fmt.Errorf("MetaTube 数据源全部超时或失败 (%dms): %s（若 NAS 无外网代理请为 metatube 配置 HTTP_PROXY/HTTPS_PROXY）",
+				time.Since(start).Milliseconds(), strings.Join(errMsgs, "; "))
+		}
 		return nil, ErrNotFound
 	}
 
-	sorted := slices.Clone(candidates)
-	rankCandidates(sorted, number, cfg.ProviderPriority)
+	rankCandidates(deduped, number, cfg.ProviderPriority)
 
-	best := sorted[0]
-	info, err := c.GetMovieInfo(ctx, best.Provider, best.ID, true)
-	if err != nil {
-		return nil, err
+	var (
+		info    *MovieInfo
+		lastErr error
+	)
+	detailTries := min(defaultMaxDetailTries, len(deduped))
+	for _, cand := range deduped[:detailTries] {
+		dCtx, dCancel := context.WithTimeout(ctx, 12*time.Second)
+		fetched, fetchErr := c.GetMovieInfo(dCtx, cand.Provider, cand.ID, true)
+		dCancel()
+		if fetchErr == nil && fetched != nil {
+			info = fetched
+			break
+		}
+		lastErr = fetchErr
 	}
+	if info == nil {
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, ErrNotFound
+	}
+
 	c.maybeTranslateTitle(ctx, info, cfg)
 
 	return &ScrapeResult{
 		Movie:      *info,
-		Candidates: sorted,
+		Candidates: deduped,
 	}, nil
+}
+
+// ProbeLiveScrape performs a live single-movie scrape test (without translation) to verify outbound network/proxy connectivity.
+func (c *Client) ProbeLiveScrape(ctx context.Context, cfg config.MetaTubeConfig, sampleNumber string) (provider string, title string, latencyMs int64, err error) {
+	if strings.TrimSpace(sampleNumber) == "" {
+		sampleNumber = "SSIS-001"
+	}
+	probeCfg := cfg
+	probeCfg.TranslateTitle = false
+	probeCfg.TimeoutSec = 15
+
+	pCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	res, err := c.ScrapeByNumber(pCtx, sampleNumber, probeCfg)
+	latencyMs = time.Since(start).Milliseconds()
+	if err != nil {
+		return "", "", latencyMs, err
+	}
+	return res.Movie.Provider, res.Movie.Title, latencyMs, nil
+}
+
+func deduplicateCandidates(in []MovieSearchResult) []MovieSearchResult {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]MovieSearchResult, 0, len(in))
+	for _, c := range in {
+		key := strings.ToUpper(strings.TrimSpace(c.Provider)) + "::" + strings.TrimSpace(c.ID)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, c)
+	}
+	return out
 }
 
 // ScrapeSpecific fetches a specific provider/id movie record (used for manual candidate switching).

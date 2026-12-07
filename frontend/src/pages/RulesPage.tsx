@@ -28,7 +28,7 @@ const TEMPLATE_TOKENS = [
   { token: '{studio}', label: '片商' },
   { token: '{maker}', label: '制作商' },
   { token: '{series}', label: '系列' },
-  { token: '{suffix}', label: '后缀(-C/-UC)' },
+  { token: '{suffix}', label: '后缀(-C/-U/-UC)' },
   { token: '{part}', label: '分片(-CD1)' },
 ];
 
@@ -75,8 +75,8 @@ function renderTemplatePreview(
 
   let suffix = '';
   if (jav.keep_uncensored_suffix && jav.keep_chinese_suffix) suffix = '-UC';
+  else if (jav.keep_uncensored_suffix) suffix = '-U';
   else if (jav.keep_chinese_suffix) suffix = '-C';
-  else if (jav.keep_uncensored_suffix) suffix = '-UC';
 
   const part = jav.keep_multi_parts ? '-CD1' : '';
 
@@ -407,8 +407,8 @@ export function RulesPage() {
             <ToggleSwitch
               checked={jav.keep_uncensored_suffix}
               onChange={(v) => setJav({ ...jav, keep_uncensored_suffix: v })}
-              label="保留无码破解后缀 (-UC)"
-              description="识别无码/流出标识时在文件名追加 -UC"
+              label="保留无码破解后缀 (-U / -UC)"
+              description="仅无码追加 -U，无码且含中字追加 -UC"
             />
           </div>
         </div>

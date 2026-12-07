@@ -241,7 +241,7 @@ type CoverConfigPatch struct {
 }
 
 var defaultProviderPriority = []string{
-	"FANZA", "JAVBUS", "JAVDB", "MGS", "FC2", "HEYZO", "1PONDO", "CARIBBEANCOM",
+	"FANZA", "JAVBUS", "JAV321", "JAVDB", "MGS", "FC2", "HEYZO", "1PONDO", "CARIBBEANCOM",
 }
 
 var defaultAdWords = []string{
@@ -284,7 +284,7 @@ func DefaultConfig() AppConfig {
 		MetaTube: MetaTubeConfig{
 			Enabled:          true,
 			BaseURL:          "http://metatube:8080",
-			TimeoutSec:       20,
+			TimeoutSec:       45,
 			TranslateTitle:   true,
 			TranslateTarget:  "zh-CN",
 			ProviderPriority: slices.Clone(defaultProviderPriority),
@@ -381,7 +381,7 @@ func (c *AppConfig) Normalize() {
 	}
 	c.MetaTube.Token = strings.TrimSpace(c.MetaTube.Token)
 	if c.MetaTube.TimeoutSec <= 0 {
-		c.MetaTube.TimeoutSec = 20
+		c.MetaTube.TimeoutSec = 45
 	}
 	c.MetaTube.TranslateTarget = strings.TrimSpace(c.MetaTube.TranslateTarget)
 	if c.MetaTube.TranslateTarget == "" {

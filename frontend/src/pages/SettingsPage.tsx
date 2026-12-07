@@ -206,8 +206,10 @@ export function SettingsPage({
     try {
       const res = await api.testMetaTube();
       setMetatubeResult(res);
-      if (res.ok) {
-        toast.success('MetaTube 服务连接成功', res.message);
+      if (res.ok && res.scrape_ok !== false) {
+        toast.success('MetaTube 连通及实测刮削正常', res.scrape_message || res.message);
+      } else if (res.ok && res.scrape_ok === false) {
+        toast.warning('MetaTube 内网在线，但外网实测刮削失败', res.scrape_message);
       } else {
         toast.error('MetaTube 服务不可用', res.message);
       }
@@ -755,18 +757,29 @@ export function SettingsPage({
 
           {metatubeResult ? (
             <div
-              className={`rounded-lg border p-3 text-xs ${
-                metatubeResult.ok
-                  ? 'border-[var(--ok-soft-border)] bg-[var(--ok-soft)] text-[var(--ok)]'
-                  : 'border-[var(--danger-soft-border)] bg-[var(--danger-soft)] text-[var(--danger)]'
+              className={`space-y-1.5 rounded-lg border p-3 text-xs ${
+                !metatubeResult.ok
+                  ? 'border-[var(--danger-soft-border)] bg-[var(--danger-soft)] text-[var(--danger)]'
+                  : metatubeResult.scrape_ok === false
+                    ? 'border-[var(--warn-soft-border)] bg-[var(--warn-soft)] text-[var(--warn)]'
+                    : 'border-[var(--ok-soft-border)] bg-[var(--ok-soft)] text-[var(--ok)]'
               }`}
             >
               <p className="font-semibold">
-                {metatubeResult.ok ? 'MetaTube 服务在线' : 'MetaTube 探测失败'} ·{' '}
-                {metatubeResult.message}
+                {!metatubeResult.ok
+                  ? 'MetaTube 探测失败'
+                  : metatubeResult.scrape_ok === false
+                    ? 'MetaTube 内网在线 · 外网实测刮削超时/失败'
+                    : 'MetaTube 服务与实测刮削正常'}{' '}
+                · {metatubeResult.message}
               </p>
+              {metatubeResult.scrape_message ? (
+                <p className="break-words text-[11px] text-[var(--text-primary)]">
+                  {metatubeResult.scrape_message}
+                </p>
+              ) : null}
               {metatubeResult.movie_providers ? (
-                <p className="mt-1 font-mono text-[11px] text-[var(--text-secondary)]">
+                <p className="font-mono text-[11px] text-[var(--text-secondary)]">
                   可用影片数据源：
                   {Array.isArray(metatubeResult.movie_providers)
                     ? metatubeResult.movie_providers.join(', ')
@@ -775,6 +788,15 @@ export function SettingsPage({
               ) : null}
             </div>
           ) : null}
+
+          <p className="text-[11px] text-[var(--text-muted)]">
+            提示：国内网络部署时，若「探测 MetaTube」显示内网在线但实测刮削超时，请在{' '}
+            <code className="font-mono">docker-compose.yml</code> 为{' '}
+            <code className="font-mono">metatube</code> 服务配置{' '}
+            <code className="font-mono">HTTP_PROXY</code> /{' '}
+            <code className="font-mono">HTTPS_PROXY</code> 与{' '}
+            <code className="font-mono">REQUEST_TIMEOUT=15s</code> 后重启容器。
+          </p>
         </div>
       </Card>
 

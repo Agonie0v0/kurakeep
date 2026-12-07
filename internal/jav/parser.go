@@ -80,11 +80,12 @@ var (
 	standardRe        = regexp.MustCompile(`(?:^|` + sep + `)(([A-Za-z]{2,6})([-_ ]?)(\d{3,5})([A-Za-z]?))(?:$|` + sep + `)`)
 
 	// Subtitle / uncensored markers.
-	chSubDashRe      = regexp.MustCompile(`(?i)(?:[-_.(\[【（]C)(?:$|[\s._\-\[\]()【】（）])`)
-	chSubWordRe      = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\]()【】（）]|[0-9])(CHS|CHT|CH)(?:$|[\s._\-\[\]()【】（）])`)
-	chSubCJKRe       = regexp.MustCompile(`中字|中文|字幕`)
-	uncensoredDashRe = regexp.MustCompile(`(?i)(?:[-_\s.\[\](【（]|[0-9])UC(?:$|[\s._\-\[\]()【】（）])|(?i)[-_\[【(（]U(?:$|[\s._\-\[\]()【】（）])`)
-	uncensoredWordRe = regexp.MustCompile(`(?i)(?:^|` + sep + `)(?:UNCENSORED|LEAK)(?:$|` + sep + `)|无码|無碼|破解|流出`)
+	chSubDashRe         = regexp.MustCompile(`(?i)(?:[-_.(\[【（]C)(?:$|[\s._\-\[\]()【】（）])`)
+	chSubWordRe         = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\]()【】（）]|[0-9])(CHS|CHT|CH)(?:$|[\s._\-\[\]()【】（）])`)
+	chSubCJKRe          = regexp.MustCompile(`中字|中文|字幕`)
+	uncensoredChineseRe = regexp.MustCompile(`(?i)(?:[-_\s.\[\](【（]|[0-9])UC(?:$|[\s._\-\[\]()【】（）])`)
+	uncensoredOnlyRe    = regexp.MustCompile(`(?i)[-_\[【(（]U(?:$|[\s._\-\[\]()【】（）])`)
+	uncensoredWordRe    = regexp.MustCompile(`(?i)(?:^|` + sep + `)(?:UNCENSORED|LEAK)(?:$|` + sep + `)|无码|無碼|破解|流出`)
 
 	// Part markers.
 	cdPartRe          = regexp.MustCompile(`(?i)(?:^|` + sep + `)(?:CD|Part|Disc)[-_ ]?(\d{1,2})(?:$|` + sep + `)`)
@@ -255,7 +256,11 @@ func ParseName(raw string) ParseResult {
 	if chSubDashRe.MatchString(cleaned) || chSubWordRe.MatchString(cleaned) || chSubCJKRe.MatchString(cleaned) {
 		res.HasChineseSub = true
 	}
-	if uncensoredDashRe.MatchString(cleaned) || uncensoredWordRe.MatchString(cleaned) {
+	if uncensoredChineseRe.MatchString(cleaned) {
+		res.IsUncensored = true
+		res.HasChineseSub = true
+	}
+	if uncensoredOnlyRe.MatchString(cleaned) || uncensoredWordRe.MatchString(cleaned) {
 		res.IsUncensored = true
 	}
 
@@ -475,15 +480,20 @@ func DetectFolderParts(fileNames []string) map[string]int {
 	return result
 }
 
-// BuildSuffix constructs the canonical file suffix ("", "-C", or "-UC") based on config toggles.
+// BuildSuffix constructs the canonical file suffix ("", "-C", "-U", or "-UC") based on config toggles.
 func BuildSuffix(res ParseResult, cfg config.JavConfig) string {
-	if res.IsUncensored && cfg.KeepUncensoredSuffix {
+	hasSub := res.HasChineseSub && cfg.KeepChineseSuffix
+	hasUncen := res.IsUncensored && cfg.KeepUncensoredSuffix
+	switch {
+	case hasUncen && hasSub:
 		return "-UC"
-	}
-	if res.HasChineseSub && cfg.KeepChineseSuffix {
+	case hasUncen:
+		return "-U"
+	case hasSub:
 		return "-C"
+	default:
+		return ""
 	}
-	return ""
 }
 
 // FormatPart formats a multi-part index into a label (e.g. "-CD1") according to config.

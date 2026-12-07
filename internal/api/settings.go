@@ -165,11 +165,26 @@ func (s *Server) handleTestMetaTube(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+
+	prov, title, latencyMs, scrapeErr := mt.ProbeLiveScrape(ctx, cfg.MetaTube, "SSIS-001")
+	scrapeOK := scrapeErr == nil
+	scrapeMsg := ""
+	if scrapeOK {
+		scrapeMsg = fmt.Sprintf("外网实测刮削 SSIS-001 成功（%s · %dms · %s）", prov, latencyMs, title)
+	} else {
+		scrapeMsg = fmt.Sprintf("内网服务在线，但外网实测刮削 SSIS-001 失败 (%dms): %v。若 NAS 无透明代理，请检查 metatube 容器是否已配置 HTTP_PROXY / HTTPS_PROXY。", latencyMs, scrapeErr)
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":              true,
-		"movie_providers": info.MovieProviders,
-		"actor_providers": info.ActorProviders,
-		"message":         fmt.Sprintf("已连接（可用影片源 %d 个）", len(info.MovieProviders)),
+		"ok":                true,
+		"movie_providers":   info.MovieProviders,
+		"actor_providers":   info.ActorProviders,
+		"message":           fmt.Sprintf("服务在线（影片源 %d 个）", len(info.MovieProviders)),
+		"scrape_ok":         scrapeOK,
+		"scrape_provider":   prov,
+		"scrape_title":      title,
+		"scrape_latency_ms": latencyMs,
+		"scrape_message":    scrapeMsg,
 	})
 }
 

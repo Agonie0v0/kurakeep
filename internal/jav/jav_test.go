@@ -85,17 +85,38 @@ func TestParseNameCorpus(t *testing.T) {
 			raw:        "JUQ-500-UC.4K.mp4",
 			wantJAV:    true,
 			wantNumber: "JUQ-500",
+			wantSub:    true,
 			wantUncen:  true,
 			wantSuffix: "-UC",
 			wantConf:   "high",
 		},
 		{
-			name:       "standard with -U and UNCENSORED LEAK",
+			name:       "standard with -U and UNCENSORED LEAK (no chinese sub)",
 			raw:        "SONE-100-U.UNCENSORED.LEAK.mp4",
 			wantJAV:    true,
 			wantNumber: "SONE-100",
 			wantUncen:  true,
-			wantSuffix: "-UC",
+			wantSuffix: "-U",
+			wantConf:   "high",
+		},
+		{
+			name:       "real user screenshot IPZZ-938-U without chinese sub",
+			raw:        "489155.com@IPZZ-938-U.mp4",
+			wantJAV:    true,
+			wantNumber: "IPZZ-938",
+			wantSub:    false,
+			wantUncen:  true,
+			wantSuffix: "-U",
+			wantConf:   "high",
+		},
+		{
+			name:       "real user screenshot JUR-107_4K60FPS",
+			raw:        "489155.com@JUR-107_4K60FPS.mp4",
+			wantJAV:    true,
+			wantNumber: "JUR-107",
+			wantSub:    false,
+			wantUncen:  false,
+			wantSuffix: "",
 			wantConf:   "high",
 		},
 		{
@@ -142,7 +163,7 @@ func TestParseNameCorpus(t *testing.T) {
 			wantJAV:    true,
 			wantNumber: "HEYZO-1234",
 			wantUncen:  true,
-			wantSuffix: "-UC",
+			wantSuffix: "-U",
 			wantConf:   "high",
 		},
 		{
@@ -404,10 +425,14 @@ func TestBuildSuffixAndFormatPartToggles(t *testing.T) {
 	cfg := config.DefaultConfig().Jav
 
 	rSub := ParseResult{HasChineseSub: true}
+	rUncen := ParseResult{IsUncensored: true}
 	rBoth := ParseResult{HasChineseSub: true, IsUncensored: true}
 
 	if got := BuildSuffix(rSub, cfg); got != "-C" {
 		t.Errorf("BuildSuffix(sub) = %q, want -C", got)
+	}
+	if got := BuildSuffix(rUncen, cfg); got != "-U" {
+		t.Errorf("BuildSuffix(uncen) = %q, want -U", got)
 	}
 	if got := BuildSuffix(rBoth, cfg); got != "-UC" {
 		t.Errorf("BuildSuffix(both) = %q, want -UC", got)
@@ -417,6 +442,15 @@ func TestBuildSuffixAndFormatPartToggles(t *testing.T) {
 	cfgNoUncen.KeepUncensoredSuffix = false
 	if got := BuildSuffix(rBoth, cfgNoUncen); got != "-C" {
 		t.Errorf("BuildSuffix(both, no uncen) = %q, want -C", got)
+	}
+	if got := BuildSuffix(rUncen, cfgNoUncen); got != "" {
+		t.Errorf("BuildSuffix(uncen, no uncen) = %q, want empty", got)
+	}
+
+	cfgNoSub := cfg
+	cfgNoSub.KeepChineseSuffix = false
+	if got := BuildSuffix(rBoth, cfgNoSub); got != "-U" {
+		t.Errorf("BuildSuffix(both, no sub) = %q, want -U", got)
 	}
 
 	cfgNone := cfg
