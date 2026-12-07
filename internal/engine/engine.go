@@ -823,6 +823,57 @@ func (e *Engine) executeStoragePlan(
 	return res, nil
 }
 
+func (e *Engine) resolveReservedDirs(ctx context.Context, client storage.Client, cfg config.AppConfig) map[string]struct{} {
+	reserved := make(map[string]struct{})
+	refs := []string{cfg.MixedInbox, cfg.JavInbox, cfg.CnInbox, cfg.JavLibrary, cfg.CnLibrary}
+	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
+	for _, ref := range refs {
+		trimmed := strings.TrimSpace(ref)
+		if trimmed == "" {
+			continue
+		}
+		if id, err := client.ResolveDir(ctx, trimmed); err == nil && strings.TrimSpace(id) != "" {
+			reserved[normalizeReservedID(id, isCD2)] = struct{}{}
+		}
+	}
+	return reserved
+}
+
+func normalizeReservedID(id string, isCD2 bool) string {
+	s := strings.TrimSpace(id)
+	if !isCD2 {
+		return s
+	}
+	s = strings.ReplaceAll(s, `\`, "/")
+	if !strings.HasPrefix(s, "/") {
+		s = "/" + s
+	}
+	cleaned := path.Clean(s)
+	if cleaned == "." {
+		return "/"
+	}
+	return cleaned
+}
+
+func isReservedDirEntry(entryID string, isDir bool, reserved map[string]struct{}, isCD2 bool) bool {
+	if !isDir || len(reserved) == 0 {
+		return false
+	}
+	normEntry := normalizeReservedID(entryID, isCD2)
+	if _, exact := reserved[normEntry]; exact {
+		return true
+	}
+	if isCD2 && normEntry != "/" {
+		prefix := normEntry + "/"
+		for resID := range reserved {
+			if strings.HasPrefix(resID, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (e *Engine) collectInboxWorkItems(ctx context.Context, client storage.Client, cfg config.AppConfig, maxItems int) ([]inboxWorkItem, error) {
 	type routeSpec struct {
 		ref       string
@@ -838,6 +889,9 @@ func (e *Engine) collectInboxWorkItems(ctx context.Context, client storage.Clien
 	if strings.TrimSpace(cfg.CnInbox) != "" && strings.TrimSpace(cfg.CnLibrary) != "" {
 		routes = append(routes, routeSpec{ref: cfg.CnInbox, routeHint: "cn"})
 	}
+
+	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
+	reserved := e.resolveReservedDirs(ctx, client, cfg)
 
 	seenInboxes := make(map[string]struct{}, len(routes))
 	seenEntries := make(map[string]struct{})
@@ -858,6 +912,9 @@ func (e *Engine) collectInboxWorkItems(ctx context.Context, client storage.Clien
 			return nil, err
 		}
 		for _, entry := range entries {
+			if isReservedDirEntry(entry.ID, entry.IsDir, reserved, isCD2) {
+				continue
+			}
 			if _, dup := seenEntries[entry.ID]; dup {
 				continue
 			}
@@ -924,6 +981,20 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 	}
 
 	dismissedKeys := e.loadDismissedSourceKeys(ctx)
+	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
+	reserved := e.resolveReservedDirs(ctx, client, cfg)
+	if existingPending, listErr := e.db.ListReviewItems(ctx, "pending"); listErr == nil {
+		for _, rev := range existingPending {
+			if isReservedDirEntry(rev.SourceID, rev.IsDir, reserved, isCD2) {
+				_ = e.db.UpdateReviewItemStatus(ctx, rev.ID, "dismissed")
+				if dismissedKeys == nil {
+					dismissedKeys = make(map[string]struct{})
+				}
+				dismissedKeys[rev.SourceKey] = struct{}{}
+			}
+		}
+	}
+
 	scanned := 0
 	for _, item := range workItems {
 		if ctx.Err() != nil {

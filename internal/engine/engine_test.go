@@ -1389,3 +1389,87 @@ func TestCnBundledCoverLocalStrmCloudUploadAndManualReplace(t *testing.T) {
 		t.Fatalf("expected CoverSource=manual after upload, got %+v", updated)
 	}
 }
+
+func TestNestedInboxAndLibraryDirsAreSkipped(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	settledMtime := now.Add(-30 * time.Minute).Unix()
+
+	database := newTestDB(t)
+	ms := newMockStorage(config.BackendCD2)
+	mixedInbox := ms.ensurePath("/115open/kurakeep/download")
+	javInbox := ms.addDir(mixedInbox, "日区", settledMtime)
+	ms.ensurePath("/115open/kurakeep/日区")
+
+	v1 := ms.addFile(javInbox, "489155.com@IPZZ-938-U.mp4", 400*1024*1024, settledMtime)
+	v2 := ms.addFile(javInbox, "489155.com@JUR-107_4K60FPS.mp4", 350*1024*1024, settledMtime)
+
+	// Pre-seed a stale bad pending review row representing the nested "日区" directory.
+	if err := database.UpsertReviewItem(context.Background(), &db.ReviewItem{
+		SourceKey:  "cd2:mixed:" + javInbox,
+		SourceDir:  "/115open/kurakeep/download",
+		SourceID:   javInbox,
+		SourceName: "日区",
+		IsDir:      true,
+		RouteHint:  "mixed",
+		Status:     "pending",
+	}); err != nil {
+		t.Fatalf("seed stale review item: %v", err)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.BackendCD2
+	cfg.Cd2Address = "127.0.0.1:19798"
+	cfg.Cd2Token = "tok"
+	cfg.MixedInbox = "/115open/kurakeep/download"
+	cfg.JavInbox = "/115open/kurakeep/download/日区"
+	cfg.JavLibrary = "/115open/kurakeep/日区"
+	cfg.MetaTube.Enabled = false
+	cfg.MetaTube.OnScrapeFail = config.OnScrapeFailFallbackNumber
+	cfg.Engine.DryRun = false
+	if err := database.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("SaveConfig error = %v", err)
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+		WithNowFunc(func() time.Time { return now }),
+		WithOpDelayOverride(0, 0),
+	)
+
+	// 1. ScanToWorkbench must skip "日区" dir itself, dismiss stale pending "日区", and only scan the 2 actual movies.
+	scanned, pending, err := eng.ScanToWorkbench(context.Background())
+	if err != nil {
+		t.Fatalf("ScanToWorkbench error = %v", err)
+	}
+	if scanned != 2 || len(pending) != 2 {
+		t.Fatalf("expected 2 movie items in workbench (not the nested dir), got scanned=%d pending=%+v", scanned, pending)
+	}
+	for _, p := range pending {
+		if p.SourceName == "日区" {
+			t.Fatalf("nested inbox directory '日区' must never appear in pending workbench")
+		}
+	}
+
+	// Reset workbench status or run directly: collectInboxWorkItems and RunOnce must also preserve "日区" and both movies.
+	rec, err := eng.RunOnce(context.Background(), nil, "manual")
+	if err != nil {
+		t.Fatalf("RunOnce error = %v", err)
+	}
+	if rec.JavCount != 2 || rec.DeletedCount != 0 {
+		t.Fatalf("expected 2 movies archived with 0 deletions, got %+v", rec)
+	}
+	if !ms.exists(javInbox) {
+		t.Fatalf("nested jav_inbox directory '日区' must NEVER be deleted")
+	}
+	if ms.exists(v1) || ms.exists(v2) {
+		t.Fatalf("source videos should have been moved to jav_library")
+	}
+	got1 := testNames(ms.listChildrenByPath("/115open/kurakeep/日区/未知女优/IPZZ-938"))
+	got2 := testNames(ms.listChildrenByPath("/115open/kurakeep/日区/未知女优/JUR-107"))
+	if !slices.Equal(got1, []string{"IPZZ-938-U.mp4"}) {
+		t.Fatalf("IPZZ-938 target = %v, want [IPZZ-938-U.mp4]", got1)
+	}
+	if !slices.Equal(got2, []string{"JUR-107.mp4"}) {
+		t.Fatalf("JUR-107 target = %v, want [JUR-107.mp4]", got2)
+	}
+}

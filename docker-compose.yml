@@ -42,6 +42,13 @@ services:
     environment:
       - GIN_MODE=release
       - TZ=Asia/Shanghai
+      # 单源外部站点抓取超时（建议 15s，避免单个失效源阻塞请求）
+      - REQUEST_TIMEOUT=15s
+      # 【重要】若 NAS 位于国内网络且无透明旁路由代理，MetaTube 访问 FANZA/JavBus/JavDB 会超时，
+      # 请取消下方两行注释并填入宿主机/局域网可用代理地址（需同时设置 HTTP_PROXY 和 HTTPS_PROXY）：
+      # - HTTP_PROXY=http://192.168.1.2:7890
+      # - HTTPS_PROXY=http://192.168.1.2:7890
+      # - NO_PROXY=localhost,127.0.0.1,kurakeep
     volumes:
       - ./metatube:/config
     ports:

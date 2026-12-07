@@ -215,3 +215,103 @@ func TestClientTimeoutAndHTTPError(t *testing.T) {
 		t.Fatal("expected timeout error")
 	}
 }
+
+func TestScrapeByNumberFastWinWhenHigherProviderHangs(t *testing.T) {
+	hangDone := make(chan struct{})
+	defer close(hangDone)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/providers":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": ProvidersInfo{
+					MovieProviders: map[string]string{
+						"FANZA":  "1.0",
+						"JAVBUS": "1.0",
+						"JAV321": "1.0",
+					},
+				},
+			})
+		case "/v1/movies/search":
+			prov := strings.ToUpper(r.URL.Query().Get("provider"))
+			if prov == "FANZA" {
+				// Simulate geo-blocked or hanging FANZA scraper waiting cleanly until request cancel or test cleanup.
+				select {
+				case <-r.Context().Done():
+				case <-hangDone:
+				case <-time.After(4 * time.Second):
+				}
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []MovieSearchResult{
+					{ID: "ipzz938", Number: "IPZZ-938", Title: "IPZZ-938 Movie Title", Provider: "JAVBUS", Score: 9.2},
+				},
+			})
+		case "/v1/movies/JAVBUS/ipzz938":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": MovieInfo{
+					ID:       "ipzz938",
+					Number:   "IPZZ-938",
+					Title:    "IPZZ-938 Movie Title",
+					Provider: "JAVBUS",
+					Actors:   []string{"明里つむぎ"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := config.DefaultConfig().MetaTube
+	cfg.BaseURL = srv.URL
+	cfg.TranslateTitle = false
+	cfg.TimeoutSec = 10
+	client := NewClientFromConfig(cfg)
+	client.fastWinGrace = 80 * time.Millisecond
+
+	start := time.Now()
+	res, err := client.ScrapeByNumber(context.Background(), "IPZZ-938", cfg)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("ScrapeByNumber failed even with fast JAVBUS hit: %v", err)
+	}
+	if res.Movie.Number != "IPZZ-938" || res.Movie.Provider != "JAVBUS" {
+		t.Fatalf("unexpected movie result: %+v", res.Movie)
+	}
+	if elapsed > 1200*time.Millisecond {
+		t.Fatalf("expected fast-win early return < 1.2s, took %v", elapsed)
+	}
+}
+
+func TestScrapeByNumberAllProvidersFailDiagnosticError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/providers":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": ProvidersInfo{
+					MovieProviders: map[string]string{"FANZA": "1.0", "JAVBUS": "1.0"},
+				},
+			})
+		case "/v1/movies/search":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":{"code":500,"message":"dial tcp timeout"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := config.DefaultConfig().MetaTube
+	cfg.BaseURL = srv.URL
+	client := NewClientFromConfig(cfg)
+
+	_, err := client.ScrapeByNumber(context.Background(), "JUR-107", cfg)
+	if err == nil {
+		t.Fatal("expected diagnostic error when all providers fail")
+	}
+	if !strings.Contains(err.Error(), "HTTP_PROXY") {
+		t.Fatalf("expected HTTP_PROXY troubleshooting hint in error, got: %v", err)
+	}
+}

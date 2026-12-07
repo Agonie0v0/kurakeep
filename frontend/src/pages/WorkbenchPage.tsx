@@ -435,7 +435,9 @@ export function WorkbenchPage({ onPendingCountChange }: WorkbenchPageProps) {
                           <Badge variant="ok-solid">-C 中字</Badge>
                         ) : null}
                         {norm.isUncensored ? (
-                          <Badge variant="warn-solid">-UC 无码/破解</Badge>
+                          <Badge variant="warn-solid">
+                            {norm.hasChineseSub ? '-UC 无码破解' : '-U 无码破解'}
+                          </Badge>
                         ) : null}
                         {norm.partBadges.map((p) => (
                           <Badge key={p} variant="info">

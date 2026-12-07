@@ -13,13 +13,13 @@ func TestDefaultConfigAndWords(t *testing.T) {
 	if cfg.Backend != BackendCD2 {
 		t.Fatalf("expected backend %q, got %q", BackendCD2, cfg.Backend)
 	}
-	if !cfg.MetaTube.Enabled || cfg.MetaTube.BaseURL != "http://metatube:8080" || cfg.MetaTube.TimeoutSec != 20 {
+	if !cfg.MetaTube.Enabled || cfg.MetaTube.BaseURL != "http://metatube:8080" || cfg.MetaTube.TimeoutSec != 45 {
 		t.Fatalf("unexpected MetaTube defaults: %+v", cfg.MetaTube)
 	}
 	if !cfg.MetaTube.TranslateTitle || cfg.MetaTube.TranslateTarget != "zh-CN" || cfg.MetaTube.OnScrapeFail != OnScrapeFailReview {
 		t.Fatalf("unexpected MetaTube translation/fallback defaults: %+v", cfg.MetaTube)
 	}
-	wantProviders := []string{"FANZA", "JAVBUS", "JAVDB", "MGS", "FC2", "HEYZO", "1PONDO", "CARIBBEANCOM"}
+	wantProviders := []string{"FANZA", "JAVBUS", "JAV321", "JAVDB", "MGS", "FC2", "HEYZO", "1PONDO", "CARIBBEANCOM"}
 	if !slices.Equal(cfg.MetaTube.ProviderPriority, wantProviders) {
 		t.Fatalf("unexpected provider priority: got %v, want %v", cfg.MetaTube.ProviderPriority, wantProviders)
 	}
@@ -130,10 +130,10 @@ func TestNormalize(t *testing.T) {
 	if cfg.MetaTube.BaseURL != "http://localhost:8080" {
 		t.Fatalf("expected trimmed metatube URL, got %q", cfg.MetaTube.BaseURL)
 	}
-	if cfg.MetaTube.TimeoutSec != 20 || cfg.MetaTube.TranslateTarget != "zh-CN" || cfg.MetaTube.OnScrapeFail != OnScrapeFailReview {
+	if cfg.MetaTube.TimeoutSec != 45 || cfg.MetaTube.TranslateTarget != "zh-CN" || cfg.MetaTube.OnScrapeFail != OnScrapeFailReview {
 		t.Fatalf("unexpected normalized MetaTube config: %+v", cfg.MetaTube)
 	}
-	if len(cfg.MetaTube.ProviderPriority) != 8 {
+	if len(cfg.MetaTube.ProviderPriority) != 9 {
 		t.Fatalf("expected default provider priority restored, got %v", cfg.MetaTube.ProviderPriority)
 	}
 	if cfg.Jav.DirTemplate != "{actor}/{number} {title}" || cfg.Jav.FileTemplate != "{number}{suffix}{part}" || cfg.Jav.MaxActors != 3 || cfg.Jav.MaxTitleLen != 60 {
@@ -193,7 +193,7 @@ func TestApplyUpdatePreservesSecretsAndPartialFields(t *testing.T) {
 	if cfg.Cd2Token != "existing-cd2-token" || cfg.Cookies115 != "existing-115-cookie" || cfg.MetaTube.Token != "existing-mt-token" || cfg.Ai.APIKey != "existing-ai-key" {
 		t.Fatalf("empty secret patch overwrote existing secret: %+v", cfg)
 	}
-	if cfg.MetaTube.OnScrapeFail != OnScrapeFailFallbackNumber || !cfg.MetaTube.Enabled || cfg.MetaTube.TimeoutSec != 20 {
+	if cfg.MetaTube.OnScrapeFail != OnScrapeFailFallbackNumber || !cfg.MetaTube.Enabled || cfg.MetaTube.TimeoutSec != 45 {
 		t.Fatalf("unexpected MetaTube state after partial patch: %+v", cfg.MetaTube)
 	}
 	if cfg.Engine.DryRun || cfg.Engine.MaxItemsPerRun != 10 || cfg.Engine.MaxOpsPerRun != 60 {

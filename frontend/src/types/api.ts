@@ -369,6 +369,11 @@ export interface MetaTubeTestResponse {
   movie_providers?: Record<string, string> | string[];
   actor_providers?: Record<string, string> | string[];
   message: string;
+  scrape_ok?: boolean;
+  scrape_provider?: string;
+  scrape_title?: string;
+  scrape_latency_ms?: number;
+  scrape_message?: string;
 }
 
 export interface VersionBuildInfo {
