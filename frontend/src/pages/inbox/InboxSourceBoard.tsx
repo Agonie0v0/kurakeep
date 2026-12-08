@@ -25,12 +25,9 @@ function routeVisual(route: string): { tone: AccentTone; icon: ReactNode } {
   return { tone: 'violet', icon: <Layers size={15} /> };
 }
 
-function shortPathTail(ref: string): string {
+function formatSourceRef(ref: string): string {
   const normalized = ref.trim().replace(/\\/g, '/');
-  if (!normalized) return '—';
-  const parts = normalized.split('/').filter(Boolean);
-  if (parts.length <= 2) return normalized;
-  return `…/${parts.slice(-2).join('/')}`;
+  return normalized || '—';
 }
 
 export function InboxSourceBoard({
@@ -75,7 +72,7 @@ export function InboxSourceBoard({
                 className="inbox-source-path"
                 title={box.error ? `${box.ref} · ${box.error}` : box.ref}
               >
-                {box.error || shortPathTail(box.ref)}
+                {box.error || formatSourceRef(box.ref)}
               </div>
             </div>
             <Badge

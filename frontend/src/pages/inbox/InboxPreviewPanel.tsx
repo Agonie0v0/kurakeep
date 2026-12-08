@@ -113,112 +113,190 @@ export function InboxPreviewPanel({
 
   const metaSection = (
     <div className="kk-stack">
-      <div className="inbox-preview-head" style={{ flexWrap: 'wrap' }}>
-        {norm.effectiveType === 'jav' ? (
-          <div
-            className="history-poster-media"
-            style={{
-              width: isInspector ? 'clamp(168px, 34%, 224px)' : 156,
-              flexShrink: 0,
-              borderRadius: 12,
-              border: '1px solid var(--line-soft)',
-            }}
-          >
+      {isInspector ? (
+        <>
+          <div className="cinema-hero-banner">
             <CoverThumb
-              provider={norm.movie?.provider}
-              movieId={norm.movie?.id}
+              provider={norm.effectiveType === 'jav' ? norm.movie?.provider : undefined}
+              movieId={norm.effectiveType === 'jav' ? norm.movie?.id : undefined}
               kind="thumb"
-              alt={norm.movie?.title || review.source_name}
+              alt={
+                norm.effectiveType === 'jav'
+                  ? norm.movie?.title || review.source_name
+                  : review.source_name
+              }
               fallbackLabel={fallbackTag}
             />
-          </div>
-        ) : isInspector ? (
-          <div
-            className="history-poster-media"
-            style={{
-              width: 'clamp(168px, 34%, 224px)',
-              flexShrink: 0,
-              borderRadius: 12,
-              border: '1px solid var(--line-soft)',
-            }}
-          >
-            <CoverThumb alt={review.source_name} fallbackLabel={fallbackTag} />
-          </div>
-        ) : (
-          <IconChip icon={<Sparkles size={20} />} tone="brand" size="lg" />
-        )}
+            <div className="cinema-hero-overlay">
+              <div className="kk-bar-group" style={{ gap: 6 }}>
+                <Badge
+                  variant={
+                    norm.effectiveType === 'jav' ? 'coral-solid' : 'brand-solid'
+                  }
+                >
+                  {norm.effectiveType === 'jav' ? '日区 JAV' : '国产洗名'}
+                </Badge>
+                {norm.effectiveNumber ? (
+                  <Badge variant="neutral" className="kk-mono">
+                    {norm.effectiveNumber}
+                  </Badge>
+                ) : null}
+                {suffixInfo ? (
+                  <Badge variant={suffixInfo.variant}>{suffixInfo.text}</Badge>
+                ) : null}
+                {norm.partBadges.map((p) => (
+                  <Badge key={p} variant="brand-solid">
+                    {p}
+                  </Badge>
+                ))}
+                {norm.movie?.provider ? (
+                  <Badge variant="neutral">{norm.movie.provider}</Badge>
+                ) : null}
+              </div>
 
-        <div className="kk-stack" style={{ minWidth: 180, flex: '1 1 190px', gap: 8 }}>
-          <div className="kk-bar-group">
-            <Badge
-              variant={
-                norm.effectiveType === 'jav' ? 'coral-solid' : 'brand-solid'
-              }
-            >
-              {norm.effectiveType === 'jav' ? '日区 JAV' : '国产洗名'}
-            </Badge>
-            {norm.effectiveNumber ? (
-              <Badge variant="coral" className="kk-mono">
-                {norm.effectiveNumber}
-              </Badge>
-            ) : null}
-            {suffixInfo ? (
-              <Badge variant={suffixInfo.variant}>{suffixInfo.text}</Badge>
-            ) : null}
-            {norm.partBadges.map((p) => (
-              <Badge key={p} variant="info">
-                {p}
-              </Badge>
-            ))}
-            {norm.movie?.provider ? (
-              <Badge variant="brand">{norm.movie.provider}</Badge>
-            ) : null}
-          </div>
+              <div className="cinema-hero-title">
+                {norm.effectiveType === 'jav'
+                  ? norm.movie?.title || '未匹配标题'
+                  : review.source_name}
+              </div>
 
-          {norm.effectiveType === 'jav' ? (
-            <strong className="inbox-row-title">
-              {norm.movie?.title || '未匹配标题'}
-            </strong>
-          ) : isInspector ? (
-            <strong className="inbox-row-title">{review.source_name}</strong>
-          ) : null}
-
-          <div className="kk-bar-group">
-            {actors.length > 0 ? (
-              <Badge variant="neutral">
-                <Users size={11} aria-hidden="true" />
-                {actors.slice(0, 3).join('、')}
-                {actors.length > 3 ? ` +${actors.length - 3}` : ''}
-              </Badge>
-            ) : null}
-            {studio ? (
-              <Badge variant="neutral">
-                <Building2 size={11} aria-hidden="true" />
-                {studio}
-              </Badge>
-            ) : null}
-            {releaseYear ? (
-              <Badge variant="neutral" className="tabular-nums">
-                <Calendar size={11} aria-hidden="true" />
-                {releaseYear}
-              </Badge>
-            ) : null}
-            {norm.movie?.runtime ? (
-              <Badge variant="neutral" className="tabular-nums">
-                <Clock size={11} aria-hidden="true" />
-                {norm.movie.runtime}m
-              </Badge>
-            ) : null}
+              {actors.length > 0 || studio || releaseYear || norm.movie?.runtime ? (
+                <div className="cinema-hero-meta">
+                  {actors.length > 0 ? (
+                    <span className="kk-bar-group" style={{ gap: 4 }}>
+                      <Users size={12} aria-hidden="true" />
+                      <span>
+                        {actors.slice(0, 3).join('、')}
+                        {actors.length > 3 ? ` +${actors.length - 3}` : ''}
+                      </span>
+                    </span>
+                  ) : null}
+                  {studio ? (
+                    <span className="kk-bar-group" style={{ gap: 4 }}>
+                      <Building2 size={12} aria-hidden="true" />
+                      <span>{studio}</span>
+                    </span>
+                  ) : null}
+                  {releaseYear ? (
+                    <span className="kk-bar-group tabular-nums" style={{ gap: 4 }}>
+                      <Calendar size={12} aria-hidden="true" />
+                      <span>{releaseYear}</span>
+                    </span>
+                  ) : null}
+                  {norm.movie?.runtime ? (
+                    <span className="kk-bar-group tabular-nums" style={{ gap: 4 }}>
+                      <Clock size={12} aria-hidden="true" />
+                      <span>{norm.movie.runtime}m</span>
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
           </div>
 
           {review.reason ? (
-            <Badge variant="warn">
-              <AlertTriangle size={11} aria-hidden="true" />
-              {review.reason}
-            </Badge>
+            <div>
+              <Badge variant="warn">
+                <AlertTriangle size={11} aria-hidden="true" />
+                {review.reason}
+              </Badge>
+            </div>
           ) : null}
+        </>
+      ) : (
+        <div className="inbox-preview-head" style={{ flexWrap: 'wrap' }}>
+          {norm.effectiveType === 'jav' ? (
+            <div
+              className="history-poster-media"
+              style={{
+                width: 156,
+                flexShrink: 0,
+                borderRadius: 12,
+                border: '1px solid var(--line-soft)',
+              }}
+            >
+              <CoverThumb
+                provider={norm.movie?.provider}
+                movieId={norm.movie?.id}
+                kind="thumb"
+                alt={norm.movie?.title || review.source_name}
+                fallbackLabel={fallbackTag}
+              />
+            </div>
+          ) : (
+            <IconChip icon={<Sparkles size={20} />} tone="brand" size="lg" />
+          )}
+
+          <div className="kk-stack" style={{ minWidth: 180, flex: '1 1 190px', gap: 8 }}>
+            <div className="kk-bar-group">
+              <Badge
+                variant={
+                  norm.effectiveType === 'jav' ? 'coral-solid' : 'brand-solid'
+                }
+              >
+                {norm.effectiveType === 'jav' ? '日区 JAV' : '国产洗名'}
+              </Badge>
+              {norm.effectiveNumber ? (
+                <Badge variant="coral" className="kk-mono">
+                  {norm.effectiveNumber}
+                </Badge>
+              ) : null}
+              {suffixInfo ? (
+                <Badge variant={suffixInfo.variant}>{suffixInfo.text}</Badge>
+              ) : null}
+              {norm.partBadges.map((p) => (
+                <Badge key={p} variant="info">
+                  {p}
+                </Badge>
+              ))}
+              {norm.movie?.provider ? (
+                <Badge variant="brand">{norm.movie.provider}</Badge>
+              ) : null}
+            </div>
+
+            {norm.effectiveType === 'jav' ? (
+              <strong className="inbox-row-title">
+                {norm.movie?.title || '未匹配标题'}
+              </strong>
+            ) : null}
+
+            <div className="kk-bar-group">
+              {actors.length > 0 ? (
+                <Badge variant="neutral">
+                  <Users size={11} aria-hidden="true" />
+                  {actors.slice(0, 3).join('、')}
+                  {actors.length > 3 ? ` +${actors.length - 3}` : ''}
+                </Badge>
+              ) : null}
+              {studio ? (
+                <Badge variant="neutral">
+                  <Building2 size={11} aria-hidden="true" />
+                  {studio}
+                </Badge>
+              ) : null}
+              {releaseYear ? (
+                <Badge variant="neutral" className="tabular-nums">
+                  <Calendar size={11} aria-hidden="true" />
+                  {releaseYear}
+                </Badge>
+              ) : null}
+              {norm.movie?.runtime ? (
+                <Badge variant="neutral" className="tabular-nums">
+                  <Clock size={11} aria-hidden="true" />
+                  {norm.movie.runtime}m
+                </Badge>
+              ) : null}
+            </div>
+
+            {review.reason ? (
+              <Badge variant="warn">
+                <AlertTriangle size={11} aria-hidden="true" />
+                {review.reason}
+              </Badge>
+            ) : null}
+          </div>
         </div>
-      </div>
+      )}
 
       {norm.candidates.length > 0 ? (
         <div
@@ -490,35 +568,29 @@ export function InboxUnscrapedInspector({
   const isJav = entry.guess_type === 'jav';
   const isDismissed = entry.review_status === 'dismissed';
   const guessSuffix = compactSuffixBadge(entry.guess_suffix);
+  const guessLabel = entry.guess_number || (isJav ? 'JAV' : 'CN');
+  const routeTone = routeBadgeVariant(entry.route_hint);
+  const overlayRouteVariant =
+    routeTone === 'coral'
+      ? 'coral-solid'
+      : routeTone === 'brand'
+        ? 'brand-solid'
+        : 'neutral';
 
   return (
     <div className="kk-stack" style={{ gap: 14 }}>
-      <div className="inbox-preview-head" style={{ flexWrap: 'wrap' }}>
-        <div
-          className="history-poster-media"
-          style={{
-            width: 'clamp(168px, 34%, 224px)',
-            flexShrink: 0,
-            borderRadius: 12,
-            border: '1px solid var(--line-soft)',
-          }}
-        >
-          <CoverThumb
-            alt={entry.source_name}
-            fallbackLabel={entry.guess_number || 'CN'}
-          />
-        </div>
-
-        <div className="kk-stack" style={{ minWidth: 180, flex: '1 1 190px', gap: 8 }}>
-          <div className="kk-bar-group">
-            <Badge variant={routeBadgeVariant(entry.route_hint)}>
+      <div className="cinema-hero-banner">
+        <CoverThumb alt={entry.source_name} fallbackLabel={guessLabel} />
+        <div className="cinema-hero-overlay">
+          <div className="kk-bar-group" style={{ gap: 6 }}>
+            <Badge variant={overlayRouteVariant}>
               {routeShortLabel(entry.route_hint)}
             </Badge>
             <Badge variant={isJav ? 'coral-solid' : 'brand-solid'}>
               {isJav ? '日区 JAV' : '国产洗名'}
             </Badge>
             {entry.guess_number ? (
-              <Badge variant="coral" className="kk-mono">
+              <Badge variant="neutral" className="kk-mono">
                 {entry.guess_number}
               </Badge>
             ) : null}
@@ -531,28 +603,25 @@ export function InboxUnscrapedInspector({
               {entry.is_dir ? '文件夹' : formatBytes(entry.size)}
             </Badge>
             {entry.settling ? (
-              <Badge variant="warn">
+              <Badge variant="warn-solid">
                 <Clock size={11} aria-hidden="true" />
                 静置中
               </Badge>
             ) : null}
           </div>
 
-          <strong className="inbox-row-title">
+          <div className="cinema-hero-title">
             {entry.guess_clean_title || entry.source_name}
-          </strong>
+          </div>
 
-          {entry.guess_clean_title && entry.guess_clean_title !== entry.source_name ? (
-            <span className="kk-bar-meta kk-truncate" title={entry.source_name}>
+          <div className="cinema-hero-meta">
+            <span className="kk-truncate" title={entry.source_name}>
               {entry.source_name}
             </span>
-          ) : null}
-
-          {entry.mtime > 0 ? (
-            <span className="kk-bar-meta tabular-nums">
-              {formatShortTime(entry.mtime)}
-            </span>
-          ) : null}
+            {entry.mtime > 0 ? (
+              <span className="tabular-nums">· {formatShortTime(entry.mtime)}</span>
+            ) : null}
+          </div>
         </div>
       </div>
 

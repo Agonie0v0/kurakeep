@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity, ArrowDown, Download, History as HistoryIcon,
+  Activity, ArrowDown, BarChart3, Download, History as HistoryIcon,
   Pause, Play, RefreshCw, ScrollText, Search, Square, TestTube2,
 } from 'lucide-react';
 import { useToast } from '../components/Toast';
@@ -26,6 +26,8 @@ const LEVEL_OPTIONS = [
   ['all', '全部级别'], ['problems', '错误与警告'],
   ['ERROR', 'ERROR'], ['WARN', 'WARN'], ['INFO', 'INFO'], ['DEBUG', 'DEBUG'],
 ] as const;
+const LEVEL_BUCKETS = ['ERROR', 'WARN', 'INFO', 'DEBUG'] as const;
+type LevelBucket = (typeof LEVEL_BUCKETS)[number];
 const RUN_STATUS_META: Record<string, [string, string]> = {
   completed: ['已完成', 'is-ok'], success: ['已完成', 'is-ok'],
   running: ['运行中', 'is-running'], cancelled: ['已中止', 'is-warn'],
@@ -42,6 +44,9 @@ const lvlBadge = (lvl: string): 'danger' | 'warn' | 'brand' | 'neutral' =>
 
 const lvlEntryClass = (lvl: string): string =>
   lvl === 'ERROR' ? 'is-error' : lvl === 'WARN' ? 'is-warn' : lvl === 'INFO' ? 'is-info' : 'is-debug';
+
+const lvlFillClass = (lvl: LevelBucket): string =>
+  lvl === 'ERROR' ? 'is-error' : lvl === 'WARN' ? 'is-warn' : lvl === 'DEBUG' ? 'is-debug' : '';
 
 export function LogsPage({
   liveLogs, status, sseConnected, onCancelRun, onTriggerRun, initialTab = 'live',
@@ -115,6 +120,35 @@ export function LogsPage({
     for (const entry of displayedSource) if (entry.module?.trim()) set.add(entry.module.trim());
     return Array.from(set).sort();
   }, [displayedSource]);
+
+  const logStats = useMemo(() => {
+    const levels: Record<LevelBucket, number> = {
+      ERROR: 0,
+      WARN: 0,
+      INFO: 0,
+      DEBUG: 0,
+    };
+    const moduleCounts = new Map<string, number>();
+    for (const entry of displayedSource) {
+      const lvl = normLvl(entry.level);
+      if (lvl === 'ERROR' || lvl === 'WARN' || lvl === 'INFO' || lvl === 'DEBUG') {
+        levels[lvl] += 1;
+      }
+      const mod = (entry.module || 'core').trim() || 'core';
+      moduleCounts.set(mod, (moduleCounts.get(mod) ?? 0) + 1);
+    }
+    const topModules = Array.from(moduleCounts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 6);
+    return {
+      total: displayedSource.length,
+      levels,
+      topModules,
+    };
+  }, [displayedSource]);
+
+  const hasActiveFilter =
+    levelFilter !== 'all' || moduleFilter !== 'all' || query.trim() !== '';
 
   const needle = query.trim().toLowerCase();
   const filteredLogs = useMemo(
@@ -298,7 +332,7 @@ export function LogsPage({
   );
 
   return (
-    <div className="view" data-testid="logs-page">
+    <div className={isWideSplit ? 'view logs-view-full' : 'view'} data-testid="logs-page">
       <section className="logs-deck" data-testid="logs-deck">
         <div className="kk-bar">
           <div className="kk-bar-group">
@@ -366,26 +400,99 @@ export function LogsPage({
             {liveTerminalCard}
           </div>
 
-          <aside
-            className="split-list"
-            data-testid="logs-runs-panel"
-            aria-label="任务批次"
-            style={{ gap: 0 }}
-          >
-            <header className="split-detail-head">
-              <span className="kk-bar-group">
-                <IconChip icon={<HistoryIcon size={14} />} tone="brand" size="sm" />
-                <strong>任务批次</strong>
-                <Badge variant="neutral" className="tabular-nums">{runs.length}</Badge>
-              </span>
-              <Button size="xs" variant="ghost" loading={runsLoading} onClick={() => void loadRuns()}>
-                <RefreshCw size={13} className={runsLoading ? 'kk-spin' : undefined} aria-hidden="true" />刷新
-              </Button>
-            </header>
-            <div className="split-detail-body kk-stack">
-              {runsPanelBody}
-            </div>
-          </aside>
+          <div className="logs-right-stack">
+            <aside
+              className="logs-runs-card"
+              data-testid="logs-runs-panel"
+              aria-label="任务批次"
+            >
+              <header className="split-detail-head">
+                <span className="kk-bar-group">
+                  <IconChip icon={<HistoryIcon size={14} />} tone="brand" size="sm" />
+                  <strong>任务批次</strong>
+                  <Badge variant="neutral" className="tabular-nums">{runs.length}</Badge>
+                </span>
+                <Button size="xs" variant="ghost" loading={runsLoading} onClick={() => void loadRuns()}>
+                  <RefreshCw size={13} className={runsLoading ? 'kk-spin' : undefined} aria-hidden="true" />刷新
+                </Button>
+              </header>
+              <div className="split-detail-body kk-stack">
+                {runsPanelBody}
+              </div>
+            </aside>
+
+            <section
+              className="logs-stats-card"
+              data-testid="logs-stats-panel"
+              aria-label="日志分布与模块统计"
+            >
+              <div className="kk-bar">
+                <span className="kk-bar-group">
+                  <IconChip icon={<BarChart3 size={14} />} tone="violet" size="sm" />
+                  <strong>日志分布与模块</strong>
+                </span>
+                <div className="kk-bar-group">
+                  <Badge variant="neutral" className="tabular-nums">{logStats.total} 条</Badge>
+                  {hasActiveFilter ? (
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => {
+                        setLevelFilter('all');
+                        setModuleFilter('all');
+                        setQuery('');
+                      }}
+                    >
+                      重置
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="logs-level-bars" aria-label="日志级别分布">
+                {LEVEL_BUCKETS.map((lvl) => {
+                  const count = logStats.levels[lvl];
+                  const pct = logStats.total > 0 ? Math.round((count / logStats.total) * 100) : 0;
+                  const active = levelFilter === lvl;
+                  return (
+                    <button
+                      key={lvl}
+                      type="button"
+                      className={`logs-level-row${active ? ' is-active' : ''}`}
+                      aria-pressed={active}
+                      onClick={() => setLevelFilter((prev) => (prev === lvl ? 'all' : lvl))}
+                    >
+                      <span><Badge variant={lvlBadge(lvl)}>{lvl}</Badge></span>
+                      <span className="logs-level-track" aria-hidden="true">
+                        <span className={`logs-level-fill ${lvlFillClass(lvl)}`} style={{ width: `${pct}%` }} />
+                      </span>
+                      <span>{count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {logStats.topModules.length > 0 ? (
+                <div className="logs-module-chips" aria-label="活跃模块统计">
+                  {logStats.topModules.map(([mod, count]) => {
+                    const active = moduleFilter === mod;
+                    return (
+                      <button
+                        key={mod}
+                        type="button"
+                        className={`logs-module-chip${active ? ' is-active' : ''}`}
+                        aria-pressed={active}
+                        onClick={() => setModuleFilter((prev) => (prev === mod ? 'all' : mod))}
+                      >
+                        <span className="kk-mono">{mod}</span>
+                        <span className="tabular-nums">· {count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </section>
+          </div>
         </div>
       ) : (
         <>

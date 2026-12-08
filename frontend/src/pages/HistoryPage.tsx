@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  ArrowRight, ChevronLeft, ChevronRight, Clapperboard, Clock, Download,
+  Activity, ArrowRight, ChevronLeft, ChevronRight, Clapperboard, Clock, Download,
   History as HistoryIcon, Layers, LayoutGrid, LayoutList, RefreshCw, Search,
   Trash2, TrendingUp, Video, X,
 } from 'lucide-react';
@@ -10,8 +10,8 @@ import { useToast } from '../components/Toast';
 import { Badge, Button, EmptyState, IconChip, Skeleton } from '../components/ui';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { api, buildCnCoverUrl } from '../lib/api';
-import { actionLabel, formatShortTime, isTruthyFlag, safeParseJsonArray } from '../lib/format';
-import type { DashboardResponse, HistoryItem, NavPage } from '../types/api';
+import { actionLabel, formatDuration, formatShortTime, isTruthyFlag, safeParseJsonArray } from '../lib/format';
+import type { DailyStat, DashboardResponse, HistoryItem, NavPage, RunRecord } from '../types/api';
 
 export interface HistoryPageProps {
   onNavigate?: (page: NavPage, subTab?: string) => void;
@@ -25,6 +25,47 @@ const ACTION_OPTIONS = [
   ['', '全部动作'], ['ingested', '已入库'], ['review', '待确认'],
   ['skipped', '已跳过'], ['dismissed', '已忽略'], ['error', '异常'],
 ] as const;
+
+const RUN_STATUS_META: Record<string, [string, string]> = {
+  completed: ['已完成', 'is-ok'],
+  success: ['已完成', 'is-ok'],
+  running: ['运行中', 'is-running'],
+  cancelled: ['已中止', 'is-warn'],
+  failed: ['异常终止', 'is-error'],
+  error: ['异常终止', 'is-error'],
+};
+
+function niceScaleMax(rawMax: number): number {
+  if (rawMax <= 4) return 4;
+  if (rawMax <= 8) return 8;
+  if (rawMax <= 10) return 10;
+  return Math.ceil(rawMax / 4) * 4;
+}
+
+function formatShortDate(raw: string): string {
+  const clean = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    return `${clean.slice(5, 7)}/${clean.slice(8, 10)}`;
+  }
+  return clean;
+}
+
+function buildFallback14d(): DailyStat[] {
+  const today = new Date();
+  const out: DailyStat[] = [];
+  const pad = (n: number) => String(n).padStart(2, '0');
+  for (let offset = 13; offset >= 0; offset -= 1) {
+    const d = new Date(today);
+    d.setDate(today.getDate() - offset);
+    out.push({
+      date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
+      jav: 0,
+      cn: 0,
+      review: 0,
+    });
+  }
+  return out;
+}
 
 function actionBadgeVariant(action: string): 'ok' | 'danger' | 'warn' | 'neutral' {
   if (action === 'ingested') return 'ok';
@@ -67,6 +108,7 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
   const toast = useToast();
   const isWideSplit = useMediaQuery('(min-width: 1280px)');
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null);
+  const [runs, setRuns] = useState<RunRecord[]>([]);
   const [items, setItems] = useState<HistoryItem[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -89,6 +131,11 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
     }
   }, []);
 
+  const loadRuns = useCallback(async () => {
+    const res = await api.getRuns(6).catch(() => ({ items: [] }));
+    setRuns(Array.isArray(res.items) ? res.items : []);
+  }, []);
+
   const loadHistory = useCallback(async () => {
     setLoading(true);
     try {
@@ -104,7 +151,7 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
     }
   }, [page, mediaType, action, appliedQuery, onlyLive, toast]);
 
-  useEffect(() => { void loadDashboard(); }, [loadDashboard]);
+  useEffect(() => { void Promise.all([loadDashboard(), loadRuns()]); }, [loadDashboard, loadRuns]);
   useEffect(() => { void loadHistory(); }, [loadHistory]);
   useEffect(() => {
     const trimmed = queryInput.trim();
@@ -155,8 +202,20 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
   const totals = dashboard?.totals ?? {
     total_ingested: 0, jav_ingested: 0, cn_ingested: 0, pending_review: 0, deleted_junk: 0,
   };
-  const series = (dashboard?.daily_14d ?? []).slice(-14);
+  const rawSeries = (dashboard?.daily_14d ?? []).slice(-14);
+  const series = rawSeries.length > 0 ? rawSeries : buildFallback14d();
   const maxDay = Math.max(4, ...series.map((d) => Math.max(0, d.jav || 0) + Math.max(0, d.cn || 0)));
+  const dockRawMax = Math.max(
+    0,
+    ...series.map(
+      (d) => Math.max(0, d.jav || 0) + Math.max(0, d.cn || 0) + Math.max(0, d.review || 0),
+    ),
+  );
+  const dockScaleMax = niceScaleMax(dockRawMax);
+  const dockYTicks = [dockScaleMax, Math.round(dockScaleMax / 2), 0];
+  const sum14dJav = series.reduce((acc, d) => acc + Math.max(0, d.jav || 0), 0);
+  const sum14dCn = series.reduce((acc, d) => acc + Math.max(0, d.cn || 0), 0);
+  const sum14dIngested = sum14dJav + sum14dCn;
 
   const ingestedBase = Math.max(1, totals.total_ingested);
   const reviewBase = Math.max(1, totals.total_ingested + totals.pending_review);
@@ -403,7 +462,7 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
             ) : null}
           </div>
 
-          <Button size="sm" variant="ghost" onClick={() => void Promise.all([loadDashboard(), loadHistory()])} disabled={loading}>
+          <Button size="sm" variant="ghost" onClick={() => void Promise.all([loadDashboard(), loadHistory(), loadRuns()])} disabled={loading}>
             <RefreshCw size={14} className={loading ? 'kk-spin' : undefined} aria-hidden="true" />刷新
           </Button>
           <a href={api.exportHistoryUrl('csv')} download="kurakeep-history.csv" className="secondary kk-btn-sm">
@@ -451,7 +510,7 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
             <aside className="split-detail" aria-label="正在加载详情">
               <div className="split-detail-body kk-stack">
                 <Skeleton style={{ width: '60%', height: 22 }} />
-                <Skeleton style={{ width: '100%', height: 120 }} />
+                <Skeleton style={{ width: '100%', height: 180 }} />
                 <Skeleton style={{ width: '100%', height: 84 }} />
               </div>
             </aside>
@@ -531,14 +590,167 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
           {renderPagination(false)}
         </>
       ) : isWideSplit ? (
-        <div className="split-workbench" data-testid="history-split-workbench">
-          <div className="split-list">
-            <div className="split-scroll">
-              <div className="kk-list" data-testid="history-list">
-                {items.map(renderListRow)}
+        <div className="studio-split-docked studio-split-docked--history" data-testid="history-split-workbench">
+          <div className="studio-left-stack">
+            <div className="studio-left-primary">
+              <div className="split-scroll">
+                <div
+                  className="kk-list"
+                  data-testid="history-list"
+                  style={{ border: 0, borderRadius: 0, background: 'transparent', boxShadow: 'none' }}
+                >
+                  {items.map(renderListRow)}
+                </div>
               </div>
+              {renderPagination(true)}
             </div>
-            {renderPagination(true)}
+
+            <section
+              className="studio-left-dock"
+              data-testid="history-insights-dock"
+              aria-label="入库分布与近期批次"
+            >
+              <header className="split-detail-head">
+                <div className="kk-bar-group" style={{ minWidth: 0, flex: '1 1 auto', flexWrap: 'nowrap' }}>
+                  <IconChip icon={<Activity size={14} />} tone="brand" size="sm" />
+                  <strong className="kk-truncate">入库分布与近期批次</strong>
+                  <div className="chart-summary-pills" aria-label="14 天汇总" style={{ flexWrap: 'nowrap', flexShrink: 0 }}>
+                    <span className="chart-summary-pill">14天入库 {sum14dIngested}</span>
+                    <span className="chart-summary-pill">日区 {sum14dJav} · 国产 {sum14dCn}</span>
+                  </div>
+                </div>
+                {onNavigate ? (
+                  <div className="kk-bar-group" style={{ flexShrink: 0, flexWrap: 'nowrap' }}>
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => onNavigate('logs', 'runs')}
+                    >
+                      运行日志 <ArrowRight size={13} aria-hidden="true" />
+                    </button>
+                  </div>
+                ) : null}
+              </header>
+
+              <div className="history-dock-grid">
+                <div className="history-dock-chart">
+                  <div className="chart-14d" role="img" aria-label="14 天入库走势柱状图">
+                    <div className="chart-14d-frame">
+                      <div className="chart-yaxis" aria-hidden="true">
+                        {dockYTicks.map((tick, idx) => (
+                          <span key={`${idx}-${tick}`}>{tick}</span>
+                        ))}
+                      </div>
+                      <div className="chart-plot">
+                        {series.map((day, idx) => {
+                          const jav = Math.max(0, day.jav || 0);
+                          const cn = Math.max(0, day.cn || 0);
+                          const review = Math.max(0, day.review || 0);
+                          const dayTotal = jav + cn + review;
+                          const shortDate = formatShortDate(day.date);
+                          const showDateLabel =
+                            idx === 0 || idx === series.length - 1 || (idx % 3 === 0 && idx <= 9);
+
+                          return (
+                            <div
+                              key={day.date}
+                              className="chart-col"
+                              title={`${shortDate} · 日区 ${jav} · 国产 ${cn} · 待确认 ${review}`}
+                            >
+                              <span className="chart-bar-val">
+                                {dayTotal > 0 ? dayTotal : '\u00A0'}
+                              </span>
+                              <div className="chart-bars">
+                                {dayTotal === 0 ? (
+                                  <span className="chart-empty-bar" aria-hidden="true" />
+                                ) : (
+                                  <>
+                                    {review > 0 ? (
+                                      <span
+                                        className="chart-seg is-review"
+                                        style={{
+                                          height: `${(review / dockScaleMax) * 100}%`,
+                                          minHeight: 3,
+                                        }}
+                                      />
+                                    ) : null}
+                                    {cn > 0 ? (
+                                      <span
+                                        className="chart-seg is-cn"
+                                        style={{
+                                          height: `${(cn / dockScaleMax) * 100}%`,
+                                          minHeight: 3,
+                                        }}
+                                      />
+                                    ) : null}
+                                    {jav > 0 ? (
+                                      <span
+                                        className="chart-seg is-jav"
+                                        style={{
+                                          height: `${(jav / dockScaleMax) * 100}%`,
+                                          minHeight: 3,
+                                        }}
+                                      />
+                                    ) : null}
+                                  </>
+                                )}
+                              </div>
+                              <span className="chart-date tabular-nums">
+                                {showDateLabel ? shortDate : '\u00A0'}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="history-dock-runs">
+                  {runs.length === 0 ? (
+                    <EmptyState compact icon={<Activity size={18} />} title="暂无任务批次" />
+                  ) : (
+                    runs.map((run) => {
+                      const isDry = run.mode === 'dry_run';
+                      const [stText, stDot] =
+                        RUN_STATUS_META[(run.status || '').toLowerCase()] ?? [run.status || '未知', 'is-warn'];
+                      return (
+                        <div
+                          key={run.id}
+                          className="run-row"
+                          style={{ padding: '8px 10px', gap: '6px 10px' }}
+                        >
+                          <div className="kk-bar-group" style={{ gap: 6 }}>
+                            <strong className="kk-mono tabular-nums" style={{ fontSize: 12 }}>
+                              #{run.id}
+                            </strong>
+                            <Badge variant={isDry ? 'warn' : 'brand'}>
+                              {isDry ? 'Dry-Run' : '正式'}
+                            </Badge>
+                            <span className="kk-health-chip" style={{ padding: '2px 8px', fontSize: 11 }}>
+                              <span className={`kk-health-dot ${stDot}`} aria-hidden="true" />
+                              {stText}
+                            </span>
+                            <span className="kk-bar-meta tabular-nums" style={{ fontSize: 11.5 }}>
+                              {formatShortTime(run.started_at)} · {formatDuration(run.started_at, run.finished_at)}
+                            </span>
+                          </div>
+                          <div className="kk-bar-group kk-bar-meta tabular-nums" style={{ gap: 6, fontSize: 11.5 }}>
+                            <span>JAV {run.jav_count}</span>
+                            <span>/</span>
+                            <span>CN {run.cn_count}</span>
+                            <span>/</span>
+                            <span>清理 {run.deleted_count}</span>
+                            <span>/</span>
+                            <span>ops {run.ops_used}</span>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </section>
           </div>
 
           <aside className="split-detail" data-testid="history-inspector" aria-label="入库条目详情">

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronRight, FolderOpen, HardDrive, Inbox, Server } from 'lucide-react';
+import { ArrowRight, ChevronRight, FolderOpen, HardDrive, Inbox, ScrollText, Server } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import {
   Badge,
@@ -11,8 +11,8 @@ import {
 } from '../components/ui';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { api } from '../lib/api';
-import { isTruthyFlag, routeShortLabel, toInboxTargetItem } from '../lib/format';
-import type { InboxEntry, NavPage, ReviewItem, SystemStatus } from '../types/api';
+import { formatTimestamp, isTruthyFlag, routeShortLabel, toInboxTargetItem } from '../lib/format';
+import type { InboxEntry, LogEntry, NavPage, ReviewItem, SystemStatus } from '../types/api';
 import { InboxBrowseList } from './inbox/InboxBrowseList';
 import {
   EntryTypeChip,
@@ -53,13 +53,46 @@ function reviewStatusBadge(item: ReviewItem): { variant: BadgeVariant; text: str
   return { variant: 'neutral', text: '已忽略' };
 }
 
+function normLogLevel(raw: string): string {
+  const upper = (raw || 'INFO').toUpperCase();
+  return upper === 'WARNING' ? 'WARN' : upper;
+}
+
+function logBadgeVariant(level: string): 'danger' | 'warn' | 'brand' | 'neutral' {
+  if (level === 'ERROR') return 'danger';
+  if (level === 'WARN') return 'warn';
+  if (level === 'INFO') return 'brand';
+  return 'neutral';
+}
+
+function logEntryClass(level: string): string {
+  if (level === 'ERROR') return 'is-error';
+  if (level === 'WARN') return 'is-warn';
+  if (level === 'DEBUG') return 'is-debug';
+  return 'is-info';
+}
+
+function formatClockTime(ts: number | string | null | undefined): string {
+  const full = formatTimestamp(ts);
+  if (full.length >= 19 && full[10] === ' ') return full.slice(11, 19);
+  return full;
+}
+
 export interface InboxPageProps {
   onNavigate?: (page: NavPage, subTab?: string) => void;
   onPendingCountChange?: (count: number) => void;
   status?: SystemStatus | null;
+  liveLogs?: LogEntry[];
+  sseConnected?: boolean;
 }
 
-export function InboxPage({ onNavigate, onPendingCountChange, status }: InboxPageProps) {
+export function InboxPage({
+  onNavigate,
+  onPendingCountChange,
+  status,
+  liveLogs = [],
+  sseConnected = false,
+}: InboxPageProps) {
   const toast = useToast();
   const isWideSplit = useMediaQuery('(min-width: 1280px)');
   const [activeTab, setActiveTab] = useState<InboxTab>('browse');
@@ -71,10 +104,23 @@ export function InboxPage({ onNavigate, onPendingCountChange, status }: InboxPag
   const [confirmState, setConfirmState] = useState<ConfirmActionState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [confirmError, setConfirmError] = useState('');
+  const [historyLogs, setHistoryLogs] = useState<LogEntry[]>([]);
   const mountedOnceRef = useRef(false);
   const syncInboxRef = useRef<(byKey: Map<string, ReviewItem>) => void>(() => {});
+  const dockScrollRef = useRef<HTMLDivElement>(null);
+  const wasRunningRef = useRef(false);
+  const lastObservedRunRef = useRef<string | number | null>(null);
   const engineRunning = Boolean(status?.running);
   const unconfigured = Boolean(status && !status.configured);
+
+  const loadDockLogs = useCallback(async () => {
+    try {
+      const res = await api.getLogs({ limit: 25 });
+      setHistoryLogs(Array.isArray(res.items) ? res.items : []);
+    } catch {
+      /* ignore background dock log fetch errors */
+    }
+  }, []);
 
   const publishPendingCount = useCallback((count: number) => {
     setPendingCount(count);
@@ -101,7 +147,50 @@ export function InboxPage({ onNavigate, onPendingCountChange, status }: InboxPag
     mountedOnceRef.current = true;
     void browse.fetchInbox(false);
     void syncReviewsAndCount();
-  }, [unconfigured, browse.fetchInbox, syncReviewsAndCount]);
+    void loadDockLogs();
+  }, [unconfigured, browse.fetchInbox, syncReviewsAndCount, loadDockLogs]);
+
+  useEffect(() => {
+    if (!status) return;
+    const finishedRun = wasRunningRef.current && !status.running;
+    const runAtChanged =
+      lastObservedRunRef.current !== null &&
+      status.last_run_at !== lastObservedRunRef.current;
+
+    wasRunningRef.current = status.running;
+    if (status.last_run_at !== undefined) {
+      lastObservedRunRef.current = status.last_run_at;
+    }
+
+    if (finishedRun || runAtChanged) {
+      void loadDockLogs();
+    }
+  }, [status, loadDockLogs]);
+
+  const dockLogs = useMemo(() => {
+    const byKey = new Map<string, LogEntry>();
+    for (const item of [...historyLogs, ...liveLogs]) {
+      const key =
+        item.id > 0
+          ? `id:${item.id}`
+          : `${item.ts}-${item.module}-${item.message}`;
+      byKey.set(key, item);
+    }
+    return Array.from(byKey.values())
+      .sort((a, b) => (a.id > 0 && b.id > 0 ? a.id - b.id : 0))
+      .slice(-30);
+  }, [historyLogs, liveLogs]);
+
+  const lastDockMarker =
+    dockLogs.length > 0
+      ? `${dockLogs.length}:${dockLogs[dockLogs.length - 1]?.id ?? ''}:${dockLogs[dockLogs.length - 1]?.ts ?? ''}:${dockLogs[dockLogs.length - 1]?.message ?? ''}`
+      : '';
+
+  useEffect(() => {
+    if (isWideSplit && dockScrollRef.current) {
+      dockScrollRef.current.scrollTop = dockScrollRef.current.scrollHeight;
+    }
+  }, [isWideSplit, activeTab, lastDockMarker]);
 
   useEffect(() => {
     if (!unconfigured && activeTab === 'queue') void queue.loadQueue(queue.queueStatus);
@@ -365,6 +454,90 @@ export function InboxPage({ onNavigate, onPendingCountChange, status }: InboxPag
     onRestoreOne: (item: ReviewItem) => void queue.handleRestoreReviewOne(item),
   };
 
+  const liveLogDock = (
+    <section
+      className="studio-left-dock"
+      data-testid="inbox-live-dock"
+      aria-label="实时整理日志"
+    >
+      <header className="split-detail-head">
+        <div className="kk-bar-group">
+          <IconChip icon={<ScrollText size={14} />} tone="brand" size="sm" />
+          <strong>实时整理日志</strong>
+          <span className="kk-health-chip">
+            <span
+              className={`kk-health-dot ${sseConnected ? (engineRunning ? 'is-running' : 'is-ok') : 'is-error'}`}
+              aria-hidden="true"
+            />
+            <span>{sseConnected ? 'SSE 在线' : 'SSE 重连'}</span>
+          </span>
+          {engineRunning && status ? (
+            <Badge variant="brand" className="tabular-nums">
+              {status.processed}/{status.total}
+            </Badge>
+          ) : null}
+        </div>
+        <div className="kk-bar-group">
+          {onNavigate ? (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => onNavigate('logs')}
+            >
+              完整日志
+              <ArrowRight size={13} aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+      </header>
+      <div
+        ref={dockScrollRef}
+        className="split-scroll"
+        style={{ padding: '12px 14px' }}
+      >
+        <div className="kk-stack" style={{ gap: 8 }}>
+          {dockLogs.length === 0 ? (
+            <div
+              className="kk-bar-meta"
+              style={{ padding: '20px 8px', textAlign: 'center' }}
+            >
+              暂无运行日志
+            </div>
+          ) : (
+            dockLogs.map((entry, idx) => {
+              const lvl = normLogLevel(entry.level);
+              return (
+                <div
+                  key={entry.id > 0 ? `id-${entry.id}` : `dock-${entry.ts}-${idx}`}
+                  className={`overview-mini-log ${logEntryClass(lvl)}`}
+                >
+                  <time
+                    className="muted kk-mono tabular-nums"
+                    dateTime={String(entry.ts)}
+                    title={formatTimestamp(entry.ts)}
+                  >
+                    {formatClockTime(entry.ts)}
+                  </time>
+                  <Badge variant={logBadgeVariant(lvl)}>{lvl}</Badge>
+                  <span
+                    className="kk-truncate"
+                    title={
+                      entry.module
+                        ? `[${entry.module}] ${entry.message}`
+                        : entry.message
+                    }
+                  >
+                    {entry.message}
+                  </span>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </section>
+  );
+
   return (
     <div className="view" data-testid="inbox-page">
       <InboxToolbar
@@ -398,16 +571,19 @@ export function InboxPage({ onNavigate, onPendingCountChange, status }: InboxPag
           ) : null}
 
           {isWideSplit ? (
-            <div className="split-workbench split-workbench--inbox">
-              <div className="split-list">
-                <div className="split-scroll">
-                  <InboxBrowseList
-                    {...browseListProps}
-                    splitMode
-                    activeKey={activeBrowseEntry?.source_key ?? null}
-                    onSelectRow={setSelectedBrowseKey}
-                  />
+            <div className="studio-split-docked studio-split-docked--inbox">
+              <div className="studio-left-stack">
+                <div className="studio-left-primary">
+                  <div className="split-scroll">
+                    <InboxBrowseList
+                      {...browseListProps}
+                      splitMode
+                      activeKey={activeBrowseEntry?.source_key ?? null}
+                      onSelectRow={setSelectedBrowseKey}
+                    />
+                  </div>
                 </div>
+                {liveLogDock}
               </div>
 
               <aside
@@ -486,16 +662,19 @@ export function InboxPage({ onNavigate, onPendingCountChange, status }: InboxPag
           className="kk-stack"
         >
           {isWideSplit ? (
-            <div className="split-workbench split-workbench--inbox">
-              <div className="split-list">
-                <div className="split-scroll">
-                  <ReviewQueueList
-                    {...queueListProps}
-                    splitMode
-                    activeId={activeReviewItem?.id ?? null}
-                    onSelectReview={setSelectedReviewId}
-                  />
+            <div className="studio-split-docked studio-split-docked--inbox">
+              <div className="studio-left-stack">
+                <div className="studio-left-primary">
+                  <div className="split-scroll">
+                    <ReviewQueueList
+                      {...queueListProps}
+                      splitMode
+                      activeId={activeReviewItem?.id ?? null}
+                      onSelectReview={setSelectedReviewId}
+                    />
+                  </div>
                 </div>
+                {liveLogDock}
               </div>
 
               <aside
