@@ -330,12 +330,16 @@ function AppContent() {
           onNavigate={navigate}
           onPendingCountChange={setPendingCount}
           status={status}
+          liveLogs={liveLogs}
+          sseConnected={sseConnected}
         />
       ) : null}
 
       {page === 'overview' ? (
         <OverviewPage
           status={status}
+          liveLogs={liveLogs}
+          sseConnected={sseConnected}
           onNavigate={navigate}
           onTriggerRun={handleTriggerRun}
           onCancelRun={handleCancelRun}

@@ -1436,6 +1436,33 @@ button.theme-glass-preset-btn.active {
   }
 }
 
+/* 高分屏左侧栏与工作区自适应缩放阶梯 */
+@media (min-width: 1920px) {
+  .app-rail {
+    width: 224px;
+  }
+  .app-rail.is-collapsed {
+    width: 72px;
+  }
+  .app-nav--rail .nav-item {
+    min-height: 44px;
+    font-size: 14px;
+    padding: 10px 12px;
+  }
+  .workspace {
+    padding: 18px 22px;
+  }
+}
+
+@media (min-width: 2400px) {
+  .app-rail {
+    width: 236px;
+  }
+  .workspace {
+    padding: 20px 26px;
+  }
+}
+
 @media (max-width: 1023px) {
   .workspace {
     width: 100%;

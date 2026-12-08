@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowRight,
   Clock,
@@ -7,6 +8,7 @@ import {
   FlaskConical,
   FolderCheck,
   HardDrive,
+  History as HistoryIcon,
   Inbox,
   Play,
   RefreshCw,
@@ -23,19 +25,28 @@ import { Badge, Button, EmptyState, IconChip, Skeleton } from '../components/ui'
 import { api, buildCnCoverUrl } from '../lib/api';
 import {
   actionLabel,
+  formatDuration,
   formatShortTime,
+  formatTimestamp,
   isTruthyFlag,
+  normalizeReviewItem,
   phaseLabel,
 } from '../lib/format';
 import type {
   DailyStat,
   DashboardResponse,
+  LogEntry,
   NavPage,
+  PublicAppConfig,
+  ReviewItem,
+  RunRecord,
   SystemStatus,
 } from '../types/api';
 
 export interface OverviewPageProps {
   status: SystemStatus | null;
+  liveLogs?: LogEntry[];
+  sseConnected?: boolean;
   onNavigate: (page: NavPage, subTab?: string) => void;
   onTriggerRun: (dryRun: boolean) => Promise<void>;
   onCancelRun: () => Promise<void>;
@@ -56,14 +67,54 @@ function actionBadgeVariant(action: string): 'ok' | 'danger' | 'warn' | 'neutral
   return 'neutral';
 }
 
+const RUN_STATUS_META: Record<string, [string, string]> = {
+  completed: ['已完成', 'is-ok'],
+  success: ['已完成', 'is-ok'],
+  running: ['运行中', 'is-running'],
+  cancelled: ['已中止', 'is-warn'],
+  failed: ['异常终止', 'is-error'],
+  error: ['异常终止', 'is-error'],
+};
+
+function normLogLevel(raw: string): string {
+  const upper = (raw || 'INFO').toUpperCase();
+  return upper === 'WARNING' ? 'WARN' : upper;
+}
+
+function logBadgeVariant(level: string): 'danger' | 'warn' | 'brand' | 'neutral' {
+  if (level === 'ERROR') return 'danger';
+  if (level === 'WARN') return 'warn';
+  if (level === 'INFO') return 'brand';
+  return 'neutral';
+}
+
+function logEntryClass(level: string): string {
+  if (level === 'ERROR') return 'is-error';
+  if (level === 'WARN') return 'is-warn';
+  if (level === 'DEBUG') return 'is-debug';
+  return 'is-info';
+}
+
+function formatClockTime(ts: number | string | null | undefined): string {
+  const full = formatTimestamp(ts);
+  if (full.length >= 19 && full[10] === ' ') return full.slice(11, 19);
+  return full;
+}
+
 export function OverviewPage({
   status: liveStatus,
+  liveLogs = [],
+  sseConnected = false,
   onNavigate,
   onTriggerRun,
   onCancelRun,
 }: OverviewPageProps) {
   const toast = useToast();
   const [data, setData] = useState<DashboardResponse | null>(null);
+  const [pendingItems, setPendingItems] = useState<ReviewItem[]>([]);
+  const [recentRuns, setRecentRuns] = useState<RunRecord[]>([]);
+  const [historyLogs, setHistoryLogs] = useState<LogEntry[]>([]);
+  const [appConfig, setAppConfig] = useState<PublicAppConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [triggerBusy, setTriggerBusy] = useState<'dry' | 'live' | 'cancel' | null>(null);
@@ -74,8 +125,26 @@ export function OverviewPage({
     async (manual = false) => {
       if (manual) setRefreshing(true);
       try {
-        const res = await api.getDashboard();
+        const [res, reviewRes, runsRes, logsRes, cfgRes] = await Promise.all([
+          api.getDashboard(),
+          api.listReview('pending').catch(() => null),
+          api.getRuns(8).catch(() => null),
+          api.getLogs({ limit: 18 }).catch(() => null),
+          api.getConfig().catch(() => null),
+        ]);
         setData(res);
+        if (reviewRes) {
+          setPendingItems(Array.isArray(reviewRes.items) ? reviewRes.items : []);
+        }
+        if (runsRes) {
+          setRecentRuns(Array.isArray(runsRes.items) ? runsRes.items : []);
+        }
+        if (logsRes) {
+          setHistoryLogs(Array.isArray(logsRes.items) ? logsRes.items : []);
+        }
+        if (cfgRes) {
+          setAppConfig(cfgRes);
+        }
       } catch (err) {
         toast.error('加载状态总览失败', err instanceof Error ? err.message : undefined);
       } finally {
@@ -117,6 +186,69 @@ export function OverviewPage({
     deleted_junk: 0,
   };
 
+  const mergedLogs = useMemo(() => {
+    const byKey = new Map<string, LogEntry>();
+    for (const item of [...historyLogs, ...liveLogs]) {
+      const key =
+        item.id > 0
+          ? `id:${item.id}`
+          : `${item.ts}-${item.module}-${item.message}`;
+      byKey.set(key, item);
+    }
+    return Array.from(byKey.values())
+      .sort((a, b) => (a.id > 0 && b.id > 0 ? a.id - b.id : 0))
+      .slice(-12);
+  }, [historyLogs, liveLogs]);
+
+  const latestLogs = useMemo(() => mergedLogs.slice(-10).reverse(), [mergedLogs]);
+
+  const configuredRoutes = useMemo(() => {
+    if (!appConfig) return [];
+    const routes: Array<{
+      key: string;
+      label: string;
+      tone: 'neutral' | 'coral' | 'brand';
+      path: string;
+    }> = [];
+    const mixedInbox = appConfig.mixed_inbox?.trim();
+    if (mixedInbox) {
+      routes.push({
+        key: 'mixed',
+        label: '混合',
+        tone: 'neutral',
+        path: mixedInbox,
+      });
+    }
+    const javPath = [appConfig.jav_inbox?.trim(), appConfig.jav_library?.trim()]
+      .filter(Boolean)
+      .join(' → ');
+    if (javPath) {
+      routes.push({
+        key: 'jav',
+        label: '日区',
+        tone: 'coral',
+        path: javPath,
+      });
+    }
+    const cnPath = [appConfig.cn_inbox?.trim(), appConfig.cn_library?.trim()]
+      .filter(Boolean)
+      .join(' → ');
+    if (cnPath) {
+      routes.push({
+        key: 'cn',
+        label: '国产',
+        tone: 'brand',
+        path: cnPath,
+      });
+    }
+    return routes;
+  }, [appConfig]);
+
+  const topProviders = useMemo(
+    () => (appConfig?.metatube?.provider_priority ?? []).filter(Boolean).slice(0, 5),
+    [appConfig],
+  );
+
   const handleQuickRun = async (dryRun: boolean) => {
     setTriggerBusy(dryRun ? 'dry' : 'live');
     try {
@@ -156,6 +288,11 @@ export function OverviewPage({
         <div className="overview-bottom-grid">
           <Skeleton style={{ height: 340, borderRadius: 16 }} />
           <Skeleton style={{ height: 340, borderRadius: 16 }} />
+        </div>
+        <div className="overview-ops-grid">
+          <Skeleton style={{ height: 360, borderRadius: 16 }} />
+          <Skeleton style={{ height: 360, borderRadius: 16 }} />
+          <Skeleton style={{ height: 360, borderRadius: 16 }} />
         </div>
       </div>
     );
@@ -731,6 +868,264 @@ export function OverviewPage({
                 <ArrowRight size={13} className="muted" aria-hidden="true" />
               </button>
             </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 4. 实战运维面板：待整理队列 + 近期任务批次 + 实时引擎日志与管线路由 */}
+      <section
+        className="overview-ops-grid"
+        data-testid="overview-ops-grid"
+        aria-label="实战运维面板"
+      >
+        <div className="bento-tile overview-ops-card">
+          <div className="bento-tile-head">
+            <div className="kk-bar-group" style={{ gap: 8, flexWrap: 'nowrap' }}>
+              <IconChip icon={<Inbox size={14} />} tone="warn" size="sm" />
+              <h3>待整理队列</h3>
+              <Badge variant="warn" className="tabular-nums">
+                {pendingItems.length}
+              </Badge>
+            </div>
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => onNavigate('inbox')}
+            >
+              进入工作台
+              <ArrowRight size={13} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="overview-ops-scroll">
+            {pendingItems.length === 0 ? (
+              <div className="overview-recent-empty">
+                <EmptyState
+                  compact
+                  icon={<Inbox size={18} />}
+                  title="暂无待确认条目"
+                  actions={
+                    <Button size="xs" variant="primary" onClick={() => onNavigate('inbox')}>
+                      前往待整理
+                    </Button>
+                  }
+                />
+              </div>
+            ) : (
+              pendingItems.slice(0, 6).map((item) => {
+                const norm = normalizeReviewItem(item);
+                const isJav = norm.effectiveType === 'jav';
+                const title = norm.movie?.title || item.source_name;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="bento-recent-item"
+                    style={{ width: '100%', textAlign: 'left' }}
+                    onClick={() => onNavigate('inbox')}
+                  >
+                    <IconChip
+                      icon={isJav ? <Film size={14} /> : <Sparkles size={14} />}
+                      tone={isJav ? 'coral' : 'brand'}
+                      size="sm"
+                    />
+                    <div className="bento-recent-meta">
+                      <div className="kk-bar-group" style={{ gap: 6, flexWrap: 'nowrap' }}>
+                        <Badge variant={isJav ? 'coral-solid' : 'brand-solid'}>
+                          {isJav ? '日区' : '国产'}
+                        </Badge>
+                        {norm.effectiveNumber ? (
+                          <Badge variant="coral" className="kk-mono">
+                            {norm.effectiveNumber}
+                          </Badge>
+                        ) : null}
+                        <strong className="kk-truncate" title={title}>
+                          {title}
+                        </strong>
+                      </div>
+                      <span
+                        className="kk-bar-meta kk-truncate"
+                        title={item.reason || item.source_name}
+                      >
+                        {item.reason || item.source_name}
+                      </span>
+                    </div>
+                    <ArrowRight size={13} className="muted" style={{ flexShrink: 0 }} aria-hidden="true" />
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        <div className="bento-tile overview-ops-card">
+          <div className="bento-tile-head">
+            <div className="kk-bar-group" style={{ gap: 8, flexWrap: 'nowrap' }}>
+              <IconChip icon={<HistoryIcon size={14} />} tone="brand" size="sm" />
+              <h3>近期任务批次</h3>
+              <Badge variant="neutral" className="tabular-nums">
+                {recentRuns.length}
+              </Badge>
+            </div>
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => onNavigate('logs', 'runs')}
+            >
+              查看日志
+              <ArrowRight size={13} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="overview-ops-scroll">
+            {recentRuns.length === 0 ? (
+              <div className="overview-recent-empty">
+                <EmptyState
+                  compact
+                  icon={<Activity size={18} />}
+                  title="暂无任务批次"
+                />
+              </div>
+            ) : (
+              recentRuns.slice(0, 6).map((run) => {
+                const isDry = run.mode === 'dry_run';
+                const [stText, stDot] =
+                  RUN_STATUS_META[(run.status || '').toLowerCase()] ?? [
+                    run.status || '未知',
+                    'is-warn',
+                  ];
+                return (
+                  <button
+                    key={run.id}
+                    type="button"
+                    className="bento-recent-item"
+                    style={{
+                      width: '100%',
+                      textAlign: 'left',
+                      flexDirection: 'column',
+                      alignItems: 'stretch',
+                      gap: 6,
+                    }}
+                    onClick={() => onNavigate('logs', 'runs')}
+                  >
+                    <div className="kk-bar">
+                      <div className="kk-bar-group" style={{ gap: 6, flexWrap: 'nowrap' }}>
+                        <strong className="kk-mono tabular-nums">#{run.id}</strong>
+                        <Badge variant={isDry ? 'warn' : 'brand'}>
+                          {isDry ? 'Dry-Run' : '正式'}
+                        </Badge>
+                        <span className="kk-health-chip">
+                          <span className={`kk-health-dot ${stDot}`} aria-hidden="true" />
+                          {stText}
+                        </span>
+                      </div>
+                      <span className="kk-bar-meta tabular-nums">
+                        {formatShortTime(run.started_at)} · {formatDuration(run.started_at, run.finished_at)}
+                      </span>
+                    </div>
+                    <div className="kk-bar-group tabular-nums" style={{ gap: 5 }}>
+                      <Badge variant="coral">JAV {run.jav_count}</Badge>
+                      <Badge variant="brand">CN {run.cn_count}</Badge>
+                      <Badge variant={run.review_count > 0 ? 'warn' : 'neutral'}>
+                        待确认 {run.review_count}
+                      </Badge>
+                      <Badge variant="neutral">ops {run.ops_used}</Badge>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        <div className="bento-tile overview-ops-card">
+          <div className="bento-tile-head">
+            <div className="kk-bar-group" style={{ gap: 8, flexWrap: 'nowrap' }}>
+              <IconChip icon={<ScrollText size={14} />} tone="brand" size="sm" />
+              <h3>实时引擎日志 & 管线路由</h3>
+            </div>
+            <span className="kk-health-chip">
+              <span
+                className={`kk-health-dot ${sseConnected ? (isRunning ? 'is-running' : 'is-ok') : 'is-error'}`}
+                aria-hidden="true"
+              />
+              <span>{sseConnected ? 'SSE 在线' : 'SSE 重连'}</span>
+            </span>
+          </div>
+
+          <div className="overview-ops-scroll">
+            {latestLogs.length === 0 ? (
+              <div className="overview-recent-empty">
+                <EmptyState compact icon={<ScrollText size={18} />} title="暂无引擎日志" />
+              </div>
+            ) : (
+              latestLogs.map((entry, idx) => {
+                const lvl = normLogLevel(entry.level);
+                return (
+                  <div
+                    key={entry.id > 0 ? `id-${entry.id}` : `log-${entry.ts}-${idx}`}
+                    className={`overview-mini-log ${logEntryClass(lvl)}`}
+                  >
+                    <time
+                      className="muted kk-mono tabular-nums"
+                      dateTime={String(entry.ts)}
+                      title={formatTimestamp(entry.ts)}
+                    >
+                      {formatClockTime(entry.ts)}
+                    </time>
+                    <Badge variant={logBadgeVariant(lvl)}>{lvl}</Badge>
+                    <span
+                      className="kk-truncate"
+                      title={entry.module ? `[${entry.module}] ${entry.message}` : entry.message}
+                    >
+                      {entry.message}
+                    </span>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="overview-pipeline-strip">
+            {configuredRoutes.length > 0 ? (
+              <div className="kk-stack" style={{ gap: 6 }}>
+                {configuredRoutes.map((route) => (
+                  <div
+                    key={route.key}
+                    className="overview-route-pill"
+                    title={`${route.label} → ${route.path}`}
+                  >
+                    <Badge variant={route.tone}>{route.label}</Badge>
+                    <ArrowRight size={11} className="muted" style={{ flexShrink: 0 }} aria-hidden="true" />
+                    <span className="kk-truncate kk-mono muted">{route.path}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="overview-route-pill">
+                <span className="kk-bar-meta">暂未配置路径映射</span>
+                <div className="kk-bar-spacer" />
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => onNavigate('settings', 'storage')}
+                >
+                  前往配置
+                  <ArrowRight size={12} aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
+            {topProviders.length > 0 ? (
+              <div className="kk-bar-group" style={{ gap: 5 }}>
+                <span className="kk-bar-meta">刮削源</span>
+                {topProviders.map((provider, idx) => (
+                  <Badge key={`${provider}-${idx}`} variant={idx === 0 ? 'brand' : 'neutral'}>
+                    {provider}
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
           </div>
         </div>
       </section>

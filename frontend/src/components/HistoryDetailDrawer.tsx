@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Camera, CheckCircle2, Film, Image as ImageIcon, Link2, Sparkles, Trash2, Upload,
+  Camera, CheckCircle2, Film, Link2, Sparkles, Trash2, Upload,
 } from 'lucide-react';
 import { api, buildCnCoverUrl } from '../lib/api';
 import {
@@ -153,24 +153,41 @@ export function HistoryDetailContent({
         ) : null}
       </div>
 
-      {item.media_type === 'jav' && (item.jav_title || item.jav_provider) ? (
-        <div className="kk-card-subtle detail-hero-card">
-          <div className="detail-hero-media">
-            <CoverThumb
-              provider={item.jav_provider}
-              movieId={item.jav_id}
-              kind="thumb"
-              alt={item.jav_title || item.original_name}
-              fallbackLabel={item.jav_number || 'JAV'}
-            />
-          </div>
-          <div className="kk-list-main" style={{ gap: 6 }}>
-            <strong style={{ overflowWrap: 'anywhere' }}>{item.jav_title || item.original_name}</strong>
-            {actors.length > 0 ? <span className="muted">演员：{actors.join('、')}</span> : null}
-            {item.jav_provider ? (
-              <div className="kk-bar-group">
-                <Film size={13} className="muted" aria-hidden="true" />
-                <code className="kk-mono muted">{item.jav_provider} / {item.jav_id || '—'}</code>
+      {item.media_type === 'jav' && (item.jav_title || item.jav_provider || item.jav_number) ? (
+        <div className="cinema-hero-banner" data-testid="jav-hero-banner">
+          <CoverThumb
+            provider={item.jav_provider}
+            movieId={item.jav_id}
+            kind="thumb"
+            alt={item.jav_title || item.original_name}
+            fallbackLabel={item.jav_number || 'JAV'}
+          />
+          <div className="cinema-hero-overlay">
+            <div className="cinema-hero-title">{item.jav_title || item.original_name}</div>
+            {(actors.length > 0 || item.jav_provider) ? (
+              <div className="cinema-hero-meta">
+                {actors.length > 0 ? (
+                  <span style={{ overflowWrap: 'anywhere' }}>演员：{actors.join('、')}</span>
+                ) : null}
+                {item.jav_provider ? (
+                  <span
+                    className="kk-mono"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      padding: '2px 8px',
+                      borderRadius: 999,
+                      background: 'rgba(255, 255, 255, 0.14)',
+                      border: '1px solid rgba(255, 255, 255, 0.22)',
+                      color: '#ffffff',
+                      fontSize: 11.5,
+                    }}
+                  >
+                    <Film size={13} aria-hidden="true" />
+                    {item.jav_provider} / {item.jav_id || '—'}
+                  </span>
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -178,32 +195,34 @@ export function HistoryDetailContent({
       ) : null}
 
       {item.media_type === 'cn' ? (
-        <div className="kk-card-subtle kk-section-body kk-stack" data-testid="cn-cover-panel">
-          <div className="kk-bar">
-            <span className="kk-bar-group">
-              <IconChip icon={<ImageIcon size={14} />} tone="brand" size="sm" />
-              <strong>国产封面</strong>
-            </span>
-            <Badge variant={item.cover_file ? 'ok' : 'neutral'}>{coverSourceLabel(item.cover_source)}</Badge>
+        <div
+          className="kk-card-subtle kk-stack"
+          data-testid="cn-cover-panel"
+          style={{ padding: 12, gap: 12 }}
+        >
+          <div className="cinema-hero-banner">
+            <CoverThumb
+              src={item.cover_file ? buildCnCoverUrl(item.id, coverBust ? `${item.cover_file}-${coverBust}` : item.cover_file) : null}
+              alt={item.jav_title || item.original_name}
+              fallbackLabel={item.jav_number || 'CN'}
+            />
+            <div className="cinema-hero-overlay">
+              <div className="cinema-hero-title">{item.jav_title || item.original_name}</div>
+              <div className="cinema-hero-meta">
+                <Badge variant={item.cover_file ? 'ok-solid' : 'neutral'}>
+                  {coverSourceLabel(item.cover_source)}
+                </Badge>
+                {item.jav_number ? <span className="kk-mono">{item.jav_number}</span> : null}
+              </div>
+            </div>
           </div>
 
-          <div className="detail-hero-card" style={{ padding: 0, border: 0, background: 'transparent' }}>
-            <div className="detail-hero-media">
-              <CoverThumb
-                src={item.cover_file ? buildCnCoverUrl(item.id, coverBust ? `${item.cover_file}-${coverBust}` : item.cover_file) : null}
-                alt={item.jav_title || item.original_name}
-                fallbackLabel={item.jav_number || 'CN'}
-              />
-            </div>
-            <div className="kk-list-main kk-stack">
-              <strong className="kk-truncate" title={item.jav_title || item.original_name}>
-                {item.jav_title || item.original_name}
-              </strong>
-
+          <div className="kk-stack" style={{ gap: 8 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
               {isDry ? (
                 <Badge variant="warn">干跑无实片，仅支持本地/URL</Badge>
               ) : (
-                <div className="kk-input-row">
+                <div className="kk-input-row" style={{ flex: '1 1 220px', width: 'auto' }}>
                   <input
                     type="number"
                     min={0}
@@ -220,33 +239,31 @@ export function HistoryDetailContent({
                 </div>
               )}
 
-              <div className="kk-bar-group">
-                <input ref={fileInputRef} type="file" accept="image/*" hidden onChange={(e) => void handleFileSelected(e.target.files?.[0])} />
-                <Button size="xs" variant="secondary" loading={busy === 'upload'} disabled={busy !== null} onClick={() => fileInputRef.current?.click()}>
-                  <Upload size={13} aria-hidden="true" />本地上传
-                </Button>
-              </div>
+              <input ref={fileInputRef} type="file" accept="image/*" hidden onChange={(e) => void handleFileSelected(e.target.files?.[0])} />
+              <Button size="xs" variant="secondary" loading={busy === 'upload'} disabled={busy !== null} onClick={() => fileInputRef.current?.click()}>
+                <Upload size={13} aria-hidden="true" />本地上传
+              </Button>
+            </div>
 
-              <div className="kk-input-row">
-                <input
-                  type="url"
-                  value={imageUrlInput}
-                  onChange={(e) => setImageUrlInput(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') void handleUploadUrl(); }}
-                  placeholder="http(s) 图片链接..."
-                  aria-label="远程封面图片链接"
-                  className="kk-input kk-mono"
-                />
-                <Button size="xs" variant="secondary" loading={busy === 'url'} disabled={busy !== null} onClick={() => void handleUploadUrl()}>
-                  <Link2 size={13} aria-hidden="true" />URL 替换
-                </Button>
-              </div>
+            <div className="kk-input-row">
+              <input
+                type="url"
+                value={imageUrlInput}
+                onChange={(e) => setImageUrlInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') void handleUploadUrl(); }}
+                placeholder="http(s) 图片链接..."
+                aria-label="远程封面图片链接"
+                className="kk-input kk-mono"
+              />
+              <Button size="xs" variant="secondary" loading={busy === 'url'} disabled={busy !== null} onClick={() => void handleUploadUrl()}>
+                <Link2 size={13} aria-hidden="true" />URL 替换
+              </Button>
             </div>
           </div>
         </div>
       ) : null}
 
-      <dl className="kk-stack">
+      <dl className="kk-stack" style={{ margin: 0, gap: 8 }}>
         <div className="kk-detail-kv">
           <dt>源路径</dt>
           <dd className="kk-mono">{item.source_path || item.original_name || '—'}</dd>
@@ -265,7 +282,7 @@ export function HistoryDetailContent({
 
       <div className="detail-files-grid">
         {fileSections.map(({ title, Icon, tone, files, testId: secTestId, isDel }) => (
-          <div key={secTestId} className="kk-stack" style={{ minWidth: 0 }}>
+          <div key={secTestId} className="kk-stack" style={{ minWidth: 0, gap: 8 }}>
             <div className="kk-bar">
               <span className="kk-bar-group">
                 <IconChip icon={<Icon size={14} />} tone={tone} size="sm" />
@@ -276,7 +293,7 @@ export function HistoryDetailContent({
               </Badge>
             </div>
             {files.length === 0 ? (
-              <p className="muted">无记录</p>
+              <p className="muted" style={{ margin: 0, fontSize: 12 }}>无记录</p>
             ) : (
               <div className="kk-file-list" data-testid={secTestId}>
                 {files.map((f, idx) => (
