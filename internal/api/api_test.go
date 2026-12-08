@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -836,5 +837,279 @@ func TestSandboxReviewHistoryExportDashboardSSEAndSPA(t *testing.T) {
 	resp, covBytes := env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/cover/%d", cnID), nil)
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/jpeg" || len(covBytes) < 100 {
 		t.Fatalf("GET /api/cover/%d unexpected: status=%d ct=%q len=%d", cnID, resp.StatusCode, resp.Header.Get("Content-Type"), len(covBytes))
+	}
+}
+
+func TestInboxEndpointsAndLifecycle(t *testing.T) {
+	t.Setenv("KURAKEEP_PASSWORD", "")
+	t.Setenv("RINSE_PASSWORD", "")
+	t.Setenv("WEB_PASSWORD", "")
+	env := setupTestEnv(t, "secret")
+
+	// 1. Auth guard on all new endpoints
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/inbox"},
+		{http.MethodGet, "/api/inbox/children?ref=/dl"},
+		{http.MethodPost, "/api/inbox/prepare"},
+		{http.MethodPost, "/api/inbox/organize"},
+		{http.MethodPost, "/api/inbox/dismiss"},
+		{http.MethodPost, "/api/review/1/restore"},
+	} {
+		resp, _ := env.doJSON(t, tc.method, tc.path, nil)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s %s unauth status = %d, want 401", tc.method, tc.path, resp.StatusCode)
+		}
+	}
+
+	env.login(t, "secret")
+
+	// 2. Unconfigured /api/inbox returns configured: false cleanly
+	resp, raw := env.doJSON(t, http.MethodGet, "/api/inbox", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/inbox unconfigured status = %d, body=%s", resp.StatusCode, raw)
+	}
+	var unconf engine.InboxResponse
+	if err := json.Unmarshal(raw, &unconf); err != nil {
+		t.Fatalf("unmarshal unconfigured inbox: %v", err)
+	}
+	if unconf.Configured || len(unconf.Inboxes) != 0 || len(unconf.Items) != 0 {
+		t.Fatalf("expected unconfigured empty inbox response, got %+v", unconf)
+	}
+	dummyTarget := []engine.InboxTargetItem{{SourceID: "/dl/a", SourceName: "a", RouteHint: "mixed"}}
+	resp, _ = env.doJSON(t, http.MethodPost, "/api/inbox/prepare", map[string]any{"items": dummyTarget})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST /api/inbox/prepare unconfigured status = %d, want 400", resp.StatusCode)
+	}
+	resp, _ = env.doJSON(t, http.MethodPost, "/api/inbox/organize", map[string]any{"items": dummyTarget})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST /api/inbox/organize unconfigured status = %d, want 400", resp.StatusCode)
+	}
+
+	// 3. Configure storage & populate nested inboxes
+	env.ms.ensurePath("/dl")
+	javInbox := env.ms.addDir("/dl", "jav", 0)
+	env.ms.ensurePath("/media/jav")
+	env.ms.ensurePath("/media/cn")
+
+	now := time.Unix(1700000000, 0)
+	settledMtime := now.Add(-30 * time.Minute).Unix()
+	settlingMtime := now.Add(-2 * time.Minute).Unix()
+
+	ssisDir := env.ms.addDir("/dl", "SSIS-001-C", settledMtime)
+	subDir := env.ms.addDir(ssisDir, "extras", settledMtime)
+	env.ms.addFile(subDir, "trailer.mp4", 10*1024*1024, settledMtime)
+	env.ms.addFile(ssisDir, "main.mp4", 300*1024*1024, settledMtime)
+	env.ms.addFile(ssisDir, "sub.srt", 1024, settledMtime)
+	env.ms.addFile(ssisDir, "poster.jpg", 2048, settledMtime)
+	env.ms.addFile(ssisDir, "readme.nfo", 256, settledMtime)
+
+	cnDir := env.ms.addDir("/dl", "[91porn.com] 2025-02-14 测试国产", settlingMtime)
+	env.ms.addFile(cnDir, "cn.mp4", 250*1024*1024, settlingMtime)
+
+	badDir := env.ms.addDir(javInbox, "BAD-000", settledMtime)
+	env.ms.addFile(badDir, "bad.mp4", 200*1024*1024, settledMtime)
+
+	_, _ = env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
+		"backend":     "cd2",
+		"cd2_address": "127.0.0.1:19798",
+		"cd2_token":   "tok",
+		"mixed_inbox": "/dl",
+		"jav_inbox":   "/dl/jav",
+		"jav_library": "/media/jav",
+		"cn_library":  "/media/cn",
+		"metatube":    map[string]any{"enabled": true, "base_url": env.mtSrv.URL, "translate_title": false, "on_scrape_fail": "review"},
+		"engine":      map[string]any{"dry_run": false, "settle_minutes": 10},
+		"cover":       map[string]any{"enabled": false},
+	})
+
+	// 4. GET /api/inbox & route filtering
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/inbox", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/inbox status = %d, body=%s", resp.StatusCode, raw)
+	}
+	var inboxRes engine.InboxResponse
+	if err := json.Unmarshal(raw, &inboxRes); err != nil {
+		t.Fatalf("unmarshal inbox: %v", err)
+	}
+	if !inboxRes.Configured || len(inboxRes.Inboxes) != 2 || len(inboxRes.Items) != 3 {
+		t.Fatalf("unexpected inbox response: %+v", inboxRes)
+	}
+	byKey := make(map[string]engine.InboxEntry, len(inboxRes.Items))
+	for _, it := range inboxRes.Items {
+		if it.SourceName == "jav" {
+			t.Fatalf("nested jav_inbox dir leaked into items")
+		}
+		byKey[it.SourceKey] = it
+	}
+	if !byKey["cd2:mixed:"+cnDir].Settling || byKey["cd2:mixed:"+cnDir].GuessCleanTitle != "测试国产" {
+		t.Fatalf("unexpected CN inbox item: %+v", byKey["cd2:mixed:"+cnDir])
+	}
+	if byKey["cd2:mixed:"+ssisDir].GuessNumber != "SSIS-001" || byKey["cd2:mixed:"+ssisDir].GuessSuffix != "-C" {
+		t.Fatalf("unexpected JAV inbox item: %+v", byKey["cd2:mixed:"+ssisDir])
+	}
+
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/inbox?route=jav", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/inbox?route=jav status = %d", resp.StatusCode)
+	}
+	var javOnly engine.InboxResponse
+	_ = json.Unmarshal(raw, &javOnly)
+	if len(javOnly.Items) != 1 || javOnly.Items[0].SourceName != "BAD-000" {
+		t.Fatalf("unexpected route=jav items: %+v", javOnly.Items)
+	}
+	resp, _ = env.doJSON(t, http.MethodGet, "/api/inbox?route=bad", nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid route status = %d, want 400", resp.StatusCode)
+	}
+
+	// 5. GET /api/inbox/children
+	resp, _ = env.doJSON(t, http.MethodGet, "/api/inbox/children", nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("children without ref status = %d, want 400", resp.StatusCode)
+	}
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/inbox/children?ref="+url.QueryEscape(ssisDir), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/inbox/children status = %d, body=%s", resp.StatusCode, raw)
+	}
+	var childrenRes engine.InboxChildrenResponse
+	_ = json.Unmarshal(raw, &childrenRes)
+	if childrenRes.Ref != ssisDir || len(childrenRes.Items) != 5 {
+		t.Fatalf("unexpected children response: %+v", childrenRes)
+	}
+	if childrenRes.Items[0].Kind != "dir" || childrenRes.Items[1].Kind != "video" {
+		t.Fatalf("expected dirs then videos first, got %+v", childrenRes.Items)
+	}
+
+	// 6. POST /api/inbox/prepare
+	resp, _ = env.doJSON(t, http.MethodPost, "/api/inbox/prepare", map[string]any{"items": []any{}})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty prepare status = %d, want 400", resp.StatusCode)
+	}
+	ssisTarget := engine.InboxTargetItem{
+		SourceID:   ssisDir,
+		SourceName: "SSIS-001-C",
+		InboxRef:   "/dl",
+		RouteHint:  "mixed",
+		IsDir:      true,
+		Mtime:      settledMtime,
+	}
+	cnTarget := engine.InboxTargetItem{
+		SourceID:   cnDir,
+		SourceName: "[91porn.com] 2025-02-14 测试国产",
+		InboxRef:   "/dl",
+		RouteHint:  "mixed",
+		IsDir:      true,
+		Mtime:      settlingMtime,
+	}
+	badTarget := engine.InboxTargetItem{
+		SourceID:   badDir,
+		SourceName: "BAD-000",
+		InboxRef:   "/dl/jav",
+		RouteHint:  "jav",
+		IsDir:      true,
+		Mtime:      settledMtime,
+	}
+
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/inbox/prepare", map[string]any{
+		"items": []engine.InboxTargetItem{ssisTarget},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/inbox/prepare status = %d, body=%s", resp.StatusCode, raw)
+	}
+	var prepRes engine.InboxPrepareResult
+	_ = json.Unmarshal(raw, &prepRes)
+	if !prepRes.OK || prepRes.Prepared != 1 || len(prepRes.Items) != 1 || prepRes.Items[0].Status != "pending" {
+		t.Fatalf("unexpected prepare response: %+v", prepRes)
+	}
+
+	// Verify GET /api/inbox reflects the prepared review item.
+	_, raw = env.doJSON(t, http.MethodGet, "/api/inbox?route=mixed", nil)
+	_ = json.Unmarshal(raw, &inboxRes)
+	for _, it := range inboxRes.Items {
+		if it.SourceID == ssisDir {
+			if it.ReviewID != prepRes.Items[0].ID || it.ReviewStatus != "pending" || it.Review == nil {
+				t.Fatalf("expected attached review on SSIS-001-C, got %+v", it)
+			}
+		}
+	}
+
+	// 7. POST /api/inbox/dismiss & POST /api/review/{id}/restore
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/inbox/dismiss", map[string]any{
+		"items": []engine.InboxTargetItem{badTarget},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/inbox/dismiss status = %d, body=%s", resp.StatusCode, raw)
+	}
+	var disRes struct {
+		OK        bool `json:"ok"`
+		Dismissed int  `json:"dismissed"`
+	}
+	_ = json.Unmarshal(raw, &disRes)
+	if !disRes.OK || disRes.Dismissed != 1 {
+		t.Fatalf("unexpected dismiss result: %+v", disRes)
+	}
+
+	_, raw = env.doJSON(t, http.MethodGet, "/api/inbox?route=jav", nil)
+	_ = json.Unmarshal(raw, &javOnly)
+	if len(javOnly.Items) != 1 || javOnly.Items[0].ReviewStatus != "dismissed" || javOnly.Items[0].ReviewID == 0 {
+		t.Fatalf("expected dismissed review attached to BAD-000, got %+v", javOnly.Items)
+	}
+	badRevID := javOnly.Items[0].ReviewID
+
+	resp, _ = env.doJSON(t, http.MethodPost, "/api/review/99999/restore", nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("restore missing id status = %d, want 404", resp.StatusCode)
+	}
+	resp, _ = env.doJSON(t, http.MethodPost, "/api/review/bad-id/restore", nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("restore invalid id status = %d, want 400", resp.StatusCode)
+	}
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/review/%d/restore", badRevID), nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"ok":true`) {
+		t.Fatalf("restore review status = %d, body=%s", resp.StatusCode, raw)
+	}
+
+	// 8. POST /api/inbox/organize: dry-run, live, and scrape-fail hold
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/inbox/organize", map[string]any{
+		"items":   []engine.InboxTargetItem{ssisTarget, cnTarget},
+		"dry_run": true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/inbox/organize(dry) status = %d, body=%s", resp.StatusCode, raw)
+	}
+	var orgDry engine.InboxOrganizeResult
+	_ = json.Unmarshal(raw, &orgDry)
+	if !orgDry.OK || orgDry.Approved != 2 || len(orgDry.Records) != 2 {
+		t.Fatalf("unexpected dry organize result: %+v", orgDry)
+	}
+
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/inbox/organize", map[string]any{
+		"items":   []engine.InboxTargetItem{ssisTarget, cnTarget},
+		"dry_run": false,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/inbox/organize(live) status = %d, body=%s", resp.StatusCode, raw)
+	}
+	var orgLive engine.InboxOrganizeResult
+	_ = json.Unmarshal(raw, &orgLive)
+	if !orgLive.OK || orgLive.Approved != 2 || len(orgLive.Records) != 2 {
+		t.Fatalf("unexpected live organize result: %+v", orgLive)
+	}
+
+	// Scrape failure under on_scrape_fail=review keeps BAD-000 pending and returns per-item error.
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/inbox/organize", map[string]any{
+		"items":   []engine.InboxTargetItem{badTarget},
+		"dry_run": false,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/inbox/organize(bad) status = %d, body=%s", resp.StatusCode, raw)
+	}
+	var orgFail engine.InboxOrganizeResult
+	_ = json.Unmarshal(raw, &orgFail)
+	if orgFail.OK || orgFail.Approved != 0 || orgFail.Failed != 1 || len(orgFail.Errors) != 1 {
+		t.Fatalf("expected scrape-fail review hold result, got %+v", orgFail)
 	}
 }

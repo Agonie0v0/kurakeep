@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Film } from 'lucide-react';
 import { buildMetaTubeImageUrl } from '../lib/api';
 
-interface CoverThumbProps {
+export interface CoverThumbProps {
   src?: string | null;
   provider?: string;
   movieId?: string;
@@ -17,7 +17,7 @@ export function CoverThumb({
   movieId,
   kind = 'thumb',
   alt = '封面缩略图',
-  className = 'h-16 w-24',
+  className = '',
 }: CoverThumbProps) {
   const src = directSrc ?? buildMetaTubeImageUrl(provider, movieId, kind);
   const [failed, setFailed] = useState(false);
@@ -29,20 +29,24 @@ export function CoverThumb({
   if (!src || failed) {
     return (
       <div
-        className={`flex shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)] ${className}`}
+        className={`kk-cover-thumb-fallback${className ? ` ${className}` : ''}`}
       >
-        <Film className="h-5 w-5 opacity-70" />
+        <Film size={20} style={{ opacity: 0.65 }} aria-hidden="true" />
       </div>
     );
   }
 
   return (
-    <img
-      src={src}
-      alt={alt}
-      loading="lazy"
-      onError={() => setFailed(true)}
-      className={`shrink-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] object-cover ${className}`}
-    />
+    <span className="kk-cover-thumb-wrap" style={{ display: 'inline-block', flexShrink: 0 }}>
+      <img
+        src={src}
+        alt={alt}
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onLoad={(e) => e.currentTarget.classList.add('loaded')}
+        onError={() => setFailed(true)}
+        className={`kk-cover-thumb${className ? ` ${className}` : ''}`}
+      />
+    </span>
   );
 }

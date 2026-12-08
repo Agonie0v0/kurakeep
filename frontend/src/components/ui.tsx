@@ -1,5 +1,12 @@
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
-import { Loader2 } from 'lucide-react';
+import {
+  useEffect,
+  useRef,
+  type ButtonHTMLAttributes,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
+import { createPortal } from 'react-dom';
+import { AlertTriangle, Loader2, Trash2, X } from 'lucide-react';
 
 export type ButtonVariant =
   | 'primary'
@@ -10,7 +17,7 @@ export type ButtonVariant =
 
 export type ButtonSize = 'xs' | 'sm' | 'md';
 
-interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
   size?: ButtonSize;
   loading?: boolean;
@@ -18,23 +25,18 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   children: ReactNode;
 }
 
-const variantClasses: Record<ButtonVariant, string> = {
-  primary:
-    'bg-[var(--brand-solid)] text-[var(--on-solid)] border border-transparent hover:bg-[var(--brand-solid-hover)]',
-  coral:
-    'bg-[var(--coral-solid)] text-[var(--on-solid)] border border-transparent hover:bg-[var(--coral-solid-hover)]',
-  secondary:
-    'bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-strong)] hover:bg-[var(--bg-hover)]',
-  ghost:
-    'bg-transparent text-[var(--text-secondary)] border border-transparent hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
-  danger:
-    'bg-[var(--danger-solid)] text-[var(--on-solid)] border border-transparent hover:bg-[var(--danger-solid-hover)]',
+const variantClassMap: Record<ButtonVariant, string> = {
+  primary: 'primary kk-btn-primary',
+  coral: 'kk-btn kk-btn-coral',
+  secondary: 'secondary',
+  ghost: 'kk-btn kk-btn-ghost',
+  danger: 'primary danger kk-btn-danger',
 };
 
-const sizeClasses: Record<ButtonSize, string> = {
-  xs: 'h-7 px-2.5 text-xs gap-1',
-  sm: 'h-8 px-3 text-xs gap-1.5',
-  md: 'h-9 px-3.5 text-sm gap-2',
+const sizeClassMap: Record<ButtonSize, string> = {
+  xs: 'kk-btn-xs',
+  sm: 'kk-btn-sm',
+  md: 'kk-btn-md',
 };
 
 export function Button({
@@ -52,12 +54,17 @@ export function Button({
     <button
       type={type}
       disabled={disabled || loading}
-      className={`inline-flex shrink-0 items-center justify-center font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50 ${
-        pill ? 'rounded-full' : 'rounded-lg'
-      } ${variantClasses[variant]} ${sizeClasses[size]} ${className}`}
+      className={[
+        variantClassMap[variant],
+        sizeClassMap[size],
+        pill ? 'kk-btn-pill' : '',
+        className,
+      ]
+        .filter(Boolean)
+        .join(' ')}
       {...rest}
     >
-      {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+      {loading ? <Loader2 size={14} className="kk-spin" aria-hidden="true" /> : null}
       {children}
     </button>
   );
@@ -77,28 +84,6 @@ export type BadgeVariant =
   | 'info'
   | 'neutral';
 
-const badgeClasses: Record<BadgeVariant, string> = {
-  brand:
-    'bg-[var(--brand-soft)] text-[var(--brand)] border-[var(--brand-soft-border)]',
-  'brand-solid':
-    'bg-[var(--brand-solid)] text-[var(--on-solid)] border-transparent',
-  coral:
-    'bg-[var(--coral-soft)] text-[var(--coral)] border-[var(--coral-soft-border)]',
-  'coral-solid':
-    'bg-[var(--coral-solid)] text-[var(--on-solid)] border-transparent',
-  ok: 'bg-[var(--ok-soft)] text-[var(--ok)] border-[var(--ok-soft-border)]',
-  'ok-solid': 'bg-[var(--ok-solid)] text-[var(--on-solid)] border-transparent',
-  warn: 'bg-[var(--warn-soft)] text-[var(--warn)] border-[var(--warn-soft-border)]',
-  'warn-solid': 'bg-[var(--warn-solid)] text-[var(--on-solid)] border-transparent',
-  danger:
-    'bg-[var(--danger-soft)] text-[var(--danger)] border-[var(--danger-soft-border)]',
-  'danger-solid':
-    'bg-[var(--danger-solid)] text-[var(--on-solid)] border-transparent',
-  info: 'bg-[var(--info-soft)] text-[var(--info)] border-[var(--info-soft-border)]',
-  neutral:
-    'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-subtle)]',
-};
-
 export function Badge({
   variant = 'neutral',
   className = '',
@@ -110,43 +95,41 @@ export function Badge({
 }) {
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 ${badgeClasses[variant]} ${className}`}
+      className={`kk-badge kk-badge--${variant}${className ? ` ${className}` : ''}`}
     >
       {children}
     </span>
   );
 }
 
-export function Card({
-  title,
-  subtitle,
-  actions,
-  children,
-  className = '',
-  bodyClassName = 'p-5',
-}: {
+export interface SectionCardProps {
   title?: ReactNode;
   subtitle?: ReactNode;
   actions?: ReactNode;
   children: ReactNode;
   className?: string;
   bodyClassName?: string;
-}) {
+}
+
+export function SectionCard({
+  title,
+  subtitle,
+  actions,
+  children,
+  className = '',
+  bodyClassName = 'kk-section-body',
+}: SectionCardProps) {
   return (
-    <section className={`kk-card ${className}`}>
+    <section
+      className={`settings-section kk-section${className ? ` ${className}` : ''}`}
+    >
       {title || subtitle || actions ? (
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
-          <div className="min-w-0">
-            {title ? (
-              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                {title}
-              </h2>
-            ) : null}
-            {subtitle ? (
-              <p className="mt-0.5 text-xs text-[var(--text-secondary)]">{subtitle}</p>
-            ) : null}
+        <header className="kk-section-head">
+          <div style={{ minWidth: 0 }}>
+            {title ? <h2 className="kk-section-title">{title}</h2> : null}
+            {subtitle ? <p className="kk-section-sub">{subtitle}</p> : null}
           </div>
-          {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
+          {actions ? <div className="kk-section-actions">{actions}</div> : null}
         </header>
       ) : null}
       <div className={bodyClassName}>{children}</div>
@@ -154,65 +137,71 @@ export function Card({
   );
 }
 
-export function ToggleSwitch({
+// 兼容既有页面导入名称
+export const Card = SectionCard;
+
+export interface ToggleProps {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label?: ReactNode;
+  description?: ReactNode;
+  disabled?: boolean;
+  ariaLabel?: string;
+}
+
+export function Toggle({
   checked,
   onChange,
   label,
   description,
   disabled = false,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  label?: string;
-  description?: string;
-  disabled?: boolean;
-}) {
+  ariaLabel,
+}: ToggleProps) {
   return (
-    <label
-      className={`flex items-start justify-between gap-4 ${
-        disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'
-      }`}
-    >
+    <label className={`kk-toggle-row${disabled ? ' is-disabled' : ''}`}>
       {label || description ? (
-        <span className="min-w-0 flex-1">
-          {label ? (
-            <span className="block text-sm font-medium text-[var(--text-primary)]">
-              {label}
-            </span>
-          ) : null}
+        <span className="kk-toggle-copy">
+          {label ? <span className="kk-toggle-title">{label}</span> : null}
           {description ? (
-            <span className="mt-0.5 block text-xs text-[var(--text-secondary)]">
-              {description}
-            </span>
+            <span className="kk-toggle-desc">{description}</span>
           ) : null}
         </span>
       ) : null}
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        disabled={disabled}
-        onClick={() => !disabled && onChange(!checked)}
-        className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] ${
-          checked
-            ? 'border-transparent bg-[var(--brand-solid)]'
-            : 'border-[var(--border-strong)] bg-[var(--bg-subtle)]'
-        }`}
-      >
-        <span
-          className={`inline-block h-4 w-4 rounded-full transition-transform ${
-            checked
-              ? 'translate-x-5 bg-[var(--on-solid)]'
-              : 'translate-x-1 bg-[var(--text-muted)]'
-          }`}
+      <span className={`appearance-switch${disabled ? ' is-disabled' : ''}`}>
+        <input
+          type="checkbox"
+          role="switch"
+          checked={checked}
+          disabled={disabled}
+          aria-checked={checked}
+          aria-label={ariaLabel}
+          onChange={(e) => {
+            if (!disabled) onChange(e.target.checked);
+          }}
         />
-      </button>
+        <span className="appearance-switch-slider" aria-hidden="true" />
+      </span>
     </label>
   );
 }
 
-export function Skeleton({ className = '' }: { className?: string }) {
-  return <div className={`kk-skeleton ${className}`} aria-hidden="true" />;
+// 兼容既有页面导入名称
+export const ToggleSwitch = Toggle;
+
+export function Skeleton({
+  className = '',
+  style,
+}: {
+  className?: string;
+  style?: CSSProperties;
+}) {
+  return (
+    <div
+      className={`kk-skeleton${className ? ` ${className}` : ''}`}
+      style={style}
+      aria-hidden="true"
+    />
+  );
 }
 
 export function EmptyState({
@@ -220,22 +209,235 @@ export function EmptyState({
   title,
   description,
   actions,
+  compact = false,
 }: {
   icon: ReactNode;
   title: string;
   description: string;
   actions?: ReactNode;
+  compact?: boolean;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)] px-6 py-12 text-center">
-      <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]">
+    <div className={`kk-empty${compact ? ' is-compact' : ''}`}>
+      <div className="kk-empty-icon" aria-hidden="true">
         {icon}
       </div>
-      <h3 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h3>
-      <p className="mt-1 max-w-md text-xs leading-relaxed text-[var(--text-secondary)]">
-        {description}
-      </p>
-      {actions ? <div className="mt-4 flex flex-wrap justify-center gap-2">{actions}</div> : null}
+      <h3>{title}</h3>
+      <p>{description}</p>
+      {actions ? <div className="kk-empty-actions">{actions}</div> : null}
     </div>
+  );
+}
+
+const modalStack: symbol[] = [];
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(
+    container.querySelectorAll<HTMLElement>(
+      'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter(
+    (element) =>
+      element.getClientRects().length > 0 &&
+      getComputedStyle(element).visibility !== 'hidden',
+  );
+}
+
+export interface ModalProps {
+  open?: boolean;
+  title: string;
+  close?: () => void;
+  onClose?: () => void;
+  className?: string;
+  heading?: ReactNode;
+  footer?: ReactNode;
+  children: ReactNode;
+}
+
+export function Modal({
+  open = true,
+  title,
+  close,
+  onClose,
+  className,
+  heading,
+  footer,
+  children,
+}: ModalProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const closeHandler = close ?? onClose;
+  const closeRef = useRef(closeHandler);
+  closeRef.current = closeHandler;
+
+  useEffect(() => {
+    if (!open) return;
+    const token = Symbol('modal');
+    modalStack.push(token);
+    const previousFocus = document.activeElement as HTMLElement | null;
+    if (ref.current && !ref.current.contains(document.activeElement)) {
+      ref.current.focus({ preventScroll: true });
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (modalStack[modalStack.length - 1] !== token) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeRef.current?.();
+        return;
+      }
+      if (event.key !== 'Tab' || !ref.current) return;
+      const focusable = getFocusableElements(ref.current);
+      if (!focusable.length) {
+        event.preventDefault();
+        ref.current.focus({ preventScroll: true });
+        return;
+      }
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || !ref.current.contains(active)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      } else if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      const index = modalStack.lastIndexOf(token);
+      if (index !== -1) modalStack.splice(index, 1);
+      if (previousFocus && previousFocus.isConnected) {
+        previousFocus.focus({ preventScroll: true });
+      }
+    };
+  }, [open]);
+
+  if (!open) return null;
+
+  const backdropClass = className
+    ? `modal-backdrop ${className}-backdrop`
+    : 'modal-backdrop';
+  const dialogClass = className ? `modal-dialog ${className}` : 'modal-dialog';
+
+  return createPortal(
+    <div
+      className={backdropClass}
+      onClick={() => closeRef.current?.()}
+    >
+      <div
+        ref={ref}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        tabIndex={-1}
+        className={dialogClass}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="dialog-heading">
+          {heading || <h2>{title}</h2>}
+          {closeHandler ? (
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="关闭"
+              onClick={closeHandler}
+            >
+              <X aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+        {children}
+        {footer ? <div className="dialog-actions">{footer}</div> : null}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+export interface ConfirmDialogProps {
+  open?: boolean;
+  title: string;
+  description: ReactNode;
+  detail?: ReactNode;
+  error?: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  busyLabel?: string;
+  busy?: boolean;
+  tone?: 'danger' | 'warning' | 'primary';
+  onCancel: () => void;
+  onConfirm: () => void;
+}
+
+export function ConfirmDialog({
+  open = true,
+  title,
+  description,
+  detail,
+  error,
+  confirmLabel = '确认操作',
+  cancelLabel = '取消',
+  busyLabel = '正在处理…',
+  busy = false,
+  tone = 'danger',
+  onCancel,
+  onConfirm,
+}: ConfirmDialogProps) {
+  return (
+    <Modal
+      open={open}
+      title={title}
+      className="confirm-dialog"
+      close={busy ? undefined : onCancel}
+    >
+      <div className="confirm-dialog-body">
+        <div className={`confirm-dialog-icon is-${tone}`} aria-hidden="true">
+          {tone === 'danger' ? <Trash2 /> : <AlertTriangle />}
+        </div>
+        <div className="confirm-dialog-copy">
+          <div className="confirm-dialog-desc">
+            {typeof description === 'string' ? (
+              <p>{description}</p>
+            ) : (
+              description
+            )}
+          </div>
+          {detail ? (
+            <div className="confirm-dialog-detail">
+              {typeof detail === 'string' ? <p>{detail}</p> : detail}
+            </div>
+          ) : null}
+        </div>
+      </div>
+      {error ? (
+        <p className="confirm-dialog-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <div className="dialog-actions">
+        <button
+          type="button"
+          className="secondary"
+          disabled={busy}
+          onClick={onCancel}
+        >
+          {cancelLabel}
+        </button>
+        <button
+          type="button"
+          className={tone === 'danger' ? 'primary danger' : 'primary'}
+          disabled={busy}
+          onClick={onConfirm}
+        >
+          {busy ? busyLabel : confirmLabel}
+        </button>
+      </div>
+    </Modal>
   );
 }

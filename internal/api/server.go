@@ -116,12 +116,19 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Get("/logs", s.handleQueryLogs)
 			priv.Get("/events", s.handleSSEEvents)
 
+			priv.Get("/inbox", s.handleListInbox)
+			priv.Get("/inbox/children", s.handleListInboxChildren)
+			priv.Post("/inbox/prepare", s.handlePrepareInbox)
+			priv.Post("/inbox/organize", s.handleOrganizeInbox)
+			priv.Post("/inbox/dismiss", s.handleDismissInbox)
+
 			priv.Get("/review", s.handleListReview)
 			priv.Post("/review/scan", s.handleScanReview)
 			priv.Post("/review/approve-batch", s.handleApproveReviewBatch)
 			priv.Post("/review/{id}/rescrape", s.handleRescrapeReview)
 			priv.Post("/review/{id}/approve", s.handleApproveReview)
 			priv.Post("/review/{id}/dismiss", s.handleDismissReview)
+			priv.Post("/review/{id}/restore", s.handleRestoreReview)
 
 			priv.Post("/sandbox/test", s.handleTestSandbox)
 

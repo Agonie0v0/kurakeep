@@ -1,19 +1,20 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AppShell } from './components/AppShell';
 import { ToastProvider, useToast } from './components/Toast';
-import { UpdateModal } from './components/UpdateModal';
 import { Skeleton } from './components/ui';
 import { useEventStream } from './hooks/useEventStream';
-import { useTheme } from './hooks/useTheme';
 import { api, setUnauthorizedHandler } from './lib/api';
+import { useAppearance } from './lib/theme';
 import { HistoryPage } from './pages/HistoryPage';
+import { InboxPage } from './pages/InboxPage';
 import { LoginPage } from './pages/LoginPage';
+import { LogsPage, type LogsTab } from './pages/LogsPage';
 import { OverviewPage } from './pages/OverviewPage';
-import { RulesPage } from './pages/RulesPage';
-import { SandboxPage } from './pages/SandboxPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { TasksPage } from './pages/TasksPage';
-import { WorkbenchPage } from './pages/WorkbenchPage';
+import {
+  SandboxRulesPage,
+  type SandboxRulesTab,
+} from './pages/SandboxRulesPage';
+import { SettingsPage, type SettingsTab } from './pages/SettingsPage';
 import type {
   LogEntry,
   NavPage,
@@ -23,59 +24,171 @@ import type {
   UpdateState,
 } from './types/api';
 
-const VALID_PAGES: NavPage[] = [
+const VALID_PAGES: readonly NavPage[] = [
+  'inbox',
   'overview',
-  'workbench',
-  'tasks',
-  'sandbox',
   'history',
-  'rules',
+  'sandbox',
+  'logs',
   'settings',
 ];
 
-function getInitialPage(): NavPage {
-  const hash = window.location.hash.replace(/^#\/?/, '').trim() as NavPage;
-  return VALID_PAGES.includes(hash) ? hash : 'overview';
+const VALID_SETTINGS_TABS = new Set<SettingsTab>([
+  'storage',
+  'metatube',
+  'media',
+  'engine',
+  'security',
+  'appearance',
+  'update',
+]);
+
+interface ParsedHashRoute {
+  page: NavPage;
+  subTab?: string;
+}
+
+function parseHashRoute(): ParsedHashRoute {
+  const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
+  const [rawPath = '', rawQuery = ''] = rawHash.split('?');
+  const pathPart = rawPath.split('/')[0]?.trim().toLowerCase() || '';
+  const queryTab = new URLSearchParams(rawQuery).get('tab')?.trim() || undefined;
+
+  if (pathPart === 'workbench') {
+    return { page: 'inbox', subTab: queryTab };
+  }
+  if (pathPart === 'tasks') {
+    return { page: 'logs', subTab: queryTab };
+  }
+  if (pathPart === 'rules') {
+    return { page: 'sandbox', subTab: queryTab ?? 'rules' };
+  }
+  if (VALID_PAGES.includes(pathPart as NavPage)) {
+    return { page: pathPart as NavPage, subTab: queryTab };
+  }
+  return { page: 'inbox' };
+}
+
+function isSettingsTab(val: string | undefined): val is SettingsTab {
+  return Boolean(val && VALID_SETTINGS_TABS.has(val as SettingsTab));
 }
 
 function AppContent() {
   const toast = useToast();
-  const { theme, toggleTheme } = useTheme();
+  const appearance = useAppearance();
 
+  const initialRoute = parseHashRoute();
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
   const [defaultPassword, setDefaultPassword] = useState(false);
-  const [page, setPage] = useState<NavPage>(getInitialPage);
+
+  const [page, setPage] = useState<NavPage>(initialRoute.page);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>(() =>
+    initialRoute.page === 'settings' && isSettingsTab(initialRoute.subTab)
+      ? initialRoute.subTab
+      : 'storage',
+  );
+  const [sandboxTab, setSandboxTab] = useState<SandboxRulesTab>(() =>
+    initialRoute.page === 'sandbox' && initialRoute.subTab === 'rules'
+      ? 'rules'
+      : 'sandbox',
+  );
+  const [logsTab, setLogsTab] = useState<LogsTab>(() =>
+    initialRoute.page === 'logs' && initialRoute.subTab === 'runs'
+      ? 'runs'
+      : 'live',
+  );
 
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
   const [liveLogs, setLiveLogs] = useState<LogEntry[]>([]);
-  const [versionInfo, setVersionInfo] = useState<SystemVersionInfo | null>(null);
-  const [updateCheck, setUpdateCheck] = useState<UpdateCheckResponse | null>(null);
-  const [liveUpdateState, setLiveUpdateState] = useState<UpdateState | null>(null);
-  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [versionInfo, setVersionInfo] = useState<SystemVersionInfo | null>(
+    null,
+  );
+  const [updateCheck, setUpdateCheck] = useState<UpdateCheckResponse | null>(
+    null,
+  );
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [liveUpdateState, setLiveUpdateState] = useState<UpdateState | null>(
+    null,
+  );
 
-  const navigate = useCallback((next: NavPage) => {
-    setPage(next);
-    const targetHash = `#/${next}`;
-    if (window.location.hash !== targetHash) {
-      window.location.hash = targetHash;
+  const applySubTab = useCallback((nextPage: NavPage, subTab?: string) => {
+    if (nextPage === 'settings' && isSettingsTab(subTab)) {
+      setSettingsTab(subTab);
+    } else if (
+      nextPage === 'sandbox' &&
+      (subTab === 'sandbox' || subTab === 'rules')
+    ) {
+      setSandboxTab(subTab);
+    } else if (
+      nextPage === 'logs' &&
+      (subTab === 'live' || subTab === 'runs')
+    ) {
+      setLogsTab(subTab);
     }
   }, []);
 
+  const navigate = useCallback(
+    (nextPage: NavPage, subTab?: string) => {
+      setPage(nextPage);
+      applySubTab(nextPage, subTab);
+      const targetHash = subTab
+        ? `#/${nextPage}?tab=${encodeURIComponent(subTab)}`
+        : `#/${nextPage}`;
+      if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+      }
+    },
+    [applySubTab],
+  );
+
   useEffect(() => {
     const onHashChange = () => {
-      setPage(getInitialPage());
+      const next = parseHashRoute();
+      setPage(next.page);
+      applySubTab(next.page, next.subTab);
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
+  }, [applySubTab]);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
       setAuthenticated(false);
     });
     return () => setUnauthorizedHandler(null);
+  }, []);
+
+  const refreshRuntimeData = useCallback(async () => {
+    const [me, st, rev, ver] = await Promise.all([
+      api.authMe().catch(() => null),
+      api.getStatus().catch(() => null),
+      api.listReview('pending').catch(() => ({ items: [] })),
+      api.getVersion().catch(() => null),
+    ]);
+    if (me) {
+      setDefaultPassword(me.default_password);
+    }
+    if (st) setStatus(st);
+    setPendingCount(Array.isArray(rev.items) ? rev.items.length : 0);
+    if (ver) setVersionInfo(ver);
+  }, []);
+
+  const handleCheckUpdate = useCallback(async (force: boolean) => {
+    setCheckingUpdate(true);
+    try {
+      const [ver, chk] = await Promise.all([
+        api.getVersion().catch(() => null),
+        api.checkUpdate(force),
+      ]);
+      if (ver) setVersionInfo(ver);
+      setUpdateCheck(chk);
+    } catch {
+      // ignore background update check network errors
+    } finally {
+      setCheckingUpdate(false);
+    }
   }, []);
 
   const refreshAuthAndBootstrap = useCallback(async () => {
@@ -85,22 +198,15 @@ function AppContent() {
       setAuthenticated(me.authenticated);
       setDefaultPassword(me.default_password);
       if (me.authenticated) {
-        const [st, rev, ver] = await Promise.all([
-          api.getStatus().catch(() => null),
-          api.listReview('pending').catch(() => ({ items: [] })),
-          api.getVersion().catch(() => null),
-        ]);
-        if (st) setStatus(st);
-        setPendingCount(Array.isArray(rev.items) ? rev.items.length : 0);
-        if (ver) setVersionInfo(ver);
-        void api.checkUpdate(false).then(setUpdateCheck).catch(() => {});
+        await refreshRuntimeData();
+        void handleCheckUpdate(false);
       }
     } catch {
       setAuthenticated(false);
     } finally {
       setCheckingAuth(false);
     }
-  }, []);
+  }, [handleCheckUpdate, refreshRuntimeData]);
 
   useEffect(() => {
     void refreshAuthAndBootstrap();
@@ -111,7 +217,7 @@ function AppContent() {
   }, []);
 
   const handleLogEvent = useCallback((entry: LogEntry) => {
-    setLiveLogs((prev) => [...prev.slice(-299), entry]);
+    setLiveLogs((prev) => [...prev.slice(-499), entry]);
   }, []);
 
   const handleUpdateEvent = useCallback((state: UpdateState) => {
@@ -130,13 +236,18 @@ function AppContent() {
       try {
         const res = await api.triggerRun(dryRun);
         toast.success(
-          dryRun ? `已启动干跑任务 #${res.run_id}` : `已启动正式整理任务 #${res.run_id}`,
-          '可在「实时任务与日志」中观察进度',
+          dryRun
+            ? `已启动干跑任务 #${res.run_id}`
+            : `已启动正式整理任务 #${res.run_id}`,
+          '可在「运行日志」中观察进度',
         );
         const st = await api.getStatus().catch(() => null);
         if (st) setStatus(st);
       } catch (err) {
-        toast.error('触发运行失败', err instanceof Error ? err.message : undefined);
+        toast.error(
+          '触发运行失败',
+          err instanceof Error ? err.message : undefined,
+        );
       }
     },
     [toast],
@@ -149,7 +260,10 @@ function AppContent() {
       const st = await api.getStatus().catch(() => null);
       if (st) setStatus(st);
     } catch (err) {
-      toast.error('中止任务失败', err instanceof Error ? err.message : undefined);
+      toast.error(
+        '中止任务失败',
+        err instanceof Error ? err.message : undefined,
+      );
     }
   }, [toast]);
 
@@ -165,13 +279,19 @@ function AppContent() {
 
   if (checkingAuth) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[var(--bg-canvas)] p-6">
-        <div className="kk-card w-full max-w-md space-y-4 p-6">
-          <Skeleton className="h-8 w-44" />
-          <Skeleton className="h-10 w-full" />
-          <Skeleton className="h-10 w-full" />
+      <>
+        <div className="ambient-backdrop" aria-hidden="true" />
+        <div className="login-page">
+          <div
+            className="kk-card kk-stack"
+            style={{ width: 'min(416px, 100%)', padding: 28, gap: 14 }}
+          >
+            <Skeleton style={{ height: 30, width: 176 }} />
+            <Skeleton style={{ height: 42 }} />
+            <Skeleton style={{ height: 42 }} />
+          </div>
         </div>
-      </div>
+      </>
     );
   }
 
@@ -179,11 +299,10 @@ function AppContent() {
     return (
       <LoginPage
         defaultPassword={defaultPassword}
-        theme={theme}
-        onToggleTheme={toggleTheme}
+        appearance={appearance}
         onLoginSuccess={(goToSettings) => {
           if (goToSettings) {
-            navigate('settings');
+            navigate('settings', 'security');
           }
           void refreshAuthAndBootstrap();
         }}
@@ -192,75 +311,69 @@ function AppContent() {
   }
 
   return (
-    <>
-      <AppShell
-        currentPage={page}
-        onNavigate={navigate}
-        status={status}
-        pendingCount={pendingCount}
-        sseConnected={sseConnected}
-        defaultPassword={defaultPassword}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        onTriggerRun={handleTriggerRun}
-        onCancelRun={handleCancelRun}
-        onLogout={handleLogout}
-        versionInfo={versionInfo}
-        updateCheck={updateCheck}
-        onOpenUpdate={() => setUpdateModalOpen(true)}
-      >
-      {page === 'overview' ? (
-        <OverviewPage
-          liveStatus={status}
+    <AppShell
+      currentPage={page}
+      onNavigate={(next) => navigate(next)}
+      status={status}
+      pendingCount={pendingCount}
+      sseConnected={sseConnected}
+      defaultPassword={defaultPassword}
+      appearance={appearance}
+      onOpenAppearance={() => navigate('settings', 'appearance')}
+      onLogout={handleLogout}
+      versionInfo={versionInfo}
+      updateCheck={updateCheck}
+      onOpenUpdate={() => navigate('settings', 'update')}
+    >
+      {page === 'inbox' ? (
+        <InboxPage
           onNavigate={navigate}
-          onTriggerRun={handleTriggerRun}
+          onPendingCountChange={setPendingCount}
+          status={status}
         />
       ) : null}
 
-      {page === 'workbench' ? (
-        <WorkbenchPage onPendingCountChange={setPendingCount} />
-      ) : null}
-
-      {page === 'tasks' ? (
-        <TasksPage
-          liveStatus={status}
-          liveLogs={liveLogs}
-          sseConnected={sseConnected}
+      {page === 'overview' ? (
+        <OverviewPage
+          status={status}
+          onNavigate={navigate}
           onTriggerRun={handleTriggerRun}
           onCancelRun={handleCancelRun}
         />
       ) : null}
 
-      {page === 'sandbox' ? <SandboxPage /> : null}
+      {page === 'history' ? <HistoryPage onNavigate={navigate} /> : null}
 
-      {page === 'history' ? <HistoryPage /> : null}
+      {page === 'sandbox' ? (
+        <SandboxRulesPage initialTab={sandboxTab} />
+      ) : null}
 
-      {page === 'rules' ? <RulesPage /> : null}
+      {page === 'logs' ? (
+        <LogsPage
+          liveLogs={liveLogs}
+          status={status}
+          sseConnected={sseConnected}
+          onCancelRun={handleCancelRun}
+          initialTab={logsTab}
+        />
+      ) : null}
 
       {page === 'settings' ? (
         <SettingsPage
+          initialTab={settingsTab}
+          appearance={appearance}
+          status={status}
           versionInfo={versionInfo}
           updateCheck={updateCheck}
-          onOpenUpdate={() => setUpdateModalOpen(true)}
-          onConfigSaved={() => {
-            void api.getStatus().then(setStatus).catch(() => {});
-          }}
-          onPasswordChanged={() => {
-            setDefaultPassword(false);
-          }}
+          liveUpdateState={liveUpdateState}
+          checkingUpdate={checkingUpdate}
+          onCheckUpdate={handleCheckUpdate}
+          onRefreshAll={refreshRuntimeData}
+          onNavigate={navigate}
+          defaultPassword={defaultPassword}
         />
       ) : null}
     </AppShell>
-      <UpdateModal
-        open={updateModalOpen}
-        onClose={() => setUpdateModalOpen(false)}
-        versionInfo={versionInfo}
-        checkResult={updateCheck}
-        liveUpdateState={liveUpdateState}
-        onCheckResult={setUpdateCheck}
-        onVersionInfo={setVersionInfo}
-      />
-    </>
   );
 }
 

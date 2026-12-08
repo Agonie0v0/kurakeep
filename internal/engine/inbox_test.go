@@ -1,0 +1,778 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/config"
+	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/metatube"
+	"github.com/Agonie0v0/kurakeep/internal/storage"
+)
+
+// spyStorage wraps mockStorage to count ResolveDir / ListDir calls and inject per-path errors.
+type spyStorage struct {
+	*mockStorage
+	spyMu           sync.Mutex
+	listDirCalls    []string
+	resolveDirCalls []string
+	failResolveRefs map[string]error
+	failListDirs    map[string]error
+}
+
+func newSpyStorage(backend string) *spyStorage {
+	return &spyStorage{
+		mockStorage:     newMockStorage(backend),
+		failResolveRefs: make(map[string]error),
+		failListDirs:    make(map[string]error),
+	}
+}
+
+func (s *spyStorage) ResolveDir(ctx context.Context, ref string) (string, error) {
+	s.spyMu.Lock()
+	s.resolveDirCalls = append(s.resolveDirCalls, ref)
+	err := s.failResolveRefs[ref]
+	s.spyMu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	return s.mockStorage.ResolveDir(ctx, ref)
+}
+
+func (s *spyStorage) ListDir(ctx context.Context, dirID string) ([]storage.Entry, error) {
+	s.spyMu.Lock()
+	s.listDirCalls = append(s.listDirCalls, dirID)
+	err := s.failListDirs[dirID]
+	s.spyMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return s.mockStorage.ListDir(ctx, dirID)
+}
+
+func (s *spyStorage) listDirCount() int {
+	s.spyMu.Lock()
+	defer s.spyMu.Unlock()
+	return len(s.listDirCalls)
+}
+
+func (s *spyStorage) listDirHistory() []string {
+	s.spyMu.Lock()
+	defer s.spyMu.Unlock()
+	return slices.Clone(s.listDirCalls)
+}
+
+func (s *spyStorage) resetListDirHistory() {
+	s.spyMu.Lock()
+	defer s.spyMu.Unlock()
+	s.listDirCalls = nil
+}
+
+func TestListInboxEntriesUnconfigured(t *testing.T) {
+	database := newTestDB(t)
+	factoryCalls := 0
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) {
+			factoryCalls++
+			return newSpyStorage(config.BackendCD2), nil
+		}),
+		WithNowFunc(func() time.Time { return time.Unix(1733630000, 0) }),
+	)
+
+	res, err := eng.ListInboxEntries(context.Background(), "")
+	if err != nil {
+		t.Fatalf("ListInboxEntries error = %v", err)
+	}
+	if res.Configured {
+		t.Fatalf("expected Configured=false")
+	}
+	if res.RefreshedAt != 1733630000 {
+		t.Fatalf("RefreshedAt = %d, want 1733630000", res.RefreshedAt)
+	}
+	if len(res.Inboxes) != 0 || len(res.Items) != 0 {
+		t.Fatalf("expected empty inboxes/items, got %+v", res)
+	}
+	if factoryCalls != 0 {
+		t.Fatalf("expected 0 storage factory calls when unconfigured, got %d", factoryCalls)
+	}
+}
+
+func TestListInboxEntriesShallowZeroNetworkAndReservedSkipping(t *testing.T) {
+	now := time.Unix(1733630000, 0)
+	settledMtime := now.Add(-30 * time.Minute).Unix()
+	settlingMtime := now.Add(-2 * time.Minute).Unix()
+
+	database := newTestDB(t)
+	spy := newSpyStorage(config.BackendCD2)
+
+	mixedID := spy.ensurePath("/dl")
+	javID := spy.addDir(mixedID, "日区", settledMtime)
+	spy.ensurePath("/dl/媒体库/日区")
+	spy.ensurePath("/media/cn")
+
+	// Child dir inside /dl should NEVER be recursed into during ListInboxEntries.
+	ipzzDir := spy.addDir(mixedID, "IPZZ-938-U", settledMtime)
+	spy.addFile(ipzzDir, "video.mp4", 300*1024*1024, settledMtime)
+	ipzzExtra := spy.addDir(ipzzDir, "extra", settledMtime)
+	spy.addFile(ipzzExtra, "bonus.mp4", 100*1024*1024, settledMtime)
+
+	cnDir := spy.addDir(mixedID, "[91porn.com] 2025-02-14 测试国产 1080p", settlingMtime)
+	spy.addFile(cnDir, "clip.mp4", 250*1024*1024, settlingMtime)
+
+	ssisFile := spy.addFile(mixedID, "SSIS-001-C.mp4", 500*1024*1024, settledMtime)
+	spy.addFile(javID, "HEYZO-3120-UC.mp4", 400*1024*1024, settledMtime)
+
+	// Pre-seed a review item for SSIS-001-C.mp4.
+	if err := database.UpsertReviewItem(context.Background(), &db.ReviewItem{
+		SourceKey:      "cd2:mixed:" + ssisFile,
+		SourceDir:      "/dl",
+		SourceID:       ssisFile,
+		SourceName:     "SSIS-001-C.mp4",
+		IsDir:          false,
+		RouteHint:      "mixed",
+		DetectedType:   "jav",
+		DetectedNumber: "SSIS-001",
+		Status:         "pending",
+	}); err != nil {
+		t.Fatalf("seed review item: %v", err)
+	}
+
+	var mtHits atomic.Int32
+	mtSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mtHits.Add(1)
+		http.Error(w, "should not be called", http.StatusInternalServerError)
+	}))
+	defer mtSrv.Close()
+
+	var aiHits atomic.Int32
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		aiHits.Add(1)
+		http.Error(w, "should not be called", http.StatusInternalServerError)
+	}))
+	defer aiSrv.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.BackendCD2
+	cfg.Cd2Address = "127.0.0.1:19798"
+	cfg.Cd2Token = "tok"
+	cfg.MixedInbox = "/dl"
+	cfg.JavInbox = "/dl/日区"
+	cfg.CnInbox = "/dl/日区" // intentionally duplicates jav_inbox ID to test inboxID deduplication
+	cfg.JavLibrary = "/dl/媒体库/日区"
+	cfg.CnLibrary = "/media/cn"
+	cfg.MetaTube.Enabled = true
+	cfg.MetaTube.BaseURL = mtSrv.URL
+	cfg.Ai.Enabled = true
+	cfg.Ai.BaseURL = aiSrv.URL
+	cfg.Ai.APIKey = "sk-test"
+	cfg.Ai.Model = "gpt-4o-mini"
+	cfg.Ai.AssistJavNumber = true
+	cfg.Engine.SettleMinutes = 10
+	if err := database.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("SaveConfig error = %v", err)
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return spy, nil }),
+		WithNowFunc(func() time.Time { return now }),
+		WithOpDelayOverride(0, 0),
+	)
+
+	res, err := eng.ListInboxEntries(context.Background(), "")
+	if err != nil {
+		t.Fatalf("ListInboxEntries error = %v", err)
+	}
+	if !res.Configured || res.Backend != config.BackendCD2 {
+		t.Fatalf("unexpected header: %+v", res)
+	}
+	// Only /dl and /dl/日区 should be listed once each; CnInbox deduplicated; child dirs NEVER listed.
+	if got := spy.listDirHistory(); !slices.Equal(got, []string{"/dl", "/dl/日区"}) {
+		t.Fatalf("ListDir calls = %v, want [/dl /dl/日区]", got)
+	}
+	if mtHits.Load() != 0 || aiHits.Load() != 0 {
+		t.Fatalf("expected 0 MetaTube & 0 AI calls, got mt=%d ai=%d", mtHits.Load(), aiHits.Load())
+	}
+	if len(res.Inboxes) != 2 {
+		t.Fatalf("expected 2 deduplicated inboxes, got %+v", res.Inboxes)
+	}
+	if res.Inboxes[0].Count != 3 || res.Inboxes[1].Count != 1 {
+		t.Fatalf("unexpected inbox counts (reserved dirs should be excluded): %+v", res.Inboxes)
+	}
+	if len(res.Items) != 4 {
+		t.Fatalf("expected 4 items, got %d: %+v", len(res.Items), res.Items)
+	}
+
+	byKey := make(map[string]InboxEntry, len(res.Items))
+	for _, it := range res.Items {
+		if it.SourceName == "日区" || it.SourceName == "媒体库" {
+			t.Fatalf("reserved dir %q leaked into inbox items", it.SourceName)
+		}
+		byKey[it.SourceKey] = it
+	}
+
+	ipzzItem, ok := byKey["cd2:mixed:"+ipzzDir]
+	if !ok {
+		t.Fatalf("missing IPZZ-938-U entry")
+	}
+	if ipzzItem.GuessType != "jav" || ipzzItem.GuessNumber != "IPZZ-938" || ipzzItem.GuessSuffix != "-U" || ipzzItem.GuessCleanTitle != "" || ipzzItem.Settling {
+		t.Fatalf("unexpected IPZZ guesses: %+v", ipzzItem)
+	}
+	if ipzzItem.ReviewID != 0 || ipzzItem.ReviewStatus != "" || ipzzItem.Review != nil {
+		t.Fatalf("unexpected review info on unseeded item: %+v", ipzzItem)
+	}
+
+	cnItem, ok := byKey["cd2:mixed:"+cnDir]
+	if !ok {
+		t.Fatalf("missing CN entry")
+	}
+	if cnItem.GuessType != "cn" || cnItem.GuessNumber != "" || cnItem.GuessSuffix != "" || cnItem.GuessCleanTitle != "测试国产" || !cnItem.Settling {
+		t.Fatalf("unexpected CN guesses/settling: %+v", cnItem)
+	}
+
+	ssisItem, ok := byKey["cd2:mixed:"+ssisFile]
+	if !ok {
+		t.Fatalf("missing SSIS-001-C.mp4 entry")
+	}
+	if ssisItem.ReviewID == 0 || ssisItem.ReviewStatus != "pending" || ssisItem.Review == nil || ssisItem.Review.SourceKey != ssisItem.SourceKey {
+		t.Fatalf("expected seeded review attached, got %+v", ssisItem)
+	}
+
+	heyzoItem, ok := byKey["cd2:jav:"+javID+"/HEYZO-3120-UC.mp4"]
+	if !ok {
+		t.Fatalf("missing HEYZO item")
+	}
+	if heyzoItem.GuessType != "jav" || heyzoItem.GuessNumber != "HEYZO-3120" || heyzoItem.GuessSuffix != "-UC" {
+		t.Fatalf("unexpected HEYZO guesses: %+v", heyzoItem)
+	}
+
+	// Route filtering: ?route=jav should list ONLY /dl/日区.
+	spy.resetListDirHistory()
+	javOnly, err := eng.ListInboxEntries(context.Background(), "jav")
+	if err != nil {
+		t.Fatalf("ListInboxEntries(jav) error = %v", err)
+	}
+	if got := spy.listDirHistory(); !slices.Equal(got, []string{"/dl/日区"}) {
+		t.Fatalf("route=jav ListDir calls = %v, want [/dl/日区]", got)
+	}
+	if len(javOnly.Inboxes) != 1 || len(javOnly.Items) != 1 || javOnly.Items[0].RouteHint != "jav" {
+		t.Fatalf("unexpected route=jav response: %+v", javOnly)
+	}
+}
+
+func TestListInboxEntriesPerInboxErrorIsolation(t *testing.T) {
+	now := time.Unix(1733630000, 0)
+	database := newTestDB(t)
+	spy := newSpyStorage(config.BackendCD2)
+
+	okInbox := spy.ensurePath("/dl/ok")
+	spy.addFile(okInbox, "SSIS-001.mp4", 200*1024*1024, now.Add(-time.Hour).Unix())
+	spy.ensurePath("/dl/broken")
+	spy.ensurePath("/media/jav")
+	spy.failListDirs["/dl/broken"] = errors.New("cd2 list timeout")
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.BackendCD2
+	cfg.Cd2Address = "127.0.0.1:19798"
+	cfg.Cd2Token = "tok"
+	cfg.MixedInbox = "/dl/ok"
+	cfg.JavInbox = "/dl/broken"
+	cfg.JavLibrary = "/media/jav"
+	if err := database.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("SaveConfig error = %v", err)
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return spy, nil }),
+		WithNowFunc(func() time.Time { return now }),
+	)
+
+	res, err := eng.ListInboxEntries(context.Background(), "")
+	if err != nil {
+		t.Fatalf("ListInboxEntries error = %v", err)
+	}
+	if len(res.Inboxes) != 2 {
+		t.Fatalf("expected 2 inboxes, got %+v", res.Inboxes)
+	}
+	if res.Inboxes[0].Error != "" || res.Inboxes[0].Count != 1 {
+		t.Fatalf("healthy inbox unexpected: %+v", res.Inboxes[0])
+	}
+	if res.Inboxes[1].Error == "" || res.Inboxes[1].Count != 0 {
+		t.Fatalf("broken inbox should carry error without failing whole request: %+v", res.Inboxes[1])
+	}
+	if len(res.Items) != 1 || res.Items[0].SourceName != "SSIS-001.mp4" {
+		t.Fatalf("expected healthy inbox item preserved, got %+v", res.Items)
+	}
+}
+
+func TestListInboxChildrenDepth1ClassificationAndSorting(t *testing.T) {
+	database := newTestDB(t)
+	spy := newSpyStorage(config.BackendCD2)
+
+	folder := spy.ensurePath("/dl/pack")
+	subA := spy.addDir(folder, "a_sub", 0)
+	spy.addFile(subA, "nested_a.mp4", 100, 0)
+	subZ := spy.addDir(folder, "z_sub", 0)
+	spy.addFile(subZ, "nested_z.mp4", 100, 0)
+	spy.addFile(folder, "b.mkv", 200, 0)
+	spy.addFile(folder, "a.mp4", 300, 0)
+	spy.addFile(folder, "c.srt", 10, 0)
+	spy.addFile(folder, "a.jpg", 20, 0)
+	spy.addFile(folder, "readme.nfo", 5, 0)
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.BackendCD2
+	cfg.Cd2Address = "127.0.0.1:19798"
+	cfg.Cd2Token = "tok"
+	if err := database.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("SaveConfig error = %v", err)
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return spy, nil }),
+	)
+
+	res, err := eng.ListInboxChildren(context.Background(), folder)
+	if err != nil {
+		t.Fatalf("ListInboxChildren error = %v", err)
+	}
+	if res.Ref != "/dl/pack" {
+		t.Fatalf("Ref = %q, want /dl/pack", res.Ref)
+	}
+	if got := spy.listDirHistory(); !slices.Equal(got, []string{"/dl/pack"}) {
+		t.Fatalf("expected exactly 1 shallow ListDir call on /dl/pack, got %v", got)
+	}
+	if len(res.Items) != 7 {
+		t.Fatalf("expected 7 children, got %d", len(res.Items))
+	}
+
+	gotNames := make([]string, len(res.Items))
+	gotKinds := make([]string, len(res.Items))
+	for i, it := range res.Items {
+		gotNames[i] = it.Name
+		gotKinds[i] = it.Kind
+	}
+	wantNames := []string{"a_sub", "z_sub", "a.mp4", "b.mkv", "a.jpg", "c.srt", "readme.nfo"}
+	wantKinds := []string{"dir", "dir", "video", "video", "image", "subtitle", "other"}
+	if !slices.Equal(gotNames, wantNames) {
+		t.Fatalf("sorted names = %v, want %v", gotNames, wantNames)
+	}
+	if !slices.Equal(gotKinds, wantKinds) {
+		t.Fatalf("kinds = %v, want %v", gotKinds, wantKinds)
+	}
+}
+
+func TestPrepareInboxItemsSelectiveNoVideoRestoreAndStopRun(t *testing.T) {
+	now := time.Unix(1733630000, 0)
+	settledMtime := now.Add(-30 * time.Minute).Unix()
+
+	database := newTestDB(t)
+	mtSrv := newMockMetaTubeServer(t)
+	spy := newSpyStorage(config.BackendCD2)
+
+	mixed := spy.ensurePath("/dl")
+	spy.ensurePath("/media/jav")
+	spy.ensurePath("/media/cn")
+
+	dJav := spy.addDir(mixed, "SSIS-001-C", settledMtime)
+	spy.addFile(dJav, "movie.mp4", 300*1024*1024, settledMtime)
+
+	dNoVid := spy.addDir(mixed, "EMPTY-DIR", settledMtime)
+	spy.addFile(dNoVid, "readme.txt", 1024, settledMtime)
+
+	dSibling := spy.addDir(mixed, "SIBLING-UNTOUCHED", settledMtime)
+	spy.addFile(dSibling, "other.mp4", 300*1024*1024, settledMtime)
+
+	// Pre-seed SSIS-001-C as dismissed to verify Prepare restores it back to pending.
+	if err := database.UpsertReviewItem(context.Background(), &db.ReviewItem{
+		SourceKey:  "cd2:mixed:" + dJav,
+		SourceDir:  "/dl",
+		SourceID:   dJav,
+		SourceName: "SSIS-001-C",
+		IsDir:      true,
+		RouteHint:  "mixed",
+		Status:     "dismissed",
+		Reason:     "手动忽略",
+	}); err != nil {
+		t.Fatalf("seed dismissed row: %v", err)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.BackendCD2
+	cfg.Cd2Address = "127.0.0.1:19798"
+	cfg.Cd2Token = "tok"
+	cfg.MixedInbox = "/dl"
+	cfg.JavLibrary = "/media/jav"
+	cfg.CnLibrary = "/media/cn"
+	cfg.MetaTube.BaseURL = mtSrv.URL
+	cfg.MetaTube.TranslateTitle = false
+	if err := database.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("SaveConfig error = %v", err)
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return spy, nil }),
+		WithNowFunc(func() time.Time { return now }),
+		WithOpDelayOverride(0, 0),
+	)
+
+	res, err := eng.PrepareInboxItems(context.Background(), []InboxTargetItem{
+		{SourceID: dJav, SourceName: "SSIS-001-C", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
+		{SourceID: dNoVid, SourceName: "EMPTY-DIR", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
+	}, true)
+	if err != nil {
+		t.Fatalf("PrepareInboxItems error = %v", err)
+	}
+	if res.OK || res.Prepared != 1 || res.Failed != 1 || len(res.Items) != 1 || len(res.Errors) != 1 {
+		t.Fatalf("unexpected prepare result: %+v", res)
+	}
+	if res.Items[0].Status != "pending" || res.Items[0].PreviewTargetDir == "" {
+		t.Fatalf("expected dismissed item restored to pending with preview, got %+v", res.Items[0])
+	}
+	if !spy.exists(dNoVid) || len(spy.deleteCalls) != 0 {
+		t.Fatalf("PrepareInboxItems must never delete NoVideo directory")
+	}
+	if slices.Contains(spy.listDirHistory(), dSibling) {
+		t.Fatalf("untouched sibling %s must never be collected", dSibling)
+	}
+
+	// Test missing CnLibrary config error for CN item.
+	dCn := spy.addDir(mixed, "测试国产标题", settledMtime)
+	spy.addFile(dCn, "cn.mp4", 300*1024*1024, settledMtime)
+	cfg.CnLibrary = ""
+	if err := database.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("SaveConfig error = %v", err)
+	}
+	cnRes, err := eng.PrepareInboxItems(context.Background(), []InboxTargetItem{
+		{SourceID: dCn, SourceName: "测试国产标题", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
+	}, false)
+	if err != nil {
+		t.Fatalf("PrepareInboxItems(no cn_library) error = %v", err)
+	}
+	if cnRes.OK || cnRes.Failed != 1 || len(cnRes.Errors) == 0 {
+		t.Fatalf("expected missing cn_library error, got %+v", cnRes)
+	}
+
+	// Test StopRunError halts remaining targets immediately.
+	cfg.CnLibrary = "/media/cn"
+	_ = database.SaveConfig(context.Background(), cfg)
+	spy.resetListDirHistory()
+	spy.failListDirs[dJav] = &storage.StopRunError{Message: "rate limited"}
+	stopRes, err := eng.PrepareInboxItems(context.Background(), []InboxTargetItem{
+		{SourceID: dJav, SourceName: "SSIS-001-C", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
+		{SourceID: dSibling, SourceName: "SIBLING-UNTOUCHED", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
+	}, false)
+	if err != nil {
+		t.Fatalf("PrepareInboxItems(stop) error = %v", err)
+	}
+	if stopRes.OK || stopRes.Prepared != 0 || stopRes.Failed != 2 {
+		t.Fatalf("expected immediate halt on StopRunError (failed=2), got %+v", stopRes)
+	}
+	if slices.Contains(spy.listDirHistory(), dSibling) {
+		t.Fatalf("sibling after StopRunError must not be collected")
+	}
+}
+
+func TestOrganizeInboxItemsReusePreparedScrapeFailDryRunLiveAndBusy(t *testing.T) {
+	now := time.Unix(1733630000, 0)
+	settledMtime := now.Add(-30 * time.Minute).Unix()
+
+	database := newTestDB(t)
+	var mtSearchHits atomic.Int32
+	mtSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/movies/search":
+			mtSearchHits.Add(1)
+			q := r.URL.Query().Get("q")
+			if q == "SSIS-001" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": []metatube.MovieSearchResult{
+						{ID: "ssis001", Number: "SSIS-001", Title: "Prepared Title", Provider: "FANZA", Score: 9.8},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []metatube.MovieSearchResult{}})
+		case "/v1/movies/FANZA/ssis001":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": metatube.MovieInfo{
+					ID: "ssis001", Number: "SSIS-001", Title: "Prepared Title", Provider: "FANZA", Actors: []string{"三上悠亜"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mtSrv.Close()
+
+	spy := newSpyStorage(config.BackendCD2)
+	mixed := spy.ensurePath("/dl")
+	spy.ensurePath("/media/jav")
+	spy.ensurePath("/media/cn")
+
+	dJav := spy.addDir(mixed, "SSIS-001-C", settledMtime)
+	fJav := spy.addFile(dJav, "movie.mp4", 300*1024*1024, settledMtime)
+
+	dCn := spy.addDir(mixed, "国产测试片", settledMtime)
+	fCn := spy.addFile(dCn, "clip.mp4", 250*1024*1024, settledMtime)
+
+	dFail := spy.addDir(mixed, "WRONG-999", settledMtime)
+	spy.addFile(dFail, "bad.mp4", 200*1024*1024, settledMtime)
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.BackendCD2
+	cfg.Cd2Address = "127.0.0.1:19798"
+	cfg.Cd2Token = "tok"
+	cfg.MixedInbox = "/dl"
+	cfg.JavLibrary = "/media/jav"
+	cfg.CnLibrary = "/media/cn"
+	cfg.MetaTube.BaseURL = mtSrv.URL
+	cfg.MetaTube.TranslateTitle = false
+	cfg.MetaTube.OnScrapeFail = config.OnScrapeFailReview
+	cfg.Cover.Enabled = false
+	if err := database.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("SaveConfig error = %v", err)
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return spy, nil }),
+		WithNowFunc(func() time.Time { return now }),
+		WithOpDelayOverride(0, 0),
+	)
+
+	// 1. Busy check -> ErrAlreadyRunning when runMu held.
+	eng.runMu.Lock()
+	_, busyErr := eng.OrganizeInboxItems(context.Background(), []InboxTargetItem{{SourceID: dJav, SourceName: "SSIS-001-C"}}, true, true)
+	eng.runMu.Unlock()
+	if !errors.Is(busyErr, ErrAlreadyRunning) {
+		t.Fatalf("expected ErrAlreadyRunning, got %v", busyErr)
+	}
+
+	// 2. Prepare SSIS-001-C and CN item first.
+	prepRes, err := eng.PrepareInboxItems(context.Background(), []InboxTargetItem{
+		{SourceID: dJav, SourceName: "SSIS-001-C", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
+		{SourceID: dCn, SourceName: "国产测试片", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
+	}, true)
+	if err != nil || !prepRes.OK {
+		t.Fatalf("PrepareInboxItems failed: res=%+v err=%v", prepRes, err)
+	}
+
+	// 3. Dry-run organize reusing prepared items: must NOT re-scrape MetaTube or re-list /dl/SSIS-001-C or /dl/国产测试片!
+	spy.resetListDirHistory()
+	mtBefore := mtSearchHits.Load()
+	dryRes, err := eng.OrganizeInboxItems(context.Background(), []InboxTargetItem{
+		{SourceID: dJav, SourceName: "SSIS-001-C", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
+		{SourceID: dCn, SourceName: "国产测试片", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
+	}, true, true)
+	if err != nil {
+		t.Fatalf("OrganizeInboxItems(dry) error = %v", err)
+	}
+	if !dryRes.OK || dryRes.Approved != 2 || dryRes.Failed != 0 || len(dryRes.Records) != 2 {
+		t.Fatalf("unexpected dry-run organize result: %+v", dryRes)
+	}
+	if mtSearchHits.Load() != mtBefore {
+		t.Fatalf("prepared JAV item should be reused without re-scraping MetaTube")
+	}
+	for _, listed := range spy.listDirHistory() {
+		if listed == dJav || listed == dCn {
+			t.Fatalf("prepared item %s should not be re-collected on organize", listed)
+		}
+	}
+	if !spy.exists(fJav) || !spy.exists(fCn) {
+		t.Fatalf("dry-run organize must preserve source files")
+	}
+
+	// 4. Organize WRONG-999 with OnScrapeFailReview -> stays pending, records error, not moved blindly.
+	failRes, err := eng.OrganizeInboxItems(context.Background(), []InboxTargetItem{
+		{SourceID: dFail, SourceName: "WRONG-999", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
+	}, false, true)
+	if err != nil {
+		t.Fatalf("OrganizeInboxItems(scrape fail) error = %v", err)
+	}
+	if failRes.OK || failRes.Approved != 0 || failRes.Failed != 1 || len(failRes.Errors) != 1 || failRes.Errors[0] != "WRONG-999: 刮削失败，已转入待确认队列" {
+		t.Fatalf("expected scrape fail held in review, got %+v", failRes)
+	}
+	if !spy.exists(dFail) {
+		t.Fatalf("WRONG-999 must not be moved/deleted on scrape failure")
+	}
+	revFail, err := database.GetReviewItemBySourceKey(context.Background(), "cd2:mixed:"+dFail)
+	if err != nil || revFail.Status != "pending" {
+		t.Fatalf("expected WRONG-999 pending in review_queue, got rev=%+v err=%v", revFail, err)
+	}
+
+	// 5. Live organize on prepared SSIS-001-C and 国产测试片 -> moves to library and marks approved.
+	liveRes, err := eng.OrganizeInboxItems(context.Background(), []InboxTargetItem{
+		{SourceID: dJav, SourceName: "SSIS-001-C", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
+		{SourceID: dCn, SourceName: "国产测试片", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
+	}, false, true)
+	if err != nil {
+		t.Fatalf("OrganizeInboxItems(live) error = %v", err)
+	}
+	if !liveRes.OK || liveRes.Approved != 2 || len(liveRes.Records) != 2 {
+		t.Fatalf("unexpected live organize result: %+v", liveRes)
+	}
+	if spy.exists(dJav) || spy.exists(dCn) {
+		t.Fatalf("source dirs should be removed after live organize")
+	}
+	javGot := testNames(spy.listChildrenByPath("/media/jav/三上悠亜/SSIS-001 Prepared Title"))
+	if !slices.Equal(javGot, []string{"SSIS-001-C.mp4"}) {
+		t.Fatalf("jav target files = %v, want [SSIS-001-C.mp4]", javGot)
+	}
+	cnGot := testNames(spy.listChildrenByPath("/media/cn/国产测试片"))
+	if !slices.Equal(cnGot, []string{"国产测试片.mp4"}) {
+		t.Fatalf("cn target files = %v, want [国产测试片.mp4]", cnGot)
+	}
+	revJav, _ := database.GetReviewItemBySourceKey(context.Background(), "cd2:mixed:"+dJav)
+	if revJav.Status != "approved" {
+		t.Fatalf("expected SSIS-001-C review status approved, got %q", revJav.Status)
+	}
+
+	// 6. StopRunError halts remaining items immediately.
+	d1 := spy.addDir(mixed, "国产停机一", settledMtime)
+	spy.addFile(d1, "v1.mp4", 200*1024*1024, settledMtime)
+	d2 := spy.addDir(mixed, "国产停机二", settledMtime)
+	spy.addFile(d2, "v2.mp4", 200*1024*1024, settledMtime)
+	cfg.Engine.MaxOpsPerRun = 1
+	_ = database.SaveConfig(context.Background(), cfg)
+
+	spy.resetListDirHistory()
+	stopOrg, err := eng.OrganizeInboxItems(context.Background(), []InboxTargetItem{
+		{SourceID: d1, SourceName: "国产停机一", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
+		{SourceID: d2, SourceName: "国产停机二", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
+	}, false, false)
+	if err != nil {
+		t.Fatalf("OrganizeInboxItems(stop) error = %v", err)
+	}
+	if stopOrg.OK || stopOrg.Approved != 0 || stopOrg.Failed != 2 {
+		t.Fatalf("expected immediate StopRunError halt (failed=2), got %+v", stopOrg)
+	}
+	if slices.Contains(spy.listDirHistory(), d2) {
+		t.Fatalf("second item %s must not be collected after StopRunError halt", d2)
+	}
+}
+
+func TestDismissInboxItemsAndRestoreReviewItem(t *testing.T) {
+	now := time.Unix(1733630000, 0)
+	settledMtime := now.Add(-30 * time.Minute).Unix()
+
+	database := newTestDB(t)
+	spy := newSpyStorage(config.BackendCD2)
+	mixed := spy.ensurePath("/dl")
+	spy.ensurePath("/media/cn")
+
+	d1 := spy.addDir(mixed, "国产忽略一", settledMtime)
+	spy.addFile(d1, "v1.mp4", 200*1024*1024, settledMtime)
+	d2 := spy.addDir(mixed, "国产忽略二", settledMtime)
+	spy.addFile(d2, "v2.mp4", 200*1024*1024, settledMtime)
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.BackendCD2
+	cfg.Cd2Address = "127.0.0.1:19798"
+	cfg.Cd2Token = "tok"
+	cfg.MixedInbox = "/dl"
+	cfg.CnLibrary = "/media/cn"
+	if err := database.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("SaveConfig error = %v", err)
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return spy, nil }),
+		WithNowFunc(func() time.Time { return now }),
+		WithOpDelayOverride(0, 0),
+	)
+
+	// Prepare d2 first so it has preview metadata.
+	prep, err := eng.PrepareInboxItems(context.Background(), []InboxTargetItem{
+		{SourceID: d2, SourceName: "国产忽略二", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
+	}, false)
+	if err != nil || !prep.OK {
+		t.Fatalf("PrepareInboxItems error=%v res=%+v", err, prep)
+	}
+
+	// Dismiss both d1 (no existing row -> lightweight) and d2 (existing row -> preserve preview).
+	n, err := eng.DismissInboxItems(context.Background(), []InboxTargetItem{
+		{SourceID: d1, SourceName: "国产忽略一", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
+		{SourceID: d2, SourceName: "国产忽略二", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
+	})
+	if err != nil {
+		t.Fatalf("DismissInboxItems error = %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("dismissed = %d, want 2", n)
+	}
+
+	rev1, err := database.GetReviewItemBySourceKey(context.Background(), "cd2:mixed:"+d1)
+	if err != nil || rev1.Status != "dismissed" || rev1.Reason != "手动忽略" {
+		t.Fatalf("unexpected lightweight dismissed row: rev=%+v err=%v", rev1, err)
+	}
+	rev2, err := database.GetReviewItemBySourceKey(context.Background(), "cd2:mixed:"+d2)
+	if err != nil || rev2.Status != "dismissed" || rev2.PreviewTargetDir == "" {
+		t.Fatalf("dismissed prepared row should preserve preview_target_dir: rev=%+v err=%v", rev2, err)
+	}
+
+	// Restore rev2 back to pending.
+	if err := eng.RestoreReviewItem(context.Background(), rev2.ID); err != nil {
+		t.Fatalf("RestoreReviewItem error = %v", err)
+	}
+	restored, err := database.GetReviewItem(context.Background(), rev2.ID)
+	if err != nil || restored.Status != "pending" || restored.PreviewTargetDir != rev2.PreviewTargetDir {
+		t.Fatalf("unexpected restored row: %+v err=%v", restored, err)
+	}
+}
+
+func TestListInboxEntries115ImmutableIDs(t *testing.T) {
+	now := time.Unix(1733630000, 0)
+	settledMtime := now.Add(-30 * time.Minute).Unix()
+
+	database := newTestDB(t)
+	spy := newSpyStorage(config.Backend115)
+	mixedID := spy.ensurePath("/dl")
+	javID := spy.addDir(mixedID, "jav", settledMtime)
+	spy.ensurePath("/media/jav")
+
+	movieDir := spy.addDir(mixedID, "IPZZ-938-C", settledMtime)
+	spy.addFile(movieDir, "video.mp4", 300*1024*1024, settledMtime)
+	spy.addFile(javID, "SSIS-001.mp4", 300*1024*1024, settledMtime)
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.Backend115
+	cfg.Cookies115 = "UID=1_1_1; CID=2; SEID=3"
+	cfg.MixedInbox = "/dl"
+	cfg.JavInbox = "/dl/jav"
+	cfg.JavLibrary = "/media/jav"
+	if err := database.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("SaveConfig error = %v", err)
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return spy, nil }),
+		WithNowFunc(func() time.Time { return now }),
+	)
+
+	res, err := eng.ListInboxEntries(context.Background(), "")
+	if err != nil {
+		t.Fatalf("ListInboxEntries(115) error = %v", err)
+	}
+	if len(res.Items) != 2 {
+		t.Fatalf("expected 2 items (nested jav dir skipped), got %+v", res.Items)
+	}
+	if got := spy.listDirHistory(); !slices.Equal(got, []string{mixedID, javID}) {
+		t.Fatalf("ListDir calls = %v, want [%s %s]", got, mixedID, javID)
+	}
+
+	children, err := eng.ListInboxChildren(context.Background(), movieDir)
+	if err != nil {
+		t.Fatalf("ListInboxChildren(115) error = %v", err)
+	}
+	if children.Ref != movieDir || len(children.Items) != 1 || children.Items[0].Kind != "video" {
+		t.Fatalf("unexpected 115 children: %+v", children)
+	}
+}

@@ -1,0 +1,250 @@
+/* KuraKeep 设计系统基础 Token 与全局变量 */
+:root {
+  --radius-card: 14px;
+  --radius-panel: 12px;
+  --radius-control: 9px;
+  --row-py: 10px;
+  --container-max: 1280px;
+  --on-accent: #ffffff;
+  --amber-soft: color-mix(in srgb, var(--amber) 12%, transparent);
+  --danger-soft: color-mix(in srgb, var(--danger) 11%, transparent);
+  --glass-bg: color-mix(in srgb, var(--surface) 84%, transparent);
+  --glass-heavy: color-mix(in srgb, var(--surface) 92%, transparent);
+  --glass-border: color-mix(in srgb, var(--ink) 8%, transparent);
+  --header-bg: color-mix(in srgb, var(--surface) 94%, transparent);
+  --header-shadow:
+    0 4px 20px -6px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  --player-surface: color-mix(in srgb, var(--surface) 82%, transparent);
+  --scrim: rgba(15, 23, 42, 0.38);
+
+  /* 语义别名桥接（兼容保留组件如 UpdateModal / HistoryDetailDrawer） */
+  --bg-canvas: var(--bg);
+  --bg-surface: var(--surface);
+  --bg-subtle: var(--subtle);
+  --bg-elevated: var(--surface);
+  --bg-hover: var(--hover);
+  --bg-terminal: #0f172a;
+  --border-subtle: var(--line-soft);
+  --border-strong: var(--line);
+  --text-primary: var(--ink);
+  --text-secondary: var(--muted);
+  --text-muted: var(--muted);
+  --on-solid: var(--on-accent);
+  --brand: var(--accent);
+  --brand-hover: color-mix(in srgb, var(--accent) 88%, var(--ink));
+  --brand-solid: var(--accent);
+  --brand-solid-hover: color-mix(in srgb, var(--accent) 88%, var(--ink));
+  --brand-soft: var(--soft);
+  --brand-soft-border: color-mix(in srgb, var(--accent) 28%, var(--line));
+  --coral: #e11d48;
+  --coral-solid: #e11d48;
+  --coral-solid-hover: #be123c;
+  --coral-soft: color-mix(in srgb, #e11d48 12%, transparent);
+  --coral-soft-border: color-mix(in srgb, #e11d48 28%, var(--line));
+  --ok: var(--emerald);
+  --ok-solid: var(--emerald);
+  --ok-soft: var(--emerald-bg);
+  --ok-soft-border: color-mix(in srgb, var(--emerald) 28%, var(--line));
+  --warn: var(--amber);
+  --warn-solid: var(--amber);
+  --warn-soft: var(--amber-soft);
+  --warn-soft-border: color-mix(in srgb, var(--amber) 30%, var(--line));
+  --danger-solid: var(--danger);
+  --danger-solid-hover: color-mix(in srgb, var(--danger) 88%, #000000);
+  --danger-soft-border: color-mix(in srgb, var(--danger) 30%, var(--line));
+  --info: var(--accent);
+  --info-solid: var(--accent);
+  --info-soft: var(--soft);
+  --info-soft-border: color-mix(in srgb, var(--accent) 28%, var(--line));
+  --shadow-popover: var(--shadow);
+}
+
+:root[data-theme="dark"] {
+  --on-accent: #071324;
+  --amber-soft: color-mix(in srgb, var(--amber) 16%, transparent);
+  --danger-soft: color-mix(in srgb, var(--danger) 15%, transparent);
+  --glass-bg: color-mix(in srgb, var(--surface) 84%, transparent);
+  --glass-heavy: color-mix(in srgb, var(--surface) 93%, transparent);
+  --glass-border: rgba(255, 255, 255, 0.085);
+  --header-bg: color-mix(in srgb, var(--surface) 92%, transparent);
+  --header-shadow:
+    0 6px 24px -6px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --player-surface: color-mix(in srgb, var(--surface) 80%, transparent);
+  --scrim: rgba(4, 10, 22, 0.64);
+  --bg-terminal: #090b10;
+}
+
+:root[data-density="compact"] {
+  --radius-card: 14px;
+  --radius-panel: 12px;
+  --radius-control: 8px;
+  --row-py: 7px;
+  --container-max: 1360px;
+}
+
+/* 基础重置 */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+html {
+  background-color: var(--bg);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background: var(--bg);
+  color: var(--ink);
+  font:
+    13.5px/1.6 "Inter",
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI Variable",
+    "PingFang SC",
+    "Hiragino Sans GB",
+    "Microsoft YaHei UI",
+    sans-serif;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  transition: transform 120ms ease;
+}
+
+button:hover {
+  color: var(--ink);
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+button:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+input,
+textarea {
+  caret-color: var(--accent);
+  accent-color: var(--accent);
+}
+
+input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+::selection {
+  background: var(--soft);
+  color: var(--accent);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  stroke-width: 1.8;
+}
+
+a {
+  color: var(--accent);
+  text-underline-offset: 4px;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin-top: 0;
+}
+
+h1 {
+  font-size: 21px;
+  line-height: 1.3;
+  letter-spacing: -0.025em;
+  font-weight: 700;
+  margin-bottom: 2px;
+}
+
+h2 {
+  font-size: 16.5px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+
+small,
+.muted {
+  color: var(--muted);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.kk-mono {
+  font-family:
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Monaco,
+    Consolas,
+    "Liberation Mono",
+    "Microsoft YaHei UI",
+    monospace;
+}
+
+.kk-truncate {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

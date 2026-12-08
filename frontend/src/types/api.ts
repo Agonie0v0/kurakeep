@@ -5,12 +5,11 @@ export type RouteMode = 'mixed' | 'jav' | 'cn';
 export type CoverMode = 'local_strm' | 'cloud' | 'both';
 
 export type NavPage =
+  | 'inbox'
   | 'overview'
-  | 'workbench'
-  | 'tasks'
-  | 'sandbox'
   | 'history'
-  | 'rules'
+  | 'sandbox'
+  | 'logs'
   | 'settings';
 
 export interface AuthMeResponse {
@@ -193,6 +192,89 @@ export interface ReviewItem {
   deleted_files_json?: string;
   created_at: number | string;
   updated_at: number | string;
+}
+
+export interface InboxTargetItem {
+  source_id: string;
+  source_name: string;
+  inbox_ref: string;
+  route_hint: RouteMode | string;
+  is_dir: boolean;
+  size?: number;
+  mtime?: number;
+}
+
+export interface InboxInfo {
+  route: RouteMode | string;
+  ref: string;
+  id: string;
+  count: number;
+  error: string;
+}
+
+export interface InboxEntry {
+  source_key: string;
+  source_id: string;
+  source_name: string;
+  inbox_ref: string;
+  inbox_id: string;
+  route_hint: RouteMode | string;
+  is_dir: boolean;
+  size: number;
+  mtime: number;
+  settling: boolean;
+  guess_type: MediaType | string;
+  guess_number: string;
+  guess_suffix: string;
+  guess_clean_title: string;
+  review_id: number;
+  review_status: string;
+  review: ReviewItem | null;
+}
+
+export interface InboxResponse {
+  backend: BackendType | string;
+  configured: boolean;
+  refreshed_at: number;
+  inboxes: InboxInfo[];
+  items: InboxEntry[];
+}
+
+export type InboxChildKind = 'dir' | 'video' | 'subtitle' | 'image' | 'other';
+
+export interface InboxChildItem {
+  id: string;
+  name: string;
+  is_dir: boolean;
+  size: number;
+  mtime: number;
+  kind: InboxChildKind | string;
+}
+
+export interface InboxChildrenResponse {
+  ref: string;
+  items: InboxChildItem[];
+}
+
+export interface InboxPrepareResponse {
+  ok: boolean;
+  prepared: number;
+  failed: number;
+  items: ReviewItem[];
+  errors: string[];
+}
+
+export interface InboxOrganizeResponse {
+  ok: boolean;
+  approved: number;
+  failed: number;
+  records: HistoryItem[];
+  errors: string[];
+}
+
+export interface InboxDismissResponse {
+  ok: boolean;
+  dismissed: number;
 }
 
 export interface SandboxResultItem {
