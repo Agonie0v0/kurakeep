@@ -3,19 +3,18 @@ import {
   useEffect,
   useRef,
   useState,
-  type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
   FlaskConical,
   GripVertical,
   History,
   Inbox,
-  LayoutDashboard,
   RotateCcw,
   ScrollText,
   Settings,
   X,
 } from 'lucide-react';
+import { usePointerReorder } from '../hooks/usePointerReorder';
 import { createSpring, type LiquidSpring } from '../lib/liquid-spring';
 import { isLiquidGlassPreset } from '../lib/theme-presets';
 import type { NavPage } from '../types/api';
@@ -24,11 +23,10 @@ const NAV_STORAGE_KEY = 'kurakeep-navigation';
 
 const NAV_ITEMS = [
   ['inbox', '待整理', Inbox],
-  ['overview', '状态总览', LayoutDashboard],
-  ['history', '入库历史', History],
-  ['sandbox', '规则沙盒', FlaskConical],
-  ['logs', '运行日志', ScrollText],
-  ['settings', '系统设置', Settings],
+  ['history', '历史', History],
+  ['sandbox', '沙盒', FlaskConical],
+  ['logs', '日志', ScrollText],
+  ['settings', '设置', Settings],
 ] as const;
 
 export type NavigationView = NavPage;
@@ -39,6 +37,7 @@ export interface NavigationProps {
   change: (view: NavPage) => void;
   pendingCount?: number;
   hasUpdate?: boolean;
+  hasSettingsAlert?: boolean;
   isRunning?: boolean;
 }
 
@@ -47,6 +46,7 @@ export function Navigation({
   change,
   pendingCount = 0,
   hasUpdate = false,
+  hasSettingsAlert = false,
   isRunning = false,
 }: NavigationProps) {
   const [order, setOrder] = useState<NavigationView[]>(() => {
@@ -74,10 +74,22 @@ export function Navigation({
     w: LiquidSpring;
   } | null>(null);
   const hasMeasuredPillRef = useRef(false);
-  const listRef = useRef<HTMLOListElement>(null);
-  const orderRef = useRef(order);
-  orderRef.current = order;
-  const [draggingId, setDraggingId] = useState<NavigationView | null>(null);
+
+  const save = useCallback((next: NavigationView[]) => {
+    setOrder(next);
+    try {
+      globalThis.localStorage?.setItem(NAV_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      /* Storage may be unavailable. */
+    }
+  }, []);
+
+  const { listRef, draggingKey, startDrag, moveByDelta } = usePointerReorder({
+    items: order,
+    getKey: (id) => id,
+    onChange: save,
+    axis: 'y',
+  });
 
   const syncPill = useCallback((forceInstant = false) => {
     const nav = navigation.current;
@@ -174,16 +186,7 @@ export function Navigation({
     const activeItem = nav.querySelector<HTMLElement>('[aria-current="page"]');
     if (activeItem) observer.observe(activeItem);
     return () => observer.disconnect();
-  }, [active, order, pendingCount, hasUpdate, isRunning, syncPill]);
-
-  function save(next: NavigationView[]) {
-    setOrder(next);
-    try {
-      globalThis.localStorage?.setItem(NAV_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      /* Storage may be unavailable. */
-    }
-  }
+  }, [active, order, pendingCount, hasUpdate, hasSettingsAlert, isRunning, syncPill]);
 
   function move(id: NavigationView, target: NavigationView) {
     if (id === target) return;
@@ -192,60 +195,7 @@ export function Navigation({
     save(next);
   }
 
-  function startPointerReorder(
-    id: NavigationView,
-    event: ReactPointerEvent<HTMLLIElement>,
-  ) {
-    if (event.button !== 0) return;
-    const startY = event.clientY;
-    let activeDrag = false;
-    const onMove = (moveEvent: PointerEvent) => {
-      if (!activeDrag) {
-        if (Math.abs(moveEvent.clientY - startY) < 4) return;
-        activeDrag = true;
-        setDraggingId(id);
-      }
-      const list = listRef.current;
-      if (!list) return;
-      const rows = Array.from(
-        list.querySelectorAll<HTMLLIElement>('li[data-nav-id]'),
-      );
-      const current = orderRef.current;
-      const fromIndex = current.indexOf(id);
-      if (fromIndex < 0) return;
-      let toIndex = fromIndex;
-      for (let i = 0; i < rows.length; i += 1) {
-        if (i === fromIndex) continue;
-        const rect = rows[i]!.getBoundingClientRect();
-        const midpoint = rect.top + rect.height / 2;
-        if (i < fromIndex && moveEvent.clientY < midpoint) {
-          toIndex = i;
-          break;
-        }
-        if (i > fromIndex && moveEvent.clientY > midpoint) {
-          toIndex = i;
-        }
-      }
-      if (toIndex !== fromIndex) {
-        const next = current.filter((value) => value !== id);
-        next.splice(toIndex, 0, id);
-        orderRef.current = next;
-        setOrder(next);
-      }
-    };
-    const onEnd = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onEnd);
-      window.removeEventListener('pointercancel', onEnd);
-      if (activeDrag) {
-        setDraggingId(null);
-        save(orderRef.current);
-      }
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onEnd);
-    window.addEventListener('pointercancel', onEnd);
-  }
+  const showSettingsDot = hasSettingsAlert || hasUpdate;
 
   return (
     <div className="navigation-group">
@@ -259,10 +209,11 @@ export function Navigation({
             <button
               key={id}
               type="button"
+              data-testid={`nav-${id}`}
               className={`nav-item ${active === id ? 'active' : ''}`}
               aria-current={active === id ? 'page' : undefined}
+              aria-label={label}
               draggable
-              title={`${label}；拖动可调整顺序，或按 Alt + 左右方向键移动`}
               onDragStart={(event) => {
                 dragged.current = id;
                 event.dataTransfer.setData('text/plain', id);
@@ -302,15 +253,13 @@ export function Navigation({
               {id === 'logs' && isRunning && (
                 <span
                   className="nav-dot is-live"
-                  title="任务运行中"
                   aria-label="任务运行中"
                 />
               )}
-              {id === 'settings' && hasUpdate && (
+              {id === 'settings' && showSettingsDot && (
                 <span
                   className="nav-dot"
-                  title="有可用更新"
-                  aria-label="有可用更新"
+                  aria-label="有设置提醒或可用更新"
                 />
               )}
             </button>
@@ -330,7 +279,7 @@ export function Navigation({
             <X aria-hidden="true" />
           </button>
         </div>
-        <ol ref={listRef} className={draggingId ? 'reordering' : undefined}>
+        <ol ref={listRef} className={draggingKey ? 'reordering' : undefined}>
           {order.map((id, index) => {
             const entry = NAV_ITEMS.find(([value]) => value === id);
             if (!entry) return null;
@@ -339,22 +288,24 @@ export function Navigation({
             return (
               <li
                 key={id}
+                data-reorder-key={id}
                 data-nav-id={id}
                 tabIndex={0}
-                aria-label={`${label}，第 ${index + 1} 项，按住拖动或按上下方向键调整顺序`}
+                aria-label={`${label}，第 ${index + 1} 项`}
                 className={[
-                  draggingId === id ? 'dragging' : '',
+                  draggingKey === id ? 'dragging' : '',
                   isCurrent ? 'current' : '',
                 ]
                   .filter(Boolean)
                   .join(' ')}
-                onPointerDown={(event) => startPointerReorder(id, event)}
+                onPointerDown={(event) => startDrag(id, event)}
                 onKeyDown={(event) => {
-                  if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
-                  event.preventDefault();
-                  const target = index + (event.key === 'ArrowUp' ? -1 : 1);
-                  if (target >= 0 && target < order.length) {
-                    move(id, order[target]!);
+                  if (event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    moveByDelta(id, -1);
+                  } else if (event.key === 'ArrowDown') {
+                    event.preventDefault();
+                    moveByDelta(id, 1);
                   }
                 }}
               >

@@ -9,7 +9,6 @@ import { HistoryPage } from './pages/HistoryPage';
 import { InboxPage } from './pages/InboxPage';
 import { LoginPage } from './pages/LoginPage';
 import { LogsPage, type LogsTab } from './pages/LogsPage';
-import { OverviewPage } from './pages/OverviewPage';
 import {
   SandboxRulesPage,
   type SandboxRulesTab,
@@ -26,7 +25,6 @@ import type {
 
 const VALID_PAGES: readonly NavPage[] = [
   'inbox',
-  'overview',
   'history',
   'sandbox',
   'logs',
@@ -57,7 +55,7 @@ function parseHashRoute(): ParsedHashRoute {
   if (pathPart === 'workbench') {
     return { page: 'inbox', subTab: queryTab };
   }
-  if (pathPart === 'tasks') {
+  if (pathPart === 'overview' || pathPart === 'tasks') {
     return { page: 'logs', subTab: queryTab };
   }
   if (pathPart === 'rules') {
@@ -333,15 +331,6 @@ function AppContent() {
         />
       ) : null}
 
-      {page === 'overview' ? (
-        <OverviewPage
-          status={status}
-          onNavigate={navigate}
-          onTriggerRun={handleTriggerRun}
-          onCancelRun={handleCancelRun}
-        />
-      ) : null}
-
       {page === 'history' ? <HistoryPage onNavigate={navigate} /> : null}
 
       {page === 'sandbox' ? (
@@ -354,6 +343,7 @@ function AppContent() {
           status={status}
           sseConnected={sseConnected}
           onCancelRun={handleCancelRun}
+          onTriggerRun={handleTriggerRun}
           initialTab={logsTab}
         />
       ) : null}

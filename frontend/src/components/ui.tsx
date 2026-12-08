@@ -125,7 +125,7 @@ export function SectionCard({
     >
       {title || subtitle || actions ? (
         <header className="kk-section-head">
-          <div style={{ minWidth: 0 }}>
+          <div className="kk-section-head-copy">
             {title ? <h2 className="kk-section-title">{title}</h2> : null}
             {subtitle ? <p className="kk-section-sub">{subtitle}</p> : null}
           </div>
@@ -139,6 +139,76 @@ export function SectionCard({
 
 // 兼容既有页面导入名称
 export const Card = SectionCard;
+
+export interface SettingGroupProps {
+  title?: string;
+  actions?: ReactNode;
+  children: ReactNode;
+  className?: string;
+  'data-testid'?: string;
+}
+
+export interface SettingRowProps {
+  label: string;
+  control: ReactNode;
+  htmlFor?: string;
+  align?: 'center' | 'start';
+  stack?: boolean;
+  className?: string;
+}
+
+export function SettingGroup({
+  title,
+  actions,
+  children,
+  className = '',
+  'data-testid': dataTestId,
+}: SettingGroupProps) {
+  return (
+    <section
+      className={`kk-group${className ? ` ${className}` : ''}`}
+      data-testid={dataTestId}
+    >
+      {title || actions ? (
+        <header className="kk-group-head">
+          {title ? <h2 className="kk-group-title">{title}</h2> : <span />}
+          {actions ? <div className="kk-group-actions">{actions}</div> : null}
+        </header>
+      ) : null}
+      <div className="kk-group-body">{children}</div>
+    </section>
+  );
+}
+
+export function SettingRow({
+  label,
+  control,
+  htmlFor,
+  align = 'center',
+  stack = false,
+  className = '',
+}: SettingRowProps) {
+  const classes = [
+    'kk-row',
+    align === 'start' ? 'is-start' : '',
+    stack ? 'is-stacked' : '',
+    className,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return (
+    <div className={classes}>
+      {htmlFor ? (
+        <label className="kk-row-label" htmlFor={htmlFor}>
+          {label}
+        </label>
+      ) : (
+        <span className="kk-row-label">{label}</span>
+      )}
+      <div className="kk-row-control">{control}</div>
+    </div>
+  );
+}
 
 export interface ToggleProps {
   checked: boolean;
@@ -213,7 +283,7 @@ export function EmptyState({
 }: {
   icon: ReactNode;
   title: string;
-  description: string;
+  description?: string;
   actions?: ReactNode;
   compact?: boolean;
 }) {
@@ -223,7 +293,7 @@ export function EmptyState({
         {icon}
       </div>
       <h3>{title}</h3>
-      <p>{description}</p>
+      {description ? <p>{description}</p> : null}
       {actions ? <div className="kk-empty-actions">{actions}</div> : null}
     </div>
   );

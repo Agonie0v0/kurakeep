@@ -174,7 +174,8 @@
   animation: toast-slide-in 240ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.selection-bar {
+.selection-bar,
+.kk-dirty-bar {
   animation: selection-bar-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
