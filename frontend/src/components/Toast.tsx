@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertCircle, CheckCircle2, Info, TriangleAlert, X } from 'lucide-react';
 
 export type ToastKind = 'success' | 'error' | 'info' | 'warning';
@@ -39,7 +40,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const pushToast = useCallback(
     (kind: ToastKind, title: string, detail?: string) => {
       const id = nextId.current++;
-      setItems((prev) => [...prev.slice(-4), { id, kind, title, detail }]);
+      setItems((prev) => [...prev.slice(-3), { id, kind, title, detail }]);
       window.setTimeout(() => {
         dismiss(id);
       }, kind === 'error' ? 5200 : 3400);
@@ -61,74 +62,62 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={value}>
       {children}
-      <div
-        aria-live="polite"
-        className="pointer-events-none fixed right-4 bottom-4 z-50 flex w-full max-w-sm flex-col gap-2"
-      >
-        {items.map((item) => (
-          <ToastCard key={item.id} item={item} onClose={() => dismiss(item.id)} />
-        ))}
-      </div>
+      {typeof document !== 'undefined' && items.length > 0
+        ? createPortal(
+            <div aria-live="polite" className="kk-toast-stack">
+              {items.map((item, idx) => (
+                <ToastCard
+                  key={item.id}
+                  item={item}
+                  isPrimary={idx === 0}
+                  onClose={() => dismiss(item.id)}
+                />
+              ))}
+            </div>,
+            document.body,
+          )
+        : null}
     </ToastContext.Provider>
   );
 }
 
-function ToastCard({ item, onClose }: { item: ToastItem; onClose: () => void }) {
-  const styles: Record<ToastKind, { color: string; bg: string; border: string; Icon: typeof Info }> = {
-    success: {
-      color: 'text-[var(--ok)]',
-      bg: 'bg-[var(--ok-soft)]',
-      border: 'border-[var(--ok-soft-border)]',
-      Icon: CheckCircle2,
-    },
-    error: {
-      color: 'text-[var(--danger)]',
-      bg: 'bg-[var(--danger-soft)]',
-      border: 'border-[var(--danger-soft-border)]',
-      Icon: AlertCircle,
-    },
-    warning: {
-      color: 'text-[var(--warn)]',
-      bg: 'bg-[var(--warn-soft)]',
-      border: 'border-[var(--warn-soft-border)]',
-      Icon: TriangleAlert,
-    },
-    info: {
-      color: 'text-[var(--brand)]',
-      bg: 'bg-[var(--brand-soft)]',
-      border: 'border-[var(--brand-soft-border)]',
-      Icon: Info,
-    },
+function ToastCard({
+  item,
+  isPrimary,
+  onClose,
+}: {
+  item: ToastItem;
+  isPrimary: boolean;
+  onClose: () => void;
+}) {
+  const iconMap: Record<ToastKind, typeof Info> = {
+    success: CheckCircle2,
+    error: AlertCircle,
+    warning: TriangleAlert,
+    info: Info,
   };
-
-  const cfg = styles[item.kind];
-  const Icon = cfg.Icon;
+  const Icon = iconMap[item.kind];
 
   return (
     <div
+      id={isPrimary ? 'toast' : undefined}
       role="status"
-      className="kk-popover pointer-events-auto flex items-start gap-3 px-3.5 py-3"
+      className={`app-toast is-${item.kind}`}
     >
-      <div
-        className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border ${cfg.bg} ${cfg.border} ${cfg.color}`}
-      >
-        <Icon className="h-3.5 w-3.5" />
-      </div>
-      <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium text-[var(--text-primary)]">{item.title}</p>
-        {item.detail ? (
-          <p className="mt-0.5 break-words text-xs text-[var(--text-secondary)]">
-            {item.detail}
-          </p>
-        ) : null}
+      <span className="app-toast-icon" aria-hidden="true">
+        <Icon />
+      </span>
+      <div className="app-toast-text">
+        <strong>{item.title}</strong>
+        {item.detail ? <small>{item.detail}</small> : null}
       </div>
       <button
         type="button"
         onClick={onClose}
         aria-label="关闭通知"
-        className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        className="app-toast-close"
       >
-        <X className="h-3.5 w-3.5" />
+        <X size={14} aria-hidden="true" />
       </button>
     </div>
   );

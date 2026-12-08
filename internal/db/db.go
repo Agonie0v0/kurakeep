@@ -904,6 +904,28 @@ func (d *DB) GetReviewItem(ctx context.Context, id int64) (*ReviewItem, error) {
 	return &item, nil
 }
 
+// GetReviewItemBySourceKey fetches a single review item by its unique source_key.
+func (d *DB) GetReviewItemBySourceKey(ctx context.Context, sourceKey string) (*ReviewItem, error) {
+	row := d.sqlDB.QueryRowContext(
+		ctx,
+		`SELECT
+			id, source_key, source_dir, source_id, source_name, is_dir, route_hint,
+			files_json, detected_type, detected_number, jav_suffix, reason, status,
+			manual_number, manual_type, scraped_json, preview_target_dir,
+			preview_files_json, deleted_files_json, created_at, updated_at
+		FROM review_queue WHERE source_key = ?`,
+		sourceKey,
+	)
+	item, err := scanReviewRow(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, sql.ErrNoRows
+		}
+		return nil, fmt.Errorf("get review item by source_key %q: %w", sourceKey, err)
+	}
+	return &item, nil
+}
+
 // ListReviewItems returns review items filtered by status (empty or "all" returns all items).
 func (d *DB) ListReviewItems(ctx context.Context, status string) ([]ReviewItem, error) {
 	status = strings.TrimSpace(status)

@@ -5,6 +5,12 @@ import type {
   DirListResponse,
   HistoryItem,
   HistoryQueryResponse,
+  InboxChildrenResponse,
+  InboxDismissResponse,
+  InboxOrganizeResponse,
+  InboxPrepareResponse,
+  InboxResponse,
+  InboxTargetItem,
   LogEntry,
   MetaTubeTestResponse,
   PublicAppConfig,
@@ -114,6 +120,33 @@ export const api = {
     return request<{ items: LogEntry[] }>(`/api/logs?${sp.toString()}`);
   },
 
+  // On-demand Inbox
+  listInbox: (route?: string) => {
+    const clean = route?.trim();
+    return request<InboxResponse>(
+      clean ? `/api/inbox?route=${encodeURIComponent(clean)}` : '/api/inbox',
+    );
+  },
+  listInboxChildren: (ref: string) =>
+    request<InboxChildrenResponse>(
+      `/api/inbox/children?ref=${encodeURIComponent(ref)}`,
+    ),
+  prepareInbox: (items: InboxTargetItem[], scrape = true) =>
+    request<InboxPrepareResponse>('/api/inbox/prepare', {
+      method: 'POST',
+      body: JSON.stringify({ items, scrape }),
+    }),
+  organizeInbox: (items: InboxTargetItem[], dryRun: boolean, scrape = true) =>
+    request<InboxOrganizeResponse>('/api/inbox/organize', {
+      method: 'POST',
+      body: JSON.stringify({ items, dry_run: dryRun, scrape }),
+    }),
+  dismissInbox: (items: InboxTargetItem[]) =>
+    request<InboxDismissResponse>('/api/inbox/dismiss', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    }),
+
   // Review / Workbench
   listReview: (status = 'pending') =>
     request<{ items: ReviewItem[] }>(`/api/review?status=${encodeURIComponent(status)}`),
@@ -149,6 +182,8 @@ export const api = {
     }),
   dismissReview: (id: number) =>
     request<{ ok: boolean }>(`/api/review/${id}/dismiss`, { method: 'POST' }),
+  restoreReview: (id: number) =>
+    request<{ ok: boolean }>(`/api/review/${id}/restore`, { method: 'POST' }),
   approveReviewBatch: (ids: number[], dry_run?: boolean) =>
     request<{ ok: boolean; approved: number; failed: number; errors: string[] }>(
       '/api/review/approve-batch',

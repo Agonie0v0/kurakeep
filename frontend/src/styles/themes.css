@@ -1,0 +1,199 @@
+/* KuraKeep 精选 4 套深浅主题色板（含完整 Liquid Glass 双端变体） */
+
+/* ==================== 浅色预设 1：纯净晨雾（默认浅色） ==================== */
+:root,
+:root[data-preset="pure-light"] {
+  color-scheme: light;
+  --ink: #0f172a;
+  --muted: #52637a;
+  --line: #dbe3ee;
+  --line-soft: rgba(15, 23, 42, 0.075);
+  --accent: #2563eb;
+  --soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --bg: #f4f6fa;
+  --surface: #ffffff;
+  --subtle: #ebeff6;
+  --sidebar: #ffffff;
+  --hover: #e4eaf3;
+  --emerald: #047857;
+  --emerald-bg: #ecfdf5;
+  --amber: #b45309;
+  --danger: #dc2626;
+  --shadow:
+    0 12px 32px -10px rgba(15, 23, 42, 0.07), 0 2px 6px rgba(15, 23, 42, 0.035);
+  --shadow-pill:
+    0 2px 6px rgba(15, 23, 42, 0.09), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --ambient-glow: rgba(37, 99, 235, 0.09);
+}
+
+/* ==================== 浅色预设 2：液态琉璃 ==================== */
+:root[data-preset="liquid-glass"] {
+  color-scheme: light;
+  --on-accent: #ffffff;
+  --ink: #0b1628;
+  --muted: #3c506b;
+  --line: #c7d9ee;
+  --line-soft: rgba(11, 22, 40, 0.085);
+  --accent: #0071e3;
+  --soft: color-mix(in srgb, var(--accent) 13%, transparent);
+  --bg: #e9f2fb;
+  --surface: #f7fbff;
+  --subtle: #ddeaf8;
+  --sidebar: #eff6fe;
+  --hover: #d3e4f7;
+  --emerald: #047857;
+  --emerald-bg: rgba(16, 185, 129, 0.13);
+  --amber: #b45309;
+  --danger: #dc2626;
+  --glass-bg: rgb(255 255 255 / var(--lg-opacity, 0.7));
+  --glass-heavy: rgb(248 252 255 / var(--lg-opacity-strong, 0.86));
+  --glass-border: rgba(255, 255, 255, 0.72);
+  --header-bg: rgb(247 251 255 / var(--lg-opacity-header, 0.76));
+  --header-shadow:
+    0 12px 32px -12px rgba(11, 22, 40, 0.15),
+    0 2px 8px -2px rgba(0, 113, 227, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  --player-surface: rgb(247 251 255 / var(--lg-opacity-player, 0.8));
+  --shadow:
+    0 16px 40px -14px rgba(11, 22, 40, 0.14),
+    0 4px 12px -4px rgba(0, 113, 227, 0.08);
+  --shadow-pill:
+    0 4px 14px -4px rgba(11, 22, 40, 0.14), 0 1px 3px rgba(11, 22, 40, 0.08);
+  --ambient-glow: rgba(0, 113, 227, 0.14);
+  --lg-surface: rgb(255 255 255 / var(--lg-opacity, 0.7));
+  --lg-surface-strong: rgb(248 252 255 / var(--lg-opacity-strong, 0.86));
+  --lg-surface-subtle: rgb(235 244 255 / var(--lg-opacity-subtle, 0.56));
+  --lg-track-surface: var(--lg-surface-subtle);
+  --lg-track-shadow:
+    inset 0 1px 2px rgba(11, 22, 40, 0.06),
+    inset 0 -0.5px 0 rgba(255, 255, 255, 0.72),
+    0 0 0 0.5px rgba(11, 22, 40, 0.065), 0 6px 16px -8px rgba(11, 22, 40, 0.1);
+  --lg-pill-active-bg: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.96),
+    rgba(246, 250, 255, 0.88)
+  );
+  --lg-pill-active-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    0 0 0 0.5px rgba(11, 22, 40, 0.055), 0 3px 10px -3px rgba(11, 22, 40, 0.14),
+    0 1px 2px rgba(11, 22, 40, 0.05);
+  --lg-within: rgba(11, 22, 40, 0.045);
+  --lg-within-active: rgba(11, 22, 40, 0.085);
+  --lg-rim-top: rgba(255, 255, 255, 0.92);
+  --lg-rim-bottom: rgba(255, 255, 255, 0.48);
+  --lg-rim-border: rgba(255, 255, 255, 0.74);
+  --lg-outer-hairline: rgba(11, 22, 40, 0.075);
+  --lg-sheen: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.54) 0%,
+    rgba(255, 255, 255, 0.18) 42%,
+    rgba(255, 255, 255, 0) 64%
+  );
+  --lg-shadow-chrome:
+    inset 0 1px 0.5px var(--lg-rim-top), inset 0 -0.5px 0 var(--lg-rim-bottom),
+    0 0 0 0.5px var(--lg-outer-hairline),
+    0 20px 44px -14px rgba(11, 22, 40, 0.16),
+    0 6px 16px -6px rgba(0, 113, 227, 0.1);
+  --lg-shadow-card:
+    inset 0 1px 0.5px var(--lg-rim-top), inset 0 -0.5px 0 var(--lg-rim-bottom),
+    0 0 0 0.5px var(--lg-outer-hairline),
+    0 8px 18px -6px rgba(11, 22, 40, 0.08),
+    0 2px 6px -2px rgba(0, 113, 227, 0.04);
+}
+
+/* ==================== 深色预设 1：曜石录音室（默认深色） ==================== */
+:root[data-theme="dark"],
+:root[data-preset="obsidian"] {
+  color-scheme: dark;
+  --ink: #f8fafc;
+  --muted: #94a3b8;
+  --line: #232a3c;
+  --line-soft: rgba(255, 255, 255, 0.07);
+  --accent: #60a5fa;
+  --soft: color-mix(in srgb, var(--accent) 16%, transparent);
+  --bg: #090b10;
+  --surface: #12151e;
+  --subtle: #1a1f2d;
+  --sidebar: #12151e;
+  --hover: #242a3d;
+  --emerald: #34d399;
+  --emerald-bg: rgba(16, 185, 129, 0.16);
+  --amber: #fbbf24;
+  --danger: #f87171;
+  --shadow: 0 18px 44px -10px rgba(0, 0, 0, 0.62);
+  --shadow-pill: 0 2px 8px rgba(0, 0, 0, 0.48);
+  --ambient-glow: rgba(96, 165, 250, 0.14);
+}
+
+/* ==================== 深色预设 2：暗夜琉璃 ==================== */
+:root[data-preset="liquid-dark"] {
+  color-scheme: dark;
+  --on-accent: #071324;
+  --ink: #f4f8ff;
+  --muted: #a6bdd8;
+  --line: #243c61;
+  --line-soft: rgba(196, 224, 255, 0.11);
+  --accent: #38bdf8;
+  --soft: color-mix(in srgb, var(--accent) 18%, transparent);
+  --bg: #07101f;
+  --surface: #10203a;
+  --subtle: #162b4c;
+  --sidebar: #0d1a30;
+  --hover: #1d355a;
+  --emerald: #34d399;
+  --emerald-bg: rgba(16, 185, 129, 0.18);
+  --amber: #fbbf24;
+  --danger: #fb7185;
+  --glass-bg: rgb(16 32 58 / var(--lg-opacity, 0.7));
+  --glass-heavy: rgb(13 26 48 / var(--lg-opacity-strong, 0.86));
+  --glass-border: rgba(196, 224, 255, 0.18);
+  --header-bg: rgb(13 26 48 / var(--lg-opacity-header, 0.76));
+  --header-shadow:
+    0 14px 36px -10px rgba(2, 6, 18, 0.72),
+    inset 0 1px 0 rgba(214, 236, 255, 0.22);
+  --card-highlight: inset 0 1px 0 rgba(214, 236, 255, 0.18);
+  --player-surface: rgb(13 26 48 / var(--lg-opacity-player, 0.8));
+  --shadow:
+    0 22px 52px -12px rgba(2, 6, 18, 0.76),
+    0 4px 16px -4px rgba(56, 189, 248, 0.1);
+  --shadow-pill:
+    0 4px 14px -4px rgba(2, 6, 18, 0.64), 0 0 0 1px rgba(196, 224, 255, 0.12);
+  --ambient-glow: rgba(56, 189, 248, 0.18);
+  --lg-surface: rgb(16 32 58 / var(--lg-opacity, 0.7));
+  --lg-surface-strong: rgb(13 26 48 / var(--lg-opacity-strong, 0.86));
+  --lg-surface-subtle: rgb(22 43 76 / var(--lg-opacity-subtle, 0.56));
+  --lg-track-surface: var(--lg-surface-subtle);
+  --lg-track-shadow:
+    inset 0 1px 2px rgba(2, 6, 18, 0.45),
+    inset 0 -0.5px 0 rgba(226, 241, 255, 0.09),
+    0 0 0 0.5px rgba(255, 255, 255, 0.11), 0 8px 20px -8px rgba(2, 6, 18, 0.55);
+  --lg-pill-active-bg: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.2),
+    rgba(255, 255, 255, 0.11)
+  );
+  --lg-pill-active-shadow:
+    inset 0 1px 0 rgba(226, 241, 255, 0.34),
+    inset 0 -0.5px 0 rgba(125, 211, 252, 0.1),
+    0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 4px 12px -3px rgba(2, 6, 18, 0.54);
+  --lg-within: rgba(255, 255, 255, 0.075);
+  --lg-within-active: rgba(255, 255, 255, 0.13);
+  --lg-rim-top: rgba(226, 241, 255, 0.28);
+  --lg-rim-bottom: rgba(125, 211, 252, 0.12);
+  --lg-rim-border: rgba(186, 220, 255, 0.18);
+  --lg-outer-hairline: rgba(255, 255, 255, 0.13);
+  --lg-sheen: linear-gradient(
+    135deg,
+    rgba(226, 241, 255, 0.18) 0%,
+    rgba(147, 197, 253, 0.06) 42%,
+    rgba(56, 189, 248, 0) 64%
+  );
+  --lg-shadow-chrome:
+    inset 0 1px 0.5px var(--lg-rim-top), inset 0 -0.5px 0 var(--lg-rim-bottom),
+    0 0 0 0.5px var(--lg-outer-hairline), 0 24px 50px -14px rgba(2, 6, 18, 0.8),
+    0 6px 18px -6px rgba(56, 189, 248, 0.12);
+  --lg-shadow-card:
+    inset 0 1px 0.5px var(--lg-rim-top), inset 0 -0.5px 0 var(--lg-rim-bottom),
+    0 0 0 0.5px var(--lg-outer-hairline), 0 10px 18px -6px rgba(2, 6, 18, 0.54);
+}

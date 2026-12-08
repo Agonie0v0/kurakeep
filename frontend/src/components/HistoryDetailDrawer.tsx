@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
@@ -11,6 +11,7 @@ import {
 import { api, buildCnCoverUrl } from '../lib/api';
 import {
   actionLabel,
+  coverSourceLabel,
   formatTimestamp,
   isTruthyFlag,
   safeParseJsonArray,
@@ -21,23 +22,17 @@ import { Drawer } from './Drawer';
 import { useToast } from './Toast';
 import { Badge, Button } from './ui';
 
-interface HistoryDetailDrawerProps {
+export interface HistoryDetailDrawerProps {
   item: HistoryItem | null;
   onClose: () => void;
   onItemUpdated?: (updated: HistoryItem) => void;
 }
 
-function coverSourceLabel(src?: string): string {
-  switch (src) {
-    case 'bundled':
-      return '包内原图';
-    case 'ffmpeg':
-      return '视频抽帧';
-    case 'manual':
-      return '手动上传';
-    default:
-      return '未生成';
-  }
+function historyActionBadgeVariant(action: string): 'ok' | 'danger' | 'warn' | 'neutral' {
+  if (action === 'ingested') return 'ok';
+  if (action === 'error') return 'danger';
+  if (action === 'review') return 'warn';
+  return 'neutral';
 }
 
 export function HistoryDetailDrawer({
@@ -51,6 +46,13 @@ export function HistoryDetailDrawer({
   const [imageUrlInput, setImageUrlInput] = useState('');
   const [busyAction, setBusyAction] = useState<'capture' | 'upload' | 'url' | null>(null);
   const [coverBust, setCoverBust] = useState<number>(0);
+
+  useEffect(() => {
+    setTimestampInput('');
+    setImageUrlInput('');
+    setBusyAction(null);
+    setCoverBust(0);
+  }, [item?.id]);
 
   const isDry = item ? isTruthyFlag(item.dry_run) : false;
   const aiUsed = item ? isTruthyFlag(item.ai_used) : false;
@@ -128,72 +130,76 @@ export function HistoryDetailDrawer({
       subtitle={item ? `记录 #${item.id} · ${formatTimestamp(item.ts)}` : ''}
     >
       {item ? (
-        <div className="space-y-5">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="kk-stack" style={{ gap: 16 }}>
+          <div className="kk-toolbar-group">
             <Badge variant={item.media_type === 'jav' ? 'coral-solid' : 'brand-solid'}>
               {item.media_type === 'jav' ? '日区 JAV' : '国产洗名'}
             </Badge>
-            <Badge
-              variant={
-                item.action === 'ingested'
-                  ? 'ok'
-                  : item.action === 'error'
-                    ? 'danger'
-                    : item.action === 'review'
-                      ? 'warn'
-                      : 'neutral'
-              }
-            >
+            <Badge variant={historyActionBadgeVariant(item.action)}>
               {actionLabel(item.action)}
             </Badge>
             <Badge variant={isDry ? 'warn' : 'ok'}>
               {isDry ? '预演 Dry-Run' : '正式执行'}
             </Badge>
-            {item.jav_number ? (
-              <Badge variant="coral">{item.jav_number}</Badge>
-            ) : null}
-            {item.jav_suffix ? (
-              <Badge variant="neutral">{item.jav_suffix}</Badge>
-            ) : null}
+            {item.jav_number ? <Badge variant="coral">{item.jav_number}</Badge> : null}
+            {item.jav_suffix ? <Badge variant="neutral">{item.jav_suffix}</Badge> : null}
             {aiUsed ? (
               <Badge variant="info">
-                <Sparkles className="h-3 w-3" />
+                <Sparkles size={11} aria-hidden="true" />
                 AI 辅助
               </Badge>
             ) : null}
           </div>
 
           {item.media_type === 'jav' && (item.jav_title || item.jav_provider) ? (
-            <div className="kk-card-subtle flex gap-3.5 p-3.5">
-              <CoverThumb
-                provider={item.jav_provider}
-                movieId={item.jav_id}
-                kind="thumb"
-                className="h-24 w-36"
-              />
-              <div className="min-w-0 flex-1 space-y-1.5">
-                <p className="text-sm font-semibold text-[var(--text-primary)]">
-                  {item.jav_title || item.original_name}
-                </p>
-                {actors.length > 0 ? (
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    演员：{actors.join('、')}
+            <div className="kk-card-subtle" style={{ padding: 14 }}>
+              <div className="inbox-preview-head">
+                <CoverThumb
+                  provider={item.jav_provider}
+                  movieId={item.jav_id}
+                  kind="thumb"
+                />
+                <div style={{ minWidth: 0, flex: 1, display: 'grid', gap: 5 }}>
+                  <p style={{ margin: 0, fontSize: 13.5, fontWeight: 600, color: 'var(--ink)' }}>
+                    {item.jav_title || item.original_name}
                   </p>
-                ) : null}
-                {item.jav_provider ? (
-                  <p className="font-mono text-[11px] text-[var(--text-muted)]">
-                    数据源：{item.jav_provider} / {item.jav_id || '—'}
-                  </p>
-                ) : null}
+                  {actors.length > 0 ? (
+                    <p style={{ margin: 0, fontSize: 12, color: 'var(--muted)' }}>
+                      演员：{actors.join('、')}
+                    </p>
+                  ) : null}
+                  {item.jav_provider ? (
+                    <p className="kk-mono muted" style={{ margin: 0, fontSize: 11.5 }}>
+                      数据源：{item.jav_provider} / {item.jav_id || '—'}
+                    </p>
+                  ) : null}
+                </div>
               </div>
             </div>
           ) : null}
 
           {item.media_type === 'cn' ? (
-            <div className="kk-card-subtle space-y-3 p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                  <ImageIcon className="h-3.5 w-3.5 text-[var(--brand)]" />
+            <div className="kk-card-subtle kk-stack" style={{ padding: 14, gap: 12 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    color: 'var(--ink)',
+                  }}
+                >
+                  <ImageIcon size={14} style={{ color: 'var(--accent)' }} aria-hidden="true" />
                   国产封面预览与替换
                 </span>
                 <Badge variant={item.cover_file ? 'ok' : 'neutral'}>
@@ -201,7 +207,7 @@ export function HistoryDetailDrawer({
                 </Badge>
               </div>
 
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+              <div className="inbox-preview-head" style={{ flexWrap: 'wrap' }}>
                 <CoverThumb
                   src={
                     item.cover_file
@@ -209,18 +215,18 @@ export function HistoryDetailDrawer({
                       : null
                   }
                   alt={item.jav_title || item.original_name}
-                  className="h-36 w-24"
                 />
-                <div className="min-w-0 flex-1 space-y-2.5 text-xs">
-                  <p className="font-medium text-[var(--text-primary)]">
+                <div style={{ minWidth: 200, flex: 1, display: 'grid', gap: 10 }}>
+                  <p style={{ margin: 0, fontSize: 13, fontWeight: 600, color: 'var(--ink)' }}>
                     {item.jav_title || item.original_name}
                   </p>
+
                   {isDry ? (
-                    <p className="text-[11px] text-[var(--text-muted)]">
-                      预演记录无真实归档视频，仅正式入库条目支持视频抽帧；仍可上传本地图片调试预览。
+                    <p className="kk-field-help">
+                      预演记录无真实归档视频，仅正式入库条目支持视频抽帧；仍可上传本地图片或通过远程链接调试预览。
                     </p>
                   ) : (
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="kk-input-row">
                       <input
                         type="number"
                         min={0}
@@ -228,7 +234,9 @@ export function HistoryDetailDrawer({
                         value={timestampInput}
                         onChange={(e) => setTimestampInput(e.target.value)}
                         placeholder="留空自动择优 / 填秒数"
-                        className="kk-input h-8 w-40 px-2.5 tabular-nums text-xs"
+                        aria-label="抽帧时间点（秒）"
+                        className="kk-input tabular-nums"
+                        style={{ height: 32, fontSize: 12 }}
                       />
                       <Button
                         size="xs"
@@ -237,18 +245,18 @@ export function HistoryDetailDrawer({
                         disabled={busyAction !== null}
                         onClick={() => void handleCapture()}
                       >
-                        <Camera className="h-3.5 w-3.5 text-[var(--brand)]" />
+                        <Camera size={13} style={{ color: 'var(--accent)' }} aria-hidden="true" />
                         重新抽帧
                       </Button>
                     </div>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="kk-toolbar-group">
                     <input
                       ref={fileInputRef}
                       type="file"
                       accept="image/*"
-                      className="hidden"
+                      style={{ display: 'none' }}
                       onChange={(e) => void handleFileSelected(e.target.files?.[0])}
                     />
                     <Button
@@ -258,18 +266,23 @@ export function HistoryDetailDrawer({
                       disabled={busyAction !== null}
                       onClick={() => fileInputRef.current?.click()}
                     >
-                      <Upload className="h-3.5 w-3.5" />
+                      <Upload size={13} aria-hidden="true" />
                       本地上传封面
                     </Button>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="kk-input-row">
                     <input
                       type="url"
                       value={imageUrlInput}
                       onChange={(e) => setImageUrlInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void handleUploadUrl();
+                      }}
                       placeholder="粘贴 http(s) 图片链接替换..."
-                      className="kk-input h-8 min-w-0 flex-1 px-2.5 font-mono text-xs"
+                      aria-label="远程封面图片链接"
+                      className="kk-input kk-mono"
+                      style={{ height: 32, fontSize: 12 }}
                     />
                     <Button
                       size="xs"
@@ -278,7 +291,7 @@ export function HistoryDetailDrawer({
                       disabled={busyAction !== null}
                       onClick={() => void handleUploadUrl()}
                     >
-                      <Link2 className="h-3.5 w-3.5" />
+                      <Link2 size={13} aria-hidden="true" />
                       URL 替换
                     </Button>
                   </div>
@@ -287,68 +300,92 @@ export function HistoryDetailDrawer({
             </div>
           ) : null}
 
-          <div className="space-y-3 text-xs">
-            <div className="kk-card-subtle p-3">
-              <p className="text-[11px] font-medium text-[var(--text-muted)]">源路径</p>
-              <p className="mt-1 break-all font-mono text-[var(--text-primary)]">
-                {item.source_path || item.original_name || '—'}
-              </p>
+          <dl className="kk-detail-grid" style={{ margin: 0 }}>
+            <div className="kk-detail-kv" style={{ gridColumn: '1 / -1' }}>
+              <dt>源路径</dt>
+              <dd className="kk-mono">{item.source_path || item.original_name || '—'}</dd>
             </div>
-            <div className="kk-card-subtle p-3">
-              <p className="text-[11px] font-medium text-[var(--text-muted)]">目标目录</p>
-              <p className="mt-1 break-all font-mono text-[var(--brand)]">
+            <div className="kk-detail-kv" style={{ gridColumn: '1 / -1' }}>
+              <dt>目标目录</dt>
+              <dd className="kk-mono" style={{ color: 'var(--accent)' }}>
                 {item.target_dir || '—'}
-              </p>
+              </dd>
             </div>
             {item.message ? (
-              <div className="kk-card-subtle p-3">
-                <p className="text-[11px] font-medium text-[var(--text-muted)]">处理说明</p>
-                <p className="mt-1 break-words text-[var(--text-secondary)]">
-                  {item.message}
-                </p>
+              <div className="kk-detail-kv" style={{ gridColumn: '1 / -1' }}>
+                <dt>处理说明</dt>
+                <dd style={{ fontWeight: 450, color: 'var(--muted)' }}>{item.message}</dd>
               </div>
             ) : null}
-          </div>
+          </dl>
 
           <div>
-            <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--ok)]" />
+            <h3
+              style={{
+                margin: '0 0 8px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 12.5,
+                fontWeight: 650,
+                color: 'var(--ink)',
+              }}
+            >
+              <CheckCircle2 size={14} style={{ color: 'var(--emerald)' }} aria-hidden="true" />
               保留与输出文件
-              <span className="tabular-nums text-[var(--text-muted)]">
-                ({keptFiles.length})
-              </span>
+              <span className="tabular-nums muted">({keptFiles.length})</span>
             </h3>
             {keptFiles.length === 0 ? (
-              <p className="text-xs text-[var(--text-muted)]">无记录</p>
+              <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+                无记录
+              </p>
             ) : (
-              <ul className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-2.5 font-mono text-xs text-[var(--text-primary)]">
+              <div className="kk-file-list">
                 {keptFiles.map((f, idx) => (
-                  <li key={`${f}-${idx}`} className="break-all">
+                  <div key={`${f}-${idx}`} className="kk-file-pill">
                     {f}
-                  </li>
+                  </div>
                 ))}
-              </ul>
+              </div>
             )}
           </div>
 
           <div>
-            <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-              <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
+            <h3
+              style={{
+                margin: '0 0 8px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 12.5,
+                fontWeight: 650,
+                color: 'var(--ink)',
+              }}
+            >
+              <Trash2 size={14} style={{ color: 'var(--danger)' }} aria-hidden="true" />
               清理垃圾文件
-              <span className="tabular-nums text-[var(--text-muted)]">
-                ({deletedFiles.length})
-              </span>
+              <span className="tabular-nums muted">({deletedFiles.length})</span>
             </h3>
             {deletedFiles.length === 0 ? (
-              <p className="text-xs text-[var(--text-muted)]">无清理文件</p>
+              <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+                无清理文件
+              </p>
             ) : (
-              <ul className="space-y-1 rounded-lg border border-[var(--danger-soft-border)] bg-[var(--danger-soft)] p-2.5 font-mono text-xs text-[var(--danger)]">
+              <div className="kk-file-list">
                 {deletedFiles.map((f, idx) => (
-                  <li key={`${f}-${idx}`} className="break-all">
-                    {f}
-                  </li>
+                  <div
+                    key={`${f}-${idx}`}
+                    className="kk-file-pill"
+                    style={{
+                      background: 'var(--danger-soft)',
+                      borderColor: 'var(--danger-soft-border)',
+                      color: 'var(--danger)',
+                    }}
+                  >
+                    × {f}
+                  </div>
                 ))}
-              </ul>
+              </div>
             )}
           </div>
         </div>

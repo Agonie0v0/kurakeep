@@ -1,4 +1,6 @@
 import type {
+  InboxEntry,
+  InboxTargetItem,
   MovieInfo,
   MovieSearchResult,
   ReviewItem,
@@ -227,4 +229,59 @@ export function routeHintLabel(hint: string): string {
     default:
       return hint || '默认路由';
   }
+}
+
+export function routeShortLabel(hint: string): string {
+  switch (hint) {
+    case 'mixed':
+      return '混合';
+    case 'jav':
+      return '日区';
+    case 'cn':
+      return '国产';
+    default:
+      return hint || '默认';
+  }
+}
+
+export function suffixBadgeInfo(
+  suffix: string | undefined | null,
+): { text: string; variant: 'warn-solid' | 'ok-solid' } | null {
+  const upper = (suffix || '').trim().toUpperCase();
+  if (!upper) return null;
+  if (upper.includes('U') && upper.includes('C')) {
+    return { text: '-UC 无码破解', variant: 'warn-solid' };
+  }
+  if (upper.includes('U')) {
+    return { text: '-U 无码破解', variant: 'warn-solid' };
+  }
+  if (upper.includes('C')) {
+    return { text: '-C 中字', variant: 'ok-solid' };
+  }
+  return null;
+}
+
+export function coverSourceLabel(src?: string): string {
+  switch (src) {
+    case 'bundled':
+      return '包内原图';
+    case 'ffmpeg':
+      return '视频抽帧';
+    case 'manual':
+      return '手动上传';
+    default:
+      return '未生成';
+  }
+}
+
+export function toInboxTargetItem(entry: InboxEntry): InboxTargetItem {
+  return {
+    source_id: entry.source_id,
+    source_name: entry.source_name,
+    inbox_ref: entry.inbox_ref,
+    route_hint: entry.route_hint,
+    is_dir: entry.is_dir,
+    size: entry.size,
+    mtime: entry.mtime,
+  };
 }
