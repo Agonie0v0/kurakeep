@@ -63,9 +63,16 @@ var (
 
 	// Serial filename patterns (when subfiles inside a named folder are purely numbered/indexed).
 	serialDigitsRe     = regexp.MustCompile(`^(\d{1,3})$`)
-	serialPrefixRe     = regexp.MustCompile(`(?i)^(?:p|ep|part|cd|disc|no|vol|vid|mov|img|rec|video|clip|file|ch|v)\s*(\d{1,3})$`)
+	serialPrefixRe     = regexp.MustCompile(`(?i)^(?:p|ep|part|cd|disc|no|vol|vid|mov|img|rec|video|clip|file|ch|v|seg|segment|cut)\s*(\d{1,3})$`)
 	serialCJKSetRe     = regexp.MustCompile(`(?i)^第\s*(\d{1,3})\s*(?:集|部|段|期|节|话|p)$`)
 	serialSingleCharRe = regexp.MustCompile(`^([A-Za-z])$`)
+
+	// Machine-generated noise patterns stripped before sepRe destroys delimiters.
+	uuidRe         = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:$|[^a-z0-9])`)
+	timecodeRe     = regexp.MustCompile(`(?:^|[^0-9])(\d{1,2}[.:_-][0-5]\d[.:_-][0-5]\d(?:[.,_-]\d{1,4})?)(?:$|[^0-9])`)
+	numericChainRe = regexp.MustCompile(`(?:^|[^0-9])(\d{2,4}[._\-]\d{2,4}[._\-]\d{2,4}(?:[._\-]\d{1,4})*)(?:$|[^0-9])`)
+	deviceExportRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])((?:mmexport|wx_camera|rpreplay_final|screenrecorder|douyin|kuaishou|lv_\d+|share)[._\-]?\d{6,}|(?:s?vid|img|mov|pxl|dsc)[._\-]\d{8}[._\-]\d{4,6}(?:[._\-]\d{1,4})?)(?:$|[^a-z0-9])`)
+	clipSegRe      = regexp.MustCompile(`(?i)(?:^|[\s._\-—–])((?:seg(?:ment)?|cut|clip|chunk)[._\-]?\d{1,4}|merged|trimmed|losslesscut)(?:$|[\s._\-—–])`)
 
 	bracketRe = regexp.MustCompile(`[【\[「『（(｟{]([^】\]」』）)｠}]*)[】\]」』）)｠}]`)
 	emojiRe   = regexp.MustCompile(`[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{2190}-\x{21FF}\x{FE0F}\x{200D}]`)
@@ -204,6 +211,112 @@ func stripNoise(s string, customTokRe *regexp.Regexp) string {
 	return s
 }
 
+func stripCaptureGroup1(s string, re *regexp.Regexp) string {
+	for {
+		loc := re.FindStringSubmatchIndex(s)
+		if loc == nil || len(loc) < 4 || loc[2] < 0 || loc[3] <= loc[2] {
+			break
+		}
+		s = s[:loc[2]] + " " + s[loc[3]:]
+	}
+	return s
+}
+
+// stripPreDateNoise removes UUIDs and device export tokens before stripDates so
+// dateRe does not amputate an embedded YYYYMMDD out of VID_20250311_153022_1 or a UUID.
+func stripPreDateNoise(s string) string {
+	s = stripCaptureGroup1(s, uuidRe)
+	s = stripCaptureGroup1(s, deviceExportRe)
+	return s
+}
+
+func stripMachineNoise(s string, stripClipSeg bool) string {
+	s = stripPreDateNoise(s)
+	s = stripCaptureGroup1(s, timecodeRe)
+	s = stripCaptureGroup1(s, numericChainRe)
+	if stripClipSeg {
+		s = stripCaptureGroup1(s, clipSegRe)
+	}
+	return s
+}
+
+func isGarbageToken(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	allDigits := true
+	allHex := true
+	hasDigit := false
+	hasHexLetter := false
+	transitions := 0
+	prevIsDigit := false
+
+	for i := 0; i < len(tok); i++ {
+		b := tok[i]
+		isDigit := b >= '0' && b <= '9'
+		isLetter := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+		if !isDigit && !isLetter {
+			return false
+		}
+		if !isDigit {
+			allDigits = false
+		} else {
+			hasDigit = true
+		}
+		isHex := isDigit || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+		if !isHex {
+			allHex = false
+		} else if !isDigit {
+			hasHexLetter = true
+		}
+		if i > 0 && isDigit != prevIsDigit {
+			transitions++
+		}
+		prevIsDigit = isDigit
+	}
+
+	if allDigits && len(tok) >= 6 {
+		return true
+	}
+	if len(tok) >= 8 {
+		if allHex && hasDigit && hasHexLetter {
+			return true
+		}
+		if transitions >= 3 {
+			return true
+		}
+	}
+	return false
+}
+
+func stripGarbageTokens(s string) string {
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return ""
+	}
+	kept := make([]string, 0, len(fields))
+	for _, tok := range fields {
+		if !isGarbageToken(tok) {
+			kept = append(kept, tok)
+		}
+	}
+	return strings.Join(kept, " ")
+}
+
+func cleanTextPass(s string, customTokRe *regexp.Regexp, stripClipSeg, filterGarbage bool) string {
+	s = stripNoise(s, customTokRe)
+	s = stripPreDateNoise(s)
+	s = stripDates(s)
+	s = stripMachineNoise(s, stripClipSeg)
+	s = emojiRe.ReplaceAllString(s, " ")
+	s = sepRe.ReplaceAllString(s, " ")
+	s = strings.TrimSpace(spaceRe.ReplaceAllString(s, " "))
+	if filterGarbage {
+		s = stripGarbageTokens(s)
+	}
+	return s
+}
+
 // CleanTitle cleans a noisy CN file/folder name into concise keywords without date clutter.
 func CleanTitle(raw string, maxLen int, words config.WordsConfig) string {
 	if maxLen <= 0 {
@@ -240,28 +353,15 @@ func CleanTitle(raw string, maxLen int, words config.WordsConfig) string {
 		if !domainAtRe.MatchString(inner) && (urlRe.MatchString(inner) || wwwDomainRe.MatchString(inner) || domainRe.MatchString(inner)) {
 			return " "
 		}
-		cleanedInner := stripNoise(inner, customTokRe)
-		cleanedInner = stripDates(cleanedInner)
-		cleanedInner = emojiRe.ReplaceAllString(cleanedInner, " ")
-		cleanedInner = sepRe.ReplaceAllString(cleanedInner, " ")
-		cleanedInner = strings.TrimSpace(spaceRe.ReplaceAllString(cleanedInner, " "))
+		cleanedInner := cleanTextPass(inner, customTokRe, true, true)
 		if cleanedInner == "" {
 			return " "
 		}
 		return " " + cleanedInner + " "
 	})
 
-	// 2) Strip website URLs, domain@ prefixes, www.*, domain suffixes, built-in tech specs & custom words
-	text = stripNoise(text, customTokRe)
-
-	// 3) Strip all dates (YYYY-MM-DD / YYYY年MM月 / MM月DD日) to keep only clean subject keywords
-	text = stripDates(text)
-
-	// 4) Strip emojis and normalize separators
-	text = emojiRe.ReplaceAllString(text, " ")
-	text = sepRe.ReplaceAllString(text, " ")
-	text = spaceRe.ReplaceAllString(text, " ")
-	text = strings.Trim(text, " -")
+	// 2) Strip domains/tech specs, dates, machine noise, emojis/separators, and meaningless numeric/hash tokens
+	text = cleanTextPass(text, customTokRe, true, true)
 
 	// 5) Strip leading promo words (e.g. 新作/最新/首发) without touching middle plot text
 	for i := 0; i < 3; i++ {
@@ -324,11 +424,7 @@ func ParseSerialVideo(name string, words config.WordsConfig) SerialInfo {
 		return " " + inner + " "
 	})
 
-	text = stripNoise(text, customTokRe)
-	text = stripDates(text)
-	text = emojiRe.ReplaceAllString(text, " ")
-	text = sepRe.ReplaceAllString(text, " ")
-	text = strings.TrimSpace(spaceRe.ReplaceAllString(text, " "))
+	text = cleanTextPass(text, customTokRe, false, false)
 	if text == "" {
 		return SerialInfo{}
 	}
