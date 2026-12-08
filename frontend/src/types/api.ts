@@ -4,13 +4,7 @@ export type OnScrapeFailPolicy = 'review' | 'fallback_number' | 'skip';
 export type RouteMode = 'mixed' | 'jav' | 'cn';
 export type CoverMode = 'local_strm' | 'cloud' | 'both';
 
-export type NavPage =
-  | 'inbox'
-  | 'overview'
-  | 'history'
-  | 'sandbox'
-  | 'logs'
-  | 'settings';
+export type NavPage = 'inbox' | 'history' | 'sandbox' | 'logs' | 'settings';
 
 export interface AuthMeResponse {
   authenticated: boolean;

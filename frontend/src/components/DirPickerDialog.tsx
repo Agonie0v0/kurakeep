@@ -169,7 +169,7 @@ export function DirPickerDialog({
               无法读取目录列表
             </strong>
             <span>{error}</span>
-            <p className="kk-field-help" style={{ marginTop: 6 }}>
+            <p className="muted">
               请确认已在「系统设置」中配置有效的存储后端凭据并保存。
             </p>
           </div>

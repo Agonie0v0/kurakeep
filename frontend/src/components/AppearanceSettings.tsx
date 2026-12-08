@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { Check, Monitor, Moon, RotateCcw, Sparkles, Sun } from 'lucide-react';
+import { Check, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
 import {
   ACCENT_SWATCHES,
   GLASS_OPACITY_MAX,
@@ -9,7 +9,7 @@ import {
   isLiquidGlassPreset,
   type AppearanceController,
 } from '../lib/theme';
-import { Badge } from './ui';
+import { Badge, Button, SettingGroup, SettingRow, Toggle } from './ui';
 
 export interface AppearanceSettingsProps {
   controller: AppearanceController;
@@ -46,16 +46,11 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
     <div className="appearance-settings">
       <section className="settings-section">
         <div className="appearance-header">
-          <div>
-            <h2>明暗模式</h2>
-            <p className="kk-field-help">
-              支持跟随系统自动切换日夜配色，或固定使用指定主题。
-            </p>
-          </div>
-          <button type="button" className="secondary" onClick={resetAppearance}>
-            <RotateCcw aria-hidden="true" />
+          <h2>明暗模式</h2>
+          <Button size="xs" variant="secondary" onClick={resetAppearance}>
+            <RotateCcw size={13} aria-hidden="true" />
             恢复默认外观
-          </button>
+          </Button>
         </div>
 
         <div
@@ -65,11 +60,11 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
         >
           {(
             [
-              ['system', '跟随系统', '随操作系统明暗自动切换', Monitor],
-              ['light', '浅色模式', '始终应用日间首选主题', Sun],
-              ['dark', '深色模式', '始终应用夜间首选主题', Moon],
+              ['system', '跟随系统', Monitor],
+              ['light', '浅色', Sun],
+              ['dark', '深色', Moon],
             ] as const
-          ).map(([id, title, desc, Icon]) => (
+          ).map(([id, title, Icon]) => (
             <button
               key={id}
               type="button"
@@ -77,14 +72,11 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
               aria-pressed={appearance.mode === id}
               onClick={() => setMode(id)}
             >
-              <Icon aria-hidden="true" />
-              <div>
-                <strong>{title}</strong>
-                <span>{desc}</span>
-              </div>
+              <Icon size={16} aria-hidden="true" />
+              <strong>{title}</strong>
               {appearance.mode === id ? (
                 <span className="appearance-mode-check">
-                  <Check aria-hidden="true" />
+                  <Check size={15} aria-hidden="true" />
                 </span>
               ) : null}
             </button>
@@ -139,10 +131,7 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
                     </div>
                   </div>
                   <div className="appearance-card-meta">
-                    <div>
-                      <strong>{preset.name}</strong>
-                      <small className="muted">{preset.subtitle}</small>
-                    </div>
+                    <strong>{preset.name}</strong>
                     {isCurrent ? (
                       <span
                         aria-label="当前主题"
@@ -152,7 +141,7 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
                           alignItems: 'center',
                         }}
                       >
-                        <Check aria-hidden="true" />
+                        <Check size={15} aria-hidden="true" />
                       </span>
                     ) : null}
                   </div>
@@ -223,10 +212,7 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
                     </div>
                   </div>
                   <div className="appearance-card-meta">
-                    <div>
-                      <strong>{preset.name}</strong>
-                      <small className="muted">{preset.subtitle}</small>
-                    </div>
+                    <strong>{preset.name}</strong>
                     {isCurrent ? (
                       <span
                         aria-label="当前主题"
@@ -236,7 +222,7 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
                           alignItems: 'center',
                         }}
                       >
-                        <Check aria-hidden="true" />
+                        <Check size={15} aria-hidden="true" />
                       </span>
                     ) : null}
                   </div>
@@ -260,22 +246,12 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
         </div>
       </section>
 
-      <section className="settings-section">
-        <h2>细节配置</h2>
-        <div className="appearance-detail-grid">
-          <div className="appearance-detail-box">
-            <div className="appearance-detail-head">
-              <strong>主题强调色</strong>
-              <button
-                type="button"
-                className={`appearance-preset-follow-btn ${!appearance.customAccent ? 'active' : ''}`}
-                aria-pressed={!appearance.customAccent}
-                onClick={() => setCustomAccent('')}
-              >
-                跟随色板
-              </button>
-            </div>
-            <div className="accent-swatch-row large">
+      <SettingGroup title="细节配置">
+        <SettingRow
+          label="主题强调色"
+          align="center"
+          control={
+            <div className="accent-swatch-row large" style={{ width: '100%' }}>
               {ACCENT_SWATCHES.map((sw) => (
                 <button
                   key={sw.color}
@@ -318,136 +294,130 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
                 />
                 <span>自定义</span>
               </label>
-            </div>
-          </div>
-
-          <div className="appearance-detail-box">
-            <div className="appearance-detail-head">
-              <strong>光晕与排版密度</strong>
-            </div>
-            <div className="appearance-detail-rows">
-              <label className="appearance-detail-row">
-                <span className="appearance-row-label">
-                  <Sparkles size={15} aria-hidden="true" />
-                  <span>环境氛围流光</span>
-                </span>
-                <span className="appearance-switch">
-                  <input
-                    type="checkbox"
-                    checked={appearance.ambientGlow}
-                    onChange={(e) => setAmbientGlow(e.target.checked)}
-                  />
-                  <span
-                    className="appearance-switch-slider"
-                    aria-hidden="true"
-                  />
-                </span>
-              </label>
-              <div className="appearance-detail-row">
-                <span className="appearance-row-label">
-                  <span>界面排版密度</span>
-                </span>
-                <div
-                  className="theme-density-switch"
-                  role="group"
-                  aria-label="信息密度模式"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={appearance.density === 'modern'}
-                    onClick={() => setDensity('modern')}
-                  >
-                    现代标准
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={appearance.density === 'compact'}
-                    onClick={() => setDensity('compact')}
-                  >
-                    紧凑高密
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="appearance-detail-box appearance-glass-opacity-box">
-            <div className="appearance-detail-head">
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  flexWrap: 'wrap',
-                }}
+              <button
+                type="button"
+                className={`appearance-preset-follow-btn ${!appearance.customAccent ? 'active' : ''}`}
+                aria-pressed={!appearance.customAccent}
+                onClick={() => setCustomAccent('')}
               >
-                <strong>Liquid Glass 玻璃透明度</strong>
-                {isLiquid ? (
-                  <Badge variant="brand">琉璃折射生效中</Badge>
-                ) : (
-                  <button
-                    type="button"
-                    className="appearance-preset-follow-btn"
-                    onClick={() => selectPreset(targetLiquidPreset)}
-                  >
-                    切换到液态琉璃即可预览透明度
-                  </button>
-                )}
-              </div>
-              <span className="appearance-glass-opacity-val">
-                {opacityPct}%
-              </span>
+                跟随色板
+              </button>
             </div>
+          }
+        />
 
+        <SettingRow
+          label="环境氛围流光"
+          control={
+            <Toggle
+              checked={appearance.ambientGlow}
+              onChange={setAmbientGlow}
+              ariaLabel="环境氛围流光"
+            />
+          }
+        />
+
+        <SettingRow
+          label="界面排版密度"
+          control={
             <div
-              className="theme-glass-opacity-slider"
-              style={
-                {
-                  '--lg-range-pct': `${sliderPct.toFixed(1)}%`,
-                } as CSSProperties
-              }
-            >
-              <input
-                type="range"
-                min={Math.round(GLASS_OPACITY_MIN * 100)}
-                max={Math.round(GLASS_OPACITY_MAX * 100)}
-                step={1}
-                aria-label="玻璃透明度调节"
-                value={opacityPct}
-                onChange={(e) => setGlassOpacity(Number(e.target.value) / 100)}
-              />
-            </div>
-
-            <div className="theme-glass-opacity-scale" aria-hidden="true">
-              <span>更通透 (35%)</span>
-              <span>更实体 (95%)</span>
-            </div>
-
-            <div
-              className="theme-glass-opacity-presets"
+              className="theme-density-switch"
               role="group"
-              aria-label="玻璃透明度预设"
+              aria-label="信息密度模式"
             >
-              {GLASS_OPACITY_PRESETS.map((preset) => {
-                const active =
-                  Math.abs(appearance.glassOpacity - preset.value) < 0.005;
-                return (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    className={`theme-glass-preset-btn ${active ? 'active' : ''}`}
-                    aria-pressed={active}
-                    title={`${preset.label}（${Math.round(preset.value * 100)}%）`}
-                    onClick={() => setGlassOpacity(preset.value)}
-                  >
-                    {preset.label} {Math.round(preset.value * 100)}%
-                  </button>
-                );
-              })}
+              <button
+                type="button"
+                aria-pressed={appearance.density === 'modern'}
+                onClick={() => setDensity('modern')}
+              >
+                现代标准
+              </button>
+              <button
+                type="button"
+                aria-pressed={appearance.density === 'compact'}
+                onClick={() => setDensity('compact')}
+              >
+                紧凑高密
+              </button>
             </div>
-          </div>
-        </div>
-      </section>
+          }
+        />
+
+        <SettingRow
+          label="Liquid Glass 透明度"
+          align="start"
+          stack
+          control={
+            <div className="kk-stack" style={{ gap: 8, width: '100%' }}>
+              <div className="appearance-detail-head">
+                <div>
+                  {isLiquid ? (
+                    <Badge variant="brand">琉璃折射生效中</Badge>
+                  ) : (
+                    <button
+                      type="button"
+                      className="appearance-preset-follow-btn"
+                      onClick={() => selectPreset(targetLiquidPreset)}
+                    >
+                      切换到液态琉璃预览
+                    </button>
+                  )}
+                </div>
+                <span className="appearance-glass-opacity-val">
+                  {opacityPct}%
+                </span>
+              </div>
+
+              <div
+                className="theme-glass-opacity-slider"
+                style={
+                  {
+                    '--lg-range-pct': `${sliderPct.toFixed(1)}%`,
+                  } as CSSProperties
+                }
+              >
+                <input
+                  type="range"
+                  min={Math.round(GLASS_OPACITY_MIN * 100)}
+                  max={Math.round(GLASS_OPACITY_MAX * 100)}
+                  step={1}
+                  aria-label="玻璃透明度调节"
+                  value={opacityPct}
+                  onChange={(e) => setGlassOpacity(Number(e.target.value) / 100)}
+                />
+              </div>
+
+              <div className="theme-glass-opacity-scale" aria-hidden="true">
+                <span>更通透 (35%)</span>
+                <span>更实体 (95%)</span>
+              </div>
+
+              <div
+                className="theme-glass-opacity-presets"
+                role="group"
+                aria-label="玻璃透明度预设"
+              >
+                {GLASS_OPACITY_PRESETS.map((preset) => {
+                  const active =
+                    Math.abs(appearance.glassOpacity - preset.value) < 0.005;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      className={`theme-glass-preset-btn ${active ? 'active' : ''}`}
+                      aria-pressed={active}
+                      title={`${preset.label}（${Math.round(preset.value * 100)}%）`}
+                      onClick={() => setGlassOpacity(preset.value)}
+                    >
+                      {preset.label} {Math.round(preset.value * 100)}%
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          }
+        />
+      </SettingGroup>
     </div>
   );
 }

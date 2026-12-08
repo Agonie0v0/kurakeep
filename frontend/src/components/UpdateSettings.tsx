@@ -17,7 +17,7 @@ import type {
   UpdateState,
 } from '../types/api';
 import { useToast } from './Toast';
-import { Badge, Button } from './ui';
+import { Badge, Button, SettingGroup, SettingRow } from './ui';
 
 export interface UpdateSettingsProps {
   versionInfo: SystemVersionInfo | null;
@@ -38,6 +38,16 @@ function safeExternalHref(raw?: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+function resolveRepoHref(raw?: string | null): string {
+  const direct = safeExternalHref(raw);
+  if (direct) return direct;
+  const trimmed = raw?.trim();
+  if (trimmed && /^[\w.-]+\/[\w.-]+$/.test(trimmed)) {
+    return `https://github.com/${trimmed}`;
+  }
+  return 'https://github.com/Agonie0v0/kurakeep';
 }
 
 async function probeHealth(timeoutMs = 3000, signal?: AbortSignal): Promise<boolean> {
@@ -136,7 +146,6 @@ export function UpdateSettings({
     }
   }, [updateCheck, checking]);
 
-  // Trigger health polling when container enters restarting phase
   useEffect(() => {
     if (healthPhase !== 'idle') return;
     if (statusKind === 'restarting') {
@@ -148,7 +157,6 @@ export function UpdateSettings({
     }
   }, [statusKind, healthPhase, cur?.commit, localUpdateState]);
 
-  // Automatic /api/health polling until container finishes restarting, then reload
   useEffect(() => {
     if (healthPhase !== 'waiting_restart') return;
     let cancelled = false;
@@ -269,6 +277,7 @@ export function UpdateSettings({
   const latestLabel =
     updateCheck?.latest_version || updateCheck?.latest_short_commit || '';
   const releaseHref = safeExternalHref(updateCheck?.release_url);
+  const repoHref = resolveRepoHref(cur?.repo);
   const progressPct =
     healthPhase === 'ready_reloading'
       ? 100
@@ -283,30 +292,23 @@ export function UpdateSettings({
   ) : updateCheck?.update_available ? (
     <Badge variant="coral-solid">发现新版本</Badge>
   ) : updateCheck?.is_dev ? (
-    <Badge variant="neutral">本地开发模式</Badge>
+    <Badge variant="neutral">开发模式</Badge>
   ) : updateCheck ? (
-    <Badge variant="ok">已是最新版本</Badge>
+    <Badge variant="ok">已是最新</Badge>
   ) : (
-    <Badge variant="neutral">等待检查</Badge>
+    <Badge variant="neutral">待检查</Badge>
   );
 
   return (
     <div className="settings-form">
-      <section className="settings-section update-card">
-        <div className="update-header">
-          <div>
-            <h2>
-              版本与在线更新
-              {statusBadge}
-            </h2>
-            <p className="kk-field-help">
-              对比 GitHub 最新构建提交，支持挂载 Docker Socket 时在线拉取镜像并平滑重建容器。
-            </p>
-          </div>
-          <div className="update-header-actions">
+      <SettingGroup
+        title="版本与源码"
+        actions={
+          <>
+            {statusBadge}
             {canSelfUpdate && !updatingNow ? (
               <Button
-                size="sm"
+                size="xs"
                 variant="secondary"
                 disabled={checking}
                 onClick={() => {
@@ -314,12 +316,12 @@ export function UpdateSettings({
                   setConfirmMode('force_pull');
                 }}
               >
-                <RefreshCw size={14} aria-hidden="true" />
-                强制重新拉取当前标签
+                <RefreshCw size={13} aria-hidden="true" />
+                强制重拉
               </Button>
             ) : null}
             <Button
-              size="sm"
+              size="xs"
               variant={updateCheck?.update_available ? 'secondary' : 'primary'}
               loading={checking}
               disabled={updatingNow}
@@ -329,274 +331,289 @@ export function UpdateSettings({
               }}
             >
               <RefreshCw
-                size={14}
+                size={13}
                 className={checking ? 'kk-spin' : undefined}
                 aria-hidden="true"
               />
-              {checking ? '正在检查…' : '检查更新'}
+              {checking ? '检查中…' : '检查更新'}
             </Button>
-          </div>
+          </>
+        }
+      >
+        <SettingRow
+          label="当前版本"
+          control={
+            <span className="kk-mono">
+              {cur?.version || 'dev'}
+              {cur?.short_commit ? ` (${cur.short_commit})` : ''}
+            </span>
+          }
+        />
+        <SettingRow
+          label="构建时间"
+          control={
+            <span className="tabular-nums">
+              {formatTimestamp(cur?.build_time)}
+            </span>
+          }
+        />
+        <SettingRow
+          label="运行环境"
+          control={
+            <span>
+              {inDocker ? 'Docker 容器' : '本地源码'} ·{' '}
+              {dockerSockOK ? 'Socket 已挂载' : '未挂载 Socket'} ·{' '}
+              {ffmpegOK ? 'FFmpeg 就绪' : 'FFmpeg 未就绪'}
+            </span>
+          }
+        />
+        <SettingRow
+          label="当前镜像"
+          control={<span className="kk-mono">{currentImage || '—'}</span>}
+        />
+        <SettingRow
+          label="远端最新"
+          control={<span className="kk-mono">{latestLabel || '—'}</span>}
+        />
+        <SettingRow
+          label="GitHub 仓库"
+          control={
+            <a
+              className="text-button kk-mono"
+              href={repoHref}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {cur?.repo || 'Agonie0v0/kurakeep'}
+              <ExternalLink size={13} aria-hidden="true" />
+            </a>
+          }
+        />
+      </SettingGroup>
+
+      {issue ? (
+        <div className="update-alert" role="alert">
+          检查更新失败：{issue}
         </div>
+      ) : null}
 
-        <dl className="update-meta-grid">
-          <div>
-            <dt>当前版本</dt>
-            <dd className="kk-mono">{cur?.version || 'dev'}</dd>
-          </div>
-          <div>
-            <dt>代码提交</dt>
-            <dd className="kk-mono">
-              {cur?.short_commit || '未注入'}
-            </dd>
-          </div>
-          <div>
-            <dt>运行环境</dt>
-            <dd>{inDocker ? 'Docker 容器' : '本地 / 源码运行'}</dd>
-          </div>
-          <div>
-            <dt>Docker Socket</dt>
-            <dd>{dockerSockOK ? '已挂载 · 支持自更新' : '未挂载 / 不可用'}</dd>
-          </div>
-          <div>
-            <dt>FFmpeg 状态</dt>
-            <dd>{ffmpegOK ? '已就绪（支持远程抽帧）' : '未就绪'}</dd>
-          </div>
-          <div>
-            <dt>当前镜像</dt>
-            <dd className="kk-mono">{currentImage || '—'}</dd>
-          </div>
-          <div>
-            <dt>构建时间</dt>
-            <dd className="tabular-nums">{formatTimestamp(cur?.build_time)}</dd>
-          </div>
-          <div>
-            <dt>远端最新版本</dt>
-            <dd className="kk-mono">
-              {latestLabel || '—'}
-            </dd>
-          </div>
-        </dl>
+      {actionError ? (
+        <div className="update-alert" role="alert">
+          {actionError}
+        </div>
+      ) : null}
 
-        {issue ? (
-          <div className="update-alert" role="alert">
-            检查更新失败：{issue}
-          </div>
-        ) : null}
+      {statusKind === 'failed' ? (
+        <div className="update-alert" role="alert">
+          自更新失败：{effectiveState?.error || effectiveState?.detail || '请查看容器日志或使用命令行升级。'}
+        </div>
+      ) : null}
 
-        {actionError ? (
-          <div className="update-alert" role="alert">
-            {actionError}
-          </div>
-        ) : null}
+      {healthPhase === 'timeout' ? (
+        <div className="update-alert" role="alert">
+          等待容器重启超时（120 秒），请检查宿主机容器状态或手动刷新。
+        </div>
+      ) : null}
 
-        {statusKind === 'failed' ? (
-          <div className="update-alert" role="alert">
-            自更新失败：{effectiveState?.error || effectiveState?.detail || '请查看容器日志或使用命令行升级。'}
-          </div>
-        ) : null}
-
-        {healthPhase === 'timeout' ? (
-          <div className="update-alert" role="alert">
-            等待容器重启恢复健康超时（超过 120 秒），请检查 Docker 宿主机状态或手动刷新页面。
-          </div>
-        ) : null}
-
-        {((effectiveState && statusKind !== 'idle') ||
-          healthPhase === 'waiting_restart' ||
-          healthPhase === 'ready_reloading') ? (
-          <div className="update-progress" role="status" aria-live="polite">
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 12,
-              }}
+      {((effectiveState && statusKind !== 'idle') ||
+        healthPhase === 'waiting_restart' ||
+        healthPhase === 'ready_reloading') ? (
+        <div className="update-progress" role="status" aria-live="polite">
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+            }}
+          >
+            <strong style={{ fontSize: 13 }}>
+              {healthPhase === 'ready_reloading'
+                ? '新容器已通过 /api/health 就绪，正在刷新…'
+                : healthPhase === 'waiting_restart'
+                  ? '容器重启中，正在轮询 /api/health…'
+                  : effectiveState?.stage || statusKind}
+            </strong>
+            <span
+              className="kk-mono tabular-nums"
+              style={{ fontSize: 12, fontWeight: 650 }}
             >
-              <strong style={{ fontSize: 13 }}>
-                {healthPhase === 'ready_reloading'
-                  ? '新容器已通过 /api/health 就绪，正在刷新页面…'
-                  : healthPhase === 'waiting_restart'
-                    ? '容器正在重启，轮询 /api/health 等待新版本就绪…'
-                    : effectiveState?.stage || statusKind}
-              </strong>
-              <span className="kk-mono tabular-nums" style={{ fontSize: 12, fontWeight: 650 }}>
-                {progressPct}%
-              </span>
-            </div>
+              {progressPct}%
+            </span>
+          </div>
+          <div
+            className="update-progress-track"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={progressPct}
+          >
             <div
-              className="update-progress-track"
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={progressPct}
-            >
-              <div
-                className="update-progress-fill"
-                style={{ width: `${progressPct}%` }}
-              />
-            </div>
-            {effectiveState?.detail ? (
-              <p className="kk-field-help kk-mono">
-                {effectiveState.error || effectiveState.detail}
-              </p>
-            ) : null}
+              className="update-progress-fill"
+              style={{ width: `${progressPct}%` }}
+            />
           </div>
-        ) : null}
+          {effectiveState?.detail ? (
+            <span className="kk-mono muted" style={{ fontSize: 11.5 }}>
+              {effectiveState.error || effectiveState.detail}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
 
-        {updateCheck && !issue && updateCheck.update_available ? (
-          <div className="update-summary" role="status">
-            <div style={{ minWidth: 0 }}>
-              <strong style={{ display: 'block', fontSize: 13.5 }}>
-                发现可用新版本：{latestLabel}
-              </strong>
-              <p className="kk-field-help" style={{ marginTop: 2 }}>
-                {updateCheck.latest_message || '上游已有新的构建提交'}
-                {updateCheck.latest_date
-                  ? ` · ${formatShortTime(updateCheck.latest_date)}`
-                  : ''}
-              </p>
-            </div>
-            <div className="update-header-actions">
-              {canSelfUpdate && !updatingNow ? (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={checking || applyBusy}
-                  onClick={() => {
-                    setActionError('');
-                    setConfirmMode('update');
-                  }}
-                >
-                  <ArrowUpCircle size={14} aria-hidden="true" />
-                  立即拉取更新并重启
-                </Button>
-              ) : null}
-              {releaseHref ? (
-                <a
-                  className="secondary kk-btn-sm"
-                  href={releaseHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  在 GitHub 查看
-                  <ExternalLink size={13} aria-hidden="true" />
-                </a>
-              ) : null}
-            </div>
+      {updateCheck && !issue && updateCheck.update_available ? (
+        <div className="update-summary" role="status">
+          <div style={{ minWidth: 0 }}>
+            <strong style={{ display: 'block', fontSize: 13.5 }}>
+              发现新版本：{latestLabel}
+            </strong>
+            <span className="muted" style={{ fontSize: 12 }}>
+              {updateCheck.latest_message || '上游已有新提交'}
+              {updateCheck.latest_date
+                ? ` · ${formatShortTime(updateCheck.latest_date)}`
+                : ''}
+            </span>
           </div>
-        ) : null}
-
-        {confirmMode && !updatingNow ? (
-          <div className="update-confirm-box" role="alertdialog" aria-label="确认在线更新">
-            <div style={{ minWidth: 0, flex: '1 1 280px' }}>
-              <strong style={{ display: 'block', fontSize: 13 }}>
-                {confirmMode === 'force_pull'
-                  ? '确认强制重新拉取当前镜像标签并重建容器？'
-                  : '确认立即拉取更新镜像并平滑重启容器？'}
-              </strong>
-              <p className="kk-field-help" style={{ marginTop: 3 }}>
-                {confirmMode === 'force_pull'
-                  ? '即使本地镜像摘要一致也会重新创建容器；更新期间将短暂中断约 5–10 秒，数据卷完整保留。'
-                  : '更新期间服务将短暂重启约 5–10 秒，配置数据库与缩略图缓存目录均会完整保留。'}
-              </p>
-            </div>
-            <div className="update-header-actions">
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={applyBusy}
-                onClick={() => setConfirmMode(null)}
-              >
-                取消
-              </Button>
+          <div className="update-header-actions">
+            {canSelfUpdate && !updatingNow ? (
               <Button
                 size="sm"
                 variant="primary"
-                loading={applyBusy}
-                onClick={() => void handleApply(confirmMode === 'force_pull')}
-              >
-                <ArrowUpCircle size={14} aria-hidden="true" />
-                {confirmMode === 'force_pull'
-                  ? '确认强制拉取并重启'
-                  : '确认拉取并重启'}
-              </Button>
-            </div>
-          </div>
-        ) : null}
-
-        {!canSelfUpdate ? (
-          <div
-            className="kk-card-subtle"
-            style={{ padding: '14px 16px', display: 'grid', gap: 10 }}
-            role="note"
-          >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'flex-start',
-                gap: 8,
-                color: 'var(--amber)',
-              }}
-            >
-              <CircleAlert size={16} style={{ marginTop: 2 }} aria-hidden="true" />
-              <div>
-                <strong style={{ fontSize: 13 }}>
-                  {inDocker
-                    ? '未挂载 /var/run/docker.sock，暂不支持面板一键重启替换容器'
-                    : '当前非 Docker 容器运行环境，请使用命令行更新'}
-                </strong>
-                <p className="kk-field-help" style={{ marginTop: 3 }}>
-                  若需开启 Web 一键更新，请在{' '}
-                  <code className="kk-mono">docker-compose.yml</code> 的{' '}
-                  <code className="kk-mono">volumes</code> 中挂载{' '}
-                  <code className="kk-mono">/var/run/docker.sock:/var/run/docker.sock</code>{' '}
-                  并重建容器；或直接在宿主机运行以下升级命令：
-                </p>
-              </div>
-            </div>
-            <div className="kk-input-row">
-              <div
-                className="kk-file-pill"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  padding: '8px 12px',
+                disabled={checking || applyBusy}
+                onClick={() => {
+                  setActionError('');
+                  setConfirmMode('update');
                 }}
               >
-                <Terminal size={14} style={{ color: 'var(--accent)' }} aria-hidden="true" />
-                <span className="kk-truncate">{updateCmd}</span>
-              </div>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => void handleCopyCmd()}
-              >
-                {copiedCmd ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                {copiedCmd ? '已复制' : '复制命令'}
+                <ArrowUpCircle size={14} aria-hidden="true" />
+                立即更新并重启
               </Button>
-            </div>
+            ) : null}
+            {releaseHref ? (
+              <a
+                className="secondary kk-btn-sm"
+                href={releaseHref}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Release
+                <ExternalLink size={13} aria-hidden="true" />
+              </a>
+            ) : null}
           </div>
-        ) : null}
-      </section>
+        </div>
+      ) : null}
 
-      <section className="settings-section update-card">
-        <div className="update-header">
-          <h2>最近提交与更新日志</h2>
-          {releaseHref ? (
+      {confirmMode && !updatingNow ? (
+        <div
+          className="update-confirm-box"
+          role="alertdialog"
+          aria-label="确认在线更新"
+        >
+          <div style={{ minWidth: 0, flex: '1 1 260px' }}>
+            <strong style={{ display: 'block', fontSize: 13 }}>
+              {confirmMode === 'force_pull'
+                ? '确认强制重拉当前镜像并重建容器？'
+                : '确认拉取更新镜像并平滑重启容器？'}
+            </strong>
+            <span className="muted" style={{ fontSize: 12 }}>
+              重建期间服务短暂中断约 5–10 秒，数据卷完整保留。
+            </span>
+          </div>
+          <div className="update-header-actions">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={applyBusy}
+              onClick={() => setConfirmMode(null)}
+            >
+              取消
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={applyBusy}
+              onClick={() => void handleApply(confirmMode === 'force_pull')}
+            >
+              <ArrowUpCircle size={14} aria-hidden="true" />
+              {confirmMode === 'force_pull' ? '确认重拉' : '确认更新'}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {!canSelfUpdate ? (
+        <div
+          className="kk-card-subtle"
+          style={{ padding: '12px 14px', display: 'grid', gap: 10 }}
+          role="note"
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              color: 'var(--amber)',
+              fontSize: 12.5,
+              fontWeight: 600,
+            }}
+          >
+            <CircleAlert size={15} aria-hidden="true" />
+            <span>
+              {inDocker
+                ? '未挂载 /var/run/docker.sock，请使用 CLI 更新'
+                : '非 Docker 环境，请使用命令行更新'}
+            </span>
+          </div>
+          <div className="kk-input-row">
+            <div
+              className="kk-file-pill"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '7px 12px',
+              }}
+            >
+              <Terminal
+                size={14}
+                style={{ color: 'var(--accent)' }}
+                aria-hidden="true"
+              />
+              <span className="kk-truncate kk-mono">{updateCmd}</span>
+            </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void handleCopyCmd()}
+            >
+              {copiedCmd ? (
+                <Check size={14} aria-hidden="true" />
+              ) : (
+                <Copy size={14} aria-hidden="true" />
+              )}
+              {copiedCmd ? '已复制' : '复制命令'}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      <SettingGroup
+        title="最近提交"
+        actions={
+          releaseHref ? (
             <a
               className="text-button"
               href={releaseHref}
               target="_blank"
               rel="noopener noreferrer"
             >
-              在 GitHub 查看完整记录
+              GitHub
               <ExternalLink size={13} aria-hidden="true" />
             </a>
-          ) : null}
-        </div>
-
+          ) : undefined
+        }
+      >
         {updateCheck?.commits && updateCheck.commits.length > 0 ? (
           <ul className="update-commits">
             {updateCheck.commits.map((c) => {
@@ -609,7 +626,7 @@ export function UpdateSettings({
                       alignItems: 'center',
                       gap: 8,
                       minWidth: 0,
-                      flex: '1 1 260px',
+                      flex: '1 1 240px',
                     }}
                   >
                     <GitCommitHorizontal
@@ -646,7 +663,10 @@ export function UpdateSettings({
                     }}
                   >
                     {c.date ? (
-                      <span className="muted tabular-nums" style={{ fontSize: 11.5 }}>
+                      <span
+                        className="muted tabular-nums"
+                        style={{ fontSize: 11.5 }}
+                      >
                         {formatShortTime(c.date)}
                       </span>
                     ) : null}
@@ -659,15 +679,17 @@ export function UpdateSettings({
             })}
           </ul>
         ) : (
-          <p className="kk-field-help">
-            {checking
-              ? '正在从 GitHub 拉取提交记录…'
-              : updateCheck?.latest_message
-                ? `远端最新提交：${updateCheck.latest_message}`
-                : '当前已是最新版本，暂无待更新提交记录。'}
-          </p>
+          <div style={{ padding: '12px 16px' }}>
+            <span className="muted" style={{ fontSize: 12.5 }}>
+              {checking
+                ? '正在拉取提交记录…'
+                : updateCheck?.latest_message
+                  ? `最新提交：${updateCheck.latest_message}`
+                  : '当前已是最新版本'}
+            </span>
+          </div>
         )}
-      </section>
+      </SettingGroup>
     </div>
   );
 }

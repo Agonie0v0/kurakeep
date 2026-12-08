@@ -15,49 +15,15 @@
   --header-shadow:
     0 4px 20px -6px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
   --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.72);
-  --player-surface: color-mix(in srgb, var(--surface) 82%, transparent);
   --scrim: rgba(15, 23, 42, 0.38);
 
-  /* 语义别名桥接（兼容保留组件如 UpdateModal / HistoryDetailDrawer） */
-  --bg-canvas: var(--bg);
-  --bg-surface: var(--surface);
-  --bg-subtle: var(--subtle);
-  --bg-elevated: var(--surface);
-  --bg-hover: var(--hover);
-  --bg-terminal: #0f172a;
-  --border-subtle: var(--line-soft);
-  --border-strong: var(--line);
-  --text-primary: var(--ink);
-  --text-secondary: var(--muted);
-  --text-muted: var(--muted);
-  --on-solid: var(--on-accent);
-  --brand: var(--accent);
-  --brand-hover: color-mix(in srgb, var(--accent) 88%, var(--ink));
-  --brand-solid: var(--accent);
-  --brand-solid-hover: color-mix(in srgb, var(--accent) 88%, var(--ink));
-  --brand-soft: var(--soft);
-  --brand-soft-border: color-mix(in srgb, var(--accent) 28%, var(--line));
   --coral: #e11d48;
-  --coral-solid: #e11d48;
   --coral-solid-hover: #be123c;
   --coral-soft: color-mix(in srgb, #e11d48 12%, transparent);
   --coral-soft-border: color-mix(in srgb, #e11d48 28%, var(--line));
-  --ok: var(--emerald);
-  --ok-solid: var(--emerald);
-  --ok-soft: var(--emerald-bg);
   --ok-soft-border: color-mix(in srgb, var(--emerald) 28%, var(--line));
-  --warn: var(--amber);
-  --warn-solid: var(--amber);
-  --warn-soft: var(--amber-soft);
   --warn-soft-border: color-mix(in srgb, var(--amber) 30%, var(--line));
-  --danger-solid: var(--danger);
-  --danger-solid-hover: color-mix(in srgb, var(--danger) 88%, #000000);
   --danger-soft-border: color-mix(in srgb, var(--danger) 30%, var(--line));
-  --info: var(--accent);
-  --info-solid: var(--accent);
-  --info-soft: var(--soft);
-  --info-soft-border: color-mix(in srgb, var(--accent) 28%, var(--line));
-  --shadow-popover: var(--shadow);
 }
 
 :root[data-theme="dark"] {
@@ -71,9 +37,7 @@
   --header-shadow:
     0 6px 24px -6px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  --player-surface: color-mix(in srgb, var(--surface) 80%, transparent);
   --scrim: rgba(4, 10, 22, 0.64);
-  --bg-terminal: #090b10;
 }
 
 :root[data-density="compact"] {
@@ -84,7 +48,6 @@
   --container-max: 1360px;
 }
 
-/* 基础重置 */
 *,
 *::before,
 *::after {

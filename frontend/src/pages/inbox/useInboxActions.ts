@@ -1,0 +1,156 @@
+import { useCallback, useState } from 'react';
+import { useToast } from '../../components/Toast';
+import { api } from '../../lib/api';
+import { toInboxTargetItem } from '../../lib/format';
+import type { InboxEntry, InboxTargetItem, ReviewItem } from '../../types/api';
+
+interface UseInboxActionsOptions {
+  fetchInbox: (isManualRefresh: boolean) => Promise<void>;
+  syncReviewsAndCount: () => Promise<void>;
+  mergePreparedReviews: (revMap: Map<string, ReviewItem>) => void;
+  removeDismissedSelection: (keys: Set<string>) => void;
+  clearSelectedKeys: () => void;
+}
+
+export function useInboxActions({
+  fetchInbox,
+  syncReviewsAndCount,
+  mergePreparedReviews,
+  removeDismissedSelection,
+  clearSelectedKeys,
+}: UseInboxActionsOptions) {
+  const toast = useToast();
+  const [entryBusyMap, setEntryBusyMap] = useState<Record<string, string>>({});
+  const [browseBatchBusy, setBrowseBatchBusy] = useState<
+    'prepare' | 'dry' | 'live' | 'dismiss' | null
+  >(null);
+
+  const setEntryBusy = useCallback((key: string, action?: string) => {
+    setEntryBusyMap((prev) => {
+      const next = { ...prev };
+      if (action) next[key] = action;
+      else delete next[key];
+      return next;
+    });
+  }, []);
+
+  const handlePrepareEntries = async (entries: InboxEntry[], isBatch: boolean) => {
+    if (entries.length === 0) return;
+    if (isBatch) setBrowseBatchBusy('prepare');
+    else setEntryBusy(entries[0]!.source_key, 'prepare');
+
+    try {
+      const res = await api.prepareInbox(entries.map(toInboxTargetItem), true);
+      const revMap = new Map<string, ReviewItem>();
+      for (const rev of res.items ?? []) revMap.set(rev.source_key, rev);
+      if (revMap.size > 0) mergePreparedReviews(revMap);
+
+      if (res.failed > 0) {
+        toast.warning(
+          `刮削预览完成：成功 ${res.prepared}，失败 ${res.failed}`,
+          res.errors?.slice(0, 3).join('；'),
+        );
+      } else {
+        const firstPreview = res.items?.[0]?.preview_target_dir;
+        toast.success(
+          entries.length === 1 ? '已完成刮削预览' : `已完成 ${res.prepared} 项刮削预览`,
+          entries.length === 1 ? firstPreview || entries[0]!.source_name : undefined,
+        );
+      }
+      await syncReviewsAndCount();
+    } catch (err) {
+      toast.error('刮削预览失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      if (isBatch) setBrowseBatchBusy(null);
+      else setEntryBusy(entries[0]!.source_key);
+    }
+  };
+
+  const executeOrganizeTargets = async (
+    targets: InboxTargetItem[],
+    dryRun: boolean,
+    singleSourceKey?: string,
+  ) => {
+    if (targets.length === 0) return;
+    if (singleSourceKey) setEntryBusy(singleSourceKey, dryRun ? 'dry' : 'live');
+    else setBrowseBatchBusy(dryRun ? 'dry' : 'live');
+
+    try {
+      const res = await api.organizeInbox(targets, dryRun, true);
+      if (res.failed > 0) {
+        toast.warning(
+          `${dryRun ? '干跑模拟' : '正式入库'}完成：成功 ${res.approved}，失败 ${res.failed}`,
+          res.errors?.slice(0, 3).join('；'),
+        );
+      } else {
+        const firstTarget = res.records?.[0]?.target_dir;
+        toast.success(
+          dryRun ? `已完成 ${res.approved} 项干跑模拟` : `已正式入库 ${res.approved} 项`,
+          targets.length === 1 ? firstTarget || targets[0]!.source_name : undefined,
+        );
+      }
+      if (!dryRun && res.approved > 0) {
+        clearSelectedKeys();
+        await fetchInbox(true);
+      }
+      await syncReviewsAndCount();
+    } catch (err) {
+      toast.error(
+        dryRun ? '干跑模拟失败' : '正式入库失败',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      if (singleSourceKey) setEntryBusy(singleSourceKey);
+      else setBrowseBatchBusy(null);
+    }
+  };
+
+  const handleDismissEntries = async (entries: InboxEntry[], isBatch: boolean) => {
+    if (entries.length === 0) return;
+    if (isBatch) setBrowseBatchBusy('dismiss');
+    else setEntryBusy(entries[0]!.source_key, 'dismiss');
+
+    try {
+      const res = await api.dismissInbox(entries.map(toInboxTargetItem));
+      removeDismissedSelection(new Set(entries.map((e) => e.source_key)));
+      toast.info(
+        `已忽略 ${res.dismissed} 项`,
+        entries.length === 1 ? entries[0]!.source_name : undefined,
+      );
+      await syncReviewsAndCount();
+    } catch (err) {
+      toast.error('忽略失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      if (isBatch) setBrowseBatchBusy(null);
+      else setEntryBusy(entries[0]!.source_key);
+    }
+  };
+
+  const handleRestoreFromBrowse = async (entry: InboxEntry) => {
+    if (!entry.review_id) {
+      await handlePrepareEntries([entry], false);
+      return;
+    }
+    setEntryBusy(entry.source_key, 'restore');
+    try {
+      await api.restoreReview(entry.review_id);
+      toast.success('已恢复为待确认', entry.source_name);
+      await syncReviewsAndCount();
+    } catch (err) {
+      toast.error('恢复失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setEntryBusy(entry.source_key);
+    }
+  };
+
+  return {
+    entryBusyMap,
+    browseBatchBusy,
+    browseBusyGlobal: browseBatchBusy !== null,
+    setEntryBusy,
+    handlePrepareEntries,
+    executeOrganizeTargets,
+    handleDismissEntries,
+    handleRestoreFromBrowse,
+  };
+}

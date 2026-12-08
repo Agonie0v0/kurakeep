@@ -1,0 +1,91 @@
+import { CheckCheck, FolderSearch, TestTube2, X } from 'lucide-react';
+import { Button } from '../../components/ui';
+import type { InboxTab } from './types';
+
+export interface InboxSelectionBarProps {
+  activeTab: InboxTab;
+  browseCount: number;
+  browseBatchBusy: 'prepare' | 'dry' | 'live' | 'dismiss' | null;
+  queueCount: number;
+  queueBatchBusy: 'dry' | 'live' | null;
+  engineRunning: boolean;
+  onClearBrowse: () => void;
+  onPrepareBrowse: () => void;
+  onDryRunBrowse: () => void;
+  onLiveBrowse: () => void;
+  onDismissBrowse: () => void;
+  onClearQueue: () => void;
+  onDryRunQueue: () => void;
+  onLiveQueue: () => void;
+}
+
+export function InboxSelectionBar({
+  activeTab,
+  browseCount,
+  browseBatchBusy,
+  queueCount,
+  queueBatchBusy,
+  engineRunning,
+  onClearBrowse,
+  onPrepareBrowse,
+  onDryRunBrowse,
+  onLiveBrowse,
+  onDismissBrowse,
+  onClearQueue,
+  onDryRunQueue,
+  onLiveQueue,
+}: InboxSelectionBarProps) {
+  if (activeTab === 'browse' && browseCount > 0) {
+    const busy = browseBatchBusy !== null;
+    return (
+      <div className="selection-bar" role="region" aria-label="批量操作">
+        <span>已选 <b>{browseCount}</b> 项</span>
+        <div>
+          <Button size="xs" variant="ghost" disabled={busy} onClick={onClearBrowse}>
+            取消
+          </Button>
+          <Button size="xs" variant="secondary" loading={browseBatchBusy === 'prepare'} disabled={busy} onClick={onPrepareBrowse}>
+            <FolderSearch size={13} aria-hidden="true" />
+            刮削预览
+          </Button>
+          <Button size="xs" variant="secondary" loading={browseBatchBusy === 'dry'} disabled={busy || engineRunning} onClick={onDryRunBrowse}>
+            <TestTube2 size={13} aria-hidden="true" />
+            干跑
+          </Button>
+          <Button size="xs" variant="primary" loading={browseBatchBusy === 'live'} disabled={busy || engineRunning} onClick={onLiveBrowse}>
+            <CheckCheck size={13} aria-hidden="true" />
+            正式入库
+          </Button>
+          <Button size="xs" variant="ghost" loading={browseBatchBusy === 'dismiss'} disabled={busy} onClick={onDismissBrowse}>
+            <X size={13} aria-hidden="true" />
+            忽略
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (activeTab === 'queue' && queueCount > 0) {
+    const busy = queueBatchBusy !== null;
+    return (
+      <div className="selection-bar" role="region" aria-label="批量审核操作">
+        <span>已选 <b>{queueCount}</b> 项</span>
+        <div>
+          <Button size="xs" variant="ghost" disabled={busy} onClick={onClearQueue}>
+            取消
+          </Button>
+          <Button size="xs" variant="secondary" loading={queueBatchBusy === 'dry'} disabled={busy || engineRunning} onClick={onDryRunQueue}>
+            <TestTube2 size={13} aria-hidden="true" />
+            批量干跑
+          </Button>
+          <Button size="xs" variant="primary" loading={queueBatchBusy === 'live'} disabled={busy || engineRunning} onClick={onLiveQueue}>
+            <CheckCheck size={13} aria-hidden="true" />
+            批量正式入库
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return null;
+}
