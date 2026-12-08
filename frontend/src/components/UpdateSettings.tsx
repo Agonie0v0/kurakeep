@@ -442,14 +442,17 @@ export function UpdateSettings({
                 size="sm"
               />
             </div>
-            <div className="bento-tile-value" style={{ fontSize: 13.5 }}>
+            <div className="bento-tile-value" style={{ fontSize: 13.5, minWidth: 0 }}>
               <a
-                className="text-button kk-mono kk-truncate"
+                className="text-button kk-mono"
+                style={{ maxWidth: '100%', minWidth: 0 }}
                 href={repoHref}
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                {cur?.repo || 'Agonie0v0/kurakeep'}
+                <span className="kk-truncate">
+                  {cur?.repo || 'Agonie0v0/kurakeep'}
+                </span>
                 <ExternalLink size={13} aria-hidden="true" />
               </a>
             </div>
@@ -690,7 +693,11 @@ export function UpdateSettings({
             {updateCheck.commits.map((c) => {
               const commitHref = safeExternalHref(c.url);
               return (
-                <li key={c.sha} className="update-commit-row">
+                <li
+                  key={c.sha}
+                  className="update-commit-row"
+                  style={{ flexWrap: 'wrap' }}
+                >
                   <div
                     style={{
                       display: 'flex',

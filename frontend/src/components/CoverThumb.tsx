@@ -9,6 +9,7 @@ export interface CoverThumbProps {
   kind?: 'primary' | 'thumb' | 'backdrop';
   alt?: string;
   className?: string;
+  fallbackLabel?: string;
 }
 
 export function CoverThumb({
@@ -18,6 +19,7 @@ export function CoverThumb({
   kind = 'thumb',
   alt = '封面缩略图',
   className = '',
+  fallbackLabel,
 }: CoverThumbProps) {
   const src = directSrc ?? buildMetaTubeImageUrl(provider, movieId, kind);
   const [failed, setFailed] = useState(false);
@@ -30,8 +32,13 @@ export function CoverThumb({
     return (
       <div
         className={`kk-cover-thumb-fallback${className ? ` ${className}` : ''}`}
+        role="img"
+        aria-label={alt}
       >
-        <Film size={20} style={{ opacity: 0.65 }} aria-hidden="true" />
+        <Film size={18} className="kk-cover-fallback-icon" aria-hidden="true" />
+        {fallbackLabel ? (
+          <span className="kk-cover-fallback-tag kk-mono">{fallbackLabel}</span>
+        ) : null}
       </div>
     );
   }

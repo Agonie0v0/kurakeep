@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, EmptyState, IconChip, SectionCard, Toggle } from '../../components/ui';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { api } from '../../lib/api';
 import type { RouteMode, SandboxResultItem } from '../../types/api';
 
@@ -31,6 +32,7 @@ const QUICK_CHIPS: ReadonlyArray<{ label: string; value: string; replace?: boole
 
 export function SandboxTestTab() {
   const toast = useToast();
+  const isDesktop = useMediaQuery('(min-width: 1024px)');
   const [rawInputs, setRawInputs] = useState(SAMPLE_INPUTS);
   const [routeMode, setRouteMode] = useState<RouteMode>('mixed');
   const [liveScrape, setLiveScrape] = useState(false);
@@ -70,6 +72,7 @@ export function SandboxTestTab() {
   return (
     <div
       className="kk-split-2"
+      style={isDesktop ? { gridTemplateRows: 'minmax(0, 1fr)' } : undefined}
       role="tabpanel"
       id="sandbox-rules-panel-sandbox"
       aria-labelledby="sandbox-rules-tab-sandbox"

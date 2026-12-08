@@ -60,7 +60,7 @@ export function MediaSection({
           </Badge>
         }
       >
-        <div className="settings-bento-grid">
+        <div className="settings-bento-4">
           <div className="settings-switch-card">
             <Toggle
               label="启用封面生成"
@@ -96,7 +96,9 @@ export function MediaSection({
               ariaLabel="同时生成 fanart.jpg"
             />
           </div>
+        </div>
 
+        <div className="settings-bento-grid">
           <div className="settings-field">
             <span className="settings-field-label">保存位置</span>
             <div>

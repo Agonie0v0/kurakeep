@@ -12,6 +12,12 @@ import { Drawer } from './Drawer';
 import { useToast } from './Toast';
 import { Badge, Button, IconChip } from './ui';
 
+export interface HistoryDetailContentProps {
+  item: HistoryItem;
+  onItemUpdated?: (updated: HistoryItem) => void;
+  testId?: string;
+}
+
 export interface HistoryDetailDrawerProps {
   item: HistoryItem | null;
   onClose: () => void;
@@ -25,9 +31,12 @@ function actionBadgeVariant(action: string): 'ok' | 'danger' | 'warn' | 'neutral
   return 'neutral';
 }
 
-export function HistoryDetailDrawer({ item, onClose, onItemUpdated }: HistoryDetailDrawerProps) {
+export function HistoryDetailContent({ item, onItemUpdated, testId }: HistoryDetailContentProps) {
   const toast = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const activeItemIdRef = useRef(item.id);
+  activeItemIdRef.current = item.id;
+
   const [timestampInput, setTimestampInput] = useState('');
   const [imageUrlInput, setImageUrlInput] = useState('');
   const [busy, setBusy] = useState<'capture' | 'upload' | 'url' | null>(null);
@@ -38,16 +47,16 @@ export function HistoryDetailDrawer({ item, onClose, onItemUpdated }: HistoryDet
     setImageUrlInput('');
     setBusy(null);
     setCoverBust(0);
-  }, [item?.id]);
+  }, [item.id]);
 
-  const isDry = item ? isTruthyFlag(item.dry_run) : false;
-  const aiUsed = item ? isTruthyFlag(item.ai_used) : false;
-  const actors = item ? safeParseJsonArray<string>(item.jav_actors) : [];
-  const keptFiles = item ? safeParseJsonArray<string>(item.kept_files) : [];
-  const deletedFiles = item ? safeParseJsonArray<string>(item.deleted_files) : [];
+  const isDry = isTruthyFlag(item.dry_run);
+  const aiUsed = isTruthyFlag(item.ai_used);
+  const actors = safeParseJsonArray<string>(item.jav_actors);
+  const keptFiles = safeParseJsonArray<string>(item.kept_files);
+  const deletedFiles = safeParseJsonArray<string>(item.deleted_files);
 
   const handleCapture = async () => {
-    if (!item) return;
+    const targetId = item.id;
     const rawSec = timestampInput.trim();
     let sec: number | undefined;
     if (rawSec !== '') {
@@ -60,35 +69,36 @@ export function HistoryDetailDrawer({ item, onClose, onItemUpdated }: HistoryDet
     }
     setBusy('capture');
     try {
-      const res = await api.captureHistoryCover(item.id, sec);
-      setCoverBust(Date.now());
+      const res = await api.captureHistoryCover(targetId, sec);
+      if (activeItemIdRef.current === targetId) setCoverBust(Date.now());
       onItemUpdated?.(res.item);
       toast.success('封面抽帧完成');
     } catch (err) {
       toast.error('抽帧失败', err instanceof Error ? err.message : undefined);
     } finally {
-      setBusy(null);
+      if (activeItemIdRef.current === targetId) setBusy(null);
     }
   };
 
   const handleFileSelected = async (file: File | undefined) => {
-    if (!item || !file) return;
+    if (!file) return;
+    const targetId = item.id;
     setBusy('upload');
     try {
-      const res = await api.uploadHistoryCoverFile(item.id, file);
-      setCoverBust(Date.now());
+      const res = await api.uploadHistoryCoverFile(targetId, file);
+      if (activeItemIdRef.current === targetId) setCoverBust(Date.now());
       onItemUpdated?.(res.item);
       toast.success('封面已替换');
     } catch (err) {
       toast.error('上传失败', err instanceof Error ? err.message : undefined);
     } finally {
-      setBusy(null);
+      if (activeItemIdRef.current === targetId) setBusy(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
   const handleUploadUrl = async () => {
-    if (!item) return;
+    const targetId = item.id;
     const u = imageUrlInput.trim();
     if (!u) {
       toast.warning('请输入 http/https 图片链接');
@@ -96,15 +106,17 @@ export function HistoryDetailDrawer({ item, onClose, onItemUpdated }: HistoryDet
     }
     setBusy('url');
     try {
-      const res = await api.uploadHistoryCoverUrl(item.id, u);
-      setImageUrlInput('');
-      setCoverBust(Date.now());
+      const res = await api.uploadHistoryCoverUrl(targetId, u);
+      if (activeItemIdRef.current === targetId) {
+        setImageUrlInput('');
+        setCoverBust(Date.now());
+      }
       onItemUpdated?.(res.item);
       toast.success('封面已替换');
     } catch (err) {
       toast.error('拉取图片失败', err instanceof Error ? err.message : undefined);
     } finally {
-      setBusy(null);
+      if (activeItemIdRef.current === targetId) setBusy(null);
     }
   };
 
@@ -114,145 +126,162 @@ export function HistoryDetailDrawer({ item, onClose, onItemUpdated }: HistoryDet
   ];
 
   return (
-    <Drawer open={item !== null} onClose={onClose} title={item ? item.original_name : ''}>
-      {item ? (
-        <div className="kk-stack" data-testid="history-detail-drawer">
-          <div className="kk-bar-group">
-            <span className="kk-bar-meta tabular-nums">#{item.id} · {formatTimestamp(item.ts)}</span>
-            <Badge variant={item.media_type === 'jav' ? 'coral-solid' : 'brand-solid'}>
-              {item.media_type === 'jav' ? '日区' : '国产'}
-            </Badge>
-            <Badge variant={actionBadgeVariant(item.action)}>{actionLabel(item.action)}</Badge>
-            <Badge variant={isDry ? 'warn' : 'ok'}>{isDry ? '干跑' : '正式'}</Badge>
-            {item.jav_number ? <Badge variant="coral">{item.jav_number}</Badge> : null}
-            {item.jav_suffix ? <Badge variant="neutral">{item.jav_suffix}</Badge> : null}
-            {aiUsed ? (
-              <Badge variant="info"><Sparkles size={11} aria-hidden="true" />AI</Badge>
+    <div className="kk-stack" data-testid={testId}>
+      <div className="kk-bar-group">
+        <span className="kk-bar-meta tabular-nums">#{item.id} · {formatTimestamp(item.ts)}</span>
+        <Badge variant={item.media_type === 'jav' ? 'coral-solid' : 'brand-solid'}>
+          {item.media_type === 'jav' ? '日区' : '国产'}
+        </Badge>
+        <Badge variant={actionBadgeVariant(item.action)}>{actionLabel(item.action)}</Badge>
+        <Badge variant={isDry ? 'warn' : 'ok'}>{isDry ? '干跑' : '正式'}</Badge>
+        {item.jav_number ? <Badge variant="coral">{item.jav_number}</Badge> : null}
+        {item.jav_suffix ? <Badge variant="neutral">{item.jav_suffix}</Badge> : null}
+        {aiUsed ? (
+          <Badge variant="info"><Sparkles size={11} aria-hidden="true" />AI</Badge>
+        ) : null}
+      </div>
+
+      {item.media_type === 'jav' && (item.jav_title || item.jav_provider) ? (
+        <div className="kk-card-subtle kk-section-body inbox-preview-head">
+          <CoverThumb
+            provider={item.jav_provider}
+            movieId={item.jav_id}
+            kind="thumb"
+            alt={item.jav_title || item.original_name}
+            fallbackLabel={item.jav_number || 'JAV'}
+          />
+          <div className="kk-list-main">
+            <strong>{item.jav_title || item.original_name}</strong>
+            {actors.length > 0 ? <span className="muted">演员：{actors.join('、')}</span> : null}
+            {item.jav_provider ? (
+              <div className="kk-bar-group">
+                <Film size={13} className="muted" aria-hidden="true" />
+                <code className="kk-mono muted">{item.jav_provider} / {item.jav_id || '—'}</code>
+              </div>
             ) : null}
           </div>
+        </div>
+      ) : null}
 
-          {item.media_type === 'jav' && (item.jav_title || item.jav_provider) ? (
-            <div className="kk-card-subtle kk-section-body inbox-preview-head">
-              <CoverThumb provider={item.jav_provider} movieId={item.jav_id} kind="thumb" />
-              <div className="kk-list-main">
-                <strong>{item.jav_title || item.original_name}</strong>
-                {actors.length > 0 ? <span className="muted">演员：{actors.join('、')}</span> : null}
-                {item.jav_provider ? (
-                  <div className="kk-bar-group">
-                    <Film size={13} className="muted" aria-hidden="true" />
-                    <code className="kk-mono muted">{item.jav_provider} / {item.jav_id || '—'}</code>
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
+      {item.media_type === 'cn' ? (
+        <div className="kk-card-subtle kk-section-body kk-stack" data-testid="cn-cover-panel">
+          <div className="kk-bar">
+            <span className="kk-bar-group">
+              <IconChip icon={<ImageIcon size={14} />} tone="brand" size="sm" />
+              <strong>国产封面</strong>
+            </span>
+            <Badge variant={item.cover_file ? 'ok' : 'neutral'}>{coverSourceLabel(item.cover_source)}</Badge>
+          </div>
 
-          {item.media_type === 'cn' ? (
-            <div className="kk-card-subtle kk-section-body kk-stack" data-testid="cn-cover-panel">
-              <div className="kk-bar">
-                <span className="kk-bar-group">
-                  <IconChip icon={<ImageIcon size={14} />} tone="brand" size="sm" />
-                  <strong>国产封面</strong>
-                </span>
-                <Badge variant={item.cover_file ? 'ok' : 'neutral'}>{coverSourceLabel(item.cover_source)}</Badge>
-              </div>
+          <div className="inbox-preview-head">
+            <CoverThumb
+              src={item.cover_file ? buildCnCoverUrl(item.id, coverBust ? `${item.cover_file}-${coverBust}` : item.cover_file) : null}
+              alt={item.jav_title || item.original_name}
+              fallbackLabel={item.jav_number || 'CN'}
+            />
+            <div className="kk-list-main kk-stack">
+              <strong className="kk-truncate">{item.jav_title || item.original_name}</strong>
 
-              <div className="inbox-preview-head">
-                <CoverThumb
-                  src={item.cover_file ? buildCnCoverUrl(item.id, coverBust ? `${item.cover_file}-${coverBust}` : item.cover_file) : null}
-                  alt={item.jav_title || item.original_name}
-                />
-                <div className="kk-list-main kk-stack">
-                  <strong className="kk-truncate">{item.jav_title || item.original_name}</strong>
-
-                  {isDry ? (
-                    <Badge variant="warn">干跑无实片，仅支持本地/URL</Badge>
-                  ) : (
-                    <div className="kk-input-row">
-                      <input
-                        type="number"
-                        min={0}
-                        step={1}
-                        value={timestampInput}
-                        onChange={(e) => setTimestampInput(e.target.value)}
-                        placeholder="留空自动择优 / 秒数"
-                        aria-label="抽帧时间点（秒）"
-                        className="kk-input tabular-nums"
-                      />
-                      <Button size="xs" variant="secondary" loading={busy === 'capture'} disabled={busy !== null} onClick={() => void handleCapture()}>
-                        <Camera size={13} aria-hidden="true" />重新抽帧
-                      </Button>
-                    </div>
-                  )}
-
-                  <div className="kk-bar-group">
-                    <input ref={fileInputRef} type="file" accept="image/*" hidden onChange={(e) => void handleFileSelected(e.target.files?.[0])} />
-                    <Button size="xs" variant="secondary" loading={busy === 'upload'} disabled={busy !== null} onClick={() => fileInputRef.current?.click()}>
-                      <Upload size={13} aria-hidden="true" />本地上传
-                    </Button>
-                  </div>
-
-                  <div className="kk-input-row">
-                    <input
-                      type="url"
-                      value={imageUrlInput}
-                      onChange={(e) => setImageUrlInput(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') void handleUploadUrl(); }}
-                      placeholder="http(s) 图片链接..."
-                      aria-label="远程封面图片链接"
-                      className="kk-input kk-mono"
-                    />
-                    <Button size="xs" variant="secondary" loading={busy === 'url'} disabled={busy !== null} onClick={() => void handleUploadUrl()}>
-                      <Link2 size={13} aria-hidden="true" />URL 替换
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          ) : null}
-
-          <dl className="kk-stack">
-            <div className="kk-detail-kv">
-              <dt>源路径</dt>
-              <dd className="kk-mono">{item.source_path || item.original_name || '—'}</dd>
-            </div>
-            <div className="kk-detail-kv">
-              <dt>目标目录</dt>
-              <dd className="kk-mono">{item.target_dir || '—'}</dd>
-            </div>
-            {item.message ? (
-              <div className="kk-detail-kv">
-                <dt>处理说明</dt>
-                <dd className="muted">{item.message}</dd>
-              </div>
-            ) : null}
-          </dl>
-
-          {fileSections.map(({ title, Icon, tone, files, testId, isDel }) => (
-            <div key={testId} className="kk-stack">
-              <div className="kk-bar">
-                <span className="kk-bar-group">
-                  <IconChip icon={<Icon size={14} />} tone={tone} size="sm" />
-                  <strong>{title}</strong>
-                </span>
-                <Badge variant={isDel && files.length > 0 ? 'danger' : 'neutral'} className="tabular-nums">
-                  {files.length}
-                </Badge>
-              </div>
-              {files.length === 0 ? (
-                <p className="muted">无记录</p>
+              {isDry ? (
+                <Badge variant="warn">干跑无实片，仅支持本地/URL</Badge>
               ) : (
-                <div className="kk-file-list" data-testid={testId}>
-                  {files.map((f, idx) => (
-                    <div key={`${f}-${idx}`} className="kk-file-pill">
-                      {isDel ? <Badge variant="danger">清理</Badge> : null} {f}
-                    </div>
-                  ))}
+                <div className="kk-input-row">
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={timestampInput}
+                    onChange={(e) => setTimestampInput(e.target.value)}
+                    placeholder="留空自动择优 / 秒数"
+                    aria-label="抽帧时间点（秒）"
+                    className="kk-input tabular-nums"
+                  />
+                  <Button size="xs" variant="secondary" loading={busy === 'capture'} disabled={busy !== null} onClick={() => void handleCapture()}>
+                    <Camera size={13} aria-hidden="true" />重新抽帧
+                  </Button>
                 </div>
               )}
+
+              <div className="kk-bar-group">
+                <input ref={fileInputRef} type="file" accept="image/*" hidden onChange={(e) => void handleFileSelected(e.target.files?.[0])} />
+                <Button size="xs" variant="secondary" loading={busy === 'upload'} disabled={busy !== null} onClick={() => fileInputRef.current?.click()}>
+                  <Upload size={13} aria-hidden="true" />本地上传
+                </Button>
+              </div>
+
+              <div className="kk-input-row">
+                <input
+                  type="url"
+                  value={imageUrlInput}
+                  onChange={(e) => setImageUrlInput(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void handleUploadUrl(); }}
+                  placeholder="http(s) 图片链接..."
+                  aria-label="远程封面图片链接"
+                  className="kk-input kk-mono"
+                />
+                <Button size="xs" variant="secondary" loading={busy === 'url'} disabled={busy !== null} onClick={() => void handleUploadUrl()}>
+                  <Link2 size={13} aria-hidden="true" />URL 替换
+                </Button>
+              </div>
             </div>
-          ))}
+          </div>
         </div>
+      ) : null}
+
+      <dl className="kk-stack">
+        <div className="kk-detail-kv">
+          <dt>源路径</dt>
+          <dd className="kk-mono">{item.source_path || item.original_name || '—'}</dd>
+        </div>
+        <div className="kk-detail-kv">
+          <dt>目标目录</dt>
+          <dd className="kk-mono">{item.target_dir || '—'}</dd>
+        </div>
+        {item.message ? (
+          <div className="kk-detail-kv">
+            <dt>处理说明</dt>
+            <dd className="muted">{item.message}</dd>
+          </div>
+        ) : null}
+      </dl>
+
+      {fileSections.map(({ title, Icon, tone, files, testId: secTestId, isDel }) => (
+        <div key={secTestId} className="kk-stack">
+          <div className="kk-bar">
+            <span className="kk-bar-group">
+              <IconChip icon={<Icon size={14} />} tone={tone} size="sm" />
+              <strong>{title}</strong>
+            </span>
+            <Badge variant={isDel && files.length > 0 ? 'danger' : 'neutral'} className="tabular-nums">
+              {files.length}
+            </Badge>
+          </div>
+          {files.length === 0 ? (
+            <p className="muted">无记录</p>
+          ) : (
+            <div className="kk-file-list" data-testid={secTestId}>
+              {files.map((f, idx) => (
+                <div key={`${f}-${idx}`} className="kk-file-pill">
+                  {isDel ? <Badge variant="danger">清理</Badge> : null} {f}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function HistoryDetailDrawer({ item, onClose, onItemUpdated }: HistoryDetailDrawerProps) {
+  return (
+    <Drawer open={item !== null} onClose={onClose} title={item ? item.original_name : ''}>
+      {item ? (
+        <HistoryDetailContent
+          item={item}
+          onItemUpdated={onItemUpdated}
+          testId="history-detail-drawer"
+        />
       ) : null}
     </Drawer>
   );

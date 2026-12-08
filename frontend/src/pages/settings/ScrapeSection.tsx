@@ -80,7 +80,7 @@ export function ScrapeSection({
           </Button>
         }
       >
-        <div className="settings-bento-grid">
+        <div className="settings-bento-4">
           <div className="settings-switch-card">
             <Toggle
               label="启用元数据刮削"

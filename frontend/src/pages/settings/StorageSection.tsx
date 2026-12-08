@@ -18,7 +18,7 @@ export type RouteFieldKey =
   | 'jav_library'
   | 'cn_library';
 
-const ROUTE_FIELDS: ReadonlyArray<{
+const INBOX_ROUTE_FIELDS: ReadonlyArray<{
   key: RouteFieldKey;
   label: string;
   placeholder: string;
@@ -26,6 +26,13 @@ const ROUTE_FIELDS: ReadonlyArray<{
   { key: 'mixed_inbox', label: '混合收件箱', placeholder: '/downloads/mixed' },
   { key: 'jav_inbox', label: '日区收件箱', placeholder: '/downloads/jav' },
   { key: 'cn_inbox', label: '国产收件箱', placeholder: '/downloads/cn' },
+];
+
+const LIBRARY_ROUTE_FIELDS: ReadonlyArray<{
+  key: RouteFieldKey;
+  label: string;
+  placeholder: string;
+}> = [
   { key: 'jav_library', label: '日区媒体库', placeholder: '/media/jav' },
   { key: 'cn_library', label: '国产媒体库', placeholder: '/media/cn' },
 ];
@@ -79,6 +86,36 @@ export function StorageSection({
     }
   };
 
+  const renderRouteField = (field: {
+    key: RouteFieldKey;
+    label: string;
+    placeholder: string;
+  }) => (
+    <div key={field.key} className="settings-field">
+      <label className="settings-field-label" htmlFor={`cfg-route-${field.key}`}>
+        {field.label}
+      </label>
+      <div className="kk-inline-input">
+        <input
+          id={`cfg-route-${field.key}`}
+          type="text"
+          value={config[field.key]}
+          onChange={(e) => onChange({ ...config, [field.key]: e.target.value })}
+          placeholder={field.placeholder}
+          className="kk-input kk-mono"
+        />
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => onPickDir(field.key, field.label)}
+        >
+          <FolderOpen size={14} aria-hidden="true" />
+          浏览
+        </Button>
+      </div>
+    </div>
+  );
+
   return (
     <div className="settings-form">
       <SettingGroup
@@ -108,8 +145,12 @@ export function StorageSection({
           </>
         }
       >
-        <div className="settings-bento-grid">
-          <div className="settings-field is-span-2">
+        <div
+          className={
+            config.backend === 'cd2' ? 'settings-bento-3' : 'settings-bento-grid'
+          }
+        >
+          <div className="settings-field">
             <span className="settings-field-label">后端类型</span>
             <div>
               <div
@@ -179,7 +220,7 @@ export function StorageSection({
               </div>
             </>
           ) : (
-            <div className="settings-field is-span-2">
+            <div className="settings-field">
               <div className="kk-bar">
                 <label className="settings-field-label" htmlFor="cfg-115-cookies">
                   115 Cookies
@@ -242,44 +283,11 @@ export function StorageSection({
         icon={<FolderTree size={15} />}
         tone="violet"
       >
+        <div className="settings-bento-3">
+          {INBOX_ROUTE_FIELDS.map(renderRouteField)}
+        </div>
         <div className="settings-bento-grid">
-          {ROUTE_FIELDS.map((field) => (
-            <div
-              key={field.key}
-              className={
-                field.key === 'mixed_inbox'
-                  ? 'settings-field is-span-2'
-                  : 'settings-field'
-              }
-            >
-              <label
-                className="settings-field-label"
-                htmlFor={`cfg-route-${field.key}`}
-              >
-                {field.label}
-              </label>
-              <div className="kk-inline-input">
-                <input
-                  id={`cfg-route-${field.key}`}
-                  type="text"
-                  value={config[field.key]}
-                  onChange={(e) =>
-                    onChange({ ...config, [field.key]: e.target.value })
-                  }
-                  placeholder={field.placeholder}
-                  className="kk-input kk-mono"
-                />
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => onPickDir(field.key, field.label)}
-                >
-                  <FolderOpen size={14} aria-hidden="true" />
-                  浏览
-                </Button>
-              </div>
-            </div>
-          ))}
+          {LIBRARY_ROUTE_FIELDS.map(renderRouteField)}
         </div>
       </SettingGroup>
     </div>

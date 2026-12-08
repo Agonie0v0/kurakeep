@@ -15,6 +15,8 @@ export interface InboxBrowseListProps {
   showDismissed: boolean;
   routeFilter: RouteFilter;
   query: string;
+  splitMode?: boolean;
+  activeKey?: string | null;
   selectedKeys: Set<string>;
   allSelected: boolean;
   selectAllRef: RefObject<HTMLInputElement | null>;
@@ -26,6 +28,7 @@ export interface InboxBrowseListProps {
   batchBusy: boolean;
   engineRunning: boolean;
   drafts: Record<number, DraftEdit>;
+  onSelectRow?: (sourceKey: string) => void;
   onClearFilters: () => void;
   onShowDismissed: () => void;
   onRefresh: () => void;
@@ -51,9 +54,10 @@ export interface InboxBrowseListProps {
 export function InboxBrowseList(props: InboxBrowseListProps) {
   const {
     loading, refreshing, hasData, items, totalCount, dismissedCount,
-    showDismissed, routeFilter, query, selectedKeys, allSelected, selectAllRef,
+    showDismissed, routeFilter, query, splitMode = false, activeKey = null,
+    selectedKeys, allSelected, selectAllRef,
     expandedDirs, childrenCache, expandedPreviews, entryBusyMap, reviewBusyMap,
-    batchBusy, engineRunning, drafts, onClearFilters, onShowDismissed, onRefresh,
+    batchBusy, engineRunning, drafts, onSelectRow, onClearFilters, onShowDismissed, onRefresh,
     onToggleSelectAll, onToggleSelect, onClearSelection, onToggleDir, onRetryChildren,
     onTogglePreview, onPrepareOne, onDryRunOne, onLiveOrganizeOne, onDismissOne,
     onRestoreOne, onDraftChange, onRescrape,
@@ -61,7 +65,7 @@ export function InboxBrowseList(props: InboxBrowseListProps) {
 
   if (loading && !hasData) {
     return (
-      <div className="kk-list">
+      <div className={splitMode ? undefined : 'kk-list'}>
         {[0, 1, 2, 3, 4].map((idx) => (
           <div key={idx} className="kk-list-row">
             <Skeleton style={{ width: 16, height: 16 }} />
@@ -78,39 +82,41 @@ export function InboxBrowseList(props: InboxBrowseListProps) {
   if (items.length === 0) {
     const onlyDismissedHidden = totalCount > 0 && !showDismissed && dismissedCount > 0;
     return (
-      <EmptyState
-        icon={<Inbox size={20} />}
-        title={
-          query || routeFilter !== 'all'
-            ? '没有匹配的收件箱条目'
-            : onlyDismissedHidden
-              ? '当前条目均已忽略'
-              : '收件箱为空'
-        }
-        actions={
-          <>
-            {onlyDismissedHidden ? (
-              <Button size="sm" variant="secondary" onClick={onShowDismissed}>
-                显示已忽略 ({dismissedCount})
+      <div style={splitMode ? { padding: 16 } : undefined}>
+        <EmptyState
+          icon={<Inbox size={20} />}
+          title={
+            query || routeFilter !== 'all'
+              ? '没有匹配的收件箱条目'
+              : onlyDismissedHidden
+                ? '当前条目均已忽略'
+                : '收件箱为空'
+          }
+          actions={
+            <>
+              {onlyDismissedHidden ? (
+                <Button size="sm" variant="secondary" onClick={onShowDismissed}>
+                  显示已忽略 ({dismissedCount})
+                </Button>
+              ) : null}
+              {query || routeFilter !== 'all' ? (
+                <Button size="sm" variant="secondary" onClick={onClearFilters}>
+                  清除筛选
+                </Button>
+              ) : null}
+              <Button size="sm" variant="primary" loading={refreshing} onClick={onRefresh}>
+                <RefreshCw size={14} aria-hidden="true" />
+                刷新
               </Button>
-            ) : null}
-            {query || routeFilter !== 'all' ? (
-              <Button size="sm" variant="secondary" onClick={onClearFilters}>
-                清除筛选
-              </Button>
-            ) : null}
-            <Button size="sm" variant="primary" loading={refreshing} onClick={onRefresh}>
-              <RefreshCw size={14} aria-hidden="true" />
-              刷新
-            </Button>
-          </>
-        }
-      />
+            </>
+          }
+        />
+      </div>
     );
   }
 
   return (
-    <div className="kk-list">
+    <div className={splitMode ? undefined : 'kk-list'}>
       <div className="kk-list-row">
         <input
           ref={selectAllRef}
@@ -134,6 +140,8 @@ export function InboxBrowseList(props: InboxBrowseListProps) {
         <InboxBrowseRow
           key={entry.source_key}
           entry={entry}
+          splitMode={splitMode}
+          isActive={entry.source_key === activeKey}
           isSelected={selectedKeys.has(entry.source_key)}
           isExpanded={Boolean(expandedDirs[entry.source_id])}
           childState={childrenCache[entry.source_id]}
@@ -143,6 +151,7 @@ export function InboxBrowseList(props: InboxBrowseListProps) {
           batchBusy={batchBusy}
           engineRunning={engineRunning}
           drafts={drafts}
+          onSelectRow={onSelectRow}
           onToggleSelect={onToggleSelect}
           onToggleDir={onToggleDir}
           onRetryChildren={onRetryChildren}

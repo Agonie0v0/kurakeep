@@ -37,6 +37,8 @@ const DEFAULT_ORDER: NavigationView[] = NAV_ITEMS.map(([id]) => id);
 export interface NavigationProps {
   active: NavPage;
   change: (view: NavPage) => void;
+  variant?: 'rail' | 'dock';
+  collapsed?: boolean;
   pendingCount?: number;
   hasUpdate?: boolean;
   hasSettingsAlert?: boolean;
@@ -46,6 +48,8 @@ export interface NavigationProps {
 export function Navigation({
   active,
   change,
+  variant = 'rail',
+  collapsed = false,
   pendingCount = 0,
   hasUpdate = false,
   hasSettingsAlert = false,
@@ -73,9 +77,15 @@ export function Navigation({
   const pillRef = useRef<HTMLSpanElement>(null);
   const pillSpringsRef = useRef<{
     x: LiquidSpring;
+    y: LiquidSpring;
     w: LiquidSpring;
+    h: LiquidSpring;
   } | null>(null);
   const hasMeasuredPillRef = useRef(false);
+  const prevLayoutRef = useRef<{ variant: 'rail' | 'dock'; collapsed: boolean }>({
+    variant,
+    collapsed,
+  });
 
   const save = useCallback((next: NavigationView[]) => {
     setOrder(next);
@@ -102,13 +112,15 @@ export function Navigation({
     if (!isLiquidGlassPreset(document.documentElement.dataset.preset || '')) {
       hasMeasuredPillRef.current = false;
       springs.x.stop();
+      springs.y.stop();
       springs.w.stop();
+      springs.h.stop();
       pill.style.opacity = '0';
       return;
     }
 
     const item = nav.querySelector<HTMLElement>('[aria-current="page"]');
-    if (!item || item.offsetWidth <= 0) {
+    if (!item || item.offsetWidth <= 0 || item.offsetHeight <= 0) {
       pill.style.opacity = '0';
       return;
     }
@@ -117,7 +129,9 @@ export function Navigation({
     const instant = forceInstant || !hasMeasuredPillRef.current;
     hasMeasuredPillRef.current = true;
     springs.x.set(item.offsetLeft, instant);
+    springs.y.set(item.offsetTop, instant);
     springs.w.set(item.offsetWidth, instant);
+    springs.h.set(item.offsetHeight, instant);
   }, []);
 
   useEffect(() => {
@@ -126,16 +140,23 @@ export function Navigation({
       const springs = pillSpringsRef.current;
       if (!pill || !springs) return;
       const x = springs.x.getValue();
+      const y = springs.y.getValue();
       const w = springs.w.getValue();
+      const h = springs.h.getValue();
       const vx = springs.x.getVelocity();
-      const stretch = 1 + Math.min(Math.abs(vx) / 4200, 0.08);
-      pill.style.transform = `translate3d(${x.toFixed(2)}px, 0, 0) scaleX(${stretch.toFixed(4)})`;
+      const vy = springs.y.getVelocity();
+      const scaleX = 1 + Math.min(Math.abs(vx) / 4200, 0.08);
+      const scaleY = 1 + Math.min(Math.abs(vy) / 4200, 0.06);
+      pill.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scale(${scaleX.toFixed(4)}, ${scaleY.toFixed(4)})`;
       pill.style.width = `${Math.max(0, w).toFixed(2)}px`;
+      pill.style.height = `${Math.max(0, h).toFixed(2)}px`;
     };
 
     const x = createSpring(0, 1024, 58.9, paintPill);
+    const y = createSpring(0, 1024, 58.9, paintPill);
     const w = createSpring(0, 1024, 58.9, paintPill);
-    pillSpringsRef.current = { x, w };
+    const h = createSpring(0, 1024, 58.9, paintPill);
+    pillSpringsRef.current = { x, y, w, h };
     syncPill(true);
 
     const mutationObserver = new MutationObserver(() => {
@@ -145,7 +166,9 @@ export function Navigation({
       } else {
         hasMeasuredPillRef.current = false;
         x.stop();
+        y.stop();
         w.stop();
+        h.stop();
         if (pillRef.current) {
           pillRef.current.style.opacity = '0';
         }
@@ -159,7 +182,9 @@ export function Navigation({
     return () => {
       mutationObserver.disconnect();
       x.stop();
+      y.stop();
       w.stop();
+      h.stop();
       pillSpringsRef.current = null;
       hasMeasuredPillRef.current = false;
     };
@@ -168,7 +193,14 @@ export function Navigation({
   useEffect(() => {
     const nav = navigation.current;
     if (!nav) return;
+
+    const layoutChanged =
+      prevLayoutRef.current.variant !== variant ||
+      prevLayoutRef.current.collapsed !== collapsed;
+    prevLayoutRef.current = { variant, collapsed };
+
     const reveal = () => {
+      if (variant !== 'dock') return;
       const item = nav.querySelector<HTMLElement>('[aria-current="page"]');
       if (!item) return;
       const box = item.getBoundingClientRect();
@@ -178,8 +210,10 @@ export function Navigation({
           box.left - bounds.left - (bounds.width - box.width) / 2;
       }
     };
+
     reveal();
-    syncPill(false);
+    syncPill(layoutChanged);
+
     const observer = new ResizeObserver(() => {
       reveal();
       syncPill(false);
@@ -188,7 +222,17 @@ export function Navigation({
     const activeItem = nav.querySelector<HTMLElement>('[aria-current="page"]');
     if (activeItem) observer.observe(activeItem);
     return () => observer.disconnect();
-  }, [active, order, pendingCount, hasUpdate, hasSettingsAlert, isRunning, syncPill]);
+  }, [
+    active,
+    order,
+    variant,
+    collapsed,
+    pendingCount,
+    hasUpdate,
+    hasSettingsAlert,
+    isRunning,
+    syncPill,
+  ]);
 
   function move(id: NavigationView, target: NavigationView) {
     if (id === target) return;
@@ -200,8 +244,14 @@ export function Navigation({
   const showSettingsDot = hasSettingsAlert || hasUpdate;
 
   return (
-    <div className="navigation-group">
-      <nav ref={navigation} aria-label="主导航">
+    <div
+      className={`navigation-group is-${variant}${collapsed && variant === 'rail' ? ' is-collapsed' : ''}`}
+    >
+      <nav
+        ref={navigation}
+        aria-label="主导航"
+        className={`app-nav app-nav--${variant}${collapsed && variant === 'rail' ? ' is-collapsed' : ''}`}
+      >
         <span ref={pillRef} className="nav-glass-pill" aria-hidden="true" />
         {order.map((id, index) => {
           const entry = NAV_ITEMS.find(([value]) => value === id);
@@ -215,6 +265,7 @@ export function Navigation({
               className={`nav-item ${active === id ? 'active' : ''}`}
               aria-current={active === id ? 'page' : undefined}
               aria-label={label}
+              title={collapsed && variant === 'rail' ? label : undefined}
               draggable
               onDragStart={(event) => {
                 dragged.current = id;
@@ -235,12 +286,16 @@ export function Navigation({
               onKeyDown={(event) => {
                 if (
                   !event.altKey ||
-                  !['ArrowLeft', 'ArrowRight'].includes(event.key)
+                  !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(
+                    event.key,
+                  )
                 ) {
                   return;
                 }
                 event.preventDefault();
-                const target = index + (event.key === 'ArrowLeft' ? -1 : 1);
+                const delta =
+                  event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 1;
+                const target = index + delta;
                 if (target >= 0 && target < order.length) {
                   move(id, order[target]!);
                 }
@@ -248,7 +303,7 @@ export function Navigation({
               onClick={() => change(id)}
             >
               <Icon aria-hidden="true" />
-              {label}
+              <span className="nav-label">{label}</span>
               {id === 'inbox' && pendingCount > 0 && (
                 <span className="nav-count">{pendingCount}</span>
               )}

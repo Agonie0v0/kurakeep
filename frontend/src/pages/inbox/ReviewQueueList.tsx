@@ -15,6 +15,8 @@ export interface ReviewQueueListProps {
   selectableIds: number[];
   queueStatus: QueueStatusFilter;
   query: string;
+  splitMode?: boolean;
+  activeId?: number | null;
   selectedIds: Set<number>;
   allSelected: boolean;
   selectAllRef: RefObject<HTMLInputElement | null>;
@@ -23,6 +25,7 @@ export interface ReviewQueueListProps {
   batchBusy: boolean;
   engineRunning: boolean;
   drafts: Record<number, DraftEdit>;
+  onSelectReview?: (id: number) => void;
   onSwitchToBrowse: () => void;
   onScanAll: () => void;
   onClearQuery: () => void;
@@ -40,16 +43,17 @@ export interface ReviewQueueListProps {
 
 export function ReviewQueueList(props: ReviewQueueListProps) {
   const {
-    loading, scanning, items, selectableIds, queueStatus, query, selectedIds,
+    loading, scanning, items, selectableIds, queueStatus, query,
+    splitMode = false, activeId = null, selectedIds,
     allSelected, selectAllRef, expandedMap, reviewBusyMap, batchBusy, engineRunning,
-    drafts, onSwitchToBrowse, onScanAll, onClearQuery, onToggleSelectAll,
+    drafts, onSelectReview, onSwitchToBrowse, onScanAll, onClearQuery, onToggleSelectAll,
     onToggleSelect, onClearSelection, onSetExpanded, onDraftChange, onRescrape,
     onDryRunOne, onLiveApproveOne, onDismissOne, onRestoreOne,
   } = props;
 
   if (loading && items.length === 0) {
     return (
-      <div className="kk-list">
+      <div className={splitMode ? undefined : 'kk-list'}>
         {[0, 1, 2].map((idx) => (
           <div key={idx} className="kk-list-row">
             <Skeleton style={{ width: 16, height: 16 }} />
@@ -64,25 +68,27 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
 
   if (items.length === 0) {
     return (
-      <EmptyState
-        icon={<Inbox size={20} />}
-        title={query ? '未找到匹配项目' : queueStatus === 'pending' ? '待确认队列为空' : '暂无记录'}
-        actions={
-          <>
-            <Button size="sm" variant="primary" onClick={onSwitchToBrowse}>浏览收件箱</Button>
-            <Button size="sm" variant="secondary" loading={scanning} disabled={engineRunning} onClick={onScanAll}>
-              <FolderSearch size={14} aria-hidden="true" />
-              扫描全部
-            </Button>
-            {query ? <Button size="sm" variant="ghost" onClick={onClearQuery}>清除搜索</Button> : null}
-          </>
-        }
-      />
+      <div style={splitMode ? { padding: 16 } : undefined}>
+        <EmptyState
+          icon={<Inbox size={20} />}
+          title={query ? '未找到匹配项目' : queueStatus === 'pending' ? '待确认队列为空' : '暂无记录'}
+          actions={
+            <>
+              <Button size="sm" variant="primary" onClick={onSwitchToBrowse}>浏览收件箱</Button>
+              <Button size="sm" variant="secondary" loading={scanning} disabled={engineRunning} onClick={onScanAll}>
+                <FolderSearch size={14} aria-hidden="true" />
+                扫描全部
+              </Button>
+              {query ? <Button size="sm" variant="ghost" onClick={onClearQuery}>清除搜索</Button> : null}
+            </>
+          }
+        />
+      </div>
     );
   }
 
   return (
-    <div className="kk-list">
+    <div className={splitMode ? undefined : 'kk-list'}>
       {selectableIds.length > 0 ? (
         <div className="kk-list-row">
           <input ref={selectAllRef} type="checkbox" checked={allSelected} onChange={onToggleSelectAll} aria-label="全选待确认项目" />
@@ -99,6 +105,7 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
         const isPending = item.status === 'pending';
         const isDismissed = item.status === 'dismissed';
         const checked = selectedIds.has(item.id);
+        const rowActive = splitMode ? item.id === activeId : checked;
         const suffixInfo = compactSuffixBadge(item.jav_suffix);
         const isExpanded = expandedMap[item.id] ?? isPending;
         const isDir = isTruthyFlag(item.is_dir);
@@ -107,20 +114,33 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
 
         return (
           <Fragment key={item.id}>
-            <div data-testid="inbox-row" className={`kk-list-row${checked ? ' is-active' : ''}${isDismissed ? ' is-dim' : ''}`}>
+            <div
+              data-testid="inbox-row"
+              className={`kk-list-row${rowActive ? ' is-active' : ''}${isDismissed ? ' is-dim' : ''}`}
+              style={splitMode ? { cursor: 'pointer' } : undefined}
+              onClick={splitMode ? () => onSelectReview?.(item.id) : undefined}
+            >
               {isPending ? (
-                <input type="checkbox" checked={checked} onChange={() => onToggleSelect(item.id)} aria-label={`选择 ${item.source_name}`} />
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={() => onToggleSelect(item.id)}
+                  aria-label={`选择 ${item.source_name}`}
+                />
               ) : null}
 
-              <button
-                type="button"
-                className="icon-button kk-btn-xs"
-                aria-expanded={isExpanded}
-                aria-label={isExpanded ? '收起预览' : '展开预览'}
-                onClick={() => onSetExpanded(item.id, !isExpanded)}
-              >
-                {isExpanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
-              </button>
+              {!splitMode ? (
+                <button
+                  type="button"
+                  className="icon-button kk-btn-xs"
+                  aria-expanded={isExpanded}
+                  aria-label={isExpanded ? '收起预览' : '展开预览'}
+                  onClick={() => onSetExpanded(item.id, !isExpanded)}
+                >
+                  {isExpanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+                </button>
+              ) : null}
 
               <EntryTypeChip isDir={isDir} mediaType={norm.effectiveType} />
 
@@ -146,7 +166,7 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
 
               <div className="kk-bar-spacer" />
 
-              <div className="inbox-row-actions">
+              <div className="inbox-row-actions" onClick={splitMode ? (e) => e.stopPropagation() : undefined}>
                 {isDismissed ? (
                   <Button size="xs" variant="secondary" loading={rowBusy === 'restore'} disabled={Boolean(rowBusy) || batchBusy} onClick={() => onRestoreOne(item)}>
                     <RotateCcw size={12} aria-hidden="true" />
@@ -160,7 +180,8 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
                       loading={rowBusy === 'rescrape'}
                       disabled={Boolean(rowBusy) || batchBusy}
                       onClick={() => {
-                        onSetExpanded(item.id, true);
+                        if (splitMode) onSelectReview?.(item.id);
+                        else onSetExpanded(item.id, true);
                         onRescrape(item);
                       }}
                     >
@@ -176,16 +197,21 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
                       忽略
                     </Button>
                   </>
-                ) : (
+                ) : !splitMode ? (
                   <Button size="xs" variant="ghost" onClick={() => onSetExpanded(item.id, !isExpanded)}>
                     <Eye size={12} aria-hidden="true" />
                     {isExpanded ? '收起' : '预览'}
+                  </Button>
+                ) : (
+                  <Button size="xs" variant="ghost" onClick={() => onSelectReview?.(item.id)}>
+                    <Eye size={12} aria-hidden="true" />
+                    预览
                   </Button>
                 )}
               </div>
             </div>
 
-            {isExpanded ? (
+            {!splitMode && isExpanded ? (
               <div className="kk-list-row">
                 <InboxPreviewPanel
                   review={item}
