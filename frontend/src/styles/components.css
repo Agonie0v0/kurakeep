@@ -447,6 +447,7 @@ button.kk-list-row { width: 100%; text-align: left; }
 .kk-list-row:has(> :is(.inbox-preview-panel, .inbox-children)) { padding: 0.5rem 0.875rem; }
 .kk-list-row:has(> :is(.inbox-preview-panel, .inbox-children)):hover { background: transparent; }
 .kk-list-main, .history-row-main { flex: 1 1 auto; min-width: 0; display: grid; gap: 0.25rem; }
+.kk-list-row > .kk-bar-group:last-child { flex-shrink: 0; flex-wrap: nowrap; white-space: nowrap; }
 
 .kk-stat-strip {
   display: flex;
@@ -791,7 +792,7 @@ button.kk-list-row { width: 100%; text-align: left; }
 
 /* ==================== 6. 待整理预览 & 底部悬浮操作/未保存栏 ==================== */
 .inbox-row-title { font-size: 0.8125rem; font-weight: 600; color: var(--ink); min-width: 0; flex: 0 1 auto; }
-.inbox-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 0.375rem; flex-wrap: wrap; }
+.inbox-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 0.375rem; flex-wrap: nowrap; flex-shrink: 0; }
 
 .inbox-children, .inbox-preview-panel {
   flex: 1 1 100%;
@@ -2469,7 +2470,7 @@ button.history-kpi-card:hover {
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
-  max-height: 21.5rem;
+  max-height: 17.5rem;
   border-radius: 0.875rem;
   overflow: hidden;
   border: 1px solid var(--line-soft);
@@ -2489,8 +2490,13 @@ button.history-kpi-card:hover {
   border: 0;
   border-radius: 0;
 }
+.cinema-hero-banner .kk-cover-thumb {
+  object-position: center 22%;
+}
 .cinema-hero-banner .kk-cover-thumb-fallback {
-  padding-bottom: 4rem;
+  justify-content: flex-start;
+  padding-top: 1.5rem;
+  padding-bottom: 5rem;
 }
 .cinema-hero-banner .kk-cover-fallback-icon {
   width: 1.75rem;
@@ -2901,7 +2907,8 @@ button.history-kpi-card:hover {
   .kk-bar-group { max-width: 100%; }
   .kk-search { flex: 1 1 100%; width: 100%; min-width: 0; }
   .kk-list-row { flex-wrap: wrap; }
-  .inbox-row-actions { justify-content: flex-start; }
+  .kk-list-row > .kk-bar-group:last-child { flex-wrap: wrap; white-space: normal; }
+  .inbox-row-actions { justify-content: flex-start; flex-wrap: wrap; }
   .inbox-source-grid { grid-template-columns: repeat(auto-fit, minmax(12.5rem, 1fr)); }
   .runtime-logs { --log-columns: minmax(0, 1fr); }
   .log-heading { display: none; }
