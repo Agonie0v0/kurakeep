@@ -325,7 +325,7 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
     <div
       className="kk-bar"
       data-testid="history-pagination"
-      style={inSplit ? { padding: '10px 16px', borderTop: '1px solid var(--line-soft)', flexShrink: 0 } : { flexShrink: 0 }}
+      style={inSplit ? { padding: '0.625rem 1rem', borderTop: '1px solid var(--line-soft)', flexShrink: 0 } : { flexShrink: 0 }}
     >
       <span className="kk-bar-meta tabular-nums">共 {total} 条 · 第 {page} / {totalPages} 页</span>
       <div className="kk-bar-group">
@@ -484,8 +484,8 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
                     <Skeleton style={{ width: '100%', height: '100%' }} />
                   </div>
                   <div className="history-poster-body kk-stack">
-                    <Skeleton style={{ width: '56%', height: 16 }} />
-                    <Skeleton style={{ width: '82%', height: 14 }} />
+                    <Skeleton style={{ width: '56%', height: '1rem' }} />
+                    <Skeleton style={{ width: '82%', height: '0.875rem' }} />
                   </div>
                 </div>
               ))}
@@ -497,21 +497,21 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
               <div className="split-scroll">
                 {[0, 1, 2, 3].map((idx) => (
                   <div key={idx} className="kk-list-row">
-                    <Skeleton style={{ width: 92, height: 60 }} />
+                    <Skeleton style={{ width: '5.75rem', height: '3.75rem' }} />
                     <div className="kk-bar-spacer kk-stack">
-                      <Skeleton style={{ width: '48%', height: 18 }} />
-                      <Skeleton style={{ width: '72%', height: 14 }} />
+                      <Skeleton style={{ width: '48%', height: '1.125rem' }} />
+                      <Skeleton style={{ width: '72%', height: '0.875rem' }} />
                     </div>
-                    <Skeleton style={{ width: 90, height: 22 }} />
+                    <Skeleton style={{ width: '5.625rem', height: '1.375rem' }} />
                   </div>
                 ))}
               </div>
             </div>
             <aside className="split-detail" aria-label="正在加载详情">
               <div className="split-detail-body kk-stack">
-                <Skeleton style={{ width: '60%', height: 22 }} />
-                <Skeleton style={{ width: '100%', height: 180 }} />
-                <Skeleton style={{ width: '100%', height: 84 }} />
+                <Skeleton style={{ width: '60%', height: '1.375rem' }} />
+                <Skeleton style={{ width: '100%', height: '11.25rem' }} />
+                <Skeleton style={{ width: '100%', height: '5.25rem' }} />
               </div>
             </aside>
           </div>
@@ -519,12 +519,12 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
           <div className="kk-list" data-testid="history-list-loading">
             {[0, 1, 2, 3].map((idx) => (
               <div key={idx} className="kk-list-row">
-                <Skeleton style={{ width: 92, height: 60 }} />
+                <Skeleton style={{ width: '5.75rem', height: '3.75rem' }} />
                 <div className="kk-bar-spacer kk-stack">
-                  <Skeleton style={{ width: '48%', height: 18 }} />
-                  <Skeleton style={{ width: '72%', height: 14 }} />
+                  <Skeleton style={{ width: '48%', height: '1.125rem' }} />
+                  <Skeleton style={{ width: '72%', height: '0.875rem' }} />
                 </div>
-                <Skeleton style={{ width: 90, height: 22 }} />
+                <Skeleton style={{ width: '5.625rem', height: '1.375rem' }} />
               </div>
             ))}
           </div>
@@ -718,24 +718,24 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
                         <div
                           key={run.id}
                           className="run-row"
-                          style={{ padding: '8px 10px', gap: '6px 10px' }}
+                          style={{ padding: '0.5rem 0.625rem', gap: '0.375rem 0.625rem' }}
                         >
-                          <div className="kk-bar-group" style={{ gap: 6 }}>
-                            <strong className="kk-mono tabular-nums" style={{ fontSize: 12 }}>
+                          <div className="kk-bar-group" style={{ gap: '0.375rem' }}>
+                            <strong className="kk-mono tabular-nums" style={{ fontSize: '0.75rem' }}>
                               #{run.id}
                             </strong>
                             <Badge variant={isDry ? 'warn' : 'brand'}>
                               {isDry ? 'Dry-Run' : '正式'}
                             </Badge>
-                            <span className="kk-health-chip" style={{ padding: '2px 8px', fontSize: 11 }}>
+                            <span className="kk-health-chip" style={{ padding: '0.125rem 0.5rem', fontSize: '0.6875rem' }}>
                               <span className={`kk-health-dot ${stDot}`} aria-hidden="true" />
                               {stText}
                             </span>
-                            <span className="kk-bar-meta tabular-nums" style={{ fontSize: 11.5 }}>
+                            <span className="kk-bar-meta tabular-nums" style={{ fontSize: '0.71875rem' }}>
                               {formatShortTime(run.started_at)} · {formatDuration(run.started_at, run.finished_at)}
                             </span>
                           </div>
-                          <div className="kk-bar-group kk-bar-meta tabular-nums" style={{ gap: 6, fontSize: 11.5 }}>
+                          <div className="kk-bar-group kk-bar-meta tabular-nums" style={{ gap: '0.375rem', fontSize: '0.71875rem' }}>
                             <span>JAV {run.jav_count}</span>
                             <span>/</span>
                             <span>CN {run.cn_count}</span>

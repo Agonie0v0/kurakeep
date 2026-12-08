@@ -493,13 +493,13 @@ export function InboxPage({
       <div
         ref={dockScrollRef}
         className="split-scroll"
-        style={{ padding: '12px 14px' }}
+        style={{ padding: '0.75rem 0.875rem' }}
       >
-        <div className="kk-stack" style={{ gap: 8 }}>
+        <div className="kk-stack" style={{ gap: '0.5rem' }}>
           {dockLogs.length === 0 ? (
             <div
               className="kk-bar-meta"
-              style={{ padding: '20px 8px', textAlign: 'center' }}
+              style={{ padding: '1.25rem 0.5rem', textAlign: 'center' }}
             >
               暂无运行日志
             </div>
@@ -644,7 +644,7 @@ export function InboxPage({
                     </div>
                   </>
                 ) : (
-                  <div className="split-detail-body" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '32px 16px' }}>
+                  <div className="split-detail-body" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '2rem 1rem' }}>
                     <EmptyState compact icon={<Inbox size={20} />} title="选择左侧条目查看刮削预览" />
                   </div>
                 )}
@@ -721,7 +721,7 @@ export function InboxPage({
                     </div>
                   </>
                 ) : (
-                  <div className="split-detail-body" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '32px 16px' }}>
+                  <div className="split-detail-body" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '2rem 1rem' }}>
                     <EmptyState compact icon={<Inbox size={20} />} title="暂无待确认预览条目" />
                   </div>
                 )}

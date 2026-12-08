@@ -160,7 +160,7 @@
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
   .app-bottom-dock {
-  border-radius: 22px;
+  border-radius: 1.375rem;
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
@@ -172,7 +172,7 @@
     .modal-dialog.confirm-dialog,
     .login-dialog
   ) {
-  border-radius: 22px;
+  border-radius: 1.375rem;
 }
 
 @media (max-width: 768px), (hover: none) and (pointer: coarse) {
@@ -234,7 +234,7 @@
   position: relative;
   background: var(--lg-track-surface);
   border: 0;
-  border-radius: 16px;
+  border-radius: 1rem;
   box-shadow: var(--lg-track-shadow);
 }
 
@@ -255,7 +255,7 @@
   top: 0;
   left: 0;
   z-index: 0;
-  border-radius: 11px;
+  border-radius: 0.6875rem;
   pointer-events: none;
   transform-origin: center center;
   will-change: transform, width, height;
@@ -267,7 +267,7 @@
   .app-bottom-dock
   nav
   .nav-glass-pill {
-  border-radius: 16px;
+  border-radius: 1rem;
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
@@ -280,12 +280,12 @@
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
   .app-rail .nav-item {
-  border-radius: 11px;
+  border-radius: 0.6875rem;
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
   .app-bottom-dock .nav-item {
-  border-radius: 16px;
+  border-radius: 1rem;
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
@@ -356,7 +356,7 @@
   background: var(--lg-sheen), var(--lg-surface);
   backdrop-filter: none;
   border: 0;
-  border-radius: 20px;
+  border-radius: 1.25rem;
   box-shadow: var(--lg-shadow-card);
 }
 
@@ -420,8 +420,8 @@
 /* 横向胶囊标签栏 & 分段控件 */
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
   :is(.library-tabs:not(.library-tabs-vertical), .kk-pill-group) {
-  padding: 4px;
-  gap: 4px;
+  padding: 0.25rem;
+  gap: 0.25rem;
   border: 0;
   border-radius: 999px;
   background: var(--lg-track-surface);
@@ -477,7 +477,7 @@
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
   .library-tabs.library-tabs-vertical button {
-  border-radius: 12px;
+  border-radius: 0.75rem;
   border: 0;
 }
 
@@ -639,7 +639,7 @@
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"]) .engine-status-card {
-  border-radius: 12px;
+  border-radius: 0.75rem;
   background: var(--lg-within);
   border: 0;
   box-shadow:

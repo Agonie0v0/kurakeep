@@ -1,10 +1,10 @@
 /* KuraKeep 设计系统基础 Token 与全局变量 */
 :root {
-  --radius-card: 14px;
-  --radius-panel: 12px;
-  --radius-control: 9px;
-  --row-py: 10px;
-  --container-max: 1280px;
+  --radius-card: 0.875rem;
+  --radius-panel: 0.75rem;
+  --radius-control: 0.5625rem;
+  --row-py: 0.625rem;
+  --container-max: 80rem;
   --on-accent: #ffffff;
   --amber-soft: color-mix(in srgb, var(--amber) 12%, transparent);
   --danger-soft: color-mix(in srgb, var(--danger) 11%, transparent);
@@ -51,11 +51,11 @@
 }
 
 :root[data-density="compact"] {
-  --radius-card: 14px;
-  --radius-panel: 12px;
-  --radius-control: 8px;
-  --row-py: 7px;
-  --container-max: 1360px;
+  --radius-card: 0.875rem;
+  --radius-panel: 0.75rem;
+  --radius-control: 0.5rem;
+  --row-py: 0.4375rem;
+  --container-max: 85rem;
 }
 
 *,
@@ -67,10 +67,29 @@
 }
 
 html {
+  font-size: 16px;
   background-color: var(--bg);
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+@media (min-width: 1760px) {
+  html {
+    font-size: 17px;
+  }
+}
+
+@media (min-width: 2100px) {
+  html {
+    font-size: 18.5px;
+  }
+}
+
+@media (min-width: 2450px) {
+  html {
+    font-size: 20px;
+  }
 }
 
 body {
@@ -79,7 +98,7 @@ body {
   background: var(--bg);
   color: var(--ink);
   font:
-    13.5px/1.6 "Inter",
+    0.84375rem/1.6 "Inter",
     -apple-system,
     BlinkMacSystemFont,
     "Segoe UI Variable",
@@ -133,9 +152,9 @@ textarea {
 }
 
 input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  border-radius: 5px;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 0.3125rem;
   accent-color: var(--accent);
   cursor: pointer;
 }
@@ -162,15 +181,15 @@ input[type="checkbox"] {
 }
 
 svg {
-  width: 17px;
-  height: 17px;
+  width: 1.0625rem;
+  height: 1.0625rem;
   flex: none;
   stroke-width: 1.8;
 }
 
 a {
   color: var(--accent);
-  text-underline-offset: 4px;
+  text-underline-offset: 0.25rem;
 }
 
 h1,
@@ -181,15 +200,15 @@ p {
 }
 
 h1 {
-  font-size: 21px;
+  font-size: 1.3125rem;
   line-height: 1.3;
   letter-spacing: -0.025em;
   font-weight: 700;
-  margin-bottom: 2px;
+  margin-bottom: 0.125rem;
 }
 
 h2 {
-  font-size: 16.5px;
+  font-size: 1.03125rem;
   font-weight: 650;
   letter-spacing: -0.015em;
 }
