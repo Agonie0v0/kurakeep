@@ -4,7 +4,6 @@ import {
 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, EmptyState, IconChip, SectionCard, Toggle } from '../../components/ui';
-import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { api } from '../../lib/api';
 import type { RouteMode, SandboxResultItem } from '../../types/api';
 
@@ -32,7 +31,6 @@ const QUICK_CHIPS: ReadonlyArray<{ label: string; value: string; replace?: boole
 
 export function SandboxTestTab() {
   const toast = useToast();
-  const isDesktop = useMediaQuery('(min-width: 1024px)');
   const [rawInputs, setRawInputs] = useState(SAMPLE_INPUTS);
   const [routeMode, setRouteMode] = useState<RouteMode>('mixed');
   const [liveScrape, setLiveScrape] = useState(false);
@@ -71,8 +69,7 @@ export function SandboxTestTab() {
 
   return (
     <div
-      className="kk-split-2"
-      style={isDesktop ? { gridTemplateRows: 'minmax(0, 1fr)' } : undefined}
+      className="sandbox-split-test"
       role="tabpanel"
       id="sandbox-rules-panel-sandbox"
       aria-labelledby="sandbox-rules-tab-sandbox"
@@ -148,71 +145,73 @@ export function SandboxTestTab() {
         {results.length === 0 ? (
           <EmptyState compact icon={<FlaskConical size={20} />} title="等待运行测试" />
         ) : (
-          <div className="kk-stack" data-testid="sandbox-results-list">
-            {results.map((r, idx) => {
-              const isJav = (r.media_type || r.type || 'cn').toLowerCase() === 'jav';
-              const num = r.number || r.jav_number || '';
-              const suffixUpper = (r.suffix || '').toUpperCase();
-              const hasChineseSub = Boolean(r.has_chinese_sub) || suffixUpper.includes('C');
-              const isUncensored = Boolean(r.is_uncensored) || suffixUpper.includes('U');
-              const part = r.part || r.part_label || '';
-              const scrapedTitle = r.scraped_title || r.movie?.title || '';
-              const cleanTitle = r.clean_title || r.title || '';
-              const actors = r.actors ?? r.movie?.actors ?? [];
-              const provider = r.provider || r.movie?.provider || '';
-              const finalPath = r.target_path || [r.target_dir, r.target_file].filter(Boolean).join('/');
-              const errMsg = r.scrape_error || r.error || r.message;
+          <div className="sandbox-results-scroll">
+            <div className="kk-stack" data-testid="sandbox-results-list">
+              {results.map((r, idx) => {
+                const isJav = (r.media_type || r.type || 'cn').toLowerCase() === 'jav';
+                const num = r.number || r.jav_number || '';
+                const suffixUpper = (r.suffix || '').toUpperCase();
+                const hasChineseSub = Boolean(r.has_chinese_sub) || suffixUpper.includes('C');
+                const isUncensored = Boolean(r.is_uncensored) || suffixUpper.includes('U');
+                const part = r.part || r.part_label || '';
+                const scrapedTitle = r.scraped_title || r.movie?.title || '';
+                const cleanTitle = r.clean_title || r.title || '';
+                const actors = r.actors ?? r.movie?.actors ?? [];
+                const provider = r.provider || r.movie?.provider || '';
+                const finalPath = r.target_path || [r.target_dir, r.target_file].filter(Boolean).join('/');
+                const errMsg = r.scrape_error || r.error || r.message;
 
-              return (
-                <div key={`${r.input}-${idx}`} className="sandbox-flow-card">
-                  <div className="kk-bar">
-                    <div className="kk-bar-group">
-                      <Badge variant={isJav ? 'coral-solid' : 'brand-solid'}>{isJav ? '日区' : '国产'}</Badge>
-                      {num ? <Badge variant="coral">{num}</Badge> : null}
-                      {provider ? <Badge variant="brand">{provider}</Badge> : null}
-                      {r.confidence ? <Badge variant="neutral">{r.confidence}</Badge> : null}
-                      <strong className="kk-truncate">{scrapedTitle || cleanTitle || '—'}</strong>
+                return (
+                  <div key={`${r.input}-${idx}`} className="sandbox-flow-card">
+                    <div className="kk-bar">
+                      <div className="kk-bar-group">
+                        <Badge variant={isJav ? 'coral-solid' : 'brand-solid'}>{isJav ? '日区' : '国产'}</Badge>
+                        {num ? <Badge variant="coral">{num}</Badge> : null}
+                        {provider ? <Badge variant="brand">{provider}</Badge> : null}
+                        {r.confidence ? <Badge variant="neutral">{r.confidence}</Badge> : null}
+                        <strong className="kk-truncate">{scrapedTitle || cleanTitle || '—'}</strong>
+                      </div>
+
+                      <div className="kk-bar-group">
+                        {hasChineseSub ? <Badge variant="ok">中字</Badge> : null}
+                        {isUncensored ? <Badge variant="warn">无码</Badge> : null}
+                        {part ? <Badge variant="info">分片 {part}</Badge> : null}
+                      </div>
                     </div>
 
-                    <div className="kk-bar-group">
-                      {hasChineseSub ? <Badge variant="ok">中字</Badge> : null}
-                      {isUncensored ? <Badge variant="warn">无码</Badge> : null}
-                      {part ? <Badge variant="info">分片 {part}</Badge> : null}
-                    </div>
+                    <div className="kk-mono kk-bar-meta kk-truncate" title={r.input}>{r.input}</div>
+
+                    {actors.length > 0 ? (
+                      <div className="kk-bar-meta">演员：{actors.join('、')}</div>
+                    ) : null}
+
+                    {finalPath ? (
+                      <div className="sandbox-flow-arrow">
+                        <CornerDownRight size={14} aria-hidden="true" />
+                        <FolderOutput size={14} aria-hidden="true" />
+                        <span className="kk-mono">
+                          {r.target_dir && r.target_file ? (
+                            <>
+                              <span className="muted">{r.target_dir}/</span>
+                              <strong>{r.target_file}</strong>
+                            </>
+                          ) : (
+                            finalPath
+                          )}
+                        </span>
+                      </div>
+                    ) : null}
+
+                    {errMsg ? (
+                      <div className="kk-bar-group kk-bar-meta">
+                        <AlertTriangle size={13} aria-hidden="true" />
+                        <span>{errMsg}</span>
+                      </div>
+                    ) : null}
                   </div>
-
-                  <div className="kk-mono kk-bar-meta kk-truncate" title={r.input}>{r.input}</div>
-
-                  {actors.length > 0 ? (
-                    <div className="kk-bar-meta">演员：{actors.join('、')}</div>
-                  ) : null}
-
-                  {finalPath ? (
-                    <div className="sandbox-flow-arrow">
-                      <CornerDownRight size={14} aria-hidden="true" />
-                      <FolderOutput size={14} aria-hidden="true" />
-                      <span className="kk-mono">
-                        {r.target_dir && r.target_file ? (
-                          <>
-                            <span className="muted">{r.target_dir}/</span>
-                            <strong>{r.target_file}</strong>
-                          </>
-                        ) : (
-                          finalPath
-                        )}
-                      </span>
-                    </div>
-                  ) : null}
-
-                  {errMsg ? (
-                    <div className="kk-bar-group kk-bar-meta">
-                      <AlertTriangle size={13} aria-hidden="true" />
-                      <span>{errMsg}</span>
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
         )}
       </SectionCard>

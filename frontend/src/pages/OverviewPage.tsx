@@ -4,11 +4,13 @@ import {
   ArrowRight,
   Clock,
   Film,
+  FlaskConical,
   FolderCheck,
   HardDrive,
   Inbox,
   Play,
   RefreshCw,
+  ScrollText,
   Server,
   Sparkles,
   Square,
@@ -135,7 +137,7 @@ export function OverviewPage({
 
   if (loading && !data) {
     return (
-      <div className="view is-full-height" data-testid="overview-page">
+      <div className="view" data-testid="overview-page">
         <div className="overview-top-grid">
           <Skeleton style={{ height: 152, borderRadius: 18 }} />
           <div className="overview-health-row">
@@ -152,8 +154,8 @@ export function OverviewPage({
           <Skeleton style={{ height: 108, borderRadius: 16 }} />
         </div>
         <div className="overview-bottom-grid">
-          <Skeleton style={{ minHeight: 280, height: '100%', borderRadius: 16 }} />
-          <Skeleton style={{ minHeight: 280, height: '100%', borderRadius: 16 }} />
+          <Skeleton style={{ height: 340, borderRadius: 16 }} />
+          <Skeleton style={{ height: 340, borderRadius: 16 }} />
         </div>
       </div>
     );
@@ -230,13 +232,40 @@ export function OverviewPage({
       ? '已开启'
       : '手动模式';
 
-  const ingestedBase = Math.max(1, totals.total_ingested);
   const reviewBase = Math.max(1, totals.total_ingested + totals.pending_review);
   const junkBase = Math.max(1, totals.total_ingested + totals.deleted_junk);
-  const recentItems = (data?.recent ?? []).slice(0, 8);
+  const javPct =
+    totals.total_ingested > 0
+      ? Math.min(100, Math.round((totals.jav_ingested / totals.total_ingested) * 100))
+      : 0;
+  const cnPct =
+    totals.total_ingested > 0
+      ? Math.min(100, Math.round((totals.cn_ingested / totals.total_ingested) * 100))
+      : 0;
+  const reviewPct =
+    totals.pending_review > 0
+      ? Math.min(100, Math.round((totals.pending_review / reviewBase) * 100))
+      : 0;
+  const recentItems = (data?.recent ?? []).slice(0, 6);
+
+  const daily14d = (data?.daily_14d ?? []).slice(-14);
+  const dailyTotals = daily14d.map(
+    (d) =>
+      Math.max(0, d.jav || 0) +
+      Math.max(0, d.cn || 0) +
+      Math.max(0, d.review || 0),
+  );
+  const sum14d = dailyTotals.reduce((acc, n) => acc + n, 0);
+  const activeDays = dailyTotals.filter((n) => n > 0).length;
+  const peakDay = dailyTotals.length > 0 ? Math.max(...dailyTotals) : 0;
+
+  const mixTotal = totals.jav_ingested + totals.cn_ingested + totals.pending_review;
+  const mixJavPct = mixTotal > 0 ? (totals.jav_ingested / mixTotal) * 100 : 0;
+  const mixCnPct = mixTotal > 0 ? (totals.cn_ingested / mixTotal) * 100 : 0;
+  const mixReviewPct = mixTotal > 0 ? (totals.pending_review / mixTotal) * 100 : 0;
 
   return (
-    <div className="view is-full-height" data-testid="overview-page">
+    <div className="view" data-testid="overview-page">
       {/* 1. 顶部 12 栅格：左 7fr 引擎控制台 + 右 5fr 三项健康状态 */}
       <div className="overview-top-grid">
         <section className="bento-hero" aria-label="整理引擎控制台">
@@ -446,14 +475,15 @@ export function OverviewPage({
           </div>
           <div className="bento-tile-value tabular-nums">{totals.jav_ingested}</div>
           <div className="bento-tile-foot">
-            <div className="bento-meter">
+            <div className="bento-meter" style={{ flex: 1 }}>
               <div
                 className="bento-meter-fill is-coral"
                 style={{
-                  width: `${totals.jav_ingested > 0 ? Math.max(8, Math.round((totals.jav_ingested / ingestedBase) * 100)) : 0}%`,
+                  width: `${totals.jav_ingested > 0 ? Math.max(8, javPct) : 0}%`,
                 }}
               />
             </div>
+            <span className="bento-tile-pct">{javPct}%</span>
           </div>
         </div>
 
@@ -464,14 +494,15 @@ export function OverviewPage({
           </div>
           <div className="bento-tile-value tabular-nums">{totals.cn_ingested}</div>
           <div className="bento-tile-foot">
-            <div className="bento-meter">
+            <div className="bento-meter" style={{ flex: 1 }}>
               <div
                 className="bento-meter-fill is-brand"
                 style={{
-                  width: `${totals.cn_ingested > 0 ? Math.max(8, Math.round((totals.cn_ingested / ingestedBase) * 100)) : 0}%`,
+                  width: `${totals.cn_ingested > 0 ? Math.max(8, cnPct) : 0}%`,
                 }}
               />
             </div>
+            <span className="bento-tile-pct">{cnPct}%</span>
           </div>
         </div>
 
@@ -490,10 +521,11 @@ export function OverviewPage({
               <div
                 className="bento-meter-fill is-warn"
                 style={{
-                  width: `${totals.pending_review > 0 ? Math.max(12, Math.round((totals.pending_review / reviewBase) * 100)) : 0}%`,
+                  width: `${totals.pending_review > 0 ? Math.max(12, reviewPct) : 0}%`,
                 }}
               />
             </div>
+            <span className="bento-tile-pct">{reviewPct}%</span>
             <ArrowRight size={12} aria-hidden="true" />
           </div>
         </button>
@@ -517,11 +549,18 @@ export function OverviewPage({
         </div>
       </section>
 
-      {/* 3. 底部铺满剩余视口：7fr 14 天走势 + 5fr 最近入库动态 */}
+      {/* 3. 底部黄金比例：14 天走势 + 最近入库动态与快捷入口 */}
       <section className="overview-bottom-grid" aria-label="入库趋势与最近动态">
         <div className="bento-tile" style={{ minHeight: 0 }}>
-          <div className="bento-tile-head">
-            <h3>14 天入库走势</h3>
+          <div className="bento-tile-head" style={{ flexWrap: 'wrap', gap: '8px 12px' }}>
+            <div className="kk-bar-group" style={{ gap: 10 }}>
+              <h3>14 天入库走势</h3>
+              <div className="chart-summary-pills" aria-label="14 天汇总">
+                <span className="chart-summary-pill">14天合计 {sum14d}</span>
+                <span className="chart-summary-pill">活跃 {activeDays} 天</span>
+                <span className="chart-summary-pill">峰值 {peakDay}</span>
+              </div>
+            </div>
             <div className="chart-legend" aria-label="图例">
               <span className="chart-legend-item">
                 <span className="chart-legend-dot is-jav" aria-hidden="true" />
@@ -537,7 +576,7 @@ export function OverviewPage({
               </span>
             </div>
           </div>
-          <Chart14d items={data?.daily_14d ?? []} />
+          <Chart14d items={daily14d} />
         </div>
 
         <div className="bento-tile" style={{ minHeight: 0 }}>
@@ -554,7 +593,7 @@ export function OverviewPage({
           </div>
 
           {recentItems.length === 0 ? (
-            <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <div className="overview-recent-empty">
               <EmptyState
                 compact
                 icon={<Film size={18} />}
@@ -567,10 +606,7 @@ export function OverviewPage({
               />
             </div>
           ) : (
-            <div
-              className="bento-recent-list"
-              style={{ flex: 1, minHeight: 0, overflowY: 'auto', alignContent: 'start' }}
-            >
+            <div className="overview-recent-list">
               {recentItems.map((item) => {
                 const isJav = item.media_type === 'jav';
                 const isDry = isTruthyFlag(item.dry_run);
@@ -624,6 +660,78 @@ export function OverviewPage({
               })}
             </div>
           )}
+
+          <div className="overview-quick-footer">
+            <div className="kk-stack" style={{ gap: 6 }}>
+              <div className="overview-mix-legend">
+                <span className="chart-legend-item">
+                  <span className="chart-legend-dot is-jav" aria-hidden="true" />
+                  日区 {totals.jav_ingested}
+                </span>
+                <span className="chart-legend-item">
+                  <span className="chart-legend-dot is-cn" aria-hidden="true" />
+                  国产 {totals.cn_ingested}
+                </span>
+                <span className="chart-legend-item">
+                  <span className="chart-legend-dot is-review" aria-hidden="true" />
+                  待确认 {totals.pending_review}
+                </span>
+              </div>
+              <div className="overview-mix-track" aria-hidden="true">
+                {mixTotal > 0 ? (
+                  <>
+                    {totals.jav_ingested > 0 ? (
+                      <span className="overview-mix-seg is-jav" style={{ width: `${mixJavPct}%` }} />
+                    ) : null}
+                    {totals.cn_ingested > 0 ? (
+                      <span className="overview-mix-seg is-cn" style={{ width: `${mixCnPct}%` }} />
+                    ) : null}
+                    {totals.pending_review > 0 ? (
+                      <span className="overview-mix-seg is-review" style={{ width: `${mixReviewPct}%` }} />
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="overview-quick-actions">
+              <button
+                type="button"
+                className="overview-quick-btn"
+                onClick={() => onNavigate('inbox')}
+              >
+                <span className="kk-bar-group" style={{ gap: 6, minWidth: 0, flexWrap: 'nowrap' }}>
+                  <Inbox size={14} aria-hidden="true" />
+                  <span className="kk-truncate">待整理</span>
+                </span>
+                <Badge variant={totals.pending_review > 0 ? 'warn' : 'neutral'} className="tabular-nums">
+                  {totals.pending_review}
+                </Badge>
+              </button>
+              <button
+                type="button"
+                className="overview-quick-btn"
+                onClick={() => onNavigate('sandbox')}
+              >
+                <span className="kk-bar-group" style={{ gap: 6, minWidth: 0, flexWrap: 'nowrap' }}>
+                  <FlaskConical size={14} aria-hidden="true" />
+                  <span className="kk-truncate">规则沙盒</span>
+                </span>
+                <ArrowRight size={13} className="muted" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="overview-quick-btn"
+                onClick={() => onNavigate('logs')}
+              >
+                <span className="kk-bar-group" style={{ gap: 6, minWidth: 0, flexWrap: 'nowrap' }}>
+                  <ScrollText size={14} aria-hidden="true" />
+                  <span className="kk-truncate">运行日志</span>
+                </span>
+                <ArrowRight size={13} className="muted" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
         </div>
       </section>
     </div>
@@ -631,9 +739,16 @@ export function OverviewPage({
 }
 
 function Chart14d({ items }: { items: DailyStat[] }) {
+  function niceScaleMax(rawMax: number): number {
+    if (rawMax <= 4) return 4;
+    if (rawMax <= 8) return 8;
+    if (rawMax <= 10) return 10;
+    return Math.ceil(rawMax / 4) * 4;
+  }
+
   if (!items || items.length === 0) {
     return (
-      <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <div className="overview-recent-empty" style={{ flex: 1 }}>
         <EmptyState
           compact
           icon={<Film size={18} />}
@@ -644,8 +759,8 @@ function Chart14d({ items }: { items: DailyStat[] }) {
   }
 
   const series = items.slice(-14);
-  const maxVal = Math.max(
-    1,
+  const rawMax = Math.max(
+    0,
     ...series.map(
       (d) =>
         Math.max(0, d.jav || 0) +
@@ -653,73 +768,78 @@ function Chart14d({ items }: { items: DailyStat[] }) {
         Math.max(0, d.review || 0),
     ),
   );
+  const scaleMax = niceScaleMax(rawMax);
+  const yTicks = [scaleMax, Math.round(scaleMax / 2), 0];
 
   return (
     <div
       className="chart-14d"
       role="img"
       aria-label="14 天入库走势柱状图"
-      style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}
     >
-      <div
-        className="chart-plot"
-        style={{
-          flex: 1,
-          minHeight: 180,
-          height: 'auto',
-          gridTemplateRows: 'minmax(0, 1fr)',
-          alignItems: 'stretch',
-        }}
-      >
-        {series.map((day) => {
-          const jav = Math.max(0, day.jav || 0);
-          const cn = Math.max(0, day.cn || 0);
-          const review = Math.max(0, day.review || 0);
-          const total = jav + cn + review;
-          const shortDate = formatShortDate(day.date);
+      <div className="chart-14d-frame">
+        <div className="chart-yaxis" aria-hidden="true">
+          {yTicks.map((tick, idx) => (
+            <span key={`${idx}-${tick}`}>{tick}</span>
+          ))}
+        </div>
+        <div className="chart-plot">
+          {series.map((day) => {
+            const jav = Math.max(0, day.jav || 0);
+            const cn = Math.max(0, day.cn || 0);
+            const review = Math.max(0, day.review || 0);
+            const total = jav + cn + review;
+            const shortDate = formatShortDate(day.date);
 
-          return (
-            <div
-              key={day.date}
-              className="chart-col"
-              title={`${shortDate} · 日区 ${jav} · 国产 ${cn} · 待确认 ${review}`}
-            >
-              <div className="chart-bars">
-                {total === 0 ? (
-                  <span className="chart-empty-bar" aria-hidden="true" />
-                ) : (
-                  <>
-                    {review > 0 ? (
-                      <span
-                        className="chart-seg is-review"
-                        style={{
-                          height: `${Math.round((review / maxVal) * 100)}%`,
-                        }}
-                      />
-                    ) : null}
-                    {cn > 0 ? (
-                      <span
-                        className="chart-seg is-cn"
-                        style={{
-                          height: `${Math.round((cn / maxVal) * 100)}%`,
-                        }}
-                      />
-                    ) : null}
-                    {jav > 0 ? (
-                      <span
-                        className="chart-seg is-jav"
-                        style={{
-                          height: `${Math.round((jav / maxVal) * 100)}%`,
-                        }}
-                      />
-                    ) : null}
-                  </>
-                )}
+            return (
+              <div
+                key={day.date}
+                className="chart-col"
+                title={`${shortDate} · 日区 ${jav} · 国产 ${cn} · 待确认 ${review}`}
+              >
+                <span className="chart-bar-val">
+                  {total > 0 ? total : '\u00A0'}
+                </span>
+                <div className="chart-bars">
+                  {total === 0 ? (
+                    <span className="chart-empty-bar" aria-hidden="true" />
+                  ) : (
+                    <>
+                      {review > 0 ? (
+                        <span
+                          className="chart-seg is-review"
+                          style={{
+                            height: `${(review / scaleMax) * 100}%`,
+                            minHeight: 3,
+                          }}
+                        />
+                      ) : null}
+                      {cn > 0 ? (
+                        <span
+                          className="chart-seg is-cn"
+                          style={{
+                            height: `${(cn / scaleMax) * 100}%`,
+                            minHeight: 3,
+                          }}
+                        />
+                      ) : null}
+                      {jav > 0 ? (
+                        <span
+                          className="chart-seg is-jav"
+                          style={{
+                            height: `${(jav / scaleMax) * 100}%`,
+                            minHeight: 3,
+                          }}
+                        />
+                      ) : null}
+                    </>
+                  )}
+                </div>
+                <span className="chart-date tabular-nums">{shortDate}</span>
               </div>
-              <span className="chart-date tabular-nums">{shortDate}</span>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
     </div>
   );

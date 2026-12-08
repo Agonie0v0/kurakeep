@@ -41,11 +41,7 @@ export function InboxSourceBoard({
   if (inboxes.length === 0) return null;
 
   return (
-    <section
-      className="inbox-source-grid"
-      aria-label="收件箱来源看板"
-      style={{ flexShrink: 0 }}
-    >
+    <section className="inbox-source-grid" aria-label="收件箱来源看板">
       {inboxes.map((box, idx) => {
         const clickableRoute = isRouteFilter(box.route) ? box.route : null;
         const isActive = clickableRoute !== null && routeFilter === clickableRoute;

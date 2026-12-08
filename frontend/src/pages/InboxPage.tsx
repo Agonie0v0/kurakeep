@@ -293,9 +293,6 @@ export function InboxPage({ onNavigate, onPendingCountChange, status }: InboxPag
   }
 
   const isDismissConfirm = confirmState?.kind === 'inbox-dismiss' || confirmState?.kind === 'review-dismiss-one';
-  const splitPanelStyle = isWideSplit
-    ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' as const, gap: 12 }
-    : { gap: 12 };
 
   const browseListProps = {
     loading: browse.browseLoading,
@@ -369,7 +366,7 @@ export function InboxPage({ onNavigate, onPendingCountChange, status }: InboxPag
   };
 
   return (
-    <div className="view is-full-height" data-testid="inbox-page">
+    <div className="view" data-testid="inbox-page">
       <InboxToolbar
         activeTab={activeTab} onTabChange={setActiveTab} pendingCount={pendingCount}
         routeFilter={browse.routeFilter} onRouteFilterChange={browse.setRouteFilter}
@@ -390,8 +387,7 @@ export function InboxPage({ onNavigate, onPendingCountChange, status }: InboxPag
           id="inbox-workspace-panel-browse"
           role="tabpanel"
           aria-labelledby="inbox-workspace-tab-browse"
-          className={isWideSplit ? undefined : 'kk-stack'}
-          style={splitPanelStyle}
+          className="kk-stack"
         >
           {browse.inboxData?.configured && browse.inboxData.inboxes.length > 0 ? (
             <InboxSourceBoard
@@ -402,7 +398,7 @@ export function InboxPage({ onNavigate, onPendingCountChange, status }: InboxPag
           ) : null}
 
           {isWideSplit ? (
-            <div className="split-workbench">
+            <div className="split-workbench split-workbench--inbox">
               <div className="split-list">
                 <div className="split-scroll">
                   <InboxBrowseList
@@ -428,7 +424,7 @@ export function InboxPage({ onNavigate, onPendingCountChange, status }: InboxPag
                           {activeBrowseEntry.source_name}
                         </strong>
                       </div>
-                      <div className="kk-bar-group" style={{ flexShrink: 0 }}>
+                      <div className="kk-bar-group" style={{ flexShrink: 0, flexWrap: 'nowrap' }}>
                         <Badge variant={routeBadgeVariant(activeBrowseEntry.route_hint)}>
                           {routeShortLabel(activeBrowseEntry.route_hint)}
                         </Badge>
@@ -472,7 +468,7 @@ export function InboxPage({ onNavigate, onPendingCountChange, status }: InboxPag
                     </div>
                   </>
                 ) : (
-                  <div className="split-detail-body" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <div className="split-detail-body" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '32px 16px' }}>
                     <EmptyState compact icon={<Inbox size={20} />} title="选择左侧条目查看刮削预览" />
                   </div>
                 )}
@@ -487,10 +483,10 @@ export function InboxPage({ onNavigate, onPendingCountChange, status }: InboxPag
           id="inbox-workspace-panel-queue"
           role="tabpanel"
           aria-labelledby="inbox-workspace-tab-queue"
-          style={splitPanelStyle}
+          className="kk-stack"
         >
           {isWideSplit ? (
-            <div className="split-workbench">
+            <div className="split-workbench split-workbench--inbox">
               <div className="split-list">
                 <div className="split-scroll">
                   <ReviewQueueList
@@ -519,7 +515,7 @@ export function InboxPage({ onNavigate, onPendingCountChange, status }: InboxPag
                           {activeReviewItem.source_name}
                         </strong>
                       </div>
-                      <div className="kk-bar-group" style={{ flexShrink: 0 }}>
+                      <div className="kk-bar-group" style={{ flexShrink: 0, flexWrap: 'nowrap' }}>
                         <Badge variant={routeBadgeVariant(activeReviewItem.route_hint)}>
                           {routeShortLabel(activeReviewItem.route_hint)}
                         </Badge>
@@ -546,7 +542,7 @@ export function InboxPage({ onNavigate, onPendingCountChange, status }: InboxPag
                     </div>
                   </>
                 ) : (
-                  <div className="split-detail-body" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <div className="split-detail-body" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '32px 16px' }}>
                     <EmptyState compact icon={<Inbox size={20} />} title="暂无待确认预览条目" />
                   </div>
                 )}

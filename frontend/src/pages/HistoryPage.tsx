@@ -156,7 +156,7 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
     total_ingested: 0, jav_ingested: 0, cn_ingested: 0, pending_review: 0, deleted_junk: 0,
   };
   const series = (dashboard?.daily_14d ?? []).slice(-14);
-  const maxDay = Math.max(1, ...series.map((d) => Math.max(0, d.jav || 0) + Math.max(0, d.cn || 0)));
+  const maxDay = Math.max(4, ...series.map((d) => Math.max(0, d.jav || 0) + Math.max(0, d.cn || 0)));
 
   const ingestedBase = Math.max(1, totals.total_ingested);
   const reviewBase = Math.max(1, totals.total_ingested + totals.pending_review);
@@ -281,7 +281,7 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
   );
 
   return (
-    <div className="view is-full-height" data-testid="history-page">
+    <div className="view" data-testid="history-page">
       <section className="history-kpi-grid" data-testid="history-stat-strip" aria-label="入库统计摘要">
         {kpiCards.map((card) => {
           const inner = (
@@ -545,13 +545,13 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
             {activeSelected ? (
               <>
                 <header className="split-detail-head">
-                  <div className="kk-bar-group" style={{ minWidth: 0, flexWrap: 'nowrap' }}>
-                    <span className="kk-bar-meta tabular-nums">#{activeSelected.id}</span>
+                  <div className="kk-bar-group" style={{ minWidth: 0, flex: '1 1 auto', flexWrap: 'nowrap' }}>
+                    <span className="kk-bar-meta tabular-nums" style={{ flexShrink: 0 }}>#{activeSelected.id}</span>
                     <strong className="kk-truncate" title={activeSelected.jav_title || activeSelected.original_name}>
                       {activeSelected.jav_title || activeSelected.original_name}
                     </strong>
                   </div>
-                  <div className="kk-bar-group">
+                  <div className="kk-bar-group" style={{ flexShrink: 0, flexWrap: 'nowrap' }}>
                     <Badge variant={activeSelected.media_type === 'jav' ? 'coral-solid' : 'brand-solid'}>
                       {activeSelected.media_type === 'jav' ? '日区' : '国产'}
                     </Badge>
@@ -561,7 +561,7 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
                   </div>
                 </header>
                 <div className="split-detail-body">
-                  <HistoryDetailContent item={activeSelected} onItemUpdated={handleItemUpdated} />
+                  <HistoryDetailContent item={activeSelected} onItemUpdated={handleItemUpdated} inInspector />
                 </div>
               </>
             ) : (

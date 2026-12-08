@@ -176,12 +176,21 @@ export function AppShell({
                     aria-hidden="true"
                   />
                   {!collapsed ? (
-                    <>
-                      <span className="engine-status-text">{statusLabel}</span>
-                      {backendTag ? (
-                        <span className="engine-status-meta">{backendTag}</span>
-                      ) : null}
-                    </>
+                    <div className="engine-status-stack">
+                      <div className="engine-status-row">
+                        <span className="engine-status-text">{statusLabel}</span>
+                        {backendTag ? (
+                          <span className="engine-status-meta">{backendTag}</span>
+                        ) : null}
+                      </div>
+                      <div className="engine-status-sub tabular-nums">
+                        {pendingCount > 0
+                          ? `待整理 ${pendingCount}`
+                          : sseConnected
+                            ? 'SSE 在线'
+                            : '轮询同步'}
+                      </div>
+                    </div>
                   ) : null}
                 </button>
 

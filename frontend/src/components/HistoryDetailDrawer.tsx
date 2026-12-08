@@ -16,6 +16,7 @@ export interface HistoryDetailContentProps {
   item: HistoryItem;
   onItemUpdated?: (updated: HistoryItem) => void;
   testId?: string;
+  inInspector?: boolean;
 }
 
 export interface HistoryDetailDrawerProps {
@@ -31,7 +32,12 @@ function actionBadgeVariant(action: string): 'ok' | 'danger' | 'warn' | 'neutral
   return 'neutral';
 }
 
-export function HistoryDetailContent({ item, onItemUpdated, testId }: HistoryDetailContentProps) {
+export function HistoryDetailContent({
+  item,
+  onItemUpdated,
+  testId,
+  inInspector = false,
+}: HistoryDetailContentProps) {
   const toast = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const activeItemIdRef = useRef(item.id);
@@ -128,11 +134,17 @@ export function HistoryDetailContent({ item, onItemUpdated, testId }: HistoryDet
   return (
     <div className="kk-stack" data-testid={testId}>
       <div className="kk-bar-group">
-        <span className="kk-bar-meta tabular-nums">#{item.id} · {formatTimestamp(item.ts)}</span>
-        <Badge variant={item.media_type === 'jav' ? 'coral-solid' : 'brand-solid'}>
-          {item.media_type === 'jav' ? '日区' : '国产'}
-        </Badge>
-        <Badge variant={actionBadgeVariant(item.action)}>{actionLabel(item.action)}</Badge>
+        <span className="kk-bar-meta tabular-nums">
+          {inInspector ? formatTimestamp(item.ts) : `#${item.id} · ${formatTimestamp(item.ts)}`}
+        </span>
+        {!inInspector ? (
+          <>
+            <Badge variant={item.media_type === 'jav' ? 'coral-solid' : 'brand-solid'}>
+              {item.media_type === 'jav' ? '日区' : '国产'}
+            </Badge>
+            <Badge variant={actionBadgeVariant(item.action)}>{actionLabel(item.action)}</Badge>
+          </>
+        ) : null}
         <Badge variant={isDry ? 'warn' : 'ok'}>{isDry ? '干跑' : '正式'}</Badge>
         {item.jav_number ? <Badge variant="coral">{item.jav_number}</Badge> : null}
         {item.jav_suffix ? <Badge variant="neutral">{item.jav_suffix}</Badge> : null}
@@ -142,16 +154,18 @@ export function HistoryDetailContent({ item, onItemUpdated, testId }: HistoryDet
       </div>
 
       {item.media_type === 'jav' && (item.jav_title || item.jav_provider) ? (
-        <div className="kk-card-subtle kk-section-body inbox-preview-head">
-          <CoverThumb
-            provider={item.jav_provider}
-            movieId={item.jav_id}
-            kind="thumb"
-            alt={item.jav_title || item.original_name}
-            fallbackLabel={item.jav_number || 'JAV'}
-          />
-          <div className="kk-list-main">
-            <strong>{item.jav_title || item.original_name}</strong>
+        <div className="kk-card-subtle detail-hero-card">
+          <div className="detail-hero-media">
+            <CoverThumb
+              provider={item.jav_provider}
+              movieId={item.jav_id}
+              kind="thumb"
+              alt={item.jav_title || item.original_name}
+              fallbackLabel={item.jav_number || 'JAV'}
+            />
+          </div>
+          <div className="kk-list-main" style={{ gap: 6 }}>
+            <strong style={{ overflowWrap: 'anywhere' }}>{item.jav_title || item.original_name}</strong>
             {actors.length > 0 ? <span className="muted">演员：{actors.join('、')}</span> : null}
             {item.jav_provider ? (
               <div className="kk-bar-group">
@@ -173,14 +187,18 @@ export function HistoryDetailContent({ item, onItemUpdated, testId }: HistoryDet
             <Badge variant={item.cover_file ? 'ok' : 'neutral'}>{coverSourceLabel(item.cover_source)}</Badge>
           </div>
 
-          <div className="inbox-preview-head">
-            <CoverThumb
-              src={item.cover_file ? buildCnCoverUrl(item.id, coverBust ? `${item.cover_file}-${coverBust}` : item.cover_file) : null}
-              alt={item.jav_title || item.original_name}
-              fallbackLabel={item.jav_number || 'CN'}
-            />
+          <div className="detail-hero-card" style={{ padding: 0, border: 0, background: 'transparent' }}>
+            <div className="detail-hero-media">
+              <CoverThumb
+                src={item.cover_file ? buildCnCoverUrl(item.id, coverBust ? `${item.cover_file}-${coverBust}` : item.cover_file) : null}
+                alt={item.jav_title || item.original_name}
+                fallbackLabel={item.jav_number || 'CN'}
+              />
+            </div>
             <div className="kk-list-main kk-stack">
-              <strong className="kk-truncate">{item.jav_title || item.original_name}</strong>
+              <strong className="kk-truncate" title={item.jav_title || item.original_name}>
+                {item.jav_title || item.original_name}
+              </strong>
 
               {isDry ? (
                 <Badge variant="warn">干跑无实片，仅支持本地/URL</Badge>
@@ -245,30 +263,32 @@ export function HistoryDetailContent({ item, onItemUpdated, testId }: HistoryDet
         ) : null}
       </dl>
 
-      {fileSections.map(({ title, Icon, tone, files, testId: secTestId, isDel }) => (
-        <div key={secTestId} className="kk-stack">
-          <div className="kk-bar">
-            <span className="kk-bar-group">
-              <IconChip icon={<Icon size={14} />} tone={tone} size="sm" />
-              <strong>{title}</strong>
-            </span>
-            <Badge variant={isDel && files.length > 0 ? 'danger' : 'neutral'} className="tabular-nums">
-              {files.length}
-            </Badge>
-          </div>
-          {files.length === 0 ? (
-            <p className="muted">无记录</p>
-          ) : (
-            <div className="kk-file-list" data-testid={secTestId}>
-              {files.map((f, idx) => (
-                <div key={`${f}-${idx}`} className="kk-file-pill">
-                  {isDel ? <Badge variant="danger">清理</Badge> : null} {f}
-                </div>
-              ))}
+      <div className="detail-files-grid">
+        {fileSections.map(({ title, Icon, tone, files, testId: secTestId, isDel }) => (
+          <div key={secTestId} className="kk-stack" style={{ minWidth: 0 }}>
+            <div className="kk-bar">
+              <span className="kk-bar-group">
+                <IconChip icon={<Icon size={14} />} tone={tone} size="sm" />
+                <strong>{title}</strong>
+              </span>
+              <Badge variant={isDel && files.length > 0 ? 'danger' : 'neutral'} className="tabular-nums">
+                {files.length}
+              </Badge>
             </div>
-          )}
-        </div>
-      ))}
+            {files.length === 0 ? (
+              <p className="muted">无记录</p>
+            ) : (
+              <div className="kk-file-list" data-testid={secTestId}>
+                {files.map((f, idx) => (
+                  <div key={`${f}-${idx}`} className="kk-file-pill">
+                    {isDel ? <Badge variant="danger">清理</Badge> : null} {f}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

@@ -47,7 +47,6 @@ export function LogsPage({
   liveLogs, status, sseConnected, onCancelRun, onTriggerRun, initialTab = 'live',
 }: LogsPageProps) {
   const toast = useToast();
-  const isDesktop = useMediaQuery('(min-width: 1024px)');
   const isWideSplit = useMediaQuery('(min-width: 1280px)');
   const [activeTab, setActiveTab] = useState<LogsTab>(initialTab);
   const [dash, setDash] = useState<DashboardResponse | null>(null);
@@ -212,7 +211,6 @@ export function LogsPage({
       role={isWideSplit ? undefined : 'tabpanel'}
       id="logs-panel-live"
       aria-labelledby={isWideSplit ? undefined : 'logs-tab-live'}
-      style={isDesktop && !isWideSplit ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } : undefined}
     >
       {logsError ? <div className="update-alert" role="alert">{logsError}</div> : null}
       <div className="log-heading" aria-hidden="true"><span>时间</span><span>级别</span><span>模块</span><span>批次</span><span>日志内容</span></div>
@@ -223,7 +221,6 @@ export function LogsPage({
         data-testid="logs-list"
         aria-label="运行日志列表"
         aria-live="off"
-        style={isDesktop && !isWideSplit ? { flex: 1, minHeight: 0, height: 'auto' } : undefined}
         onScroll={() => { const el = listRef.current; if (el && follow && el.scrollHeight - el.scrollTop - el.clientHeight > 48) setFollow(false); }}
       >
         {filteredLogs.map((entry, idx) => {
@@ -301,7 +298,7 @@ export function LogsPage({
   );
 
   return (
-    <div className="view is-full-height" data-testid="logs-page">
+    <div className="view" data-testid="logs-page">
       <section className="logs-deck" data-testid="logs-deck">
         <div className="kk-bar">
           <div className="kk-bar-group">
@@ -360,7 +357,7 @@ export function LogsPage({
       </section>
 
       {isWideSplit ? (
-        <div className="logs-split" data-testid="logs-split" style={{ gridTemplateRows: 'minmax(0, 1fr)' }}>
+        <div className="logs-split" data-testid="logs-split">
           <div>
             <div className="kk-bar" data-testid="logs-toolbar">
               <div className="kk-bar-group">{liveFilterControls}</div>
