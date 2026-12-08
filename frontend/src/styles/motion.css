@@ -162,7 +162,8 @@
   animation: modal-backdrop-in 180ms ease-out;
 }
 
-.modal-dialog {
+.modal-dialog,
+.login-dialog {
   animation: modal-pop-in 240ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 

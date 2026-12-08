@@ -9,6 +9,7 @@ import {
   GripVertical,
   History,
   Inbox,
+  LayoutDashboard,
   RotateCcw,
   ScrollText,
   Settings,
@@ -23,6 +24,7 @@ const NAV_STORAGE_KEY = 'kurakeep-navigation';
 
 const NAV_ITEMS = [
   ['inbox', '待整理', Inbox],
+  ['overview', '总览', LayoutDashboard],
   ['history', '历史', History],
   ['sandbox', '沙盒', FlaskConical],
   ['logs', '日志', ScrollText],

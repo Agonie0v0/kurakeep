@@ -65,9 +65,10 @@ export function InboxBrowseList(props: InboxBrowseListProps) {
         {[0, 1, 2, 3, 4].map((idx) => (
           <div key={idx} className="kk-list-row">
             <Skeleton style={{ width: 16, height: 16 }} />
-            <Skeleton style={{ width: '48%', height: 16 }} />
+            <Skeleton style={{ width: 26, height: 26, borderRadius: 8 }} />
+            <Skeleton style={{ width: '46%', height: 16 }} />
             <div className="kk-bar-spacer" />
-            <Skeleton style={{ width: 112, height: 24 }} />
+            <Skeleton style={{ width: 120, height: 24 }} />
           </div>
         ))}
       </div>

@@ -4,6 +4,7 @@ import {
   Clapperboard,
   Eye,
   EyeOff,
+  Lock,
 } from 'lucide-react';
 import { ThemePicker } from '../components/ThemePicker';
 import { Button } from '../components/ui';
@@ -75,6 +76,9 @@ export function LoginPage({
                 管理员密码
               </label>
               <div className="login-password">
+                <span className="login-input-icon" aria-hidden="true">
+                  <Lock size={16} />
+                </span>
                 <input
                   id="login-password"
                   type={showPassword ? 'text' : 'password'}

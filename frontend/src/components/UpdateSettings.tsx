@@ -3,10 +3,16 @@ import {
   ArrowUpCircle,
   Check,
   CircleAlert,
+  Clock,
   Copy,
   ExternalLink,
+  GitBranch,
   GitCommitHorizontal,
+  Layers,
+  Package,
   RefreshCw,
+  Server,
+  Sparkles,
   Terminal,
 } from 'lucide-react';
 import { api } from '../lib/api';
@@ -17,7 +23,7 @@ import type {
   UpdateState,
 } from '../types/api';
 import { useToast } from './Toast';
-import { Badge, Button, SettingGroup, SettingRow } from './ui';
+import { Badge, Button, IconChip, SettingGroup } from './ui';
 
 export interface UpdateSettingsProps {
   versionInfo: SystemVersionInfo | null;
@@ -50,7 +56,10 @@ function resolveRepoHref(raw?: string | null): string {
   return 'https://github.com/Agonie0v0/kurakeep';
 }
 
-async function probeHealth(timeoutMs = 3000, signal?: AbortSignal): Promise<boolean> {
+async function probeHealth(
+  timeoutMs = 3000,
+  signal?: AbortSignal,
+): Promise<boolean> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   const onAbort = () => controller.abort();
@@ -303,6 +312,8 @@ export function UpdateSettings({
     <div className="settings-form">
       <SettingGroup
         title="版本与源码"
+        icon={<ArrowUpCircle size={15} />}
+        tone="brand"
         actions={
           <>
             {statusBadge}
@@ -340,55 +351,110 @@ export function UpdateSettings({
           </>
         }
       >
-        <SettingRow
-          label="当前版本"
-          control={
-            <span className="kk-mono">
+        <div className="settings-bento-3">
+          <div className="bento-tile">
+            <div className="bento-tile-head">
+              <h3>当前版本</h3>
+              <IconChip icon={<Package size={14} />} tone="brand" size="sm" />
+            </div>
+            <div
+              className="bento-tile-value kk-mono kk-truncate"
+              style={{ fontSize: 16 }}
+            >
               {cur?.version || 'dev'}
-              {cur?.short_commit ? ` (${cur.short_commit})` : ''}
-            </span>
-          }
-        />
-        <SettingRow
-          label="构建时间"
-          control={
-            <span className="tabular-nums">
-              {formatTimestamp(cur?.build_time)}
-            </span>
-          }
-        />
-        <SettingRow
-          label="运行环境"
-          control={
-            <span>
-              {inDocker ? 'Docker 容器' : '本地源码'} ·{' '}
+            </div>
+            <div className="bento-tile-foot kk-mono">
+              {cur?.short_commit || 'local'}
+            </div>
+          </div>
+
+          <div className="bento-tile">
+            <div className="bento-tile-head">
+              <h3>远端最新</h3>
+              <IconChip
+                icon={<Sparkles size={14} />}
+                tone={updateCheck?.update_available ? 'coral' : 'ok'}
+                size="sm"
+              />
+            </div>
+            <div
+              className="bento-tile-value kk-mono kk-truncate"
+              style={{ fontSize: 16 }}
+            >
+              {latestLabel || '—'}
+            </div>
+            <div className="bento-tile-foot">
+              {updateCheck?.latest_date
+                ? formatShortTime(updateCheck.latest_date)
+                : updateCheck?.update_available
+                  ? '可升级'
+                  : '同步状态'}
+            </div>
+          </div>
+
+          <div className="bento-tile">
+            <div className="bento-tile-head">
+              <h3>运行环境</h3>
+              <IconChip icon={<Server size={14} />} tone="ok" size="sm" />
+            </div>
+            <div className="bento-tile-value" style={{ fontSize: 16 }}>
+              {inDocker ? 'Docker 容器' : '本地源码'}
+            </div>
+            <div className="bento-tile-foot">
               {dockerSockOK ? 'Socket 已挂载' : '未挂载 Socket'} ·{' '}
               {ffmpegOK ? 'FFmpeg 就绪' : 'FFmpeg 未就绪'}
-            </span>
-          }
-        />
-        <SettingRow
-          label="当前镜像"
-          control={<span className="kk-mono">{currentImage || '—'}</span>}
-        />
-        <SettingRow
-          label="远端最新"
-          control={<span className="kk-mono">{latestLabel || '—'}</span>}
-        />
-        <SettingRow
-          label="GitHub 仓库"
-          control={
-            <a
-              className="text-button kk-mono"
-              href={repoHref}
-              target="_blank"
-              rel="noopener noreferrer"
+            </div>
+          </div>
+
+          <div className="bento-tile">
+            <div className="bento-tile-head">
+              <h3>构建时间</h3>
+              <IconChip icon={<Clock size={14} />} tone="neutral" size="sm" />
+            </div>
+            <div
+              className="bento-tile-value tabular-nums kk-truncate"
+              style={{ fontSize: 14.5 }}
             >
-              {cur?.repo || 'Agonie0v0/kurakeep'}
-              <ExternalLink size={13} aria-hidden="true" />
-            </a>
-          }
-        />
+              {formatTimestamp(cur?.build_time)}
+            </div>
+          </div>
+
+          <div className="bento-tile">
+            <div className="bento-tile-head">
+              <h3>当前镜像</h3>
+              <IconChip icon={<Layers size={14} />} tone="violet" size="sm" />
+            </div>
+            <div
+              className="bento-tile-value kk-mono kk-truncate"
+              style={{ fontSize: 13.5 }}
+              title={currentImage || undefined}
+            >
+              {currentImage || '—'}
+            </div>
+          </div>
+
+          <div className="bento-tile">
+            <div className="bento-tile-head">
+              <h3>GitHub 仓库</h3>
+              <IconChip
+                icon={<GitBranch size={14} />}
+                tone="neutral"
+                size="sm"
+              />
+            </div>
+            <div className="bento-tile-value" style={{ fontSize: 13.5 }}>
+              <a
+                className="text-button kk-mono kk-truncate"
+                href={repoHref}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {cur?.repo || 'Agonie0v0/kurakeep'}
+                <ExternalLink size={13} aria-hidden="true" />
+              </a>
+            </div>
+          </div>
+        </div>
       </SettingGroup>
 
       {issue ? (
@@ -405,7 +471,10 @@ export function UpdateSettings({
 
       {statusKind === 'failed' ? (
         <div className="update-alert" role="alert">
-          自更新失败：{effectiveState?.error || effectiveState?.detail || '请查看容器日志或使用命令行升级。'}
+          自更新失败：
+          {effectiveState?.error ||
+            effectiveState?.detail ||
+            '请查看容器日志或使用命令行升级。'}
         </div>
       ) : null}
 
@@ -600,6 +669,8 @@ export function UpdateSettings({
 
       <SettingGroup
         title="最近提交"
+        icon={<GitCommitHorizontal size={15} />}
+        tone="neutral"
         actions={
           releaseHref ? (
             <a
@@ -649,7 +720,9 @@ export function UpdateSettings({
                         {c.message}
                       </a>
                     ) : (
-                      <span style={{ fontWeight: 500, overflowWrap: 'anywhere' }}>
+                      <span
+                        style={{ fontWeight: 500, overflowWrap: 'anywhere' }}
+                      >
                         {c.message}
                       </span>
                     )}

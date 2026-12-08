@@ -3,6 +3,7 @@ import {
   useRef,
   type ButtonHTMLAttributes,
   type CSSProperties,
+  type JSX,
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -102,6 +103,30 @@ export function Badge({
   );
 }
 
+export type AccentTone =
+  | 'brand'
+  | 'coral'
+  | 'ok'
+  | 'warn'
+  | 'violet'
+  | 'neutral';
+
+export function IconChip({
+  icon,
+  tone = 'brand',
+  size = 'md',
+}: {
+  icon: ReactNode;
+  tone?: AccentTone;
+  size?: 'sm' | 'md' | 'lg';
+}): JSX.Element {
+  return (
+    <span className={`bento-icon-chip is-${tone} is-${size}`} aria-hidden="true">
+      {icon}
+    </span>
+  );
+}
+
 export interface SectionCardProps {
   title?: ReactNode;
   subtitle?: ReactNode;
@@ -113,7 +138,6 @@ export interface SectionCardProps {
 
 export function SectionCard({
   title,
-  subtitle,
   actions,
   children,
   className = '',
@@ -123,11 +147,10 @@ export function SectionCard({
     <section
       className={`settings-section kk-section${className ? ` ${className}` : ''}`}
     >
-      {title || subtitle || actions ? (
+      {title || actions ? (
         <header className="kk-section-head">
           <div className="kk-section-head-copy">
             {title ? <h2 className="kk-section-title">{title}</h2> : null}
-            {subtitle ? <p className="kk-section-sub">{subtitle}</p> : null}
           </div>
           {actions ? <div className="kk-section-actions">{actions}</div> : null}
         </header>
@@ -142,6 +165,8 @@ export const Card = SectionCard;
 
 export interface SettingGroupProps {
   title?: string;
+  icon?: ReactNode;
+  tone?: AccentTone;
   actions?: ReactNode;
   children: ReactNode;
   className?: string;
@@ -159,6 +184,8 @@ export interface SettingRowProps {
 
 export function SettingGroup({
   title,
+  icon,
+  tone = 'brand',
   actions,
   children,
   className = '',
@@ -169,9 +196,16 @@ export function SettingGroup({
       className={`kk-group${className ? ` ${className}` : ''}`}
       data-testid={dataTestId}
     >
-      {title || actions ? (
+      {title || icon || actions ? (
         <header className="kk-group-head">
-          {title ? <h2 className="kk-group-title">{title}</h2> : <span />}
+          {title || icon ? (
+            <div className="kk-group-title">
+              {icon ? <IconChip icon={icon} tone={tone} size="sm" /> : null}
+              {title ? <h3>{title}</h3> : null}
+            </div>
+          ) : (
+            <span />
+          )}
           {actions ? <div className="kk-group-actions">{actions}</div> : null}
         </header>
       ) : null}

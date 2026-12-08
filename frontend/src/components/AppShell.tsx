@@ -43,8 +43,8 @@ export function AppShell({
   const isRunning = Boolean(status?.running);
   const progressText =
     isRunning && status && status.total > 0
-      ? `${status.processed}/${status.total}`
-      : null;
+      ? ` ${status.processed}/${status.total}`
+      : '';
 
   const engineDotClass = isRunning
     ? 'is-running'
@@ -54,8 +54,18 @@ export function AppShell({
         ? 'is-ready'
         : 'is-warn';
 
+  const statusLabel = isRunning
+    ? `运行${progressText}`
+    : status?.last_error
+      ? '异常'
+      : status?.configured
+        ? '就绪'
+        : '待配置';
+
+  const backendTag = status?.backend ? status.backend.toUpperCase() : '';
+
   const statusTooltip = isRunning
-    ? `运行中${progressText ? ` ${progressText}` : ''} · ${phaseLabel(status?.phase ?? '')}`
+    ? `运行中${progressText} · ${phaseLabel(status?.phase ?? '')}`
     : status?.last_error
       ? '最近异常 · 点击查看日志'
       : status?.configured
@@ -95,7 +105,7 @@ export function AppShell({
           <div className="sidebar-bottom">
             <button
               type="button"
-              className="icon-button engine-status-btn"
+              className="engine-status-pill"
               onClick={() => onNavigate('logs')}
               aria-label={statusTooltip}
               title={statusTooltip}
@@ -104,6 +114,10 @@ export function AppShell({
                 className={`engine-status-dot ${engineDotClass}`}
                 aria-hidden="true"
               />
+              <span className="engine-status-text">{statusLabel}</span>
+              {backendTag ? (
+                <span className="engine-status-meta">{backendTag}</span>
+              ) : null}
             </button>
 
             <ThemePicker

@@ -1,12 +1,12 @@
 import { Fragment } from 'react';
 import {
   Captions, Check, ChevronDown, ChevronRight, Clock, Eye,
-  File as FileIcon, Film, Folder, FolderOpen, Image as ImageIcon, RotateCcw, X,
+  File as FileIcon, Film, Folder, Image as ImageIcon, RotateCcw, X,
 } from 'lucide-react';
 import { Badge, Button, Skeleton } from '../../components/ui';
-import { formatBytes, routeShortLabel, suffixBadgeInfo } from '../../lib/format';
+import { formatBytes, routeShortLabel } from '../../lib/format';
 import type { InboxEntry, ReviewItem } from '../../types/api';
-import { InboxPreviewPanel } from './InboxPreviewPanel';
+import { compactSuffixBadge, EntryTypeChip, InboxPreviewPanel } from './InboxPreviewPanel';
 import { getDraftForReview, routeBadgeVariant, type ChildCacheEntry, type DraftEdit } from './types';
 
 function childKindIcon(kind: string) {
@@ -71,7 +71,7 @@ export function InboxBrowseRow({
   const hasPending = Boolean(entry.review && entry.review_status === 'pending');
   const isDismissed = entry.review_status === 'dismissed';
   const isRowBusy = Boolean(rowBusy) || batchBusy;
-  const guessSuffix = suffixBadgeInfo(entry.guess_suffix);
+  const guessSuffix = compactSuffixBadge(entry.guess_suffix);
   const statusInfo = isDismissed
     ? { cls: 'is-dismissed', text: '已忽略' }
     : hasPending
@@ -98,21 +98,29 @@ export function InboxBrowseRow({
           </button>
         ) : null}
 
-        {entry.is_dir
-          ? (isExpanded ? <FolderOpen size={15} aria-hidden="true" /> : <Folder size={15} aria-hidden="true" />)
-          : <Film size={15} aria-hidden="true" />}
+        <EntryTypeChip isDir={entry.is_dir} mediaType={entry.guess_type} />
 
         <span className="inbox-row-title kk-truncate" title={entry.source_name}>{entry.source_name}</span>
         <Badge variant={routeBadgeVariant(entry.route_hint)}>{routeShortLabel(entry.route_hint)}</Badge>
 
         {entry.guess_type === 'jav' ? (
           <>
-            <Badge variant={entry.guess_number ? 'coral' : 'neutral'}>{entry.guess_number || '未识别'}</Badge>
-            {guessSuffix ? <Badge variant={guessSuffix.variant}>{guessSuffix.text}</Badge> : null}
+            <Badge variant={entry.guess_number ? 'coral-solid' : 'neutral'} className="kk-mono">
+              {entry.guess_number || '未识别'}
+            </Badge>
+            {guessSuffix ? (
+              <Badge variant={guessSuffix.variant} className="kk-mono">
+                <span title={guessSuffix.title}>{guessSuffix.text}</span>
+              </Badge>
+            ) : null}
           </>
         ) : (
           <Badge variant="brand">{entry.guess_clean_title || '国产洗名'}</Badge>
         )}
+
+        {!entry.is_dir && entry.size > 0 ? (
+          <span className="kk-bar-meta tabular-nums">{formatBytes(entry.size)}</span>
+        ) : null}
 
         {entry.settling ? <Badge variant="warn"><Clock size={11} aria-hidden="true" />静置中</Badge> : null}
 

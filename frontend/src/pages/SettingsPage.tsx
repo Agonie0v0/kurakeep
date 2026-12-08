@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   ArrowUpCircle,
+  Gauge,
   HardDrive,
   KeyRound,
   Palette,
   RotateCcw,
   Save,
   Server,
-  Shield,
   Sparkles,
 } from 'lucide-react';
 import { AppearanceSettings } from '../components/AppearanceSettings';
@@ -37,7 +37,7 @@ const SETTINGS_TABS = [
   ['storage', '存储', HardDrive],
   ['metatube', '刮削', Server],
   ['media', '封面与 AI', Sparkles],
-  ['engine', '风控', Shield],
+  ['engine', '风控', Gauge],
   ['security', '安全', KeyRound],
   ['appearance', '外观', Palette],
   ['update', '更新', ArrowUpCircle],
@@ -231,9 +231,17 @@ export function SettingsPage({
         }
       : undefined;
 
+  const instanceVersion = versionInfo?.current?.version || 'dev';
+  const shortCommit = versionInfo?.current?.short_commit;
+  const instanceLabel = versionInfo?.in_docker ? 'Docker 容器' : '本地服务';
+
   return (
     <div className="settings-workspace">
       <aside className="settings-nav-rail" aria-label="设置导航">
+        <div className="settings-nav-head">
+          <strong>系统设置</strong>
+        </div>
+
         <WorkspaceTabs
           id="settings"
           label="设置分类"
@@ -243,6 +251,17 @@ export function SettingsPage({
           change={setActiveTab}
           dots={navDots}
         />
+
+        <div className="settings-nav-foot">
+          <div className="settings-nav-status">
+            <span className="settings-nav-status-dot" aria-hidden="true" />
+            <span>{instanceLabel}</span>
+          </div>
+          <div className="settings-nav-meta kk-mono kk-truncate">
+            {instanceVersion}
+            {shortCommit ? ` · ${shortCommit}` : ''}
+          </div>
+        </div>
       </aside>
 
       <section

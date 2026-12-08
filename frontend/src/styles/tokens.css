@@ -21,6 +21,9 @@
   --coral-solid-hover: #be123c;
   --coral-soft: color-mix(in srgb, #e11d48 12%, transparent);
   --coral-soft-border: color-mix(in srgb, #e11d48 28%, var(--line));
+  --violet: #7c3aed;
+  --violet-soft: color-mix(in srgb, #7c3aed 12%, transparent);
+  --violet-soft-border: color-mix(in srgb, #7c3aed 28%, var(--line));
   --ok-soft-border: color-mix(in srgb, var(--emerald) 28%, var(--line));
   --warn-soft-border: color-mix(in srgb, var(--amber) 30%, var(--line));
   --danger-soft-border: color-mix(in srgb, var(--danger) 30%, var(--line));
@@ -30,6 +33,13 @@
   --on-accent: #071324;
   --amber-soft: color-mix(in srgb, var(--amber) 16%, transparent);
   --danger-soft: color-mix(in srgb, var(--danger) 15%, transparent);
+  --coral: #fb7185;
+  --coral-solid-hover: #f43f5e;
+  --coral-soft: color-mix(in srgb, #fb7185 16%, transparent);
+  --coral-soft-border: color-mix(in srgb, #fb7185 32%, var(--line));
+  --violet: #a78bfa;
+  --violet-soft: color-mix(in srgb, #a78bfa 16%, transparent);
+  --violet-soft-border: color-mix(in srgb, #a78bfa 32%, var(--line));
   --glass-bg: color-mix(in srgb, var(--surface) 84%, transparent);
   --glass-heavy: color-mix(in srgb, var(--surface) 93%, transparent);
   --glass-border: rgba(255, 255, 255, 0.085);

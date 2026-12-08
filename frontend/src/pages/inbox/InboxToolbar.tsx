@@ -1,4 +1,4 @@
-import { FolderSearch, RefreshCw, Search, X } from 'lucide-react';
+import { FolderSearch, Inbox, ListChecks, RefreshCw, Search, X } from 'lucide-react';
 import { Button, Toggle } from '../../components/ui';
 import type { InboxTab, QueueStatusFilter, RouteFilter } from './types';
 
@@ -73,7 +73,8 @@ export function InboxToolbar({
             className={`kk-pill${activeTab === 'browse' ? ' active' : ''}`}
             onClick={() => onTabChange('browse')}
           >
-            收件箱
+            <Inbox size={13} aria-hidden="true" />
+            <span>收件箱</span>
           </button>
           <button
             type="button"
@@ -83,6 +84,7 @@ export function InboxToolbar({
             className={`kk-pill${activeTab === 'queue' ? ' active' : ''}`}
             onClick={() => onTabChange('queue')}
           >
+            <ListChecks size={13} aria-hidden="true" />
             <span>待确认</span>
             <span className="kk-bar-meta tabular-nums">{pendingCount}</span>
           </button>
