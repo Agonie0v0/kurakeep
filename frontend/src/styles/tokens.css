@@ -74,24 +74,6 @@ html {
   -moz-osx-font-smoothing: grayscale;
 }
 
-@media (min-width: 1760px) {
-  html {
-    font-size: 17px;
-  }
-}
-
-@media (min-width: 2100px) {
-  html {
-    font-size: 18.5px;
-  }
-}
-
-@media (min-width: 2450px) {
-  html {
-    font-size: 20px;
-  }
-}
-
 body {
   margin: 0;
   min-height: 100dvh;
