@@ -847,7 +847,7 @@ button.kk-list-row { width: 100%; text-align: left; }
 /* ==================== 7. 设置工作台、外观、更新、日志与规则 ==================== */
 .settings-workspace {
   width: 100%;
-  max-width: 78rem;
+  max-width: 82rem;
   margin-inline: auto;
   display: grid;
   grid-template-columns: 13.75rem minmax(0, 1fr);
@@ -2034,14 +2034,47 @@ button.bento-tile:hover,
 /* 沙盒流卡片与 Emby 目录树预览 */
 .sandbox-split-test {
   display: grid;
-  grid-template-columns: minmax(23rem, 0.92fr) minmax(0, 1.08fr);
+  grid-template-columns: minmax(24rem, 33rem) minmax(0, 1fr);
   gap: 1rem;
   align-items: start;
 }
 .sandbox-results-scroll {
-  max-height: calc(100dvh - 13.5rem);
+  max-height: calc(100dvh - 10.5rem);
   overflow-y: auto;
   padding-right: 0.125rem;
+}
+.sandbox-results-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  align-content: start;
+}
+.sandbox-input-controls {
+  display: grid;
+  gap: 0.75rem;
+}
+.sandbox-input-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--line-soft);
+}
+.sandbox-live-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.375rem 0.6875rem;
+  border-radius: 0.625rem;
+  background: var(--subtle);
+  border: 1px solid var(--line-soft);
+  min-width: 0;
+}
+.sandbox-run-btn {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 7.5rem;
 }
 .sandbox-flow-card {
   display: grid;
@@ -2059,6 +2092,12 @@ button.bento-tile:hover,
   color: var(--accent);
   font-size: 0.75rem;
   font-weight: 600;
+  min-width: 0;
+}
+.sandbox-flow-arrow > .kk-mono {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .emby-tree-card {
   display: grid;
@@ -2350,8 +2389,8 @@ button.history-kpi-card:hover {
   align-items: stretch;
 }
 .overview-ops-card {
-  min-height: 19rem;
-  max-height: 24.5rem;
+  min-height: 20rem;
+  max-height: 26rem;
   overflow: hidden;
 }
 .overview-ops-card > .bento-tile-head {
@@ -2470,7 +2509,7 @@ button.history-kpi-card:hover {
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
-  max-height: 17.5rem;
+  max-height: 20rem;
   border-radius: 0.875rem;
   overflow: hidden;
   border: 1px solid var(--line-soft);
@@ -2712,7 +2751,8 @@ button.history-kpi-card:hover {
     .overview-route-pill,
     .logs-level-row,
     .logs-module-chips > button,
-    .logs-module-chip
+    .logs-module-chip,
+    .sandbox-live-toggle
   ) {
   background: var(--lg-within);
   border-color: transparent;
@@ -2741,7 +2781,7 @@ button.history-kpi-card:hover {
 @media (min-width: 1024px) {
   .settings-workspace {
     width: 100%;
-    max-width: 78rem;
+    max-width: 82rem;
     margin-inline: auto;
     display: grid;
     grid-template-columns: 13.75rem minmax(0, 1fr);
@@ -2806,6 +2846,12 @@ button.history-kpi-card:hover {
     height: auto;
     display: flex;
     flex-direction: column;
+  }
+}
+
+@media (min-width: 1680px) {
+  .sandbox-results-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

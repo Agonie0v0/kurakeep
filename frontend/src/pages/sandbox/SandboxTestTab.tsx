@@ -209,7 +209,7 @@ function SandboxInputCard({
       <div className="kk-stack">
         <textarea
           id="sandbox-inputs"
-          rows={9}
+          rows={10}
           value={rawInputs}
           onChange={(e) => onRawInputsChange(e.target.value)}
           placeholder="输入文件名或路径，每行一条..."
@@ -230,40 +230,47 @@ function SandboxInputCard({
           ))}
         </div>
 
-        <div className="kk-bar">
-          <div className="kk-pill-group" role="group" aria-label="路由模式">
-            {(
-              [
-                ['mixed', '混合分流'],
-                ['jav', '日区 JAV'],
-                ['cn', '国产洗名'],
-              ] as const
-            ).map(([mode, label]) => (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={routeMode === mode}
-                className={`kk-pill${routeMode === mode ? ' active' : ''}`}
-                onClick={() => onRouteModeChange(mode)}
-              >
-                {label}
-              </button>
-            ))}
+        <div className="sandbox-input-controls">
+          <div className="kk-bar">
+            <div className="kk-pill-group" role="group" aria-label="路由模式">
+              {(
+                [
+                  ['mixed', '混合分流'],
+                  ['jav', '日区 JAV'],
+                  ['cn', '国产洗名'],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={routeMode === mode}
+                  className={`kk-pill${routeMode === mode ? ' active' : ''}`}
+                  onClick={() => onRouteModeChange(mode)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="sandbox-input-action-row">
+            <div className="sandbox-live-toggle">
+              <Toggle
+                checked={liveScrape}
+                onChange={onLiveScrapeChange}
+                label="实时联网刮削 MetaTube"
+              />
+            </div>
+            <Button
+              variant="primary"
+              className="sandbox-run-btn"
+              loading={running}
+              onClick={onRun}
+            >
+              <Play size={14} aria-hidden="true" />
+              运行测试
+            </Button>
           </div>
         </div>
-
-        <div className="settings-switch-card">
-          <Toggle
-            checked={liveScrape}
-            onChange={onLiveScrapeChange}
-            label="实时联网刮削 MetaTube"
-          />
-        </div>
-
-        <Button variant="primary" loading={running} onClick={onRun}>
-          <Play size={14} aria-hidden="true" />
-          运行测试
-        </Button>
       </div>
     </SectionCard>
   );
@@ -293,10 +300,11 @@ function SandboxResultsCard({
       }
     >
       {running && results.length === 0 ? (
-        <div className="kk-stack">
-          <Skeleton style={{ height: '5.25rem' }} />
-          <Skeleton style={{ height: '5.25rem' }} />
-          <Skeleton style={{ height: '5.25rem' }} />
+        <div className="sandbox-results-grid">
+          <Skeleton style={{ height: '6.25rem' }} />
+          <Skeleton style={{ height: '6.25rem' }} />
+          <Skeleton style={{ height: '6.25rem' }} />
+          <Skeleton style={{ height: '6.25rem' }} />
         </div>
       ) : results.length === 0 ? (
         <EmptyState
@@ -306,7 +314,10 @@ function SandboxResultsCard({
         />
       ) : (
         <div className="sandbox-results-scroll">
-          <div className="kk-stack" data-testid="sandbox-results-list">
+          <div
+            className="sandbox-results-grid"
+            data-testid="sandbox-results-list"
+          >
             {results.map((r, idx) => {
               const isJav =
                 (r.media_type || r.type || 'cn').toLowerCase() === 'jav';
