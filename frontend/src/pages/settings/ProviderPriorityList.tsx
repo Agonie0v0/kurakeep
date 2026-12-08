@@ -42,7 +42,7 @@ export function ProviderPriorityList({
     items: providers,
     getKey: (p) => p,
     onChange,
-    axis: 'y',
+    axis: 'grid',
   });
 
   const addProvider = (raw: string) => {
@@ -63,10 +63,10 @@ export function ProviderPriorityList({
   const quickAddChips = ALL_PRESETS.filter((p) => !providers.includes(p));
 
   return (
-    <div className="kk-stack" style={{ gap: 10, width: '100%' }}>
+    <div className="kk-stack" style={{ gap: 12, width: '100%' }}>
       <ol
         ref={listRef}
-        className={`sortable-list${draggingKey ? ' is-reordering' : ''}`}
+        className={`provider-grid${draggingKey ? ' is-reordering' : ''}`}
         data-testid="provider-priority-list"
       >
         {providers.map((provider, idx) => (
@@ -75,34 +75,48 @@ export function ProviderPriorityList({
             data-reorder-key={provider}
             data-provider-item={provider}
             tabIndex={0}
-            className={`sortable-item${draggingKey === provider ? ' is-dragging' : ''}`}
+            className={`provider-card${draggingKey === provider ? ' is-dragging' : ''}`}
             onPointerDown={(e) => startDrag(provider, e)}
             onKeyDown={(e) => {
               if (e.target !== e.currentTarget) return;
-              if (e.key === 'ArrowUp') {
+              if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
                 e.preventDefault();
                 moveByDelta(provider, -1);
-              } else if (e.key === 'ArrowDown') {
+              } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
                 e.preventDefault();
                 moveByDelta(provider, 1);
               }
             }}
           >
-            <span className="sortable-grip" aria-hidden="true">
-              <GripVertical size={15} />
-            </span>
-            <span className="sortable-rank tabular-nums">
+            <GripVertical
+              size={14}
+              className="sortable-grip"
+              aria-hidden="true"
+            />
+            <span
+              className={`provider-rank-badge tabular-nums${
+                idx === 0
+                  ? ' is-top1'
+                  : idx === 1
+                    ? ' is-top2'
+                    : idx === 2
+                      ? ' is-top3'
+                      : ''
+              }`}
+            >
               {String(idx + 1).padStart(2, '0')}
             </span>
-            <span className="sortable-name kk-mono">{provider}</span>
+            <span className="provider-card-name kk-mono kk-truncate">
+              {provider}
+            </span>
             <button
               type="button"
-              className="sortable-remove"
+              className="provider-card-remove"
               aria-label={`移除 ${provider}`}
               onPointerDown={(e) => e.stopPropagation()}
               onClick={() => handleRemove(provider)}
             >
-              <X size={14} aria-hidden="true" />
+              <X size={13} aria-hidden="true" />
             </button>
           </li>
         ))}

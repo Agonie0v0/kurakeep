@@ -1,7 +1,9 @@
 import { useState } from 'react';
-import { ArrowRight, FlaskConical, Play, Sparkles, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle, CornerDownRight, FlaskConical, FolderOutput, Play, Sparkles, Trash2,
+} from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, EmptyState, SectionCard, Toggle } from '../../components/ui';
+import { Badge, Button, EmptyState, IconChip, SectionCard, Toggle } from '../../components/ui';
 import { api } from '../../lib/api';
 import type { RouteMode, SandboxResultItem } from '../../types/api';
 
@@ -74,7 +76,12 @@ export function SandboxTestTab() {
       data-testid="sandbox-split"
     >
       <SectionCard
-        title="测试输入"
+        title={
+          <span className="kk-bar-group">
+            <IconChip icon={<FlaskConical size={15} />} tone="brand" size="sm" />
+            <span>测试输入</span>
+          </span>
+        }
         actions={
           <Button size="xs" variant="ghost" onClick={() => setRawInputs('')} disabled={!rawInputs}>
             <Trash2 size={13} aria-hidden="true" />清空
@@ -116,7 +123,7 @@ export function SandboxTestTab() {
             </div>
           </div>
 
-          <div className="kk-card-subtle kk-section-body">
+          <div className="settings-switch-card">
             <Toggle checked={liveScrape} onChange={setLiveScrape} label="实时联网刮削 MetaTube" />
           </div>
 
@@ -126,14 +133,25 @@ export function SandboxTestTab() {
         </div>
       </SectionCard>
 
-      <SectionCard title="解析结果" actions={<Badge variant="neutral" className="tabular-nums">{results.length} 条</Badge>}>
+      <SectionCard
+        title={
+          <span className="kk-bar-group">
+            <IconChip icon={<Sparkles size={15} />} tone="coral" size="sm" />
+            <span>解析结果</span>
+          </span>
+        }
+        actions={<Badge variant="neutral" className="tabular-nums">{results.length} 条</Badge>}
+      >
         {results.length === 0 ? (
           <EmptyState compact icon={<FlaskConical size={20} />} title="等待运行测试" />
         ) : (
-          <div className="kk-list" data-testid="sandbox-results-list">
+          <div className="kk-stack" data-testid="sandbox-results-list">
             {results.map((r, idx) => {
               const isJav = (r.media_type || r.type || 'cn').toLowerCase() === 'jav';
               const num = r.number || r.jav_number || '';
+              const suffixUpper = (r.suffix || '').toUpperCase();
+              const hasChineseSub = Boolean(r.has_chinese_sub) || suffixUpper.includes('C');
+              const isUncensored = Boolean(r.is_uncensored) || suffixUpper.includes('U');
               const part = r.part || r.part_label || '';
               const scrapedTitle = r.scraped_title || r.movie?.title || '';
               const cleanTitle = r.clean_title || r.title || '';
@@ -143,35 +161,52 @@ export function SandboxTestTab() {
               const errMsg = r.scrape_error || r.error || r.message;
 
               return (
-                <div key={`${r.input}-${idx}`} className="kk-list-row">
-                  <div className="kk-list-main kk-stack">
+                <div key={`${r.input}-${idx}`} className="sandbox-flow-card">
+                  <div className="kk-bar">
                     <div className="kk-bar-group">
                       <Badge variant={isJav ? 'coral-solid' : 'brand-solid'}>{isJav ? '日区' : '国产'}</Badge>
                       {num ? <Badge variant="coral">{num}</Badge> : null}
-                      {r.suffix ? <Badge variant="ok-solid">{r.suffix}</Badge> : null}
-                      {part ? <Badge variant="info">{part}</Badge> : null}
-                      {r.confidence ? <Badge variant="neutral">{r.confidence}</Badge> : null}
                       {provider ? <Badge variant="brand">{provider}</Badge> : null}
+                      {r.confidence ? <Badge variant="neutral">{r.confidence}</Badge> : null}
                       <strong className="kk-truncate">{scrapedTitle || cleanTitle || '—'}</strong>
                     </div>
 
-                    <span className="kk-mono kk-bar-meta">{r.input}</span>
-                    {actors.length > 0 ? <span className="kk-bar-meta">演员：{actors.join('、')}</span> : null}
-
-                    {finalPath ? (
-                      <div className="template-preview-box kk-bar-group">
-                        <ArrowRight size={13} aria-hidden="true" />
-                        <span className="kk-mono">{finalPath}</span>
-                      </div>
-                    ) : null}
-
-                    {errMsg ? (
-                      <div className="kk-bar-group kk-bar-meta">
-                        <Sparkles size={13} aria-hidden="true" />
-                        <span>{errMsg}</span>
-                      </div>
-                    ) : null}
+                    <div className="kk-bar-group">
+                      {hasChineseSub ? <Badge variant="ok">中字</Badge> : null}
+                      {isUncensored ? <Badge variant="warn">无码</Badge> : null}
+                      {part ? <Badge variant="info">分片 {part}</Badge> : null}
+                    </div>
                   </div>
+
+                  <div className="kk-mono kk-bar-meta kk-truncate" title={r.input}>{r.input}</div>
+
+                  {actors.length > 0 ? (
+                    <div className="kk-bar-meta">演员：{actors.join('、')}</div>
+                  ) : null}
+
+                  {finalPath ? (
+                    <div className="sandbox-flow-arrow">
+                      <CornerDownRight size={14} aria-hidden="true" />
+                      <FolderOutput size={14} aria-hidden="true" />
+                      <span className="kk-mono">
+                        {r.target_dir && r.target_file ? (
+                          <>
+                            <span className="muted">{r.target_dir}/</span>
+                            <strong>{r.target_file}</strong>
+                          </>
+                        ) : (
+                          finalPath
+                        )}
+                      </span>
+                    </div>
+                  ) : null}
+
+                  {errMsg ? (
+                    <div className="kk-bar-group kk-bar-meta">
+                      <AlertTriangle size={13} aria-hidden="true" />
+                      <span>{errMsg}</span>
+                    </div>
+                  ) : null}
                 </div>
               );
             })}

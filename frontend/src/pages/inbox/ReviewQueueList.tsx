@@ -1,11 +1,11 @@
 import { Fragment, type RefObject } from 'react';
 import {
-  Check, ChevronDown, ChevronRight, Eye, Film, Folder, FolderSearch, Inbox, RefreshCw, RotateCcw, X,
+  Check, ChevronDown, ChevronRight, Eye, FolderSearch, Inbox, RefreshCw, RotateCcw, X,
 } from 'lucide-react';
 import { Badge, Button, EmptyState, Skeleton } from '../../components/ui';
-import { isTruthyFlag, normalizeReviewItem, suffixBadgeInfo } from '../../lib/format';
+import { isTruthyFlag, normalizeReviewItem } from '../../lib/format';
 import type { ReviewItem } from '../../types/api';
-import { InboxPreviewPanel } from './InboxPreviewPanel';
+import { compactSuffixBadge, EntryTypeChip, InboxPreviewPanel } from './InboxPreviewPanel';
 import { getDraftForReview, type DraftEdit, type QueueStatusFilter } from './types';
 
 export interface ReviewQueueListProps {
@@ -99,7 +99,7 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
         const isPending = item.status === 'pending';
         const isDismissed = item.status === 'dismissed';
         const checked = selectedIds.has(item.id);
-        const suffixInfo = suffixBadgeInfo(item.jav_suffix);
+        const suffixInfo = compactSuffixBadge(item.jav_suffix);
         const isExpanded = expandedMap[item.id] ?? isPending;
         const isDir = isTruthyFlag(item.is_dir);
         const statusCls = item.status === 'pending' ? 'is-pending' : item.status === 'approved' ? 'is-approved' : 'is-dismissed';
@@ -122,14 +122,21 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
                 {isExpanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
               </button>
 
-              {isDir ? <Folder size={15} aria-hidden="true" /> : <Film size={15} aria-hidden="true" />}
+              <EntryTypeChip isDir={isDir} mediaType={norm.effectiveType} />
 
               <span className="inbox-row-title kk-truncate" title={item.source_name}>{item.source_name}</span>
 
-              <Badge variant={norm.effectiveType === 'jav' ? 'coral' : 'brand'}>
+              <Badge
+                variant={norm.effectiveType === 'jav' ? (norm.effectiveNumber ? 'coral-solid' : 'coral') : 'brand'}
+                className={norm.effectiveNumber ? 'kk-mono' : undefined}
+              >
                 {norm.effectiveNumber || (norm.effectiveType === 'jav' ? '日区 JAV' : '国产洗名')}
               </Badge>
-              {suffixInfo ? <Badge variant={suffixInfo.variant}>{suffixInfo.text}</Badge> : null}
+              {suffixInfo ? (
+                <Badge variant={suffixInfo.variant} className="kk-mono">
+                  <span title={suffixInfo.title}>{suffixInfo.text}</span>
+                </Badge>
+              ) : null}
               {norm.partBadges.map((p) => <Badge key={p} variant="info">{p}</Badge>)}
 
               <span className={`status-dot-label ${statusCls}`}>

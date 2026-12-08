@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Camera, CheckCircle2, Image as ImageIcon, Link2, Sparkles, Trash2, Upload,
+  Camera, CheckCircle2, Film, Image as ImageIcon, Link2, Sparkles, Trash2, Upload,
 } from 'lucide-react';
 import { api, buildCnCoverUrl } from '../lib/api';
 import {
@@ -10,7 +10,7 @@ import type { HistoryItem } from '../types/api';
 import { CoverThumb } from './CoverThumb';
 import { Drawer } from './Drawer';
 import { useToast } from './Toast';
-import { Badge, Button } from './ui';
+import { Badge, Button, IconChip } from './ui';
 
 export interface HistoryDetailDrawerProps {
   item: HistoryItem | null;
@@ -109,9 +109,9 @@ export function HistoryDetailDrawer({ item, onClose, onItemUpdated }: HistoryDet
   };
 
   const fileSections = [
-    { title: '保留与输出', Icon: CheckCircle2, files: keptFiles, testId: 'drawer-kept-files', isDel: false },
-    { title: '清理文件', Icon: Trash2, files: deletedFiles, testId: 'drawer-deleted-files', isDel: true },
-  ] as const;
+    { title: '保留与输出', Icon: CheckCircle2, tone: 'ok' as const, files: keptFiles, testId: 'drawer-kept-files', isDel: false },
+    { title: '清理文件', Icon: Trash2, tone: 'coral' as const, files: deletedFiles, testId: 'drawer-deleted-files', isDel: true },
+  ];
 
   return (
     <Drawer open={item !== null} onClose={onClose} title={item ? item.original_name : ''}>
@@ -138,7 +138,10 @@ export function HistoryDetailDrawer({ item, onClose, onItemUpdated }: HistoryDet
                 <strong>{item.jav_title || item.original_name}</strong>
                 {actors.length > 0 ? <span className="muted">演员：{actors.join('、')}</span> : null}
                 {item.jav_provider ? (
-                  <code className="kk-mono muted">{item.jav_provider} / {item.jav_id || '—'}</code>
+                  <div className="kk-bar-group">
+                    <Film size={13} className="muted" aria-hidden="true" />
+                    <code className="kk-mono muted">{item.jav_provider} / {item.jav_id || '—'}</code>
+                  </div>
                 ) : null}
               </div>
             </div>
@@ -147,13 +150,16 @@ export function HistoryDetailDrawer({ item, onClose, onItemUpdated }: HistoryDet
           {item.media_type === 'cn' ? (
             <div className="kk-card-subtle kk-section-body kk-stack" data-testid="cn-cover-panel">
               <div className="kk-bar">
-                <span className="kk-bar-group"><ImageIcon size={14} aria-hidden="true" /><strong>国产封面</strong></span>
+                <span className="kk-bar-group">
+                  <IconChip icon={<ImageIcon size={14} />} tone="brand" size="sm" />
+                  <strong>国产封面</strong>
+                </span>
                 <Badge variant={item.cover_file ? 'ok' : 'neutral'}>{coverSourceLabel(item.cover_source)}</Badge>
               </div>
 
               <div className="inbox-preview-head">
                 <CoverThumb
-                  src={item.cover_file ? buildCnCoverUrl(item.id, `${item.cover_file}-${coverBust}`) : null}
+                  src={item.cover_file ? buildCnCoverUrl(item.id, coverBust ? `${item.cover_file}-${coverBust}` : item.cover_file) : null}
                   alt={item.jav_title || item.original_name}
                 />
                 <div className="kk-list-main kk-stack">
@@ -222,13 +228,17 @@ export function HistoryDetailDrawer({ item, onClose, onItemUpdated }: HistoryDet
             ) : null}
           </dl>
 
-          {fileSections.map(({ title, Icon, files, testId, isDel }) => (
+          {fileSections.map(({ title, Icon, tone, files, testId, isDel }) => (
             <div key={testId} className="kk-stack">
-              <h3 className="kk-bar-group">
-                <Icon size={14} aria-hidden="true" />
-                <span>{title}</span>
-                <span className="tabular-nums muted">({files.length})</span>
-              </h3>
+              <div className="kk-bar">
+                <span className="kk-bar-group">
+                  <IconChip icon={<Icon size={14} />} tone={tone} size="sm" />
+                  <strong>{title}</strong>
+                </span>
+                <Badge variant={isDel && files.length > 0 ? 'danger' : 'neutral'} className="tabular-nums">
+                  {files.length}
+                </Badge>
+              </div>
               {files.length === 0 ? (
                 <p className="muted">无记录</p>
               ) : (

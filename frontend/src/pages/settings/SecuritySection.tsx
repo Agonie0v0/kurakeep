@@ -1,12 +1,7 @@
 import { useState, type FormEvent } from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, ShieldCheck } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import {
-  Badge,
-  Button,
-  SettingGroup,
-  SettingRow,
-} from '../../components/ui';
+import { Badge, Button, SettingGroup } from '../../components/ui';
 import { api } from '../../lib/api';
 
 export interface SecuritySectionProps {
@@ -57,16 +52,19 @@ export function SecuritySection({
     <form onSubmit={handleChangePassword} className="settings-form">
       <SettingGroup
         title="控制台密码"
+        icon={<ShieldCheck size={15} />}
+        tone="warn"
         actions={
           defaultPassword ? (
             <Badge variant="warn">默认密码 kurakeep</Badge>
           ) : undefined
         }
       >
-        <SettingRow
-          label="当前密码"
-          htmlFor="cfg-sec-old"
-          control={
+        <div className="settings-bento-3">
+          <div className="settings-field">
+            <label className="settings-field-label" htmlFor="cfg-sec-old">
+              当前密码
+            </label>
             <input
               id="cfg-sec-old"
               type="password"
@@ -76,12 +74,12 @@ export function SecuritySection({
               placeholder={defaultPassword ? 'kurakeep' : '请输入当前密码'}
               className="kk-input"
             />
-          }
-        />
-        <SettingRow
-          label="新密码"
-          htmlFor="cfg-sec-new"
-          control={
+          </div>
+
+          <div className="settings-field">
+            <label className="settings-field-label" htmlFor="cfg-sec-new">
+              新密码
+            </label>
             <input
               id="cfg-sec-new"
               type="password"
@@ -91,12 +89,12 @@ export function SecuritySection({
               placeholder="至少 4 位字符"
               className="kk-input"
             />
-          }
-        />
-        <SettingRow
-          label="确认新密码"
-          htmlFor="cfg-sec-confirm"
-          control={
+          </div>
+
+          <div className="settings-field">
+            <label className="settings-field-label" htmlFor="cfg-sec-confirm">
+              确认新密码
+            </label>
             <input
               id="cfg-sec-confirm"
               type="password"
@@ -106,19 +104,18 @@ export function SecuritySection({
               placeholder="再次输入新密码"
               className="kk-input"
             />
-          }
-        />
-        <SettingRow
-          label="提交更新"
-          control={
-            <div style={{ display: 'flex', justifyContent: 'flex-end', width: '100%' }}>
-              <Button type="submit" size="sm" variant="primary" loading={changingPwd}>
-                <CheckCircle2 size={14} aria-hidden="true" />
-                更新登录密码
-              </Button>
-            </div>
-          }
-        />
+          </div>
+        </div>
+
+        <div
+          className="kk-bar"
+          style={{ padding: '0 18px 16px', justifyContent: 'flex-end' }}
+        >
+          <Button type="submit" size="sm" variant="primary" loading={changingPwd}>
+            <CheckCircle2 size={14} aria-hidden="true" />
+            更新登录密码
+          </Button>
+        </div>
       </SettingGroup>
     </form>
   );

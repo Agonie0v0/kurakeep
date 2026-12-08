@@ -11,7 +11,7 @@ export interface UsePointerReorderOptions<T> {
   items: readonly T[];
   getKey: (item: T) => string;
   onChange: (next: T[]) => void;
-  axis?: 'y' | 'x';
+  axis?: 'y' | 'x' | 'grid';
   itemSelector?: string; // default '[data-reorder-key]'
   keyAttr?: string;      // default 'data-reorder-key'
 }
@@ -21,6 +21,83 @@ export interface UsePointerReorderResult {
   draggingKey: string | null;
   startDrag: (key: string, event: ReactPointerEvent<HTMLElement>) => void;
   moveByDelta: (key: string, delta: -1 | 1) => void;
+}
+
+function findGridTargetIndex(
+  rows: HTMLElement[],
+  listRect: DOMRect,
+  indexByKey: Map<string, number>,
+  keyAttr: string,
+  fromIndex: number,
+  clientX: number,
+  clientY: number,
+): number {
+  let nearestIndex = fromIndex;
+  let nearestDist = Number.POSITIVE_INFINITY;
+
+  for (const row of rows) {
+    const rowKey = row.getAttribute(keyAttr);
+    if (!rowKey) continue;
+    const rowIndex = indexByKey.get(rowKey);
+    if (rowIndex === undefined) continue;
+
+    const rect = row.getBoundingClientRect();
+    const insetX = rect.width * 0.1;
+    const insetY = rect.height * 0.1;
+
+    if (
+      clientX >= rect.left + insetX &&
+      clientX <= rect.right - insetX &&
+      clientY >= rect.top + insetY &&
+      clientY <= rect.bottom - insetY
+    ) {
+      return rowIndex;
+    }
+
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const dist = Math.hypot(clientX - cx, clientY - cy);
+    if (dist < nearestDist) {
+      nearestDist = dist;
+      nearestIndex = rowIndex;
+    }
+  }
+
+  const inContainer =
+    clientX >= listRect.left &&
+    clientX <= listRect.right &&
+    clientY >= listRect.top &&
+    clientY <= listRect.bottom;
+
+  return inContainer ? nearestIndex : fromIndex;
+}
+
+function findLinearTargetIndex(
+  rows: HTMLElement[],
+  indexByKey: Map<string, number>,
+  keyAttr: string,
+  fromIndex: number,
+  axis: 'x' | 'y',
+  pos: number,
+): number {
+  let toIndex = fromIndex;
+  for (const row of rows) {
+    const rowKey = row.getAttribute(keyAttr);
+    if (!rowKey) continue;
+    const rowIndex = indexByKey.get(rowKey);
+    if (rowIndex === undefined || rowIndex === fromIndex) continue;
+    const rect = row.getBoundingClientRect();
+    const midpoint =
+      axis === 'x' ? rect.left + rect.width / 2 : rect.top + rect.height / 2;
+
+    if (rowIndex < fromIndex && pos < midpoint) {
+      return rowIndex;
+    }
+    if (rowIndex > fromIndex && pos > midpoint) {
+      toIndex = rowIndex;
+    }
+  }
+  return toIndex;
 }
 
 export function usePointerReorder<T>(
@@ -64,16 +141,23 @@ export function usePointerReorder<T>(
       if (event.button !== 0 || event.isPrimary === false) return;
       cleanupRef.current?.();
 
-      const startPos = axisRef.current === 'x' ? event.clientX : event.clientY;
+      const startX = event.clientX;
+      const startY = event.clientY;
       let activeDrag = false;
       let prevUserSelect = '';
 
       const onMove = (moveEvent: PointerEvent) => {
-        const pos =
-          axisRef.current === 'x' ? moveEvent.clientX : moveEvent.clientY;
+        const currentAxis = axisRef.current;
 
         if (!activeDrag) {
-          if (Math.abs(pos - startPos) < 4) return;
+          const moved =
+            currentAxis === 'grid'
+              ? Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY)
+              : Math.abs(
+                  (currentAxis === 'x' ? moveEvent.clientX : moveEvent.clientY) -
+                    (currentAxis === 'x' ? startX : startY),
+                );
+          if (moved < 4) return;
           activeDrag = true;
           prevUserSelect = document.body.style.userSelect;
           document.body.style.userSelect = 'none';
@@ -97,26 +181,25 @@ export function usePointerReorder<T>(
           indexByKey.set(getKeyRef.current(current[i]!), i);
         }
 
-        let toIndex = fromIndex;
-        for (const row of rows) {
-          const rowKey = row.getAttribute(keyAttrRef.current);
-          if (!rowKey) continue;
-          const rowIndex = indexByKey.get(rowKey);
-          if (rowIndex === undefined || rowIndex === fromIndex) continue;
-          const rect = row.getBoundingClientRect();
-          const midpoint =
-            axisRef.current === 'x'
-              ? rect.left + rect.width / 2
-              : rect.top + rect.height / 2;
-
-          if (rowIndex < fromIndex && pos < midpoint) {
-            toIndex = rowIndex;
-            break;
-          }
-          if (rowIndex > fromIndex && pos > midpoint) {
-            toIndex = rowIndex;
-          }
-        }
+        const toIndex =
+          currentAxis === 'grid'
+            ? findGridTargetIndex(
+                rows,
+                list.getBoundingClientRect(),
+                indexByKey,
+                keyAttrRef.current,
+                fromIndex,
+                moveEvent.clientX,
+                moveEvent.clientY,
+              )
+            : findLinearTargetIndex(
+                rows,
+                indexByKey,
+                keyAttrRef.current,
+                fromIndex,
+                currentAxis,
+                currentAxis === 'x' ? moveEvent.clientX : moveEvent.clientY,
+              );
 
         if (toIndex !== fromIndex) {
           const next = [...current];

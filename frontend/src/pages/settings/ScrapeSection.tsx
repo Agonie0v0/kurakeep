@@ -1,13 +1,7 @@
 import { useState } from 'react';
-import { RotateCcw, TestTube2 } from 'lucide-react';
+import { Layers, RotateCcw, Server, TestTube2 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import {
-  Badge,
-  Button,
-  SettingGroup,
-  SettingRow,
-  Toggle,
-} from '../../components/ui';
+import { Badge, Button, SettingGroup, Toggle } from '../../components/ui';
 import { api } from '../../lib/api';
 import type {
   MetaTubeTestResponse,
@@ -72,6 +66,8 @@ export function ScrapeSection({
     <div className="settings-form">
       <SettingGroup
         title="MetaTube 服务"
+        icon={<Server size={15} />}
+        tone="coral"
         actions={
           <Button
             size="xs"
@@ -84,20 +80,29 @@ export function ScrapeSection({
           </Button>
         }
       >
-        <SettingRow
-          label="启用元数据刮削"
-          control={
+        <div className="settings-bento-grid">
+          <div className="settings-switch-card">
             <Toggle
+              label="启用元数据刮削"
               checked={config.metatube.enabled}
               onChange={(v) => updateMetaTube({ enabled: v })}
               ariaLabel="启用元数据刮削"
             />
-          }
-        />
-        <SettingRow
-          label="服务地址"
-          htmlFor="cfg-mt-url"
-          control={
+          </div>
+
+          <div className="settings-switch-card">
+            <Toggle
+              label="自动翻译标题"
+              checked={config.metatube.translate_title}
+              onChange={(v) => updateMetaTube({ translate_title: v })}
+              ariaLabel="自动翻译标题"
+            />
+          </div>
+
+          <div className="settings-field">
+            <label className="settings-field-label" htmlFor="cfg-mt-url">
+              服务地址
+            </label>
             <input
               id="cfg-mt-url"
               type="text"
@@ -106,35 +111,37 @@ export function ScrapeSection({
               placeholder="http://metatube:8080"
               className="kk-input kk-mono"
             />
-          }
-        />
-        <SettingRow
-          label="API Token"
-          htmlFor="cfg-mt-token"
-          control={
-            <div className="kk-input-row">
-              <input
-                id="cfg-mt-token"
-                type="password"
-                value={metatubeTokenInput}
-                onChange={(e) => onTokenChange(e.target.value)}
-                placeholder={
-                  config.metatube.token_set ? '留空保持不变' : '未启用鉴权可留空'
-                }
-                className="kk-input kk-mono"
-              />
+          </div>
+
+          <div className="settings-field">
+            <div className="kk-bar">
+              <label className="settings-field-label" htmlFor="cfg-mt-token">
+                API Token
+              </label>
               {config.metatube.token_set ? (
                 <Badge variant="ok">
                   已配置 {config.metatube.token_masked}
                 </Badge>
               ) : null}
             </div>
-          }
-        />
-        <SettingRow
-          label="失败策略"
-          htmlFor="cfg-mt-fail"
-          control={
+            <input
+              id="cfg-mt-token"
+              type="password"
+              value={metatubeTokenInput}
+              onChange={(e) => onTokenChange(e.target.value)}
+              placeholder={
+                config.metatube.token_set ? '留空保持不变' : '未启用鉴权可留空'
+              }
+              className="kk-input kk-mono"
+            />
+          </div>
+        </div>
+
+        <div className="settings-bento-3">
+          <div className="settings-field">
+            <label className="settings-field-label" htmlFor="cfg-mt-fail">
+              失败策略
+            </label>
             <select
               id="cfg-mt-fail"
               className="kk-select"
@@ -149,41 +156,34 @@ export function ScrapeSection({
               <option value="fallback_number">仅用番号兜底入库</option>
               <option value="skip">跳过保持原样</option>
             </select>
-          }
-        />
-        <SettingRow
-          label="请求超时（秒）"
-          htmlFor="cfg-mt-timeout"
-          control={
-            <input
-              id="cfg-mt-timeout"
-              type="number"
-              min={3}
-              max={120}
-              value={config.metatube.timeout_sec}
-              onChange={(e) =>
-                updateMetaTube({
-                  timeout_sec: Math.max(3, Number(e.target.value) || 20),
-                })
-              }
-              className="kk-input tabular-nums"
-            />
-          }
-        />
-        <SettingRow
-          label="自动翻译标题"
-          control={
-            <Toggle
-              checked={config.metatube.translate_title}
-              onChange={(v) => updateMetaTube({ translate_title: v })}
-              ariaLabel="自动翻译标题"
-            />
-          }
-        />
-        <SettingRow
-          label="翻译目标语言"
-          htmlFor="cfg-mt-lang"
-          control={
+          </div>
+
+          <div className="settings-field">
+            <label className="settings-field-label" htmlFor="cfg-mt-timeout">
+              请求超时
+            </label>
+            <div className="settings-unit-wrap">
+              <input
+                id="cfg-mt-timeout"
+                type="number"
+                min={3}
+                max={120}
+                value={config.metatube.timeout_sec}
+                onChange={(e) =>
+                  updateMetaTube({
+                    timeout_sec: Math.max(3, Number(e.target.value) || 20),
+                  })
+                }
+                className="kk-input tabular-nums"
+              />
+              <span className="settings-unit-suffix">秒</span>
+            </div>
+          </div>
+
+          <div className="settings-field">
+            <label className="settings-field-label" htmlFor="cfg-mt-lang">
+              翻译目标语言
+            </label>
             <input
               id="cfg-mt-lang"
               type="text"
@@ -194,13 +194,14 @@ export function ScrapeSection({
               placeholder="zh-CN"
               className="kk-input kk-mono"
             />
-          }
-        />
+          </div>
+        </div>
       </SettingGroup>
 
       {metatubeResult ? (
         <div
           className="kk-card-subtle"
+          role="status"
           style={{
             padding: '12px 14px',
             display: 'grid',
@@ -255,6 +256,8 @@ export function ScrapeSection({
 
       <SettingGroup
         title="数据源优先级"
+        icon={<Layers size={15} />}
+        tone="brand"
         actions={
           <Button
             size="xs"
@@ -268,17 +271,12 @@ export function ScrapeSection({
           </Button>
         }
       >
-        <SettingRow
-          label="抓取顺序"
-          align="start"
-          stack
-          control={
-            <ProviderPriorityList
-              providers={config.metatube.provider_priority}
-              onChange={(next) => updateMetaTube({ provider_priority: next })}
-            />
-          }
-        />
+        <div style={{ padding: '16px 18px' }}>
+          <ProviderPriorityList
+            providers={config.metatube.provider_priority}
+            onChange={(next) => updateMetaTube({ provider_priority: next })}
+          />
+        </div>
       </SettingGroup>
     </div>
   );

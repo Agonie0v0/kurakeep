@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, RotateCcw, Save, Sparkles, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  FileCode2, Film, Folder, FolderOpen, FolderTree, Image as ImageIcon,
+  Plus, RotateCcw, Save, SlidersHorizontal, Sparkles, Subtitles, Tags, X,
+} from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import {
-  Badge, Button, ConfirmDialog, SectionCard, SettingGroup, SettingRow, Skeleton, Toggle,
+  Badge, Button, ConfirmDialog, IconChip, SectionCard, SettingGroup, Skeleton, Toggle,
 } from '../../components/ui';
 import { api } from '../../lib/api';
 import type { JavConfig, WordsConfig } from '../../types/api';
@@ -21,10 +24,10 @@ const PRESET_TEMPLATES = [
 ] as const;
 
 const PARAM_FIELDS = [
-  { kind: 'number', key: 'max_actors', label: '最大演员数', id: 'jav-max-actors', min: 1, max: 20, fallback: 1 },
+  { kind: 'number', key: 'max_actors', label: '最大演员数', id: 'jav-max-actors', min: 1, max: 20, fallback: 1, unit: '人' },
+  { kind: 'number', key: 'max_title_len', label: '片名截断长度', id: 'jav-max-title', min: 10, max: 200, fallback: 60, unit: '字' },
   { kind: 'text', key: 'multi_actor_label', label: '多人合演占位', id: 'jav-multi-actor' },
   { kind: 'text', key: 'unknown_actor_label', label: '无演员兜底', id: 'jav-unknown-actor' },
-  { kind: 'number', key: 'max_title_len', label: '片名截断长度', id: 'jav-max-title', min: 10, max: 200, fallback: 60 },
 ] as const;
 
 const TOGGLE_FIELDS = [
@@ -61,6 +64,23 @@ function renderPreview(
   return out.replace(/[\\:*?"<>|]/g, '').replace(/\s{2,}/g, ' ').trim();
 }
 
+function renderDirTree(dirs: string[], leaves: ReactNode): ReactNode {
+  const [head, ...rest] = dirs;
+  if (!head) return leaves;
+  const isLeafDir = rest.length === 0;
+  return (
+    <>
+      <div className="emby-tree-node">
+        {isLeafDir ? <FolderOpen size={15} aria-hidden="true" /> : <Folder size={15} aria-hidden="true" />}
+        <strong className="kk-mono kk-truncate">{head}/</strong>
+      </div>
+      <div className="emby-tree-indent">
+        {isLeafDir ? leaves : renderDirTree(rest, leaves)}
+      </div>
+    </>
+  );
+}
+
 export function NamingRulesTab() {
   const toast = useToast();
   const [loading, setLoading] = useState(true);
@@ -88,8 +108,11 @@ export function NamingRulesTab() {
 
   const previewCases = useMemo(() => {
     if (!jav) return null;
+    const dir = renderPreview(jav.dir_template, jav, { hasChinese: true, isUncensored: false, hasPart: false });
+    const dirParts = dir.split('/').map((s) => s.trim()).filter(Boolean);
     return {
-      dir: renderPreview(jav.dir_template, jav, { hasChinese: true, isUncensored: false, hasPart: false }),
+      dir,
+      dirParts: dirParts.length > 0 ? dirParts : ['未命名目录'],
       fileC: renderPreview(jav.file_template, jav, { hasChinese: true, isUncensored: false, hasPart: true }),
       fileU: renderPreview(jav.file_template, jav, { hasChinese: false, isUncensored: true, hasPart: false }),
       fileUC: renderPreview(jav.file_template, jav, { hasChinese: true, isUncensored: true, hasPart: true }),
@@ -137,7 +160,12 @@ export function NamingRulesTab() {
       <div className="kk-split-2" role="tabpanel" id="sandbox-rules-panel-rules" aria-labelledby="sandbox-rules-tab-rules" data-testid="rules-split">
         <div className="kk-stack">
           <SectionCard
-            title="日区命名模板"
+            title={
+              <span className="kk-bar-group">
+                <IconChip icon={<FileCode2 size={15} />} tone="brand" size="sm" />
+                <span>日区命名模板</span>
+              </span>
+            }
             actions={
               <div className="kk-bar-group">
                 {PRESET_TEMPLATES.map(([name, dir, file]) => (
@@ -149,12 +177,22 @@ export function NamingRulesTab() {
             }
           >
             <div className="kk-stack">
-              {([['dir', 'dir_template', '目录模板', 'jav-dir-tpl'], ['file', 'file_template', '文件名模板', 'jav-file-tpl']] as const).map(([field, key, label, id]) => (
-                <div key={key} className="kk-field">
-                  <label htmlFor={id} className="kk-field-label">{label}</label>
-                  <input id={id} type="text" value={jav[key]} onFocus={() => setActiveField(field)} onChange={(e) => setJav({ ...jav, [key]: e.target.value })} className="kk-input kk-mono" />
-                </div>
-              ))}
+              <div className="kk-split-2">
+                {([['dir', 'dir_template', '目录模板', 'jav-dir-tpl'], ['file', 'file_template', '文件名模板', 'jav-file-tpl']] as const).map(([field, key, label, id]) => (
+                  <div key={key} className="settings-field">
+                    <label htmlFor={id} className="settings-field-label">{label}</label>
+                    <input
+                      id={id}
+                      type="text"
+                      value={jav[key]}
+                      onFocus={() => setActiveField(field)}
+                      onChange={(e) => setJav({ ...jav, [key]: e.target.value })}
+                      className="kk-input kk-mono"
+                    />
+                  </div>
+                ))}
+              </div>
+
               <div className="rule-token-list" aria-label="插入变量">
                 <Badge variant="brand">{activeField === 'dir' ? '目录' : '文件名'}</Badge>
                 {TEMPLATE_TOKENS.map(([token, label]) => (
@@ -171,57 +209,116 @@ export function NamingRulesTab() {
             </div>
           </SectionCard>
 
-          <SettingGroup title="命名参数与后缀" data-testid="naming-params-group">
-            {PARAM_FIELDS.map((f) => (
-              <SettingRow
-                key={f.key}
-                label={f.label}
-                htmlFor={f.id}
-                control={
-                  f.kind === 'number' ? (
-                    <input
-                      id={f.id}
-                      type="number"
-                      min={f.min}
-                      max={f.max}
-                      value={jav[f.key]}
-                      onChange={(e) => setJav({ ...jav, [f.key]: Math.max(f.min, Number(e.target.value) || f.fallback) })}
-                      className="kk-input kk-inline-input tabular-nums"
-                    />
+          <SettingGroup
+            title="命名参数与后缀"
+            icon={<SlidersHorizontal size={15} />}
+            tone="violet"
+            data-testid="naming-params-group"
+          >
+            <div className="settings-bento-grid">
+              {PARAM_FIELDS.map((f) => (
+                <div key={f.key} className="settings-field">
+                  <label htmlFor={f.id} className="settings-field-label">{f.label}</label>
+                  {f.kind === 'number' ? (
+                    <div className="settings-unit-wrap">
+                      <input
+                        id={f.id}
+                        type="number"
+                        min={f.min}
+                        max={f.max}
+                        value={jav[f.key]}
+                        onChange={(e) => setJav({ ...jav, [f.key]: Math.max(f.min, Number(e.target.value) || f.fallback) })}
+                        className="kk-input tabular-nums"
+                      />
+                      <span className="settings-unit-suffix">{f.unit}</span>
+                    </div>
                   ) : (
                     <input
                       id={f.id}
                       type="text"
                       value={jav[f.key]}
                       onChange={(e) => setJav({ ...jav, [f.key]: e.target.value })}
-                      className="kk-input kk-inline-input"
+                      className="kk-input"
                     />
-                  )
-                }
-              />
-            ))}
-            {TOGGLE_FIELDS.map(([key, label]) => (
-              <SettingRow key={key} label={label} control={<Toggle checked={jav[key]} ariaLabel={label} onChange={(v) => setJav({ ...jav, [key]: v })} />} />
-            ))}
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="settings-bento-grid">
+              {TOGGLE_FIELDS.map(([key, label]) => (
+                <div key={key} className="settings-switch-card">
+                  <Toggle checked={jav[key]} label={label} ariaLabel={label} onChange={(v) => setJav({ ...jav, [key]: v })} />
+                </div>
+              ))}
+            </div>
           </SettingGroup>
         </div>
 
         <div className="kk-stack">
           {previewCases ? (
-            <SectionCard title="Emby 实时预览">
-              <div className="template-preview-box kk-stack">
-                <div><strong>目录：</strong><span className="kk-mono">{previewCases.dir}/</span></div>
-                <div className="kk-bar-group">
-                  <Badge variant="ok">中字</Badge><code>{previewCases.fileC}.mp4</code>
-                  <Badge variant="brand">无码</Badge><code>{previewCases.fileU}.mp4</code>
-                  <Badge variant="coral">无码+中字</Badge><code>{previewCases.fileUC}.mp4</code>
-                </div>
+            <SectionCard
+              title={
+                <span className="kk-bar-group">
+                  <IconChip icon={<FolderTree size={15} />} tone="ok" size="sm" />
+                  <span>Emby 目录预览</span>
+                </span>
+              }
+            >
+              <div className="emby-tree-card" data-testid="emby-tree-preview">
+                {renderDirTree(
+                  previewCases.dirParts,
+                  <>
+                    <div className="emby-tree-node">
+                      <Film size={14} aria-hidden="true" />
+                      <code className="kk-mono kk-truncate">{previewCases.fileC}.mp4</code>
+                      <Badge variant="ok">中字</Badge>
+                    </div>
+
+                    <div className="emby-tree-node">
+                      <Film size={14} aria-hidden="true" />
+                      <code className="kk-mono kk-truncate">{previewCases.fileU}.mp4</code>
+                      <Badge variant="warn">无码</Badge>
+                    </div>
+
+                    <div className="emby-tree-node">
+                      <Film size={14} aria-hidden="true" />
+                      <code className="kk-mono kk-truncate">{previewCases.fileUC}.mp4</code>
+                      <Badge variant="coral">无码+中字</Badge>
+                    </div>
+
+                    <div className="emby-tree-node">
+                      <FileCode2 size={14} aria-hidden="true" />
+                      <code className="kk-mono kk-truncate">{previewCases.fileC}.strm</code>
+                      <Badge variant="brand">STRM</Badge>
+                    </div>
+
+                    <div className="emby-tree-node">
+                      <ImageIcon size={14} aria-hidden="true" />
+                      <code className="kk-mono">fanart.jpg</code>
+                      <Badge variant="neutral">海报</Badge>
+                    </div>
+
+                    {jav.keep_subtitles ? (
+                      <div className="emby-tree-node">
+                        <Subtitles size={14} aria-hidden="true" />
+                        <code className="kk-mono kk-truncate">{previewCases.fileC}.zh.srt</code>
+                        <Badge variant="info">字幕</Badge>
+                      </div>
+                    ) : null}
+                  </>,
+                )}
               </div>
             </SectionCard>
           ) : null}
 
           <SectionCard
-            title="国产去广告词库"
+            title={
+              <span className="kk-bar-group">
+                <IconChip icon={<Tags size={15} />} tone="warn" size="sm" />
+                <span>国产去广告词库</span>
+              </span>
+            }
             actions={
               <Button size="xs" variant="secondary" disabled={saving || resetting} onClick={() => setConfirmResetOpen(true)}>
                 <RotateCcw size={13} aria-hidden="true" />恢复默认

@@ -1,12 +1,7 @@
 import { useState } from 'react';
-import { FolderOpen, TestTube2 } from 'lucide-react';
+import { FolderOpen, FolderTree, HardDrive, TestTube2 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import {
-  Badge,
-  Button,
-  SettingGroup,
-  SettingRow,
-} from '../../components/ui';
+import { Badge, Button, SettingGroup } from '../../components/ui';
 import { api } from '../../lib/api';
 import type {
   BackendType,
@@ -88,6 +83,8 @@ export function StorageSection({
     <div className="settings-form">
       <SettingGroup
         title="存储后端"
+        icon={<HardDrive size={15} />}
+        tone="brand"
         actions={
           <>
             {status?.configured && onNavigate ? (
@@ -111,40 +108,41 @@ export function StorageSection({
           </>
         }
       >
-        <SettingRow
-          label="后端类型"
-          control={
-            <div
-              className="kk-pill-group"
-              role="group"
-              aria-label="存储后端类型"
-            >
-              {(
-                [
-                  ['cd2', 'CloudDrive2'],
-                  ['115', '115 网盘'],
-                ] as Array<[BackendType, string]>
-              ).map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  aria-pressed={config.backend === val}
-                  className={`kk-pill${config.backend === val ? ' active' : ''}`}
-                  onClick={() => onChange({ ...config, backend: val })}
-                >
-                  {label}
-                </button>
-              ))}
+        <div className="settings-bento-grid">
+          <div className="settings-field is-span-2">
+            <span className="settings-field-label">后端类型</span>
+            <div>
+              <div
+                className="kk-pill-group"
+                role="group"
+                aria-label="存储后端类型"
+              >
+                {(
+                  [
+                    ['cd2', 'CloudDrive2'],
+                    ['115', '115 网盘'],
+                  ] as Array<[BackendType, string]>
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    aria-pressed={config.backend === val}
+                    className={`kk-pill${config.backend === val ? ' active' : ''}`}
+                    onClick={() => onChange({ ...config, backend: val })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
-          }
-        />
+          </div>
 
-        {config.backend === 'cd2' ? (
-          <>
-            <SettingRow
-              label="gRPC 地址"
-              htmlFor="cfg-cd2-addr"
-              control={
+          {config.backend === 'cd2' ? (
+            <>
+              <div className="settings-field">
+                <label className="settings-field-label" htmlFor="cfg-cd2-addr">
+                  gRPC 地址
+                </label>
                 <input
                   id="cfg-cd2-addr"
                   type="text"
@@ -155,67 +153,64 @@ export function StorageSection({
                   placeholder="127.0.0.1:19798"
                   className="kk-input kk-mono"
                 />
-              }
-            />
-            <SettingRow
-              label="API Token"
-              htmlFor="cfg-cd2-token"
-              control={
-                <div className="kk-input-row">
-                  <input
-                    id="cfg-cd2-token"
-                    type="password"
-                    value={cd2TokenInput}
-                    onChange={(e) => onCd2TokenChange(e.target.value)}
-                    placeholder={
-                      config.cd2_token_set ? '留空保持不变' : 'Bearer Token'
-                    }
-                    className="kk-input kk-mono"
-                  />
+              </div>
+
+              <div className="settings-field">
+                <div className="kk-bar">
+                  <label className="settings-field-label" htmlFor="cfg-cd2-token">
+                    API Token
+                  </label>
                   <Badge variant={config.cd2_token_set ? 'ok' : 'neutral'}>
                     {config.cd2_token_set
                       ? `已配置 ${config.cd2_token_masked}`
                       : '未配置'}
                   </Badge>
                 </div>
-              }
-            />
-          </>
-        ) : (
-          <SettingRow
-            label="115 Cookies"
-            htmlFor="cfg-115-cookies"
-            align="start"
-            control={
-              <div className="kk-stack" style={{ gap: 8, width: '100%' }}>
-                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                  <Badge variant={config.cookies_115_set ? 'ok' : 'neutral'}>
-                    {config.cookies_115_set
-                      ? `已配置 ${config.cookies_115_masked}`
-                      : '未配置'}
-                  </Badge>
-                </div>
-                <textarea
-                  id="cfg-115-cookies"
-                  rows={3}
-                  value={cookies115Input}
-                  onChange={(e) => onCookies115Change(e.target.value)}
+                <input
+                  id="cfg-cd2-token"
+                  type="password"
+                  value={cd2TokenInput}
+                  onChange={(e) => onCd2TokenChange(e.target.value)}
                   placeholder={
-                    config.cookies_115_set
-                      ? '留空保持不变'
-                      : 'UID=...; CID=...; SEID=...; KID=...'
+                    config.cd2_token_set ? '留空保持不变' : 'Bearer Token'
                   }
-                  className="kk-textarea kk-mono"
+                  className="kk-input kk-mono"
                 />
               </div>
-            }
-          />
-        )}
+            </>
+          ) : (
+            <div className="settings-field is-span-2">
+              <div className="kk-bar">
+                <label className="settings-field-label" htmlFor="cfg-115-cookies">
+                  115 Cookies
+                </label>
+                <Badge variant={config.cookies_115_set ? 'ok' : 'neutral'}>
+                  {config.cookies_115_set
+                    ? `已配置 ${config.cookies_115_masked}`
+                    : '未配置'}
+                </Badge>
+              </div>
+              <textarea
+                id="cfg-115-cookies"
+                rows={3}
+                value={cookies115Input}
+                onChange={(e) => onCookies115Change(e.target.value)}
+                placeholder={
+                  config.cookies_115_set
+                    ? '留空保持不变'
+                    : 'UID=...; CID=...; SEID=...; KID=...'
+                }
+                className="kk-textarea kk-mono"
+              />
+            </div>
+          )}
+        </div>
       </SettingGroup>
 
       {storageResult ? (
         <div
           className="kk-card-subtle"
+          role="status"
           style={{
             padding: '12px 14px',
             borderColor: storageResult.ok
@@ -242,14 +237,28 @@ export function StorageSection({
         </div>
       ) : null}
 
-      <SettingGroup title="目录路由">
-        {ROUTE_FIELDS.map((field) => (
-          <SettingRow
-            key={field.key}
-            label={field.label}
-            htmlFor={`cfg-route-${field.key}`}
-            control={
-              <div className="kk-input-row">
+      <SettingGroup
+        title="目录路由"
+        icon={<FolderTree size={15} />}
+        tone="violet"
+      >
+        <div className="settings-bento-grid">
+          {ROUTE_FIELDS.map((field) => (
+            <div
+              key={field.key}
+              className={
+                field.key === 'mixed_inbox'
+                  ? 'settings-field is-span-2'
+                  : 'settings-field'
+              }
+            >
+              <label
+                className="settings-field-label"
+                htmlFor={`cfg-route-${field.key}`}
+              >
+                {field.label}
+              </label>
+              <div className="kk-inline-input">
                 <input
                   id={`cfg-route-${field.key}`}
                   type="text"
@@ -269,9 +278,9 @@ export function StorageSection({
                   浏览
                 </Button>
               </div>
-            }
-          />
-        ))}
+            </div>
+          ))}
+        </div>
       </SettingGroup>
     </div>
   );

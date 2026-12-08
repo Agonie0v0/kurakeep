@@ -4,7 +4,7 @@ import {
   Pause, Play, RefreshCw, ScrollText, Search, Square, TestTube2,
 } from 'lucide-react';
 import { useToast } from '../components/Toast';
-import { Badge, Button, EmptyState, Skeleton } from '../components/ui';
+import { Badge, Button, EmptyState, IconChip, Skeleton } from '../components/ui';
 import { api } from '../lib/api';
 import { formatDuration, formatShortTime, formatTimestamp, phaseLabel } from '../lib/format';
 import type { DashboardResponse, LogEntry, RunRecord, SystemStatus } from '../types/api';
@@ -38,6 +38,9 @@ const normLvl = (raw: string) => {
 
 const lvlBadge = (lvl: string): 'danger' | 'warn' | 'brand' | 'neutral' =>
   lvl === 'ERROR' ? 'danger' : lvl === 'WARN' ? 'warn' : lvl === 'INFO' ? 'brand' : 'neutral';
+
+const lvlEntryClass = (lvl: string): string =>
+  lvl === 'ERROR' ? 'is-error' : lvl === 'WARN' ? 'is-warn' : lvl === 'INFO' ? 'is-info' : 'is-debug';
 
 export function LogsPage({
   liveLogs, status, sseConnected, onCancelRun, onTriggerRun, initialTab = 'live',
@@ -158,45 +161,74 @@ export function LogsPage({
   const eff = status ?? dash?.status ?? null;
   const isRunning = Boolean(eff?.running);
   const engineDot = isRunning ? 'is-running' : eff?.last_error ? 'is-error' : eff?.configured ? 'is-ok' : 'is-warn';
+  const engineTone = isRunning ? 'brand' : eff?.last_error ? 'coral' : eff?.configured ? 'ok' : 'warn';
   const engineText = isRunning
-    ? `运行中 ${phaseLabel(eff?.phase ?? '')}${eff && eff.total > 0 ? ` ${eff.processed}/${eff.total}` : ''}`
+    ? `运行中 · ${phaseLabel(eff?.phase ?? '')}${eff && eff.total > 0 ? ` ${eff.processed}/${eff.total}` : ''}`
     : eff?.last_error ? '最近执行异常' : eff?.configured ? '就绪' : '待配置';
   const storageDot = dash?.storage_ok ? 'is-ok' : eff?.configured ? 'is-warn' : '';
   const mtDot = !eff?.metatube_enabled ? '' : dash?.metatube_ok ? 'is-ok' : 'is-error';
   const progressPct = eff && eff.total > 0 ? Math.min(100, Math.round((eff.processed / eff.total) * 100)) : 0;
   const opsPct = eff && eff.max_ops > 0 ? Math.min(100, Math.round((eff.ops_used / eff.max_ops) * 100)) : 0;
+  const meterPct = isRunning ? progressPct : opsPct;
 
   return (
     <div className="view kk-stack">
-      <div className="kk-bar" data-testid="logs-engine-bar">
-        <div className="kk-bar-group">
-          <span className="kk-health-chip"><span className={`kk-health-dot ${engineDot}`} aria-hidden="true" /><strong>{engineText}</strong></span>
-          {eff?.last_run_at ? <span className="kk-bar-meta tabular-nums">上次 {formatShortTime(eff.last_run_at)}</span> : null}
-          <span className="kk-health-chip"><span className={`kk-health-dot ${storageDot}`} aria-hidden="true" />存储</span>
-          <span className="kk-health-chip"><span className={`kk-health-dot ${mtDot}`} aria-hidden="true" />MetaTube</span>
-          {eff?.scheduler_enabled ? (
-            <span className="kk-health-chip tabular-nums"><span className="kk-health-dot is-ok" aria-hidden="true" />定时 {formatShortTime(eff.next_run_at)}</span>
-          ) : null}
-        </div>
-        <div className="kk-bar-group">
-          {isRunning ? (
-            <Button size="sm" variant="danger" loading={runBusy === 'cancel'} disabled={runBusy !== null} onClick={() => { setRunBusy('cancel'); void onCancelRun().finally(() => setRunBusy(null)); }}>
-              <Square size={13} aria-hidden="true" />中止
-            </Button>
-          ) : (
-            <>
-              <Button size="sm" variant="secondary" loading={runBusy === 'dry'} disabled={runBusy !== null} onClick={() => void handleTrigger(true)}>
-                <TestTube2 size={14} aria-hidden="true" />干跑
-              </Button>
-              <Button size="sm" variant="primary" loading={runBusy === 'live'} disabled={runBusy !== null} onClick={() => void handleTrigger(false)}>
-                <Play size={14} aria-hidden="true" />正式整理
-              </Button>
-            </>
-          )}
-        </div>
-      </div>
+      <section className="logs-deck" data-testid="logs-deck">
+        <div className="kk-bar">
+          <div className="kk-bar-group">
+            <IconChip icon={<Activity size={16} />} tone={engineTone} size="md" />
+            <span className="kk-health-chip">
+              <span className={`kk-health-dot ${sseConnected ? (isRunning ? 'is-running' : 'is-ok') : 'is-error'}`} aria-hidden="true" />
+              <span>{sseConnected ? 'SSE 实时' : 'SSE 重连'}</span>
+            </span>
+            <span className="kk-health-chip">
+              <span className={`kk-health-dot ${engineDot}`} aria-hidden="true" />
+              <strong>{engineText}</strong>
+            </span>
+            {eff?.last_run_at ? <span className="kk-bar-meta tabular-nums">上次 {formatShortTime(eff.last_run_at)}</span> : null}
+          </div>
 
-      {eff?.last_error ? <div className="update-alert" role="alert">{eff.last_error}</div> : null}
+          <div className="kk-bar-group">
+            <span className="kk-health-chip"><span className={`kk-health-dot ${storageDot}`} aria-hidden="true" />存储</span>
+            <span className="kk-health-chip"><span className={`kk-health-dot ${mtDot}`} aria-hidden="true" />MetaTube</span>
+            {eff?.scheduler_enabled ? (
+              <span className="kk-health-chip tabular-nums"><span className="kk-health-dot is-ok" aria-hidden="true" />定时 {formatShortTime(eff.next_run_at)}</span>
+            ) : (
+              <span className="kk-health-chip"><span className="kk-health-dot" aria-hidden="true" />定时未开</span>
+            )}
+            {isRunning ? (
+              <Button size="sm" variant="danger" loading={runBusy === 'cancel'} disabled={runBusy !== null} onClick={() => { setRunBusy('cancel'); void onCancelRun().finally(() => setRunBusy(null)); }}>
+                <Square size={13} aria-hidden="true" />中止
+              </Button>
+            ) : (
+              <>
+                <Button size="sm" variant="secondary" loading={runBusy === 'dry'} disabled={runBusy !== null} onClick={() => void handleTrigger(true)}>
+                  <TestTube2 size={14} aria-hidden="true" />干跑
+                </Button>
+                <Button size="sm" variant="primary" loading={runBusy === 'live'} disabled={runBusy !== null} onClick={() => void handleTrigger(false)}>
+                  <Play size={14} aria-hidden="true" />正式整理
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="kk-bar">
+          <div className="bento-meter kk-bar-spacer" aria-label={isRunning ? '任务进度' : '风控配额'}>
+            <div
+              className={`bento-meter-fill ${isRunning ? 'is-brand' : opsPct >= 80 ? 'is-warn' : 'is-ok'}`}
+              style={{ width: `${meterPct}%` }}
+            />
+          </div>
+          <span className="kk-bar-meta tabular-nums">
+            {isRunning && eff
+              ? `#${eff.current_run_id} · ${eff.processed}/${eff.total} (${progressPct}%) · ops ${eff.ops_used}/${eff.max_ops}`
+              : eff ? `ops ${eff.ops_used}/${eff.max_ops}` : '—'}
+          </span>
+        </div>
+
+        {eff?.last_error ? <div className="update-alert" role="alert">{eff.last_error}</div> : null}
+      </section>
 
       <div className="kk-bar" data-testid="logs-toolbar">
         <div className="kk-bar-group">
@@ -248,7 +280,7 @@ export function LogsPage({
       </div>
 
       {activeTab === 'live' ? (
-        <section className="runtime-logs" role="tabpanel" id="logs-panel-live" aria-labelledby="logs-tab-live">
+        <section className="logs-terminal-card runtime-logs" role="tabpanel" id="logs-panel-live" aria-labelledby="logs-tab-live">
           {logsError ? <div className="update-alert" role="alert">{logsError}</div> : null}
           <div className="log-heading" aria-hidden="true"><span>时间</span><span>级别</span><span>模块</span><span>批次</span><span>日志内容</span></div>
           <ol
@@ -259,7 +291,7 @@ export function LogsPage({
               const lvl = normLvl(entry.level);
               const mod = (entry.module || 'core').trim();
               return (
-                <li key={`${entry.id}-${idx}`} className="log-row" data-level={lvl.toLowerCase()}>
+                <li key={`${entry.id}-${idx}`} className={`log-row log-entry ${lvlEntryClass(lvl)}`} data-level={lvl.toLowerCase()}>
                   <time className="muted tabular-nums" dateTime={String(entry.ts)} title={formatTimestamp(entry.ts)}>{formatShortTime(entry.ts)}</time>
                   <span><Badge variant={lvlBadge(lvl)}>{lvl}</Badge></span>
                   <span className="kk-truncate muted" title={mod}>{mod}</span>
@@ -281,10 +313,10 @@ export function LogsPage({
         <div className="kk-stack" role="tabpanel" id="logs-panel-runs" aria-labelledby="logs-tab-runs">
           {isRunning && eff ? (
             <div className="kk-split-2">
-              {[[`进度 #${eff.current_run_id}`, `${eff.processed}/${eff.total} (${progressPct}%)`, progressPct], ['风控配额', `${eff.ops_used}/${eff.max_ops} (${opsPct}%)`, opsPct]].map(([lbl, val, pct]) => (
+              {[[`进度 #${eff.current_run_id}`, `${eff.processed}/${eff.total} (${progressPct}%)`, progressPct, 'is-brand'], ['风控配额', `${eff.ops_used}/${eff.max_ops} (${opsPct}%)`, opsPct, opsPct >= 80 ? 'is-warn' : 'is-ok']].map(([lbl, val, pct, toneClass]) => (
                 <div key={String(lbl)} className="kk-card-subtle kk-section-body kk-stack">
                   <div className="kk-bar"><span className="kk-bar-meta">{lbl}</span><strong className="tabular-nums">{val}</strong></div>
-                  <div className="update-progress-track"><div className="update-progress-fill" style={{ width: `${pct}%` }} /></div>
+                  <div className="bento-meter"><div className={`bento-meter-fill ${toneClass}`} style={{ width: `${pct}%` }} /></div>
                 </div>
               ))}
             </div>
@@ -298,7 +330,7 @@ export function LogsPage({
               {runs.map((run) => {
                 const isDry = run.mode === 'dry_run';
                 const [stText, stDot] = RUN_STATUS_META[(run.status || '').toLowerCase()] ?? [run.status || '未知', 'is-warn'];
-                const counts = [['条目', run.entries_total], ['日区', run.jav_count], ['国产', run.cn_count], ['跳过', run.skipped_count], ['待确认', run.review_count], ['清垃圾', run.deleted_count], ['ops', run.ops_used]] as const;
+                const errCount = run.ai_failures + (run.error_msg ? 1 : 0);
                 return (
                   <div key={run.id} className="run-row">
                     <div className="kk-stack">
@@ -311,9 +343,13 @@ export function LogsPage({
                       </div>
                       {run.error_msg ? <span className="kk-bar-meta">{run.error_msg}</span> : null}
                     </div>
-                    <div className="kk-bar-group kk-bar-meta tabular-nums">
-                      {counts.map(([lbl, val]) => <span key={lbl}>{lbl} <strong>{val}</strong></span>)}
-                      <span>AI {run.ai_calls}/{run.ai_failures}</span>
+                    <div className="kk-bar-group tabular-nums">
+                      <Badge variant="coral">JAV {run.jav_count}</Badge>
+                      <Badge variant="brand">CN {run.cn_count}</Badge>
+                      <Badge variant="neutral">跳过 {run.skipped_count}</Badge>
+                      <Badge variant="warn">待确认 {run.review_count}</Badge>
+                      <Badge variant={errCount > 0 ? 'danger' : 'neutral'}>异常 {errCount}</Badge>
+                      <span className="kk-bar-meta">条目 {run.entries_total} · 清理 {run.deleted_count} · ops {run.ops_used}</span>
                     </div>
                   </div>
                 );

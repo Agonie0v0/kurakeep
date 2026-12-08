@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { FolderOpen } from 'lucide-react';
+import { ChevronRight, FolderOpen, HardDrive, Server } from 'lucide-react';
 import { useToast } from '../components/Toast';
-import { Button, ConfirmDialog, EmptyState } from '../components/ui';
+import { Button, ConfirmDialog, IconChip } from '../components/ui';
 import { api } from '../lib/api';
 import { toInboxTargetItem } from '../lib/format';
 import type { NavPage, ReviewItem, SystemStatus } from '../types/api';
 import { InboxBrowseList } from './inbox/InboxBrowseList';
 import { InboxSelectionBar } from './inbox/InboxSelectionBar';
+import { InboxSourceBoard } from './inbox/InboxSourceBoard';
 import { InboxToolbar } from './inbox/InboxToolbar';
 import { ReviewQueueList } from './inbox/ReviewQueueList';
 import {
@@ -128,12 +129,42 @@ export function InboxPage({ onNavigate, onPendingCountChange, status }: InboxPag
 
   if (unconfigured || (browse.inboxData && !browse.inboxData.configured)) {
     return (
-      <div className="view kk-stack">
-        <EmptyState
-          icon={<FolderOpen />}
-          title="尚未配置存储"
-          actions={<Button variant="primary" onClick={() => onNavigate?.('settings', 'storage')}>配置存储</Button>}
-        />
+      <div className="view kk-stack" data-testid="inbox-page">
+        <section className="onboarding-card" data-testid="inbox-onboarding">
+          <IconChip icon={<HardDrive size={22} />} tone="brand" size="lg" />
+          <h2>尚未配置存储</h2>
+          <div className="onboarding-steps" aria-label="初始化配置步骤">
+            <button
+              type="button"
+              className="onboarding-step"
+              onClick={() => onNavigate?.('settings', 'storage')}
+            >
+              <IconChip icon={<HardDrive size={14} />} tone="brand" size="sm" />
+              <span>存储连接</span>
+            </button>
+            <ChevronRight size={14} className="muted" aria-hidden="true" />
+            <button
+              type="button"
+              className="onboarding-step"
+              onClick={() => onNavigate?.('settings', 'storage')}
+            >
+              <IconChip icon={<FolderOpen size={14} />} tone="ok" size="sm" />
+              <span>收件箱路径</span>
+            </button>
+            <ChevronRight size={14} className="muted" aria-hidden="true" />
+            <button
+              type="button"
+              className="onboarding-step"
+              onClick={() => onNavigate?.('settings', 'metatube')}
+            >
+              <IconChip icon={<Server size={14} />} tone="coral" size="sm" />
+              <span>MetaTube</span>
+            </button>
+          </div>
+          <Button variant="primary" onClick={() => onNavigate?.('settings', 'storage')}>
+            配置存储
+          </Button>
+        </section>
       </div>
     );
   }
@@ -141,7 +172,7 @@ export function InboxPage({ onNavigate, onPendingCountChange, status }: InboxPag
   const isDismissConfirm = confirmState?.kind === 'inbox-dismiss' || confirmState?.kind === 'review-dismiss-one';
 
   return (
-    <div className="view kk-stack">
+    <div className="view kk-stack" data-testid="inbox-page">
       <InboxToolbar
         activeTab={activeTab} onTabChange={setActiveTab} pendingCount={pendingCount}
         routeFilter={browse.routeFilter} onRouteFilterChange={browse.setRouteFilter}
@@ -158,7 +189,19 @@ export function InboxPage({ onNavigate, onPendingCountChange, status }: InboxPag
       />
 
       {activeTab === 'browse' ? (
-        <section id="inbox-workspace-panel-browse" role="tabpanel" aria-labelledby="inbox-workspace-tab-browse">
+        <section
+          id="inbox-workspace-panel-browse"
+          role="tabpanel"
+          aria-labelledby="inbox-workspace-tab-browse"
+          className="kk-stack"
+        >
+          {browse.inboxData?.configured && browse.inboxData.inboxes.length > 0 ? (
+            <InboxSourceBoard
+              inboxes={browse.inboxData.inboxes}
+              routeFilter={browse.routeFilter}
+              onSelectRoute={browse.setRouteFilter}
+            />
+          ) : null}
           <InboxBrowseList
             loading={browse.browseLoading} refreshing={browse.inboxRefreshing} hasData={Boolean(browse.inboxData)}
             items={browse.filteredBrowseItems} totalCount={browse.allInboxItems.length}
