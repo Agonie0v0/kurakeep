@@ -118,7 +118,7 @@ export function InboxPreviewPanel({
           <div
             className="history-poster-media"
             style={{
-              width: isInspector ? 140 : 156,
+              width: isInspector ? 'clamp(168px, 34%, 224px)' : 156,
               flexShrink: 0,
               borderRadius: 12,
               border: '1px solid var(--line-soft)',
@@ -136,7 +136,7 @@ export function InboxPreviewPanel({
           <div
             className="history-poster-media"
             style={{
-              width: 140,
+              width: 'clamp(168px, 34%, 224px)',
               flexShrink: 0,
               borderRadius: 12,
               border: '1px solid var(--line-soft)',
@@ -497,7 +497,7 @@ export function InboxUnscrapedInspector({
         <div
           className="history-poster-media"
           style={{
-            width: 140,
+            width: 'clamp(168px, 34%, 224px)',
             flexShrink: 0,
             borderRadius: 12,
             border: '1px solid var(--line-soft)',
