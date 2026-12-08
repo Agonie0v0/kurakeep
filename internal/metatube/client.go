@@ -22,14 +22,17 @@ import (
 var ErrNotFound = errors.New("metatube: movie not found")
 
 const (
-	maxImageBytes          = 20 << 20 // 20 MiB safety cap for proxied images
-	defaultFastWinGrace    = 2500 * time.Millisecond
-	defaultPerProviderCap  = 15 * time.Second
-	defaultTranslateCap    = 8 * time.Second
-	defaultMaxDetailTries  = 3
+	maxImageBytes         = 20 << 20 // 20 MiB safety cap for proxied images
+	defaultFastWinGrace   = 2500 * time.Millisecond
+	defaultPerProviderCap = 15 * time.Second
+	defaultTranslateCap   = 8 * time.Second
+	defaultMaxDetailTries = 3
 )
 
-var uncensoredDateCodeRe = regexp.MustCompile(`^\d{6}[-_]\d{2,3}$`)
+var (
+	uncensoredDateCodeRe     = regexp.MustCompile(`^\d{6}[-_]\d{2,3}$`)
+	generalFallbackProviders = []string{"AVBASE", "JAV321", "JAVBUS"}
+)
 
 // ProvidersInfo represents available actor and movie providers returned by GET /v1/providers.
 type ProvidersInfo struct {
@@ -427,13 +430,31 @@ func resolveEffectiveProviders(number string, priority []string, avail map[strin
 	}
 
 	var mapped []string
+	mappedSet := make(map[string]struct{}, len(boosted)+len(generalFallbackProviders))
 	for _, up := range boosted {
 		if len(avail) > 0 {
 			if actual, ok := avail[up]; ok {
 				mapped = append(mapped, actual)
+				mappedSet[up] = struct{}{}
 			}
 		} else {
 			mapped = append(mapped, up)
+			mappedSet[up] = struct{}{}
+		}
+	}
+	if len(avail) > 0 && len(boost) == 0 {
+		for _, fb := range generalFallbackProviders {
+			up := strings.ToUpper(strings.TrimSpace(fb))
+			if up == "" {
+				continue
+			}
+			if _, exists := mappedSet[up]; exists {
+				continue
+			}
+			if actual, ok := avail[up]; ok {
+				mapped = append(mapped, actual)
+				mappedSet[up] = struct{}{}
+			}
 		}
 	}
 	if len(mapped) == 0 && len(avail) > 0 {

@@ -19,7 +19,7 @@ func TestDefaultConfigAndWords(t *testing.T) {
 	if !cfg.MetaTube.TranslateTitle || cfg.MetaTube.TranslateTarget != "zh-CN" || cfg.MetaTube.OnScrapeFail != OnScrapeFailReview {
 		t.Fatalf("unexpected MetaTube translation/fallback defaults: %+v", cfg.MetaTube)
 	}
-	wantProviders := []string{"FANZA", "JAVBUS", "JAV321", "JAVDB", "MGS", "FC2", "HEYZO", "1PONDO", "CARIBBEANCOM"}
+	wantProviders := []string{"FANZA", "AVBASE", "JAVBUS", "JAV321", "MGS", "DUGA", "FC2", "HEYZO", "1PONDO", "CARIBBEANCOM"}
 	if !slices.Equal(cfg.MetaTube.ProviderPriority, wantProviders) {
 		t.Fatalf("unexpected provider priority: got %v, want %v", cfg.MetaTube.ProviderPriority, wantProviders)
 	}
@@ -133,7 +133,7 @@ func TestNormalize(t *testing.T) {
 	if cfg.MetaTube.TimeoutSec != 45 || cfg.MetaTube.TranslateTarget != "zh-CN" || cfg.MetaTube.OnScrapeFail != OnScrapeFailReview {
 		t.Fatalf("unexpected normalized MetaTube config: %+v", cfg.MetaTube)
 	}
-	if len(cfg.MetaTube.ProviderPriority) != 9 {
+	if len(cfg.MetaTube.ProviderPriority) != 10 {
 		t.Fatalf("expected default provider priority restored, got %v", cfg.MetaTube.ProviderPriority)
 	}
 	if cfg.Jav.DirTemplate != "{actor}/{number} {title}" || cfg.Jav.FileTemplate != "{number}{suffix}{part}" || cfg.Jav.MaxActors != 3 || cfg.Jav.MaxTitleLen != 60 {

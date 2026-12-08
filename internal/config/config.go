@@ -241,7 +241,7 @@ type CoverConfigPatch struct {
 }
 
 var defaultProviderPriority = []string{
-	"FANZA", "JAVBUS", "JAV321", "JAVDB", "MGS", "FC2", "HEYZO", "1PONDO", "CARIBBEANCOM",
+	"FANZA", "AVBASE", "JAVBUS", "JAV321", "MGS", "DUGA", "FC2", "HEYZO", "1PONDO", "CARIBBEANCOM",
 }
 
 var defaultAdWords = []string{

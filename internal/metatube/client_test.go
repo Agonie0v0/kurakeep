@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -320,5 +321,131 @@ func TestScrapeByNumberAllProvidersFailDiagnosticError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "HTTP_PROXY") {
 		t.Fatalf("expected HTTP_PROXY troubleshooting hint in error, got: %v", err)
+	}
+}
+
+func TestResolveEffectiveProvidersAppendsFallbackForLegacyConfig(t *testing.T) {
+	legacyPriority := []string{"FANZA", "JAVBUS", "JAVDB", "MGS"}
+	avail := map[string]string{
+		"FANZA":  "FANZA",
+		"JAVBUS": "JavBus",
+		"MGS":    "MGS",
+		"AVBASE": "AVBASE",
+		"JAV321": "JAV321",
+		"FC2":    "FC2",
+	}
+
+	got := resolveEffectiveProviders("SSIS-001", legacyPriority, avail)
+	want := []string{"FANZA", "JavBus", "MGS", "AVBASE", "JAV321"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("resolveEffectiveProviders(SSIS-001) = %v, want %v", got, want)
+	}
+
+	gotFC2 := resolveEffectiveProviders("FC2-123456", legacyPriority, avail)
+	wantFC2 := []string{"FC2", "FANZA", "JavBus", "MGS"}
+	if !slices.Equal(gotFC2, wantFC2) {
+		t.Fatalf("resolveEffectiveProviders(FC2-123456) = %v, want %v", gotFC2, wantFC2)
+	}
+	if slices.Contains(gotFC2, "AVBASE") || slices.Contains(gotFC2, "JAV321") {
+		t.Fatalf("FC2-123456 must not append censored fallbacks, got %v", gotFC2)
+	}
+
+	gotUncensored := resolveEffectiveProviders("010120-001", legacyPriority, avail)
+	if slices.Contains(gotUncensored, "AVBASE") || slices.Contains(gotUncensored, "JAV321") {
+		t.Fatalf("uncensored date code must not append censored fallbacks, got %v", gotUncensored)
+	}
+}
+
+func TestScrapeByNumberLegacyConfigFallbackToAVBASE(t *testing.T) {
+	hangDone := make(chan struct{})
+	var mu sync.Mutex
+	queriedProviders := make(map[string]int)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/providers":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": ProvidersInfo{
+					MovieProviders: map[string]string{
+						"FANZA":  "1.0",
+						"JavBus": "1.0",
+						"MGS":    "1.0",
+						"AVBASE": "1.0",
+					},
+				},
+			})
+		case "/v1/movies/search":
+			prov := r.URL.Query().Get("provider")
+			mu.Lock()
+			queriedProviders[prov]++
+			mu.Unlock()
+
+			switch strings.ToUpper(prov) {
+			case "FANZA":
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":{"code":500,"message":"not-available-in-your-region"}}`))
+			case "MGS":
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":{"code":403,"message":"Forbidden"}}`))
+			case "JAVBUS":
+				select {
+				case <-r.Context().Done():
+				case <-hangDone:
+				case <-time.After(4 * time.Second):
+				}
+			case "AVBASE":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": []MovieSearchResult{
+						{ID: "avbase-ssis001", Number: "SSIS-001", Title: "AVBASE Title", Provider: "AVBASE", Score: 9.0},
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		case "/v1/movies/AVBASE/avbase-ssis001":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": MovieInfo{
+					ID:       "avbase-ssis001",
+					Number:   "SSIS-001",
+					Title:    "AVBASE Title",
+					Provider: "AVBASE",
+					Actors:   []string{"三上悠亜"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	defer close(hangDone)
+
+	cfg := config.DefaultConfig().MetaTube
+	cfg.BaseURL = srv.URL
+	cfg.TranslateTitle = false
+	cfg.TimeoutSec = 10
+	cfg.ProviderPriority = []string{"FANZA", "JAVBUS", "MGS"}
+
+	client := NewClientFromConfig(cfg)
+	client.fastWinGrace = 80 * time.Millisecond
+
+	start := time.Now()
+	res, err := client.ScrapeByNumber(context.Background(), "SSIS-001", cfg)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("ScrapeByNumber legacy fallback failed: %v", err)
+	}
+	if res.Movie.Provider != "AVBASE" || res.Movie.ID != "avbase-ssis001" || res.Movie.Number != "SSIS-001" {
+		t.Fatalf("unexpected movie result: %+v", res.Movie)
+	}
+	if elapsed > 1200*time.Millisecond {
+		t.Fatalf("expected fast-win fallback < 1.2s, took %v", elapsed)
+	}
+
+	mu.Lock()
+	avbaseHits := queriedProviders["AVBASE"]
+	mu.Unlock()
+	if avbaseHits != 1 {
+		t.Fatalf("expected AVBASE to be queried once as fallback, got %d", avbaseHits)
 	}
 }

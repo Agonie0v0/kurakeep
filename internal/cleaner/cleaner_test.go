@@ -173,6 +173,61 @@ func TestCleanTitleRealWorldNoisyCases(t *testing.T) {
 			raw:  "abc123.fun@最新 独家 玩偶姐姐（AI4K重制版）.mp4",
 			want: "玩偶姐姐",
 		},
+		{
+			name: "double domain + LosslessCut timecode range + seg1",
+			raw:  "www.98T.la@www.98T.la@01幼师-00.00.00.000-00.17.35.133-seg1.mp4",
+			want: "01幼师",
+		},
+		{
+			name: "LosslessCut timecode range + merged",
+			raw:  "小美-00.12.34.567-01.05.20.000-merged.mp4",
+			want: "小美",
+		},
+		{
+			name: "underscore timecode + cut2",
+			raw:  "女房东_00_05_10_cut2.mp4",
+			want: "女房东",
+		},
+		{
+			name: "WeChat mmexport prefix + timestamp",
+			raw:  "热舞_mmexport1712345678901.mp4",
+			want: "热舞",
+		},
+		{
+			name: "camera VID_YYYYMMDD_HHMMSS_N export",
+			raw:  "闺蜜自拍 VID_20250311_153022_1.mp4",
+			want: "闺蜜自拍",
+		},
+		{
+			name: "standalone numeric timestamp + pure hex hash",
+			raw:  "黑丝女神 1712345678901 a1b2c3d4e5f6.mp4",
+			want: "黑丝女神",
+		},
+		{
+			name: "UUID + high-alternation random ID",
+			raw:  "娜娜 550e8400-e29b-41d4-a716-446655440000 k9x2p8m4q7.mp4",
+			want: "娜娜",
+		},
+		{
+			name: "false-positive protection for CJK numbers units and handles",
+			raw:  "91大神 18岁00后学妹 170cm 5000元 糖心Vlog OnlyFans Nana99.mp4",
+			want: "91大神 18岁00后学妹 170cm 5000元 糖心Vlog OnlyFans Nana99",
+		},
+		{
+			name: "pure-timestamp fallback preserves original stem",
+			raw:  "1712345678901.mp4",
+			want: "1712345678901",
+		},
+		{
+			name: "bracketed machine noise and Bilibili BV id stripped",
+			raw:  "[550e8400-e29b-41d4-a716-446655440000] 小美 [00.01.00.000-00.05.00.000] BV1xx411c7mD.mp4",
+			want: "小美",
+		},
+		{
+			name: "numeric chain and date followed by serial does not leak year",
+			raw:  "2024.05.01_02_小美 123_456_789.mp4",
+			want: "02 小美",
+		},
 	}
 
 	for _, tc := range cases {
@@ -204,6 +259,11 @@ func TestParseSerialVideo(t *testing.T) {
 		{"Part 3 (4K修复版).mkv", true, "03", 3, 2},
 		{"VID_004.mp4", true, "004", 4, 3},
 		{"20240501_02.mp4", true, "02", 2, 2},
+		{"2024.05.01_02.mp4", true, "02", 2, 2},
+		{"00.00.00.000-00.17.35.133-seg1.mp4", true, "01", 1, 2},
+		{"00.17.35.133-00.35.00.000-seg2.mp4", true, "02", 2, 2},
+		{"segment_03.mp4", true, "03", 3, 2},
+		{"cut-4.mp4", true, "04", 4, 2},
 		{"第1集.mp4", true, "01", 1, 2},
 		{"第05部.mp4", true, "05", 5, 2},
 		{"上集.mp4", true, "上", 1, 2},
