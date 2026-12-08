@@ -135,23 +135,25 @@ export function OverviewPage({
 
   if (loading && !data) {
     return (
-      <div className="view bento-stack" data-testid="overview-page">
-        <Skeleton style={{ height: 138, borderRadius: 18 }} />
-        <div className="bento-grid-3">
-          <Skeleton style={{ height: 92, borderRadius: 16 }} />
-          <Skeleton style={{ height: 92, borderRadius: 16 }} />
-          <Skeleton style={{ height: 92, borderRadius: 16 }} />
+      <div className="view is-full-height" data-testid="overview-page">
+        <div className="overview-top-grid">
+          <Skeleton style={{ height: 152, borderRadius: 18 }} />
+          <div className="overview-health-row">
+            <Skeleton style={{ height: 152, borderRadius: 16 }} />
+            <Skeleton style={{ height: 152, borderRadius: 16 }} />
+            <Skeleton style={{ height: 152, borderRadius: 16 }} />
+          </div>
         </div>
         <div className="bento-grid-5">
-          <Skeleton style={{ height: 110, borderRadius: 16 }} />
-          <Skeleton style={{ height: 110, borderRadius: 16 }} />
-          <Skeleton style={{ height: 110, borderRadius: 16 }} />
-          <Skeleton style={{ height: 110, borderRadius: 16 }} />
-          <Skeleton style={{ height: 110, borderRadius: 16 }} />
+          <Skeleton style={{ height: 108, borderRadius: 16 }} />
+          <Skeleton style={{ height: 108, borderRadius: 16 }} />
+          <Skeleton style={{ height: 108, borderRadius: 16 }} />
+          <Skeleton style={{ height: 108, borderRadius: 16 }} />
+          <Skeleton style={{ height: 108, borderRadius: 16 }} />
         </div>
-        <div className="bento-split-wide">
-          <Skeleton style={{ height: 280, borderRadius: 16 }} />
-          <Skeleton style={{ height: 280, borderRadius: 16 }} />
+        <div className="overview-bottom-grid">
+          <Skeleton style={{ minHeight: 280, height: '100%', borderRadius: 16 }} />
+          <Skeleton style={{ minHeight: 280, height: '100%', borderRadius: 16 }} />
         </div>
       </div>
     );
@@ -231,190 +233,195 @@ export function OverviewPage({
   const ingestedBase = Math.max(1, totals.total_ingested);
   const reviewBase = Math.max(1, totals.total_ingested + totals.pending_review);
   const junkBase = Math.max(1, totals.total_ingested + totals.deleted_junk);
-  const recentItems = (data?.recent ?? []).slice(0, 5);
+  const recentItems = (data?.recent ?? []).slice(0, 8);
 
   return (
-    <div className="view bento-stack" data-testid="overview-page">
-      {/* 1. Hero 引擎控制台 */}
-      <section className="bento-hero" aria-label="整理引擎控制台">
-        <div className="kk-bar">
-          <div className="kk-bar-group">
-            <span className={`engine-status-dot ${engineDotClass}`} aria-hidden="true" />
-            <strong style={{ fontSize: 15 }}>{enginePhaseText}</strong>
-            {isRunning && effectiveStatus?.dry_run ? (
-              <Badge variant="warn">干跑</Badge>
-            ) : null}
-            {effectiveStatus?.backend ? (
-              <Badge variant="neutral" className="kk-mono">
-                {effectiveStatus.backend.toUpperCase()}
-              </Badge>
-            ) : null}
-            <span className="kk-bar-meta tabular-nums">{scheduleMeta}</span>
-          </div>
+    <div className="view is-full-height" data-testid="overview-page">
+      {/* 1. 顶部 12 栅格：左 7fr 引擎控制台 + 右 5fr 三项健康状态 */}
+      <div className="overview-top-grid">
+        <section className="bento-hero" aria-label="整理引擎控制台">
+          <div className="kk-bar">
+            <div className="kk-bar-group">
+              <span className={`engine-status-dot ${engineDotClass}`} aria-hidden="true" />
+              <strong style={{ fontSize: 15 }}>{enginePhaseText}</strong>
+              {isRunning && effectiveStatus?.dry_run ? (
+                <Badge variant="warn">干跑</Badge>
+              ) : null}
+              {effectiveStatus?.backend ? (
+                <Badge variant="neutral" className="kk-mono">
+                  {effectiveStatus.backend.toUpperCase()}
+                </Badge>
+              ) : null}
+              <span className="kk-bar-meta tabular-nums">{scheduleMeta}</span>
+            </div>
 
-          <div className="kk-bar-group">
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={triggerBusy === 'dry'}
-              disabled={isRunning || triggerBusy !== null}
-              onClick={() => void handleQuickRun(true)}
-            >
-              <TestTube2 size={14} aria-hidden="true" />
-              干跑
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              loading={triggerBusy === 'live'}
-              disabled={isRunning || triggerBusy !== null}
-              onClick={() => void handleQuickRun(false)}
-            >
-              <Play size={14} aria-hidden="true" />
-              正式整理
-            </Button>
-            {isRunning ? (
+            <div className="kk-bar-group">
               <Button
                 size="sm"
-                variant="danger"
-                loading={triggerBusy === 'cancel'}
-                disabled={triggerBusy !== null}
-                onClick={() => void handleCancel()}
+                variant="secondary"
+                loading={triggerBusy === 'dry'}
+                disabled={isRunning || triggerBusy !== null}
+                onClick={() => void handleQuickRun(true)}
               >
-                <Square size={13} aria-hidden="true" />
-                中止
+                <TestTube2 size={14} aria-hidden="true" />
+                干跑
               </Button>
-            ) : null}
-            <Button
-              size="sm"
-              variant="ghost"
-              loading={refreshing}
-              disabled={refreshing}
-              onClick={() => void loadDashboard(true)}
-            >
-              <RefreshCw
-                size={14}
-                className={refreshing ? 'kk-spin' : undefined}
-                aria-hidden="true"
-              />
-              刷新
-            </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                loading={triggerBusy === 'live'}
+                disabled={isRunning || triggerBusy !== null}
+                onClick={() => void handleQuickRun(false)}
+              >
+                <Play size={14} aria-hidden="true" />
+                正式整理
+              </Button>
+              {isRunning ? (
+                <Button
+                  size="sm"
+                  variant="danger"
+                  loading={triggerBusy === 'cancel'}
+                  disabled={triggerBusy !== null}
+                  onClick={() => void handleCancel()}
+                >
+                  <Square size={13} aria-hidden="true" />
+                  中止
+                </Button>
+              ) : null}
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={refreshing}
+                disabled={refreshing}
+                onClick={() => void loadDashboard(true)}
+              >
+                <RefreshCw
+                  size={14}
+                  className={refreshing ? 'kk-spin' : undefined}
+                  aria-hidden="true"
+                />
+                刷新
+              </Button>
+            </div>
           </div>
-        </div>
 
-        <div className="kk-split-2">
-          <div className="kk-stack" style={{ gap: 6 }}>
-            <div className="kk-bar">
-              <span className="kk-bar-meta">条目处理进度</span>
-              <strong className="kk-bar-meta tabular-nums">
-                {processed} / {totalItems}
-              </strong>
+          <div className="kk-split-2">
+            <div className="kk-stack" style={{ gap: 6 }}>
+              <div className="kk-bar">
+                <span className="kk-bar-meta">条目处理进度</span>
+                <strong className="kk-bar-meta tabular-nums">
+                  {processed} / {totalItems}
+                </strong>
+              </div>
+              <div className="bento-meter" role="progressbar" aria-valuenow={itemPct} aria-valuemin={0} aria-valuemax={100}>
+                <div className="bento-meter-fill is-brand" style={{ width: `${itemPct}%` }} />
+              </div>
             </div>
-            <div className="bento-meter" role="progressbar" aria-valuenow={itemPct} aria-valuemin={0} aria-valuemax={100}>
-              <div className="bento-meter-fill is-brand" style={{ width: `${itemPct}%` }} />
+
+            <div className="kk-stack" style={{ gap: 6 }}>
+              <div className="kk-bar">
+                <span className="kk-bar-meta">风控操作配额</span>
+                <strong className="kk-bar-meta tabular-nums">
+                  {opsUsed} / {maxOps > 0 ? maxOps : '∞'}
+                </strong>
+              </div>
+              <div className="bento-meter" role="progressbar" aria-valuenow={opsPct} aria-valuemin={0} aria-valuemax={100}>
+                <div
+                  className={`bento-meter-fill ${opsPct >= 85 ? 'is-warn' : 'is-ok'}`}
+                  style={{ width: `${opsPct}%` }}
+                />
+              </div>
             </div>
           </div>
 
-          <div className="kk-stack" style={{ gap: 6 }}>
-            <div className="kk-bar">
-              <span className="kk-bar-meta">风控操作配额</span>
-              <strong className="kk-bar-meta tabular-nums">
-                {opsUsed} / {maxOps > 0 ? maxOps : '∞'}
-              </strong>
+          {effectiveStatus?.last_error ? (
+            <div className="update-alert" role="alert">
+              <span className="kk-bar-group">
+                <AlertTriangle size={14} aria-hidden="true" />
+                <span>{effectiveStatus.last_error}</span>
+              </span>
             </div>
-            <div className="bento-meter" role="progressbar" aria-valuenow={opsPct} aria-valuemin={0} aria-valuemax={100}>
-              <div
-                className={`bento-meter-fill ${opsPct >= 85 ? 'is-warn' : 'is-ok'}`}
-                style={{ width: `${opsPct}%` }}
-              />
-            </div>
-          </div>
-        </div>
+          ) : null}
+        </section>
 
-        {effectiveStatus?.last_error ? (
-          <div className="update-alert" role="alert">
-            <span className="kk-bar-group">
-              <AlertTriangle size={14} aria-hidden="true" />
-              <span>{effectiveStatus.last_error}</span>
-            </span>
-          </div>
-        ) : null}
-      </section>
-
-      {/* 2. 三项核心服务健康卡片 */}
-      <section className="bento-grid-3" aria-label="服务健康状态">
-        <button
-          type="button"
-          className="bento-tile"
-          onClick={() => onNavigate('settings', 'storage')}
-        >
-          <div className="bento-tile-head">
-            <div className="kk-bar-group">
-              <IconChip icon={<HardDrive size={15} />} tone="brand" size="md" />
-              <h3>存储后端</h3>
+        <section className="overview-health-row" aria-label="服务健康状态">
+          <button
+            type="button"
+            className="bento-tile"
+            onClick={() => onNavigate('settings', 'storage')}
+          >
+            <div className="bento-tile-head" style={{ flexWrap: 'wrap', gap: '6px 8px' }}>
+              <div className="kk-bar-group" style={{ gap: 7, flexWrap: 'nowrap' }}>
+                <IconChip icon={<HardDrive size={15} />} tone="brand" size="md" />
+                <h3>存储后端</h3>
+              </div>
+              <span className={`status-dot-label ${storageStatusCls}`}>
+                <span className="status-dot" aria-hidden="true" />
+                {storageStatusText}
+              </span>
             </div>
-            <span className={`status-dot-label ${storageStatusCls}`}>
-              <span className="status-dot" aria-hidden="true" />
-              {storageStatusText}
-            </span>
-          </div>
-          <div className="bento-tile-value tabular-nums">
-            {effectiveStatus?.backend ? effectiveStatus.backend.toUpperCase() : '—'}
-          </div>
-          <div className="bento-tile-foot">
-            <span>{effectiveStatus?.configured ? '存储连接' : '前往配置'}</span>
-            <ArrowRight size={13} aria-hidden="true" />
-          </div>
-        </button>
-
-        <button
-          type="button"
-          className="bento-tile"
-          onClick={() => onNavigate('settings', 'metatube')}
-        >
-          <div className="bento-tile-head">
-            <div className="kk-bar-group">
-              <IconChip icon={<Server size={15} />} tone="coral" size="md" />
-              <h3>MetaTube</h3>
+            <div className="bento-tile-value tabular-nums" style={{ fontSize: 'clamp(18px, 1.6vw, 25px)' }}>
+              {effectiveStatus?.backend ? effectiveStatus.backend.toUpperCase() : '—'}
             </div>
-            <span className={`status-dot-label ${metatubeStatusCls}`}>
-              <span className="status-dot" aria-hidden="true" />
+            <div className="bento-tile-foot">
+              <span>{effectiveStatus?.configured ? '存储连接' : '前往配置'}</span>
+              <ArrowRight size={13} aria-hidden="true" />
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className="bento-tile"
+            onClick={() => onNavigate('settings', 'metatube')}
+          >
+            <div className="bento-tile-head" style={{ flexWrap: 'wrap', gap: '6px 8px' }}>
+              <div className="kk-bar-group" style={{ gap: 7, flexWrap: 'nowrap' }}>
+                <IconChip icon={<Server size={15} />} tone="coral" size="md" />
+                <h3>MetaTube</h3>
+              </div>
+              <span className={`status-dot-label ${metatubeStatusCls}`}>
+                <span className="status-dot" aria-hidden="true" />
+                {metatubeStatusText}
+              </span>
+            </div>
+            <div className="bento-tile-value" style={{ fontSize: 'clamp(18px, 1.6vw, 25px)' }}>
               {metatubeStatusText}
-            </span>
-          </div>
-          <div className="bento-tile-value">{metatubeStatusText}</div>
-          <div className="bento-tile-foot">
-            <span>{effectiveStatus?.metatube_enabled ? '刮削服务' : '点击配置'}</span>
-            <ArrowRight size={13} aria-hidden="true" />
-          </div>
-        </button>
-
-        <button
-          type="button"
-          className="bento-tile"
-          onClick={() => onNavigate('settings', 'engine')}
-        >
-          <div className="bento-tile-head">
-            <div className="kk-bar-group">
-              <IconChip icon={<Clock size={15} />} tone="ok" size="md" />
-              <h3>定时调度</h3>
             </div>
-            <span className={`status-dot-label ${schedStatusCls}`}>
-              <span className="status-dot" aria-hidden="true" />
-              {schedStatusText}
-            </span>
-          </div>
-          <div className="bento-tile-value">
-            {effectiveStatus?.scheduler_enabled ? '已开启' : '手动模式'}
-          </div>
-          <div className="bento-tile-foot">
-            <span className="tabular-nums kk-truncate">{scheduleMeta}</span>
-            <ArrowRight size={13} aria-hidden="true" />
-          </div>
-        </button>
-      </section>
+            <div className="bento-tile-foot">
+              <span>{effectiveStatus?.metatube_enabled ? '刮削服务' : '点击配置'}</span>
+              <ArrowRight size={13} aria-hidden="true" />
+            </div>
+          </button>
 
-      {/* 3. 五项 KPI 统计卡片 */}
+          <button
+            type="button"
+            className="bento-tile"
+            onClick={() => onNavigate('settings', 'engine')}
+          >
+            <div className="bento-tile-head" style={{ flexWrap: 'wrap', gap: '6px 8px' }}>
+              <div className="kk-bar-group" style={{ gap: 7, flexWrap: 'nowrap' }}>
+                <IconChip icon={<Clock size={15} />} tone="ok" size="md" />
+                <h3>定时调度</h3>
+              </div>
+              <span className={`status-dot-label ${schedStatusCls}`}>
+                <span className="status-dot" aria-hidden="true" />
+                {schedStatusText}
+              </span>
+            </div>
+            <div className="bento-tile-value" style={{ fontSize: 'clamp(18px, 1.6vw, 25px)' }}>
+              {effectiveStatus?.scheduler_enabled ? '已开启' : '手动模式'}
+            </div>
+            <div className="bento-tile-foot">
+              <span className="tabular-nums kk-truncate" title={scheduleMeta}>
+                {scheduleMeta}
+              </span>
+              <ArrowRight size={13} aria-hidden="true" />
+            </div>
+          </button>
+        </section>
+      </div>
+
+      {/* 2. 中部五项 KPI 统计卡片 */}
       <section className="bento-grid-5" aria-label="核心统计指标">
         <div className="bento-tile">
           <div className="bento-tile-head">
@@ -510,9 +517,9 @@ export function OverviewPage({
         </div>
       </section>
 
-      {/* 4. 14 天走势 + 最近入库动态 */}
-      <section className="bento-split-wide" aria-label="入库趋势与最近动态">
-        <div className="bento-tile">
+      {/* 3. 底部铺满剩余视口：7fr 14 天走势 + 5fr 最近入库动态 */}
+      <section className="overview-bottom-grid" aria-label="入库趋势与最近动态">
+        <div className="bento-tile" style={{ minHeight: 0 }}>
           <div className="bento-tile-head">
             <h3>14 天入库走势</h3>
             <div className="chart-legend" aria-label="图例">
@@ -533,7 +540,7 @@ export function OverviewPage({
           <Chart14d items={data?.daily_14d ?? []} />
         </div>
 
-        <div className="bento-tile">
+        <div className="bento-tile" style={{ minHeight: 0 }}>
           <div className="bento-tile-head">
             <h3>最近入库动态</h3>
             <button
@@ -547,18 +554,23 @@ export function OverviewPage({
           </div>
 
           {recentItems.length === 0 ? (
-            <EmptyState
-              compact
-              icon={<Film size={18} />}
-              title="暂无入库动态"
-              actions={
-                <Button size="xs" variant="primary" onClick={() => onNavigate('inbox')}>
-                  前往待整理
-                </Button>
-              }
-            />
+            <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <EmptyState
+                compact
+                icon={<Film size={18} />}
+                title="暂无入库动态"
+                actions={
+                  <Button size="xs" variant="primary" onClick={() => onNavigate('inbox')}>
+                    前往待整理
+                  </Button>
+                }
+              />
+            </div>
           ) : (
-            <div className="bento-recent-list">
+            <div
+              className="bento-recent-list"
+              style={{ flex: 1, minHeight: 0, overflowY: 'auto', alignContent: 'start' }}
+            >
               {recentItems.map((item) => {
                 const isJav = item.media_type === 'jav';
                 const isDry = isTruthyFlag(item.dry_run);
@@ -578,14 +590,16 @@ export function OverviewPage({
                         movieId={item.jav_id}
                         kind="thumb"
                         alt={title}
+                        fallbackLabel={item.jav_number || 'CN'}
                       />
                     ) : !isJav && item.cover_file ? (
                       <CoverThumb
                         src={buildCnCoverUrl(item.id, item.cover_file)}
                         alt={title}
+                        fallbackLabel={item.jav_number || 'CN'}
                       />
                     ) : (
-                      <CoverThumb alt={title} />
+                      <CoverThumb alt={title} fallbackLabel={item.jav_number || 'CN'} />
                     )}
 
                     <div className="bento-recent-meta">
@@ -619,11 +633,13 @@ export function OverviewPage({
 function Chart14d({ items }: { items: DailyStat[] }) {
   if (!items || items.length === 0) {
     return (
-      <EmptyState
-        compact
-        icon={<Film size={18} />}
-        title="暂无 14 天走势数据"
-      />
+      <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <EmptyState
+          compact
+          icon={<Film size={18} />}
+          title="暂无 14 天走势数据"
+        />
+      </div>
     );
   }
 
@@ -639,8 +655,22 @@ function Chart14d({ items }: { items: DailyStat[] }) {
   );
 
   return (
-    <div className="chart-14d" role="img" aria-label="14 天入库走势柱状图">
-      <div className="chart-plot">
+    <div
+      className="chart-14d"
+      role="img"
+      aria-label="14 天入库走势柱状图"
+      style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}
+    >
+      <div
+        className="chart-plot"
+        style={{
+          flex: 1,
+          minHeight: 180,
+          height: 'auto',
+          gridTemplateRows: 'minmax(0, 1fr)',
+          alignItems: 'stretch',
+        }}
+      >
         {series.map((day) => {
           const jav = Math.max(0, day.jav || 0);
           const cn = Math.max(0, day.cn || 0);

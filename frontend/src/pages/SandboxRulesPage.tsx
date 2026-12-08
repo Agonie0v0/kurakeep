@@ -24,7 +24,7 @@ export function SandboxRulesPage({
   }, [initialTab]);
 
   return (
-    <div className="view kk-stack">
+    <div className="view is-full-height" data-testid="sandbox-page">
       <div className="kk-bar" data-testid="sandbox-tabs-bar">
         <div className="kk-pill-group" role="tablist" aria-label="规则与沙盒模式">
           {MODE_TABS.map(([key, label, Icon]) => (

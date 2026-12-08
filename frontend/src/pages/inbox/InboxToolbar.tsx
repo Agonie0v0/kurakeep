@@ -62,7 +62,12 @@ export function InboxToolbar({
   onRefresh,
 }: InboxToolbarProps) {
   return (
-    <div className="kk-bar" role="toolbar" aria-label="收件箱工作台操作栏">
+    <div
+      className="kk-bar"
+      role="toolbar"
+      aria-label="收件箱工作台操作栏"
+      style={{ flexShrink: 0 }}
+    >
       <div className="kk-bar-group">
         <div className="kk-pill-group" role="tablist" aria-label="视图切换">
           <button

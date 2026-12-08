@@ -236,7 +236,7 @@ export function SettingsPage({
   const instanceLabel = versionInfo?.in_docker ? 'Docker 容器' : '本地服务';
 
   return (
-    <div className="settings-workspace">
+    <div className="settings-workspace is-full-height">
       <aside className="settings-nav-rail" aria-label="设置导航">
         <div className="settings-nav-head">
           <strong>系统设置</strong>
@@ -269,6 +269,7 @@ export function SettingsPage({
         role="tabpanel"
         id={`settings-panel-${activeTab}`}
         aria-labelledby={`settings-tab-${activeTab}`}
+        style={isDirty ? { paddingBottom: 76 } : undefined}
       >
         {isConfigTab && (loadingConfig || !config) ? (
           <div className="kk-stack">

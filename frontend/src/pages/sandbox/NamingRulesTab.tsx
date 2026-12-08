@@ -7,6 +7,7 @@ import { useToast } from '../../components/Toast';
 import {
   Badge, Button, ConfirmDialog, IconChip, SectionCard, SettingGroup, Skeleton, Toggle,
 } from '../../components/ui';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { api } from '../../lib/api';
 import type { JavConfig, WordsConfig } from '../../types/api';
 
@@ -83,6 +84,7 @@ function renderDirTree(dirs: string[], leaves: ReactNode): ReactNode {
 
 export function NamingRulesTab() {
   const toast = useToast();
+  const isDesktop = useMediaQuery('(min-width: 1024px)');
   const [loading, setLoading] = useState(true);
   const [jav, setJav] = useState<JavConfig | null>(null);
   const [words, setWords] = useState<WordsConfig | null>(null);
@@ -147,9 +149,11 @@ export function NamingRulesTab() {
     }
   };
 
+  const splitRowStyle = isDesktop ? { gridTemplateRows: 'minmax(0, 1fr)' } : undefined;
+
   if (loading || !jav || !words) {
     return (
-      <div className="kk-split-2">
+      <div className="kk-split-2" style={splitRowStyle}>
         <Skeleton style={{ height: 320 }} /><Skeleton style={{ height: 320 }} />
       </div>
     );
@@ -157,7 +161,7 @@ export function NamingRulesTab() {
 
   return (
     <>
-      <div className="kk-split-2" role="tabpanel" id="sandbox-rules-panel-rules" aria-labelledby="sandbox-rules-tab-rules" data-testid="rules-split">
+      <div className="kk-split-2" style={splitRowStyle} role="tabpanel" id="sandbox-rules-panel-rules" aria-labelledby="sandbox-rules-tab-rules" data-testid="rules-split">
         <div className="kk-stack">
           <SectionCard
             title={
@@ -177,7 +181,7 @@ export function NamingRulesTab() {
             }
           >
             <div className="kk-stack">
-              <div className="kk-split-2">
+              <div className="settings-bento-grid" style={{ padding: 0 }}>
                 {([['dir', 'dir_template', '目录模板', 'jav-dir-tpl'], ['file', 'file_template', '文件名模板', 'jav-file-tpl']] as const).map(([field, key, label, id]) => (
                   <div key={key} className="settings-field">
                     <label htmlFor={id} className="settings-field-label">{label}</label>

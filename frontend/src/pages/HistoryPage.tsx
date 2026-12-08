@@ -2,12 +2,13 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   ArrowRight, ChevronLeft, ChevronRight, Clapperboard, Clock, Download,
   History as HistoryIcon, Layers, LayoutGrid, LayoutList, RefreshCw, Search,
-  Trash2, Video, X,
+  Trash2, TrendingUp, Video, X,
 } from 'lucide-react';
 import { CoverThumb } from '../components/CoverThumb';
-import { HistoryDetailDrawer } from '../components/HistoryDetailDrawer';
+import { HistoryDetailContent, HistoryDetailDrawer } from '../components/HistoryDetailDrawer';
 import { useToast } from '../components/Toast';
 import { Badge, Button, EmptyState, IconChip, Skeleton } from '../components/ui';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 import { api, buildCnCoverUrl } from '../lib/api';
 import { actionLabel, formatShortTime, isTruthyFlag, safeParseJsonArray } from '../lib/format';
 import type { DashboardResponse, HistoryItem, NavPage } from '../types/api';
@@ -43,18 +44,28 @@ function pathTail(targetDir: string | undefined, fallback: string): string {
 function renderItemCover(item: HistoryItem, bust?: number) {
   const isJav = item.media_type === 'jav';
   const alt = item.jav_title || item.original_name;
+  const fallbackLabel = item.jav_number || (isJav ? 'JAV' : 'CN');
   if (isJav && item.jav_provider && item.jav_id) {
-    return <CoverThumb provider={item.jav_provider} movieId={item.jav_id} kind="thumb" alt={alt} />;
+    return (
+      <CoverThumb
+        provider={item.jav_provider}
+        movieId={item.jav_id}
+        kind="thumb"
+        alt={alt}
+        fallbackLabel={fallbackLabel}
+      />
+    );
   }
   if (!isJav && item.cover_file) {
     const bustKey = bust ? `${item.cover_file}-${bust}` : item.cover_file;
-    return <CoverThumb src={buildCnCoverUrl(item.id, bustKey)} alt={alt} />;
+    return <CoverThumb src={buildCnCoverUrl(item.id, bustKey)} alt={alt} fallbackLabel={fallbackLabel} />;
   }
-  return <CoverThumb alt={alt} />;
+  return <CoverThumb alt={alt} fallbackLabel={fallbackLabel} />;
 }
 
 export function HistoryPage({ onNavigate }: HistoryPageProps) {
   const toast = useToast();
+  const isWideSplit = useMediaQuery('(min-width: 1280px)');
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null);
   const [items, setItems] = useState<HistoryItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -67,6 +78,7 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
   const [appliedQuery, setAppliedQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<HistoryItem | null>(null);
+  const [drawerItem, setDrawerItem] = useState<HistoryItem | null>(null);
   const [coverBusts, setCoverBusts] = useState<Record<number, number>>({});
 
   const loadDashboard = useCallback(async () => {
@@ -101,6 +113,38 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
     return () => window.clearTimeout(timer);
   }, [queryInput, appliedQuery]);
 
+  useEffect(() => {
+    if (items.length === 0) {
+      setSelected(null);
+      return;
+    }
+    setSelected((prev) => {
+      if (prev) {
+        const matched = items.find((it) => it.id === prev.id);
+        if (matched) return matched;
+      }
+      return isWideSplit ? items[0]! : null;
+    });
+  }, [items, isWideSplit]);
+
+  useEffect(() => {
+    if (isWideSplit && viewMode === 'list') {
+      setDrawerItem(null);
+    }
+  }, [isWideSplit, viewMode]);
+
+  const handleItemUpdated = useCallback((updated: HistoryItem) => {
+    setCoverBusts((prev) => ({ ...prev, [updated.id]: Date.now() }));
+    setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
+    setSelected((prev) => (prev?.id === updated.id ? updated : prev));
+    setDrawerItem((prev) => (prev?.id === updated.id ? updated : prev));
+  }, []);
+
+  const activeSelected =
+    selected && items.some((it) => it.id === selected.id)
+      ? items.find((it) => it.id === selected.id) ?? selected
+      : items[0] ?? null;
+
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const hasActiveFilters = Boolean(mediaType || action || onlyLive || appliedQuery);
   const resetFilters = () => {
@@ -114,56 +158,186 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
   const series = (dashboard?.daily_14d ?? []).slice(-14);
   const maxDay = Math.max(1, ...series.map((d) => Math.max(0, d.jav || 0) + Math.max(0, d.cn || 0)));
 
-  const statItems = [
-    { label: '总入库', val: totals.total_ingested, icon: <Layers size={14} />, tone: 'brand' as const },
-    { label: '日区', val: totals.jav_ingested, icon: <Clapperboard size={14} />, tone: 'coral' as const },
-    { label: '国产', val: totals.cn_ingested, icon: <Video size={14} />, tone: 'ok' as const },
-    { label: '待确认', val: totals.pending_review, icon: <Clock size={14} />, tone: 'warn' as const },
-    { label: '清理垃圾', val: totals.deleted_junk, icon: <Trash2 size={14} />, tone: 'neutral' as const },
-  ];
+  const ingestedBase = Math.max(1, totals.total_ingested);
+  const reviewBase = Math.max(1, totals.total_ingested + totals.pending_review);
+  const junkBase = Math.max(1, totals.total_ingested + totals.deleted_junk);
+
+  const kpiCards = [
+    {
+      key: 'total',
+      label: '总入库',
+      val: totals.total_ingested,
+      icon: <Layers size={14} />,
+      tone: 'brand' as const,
+      meterClass: 'is-brand',
+      pct: totals.total_ingested > 0 ? 100 : 0,
+      clickable: false,
+    },
+    {
+      key: 'jav',
+      label: '日区 JAV',
+      val: totals.jav_ingested,
+      icon: <Clapperboard size={14} />,
+      tone: 'coral' as const,
+      meterClass: 'is-coral',
+      pct: totals.jav_ingested > 0 ? Math.max(8, Math.round((totals.jav_ingested / ingestedBase) * 100)) : 0,
+      clickable: false,
+    },
+    {
+      key: 'cn',
+      label: '国产洗名',
+      val: totals.cn_ingested,
+      icon: <Video size={14} />,
+      tone: 'ok' as const,
+      meterClass: 'is-ok',
+      pct: totals.cn_ingested > 0 ? Math.max(8, Math.round((totals.cn_ingested / ingestedBase) * 100)) : 0,
+      clickable: false,
+    },
+    {
+      key: 'review',
+      label: '待确认',
+      val: totals.pending_review,
+      icon: <Clock size={14} />,
+      tone: 'warn' as const,
+      meterClass: 'is-warn',
+      pct: totals.pending_review > 0 ? Math.max(12, Math.round((totals.pending_review / reviewBase) * 100)) : 0,
+      clickable: Boolean(onNavigate),
+    },
+    {
+      key: 'junk',
+      label: '清理垃圾',
+      val: totals.deleted_junk,
+      icon: <Trash2 size={14} />,
+      tone: 'violet' as const,
+      meterClass: 'is-coral',
+      pct: totals.deleted_junk > 0 ? Math.max(10, Math.round((totals.deleted_junk / junkBase) * 100)) : 0,
+      clickable: false,
+    },
+  ] as const;
+
+  const renderListRow = (item: HistoryItem) => {
+    const isJav = item.media_type === 'jav';
+    const isDry = isTruthyFlag(item.dry_run);
+    const keptCount = safeParseJsonArray(item.kept_files).length;
+    const delCount = safeParseJsonArray(item.deleted_files).length;
+    const isRowActive = isWideSplit ? activeSelected?.id === item.id : drawerItem?.id === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => {
+          setSelected(item);
+          if (!isWideSplit) setDrawerItem(item);
+        }}
+        className={`kk-list-row${isRowActive ? ' is-active' : ''}${isDry ? ' is-dim' : ''}`}
+      >
+        {renderItemCover(item, coverBusts[item.id])}
+
+        <div className="kk-list-main">
+          <div className="kk-bar-group">
+            <Badge variant={isJav ? 'coral-solid' : 'brand-solid'}>{isJav ? '日区' : '国产'}</Badge>
+            {item.jav_number ? <Badge variant="coral">{item.jav_number}</Badge> : null}
+            {item.jav_suffix ? <Badge variant="neutral">{item.jav_suffix}</Badge> : null}
+            <Badge variant={actionBadgeVariant(item.action)}>{actionLabel(item.action)}</Badge>
+            {isDry ? <Badge variant="warn">干跑</Badge> : null}
+            <strong className="kk-truncate">{item.jav_title || item.original_name}</strong>
+          </div>
+
+          <div className="kk-bar-group kk-bar-meta">
+            <span className="kk-mono kk-truncate">{item.original_name}</span>
+            <ArrowRight size={12} aria-hidden="true" />
+            <span className="kk-mono kk-truncate">{item.target_dir || item.message || '—'}</span>
+          </div>
+        </div>
+
+        <div className="kk-bar-group kk-bar-meta">
+          <span className="tabular-nums">保留 {keptCount}</span>
+          {delCount > 0 ? (
+            <Badge variant="danger"><Trash2 size={11} aria-hidden="true" />清理 {delCount}</Badge>
+          ) : null}
+          <span className="tabular-nums">{formatShortTime(item.ts)}</span>
+          <ChevronRight size={15} aria-hidden="true" />
+        </div>
+      </button>
+    );
+  };
+
+  const renderPagination = (inSplit = false) => (
+    <div
+      className="kk-bar"
+      data-testid="history-pagination"
+      style={inSplit ? { padding: '10px 16px', borderTop: '1px solid var(--line-soft)', flexShrink: 0 } : { flexShrink: 0 }}
+    >
+      <span className="kk-bar-meta tabular-nums">共 {total} 条 · 第 {page} / {totalPages} 页</span>
+      <div className="kk-bar-group">
+        <Button size="xs" variant="secondary" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+          <ChevronLeft size={14} aria-hidden="true" />上一页
+        </Button>
+        <Button size="xs" variant="secondary" disabled={page >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>
+          下一页<ChevronRight size={14} aria-hidden="true" />
+        </Button>
+      </div>
+    </div>
+  );
 
   return (
-    <div className="view kk-stack">
-      <section className="kk-stat-strip" data-testid="history-stat-strip" aria-label="入库统计摘要">
-        {statItems.map(({ label, val, icon, tone }) => {
-          const content = (
+    <div className="view is-full-height" data-testid="history-page">
+      <section className="history-kpi-grid" data-testid="history-stat-strip" aria-label="入库统计摘要">
+        {kpiCards.map((card) => {
+          const inner = (
             <>
-              <span className="kk-bar-group">
-                <IconChip icon={icon} tone={tone} size="sm" />
-                <span className="kk-stat-label">{label}</span>
-              </span>
-              <strong className="kk-stat-value tabular-nums">{val}</strong>
+              <div className="history-kpi-head">
+                <span>{card.label}</span>
+                <IconChip icon={card.icon} tone={card.tone} size="sm" />
+              </div>
+              <strong className="history-kpi-value tabular-nums">{card.val}</strong>
+              <div className="bento-meter">
+                <div className={`bento-meter-fill ${card.meterClass}`} style={{ width: `${card.pct}%` }} />
+              </div>
             </>
           );
-          return label === '待确认' && onNavigate ? (
-            <button key={label} type="button" className="kk-stat-cell" style={{ textAlign: 'left' }} onClick={() => onNavigate('inbox')}>
-              {content}
+          return card.clickable && onNavigate ? (
+            <button
+              key={card.key}
+              type="button"
+              className="history-kpi-card is-interactive"
+              onClick={() => onNavigate('inbox')}
+            >
+              {inner}
             </button>
           ) : (
-            <div key={label} className="kk-stat-cell">
-              {content}
+            <div key={card.key} className="history-kpi-card">
+              {inner}
             </div>
           );
         })}
 
-        {series.length > 0 ? (
-          <div className="kk-sparkline" role="img" aria-label="近 14 天入库走势">
-            {series.map((day) => {
-              const jav = Math.max(0, day.jav || 0);
-              const cn = Math.max(0, day.cn || 0);
-              const sum = jav + cn;
-              const heightPct = sum > 0 ? Math.max(12, Math.round((sum / maxDay) * 100)) : 8;
-              return (
-                <span
-                  key={day.date}
-                  className={`kk-spark-bar${sum === 0 ? ' is-empty' : ''}`}
-                  style={sum > 0 ? { height: `${heightPct}%` } : undefined}
-                  title={`${day.date} · 日区 ${jav} · 国产 ${cn} · 待确认 ${day.review}`}
-                />
-              );
-            })}
+        <div className="history-kpi-card">
+          <div className="history-kpi-head">
+            <span>14 天走势</span>
+            <IconChip icon={<TrendingUp size={14} />} tone="brand" size="sm" />
           </div>
-        ) : null}
+          <div className="history-spark-bars" role="img" aria-label="近 14 天入库走势">
+            {series.length > 0
+              ? series.map((day) => {
+                  const jav = Math.max(0, day.jav || 0);
+                  const cn = Math.max(0, day.cn || 0);
+                  const sum = jav + cn;
+                  const heightPct = sum > 0 ? Math.max(14, Math.round((sum / maxDay) * 100)) : 0;
+                  return (
+                    <span
+                      key={day.date}
+                      className={`history-spark-bar${sum === 0 ? ' is-empty' : ''}`}
+                      style={sum > 0 ? { height: `${heightPct}%` } : undefined}
+                      title={`${day.date} · 日区 ${jav} · 国产 ${cn} · 待确认 ${day.review}`}
+                    />
+                  );
+                })
+              : Array.from({ length: 14 }, (_, idx) => (
+                  <span key={idx} className="history-spark-bar is-empty" />
+                ))}
+          </div>
+        </div>
       </section>
 
       <div className="kk-bar" data-testid="history-toolbar">
@@ -243,18 +417,44 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
 
       {loading && items.length === 0 ? (
         viewMode === 'gallery' ? (
-          <div className="history-gallery-grid" data-testid="history-gallery-loading">
-            {[0, 1, 2, 3, 4, 5].map((idx) => (
-              <div key={idx} className="history-poster-card">
-                <div className="history-poster-media">
-                  <Skeleton style={{ width: '100%', height: '100%' }} />
+          <div className="split-scroll">
+            <div className="history-gallery-grid" data-testid="history-gallery-loading">
+              {[0, 1, 2, 3, 4, 5].map((idx) => (
+                <div key={idx} className="history-poster-card">
+                  <div className="history-poster-media">
+                    <Skeleton style={{ width: '100%', height: '100%' }} />
+                  </div>
+                  <div className="history-poster-body kk-stack">
+                    <Skeleton style={{ width: '56%', height: 16 }} />
+                    <Skeleton style={{ width: '82%', height: 14 }} />
+                  </div>
                 </div>
-                <div className="history-poster-body kk-stack">
-                  <Skeleton style={{ width: '56%', height: 16 }} />
-                  <Skeleton style={{ width: '82%', height: 14 }} />
-                </div>
+              ))}
+            </div>
+          </div>
+        ) : isWideSplit ? (
+          <div className="split-workbench" data-testid="history-list-loading">
+            <div className="split-list">
+              <div className="split-scroll">
+                {[0, 1, 2, 3].map((idx) => (
+                  <div key={idx} className="kk-list-row">
+                    <Skeleton style={{ width: 92, height: 60 }} />
+                    <div className="kk-bar-spacer kk-stack">
+                      <Skeleton style={{ width: '48%', height: 18 }} />
+                      <Skeleton style={{ width: '72%', height: 14 }} />
+                    </div>
+                    <Skeleton style={{ width: 90, height: 22 }} />
+                  </div>
+                ))}
               </div>
-            ))}
+            </div>
+            <aside className="split-detail" aria-label="正在加载详情">
+              <div className="split-detail-body kk-stack">
+                <Skeleton style={{ width: '60%', height: 22 }} />
+                <Skeleton style={{ width: '100%', height: 120 }} />
+                <Skeleton style={{ width: '100%', height: 84 }} />
+              </div>
+            </aside>
           </div>
         ) : (
           <div className="kk-list" data-testid="history-list-loading">
@@ -281,9 +481,9 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
             </>
           }
         />
-      ) : (
+      ) : viewMode === 'gallery' ? (
         <>
-          {viewMode === 'gallery' ? (
+          <div className="split-scroll">
             <div className="history-gallery-grid" data-testid="history-gallery">
               {items.map((item) => {
                 const isJav = item.media_type === 'jav';
@@ -293,8 +493,11 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setSelected(item)}
-                    className={`history-poster-card${selected?.id === item.id ? ' is-active' : ''}${isDry ? ' is-dim' : ''}`}
+                    onClick={() => {
+                      setSelected(item);
+                      setDrawerItem(item);
+                    }}
+                    className={`history-poster-card${drawerItem?.id === item.id ? ' is-active' : ''}${isDry ? ' is-dim' : ''}`}
                   >
                     <div className="history-poster-media">
                       {renderItemCover(item, coverBusts[item.id])}
@@ -324,75 +527,65 @@ export function HistoryPage({ onNavigate }: HistoryPageProps) {
                 );
               })}
             </div>
-          ) : (
-            <div className="kk-list" data-testid="history-list">
-              {items.map((item) => {
-                const isJav = item.media_type === 'jav';
-                const isDry = isTruthyFlag(item.dry_run);
-                const keptCount = safeParseJsonArray(item.kept_files).length;
-                const delCount = safeParseJsonArray(item.deleted_files).length;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setSelected(item)}
-                    className={`kk-list-row${selected?.id === item.id ? ' is-active' : ''}${isDry ? ' is-dim' : ''}`}
-                  >
-                    {renderItemCover(item, coverBusts[item.id])}
-
-                    <div className="kk-list-main">
-                      <div className="kk-bar-group">
-                        <Badge variant={isJav ? 'coral-solid' : 'brand-solid'}>{isJav ? '日区' : '国产'}</Badge>
-                        {item.jav_number ? <Badge variant="coral">{item.jav_number}</Badge> : null}
-                        {item.jav_suffix ? <Badge variant="neutral">{item.jav_suffix}</Badge> : null}
-                        <Badge variant={actionBadgeVariant(item.action)}>{actionLabel(item.action)}</Badge>
-                        {isDry ? <Badge variant="warn">干跑</Badge> : null}
-                        <strong className="kk-truncate">{item.jav_title || item.original_name}</strong>
-                      </div>
-
-                      <div className="kk-bar-group kk-bar-meta">
-                        <span className="kk-mono kk-truncate">{item.original_name}</span>
-                        <ArrowRight size={12} aria-hidden="true" />
-                        <span className="kk-mono kk-truncate">{item.target_dir || item.message || '—'}</span>
-                      </div>
-                    </div>
-
-                    <div className="kk-bar-group kk-bar-meta">
-                      <span className="tabular-nums">保留 {keptCount}</span>
-                      {delCount > 0 ? (
-                        <Badge variant="danger"><Trash2 size={11} aria-hidden="true" />清理 {delCount}</Badge>
-                      ) : null}
-                      <span className="tabular-nums">{formatShortTime(item.ts)}</span>
-                      <ChevronRight size={15} aria-hidden="true" />
-                    </div>
-                  </button>
-                );
-              })}
+          </div>
+          {renderPagination(false)}
+        </>
+      ) : isWideSplit ? (
+        <div className="split-workbench" data-testid="history-split-workbench">
+          <div className="split-list">
+            <div className="split-scroll">
+              <div className="kk-list" data-testid="history-list">
+                {items.map(renderListRow)}
+              </div>
             </div>
-          )}
+            {renderPagination(true)}
+          </div>
 
-          <div className="kk-bar" data-testid="history-pagination">
-            <span className="kk-bar-meta tabular-nums">共 {total} 条 · 第 {page} / {totalPages} 页</span>
-            <div className="kk-bar-group">
-              <Button size="xs" variant="secondary" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
-                <ChevronLeft size={14} aria-hidden="true" />上一页
-              </Button>
-              <Button size="xs" variant="secondary" disabled={page >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>
-                下一页<ChevronRight size={14} aria-hidden="true" />
-              </Button>
+          <aside className="split-detail" data-testid="history-inspector" aria-label="入库条目详情">
+            {activeSelected ? (
+              <>
+                <header className="split-detail-head">
+                  <div className="kk-bar-group" style={{ minWidth: 0, flexWrap: 'nowrap' }}>
+                    <span className="kk-bar-meta tabular-nums">#{activeSelected.id}</span>
+                    <strong className="kk-truncate" title={activeSelected.jav_title || activeSelected.original_name}>
+                      {activeSelected.jav_title || activeSelected.original_name}
+                    </strong>
+                  </div>
+                  <div className="kk-bar-group">
+                    <Badge variant={activeSelected.media_type === 'jav' ? 'coral-solid' : 'brand-solid'}>
+                      {activeSelected.media_type === 'jav' ? '日区' : '国产'}
+                    </Badge>
+                    <Badge variant={actionBadgeVariant(activeSelected.action)}>
+                      {actionLabel(activeSelected.action)}
+                    </Badge>
+                  </div>
+                </header>
+                <div className="split-detail-body">
+                  <HistoryDetailContent item={activeSelected} onItemUpdated={handleItemUpdated} />
+                </div>
+              </>
+            ) : (
+              <div className="split-detail-body">
+                <EmptyState compact icon={<HistoryIcon size={18} />} title="选择左侧记录查看详情" />
+              </div>
+            )}
+          </aside>
+        </div>
+      ) : (
+        <>
+          <div className="split-scroll">
+            <div className="kk-list" data-testid="history-list">
+              {items.map(renderListRow)}
             </div>
           </div>
+          {renderPagination(false)}
         </>
       )}
 
       <HistoryDetailDrawer
-        item={selected}
-        onClose={() => setSelected(null)}
-        onItemUpdated={(updated) => {
-          setSelected(updated);
-          setCoverBusts((prev) => ({ ...prev, [updated.id]: Date.now() }));
-          setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
-        }}
+        item={drawerItem}
+        onClose={() => setDrawerItem(null)}
+        onItemUpdated={handleItemUpdated}
       />
     </div>
   );

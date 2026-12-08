@@ -46,7 +46,7 @@ export function EngineSection({ config, onChange }: EngineSectionProps) {
   return (
     <div className="settings-form">
       <SettingGroup title="运行模式与调度" icon={<Gauge size={15} />} tone="ok">
-        <div className="settings-bento-grid">
+        <div className="settings-bento-4">
           <div className="settings-switch-card">
             <Toggle
               label="默认干跑模式"

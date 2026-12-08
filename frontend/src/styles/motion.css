@@ -111,6 +111,24 @@
   }
 }
 
+@keyframes lg-popover-spring-up {
+  0% {
+    opacity: 0;
+    scale: 0.92;
+    translate: 0 6px;
+  }
+  72% {
+    opacity: 1;
+    scale: 1.015;
+    translate: 0 -1px;
+  }
+  100% {
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+  }
+}
+
 @keyframes lg-toast-spring {
   0% {
     opacity: 0;

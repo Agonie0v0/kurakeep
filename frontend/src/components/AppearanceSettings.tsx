@@ -99,7 +99,12 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
       <div className="kk-split-2">
         <SettingGroup title="浅色主题" icon={<Sun size={15} />} tone="warn">
           <div style={{ padding: '14px 16px' }}>
-            <div className="appearance-gallery">
+            <div
+              className="appearance-gallery"
+              style={{
+                gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+              }}
+            >
               {lightPresets.map((preset) => {
                 const isCurrent = activePreset === preset.id;
                 const isDayDefault = appearance.lightPreset === preset.id;
@@ -181,7 +186,12 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
 
         <SettingGroup title="深色主题" icon={<Moon size={15} />} tone="violet">
           <div style={{ padding: '14px 16px' }}>
-            <div className="appearance-gallery">
+            <div
+              className="appearance-gallery"
+              style={{
+                gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+              }}
+            >
               {darkPresets.map((preset) => {
                 const isCurrent = activePreset === preset.id;
                 const isNightDefault = appearance.darkPreset === preset.id;
@@ -301,7 +311,7 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
             </div>
           </div>
 
-          <div className="settings-field is-span-2">
+          <div className="settings-field">
             <span className="settings-field-label">主题强调色</span>
             <div className="accent-swatch-row large" style={{ width: '100%' }}>
               {ACCENT_SWATCHES.map((sw) => (
@@ -357,8 +367,8 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
             </div>
           </div>
 
-          <div className="settings-field is-span-2">
-            <div className="appearance-detail-head">
+          <div className="settings-field">
+            <div className="appearance-detail-head kk-bar">
               <span className="settings-field-label">Liquid Glass 透明度</span>
               <div className="kk-bar-group">
                 {isLiquid ? (

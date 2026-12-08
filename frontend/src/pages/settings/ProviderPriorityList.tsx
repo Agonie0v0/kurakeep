@@ -63,7 +63,7 @@ export function ProviderPriorityList({
   const quickAddChips = ALL_PRESETS.filter((p) => !providers.includes(p));
 
   return (
-    <div className="kk-stack" style={{ gap: 12, width: '100%' }}>
+    <div className="kk-stack" style={{ gap: 12, width: '100%', minWidth: 0 }}>
       <ol
         ref={listRef}
         className={`provider-grid${draggingKey ? ' is-reordering' : ''}`}

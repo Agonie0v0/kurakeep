@@ -19,6 +19,8 @@ function childKindIcon(kind: string) {
 
 export interface InboxBrowseRowProps {
   entry: InboxEntry;
+  splitMode?: boolean;
+  isActive?: boolean;
   isSelected: boolean;
   isExpanded: boolean;
   childState?: ChildCacheEntry;
@@ -28,6 +30,7 @@ export interface InboxBrowseRowProps {
   batchBusy: boolean;
   engineRunning: boolean;
   drafts: Record<number, DraftEdit>;
+  onSelectRow?: (sourceKey: string) => void;
   onToggleSelect: (sourceKey: string) => void;
   onToggleDir: (entry: InboxEntry) => void;
   onRetryChildren: (dirId: string) => void;
@@ -47,6 +50,8 @@ export interface InboxBrowseRowProps {
 
 export function InboxBrowseRow({
   entry,
+  splitMode = false,
+  isActive = false,
   isSelected,
   isExpanded,
   childState,
@@ -56,6 +61,7 @@ export function InboxBrowseRow({
   batchBusy,
   engineRunning,
   drafts,
+  onSelectRow,
   onToggleSelect,
   onToggleDir,
   onRetryChildren,
@@ -72,6 +78,7 @@ export function InboxBrowseRow({
   const isDismissed = entry.review_status === 'dismissed';
   const isRowBusy = Boolean(rowBusy) || batchBusy;
   const guessSuffix = compactSuffixBadge(entry.guess_suffix);
+  const rowActive = splitMode ? isActive : isSelected;
   const statusInfo = isDismissed
     ? { cls: 'is-dismissed', text: '已忽略' }
     : hasPending
@@ -84,15 +91,26 @@ export function InboxBrowseRow({
     <Fragment>
       <div
         data-testid="inbox-row"
-        className={`kk-list-row${isSelected ? ' is-active' : ''}${isDismissed || entry.settling ? ' is-dim' : ''}`}
+        className={`kk-list-row${rowActive ? ' is-active' : ''}${isDismissed || entry.settling ? ' is-dim' : ''}`}
+        style={splitMode ? { cursor: 'pointer' } : undefined}
+        onClick={splitMode ? () => onSelectRow?.(entry.source_key) : undefined}
       >
-        <input type="checkbox" checked={isSelected} onChange={() => onToggleSelect(entry.source_key)} aria-label={`选择 ${entry.source_name}`} />
+        <input
+          type="checkbox"
+          checked={isSelected}
+          onClick={(e) => e.stopPropagation()}
+          onChange={() => onToggleSelect(entry.source_key)}
+          aria-label={`选择 ${entry.source_name}`}
+        />
 
         {entry.is_dir ? (
           <button
             type="button" className="icon-button kk-btn-xs"
             aria-expanded={isExpanded} aria-label={isExpanded ? '收起子目录' : '展开子目录'}
-            onClick={() => onToggleDir(entry)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleDir(entry);
+            }}
           >
             {isExpanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
           </button>
@@ -131,15 +149,29 @@ export function InboxBrowseRow({
 
         <div className="kk-bar-spacer" />
 
-        <div className="inbox-row-actions">
+        <div className="inbox-row-actions" onClick={splitMode ? (e) => e.stopPropagation() : undefined}>
           {isDismissed ? (
             <Button size="xs" variant="secondary" loading={rowBusy === 'restore'} disabled={isRowBusy} onClick={() => onRestoreOne(entry)}>
               <RotateCcw size={12} aria-hidden="true" />恢复
             </Button>
           ) : (
             <>
-              <Button size="xs" variant={isPreviewOpen ? 'secondary' : 'ghost'} loading={rowBusy === 'prepare'} disabled={isRowBusy} onClick={() => (hasPending ? onTogglePreview(entry.source_key) : onPrepareOne(entry))}>
-                <Eye size={12} aria-hidden="true" />{isPreviewOpen ? '收起' : '预览'}
+              <Button
+                size="xs"
+                variant={splitMode ? (isActive && entry.review ? 'secondary' : 'ghost') : (isPreviewOpen ? 'secondary' : 'ghost')}
+                loading={rowBusy === 'prepare'}
+                disabled={isRowBusy}
+                onClick={() => {
+                  if (splitMode) {
+                    onSelectRow?.(entry.source_key);
+                    if (!entry.review) onPrepareOne(entry);
+                    return;
+                  }
+                  if (hasPending) onTogglePreview(entry.source_key);
+                  else onPrepareOne(entry);
+                }}
+              >
+                <Eye size={12} aria-hidden="true" />{!splitMode && isPreviewOpen ? '收起' : '预览'}
               </Button>
               <Button size="xs" variant={hasPending ? 'primary' : 'secondary'} loading={rowBusy === 'live'} disabled={isRowBusy || engineRunning} onClick={() => onLiveOrganizeOne(entry)}>
                 <Check size={12} aria-hidden="true" />入库
@@ -176,7 +208,7 @@ export function InboxBrowseRow({
         </div>
       ) : null}
 
-      {hasPending && isPreviewOpen && entry.review ? (
+      {!splitMode && hasPending && isPreviewOpen && entry.review ? (
         <div className="kk-list-row">
           <InboxPreviewPanel
             review={entry.review}
