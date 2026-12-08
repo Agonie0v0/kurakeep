@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ArrowUpCircle,
   Gauge,
@@ -16,7 +16,6 @@ import { useToast } from '../components/Toast';
 import { UpdateSettings } from '../components/UpdateSettings';
 import { WorkspaceTabs } from '../components/WorkspaceTabs';
 import { Button, Skeleton } from '../components/ui';
-import { useMediaQuery } from '../hooks/useMediaQuery';
 import { api } from '../lib/api';
 import type { AppearanceController } from '../lib/theme';
 import type {
@@ -92,17 +91,7 @@ export function SettingsPage({
   defaultPassword = false,
 }: SettingsPageProps) {
   const toast = useToast();
-  const isWideAllSettings = useMediaQuery('(min-width: 1440px)');
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
-  const [focusedTab, setFocusedTab] = useState<SettingsTab | null>(null);
-  const focusTimerRef = useRef<number | undefined>(undefined);
-  const prevInitialTabRef = useRef<SettingsTab>(initialTab);
-  const pendingJumpTabRef = useRef<SettingsTab | null>(
-    initialTab !== 'storage' ||
-      (typeof window !== 'undefined' && window.location.hash.includes('tab='))
-      ? initialTab
-      : null,
-  );
   const [config, setConfig] = useState<PublicAppConfig | null>(null);
   const [baselineConfig, setBaselineConfig] = useState<PublicAppConfig | null>(
     null,
@@ -122,47 +111,9 @@ export function SettingsPage({
     label: string;
   } | null>(null);
 
-  const scrollToSection = useCallback((tab: SettingsTab) => {
-    setFocusedTab(tab);
-    if (focusTimerRef.current !== undefined) {
-      window.clearTimeout(focusTimerRef.current);
-    }
-    focusTimerRef.current = window.setTimeout(() => {
-      setFocusedTab((cur) => (cur === tab ? null : cur));
-      focusTimerRef.current = undefined;
-    }, 1600);
-
-    document
-      .getElementById(`settings-section-${tab}`)
-      ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (focusTimerRef.current !== undefined) {
-        window.clearTimeout(focusTimerRef.current);
-      }
-    };
-  }, []);
-
   useEffect(() => {
     setActiveTab(initialTab);
-    if (prevInitialTabRef.current !== initialTab) {
-      prevInitialTabRef.current = initialTab;
-      pendingJumpTabRef.current = initialTab;
-    }
   }, [initialTab]);
-
-  useEffect(() => {
-    if (!isWideAllSettings || loadingConfig) return;
-    const target = pendingJumpTabRef.current;
-    if (!target) return;
-    pendingJumpTabRef.current = null;
-    const rafId = window.requestAnimationFrame(() => {
-      scrollToSection(target);
-    });
-    return () => window.cancelAnimationFrame(rafId);
-  }, [isWideAllSettings, loadingConfig, initialTab, scrollToSection]);
 
   const applyConfigSnapshot = useCallback((cfg: PublicAppConfig) => {
     const percents = cfg.cover?.capture_percents?.length
@@ -266,11 +217,6 @@ export function SettingsPage({
       ) !== serializeSnapshot(baselineConfig, '', '', '', '', baselinePercents),
   );
 
-  const isConfigTab =
-    activeTab === 'storage' ||
-    activeTab === 'metatube' ||
-    activeTab === 'media' ||
-    activeTab === 'engine';
   const hasUpdate = Boolean(updateCheck?.update_available);
   const navDots: Partial<Record<SettingsTab, boolean>> | undefined =
     defaultPassword || hasUpdate
@@ -284,26 +230,15 @@ export function SettingsPage({
   const shortCommit = versionInfo?.current?.short_commit;
   const instanceLabel = versionInfo?.in_docker ? 'Docker 容器' : '本地服务';
 
-  const handleTabChange = (tab: SettingsTab) => {
-    setActiveTab(tab);
-    if (isWideAllSettings) {
-      scrollToSection(tab);
-    }
-  };
-
-  const anchorClass = (tab: SettingsTab) =>
-    `settings-section-anchor${focusedTab === tab ? ' is-focused' : ''}`;
-
-  const renderConfigPlaceholder = (showRetry: boolean) => {
+  const renderConfigPlaceholder = () => {
     if (loadingConfig) {
       return (
         <div className="kk-stack">
-          <Skeleton style={{ height: 180 }} />
-          <Skeleton style={{ height: 220 }} />
+          <Skeleton style={{ height: '11.25rem' }} />
+          <Skeleton style={{ height: '15rem' }} />
         </div>
       );
     }
-    if (!showRetry) return null;
     return (
       <div className="kk-card kk-section-body kk-bar">
         <span className="kk-bar-meta">配置尚未加载</span>
@@ -314,7 +249,7 @@ export function SettingsPage({
     );
   };
 
-  const renderSection = (tab: SettingsTab, showRetry = false) => {
+  const renderSection = (tab: SettingsTab) => {
     switch (tab) {
       case 'storage':
         return config ? (
@@ -330,7 +265,7 @@ export function SettingsPage({
             onNavigate={onNavigate}
           />
         ) : (
-          renderConfigPlaceholder(showRetry)
+          renderConfigPlaceholder()
         );
       case 'metatube':
         return config ? (
@@ -341,7 +276,7 @@ export function SettingsPage({
             onTokenChange={setMetatubeTokenInput}
           />
         ) : (
-          renderConfigPlaceholder(showRetry)
+          renderConfigPlaceholder()
         );
       case 'media':
         return config ? (
@@ -355,13 +290,13 @@ export function SettingsPage({
             onAiApiKeyChange={setAiApiKeyInput}
           />
         ) : (
-          renderConfigPlaceholder(showRetry)
+          renderConfigPlaceholder()
         );
       case 'engine':
         return config ? (
           <EngineSection config={config} onChange={setConfig} />
         ) : (
-          renderConfigPlaceholder(showRetry)
+          renderConfigPlaceholder()
         );
       case 'security':
         return (
@@ -386,14 +321,6 @@ export function SettingsPage({
     }
   };
 
-  const leftAllTabs: readonly SettingsTab[] = ['storage', 'engine', 'security'];
-  const rightAllTabs: readonly SettingsTab[] = [
-    'metatube',
-    'media',
-    'appearance',
-    'update',
-  ];
-
   return (
     <div className="settings-workspace">
       <aside className="settings-nav-rail" aria-label="设置导航">
@@ -407,7 +334,7 @@ export function SettingsPage({
           orientation="vertical"
           tabs={SETTINGS_TABS}
           active={activeTab}
-          change={handleTabChange}
+          change={setActiveTab}
           dots={navDots}
         />
 
@@ -423,49 +350,15 @@ export function SettingsPage({
         </div>
       </aside>
 
-      {isWideAllSettings ? (
-        <section
-          className="view settings-panel-host"
-          aria-label="系统设置"
-          style={isDirty ? { paddingBottom: 76 } : undefined}
-        >
-          <div className="settings-all-grid" data-testid="settings-all-grid">
-            <div className="settings-all-col">
-              {leftAllTabs.map((tab) => (
-                <div
-                  key={tab}
-                  id={`settings-section-${tab}`}
-                  className={anchorClass(tab)}
-                >
-                  {renderSection(tab, tab === 'storage')}
-                </div>
-              ))}
-            </div>
-
-            <div className="settings-all-col">
-              {rightAllTabs.map((tab) => (
-                <div
-                  key={tab}
-                  id={`settings-section-${tab}`}
-                  className={anchorClass(tab)}
-                >
-                  {renderSection(tab)}
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
-      ) : (
-        <section
-          className="view settings-panel-host"
-          role="tabpanel"
-          id={`settings-panel-${activeTab}`}
-          aria-labelledby={`settings-tab-${activeTab}`}
-          style={isDirty ? { paddingBottom: 76 } : undefined}
-        >
-          {renderSection(activeTab, isConfigTab)}
-        </section>
-      )}
+      <section
+        className="view settings-panel-host"
+        role="tabpanel"
+        id={`settings-panel-${activeTab}`}
+        aria-labelledby={`settings-tab-${activeTab}`}
+        style={isDirty ? { paddingBottom: '4.75rem' } : undefined}
+      >
+        {renderSection(activeTab)}
+      </section>
 
       {isDirty ? (
         <div className="kk-dirty-bar" role="region" aria-label="未保存更改">

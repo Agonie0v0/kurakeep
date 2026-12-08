@@ -103,7 +103,7 @@ const WORD_LISTS: ReadonlyArray<{ key: keyof WordsConfig; title: string }> = [
   { key: 'bracket_hints', title: '括号丢弃词' },
 ];
 
-export interface NamingPreviewCases {
+interface NamingPreviewCases {
   dir: string;
   dirParts: string[];
   fileC: string;
@@ -111,7 +111,7 @@ export interface NamingPreviewCases {
   fileUC: string;
 }
 
-export interface NamingRulesController {
+interface NamingRulesController {
   loading: boolean;
   jav: JavConfig | null;
   setJav: (next: JavConfig) => void;
@@ -181,7 +181,7 @@ function renderDirTree(dirs: string[], leaves: ReactNode): ReactNode {
   );
 }
 
-export function useNamingRules(): NamingRulesController {
+function useNamingRules(): NamingRulesController {
   const toast = useToast();
   const [loading, setLoading] = useState(true);
   const [jav, setJav] = useState<JavConfig | null>(null);
@@ -290,29 +290,19 @@ export function useNamingRules(): NamingRulesController {
   };
 }
 
-export interface NamingTemplateCardsProps {
-  loading?: boolean;
-  jav: JavConfig | null;
+interface NamingTemplateCardsProps {
+  jav: JavConfig;
   activeField: 'dir' | 'file';
   onActiveFieldChange: (field: 'dir' | 'file') => void;
   onChangeJav: (next: JavConfig) => void;
 }
 
-export function NamingTemplateCards({
-  loading = false,
+function NamingTemplateCards({
   jav,
   activeField,
   onActiveFieldChange,
   onChangeJav,
 }: NamingTemplateCardsProps) {
-  if (loading || !jav) {
-    return (
-      <>
-        <Skeleton style={{ height: 220 }} />
-        <Skeleton style={{ height: 220 }} />
-      </>
-    );
-  }
 
   return (
     <>
@@ -460,20 +450,15 @@ export function NamingTemplateCards({
   );
 }
 
-export interface NamingPreviewCardProps {
-  loading?: boolean;
-  jav: JavConfig | null;
+interface NamingPreviewCardProps {
+  jav: JavConfig;
   previewCases: NamingPreviewCases | null;
 }
 
-export function NamingPreviewCard({
-  loading = false,
+function NamingPreviewCard({
   jav,
   previewCases,
 }: NamingPreviewCardProps) {
-  if (loading || !jav) {
-    return <Skeleton style={{ height: 200 }} />;
-  }
   if (!previewCases) return null;
 
   return (
@@ -543,24 +528,19 @@ export function NamingPreviewCard({
   );
 }
 
-export interface WordsLibraryCardProps {
-  loading?: boolean;
-  words: WordsConfig | null;
+interface WordsLibraryCardProps {
+  words: WordsConfig;
   busy?: boolean;
   onChangeWords: (next: WordsConfig) => void;
   onOpenReset: () => void;
 }
 
-export function WordsLibraryCard({
-  loading = false,
+function WordsLibraryCard({
   words,
   busy = false,
   onChangeWords,
   onOpenReset,
 }: WordsLibraryCardProps) {
-  if (loading || !words) {
-    return <Skeleton style={{ height: 240 }} />;
-  }
 
   return (
     <SectionCard
@@ -596,23 +576,17 @@ export function WordsLibraryCard({
   );
 }
 
-export interface NamingSaveBarProps {
-  visible?: boolean;
+interface NamingSaveBarProps {
   saving: boolean;
-  disabled?: boolean;
   onDiscard: () => void;
   onSave: () => void;
 }
 
-export function NamingSaveBar({
-  visible = true,
+function NamingSaveBar({
   saving,
-  disabled = false,
   onDiscard,
   onSave,
 }: NamingSaveBarProps) {
-  if (!visible) return null;
-
   return (
     <div className="kk-bar" data-testid="rules-save-bar">
       <div className="kk-bar-spacer" />
@@ -620,7 +594,7 @@ export function NamingSaveBar({
         <Button
           size="sm"
           variant="secondary"
-          disabled={saving || disabled}
+          disabled={saving}
           onClick={onDiscard}
         >
           <RotateCcw size={14} aria-hidden="true" />
@@ -630,7 +604,6 @@ export function NamingSaveBar({
           size="sm"
           variant="primary"
           loading={saving}
-          disabled={disabled}
           onClick={onSave}
         >
           <Save size={14} aria-hidden="true" />
@@ -641,14 +614,14 @@ export function NamingSaveBar({
   );
 }
 
-export interface NamingResetDialogProps {
+interface NamingResetDialogProps {
   open: boolean;
   resetting: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }
 
-export function NamingResetDialog({
+function NamingResetDialog({
   open,
   resetting,
   onCancel,
@@ -675,8 +648,8 @@ export function NamingRulesTab() {
   if (rules.loading || !rules.jav || !rules.words) {
     return (
       <div className="kk-split-2">
-        <Skeleton style={{ height: 320 }} />
-        <Skeleton style={{ height: 320 }} />
+        <Skeleton style={{ height: '20rem' }} />
+        <Skeleton style={{ height: '20rem' }} />
       </div>
     );
   }

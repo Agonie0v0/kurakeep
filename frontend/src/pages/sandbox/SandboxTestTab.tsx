@@ -21,7 +21,7 @@ import {
 import { api } from '../../lib/api';
 import type { RouteMode, SandboxResultItem } from '../../types/api';
 
-export const SAMPLE_LINES: readonly string[] = [
+const SAMPLE_LINES: readonly string[] = [
   'hhd800.com@SSIS-816-C.mp4',
   '[ThZu.Cc]IPZZ-123-UC_CD1.mkv',
   'FC2-PPV-3456789 无码流出 1080p.mp4',
@@ -32,9 +32,9 @@ export const SAMPLE_LINES: readonly string[] = [
   'HEYZO-3120-B.mp4',
 ];
 
-export const SAMPLE_INPUTS = SAMPLE_LINES.join('\n');
+const SAMPLE_INPUTS = SAMPLE_LINES.join('\n');
 
-export interface QuickChip {
+interface QuickChip {
   label: string;
   value: string;
   replace?: boolean;
@@ -51,11 +51,11 @@ const QUICK_CHIPS: ReadonlyArray<QuickChip> = [
   },
 ];
 
-export interface UseSandboxTestOptions {
+interface UseSandboxTestOptions {
   autoRunOnMount?: boolean;
 }
 
-export interface SandboxTestController {
+interface SandboxTestController {
   rawInputs: string;
   setRawInputs: (next: string) => void;
   routeMode: RouteMode;
@@ -68,7 +68,7 @@ export interface SandboxTestController {
   applyChip: (chip: QuickChip) => void;
 }
 
-export function useSandboxTest(
+function useSandboxTest(
   options?: UseSandboxTestOptions,
 ): SandboxTestController {
   const toast = useToast();
@@ -163,7 +163,7 @@ export function useSandboxTest(
   };
 }
 
-export interface SandboxInputCardProps {
+interface SandboxInputCardProps {
   rawInputs: string;
   routeMode: RouteMode;
   liveScrape: boolean;
@@ -175,7 +175,7 @@ export interface SandboxInputCardProps {
   onRun: () => void;
 }
 
-export function SandboxInputCard({
+function SandboxInputCard({
   rawInputs,
   routeMode,
   liveScrape,
@@ -269,16 +269,14 @@ export function SandboxInputCard({
   );
 }
 
-export interface SandboxResultsCardProps {
+interface SandboxResultsCardProps {
   results: SandboxResultItem[];
   running?: boolean;
-  scrollClassName?: string;
 }
 
-export function SandboxResultsCard({
+function SandboxResultsCard({
   results,
   running = false,
-  scrollClassName = 'sandbox-results-scroll',
 }: SandboxResultsCardProps) {
   return (
     <SectionCard
@@ -296,9 +294,9 @@ export function SandboxResultsCard({
     >
       {running && results.length === 0 ? (
         <div className="kk-stack">
-          <Skeleton style={{ height: 84 }} />
-          <Skeleton style={{ height: 84 }} />
-          <Skeleton style={{ height: 84 }} />
+          <Skeleton style={{ height: '5.25rem' }} />
+          <Skeleton style={{ height: '5.25rem' }} />
+          <Skeleton style={{ height: '5.25rem' }} />
         </div>
       ) : results.length === 0 ? (
         <EmptyState
@@ -307,7 +305,7 @@ export function SandboxResultsCard({
           title="等待运行测试"
         />
       ) : (
-        <div className={scrollClassName}>
+        <div className="sandbox-results-scroll">
           <div className="kk-stack" data-testid="sandbox-results-list">
             {results.map((r, idx) => {
               const isJav =
@@ -398,7 +396,7 @@ export function SandboxResultsCard({
 }
 
 export function SandboxTestTab() {
-  const sandbox = useSandboxTest();
+  const sandbox = useSandboxTest({ autoRunOnMount: true });
 
   return (
     <div

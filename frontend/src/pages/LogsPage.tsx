@@ -271,10 +271,10 @@ export function LogsPage({
           );
         })}
         {!filteredLogs.length ? (
-          <li className="muted kk-bar-meta" style={{ padding: '36px 16px', textAlign: 'center' }}>{logsLoading ? '正在读取日志…' : '暂无匹配日志'}</li>
+          <li className="muted kk-bar-meta" style={{ padding: '2.25rem 1rem', textAlign: 'center' }}>{logsLoading ? '正在读取日志…' : '暂无匹配日志'}</li>
         ) : null}
       </ol>
-      <div className="kk-bar" style={{ marginTop: 8, flexShrink: 0 }}>
+      <div className="kk-bar" style={{ marginTop: '0.5rem', flexShrink: 0 }}>
         <span className="kk-bar-meta tabular-nums">显示 {filteredLogs.length} / {displayedSource.length} 条</span>
         {!follow ? <button type="button" className="text-button" onClick={() => setFollow(true)}><ArrowDown size={13} aria-hidden="true" />跳到最新</button> : null}
       </div>
@@ -294,7 +294,7 @@ export function LogsPage({
         </div>
       ) : null}
       {runsLoading && runs.length === 0 ? (
-        <div className="kk-stack"><Skeleton style={{ height: 52 }} /><Skeleton style={{ height: 52 }} /><Skeleton style={{ height: 52 }} /></div>
+        <div className="kk-stack"><Skeleton style={{ height: '3.25rem' }} /><Skeleton style={{ height: '3.25rem' }} /><Skeleton style={{ height: '3.25rem' }} /></div>
       ) : runs.length === 0 ? (
         <EmptyState icon={<Activity size={20} />} title="暂无任务批次" compact={isWideSplit} />
       ) : (

@@ -271,28 +271,28 @@ export function OverviewPage({
     return (
       <div className="view" data-testid="overview-page">
         <div className="overview-top-grid">
-          <Skeleton style={{ height: 152, borderRadius: 18 }} />
+          <Skeleton style={{ height: '9.5rem', borderRadius: '1.125rem' }} />
           <div className="overview-health-row">
-            <Skeleton style={{ height: 152, borderRadius: 16 }} />
-            <Skeleton style={{ height: 152, borderRadius: 16 }} />
-            <Skeleton style={{ height: 152, borderRadius: 16 }} />
+            <Skeleton style={{ height: '9.5rem', borderRadius: '1rem' }} />
+            <Skeleton style={{ height: '9.5rem', borderRadius: '1rem' }} />
+            <Skeleton style={{ height: '9.5rem', borderRadius: '1rem' }} />
           </div>
         </div>
         <div className="bento-grid-5">
-          <Skeleton style={{ height: 108, borderRadius: 16 }} />
-          <Skeleton style={{ height: 108, borderRadius: 16 }} />
-          <Skeleton style={{ height: 108, borderRadius: 16 }} />
-          <Skeleton style={{ height: 108, borderRadius: 16 }} />
-          <Skeleton style={{ height: 108, borderRadius: 16 }} />
+          <Skeleton style={{ height: '6.75rem', borderRadius: '1rem' }} />
+          <Skeleton style={{ height: '6.75rem', borderRadius: '1rem' }} />
+          <Skeleton style={{ height: '6.75rem', borderRadius: '1rem' }} />
+          <Skeleton style={{ height: '6.75rem', borderRadius: '1rem' }} />
+          <Skeleton style={{ height: '6.75rem', borderRadius: '1rem' }} />
         </div>
         <div className="overview-bottom-grid">
-          <Skeleton style={{ height: 340, borderRadius: 16 }} />
-          <Skeleton style={{ height: 340, borderRadius: 16 }} />
+          <Skeleton style={{ height: '21.25rem', borderRadius: '1rem' }} />
+          <Skeleton style={{ height: '21.25rem', borderRadius: '1rem' }} />
         </div>
         <div className="overview-ops-grid">
-          <Skeleton style={{ height: 360, borderRadius: 16 }} />
-          <Skeleton style={{ height: 360, borderRadius: 16 }} />
-          <Skeleton style={{ height: 360, borderRadius: 16 }} />
+          <Skeleton style={{ height: '22.5rem', borderRadius: '1rem' }} />
+          <Skeleton style={{ height: '22.5rem', borderRadius: '1rem' }} />
+          <Skeleton style={{ height: '22.5rem', borderRadius: '1rem' }} />
         </div>
       </div>
     );
@@ -409,7 +409,7 @@ export function OverviewPage({
           <div className="kk-bar">
             <div className="kk-bar-group">
               <span className={`engine-status-dot ${engineDotClass}`} aria-hidden="true" />
-              <strong style={{ fontSize: 15 }}>{enginePhaseText}</strong>
+              <strong style={{ fontSize: '0.9375rem' }}>{enginePhaseText}</strong>
               {isRunning && effectiveStatus?.dry_run ? (
                 <Badge variant="warn">干跑</Badge>
               ) : null}
@@ -472,7 +472,7 @@ export function OverviewPage({
           </div>
 
           <div className="kk-split-2">
-            <div className="kk-stack" style={{ gap: 6 }}>
+            <div className="kk-stack" style={{ gap: '0.375rem' }}>
               <div className="kk-bar">
                 <span className="kk-bar-meta">条目处理进度</span>
                 <strong className="kk-bar-meta tabular-nums">
@@ -484,7 +484,7 @@ export function OverviewPage({
               </div>
             </div>
 
-            <div className="kk-stack" style={{ gap: 6 }}>
+            <div className="kk-stack" style={{ gap: '0.375rem' }}>
               <div className="kk-bar">
                 <span className="kk-bar-meta">风控操作配额</span>
                 <strong className="kk-bar-meta tabular-nums">
@@ -516,8 +516,8 @@ export function OverviewPage({
             className="bento-tile"
             onClick={() => onNavigate('settings', 'storage')}
           >
-            <div className="bento-tile-head" style={{ flexWrap: 'wrap', gap: '6px 8px' }}>
-              <div className="kk-bar-group" style={{ gap: 7, flexWrap: 'nowrap' }}>
+            <div className="bento-tile-head" style={{ flexWrap: 'wrap', gap: '0.375rem 0.5rem' }}>
+              <div className="kk-bar-group" style={{ gap: '0.4375rem', flexWrap: 'nowrap' }}>
                 <IconChip icon={<HardDrive size={15} />} tone="brand" size="md" />
                 <h3>存储后端</h3>
               </div>
@@ -526,7 +526,7 @@ export function OverviewPage({
                 {storageStatusText}
               </span>
             </div>
-            <div className="bento-tile-value tabular-nums" style={{ fontSize: 'clamp(18px, 1.6vw, 25px)' }}>
+            <div className="bento-tile-value tabular-nums" style={{ fontSize: 'clamp(1.125rem, 1.6vw, 1.55rem)' }}>
               {effectiveStatus?.backend ? effectiveStatus.backend.toUpperCase() : '—'}
             </div>
             <div className="bento-tile-foot">
@@ -540,8 +540,8 @@ export function OverviewPage({
             className="bento-tile"
             onClick={() => onNavigate('settings', 'metatube')}
           >
-            <div className="bento-tile-head" style={{ flexWrap: 'wrap', gap: '6px 8px' }}>
-              <div className="kk-bar-group" style={{ gap: 7, flexWrap: 'nowrap' }}>
+            <div className="bento-tile-head" style={{ flexWrap: 'wrap', gap: '0.375rem 0.5rem' }}>
+              <div className="kk-bar-group" style={{ gap: '0.4375rem', flexWrap: 'nowrap' }}>
                 <IconChip icon={<Server size={15} />} tone="coral" size="md" />
                 <h3>MetaTube</h3>
               </div>
@@ -550,7 +550,7 @@ export function OverviewPage({
                 {metatubeStatusText}
               </span>
             </div>
-            <div className="bento-tile-value" style={{ fontSize: 'clamp(18px, 1.6vw, 25px)' }}>
+            <div className="bento-tile-value" style={{ fontSize: 'clamp(1.125rem, 1.6vw, 1.55rem)' }}>
               {metatubeStatusText}
             </div>
             <div className="bento-tile-foot">
@@ -564,8 +564,8 @@ export function OverviewPage({
             className="bento-tile"
             onClick={() => onNavigate('settings', 'engine')}
           >
-            <div className="bento-tile-head" style={{ flexWrap: 'wrap', gap: '6px 8px' }}>
-              <div className="kk-bar-group" style={{ gap: 7, flexWrap: 'nowrap' }}>
+            <div className="bento-tile-head" style={{ flexWrap: 'wrap', gap: '0.375rem 0.5rem' }}>
+              <div className="kk-bar-group" style={{ gap: '0.4375rem', flexWrap: 'nowrap' }}>
                 <IconChip icon={<Clock size={15} />} tone="ok" size="md" />
                 <h3>定时调度</h3>
               </div>
@@ -574,7 +574,7 @@ export function OverviewPage({
                 {schedStatusText}
               </span>
             </div>
-            <div className="bento-tile-value" style={{ fontSize: 'clamp(18px, 1.6vw, 25px)' }}>
+            <div className="bento-tile-value" style={{ fontSize: 'clamp(1.125rem, 1.6vw, 1.55rem)' }}>
               {effectiveStatus?.scheduler_enabled ? '已开启' : '手动模式'}
             </div>
             <div className="bento-tile-foot">
@@ -689,8 +689,8 @@ export function OverviewPage({
       {/* 3. 底部黄金比例：14 天走势 + 最近入库动态与快捷入口 */}
       <section className="overview-bottom-grid" aria-label="入库趋势与最近动态">
         <div className="bento-tile" style={{ minHeight: 0 }}>
-          <div className="bento-tile-head" style={{ flexWrap: 'wrap', gap: '8px 12px' }}>
-            <div className="kk-bar-group" style={{ gap: 10 }}>
+          <div className="bento-tile-head" style={{ flexWrap: 'wrap', gap: '0.5rem 0.75rem' }}>
+            <div className="kk-bar-group" style={{ gap: '0.625rem' }}>
               <h3>14 天入库走势</h3>
               <div className="chart-summary-pills" aria-label="14 天汇总">
                 <span className="chart-summary-pill">14天合计 {sum14d}</span>
@@ -776,7 +776,7 @@ export function OverviewPage({
                     )}
 
                     <div className="bento-recent-meta">
-                      <div className="kk-bar-group" style={{ gap: 6, flexWrap: 'nowrap' }}>
+                      <div className="kk-bar-group" style={{ gap: '0.375rem', flexWrap: 'nowrap' }}>
                         {item.jav_number ? (
                           <Badge variant="coral" className="kk-mono">
                             {item.jav_number}
@@ -799,7 +799,7 @@ export function OverviewPage({
           )}
 
           <div className="overview-quick-footer">
-            <div className="kk-stack" style={{ gap: 6 }}>
+            <div className="kk-stack" style={{ gap: '0.375rem' }}>
               <div className="overview-mix-legend">
                 <span className="chart-legend-item">
                   <span className="chart-legend-dot is-jav" aria-hidden="true" />
@@ -837,7 +837,7 @@ export function OverviewPage({
                 className="overview-quick-btn"
                 onClick={() => onNavigate('inbox')}
               >
-                <span className="kk-bar-group" style={{ gap: 6, minWidth: 0, flexWrap: 'nowrap' }}>
+                <span className="kk-bar-group" style={{ gap: '0.375rem', minWidth: 0, flexWrap: 'nowrap' }}>
                   <Inbox size={14} aria-hidden="true" />
                   <span className="kk-truncate">待整理</span>
                 </span>
@@ -850,7 +850,7 @@ export function OverviewPage({
                 className="overview-quick-btn"
                 onClick={() => onNavigate('sandbox')}
               >
-                <span className="kk-bar-group" style={{ gap: 6, minWidth: 0, flexWrap: 'nowrap' }}>
+                <span className="kk-bar-group" style={{ gap: '0.375rem', minWidth: 0, flexWrap: 'nowrap' }}>
                   <FlaskConical size={14} aria-hidden="true" />
                   <span className="kk-truncate">规则沙盒</span>
                 </span>
@@ -861,7 +861,7 @@ export function OverviewPage({
                 className="overview-quick-btn"
                 onClick={() => onNavigate('logs')}
               >
-                <span className="kk-bar-group" style={{ gap: 6, minWidth: 0, flexWrap: 'nowrap' }}>
+                <span className="kk-bar-group" style={{ gap: '0.375rem', minWidth: 0, flexWrap: 'nowrap' }}>
                   <ScrollText size={14} aria-hidden="true" />
                   <span className="kk-truncate">运行日志</span>
                 </span>
@@ -880,7 +880,7 @@ export function OverviewPage({
       >
         <div className="bento-tile overview-ops-card">
           <div className="bento-tile-head">
-            <div className="kk-bar-group" style={{ gap: 8, flexWrap: 'nowrap' }}>
+            <div className="kk-bar-group" style={{ gap: '0.5rem', flexWrap: 'nowrap' }}>
               <IconChip icon={<Inbox size={14} />} tone="warn" size="sm" />
               <h3>待整理队列</h3>
               <Badge variant="warn" className="tabular-nums">
@@ -930,7 +930,7 @@ export function OverviewPage({
                       size="sm"
                     />
                     <div className="bento-recent-meta">
-                      <div className="kk-bar-group" style={{ gap: 6, flexWrap: 'nowrap' }}>
+                      <div className="kk-bar-group" style={{ gap: '0.375rem', flexWrap: 'nowrap' }}>
                         <Badge variant={isJav ? 'coral-solid' : 'brand-solid'}>
                           {isJav ? '日区' : '国产'}
                         </Badge>
@@ -960,7 +960,7 @@ export function OverviewPage({
 
         <div className="bento-tile overview-ops-card">
           <div className="bento-tile-head">
-            <div className="kk-bar-group" style={{ gap: 8, flexWrap: 'nowrap' }}>
+            <div className="kk-bar-group" style={{ gap: '0.5rem', flexWrap: 'nowrap' }}>
               <IconChip icon={<HistoryIcon size={14} />} tone="brand" size="sm" />
               <h3>近期任务批次</h3>
               <Badge variant="neutral" className="tabular-nums">
@@ -1004,12 +1004,12 @@ export function OverviewPage({
                       textAlign: 'left',
                       flexDirection: 'column',
                       alignItems: 'stretch',
-                      gap: 6,
+                      gap: '0.375rem',
                     }}
                     onClick={() => onNavigate('logs', 'runs')}
                   >
                     <div className="kk-bar">
-                      <div className="kk-bar-group" style={{ gap: 6, flexWrap: 'nowrap' }}>
+                      <div className="kk-bar-group" style={{ gap: '0.375rem', flexWrap: 'nowrap' }}>
                         <strong className="kk-mono tabular-nums">#{run.id}</strong>
                         <Badge variant={isDry ? 'warn' : 'brand'}>
                           {isDry ? 'Dry-Run' : '正式'}
@@ -1023,7 +1023,7 @@ export function OverviewPage({
                         {formatShortTime(run.started_at)} · {formatDuration(run.started_at, run.finished_at)}
                       </span>
                     </div>
-                    <div className="kk-bar-group tabular-nums" style={{ gap: 5 }}>
+                    <div className="kk-bar-group tabular-nums" style={{ gap: '0.3125rem' }}>
                       <Badge variant="coral">JAV {run.jav_count}</Badge>
                       <Badge variant="brand">CN {run.cn_count}</Badge>
                       <Badge variant={run.review_count > 0 ? 'warn' : 'neutral'}>
@@ -1040,7 +1040,7 @@ export function OverviewPage({
 
         <div className="bento-tile overview-ops-card">
           <div className="bento-tile-head">
-            <div className="kk-bar-group" style={{ gap: 8, flexWrap: 'nowrap' }}>
+            <div className="kk-bar-group" style={{ gap: '0.5rem', flexWrap: 'nowrap' }}>
               <IconChip icon={<ScrollText size={14} />} tone="brand" size="sm" />
               <h3>实时引擎日志 & 管线路由</h3>
             </div>
@@ -1088,7 +1088,7 @@ export function OverviewPage({
 
           <div className="overview-pipeline-strip">
             {configuredRoutes.length > 0 ? (
-              <div className="kk-stack" style={{ gap: 6 }}>
+              <div className="kk-stack" style={{ gap: '0.375rem' }}>
                 {configuredRoutes.map((route) => (
                   <div
                     key={route.key}
@@ -1117,7 +1117,7 @@ export function OverviewPage({
             )}
 
             {topProviders.length > 0 ? (
-              <div className="kk-bar-group" style={{ gap: 5 }}>
+              <div className="kk-bar-group" style={{ gap: '0.3125rem' }}>
                 <span className="kk-bar-meta">刮削源</span>
                 {topProviders.map((provider, idx) => (
                   <Badge key={`${provider}-${idx}`} variant={idx === 0 ? 'brand' : 'neutral'}>

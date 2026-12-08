@@ -63,7 +63,7 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
           </Button>
         }
       >
-        <div style={{ padding: '16px 18px' }}>
+        <div style={{ padding: '1rem 1.125rem' }}>
           <div
             className="appearance-mode-cards"
             role="group"
@@ -98,11 +98,11 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
 
       <div className="kk-split-2">
         <SettingGroup title="浅色主题" icon={<Sun size={15} />} tone="warn">
-          <div style={{ padding: '14px 16px' }}>
+          <div style={{ padding: '0.875rem 1rem' }}>
             <div
               className="appearance-gallery"
               style={{
-                gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(11rem, 1fr))',
               }}
             >
               {lightPresets.map((preset) => {
@@ -185,11 +185,11 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
         </SettingGroup>
 
         <SettingGroup title="深色主题" icon={<Moon size={15} />} tone="violet">
-          <div style={{ padding: '14px 16px' }}>
+          <div style={{ padding: '0.875rem 1rem' }}>
             <div
               className="appearance-gallery"
               style={{
-                gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(11rem, 1fr))',
               }}
             >
               {darkPresets.map((preset) => {
