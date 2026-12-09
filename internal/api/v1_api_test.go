@@ -624,10 +624,11 @@ func TestV1API_RollbackBackupsConfigExportImportAndDiagnostics(t *testing.T) {
 		t.Fatalf("download backup status=%d", resp.StatusCode)
 	}
 
-	// Change password AFTER backup
+	// Change username & password AFTER backup
 	resp, raw = env.doJSON(t, http.MethodPost, "/api/auth/password", map[string]string{
 		"old_password": "pass123",
 		"new_password": "newpass456",
+		"username":     "tempadmin",
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("change password status=%d body=%s", resp.StatusCode, raw)
@@ -639,14 +640,18 @@ func TestV1API_RollbackBackupsConfigExportImportAndDiagnostics(t *testing.T) {
 		t.Fatalf("restore confirm=false status=%d, want 400", resp.StatusCode)
 	}
 
-	// Restore backup -> pre-restore backup created + AuthManager.ReloadSecret reverts password/secret back to pass123!
+	// Restore backup -> pre-restore backup created + AuthManager.ReloadSecret reverts username/password/secret back to admin/pass123!
 	resp, raw = env.doJSON(t, http.MethodPost, "/api/system/backups/"+backupName+"/restore", map[string]any{"confirm": true})
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"pre_restore_backup"`) {
 		t.Fatalf("restore backup status=%d body=%s", resp.StatusCode, raw)
 	}
 
-	// Must be able to log back in using original password "pass123" (proves DB + ReloadSecret succeeded)
-	resp, raw = env.doJSON(t, http.MethodPost, "/api/auth/login", map[string]string{"password": "pass123"})
+	// Modified credentials must fail, original "admin" + "pass123" must succeed (proves DB + ReloadSecret succeeded)
+	resp, _ = env.doJSON(t, http.MethodPost, "/api/auth/login", map[string]string{"username": "tempadmin", "password": "newpass456"})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("login with pre-restore modified credentials status=%d, want 401", resp.StatusCode)
+	}
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/auth/login", map[string]string{"username": "admin", "password": "pass123"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login with restored password status=%d body=%s", resp.StatusCode, raw)
 	}

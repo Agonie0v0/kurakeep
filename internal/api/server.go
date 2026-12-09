@@ -23,6 +23,13 @@ import (
 // ServerOption customizes Server construction.
 type ServerOption func(*Server)
 
+// WithInitialUsername overrides the initial username fallback used when no DB username exists.
+func WithInitialUsername(username string) ServerOption {
+	return func(s *Server) {
+		s.initialUsername = username
+	}
+}
+
 // WithInitialPassword overrides the initial password fallback used when no DB hash exists.
 func WithInitialPassword(password string) ServerOption {
 	return func(s *Server) {
@@ -46,6 +53,7 @@ type Server struct {
 	updater         *updater.Manager
 	auth            *AuthManager
 	router          chi.Router
+	initialUsername string
 	initialPassword string
 	configMu        sync.Mutex
 }
@@ -68,7 +76,7 @@ func NewServer(database *db.DB, eng *engine.Engine, opts ...ServerOption) (*Serv
 		}
 	}
 
-	am, err := NewAuthManager(database, s.initialPassword)
+	am, err := NewAuthManagerWithUsername(database, s.initialUsername, s.initialPassword)
 	if err != nil {
 		return nil, err
 	}
