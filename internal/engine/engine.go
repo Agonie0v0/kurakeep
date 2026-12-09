@@ -19,8 +19,10 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/cover"
 	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/emby"
 	"github.com/Agonie0v0/kurakeep/internal/jav"
 	"github.com/Agonie0v0/kurakeep/internal/metatube"
+	"github.com/Agonie0v0/kurakeep/internal/notify"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
@@ -142,6 +144,14 @@ type Engine struct {
 	schedCancel context.CancelFunc
 	schedWake   chan struct{}
 	schedWG     sync.WaitGroup
+
+	integMu      sync.Mutex
+	notifier     *notify.Notifier
+	embyClient   *emby.Client
+	pollerCancel context.CancelFunc
+	pollerDone   chan struct{}
+	pollerKey    string
+	bgWG         sync.WaitGroup
 }
 
 // New constructs an Engine backed by database and SSE hub.
@@ -203,7 +213,7 @@ func (e *Engine) Start(ctx context.Context) {
 	e.schedCancel = cancel
 	e.stateMu.Unlock()
 
-	e.schedWG.Add(2)
+	e.schedWG.Add(4)
 	go func() {
 		defer e.schedWG.Done()
 		e.hub.RunHeartbeat(bgCtx, defaultPingInterval)
@@ -212,11 +222,25 @@ func (e *Engine) Start(ctx context.Context) {
 		defer e.schedWG.Done()
 		e.schedulerLoop(bgCtx)
 	}()
+	go func() {
+		defer e.schedWG.Done()
+		e.backupLoop(bgCtx)
+	}()
+	go func() {
+		defer e.schedWG.Done()
+		e.deadlinkLoop(bgCtx)
+	}()
+	if e.db != nil {
+		if cfg, err := e.db.LoadConfig(bgCtx); err == nil {
+			e.syncIntegrations(cfg)
+		}
+	}
 }
 
 // Stop cancels the scheduler and any in-flight run, waiting for background loops to exit.
 func (e *Engine) Stop() {
 	e.CancelCurrentRun()
+	e.stopPoller()
 
 	e.stateMu.Lock()
 	cancel := e.schedCancel
@@ -227,10 +251,12 @@ func (e *Engine) Stop() {
 		cancel()
 	}
 	e.schedWG.Wait()
+	e.bgWG.Wait()
 }
 
-// NotifyConfigChanged wakes the scheduler to recompute nextRunAt and broadcasts updated status.
+// NotifyConfigChanged wakes the scheduler to recompute nextRunAt, refreshes integrations, and broadcasts updated status.
 func (e *Engine) NotifyConfigChanged() {
+	_ = e.ReloadConfigAndNotify(e.effectiveCtx())
 	select {
 	case e.schedWake <- struct{}{}:
 	default:
@@ -494,13 +520,16 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 		rec.ErrorMsg = errMsg
 		e.logf("ERROR", "engine", rec.ID, "初始化存储客户端失败: %s", errMsg)
 		e.finishRunState(rec, errMsg)
+		e.notifyRunErrorAsync(cfg, rec, errMsg)
 		return err
 	}
 	defer closeIfCloser(client)
 
 	mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
 	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
-	pacer := e.newPacer(cfg.Engine, dryRun, func(ops, maxOps int, what string, sleeping bool) {
+	aliases := e.loadTitleAliases(ctx)
+	var liveIngested []db.HistoryItem
+	pacer := e.newPacerWithBackoff(ctx, cfg, dryRun, func(ops, maxOps int, what string, sleeping bool) {
 		e.updateOps(ops, maxOps)
 		if sleeping {
 			e.logf("DEBUG", "pacer", rec.ID, "[%d/%d] %s (限速冷却)", ops, maxOps, what)
@@ -568,8 +597,16 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 		}
 
 		plan, err := buildResourcePlan(ctx, item.entry, files, item.routeHint, cfg, mtClient, advisor, planOptions{
-			LiveScrape: cfg.MetaTube.Enabled,
-			AllowAI:    true,
+			LiveScrape:     cfg.MetaTube.Enabled,
+			AllowAI:        true,
+			Aliases:        aliases,
+			TrackAliasHits: !dryRun,
+			IncrementHit: func(pattern string) {
+				if e.db != nil {
+					_ = e.db.IncrementAliasHits(context.Background(), pattern)
+				}
+			},
+			SourceParentID: item.inboxID,
 		})
 		if err != nil {
 			return e.abortRun(ctx, rec, pacer, advisor, err)
@@ -626,6 +663,51 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 			continue
 		}
 
+		// Handle blocked source policy on CN items before touching cloud storage.
+		if plan.MediaType == mediaTypeCN {
+			if rule := cleaner.MatchBlockedSource([]string{item.entry.Name, item.inboxRef}, cfg.Words.BlockedSources); rule != "" {
+				blockReason := "命中屏蔽来源: " + rule
+				if cfg.Engine.BlockedSourcePolicy == config.BlockedPolicySkip {
+					rec.SkippedCount++
+					_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
+						RunID:        rec.ID,
+						Ts:           e.nowFn().Unix(),
+						DryRun:       dryRun,
+						MediaType:    mediaTypeCN,
+						Action:       "skipped",
+						OriginalName: item.entry.Name,
+						SourcePath:   joinDisplayPath(item.inboxRef, item.entry.Name),
+						Message:      blockReason,
+					})
+					e.logf("INFO", "cn", rec.ID, "%s，按策略跳过: %s", blockReason, item.entry.Name)
+				} else {
+					sourceKey := fmt.Sprintf("%s:%s:%s", cfg.Backend, item.routeHint, item.entry.ID)
+					if e.isReviewDismissed(ctx, sourceKey) {
+						rec.SkippedCount++
+					} else {
+						rev := buildReviewItemFromPlan(cfg.Backend, item.inboxRef, item.entry, item.routeHint, files, plan, blockReason)
+						if upErr := e.db.UpsertReviewItem(ctx, rev); upErr != nil {
+							return e.abortRun(ctx, rec, pacer, advisor, upErr)
+						}
+						rec.ReviewCount++
+						_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
+							RunID:        rec.ID,
+							Ts:           e.nowFn().Unix(),
+							DryRun:       dryRun,
+							MediaType:    mediaTypeCN,
+							Action:       "review",
+							OriginalName: item.entry.Name,
+							SourcePath:   joinDisplayPath(item.inboxRef, item.entry.Name),
+							Message:      blockReason,
+						})
+						e.logf("WARN", "cn", rec.ID, "%s，转入待确认队列: %s", blockReason, item.entry.Name)
+					}
+				}
+				e.updateRunProgress("scanning", idx+1, len(workItems))
+				continue
+			}
+		}
+
 		// Handle JAV scrape unavailability/failure policy before touching cloud storage.
 		if plan.MediaType == mediaTypeJAV && plan.Movie == nil {
 			handled, err := e.handleJavScrapeUnavailable(ctx, rec, cfg, dryRun, item, files, plan)
@@ -638,10 +720,54 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 			}
 		}
 
+		// Pre-ingest duplicate intercept when enabled.
+		if cfg.Engine.DuplicateIntercept {
+			if fp := computePlanFingerprint(item.entry.Name, plan); fp != "" {
+				if dupHits, dupErr := e.db.FindIngestedByFingerprint(ctx, fp); dupErr == nil && len(dupHits) > 0 {
+					dupTitle := strings.TrimSpace(dupHits[0].JavTitle)
+					if dupTitle == "" {
+						dupTitle = strings.TrimSpace(dupHits[0].JavNumber)
+					}
+					if dupTitle == "" {
+						dupTitle = dupHits[0].OriginalName
+					}
+					dupReason := "命中库内疑似重复: " + dupTitle
+					sourceKey := fmt.Sprintf("%s:%s:%s", cfg.Backend, item.routeHint, item.entry.ID)
+					if e.isReviewDismissed(ctx, sourceKey) {
+						rec.SkippedCount++
+					} else {
+						rev := buildReviewItemFromPlan(cfg.Backend, item.inboxRef, item.entry, item.routeHint, files, plan, dupReason)
+						if upErr := e.db.UpsertReviewItem(ctx, rev); upErr != nil {
+							return e.abortRun(ctx, rec, pacer, advisor, upErr)
+						}
+						rec.ReviewCount++
+						_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
+							RunID:        rec.ID,
+							Ts:           e.nowFn().Unix(),
+							DryRun:       dryRun,
+							MediaType:    plan.MediaType,
+							Action:       "review",
+							OriginalName: item.entry.Name,
+							SourcePath:   joinDisplayPath(item.inboxRef, item.entry.Name),
+							JavNumber:    plan.Number,
+							JavSuffix:    plan.Suffix,
+							Message:      dupReason,
+						})
+						e.logf("WARN", plan.MediaType, rec.ID, "%s，拦截并转入待确认队列: %s", dupReason, item.entry.Name)
+					}
+					e.updateRunProgress("organizing", idx+1, len(workItems))
+					continue
+				}
+			}
+		}
+
 		e.updateRunProgress("organizing", idx, len(workItems))
 		hist, execErr := e.executeIngestWithCover(ctx, cfg, client, pacer, item.entry, targetLibID, joinDisplayPath(item.inboxRef, item.entry.Name), item.entry.Name, plan, rec.ID, dryRun, "")
 		if execErr != nil {
 			return e.abortRun(ctx, rec, pacer, advisor, execErr)
+		}
+		if !dryRun && hist != nil && hist.Action == "ingested" {
+			liveIngested = append(liveIngested, *hist)
 		}
 
 		if plan.MediaType == mediaTypeJAV {
@@ -662,6 +788,11 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 	e.logf("INFO", "engine", rec.ID, "整理完成: 总计=%d 日区=%d 国产=%d 跳过=%d 待确认=%d 删除=%d 操作=%d",
 		rec.EntriesTotal, rec.JavCount, rec.CnCount, rec.SkippedCount, rec.ReviewCount, rec.DeletedCount, rec.OpsUsed)
 	e.finishRunState(rec, "")
+	e.recordRiskBackoffOutcome(ctx, cfg, false)
+	if !dryRun && len(liveIngested) > 0 {
+		e.scheduleEmbyPostIngest(cfg, liveIngested)
+	}
+	e.notifyRunCompletedAsync(cfg, rec, dryRun)
 	return nil
 }
 
@@ -682,6 +813,14 @@ func (e *Engine) abortRun(ctx context.Context, rec *db.RunRecord, pacer *storage
 	rec.ErrorMsg = err.Error()
 	e.logf("ERROR", "engine", rec.ID, "任务异常停机: %s", err.Error())
 	e.finishRunState(rec, err.Error())
+	if e.db != nil {
+		if cfg, cfgErr := e.db.LoadConfig(context.Background()); cfgErr == nil {
+			if isStopRunError(err) {
+				e.recordRiskBackoffOutcome(context.Background(), cfg, true)
+			}
+			e.notifyRunErrorAsync(cfg, rec, err.Error())
+		}
+	}
 	return err
 }
 
@@ -759,6 +898,7 @@ func (e *Engine) handleJavScrapeUnavailable(
 type execStorageResult struct {
 	TargetDirID   string
 	PrimaryFileID string
+	Actions       []db.RunAction
 }
 
 func (e *Engine) executeStoragePlan(
@@ -777,26 +917,76 @@ func (e *Engine) executeStoragePlan(
 	}
 	res.TargetDirID = targetDirID
 
-	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
+	backend := client.BackendName()
+	isCD2 := strings.EqualFold(backend, config.BackendCD2)
+	seq := 1
+	res.Actions = append(res.Actions, db.RunAction{
+		RunID:      runID,
+		Seq:        seq,
+		ActionType: "mkdir",
+		Backend:    backend,
+		DstID:      targetDirID,
+		NewName:    plan.RelDir,
+		ParentID:   libDirID,
+		Status:     "applied",
+	})
+	seq++
+
+	origParentID := strings.TrimSpace(plan.SourceParentID)
+	if entry.IsDir {
+		origParentID = entry.ID
+	} else if origParentID == "" && isCD2 && strings.HasPrefix(entry.ID, "/") {
+		origParentID = path.Dir(entry.ID)
+	}
+
 	for i, m := range plan.Moves {
 		curID := m.Source.ID
 		if m.Source.Name != m.TargetName {
+			preID := curID
 			if err := client.Rename(ctx, curID, m.TargetName, pacer); err != nil {
 				return res, err
 			}
 			if isCD2 && strings.HasPrefix(curID, "/") {
 				curID = joinCD2ChildPath(path.Dir(curID), m.TargetName)
 			}
+			res.Actions = append(res.Actions, db.RunAction{
+				RunID:      runID,
+				Seq:        seq,
+				ActionType: "rename",
+				Backend:    backend,
+				SrcID:      preID,
+				DstID:      curID,
+				OldName:    m.Source.Name,
+				NewName:    m.TargetName,
+				ParentID:   origParentID,
+				Status:     "applied",
+			})
+			seq++
 		}
+		preMoveID := curID
 		if err := client.Move(ctx, curID, targetDirID, pacer); err != nil {
 			return res, err
 		}
+		postMoveID := curID
+		if isCD2 && strings.HasPrefix(targetDirID, "/") {
+			postMoveID = joinCD2ChildPath(targetDirID, m.TargetName)
+		}
+		res.Actions = append(res.Actions, db.RunAction{
+			RunID:      runID,
+			Seq:        seq,
+			ActionType: "move",
+			Backend:    backend,
+			SrcID:      preMoveID,
+			DstID:      postMoveID,
+			OldName:    m.TargetName,
+			NewName:    plan.TargetDir,
+			ParentID:   origParentID,
+			Status:     "applied",
+		})
+		seq++
+
 		if i == 0 {
-			if isCD2 && strings.HasPrefix(targetDirID, "/") {
-				res.PrimaryFileID = joinCD2ChildPath(targetDirID, m.TargetName)
-			} else {
-				res.PrimaryFileID = curID
-			}
+			res.PrimaryFileID = postMoveID
 		}
 	}
 
@@ -974,6 +1164,7 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 
 	mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
 	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
+	aliases := e.loadTitleAliases(ctx)
 
 	workItems, err := e.collectInboxWorkItems(ctx, client, cfg, cfg.Engine.MaxItemsPerRun)
 	if err != nil {
@@ -1011,6 +1202,7 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 		plan, err := buildResourcePlan(ctx, item.entry, files, item.routeHint, cfg, mtClient, advisor, planOptions{
 			LiveScrape: cfg.MetaTube.Enabled,
 			AllowAI:    true,
+			Aliases:    aliases,
 		})
 		if err != nil {
 			return scanned, nil, err
@@ -1026,6 +1218,16 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 		}
 
 		reason := plan.ScrapeErr
+		if plan.MediaType == mediaTypeCN {
+			if rule := cleaner.MatchBlockedSource([]string{item.entry.Name, item.inboxRef}, cfg.Words.BlockedSources); rule != "" {
+				if cfg.Engine.BlockedSourcePolicy == config.BlockedPolicySkip {
+					continue
+				}
+				if reason == "" {
+					reason = "命中屏蔽来源: " + rule
+				}
+			}
+		}
 		if reason == "" && plan.MediaType == mediaTypeJAV && plan.Parsed.Confidence == "low" {
 			reason = "低置信度番号，请人工复核"
 		}
@@ -1052,6 +1254,19 @@ func (e *Engine) RescrapeReviewItem(
 	mediaType string,
 	provider string,
 	movieID string,
+) (*db.ReviewItem, error) {
+	return e.RescrapeReviewItemWithOptions(ctx, id, number, mediaType, provider, movieID, "")
+}
+
+// RescrapeReviewItemWithOptions extends RescrapeReviewItem with an optional CN manual title override and learning hook.
+func (e *Engine) RescrapeReviewItemWithOptions(
+	ctx context.Context,
+	id int64,
+	number string,
+	mediaType string,
+	provider string,
+	movieID string,
+	manualTitle string,
 ) (*db.ReviewItem, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1092,9 +1307,11 @@ func (e *Engine) RescrapeReviewItem(
 	number = strings.TrimSpace(number)
 	provider = strings.TrimSpace(provider)
 	movieID = strings.TrimSpace(movieID)
+	manualTitle = strings.TrimSpace(manualTitle)
 
 	mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
 	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
+	aliases := e.loadTitleAliases(ctx)
 
 	var (
 		plan *resourcePlan
@@ -1102,16 +1319,38 @@ func (e *Engine) RescrapeReviewItem(
 	)
 
 	if targetType == mediaTypeCN {
+		var autoTitle string
+		if manualTitle != "" {
+			if autoPlan, aErr := buildResourcePlan(ctx, entry, files, item.RouteHint, cfg, mtClient, advisor, planOptions{
+				OverrideType: mediaTypeCN,
+				AllowAI:      false,
+				Aliases:      aliases,
+			}); aErr == nil && autoPlan != nil {
+				autoTitle = autoPlan.CleanTitle
+			}
+		}
+
 		plan, err = buildResourcePlan(ctx, entry, files, item.RouteHint, cfg, mtClient, advisor, planOptions{
-			OverrideType: mediaTypeCN,
-			AllowAI:      true,
+			OverrideType:  mediaTypeCN,
+			OverrideTitle: manualTitle,
+			AllowAI:       true,
+			Aliases:       aliases,
 		})
 		if err != nil {
 			return nil, err
 		}
+		maxLen := cfg.Jav.MaxTitleLen
+		if maxLen <= 0 {
+			maxLen = 60
+		}
+		sanitizedManual := sanitizeCNTitle(manualTitle, maxLen)
+		if sanitizedManual != "" {
+			e.recordCNLearnCorrection(ctx, id, item.SourceName, autoTitle, plan.CleanTitle)
+		}
 		upd = db.ReviewScrapeUpdate{
 			ManualNumber:     number,
 			ManualType:       mediaTypeCN,
+			ManualTitle:      sanitizedManual,
 			JavSuffix:        "",
 			Reason:           "",
 			ScrapedJSON:      "{}",
@@ -1158,6 +1397,7 @@ func (e *Engine) RescrapeReviewItem(
 			ExistingMovie:  selectedMovie,
 			ExistingCands:  existingCands,
 			LiveScrape:     false,
+			Aliases:        aliases,
 		})
 		if err != nil {
 			return nil, err
@@ -1165,6 +1405,7 @@ func (e *Engine) RescrapeReviewItem(
 		upd = db.ReviewScrapeUpdate{
 			ManualNumber:     plan.Number,
 			ManualType:       mediaTypeJAV,
+			ManualTitle:      "",
 			JavSuffix:        plan.Suffix,
 			Reason:           "",
 			ScrapedJSON:      marshalScrapedPayload(plan.Movie, plan.Candidates),
@@ -1310,12 +1551,21 @@ func (e *Engine) approveOneWithDeps(
 
 	mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
 	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
+	aliases := e.loadTitleAliases(ctx)
 	plan, err := buildResourcePlan(ctx, entry, files, item.RouteHint, cfg, mtClient, advisor, planOptions{
 		OverrideType:   effectiveType,
 		OverrideNumber: effectiveNumber,
+		OverrideTitle:  strings.TrimSpace(item.ManualTitle),
 		ExistingMovie:  existingMovie,
 		ExistingCands:  existingCands,
 		LiveScrape:     false,
+		Aliases:        aliases,
+		TrackAliasHits: !dryRun,
+		IncrementHit: func(pattern string) {
+			if e.db != nil {
+				_ = e.db.IncrementAliasHits(context.Background(), pattern)
+			}
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -1351,6 +1601,16 @@ func (e *Engine) approveOneWithDeps(
 		if err := e.db.UpdateReviewItemStatus(ctx, item.ID, "approved"); err != nil {
 			return nil, err
 		}
+		if plan.MediaType == mediaTypeCN && strings.TrimSpace(item.ManualTitle) != "" {
+			if autoPlan, aErr := buildResourcePlan(ctx, entry, files, item.RouteHint, cfg, mtClient, advisor, planOptions{
+				OverrideType: mediaTypeCN,
+				AllowAI:      false,
+				Aliases:      aliases,
+			}); aErr == nil && autoPlan != nil {
+				e.recordCNLearnCorrection(ctx, item.ID, item.SourceName, autoPlan.CleanTitle, plan.CleanTitle)
+			}
+		}
+		e.scheduleEmbyPostIngest(cfg, []db.HistoryItem{*hist})
 	}
 	e.logf("INFO", "workbench", 0, "%s #%d (%s -> %s)", hist.Message, item.ID, item.SourceName, plan.TargetDir)
 	return hist, nil
@@ -1385,6 +1645,7 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 		return nil, err
 	}
 	mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
+	aliases := e.loadTitleAliases(ctx)
 	mode := strings.ToLower(strings.TrimSpace(routeMode))
 	if mode != mediaTypeJAV && mode != mediaTypeCN {
 		mode = "mixed"
@@ -1426,7 +1687,7 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 
 		var si cleaner.SerialInfo
 		if dirPart != "" && !cleaner.IsGenericDirName(dirPart) {
-			si = cleaner.ParseSerialVideo(baseName, cfg.Words)
+			si = cleaner.ParseSerialVideoWithOptions(baseName, cfg.Words, cfg.Words.NormalizeSimplified)
 			if si.IsSerial && !si.CustomLabel && si.Order > cnMaxOrderByDir[dirPart] {
 				cnMaxOrderByDir[dirPart] = si.Order
 			}
@@ -1486,7 +1747,7 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 			if maxLen <= 0 {
 				maxLen = 60
 			}
-			cleanTitle := cleaner.CleanTitle(titleSrc, maxLen, cfg.Words)
+			cleanTitle := cleanCNTitleWithAliases(titleSrc, maxLen, cfg.Words, aliases, false, nil)
 			cleanTitle = sanitizeCNTitle(cleanTitle, maxLen)
 			if cleanTitle == "" {
 				cleanTitle = "未命名视频"
@@ -1703,6 +1964,10 @@ func buildHistoryFromPlan(
 		KeptFiles:    extractMoveTargetNames(plan.Moves),
 		DeletedFiles: extractEntryNames(plan.Junk),
 		AiUsed:       plan.AiUsed,
+		FileSize:     plan.FileSize,
+		QualityTier:  plan.Quality.Tier,
+		QualityJSON:  cleaner.MarshalQualityJSON(plan.Quality),
+		Fingerprint:  computePlanFingerprint(originalName, plan),
 	}
 	if plan.MediaType == mediaTypeJAV && plan.Movie != nil {
 		item.JavProvider = plan.Movie.Provider

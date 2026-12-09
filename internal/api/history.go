@@ -26,17 +26,22 @@ func parseHistoryFilter(r *http.Request) db.HistoryFilter {
 		}
 	}
 	onlyLive := strings.EqualFold(q.Get("only_live"), "true") || q.Get("only_live") == "1"
+	suspectOnly := strings.EqualFold(q.Get("suspect_only"), "true") || q.Get("suspect_only") == "1"
 
 	return db.HistoryFilter{
-		Page:      page,
-		PageSize:  pageSize,
-		MediaType: strings.TrimSpace(q.Get("media_type")),
-		Action:    strings.TrimSpace(q.Get("action")),
-		Query:     strings.TrimSpace(q.Get("q")),
-		OnlyLive:  onlyLive,
-		Actor:     strings.TrimSpace(q.Get("actor")),
-		Provider:  strings.TrimSpace(q.Get("provider")),
-		Suffix:    strings.TrimSpace(q.Get("suffix")),
+		Page:        page,
+		PageSize:    pageSize,
+		MediaType:   strings.TrimSpace(q.Get("media_type")),
+		Action:      strings.TrimSpace(q.Get("action")),
+		Query:       strings.TrimSpace(q.Get("q")),
+		OnlyLive:    onlyLive,
+		Actor:       strings.TrimSpace(q.Get("actor")),
+		Provider:    strings.TrimSpace(q.Get("provider")),
+		Suffix:      strings.TrimSpace(q.Get("suffix")),
+		Quality:     strings.TrimSpace(q.Get("quality")),
+		LinkStatus:  strings.TrimSpace(q.Get("link_status")),
+		EmbyStatus:  strings.TrimSpace(q.Get("emby_status")),
+		SuspectOnly: suspectOnly,
 	}
 }
 
@@ -83,6 +88,7 @@ func (s *Server) handleExportHistory(w http.ResponseWriter, r *http.Request) {
 			"original_name", "source_path", "jav_number", "jav_provider",
 			"jav_id", "jav_title", "jav_actors", "jav_suffix",
 			"target_dir", "kept_files", "deleted_files", "ai_used", "message",
+			"quality_tier", "file_size", "link_status", "emby_status", "suspect_reason",
 		})
 		for _, it := range items {
 			tsStr := ""
@@ -96,19 +102,24 @@ func (s *Server) handleExportHistory(w http.ResponseWriter, r *http.Request) {
 				strconv.FormatBool(it.DryRun),
 				it.MediaType,
 				it.Action,
-				it.OriginalName,
-				it.SourcePath,
-				it.JavNumber,
-				it.JavProvider,
-				it.JavID,
-				it.JavTitle,
-				strings.Join(it.JavActors, "|"),
+				escapeCSVFormula(it.OriginalName),
+				escapeCSVFormula(it.SourcePath),
+				escapeCSVFormula(it.JavNumber),
+				escapeCSVFormula(it.JavProvider),
+				escapeCSVFormula(it.JavID),
+				escapeCSVFormula(it.JavTitle),
+				escapeCSVFormula(strings.Join(it.JavActors, "|")),
 				it.JavSuffix,
-				it.TargetDir,
-				strings.Join(it.KeptFiles, "|"),
-				strings.Join(it.DeletedFiles, "|"),
+				escapeCSVFormula(it.TargetDir),
+				escapeCSVFormula(strings.Join(it.KeptFiles, "|")),
+				escapeCSVFormula(strings.Join(it.DeletedFiles, "|")),
 				strconv.FormatBool(it.AiUsed),
-				it.Message,
+				escapeCSVFormula(it.Message),
+				escapeCSVFormula(it.QualityTier),
+				strconv.FormatInt(it.FileSize, 10),
+				escapeCSVFormula(it.LinkStatus),
+				escapeCSVFormula(it.EmbyStatus),
+				escapeCSVFormula(it.SuspectReason),
 			})
 		}
 		cw.Flush()
@@ -122,4 +133,16 @@ func (s *Server) handleExportHistory(w http.ResponseWriter, r *http.Request) {
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(items)
+}
+
+func escapeCSVFormula(val string) string {
+	if val == "" {
+		return val
+	}
+	switch val[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + val
+	default:
+		return val
+	}
 }

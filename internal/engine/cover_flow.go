@@ -66,6 +66,9 @@ func (e *Engine) executeIngestWithCover(
 
 	execRes, err := e.executeStoragePlan(ctx, client, pacer, entry, targetLibID, plan, runID)
 	if err != nil {
+		if e.db != nil && runID > 0 && !dryRun && len(execRes.Actions) > 0 {
+			e.recordRunActions(ctx, runID, 0, client.BackendName(), execRes.Actions)
+		}
 		return nil, err
 	}
 
@@ -76,40 +79,65 @@ func (e *Engine) executeIngestWithCover(
 		hist.Message = customMsg
 	}
 
-	if e.db != nil {
-		if err := e.db.InsertHistory(context.Background(), hist); err != nil {
-			return nil, err
-		}
-	}
-
-	if plan.MediaType == mediaTypeCN && !dryRun && cfg.Cover.Enabled && e.coverSvc != nil {
-		chosenImg := bundledImg
-		if chosenImg == nil && cfg.Cover.CaptureEnabled && execRes.PrimaryFileID != "" {
-			if acc, ok := client.(storage.FileAccessClient); ok && acc != nil {
+	chosenImg := bundledImg
+	if plan.MediaType == mediaTypeCN && !dryRun && e.coverSvc != nil {
+		if acc, ok := client.(storage.FileAccessClient); ok && acc != nil && execRes.PrimaryFileID != "" {
+			if chosenImg == nil && cfg.Cover.Enabled && cfg.Cover.CaptureEnabled {
 				if e.coverSvc.FFmpegAvailable() {
 					src, srcErr := acc.GetDownloadSource(ctx, execRes.PrimaryFileID, downloadOptsFromConfig(cfg))
 					if srcErr != nil {
 						e.logf("WARN", "cover", runID, "获取视频直链失败，跳过自动抽帧 (%s): %v", plan.RelDir, srcErr)
 					} else {
-						img, tsSec, capErr := e.coverSvc.CaptureBest(ctx, src, cfg.Cover.CapturePercents)
+						capRes, capErr := e.coverSvc.CaptureBestDetailed(ctx, src, cfg.Cover.CapturePercents, cfg.Cover.AntiFakeEnabled)
+						if capRes != nil {
+							mergeProbeIntoHistory(hist, plan.Quality, capRes.Probe)
+							if reason := trimNonEmpty(capRes.SuspectReason); reason != "" {
+								hist.SuspectReason = reason
+								e.logf("WARN", "cover", runID, "防假片检测发现异常 (%s): %s", plan.RelDir, reason)
+							}
+							if capRes.Image != nil {
+								chosenImg = capRes.Image
+								coverSource = "ffmpeg"
+								e.logf("INFO", "cover", runID, "远程抽帧择优完成 (%.1fs): %s", capRes.Timestamp, plan.RelDir)
+							}
+						}
 						if capErr != nil {
 							e.logf("WARN", "cover", runID, "ffmpeg 远程抽帧失败 (%s): %v", plan.RelDir, capErr)
-						} else {
-							chosenImg = img
-							coverSource = "ffmpeg"
-							e.logf("INFO", "cover", runID, "远程抽帧择优完成 (%.1fs): %s", tsSec, plan.RelDir)
 						}
 					}
 				} else {
 					e.logf("WARN", "cover", runID, "运行环境未安装 ffmpeg，跳过远程抽帧 (%s)", plan.RelDir)
 				}
+			} else if chosenImg != nil {
+				// Reused bundled image; still enrich quality metadata via ffprobe if available.
+				if src, srcErr := acc.GetDownloadSource(ctx, execRes.PrimaryFileID, downloadOptsFromConfig(cfg)); srcErr == nil {
+					if probe, pErr := e.coverSvc.ProbeMediaInfo(ctx, src); pErr == nil && probe != nil {
+						mergeProbeIntoHistory(hist, plan.Quality, probe)
+					}
+				}
 			}
 		}
 
-		if chosenImg != nil {
-			if err := e.persistAndDeliverCover(ctx, runID, cfg, hist, plan.RelDir, execRes.TargetDirID, chosenImg, coverSource, client, pacer); err != nil {
-				e.logf("WARN", "cover", runID, "国产封面生成/分发未完全成功 (%s): %v", plan.RelDir, err)
+		if cfg.Cover.GenerateNfo {
+			e.deliverCNMetadataNFO(ctx, runID, cfg, hist, originalName, plan.CleanTitle, plan.RelDir, execRes.TargetDirID, chosenImg != nil, client, pacer)
+		}
+	}
+
+	if e.db != nil {
+		if err := e.db.InsertHistory(context.Background(), hist); err != nil {
+			if runID > 0 && !dryRun && len(execRes.Actions) > 0 {
+				e.recordRunActions(ctx, runID, 0, client.BackendName(), execRes.Actions)
 			}
+			return nil, err
+		}
+		if runID > 0 && !dryRun && len(execRes.Actions) > 0 {
+			e.recordRunActions(ctx, runID, hist.ID, client.BackendName(), execRes.Actions)
+		}
+	}
+
+	if plan.MediaType == mediaTypeCN && !dryRun && cfg.Cover.Enabled && e.coverSvc != nil && chosenImg != nil {
+		if err := e.persistAndDeliverCover(ctx, runID, cfg, hist, plan.RelDir, execRes.TargetDirID, chosenImg, coverSource, client, pacer); err != nil {
+			e.logf("WARN", "cover", runID, "国产封面生成/分发未完全成功 (%s): %v", plan.RelDir, err)
 		}
 	}
 

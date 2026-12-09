@@ -21,5 +21,8 @@ func (s *Server) handleLibrarySummary(w http.ResponseWriter, r *http.Request) {
 	if sum.SuffixCounts == nil {
 		sum.SuffixCounts = map[string]int{}
 	}
+	if sum.QualityCounts == nil {
+		sum.QualityCounts = map[string]int{}
+	}
 	writeJSON(w, http.StatusOK, sum)
 }

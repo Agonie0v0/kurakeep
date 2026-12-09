@@ -1,0 +1,754 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/config"
+	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/emby"
+	"github.com/Agonie0v0/kurakeep/internal/notify"
+	"github.com/Agonie0v0/kurakeep/internal/storage"
+)
+
+const (
+	kvAutoBackupLastDate = "auto_backup_last_date"
+	kvDeadLinkLastScan   = "deadlink_last_scan_at"
+	kvRiskBackoffStreak  = "risk_backoff_streak"
+)
+
+// ErrMaintenanceBusy is returned when restore/import or exclusive maintenance cannot run while a task is active.
+var ErrMaintenanceBusy = errors.New("当前有任务正在运行，请停止或等待完成后再执行此操作")
+
+// EmbyStatusResult matches GET /api/emby/status response payload.
+type EmbyStatusResult struct {
+	Configured bool             `json:"configured"`
+	Synced     int              `json:"synced"`
+	Missing    int              `json:"missing"`
+	Pending    int              `json:"pending"`
+	Items      []db.HistoryItem `json:"items"`
+}
+
+// EmbyVerifyResult matches POST /api/emby/verify response payload.
+type EmbyVerifyResult struct {
+	OK      bool `json:"ok"`
+	Checked int  `json:"checked"`
+	Synced  int  `json:"synced"`
+	Missing int  `json:"missing"`
+}
+
+func newNotifierFromConfig(cfg config.AppConfig) *notify.Notifier {
+	return notify.New(notifyOptionsFromConfig(cfg))
+}
+
+func notifyOptionsFromConfig(cfg config.AppConfig) notify.Options {
+	return notify.Options{
+		Enabled:          cfg.Notify.Enabled,
+		NotifyOnSuccess:  cfg.Notify.NotifyOnSuccess,
+		NotifyOnError:    cfg.Notify.NotifyOnError,
+		SkipEmptyRun:     cfg.Notify.SkipEmptyRun,
+		SkipDryRun:       cfg.Notify.SkipDryRun,
+		ProxyURL:         strings.TrimSpace(cfg.Notify.ProxyURL),
+		TelegramEnabled:  cfg.Notify.TelegramEnabled,
+		TelegramBotToken: strings.TrimSpace(cfg.Notify.TelegramBotToken),
+		TelegramChatID:   strings.TrimSpace(cfg.Notify.TelegramChatID),
+		TelegramBaseURL:  strings.TrimSpace(cfg.Notify.TelegramBaseURL),
+		BarkEnabled:      cfg.Notify.BarkEnabled,
+		BarkURL:          strings.TrimSpace(cfg.Notify.BarkURL),
+		BarkKey:          strings.TrimSpace(cfg.Notify.BarkKey),
+		WebhookEnabled:   cfg.Notify.WebhookEnabled,
+		WebhookURL:       strings.TrimSpace(cfg.Notify.WebhookURL),
+		WebhookSecret:    strings.TrimSpace(cfg.Notify.WebhookSecret),
+	}
+}
+
+func newEmbyClientFromConfig(cfg config.AppConfig) *emby.Client {
+	mappings := make([]emby.PathMapping, 0, len(cfg.Emby.PathMappings))
+	for _, m := range cfg.Emby.PathMappings {
+		mappings = append(mappings, emby.PathMapping{
+			CloudPrefix: m.CloudPrefix,
+			EmbyPrefix:  m.EmbyPrefix,
+		})
+	}
+	return emby.NewClient(emby.Options{
+		Enabled:      cfg.Emby.Enabled,
+		BaseURL:      strings.TrimSpace(cfg.Emby.BaseURL),
+		APIKey:       strings.TrimSpace(cfg.Emby.APIKey),
+		PathMappings: mappings,
+		TimeoutSec:   15,
+	})
+}
+
+func (e *Engine) effectiveCtx() context.Context {
+	e.stateMu.RLock()
+	ctx := e.baseCtx
+	e.stateMu.RUnlock()
+	if ctx != nil {
+		return ctx
+	}
+	return context.Background()
+}
+
+// IsRunning reports whether a pipeline run currently owns the active state.
+func (e *Engine) IsRunning() bool {
+	e.stateMu.RLock()
+	running := e.running
+	e.stateMu.RUnlock()
+	return running
+}
+
+// WithMaintenanceLock prevents DB restore / full config import / governance writes from colliding with active task runs.
+func (e *Engine) WithMaintenanceLock(fn func() error) error {
+	if fn == nil {
+		return nil
+	}
+	if e.IsRunning() {
+		return ErrMaintenanceBusy
+	}
+	if !e.runMu.TryLock() {
+		return ErrMaintenanceBusy
+	}
+	defer e.runMu.Unlock()
+	if e.IsRunning() {
+		return ErrMaintenanceBusy
+	}
+	return fn()
+}
+
+// ReloadConfigAndNotify reloads config from DB and synchronizes background integrations and scheduler state.
+func (e *Engine) ReloadConfigAndNotify(ctx context.Context) error {
+	if e.db == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = e.effectiveCtx()
+	}
+	cfg, err := e.db.LoadConfig(ctx)
+	if err != nil {
+		return err
+	}
+	e.syncIntegrations(cfg)
+	return nil
+}
+
+func pollerFingerprint(cfg config.AppConfig, want bool) string {
+	return strings.Join([]string{
+		strconv.FormatBool(want),
+		strings.TrimSpace(cfg.Notify.TelegramBotToken),
+		strings.TrimSpace(cfg.Notify.TelegramChatID),
+		strings.TrimSpace(cfg.Notify.TelegramBaseURL),
+		strings.TrimSpace(cfg.Notify.ProxyURL),
+		strings.Join(cfg.Notify.TelegramAllowedChatIDs, ","),
+	}, "|")
+}
+
+func (e *Engine) syncIntegrations(cfg config.AppConfig) {
+	notifier := newNotifierFromConfig(cfg)
+	embyCli := newEmbyClientFromConfig(cfg)
+
+	wantPoller := cfg.Notify.Enabled &&
+		cfg.Notify.TelegramEnabled &&
+		cfg.Notify.TelegramPollingEnabled &&
+		strings.TrimSpace(cfg.Notify.TelegramBotToken) != ""
+	key := pollerFingerprint(cfg, wantPoller)
+
+	e.integMu.Lock()
+	e.notifier = notifier
+	e.embyClient = embyCli
+
+	e.stateMu.RLock()
+	engineStarted := e.schedCancel != nil && e.baseCtx != nil && e.baseCtx.Err() == nil
+	baseCtx := e.baseCtx
+	e.stateMu.RUnlock()
+	if !engineStarted {
+		wantPoller = false
+	}
+
+	if e.pollerKey == key && ((wantPoller && e.pollerCancel != nil) || (!wantPoller && e.pollerCancel == nil)) {
+		e.integMu.Unlock()
+		return
+	}
+
+	oldCancel := e.pollerCancel
+	oldDone := e.pollerDone
+	e.pollerCancel = nil
+	e.pollerDone = nil
+	e.pollerKey = ""
+	e.integMu.Unlock()
+
+	if oldCancel != nil {
+		oldCancel()
+		if oldDone != nil {
+			<-oldDone
+		}
+	}
+
+	if !wantPoller {
+		return
+	}
+
+	e.integMu.Lock()
+	e.stateMu.RLock()
+	stillStarted := e.schedCancel != nil && e.baseCtx != nil && e.baseCtx.Err() == nil
+	baseCtx = e.baseCtx
+	e.stateMu.RUnlock()
+	if !stillStarted {
+		e.integMu.Unlock()
+		return
+	}
+
+	pCtx, pCancel := context.WithCancel(baseCtx)
+	done := make(chan struct{})
+	e.pollerCancel = pCancel
+	e.pollerDone = done
+	e.pollerKey = key
+	e.integMu.Unlock()
+
+	opts := notifyOptionsFromConfig(cfg)
+	poller := notify.NewTelegramPoller(opts, cfg.Notify.TelegramAllowedChatIDs, notify.PollerCallbacks{
+		OnApprove: func(ctx context.Context, reviewID int64) (string, error) {
+			hist, err := e.ApproveReviewItem(ctx, reviewID, false)
+			if err != nil {
+				return "", err
+			}
+			title := strings.TrimSpace(hist.JavTitle)
+			if title == "" {
+				title = strings.TrimSpace(hist.JavNumber)
+			}
+			if title == "" {
+				title = hist.OriginalName
+			}
+			return fmt.Sprintf("待确认项 #%d 已入库完成：%s", reviewID, title), nil
+		},
+		OnDismiss: func(ctx context.Context, reviewID int64) error {
+			if e.db == nil {
+				return errors.New("database is nil")
+			}
+			if _, err := e.db.GetReviewItem(ctx, reviewID); err != nil {
+				return err
+			}
+			return e.db.UpdateReviewItemStatus(ctx, reviewID, "dismissed")
+		},
+		OnLog: func(level, msg string) {
+			e.logf(level, "tg_poller", 0, "%s", msg)
+		},
+	})
+
+	go func() {
+		defer close(done)
+		poller.Run(pCtx)
+	}()
+}
+
+func (e *Engine) stopPoller() {
+	e.integMu.Lock()
+	cancel := e.pollerCancel
+	done := e.pollerDone
+	e.pollerCancel = nil
+	e.pollerDone = nil
+	e.pollerKey = ""
+	e.integMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+		if done != nil {
+			<-done
+		}
+	}
+}
+
+func (e *Engine) currentNotifier(cfg config.AppConfig) *notify.Notifier {
+	e.integMu.Lock()
+	n := e.notifier
+	e.integMu.Unlock()
+	if n != nil {
+		return n
+	}
+	return newNotifierFromConfig(cfg)
+}
+
+func (e *Engine) currentEmbyClient(cfg config.AppConfig) *emby.Client {
+	e.integMu.Lock()
+	c := e.embyClient
+	e.integMu.Unlock()
+	if c != nil {
+		return c
+	}
+	return newEmbyClientFromConfig(cfg)
+}
+
+func (e *Engine) backupLoop(ctx context.Context) {
+	ticker := time.NewTicker(1 * time.Minute)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			e.maybeRunAutoBackup(ctx)
+		}
+	}
+}
+
+func (e *Engine) maybeRunAutoBackup(ctx context.Context) {
+	if e.db == nil {
+		return
+	}
+	cfg, err := e.db.LoadConfig(ctx)
+	if err != nil || !cfg.Backup.Enabled {
+		return
+	}
+	now := e.nowFn()
+	if now.Hour() < cfg.Backup.Hour {
+		return
+	}
+	today := now.Format("2006-01-02")
+	last, found, err := e.db.GetKV(ctx, kvAutoBackupLastDate)
+	if err == nil && found && strings.TrimSpace(last) == today {
+		return
+	}
+	if e.IsRunning() {
+		return
+	}
+	_ = e.WithMaintenanceLock(func() error {
+		info, err := e.db.CreateBackup(ctx, "auto")
+		if err != nil {
+			e.logf("WARN", "backup", 0, "自动备份失败: %v", err)
+			return err
+		}
+		if cfg.Backup.KeepCount > 0 {
+			if pruneErr := e.db.PruneBackups(cfg.Backup.KeepCount); pruneErr != nil {
+				e.logf("WARN", "backup", 0, "自动清理旧备份失败: %v", pruneErr)
+			}
+		}
+		_ = e.db.SetKV(ctx, kvAutoBackupLastDate, today)
+		e.logf("INFO", "backup", 0, "自动每日备份完成: %s (%d bytes)", info.Name, info.Size)
+		return nil
+	})
+}
+
+func (e *Engine) deadlinkLoop(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			e.maybeRunScheduledDeadlinkScan(ctx)
+		}
+	}
+}
+
+func (e *Engine) maybeRunScheduledDeadlinkScan(ctx context.Context) {
+	if e.db == nil {
+		return
+	}
+	cfg, err := e.db.LoadConfig(ctx)
+	if err != nil || !cfg.DeadLink.Enabled {
+		return
+	}
+	if e.IsRunning() {
+		return
+	}
+	intervalDays := cfg.DeadLink.IntervalDays
+	if intervalDays <= 0 {
+		intervalDays = 7
+	}
+	now := e.nowFn()
+	if rawLast, found, err := e.db.GetKV(ctx, kvDeadLinkLastScan); err == nil && found && strings.TrimSpace(rawLast) != "" {
+		if sec, parseErr := strconv.ParseInt(strings.TrimSpace(rawLast), 10, 64); parseErr == nil && sec > 0 {
+			if now.Sub(time.Unix(sec, 0)) < time.Duration(intervalDays)*24*time.Hour {
+				return
+			}
+		}
+	}
+
+	res, scanErr := e.ScanDeadLinks(ctx, cfg.DeadLink.BatchLimit)
+	if scanErr != nil {
+		e.logf("WARN", "deadlink", 0, "定时死链巡检未完成: %v", scanErr)
+		return
+	}
+	_ = e.db.SetKV(ctx, kvDeadLinkLastScan, strconv.FormatInt(e.nowFn().Unix(), 10))
+	e.logf("INFO", "deadlink", 0, "定时死链巡检完成: 检查 %d 条，发现缺失 %d 条", res.Checked, res.Missing)
+}
+
+// TestNotify dispatches a test message through all enabled notification channels.
+func (e *Engine) TestNotify(ctx context.Context) (bool, []notify.ChannelResult, error) {
+	if e.db == nil {
+		return false, nil, errors.New("database is nil")
+	}
+	cfg, err := e.db.LoadConfig(ctx)
+	if err != nil {
+		return false, nil, err
+	}
+	notifier := newNotifierFromConfig(cfg)
+	results := notifier.SendTest(ctx)
+	if len(results) == 0 {
+		return false, []notify.ChannelResult{}, nil
+	}
+	allOK := true
+	for _, r := range results {
+		if !r.OK {
+			allOK = false
+			break
+		}
+	}
+	return allOK, results, nil
+}
+
+func (e *Engine) notifyRunCompletedAsync(cfg config.AppConfig, rec *db.RunRecord, dryRun bool) {
+	if rec == nil || e.db == nil {
+		return
+	}
+	notifier := e.currentNotifier(cfg)
+	sum := notify.RunSummary{
+		RunID:        rec.ID,
+		Mode:         rec.Mode,
+		Trigger:      rec.Trigger,
+		Status:       rec.Status,
+		DryRun:       dryRun,
+		EntriesTotal: rec.EntriesTotal,
+		JavCount:     rec.JavCount,
+		CnCount:      rec.CnCount,
+		SkippedCount: rec.SkippedCount,
+		ReviewCount:  rec.ReviewCount,
+		DeletedCount: rec.DeletedCount,
+		OpsUsed:      rec.OpsUsed,
+		ErrorMsg:     rec.ErrorMsg,
+	}
+
+	e.bgWG.Add(1)
+	go func() {
+		defer e.bgWG.Done()
+		ctx, cancel := context.WithTimeout(e.effectiveCtx(), 20*time.Second)
+		defer cancel()
+		results := notifier.NotifyRunCompleted(ctx, sum)
+		for _, r := range results {
+			if !r.OK {
+				e.logf("WARN", "notify", rec.ID, "运行完成通知发送失败 [%s]: %s", r.Channel, r.Message)
+			}
+		}
+	}()
+}
+
+func (e *Engine) notifyRunErrorAsync(cfg config.AppConfig, rec *db.RunRecord, errMsg string) {
+	if rec == nil || e.db == nil {
+		return
+	}
+	notifier := e.currentNotifier(cfg)
+	sum := notify.RunSummary{
+		RunID:        rec.ID,
+		Mode:         rec.Mode,
+		Trigger:      rec.Trigger,
+		Status:       rec.Status,
+		DryRun:       strings.EqualFold(rec.Mode, "dry_run"),
+		EntriesTotal: rec.EntriesTotal,
+		JavCount:     rec.JavCount,
+		CnCount:      rec.CnCount,
+		SkippedCount: rec.SkippedCount,
+		ReviewCount:  rec.ReviewCount,
+		DeletedCount: rec.DeletedCount,
+		OpsUsed:      rec.OpsUsed,
+		ErrorMsg:     errMsg,
+	}
+
+	e.bgWG.Add(1)
+	go func() {
+		defer e.bgWG.Done()
+		ctx, cancel := context.WithTimeout(e.effectiveCtx(), 20*time.Second)
+		defer cancel()
+		results := notifier.NotifyRunError(ctx, sum, errMsg)
+		for _, r := range results {
+			if !r.OK {
+				e.logf("WARN", "notify", rec.ID, "异常告警通知发送失败 [%s]: %s", r.Channel, r.Message)
+			}
+		}
+	}()
+}
+
+// TestEmby tests connectivity against the configured Emby server.
+func (e *Engine) TestEmby(ctx context.Context) (ok bool, serverName string, version string, msg string) {
+	if e.db == nil {
+		return false, "", "", "database is nil"
+	}
+	cfg, err := e.db.LoadConfig(ctx)
+	if err != nil {
+		return false, "", "", err.Error()
+	}
+	cli := newEmbyClientFromConfig(cfg)
+	if !cli.Configured() {
+		return false, "", "", "Emby 未启用或未配置地址与 API Key"
+	}
+	name, ver, err := cli.TestConnection(ctx)
+	if err != nil {
+		return false, "", "", err.Error()
+	}
+	return true, name, ver, fmt.Sprintf("连接成功：%s (v%s)", name, ver)
+}
+
+// GetEmbyStatus returns Emby verification counts and pending/missing items.
+func (e *Engine) GetEmbyStatus(ctx context.Context) (*EmbyStatusResult, error) {
+	if e.db == nil {
+		return nil, errors.New("database is nil")
+	}
+	cfg, err := e.db.LoadConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	configured := newEmbyClientFromConfig(cfg).Configured()
+
+	all, err := e.db.ListAllHistoryForExport(ctx, db.HistoryFilter{
+		Action: "ingested",
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	res := &EmbyStatusResult{
+		Configured: configured,
+		Items:      make([]db.HistoryItem, 0),
+	}
+	for _, item := range all {
+		if item.DryRun {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(item.EmbyStatus)) {
+		case "synced":
+			res.Synced++
+		case "missing":
+			res.Missing++
+			res.Items = append(res.Items, item)
+		default:
+			res.Pending++
+			res.Items = append(res.Items, item)
+		}
+	}
+	return res, nil
+}
+
+// VerifyEmbyItems optionally triggers an Emby path refresh and verifies item visibility via Emby API.
+func (e *Engine) VerifyEmbyItems(ctx context.Context, historyIDs []int64, refresh bool) (*EmbyVerifyResult, error) {
+	if e.db == nil {
+		return nil, errors.New("database is nil")
+	}
+	cfg, err := e.db.LoadConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cli := newEmbyClientFromConfig(cfg)
+	if !cli.Configured() {
+		return nil, errors.New("Emby 未启用或未配置地址与 API Key")
+	}
+
+	var targets []db.HistoryItem
+	if len(historyIDs) > 0 {
+		for _, id := range historyIDs {
+			item, getErr := e.db.GetHistory(ctx, id)
+			if getErr == nil && item != nil && !item.DryRun && item.Action == "ingested" {
+				targets = append(targets, *item)
+			}
+		}
+	} else {
+		targets, err = e.db.ListHistoryForEmbyVerify(ctx, 100)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if refresh && len(targets) > 0 {
+		paths := make([]string, 0, len(targets))
+		for _, item := range targets {
+			if p := strings.TrimSpace(item.TargetDir); p != "" {
+				paths = append(paths, p)
+			}
+		}
+		if len(paths) > 0 {
+			if err := cli.RefreshPaths(ctx, paths); err != nil {
+				e.logf("WARN", "emby", 0, "触发 Emby 路径刷新失败: %v", err)
+			}
+		}
+	}
+
+	res := &EmbyVerifyResult{OK: true}
+	for _, item := range targets {
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		hint := embySearchHint(item)
+		vr, err := cli.VerifyItemVisible(ctx, item.TargetDir, hint)
+		if err != nil {
+			e.logf("WARN", "emby", 0, "校验 Emby 入库状态失败 (#%d %s): %v", item.ID, hint, err)
+			res.OK = false
+			continue
+		}
+		res.Checked++
+		if vr.Found {
+			res.Synced++
+			_ = e.db.UpdateHistoryEmbyStatus(ctx, item.ID, "synced")
+		} else {
+			res.Missing++
+			_ = e.db.UpdateHistoryEmbyStatus(ctx, item.ID, "missing")
+		}
+	}
+	return res, nil
+}
+
+func embySearchHint(item db.HistoryItem) string {
+	if item.MediaType == mediaTypeJAV && strings.TrimSpace(item.JavNumber) != "" {
+		return strings.TrimSpace(item.JavNumber)
+	}
+	if strings.TrimSpace(item.JavTitle) != "" {
+		return strings.TrimSpace(item.JavTitle)
+	}
+	return pathBaseDisplay(item.TargetDir)
+}
+
+func (e *Engine) scheduleEmbyPostIngest(cfg config.AppConfig, items []db.HistoryItem) {
+	if e.db == nil || len(items) == 0 {
+		return
+	}
+	cli := e.currentEmbyClient(cfg)
+	if !cli.Configured() {
+		return
+	}
+
+	liveItems := make([]db.HistoryItem, 0, len(items))
+	paths := make([]string, 0, len(items))
+	for _, item := range items {
+		if item.DryRun || item.ID <= 0 {
+			continue
+		}
+		_ = e.db.UpdateHistoryEmbyStatus(context.Background(), item.ID, "pending")
+		liveItems = append(liveItems, item)
+		if p := strings.TrimSpace(item.TargetDir); p != "" {
+			paths = append(paths, p)
+		}
+	}
+	if len(liveItems) == 0 {
+		return
+	}
+
+	refreshDelay := time.Duration(max(0, cfg.Emby.RefreshDelaySec)) * time.Second
+	verifyDelay := time.Duration(max(0, cfg.Emby.VerifyDelayMin)) * time.Minute
+
+	e.bgWG.Add(1)
+	go func() {
+		defer e.bgWG.Done()
+		ctx := e.effectiveCtx()
+
+		if refreshDelay > 0 {
+			timer := time.NewTimer(refreshDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+
+		if len(paths) > 0 {
+			rCtx, rCancel := context.WithTimeout(ctx, 20*time.Second)
+			if err := cli.RefreshPaths(rCtx, paths); err != nil {
+				e.logf("WARN", "emby", 0, "入库后通知 Emby 刷新路径失败: %v", err)
+			} else {
+				e.logf("INFO", "emby", 0, "已通知 Emby 刷新 %d 个入库路径", len(paths))
+			}
+			rCancel()
+		}
+
+		if verifyDelay <= 0 {
+			return
+		}
+		vTimer := time.NewTimer(verifyDelay)
+		select {
+		case <-ctx.Done():
+			vTimer.Stop()
+			return
+		case <-vTimer.C:
+		}
+
+		vCtx, vCancel := context.WithTimeout(ctx, 45*time.Second)
+		defer vCancel()
+		for _, item := range liveItems {
+			if vCtx.Err() != nil {
+				return
+			}
+			vr, err := cli.VerifyItemVisible(vCtx, item.TargetDir, embySearchHint(item))
+			if err != nil {
+				e.logf("WARN", "emby", 0, "自动校验 Emby 入库失败 (#%d): %v", item.ID, err)
+				continue
+			}
+			status := "missing"
+			if vr.Found {
+				status = "synced"
+			}
+			_ = e.db.UpdateHistoryEmbyStatus(vCtx, item.ID, status)
+		}
+	}()
+}
+
+func (e *Engine) loadRiskBackoffMultiplier(ctx context.Context, cfg config.AppConfig) float64 {
+	if e.db == nil || !cfg.Engine.CrossRunBackoff {
+		return 1
+	}
+	raw, found, err := e.db.GetKV(ctx, kvRiskBackoffStreak)
+	if err != nil || !found || strings.TrimSpace(raw) == "" {
+		return 1
+	}
+	streak, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || streak <= 0 {
+		return 1
+	}
+	if streak > 6 {
+		streak = 6
+	}
+	mult := float64(int(1) << streak)
+	maxMult := cfg.Engine.BackoffMaxMultiplier
+	if maxMult <= 1 {
+		maxMult = 4
+	}
+	if mult > maxMult {
+		mult = maxMult
+	}
+	return mult
+}
+
+func (e *Engine) recordRiskBackoffOutcome(ctx context.Context, cfg config.AppConfig, hitRisk bool) {
+	if e.db == nil {
+		return
+	}
+	if !hitRisk {
+		_ = e.db.SetKV(ctx, kvRiskBackoffStreak, "0")
+		return
+	}
+	if !cfg.Engine.CrossRunBackoff {
+		return
+	}
+	streak := 0
+	if raw, found, err := e.db.GetKV(ctx, kvRiskBackoffStreak); err == nil && found {
+		if parsed, convErr := strconv.Atoi(strings.TrimSpace(raw)); convErr == nil && parsed > 0 {
+			streak = parsed
+		}
+	}
+	_ = e.db.SetKV(ctx, kvRiskBackoffStreak, strconv.Itoa(streak+1))
+}
+
+func (e *Engine) newPacerWithBackoff(ctx context.Context, cfg config.AppConfig, dryRun bool, onOp func(ops, maxOps int, what string, sleeping bool)) *storage.Pacer {
+	p := e.newPacer(cfg.Engine, dryRun, onOp)
+	if dryRun {
+		return p
+	}
+	mult := e.loadRiskBackoffMultiplier(ctx, cfg)
+	if mult > 1 {
+		p.DelayMin = time.Duration(float64(p.DelayMin) * mult)
+		p.DelayMax = time.Duration(float64(p.DelayMax) * mult)
+	}
+	return p
+}

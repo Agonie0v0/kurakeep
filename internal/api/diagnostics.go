@@ -8,7 +8,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/metatube"
+	"github.com/Agonie0v0/kurakeep/internal/notify"
 )
 
 const diagnosticsTimeout = 8 * time.Second
@@ -52,6 +54,20 @@ type diagScheduler struct {
 	LastRunAt int64 `json:"last_run_at"` // unix seconds, 0 when none
 }
 
+type diagNotify struct {
+	Enabled    bool     `json:"enabled"`
+	Configured bool     `json:"configured"`
+	Channels   []string `json:"channels"`
+	Message    string   `json:"message"`
+}
+
+type diagEmby struct {
+	Enabled    bool   `json:"enabled"`
+	Configured bool   `json:"configured"`
+	OK         bool   `json:"ok"`
+	Message    string `json:"message"`
+}
+
 type diagnosticsResponse struct {
 	CheckedAt       int64               `json:"checked_at"`
 	Storage         diagStorage         `json:"storage"`
@@ -60,6 +76,8 @@ type diagnosticsResponse struct {
 	FFmpeg          diagFFmpeg          `json:"ffmpeg"`
 	AI              diagAI              `json:"ai"`
 	Scheduler       diagScheduler       `json:"scheduler"`
+	Notify          *diagNotify         `json:"notify,omitempty"`
+	Emby            *diagEmby           `json:"emby,omitempty"`
 }
 
 func (s *Server) handleDiagnosticsCheck(w http.ResponseWriter, r *http.Request) {
@@ -160,7 +178,28 @@ func (s *Server) handleDiagnosticsCheck(w http.ResponseWriter, r *http.Request) 
 		}
 	})
 
+	embyConfigured := cfg.Emby.Enabled && strings.TrimSpace(cfg.Emby.BaseURL) != "" && strings.TrimSpace(cfg.Emby.APIKey) != ""
+	embyDiag := &diagEmby{
+		Enabled:    cfg.Emby.Enabled,
+		Configured: embyConfigured,
+		Message:    "Emby 联动未启用",
+	}
+	if cfg.Emby.Enabled && !embyConfigured {
+		embyDiag.Message = "Emby 已启用，但地址或 API Key 未配置完整"
+	}
+	res.Emby = embyDiag
+	if embyConfigured {
+		run(func(m string) { res.Emby.OK, res.Emby.Message = false, m }, func() {
+			ok, _, _, msg := s.engine.TestEmby(ctx)
+			res.Emby.OK = ok
+			res.Emby.Message = msg
+		})
+	}
+
 	wg.Wait()
+
+	notifyRes := checkDiagNotify(cfg)
+	res.Notify = notifyRes
 
 	aiConfigured := strings.TrimSpace(cfg.Ai.BaseURL) != "" && strings.TrimSpace(cfg.Ai.APIKey) != "" && strings.TrimSpace(cfg.Ai.Model) != ""
 	res.AI.Configured = aiConfigured
@@ -183,4 +222,43 @@ func (s *Server) handleDiagnosticsCheck(w http.ResponseWriter, r *http.Request) 
 	}
 
 	writeJSON(w, http.StatusOK, res)
+}
+
+func checkDiagNotify(cfg config.AppConfig) *diagNotify {
+	notifier := notify.New(notify.Options{
+		Enabled:          cfg.Notify.Enabled,
+		NotifyOnSuccess:  cfg.Notify.NotifyOnSuccess,
+		NotifyOnError:    cfg.Notify.NotifyOnError,
+		SkipEmptyRun:     cfg.Notify.SkipEmptyRun,
+		SkipDryRun:       cfg.Notify.SkipDryRun,
+		ProxyURL:         cfg.Notify.ProxyURL,
+		TelegramEnabled:  cfg.Notify.TelegramEnabled,
+		TelegramBotToken: cfg.Notify.TelegramBotToken,
+		TelegramChatID:   cfg.Notify.TelegramChatID,
+		TelegramBaseURL:  cfg.Notify.TelegramBaseURL,
+		BarkEnabled:      cfg.Notify.BarkEnabled,
+		BarkURL:          cfg.Notify.BarkURL,
+		BarkKey:          cfg.Notify.BarkKey,
+		WebhookEnabled:   cfg.Notify.WebhookEnabled,
+		WebhookURL:       cfg.Notify.WebhookURL,
+		WebhookSecret:    cfg.Notify.WebhookSecret,
+	})
+	channels := notifier.ConfiguredChannels()
+	if channels == nil {
+		channels = []string{}
+	}
+	d := &diagNotify{
+		Enabled:    cfg.Notify.Enabled,
+		Configured: len(channels) > 0,
+		Channels:   channels,
+	}
+	switch {
+	case !cfg.Notify.Enabled:
+		d.Message = "消息推送未启用"
+	case len(channels) == 0:
+		d.Message = "消息推送已启用，但未配置有效推送通道"
+	default:
+		d.Message = fmt.Sprintf("已配置 %d 个通道 (%s)", len(channels), strings.Join(channels, ", "))
+	}
+	return d
 }

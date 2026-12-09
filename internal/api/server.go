@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
@@ -46,6 +47,7 @@ type Server struct {
 	auth            *AuthManager
 	router          chi.Router
 	initialPassword string
+	configMu        sync.Mutex
 }
 
 // NewServer constructs and wires the HTTP router with auth middleware, API endpoints, and embedded SPA assets.
@@ -126,11 +128,48 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/review/scan", s.handleScanReview)
 			priv.Post("/review/approve-batch", s.handleApproveReviewBatch)
 			priv.Post("/review/{id}/rescrape", s.handleRescrapeReview)
+			priv.Post("/review/{id}/block-source", s.handleBlockReviewSource)
 			priv.Post("/review/{id}/approve", s.handleApproveReview)
 			priv.Post("/review/{id}/dismiss", s.handleDismissReview)
 			priv.Post("/review/{id}/restore", s.handleRestoreReview)
 
 			priv.Post("/sandbox/test", s.handleTestSandbox)
+			priv.Post("/sandbox/replay", s.handleReplaySandbox)
+
+			priv.Get("/learn/candidates", s.handleListLearnCandidates)
+			priv.Post("/learn/candidates/{id}/accept", s.handleAcceptLearnCandidate)
+			priv.Post("/learn/candidates/{id}/reject", s.handleRejectLearnCandidate)
+			priv.Get("/aliases", s.handleListAliases)
+			priv.Post("/aliases", s.handleUpsertAlias)
+			priv.Delete("/aliases/{id}", s.handleDeleteAlias)
+
+			priv.Post("/duplicates/scan", s.handleScanDuplicates)
+			priv.Get("/duplicates", s.handleListDuplicates)
+			priv.Post("/duplicates/{id}/resolve", s.handleResolveDuplicateGroup)
+
+			priv.Post("/library/rewash/preview", s.handleRewashPreview)
+			priv.Post("/library/rewash/execute", s.handleRewashExecute)
+
+			priv.Get("/deadlinks", s.handleGetDeadlinks)
+			priv.Post("/deadlinks/scan", s.handleScanDeadlinks)
+			priv.Post("/deadlinks/{id}/clean", s.handleCleanDeadlink)
+
+			priv.Post("/test/emby", s.handleTestEmby)
+			priv.Get("/emby/status", s.handleGetEmbyStatus)
+			priv.Post("/emby/verify", s.handleVerifyEmby)
+			priv.Post("/test/notify", s.handleTestNotify)
+
+			priv.Get("/runs/{id}/actions", s.handleListRunActions)
+			priv.Post("/runs/{id}/rollback", s.handleRollbackRun)
+
+			priv.Get("/system/backups", s.handleListBackups)
+			priv.Post("/system/backups", s.handleCreateBackup)
+			priv.Get("/system/backups/{name}/download", s.handleDownloadBackup)
+			priv.Post("/system/backups/{name}/restore", s.handleRestoreBackup)
+			priv.Delete("/system/backups/{name}", s.handleDeleteBackup)
+
+			priv.Get("/config/export", s.handleExportConfig)
+			priv.Post("/config/import", s.handleImportConfig)
 
 			priv.Get("/history", s.handleQueryHistory)
 			priv.Get("/history/export", s.handleExportHistory)

@@ -159,6 +159,7 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 
 	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
 	reserved := e.resolveReservedDirs(ctx, client, cfg)
+	aliases := e.loadTitleAliases(ctx)
 
 	seenInboxes := make(map[string]struct{}, len(routes))
 	seenEntries := make(map[string]struct{})
@@ -207,7 +208,7 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 			count++
 
 			sourceKey := fmt.Sprintf("%s:%s:%s", cfg.Backend, r.routeHint, entry.ID)
-			guessType, guessNumber, guessSuffix, guessCleanTitle := classifyInboxEntryGuess(entry.Name, r.routeHint, cfg)
+			guessType, guessNumber, guessSuffix, guessCleanTitle := classifyInboxEntryGuessWithAliases(entry.Name, r.routeHint, cfg, aliases)
 			settling := cfg.Engine.SettleMinutes > 0 &&
 				entry.Mtime > 0 &&
 				entry.Mtime > nowUnix-int64(cfg.Engine.SettleMinutes)*60
@@ -591,9 +592,11 @@ func (e *Engine) prepareTargetReview(
 		return nil, nil, err
 	}
 
+	aliases := e.loadTitleAliases(ctx)
 	plan, err := buildResourcePlan(ctx, entry, files, routeHint, cfg, mtClient, advisor, planOptions{
 		LiveScrape: liveScrape && cfg.MetaTube.Enabled,
 		AllowAI:    true,
+		Aliases:    aliases,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -643,6 +646,10 @@ func configuredInboxRoutes(cfg config.AppConfig, routeFilter string) []inboxRout
 }
 
 func classifyInboxEntryGuess(name, routeHint string, cfg config.AppConfig) (guessType, guessNumber, guessSuffix, guessCleanTitle string) {
+	return classifyInboxEntryGuessWithAliases(name, routeHint, cfg, nil)
+}
+
+func classifyInboxEntryGuessWithAliases(name, routeHint string, cfg config.AppConfig, aliases []cleaner.TitleAlias) (guessType, guessNumber, guessSuffix, guessCleanTitle string) {
 	parsed := jav.ParseName(name)
 	if routeHint == mediaTypeJAV || (routeHint == "mixed" && parsed.IsJAV) {
 		return mediaTypeJAV, parsed.Number, jav.BuildSuffix(parsed, cfg.Jav), ""
@@ -651,7 +658,11 @@ func classifyInboxEntryGuess(name, routeHint string, cfg config.AppConfig) (gues
 	if maxLen <= 0 {
 		maxLen = 60
 	}
-	return mediaTypeCN, "", "", cleaner.CleanTitle(name, maxLen, cfg.Words)
+	cleaned := cleaner.CleanTitleWithOptions(name, maxLen, cfg.Words, cleaner.CleanOptions{
+		NormalizeSimplified: cfg.Words.NormalizeSimplified,
+		Aliases:             aliases,
+	})
+	return mediaTypeCN, "", "", cleaned
 }
 
 func classifyChildKind(entry storage.Entry) string {
