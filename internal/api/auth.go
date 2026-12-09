@@ -88,6 +88,35 @@ func (a *AuthManager) ensureSecret(ctx context.Context) error {
 	return nil
 }
 
+// ReloadSecret clears the cached HMAC session secret and reloads kvSessionSecret from SQLite,
+// generating and persisting a new secret if missing (e.g. after database restore).
+func (a *AuthManager) ReloadSecret(ctx context.Context) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.secret = nil
+	raw, ok, err := a.db.GetKV(ctx, kvSessionSecret)
+	if err != nil {
+		return err
+	}
+	if ok && strings.TrimSpace(raw) != "" {
+		if decoded, decErr := hex.DecodeString(strings.TrimSpace(raw)); decErr == nil && len(decoded) >= 16 {
+			a.secret = decoded
+			return nil
+		}
+	}
+
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Errorf("generate session secret: %w", err)
+	}
+	if err := a.db.SetKV(ctx, kvSessionSecret, hex.EncodeToString(buf)); err != nil {
+		return err
+	}
+	a.secret = buf
+	return nil
+}
+
 // IsDefaultPassword reports whether login still relies on the default "kurakeep" password.
 func (a *AuthManager) IsDefaultPassword(ctx context.Context) bool {
 	if raw, ok, err := a.db.GetKV(ctx, kvPasswordHash); err == nil && ok && strings.TrimSpace(raw) != "" {

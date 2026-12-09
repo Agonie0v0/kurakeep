@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -305,5 +306,279 @@ func TestCoverConfigDefaultsNormalizeAndPatch(t *testing.T) {
 	}
 	if !cfg.Cover.Enabled || !cfg.Cover.CaptureEnabled {
 		t.Fatalf("Cover patch unintentionally cleared untouched flags: %+v", cfg.Cover)
+	}
+}
+
+func TestV1ConfigDefaultsAndNormalization(t *testing.T) {
+	cfg := DefaultConfig()
+
+	if !cfg.Words.NormalizeSimplified {
+		t.Fatal("expected Words.NormalizeSimplified default true")
+	}
+	if cfg.Words.BlockedSources == nil || len(cfg.Words.BlockedSources) != 0 {
+		t.Fatalf("expected non-nil empty BlockedSources, got %#v", cfg.Words.BlockedSources)
+	}
+	if cfg.Engine.BlockedSourcePolicy != BlockedPolicyReview || cfg.Engine.DuplicateIntercept || cfg.Engine.CrossRunBackoff || cfg.Engine.BackoffMaxMultiplier != 3.0 {
+		t.Fatalf("unexpected v1 Engine defaults: %+v", cfg.Engine)
+	}
+	if cfg.Cover.GenerateNfo || cfg.Cover.AntiFakeEnabled {
+		t.Fatalf("unexpected v1 Cover defaults: %+v", cfg.Cover)
+	}
+	if cfg.Backup.Enabled || cfg.Backup.Hour != 3 || cfg.Backup.KeepCount != 7 {
+		t.Fatalf("unexpected Backup defaults: %+v", cfg.Backup)
+	}
+	if cfg.Notify.Enabled || !cfg.Notify.NotifyOnSuccess || !cfg.Notify.NotifyOnError || !cfg.Notify.SkipEmptyRun || !cfg.Notify.SkipDryRun {
+		t.Fatalf("unexpected Notify boolean defaults: %+v", cfg.Notify)
+	}
+	if cfg.Notify.TelegramBaseURL != "https://api.telegram.org" || cfg.Notify.TelegramPollingEnabled || cfg.Notify.TelegramAllowedChatIDs == nil || cfg.Notify.BarkURL != "https://api.day.app" {
+		t.Fatalf("unexpected Notify endpoint defaults: %+v", cfg.Notify)
+	}
+	if cfg.Emby.Enabled || cfg.Emby.PathMappings == nil || len(cfg.Emby.PathMappings) != 0 || cfg.Emby.RefreshDelaySec != 30 || cfg.Emby.VerifyDelayMin != 5 {
+		t.Fatalf("unexpected Emby defaults: %+v", cfg.Emby)
+	}
+	if cfg.DeadLink.Enabled || cfg.DeadLink.IntervalDays != 7 || cfg.DeadLink.BatchLimit != 50 {
+		t.Fatalf("unexpected DeadLink defaults: %+v", cfg.DeadLink)
+	}
+
+	// Zero-value normalization restores safe defaults.
+	var zero AppConfig
+	zero.Normalize()
+	if zero.Engine.BlockedSourcePolicy != BlockedPolicyReview || zero.Engine.BackoffMaxMultiplier != 3.0 {
+		t.Fatalf("unexpected zero Engine normalize: %+v", zero.Engine)
+	}
+	if zero.Backup.Hour != 0 || zero.Backup.KeepCount != 7 {
+		t.Fatalf("unexpected zero Backup normalize: %+v", zero.Backup)
+	}
+	if zero.Notify.TelegramBaseURL != "https://api.telegram.org" || zero.Notify.BarkURL != "https://api.day.app" || zero.Notify.TelegramAllowedChatIDs == nil {
+		t.Fatalf("unexpected zero Notify normalize: %+v", zero.Notify)
+	}
+	if zero.Emby.RefreshDelaySec != 0 || zero.Emby.VerifyDelayMin != 5 || zero.Emby.PathMappings == nil {
+		t.Fatalf("unexpected zero Emby normalize: %+v", zero.Emby)
+	}
+	if zero.DeadLink.IntervalDays != 7 || zero.DeadLink.BatchLimit != 50 {
+		t.Fatalf("unexpected zero DeadLink normalize: %+v", zero.DeadLink)
+	}
+
+	// Clamping boundaries and trimming.
+	c := DefaultConfig()
+	c.Engine.BlockedSourcePolicy = "  SKIP "
+	c.Engine.BackoffMaxMultiplier = 0.25
+	c.Backup.Hour = 99
+	c.Backup.KeepCount = 120
+	c.Notify.TelegramBaseURL = " https://tg.proxy.local/ "
+	c.Notify.BarkURL = " https://bark.local/ "
+	c.Notify.TelegramAllowedChatIDs = []string{" 1001 ", "", "2002"}
+	c.Emby.BaseURL = " http://emby:8096/ "
+	c.Emby.PathMappings = []PathMapping{
+		{CloudPrefix: " /115 ", EmbyPrefix: " /media "},
+		{CloudPrefix: "  ", EmbyPrefix: "/ignored"},
+	}
+	c.Emby.RefreshDelaySec = 999
+	c.Emby.VerifyDelayMin = 240
+	c.DeadLink.IntervalDays = 180
+	c.DeadLink.BatchLimit = 2
+	c.Normalize()
+
+	if c.Engine.BlockedSourcePolicy != BlockedPolicySkip || c.Engine.BackoffMaxMultiplier != 1.0 {
+		t.Fatalf("unexpected clamped Engine: %+v", c.Engine)
+	}
+	if c.Backup.Hour != 23 || c.Backup.KeepCount != 60 {
+		t.Fatalf("unexpected clamped Backup: %+v", c.Backup)
+	}
+	if c.Notify.TelegramBaseURL != "https://tg.proxy.local" || c.Notify.BarkURL != "https://bark.local" {
+		t.Fatalf("unexpected trimmed Notify URLs: %+v", c.Notify)
+	}
+	if !slices.Equal(c.Notify.TelegramAllowedChatIDs, []string{"1001", "2002"}) {
+		t.Fatalf("unexpected cleaned TelegramAllowedChatIDs: %v", c.Notify.TelegramAllowedChatIDs)
+	}
+	if c.Emby.BaseURL != "http://emby:8096" || len(c.Emby.PathMappings) != 1 || c.Emby.PathMappings[0].CloudPrefix != "/115" || c.Emby.PathMappings[0].EmbyPrefix != "/media" {
+		t.Fatalf("unexpected normalized Emby: %+v", c.Emby)
+	}
+	if c.Emby.RefreshDelaySec != 600 || c.Emby.VerifyDelayMin != 120 {
+		t.Fatalf("unexpected clamped Emby delays: %+v", c.Emby)
+	}
+	if c.DeadLink.IntervalDays != 90 || c.DeadLink.BatchLimit != 5 {
+		t.Fatalf("unexpected clamped DeadLink: %+v", c.DeadLink)
+	}
+
+	// Upper clamp for BackoffMaxMultiplier & BatchLimit, negative clamps for Hour/RefreshDelaySec, NaN fallback.
+	c.Engine.BackoffMaxMultiplier = 15.0
+	c.Backup.Hour = -4
+	c.Emby.RefreshDelaySec = -10
+	c.DeadLink.BatchLimit = 1000
+	c.Normalize()
+	if c.Engine.BackoffMaxMultiplier != 8.0 || c.Backup.Hour != 0 || c.Emby.RefreshDelaySec != 0 || c.DeadLink.BatchLimit != 500 {
+		t.Fatalf("unexpected second-pass clamps: engine=%+v backup=%+v emby=%+v deadlink=%+v", c.Engine, c.Backup, c.Emby, c.DeadLink)
+	}
+	c.Engine.BackoffMaxMultiplier = math.NaN()
+	c.Normalize()
+	if c.Engine.BackoffMaxMultiplier != 3.0 {
+		t.Fatalf("expected NaN backoff multiplier normalized to 3.0, got %v", c.Engine.BackoffMaxMultiplier)
+	}
+}
+
+func TestV1MaskingRedactionAndClone(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Cd2Token = "cd2-token-1111"
+	cfg.Cookies115 = "cookie-115-2222"
+	cfg.MetaTube.Token = "mt-token-3333"
+	cfg.Ai.APIKey = "ai-key-4444"
+	cfg.Notify.TelegramBotToken = "tg-bot-token-5555"
+	cfg.Notify.TelegramChatID = "987654"
+	cfg.Notify.TelegramAllowedChatIDs = []string{"987654"}
+	cfg.Notify.BarkKey = "bark-key-6666"
+	cfg.Notify.WebhookSecret = "wh-secret-7777"
+	cfg.Emby.BaseURL = "http://emby:8096"
+	cfg.Emby.APIKey = "emby-key-8888"
+	cfg.Emby.PathMappings = []PathMapping{{CloudPrefix: "/115", EmbyPrefix: "/media"}}
+	cfg.Words.BlockedSources = []string{"spam.xyz"}
+
+	pub := cfg.ToPublic()
+	if !pub.Notify.TelegramBotTokenSet || pub.Notify.TelegramBotTokenMasked != "••••••5555" {
+		t.Fatalf("unexpected TG token mask: set=%v masked=%q", pub.Notify.TelegramBotTokenSet, pub.Notify.TelegramBotTokenMasked)
+	}
+	if !pub.Notify.BarkKeySet || pub.Notify.BarkKeyMasked != "••••••6666" {
+		t.Fatalf("unexpected Bark key mask: set=%v masked=%q", pub.Notify.BarkKeySet, pub.Notify.BarkKeyMasked)
+	}
+	if !pub.Notify.WebhookSecretSet || pub.Notify.WebhookSecretMasked != "••••••7777" {
+		t.Fatalf("unexpected Webhook secret mask: set=%v masked=%q", pub.Notify.WebhookSecretSet, pub.Notify.WebhookSecretMasked)
+	}
+	if !pub.Emby.APIKeySet || pub.Emby.APIKeyMasked != "••••••8888" {
+		t.Fatalf("unexpected Emby key mask: set=%v masked=%q", pub.Emby.APIKeySet, pub.Emby.APIKeyMasked)
+	}
+
+	raw, err := json.Marshal(pub)
+	if err != nil {
+		t.Fatalf("marshal PublicAppConfig: %v", err)
+	}
+	pubJSON := string(raw)
+	allSecrets := []string{
+		"cd2-token-1111", "cookie-115-2222", "mt-token-3333", "ai-key-4444",
+		"tg-bot-token-5555", "bark-key-6666", "wh-secret-7777", "emby-key-8888",
+	}
+	for _, s := range allSecrets {
+		if strings.Contains(pubJSON, s) {
+			t.Fatalf("secret %q leaked into PublicAppConfig JSON", s)
+		}
+	}
+
+	redacted := cfg.RedactedCopy()
+	if redacted.Cd2Token != "" || redacted.Cookies115 != "" || redacted.MetaTube.Token != "" ||
+		redacted.Ai.APIKey != "" || redacted.Notify.TelegramBotToken != "" || redacted.Notify.BarkKey != "" ||
+		redacted.Notify.WebhookSecret != "" || redacted.Emby.APIKey != "" {
+		t.Fatalf("RedactedCopy failed to clear all secrets: %+v", redacted)
+	}
+	if redacted.Notify.TelegramChatID != "987654" || redacted.Emby.BaseURL != "http://emby:8096" {
+		t.Fatalf("RedactedCopy cleared non-secret fields: %+v", redacted)
+	}
+	// Mutating redacted slices must not affect original cfg.
+	redacted.Words.BlockedSources[0] = "mutated"
+	redacted.Notify.TelegramAllowedChatIDs[0] = "mutated"
+	redacted.Emby.PathMappings[0].EmbyPrefix = "/mutated"
+	if cfg.Words.BlockedSources[0] != "spam.xyz" || cfg.Notify.TelegramAllowedChatIDs[0] != "987654" || cfg.Emby.PathMappings[0].EmbyPrefix != "/media" {
+		t.Fatalf("RedactedCopy/Clone shared slice backing arrays with original config")
+	}
+	if cfg.Emby.APIKey != "emby-key-8888" || cfg.Notify.TelegramBotToken != "tg-bot-token-5555" {
+		t.Fatalf("RedactedCopy mutated original secrets")
+	}
+}
+
+func TestV1ApplyUpdatePartialAndSecretPreservation(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Notify.TelegramBotToken = "keep-tg-token"
+	cfg.Notify.BarkKey = "keep-bark-key"
+	cfg.Notify.WebhookSecret = "keep-webhook-secret"
+	cfg.Emby.APIKey = "keep-emby-key"
+
+	patchJSON := `{
+		"words": {
+			"normalize_simplified": false,
+			"blocked_sources": [" badsite.cc ", ""]
+		},
+		"engine": {
+			"blocked_source_policy": "skip",
+			"duplicate_intercept": true,
+			"cross_run_backoff": true,
+			"backoff_max_multiplier": 4.5
+		},
+		"cover": {
+			"generate_nfo": true,
+			"anti_fake_enabled": true
+		},
+		"backup": {
+			"enabled": true,
+			"hour": 4,
+			"keep_count": 14
+		},
+		"notify": {
+			"enabled": true,
+			"skip_dry_run": false,
+			"proxy_url": "http://127.0.0.1:7890",
+			"telegram_enabled": true,
+			"telegram_bot_token": "   ",
+			"telegram_chat_id": "12345",
+			"telegram_polling_enabled": true,
+			"telegram_allowed_chat_ids": ["12345", "67890"],
+			"bark_enabled": true,
+			"bark_key": "",
+			"webhook_enabled": true,
+			"webhook_url": "https://hooks.example/run",
+			"webhook_secret": ""
+		},
+		"emby": {
+			"enabled": true,
+			"base_url": "http://10.0.0.2:8096/",
+			"api_key": " ",
+			"path_mappings": [{"cloud_prefix": "/115/media", "emby_prefix": "/media"}],
+			"refresh_delay_sec": 45,
+			"verify_delay_min": 10
+		},
+		"deadlink": {
+			"enabled": true,
+			"interval_days": 14,
+			"batch_limit": 100
+		}
+	}`
+
+	var patch AppConfigPatch
+	if err := json.Unmarshal([]byte(patchJSON), &patch); err != nil {
+		t.Fatalf("unmarshal v1 patch: %v", err)
+	}
+	cfg.ApplyUpdate(patch)
+
+	if cfg.Words.NormalizeSimplified || !slices.Equal(cfg.Words.BlockedSources, []string{"badsite.cc"}) {
+		t.Fatalf("unexpected Words after v1 patch: %+v", cfg.Words)
+	}
+	if cfg.Engine.BlockedSourcePolicy != BlockedPolicySkip || !cfg.Engine.DuplicateIntercept || !cfg.Engine.CrossRunBackoff || cfg.Engine.BackoffMaxMultiplier != 4.5 {
+		t.Fatalf("unexpected Engine after v1 patch: %+v", cfg.Engine)
+	}
+	if !cfg.Cover.GenerateNfo || !cfg.Cover.AntiFakeEnabled {
+		t.Fatalf("unexpected Cover after v1 patch: %+v", cfg.Cover)
+	}
+	if !cfg.Backup.Enabled || cfg.Backup.Hour != 4 || cfg.Backup.KeepCount != 14 {
+		t.Fatalf("unexpected Backup after v1 patch: %+v", cfg.Backup)
+	}
+	if cfg.Notify.TelegramBotToken != "keep-tg-token" || cfg.Notify.BarkKey != "keep-bark-key" || cfg.Notify.WebhookSecret != "keep-webhook-secret" || cfg.Emby.APIKey != "keep-emby-key" {
+		t.Fatalf("empty secret patch overwrote v1 secrets: notify=%+v emby=%+v", cfg.Notify, cfg.Emby)
+	}
+	if !cfg.Notify.Enabled || cfg.Notify.SkipDryRun || !cfg.Notify.TelegramPollingEnabled || !slices.Equal(cfg.Notify.TelegramAllowedChatIDs, []string{"12345", "67890"}) {
+		t.Fatalf("unexpected Notify after v1 patch: %+v", cfg.Notify)
+	}
+	if !cfg.Emby.Enabled || cfg.Emby.BaseURL != "http://10.0.0.2:8096" || cfg.Emby.RefreshDelaySec != 45 || cfg.Emby.VerifyDelayMin != 10 || len(cfg.Emby.PathMappings) != 1 {
+		t.Fatalf("unexpected Emby after v1 patch: %+v", cfg.Emby)
+	}
+	if !cfg.DeadLink.Enabled || cfg.DeadLink.IntervalDays != 14 || cfg.DeadLink.BatchLimit != 100 {
+		t.Fatalf("unexpected DeadLink after v1 patch: %+v", cfg.DeadLink)
+	}
+
+	// Non-empty secret patch replaces secrets.
+	newTG := "new-tg-secret"
+	newEmby := "new-emby-secret"
+	cfg.ApplyUpdate(AppConfigPatch{
+		Notify: &NotifyConfigPatch{TelegramBotToken: &newTG},
+		Emby:   &EmbyConfigPatch{APIKey: &newEmby},
+	})
+	if cfg.Notify.TelegramBotToken != newTG || cfg.Emby.APIKey != newEmby {
+		t.Fatalf("expected updated secrets, got tg=%q emby=%q", cfg.Notify.TelegramBotToken, cfg.Emby.APIKey)
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -665,7 +667,798 @@ func TestHistoryFilterActorProviderSuffixAndLibrarySummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetLibrarySummary(empty) error = %v", err)
 	}
-	if es.Actors == nil || es.Providers == nil || es.SuffixCounts == nil || len(es.Actors) != 0 {
+	if es.Actors == nil || es.Providers == nil || es.SuffixCounts == nil || es.QualityCounts == nil || len(es.Actors) != 0 {
 		t.Fatalf("empty summary must use empty slices/maps: %+v", es)
+	}
+}
+
+func TestV1SchemaTablesAndLegacyMigration(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "kurakeep.db")
+
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy sqlite: %v", err)
+	}
+	_, err = rawDB.Exec(`
+		CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL, updated_at INTEGER NOT NULL);
+		CREATE TABLE history (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			run_id INTEGER NOT NULL DEFAULT 0,
+			ts INTEGER NOT NULL DEFAULT 0,
+			dry_run INTEGER NOT NULL DEFAULT 0,
+			media_type TEXT NOT NULL DEFAULT '',
+			action TEXT NOT NULL DEFAULT '',
+			original_name TEXT NOT NULL DEFAULT '',
+			source_path TEXT NOT NULL DEFAULT '',
+			jav_number TEXT NOT NULL DEFAULT '',
+			jav_provider TEXT NOT NULL DEFAULT '',
+			jav_id TEXT NOT NULL DEFAULT '',
+			jav_title TEXT NOT NULL DEFAULT '',
+			jav_actors TEXT NOT NULL DEFAULT '[]',
+			jav_cover_url TEXT NOT NULL DEFAULT '',
+			jav_suffix TEXT NOT NULL DEFAULT '',
+			target_dir TEXT NOT NULL DEFAULT '',
+			kept_files TEXT NOT NULL DEFAULT '[]',
+			deleted_files TEXT NOT NULL DEFAULT '[]',
+			ai_used INTEGER NOT NULL DEFAULT 0,
+			message TEXT NOT NULL DEFAULT ''
+		);
+		CREATE TABLE review_queue (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			source_key TEXT UNIQUE NOT NULL,
+			source_dir TEXT NOT NULL DEFAULT '',
+			source_id TEXT NOT NULL DEFAULT '',
+			source_name TEXT NOT NULL DEFAULT '',
+			is_dir INTEGER NOT NULL DEFAULT 0,
+			route_hint TEXT NOT NULL DEFAULT '',
+			files_json TEXT NOT NULL DEFAULT '[]',
+			detected_type TEXT NOT NULL DEFAULT '',
+			detected_number TEXT NOT NULL DEFAULT '',
+			jav_suffix TEXT NOT NULL DEFAULT '',
+			reason TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending',
+			manual_number TEXT NOT NULL DEFAULT '',
+			manual_type TEXT NOT NULL DEFAULT '',
+			scraped_json TEXT NOT NULL DEFAULT '{}',
+			preview_target_dir TEXT NOT NULL DEFAULT '',
+			preview_files_json TEXT NOT NULL DEFAULT '[]',
+			deleted_files_json TEXT NOT NULL DEFAULT '[]',
+			created_at INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0
+		);
+		INSERT INTO history (run_id, ts, dry_run, media_type, action, original_name, target_dir)
+		VALUES (1, 1700000000, 0, 'cn', 'ingested', 'old.mp4', '/cn/old');
+		INSERT INTO review_queue (source_key, source_name, status)
+		VALUES ('old:key', 'old_rev.mp4', 'pending');
+	`)
+	if err != nil {
+		rawDB.Close()
+		t.Fatalf("seed legacy db: %v", err)
+	}
+	rawDB.Close()
+
+	database, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open(legacy) error = %v", err)
+	}
+	defer database.Close()
+
+	ctx := context.Background()
+	for _, tbl := range []string{"learn_events", "learn_candidates", "title_aliases", "duplicate_groups", "run_actions"} {
+		var name string
+		if err := database.sqlDB.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name = ?`, tbl).Scan(&name); err != nil || name != tbl {
+			t.Fatalf("v1 table %q missing (name=%q, err=%v)", tbl, name, err)
+		}
+	}
+	for _, idx := range []string{"idx_history_quality", "idx_history_fingerprint", "idx_history_checked", "idx_run_actions_run_seq"} {
+		var name string
+		if err := database.sqlDB.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='index' AND name = ?`, idx).Scan(&name); err != nil || name != idx {
+			t.Fatalf("v1 index %q missing (name=%q, err=%v)", idx, name, err)
+		}
+	}
+
+	hist, err := database.GetHistory(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetHistory after migration: %v", err)
+	}
+	if hist.FileSize != 0 || hist.QualityTier != "" || hist.Fingerprint != "" || hist.LinkStatus != "" || hist.EmbyStatus != "" {
+		t.Fatalf("unexpected migrated history defaults: %+v", hist)
+	}
+	rev, err := database.GetReviewItemBySourceKey(ctx, "old:key")
+	if err != nil {
+		t.Fatalf("GetReviewItemBySourceKey after migration: %v", err)
+	}
+	if rev.ManualTitle != "" {
+		t.Fatalf("expected empty migrated manual_title, got %q", rev.ManualTitle)
+	}
+
+	// Re-open to verify migrations are idempotent.
+	if err := database.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	database2, err := Open(dir)
+	if err != nil {
+		t.Fatalf("second Open(idempotent) error = %v", err)
+	}
+	defer database2.Close()
+}
+
+func TestHistoryV1FieldsFiltersSummaryAndHelpers(t *testing.T) {
+	database := openTestDB(t)
+	ctx := context.Background()
+	now := time.Now().Unix()
+
+	items := []*HistoryItem{
+		{
+			RunID: 1, Ts: now + 1, DryRun: false, MediaType: "jav", Action: "ingested",
+			OriginalName: "SSIS-001.mp4", JavNumber: "SSIS-001", TargetDir: "/jav/SSIS-001",
+			FileSize: 4096, QualityTier: "4K", QualityJSON: `{"tier":"4K"}`,
+			Fingerprint: "jav:SSIS-001", LastCheckedAt: 100, LinkStatus: "ok", EmbyStatus: "verified",
+		},
+		{
+			RunID: 1, Ts: now + 2, DryRun: false, MediaType: "cn", Action: "ingested",
+			OriginalName: "cn-a.mp4", JavTitle: "原始标题A", TargetDir: "/cn/原始标题A",
+			FileSize: 2048, QualityTier: "1080p", Fingerprint: "cn:titlea:",
+			SuspectReason: "抽帧画面全程静止", LastCheckedAt: 0, LinkStatus: "", EmbyStatus: "",
+		},
+		{
+			RunID: 1, Ts: now + 3, DryRun: false, MediaType: "cn", Action: "ingested",
+			OriginalName: "cn-b.mp4", JavTitle: "标题B", TargetDir: "/cn/标题B",
+			FileSize: 1024, QualityTier: "720p", Fingerprint: "cn:titleb:",
+			LastCheckedAt: 50, LinkStatus: "missing", EmbyStatus: "pending",
+		},
+		{
+			RunID: 1, Ts: now + 4, DryRun: false, MediaType: "jav", Action: "ingested",
+			OriginalName: "SSIS-001-dup.mp4", JavNumber: "SSIS-001", TargetDir: "/jav/SSIS-001-dup",
+			FileSize: 512, QualityTier: "", Fingerprint: "jav:SSIS-001",
+			LastCheckedAt: 200, LinkStatus: "ok", EmbyStatus: "missing",
+		},
+		{
+			RunID: 2, Ts: now + 5, DryRun: true, MediaType: "cn", Action: "ingested",
+			OriginalName: "dry.mp4", QualityTier: "4K", Fingerprint: "jav:SSIS-001",
+			LinkStatus: "missing", EmbyStatus: "",
+		},
+	}
+	for _, it := range items {
+		if err := database.InsertHistory(ctx, it); err != nil {
+			t.Fatalf("InsertHistory(%s): %v", it.OriginalName, err)
+		}
+	}
+
+	// Filters: Quality, LinkStatus, EmbyStatus, SuspectOnly
+	q4k, tot, err := database.QueryHistory(ctx, HistoryFilter{OnlyLive: true, Quality: "4k"})
+	if err != nil || tot != 1 || len(q4k) != 1 || q4k[0].FileSize != 4096 {
+		t.Fatalf("QueryHistory(Quality=4k) got tot=%d items=%+v err=%v", tot, q4k, err)
+	}
+	qUnk, tot, err := database.QueryHistory(ctx, HistoryFilter{OnlyLive: true, Quality: "unknown"})
+	if err != nil || tot != 1 || qUnk[0].OriginalName != "SSIS-001-dup.mp4" {
+		t.Fatalf("QueryHistory(Quality=unknown) got tot=%d items=%+v err=%v", tot, qUnk, err)
+	}
+	qMiss, tot, err := database.QueryHistory(ctx, HistoryFilter{OnlyLive: true, LinkStatus: "missing"})
+	if err != nil || tot != 1 || qMiss[0].OriginalName != "cn-b.mp4" {
+		t.Fatalf("QueryHistory(LinkStatus=missing) got tot=%d err=%v", tot, err)
+	}
+	qEmby, tot, err := database.QueryHistory(ctx, HistoryFilter{OnlyLive: true, EmbyStatus: "verified"})
+	if err != nil || tot != 1 || qEmby[0].OriginalName != "SSIS-001.mp4" {
+		t.Fatalf("QueryHistory(EmbyStatus=verified) got tot=%d err=%v", tot, err)
+	}
+	qSus, tot, err := database.QueryHistory(ctx, HistoryFilter{OnlyLive: true, SuspectOnly: true})
+	if err != nil || tot != 1 || qSus[0].OriginalName != "cn-a.mp4" {
+		t.Fatalf("QueryHistory(SuspectOnly) got tot=%d err=%v", tot, err)
+	}
+
+	// LibrarySummary QualityCounts
+	sum, err := database.GetLibrarySummary(ctx)
+	if err != nil {
+		t.Fatalf("GetLibrarySummary: %v", err)
+	}
+	if sum.QualityCounts["4K"] != 1 || sum.QualityCounts["1080p"] != 1 || sum.QualityCounts["720p"] != 1 || sum.QualityCounts["SD"] != 0 || sum.QualityCounts["unknown"] != 1 {
+		t.Fatalf("unexpected QualityCounts: %+v", sum.QualityCounts)
+	}
+
+	// Query helpers
+	recentCN, err := database.ListRecentIngestedCN(ctx, 10)
+	if err != nil || len(recentCN) != 2 || recentCN[0].OriginalName != "cn-b.mp4" {
+		t.Fatalf("ListRecentIngestedCN = %+v, err=%v", recentCN, err)
+	}
+	allFP, err := database.ListIngestedForFingerprint(ctx)
+	if err != nil || len(allFP) != 4 {
+		t.Fatalf("ListIngestedForFingerprint len=%d, err=%v", len(allFP), err)
+	}
+	dupFP, err := database.FindIngestedByFingerprint(ctx, "jav:SSIS-001")
+	if err != nil || len(dupFP) != 2 {
+		t.Fatalf("FindIngestedByFingerprint len=%d, err=%v", len(dupFP), err)
+	}
+	emptyFP, err := database.FindIngestedByFingerprint(ctx, " ")
+	if err != nil || len(emptyFP) != 0 {
+		t.Fatalf("FindIngestedByFingerprint(empty) = %v, %v", emptyFP, err)
+	}
+	linkBatch, err := database.ListHistoryForLinkCheck(ctx, 2)
+	if err != nil || len(linkBatch) != 2 || linkBatch[0].LastCheckedAt != 0 || linkBatch[1].LastCheckedAt != 50 {
+		t.Fatalf("ListHistoryForLinkCheck order mismatch: %+v, err=%v", linkBatch, err)
+	}
+	deadLinks, err := database.ListDeadLinkHistory(ctx, 10)
+	if err != nil || len(deadLinks) != 1 || deadLinks[0].OriginalName != "cn-b.mp4" {
+		t.Fatalf("ListDeadLinkHistory = %+v, err=%v", deadLinks, err)
+	}
+	embyVerify, err := database.ListHistoryForEmbyVerify(ctx, 10)
+	if err != nil || len(embyVerify) != 2 {
+		t.Fatalf("ListHistoryForEmbyVerify len=%d, err=%v", len(embyVerify), err)
+	}
+
+	// Update helpers
+	cnID := items[1].ID
+	if err := database.UpdateHistoryQuality(ctx, cnID, "SD", `{"tier":"SD"}`); err != nil {
+		t.Fatalf("UpdateHistoryQuality: %v", err)
+	}
+	if err := database.UpdateHistorySuspect(ctx, cnID, ""); err != nil {
+		t.Fatalf("UpdateHistorySuspect: %v", err)
+	}
+	if err := database.UpdateHistoryFingerprint(ctx, cnID, "cn:rewashed:"); err != nil {
+		t.Fatalf("UpdateHistoryFingerprint: %v", err)
+	}
+	if err := database.UpdateHistoryRewash(ctx, cnID, "新标题A", "/cn/新标题A", []string{"新标题A.mp4"}, "dir-9", "file-9", "cn:newa:"); err != nil {
+		t.Fatalf("UpdateHistoryRewash: %v", err)
+	}
+	if err := database.UpdateHistoryLinkCheck(ctx, cnID, 99999, "ok"); err != nil {
+		t.Fatalf("UpdateHistoryLinkCheck: %v", err)
+	}
+	if err := database.UpdateHistoryEmbyStatus(ctx, cnID, "verified"); err != nil {
+		t.Fatalf("UpdateHistoryEmbyStatus: %v", err)
+	}
+	if err := database.UpdateHistoryAction(ctx, cnID, "rolled_back", "已回滚"); err != nil {
+		t.Fatalf("UpdateHistoryAction: %v", err)
+	}
+
+	got, err := database.GetHistory(ctx, cnID)
+	if err != nil {
+		t.Fatalf("GetHistory(%d): %v", cnID, err)
+	}
+	if got.QualityTier != "SD" || got.QualityJSON != `{"tier":"SD"}` || got.SuspectReason != "" ||
+		got.JavTitle != "新标题A" || got.TargetDir != "/cn/新标题A" || !slices.Equal(got.KeptFiles, []string{"新标题A.mp4"}) ||
+		got.TargetDirID != "dir-9" || got.PrimaryFileID != "file-9" || got.Fingerprint != "cn:newa:" ||
+		got.LastCheckedAt != 99999 || got.LinkStatus != "ok" || got.EmbyStatus != "verified" ||
+		got.Action != "rolled_back" || got.Message != "已回滚" {
+		t.Fatalf("unexpected updated HistoryItem: %+v", got)
+	}
+
+	if err := database.UpdateHistoryQuality(ctx, 999999, "4K", "{}"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected sql.ErrNoRows, got %v", err)
+	}
+}
+
+func TestReviewManualTitlePreservedOnUpsert(t *testing.T) {
+	database := openTestDB(t)
+	ctx := context.Background()
+
+	item := &ReviewItem{
+		SourceKey:  "cn:/inbox/clip.mp4",
+		SourceName: "clip.mp4",
+		Reason:     "blocked_source",
+	}
+	if err := database.UpsertReviewItem(ctx, item); err != nil {
+		t.Fatalf("UpsertReviewItem: %v", err)
+	}
+	if err := database.UpdateReviewItemScrape(ctx, item.ID, ReviewScrapeUpdate{
+		ManualType:  "cn",
+		ManualTitle: "手工修正标题",
+		Reason:      "manual_edited",
+	}); err != nil {
+		t.Fatalf("UpdateReviewItemScrape: %v", err)
+	}
+
+	// Re-upsert with empty manual_title must preserve existing manual_title.
+	rescan := &ReviewItem{
+		SourceKey:  "cn:/inbox/clip.mp4",
+		SourceName: "clip.mp4",
+		Reason:     "rescanned",
+	}
+	if err := database.UpsertReviewItem(ctx, rescan); err != nil {
+		t.Fatalf("UpsertReviewItem(rescan): %v", err)
+	}
+	if rescan.ManualTitle != "手工修正标题" {
+		t.Fatalf("expected ManualTitle preserved, got %q", rescan.ManualTitle)
+	}
+	fetched, err := database.GetReviewItem(ctx, item.ID)
+	if err != nil || fetched.ManualTitle != "手工修正标题" {
+		t.Fatalf("GetReviewItem manual_title = %q, err=%v", fetched.ManualTitle, err)
+	}
+}
+
+func TestV1TablesCRUD(t *testing.T) {
+	database := openTestDB(t)
+	ctx := context.Background()
+
+	// 1. learn_events
+	ev1 := &LearnEvent{ReviewID: 10, Kind: "cn_edit", RawName: "[站A]测试.mp4", AutoTitle: "站A测试", FixedTitle: "测试"}
+	if err := database.InsertLearnEvent(ctx, ev1); err != nil || ev1.ID == 0 || ev1.CreatedAt == 0 {
+		t.Fatalf("InsertLearnEvent failed: ev=%+v err=%v", ev1, err)
+	}
+	events, err := database.ListLearnEvents(ctx, 10)
+	if err != nil || len(events) != 1 || events[0].FixedTitle != "测试" {
+		t.Fatalf("ListLearnEvents = %+v, err=%v", events, err)
+	}
+
+	// 2. learn_candidates
+	if err := database.UpsertLearnCandidate(ctx, "站A", "bracket_hints", "[站A]1.mp4"); err != nil {
+		t.Fatalf("UpsertLearnCandidate(1): %v", err)
+	}
+	if err := database.UpsertLearnCandidate(ctx, "站A", "bracket_hints", "[站A]2.mp4"); err != nil {
+		t.Fatalf("UpsertLearnCandidate(2): %v", err)
+	}
+	if err := database.UpsertLearnCandidate(ctx, "广告词", "ad_words", "广告词 视频.mp4"); err != nil {
+		t.Fatalf("UpsertLearnCandidate(3): %v", err)
+	}
+
+	cands, err := database.ListLearnCandidates(ctx, "pending", 2)
+	if err != nil || len(cands) != 1 || cands[0].Token != "站A" || cands[0].Hits != 2 || cands[0].SampleRaw != "[站A]2.mp4" {
+		t.Fatalf("ListLearnCandidates(pending, minHits=2) = %+v, err=%v", cands, err)
+	}
+	candID := cands[0].ID
+	if err := database.UpdateLearnCandidateStatus(ctx, candID, "rejected"); err != nil {
+		t.Fatalf("UpdateLearnCandidateStatus(rejected): %v", err)
+	}
+	// Upserting a rejected candidate must NOT increment hits or reset status.
+	if err := database.UpsertLearnCandidate(ctx, "站A", "bracket_hints", "[站A]3.mp4"); err != nil {
+		t.Fatalf("UpsertLearnCandidate(after reject): %v", err)
+	}
+	gotCand, err := database.GetLearnCandidate(ctx, candID)
+	if err != nil || gotCand.Status != "rejected" || gotCand.Hits != 2 || gotCand.SampleRaw != "[站A]2.mp4" {
+		t.Fatalf("rejected candidate was modified: %+v, err=%v", gotCand, err)
+	}
+	// Also test accepted candidate is ignored.
+	allCands, _ := database.ListLearnCandidates(ctx, "pending", 0)
+	if len(allCands) != 1 {
+		t.Fatalf("expected 1 pending candidate left, got %+v", allCands)
+	}
+	if err := database.UpdateLearnCandidateStatus(ctx, allCands[0].ID, "accepted"); err != nil {
+		t.Fatalf("UpdateLearnCandidateStatus(accepted): %v", err)
+	}
+	_ = database.UpsertLearnCandidate(ctx, "广告词", "ad_words", "广告词 新样本.mp4")
+	acceptedCand, _ := database.GetLearnCandidate(ctx, allCands[0].ID)
+	if acceptedCand.Status != "accepted" || acceptedCand.Hits != 1 {
+		t.Fatalf("accepted candidate was modified: %+v", acceptedCand)
+	}
+
+	// 3. title_aliases
+	alias, err := database.UpsertTitleAlias(ctx, "糖心", "糖心Vlog")
+	if err != nil || alias.ID == 0 || alias.Canonical != "糖心Vlog" {
+		t.Fatalf("UpsertTitleAlias = %+v, err=%v", alias, err)
+	}
+	if err := database.IncrementAliasHits(ctx, "糖心"); err != nil {
+		t.Fatalf("IncrementAliasHits: %v", err)
+	}
+	updatedAlias, err := database.UpsertTitleAlias(ctx, "糖心", "糖心传媒")
+	if err != nil || updatedAlias.ID != alias.ID || updatedAlias.Canonical != "糖心传媒" || updatedAlias.Hits != 1 {
+		t.Fatalf("UpsertTitleAlias(update) = %+v, err=%v", updatedAlias, err)
+	}
+	aliases, err := database.ListTitleAliases(ctx)
+	if err != nil || len(aliases) != 1 {
+		t.Fatalf("ListTitleAliases = %+v, err=%v", aliases, err)
+	}
+	if err := database.DeleteTitleAlias(ctx, alias.ID); err != nil {
+		t.Fatalf("DeleteTitleAlias: %v", err)
+	}
+	if err := database.DeleteTitleAlias(ctx, alias.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("DeleteTitleAlias(missing) = %v, want sql.ErrNoRows", err)
+	}
+
+	// 4. duplicate_groups
+	grp := &DuplicateGroup{
+		Fingerprint:   "jav:SSIS-001",
+		MediaType:     "jav",
+		HistoryIDs:    []int64{5, 2, 5},
+		RecommendedID: 2,
+	}
+	if err := database.UpsertDuplicateGroup(ctx, grp); err != nil {
+		t.Fatalf("UpsertDuplicateGroup: %v", err)
+	}
+	if grp.ID == 0 || grp.Status != "pending" || !slices.Equal(grp.HistoryIDs, []int64{2, 5}) {
+		t.Fatalf("unexpected inserted DuplicateGroup: %+v", grp)
+	}
+	if err := database.UpdateDuplicateGroupStatus(ctx, grp.ID, "keep_all"); err != nil {
+		t.Fatalf("UpdateDuplicateGroupStatus: %v", err)
+	}
+	// Re-upsert with same IDs (even unsorted) must preserve status='keep_all'.
+	sameGrp := &DuplicateGroup{
+		Fingerprint:   "jav:SSIS-001",
+		MediaType:     "jav",
+		Status:        "pending",
+		HistoryIDs:    []int64{5, 2},
+		RecommendedID: 2,
+	}
+	if err := database.UpsertDuplicateGroup(ctx, sameGrp); err != nil {
+		t.Fatalf("UpsertDuplicateGroup(same ids): %v", err)
+	}
+	if sameGrp.Status != "keep_all" {
+		t.Fatalf("expected status 'keep_all' preserved for same IDs, got %q", sameGrp.Status)
+	}
+	// Adding a new duplicate ID resets status to 'pending'.
+	grownGrp := &DuplicateGroup{
+		Fingerprint:   "jav:SSIS-001",
+		MediaType:     "jav",
+		Status:        "pending",
+		HistoryIDs:    []int64{2, 5, 9},
+		RecommendedID: 9,
+	}
+	if err := database.UpsertDuplicateGroup(ctx, grownGrp); err != nil {
+		t.Fatalf("UpsertDuplicateGroup(new id): %v", err)
+	}
+	if grownGrp.Status != "pending" || !slices.Equal(grownGrp.HistoryIDs, []int64{2, 5, 9}) {
+		t.Fatalf("expected reset to pending with new IDs, got %+v", grownGrp)
+	}
+	fetchedGrp, err := database.GetDuplicateGroupByFingerprint(ctx, "jav:SSIS-001")
+	if err != nil || fetchedGrp.RecommendedID != 9 {
+		t.Fatalf("GetDuplicateGroupByFingerprint = %+v, err=%v", fetchedGrp, err)
+	}
+	fetchedByID, err := database.GetDuplicateGroup(ctx, grp.ID)
+	if err != nil || fetchedByID.Fingerprint != "jav:SSIS-001" {
+		t.Fatalf("GetDuplicateGroup = %+v, err=%v", fetchedByID, err)
+	}
+	pendingGrps, err := database.ListDuplicateGroups(ctx, "pending")
+	if err != nil || len(pendingGrps) != 1 {
+		t.Fatalf("ListDuplicateGroups(pending) = %+v, err=%v", pendingGrps, err)
+	}
+
+	// 5. run_actions
+	a3 := &RunAction{RunID: 7, HistoryID: 100, Seq: 3, ActionType: "move", Backend: "cd2", SrcID: "/a", DstID: "/b"}
+	a1 := &RunAction{RunID: 7, HistoryID: 100, Seq: 1, ActionType: "mkdir", Backend: "cd2", DstID: "/b"}
+	a2 := &RunAction{RunID: 7, HistoryID: 100, Seq: 2, ActionType: "rename", Backend: "cd2", SrcID: "/a", OldName: "old", NewName: "new"}
+	for _, act := range []*RunAction{a3, a1, a2} {
+		if err := database.InsertRunAction(ctx, act); err != nil {
+			t.Fatalf("InsertRunAction(seq=%d): %v", act.Seq, err)
+		}
+	}
+	actions, err := database.ListRunActions(ctx, 7)
+	if err != nil || len(actions) != 3 || actions[0].Seq != 1 || actions[1].Seq != 2 || actions[2].Seq != 3 {
+		t.Fatalf("ListRunActions order mismatch: %+v, err=%v", actions, err)
+	}
+	if err := database.UpdateRunActionStatus(ctx, a2.ID, "rolled_back"); err != nil {
+		t.Fatalf("UpdateRunActionStatus: %v", err)
+	}
+	actions, _ = database.ListRunActions(ctx, 7)
+	if actions[1].Status != "rolled_back" {
+		t.Fatalf("expected action seq=2 status rolled_back, got %+v", actions[1])
+	}
+	if err := database.UpdateRunActionStatus(ctx, 999999, "rolled_back"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected sql.ErrNoRows, got %v", err)
+	}
+}
+
+func TestBackupNameValidationMemoryRejectionAndPrune(t *testing.T) {
+	ctx := context.Background()
+
+	// Strict filename validation
+	validNames := []string{
+		"kurakeep-20261209-163000.db",
+		"kurakeep-20261209-163000-manual.db",
+		"kurakeep-20261209-163000-pre-restore.db",
+		"kurakeep-20261209-163000-auto_01.db",
+	}
+	for _, name := range validNames {
+		if err := ValidateBackupName(name); err != nil {
+			t.Fatalf("ValidateBackupName(%q) unexpected error: %v", name, err)
+		}
+	}
+	invalidNames := []string{
+		"",
+		"../kurakeep-20261209-163000.db",
+		"sub/kurakeep-20261209-163000.db",
+		`sub\kurakeep-20261209-163000.db`,
+		"kurakeep-20261209-163000.sql",
+		"kurakeep-20261209-163000-UPPER.db",
+		"kurakeep-2026120-163000.db",
+		"other-20261209-163000.db",
+	}
+	for _, name := range invalidNames {
+		if err := ValidateBackupName(name); err == nil {
+			t.Fatalf("ValidateBackupName(%q) expected error, got nil", name)
+		}
+	}
+
+	// :memory: DB rejects backup & restore cleanly
+	memDB, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open(:memory:): %v", err)
+	}
+	defer memDB.Close()
+	if memDB.BackupDir() != "" {
+		t.Fatalf("expected empty BackupDir for :memory:, got %q", memDB.BackupDir())
+	}
+	if _, err := memDB.CreateBackup(ctx, "manual"); err == nil {
+		t.Fatal("expected CreateBackup on :memory: to fail")
+	}
+	if _, err := memDB.BackupFilePath("kurakeep-20261209-163000.db"); err == nil {
+		t.Fatal("expected BackupFilePath on :memory: to fail")
+	}
+	if err := memDB.ReplaceFromFile(ctx, "anything.db"); err == nil {
+		t.Fatal("expected ReplaceFromFile on :memory: to fail")
+	}
+
+	// File-backed DB backup, list, prune, delete
+	database := openTestDB(t)
+	if err := database.SetKV(ctx, "k1", "v1"); err != nil {
+		t.Fatalf("SetKV: %v", err)
+	}
+
+	b1, err := database.CreateBackup(ctx, "auto")
+	if err != nil || b1.Size == 0 || ValidateBackupName(b1.Name) != nil {
+		t.Fatalf("CreateBackup(1) = %+v, err=%v", b1, err)
+	}
+	bPreOld, err := database.CreateBackup(ctx, "pre-restore")
+	if err != nil {
+		t.Fatalf("CreateBackup(pre-restore 1): %v", err)
+	}
+	bPreNew, err := database.CreateBackup(ctx, "pre-restore")
+	if err != nil {
+		t.Fatalf("CreateBackup(pre-restore 2): %v", err)
+	}
+	b2, err := database.CreateBackup(ctx, "auto")
+	if err != nil {
+		t.Fatalf("CreateBackup(2): %v", err)
+	}
+	b3, err := database.CreateBackup(ctx, "manual")
+	if err != nil {
+		t.Fatalf("CreateBackup(3): %v", err)
+	}
+	b4, err := database.CreateBackup(ctx, "manual")
+	if err != nil {
+		t.Fatalf("CreateBackup(4): %v", err)
+	}
+
+	// Set deterministic mtimes so newest ordering is guaranteed regardless of clock granularity.
+	baseTime := time.Now().Add(-10 * time.Minute)
+	ordered := []string{bPreOld.Name, b1.Name, b2.Name, bPreNew.Name, b3.Name, b4.Name}
+	for i, name := range ordered {
+		p, err := database.BackupFilePath(name)
+		if err != nil {
+			t.Fatalf("BackupFilePath(%q): %v", name, err)
+		}
+		ts := baseTime.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(p, ts, ts); err != nil {
+			t.Fatalf("Chtimes(%q): %v", name, err)
+		}
+	}
+
+	// Drop an unrelated temp file into BackupDir to confirm ListBackups ignores it.
+	_ = os.WriteFile(filepath.Join(database.BackupDir(), ".tmp-ignore.db"), []byte("tmp"), 0o600)
+
+	listed, err := database.ListBackups()
+	if err != nil || len(listed) != 6 || listed[0].Name != b4.Name {
+		t.Fatalf("ListBackups before prune = %+v, err=%v", listed, err)
+	}
+
+	// Keep 2 regular backups -> keep b4, b3 AND preserve latest pre-restore (bPreNew); prune b1, b2, bPreOld.
+	if err := database.PruneBackups(2); err != nil {
+		t.Fatalf("PruneBackups(2): %v", err)
+	}
+	afterPrune, err := database.ListBackups()
+	if err != nil {
+		t.Fatalf("ListBackups after prune: %v", err)
+	}
+	gotNames := make([]string, len(afterPrune))
+	for i, b := range afterPrune {
+		gotNames[i] = b.Name
+	}
+	wantKept := []string{b4.Name, b3.Name, bPreNew.Name}
+	if !slices.Equal(gotNames, wantKept) {
+		t.Fatalf("backups after PruneBackups(2) = %v, want %v", gotNames, wantKept)
+	}
+
+	if err := database.DeleteBackup(b3.Name); err != nil {
+		t.Fatalf("DeleteBackup(%q): %v", b3.Name, err)
+	}
+	if err := database.DeleteBackup(b3.Name); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("DeleteBackup(missing) = %v, want os.ErrNotExist", err)
+	}
+	if err := database.DeleteBackup("../escape.db"); err == nil {
+		t.Fatal("DeleteBackup(traversal) expected error")
+	}
+}
+
+func TestReplaceFromFileRejectsCorruptedAndRestoresSafely(t *testing.T) {
+	database := openTestDB(t)
+	ctx := context.Background()
+
+	// Seed snapshot v1 state
+	if err := database.SetKV(ctx, "state_marker", "v1"); err != nil {
+		t.Fatalf("SetKV(v1): %v", err)
+	}
+	if err := database.InsertHistory(ctx, &HistoryItem{
+		RunID: 1, MediaType: "cn", Action: "ingested", OriginalName: "snap-v1.mp4",
+	}); err != nil {
+		t.Fatalf("InsertHistory(v1): %v", err)
+	}
+	snap1, err := database.CreateBackup(ctx, "snap")
+	if err != nil {
+		t.Fatalf("CreateBackup(snap1): %v", err)
+	}
+	snap1Path, err := database.BackupFilePath(snap1.Name)
+	if err != nil {
+		t.Fatalf("BackupFilePath(snap1): %v", err)
+	}
+
+	// Mutate live DB to v2 state
+	if err := database.SetKV(ctx, "state_marker", "v2"); err != nil {
+		t.Fatalf("SetKV(v2): %v", err)
+	}
+	if err := database.InsertHistory(ctx, &HistoryItem{
+		RunID: 2, MediaType: "cn", Action: "ingested", OriginalName: "live-v2.mp4",
+	}); err != nil {
+		t.Fatalf("InsertHistory(v2): %v", err)
+	}
+
+	tmpDir := t.TempDir()
+
+	// 1. Reject empty file
+	emptyFile := filepath.Join(tmpDir, "empty.db")
+	_ = os.WriteFile(emptyFile, nil, 0o600)
+	if err := database.ReplaceFromFile(ctx, emptyFile); err == nil {
+		t.Fatal("expected error restoring empty file")
+	}
+
+	// 2. Reject plain text / non-SQLite garbage
+	garbageFile := filepath.Join(tmpDir, "garbage.db")
+	_ = os.WriteFile(garbageFile, []byte("definitely not a sqlite database file"), 0o600)
+	if err := database.ReplaceFromFile(ctx, garbageFile); err == nil {
+		t.Fatal("expected error restoring garbage file")
+	}
+
+	// 3. Reject corrupted SQLite file (valid header followed by corrupted payload)
+	corruptBytes, err := os.ReadFile(snap1Path)
+	if err != nil {
+		t.Fatalf("ReadFile(snap1): %v", err)
+	}
+	if len(corruptBytes) > 4096 {
+		for i := 100; i < len(corruptBytes); i++ {
+			corruptBytes[i] = 0xFF
+		}
+	}
+	corruptFile := filepath.Join(tmpDir, "corrupt.db")
+	_ = os.WriteFile(corruptFile, corruptBytes, 0o600)
+	if err := database.ReplaceFromFile(ctx, corruptFile); err == nil {
+		t.Fatal("expected error restoring corrupted sqlite file")
+	}
+
+	// 4. Reject valid SQLite file missing required tables
+	wrongSchemaPath := filepath.Join(tmpDir, "wrong_schema.db")
+	wrongDB, err := sql.Open("sqlite", wrongSchemaPath)
+	if err != nil {
+		t.Fatalf("open wrong_schema.db: %v", err)
+	}
+	_, _ = wrongDB.Exec(`CREATE TABLE other_table (id INTEGER PRIMARY KEY);`)
+	_ = wrongDB.Close()
+	if err := database.ReplaceFromFile(ctx, wrongSchemaPath); err == nil {
+		t.Fatal("expected error restoring sqlite missing kv/history/review_queue")
+	}
+
+	// 5. Reject restoring live DB onto itself
+	if err := database.ReplaceFromFile(ctx, database.Path()); err == nil {
+		t.Fatal("expected error restoring active db path onto itself")
+	}
+
+	// Verify live DB is completely untouched after all rejected attempts.
+	marker, ok, err := database.GetKV(ctx, "state_marker")
+	if err != nil || !ok || marker != "v2" {
+		t.Fatalf("live DB state_marker changed after rejected restores: (%q, %v, %v)", marker, ok, err)
+	}
+
+	// 6. Valid restore from snap1
+	if err := database.ReplaceFromFile(ctx, snap1Path); err != nil {
+		t.Fatalf("ReplaceFromFile(snap1) error = %v", err)
+	}
+
+	marker, ok, err = database.GetKV(ctx, "state_marker")
+	if err != nil || !ok || marker != "v1" {
+		t.Fatalf("after restore expected state_marker=v1, got (%q, %v, %v)", marker, ok, err)
+	}
+	items, total, err := database.QueryHistory(ctx, HistoryFilter{})
+	if err != nil || total != 1 || items[0].OriginalName != "snap-v1.mp4" {
+		t.Fatalf("after restore expected 1 history row (snap-v1.mp4), got total=%d items=%+v err=%v", total, items, err)
+	}
+
+	// Verify restored DB accepts new writes and created a pre-restore backup containing v2.
+	if err := database.SetKV(ctx, "post_restore_write", "ok"); err != nil {
+		t.Fatalf("post-restore write failed: %v", err)
+	}
+	backups, err := database.ListBackups()
+	if err != nil {
+		t.Fatalf("ListBackups: %v", err)
+	}
+	var preRestorePath string
+	for _, b := range backups {
+		if strings.Contains(b.Name, "-pre-restore") {
+			preRestorePath, _ = database.BackupFilePath(b.Name)
+			break
+		}
+	}
+	if preRestorePath == "" {
+		t.Fatalf("expected pre-restore backup to be created, backups=%+v", backups)
+	}
+	checkPre, err := sql.Open("sqlite", preRestorePath)
+	if err != nil {
+		t.Fatalf("open pre-restore backup: %v", err)
+	}
+	var preMarker string
+	err = checkPre.QueryRow(`SELECT v FROM kv WHERE k = 'state_marker'`).Scan(&preMarker)
+	_ = checkPre.Close()
+	if err != nil || preMarker != "v2" {
+		t.Fatalf("pre-restore backup state_marker = %q (err=%v), want v2", preMarker, err)
+	}
+
+	// 7. Restoring a legacy-schema backup automatically migrates new columns & v1 tables.
+	legacySnap := filepath.Join(tmpDir, "legacy_backup.db")
+	legDB, err := sql.Open("sqlite", legacySnap)
+	if err != nil {
+		t.Fatalf("open legacy_backup.db: %v", err)
+	}
+	_, err = legDB.Exec(`
+		CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL, updated_at INTEGER NOT NULL);
+		CREATE TABLE history (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			run_id INTEGER NOT NULL DEFAULT 0,
+			ts INTEGER NOT NULL DEFAULT 0,
+			dry_run INTEGER NOT NULL DEFAULT 0,
+			media_type TEXT NOT NULL DEFAULT '',
+			action TEXT NOT NULL DEFAULT '',
+			original_name TEXT NOT NULL DEFAULT '',
+			source_path TEXT NOT NULL DEFAULT '',
+			jav_number TEXT NOT NULL DEFAULT '',
+			jav_provider TEXT NOT NULL DEFAULT '',
+			jav_id TEXT NOT NULL DEFAULT '',
+			jav_title TEXT NOT NULL DEFAULT '',
+			jav_actors TEXT NOT NULL DEFAULT '[]',
+			jav_cover_url TEXT NOT NULL DEFAULT '',
+			jav_suffix TEXT NOT NULL DEFAULT '',
+			target_dir TEXT NOT NULL DEFAULT '',
+			kept_files TEXT NOT NULL DEFAULT '[]',
+			deleted_files TEXT NOT NULL DEFAULT '[]',
+			ai_used INTEGER NOT NULL DEFAULT 0,
+			message TEXT NOT NULL DEFAULT ''
+		);
+		CREATE TABLE review_queue (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			source_key TEXT UNIQUE NOT NULL,
+			source_dir TEXT NOT NULL DEFAULT '',
+			source_id TEXT NOT NULL DEFAULT '',
+			source_name TEXT NOT NULL DEFAULT '',
+			is_dir INTEGER NOT NULL DEFAULT 0,
+			route_hint TEXT NOT NULL DEFAULT '',
+			files_json TEXT NOT NULL DEFAULT '[]',
+			detected_type TEXT NOT NULL DEFAULT '',
+			detected_number TEXT NOT NULL DEFAULT '',
+			jav_suffix TEXT NOT NULL DEFAULT '',
+			reason TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending',
+			manual_number TEXT NOT NULL DEFAULT '',
+			manual_type TEXT NOT NULL DEFAULT '',
+			scraped_json TEXT NOT NULL DEFAULT '{}',
+			preview_target_dir TEXT NOT NULL DEFAULT '',
+			preview_files_json TEXT NOT NULL DEFAULT '[]',
+			deleted_files_json TEXT NOT NULL DEFAULT '[]',
+			created_at INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0
+		);
+		INSERT INTO kv (k, v, updated_at) VALUES ('app_config', '{"backend":"cd2"}', 1700000000);
+		INSERT INTO history (run_id, ts, dry_run, media_type, action, original_name) VALUES (1, 1700000000, 0, 'cn', 'ingested', 'from-legacy.mp4');
+	`)
+	_ = legDB.Close()
+	if err != nil {
+		t.Fatalf("seed legacy_backup.db: %v", err)
+	}
+
+	if err := database.ReplaceFromFile(ctx, legacySnap); err != nil {
+		t.Fatalf("ReplaceFromFile(legacy) error = %v", err)
+	}
+	loadedCfg, err := database.LoadConfig(ctx)
+	if err != nil {
+		t.Fatalf("LoadConfig after legacy restore: %v", err)
+	}
+	if !loadedCfg.Words.NormalizeSimplified || loadedCfg.Backup.Hour != 3 || loadedCfg.Backup.KeepCount != 7 || loadedCfg.Emby.RefreshDelaySec != 30 {
+		t.Fatalf("legacy app_config missing v1 defaults: words=%+v backup=%+v emby=%+v", loadedCfg.Words, loadedCfg.Backup, loadedCfg.Emby)
+	}
+	if err := database.UpsertLearnCandidate(ctx, "旧库迁移测试", "ad_words", "sample.mp4"); err != nil {
+		t.Fatalf("v1 table usable after legacy restore failed: %v", err)
 	}
 }
