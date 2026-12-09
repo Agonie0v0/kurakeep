@@ -49,6 +49,10 @@ export interface OverviewPageProps {
   status: SystemStatus | null;
   liveLogs?: LogEntry[];
   sseConnected?: boolean;
+  dupCount?: number;
+  deadlinkCount?: number;
+  embyPendingCount?: number;
+  learnCount?: number;
   onNavigate: (page: NavPage, subTab?: string) => void;
   onTriggerRun: (dryRun: boolean) => Promise<void>;
   onCancelRun: () => Promise<void>;
@@ -270,6 +274,10 @@ export function OverviewPage({
   status: liveStatus,
   liveLogs = [],
   sseConnected = false,
+  dupCount = 0,
+  deadlinkCount = 0,
+  embyPendingCount = 0,
+  learnCount = 0,
   onNavigate,
   onTriggerRun,
   onCancelRun,
@@ -464,7 +472,7 @@ export function OverviewPage({
 
   const openReview = (id: number) => {
     if (onOpenReview) onOpenReview(id);
-    else onNavigate('inbox');
+    else onNavigate('inbox-queue');
   };
 
   if (!data && !loadFailed) {
@@ -561,7 +569,7 @@ export function OverviewPage({
                     <button
                       type="button"
                       className="text-button"
-                      onClick={() => onNavigate('settings', 'storage')}
+                      onClick={() => onNavigate('set-storage')}
                     >
                       前往设置
                     </button>
@@ -672,7 +680,7 @@ export function OverviewPage({
         </ol>
       </section>
 
-      {/* 4 联 KPI */}
+      {/* 核心入库 + 资产治理与学习 KPI */}
       <Panel flush>
         <KpiStrip
           items={[
@@ -685,7 +693,7 @@ export function OverviewPage({
                   <Badge variant={data.storage_ok ? 'ok' : 'warn'}>
                     {data.storage_ok ? '在线' : status?.configured ? '异常' : '未配置'}
                   </Badge>
-                  <span className="t-meta">含 NFO 与剧照</span>
+                  <span className="t-meta">含 NFO 与封面</span>
                 </>
               ),
             },
@@ -707,7 +715,7 @@ export function OverviewPage({
               foot: (
                 <>
                   <Badge variant="neutral" className="b-cn">{cn}%</Badge>
-                  <span className="t-meta">去广告 + 抽帧封面</span>
+                  <span className="t-meta">繁简洗名 + 抽帧封面</span>
                 </>
               ),
             },
@@ -719,7 +727,7 @@ export function OverviewPage({
                 <button
                   type="button"
                   className="text-button"
-                  onClick={() => onNavigate('inbox')}
+                  onClick={() => onNavigate('inbox-queue')}
                   style={{ fontSize: '0.8125rem' }}
                 >
                   去处理 <ArrowRight size={13} aria-hidden="true" />
@@ -728,6 +736,108 @@ export function OverviewPage({
             },
           ]}
         />
+        <div style={{ borderTop: '1px solid var(--line-soft)' }}>
+          <KpiStrip
+            items={[
+              {
+                key: 'gov-dup',
+                label: '重复组待处置',
+                value: <span style={{ color: dupCount > 0 ? 'var(--accent)' : undefined }}>{dupCount}</span>,
+                foot: (
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => onNavigate('gov-duplicates')}
+                    style={{ fontSize: '0.8125rem' }}
+                  >
+                    重复检测 <ArrowRight size={13} aria-hidden="true" />
+                  </button>
+                ),
+              },
+              {
+                key: 'gov-dead',
+                label: '失效死链',
+                value: <span style={{ color: deadlinkCount > 0 ? 'var(--danger)' : undefined }}>{deadlinkCount}</span>,
+                foot: (
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => onNavigate('gov-deadlinks')}
+                    style={{ fontSize: '0.8125rem' }}
+                  >
+                    死链巡检 <ArrowRight size={13} aria-hidden="true" />
+                  </button>
+                ),
+              },
+              {
+                key: 'gov-emby',
+                label: 'Emby 待验收',
+                value: <span style={{ color: embyPendingCount > 0 ? 'var(--warn)' : undefined }}>{embyPendingCount}</span>,
+                foot: (
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => onNavigate('gov-emby')}
+                    style={{ fontSize: '0.8125rem' }}
+                  >
+                    入库验收 <ArrowRight size={13} aria-hidden="true" />
+                  </button>
+                ),
+              },
+              {
+                key: 'rules-learn',
+                label: '学习建议待审',
+                value: <span style={{ color: learnCount > 0 ? 'var(--cn)' : undefined }}>{learnCount}</span>,
+                foot: (
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => onNavigate('rules-learn')}
+                    style={{ fontSize: '0.8125rem' }}
+                  >
+                    审核词条 <ArrowRight size={13} aria-hidden="true" />
+                  </button>
+                ),
+              },
+            ]}
+          />
+        </div>
+      </Panel>
+
+      {/* 快捷导航矩阵 */}
+      <Panel title="能力直达" badge={<span className="t-meta">快速进入治理、规则与运维模块</span>}>
+        <div className="matrix-grid">
+          {(
+            [
+              { route: 'gov-duplicates', title: '重复检测', desc: dupCount > 0 ? `${dupCount} 组待处置` : '本地指纹零云端扫描' },
+              { route: 'gov-rewash', title: '存量库回洗', desc: '干跑预览重命名与 STRM 同步' },
+              { route: 'gov-deadlinks', title: '死链巡检', desc: deadlinkCount > 0 ? `${deadlinkCount} 条待清理` : '游标轮转限速检测' },
+              { route: 'gov-emby', title: 'Emby 入库验收', desc: embyPendingCount > 0 ? `${embyPendingCount} 条待同步` : '定点刷新与可见性复核' },
+              { route: 'rules-replay', title: '规则回放验证', desc: '词表修改前离线对比 100/500 条' },
+              { route: 'rules-learn', title: '修正学习建议', desc: learnCount > 0 ? `${learnCount} 条待审核` : '自动沉淀手动改名特征词' },
+              { route: 'rules-aliases', title: '别名映射库', desc: '统一同物异名与厂牌规范名' },
+              { route: 'inbox-blacklist', title: '来源黑名单', desc: '域名 / 发布组拦截策略管理' },
+              { route: 'ops-runs', title: '运行记录与回滚', desc: '审计流水与保留文件有限回滚' },
+              { route: 'ops-backup', title: '备份与配置迁移', desc: 'SQLite 一致性快照与 JSON 迁移' },
+              { route: 'set-notify', title: '推送与 TG 交互', desc: 'Telegram / Bark / Webhook 通知' },
+              { route: 'set-emby', title: 'Emby 联动设置', desc: '路径映射与刷新延迟配置' },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.route}
+              type="button"
+              className="kv"
+              style={{ textAlign: 'left', cursor: 'pointer' }}
+              onClick={() => onNavigate(item.route)}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+                <span className="t-item">{item.title}</span>
+                <ArrowRight size={13} aria-hidden="true" style={{ color: 'var(--muted)', flexShrink: 0 }} />
+              </div>
+              <span className="t-meta trunc">{item.desc}</span>
+            </button>
+          ))}
+        </div>
       </Panel>
 
       <div className="dash-cols">
@@ -736,7 +846,7 @@ export function OverviewPage({
             title="需要你处理"
             badge={<Badge variant="warn" className="tnum">{pendingItems.length}</Badge>}
             actions={
-              <Button size="sm" variant="ghost" onClick={() => onNavigate('inbox')}>
+              <Button size="sm" variant="ghost" onClick={() => onNavigate('inbox-queue')}>
                 全部 →
               </Button>
             }
@@ -824,7 +934,7 @@ export function OverviewPage({
             ) : inboxState === 'unconfigured' ? (
               <EmptyLine>
                 尚未配置收件箱路径 ·{' '}
-                <button type="button" className="text-button" onClick={() => onNavigate('settings', 'storage')}>
+                <button type="button" className="text-button" onClick={() => onNavigate('set-storage')}>
                   前往设置
                 </button>
               </EmptyLine>
@@ -934,7 +1044,7 @@ export function OverviewPage({
             title="实时日志"
             badge={<StatusDot tone={sseConnected ? 'ok' : 'warn'} live={sseConnected && isRunning} />}
             actions={
-              <Button size="sm" variant="ghost" onClick={() => onNavigate('activity')}>
+              <Button size="sm" variant="ghost" onClick={() => onNavigate('ops-logs')}>
                 完整日志 →
               </Button>
             }

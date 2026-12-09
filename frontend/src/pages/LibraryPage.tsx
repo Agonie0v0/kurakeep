@@ -4,7 +4,7 @@ import { HistoryDetailDrawer, MediaCover } from '../components/HistoryDetailDraw
 import { useToast } from '../components/Toast';
 import { Button, Chip, EmptyState, PageHeader, Segmented, Skeleton } from '../components/ui';
 import { api } from '../lib/api';
-import { actionLabel, formatShortTime, isTruthyFlag, safeParseJsonArray } from '../lib/format';
+import { actionLabel, formatBytes, formatShortTime, isTruthyFlag, safeParseJsonArray } from '../lib/format';
 import type { HistoryItem, LibraryCountItem, NavPage } from '../types/api';
 
 export interface LibraryPageProps {
@@ -19,6 +19,29 @@ export interface LibraryPageProps {
 type ViewMode = 'poster' | 'backdrop' | 'table';
 type MediaFilter = '' | 'jav' | 'cn';
 type SuffixFilter = '' | 'C' | 'U';
+type QualityFilter = '' | '4K' | '1080p' | '720p' | 'SD';
+
+const QUALITY_OPTIONS = [
+  ['', '全部画质'],
+  ['4K', '4K'],
+  ['1080p', '1080p'],
+  ['720p', '720p'],
+  ['SD', 'SD'],
+] as const;
+
+function embyStatusBadge(status?: string) {
+  if (!status) return null;
+  if (status === 'synced') return <span className="badge b-ok">Emby 已同步</span>;
+  if (status === 'missing') return <span className="badge b-danger">Emby 未匹配</span>;
+  if (status === 'pending') return <span className="badge b-warn">Emby 待同步</span>;
+  return <span className="badge">{status}</span>;
+}
+
+function linkStatusBadge(status?: string) {
+  if (status === 'missing') return <span className="badge b-danger">死链</span>;
+  if (status === 'ok') return <span className="badge b-ok">链接正常</span>;
+  return null;
+}
 
 const PAGE_SIZE = 24;
 const VIEW_OPTIONS = [
@@ -69,6 +92,10 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
   const [view, setView] = useState<ViewMode>('poster');
   const [mediaType, setMediaType] = useState<MediaFilter>('');
   const [suffix, setSuffix] = useState<SuffixFilter>('');
+  const [quality, setQuality] = useState<QualityFilter>('');
+  const [linkStatus, setLinkStatus] = useState<string>('');
+  const [embyStatus, setEmbyStatus] = useState<string>('');
+  const [suspectOnly, setSuspectOnly] = useState(false);
   const [action, setAction] = useState<string>('ingested');
   const [actor, setActor] = useState(initialActor);
   const [queryInput, setQueryInput] = useState(initialQuery);
@@ -78,6 +105,7 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [actors, setActors] = useState<LibraryCountItem[]>([]);
+  const [qualityCounts, setQualityCounts] = useState<Record<string, number>>({});
   const [ingestedTotal, setIngestedTotal] = useState<number | null>(null);
   const [drawerItem, setDrawerItem] = useState<HistoryItem | null>(null);
   const [coverBusts, setCoverBusts] = useState<Record<number, number>>({});
@@ -103,6 +131,7 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
     try {
       const res = await api.getLibrarySummary();
       setActors(Array.isArray(res.actors) ? res.actors : []);
+      setQualityCounts(res.quality_counts ?? {});
       setIngestedTotal(res.totals?.total_ingested ?? null);
     } catch {
       // 演员胶囊与总数只是辅助信息，失败不阻塞列表
@@ -114,8 +143,18 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
     setLoading(true);
     try {
       const res = await api.queryHistory({
-        page, page_size: PAGE_SIZE, media_type: mediaType, action, q: appliedQuery,
-        only_live: action === 'ingested', actor, suffix,
+        page,
+        page_size: PAGE_SIZE,
+        media_type: mediaType,
+        action,
+        q: appliedQuery,
+        only_live: action === 'ingested',
+        actor,
+        suffix,
+        quality: quality || undefined,
+        link_status: linkStatus || undefined,
+        emby_status: embyStatus || undefined,
+        suspect_only: suspectOnly || undefined,
       });
       if (seq !== reqSeq.current) return;
       setItems(Array.isArray(res.items) ? res.items : []);
@@ -126,7 +165,7 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
     } finally {
       if (seq === reqSeq.current) setLoading(false);
     }
-  }, [page, mediaType, action, appliedQuery, actor, suffix, toast]);
+  }, [page, mediaType, action, appliedQuery, actor, suffix, quality, linkStatus, embyStatus, suspectOnly, toast]);
 
   useEffect(() => { void loadSummary(); }, [loadSummary]);
   useEffect(() => { void loadItems(); }, [loadItems]);
@@ -161,10 +200,29 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
   const closeDrawer = useCallback(() => setDrawerItem(null), []);
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const hasFilters = Boolean(mediaType || suffix || actor || appliedQuery || action !== 'ingested');
+  const hasFilters = Boolean(
+    mediaType ||
+      suffix ||
+      quality ||
+      linkStatus ||
+      embyStatus ||
+      suspectOnly ||
+      actor ||
+      appliedQuery ||
+      action !== 'ingested',
+  );
   const resetFilters = () => {
-    setMediaType(''); setSuffix(''); setActor(''); setAction('ingested');
-    setQueryInput(''); setAppliedQuery(''); setPage(1);
+    setMediaType('');
+    setSuffix('');
+    setQuality('');
+    setLinkStatus('');
+    setEmbyStatus('');
+    setSuspectOnly(false);
+    setActor('');
+    setAction('ingested');
+    setQueryInput('');
+    setAppliedQuery('');
+    setPage(1);
   };
 
   const actorChips = useMemo(() => {
@@ -179,6 +237,10 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
     if (appliedQuery) sp.set('q', appliedQuery);
     if (actor) sp.set('actor', actor);
     if (suffix) sp.set('suffix', suffix);
+    if (quality) sp.set('quality', quality);
+    if (linkStatus) sp.set('link_status', linkStatus);
+    if (embyStatus) sp.set('emby_status', embyStatus);
+    if (suspectOnly) sp.set('suspect_only', 'true');
     if (action === 'ingested') sp.set('only_live', 'true');
     const extra = sp.toString();
     return `${api.exportHistoryUrl(format)}${extra ? `&${extra}` : ''}`;
@@ -196,17 +258,29 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
   const renderPoster = (item: HistoryItem) => {
     const { extra, actors: names } = chips(item);
     const title = item.jav_title || item.original_name;
+    const sizeText = item.file_size ? formatBytes(item.file_size) : '';
     return (
       <button key={item.id} type="button" className="card" onClick={() => setDrawerItem(item)} title={title}>
         <MediaCover item={item} variant="poster" bust={coverBusts[item.id]} codeSize="1.0625rem">
           <div className="art-top">
             <span className="chip-on-art">{item.jav_provider || (item.media_type === 'jav' ? '日区' : '国产')}</span>
-            {item.jav_suffix || extra ? <span className="chip-on-art">{extra || item.jav_suffix}</span> : null}
+            {item.quality_tier || item.jav_suffix || extra ? (
+              <span className="chip-on-art">{item.quality_tier || extra || item.jav_suffix}</span>
+            ) : null}
           </div>
         </MediaCover>
         <div className="card-body">
           <div className="card-title">{title}</div>
-          <div className="t-meta trunc">{[names.join('、'), formatShortTime(item.ts).slice(0, 5)].filter(Boolean).join(' · ')}</div>
+          <div className="t-meta trunc">
+            {[names.join('、'), sizeText, formatShortTime(item.ts).slice(0, 5)].filter(Boolean).join(' · ')}
+          </div>
+          {item.link_status === 'missing' || item.suspect_reason || item.emby_status ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem', marginTop: '0.25rem' }}>
+              {item.emby_status ? embyStatusBadge(item.emby_status) : null}
+              {item.link_status === 'missing' ? <span className="badge b-danger">死链</span> : null}
+              {item.suspect_reason ? <span className="badge b-warn">疑似假片</span> : null}
+            </div>
+          ) : null}
         </div>
       </button>
     );
@@ -215,6 +289,7 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
   const renderBackdrop = (item: HistoryItem) => {
     const { extra, actors: names } = chips(item);
     const title = item.jav_title || item.original_name;
+    const sizeText = item.file_size ? formatBytes(item.file_size) : '';
     return (
       <button key={item.id} type="button" className="card" onClick={() => setDrawerItem(item)} title={title}>
         <MediaCover item={item} variant="backdrop" bust={coverBusts[item.id]} codeSize="1.25rem">
@@ -222,12 +297,23 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
             <span className="chip-on-art">
               {item.media_type === 'jav' ? '日区' : '国产'}{item.jav_provider ? ` · ${item.jav_provider}` : ''}
             </span>
-            {item.jav_suffix || extra ? <span className="chip-on-art">{extra || item.jav_suffix}</span> : null}
+            {item.quality_tier || item.jav_suffix || extra ? (
+              <span className="chip-on-art">{item.quality_tier || extra || item.jav_suffix}</span>
+            ) : null}
           </div>
         </MediaCover>
         <div className="card-body">
           <div className="card-title">{title}</div>
-          <div className="t-meta trunc">{[names.join('、'), formatShortTime(item.ts)].filter(Boolean).join(' · ')}</div>
+          <div className="t-meta trunc">
+            {[names.join('、'), sizeText, formatShortTime(item.ts)].filter(Boolean).join(' · ')}
+          </div>
+          {item.link_status === 'missing' || item.suspect_reason || item.emby_status ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem', marginTop: '0.25rem' }}>
+              {item.emby_status ? embyStatusBadge(item.emby_status) : null}
+              {item.link_status === 'missing' ? <span className="badge b-danger">死链</span> : null}
+              {item.suspect_reason ? <span className="badge b-warn">疑似假片</span> : null}
+            </div>
+          ) : null}
         </div>
       </button>
     );
@@ -238,15 +324,13 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
       <table className="tbl">
         <thead>
           <tr>
-            <th>番号 / 标题</th><th>类型</th><th>主演</th><th>刮削源</th>
-            <th>目标目录</th><th>保留 / 清理</th><th>时间</th>
+            <th>番号 / 标题</th><th>类型</th><th>画质 / 体积</th><th>状态与同步</th>
+            <th>主演</th><th>目标目录</th><th>时间</th>
           </tr>
         </thead>
         <tbody>
           {items.map((item) => {
             const names = safeParseJsonArray<string>(item.jav_actors);
-            const kept = safeParseJsonArray<string>(item.kept_files).length;
-            const del = safeParseJsonArray<string>(item.deleted_files).length;
             const { extra } = chips(item);
             return (
               <tr
@@ -259,15 +343,31 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
                 <td>
                   <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', minWidth: 0 }}>
                     {item.jav_number ? <span className="badge mono">{item.jav_number}{item.jav_suffix}</span> : null}
-                    <span className="t-item trunc" style={{ maxWidth: '24rem' }}>{item.jav_title || item.original_name}</span>
+                    <span className="t-item trunc" style={{ maxWidth: '22rem' }}>{item.jav_title || item.original_name}</span>
                     {extra ? <span className="badge b-warn">{extra}</span> : null}
                   </div>
                 </td>
                 <td>{typeBadge(String(item.media_type))}</td>
+                <td className="mono tnum" style={{ whiteSpace: 'nowrap' }}>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.375rem' }}>
+                    {item.quality_tier ? <span className="badge b-accent">{item.quality_tier}</span> : null}
+                    <span className="t-meta">{item.file_size ? formatBytes(item.file_size) : '—'}</span>
+                  </div>
+                </td>
+                <td>
+                  <div style={{ display: 'flex', gap: '0.375rem', flexWrap: 'wrap' }}>
+                    {embyStatusBadge(item.emby_status)}
+                    {linkStatusBadge(item.link_status)}
+                    {item.suspect_reason ? (
+                      <span className="badge b-warn" title={item.suspect_reason}>疑似假片</span>
+                    ) : null}
+                    {!item.emby_status && !item.link_status && !item.suspect_reason ? (
+                      <span className="t-meta">—</span>
+                    ) : null}
+                  </div>
+                </td>
                 <td className="t-meta">{names.join('、') || '—'}</td>
-                <td>{item.jav_provider ? <span className="badge">{item.jav_provider}</span> : <span className="t-meta">—</span>}</td>
-                <td className="mono t-meta trunc" style={{ maxWidth: '22rem' }} title={item.target_dir}>{item.target_dir || item.message || '—'}</td>
-                <td className="tnum t-meta" style={{ whiteSpace: 'nowrap' }}>保留 {kept} · 清理 {del}</td>
+                <td className="mono t-meta trunc" style={{ maxWidth: '18rem' }} title={item.target_dir}>{item.target_dir || item.message || '—'}</td>
                 <td className="mono t-meta tnum" style={{ whiteSpace: 'nowrap' }}>{formatShortTime(item.ts)}</td>
               </tr>
             );
@@ -301,7 +401,7 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
         description="这里只展示已成功整理入库的影片。先到「待整理」预览并确认入库，或在概览里触发一次整理，入库后会自动出现在这里。"
         actions={onNavigate ? (
           <>
-            <Button size="sm" variant="primary" onClick={() => onNavigate('inbox')}>前往待整理</Button>
+            <Button size="sm" variant="primary" onClick={() => onNavigate('inbox-browse')}>前往待整理</Button>
             <Button size="sm" onClick={() => onNavigate('overview')}>回到概览</Button>
           </>
         ) : undefined}
@@ -357,6 +457,39 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
             <Segmented<ViewMode> ariaLabel="视图模式" value={view} options={VIEW_OPTIONS} onChange={setView} />
             <Segmented<MediaFilter> ariaLabel="媒体类型" value={mediaType} options={MEDIA_OPTIONS} onChange={(v) => { setMediaType(v); setPage(1); }} />
             <Segmented<SuffixFilter> ariaLabel="后缀" value={suffix} options={SUFFIX_OPTIONS} onChange={(v) => { setSuffix(v); setPage(1); }} />
+            <select
+              className="input"
+              aria-label="按画质筛选"
+              value={quality}
+              onChange={(e) => { setQuality(e.target.value as QualityFilter); setPage(1); }}
+            >
+              {QUALITY_OPTIONS.map(([val, label]) => {
+                const cnt = val ? qualityCounts[val] : undefined;
+                return (
+                  <option key={val || 'all'} value={val}>
+                    {cnt ? `${label} (${cnt})` : label}
+                  </option>
+                );
+              })}
+            </select>
+            <Chip
+              active={suspectOnly}
+              onClick={() => { setSuspectOnly((v) => !v); setPage(1); }}
+            >
+              疑似假片
+            </Chip>
+            <Chip
+              active={linkStatus === 'missing'}
+              onClick={() => { setLinkStatus((v) => (v === 'missing' ? '' : 'missing')); setPage(1); }}
+            >
+              仅死链
+            </Chip>
+            <Chip
+              active={embyStatus === 'missing' || embyStatus === 'pending'}
+              onClick={() => { setEmbyStatus((v) => (v ? '' : 'pending')); setPage(1); }}
+            >
+              Emby 待同步
+            </Chip>
           </div>
           <select
             className="input"

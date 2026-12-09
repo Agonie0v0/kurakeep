@@ -1,9 +1,21 @@
 import type {
   AppConfigPatch,
   AuthMeResponse,
+  BackupItem,
+  BackupRestoreResponse,
+  BackupsListResponse,
+  BlockSourceResponse,
+  ConfigImportResponse,
   DashboardResponse,
+  DeadlinksListResponse,
+  DeadlinksScanResponse,
   DiagnosticsResult,
   DirListResponse,
+  DuplicateGroup,
+  DuplicateResolveResponse,
+  EmbyStatusResponse,
+  EmbyTestResponse,
+  EmbyVerifyResponse,
   ExplorerListResponse,
   ExplorerOpResponse,
   ExplorerRootsResponse,
@@ -15,20 +27,29 @@ import type {
   InboxPrepareResponse,
   InboxResponse,
   InboxTargetItem,
+  LearnCandidate,
   LibrarySummary,
   LogEntry,
   MetaTubeMovieResponse,
   MetaTubeSearchPayload,
   MetaTubeSearchResponse,
   MetaTubeTestResponse,
+  NotifyTestResponse,
   PublicAppConfig,
   ReviewItem,
+  RewashExecuteItem,
+  RewashExecuteResponse,
+  RewashPreviewResponse,
   RouteMode,
+  RunActionRecord,
   RunRecord,
+  RunRollbackResponse,
+  SandboxReplayResponse,
   SandboxResultItem,
   StorageTestResponse,
   SystemStatus,
   SystemVersionInfo,
+  TitleAlias,
   UpdateCheckResponse,
   UpdateState,
   WordsConfig,
@@ -166,6 +187,7 @@ export const api = {
     id: number,
     payload: {
       number: string;
+      title?: string;
       type: 'jav' | 'cn';
       provider?: string;
       movie_id?: string;
@@ -183,6 +205,11 @@ export const api = {
     }
     return res as ReviewItem;
   },
+  blockReviewSource: (id: number, source?: string) =>
+    request<BlockSourceResponse>(`/api/review/${id}/block-source`, {
+      method: 'POST',
+      body: JSON.stringify(source ? { source } : {}),
+    }),
   approveReview: (id: number, dry_run?: boolean) =>
     request<{ ok: boolean; record: HistoryItem }>(`/api/review/${id}/approve`, {
       method: 'POST',
@@ -203,7 +230,7 @@ export const api = {
       },
     ),
 
-  // Sandbox
+  // Sandbox & Replay
   testSandbox: (payload: {
     inputs: string[];
     route_mode: RouteMode;
@@ -213,6 +240,117 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  replaySandbox: (payload: { limit?: number; words?: Partial<WordsConfig> }) =>
+    request<SandboxReplayResponse>('/api/sandbox/replay', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Learn Candidates & Title Aliases
+  listLearnCandidates: (status = 'pending') =>
+    request<{ items: LearnCandidate[] }>(
+      `/api/learn/candidates?status=${encodeURIComponent(status)}`,
+    ),
+  acceptLearnCandidate: (id: number) =>
+    request<{ ok: boolean }>(`/api/learn/candidates/${id}/accept`, {
+      method: 'POST',
+    }),
+  rejectLearnCandidate: (id: number) =>
+    request<{ ok: boolean }>(`/api/learn/candidates/${id}/reject`, {
+      method: 'POST',
+    }),
+  listAliases: () => request<{ items: TitleAlias[] }>('/api/aliases'),
+  createAlias: (pattern: string, canonical: string) =>
+    request<{ item: TitleAlias }>('/api/aliases', {
+      method: 'POST',
+      body: JSON.stringify({ pattern, canonical }),
+    }),
+  deleteAlias: (id: number) =>
+    request<{ ok: boolean }>(`/api/aliases/${id}`, { method: 'DELETE' }),
+
+  // Governance: Duplicates, Rewash, Deadlinks, Emby
+  scanDuplicates: () =>
+    request<{ ok: boolean; groups: number }>('/api/duplicates/scan', {
+      method: 'POST',
+    }),
+  listDuplicates: (status = 'pending') =>
+    request<{ items: DuplicateGroup[] }>(
+      `/api/duplicates?status=${encodeURIComponent(status)}`,
+    ),
+  resolveDuplicate: (
+    id: number,
+    payload: { action: 'keep_selected' | 'keep_all'; keep_ids?: number[] },
+  ) =>
+    request<DuplicateResolveResponse>(`/api/duplicates/${id}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  previewRewash: (dir_ref?: string) =>
+    request<RewashPreviewResponse>('/api/library/rewash/preview', {
+      method: 'POST',
+      body: JSON.stringify(dir_ref ? { dir_ref } : {}),
+    }),
+  executeRewash: (payload: { dir_ref?: string; items: RewashExecuteItem[] }) =>
+    request<RewashExecuteResponse>('/api/library/rewash/execute', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listDeadlinks: () => request<DeadlinksListResponse>('/api/deadlinks'),
+  scanDeadlinks: (limit?: number) =>
+    request<DeadlinksScanResponse>('/api/deadlinks/scan', {
+      method: 'POST',
+      body: JSON.stringify(limit !== undefined ? { limit } : {}),
+    }),
+  cleanDeadlink: (id: number) =>
+    request<{ ok: boolean }>(`/api/deadlinks/${id}/clean`, { method: 'POST' }),
+  testEmby: () =>
+    request<EmbyTestResponse>('/api/test/emby', { method: 'POST' }),
+  getEmbyStatus: () => request<EmbyStatusResponse>('/api/emby/status'),
+  verifyEmby: (payload: { history_ids?: number[]; refresh?: boolean } = {}) =>
+    request<EmbyVerifyResponse>('/api/emby/verify', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Run Actions & Rollback
+  listRunActions: (id: number) =>
+    request<{ items: RunActionRecord[] }>(`/api/runs/${id}/actions`),
+  rollbackRun: (id: number) =>
+    request<RunRollbackResponse>(`/api/runs/${id}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
+    }),
+
+  // System Backups & Config Migration
+  listBackups: () => request<BackupsListResponse>('/api/system/backups'),
+  createBackup: () =>
+    request<{ ok: boolean; item: BackupItem }>('/api/system/backups', {
+      method: 'POST',
+    }),
+  backupDownloadUrl: (name: string) =>
+    `/api/system/backups/${encodeURIComponent(name)}/download`,
+  restoreBackup: (name: string) =>
+    request<BackupRestoreResponse>(
+      `/api/system/backups/${encodeURIComponent(name)}/restore`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ confirm: true }),
+      },
+    ),
+  deleteBackup: (name: string) =>
+    request<{ ok: boolean }>(
+      `/api/system/backups/${encodeURIComponent(name)}`,
+      { method: 'DELETE' },
+    ),
+  exportConfigUrl: (scope: 'all' | 'words' = 'all', includeSecrets = false) =>
+    `/api/config/export?scope=${encodeURIComponent(scope)}&include_secrets=${includeSecrets ? 'true' : 'false'}`,
+  importConfig: (mode: 'words_only' | 'full', data: unknown) =>
+    request<ConfigImportResponse>('/api/config/import', {
+      method: 'POST',
+      body: JSON.stringify({ mode, data }),
+    }),
+  testNotify: () =>
+    request<NotifyTestResponse>('/api/test/notify', { method: 'POST' }),
 
   // History
   queryHistory: (params: {
@@ -225,6 +363,10 @@ export const api = {
     actor?: string;
     provider?: string;
     suffix?: string;
+    quality?: string;
+    link_status?: string;
+    emby_status?: string;
+    suspect_only?: boolean;
   }) => {
     const sp = new URLSearchParams();
     sp.set('page', String(params.page ?? 1));
@@ -235,6 +377,10 @@ export const api = {
     if (params.actor) sp.set('actor', params.actor);
     if (params.provider) sp.set('provider', params.provider);
     if (params.suffix) sp.set('suffix', params.suffix);
+    if (params.quality) sp.set('quality', params.quality);
+    if (params.link_status) sp.set('link_status', params.link_status);
+    if (params.emby_status) sp.set('emby_status', params.emby_status);
+    if (params.suspect_only) sp.set('suspect_only', 'true');
     sp.set('only_live', params.only_live ? 'true' : 'false');
     return request<HistoryQueryResponse>(`/api/history?${sp.toString()}`);
   },

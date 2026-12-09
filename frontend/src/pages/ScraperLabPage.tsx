@@ -6,30 +6,29 @@ import { ApiError, api, buildMetaTubeImageUrl } from '../lib/api';
 import type {
   MetaTubeMovieResponse,
   MovieSearchResult,
+  NavPage,
 } from '../types/api';
 import { NamingRulesTab } from './sandbox/NamingRulesTab';
 import { SandboxTestTab } from './sandbox/SandboxTestTab';
 
+export type ScraperLabSubRoute = 'search' | 'sandbox';
 export type ScraperLabTab = 'search' | 'sandbox' | 'rules';
 
 export interface ScraperLabPageProps {
+  subRoute?: ScraperLabSubRoute;
   initialTab?: ScraperLabTab;
+  onNavigate?: (page: NavPage, subTab?: string) => void;
 }
 
-const TAB_OPTIONS = [
-  { value: 'search', label: '番号直搜' },
-  { value: 'sandbox', label: '批量沙盒' },
-  { value: 'rules', label: '命名与词库' },
-] as const satisfies readonly { value: ScraperLabTab; label: string }[];
+const LAB_OPTIONS = [
+  { value: 'search', label: 'MetaTube 搜索' },
+  { value: 'sandbox', label: '文件名沙盒' },
+] as const satisfies readonly { value: ScraperLabSubRoute; label: string }[];
 
 const QUICK_CODES = ['SSIS-816', 'IPZZ-526', 'JUR-107', '200GANA-2890'] as const;
 
 const candKey = (c: Pick<MovieSearchResult, 'provider' | 'id'>) =>
   `${c.provider}::${c.id}`;
-
-function gotoMetaTubeSettings() {
-  window.location.hash = '#/settings?tab=metatube';
-}
 
 interface SearchFailure {
   /** MetaTube 未启用：引导去设置 */
@@ -113,7 +112,7 @@ function Hint({
   );
 }
 
-function SearchTab() {
+function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage) => void }) {
   const toast = useToast();
   const [query, setQuery] = useState('SSIS-816');
   const [searching, setSearching] = useState(false);
@@ -238,7 +237,14 @@ function SearchTab() {
             title={failure.disabled ? 'MetaTube 尚未启用' : '检索失败'}
             action={
               failure.disabled ? (
-                <button type="button" className="btn btn-sm" onClick={gotoMetaTubeSettings}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    if (onNavigate) onNavigate('set-storage');
+                    else window.location.hash = '#/set-storage';
+                  }}
+                >
                   <Settings2 size={13} aria-hidden="true" />
                   去设置启用 MetaTube
                 </button>
@@ -407,29 +413,47 @@ function SearchTab() {
   );
 }
 
-export function ScraperLabPage({ initialTab = 'search' }: ScraperLabPageProps) {
-  const [tab, setTab] = useState<ScraperLabTab>(initialTab);
+export function ScraperLabPage({
+  subRoute,
+  initialTab = 'search',
+  onNavigate,
+}: ScraperLabPageProps) {
+  const [tab, setTab] = useState<ScraperLabTab>(subRoute ?? initialTab);
 
   useEffect(() => {
-    setTab(initialTab);
-  }, [initialTab]);
+    setTab(subRoute ?? initialTab);
+  }, [subRoute, initialTab]);
+
+  const handleChangeTab = (next: ScraperLabSubRoute) => {
+    setTab(next);
+    onNavigate?.(next === 'sandbox' ? 'lab-sandbox' : 'lab-search');
+  };
+
+  const title =
+    tab === 'sandbox'
+      ? '文件名沙盒'
+      : tab === 'rules'
+        ? '模板与三词表'
+        : 'MetaTube 搜索';
 
   return (
     <div className="stack" data-testid="sandbox-page">
       <PageHeader
-        title="刮削实验室"
+        title={title}
         actions={
-          <Segmented
-            ariaLabel="刮削实验室页签"
-            value={tab}
-            options={TAB_OPTIONS}
-            onChange={setTab}
-          />
+          tab !== 'rules' ? (
+            <Segmented<ScraperLabSubRoute>
+              ariaLabel="刮削实验室视图"
+              value={tab === 'sandbox' ? 'sandbox' : 'search'}
+              options={LAB_OPTIONS}
+              onChange={handleChangeTab}
+            />
+          ) : undefined
         }
       />
-      {tab === 'search' ? <SearchTab /> : null}
+      {tab === 'search' ? <SearchTab onNavigate={onNavigate} /> : null}
       {tab === 'sandbox' ? <SandboxTestTab /> : null}
-      {tab === 'rules' ? <NamingRulesTab /> : null}
+      {tab === 'rules' ? <NamingRulesTab onNavigate={onNavigate} /> : null}
     </div>
   );
 }
