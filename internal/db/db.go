@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -19,21 +21,55 @@ import (
 )
 
 const (
-	configKVKey        = "app_config"
-	defaultMaxLogs     = 10000
-	defaultRunsLimit   = 30
-	defaultLogsLimit   = 200
-	defaultPageSize    = 25
-	maxHistoryPageSize = 500
+	configKVKey            = "app_config"
+	defaultMaxLogs         = 10000
+	defaultRunsLimit       = 30
+	defaultLogsLimit       = 200
+	defaultPageSize        = 25
+	maxHistoryPageSize     = 500
+	defaultRecentCNLimit   = 200
+	defaultLinkCheckLimit  = 50
+	defaultDeadLinkLimit   = 200
+	defaultEmbyVerifyLimit = 50
+	sqliteHeaderMagic      = "SQLite format 3\x00"
+
+	historySelectCols = `
+		id, run_id, ts, dry_run, media_type, action, original_name, source_path,
+		jav_number, jav_provider, jav_id, jav_title, jav_actors, jav_cover_url,
+		jav_suffix, target_dir, kept_files, deleted_files, ai_used, message,
+		cover_file, cover_source, target_dir_id, primary_file_id,
+		file_size, quality_tier, quality_json, fingerprint, suspect_reason,
+		last_checked_at, link_status, emby_status`
+
+	reviewSelectCols = `
+		id, source_key, source_dir, source_id, source_name, is_dir, route_hint,
+		files_json, detected_type, detected_number, jav_suffix, reason, status,
+		manual_number, manual_type, manual_title, scraped_json, preview_target_dir,
+		preview_files_json, deleted_files_json, created_at, updated_at`
+)
+
+var (
+	backupNameRegex = regexp.MustCompile(`^kurakeep-[0-9]{8}-[0-9]{6}(-[a-z0-9_-]+)?\.db$`)
+	backupTagRegex  = regexp.MustCompile(`[^a-z0-9_-]+`)
 )
 
 // DB wraps the SQLite database connection and provides domain persistence methods.
 type DB struct {
+	connMu   sync.RWMutex
+	backupMu sync.Mutex
 	sqlDB    *sql.DB
+	dataDir  string
 	path     string
 	maxLogs  int64
 	logCount atomic.Int64
 	pruneMu  sync.Mutex
+}
+
+// BackupInfo describes a persisted SQLite backup file in BackupDir.
+type BackupInfo struct {
+	Name      string `json:"name"`
+	Size      int64  `json:"size"`
+	CreatedAt int64  `json:"created_at"`
 }
 
 // RunRecord represents a single organizer execution run stored in the runs table.
@@ -82,6 +118,14 @@ type HistoryItem struct {
 	CoverSource   string   `json:"cover_source"`
 	TargetDirID   string   `json:"target_dir_id"`
 	PrimaryFileID string   `json:"primary_file_id"`
+	FileSize      int64    `json:"file_size"`
+	QualityTier   string   `json:"quality_tier"`
+	QualityJSON   string   `json:"quality_json"`
+	Fingerprint   string   `json:"fingerprint"`
+	SuspectReason string   `json:"suspect_reason"`
+	LastCheckedAt int64    `json:"last_checked_at"`
+	LinkStatus    string   `json:"link_status"`
+	EmbyStatus    string   `json:"emby_status"`
 }
 
 // HistoryFilter filters and paginates history queries.
@@ -97,7 +141,11 @@ type HistoryFilter struct {
 	// Provider matches jav_provider exactly, ignoring case.
 	Provider string `json:"provider"`
 	// Suffix matches records whose jav_suffix contains the flag (e.g. "C" matches -C and -UC).
-	Suffix string `json:"suffix"`
+	Suffix      string `json:"suffix"`
+	Quality     string `json:"quality"`
+	LinkStatus  string `json:"link_status"`
+	EmbyStatus  string `json:"emby_status"`
+	SuspectOnly bool   `json:"suspect_only"`
 }
 
 // NameCount is a name with its occurrence count.
@@ -108,10 +156,11 @@ type NameCount struct {
 
 // LibrarySummary aggregates the successfully ingested library for filter chips and overview cards.
 type LibrarySummary struct {
-	Actors       []NameCount    `json:"actors"`
-	Providers    []NameCount    `json:"providers"`
-	SuffixCounts map[string]int `json:"suffix_counts"`
-	Totals       Totals         `json:"totals"`
+	Actors        []NameCount    `json:"actors"`
+	Providers     []NameCount    `json:"providers"`
+	SuffixCounts  map[string]int `json:"suffix_counts"`
+	QualityCounts map[string]int `json:"quality_counts"`
+	Totals        Totals         `json:"totals"`
 }
 
 // Totals contains aggregate dashboard counters.
@@ -154,6 +203,7 @@ type ReviewItem struct {
 	Status           string `json:"status"`
 	ManualNumber     string `json:"manual_number"`
 	ManualType       string `json:"manual_type"`
+	ManualTitle      string `json:"manual_title"`
 	ScrapedJSON      string `json:"scraped_json"`
 	PreviewTargetDir string `json:"preview_target_dir"`
 	PreviewFilesJSON string `json:"preview_files_json"`
@@ -166,6 +216,7 @@ type ReviewItem struct {
 type ReviewScrapeUpdate struct {
 	ManualNumber     string
 	ManualType       string
+	ManualTitle      string
 	JavSuffix        string
 	Reason           string
 	ScrapedJSON      string
@@ -191,14 +242,18 @@ func Open(dataDir string) (*DB, error) {
 		trimmed = "./data"
 	}
 
-	var dsn string
+	var (
+		dsn         string
+		resolvedDir string
+	)
 	if trimmed == ":memory:" {
 		dsn = ":memory:"
 	} else {
 		if err := os.MkdirAll(trimmed, 0o755); err != nil {
 			return nil, fmt.Errorf("create data dir %q: %w", trimmed, err)
 		}
-		dsn = filepath.Join(trimmed, "kurakeep.db")
+		resolvedDir = filepath.Clean(trimmed)
+		dsn = filepath.Join(resolvedDir, "kurakeep.db")
 	}
 
 	sqlDB, err := sql.Open("sqlite", dsn)
@@ -211,6 +266,7 @@ func Open(dataDir string) (*DB, error) {
 
 	d := &DB{
 		sqlDB:   sqlDB,
+		dataDir: resolvedDir,
 		path:    dsn,
 		maxLogs: defaultMaxLogs,
 	}
@@ -229,10 +285,26 @@ func (d *DB) Path() string {
 
 // Close closes the underlying SQLite connection.
 func (d *DB) Close() error {
-	if d == nil || d.sqlDB == nil {
+	if d == nil {
 		return nil
 	}
-	return d.sqlDB.Close()
+	d.connMu.Lock()
+	defer d.connMu.Unlock()
+	if d.sqlDB == nil {
+		return nil
+	}
+	err := d.sqlDB.Close()
+	d.sqlDB = nil
+	return err
+}
+
+func (d *DB) rlockDB() (*sql.DB, error) {
+	d.connMu.RLock()
+	if d.sqlDB == nil {
+		d.connMu.RUnlock()
+		return nil, errors.New("database is closed")
+	}
+	return d.sqlDB, nil
 }
 
 func (d *DB) init(ctx context.Context) error {
@@ -298,7 +370,15 @@ CREATE TABLE IF NOT EXISTS history (
 	cover_file TEXT NOT NULL DEFAULT '',
 	cover_source TEXT NOT NULL DEFAULT '',
 	target_dir_id TEXT NOT NULL DEFAULT '',
-	primary_file_id TEXT NOT NULL DEFAULT ''
+	primary_file_id TEXT NOT NULL DEFAULT '',
+	file_size INTEGER NOT NULL DEFAULT 0,
+	quality_tier TEXT NOT NULL DEFAULT '',
+	quality_json TEXT NOT NULL DEFAULT '',
+	fingerprint TEXT NOT NULL DEFAULT '',
+	suspect_reason TEXT NOT NULL DEFAULT '',
+	last_checked_at INTEGER NOT NULL DEFAULT 0,
+	link_status TEXT NOT NULL DEFAULT '',
+	emby_status TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_history_ts ON history(ts DESC, id DESC);
@@ -320,6 +400,7 @@ CREATE TABLE IF NOT EXISTS review_queue (
 	status TEXT NOT NULL DEFAULT 'pending',
 	manual_number TEXT NOT NULL DEFAULT '',
 	manual_type TEXT NOT NULL DEFAULT '',
+	manual_title TEXT NOT NULL DEFAULT '',
 	scraped_json TEXT NOT NULL DEFAULT '{}',
 	preview_target_dir TEXT NOT NULL DEFAULT '',
 	preview_files_json TEXT NOT NULL DEFAULT '[]',
@@ -354,11 +435,35 @@ CREATE INDEX IF NOT EXISTS idx_logs_id ON logs(id DESC);
 		{"history", "cover_source", "TEXT NOT NULL DEFAULT ''"},
 		{"history", "target_dir_id", "TEXT NOT NULL DEFAULT ''"},
 		{"history", "primary_file_id", "TEXT NOT NULL DEFAULT ''"},
+		{"history", "file_size", "INTEGER NOT NULL DEFAULT 0"},
+		{"history", "quality_tier", "TEXT NOT NULL DEFAULT ''"},
+		{"history", "quality_json", "TEXT NOT NULL DEFAULT ''"},
+		{"history", "fingerprint", "TEXT NOT NULL DEFAULT ''"},
+		{"history", "suspect_reason", "TEXT NOT NULL DEFAULT ''"},
+		{"history", "last_checked_at", "INTEGER NOT NULL DEFAULT 0"},
+		{"history", "link_status", "TEXT NOT NULL DEFAULT ''"},
+		{"history", "emby_status", "TEXT NOT NULL DEFAULT ''"},
+		{"review_queue", "manual_title", "TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, mig := range migrations {
 		if err := d.ensureColumn(ctx, mig.table, mig.column, mig.def); err != nil {
 			return fmt.Errorf("migrate column %s.%s: %w", mig.table, mig.column, err)
 		}
+	}
+
+	postMigrationIndexes := []string{
+		`CREATE INDEX IF NOT EXISTS idx_history_quality ON history(quality_tier);`,
+		`CREATE INDEX IF NOT EXISTS idx_history_fingerprint ON history(fingerprint);`,
+		`CREATE INDEX IF NOT EXISTS idx_history_checked ON history(last_checked_at);`,
+	}
+	for _, idxStmt := range postMigrationIndexes {
+		if _, err := d.sqlDB.ExecContext(ctx, idxStmt); err != nil {
+			return fmt.Errorf("create index %q: %w", idxStmt, err)
+		}
+	}
+
+	if err := d.initV1Tables(ctx); err != nil {
+		return err
 	}
 
 	var count int64
@@ -371,8 +476,14 @@ CREATE INDEX IF NOT EXISTS idx_logs_id ON logs(id DESC);
 
 // GetKV reads a raw value from the kv table.
 func (d *DB) GetKV(ctx context.Context, key string) (string, bool, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return "", false, err
+	}
+	defer d.connMu.RUnlock()
+
 	var val string
-	err := d.sqlDB.QueryRowContext(ctx, `SELECT v FROM kv WHERE k = ?`, key).Scan(&val)
+	err = sqlDB.QueryRowContext(ctx, `SELECT v FROM kv WHERE k = ?`, key).Scan(&val)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -384,8 +495,14 @@ func (d *DB) GetKV(ctx context.Context, key string) (string, bool, error) {
 
 // SetKV upserts a key-value pair in the kv table.
 func (d *DB) SetKV(ctx context.Context, key, val string) error {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
 	now := time.Now().Unix()
-	_, err := d.sqlDB.ExecContext(
+	_, err = sqlDB.ExecContext(
 		ctx,
 		`INSERT INTO kv (k, v, updated_at) VALUES (?, ?, ?)
 		 ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated_at = excluded.updated_at`,
@@ -434,7 +551,14 @@ func (d *DB) CreateRun(ctx context.Context, r *RunRecord) error {
 	if r.StartedAt == 0 {
 		r.StartedAt = time.Now().Unix()
 	}
-	res, err := d.sqlDB.ExecContext(
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
 		ctx,
 		`INSERT INTO runs (
 			mode, trigger, status, started_at, finished_at,
@@ -461,7 +585,14 @@ func (d *DB) UpdateRun(ctx context.Context, r *RunRecord) error {
 	if r == nil {
 		return errors.New("run record is nil")
 	}
-	res, err := d.sqlDB.ExecContext(
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
 		ctx,
 		`UPDATE runs SET
 			mode = ?, trigger = ?, status = ?, started_at = ?, finished_at = ?,
@@ -485,7 +616,13 @@ func (d *DB) UpdateRun(ctx context.Context, r *RunRecord) error {
 
 // GetRun returns a single run record by ID.
 func (d *DB) GetRun(ctx context.Context, id int64) (*RunRecord, error) {
-	row := d.sqlDB.QueryRowContext(
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	row := sqlDB.QueryRowContext(
 		ctx,
 		`SELECT id, mode, trigger, status, started_at, finished_at,
 			entries_total, jav_count, cn_count, skipped_count, review_count,
@@ -494,7 +631,7 @@ func (d *DB) GetRun(ctx context.Context, id int64) (*RunRecord, error) {
 		id,
 	)
 	var r RunRecord
-	err := row.Scan(
+	err = row.Scan(
 		&r.ID, &r.Mode, &r.Trigger, &r.Status, &r.StartedAt, &r.FinishedAt,
 		&r.EntriesTotal, &r.JavCount, &r.CnCount, &r.SkippedCount, &r.ReviewCount,
 		&r.DeletedCount, &r.OpsUsed, &r.AiCalls, &r.AiFailures, &r.ErrorMsg,
@@ -513,7 +650,14 @@ func (d *DB) ListRuns(ctx context.Context, limit int) ([]RunRecord, error) {
 	if limit <= 0 {
 		limit = defaultRunsLimit
 	}
-	rows, err := d.sqlDB.QueryContext(
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	rows, err := sqlDB.QueryContext(
 		ctx,
 		`SELECT id, mode, trigger, status, started_at, finished_at,
 			entries_total, jav_count, cn_count, skipped_count, review_count,
@@ -575,19 +719,29 @@ func (d *DB) InsertHistory(ctx context.Context, item *HistoryItem) error {
 		return fmt.Errorf("marshal deleted_files: %w", err)
 	}
 
-	res, err := d.sqlDB.ExecContext(
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
 		ctx,
 		`INSERT INTO history (
 			run_id, ts, dry_run, media_type, action, original_name, source_path,
 			jav_number, jav_provider, jav_id, jav_title, jav_actors, jav_cover_url,
 			jav_suffix, target_dir, kept_files, deleted_files, ai_used, message,
-			cover_file, cover_source, target_dir_id, primary_file_id
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			cover_file, cover_source, target_dir_id, primary_file_id,
+			file_size, quality_tier, quality_json, fingerprint, suspect_reason,
+			last_checked_at, link_status, emby_status
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		item.RunID, item.Ts, boolToInt(item.DryRun), item.MediaType, item.Action,
 		item.OriginalName, item.SourcePath, item.JavNumber, item.JavProvider,
 		item.JavID, item.JavTitle, actorsJSON, item.JavCoverURL, item.JavSuffix,
 		item.TargetDir, keptJSON, deletedJSON, boolToInt(item.AiUsed), item.Message,
 		item.CoverFile, item.CoverSource, item.TargetDirID, item.PrimaryFileID,
+		item.FileSize, item.QualityTier, item.QualityJSON, item.Fingerprint, item.SuspectReason,
+		item.LastCheckedAt, item.LinkStatus, item.EmbyStatus,
 	)
 	if err != nil {
 		return fmt.Errorf("insert history: %w", err)
@@ -616,22 +770,24 @@ func (d *DB) QueryHistory(ctx context.Context, f HistoryFilter) ([]HistoryItem, 
 
 	whereSQL, args := buildHistoryWhere(f)
 
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, 0, err
+	}
+	defer d.connMu.RUnlock()
+
 	var total int
 	countQuery := `SELECT COUNT(*) FROM history ` + whereSQL
-	if err := d.sqlDB.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
+	if err := sqlDB.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count history: %w", err)
 	}
 
 	offset := (page - 1) * pageSize
-	selectQuery := `SELECT
-		id, run_id, ts, dry_run, media_type, action, original_name, source_path,
-		jav_number, jav_provider, jav_id, jav_title, jav_actors, jav_cover_url,
-		jav_suffix, target_dir, kept_files, deleted_files, ai_used, message,
-		cover_file, cover_source, target_dir_id, primary_file_id
+	selectQuery := `SELECT` + historySelectCols + `
 	FROM history ` + whereSQL + ` ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`
 
 	queryArgs := append(append([]any{}, args...), pageSize, offset)
-	items, err := d.scanHistoryRows(ctx, selectQuery, queryArgs...)
+	items, err := scanHistoryRows(ctx, sqlDB, selectQuery, queryArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -640,14 +796,16 @@ func (d *DB) QueryHistory(ctx context.Context, f HistoryFilter) ([]HistoryItem, 
 
 // GetHistory fetches a single history record by ID.
 func (d *DB) GetHistory(ctx context.Context, id int64) (*HistoryItem, error) {
-	items, err := d.scanHistoryRows(
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	items, err := scanHistoryRows(
 		ctx,
-		`SELECT
-			id, run_id, ts, dry_run, media_type, action, original_name, source_path,
-			jav_number, jav_provider, jav_id, jav_title, jav_actors, jav_cover_url,
-			jav_suffix, target_dir, kept_files, deleted_files, ai_used, message,
-			cover_file, cover_source, target_dir_id, primary_file_id
-		FROM history WHERE id = ?`,
+		sqlDB,
+		`SELECT`+historySelectCols+` FROM history WHERE id = ?`,
 		id,
 	)
 	if err != nil {
@@ -661,7 +819,13 @@ func (d *DB) GetHistory(ctx context.Context, id int64) (*HistoryItem, error) {
 
 // UpdateHistoryCover updates cover_file and cover_source on an existing history record.
 func (d *DB) UpdateHistoryCover(ctx context.Context, id int64, coverFile, coverSource string) error {
-	res, err := d.sqlDB.ExecContext(
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
 		ctx,
 		`UPDATE history SET cover_file = ?, cover_source = ? WHERE id = ?`,
 		coverFile, coverSource, id,
@@ -676,21 +840,340 @@ func (d *DB) UpdateHistoryCover(ctx context.Context, id int64, coverFile, coverS
 	return nil
 }
 
+// UpdateHistoryQuality updates quality_tier and quality_json on an existing history record.
+func (d *DB) UpdateHistoryQuality(ctx context.Context, id int64, qualityTier, qualityJSON string) error {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
+		ctx,
+		`UPDATE history SET quality_tier = ?, quality_json = ? WHERE id = ?`,
+		qualityTier, qualityJSON, id,
+	)
+	if err != nil {
+		return fmt.Errorf("update history quality %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// UpdateHistorySuspect updates suspect_reason on an existing history record.
+func (d *DB) UpdateHistorySuspect(ctx context.Context, id int64, reason string) error {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
+		ctx,
+		`UPDATE history SET suspect_reason = ? WHERE id = ?`,
+		reason, id,
+	)
+	if err != nil {
+		return fmt.Errorf("update history suspect %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// UpdateHistoryFingerprint updates fingerprint on an existing history record.
+func (d *DB) UpdateHistoryFingerprint(ctx context.Context, id int64, fp string) error {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
+		ctx,
+		`UPDATE history SET fingerprint = ? WHERE id = ?`,
+		fp, id,
+	)
+	if err != nil {
+		return fmt.Errorf("update history fingerprint %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// UpdateHistoryRewash updates title, directory, kept files, cloud IDs, and fingerprint after stock rewash.
+func (d *DB) UpdateHistoryRewash(
+	ctx context.Context,
+	id int64,
+	newTitle, newTargetDir string,
+	keptFiles []string,
+	targetDirID, primaryFileID, fingerprint string,
+) error {
+	keptJSON, err := marshalStringSlice(keptFiles)
+	if err != nil {
+		return fmt.Errorf("marshal kept_files: %w", err)
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
+		ctx,
+		`UPDATE history SET
+			jav_title = ?,
+			target_dir = ?,
+			kept_files = ?,
+			target_dir_id = ?,
+			primary_file_id = ?,
+			fingerprint = ?
+		WHERE id = ?`,
+		newTitle, newTargetDir, keptJSON, targetDirID, primaryFileID, fingerprint, id,
+	)
+	if err != nil {
+		return fmt.Errorf("update history rewash %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// UpdateHistoryAction updates action and message on an existing history record.
+func (d *DB) UpdateHistoryAction(ctx context.Context, id int64, action, message string) error {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
+		ctx,
+		`UPDATE history SET action = ?, message = ? WHERE id = ?`,
+		action, message, id,
+	)
+	if err != nil {
+		return fmt.Errorf("update history action %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// UpdateHistoryLinkCheck updates last_checked_at and link_status on an existing history record.
+func (d *DB) UpdateHistoryLinkCheck(ctx context.Context, id int64, checkedAt int64, linkStatus string) error {
+	if checkedAt == 0 {
+		checkedAt = time.Now().Unix()
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
+		ctx,
+		`UPDATE history SET last_checked_at = ?, link_status = ? WHERE id = ?`,
+		checkedAt, linkStatus, id,
+	)
+	if err != nil {
+		return fmt.Errorf("update history link check %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// UpdateHistoryEmbyStatus updates emby_status on an existing history record.
+func (d *DB) UpdateHistoryEmbyStatus(ctx context.Context, id int64, embyStatus string) error {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
+		ctx,
+		`UPDATE history SET emby_status = ? WHERE id = ?`,
+		embyStatus, id,
+	)
+	if err != nil {
+		return fmt.Errorf("update history emby status %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// ListRecentIngestedCN returns recent live-ingested CN history items ordered newest-first.
+func (d *DB) ListRecentIngestedCN(ctx context.Context, limit int) ([]HistoryItem, error) {
+	if limit <= 0 {
+		limit = defaultRecentCNLimit
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	return scanHistoryRows(
+		ctx,
+		sqlDB,
+		`SELECT`+historySelectCols+`
+		FROM history
+		WHERE dry_run = 0 AND action = 'ingested' AND media_type = 'cn'
+		ORDER BY ts DESC, id DESC LIMIT ?`,
+		limit,
+	)
+}
+
+// ListIngestedForFingerprint returns all live-ingested history records for fingerprint indexing/dedup scans.
+func (d *DB) ListIngestedForFingerprint(ctx context.Context) ([]HistoryItem, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	return scanHistoryRows(
+		ctx,
+		sqlDB,
+		`SELECT`+historySelectCols+`
+		FROM history
+		WHERE dry_run = 0 AND action = 'ingested'
+		ORDER BY id ASC`,
+	)
+}
+
+// FindIngestedByFingerprint returns all live-ingested history records matching fingerprint fp.
+func (d *DB) FindIngestedByFingerprint(ctx context.Context, fp string) ([]HistoryItem, error) {
+	fp = strings.TrimSpace(fp)
+	if fp == "" {
+		return []HistoryItem{}, nil
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	return scanHistoryRows(
+		ctx,
+		sqlDB,
+		`SELECT`+historySelectCols+`
+		FROM history
+		WHERE dry_run = 0 AND action = 'ingested' AND fingerprint = ?
+		ORDER BY ts DESC, id DESC`,
+		fp,
+	)
+}
+
+// ListHistoryForLinkCheck returns live-ingested items ordered least-recently checked first.
+func (d *DB) ListHistoryForLinkCheck(ctx context.Context, limit int) ([]HistoryItem, error) {
+	if limit <= 0 {
+		limit = defaultLinkCheckLimit
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	return scanHistoryRows(
+		ctx,
+		sqlDB,
+		`SELECT`+historySelectCols+`
+		FROM history
+		WHERE dry_run = 0 AND action = 'ingested'
+		ORDER BY last_checked_at ASC, id ASC LIMIT ?`,
+		limit,
+	)
+}
+
+// ListDeadLinkHistory returns live-ingested items whose link_status is 'missing'.
+func (d *DB) ListDeadLinkHistory(ctx context.Context, limit int) ([]HistoryItem, error) {
+	if limit <= 0 {
+		limit = defaultDeadLinkLimit
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	return scanHistoryRows(
+		ctx,
+		sqlDB,
+		`SELECT`+historySelectCols+`
+		FROM history
+		WHERE dry_run = 0 AND action = 'ingested' AND link_status = 'missing'
+		ORDER BY last_checked_at DESC, id DESC LIMIT ?`,
+		limit,
+	)
+}
+
+// ListHistoryForEmbyVerify returns live-ingested items pending Emby visibility verification.
+func (d *DB) ListHistoryForEmbyVerify(ctx context.Context, limit int) ([]HistoryItem, error) {
+	if limit <= 0 {
+		limit = defaultEmbyVerifyLimit
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	return scanHistoryRows(
+		ctx,
+		sqlDB,
+		`SELECT`+historySelectCols+`
+		FROM history
+		WHERE dry_run = 0 AND action = 'ingested' AND (emby_status = '' OR emby_status = 'pending')
+		ORDER BY ts DESC, id DESC LIMIT ?`,
+		limit,
+	)
+}
+
 // ListAllHistoryForExport returns all matching history items without pagination.
 func (d *DB) ListAllHistoryForExport(ctx context.Context, f HistoryFilter) ([]HistoryItem, error) {
 	whereSQL, args := buildHistoryWhere(f)
-	selectQuery := `SELECT
-		id, run_id, ts, dry_run, media_type, action, original_name, source_path,
-		jav_number, jav_provider, jav_id, jav_title, jav_actors, jav_cover_url,
-		jav_suffix, target_dir, kept_files, deleted_files, ai_used, message,
-		cover_file, cover_source, target_dir_id, primary_file_id
+	selectQuery := `SELECT` + historySelectCols + `
 	FROM history ` + whereSQL + ` ORDER BY ts DESC, id DESC`
 
-	return d.scanHistoryRows(ctx, selectQuery, args...)
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	return scanHistoryRows(ctx, sqlDB, selectQuery, args...)
 }
 
-func (d *DB) scanHistoryRows(ctx context.Context, query string, args ...any) ([]HistoryItem, error) {
-	rows, err := d.sqlDB.QueryContext(ctx, query, args...)
+func scanHistoryRows(ctx context.Context, sqlDB *sql.DB, query string, args ...any) ([]HistoryItem, error) {
+	rows, err := sqlDB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query history: %w", err)
 	}
@@ -712,6 +1195,8 @@ func (d *DB) scanHistoryRows(ctx context.Context, query string, args ...any) ([]
 			&item.JavID, &item.JavTitle, &actorsJSON, &item.JavCoverURL, &item.JavSuffix,
 			&item.TargetDir, &keptJSON, &deletedJSON, &aiUsedInt, &item.Message,
 			&item.CoverFile, &item.CoverSource, &item.TargetDirID, &item.PrimaryFileID,
+			&item.FileSize, &item.QualityTier, &item.QualityJSON, &item.Fingerprint, &item.SuspectReason,
+			&item.LastCheckedAt, &item.LinkStatus, &item.EmbyStatus,
 		); err != nil {
 			return nil, fmt.Errorf("scan history: %w", err)
 		}
@@ -730,9 +1215,19 @@ func (d *DB) scanHistoryRows(ctx context.Context, query string, args ...any) ([]
 
 // GetDashboardStats computes live-run totals and the trailing 14-day daily chart series.
 func (d *DB) GetDashboardStats(ctx context.Context) (DashboardStats, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return DashboardStats{}, err
+	}
+	defer d.connMu.RUnlock()
+
+	return getDashboardStatsLocked(ctx, sqlDB)
+}
+
+func getDashboardStatsLocked(ctx context.Context, sqlDB *sql.DB) (DashboardStats, error) {
 	var stats DashboardStats
 
-	err := d.sqlDB.QueryRowContext(
+	err := sqlDB.QueryRowContext(
 		ctx,
 		`SELECT
 			COUNT(*),
@@ -745,14 +1240,14 @@ func (d *DB) GetDashboardStats(ctx context.Context) (DashboardStats, error) {
 		return stats, fmt.Errorf("query ingested totals: %w", err)
 	}
 
-	if err := d.sqlDB.QueryRowContext(
+	if err := sqlDB.QueryRowContext(
 		ctx,
 		`SELECT COUNT(*) FROM review_queue WHERE status = 'pending'`,
 	).Scan(&stats.Totals.PendingReview); err != nil {
 		return stats, fmt.Errorf("query pending review total: %w", err)
 	}
 
-	delRows, err := d.sqlDB.QueryContext(
+	delRows, err := sqlDB.QueryContext(
 		ctx,
 		`SELECT deleted_files FROM history WHERE dry_run = 0 AND deleted_files != '' AND deleted_files != '[]'`,
 	)
@@ -787,7 +1282,7 @@ func (d *DB) GetDashboardStats(ctx context.Context) (DashboardStats, error) {
 		indexByDate[dateStr] = i
 	}
 
-	histRows, err := d.sqlDB.QueryContext(
+	histRows, err := sqlDB.QueryContext(
 		ctx,
 		`SELECT ts, media_type, action FROM history WHERE dry_run = 0 AND ts >= ?`,
 		start.Unix(),
@@ -860,14 +1355,20 @@ func (d *DB) UpsertReviewItem(ctx context.Context, item *ReviewItem) error {
 		item.DeletedFilesJSON = "[]"
 	}
 
-	row := d.sqlDB.QueryRowContext(
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	row := sqlDB.QueryRowContext(
 		ctx,
 		`INSERT INTO review_queue (
 			source_key, source_dir, source_id, source_name, is_dir, route_hint,
 			files_json, detected_type, detected_number, jav_suffix, reason, status,
-			manual_number, manual_type, scraped_json, preview_target_dir,
+			manual_number, manual_type, manual_title, scraped_json, preview_target_dir,
 			preview_files_json, deleted_files_json, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(source_key) DO UPDATE SET
 			source_dir = excluded.source_dir,
 			source_id = excluded.source_id,
@@ -882,21 +1383,22 @@ func (d *DB) UpsertReviewItem(ctx context.Context, item *ReviewItem) error {
 			status = CASE WHEN excluded.status != '' THEN excluded.status ELSE review_queue.status END,
 			manual_number = CASE WHEN excluded.manual_number != '' THEN excluded.manual_number ELSE review_queue.manual_number END,
 			manual_type = CASE WHEN excluded.manual_type != '' THEN excluded.manual_type ELSE review_queue.manual_type END,
+			manual_title = CASE WHEN excluded.manual_title != '' THEN excluded.manual_title ELSE review_queue.manual_title END,
 			scraped_json = excluded.scraped_json,
 			preview_target_dir = excluded.preview_target_dir,
 			preview_files_json = excluded.preview_files_json,
 			deleted_files_json = excluded.deleted_files_json,
 			updated_at = excluded.updated_at
-		RETURNING id, created_at, updated_at, status, manual_number, manual_type`,
+		RETURNING id, created_at, updated_at, status, manual_number, manual_type, manual_title`,
 		item.SourceKey, item.SourceDir, item.SourceID, item.SourceName, boolToInt(item.IsDir),
 		item.RouteHint, item.FilesJSON, item.DetectedType, item.DetectedNumber,
-		item.JavSuffix, item.Reason, item.Status, item.ManualNumber, item.ManualType,
+		item.JavSuffix, item.Reason, item.Status, item.ManualNumber, item.ManualType, item.ManualTitle,
 		item.ScrapedJSON, item.PreviewTargetDir, item.PreviewFilesJSON,
 		item.DeletedFilesJSON, item.CreatedAt, item.UpdatedAt,
 	)
 	if err := row.Scan(
 		&item.ID, &item.CreatedAt, &item.UpdatedAt,
-		&item.Status, &item.ManualNumber, &item.ManualType,
+		&item.Status, &item.ManualNumber, &item.ManualType, &item.ManualTitle,
 	); err != nil {
 		return fmt.Errorf("upsert review item %q: %w", item.SourceKey, err)
 	}
@@ -905,14 +1407,15 @@ func (d *DB) UpsertReviewItem(ctx context.Context, item *ReviewItem) error {
 
 // GetReviewItem fetches a single review item by ID.
 func (d *DB) GetReviewItem(ctx context.Context, id int64) (*ReviewItem, error) {
-	row := d.sqlDB.QueryRowContext(
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	row := sqlDB.QueryRowContext(
 		ctx,
-		`SELECT
-			id, source_key, source_dir, source_id, source_name, is_dir, route_hint,
-			files_json, detected_type, detected_number, jav_suffix, reason, status,
-			manual_number, manual_type, scraped_json, preview_target_dir,
-			preview_files_json, deleted_files_json, created_at, updated_at
-		FROM review_queue WHERE id = ?`,
+		`SELECT`+reviewSelectCols+` FROM review_queue WHERE id = ?`,
 		id,
 	)
 	item, err := scanReviewRow(row)
@@ -927,14 +1430,15 @@ func (d *DB) GetReviewItem(ctx context.Context, id int64) (*ReviewItem, error) {
 
 // GetReviewItemBySourceKey fetches a single review item by its unique source_key.
 func (d *DB) GetReviewItemBySourceKey(ctx context.Context, sourceKey string) (*ReviewItem, error) {
-	row := d.sqlDB.QueryRowContext(
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	row := sqlDB.QueryRowContext(
 		ctx,
-		`SELECT
-			id, source_key, source_dir, source_id, source_name, is_dir, route_hint,
-			files_json, detected_type, detected_number, jav_suffix, reason, status,
-			manual_number, manual_type, scraped_json, preview_target_dir,
-			preview_files_json, deleted_files_json, created_at, updated_at
-		FROM review_queue WHERE source_key = ?`,
+		`SELECT`+reviewSelectCols+` FROM review_queue WHERE source_key = ?`,
 		sourceKey,
 	)
 	item, err := scanReviewRow(row)
@@ -955,23 +1459,19 @@ func (d *DB) ListReviewItems(ctx context.Context, status string) ([]ReviewItem, 
 		args  []any
 	)
 	if status == "" || strings.EqualFold(status, "all") {
-		query = `SELECT
-			id, source_key, source_dir, source_id, source_name, is_dir, route_hint,
-			files_json, detected_type, detected_number, jav_suffix, reason, status,
-			manual_number, manual_type, scraped_json, preview_target_dir,
-			preview_files_json, deleted_files_json, created_at, updated_at
-		FROM review_queue ORDER BY updated_at DESC, id DESC`
+		query = `SELECT` + reviewSelectCols + ` FROM review_queue ORDER BY updated_at DESC, id DESC`
 	} else {
-		query = `SELECT
-			id, source_key, source_dir, source_id, source_name, is_dir, route_hint,
-			files_json, detected_type, detected_number, jav_suffix, reason, status,
-			manual_number, manual_type, scraped_json, preview_target_dir,
-			preview_files_json, deleted_files_json, created_at, updated_at
-		FROM review_queue WHERE status = ? ORDER BY updated_at DESC, id DESC`
+		query = `SELECT` + reviewSelectCols + ` FROM review_queue WHERE status = ? ORDER BY updated_at DESC, id DESC`
 		args = append(args, status)
 	}
 
-	rows, err := d.sqlDB.QueryContext(ctx, query, args...)
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	rows, err := sqlDB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list review items: %w", err)
 	}
@@ -993,7 +1493,13 @@ func (d *DB) ListReviewItems(ctx context.Context, status string) ([]ReviewItem, 
 
 // UpdateReviewItemStatus updates the status and updated_at timestamp of a review item.
 func (d *DB) UpdateReviewItemStatus(ctx context.Context, id int64, status string) error {
-	res, err := d.sqlDB.ExecContext(
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
 		ctx,
 		`UPDATE review_queue SET status = ?, updated_at = ? WHERE id = ?`,
 		status, time.Now().Unix(), id,
@@ -1023,11 +1529,18 @@ func (d *DB) UpdateReviewItemScrape(ctx context.Context, id int64, upd ReviewScr
 		deletedFiles = "[]"
 	}
 
-	res, err := d.sqlDB.ExecContext(
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
 		ctx,
 		`UPDATE review_queue SET
 			manual_number = ?,
 			manual_type = ?,
+			manual_title = ?,
 			jav_suffix = ?,
 			reason = ?,
 			scraped_json = ?,
@@ -1036,7 +1549,7 @@ func (d *DB) UpdateReviewItemScrape(ctx context.Context, id int64, upd ReviewScr
 			deleted_files_json = ?,
 			updated_at = ?
 		WHERE id = ?`,
-		upd.ManualNumber, upd.ManualType, upd.JavSuffix, upd.Reason,
+		upd.ManualNumber, upd.ManualType, upd.ManualTitle, upd.JavSuffix, upd.Reason,
 		scraped, upd.PreviewTargetDir, previewFiles, deletedFiles,
 		time.Now().Unix(), id,
 	)
@@ -1062,7 +1575,13 @@ func (d *DB) InsertLog(ctx context.Context, entry *LogEntry) error {
 		entry.Level = "INFO"
 	}
 
-	res, err := d.sqlDB.ExecContext(
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
 		ctx,
 		`INSERT INTO logs (ts, level, module, run_id, message) VALUES (?, ?, ?, ?, ?)`,
 		entry.Ts, entry.Level, entry.Module, entry.RunID, entry.Message,
@@ -1081,21 +1600,21 @@ func (d *DB) InsertLog(ctx context.Context, entry *LogEntry) error {
 		maxLogs = defaultMaxLogs
 	}
 	if d.logCount.Add(1) > maxLogs {
-		if err := d.pruneLogsLocked(ctx, maxLogs); err != nil {
+		if err := d.pruneLogsLocked(ctx, sqlDB, maxLogs); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (d *DB) pruneLogsLocked(ctx context.Context, keep int64) error {
+func (d *DB) pruneLogsLocked(ctx context.Context, sqlDB *sql.DB, keep int64) error {
 	d.pruneMu.Lock()
 	defer d.pruneMu.Unlock()
 
 	if d.logCount.Load() <= keep {
 		return nil
 	}
-	res, err := d.sqlDB.ExecContext(
+	res, err := sqlDB.ExecContext(
 		ctx,
 		`DELETE FROM logs WHERE id <= (SELECT id FROM logs ORDER BY id DESC LIMIT 1 OFFSET ?)`,
 		keep,
@@ -1113,7 +1632,7 @@ func (d *DB) pruneLogsLocked(ctx context.Context, keep int64) error {
 	}
 
 	var exact int64
-	if err := d.sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM logs`).Scan(&exact); err == nil {
+	if err := sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM logs`).Scan(&exact); err == nil {
 		d.logCount.Store(exact)
 	}
 	return nil
@@ -1143,7 +1662,13 @@ func (d *DB) QueryLogs(ctx context.Context, limit int, level, query string) ([]L
 	}
 	args = append(args, limit)
 
-	rows, err := d.sqlDB.QueryContext(
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	rows, err := sqlDB.QueryContext(
 		ctx,
 		`SELECT id, ts, level, module, run_id, message FROM logs `+whereSQL+` ORDER BY id DESC LIMIT ?`,
 		args...,
@@ -1180,8 +1705,9 @@ func scanReviewRow(s rowScanner) (ReviewItem, error) {
 		&item.ID, &item.SourceKey, &item.SourceDir, &item.SourceID, &item.SourceName,
 		&isDirInt, &item.RouteHint, &item.FilesJSON, &item.DetectedType,
 		&item.DetectedNumber, &item.JavSuffix, &item.Reason, &item.Status,
-		&item.ManualNumber, &item.ManualType, &item.ScrapedJSON, &item.PreviewTargetDir,
-		&item.PreviewFilesJSON, &item.DeletedFilesJSON, &item.CreatedAt, &item.UpdatedAt,
+		&item.ManualNumber, &item.ManualType, &item.ManualTitle, &item.ScrapedJSON,
+		&item.PreviewTargetDir, &item.PreviewFilesJSON, &item.DeletedFilesJSON,
+		&item.CreatedAt, &item.UpdatedAt,
 	)
 	if err != nil {
 		return item, err
@@ -1191,8 +1717,8 @@ func scanReviewRow(s rowScanner) (ReviewItem, error) {
 }
 
 func buildHistoryWhere(f HistoryFilter) (string, []any) {
-	clauses := make([]string, 0, 4)
-	args := make([]any, 0, 7)
+	clauses := make([]string, 0, 8)
+	args := make([]any, 0, 11)
 
 	if mt := strings.TrimSpace(f.MediaType); mt != "" {
 		clauses = append(clauses, `media_type = ?`)
@@ -1228,6 +1754,33 @@ func buildHistoryWhere(f HistoryFilter) (string, []any) {
 		clauses = append(clauses, `UPPER(jav_suffix) LIKE ? ESCAPE '\'`)
 		args = append(args, "%"+escapeLike(suf)+"%")
 	}
+	if qual := strings.TrimSpace(f.Quality); qual != "" {
+		if strings.EqualFold(qual, "unknown") || strings.EqualFold(qual, "none") {
+			clauses = append(clauses, `quality_tier = ''`)
+		} else {
+			clauses = append(clauses, `quality_tier = ? COLLATE NOCASE`)
+			args = append(args, qual)
+		}
+	}
+	if ls := strings.TrimSpace(f.LinkStatus); ls != "" {
+		if strings.EqualFold(ls, "unchecked") || strings.EqualFold(ls, "none") {
+			clauses = append(clauses, `link_status = ''`)
+		} else {
+			clauses = append(clauses, `link_status = ? COLLATE NOCASE`)
+			args = append(args, ls)
+		}
+	}
+	if es := strings.TrimSpace(f.EmbyStatus); es != "" {
+		if strings.EqualFold(es, "unchecked") || strings.EqualFold(es, "none") {
+			clauses = append(clauses, `emby_status = ''`)
+		} else {
+			clauses = append(clauses, `emby_status = ? COLLATE NOCASE`)
+			args = append(args, es)
+		}
+	}
+	if f.SuspectOnly {
+		clauses = append(clauses, `suspect_reason != ''`)
+	}
 
 	if len(clauses) == 0 {
 		return "", args
@@ -1236,23 +1789,30 @@ func buildHistoryWhere(f HistoryFilter) (string, []any) {
 }
 
 // GetLibrarySummary aggregates live (non dry-run) successfully ingested records:
-// top 20 actors, providers, C/U suffix counts and the dashboard totals.
+// top 20 actors, providers, C/U suffix counts, quality tier counts, and dashboard totals.
 func (d *DB) GetLibrarySummary(ctx context.Context) (LibrarySummary, error) {
 	sum := LibrarySummary{
-		Actors:       []NameCount{},
-		Providers:    []NameCount{},
-		SuffixCounts: map[string]int{"C": 0, "U": 0, "UC": 0, "none": 0},
+		Actors:        []NameCount{},
+		Providers:     []NameCount{},
+		SuffixCounts:  map[string]int{"C": 0, "U": 0, "UC": 0, "none": 0},
+		QualityCounts: map[string]int{"4K": 0, "1080p": 0, "720p": 0, "SD": 0, "unknown": 0},
 	}
 
-	stats, err := d.GetDashboardStats(ctx)
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return sum, err
+	}
+	defer d.connMu.RUnlock()
+
+	stats, err := getDashboardStatsLocked(ctx, sqlDB)
 	if err != nil {
 		return sum, err
 	}
 	sum.Totals = stats.Totals
 
-	rows, err := d.sqlDB.QueryContext(
+	rows, err := sqlDB.QueryContext(
 		ctx,
-		`SELECT jav_actors, jav_provider, jav_suffix FROM history WHERE dry_run = 0 AND action = 'ingested'`,
+		`SELECT jav_actors, jav_provider, jav_suffix, quality_tier FROM history WHERE dry_run = 0 AND action = 'ingested'`,
 	)
 	if err != nil {
 		return sum, fmt.Errorf("query library summary: %w", err)
@@ -1262,8 +1822,8 @@ func (d *DB) GetLibrarySummary(ctx context.Context) (LibrarySummary, error) {
 	actorCounts := map[string]int{}
 	providerCounts := map[string]int{}
 	for rows.Next() {
-		var actorsJSON, provider, suffix string
-		if err := rows.Scan(&actorsJSON, &provider, &suffix); err != nil {
+		var actorsJSON, provider, suffix, qualityTier string
+		if err := rows.Scan(&actorsJSON, &provider, &suffix, &qualityTier); err != nil {
 			return sum, fmt.Errorf("scan library summary: %w", err)
 		}
 		seen := map[string]struct{}{}
@@ -1294,6 +1854,22 @@ func (d *DB) GetLibrarySummary(ctx context.Context) (LibrarySummary, error) {
 			sum.SuffixCounts["UC"]++
 		case !hasC && !hasU:
 			sum.SuffixCounts["none"]++
+		}
+
+		qt := strings.TrimSpace(qualityTier)
+		switch strings.ToUpper(qt) {
+		case "":
+			sum.QualityCounts["unknown"]++
+		case "4K":
+			sum.QualityCounts["4K"]++
+		case "1080P":
+			sum.QualityCounts["1080p"]++
+		case "720P":
+			sum.QualityCounts["720p"]++
+		case "SD":
+			sum.QualityCounts["SD"]++
+		default:
+			sum.QualityCounts[qt]++
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -1386,4 +1962,390 @@ func (d *DB) ensureColumn(ctx context.Context, table, colName, colDef string) er
 
 	_, err = d.sqlDB.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, colName, colDef))
 	return err
+}
+
+// --- Safe SQLite Backup & Restore ---
+
+// BackupDir returns the directory used to store database backups, or "" for in-memory DBs.
+func (d *DB) BackupDir() string {
+	if d == nil || d.path == ":memory:" || strings.TrimSpace(d.dataDir) == "" {
+		return ""
+	}
+	return filepath.Join(d.dataDir, "backups")
+}
+
+// ValidateBackupName strictly validates backup filenames to prevent path traversal or invalid names.
+func ValidateBackupName(name string) error {
+	if !backupNameRegex.MatchString(name) {
+		return fmt.Errorf("无效的备份文件名: %q", name)
+	}
+	return nil
+}
+
+// BackupFilePath validates name and returns its full path inside BackupDir.
+func (d *DB) BackupFilePath(name string) (string, error) {
+	if err := ValidateBackupName(name); err != nil {
+		return "", err
+	}
+	dir := d.BackupDir()
+	if dir == "" {
+		return "", errors.New("内存数据库不支持备份操作")
+	}
+	return filepath.Join(dir, name), nil
+}
+
+// CreateBackup creates a consistent point-in-time SQLite snapshot using VACUUM INTO
+// followed by an atomic rename into BackupDir.
+func (d *DB) CreateBackup(ctx context.Context, tag string) (BackupInfo, error) {
+	var info BackupInfo
+	dir := d.BackupDir()
+	if dir == "" {
+		return info, errors.New("内存数据库不支持备份操作")
+	}
+
+	d.backupMu.Lock()
+	defer d.backupMu.Unlock()
+
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return info, fmt.Errorf("创建备份目录失败: %w", err)
+	}
+
+	now := time.Now()
+	cleanTag := sanitizeBackupTag(tag)
+	baseStamp := now.Format("20060102-150405")
+
+	name := buildUniqueBackupName(dir, baseStamp, cleanTag)
+	if err := ValidateBackupName(name); err != nil {
+		return info, err
+	}
+	finalPath := filepath.Join(dir, name)
+	tmpPath := filepath.Join(dir, fmt.Sprintf(".tmp-%s-%d.db", baseStamp, now.UnixNano()))
+	_ = os.Remove(tmpPath)
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return info, err
+	}
+	_, execErr := sqlDB.ExecContext(ctx, `VACUUM INTO ?`, tmpPath)
+	d.connMu.RUnlock()
+	if execErr != nil {
+		_ = os.Remove(tmpPath)
+		return info, fmt.Errorf("执行 SQLite VACUUM INTO 备份失败: %w", execErr)
+	}
+
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return info, fmt.Errorf("写入备份文件失败: %w", err)
+	}
+
+	st, err := os.Stat(finalPath)
+	if err != nil {
+		return info, fmt.Errorf("读取备份文件信息失败: %w", err)
+	}
+	return BackupInfo{
+		Name:      name,
+		Size:      st.Size(),
+		CreatedAt: st.ModTime().Unix(),
+	}, nil
+}
+
+// ListBackups lists valid backup files in BackupDir ordered newest-first.
+func (d *DB) ListBackups() ([]BackupInfo, error) {
+	dir := d.BackupDir()
+	if dir == "" {
+		return []BackupInfo{}, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []BackupInfo{}, nil
+		}
+		return nil, fmt.Errorf("读取备份目录失败: %w", err)
+	}
+
+	type backupEntry struct {
+		info    BackupInfo
+		modTime time.Time
+	}
+	items := make([]backupEntry, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if ValidateBackupName(name) != nil {
+			continue
+		}
+		st, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		items = append(items, backupEntry{
+			info: BackupInfo{
+				Name:      name,
+				Size:      st.Size(),
+				CreatedAt: st.ModTime().Unix(),
+			},
+			modTime: st.ModTime(),
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].modTime.Equal(items[j].modTime) {
+			return items[i].modTime.After(items[j].modTime)
+		}
+		return strings.TrimSuffix(items[i].info.Name, ".db") > strings.TrimSuffix(items[j].info.Name, ".db")
+	})
+	list := make([]BackupInfo, len(items))
+	for i, it := range items {
+		list[i] = it.info
+	}
+	return list, nil
+}
+
+// PruneBackups retains the newest `keep` regular backups while preserving at least
+// the latest pre-restore safety backup.
+func (d *DB) PruneBackups(keep int) error {
+	if keep < 1 {
+		keep = 1
+	}
+	dir := d.BackupDir()
+	if dir == "" {
+		return nil
+	}
+
+	d.backupMu.Lock()
+	defer d.backupMu.Unlock()
+
+	backups, err := d.ListBackups()
+	if err != nil {
+		return err
+	}
+
+	regular := make([]BackupInfo, 0, len(backups))
+	preRestore := make([]BackupInfo, 0, len(backups))
+	for _, b := range backups {
+		if isPreRestoreBackup(b.Name) {
+			preRestore = append(preRestore, b)
+		} else {
+			regular = append(regular, b)
+		}
+	}
+
+	var firstErr error
+	for i := keep; i < len(regular); i++ {
+		if err := os.Remove(filepath.Join(dir, regular[i].Name)); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+			firstErr = fmt.Errorf("清理旧备份 %s 失败: %w", regular[i].Name, err)
+		}
+	}
+	for i := 1; i < len(preRestore); i++ {
+		if err := os.Remove(filepath.Join(dir, preRestore[i].Name)); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+			firstErr = fmt.Errorf("清理旧恢复前备份 %s 失败: %w", preRestore[i].Name, err)
+		}
+	}
+	return firstErr
+}
+
+// DeleteBackup validates and deletes a backup file from BackupDir.
+func (d *DB) DeleteBackup(name string) error {
+	targetPath, err := d.BackupFilePath(name)
+	if err != nil {
+		return err
+	}
+
+	d.backupMu.Lock()
+	defer d.backupMu.Unlock()
+
+	if err := os.Remove(targetPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("备份文件不存在 (%s): %w", name, err)
+		}
+		return fmt.Errorf("删除备份文件 %s 失败: %w", name, err)
+	}
+	return nil
+}
+
+// ReplaceFromFile safely validates srcPath, takes a pre-restore safety backup, swaps the
+// underlying SQLite file under write lock, removes stale -wal/-shm files, reopens the
+// connection pool, and re-runs schema initialization/migrations.
+func (d *DB) ReplaceFromFile(ctx context.Context, srcPath string) error {
+	if d == nil || d.path == ":memory:" || strings.TrimSpace(d.dataDir) == "" {
+		return errors.New("内存数据库不支持恢复操作")
+	}
+	srcPath = strings.TrimSpace(srcPath)
+	if srcPath == "" {
+		return errors.New("未指定待恢复的数据库文件路径")
+	}
+	if absSrc, err1 := filepath.Abs(srcPath); err1 == nil {
+		if absDst, err2 := filepath.Abs(d.path); err2 == nil && strings.EqualFold(absSrc, absDst) {
+			return errors.New("不能使用当前活动数据库文件覆盖自身")
+		}
+	}
+
+	if err := validateSQLiteBackupFile(ctx, srcPath); err != nil {
+		return err
+	}
+
+	if _, err := d.CreateBackup(ctx, "pre-restore"); err != nil {
+		return fmt.Errorf("恢复前创建自动备份失败: %w", err)
+	}
+
+	tmpTarget := filepath.Join(filepath.Dir(d.path), fmt.Sprintf(".restore-%d.db.tmp", time.Now().UnixNano()))
+	if err := copyFileSynced(srcPath, tmpTarget); err != nil {
+		_ = os.Remove(tmpTarget)
+		return fmt.Errorf("准备恢复临时文件失败: %w", err)
+	}
+
+	d.connMu.Lock()
+	defer d.connMu.Unlock()
+
+	if d.sqlDB != nil {
+		if err := d.sqlDB.Close(); err != nil {
+			_ = os.Remove(tmpTarget)
+			return fmt.Errorf("关闭当前数据库连接失败: %w", err)
+		}
+		d.sqlDB = nil
+	}
+
+	_ = os.Remove(d.path + "-wal")
+	_ = os.Remove(d.path + "-shm")
+
+	if err := os.Rename(tmpTarget, d.path); err != nil {
+		_ = os.Remove(tmpTarget)
+		// Best-effort reopen of the existing database so the instance stays usable.
+		if reopened, openErr := openSingleConnSQLite(d.path); openErr == nil {
+			d.sqlDB = reopened
+			_ = d.init(ctx)
+		}
+		return fmt.Errorf("替换数据库文件失败: %w", err)
+	}
+
+	newSQLDB, err := openSingleConnSQLite(d.path)
+	if err != nil {
+		return fmt.Errorf("重新打开恢复后的数据库失败: %w", err)
+	}
+	d.sqlDB = newSQLDB
+
+	if err := d.init(ctx); err != nil {
+		_ = d.sqlDB.Close()
+		d.sqlDB = nil
+		return fmt.Errorf("初始化恢复后的数据库架构失败: %w", err)
+	}
+	return nil
+}
+
+func openSingleConnSQLite(dsn string) (*sql.DB, error) {
+	sqlDB, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	sqlDB.SetMaxOpenConns(1)
+	sqlDB.SetMaxIdleConns(1)
+	return sqlDB, nil
+}
+
+func validateSQLiteBackupFile(ctx context.Context, srcPath string) error {
+	st, err := os.Stat(srcPath)
+	if err != nil {
+		return fmt.Errorf("无法读取待恢复文件: %w", err)
+	}
+	if st.IsDir() || st.Size() < int64(len(sqliteHeaderMagic)) {
+		return errors.New("备份文件无效或已损坏")
+	}
+
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return fmt.Errorf("无法打开待恢复文件: %w", err)
+	}
+	header := make([]byte, len(sqliteHeaderMagic))
+	n, readErr := io.ReadFull(f, header)
+	_ = f.Close()
+	if readErr != nil || n != len(sqliteHeaderMagic) || string(header) != sqliteHeaderMagic {
+		return errors.New("文件不是有效的 SQLite 3 数据库")
+	}
+
+	tmpDB, err := openSingleConnSQLite(srcPath)
+	if err != nil {
+		return fmt.Errorf("无法加载待恢复 SQLite 文件: %w", err)
+	}
+	defer tmpDB.Close()
+
+	var checkRes string
+	if err := tmpDB.QueryRowContext(ctx, `PRAGMA quick_check;`).Scan(&checkRes); err != nil {
+		return fmt.Errorf("数据库完整性校验失败: %w", err)
+	}
+	if !strings.EqualFold(strings.TrimSpace(checkRes), "ok") {
+		return fmt.Errorf("数据库完整性校验未通过: %s", checkRes)
+	}
+
+	for _, tbl := range []string{"kv", "history", "review_queue"} {
+		var found string
+		err := tmpDB.QueryRowContext(
+			ctx,
+			`SELECT name FROM sqlite_master WHERE type='table' AND name = ?`,
+			tbl,
+		).Scan(&found)
+		if err != nil || found != tbl {
+			return fmt.Errorf("待恢复数据库缺少必要数据表: %s", tbl)
+		}
+	}
+	return nil
+}
+
+func copyFileSynced(srcPath, dstPath string) error {
+	in, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+func sanitizeBackupTag(tag string) string {
+	s := strings.ToLower(strings.TrimSpace(tag))
+	if s == "" {
+		return ""
+	}
+	s = backupTagRegex.ReplaceAllString(s, "-")
+	s = strings.Trim(s, "-_")
+	if len(s) > 32 {
+		s = strings.TrimRight(s[:32], "-_")
+	}
+	return s
+}
+
+func buildUniqueBackupName(dir, baseStamp, cleanTag string) string {
+	candidate := func(seq int) string {
+		suffix := ""
+		if cleanTag != "" {
+			suffix = "-" + cleanTag
+		}
+		if seq > 0 {
+			suffix += fmt.Sprintf("-%02d", seq)
+		}
+		return fmt.Sprintf("kurakeep-%s%s.db", baseStamp, suffix)
+	}
+	for seq := 0; seq < 1000; seq++ {
+		name := candidate(seq)
+		if _, err := os.Stat(filepath.Join(dir, name)); errors.Is(err, os.ErrNotExist) {
+			return name
+		}
+	}
+	return candidate(int(time.Now().UnixNano() % 100000))
+}
+
+func isPreRestoreBackup(name string) bool {
+	return strings.Contains(name, "-pre-restore")
 }

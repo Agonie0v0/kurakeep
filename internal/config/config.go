@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"slices"
 	"strings"
 )
@@ -16,6 +17,9 @@ const (
 	CoverModeLocalStrm = "local_strm"
 	CoverModeCloud     = "cloud"
 	CoverModeBoth      = "both"
+
+	BlockedPolicyReview = "review"
+	BlockedPolicySkip   = "skip"
 )
 
 // AppConfig defines the shared application configuration persisted in SQLite
@@ -38,6 +42,10 @@ type AppConfig struct {
 	Ai       AiConfig       `json:"ai"`
 	Words    WordsConfig    `json:"words"`
 	Cover    CoverConfig    `json:"cover"`
+	Backup   BackupConfig   `json:"backup"`
+	Notify   NotifyConfig   `json:"notify"`
+	Emby     EmbyConfig     `json:"emby"`
+	DeadLink DeadLinkConfig `json:"deadlink"`
 }
 
 // MetaTubeConfig configures the MetaTube metadata scraping service.
@@ -68,15 +76,19 @@ type JavConfig struct {
 
 // EngineConfig configures scan, rate-limiting, and scheduler behavior.
 type EngineConfig struct {
-	DryRun           bool `json:"dry_run"`
-	SchedulerEnabled bool `json:"scheduler_enabled"`
-	PollSeconds      int  `json:"poll_seconds"`
-	MinVideoMB       int  `json:"min_video_mb"`
-	OpDelayMinSec    int  `json:"op_delay_min_sec"`
-	OpDelayMaxSec    int  `json:"op_delay_max_sec"`
-	MaxOpsPerRun     int  `json:"max_ops_per_run"`
-	MaxItemsPerRun   int  `json:"max_items_per_run"`
-	SettleMinutes    int  `json:"settle_minutes"`
+	DryRun               bool    `json:"dry_run"`
+	SchedulerEnabled     bool    `json:"scheduler_enabled"`
+	PollSeconds          int     `json:"poll_seconds"`
+	MinVideoMB           int     `json:"min_video_mb"`
+	OpDelayMinSec        int     `json:"op_delay_min_sec"`
+	OpDelayMaxSec        int     `json:"op_delay_max_sec"`
+	MaxOpsPerRun         int     `json:"max_ops_per_run"`
+	MaxItemsPerRun       int     `json:"max_items_per_run"`
+	SettleMinutes        int     `json:"settle_minutes"`
+	BlockedSourcePolicy  string  `json:"blocked_source_policy"`
+	DuplicateIntercept   bool    `json:"duplicate_intercept"`
+	CrossRunBackoff      bool    `json:"cross_run_backoff"`
+	BackoffMaxMultiplier float64 `json:"backoff_max_multiplier"`
 }
 
 // AiConfig configures optional OpenAI-compatible AI fallback assistance.
@@ -90,9 +102,11 @@ type AiConfig struct {
 
 // WordsConfig stores custom cleaning word lists for CN titles.
 type WordsConfig struct {
-	AdWords      []string `json:"ad_words"`
-	BracketHints []string `json:"bracket_hints"`
-	TechTokens   []string `json:"tech_tokens"`
+	AdWords             []string `json:"ad_words"`
+	BracketHints        []string `json:"bracket_hints"`
+	TechTokens          []string `json:"tech_tokens"`
+	NormalizeSimplified bool     `json:"normalize_simplified"`
+	BlockedSources      []string `json:"blocked_sources"`
 }
 
 // CoverConfig configures automatic cover extraction and delivery for CN media.
@@ -106,6 +120,60 @@ type CoverConfig struct {
 	GenerateFanart     bool   `json:"generate_fanart"`
 	Cd2HttpBaseURL     string `json:"cd2_http_base_url"`
 	LocalMountPrefix   string `json:"local_mount_prefix"`
+	GenerateNfo        bool   `json:"generate_nfo"`
+	AntiFakeEnabled    bool   `json:"anti_fake_enabled"`
+}
+
+// BackupConfig configures scheduled SQLite database backups and retention.
+type BackupConfig struct {
+	Enabled   bool `json:"enabled"`
+	Hour      int  `json:"hour"`
+	KeepCount int  `json:"keep_count"`
+}
+
+// NotifyConfig configures outbound notifications (Telegram, Bark, Webhook) and Telegram polling.
+type NotifyConfig struct {
+	Enabled                bool     `json:"enabled"`
+	NotifyOnSuccess        bool     `json:"notify_on_success"`
+	NotifyOnError          bool     `json:"notify_on_error"`
+	SkipEmptyRun           bool     `json:"skip_empty_run"`
+	SkipDryRun             bool     `json:"skip_dry_run"`
+	ProxyURL               string   `json:"proxy_url"`
+	TelegramEnabled        bool     `json:"telegram_enabled"`
+	TelegramBotToken       string   `json:"telegram_bot_token"`
+	TelegramChatID         string   `json:"telegram_chat_id"`
+	TelegramBaseURL        string   `json:"telegram_base_url"`
+	TelegramPollingEnabled bool     `json:"telegram_polling_enabled"`
+	TelegramAllowedChatIDs []string `json:"telegram_allowed_chat_ids"`
+	BarkEnabled            bool     `json:"bark_enabled"`
+	BarkURL                string   `json:"bark_url"`
+	BarkKey                string   `json:"bark_key"`
+	WebhookEnabled         bool     `json:"webhook_enabled"`
+	WebhookURL             string   `json:"webhook_url"`
+	WebhookSecret          string   `json:"webhook_secret"`
+}
+
+// PathMapping maps a cloud storage path prefix to an Emby visible path prefix.
+type PathMapping struct {
+	CloudPrefix string `json:"cloud_prefix"`
+	EmbyPrefix  string `json:"emby_prefix"`
+}
+
+// EmbyConfig configures Emby server refresh and visibility verification.
+type EmbyConfig struct {
+	Enabled         bool          `json:"enabled"`
+	BaseURL         string        `json:"base_url"`
+	APIKey          string        `json:"api_key"`
+	PathMappings    []PathMapping `json:"path_mappings"`
+	RefreshDelaySec int           `json:"refresh_delay_sec"`
+	VerifyDelayMin  int           `json:"verify_delay_min"`
+}
+
+// DeadLinkConfig configures periodic library dead-link verification.
+type DeadLinkConfig struct {
+	Enabled      bool `json:"enabled"`
+	IntervalDays int  `json:"interval_days"`
+	BatchLimit   int  `json:"batch_limit"`
 }
 
 // PublicAppConfig is the API-safe configuration view with all secrets masked.
@@ -127,6 +195,10 @@ type PublicAppConfig struct {
 	Ai               PublicAiConfig       `json:"ai"`
 	Words            WordsConfig          `json:"words"`
 	Cover            CoverConfig          `json:"cover"`
+	Backup           BackupConfig         `json:"backup"`
+	Notify           PublicNotifyConfig   `json:"notify"`
+	Emby             PublicEmbyConfig     `json:"emby"`
+	DeadLink         DeadLinkConfig       `json:"deadlink"`
 }
 
 // PublicMetaTubeConfig is the API-safe view of MetaTubeConfig.
@@ -152,6 +224,42 @@ type PublicAiConfig struct {
 	AssistJavNumber bool   `json:"assist_jav_number"`
 }
 
+// PublicNotifyConfig is the API-safe view of NotifyConfig with secrets masked.
+type PublicNotifyConfig struct {
+	Enabled                bool     `json:"enabled"`
+	NotifyOnSuccess        bool     `json:"notify_on_success"`
+	NotifyOnError          bool     `json:"notify_on_error"`
+	SkipEmptyRun           bool     `json:"skip_empty_run"`
+	SkipDryRun             bool     `json:"skip_dry_run"`
+	ProxyURL               string   `json:"proxy_url"`
+	TelegramEnabled        bool     `json:"telegram_enabled"`
+	TelegramBotTokenSet    bool     `json:"telegram_bot_token_set"`
+	TelegramBotTokenMasked string   `json:"telegram_bot_token_masked"`
+	TelegramChatID         string   `json:"telegram_chat_id"`
+	TelegramBaseURL        string   `json:"telegram_base_url"`
+	TelegramPollingEnabled bool     `json:"telegram_polling_enabled"`
+	TelegramAllowedChatIDs []string `json:"telegram_allowed_chat_ids"`
+	BarkEnabled            bool     `json:"bark_enabled"`
+	BarkURL                string   `json:"bark_url"`
+	BarkKeySet             bool     `json:"bark_key_set"`
+	BarkKeyMasked          string   `json:"bark_key_masked"`
+	WebhookEnabled         bool     `json:"webhook_enabled"`
+	WebhookURL             string   `json:"webhook_url"`
+	WebhookSecretSet       bool     `json:"webhook_secret_set"`
+	WebhookSecretMasked    string   `json:"webhook_secret_masked"`
+}
+
+// PublicEmbyConfig is the API-safe view of EmbyConfig with APIKey masked.
+type PublicEmbyConfig struct {
+	Enabled         bool          `json:"enabled"`
+	BaseURL         string        `json:"base_url"`
+	APIKeySet       bool          `json:"api_key_set"`
+	APIKeyMasked    string        `json:"api_key_masked"`
+	PathMappings    []PathMapping `json:"path_mappings"`
+	RefreshDelaySec int           `json:"refresh_delay_sec"`
+	VerifyDelayMin  int           `json:"verify_delay_min"`
+}
+
 // AppConfigPatch represents a partial update payload for AppConfig.
 // Nil pointer fields leave existing values untouched; empty secret strings do not overwrite.
 type AppConfigPatch struct {
@@ -170,6 +278,10 @@ type AppConfigPatch struct {
 	Ai         *AiConfigPatch       `json:"ai"`
 	Words      *WordsConfigPatch    `json:"words"`
 	Cover      *CoverConfigPatch    `json:"cover"`
+	Backup     *BackupConfigPatch   `json:"backup"`
+	Notify     *NotifyConfigPatch   `json:"notify"`
+	Emby       *EmbyConfigPatch     `json:"emby"`
+	DeadLink   *DeadLinkConfigPatch `json:"deadlink"`
 }
 
 // MetaTubeConfigPatch represents a partial update payload for MetaTubeConfig.
@@ -200,15 +312,19 @@ type JavConfigPatch struct {
 
 // EngineConfigPatch represents a partial update payload for EngineConfig.
 type EngineConfigPatch struct {
-	DryRun           *bool `json:"dry_run"`
-	SchedulerEnabled *bool `json:"scheduler_enabled"`
-	PollSeconds      *int  `json:"poll_seconds"`
-	MinVideoMB       *int  `json:"min_video_mb"`
-	OpDelayMinSec    *int  `json:"op_delay_min_sec"`
-	OpDelayMaxSec    *int  `json:"op_delay_max_sec"`
-	MaxOpsPerRun     *int  `json:"max_ops_per_run"`
-	MaxItemsPerRun   *int  `json:"max_items_per_run"`
-	SettleMinutes    *int  `json:"settle_minutes"`
+	DryRun               *bool    `json:"dry_run"`
+	SchedulerEnabled     *bool    `json:"scheduler_enabled"`
+	PollSeconds          *int     `json:"poll_seconds"`
+	MinVideoMB           *int     `json:"min_video_mb"`
+	OpDelayMinSec        *int     `json:"op_delay_min_sec"`
+	OpDelayMaxSec        *int     `json:"op_delay_max_sec"`
+	MaxOpsPerRun         *int     `json:"max_ops_per_run"`
+	MaxItemsPerRun       *int     `json:"max_items_per_run"`
+	SettleMinutes        *int     `json:"settle_minutes"`
+	BlockedSourcePolicy  *string  `json:"blocked_source_policy"`
+	DuplicateIntercept   *bool    `json:"duplicate_intercept"`
+	CrossRunBackoff      *bool    `json:"cross_run_backoff"`
+	BackoffMaxMultiplier *float64 `json:"backoff_max_multiplier"`
 }
 
 // AiConfigPatch represents a partial update payload for AiConfig.
@@ -222,9 +338,11 @@ type AiConfigPatch struct {
 
 // WordsConfigPatch represents a partial update payload for WordsConfig.
 type WordsConfigPatch struct {
-	AdWords      *[]string `json:"ad_words"`
-	BracketHints *[]string `json:"bracket_hints"`
-	TechTokens   *[]string `json:"tech_tokens"`
+	AdWords             *[]string `json:"ad_words"`
+	BracketHints        *[]string `json:"bracket_hints"`
+	TechTokens          *[]string `json:"tech_tokens"`
+	NormalizeSimplified *bool     `json:"normalize_simplified"`
+	BlockedSources      *[]string `json:"blocked_sources"`
 }
 
 // CoverConfigPatch represents a partial update payload for CoverConfig.
@@ -238,6 +356,54 @@ type CoverConfigPatch struct {
 	GenerateFanart     *bool   `json:"generate_fanart"`
 	Cd2HttpBaseURL     *string `json:"cd2_http_base_url"`
 	LocalMountPrefix   *string `json:"local_mount_prefix"`
+	GenerateNfo        *bool   `json:"generate_nfo"`
+	AntiFakeEnabled    *bool   `json:"anti_fake_enabled"`
+}
+
+// BackupConfigPatch represents a partial update payload for BackupConfig.
+type BackupConfigPatch struct {
+	Enabled   *bool `json:"enabled"`
+	Hour      *int  `json:"hour"`
+	KeepCount *int  `json:"keep_count"`
+}
+
+// NotifyConfigPatch represents a partial update payload for NotifyConfig.
+type NotifyConfigPatch struct {
+	Enabled                *bool     `json:"enabled"`
+	NotifyOnSuccess        *bool     `json:"notify_on_success"`
+	NotifyOnError          *bool     `json:"notify_on_error"`
+	SkipEmptyRun           *bool     `json:"skip_empty_run"`
+	SkipDryRun             *bool     `json:"skip_dry_run"`
+	ProxyURL               *string   `json:"proxy_url"`
+	TelegramEnabled        *bool     `json:"telegram_enabled"`
+	TelegramBotToken       *string   `json:"telegram_bot_token"`
+	TelegramChatID         *string   `json:"telegram_chat_id"`
+	TelegramBaseURL        *string   `json:"telegram_base_url"`
+	TelegramPollingEnabled *bool     `json:"telegram_polling_enabled"`
+	TelegramAllowedChatIDs *[]string `json:"telegram_allowed_chat_ids"`
+	BarkEnabled            *bool     `json:"bark_enabled"`
+	BarkURL                *string   `json:"bark_url"`
+	BarkKey                *string   `json:"bark_key"`
+	WebhookEnabled         *bool     `json:"webhook_enabled"`
+	WebhookURL             *string   `json:"webhook_url"`
+	WebhookSecret          *string   `json:"webhook_secret"`
+}
+
+// EmbyConfigPatch represents a partial update payload for EmbyConfig.
+type EmbyConfigPatch struct {
+	Enabled         *bool          `json:"enabled"`
+	BaseURL         *string        `json:"base_url"`
+	APIKey          *string        `json:"api_key"`
+	PathMappings    *[]PathMapping `json:"path_mappings"`
+	RefreshDelaySec *int           `json:"refresh_delay_sec"`
+	VerifyDelayMin  *int           `json:"verify_delay_min"`
+}
+
+// DeadLinkConfigPatch represents a partial update payload for DeadLinkConfig.
+type DeadLinkConfigPatch struct {
+	Enabled      *bool `json:"enabled"`
+	IntervalDays *int  `json:"interval_days"`
+	BatchLimit   *int  `json:"batch_limit"`
 }
 
 var defaultProviderPriority = []string{
@@ -271,13 +437,15 @@ func DefaultWords() WordsConfig {
 	bracketHints = append(bracketHints, defaultAdWords...)
 	bracketHints = append(bracketHints, defaultBracketExtraHints...)
 	return WordsConfig{
-		AdWords:      slices.Clone(defaultAdWords),
-		BracketHints: bracketHints,
-		TechTokens:   slices.Clone(defaultTechTokens),
+		AdWords:             slices.Clone(defaultAdWords),
+		BracketHints:        bracketHints,
+		TechTokens:          slices.Clone(defaultTechTokens),
+		NormalizeSimplified: true,
+		BlockedSources:      []string{},
 	}
 }
 
-// DefaultConfig returns a complete AppConfig populated with v2 defaults.
+// DefaultConfig returns a complete AppConfig populated with defaults.
 func DefaultConfig() AppConfig {
 	return AppConfig{
 		Backend: BackendCD2,
@@ -303,15 +471,19 @@ func DefaultConfig() AppConfig {
 			KeepUncensoredSuffix: true,
 		},
 		Engine: EngineConfig{
-			DryRun:           true,
-			SchedulerEnabled: false,
-			PollSeconds:      1800,
-			MinVideoMB:       50,
-			OpDelayMinSec:    3,
-			OpDelayMaxSec:    8,
-			MaxOpsPerRun:     60,
-			MaxItemsPerRun:   20,
-			SettleMinutes:    10,
+			DryRun:               true,
+			SchedulerEnabled:     false,
+			PollSeconds:          1800,
+			MinVideoMB:           50,
+			OpDelayMinSec:        3,
+			OpDelayMaxSec:        8,
+			MaxOpsPerRun:         60,
+			MaxItemsPerRun:       20,
+			SettleMinutes:        10,
+			BlockedSourcePolicy:  BlockedPolicyReview,
+			DuplicateIntercept:   false,
+			CrossRunBackoff:      false,
+			BackoffMaxMultiplier: 3.0,
 		},
 		Words: DefaultWords(),
 		Cover: CoverConfig{
@@ -321,6 +493,35 @@ func DefaultConfig() AppConfig {
 			CaptureEnabled:     true,
 			CapturePercents:    []int{15, 30, 50},
 			GenerateFanart:     true,
+			GenerateNfo:        false,
+			AntiFakeEnabled:    false,
+		},
+		Backup: BackupConfig{
+			Enabled:   false,
+			Hour:      3,
+			KeepCount: 7,
+		},
+		Notify: NotifyConfig{
+			Enabled:                false,
+			NotifyOnSuccess:        true,
+			NotifyOnError:          true,
+			SkipEmptyRun:           true,
+			SkipDryRun:             true,
+			TelegramBaseURL:        "https://api.telegram.org",
+			TelegramPollingEnabled: false,
+			TelegramAllowedChatIDs: []string{},
+			BarkURL:                "https://api.day.app",
+		},
+		Emby: EmbyConfig{
+			Enabled:         false,
+			PathMappings:    []PathMapping{},
+			RefreshDelaySec: 30,
+			VerifyDelayMin:  5,
+		},
+		DeadLink: DeadLinkConfig{
+			Enabled:      false,
+			IntervalDays: 7,
+			BatchLimit:   50,
 		},
 	}
 }
@@ -353,9 +554,32 @@ func (c AppConfig) Clone() AppConfig {
 	if c.Words.TechTokens != nil {
 		out.Words.TechTokens = slices.Clone(c.Words.TechTokens)
 	}
+	if c.Words.BlockedSources != nil {
+		out.Words.BlockedSources = slices.Clone(c.Words.BlockedSources)
+	}
 	if c.Cover.CapturePercents != nil {
 		out.Cover.CapturePercents = slices.Clone(c.Cover.CapturePercents)
 	}
+	if c.Notify.TelegramAllowedChatIDs != nil {
+		out.Notify.TelegramAllowedChatIDs = slices.Clone(c.Notify.TelegramAllowedChatIDs)
+	}
+	if c.Emby.PathMappings != nil {
+		out.Emby.PathMappings = slices.Clone(c.Emby.PathMappings)
+	}
+	return out
+}
+
+// RedactedCopy returns a deep copy of AppConfig with all credential/secret fields cleared.
+func (c AppConfig) RedactedCopy() AppConfig {
+	out := c.Clone()
+	out.Cd2Token = ""
+	out.Cookies115 = ""
+	out.MetaTube.Token = ""
+	out.Ai.APIKey = ""
+	out.Notify.TelegramBotToken = ""
+	out.Notify.BarkKey = ""
+	out.Notify.WebhookSecret = ""
+	out.Emby.APIKey = ""
 	return out
 }
 
@@ -445,6 +669,19 @@ func (c *AppConfig) Normalize() {
 	if c.Engine.SettleMinutes <= 0 {
 		c.Engine.SettleMinutes = 10
 	}
+	c.Engine.BlockedSourcePolicy = strings.ToLower(strings.TrimSpace(c.Engine.BlockedSourcePolicy))
+	switch c.Engine.BlockedSourcePolicy {
+	case BlockedPolicyReview, BlockedPolicySkip:
+	default:
+		c.Engine.BlockedSourcePolicy = BlockedPolicyReview
+	}
+	if c.Engine.BackoffMaxMultiplier <= 0 || math.IsNaN(c.Engine.BackoffMaxMultiplier) {
+		c.Engine.BackoffMaxMultiplier = 3.0
+	} else if c.Engine.BackoffMaxMultiplier < 1.0 {
+		c.Engine.BackoffMaxMultiplier = 1.0
+	} else if c.Engine.BackoffMaxMultiplier > 8.0 {
+		c.Engine.BackoffMaxMultiplier = 8.0
+	}
 
 	c.Ai.BaseURL = strings.TrimRight(strings.TrimSpace(c.Ai.BaseURL), "/")
 	c.Ai.APIKey = strings.TrimSpace(c.Ai.APIKey)
@@ -466,6 +703,11 @@ func (c *AppConfig) Normalize() {
 	} else {
 		c.Words.TechTokens = cleanStringSlice(c.Words.TechTokens)
 	}
+	if c.Words.BlockedSources == nil {
+		c.Words.BlockedSources = []string{}
+	} else {
+		c.Words.BlockedSources = cleanStringSlice(c.Words.BlockedSources)
+	}
 
 	c.Cover.Mode = strings.ToLower(strings.TrimSpace(c.Cover.Mode))
 	switch c.Cover.Mode {
@@ -477,6 +719,64 @@ func (c *AppConfig) Normalize() {
 	c.Cover.Cd2HttpBaseURL = strings.TrimRight(strings.TrimSpace(c.Cover.Cd2HttpBaseURL), "/")
 	c.Cover.LocalMountPrefix = strings.TrimSpace(c.Cover.LocalMountPrefix)
 	c.Cover.CapturePercents = normalizePercents(c.Cover.CapturePercents)
+
+	if c.Backup.Hour < 0 {
+		c.Backup.Hour = 0
+	} else if c.Backup.Hour > 23 {
+		c.Backup.Hour = 23
+	}
+	if c.Backup.KeepCount <= 0 {
+		c.Backup.KeepCount = 7
+	} else if c.Backup.KeepCount > 60 {
+		c.Backup.KeepCount = 60
+	}
+
+	c.Notify.ProxyURL = strings.TrimSpace(c.Notify.ProxyURL)
+	c.Notify.TelegramBotToken = strings.TrimSpace(c.Notify.TelegramBotToken)
+	c.Notify.TelegramChatID = strings.TrimSpace(c.Notify.TelegramChatID)
+	c.Notify.TelegramBaseURL = strings.TrimRight(strings.TrimSpace(c.Notify.TelegramBaseURL), "/")
+	if c.Notify.TelegramBaseURL == "" {
+		c.Notify.TelegramBaseURL = "https://api.telegram.org"
+	}
+	if c.Notify.TelegramAllowedChatIDs == nil {
+		c.Notify.TelegramAllowedChatIDs = []string{}
+	} else {
+		c.Notify.TelegramAllowedChatIDs = cleanStringSlice(c.Notify.TelegramAllowedChatIDs)
+	}
+	c.Notify.BarkURL = strings.TrimRight(strings.TrimSpace(c.Notify.BarkURL), "/")
+	if c.Notify.BarkURL == "" {
+		c.Notify.BarkURL = "https://api.day.app"
+	}
+	c.Notify.BarkKey = strings.TrimSpace(c.Notify.BarkKey)
+	c.Notify.WebhookURL = strings.TrimSpace(c.Notify.WebhookURL)
+	c.Notify.WebhookSecret = strings.TrimSpace(c.Notify.WebhookSecret)
+
+	c.Emby.BaseURL = strings.TrimRight(strings.TrimSpace(c.Emby.BaseURL), "/")
+	c.Emby.APIKey = strings.TrimSpace(c.Emby.APIKey)
+	c.Emby.PathMappings = cleanPathMappings(c.Emby.PathMappings)
+	if c.Emby.RefreshDelaySec < 0 {
+		c.Emby.RefreshDelaySec = 0
+	} else if c.Emby.RefreshDelaySec > 600 {
+		c.Emby.RefreshDelaySec = 600
+	}
+	if c.Emby.VerifyDelayMin <= 0 {
+		c.Emby.VerifyDelayMin = 5
+	} else if c.Emby.VerifyDelayMin > 120 {
+		c.Emby.VerifyDelayMin = 120
+	}
+
+	if c.DeadLink.IntervalDays <= 0 {
+		c.DeadLink.IntervalDays = 7
+	} else if c.DeadLink.IntervalDays > 90 {
+		c.DeadLink.IntervalDays = 90
+	}
+	if c.DeadLink.BatchLimit <= 0 {
+		c.DeadLink.BatchLimit = 50
+	} else if c.DeadLink.BatchLimit < 5 {
+		c.DeadLink.BatchLimit = 5
+	} else if c.DeadLink.BatchLimit > 500 {
+		c.DeadLink.BatchLimit = 500
+	}
 }
 
 // Configured reports whether backend credentials and at least one inbox->library route are set.
@@ -510,6 +810,15 @@ func (c AppConfig) Configured() bool {
 // ToPublic converts AppConfig into a secret-safe PublicAppConfig for HTTP responses.
 func (c AppConfig) ToPublic() PublicAppConfig {
 	cloned := c.Clone()
+	if cloned.Words.BlockedSources == nil {
+		cloned.Words.BlockedSources = []string{}
+	}
+	if cloned.Notify.TelegramAllowedChatIDs == nil {
+		cloned.Notify.TelegramAllowedChatIDs = []string{}
+	}
+	if cloned.Emby.PathMappings == nil {
+		cloned.Emby.PathMappings = []PathMapping{}
+	}
 	return PublicAppConfig{
 		Backend:          cloned.Backend,
 		Cd2Address:       cloned.Cd2Address,
@@ -543,8 +852,42 @@ func (c AppConfig) ToPublic() PublicAppConfig {
 			Model:           cloned.Ai.Model,
 			AssistJavNumber: cloned.Ai.AssistJavNumber,
 		},
-		Words: cloned.Words,
-		Cover: cloned.Cover,
+		Words:  cloned.Words,
+		Cover:  cloned.Cover,
+		Backup: cloned.Backup,
+		Notify: PublicNotifyConfig{
+			Enabled:                cloned.Notify.Enabled,
+			NotifyOnSuccess:        cloned.Notify.NotifyOnSuccess,
+			NotifyOnError:          cloned.Notify.NotifyOnError,
+			SkipEmptyRun:           cloned.Notify.SkipEmptyRun,
+			SkipDryRun:             cloned.Notify.SkipDryRun,
+			ProxyURL:               cloned.Notify.ProxyURL,
+			TelegramEnabled:        cloned.Notify.TelegramEnabled,
+			TelegramBotTokenSet:    strings.TrimSpace(cloned.Notify.TelegramBotToken) != "",
+			TelegramBotTokenMasked: MaskSecret(cloned.Notify.TelegramBotToken),
+			TelegramChatID:         cloned.Notify.TelegramChatID,
+			TelegramBaseURL:        cloned.Notify.TelegramBaseURL,
+			TelegramPollingEnabled: cloned.Notify.TelegramPollingEnabled,
+			TelegramAllowedChatIDs: cloned.Notify.TelegramAllowedChatIDs,
+			BarkEnabled:            cloned.Notify.BarkEnabled,
+			BarkURL:                cloned.Notify.BarkURL,
+			BarkKeySet:             strings.TrimSpace(cloned.Notify.BarkKey) != "",
+			BarkKeyMasked:          MaskSecret(cloned.Notify.BarkKey),
+			WebhookEnabled:         cloned.Notify.WebhookEnabled,
+			WebhookURL:             cloned.Notify.WebhookURL,
+			WebhookSecretSet:       strings.TrimSpace(cloned.Notify.WebhookSecret) != "",
+			WebhookSecretMasked:    MaskSecret(cloned.Notify.WebhookSecret),
+		},
+		Emby: PublicEmbyConfig{
+			Enabled:         cloned.Emby.Enabled,
+			BaseURL:         cloned.Emby.BaseURL,
+			APIKeySet:       strings.TrimSpace(cloned.Emby.APIKey) != "",
+			APIKeyMasked:    MaskSecret(cloned.Emby.APIKey),
+			PathMappings:    cloned.Emby.PathMappings,
+			RefreshDelaySec: cloned.Emby.RefreshDelaySec,
+			VerifyDelayMin:  cloned.Emby.VerifyDelayMin,
+		},
+		DeadLink: cloned.DeadLink,
 	}
 }
 
@@ -596,6 +939,18 @@ func (c *AppConfig) ApplyUpdate(patch AppConfigPatch) {
 	}
 	if patch.Cover != nil {
 		c.applyCoverPatch(*patch.Cover)
+	}
+	if patch.Backup != nil {
+		c.applyBackupPatch(*patch.Backup)
+	}
+	if patch.Notify != nil {
+		c.applyNotifyPatch(*patch.Notify)
+	}
+	if patch.Emby != nil {
+		c.applyEmbyPatch(*patch.Emby)
+	}
+	if patch.DeadLink != nil {
+		c.applyDeadLinkPatch(*patch.DeadLink)
 	}
 
 	c.Normalize()
@@ -689,6 +1044,18 @@ func (c *AppConfig) applyEnginePatch(p EngineConfigPatch) {
 	if p.SettleMinutes != nil {
 		c.Engine.SettleMinutes = *p.SettleMinutes
 	}
+	if p.BlockedSourcePolicy != nil {
+		c.Engine.BlockedSourcePolicy = *p.BlockedSourcePolicy
+	}
+	if p.DuplicateIntercept != nil {
+		c.Engine.DuplicateIntercept = *p.DuplicateIntercept
+	}
+	if p.CrossRunBackoff != nil {
+		c.Engine.CrossRunBackoff = *p.CrossRunBackoff
+	}
+	if p.BackoffMaxMultiplier != nil {
+		c.Engine.BackoffMaxMultiplier = *p.BackoffMaxMultiplier
+	}
 }
 
 func (c *AppConfig) applyAiPatch(p AiConfigPatch) {
@@ -718,6 +1085,12 @@ func (c *AppConfig) applyWordsPatch(p WordsConfigPatch) {
 	}
 	if p.TechTokens != nil {
 		c.Words.TechTokens = cleanStringSlice(*p.TechTokens)
+	}
+	if p.NormalizeSimplified != nil {
+		c.Words.NormalizeSimplified = *p.NormalizeSimplified
+	}
+	if p.BlockedSources != nil {
+		c.Words.BlockedSources = cleanStringSlice(*p.BlockedSources)
 	}
 }
 
@@ -749,6 +1122,114 @@ func (c *AppConfig) applyCoverPatch(p CoverConfigPatch) {
 	if p.LocalMountPrefix != nil {
 		c.Cover.LocalMountPrefix = *p.LocalMountPrefix
 	}
+	if p.GenerateNfo != nil {
+		c.Cover.GenerateNfo = *p.GenerateNfo
+	}
+	if p.AntiFakeEnabled != nil {
+		c.Cover.AntiFakeEnabled = *p.AntiFakeEnabled
+	}
+}
+
+func (c *AppConfig) applyBackupPatch(p BackupConfigPatch) {
+	if p.Enabled != nil {
+		c.Backup.Enabled = *p.Enabled
+	}
+	if p.Hour != nil {
+		c.Backup.Hour = *p.Hour
+	}
+	if p.KeepCount != nil {
+		c.Backup.KeepCount = *p.KeepCount
+	}
+}
+
+func (c *AppConfig) applyNotifyPatch(p NotifyConfigPatch) {
+	if p.Enabled != nil {
+		c.Notify.Enabled = *p.Enabled
+	}
+	if p.NotifyOnSuccess != nil {
+		c.Notify.NotifyOnSuccess = *p.NotifyOnSuccess
+	}
+	if p.NotifyOnError != nil {
+		c.Notify.NotifyOnError = *p.NotifyOnError
+	}
+	if p.SkipEmptyRun != nil {
+		c.Notify.SkipEmptyRun = *p.SkipEmptyRun
+	}
+	if p.SkipDryRun != nil {
+		c.Notify.SkipDryRun = *p.SkipDryRun
+	}
+	if p.ProxyURL != nil {
+		c.Notify.ProxyURL = *p.ProxyURL
+	}
+	if p.TelegramEnabled != nil {
+		c.Notify.TelegramEnabled = *p.TelegramEnabled
+	}
+	if p.TelegramBotToken != nil && strings.TrimSpace(*p.TelegramBotToken) != "" {
+		c.Notify.TelegramBotToken = *p.TelegramBotToken
+	}
+	if p.TelegramChatID != nil {
+		c.Notify.TelegramChatID = *p.TelegramChatID
+	}
+	if p.TelegramBaseURL != nil {
+		c.Notify.TelegramBaseURL = *p.TelegramBaseURL
+	}
+	if p.TelegramPollingEnabled != nil {
+		c.Notify.TelegramPollingEnabled = *p.TelegramPollingEnabled
+	}
+	if p.TelegramAllowedChatIDs != nil {
+		c.Notify.TelegramAllowedChatIDs = cleanStringSlice(*p.TelegramAllowedChatIDs)
+	}
+	if p.BarkEnabled != nil {
+		c.Notify.BarkEnabled = *p.BarkEnabled
+	}
+	if p.BarkURL != nil {
+		c.Notify.BarkURL = *p.BarkURL
+	}
+	if p.BarkKey != nil && strings.TrimSpace(*p.BarkKey) != "" {
+		c.Notify.BarkKey = *p.BarkKey
+	}
+	if p.WebhookEnabled != nil {
+		c.Notify.WebhookEnabled = *p.WebhookEnabled
+	}
+	if p.WebhookURL != nil {
+		c.Notify.WebhookURL = *p.WebhookURL
+	}
+	if p.WebhookSecret != nil && strings.TrimSpace(*p.WebhookSecret) != "" {
+		c.Notify.WebhookSecret = *p.WebhookSecret
+	}
+}
+
+func (c *AppConfig) applyEmbyPatch(p EmbyConfigPatch) {
+	if p.Enabled != nil {
+		c.Emby.Enabled = *p.Enabled
+	}
+	if p.BaseURL != nil {
+		c.Emby.BaseURL = *p.BaseURL
+	}
+	if p.APIKey != nil && strings.TrimSpace(*p.APIKey) != "" {
+		c.Emby.APIKey = *p.APIKey
+	}
+	if p.PathMappings != nil {
+		c.Emby.PathMappings = cleanPathMappings(*p.PathMappings)
+	}
+	if p.RefreshDelaySec != nil {
+		c.Emby.RefreshDelaySec = *p.RefreshDelaySec
+	}
+	if p.VerifyDelayMin != nil {
+		c.Emby.VerifyDelayMin = *p.VerifyDelayMin
+	}
+}
+
+func (c *AppConfig) applyDeadLinkPatch(p DeadLinkConfigPatch) {
+	if p.Enabled != nil {
+		c.DeadLink.Enabled = *p.Enabled
+	}
+	if p.IntervalDays != nil {
+		c.DeadLink.IntervalDays = *p.IntervalDays
+	}
+	if p.BatchLimit != nil {
+		c.DeadLink.BatchLimit = *p.BatchLimit
+	}
 }
 
 func normalizePercents(in []int) []int {
@@ -779,6 +1260,22 @@ func cleanStringSlice(in []string) []string {
 		if trimmed := strings.TrimSpace(s); trimmed != "" {
 			out = append(out, trimmed)
 		}
+	}
+	return out
+}
+
+func cleanPathMappings(in []PathMapping) []PathMapping {
+	out := make([]PathMapping, 0, len(in))
+	for _, m := range in {
+		cp := strings.TrimSpace(m.CloudPrefix)
+		ep := strings.TrimSpace(m.EmbyPrefix)
+		if cp == "" || ep == "" {
+			continue
+		}
+		out = append(out, PathMapping{
+			CloudPrefix: cp,
+			EmbyPrefix:  ep,
+		})
 	}
 	return out
 }
