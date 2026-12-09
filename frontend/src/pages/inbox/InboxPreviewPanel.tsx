@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
-import { FolderOpen } from 'lucide-react';
+import { Ban, FolderOpen } from 'lucide-react';
 import { Badge, Button, Skeleton } from '../../components/ui';
 import {
   formatBytes,
@@ -50,40 +50,66 @@ function DraftBar({
   onDraftChange,
   onSubmit,
   action,
+  isReviewPanel = false,
 }: {
   draft: DraftEdit;
   disabled: boolean;
   onDraftChange: (patch: Partial<DraftEdit>, fallback: DraftEdit) => void;
   onSubmit: () => void;
   action: ReactNode;
+  isReviewPanel?: boolean;
 }) {
+  const isCn = draft.type === 'cn';
   return (
-    <div style={FLEX_ROW}>
-      <select
-        className="input"
-        style={{ width: '7.5rem', flexShrink: 0 }}
-        value={draft.type}
-        disabled={disabled}
-        aria-label="媒体分类"
-        onChange={(e) => onDraftChange({ type: e.target.value as 'jav' | 'cn' }, draft)}
-      >
-        <option value="jav">日区 JAV</option>
-        <option value="cn">国产</option>
-      </select>
-      <input
-        className="input mono"
-        style={{ flex: 1 }}
-        type="text"
-        value={draft.number}
-        disabled={disabled}
-        placeholder={draft.type === 'jav' ? '手动输入番号，如 ABP-123' : '手动输入标题关键字'}
-        aria-label="手动番号或关键字"
-        onChange={(e) => onDraftChange({ number: e.target.value }, draft)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && !disabled) onSubmit();
-        }}
-      />
-      {action}
+    <div style={{ display: 'grid', gap: '0.375rem' }}>
+      <div style={FLEX_ROW}>
+        <select
+          className="input"
+          style={{ width: '7.5rem', flexShrink: 0 }}
+          value={draft.type}
+          disabled={disabled}
+          aria-label="媒体分类"
+          onChange={(e) => onDraftChange({ type: e.target.value as 'jav' | 'cn' }, draft)}
+        >
+          <option value="jav">日区 JAV</option>
+          <option value="cn">国产</option>
+        </select>
+        {isCn ? (
+          <input
+            className="input"
+            style={{ flex: 1 }}
+            type="text"
+            value={draft.title}
+            disabled={disabled}
+            placeholder="手动输入国产归档标题"
+            aria-label="国产手动标题"
+            onChange={(e) => onDraftChange({ title: e.target.value }, draft)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !disabled) onSubmit();
+            }}
+          />
+        ) : (
+          <input
+            className="input mono"
+            style={{ flex: 1 }}
+            type="text"
+            value={draft.number}
+            disabled={disabled}
+            placeholder="手动输入番号，如 ABP-123"
+            aria-label="手动番号"
+            onChange={(e) => onDraftChange({ number: e.target.value }, draft)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !disabled) onSubmit();
+            }}
+          />
+        )}
+        {action}
+      </div>
+      {isReviewPanel && isCn ? (
+        <span className="t-meta">
+          应用标题更新归档预览；批准入库后，手动删减的垃圾词将自动沉淀至「修正学习建议」。
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -98,6 +124,7 @@ export interface InboxPreviewPanelProps {
   onDryRun: () => void;
   onLiveOrganize: () => void;
   onDismiss: () => void;
+  onBlockSource?: () => void;
   onRestore?: () => void;
 }
 
@@ -112,6 +139,7 @@ export function InboxPreviewPanel({
   onDryRun,
   onLiveOrganize,
   onDismiss,
+  onBlockSource,
   onRestore,
 }: InboxPreviewPanelProps) {
   const norm = normalizeReviewItem(review);
@@ -232,9 +260,15 @@ export function InboxPreviewPanel({
         disabled={isBusy}
         onDraftChange={onDraftChange}
         onSubmit={() => onRescrape()}
+        isReviewPanel
         action={
-          <Button loading={busyAction === 'rescrape'} disabled={isBusy} onClick={() => onRescrape()}>
-            重刮
+          <Button
+            variant={draft.type === 'cn' ? 'primary' : 'secondary'}
+            loading={busyAction === 'rescrape'}
+            disabled={isBusy}
+            onClick={() => onRescrape()}
+          >
+            {draft.type === 'cn' ? '应用标题' : '重刮'}
           </Button>
         }
       />
@@ -280,6 +314,17 @@ export function InboxPreviewPanel({
             >
               忽略
             </Button>
+            {onBlockSource ? (
+              <Button
+                className="btn-danger"
+                loading={busyAction === 'block'}
+                disabled={isBusy}
+                onClick={onBlockSource}
+              >
+                <Ban size={13} aria-hidden="true" />
+                忽略并拉黑来源
+              </Button>
+            ) : null}
             <Button
               variant="primary"
               loading={busyAction === 'live'}
