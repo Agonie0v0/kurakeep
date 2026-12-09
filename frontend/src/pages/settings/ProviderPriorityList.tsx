@@ -63,7 +63,7 @@ export function ProviderPriorityList({
   const quickAddChips = ALL_PRESETS.filter((p) => !providers.includes(p));
 
   return (
-    <div className="kk-stack" style={{ gap: 12, width: '100%', minWidth: 0 }}>
+    <div className="stack-sm" style={{ width: '100%' }}>
       <ol
         ref={listRef}
         className={`provider-grid${draggingKey ? ' is-reordering' : ''}`}
@@ -123,7 +123,7 @@ export function ProviderPriorityList({
       </ol>
 
       {providers.length === 0 ? (
-        <span className="muted" style={{ fontSize: 12 }}>
+        <span className="t-meta">
           暂无数据源，可从下方添加或恢复默认
         </span>
       ) : null}
@@ -156,7 +156,7 @@ export function ProviderPriorityList({
             }
           }}
           placeholder="自定义数据源，如 DMM"
-          className="kk-input kk-mono"
+          className="input mono"
         />
         <Button size="sm" variant="secondary" onClick={handleAddCustom}>
           <Plus size={14} aria-hidden="true" />

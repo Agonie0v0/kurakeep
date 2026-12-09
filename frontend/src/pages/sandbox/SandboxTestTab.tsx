@@ -1,23 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  CornerDownRight,
-  FlaskConical,
-  FolderOutput,
-  Play,
-  Sparkles,
-  Trash2,
-} from 'lucide-react';
+import { CornerDownRight, FlaskConical, Play, Trash2 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import {
-  Badge,
-  Button,
-  EmptyState,
-  IconChip,
-  SectionCard,
-  Skeleton,
-  Toggle,
-} from '../../components/ui';
+import { Button, EmptyState, Panel, Segmented, Skeleton } from '../../components/ui';
 import { api } from '../../lib/api';
 import type { RouteMode, SandboxResultItem } from '../../types/api';
 
@@ -163,6 +147,13 @@ function useSandboxTest(
   };
 }
 
+
+const ROUTE_OPTIONS = [
+  { value: 'mixed', label: '混合分流' },
+  { value: 'jav', label: '日区 JAV' },
+  { value: 'cn', label: '国产洗名' },
+] as const satisfies readonly { value: RouteMode; label: string }[];
+
 interface SandboxInputCardProps {
   rawInputs: string;
   routeMode: RouteMode;
@@ -187,222 +178,174 @@ function SandboxInputCard({
   onRun,
 }: SandboxInputCardProps) {
   return (
-    <SectionCard
-      title={
-        <span className="kk-bar-group">
-          <IconChip icon={<FlaskConical size={15} />} tone="brand" size="sm" />
-          <span>测试输入</span>
-        </span>
-      }
+    <Panel
+      title="批量测试输入"
       actions={
-        <Button
-          size="xs"
-          variant="ghost"
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost"
           onClick={() => onRawInputsChange('')}
           disabled={!rawInputs}
         >
           <Trash2 size={13} aria-hidden="true" />
           清空
-        </Button>
+        </button>
       }
     >
-      <div className="kk-stack">
-        <textarea
-          id="sandbox-inputs"
-          rows={10}
-          value={rawInputs}
-          onChange={(e) => onRawInputsChange(e.target.value)}
-          placeholder="输入文件名或路径，每行一条..."
-          aria-label="待测试列表"
-          className="kk-textarea kk-mono"
-        />
+      <textarea
+        id="sandbox-inputs"
+        rows={10}
+        value={rawInputs}
+        onChange={(e) => onRawInputsChange(e.target.value)}
+        placeholder="输入文件名或路径，每行一条..."
+        aria-label="待测试列表"
+        className="input mono"
+        style={{ fontSize: '0.8125rem' }}
+      />
 
-        <div className="rule-token-list" aria-label="快捷样本">
-          {QUICK_CHIPS.map((chip) => (
-            <button
-              key={chip.label}
-              type="button"
-              className="rule-token-btn"
-              onClick={() => onApplyChip(chip)}
-            >
-              {chip.label}
-            </button>
-          ))}
+      <div
+        style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}
+        aria-label="快捷样本"
+      >
+        {QUICK_CHIPS.map((chip) => (
+          <button
+            key={chip.label}
+            type="button"
+            className="chip"
+            onClick={() => onApplyChip(chip)}
+          >
+            {chip.label}
+          </button>
+        ))}
+      </div>
+
+      <div style={{ display: 'grid', gap: '0.75rem', borderTop: '1px solid var(--line-soft)', paddingTop: '1rem' }}>
+        <div className="opt-row">
+          <span className="t-label">路由模式</span>
+          <Segmented
+            ariaLabel="路由模式"
+            value={routeMode}
+            options={ROUTE_OPTIONS}
+            onChange={onRouteModeChange}
+          />
         </div>
-
-        <div className="sandbox-input-controls">
-          <div className="kk-bar">
-            <div className="kk-pill-group" role="group" aria-label="路由模式">
-              {(
-                [
-                  ['mixed', '混合分流'],
-                  ['jav', '日区 JAV'],
-                  ['cn', '国产洗名'],
-                ] as const
-              ).map(([mode, label]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  aria-pressed={routeMode === mode}
-                  className={`kk-pill${routeMode === mode ? ' active' : ''}`}
-                  onClick={() => onRouteModeChange(mode)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="sandbox-input-action-row">
-            <div className="sandbox-live-toggle">
-              <Toggle
-                checked={liveScrape}
-                onChange={onLiveScrapeChange}
-                label="实时联网刮削 MetaTube"
-              />
-            </div>
-            <Button
-              variant="primary"
-              className="sandbox-run-btn"
-              loading={running}
-              onClick={onRun}
+        <div className="opt-row">
+          <label style={{ display: 'flex', gap: '0.625rem', alignItems: 'center' }}>
+            <button
+              type="button"
+              className="switch"
+              role="switch"
+              aria-checked={liveScrape}
+              aria-label="实时联网刮削 MetaTube"
+              onClick={() => onLiveScrapeChange(!liveScrape)}
             >
-              <Play size={14} aria-hidden="true" />
-              运行测试
-            </Button>
-          </div>
+              <i />
+            </button>
+            <span className="t-item">实时联网刮削 MetaTube</span>
+          </label>
+          <Button variant="primary" loading={running} onClick={onRun}>
+            <Play size={14} aria-hidden="true" />
+            运行测试
+          </Button>
         </div>
       </div>
-    </SectionCard>
+    </Panel>
   );
-}
-
-interface SandboxResultsCardProps {
-  results: SandboxResultItem[];
-  running?: boolean;
 }
 
 function SandboxResultsCard({
   results,
   running = false,
-}: SandboxResultsCardProps) {
+}: {
+  results: SandboxResultItem[];
+  running?: boolean;
+}) {
   return (
-    <SectionCard
-      title={
-        <span className="kk-bar-group">
-          <IconChip icon={<Sparkles size={15} />} tone="coral" size="sm" />
-          <span>解析结果</span>
-        </span>
-      }
-      actions={
-        <Badge variant="neutral" className="tabular-nums">
-          {results.length} 条
-        </Badge>
-      }
+    <Panel
+      title="解析结果"
+      badge={<span className="badge tnum">{results.length} 条</span>}
+      flush
     >
       {running && results.length === 0 ? (
-        <div className="sandbox-results-grid">
+        <div className="sandbox-grid">
           <Skeleton style={{ height: '6.25rem' }} />
           <Skeleton style={{ height: '6.25rem' }} />
           <Skeleton style={{ height: '6.25rem' }} />
           <Skeleton style={{ height: '6.25rem' }} />
         </div>
       ) : results.length === 0 ? (
-        <EmptyState
-          compact
-          icon={<FlaskConical size={20} />}
-          title="等待运行测试"
-        />
+        <div className="panel-body">
+          <EmptyState compact icon={<FlaskConical size={20} />} title="等待运行测试" />
+        </div>
       ) : (
-        <div className="sandbox-results-scroll">
-          <div
-            className="sandbox-results-grid"
-            data-testid="sandbox-results-list"
-          >
-            {results.map((r, idx) => {
-              const isJav =
-                (r.media_type || r.type || 'cn').toLowerCase() === 'jav';
-              const num = r.number || r.jav_number || '';
-              const suffixUpper = (r.suffix || '').toUpperCase();
-              const hasChineseSub =
-                Boolean(r.has_chinese_sub) || suffixUpper.includes('C');
-              const isUncensored =
-                Boolean(r.is_uncensored) || suffixUpper.includes('U');
-              const part = r.part || r.part_label || '';
-              const scrapedTitle = r.scraped_title || r.movie?.title || '';
-              const cleanTitle = r.clean_title || r.title || '';
-              const actors = r.actors ?? r.movie?.actors ?? [];
-              const provider = r.provider || r.movie?.provider || '';
-              const finalPath =
-                r.target_path ||
-                [r.target_dir, r.target_file].filter(Boolean).join('/');
-              const errMsg = r.scrape_error || r.error || r.message;
+        <div className="sandbox-grid" data-testid="sandbox-results-list">
+          {results.map((r, idx) => {
+            const isJav = (r.media_type || r.type || 'cn').toLowerCase() === 'jav';
+            const num = r.number || r.jav_number || '';
+            const suffixUpper = (r.suffix || '').toUpperCase();
+            const hasChineseSub = Boolean(r.has_chinese_sub) || suffixUpper.includes('C');
+            const isUncensored = Boolean(r.is_uncensored) || suffixUpper.includes('U');
+            const part = r.part || r.part_label || '';
+            const scrapedTitle = r.scraped_title || r.movie?.title || '';
+            const cleanTitle = r.clean_title || r.title || '';
+            const actors = r.actors ?? r.movie?.actors ?? [];
+            const provider = r.provider || r.movie?.provider || '';
+            const finalPath =
+              r.target_path || [r.target_dir, r.target_file].filter(Boolean).join('/');
+            const errMsg = r.scrape_error || r.error || r.message;
 
-              return (
-                <div key={`${r.input}-${idx}`} className="sandbox-flow-card">
-                  <div className="kk-bar">
-                    <div className="kk-bar-group">
-                      <Badge variant={isJav ? 'coral-solid' : 'brand-solid'}>
-                        {isJav ? '日区' : '国产'}
-                      </Badge>
-                      {num ? <Badge variant="coral">{num}</Badge> : null}
-                      {provider ? (
-                        <Badge variant="brand">{provider}</Badge>
-                      ) : null}
-                      {r.confidence ? (
-                        <Badge variant="neutral">{r.confidence}</Badge>
-                      ) : null}
-                      <strong className="kk-truncate">
-                        {scrapedTitle || cleanTitle || '—'}
-                      </strong>
-                    </div>
-
-                    <div className="kk-bar-group">
-                      {hasChineseSub ? <Badge variant="ok">中字</Badge> : null}
-                      {isUncensored ? <Badge variant="warn">无码</Badge> : null}
-                      {part ? <Badge variant="info">分片 {part}</Badge> : null}
-                    </div>
+            return (
+              <div key={`${r.input}-${idx}`} className="sandbox-item">
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
+                  <div style={{ display: 'flex', gap: '0.375rem', alignItems: 'center', minWidth: 0 }}>
+                    <span className={`badge ${isJav ? 'b-jav' : 'b-cn'}`}>
+                      {isJav ? '日区' : '国产'}
+                    </span>
+                    {num ? <span className="badge mono">{num}</span> : null}
+                    {provider ? <span className="badge b-accent">{provider}</span> : null}
+                    <span className="t-item trunc">{scrapedTitle || cleanTitle || '—'}</span>
                   </div>
-
-                  <div className="kk-mono kk-bar-meta kk-truncate" title={r.input}>
-                    {r.input}
+                  <div style={{ display: 'flex', gap: '0.25rem', flexShrink: 0 }}>
+                    {hasChineseSub ? <span className="badge b-ok">中字</span> : null}
+                    {isUncensored ? <span className="badge b-warn">无码</span> : null}
+                    {part ? <span className="badge">分片 {part}</span> : null}
                   </div>
-
-                  {actors.length > 0 ? (
-                    <div className="kk-bar-meta">
-                      演员：{actors.join('、')}
-                    </div>
-                  ) : null}
-
-                  {finalPath ? (
-                    <div className="sandbox-flow-arrow">
-                      <CornerDownRight size={14} aria-hidden="true" />
-                      <FolderOutput size={14} aria-hidden="true" />
-                      <span className="kk-mono">
-                        {r.target_dir && r.target_file ? (
-                          <>
-                            <span className="muted">{r.target_dir}/</span>
-                            <strong>{r.target_file}</strong>
-                          </>
-                        ) : (
-                          finalPath
-                        )}
-                      </span>
-                    </div>
-                  ) : null}
-
-                  {errMsg ? (
-                    <div className="kk-bar-group kk-bar-meta">
-                      <AlertTriangle size={13} aria-hidden="true" />
-                      <span>{errMsg}</span>
-                    </div>
-                  ) : null}
                 </div>
-              );
-            })}
-          </div>
+
+                <div className="mono t-meta trunc" title={r.input}>
+                  {r.input}
+                </div>
+
+                {actors.length > 0 ? (
+                  <div className="t-meta">演员：{actors.join('、')}</div>
+                ) : null}
+
+                {finalPath ? (
+                  <div
+                    className="mono trunc"
+                    style={{ fontSize: '0.78125rem', color: 'var(--accent)' }}
+                    title={finalPath}
+                  >
+                    <CornerDownRight
+                      size={13}
+                      aria-hidden="true"
+                      style={{ verticalAlign: '-2px', marginRight: '0.25rem' }}
+                    />
+                    {finalPath}
+                  </div>
+                ) : null}
+
+                {errMsg ? (
+                  <div className="t-meta" style={{ color: 'var(--warn)' }}>
+                    {errMsg}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
         </div>
       )}
-    </SectionCard>
+    </Panel>
   );
 }
 
@@ -411,7 +354,7 @@ export function SandboxTestTab() {
 
   return (
     <div
-      className="sandbox-split-test"
+      className="split-lab"
       role="tabpanel"
       id="sandbox-rules-panel-sandbox"
       aria-labelledby="sandbox-rules-tab-sandbox"
@@ -429,10 +372,7 @@ export function SandboxTestTab() {
         onRun={() => void sandbox.handleRunSandbox()}
       />
 
-      <SandboxResultsCard
-        results={sandbox.results}
-        running={sandbox.running}
-      />
+      <SandboxResultsCard results={sandbox.results} running={sandbox.running} />
     </div>
   );
 }

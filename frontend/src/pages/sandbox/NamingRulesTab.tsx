@@ -10,28 +10,16 @@ import {
   Film,
   Folder,
   FolderOpen,
-  FolderTree,
   Image as ImageIcon,
   Plus,
   RotateCcw,
   Save,
-  SlidersHorizontal,
   Sparkles,
   Subtitles,
-  Tags,
   X,
 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import {
-  Badge,
-  Button,
-  ConfirmDialog,
-  IconChip,
-  SectionCard,
-  SettingGroup,
-  Skeleton,
-  Toggle,
-} from '../../components/ui';
+import { Button, ConfirmDialog, Panel, Skeleton } from '../../components/ui';
 import { api } from '../../lib/api';
 import type { JavConfig, WordsConfig } from '../../types/api';
 
@@ -160,26 +148,6 @@ function renderPreview(
   return out.replace(/[\\:*?"<>|]/g, '').replace(/\s{2,}/g, ' ').trim();
 }
 
-function renderDirTree(dirs: string[], leaves: ReactNode): ReactNode {
-  const [head, ...rest] = dirs;
-  if (!head) return leaves;
-  const isLeafDir = rest.length === 0;
-  return (
-    <>
-      <div className="emby-tree-node">
-        {isLeafDir ? (
-          <FolderOpen size={15} aria-hidden="true" />
-        ) : (
-          <Folder size={15} aria-hidden="true" />
-        )}
-        <strong className="kk-mono kk-truncate">{head}/</strong>
-      </div>
-      <div className="emby-tree-indent">
-        {isLeafDir ? leaves : renderDirTree(rest, leaves)}
-      </div>
-    </>
-  );
-}
 
 function useNamingRules(): NamingRulesController {
   const toast = useToast();
@@ -290,6 +258,7 @@ function useNamingRules(): NamingRulesController {
   };
 }
 
+
 interface NamingTemplateCardsProps {
   jav: JavConfig;
   activeField: 'dir' | 'file';
@@ -297,272 +266,230 @@ interface NamingTemplateCardsProps {
   onChangeJav: (next: JavConfig) => void;
 }
 
-function NamingTemplateCards({
+/** 左栏：日区命名模板 + 参数 + 开关（单个 .panel，对照原型 field-grid 左列） */
+function NamingTemplatePanel({
   jav,
   activeField,
   onActiveFieldChange,
   onChangeJav,
 }: NamingTemplateCardsProps) {
-
   return (
-    <>
-      <SectionCard
-        title={
-          <span className="kk-bar-group">
-            <IconChip icon={<FileCode2 size={15} />} tone="brand" size="sm" />
-            <span>日区命名模板</span>
-          </span>
-        }
-        actions={
-          <div className="kk-bar-group">
-            {PRESET_TEMPLATES.map(([name, dir, file]) => (
-              <Button
-                key={name}
-                size="xs"
-                variant="secondary"
-                onClick={() =>
-                  onChangeJav({ ...jav, dir_template: dir, file_template: file })
-                }
-              >
-                <Sparkles size={12} aria-hidden="true" />
-                {name}
-              </Button>
-            ))}
-          </div>
-        }
+    <Panel
+      title="日区命名模板"
+      actions={PRESET_TEMPLATES.map(([name, dir, file]) => (
+        <button
+          key={name}
+          type="button"
+          className="btn btn-sm"
+          onClick={() =>
+            onChangeJav({ ...jav, dir_template: dir, file_template: file })
+          }
+        >
+          <Sparkles size={12} aria-hidden="true" />
+          {name}
+        </button>
+      ))}
+    >
+      <div className="stack-sm">
+        {(
+          [
+            ['dir', 'dir_template', '目录模板', 'jav-dir-tpl'],
+            ['file', 'file_template', '文件名模板', 'jav-file-tpl'],
+          ] as const
+        ).map(([field, key, label, id]) => (
+          <label key={key} htmlFor={id} className="stack-sm" style={{ gap: '0.25rem' }}>
+            <span className="t-label">{label}</span>
+            <input
+              id={id}
+              type="text"
+              value={jav[key]}
+              onFocus={() => onActiveFieldChange(field)}
+              onChange={(e) => onChangeJav({ ...jav, [key]: e.target.value })}
+              className="input mono"
+              style={{ width: '100%' }}
+            />
+          </label>
+        ))}
+      </div>
+
+      <div
+        style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem', alignItems: 'center' }}
+        aria-label="插入变量"
       >
-        <div className="kk-stack">
-          <div className="settings-bento-grid" style={{ padding: 0 }}>
-            {(
-              [
-                ['dir', 'dir_template', '目录模板', 'jav-dir-tpl'],
-                ['file', 'file_template', '文件名模板', 'jav-file-tpl'],
-              ] as const
-            ).map(([field, key, label, id]) => (
-              <div key={key} className="settings-field">
-                <label htmlFor={id} className="settings-field-label">
-                  {label}
-                </label>
-                <input
-                  id={id}
-                  type="text"
-                  value={jav[key]}
-                  onFocus={() => onActiveFieldChange(field)}
-                  onChange={(e) =>
-                    onChangeJav({ ...jav, [key]: e.target.value })
-                  }
-                  className="kk-input kk-mono"
-                />
-              </div>
-            ))}
-          </div>
+        <span className="badge b-accent">
+          插入到 {activeField === 'dir' ? '目录' : '文件名'}
+        </span>
+        {TEMPLATE_TOKENS.map(([token, label]) => (
+          <button
+            key={token}
+            type="button"
+            className="chip"
+            title={label}
+            onClick={() =>
+              onChangeJav(
+                activeField === 'dir'
+                  ? { ...jav, dir_template: `${jav.dir_template}${token}` }
+                  : { ...jav, file_template: `${jav.file_template}${token}` },
+              )
+            }
+          >
+            <span className="mono">{token}</span> {label}
+          </button>
+        ))}
+      </div>
 
-          <div className="rule-token-list" aria-label="插入变量">
-            <Badge variant="brand">
-              {activeField === 'dir' ? '目录' : '文件名'}
-            </Badge>
-            {TEMPLATE_TOKENS.map(([token, label]) => (
-              <button
-                key={token}
-                type="button"
-                className="rule-token-btn"
-                onClick={() =>
-                  onChangeJav(
-                    activeField === 'dir'
-                      ? { ...jav, dir_template: `${jav.dir_template}${token}` }
-                      : {
-                          ...jav,
-                          file_template: `${jav.file_template}${token}`,
-                        },
-                  )
-                }
-              >
-                <code className="kk-mono">{token}</code>{' '}
-                <span className="muted">{label}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      </SectionCard>
-
-      <SettingGroup
-        title="命名参数与后缀"
-        icon={<SlidersHorizontal size={15} />}
-        tone="violet"
+      <div
+        className="stack-sm"
         data-testid="naming-params-group"
+        style={{ borderTop: '1px solid var(--line-soft)', paddingTop: '1rem' }}
       >
-        <div className="settings-bento-grid">
+        <h3 className="t-section">命名参数与后缀</h3>
+        <div className="field-grid">
           {PARAM_FIELDS.map((f) => (
-            <div key={f.key} className="settings-field">
-              <label htmlFor={f.id} className="settings-field-label">
+            <label key={f.key} htmlFor={f.id} className="stack-sm" style={{ gap: '0.25rem' }}>
+              <span className="t-label">
                 {f.label}
-              </label>
+                {f.kind === 'number' ? `（${f.unit}）` : ''}
+              </span>
               {f.kind === 'number' ? (
-                <div className="settings-unit-wrap">
-                  <input
-                    id={f.id}
-                    type="number"
-                    min={f.min}
-                    max={f.max}
-                    value={jav[f.key]}
-                    onChange={(e) =>
-                      onChangeJav({
-                        ...jav,
-                        [f.key]: Math.max(
-                          f.min,
-                          Number(e.target.value) || f.fallback,
-                        ),
-                      })
-                    }
-                    className="kk-input tabular-nums"
-                  />
-                  <span className="settings-unit-suffix">{f.unit}</span>
-                </div>
+                <input
+                  id={f.id}
+                  type="number"
+                  min={f.min}
+                  max={f.max}
+                  value={jav[f.key]}
+                  onChange={(e) =>
+                    onChangeJav({
+                      ...jav,
+                      [f.key]: Math.max(f.min, Number(e.target.value) || f.fallback),
+                    })
+                  }
+                  className="input tnum"
+                  style={{ width: '100%' }}
+                />
               ) : (
                 <input
                   id={f.id}
                   type="text"
                   value={jav[f.key]}
-                  onChange={(e) =>
-                    onChangeJav({ ...jav, [f.key]: e.target.value })
-                  }
-                  className="kk-input"
+                  onChange={(e) => onChangeJav({ ...jav, [f.key]: e.target.value })}
+                  className="input"
+                  style={{ width: '100%' }}
                 />
               )}
-            </div>
+            </label>
           ))}
         </div>
-
-        <div className="settings-bento-grid">
+        <div>
           {TOGGLE_FIELDS.map(([key, label]) => (
-            <div key={key} className="settings-switch-card">
-              <Toggle
-                checked={jav[key]}
-                label={label}
-                ariaLabel={label}
-                onChange={(v) => onChangeJav({ ...jav, [key]: v })}
-              />
+            <div key={key} className="set-row">
+              <span className="t-item">{label}</span>
+              <button
+                type="button"
+                className="switch"
+                role="switch"
+                aria-checked={jav[key]}
+                aria-label={label}
+                onClick={() => onChangeJav({ ...jav, [key]: !jav[key] })}
+              >
+                <i />
+              </button>
             </div>
           ))}
         </div>
-      </SettingGroup>
-    </>
+      </div>
+    </Panel>
   );
 }
 
-interface NamingPreviewCardProps {
-  jav: JavConfig;
-  previewCases: NamingPreviewCases | null;
+interface TreeLine {
+  depth: number;
+  icon: ReactNode;
+  text: string;
+  tag?: ReactNode;
 }
 
-function NamingPreviewCard({
+function NamingPreviewPanel({
   jav,
   previewCases,
-}: NamingPreviewCardProps) {
+}: {
+  jav: JavConfig;
+  previewCases: NamingPreviewCases | null;
+}) {
   if (!previewCases) return null;
-
+  const d = previewCases.dirParts.length;
+  const lines: TreeLine[] = [
+    ...previewCases.dirParts.map<TreeLine>((p, i) => ({
+      depth: i,
+      icon: i === d - 1 ? <FolderOpen size={14} /> : <Folder size={14} />,
+      text: `${p}/`,
+    })),
+    { depth: d, icon: <Film size={14} />, text: `${previewCases.fileC}.mp4`, tag: <span className="badge b-ok">中字</span> },
+    { depth: d, icon: <Film size={14} />, text: `${previewCases.fileU}.mp4`, tag: <span className="badge b-warn">无码</span> },
+    { depth: d, icon: <Film size={14} />, text: `${previewCases.fileUC}.mp4`, tag: <span className="badge b-jav">无码+中字</span> },
+    { depth: d, icon: <FileCode2 size={14} />, text: `${previewCases.fileC}.strm`, tag: <span className="badge b-accent">STRM</span> },
+    { depth: d, icon: <ImageIcon size={14} />, text: 'poster.jpg / fanart.jpg' },
+  ];
+  if (jav.keep_subtitles) {
+    lines.push({
+      depth: d,
+      icon: <Subtitles size={14} />,
+      text: `${previewCases.fileC}.zh.srt`,
+      tag: <span className="badge">字幕</span>,
+    });
+  }
   return (
-    <SectionCard
-      title={
-        <span className="kk-bar-group">
-          <IconChip icon={<FolderTree size={15} />} tone="ok" size="sm" />
-          <span>Emby 目录预览</span>
-        </span>
-      }
-    >
-      <div className="emby-tree-card" data-testid="emby-tree-preview">
-        {renderDirTree(
-          previewCases.dirParts,
-          <>
-            <div className="emby-tree-node">
-              <Film size={14} aria-hidden="true" />
-              <code className="kk-mono kk-truncate">
-                {previewCases.fileC}.mp4
-              </code>
-              <Badge variant="ok">中字</Badge>
-            </div>
-
-            <div className="emby-tree-node">
-              <Film size={14} aria-hidden="true" />
-              <code className="kk-mono kk-truncate">
-                {previewCases.fileU}.mp4
-              </code>
-              <Badge variant="warn">无码</Badge>
-            </div>
-
-            <div className="emby-tree-node">
-              <Film size={14} aria-hidden="true" />
-              <code className="kk-mono kk-truncate">
-                {previewCases.fileUC}.mp4
-              </code>
-              <Badge variant="coral">无码+中字</Badge>
-            </div>
-
-            <div className="emby-tree-node">
-              <FileCode2 size={14} aria-hidden="true" />
-              <code className="kk-mono kk-truncate">
-                {previewCases.fileC}.strm
-              </code>
-              <Badge variant="brand">STRM</Badge>
-            </div>
-
-            <div className="emby-tree-node">
-              <ImageIcon size={14} aria-hidden="true" />
-              <code className="kk-mono">fanart.jpg</code>
-              <Badge variant="neutral">海报</Badge>
-            </div>
-
-            {jav.keep_subtitles ? (
-              <div className="emby-tree-node">
-                <Subtitles size={14} aria-hidden="true" />
-                <code className="kk-mono kk-truncate">
-                  {previewCases.fileC}.zh.srt
-                </code>
-                <Badge variant="info">字幕</Badge>
-              </div>
-            ) : null}
-          </>,
-        )}
+    <Panel title="Emby 目录预览">
+      <div
+        className="kv mono"
+        data-testid="emby-tree-preview"
+        style={{ fontSize: '0.8125rem', lineHeight: 1.9, gap: 0 }}
+      >
+        {lines.map((l, i) => (
+          <div
+            key={i}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.5rem',
+              paddingLeft: `${l.depth * 1.25}rem`,
+              minWidth: 0,
+            }}
+          >
+            <span style={{ display: 'inline-flex', color: 'var(--muted)', flexShrink: 0 }}>
+              {l.icon}
+            </span>
+            <span className="trunc" title={l.text}>{l.text}</span>
+            {l.tag}
+          </div>
+        ))}
       </div>
-    </SectionCard>
+    </Panel>
   );
 }
 
-interface WordsLibraryCardProps {
-  words: WordsConfig;
-  busy?: boolean;
-  onChangeWords: (next: WordsConfig) => void;
-  onOpenReset: () => void;
-}
-
-function WordsLibraryCard({
+function WordsLibraryPanel({
   words,
   busy = false,
   onChangeWords,
   onOpenReset,
-}: WordsLibraryCardProps) {
-
+}: {
+  words: WordsConfig;
+  busy?: boolean;
+  onChangeWords: (next: WordsConfig) => void;
+  onOpenReset: () => void;
+}) {
   return (
-    <SectionCard
-      title={
-        <span className="kk-bar-group">
-          <IconChip icon={<Tags size={15} />} tone="warn" size="sm" />
-          <span>国产去广告词库</span>
-        </span>
-      }
+    <Panel
+      title="国产去广告词库"
       actions={
-        <Button
-          size="xs"
-          variant="secondary"
-          disabled={busy}
-          onClick={onOpenReset}
-        >
+        <button type="button" className="btn btn-sm" disabled={busy} onClick={onOpenReset}>
           <RotateCcw size={13} aria-hidden="true" />
           恢复默认
-        </Button>
+        </button>
       }
     >
-      <div className="kk-stack" data-testid="words-editors">
+      <div className="stack-sm" data-testid="words-editors">
         {WORD_LISTS.map(({ key, title }) => (
           <WordListEditor
             key={key}
@@ -572,73 +499,7 @@ function WordsLibraryCard({
           />
         ))}
       </div>
-    </SectionCard>
-  );
-}
-
-interface NamingSaveBarProps {
-  saving: boolean;
-  onDiscard: () => void;
-  onSave: () => void;
-}
-
-function NamingSaveBar({
-  saving,
-  onDiscard,
-  onSave,
-}: NamingSaveBarProps) {
-  return (
-    <div className="kk-bar" data-testid="rules-save-bar">
-      <div className="kk-bar-spacer" />
-      <div className="kk-bar-group">
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={saving}
-          onClick={onDiscard}
-        >
-          <RotateCcw size={14} aria-hidden="true" />
-          放弃修改
-        </Button>
-        <Button
-          size="sm"
-          variant="primary"
-          loading={saving}
-          onClick={onSave}
-        >
-          <Save size={14} aria-hidden="true" />
-          保存
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-interface NamingResetDialogProps {
-  open: boolean;
-  resetting: boolean;
-  onCancel: () => void;
-  onConfirm: () => void;
-}
-
-function NamingResetDialog({
-  open,
-  resetting,
-  onCancel,
-  onConfirm,
-}: NamingResetDialogProps) {
-  return (
-    <ConfirmDialog
-      open={open}
-      title="恢复默认国产三词库"
-      description="确定将广告引流词、技术规格词与括号丢弃词重置为默认值？"
-      tone="warning"
-      confirmLabel="恢复默认"
-      busyLabel="正在恢复…"
-      busy={resetting}
-      onCancel={onCancel}
-      onConfirm={onConfirm}
-    />
+    </Panel>
   );
 }
 
@@ -647,7 +508,7 @@ export function NamingRulesTab() {
 
   if (rules.loading || !rules.jav || !rules.words) {
     return (
-      <div className="kk-split-2">
+      <div className="field-grid">
         <Skeleton style={{ height: '20rem' }} />
         <Skeleton style={{ height: '20rem' }} />
       </div>
@@ -657,43 +518,57 @@ export function NamingRulesTab() {
   return (
     <>
       <div
-        className="kk-split-2"
+        className="field-grid"
+        style={{ alignItems: 'start' }}
         role="tabpanel"
         id="sandbox-rules-panel-rules"
         aria-labelledby="sandbox-rules-tab-rules"
         data-testid="rules-split"
       >
-        <div className="kk-stack">
-          <NamingTemplateCards
-            jav={rules.jav}
-            activeField={rules.activeField}
-            onActiveFieldChange={rules.setActiveField}
-            onChangeJav={rules.setJav}
-          />
-        </div>
-
-        <div className="kk-stack">
-          <NamingPreviewCard
-            jav={rules.jav}
-            previewCases={rules.previewCases}
-          />
-          <WordsLibraryCard
+        <NamingTemplatePanel
+          jav={rules.jav}
+          activeField={rules.activeField}
+          onActiveFieldChange={rules.setActiveField}
+          onChangeJav={rules.setJav}
+        />
+        <div className="stack">
+          <NamingPreviewPanel jav={rules.jav} previewCases={rules.previewCases} />
+          <WordsLibraryPanel
             words={rules.words}
             busy={rules.saving || rules.resetting}
             onChangeWords={rules.setWords}
             onOpenReset={() => rules.setConfirmResetOpen(true)}
           />
-          <NamingSaveBar
-            saving={rules.saving}
-            onDiscard={() => void rules.loadRulesAndWords()}
-            onSave={() => void rules.handleSave()}
-          />
         </div>
       </div>
 
-      <NamingResetDialog
+      <div
+        data-testid="rules-save-bar"
+        style={{
+          display: 'flex',
+          justifyContent: 'flex-end',
+          gap: '0.5rem',
+          flexWrap: 'wrap',
+        }}
+      >
+        <Button variant="secondary" disabled={rules.saving} onClick={() => void rules.loadRulesAndWords()}>
+          <RotateCcw size={14} aria-hidden="true" />
+          放弃修改
+        </Button>
+        <Button variant="primary" loading={rules.saving} onClick={() => void rules.handleSave()}>
+          <Save size={14} aria-hidden="true" />
+          保存
+        </Button>
+      </div>
+
+      <ConfirmDialog
         open={rules.confirmResetOpen}
-        resetting={rules.resetting}
+        title="恢复默认国产三词库"
+        description="确定将广告引流词、技术规格词与括号丢弃词重置为默认值？"
+        tone="warning"
+        confirmLabel="恢复默认"
+        busyLabel="正在恢复…"
+        busy={rules.resetting}
         onCancel={() => rules.setConfirmResetOpen(false)}
         onConfirm={() => void rules.handleResetWords()}
       />
@@ -723,14 +598,13 @@ function WordListEditor({
   };
 
   return (
-    <div className="kk-card-subtle kk-section-body kk-stack">
-      <div className="kk-bar">
-        <strong>{title}</strong>
-        <Badge variant="neutral" className="tabular-nums">
-          {items.length} 词
-        </Badge>
+    <div className="kv" style={{ gap: '0.625rem' }}>
+      <div className="opt-row">
+        <span className="t-label">
+          {title} ({items.length})
+        </span>
       </div>
-      <div className="kk-input-row">
+      <div style={{ display: 'flex', gap: '0.5rem' }}>
         <input
           type="text"
           value={input}
@@ -743,22 +617,23 @@ function WordListEditor({
           }}
           placeholder="输入词条，逗号分隔..."
           aria-label={title}
-          className="kk-input"
+          className="input"
+          style={{ flex: 1 }}
         />
-        <Button size="xs" variant="secondary" onClick={addWords}>
+        <button type="button" className="btn btn-sm" style={{ height: '2.125rem' }} onClick={addWords}>
           <Plus size={13} aria-hidden="true" />
           添加
-        </Button>
+        </button>
       </div>
-      <div className="rule-chip-list">
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
         {items.map((word) => (
-          <span key={word} className="rule-chip">
+          <span key={word} className="badge mono" style={{ gap: '0.25rem', paddingRight: '0.25rem' }}>
             <span>{word}</span>
             <button
               type="button"
               onClick={() => onChange(items.filter((w) => w !== word))}
               aria-label={`删除 ${word}`}
-              className="rule-chip-remove"
+              style={{ display: 'inline-flex', color: 'var(--muted)' }}
             >
               <X size={11} aria-hidden="true" />
             </button>

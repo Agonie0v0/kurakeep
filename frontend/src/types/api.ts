@@ -5,12 +5,17 @@ export type RouteMode = 'mixed' | 'jav' | 'cn';
 export type CoverMode = 'local_strm' | 'cloud' | 'both';
 
 export type NavPage =
-  | 'inbox'
   | 'overview'
+  | 'inbox'
+  | 'library'
+  | 'explorer'
+  | 'lab'
+  | 'activity'
+  | 'settings'
+  // 旧版页面值：兼容既有页面，由后续总装清理
   | 'history'
   | 'sandbox'
-  | 'logs'
-  | 'settings';
+  | 'logs';
 
 export interface AuthMeResponse {
   authenticated: boolean;
@@ -302,6 +307,102 @@ export interface SandboxResultItem {
   message?: string;
   error?: string;
   movie?: MovieInfo | null;
+}
+
+export interface LibraryCountItem {
+  name: string;
+  count: number;
+}
+
+export interface LibrarySummary {
+  /** Top20，按入库数降序 */
+  actors: LibraryCountItem[];
+  providers: LibraryCountItem[];
+  /** 恒含 C / U / UC / none 四个键（C/U 为包含，UC 同时含，none 为无后缀） */
+  suffix_counts: Record<string, number>;
+  totals: DashboardTotals;
+}
+
+export type ExplorerItemKind = 'dir' | 'video' | 'subtitle' | 'image' | 'junk' | 'other';
+
+export interface ExplorerRootItem {
+  key: string;
+  label: string;
+  tag: string;
+  ref: string;
+  configured: boolean;
+}
+
+export interface ExplorerRootsResponse {
+  backend: BackendType | string;
+  items: ExplorerRootItem[];
+}
+
+export interface ExplorerEntry {
+  id: string;
+  name: string;
+  is_dir: boolean;
+  size: number;
+  mtime: number;
+  kind: ExplorerItemKind;
+  is_junk: boolean;
+}
+
+export interface ExplorerListResponse {
+  backend: BackendType | string;
+  current: string;
+  /** 仅 CD2 可计算；115 后端为空串，需前端自维护面包屑栈 */
+  parent: string;
+  items: ExplorerEntry[];
+}
+
+export interface ExplorerOpResponse {
+  ok: boolean;
+  error?: string;
+  message?: string;
+  [key: string]: unknown;
+}
+
+export interface MetaTubeSearchPayload {
+  query: string;
+  provider?: string;
+  fallback?: boolean;
+}
+
+export interface MetaTubeSearchResponse {
+  items: MovieSearchResult[];
+}
+
+export interface MetaTubeMovieResponse {
+  movie: MovieInfo;
+  preview_dir: string;
+  preview_file: string;
+}
+
+export interface DiagnosticsResult {
+  /** unix 秒 */
+  checked_at: number;
+  storage: { ok: boolean; backend: string; latency_ms: number; message: string };
+  metatube_service: {
+    ok: boolean;
+    providers_count: number;
+    latency_ms: number;
+    message: string;
+  };
+  metatube_scrape: {
+    ok: boolean;
+    provider: string;
+    latency_ms: number;
+    message: string;
+  };
+  ffmpeg: { ok: boolean; message: string };
+  ai: { enabled: boolean; configured: boolean; model: string; message: string };
+  scheduler: {
+    enabled: boolean;
+    /** unix 秒，无则 0 */
+    next_run_at: number;
+    last_run_at: number;
+  };
 }
 
 export interface HistoryQueryResponse {

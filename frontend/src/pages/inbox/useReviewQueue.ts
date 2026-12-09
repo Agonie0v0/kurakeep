@@ -3,11 +3,12 @@ import { useToast } from '../../components/Toast';
 import { api } from '../../lib/api';
 import { normalizeReviewItem } from '../../lib/format';
 import type { ReviewItem } from '../../types/api';
-import type { QueueStatusFilter } from './types';
+import type { QueueStatusFilter, TypeFilter } from './types';
 
 export function useReviewQueue(
   publishPendingCount: (count: number) => void,
   syncReviewsAndCount: () => Promise<void>,
+  typeFilter: TypeFilter = 'all',
 ) {
   const toast = useToast();
   const [queueItems, setQueueItems] = useState<ReviewItem[]>([]);
@@ -152,9 +153,10 @@ export function useReviewQueue(
 
   const filteredQueueItems = useMemo(() => {
     const q = queueQuery.trim().toLowerCase();
-    if (!q) return queueItems;
     return queueItems.filter((it) => {
       const norm = normalizeReviewItem(it);
+      if (typeFilter !== 'all' && norm.effectiveType !== typeFilter) return false;
+      if (!q) return true;
       return (
         it.source_name.toLowerCase().includes(q) ||
         it.source_dir.toLowerCase().includes(q) ||
@@ -163,7 +165,7 @@ export function useReviewQueue(
         (it.preview_target_dir ?? '').toLowerCase().includes(q)
       );
     });
-  }, [queueItems, queueQuery]);
+  }, [queueItems, queueQuery, typeFilter]);
 
   const selectableQueueIds = useMemo(
     () => filteredQueueItems.filter((it) => it.status === 'pending').map((it) => it.id),

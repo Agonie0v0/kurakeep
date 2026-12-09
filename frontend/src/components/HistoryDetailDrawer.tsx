@@ -1,16 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
-import {
-  Camera, CheckCircle2, Film, Link2, Sparkles, Trash2, Upload,
-} from 'lucide-react';
-import { api, buildCnCoverUrl } from '../lib/api';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { Camera, Link2, Sparkles, Upload, X } from 'lucide-react';
+import { api, buildCnCoverUrl, buildMetaTubeImageUrl } from '../lib/api';
 import {
   actionLabel, coverSourceLabel, formatTimestamp, isTruthyFlag, safeParseJsonArray,
 } from '../lib/format';
 import type { HistoryItem } from '../types/api';
-import { CoverThumb } from './CoverThumb';
-import { Drawer } from './Drawer';
 import { useToast } from './Toast';
-import { Badge, Button, IconChip } from './ui';
+import { Badge, Button, artIndexFor } from './ui';
 
 export interface HistoryDetailContentProps {
   item: HistoryItem;
@@ -25,11 +22,79 @@ export interface HistoryDetailDrawerProps {
   onItemUpdated?: (updated: HistoryItem) => void;
 }
 
-function actionBadgeVariant(action: string): 'ok' | 'danger' | 'warn' | 'neutral' {
-  if (action === 'ingested') return 'ok';
-  if (action === 'error') return 'danger';
-  if (action === 'review') return 'warn';
-  return 'neutral';
+/** 按优先级给出封面候选地址：日区走 MetaTube 代理，国产走本地封面缓存。 */
+export function coverSources(
+  item: HistoryItem,
+  variant: 'poster' | 'backdrop',
+  bust?: number,
+): string[] {
+  const out: string[] = [];
+  if (item.media_type === 'jav') {
+    const kinds: Array<'primary' | 'thumb'> = variant === 'poster' ? ['primary', 'thumb'] : ['thumb', 'primary'];
+    for (const kind of kinds) {
+      const url = buildMetaTubeImageUrl(item.jav_provider, item.jav_id, kind);
+      if (url) out.push(url);
+    }
+  }
+  if (item.cover_file) {
+    out.push(buildCnCoverUrl(item.id, bust ? `${item.cover_file}-${bust}` : item.cover_file));
+  }
+  return out;
+}
+
+/**
+ * 影片封面：有真实封面时盖在渐变占位之上，全部加载失败则保留渐变占位（带番号）。
+ * 渲染 .art 容器，children 放在封面上层（如 .art-top 徽标）。
+ */
+export function MediaCover({
+  item,
+  variant,
+  bust,
+  codeSize,
+  style,
+  children,
+}: {
+  item: HistoryItem;
+  variant: 'poster' | 'backdrop';
+  bust?: number;
+  codeSize?: string;
+  style?: CSSProperties;
+  children?: ReactNode;
+}) {
+  const sources = useMemo(() => coverSources(item, variant, bust), [item, variant, bust]);
+  const sourceKey = sources.join('|');
+  const [idx, setIdx] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    setIdx(0);
+    setLoaded(false);
+  }, [sourceKey]);
+
+  const code = item.jav_number || (item.media_type === 'jav' ? 'JAV' : 'CN');
+  const seed = item.jav_number || item.original_name || String(item.id);
+  const src = sources[idx];
+
+  return (
+    <div className={`art art-${artIndexFor(seed)} ${variant}`} style={style}>
+      {src ? (
+        <img
+          key={src}
+          src={src}
+          alt={item.jav_title || item.original_name}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onLoad={() => setLoaded(true)}
+          onError={() => { setLoaded(false); setIdx((n) => n + 1); }}
+          style={{
+            position: 'absolute', inset: 0, width: '100%', height: '100%',
+            objectFit: 'cover', zIndex: 0, opacity: loaded ? 1 : 0, transition: 'opacity 200ms',
+          }}
+        />
+      ) : null}
+      {children}
+      <div className="art-code" style={codeSize ? { fontSize: codeSize } : undefined}>{code}</div>
+    </div>
+  );
 }
 
 export function HistoryDetailContent({
@@ -55,11 +120,13 @@ export function HistoryDetailContent({
     setCoverBust(0);
   }, [item.id]);
 
+  const isJav = item.media_type === 'jav';
   const isDry = isTruthyFlag(item.dry_run);
   const aiUsed = isTruthyFlag(item.ai_used);
   const actors = safeParseJsonArray<string>(item.jav_actors);
   const keptFiles = safeParseJsonArray<string>(item.kept_files);
   const deletedFiles = safeParseJsonArray<string>(item.deleted_files);
+  const title = item.jav_title || item.original_name;
 
   const handleCapture = async () => {
     const targetId = item.id;
@@ -126,200 +193,162 @@ export function HistoryDetailContent({
     }
   };
 
-  const fileSections = [
-    { title: '保留与输出', Icon: CheckCircle2, tone: 'ok' as const, files: keptFiles, testId: 'drawer-kept-files', isDel: false },
-    { title: '清理文件', Icon: Trash2, tone: 'coral' as const, files: deletedFiles, testId: 'drawer-deleted-files', isDel: true },
+  const fileGroups = [
+    { key: 'kept', label: '保留文件', files: keptFiles, testId: 'drawer-kept-files', del: false },
+    { key: 'deleted', label: '已清理垃圾', files: deletedFiles, testId: 'drawer-deleted-files', del: true },
   ];
 
   return (
-    <div className="kk-stack" data-testid={testId}>
-      <div className="kk-bar-group">
-        <span className="kk-bar-meta tabular-nums">
-          {inInspector ? formatTimestamp(item.ts) : `#${item.id} · ${formatTimestamp(item.ts)}`}
-        </span>
-        {!inInspector ? (
+    <div style={{ display: 'grid', gap: '1rem' }} data-testid={testId}>
+      <MediaCover
+        item={item}
+        variant="backdrop"
+        bust={coverBust}
+        codeSize="1.5rem"
+        style={{ borderRadius: '0.75rem' }}
+      >
+        <div className="art-top">
+          <span className="chip-on-art">{isJav ? '日区' : '国产'}{item.jav_provider ? ` · ${item.jav_provider}` : ''}</span>
+          {item.jav_suffix ? <span className="chip-on-art">{item.jav_suffix}</span> : null}
+        </div>
+      </MediaCover>
+
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
+        {actors.map((a) => <span key={a} className="badge b-jav">{a}</span>)}
+        {item.jav_provider ? (
+          <span className="badge mono">{item.jav_provider}{item.jav_id ? ` / ${item.jav_id}` : ''}</span>
+        ) : null}
+        {item.action === 'ingested' && !isDry ? (
+          <span className="badge b-ok">已入库 · {formatTimestamp(item.ts)}</span>
+        ) : (
           <>
-            <Badge variant={item.media_type === 'jav' ? 'coral-solid' : 'brand-solid'}>
-              {item.media_type === 'jav' ? '日区' : '国产'}
-            </Badge>
-            <Badge variant={actionBadgeVariant(item.action)}>{actionLabel(item.action)}</Badge>
+            <span className={`badge ${item.action === 'error' ? 'b-danger' : 'b-warn'}`}>{actionLabel(item.action)}</span>
+            {isDry ? <span className="badge b-warn">干跑</span> : null}
+            <span className="badge mono">{formatTimestamp(item.ts)}</span>
           </>
-        ) : null}
-        <Badge variant={isDry ? 'warn' : 'ok'}>{isDry ? '干跑' : '正式'}</Badge>
-        {item.jav_number ? <Badge variant="coral">{item.jav_number}</Badge> : null}
-        {item.jav_suffix ? <Badge variant="neutral">{item.jav_suffix}</Badge> : null}
-        {aiUsed ? (
-          <Badge variant="info"><Sparkles size={11} aria-hidden="true" />AI</Badge>
-        ) : null}
+        )}
+        {aiUsed ? <Badge variant="info"><Sparkles size={11} aria-hidden="true" />AI</Badge> : null}
+        {!inInspector ? <span className="badge mono">#{item.id}</span> : null}
       </div>
 
-      {item.media_type === 'jav' && (item.jav_title || item.jav_provider || item.jav_number) ? (
-        <div className="cinema-hero-banner" data-testid="jav-hero-banner">
-          <CoverThumb
-            provider={item.jav_provider}
-            movieId={item.jav_id}
-            kind="thumb"
-            alt={item.jav_title || item.original_name}
-            fallbackLabel={item.jav_number || 'JAV'}
-          />
-          <div className="cinema-hero-overlay">
-            <div className="cinema-hero-title">{item.jav_title || item.original_name}</div>
-            {(actors.length > 0 || item.jav_provider) ? (
-              <div className="cinema-hero-meta">
-                {actors.length > 0 ? (
-                  <span style={{ overflowWrap: 'anywhere' }}>演员：{actors.join('、')}</span>
-                ) : null}
-                {item.jav_provider ? (
-                  <span
-                    className="kk-mono"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5,
-                      padding: '2px 8px',
-                      borderRadius: 999,
-                      background: 'rgba(255, 255, 255, 0.14)',
-                      border: '1px solid rgba(255, 255, 255, 0.22)',
-                      color: '#ffffff',
-                      fontSize: 11.5,
-                    }}
-                  >
-                    <Film size={13} aria-hidden="true" />
-                    {item.jav_provider} / {item.jav_id || '—'}
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
+      <div className="kv">
+        <span className="t-label">片名</span>
+        <span className="kv-v">{title}</span>
+      </div>
+      <div className="kv">
+        <span className="t-label">源路径</span>
+        <span className="kv-v mono">{item.source_path || item.original_name || '—'}</span>
+      </div>
+      <div className="kv">
+        <span className="t-label">目标目录</span>
+        <span className="kv-v mono">{item.target_dir || '—'}</span>
+      </div>
+      {item.message ? (
+        <div className="kv">
+          <span className="t-label">处理说明</span>
+          <span className="kv-v">{item.message}</span>
         </div>
       ) : null}
 
-      {item.media_type === 'cn' ? (
-        <div
-          className="kk-card-subtle kk-stack"
-          data-testid="cn-cover-panel"
-          style={{ padding: 12, gap: 12 }}
-        >
-          <div className="cinema-hero-banner">
-            <CoverThumb
-              src={item.cover_file ? buildCnCoverUrl(item.id, coverBust ? `${item.cover_file}-${coverBust}` : item.cover_file) : null}
-              alt={item.jav_title || item.original_name}
-              fallbackLabel={item.jav_number || 'CN'}
-            />
-            <div className="cinema-hero-overlay">
-              <div className="cinema-hero-title">{item.jav_title || item.original_name}</div>
-              <div className="cinema-hero-meta">
-                <Badge variant={item.cover_file ? 'ok-solid' : 'neutral'}>
-                  {coverSourceLabel(item.cover_source)}
-                </Badge>
-                {item.jav_number ? <span className="kk-mono">{item.jav_number}</span> : null}
-              </div>
-            </div>
-          </div>
-
-          <div className="kk-stack" style={{ gap: 8 }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-              {isDry ? (
-                <Badge variant="warn">干跑无实片，仅支持本地/URL</Badge>
-              ) : (
-                <div className="kk-input-row" style={{ flex: '1 1 220px', width: 'auto' }}>
-                  <input
-                    type="number"
-                    min={0}
-                    step={1}
-                    value={timestampInput}
-                    onChange={(e) => setTimestampInput(e.target.value)}
-                    placeholder="留空自动择优 / 秒数"
-                    aria-label="抽帧时间点（秒）"
-                    className="kk-input tabular-nums"
-                  />
-                  <Button size="xs" variant="secondary" loading={busy === 'capture'} disabled={busy !== null} onClick={() => void handleCapture()}>
-                    <Camera size={13} aria-hidden="true" />重新抽帧
-                  </Button>
-                </div>
-              )}
-
-              <input ref={fileInputRef} type="file" accept="image/*" hidden onChange={(e) => void handleFileSelected(e.target.files?.[0])} />
-              <Button size="xs" variant="secondary" loading={busy === 'upload'} disabled={busy !== null} onClick={() => fileInputRef.current?.click()}>
-                <Upload size={13} aria-hidden="true" />本地上传
-              </Button>
-            </div>
-
-            <div className="kk-input-row">
-              <input
-                type="url"
-                value={imageUrlInput}
-                onChange={(e) => setImageUrlInput(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') void handleUploadUrl(); }}
-                placeholder="http(s) 图片链接..."
-                aria-label="远程封面图片链接"
-                className="kk-input kk-mono"
-              />
-              <Button size="xs" variant="secondary" loading={busy === 'url'} disabled={busy !== null} onClick={() => void handleUploadUrl()}>
-                <Link2 size={13} aria-hidden="true" />URL 替换
-              </Button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      <dl className="kk-stack" style={{ margin: 0, gap: 8 }}>
-        <div className="kk-detail-kv">
-          <dt>源路径</dt>
-          <dd className="kk-mono">{item.source_path || item.original_name || '—'}</dd>
-        </div>
-        <div className="kk-detail-kv">
-          <dt>目标目录</dt>
-          <dd className="kk-mono">{item.target_dir || '—'}</dd>
-        </div>
-        {item.message ? (
-          <div className="kk-detail-kv">
-            <dt>处理说明</dt>
-            <dd className="muted">{item.message}</dd>
-          </div>
-        ) : null}
-      </dl>
-
-      <div className="detail-files-grid">
-        {fileSections.map(({ title, Icon, tone, files, testId: secTestId, isDel }) => (
-          <div key={secTestId} className="kk-stack" style={{ minWidth: 0, gap: 8 }}>
-            <div className="kk-bar">
-              <span className="kk-bar-group">
-                <IconChip icon={<Icon size={14} />} tone={tone} size="sm" />
-                <strong>{title}</strong>
-              </span>
-              <Badge variant={isDel && files.length > 0 ? 'danger' : 'neutral'} className="tabular-nums">
-                {files.length}
-              </Badge>
-            </div>
-            {files.length === 0 ? (
-              <p className="muted" style={{ margin: 0, fontSize: 12 }}>无记录</p>
+      {!isJav ? (
+        <div className="kv" data-testid="cn-cover-panel" style={{ gap: '0.5rem' }}>
+          <span className="t-label">封面工坊 · {coverSourceLabel(item.cover_source)}</span>
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            {isDry ? (
+              <span className="badge b-warn">干跑无实片，仅支持本地 / URL</span>
             ) : (
-              <div className="kk-file-list" data-testid={secTestId}>
-                {files.map((f, idx) => (
-                  <div key={`${f}-${idx}`} className="kk-file-pill">
-                    {isDel ? <Badge variant="danger">清理</Badge> : null} {f}
-                  </div>
+              <>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={timestampInput}
+                  onChange={(e) => setTimestampInput(e.target.value)}
+                  placeholder="留空自动择优 / 秒数"
+                  aria-label="抽帧时间点（秒）"
+                  className="input tnum"
+                  style={{ width: '11rem' }}
+                />
+                <Button size="sm" variant="primary" loading={busy === 'capture'} disabled={busy !== null} onClick={() => void handleCapture()}>
+                  <Camera size={13} aria-hidden="true" />FFmpeg 重新截图
+                </Button>
+              </>
+            )}
+            <input ref={fileInputRef} type="file" accept="image/*" hidden onChange={(e) => void handleFileSelected(e.target.files?.[0])} />
+            <Button size="sm" loading={busy === 'upload'} disabled={busy !== null} onClick={() => fileInputRef.current?.click()}>
+              <Upload size={13} aria-hidden="true" />上传本地封面
+            </Button>
+          </div>
+          <div style={{ display: 'flex', gap: '0.5rem' }}>
+            <input
+              type="url"
+              value={imageUrlInput}
+              onChange={(e) => setImageUrlInput(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') void handleUploadUrl(); }}
+              placeholder="http(s) 图片链接..."
+              aria-label="远程封面图片链接"
+              className="input mono"
+              style={{ flex: 1 }}
+            />
+            <Button size="sm" loading={busy === 'url'} disabled={busy !== null} onClick={() => void handleUploadUrl()}>
+              <Link2 size={13} aria-hidden="true" />URL 替换
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {fileGroups.map((g) => (
+        g.del && g.files.length === 0 ? null : (
+          <div className="kv" key={g.key}>
+            <span className="t-label">{g.label} ({g.files.length})</span>
+            {g.files.length === 0 ? (
+              <span className="t-meta">无记录</span>
+            ) : (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }} data-testid={g.testId}>
+                {g.files.map((f, idx) => (
+                  <span key={`${f}-${idx}`} className={`badge mono${g.del ? ' b-danger' : ''}`} style={{ height: 'auto', minHeight: '1.25rem', whiteSpace: 'normal', wordBreak: 'break-all' }}>
+                    {f}
+                  </span>
                 ))}
               </div>
             )}
           </div>
-        ))}
-      </div>
+        )
+      ))}
     </div>
   );
 }
 
 export function HistoryDetailDrawer({ item, onClose, onItemUpdated }: HistoryDetailDrawerProps) {
-  return (
-    <Drawer open={item !== null} onClose={onClose} title={item ? item.original_name : ''}>
-      {item ? (
-        <HistoryDetailContent
-          item={item}
-          onItemUpdated={onItemUpdated}
-          testId="history-detail-drawer"
-        />
-      ) : null}
-    </Drawer>
+  const open = item !== null;
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!item) return null;
+  const heading = item.jav_number
+    ? `${item.jav_number} · ${item.jav_title || item.original_name}`
+    : item.jav_title || item.original_name;
+
+  return createPortal(
+    <div className="overlay" onClick={onClose} role="dialog" aria-modal="true" aria-label={heading}>
+      <aside className="drawer" onClick={(e) => e.stopPropagation()}>
+        <div className="panel-head">
+          <h3 className="t-section trunc" style={{ minWidth: 0 }}>{heading}</h3>
+          <button type="button" className="btn btn-sm btn-ghost btn-icon" onClick={onClose} aria-label="关闭详情">
+            <X size={16} aria-hidden="true" />
+          </button>
+        </div>
+        <div className="drawer-body">
+          <HistoryDetailContent item={item} onItemUpdated={onItemUpdated} testId="history-detail-drawer" />
+        </div>
+      </aside>
+    </div>,
+    document.body,
   );
 }

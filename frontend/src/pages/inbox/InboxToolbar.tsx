@@ -1,15 +1,14 @@
-import { FolderSearch, Inbox, ListChecks, RefreshCw, Search, X } from 'lucide-react';
-import { Button, Toggle } from '../../components/ui';
+import { Search, X } from 'lucide-react';
+import { Chip, Segmented, Button } from '../../components/ui';
 import type { InboxTab, QueueStatusFilter, RouteFilter } from './types';
 
 export interface InboxToolbarProps {
   activeTab: InboxTab;
   onTabChange: (tab: InboxTab) => void;
+  browseCount: number;
   pendingCount: number;
   routeFilter: RouteFilter;
-  onRouteFilterChange: (route: RouteFilter) => void;
-  routeCounts: Record<RouteFilter, number>;
-  routeErrors: Record<RouteFilter, boolean>;
+  onClearRouteFilter: () => void;
   showDismissed: boolean;
   onShowDismissedChange: (show: boolean) => void;
   dismissedCount: number;
@@ -20,33 +19,30 @@ export interface InboxToolbarProps {
   engineRunning: boolean;
   query: string;
   onQueryChange: (value: string) => void;
-  refreshing: boolean;
-  refreshDisabled: boolean;
-  onRefresh: () => void;
 }
 
-const ROUTE_OPTIONS: readonly [RouteFilter, string][] = [
-  ['all', '全部'],
-  ['mixed', '混合'],
-  ['jav', '日区'],
-  ['cn', '国产'],
+const ROUTE_LABEL: Record<RouteFilter, string> = {
+  all: '全部来源',
+  mixed: '混合收件箱',
+  jav: '日区收件箱',
+  cn: '国产收件箱',
+};
+
+const QUEUE_STATUS_OPTIONS: readonly { value: QueueStatusFilter; label: string }[] = [
+  { value: 'pending', label: '待确认' },
+  { value: 'approved', label: '已批准' },
+  { value: 'dismissed', label: '已忽略' },
+  { value: 'all', label: '全部' },
 ];
 
-const QUEUE_STATUS_OPTIONS: readonly [QueueStatusFilter, string][] = [
-  ['pending', '待确认'],
-  ['approved', '已批准'],
-  ['dismissed', '已忽略'],
-  ['all', '全部'],
-];
-
+/** 列表面板顶部工具条：视图切换（收件箱 / 待确认队列）、搜索、状态筛选 */
 export function InboxToolbar({
   activeTab,
   onTabChange,
+  browseCount,
   pendingCount,
   routeFilter,
-  onRouteFilterChange,
-  routeCounts,
-  routeErrors,
+  onClearRouteFilter,
   showDismissed,
   onShowDismissedChange,
   dismissedCount,
@@ -57,144 +53,83 @@ export function InboxToolbar({
   engineRunning,
   query,
   onQueryChange,
-  refreshing,
-  refreshDisabled,
-  onRefresh,
 }: InboxToolbarProps) {
   return (
     <div
-      className="kk-bar"
+      className="toolbar"
       role="toolbar"
-      aria-label="收件箱工作台操作栏"
-      style={{ flexShrink: 0 }}
+      aria-label="待整理列表工具条"
+      style={{ borderBottom: '1px solid var(--line-soft)' }}
     >
-      <div className="kk-bar-group">
-        <div className="kk-pill-group" role="tablist" aria-label="视图切换">
-          <button
-            type="button"
-            role="tab"
-            id="inbox-workspace-tab-browse"
-            aria-selected={activeTab === 'browse'}
-            className={`kk-pill${activeTab === 'browse' ? ' active' : ''}`}
-            onClick={() => onTabChange('browse')}
-          >
-            <Inbox size={13} aria-hidden="true" />
-            <span>收件箱</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id="inbox-workspace-tab-queue"
-            aria-selected={activeTab === 'queue'}
-            className={`kk-pill${activeTab === 'queue' ? ' active' : ''}`}
-            onClick={() => onTabChange('queue')}
-          >
-            <ListChecks size={13} aria-hidden="true" />
-            <span>待确认</span>
-            <span className="kk-bar-meta tabular-nums">{pendingCount}</span>
-          </button>
-        </div>
-
+      <div className="filters">
+        <Segmented<InboxTab>
+          ariaLabel="视图切换"
+          value={activeTab}
+          onChange={onTabChange}
+          options={[
+            { value: 'browse', label: `收件箱 ${browseCount}` },
+            { value: 'queue', label: `待确认 ${pendingCount}` },
+          ]}
+        />
         {activeTab === 'browse' ? (
-          <div className="kk-pill-group" role="group" aria-label="按路由筛选">
-            {ROUTE_OPTIONS.map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className={`kk-pill${routeFilter === key ? ' active' : ''}`}
-                aria-pressed={routeFilter === key}
-                onClick={() => onRouteFilterChange(key)}
-              >
-                {routeErrors[key] ? (
-                  <span
-                    className="kk-health-dot is-error"
-                    title="该路由存在读取异常"
-                    aria-hidden="true"
-                  />
-                ) : null}
-                <span>{label}</span>
-                <span className="kk-bar-meta tabular-nums">{routeCounts[key]}</span>
-              </button>
-            ))}
-          </div>
+          <>
+            {routeFilter !== 'all' ? (
+              <Chip active onClick={onClearRouteFilter} title="点击取消来源筛选">
+                {ROUTE_LABEL[routeFilter]} <X size={11} aria-hidden="true" style={{ verticalAlign: '-1px' }} />
+              </Chip>
+            ) : null}
+            <Chip active={showDismissed} onClick={() => onShowDismissedChange(!showDismissed)}>
+              已忽略{dismissedCount > 0 ? ` ${dismissedCount}` : ''}
+            </Chip>
+          </>
         ) : (
           <>
-            <div className="kk-pill-group" role="group" aria-label="按队列状态筛选">
-              {QUEUE_STATUS_OPTIONS.map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={`kk-pill${queueStatus === key ? ' active' : ''}`}
-                  aria-pressed={queueStatus === key}
-                  onClick={() => onQueueStatusChange(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={queueScanning}
-              disabled={engineRunning}
-              onClick={onScanAll}
+            <select
+              className="input"
+              style={{ height: '1.875rem', width: '6.5rem' }}
+              value={queueStatus}
+              aria-label="按队列状态筛选"
+              onChange={(e) => onQueueStatusChange(e.target.value as QueueStatusFilter)}
             >
-              <FolderSearch size={14} aria-hidden="true" />
+              {QUEUE_STATUS_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+            <Button size="sm" loading={queueScanning} disabled={engineRunning} onClick={onScanAll}>
               扫描全部
             </Button>
           </>
         )}
       </div>
 
-      <div className="kk-bar-spacer" />
-
-      <div className="kk-bar-group">
-        <div className="kk-search">
-          <Search aria-hidden="true" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => onQueryChange(e.target.value)}
-            placeholder={
-              activeTab === 'browse' ? '搜索名称、番号或洗名…' : '搜索文件名、番号或片名…'
-            }
-            aria-label={activeTab === 'browse' ? '搜索收件箱条目' : '搜索待确认队列'}
-          />
-          {query ? (
-            <button
-              type="button"
-              className="icon-button kk-btn-xs"
-              aria-label="清空搜索"
-              onClick={() => onQueryChange('')}
-            >
-              <X size={13} aria-hidden="true" />
-            </button>
-          ) : null}
-        </div>
-
-        {activeTab === 'browse' ? (
-          <Toggle
-            checked={showDismissed}
-            onChange={onShowDismissedChange}
-            label={dismissedCount > 0 ? `已忽略(${dismissedCount})` : '已忽略'}
-            ariaLabel="显示已忽略条目"
-          />
+      <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+        <Search
+          size={14}
+          aria-hidden="true"
+          style={{ position: 'absolute', left: '0.625rem', color: 'var(--muted)', pointerEvents: 'none' }}
+        />
+        <input
+          className="input"
+          type="text"
+          style={{ height: '1.875rem', width: '14rem', paddingLeft: '2rem', paddingRight: query ? '1.75rem' : undefined }}
+          value={query}
+          onChange={(e) => onQueryChange(e.target.value)}
+          placeholder={activeTab === 'browse' ? '搜索名称、番号或洗名…' : '搜索文件名、番号或片名…'}
+          aria-label={activeTab === 'browse' ? '搜索收件箱条目' : '搜索待确认队列'}
+        />
+        {query ? (
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon btn-sm"
+            aria-label="清空搜索"
+            style={{ position: 'absolute', right: '0.125rem', height: '1.5rem', width: '1.5rem' }}
+            onClick={() => onQueryChange('')}
+          >
+            <X aria-hidden="true" />
+          </button>
         ) : null}
-
-        <Button
-          variant="secondary"
-          data-testid="inbox-refresh"
-          loading={refreshing}
-          disabled={refreshDisabled}
-          onClick={onRefresh}
-        >
-          <RefreshCw
-            size={14}
-            className={refreshing ? 'kk-spin' : undefined}
-            aria-hidden="true"
-          />
-          刷新
-        </Button>
       </div>
     </div>
   );

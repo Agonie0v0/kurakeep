@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { FolderOpen, FolderTree, HardDrive, TestTube2 } from 'lucide-react';
+import { FolderOpen, TestTube2 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, SettingGroup } from '../../components/ui';
+import { Badge, Button, Segmented } from '../../components/ui';
 import { api } from '../../lib/api';
 import type {
   BackendType,
@@ -10,6 +10,7 @@ import type {
   StorageTestResponse,
   SystemStatus,
 } from '../../types/api';
+import { Block, Divider, Field, ResultNote, TextArea, TextInput } from './fields';
 
 export type RouteFieldKey =
   | 'mixed_inbox'
@@ -36,6 +37,11 @@ const LIBRARY_ROUTE_FIELDS: ReadonlyArray<{
   { key: 'jav_library', label: '日区媒体库', placeholder: '/media/jav' },
   { key: 'cn_library', label: '国产媒体库', placeholder: '/media/cn' },
 ];
+
+const BACKEND_OPTIONS = [
+  { value: 'cd2', label: 'CloudDrive2' },
+  { value: '115', label: '115 网盘' },
+] as const satisfies readonly { value: BackendType; label: string }[];
 
 export interface StorageSectionProps {
   config: PublicAppConfig;
@@ -91,149 +97,112 @@ export function StorageSection({
     label: string;
     placeholder: string;
   }) => (
-    <div key={field.key} className="settings-field">
-      <label className="settings-field-label" htmlFor={`cfg-route-${field.key}`}>
-        {field.label}
-      </label>
-      <div className="kk-inline-input">
-        <input
+    <Field key={field.key} label={field.label} htmlFor={`cfg-route-${field.key}`}>
+      <div style={{ display: 'flex', gap: '0.5rem' }}>
+        <TextInput
           id={`cfg-route-${field.key}`}
           type="text"
+          mono
           value={config[field.key]}
           onChange={(e) => onChange({ ...config, [field.key]: e.target.value })}
           placeholder={field.placeholder}
-          className="kk-input kk-mono"
         />
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={() => onPickDir(field.key, field.label)}
-        >
+        <Button size="sm" onClick={() => onPickDir(field.key, field.label)}>
           <FolderOpen size={14} aria-hidden="true" />
           浏览
         </Button>
       </div>
-    </div>
+    </Field>
   );
 
   return (
-    <div className="settings-form">
-      <SettingGroup
+    <>
+      <Block
         title="存储后端"
-        icon={<HardDrive size={15} />}
-        tone="brand"
         actions={
           <>
             {status?.configured && onNavigate ? (
-              <Button
-                size="xs"
-                variant="ghost"
-                onClick={() => onNavigate('inbox')}
-              >
+              <Button size="sm" variant="ghost" onClick={() => onNavigate('inbox')}>
                 待整理
               </Button>
             ) : null}
             <Button
-              size="xs"
-              variant="secondary"
+              size="sm"
               loading={testingStorage}
               onClick={() => void handleTestStorage()}
             >
-              <TestTube2 size={13} aria-hidden="true" />
+              <TestTube2 size={14} aria-hidden="true" />
               测试连通
             </Button>
           </>
         }
       >
-        <div
-          className={
-            config.backend === 'cd2' ? 'settings-bento-3' : 'settings-bento-grid'
-          }
-        >
-          <div className="settings-field">
-            <span className="settings-field-label">后端类型</span>
+        <div className="field-grid">
+          <Field label="后端类型">
             <div>
-              <div
-                className="kk-pill-group"
-                role="group"
-                aria-label="存储后端类型"
-              >
-                {(
-                  [
-                    ['cd2', 'CloudDrive2'],
-                    ['115', '115 网盘'],
-                  ] as Array<[BackendType, string]>
-                ).map(([val, label]) => (
-                  <button
-                    key={val}
-                    type="button"
-                    aria-pressed={config.backend === val}
-                    className={`kk-pill${config.backend === val ? ' active' : ''}`}
-                    onClick={() => onChange({ ...config, backend: val })}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+              <Segmented
+                ariaLabel="存储后端类型"
+                value={config.backend}
+                options={BACKEND_OPTIONS}
+                onChange={(val) => onChange({ ...config, backend: val })}
+              />
             </div>
-          </div>
+          </Field>
 
           {config.backend === 'cd2' ? (
             <>
-              <div className="settings-field">
-                <label className="settings-field-label" htmlFor="cfg-cd2-addr">
-                  gRPC 地址
-                </label>
-                <input
+              <Field label="gRPC 地址" htmlFor="cfg-cd2-addr">
+                <TextInput
                   id="cfg-cd2-addr"
                   type="text"
+                  mono
                   value={config.cd2_address}
                   onChange={(e) =>
                     onChange({ ...config, cd2_address: e.target.value })
                   }
                   placeholder="127.0.0.1:19798"
-                  className="kk-input kk-mono"
                 />
-              </div>
+              </Field>
 
-              <div className="settings-field">
-                <div className="kk-bar">
-                  <label className="settings-field-label" htmlFor="cfg-cd2-token">
-                    API Token
-                  </label>
+              <Field
+                label="API Token"
+                htmlFor="cfg-cd2-token"
+                extra={
                   <Badge variant={config.cd2_token_set ? 'ok' : 'neutral'}>
                     {config.cd2_token_set
                       ? `已配置 ${config.cd2_token_masked}`
                       : '未配置'}
                   </Badge>
-                </div>
-                <input
+                }
+              >
+                <TextInput
                   id="cfg-cd2-token"
                   type="password"
+                  mono
                   value={cd2TokenInput}
                   onChange={(e) => onCd2TokenChange(e.target.value)}
                   placeholder={
                     config.cd2_token_set ? '留空保持不变' : 'Bearer Token'
                   }
-                  className="kk-input kk-mono"
                 />
-              </div>
+              </Field>
             </>
           ) : (
-            <div className="settings-field">
-              <div className="kk-bar">
-                <label className="settings-field-label" htmlFor="cfg-115-cookies">
-                  115 Cookies
-                </label>
+            <Field
+              label="115 Cookies"
+              htmlFor="cfg-115-cookies"
+              extra={
                 <Badge variant={config.cookies_115_set ? 'ok' : 'neutral'}>
                   {config.cookies_115_set
                     ? `已配置 ${config.cookies_115_masked}`
                     : '未配置'}
                 </Badge>
-              </div>
-              <textarea
+              }
+            >
+              <TextArea
                 id="cfg-115-cookies"
                 rows={3}
+                mono
                 value={cookies115Input}
                 onChange={(e) => onCookies115Change(e.target.value)}
                 placeholder={
@@ -241,55 +210,31 @@ export function StorageSection({
                     ? '留空保持不变'
                     : 'UID=...; CID=...; SEID=...; KID=...'
                 }
-                className="kk-textarea kk-mono"
               />
-            </div>
+            </Field>
           )}
         </div>
-      </SettingGroup>
 
-      {storageResult ? (
-        <div
-          className="kk-card-subtle"
-          role="status"
-          style={{
-            padding: '12px 14px',
-            borderColor: storageResult.ok
-              ? 'var(--ok-soft-border)'
-              : 'var(--danger-soft-border)',
-            background: storageResult.ok
-              ? 'var(--emerald-bg)'
-              : 'var(--danger-soft)',
-            color: storageResult.ok ? 'var(--emerald)' : 'var(--danger)',
-          }}
-        >
-          <strong style={{ fontSize: 12.5 }}>
-            {storageResult.ok ? '连通测试通过' : '连通测试失败'} ·{' '}
-            {storageResult.message}
-          </strong>
-          {storageResult.entries && storageResult.entries.length > 0 ? (
-            <p
-              className="kk-mono muted"
-              style={{ margin: '4px 0 0', fontSize: 11.5 }}
-            >
-              根目录：{storageResult.entries.map((e) => e.name).join(' / ')}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
+        {storageResult ? (
+          <ResultNote
+            tone={storageResult.ok ? 'ok' : 'danger'}
+            title={`${storageResult.ok ? '连通测试通过' : '连通测试失败'} · ${storageResult.message}`}
+          >
+            {storageResult.entries && storageResult.entries.length > 0 ? (
+              <span className="mono t-meta">
+                根目录：{storageResult.entries.map((e) => e.name).join(' / ')}
+              </span>
+            ) : null}
+          </ResultNote>
+        ) : null}
+      </Block>
 
-      <SettingGroup
-        title="目录路由"
-        icon={<FolderTree size={15} />}
-        tone="violet"
-      >
-        <div className="settings-bento-3">
-          {INBOX_ROUTE_FIELDS.map(renderRouteField)}
-        </div>
-        <div className="settings-bento-grid">
-          {LIBRARY_ROUTE_FIELDS.map(renderRouteField)}
-        </div>
-      </SettingGroup>
-    </div>
+      <Divider />
+
+      <Block title="目录路由" hint="收件箱为待整理来源，媒体库为入库目标">
+        <div className="field-grid">{INBOX_ROUTE_FIELDS.map(renderRouteField)}</div>
+        <div className="field-grid">{LIBRARY_ROUTE_FIELDS.map(renderRouteField)}</div>
+      </Block>
+    </>
   );
 }

@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
-import { FlaskConical, SlidersHorizontal } from 'lucide-react';
-import { NamingRulesTab } from './sandbox/NamingRulesTab';
-import { SandboxTestTab } from './sandbox/SandboxTestTab';
+/**
+ * 兼容层：旧的「沙盒与规则」页已并入「刮削实验室」。
+ * 保留旧导出名，供尚未迁移的引用使用。
+ */
+import { ScraperLabPage, type ScraperLabPageProps } from './ScraperLabPage';
 
 export type SandboxRulesTab = 'sandbox' | 'rules';
 
@@ -9,47 +10,10 @@ export interface SandboxRulesPageProps {
   initialTab?: SandboxRulesTab;
 }
 
-const MODE_TABS = [
-  ['sandbox', '沙盒测试', FlaskConical],
-  ['rules', '命名与词库', SlidersHorizontal],
-] as const;
-
-export function SandboxRulesPage({
-  initialTab = 'sandbox',
-}: SandboxRulesPageProps) {
-  const [activeTab, setActiveTab] = useState<SandboxRulesTab>(initialTab);
-
-  useEffect(() => {
-    setActiveTab(initialTab);
-  }, [initialTab]);
-
-  return (
-    <div className="view" data-testid="sandbox-page">
-      <div className="kk-bar" data-testid="sandbox-tabs-bar">
-        <div
-          className="kk-pill-group"
-          role="tablist"
-          aria-label="规则与沙盒模式"
-        >
-          {MODE_TABS.map(([key, label, Icon]) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              id={`sandbox-rules-tab-${key}`}
-              aria-selected={activeTab === key}
-              aria-controls={`sandbox-rules-panel-${key}`}
-              className={`kk-pill${activeTab === key ? ' active' : ''}`}
-              onClick={() => setActiveTab(key)}
-            >
-              <Icon size={14} aria-hidden="true" />
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {activeTab === 'sandbox' ? <SandboxTestTab /> : <NamingRulesTab />}
-    </div>
-  );
+export function SandboxRulesPage({ initialTab = 'sandbox' }: SandboxRulesPageProps) {
+  const props: ScraperLabPageProps = { initialTab };
+  return <ScraperLabPage {...props} />;
 }
+
+export { ScraperLabPage };
+export type { ScraperLabTab } from './ScraperLabPage';

@@ -564,3 +564,108 @@ func TestLegacyHistoryMigrationAndCoverUpdate(t *testing.T) {
 		t.Fatalf("expected updated cover fields, got %+v", updated)
 	}
 }
+
+func TestHistoryFilterActorProviderSuffixAndLibrarySummary(t *testing.T) {
+	database := openTestDB(t)
+	ctx := context.Background()
+	ts := time.Now().Unix()
+
+	seed := []*HistoryItem{
+		{Ts: ts, MediaType: "jav", Action: "ingested", OriginalName: "a.mp4", JavNumber: "SSIS-001", JavProvider: "FANZA", JavActors: []string{"三上悠亚", "Actor_B"}, JavSuffix: "-C"},
+		{Ts: ts + 1, MediaType: "jav", Action: "ingested", OriginalName: "b.mp4", JavNumber: "IPZZ-002", JavProvider: "AVBASE", JavActors: []string{"三上悠亚"}, JavSuffix: "-UC"},
+		{Ts: ts + 2, MediaType: "jav", Action: "ingested", OriginalName: "c.mp4", JavNumber: "MIDV-003", JavProvider: "fanza", JavActors: []string{"桥本有菜"}, JavSuffix: "-U"},
+		{Ts: ts + 3, MediaType: "jav", Action: "ingested", OriginalName: "d.mp4", JavNumber: "ABP-004", JavProvider: "FANZA", JavActors: []string{}, JavSuffix: ""},
+		{Ts: ts + 4, MediaType: "cn", Action: "ingested", OriginalName: "e.mp4"},
+		{Ts: ts + 5, MediaType: "jav", Action: "review", OriginalName: "f.mp4", JavProvider: "FANZA", JavActors: []string{"三上悠亚"}, JavSuffix: "-C"},
+		{Ts: ts + 6, DryRun: true, MediaType: "jav", Action: "ingested", OriginalName: "g.mp4", JavProvider: "FANZA", JavActors: []string{"三上悠亚"}, JavSuffix: "-C"},
+	}
+	for _, it := range seed {
+		if err := database.InsertHistory(ctx, it); err != nil {
+			t.Fatalf("InsertHistory(%s) error = %v", it.OriginalName, err)
+		}
+	}
+
+	count := func(f HistoryFilter) int {
+		t.Helper()
+		_, total, err := database.QueryHistory(ctx, f)
+		if err != nil {
+			t.Fatalf("QueryHistory(%+v) error = %v", f, err)
+		}
+		return total
+	}
+	live := HistoryFilter{OnlyLive: true, Action: "ingested"}
+
+	f := live
+	f.Actor = "三上悠亚"
+	if got := count(f); got != 2 {
+		t.Fatalf("actor filter = %d, want 2", got)
+	}
+	// LIKE wildcards in user input must be escaped, not interpreted.
+	f.Actor = "Actor_B"
+	if got := count(f); got != 1 {
+		t.Fatalf("actor underscore filter = %d, want 1", got)
+	}
+	f.Actor = "Actor%"
+	if got := count(f); got != 0 {
+		t.Fatalf("actor percent filter = %d, want 0", got)
+	}
+
+	f = live
+	f.Provider = "fanza"
+	if got := count(f); got != 3 {
+		t.Fatalf("provider (case-insensitive) = %d, want 3", got)
+	}
+	f.Provider = "FAN"
+	if got := count(f); got != 0 {
+		t.Fatalf("provider must be exact, got %d", got)
+	}
+
+	f = live
+	f.Suffix = "C"
+	if got := count(f); got != 2 {
+		t.Fatalf("suffix C = %d, want 2 (-C and -UC)", got)
+	}
+	f.Suffix = "u"
+	if got := count(f); got != 2 {
+		t.Fatalf("suffix U = %d, want 2 (-UC and -U)", got)
+	}
+	f.Suffix = "-UC"
+	if got := count(f); got != 1 {
+		t.Fatalf("suffix -UC = %d, want 1", got)
+	}
+
+	exported, err := database.ListAllHistoryForExport(ctx, HistoryFilter{Actor: "桥本有菜"})
+	if err != nil || len(exported) != 1 || exported[0].OriginalName != "c.mp4" {
+		t.Fatalf("export with actor filter = %+v, err=%v", exported, err)
+	}
+
+	sum, err := database.GetLibrarySummary(ctx)
+	if err != nil {
+		t.Fatalf("GetLibrarySummary error = %v", err)
+	}
+	if sum.Totals.TotalIngested != 5 || sum.Totals.JavIngested != 4 || sum.Totals.CnIngested != 1 {
+		t.Fatalf("summary totals = %+v", sum.Totals)
+	}
+	if len(sum.Actors) != 3 || sum.Actors[0].Name != "三上悠亚" || sum.Actors[0].Count != 2 {
+		t.Fatalf("summary actors = %+v", sum.Actors)
+	}
+	provMap := map[string]int{}
+	for _, p := range sum.Providers {
+		provMap[p.Name] = p.Count
+	}
+	if provMap["FANZA"] != 2 || provMap["fanza"] != 1 || provMap["AVBASE"] != 1 {
+		t.Fatalf("summary providers = %+v", sum.Providers)
+	}
+	if sum.SuffixCounts["C"] != 2 || sum.SuffixCounts["U"] != 2 || sum.SuffixCounts["UC"] != 1 || sum.SuffixCounts["none"] != 2 {
+		t.Fatalf("summary suffix counts = %+v", sum.SuffixCounts)
+	}
+
+	empty := openTestDB(t)
+	es, err := empty.GetLibrarySummary(ctx)
+	if err != nil {
+		t.Fatalf("GetLibrarySummary(empty) error = %v", err)
+	}
+	if es.Actors == nil || es.Providers == nil || es.SuffixCounts == nil || len(es.Actors) != 0 {
+		t.Fatalf("empty summary must use empty slices/maps: %+v", es)
+	}
+}

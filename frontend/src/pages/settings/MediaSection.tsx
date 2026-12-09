@@ -1,11 +1,18 @@
-import { Image, Sparkles } from 'lucide-react';
-import { Badge, SettingGroup, Toggle } from '../../components/ui';
+import { Image as ImageIcon } from 'lucide-react';
+import { Badge, Segmented } from '../../components/ui';
 import type {
   CoverConfig,
   CoverMode,
   PublicAiConfig,
   PublicAppConfig,
 } from '../../types/api';
+import {
+  Block,
+  Divider,
+  Field,
+  SwitchRow,
+  TextInput,
+} from './fields';
 
 export function parseCapturePercents(raw: string): number[] {
   const seen = new Set<number>();
@@ -20,6 +27,12 @@ export function parseCapturePercents(raw: string): number[] {
   }
   return out.length > 0 ? out : [15, 30, 50];
 }
+
+const COVER_MODE_OPTIONS = [
+  { value: 'local_strm', label: '本地 STRM' },
+  { value: 'cloud', label: '回传网盘' },
+  { value: 'both', label: '本地 + 网盘' },
+] as const satisfies readonly { value: CoverMode; label: string }[];
 
 export interface MediaSectionProps {
   config: PublicAppConfig;
@@ -49,231 +62,172 @@ export function MediaSection({
   };
 
   return (
-    <div className="settings-form">
-      <SettingGroup
+    <>
+      <Block
         title="国产封面生成"
-        icon={<Image size={15} />}
-        tone="violet"
         actions={
           <Badge variant={ffmpegAvailable ? 'ok' : 'warn'}>
+            <ImageIcon size={12} aria-hidden="true" />
             {ffmpegAvailable ? 'ffmpeg 就绪' : 'ffmpeg 未就绪'}
           </Badge>
         }
       >
-        <div className="settings-bento-4">
-          <div className="settings-switch-card">
-            <Toggle
-              label="启用封面生成"
-              checked={config.cover.enabled}
-              onChange={(v) => updateCover({ enabled: v })}
-              ariaLabel="启用国产资源自动封面生成"
-            />
-          </div>
-
-          <div className="settings-switch-card">
-            <Toggle
-              label="优先包内图片"
-              checked={config.cover.prefer_bundled_image}
-              onChange={(v) => updateCover({ prefer_bundled_image: v })}
-              ariaLabel="优先复用包内自带图片"
-            />
-          </div>
-
-          <div className="settings-switch-card">
-            <Toggle
-              label="无图时远程抽帧"
-              checked={config.cover.capture_enabled}
-              onChange={(v) => updateCover({ capture_enabled: v })}
-              ariaLabel="无可用图时远程抽帧"
-            />
-          </div>
-
-          <div className="settings-switch-card">
-            <Toggle
-              label="生成背景图 fanart"
-              checked={config.cover.generate_fanart}
-              onChange={(v) => updateCover({ generate_fanart: v })}
-              ariaLabel="同时生成 fanart.jpg"
-            />
-          </div>
+        <div>
+          <SwitchRow
+            title="启用封面生成"
+            desc="国产资源入库时自动生成 poster / fanart"
+            checked={config.cover.enabled}
+            onChange={(v) => updateCover({ enabled: v })}
+            ariaLabel="启用国产资源自动封面生成"
+          />
+          <SwitchRow
+            title="优先包内图片"
+            desc="压缩包或目录里已有海报图时直接复用"
+            checked={config.cover.prefer_bundled_image}
+            onChange={(v) => updateCover({ prefer_bundled_image: v })}
+            ariaLabel="优先复用包内自带图片"
+          />
+          <SwitchRow
+            title="无图时远程抽帧"
+            desc="没有可用图片时按下方时间点从视频抽取三帧"
+            checked={config.cover.capture_enabled}
+            onChange={(v) => updateCover({ capture_enabled: v })}
+            ariaLabel="无可用图时远程抽帧"
+          />
+          <SwitchRow
+            title="生成背景图 fanart"
+            desc="同时写出 fanart.jpg，供 Emby 背景使用"
+            checked={config.cover.generate_fanart}
+            onChange={(v) => updateCover({ generate_fanart: v })}
+            ariaLabel="同时生成 fanart.jpg"
+          />
         </div>
 
-        <div className="settings-bento-grid">
-          <div className="settings-field">
-            <span className="settings-field-label">保存位置</span>
+        <div className="field-grid">
+          <Field label="保存位置">
             <div>
-              <div
-                className="kk-pill-group"
-                role="group"
-                aria-label="封面输出保存位置"
-              >
-                {(
-                  [
-                    ['local_strm', '本地 STRM'],
-                    ['cloud', '回传网盘'],
-                    ['both', '本地 + 网盘'],
-                  ] as Array<[CoverMode, string]>
-                ).map(([val, label]) => (
-                  <button
-                    key={val}
-                    type="button"
-                    aria-pressed={config.cover.mode === val}
-                    className={`kk-pill${config.cover.mode === val ? ' active' : ''}`}
-                    onClick={() => updateCover({ mode: val })}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="settings-field">
-            <label
-              className="settings-field-label"
-              htmlFor="cfg-cover-percents"
-            >
-              抽帧时间点
-            </label>
-            <div className="settings-unit-wrap">
-              <input
-                id="cfg-cover-percents"
-                type="text"
-                value={capturePercentsText}
-                onChange={(e) => onCapturePercentsChange(e.target.value)}
-                placeholder="15, 30, 50"
-                className="kk-input kk-mono"
+              <Segmented
+                ariaLabel="封面输出保存位置"
+                value={config.cover.mode}
+                options={COVER_MODE_OPTIONS}
+                onChange={(val) => updateCover({ mode: val })}
               />
-              <span className="settings-unit-suffix">%</span>
             </div>
-          </div>
-        </div>
+          </Field>
 
-        <div className="settings-bento-3">
-          <div className="settings-field">
-            <label className="settings-field-label" htmlFor="cfg-cover-strm">
-              本地 STRM 目录
-            </label>
-            <input
+          <Field label="抽帧时间点（%）" htmlFor="cfg-cover-percents">
+            <TextInput
+              id="cfg-cover-percents"
+              type="text"
+              mono
+              value={capturePercentsText}
+              onChange={(e) => onCapturePercentsChange(e.target.value)}
+              placeholder="15, 30, 50"
+            />
+          </Field>
+
+          <Field label="本地 STRM 目录" htmlFor="cfg-cover-strm">
+            <TextInput
               id="cfg-cover-strm"
               type="text"
+              mono
               value={config.cover.local_strm_root}
-              onChange={(e) =>
-                updateCover({ local_strm_root: e.target.value })
-              }
+              onChange={(e) => updateCover({ local_strm_root: e.target.value })}
               placeholder="/strm_cn"
-              className="kk-input kk-mono"
             />
-          </div>
+          </Field>
 
-          <div className="settings-field">
-            <label className="settings-field-label" htmlFor="cfg-cover-cd2http">
-              CD2 HTTP 基址
-            </label>
-            <input
+          <Field label="CD2 HTTP 基址" htmlFor="cfg-cover-cd2http">
+            <TextInput
               id="cfg-cover-cd2http"
               type="text"
+              mono
               value={config.cover.cd2_http_base_url}
               onChange={(e) =>
                 updateCover({ cd2_http_base_url: e.target.value })
               }
               placeholder="http://127.0.0.1:19798"
-              className="kk-input kk-mono"
             />
-          </div>
+          </Field>
 
-          <div className="settings-field">
-            <label className="settings-field-label" htmlFor="cfg-cover-mount">
-              本地挂载前缀
-            </label>
-            <input
+          <Field label="本地挂载前缀" htmlFor="cfg-cover-mount">
+            <TextInput
               id="cfg-cover-mount"
               type="text"
+              mono
               value={config.cover.local_mount_prefix}
               onChange={(e) =>
                 updateCover({ local_mount_prefix: e.target.value })
               }
               placeholder="/CloudNAS"
-              className="kk-input kk-mono"
             />
-          </div>
+          </Field>
         </div>
-      </SettingGroup>
+      </Block>
 
-      <SettingGroup
-        title="AI 助手"
-        icon={<Sparkles size={15} />}
-        tone="brand"
-      >
-        <div className="settings-bento-grid">
-          <div className="settings-switch-card">
-            <Toggle
-              label="启用 AI 兜底"
-              checked={config.ai.enabled}
-              onChange={(v) => updateAi({ enabled: v })}
-              ariaLabel="启用 AI 辅助清洗与主视频判定"
-            />
-          </div>
+      <Divider />
 
-          <div className="settings-switch-card">
-            <Toggle
-              label="AI 辅助番号识别"
-              checked={config.ai.assist_jav_number}
-              onChange={(v) => updateAi({ assist_jav_number: v })}
-              ariaLabel="允许 AI 辅助疑难番号猜测"
-            />
-          </div>
+      <Block title="AI 助手" hint="仅在规则无法判定时兜底，未启用不会产生调用">
+        <div>
+          <SwitchRow
+            title="启用 AI 兜底"
+            desc="辅助清洗国产文件名与判定主视频"
+            checked={config.ai.enabled}
+            onChange={(v) => updateAi({ enabled: v })}
+            ariaLabel="启用 AI 辅助清洗与主视频判定"
+          />
+          <SwitchRow
+            title="AI 辅助番号识别"
+            desc="允许 AI 对疑难番号做猜测并交由刮削验证"
+            checked={config.ai.assist_jav_number}
+            onChange={(v) => updateAi({ assist_jav_number: v })}
+            ariaLabel="允许 AI 辅助疑难番号猜测"
+          />
         </div>
 
-        <div className="settings-bento-3">
-          <div className="settings-field">
-            <label className="settings-field-label" htmlFor="cfg-ai-url">
-              API Base URL
-            </label>
-            <input
+        <div className="field-grid">
+          <Field label="API Base URL" htmlFor="cfg-ai-url">
+            <TextInput
               id="cfg-ai-url"
               type="text"
+              mono
               value={config.ai.base_url}
               onChange={(e) => updateAi({ base_url: e.target.value })}
               placeholder="https://api.openai.com/v1"
-              className="kk-input kk-mono"
             />
-          </div>
+          </Field>
 
-          <div className="settings-field">
-            <div className="kk-bar">
-              <label className="settings-field-label" htmlFor="cfg-ai-key">
-                API Key
-              </label>
-              {config.ai.api_key_set ? (
+          <Field
+            label="API Key"
+            htmlFor="cfg-ai-key"
+            extra={
+              config.ai.api_key_set ? (
                 <Badge variant="ok">已配置 {config.ai.api_key_masked}</Badge>
-              ) : null}
-            </div>
-            <input
+              ) : null
+            }
+          >
+            <TextInput
               id="cfg-ai-key"
               type="password"
+              mono
               value={aiApiKeyInput}
               onChange={(e) => onAiApiKeyChange(e.target.value)}
               placeholder={config.ai.api_key_set ? '留空保持不变' : 'sk-...'}
-              className="kk-input kk-mono"
             />
-          </div>
+          </Field>
 
-          <div className="settings-field">
-            <label className="settings-field-label" htmlFor="cfg-ai-model">
-              模型名称
-            </label>
-            <input
+          <Field label="模型名称" htmlFor="cfg-ai-model">
+            <TextInput
               id="cfg-ai-model"
               type="text"
+              mono
               value={config.ai.model}
               onChange={(e) => updateAi({ model: e.target.value })}
               placeholder="gpt-4o-mini"
-              className="kk-input kk-mono"
             />
-          </div>
+          </Field>
         </div>
-      </SettingGroup>
-    </div>
+      </Block>
+    </>
   );
 }

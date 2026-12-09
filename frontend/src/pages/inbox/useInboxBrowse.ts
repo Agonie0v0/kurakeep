@@ -3,10 +3,13 @@ import { useToast } from '../../components/Toast';
 import { api } from '../../lib/api';
 import { normalizeReviewItem } from '../../lib/format';
 import type { InboxEntry, InboxResponse, ReviewItem } from '../../types/api';
-import type { ChildCacheEntry, RouteFilter } from './types';
+import type { ChildCacheEntry, RouteFilter, TypeFilter } from './types';
 import { useInboxActions } from './useInboxActions';
 
-export function useInboxBrowse(syncReviewsAndCount: () => Promise<void>) {
+export function useInboxBrowse(
+  syncReviewsAndCount: () => Promise<void>,
+  typeFilter: TypeFilter = 'all',
+) {
   const toast = useToast();
   const [inboxData, setInboxData] = useState<InboxResponse | null>(null);
   const [browseLoading, setBrowseLoading] = useState(true);
@@ -146,8 +149,12 @@ export function useInboxBrowse(syncReviewsAndCount: () => Promise<void>) {
     return allInboxItems.filter((item) => {
       if (!showDismissed && item.review_status === 'dismissed') return false;
       if (routeFilter !== 'all' && item.route_hint !== routeFilter) return false;
-      if (!q) return true;
       const norm = item.review ? normalizeReviewItem(item.review) : null;
+      if (typeFilter !== 'all') {
+        const type = norm ? norm.effectiveType : item.guess_type === 'cn' ? 'cn' : 'jav';
+        if (type !== typeFilter) return false;
+      }
+      if (!q) return true;
       return (
         item.source_name.toLowerCase().includes(q) ||
         item.guess_number.toLowerCase().includes(q) ||
@@ -156,7 +163,7 @@ export function useInboxBrowse(syncReviewsAndCount: () => Promise<void>) {
         (norm?.movie?.title ?? '').toLowerCase().includes(q)
       );
     });
-  }, [allInboxItems, showDismissed, routeFilter, browseQuery]);
+  }, [allInboxItems, showDismissed, routeFilter, typeFilter, browseQuery]);
 
   const selectedBrowseEntries = useMemo(
     () => allInboxItems.filter((it) => selectedKeys.has(it.source_key)),

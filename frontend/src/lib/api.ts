@@ -2,7 +2,11 @@ import type {
   AppConfigPatch,
   AuthMeResponse,
   DashboardResponse,
+  DiagnosticsResult,
   DirListResponse,
+  ExplorerListResponse,
+  ExplorerOpResponse,
+  ExplorerRootsResponse,
   HistoryItem,
   HistoryQueryResponse,
   InboxChildrenResponse,
@@ -11,7 +15,11 @@ import type {
   InboxPrepareResponse,
   InboxResponse,
   InboxTargetItem,
+  LibrarySummary,
   LogEntry,
+  MetaTubeMovieResponse,
+  MetaTubeSearchPayload,
+  MetaTubeSearchResponse,
   MetaTubeTestResponse,
   PublicAppConfig,
   ReviewItem,
@@ -214,6 +222,9 @@ export const api = {
     action?: string;
     q?: string;
     only_live?: boolean;
+    actor?: string;
+    provider?: string;
+    suffix?: string;
   }) => {
     const sp = new URLSearchParams();
     sp.set('page', String(params.page ?? 1));
@@ -221,11 +232,52 @@ export const api = {
     if (params.media_type) sp.set('media_type', params.media_type);
     if (params.action) sp.set('action', params.action);
     if (params.q) sp.set('q', params.q);
+    if (params.actor) sp.set('actor', params.actor);
+    if (params.provider) sp.set('provider', params.provider);
+    if (params.suffix) sp.set('suffix', params.suffix);
     sp.set('only_live', params.only_live ? 'true' : 'false');
     return request<HistoryQueryResponse>(`/api/history?${sp.toString()}`);
   },
   exportHistoryUrl: (format: 'csv' | 'json') =>
     `/api/history/export?format=${format}`,
+  getLibrarySummary: () => request<LibrarySummary>('/api/library/summary'),
+
+  // Cloud Explorer
+  getExplorerRoots: () => request<ExplorerRootsResponse>('/api/explorer/roots'),
+  listExplorer: (ref = '') =>
+    request<ExplorerListResponse>(
+      `/api/explorer/list?ref=${encodeURIComponent(ref)}`,
+    ),
+  mkdirExplorer: (parent_ref: string, name: string) =>
+    request<ExplorerOpResponse>('/api/explorer/mkdir', {
+      method: 'POST',
+      body: JSON.stringify({ parent_ref, name }),
+    }),
+  renameExplorer: (id: string, new_name: string) =>
+    request<ExplorerOpResponse>('/api/explorer/rename', {
+      method: 'POST',
+      body: JSON.stringify({ id, new_name }),
+    }),
+  deleteExplorer: (ids: string[]) =>
+    request<ExplorerOpResponse>('/api/explorer/delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+
+  // Scrape Lab (MetaTube)
+  searchMetaTube: (payload: MetaTubeSearchPayload) =>
+    request<MetaTubeSearchResponse>('/api/metatube/search', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getMetaTubeMovie: (provider: string, id: string) =>
+    request<MetaTubeMovieResponse>(
+      `/api/metatube/movie?provider=${encodeURIComponent(provider)}&id=${encodeURIComponent(id)}`,
+    ),
+
+  // Diagnostics
+  runDiagnostics: () =>
+    request<DiagnosticsResult>('/api/diagnostics/check', { method: 'POST' }),
 
   // Config & Words
   getConfig: () => request<PublicAppConfig>('/api/config'),

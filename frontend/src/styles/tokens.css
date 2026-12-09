@@ -1,61 +1,95 @@
-/* KuraKeep 设计系统基础 Token 与全局变量 */
+/* KuraKeep v3 设计系统：基础令牌（字阶 / 间距 / 圆角 / 兼容别名）与全局重置
+   主题色板见 themes.css；玻璃材质见 liquid-glass.css。
+   固定 16px 根字号，不做高分屏放大。 */
 :root {
-  --radius-card: 0.875rem;
-  --radius-panel: 0.75rem;
-  --radius-control: 0.5625rem;
+  font-size: 16px;
+
+  /* ---- 四级字阶 ---- */
+  --fs-page: 1.5rem; /* 页面标题 */
+  --fs-section: 0.9375rem; /* 区块标题 */
+  --fs-item: 0.875rem; /* 条目 */
+  --fs-meta: 0.78125rem; /* 元信息 */
+
+  /* ---- 间距阶梯：4 8 12 16 24 32 ---- */
+  --sp-1: 0.25rem;
+  --sp-2: 0.5rem;
+  --sp-3: 0.75rem;
+  --sp-4: 1rem;
+  --sp-6: 1.5rem;
+  --sp-8: 2rem;
+
+  /* ---- 外壳与圆角 ---- */
+  --rail-w: 15.5rem;
+  --top-h: 3.5rem;
+  --r-panel: 0.875rem;
+  --r-ctl: 0.5625rem;
+
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei UI", system-ui, sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", SFMono-Regular, Menlo, Consolas,
+    monospace;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* ---- 兼容旧页面的尺寸别名 ---- */
+  --radius-card: var(--r-panel);
+  --radius-panel: var(--r-panel);
+  --radius-control: var(--r-ctl);
   --row-py: 0.625rem;
-  --container-max: 80rem;
-  --on-accent: #ffffff;
-  --amber-soft: color-mix(in srgb, var(--amber) 12%, transparent);
-  --danger-soft: color-mix(in srgb, var(--danger) 11%, transparent);
-  --glass-bg: color-mix(in srgb, var(--surface) 84%, transparent);
-  --glass-heavy: color-mix(in srgb, var(--surface) 92%, transparent);
-  --glass-border: color-mix(in srgb, var(--ink) 8%, transparent);
-  --header-bg: color-mix(in srgb, var(--surface) 94%, transparent);
-  --header-shadow:
-    0 4px 20px -6px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
-  --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.72);
-  --scrim: rgba(15, 23, 42, 0.38);
+  --container-max: 128rem;
 
-  --coral: #e11d48;
-  --coral-solid-hover: #be123c;
-  --coral-soft: color-mix(in srgb, #e11d48 12%, transparent);
-  --coral-soft-border: color-mix(in srgb, #e11d48 28%, var(--line));
-  --violet: #7c3aed;
-  --violet-soft: color-mix(in srgb, #7c3aed 12%, transparent);
-  --violet-soft-border: color-mix(in srgb, #7c3aed 28%, var(--line));
-  --ok-soft-border: color-mix(in srgb, var(--emerald) 28%, var(--line));
-  --warn-soft-border: color-mix(in srgb, var(--amber) 30%, var(--line));
-  --danger-soft-border: color-mix(in srgb, var(--danger) 30%, var(--line));
-}
+  /* ---- 兼容旧页面的颜色别名（全部映射到新令牌，随主题切换） ---- */
+  --bg: var(--bg-a);
+  --subtle: var(--surface-3);
+  --hover: color-mix(in oklch, var(--ink) 9%, transparent);
+  --sidebar: var(--rail-bg);
+  --soft: var(--accent-soft);
+  --emerald: var(--ok);
+  --emerald-bg: var(--ok-soft);
+  --amber: var(--warn);
+  --amber-soft: var(--warn-soft);
+  --coral: var(--jav);
+  --coral-soft: var(--jav-soft);
+  --coral-solid-hover: color-mix(in oklch, var(--jav) 86%, black);
+  --violet: oklch(0.5 0.17 295);
+  --violet-soft: oklch(0.5 0.17 295 / 0.11);
+  --coral-soft-border: color-mix(in oklch, var(--jav) 30%, transparent);
+  --violet-soft-border: color-mix(in oklch, var(--violet) 30%, transparent);
+  --ok-soft-border: color-mix(in oklch, var(--ok) 30%, transparent);
+  --warn-soft-border: color-mix(in oklch, var(--warn) 32%, transparent);
+  --danger-soft-border: color-mix(in oklch, var(--danger) 32%, transparent);
+  --shadow: var(--shadow-panel);
+  --shadow-pill: var(--shadow-sm);
+  --glass-bg: var(--surface);
+  --glass-heavy: var(--float);
+  --glass-border: var(--line);
+  --header-bg: var(--top-bg);
+  --header-shadow: none;
+  --card-highlight: inset 0 1px 0 oklch(1 0 0 / 0.6);
+  --player-surface: var(--float);
+  --ambient-glow: transparent;
 
-:root[data-theme="dark"] {
-  --on-accent: #071324;
-  --amber-soft: color-mix(in srgb, var(--amber) 16%, transparent);
-  --danger-soft: color-mix(in srgb, var(--danger) 15%, transparent);
-  --coral: #fb7185;
-  --coral-solid-hover: #f43f5e;
-  --coral-soft: color-mix(in srgb, #fb7185 16%, transparent);
-  --coral-soft-border: color-mix(in srgb, #fb7185 32%, var(--line));
-  --violet: #a78bfa;
-  --violet-soft: color-mix(in srgb, #a78bfa 16%, transparent);
-  --violet-soft-border: color-mix(in srgb, #a78bfa 32%, var(--line));
-  --glass-bg: color-mix(in srgb, var(--surface) 84%, transparent);
-  --glass-heavy: color-mix(in srgb, var(--surface) 93%, transparent);
-  --glass-border: rgba(255, 255, 255, 0.085);
-  --header-bg: color-mix(in srgb, var(--surface) 92%, transparent);
-  --header-shadow:
-    0 6px 24px -6px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  --scrim: rgba(4, 10, 22, 0.64);
+  /* 旧 --lg-* 令牌：保留名称，值取新材质 */
+  --lg-surface: var(--surface);
+  --lg-surface-strong: var(--surface-solid);
+  --lg-surface-subtle: var(--surface-2);
+  --lg-track-surface: var(--surface-3);
+  --lg-track-shadow: inset 0 1px 2px oklch(0.3 0.04 255 / 0.06);
+  --lg-pill-active-bg: var(--surface-solid);
+  --lg-pill-active-shadow: var(--shadow-sm);
+  --lg-within: var(--surface-3);
+  --lg-within-active: color-mix(in oklch, var(--ink) 10%, transparent);
+  --lg-rim-top: oklch(1 0 0 / 0.9);
+  --lg-rim-bottom: oklch(1 0 0 / 0.4);
+  --lg-rim-border: var(--line);
+  --lg-outer-hairline: var(--line-soft);
+  --lg-sheen: linear-gradient(transparent, transparent);
+  --lg-shadow-card: var(--shadow-panel);
+  --lg-shadow-chrome: var(--shadow-panel);
 }
 
 :root[data-density="compact"] {
-  --radius-card: 0.875rem;
-  --radius-panel: 0.75rem;
-  --radius-control: 0.5rem;
+  --r-ctl: 0.5rem;
   --row-py: 0.4375rem;
-  --container-max: 85rem;
 }
 
 *,
@@ -63,31 +97,28 @@
 *::after {
   box-sizing: border-box;
   scrollbar-width: thin;
-  scrollbar-color: var(--line) transparent;
+  scrollbar-color: var(--line-strong) transparent;
 }
 
 html {
-  font-size: 16px;
   background-color: var(--bg);
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  text-size-adjust: 100%;
 }
 
+html,
 body {
   margin: 0;
   min-height: 100dvh;
-  background: var(--bg);
   color: var(--ink);
-  font:
-    0.84375rem/1.6 "Inter",
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI Variable",
-    "PingFang SC",
-    "Hiragino Sans GB",
-    "Microsoft YaHei UI",
-    sans-serif;
+  font: var(--fs-item) / 1.55 var(--sans);
+}
+
+/* 背景：渐变与光斑固定在视口，页面滚多长都不会露底 */
+body {
+  background: var(--body-bg) fixed;
 }
 
 button,
@@ -102,15 +133,11 @@ button {
   cursor: pointer;
   border: 0;
   background: transparent;
-  transition: transform 120ms ease;
-}
-
-button:hover {
-  color: var(--ink);
+  padding: 0;
 }
 
 button:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.985);
 }
 
 button:disabled {
@@ -122,7 +149,8 @@ button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
-a:focus-visible {
+a:focus-visible,
+:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -142,8 +170,8 @@ input[type="checkbox"] {
 }
 
 ::selection {
-  background: var(--soft);
-  color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--ink);
 }
 
 [hidden] {
@@ -182,17 +210,17 @@ p {
 }
 
 h1 {
-  font-size: 1.3125rem;
-  line-height: 1.3;
-  letter-spacing: -0.025em;
+  font-size: var(--fs-page);
+  line-height: 1.25;
+  letter-spacing: -0.02em;
   font-weight: 700;
   margin-bottom: 0.125rem;
 }
 
 h2 {
-  font-size: 1.03125rem;
+  font-size: var(--fs-section);
+  line-height: 1.35;
   font-weight: 650;
-  letter-spacing: -0.015em;
 }
 
 small,
@@ -200,25 +228,57 @@ small,
   color: var(--muted);
 }
 
+/* ---- 字阶与文本工具类 ---- */
+.t-page {
+  margin: 0;
+  font-size: var(--fs-page);
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.t-section {
+  margin: 0;
+  font-size: var(--fs-section);
+  line-height: 1.35;
+  font-weight: 650;
+}
+.t-item {
+  font-size: var(--fs-item);
+  font-weight: 600;
+}
+.t-meta {
+  font-size: var(--fs-meta);
+  color: var(--muted);
+}
+.t-label {
+  font-size: 0.75rem;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.mono,
+.kk-mono {
+  font-family: var(--mono);
+  font-variant-ligatures: none;
+}
+.tnum,
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
-
-.kk-mono {
-  font-family:
-    ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    Monaco,
-    Consolas,
-    "Liberation Mono",
-    "Microsoft YaHei UI",
-    monospace;
-}
-
+.trunc,
 .kk-truncate {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
 }
