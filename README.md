@@ -1,6 +1,6 @@
-# KuraKeep（蔵库）— 115 / CloudDrive2 智能云端影视洗名与刮削入库工具
+# KuraKeep（蔵库）`v1.0.0` — 115 / CloudDrive2 智能云端影视洗名、刮削与治理平台
 
-**KuraKeep（蔵库，前身为 Rinse）** 是一款面向 **115 网盘 / CloudDrive2 (CD2)** 的零上传云端自动整理工具：基于 **Go + React + SQLite** 构建，配合 **MetaTube Sidecar** 实现 **国产资源智能洗名** 与 **日区番号精准刮削**，单二进制低内存运行，开箱提供现代化 Web 治理面板。
+**KuraKeep（蔵库，前身为 Rinse）** 是一款面向 **115 网盘 / CloudDrive2 (CD2)** 的零上传云端影视整理与媒体库治理工具：基于 **Go + React + SQLite** 构建，配合 **MetaTube Sidecar** 实现 **国产资源智能洗名**、**日区番号精准刮削** 与 **全链路入库治理**，单二进制低内存运行，开箱提供现代化多级 Web 治理面板。
 
 仓库地址：https://github.com/Agonie0v0/kurakeep
 
@@ -9,11 +9,11 @@
 ## 核心定位
 
 - **双存储后端**：原生支持 **CloudDrive2 gRPC（推荐）** 与 **115 Cookie 直连**（基于 `elevengo`），全程仅操作网盘元数据（重命名 / 移动 / 回收站），**不下载、不上传视频文件**。
-- **国产极简洗名与序号批量命名**：内置三词表清洗流水线（网址前缀、广告词、括号引流、技术参数与日期信息），支持提取文件夹关键词并批量重命名 `01/02/P3/第1集` 等纯序号子文件；可选接入 OpenAI 兼容 **AI 顾问** 辅助选片与润色。
-- **国产资源自动封面**：自动复用资源包内非广告合规图片（过滤二维码/横幅），无可用图时通过内置 `ffmpeg` 对视频直链/CD2 远程多帧抽帧评分择优（仅耗数 MB 流量），输出 `2:3` `poster.jpg` 与 `16:9` `fanart.jpg`，同时支持写入本地 STRM 目录或上传回 115/CD2 网盘，并可在面板预览、指定秒数重抽或本地/URL 替换。
-- **Web 面板在线更新**：直接检查 GitHub 最新版本与提交日志；挂载 `/var/run/docker.sock` 后可从面板实时查看拉取进度并通过自举临时容器平滑替换升级（失败自动回滚）。
-- **日区番号解析 + MetaTube Sidecar 刮削**：内置多模式番号正则引擎与多数据源刮削（FANZA / JAVBUS / JAVDB / MGS / FC2 / HEYZO / 1Pondo / Caribbeancom 等），自动翻译标题并按模板归档。
-- **轻量高性能单容器**：后端采用 Go 1.24 + 纯 Go SQLite（`modernc.org/sqlite`，`CGO_ENABLED=0`），通过 `//go:embed` 将 React 19 + Tailwind CSS v4 前端直接内嵌进单个可执行文件，Docker 镜像基于 `alpine:3.21` 并内置 `ffmpeg`。
+- **纯 Go 智能洗名与学习闭环**：内置纯 Go 繁转简引擎（`ToSimplified`，零 CGO、零外部词典文件）与三词表清洗流水线，配合 **规则回放验证（100/500 条历史对比）**、**人工改名学习候选提取**、**标题别名映射库**、**国产人工标题覆盖（`manual_title`）** 及可选 OpenAI 兼容 **AI 顾问**，越用越精准。
+- **画质探针、封面、`movie.nfo` 与防假片**：自动解析并结合 `ffprobe` 记录分辨率/编码/码率/时长（`4K`/`1080p`/`720p`/`SD`）；自动复用合规包内图或通过 `ffmpeg` 远程 3 帧抽帧生成 `2:3` `poster.jpg`、`16:9` `fanart.jpg` 与 Emby/Jellyfin 兼容极简 **`movie.nfo`**；支持复用已抽 3 帧计算 8×8 `dHash` 进行 **零额外拉流防假片校验**（自动标疑静止广告假片/纯黑/损坏视频）。
+- **资产治理、Emby 联动与有限回滚**：覆盖 **来源黑名单拦截**、**指纹查重扫描与入库前拦截（`keep_selected`/`keep_all`）**、**国产存量库批量回洗（含本地 STRM 目录同步改名）**、**游标式死链巡检与风险早停**、**Emby 路径映射/定点刷新/异步验收**，以及基于 `run_actions` 的 **批次有限回滚**（仅回退保留移动项，不从云盘回收站恢复已删冗余文件）。
+- **多渠道通知与 NAT 友好 Telegram 交互**：支持 **Telegram Bot / Bark / Webhook** 运行与异常推送（支持代理与空跑/干跑跳过），并通过 `TelegramPoller` 长轮询适配内网/NAS 环境，无需公网 Webhook 即可在聊天窗口按白名单内联审批待确认项。
+- **灾备迁移与轻量单容器**：内置 SQLite **`VACUUM INTO` 一致性自动/手动备份与原子恢复**（自动留存保底快照、完整性校验并热重载会话密钥），支持词表/脱敏/含凭据完整 JSON 配置导出导入；后端采用 Go 1.24 + 纯 Go SQLite（`modernc.org/sqlite`，`CGO_ENABLED=0`），通过 `//go:embed` 将 React 19 + Tailwind CSS v4 前端内嵌进单个可执行文件，Docker 镜像基于 `alpine:3.21` 并内置 `ffmpeg`。
 
 ---
 
@@ -52,11 +52,23 @@ flowchart LR
 3. **预演与待确认工作台（Review Workbench）**
    - 支持扫描预览并将低置信度或刮削失败条目送入待确认队列。
    - 支持在网页端直接修改番号、切换日区/国产分类、触发重新刮削、下拉切换不同 Provider 候选结果，以及单条/批量批准入库。
-4. **风控优先的限速机制（Pacer）**
+4. **风控优先的限速与跨轮次退避（Pacer）**
    - 默认开启 `dry_run`（干跑预览模式），确认无误后再切换正式运行。
    - 仅扫描配置指定的收件箱目录；遵守下载静置期（默认 `10` 分钟内有修改跳过）；每次写操作随机停顿 `3~8` 秒；单轮严格限制 `max_ops_per_run=60` 与 `max_items_per_run=20`；接口异常立即触发急停（`StopRunError`）；所有删除均进入 115 回收站。
-5. **全功能 Web 控制台**
-   - 独立登录页、总览仪表盘（14 天入库统计柱图）、待确认工作台、SSE 实时任务与日志终端、规则与刮削沙盒、入库历史审计（支持 CSV/JSON 导出）、模板与三词表编辑器、系统设置与远程目录可视化选择器。
+   - 支持按需开启 **跨轮次风险退避**（`cross_run_backoff`，默认退避上限 `3.0` 倍、可配 `1.0–8.0` 倍），连续风控熔断时自动拉长下轮操作基线延时，健康完成后自动清零。
+5. **v1.0.0 多级架构 Web 控制台**
+   - **4 组 · 9 一级模块 · 23 二级子项**（共 26 个叶子路由）可折叠侧栏 + 顶栏三级面包屑 + **`Ctrl+K` 全局命令面板** + 移动端 5 项底部 Dock（`概览` / `待整理` / `媒体库` / `治理` / `更多` 完整目录抽屉），兼容全部旧版 Hash 路由。
+   - 内置 **5 套 OKLCH 主题**（液态琉璃、极光薄荷、暮光蜜桃、纯净晨雾、暗夜琉璃），支持玻璃透明度调节、自定义强调色与紧凑/标准密度。
+
+### v1.0.0 交付能力矩阵与默认安全策略
+
+| 能力领域 | Delivered Capabilities（18 项核心能力） | 默认安全策略 |
+| --- | --- | --- |
+| 智能洗名与学习 | ① 纯 Go 繁转简（`ToSimplified`）；② 规则回放验证（100/500 条）；③ 人工纠错学习候选（`learn_events` / `learn_candidates`）；④ 标题别名映射库（`title_aliases`）；⑤ 国产 `manual_title` 人工标题覆盖 | `normalize_simplified: true` 默认开启；其余学习/别名/覆盖均按需人工触发或采纳 |
+| 媒体识别与校验 | ⑥ 画质元信息解析 + `ffprobe` 探测（`quality_tier` / `file_size`）；⑦ 国产极简 `movie.nfo` 生成与投递；⑧ 3 帧零额外拉流 `dHash` 防假片标疑 | `generate_nfo: false`、`anti_fake_enabled: false`（需显式开启；标疑仅记录不阻塞） |
+| 拦截与存量治理 | ⑨ 来源黑名单 + `review`/`skip` 策略；⑩ 指纹查重与入库拦截（`keep_selected`/`keep_all`）；⑪ 国产存量库回洗（预览/冲突检测/`RenameLocalStrmDir`）；⑫ 游标死链巡检与风险早停 | `blocked_source_policy: "review"`；`duplicate_intercept: false`；`deadlink.enabled: false` |
+| 外部联动与退避 | ⑬ Emby 路径映射、延迟刷新与异步验收；⑭ `run_actions` 审计与有限回滚（不含云盘回收站恢复）；⑮ 跨轮次风险退避倍率（1.0–8.0x）；⑯ Telegram / Bark / Webhook 通知 + `TelegramPoller` NAT 友好长轮询 | `emby.enabled: false`；`cross_run_backoff: false`；`notify.enabled: false`；`telegram_polling_enabled: false` |
+| 灾备与配置迁移 | ⑰ SQLite `VACUUM INTO` 自动/手动备份与原子恢复（含保底快照、`WithMaintenanceLock` 与密钥热重载）；⑱ 词表 / 脱敏 / 含凭据完整 JSON 配置导出导入 | `backup.enabled: false`（默认保留 7 份、凌晨 3 点）；恢复/回滚/含凭据导出/全量导入均需二次确认 |
 
 ---
 
@@ -163,12 +175,13 @@ docker buildx build --platform linux/amd64,linux/arm64 -t kurakeep:latest .
 ```
 
 6. **Web 面板检查更新与平滑自更新**
-   - 侧边栏左下角及 **「系统设置 -> 系统版本与在线更新」** 会自动检查 GitHub 仓库最新提交，展示近期更新摘要。
-   - 若在 `docker-compose.yml` 中挂载了 `/var/run/docker.sock:/var/run/docker.sock`，点击 **「一键拉取更新」** 后系统会实时推送镜像下载进度，拉取完成后通过新版镜像自举一次性临时容器完成无缝切换；若新容器启动异常还会自动回滚恢复旧容器，零额外常驻守护容器。
-7. **国产资源自动封面（Emby 海报墙补全）**
+   - 侧边栏及 **「系统设置 -> 安全 · 外观 · 更新」** 会自动检查 GitHub 仓库最新提交与 Release，展示近期更新摘要。
+   - 若在 `docker-compose.yml` 中挂载了 `/var/run/docker.sock:/var/run/docker.sock`，点击 **「立即更新并重启」** 后系统会实时推送镜像下载进度，拉取完成后通过新版镜像自举一次性临时容器完成无缝切换；若新容器启动异常还会自动回滚恢复旧容器，零额外常驻守护容器。
+7. **国产资源自动封面、极简 `movie.nfo` 与防假片校验**
    - 国产入库时优先提取并校验包内自带合规图片（自动排除 `<20KB` 小图、二维码、发布页横幅和纯色废图）；若无合适图片，则对已归档视频通过 `ffmpeg` 进行 HTTP Range 远程多帧定位抽帧（按配置的百分比分段抓单帧，自动剔除黑屏并择优）并智能裁剪为 `2:3` `poster.jpg` 与 `16:9` `fanart.jpg`。
+   - 开启 **「国产自动生成极简 movie.nfo」** 与 **「抽帧零成本防假片校验」** 后，可同步投递 Emby/Jellyfin 兼容 UTF-8 XML 元数据，并复用已抽 3 帧计算 `dHash` 识别静止广告假片（仅标疑不阻塞入库）。
    - **保存位置可在设置页灵活三选一**：仅写入本地挂载的 CMS/STRM 目录（`local_strm`，零 115 上传零风控）、直接上传回 115/CD2 同目录（`cloud`）、或两处双写（`both`）。
-   - **面板交互管理**：总览与历史页可直接预览国产封面；点击进入详情抽屉后支持「输入秒数重新抽帧」「本地上传图片」或「输入图片 URL 替换」。
+   - **面板交互管理**：总览与「影视媒体库」页可直接预览国产封面与画质信息；点击进入详情抽屉后支持「输入秒数重新抽帧」「本地上传图片」或「输入图片 URL 替换」。
 
 ---
 
@@ -200,16 +213,18 @@ docker buildx build --platform linux/amd64,linux/arm64 -t kurakeep:latest .
 ### 常用校验与测试命令
 
 ```powershell
-# 如 Go 不在默认 PATH，先执行：
-$env:PATH = "C:\Go\bin;$env:PATH"; $env:GOTOOLCHAIN = "local"
+# 如 Go 不在默认 PATH，先执行（纯 Go，禁用 CGO）：
+$env:PATH = "C:\Go\bin;$env:PATH"; $env:GOTOOLCHAIN = "local"; $env:CGO_ENABLED = "0"
 
-# 运行全部 Go 后端单元测试
-go test -v -count=1 ./...
+# 运行全部 Go 静态检查与单元测试
+go vet ./...
+go test -count=1 ./...
 
 # 前端 TypeScript 类型检查与生产构建（输出到 web/dist/）
-Set-Location frontend
+Push-Location frontend
 npx tsc --noEmit
 npm run build
+Pop-Location
 ```
 
 ---
@@ -225,7 +240,7 @@ npm run build
 | `KURAKEEP_UPDATE_IMAGE` | 自动读取当前容器镜像 | 显式覆盖面板一键更新时拉取的目标镜像名与标签。 |
 | `TZ` | `Asia/Shanghai` | 容器与日志/统计按天聚合所使用的时区。 |
 
-> **安全提示**：登录后可在 Web 控制台 **「系统设置」** 中在线修改管理员密码，修改后的密码哈希持久化在 `kurakeep.db` 中；后端接口返回的敏感凭据（CD2 Token、115 Cookie、MetaTube Token、AI API Key）均经过脱敏掩码处理，且更新配置时留空密钥字段不会覆盖原有凭据。
+> **安全提示**：登录后可在 Web 控制台 **「系统设置 -> 安全 · 外观 · 更新」** 中在线修改管理员密码，修改后的密码哈希持久化在 `kurakeep.db` 中；后端接口返回的全部敏感凭据（CD2 Token、115 Cookie、MetaTube Token、AI API Key、Telegram Bot Token、Bark Key、Webhook Secret、Emby API Key）均经过脱敏掩码处理，更新配置时留空密钥字段不会覆盖原有凭据，且在 **「运维与系统 -> 备份与配置迁移」** 导出默认全量 JSON 时会自动脱敏全部密钥。
 
 ---
 
