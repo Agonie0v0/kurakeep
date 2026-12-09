@@ -17,19 +17,17 @@ const DEFAULT_DEADLINK: DeadlinkConfig = {
   batch_limit: 50,
 };
 
-export function EngineSection({ config, onChange }: EngineSectionProps) {
-  const updateEngine = (patch: Partial<EngineConfig>) => {
-    onChange({ ...config, engine: { ...config.engine, ...patch } });
-  };
+function patchEngine(
+  config: PublicAppConfig,
+  patch: Partial<EngineConfig>,
+  onChange: (next: PublicAppConfig) => void,
+) {
+  onChange({ ...config, engine: { ...config.engine, ...patch } });
+}
 
-  const deadlink: DeadlinkConfig = {
-    ...DEFAULT_DEADLINK,
-    ...(config.deadlink ?? {}),
-  };
-
-  const updateDeadlink = (patch: Partial<DeadlinkConfig>) => {
-    onChange({ ...config, deadlink: { ...deadlink, ...patch } });
-  };
+export function EngineCoreSection({ config, onChange }: EngineSectionProps) {
+  const updateEngine = (patch: Partial<EngineConfig>) =>
+    patchEngine(config, patch, onChange);
 
   return (
     <>
@@ -108,8 +106,6 @@ export function EngineSection({ config, onChange }: EngineSectionProps) {
             />
           </Field>
 
-          <span aria-hidden="true" />
-
           <Field label="最小操作延时" htmlFor="cfg-eng-delaymin">
             <NumberUnit
               id="cfg-eng-delaymin"
@@ -131,99 +127,127 @@ export function EngineSection({ config, onChange }: EngineSectionProps) {
           </Field>
         </div>
       </Block>
+    </>
+  );
+}
 
+export function EnginePolicySection({ config, onChange }: EngineSectionProps) {
+  const updateEngine = (patch: Partial<EngineConfig>) =>
+    patchEngine(config, patch, onChange);
+
+  return (
+    <Block
+      title="来源黑名单、重复拦截与跨轮次退避"
+      hint="提升入库稳定性：黑名单拦截、重复检测前置与风控熔断后的跨轮次延时退避"
+    >
+      <div>
+        <SwitchRow
+          title="入库前重复拦截"
+          desc="归档前比对本地指纹，若媒体库已有同资源则自动转入待确认队列"
+          checked={Boolean(config.engine.duplicate_intercept)}
+          onChange={(v) => updateEngine({ duplicate_intercept: v })}
+          ariaLabel="入库前重复拦截"
+        />
+        <SwitchRow
+          title="跨轮次熔断自动退避"
+          desc="保留单轮 Fail-Fast 熔断；若上轮触发风控停机，下轮自动拉长操作延时"
+          checked={Boolean(config.engine.cross_run_backoff)}
+          onChange={(v) => updateEngine({ cross_run_backoff: v })}
+          ariaLabel="跨轮次熔断自动退避"
+        />
+      </div>
+
+      <div className="field-grid">
+        <Field label="来源黑名单命中策略" htmlFor="cfg-eng-bl-policy">
+          <SelectInput
+            id="cfg-eng-bl-policy"
+            value={config.engine.blocked_source_policy ?? 'review'}
+            onChange={(e) =>
+              updateEngine({
+                blocked_source_policy: e.target.value as BlockedSourcePolicy,
+              })
+            }
+          >
+            <option value="review">转入待确认队列（默认）</option>
+            <option value="skip">直接跳过不入库</option>
+          </SelectInput>
+        </Field>
+
+        <Field label="最大退避倍率" htmlFor="cfg-eng-backoff-max">
+          <NumberUnit
+            id="cfg-eng-backoff-max"
+            min={1}
+            max={10}
+            value={config.engine.backoff_max_multiplier ?? 3}
+            unit="倍"
+            onChange={(v) =>
+              updateEngine({ backoff_max_multiplier: Math.min(10, Math.max(1, v)) })
+            }
+          />
+        </Field>
+      </div>
+    </Block>
+  );
+}
+
+export function EngineDeadlinkSection({ config, onChange }: EngineSectionProps) {
+  const deadlink: DeadlinkConfig = {
+    ...DEFAULT_DEADLINK,
+    ...(config.deadlink ?? {}),
+  };
+
+  const updateDeadlink = (patch: Partial<DeadlinkConfig>) => {
+    onChange({ ...config, deadlink: { ...deadlink, ...patch } });
+  };
+
+  return (
+    <Block
+      title="死链定期自动巡检"
+      hint="按 last_checked_at 升序低频巡检已入库记录，受单批上限与限速器保护"
+    >
+      <div>
+        <SwitchRow
+          title="启用定时死链巡检"
+          desc="开启后按下方周期自动巡检一批历史记录，发现云端失效则标记死链"
+          checked={deadlink.enabled}
+          onChange={(v) => updateDeadlink({ enabled: v })}
+          ariaLabel="启用定时死链巡检"
+        />
+      </div>
+      <div className="field-grid">
+        <Field label="巡检间隔" htmlFor="cfg-dl-days">
+          <NumberUnit
+            id="cfg-dl-days"
+            min={1}
+            max={90}
+            value={deadlink.interval_days}
+            unit="天"
+            onChange={(v) => updateDeadlink({ interval_days: Math.max(1, v) })}
+          />
+        </Field>
+        <Field label="单批巡检上限" htmlFor="cfg-dl-limit">
+          <NumberUnit
+            id="cfg-dl-limit"
+            min={5}
+            max={500}
+            value={deadlink.batch_limit}
+            unit="条"
+            onChange={(v) => updateDeadlink({ batch_limit: Math.max(5, v) })}
+          />
+        </Field>
+      </div>
+    </Block>
+  );
+}
+
+export function EngineSection({ config, onChange }: EngineSectionProps) {
+  return (
+    <>
+      <EngineCoreSection config={config} onChange={onChange} />
       <Divider />
-
-      <Block
-        title="拦截策略与跨轮次退避"
-        hint="提升入库稳定性：黑名单拦截、重复检测前置与风控熔断后的跨轮次延时退避"
-      >
-        <div>
-          <SwitchRow
-            title="入库前重复拦截"
-            desc="归档前比对本地指纹，若媒体库已有同资源则自动转入待确认队列"
-            checked={Boolean(config.engine.duplicate_intercept)}
-            onChange={(v) => updateEngine({ duplicate_intercept: v })}
-            ariaLabel="入库前重复拦截"
-          />
-          <SwitchRow
-            title="跨轮次熔断自动退避"
-            desc="保留单轮 Fail-Fast 熔断；若上轮触发风控停机，下轮自动拉长操作延时"
-            checked={Boolean(config.engine.cross_run_backoff)}
-            onChange={(v) => updateEngine({ cross_run_backoff: v })}
-            ariaLabel="跨轮次熔断自动退避"
-          />
-        </div>
-
-        <div className="field-grid">
-          <Field label="来源黑名单命中策略" htmlFor="cfg-eng-bl-policy">
-            <SelectInput
-              id="cfg-eng-bl-policy"
-              value={config.engine.blocked_source_policy ?? 'review'}
-              onChange={(e) =>
-                updateEngine({
-                  blocked_source_policy: e.target.value as BlockedSourcePolicy,
-                })
-              }
-            >
-              <option value="review">转入待确认队列（默认）</option>
-              <option value="skip">直接跳过不入库</option>
-            </SelectInput>
-          </Field>
-
-          <Field label="最大退避倍率" htmlFor="cfg-eng-backoff-max">
-            <NumberUnit
-              id="cfg-eng-backoff-max"
-              min={1}
-              max={10}
-              value={config.engine.backoff_max_multiplier ?? 3}
-              unit="倍"
-              onChange={(v) =>
-                updateEngine({ backoff_max_multiplier: Math.min(10, Math.max(1, v)) })
-              }
-            />
-          </Field>
-        </div>
-      </Block>
-
+      <EnginePolicySection config={config} onChange={onChange} />
       <Divider />
-
-      <Block
-        title="定时游标死链巡检"
-        hint="按 last_checked_at 升序低频巡检已入库记录，受单批上限与限速器保护"
-      >
-        <div>
-          <SwitchRow
-            title="启用定时死链巡检"
-            desc="开启后按下方周期自动巡检一批历史记录，发现云端失效则标记死链"
-            checked={deadlink.enabled}
-            onChange={(v) => updateDeadlink({ enabled: v })}
-            ariaLabel="启用定时死链巡检"
-          />
-        </div>
-        <div className="field-grid">
-          <Field label="巡检间隔" htmlFor="cfg-dl-days">
-            <NumberUnit
-              id="cfg-dl-days"
-              min={1}
-              max={90}
-              value={deadlink.interval_days}
-              unit="天"
-              onChange={(v) => updateDeadlink({ interval_days: Math.max(1, v) })}
-            />
-          </Field>
-          <Field label="单批巡检上限" htmlFor="cfg-dl-limit">
-            <NumberUnit
-              id="cfg-dl-limit"
-              min={5}
-              max={500}
-              value={deadlink.batch_limit}
-              unit="条"
-              onChange={(v) => updateDeadlink({ batch_limit: Math.max(5, v) })}
-            />
-          </Field>
-        </div>
-      </Block>
+      <EngineDeadlinkSection config={config} onChange={onChange} />
     </>
   );
 }

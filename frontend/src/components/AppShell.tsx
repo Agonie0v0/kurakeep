@@ -5,6 +5,7 @@ import {
   Clapperboard,
   LogOut,
   Search,
+  User,
 } from 'lucide-react';
 import { phaseLabel } from '../lib/format';
 import { THEME_PRESETS, type AppearanceController } from '../lib/theme';
@@ -34,7 +35,9 @@ export interface AppShellProps {
   embyPendingCount?: number;
   learnCount?: number;
   sseConnected?: boolean;
+  username?: string;
   defaultPassword?: boolean;
+  defaultCredentials?: boolean;
   appearance: AppearanceController;
   onOpenAppearance?: () => void;
   onLogout: () => Promise<void> | void;
@@ -67,7 +70,9 @@ export function AppShell({
   embyPendingCount = 0,
   learnCount = 0,
   sseConnected = false,
+  username,
   defaultPassword = false,
+  defaultCredentials = false,
   appearance,
   onOpenAppearance,
   onLogout,
@@ -118,11 +123,13 @@ export function AppShell({
       : '点击查看系统体检与连通状态';
 
   const hasUpdate = Boolean(updateCheck?.update_available);
-  const hasSettingsAlert = Boolean(hasUpdate || defaultPassword);
+  const hasSettingsAlert = Boolean(
+    hasUpdate || defaultPassword || defaultCredentials,
+  );
   const openMoreAppearance = onOpenAppearance ?? (() => onNavigate('set-system'));
 
   const routeMeta = ROUTE_META[currentPage] ?? ROUTE_META.overview;
-  const versionText = versionInfo?.current?.version || 'v1.0.0';
+  const versionText = versionInfo?.current?.version || 'v1.0.1';
 
   const items = useMemo<CommandItem[]>(() => {
     const pages: CommandItem[] = ALL_NAV_ROUTES.map((route) => ({
@@ -273,6 +280,26 @@ export function AppShell({
               </button>
             ) : null}
             <ThemePicker controller={appearance} openMore={openMoreAppearance} />
+            {username ? (
+              <button
+                type="button"
+                className="btn btn-pill topbar-user-pill"
+                onClick={() => onNavigate('set-system')}
+                aria-label={`当前账号 ${username}，点击进入安全与账号设置`}
+                title={`当前账号：${username}（点击修改账号与密码）`}
+                data-testid="topbar-user-pill"
+              >
+                <User size={14} aria-hidden="true" />
+                <span className="topbar-user-name">{username}</span>
+                {defaultCredentials || defaultPassword ? (
+                  <span
+                    className="topbar-user-dot"
+                    title="建议修改默认登录凭据"
+                    aria-hidden="true"
+                  />
+                ) : null}
+              </button>
+            ) : null}
             <button
               type="button"
               className="btn btn-ghost btn-icon"

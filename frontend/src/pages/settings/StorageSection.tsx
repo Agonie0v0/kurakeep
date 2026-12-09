@@ -118,7 +118,7 @@ export function StorageSection({
   return (
     <>
       <Block
-        title="存储后端"
+        title="后端与凭据"
         actions={
           <>
             {status?.configured && onNavigate ? (
@@ -188,30 +188,32 @@ export function StorageSection({
               </Field>
             </>
           ) : (
-            <Field
-              label="115 Cookies"
-              htmlFor="cfg-115-cookies"
-              extra={
-                <Badge variant={config.cookies_115_set ? 'ok' : 'neutral'}>
-                  {config.cookies_115_set
-                    ? `已配置 ${config.cookies_115_masked}`
-                    : '未配置'}
-                </Badge>
-              }
-            >
-              <TextArea
-                id="cfg-115-cookies"
-                rows={3}
-                mono
-                value={cookies115Input}
-                onChange={(e) => onCookies115Change(e.target.value)}
-                placeholder={
-                  config.cookies_115_set
-                    ? '留空保持不变'
-                    : 'UID=...; CID=...; SEID=...; KID=...'
+            <div style={{ gridColumn: '1 / -1' }}>
+              <Field
+                label="115 Cookies"
+                htmlFor="cfg-115-cookies"
+                extra={
+                  <Badge variant={config.cookies_115_set ? 'ok' : 'neutral'}>
+                    {config.cookies_115_set
+                      ? `已配置 ${config.cookies_115_masked}`
+                      : '未配置'}
+                  </Badge>
                 }
-              />
-            </Field>
+              >
+                <TextArea
+                  id="cfg-115-cookies"
+                  rows={3}
+                  mono
+                  value={cookies115Input}
+                  onChange={(e) => onCookies115Change(e.target.value)}
+                  placeholder={
+                    config.cookies_115_set
+                      ? '留空保持不变'
+                      : 'UID=...; CID=...; SEID=...; KID=...'
+                  }
+                />
+              </Field>
+            </div>
           )}
         </div>
 
