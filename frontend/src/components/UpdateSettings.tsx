@@ -23,7 +23,8 @@ import type {
   UpdateState,
 } from '../types/api';
 import { useToast } from './Toast';
-import { Badge, Button, IconChip, SettingGroup } from './ui';
+import { Badge, Button } from './ui';
+import { Block, Divider } from '../pages/settings/fields';
 
 export interface UpdateSettingsProps {
   versionInfo: SystemVersionInfo | null;
@@ -309,17 +310,17 @@ export function UpdateSettings({
   );
 
   return (
-    <div className="settings-form">
-      <SettingGroup
-        title="版本与源码"
-        icon={<ArrowUpCircle size={15} />}
-        tone="brand"
-        actions={
-          <>
+    <div className="stack">
+      <div className="stack-sm">
+        <div className="opt-row">
+          <div className="row-act">
+            <span className="t-label">版本与源码</span>
             {statusBadge}
+          </div>
+          <div className="row-act">
             {canSelfUpdate && !updatingNow ? (
               <Button
-                size="xs"
+                size="sm"
                 variant="secondary"
                 disabled={checking}
                 onClick={() => {
@@ -332,7 +333,7 @@ export function UpdateSettings({
               </Button>
             ) : null}
             <Button
-              size="xs"
+              size="sm"
               variant={updateCheck?.update_available ? 'secondary' : 'primary'}
               loading={checking}
               disabled={updatingNow}
@@ -348,42 +349,26 @@ export function UpdateSettings({
               />
               {checking ? '检查中…' : '检查更新'}
             </Button>
-          </>
-        }
-      >
-        <div className="settings-bento-3">
-          <div className="bento-tile">
-            <div className="bento-tile-head">
-              <h3>当前版本</h3>
-              <IconChip icon={<Package size={14} />} tone="brand" size="sm" />
+          </div>
+        </div>
+
+        <div className="update-kv-grid">
+          <div className="kv">
+            <div className="opt-row">
+              <span className="t-label">当前版本</span>
+              <Package size={14} className="muted" aria-hidden="true" />
             </div>
-            <div
-              className="bento-tile-value kk-mono kk-truncate"
-              style={{ fontSize: 16 }}
-            >
-              {cur?.version || 'dev'}
-            </div>
-            <div className="bento-tile-foot kk-mono">
-              {cur?.short_commit || 'local'}
-            </div>
+            <div className="kv-v mono t-item">{cur?.version || 'dev'}</div>
+            <div className="t-meta mono">{cur?.short_commit || 'local'}</div>
           </div>
 
-          <div className="bento-tile">
-            <div className="bento-tile-head">
-              <h3>远端最新</h3>
-              <IconChip
-                icon={<Sparkles size={14} />}
-                tone={updateCheck?.update_available ? 'coral' : 'ok'}
-                size="sm"
-              />
+          <div className="kv">
+            <div className="opt-row">
+              <span className="t-label">远端最新</span>
+              <Sparkles size={14} className="muted" aria-hidden="true" />
             </div>
-            <div
-              className="bento-tile-value kk-mono kk-truncate"
-              style={{ fontSize: 16 }}
-            >
-              {latestLabel || '—'}
-            </div>
-            <div className="bento-tile-foot">
+            <div className="kv-v mono t-item">{latestLabel || '—'}</div>
+            <div className="t-meta">
               {updateCheck?.latest_date
                 ? formatShortTime(updateCheck.latest_date)
                 : updateCheck?.update_available
@@ -392,57 +377,49 @@ export function UpdateSettings({
             </div>
           </div>
 
-          <div className="bento-tile">
-            <div className="bento-tile-head">
-              <h3>运行环境</h3>
-              <IconChip icon={<Server size={14} />} tone="ok" size="sm" />
+          <div className="kv">
+            <div className="opt-row">
+              <span className="t-label">运行环境</span>
+              <Server size={14} className="muted" aria-hidden="true" />
             </div>
-            <div className="bento-tile-value" style={{ fontSize: 16 }}>
+            <div className="kv-v t-item">
               {inDocker ? 'Docker 容器' : '本地源码'}
             </div>
-            <div className="bento-tile-foot">
+            <div className="t-meta">
               {dockerSockOK ? 'Socket 已挂载' : '未挂载 Socket'} ·{' '}
               {ffmpegOK ? 'FFmpeg 就绪' : 'FFmpeg 未就绪'}
             </div>
           </div>
 
-          <div className="bento-tile">
-            <div className="bento-tile-head">
-              <h3>构建时间</h3>
-              <IconChip icon={<Clock size={14} />} tone="neutral" size="sm" />
+          <div className="kv">
+            <div className="opt-row">
+              <span className="t-label">构建时间</span>
+              <Clock size={14} className="muted" aria-hidden="true" />
             </div>
-            <div
-              className="bento-tile-value tabular-nums kk-truncate"
-              style={{ fontSize: 14.5 }}
-            >
+            <div className="kv-v tnum t-item">
               {formatTimestamp(cur?.build_time)}
             </div>
           </div>
 
-          <div className="bento-tile">
-            <div className="bento-tile-head">
-              <h3>当前镜像</h3>
-              <IconChip icon={<Layers size={14} />} tone="violet" size="sm" />
+          <div className="kv">
+            <div className="opt-row">
+              <span className="t-label">当前镜像</span>
+              <Layers size={14} className="muted" aria-hidden="true" />
             </div>
             <div
-              className="bento-tile-value kk-mono kk-truncate"
-              style={{ fontSize: 13.5 }}
+              className="kv-v mono kk-truncate"
               title={currentImage || undefined}
             >
               {currentImage || '—'}
             </div>
           </div>
 
-          <div className="bento-tile">
-            <div className="bento-tile-head">
-              <h3>GitHub 仓库</h3>
-              <IconChip
-                icon={<GitBranch size={14} />}
-                tone="neutral"
-                size="sm"
-              />
+          <div className="kv">
+            <div className="opt-row">
+              <span className="t-label">GitHub 仓库</span>
+              <GitBranch size={14} className="muted" aria-hidden="true" />
             </div>
-            <div className="bento-tile-value" style={{ fontSize: 13.5, minWidth: 0 }}>
+            <div className="kv-v">
               <a
                 className="text-button kk-mono"
                 style={{ maxWidth: '100%', minWidth: 0 }}
@@ -458,7 +435,7 @@ export function UpdateSettings({
             </div>
           </div>
         </div>
-      </SettingGroup>
+      </div>
 
       {issue ? (
         <div className="update-alert" role="alert">
@@ -491,15 +468,8 @@ export function UpdateSettings({
         healthPhase === 'waiting_restart' ||
         healthPhase === 'ready_reloading') ? (
         <div className="update-progress" role="status" aria-live="polite">
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 12,
-            }}
-          >
-            <strong style={{ fontSize: 13 }}>
+          <div className="opt-row">
+            <strong style={{ fontSize: '0.8125rem' }}>
               {healthPhase === 'ready_reloading'
                 ? '新容器已通过 /api/health 就绪，正在刷新…'
                 : healthPhase === 'waiting_restart'
@@ -508,7 +478,7 @@ export function UpdateSettings({
             </strong>
             <span
               className="kk-mono tabular-nums"
-              style={{ fontSize: 12, fontWeight: 650 }}
+              style={{ fontSize: '0.75rem', fontWeight: 650 }}
             >
               {progressPct}%
             </span>
@@ -526,7 +496,7 @@ export function UpdateSettings({
             />
           </div>
           {effectiveState?.detail ? (
-            <span className="kk-mono muted" style={{ fontSize: 11.5 }}>
+            <span className="kk-mono t-meta">
               {effectiveState.error || effectiveState.detail}
             </span>
           ) : null}
@@ -536,10 +506,10 @@ export function UpdateSettings({
       {updateCheck && !issue && updateCheck.update_available ? (
         <div className="update-summary" role="status">
           <div style={{ minWidth: 0 }}>
-            <strong style={{ display: 'block', fontSize: 13.5 }}>
+            <strong style={{ display: 'block', fontSize: '0.84375rem' }}>
               发现新版本：{latestLabel}
             </strong>
-            <span className="muted" style={{ fontSize: 12 }}>
+            <span className="t-meta">
               {updateCheck.latest_message || '上游已有新提交'}
               {updateCheck.latest_date
                 ? ` · ${formatShortTime(updateCheck.latest_date)}`
@@ -563,7 +533,7 @@ export function UpdateSettings({
             ) : null}
             {releaseHref ? (
               <a
-                className="secondary kk-btn-sm"
+                className="btn btn-sm"
                 href={releaseHref}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -582,13 +552,13 @@ export function UpdateSettings({
           role="alertdialog"
           aria-label="确认在线更新"
         >
-          <div style={{ minWidth: 0, flex: '1 1 260px' }}>
-            <strong style={{ display: 'block', fontSize: 13 }}>
+          <div style={{ minWidth: 0, flex: '1 1 16rem' }}>
+            <strong style={{ display: 'block', fontSize: '0.8125rem' }}>
               {confirmMode === 'force_pull'
                 ? '确认强制重拉当前镜像并重建容器？'
                 : '确认拉取更新镜像并平滑重启容器？'}
             </strong>
-            <span className="muted" style={{ fontSize: 12 }}>
+            <span className="t-meta">
               重建期间服务短暂中断约 5–10 秒，数据卷完整保留。
             </span>
           </div>
@@ -615,18 +585,14 @@ export function UpdateSettings({
       ) : null}
 
       {!canSelfUpdate ? (
-        <div
-          className="kk-card-subtle"
-          style={{ padding: '12px 14px', display: 'grid', gap: 10 }}
-          role="note"
-        >
+        <div className="kv" style={{ gap: '0.5rem' }} role="note">
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: 8,
-              color: 'var(--amber)',
-              fontSize: 12.5,
+              gap: '0.5rem',
+              color: 'var(--warn)',
+              fontSize: '0.78125rem',
               fontWeight: 600,
             }}
           >
@@ -638,18 +604,10 @@ export function UpdateSettings({
             </span>
           </div>
           <div className="kk-input-row">
-            <div
-              className="kk-file-pill"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '7px 12px',
-              }}
-            >
+            <div className="update-cmd-box">
               <Terminal
                 size={14}
-                style={{ color: 'var(--accent)' }}
+                style={{ color: 'var(--accent)', flexShrink: 0 }}
                 aria-hidden="true"
               />
               <span className="kk-truncate kk-mono">{updateCmd}</span>
@@ -670,10 +628,10 @@ export function UpdateSettings({
         </div>
       ) : null}
 
-      <SettingGroup
+      <Divider />
+
+      <Block
         title="最近提交"
-        icon={<GitCommitHorizontal size={15} />}
-        tone="neutral"
         actions={
           releaseHref ? (
             <a
@@ -689,22 +647,18 @@ export function UpdateSettings({
         }
       >
         {updateCheck?.commits && updateCheck.commits.length > 0 ? (
-          <ul className="update-commits">
+          <ul className="list update-commit-list">
             {updateCheck.commits.map((c) => {
               const commitHref = safeExternalHref(c.url);
               return (
-                <li
-                  key={c.sha}
-                  className="update-commit-row"
-                  style={{ flexWrap: 'wrap' }}
-                >
+                <li key={c.sha} className="update-commit-row">
                   <div
                     style={{
                       display: 'flex',
                       alignItems: 'center',
-                      gap: 8,
+                      gap: '0.5rem',
                       minWidth: 0,
-                      flex: '1 1 240px',
+                      flex: '1 1 14rem',
                     }}
                   >
                     <GitCommitHorizontal
@@ -738,15 +692,12 @@ export function UpdateSettings({
                     style={{
                       display: 'flex',
                       alignItems: 'center',
-                      gap: 10,
+                      gap: '0.5rem',
                       flexShrink: 0,
                     }}
                   >
                     {c.date ? (
-                      <span
-                        className="muted tabular-nums"
-                        style={{ fontSize: 11.5 }}
-                      >
+                      <span className="t-meta tabular-nums">
                         {formatShortTime(c.date)}
                       </span>
                     ) : null}
@@ -759,17 +710,15 @@ export function UpdateSettings({
             })}
           </ul>
         ) : (
-          <div style={{ padding: '12px 16px' }}>
-            <span className="muted" style={{ fontSize: 12.5 }}>
-              {checking
-                ? '正在拉取提交记录…'
-                : updateCheck?.latest_message
-                  ? `最新提交：${updateCheck.latest_message}`
-                  : '当前已是最新版本'}
-            </span>
-          </div>
+          <span className="t-meta">
+            {checking
+              ? '正在拉取提交记录…'
+              : updateCheck?.latest_message
+                ? `最新提交：${updateCheck.latest_message}`
+                : '当前已是最新版本'}
+          </span>
         )}
-      </SettingGroup>
+      </Block>
     </div>
   );
 }

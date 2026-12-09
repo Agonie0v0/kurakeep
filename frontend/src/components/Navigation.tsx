@@ -245,7 +245,7 @@ export const NAV_TREE: readonly NavGroupDef[] = [
           {
             id: 'set-system',
             name: '安全 · 外观 · 更新',
-            keywords: '密码 主题 琉璃 浅色 暗夜 Docker 自更新',
+            keywords: '账号 用户名 密码 主题 琉璃 浅色 暗夜 Docker 自更新',
           },
         ],
       },
