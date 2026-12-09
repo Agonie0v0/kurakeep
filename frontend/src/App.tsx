@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppShell } from './components/AppShell';
 import type { CommandItem } from './components/CommandPalette';
+import { toCanonicalRoute } from './components/Navigation';
 import { ToastProvider, useToast } from './components/Toast';
 import { Skeleton } from './components/ui';
 import { useEventStream } from './hooks/useEventStream';
@@ -8,14 +9,18 @@ import { api, setUnauthorizedHandler } from './lib/api';
 import { normalizeReviewItem } from './lib/format';
 import { useAppearance } from './lib/theme';
 import { ExplorerPage } from './pages/ExplorerPage';
+import { GovernancePage, type GovernanceSubRoute } from './pages/GovernancePage';
 import { InboxPage } from './pages/InboxPage';
+import type { InboxSubRoute } from './pages/inbox/types';
 import { LibraryPage } from './pages/LibraryPage';
 import { LoginPage } from './pages/LoginPage';
-import { LogsPage, type LogsTab } from './pages/LogsPage';
+import { LogsPage, type OpsSubRoute } from './pages/LogsPage';
 import { OverviewPage } from './pages/OverviewPage';
-import { ScraperLabPage, type ScraperLabTab } from './pages/ScraperLabPage';
-import { SettingsPage, type SettingsTab } from './pages/SettingsPage';
+import { RulesPage, type RulesSubRoute } from './pages/RulesPage';
+import { ScraperLabPage, type ScraperLabSubRoute } from './pages/ScraperLabPage';
+import { SettingsPage, type SettingsSubRoute } from './pages/SettingsPage';
 import type {
+  CanonicalNavPage,
   HistoryItem,
   LogEntry,
   NavPage,
@@ -26,85 +31,21 @@ import type {
   UpdateState,
 } from './types/api';
 
-/** 路由表中的规范页面（旧值 history/sandbox/logs 仅作 hash 兼容，进入后立即归一） */
-const VALID_PAGES: readonly NavPage[] = [
-  'overview',
-  'inbox',
-  'library',
-  'explorer',
-  'lab',
-  'activity',
-  'settings',
-];
-
-const VALID_SETTINGS_TABS = new Set<SettingsTab>([
-  'storage',
-  'metatube',
-  'media',
-  'engine',
-  'security',
-  'appearance',
-  'update',
-]);
-
-interface ParsedHashRoute {
-  page: NavPage;
-  subTab?: string;
-}
-
 /**
- * hash 兼容对照：
- *  #/history → library；#/sandbox → lab(sandbox)；#/rules → lab(rules)；
- *  #/logs、#/tasks → activity（保留 ?tab=live|runs）；#/workbench → inbox；其余未知 → overview
+ * 解析当前 URL hash 并映射到规范 v1.0.0 路由，完整兼容旧版路由：
+ *  #/history -> library
+ *  #/sandbox -> lab-sandbox
+ *  #/rules -> rules-words
+ *  #/logs -> ops-logs (?tab=runs -> ops-runs)
+ *  #/workbench -> inbox-queue
+ *  #/settings?tab=... -> set-*
  */
-function parseHashRoute(): ParsedHashRoute {
+function parseHashRoute(): CanonicalNavPage {
   const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
   const [rawPath = '', rawQuery = ''] = rawHash.split('?');
   const pathPart = rawPath.split('/')[0]?.trim().toLowerCase() || '';
   const queryTab = new URLSearchParams(rawQuery).get('tab')?.trim() || undefined;
-
-  switch (pathPart) {
-    case 'workbench':
-      return { page: 'inbox' };
-    case 'history':
-      return { page: 'library' };
-    case 'sandbox':
-      return { page: 'lab', subTab: queryTab ?? 'sandbox' };
-    case 'rules':
-      return { page: 'lab', subTab: queryTab ?? 'rules' };
-    case 'logs':
-    case 'tasks':
-      return { page: 'activity', subTab: queryTab };
-    default:
-      break;
-  }
-  if (VALID_PAGES.includes(pathPart as NavPage)) {
-    return { page: pathPart as NavPage, subTab: queryTab };
-  }
-  return { page: 'overview' };
-}
-
-/** 把调用方可能传入的旧 NavPage 值归一为新页面 */
-function normalizeNav(
-  page: NavPage,
-  subTab?: string,
-): { page: NavPage; subTab?: string } {
-  if (page === 'history') return { page: 'library', subTab };
-  if (page === 'sandbox') return { page: 'lab', subTab: subTab ?? 'sandbox' };
-  if (page === 'logs') return { page: 'activity', subTab };
-  return { page, subTab };
-}
-
-function isSettingsTab(val: string | undefined): val is SettingsTab {
-  return Boolean(val && VALID_SETTINGS_TABS.has(val as SettingsTab));
-}
-
-function isLabTab(val: string | undefined): val is ScraperLabTab {
-  return val === 'search' || val === 'sandbox' || val === 'rules';
-}
-
-function isLogsTab(val: string | undefined): val is LogsTab {
-  return val === 'live' || val === 'runs';
+  return toCanonicalRoute(pathPart, queryTab);
 }
 
 interface LibraryContext {
@@ -118,83 +59,87 @@ interface InboxContext {
   nonce: number;
 }
 
+function inboxSubRouteOf(page: CanonicalNavPage): InboxSubRoute {
+  if (page === 'inbox-queue') return 'queue';
+  if (page === 'inbox-blacklist') return 'blacklist';
+  return 'browse';
+}
+
+function govSubRouteOf(page: CanonicalNavPage): GovernanceSubRoute {
+  if (page === 'gov-rewash') return 'rewash';
+  if (page === 'gov-deadlinks') return 'deadlinks';
+  if (page === 'gov-emby') return 'emby';
+  return 'duplicates';
+}
+
+function rulesSubRouteOf(page: CanonicalNavPage): RulesSubRoute {
+  if (page === 'rules-replay') return 'replay';
+  if (page === 'rules-learn') return 'learn';
+  if (page === 'rules-aliases') return 'aliases';
+  return 'words';
+}
+
+function labSubRouteOf(page: CanonicalNavPage): ScraperLabSubRoute {
+  return page === 'lab-sandbox' ? 'sandbox' : 'search';
+}
+
+function opsSubRouteOf(page: CanonicalNavPage): OpsSubRoute {
+  if (page === 'ops-runs') return 'runs';
+  if (page === 'ops-health') return 'health';
+  if (page === 'ops-backup') return 'backup';
+  return 'logs';
+}
+
+function settingsSubRouteOf(page: CanonicalNavPage): SettingsSubRoute {
+  if (page === 'set-engine') return 'engine';
+  if (page === 'set-media') return 'media';
+  if (page === 'set-notify') return 'notify';
+  if (page === 'set-emby') return 'emby';
+  if (page === 'set-system') return 'system';
+  return 'storage';
+}
+
 function AppContent() {
   const toast = useToast();
   const appearance = useAppearance();
 
-  const initialRoute = parseHashRoute();
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
   const [defaultPassword, setDefaultPassword] = useState(false);
 
-  const [page, setPage] = useState<NavPage>(initialRoute.page);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>(() =>
-    initialRoute.page === 'settings' && isSettingsTab(initialRoute.subTab)
-      ? initialRoute.subTab
-      : 'storage',
-  );
-  const [labTab, setLabTab] = useState<ScraperLabTab>(() =>
-    initialRoute.page === 'lab' && isLabTab(initialRoute.subTab)
-      ? initialRoute.subTab
-      : 'search',
-  );
-  const [labNonce, setLabNonce] = useState(0);
-  const [logsTab, setLogsTab] = useState<LogsTab>(() =>
-    initialRoute.page === 'activity' && initialRoute.subTab === 'runs'
-      ? 'runs'
-      : 'live',
-  );
+  const [page, setPage] = useState<CanonicalNavPage>(() => parseHashRoute());
   const [libraryCtx, setLibraryCtx] = useState<LibraryContext | null>(null);
   const [inboxCtx, setInboxCtx] = useState<InboxContext | null>(null);
   const [autoDiagnose, setAutoDiagnose] = useState(false);
 
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
+  const [dupCount, setDupCount] = useState(0);
+  const [deadlinkCount, setDeadlinkCount] = useState(0);
+  const [embyPendingCount, setEmbyPendingCount] = useState(0);
+  const [learnCount, setLearnCount] = useState(0);
+
   const [liveLogs, setLiveLogs] = useState<LogEntry[]>([]);
-  const [versionInfo, setVersionInfo] = useState<SystemVersionInfo | null>(
-    null,
-  );
-  const [updateCheck, setUpdateCheck] = useState<UpdateCheckResponse | null>(
-    null,
-  );
+  const [versionInfo, setVersionInfo] = useState<SystemVersionInfo | null>(null);
+  const [updateCheck, setUpdateCheck] = useState<UpdateCheckResponse | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [liveUpdateState, setLiveUpdateState] = useState<UpdateState | null>(
-    null,
-  );
+  const [liveUpdateState, setLiveUpdateState] = useState<UpdateState | null>(null);
 
   const [paletteMovies, setPaletteMovies] = useState<HistoryItem[]>([]);
   const [paletteReviews, setPaletteReviews] = useState<ReviewItem[]>([]);
   const paletteLoadedAtRef = useRef(0);
   const ctxNonceRef = useRef(0);
 
-  const applySubTab = useCallback((nextPage: NavPage, subTab?: string) => {
-    if (nextPage === 'settings' && isSettingsTab(subTab)) {
-      setSettingsTab(subTab);
-    } else if (nextPage === 'lab' && isLabTab(subTab)) {
-      setLabTab(subTab);
-      setLabNonce((n) => n + 1);
-    } else if (nextPage === 'activity' && isLogsTab(subTab)) {
-      setLogsTab(subTab);
+  const navigate = useCallback((rawPage: NavPage, rawSubTab?: string) => {
+    const nextPage = toCanonicalRoute(rawPage, rawSubTab);
+    setPage(nextPage);
+    if (nextPage === 'library') setLibraryCtx(null);
+    if (nextPage.startsWith('inbox-')) setInboxCtx(null);
+    const targetHash = `#/${nextPage}`;
+    if (window.location.hash !== targetHash) {
+      window.location.hash = targetHash;
     }
   }, []);
-
-  const navigate = useCallback(
-    (rawPage: NavPage, rawSubTab?: string) => {
-      const { page: nextPage, subTab } = normalizeNav(rawPage, rawSubTab);
-      setPage(nextPage);
-      applySubTab(nextPage, subTab);
-      // 普通导航不携带跨页参数；openLibrary / openInbox 会在其后重新写入
-      if (nextPage === 'library') setLibraryCtx(null);
-      if (nextPage === 'inbox') setInboxCtx(null);
-      const targetHash = subTab
-        ? `#/${nextPage}?tab=${encodeURIComponent(subTab)}`
-        : `#/${nextPage}`;
-      if (window.location.hash !== targetHash) {
-        window.location.hash = targetHash;
-      }
-    },
-    [applySubTab],
-  );
 
   const openLibrary = useCallback(
     (opts: { actor?: string; focusId?: number }) => {
@@ -207,7 +152,7 @@ function AppContent() {
 
   const openInbox = useCallback(
     (reviewId?: number) => {
-      navigate('inbox');
+      navigate('inbox-queue');
       if (reviewId !== undefined) {
         ctxNonceRef.current += 1;
         setInboxCtx({ reviewId, nonce: ctxNonceRef.current });
@@ -218,13 +163,11 @@ function AppContent() {
 
   useEffect(() => {
     const onHashChange = () => {
-      const next = parseHashRoute();
-      setPage(next.page);
-      applySubTab(next.page, next.subTab);
+      setPage(parseHashRoute());
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, [applySubTab]);
+  }, []);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
@@ -234,18 +177,24 @@ function AppContent() {
   }, []);
 
   const refreshRuntimeData = useCallback(async () => {
-    const [me, st, rev, ver] = await Promise.all([
+    const [me, st, rev, ver, dups, dl, emby, learn] = await Promise.all([
       api.authMe().catch(() => null),
       api.getStatus().catch(() => null),
       api.listReview('pending').catch(() => ({ items: [] })),
       api.getVersion().catch(() => null),
+      api.listDuplicates('pending').catch(() => null),
+      api.listDeadlinks().catch(() => null),
+      api.getEmbyStatus().catch(() => null),
+      api.listLearnCandidates('pending').catch(() => null),
     ]);
-    if (me) {
-      setDefaultPassword(me.default_password);
-    }
+    if (me) setDefaultPassword(me.default_password);
     if (st) setStatus(st);
     setPendingCount(Array.isArray(rev.items) ? rev.items.length : 0);
     if (ver) setVersionInfo(ver);
+    if (dups && Array.isArray(dups.items)) setDupCount(dups.items.length);
+    if (dl && Array.isArray(dl.items)) setDeadlinkCount(dl.items.length);
+    if (emby) setEmbyPendingCount((emby.pending ?? 0) + (emby.missing ?? 0));
+    if (learn && Array.isArray(learn.items)) setLearnCount(learn.items.length);
   }, []);
 
   const handleCheckUpdate = useCallback(async (force: boolean) => {
@@ -312,7 +261,7 @@ function AppContent() {
           dryRun
             ? `已启动干跑任务 #${res.run_id}`
             : `已启动正式整理任务 #${res.run_id}`,
-          '可在「运行日志」中观察进度',
+          '可在「实时日志流」中观察进度',
         );
         const st = await api.getStatus().catch(() => null);
         if (st) setStatus(st);
@@ -412,11 +361,8 @@ function AppContent() {
         id: 'action:diagnose',
         group: '操作',
         title: '全链路体检',
-        subtitle: '在概览页检测存储 / MetaTube / FFmpeg / AI',
-        run: () => {
-          navigate('overview');
-          setAutoDiagnose(true);
-        },
+        subtitle: '检测存储 / MetaTube / FFmpeg / AI / 推送 / Emby',
+        run: () => navigate('ops-health'),
       },
     ];
     return [...actions, ...reviews, ...movies];
@@ -454,7 +400,7 @@ function AppContent() {
         appearance={appearance}
         onLoginSuccess={(goToSettings) => {
           if (goToSettings) {
-            navigate('settings', 'security');
+            navigate('set-system');
           }
           void refreshAuthAndBootstrap();
         }}
@@ -468,14 +414,18 @@ function AppContent() {
       onNavigate={(next) => navigate(next)}
       status={status}
       pendingCount={pendingCount}
+      dupCount={dupCount}
+      deadlinkCount={deadlinkCount}
+      embyPendingCount={embyPendingCount}
+      learnCount={learnCount}
       sseConnected={sseConnected}
       defaultPassword={defaultPassword}
       appearance={appearance}
-      onOpenAppearance={() => navigate('settings', 'appearance')}
+      onOpenAppearance={() => navigate('set-system')}
       onLogout={handleLogout}
       versionInfo={versionInfo}
       updateCheck={updateCheck}
-      onOpenUpdate={() => navigate('settings', 'update')}
+      onOpenUpdate={() => navigate('set-system')}
       onOpenCommandPalette={handleOpenCommandPalette}
       commandItems={commandItems}
     >
@@ -484,6 +434,10 @@ function AppContent() {
           status={status}
           liveLogs={liveLogs}
           sseConnected={sseConnected}
+          dupCount={dupCount}
+          deadlinkCount={deadlinkCount}
+          embyPendingCount={embyPendingCount}
+          learnCount={learnCount}
           onNavigate={navigate}
           onTriggerRun={handleTriggerRun}
           onCancelRun={handleCancelRun}
@@ -495,9 +449,10 @@ function AppContent() {
         />
       ) : null}
 
-      {page === 'inbox' ? (
+      {page.startsWith('inbox-') ? (
         <InboxPage
           key={`inbox-${inboxCtx?.nonce ?? 0}`}
+          subRoute={inboxSubRouteOf(page)}
           onNavigate={navigate}
           onPendingCountChange={setPendingCount}
           status={status}
@@ -516,26 +471,53 @@ function AppContent() {
         />
       ) : null}
 
-      {page === 'explorer' ? <ExplorerPage onNavigate={navigate} /> : null}
-
-      {page === 'lab' ? (
-        <ScraperLabPage key={`lab-${labNonce}`} initialTab={labTab} />
+      {page.startsWith('gov-') ? (
+        <GovernancePage
+          subRoute={govSubRouteOf(page)}
+          onNavigate={navigate}
+          onCountsChange={(counts) => {
+            if (counts.dupCount !== undefined) setDupCount(counts.dupCount);
+            if (counts.deadlinkCount !== undefined) setDeadlinkCount(counts.deadlinkCount);
+            if (counts.embyPendingCount !== undefined) {
+              setEmbyPendingCount(counts.embyPendingCount);
+            }
+          }}
+        />
       ) : null}
 
-      {page === 'activity' ? (
+      {page === 'explorer' ? <ExplorerPage onNavigate={navigate} /> : null}
+
+      {page.startsWith('rules-') ? (
+        <RulesPage
+          subRoute={rulesSubRouteOf(page)}
+          onNavigate={navigate}
+          onLearnCountChange={setLearnCount}
+        />
+      ) : null}
+
+      {page.startsWith('lab-') ? (
+        <ScraperLabPage
+          subRoute={labSubRouteOf(page)}
+          onNavigate={navigate}
+        />
+      ) : null}
+
+      {page.startsWith('ops-') ? (
         <LogsPage
+          subRoute={opsSubRouteOf(page)}
           liveLogs={liveLogs}
           status={status}
           sseConnected={sseConnected}
           onCancelRun={handleCancelRun}
           onTriggerRun={handleTriggerRun}
-          initialTab={logsTab}
+          onNavigate={navigate}
+          onRefreshAll={refreshRuntimeData}
         />
       ) : null}
 
-      {page === 'settings' ? (
+      {page.startsWith('set-') ? (
         <SettingsPage
-          initialTab={settingsTab}
+          subRoute={settingsSubRouteOf(page)}
           appearance={appearance}
           status={status}
           versionInfo={versionInfo}

@@ -1,40 +1,48 @@
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
-import { Clapperboard, LogOut, Search } from 'lucide-react';
+import {
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Clapperboard,
+  LogOut,
+  Search,
+} from 'lucide-react';
 import { phaseLabel } from '../lib/format';
 import { THEME_PRESETS, type AppearanceController } from '../lib/theme';
 import type {
-  NavPage,
+  CanonicalNavPage,
   SystemStatus,
   SystemVersionInfo,
   UpdateCheckResponse,
 } from '../types/api';
 import { CommandPalette, type CommandItem } from './CommandPalette';
-import { NAV_ITEMS, Navigation } from './Navigation';
+import {
+  ALL_NAV_ROUTES,
+  Navigation,
+  ROUTE_META,
+  useNavExpansion,
+} from './Navigation';
 import { ThemePicker } from './ThemePicker';
 
 export interface AppShellProps {
-  currentPage: NavPage;
-  onNavigate: (page: NavPage) => void;
+  currentPage: CanonicalNavPage;
+  onNavigate: (page: CanonicalNavPage) => void;
   status: SystemStatus | null;
-  /** 「待整理」角标数字 */
+  /** 「待整理 / 待确认」角标数字 */
   pendingCount: number;
+  dupCount?: number;
+  deadlinkCount?: number;
+  embyPendingCount?: number;
+  learnCount?: number;
   sseConnected?: boolean;
   defaultPassword?: boolean;
   appearance: AppearanceController;
-  /** 主题弹层里「更多外观设置」的跳转（缺省跳到设置页） */
   onOpenAppearance?: () => void;
   onLogout: () => Promise<void> | void;
   versionInfo?: SystemVersionInfo | null;
   updateCheck?: UpdateCheckResponse | null;
   onOpenUpdate?: () => void;
-  /**
-   * 命令面板（Ctrl/⌘+K）被打开时的通知，可在此懒加载影片索引等。
-   * 面板的开关状态由 AppShell 内部维护，无需外部受控。
-   */
   onOpenCommandPalette?: () => void;
-  /** 额外的命令条目（影片 / 动作），排在内置「页面跳转」之后、「主题/退出」之前 */
   commandItems?: readonly CommandItem[];
-  /** 顶栏右侧、主题按钮左侧的页面级操作 */
   topbarActions?: ReactNode;
   children: ReactNode;
 }
@@ -54,11 +62,16 @@ export function AppShell({
   onNavigate,
   status,
   pendingCount,
+  dupCount = 0,
+  deadlinkCount = 0,
+  embyPendingCount = 0,
+  learnCount = 0,
   sseConnected = false,
   defaultPassword = false,
   appearance,
   onOpenAppearance,
   onLogout,
+  versionInfo,
   updateCheck,
   onOpenUpdate,
   onOpenCommandPalette,
@@ -67,6 +80,8 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const { expandMode, setExpandMode, expanded, toggleModule } =
+    useNavExpansion(currentPage);
 
   const openPalette = useCallback(() => {
     setPaletteOpen(true);
@@ -99,19 +114,25 @@ export function AppShell({
   const statusTitle = isRunning
     ? `运行中${progressText} · ${phaseLabel(status?.phase ?? '')}`
     : status?.last_error
-      ? '最近异常 · 点击查看日志与体检'
-      : '点击查看日志与体检';
+      ? '最近异常 · 点击查看系统体检'
+      : '点击查看系统体检与连通状态';
 
   const hasUpdate = Boolean(updateCheck?.update_available);
   const hasSettingsAlert = Boolean(hasUpdate || defaultPassword);
-  const openMoreAppearance = onOpenAppearance ?? (() => onNavigate('settings'));
+  const openMoreAppearance = onOpenAppearance ?? (() => onNavigate('set-system'));
+
+  const routeMeta = ROUTE_META[currentPage] ?? ROUTE_META.overview;
+  const versionText = versionInfo?.current?.version || 'v1.0.0';
 
   const items = useMemo<CommandItem[]>(() => {
-    const pages: CommandItem[] = NAV_ITEMS.map((item) => ({
-      id: `page:${item.id}`,
-      group: '跳转',
-      title: item.name,
-      run: () => onNavigate(item.id),
+    const pages: CommandItem[] = ALL_NAV_ROUTES.map((route) => ({
+      id: `page:${route.id}`,
+      group: route.group,
+      title: route.childName
+        ? `${route.moduleName} · ${route.childName}`
+        : route.moduleName,
+      subtitle: route.keywords || undefined,
+      run: () => onNavigate(route.id),
     }));
     const themes: CommandItem[] = THEME_PRESETS.map((preset) => ({
       id: `theme:${preset.id}`,
@@ -129,26 +150,74 @@ export function AppShell({
     return [...pages, ...(commandItems ?? []), ...themes, logout];
   }, [appearance, commandItems, onLogout, onNavigate]);
 
+  const breadcrumbContent = (
+    <>
+      <span>{routeMeta.group}</span>
+      <span className="topbar-crumb-sep" aria-hidden="true">/</span>
+      <span className={routeMeta.childName ? undefined : 'topbar-crumb-cur'}>
+        {routeMeta.moduleName}
+      </span>
+      {routeMeta.childName ? (
+        <>
+          <span className="topbar-crumb-sep" aria-hidden="true">/</span>
+          <span className="topbar-crumb-cur">{routeMeta.childName}</span>
+        </>
+      ) : null}
+    </>
+  );
+
   return (
     <div className="app">
       <aside className="rail" aria-label="主导航栏">
-        <button
-          type="button"
-          className="brand"
-          onClick={() => onNavigate('overview')}
-          aria-label="KuraKeep 概览"
-        >
-          <span className="brand-mark" aria-hidden="true">
-            <Clapperboard />
-          </span>
-          <span className="brand-name">KuraKeep</span>
-        </button>
+        <div className="rail-head">
+          <button
+            type="button"
+            className="brand"
+            onClick={() => onNavigate('overview')}
+            aria-label="KuraKeep 概览总台"
+          >
+            <span className="brand-mark" aria-hidden="true">
+              <Clapperboard />
+            </span>
+            <span className="brand-copy">
+              <span className="brand-name">KuraKeep</span>
+              <span className="brand-ver">{versionText}</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="rail-mode-btn"
+            onClick={() =>
+              setExpandMode(expandMode === 'all' ? 'accordion' : 'all')
+            }
+            title={
+              expandMode === 'all'
+                ? '当前：全部展开（点击切换手风琴折叠）'
+                : '当前：手风琴折叠（点击展开全部）'
+            }
+            aria-label={expandMode === 'all' ? '切换为手风琴折叠' : '展开全部导航'}
+          >
+            {expandMode === 'all' ? (
+              <ChevronsDownUp aria-hidden="true" />
+            ) : (
+              <ChevronsUpDown aria-hidden="true" />
+            )}
+            <span>{expandMode === 'all' ? '收起' : '展开'}</span>
+          </button>
+        </div>
 
         <Navigation
           variant="rail"
           active={currentPage}
           change={onNavigate}
+          expanded={expanded}
+          onToggleModule={toggleModule}
           pendingCount={pendingCount}
+          dupCount={dupCount}
+          deadlinkCount={deadlinkCount}
+          embyPendingCount={embyPendingCount}
+          learnCount={learnCount}
           hasUpdate={hasUpdate}
           hasSettingsAlert={hasSettingsAlert}
           isRunning={isRunning}
@@ -158,7 +227,7 @@ export function AppShell({
           <button
             type="button"
             className="rail-status"
-            onClick={() => onNavigate('activity')}
+            onClick={() => onNavigate('ops-health')}
             title={statusTitle}
           >
             <span
@@ -175,19 +244,23 @@ export function AppShell({
 
       <div className="main">
         <header className="topbar">
-          <button
-            type="button"
-            className="cmd"
-            onClick={openPalette}
-            aria-label="打开命令面板"
-          >
-            <span>
-              <Search aria-hidden="true" />
-              <span className="trunc">搜索影片、番号、云盘文件或命令</span>
-            </span>
-            <span className="kbd">{isMac ? '⌘ K' : 'Ctrl K'}</span>
-          </button>
+          <nav className="topbar-crumb" aria-label="当前位置">
+            {breadcrumbContent}
+          </nav>
+
           <div className="top-right">
+            <button
+              type="button"
+              className="cmd"
+              onClick={openPalette}
+              aria-label="打开命令面板"
+            >
+              <span>
+                <Search aria-hidden="true" />
+                <span className="trunc">搜索 26 个入口、影片或命令…</span>
+              </span>
+              <span className="kbd">{isMac ? '⌘ K' : 'Ctrl K'}</span>
+            </button>
             {topbarActions}
             {hasUpdate && onOpenUpdate ? (
               <button
@@ -212,7 +285,12 @@ export function AppShell({
           </div>
         </header>
 
-        <main className="workspace">{children}</main>
+        <main className="workspace">
+          <div className="mobile-crumb-bar" aria-label="当前位置">
+            {breadcrumbContent}
+          </div>
+          {children}
+        </main>
       </div>
 
       <Navigation
@@ -220,6 +298,10 @@ export function AppShell({
         active={currentPage}
         change={onNavigate}
         pendingCount={pendingCount}
+        dupCount={dupCount}
+        deadlinkCount={deadlinkCount}
+        embyPendingCount={embyPendingCount}
+        learnCount={learnCount}
         hasUpdate={hasUpdate}
         hasSettingsAlert={hasSettingsAlert}
         isRunning={isRunning}
@@ -230,6 +312,7 @@ export function AppShell({
         onClose={closePalette}
         onOpen={openPalette}
         items={items}
+        placeholder="搜索全部 26 个页面入口、番号、演员或操作（如 查重 / 回洗 / 死链 / 备份）"
       />
     </div>
   );

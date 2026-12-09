@@ -5,6 +5,7 @@ import {
   Badge,
   Button,
   ConfirmDialog,
+  Modal,
   PageHeader,
   Segmented,
   type BadgeVariant,
@@ -13,6 +14,7 @@ import { useMediaQuery } from '../hooks/useMediaQuery';
 import { api } from '../lib/api';
 import { normalizeReviewItem, toInboxTargetItem } from '../lib/format';
 import type { InboxEntry, LogEntry, NavPage, ReviewItem, SystemStatus } from '../types/api';
+import { BlacklistView } from './inbox/BlacklistView';
 import { InboxBrowseList } from './inbox/InboxBrowseList';
 import { entryMediaType } from './inbox/InboxBrowseRow';
 import { InboxPreviewPanel, InboxUnscrapedInspector } from './inbox/InboxPreviewPanel';
@@ -25,6 +27,7 @@ import {
   getDraftForReview,
   type ConfirmActionState,
   type DraftEdit,
+  type InboxSubRoute,
   type InboxTab,
   type TypeFilter,
 } from './inbox/types';
@@ -33,8 +36,11 @@ import { useReviewQueue } from './inbox/useReviewQueue';
 
 function getDefaultDraftForEntry(entry: InboxEntry): DraftEdit {
   const type: 'jav' | 'cn' = entry.guess_type === 'cn' ? 'cn' : 'jav';
-  const number = (type === 'cn' ? entry.guess_clean_title : entry.guess_number).trim();
-  return { type, number };
+  return {
+    type,
+    number: entry.guess_number.trim(),
+    title: (entry.guess_clean_title || entry.source_name.replace(/\.[^.]+$/, '')).trim(),
+  };
 }
 
 function browseStatusBadge(entry: InboxEntry): { variant: BadgeVariant; text: string } {
@@ -51,6 +57,7 @@ function reviewStatusBadge(item: ReviewItem): { variant: BadgeVariant; text: str
 }
 
 export interface InboxPageProps {
+  subRoute?: InboxSubRoute;
   onNavigate?: (page: NavPage, subTab?: string) => void;
   onPendingCountChange?: (count: number) => void;
   status?: SystemStatus | null;
@@ -62,6 +69,7 @@ export interface InboxPageProps {
 }
 
 export function InboxPage({
+  subRoute,
   onNavigate,
   onPendingCountChange,
   status,
@@ -69,7 +77,9 @@ export function InboxPage({
 }: InboxPageProps) {
   const toast = useToast();
   const isWide = useMediaQuery('(min-width: 1280px)');
-  const [activeTab, setActiveTab] = useState<InboxTab>(focusReviewId ? 'queue' : 'browse');
+  const [activeTab, setActiveTab] = useState<InboxTab>(() =>
+    subRoute === 'queue' || focusReviewId ? 'queue' : 'browse',
+  );
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [pendingCount, setPendingCount] = useState(0);
   const [drafts, setDrafts] = useState<Record<number, DraftEdit>>({});
@@ -79,11 +89,28 @@ export function InboxPage({
   const [confirmState, setConfirmState] = useState<ConfirmActionState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [confirmError, setConfirmError] = useState('');
+  const [blockTarget, setBlockTarget] = useState<ReviewItem | null>(null);
+  const [blockSourceInput, setBlockSourceInput] = useState('');
+  const [blockBusy, setBlockBusy] = useState(false);
   const mountedOnceRef = useRef(false);
   const syncInboxRef = useRef<(byKey: Map<string, ReviewItem>) => void>(() => {});
   const inspectorRef = useRef<HTMLElement>(null);
   const engineRunning = Boolean(status?.running);
   const unconfigured = Boolean(status && !status.configured);
+
+  useEffect(() => {
+    if (subRoute === 'browse' || subRoute === 'queue') {
+      setActiveTab(subRoute);
+    }
+  }, [subRoute]);
+
+  const handleTabChange = useCallback(
+    (next: InboxTab) => {
+      setActiveTab(next);
+      onNavigate?.(next === 'queue' ? 'inbox-queue' : 'inbox-browse');
+    },
+    [onNavigate],
+  );
 
   const publishPendingCount = useCallback(
     (count: number) => {
@@ -111,15 +138,17 @@ export function InboxPage({
   syncInboxRef.current = browse.syncInboxWithReviews;
 
   useEffect(() => {
+    if (subRoute === 'blacklist') return;
     if (unconfigured || mountedOnceRef.current) return;
     mountedOnceRef.current = true;
     void browse.fetchInbox(false);
     void syncReviewsAndCount();
-  }, [unconfigured, browse.fetchInbox, syncReviewsAndCount]);
+  }, [subRoute, unconfigured, browse.fetchInbox, syncReviewsAndCount]);
 
   useEffect(() => {
+    if (subRoute === 'blacklist') return;
     if (!unconfigured && activeTab === 'queue') void queue.loadQueue(queue.queueStatus);
-  }, [unconfigured, activeTab, queue.queueStatus, queue.loadQueue]);
+  }, [subRoute, unconfigured, activeTab, queue.queueStatus, queue.loadQueue]);
 
   const activeBrowseEntry = useMemo(() => {
     const list = browse.filteredBrowseItems;
@@ -172,7 +201,8 @@ export function InboxPage({
     const hasOverride = Boolean(
       customDraft &&
         (customDraft.type !== defaultDraft.type ||
-          customDraft.number.trim() !== defaultDraft.number.trim()),
+          customDraft.number.trim() !== defaultDraft.number.trim() ||
+          customDraft.title.trim() !== defaultDraft.title.trim()),
     );
 
     if (!hasOverride || !customDraft) {
@@ -188,8 +218,16 @@ export function InboxPage({
         toast.warning('刮削预览未生成条目', prep.errors?.slice(0, 3).join('；'));
         return;
       }
-      const nextDraft: DraftEdit = { type: customDraft.type, number: customDraft.number.trim() };
-      const updated = await api.rescrapeReview(created.id, nextDraft);
+      const nextDraft: DraftEdit = {
+        type: customDraft.type,
+        number: customDraft.number.trim(),
+        title: customDraft.title.trim(),
+      };
+      const updated = await api.rescrapeReview(created.id, {
+        number: nextDraft.number,
+        title: nextDraft.type === 'cn' ? nextDraft.title : undefined,
+        type: nextDraft.type,
+      });
       browse.applyReviewUpdateToInbox(updated);
       setDrafts((prev) => ({ ...prev, [updated.id]: nextDraft }));
       setUnscrapedDrafts((prev) => {
@@ -217,20 +255,55 @@ export function InboxPage({
     try {
       const updated = await api.rescrapeReview(item.id, {
         number: draft.number.trim(),
+        title: draft.type === 'cn' ? draft.title.trim() : undefined,
         type: draft.type,
         ...override,
       });
       queue.updateQueueItem(updated);
       browse.applyReviewUpdateToInbox(updated);
       toast.success(
-        override?.movie_id ? '已切换刮削候选' : '重新刮削完成',
+        override?.movie_id
+          ? '已切换刮削候选'
+          : draft.type === 'cn'
+            ? '已应用国产标题'
+            : '重新刮削完成',
         updated.preview_target_dir || updated.source_name,
       );
     } catch (err) {
-      toast.error('重新刮削失败', err instanceof Error ? err.message : undefined);
+      toast.error(
+        draft.type === 'cn' ? '应用标题失败' : '重新刮削失败',
+        err instanceof Error ? err.message : undefined,
+      );
     } finally {
       queue.setReviewBusy(item.id);
       if (browseKey) browse.setEntryBusy(browseKey);
+    }
+  };
+
+  const handleConfirmBlockSource = async () => {
+    if (!blockTarget) return;
+    setBlockBusy(true);
+    queue.setReviewBusy(blockTarget.id, 'block');
+    try {
+      const res = await api.blockReviewSource(
+        blockTarget.id,
+        blockSourceInput.trim() || undefined,
+      );
+      toast.success(
+        '已忽略并拉黑来源',
+        res.source ? `已将「${res.source}」加入来源黑名单` : '来源黑名单已更新',
+      );
+      setBlockTarget(null);
+      setBlockSourceInput('');
+      await Promise.all([
+        queue.loadQueue(queue.queueStatus),
+        syncReviewsAndCount(),
+      ]);
+    } catch (err) {
+      toast.error('拉黑来源失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBlockBusy(false);
+      queue.setReviewBusy(blockTarget.id);
     }
   };
 
@@ -270,11 +343,15 @@ export function InboxPage({
 
   const goExplorer = () => onNavigate?.('explorer');
 
+  if (subRoute === 'blacklist') {
+    return <BlacklistView />;
+  }
+
   // ---------- 未配置存储 ----------
   if (unconfigured || (browse.inboxData && !browse.inboxData.configured)) {
     return (
       <>
-        <PageHeader title="待整理" />
+        <PageHeader title={activeTab === 'queue' ? '待确认队列' : '收件箱浏览'} />
         <section className="panel" data-testid="inbox-onboarding">
           <div className="panel-body" style={{ justifyItems: 'center', textAlign: 'center', padding: '2.5rem 1.25rem' }}>
             <HardDrive size={28} aria-hidden="true" style={{ color: 'var(--accent)' }} />
@@ -283,22 +360,22 @@ export function InboxPage({
               先连接云盘并设置收件箱路径，之后这里会列出所有待整理的文件。
             </p>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', justifyContent: 'center' }}>
-              <Button onClick={() => onNavigate?.('settings', 'storage')}>
+              <Button onClick={() => onNavigate?.('set-storage')}>
                 <HardDrive aria-hidden="true" />
                 存储连接
               </Button>
               <ChevronRight size={14} className="muted" aria-hidden="true" />
-              <Button onClick={() => onNavigate?.('settings', 'storage')}>
+              <Button onClick={() => onNavigate?.('set-storage')}>
                 <FolderOpen aria-hidden="true" />
                 收件箱路径
               </Button>
               <ChevronRight size={14} className="muted" aria-hidden="true" />
-              <Button onClick={() => onNavigate?.('settings', 'metatube')}>
+              <Button onClick={() => onNavigate?.('set-storage')}>
                 <Server aria-hidden="true" />
                 MetaTube
               </Button>
             </div>
-            <Button variant="primary" onClick={() => onNavigate?.('settings', 'storage')}>
+            <Button variant="primary" onClick={() => onNavigate?.('set-storage')}>
               配置存储
             </Button>
           </div>
@@ -395,6 +472,10 @@ export function InboxPage({
         onDismiss={() =>
           openConfirm({ kind: 'inbox-dismiss', entries: [entry], isBatch: false, label: entry.source_name })
         }
+        onBlockSource={() => {
+          setBlockSourceInput('');
+          setBlockTarget(entry.review!);
+        }}
         onRestore={() => void browse.handleRestoreFromBrowse(entry)}
       />
     ) : (
@@ -439,6 +520,10 @@ export function InboxPage({
         onDryRun={() => void queue.handleApproveReviewOne(item, true)}
         onLiveOrganize={() => openConfirm({ kind: 'review-approve-one', item })}
         onDismiss={() => openConfirm({ kind: 'review-dismiss-one', item })}
+        onBlockSource={() => {
+          setBlockSourceInput('');
+          setBlockTarget(item);
+        }}
         onRestore={() => void queue.handleRestoreReviewOne(item)}
       />
     );
@@ -449,7 +534,7 @@ export function InboxPage({
   return (
     <>
       <PageHeader
-        title="待整理"
+        title={activeTab === 'queue' ? '待确认队列' : '收件箱浏览'}
         meta={`${visibleCount} 项`}
         actions={
           <>
@@ -490,7 +575,7 @@ export function InboxPage({
           <section className="panel">
             <InboxToolbar
               activeTab={activeTab}
-              onTabChange={setActiveTab}
+              onTabChange={handleTabChange}
               browseCount={browseTotalCount}
               pendingCount={pendingCount}
               routeFilter={browse.routeFilter}
@@ -579,7 +664,7 @@ export function InboxPage({
                   batchBusy={queue.queueBusyGlobal}
                   engineRunning={engineRunning}
                   onSelectReview={handleSelectReview}
-                  onSwitchToBrowse={() => setActiveTab('browse')}
+                  onSwitchToBrowse={() => handleTabChange('browse')}
                   onScanAll={() => void queue.handleScanAllReview()}
                   onClearQuery={() => queue.setQueueQuery('')}
                   onToggleSelectAll={queue.toggleQueueSelectAll}
@@ -599,7 +684,7 @@ export function InboxPage({
               routeFilter={browse.routeFilter}
               onSelectRoute={(route) => {
                 browse.setRouteFilter(route);
-                if (route !== 'all') setActiveTab('browse');
+                if (route !== 'all') handleTabChange('browse');
               }}
               onOpenExplorer={goExplorer}
             />
@@ -678,6 +763,49 @@ export function InboxPage({
         }}
         onConfirm={() => void executeConfirm()}
       />
+
+      {blockTarget ? (
+        <Modal
+          title="忽略并拉黑来源"
+          onClose={() => {
+            if (!blockBusy) setBlockTarget(null);
+          }}
+          footer={
+            <>
+              <Button variant="ghost" disabled={blockBusy} onClick={() => setBlockTarget(null)}>
+                取消
+              </Button>
+              <Button
+                variant="danger"
+                loading={blockBusy}
+                onClick={() => void handleConfirmBlockSource()}
+              >
+                确认忽略并拉黑
+              </Button>
+            </>
+          }
+        >
+          <div style={{ display: 'grid', gap: '0.75rem' }}>
+            <p className="t-meta" style={{ margin: 0 }}>
+              将忽略「<span className="mono">{blockTarget.source_name}</span>」，并把来源特征写入来源黑名单。
+            </p>
+            <label style={{ display: 'grid', gap: '0.375rem' }}>
+              <span className="t-label">拉黑来源特征（可选，留空由系统自动提取域名或发布组）</span>
+              <input
+                type="text"
+                className="input mono"
+                value={blockSourceInput}
+                disabled={blockBusy}
+                placeholder="例如 98tang.cc 或 spam@（留空自动提取）"
+                onChange={(e) => setBlockSourceInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !blockBusy) void handleConfirmBlockSource();
+                }}
+              />
+            </label>
+          </div>
+        </Modal>
+      ) : null}
     </>
   );
 }

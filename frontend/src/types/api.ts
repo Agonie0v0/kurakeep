@@ -4,18 +4,48 @@ export type OnScrapeFailPolicy = 'review' | 'fallback_number' | 'skip';
 export type RouteMode = 'mixed' | 'jav' | 'cn';
 export type CoverMode = 'local_strm' | 'cloud' | 'both';
 
-export type NavPage =
+export type BlockedSourcePolicy = 'review' | 'skip';
+
+export type CanonicalNavPage =
   | 'overview'
-  | 'inbox'
+  | 'inbox-browse'
+  | 'inbox-queue'
+  | 'inbox-blacklist'
   | 'library'
+  | 'gov-duplicates'
+  | 'gov-rewash'
+  | 'gov-deadlinks'
+  | 'gov-emby'
   | 'explorer'
+  | 'rules-words'
+  | 'rules-replay'
+  | 'rules-learn'
+  | 'rules-aliases'
+  | 'lab-search'
+  | 'lab-sandbox'
+  | 'ops-runs'
+  | 'ops-logs'
+  | 'ops-health'
+  | 'ops-backup'
+  | 'set-storage'
+  | 'set-engine'
+  | 'set-media'
+  | 'set-notify'
+  | 'set-emby'
+  | 'set-system';
+
+export type LegacyNavPage =
+  | 'inbox'
   | 'lab'
   | 'activity'
   | 'settings'
-  // 旧版页面值：兼容既有页面，由后续总装清理
   | 'history'
   | 'sandbox'
-  | 'logs';
+  | 'logs'
+  | 'rules'
+  | 'workbench';
+
+export type NavPage = CanonicalNavPage | LegacyNavPage;
 
 export interface AuthMeResponse {
   authenticated: boolean;
@@ -65,6 +95,14 @@ export interface HistoryItem {
   cover_source?: string;
   target_dir_id?: string;
   primary_file_id?: string;
+  file_size?: number;
+  quality_tier?: string;
+  quality_json?: string;
+  fingerprint?: string;
+  suspect_reason?: string;
+  last_checked_at?: number | string;
+  link_status?: string;
+  emby_status?: string;
 }
 
 export interface DashboardTotals {
@@ -188,6 +226,7 @@ export interface ReviewItem {
   status: string;
   manual_number: string;
   manual_type: string;
+  manual_title?: string;
   scraped?: ScrapeResultPayload | null;
   scraped_json?: string;
   preview_target_dir: string;
@@ -320,6 +359,7 @@ export interface LibrarySummary {
   providers: LibraryCountItem[];
   /** 恒含 C / U / UC / none 四个键（C/U 为包含，UC 同时含，none 为无后缀） */
   suffix_counts: Record<string, number>;
+  quality_counts?: Record<string, number>;
   totals: DashboardTotals;
 }
 
@@ -397,6 +437,8 @@ export interface DiagnosticsResult {
   };
   ffmpeg: { ok: boolean; message: string };
   ai: { enabled: boolean; configured: boolean; model: string; message: string };
+  notify?: { enabled: boolean; configured: boolean; channels: string[]; message: string };
+  emby?: { enabled: boolean; configured: boolean; ok: boolean; message: string };
   scheduler: {
     enabled: boolean;
     /** unix 秒，无则 0 */
@@ -447,6 +489,10 @@ export interface EngineConfig {
   max_ops_per_run: number;
   max_items_per_run: number;
   settle_minutes: number;
+  blocked_source_policy?: BlockedSourcePolicy;
+  duplicate_intercept?: boolean;
+  cross_run_backoff?: boolean;
+  backoff_max_multiplier?: number;
 }
 
 export interface PublicAiConfig {
@@ -462,6 +508,8 @@ export interface WordsConfig {
   ad_words: string[];
   bracket_hints: string[];
   tech_tokens: string[];
+  normalize_simplified?: boolean;
+  blocked_sources?: string[];
 }
 
 export interface CoverConfig {
@@ -474,6 +522,89 @@ export interface CoverConfig {
   generate_fanart: boolean;
   cd2_http_base_url: string;
   local_mount_prefix: string;
+  generate_nfo?: boolean;
+  anti_fake_enabled?: boolean;
+}
+
+export interface BackupConfig {
+  enabled: boolean;
+  hour: number;
+  keep_count: number;
+}
+
+export interface PublicNotifyConfig {
+  enabled: boolean;
+  notify_on_success: boolean;
+  notify_on_error: boolean;
+  skip_empty_run: boolean;
+  skip_dry_run: boolean;
+  proxy_url: string;
+  telegram_enabled: boolean;
+  telegram_bot_token_set: boolean;
+  telegram_bot_token_masked: string;
+  telegram_chat_id: string;
+  telegram_base_url: string;
+  telegram_polling_enabled: boolean;
+  telegram_allowed_chat_ids: string;
+  bark_enabled: boolean;
+  bark_url: string;
+  bark_key_set: boolean;
+  bark_key_masked: string;
+  webhook_enabled: boolean;
+  webhook_url: string;
+  webhook_secret_set: boolean;
+  webhook_secret_masked: string;
+}
+
+export interface NotifyConfigPatch {
+  enabled?: boolean;
+  notify_on_success?: boolean;
+  notify_on_error?: boolean;
+  skip_empty_run?: boolean;
+  skip_dry_run?: boolean;
+  proxy_url?: string;
+  telegram_enabled?: boolean;
+  telegram_bot_token?: string;
+  telegram_chat_id?: string;
+  telegram_base_url?: string;
+  telegram_polling_enabled?: boolean;
+  telegram_allowed_chat_ids?: string;
+  bark_enabled?: boolean;
+  bark_url?: string;
+  bark_key?: string;
+  webhook_enabled?: boolean;
+  webhook_url?: string;
+  webhook_secret?: string;
+}
+
+export interface EmbyPathMapping {
+  cloud_prefix: string;
+  emby_prefix: string;
+}
+
+export interface PublicEmbyConfig {
+  enabled: boolean;
+  base_url: string;
+  api_key_set: boolean;
+  api_key_masked: string;
+  path_mappings: EmbyPathMapping[];
+  refresh_delay_sec: number;
+  verify_delay_min: number;
+}
+
+export interface EmbyConfigPatch {
+  enabled?: boolean;
+  base_url?: string;
+  api_key?: string;
+  path_mappings?: EmbyPathMapping[];
+  refresh_delay_sec?: number;
+  verify_delay_min?: number;
+}
+
+export interface DeadlinkConfig {
+  enabled: boolean;
+  interval_days: number;
+  batch_limit: number;
 }
 
 export interface PublicAppConfig {
@@ -494,6 +625,10 @@ export interface PublicAppConfig {
   ai: PublicAiConfig;
   words: WordsConfig;
   cover: CoverConfig;
+  backup?: BackupConfig;
+  notify?: PublicNotifyConfig;
+  emby?: PublicEmbyConfig;
+  deadlink?: DeadlinkConfig;
 }
 
 export interface AppConfigPatch {
@@ -527,6 +662,10 @@ export interface AppConfigPatch {
   };
   words?: Partial<WordsConfig>;
   cover?: Partial<CoverConfig>;
+  backup?: Partial<BackupConfig>;
+  notify?: NotifyConfigPatch;
+  emby?: EmbyConfigPatch;
+  deadlink?: Partial<DeadlinkConfig>;
 }
 
 export interface DirEntryItem {
@@ -620,4 +759,190 @@ export interface UpdateCheckResponse {
   update_command: string;
   checked_at: number;
   error?: string;
+}
+
+/* ==================== KuraKeep v1.0.0 新增接口类型 ==================== */
+
+export interface BlockSourceResponse {
+  ok: boolean;
+  source: string;
+  blocked_sources: string[];
+}
+
+export interface SandboxReplayItem {
+  id: number;
+  original_name: string;
+  old_title: string;
+  new_title: string;
+  changed: boolean;
+}
+
+export interface SandboxReplayResponse {
+  total: number;
+  changed: number;
+  items: SandboxReplayItem[];
+}
+
+export interface LearnCandidate {
+  id: number;
+  token: string;
+  target_list: string;
+  hits: number;
+  sample_raw: string;
+  status: string;
+  updated_at: number | string;
+}
+
+export interface TitleAlias {
+  id: number;
+  pattern: string;
+  canonical: string;
+  hits: number;
+  created_at: number | string;
+}
+
+export interface DuplicateGroup {
+  id: number;
+  fingerprint: string;
+  media_type: MediaType | string;
+  status: string;
+  recommended_id: number;
+  updated_at: number | string;
+  records: HistoryItem[];
+}
+
+export interface DuplicateResolveResponse {
+  ok: boolean;
+  deleted: number;
+  errors?: string[];
+}
+
+export interface RewashPreviewItem {
+  history_id: number;
+  dir_id: string;
+  old_dir: string;
+  new_dir: string;
+  old_video: string;
+  new_video: string;
+  conflict: boolean;
+  reason: string;
+}
+
+export interface RewashPreviewResponse {
+  dir_ref: string;
+  total: number;
+  will_rename: number;
+  conflicts: number;
+  items: RewashPreviewItem[];
+}
+
+export interface RewashExecuteItem {
+  history_id: number;
+  dir_id: string;
+  old_dir: string;
+  new_dir: string;
+}
+
+export interface RewashExecuteResponse {
+  ok: boolean;
+  renamed: number;
+  skipped: number;
+  errors: string[];
+}
+
+export interface DeadlinksListResponse {
+  items: HistoryItem[];
+  checked_count: number;
+  total_ingested: number;
+}
+
+export interface DeadlinksScanResponse {
+  ok: boolean;
+  checked: number;
+  missing: number;
+  stopped_early: boolean;
+  message: string;
+}
+
+export interface EmbyTestResponse {
+  ok: boolean;
+  server_name?: string;
+  version?: string;
+  message: string;
+}
+
+export interface EmbyStatusResponse {
+  configured: boolean;
+  synced: number;
+  missing: number;
+  pending: number;
+  items: HistoryItem[];
+}
+
+export interface EmbyVerifyResponse {
+  ok: boolean;
+  checked: number;
+  synced: number;
+  missing: number;
+}
+
+export interface RunActionRecord {
+  id: number;
+  run_id: number;
+  history_id: number;
+  seq: number;
+  action_type: string;
+  backend: string;
+  src_id: string;
+  dst_id: string;
+  old_name: string;
+  new_name: string;
+  parent_id: string;
+  status: string;
+  created_at: number | string;
+}
+
+export interface RunRollbackResponse {
+  ok: boolean;
+  reverted: number;
+  failed: number;
+  errors: string[];
+  note: string;
+}
+
+export interface BackupItem {
+  name: string;
+  size: number;
+  created_at: number | string;
+}
+
+export interface BackupsListResponse {
+  items: BackupItem[];
+  backup_dir: string;
+  enabled: boolean;
+  hour: number;
+  keep_count: number;
+}
+
+export interface BackupRestoreResponse {
+  ok: boolean;
+  pre_restore_backup: string;
+  message: string;
+}
+
+export interface ConfigImportResponse {
+  ok: boolean;
+  pre_import_backup: string;
+  config: PublicAppConfig;
+}
+
+export interface NotifyTestChannelResult {
+  channel: string;
+  ok: boolean;
+  message: string;
+}
+
+export interface NotifyTestResponse {
+  ok: boolean;
+  results: NotifyTestChannelResult[];
 }

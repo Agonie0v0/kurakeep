@@ -101,6 +101,20 @@ export function MediaSection({
             onChange={(v) => updateCover({ generate_fanart: v })}
             ariaLabel="同时生成 fanart.jpg"
           />
+          <SwitchRow
+            title="国产自动生成极简 movie.nfo"
+            desc="复用封面投递通道（local_strm / cloud / both），Emby 直接识别标题与日期"
+            checked={Boolean(config.cover.generate_nfo)}
+            onChange={(v) => updateCover({ generate_nfo: v })}
+            ariaLabel="国产自动生成 movie.nfo"
+          />
+          <SwitchRow
+            title="抽帧零成本防假片校验"
+            desc="在已触发三帧抽图时比对 15%/30%/50% dHash，自动标疑静止广告假片，不增加云端拉流"
+            checked={Boolean(config.cover.anti_fake_enabled)}
+            onChange={(v) => updateCover({ anti_fake_enabled: v })}
+            ariaLabel="启用抽帧零成本防假片校验"
+          />
         </div>
 
         <div className="field-grid">

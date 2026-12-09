@@ -3204,4 +3204,74 @@ button.card:hover, a.card:hover { transform: translateY(-2px); border-color: var
 .b-solid.b-ok { background: var(--ok); color: #fff; }
 .b-solid.b-warn { background: var(--warn); color: #fff; }
 .b-solid.b-danger { background: var(--danger); color: #fff; }
+.b-violet { background: var(--violet-soft); color: var(--violet); }
 .kbd-hint { display: inline-flex; align-items: center; gap: 0.375rem; font-size: 0.75rem; color: var(--muted); }
+
+/* ---- v1.0.0 治理 / 规则 / 运维 / 设置补充样式（遵循 DESIGN.md：无卡片套卡片、无 border-left 彩条） ---- */
+.kv.is-picked {
+  background: var(--accent-soft);
+  outline: 1.5px solid var(--accent-line);
+}
+.kv.is-warn {
+  background: var(--warn-soft);
+}
+.kv.is-danger {
+  background: var(--danger-soft);
+}
+.gov-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(17.5rem, 1fr));
+  gap: 0.75rem;
+}
+.matrix-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.75rem;
+}
+.health-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14.5rem, 1fr));
+  gap: 0.75rem;
+}
+.notice-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  padding: 0.6875rem 0.9375rem;
+  border-radius: var(--r-ctl);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: var(--fs-meta);
+  font-weight: 500;
+}
+.notice-bar.is-info {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.notice-bar.is-ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.notice-bar.is-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.settings-single {
+  max-width: 70rem;
+  width: 100%;
+}
+.mobile-crumb-bar {
+  display: none;
+}
+@media (max-width: 900px) {
+  .mobile-crumb-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    font-size: var(--fs-meta);
+    color: var(--muted);
+    margin-bottom: -0.5rem;
+  }
+}
