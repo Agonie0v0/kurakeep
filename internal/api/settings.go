@@ -1,6 +1,8 @@
 package api
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -8,8 +10,142 @@ import (
 	"strings"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
+	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/Agonie0v0/kurakeep/internal/metatube"
 )
+
+type apiPublicNotifyConfig struct {
+	Enabled                bool   `json:"enabled"`
+	NotifyOnSuccess        bool   `json:"notify_on_success"`
+	NotifyOnError          bool   `json:"notify_on_error"`
+	SkipEmptyRun           bool   `json:"skip_empty_run"`
+	SkipDryRun             bool   `json:"skip_dry_run"`
+	ProxyURL               string `json:"proxy_url"`
+	TelegramEnabled        bool   `json:"telegram_enabled"`
+	TelegramBotTokenSet    bool   `json:"telegram_bot_token_set"`
+	TelegramBotTokenMasked string `json:"telegram_bot_token_masked"`
+	TelegramChatID         string `json:"telegram_chat_id"`
+	TelegramBaseURL        string `json:"telegram_base_url"`
+	TelegramPollingEnabled bool   `json:"telegram_polling_enabled"`
+	TelegramAllowedChatIDs string `json:"telegram_allowed_chat_ids"`
+	BarkEnabled            bool   `json:"bark_enabled"`
+	BarkURL                string `json:"bark_url"`
+	BarkKeySet             bool   `json:"bark_key_set"`
+	BarkKeyMasked          string `json:"bark_key_masked"`
+	WebhookEnabled         bool   `json:"webhook_enabled"`
+	WebhookURL             string `json:"webhook_url"`
+	WebhookSecretSet       bool   `json:"webhook_secret_set"`
+	WebhookSecretMasked    string `json:"webhook_secret_masked"`
+}
+
+type apiPublicAppConfig struct {
+	config.PublicAppConfig
+	Notify apiPublicNotifyConfig `json:"notify"`
+}
+
+type apiNotifyConfigPatch struct {
+	config.NotifyConfigPatch
+	TelegramAllowedChatIDs json.RawMessage `json:"telegram_allowed_chat_ids"`
+}
+
+type apiAppConfigPatch struct {
+	config.AppConfigPatch
+	Notify *apiNotifyConfigPatch `json:"notify"`
+}
+
+func toAPIPublicConfig(cfg config.AppConfig) apiPublicAppConfig {
+	pub := cfg.ToPublic()
+	if pub.Words.AdWords == nil {
+		pub.Words.AdWords = []string{}
+	}
+	if pub.Words.BracketHints == nil {
+		pub.Words.BracketHints = []string{}
+	}
+	if pub.Words.TechTokens == nil {
+		pub.Words.TechTokens = []string{}
+	}
+	if pub.Words.BlockedSources == nil {
+		pub.Words.BlockedSources = []string{}
+	}
+	return apiPublicAppConfig{
+		PublicAppConfig: pub,
+		Notify: apiPublicNotifyConfig{
+			Enabled:                pub.Notify.Enabled,
+			NotifyOnSuccess:        pub.Notify.NotifyOnSuccess,
+			NotifyOnError:          pub.Notify.NotifyOnError,
+			SkipEmptyRun:           pub.Notify.SkipEmptyRun,
+			SkipDryRun:             pub.Notify.SkipDryRun,
+			ProxyURL:               pub.Notify.ProxyURL,
+			TelegramEnabled:        pub.Notify.TelegramEnabled,
+			TelegramBotTokenSet:    pub.Notify.TelegramBotTokenSet,
+			TelegramBotTokenMasked: pub.Notify.TelegramBotTokenMasked,
+			TelegramChatID:         pub.Notify.TelegramChatID,
+			TelegramBaseURL:        pub.Notify.TelegramBaseURL,
+			TelegramPollingEnabled: pub.Notify.TelegramPollingEnabled,
+			TelegramAllowedChatIDs: strings.Join(pub.Notify.TelegramAllowedChatIDs, ", "),
+			BarkEnabled:            pub.Notify.BarkEnabled,
+			BarkURL:                pub.Notify.BarkURL,
+			BarkKeySet:             pub.Notify.BarkKeySet,
+			BarkKeyMasked:          pub.Notify.BarkKeyMasked,
+			WebhookEnabled:         pub.Notify.WebhookEnabled,
+			WebhookURL:             pub.Notify.WebhookURL,
+			WebhookSecretSet:       pub.Notify.WebhookSecretSet,
+			WebhookSecretMasked:    pub.Notify.WebhookSecretMasked,
+		},
+	}
+}
+
+func parseFlexibleAllowedChatIDs(raw json.RawMessage) (*[]string, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil, nil
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var list []string
+		if err := json.Unmarshal(raw, &list); err != nil {
+			return nil, err
+		}
+		out := make([]string, 0, len(list))
+		for _, item := range list {
+			if s := strings.TrimSpace(item); s != "" {
+				out = append(out, s)
+			}
+		}
+		return &out, nil
+	}
+	var joined string
+	if err := json.Unmarshal(raw, &joined); err != nil {
+		return nil, err
+	}
+	parts := strings.FieldsFunc(joined, func(r rune) bool {
+		return r == ',' || r == '，' || r == ';' || r == ' ' || r == '\t' || r == '\n'
+	})
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if s := strings.TrimSpace(part); s != "" {
+			out = append(out, s)
+		}
+	}
+	return &out, nil
+}
+
+func (p apiAppConfigPatch) toConfigPatch() (config.AppConfigPatch, error) {
+	out := p.AppConfigPatch
+	if p.Notify != nil {
+		np := p.Notify.NotifyConfigPatch
+		if len(p.Notify.TelegramAllowedChatIDs) > 0 {
+			parsed, err := parseFlexibleAllowedChatIDs(p.Notify.TelegramAllowedChatIDs)
+			if err != nil {
+				return out, err
+			}
+			if parsed != nil {
+				np.TelegramAllowedChatIDs = parsed
+			}
+		}
+		out.Notify = &np
+	}
+	return out, nil
+}
 
 func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.db.LoadConfig(r.Context())
@@ -17,15 +153,24 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, cfg.ToPublic())
+	writeJSON(w, http.StatusOK, toAPIPublicConfig(cfg))
 }
 
 func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
-	var patch config.AppConfigPatch
-	if err := readJSON(r, &patch); err != nil {
+	var apiPatch apiAppConfigPatch
+	if err := readJSON(r, &apiPatch); err != nil {
 		writeError(w, http.StatusBadRequest, "配置请求格式错误")
 		return
 	}
+	patch, err := apiPatch.toConfigPatch()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "telegram_allowed_chat_ids 格式错误")
+		return
+	}
+
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+
 	cfg, err := s.db.LoadConfig(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -37,7 +182,7 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.engine.NotifyConfigChanged()
-	writeJSON(w, http.StatusOK, cfg.ToPublic())
+	writeJSON(w, http.StatusOK, toAPIPublicConfig(cfg))
 }
 
 func (s *Server) handleGetWords(w http.ResponseWriter, r *http.Request) {
@@ -46,39 +191,37 @@ func (s *Server) handleGetWords(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, cfg.Words)
+	writeJSON(w, http.StatusOK, ensureNonNilWords(cfg.Words))
 }
 
 func (s *Server) handleUpdateWords(w http.ResponseWriter, r *http.Request) {
-	var words config.WordsConfig
-	if err := readJSON(r, &words); err != nil {
+	var patch config.WordsConfigPatch
+	if err := readJSON(r, &patch); err != nil {
 		writeError(w, http.StatusBadRequest, "词表请求格式错误")
 		return
 	}
+
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+
 	cfg, err := s.db.LoadConfig(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
-	}
-	var patch config.WordsConfigPatch
-	if words.AdWords != nil {
-		patch.AdWords = &words.AdWords
-	}
-	if words.BracketHints != nil {
-		patch.BracketHints = &words.BracketHints
-	}
-	if words.TechTokens != nil {
-		patch.TechTokens = &words.TechTokens
 	}
 	cfg.ApplyUpdate(config.AppConfigPatch{Words: &patch})
 	if err := s.db.SaveConfig(r.Context(), cfg); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, cfg.Words)
+	s.engine.NotifyConfigChanged()
+	writeJSON(w, http.StatusOK, ensureNonNilWords(cfg.Words))
 }
 
 func (s *Server) handleResetWords(w http.ResponseWriter, r *http.Request) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+
 	cfg, err := s.db.LoadConfig(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -89,7 +232,24 @@ func (s *Server) handleResetWords(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, cfg.Words)
+	s.engine.NotifyConfigChanged()
+	writeJSON(w, http.StatusOK, ensureNonNilWords(cfg.Words))
+}
+
+func ensureNonNilWords(w config.WordsConfig) config.WordsConfig {
+	if w.AdWords == nil {
+		w.AdWords = []string{}
+	}
+	if w.BracketHints == nil {
+		w.BracketHints = []string{}
+	}
+	if w.TechTokens == nil {
+		w.TechTokens = []string{}
+	}
+	if w.BlockedSources == nil {
+		w.BlockedSources = []string{}
+	}
+	return w
 }
 
 func (s *Server) handleTestStorage(w http.ResponseWriter, r *http.Request) {
@@ -278,4 +438,186 @@ func (s *Server) handleMetaTubeImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=86400")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+func (s *Server) handleTestNotify(w http.ResponseWriter, r *http.Request) {
+	ok, results, err := s.engine.TestNotify(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      ok,
+		"results": results,
+	})
+}
+
+func (s *Server) handleExportConfig(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.db.LoadConfig(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	q := r.URL.Query()
+	scope := strings.ToLower(strings.TrimSpace(q.Get("scope")))
+	if scope == "" {
+		scope = "all"
+	}
+
+	var (
+		filename string
+		payload  any
+	)
+	switch scope {
+	case "words":
+		filename = "kurakeep-words.json"
+		payload = ensureNonNilWords(cfg.Words)
+	case "all":
+		filename = "kurakeep-config.json"
+		includeSecrets := strings.EqualFold(q.Get("include_secrets"), "true") || q.Get("include_secrets") == "1"
+		exportCfg := cfg
+		exportCfg.Words = ensureNonNilWords(exportCfg.Words)
+		if !includeSecrets {
+			exportCfg.Cd2Token = ""
+			exportCfg.Cookies115 = ""
+			exportCfg.MetaTube.Token = ""
+			exportCfg.Ai.APIKey = ""
+			exportCfg.Notify.TelegramBotToken = ""
+			exportCfg.Notify.BarkKey = ""
+			exportCfg.Notify.WebhookSecret = ""
+			exportCfg.Emby.APIKey = ""
+		}
+		payload = exportCfg
+	default:
+		writeError(w, http.StatusBadRequest, "无效的导出范围 scope，可选 all 或 words")
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.WriteHeader(http.StatusOK)
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(payload)
+}
+
+func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Mode string          `json:"mode"`
+		Data json.RawMessage `json:"data"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "导入请求格式错误")
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode != "words_only" && mode != "full" {
+		writeError(w, http.StatusBadRequest, "mode 必须为 words_only 或 full")
+		return
+	}
+	if len(req.Data) == 0 || string(req.Data) == "null" {
+		writeError(w, http.StatusBadRequest, "data 不能为空")
+		return
+	}
+
+	var wordsPatch config.WordsConfigPatch
+	if mode == "words_only" {
+		var wrapper struct {
+			Words *config.WordsConfigPatch `json:"words"`
+		}
+		if err := json.Unmarshal(req.Data, &wrapper); err == nil && wrapper.Words != nil {
+			wordsPatch = *wrapper.Words
+		} else if err := json.Unmarshal(req.Data, &wordsPatch); err != nil {
+			writeError(w, http.StatusBadRequest, "词表 JSON 解析失败")
+			return
+		}
+	}
+
+	var fullIncoming config.AppConfig
+	if mode == "full" {
+		// Validate it parses as a JSON object before locking.
+		var rawObj map[string]any
+		if err := json.Unmarshal(req.Data, &rawObj); err != nil || len(rawObj) == 0 {
+			writeError(w, http.StatusBadRequest, "完整配置 JSON 格式无效")
+			return
+		}
+		fullIncoming = config.DefaultConfig()
+		if err := json.Unmarshal(req.Data, &fullIncoming); err != nil {
+			writeError(w, http.StatusBadRequest, "完整配置解析失败: "+err.Error())
+			return
+		}
+	}
+
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+
+	var (
+		preBackupName string
+		savedCfg      config.AppConfig
+	)
+	lockErr := s.engine.WithMaintenanceLock(func() error {
+		curCfg, err := s.db.LoadConfig(r.Context())
+		if err != nil {
+			return err
+		}
+		if s.db.BackupDir() != "" {
+			bInfo, bErr := s.db.CreateBackup(r.Context(), "pre-import")
+			if bErr != nil {
+				return bErr
+			}
+			preBackupName = bInfo.Name
+		}
+
+		if mode == "words_only" {
+			curCfg.ApplyUpdate(config.AppConfigPatch{Words: &wordsPatch})
+			savedCfg = curCfg
+		} else {
+			if strings.TrimSpace(fullIncoming.Cd2Token) == "" {
+				fullIncoming.Cd2Token = curCfg.Cd2Token
+			}
+			if strings.TrimSpace(fullIncoming.Cookies115) == "" {
+				fullIncoming.Cookies115 = curCfg.Cookies115
+			}
+			if strings.TrimSpace(fullIncoming.MetaTube.Token) == "" {
+				fullIncoming.MetaTube.Token = curCfg.MetaTube.Token
+			}
+			if strings.TrimSpace(fullIncoming.Ai.APIKey) == "" {
+				fullIncoming.Ai.APIKey = curCfg.Ai.APIKey
+			}
+			if strings.TrimSpace(fullIncoming.Notify.TelegramBotToken) == "" {
+				fullIncoming.Notify.TelegramBotToken = curCfg.Notify.TelegramBotToken
+			}
+			if strings.TrimSpace(fullIncoming.Notify.BarkKey) == "" {
+				fullIncoming.Notify.BarkKey = curCfg.Notify.BarkKey
+			}
+			if strings.TrimSpace(fullIncoming.Notify.WebhookSecret) == "" {
+				fullIncoming.Notify.WebhookSecret = curCfg.Notify.WebhookSecret
+			}
+			if strings.TrimSpace(fullIncoming.Emby.APIKey) == "" {
+				fullIncoming.Emby.APIKey = curCfg.Emby.APIKey
+			}
+			savedCfg = fullIncoming
+		}
+
+		if err := s.db.SaveConfig(r.Context(), savedCfg); err != nil {
+			return err
+		}
+		s.engine.NotifyConfigChanged()
+		return nil
+	})
+	if lockErr != nil {
+		if errors.Is(lockErr, engine.ErrMaintenanceBusy) {
+			writeError(w, http.StatusConflict, lockErr.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, lockErr.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                true,
+		"pre_import_backup": preBackupName,
+		"config":            toAPIPublicConfig(savedCfg),
+	})
 }

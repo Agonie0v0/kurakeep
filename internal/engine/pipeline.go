@@ -46,6 +46,9 @@ type resourcePlan struct {
 	CleanTitle    string
 	AiUsed        bool
 	Reason        string
+	FileSize       int64
+	Quality        cleaner.QualityInfo
+	SourceParentID string
 }
 
 type scrapedPayload struct {
@@ -56,10 +59,15 @@ type scrapedPayload struct {
 type planOptions struct {
 	OverrideType   string // "", "jav", "cn"
 	OverrideNumber string
+	OverrideTitle  string
 	LiveScrape     bool
 	ExistingMovie  *metatube.MovieInfo
 	ExistingCands  []metatube.MovieSearchResult
 	AllowAI        bool
+	Aliases        []cleaner.TitleAlias
+	TrackAliasHits bool
+	IncrementHit   func(pattern string)
+	SourceParentID string
 }
 
 func buildResourcePlan(
@@ -94,7 +102,9 @@ func buildResourcePlan(
 		return qualifyingVideos[i].Name < qualifyingVideos[j].Name
 	})
 
-	plan := &resourcePlan{}
+	plan := &resourcePlan{
+		SourceParentID: opts.SourceParentID,
+	}
 	if len(qualifyingVideos) == 0 {
 		plan.NoVideo = true
 		parsed := parseBestJAV(entry.Name, files)
@@ -149,7 +159,7 @@ func buildResourcePlan(
 	}
 
 	if mediaType == mediaTypeCN {
-		return buildCNPlan(ctx, entry, files, qualifyingVideos, cfg, advisor, opts.AllowAI, plan)
+		return buildCNPlan(ctx, entry, files, qualifyingVideos, cfg, advisor, opts, plan)
 	}
 	return buildJAVPlan(ctx, entry, files, qualifyingVideos, parsed, cfg, mtClient, opts, plan)
 }
@@ -391,6 +401,11 @@ func buildJAVPlan(
 		plan.Junk = append(plan.Junk, f)
 	}
 
+	if len(plan.Moves) > 0 {
+		plan.FileSize = plan.Moves[0].Source.Size
+		plan.Quality = cleaner.ParseQualityFromNames(plan.Moves[0].Source.Name, entry.Name)
+	}
+
 	return plan, nil
 }
 
@@ -401,7 +416,7 @@ func buildCNPlan(
 	qualifyingVideos []storage.Entry,
 	cfg config.AppConfig,
 	advisor *ai.Advisor,
-	allowAI bool,
+	opts planOptions,
 	plan *resourcePlan,
 ) (*resourcePlan, error) {
 	plan.MediaType = mediaTypeCN
@@ -411,6 +426,8 @@ func buildCNPlan(
 	if maxLen <= 0 {
 		maxLen = 60
 	}
+	manualOverride := sanitizeCNTitle(opts.OverrideTitle, maxLen)
+	allowAI := opts.AllowAI && manualOverride == ""
 
 	// Special multi-file case: folder carries keywords while >= 2 qualifying videos are serial numbers (01.mp4, 02.mp4, P1, 第1集, 上/下...).
 	if entry.IsDir && !cleaner.IsGenericDirName(entry.Name) && len(qualifyingVideos) >= 2 {
@@ -420,23 +437,26 @@ func buildCNPlan(
 		}
 		serialMatches := make([]serialMatch, 0, len(qualifyingVideos))
 		for _, v := range qualifyingVideos {
-			si := cleaner.ParseSerialVideo(v.Name, cfg.Words)
+			si := cleaner.ParseSerialVideoWithOptions(v.Name, cfg.Words, cfg.Words.NormalizeSimplified)
 			if si.IsSerial {
 				serialMatches = append(serialMatches, serialMatch{entry: v, info: si})
 			}
 		}
 
 		if len(serialMatches) >= 2 {
-			folderTitle := cleaner.CleanTitle(entry.Name, maxLen, cfg.Words)
-			if allowAI && advisor != nil && advisor.Enabled() && len([]rune(strings.ReplaceAll(folderTitle, " ", ""))) < 4 {
-				if refined, err := advisor.RefineTitle(ctx, []string{entry.Name}, folderTitle); err == nil {
-					if sanitized := sanitizeCNTitle(refined, maxLen); sanitized != "" {
-						folderTitle = sanitized
-						plan.AiUsed = true
+			folderTitle := manualOverride
+			if folderTitle == "" {
+				folderTitle = cleanCNTitleWithAliases(entry.Name, maxLen, cfg.Words, opts.Aliases, opts.TrackAliasHits, opts.IncrementHit)
+				if allowAI && advisor != nil && advisor.Enabled() && len([]rune(strings.ReplaceAll(folderTitle, " ", ""))) < 4 {
+					if refined, err := advisor.RefineTitle(ctx, []string{entry.Name}, folderTitle); err == nil {
+						if sanitized := sanitizeCNTitle(refined, maxLen); sanitized != "" {
+							folderTitle = sanitized
+							plan.AiUsed = true
+						}
 					}
 				}
+				folderTitle = sanitizeCNTitle(folderTitle, maxLen)
 			}
-			folderTitle = sanitizeCNTitle(folderTitle, maxLen)
 			if folderTitle != "" {
 				sort.SliceStable(serialMatches, func(i, j int) bool {
 					if serialMatches[i].info.Order != serialMatches[j].info.Order {
@@ -489,6 +509,10 @@ func buildCNPlan(
 					}
 					plan.Junk = append(plan.Junk, f)
 				}
+				if len(plan.Moves) > 0 {
+					plan.FileSize = plan.Moves[0].Source.Size
+					plan.Quality = cleaner.ParseQualityFromNames(plan.Moves[0].Source.Name, entry.Name)
+				}
 				return plan, nil
 			}
 		}
@@ -520,25 +544,28 @@ func buildCNPlan(
 		titleSrc = cleaner.ChooseTitleSource(entry.Name, mainVideo.Name)
 	}
 
-	cleanTitle := cleaner.CleanTitle(titleSrc, maxLen, cfg.Words)
+	cleanTitle := manualOverride
+	if cleanTitle == "" {
+		cleanTitle = cleanCNTitleWithAliases(titleSrc, maxLen, cfg.Words, opts.Aliases, opts.TrackAliasHits, opts.IncrementHit)
 
-	if allowAI && advisor != nil && advisor.Enabled() {
-		trimmedBody := strings.ReplaceAll(strings.TrimSpace(cleanTitle), " ", "")
-		if len([]rune(trimmedBody)) < 4 {
-			origNames := collectUniqueNames(entry.Name, mainVideo.Name)
-			if refined, err := advisor.RefineTitle(ctx, origNames, cleanTitle); err == nil {
-				sanitized := sanitizeCNTitle(refined, maxLen)
-				if sanitized != "" {
-					cleanTitle = sanitized
-					plan.AiUsed = true
+		if allowAI && advisor != nil && advisor.Enabled() {
+			trimmedBody := strings.ReplaceAll(strings.TrimSpace(cleanTitle), " ", "")
+			if len([]rune(trimmedBody)) < 4 {
+				origNames := collectUniqueNames(entry.Name, mainVideo.Name)
+				if refined, err := advisor.RefineTitle(ctx, origNames, cleanTitle); err == nil {
+					sanitized := sanitizeCNTitle(refined, maxLen)
+					if sanitized != "" {
+						cleanTitle = sanitized
+						plan.AiUsed = true
+					}
 				}
 			}
 		}
-	}
 
-	cleanTitle = sanitizeCNTitle(cleanTitle, maxLen)
-	if cleanTitle == "" {
-		cleanTitle = "未命名视频"
+		cleanTitle = sanitizeCNTitle(cleanTitle, maxLen)
+		if cleanTitle == "" {
+			cleanTitle = "未命名视频"
+		}
 	}
 
 	plan.CleanTitle = cleanTitle
@@ -551,6 +578,8 @@ func buildCNPlan(
 		Source:     mainVideo,
 		TargetName: targetFile,
 	}}
+	plan.FileSize = mainVideo.Size
+	plan.Quality = cleaner.ParseQualityFromNames(mainVideo.Name, entry.Name)
 
 	for _, f := range files {
 		if f.IsDir || f.ID == mainVideo.ID {

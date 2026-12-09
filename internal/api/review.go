@@ -55,6 +55,7 @@ func (s *Server) handleRescrapeReview(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Number   string `json:"number"`
+		Title    string `json:"title"`
 		Type     string `json:"type"`
 		Provider string `json:"provider"`
 		MovieID  string `json:"movie_id"`
@@ -64,7 +65,7 @@ func (s *Server) handleRescrapeReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := s.engine.RescrapeReviewItem(r.Context(), id, req.Number, req.Type, req.Provider, req.MovieID)
+	updated, err := s.engine.RescrapeReviewItemWithOptions(r.Context(), id, req.Number, req.Type, req.Provider, req.MovieID, req.Title)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "待确认条目不存在")
@@ -74,6 +75,41 @@ func (s *Server) handleRescrapeReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleBlockReviewSource(w http.ResponseWriter, r *http.Request) {
+	id, err := parseReviewID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的条目 ID")
+		return
+	}
+	var req struct {
+		Source string `json:"source"`
+	}
+	if err := readOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+
+	s.configMu.Lock()
+	source, blocked, err := s.engine.BlockReviewSource(r.Context(), id, req.Source)
+	s.configMu.Unlock()
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "待确认条目不存在")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if blocked == nil {
+		blocked = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"source":          source,
+		"blocked_sources": blocked,
+	})
 }
 
 func (s *Server) handleApproveReview(w http.ResponseWriter, r *http.Request) {
