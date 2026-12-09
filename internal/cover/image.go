@@ -5,10 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	_ "image/jpeg"
 	"image/jpeg"
+	_ "image/jpeg"
 	_ "image/png"
 	"math"
+	"math/bits"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -252,6 +253,80 @@ func ScoreFrame(img image.Image) float64 {
 	// Reward contrast, edge detail (sharpness), and color saturation; slightly prefer balanced brightness ~120.
 	brightnessPenalty := math.Abs(m.meanLuma-120.0) * 0.25
 	return m.stdLuma*2.2 + m.meanGrad*1.8 + m.meanSat*0.35 - brightnessPenalty
+}
+
+// ComputeDHash computes a 64-bit grayscale difference hash (8x8 horizontal luminance gradient)
+// for fast, zero-dependency perceptual frame similarity checks.
+func ComputeDHash(img image.Image) uint64 {
+	if img == nil {
+		return 0
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return 0
+	}
+
+	const (
+		cols = 9
+		rows = 8
+	)
+	var grid [rows][cols]float64
+	for r := 0; r < rows; r++ {
+		y0 := b.Min.Y + (r*h)/rows
+		y1 := b.Min.Y + ((r+1)*h)/rows
+		if y1 <= y0 {
+			y1 = y0 + 1
+		}
+		ySteps := min(4, y1-y0)
+		for c := 0; c < cols; c++ {
+			x0 := b.Min.X + (c*w)/cols
+			x1 := b.Min.X + ((c+1)*w)/cols
+			if x1 <= x0 {
+				x1 = x0 + 1
+			}
+			xSteps := min(4, x1-x0)
+
+			var sum float64
+			samples := 0
+			for sy := 0; sy < ySteps; sy++ {
+				y := y0 + ((sy*2+1)*(y1-y0))/(2*ySteps)
+				if y >= b.Max.Y {
+					y = b.Max.Y - 1
+				}
+				for sx := 0; sx < xSteps; sx++ {
+					x := x0 + ((sx*2+1)*(x1-x0))/(2*xSteps)
+					if x >= b.Max.X {
+						x = b.Max.X - 1
+					}
+					cr, cg, cb, _ := img.At(x, y).RGBA()
+					rf := float64(cr >> 8)
+					gf := float64(cg >> 8)
+					bf := float64(cb >> 8)
+					sum += 0.299*rf + 0.587*gf + 0.114*bf
+					samples++
+				}
+			}
+			if samples > 0 {
+				grid[r][c] = sum / float64(samples)
+			}
+		}
+	}
+
+	var hash uint64
+	for r := 0; r < rows; r++ {
+		for c := 0; c < cols-1; c++ {
+			if grid[r][c] > grid[r][c+1] {
+				hash |= 1 << uint(r*8+c)
+			}
+		}
+	}
+	return hash
+}
+
+// HammingDistance returns the number of differing bits between two 64-bit dHashes.
+func HammingDistance(a, b uint64) int {
+	return bits.OnesCount64(a ^ b)
 }
 
 // RenderCovers smart-crops img into Emby-ready 2:3 poster.jpg and optional 16:9 fanart.jpg JPEG bytes.

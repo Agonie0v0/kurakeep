@@ -20,6 +20,18 @@ type VideoCandidate struct {
 	Mtime int64  `json:"mtime"`
 }
 
+// TitleAlias defines a canonical replacement rule applied at the end of title cleaning.
+type TitleAlias struct {
+	Pattern   string `json:"pattern"`
+	Canonical string `json:"canonical"`
+}
+
+// CleanOptions configures optional behaviors for CleanTitleWithOptions.
+type CleanOptions struct {
+	NormalizeSimplified bool         `json:"normalize_simplified"`
+	Aliases             []TitleAlias `json:"aliases,omitempty"`
+}
+
 var videoExts = map[string]struct{}{
 	".mp4": {}, ".mkv": {}, ".avi": {}, ".mov": {}, ".wmv": {},
 	".ts": {}, ".m2ts": {}, ".flv": {}, ".webm": {}, ".rmvb": {},
@@ -64,8 +76,16 @@ var (
 	// Serial filename patterns (when subfiles inside a named folder are purely numbered/indexed).
 	serialDigitsRe     = regexp.MustCompile(`^(\d{1,3})$`)
 	serialPrefixRe     = regexp.MustCompile(`(?i)^(?:p|ep|part|cd|disc|no|vol|vid|mov|img|rec|video|clip|file|ch|v|seg|segment|cut)\s*(\d{1,3})$`)
-	serialCJKSetRe     = regexp.MustCompile(`(?i)^第\s*(\d{1,3})\s*(?:集|部|段|期|节|话|p)$`)
+	serialCJKSetRe     = regexp.MustCompile(`(?i)^第\s*(\d{1,3})\s*(?:集|部|段|期|节|话|辑|篇|p)$`)
 	serialSingleCharRe = regexp.MustCompile(`^([A-Za-z])$`)
+
+	// Source tag helper patterns.
+	leadingPrefixAtRe = regexp.MustCompile(`^\s*@([a-zA-Z0-9._\-\p{Han}]{2,32})`)
+	leadingBracketRe  = regexp.MustCompile(`^\s*[【\[「『（(｟{]([^】\]」』）)｠}]+)[】\]」』）)｠}]`)
+	domainExtractRe   = regexp.MustCompile(`(?i)(?:https?://)?(?:www\.)?([a-z0-9][a-z0-9\-]{0,40}(?:\.[a-z0-9\-]{1,30})*\.(?:com|net|cc|xyz|top|vip|cn|io|org|site|club|info|one|app|live|tv|la|me|to|co|pw|gg|ws|in|tw|hk|jp|uk|de|ru|biz|pro|sx|fm|bz|si|us|im|su|fun|icu|cyou|shop|work|link|online|space|world|tech|pub|moe|ac|sh))\b`)
+	urlHostExtractRe  = regexp.MustCompile(`(?i)https?://(?:www\.)?([a-z0-9][a-z0-9.\-]{1,60}\.[a-z]{2,10})(?:[:/\s\]\)】）}?#]|$)`)
+	wwwHostExtractRe  = regexp.MustCompile(`(?i)\bwww\.([a-z0-9][a-z0-9.\-]{1,60}\.[a-z]{2,10})(?:[:/\s\]\)】）}?#@]|$)`)
+	domainAtHostRe    = regexp.MustCompile(`(?i)(?:^|[\s\[【(（])(?:https?://)?(?:www\.)?([a-z0-9][a-z0-9.\-]{0,40}\.[a-z]{2,10})\s*@`)
 
 	// Machine-generated noise patterns stripped before sepRe destroys delimiters.
 	uuidRe         = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:$|[^a-z0-9])`)
@@ -160,17 +180,29 @@ func stripDates(text string) string {
 	return text
 }
 
-func buildTokenRegex(words config.WordsConfig) *regexp.Regexp {
+func buildTokenRegex(words config.WordsConfig, normalizeSimplified bool) *regexp.Regexp {
 	tokens := make([]string, 0, len(words.AdWords)+len(words.TechTokens))
-	for _, w := range words.AdWords {
-		if t := strings.TrimSpace(w); t != "" {
-			tokens = append(tokens, t)
+	seen := make(map[string]struct{}, len(words.AdWords)+len(words.TechTokens))
+	addTok := func(w string) {
+		t := strings.TrimSpace(w)
+		if t == "" {
+			return
 		}
+		if normalizeSimplified {
+			t = ToSimplified(t)
+		}
+		key := strings.ToLower(t)
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		tokens = append(tokens, t)
+	}
+	for _, w := range words.AdWords {
+		addTok(w)
 	}
 	for _, w := range words.TechTokens {
-		if t := strings.TrimSpace(w); t != "" {
-			tokens = append(tokens, t)
-		}
+		addTok(w)
 	}
 	sort.SliceStable(tokens, func(i, j int) bool {
 		return len([]rune(tokens[i])) > len([]rune(tokens[j]))
@@ -317,8 +349,125 @@ func cleanTextPass(s string, customTokRe *regexp.Regexp, stripClipSeg, filterGar
 	return s
 }
 
+func isASCIIAlnum(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func applyTitleAliases(text string, aliases []TitleAlias, normalizeSimplified bool) string {
+	if text == "" || len(aliases) == 0 {
+		return text
+	}
+
+	type normalizedAlias struct {
+		pattern   string
+		canonical string
+		lowerPat  string
+		runeLen   int
+	}
+	valid := make([]normalizedAlias, 0, len(aliases))
+	for _, a := range aliases {
+		pat := strings.TrimSpace(norm.NFKC.String(a.Pattern))
+		canon := strings.TrimSpace(a.Canonical)
+		if pat == "" || canon == "" {
+			continue
+		}
+		if normalizeSimplified {
+			pat = ToSimplified(pat)
+		}
+		valid = append(valid, normalizedAlias{
+			pattern:   pat,
+			canonical: canon,
+			lowerPat:  strings.ToLower(pat),
+			runeLen:   len([]rune(pat)),
+		})
+	}
+	if len(valid) == 0 {
+		return text
+	}
+
+	// Longest pattern first so more specific aliases take priority over shorter prefixes.
+	sort.SliceStable(valid, func(i, j int) bool {
+		return valid[i].runeLen > valid[j].runeLen
+	})
+
+	lookup := make(map[string]normalizedAlias, len(valid))
+	escaped := make([]string, 0, len(valid))
+	for _, a := range valid {
+		if _, dup := lookup[a.lowerPat]; dup {
+			continue
+		}
+		lookup[a.lowerPat] = a
+		escaped = append(escaped, regexp.QuoteMeta(a.pattern))
+	}
+	if len(escaped) == 0 {
+		return text
+	}
+
+	re := regexp.MustCompile(`(?i)(?:` + strings.Join(escaped, "|") + `)`)
+	locs := re.FindAllStringIndex(text, -1)
+	if len(locs) == 0 {
+		return text
+	}
+
+	var b strings.Builder
+	b.Grow(len(text))
+	cursor := 0
+	for _, loc := range locs {
+		start, end := loc[0], loc[1]
+		if start < cursor {
+			continue
+		}
+		b.WriteString(text[cursor:start])
+		matched := text[start:end]
+		a, ok := lookup[strings.ToLower(matched)]
+		if !ok {
+			b.WriteString(matched)
+			cursor = end
+			continue
+		}
+
+		// Protect ASCII word interiors when pattern starts/ends with ASCII alphanumeric characters.
+		asciiConflict := false
+		if len(a.pattern) > 0 && isASCIIAlnum(a.pattern[0]) && start > 0 && isASCIIAlnum(text[start-1]) {
+			asciiConflict = true
+		}
+		if len(a.pattern) > 0 && isASCIIAlnum(a.pattern[len(a.pattern)-1]) && end < len(text) && isASCIIAlnum(text[end]) {
+			asciiConflict = true
+		}
+
+		// Avoid double-expanding when text already contains the canonical form around this match
+		// (e.g. alias "玩偶" -> "玩偶姐姐" on text already containing "玩偶姐姐").
+		alreadyCanonical := false
+		lowerCanon := strings.ToLower(a.canonical)
+		if len(lowerCanon) == len(a.canonical) {
+			if off := strings.Index(lowerCanon, a.lowerPat); off >= 0 {
+				canonStart := start - off
+				canonEnd := canonStart + len(a.canonical)
+				if canonStart >= 0 && canonEnd <= len(text) && strings.EqualFold(text[canonStart:canonEnd], a.canonical) {
+					alreadyCanonical = true
+				}
+			}
+		}
+
+		if asciiConflict || alreadyCanonical {
+			b.WriteString(matched)
+		} else {
+			b.WriteString(a.canonical)
+		}
+		cursor = end
+	}
+	b.WriteString(text[cursor:])
+	return strings.TrimSpace(spaceRe.ReplaceAllString(b.String(), " "))
+}
+
 // CleanTitle cleans a noisy CN file/folder name into concise keywords without date clutter.
 func CleanTitle(raw string, maxLen int, words config.WordsConfig) string {
+	return CleanTitleWithOptions(raw, maxLen, words, CleanOptions{NormalizeSimplified: true})
+}
+
+// CleanTitleWithOptions cleans a noisy CN file/folder name with configurable Traditional->Simplified
+// normalization and canonical alias replacements.
+func CleanTitleWithOptions(raw string, maxLen int, words config.WordsConfig, opts CleanOptions) string {
 	if maxLen <= 0 {
 		maxLen = 60
 	}
@@ -329,7 +478,10 @@ func CleanTitle(raw string, maxLen int, words config.WordsConfig) string {
 	stem, _ := stripKnownExt(raw)
 	originalStem := stem
 	text := norm.NFKC.String(stem)
-	customTokRe := buildTokenRegex(words)
+	if opts.NormalizeSimplified {
+		text = ToSimplified(text)
+	}
+	customTokRe := buildTokenRegex(words, opts.NormalizeSimplified)
 
 	// 1) Brackets FIRST (before stripDomains removes domain hints inside brackets):
 	// drop whole block if hint/domain matches or if stripping noise/dates leaves it empty.
@@ -342,6 +494,9 @@ func CleanTitle(raw string, maxLen int, words config.WordsConfig) string {
 		lowerInner := strings.ToLower(inner)
 		for _, hint := range words.BracketHints {
 			h := strings.TrimSpace(hint)
+			if opts.NormalizeSimplified && h != "" {
+				h = ToSimplified(h)
+			}
 			if h != "" && strings.Contains(lowerInner, strings.ToLower(h)) {
 				return " "
 			}
@@ -377,6 +532,10 @@ func CleanTitle(raw string, maxLen int, words config.WordsConfig) string {
 		text = strings.TrimSpace(spaceRe.ReplaceAllString(originalStem, " "))
 	}
 
+	if len(opts.Aliases) > 0 {
+		text = applyTitleAliases(text, opts.Aliases, opts.NormalizeSimplified)
+	}
+
 	runes := []rune(text)
 	if len(runes) > maxLen {
 		text = strings.TrimRightFunc(string(runes[:maxLen]), unicode.IsSpace)
@@ -394,12 +553,20 @@ type SerialInfo struct {
 
 // ParseSerialVideo reports whether a video filename is purely an index/episode label (e.g. 01.mp4, P2.mp4, 第1集.mp4, 上.mp4).
 func ParseSerialVideo(name string, words config.WordsConfig) SerialInfo {
+	return ParseSerialVideoWithOptions(name, words, true)
+}
+
+// ParseSerialVideoWithOptions parses a serial/episode filename with optional Traditional->Simplified normalization.
+func ParseSerialVideoWithOptions(name string, words config.WordsConfig, normalizeSimplified bool) SerialInfo {
 	if words.AdWords == nil && words.BracketHints == nil && words.TechTokens == nil {
 		words = config.DefaultWords()
 	}
 	stem, _ := stripKnownExt(name)
 	text := norm.NFKC.String(stem)
-	customTokRe := buildTokenRegex(words)
+	if normalizeSimplified {
+		text = ToSimplified(text)
+	}
+	customTokRe := buildTokenRegex(words, normalizeSimplified)
 
 	// Drop spam/domain brackets, keep content of ordinary brackets (e.g. [01] or (P2)) for index extraction.
 	text = bracketRe.ReplaceAllStringFunc(text, func(match string) string {
@@ -411,6 +578,9 @@ func ParseSerialVideo(name string, words config.WordsConfig) SerialInfo {
 		lowerInner := strings.ToLower(inner)
 		for _, hint := range words.BracketHints {
 			h := strings.TrimSpace(hint)
+			if normalizeSimplified && h != "" {
+				h = ToSimplified(h)
+			}
 			if h != "" && strings.Contains(lowerInner, strings.ToLower(h)) {
 				return " "
 			}
@@ -446,15 +616,15 @@ func ParseSerialVideo(name string, words config.WordsConfig) SerialInfo {
 	}
 
 	switch text {
-	case "上", "上集", "上部":
+	case "上", "上集", "上部", "上辑", "上篇":
 		return SerialInfo{IsSerial: true, Order: 1, Label: "上", CustomLabel: true}
-	case "中", "中集", "中部":
+	case "中", "中集", "中部", "中辑", "中篇":
 		return SerialInfo{IsSerial: true, Order: 2, Label: "中", CustomLabel: true}
-	case "下", "下集", "下部":
+	case "下", "下集", "下部", "下辑", "下篇":
 		return SerialInfo{IsSerial: true, Order: 3, Label: "下", CustomLabel: true}
-	case "前篇":
+	case "前篇", "前集":
 		return SerialInfo{IsSerial: true, Order: 1, Label: "前篇", CustomLabel: true}
-	case "后篇":
+	case "后篇", "后集":
 		return SerialInfo{IsSerial: true, Order: 2, Label: "后篇", CustomLabel: true}
 	}
 
@@ -469,6 +639,134 @@ func ParseSerialVideo(name string, words config.WordsConfig) SerialInfo {
 	}
 
 	return SerialInfo{}
+}
+
+// ExtractSourceTag extracts a normalized lowercase domain (e.g. "sehuatang.org"),
+// "@tag" prefix, or leading spam bracket site label from raw. Returns "" if none found.
+func ExtractSourceTag(raw string) string {
+	stem, _ := stripKnownExt(raw)
+	text := strings.TrimSpace(ToSimplified(norm.NFKC.String(stem)))
+	if text == "" {
+		return ""
+	}
+
+	// 1. Explicit URL, domain@, www.domain, or recognized domain TLD
+	for _, re := range []*regexp.Regexp{urlHostExtractRe, domainAtHostRe, wwwHostExtractRe, domainExtractRe} {
+		if m := re.FindStringSubmatch(text); len(m) >= 2 {
+			host := strings.ToLower(strings.TrimSpace(m[1]))
+			host = strings.TrimPrefix(host, "www.")
+			host = strings.Trim(host, ".@/")
+			if host != "" && strings.Contains(host, ".") {
+				return host
+			}
+		}
+	}
+
+	// 2. Leading @tag or tag@ prefix
+	if m := leadingPrefixAtRe.FindStringSubmatch(text); len(m) >= 2 {
+		tag := strings.ToLower(strings.TrimSpace(m[1]))
+		if tag != "" {
+			return "@" + tag
+		}
+	}
+	if m := leadingAtTagRe.FindString(text); m != "" {
+		tag := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(m), "@")))
+		if tag != "" {
+			return tag + "@"
+		}
+	}
+
+	// 3. Leading spam bracket site label
+	if m := leadingBracketRe.FindStringSubmatch(text); len(m) >= 2 {
+		inner := strings.TrimSpace(spaceRe.ReplaceAllString(m[1], " "))
+		if inner != "" && isSpamBracketLabel(inner) {
+			return strings.ToLower(inner)
+		}
+	}
+
+	return ""
+}
+
+func isSpamBracketLabel(inner string) bool {
+	if builtinBracketHint.MatchString(inner) {
+		return true
+	}
+	lower := strings.ToLower(inner)
+	for _, hint := range config.DefaultWords().BracketHints {
+		h := strings.TrimSpace(hint)
+		if h != "" && strings.Contains(lower, strings.ToLower(h)) {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchBlockedSource checks raw and Traditional->Simplified forms of names case-insensitively
+// against blocked source rules, returning the first matched rule or "".
+func MatchBlockedSource(names []string, blocked []string) string {
+	if len(names) == 0 || len(blocked) == 0 {
+		return ""
+	}
+	type normName struct {
+		raw  string
+		simp string
+	}
+	prepared := make([]normName, 0, len(names))
+	for _, n := range names {
+		if strings.TrimSpace(n) == "" {
+			continue
+		}
+		nfkc := norm.NFKC.String(n)
+		prepared = append(prepared, normName{
+			raw:  strings.ToLower(nfkc),
+			simp: strings.ToLower(ToSimplified(nfkc)),
+		})
+	}
+	if len(prepared) == 0 {
+		return ""
+	}
+
+	for _, rule := range blocked {
+		trimmed := strings.TrimSpace(rule)
+		if trimmed == "" {
+			continue
+		}
+		ruleNFKC := norm.NFKC.String(trimmed)
+		ruleLower := strings.ToLower(ruleNFKC)
+		ruleSimp := strings.ToLower(ToSimplified(ruleNFKC))
+		for _, item := range prepared {
+			if strings.Contains(item.raw, ruleLower) ||
+				strings.Contains(item.simp, ruleLower) ||
+				strings.Contains(item.simp, ruleSimp) {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+// ComputeCNFingerprint computes a stable duplicate-detection fingerprint for a CN item.
+// Returns "" if cleanTitle is empty, "未命名视频", or has fewer than 4 runes after stripping spaces.
+func ComputeCNFingerprint(rawName, cleanTitle string) string {
+	trimmed := strings.TrimSpace(cleanTitle)
+	if trimmed == "" || trimmed == "未命名视频" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	runeCount := 0
+	for _, r := range trimmed {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		b.WriteRune(unicode.ToLower(r))
+		runeCount++
+	}
+	if runeCount < 4 {
+		return ""
+	}
+	date, _ := ExtractDate(norm.NFKC.String(rawName))
+	return "cn:" + b.String() + ":" + date
 }
 
 // FormatSerialLabel renders a normalized file suffix label for serial subfiles (e.g. 01, 02, 上, A).
