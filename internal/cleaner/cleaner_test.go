@@ -3,6 +3,7 @@ package cleaner
 import (
 	"slices"
 	"testing"
+	"unicode"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
 )
@@ -294,5 +295,270 @@ func TestParseSerialVideo(t *testing.T) {
 		if lbl := FormatSerialLabel(got, tc.padWidth); lbl != tc.wantLabel {
 			t.Errorf("FormatSerialLabel(%q) = %q, want %q", tc.name, lbl, tc.wantLabel)
 		}
+	}
+}
+
+func TestToSimplifiedTableInvariants(t *testing.T) {
+	if len(trad2simpMap) < 900 {
+		t.Fatalf("trad2simpMap size = %d, want >= 900", len(trad2simpMap))
+	}
+	for k, v := range trad2simpMap {
+		if k == v {
+			t.Errorf("identity mapping in trad2simpMap: %q", k)
+		}
+		if !unicode.Is(unicode.Han, k) || !unicode.Is(unicode.Han, v) {
+			t.Errorf("non-Han mapping in trad2simpMap: %q -> %q", k, v)
+		}
+		if v2, chained := trad2simpMap[v]; chained {
+			t.Errorf("chained mapping in trad2simpMap: %q -> %q -> %q", k, v, v2)
+		}
+	}
+
+	// Default simplified word lists must remain untouched.
+	defaults := config.DefaultWords()
+	for _, list := range [][]string{defaults.AdWords, defaults.BracketHints, defaults.TechTokens} {
+		for _, w := range list {
+			if got := ToSimplified(w); got != w {
+				t.Errorf("ToSimplified altered simplified default word %q -> %q", w, got)
+			}
+		}
+	}
+}
+
+func TestToSimplifiedPhrasesAndCharacters(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"Hello 1080p x265.mp4", "Hello 1080p x265.mp4"},
+		{"檔案夾", "文件夹"},
+		{"網路連結", "网络链接"},
+		{"軟體記憶體", "软件内存"},
+		{"發布頁 發佈頁", "发布页 发布页"},
+		{"無刪減 無碼 畫質", "无删减 无码 画质"},
+		{"論壇 社區 廣告 視頻 影片 字幕 完整版 藍光 臺灣", "论坛 社区 广告 视频 影片 字幕 完整版 蓝光 台湾"},
+		{"【最新發布頁】2025-05-01 台灣正妹無刪減高清版.mp4", "【最新发布页】2025-05-01 台湾正妹无删减高清版.mp4"},
+		{"澳門威尼斯人 獨家首發 國語中字 重製版 補幀", "澳门威尼斯人 独家首发 国语中字 重制版 补帧"},
+		{"長髮正妹在房間裡面吃拉麵 紀錄影片", "长发正妹在房间里面吃拉面 纪录影片"},
+	}
+	for _, tc := range cases {
+		got := ToSimplified(tc.in)
+		if got != tc.want {
+			t.Errorf("ToSimplified(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		// Must be strictly idempotent.
+		if again := ToSimplified(got); again != got {
+			t.Errorf("ToSimplified not idempotent: %q -> %q -> %q", tc.in, got, again)
+		}
+	}
+}
+
+func TestCleanTitleWithOptionsTraditionalAndAliases(t *testing.T) {
+	words := config.DefaultWords()
+
+	// Traditional Chinese ad bracket & edition tokens are fully stripped when NormalizeSimplified is true.
+	rawTrad := "【最新發布頁】2025-05-01 台灣正妹無刪減高清版.mp4"
+	if got := CleanTitle(rawTrad, 60, words); got != "台湾正妹" {
+		t.Errorf("CleanTitle(%q) = %q, want %q", rawTrad, got, "台湾正妹")
+	}
+
+	// Disabling NormalizeSimplified keeps Traditional characters intact.
+	gotRaw := CleanTitleWithOptions("2025-05-01 台灣正妹.mp4", 60, words, CleanOptions{NormalizeSimplified: false})
+	if gotRaw != "台灣正妹" {
+		t.Errorf("CleanTitleWithOptions(NormalizeSimplified=false) = %q, want %q", gotRaw, "台灣正妹")
+	}
+
+	// Aliases: case-insensitive, longest pattern first, no double expansion, ASCII boundary safety.
+	aliases := []TitleAlias{
+		{Pattern: "tx", Canonical: "糖心"},
+		{Pattern: "txvlog", Canonical: "糖心Vlog"},
+		{Pattern: "玩偶", Canonical: "玩偶姐姐"},
+	}
+
+	aliasCases := []struct {
+		raw    string
+		maxLen int
+		want   string
+	}{
+		{"TXVlog 小猫咪的日常 2024.05.01.mp4", 60, "糖心Vlog 小猫咪的日常"},
+		{"TX 小猫咪的日常.mp4", 60, "糖心 小猫咪的日常"},
+		{"玩偶 森林第一集.mp4", 60, "玩偶姐姐 森林第一集"},
+		{"玩偶姐姐 森林第一集.mp4", 60, "玩偶姐姐 森林第一集"},
+		{"Matrix 黑客帝国.mp4", 60, "Matrix 黑客帝国"},
+		{"TXVlog 超长标题截断测试内容.mp4", 8, "糖心Vlog 超"},
+	}
+	for _, tc := range aliasCases {
+		got := CleanTitleWithOptions(tc.raw, tc.maxLen, words, CleanOptions{
+			NormalizeSimplified: true,
+			Aliases:             aliases,
+		})
+		if got != tc.want {
+			t.Errorf("CleanTitleWithOptions(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestParseSerialVideoWithOptionsTraditional(t *testing.T) {
+	words := config.DefaultWords()
+
+	cases := []struct {
+		name      string
+		wantOK    bool
+		wantOrder int
+		wantLabel string
+	}{
+		{"第1話.mp4", true, 1, "01"},
+		{"第02節.mp4", true, 2, "02"},
+		{"後篇.mp4", true, 2, "后篇"},
+		{"上輯.mp4", true, 1, "上"},
+		{"下輯.mkv", true, 3, "下"},
+		{"【最新發布頁】第3話.mp4", true, 3, "03"},
+	}
+	for _, tc := range cases {
+		got := ParseSerialVideo(tc.name, words)
+		if got.IsSerial != tc.wantOK || got.Order != tc.wantOrder || FormatSerialLabel(got, 2) != tc.wantLabel {
+			t.Errorf("ParseSerialVideo(%q) = %+v (label=%q), want ok=%v order=%d label=%q",
+				tc.name, got, FormatSerialLabel(got, 2), tc.wantOK, tc.wantOrder, tc.wantLabel)
+		}
+	}
+
+	if got := ParseSerialVideoWithOptions("第1話.mp4", words, false); got.IsSerial {
+		t.Errorf("expected IsSerial=false when normalizeSimplified=false on 第1話.mp4, got %+v", got)
+	}
+}
+
+func TestExtractSourceTag(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"www.98T.la@3月11日新作日理万机女房东.mp4", "98t.la"},
+		{"【98堂最新地址 sehuatang.org】重磅新作 玩偶姐姐.mkv", "sehuatang.org"},
+		{"https://www.Abc123.COM/path/v1 小猫咪.mp4", "abc123.com"},
+		{"98T@3月5号最新首发 娜娜.mp4", "98t@"},
+		{"@TGChannel_VIP 精彩合集.mp4", "@tgchannel_vip"},
+		{"【色花堂最新發布頁】台灣正妹.mp4", "色花堂最新发布页"},
+		{"[某某论坛发布] 糖心Vlog 小猫咪.mp4", "某某论坛发布"},
+		{"【原创】小猫咪的日常.mp4", ""},
+		{"主播小美 2023-12-31 直播回放.mp4", ""},
+	}
+	for _, tc := range cases {
+		if got := ExtractSourceTag(tc.raw); got != tc.want {
+			t.Errorf("ExtractSourceTag(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestMatchBlockedSource(t *testing.T) {
+	blocked := []string{"sehuatang.org", "澳门威尼斯人", "98t@"}
+
+	if got := MatchBlockedSource([]string{"www.SehuaTang.ORG@foo.mp4"}, blocked); got != "sehuatang.org" {
+		t.Errorf("got %q, want sehuatang.org", got)
+	}
+	if got := MatchBlockedSource([]string{"【澳門威尼斯人】正片.mp4"}, blocked); got != "澳门威尼斯人" {
+		t.Errorf("got %q, want 澳门威尼斯人", got)
+	}
+	if got := MatchBlockedSource([]string{"【澳门威尼斯人】正片.mp4"}, []string{"澳門威尼斯人"}); got != "澳門威尼斯人" {
+		t.Errorf("got %q, want 澳門威尼斯人", got)
+	}
+	if got := MatchBlockedSource([]string{"dir", "98T@新片.mp4"}, blocked); got != "98t@" {
+		t.Errorf("got %q, want 98t@", got)
+	}
+	if got := MatchBlockedSource([]string{"正常标题.mp4"}, blocked); got != "" {
+		t.Errorf("got %q, want empty", got)
+	}
+}
+
+func TestComputeCNFingerprint(t *testing.T) {
+	cases := []struct {
+		raw   string
+		title string
+		want  string
+	}{
+		{"主播小美 2024-05-01 直播.mp4", "主播小美 直播回放", "cn:主播小美直播回放:2024-05-01"},
+		{"玩偶姐姐 森林第一集.mp4", "玩偶姐姐 森林第一集", "cn:玩偶姐姐森林第一集:"},
+		{"2024.05.01_test.mp4", "糖心 Vlog 小猫", "cn:糖心vlog小猫:2024-05-01"},
+		{"2024-05-01.mp4", "玩偶姐姐", "cn:玩偶姐姐:2024-05-01"},
+		{"2024-05-01.mp4", "小 美", ""},
+		{"2024-05-01.mp4", "未命名视频", ""},
+		{"2024-05-01.mp4", "", ""},
+		{"2024-05-01.mp4", "   ", ""},
+	}
+	for _, tc := range cases {
+		if got := ComputeCNFingerprint(tc.raw, tc.title); got != tc.want {
+			t.Errorf("ComputeCNFingerprint(%q, %q) = %q, want %q", tc.raw, tc.title, got, tc.want)
+		}
+	}
+}
+
+func TestQualityParsingAndJSON(t *testing.T) {
+	if got := TierFromHeight(2160); got != "4K" {
+		t.Errorf("TierFromHeight(2160) = %q", got)
+	}
+	if got := TierFromHeight(1080); got != "1080p" {
+		t.Errorf("TierFromHeight(1080) = %q", got)
+	}
+	if got := TierFromHeight(720); got != "720p" {
+		t.Errorf("TierFromHeight(720) = %q", got)
+	}
+	if got := TierFromHeight(480); got != "SD" {
+		t.Errorf("TierFromHeight(480) = %q", got)
+	}
+	if got := TierFromHeight(0); got != "" {
+		t.Errorf("TierFromHeight(0) = %q", got)
+	}
+
+	if QualityRank("4K") != 4 || QualityRank("1080p") != 3 || QualityRank("720p") != 2 || QualityRank("SD") != 1 || QualityRank("") != 0 {
+		t.Fatalf("unexpected QualityRank values")
+	}
+
+	cases := []struct {
+		names     []string
+		wantTier  string
+		wantCodec string
+		wantW     int
+		wantH     int
+		wantSrc   string
+	}{
+		{[]string{"玩偶姐姐 4K修复版 HEVC.mp4"}, "4K", "hevc", 0, 0, "filename"},
+		{[]string{"movie.2160p.x265.mkv"}, "4K", "hevc", 0, 0, "filename"},
+		{[]string{"movie.UHD.AV1.mp4"}, "4K", "av1", 0, 0, "filename"},
+		{[]string{"video_3840x2160_H.265.mp4"}, "4K", "hevc", 3840, 2160, "filename"},
+		{[]string{"小猫咪 1080p60fps x264.mp4"}, "1080p", "h264", 0, 0, "filename"},
+		{[]string{"video_FHD_AVC.mkv"}, "1080p", "h264", 0, 0, "filename"},
+		{[]string{"clip_1920x1080.mp4"}, "1080p", "", 1920, 1080, "filename"},
+		{[]string{"vertical_1080x1920.mp4"}, "1080p", "", 1080, 1920, "filename"},
+		{[]string{"vertical_720x1280.mp4"}, "720p", "", 720, 1280, "filename"},
+		{[]string{"clip.720i.mp4"}, "720p", "", 0, 0, "filename"},
+		{[]string{"clip_HD.mp4"}, "720p", "", 0, 0, "filename"},
+		{[]string{"clip_480p.mp4"}, "SD", "", 0, 0, "filename"},
+		{[]string{"clip_540p.mp4"}, "SD", "", 0, 0, "filename"},
+		{[]string{"clip_SD.mp4"}, "SD", "", 0, 0, "filename"},
+		{[]string{"合集目录 4K", "01_H265.mkv"}, "4K", "hevc", 0, 0, "filename"},
+		// False positive guards
+		{[]string{"hhd800.com@小猫咪的日常.mp4"}, "", "", 0, 0, ""},
+		{[]string{"SDDE-123.mp4"}, "", "", 0, 0, ""},
+		{[]string{"HDKA-001.mp4"}, "", "", 0, 0, ""},
+	}
+	for _, tc := range cases {
+		got := ParseQualityFromNames(tc.names...)
+		if got.Tier != tc.wantTier || got.Codec != tc.wantCodec || got.Width != tc.wantW || got.Height != tc.wantH || got.Source != tc.wantSrc {
+			t.Errorf("ParseQualityFromNames(%v) = %+v, want tier=%q codec=%q %dx%d src=%q",
+				tc.names, got, tc.wantTier, tc.wantCodec, tc.wantW, tc.wantH, tc.wantSrc)
+		}
+	}
+
+	if empty := MarshalQualityJSON(QualityInfo{}); empty != "" {
+		t.Errorf("MarshalQualityJSON(empty) = %q, want empty", empty)
+	}
+	orig := QualityInfo{Width: 1920, Height: 1080, Codec: "hevc", Bitrate: 4500000, Duration: 123.5, Tier: "1080p", Source: "ffprobe"}
+	encoded := MarshalQualityJSON(orig)
+	decoded := UnmarshalQualityJSON(encoded)
+	if decoded != orig {
+		t.Errorf("QualityInfo JSON round-trip mismatch: got %+v, want %+v (json=%s)", decoded, orig, encoded)
+	}
+	if bad := UnmarshalQualityJSON("{not-json"); bad != (QualityInfo{}) {
+		t.Errorf("expected zero QualityInfo on invalid JSON, got %+v", bad)
 	}
 }

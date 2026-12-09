@@ -3,12 +3,15 @@ package cover
 import (
 	"bytes"
 	"context"
+	"encoding/xml"
 	"image"
 	"image/color"
 	"image/jpeg"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
@@ -189,5 +192,368 @@ func TestCapturerWithFFmpegIfInstalled(t *testing.T) {
 	}
 	if chosenTs <= 0 || ScoreFrame(img) <= 0 {
 		t.Fatalf("unexpected chosenTs=%.2f or score=%.1f", chosenTs, ScoreFrame(img))
+	}
+}
+
+func makeStripedImage(w, h int, vertical bool) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			var v uint8
+			if vertical {
+				if (x/40)%2 == 0 {
+					v = 230
+				} else {
+					v = 30
+				}
+			} else {
+				if ((x + y) / 40 % 2) == 0 {
+					v = 220
+				} else {
+					v = 25
+				}
+			}
+			img.SetRGBA(x, y, color.RGBA{R: v, G: uint8((v + uint8(x%50)) % 255), B: 255 - v, A: 255})
+		}
+	}
+	return img
+}
+
+func TestComputeDHashAndHammingDistance(t *testing.T) {
+	if got := ComputeDHash(nil); got != 0 {
+		t.Fatalf("ComputeDHash(nil) = %d, want 0", got)
+	}
+	if d := HammingDistance(0b10110, 0b00101); d != 3 {
+		t.Fatalf("HammingDistance = %d, want 3", d)
+	}
+
+	imgA := makeRichImage(640, 360)
+	hA := ComputeDHash(imgA)
+	if hA == 0 {
+		t.Fatal("expected non-zero dHash for rich gradient image")
+	}
+	if d := HammingDistance(hA, ComputeDHash(imgA)); d != 0 {
+		t.Fatalf("identical image dHash distance = %d, want 0", d)
+	}
+
+	// Re-encoding as JPEG should preserve perceptual dHash within <= 3 bits.
+	jpgBytes := encodeTestJPEG(t, imgA)
+	redecoded, _, err := image.Decode(bytes.NewReader(jpgBytes))
+	if err != nil {
+		t.Fatalf("decode jpeg: %v", err)
+	}
+	if d := HammingDistance(hA, ComputeDHash(redecoded)); d > 3 {
+		t.Fatalf("re-encoded JPEG dHash distance = %d, want <= 3", d)
+	}
+
+	// Visually different pattern should have large Hamming distance.
+	imgB := makeStripedImage(640, 360, true)
+	if d := HammingDistance(hA, ComputeDHash(imgB)); d <= 3 {
+		t.Fatalf("different image dHash distance = %d, want > 3", d)
+	}
+}
+
+func TestEvaluateAntiFakeFrames(t *testing.T) {
+	if reason := evaluateAntiFakeFrames(nil); reason != "视频无法解码或文件损坏" {
+		t.Fatalf("empty frames reason = %q", reason)
+	}
+
+	black := makeSolidImage(640, 360, color.RGBA{R: 5, G: 5, B: 5, A: 255})
+	white := makeSolidImage(640, 360, color.RGBA{R: 250, G: 250, B: 250, A: 255})
+	flatFrames := []capturedFrame{
+		{img: black, score: ScoreFrame(black), dhash: ComputeDHash(black)},
+		{img: white, score: ScoreFrame(white), dhash: ComputeDHash(white)},
+	}
+	if reason := evaluateAntiFakeFrames(flatFrames); reason != "画面全程纯黑/纯白或无有效内容" {
+		t.Fatalf("flat frames reason = %q", reason)
+	}
+
+	rich := makeRichImage(640, 360)
+	hRich := ComputeDHash(rich)
+	staticFrames := []capturedFrame{
+		{img: rich, score: ScoreFrame(rich), dhash: hRich},
+		{img: rich, score: ScoreFrame(rich), dhash: hRich ^ 1},
+		{img: rich, score: ScoreFrame(rich), dhash: hRich ^ 3},
+	}
+	if reason := evaluateAntiFakeFrames(staticFrames); reason != "抽帧画面全程静止，疑似静态广告/假片" {
+		t.Fatalf("static frames reason = %q", reason)
+	}
+
+	img2 := makeStripedImage(640, 360, true)
+	img3 := makeStripedImage(640, 360, false)
+	dynamicFrames := []capturedFrame{
+		{img: rich, score: ScoreFrame(rich), dhash: hRich},
+		{img: img2, score: ScoreFrame(img2), dhash: ComputeDHash(img2)},
+		{img: img3, score: ScoreFrame(img3), dhash: ComputeDHash(img3)},
+	}
+	if reason := evaluateAntiFakeFrames(dynamicFrames); reason != "" {
+		t.Fatalf("dynamic frames unexpectedly flagged: %q", reason)
+	}
+}
+
+func TestRenderCNNFO(t *testing.T) {
+	nfoBytes, err := RenderCNNFO(CNMovieNFO{
+		Title:         "玩偶姐姐 & 森林第一集",
+		OriginalTitle: "[98堂] 玩偶姐姐 <原版>.mp4",
+		Premiered:     "2024-05-01",
+		DateAdded:     "2024-05-02 10:30:00",
+		Tag:           "国产精选",
+		HasPoster:     true,
+		HasFanart:     true,
+	})
+	if err != nil {
+		t.Fatalf("RenderCNNFO error = %v", err)
+	}
+	xmlStr := string(nfoBytes)
+	if !strings.HasPrefix(xmlStr, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`) {
+		t.Fatalf("missing UTF-8 XML header: %s", xmlStr)
+	}
+
+	var parsed struct {
+		XMLName       xml.Name `xml:"movie"`
+		Title         string   `xml:"title"`
+		OriginalTitle string   `xml:"originaltitle"`
+		Premiered     string   `xml:"premiered"`
+		Year          string   `xml:"year"`
+		DateAdded     string   `xml:"dateadded"`
+		Tag           string   `xml:"tag"`
+		Thumb         string   `xml:"thumb"`
+		FanartThumb   string   `xml:"fanart>thumb"`
+	}
+	if err := xml.Unmarshal(nfoBytes, &parsed); err != nil {
+		t.Fatalf("generated NFO is not valid XML: %v\n%s", err, xmlStr)
+	}
+	if parsed.Title != "玩偶姐姐 & 森林第一集" || parsed.OriginalTitle != "[98堂] 玩偶姐姐 <原版>.mp4" {
+		t.Errorf("titles mismatch: %+v", parsed)
+	}
+	if parsed.Premiered != "2024-05-01" || parsed.Year != "2024" {
+		t.Errorf("date/year mismatch: %+v", parsed)
+	}
+	if parsed.DateAdded != "2024-05-02 10:30:00" || parsed.Tag != "国产精选" {
+		t.Errorf("dateadded/tag mismatch: %+v", parsed)
+	}
+	if parsed.Thumb != "poster.jpg" || parsed.FanartThumb != "fanart.jpg" {
+		t.Errorf("artwork tags mismatch: %+v", parsed)
+	}
+
+	// Optional fields omitted when unset.
+	minimal, err := RenderCNNFO(CNMovieNFO{Title: "纯标题"})
+	if err != nil {
+		t.Fatalf("minimal RenderCNNFO error = %v", err)
+	}
+	minStr := string(minimal)
+	for _, forbidden := range []string{"<year>", "<premiered>", "<thumb>", "<fanart>", "<tag>"} {
+		if strings.Contains(minStr, forbidden) {
+			t.Errorf("unexpected tag %s in minimal NFO:\n%s", forbidden, minStr)
+		}
+	}
+
+	if _, err := RenderCNNFO(CNMovieNFO{}); err == nil {
+		t.Fatal("expected error when both Title and OriginalTitle are empty")
+	}
+}
+
+type mockUploadClient struct {
+	storage.Client
+	uploaded map[string][]byte
+}
+
+func (m *mockUploadClient) UploadFile(_ context.Context, parentDirID, fileName string, data []byte, _ *storage.Pacer) (string, error) {
+	if m.uploaded == nil {
+		m.uploaded = make(map[string][]byte)
+	}
+	m.uploaded[parentDirID+"/"+fileName] = append([]byte(nil), data...)
+	return "uploaded-" + fileName, nil
+}
+
+func TestDeliverNFOAndRenameLocalStrmDir(t *testing.T) {
+	dataDir := t.TempDir()
+	strmRoot := t.TempDir()
+	svc := NewService(dataDir)
+
+	nfoBytes, err := RenderCNNFO(CNMovieNFO{
+		Title:     "糖心Vlog 小猫咪",
+		Premiered: "2024-06-01",
+		HasPoster: true,
+	})
+	if err != nil {
+		t.Fatalf("RenderCNNFO: %v", err)
+	}
+
+	mockClient := &mockUploadClient{}
+	delivered, warnings := svc.DeliverNFO(context.Background(), config.CoverConfig{
+		Enabled:       true,
+		Mode:          config.CoverModeBoth,
+		LocalStrmRoot: strmRoot,
+	}, "旧目录名", "dir-99", nfoBytes, mockClient, nil)
+	if len(warnings) > 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+	if len(delivered) != 2 || delivered[0] != "movie.nfo" || delivered[1] != "cloud:movie.nfo" {
+		t.Fatalf("unexpected delivered = %v", delivered)
+	}
+
+	localNFO, err := os.ReadFile(filepath.Join(strmRoot, "旧目录名", "movie.nfo"))
+	if err != nil || !bytes.Equal(localNFO, nfoBytes) {
+		t.Fatalf("local movie.nfo mismatch: err=%v", err)
+	}
+	if !bytes.Equal(mockClient.uploaded["dir-99/movie.nfo"], nfoBytes) {
+		t.Fatalf("cloud movie.nfo upload mismatch: %v", mockClient.uploaded)
+	}
+
+	// Also place poster.jpg in old dir, then rename during rewash.
+	posterPath := filepath.Join(strmRoot, "旧目录名", "poster.jpg")
+	if err := os.WriteFile(posterPath, []byte("fake-jpg"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RenameLocalStrmDir(strmRoot, "旧目录名", "新目录名"); err != nil {
+		t.Fatalf("RenameLocalStrmDir failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(strmRoot, "旧目录名")); !os.IsNotExist(err) {
+		t.Fatalf("expected old dir to be gone, stat err=%v", err)
+	}
+	movedNFO, err := os.ReadFile(filepath.Join(strmRoot, "新目录名", "movie.nfo"))
+	if err != nil || !bytes.Equal(movedNFO, nfoBytes) {
+		t.Fatalf("renamed movie.nfo mismatch: err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(strmRoot, "新目录名", "poster.jpg")); err != nil {
+		t.Fatalf("expected poster.jpg in renamed dir: %v", err)
+	}
+
+	// Merging into an already existing target dir moves files cleanly and removes oldDir.
+	if err := os.MkdirAll(filepath.Join(strmRoot, "待合并源"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(strmRoot, "待合并源", "movie.nfo"), nfoBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RenameLocalStrmDir(strmRoot, "待合并源", "新目录名"); err != nil {
+		t.Fatalf("RenameLocalStrmDir merge failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(strmRoot, "待合并源")); !os.IsNotExist(err) {
+		t.Fatalf("expected merged old dir to be removed, stat err=%v", err)
+	}
+
+	// Non-existent source dir and empty root should be safe no-ops.
+	if err := svc.RenameLocalStrmDir(strmRoot, "不存在目录", "目标目录"); err != nil {
+		t.Fatalf("expected nil on missing old dir, got %v", err)
+	}
+	if err := svc.RenameLocalStrmDir("", "a", "b"); err != nil {
+		t.Fatalf("expected nil on empty root, got %v", err)
+	}
+	// Traversal must be rejected.
+	if err := svc.RenameLocalStrmDir(strmRoot, "../escape", "新目录名"); err == nil {
+		t.Fatal("expected traversal error in RenameLocalStrmDir")
+	}
+}
+
+func TestProbeMediaInfoAndAntiFakeWithFFmpegIfInstalled(t *testing.T) {
+	cap := NewCapturer()
+	if !cap.Available() || !cap.ffprobeAvailable() {
+		t.Skip("ffmpeg/ffprobe not installed in test environment")
+	}
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	// 1. Dynamic moving video: probe metadata + anti-fake passes cleanly.
+	dynamicPath := filepath.Join(tmp, "dynamic.mp4")
+	dynCmd := exec.Command(cap.ffmpegBin(),
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "mandelbrot=size=640x360:rate=15",
+		"-t", "4",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p",
+		dynamicPath,
+	)
+	if out, err := dynCmd.CombinedOutput(); err != nil {
+		t.Skipf("ffmpeg dynamic clip skipped: %v (%s)", err, string(out))
+	}
+
+	probe, err := cap.ProbeMediaInfo(ctx, &storage.DownloadSource{LocalPath: dynamicPath})
+	if err != nil {
+		t.Fatalf("ProbeMediaInfo failed: %v", err)
+	}
+	if probe.Width != 640 || probe.Height != 360 || probe.Codec != "h264" || probe.Duration < 3.0 || probe.Bitrate <= 0 {
+		t.Fatalf("unexpected ProbeMediaInfo: %+v", probe)
+	}
+
+	svc := NewService(tmp)
+	svcProbe, err := svc.ProbeMediaInfo(ctx, &storage.DownloadSource{LocalPath: dynamicPath})
+	if err != nil || svcProbe.Width != 640 || svcProbe.Height != 360 {
+		t.Fatalf("Service.ProbeMediaInfo = (%+v, %v)", svcProbe, err)
+	}
+	svcRes, err := svc.CaptureBestDetailed(ctx, &storage.DownloadSource{LocalPath: dynamicPath}, []int{25, 50, 75}, true)
+	if err != nil || svcRes == nil || svcRes.Image == nil || svcRes.SuspectReason != "" {
+		t.Fatalf("Service.CaptureBestDetailed = (%+v, %v)", svcRes, err)
+	}
+
+	dynRes, err := cap.CaptureBestDetailed(ctx, &storage.DownloadSource{LocalPath: dynamicPath}, []int{15, 50, 85}, true)
+	if err != nil {
+		t.Fatalf("CaptureBestDetailed(dynamic) failed: %v", err)
+	}
+	if dynRes.FrameCount != 3 || dynRes.Image == nil || dynRes.Probe == nil || dynRes.Probe.Width != 640 {
+		t.Fatalf("unexpected dynamic CaptureResult: %+v", dynRes)
+	}
+	if dynRes.SuspectReason != "" {
+		t.Fatalf("expected dynamic video to pass anti-fake, got SuspectReason=%q", dynRes.SuspectReason)
+	}
+
+	// 2. Static looped single image video: anti-fake flags static ad/fake!
+	stillImgPath := filepath.Join(tmp, "still.png")
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, makeRichImage(640, 360)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stillImgPath, pngBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	staticPath := filepath.Join(tmp, "static_ad.mp4")
+	staticCmd := exec.Command(cap.ffmpegBin(),
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-loop", "1", "-i", stillImgPath,
+		"-t", "4", "-r", "10",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p",
+		staticPath,
+	)
+	if out, err := staticCmd.CombinedOutput(); err != nil {
+		t.Fatalf("generate static clip failed: %v (%s)", err, string(out))
+	}
+	staticRes, err := cap.CaptureBestDetailed(ctx, &storage.DownloadSource{LocalPath: staticPath}, []int{20, 50, 80}, true)
+	if err != nil {
+		t.Fatalf("CaptureBestDetailed(static) failed: %v", err)
+	}
+	if staticRes.FrameCount != 3 || staticRes.SuspectReason != "抽帧画面全程静止，疑似静态广告/假片" {
+		t.Fatalf("expected static ad suspect reason, got %+v", staticRes)
+	}
+
+	// 3. Solid black video: anti-fake flags pure black/flat video!
+	blackPath := filepath.Join(tmp, "black.mp4")
+	blackCmd := exec.Command(cap.ffmpegBin(),
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=c=black:s=640x360:d=4:r=10",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p",
+		blackPath,
+	)
+	if out, err := blackCmd.CombinedOutput(); err != nil {
+		t.Fatalf("generate black clip failed: %v (%s)", err, string(out))
+	}
+	blackRes, err := cap.CaptureBestDetailed(ctx, &storage.DownloadSource{LocalPath: blackPath}, []int{20, 50, 80}, true)
+	if err != nil {
+		t.Fatalf("CaptureBestDetailed(black) failed: %v", err)
+	}
+	if blackRes.SuspectReason != "画面全程纯黑/纯白或无有效内容" {
+		t.Fatalf("expected pure black suspect reason, got %+v", blackRes)
+	}
+
+	// 4. Corrupted non-video file: returns error AND decode-failure SuspectReason!
+	corruptPath := filepath.Join(tmp, "corrupt.mp4")
+	if err := os.WriteFile(corruptPath, []byte("not-a-valid-mp4-stream"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	corruptRes, err := cap.CaptureBestDetailed(ctx, &storage.DownloadSource{LocalPath: corruptPath}, []int{20, 50, 80}, true)
+	if err == nil {
+		t.Fatal("expected error for corrupted file")
+	}
+	if corruptRes == nil || corruptRes.SuspectReason != "视频无法解码或文件损坏" {
+		t.Fatalf("expected decode-failure suspect reason, got %+v (err=%v)", corruptRes, err)
 	}
 }

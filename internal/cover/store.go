@@ -55,6 +55,22 @@ func (s *Service) CaptureBest(ctx context.Context, src *storage.DownloadSource, 
 	return s.capturer.CaptureBest(ctx, src, percents)
 }
 
+// ProbeMediaInfo probes video dimensions, codec, bitrate, and duration via ffprobe.
+func (s *Service) ProbeMediaInfo(ctx context.Context, src *storage.DownloadSource) (*MediaProbeInfo, error) {
+	if s == nil || s.capturer == nil {
+		return nil, errors.New("cover service unavailable")
+	}
+	return s.capturer.ProbeMediaInfo(ctx, src)
+}
+
+// CaptureBestDetailed captures frames, selects the best cover, probes metadata, and optionally runs anti-fake analysis.
+func (s *Service) CaptureBestDetailed(ctx context.Context, src *storage.DownloadSource, percents []int, checkAntiFake bool) (*CaptureResult, error) {
+	if s == nil || s.capturer == nil {
+		return nil, errors.New("cover service unavailable")
+	}
+	return s.capturer.CaptureBestDetailed(ctx, src, percents, checkAntiFake)
+}
+
 // CachePosterName returns the canonical cached poster filename for a history record.
 func CachePosterName(historyID int64) string {
 	return fmt.Sprintf("h_%d_poster.jpg", historyID)
@@ -207,4 +223,133 @@ func (s *Service) Deliver(
 	}
 
 	return delivered, warnings
+}
+
+// DeliverNFO writes movie.nfo to the local STRM directory and/or uploads it to cloud storage according to cfg.Mode.
+func (s *Service) DeliverNFO(
+	ctx context.Context,
+	cfg config.CoverConfig,
+	relDir string,
+	targetDirID string,
+	nfoXML []byte,
+	client storage.Client,
+	pacer *storage.Pacer,
+) (delivered []string, warnings []string) {
+	if len(nfoXML) == 0 {
+		return nil, nil
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
+	if mode == "" {
+		mode = config.CoverModeLocalStrm
+	}
+
+	wantLocal := mode == config.CoverModeLocalStrm || mode == config.CoverModeBoth
+	wantCloud := mode == config.CoverModeCloud || mode == config.CoverModeBoth
+
+	if wantLocal {
+		if strings.TrimSpace(cfg.LocalStrmRoot) == "" {
+			if mode == config.CoverModeLocalStrm {
+				warnings = append(warnings, "未设置本地 STRM 封面目录，跳过写入本地 movie.nfo")
+			}
+		} else {
+			destDir, err := ResolveLocalStrmDir(cfg.LocalStrmRoot, relDir)
+			if err != nil {
+				warnings = append(warnings, "本地 STRM 目录解析失败: "+err.Error())
+			} else if err := os.MkdirAll(destDir, 0o755); err != nil {
+				warnings = append(warnings, "创建本地 STRM 目录失败: "+err.Error())
+			} else {
+				nfoPath := filepath.Join(destDir, "movie.nfo")
+				if err := os.WriteFile(nfoPath, nfoXML, 0o644); err != nil {
+					warnings = append(warnings, "写入本地 movie.nfo 失败: "+err.Error())
+				} else {
+					delivered = append(delivered, "movie.nfo")
+				}
+			}
+		}
+	}
+
+	if wantCloud {
+		if targetDirID == "" {
+			warnings = append(warnings, "缺少云端目标目录 ID，跳过上传 movie.nfo 到网盘")
+		} else if uploader, ok := client.(storage.FileUploadClient); !ok || client == nil {
+			warnings = append(warnings, "当前存储客户端不支持文件上传")
+		} else {
+			if _, err := uploader.UploadFile(ctx, targetDirID, "movie.nfo", nfoXML, pacer); err != nil {
+				warnings = append(warnings, "上传云端 movie.nfo 失败: "+err.Error())
+			} else {
+				delivered = append(delivered, "cloud:movie.nfo")
+			}
+		}
+	}
+
+	return delivered, warnings
+}
+
+// RenameLocalStrmDir renames a local STRM directory (and its cover/NFO sidecars) during stock library rewash.
+// If localStrmRoot is empty or the old directory does not exist, it returns nil without error.
+func (s *Service) RenameLocalStrmDir(localStrmRoot, oldRelDir, newRelDir string) error {
+	if strings.TrimSpace(localStrmRoot) == "" {
+		return nil
+	}
+	oldDir, err := ResolveLocalStrmDir(localStrmRoot, oldRelDir)
+	if err != nil {
+		return err
+	}
+	newDir, err := ResolveLocalStrmDir(localStrmRoot, newRelDir)
+	if err != nil {
+		return err
+	}
+	if oldDir == newDir {
+		return nil
+	}
+
+	oldInfo, err := os.Stat(oldDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if !oldInfo.IsDir() {
+		return fmt.Errorf("源本地 STRM 路径不是目录: %s", oldRelDir)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(newDir), 0o755); err != nil {
+		return err
+	}
+
+	newInfo, newErr := os.Stat(newDir)
+	if errors.Is(newErr, os.ErrNotExist) {
+		return os.Rename(oldDir, newDir)
+	}
+	if newErr != nil {
+		return newErr
+	}
+	if os.SameFile(oldInfo, newInfo) {
+		return os.Rename(oldDir, newDir)
+	}
+	if !newInfo.IsDir() {
+		return fmt.Errorf("目标本地 STRM 路径已存在且不是目录: %s", newRelDir)
+	}
+
+	// Target directory already exists: merge files from oldDir into newDir cleanly.
+	entries, err := os.ReadDir(oldDir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		srcPath := filepath.Join(oldDir, entry.Name())
+		dstPath := filepath.Join(newDir, entry.Name())
+		if !entry.IsDir() {
+			if dstInfo, statErr := os.Stat(dstPath); statErr == nil && !dstInfo.IsDir() {
+				_ = os.Remove(dstPath)
+			}
+		}
+		if moveErr := os.Rename(srcPath, dstPath); moveErr != nil {
+			return moveErr
+		}
+	}
+	_ = os.Remove(oldDir)
+	return nil
 }
