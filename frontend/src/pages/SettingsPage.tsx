@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { RotateCcw, Save } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Archive, RotateCcw, Save } from 'lucide-react';
 import { DirPickerDialog } from '../components/DirPickerDialog';
 import { useToast } from '../components/Toast';
 import { UpdateSettings } from '../components/UpdateSettings';
@@ -16,36 +16,96 @@ import type {
   UpdateState,
 } from '../types/api';
 import { AppearanceSection } from './settings/AppearanceSection';
-import { Block, Divider } from './settings/fields';
+import { DEFAULT_EMBY_CONFIG, EmbySection } from './settings/EmbySection';
 import { EngineSection } from './settings/EngineSection';
+import { Block, Divider } from './settings/fields';
 import { MediaSection, parseCapturePercents } from './settings/MediaSection';
+import { DEFAULT_NOTIFY_CONFIG, NotifySection } from './settings/NotifySection';
 import { ScrapeSection } from './settings/ScrapeSection';
 import { SecuritySection } from './settings/SecuritySection';
 import { StorageSection, type RouteFieldKey } from './settings/StorageSection';
 
-/** 内部 id 保持不变；'update' 与 'security' 共用「安全与更新」面板 */
-const SETTINGS_TAB_IDS = [
-  'storage',
-  'metatube',
-  'media',
-  'engine',
-  'security',
-  'appearance',
-  'update',
-] as const;
+export type SettingsSubRoute =
+  | 'storage'
+  | 'engine'
+  | 'media'
+  | 'notify'
+  | 'emby'
+  | 'system';
 
-export type SettingsTab = (typeof SETTINGS_TAB_IDS)[number];
+/** 兼容旧版 SettingsTab 导出 */
+export type SettingsTab =
+  | 'storage'
+  | 'metatube'
+  | 'media'
+  | 'engine'
+  | 'notify'
+  | 'emby'
+  | 'security'
+  | 'appearance'
+  | 'update'
+  | 'system';
 
-const SETTINGS_NAV: ReadonlyArray<{ id: SettingsTab; label: string }> = [
-  { id: 'storage', label: '存储与路径' },
-  { id: 'metatube', label: '刮削源优先级' },
-  { id: 'media', label: '封面 · STRM · AI' },
-  { id: 'engine', label: '风控与调度' },
-  { id: 'appearance', label: '外观与快捷键' },
-  { id: 'security', label: '安全与更新' },
-];
+const SECTION_META: Record<
+  SettingsSubRoute,
+  { title: string; subtitle: string; savesConfig: boolean }
+> = {
+  storage: {
+    title: '存储与刮削源',
+    subtitle: 'CloudDrive2 / 115 连接、目录路由与 MetaTube 刮削源优先级',
+    savesConfig: true,
+  },
+  engine: {
+    title: '风控与退避',
+    subtitle: '干跑模式、定时巡检、操作限流、黑名单拦截、跨轮次退避与死链定时巡检',
+    savesConfig: true,
+  },
+  media: {
+    title: '封面 · NFO · 防假片',
+    subtitle: '国产封面抽帧、极简 movie.nfo 生成、防假片校验与 AI 兜底',
+    savesConfig: true,
+  },
+  notify: {
+    title: '推送与 TG 交互',
+    subtitle: 'Telegram Bot / 长轮询交互确认、Bark 与通用 Webhook 通知',
+    savesConfig: true,
+  },
+  emby: {
+    title: 'Emby 联动',
+    subtitle: 'Emby 服务连接、路径前缀映射、定点刷新与异步验收延迟',
+    savesConfig: true,
+  },
+  system: {
+    title: '安全 · 外观 · 更新',
+    subtitle: '控制台登录密码、5 套 OKLCH 主题与 Docker 容器在线自更新',
+    savesConfig: false,
+  },
+};
+
+function mapTabToSubRoute(tab?: SettingsTab): SettingsSubRoute {
+  switch (tab) {
+    case 'engine':
+      return 'engine';
+    case 'media':
+      return 'media';
+    case 'notify':
+      return 'notify';
+    case 'emby':
+      return 'emby';
+    case 'security':
+    case 'appearance':
+    case 'update':
+    case 'system':
+      return 'system';
+    case 'storage':
+    case 'metatube':
+    default:
+      return 'storage';
+  }
+}
 
 export interface SettingsPageProps {
+  subRoute?: SettingsSubRoute;
   initialTab?: SettingsTab;
   appearance: AppearanceController;
   status: SystemStatus | null;
@@ -59,26 +119,39 @@ export interface SettingsPageProps {
   defaultPassword?: boolean;
 }
 
+interface SecretInputs {
+  cd2Token: string;
+  cookies115: string;
+  metatubeToken: string;
+  aiApiKey: string;
+  telegramBotToken: string;
+  barkKey: string;
+  webhookSecret: string;
+  embyApiKey: string;
+}
+
+const EMPTY_SECRETS: SecretInputs = {
+  cd2Token: '',
+  cookies115: '',
+  metatubeToken: '',
+  aiApiKey: '',
+  telegramBotToken: '',
+  barkKey: '',
+  webhookSecret: '',
+  embyApiKey: '',
+};
+
 function serializeSnapshot(
   cfg: PublicAppConfig,
-  cd2Token: string,
-  cookies115: string,
-  metatubeToken: string,
-  aiApiKey: string,
+  secrets: SecretInputs,
   capturePercentsRaw: string,
 ): string {
-  return JSON.stringify({
-    cfg,
-    cd2Token,
-    cookies115,
-    metatubeToken,
-    aiApiKey,
-    capturePercentsRaw,
-  });
+  return JSON.stringify({ cfg, secrets, capturePercentsRaw });
 }
 
 export function SettingsPage({
-  initialTab = 'storage',
+  subRoute,
+  initialTab,
   appearance,
   status,
   versionInfo,
@@ -91,7 +164,8 @@ export function SettingsPage({
   defaultPassword = false,
 }: SettingsPageProps) {
   const toast = useToast();
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const activeRoute: SettingsSubRoute = subRoute ?? mapTabToSubRoute(initialTab);
+
   const [config, setConfig] = useState<PublicAppConfig | null>(null);
   const [baselineConfig, setBaselineConfig] = useState<PublicAppConfig | null>(
     null,
@@ -100,28 +174,13 @@ export function SettingsPage({
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  const [cd2TokenInput, setCd2TokenInput] = useState('');
-  const [cookies115Input, setCookies115Input] = useState('');
-  const [metatubeTokenInput, setMetatubeTokenInput] = useState('');
-  const [aiApiKeyInput, setAiApiKeyInput] = useState('');
+  const [secrets, setSecrets] = useState<SecretInputs>(EMPTY_SECRETS);
   const [capturePercentsText, setCapturePercentsText] = useState('15, 30, 50');
 
   const [pickerTarget, setPickerTarget] = useState<{
     key: RouteFieldKey;
     label: string;
   } | null>(null);
-
-  const updateRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setActiveTab(initialTab);
-  }, [initialTab]);
-
-  useEffect(() => {
-    if (activeTab === 'update') {
-      updateRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-    }
-  }, [activeTab]);
 
   const applyConfigSnapshot = useCallback((cfg: PublicAppConfig) => {
     const percents = cfg.cover?.capture_percents?.length
@@ -131,10 +190,7 @@ export function SettingsPage({
     setBaselineConfig(cfg);
     setBaselinePercents(percents);
     setCapturePercentsText(percents);
-    setCd2TokenInput('');
-    setCookies115Input('');
-    setMetatubeTokenInput('');
-    setAiApiKeyInput('');
+    setSecrets(EMPTY_SECRETS);
   }, []);
 
   const loadConfig = useCallback(async () => {
@@ -163,6 +219,23 @@ export function SettingsPage({
   const handleSaveConfig = async () => {
     if (!config) return;
     setSaving(true);
+    const notifyCfg = {
+      ...DEFAULT_NOTIFY_CONFIG,
+      ...(config.notify ?? {}),
+    };
+    const embyCfg = {
+      ...DEFAULT_EMBY_CONFIG,
+      ...(config.emby ?? {}),
+      path_mappings: Array.isArray(config.emby?.path_mappings)
+        ? config.emby.path_mappings
+            .map((m) => ({
+              cloud_prefix: m.cloud_prefix.trim(),
+              emby_prefix: m.emby_prefix.trim(),
+            }))
+            .filter((m) => m.cloud_prefix || m.emby_prefix)
+        : [],
+    };
+
     const patch: AppConfigPatch = {
       backend: config.backend,
       cd2_address: config.cd2_address,
@@ -191,14 +264,52 @@ export function SettingsPage({
         ...config.cover,
         capture_percents: parseCapturePercents(capturePercentsText),
       },
+      notify: {
+        enabled: notifyCfg.enabled,
+        notify_on_success: notifyCfg.notify_on_success,
+        notify_on_error: notifyCfg.notify_on_error,
+        skip_empty_run: notifyCfg.skip_empty_run,
+        skip_dry_run: notifyCfg.skip_dry_run,
+        proxy_url: notifyCfg.proxy_url,
+        telegram_enabled: notifyCfg.telegram_enabled,
+        telegram_chat_id: notifyCfg.telegram_chat_id,
+        telegram_base_url: notifyCfg.telegram_base_url,
+        telegram_polling_enabled: notifyCfg.telegram_polling_enabled,
+        telegram_allowed_chat_ids: notifyCfg.telegram_allowed_chat_ids,
+        bark_enabled: notifyCfg.bark_enabled,
+        bark_url: notifyCfg.bark_url,
+        webhook_enabled: notifyCfg.webhook_enabled,
+        webhook_url: notifyCfg.webhook_url,
+      },
+      emby: {
+        enabled: embyCfg.enabled,
+        base_url: embyCfg.base_url,
+        path_mappings: embyCfg.path_mappings,
+        refresh_delay_sec: embyCfg.refresh_delay_sec,
+        verify_delay_min: embyCfg.verify_delay_min,
+      },
+      ...(config.deadlink ? { deadlink: config.deadlink } : {}),
     };
-    if (cd2TokenInput.trim()) patch.cd2_token = cd2TokenInput.trim();
-    if (cookies115Input.trim()) patch.cookies_115 = cookies115Input.trim();
-    if (metatubeTokenInput.trim() && patch.metatube) {
-      patch.metatube.token = metatubeTokenInput.trim();
+
+    if (secrets.cd2Token.trim()) patch.cd2_token = secrets.cd2Token.trim();
+    if (secrets.cookies115.trim()) patch.cookies_115 = secrets.cookies115.trim();
+    if (secrets.metatubeToken.trim() && patch.metatube) {
+      patch.metatube.token = secrets.metatubeToken.trim();
     }
-    if (aiApiKeyInput.trim() && patch.ai) {
-      patch.ai.api_key = aiApiKeyInput.trim();
+    if (secrets.aiApiKey.trim() && patch.ai) {
+      patch.ai.api_key = secrets.aiApiKey.trim();
+    }
+    if (secrets.telegramBotToken.trim() && patch.notify) {
+      patch.notify.telegram_bot_token = secrets.telegramBotToken.trim();
+    }
+    if (secrets.barkKey.trim() && patch.notify) {
+      patch.notify.bark_key = secrets.barkKey.trim();
+    }
+    if (secrets.webhookSecret.trim() && patch.notify) {
+      patch.notify.webhook_secret = secrets.webhookSecret.trim();
+    }
+    if (secrets.embyApiKey.trim() && patch.emby) {
+      patch.emby.api_key = secrets.embyApiKey.trim();
     }
 
     try {
@@ -215,22 +326,12 @@ export function SettingsPage({
   const isDirty = Boolean(
     config &&
       baselineConfig &&
-      serializeSnapshot(
-        config,
-        cd2TokenInput,
-        cookies115Input,
-        metatubeTokenInput,
-        aiApiKeyInput,
-        capturePercentsText,
-      ) !== serializeSnapshot(baselineConfig, '', '', '', '', baselinePercents),
+      serializeSnapshot(config, secrets, capturePercentsText) !==
+        serializeSnapshot(baselineConfig, EMPTY_SECRETS, baselinePercents),
   );
 
-  const hasUpdate = Boolean(updateCheck?.update_available);
-  const navDots: Partial<Record<SettingsTab, boolean>> = {
-    security: defaultPassword || hasUpdate,
-  };
-
-  const instanceVersion = versionInfo?.current?.version || 'dev';
+  const meta = SECTION_META[activeRoute];
+  const instanceVersion = versionInfo?.current?.version || 'v1.0.0';
   const shortCommit = versionInfo?.current?.short_commit;
   const instanceLabel = versionInfo?.in_docker ? 'Docker 容器' : '本地服务';
 
@@ -253,46 +354,36 @@ export function SettingsPage({
     );
   };
 
-  const renderSection = (tab: SettingsTab) => {
-    switch (tab) {
+  const renderSection = () => {
+    switch (activeRoute) {
       case 'storage':
         return config ? (
-          <StorageSection
-            config={config}
-            status={status}
-            cd2TokenInput={cd2TokenInput}
-            cookies115Input={cookies115Input}
-            onChange={setConfig}
-            onCd2TokenChange={setCd2TokenInput}
-            onCookies115Change={setCookies115Input}
-            onPickDir={(key, label) => setPickerTarget({ key, label })}
-            onNavigate={onNavigate}
-          />
-        ) : (
-          renderConfigPlaceholder()
-        );
-      case 'metatube':
-        return config ? (
-          <ScrapeSection
-            config={config}
-            metatubeTokenInput={metatubeTokenInput}
-            onChange={setConfig}
-            onTokenChange={setMetatubeTokenInput}
-          />
-        ) : (
-          renderConfigPlaceholder()
-        );
-      case 'media':
-        return config ? (
-          <MediaSection
-            config={config}
-            capturePercentsText={capturePercentsText}
-            aiApiKeyInput={aiApiKeyInput}
-            ffmpegAvailable={Boolean(versionInfo?.ffmpeg_available)}
-            onChange={setConfig}
-            onCapturePercentsChange={setCapturePercentsText}
-            onAiApiKeyChange={setAiApiKeyInput}
-          />
+          <>
+            <StorageSection
+              config={config}
+              status={status}
+              cd2TokenInput={secrets.cd2Token}
+              cookies115Input={secrets.cookies115}
+              onChange={setConfig}
+              onCd2TokenChange={(cd2Token) =>
+                setSecrets((s) => ({ ...s, cd2Token }))
+              }
+              onCookies115Change={(cookies115) =>
+                setSecrets((s) => ({ ...s, cookies115 }))
+              }
+              onPickDir={(key, label) => setPickerTarget({ key, label })}
+              onNavigate={onNavigate}
+            />
+            <Divider />
+            <ScrapeSection
+              config={config}
+              metatubeTokenInput={secrets.metatubeToken}
+              onChange={setConfig}
+              onTokenChange={(metatubeToken) =>
+                setSecrets((s) => ({ ...s, metatubeToken }))
+              }
+            />
+          </>
         ) : (
           renderConfigPlaceholder()
         );
@@ -302,10 +393,57 @@ export function SettingsPage({
         ) : (
           renderConfigPlaceholder()
         );
-      case 'appearance':
-        return <AppearanceSection controller={appearance} />;
-      case 'security':
-      case 'update':
+      case 'media':
+        return config ? (
+          <MediaSection
+            config={config}
+            capturePercentsText={capturePercentsText}
+            aiApiKeyInput={secrets.aiApiKey}
+            ffmpegAvailable={Boolean(versionInfo?.ffmpeg_available)}
+            onChange={setConfig}
+            onCapturePercentsChange={setCapturePercentsText}
+            onAiApiKeyChange={(aiApiKey) =>
+              setSecrets((s) => ({ ...s, aiApiKey }))
+            }
+          />
+        ) : (
+          renderConfigPlaceholder()
+        );
+      case 'notify':
+        return config ? (
+          <NotifySection
+            config={config}
+            telegramBotTokenInput={secrets.telegramBotToken}
+            barkKeyInput={secrets.barkKey}
+            webhookSecretInput={secrets.webhookSecret}
+            onChange={setConfig}
+            onTelegramBotTokenChange={(telegramBotToken) =>
+              setSecrets((s) => ({ ...s, telegramBotToken }))
+            }
+            onBarkKeyChange={(barkKey) =>
+              setSecrets((s) => ({ ...s, barkKey }))
+            }
+            onWebhookSecretChange={(webhookSecret) =>
+              setSecrets((s) => ({ ...s, webhookSecret }))
+            }
+          />
+        ) : (
+          renderConfigPlaceholder()
+        );
+      case 'emby':
+        return config ? (
+          <EmbySection
+            config={config}
+            embyApiKeyInput={secrets.embyApiKey}
+            onChange={setConfig}
+            onEmbyApiKeyChange={(embyApiKey) =>
+              setSecrets((s) => ({ ...s, embyApiKey }))
+            }
+          />
+        ) : (
+          renderConfigPlaceholder()
+        );
+      case 'system':
         return (
           <>
             <SecuritySection
@@ -313,95 +451,63 @@ export function SettingsPage({
               onRefreshAll={onRefreshAll}
             />
             <Divider />
-            <div ref={updateRef} style={{ scrollMarginTop: '5rem' }}>
-              <Block title="版本与更新">
-                <UpdateSettings
-                  versionInfo={versionInfo}
-                  updateCheck={updateCheck}
-                  liveUpdateState={liveUpdateState}
-                  checking={checkingUpdate}
-                  onCheck={onCheckUpdate}
-                  onRefreshVersion={onRefreshAll}
-                />
-              </Block>
-            </div>
+            <AppearanceSection controller={appearance} />
+            <Divider />
+            <Block
+              title="版本与更新"
+              hint={`${instanceLabel} · ${instanceVersion}${shortCommit ? ` · ${shortCommit}` : ''}`}
+              actions={
+                onNavigate ? (
+                  <Button
+                    size="sm"
+                    onClick={() => onNavigate('ops-backup')}
+                  >
+                    <Archive size={13} aria-hidden="true" />
+                    备份与配置迁移 →
+                  </Button>
+                ) : undefined
+              }
+            >
+              <UpdateSettings
+                versionInfo={versionInfo}
+                updateCheck={updateCheck}
+                liveUpdateState={liveUpdateState}
+                checking={checkingUpdate}
+                onCheck={onCheckUpdate}
+                onRefreshVersion={onRefreshAll}
+              />
+            </Block>
           </>
         );
     }
   };
 
-  const navKey: SettingsTab = activeTab === 'update' ? 'security' : activeTab;
-  const navLabel =
-    SETTINGS_NAV.find((item) => item.id === navKey)?.label ?? '设置';
-
   return (
     <div
-      className="stack"
+      className="stack settings-single"
       data-testid="settings-page"
       style={isDirty ? { paddingBottom: '4.75rem' } : undefined}
     >
       <PageHeader
-        title="设置"
+        title={meta.title}
+        meta={meta.subtitle}
         actions={
-          <Button
-            variant="primary"
-            loading={saving}
-            disabled={!config}
-            data-testid="settings-save-header"
-            onClick={() => void handleSaveConfig()}
-          >
-            <Save size={14} aria-hidden="true" />
-            保存设置
-          </Button>
+          meta.savesConfig ? (
+            <Button
+              variant="primary"
+              loading={saving}
+              disabled={!config}
+              data-testid="settings-save-header"
+              onClick={() => void handleSaveConfig()}
+            >
+              <Save size={14} aria-hidden="true" />
+              保存设置
+            </Button>
+          ) : undefined
         }
       />
 
-      <div className="settings">
-        <section className="panel">
-          <nav
-            className="panel-body"
-            aria-label="设置导航"
-            role="tablist"
-            aria-orientation="vertical"
-            style={{ padding: '0.75rem', gap: '0.125rem' }}
-          >
-            {SETTINGS_NAV.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                id={`settings-tab-${item.id}`}
-                aria-selected={navKey === item.id}
-                aria-controls={`settings-panel-${item.id}`}
-                className={`nav-item${navKey === item.id ? ' active' : ''}`}
-                onClick={() => setActiveTab(item.id)}
-              >
-                <span className="nav-text">{item.label}</span>
-                {navDots[item.id] ? (
-                  <span className="nav-dot" aria-label="待处理" />
-                ) : null}
-              </button>
-            ))}
-            <div
-              className="t-meta mono trunc"
-              style={{ padding: '0.75rem 0.875rem 0.25rem', borderTop: '1px solid var(--line-soft)', marginTop: '0.5rem' }}
-              title={instanceLabel}
-            >
-              {instanceLabel} · {instanceVersion}
-              {shortCommit ? ` · ${shortCommit}` : ''}
-            </div>
-          </nav>
-        </section>
-
-        <div
-          role="tabpanel"
-          id={`settings-panel-${navKey}`}
-          aria-labelledby={`settings-tab-${navKey}`}
-          style={{ minWidth: 0 }}
-        >
-          <Panel title={navLabel}>{renderSection(activeTab)}</Panel>
-        </div>
-      </div>
+      <Panel>{renderSection()}</Panel>
 
       {isDirty ? (
         <div className="kk-dirty-bar" role="region" aria-label="未保存更改">

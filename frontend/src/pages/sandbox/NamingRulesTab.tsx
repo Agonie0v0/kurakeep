@@ -21,7 +21,7 @@ import {
 import { useToast } from '../../components/Toast';
 import { Button, ConfirmDialog, Panel, Skeleton } from '../../components/ui';
 import { api } from '../../lib/api';
-import type { JavConfig, WordsConfig } from '../../types/api';
+import type { JavConfig, NavPage, WordsConfig } from '../../types/api';
 
 const TEMPLATE_TOKENS = [
   ['{actor}', '主演员'],
@@ -85,7 +85,9 @@ const TOGGLE_FIELDS = [
   ['keep_subtitles', '保留字幕 (.srt/.ass)'],
 ] as const;
 
-const WORD_LISTS: ReadonlyArray<{ key: keyof WordsConfig; title: string }> = [
+type WordArrayKey = 'ad_words' | 'tech_tokens' | 'bracket_hints';
+
+const WORD_LISTS: ReadonlyArray<{ key: WordArrayKey; title: string }> = [
   { key: 'ad_words', title: '广告引流词' },
   { key: 'tech_tokens', title: '技术规格词' },
   { key: 'bracket_hints', title: '括号丢弃词' },
@@ -149,28 +151,44 @@ function renderPreview(
 }
 
 
-function useNamingRules(): NamingRulesController {
+function useNamingRules(onWordsDraftChange?: (words: WordsConfig) => void): NamingRulesController {
   const toast = useToast();
   const [loading, setLoading] = useState(true);
   const [jav, setJav] = useState<JavConfig | null>(null);
-  const [words, setWords] = useState<WordsConfig | null>(null);
+  const [words, setWordsState] = useState<WordsConfig | null>(null);
   const [activeField, setActiveField] = useState<'dir' | 'file'>('dir');
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+
+  const setWords = useCallback(
+    (next: WordsConfig) => {
+      setWordsState(next);
+      onWordsDraftChange?.(next);
+    },
+    [onWordsDraftChange],
+  );
 
   const loadRulesAndWords = useCallback(async () => {
     setLoading(true);
     try {
       const [cfg, w] = await Promise.all([api.getConfig(), api.getWords()]);
       setJav(cfg.jav);
-      setWords(w);
+      const merged: WordsConfig = {
+        ad_words: w.ad_words ?? [],
+        bracket_hints: w.bracket_hints ?? [],
+        tech_tokens: w.tech_tokens ?? [],
+        normalize_simplified: w.normalize_simplified ?? cfg.words?.normalize_simplified ?? false,
+        blocked_sources: w.blocked_sources ?? cfg.words?.blocked_sources ?? [],
+      };
+      setWordsState(merged);
+      onWordsDraftChange?.(merged);
     } catch (err) {
       toast.error('加载规则失败', err instanceof Error ? err.message : undefined);
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [onWordsDraftChange, toast]);
 
   useEffect(() => {
     void loadRulesAndWords();
@@ -473,12 +491,15 @@ function WordsLibraryPanel({
   busy = false,
   onChangeWords,
   onOpenReset,
+  onNavigate,
 }: {
   words: WordsConfig;
   busy?: boolean;
   onChangeWords: (next: WordsConfig) => void;
   onOpenReset: () => void;
+  onNavigate?: (page: NavPage) => void;
 }) {
+  const blockedSources = words.blocked_sources ?? [];
   return (
     <Panel
       title="国产去广告词库"
@@ -489,22 +510,81 @@ function WordsLibraryPanel({
         </button>
       }
     >
+      <div className="set-row" style={{ paddingTop: 0 }}>
+        <div style={{ minWidth: 0 }}>
+          <div className="t-item">繁→简前置规范化</div>
+          <div className="t-meta">在三词表清洗前先将繁体字转为简体，确保繁体广告词命中现有简体词表</div>
+        </div>
+        <button
+          type="button"
+          className="switch"
+          role="switch"
+          aria-checked={Boolean(words.normalize_simplified)}
+          aria-label="繁转简前置规范化"
+          onClick={() =>
+            onChangeWords({
+              ...words,
+              normalize_simplified: !words.normalize_simplified,
+            })
+          }
+        >
+          <i />
+        </button>
+      </div>
+
       <div className="stack-sm" data-testid="words-editors">
         {WORD_LISTS.map(({ key, title }) => (
           <WordListEditor
             key={key}
             title={title}
-            items={words[key]}
+            items={words[key] ?? []}
             onChange={(next) => onChangeWords({ ...words, [key]: next })}
           />
         ))}
+      </div>
+
+      <div className="kv" style={{ gap: '0.5rem' }}>
+        <div className="opt-row">
+          <span className="t-label">来源黑名单预览 ({blockedSources.length})</span>
+          {onNavigate ? (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => onNavigate('inbox-blacklist')}
+            >
+              管理来源黑名单 →
+            </button>
+          ) : null}
+        </div>
+        {blockedSources.length === 0 ? (
+          <span className="t-meta">暂无拉黑来源</span>
+        ) : (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
+            {blockedSources.slice(0, 12).map((src) => (
+              <span key={src} className="badge b-danger mono">
+                {src}
+              </span>
+            ))}
+            {blockedSources.length > 12 ? (
+              <span className="badge">+{blockedSources.length - 12}</span>
+            ) : null}
+          </div>
+        )}
       </div>
     </Panel>
   );
 }
 
-export function NamingRulesTab() {
-  const rules = useNamingRules();
+export interface NamingRulesTabProps {
+  onWordsDraftChange?: (words: WordsConfig) => void;
+  onNavigate?: (page: NavPage) => void;
+}
+
+export function NamingRulesTab({
+  onWordsDraftChange,
+  onNavigate,
+}: NamingRulesTabProps = {}) {
+  const rules = useNamingRules(onWordsDraftChange);
 
   if (rules.loading || !rules.jav || !rules.words) {
     return (
@@ -538,6 +618,7 @@ export function NamingRulesTab() {
             busy={rules.saving || rules.resetting}
             onChangeWords={rules.setWords}
             onOpenReset={() => rules.setConfirmResetOpen(true)}
+            onNavigate={onNavigate}
           />
         </div>
       </div>
@@ -551,6 +632,11 @@ export function NamingRulesTab() {
           flexWrap: 'wrap',
         }}
       >
+        {onNavigate ? (
+          <Button variant="secondary" onClick={() => onNavigate('rules-replay')}>
+            保存前回放验证 →
+          </Button>
+        ) : null}
         <Button variant="secondary" disabled={rules.saving} onClick={() => void rules.loadRulesAndWords()}>
           <RotateCcw size={14} aria-hidden="true" />
           放弃修改

@@ -6,12 +6,14 @@ import type {
 } from '../../types/api';
 
 export type InboxTab = 'browse' | 'queue';
+export type InboxSubRoute = 'browse' | 'queue' | 'blacklist';
 export type RouteFilter = 'all' | 'mixed' | 'jav' | 'cn';
 export type TypeFilter = 'all' | 'jav' | 'cn';
 export type QueueStatusFilter = 'pending' | 'approved' | 'dismissed' | 'all';
 
 export interface DraftEdit {
   number: string;
+  title: string;
   type: 'jav' | 'cn';
 }
 
@@ -52,6 +54,16 @@ export function routeBadgeVariant(routeHint: string): 'coral' | 'brand' | 'neutr
   return 'neutral';
 }
 
+function defaultCnTitleFromReview(item: ReviewItem): string {
+  if (item.manual_title?.trim()) return item.manual_title.trim();
+  const dir = (item.preview_target_dir || '').replace(/[\\/]+$/, '');
+  if (dir) {
+    const seg = dir.split(/[\\/]/).filter(Boolean).pop();
+    if (seg) return seg;
+  }
+  return item.source_name.replace(/\.[^.]+$/, '').trim();
+}
+
 export function getDraftForReview(
   drafts: Record<number, DraftEdit>,
   item: ReviewItem,
@@ -59,9 +71,11 @@ export function getDraftForReview(
   const existing = drafts[item.id];
   if (existing) return existing;
   const rawType = (item.manual_type || item.detected_type || 'jav').toLowerCase();
+  const type: 'jav' | 'cn' = rawType === 'cn' ? 'cn' : 'jav';
   return {
     number: (item.manual_number || item.detected_number || '').trim(),
-    type: rawType === 'cn' ? 'cn' : 'jav',
+    title: type === 'cn' ? defaultCnTitleFromReview(item) : (item.manual_title || '').trim(),
+    type,
   };
 }
 
