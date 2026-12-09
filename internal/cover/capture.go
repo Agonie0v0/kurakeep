@@ -3,6 +3,7 @@ package cover
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -16,6 +17,31 @@ import (
 
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
+
+// MediaProbeInfo holds video stream dimensions, codec, bitrate, and duration probed by ffprobe.
+type MediaProbeInfo struct {
+	Width    int     `json:"width,omitempty"`
+	Height   int     `json:"height,omitempty"`
+	Codec    string  `json:"codec,omitempty"`
+	Bitrate  int64   `json:"bitrate,omitempty"`
+	Duration float64 `json:"duration,omitempty"`
+}
+
+// CaptureResult holds the best captured cover frame together with probe metadata and anti-fake findings.
+type CaptureResult struct {
+	Image         image.Image     `json:"-"`
+	Timestamp     float64         `json:"timestamp"`
+	Probe         *MediaProbeInfo `json:"probe,omitempty"`
+	SuspectReason string          `json:"suspect_reason,omitempty"`
+	FrameCount    int             `json:"frame_count"`
+}
+
+type capturedFrame struct {
+	img   image.Image
+	ts    float64
+	score float64
+	dhash uint64
+}
 
 const (
 	defaultProbeTimeout   = 15 * time.Second
@@ -179,19 +205,129 @@ func (c *Capturer) CaptureAt(ctx context.Context, src *storage.DownloadSource, s
 	return img, nil
 }
 
+// ProbeMediaInfo probes video resolution, codec, bitrate, and duration in a single ffprobe JSON call.
+func (c *Capturer) ProbeMediaInfo(ctx context.Context, src *storage.DownloadSource) (*MediaProbeInfo, error) {
+	if src == nil {
+		return nil, errors.New("视频源为空")
+	}
+	if !c.ffprobeAvailable() {
+		return nil, errors.New("系统未安装 ffmpeg/ffprobe")
+	}
+	target := sourceTarget(src)
+	if target == "" {
+		return nil, errors.New("缺少视频文件路径或直链")
+	}
+
+	timeout := c.ProbeTimeout
+	if timeout <= 0 {
+		timeout = defaultProbeTimeout
+	}
+	pctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	var args []string
+	args = append(args, "-v", "error")
+	if src.LocalPath == "" {
+		args = append(args, buildHTTPHeaderArgs(src.Headers)...)
+	}
+	args = append(args,
+		"-select_streams", "v:0",
+		"-show_entries", "stream=width,height,codec_name:format=duration,bit_rate",
+		"-of", "json",
+		target,
+	)
+
+	cmd := exec.CommandContext(pctx, c.ffprobeBin(), args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("ffprobe 探测媒体信息失败: %w (%s)", err, trimCmdErr(stderr.Bytes()))
+	}
+
+	var parsed struct {
+		Streams []struct {
+			Width     int    `json:"width"`
+			Height    int    `json:"height"`
+			CodecName string `json:"codec_name"`
+			BitRate   string `json:"bit_rate"`
+			Duration  string `json:"duration"`
+		} `json:"streams"`
+		Format struct {
+			Duration string `json:"duration"`
+			BitRate  string `json:"bit_rate"`
+		} `json:"format"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &parsed); err != nil {
+		return nil, fmt.Errorf("解析 ffprobe JSON 失败: %w", err)
+	}
+
+	info := &MediaProbeInfo{}
+	if len(parsed.Streams) > 0 {
+		st := parsed.Streams[0]
+		info.Width = st.Width
+		info.Height = st.Height
+		info.Codec = strings.ToLower(strings.TrimSpace(st.CodecName))
+		if br, err := strconv.ParseInt(strings.TrimSpace(st.BitRate), 10, 64); err == nil && br > 0 {
+			info.Bitrate = br
+		}
+		if d, err := strconv.ParseFloat(strings.TrimSpace(st.Duration), 64); err == nil && d > 0 {
+			info.Duration = d
+		}
+	}
+	if d, err := strconv.ParseFloat(strings.TrimSpace(parsed.Format.Duration), 64); err == nil && d > 0 {
+		info.Duration = d
+	}
+	if br, err := strconv.ParseInt(strings.TrimSpace(parsed.Format.BitRate), 10, 64); err == nil && br > 0 {
+		info.Bitrate = br
+	}
+	if info.Duration <= 0 && src.Duration > 0 {
+		info.Duration = src.Duration
+	}
+
+	if info.Width <= 0 && info.Height <= 0 && info.Codec == "" && info.Duration <= 0 && info.Bitrate <= 0 {
+		return nil, errors.New("ffprobe 未返回有效媒体流信息")
+	}
+	return info, nil
+}
+
 // CaptureBest probes duration (when possible), captures candidate frames at configured percents,
 // and returns the frame with the highest visual score alongside the chosen timestamp.
 func (c *Capturer) CaptureBest(ctx context.Context, src *storage.DownloadSource, percents []int) (image.Image, float64, error) {
+	res, err := c.CaptureBestDetailed(ctx, src, percents, false)
+	if err != nil {
+		return nil, 0, err
+	}
+	if res == nil || res.Image == nil {
+		return nil, 0, errors.New("未能抽取到有效视频帧")
+	}
+	return res.Image, res.Timestamp, nil
+}
+
+// CaptureBestDetailed probes media info once, captures frames at configured percents, picks the
+// highest-scoring frame, and optionally runs 3-frame dHash / flatness anti-fake analysis with
+// zero extra stream pulls.
+func (c *Capturer) CaptureBestDetailed(ctx context.Context, src *storage.DownloadSource, percents []int, checkAntiFake bool) (*CaptureResult, error) {
 	if !c.Available() {
-		return nil, 0, errors.New("系统未安装 ffmpeg，无法抽帧")
+		return nil, errors.New("系统未安装 ffmpeg，无法抽帧")
+	}
+	if src == nil {
+		return nil, errors.New("视频源为空")
 	}
 	if len(percents) == 0 {
 		percents = []int{15, 30, 50}
 	}
 
-	dur, durErr := c.ProbeDuration(ctx, src)
+	probe, probeErr := c.ProbeMediaInfo(ctx, src)
+	var dur float64
+	if probeErr == nil && probe != nil && probe.Duration > 0 {
+		dur = probe.Duration
+	} else if src.Duration > 0 {
+		dur = src.Duration
+	}
+
 	var timestamps []float64
-	if durErr == nil && dur >= 2.0 {
+	if dur >= 2.0 {
 		for _, pct := range percents {
 			ts := dur * float64(pct) / 100.0
 			if ts < 0.5 {
@@ -207,6 +343,7 @@ func (c *Capturer) CaptureBest(ctx context.Context, src *storage.DownloadSource,
 	}
 
 	var (
+		frames    []capturedFrame
 		bestImg   image.Image
 		bestTs    float64
 		bestScore = -1e18
@@ -214,7 +351,7 @@ func (c *Capturer) CaptureBest(ctx context.Context, src *storage.DownloadSource,
 	)
 	for _, ts := range timestamps {
 		if ctx.Err() != nil {
-			return nil, 0, ctx.Err()
+			return nil, ctx.Err()
 		}
 		img, err := c.CaptureAt(ctx, src, ts)
 		if err != nil {
@@ -222,19 +359,86 @@ func (c *Capturer) CaptureBest(ctx context.Context, src *storage.DownloadSource,
 			continue
 		}
 		score := ScoreFrame(img)
+		var hash uint64
+		if checkAntiFake {
+			hash = ComputeDHash(img)
+		}
+		frames = append(frames, capturedFrame{
+			img:   img,
+			ts:    ts,
+			score: score,
+			dhash: hash,
+		})
 		if bestImg == nil || score > bestScore {
 			bestImg = img
 			bestTs = ts
 			bestScore = score
 		}
 	}
-	if bestImg == nil {
-		if lastErr != nil {
-			return nil, 0, lastErr
+
+	if len(frames) == 0 {
+		const decodeReason = "视频无法解码或文件损坏"
+		res := &CaptureResult{
+			Probe:         probe,
+			SuspectReason: decodeReason,
+			FrameCount:    0,
 		}
-		return nil, 0, errors.New("未能抽取到有效视频帧")
+		if lastErr != nil {
+			return res, fmt.Errorf("%s: %w", decodeReason, lastErr)
+		}
+		return res, errors.New(decodeReason)
 	}
-	return bestImg, bestTs, nil
+
+	res := &CaptureResult{
+		Image:      bestImg,
+		Timestamp:  bestTs,
+		Probe:      probe,
+		FrameCount: len(frames),
+	}
+	if checkAntiFake {
+		res.SuspectReason = evaluateAntiFakeFrames(frames)
+	}
+	return res, nil
+}
+
+func evaluateAntiFakeFrames(frames []capturedFrame) string {
+	if len(frames) == 0 {
+		return "视频无法解码或文件损坏"
+	}
+
+	allFlat := true
+	for _, f := range frames {
+		if f.score >= -900 {
+			allFlat = false
+			break
+		}
+	}
+	if allFlat {
+		return "画面全程纯黑/纯白或无有效内容"
+	}
+
+	if len(frames) >= 2 {
+		maxDist := 0
+		for i := 0; i < len(frames); i++ {
+			for j := i + 1; j < len(frames); j++ {
+				if d := HammingDistance(frames[i].dhash, frames[j].dhash); d > maxDist {
+					maxDist = d
+				}
+			}
+		}
+		if maxDist <= 3 {
+			return "抽帧画面全程静止，疑似静态广告/假片"
+		}
+	}
+	return ""
+}
+
+func (c *Capturer) ffprobeAvailable() bool {
+	if c == nil {
+		return false
+	}
+	_, err := exec.LookPath(c.ffprobeBin())
+	return err == nil
 }
 
 func (c *Capturer) ffmpegBin() string {
