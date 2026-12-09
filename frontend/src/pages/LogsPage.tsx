@@ -1,14 +1,31 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity, ArrowDown, BarChart3, Download, History as HistoryIcon,
-  Pause, Play, RefreshCw, ScrollText, Search, Square, TestTube2,
+  ArrowDown,
+  Download,
+  Pause,
+  Play,
+  RefreshCw,
+  Search,
+  Square,
+  Stethoscope,
+  TestTube2,
+  X,
 } from 'lucide-react';
 import { useToast } from '../components/Toast';
-import { Badge, Button, EmptyState, IconChip, Skeleton } from '../components/ui';
-import { useMediaQuery } from '../hooks/useMediaQuery';
+import { PageHeader, Panel, Segmented, Skeleton } from '../components/ui';
 import { api } from '../lib/api';
-import { formatDuration, formatShortTime, formatTimestamp, phaseLabel } from '../lib/format';
-import type { DashboardResponse, LogEntry, RunRecord, SystemStatus } from '../types/api';
+import {
+  formatDuration,
+  formatShortTime,
+  formatTimestamp,
+  phaseLabel,
+} from '../lib/format';
+import type {
+  DiagnosticsResult,
+  LogEntry,
+  RunRecord,
+  SystemStatus,
+} from '../types/api';
 
 export type LogsTab = 'live' | 'runs';
 
@@ -21,62 +38,162 @@ export interface LogsPageProps {
   initialTab?: LogsTab;
 }
 
-const LOG_TABS = [['live', '实时日志', ScrollText], ['runs', '任务批次', HistoryIcon]] as const;
 const LEVEL_OPTIONS = [
-  ['all', '全部级别'], ['problems', '错误与警告'],
-  ['ERROR', 'ERROR'], ['WARN', 'WARN'], ['INFO', 'INFO'], ['DEBUG', 'DEBUG'],
+  { value: 'all', label: '全部' },
+  { value: 'ERROR', label: 'ERROR' },
+  { value: 'WARN', label: 'WARN' },
+  { value: 'INFO', label: 'INFO' },
+  { value: 'DEBUG', label: 'DEBUG' },
 ] as const;
-const LEVEL_BUCKETS = ['ERROR', 'WARN', 'INFO', 'DEBUG'] as const;
-type LevelBucket = (typeof LEVEL_BUCKETS)[number];
+
 const RUN_STATUS_META: Record<string, [string, string]> = {
-  completed: ['已完成', 'is-ok'], success: ['已完成', 'is-ok'],
-  running: ['运行中', 'is-running'], cancelled: ['已中止', 'is-warn'],
-  failed: ['异常终止', 'is-error'], error: ['异常终止', 'is-error'],
+  completed: ['已完成', 'b-ok'],
+  success: ['已完成', 'b-ok'],
+  running: ['运行中', 'b-accent'],
+  cancelled: ['已中止', 'b-warn'],
+  failed: ['异常终止', 'b-danger'],
+  error: ['异常终止', 'b-danger'],
 };
+
+const LOG_COLS = '5rem 4rem 5.5rem 3.25rem max-content';
 
 const normLvl = (raw: string) => {
   const u = (raw || 'INFO').toUpperCase();
   return u === 'WARNING' ? 'WARN' : u;
 };
 
-const lvlBadge = (lvl: string): 'danger' | 'warn' | 'brand' | 'neutral' =>
-  lvl === 'ERROR' ? 'danger' : lvl === 'WARN' ? 'warn' : lvl === 'INFO' ? 'brand' : 'neutral';
+const lvlClass = (lvl: string) =>
+  lvl === 'ERROR'
+    ? 'b-danger'
+    : lvl === 'WARN'
+      ? 'b-warn'
+      : lvl === 'INFO'
+        ? 'b-accent'
+        : '';
 
-const lvlEntryClass = (lvl: string): string =>
-  lvl === 'ERROR' ? 'is-error' : lvl === 'WARN' ? 'is-warn' : lvl === 'INFO' ? 'is-info' : 'is-debug';
+interface Probe {
+  key: string;
+  label: string;
+  badge: string;
+  tone: string;
+  meta: string;
+}
 
-const lvlFillClass = (lvl: LevelBucket): string =>
-  lvl === 'ERROR' ? 'is-error' : lvl === 'WARN' ? 'is-warn' : lvl === 'DEBUG' ? 'is-debug' : '';
+const ms = (n: number | undefined) => (n && n > 0 ? `${n} ms` : '');
+const join = (...parts: Array<string | undefined>) =>
+  parts.filter(Boolean).join(' · ');
+
+function buildProbes(d: DiagnosticsResult): Probe[] {
+  const aiBadge = !d.ai.enabled
+    ? { badge: '未启用', tone: '' }
+    : d.ai.configured
+      ? { badge: '就绪', tone: 'b-ok' }
+      : { badge: '未配置', tone: 'b-warn' };
+  return [
+    {
+      key: 'storage',
+      label: `存储后端${d.storage.backend ? ` ${d.storage.backend.toUpperCase()}` : ''}`,
+      badge: d.storage.ok ? '在线' : '异常',
+      tone: d.storage.ok ? 'b-ok' : 'b-danger',
+      meta: join(ms(d.storage.latency_ms), d.storage.message),
+    },
+    {
+      key: 'mt-internal',
+      label: 'MetaTube 内网',
+      badge: d.metatube_service.ok ? '在线' : '异常',
+      tone: d.metatube_service.ok ? 'b-ok' : 'b-danger',
+      meta: join(
+        d.metatube_service.ok ? `${d.metatube_service.providers_count} 个影片源` : '',
+        ms(d.metatube_service.latency_ms),
+        d.metatube_service.message,
+      ),
+    },
+    {
+      key: 'mt-external',
+      label: 'MetaTube 外网',
+      badge: d.metatube_scrape.ok ? '在线' : '异常',
+      tone: d.metatube_scrape.ok ? 'b-ok' : 'b-danger',
+      meta: join(
+        d.metatube_scrape.provider,
+        ms(d.metatube_scrape.latency_ms),
+        d.metatube_scrape.message,
+      ),
+    },
+    {
+      key: 'ffmpeg',
+      label: 'FFmpeg',
+      badge: d.ffmpeg.ok ? '就绪' : '不可用',
+      tone: d.ffmpeg.ok ? 'b-ok' : 'b-danger',
+      meta: d.ffmpeg.message,
+    },
+    {
+      key: 'ai',
+      label: 'AI 助手',
+      ...aiBadge,
+      meta: join(d.ai.model, d.ai.message),
+    },
+  ];
+}
+
+const PROBE_LABELS = [
+  '存储后端',
+  'MetaTube 内网',
+  'MetaTube 外网',
+  'FFmpeg',
+  'AI 助手',
+];
 
 export function LogsPage({
-  liveLogs, status, sseConnected, onCancelRun, onTriggerRun, initialTab = 'live',
+  liveLogs,
+  status,
+  sseConnected,
+  onCancelRun,
+  onTriggerRun,
+  initialTab = 'live',
 }: LogsPageProps) {
   const toast = useToast();
-  const isWideSplit = useMediaQuery('(min-width: 1280px)');
-  const [activeTab, setActiveTab] = useState<LogsTab>(initialTab);
-  const [dash, setDash] = useState<DashboardResponse | null>(null);
-  const [runBusy, setRunBusy] = useState<'dry' | 'live' | 'cancel' | null>(null);
+  const [diag, setDiag] = useState<DiagnosticsResult | null>(null);
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [diagFailed, setDiagFailed] = useState(false);
+  const [runBusy, setRunBusy] = useState<'dry' | 'cancel' | null>(null);
   const [historyLogs, setHistoryLogs] = useState<LogEntry[]>([]);
   const [logsLoading, setLogsLoading] = useState(true);
   const [logsError, setLogsError] = useState('');
   const [live, setLive] = useState(true);
   const [pausedSnapshot, setPausedSnapshot] = useState<LogEntry[] | null>(null);
   const [follow, setFollow] = useState(true);
-  const [levelFilter, setLevelFilter] = useState('all');
+  const [levelFilter, setLevelFilter] = useState<string>('all');
   const [moduleFilter, setModuleFilter] = useState('all');
   const [query, setQuery] = useState('');
+  const [runFilter, setRunFilter] = useState<number | null>(null);
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [runsLoading, setRunsLoading] = useState(true);
   const listRef = useRef<HTMLOListElement>(null);
+  const runsPanelRef = useRef<HTMLDivElement>(null);
+  const diagAutoRan = useRef(false);
 
-  useEffect(() => { setActiveTab(initialTab); }, [initialTab]);
+  const runDiagnostics = useCallback(async () => {
+    setDiagLoading(true);
+    setDiagFailed(false);
+    try {
+      setDiag(await api.runDiagnostics());
+    } catch (err) {
+      setDiagFailed(true);
+      toast.error('体检失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setDiagLoading(false);
+    }
+  }, [toast]);
 
-  const loadDashboard = useCallback(async () => {
-    try { setDash(await api.getDashboard()); } catch { /* ignore */ }
-  }, []);
+  useEffect(() => {
+    if (diagAutoRan.current) return;
+    diagAutoRan.current = true;
+    void runDiagnostics();
+  }, [runDiagnostics]);
 
   const loadHistoryLogs = useCallback(async () => {
-    setLogsLoading(true); setLogsError('');
+    setLogsLoading(true);
+    setLogsError('');
     try {
       const res = await api.getLogs({ limit: 300 });
       setHistoryLogs(Array.isArray(res.items) ? res.items : []);
@@ -101,93 +218,96 @@ export function LogsPage({
     }
   }, [toast]);
 
-  useEffect(() => { void Promise.all([loadDashboard(), loadHistoryLogs(), loadRuns()]); }, [loadDashboard, loadHistoryLogs, loadRuns]);
   useEffect(() => {
-    if (status && !status.running && status.last_run_at) void Promise.all([loadDashboard(), loadRuns()]);
-  }, [status?.running, status?.last_run_at, loadDashboard, loadRuns]);
+    void Promise.all([loadHistoryLogs(), loadRuns()]);
+  }, [loadHistoryLogs, loadRuns]);
+
+  useEffect(() => {
+    if (status && !status.running && status.last_run_at) void loadRuns();
+  }, [status?.running, status?.last_run_at, loadRuns]);
+
+  // LogsTab = 'runs'：聚焦批次面板
+  useEffect(() => {
+    if (initialTab === 'runs') {
+      runsPanelRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
+  }, [initialTab]);
 
   const mergedLogs = useMemo(() => {
     const byKey = new Map<string, LogEntry>();
     for (const item of [...historyLogs, ...liveLogs]) {
-      byKey.set(item.id > 0 ? `id:${item.id}` : `${item.ts}-${item.module}-${item.message}`, item);
+      byKey.set(
+        item.id > 0 ? `id:${item.id}` : `${item.ts}-${item.module}-${item.message}`,
+        item,
+      );
     }
-    return Array.from(byKey.values()).sort((a, b) => (a.id > 0 && b.id > 0 ? a.id - b.id : 0)).slice(-800);
+    return Array.from(byKey.values())
+      .sort((a, b) => (a.id > 0 && b.id > 0 ? a.id - b.id : 0))
+      .slice(-800);
   }, [historyLogs, liveLogs]);
 
   const displayedSource = live ? mergedLogs : (pausedSnapshot ?? mergedLogs);
+
   const modules = useMemo(() => {
     const set = new Set<string>();
-    for (const entry of displayedSource) if (entry.module?.trim()) set.add(entry.module.trim());
+    for (const entry of displayedSource) {
+      if (entry.module?.trim()) set.add(entry.module.trim());
+    }
     return Array.from(set).sort();
   }, [displayedSource]);
 
-  const logStats = useMemo(() => {
-    const levels: Record<LevelBucket, number> = {
-      ERROR: 0,
-      WARN: 0,
-      INFO: 0,
-      DEBUG: 0,
-    };
-    const moduleCounts = new Map<string, number>();
-    for (const entry of displayedSource) {
-      const lvl = normLvl(entry.level);
-      if (lvl === 'ERROR' || lvl === 'WARN' || lvl === 'INFO' || lvl === 'DEBUG') {
-        levels[lvl] += 1;
-      }
-      const mod = (entry.module || 'core').trim() || 'core';
-      moduleCounts.set(mod, (moduleCounts.get(mod) ?? 0) + 1);
-    }
-    const topModules = Array.from(moduleCounts.entries())
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .slice(0, 6);
-    return {
-      total: displayedSource.length,
-      levels,
-      topModules,
-    };
-  }, [displayedSource]);
-
-  const hasActiveFilter =
-    levelFilter !== 'all' || moduleFilter !== 'all' || query.trim() !== '';
-
   const needle = query.trim().toLowerCase();
+  const hasActiveFilter =
+    levelFilter !== 'all' ||
+    moduleFilter !== 'all' ||
+    runFilter !== null ||
+    needle !== '';
+
   const filteredLogs = useMemo(
-    () => displayedSource.filter((entry) => {
-      const lvl = normLvl(entry.level);
-      if (levelFilter === 'problems' && lvl !== 'ERROR' && lvl !== 'WARN') return false;
-      if (levelFilter !== 'all' && levelFilter !== 'problems' && lvl !== levelFilter) return false;
-      const mod = (entry.module || 'core').trim();
-      if (moduleFilter !== 'all' && mod !== moduleFilter) return false;
-      if (!needle) return true;
-      return `${formatShortTime(entry.ts)} ${lvl} ${mod} ${entry.run_id || ''} ${entry.message}`.toLowerCase().includes(needle);
-    }),
-    [displayedSource, levelFilter, moduleFilter, needle],
+    () =>
+      displayedSource.filter((entry) => {
+        const lvl = normLvl(entry.level);
+        if (levelFilter !== 'all' && lvl !== levelFilter) return false;
+        const mod = (entry.module || 'core').trim();
+        if (moduleFilter !== 'all' && mod !== moduleFilter) return false;
+        if (runFilter !== null && entry.run_id !== runFilter) return false;
+        if (!needle) return true;
+        return `${formatShortTime(entry.ts)} ${lvl} ${mod} ${entry.run_id || ''} ${entry.message}`
+          .toLowerCase()
+          .includes(needle);
+      }),
+    [displayedSource, levelFilter, moduleFilter, runFilter, needle],
   );
 
   const lastEntryId = filteredLogs.at(-1)?.id;
   useEffect(() => {
-    if ((isWideSplit || activeTab === 'live') && follow && listRef.current) {
+    if (follow && listRef.current) {
       listRef.current.scrollTop = listRef.current.scrollHeight;
     }
-  }, [isWideSplit, activeTab, lastEntryId, filteredLogs.length, follow]);
+  }, [lastEntryId, filteredLogs.length, follow]);
 
   function exportLogs() {
     const text = filteredLogs
-      .map((e) => `[${formatTimestamp(e.ts)}] [${normLvl(e.level)}] [${e.module || 'core'}]${e.run_id ? ` [#${e.run_id}]` : ''} ${e.message}`)
+      .map(
+        (e) =>
+          `[${formatTimestamp(e.ts)}] [${normLvl(e.level)}] [${e.module || 'core'}]${e.run_id ? ` [#${e.run_id}]` : ''} ${e.message}`,
+      )
       .join('\n');
     const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
     const link = document.createElement('a');
-    link.href = url; link.download = `kurakeep-${new Date().toISOString().replace(/[:.]/g, '-')}.log`; link.click();
+    link.href = url;
+    link.download = `kurakeep-${new Date().toISOString().replace(/[:.]/g, '-')}.log`;
+    link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  const handleTrigger = async (dryRun: boolean) => {
-    setRunBusy(dryRun ? 'dry' : 'live');
+  const handleDryRun = async () => {
+    setRunBusy('dry');
     try {
-      if (onTriggerRun) await onTriggerRun(dryRun);
+      if (onTriggerRun) await onTriggerRun(true);
       else {
-        const res = await api.triggerRun(dryRun);
-        toast.success(dryRun ? `已启动干跑 #${res.run_id}` : `已启动正式整理 #${res.run_id}`);
+        const res = await api.triggerRun(true);
+        toast.success(`已启动干跑 #${res.run_id}`);
       }
     } catch (err) {
       toast.error('触发运行失败', err instanceof Error ? err.message : undefined);
@@ -196,344 +316,389 @@ export function LogsPage({
     }
   };
 
-  const eff = status ?? dash?.status ?? null;
-  const isRunning = Boolean(eff?.running);
-  const engineDot = isRunning ? 'is-running' : eff?.last_error ? 'is-error' : eff?.configured ? 'is-ok' : 'is-warn';
-  const engineTone = isRunning ? 'brand' : eff?.last_error ? 'coral' : eff?.configured ? 'ok' : 'warn';
-  const engineText = isRunning
-    ? `运行中 · ${phaseLabel(eff?.phase ?? '')}${eff && eff.total > 0 ? ` ${eff.processed}/${eff.total}` : ''}`
-    : eff?.last_error ? '最近执行异常' : eff?.configured ? '就绪' : '待配置';
-  const storageDot = dash?.storage_ok ? 'is-ok' : eff?.configured ? 'is-warn' : '';
-  const mtDot = !eff?.metatube_enabled ? '' : dash?.metatube_ok ? 'is-ok' : 'is-error';
-  const progressPct = eff && eff.total > 0 ? Math.min(100, Math.round((eff.processed / eff.total) * 100)) : 0;
-  const opsPct = eff && eff.max_ops > 0 ? Math.min(100, Math.round((eff.ops_used / eff.max_ops) * 100)) : 0;
-  const meterPct = isRunning ? progressPct : opsPct;
+  const isRunning = Boolean(status?.running);
+  const progressPct =
+    status && status.total > 0
+      ? Math.min(100, Math.round((status.processed / status.total) * 100))
+      : 0;
 
-  const liveFilterControls = (
-    <>
-      <select aria-label="日志级别" className="kk-select" value={levelFilter} onChange={(e) => setLevelFilter(e.target.value)}>
-        {LEVEL_OPTIONS.map(([val, lbl]) => <option key={val} value={val}>{lbl}</option>)}
-      </select>
-      <select aria-label="日志模块" className="kk-select" value={moduleFilter} onChange={(e) => setModuleFilter(e.target.value)}>
-        <option value="all">全部模块</option>
-        {modules.map((mod) => <option key={mod} value={mod}>{mod}</option>)}
-      </select>
-      <div className="kk-search">
-        <Search aria-hidden="true" />
-        <input aria-label="搜索日志" placeholder="搜索模块、批次或内容…" value={query} onChange={(e) => setQuery(e.target.value)} />
-      </div>
-    </>
-  );
+  const probes = diag ? buildProbes(diag) : null;
 
-  const liveActionControls = (
-    <>
-      <span className="kk-health-chip tabular-nums" role="status">
-        <span className={`kk-health-dot ${!sseConnected ? 'is-error' : live ? 'is-ok' : 'is-warn'}`} aria-hidden="true" />{displayedSource.length} 条
-      </span>
-      <Button size="sm" variant="secondary" onClick={() => { if (live) { setPausedSnapshot(mergedLogs); setLive(false); } else { setPausedSnapshot(null); setLive(true); } }}>
-        {live ? <Pause size={13} aria-hidden="true" /> : <Play size={13} aria-hidden="true" />}{live ? '暂停' : '继续'}
-      </Button>
-      <label className="kk-check-label"><input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />跟随</label>
-      <Button size="sm" variant="secondary" disabled={!filteredLogs.length} onClick={exportLogs}><Download size={13} aria-hidden="true" />导出</Button>
-      <Button size="sm" variant="ghost" loading={logsLoading} onClick={() => void loadHistoryLogs()}><RefreshCw size={13} className={logsLoading ? 'kk-spin' : undefined} aria-hidden="true" />刷新</Button>
-    </>
-  );
-
-  const liveTerminalCard = (
-    <section
-      className="logs-terminal-card runtime-logs"
-      role={isWideSplit ? undefined : 'tabpanel'}
-      id="logs-panel-live"
-      aria-labelledby={isWideSplit ? undefined : 'logs-tab-live'}
-    >
-      {logsError ? <div className="update-alert" role="alert">{logsError}</div> : null}
-      <div className="log-heading" aria-hidden="true"><span>时间</span><span>级别</span><span>模块</span><span>批次</span><span>日志内容</span></div>
-      <ol
-        ref={listRef}
-        className="log-list"
-        role="log"
-        data-testid="logs-list"
-        aria-label="运行日志列表"
-        aria-live="off"
-        onScroll={() => { const el = listRef.current; if (el && follow && el.scrollHeight - el.scrollTop - el.clientHeight > 48) setFollow(false); }}
-      >
-        {filteredLogs.map((entry, idx) => {
-          const lvl = normLvl(entry.level);
-          const mod = (entry.module || 'core').trim();
-          return (
-            <li key={`${entry.id}-${idx}`} className={`log-row log-entry ${lvlEntryClass(lvl)}`} data-level={lvl.toLowerCase()}>
-              <time className="muted tabular-nums" dateTime={String(entry.ts)} title={formatTimestamp(entry.ts)}>{formatShortTime(entry.ts)}</time>
-              <span><Badge variant={lvlBadge(lvl)}>{lvl}</Badge></span>
-              <span className="kk-truncate muted" title={mod}>{mod}</span>
-              <code className="kk-mono muted tabular-nums">{entry.run_id ? `#${entry.run_id}` : '—'}</code>
-              <pre className="log-msg">{entry.message}</pre>
-            </li>
-          );
-        })}
-        {!filteredLogs.length ? (
-          <li className="muted kk-bar-meta" style={{ padding: '2.25rem 1rem', textAlign: 'center' }}>{logsLoading ? '正在读取日志…' : '暂无匹配日志'}</li>
-        ) : null}
-      </ol>
-      <div className="kk-bar" style={{ marginTop: '0.5rem', flexShrink: 0 }}>
-        <span className="kk-bar-meta tabular-nums">显示 {filteredLogs.length} / {displayedSource.length} 条</span>
-        {!follow ? <button type="button" className="text-button" onClick={() => setFollow(true)}><ArrowDown size={13} aria-hidden="true" />跳到最新</button> : null}
-      </div>
-    </section>
-  );
-
-  const runsPanelBody = (
-    <>
-      {isRunning && eff ? (
-        <div className={isWideSplit ? 'kk-stack' : 'kk-split-2'}>
-          {[[`进度 #${eff.current_run_id}`, `${eff.processed}/${eff.total} (${progressPct}%)`, progressPct, 'is-brand'], ['风控配额', `${eff.ops_used}/${eff.max_ops} (${opsPct}%)`, opsPct, opsPct >= 80 ? 'is-warn' : 'is-ok']].map(([lbl, val, pct, toneClass]) => (
-            <div key={String(lbl)} className="kk-card-subtle kk-section-body kk-stack">
-              <div className="kk-bar"><span className="kk-bar-meta">{lbl}</span><strong className="tabular-nums">{val}</strong></div>
-              <div className="bento-meter"><div className={`bento-meter-fill ${toneClass}`} style={{ width: `${pct}%` }} /></div>
-            </div>
-          ))}
-        </div>
-      ) : null}
-      {runsLoading && runs.length === 0 ? (
-        <div className="kk-stack"><Skeleton style={{ height: '3.25rem' }} /><Skeleton style={{ height: '3.25rem' }} /><Skeleton style={{ height: '3.25rem' }} /></div>
-      ) : runs.length === 0 ? (
-        <EmptyState icon={<Activity size={20} />} title="暂无任务批次" compact={isWideSplit} />
-      ) : (
-        <div className="run-list" data-testid="runs-list">
-          {runs.map((run) => {
-            const isDry = run.mode === 'dry_run';
-            const [stText, stDot] = RUN_STATUS_META[(run.status || '').toLowerCase()] ?? [run.status || '未知', 'is-warn'];
-            const errCount = run.ai_failures + (run.error_msg ? 1 : 0);
-            return (
-              <div key={run.id} className="run-row">
-                <div className="kk-stack">
-                  <div className="kk-bar-group">
-                    <strong className="kk-mono tabular-nums">#{run.id}</strong>
-                    <Badge variant={isDry ? 'warn' : 'brand'}>{isDry ? 'Dry-Run' : '正式'}</Badge>
-                    <Badge variant="neutral">{run.trigger || 'manual'}</Badge>
-                    <span className="kk-health-chip"><span className={`kk-health-dot ${stDot}`} aria-hidden="true" />{stText}</span>
-                    <span className="kk-bar-meta tabular-nums">{formatShortTime(run.started_at)} · {formatDuration(run.started_at, run.finished_at)}</span>
-                  </div>
-                  {run.error_msg ? <span className="kk-bar-meta">{run.error_msg}</span> : null}
-                </div>
-                <div className="kk-bar-group tabular-nums">
-                  <Badge variant="coral">JAV {run.jav_count}</Badge>
-                  <Badge variant="brand">CN {run.cn_count}</Badge>
-                  <Badge variant="neutral">跳过 {run.skipped_count}</Badge>
-                  <Badge variant="warn">待确认 {run.review_count}</Badge>
-                  <Badge variant={errCount > 0 ? 'danger' : 'neutral'}>异常 {errCount}</Badge>
-                  <span className="kk-bar-meta">条目 {run.entries_total} · 清理 {run.deleted_count} · ops {run.ops_used}</span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </>
+  const levelSeg = (
+    <Segmented
+      ariaLabel="日志级别"
+      value={levelFilter as (typeof LEVEL_OPTIONS)[number]['value']}
+      options={LEVEL_OPTIONS}
+      onChange={setLevelFilter}
+    />
   );
 
   return (
-    <div className={isWideSplit ? 'view logs-view-full' : 'view'} data-testid="logs-page">
-      <section className="logs-deck" data-testid="logs-deck">
-        <div className="kk-bar">
-          <div className="kk-bar-group">
-            <IconChip icon={<Activity size={16} />} tone={engineTone} size="md" />
-            <span className="kk-health-chip">
-              <span className={`kk-health-dot ${sseConnected ? (isRunning ? 'is-running' : 'is-ok') : 'is-error'}`} aria-hidden="true" />
-              <span>{sseConnected ? 'SSE 实时' : 'SSE 重连'}</span>
-            </span>
-            <span className="kk-health-chip">
-              <span className={`kk-health-dot ${engineDot}`} aria-hidden="true" />
-              <strong>{engineText}</strong>
-            </span>
-            {eff?.last_run_at ? <span className="kk-bar-meta tabular-nums">上次 {formatShortTime(eff.last_run_at)}</span> : null}
-          </div>
-
-          <div className="kk-bar-group">
-            <span className="kk-health-chip"><span className={`kk-health-dot ${storageDot}`} aria-hidden="true" />存储</span>
-            <span className="kk-health-chip"><span className={`kk-health-dot ${mtDot}`} aria-hidden="true" />MetaTube</span>
-            {eff?.scheduler_enabled ? (
-              <span className="kk-health-chip tabular-nums"><span className="kk-health-dot is-ok" aria-hidden="true" />定时 {formatShortTime(eff.next_run_at)}</span>
-            ) : (
-              <span className="kk-health-chip"><span className="kk-health-dot" aria-hidden="true" />定时未开</span>
-            )}
-            {isRunning ? (
-              <Button size="sm" variant="danger" loading={runBusy === 'cancel'} disabled={runBusy !== null} onClick={() => { setRunBusy('cancel'); void onCancelRun().finally(() => setRunBusy(null)); }}>
-                <Square size={13} aria-hidden="true" />中止
-              </Button>
-            ) : (
-              <>
-                <Button size="sm" variant="secondary" loading={runBusy === 'dry'} disabled={runBusy !== null} onClick={() => void handleTrigger(true)}>
-                  <TestTube2 size={14} aria-hidden="true" />干跑
-                </Button>
-                <Button size="sm" variant="primary" loading={runBusy === 'live'} disabled={runBusy !== null} onClick={() => void handleTrigger(false)}>
-                  <Play size={14} aria-hidden="true" />正式整理
-                </Button>
-              </>
-            )}
-          </div>
-        </div>
-
-        <div className="kk-bar">
-          <div className="bento-meter kk-bar-spacer" aria-label={isRunning ? '任务进度' : '风控配额'}>
-            <div
-              className={`bento-meter-fill ${isRunning ? 'is-brand' : opsPct >= 80 ? 'is-warn' : 'is-ok'}`}
-              style={{ width: `${meterPct}%` }}
+    <div className="stack" data-testid="logs-page">
+      <PageHeader
+        title="日志与体检"
+        meta={
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.375rem' }}>
+            <span
+              className={`dot ${sseConnected ? 'ok live' : 'warn'}`}
+              aria-hidden="true"
             />
-          </div>
-          <span className="kk-bar-meta tabular-nums">
-            {isRunning && eff
-              ? `#${eff.current_run_id} · ${eff.processed}/${eff.total} (${progressPct}%) · ops ${eff.ops_used}/${eff.max_ops}`
-              : eff ? `ops ${eff.ops_used}/${eff.max_ops}` : '—'}
+            {sseConnected ? '实时连接' : '重连中…'}
+            {diag?.checked_at ? ` · 上次体检 ${formatShortTime(diag.checked_at)}` : ''}
           </span>
-        </div>
+        }
+        actions={
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={diagLoading}
+            onClick={() => void runDiagnostics()}
+            data-testid="run-diagnostics"
+          >
+            {diagLoading ? (
+              <RefreshCw size={14} className="kk-spin" aria-hidden="true" />
+            ) : (
+              <Stethoscope size={14} aria-hidden="true" />
+            )}
+            {diagLoading ? '体检中…' : '立即体检'}
+          </button>
+        }
+      />
 
-        {eff?.last_error ? <div className="update-alert" role="alert">{eff.last_error}</div> : null}
+      <section className="panel health" data-testid="health-panel" aria-busy={diagLoading}>
+        {probes
+          ? probes.map((p) => (
+              <div key={p.key}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
+                  <span className="t-item">{p.label}</span>
+                  <span className={`badge ${p.tone}`}>{p.badge}</span>
+                </div>
+                <span className="t-meta mono" style={{ overflowWrap: 'anywhere' }}>
+                  {p.meta || '—'}
+                </span>
+              </div>
+            ))
+          : PROBE_LABELS.map((label) => (
+              <div key={label}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
+                  <span className="t-item">{label}</span>
+                  <span className={`badge ${diagFailed ? 'b-danger' : ''}`}>
+                    {diagFailed ? '失败' : '检测中'}
+                  </span>
+                </div>
+                {diagFailed ? (
+                  <span className="t-meta">体检请求失败，请重试</span>
+                ) : (
+                  <Skeleton style={{ height: '0.875rem', width: '70%' }} />
+                )}
+              </div>
+            ))}
       </section>
 
-      {isWideSplit ? (
-        <div className="logs-split" data-testid="logs-split">
-          <div>
-            <div className="kk-bar" data-testid="logs-toolbar">
-              <div className="kk-bar-group">{liveFilterControls}</div>
-              <div className="kk-bar-group">{liveActionControls}</div>
+      <div className="split">
+        <Panel
+          title="实时日志"
+          badge={<span className="badge tnum">{filteredLogs.length} / {displayedSource.length}</span>}
+          actions={levelSeg}
+          flush
+          className="logs-live-panel"
+        >
+          <div className="toolbar" data-testid="logs-toolbar">
+            <div className="filters">
+              <select
+                aria-label="日志模块"
+                className="input"
+                value={moduleFilter}
+                onChange={(e) => setModuleFilter(e.target.value)}
+              >
+                <option value="all">全部模块</option>
+                {modules.map((mod) => (
+                  <option key={mod} value={mod}>{mod}</option>
+                ))}
+              </select>
+              <label style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+                <Search
+                  size={14}
+                  aria-hidden="true"
+                  style={{ position: 'absolute', left: '0.625rem', color: 'var(--muted)' }}
+                />
+                <input
+                  aria-label="搜索日志"
+                  className="input"
+                  style={{ paddingLeft: '2rem', width: '14rem' }}
+                  placeholder="搜索模块、批次或内容…"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </label>
+              {hasActiveFilter ? (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => {
+                    setLevelFilter('all');
+                    setModuleFilter('all');
+                    setRunFilter(null);
+                    setQuery('');
+                  }}
+                >
+                  <X size={13} aria-hidden="true" />
+                  清除筛选
+                </button>
+              ) : null}
             </div>
-            {liveTerminalCard}
+            <div className="filters">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  if (live) {
+                    setPausedSnapshot(mergedLogs);
+                    setLive(false);
+                  } else {
+                    setPausedSnapshot(null);
+                    setLive(true);
+                  }
+                }}
+              >
+                {live ? <Pause size={13} aria-hidden="true" /> : <Play size={13} aria-hidden="true" />}
+                {live ? '暂停' : '继续'}
+              </button>
+              <button
+                type="button"
+                className={`chip${follow ? ' on' : ''}`}
+                aria-pressed={follow}
+                onClick={() => setFollow((v) => !v)}
+              >
+                跟随
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={!filteredLogs.length}
+                onClick={exportLogs}
+              >
+                <Download size={13} aria-hidden="true" />
+                导出
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost btn-icon"
+                aria-label="刷新日志"
+                disabled={logsLoading}
+                onClick={() => void loadHistoryLogs()}
+              >
+                <RefreshCw size={13} className={logsLoading ? 'kk-spin' : undefined} aria-hidden="true" />
+              </button>
+            </div>
           </div>
 
-          <div className="logs-right-stack">
-            <aside
-              className="logs-runs-card"
-              data-testid="logs-runs-panel"
-              aria-label="任务批次"
-            >
-              <header className="split-detail-head">
-                <span className="kk-bar-group">
-                  <IconChip icon={<HistoryIcon size={14} />} tone="brand" size="sm" />
-                  <strong>任务批次</strong>
-                  <Badge variant="neutral" className="tabular-nums">{runs.length}</Badge>
-                </span>
-                <Button size="xs" variant="ghost" loading={runsLoading} onClick={() => void loadRuns()}>
-                  <RefreshCw size={13} className={runsLoading ? 'kk-spin' : undefined} aria-hidden="true" />刷新
-                </Button>
-              </header>
-              <div className="split-detail-body kk-stack">
-                {runsPanelBody}
-              </div>
-            </aside>
+          {logsError ? (
+            <div className="t-meta" role="alert" style={{ padding: '0 1.25rem 0.75rem', color: 'var(--danger)' }}>
+              {logsError}
+            </div>
+          ) : null}
 
-            <section
-              className="logs-stats-card"
-              data-testid="logs-stats-panel"
-              aria-label="日志分布与模块统计"
-            >
-              <div className="kk-bar">
-                <span className="kk-bar-group">
-                  <IconChip icon={<BarChart3 size={14} />} tone="violet" size="sm" />
-                  <strong>日志分布与模块</strong>
-                </span>
-                <div className="kk-bar-group">
-                  <Badge variant="neutral" className="tabular-nums">{logStats.total} 条</Badge>
-                  {hasActiveFilter ? (
-                    <button
-                      type="button"
-                      className="text-button"
-                      onClick={() => {
-                        setLevelFilter('all');
-                        setModuleFilter('all');
-                        setQuery('');
-                      }}
-                    >
-                      重置
-                    </button>
-                  ) : null}
+          <ol
+            ref={listRef}
+            className="list"
+            role="log"
+            data-testid="logs-list"
+            aria-label="运行日志列表"
+            aria-live="off"
+            onScroll={() => {
+              const el = listRef.current;
+              if (el && follow && el.scrollHeight - el.scrollTop - el.clientHeight > 48) {
+                setFollow(false);
+              }
+            }}
+            style={{
+              listStyle: 'none',
+              margin: 0,
+              padding: 0,
+              maxHeight: '34rem',
+              minHeight: '12rem',
+              overflow: 'auto',
+              borderTop: '1px solid var(--line-soft)',
+            }}
+          >
+            {filteredLogs.map((entry, idx) => {
+              const lvl = normLvl(entry.level);
+              const mod = (entry.module || 'core').trim();
+              return (
+                <li
+                  key={`${entry.id}-${idx}`}
+                  className="log-row"
+                  data-level={lvl.toLowerCase()}
+                  style={{
+                    gridTemplateColumns: LOG_COLS,
+                    width: 'max-content',
+                    minWidth: '100%',
+                  }}
+                >
+                  <time
+                    className="mono t-meta tnum"
+                    dateTime={String(entry.ts)}
+                    title={formatTimestamp(entry.ts)}
+                  >
+                    {formatShortTime(entry.ts)}
+                  </time>
+                  <span>
+                    <span className={`badge ${lvlClass(lvl)}`}>{lvl}</span>
+                  </span>
+                  <span className="mono t-meta trunc" title={mod}>{mod}</span>
+                  <span className="mono t-meta">{entry.run_id ? `#${entry.run_id}` : '—'}</span>
+                  <span className="mono" style={{ fontSize: '0.8125rem', whiteSpace: 'pre' }}>
+                    {entry.message}
+                  </span>
+                </li>
+              );
+            })}
+            {!filteredLogs.length ? (
+              <li
+                className="t-meta"
+                style={{ padding: '2.25rem 1rem', textAlign: 'center', border: 0 }}
+              >
+                {logsLoading ? '正在读取日志…' : '暂无匹配日志'}
+              </li>
+            ) : null}
+          </ol>
+
+          {!follow ? (
+            <div style={{ padding: '0.5rem 1.25rem', borderTop: '1px solid var(--line-soft)' }}>
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setFollow(true)}>
+                <ArrowDown size={13} aria-hidden="true" />
+                跳到最新
+              </button>
+            </div>
+          ) : null}
+        </Panel>
+
+        <div ref={runsPanelRef} data-testid="logs-runs-panel" style={{ minWidth: 0 }}>
+          <Panel
+            title="执行批次"
+            flush
+            actions={
+              <>
+                {runFilter !== null ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => setRunFilter(null)}
+                  >
+                    清除筛选
+                  </button>
+                ) : (
+                  <span className="t-meta">{runs.length} 次</span>
+                )}
+                {isRunning ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    disabled={runBusy !== null}
+                    onClick={() => {
+                      setRunBusy('cancel');
+                      void onCancelRun().finally(() => setRunBusy(null));
+                    }}
+                  >
+                    <Square size={12} aria-hidden="true" />
+                    中止
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={runBusy !== null}
+                    onClick={() => void handleDryRun()}
+                  >
+                    <TestTube2 size={13} aria-hidden="true" />
+                    干跑预览
+                  </button>
+                )}
+              </>
+            }
+          >
+            {isRunning && status ? (
+              <div
+                style={{
+                  padding: '0.875rem 1.25rem',
+                  display: 'grid',
+                  gap: '0.5rem',
+                  borderBottom: '1px solid var(--line-soft)',
+                }}
+              >
+                <div className="opt-row">
+                  <span className="t-item">
+                    运行中 #{status.current_run_id} · {phaseLabel(status.phase)}
+                  </span>
+                  <span className="t-meta mono tnum">
+                    {status.processed}/{status.total} ({progressPct}%)
+                  </span>
+                </div>
+                <div className="progress">
+                  <i style={{ width: `${progressPct}%` }} />
                 </div>
               </div>
+            ) : null}
 
-              <div className="logs-level-bars" aria-label="日志级别分布">
-                {LEVEL_BUCKETS.map((lvl) => {
-                  const count = logStats.levels[lvl];
-                  const pct = logStats.total > 0 ? Math.round((count / logStats.total) * 100) : 0;
-                  const active = levelFilter === lvl;
+            {runsLoading && runs.length === 0 ? (
+              <div style={{ padding: '1.25rem', display: 'grid', gap: '0.5rem' }}>
+                <Skeleton style={{ height: '3rem' }} />
+                <Skeleton style={{ height: '3rem' }} />
+                <Skeleton style={{ height: '3rem' }} />
+              </div>
+            ) : runs.length === 0 ? (
+              <div
+                className="t-meta"
+                style={{ textAlign: 'center', padding: '2rem 1.25rem' }}
+              >
+                暂无批次。点击右上角「干跑预览」即可开始首轮测试。
+              </div>
+            ) : (
+              <div className="list" data-testid="runs-list">
+                {runs.map((run) => {
+                  const [stText, stTone] =
+                    RUN_STATUS_META[(run.status || '').toLowerCase()] ?? [
+                      run.status || '未知',
+                      'b-warn',
+                    ];
+                  const isDry = run.mode === 'dry_run';
+                  const sel = runFilter === run.id;
                   return (
                     <button
-                      key={lvl}
+                      key={run.id}
                       type="button"
-                      className={`logs-level-row${active ? ' is-active' : ''}`}
-                      aria-pressed={active}
-                      onClick={() => setLevelFilter((prev) => (prev === lvl ? 'all' : lvl))}
+                      className={`row${sel ? ' sel' : ''}`}
+                      aria-pressed={sel}
+                      title={sel ? '再次点击取消筛选' : '点击筛选该批次日志'}
+                      onClick={() => setRunFilter(sel ? null : run.id)}
                     >
-                      <span><Badge variant={lvlBadge(lvl)}>{lvl}</Badge></span>
-                      <span className="logs-level-track" aria-hidden="true">
-                        <span className={`logs-level-fill ${lvlFillClass(lvl)}`} style={{ width: `${pct}%` }} />
-                      </span>
-                      <span>{count}</span>
+                      <div className="row-main">
+                        <div className="row-title">
+                          <span className="badge mono">#{run.id}</span>
+                          <span className={`badge ${stTone}`}>{stText}</span>
+                          <span className="t-meta">
+                            {isDry ? '干跑' : '正式'} · {run.trigger || 'manual'}
+                          </span>
+                        </div>
+                        <div className="t-meta mono tnum">
+                          日区 {run.jav_count} · 国产 {run.cn_count} · 清理 {run.deleted_count} ·{' '}
+                          {formatDuration(run.started_at, run.finished_at)}
+                        </div>
+                        {run.error_msg ? (
+                          <div className="t-meta" style={{ color: 'var(--danger)' }}>
+                            {run.error_msg}
+                          </div>
+                        ) : null}
+                      </div>
                     </button>
                   );
                 })}
               </div>
-
-              {logStats.topModules.length > 0 ? (
-                <div className="logs-module-chips" aria-label="活跃模块统计">
-                  {logStats.topModules.map(([mod, count]) => {
-                    const active = moduleFilter === mod;
-                    return (
-                      <button
-                        key={mod}
-                        type="button"
-                        className={`logs-module-chip${active ? ' is-active' : ''}`}
-                        aria-pressed={active}
-                        onClick={() => setModuleFilter((prev) => (prev === mod ? 'all' : mod))}
-                      >
-                        <span className="kk-mono">{mod}</span>
-                        <span className="tabular-nums">· {count}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null}
-            </section>
-          </div>
+            )}
+          </Panel>
         </div>
-      ) : (
-        <>
-          <div className="kk-bar" data-testid="logs-toolbar">
-            <div className="kk-bar-group">
-              <div className="kk-pill-group" role="tablist" aria-label="运行日志视图">
-                {LOG_TABS.map(([key, label, Icon]) => (
-                  <button
-                    key={key} type="button" role="tab" id={`logs-tab-${key}`}
-                    aria-selected={activeTab === key} aria-controls={`logs-panel-${key}`}
-                    className={`kk-pill${activeTab === key ? ' active' : ''}`}
-                    onClick={() => setActiveTab(key)}
-                  >
-                    <Icon size={14} aria-hidden="true" />{label}
-                  </button>
-                ))}
-              </div>
-              {activeTab === 'live' ? liveFilterControls : null}
-            </div>
-            <div className="kk-bar-group">
-              {activeTab === 'live' ? liveActionControls : (
-                <Button size="sm" variant="ghost" loading={runsLoading} onClick={() => void loadRuns()}>
-                  <RefreshCw size={13} className={runsLoading ? 'kk-spin' : undefined} aria-hidden="true" />刷新
-                </Button>
-              )}
-            </div>
-          </div>
-
-          {activeTab === 'live' ? (
-            liveTerminalCard
-          ) : (
-            <div role="tabpanel" id="logs-panel-runs" aria-labelledby="logs-tab-runs">
-              <div className="split-scroll">
-                <div className="kk-stack">
-                  {runsPanelBody}
-                </div>
-              </div>
-            </div>
-          )}
-        </>
-      )}
+      </div>
     </div>
   );
 }

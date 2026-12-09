@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Layers, RotateCcw, Server, TestTube2 } from 'lucide-react';
+import { RotateCcw, TestTube2 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, SettingGroup, Toggle } from '../../components/ui';
+import { Badge, Button } from '../../components/ui';
 import { api } from '../../lib/api';
 import type {
   MetaTubeTestResponse,
@@ -9,6 +9,16 @@ import type {
   PublicAppConfig,
   PublicMetaTubeConfig,
 } from '../../types/api';
+import {
+  Block,
+  Divider,
+  Field,
+  NumberUnit,
+  ResultNote,
+  SelectInput,
+  SwitchRow,
+  TextInput,
+} from './fields';
 import { DEFAULT_PROVIDERS, ProviderPriorityList } from './ProviderPriorityList';
 
 export interface ScrapeSectionProps {
@@ -62,89 +72,82 @@ export function ScrapeSection({
     }
   };
 
+  const resultTone = !metatubeResult
+    ? 'ok'
+    : !metatubeResult.ok
+      ? 'danger'
+      : metatubeResult.scrape_ok === false
+        ? 'warn'
+        : 'ok';
+
   return (
-    <div className="settings-form">
-      <SettingGroup
+    <>
+      <Block
         title="MetaTube 服务"
-        icon={<Server size={15} />}
-        tone="coral"
         actions={
           <Button
-            size="xs"
-            variant="secondary"
+            size="sm"
             loading={testingMetaTube}
             onClick={() => void handleTestMetaTube()}
           >
-            <TestTube2 size={13} aria-hidden="true" />
+            <TestTube2 size={14} aria-hidden="true" />
             探测 MetaTube
           </Button>
         }
       >
-        <div className="settings-bento-4">
-          <div className="settings-switch-card">
-            <Toggle
-              label="启用元数据刮削"
-              checked={config.metatube.enabled}
-              onChange={(v) => updateMetaTube({ enabled: v })}
-              ariaLabel="启用元数据刮削"
-            />
-          </div>
+        <div>
+          <SwitchRow
+            title="启用元数据刮削"
+            desc="关闭后入库只使用本地解析出的番号与标题"
+            checked={config.metatube.enabled}
+            onChange={(v) => updateMetaTube({ enabled: v })}
+            ariaLabel="启用元数据刮削"
+          />
+          <SwitchRow
+            title="自动翻译标题"
+            desc="将日文标题翻译为目标语言后写入目录名"
+            checked={config.metatube.translate_title}
+            onChange={(v) => updateMetaTube({ translate_title: v })}
+            ariaLabel="自动翻译标题"
+          />
+        </div>
 
-          <div className="settings-switch-card">
-            <Toggle
-              label="自动翻译标题"
-              checked={config.metatube.translate_title}
-              onChange={(v) => updateMetaTube({ translate_title: v })}
-              ariaLabel="自动翻译标题"
-            />
-          </div>
-
-          <div className="settings-field">
-            <label className="settings-field-label" htmlFor="cfg-mt-url">
-              服务地址
-            </label>
-            <input
+        <div className="field-grid">
+          <Field label="服务地址" htmlFor="cfg-mt-url">
+            <TextInput
               id="cfg-mt-url"
               type="text"
+              mono
               value={config.metatube.base_url}
               onChange={(e) => updateMetaTube({ base_url: e.target.value })}
               placeholder="http://metatube:8080"
-              className="kk-input kk-mono"
             />
-          </div>
+          </Field>
 
-          <div className="settings-field">
-            <div className="kk-bar">
-              <label className="settings-field-label" htmlFor="cfg-mt-token">
-                API Token
-              </label>
-              {config.metatube.token_set ? (
-                <Badge variant="ok">
-                  已配置 {config.metatube.token_masked}
-                </Badge>
-              ) : null}
-            </div>
-            <input
+          <Field
+            label="API Token"
+            htmlFor="cfg-mt-token"
+            extra={
+              config.metatube.token_set ? (
+                <Badge variant="ok">已配置 {config.metatube.token_masked}</Badge>
+              ) : null
+            }
+          >
+            <TextInput
               id="cfg-mt-token"
               type="password"
+              mono
               value={metatubeTokenInput}
               onChange={(e) => onTokenChange(e.target.value)}
               placeholder={
                 config.metatube.token_set ? '留空保持不变' : '未启用鉴权可留空'
               }
-              className="kk-input kk-mono"
             />
-          </div>
-        </div>
+          </Field>
 
-        <div className="settings-bento-3">
-          <div className="settings-field">
-            <label className="settings-field-label" htmlFor="cfg-mt-fail">
-              失败策略
-            </label>
-            <select
+          <Field label="失败策略" htmlFor="cfg-mt-fail">
+            <SelectInput
               id="cfg-mt-fail"
-              className="kk-select"
               value={config.metatube.on_scrape_fail}
               onChange={(e) =>
                 updateMetaTube({
@@ -155,129 +158,85 @@ export function ScrapeSection({
               <option value="review">转入待确认队列</option>
               <option value="fallback_number">仅用番号兜底入库</option>
               <option value="skip">跳过保持原样</option>
-            </select>
-          </div>
+            </SelectInput>
+          </Field>
 
-          <div className="settings-field">
-            <label className="settings-field-label" htmlFor="cfg-mt-timeout">
-              请求超时
-            </label>
-            <div className="settings-unit-wrap">
-              <input
-                id="cfg-mt-timeout"
-                type="number"
-                min={3}
-                max={120}
-                value={config.metatube.timeout_sec}
-                onChange={(e) =>
-                  updateMetaTube({
-                    timeout_sec: Math.max(3, Number(e.target.value) || 20),
-                  })
-                }
-                className="kk-input tabular-nums"
-              />
-              <span className="settings-unit-suffix">秒</span>
-            </div>
-          </div>
+          <Field label="请求超时" htmlFor="cfg-mt-timeout">
+            <NumberUnit
+              id="cfg-mt-timeout"
+              min={3}
+              max={120}
+              value={config.metatube.timeout_sec}
+              unit="秒"
+              onChange={(v) => updateMetaTube({ timeout_sec: Math.max(3, v || 20) })}
+            />
+          </Field>
 
-          <div className="settings-field">
-            <label className="settings-field-label" htmlFor="cfg-mt-lang">
-              翻译目标语言
-            </label>
-            <input
+          <Field label="翻译目标语言" htmlFor="cfg-mt-lang">
+            <TextInput
               id="cfg-mt-lang"
               type="text"
+              mono
               value={config.metatube.translate_target}
               onChange={(e) =>
                 updateMetaTube({ translate_target: e.target.value })
               }
               placeholder="zh-CN"
-              className="kk-input kk-mono"
             />
-          </div>
+          </Field>
         </div>
-      </SettingGroup>
 
-      {metatubeResult ? (
-        <div
-          className="kk-card-subtle"
-          role="status"
-          style={{
-            padding: '12px 14px',
-            display: 'grid',
-            gap: 4,
-            borderColor: !metatubeResult.ok
-              ? 'var(--danger-soft-border)'
-              : metatubeResult.scrape_ok === false
-                ? 'var(--warn-soft-border)'
-                : 'var(--ok-soft-border)',
-            background: !metatubeResult.ok
-              ? 'var(--danger-soft)'
-              : metatubeResult.scrape_ok === false
-                ? 'var(--amber-soft)'
-                : 'var(--emerald-bg)',
-            color: !metatubeResult.ok
-              ? 'var(--danger)'
-              : metatubeResult.scrape_ok === false
-                ? 'var(--amber)'
-                : 'var(--emerald)',
-          }}
-        >
-          <strong style={{ fontSize: 12.5 }}>
-            {!metatubeResult.ok
-              ? 'MetaTube 探测失败'
-              : metatubeResult.scrape_ok === false
-                ? 'MetaTube 内网在线 · 外网刮削超时'
-                : 'MetaTube 服务与实测刮削正常'}{' '}
-            · {metatubeResult.message}
-          </strong>
-          {metatubeResult.scrape_message ? (
-            <p
-              style={{
-                margin: 0,
-                fontSize: 12,
-                color: 'var(--ink)',
-                overflowWrap: 'anywhere',
-              }}
-            >
-              {metatubeResult.scrape_message}
-            </p>
-          ) : null}
-          {metatubeResult.movie_providers ? (
-            <p className="kk-mono muted" style={{ margin: 0, fontSize: 11.5 }}>
-              可用数据源：
-              {Array.isArray(metatubeResult.movie_providers)
-                ? metatubeResult.movie_providers.join(', ')
-                : Object.keys(metatubeResult.movie_providers).join(', ')}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
+        {metatubeResult ? (
+          <ResultNote
+            tone={resultTone}
+            title={`${
+              !metatubeResult.ok
+                ? 'MetaTube 探测失败'
+                : metatubeResult.scrape_ok === false
+                  ? 'MetaTube 内网在线 · 外网刮削超时'
+                  : 'MetaTube 服务与实测刮削正常'
+            } · ${metatubeResult.message}`}
+          >
+            {metatubeResult.scrape_message ? (
+              <span className="t-meta" style={{ overflowWrap: 'anywhere' }}>
+                {metatubeResult.scrape_message}
+              </span>
+            ) : null}
+            {metatubeResult.movie_providers ? (
+              <span className="mono t-meta">
+                可用数据源：
+                {Array.isArray(metatubeResult.movie_providers)
+                  ? metatubeResult.movie_providers.join(', ')
+                  : Object.keys(metatubeResult.movie_providers).join(', ')}
+              </span>
+            ) : null}
+          </ResultNote>
+        ) : null}
+      </Block>
 
-      <SettingGroup
+      <Divider />
+
+      <Block
         title="数据源优先级"
-        icon={<Layers size={15} />}
-        tone="brand"
+        hint="拖拽卡片调整顺序，越靠前越先尝试；也可用方向键移动"
         actions={
           <Button
-            size="xs"
+            size="sm"
             variant="ghost"
             onClick={() =>
               updateMetaTube({ provider_priority: [...DEFAULT_PROVIDERS] })
             }
           >
-            <RotateCcw size={13} aria-hidden="true" />
+            <RotateCcw size={14} aria-hidden="true" />
             恢复默认
           </Button>
         }
       >
-        <div style={{ padding: '16px 18px' }}>
-          <ProviderPriorityList
-            providers={config.metatube.provider_priority}
-            onChange={(next) => updateMetaTube({ provider_priority: next })}
-          />
-        </div>
-      </SettingGroup>
-    </div>
+        <ProviderPriorityList
+          providers={config.metatube.provider_priority}
+          onChange={(next) => updateMetaTube({ provider_priority: next })}
+        />
+      </Block>
+    </>
   );
 }

@@ -34,6 +34,9 @@ func parseHistoryFilter(r *http.Request) db.HistoryFilter {
 		Action:    strings.TrimSpace(q.Get("action")),
 		Query:     strings.TrimSpace(q.Get("q")),
 		OnlyLive:  onlyLive,
+		Actor:     strings.TrimSpace(q.Get("actor")),
+		Provider:  strings.TrimSpace(q.Get("provider")),
+		Suffix:    strings.TrimSpace(q.Get("suffix")),
 	}
 }
 

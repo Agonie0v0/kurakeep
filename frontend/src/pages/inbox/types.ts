@@ -7,6 +7,7 @@ import type {
 
 export type InboxTab = 'browse' | 'queue';
 export type RouteFilter = 'all' | 'mixed' | 'jav' | 'cn';
+export type TypeFilter = 'all' | 'jav' | 'cn';
 export type QueueStatusFilter = 'pending' | 'approved' | 'dismissed' | 'all';
 
 export interface DraftEdit {

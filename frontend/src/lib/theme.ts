@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { installLiquidInteractions } from './liquid-spring';
 import {
   ACCENT_SWATCHES,
   APPEARANCE_STORAGE_KEY,
@@ -14,6 +13,7 @@ import {
   applyAppearanceToDOM,
   isLiquidGlassPreset,
   loadInitialAppearance,
+  normalizePresetId,
   resolveAppearanceTokens,
   sanitizeGlassOpacity,
   type AppearanceState,
@@ -37,6 +37,7 @@ export {
   applyAppearanceToDOM,
   isLiquidGlassPreset,
   loadInitialAppearance,
+  normalizePresetId,
   resolveAppearanceTokens,
   sanitizeGlassOpacity,
 };
@@ -76,10 +77,6 @@ export function useAppearance() {
     onChange();
     media.addEventListener('change', onChange);
     return () => media.removeEventListener('change', onChange);
-  }, []);
-
-  useEffect(() => {
-    return installLiquidInteractions();
   }, []);
 
   useEffect(() => {

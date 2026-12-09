@@ -27,17 +27,17 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const variantClassMap: Record<ButtonVariant, string> = {
-  primary: 'primary kk-btn-primary',
-  coral: 'kk-btn kk-btn-coral',
-  secondary: 'secondary',
-  ghost: 'kk-btn kk-btn-ghost',
-  danger: 'primary danger kk-btn-danger',
+  primary: 'btn btn-primary',
+  coral: 'btn btn-coral',
+  secondary: 'btn',
+  ghost: 'btn btn-ghost',
+  danger: 'btn btn-danger-solid',
 };
 
 const sizeClassMap: Record<ButtonSize, string> = {
-  xs: 'kk-btn-xs',
-  sm: 'kk-btn-sm',
-  md: 'kk-btn-md',
+  xs: 'btn-sm',
+  sm: 'btn-sm',
+  md: '',
 };
 
 export function Button({
@@ -58,7 +58,7 @@ export function Button({
       className={[
         variantClassMap[variant],
         sizeClassMap[size],
-        pill ? 'kk-btn-pill' : '',
+        pill ? 'btn-pill' : '',
         className,
       ]
         .filter(Boolean)
@@ -85,6 +85,21 @@ export type BadgeVariant =
   | 'info'
   | 'neutral';
 
+const badgeClassMap: Record<BadgeVariant, string> = {
+  brand: 'b-accent',
+  'brand-solid': 'b-accent b-solid',
+  coral: 'b-jav',
+  'coral-solid': 'b-jav b-solid',
+  ok: 'b-ok',
+  'ok-solid': 'b-ok b-solid',
+  warn: 'b-warn',
+  'warn-solid': 'b-warn b-solid',
+  danger: 'b-danger',
+  'danger-solid': 'b-danger b-solid',
+  info: 'b-accent',
+  neutral: '',
+};
+
 export function Badge({
   variant = 'neutral',
   className = '',
@@ -96,7 +111,9 @@ export function Badge({
 }) {
   return (
     <span
-      className={`kk-badge kk-badge--${variant}${className ? ` ${className}` : ''}`}
+      className={['badge', badgeClassMap[variant], className]
+        .filter(Boolean)
+        .join(' ')}
     >
       {children}
     </span>
@@ -527,7 +544,7 @@ export function ConfirmDialog({
       <div className="dialog-actions">
         <button
           type="button"
-          className="secondary"
+          className="btn"
           disabled={busy}
           onClick={onCancel}
         >
@@ -535,7 +552,9 @@ export function ConfirmDialog({
         </button>
         <button
           type="button"
-          className={tone === 'danger' ? 'primary danger' : 'primary'}
+          className={
+            tone === 'danger' ? 'btn btn-danger-solid' : 'btn btn-primary'
+          }
           disabled={busy}
           onClick={onConfirm}
         >
@@ -543,5 +562,222 @@ export function ConfirmDialog({
         </button>
       </div>
     </Modal>
+  );
+}
+
+
+/* ==========================================================================
+   v3 设计系统辅助组件（对应 components.css 中的 .page-head / .panel / .seg 等）
+   ========================================================================== */
+
+function cx(...parts: Array<string | false | null | undefined>): string {
+  return parts.filter(Boolean).join(' ');
+}
+
+export function PageHeader({
+  title,
+  meta,
+  actions,
+  className,
+}: {
+  title: ReactNode;
+  /** 标题右侧的元信息（计数、说明等） */
+  meta?: ReactNode;
+  actions?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <header className={cx('page-head', className)}>
+      <div className="page-head-left">
+        <h1 className="t-page">{title}</h1>
+        {meta ? <span className="t-meta">{meta}</span> : null}
+      </div>
+      {actions ? <div className="page-actions">{actions}</div> : null}
+    </header>
+  );
+}
+
+export interface PanelProps {
+  title?: ReactNode;
+  icon?: ReactNode;
+  /** 标题旁的小徽标 / 计数 */
+  badge?: ReactNode;
+  actions?: ReactNode;
+  /** 无内边距（列表、表格、网格自带间距时使用） */
+  flush?: boolean;
+  className?: string;
+  bodyClassName?: string;
+  children?: ReactNode;
+}
+
+export function Panel({
+  title,
+  icon,
+  badge,
+  actions,
+  flush = false,
+  className,
+  bodyClassName,
+  children,
+}: PanelProps) {
+  return (
+    <section className={cx('panel', className)}>
+      {title || actions ? (
+        <header className="panel-head">
+          <div className="panel-title">
+            {icon}
+            {title ? <h2 className="t-section">{title}</h2> : null}
+            {badge}
+          </div>
+          {actions ? <div className="row-act">{actions}</div> : null}
+        </header>
+      ) : null}
+      {children !== undefined && children !== null ? (
+        <div className={cx('panel-body', flush && 'flush', bodyClassName)}>
+          {children}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+export interface SegmentedOption<T extends string = string> {
+  value: T;
+  label: ReactNode;
+  disabled?: boolean;
+}
+
+export function Segmented<T extends string = string>({
+  value,
+  options,
+  onChange,
+  ariaLabel,
+  className,
+}: {
+  value: T;
+  options: readonly SegmentedOption<T>[];
+  onChange: (next: T) => void;
+  ariaLabel?: string;
+  className?: string;
+}) {
+  return (
+    <div className={cx('seg', className)} role="group" aria-label={ariaLabel}>
+      {options.map((opt) => (
+        <button
+          key={opt.value}
+          type="button"
+          className={value === opt.value ? 'on' : undefined}
+          aria-pressed={value === opt.value}
+          disabled={opt.disabled}
+          onClick={() => onChange(opt.value)}
+        >
+          {opt.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Chip({
+  active = false,
+  onClick,
+  children,
+  title,
+  className,
+}: {
+  active?: boolean;
+  onClick?: () => void;
+  children: ReactNode;
+  title?: string;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      className={cx('chip', active && 'on', className)}
+      aria-pressed={active}
+      title={title}
+      onClick={onClick}
+    >
+      {children}
+    </button>
+  );
+}
+
+export interface KpiItem {
+  key?: string;
+  label: ReactNode;
+  value: ReactNode;
+  /** 数字下方的补充信息（徽标、对比文案） */
+  foot?: ReactNode;
+}
+
+/** 放进 <Panel flush> 内使用；列数 = items.length，窄屏自动两列 */
+export function KpiStrip({ items }: { items: readonly KpiItem[] }) {
+  return (
+    <div
+      className="kpi-strip"
+      style={{ '--n': items.length } as CSSProperties}
+    >
+      {items.map((item, index) => (
+        <div className="kpi-cell" key={item.key ?? index}>
+          <span className="t-label">{item.label}</span>
+          <span className="kpi-num">{item.value}</span>
+          {item.foot ? <div className="kpi-foot">{item.foot}</div> : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function StatusDot({
+  tone = 'neutral',
+  live = false,
+}: {
+  tone?: 'ok' | 'warn' | 'danger' | 'neutral';
+  live?: boolean;
+}) {
+  return (
+    <span
+      className={cx('dot', tone !== 'neutral' && tone, live && 'live')}
+      aria-hidden="true"
+    />
+  );
+}
+
+export function Kbd({ children }: { children: ReactNode }) {
+  return <span className="kbd">{children}</span>;
+}
+
+/** 由任意字符串稳定映射到 1~8 号渐变封面 */
+export function artIndexFor(key: string): number {
+  let h = 0;
+  for (let i = 0; i < key.length; i += 1) {
+    h = (h * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  return (h % 8) + 1;
+}
+
+/** 渐变封面占位：无真实海报时使用，.art-top 中可放类型/后缀徽标 */
+export function ArtCover({
+  code,
+  seed,
+  variant = 'poster',
+  top,
+  className,
+}: {
+  code?: string;
+  /** 决定配色，缺省取 code */
+  seed?: string;
+  variant?: 'poster' | 'backdrop' | 'thumb';
+  top?: ReactNode;
+  className?: string;
+}) {
+  const n = artIndexFor(seed ?? code ?? '');
+  return (
+    <div className={cx('art', `art-${n}`, variant, className)}>
+      {top ? <div className="art-top">{top}</div> : null}
+      {code ? <span className="art-code">{code}</span> : null}
+    </div>
   );
 }

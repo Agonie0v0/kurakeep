@@ -1,47 +1,52 @@
-import { useCallback, useState, type ReactNode } from 'react';
-import {
-  Clapperboard,
-  LogOut,
-  PanelLeftClose,
-  PanelLeftOpen,
-  SlidersHorizontal,
-} from 'lucide-react';
-import { useMediaQuery } from '../hooks/useMediaQuery';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { Clapperboard, LogOut, Search } from 'lucide-react';
 import { phaseLabel } from '../lib/format';
-import type { AppearanceController } from '../lib/theme';
+import { THEME_PRESETS, type AppearanceController } from '../lib/theme';
 import type {
   NavPage,
   SystemStatus,
   SystemVersionInfo,
   UpdateCheckResponse,
 } from '../types/api';
-import { Navigation } from './Navigation';
+import { CommandPalette, type CommandItem } from './CommandPalette';
+import { NAV_ITEMS, Navigation } from './Navigation';
 import { ThemePicker } from './ThemePicker';
-
-const RAIL_COLLAPSED_KEY = 'kurakeep-rail-collapsed';
-
-function readInitialRailCollapsed(): boolean {
-  try {
-    return globalThis.localStorage?.getItem(RAIL_COLLAPSED_KEY) === 'true';
-  } catch {
-    return false;
-  }
-}
 
 export interface AppShellProps {
   currentPage: NavPage;
   onNavigate: (page: NavPage) => void;
   status: SystemStatus | null;
+  /** 「待整理」角标数字 */
   pendingCount: number;
   sseConnected?: boolean;
   defaultPassword?: boolean;
   appearance: AppearanceController;
+  /** 主题弹层里「更多外观设置」的跳转（缺省跳到设置页） */
   onOpenAppearance?: () => void;
   onLogout: () => Promise<void> | void;
   versionInfo?: SystemVersionInfo | null;
   updateCheck?: UpdateCheckResponse | null;
   onOpenUpdate?: () => void;
+  /**
+   * 命令面板（Ctrl/⌘+K）被打开时的通知，可在此懒加载影片索引等。
+   * 面板的开关状态由 AppShell 内部维护，无需外部受控。
+   */
+  onOpenCommandPalette?: () => void;
+  /** 额外的命令条目（影片 / 动作），排在内置「页面跳转」之后、「主题/退出」之前 */
+  commandItems?: readonly CommandItem[];
+  /** 顶栏右侧、主题按钮左侧的页面级操作 */
+  topbarActions?: ReactNode;
   children: ReactNode;
+}
+
+const isMac =
+  typeof navigator !== 'undefined' &&
+  /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+
+function backendLabel(backend?: string): string {
+  if (!backend) return '存储';
+  if (backend === 'cd2') return 'CD2';
+  return backend.toUpperCase();
 }
 
 export function AppShell({
@@ -55,22 +60,19 @@ export function AppShell({
   onOpenAppearance,
   onLogout,
   updateCheck,
+  onOpenUpdate,
+  onOpenCommandPalette,
+  commandItems,
+  topbarActions,
   children,
 }: AppShellProps) {
-  const isDesktop = useMediaQuery('(min-width: 1024px)');
-  const [collapsed, setCollapsed] = useState<boolean>(readInitialRailCollapsed);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
-  const toggleCollapsed = useCallback(() => {
-    setCollapsed((prev) => {
-      const next = !prev;
-      try {
-        globalThis.localStorage?.setItem(RAIL_COLLAPSED_KEY, String(next));
-      } catch {
-        /* Storage may be unavailable. */
-      }
-      return next;
-    });
-  }, []);
+  const openPalette = useCallback(() => {
+    setPaletteOpen(true);
+    onOpenCommandPalette?.();
+  }, [onOpenCommandPalette]);
+  const closePalette = useCallback(() => setPaletteOpen(false), []);
 
   const isRunning = Boolean(status?.running);
   const progressText =
@@ -78,229 +80,157 @@ export function AppShell({
       ? ` ${status.processed}/${status.total}`
       : '';
 
-  const engineDotClass = isRunning
-    ? 'is-running'
-    : status?.last_error
-      ? 'is-error'
-      : status?.configured
-        ? 'is-ready'
-        : 'is-warn';
-
-  const statusLabel = isRunning
-    ? `运行${progressText}`
-    : status?.last_error
-      ? '异常'
-      : status?.configured
-        ? '就绪'
-        : '待配置';
-
-  const backendTag = status?.backend ? status.backend.toUpperCase() : '';
-
-  const statusTooltip = isRunning
+  const stateLabel = !status
+    ? '连接中'
+    : isRunning
+      ? `运行${progressText}`
+      : status.last_error
+        ? '异常'
+        : status.configured
+          ? '在线'
+          : '待配置';
+  const statusTone: 'ok' | 'warn' | 'danger' | 'neutral' = !status
+    ? 'neutral'
+    : status.last_error
+      ? 'danger'
+      : status.configured
+        ? 'ok'
+        : 'warn';
+  const statusTitle = isRunning
     ? `运行中${progressText} · ${phaseLabel(status?.phase ?? '')}`
     : status?.last_error
-      ? '最近异常 · 点击查看日志'
-      : status?.configured
-        ? `就绪 · ${sseConnected ? 'SSE 已连接' : '轮询中'}`
-        : '待配置 · 点击查看日志';
+      ? '最近异常 · 点击查看日志与体检'
+      : '点击查看日志与体检';
 
   const hasUpdate = Boolean(updateCheck?.update_available);
   const hasSettingsAlert = Boolean(hasUpdate || defaultPassword);
   const openMoreAppearance = onOpenAppearance ?? (() => onNavigate('settings'));
 
+  const items = useMemo<CommandItem[]>(() => {
+    const pages: CommandItem[] = NAV_ITEMS.map((item) => ({
+      id: `page:${item.id}`,
+      group: '跳转',
+      title: item.name,
+      run: () => onNavigate(item.id),
+    }));
+    const themes: CommandItem[] = THEME_PRESETS.map((preset) => ({
+      id: `theme:${preset.id}`,
+      group: '主题',
+      title: `切换主题：${preset.name}`,
+      subtitle: preset.subtitle,
+      run: () => appearance.selectPreset(preset.id),
+    }));
+    const logout: CommandItem = {
+      id: 'action:logout',
+      group: '操作',
+      title: '退出登录',
+      run: () => void onLogout(),
+    };
+    return [...pages, ...(commandItems ?? []), ...themes, logout];
+  }, [appearance, commandItems, onLogout, onNavigate]);
+
   return (
-    <>
-      <div className="ambient-backdrop" aria-hidden="true" />
-      <div className={`app ${isDesktop ? 'is-desktop' : 'is-mobile'}`}>
-        {isDesktop ? (
-          <>
-            <aside
-              className={`app-rail${collapsed ? ' is-collapsed' : ''}`}
-              aria-label="主导航栏"
-            >
-              <div className="app-rail-head">
-                <button
-                  type="button"
-                  className="brand"
-                  onClick={() => onNavigate('inbox')}
-                  aria-label="KuraKeep"
-                  title="KuraKeep"
-                >
-                  <span className="brand-mark" aria-hidden="true">
-                    <Clapperboard />
-                  </span>
-                  {!collapsed ? (
-                    <span className="brand-name">KuraKeep</span>
-                  ) : null}
-                </button>
+    <div className="app">
+      <aside className="rail" aria-label="主导航栏">
+        <button
+          type="button"
+          className="brand"
+          onClick={() => onNavigate('overview')}
+          aria-label="KuraKeep 概览"
+        >
+          <span className="brand-mark" aria-hidden="true">
+            <Clapperboard />
+          </span>
+          <span className="brand-name">KuraKeep</span>
+        </button>
 
-                <button
-                  type="button"
-                  className="icon-button rail-collapse-btn"
-                  onClick={toggleCollapsed}
-                  aria-label="折叠侧栏"
-                  aria-expanded={!collapsed}
-                  title={collapsed ? '展开侧栏' : '折叠侧栏'}
-                >
-                  {collapsed ? (
-                    <PanelLeftOpen aria-hidden="true" />
-                  ) : (
-                    <PanelLeftClose aria-hidden="true" />
-                  )}
-                </button>
-              </div>
+        <Navigation
+          variant="rail"
+          active={currentPage}
+          change={onNavigate}
+          pendingCount={pendingCount}
+          hasUpdate={hasUpdate}
+          hasSettingsAlert={hasSettingsAlert}
+          isRunning={isRunning}
+        />
 
-              <div className="app-rail-nav">
-                <Navigation
-                  variant="rail"
-                  collapsed={collapsed}
-                  active={currentPage}
-                  change={onNavigate}
-                  pendingCount={pendingCount}
-                  hasUpdate={hasUpdate}
-                  hasSettingsAlert={hasSettingsAlert}
-                  isRunning={isRunning}
-                />
-              </div>
+        <div className="rail-foot">
+          <button
+            type="button"
+            className="rail-status"
+            onClick={() => onNavigate('activity')}
+            title={statusTitle}
+          >
+            <span
+              className={`dot${statusTone !== 'neutral' ? ` ${statusTone}` : ''}${isRunning ? ' live' : ''}`}
+              aria-hidden="true"
+            />
+            <span>
+              {backendLabel(status?.backend)} {stateLabel} ·{' '}
+              {sseConnected ? '实时连接' : '轮询同步'}
+            </span>
+          </button>
+        </div>
+      </aside>
 
-              <div className="app-rail-foot">
-                <button
-                  type="button"
-                  className="engine-status-card"
-                  onClick={() => onNavigate('logs')}
-                  aria-label={statusTooltip}
-                  title={statusTooltip}
-                >
-                  <span
-                    className={`engine-status-dot ${engineDotClass}`}
-                    aria-hidden="true"
-                  />
-                  {!collapsed ? (
-                    <div className="engine-status-stack">
-                      <div className="engine-status-row">
-                        <span className="engine-status-text">{statusLabel}</span>
-                        {backendTag ? (
-                          <span className="engine-status-meta">{backendTag}</span>
-                        ) : null}
-                      </div>
-                      <div className="engine-status-sub tabular-nums">
-                        {pendingCount > 0
-                          ? `待整理 ${pendingCount}`
-                          : sseConnected
-                            ? 'SSE 在线'
-                            : '轮询同步'}
-                      </div>
-                    </div>
-                  ) : null}
-                </button>
-
-                <div className="app-rail-actions">
-                  <ThemePicker
-                    controller={appearance}
-                    openMore={openMoreAppearance}
-                  />
-
-                  <button
-                    type="button"
-                    className="icon-button nav-order-toggle"
-                    aria-label="调整导航顺序"
-                    title="调整导航顺序"
-                    popoverTarget="navigation-order"
-                  >
-                    <SlidersHorizontal aria-hidden="true" />
-                  </button>
-
-                  <button
-                    type="button"
-                    className="icon-button logout"
-                    aria-label="退出登录"
-                    title="退出登录"
-                    onClick={() => void onLogout()}
-                  >
-                    <LogOut aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-            </aside>
-
-            <main className="workspace">{children}</main>
-          </>
-        ) : (
-          <>
-            <header className="app-mobile-bar">
+      <div className="main">
+        <header className="topbar">
+          <button
+            type="button"
+            className="cmd"
+            onClick={openPalette}
+            aria-label="打开命令面板"
+          >
+            <span>
+              <Search aria-hidden="true" />
+              <span className="trunc">搜索影片、番号、云盘文件或命令</span>
+            </span>
+            <span className="kbd">{isMac ? '⌘ K' : 'Ctrl K'}</span>
+          </button>
+          <div className="top-right">
+            {topbarActions}
+            {hasUpdate && onOpenUpdate ? (
               <button
                 type="button"
-                className="brand"
-                onClick={() => onNavigate('inbox')}
-                aria-label="KuraKeep"
+                className="btn btn-sm"
+                onClick={onOpenUpdate}
+                title="有新版本可用"
               >
-                <span className="brand-mark" aria-hidden="true">
-                  <Clapperboard />
-                </span>
-                <span className="brand-name">KuraKeep</span>
+                <span className="badge b-accent">新版本</span>
               </button>
+            ) : null}
+            <ThemePicker controller={appearance} openMore={openMoreAppearance} />
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              aria-label="退出登录"
+              title="退出登录"
+              onClick={() => void onLogout()}
+            >
+              <LogOut aria-hidden="true" />
+            </button>
+          </div>
+        </header>
 
-              <div className="app-mobile-actions">
-                <button
-                  type="button"
-                  className="engine-status-pill"
-                  onClick={() => onNavigate('logs')}
-                  aria-label={statusTooltip}
-                  title={statusTooltip}
-                >
-                  <span
-                    className={`engine-status-dot ${engineDotClass}`}
-                    aria-hidden="true"
-                  />
-                  <span className="engine-status-text">{statusLabel}</span>
-                  {backendTag ? (
-                    <span className="engine-status-meta">{backendTag}</span>
-                  ) : null}
-                </button>
-
-                <ThemePicker
-                  controller={appearance}
-                  openMore={openMoreAppearance}
-                />
-
-                <button
-                  type="button"
-                  className="icon-button nav-order-toggle"
-                  aria-label="调整导航顺序"
-                  title="调整导航顺序"
-                  popoverTarget="navigation-order"
-                >
-                  <SlidersHorizontal aria-hidden="true" />
-                </button>
-
-                <button
-                  type="button"
-                  className="icon-button logout"
-                  aria-label="退出登录"
-                  title="退出登录"
-                  onClick={() => void onLogout()}
-                >
-                  <LogOut aria-hidden="true" />
-                </button>
-              </div>
-            </header>
-
-            <main className="workspace">{children}</main>
-
-            <div className="app-bottom-dock">
-              <Navigation
-                variant="dock"
-                active={currentPage}
-                change={onNavigate}
-                pendingCount={pendingCount}
-                hasUpdate={hasUpdate}
-                hasSettingsAlert={hasSettingsAlert}
-                isRunning={isRunning}
-              />
-            </div>
-          </>
-        )}
+        <main className="workspace">{children}</main>
       </div>
-    </>
+
+      <Navigation
+        variant="dock"
+        active={currentPage}
+        change={onNavigate}
+        pendingCount={pendingCount}
+        hasUpdate={hasUpdate}
+        hasSettingsAlert={hasSettingsAlert}
+        isRunning={isRunning}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={closePalette}
+        onOpen={openPalette}
+        items={items}
+      />
+    </div>
   );
 }

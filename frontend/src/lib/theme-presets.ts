@@ -1,10 +1,13 @@
 export type ThemeMode = 'system' | 'light' | 'dark';
 
 export type ThemePresetId =
-  | 'pure-light'
   | 'liquid-glass'
-  | 'obsidian'
-  | 'liquid-dark';
+  | 'liquid-aurora'
+  | 'liquid-dusk'
+  | 'pure-light'
+  | 'liquid-dark'
+  // 旧版预设：仅用于读取历史本地存储，会被映射到合法预设（见 normalizePresetId）
+  | 'obsidian';
 
 export type UIDensity = 'modern' | 'compact';
 
@@ -13,72 +16,113 @@ export interface ThemePresetMeta {
   name: string;
   subtitle: string;
   scheme: 'light' | 'dark';
+  /** 兼容旧调用方的十六进制近似色（取色器、迷你预览） */
   preview: {
     bg: string;
     surface: string;
     accent: string;
     ink: string;
   };
+  /** 主题预览卡背景（OKLCH 渐变，与 themes.css 的光斑一致） */
+  previewBg: string;
+  /** 主题预览卡强调色条（OKLCH） */
+  previewAccent: string;
   material?: 'liquid-glass';
 }
 
 export const THEME_PRESETS: readonly ThemePresetMeta[] = [
   {
-    id: 'pure-light',
-    name: '纯净晨雾',
-    subtitle: '经典冷白 · 清透现代',
-    scheme: 'light',
-    preview: {
-      bg: '#f4f6fa',
-      surface: '#ffffff',
-      accent: '#2563eb',
-      ink: '#0f172a',
-    },
-  },
-  {
     id: 'liquid-glass',
     name: '液态琉璃',
-    subtitle: '澄澈水光 · 镜面折射',
+    subtitle: '默认 · 通透折射',
     scheme: 'light',
     preview: {
-      bg: '#e9f2fb',
-      surface: '#f7fbff',
-      accent: '#0071e3',
-      ink: '#0b1628',
+      bg: '#e4ebfb',
+      surface: '#f5f8ff',
+      accent: '#3b6fe4',
+      ink: '#141a2e',
     },
+    previewBg:
+      'radial-gradient(circle at 20% 20%, oklch(0.84 0.11 252), transparent 60%), radial-gradient(circle at 85% 30%, oklch(0.87 0.1 322), transparent 60%), oklch(0.94 0.03 270)',
+    previewAccent: 'oklch(0.56 0.19 258)',
     material: 'liquid-glass',
   },
   {
-    id: 'obsidian',
-    name: '曜石录音室',
-    subtitle: '深空炭黑 · 专业声场',
-    scheme: 'dark',
+    id: 'liquid-aurora',
+    name: '极光薄荷',
+    subtitle: '液态玻璃 · 青绿',
+    scheme: 'light',
     preview: {
-      bg: '#090b10',
-      surface: '#12151e',
-      accent: '#60a5fa',
-      ink: '#f8fafc',
+      bg: '#dcf3ee',
+      surface: '#f3fbf9',
+      accent: '#13867d',
+      ink: '#12202a',
     },
+    previewBg:
+      'radial-gradient(circle at 20% 20%, oklch(0.86 0.11 190), transparent 60%), radial-gradient(circle at 85% 30%, oklch(0.88 0.1 150), transparent 60%), oklch(0.95 0.03 200)',
+    previewAccent: 'oklch(0.52 0.12 185)',
+    material: 'liquid-glass',
+  },
+  {
+    id: 'liquid-dusk',
+    name: '暮光蜜桃',
+    subtitle: '液态玻璃 · 暖粉',
+    scheme: 'light',
+    preview: {
+      bg: '#fbe6dc',
+      surface: '#fff6f2',
+      accent: '#d9503f',
+      ink: '#2a1a20',
+    },
+    previewBg:
+      'radial-gradient(circle at 20% 20%, oklch(0.9 0.09 55), transparent 60%), radial-gradient(circle at 85% 30%, oklch(0.88 0.1 340), transparent 60%), oklch(0.95 0.03 20)',
+    previewAccent: 'oklch(0.58 0.19 28)',
+    material: 'liquid-glass',
+  },
+  {
+    id: 'pure-light',
+    name: '纯净晨雾',
+    subtitle: '清爽浅蓝 · 低干扰',
+    scheme: 'light',
+    preview: {
+      bg: '#eef3fb',
+      surface: '#ffffff',
+      accent: '#3b6fe4',
+      ink: '#141a2e',
+    },
+    previewBg:
+      'linear-gradient(135deg, oklch(0.96 0.02 238), oklch(0.93 0.035 255))',
+    previewAccent: 'oklch(0.56 0.19 258)',
   },
   {
     id: 'liquid-dark',
     name: '暗夜琉璃',
-    subtitle: '深海晶透 · 冰银折光',
+    subtitle: '可选 · 深色玻璃',
     scheme: 'dark',
     preview: {
-      bg: '#07101f',
-      surface: '#10203a',
-      accent: '#38bdf8',
-      ink: '#f4f8ff',
+      bg: '#14172b',
+      surface: '#262b40',
+      accent: '#6d9bf5',
+      ink: '#f1f3fa',
     },
+    previewBg:
+      'radial-gradient(circle at 20% 20%, oklch(0.4 0.13 265), transparent 60%), radial-gradient(circle at 85% 30%, oklch(0.36 0.11 310), transparent 60%), oklch(0.18 0.03 270)',
+    previewAccent: 'oklch(0.7 0.15 258)',
     material: 'liquid-glass',
   },
 ];
 
-export function isLiquidGlassPreset(id: string): boolean {
-  return id === 'liquid-glass' || id === 'liquid-dark';
-}
+const LIQUID_GLASS_PRESETS: ReadonlySet<string> = new Set([
+  'liquid-glass',
+  'liquid-aurora',
+  'liquid-dusk',
+  'liquid-dark',
+]);
 
+/** 三套浅色玻璃 + 暗夜琉璃共用玻璃材质（透明度滑块仅对它们生效） */
+export function isLiquidGlassPreset(id: string): boolean {
+  return LIQUID_GLASS_PRESETS.has(id);
+}
 export const ACCENT_SWATCHES = [
   { label: '钴蓝', color: '#2563eb' },
   { label: '天青', color: '#0284c7' },
@@ -90,11 +134,11 @@ export const ACCENT_SWATCHES = [
 
 export const GLASS_OPACITY_MIN = 0.35;
 export const GLASS_OPACITY_MAX = 0.95;
-export const DEFAULT_GLASS_OPACITY = 0.7;
+export const DEFAULT_GLASS_OPACITY = 0.56;
 export const GLASS_OPACITY_PRESETS = [
-  { label: '轻透', value: 0.5 },
-  { label: '标准', value: 0.7 },
-  { label: '凝实', value: 0.86 },
+  { label: '轻透', value: 0.4 },
+  { label: '标准', value: 0.56 },
+  { label: '凝实', value: 0.82 },
 ] as const;
 
 export const THEME_STORAGE_KEY = 'kurakeep-theme';
@@ -137,9 +181,9 @@ export interface AppearanceState {
 }
 
 export const DEFAULT_APPEARANCE: AppearanceState = {
-  mode: 'system',
-  lightPreset: 'pure-light',
-  darkPreset: 'obsidian',
+  mode: 'light',
+  lightPreset: 'liquid-glass',
+  darkPreset: 'liquid-dark',
   customAccent: '',
   ambientGlow: true,
   density: 'modern',
@@ -154,12 +198,30 @@ const VALID_DARK = new Set<ThemePresetId>(
 );
 export const HEX_ACCENT_COLOR = /^#[0-9a-fA-F]{6}$/;
 
+/** 将任意（含历史）预设值映射为对应明暗方案下的合法预设 */
+export function normalizePresetId(
+  value: unknown,
+  scheme: 'light' | 'dark',
+): ThemePresetId {
+  const valid = scheme === 'light' ? VALID_LIGHT : VALID_DARK;
+  if (typeof value === 'string' && valid.has(value as ThemePresetId)) {
+    return value as ThemePresetId;
+  }
+  // 旧版「曜石录音室」等深色值 → 暗夜琉璃
+  return scheme === 'light'
+    ? DEFAULT_APPEARANCE.lightPreset
+    : DEFAULT_APPEARANCE.darkPreset;
+}
+
 function readInitialMode(): ThemeMode {
   try {
     const saved = globalThis.localStorage?.getItem(THEME_STORAGE_KEY);
-    return saved === 'light' || saved === 'dark' ? saved : 'system';
+    if (saved === 'light' || saved === 'dark' || saved === 'system') {
+      return saved;
+    }
+    return DEFAULT_APPEARANCE.mode;
   } catch {
-    return 'system';
+    return DEFAULT_APPEARANCE.mode;
   }
 }
 
@@ -170,12 +232,8 @@ export function loadInitialAppearance(): AppearanceState {
       globalThis.localStorage?.getItem(APPEARANCE_STORAGE_KEY) || 'null',
     );
     if (raw && typeof raw === 'object') {
-      const lightPreset: ThemePresetId = VALID_LIGHT.has(raw.lightPreset)
-        ? raw.lightPreset
-        : DEFAULT_APPEARANCE.lightPreset;
-      const darkPreset: ThemePresetId = VALID_DARK.has(raw.darkPreset)
-        ? raw.darkPreset
-        : DEFAULT_APPEARANCE.darkPreset;
+      const lightPreset = normalizePresetId(raw.lightPreset, 'light');
+      const darkPreset = normalizePresetId(raw.darkPreset, 'dark');
       const customAccent =
         typeof raw.customAccent === 'string' &&
         HEX_ACCENT_COLOR.test(raw.customAccent)
@@ -187,10 +245,14 @@ export function loadInitialAppearance(): AppearanceState {
           : DEFAULT_APPEARANCE.ambientGlow;
       const density: UIDensity =
         raw.density === 'compact' ? 'compact' : 'modern';
-      const glassOpacity = sanitizeGlassOpacity(
-        raw.glassOpacity,
-        DEFAULT_APPEARANCE.glassOpacity,
-      );
+      // 旧版默认透明度 0.7 视为未自定义，迁移到新默认值
+      const glassOpacity =
+        raw.glassOpacity === 0.7
+          ? DEFAULT_APPEARANCE.glassOpacity
+          : sanitizeGlassOpacity(
+              raw.glassOpacity,
+              DEFAULT_APPEARANCE.glassOpacity,
+            );
       return {
         mode,
         lightPreset,
@@ -206,7 +268,6 @@ export function loadInitialAppearance(): AppearanceState {
   }
   return { ...DEFAULT_APPEARANCE, mode };
 }
-
 export function resolveAppearanceTokens(
   state: AppearanceState,
   systemDark: boolean,
@@ -249,51 +310,35 @@ export function applyAppearanceToDOM(
   root.classList.toggle('dark', resolvedScheme === 'dark');
 
   if (state.customAccent && HEX_ACCENT_COLOR.test(state.customAccent)) {
-    root.style.setProperty('--accent', state.customAccent);
+    const c = state.customAccent;
+    root.style.setProperty('--accent', c);
+    root.style.setProperty('--on-accent', pickOnAccentColor(c));
     root.style.setProperty(
-      '--on-accent',
-      pickOnAccentColor(state.customAccent),
+      '--accent-hover',
+      `color-mix(in srgb, ${c} 86%, #000000)`,
     );
     root.style.setProperty(
-      '--soft',
-      `color-mix(in srgb, ${state.customAccent} 14%, transparent)`,
+      '--accent-soft',
+      `color-mix(in srgb, ${c} 12%, transparent)`,
     );
     root.style.setProperty(
-      '--ambient-glow',
-      `color-mix(in srgb, ${state.customAccent} 16%, transparent)`,
+      '--accent-line',
+      `color-mix(in srgb, ${c} 34%, transparent)`,
     );
+    root.style.setProperty('--soft', 'var(--accent-soft)');
   } else {
     root.style.removeProperty('--accent');
     root.style.removeProperty('--on-accent');
+    root.style.removeProperty('--accent-hover');
+    root.style.removeProperty('--accent-soft');
+    root.style.removeProperty('--accent-line');
     root.style.removeProperty('--soft');
-    root.style.removeProperty('--ambient-glow');
   }
 
   if (isLiquidGlassPreset(activePreset)) {
-    const formatAlpha = (n: number) => String(Math.round(n * 1000) / 1000);
     const op = sanitizeGlassOpacity(state.glassOpacity, DEFAULT_GLASS_OPACITY);
-    root.style.setProperty('--lg-opacity', formatAlpha(op));
-    root.style.setProperty(
-      '--lg-opacity-strong',
-      formatAlpha(clampNumber(op + 0.16, 0.56, 0.96)),
-    );
-    root.style.setProperty(
-      '--lg-opacity-subtle',
-      formatAlpha(clampNumber(op - 0.14, 0.24, 0.82)),
-    );
-    root.style.setProperty(
-      '--lg-opacity-header',
-      formatAlpha(clampNumber(op + 0.06, 0.44, 0.94)),
-    );
-    root.style.setProperty(
-      '--lg-opacity-player',
-      formatAlpha(clampNumber(op + 0.1, 0.48, 0.95)),
-    );
+    root.style.setProperty('--lg-opacity', String(Math.round(op * 1000) / 1000));
   } else {
     root.style.removeProperty('--lg-opacity');
-    root.style.removeProperty('--lg-opacity-strong');
-    root.style.removeProperty('--lg-opacity-subtle');
-    root.style.removeProperty('--lg-opacity-header');
-    root.style.removeProperty('--lg-opacity-player');
   }
 }

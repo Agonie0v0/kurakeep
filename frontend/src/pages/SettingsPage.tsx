@@ -1,21 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
-import {
-  ArrowUpCircle,
-  Gauge,
-  HardDrive,
-  KeyRound,
-  Palette,
-  RotateCcw,
-  Save,
-  Server,
-  Sparkles,
-} from 'lucide-react';
-import { AppearanceSettings } from '../components/AppearanceSettings';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { RotateCcw, Save } from 'lucide-react';
 import { DirPickerDialog } from '../components/DirPickerDialog';
 import { useToast } from '../components/Toast';
 import { UpdateSettings } from '../components/UpdateSettings';
-import { WorkspaceTabs } from '../components/WorkspaceTabs';
-import { Button, Skeleton } from '../components/ui';
+import { Button, PageHeader, Panel, Skeleton } from '../components/ui';
 import { api } from '../lib/api';
 import type { AppearanceController } from '../lib/theme';
 import type {
@@ -27,23 +15,35 @@ import type {
   UpdateCheckResponse,
   UpdateState,
 } from '../types/api';
+import { AppearanceSection } from './settings/AppearanceSection';
+import { Block, Divider } from './settings/fields';
 import { EngineSection } from './settings/EngineSection';
 import { MediaSection, parseCapturePercents } from './settings/MediaSection';
 import { ScrapeSection } from './settings/ScrapeSection';
 import { SecuritySection } from './settings/SecuritySection';
 import { StorageSection, type RouteFieldKey } from './settings/StorageSection';
 
-const SETTINGS_TABS = [
-  ['storage', '存储', HardDrive],
-  ['metatube', '刮削', Server],
-  ['media', '封面与 AI', Sparkles],
-  ['engine', '风控', Gauge],
-  ['security', '安全', KeyRound],
-  ['appearance', '外观', Palette],
-  ['update', '更新', ArrowUpCircle],
+/** 内部 id 保持不变；'update' 与 'security' 共用「安全与更新」面板 */
+const SETTINGS_TAB_IDS = [
+  'storage',
+  'metatube',
+  'media',
+  'engine',
+  'security',
+  'appearance',
+  'update',
 ] as const;
 
-export type SettingsTab = (typeof SETTINGS_TABS)[number][0];
+export type SettingsTab = (typeof SETTINGS_TAB_IDS)[number];
+
+const SETTINGS_NAV: ReadonlyArray<{ id: SettingsTab; label: string }> = [
+  { id: 'storage', label: '存储与路径' },
+  { id: 'metatube', label: '刮削源优先级' },
+  { id: 'media', label: '封面 · STRM · AI' },
+  { id: 'engine', label: '风控与调度' },
+  { id: 'appearance', label: '外观与快捷键' },
+  { id: 'security', label: '安全与更新' },
+];
 
 export interface SettingsPageProps {
   initialTab?: SettingsTab;
@@ -111,9 +111,17 @@ export function SettingsPage({
     label: string;
   } | null>(null);
 
+  const updateRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    if (activeTab === 'update') {
+      updateRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
+  }, [activeTab]);
 
   const applyConfigSnapshot = useCallback((cfg: PublicAppConfig) => {
     const percents = cfg.cover?.capture_percents?.length
@@ -218,13 +226,9 @@ export function SettingsPage({
   );
 
   const hasUpdate = Boolean(updateCheck?.update_available);
-  const navDots: Partial<Record<SettingsTab, boolean>> | undefined =
-    defaultPassword || hasUpdate
-      ? {
-          ...(defaultPassword ? { security: true } : {}),
-          ...(hasUpdate ? { update: true } : {}),
-        }
-      : undefined;
+  const navDots: Partial<Record<SettingsTab, boolean>> = {
+    security: defaultPassword || hasUpdate,
+  };
 
   const instanceVersion = versionInfo?.current?.version || 'dev';
   const shortCommit = versionInfo?.current?.short_commit;
@@ -233,16 +237,16 @@ export function SettingsPage({
   const renderConfigPlaceholder = () => {
     if (loadingConfig) {
       return (
-        <div className="kk-stack">
+        <>
           <Skeleton style={{ height: '11.25rem' }} />
           <Skeleton style={{ height: '15rem' }} />
-        </div>
+        </>
       );
     }
     return (
-      <div className="kk-card kk-section-body kk-bar">
-        <span className="kk-bar-meta">配置尚未加载</span>
-        <Button size="xs" variant="secondary" onClick={() => void loadConfig()}>
+      <div className="opt-row">
+        <span className="t-meta">配置尚未加载</span>
+        <Button size="sm" onClick={() => void loadConfig()}>
           重新加载
         </Button>
       </div>
@@ -298,67 +302,106 @@ export function SettingsPage({
         ) : (
           renderConfigPlaceholder()
         );
-      case 'security':
-        return (
-          <SecuritySection
-            defaultPassword={defaultPassword}
-            onRefreshAll={onRefreshAll}
-          />
-        );
       case 'appearance':
-        return <AppearanceSettings controller={appearance} />;
+        return <AppearanceSection controller={appearance} />;
+      case 'security':
       case 'update':
         return (
-          <UpdateSettings
-            versionInfo={versionInfo}
-            updateCheck={updateCheck}
-            liveUpdateState={liveUpdateState}
-            checking={checkingUpdate}
-            onCheck={onCheckUpdate}
-            onRefreshVersion={onRefreshAll}
-          />
+          <>
+            <SecuritySection
+              defaultPassword={defaultPassword}
+              onRefreshAll={onRefreshAll}
+            />
+            <Divider />
+            <div ref={updateRef} style={{ scrollMarginTop: '5rem' }}>
+              <Block title="版本与更新">
+                <UpdateSettings
+                  versionInfo={versionInfo}
+                  updateCheck={updateCheck}
+                  liveUpdateState={liveUpdateState}
+                  checking={checkingUpdate}
+                  onCheck={onCheckUpdate}
+                  onRefreshVersion={onRefreshAll}
+                />
+              </Block>
+            </div>
+          </>
         );
     }
   };
 
+  const navKey: SettingsTab = activeTab === 'update' ? 'security' : activeTab;
+  const navLabel =
+    SETTINGS_NAV.find((item) => item.id === navKey)?.label ?? '设置';
+
   return (
-    <div className="settings-workspace">
-      <aside className="settings-nav-rail" aria-label="设置导航">
-        <div className="settings-nav-head">
-          <strong>系统设置</strong>
+    <div
+      className="stack"
+      data-testid="settings-page"
+      style={isDirty ? { paddingBottom: '4.75rem' } : undefined}
+    >
+      <PageHeader
+        title="设置"
+        actions={
+          <Button
+            variant="primary"
+            loading={saving}
+            disabled={!config}
+            data-testid="settings-save-header"
+            onClick={() => void handleSaveConfig()}
+          >
+            <Save size={14} aria-hidden="true" />
+            保存设置
+          </Button>
+        }
+      />
+
+      <div className="settings">
+        <section className="panel">
+          <nav
+            className="panel-body"
+            aria-label="设置导航"
+            role="tablist"
+            aria-orientation="vertical"
+            style={{ padding: '0.75rem', gap: '0.125rem' }}
+          >
+            {SETTINGS_NAV.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                id={`settings-tab-${item.id}`}
+                aria-selected={navKey === item.id}
+                aria-controls={`settings-panel-${item.id}`}
+                className={`nav-item${navKey === item.id ? ' active' : ''}`}
+                onClick={() => setActiveTab(item.id)}
+              >
+                <span className="nav-text">{item.label}</span>
+                {navDots[item.id] ? (
+                  <span className="nav-dot" aria-label="待处理" />
+                ) : null}
+              </button>
+            ))}
+            <div
+              className="t-meta mono trunc"
+              style={{ padding: '0.75rem 0.875rem 0.25rem', borderTop: '1px solid var(--line-soft)', marginTop: '0.5rem' }}
+              title={instanceLabel}
+            >
+              {instanceLabel} · {instanceVersion}
+              {shortCommit ? ` · ${shortCommit}` : ''}
+            </div>
+          </nav>
+        </section>
+
+        <div
+          role="tabpanel"
+          id={`settings-panel-${navKey}`}
+          aria-labelledby={`settings-tab-${navKey}`}
+          style={{ minWidth: 0 }}
+        >
+          <Panel title={navLabel}>{renderSection(activeTab)}</Panel>
         </div>
-
-        <WorkspaceTabs
-          id="settings"
-          label="设置分类"
-          orientation="vertical"
-          tabs={SETTINGS_TABS}
-          active={activeTab}
-          change={setActiveTab}
-          dots={navDots}
-        />
-
-        <div className="settings-nav-foot">
-          <div className="settings-nav-status">
-            <span className="settings-nav-status-dot" aria-hidden="true" />
-            <span>{instanceLabel}</span>
-          </div>
-          <div className="settings-nav-meta kk-mono kk-truncate">
-            {instanceVersion}
-            {shortCommit ? ` · ${shortCommit}` : ''}
-          </div>
-        </div>
-      </aside>
-
-      <section
-        className="view settings-panel-host"
-        role="tabpanel"
-        id={`settings-panel-${activeTab}`}
-        aria-labelledby={`settings-tab-${activeTab}`}
-        style={isDirty ? { paddingBottom: '4.75rem' } : undefined}
-      >
-        {renderSection(activeTab)}
-      </section>
+      </div>
 
       {isDirty ? (
         <div className="kk-dirty-bar" role="region" aria-label="未保存更改">

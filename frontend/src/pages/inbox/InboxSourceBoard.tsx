@@ -1,6 +1,4 @@
-import type { ReactNode } from 'react';
-import { AlertTriangle, Film, Layers, Sparkles } from 'lucide-react';
-import { Badge, IconChip, type AccentTone } from '../../components/ui';
+import { Button, Panel } from '../../components/ui';
 import { routeHintLabel } from '../../lib/format';
 import type { InboxInfo } from '../../types/api';
 import type { RouteFilter } from './types';
@@ -9,81 +7,73 @@ export interface InboxSourceBoardProps {
   inboxes: InboxInfo[];
   routeFilter: RouteFilter;
   onSelectRoute: (route: RouteFilter) => void;
+  onOpenExplorer: () => void;
 }
 
 function isRouteFilter(route: string): route is Exclude<RouteFilter, 'all'> {
   return route === 'mixed' || route === 'jav' || route === 'cn';
 }
 
-function routeVisual(route: string): { tone: AccentTone; icon: ReactNode } {
-  if (route === 'jav') {
-    return { tone: 'coral', icon: <Film size={15} /> };
-  }
-  if (route === 'cn') {
-    return { tone: 'brand', icon: <Sparkles size={15} /> };
-  }
-  return { tone: 'violet', icon: <Layers size={15} /> };
-}
-
-function formatSourceRef(ref: string): string {
-  const normalized = ref.trim().replace(/\\/g, '/');
-  return normalized || '—';
-}
-
+/** 「收件箱来源」面板：各路由收件箱路径与待处理数，点击行可按来源筛选列表 */
 export function InboxSourceBoard({
   inboxes,
   routeFilter,
   onSelectRoute,
+  onOpenExplorer,
 }: InboxSourceBoardProps) {
-  if (inboxes.length === 0) return null;
-
   return (
-    <section className="inbox-source-grid" aria-label="收件箱来源看板">
-      {inboxes.map((box, idx) => {
-        const clickableRoute = isRouteFilter(box.route) ? box.route : null;
-        const isActive = clickableRoute !== null && routeFilter === clickableRoute;
-        const hasError = Boolean(box.error);
-        const visual = routeVisual(box.route);
-
-        return (
-          <button
-            key={`${box.route}-${box.id || box.ref}-${idx}`}
-            type="button"
-            aria-pressed={isActive}
-            className={`inbox-source-card${isActive ? ' is-active' : ''}${hasError ? ' is-error' : ''}`}
-            onClick={() => {
-              if (!clickableRoute) return;
-              onSelectRoute(isActive ? 'all' : clickableRoute);
-            }}
-          >
-            <IconChip icon={visual.icon} tone={visual.tone} size="md" />
-            <div style={{ flex: '1 1 auto', minWidth: 0, display: 'grid', gap: 2 }}>
-              <div className="kk-bar-group" style={{ gap: 6 }}>
-                <strong>{routeHintLabel(box.route)}</strong>
-                {hasError ? (
-                  <AlertTriangle
-                    size={13}
-                    style={{ color: 'var(--danger)' }}
-                    aria-label="路径异常"
-                  />
-                ) : null}
-              </div>
-              <div
-                className="inbox-source-path"
-                title={box.error ? `${box.ref} · ${box.error}` : box.ref}
+    <Panel
+      title="收件箱来源"
+      flush
+      actions={
+        <Button size="sm" variant="ghost" onClick={onOpenExplorer}>
+          云盘浏览器 →
+        </Button>
+      }
+    >
+      {inboxes.length === 0 ? (
+        <div className="t-meta" style={{ padding: '1.25rem', textAlign: 'center' }}>
+          尚未配置收件箱路径
+        </div>
+      ) : (
+        <div className="list">
+          {inboxes.map((box, idx) => {
+            const clickable = isRouteFilter(box.route) ? box.route : null;
+            const isActive = clickable !== null && routeFilter === clickable;
+            const hasError = Boolean(box.error);
+            const content = (
+              <>
+                <div className="row-main">
+                  <div className="t-item">{routeHintLabel(box.route)}</div>
+                  <div className="t-meta mono trunc" title={box.error ? `${box.ref} · ${box.error}` : box.ref}>
+                    {box.error || box.ref || '—'}
+                  </div>
+                </div>
+                <span className={`badge ${hasError ? 'b-danger' : box.count > 0 ? 'b-warn' : 'b-ok'}`}>
+                  {hasError ? '路径异常' : box.count > 0 ? `${box.count} 待处理` : '已清空'}
+                </span>
+              </>
+            );
+            const key = `${box.route}-${box.id || box.ref}-${idx}`;
+            return clickable ? (
+              <button
+                key={key}
+                type="button"
+                className={`row${isActive ? ' sel' : ''}`}
+                aria-pressed={isActive}
+                title={isActive ? '点击取消筛选' : '点击按此来源筛选'}
+                onClick={() => onSelectRoute(isActive ? 'all' : clickable)}
               >
-                {box.error || formatSourceRef(box.ref)}
+                {content}
+              </button>
+            ) : (
+              <div key={key} className="row">
+                {content}
               </div>
-            </div>
-            <Badge
-              variant={isActive ? 'brand-solid' : hasError ? 'danger' : 'neutral'}
-              className="tabular-nums"
-            >
-              {box.count}
-            </Badge>
-          </button>
-        );
-      })}
-    </section>
+            );
+          })}
+        </div>
+      )}
+    </Panel>
   );
 }

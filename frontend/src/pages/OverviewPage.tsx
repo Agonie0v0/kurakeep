@@ -1,47 +1,49 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
-  AlertTriangle,
-  ArrowRight,
-  Clock,
-  Film,
-  FlaskConical,
-  FolderCheck,
-  HardDrive,
-  History as HistoryIcon,
-  Inbox,
-  Play,
-  RefreshCw,
-  ScrollText,
-  Server,
-  Sparkles,
-  Square,
-  TestTube2,
-  Trash2,
-} from 'lucide-react';
-import { CoverThumb } from '../components/CoverThumb';
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
+import { ArrowRight, Play, TestTube2, Square } from 'lucide-react';
 import { useToast } from '../components/Toast';
-import { Badge, Button, EmptyState, IconChip, Skeleton } from '../components/ui';
+import {
+  Badge,
+  Button,
+  Chip,
+  ConfirmDialog,
+  KpiStrip,
+  PageHeader,
+  Panel,
+  Skeleton,
+  StatusDot,
+} from '../components/ui';
 import { api, buildCnCoverUrl } from '../lib/api';
 import {
   actionLabel,
-  formatDuration,
+  formatBytes,
   formatShortTime,
   formatTimestamp,
   isTruthyFlag,
   normalizeReviewItem,
   phaseLabel,
+  routeHintLabel,
 } from '../lib/format';
 import type {
   DailyStat,
   DashboardResponse,
+  DiagnosticsResult,
+  HistoryItem,
+  InboxInfo,
+  LibraryCountItem,
   LogEntry,
   NavPage,
-  PublicAppConfig,
   ReviewItem,
-  RunRecord,
   SystemStatus,
 } from '../types/api';
+import { CoverArt, TypeBadge } from './inbox/shared';
 
 export interface OverviewPageProps {
   status: SystemStatus | null;
@@ -50,6 +52,37 @@ export interface OverviewPageProps {
   onNavigate: (page: NavPage, subTab?: string) => void;
   onTriggerRun: (dryRun: boolean) => Promise<void>;
   onCancelRun: () => Promise<void>;
+  /** 跳转媒体库并聚焦某条入库记录 / 按演员筛选 */
+  onOpenLibrary?: (opts: { actor?: string; focusId?: number }) => void;
+  /** 跳转待整理并选中某条待确认项 */
+  onOpenReview?: (reviewId: number) => void;
+  /** 待确认数量变化（入库后同步侧栏角标） */
+  onPendingCountChange?: (count: number) => void;
+  /** 命令面板「全链路体检」触发：进入页面后自动执行一次体检 */
+  autoDiagnose?: boolean;
+  onAutoDiagnoseHandled?: () => void;
+}
+
+type StepTone = 'ok' | 'warn' | 'danger' | 'idle';
+
+interface PipelineStep {
+  name: string;
+  meta: string;
+  tone: StepTone;
+}
+
+const STEP_ICON: Record<StepTone, { text: string; style?: CSSProperties }> = {
+  ok: { text: '✓' },
+  warn: { text: '!', style: { background: 'var(--warn-soft)', color: 'var(--warn)' } },
+  danger: { text: '✕', style: { background: 'var(--danger-soft)', color: 'var(--danger)' } },
+  idle: { text: '·', style: { background: 'var(--surface-3)', color: 'var(--muted)' } },
+};
+
+function niceScaleMax(rawMax: number): number {
+  if (rawMax <= 4) return 4;
+  if (rawMax <= 8) return 8;
+  if (rawMax <= 10) return 10;
+  return Math.ceil(rawMax / 4) * 4;
 }
 
 function formatShortDate(raw: string): string {
@@ -60,45 +93,177 @@ function formatShortDate(raw: string): string {
   return clean;
 }
 
-function actionBadgeVariant(action: string): 'ok' | 'danger' | 'warn' | 'neutral' {
-  if (action === 'ingested') return 'ok';
-  if (action === 'error') return 'danger';
-  if (action === 'review') return 'warn';
-  return 'neutral';
-}
-
-const RUN_STATUS_META: Record<string, [string, string]> = {
-  completed: ['已完成', 'is-ok'],
-  success: ['已完成', 'is-ok'],
-  running: ['运行中', 'is-running'],
-  cancelled: ['已中止', 'is-warn'],
-  failed: ['异常终止', 'is-error'],
-  error: ['异常终止', 'is-error'],
-};
-
 function normLogLevel(raw: string): string {
   const upper = (raw || 'INFO').toUpperCase();
   return upper === 'WARNING' ? 'WARN' : upper;
 }
 
-function logBadgeVariant(level: string): 'danger' | 'warn' | 'brand' | 'neutral' {
-  if (level === 'ERROR') return 'danger';
-  if (level === 'WARN') return 'warn';
-  if (level === 'INFO') return 'brand';
-  return 'neutral';
-}
-
-function logEntryClass(level: string): string {
-  if (level === 'ERROR') return 'is-error';
-  if (level === 'WARN') return 'is-warn';
-  if (level === 'DEBUG') return 'is-debug';
-  return 'is-info';
+function levelBadgeClass(level: string): string {
+  if (level === 'ERROR') return 'b-danger';
+  if (level === 'WARN') return 'b-warn';
+  if (level === 'INFO') return 'b-accent';
+  return '';
 }
 
 function formatClockTime(ts: number | string | null | undefined): string {
   const full = formatTimestamp(ts);
   if (full.length >= 19 && full[10] === ' ') return full.slice(11, 19);
   return full;
+}
+
+function reviewSize(item: ReviewItem): string {
+  const total = normalizeReviewItem(item).files.reduce(
+    (sum, f) => sum + (f.size ?? 0),
+    0,
+  );
+  return total > 0 ? formatBytes(total) : '';
+}
+
+function buildPipeline(
+  status: SystemStatus | null,
+  data: DashboardResponse | null,
+  diag: DiagnosticsResult | null,
+  probing: boolean,
+): PipelineStep[] {
+  const backend = (status?.backend || '').toUpperCase() || '云盘';
+  const configured = Boolean(status?.configured);
+  const probingMeta = '探测中…';
+
+  // 1. 云盘收件箱
+  let storage: PipelineStep;
+  if (probing) {
+    storage = { name: '云盘收件箱', meta: `${backend} · ${probingMeta}`, tone: 'idle' };
+  } else if (diag) {
+    storage = {
+      name: '云盘收件箱',
+      meta: diag.storage.ok
+        ? `${backend} · ${diag.storage.latency_ms} ms`
+        : `${backend} · 连接失败`,
+      tone: diag.storage.ok ? 'ok' : 'danger',
+    };
+  } else if (data?.storage_ok) {
+    storage = { name: '云盘收件箱', meta: `${backend} · 在线`, tone: 'ok' };
+  } else {
+    storage = {
+      name: '云盘收件箱',
+      meta: configured ? `${backend} · 异常` : '尚未配置',
+      tone: configured ? 'warn' : 'idle',
+    };
+  }
+
+  // 2. 洗名与 AI
+  let wash: PipelineStep = { name: '洗名与 AI', meta: '规则洗名 · 就绪', tone: 'ok' };
+  if (diag?.ai.enabled) {
+    wash = diag.ai.configured
+      ? { name: '洗名与 AI', meta: `AI ${diag.ai.model || '已启用'} · 就绪`, tone: 'ok' }
+      : { name: '洗名与 AI', meta: 'AI 已启用 · 未配置密钥', tone: 'warn' };
+  }
+
+  // 3. MetaTube
+  let meta: PipelineStep;
+  if (!status?.metatube_enabled) {
+    meta = { name: 'MetaTube', meta: '未启用', tone: 'idle' };
+  } else if (probing) {
+    meta = { name: 'MetaTube', meta: probingMeta, tone: 'idle' };
+  } else if (diag) {
+    const svc = diag.metatube_service;
+    if (!svc.ok) {
+      meta = { name: 'MetaTube', meta: '服务离线', tone: 'danger' };
+    } else if (!diag.metatube_scrape.ok) {
+      meta = { name: 'MetaTube', meta: `${svc.providers_count} 个源 · 刮削异常`, tone: 'warn' };
+    } else {
+      meta = {
+        name: 'MetaTube',
+        meta: `${svc.providers_count} 个源 · ${svc.latency_ms} ms`,
+        tone: 'ok',
+      };
+    }
+  } else {
+    meta = {
+      name: 'MetaTube',
+      meta: data?.metatube_ok ? '服务在线' : '服务离线',
+      tone: data?.metatube_ok ? 'ok' : 'danger',
+    };
+  }
+
+  // 4. 封面与 NFO
+  let cover: PipelineStep = { name: '封面与 NFO', meta: 'FFmpeg · 待体检', tone: 'idle' };
+  if (probing) {
+    cover = { name: '封面与 NFO', meta: probingMeta, tone: 'idle' };
+  } else if (diag) {
+    cover = diag.ffmpeg.ok
+      ? { name: '封面与 NFO', meta: 'FFmpeg · 三帧抽图', tone: 'ok' }
+      : { name: '封面与 NFO', meta: 'FFmpeg 不可用', tone: 'warn' };
+  }
+
+  // 5. Emby 媒体库
+  const library: PipelineStep = {
+    name: 'Emby 媒体库',
+    meta: '日区 / 国产 · 分流归档',
+    tone: storage.tone === 'danger' ? 'warn' : storage.tone === 'ok' ? 'ok' : 'idle',
+  };
+
+  return [storage, wash, meta, cover, library];
+}
+
+function Trend({ items }: { items: DailyStat[] }) {
+  const series = items.slice(-14);
+  const padded: Array<DailyStat | null> = [
+    ...Array.from({ length: Math.max(0, 14 - series.length) }, () => null),
+    ...series,
+  ];
+  const totals = padded.map((d) =>
+    d ? Math.max(0, d.jav || 0) + Math.max(0, d.cn || 0) + Math.max(0, d.review || 0) : 0,
+  );
+  const scaleMax = niceScaleMax(Math.max(0, ...totals));
+
+  return (
+    <div className="chart">
+      <div className="bars">
+        {padded.map((d, i) => {
+          const tot = totals[i] ?? 0;
+          if (!d || tot === 0) {
+            return (
+              <div className="bar" key={i}>
+                <div className="bar-zero" />
+              </div>
+            );
+          }
+          const jav = Math.max(0, d.jav || 0);
+          const cn = Math.max(0, d.cn || 0);
+          const review = Math.max(0, d.review || 0);
+          const h = Math.max(14, Math.round((tot / scaleMax) * 100));
+          return (
+            <div
+              className="bar"
+              key={i}
+              title={`${formatShortDate(d.date)} · 日区 ${jav} · 国产 ${cn} · 待确认 ${review}`}
+            >
+              <span className="bar-n">{tot}</span>
+              <div className="bar-stack" style={{ height: `${h}%` }}>
+                {jav ? <i className="j" style={{ flex: jav }} /> : null}
+                {cn ? <i className="c" style={{ flex: cn }} /> : null}
+                {review ? <i className="r" style={{ flex: review }} /> : null}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <div className="dates">
+        {padded.map((d, i) => (
+          <span key={i}>{d ? formatShortDate(d.date) : ''}</span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function EmptyLine({ children }: { children: ReactNode }) {
+  return (
+    <div className="panel-body t-meta" style={{ textAlign: 'center', padding: '1.5rem 1.25rem' }}>
+      {children}
+    </div>
+  );
 }
 
 export function OverviewPage({
@@ -108,56 +273,68 @@ export function OverviewPage({
   onNavigate,
   onTriggerRun,
   onCancelRun,
+  onOpenLibrary,
+  onOpenReview,
+  onPendingCountChange,
+  autoDiagnose = false,
+  onAutoDiagnoseHandled,
 }: OverviewPageProps) {
   const toast = useToast();
   const [data, setData] = useState<DashboardResponse | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [pendingItems, setPendingItems] = useState<ReviewItem[]>([]);
-  const [recentRuns, setRecentRuns] = useState<RunRecord[]>([]);
   const [historyLogs, setHistoryLogs] = useState<LogEntry[]>([]);
-  const [appConfig, setAppConfig] = useState<PublicAppConfig | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+  const [inboxes, setInboxes] = useState<InboxInfo[] | null>(null);
+  const [inboxState, setInboxState] = useState<'loading' | 'ok' | 'unconfigured' | 'error'>('loading');
+  const [actors, setActors] = useState<LibraryCountItem[]>([]);
+  const [diag, setDiag] = useState<DiagnosticsResult | null>(null);
+  const [diagBusy, setDiagBusy] = useState(false);
   const [triggerBusy, setTriggerBusy] = useState<'dry' | 'live' | 'cancel' | null>(null);
+  const [approveTarget, setApproveTarget] = useState<ReviewItem | null>(null);
+  const [approveBusy, setApproveBusy] = useState(false);
+  const [approveError, setApproveError] = useState('');
   const wasRunningRef = useRef(false);
   const lastObservedRunRef = useRef<string | number | null>(null);
+  const diagBusyRef = useRef(false);
 
-  const loadDashboard = useCallback(
-    async (manual = false) => {
-      if (manual) setRefreshing(true);
-      try {
-        const [res, reviewRes, runsRes, logsRes, cfgRes] = await Promise.all([
-          api.getDashboard(),
-          api.listReview('pending').catch(() => null),
-          api.getRuns(8).catch(() => null),
-          api.getLogs({ limit: 18 }).catch(() => null),
-          api.getConfig().catch(() => null),
-        ]);
-        setData(res);
-        if (reviewRes) {
-          setPendingItems(Array.isArray(reviewRes.items) ? reviewRes.items : []);
-        }
-        if (runsRes) {
-          setRecentRuns(Array.isArray(runsRes.items) ? runsRes.items : []);
-        }
-        if (logsRes) {
-          setHistoryLogs(Array.isArray(logsRes.items) ? logsRes.items : []);
-        }
-        if (cfgRes) {
-          setAppConfig(cfgRes);
-        }
-      } catch (err) {
-        toast.error('加载状态总览失败', err instanceof Error ? err.message : undefined);
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
+  const loadDashboard = useCallback(async () => {
+    try {
+      const [res, reviewRes, logsRes, summary] = await Promise.all([
+        api.getDashboard(),
+        api.listReview('pending').catch(() => null),
+        api.getLogs({ limit: 12 }).catch(() => null),
+        api.getLibrarySummary().catch(() => null),
+      ]);
+      setData(res);
+      setLoadFailed(false);
+      if (reviewRes) setPendingItems(Array.isArray(reviewRes.items) ? reviewRes.items : []);
+      if (logsRes) setHistoryLogs(Array.isArray(logsRes.items) ? logsRes.items : []);
+      if (summary) setActors(Array.isArray(summary.actors) ? summary.actors : []);
+    } catch (err) {
+      setLoadFailed(true);
+      toast.error('加载概览失败', err instanceof Error ? err.message : undefined);
+    }
+  }, [toast]);
+
+  const loadInboxes = useCallback(async () => {
+    try {
+      const res = await api.listInbox();
+      if (!res.configured) {
+        setInboxState('unconfigured');
+        setInboxes([]);
+        return;
       }
-    },
-    [toast],
-  );
+      setInboxes(Array.isArray(res.inboxes) ? res.inboxes : []);
+      setInboxState('ok');
+    } catch {
+      setInboxState('error');
+    }
+  }, []);
 
   useEffect(() => {
-    void loadDashboard(false);
-  }, [loadDashboard]);
+    void loadDashboard();
+    void loadInboxes();
+  }, [loadDashboard, loadInboxes]);
 
   useEffect(() => {
     if (!liveStatus) return;
@@ -170,14 +347,45 @@ export function OverviewPage({
     if (liveStatus.last_run_at !== undefined) {
       lastObservedRunRef.current = liveStatus.last_run_at;
     }
-
     if (finishedRun || runAtChanged) {
-      void loadDashboard(false);
+      void loadDashboard();
+      void loadInboxes();
     }
-  }, [liveStatus, loadDashboard]);
+  }, [liveStatus, loadDashboard, loadInboxes]);
 
-  const effectiveStatus = liveStatus ?? data?.status ?? null;
-  const isRunning = Boolean(effectiveStatus?.running);
+  const runDiagnostics = useCallback(async () => {
+    if (diagBusyRef.current) return;
+    diagBusyRef.current = true;
+    setDiagBusy(true);
+    try {
+      const res = await api.runDiagnostics();
+      setDiag(res);
+      const failed: string[] = [];
+      if (!res.storage.ok) failed.push('云盘存储');
+      if (!res.metatube_service.ok) failed.push('MetaTube 服务');
+      else if (!res.metatube_scrape.ok) failed.push('MetaTube 刮削');
+      if (!res.ffmpeg.ok) failed.push('FFmpeg');
+      if (failed.length === 0) {
+        toast.success('全链路体检通过', '存储、MetaTube、FFmpeg 均正常');
+      } else {
+        toast.warning('体检发现异常', failed.join('、'));
+      }
+    } catch (err) {
+      toast.error('全链路体检失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      diagBusyRef.current = false;
+      setDiagBusy(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    if (!autoDiagnose) return;
+    onAutoDiagnoseHandled?.();
+    void runDiagnostics();
+  }, [autoDiagnose, onAutoDiagnoseHandled, runDiagnostics]);
+
+  const status = liveStatus ?? data?.status ?? null;
+  const isRunning = Boolean(status?.running);
   const totals = data?.totals ?? {
     total_ingested: 0,
     jav_ingested: 0,
@@ -189,64 +397,26 @@ export function OverviewPage({
   const mergedLogs = useMemo(() => {
     const byKey = new Map<string, LogEntry>();
     for (const item of [...historyLogs, ...liveLogs]) {
-      const key =
-        item.id > 0
-          ? `id:${item.id}`
-          : `${item.ts}-${item.module}-${item.message}`;
+      const key = item.id > 0 ? `id:${item.id}` : `${item.ts}-${item.module}-${item.message}`;
       byKey.set(key, item);
     }
     return Array.from(byKey.values())
       .sort((a, b) => (a.id > 0 && b.id > 0 ? a.id - b.id : 0))
-      .slice(-12);
+      .slice(-6)
+      .reverse();
   }, [historyLogs, liveLogs]);
 
-  const latestLogs = useMemo(() => mergedLogs.slice(-10).reverse(), [mergedLogs]);
+  const recentItems = useMemo<HistoryItem[]>(
+    () =>
+      (data?.recent ?? [])
+        .filter((it) => it.action === 'ingested' && !isTruthyFlag(it.dry_run))
+        .slice(0, 4),
+    [data],
+  );
 
-  const configuredRoutes = useMemo(() => {
-    if (!appConfig) return [];
-    const routes: Array<{
-      key: string;
-      label: string;
-      tone: 'neutral' | 'coral' | 'brand';
-      path: string;
-    }> = [];
-    const mixedInbox = appConfig.mixed_inbox?.trim();
-    if (mixedInbox) {
-      routes.push({
-        key: 'mixed',
-        label: '混合',
-        tone: 'neutral',
-        path: mixedInbox,
-      });
-    }
-    const javPath = [appConfig.jav_inbox?.trim(), appConfig.jav_library?.trim()]
-      .filter(Boolean)
-      .join(' → ');
-    if (javPath) {
-      routes.push({
-        key: 'jav',
-        label: '日区',
-        tone: 'coral',
-        path: javPath,
-      });
-    }
-    const cnPath = [appConfig.cn_inbox?.trim(), appConfig.cn_library?.trim()]
-      .filter(Boolean)
-      .join(' → ');
-    if (cnPath) {
-      routes.push({
-        key: 'cn',
-        label: '国产',
-        tone: 'brand',
-        path: cnPath,
-      });
-    }
-    return routes;
-  }, [appConfig]);
-
-  const topProviders = useMemo(
-    () => (appConfig?.metatube?.provider_priority ?? []).filter(Boolean).slice(0, 5),
-    [appConfig],
+  const pipeline = useMemo(
+    () => buildPipeline(status, data, diag, diagBusy),
+    [status, data, diag, diagBusy],
   );
 
   const handleQuickRun = async (dryRun: boolean) => {
@@ -267,975 +437,580 @@ export function OverviewPage({
     }
   };
 
-  if (loading && !data) {
+  const confirmApprove = async () => {
+    if (!approveTarget) return;
+    setApproveBusy(true);
+    setApproveError('');
+    try {
+      await api.approveReview(approveTarget.id, false);
+      toast.success('已正式入库', approveTarget.source_name);
+      const remaining = pendingItems.filter((it) => it.id !== approveTarget.id);
+      setPendingItems(remaining);
+      onPendingCountChange?.(remaining.length);
+      setApproveTarget(null);
+      void loadDashboard();
+      void loadInboxes();
+    } catch (err) {
+      setApproveError(err instanceof Error ? err.message : '入库失败');
+    } finally {
+      setApproveBusy(false);
+    }
+  };
+
+  const openLibrary = (opts: { actor?: string; focusId?: number }) => {
+    if (onOpenLibrary) onOpenLibrary(opts);
+    else onNavigate('library');
+  };
+
+  const openReview = (id: number) => {
+    if (onOpenReview) onOpenReview(id);
+    else onNavigate('inbox');
+  };
+
+  if (!data && !loadFailed) {
     return (
-      <div className="view" data-testid="overview-page">
-        <div className="overview-top-grid">
-          <Skeleton style={{ height: '9.5rem', borderRadius: '1.125rem' }} />
-          <div className="overview-health-row">
-            <Skeleton style={{ height: '9.5rem', borderRadius: '1rem' }} />
-            <Skeleton style={{ height: '9.5rem', borderRadius: '1rem' }} />
-            <Skeleton style={{ height: '9.5rem', borderRadius: '1rem' }} />
-          </div>
+      <>
+        <PageHeader title="概览" />
+        <Skeleton style={{ height: '10.5rem', borderRadius: 'var(--r-panel)' }} />
+        <Skeleton style={{ height: '6.5rem', borderRadius: 'var(--r-panel)' }} />
+        <div className="dash-cols">
+          <Skeleton style={{ height: '16rem', borderRadius: 'var(--r-panel)' }} />
+          <Skeleton style={{ height: '16rem', borderRadius: 'var(--r-panel)' }} />
         </div>
-        <div className="bento-grid-5">
-          <Skeleton style={{ height: '6.75rem', borderRadius: '1rem' }} />
-          <Skeleton style={{ height: '6.75rem', borderRadius: '1rem' }} />
-          <Skeleton style={{ height: '6.75rem', borderRadius: '1rem' }} />
-          <Skeleton style={{ height: '6.75rem', borderRadius: '1rem' }} />
-          <Skeleton style={{ height: '6.75rem', borderRadius: '1rem' }} />
-        </div>
-        <div className="overview-bottom-grid">
-          <Skeleton style={{ height: '21.25rem', borderRadius: '1rem' }} />
-          <Skeleton style={{ height: '21.25rem', borderRadius: '1rem' }} />
-        </div>
-        <div className="overview-ops-grid">
-          <Skeleton style={{ height: '22.5rem', borderRadius: '1rem' }} />
-          <Skeleton style={{ height: '22.5rem', borderRadius: '1rem' }} />
-          <Skeleton style={{ height: '22.5rem', borderRadius: '1rem' }} />
-        </div>
-      </div>
+      </>
     );
   }
 
-  const processed = effectiveStatus?.processed ?? 0;
-  const totalItems = effectiveStatus?.total ?? 0;
+  if (!data) {
+    return (
+      <>
+        <PageHeader title="概览" />
+        <Panel>
+          <EmptyLine>
+            概览数据加载失败。
+            <Button size="sm" style={{ marginLeft: '0.75rem' }} onClick={() => void loadDashboard()}>
+              重试
+            </Button>
+          </EmptyLine>
+        </Panel>
+      </>
+    );
+  }
+
+  const processed = status?.processed ?? 0;
+  const totalItems = status?.total ?? 0;
   const itemPct =
-    totalItems > 0
-      ? Math.min(100, Math.round((processed / totalItems) * 100))
-      : isRunning
-        ? 12
-        : 0;
+    totalItems > 0 ? Math.min(100, Math.round((processed / totalItems) * 100)) : isRunning ? 8 : 0;
+  const opsUsed = status?.ops_used ?? 0;
+  const maxOps = status?.max_ops ?? 0;
+  const opsPct = maxOps > 0 ? Math.min(100, Math.round((opsUsed / maxOps) * 100)) : 0;
 
-  const opsUsed = effectiveStatus?.ops_used ?? 0;
-  const maxOps = effectiveStatus?.max_ops ?? 0;
-  const opsPct =
-    maxOps > 0
-      ? Math.min(100, Math.round((opsUsed / maxOps) * 100))
-      : opsUsed > 0
-        ? 18
-        : 0;
-
-  const engineDotClass = isRunning
-    ? 'is-running'
-    : effectiveStatus?.last_error
-      ? 'is-error'
-      : effectiveStatus?.configured
-        ? 'is-ready'
-        : 'is-warn';
-
-  const enginePhaseText = isRunning
-    ? phaseLabel(effectiveStatus?.phase ?? '')
-    : effectiveStatus?.last_error
+  const engineTone: 'ok' | 'warn' | 'danger' = status?.last_error
+    ? 'danger'
+    : status?.configured === false
+      ? 'warn'
+      : 'ok';
+  const engineTitle = isRunning
+    ? `运行中 · ${phaseLabel(status?.phase ?? '')}`
+    : status?.last_error
       ? '运行异常'
-      : effectiveStatus?.configured
-        ? '引擎就绪'
-        : '待配置';
+      : status && !status.configured
+        ? '待配置存储'
+        : '引擎就绪';
+  const scheduleText = `上次整理 ${formatShortTime(status?.last_run_at)} · ${
+    status?.scheduler_enabled ? `下次 ${formatShortTime(status.next_run_at)}` : '手动模式'
+  }`;
 
-  const scheduleMeta = effectiveStatus?.scheduler_enabled
-    ? `下次 ${formatShortTime(effectiveStatus.next_run_at)}`
-    : `上次 ${formatShortTime(effectiveStatus?.last_run_at)}`;
+  const jav = totals.total_ingested > 0 ? Math.round((totals.jav_ingested / totals.total_ingested) * 100) : 0;
+  const cn = totals.total_ingested > 0 ? Math.round((totals.cn_ingested / totals.total_ingested) * 100) : 0;
 
-  const storageStatusCls = data?.storage_ok
-    ? 'is-ok'
-    : effectiveStatus?.configured
-      ? 'is-warn'
-      : 'is-idle';
-  const storageStatusText = data?.storage_ok
-    ? '在线'
-    : effectiveStatus?.configured
-      ? '异常'
-      : '未配置';
-
-  const metatubeStatusCls = !effectiveStatus?.metatube_enabled
-    ? 'is-idle'
-    : data?.metatube_ok
-      ? 'is-ok'
-      : 'is-error';
-  const metatubeStatusText = !effectiveStatus?.metatube_enabled
-    ? '未启用'
-    : data?.metatube_ok
-      ? '在线'
-      : '离线';
-
-  const schedStatusCls = isRunning
-    ? 'is-running'
-    : effectiveStatus?.scheduler_enabled
-      ? 'is-ok'
-      : 'is-idle';
-  const schedStatusText = isRunning
-    ? '执行中'
-    : effectiveStatus?.scheduler_enabled
-      ? '已开启'
-      : '手动模式';
-
-  const reviewBase = Math.max(1, totals.total_ingested + totals.pending_review);
-  const junkBase = Math.max(1, totals.total_ingested + totals.deleted_junk);
-  const javPct =
-    totals.total_ingested > 0
-      ? Math.min(100, Math.round((totals.jav_ingested / totals.total_ingested) * 100))
-      : 0;
-  const cnPct =
-    totals.total_ingested > 0
-      ? Math.min(100, Math.round((totals.cn_ingested / totals.total_ingested) * 100))
-      : 0;
-  const reviewPct =
-    totals.pending_review > 0
-      ? Math.min(100, Math.round((totals.pending_review / reviewBase) * 100))
-      : 0;
-  const recentItems = (data?.recent ?? []).slice(0, 6);
-
-  const daily14d = (data?.daily_14d ?? []).slice(-14);
-  const dailyTotals = daily14d.map(
-    (d) =>
-      Math.max(0, d.jav || 0) +
-      Math.max(0, d.cn || 0) +
-      Math.max(0, d.review || 0),
-  );
-  const sum14d = dailyTotals.reduce((acc, n) => acc + n, 0);
-  const activeDays = dailyTotals.filter((n) => n > 0).length;
-  const peakDay = dailyTotals.length > 0 ? Math.max(...dailyTotals) : 0;
-
-  const mixTotal = totals.jav_ingested + totals.cn_ingested + totals.pending_review;
-  const mixJavPct = mixTotal > 0 ? (totals.jav_ingested / mixTotal) * 100 : 0;
-  const mixCnPct = mixTotal > 0 ? (totals.cn_ingested / mixTotal) * 100 : 0;
-  const mixReviewPct = mixTotal > 0 ? (totals.pending_review / mixTotal) * 100 : 0;
+  const daily = (data.daily_14d ?? []).slice(-14);
+  const trendSum = daily.reduce((acc, d) => acc + Math.max(0, d.jav || 0) + Math.max(0, d.cn || 0), 0);
+  const trendAny = daily.some((d) => (d.jav || 0) + (d.cn || 0) + (d.review || 0) > 0);
 
   return (
-    <div className="view" data-testid="overview-page">
-      {/* 1. 顶部 12 栅格：左 7fr 引擎控制台 + 右 5fr 三项健康状态 */}
-      <div className="overview-top-grid">
-        <section className="bento-hero" aria-label="整理引擎控制台">
-          <div className="kk-bar">
-            <div className="kk-bar-group">
-              <span className={`engine-status-dot ${engineDotClass}`} aria-hidden="true" />
-              <strong style={{ fontSize: '0.9375rem' }}>{enginePhaseText}</strong>
-              {isRunning && effectiveStatus?.dry_run ? (
-                <Badge variant="warn">干跑</Badge>
-              ) : null}
-              {effectiveStatus?.backend ? (
-                <Badge variant="neutral" className="kk-mono">
-                  {effectiveStatus.backend.toUpperCase()}
-                </Badge>
-              ) : null}
-              <span className="kk-bar-meta tabular-nums">{scheduleMeta}</span>
-            </div>
+    <>
+      <PageHeader
+        title="概览"
+        actions={
+          <Button loading={diagBusy} onClick={() => void runDiagnostics()}>
+            {diagBusy ? '体检中…' : '全链路体检'}
+          </Button>
+        }
+      />
 
-            <div className="kk-bar-group">
-              <Button
-                size="sm"
-                variant="secondary"
-                loading={triggerBusy === 'dry'}
-                disabled={isRunning || triggerBusy !== null}
-                onClick={() => void handleQuickRun(true)}
-              >
-                <TestTube2 size={14} aria-hidden="true" />
-                干跑
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                loading={triggerBusy === 'live'}
-                disabled={isRunning || triggerBusy !== null}
-                onClick={() => void handleQuickRun(false)}
-              >
-                <Play size={14} aria-hidden="true" />
-                正式整理
-              </Button>
-              {isRunning ? (
-                <Button
-                  size="sm"
-                  variant="danger"
-                  loading={triggerBusy === 'cancel'}
-                  disabled={triggerBusy !== null}
-                  onClick={() => void handleCancel()}
-                >
-                  <Square size={13} aria-hidden="true" />
-                  中止
-                </Button>
-              ) : null}
-              <Button
-                size="sm"
-                variant="ghost"
-                loading={refreshing}
-                disabled={refreshing}
-                onClick={() => void loadDashboard(true)}
-              >
-                <RefreshCw
-                  size={14}
-                  className={refreshing ? 'kk-spin' : undefined}
-                  aria-hidden="true"
-                />
-                刷新
-              </Button>
-            </div>
-          </div>
-
-          <div className="kk-split-2">
-            <div className="kk-stack" style={{ gap: '0.375rem' }}>
-              <div className="kk-bar">
-                <span className="kk-bar-meta">条目处理进度</span>
-                <strong className="kk-bar-meta tabular-nums">
-                  {processed} / {totalItems}
-                </strong>
-              </div>
-              <div className="bento-meter" role="progressbar" aria-valuenow={itemPct} aria-valuemin={0} aria-valuemax={100}>
-                <div className="bento-meter-fill is-brand" style={{ width: `${itemPct}%` }} />
-              </div>
-            </div>
-
-            <div className="kk-stack" style={{ gap: '0.375rem' }}>
-              <div className="kk-bar">
-                <span className="kk-bar-meta">风控操作配额</span>
-                <strong className="kk-bar-meta tabular-nums">
-                  {opsUsed} / {maxOps > 0 ? maxOps : '∞'}
-                </strong>
-              </div>
-              <div className="bento-meter" role="progressbar" aria-valuenow={opsPct} aria-valuemin={0} aria-valuemax={100}>
-                <div
-                  className={`bento-meter-fill ${opsPct >= 85 ? 'is-warn' : 'is-ok'}`}
-                  style={{ width: `${opsPct}%` }}
-                />
-              </div>
-            </div>
-          </div>
-
-          {effectiveStatus?.last_error ? (
-            <div className="update-alert" role="alert">
-              <span className="kk-bar-group">
-                <AlertTriangle size={14} aria-hidden="true" />
-                <span>{effectiveStatus.last_error}</span>
-              </span>
-            </div>
-          ) : null}
-        </section>
-
-        <section className="overview-health-row" aria-label="服务健康状态">
-          <button
-            type="button"
-            className="bento-tile"
-            onClick={() => onNavigate('settings', 'storage')}
-          >
-            <div className="bento-tile-head" style={{ flexWrap: 'wrap', gap: '0.375rem 0.5rem' }}>
-              <div className="kk-bar-group" style={{ gap: '0.4375rem', flexWrap: 'nowrap' }}>
-                <IconChip icon={<HardDrive size={15} />} tone="brand" size="md" />
-                <h3>存储后端</h3>
-              </div>
-              <span className={`status-dot-label ${storageStatusCls}`}>
-                <span className="status-dot" aria-hidden="true" />
-                {storageStatusText}
-              </span>
-            </div>
-            <div className="bento-tile-value tabular-nums" style={{ fontSize: 'clamp(1.125rem, 1.6vw, 1.55rem)' }}>
-              {effectiveStatus?.backend ? effectiveStatus.backend.toUpperCase() : '—'}
-            </div>
-            <div className="bento-tile-foot">
-              <span>{effectiveStatus?.configured ? '存储连接' : '前往配置'}</span>
-              <ArrowRight size={13} aria-hidden="true" />
-            </div>
-          </button>
-
-          <button
-            type="button"
-            className="bento-tile"
-            onClick={() => onNavigate('settings', 'metatube')}
-          >
-            <div className="bento-tile-head" style={{ flexWrap: 'wrap', gap: '0.375rem 0.5rem' }}>
-              <div className="kk-bar-group" style={{ gap: '0.4375rem', flexWrap: 'nowrap' }}>
-                <IconChip icon={<Server size={15} />} tone="coral" size="md" />
-                <h3>MetaTube</h3>
-              </div>
-              <span className={`status-dot-label ${metatubeStatusCls}`}>
-                <span className="status-dot" aria-hidden="true" />
-                {metatubeStatusText}
-              </span>
-            </div>
-            <div className="bento-tile-value" style={{ fontSize: 'clamp(1.125rem, 1.6vw, 1.55rem)' }}>
-              {metatubeStatusText}
-            </div>
-            <div className="bento-tile-foot">
-              <span>{effectiveStatus?.metatube_enabled ? '刮削服务' : '点击配置'}</span>
-              <ArrowRight size={13} aria-hidden="true" />
-            </div>
-          </button>
-
-          <button
-            type="button"
-            className="bento-tile"
-            onClick={() => onNavigate('settings', 'engine')}
-          >
-            <div className="bento-tile-head" style={{ flexWrap: 'wrap', gap: '0.375rem 0.5rem' }}>
-              <div className="kk-bar-group" style={{ gap: '0.4375rem', flexWrap: 'nowrap' }}>
-                <IconChip icon={<Clock size={15} />} tone="ok" size="md" />
-                <h3>定时调度</h3>
-              </div>
-              <span className={`status-dot-label ${schedStatusCls}`}>
-                <span className="status-dot" aria-hidden="true" />
-                {schedStatusText}
-              </span>
-            </div>
-            <div className="bento-tile-value" style={{ fontSize: 'clamp(1.125rem, 1.6vw, 1.55rem)' }}>
-              {effectiveStatus?.scheduler_enabled ? '已开启' : '手动模式'}
-            </div>
-            <div className="bento-tile-foot">
-              <span className="tabular-nums kk-truncate" title={scheduleMeta}>
-                {scheduleMeta}
-              </span>
-              <ArrowRight size={13} aria-hidden="true" />
-            </div>
-          </button>
-        </section>
-      </div>
-
-      {/* 2. 中部五项 KPI 统计卡片 */}
-      <section className="bento-grid-5" aria-label="核心统计指标">
-        <div className="bento-tile">
-          <div className="bento-tile-head">
-            <h3>总入库</h3>
-            <IconChip icon={<FolderCheck size={14} />} tone="ok" size="sm" />
-          </div>
-          <div className="bento-tile-value tabular-nums">{totals.total_ingested}</div>
-          <div className="bento-tile-foot">
-            <div className="bento-meter">
-              <div
-                className="bento-meter-fill is-ok"
-                style={{ width: totals.total_ingested > 0 ? '100%' : '0%' }}
-              />
-            </div>
-          </div>
-        </div>
-
-        <div className="bento-tile">
-          <div className="bento-tile-head">
-            <h3>日区 JAV</h3>
-            <IconChip icon={<Film size={14} />} tone="coral" size="sm" />
-          </div>
-          <div className="bento-tile-value tabular-nums">{totals.jav_ingested}</div>
-          <div className="bento-tile-foot">
-            <div className="bento-meter" style={{ flex: 1 }}>
-              <div
-                className="bento-meter-fill is-coral"
-                style={{
-                  width: `${totals.jav_ingested > 0 ? Math.max(8, javPct) : 0}%`,
-                }}
-              />
-            </div>
-            <span className="bento-tile-pct">{javPct}%</span>
-          </div>
-        </div>
-
-        <div className="bento-tile">
-          <div className="bento-tile-head">
-            <h3>国产</h3>
-            <IconChip icon={<Sparkles size={14} />} tone="brand" size="sm" />
-          </div>
-          <div className="bento-tile-value tabular-nums">{totals.cn_ingested}</div>
-          <div className="bento-tile-foot">
-            <div className="bento-meter" style={{ flex: 1 }}>
-              <div
-                className="bento-meter-fill is-brand"
-                style={{
-                  width: `${totals.cn_ingested > 0 ? Math.max(8, cnPct) : 0}%`,
-                }}
-              />
-            </div>
-            <span className="bento-tile-pct">{cnPct}%</span>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          className="bento-tile"
-          onClick={() => onNavigate('inbox')}
-        >
-          <div className="bento-tile-head">
-            <h3>待确认</h3>
-            <IconChip icon={<Inbox size={14} />} tone="warn" size="sm" />
-          </div>
-          <div className="bento-tile-value tabular-nums">{totals.pending_review}</div>
-          <div className="bento-tile-foot">
-            <div className="bento-meter" style={{ flex: 1 }}>
-              <div
-                className="bento-meter-fill is-warn"
-                style={{
-                  width: `${totals.pending_review > 0 ? Math.max(12, reviewPct) : 0}%`,
-                }}
-              />
-            </div>
-            <span className="bento-tile-pct">{reviewPct}%</span>
-            <ArrowRight size={12} aria-hidden="true" />
-          </div>
-        </button>
-
-        <div className="bento-tile">
-          <div className="bento-tile-head">
-            <h3>清理垃圾</h3>
-            <IconChip icon={<Trash2 size={14} />} tone="violet" size="sm" />
-          </div>
-          <div className="bento-tile-value tabular-nums">{totals.deleted_junk}</div>
-          <div className="bento-tile-foot">
-            <div className="bento-meter">
-              <div
-                className="bento-meter-fill is-coral"
-                style={{
-                  width: `${totals.deleted_junk > 0 ? Math.max(10, Math.round((totals.deleted_junk / junkBase) * 100)) : 0}%`,
-                }}
-              />
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 3. 底部黄金比例：14 天走势 + 最近入库动态与快捷入口 */}
-      <section className="overview-bottom-grid" aria-label="入库趋势与最近动态">
-        <div className="bento-tile" style={{ minHeight: 0 }}>
-          <div className="bento-tile-head" style={{ flexWrap: 'wrap', gap: '0.5rem 0.75rem' }}>
-            <div className="kk-bar-group" style={{ gap: '0.625rem' }}>
-              <h3>14 天入库走势</h3>
-              <div className="chart-summary-pills" aria-label="14 天汇总">
-                <span className="chart-summary-pill">14天合计 {sum14d}</span>
-                <span className="chart-summary-pill">活跃 {activeDays} 天</span>
-                <span className="chart-summary-pill">峰值 {peakDay}</span>
-              </div>
-            </div>
-            <div className="chart-legend" aria-label="图例">
-              <span className="chart-legend-item">
-                <span className="chart-legend-dot is-jav" aria-hidden="true" />
-                日区
-              </span>
-              <span className="chart-legend-item">
-                <span className="chart-legend-dot is-cn" aria-hidden="true" />
-                国产
-              </span>
-              <span className="chart-legend-item">
-                <span className="chart-legend-dot is-review" aria-hidden="true" />
-                待确认
-              </span>
-            </div>
-          </div>
-          <Chart14d items={daily14d} />
-        </div>
-
-        <div className="bento-tile" style={{ minHeight: 0 }}>
-          <div className="bento-tile-head">
-            <h3>最近入库动态</h3>
-            <button
-              type="button"
-              className="text-button"
-              onClick={() => onNavigate('history')}
-            >
-              查看全部
-              <ArrowRight size={13} aria-hidden="true" />
-            </button>
-          </div>
-
-          {recentItems.length === 0 ? (
-            <div className="overview-recent-empty">
-              <EmptyState
-                compact
-                icon={<Film size={18} />}
-                title="暂无入库动态"
-                actions={
-                  <Button size="xs" variant="primary" onClick={() => onNavigate('inbox')}>
-                    前往待整理
-                  </Button>
-                }
-              />
-            </div>
-          ) : (
-            <div className="overview-recent-list">
-              {recentItems.map((item) => {
-                const isJav = item.media_type === 'jav';
-                const isDry = isTruthyFlag(item.dry_run);
-                const title = item.jav_title || item.original_name;
-
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="bento-recent-item"
-                    style={{ width: '100%', textAlign: 'left' }}
-                    onClick={() => onNavigate('history')}
-                  >
-                    {isJav && item.jav_provider && item.jav_id ? (
-                      <CoverThumb
-                        provider={item.jav_provider}
-                        movieId={item.jav_id}
-                        kind="thumb"
-                        alt={title}
-                        fallbackLabel={item.jav_number || 'CN'}
-                      />
-                    ) : !isJav && item.cover_file ? (
-                      <CoverThumb
-                        src={buildCnCoverUrl(item.id, item.cover_file)}
-                        alt={title}
-                        fallbackLabel={item.jav_number || 'CN'}
-                      />
-                    ) : (
-                      <CoverThumb alt={title} fallbackLabel={item.jav_number || 'CN'} />
-                    )}
-
-                    <div className="bento-recent-meta">
-                      <div className="kk-bar-group" style={{ gap: '0.375rem', flexWrap: 'nowrap' }}>
-                        {item.jav_number ? (
-                          <Badge variant="coral" className="kk-mono">
-                            {item.jav_number}
-                          </Badge>
-                        ) : null}
-                        <strong className="kk-truncate">{title}</strong>
-                      </div>
-                      <span className="kk-bar-meta tabular-nums">
-                        {formatShortTime(item.ts)}
-                      </span>
-                    </div>
-
-                    <Badge variant={isDry ? 'warn' : actionBadgeVariant(item.action)}>
-                      {isDry ? '干跑' : actionLabel(item.action)}
-                    </Badge>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          <div className="overview-quick-footer">
-            <div className="kk-stack" style={{ gap: '0.375rem' }}>
-              <div className="overview-mix-legend">
-                <span className="chart-legend-item">
-                  <span className="chart-legend-dot is-jav" aria-hidden="true" />
-                  日区 {totals.jav_ingested}
-                </span>
-                <span className="chart-legend-item">
-                  <span className="chart-legend-dot is-cn" aria-hidden="true" />
-                  国产 {totals.cn_ingested}
-                </span>
-                <span className="chart-legend-item">
-                  <span className="chart-legend-dot is-review" aria-hidden="true" />
-                  待确认 {totals.pending_review}
-                </span>
-              </div>
-              <div className="overview-mix-track" aria-hidden="true">
-                {mixTotal > 0 ? (
-                  <>
-                    {totals.jav_ingested > 0 ? (
-                      <span className="overview-mix-seg is-jav" style={{ width: `${mixJavPct}%` }} />
-                    ) : null}
-                    {totals.cn_ingested > 0 ? (
-                      <span className="overview-mix-seg is-cn" style={{ width: `${mixCnPct}%` }} />
-                    ) : null}
-                    {totals.pending_review > 0 ? (
-                      <span className="overview-mix-seg is-review" style={{ width: `${mixReviewPct}%` }} />
-                    ) : null}
-                  </>
+      {/* 引擎面板 + 5 步管线 */}
+      <section className="panel" aria-label="整理引擎">
+        <div className="engine-top">
+          <div className="engine-state">
+            <StatusDot tone={engineTone} live={isRunning} />
+            <div style={{ minWidth: 0 }}>
+              <div className="engine-title" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                {engineTitle}
+                {isRunning && status?.dry_run ? <Badge variant="warn">干跑</Badge> : null}
+                {isRunning && totalItems > 0 ? (
+                  <span className="t-meta tnum">
+                    {processed} / {totalItems}
+                  </span>
                 ) : null}
               </div>
-            </div>
-
-            <div className="overview-quick-actions">
-              <button
-                type="button"
-                className="overview-quick-btn"
-                onClick={() => onNavigate('inbox')}
-              >
-                <span className="kk-bar-group" style={{ gap: '0.375rem', minWidth: 0, flexWrap: 'nowrap' }}>
-                  <Inbox size={14} aria-hidden="true" />
-                  <span className="kk-truncate">待整理</span>
-                </span>
-                <Badge variant={totals.pending_review > 0 ? 'warn' : 'neutral'} className="tabular-nums">
-                  {totals.pending_review}
-                </Badge>
-              </button>
-              <button
-                type="button"
-                className="overview-quick-btn"
-                onClick={() => onNavigate('sandbox')}
-              >
-                <span className="kk-bar-group" style={{ gap: '0.375rem', minWidth: 0, flexWrap: 'nowrap' }}>
-                  <FlaskConical size={14} aria-hidden="true" />
-                  <span className="kk-truncate">规则沙盒</span>
-                </span>
-                <ArrowRight size={13} className="muted" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="overview-quick-btn"
-                onClick={() => onNavigate('logs')}
-              >
-                <span className="kk-bar-group" style={{ gap: '0.375rem', minWidth: 0, flexWrap: 'nowrap' }}>
-                  <ScrollText size={14} aria-hidden="true" />
-                  <span className="kk-truncate">运行日志</span>
-                </span>
-                <ArrowRight size={13} className="muted" aria-hidden="true" />
-              </button>
+              <div className="t-meta">
+                {status && !status.configured ? (
+                  <>
+                    尚未配置云盘存储 ·{' '}
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => onNavigate('settings', 'storage')}
+                    >
+                      前往设置
+                    </button>
+                  </>
+                ) : (
+                  scheduleText
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      </section>
 
-      {/* 4. 实战运维面板：待整理队列 + 近期任务批次 + 实时引擎日志与管线路由 */}
-      <section
-        className="overview-ops-grid"
-        data-testid="overview-ops-grid"
-        aria-label="实战运维面板"
-      >
-        <div className="bento-tile overview-ops-card">
-          <div className="bento-tile-head">
-            <div className="kk-bar-group" style={{ gap: '0.5rem', flexWrap: 'nowrap' }}>
-              <IconChip icon={<Inbox size={14} />} tone="warn" size="sm" />
-              <h3>待整理队列</h3>
-              <Badge variant="warn" className="tabular-nums">
-                {pendingItems.length}
-              </Badge>
-            </div>
-            <button
-              type="button"
-              className="text-button"
-              onClick={() => onNavigate('inbox')}
-            >
-              进入工作台
-              <ArrowRight size={13} aria-hidden="true" />
-            </button>
-          </div>
-
-          <div className="overview-ops-scroll">
-            {pendingItems.length === 0 ? (
-              <div className="overview-recent-empty">
-                <EmptyState
-                  compact
-                  icon={<Inbox size={18} />}
-                  title="暂无待确认条目"
-                  actions={
-                    <Button size="xs" variant="primary" onClick={() => onNavigate('inbox')}>
-                      前往待整理
-                    </Button>
-                  }
+          <div style={{ display: 'grid', gap: '0.625rem', minWidth: 0 }}>
+            {isRunning ? (
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.375rem' }}>
+                  <span className="t-label">条目处理进度</span>
+                  <span className="t-label mono tnum">
+                    {processed} / {totalItems}
+                  </span>
+                </div>
+                <div className="progress" role="progressbar" aria-valuenow={itemPct} aria-valuemin={0} aria-valuemax={100}>
+                  <i style={{ width: `${Math.max(itemPct, 2)}%` }} />
+                </div>
+              </div>
+            ) : null}
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.375rem' }}>
+                <span className="t-label">风控操作配额</span>
+                <span className="t-label mono tnum">
+                  {opsUsed} / {maxOps > 0 ? maxOps : '∞'}
+                </span>
+              </div>
+              <div className="progress" role="progressbar" aria-valuenow={opsPct} aria-valuemin={0} aria-valuemax={100}>
+                <i
+                  style={{
+                    width: `${Math.max(opsPct, 2)}%`,
+                    background: opsPct >= 85 ? 'var(--warn)' : undefined,
+                  }}
                 />
               </div>
-            ) : (
-              pendingItems.slice(0, 6).map((item) => {
-                const norm = normalizeReviewItem(item);
-                const isJav = norm.effectiveType === 'jav';
-                const title = norm.movie?.title || item.source_name;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="bento-recent-item"
-                    style={{ width: '100%', textAlign: 'left' }}
-                    onClick={() => onNavigate('inbox')}
-                  >
-                    <IconChip
-                      icon={isJav ? <Film size={14} /> : <Sparkles size={14} />}
-                      tone={isJav ? 'coral' : 'brand'}
-                      size="sm"
-                    />
-                    <div className="bento-recent-meta">
-                      <div className="kk-bar-group" style={{ gap: '0.375rem', flexWrap: 'nowrap' }}>
-                        <Badge variant={isJav ? 'coral-solid' : 'brand-solid'}>
-                          {isJav ? '日区' : '国产'}
-                        </Badge>
-                        {norm.effectiveNumber ? (
-                          <Badge variant="coral" className="kk-mono">
-                            {norm.effectiveNumber}
-                          </Badge>
-                        ) : null}
-                        <strong className="kk-truncate" title={title}>
-                          {title}
-                        </strong>
-                      </div>
-                      <span
-                        className="kk-bar-meta kk-truncate"
-                        title={item.reason || item.source_name}
-                      >
-                        {item.reason || item.source_name}
-                      </span>
-                    </div>
-                    <ArrowRight size={13} className="muted" style={{ flexShrink: 0 }} aria-hidden="true" />
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
-
-        <div className="bento-tile overview-ops-card">
-          <div className="bento-tile-head">
-            <div className="kk-bar-group" style={{ gap: '0.5rem', flexWrap: 'nowrap' }}>
-              <IconChip icon={<HistoryIcon size={14} />} tone="brand" size="sm" />
-              <h3>近期任务批次</h3>
-              <Badge variant="neutral" className="tabular-nums">
-                {recentRuns.length}
-              </Badge>
             </div>
-            <button
-              type="button"
-              className="text-button"
-              onClick={() => onNavigate('logs', 'runs')}
+          </div>
+
+          <div className="engine-actions">
+            <Button
+              loading={triggerBusy === 'dry'}
+              disabled={isRunning || triggerBusy !== null}
+              onClick={() => void handleQuickRun(true)}
             >
-              查看日志
-              <ArrowRight size={13} aria-hidden="true" />
-            </button>
-          </div>
-
-          <div className="overview-ops-scroll">
-            {recentRuns.length === 0 ? (
-              <div className="overview-recent-empty">
-                <EmptyState
-                  compact
-                  icon={<Activity size={18} />}
-                  title="暂无任务批次"
-                />
-              </div>
-            ) : (
-              recentRuns.slice(0, 6).map((run) => {
-                const isDry = run.mode === 'dry_run';
-                const [stText, stDot] =
-                  RUN_STATUS_META[(run.status || '').toLowerCase()] ?? [
-                    run.status || '未知',
-                    'is-warn',
-                  ];
-                return (
-                  <button
-                    key={run.id}
-                    type="button"
-                    className="bento-recent-item"
-                    style={{
-                      width: '100%',
-                      textAlign: 'left',
-                      flexDirection: 'column',
-                      alignItems: 'stretch',
-                      gap: '0.375rem',
-                    }}
-                    onClick={() => onNavigate('logs', 'runs')}
-                  >
-                    <div className="kk-bar">
-                      <div className="kk-bar-group" style={{ gap: '0.375rem', flexWrap: 'nowrap' }}>
-                        <strong className="kk-mono tabular-nums">#{run.id}</strong>
-                        <Badge variant={isDry ? 'warn' : 'brand'}>
-                          {isDry ? 'Dry-Run' : '正式'}
-                        </Badge>
-                        <span className="kk-health-chip">
-                          <span className={`kk-health-dot ${stDot}`} aria-hidden="true" />
-                          {stText}
-                        </span>
-                      </div>
-                      <span className="kk-bar-meta tabular-nums">
-                        {formatShortTime(run.started_at)} · {formatDuration(run.started_at, run.finished_at)}
-                      </span>
-                    </div>
-                    <div className="kk-bar-group tabular-nums" style={{ gap: '0.3125rem' }}>
-                      <Badge variant="coral">JAV {run.jav_count}</Badge>
-                      <Badge variant="brand">CN {run.cn_count}</Badge>
-                      <Badge variant={run.review_count > 0 ? 'warn' : 'neutral'}>
-                        待确认 {run.review_count}
-                      </Badge>
-                      <Badge variant="neutral">ops {run.ops_used}</Badge>
-                    </div>
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
-
-        <div className="bento-tile overview-ops-card">
-          <div className="bento-tile-head">
-            <div className="kk-bar-group" style={{ gap: '0.5rem', flexWrap: 'nowrap' }}>
-              <IconChip icon={<ScrollText size={14} />} tone="brand" size="sm" />
-              <h3>实时引擎日志 & 管线路由</h3>
-            </div>
-            <span className="kk-health-chip">
-              <span
-                className={`kk-health-dot ${sseConnected ? (isRunning ? 'is-running' : 'is-ok') : 'is-error'}`}
-                aria-hidden="true"
-              />
-              <span>{sseConnected ? 'SSE 在线' : 'SSE 重连'}</span>
-            </span>
-          </div>
-
-          <div className="overview-ops-scroll">
-            {latestLogs.length === 0 ? (
-              <div className="overview-recent-empty">
-                <EmptyState compact icon={<ScrollText size={18} />} title="暂无引擎日志" />
-              </div>
-            ) : (
-              latestLogs.map((entry, idx) => {
-                const lvl = normLogLevel(entry.level);
-                return (
-                  <div
-                    key={entry.id > 0 ? `id-${entry.id}` : `log-${entry.ts}-${idx}`}
-                    className={`overview-mini-log ${logEntryClass(lvl)}`}
-                  >
-                    <time
-                      className="muted kk-mono tabular-nums"
-                      dateTime={String(entry.ts)}
-                      title={formatTimestamp(entry.ts)}
-                    >
-                      {formatClockTime(entry.ts)}
-                    </time>
-                    <Badge variant={logBadgeVariant(lvl)}>{lvl}</Badge>
-                    <span
-                      className="kk-truncate"
-                      title={entry.module ? `[${entry.module}] ${entry.message}` : entry.message}
-                    >
-                      {entry.message}
-                    </span>
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          <div className="overview-pipeline-strip">
-            {configuredRoutes.length > 0 ? (
-              <div className="kk-stack" style={{ gap: '0.375rem' }}>
-                {configuredRoutes.map((route) => (
-                  <div
-                    key={route.key}
-                    className="overview-route-pill"
-                    title={`${route.label} → ${route.path}`}
-                  >
-                    <Badge variant={route.tone}>{route.label}</Badge>
-                    <ArrowRight size={11} className="muted" style={{ flexShrink: 0 }} aria-hidden="true" />
-                    <span className="kk-truncate kk-mono muted">{route.path}</span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="overview-route-pill">
-                <span className="kk-bar-meta">暂未配置路径映射</span>
-                <div className="kk-bar-spacer" />
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => onNavigate('settings', 'storage')}
-                >
-                  前往配置
-                  <ArrowRight size={12} aria-hidden="true" />
-                </button>
-              </div>
-            )}
-
-            {topProviders.length > 0 ? (
-              <div className="kk-bar-group" style={{ gap: '0.3125rem' }}>
-                <span className="kk-bar-meta">刮削源</span>
-                {topProviders.map((provider, idx) => (
-                  <Badge key={`${provider}-${idx}`} variant={idx === 0 ? 'brand' : 'neutral'}>
-                    {provider}
-                  </Badge>
-                ))}
-              </div>
+              <TestTube2 aria-hidden="true" />
+              干跑预览
+            </Button>
+            <Button
+              variant="primary"
+              loading={triggerBusy === 'live'}
+              disabled={isRunning || triggerBusy !== null}
+              onClick={() => void handleQuickRun(false)}
+            >
+              <Play aria-hidden="true" />
+              正式整理
+            </Button>
+            {isRunning ? (
+              <Button
+                variant="danger"
+                loading={triggerBusy === 'cancel'}
+                disabled={triggerBusy !== null}
+                onClick={() => void handleCancel()}
+              >
+                <Square aria-hidden="true" />
+                中止
+              </Button>
             ) : null}
           </div>
         </div>
-      </section>
-    </div>
-  );
-}
 
-function Chart14d({ items }: { items: DailyStat[] }) {
-  function niceScaleMax(rawMax: number): number {
-    if (rawMax <= 4) return 4;
-    if (rawMax <= 8) return 8;
-    if (rawMax <= 10) return 10;
-    return Math.ceil(rawMax / 4) * 4;
-  }
+        {status?.last_error ? (
+          <div
+            role="alert"
+            className="t-meta"
+            style={{
+              padding: '0.625rem 1.5rem',
+              borderTop: '1px solid var(--line-soft)',
+              background: 'var(--danger-soft)',
+              color: 'var(--danger)',
+            }}
+          >
+            {status.last_error}
+          </div>
+        ) : null}
 
-  if (!items || items.length === 0) {
-    return (
-      <div className="overview-recent-empty" style={{ flex: 1 }}>
-        <EmptyState
-          compact
-          icon={<Film size={18} />}
-          title="暂无 14 天走势数据"
-        />
-      </div>
-    );
-  }
-
-  const series = items.slice(-14);
-  const rawMax = Math.max(
-    0,
-    ...series.map(
-      (d) =>
-        Math.max(0, d.jav || 0) +
-        Math.max(0, d.cn || 0) +
-        Math.max(0, d.review || 0),
-    ),
-  );
-  const scaleMax = niceScaleMax(rawMax);
-  const yTicks = [scaleMax, Math.round(scaleMax / 2), 0];
-
-  return (
-    <div
-      className="chart-14d"
-      role="img"
-      aria-label="14 天入库走势柱状图"
-    >
-      <div className="chart-14d-frame">
-        <div className="chart-yaxis" aria-hidden="true">
-          {yTicks.map((tick, idx) => (
-            <span key={`${idx}-${tick}`}>{tick}</span>
-          ))}
-        </div>
-        <div className="chart-plot">
-          {series.map((day) => {
-            const jav = Math.max(0, day.jav || 0);
-            const cn = Math.max(0, day.cn || 0);
-            const review = Math.max(0, day.review || 0);
-            const total = jav + cn + review;
-            const shortDate = formatShortDate(day.date);
-
+        <ol className="pipeline" aria-label="整理管线">
+          {pipeline.map((step) => {
+            const icon = STEP_ICON[step.tone];
             return (
-              <div
-                key={day.date}
-                className="chart-col"
-                title={`${shortDate} · 日区 ${jav} · 国产 ${cn} · 待确认 ${review}`}
-              >
-                <span className="chart-bar-val">
-                  {total > 0 ? total : '\u00A0'}
-                </span>
-                <div className="chart-bars">
-                  {total === 0 ? (
-                    <span className="chart-empty-bar" aria-hidden="true" />
-                  ) : (
-                    <>
-                      {review > 0 ? (
-                        <span
-                          className="chart-seg is-review"
-                          style={{
-                            height: `${(review / scaleMax) * 100}%`,
-                            minHeight: 3,
-                          }}
-                        />
-                      ) : null}
-                      {cn > 0 ? (
-                        <span
-                          className="chart-seg is-cn"
-                          style={{
-                            height: `${(cn / scaleMax) * 100}%`,
-                            minHeight: 3,
-                          }}
-                        />
-                      ) : null}
-                      {jav > 0 ? (
-                        <span
-                          className="chart-seg is-jav"
-                          style={{
-                            height: `${(jav / scaleMax) * 100}%`,
-                            minHeight: 3,
-                          }}
-                        />
-                      ) : null}
-                    </>
-                  )}
+              <li className="step" key={step.name}>
+                <div className="step-head">
+                  <span className="step-ico" style={icon.style}>
+                    {icon.text}
+                  </span>
+                  <span className="trunc">{step.name}</span>
                 </div>
-                <span className="chart-date tabular-nums">{shortDate}</span>
-              </div>
+                <div className="t-meta trunc" style={{ paddingLeft: '1.875rem' }} title={step.meta}>
+                  {step.meta}
+                </div>
+              </li>
             );
           })}
+        </ol>
+      </section>
+
+      {/* 4 联 KPI */}
+      <Panel flush>
+        <KpiStrip
+          items={[
+            {
+              key: 'total',
+              label: '总入库',
+              value: totals.total_ingested,
+              foot: (
+                <>
+                  <Badge variant={data.storage_ok ? 'ok' : 'warn'}>
+                    {data.storage_ok ? '在线' : status?.configured ? '异常' : '未配置'}
+                  </Badge>
+                  <span className="t-meta">含 NFO 与剧照</span>
+                </>
+              ),
+            },
+            {
+              key: 'jav',
+              label: '日区 JAV',
+              value: totals.jav_ingested,
+              foot: (
+                <>
+                  <Badge variant="neutral" className="b-jav">{jav}%</Badge>
+                  <span className="t-meta">FANZA / JAVBUS / JAVDB</span>
+                </>
+              ),
+            },
+            {
+              key: 'cn',
+              label: '国产',
+              value: totals.cn_ingested,
+              foot: (
+                <>
+                  <Badge variant="neutral" className="b-cn">{cn}%</Badge>
+                  <span className="t-meta">去广告 + 抽帧封面</span>
+                </>
+              ),
+            },
+            {
+              key: 'pending',
+              label: '待确认',
+              value: <span style={{ color: 'var(--warn)' }}>{totals.pending_review}</span>,
+              foot: (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => onNavigate('inbox')}
+                  style={{ fontSize: '0.8125rem' }}
+                >
+                  去处理 <ArrowRight size={13} aria-hidden="true" />
+                </button>
+              ),
+            },
+          ]}
+        />
+      </Panel>
+
+      <div className="dash-cols">
+        <div className="stack">
+          <Panel
+            title="需要你处理"
+            badge={<Badge variant="warn" className="tnum">{pendingItems.length}</Badge>}
+            actions={
+              <Button size="sm" variant="ghost" onClick={() => onNavigate('inbox')}>
+                全部 →
+              </Button>
+            }
+            flush
+          >
+            {pendingItems.length === 0 ? (
+              <EmptyLine>没有需要你处理的条目，收件箱很干净。</EmptyLine>
+            ) : (
+              <div className="list">
+                {pendingItems.slice(0, 5).map((item) => {
+                  const norm = normalizeReviewItem(item);
+                  const size = reviewSize(item);
+                  const sub = [routeHintLabel(item.route_hint), size, item.reason]
+                    .filter(Boolean)
+                    .join(' · ');
+                  return (
+                    <div className="row" key={item.id}>
+                      <div className="row-main">
+                        <div className="row-title">
+                          <TypeBadge type={norm.effectiveType} />
+                          {norm.effectiveNumber ? (
+                            <span className="badge mono">{norm.effectiveNumber}{item.jav_suffix ? `-${item.jav_suffix.replace(/^-/, '')}` : ''}</span>
+                          ) : null}
+                          <span className="t-item trunc" title={item.source_name}>{item.source_name}</span>
+                        </div>
+                        <div className="t-meta trunc" title={sub}>{sub}</div>
+                      </div>
+                      <div className="row-act">
+                        <Button size="sm" onClick={() => openReview(item.id)}>
+                          核验
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={isRunning}
+                          title={isRunning ? '整理引擎运行中，暂不可入库' : undefined}
+                          onClick={() => {
+                            setApproveError('');
+                            setApproveTarget(item);
+                          }}
+                        >
+                          入库
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Panel>
+
+          <Panel
+            title="14 天入库趋势"
+            actions={
+              <div className="legend">
+                <span><i style={{ background: 'var(--jav)' }} />日区</span>
+                <span><i style={{ background: 'var(--cn)' }} />国产</span>
+                <span><i style={{ background: 'var(--warn)' }} />待确认</span>
+                <span className="tnum">合计 {trendSum} 部</span>
+              </div>
+            }
+            flush
+          >
+            {trendAny ? (
+              <Trend items={daily} />
+            ) : (
+              <EmptyLine>近 14 天暂无入库记录。</EmptyLine>
+            )}
+          </Panel>
+
+          <Panel
+            title="收件箱来源"
+            actions={
+              <Button size="sm" variant="ghost" onClick={() => onNavigate('explorer')}>
+                云盘浏览器 →
+              </Button>
+            }
+            flush
+          >
+            {inboxState === 'loading' ? (
+              <div style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.75rem' }}>
+                <Skeleton style={{ height: '1.5rem' }} />
+                <Skeleton style={{ height: '1.5rem' }} />
+              </div>
+            ) : inboxState === 'unconfigured' ? (
+              <EmptyLine>
+                尚未配置收件箱路径 ·{' '}
+                <button type="button" className="text-button" onClick={() => onNavigate('settings', 'storage')}>
+                  前往设置
+                </button>
+              </EmptyLine>
+            ) : inboxState === 'error' || !inboxes || inboxes.length === 0 ? (
+              <EmptyLine>
+                {inboxState === 'error' ? '读取收件箱失败，请检查云盘连接。' : '暂无收件箱来源。'}
+              </EmptyLine>
+            ) : (
+              <div className="list">
+                {inboxes.map((box, idx) => (
+                  <div className="row" key={`${box.route}-${box.id || box.ref}-${idx}`}>
+                    <div className="row-main">
+                      <div className="t-item">{routeHintLabel(box.route)}</div>
+                      <div className="t-meta mono trunc" title={box.error || box.ref}>
+                        {box.error || box.ref || '—'}
+                      </div>
+                    </div>
+                    <span
+                      className={`badge ${box.error ? 'b-danger' : box.count > 0 ? 'b-warn' : 'b-ok'}`}
+                    >
+                      {box.error ? '路径异常' : box.count > 0 ? `${box.count} 待处理` : '已清空'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Panel>
+        </div>
+
+        <div className="stack">
+          <Panel
+            title="最近入库"
+            actions={
+              <Button size="sm" variant="ghost" onClick={() => openLibrary({})}>
+                媒体库 →
+              </Button>
+            }
+            flush
+          >
+            {recentItems.length === 0 ? (
+              <EmptyLine>还没有入库记录，整理完成后会出现在这里。</EmptyLine>
+            ) : (
+              <div className="list">
+                {recentItems.map((item) => {
+                  const isJav = item.media_type === 'jav';
+                  const title = item.jav_title || item.original_name;
+                  const actorText = Array.isArray(item.jav_actors)
+                    ? item.jav_actors.filter(Boolean).join('、')
+                    : '';
+                  const sub = [actorText, item.jav_provider, formatShortTime(item.ts)]
+                    .filter(Boolean)
+                    .join(' · ');
+                  return (
+                    <div
+                      className="row"
+                      key={item.id}
+                      role="button"
+                      tabIndex={0}
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => openLibrary({ focusId: item.id })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          openLibrary({ focusId: item.id });
+                        }
+                      }}
+                    >
+                      <div className="row-lead">
+                        {isJav && item.jav_provider && item.jav_id ? (
+                          <CoverArt
+                            provider={item.jav_provider}
+                            movieId={item.jav_id}
+                            code={item.jav_number || 'JAV'}
+                            alt={title}
+                          />
+                        ) : !isJav && item.cover_file ? (
+                          <CoverArt
+                            src={buildCnCoverUrl(item.id, item.cover_file)}
+                            code={item.jav_number || 'CN'}
+                            seed={String(item.id)}
+                            alt={title}
+                          />
+                        ) : (
+                          <CoverArt
+                            code={item.jav_number || (isJav ? 'JAV' : 'CN')}
+                            seed={item.jav_number || String(item.id)}
+                            alt={title}
+                          />
+                        )}
+                        <div className="row-main">
+                          <div className="row-title">
+                            <TypeBadge type={item.media_type} />
+                            <span className="t-item trunc" title={title}>{title}</span>
+                          </div>
+                          <div className="t-meta trunc" title={sub}>{sub}</div>
+                        </div>
+                      </div>
+                      <span className="badge b-ok">{actionLabel(item.action)}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Panel>
+
+          <Panel
+            title="实时日志"
+            badge={<StatusDot tone={sseConnected ? 'ok' : 'warn'} live={sseConnected && isRunning} />}
+            actions={
+              <Button size="sm" variant="ghost" onClick={() => onNavigate('activity')}>
+                完整日志 →
+              </Button>
+            }
+            flush
+          >
+            {mergedLogs.length === 0 ? (
+              <EmptyLine>暂无运行日志。</EmptyLine>
+            ) : (
+              <div className="list">
+                {mergedLogs.map((entry, idx) => {
+                  const lvl = normLogLevel(entry.level);
+                  return (
+                    <div
+                      className="log-row"
+                      key={entry.id > 0 ? `id-${entry.id}` : `log-${entry.ts}-${idx}`}
+                    >
+                      <span className="mono t-meta tnum" title={formatTimestamp(entry.ts)}>
+                        {formatClockTime(entry.ts)}
+                      </span>
+                      <span className={`badge ${levelBadgeClass(lvl)}`} style={{ justifySelf: 'start' }}>
+                        {lvl}
+                      </span>
+                      <span
+                        className="trunc"
+                        title={entry.module ? `[${entry.module}] ${entry.message}` : entry.message}
+                      >
+                        {entry.message}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Panel>
+
+          {actors.length > 0 ? (
+            <Panel
+              title="演员 Top"
+              actions={
+                <Button size="sm" variant="ghost" onClick={() => openLibrary({})}>
+                  全部 →
+                </Button>
+              }
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                {actors.slice(0, 8).map((a) => (
+                  <Chip key={a.name} onClick={() => openLibrary({ actor: a.name })}>
+                    {a.name}{' '}
+                    <span className="tnum" style={{ color: 'var(--muted)' }}>
+                      {a.count}
+                    </span>
+                  </Chip>
+                ))}
+              </div>
+            </Panel>
+          ) : null}
         </div>
       </div>
-    </div>
+
+      <ConfirmDialog
+        open={approveTarget !== null}
+        title="确认正式入库"
+        tone="primary"
+        confirmLabel="确认正式入库"
+        busyLabel="正在入库…"
+        busy={approveBusy}
+        error={approveError}
+        description={`确定将「${approveTarget?.source_name ?? ''}」正式整理到媒体库吗？`}
+        onCancel={() => {
+          if (!approveBusy) {
+            setApproveTarget(null);
+            setApproveError('');
+          }
+        }}
+        onConfirm={() => void confirmApprove()}
+      />
+    </>
   );
 }

@@ -1,57 +1,16 @@
-import {
-  AlertTriangle,
-  ArrowRight,
-  Building2,
-  Calendar,
-  Check,
-  Clock,
-  File as FileIcon,
-  Film,
-  Folder,
-  FolderOpen,
-  FolderSearch,
-  RefreshCw,
-  RotateCcw,
-  Sparkles,
-  TestTube2,
-  Trash2,
-  Users,
-  X,
-} from 'lucide-react';
-import { CoverThumb } from '../../components/CoverThumb';
-import { Badge, Button, IconChip, Skeleton } from '../../components/ui';
+import type { CSSProperties, ReactNode } from 'react';
+import { FolderOpen } from 'lucide-react';
+import { Badge, Button, Skeleton } from '../../components/ui';
 import {
   formatBytes,
   formatShortTime,
   normalizeReviewItem,
-  routeShortLabel,
+  routeHintLabel,
   suffixBadgeInfo,
 } from '../../lib/format';
 import type { InboxEntry, ReviewItem } from '../../types/api';
-import { routeBadgeVariant, type ChildCacheEntry, type DraftEdit } from './types';
-
-export function EntryTypeChip({
-  isDir,
-  mediaType,
-}: {
-  isDir: boolean;
-  mediaType: string;
-}) {
-  const isJav = mediaType === 'jav';
-  if (isDir) {
-    return (
-      <IconChip
-        icon={<Folder size={14} />}
-        tone={isJav ? 'coral' : 'brand'}
-        size="sm"
-      />
-    );
-  }
-  if (isJav) {
-    return <IconChip icon={<Film size={14} />} tone="coral" size="sm" />;
-  }
-  return <IconChip icon={<Sparkles size={14} />} tone="brand" size="sm" />;
-}
+import { CoverArt } from './shared';
+import type { ChildCacheEntry, DraftEdit } from './types';
 
 export function compactSuffixBadge(
   suffix: string | undefined | null,
@@ -70,12 +29,70 @@ export function compactSuffixBadge(
   return null;
 }
 
+const FLEX_ROW: CSSProperties = { display: 'flex', gap: '0.5rem' };
+const FOOTER: CSSProperties = {
+  display: 'flex',
+  justifyContent: 'flex-end',
+  flexWrap: 'wrap',
+  gap: '0.5rem',
+  paddingTop: '0.25rem',
+};
+const BADGE_WRAP: CSSProperties = {
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '0.375rem',
+  marginTop: '0.25rem',
+};
+
+function DraftBar({
+  draft,
+  disabled,
+  onDraftChange,
+  onSubmit,
+  action,
+}: {
+  draft: DraftEdit;
+  disabled: boolean;
+  onDraftChange: (patch: Partial<DraftEdit>, fallback: DraftEdit) => void;
+  onSubmit: () => void;
+  action: ReactNode;
+}) {
+  return (
+    <div style={FLEX_ROW}>
+      <select
+        className="input"
+        style={{ width: '7.5rem', flexShrink: 0 }}
+        value={draft.type}
+        disabled={disabled}
+        aria-label="媒体分类"
+        onChange={(e) => onDraftChange({ type: e.target.value as 'jav' | 'cn' }, draft)}
+      >
+        <option value="jav">日区 JAV</option>
+        <option value="cn">国产</option>
+      </select>
+      <input
+        className="input mono"
+        style={{ flex: 1 }}
+        type="text"
+        value={draft.number}
+        disabled={disabled}
+        placeholder={draft.type === 'jav' ? '手动输入番号，如 ABP-123' : '手动输入标题关键字'}
+        aria-label="手动番号或关键字"
+        onChange={(e) => onDraftChange({ number: e.target.value }, draft)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !disabled) onSubmit();
+        }}
+      />
+      {action}
+    </div>
+  );
+}
+
 export interface InboxPreviewPanelProps {
   review: ReviewItem;
   draft: DraftEdit;
   busyAction?: string;
   engineRunning: boolean;
-  layout?: 'inline' | 'inspector';
   onDraftChange: (patch: Partial<DraftEdit>, fallback: DraftEdit) => void;
   onRescrape: (override?: { provider?: string; movie_id?: string }) => void;
   onDryRun: () => void;
@@ -84,12 +101,12 @@ export interface InboxPreviewPanelProps {
   onRestore?: () => void;
 }
 
+/** 核验面板主体：封面横幅 / 候选卡片 / 类型+番号+重刮 / 目标目录 / 底部操作 */
 export function InboxPreviewPanel({
   review,
   draft,
   busyAction,
   engineRunning,
-  layout = 'inline',
   onDraftChange,
   onRescrape,
   onDryRun,
@@ -99,437 +116,184 @@ export function InboxPreviewPanel({
 }: InboxPreviewPanelProps) {
   const norm = normalizeReviewItem(review);
   const currentKey =
-    norm.movie?.provider && norm.movie?.id
-      ? `${norm.movie.provider}::${norm.movie.id}`
-      : '';
+    norm.movie?.provider && norm.movie?.id ? `${norm.movie.provider}::${norm.movie.id}` : '';
   const suffixInfo = suffixBadgeInfo(review.jav_suffix);
   const isBusy = Boolean(busyAction);
   const isPending = review.status === 'pending';
-  const studio = (norm.movie?.maker || norm.movie?.label || '').trim();
-  const actors = (norm.movie?.actors ?? []).filter(Boolean);
-  const releaseYear = (norm.movie?.release_date || '').trim();
-  const isInspector = layout === 'inspector';
-  const fallbackTag = norm.effectiveNumber || (norm.effectiveType === 'jav' ? 'JAV' : 'CN');
+  const isJav = norm.effectiveType === 'jav';
+  const movie = norm.movie;
+  const actors = (movie?.actors ?? []).filter(Boolean);
+  const studio = (movie?.maker || movie?.label || '').trim();
+  const totalSize = norm.files.reduce((sum, f) => sum + (f.size ?? 0), 0);
+  const metaLine = [
+    actors.length > 0
+      ? `${actors.slice(0, 3).join('、')}${actors.length > 3 ? ` +${actors.length - 3}` : ''}`
+      : '',
+    studio,
+    (movie?.release_date || '').trim(),
+    movie?.runtime ? `${movie.runtime} 分钟` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const targetFiles = norm.previewFiles.length > 0 ? norm.previewFiles : norm.files.map((f) => f.name);
 
-  const metaSection = (
-    <div className="kk-stack">
-      {isInspector ? (
-        <>
-          <div className="cinema-hero-banner">
-            <CoverThumb
-              provider={norm.effectiveType === 'jav' ? norm.movie?.provider : undefined}
-              movieId={norm.effectiveType === 'jav' ? norm.movie?.id : undefined}
-              kind="thumb"
-              alt={
-                norm.effectiveType === 'jav'
-                  ? norm.movie?.title || review.source_name
-                  : review.source_name
-              }
-              fallbackLabel={fallbackTag}
-            />
-            <div className="cinema-hero-overlay">
-              <div className="kk-bar-group" style={{ gap: 6 }}>
-                <Badge
-                  variant={
-                    norm.effectiveType === 'jav' ? 'coral-solid' : 'brand-solid'
-                  }
-                >
-                  {norm.effectiveType === 'jav' ? '日区 JAV' : '国产洗名'}
-                </Badge>
-                {norm.effectiveNumber ? (
-                  <Badge variant="neutral" className="kk-mono">
-                    {norm.effectiveNumber}
-                  </Badge>
-                ) : null}
-                {suffixInfo ? (
-                  <Badge variant={suffixInfo.variant}>{suffixInfo.text}</Badge>
-                ) : null}
-                {norm.partBadges.map((p) => (
-                  <Badge key={p} variant="brand-solid">
-                    {p}
-                  </Badge>
-                ))}
-                {norm.movie?.provider ? (
-                  <Badge variant="neutral">{norm.movie.provider}</Badge>
-                ) : null}
-              </div>
+  return (
+    <div className="panel-body">
+      <CoverArt
+        variant="banner"
+        provider={isJav ? movie?.provider : undefined}
+        movieId={isJav ? movie?.id : undefined}
+        kind="thumb"
+        code={norm.effectiveNumber || (isJav ? '待识别' : '国产清洗')}
+        seed={norm.effectiveNumber || review.source_name}
+        alt={movie?.title || review.source_name}
+        top={
+          <>
+            <span className="chip-on-art">{routeHintLabel(review.route_hint)}</span>
+            {totalSize > 0 ? <span className="chip-on-art">{formatBytes(totalSize)}</span> : null}
+          </>
+        }
+      />
 
-              <div className="cinema-hero-title">
-                {norm.effectiveType === 'jav'
-                  ? norm.movie?.title || '未匹配标题'
-                  : review.source_name}
-              </div>
-
-              {actors.length > 0 || studio || releaseYear || norm.movie?.runtime ? (
-                <div className="cinema-hero-meta">
-                  {actors.length > 0 ? (
-                    <span className="kk-bar-group" style={{ gap: 4 }}>
-                      <Users size={12} aria-hidden="true" />
-                      <span>
-                        {actors.slice(0, 3).join('、')}
-                        {actors.length > 3 ? ` +${actors.length - 3}` : ''}
-                      </span>
-                    </span>
-                  ) : null}
-                  {studio ? (
-                    <span className="kk-bar-group" style={{ gap: 4 }}>
-                      <Building2 size={12} aria-hidden="true" />
-                      <span>{studio}</span>
-                    </span>
-                  ) : null}
-                  {releaseYear ? (
-                    <span className="kk-bar-group tabular-nums" style={{ gap: 4 }}>
-                      <Calendar size={12} aria-hidden="true" />
-                      <span>{releaseYear}</span>
-                    </span>
-                  ) : null}
-                  {norm.movie?.runtime ? (
-                    <span className="kk-bar-group tabular-nums" style={{ gap: 4 }}>
-                      <Clock size={12} aria-hidden="true" />
-                      <span>{norm.movie.runtime}m</span>
-                    </span>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          </div>
-
-          {review.reason ? (
-            <div>
-              <Badge variant="warn">
-                <AlertTriangle size={11} aria-hidden="true" />
-                {review.reason}
-              </Badge>
-            </div>
-          ) : null}
-        </>
-      ) : (
-        <div className="inbox-preview-head" style={{ flexWrap: 'wrap' }}>
-          {norm.effectiveType === 'jav' ? (
-            <div
-              className="history-poster-media"
-              style={{
-                width: 156,
-                flexShrink: 0,
-                borderRadius: 12,
-                border: '1px solid var(--line-soft)',
-              }}
-            >
-              <CoverThumb
-                provider={norm.movie?.provider}
-                movieId={norm.movie?.id}
-                kind="thumb"
-                alt={norm.movie?.title || review.source_name}
-                fallbackLabel={fallbackTag}
-              />
-            </div>
-          ) : (
-            <IconChip icon={<Sparkles size={20} />} tone="brand" size="lg" />
-          )}
-
-          <div className="kk-stack" style={{ minWidth: 180, flex: '1 1 190px', gap: 8 }}>
-            <div className="kk-bar-group">
-              <Badge
-                variant={
-                  norm.effectiveType === 'jav' ? 'coral-solid' : 'brand-solid'
-                }
-              >
-                {norm.effectiveType === 'jav' ? '日区 JAV' : '国产洗名'}
-              </Badge>
-              {norm.effectiveNumber ? (
-                <Badge variant="coral" className="kk-mono">
-                  {norm.effectiveNumber}
-                </Badge>
-              ) : null}
-              {suffixInfo ? (
-                <Badge variant={suffixInfo.variant}>{suffixInfo.text}</Badge>
-              ) : null}
-              {norm.partBadges.map((p) => (
-                <Badge key={p} variant="info">
-                  {p}
-                </Badge>
-              ))}
-              {norm.movie?.provider ? (
-                <Badge variant="brand">{norm.movie.provider}</Badge>
-              ) : null}
-            </div>
-
-            {norm.effectiveType === 'jav' ? (
-              <strong className="inbox-row-title">
-                {norm.movie?.title || '未匹配标题'}
-              </strong>
-            ) : null}
-
-            <div className="kk-bar-group">
-              {actors.length > 0 ? (
-                <Badge variant="neutral">
-                  <Users size={11} aria-hidden="true" />
-                  {actors.slice(0, 3).join('、')}
-                  {actors.length > 3 ? ` +${actors.length - 3}` : ''}
-                </Badge>
-              ) : null}
-              {studio ? (
-                <Badge variant="neutral">
-                  <Building2 size={11} aria-hidden="true" />
-                  {studio}
-                </Badge>
-              ) : null}
-              {releaseYear ? (
-                <Badge variant="neutral" className="tabular-nums">
-                  <Calendar size={11} aria-hidden="true" />
-                  {releaseYear}
-                </Badge>
-              ) : null}
-              {norm.movie?.runtime ? (
-                <Badge variant="neutral" className="tabular-nums">
-                  <Clock size={11} aria-hidden="true" />
-                  {norm.movie.runtime}m
-                </Badge>
-              ) : null}
-            </div>
-
-            {review.reason ? (
-              <Badge variant="warn">
-                <AlertTriangle size={11} aria-hidden="true" />
-                {review.reason}
-              </Badge>
-            ) : null}
-          </div>
+      <div style={{ display: 'grid', gap: '0.375rem', minWidth: 0 }}>
+        <div className="row-title" style={{ flexWrap: 'wrap' }}>
+          {suffixInfo ? <Badge variant={suffixInfo.variant}>{suffixInfo.text}</Badge> : null}
+          {norm.partBadges.map((p) => (
+            <Badge key={p} variant="brand">
+              {p}
+            </Badge>
+          ))}
+          {review.reason ? <Badge variant="warn">{review.reason}</Badge> : null}
         </div>
-      )}
+        <div className="t-item" style={{ wordBreak: 'break-word' }}>
+          {isJav ? movie?.title || '未匹配标题' : review.source_name}
+        </div>
+        {metaLine ? <div className="t-meta">{metaLine}</div> : null}
+        <div className="t-meta mono trunc" title={review.source_name}>
+          {review.source_name}
+        </div>
+      </div>
 
       {norm.candidates.length > 0 ? (
-        <div
-          className="inbox-candidate-strip"
-          role="group"
-          aria-label="MetaTube 匹配候选"
-          style={{
-            display: 'flex',
-            gap: 8,
-            overflowX: 'auto',
-            paddingBottom: 2,
-          }}
-        >
-          {norm.candidates.map((cand) => {
-            const key = `${cand.provider}::${cand.id}`;
-            const isCurrent = key === currentKey;
-            return (
-              <button
-                key={key}
-                type="button"
-                disabled={isBusy}
-                aria-pressed={isCurrent}
-                onClick={() =>
-                  onRescrape({ provider: cand.provider, movie_id: cand.id })
-                }
-                className="rule-token-btn"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  flex: '0 0 auto',
-                  maxWidth: 260,
-                  textAlign: 'left',
-                  padding: 6,
-                  borderColor: isCurrent ? 'var(--accent)' : undefined,
-                  background: isCurrent ? 'var(--soft)' : undefined,
-                }}
-              >
-                <div
-                  className="history-poster-media"
+        <div style={{ display: 'grid', gap: '0.5rem' }}>
+          <span className="t-label">MetaTube 候选源（点击切换）</span>
+          <div
+            role="group"
+            aria-label="MetaTube 匹配候选"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(11rem, 1fr))',
+              gap: '0.5rem',
+            }}
+          >
+            {norm.candidates.map((cand) => {
+              const key = `${cand.provider}::${cand.id}`;
+              const isCurrent = key === currentKey;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  className="kv"
+                  disabled={isBusy}
+                  aria-pressed={isCurrent}
                   style={{
-                    width: 72,
-                    flexShrink: 0,
-                    borderRadius: 6,
-                    borderBottom: 0,
+                    textAlign: 'left',
+                    ...(isCurrent
+                      ? { outline: '1.5px solid var(--accent-line)', background: 'var(--accent-soft)' }
+                      : null),
                   }}
+                  onClick={() => onRescrape({ provider: cand.provider, movie_id: cand.id })}
                 >
-                  <CoverThumb
-                    src={cand.thumb_url || cand.cover_url || undefined}
-                    provider={cand.provider}
-                    movieId={cand.id}
-                    kind="thumb"
-                    alt={cand.title || cand.number}
-                    fallbackLabel={cand.number || 'JAV'}
-                  />
-                </div>
-                <div
-                  style={{
-                    minWidth: 0,
-                    display: 'grid',
-                    gap: 2,
-                  }}
-                >
-                  <div className="kk-bar-group" style={{ gap: 4 }}>
-                    <Badge variant={isCurrent ? 'brand-solid' : 'neutral'}>
-                      {cand.provider}
-                    </Badge>
-                    <span className="kk-mono" style={{ fontWeight: 650 }}>
-                      {cand.number}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
+                    <span className="badge b-accent">{cand.provider}</span>
+                    <span className="mono t-meta">
+                      {cand.score !== undefined && cand.score !== null
+                        ? Number(cand.score).toFixed(1)
+                        : cand.number}
                     </span>
                   </div>
-                  <span className="kk-truncate" style={{ fontSize: 11.5 }}>
-                    {cand.title}
+                  <span className="t-item trunc" title={cand.title}>
+                    {cand.title || cand.number}
                   </span>
-                </div>
-              </button>
-            );
-          })}
+                  <span className="t-meta trunc">
+                    {[(cand.actors ?? []).slice(0, 2).join('、'), cand.release_date]
+                      .filter(Boolean)
+                      .join(' · ') || cand.number}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       ) : null}
 
-      <div className="inbox-rescrape-bar">
-        <select
-          value={draft.type}
-          disabled={isBusy}
-          aria-label="媒体分类"
-          className="kk-select"
-          onChange={(e) =>
-            onDraftChange({ type: e.target.value as 'jav' | 'cn' }, draft)
-          }
-        >
-          <option value="jav">日区 JAV</option>
-          <option value="cn">国产洗名</option>
-        </select>
-        <input
-          type="text"
-          value={draft.number}
-          disabled={isBusy}
-          onChange={(e) => onDraftChange({ number: e.target.value }, draft)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !isBusy) onRescrape();
-          }}
-          placeholder={draft.type === 'jav' ? '番号，如 ABP-123' : '标题关键字'}
-          aria-label="手动番号或关键字"
-          className="kk-input kk-mono"
-          style={{ flex: '1 1 140px', width: 'auto' }}
-        />
-        <Button
-          size="sm"
-          variant="secondary"
-          loading={busyAction === 'rescrape'}
-          disabled={isBusy}
-          onClick={() => onRescrape()}
-        >
-          <RefreshCw size={12} aria-hidden="true" />
-          重刮
-        </Button>
-      </div>
-    </div>
-  );
+      <DraftBar
+        draft={draft}
+        disabled={isBusy}
+        onDraftChange={onDraftChange}
+        onSubmit={() => onRescrape()}
+        action={
+          <Button loading={busyAction === 'rescrape'} disabled={isBusy} onClick={() => onRescrape()}>
+            重刮
+          </Button>
+        }
+      />
 
-  const filesAndActionsSection = (
-    <div className="kk-stack">
-      <div className="inbox-preview-files">
-        <div className="kk-file-pill kk-bar-group kk-mono">
-          <ArrowRight size={13} aria-hidden="true" />
-          <span className="kk-truncate" title={review.preview_target_dir}>
-            {review.preview_target_dir || '—'}
-          </span>
-        </div>
-
-        {norm.previewFiles.length > 0 ? (
-          <div className="kk-file-list">
-            {norm.previewFiles.map((pf, idx) => (
-              <div key={`${pf}-${idx}`} className="kk-file-pill kk-mono">
-                {pf}
-              </div>
+      <div className="kv">
+        <span className="t-label">目标目录</span>
+        <span className="kv-v mono">{review.preview_target_dir || '—'}</span>
+        {targetFiles.length > 0 ? (
+          <div style={BADGE_WRAP}>
+            {targetFiles.slice(0, 8).map((f, idx) => (
+              <span className="badge mono" key={`${f}-${idx}`} title={f} style={{ maxWidth: '100%' }}>
+                <span className="trunc">{f}</span>
+              </span>
             ))}
+            {targetFiles.length > 8 ? (
+              <span className="badge">+{targetFiles.length - 8}</span>
+            ) : null}
           </div>
-        ) : norm.files.length > 0 ? (
-          <div className="kk-file-list">
-            {norm.files.slice(0, 6).map((f, idx) => (
-              <div key={`${f.name}-${idx}`} className="kk-file-pill kk-bar">
-                <span className="kk-truncate">{f.name}</span>
-                <span className="kk-bar-meta tabular-nums">
-                  {formatBytes(f.size)}
-                </span>
-              </div>
+        ) : null}
+        {norm.deletedFiles.length > 0 ? (
+          <div style={BADGE_WRAP}>
+            <span className="badge b-danger">清理 {norm.deletedFiles.length}</span>
+            {norm.deletedFiles.slice(0, 4).map((f, idx) => (
+              <span className="badge mono" key={`${f}-${idx}`} title={f} style={{ maxWidth: '100%' }}>
+                <span className="trunc">{f}</span>
+              </span>
             ))}
           </div>
         ) : null}
       </div>
 
-      {norm.deletedFiles.length > 0 ? (
-        <div className="kk-file-list">
-          <div className="kk-bar-group">
-            <Badge variant="danger">
-              <Trash2 size={11} aria-hidden="true" />
-              清理 ({norm.deletedFiles.length})
-            </Badge>
-          </div>
-          {norm.deletedFiles.map((df, idx) => (
-            <div key={`${df}-${idx}`} className="kk-file-pill kk-mono">
-              {df}
-            </div>
-          ))}
-        </div>
-      ) : null}
-
-      <div className="kk-bar-group">
+      <div style={FOOTER}>
         {isPending ? (
           <>
-            <Button
-              size={isInspector ? 'sm' : 'xs'}
-              variant="secondary"
-              loading={busyAction === 'dry'}
-              disabled={isBusy || engineRunning}
-              onClick={onDryRun}
-            >
-              <TestTube2 size={13} aria-hidden="true" />
+            <Button loading={busyAction === 'dry'} disabled={isBusy || engineRunning} onClick={onDryRun}>
               干跑
             </Button>
             <Button
-              size={isInspector ? 'sm' : 'xs'}
+              className="btn-danger"
+              loading={busyAction === 'dismiss'}
+              disabled={isBusy}
+              onClick={onDismiss}
+            >
+              忽略
+            </Button>
+            <Button
               variant="primary"
               loading={busyAction === 'live'}
               disabled={isBusy || engineRunning}
               onClick={onLiveOrganize}
             >
-              <Check size={13} aria-hidden="true" />
-              正式入库
-            </Button>
-            <Button
-              size={isInspector ? 'sm' : 'xs'}
-              variant="ghost"
-              loading={busyAction === 'dismiss'}
-              disabled={isBusy}
-              onClick={onDismiss}
-            >
-              <X size={13} aria-hidden="true" />
-              忽略
+              批准入库
             </Button>
           </>
         ) : review.status === 'dismissed' && onRestore ? (
-          <Button
-            size={isInspector ? 'sm' : 'xs'}
-            variant="secondary"
-            loading={busyAction === 'restore'}
-            disabled={isBusy}
-            onClick={onRestore}
-          >
-            <RotateCcw size={13} aria-hidden="true" />
+          <Button loading={busyAction === 'restore'} disabled={isBusy} onClick={onRestore}>
             恢复待确认
           </Button>
         ) : null}
-      </div>
-    </div>
-  );
-
-  if (isInspector) {
-    return (
-      <div className="kk-stack" style={{ gap: 14 }}>
-        {metaSection}
-        {filesAndActionsSection}
-      </div>
-    );
-  }
-
-  return (
-    <div className="inbox-preview-panel" style={{ flex: 1, marginTop: 0 }}>
-      <div className="kk-split-2">
-        {metaSection}
-        {filesAndActionsSection}
       </div>
     </div>
   );
@@ -550,6 +314,7 @@ export interface InboxUnscrapedInspectorProps {
   onInspectChildren?: (entry: InboxEntry) => void;
 }
 
+/** 尚未刮削的收件箱条目：同款核验版式，主操作为「刮削预览」 */
 export function InboxUnscrapedInspector({
   entry,
   draft,
@@ -568,107 +333,97 @@ export function InboxUnscrapedInspector({
   const isJav = entry.guess_type === 'jav';
   const isDismissed = entry.review_status === 'dismissed';
   const guessSuffix = compactSuffixBadge(entry.guess_suffix);
-  const guessLabel = entry.guess_number || (isJav ? 'JAV' : 'CN');
-  const routeTone = routeBadgeVariant(entry.route_hint);
-  const overlayRouteVariant =
-    routeTone === 'coral'
-      ? 'coral-solid'
-      : routeTone === 'brand'
-        ? 'brand-solid'
-        : 'neutral';
+  const code = entry.guess_number || (isJav ? '待识别' : '待洗名');
 
   return (
-    <div className="kk-stack" style={{ gap: 14 }}>
-      <div className="cinema-hero-banner">
-        <CoverThumb alt={entry.source_name} fallbackLabel={guessLabel} />
-        <div className="cinema-hero-overlay">
-          <div className="kk-bar-group" style={{ gap: 6 }}>
-            <Badge variant={overlayRouteVariant}>
-              {routeShortLabel(entry.route_hint)}
-            </Badge>
-            <Badge variant={isJav ? 'coral-solid' : 'brand-solid'}>
-              {isJav ? '日区 JAV' : '国产洗名'}
-            </Badge>
-            {entry.guess_number ? (
-              <Badge variant="neutral" className="kk-mono">
-                {entry.guess_number}
-              </Badge>
-            ) : null}
-            {guessSuffix ? (
-              <Badge variant={guessSuffix.variant} className="kk-mono">
-                <span title={guessSuffix.title}>{guessSuffix.text}</span>
-              </Badge>
-            ) : null}
-            <Badge variant="neutral">
-              {entry.is_dir ? '文件夹' : formatBytes(entry.size)}
-            </Badge>
-            {entry.settling ? (
-              <Badge variant="warn-solid">
-                <Clock size={11} aria-hidden="true" />
-                静置中
-              </Badge>
-            ) : null}
-          </div>
+    <div className="panel-body">
+      <CoverArt
+        variant="banner"
+        code={code}
+        seed={entry.guess_number || entry.source_name}
+        alt={entry.source_name}
+        top={
+          <>
+            <span className="chip-on-art">{routeHintLabel(entry.route_hint)}</span>
+            <span className="chip-on-art">{entry.is_dir ? '文件夹' : formatBytes(entry.size)}</span>
+          </>
+        }
+      />
 
-          <div className="cinema-hero-title">
-            {entry.guess_clean_title || entry.source_name}
-          </div>
-
-          <div className="cinema-hero-meta">
-            <span className="kk-truncate" title={entry.source_name}>
-              {entry.source_name}
-            </span>
-            {entry.mtime > 0 ? (
-              <span className="tabular-nums">· {formatShortTime(entry.mtime)}</span>
-            ) : null}
-          </div>
+      <div style={{ display: 'grid', gap: '0.375rem', minWidth: 0 }}>
+        <div className="row-title" style={{ flexWrap: 'wrap' }}>
+          <Badge variant="warn">未刮削</Badge>
+          {guessSuffix ? (
+            <Badge variant={guessSuffix.variant}>
+              <span title={guessSuffix.title}>{guessSuffix.text}</span>
+            </Badge>
+          ) : null}
+          {entry.settling ? <Badge variant="warn">静置中</Badge> : null}
+        </div>
+        <div className="t-item" style={{ wordBreak: 'break-word' }}>
+          {entry.guess_clean_title || entry.source_name}
+        </div>
+        <div className="t-meta mono trunc" title={entry.source_name}>
+          {entry.source_name}
+          {entry.mtime > 0 ? ` · ${formatShortTime(entry.mtime)}` : ''}
         </div>
       </div>
 
-      <div className="inbox-preview-files">
-        <div className="kk-file-pill kk-bar-group kk-mono" title={entry.inbox_ref}>
-          <Folder size={13} aria-hidden="true" />
-          <span className="kk-truncate">{entry.inbox_ref || '—'}</span>
-        </div>
+      <DraftBar
+        draft={draft}
+        disabled={isBusy}
+        onDraftChange={onDraftChange}
+        onSubmit={() => {
+          if (!isDismissed) onPrepare();
+        }}
+        action={
+          isDismissed ? null : (
+            <Button loading={busyAction === 'prepare'} disabled={isBusy} onClick={onPrepare}>
+              刮削预览
+            </Button>
+          )
+        }
+      />
 
+      <div className="kv">
+        <span className="t-label">{entry.is_dir ? '文件夹内容' : '来源位置'}</span>
+        <span className="kv-v mono">{entry.inbox_ref || '—'}</span>
         {entry.is_dir ? (
           childState?.loading ? (
-            <Skeleton style={{ height: 28, width: '75%' }} />
+            <Skeleton style={{ height: '1.5rem', width: '70%' }} />
           ) : childState?.error ? (
-            <div className="kk-bar-group">
-              <span className="kk-bar-meta">{childState.error}</span>
+            <div className="t-meta">
+              {childState.error}{' '}
               {onInspectChildren ? (
-                <Button size="xs" variant="secondary" onClick={() => onInspectChildren(entry)}>
+                <button type="button" className="text-button" onClick={() => onInspectChildren(entry)}>
                   重试
-                </Button>
+                </button>
               ) : null}
             </div>
           ) : childState ? (
             childState.items.length === 0 ? (
-              <span className="kk-bar-meta">空目录</span>
+              <span className="t-meta">空目录</span>
             ) : (
-              <div className="kk-file-list">
-                {childState.items.slice(0, 6).map((child) => (
-                  <div key={child.id || child.name} className="kk-file-pill kk-bar">
-                    <span className="kk-bar-group" style={{ minWidth: 0, flexWrap: 'nowrap' }}>
-                      {child.is_dir ? (
-                        <Folder size={13} aria-hidden="true" />
-                      ) : (
-                        <FileIcon size={13} aria-hidden="true" />
-                      )}
-                      <span className="kk-truncate">{child.name}</span>
-                    </span>
-                    <span className="kk-bar-meta tabular-nums">
-                      {child.is_dir ? '目录' : formatBytes(child.size)}
-                    </span>
-                  </div>
+              <div style={BADGE_WRAP}>
+                {childState.items.slice(0, 8).map((child) => (
+                  <span
+                    className="badge mono"
+                    key={child.id || child.name}
+                    title={child.name}
+                    style={{ maxWidth: '100%' }}
+                  >
+                    <span className="trunc">{child.name}</span>
+                  </span>
                 ))}
+                {childState.items.length > 8 ? (
+                  <span className="badge">+{childState.items.length - 8}</span>
+                ) : null}
               </div>
             )
           ) : onInspectChildren ? (
             <div>
-              <Button size="xs" variant="ghost" onClick={() => onInspectChildren(entry)}>
-                <FolderOpen size={12} aria-hidden="true" />
+              <Button size="sm" variant="ghost" onClick={() => onInspectChildren(entry)}>
+                <FolderOpen aria-hidden="true" />
                 读取目录内容
               </Button>
             </div>
@@ -676,87 +431,31 @@ export function InboxUnscrapedInspector({
         ) : null}
       </div>
 
-      <div className="inbox-rescrape-bar">
-        <select
-          value={draft.type}
-          disabled={isBusy}
-          aria-label="媒体分类"
-          className="kk-select"
-          onChange={(e) =>
-            onDraftChange({ type: e.target.value as 'jav' | 'cn' }, draft)
-          }
-        >
-          <option value="jav">日区 JAV</option>
-          <option value="cn">国产洗名</option>
-        </select>
-        <input
-          type="text"
-          value={draft.number}
-          disabled={isBusy}
-          onChange={(e) => onDraftChange({ number: e.target.value }, draft)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !isBusy && !isDismissed) onPrepare();
-          }}
-          placeholder={draft.type === 'jav' ? '番号，如 ABP-123' : '标题关键字'}
-          aria-label="手动番号或关键字"
-          className="kk-input kk-mono"
-          style={{ flex: '1 1 140px', width: 'auto' }}
-        />
-      </div>
-
-      <div className="kk-bar-group">
+      <div style={FOOTER}>
         {isDismissed ? (
-          <Button
-            size="sm"
-            variant="secondary"
-            loading={busyAction === 'restore'}
-            disabled={isBusy}
-            onClick={onRestore}
-          >
-            <RotateCcw size={13} aria-hidden="true" />
+          <Button loading={busyAction === 'restore'} disabled={isBusy} onClick={onRestore}>
             恢复待确认
           </Button>
         ) : (
           <>
-            <Button
-              size="sm"
-              variant="primary"
-              loading={busyAction === 'prepare'}
-              disabled={isBusy}
-              onClick={onPrepare}
-            >
-              <FolderSearch size={13} aria-hidden="true" />
-              刮削预览
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={busyAction === 'dry'}
-              disabled={isBusy || engineRunning}
-              onClick={onDryRun}
-            >
-              <TestTube2 size={13} aria-hidden="true" />
+            <Button loading={busyAction === 'dry'} disabled={isBusy || engineRunning} onClick={onDryRun}>
               干跑
             </Button>
             <Button
-              size="sm"
-              variant="secondary"
-              loading={busyAction === 'live'}
-              disabled={isBusy || engineRunning}
-              onClick={onLiveOrganize}
-            >
-              <Check size={13} aria-hidden="true" />
-              正式入库
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
+              className="btn-danger"
               loading={busyAction === 'dismiss'}
               disabled={isBusy}
               onClick={onDismiss}
             >
-              <X size={13} aria-hidden="true" />
               忽略
+            </Button>
+            <Button
+              variant="primary"
+              loading={busyAction === 'live'}
+              disabled={isBusy || engineRunning}
+              onClick={onLiveOrganize}
+            >
+              正式入库
             </Button>
           </>
         )}

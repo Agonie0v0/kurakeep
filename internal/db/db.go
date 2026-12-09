@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -91,6 +92,26 @@ type HistoryFilter struct {
 	Action    string `json:"action"`
 	Query     string `json:"q"`
 	OnlyLive  bool   `json:"only_live"`
+	// Actor does a substring match against the jav_actors JSON text.
+	Actor string `json:"actor"`
+	// Provider matches jav_provider exactly, ignoring case.
+	Provider string `json:"provider"`
+	// Suffix matches records whose jav_suffix contains the flag (e.g. "C" matches -C and -UC).
+	Suffix string `json:"suffix"`
+}
+
+// NameCount is a name with its occurrence count.
+type NameCount struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
+// LibrarySummary aggregates the successfully ingested library for filter chips and overview cards.
+type LibrarySummary struct {
+	Actors       []NameCount    `json:"actors"`
+	Providers    []NameCount    `json:"providers"`
+	SuffixCounts map[string]int `json:"suffix_counts"`
+	Totals       Totals         `json:"totals"`
 }
 
 // Totals contains aggregate dashboard counters.
@@ -1190,10 +1211,116 @@ func buildHistoryWhere(f HistoryFilter) (string, []any) {
 		args = append(args, pat, pat, pat, pat)
 	}
 
+	if actor := strings.TrimSpace(f.Actor); actor != "" {
+		// jav_actors is stored via json.Marshal, so encode the needle the same way before LIKE.
+		needle := actor
+		if b, err := json.Marshal(actor); err == nil && len(b) >= 2 {
+			needle = string(b[1 : len(b)-1])
+		}
+		clauses = append(clauses, `jav_actors LIKE ? ESCAPE '\'`)
+		args = append(args, "%"+escapeLike(needle)+"%")
+	}
+	if prov := strings.TrimSpace(f.Provider); prov != "" {
+		clauses = append(clauses, `jav_provider = ? COLLATE NOCASE`)
+		args = append(args, prov)
+	}
+	if suf := strings.ToUpper(strings.Trim(strings.TrimSpace(f.Suffix), "-")); suf != "" {
+		clauses = append(clauses, `UPPER(jav_suffix) LIKE ? ESCAPE '\'`)
+		args = append(args, "%"+escapeLike(suf)+"%")
+	}
+
 	if len(clauses) == 0 {
 		return "", args
 	}
 	return "WHERE " + strings.Join(clauses, " AND "), args
+}
+
+// GetLibrarySummary aggregates live (non dry-run) successfully ingested records:
+// top 20 actors, providers, C/U suffix counts and the dashboard totals.
+func (d *DB) GetLibrarySummary(ctx context.Context) (LibrarySummary, error) {
+	sum := LibrarySummary{
+		Actors:       []NameCount{},
+		Providers:    []NameCount{},
+		SuffixCounts: map[string]int{"C": 0, "U": 0, "UC": 0, "none": 0},
+	}
+
+	stats, err := d.GetDashboardStats(ctx)
+	if err != nil {
+		return sum, err
+	}
+	sum.Totals = stats.Totals
+
+	rows, err := d.sqlDB.QueryContext(
+		ctx,
+		`SELECT jav_actors, jav_provider, jav_suffix FROM history WHERE dry_run = 0 AND action = 'ingested'`,
+	)
+	if err != nil {
+		return sum, fmt.Errorf("query library summary: %w", err)
+	}
+	defer rows.Close()
+
+	actorCounts := map[string]int{}
+	providerCounts := map[string]int{}
+	for rows.Next() {
+		var actorsJSON, provider, suffix string
+		if err := rows.Scan(&actorsJSON, &provider, &suffix); err != nil {
+			return sum, fmt.Errorf("scan library summary: %w", err)
+		}
+		seen := map[string]struct{}{}
+		for _, a := range unmarshalStringSlice(actorsJSON) {
+			a = strings.TrimSpace(a)
+			if a == "" {
+				continue
+			}
+			if _, dup := seen[a]; dup {
+				continue
+			}
+			seen[a] = struct{}{}
+			actorCounts[a]++
+		}
+		if p := strings.TrimSpace(provider); p != "" {
+			providerCounts[p]++
+		}
+		suf := strings.ToUpper(suffix)
+		hasC, hasU := strings.Contains(suf, "C"), strings.Contains(suf, "U")
+		if hasC {
+			sum.SuffixCounts["C"]++
+		}
+		if hasU {
+			sum.SuffixCounts["U"]++
+		}
+		switch {
+		case hasC && hasU:
+			sum.SuffixCounts["UC"]++
+		case !hasC && !hasU:
+			sum.SuffixCounts["none"]++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return sum, fmt.Errorf("iterate library summary: %w", err)
+	}
+
+	sum.Actors = topNameCounts(actorCounts, 20)
+	sum.Providers = topNameCounts(providerCounts, 0)
+	return sum, nil
+}
+
+// topNameCounts sorts by count desc then name asc; limit <= 0 keeps everything.
+func topNameCounts(m map[string]int, limit int) []NameCount {
+	out := make([]NameCount, 0, len(m))
+	for name, c := range m {
+		out = append(out, NameCount{Name: name, Count: c})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].Name < out[j].Name
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
 }
 
 func escapeLike(s string) string {

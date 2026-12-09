@@ -146,6 +146,19 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Get("/dirs", s.handleListDirs)
 			priv.Get("/metatube/image", s.handleMetaTubeImage)
 
+			priv.Get("/library/summary", s.handleLibrarySummary)
+
+			priv.Get("/explorer/roots", s.handleExplorerRoots)
+			priv.Get("/explorer/list", s.handleExplorerList)
+			priv.Post("/explorer/mkdir", s.handleExplorerMkdir)
+			priv.Post("/explorer/rename", s.handleExplorerRename)
+			priv.Post("/explorer/delete", s.handleExplorerDelete)
+
+			priv.Post("/metatube/search", s.handleMetaTubeSearch)
+			priv.Get("/metatube/movie", s.handleMetaTubeMovie)
+
+			priv.Post("/diagnostics/check", s.handleDiagnosticsCheck)
+
 			priv.Get("/system/version", s.handleSystemVersion)
 			priv.Get("/system/update/check", s.handleCheckUpdate)
 			priv.Post("/system/update/apply", s.handleApplyUpdate)
