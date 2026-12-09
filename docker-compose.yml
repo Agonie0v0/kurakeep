@@ -13,8 +13,10 @@ services:
       - KURAKEEP_DATA_DIR=/data
       # 桥接模式下保持容器内默认 8080，只需修改下方 ports 左侧宿主机端口；仅 host 网络模式才需设置此项
       # - KURAKEEP_PORT=8080
+      # 初次登录管理员用户名（默认 admin；同时代码向后兼容 RINSE_USERNAME / WEB_USERNAME）
+      # 注意：登录后在 Web「系统设置」中修改过用户名或密码后，将以数据库内的凭据为准
+      - KURAKEEP_USERNAME=admin
       # 初次登录管理密码（务必在部署前修改为强密码；同时代码向后兼容 RINSE_PASSWORD / WEB_PASSWORD）
-      # 注意：登录后在 Web「系统设置」中修改过密码后，将以数据库内的密码为准
       - KURAKEEP_PASSWORD=kurakeep
       - TZ=Asia/Shanghai
     ports:

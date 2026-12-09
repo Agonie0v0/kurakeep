@@ -202,6 +202,11 @@ type testEnv struct {
 
 func setupTestEnv(t *testing.T, initialPassword string) *testEnv {
 	t.Helper()
+	return setupTestEnvWithOptions(t, WithInitialPassword(initialPassword))
+}
+
+func setupTestEnvWithOptions(t *testing.T, opts ...ServerOption) *testEnv {
+	t.Helper()
 	database, err := db.Open(t.TempDir())
 	if err != nil {
 		t.Fatalf("db.Open error = %v", err)
@@ -257,7 +262,7 @@ func setupTestEnv(t *testing.T, initialPassword string) *testEnv {
 		engine.WithNowFunc(func() time.Time { return now }),
 		engine.WithOpDelayOverride(0, 0),
 	)
-	srv, err := NewServer(database, eng, WithInitialPassword(initialPassword))
+	srv, err := NewServer(database, eng, opts...)
 	if err != nil {
 		t.Fatalf("NewServer error = %v", err)
 	}
@@ -303,19 +308,39 @@ func (e *testEnv) doJSON(t *testing.T, method, path string, body any) (*http.Res
 
 func (e *testEnv) login(t *testing.T, password string) {
 	t.Helper()
-	resp, raw := e.doJSON(t, http.MethodPost, "/api/auth/login", map[string]string{"password": password})
+	e.loginWith(t, "admin", password)
+}
+
+func (e *testEnv) loginWith(t *testing.T, username, password string) {
+	t.Helper()
+	resp, raw := e.doJSON(t, http.MethodPost, "/api/auth/login", map[string]string{
+		"username": username,
+		"password": password,
+	})
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("login(%q) status = %d, body=%s", password, resp.StatusCode, raw)
+		t.Fatalf("login(%q, %q) status = %d, body=%s", username, password, resp.StatusCode, raw)
 	}
+}
+
+func decodeAuthMap(t *testing.T, raw []byte) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("unmarshal auth response %s: %v", raw, err)
+	}
+	return m
 }
 
 // --- Tests ---
 
 func TestAuthMiddlewareLoginLogoutAndPasswordChange(t *testing.T) {
+	t.Setenv("KURAKEEP_USERNAME", "")
+	t.Setenv("RINSE_USERNAME", "")
+	t.Setenv("WEB_USERNAME", "")
 	t.Setenv("KURAKEEP_PASSWORD", "")
 	t.Setenv("RINSE_PASSWORD", "")
 	t.Setenv("WEB_PASSWORD", "")
-	env := setupTestEnv(t, "") // defaults to "kurakeep"
+	env := setupTestEnv(t, "") // defaults to "admin" / "kurakeep"
 
 	// 1. Protected endpoints reject unauthenticated requests with 401 {"error":"unauthorized"}
 	for _, ep := range []string{"/api/status", "/api/dashboard", "/api/config", "/api/review", "/api/history"} {
@@ -330,29 +355,50 @@ func TestAuthMiddlewareLoginLogoutAndPasswordChange(t *testing.T) {
 		}
 	}
 
-	// 2. /api/auth/me works unauthenticated & shows default_password=true
+	// 2. /api/auth/me works unauthenticated, hides username, & shows default_password/default_credentials=true
 	resp, raw := env.doJSON(t, http.MethodGet, "/api/auth/me", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("auth/me status = %d", resp.StatusCode)
 	}
-	var me map[string]bool
-	_ = json.Unmarshal(raw, &me)
-	if me["authenticated"] || !me["default_password"] {
-		t.Fatalf("unexpected initial auth/me: %v", me)
+	me := decodeAuthMap(t, raw)
+	if me["authenticated"] != false || me["default_password"] != true || me["default_credentials"] != true {
+		t.Fatalf("unexpected initial auth/me: %s", raw)
+	}
+	if _, leaked := me["username"]; leaked {
+		t.Fatalf("unauthenticated /api/auth/me leaked username: %s", raw)
 	}
 
-	// 3. Wrong login returns 401
-	resp, _ = env.doJSON(t, http.MethodPost, "/api/auth/login", map[string]string{"password": "wrong"})
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("wrong login status = %d, want 401", resp.StatusCode)
+	// 3. Missing username, wrong username, or wrong password returns 401
+	for _, payload := range []map[string]string{
+		{"password": "kurakeep"},
+		{"username": "   ", "password": "kurakeep"},
+		{"username": "wronguser", "password": "kurakeep"},
+		{"username": "admin", "password": "wrong"},
+		{"username": "admin", "password": ""},
+	} {
+		resp, raw := env.doJSON(t, http.MethodPost, "/api/auth/login", payload)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("invalid login %v status = %d, want 401 body=%s", payload, resp.StatusCode, raw)
+		}
 	}
 
-	// 4. Correct login sets HttpOnly kurakeep_session cookie
-	env.login(t, "kurakeep")
+	// 4. Case-insensitive + trimmed username login sets HttpOnly kurakeep_session cookie and returns username
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/auth/login", map[string]string{
+		"username": "  ADMIN ",
+		"password": "kurakeep",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("case-insensitive login status = %d, body=%s", resp.StatusCode, raw)
+	}
+	loginBody := decodeAuthMap(t, raw)
+	if loginBody["ok"] != true || loginBody["username"] != "admin" {
+		t.Fatalf("unexpected login body: %s", raw)
+	}
+
 	resp, raw = env.doJSON(t, http.MethodGet, "/api/auth/me", nil)
-	_ = json.Unmarshal(raw, &me)
-	if !me["authenticated"] || !me["default_password"] {
-		t.Fatalf("expected authenticated=true, default_password=true, got %v", me)
+	me = decodeAuthMap(t, raw)
+	if me["authenticated"] != true || me["default_password"] != true || me["default_credentials"] != true || me["username"] != "admin" {
+		t.Fatalf("expected authenticated default_credentials=true with username=admin, got %s", raw)
 	}
 
 	// 5. Wrong old_password returns 400 (NOT 401)
@@ -364,21 +410,25 @@ func TestAuthMiddlewareLoginLogoutAndPasswordChange(t *testing.T) {
 		t.Fatalf("wrong old password status = %d, want 400", resp.StatusCode)
 	}
 
-	// 6. Valid password change updates DB hash & clears default_password flag
-	resp, _ = env.doJSON(t, http.MethodPost, "/api/auth/password", map[string]string{
+	// 6. Valid password change updates DB hash & clears default_password and default_credentials flags
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/auth/password", map[string]string{
 		"old_password": "kurakeep",
 		"new_password": "newpass123",
 	})
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("change password status = %d", resp.StatusCode)
+		t.Fatalf("change password status = %d, body=%s", resp.StatusCode, raw)
+	}
+	pwdBody := decodeAuthMap(t, raw)
+	if pwdBody["ok"] != true || pwdBody["username"] != "admin" || pwdBody["default_password"] != false || pwdBody["default_credentials"] != false {
+		t.Fatalf("unexpected password change body: %s", raw)
 	}
 	resp, raw = env.doJSON(t, http.MethodGet, "/api/auth/me", nil)
-	_ = json.Unmarshal(raw, &me)
-	if !me["authenticated"] || me["default_password"] {
-		t.Fatalf("expected default_password=false after change, got %v", me)
+	me = decodeAuthMap(t, raw)
+	if me["authenticated"] != true || me["default_password"] != false || me["default_credentials"] != false || me["username"] != "admin" {
+		t.Fatalf("expected default_password=false, default_credentials=false after change, got %s", raw)
 	}
 
-	// 7. Logout clears session cookie
+	// 7. Logout clears session cookie & hides username again on /api/auth/me
 	resp, _ = env.doJSON(t, http.MethodPost, "/api/auth/logout", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("logout status = %d", resp.StatusCode)
@@ -387,9 +437,17 @@ func TestAuthMiddlewareLoginLogoutAndPasswordChange(t *testing.T) {
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("status after logout = %d, want 401", resp.StatusCode)
 	}
+	_, raw = env.doJSON(t, http.MethodGet, "/api/auth/me", nil)
+	me = decodeAuthMap(t, raw)
+	if me["authenticated"] != false {
+		t.Fatalf("expected authenticated=false after logout, got %s", raw)
+	}
+	if _, leaked := me["username"]; leaked {
+		t.Fatalf("unauthenticated /api/auth/me leaked username after logout: %s", raw)
+	}
 
 	// 8. Old password fails, new password succeeds
-	resp, _ = env.doJSON(t, http.MethodPost, "/api/auth/login", map[string]string{"password": "kurakeep"})
+	resp, _ = env.doJSON(t, http.MethodPost, "/api/auth/login", map[string]string{"username": "admin", "password": "kurakeep"})
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("old password should fail after change, got %d", resp.StatusCode)
 	}
@@ -397,12 +455,15 @@ func TestAuthMiddlewareLoginLogoutAndPasswordChange(t *testing.T) {
 }
 
 func TestWebPasswordFallbackEnv(t *testing.T) {
+	t.Setenv("KURAKEEP_USERNAME", "")
+	t.Setenv("RINSE_USERNAME", "")
+	t.Setenv("WEB_USERNAME", "")
 	t.Setenv("KURAKEEP_PASSWORD", "")
 	t.Setenv("RINSE_PASSWORD", "")
 	t.Setenv("WEB_PASSWORD", "v1secret")
 
 	env := setupTestEnv(t, "")
-	resp, _ := env.doJSON(t, http.MethodPost, "/api/auth/login", map[string]string{"password": "kurakeep"})
+	resp, _ := env.doJSON(t, http.MethodPost, "/api/auth/login", map[string]string{"username": "admin", "password": "kurakeep"})
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("default kurakeep should fail when WEB_PASSWORD is set")
 	}
@@ -410,16 +471,222 @@ func TestWebPasswordFallbackEnv(t *testing.T) {
 }
 
 func TestRinsePasswordFallbackEnv(t *testing.T) {
+	t.Setenv("KURAKEEP_USERNAME", "")
+	t.Setenv("RINSE_USERNAME", "")
+	t.Setenv("WEB_USERNAME", "")
 	t.Setenv("KURAKEEP_PASSWORD", "")
 	t.Setenv("RINSE_PASSWORD", "rinsesecret")
 	t.Setenv("WEB_PASSWORD", "v1secret")
 
 	env := setupTestEnv(t, "")
-	resp, _ := env.doJSON(t, http.MethodPost, "/api/auth/login", map[string]string{"password": "kurakeep"})
+	resp, _ := env.doJSON(t, http.MethodPost, "/api/auth/login", map[string]string{"username": "admin", "password": "kurakeep"})
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("default kurakeep should fail when RINSE_PASSWORD is set")
 	}
 	env.login(t, "rinsesecret")
+}
+
+func TestAuthUsernameUpdateFlowsAndValidation(t *testing.T) {
+	t.Setenv("KURAKEEP_USERNAME", "")
+	t.Setenv("RINSE_USERNAME", "")
+	t.Setenv("WEB_USERNAME", "")
+	t.Setenv("KURAKEEP_PASSWORD", "")
+	t.Setenv("RINSE_PASSWORD", "")
+	t.Setenv("WEB_PASSWORD", "")
+	env := setupTestEnv(t, "")
+
+	env.loginWith(t, "admin", "kurakeep")
+
+	// 1. Update username-only (keep default password) -> default_credentials becomes false, default_password remains true
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/auth/password", map[string]string{
+		"old_password": "kurakeep",
+		"username":     "  kurator ",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("username-only update status = %d, body=%s", resp.StatusCode, raw)
+	}
+	upd := decodeAuthMap(t, raw)
+	if upd["ok"] != true || upd["username"] != "kurator" || upd["default_password"] != true || upd["default_credentials"] != false {
+		t.Fatalf("unexpected username-only update response: %s", raw)
+	}
+
+	// Logout and verify /api/auth/me does NOT leak custom username "kurator"
+	_, _ = env.doJSON(t, http.MethodPost, "/api/auth/logout", nil)
+	_, raw = env.doJSON(t, http.MethodGet, "/api/auth/me", nil)
+	me := decodeAuthMap(t, raw)
+	if me["authenticated"] != false || me["default_password"] != true || me["default_credentials"] != false {
+		t.Fatalf("unexpected unauth auth/me after username update: %s", raw)
+	}
+	if _, leaked := me["username"]; leaked || strings.Contains(string(raw), "kurator") {
+		t.Fatalf("unauthenticated /api/auth/me leaked custom username: %s", raw)
+	}
+
+	// Old username "admin" fails; new username works case-insensitively
+	resp, _ = env.doJSON(t, http.MethodPost, "/api/auth/login", map[string]string{"username": "admin", "password": "kurakeep"})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("old username should fail after update, got %d", resp.StatusCode)
+	}
+	env.loginWith(t, "KURATOR", "kurakeep")
+	_, raw = env.doJSON(t, http.MethodGet, "/api/auth/me", nil)
+	me = decodeAuthMap(t, raw)
+	if me["username"] != "kurator" || me["default_password"] != true || me["default_credentials"] != false {
+		t.Fatalf("unexpected authenticated auth/me after username update: %s", raw)
+	}
+
+	// 2. Validation failures return 400 and leave credentials untouched
+	badUpdates := []map[string]string{
+		{"old_password": "kurakeep"},
+		{"old_password": "kurakeep", "username": "  ", "new_password": "  "},
+		{"old_password": "kurakeep", "username": "a"},
+		{"old_password": "kurakeep", "username": strings.Repeat("x", 33)},
+		{"old_password": "kurakeep", "username": "bad user"},
+		{"old_password": "kurakeep", "username": "bad\tuser"},
+		{"old_password": "kurakeep", "username": "bad\nuser"},
+		{"old_password": "kurakeep", "username": "   ", "new_password": "validpass1"},
+		{"old_password": "kurakeep", "username": "validname", "new_password": "123"},
+		{"old_password": "wrongpwd", "username": "validname", "new_password": "validpass1"},
+	}
+	for _, tc := range badUpdates {
+		resp, raw = env.doJSON(t, http.MethodPost, "/api/auth/password", tc)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("bad update %v status = %d, want 400 body=%s", tc, resp.StatusCode, raw)
+		}
+	}
+	if got := env.srv.auth.CurrentUsername(context.Background()); got != "kurator" {
+		t.Fatalf("failed validation mutated username to %q", got)
+	}
+
+	// 3. Update both username and password together
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/auth/password", map[string]string{
+		"old_password": "kurakeep",
+		"username":     "Master01",
+		"new_password": "strongpass",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update both status = %d, body=%s", resp.StatusCode, raw)
+	}
+	both := decodeAuthMap(t, raw)
+	if both["ok"] != true || both["username"] != "Master01" || both["default_password"] != false || both["default_credentials"] != false {
+		t.Fatalf("unexpected update both body: %s", raw)
+	}
+
+	_, _ = env.doJSON(t, http.MethodPost, "/api/auth/logout", nil)
+	resp, _ = env.doJSON(t, http.MethodPost, "/api/auth/login", map[string]string{"username": "kurator", "password": "strongpass"})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("previous username should fail after change, got %d", resp.StatusCode)
+	}
+	env.loginWith(t, "master01", "strongpass")
+	_, raw = env.doJSON(t, http.MethodGet, "/api/auth/me", nil)
+	me = decodeAuthMap(t, raw)
+	if me["username"] != "Master01" || me["default_password"] != false || me["default_credentials"] != false {
+		t.Fatalf("unexpected auth/me after both updates: %s", raw)
+	}
+}
+
+func TestUsernameEnvFallbacksAndUpgradeCompatibility(t *testing.T) {
+	// 1. Env precedence: KURAKEEP_USERNAME > RINSE_USERNAME > WEB_USERNAME > "admin"
+	t.Setenv("KURAKEEP_PASSWORD", "")
+	t.Setenv("RINSE_PASSWORD", "")
+	t.Setenv("WEB_PASSWORD", "")
+
+	t.Setenv("KURAKEEP_USERNAME", "")
+	t.Setenv("RINSE_USERNAME", "")
+	t.Setenv("WEB_USERNAME", "webuser")
+	envWeb := setupTestEnvWithOptions(t, WithInitialPassword("secret"))
+	envWeb.loginWith(t, "WEBUSER", "secret")
+
+	t.Setenv("RINSE_USERNAME", "rinseuser")
+	envRinse := setupTestEnvWithOptions(t, WithInitialPassword("secret"))
+	envRinse.loginWith(t, "rinseuser", "secret")
+
+	t.Setenv("KURAKEEP_USERNAME", "kurauser")
+	envKura := setupTestEnvWithOptions(t, WithInitialPassword("secret"))
+	envKura.loginWith(t, "kurauser", "secret")
+
+	// WithInitialUsername overrides env fallback
+	envOpt := setupTestEnvWithOptions(t, WithInitialUsername("optuser"), WithInitialPassword("secret"))
+	envOpt.loginWith(t, "optuser", "secret")
+
+	// 2. Upgrade compatibility: legacy DB with admin_password_hash only (no admin_username key)
+	t.Setenv("KURAKEEP_USERNAME", "")
+	t.Setenv("RINSE_USERNAME", "")
+	t.Setenv("WEB_USERNAME", "")
+	legacyEnv := setupTestEnv(t, "")
+	if err := legacyEnv.srv.auth.ChangePassword(context.Background(), "kurakeep", "legacyPass99"); err != nil {
+		t.Fatalf("legacy ChangePassword error = %v", err)
+	}
+	if _, ok, _ := legacyEnv.db.GetKV(context.Background(), kvUsername); ok {
+		t.Fatalf("ChangePassword should not create admin_username key")
+	}
+	if got := legacyEnv.srv.auth.CurrentUsername(context.Background()); got != "admin" {
+		t.Fatalf("legacy CurrentUsername = %q, want admin", got)
+	}
+	if !legacyEnv.srv.auth.IsDefaultUsername(context.Background()) || legacyEnv.srv.auth.IsDefaultPassword(context.Background()) || legacyEnv.srv.auth.IsDefaultCredentials(context.Background()) {
+		t.Fatalf("unexpected legacy flags: defUser=%v defPwd=%v defCred=%v",
+			legacyEnv.srv.auth.IsDefaultUsername(context.Background()),
+			legacyEnv.srv.auth.IsDefaultPassword(context.Background()),
+			legacyEnv.srv.auth.IsDefaultCredentials(context.Background()))
+	}
+	legacyEnv.loginWith(t, "admin", "legacyPass99")
+}
+
+func TestAuthManagerUnit(t *testing.T) {
+	t.Setenv("KURAKEEP_USERNAME", "")
+	t.Setenv("RINSE_USERNAME", "")
+	t.Setenv("WEB_USERNAME", "")
+	t.Setenv("KURAKEEP_PASSWORD", "")
+	t.Setenv("RINSE_PASSWORD", "")
+	t.Setenv("WEB_PASSWORD", "")
+
+	// ValidateUsername edge cases
+	validCases := map[string]string{
+		"ab":                     "ab",
+		"  alice  ":              "alice",
+		"管理员":                    "管理员",
+		strings.Repeat("a", 32):  strings.Repeat("a", 32),
+		strings.Repeat("汉", 32):  strings.Repeat("汉", 32),
+	}
+	for raw, want := range validCases {
+		got, err := ValidateUsername(raw)
+		if err != nil || got != want {
+			t.Fatalf("ValidateUsername(%q) = (%q, %v), want (%q, nil)", raw, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "   ", "a", strings.Repeat("a", 33), "a b", "a\tb", "a\nb", "a\x00b"} {
+		if got, err := ValidateUsername(bad); err == nil {
+			t.Fatalf("ValidateUsername(%q) succeeded with %q, want error", bad, got)
+		}
+	}
+
+	// Backward-compatible NewAuthManager
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("db.Open error = %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	am, err := NewAuthManager(database, "")
+	if err != nil {
+		t.Fatalf("NewAuthManager error = %v", err)
+	}
+	ctx := context.Background()
+	if !am.IsDefaultUsername(ctx) || !am.IsDefaultPassword(ctx) || !am.IsDefaultCredentials(ctx) {
+		t.Fatalf("expected all default flags true initially")
+	}
+	if !am.VerifyCredentials(ctx, " Admin ", "kurakeep") {
+		t.Fatalf("VerifyCredentials should accept trimmed case-insensitive username")
+	}
+	if am.VerifyCredentials(ctx, "other", "kurakeep") || am.VerifyCredentials(ctx, "admin", "bad") || am.VerifyCredentials(ctx, "", "kurakeep") {
+		t.Fatalf("VerifyCredentials accepted invalid credentials")
+	}
+
+	// Invalid kv["admin_username"] falls back cleanly to envUsername ("admin")
+	if err := database.SetKV(ctx, kvUsername, "x"); err != nil {
+		t.Fatalf("SetKV error = %v", err)
+	}
+	if got := am.CurrentUsername(ctx); got != "admin" {
+		t.Fatalf("invalid kv username fallback = %q, want admin", got)
+	}
 }
 
 func TestConfigMaskingSecretPreservationAndWords(t *testing.T) {

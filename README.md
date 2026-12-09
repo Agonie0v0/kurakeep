@@ -81,7 +81,7 @@ git clone https://github.com/Agonie0v0/kurakeep.git
 cd kurakeep
 ```
 
-查看根目录 [docker-compose.yml](docker-compose.yml)，**强烈建议先修改 `KURAKEEP_PASSWORD`**（默认密码为 `kurakeep`）：
+查看根目录 [docker-compose.yml](docker-compose.yml)，**强烈建议先修改 `KURAKEEP_USERNAME` 与 `KURAKEEP_PASSWORD`**（默认凭据为 `admin` / `kurakeep`）：
 
 ```yaml
 services:
@@ -96,6 +96,7 @@ services:
       - KURAKEEP_DATA_DIR=/data
       # 桥接模式下保持容器内默认 8080，只需修改下方 ports 左侧宿主机端口；仅 host 网络模式才需设置此项
       # - KURAKEEP_PORT=8080
+      - KURAKEEP_USERNAME=admin
       - KURAKEEP_PASSWORD=请改成你的强密码
       - TZ=Asia/Shanghai
     ports:
@@ -138,7 +139,7 @@ docker compose up -d
 
 > 若你在本地修改了源码并希望基于本地代码构建，可将 [docker-compose.yml](docker-compose.yml) 中的 `image:` 替换为 `build: .` 后执行 `docker compose up -d --build`。
 
-启动后在浏览器访问 `http://<NAS_IP>:18218`，输入你设置的密码登录控制台：
+启动后在浏览器访问 `http://<NAS_IP>:18218`，输入你设置的用户名与密码登录控制台（默认 `admin` / `kurakeep`）：
 
 1. 进入 **「系统设置」**，选择存储后端（推荐 **CloudDrive2**，填写 `IP:19798` 与具备文件操作权限的 API 令牌；或选择 **115 直连** 填写 Cookie），点击测试连接。
 2. 通过目录「浏览」弹窗选定 `mixed_inbox`（或 `jav_inbox` / `cn_inbox`）与 `jav_library` / `cn_library`。
@@ -235,12 +236,13 @@ Pop-Location
 | --- | --- | --- |
 | `KURAKEEP_DATA_DIR` | Docker: `/data`<br>本地开发: `./data` | SQLite 数据库（`kurakeep.db`）存储目录，包含系统配置、词表、运行批次、入库历史、待确认队列、日志与会话密钥（向后兼容 `RINSE_DATA_DIR`）。 |
 | `KURAKEEP_PORT` | `8080` | Web 服务与 API 监听端口（向后兼容 `RINSE_PORT`）。 |
+| `KURAKEEP_USERNAME` | `admin` | 初始管理员登录用户名（首次启动数据库尚无自定义用户名记录时生效；校验不区分大小写，向后兼容 `RINSE_USERNAME` / `WEB_USERNAME`）。 |
 | `KURAKEEP_PASSWORD` | `kurakeep` | 初始管理员登录密码（首次启动数据库尚无密码记录时生效；部署务必修改；向后兼容 `RINSE_PASSWORD` / `WEB_PASSWORD`）。 |
 | `KURAKEEP_DOCKER_SOCK` | `/var/run/docker.sock` | Docker Engine Socket 路径覆盖，用于非标准 Docker Socket 宿主机开启 Web 在线更新。 |
 | `KURAKEEP_UPDATE_IMAGE` | 自动读取当前容器镜像 | 显式覆盖面板一键更新时拉取的目标镜像名与标签。 |
 | `TZ` | `Asia/Shanghai` | 容器与日志/统计按天聚合所使用的时区。 |
 
-> **安全提示**：登录后可在 Web 控制台 **「系统设置 -> 安全 · 外观 · 更新」** 中在线修改管理员密码，修改后的密码哈希持久化在 `kurakeep.db` 中；后端接口返回的全部敏感凭据（CD2 Token、115 Cookie、MetaTube Token、AI API Key、Telegram Bot Token、Bark Key、Webhook Secret、Emby API Key）均经过脱敏掩码处理，更新配置时留空密钥字段不会覆盖原有凭据，且在 **「运维与系统 -> 备份与配置迁移」** 导出默认全量 JSON 时会自动脱敏全部密钥。
+> **安全提示**：登录后可在 Web 控制台 **「系统设置 -> 安全 · 外观 · 更新」** 中在线修改管理员用户名与密码，修改后的用户名与密码哈希持久化在 `kurakeep.db` 中；后端接口返回的全部敏感凭据（CD2 Token、115 Cookie、MetaTube Token、AI API Key、Telegram Bot Token、Bark Key、Webhook Secret、Emby API Key）均经过脱敏掩码处理，更新配置时留空密钥字段不会覆盖原有凭据，且在 **「运维与系统 -> 备份与配置迁移」** 导出默认全量 JSON 时会自动脱敏全部密钥。
 
 ---
 
@@ -253,7 +255,7 @@ KuraKeep 使用 Go + React 全面重构了存储引擎、前端交互与日区�
    - **KuraKeep**：改用挂载 `./data:/data`（环境变量 `KURAKEEP_DATA_DIR=/data`），全部状态统一存入单文件 SQLite（`/data/kurakeep.db`，启用 WAL 模式）。
    - **升级建议**：新建 `./data` 与 `./metatube` 目录启动 KuraKeep，保留原 `./config/config.json` 作为参考，登录后在 Web 控制台重新填写凭据与目录路由，并先用默认 **干跑模式** 验证一轮。
 2. **密码与鉴权方式升级**
-   - 环境变量由 `WEB_PASSWORD` / `RINSE_PASSWORD` 升级为 `KURAKEEP_PASSWORD`（**代码仍自动向后兼容旧变量**）。
+   - 环境变量由 `WEB_USERNAME` / `RINSE_USERNAME` 与 `WEB_PASSWORD` / `RINSE_PASSWORD` 升级为 `KURAKEEP_USERNAME` 与 `KURAKEEP_PASSWORD`（**代码仍自动向后兼容旧变量**；从旧版数据库升级且无自定义用户名记录时默认使用环境变量或 `admin`）。
    - 登录方式从 v1 的浏览器原生 HTTP Basic 弹窗升级为独立登录页 + 会话 Cookie，并支持在网页端直接修改密码。
 3. **新增 MetaTube Sidecar 容器**
    - 默认通过 `docker-compose.yml` 同编排启动 `metatube-server` 供日区番号刮削；若只整理国产资源，可在「系统设置」关闭 MetaTube 或仅配置 `cn_inbox` -> `cn_library`。

@@ -33,6 +33,7 @@ func main() {
 		port = "8080"
 	}
 
+	initialUser := envOrFirst([]string{"KURAKEEP_USERNAME", "RINSE_USERNAME", "WEB_USERNAME"}, "admin")
 	initialPwd := envOrFirst([]string{"KURAKEEP_PASSWORD", "RINSE_PASSWORD", "WEB_PASSWORD"}, "kurakeep")
 
 	database, err := db.Open(dataDir)
@@ -54,7 +55,12 @@ func main() {
 	eng.Start(appCtx)
 	defer eng.Stop()
 
-	apiServer, err := api.NewServer(database, eng, api.WithInitialPassword(initialPwd))
+	apiServer, err := api.NewServer(
+		database,
+		eng,
+		api.WithInitialUsername(initialUser),
+		api.WithInitialPassword(initialPwd),
+	)
 	if err != nil {
 		log.Fatalf("init api server: %v", err)
 	}
