@@ -427,6 +427,23 @@
   gap: 0.625rem;
   flex-shrink: 0;
 }
+.topbar-user-pill {
+  max-width: 11rem;
+  padding-inline: 0.75rem;
+}
+.topbar-user-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topbar-user-dot {
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 50%;
+  background: var(--warn);
+  flex-shrink: 0;
+}
 
 /* 内容区：稀疏数据靠顶对齐，不拉伸 */
 .workspace {
@@ -668,6 +685,10 @@
   }
   .top-right .btn-label {
     display: none;
+  }
+  .topbar-user-pill {
+    max-width: 7.5rem;
+    padding-inline: 0.625rem;
   }
   .workspace {
     padding: 1rem 1rem 5.75rem;

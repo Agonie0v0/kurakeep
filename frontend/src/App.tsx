@@ -20,6 +20,7 @@ import { RulesPage, type RulesSubRoute } from './pages/RulesPage';
 import { ScraperLabPage, type ScraperLabSubRoute } from './pages/ScraperLabPage';
 import { SettingsPage, type SettingsSubRoute } from './pages/SettingsPage';
 import type {
+  AuthMeResponse,
   CanonicalNavPage,
   HistoryItem,
   LogEntry,
@@ -106,6 +107,8 @@ function AppContent() {
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
   const [defaultPassword, setDefaultPassword] = useState(false);
+  const [defaultCredentials, setDefaultCredentials] = useState(false);
+  const [username, setUsername] = useState('');
 
   const [page, setPage] = useState<CanonicalNavPage>(() => parseHashRoute());
   const [libraryCtx, setLibraryCtx] = useState<LibraryContext | null>(null);
@@ -172,8 +175,16 @@ function AppContent() {
   useEffect(() => {
     setUnauthorizedHandler(() => {
       setAuthenticated(false);
+      setUsername('');
     });
     return () => setUnauthorizedHandler(null);
+  }, []);
+
+  const applyAuthMe = useCallback((me: AuthMeResponse) => {
+    const isDefPwd = Boolean(me.default_password);
+    setDefaultPassword(isDefPwd);
+    setDefaultCredentials(me.default_credentials ?? isDefPwd);
+    setUsername(me.authenticated ? me.username?.trim() || 'admin' : '');
   }, []);
 
   const refreshRuntimeData = useCallback(async () => {
@@ -187,7 +198,7 @@ function AppContent() {
       api.getEmbyStatus().catch(() => null),
       api.listLearnCandidates('pending').catch(() => null),
     ]);
-    if (me) setDefaultPassword(me.default_password);
+    if (me) applyAuthMe(me);
     if (st) setStatus(st);
     setPendingCount(Array.isArray(rev.items) ? rev.items.length : 0);
     if (ver) setVersionInfo(ver);
@@ -195,7 +206,7 @@ function AppContent() {
     if (dl && Array.isArray(dl.items)) setDeadlinkCount(dl.items.length);
     if (emby) setEmbyPendingCount((emby.pending ?? 0) + (emby.missing ?? 0));
     if (learn && Array.isArray(learn.items)) setLearnCount(learn.items.length);
-  }, []);
+  }, [applyAuthMe]);
 
   const handleCheckUpdate = useCallback(async (force: boolean) => {
     setCheckingUpdate(true);
@@ -218,17 +229,18 @@ function AppContent() {
     try {
       const me = await api.authMe();
       setAuthenticated(me.authenticated);
-      setDefaultPassword(me.default_password);
+      applyAuthMe(me);
       if (me.authenticated) {
         await refreshRuntimeData();
         void handleCheckUpdate(false);
       }
     } catch {
       setAuthenticated(false);
+      setUsername('');
     } finally {
       setCheckingAuth(false);
     }
-  }, [handleCheckUpdate, refreshRuntimeData]);
+  }, [applyAuthMe, handleCheckUpdate, refreshRuntimeData]);
 
   useEffect(() => {
     void refreshAuthAndBootstrap();
@@ -296,6 +308,7 @@ function AppContent() {
       // clear client session anyway
     }
     setAuthenticated(false);
+    setUsername('');
     setLiveLogs([]);
   }, []);
 
@@ -381,12 +394,13 @@ function AppContent() {
         <div className="ambient-backdrop" aria-hidden="true" />
         <div className="login-page">
           <div
-            className="kk-card kk-stack"
-            style={{ width: 'min(416px, 100%)', padding: 28, gap: 14 }}
+            className="login-dialog kk-stack"
+            style={{ gap: '0.875rem' }}
           >
-            <Skeleton style={{ height: 30, width: 176 }} />
-            <Skeleton style={{ height: 42 }} />
-            <Skeleton style={{ height: 42 }} />
+            <Skeleton style={{ height: 32, width: 176 }} />
+            <Skeleton style={{ height: 44 }} />
+            <Skeleton style={{ height: 44 }} />
+            <Skeleton style={{ height: 44 }} />
           </div>
         </div>
       </>
@@ -397,7 +411,9 @@ function AppContent() {
     return (
       <LoginPage
         defaultPassword={defaultPassword}
+        defaultCredentials={defaultCredentials}
         appearance={appearance}
+        versionText={versionInfo?.current?.version}
         onLoginSuccess={(goToSettings) => {
           if (goToSettings) {
             navigate('set-system');
@@ -419,7 +435,9 @@ function AppContent() {
       embyPendingCount={embyPendingCount}
       learnCount={learnCount}
       sseConnected={sseConnected}
+      username={username}
       defaultPassword={defaultPassword}
+      defaultCredentials={defaultCredentials}
       appearance={appearance}
       onOpenAppearance={() => navigate('set-system')}
       onLogout={handleLogout}
@@ -527,7 +545,9 @@ function AppContent() {
           onCheckUpdate={handleCheckUpdate}
           onRefreshAll={refreshRuntimeData}
           onNavigate={navigate}
+          username={username}
           defaultPassword={defaultPassword}
+          defaultCredentials={defaultCredentials}
         />
       ) : null}
     </AppShell>

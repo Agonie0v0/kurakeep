@@ -116,18 +116,39 @@ export const api = {
   // Auth
   authMe: () =>
     request<AuthMeResponse>('/api/auth/me', {}, { skipUnauthorized: true }),
-  login: (password: string) =>
-    request<{ ok: boolean }>(
+  login: (username: string, password: string) =>
+    request<{ ok: boolean; username?: string }>(
       '/api/auth/login',
-      { method: 'POST', body: JSON.stringify({ password }) },
+      { method: 'POST', body: JSON.stringify({ username, password }) },
       { skipUnauthorized: true },
     ),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
-  changePassword: (old_password: string, new_password: string) =>
-    request<{ ok: boolean }>('/api/auth/password', {
+  changePassword: (
+    old_password: string,
+    new_password?: string,
+    username?: string,
+  ) => {
+    const payload: {
+      old_password: string;
+      new_password?: string;
+      username?: string;
+    } = { old_password };
+    if (new_password !== undefined && new_password !== '') {
+      payload.new_password = new_password;
+    }
+    if (username !== undefined && username.trim() !== '') {
+      payload.username = username.trim();
+    }
+    return request<{
+      ok: boolean;
+      username?: string;
+      default_password?: boolean;
+      default_credentials?: boolean;
+    }>('/api/auth/password', {
       method: 'POST',
-      body: JSON.stringify({ old_password, new_password }),
-    }),
+      body: JSON.stringify(payload),
+    });
+  },
 
   // Dashboard & Status
   getStatus: () => request<SystemStatus>('/api/status'),

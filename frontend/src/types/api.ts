@@ -50,6 +50,8 @@ export type NavPage = CanonicalNavPage | LegacyNavPage;
 export interface AuthMeResponse {
   authenticated: boolean;
   default_password: boolean;
+  default_credentials?: boolean;
+  username?: string;
 }
 
 export interface SystemStatus {
