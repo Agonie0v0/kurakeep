@@ -16,11 +16,29 @@ import type {
   UpdateState,
 } from '../types/api';
 import { AppearanceSection } from './settings/AppearanceSection';
-import { DEFAULT_EMBY_CONFIG, EmbySection } from './settings/EmbySection';
-import { EngineSection } from './settings/EngineSection';
-import { Block, Divider } from './settings/fields';
-import { MediaSection, parseCapturePercents } from './settings/MediaSection';
-import { DEFAULT_NOTIFY_CONFIG, NotifySection } from './settings/NotifySection';
+import {
+  DEFAULT_EMBY_CONFIG,
+  EmbyMappingsSection,
+  EmbyServerSection,
+} from './settings/EmbySection';
+import {
+  EngineCoreSection,
+  EngineDeadlinkSection,
+  EnginePolicySection,
+} from './settings/EngineSection';
+import { Block } from './settings/fields';
+import {
+  MediaAiSection,
+  MediaCoverSection,
+  parseCapturePercents,
+} from './settings/MediaSection';
+import {
+  DEFAULT_NOTIFY_CONFIG,
+  NotifyBarkSection,
+  NotifyControlSection,
+  NotifyTelegramSection,
+  NotifyWebhookSection,
+} from './settings/NotifySection';
 import { ScrapeSection } from './settings/ScrapeSection';
 import { SecuritySection } from './settings/SecuritySection';
 import { StorageSection, type RouteFieldKey } from './settings/StorageSection';
@@ -77,7 +95,7 @@ const SECTION_META: Record<
   },
   system: {
     title: '安全 · 外观 · 更新',
-    subtitle: '控制台登录密码、5 套 OKLCH 主题与 Docker 容器在线自更新',
+    subtitle: '控制台账号与密码、5 套 OKLCH 主题与 Docker 容器在线自更新',
     savesConfig: false,
   },
 };
@@ -116,7 +134,9 @@ export interface SettingsPageProps {
   onCheckUpdate: (force: boolean) => Promise<void>;
   onRefreshAll: () => Promise<void>;
   onNavigate?: (page: NavPage, subTab?: string) => void;
+  username?: string;
   defaultPassword?: boolean;
+  defaultCredentials?: boolean;
 }
 
 interface SecretInputs {
@@ -161,7 +181,9 @@ export function SettingsPage({
   onCheckUpdate,
   onRefreshAll,
   onNavigate,
+  username,
   defaultPassword = false,
+  defaultCredentials = false,
 }: SettingsPageProps) {
   const toast = useToast();
   const activeRoute: SettingsSubRoute = subRoute ?? mapTabToSubRoute(initialTab);
@@ -331,153 +353,224 @@ export function SettingsPage({
   );
 
   const meta = SECTION_META[activeRoute];
-  const instanceVersion = versionInfo?.current?.version || 'v1.0.0';
+  const instanceVersion = versionInfo?.current?.version || 'v1.0.1';
   const shortCommit = versionInfo?.current?.short_commit;
   const instanceLabel = versionInfo?.in_docker ? 'Docker 容器' : '本地服务';
 
   const renderConfigPlaceholder = () => {
     if (loadingConfig) {
       return (
-        <>
-          <Skeleton style={{ height: '11.25rem' }} />
-          <Skeleton style={{ height: '15rem' }} />
-        </>
+        <div className="settings-grid-2">
+          <Panel>
+            <Skeleton style={{ height: '1.5rem', width: '9rem' }} />
+            <Skeleton style={{ height: '12rem' }} />
+          </Panel>
+          <Panel>
+            <Skeleton style={{ height: '1.5rem', width: '9rem' }} />
+            <Skeleton style={{ height: '14rem' }} />
+          </Panel>
+        </div>
       );
     }
     return (
-      <div className="opt-row">
-        <span className="t-meta">配置尚未加载</span>
-        <Button size="sm" onClick={() => void loadConfig()}>
-          重新加载
-        </Button>
-      </div>
+      <Panel>
+        <div className="opt-row">
+          <span className="t-meta">配置尚未加载</span>
+          <Button size="sm" onClick={() => void loadConfig()}>
+            重新加载
+          </Button>
+        </div>
+      </Panel>
     );
   };
 
   const renderSection = () => {
+    if (activeRoute === 'system') {
+      return (
+        <div className="settings-grid-2-wide">
+          <Panel>
+            <AppearanceSection controller={appearance} />
+          </Panel>
+          <div className="settings-col">
+            <Panel>
+              <SecuritySection
+                username={username}
+                defaultPassword={defaultPassword}
+                defaultCredentials={defaultCredentials}
+                onRefreshAll={onRefreshAll}
+              />
+            </Panel>
+            <Panel>
+              <Block
+                title="版本与更新"
+                hint={`${instanceLabel} · ${instanceVersion}${shortCommit ? ` · ${shortCommit}` : ''}`}
+                actions={
+                  onNavigate ? (
+                    <Button
+                      size="sm"
+                      onClick={() => onNavigate('ops-backup')}
+                    >
+                      <Archive size={13} aria-hidden="true" />
+                      备份与配置迁移 →
+                    </Button>
+                  ) : undefined
+                }
+              >
+                <UpdateSettings
+                  versionInfo={versionInfo}
+                  updateCheck={updateCheck}
+                  liveUpdateState={liveUpdateState}
+                  checking={checkingUpdate}
+                  onCheck={onCheckUpdate}
+                  onRefreshVersion={onRefreshAll}
+                />
+              </Block>
+            </Panel>
+          </div>
+        </div>
+      );
+    }
+
+    if (!config) {
+      return renderConfigPlaceholder();
+    }
+
     switch (activeRoute) {
       case 'storage':
-        return config ? (
-          <>
-            <StorageSection
-              config={config}
-              status={status}
-              cd2TokenInput={secrets.cd2Token}
-              cookies115Input={secrets.cookies115}
-              onChange={setConfig}
-              onCd2TokenChange={(cd2Token) =>
-                setSecrets((s) => ({ ...s, cd2Token }))
-              }
-              onCookies115Change={(cookies115) =>
-                setSecrets((s) => ({ ...s, cookies115 }))
-              }
-              onPickDir={(key, label) => setPickerTarget({ key, label })}
-              onNavigate={onNavigate}
-            />
-            <Divider />
-            <ScrapeSection
-              config={config}
-              metatubeTokenInput={secrets.metatubeToken}
-              onChange={setConfig}
-              onTokenChange={(metatubeToken) =>
-                setSecrets((s) => ({ ...s, metatubeToken }))
-              }
-            />
-          </>
-        ) : (
-          renderConfigPlaceholder()
-        );
-      case 'engine':
-        return config ? (
-          <EngineSection config={config} onChange={setConfig} />
-        ) : (
-          renderConfigPlaceholder()
-        );
-      case 'media':
-        return config ? (
-          <MediaSection
-            config={config}
-            capturePercentsText={capturePercentsText}
-            aiApiKeyInput={secrets.aiApiKey}
-            ffmpegAvailable={Boolean(versionInfo?.ffmpeg_available)}
-            onChange={setConfig}
-            onCapturePercentsChange={setCapturePercentsText}
-            onAiApiKeyChange={(aiApiKey) =>
-              setSecrets((s) => ({ ...s, aiApiKey }))
-            }
-          />
-        ) : (
-          renderConfigPlaceholder()
-        );
-      case 'notify':
-        return config ? (
-          <NotifySection
-            config={config}
-            telegramBotTokenInput={secrets.telegramBotToken}
-            barkKeyInput={secrets.barkKey}
-            webhookSecretInput={secrets.webhookSecret}
-            onChange={setConfig}
-            onTelegramBotTokenChange={(telegramBotToken) =>
-              setSecrets((s) => ({ ...s, telegramBotToken }))
-            }
-            onBarkKeyChange={(barkKey) =>
-              setSecrets((s) => ({ ...s, barkKey }))
-            }
-            onWebhookSecretChange={(webhookSecret) =>
-              setSecrets((s) => ({ ...s, webhookSecret }))
-            }
-          />
-        ) : (
-          renderConfigPlaceholder()
-        );
-      case 'emby':
-        return config ? (
-          <EmbySection
-            config={config}
-            embyApiKeyInput={secrets.embyApiKey}
-            onChange={setConfig}
-            onEmbyApiKeyChange={(embyApiKey) =>
-              setSecrets((s) => ({ ...s, embyApiKey }))
-            }
-          />
-        ) : (
-          renderConfigPlaceholder()
-        );
-      case 'system':
         return (
-          <>
-            <SecuritySection
-              defaultPassword={defaultPassword}
-              onRefreshAll={onRefreshAll}
-            />
-            <Divider />
-            <AppearanceSection controller={appearance} />
-            <Divider />
-            <Block
-              title="版本与更新"
-              hint={`${instanceLabel} · ${instanceVersion}${shortCommit ? ` · ${shortCommit}` : ''}`}
-              actions={
-                onNavigate ? (
-                  <Button
-                    size="sm"
-                    onClick={() => onNavigate('ops-backup')}
-                  >
-                    <Archive size={13} aria-hidden="true" />
-                    备份与配置迁移 →
-                  </Button>
-                ) : undefined
-              }
-            >
-              <UpdateSettings
-                versionInfo={versionInfo}
-                updateCheck={updateCheck}
-                liveUpdateState={liveUpdateState}
-                checking={checkingUpdate}
-                onCheck={onCheckUpdate}
-                onRefreshVersion={onRefreshAll}
+          <div className="settings-grid-2">
+            <Panel>
+              <StorageSection
+                config={config}
+                status={status}
+                cd2TokenInput={secrets.cd2Token}
+                cookies115Input={secrets.cookies115}
+                onChange={setConfig}
+                onCd2TokenChange={(cd2Token) =>
+                  setSecrets((s) => ({ ...s, cd2Token }))
+                }
+                onCookies115Change={(cookies115) =>
+                  setSecrets((s) => ({ ...s, cookies115 }))
+                }
+                onPickDir={(key, label) => setPickerTarget({ key, label })}
+                onNavigate={onNavigate}
               />
-            </Block>
-          </>
+            </Panel>
+            <Panel>
+              <ScrapeSection
+                config={config}
+                metatubeTokenInput={secrets.metatubeToken}
+                onChange={setConfig}
+                onTokenChange={(metatubeToken) =>
+                  setSecrets((s) => ({ ...s, metatubeToken }))
+                }
+              />
+            </Panel>
+          </div>
+        );
+
+      case 'engine':
+        return (
+          <div className="settings-grid-2">
+            <Panel>
+              <EngineCoreSection config={config} onChange={setConfig} />
+            </Panel>
+            <div className="settings-col">
+              <Panel>
+                <EnginePolicySection config={config} onChange={setConfig} />
+              </Panel>
+              <Panel>
+                <EngineDeadlinkSection config={config} onChange={setConfig} />
+              </Panel>
+            </div>
+          </div>
+        );
+
+      case 'media':
+        return (
+          <div className="settings-grid-2">
+            <Panel>
+              <MediaCoverSection
+                config={config}
+                capturePercentsText={capturePercentsText}
+                ffmpegAvailable={Boolean(versionInfo?.ffmpeg_available)}
+                onChange={setConfig}
+                onCapturePercentsChange={setCapturePercentsText}
+              />
+            </Panel>
+            <Panel>
+              <MediaAiSection
+                config={config}
+                aiApiKeyInput={secrets.aiApiKey}
+                onChange={setConfig}
+                onAiApiKeyChange={(aiApiKey) =>
+                  setSecrets((s) => ({ ...s, aiApiKey }))
+                }
+              />
+            </Panel>
+          </div>
+        );
+
+      case 'notify':
+        return (
+          <div className="settings-grid-2">
+            <div className="settings-col">
+              <Panel>
+                <NotifyControlSection config={config} onChange={setConfig} />
+              </Panel>
+              <Panel>
+                <NotifyTelegramSection
+                  config={config}
+                  telegramBotTokenInput={secrets.telegramBotToken}
+                  onChange={setConfig}
+                  onTelegramBotTokenChange={(telegramBotToken) =>
+                    setSecrets((s) => ({ ...s, telegramBotToken }))
+                  }
+                />
+              </Panel>
+            </div>
+            <div className="settings-col">
+              <Panel>
+                <NotifyBarkSection
+                  config={config}
+                  barkKeyInput={secrets.barkKey}
+                  onChange={setConfig}
+                  onBarkKeyChange={(barkKey) =>
+                    setSecrets((s) => ({ ...s, barkKey }))
+                  }
+                />
+              </Panel>
+              <Panel>
+                <NotifyWebhookSection
+                  config={config}
+                  webhookSecretInput={secrets.webhookSecret}
+                  onChange={setConfig}
+                  onWebhookSecretChange={(webhookSecret) =>
+                    setSecrets((s) => ({ ...s, webhookSecret }))
+                  }
+                />
+              </Panel>
+            </div>
+          </div>
+        );
+
+      case 'emby':
+        return (
+          <div className="settings-grid-2">
+            <Panel>
+              <EmbyServerSection
+                config={config}
+                embyApiKeyInput={secrets.embyApiKey}
+                onChange={setConfig}
+                onEmbyApiKeyChange={(embyApiKey) =>
+                  setSecrets((s) => ({ ...s, embyApiKey }))
+                }
+              />
+            </Panel>
+            <Panel>
+              <EmbyMappingsSection config={config} onChange={setConfig} />
+            </Panel>
+          </div>
         );
     }
   };
@@ -507,7 +600,7 @@ export function SettingsPage({
         }
       />
 
-      <Panel>{renderSection()}</Panel>
+      {renderSection()}
 
       {isDirty ? (
         <div className="kk-dirty-bar" role="region" aria-label="未保存更改">

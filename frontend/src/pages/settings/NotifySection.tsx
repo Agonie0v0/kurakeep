@@ -34,42 +34,61 @@ export const DEFAULT_NOTIFY_CONFIG: PublicNotifyConfig = {
   webhook_secret_masked: '',
 };
 
-export interface NotifySectionProps {
+function normalizeNotify(config: PublicAppConfig): PublicNotifyConfig {
+  return {
+    ...DEFAULT_NOTIFY_CONFIG,
+    ...(config.notify ?? {}),
+  };
+}
+
+function patchNotify(
+  config: PublicAppConfig,
+  patch: Partial<PublicNotifyConfig>,
+  onChange: (next: PublicAppConfig) => void,
+) {
+  onChange({
+    ...config,
+    notify: { ...normalizeNotify(config), ...patch },
+  });
+}
+
+export interface NotifySectionBaseProps {
   config: PublicAppConfig;
-  telegramBotTokenInput: string;
-  barkKeyInput: string;
-  webhookSecretInput: string;
   onChange: (next: PublicAppConfig) => void;
+}
+
+export interface NotifyTelegramSectionProps extends NotifySectionBaseProps {
+  telegramBotTokenInput: string;
   onTelegramBotTokenChange: (val: string) => void;
+}
+
+export interface NotifyBarkSectionProps extends NotifySectionBaseProps {
+  barkKeyInput: string;
   onBarkKeyChange: (val: string) => void;
+}
+
+export interface NotifyWebhookSectionProps extends NotifySectionBaseProps {
+  webhookSecretInput: string;
   onWebhookSecretChange: (val: string) => void;
 }
 
-export function NotifySection({
+export interface NotifySectionProps
+  extends NotifySectionBaseProps,
+    NotifyTelegramSectionProps,
+    NotifyBarkSectionProps,
+    NotifyWebhookSectionProps {}
+
+export function NotifyControlSection({
   config,
-  telegramBotTokenInput,
-  barkKeyInput,
-  webhookSecretInput,
   onChange,
-  onTelegramBotTokenChange,
-  onBarkKeyChange,
-  onWebhookSecretChange,
-}: NotifySectionProps) {
+}: NotifySectionBaseProps) {
   const toast = useToast();
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<NotifyTestResponse | null>(null);
 
-  const notify: PublicNotifyConfig = {
-    ...DEFAULT_NOTIFY_CONFIG,
-    ...(config.notify ?? {}),
-  };
-
-  const updateNotify = (patch: Partial<PublicNotifyConfig>) => {
-    onChange({
-      ...config,
-      notify: { ...notify, ...patch },
-    });
-  };
+  const notify = normalizeNotify(config);
+  const updateNotify = (patch: Partial<PublicNotifyConfig>) =>
+    patchNotify(config, patch, onChange);
 
   const handleTestNotify = async () => {
     setTesting(true);
@@ -90,259 +109,339 @@ export function NotifySection({
   };
 
   return (
+    <Block
+      title="推送通知总控"
+      hint="推送失败仅记录日志，绝不阻塞主整理流程；修改后请先保存再测试推送"
+      actions={
+        <Button size="sm" loading={testing} onClick={() => void handleTestNotify()}>
+          <BellRing size={14} aria-hidden="true" />
+          测试推送
+        </Button>
+      }
+    >
+      <div>
+        <SwitchRow
+          title="启用推送通知总开关"
+          desc="默认关闭；开启后将按下方事件策略向已启用通道推送通知"
+          checked={notify.enabled}
+          onChange={(v) => updateNotify({ enabled: v })}
+          ariaLabel="启用推送通知总开关"
+        />
+        <SwitchRow
+          title="整理完成时推送摘要"
+          desc="每轮正式整理完成后发送入库、跳过与待确认统计"
+          checked={notify.notify_on_success}
+          onChange={(v) => updateNotify({ notify_on_success: v })}
+          ariaLabel="整理完成时推送摘要"
+        />
+        <SwitchRow
+          title="发生异常 / 风控熔断时即时告警"
+          desc="触发限流熔断或任务错误时立即发送告警消息"
+          checked={notify.notify_on_error}
+          onChange={(v) => updateNotify({ notify_on_error: v })}
+          ariaLabel="发生异常或风控熔断时即时告警"
+        />
+        <SwitchRow
+          title="空跑静默"
+          desc="收件箱无新增待处理条目（EntriesTotal == 0）时不发送打扰通知"
+          checked={notify.skip_empty_run}
+          onChange={(v) => updateNotify({ skip_empty_run: v })}
+          ariaLabel="空跑静默"
+        />
+        <SwitchRow
+          title="干跑模式静默"
+          desc="Dry-Run 预览期间不推送常规完成摘要（异常告警除外）"
+          checked={notify.skip_dry_run}
+          onChange={(v) => updateNotify({ skip_dry_run: v })}
+          ariaLabel="干跑模式静默"
+        />
+      </div>
+
+      <div className="field-grid">
+        <Field label="HTTP / SOCKS5 代理地址（可选）" htmlFor="cfg-notify-proxy">
+          <TextInput
+            id="cfg-notify-proxy"
+            type="text"
+            mono
+            value={notify.proxy_url}
+            onChange={(e) => updateNotify({ proxy_url: e.target.value })}
+            placeholder="http://192.168.1.2:7890"
+          />
+        </Field>
+      </div>
+
+      {testResult ? (
+        <ResultNote
+          tone={testResult.ok ? 'ok' : 'warn'}
+          title={testResult.ok ? '测试推送执行完成' : '测试推送存在异常'}
+        >
+          {testResult.results?.length ? (
+            <div style={{ display: 'grid', gap: '0.25rem' }}>
+              {testResult.results.map((r, idx) => (
+                <div
+                  key={`${r.channel}-${idx}`}
+                  className="t-meta"
+                  style={{ color: 'var(--ink)' }}
+                >
+                  <span
+                    className={`badge ${r.ok ? 'b-ok' : 'b-danger'}`}
+                    style={{ marginRight: '0.375rem' }}
+                  >
+                    {r.channel} · {r.ok ? '成功' : '失败'}
+                  </span>
+                  <span className="mono">{r.message}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <span className="t-meta">未启用任何推送通道</span>
+          )}
+        </ResultNote>
+      ) : null}
+    </Block>
+  );
+}
+
+export function NotifyTelegramSection({
+  config,
+  telegramBotTokenInput,
+  onChange,
+  onTelegramBotTokenChange,
+}: NotifyTelegramSectionProps) {
+  const notify = normalizeNotify(config);
+  const updateNotify = (patch: Partial<PublicNotifyConfig>) =>
+    patchNotify(config, patch, onChange);
+
+  return (
+    <Block title="Telegram Bot & 长轮询">
+      <div>
+        <SwitchRow
+          title="启用 Telegram 推送"
+          desc="通过 Bot API 发送整理摘要、待确认卡片与风控告警"
+          checked={notify.telegram_enabled}
+          onChange={(v) => updateNotify({ telegram_enabled: v })}
+          ariaLabel="启用 Telegram 推送"
+        />
+        <SwitchRow
+          title="启用 Telegram 长轮询交互确认 (getUpdates)"
+          desc="无需公网域名，适配内网 NAS；仅响应白名单 Chat ID 的批准/忽略按钮回调"
+          checked={notify.telegram_polling_enabled}
+          onChange={(v) => updateNotify({ telegram_polling_enabled: v })}
+          ariaLabel="启用 Telegram 长轮询交互确认"
+        />
+      </div>
+
+      <div className="field-grid">
+        <Field
+          label="Bot Token"
+          htmlFor="cfg-tg-token"
+          extra={
+            notify.telegram_bot_token_set ? (
+              <Badge variant="ok">已配置 {notify.telegram_bot_token_masked}</Badge>
+            ) : null
+          }
+        >
+          <TextInput
+            id="cfg-tg-token"
+            type="password"
+            mono
+            value={telegramBotTokenInput}
+            onChange={(e) => onTelegramBotTokenChange(e.target.value)}
+            placeholder={
+              notify.telegram_bot_token_set ? '留空保持不变' : '123456:ABC-DEF...'
+            }
+          />
+        </Field>
+
+        <Field label="目标 Chat ID" htmlFor="cfg-tg-chatid">
+          <TextInput
+            id="cfg-tg-chatid"
+            type="text"
+            mono
+            value={notify.telegram_chat_id}
+            onChange={(e) => updateNotify({ telegram_chat_id: e.target.value })}
+            placeholder="例如 123456789 或 -100..."
+          />
+        </Field>
+
+        <Field label="自定义 API 反代 Base URL（可选）" htmlFor="cfg-tg-baseurl">
+          <TextInput
+            id="cfg-tg-baseurl"
+            type="text"
+            mono
+            value={notify.telegram_base_url}
+            onChange={(e) => updateNotify({ telegram_base_url: e.target.value })}
+            placeholder="默认 https://api.telegram.org"
+          />
+        </Field>
+
+        <Field label="交互白名单 Chat IDs（逗号分隔）" htmlFor="cfg-tg-allow">
+          <TextInput
+            id="cfg-tg-allow"
+            type="text"
+            mono
+            value={
+              typeof notify.telegram_allowed_chat_ids === 'string'
+                ? notify.telegram_allowed_chat_ids
+                : ''
+            }
+            onChange={(e) =>
+              updateNotify({ telegram_allowed_chat_ids: e.target.value })
+            }
+            placeholder="留空默认仅允许上方 Chat ID"
+          />
+        </Field>
+      </div>
+    </Block>
+  );
+}
+
+export function NotifyBarkSection({
+  config,
+  barkKeyInput,
+  onChange,
+  onBarkKeyChange,
+}: NotifyBarkSectionProps) {
+  const notify = normalizeNotify(config);
+  const updateNotify = (patch: Partial<PublicNotifyConfig>) =>
+    patchNotify(config, patch, onChange);
+
+  return (
+    <Block title="Bark 推送">
+      <div>
+        <SwitchRow
+          title="启用 Bark 推送"
+          desc="向 iOS / macOS 设备发送轻量推送通知"
+          checked={notify.bark_enabled}
+          onChange={(v) => updateNotify({ bark_enabled: v })}
+          ariaLabel="启用 Bark 推送"
+        />
+      </div>
+      <div className="field-grid">
+        <Field label="Bark 服务地址" htmlFor="cfg-bark-url">
+          <TextInput
+            id="cfg-bark-url"
+            type="text"
+            mono
+            value={notify.bark_url}
+            onChange={(e) => updateNotify({ bark_url: e.target.value })}
+            placeholder="https://api.day.app"
+          />
+        </Field>
+        <Field
+          label="Device Key"
+          htmlFor="cfg-bark-key"
+          extra={
+            notify.bark_key_set ? (
+              <Badge variant="ok">已配置 {notify.bark_key_masked}</Badge>
+            ) : null
+          }
+        >
+          <TextInput
+            id="cfg-bark-key"
+            type="password"
+            mono
+            value={barkKeyInput}
+            onChange={(e) => onBarkKeyChange(e.target.value)}
+            placeholder={notify.bark_key_set ? '留空保持不变' : 'Bark Device Key'}
+          />
+        </Field>
+      </div>
+    </Block>
+  );
+}
+
+export function NotifyWebhookSection({
+  config,
+  webhookSecretInput,
+  onChange,
+  onWebhookSecretChange,
+}: NotifyWebhookSectionProps) {
+  const notify = normalizeNotify(config);
+  const updateNotify = (patch: Partial<PublicNotifyConfig>) =>
+    patchNotify(config, patch, onChange);
+
+  return (
+    <Block title="通用 Webhook">
+      <div>
+        <SwitchRow
+          title="启用 Webhook 推送"
+          desc="以 JSON POST 形式将事件推送至自建接口或自动化平台"
+          checked={notify.webhook_enabled}
+          onChange={(v) => updateNotify({ webhook_enabled: v })}
+          ariaLabel="启用 Webhook 推送"
+        />
+      </div>
+      <div className="field-grid">
+        <Field label="Webhook URL" htmlFor="cfg-wh-url">
+          <TextInput
+            id="cfg-wh-url"
+            type="text"
+            mono
+            value={notify.webhook_url}
+            onChange={(e) => updateNotify({ webhook_url: e.target.value })}
+            placeholder="https://example.com/hooks/kurakeep"
+          />
+        </Field>
+        <Field
+          label="签名密钥 Secret（可选）"
+          htmlFor="cfg-wh-secret"
+          extra={
+            notify.webhook_secret_set ? (
+              <Badge variant="ok">已配置 {notify.webhook_secret_masked}</Badge>
+            ) : null
+          }
+        >
+          <TextInput
+            id="cfg-wh-secret"
+            type="password"
+            mono
+            value={webhookSecretInput}
+            onChange={(e) => onWebhookSecretChange(e.target.value)}
+            placeholder={
+              notify.webhook_secret_set ? '留空保持不变' : 'HMAC-SHA256 签名密钥'
+            }
+          />
+        </Field>
+      </div>
+    </Block>
+  );
+}
+
+export function NotifySection({
+  config,
+  telegramBotTokenInput,
+  barkKeyInput,
+  webhookSecretInput,
+  onChange,
+  onTelegramBotTokenChange,
+  onBarkKeyChange,
+  onWebhookSecretChange,
+}: NotifySectionProps) {
+  return (
     <>
-      <Block
-        title="推送通知总控"
-        hint="推送失败仅记录日志，绝不阻塞主整理流程；修改后请先保存再测试推送"
-        actions={
-          <Button size="sm" loading={testing} onClick={() => void handleTestNotify()}>
-            <BellRing size={14} aria-hidden="true" />
-            测试推送
-          </Button>
-        }
-      >
-        <div>
-          <SwitchRow
-            title="启用推送通知总开关"
-            desc="默认关闭；开启后将按下方事件策略向已启用通道推送通知"
-            checked={notify.enabled}
-            onChange={(v) => updateNotify({ enabled: v })}
-            ariaLabel="启用推送通知总开关"
-          />
-          <SwitchRow
-            title="整理完成时推送摘要"
-            desc="每轮正式整理完成后发送入库、跳过与待确认统计"
-            checked={notify.notify_on_success}
-            onChange={(v) => updateNotify({ notify_on_success: v })}
-            ariaLabel="整理完成时推送摘要"
-          />
-          <SwitchRow
-            title="发生异常 / 风控熔断时即时告警"
-            desc="触发限流熔断或任务错误时立即发送告警消息"
-            checked={notify.notify_on_error}
-            onChange={(v) => updateNotify({ notify_on_error: v })}
-            ariaLabel="发生异常或风控熔断时即时告警"
-          />
-          <SwitchRow
-            title="空跑静默"
-            desc="收件箱无新增待处理条目（EntriesTotal == 0）时不发送打扰通知"
-            checked={notify.skip_empty_run}
-            onChange={(v) => updateNotify({ skip_empty_run: v })}
-            ariaLabel="空跑静默"
-          />
-          <SwitchRow
-            title="干跑模式静默"
-            desc="Dry-Run 预览期间不推送常规完成摘要（异常告警除外）"
-            checked={notify.skip_dry_run}
-            onChange={(v) => updateNotify({ skip_dry_run: v })}
-            ariaLabel="干跑模式静默"
-          />
-        </div>
-
-        <div className="field-grid">
-          <Field label="HTTP / SOCKS5 代理地址（可选）" htmlFor="cfg-notify-proxy">
-            <TextInput
-              id="cfg-notify-proxy"
-              type="text"
-              mono
-              value={notify.proxy_url}
-              onChange={(e) => updateNotify({ proxy_url: e.target.value })}
-              placeholder="http://192.168.1.2:7890"
-            />
-          </Field>
-        </div>
-
-        {testResult ? (
-          <ResultNote
-            tone={testResult.ok ? 'ok' : 'warn'}
-            title={testResult.ok ? '测试推送执行完成' : '测试推送存在异常'}
-          >
-            {testResult.results?.length ? (
-              <div style={{ display: 'grid', gap: '0.25rem' }}>
-                {testResult.results.map((r, idx) => (
-                  <div key={`${r.channel}-${idx}`} className="t-meta" style={{ color: 'var(--ink)' }}>
-                    <span className={`badge ${r.ok ? 'b-ok' : 'b-danger'}`} style={{ marginRight: '0.375rem' }}>
-                      {r.channel} · {r.ok ? '成功' : '失败'}
-                    </span>
-                    <span className="mono">{r.message}</span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <span className="t-meta">未启用任何推送通道</span>
-            )}
-          </ResultNote>
-        ) : null}
-      </Block>
-
+      <NotifyControlSection config={config} onChange={onChange} />
       <Divider />
-
-      <Block title="Telegram Bot 与长轮询交互">
-        <div>
-          <SwitchRow
-            title="启用 Telegram 推送"
-            desc="通过 Bot API 发送整理摘要、待确认卡片与风控告警"
-            checked={notify.telegram_enabled}
-            onChange={(v) => updateNotify({ telegram_enabled: v })}
-            ariaLabel="启用 Telegram 推送"
-          />
-          <SwitchRow
-            title="启用 Telegram 长轮询交互确认 (getUpdates)"
-            desc="无需公网域名，适配内网 NAS；仅响应白名单 Chat ID 的批准/忽略按钮回调"
-            checked={notify.telegram_polling_enabled}
-            onChange={(v) => updateNotify({ telegram_polling_enabled: v })}
-            ariaLabel="启用 Telegram 长轮询交互确认"
-          />
-        </div>
-
-        <div className="field-grid">
-          <Field
-            label="Bot Token"
-            htmlFor="cfg-tg-token"
-            extra={
-              notify.telegram_bot_token_set ? (
-                <Badge variant="ok">已配置 {notify.telegram_bot_token_masked}</Badge>
-              ) : null
-            }
-          >
-            <TextInput
-              id="cfg-tg-token"
-              type="password"
-              mono
-              value={telegramBotTokenInput}
-              onChange={(e) => onTelegramBotTokenChange(e.target.value)}
-              placeholder={notify.telegram_bot_token_set ? '留空保持不变' : '123456:ABC-DEF...'}
-            />
-          </Field>
-
-          <Field label="目标 Chat ID" htmlFor="cfg-tg-chatid">
-            <TextInput
-              id="cfg-tg-chatid"
-              type="text"
-              mono
-              value={notify.telegram_chat_id}
-              onChange={(e) => updateNotify({ telegram_chat_id: e.target.value })}
-              placeholder="例如 123456789 或 -100..."
-            />
-          </Field>
-
-          <Field label="自定义 API 反代 Base URL（可选）" htmlFor="cfg-tg-baseurl">
-            <TextInput
-              id="cfg-tg-baseurl"
-              type="text"
-              mono
-              value={notify.telegram_base_url}
-              onChange={(e) => updateNotify({ telegram_base_url: e.target.value })}
-              placeholder="默认 https://api.telegram.org"
-            />
-          </Field>
-
-          <Field label="交互白名单 Chat IDs（逗号分隔）" htmlFor="cfg-tg-allow">
-            <TextInput
-              id="cfg-tg-allow"
-              type="text"
-              mono
-              value={
-                typeof notify.telegram_allowed_chat_ids === 'string'
-                  ? notify.telegram_allowed_chat_ids
-                  : ''
-              }
-              onChange={(e) =>
-                updateNotify({ telegram_allowed_chat_ids: e.target.value })
-              }
-              placeholder="留空默认仅允许上方 Chat ID"
-            />
-          </Field>
-        </div>
-      </Block>
-
+      <NotifyTelegramSection
+        config={config}
+        telegramBotTokenInput={telegramBotTokenInput}
+        onChange={onChange}
+        onTelegramBotTokenChange={onTelegramBotTokenChange}
+      />
       <Divider />
-
-      <Block title="Bark 推送">
-        <div>
-          <SwitchRow
-            title="启用 Bark 推送"
-            desc="向 iOS / macOS 设备发送轻量推送通知"
-            checked={notify.bark_enabled}
-            onChange={(v) => updateNotify({ bark_enabled: v })}
-            ariaLabel="启用 Bark 推送"
-          />
-        </div>
-        <div className="field-grid">
-          <Field label="Bark 服务地址" htmlFor="cfg-bark-url">
-            <TextInput
-              id="cfg-bark-url"
-              type="text"
-              mono
-              value={notify.bark_url}
-              onChange={(e) => updateNotify({ bark_url: e.target.value })}
-              placeholder="https://api.day.app"
-            />
-          </Field>
-          <Field
-            label="Device Key"
-            htmlFor="cfg-bark-key"
-            extra={
-              notify.bark_key_set ? (
-                <Badge variant="ok">已配置 {notify.bark_key_masked}</Badge>
-              ) : null
-            }
-          >
-            <TextInput
-              id="cfg-bark-key"
-              type="password"
-              mono
-              value={barkKeyInput}
-              onChange={(e) => onBarkKeyChange(e.target.value)}
-              placeholder={notify.bark_key_set ? '留空保持不变' : 'Bark Device Key'}
-            />
-          </Field>
-        </div>
-      </Block>
-
+      <NotifyBarkSection
+        config={config}
+        barkKeyInput={barkKeyInput}
+        onChange={onChange}
+        onBarkKeyChange={onBarkKeyChange}
+      />
       <Divider />
-
-      <Block title="通用 Webhook">
-        <div>
-          <SwitchRow
-            title="启用 Webhook 推送"
-            desc="以 JSON POST 形式将事件推送至自建接口或自动化平台"
-            checked={notify.webhook_enabled}
-            onChange={(v) => updateNotify({ webhook_enabled: v })}
-            ariaLabel="启用 Webhook 推送"
-          />
-        </div>
-        <div className="field-grid">
-          <Field label="Webhook URL" htmlFor="cfg-wh-url">
-            <TextInput
-              id="cfg-wh-url"
-              type="text"
-              mono
-              value={notify.webhook_url}
-              onChange={(e) => updateNotify({ webhook_url: e.target.value })}
-              placeholder="https://example.com/hooks/kurakeep"
-            />
-          </Field>
-          <Field
-            label="签名密钥 Secret（可选）"
-            htmlFor="cfg-wh-secret"
-            extra={
-              notify.webhook_secret_set ? (
-                <Badge variant="ok">已配置 {notify.webhook_secret_masked}</Badge>
-              ) : null
-            }
-          >
-            <TextInput
-              id="cfg-wh-secret"
-              type="password"
-              mono
-              value={webhookSecretInput}
-              onChange={(e) => onWebhookSecretChange(e.target.value)}
-              placeholder={notify.webhook_secret_set ? '留空保持不变' : 'HMAC-SHA256 签名密钥'}
-            />
-          </Field>
-        </div>
-      </Block>
+      <NotifyWebhookSection
+        config={config}
+        webhookSecretInput={webhookSecretInput}
+        onChange={onChange}
+        onWebhookSecretChange={onWebhookSecretChange}
+      />
     </>
   );
 }

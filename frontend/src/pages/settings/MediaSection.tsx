@@ -34,14 +34,228 @@ const COVER_MODE_OPTIONS = [
   { value: 'both', label: '本地 + 网盘' },
 ] as const satisfies readonly { value: CoverMode; label: string }[];
 
-export interface MediaSectionProps {
+export interface MediaCoverSectionProps {
   config: PublicAppConfig;
   capturePercentsText: string;
-  aiApiKeyInput: string;
   ffmpegAvailable: boolean;
   onChange: (next: PublicAppConfig) => void;
   onCapturePercentsChange: (val: string) => void;
+}
+
+export interface MediaAiSectionProps {
+  config: PublicAppConfig;
+  aiApiKeyInput: string;
+  onChange: (next: PublicAppConfig) => void;
   onAiApiKeyChange: (val: string) => void;
+}
+
+export interface MediaSectionProps
+  extends MediaCoverSectionProps,
+    MediaAiSectionProps {}
+
+export function MediaCoverSection({
+  config,
+  capturePercentsText,
+  ffmpegAvailable,
+  onChange,
+  onCapturePercentsChange,
+}: MediaCoverSectionProps) {
+  const updateCover = (patch: Partial<CoverConfig>) => {
+    onChange({ ...config, cover: { ...config.cover, ...patch } });
+  };
+
+  return (
+    <Block
+      title="国产封面 · movie.nfo · 防假片"
+      actions={
+        <Badge variant={ffmpegAvailable ? 'ok' : 'warn'}>
+          <ImageIcon size={12} aria-hidden="true" />
+          {ffmpegAvailable ? 'ffmpeg 就绪' : 'ffmpeg 未就绪'}
+        </Badge>
+      }
+    >
+      <div>
+        <SwitchRow
+          title="启用封面生成"
+          desc="国产资源入库时自动生成 poster / fanart"
+          checked={config.cover.enabled}
+          onChange={(v) => updateCover({ enabled: v })}
+          ariaLabel="启用国产资源自动封面生成"
+        />
+        <SwitchRow
+          title="优先包内图片"
+          desc="压缩包或目录里已有海报图时直接复用"
+          checked={config.cover.prefer_bundled_image}
+          onChange={(v) => updateCover({ prefer_bundled_image: v })}
+          ariaLabel="优先复用包内自带图片"
+        />
+        <SwitchRow
+          title="无图时远程抽帧"
+          desc="没有可用图片时按下方时间点从视频抽取三帧"
+          checked={config.cover.capture_enabled}
+          onChange={(v) => updateCover({ capture_enabled: v })}
+          ariaLabel="无可用图时远程抽帧"
+        />
+        <SwitchRow
+          title="生成背景图 fanart"
+          desc="同时写出 fanart.jpg，供 Emby 背景使用"
+          checked={config.cover.generate_fanart}
+          onChange={(v) => updateCover({ generate_fanart: v })}
+          ariaLabel="同时生成 fanart.jpg"
+        />
+        <SwitchRow
+          title="国产自动生成极简 movie.nfo"
+          desc="复用封面投递通道（local_strm / cloud / both），Emby 直接识别标题与日期"
+          checked={Boolean(config.cover.generate_nfo)}
+          onChange={(v) => updateCover({ generate_nfo: v })}
+          ariaLabel="国产自动生成 movie.nfo"
+        />
+        <SwitchRow
+          title="抽帧零成本防假片校验"
+          desc="在已触发三帧抽图时比对 15%/30%/50% dHash，自动标疑静止广告假片，不增加云端拉流"
+          checked={Boolean(config.cover.anti_fake_enabled)}
+          onChange={(v) => updateCover({ anti_fake_enabled: v })}
+          ariaLabel="启用抽帧零成本防假片校验"
+        />
+      </div>
+
+      <div className="field-grid">
+        <Field label="保存位置">
+          <div>
+            <Segmented
+              ariaLabel="封面输出保存位置"
+              value={config.cover.mode}
+              options={COVER_MODE_OPTIONS}
+              onChange={(val) => updateCover({ mode: val })}
+            />
+          </div>
+        </Field>
+
+        <Field label="抽帧时间点（%）" htmlFor="cfg-cover-percents">
+          <TextInput
+            id="cfg-cover-percents"
+            type="text"
+            mono
+            value={capturePercentsText}
+            onChange={(e) => onCapturePercentsChange(e.target.value)}
+            placeholder="15, 30, 50"
+          />
+        </Field>
+
+        <Field label="本地 STRM 目录" htmlFor="cfg-cover-strm">
+          <TextInput
+            id="cfg-cover-strm"
+            type="text"
+            mono
+            value={config.cover.local_strm_root}
+            onChange={(e) => updateCover({ local_strm_root: e.target.value })}
+            placeholder="/strm_cn"
+          />
+        </Field>
+
+        <Field label="CD2 HTTP 基址" htmlFor="cfg-cover-cd2http">
+          <TextInput
+            id="cfg-cover-cd2http"
+            type="text"
+            mono
+            value={config.cover.cd2_http_base_url}
+            onChange={(e) =>
+              updateCover({ cd2_http_base_url: e.target.value })
+            }
+            placeholder="http://127.0.0.1:19798"
+          />
+        </Field>
+
+        <Field label="本地挂载前缀" htmlFor="cfg-cover-mount">
+          <TextInput
+            id="cfg-cover-mount"
+            type="text"
+            mono
+            value={config.cover.local_mount_prefix}
+            onChange={(e) =>
+              updateCover({ local_mount_prefix: e.target.value })
+            }
+            placeholder="/CloudNAS"
+          />
+        </Field>
+      </div>
+    </Block>
+  );
+}
+
+export function MediaAiSection({
+  config,
+  aiApiKeyInput,
+  onChange,
+  onAiApiKeyChange,
+}: MediaAiSectionProps) {
+  const updateAi = (patch: Partial<PublicAiConfig>) => {
+    onChange({ ...config, ai: { ...config.ai, ...patch } });
+  };
+
+  return (
+    <Block title="AI 兜底助手" hint="仅在规则无法判定时兜底，未启用不会产生调用">
+      <div>
+        <SwitchRow
+          title="启用 AI 兜底"
+          desc="辅助清洗国产文件名与判定主视频"
+          checked={config.ai.enabled}
+          onChange={(v) => updateAi({ enabled: v })}
+          ariaLabel="启用 AI 辅助清洗与主视频判定"
+        />
+        <SwitchRow
+          title="AI 辅助番号识别"
+          desc="允许 AI 对疑难番号做猜测并交由刮削验证"
+          checked={config.ai.assist_jav_number}
+          onChange={(v) => updateAi({ assist_jav_number: v })}
+          ariaLabel="允许 AI 辅助疑难番号猜测"
+        />
+      </div>
+
+      <div className="field-grid">
+        <Field label="API Base URL" htmlFor="cfg-ai-url">
+          <TextInput
+            id="cfg-ai-url"
+            type="text"
+            mono
+            value={config.ai.base_url}
+            onChange={(e) => updateAi({ base_url: e.target.value })}
+            placeholder="https://api.openai.com/v1"
+          />
+        </Field>
+
+        <Field
+          label="API Key"
+          htmlFor="cfg-ai-key"
+          extra={
+            config.ai.api_key_set ? (
+              <Badge variant="ok">已配置 {config.ai.api_key_masked}</Badge>
+            ) : null
+          }
+        >
+          <TextInput
+            id="cfg-ai-key"
+            type="password"
+            mono
+            value={aiApiKeyInput}
+            onChange={(e) => onAiApiKeyChange(e.target.value)}
+            placeholder={config.ai.api_key_set ? '留空保持不变' : 'sk-...'}
+          />
+        </Field>
+
+        <Field label="模型名称" htmlFor="cfg-ai-model">
+          <TextInput
+            id="cfg-ai-model"
+            type="text"
+            mono
+            value={config.ai.model}
+            onChange={(e) => updateAi({ model: e.target.value })}
+            placeholder="gpt-4o-mini"
+          />
+        </Field>
+      </div>
+    </Block>
+  );
 }
 
 export function MediaSection({
@@ -53,195 +267,22 @@ export function MediaSection({
   onCapturePercentsChange,
   onAiApiKeyChange,
 }: MediaSectionProps) {
-  const updateCover = (patch: Partial<CoverConfig>) => {
-    onChange({ ...config, cover: { ...config.cover, ...patch } });
-  };
-
-  const updateAi = (patch: Partial<PublicAiConfig>) => {
-    onChange({ ...config, ai: { ...config.ai, ...patch } });
-  };
-
   return (
     <>
-      <Block
-        title="国产封面生成"
-        actions={
-          <Badge variant={ffmpegAvailable ? 'ok' : 'warn'}>
-            <ImageIcon size={12} aria-hidden="true" />
-            {ffmpegAvailable ? 'ffmpeg 就绪' : 'ffmpeg 未就绪'}
-          </Badge>
-        }
-      >
-        <div>
-          <SwitchRow
-            title="启用封面生成"
-            desc="国产资源入库时自动生成 poster / fanart"
-            checked={config.cover.enabled}
-            onChange={(v) => updateCover({ enabled: v })}
-            ariaLabel="启用国产资源自动封面生成"
-          />
-          <SwitchRow
-            title="优先包内图片"
-            desc="压缩包或目录里已有海报图时直接复用"
-            checked={config.cover.prefer_bundled_image}
-            onChange={(v) => updateCover({ prefer_bundled_image: v })}
-            ariaLabel="优先复用包内自带图片"
-          />
-          <SwitchRow
-            title="无图时远程抽帧"
-            desc="没有可用图片时按下方时间点从视频抽取三帧"
-            checked={config.cover.capture_enabled}
-            onChange={(v) => updateCover({ capture_enabled: v })}
-            ariaLabel="无可用图时远程抽帧"
-          />
-          <SwitchRow
-            title="生成背景图 fanart"
-            desc="同时写出 fanart.jpg，供 Emby 背景使用"
-            checked={config.cover.generate_fanart}
-            onChange={(v) => updateCover({ generate_fanart: v })}
-            ariaLabel="同时生成 fanart.jpg"
-          />
-          <SwitchRow
-            title="国产自动生成极简 movie.nfo"
-            desc="复用封面投递通道（local_strm / cloud / both），Emby 直接识别标题与日期"
-            checked={Boolean(config.cover.generate_nfo)}
-            onChange={(v) => updateCover({ generate_nfo: v })}
-            ariaLabel="国产自动生成 movie.nfo"
-          />
-          <SwitchRow
-            title="抽帧零成本防假片校验"
-            desc="在已触发三帧抽图时比对 15%/30%/50% dHash，自动标疑静止广告假片，不增加云端拉流"
-            checked={Boolean(config.cover.anti_fake_enabled)}
-            onChange={(v) => updateCover({ anti_fake_enabled: v })}
-            ariaLabel="启用抽帧零成本防假片校验"
-          />
-        </div>
-
-        <div className="field-grid">
-          <Field label="保存位置">
-            <div>
-              <Segmented
-                ariaLabel="封面输出保存位置"
-                value={config.cover.mode}
-                options={COVER_MODE_OPTIONS}
-                onChange={(val) => updateCover({ mode: val })}
-              />
-            </div>
-          </Field>
-
-          <Field label="抽帧时间点（%）" htmlFor="cfg-cover-percents">
-            <TextInput
-              id="cfg-cover-percents"
-              type="text"
-              mono
-              value={capturePercentsText}
-              onChange={(e) => onCapturePercentsChange(e.target.value)}
-              placeholder="15, 30, 50"
-            />
-          </Field>
-
-          <Field label="本地 STRM 目录" htmlFor="cfg-cover-strm">
-            <TextInput
-              id="cfg-cover-strm"
-              type="text"
-              mono
-              value={config.cover.local_strm_root}
-              onChange={(e) => updateCover({ local_strm_root: e.target.value })}
-              placeholder="/strm_cn"
-            />
-          </Field>
-
-          <Field label="CD2 HTTP 基址" htmlFor="cfg-cover-cd2http">
-            <TextInput
-              id="cfg-cover-cd2http"
-              type="text"
-              mono
-              value={config.cover.cd2_http_base_url}
-              onChange={(e) =>
-                updateCover({ cd2_http_base_url: e.target.value })
-              }
-              placeholder="http://127.0.0.1:19798"
-            />
-          </Field>
-
-          <Field label="本地挂载前缀" htmlFor="cfg-cover-mount">
-            <TextInput
-              id="cfg-cover-mount"
-              type="text"
-              mono
-              value={config.cover.local_mount_prefix}
-              onChange={(e) =>
-                updateCover({ local_mount_prefix: e.target.value })
-              }
-              placeholder="/CloudNAS"
-            />
-          </Field>
-        </div>
-      </Block>
-
+      <MediaCoverSection
+        config={config}
+        capturePercentsText={capturePercentsText}
+        ffmpegAvailable={ffmpegAvailable}
+        onChange={onChange}
+        onCapturePercentsChange={onCapturePercentsChange}
+      />
       <Divider />
-
-      <Block title="AI 助手" hint="仅在规则无法判定时兜底，未启用不会产生调用">
-        <div>
-          <SwitchRow
-            title="启用 AI 兜底"
-            desc="辅助清洗国产文件名与判定主视频"
-            checked={config.ai.enabled}
-            onChange={(v) => updateAi({ enabled: v })}
-            ariaLabel="启用 AI 辅助清洗与主视频判定"
-          />
-          <SwitchRow
-            title="AI 辅助番号识别"
-            desc="允许 AI 对疑难番号做猜测并交由刮削验证"
-            checked={config.ai.assist_jav_number}
-            onChange={(v) => updateAi({ assist_jav_number: v })}
-            ariaLabel="允许 AI 辅助疑难番号猜测"
-          />
-        </div>
-
-        <div className="field-grid">
-          <Field label="API Base URL" htmlFor="cfg-ai-url">
-            <TextInput
-              id="cfg-ai-url"
-              type="text"
-              mono
-              value={config.ai.base_url}
-              onChange={(e) => updateAi({ base_url: e.target.value })}
-              placeholder="https://api.openai.com/v1"
-            />
-          </Field>
-
-          <Field
-            label="API Key"
-            htmlFor="cfg-ai-key"
-            extra={
-              config.ai.api_key_set ? (
-                <Badge variant="ok">已配置 {config.ai.api_key_masked}</Badge>
-              ) : null
-            }
-          >
-            <TextInput
-              id="cfg-ai-key"
-              type="password"
-              mono
-              value={aiApiKeyInput}
-              onChange={(e) => onAiApiKeyChange(e.target.value)}
-              placeholder={config.ai.api_key_set ? '留空保持不变' : 'sk-...'}
-            />
-          </Field>
-
-          <Field label="模型名称" htmlFor="cfg-ai-model">
-            <TextInput
-              id="cfg-ai-model"
-              type="text"
-              mono
-              value={config.ai.model}
-              onChange={(e) => updateAi({ model: e.target.value })}
-              placeholder="gpt-4o-mini"
-            />
-          </Field>
-        </div>
-      </Block>
+      <MediaAiSection
+        config={config}
+        aiApiKeyInput={aiApiKeyInput}
+        onChange={onChange}
+        onAiApiKeyChange={onAiApiKeyChange}
+      />
     </>
   );
 }
