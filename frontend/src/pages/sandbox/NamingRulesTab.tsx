@@ -497,7 +497,7 @@ function WordsLibraryPanel({
   busy?: boolean;
   onChangeWords: (next: WordsConfig) => void;
   onOpenReset: () => void;
-  onNavigate?: (page: NavPage) => void;
+  onNavigate?: (page: NavPage, subTab?: string) => void;
 }) {
   const blockedSources = words.blocked_sources ?? [];
   return (
@@ -550,7 +550,7 @@ function WordsLibraryPanel({
             <button
               type="button"
               className="text-button"
-              onClick={() => onNavigate('inbox-blacklist')}
+              onClick={() => onNavigate('inbox', 'blacklist')}
             >
               管理来源黑名单 →
             </button>
@@ -577,7 +577,7 @@ function WordsLibraryPanel({
 
 export interface NamingRulesTabProps {
   onWordsDraftChange?: (words: WordsConfig) => void;
-  onNavigate?: (page: NavPage) => void;
+  onNavigate?: (page: NavPage, subTab?: string) => void;
 }
 
 export function NamingRulesTab({
@@ -633,7 +633,7 @@ export function NamingRulesTab({
         }}
       >
         {onNavigate ? (
-          <Button variant="secondary" onClick={() => onNavigate('rules-replay')}>
+          <Button variant="secondary" onClick={() => onNavigate('lab', 'replay')}>
             保存前回放验证 →
           </Button>
         ) : null}

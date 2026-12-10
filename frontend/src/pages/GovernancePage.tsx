@@ -23,6 +23,7 @@ import {
   KpiStrip,
   PageHeader,
   Panel,
+  SectionTabs,
   Segmented,
   Skeleton,
 } from '../components/ui';
@@ -33,6 +34,7 @@ import type {
   DeadlinksScanResponse,
   DuplicateGroup,
   EmbyStatusResponse,
+  GovernanceTabId,
   HistoryItem,
   NavPage,
   PublicAppConfig,
@@ -41,10 +43,17 @@ import type {
   RewashPreviewResponse,
 } from '../types/api';
 
-export type GovernanceSubRoute = 'duplicates' | 'rewash' | 'deadlinks' | 'emby';
+export type GovernanceSubRoute = GovernanceTabId;
 
 export interface GovernancePageProps {
-  subRoute: GovernanceSubRoute;
+  activeTab?: GovernanceTabId;
+  subRoute?: GovernanceSubRoute;
+  onTabChange?: (tab: GovernanceTabId) => void;
+  counts?: {
+    dupCount?: number;
+    deadlinkCount?: number;
+    embyPendingCount?: number;
+  };
   onNavigate?: (page: NavPage, subTab?: string) => void;
   onCountsChange?: (counts: {
     dupCount?: number;
@@ -175,28 +184,25 @@ function DuplicatesView({
 
   return (
     <div className="stack" data-testid="gov-duplicates-page">
-      <PageHeader
-        title="重复检测"
-        meta={`${groups.length} 组`}
-        actions={
-          <>
-            <Segmented<DupStatusFilter>
-              ariaLabel="重复组状态筛选"
-              value={statusFilter}
-              onChange={setStatusFilter}
-              options={[
-                { value: 'pending', label: '待处置' },
-                { value: 'resolved', label: '已处理' },
-                { value: 'all', label: '全部' },
-              ]}
-            />
-            <Button variant="primary" loading={scanning} onClick={() => void handleScan()}>
-              <ScanSearch size={14} aria-hidden="true" />
-              重新扫描（零云端请求）
-            </Button>
-          </>
-        }
-      />
+      <div className="kk-bar">
+        <span className="t-meta tnum">{groups.length} 组</span>
+        <div className="kk-bar-group">
+          <Segmented<DupStatusFilter>
+            ariaLabel="重复组状态筛选"
+            value={statusFilter}
+            onChange={setStatusFilter}
+            options={[
+              { value: 'pending', label: '待处置' },
+              { value: 'resolved', label: '已处理' },
+              { value: 'all', label: '全部' },
+            ]}
+          />
+          <Button variant="primary" loading={scanning} onClick={() => void handleScan()}>
+            <ScanSearch size={14} aria-hidden="true" />
+            重新扫描（零云端请求）
+          </Button>
+        </div>
+      </div>
 
       {loading ? (
         <Panel>
@@ -456,20 +462,17 @@ function RewashView() {
 
   return (
     <div className="stack" data-testid="gov-rewash-page">
-      <PageHeader
-        title="存量库回洗"
-        meta="按当前最新词表与别名映射重新清洗已入库目录"
-        actions={
-          <Button
-            variant="primary"
-            disabled={selectedItems.length === 0 || executing}
-            onClick={() => setConfirmOpen(true)}
-          >
-            <Play size={14} aria-hidden="true" />
-            执行已确认项 ({selectedItems.length})
-          </Button>
-        }
-      />
+      <div className="kk-bar">
+        <span className="t-meta">按当前最新词表与别名映射重新清洗已入库目录</span>
+        <Button
+          variant="primary"
+          disabled={selectedItems.length === 0 || executing}
+          onClick={() => setConfirmOpen(true)}
+        >
+          <Play size={14} aria-hidden="true" />
+          执行已确认项 ({selectedItems.length})
+        </Button>
+      </div>
 
       <Panel title="目标媒体库与干跑预览">
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -735,29 +738,26 @@ function DeadlinksView({
 
   return (
     <div className="stack" data-testid="gov-deadlinks-page">
-      <PageHeader
-        title="死链巡检"
-        meta={`${items.length} 条死链`}
-        actions={
-          <>
-            <select
-              className="input"
-              aria-label="单批巡检上限"
-              value={batchLimit}
-              onChange={(e) => setBatchLimit(Number(e.target.value))}
-            >
-              <option value={20}>每批 20 条</option>
-              <option value={50}>每批 50 条</option>
-              <option value={100}>每批 100 条</option>
-              <option value={200}>每批 200 条</option>
-            </select>
-            <Button variant="primary" loading={scanning} onClick={() => void handleScan()}>
-              <RefreshCw size={14} aria-hidden="true" />
-              手动巡检一批
-            </Button>
-          </>
-        }
-      />
+      <div className="kk-bar">
+        <span className="t-meta tnum">{items.length} 条死链</span>
+        <div className="kk-bar-group">
+          <select
+            className="input"
+            aria-label="单批巡检上限"
+            value={batchLimit}
+            onChange={(e) => setBatchLimit(Number(e.target.value))}
+          >
+            <option value={20}>每批 20 条</option>
+            <option value={50}>每批 50 条</option>
+            <option value={100}>每批 100 条</option>
+            <option value={200}>每批 200 条</option>
+          </select>
+          <Button variant="primary" loading={scanning} onClick={() => void handleScan()}>
+            <RefreshCw size={14} aria-hidden="true" />
+            手动巡检一批
+          </Button>
+        </div>
+      </div>
 
       <Panel title="游标轮转巡检与失效清单">
         <div className="kv" style={{ gap: '0.5rem' }}>
@@ -863,7 +863,7 @@ function EmbyVerifyView({
   onNavigate,
   onCountChange,
 }: {
-  onNavigate?: (page: NavPage) => void;
+  onNavigate?: (page: NavPage, subTab?: string) => void;
   onCountChange?: (count: number) => void;
 }) {
   const toast = useToast();
@@ -912,7 +912,6 @@ function EmbyVerifyView({
   if (loading) {
     return (
       <div className="stack">
-        <PageHeader title="Emby 入库验收" />
         <Skeleton style={{ height: '6.5rem', borderRadius: 'var(--r-panel)' }} />
         <Skeleton style={{ height: '14rem', borderRadius: 'var(--r-panel)' }} />
       </div>
@@ -922,15 +921,14 @@ function EmbyVerifyView({
   if (!statusData || !statusData.configured) {
     return (
       <div className="stack" data-testid="gov-emby-page">
-        <PageHeader title="Emby 入库验收" />
         <Panel>
           <EmptyState
             icon={<Tv size={20} />}
             title="尚未配置 Emby 联动"
-            description="在「系统设置 → Emby 联动」填写 Emby 服务地址、API Key 与路径前缀映射后，即可在此定点刷新并验收影片可见性。"
+            description="在「设置 → Emby 联动」填写 Emby 服务地址、API Key 与路径前缀映射后，即可在此定点刷新并验收影片可见性。"
             actions={
               onNavigate ? (
-                <Button size="sm" variant="primary" onClick={() => onNavigate('set-emby')}>
+                <Button size="sm" variant="primary" onClick={() => onNavigate('settings', 'emby')}>
                   <SettingsIcon size={14} aria-hidden="true" />
                   前往配置 Emby 联动
                 </Button>
@@ -944,31 +942,28 @@ function EmbyVerifyView({
 
   return (
     <div className="stack" data-testid="gov-emby-page">
-      <PageHeader
-        title="Emby 入库验收"
-        meta={`${statusData.items.length} 条记录`}
-        actions={
-          <>
-            <Button
-              loading={verifying === 'verify'}
-              disabled={verifying !== null}
-              onClick={() => void handleVerify({ refresh: false })}
-            >
-              <RefreshCw size={14} aria-hidden="true" />
-              立即复核可见性
-            </Button>
-            <Button
-              variant="primary"
-              loading={verifying === 'refresh'}
-              disabled={verifying !== null}
-              onClick={() => void handleVerify({ refresh: true })}
-            >
-              <Tv size={14} aria-hidden="true" />
-              复核并定点刷新
-            </Button>
-          </>
-        }
-      />
+      <div className="kk-bar">
+        <span className="t-meta tnum">{statusData.items.length} 条记录</span>
+        <div className="kk-bar-group">
+          <Button
+            loading={verifying === 'verify'}
+            disabled={verifying !== null}
+            onClick={() => void handleVerify({ refresh: false })}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+            立即复核可见性
+          </Button>
+          <Button
+            variant="primary"
+            loading={verifying === 'refresh'}
+            disabled={verifying !== null}
+            onClick={() => void handleVerify({ refresh: true })}
+          >
+            <Tv size={14} aria-hidden="true" />
+            复核并定点刷新
+          </Button>
+        </div>
+      </div>
 
       <Panel flush>
         <KpiStrip
@@ -1068,35 +1063,68 @@ function EmbyVerifyView({
 }
 
 export function GovernancePage({
+  activeTab,
   subRoute,
+  onTabChange,
+  counts,
   onNavigate,
   onCountsChange,
 }: GovernancePageProps) {
-  switch (subRoute) {
-    case 'duplicates':
-      return (
+  const [localTab, setLocalTab] = useState<GovernanceTabId>(
+    activeTab ?? subRoute ?? 'duplicates',
+  );
+  const currentTab: GovernanceTabId = activeTab ?? subRoute ?? localTab;
+
+  useEffect(() => {
+    if (activeTab) setLocalTab(activeTab);
+    else if (subRoute) setLocalTab(subRoute);
+  }, [activeTab, subRoute]);
+
+  const handleTabChange = (next: GovernanceTabId) => {
+    setLocalTab(next);
+    if (onTabChange) onTabChange(next);
+    else onNavigate?.('governance', next);
+  };
+
+  return (
+    <div className="stack" data-testid="governance-page">
+      <PageHeader
+        title="治理"
+        meta="指纹查重、存量回洗、死链巡检与 Emby 入库验收"
+      />
+      <SectionTabs<GovernanceTabId>
+        id="governance"
+        label="媒体库治理标签"
+        active={currentTab}
+        onChange={handleTabChange}
+        tabs={[
+          { id: 'duplicates', label: '重复检测', badge: counts?.dupCount },
+          { id: 'rewash', label: '存量库回洗' },
+          { id: 'deadlinks', label: '死链巡检', badge: counts?.deadlinkCount },
+          { id: 'emby', label: 'Emby 入库验收', badge: counts?.embyPendingCount },
+        ]}
+      />
+      {currentTab === 'duplicates' ? (
         <DuplicatesView
           onCountChange={(dupCount) => onCountsChange?.({ dupCount })}
         />
-      );
-    case 'rewash':
-      return <RewashView />;
-    case 'deadlinks':
-      return (
+      ) : null}
+      {currentTab === 'rewash' ? <RewashView /> : null}
+      {currentTab === 'deadlinks' ? (
         <DeadlinksView
           onCountChange={(deadlinkCount) => onCountsChange?.({ deadlinkCount })}
         />
-      );
-    case 'emby':
-      return (
+      ) : null}
+      {currentTab === 'emby' ? (
         <EmbyVerifyView
           onNavigate={onNavigate}
           onCountChange={(embyPendingCount) =>
             onCountsChange?.({ embyPendingCount })
           }
         />
-      );
-  }
+      ) : null}
+    </div>
+  );
 }
 
 export default GovernancePage;

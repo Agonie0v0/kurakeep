@@ -122,7 +122,7 @@ export function StorageSection({
         actions={
           <>
             {status?.configured && onNavigate ? (
-              <Button size="sm" variant="ghost" onClick={() => onNavigate('inbox')}>
+              <Button size="sm" variant="ghost" onClick={() => onNavigate('inbox', 'browse')}>
                 待整理
               </Button>
             ) : null}

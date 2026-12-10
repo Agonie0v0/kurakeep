@@ -34,6 +34,7 @@ export type RulesSubRoute = 'words' | 'replay' | 'learn' | 'aliases';
 
 export interface RulesPageProps {
   subRoute: RulesSubRoute;
+  embedded?: boolean;
   onNavigate?: (page: NavPage, subTab?: string) => void;
   onLearnCountChange?: (count: number) => void;
 }
@@ -48,10 +49,12 @@ const TARGET_LIST_LABEL: Record<string, string> = {
 
 function ReplayView({
   draftWords,
+  embedded = false,
   onNavigate,
 }: {
   draftWords: WordsConfig | null;
-  onNavigate?: (page: NavPage) => void;
+  embedded?: boolean;
+  onNavigate?: (page: NavPage, subTab?: string) => void;
 }) {
   const toast = useToast();
   const [limit, setLimit] = useState<100 | 500>(100);
@@ -86,41 +89,45 @@ function ReplayView({
     return onlyChanged ? items.filter((it) => it.changed) : items;
   }, [onlyChanged, result]);
 
+  const replayControls = (
+    <>
+      <Segmented<string>
+        ariaLabel="回放样本量"
+        value={String(limit)}
+        onChange={(v) => setLimit(v === '500' ? 500 : 100)}
+        options={[
+          { value: '100', label: '最近 100 条' },
+          { value: '500', label: '最近 500 条' },
+        ]}
+      />
+      <label className="kk-check-label">
+        <input
+          type="checkbox"
+          checked={onlyChanged}
+          onChange={(e) => setOnlyChanged(e.target.checked)}
+        />
+        仅看变化行
+      </label>
+      <Button variant="primary" loading={loading} onClick={() => void runReplay(limit)}>
+        <Play size={14} aria-hidden="true" />
+        重新回放
+      </Button>
+    </>
+  );
+
   return (
     <div className="stack" data-testid="rules-replay-page">
-      <PageHeader
-        title="规则回放验证"
-        meta={
-          result
-            ? `样本 ${result.total} 条 · 变化 ${result.changed} 条`
-            : '离线模拟词表改动对近期入库标题的影响'
-        }
-        actions={
-          <>
-            <Segmented<string>
-              ariaLabel="回放样本量"
-              value={String(limit)}
-              onChange={(v) => setLimit(v === '500' ? 500 : 100)}
-              options={[
-                { value: '100', label: '最近 100 条' },
-                { value: '500', label: '最近 500 条' },
-              ]}
-            />
-            <label className="kk-check-label">
-              <input
-                type="checkbox"
-                checked={onlyChanged}
-                onChange={(e) => setOnlyChanged(e.target.checked)}
-              />
-              仅看变化行
-            </label>
-            <Button variant="primary" loading={loading} onClick={() => void runReplay(limit)}>
-              <Play size={14} aria-hidden="true" />
-              重新回放
-            </Button>
-          </>
-        }
-      />
+      {!embedded ? (
+        <PageHeader
+          title="规则回放验证"
+          meta={
+            result
+              ? `样本 ${result.total} 条 · 变化 ${result.changed} 条`
+              : '离线模拟词表改动对近期入库标题的影响'
+          }
+          actions={replayControls}
+        />
+      ) : null}
 
       <Panel
         title="草稿词表回放差异表"
@@ -133,13 +140,23 @@ function ReplayView({
         }
         actions={
           onNavigate ? (
-            <Button size="sm" variant="ghost" onClick={() => onNavigate('rules-words')}>
+            <Button size="sm" variant="ghost" onClick={() => onNavigate('lab', 'words')}>
               返回编辑三词表
             </Button>
           ) : undefined
         }
         flush
       >
+        {embedded ? (
+          <div className="toolbar" style={{ borderBottom: '1px solid var(--line-soft)' }}>
+            <span className="t-meta">
+              {result
+                ? `样本 ${result.total} 条 · 变化 ${result.changed} 条`
+                : '离线模拟词表改动对近期入库标题的影响'}
+            </span>
+            <div className="filters">{replayControls}</div>
+          </div>
+        ) : null}
         {loading && !result ? (
           <div className="panel-body">
             <Skeleton style={{ height: '2.5rem' }} />
@@ -219,8 +236,10 @@ function ReplayView({
 type LearnStatusFilter = 'pending' | 'accepted' | 'rejected';
 
 function LearnView({
+  embedded = false,
   onLearnCountChange,
 }: {
+  embedded?: boolean;
   onLearnCountChange?: (count: number) => void;
 }) {
   const toast = useToast();
@@ -271,28 +290,33 @@ function LearnView({
     }
   };
 
+  const statusSeg = (
+    <Segmented<LearnStatusFilter>
+      ariaLabel="候选状态筛选"
+      value={status}
+      onChange={setStatus}
+      options={[
+        { value: 'pending', label: '待审核' },
+        { value: 'accepted', label: '已采纳' },
+        { value: 'rejected', label: '已忽略' },
+      ]}
+    />
+  );
+
   return (
     <div className="stack" data-testid="rules-learn-page">
-      <PageHeader
-        title="修正学习建议"
-        meta="由国产手动改名自动沉淀 · 仅建议不自动生效"
-        actions={
-          <Segmented<LearnStatusFilter>
-            ariaLabel="候选状态筛选"
-            value={status}
-            onChange={setStatus}
-            options={[
-              { value: 'pending', label: '待审核' },
-              { value: 'accepted', label: '已采纳' },
-              { value: 'rejected', label: '已忽略' },
-            ]}
-          />
-        }
-      />
+      {!embedded ? (
+        <PageHeader
+          title="修正学习建议"
+          meta="由国产手动改名自动沉淀 · 仅建议不自动生效"
+          actions={statusSeg}
+        />
+      ) : null}
 
       <Panel
         title="候选清洗词列表"
         badge={<span className="badge tnum">{items.length} 条</span>}
+        actions={embedded ? statusSeg : undefined}
         flush
       >
         {loading ? (
@@ -367,7 +391,7 @@ function LearnView({
 
 /* ==================== 3. 别名映射库 ==================== */
 
-function AliasesView() {
+function AliasesView({ embedded = false }: { embedded?: boolean }) {
   const toast = useToast();
   const [items, setItems] = useState<TitleAlias[]>([]);
   const [loading, setLoading] = useState(true);
@@ -431,10 +455,12 @@ function AliasesView() {
 
   return (
     <div className="stack" data-testid="rules-aliases-page">
-      <PageHeader
-        title="别名映射库"
-        meta={`${items.length} 条映射 · 在清洗末段统一同物异名`}
-      />
+      {!embedded ? (
+        <PageHeader
+          title="别名映射库"
+          meta={`${items.length} 条映射 · 在清洗末段统一同物异名`}
+        />
+      ) : null}
 
       <Panel title="新增映射规则">
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -547,6 +573,7 @@ function AliasesView() {
 
 export function RulesPage({
   subRoute,
+  embedded = false,
   onNavigate,
   onLearnCountChange,
 }: RulesPageProps) {
@@ -555,10 +582,12 @@ export function RulesPage({
   if (subRoute === 'words') {
     return (
       <div className="stack" data-testid="rules-words-page">
-        <PageHeader
-          title="模板与三词表"
-          meta="日区目录命名模板、繁简前置规范化与国产去广告词库"
-        />
+        {!embedded ? (
+          <PageHeader
+            title="模板与三词表"
+            meta="日区目录命名模板、繁简前置规范化与国产去广告词库"
+          />
+        ) : null}
         <NamingRulesTab
           onWordsDraftChange={setDraftWords}
           onNavigate={onNavigate}
@@ -567,12 +596,23 @@ export function RulesPage({
     );
   }
   if (subRoute === 'replay') {
-    return <ReplayView draftWords={draftWords} onNavigate={onNavigate} />;
+    return (
+      <ReplayView
+        draftWords={draftWords}
+        embedded={embedded}
+        onNavigate={onNavigate}
+      />
+    );
   }
   if (subRoute === 'learn') {
-    return <LearnView onLearnCountChange={onLearnCountChange} />;
+    return (
+      <LearnView
+        embedded={embedded}
+        onLearnCountChange={onLearnCountChange}
+      />
+    );
   }
-  return <AliasesView />;
+  return <AliasesView embedded={embedded} />;
 }
 
 export default RulesPage;
