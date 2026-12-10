@@ -6,6 +6,7 @@ import {
   resolveNavRoute,
   type ResolvedNavRoute,
 } from './components/Navigation';
+import { OfflineAddModal, isOfflineTaskActive } from './components/OfflineAddModal';
 import { ToastProvider, useToast } from './components/Toast';
 import { Skeleton } from './components/ui';
 import { useEventStream } from './hooks/useEventStream';
@@ -18,6 +19,7 @@ import { InboxPage } from './pages/InboxPage';
 import { LibraryPage } from './pages/LibraryPage';
 import { LoginPage } from './pages/LoginPage';
 import { LogsPage } from './pages/LogsPage';
+import { OfflinePage } from './pages/OfflinePage';
 import { OverviewPage } from './pages/OverviewPage';
 import { ScraperLabPage } from './pages/ScraperLabPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -83,6 +85,9 @@ function AppContent() {
   const [autoDiagnose, setAutoDiagnose] = useState(false);
 
   const [status, setStatus] = useState<SystemStatus | null>(null);
+  const [offlineActiveCount, setOfflineActiveCount] = useState(0);
+  const [addOfflineOpen, setAddOfflineOpen] = useState(false);
+  const [offlineRefreshNonce, setOfflineRefreshNonce] = useState(0);
   const [pendingCount, setPendingCount] = useState(0);
   const [dupCount, setDupCount] = useState(0);
   const [deadlinkCount, setDeadlinkCount] = useState(0);
@@ -154,8 +159,18 @@ function AppContent() {
     setUsername(me.authenticated ? me.username?.trim() || 'admin' : '');
   }, []);
 
+  const refreshOfflineCount = useCallback(async () => {
+    try {
+      const res = await api.listOfflineTasks();
+      const tasks = Array.isArray(res.tasks) ? res.tasks : [];
+      setOfflineActiveCount(tasks.filter(isOfflineTaskActive).length);
+    } catch {
+      // ignore offline polling errors on background refresh
+    }
+  }, []);
+
   const refreshRuntimeData = useCallback(async () => {
-    const [me, st, rev, ver, dups, dl, emby, learn] = await Promise.all([
+    const [me, st, rev, ver, dups, dl, emby, learn, offline] = await Promise.all([
       api.authMe().catch(() => null),
       api.getStatus().catch(() => null),
       api.listReview('pending').catch(() => ({ items: [] })),
@@ -164,6 +179,7 @@ function AppContent() {
       api.listDeadlinks().catch(() => null),
       api.getEmbyStatus().catch(() => null),
       api.listLearnCandidates('pending').catch(() => null),
+      api.listOfflineTasks().catch(() => null),
     ]);
     if (me) applyAuthMe(me);
     if (st) setStatus(st);
@@ -173,6 +189,9 @@ function AppContent() {
     if (dl && Array.isArray(dl.items)) setDeadlinkCount(dl.items.length);
     if (emby) setEmbyPendingCount((emby.pending ?? 0) + (emby.missing ?? 0));
     if (learn && Array.isArray(learn.items)) setLearnCount(learn.items.length);
+    if (offline && Array.isArray(offline.tasks)) {
+      setOfflineActiveCount(offline.tasks.filter(isOfflineTaskActive).length);
+    }
   }, [applyAuthMe]);
 
   const handleCheckUpdate = useCallback(async (force: boolean) => {
@@ -324,6 +343,13 @@ function AppContent() {
     });
     const actions: CommandItem[] = [
       {
+        id: 'action:add-offline',
+        group: '操作',
+        title: '新建离线任务',
+        subtitle: 'magnet / ed2k / http(s) / .torrent',
+        run: () => setAddOfflineOpen(true),
+      },
+      {
         id: 'action:dry-run',
         group: '操作',
         title: '干跑预览',
@@ -394,6 +420,7 @@ function AppContent() {
       currentSubTab={route.tab}
       onNavigate={navigate}
       status={status}
+      offlineActiveCount={offlineActiveCount}
       pendingCount={pendingCount}
       dupCount={dupCount}
       deadlinkCount={deadlinkCount}
@@ -405,6 +432,7 @@ function AppContent() {
       defaultCredentials={defaultCredentials}
       appearance={appearance}
       onOpenAppearance={() => navigate('settings', 'system')}
+      onOpenAddOffline={() => setAddOfflineOpen(true)}
       onLogout={handleLogout}
       versionInfo={versionInfo}
       updateCheck={updateCheck}
@@ -421,14 +449,25 @@ function AppContent() {
           deadlinkCount={deadlinkCount}
           embyPendingCount={embyPendingCount}
           learnCount={learnCount}
+          offlineRefreshNonce={offlineRefreshNonce}
           onNavigate={navigate}
           onTriggerRun={handleTriggerRun}
           onCancelRun={handleCancelRun}
           onOpenLibrary={openLibrary}
           onOpenReview={openInbox}
           onPendingCountChange={setPendingCount}
+          onOfflineCountChange={setOfflineActiveCount}
           autoDiagnose={autoDiagnose}
           onAutoDiagnoseHandled={() => setAutoDiagnose(false)}
+        />
+      ) : null}
+
+      {route.page === 'offline' ? (
+        <OfflinePage
+          onNavigate={navigate}
+          onTriggerRun={handleTriggerRun}
+          onOfflineCountChange={setOfflineActiveCount}
+          refreshNonce={offlineRefreshNonce}
         />
       ) : null}
 
@@ -523,6 +562,15 @@ function AppContent() {
           defaultCredentials={defaultCredentials}
         />
       ) : null}
+      <OfflineAddModal
+        open={addOfflineOpen}
+        onClose={() => setAddOfflineOpen(false)}
+        onNavigate={navigate}
+        onSubmitted={() => {
+          setOfflineRefreshNonce((n) => n + 1);
+          void refreshOfflineCount();
+        }}
+      />
     </AppShell>
   );
 }
