@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
-import { Clapperboard, LogOut, Search, User } from 'lucide-react';
+import { Clapperboard, LogOut, Plus, Search, User } from 'lucide-react';
 import { phaseLabel } from '../lib/format';
 import { THEME_PRESETS, type AppearanceController } from '../lib/theme';
 import type {
@@ -24,6 +24,8 @@ export interface AppShellProps {
   currentSubTab?: NavSubTab;
   onNavigate: (page: NavPage, subTab?: string) => void;
   status: SystemStatus | null;
+  /** 「离线下载」活跃任务角标数字 */
+  offlineActiveCount?: number;
   /** 「待整理 / 待确认」角标数字 */
   pendingCount: number;
   dupCount?: number;
@@ -36,6 +38,7 @@ export interface AppShellProps {
   defaultCredentials?: boolean;
   appearance: AppearanceController;
   onOpenAppearance?: () => void;
+  onOpenAddOffline?: () => void;
   onLogout: () => Promise<void> | void;
   versionInfo?: SystemVersionInfo | null;
   updateCheck?: UpdateCheckResponse | null;
@@ -61,6 +64,7 @@ export function AppShell({
   currentSubTab,
   onNavigate,
   status,
+  offlineActiveCount = 0,
   pendingCount,
   dupCount = 0,
   deadlinkCount = 0,
@@ -72,6 +76,7 @@ export function AppShell({
   defaultCredentials = false,
   appearance,
   onOpenAppearance,
+  onOpenAddOffline,
   onLogout,
   versionInfo,
   updateCheck,
@@ -205,6 +210,7 @@ export function AppShell({
           variant="rail"
           active={currentPage}
           change={(next) => onNavigate(next)}
+          offlineActiveCount={offlineActiveCount}
           pendingCount={pendingCount}
           dupCount={dupCount}
           deadlinkCount={deadlinkCount}
@@ -220,6 +226,7 @@ export function AppShell({
           <button
             type="button"
             className="rail-status"
+            data-testid="rail-telemetry"
             onClick={() => onNavigate('ops', 'health')}
             title={statusTitle}
           >
@@ -227,9 +234,16 @@ export function AppShell({
               className={`dot${statusTone !== 'neutral' ? ` ${statusTone}` : ''}${isRunning ? ' live' : ''}`}
               aria-hidden="true"
             />
-            <span>
-              {backendLabel(status?.backend)} {stateLabel} ·{' '}
-              {sseConnected ? '实时连接' : '轮询同步'}
+            <span className="rail-telemetry-copy">
+              <span className="rail-telemetry-main">
+                {backendLabel(status?.backend)} · {stateLabel}
+              </span>
+              <span className="rail-telemetry-sub tnum">
+                {sseConnected ? '实时' : '轮询'}
+                {status && status.max_ops > 0
+                  ? ` · ${status.ops_used}/${status.max_ops}`
+                  : ''}
+              </span>
             </span>
           </button>
         </div>
@@ -254,6 +268,18 @@ export function AppShell({
               </span>
               <span className="kbd">{isMac ? '⌘ K' : 'Ctrl K'}</span>
             </button>
+            {onOpenAddOffline ? (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm topbar-add-offline"
+                data-testid="global-add-offline"
+                aria-label="离线任务"
+                onClick={onOpenAddOffline}
+              >
+                <Plus size={14} aria-hidden="true" />
+                <span className="btn-label">离线任务</span>
+              </button>
+            ) : null}
             {topbarActions}
             {hasUpdate && onOpenUpdate ? (
               <button
@@ -310,6 +336,7 @@ export function AppShell({
         variant="dock"
         active={currentPage}
         change={(next) => onNavigate(next)}
+        offlineActiveCount={offlineActiveCount}
         pendingCount={pendingCount}
         dupCount={dupCount}
         deadlinkCount={deadlinkCount}

@@ -8,6 +8,7 @@ export type BlockedSourcePolicy = 'review' | 'skip';
 
 export type NavSectionId =
   | 'overview'
+  | 'offline'
   | 'inbox'
   | 'library'
   | 'governance'
@@ -124,6 +125,9 @@ export interface HistoryItem {
   last_checked_at?: number | string;
   link_status?: string;
   emby_status?: string;
+  user_rating?: number;
+  user_tags?: string[];
+  emby_item_id?: string;
 }
 
 export interface DashboardTotals {
@@ -374,6 +378,24 @@ export interface LibraryCountItem {
   count: number;
 }
 
+export interface ActorStat {
+  name: string;
+  count: number;
+  total_size: number;
+  avg_rating: number;
+  sample_codes: string[];
+  cover_history_id?: number;
+  cover_provider?: string;
+  cover_movie_id?: string;
+}
+
+export interface StorageBucket {
+  key: string;
+  label: string;
+  count: number;
+  total_bytes: number;
+}
+
 export interface LibrarySummary {
   /** Top20，按入库数降序 */
   actors: LibraryCountItem[];
@@ -382,6 +404,10 @@ export interface LibrarySummary {
   suffix_counts: Record<string, number>;
   quality_counts?: Record<string, number>;
   totals: DashboardTotals;
+  total_bytes?: number;
+  actor_stats?: ActorStat[];
+  storage_ledger?: StorageBucket[];
+  tags?: LibraryCountItem[];
 }
 
 export type ExplorerItemKind = 'dir' | 'video' | 'subtitle' | 'image' | 'junk' | 'other';
@@ -966,4 +992,93 @@ export interface NotifyTestChannelResult {
 export interface NotifyTestResponse {
   ok: boolean;
   results: NotifyTestChannelResult[];
+}
+
+/* ==================== 离线下载与 Emby 浏览接口类型 ==================== */
+
+export interface OfflineTask {
+  info_hash: string;
+  name: string;
+  size: number;
+  status: number;
+  status_text: 'running' | 'done' | 'failed' | string;
+  percent: number;
+  url: string;
+  file_id: string;
+  dir_id: string;
+  add_time: number;
+  update_time: number;
+}
+
+export interface OfflineTargetOption {
+  key: string;
+  label: string;
+  ref: string;
+  configured?: boolean;
+}
+
+export interface OfflineListResponse {
+  supported: boolean;
+  configured: boolean;
+  backend: BackendType | string;
+  targets: OfflineTargetOption[];
+  tasks: OfflineTask[];
+  quota_total?: number;
+  quota_remain?: number;
+  message?: string;
+  error?: string;
+}
+
+export interface OfflineSubmitResponse {
+  ok: boolean;
+  submitted: number;
+  hashes: string[];
+  torrents?:
+    | number
+    | Array<
+        | string
+        | {
+            filename?: string;
+            name?: string;
+            info_hash?: string;
+            magnet?: string;
+          }
+      >;
+  message?: string;
+}
+
+export interface EmbyLibraryView {
+  id: string;
+  name: string;
+  collection_type?: string;
+}
+
+export interface EmbyBrowseItem {
+  id: string;
+  name: string;
+  original_title?: string;
+  type?: string;
+  production_year?: number;
+  path?: string;
+  size?: number;
+  width?: number;
+  height?: number;
+  quality_tier?: string;
+  actors?: string[];
+  tags?: string[];
+  community_rating?: number;
+  user_rating?: number;
+  watched?: boolean;
+  has_primary?: boolean;
+  has_backdrop?: boolean;
+  date_created?: string;
+  web_url?: string;
+}
+
+export interface EmbyBrowseResponse {
+  configured: boolean;
+  server_url?: string;
+  views: EmbyLibraryView[];
+  items: EmbyBrowseItem[];
+  total: number;
 }
