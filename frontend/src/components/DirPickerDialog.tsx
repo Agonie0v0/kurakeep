@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import type { DirEntryItem } from '../types/api';
-import { Button, Modal, Skeleton } from './ui';
+import { Button, InlineRow, Modal, Skeleton, Stack } from './ui';
 
 export interface DirPickerDialogProps {
   open: boolean;
@@ -101,10 +101,10 @@ export function DirPickerDialog({
       title={title}
       close={onClose}
       heading={
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <FolderOpen size={17} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+        <InlineRow gap="2">
+          <FolderOpen size={17} className="u-accent" aria-hidden="true" />
           <h2>{title}</h2>
-        </div>
+        </InlineRow>
       }
     >
       <div className="kk-dir-picker">
@@ -130,8 +130,7 @@ export function DirPickerDialog({
                 ? '输入 115 目录 ID 或 /路径'
                 : '输入云端目录路径，如 /downloads'
             }
-            className="kk-input kk-mono"
-            style={{ flex: 1, height: 32, fontSize: 12 }}
+            className="input is-sm kk-mono u-flex-1"
           />
           <Button
             size="xs"
@@ -157,15 +156,15 @@ export function DirPickerDialog({
         </div>
 
         {loading ? (
-          <div className="kk-stack" style={{ gap: 8 }}>
+          <Stack gap="2">
             <Skeleton style={{ height: 36 }} />
             <Skeleton style={{ height: 36 }} />
             <Skeleton style={{ height: 36 }} />
             <Skeleton style={{ height: 36, width: '80%' }} />
-          </div>
+          </Stack>
         ) : error ? (
           <div className="update-alert">
-            <strong style={{ display: 'block', marginBottom: 4 }}>
+            <strong className="u-block u-mb-1">
               无法读取目录列表
             </strong>
             <span>{error}</span>
@@ -174,10 +173,7 @@ export function DirPickerDialog({
             </p>
           </div>
         ) : items.length === 0 ? (
-          <div
-            className="muted"
-            style={{ padding: '32px 12px', textAlign: 'center', fontSize: 12.5 }}
-          >
+          <div className="t-meta u-center-text u-p-5">
             当前目录下没有子文件夹
           </div>
         ) : (
@@ -189,25 +185,15 @@ export function DirPickerDialog({
                   onClick={() => handleEnterDir(entry)}
                   className="kk-dir-row"
                 >
-                  <span
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 10,
-                      minWidth: 0,
-                    }}
-                  >
+                  <InlineRow gap="2" className="u-min-w-0">
                     <Folder
                       size={16}
-                      style={{ color: 'var(--accent)', flexShrink: 0 }}
+                      className="u-accent u-shrink-0"
                       aria-hidden="true"
                     />
                     <span className="kk-truncate">{entry.name}</span>
-                  </span>
-                  <span
-                    className="kk-mono muted"
-                    style={{ fontSize: 11, flexShrink: 0 }}
-                  >
+                  </InlineRow>
+                  <span className="kk-mono t-meta u-shrink-0">
                     {entry.id}
                   </span>
                 </button>
@@ -217,13 +203,13 @@ export function DirPickerDialog({
         )}
 
         <div className="kk-dir-footer">
-          <div style={{ minWidth: 0, flex: 1, fontSize: 12 }}>
+          <div className="u-min-w-0 u-flex-1 t-meta">
             <span className="muted">当前选中：</span>
-            <code className="kk-mono" style={{ wordBreak: 'break-all' }}>
+            <code className="kk-mono u-break-all">
               {currentRef || '/'}
             </code>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <InlineRow gap="2">
             <Button size="sm" variant="secondary" onClick={onClose}>
               取消
             </Button>
@@ -238,7 +224,7 @@ export function DirPickerDialog({
               <Check size={14} aria-hidden="true" />
               选择此目录
             </Button>
-          </div>
+          </InlineRow>
         </div>
       </div>
     </Modal>

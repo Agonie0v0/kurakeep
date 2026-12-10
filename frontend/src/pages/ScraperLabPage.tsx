@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Loader2, Search, Settings2 } from 'lucide-react';
 import { useToast } from '../components/Toast';
-import { ArtCover, PageHeader, Panel, SectionTabs } from '../components/ui';
+import { ArtCover, Cluster, InlineRow, PageHeader, Panel, SectionTabs, Stack } from '../components/ui';
 import { ApiError, api, buildMetaTubeImageUrl } from '../lib/api';
 import type {
   LabTabId,
@@ -99,19 +99,11 @@ function Hint({
   action?: ReactNode;
 }) {
   return (
-    <div
-      style={{
-        display: 'grid',
-        gap: '0.5rem',
-        justifyItems: 'center',
-        textAlign: 'center',
-        padding: '1.5rem 1rem',
-      }}
-    >
+    <Stack gap="2" className="u-justify-items-center u-center-text u-p-4">
       <span className="t-item">{title}</span>
       {children ? <span className="t-meta">{children}</span> : null}
       {action}
-    </div>
+    </Stack>
   );
 }
 
@@ -198,10 +190,9 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
           ) : undefined
         }
       >
-        <form onSubmit={onSubmit} style={{ display: 'flex', gap: '0.5rem' }}>
+        <form onSubmit={onSubmit} className="u-flex u-gap-2">
           <input
-            className="input mono"
-            style={{ flex: 1 }}
+            className="input mono u-flex-1"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="番号或标题关键词"
@@ -217,7 +208,7 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
           </button>
         </form>
 
-        <div style={{ display: 'flex', gap: '0.375rem', flexWrap: 'wrap' }}>
+        <Cluster gap="2">
           {QUICK_CODES.map((code) => (
             <button
               key={code}
@@ -231,7 +222,7 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
               {code}
             </button>
           ))}
-        </div>
+        </Cluster>
 
         {searching ? (
           <Hint title="正在并发检索多个源…">首次检索可能需要几秒</Hint>
@@ -271,51 +262,45 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
         ) : items.length === 0 ? (
           <Hint title="没有找到候选">换一个番号写法（如去掉后缀 -C）或关键词再试。</Hint>
         ) : (
-          <div style={{ display: 'grid', gap: '0.5rem' }} data-testid="lab-candidates">
+          <Stack gap="2" data-testid="lab-candidates">
             {items.map((x) => {
               const on = selected ? candKey(selected) === candKey(x) : false;
               return (
                 <button
                   key={candKey(x)}
                   type="button"
-                  className="kv"
+                  className={`kv u-left${on ? ' is-picked' : ''}`}
                   aria-pressed={on}
                   onClick={() => void loadDetail(x)}
-                  style={{
-                    textAlign: 'left',
-                    gridTemplateColumns: 'auto 1fr',
-                    alignItems: 'center',
-                    gap: '0.75rem',
-                    outline: on ? '1.5px solid var(--accent-line)' : undefined,
-                    background: on ? 'var(--accent-soft)' : undefined,
-                  }}
                 >
-                  <CoverImage
-                    provider={x.provider}
-                    id={x.id}
-                    kind="thumb"
-                    code={x.number || x.provider}
-                    variant="thumb"
-                    className="thumb"
-                    alt={x.title}
-                  />
-                  <div style={{ minWidth: 0, display: 'grid', gap: '0.125rem' }}>
-                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                      <span className="badge b-accent">{x.provider}</span>
-                      {x.number ? <span className="mono t-meta">{x.number}</span> : null}
-                      {x.score ? <span className="mono t-meta">{x.score} 分</span> : null}
-                    </div>
-                    <span className="t-item trunc">{x.title}</span>
-                    <span className="t-meta trunc">
-                      {[(x.actors ?? []).join('、'), x.release_date]
-                        .filter(Boolean)
-                        .join(' · ') || '—'}
-                    </span>
-                  </div>
+                  <InlineRow gap="3" className="u-min-w-0">
+                    <CoverImage
+                      provider={x.provider}
+                      id={x.id}
+                      kind="thumb"
+                      code={x.number || x.provider}
+                      variant="thumb"
+                      className="thumb"
+                      alt={x.title}
+                    />
+                    <Stack gap="1" className="u-flex-1">
+                      <InlineRow gap="2">
+                        <span className="badge b-accent">{x.provider}</span>
+                        {x.number ? <span className="mono t-meta">{x.number}</span> : null}
+                        {x.score ? <span className="mono t-meta">{x.score} 分</span> : null}
+                      </InlineRow>
+                      <span className="t-item trunc">{x.title}</span>
+                      <span className="t-meta trunc">
+                        {[(x.actors ?? []).join('、'), x.release_date]
+                          .filter(Boolean)
+                          .join(' · ') || '—'}
+                      </span>
+                    </Stack>
+                  </InlineRow>
                 </button>
               );
             })}
-          </div>
+          </Stack>
         )}
       </Panel>
 
@@ -351,21 +336,9 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
         ) : (
           <div
             data-testid="lab-detail"
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'minmax(9rem, 14rem) minmax(0, 1fr)',
-              gap: '1rem',
-              alignItems: 'start',
-            }}
+            className="lab-detail-grid"
           >
-            <div
-              style={{
-                aspectRatio: '2 / 3',
-                borderRadius: '0.625rem',
-                overflow: 'hidden',
-                display: 'grid',
-              }}
-            >
+            <div className="lab-poster-frame">
               <CoverImage
                 provider={movie.provider}
                 id={movie.id}
@@ -375,11 +348,11 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
                 alt={movie.title}
               />
             </div>
-            <div style={{ display: 'grid', gap: '0.75rem', minWidth: 0 }}>
-              <h3 className="t-section" style={{ fontSize: '1.125rem' }}>
+            <Stack gap="3">
+              <h3 className="engine-title u-m-0">
                 {movie.title}
               </h3>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
+              <Cluster gap="2">
                 {(movie.actors ?? []).map((a) => (
                   <span key={a} className="badge b-jav">{a}</span>
                 ))}
@@ -391,16 +364,16 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
                   <span className="badge mono">{movie.runtime} 分钟</span>
                 ) : null}
                 {movie.score ? <span className="badge mono">{movie.score} 分</span> : null}
-              </div>
+              </Cluster>
               {movie.summary ? (
-                <p style={{ margin: 0, color: 'var(--ink-2)' }}>{movie.summary}</p>
+                <p className="u-m-0 u-ink-2">{movie.summary}</p>
               ) : null}
               {(movie.genres ?? []).length > 0 ? (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
+                <Cluster gap="2">
                   {(movie.genres ?? []).map((g) => (
                     <span key={g} className="chip">{g}</span>
                   ))}
-                </div>
+                </Cluster>
               ) : null}
               <div className="kv">
                 <span className="t-label">目标路径（按当前命名模板生成）</span>
@@ -408,7 +381,7 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
                   {previewPath || '—'}
                 </span>
               </div>
-            </div>
+            </Stack>
           </div>
         )}
       </Panel>
