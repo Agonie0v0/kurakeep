@@ -211,8 +211,8 @@ function DuplicatesView({
 
       {loading ? (
         <Panel>
-          <Skeleton style={{ height: '8rem' }} />
-          <Skeleton style={{ height: '8rem' }} />
+          <Skeleton size="lg" />
+          <Skeleton size="lg" />
         </Panel>
       ) : groups.length === 0 ? (
         <Panel>
@@ -778,7 +778,7 @@ function DeadlinksView({
         ) : null}
 
         {loading ? (
-          <Skeleton style={{ height: '8rem' }} />
+          <Skeleton size="lg" />
         ) : items.length === 0 ? (
           <EmptyState
             compact
@@ -907,8 +907,8 @@ function EmbyVerifyView({
   if (loading) {
     return (
       <div className="stack">
-        <Skeleton style={{ height: '6.5rem', borderRadius: 'var(--r-panel)' }} />
-        <Skeleton style={{ height: '14rem', borderRadius: 'var(--r-panel)' }} />
+        <Skeleton size="banner" panel />
+        <Skeleton size="tall" panel />
       </div>
     );
   }

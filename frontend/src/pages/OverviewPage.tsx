@@ -483,11 +483,11 @@ export function OverviewPage({
     return (
       <>
         <PageHeader title="概览" />
-        <Skeleton style={{ height: '10.5rem', borderRadius: 'var(--r-panel)' }} />
-        <Skeleton style={{ height: '6.5rem', borderRadius: 'var(--r-panel)' }} />
+        <Skeleton size="hero" panel />
+        <Skeleton size="banner" panel />
         <div className="dash-cols">
-          <Skeleton style={{ height: '16rem', borderRadius: 'var(--r-panel)' }} />
-          <Skeleton style={{ height: '16rem', borderRadius: 'var(--r-panel)' }} />
+          <Skeleton size="xl" panel />
+          <Skeleton size="xl" panel />
         </div>
       </>
     );
@@ -915,8 +915,8 @@ export function OverviewPage({
           >
             {inboxState === 'loading' ? (
               <Stack gap="3" className="u-p-4 u-px-5">
-                <Skeleton style={{ height: '1.5rem' }} />
-                <Skeleton style={{ height: '1.5rem' }} />
+                <Skeleton size="title" />
+                <Skeleton size="title" />
               </Stack>
             ) : inboxState === 'unconfigured' ? (
               <EmptyLine>

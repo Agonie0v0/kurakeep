@@ -157,10 +157,10 @@ export function DirPickerDialog({
 
         {loading ? (
           <Stack gap="2">
-            <Skeleton style={{ height: 36 }} />
-            <Skeleton style={{ height: 36 }} />
-            <Skeleton style={{ height: 36 }} />
-            <Skeleton style={{ height: 36, width: '80%' }} />
+            <Skeleton size="row" />
+            <Skeleton size="row" />
+            <Skeleton size="row" />
+            <Skeleton size="row" width="80" />
           </Stack>
         ) : error ? (
           <div className="update-alert">

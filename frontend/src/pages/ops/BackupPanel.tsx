@@ -295,8 +295,8 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
       >
         {loading ? (
           <div className="panel-body">
-            <Skeleton style={{ height: '3rem' }} />
-            <Skeleton style={{ height: '3rem' }} />
+            <Skeleton size="row-lg" />
+            <Skeleton size="row-lg" />
           </div>
         ) : items.length === 0 ? (
           <div className="panel-body">

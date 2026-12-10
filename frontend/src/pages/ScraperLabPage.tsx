@@ -84,7 +84,6 @@ function CoverImage({
       loading="lazy"
       className={className}
       onError={() => setFailedUrl(url)}
-      style={{ objectFit: 'cover', width: variant === 'poster' ? '100%' : undefined, height: variant === 'poster' ? '100%' : undefined, background: 'var(--surface-3)' }}
     />
   );
 }

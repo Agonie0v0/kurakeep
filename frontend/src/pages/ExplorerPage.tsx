@@ -283,14 +283,14 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
   let tableBody;
   if (!ready) {
     tableBody = rootsLoading
-      ? <div className="panel-body">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="u-w-full" style={{ height: '2.25rem' }} />)}</div>
+      ? <div className="panel-body">{[0, 1, 2, 3].map((i) => <Skeleton key={i} size="row" width="full" />)}</div>
       : rootsError
         ? <EmptyState icon={<AlertCircle size={20} />} title="加载书签失败" description={rootsError} actions={<Button size="sm" onClick={() => window.location.reload()}>重试</Button>} />
         : settingsGuide;
   } else if (loading && !data) {
     tableBody = (
       <div className="panel-body" data-testid="explorer-loading">
-        {[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="u-w-full" style={{ height: '2.25rem' }} />)}
+        {[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} size="row" width="full" />)}
       </div>
     );
   } else if (error) {
@@ -421,7 +421,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
         <section className="panel">
           <div className="panel-body u-p-3 u-gap-1">
             {rootsLoading ? (
-              [0, 1, 2, 3].map((i) => <Skeleton key={i} className="u-w-full" style={{ height: '2.5rem' }} />)
+              [0, 1, 2, 3].map((i) => <Skeleton key={i} size="md" width="full" />)
             ) : (roots?.items ?? []).map((r) => (
               <button
                 key={r.key}

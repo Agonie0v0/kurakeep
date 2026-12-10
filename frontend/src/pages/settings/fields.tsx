@@ -73,14 +73,12 @@ export function Field({
 export function TextInput({
   mono = false,
   className = '',
-  style,
   ...rest
 }: InputHTMLAttributes<HTMLInputElement> & { mono?: boolean }) {
   return (
     <input
       {...rest}
       className={['input', mono ? 'mono' : '', 'u-w-full', className].filter(Boolean).join(' ')}
-      style={style}
     />
   );
 }
@@ -100,14 +98,12 @@ export function TextArea({
 
 export function SelectInput({
   className = '',
-  style,
   ...rest
 }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
     <select
       {...rest}
       className={['input', 'u-w-full', className].filter(Boolean).join(' ')}
-      style={style}
     />
   );
 }

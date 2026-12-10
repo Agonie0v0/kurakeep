@@ -53,8 +53,8 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
       <div className="list">
         {[0, 1, 2].map((idx) => (
           <div key={idx} className="row">
-            <Skeleton style={{ width: '55%', height: '2.25rem' }} />
-            <Skeleton style={{ width: '9rem', height: '1.75rem' }} />
+            <Skeleton size="row" width="55" />
+            <Skeleton size="chip" width="sm" />
           </div>
         ))}
       </div>
@@ -153,7 +153,7 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
                   aria-label={`选择 ${item.source_name}`}
                 />
               ) : (
-                <span className="u-shrink-0" style={{ width: '1rem' }} aria-hidden="true" />
+                <span className="u-spacer-sm" aria-hidden="true" />
               )}
               <div className="row-main u-flex-1">
                 <div className="row-title">

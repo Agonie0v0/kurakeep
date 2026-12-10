@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Camera, Link2, Sparkles, Upload, X } from 'lucide-react';
 import { api, buildCnCoverUrl, buildMetaTubeImageUrl } from '../lib/api';
@@ -46,19 +46,21 @@ export function coverSources(
  * 影片封面：有真实封面时盖在渐变占位之上，全部加载失败则保留渐变占位（带番号）。
  * 渲染 .art 容器，children 放在封面上层（如 .art-top 徽标）。
  */
+export type CoverCodeSize = 'sm' | 'md' | 'lg' | 'xl';
+
 export function MediaCover({
   item,
   variant,
   bust,
   codeSize,
-  style,
+  className,
   children,
 }: {
   item: HistoryItem;
   variant: 'poster' | 'backdrop';
   bust?: number;
-  codeSize?: string;
-  style?: CSSProperties;
+  codeSize?: CoverCodeSize;
+  className?: string;
   children?: ReactNode;
 }) {
   const sources = useMemo(() => coverSources(item, variant, bust), [item, variant, bust]);
@@ -75,7 +77,7 @@ export function MediaCover({
   const src = sources[idx];
 
   return (
-    <div className={`art art-${artIndexFor(seed)} ${variant}`} style={style}>
+    <div className={[`art art-${artIndexFor(seed)} ${variant}`, className].filter(Boolean).join(' ')}>
       {src ? (
         <img
           key={src}
@@ -83,16 +85,13 @@ export function MediaCover({
           alt={item.jav_title || item.original_name}
           loading="lazy"
           referrerPolicy="no-referrer"
+          className={`art-img is-fade${loaded ? ' is-loaded' : ''}`}
           onLoad={() => setLoaded(true)}
           onError={() => { setLoaded(false); setIdx((n) => n + 1); }}
-          style={{
-            position: 'absolute', inset: 0, width: '100%', height: '100%',
-            objectFit: 'cover', zIndex: 0, opacity: loaded ? 1 : 0, transition: 'opacity 200ms',
-          }}
         />
       ) : null}
       {children}
-      <div className="art-code" style={codeSize ? { fontSize: codeSize } : undefined}>{code}</div>
+      <div className={codeSize ? `art-code is-${codeSize}` : 'art-code'}>{code}</div>
     </div>
   );
 }
@@ -255,8 +254,8 @@ export function HistoryDetailContent({
         item={item}
         variant="backdrop"
         bust={coverBust}
-        codeSize="1.5rem"
-        style={{ borderRadius: '0.75rem' }}
+        codeSize="xl"
+        className="is-rounded"
       >
         <div className="art-top">
           <span className="chip-on-art">{isJav ? '日区' : '国产'}{item.jav_provider ? ` · ${item.jav_provider}` : ''}</span>

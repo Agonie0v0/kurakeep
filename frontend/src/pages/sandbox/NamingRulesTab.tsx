@@ -577,8 +577,8 @@ export function NamingRulesTab({
   if (rules.loading || !rules.jav || !rules.words) {
     return (
       <div className="field-grid">
-        <Skeleton style={{ height: '20rem' }} />
-        <Skeleton style={{ height: '20rem' }} />
+        <Skeleton size="canvas" />
+        <Skeleton size="canvas" />
       </div>
     );
   }

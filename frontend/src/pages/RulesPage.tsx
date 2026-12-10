@@ -161,9 +161,9 @@ function ReplayView({
         ) : null}
         {loading && !result ? (
           <div className="panel-body">
-            <Skeleton style={{ height: '2.5rem' }} />
-            <Skeleton style={{ height: '2.5rem' }} />
-            <Skeleton style={{ height: '2.5rem' }} />
+            <Skeleton size="md" />
+            <Skeleton size="md" />
+            <Skeleton size="md" />
           </div>
         ) : rows.length === 0 ? (
           <div className="panel-body">
@@ -319,8 +319,8 @@ function LearnView({
       >
         {loading ? (
           <div className="panel-body">
-            <Skeleton style={{ height: '3.5rem' }} />
-            <Skeleton style={{ height: '3.5rem' }} />
+            <Skeleton size="item-lg" />
+            <Skeleton size="item-lg" />
           </div>
         ) : items.length === 0 ? (
           <div className="panel-body">
@@ -497,8 +497,8 @@ function AliasesView({ embedded = false }: { embedded?: boolean }) {
       <Panel title="已生效映射" badge={<span className="badge tnum">{items.length}</span>} flush>
         {loading ? (
           <div className="panel-body">
-            <Skeleton style={{ height: '2.5rem' }} />
-            <Skeleton style={{ height: '2.5rem' }} />
+            <Skeleton size="md" />
+            <Skeleton size="md" />
           </div>
         ) : items.length === 0 ? (
           <div className="panel-body">

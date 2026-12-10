@@ -170,7 +170,7 @@ export function InboxBrowseRow({
       {entry.is_dir && isExpanded ? (
         <div className="inbox-dir-children">
           {childState?.loading ? (
-            <Skeleton style={{ height: '1.25rem', width: '55%' }} />
+            <Skeleton size="line" width="55" />
           ) : childState?.error ? (
             <div className="t-meta">
               {childState.error}{' '}

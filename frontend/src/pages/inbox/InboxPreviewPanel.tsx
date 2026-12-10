@@ -407,7 +407,7 @@ export function InboxUnscrapedInspector({
         <span className="kv-v mono">{entry.inbox_ref || '—'}</span>
         {entry.is_dir ? (
           childState?.loading ? (
-            <Skeleton style={{ height: '1.5rem', width: '70%' }} />
+            <Skeleton size="title" width="70" />
           ) : childState?.error ? (
             <div className="t-meta">
               {childState.error}{' '}

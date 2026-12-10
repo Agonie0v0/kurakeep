@@ -777,10 +777,9 @@ export function InboxPage({
 
         <section
           ref={inspectorRef}
-          className="panel sticky"
+          className={`panel sticky${isWide ? ' is-scroll-pane' : ''}`}
           data-testid="inbox-inspector"
           aria-label="核验面板"
-          style={isWide ? { maxHeight: 'calc(100dvh - 6.5rem)', overflowY: 'auto' } : undefined}
         >
           <header className="panel-head">
             <div className="panel-title">

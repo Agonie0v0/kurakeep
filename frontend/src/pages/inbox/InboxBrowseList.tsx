@@ -56,8 +56,8 @@ export function InboxBrowseList(props: InboxBrowseListProps) {
       <div className="list">
         {[0, 1, 2, 3].map((idx) => (
           <div key={idx} className="row">
-            <Skeleton style={{ width: '55%', height: '2.25rem' }} />
-            <Skeleton style={{ width: '9rem', height: '1.75rem' }} />
+            <Skeleton size="row" width="55" />
+            <Skeleton size="chip" width="sm" />
           </div>
         ))}
       </div>

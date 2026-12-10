@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { artIndexFor, Badge } from '../../components/ui';
 import { buildMetaTubeImageUrl } from '../../lib/api';
 
@@ -26,17 +26,8 @@ export interface CoverArtProps {
   /** banner 左上 / 右上的 chip（.chip-on-art） */
   top?: ReactNode;
   alt?: string;
-  style?: CSSProperties;
+  className?: string;
 }
-
-const IMG_STYLE: CSSProperties = {
-  position: 'absolute',
-  inset: 0,
-  width: '100%',
-  height: '100%',
-  objectFit: 'cover',
-  zIndex: 0,
-};
 
 /**
  * 封面：有真实图片时展示图片，加载失败 / 无图时回退到原型的渐变占位（.art-n）。
@@ -52,7 +43,7 @@ export function CoverArt({
   variant = 'thumb',
   top,
   alt = '封面',
-  style,
+  className,
 }: CoverArtProps) {
   const url = src ?? buildMetaTubeImageUrl(provider, movieId, kind);
   const [failed, setFailed] = useState(false);
@@ -68,7 +59,7 @@ export function CoverArt({
       alt={alt}
       loading="lazy"
       referrerPolicy="no-referrer"
-      style={IMG_STYLE}
+      className="art-img"
       onError={() => setFailed(true)}
     />
   ) : null;
@@ -76,22 +67,14 @@ export function CoverArt({
   if (variant === 'banner') {
     return (
       <div
-        className={art}
+        className={[art, 'art-banner', className].filter(Boolean).join(' ')}
         role="img"
         aria-label={alt}
-        style={{
-          aspectRatio: '21 / 9',
-          maxHeight: '11rem',
-          width: '100%',
-          borderRadius: '0.625rem',
-          padding: '0.875rem',
-          ...style,
-        }}
       >
         {img}
         {top ? <div className="art-top">{top}</div> : null}
         {code ? (
-          <div className="art-code" style={{ fontSize: '1.375rem' }}>
+          <div className="art-code">
             {code}
           </div>
         ) : null}
@@ -101,15 +84,9 @@ export function CoverArt({
 
   return (
     <div
-      className={showImg ? 'thumb' : `thumb ${art}`}
+      className={[showImg ? 'thumb is-photo' : `thumb ${art}`, className].filter(Boolean).join(' ')}
       role="img"
       aria-label={alt}
-      style={{
-        position: 'relative',
-        overflow: 'hidden',
-        ...(showImg ? { background: 'var(--surface-3)' } : null),
-        ...style,
-      }}
     >
       {img}
       {!showImg && code ? <span className="art-code">{code}</span> : null}

@@ -80,8 +80,8 @@ function SkeletonGrid({ view }: { view: Exclude<ViewMode, 'table'> }) {
         <div key={i} className="card">
           <Skeleton className={poster ? 'u-w-full poster' : 'u-w-full backdrop'} />
           <div className="card-body">
-            <Skeleton style={{ width: '88%', height: '0.875rem' }} />
-            <Skeleton className="u-mt-1" style={{ width: '56%', height: '0.75rem' }} />
+            <Skeleton size="sm" width="88" />
+            <Skeleton size="xs" width="55" className="u-mt-1" />
           </div>
         </div>
       ))}
@@ -263,7 +263,7 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
     const sizeText = item.file_size ? formatBytes(item.file_size) : '';
     return (
       <button key={item.id} type="button" className="card" onClick={() => setDrawerItem(item)} title={title}>
-        <MediaCover item={item} variant="poster" bust={coverBusts[item.id]} codeSize="1.0625rem">
+        <MediaCover item={item} variant="poster" bust={coverBusts[item.id]} codeSize="sm">
           <div className="art-top">
             <span className="chip-on-art">{item.jav_provider || (item.media_type === 'jav' ? '日区' : '国产')}</span>
             {item.quality_tier || item.jav_suffix || extra ? (
@@ -294,7 +294,7 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
     const sizeText = item.file_size ? formatBytes(item.file_size) : '';
     return (
       <button key={item.id} type="button" className="card" onClick={() => setDrawerItem(item)} title={title}>
-        <MediaCover item={item} variant="backdrop" bust={coverBusts[item.id]} codeSize="1.25rem">
+        <MediaCover item={item} variant="backdrop" bust={coverBusts[item.id]} codeSize="md">
           <div className="art-top">
             <span className="chip-on-art">
               {item.media_type === 'jav' ? '日区' : '国产'}{item.jav_provider ? ` · ${item.jav_provider}` : ''}
@@ -384,7 +384,7 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
     body = view === 'table'
       ? (
         <div className="panel-body" data-testid="library-loading">
-          {[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="u-w-full" style={{ height: '2.25rem' }} />)}
+          {[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} size="row" width="full" />)}
         </div>
       )
       : <SkeletonGrid view={view} />;
