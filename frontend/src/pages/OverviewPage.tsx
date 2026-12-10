@@ -472,7 +472,7 @@ export function OverviewPage({
 
   const openReview = (id: number) => {
     if (onOpenReview) onOpenReview(id);
-    else onNavigate('inbox-queue');
+    else onNavigate('inbox', 'queue');
   };
 
   if (!data && !loadFailed) {
@@ -569,7 +569,7 @@ export function OverviewPage({
                     <button
                       type="button"
                       className="text-button"
-                      onClick={() => onNavigate('set-storage')}
+                      onClick={() => onNavigate('settings', 'storage')}
                     >
                       前往设置
                     </button>
@@ -727,7 +727,7 @@ export function OverviewPage({
                 <button
                   type="button"
                   className="text-button"
-                  onClick={() => onNavigate('inbox-queue')}
+                  onClick={() => onNavigate('inbox', 'queue')}
                   style={{ fontSize: '0.8125rem' }}
                 >
                   去处理 <ArrowRight size={13} aria-hidden="true" />
@@ -747,7 +747,7 @@ export function OverviewPage({
                   <button
                     type="button"
                     className="text-button"
-                    onClick={() => onNavigate('gov-duplicates')}
+                    onClick={() => onNavigate('governance', 'duplicates')}
                     style={{ fontSize: '0.8125rem' }}
                   >
                     重复检测 <ArrowRight size={13} aria-hidden="true" />
@@ -762,7 +762,7 @@ export function OverviewPage({
                   <button
                     type="button"
                     className="text-button"
-                    onClick={() => onNavigate('gov-deadlinks')}
+                    onClick={() => onNavigate('governance', 'deadlinks')}
                     style={{ fontSize: '0.8125rem' }}
                   >
                     死链巡检 <ArrowRight size={13} aria-hidden="true" />
@@ -777,7 +777,7 @@ export function OverviewPage({
                   <button
                     type="button"
                     className="text-button"
-                    onClick={() => onNavigate('gov-emby')}
+                    onClick={() => onNavigate('governance', 'emby')}
                     style={{ fontSize: '0.8125rem' }}
                   >
                     入库验收 <ArrowRight size={13} aria-hidden="true" />
@@ -792,7 +792,7 @@ export function OverviewPage({
                   <button
                     type="button"
                     className="text-button"
-                    onClick={() => onNavigate('rules-learn')}
+                    onClick={() => onNavigate('inbox', 'learn')}
                     style={{ fontSize: '0.8125rem' }}
                   >
                     审核词条 <ArrowRight size={13} aria-hidden="true" />
@@ -809,26 +809,26 @@ export function OverviewPage({
         <div className="matrix-grid">
           {(
             [
-              { route: 'gov-duplicates', title: '重复检测', desc: dupCount > 0 ? `${dupCount} 组待处置` : '本地指纹零云端扫描' },
-              { route: 'gov-rewash', title: '存量库回洗', desc: '干跑预览重命名与 STRM 同步' },
-              { route: 'gov-deadlinks', title: '死链巡检', desc: deadlinkCount > 0 ? `${deadlinkCount} 条待清理` : '游标轮转限速检测' },
-              { route: 'gov-emby', title: 'Emby 入库验收', desc: embyPendingCount > 0 ? `${embyPendingCount} 条待同步` : '定点刷新与可见性复核' },
-              { route: 'rules-replay', title: '规则回放验证', desc: '词表修改前离线对比 100/500 条' },
-              { route: 'rules-learn', title: '修正学习建议', desc: learnCount > 0 ? `${learnCount} 条待审核` : '自动沉淀手动改名特征词' },
-              { route: 'rules-aliases', title: '别名映射库', desc: '统一同物异名与厂牌规范名' },
-              { route: 'inbox-blacklist', title: '来源黑名单', desc: '域名 / 发布组拦截策略管理' },
-              { route: 'ops-runs', title: '运行记录与回滚', desc: '审计流水与保留文件有限回滚' },
-              { route: 'ops-backup', title: '备份与配置迁移', desc: 'SQLite 一致性快照与 JSON 迁移' },
-              { route: 'set-notify', title: '推送与 TG 交互', desc: 'Telegram / Bark / Webhook 通知' },
-              { route: 'set-emby', title: 'Emby 联动设置', desc: '路径映射与刷新延迟配置' },
+              { page: 'governance', tab: 'duplicates', title: '重复检测', desc: dupCount > 0 ? `${dupCount} 组待处置` : '本地指纹零云端扫描' },
+              { page: 'governance', tab: 'rewash', title: '存量库回洗', desc: '干跑预览重命名与 STRM 同步' },
+              { page: 'governance', tab: 'deadlinks', title: '死链巡检', desc: deadlinkCount > 0 ? `${deadlinkCount} 条待清理` : '游标轮转限速检测' },
+              { page: 'governance', tab: 'emby', title: 'Emby 入库验收', desc: embyPendingCount > 0 ? `${embyPendingCount} 条待同步` : '定点刷新与可见性复核' },
+              { page: 'lab', tab: 'replay', title: '规则回放验证', desc: '词表修改前离线对比 100/500 条' },
+              { page: 'inbox', tab: 'learn', title: '修正学习建议', desc: learnCount > 0 ? `${learnCount} 条待审核` : '自动沉淀手动改名特征词' },
+              { page: 'lab', tab: 'aliases', title: '别名映射库', desc: '统一同物异名与厂牌规范名' },
+              { page: 'inbox', tab: 'blacklist', title: '来源黑名单', desc: '域名 / 发布组拦截策略管理' },
+              { page: 'ops', tab: 'runs', title: '运行记录与回滚', desc: '审计流水与保留文件有限回滚' },
+              { page: 'ops', tab: 'backup', title: '备份与配置迁移', desc: 'SQLite 一致性快照与 JSON 迁移' },
+              { page: 'settings', tab: 'notify', title: '推送与 TG 交互', desc: 'Telegram / Bark / Webhook 通知' },
+              { page: 'settings', tab: 'emby', title: 'Emby 联动设置', desc: '路径映射与刷新延迟配置' },
             ] as const
           ).map((item) => (
             <button
-              key={item.route}
+              key={`${item.page}:${item.tab}`}
               type="button"
               className="kv"
               style={{ textAlign: 'left', cursor: 'pointer' }}
-              onClick={() => onNavigate(item.route)}
+              onClick={() => onNavigate(item.page, item.tab)}
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
                 <span className="t-item">{item.title}</span>
@@ -846,7 +846,7 @@ export function OverviewPage({
             title="需要你处理"
             badge={<Badge variant="warn" className="tnum">{pendingItems.length}</Badge>}
             actions={
-              <Button size="sm" variant="ghost" onClick={() => onNavigate('inbox-queue')}>
+              <Button size="sm" variant="ghost" onClick={() => onNavigate('inbox', 'queue')}>
                 全部 →
               </Button>
             }
@@ -934,7 +934,7 @@ export function OverviewPage({
             ) : inboxState === 'unconfigured' ? (
               <EmptyLine>
                 尚未配置收件箱路径 ·{' '}
-                <button type="button" className="text-button" onClick={() => onNavigate('set-storage')}>
+                <button type="button" className="text-button" onClick={() => onNavigate('settings', 'storage')}>
                   前往设置
                 </button>
               </EmptyLine>
@@ -1044,7 +1044,7 @@ export function OverviewPage({
             title="实时日志"
             badge={<StatusDot tone={sseConnected ? 'ok' : 'warn'} live={sseConnected && isRunning} />}
             actions={
-              <Button size="sm" variant="ghost" onClick={() => onNavigate('ops-logs')}>
+              <Button size="sm" variant="ghost" onClick={() => onNavigate('ops', 'logs')}>
                 完整日志 →
               </Button>
             }

@@ -5,7 +5,11 @@ import { Button, EmptyState, PageHeader, Panel, Skeleton } from '../../component
 import { api } from '../../lib/api';
 import type { BlockedSourcePolicy, PublicAppConfig } from '../../types/api';
 
-export function BlacklistView() {
+export interface BlacklistViewProps {
+  embedded?: boolean;
+}
+
+export function BlacklistView({ embedded = false }: BlacklistViewProps = {}) {
   const toast = useToast();
   const [loading, setLoading] = useState(true);
   const [config, setConfig] = useState<PublicAppConfig | null>(null);
@@ -97,10 +101,12 @@ export function BlacklistView() {
 
   return (
     <div className="stack" data-testid="blacklist-page">
-      <PageHeader
-        title="来源黑名单"
-        meta={`${blockedSources.length} 条生效规则`}
-      />
+      {!embedded ? (
+        <PageHeader
+          title="来源黑名单"
+          meta={`${blockedSources.length} 条生效规则`}
+        />
+      ) : null}
 
       {loading ? (
         <Panel>
@@ -119,6 +125,11 @@ export function BlacklistView() {
       ) : (
         <Panel
           title="拦截规则与命中策略"
+          badge={
+            embedded ? (
+              <span className="badge tnum">{blockedSources.length} 条生效规则</span>
+            ) : undefined
+          }
           actions={
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
               <span className="t-meta">命中策略</span>

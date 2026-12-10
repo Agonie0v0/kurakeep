@@ -3,13 +3,14 @@ import { Archive, RotateCcw, Save } from 'lucide-react';
 import { DirPickerDialog } from '../components/DirPickerDialog';
 import { useToast } from '../components/Toast';
 import { UpdateSettings } from '../components/UpdateSettings';
-import { Button, PageHeader, Panel, Skeleton } from '../components/ui';
+import { Button, PageHeader, Panel, SectionTabs, Skeleton } from '../components/ui';
 import { api } from '../lib/api';
 import type { AppearanceController } from '../lib/theme';
 import type {
   AppConfigPatch,
   NavPage,
   PublicAppConfig,
+  SettingsTabId,
   SystemStatus,
   SystemVersionInfo,
   UpdateCheckResponse,
@@ -43,13 +44,7 @@ import { ScrapeSection } from './settings/ScrapeSection';
 import { SecuritySection } from './settings/SecuritySection';
 import { StorageSection, type RouteFieldKey } from './settings/StorageSection';
 
-export type SettingsSubRoute =
-  | 'storage'
-  | 'engine'
-  | 'media'
-  | 'notify'
-  | 'emby'
-  | 'system';
+export type SettingsSubRoute = SettingsTabId;
 
 /** 兼容旧版 SettingsTab 导出 */
 export type SettingsTab =
@@ -123,8 +118,14 @@ function mapTabToSubRoute(tab?: SettingsTab): SettingsSubRoute {
 }
 
 export interface SettingsPageProps {
+  activeTab?: SettingsTabId;
   subRoute?: SettingsSubRoute;
   initialTab?: SettingsTab;
+  onTabChange?: (tab: SettingsTabId) => void;
+  counts?: {
+    hasUpdate?: boolean;
+    hasCredentialAlert?: boolean;
+  };
   appearance: AppearanceController;
   status: SystemStatus | null;
   versionInfo: SystemVersionInfo | null;
@@ -170,8 +171,11 @@ function serializeSnapshot(
 }
 
 export function SettingsPage({
+  activeTab,
   subRoute,
   initialTab,
+  onTabChange,
+  counts,
   appearance,
   status,
   versionInfo,
@@ -186,7 +190,23 @@ export function SettingsPage({
   defaultCredentials = false,
 }: SettingsPageProps) {
   const toast = useToast();
-  const activeRoute: SettingsSubRoute = subRoute ?? mapTabToSubRoute(initialTab);
+  const [localRoute, setLocalRoute] = useState<SettingsSubRoute>(
+    () => activeTab ?? subRoute ?? mapTabToSubRoute(initialTab),
+  );
+  const activeRoute: SettingsSubRoute =
+    activeTab ?? subRoute ?? localRoute;
+
+  useEffect(() => {
+    if (activeTab) setLocalRoute(activeTab);
+    else if (subRoute) setLocalRoute(subRoute);
+    else if (initialTab) setLocalRoute(mapTabToSubRoute(initialTab));
+  }, [activeTab, subRoute, initialTab]);
+
+  const handleTabChange = (next: SettingsTabId) => {
+    setLocalRoute(next);
+    if (onTabChange) onTabChange(next);
+    else onNavigate?.('settings', next);
+  };
 
   const [config, setConfig] = useState<PublicAppConfig | null>(null);
   const [baselineConfig, setBaselineConfig] = useState<PublicAppConfig | null>(
@@ -408,7 +428,7 @@ export function SettingsPage({
                   onNavigate ? (
                     <Button
                       size="sm"
-                      onClick={() => onNavigate('ops-backup')}
+                      onClick={() => onNavigate('ops', 'backup')}
                     >
                       <Archive size={13} aria-hidden="true" />
                       备份与配置迁移 →
@@ -575,6 +595,14 @@ export function SettingsPage({
     }
   };
 
+  const showSystemDot = Boolean(
+    counts?.hasUpdate ||
+      counts?.hasCredentialAlert ||
+      updateCheck?.update_available ||
+      defaultCredentials ||
+      defaultPassword,
+  );
+
   return (
     <div
       className="stack settings-single"
@@ -582,7 +610,7 @@ export function SettingsPage({
       style={isDirty ? { paddingBottom: '4.75rem' } : undefined}
     >
       <PageHeader
-        title={meta.title}
+        title="设置"
         meta={meta.subtitle}
         actions={
           meta.savesConfig ? (
@@ -598,6 +626,26 @@ export function SettingsPage({
             </Button>
           ) : undefined
         }
+      />
+
+      <SectionTabs<SettingsTabId>
+        id="settings"
+        label="系统设置标签"
+        active={activeRoute}
+        onChange={handleTabChange}
+        tabs={[
+          { id: 'storage', label: '存储与刮削源' },
+          { id: 'engine', label: '风控与退避' },
+          { id: 'media', label: '封面 · NFO · 防假片' },
+          { id: 'notify', label: '推送与 TG' },
+          { id: 'emby', label: 'Emby 联动' },
+          {
+            id: 'system',
+            label: '安全 · 外观 · 更新',
+            dot: showSystemDot,
+            dotTone: 'warn',
+          },
+        ]}
       />
 
       {renderSection()}

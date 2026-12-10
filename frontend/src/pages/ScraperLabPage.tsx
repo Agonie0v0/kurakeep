@@ -1,29 +1,32 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Loader2, Search, Settings2 } from 'lucide-react';
 import { useToast } from '../components/Toast';
-import { ArtCover, PageHeader, Panel, Segmented } from '../components/ui';
+import { ArtCover, PageHeader, Panel, SectionTabs } from '../components/ui';
 import { ApiError, api, buildMetaTubeImageUrl } from '../lib/api';
 import type {
+  LabTabId,
   MetaTubeMovieResponse,
   MovieSearchResult,
   NavPage,
 } from '../types/api';
-import { NamingRulesTab } from './sandbox/NamingRulesTab';
+import { RulesPage } from './RulesPage';
 import { SandboxTestTab } from './sandbox/SandboxTestTab';
 
-export type ScraperLabSubRoute = 'search' | 'sandbox';
-export type ScraperLabTab = 'search' | 'sandbox' | 'rules';
+export type ScraperLabSubRoute = LabTabId;
+export type ScraperLabTab = LabTabId | 'rules';
 
 export interface ScraperLabPageProps {
+  activeTab?: LabTabId;
   subRoute?: ScraperLabSubRoute;
   initialTab?: ScraperLabTab;
+  onTabChange?: (tab: LabTabId) => void;
   onNavigate?: (page: NavPage, subTab?: string) => void;
 }
 
-const LAB_OPTIONS = [
-  { value: 'search', label: 'MetaTube 搜索' },
-  { value: 'sandbox', label: '文件名沙盒' },
-] as const satisfies readonly { value: ScraperLabSubRoute; label: string }[];
+function normalizeLabTab(tab?: ScraperLabTab): LabTabId {
+  if (tab === 'rules') return 'words';
+  return tab ?? 'search';
+}
 
 const QUICK_CODES = ['SSIS-816', 'IPZZ-526', 'JUR-107', '200GANA-2890'] as const;
 
@@ -112,7 +115,7 @@ function Hint({
   );
 }
 
-function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage) => void }) {
+function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: string) => void }) {
   const toast = useToast();
   const [query, setQuery] = useState('SSIS-816');
   const [searching, setSearching] = useState(false);
@@ -241,8 +244,8 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage) => void }) {
                   type="button"
                   className="btn btn-sm"
                   onClick={() => {
-                    if (onNavigate) onNavigate('set-storage');
-                    else window.location.hash = '#/set-storage';
+                    if (onNavigate) onNavigate('settings', 'storage');
+                    else window.location.hash = '#/settings?tab=storage';
                   }}
                 >
                   <Settings2 size={13} aria-hidden="true" />
@@ -414,46 +417,55 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage) => void }) {
 }
 
 export function ScraperLabPage({
+  activeTab,
   subRoute,
   initialTab = 'search',
+  onTabChange,
   onNavigate,
 }: ScraperLabPageProps) {
-  const [tab, setTab] = useState<ScraperLabTab>(subRoute ?? initialTab);
+  const [localTab, setLocalTab] = useState<LabTabId>(() =>
+    normalizeLabTab(activeTab ?? subRoute ?? initialTab),
+  );
+  const currentTab: LabTabId = activeTab ?? subRoute ?? localTab;
 
   useEffect(() => {
-    setTab(subRoute ?? initialTab);
-  }, [subRoute, initialTab]);
+    setLocalTab(normalizeLabTab(activeTab ?? subRoute ?? initialTab));
+  }, [activeTab, subRoute, initialTab]);
 
-  const handleChangeTab = (next: ScraperLabSubRoute) => {
-    setTab(next);
-    onNavigate?.(next === 'sandbox' ? 'lab-sandbox' : 'lab-search');
+  const handleChangeTab = (next: LabTabId) => {
+    setLocalTab(next);
+    if (onTabChange) onTabChange(next);
+    else onNavigate?.('lab', next);
   };
-
-  const title =
-    tab === 'sandbox'
-      ? '文件名沙盒'
-      : tab === 'rules'
-        ? '模板与三词表'
-        : 'MetaTube 搜索';
 
   return (
     <div className="stack" data-testid="sandbox-page">
       <PageHeader
-        title={title}
-        actions={
-          tab !== 'rules' ? (
-            <Segmented<ScraperLabSubRoute>
-              ariaLabel="刮削实验室视图"
-              value={tab === 'sandbox' ? 'sandbox' : 'search'}
-              options={LAB_OPTIONS}
-              onChange={handleChangeTab}
-            />
-          ) : undefined
-        }
+        title="刮削实验室"
+        meta="MetaTube 直搜、文件名分流沙盒、命名模板与规则回放"
       />
-      {tab === 'search' ? <SearchTab onNavigate={onNavigate} /> : null}
-      {tab === 'sandbox' ? <SandboxTestTab /> : null}
-      {tab === 'rules' ? <NamingRulesTab onNavigate={onNavigate} /> : null}
+      <SectionTabs<LabTabId>
+        id="lab"
+        label="刮削实验室标签"
+        active={currentTab}
+        onChange={handleChangeTab}
+        tabs={[
+          { id: 'search', label: 'MetaTube 搜索' },
+          { id: 'sandbox', label: '文件名沙盒' },
+          { id: 'words', label: '模板与词表' },
+          { id: 'replay', label: '规则回放' },
+          { id: 'aliases', label: '别名映射' },
+        ]}
+      />
+      {currentTab === 'search' ? <SearchTab onNavigate={onNavigate} /> : null}
+      {currentTab === 'sandbox' ? <SandboxTestTab /> : null}
+      {currentTab === 'words' || currentTab === 'replay' || currentTab === 'aliases' ? (
+        <RulesPage
+          subRoute={currentTab}
+          embedded
+          onNavigate={onNavigate}
+        />
+      ) : null}
     </div>
   );
 }

@@ -1,12 +1,13 @@
 import type {
   InboxChildItem,
   InboxEntry,
+  InboxTabId,
   InboxTargetItem,
   ReviewItem,
 } from '../../types/api';
 
 export type InboxTab = 'browse' | 'queue';
-export type InboxSubRoute = 'browse' | 'queue' | 'blacklist';
+export type InboxSubRoute = InboxTabId;
 export type RouteFilter = 'all' | 'mixed' | 'jav' | 'cn';
 export type TypeFilter = 'all' | 'jav' | 'cn';
 export type QueueStatusFilter = 'pending' | 'approved' | 'dismissed' | 'all';

@@ -1,389 +1,399 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
-  ChevronRight,
   Clapperboard,
   FlaskConical,
   FolderOpen,
   Inbox,
   LayoutDashboard,
   MoreHorizontal,
-  PenLine,
   Settings,
   ShieldCheck,
   X,
   type LucideIcon,
 } from 'lucide-react';
-import type { CanonicalNavPage, NavPage } from '../types/api';
+import type {
+  CanonicalNavPage,
+  GovernanceTabId,
+  InboxTabId,
+  LabTabId,
+  NavPage,
+  NavSubTab,
+  OpsTabId,
+  SettingsTabId,
+} from '../types/api';
 
-export type NavModuleId =
-  | 'overview'
-  | 'inbox-group'
-  | 'library'
-  | 'gov-group'
-  | 'explorer'
-  | 'rules-group'
-  | 'lab-group'
-  | 'ops-group'
-  | 'settings-group';
-
-export type NavExpandMode = 'all' | 'accordion';
-
-export interface NavChildDef {
-  id: CanonicalNavPage;
-  name: string;
+export interface NavTabDef<T extends NavSubTab = NavSubTab> {
+  id: T;
+  label: string;
   keywords?: string;
 }
 
-export interface NavModuleDef {
-  id: NavModuleId;
-  /** 无 children 时直接作为路由 id */
-  routeId?: CanonicalNavPage;
+export interface NavSectionDef {
+  id: CanonicalNavPage;
   name: string;
   icon: LucideIcon;
   keywords?: string;
-  children?: readonly NavChildDef[];
+  defaultTab?: NavSubTab;
+  tabs?: readonly NavTabDef[];
 }
 
-export interface NavGroupDef {
-  label: string;
-  modules: readonly NavModuleDef[];
-}
-
-/** 4 组 · 9 一级模块 · 23 二级子菜单（共 26 叶子入口） */
-export const NAV_TREE: readonly NavGroupDef[] = [
+/** 8 个扁平一级导航板块（多子页板块内部通过 SectionTabs 切换） */
+export const NAV_SECTIONS: readonly NavSectionDef[] = [
   {
-    label: '日常入库',
-    modules: [
+    id: 'overview',
+    name: '概览',
+    icon: LayoutDashboard,
+    keywords: '仪表盘 总览 趋势 引擎 快捷入口',
+  },
+  {
+    id: 'inbox',
+    name: '待整理',
+    icon: Inbox,
+    keywords: '入库 工作台 待整理 待确认 审核 学习 黑名单',
+    defaultTab: 'browse',
+    tabs: [
       {
-        id: 'overview',
-        routeId: 'overview',
-        name: '概览总台',
-        icon: LayoutDashboard,
-        keywords: '仪表盘 总览 趋势 引擎 快捷入口',
+        id: 'browse',
+        label: '收件箱',
+        keywords: '待整理 扫描 预览 mixed jav cn',
       },
       {
-        id: 'inbox-group',
-        name: '入库工作台',
-        icon: Inbox,
-        children: [
-          {
-            id: 'inbox-browse',
-            name: '收件箱浏览',
-            keywords: '待整理 扫描 预览 mixed jav cn',
-          },
-          {
-            id: 'inbox-queue',
-            name: '待确认队列',
-            keywords: '核验 审核 手动标题 改名 批准 拉黑 workbench',
-          },
-          {
-            id: 'inbox-blacklist',
-            name: '来源黑名单',
-            keywords: '屏蔽 域名 发布组 拦截 blocked_sources',
-          },
-        ],
+        id: 'queue',
+        label: '待确认队列',
+        keywords: '核验 审核 手动标题 改名 批准 拉黑 workbench',
       },
       {
-        id: 'library',
-        routeId: 'library',
-        name: '影视媒体库',
-        icon: Clapperboard,
-        keywords: '已入库 海报墙 演员 画质 4K 1080p 历史 history',
+        id: 'learn',
+        label: '学习建议',
+        keywords: '修正 学习 候选 采纳 词表建议 learn',
+      },
+      {
+        id: 'blacklist',
+        label: '来源黑名单',
+        keywords: '屏蔽 域名 发布组 拦截 blocked_sources',
       },
     ],
   },
   {
-    label: '资产治理',
-    modules: [
+    id: 'library',
+    name: '媒体库',
+    icon: Clapperboard,
+    keywords: '影视媒体库 已入库 海报墙 演员 画质 4K 1080p 历史 history',
+  },
+  {
+    id: 'governance',
+    name: '治理',
+    icon: ShieldCheck,
+    keywords: '资产治理 查重 回洗 死链 emby',
+    defaultTab: 'duplicates',
+    tabs: [
       {
-        id: 'gov-group',
-        name: '媒体库治理',
-        icon: ShieldCheck,
-        children: [
-          {
-            id: 'gov-duplicates',
-            name: '重复检测',
-            keywords: '查重 重复文件 去重 指纹 duplicates',
-          },
-          {
-            id: 'gov-rewash',
-            name: '存量库回洗',
-            keywords: '重新清洗 批量重命名 存量 rewash',
-          },
-          {
-            id: 'gov-deadlinks',
-            name: '死链巡检',
-            keywords: '失效 链接 strm 巡检 deadlinks',
-          },
-          {
-            id: 'gov-emby',
-            name: 'Emby 入库验收',
-            keywords: 'emby 同步 验收 定点刷新 可见性',
-          },
-        ],
+        id: 'duplicates',
+        label: '重复检测',
+        keywords: '查重 重复文件 去重 指纹 duplicates',
       },
       {
-        id: 'explorer',
-        routeId: 'explorer',
-        name: '云盘浏览器',
-        icon: FolderOpen,
-        keywords: '文件浏览 目录 CD2 115 垃圾清理',
+        id: 'rewash',
+        label: '存量库回洗',
+        keywords: '重新清洗 批量重命名 存量 rewash',
+      },
+      {
+        id: 'deadlinks',
+        label: '死链巡检',
+        keywords: '失效 链接 strm 巡检 deadlinks',
+      },
+      {
+        id: 'emby',
+        label: 'Emby 入库验收',
+        keywords: 'emby 同步 验收 定点刷新 可见性',
       },
     ],
   },
   {
-    label: '智能与规则',
-    modules: [
+    id: 'explorer',
+    name: '云盘浏览器',
+    icon: FolderOpen,
+    keywords: '文件浏览 目录 CD2 115 垃圾清理',
+  },
+  {
+    id: 'lab',
+    name: '刮削实验室',
+    icon: FlaskConical,
+    keywords: '实验室 metatube 沙盒 规则 模板 词表 回放 别名',
+    defaultTab: 'search',
+    tabs: [
       {
-        id: 'rules-group',
-        name: '清洗与学习',
-        icon: PenLine,
-        children: [
-          {
-            id: 'rules-words',
-            name: '模板与三词表',
-            keywords: '命名模板 广告词 技术词 括号词 繁简 rules',
-          },
-          {
-            id: 'rules-replay',
-            name: '规则回放验证',
-            keywords: '回放 模拟 差异 diff replay',
-          },
-          {
-            id: 'rules-learn',
-            name: '修正学习建议',
-            keywords: '学习 候选 采纳 词表建议 learn',
-          },
-          {
-            id: 'rules-aliases',
-            name: '别名映射库',
-            keywords: '别名 规范名 映射 aliases',
-          },
-        ],
+        id: 'search',
+        label: 'MetaTube 搜索',
+        keywords: '番号直搜 刮削源 FANZA JAVBUS JAVDB',
       },
       {
-        id: 'lab-group',
-        name: '刮削实验室',
-        icon: FlaskConical,
-        children: [
-          {
-            id: 'lab-search',
-            name: 'MetaTube 搜索',
-            keywords: '番号直搜 刮削源 FANZA JAVBUS JAVDB',
-          },
-          {
-            id: 'lab-sandbox',
-            name: '文件名沙盒',
-            keywords: '沙盒 批量测试 分流 洗名 sandbox',
-          },
-        ],
+        id: 'sandbox',
+        label: '文件名沙盒',
+        keywords: '沙盒 批量测试 分流 洗名 sandbox',
+      },
+      {
+        id: 'words',
+        label: '模板与词表',
+        keywords: '命名模板 广告词 技术词 括号词 繁简 rules',
+      },
+      {
+        id: 'replay',
+        label: '规则回放',
+        keywords: '回放 模拟 差异 diff replay',
+      },
+      {
+        id: 'aliases',
+        label: '别名映射',
+        keywords: '别名 规范名 映射 aliases',
       },
     ],
   },
   {
-    label: '运维与系统',
-    modules: [
+    id: 'ops',
+    name: '日志与体检',
+    icon: Activity,
+    keywords: '运维 日志 运行记录 回滚 体检 备份 配置迁移',
+    defaultTab: 'logs',
+    tabs: [
       {
-        id: 'ops-group',
-        name: '运行与运维',
-        icon: Activity,
-        children: [
-          {
-            id: 'ops-runs',
-            name: '运行记录与回滚',
-            keywords: '批次 任务 审计 有限回滚 rollback runs',
-          },
-          {
-            id: 'ops-logs',
-            name: '实时日志流',
-            keywords: '日志 SSE 排查 logs',
-          },
-          {
-            id: 'ops-health',
-            name: '系统体检',
-            keywords: '诊断 连通性 FFmpeg MetaTube 通知 Emby health',
-          },
-          {
-            id: 'ops-backup',
-            name: '备份与配置迁移',
-            keywords: 'SQLite 快照 恢复 导出 导入 JSON backup',
-          },
-        ],
+        id: 'logs',
+        label: '实时日志',
+        keywords: '日志 SSE 排查 logs',
       },
       {
-        id: 'settings-group',
-        name: '系统设置',
-        icon: Settings,
-        children: [
-          {
-            id: 'set-storage',
-            name: '存储与刮削源',
-            keywords: 'CD2 115 收件箱 路径 MetaTube 优先级',
-          },
-          {
-            id: 'set-engine',
-            name: '风控与退避',
-            keywords: '干跑 调度 退避 限流 黑名单策略 死链定时',
-          },
-          {
-            id: 'set-media',
-            name: '封面 · NFO · 防假片',
-            keywords: '抽帧 fanart movie.nfo 假片检测 AI',
-          },
-          {
-            id: 'set-notify',
-            name: '推送与 TG 交互',
-            keywords: '通知 Telegram Bark Webhook 长轮询',
-          },
-          {
-            id: 'set-emby',
-            name: 'Emby 联动',
-            keywords: 'emby 路径映射 API 刷新延迟',
-          },
-          {
-            id: 'set-system',
-            name: '安全 · 外观 · 更新',
-            keywords: '账号 用户名 密码 主题 琉璃 浅色 暗夜 Docker 自更新',
-          },
-        ],
+        id: 'runs',
+        label: '运行记录与回滚',
+        keywords: '批次 任务 审计 有限回滚 rollback runs',
+      },
+      {
+        id: 'health',
+        label: '系统体检',
+        keywords: '诊断 连通性 FFmpeg MetaTube 通知 Emby health',
+      },
+      {
+        id: 'backup',
+        label: '备份与配置迁移',
+        keywords: 'SQLite 快照 恢复 导出 导入 JSON backup',
+      },
+    ],
+  },
+  {
+    id: 'settings',
+    name: '设置',
+    icon: Settings,
+    keywords: '系统设置 存储 风控 封面 推送 emby 安全 外观 更新',
+    defaultTab: 'storage',
+    tabs: [
+      {
+        id: 'storage',
+        label: '存储与刮削源',
+        keywords: 'CD2 115 收件箱 路径 MetaTube 优先级',
+      },
+      {
+        id: 'engine',
+        label: '风控与退避',
+        keywords: '干跑 调度 退避 限流 黑名单策略 死链定时',
+      },
+      {
+        id: 'media',
+        label: '封面 · NFO · 防假片',
+        keywords: '抽帧 fanart movie.nfo 假片检测 AI',
+      },
+      {
+        id: 'notify',
+        label: '推送与 TG',
+        keywords: '通知 Telegram Bark Webhook 长轮询',
+      },
+      {
+        id: 'emby',
+        label: 'Emby 联动',
+        keywords: 'emby 路径映射 API 刷新延迟',
+      },
+      {
+        id: 'system',
+        label: '安全 · 外观 · 更新',
+        keywords: '账号 用户名 密码 主题 琉璃 浅色 暗夜 Docker 自更新',
       },
     ],
   },
 ];
 
-export interface RouteMeta {
-  id: CanonicalNavPage;
-  group: string;
-  moduleId: NavModuleId;
-  moduleName: string;
-  childName: string;
-  keywords: string;
+export const SECTION_META: Record<CanonicalNavPage, NavSectionDef> =
+  Object.fromEntries(NAV_SECTIONS.map((sec) => [sec.id, sec])) as Record<
+    CanonicalNavPage,
+    NavSectionDef
+  >;
+
+export const VALID_SECTIONS = new Set<CanonicalNavPage>(
+  NAV_SECTIONS.map((s) => s.id),
+);
+
+export interface ResolvedNavRoute {
+  page: CanonicalNavPage;
+  tab?: NavSubTab;
 }
 
-const routeMetaEntries: Array<[CanonicalNavPage, RouteMeta]> = [];
-for (const group of NAV_TREE) {
-  for (const mod of group.modules) {
-    if (mod.children && mod.children.length > 0) {
-      for (const ch of mod.children) {
-        routeMetaEntries.push([
-          ch.id,
-          {
-            id: ch.id,
-            group: group.label,
-            moduleId: mod.id,
-            moduleName: mod.name,
-            childName: ch.name,
-            keywords: ch.keywords ?? '',
-          },
-        ]);
+const INBOX_TABS = new Set<InboxTabId>(['browse', 'queue', 'learn', 'blacklist']);
+const GOV_TABS = new Set<GovernanceTabId>(['duplicates', 'rewash', 'deadlinks', 'emby']);
+const LAB_TABS = new Set<LabTabId>(['search', 'sandbox', 'words', 'replay', 'aliases']);
+const OPS_TABS = new Set<OpsTabId>(['logs', 'runs', 'health', 'backup']);
+const SETTINGS_TABS = new Set<SettingsTabId>([
+  'storage',
+  'engine',
+  'media',
+  'notify',
+  'emby',
+  'system',
+]);
+
+function normalizeSectionTab(
+  page: CanonicalNavPage,
+  rawTab?: string,
+): NavSubTab | undefined {
+  const tab = (rawTab || '').trim().toLowerCase();
+  switch (page) {
+    case 'inbox':
+      return INBOX_TABS.has(tab as InboxTabId) ? (tab as InboxTabId) : 'browse';
+    case 'governance':
+      return GOV_TABS.has(tab as GovernanceTabId)
+        ? (tab as GovernanceTabId)
+        : 'duplicates';
+    case 'lab':
+      if (tab === 'rules') return 'words';
+      return LAB_TABS.has(tab as LabTabId) ? (tab as LabTabId) : 'search';
+    case 'ops':
+      if (tab === 'live') return 'logs';
+      return OPS_TABS.has(tab as OpsTabId) ? (tab as OpsTabId) : 'logs';
+    case 'settings':
+      if (tab === 'metatube') return 'storage';
+      if (tab === 'security' || tab === 'appearance' || tab === 'update') {
+        return 'system';
       }
-    } else if (mod.routeId) {
-      routeMetaEntries.push([
-        mod.routeId,
-        {
-          id: mod.routeId,
-          group: group.label,
-          moduleId: mod.id,
-          moduleName: mod.name,
-          childName: '',
-          keywords: mod.keywords ?? '',
-        },
-      ]);
-    }
+      return SETTINGS_TABS.has(tab as SettingsTabId)
+        ? (tab as SettingsTabId)
+        : 'storage';
+    default:
+      return undefined;
   }
 }
 
-export const ROUTE_META: Record<CanonicalNavPage, RouteMeta> = Object.fromEntries(
-  routeMetaEntries,
-) as Record<CanonicalNavPage, RouteMeta>;
+/** 将任意规范/旧版 NavPage (+ 可选 tab) 解析为 8 大板块 + 子页签 */
+export function resolveNavRoute(
+  page: NavPage | string,
+  subTab?: string,
+): ResolvedNavRoute {
+  const clean = (page || '').trim().toLowerCase();
+  const tab = (subTab || '').trim().toLowerCase();
 
-export const ALL_NAV_ROUTES: readonly RouteMeta[] = routeMetaEntries.map(
-  ([, meta]) => meta,
-);
-
-export const VALID_CANONICAL_PAGES = new Set<CanonicalNavPage>(
-  ALL_NAV_ROUTES.map((r) => r.id),
-);
-
-const COLLAPSIBLE_MODULE_IDS: readonly NavModuleId[] = [
-  'inbox-group',
-  'gov-group',
-  'rules-group',
-  'lab-group',
-  'ops-group',
-  'settings-group',
-];
-
-const EXPAND_MODE_KEY = 'kk_v1_nav_expand_mode';
-const EXPANDED_MAP_KEY = 'kk_v1_nav_expanded';
-
-function defaultExpandedMap(activeModule?: NavModuleId): Record<string, boolean> {
-  const isWide = typeof window === 'undefined' || window.innerWidth >= 1200;
-  const map: Record<string, boolean> = {};
-  for (const id of COLLAPSIBLE_MODULE_IDS) {
-    map[id] =
-      isWide ||
-      id === 'gov-group' ||
-      id === 'rules-group' ||
-      id === 'ops-group' ||
-      id === activeModule;
+  if (VALID_SECTIONS.has(clean as CanonicalNavPage)) {
+    const sec = clean as CanonicalNavPage;
+    return { page: sec, tab: normalizeSectionTab(sec, tab) };
   }
-  return map;
+
+  switch (clean) {
+    case 'history':
+      return { page: 'library' };
+    case 'inbox-browse':
+      return { page: 'inbox', tab: 'browse' };
+    case 'inbox-queue':
+    case 'workbench':
+      return { page: 'inbox', tab: 'queue' };
+    case 'inbox-blacklist':
+      return { page: 'inbox', tab: 'blacklist' };
+    case 'rules-learn':
+      return { page: 'inbox', tab: 'learn' };
+
+    case 'gov-duplicates':
+      return { page: 'governance', tab: 'duplicates' };
+    case 'gov-rewash':
+      return { page: 'governance', tab: 'rewash' };
+    case 'gov-deadlinks':
+      return { page: 'governance', tab: 'deadlinks' };
+    case 'gov-emby':
+      return { page: 'governance', tab: 'emby' };
+
+    case 'lab-search':
+    case 'metatube':
+      return { page: 'lab', tab: 'search' };
+    case 'lab-sandbox':
+    case 'sandbox':
+      return { page: 'lab', tab: 'sandbox' };
+    case 'rules-words':
+      return { page: 'lab', tab: 'words' };
+    case 'rules-replay':
+      return { page: 'lab', tab: 'replay' };
+    case 'rules-aliases':
+      return { page: 'lab', tab: 'aliases' };
+    case 'rules':
+      if (tab === 'learn') return { page: 'inbox', tab: 'learn' };
+      if (tab === 'replay') return { page: 'lab', tab: 'replay' };
+      if (tab === 'aliases') return { page: 'lab', tab: 'aliases' };
+      return { page: 'lab', tab: 'words' };
+
+    case 'ops-logs':
+      return { page: 'ops', tab: 'logs' };
+    case 'ops-runs':
+      return { page: 'ops', tab: 'runs' };
+    case 'ops-health':
+      return { page: 'ops', tab: 'health' };
+    case 'ops-backup':
+      return { page: 'ops', tab: 'backup' };
+    case 'logs':
+    case 'activity':
+      return { page: 'ops', tab: normalizeSectionTab('ops', tab) };
+    case 'tasks':
+      return {
+        page: 'ops',
+        tab: tab === 'live' || tab === 'logs' ? 'logs' : 'runs',
+      };
+
+    case 'set-storage':
+      return { page: 'settings', tab: 'storage' };
+    case 'set-engine':
+      return { page: 'settings', tab: 'engine' };
+    case 'set-media':
+      return { page: 'settings', tab: 'media' };
+    case 'set-notify':
+      return { page: 'settings', tab: 'notify' };
+    case 'set-emby':
+      return { page: 'settings', tab: 'emby' };
+    case 'set-system':
+      return { page: 'settings', tab: 'system' };
+
+    default:
+      return { page: 'overview' };
+  }
 }
 
-/** 将任意新/旧 NavPage (+ 可选旧 subTab) 归一到规范 v1.0.0 路由 */
 export function toCanonicalRoute(
   page: NavPage | string,
   subTab?: string,
 ): CanonicalNavPage {
-  const clean = (page || '').trim().toLowerCase();
-  if (VALID_CANONICAL_PAGES.has(clean as CanonicalNavPage)) {
-    return clean as CanonicalNavPage;
+  return resolveNavRoute(page, subTab).page;
+}
+
+export function formatNavHash(
+  page: CanonicalNavPage,
+  subTab?: NavSubTab,
+): string {
+  const sec = SECTION_META[page];
+  if (!sec?.tabs || !subTab || subTab === sec.defaultTab) {
+    return `#/${page}`;
   }
-  const tab = (subTab || '').trim().toLowerCase();
-  switch (clean) {
-    case 'history':
-      return 'library';
-    case 'workbench':
-      return 'inbox-queue';
-    case 'inbox':
-      if (tab === 'queue') return 'inbox-queue';
-      if (tab === 'blacklist') return 'inbox-blacklist';
-      return 'inbox-browse';
-    case 'sandbox':
-      return 'lab-sandbox';
-    case 'rules':
-      if (tab === 'replay') return 'rules-replay';
-      if (tab === 'learn') return 'rules-learn';
-      if (tab === 'aliases') return 'rules-aliases';
-      return 'rules-words';
-    case 'lab':
-      if (tab === 'sandbox') return 'lab-sandbox';
-      if (tab === 'rules') return 'rules-words';
-      return 'lab-search';
-    case 'logs':
-      return tab === 'runs' ? 'ops-runs' : 'ops-logs';
-    case 'tasks':
-      return tab === 'live' ? 'ops-logs' : 'ops-runs';
-    case 'activity':
-      if (tab === 'runs') return 'ops-runs';
-      if (tab === 'health') return 'ops-health';
-      if (tab === 'backup') return 'ops-backup';
-      return 'ops-logs';
-    case 'settings':
-      if (tab === 'engine') return 'set-engine';
-      if (tab === 'media') return 'set-media';
-      if (tab === 'notify') return 'set-notify';
-      if (tab === 'emby') return 'set-emby';
-      if (tab === 'security' || tab === 'appearance' || tab === 'update' || tab === 'system') {
-        return 'set-system';
-      }
-      return 'set-storage';
-    default:
-      return 'overview';
-  }
+  return `#/${page}?tab=${subTab}`;
+}
+
+export function getSectionTabLabel(
+  page: CanonicalNavPage,
+  subTab?: NavSubTab,
+): string | undefined {
+  const sec = SECTION_META[page];
+  if (!sec?.tabs || sec.tabs.length === 0) return undefined;
+  const resolved = subTab ?? sec.defaultTab;
+  return sec.tabs.find((t) => t.id === resolved)?.label ?? sec.tabs[0]?.label;
 }
 
 export interface NavigationBadges {
@@ -394,107 +404,14 @@ export interface NavigationBadges {
   learnCount?: number;
   hasUpdate?: boolean;
   hasSettingsAlert?: boolean;
+  hasOpsError?: boolean;
   isRunning?: boolean;
-}
-
-export function useNavExpansion(activeRoute: CanonicalNavPage) {
-  const activeModId = ROUTE_META[activeRoute]?.moduleId;
-
-  const [expandMode, setExpandModeState] = useState<NavExpandMode>(() => {
-    try {
-      const saved = window.localStorage.getItem(EXPAND_MODE_KEY);
-      if (saved === 'accordion' || saved === 'all') return saved;
-    } catch {
-      /* ignore storage errors */
-    }
-    return 'all';
-  });
-
-  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
-    try {
-      const raw = window.localStorage.getItem(EXPANDED_MAP_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, boolean>;
-        if (parsed && typeof parsed === 'object') {
-          return { ...defaultExpandedMap(activeModId), ...parsed, ...(activeModId ? { [activeModId]: true } : {}) };
-        }
-      }
-    } catch {
-      /* ignore storage errors */
-    }
-    return defaultExpandedMap(activeModId);
-  });
-
-  // 路由切换时，自动展开其所属一级模块（手风琴模式下收起其余）
-  useEffect(() => {
-    if (!activeModId || !COLLAPSIBLE_MODULE_IDS.includes(activeModId)) return;
-    setExpanded((prev) => {
-      let next: Record<string, boolean>;
-      if (expandMode === 'accordion') {
-        next = {};
-        for (const id of COLLAPSIBLE_MODULE_IDS) next[id] = id === activeModId;
-      } else {
-        if (prev[activeModId]) return prev;
-        next = { ...prev, [activeModId]: true };
-      }
-      try {
-        window.localStorage.setItem(EXPANDED_MAP_KEY, JSON.stringify(next));
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
-  }, [activeModId, expandMode]);
-
-  const setExpandMode = useCallback(
-    (mode: NavExpandMode) => {
-      setExpandModeState(mode);
-      const next: Record<string, boolean> = {};
-      for (const id of COLLAPSIBLE_MODULE_IDS) {
-        next[id] = mode === 'all' ? true : id === activeModId;
-      }
-      setExpanded(next);
-      try {
-        window.localStorage.setItem(EXPAND_MODE_KEY, mode);
-        window.localStorage.setItem(EXPANDED_MAP_KEY, JSON.stringify(next));
-      } catch {
-        /* ignore */
-      }
-    },
-    [activeModId],
-  );
-
-  const toggleModule = useCallback(
-    (modId: NavModuleId) => {
-      setExpanded((prev) => {
-        const willOpen = !prev[modId];
-        let next: Record<string, boolean>;
-        if (expandMode === 'accordion' && willOpen) {
-          next = {};
-          for (const id of COLLAPSIBLE_MODULE_IDS) next[id] = id === modId;
-        } else {
-          next = { ...prev, [modId]: willOpen };
-        }
-        try {
-          window.localStorage.setItem(EXPANDED_MAP_KEY, JSON.stringify(next));
-        } catch {
-          /* ignore */
-        }
-        return next;
-      });
-    },
-    [expandMode],
-  );
-
-  return { expandMode, setExpandMode, expanded, toggleModule };
 }
 
 export interface NavigationProps extends NavigationBadges {
   active: CanonicalNavPage;
   change: (view: CanonicalNavPage) => void;
   variant?: 'rail' | 'dock';
-  expanded?: Record<string, boolean>;
-  onToggleModule?: (modId: NavModuleId) => void;
 }
 
 function formatBadge(n: number): string {
@@ -505,8 +422,6 @@ export function Navigation({
   active,
   change,
   variant = 'rail',
-  expanded,
-  onToggleModule,
   pendingCount = 0,
   dupCount = 0,
   deadlinkCount = 0,
@@ -514,6 +429,7 @@ export function Navigation({
   learnCount = 0,
   hasUpdate = false,
   hasSettingsAlert = false,
+  hasOpsError = false,
   isRunning = false,
 }: NavigationProps) {
   const [moreOpen, setMoreOpen] = useState(false);
@@ -527,167 +443,79 @@ export function Navigation({
     return () => window.removeEventListener('keydown', onKey);
   }, [moreOpen]);
 
-  const govAlertCount = dupCount + deadlinkCount;
+  const inboxCount = pendingCount + learnCount;
+  const govAlertCount = dupCount + deadlinkCount + embyPendingCount;
   const showSettingsDot = hasUpdate || hasSettingsAlert;
 
-  const moduleBadge = (modId: NavModuleId): { count: number; warn?: boolean } => {
-    switch (modId) {
-      case 'inbox-group':
-        return { count: pendingCount, warn: true };
-      case 'gov-group':
-        return { count: govAlertCount };
-      case 'rules-group':
-        return { count: learnCount };
-      default:
-        return { count: 0 };
-    }
-  };
-
-  const childBadge = (id: CanonicalNavPage): { count: number; warn?: boolean } => {
+  const sectionBadge = (
+    id: CanonicalNavPage,
+  ): { count: number; warn?: boolean } => {
     switch (id) {
-      case 'inbox-queue':
-        return { count: pendingCount, warn: true };
-      case 'gov-duplicates':
-        return { count: dupCount };
-      case 'gov-deadlinks':
-        return { count: deadlinkCount };
-      case 'gov-emby':
-        return { count: embyPendingCount };
-      case 'rules-learn':
-        return { count: learnCount };
+      case 'inbox':
+        return { count: inboxCount, warn: pendingCount > 0 };
+      case 'governance':
+        return { count: govAlertCount };
       default:
         return { count: 0 };
     }
   };
 
-  const renderTree = (inSheet: boolean) => (
+  const renderSections = (inSheet: boolean) => (
     <nav className="nav" aria-label={inSheet ? '全部功能目录' : '主导航'}>
-      {NAV_TREE.map((group) => (
-        <div className="nav-group" key={group.label}>
-          <div className="nav-label">{group.label}</div>
-          {group.modules.map((mod) => {
-            const Icon = mod.icon;
-            if (!mod.children && mod.routeId) {
-              const isActive = active === mod.routeId;
-              return (
-                <button
-                  key={mod.id}
-                  type="button"
-                  data-testid={`nav-${mod.routeId}`}
-                  className={`nav-item${isActive ? ' active' : ''}`}
-                  aria-current={isActive ? 'page' : undefined}
-                  onClick={() => {
-                    change(mod.routeId!);
-                    if (inSheet) setMoreOpen(false);
-                  }}
-                >
-                  <span className="nav-main">
-                    <Icon aria-hidden="true" />
-                    <span className="nav-text">{mod.name}</span>
-                  </span>
-                </button>
-              );
-            }
+      {NAV_SECTIONS.map((sec) => {
+        const Icon = sec.icon;
+        const isActive = active === sec.id;
+        const badge = sectionBadge(sec.id);
+        const showOpsDot = sec.id === 'ops' && (hasOpsError || isRunning);
+        const showSetDot = sec.id === 'settings' && showSettingsDot;
+        const hasTail = badge.count > 0 || showOpsDot || showSetDot;
 
-            const children = mod.children ?? [];
-            const isOpen = inSheet ? true : Boolean(expanded?.[mod.id]);
-            const hasActiveChild = children.some((c) => c.id === active);
-            const mb = moduleBadge(mod.id);
-
-            return (
-              <div key={mod.id}>
-                <button
-                  type="button"
-                  data-testid={`nav-${mod.id}`}
-                  className={`nav-item${hasActiveChild ? ' active-branch' : ''}`}
-                  aria-expanded={inSheet ? true : isOpen}
-                  onClick={() => {
-                    if (inSheet) {
-                      if (children[0]) {
-                        change(children[0].id);
-                        setMoreOpen(false);
-                      }
-                    } else {
-                      onToggleModule?.(mod.id);
-                    }
-                  }}
-                >
-                  <span className="nav-main">
-                    <Icon aria-hidden="true" />
-                    <span className="nav-text">{mod.name}</span>
+        return (
+          <button
+            key={sec.id}
+            type="button"
+            data-testid={`nav-${sec.id}`}
+            className={`nav-item${isActive ? ' active' : ''}`}
+            aria-current={isActive ? 'page' : undefined}
+            onClick={() => {
+              change(sec.id);
+              if (inSheet) setMoreOpen(false);
+            }}
+          >
+            <span className="nav-main">
+              <Icon aria-hidden="true" />
+              <span className="nav-text">{sec.name}</span>
+            </span>
+            {hasTail ? (
+              <span className="nav-tail">
+                {badge.count > 0 ? (
+                  <span className={`nav-badge${badge.warn ? ' is-warn' : ''}`}>
+                    {formatBadge(badge.count)}
                   </span>
-                  <span className="nav-tail">
-                    {mb.count > 0 ? (
-                      <span className={`nav-badge${mb.warn ? ' is-warn' : ''}`}>
-                        {formatBadge(mb.count)}
-                      </span>
-                    ) : null}
-                    {mod.id === 'ops-group' && isRunning ? (
-                      <span className="nav-dot is-live" aria-label="任务运行中" />
-                    ) : null}
-                    {mod.id === 'settings-group' && showSettingsDot ? (
-                      <span className="nav-dot" aria-label="有设置提醒或可用更新" />
-                    ) : null}
-                    {!inSheet ? (
-                      <span className={`nav-chev${isOpen ? ' open' : ''}`} aria-hidden="true">
-                        <ChevronRight />
-                      </span>
-                    ) : null}
-                  </span>
-                </button>
-
-                {isOpen ? (
-                  <div className="nav-sublist">
-                    {children.map((ch) => {
-                      const cActive = active === ch.id;
-                      const cb = childBadge(ch.id);
-                      return (
-                        <button
-                          key={ch.id}
-                          type="button"
-                          data-testid={`nav-${ch.id}`}
-                          className={`nav-subitem${cActive ? ' active' : ''}`}
-                          aria-current={cActive ? 'page' : undefined}
-                          onClick={() => {
-                            change(ch.id);
-                            if (inSheet) setMoreOpen(false);
-                          }}
-                        >
-                          <span className="nav-subitem-main">
-                            <span className="nav-tree-dot" aria-hidden="true" />
-                            <span className="nav-text">{ch.name}</span>
-                          </span>
-                          <span className="nav-tail">
-                            {cb.count > 0 ? (
-                              <span className={`nav-badge${cb.warn ? ' is-warn' : ''}`}>
-                                {formatBadge(cb.count)}
-                              </span>
-                            ) : null}
-                            {ch.id === 'set-system' && showSettingsDot ? (
-                              <span className="nav-dot" aria-label="有设置提醒或可用更新" />
-                            ) : null}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
                 ) : null}
-              </div>
-            );
-          })}
-        </div>
-      ))}
+                {showOpsDot ? (
+                  <span
+                    className={`nav-dot${hasOpsError ? ' is-danger' : ' is-live'}`}
+                    aria-label={hasOpsError ? '最近运行异常' : '任务运行中'}
+                  />
+                ) : null}
+                {showSetDot ? (
+                  <span className="nav-dot" aria-label="有设置提醒或可用更新" />
+                ) : null}
+              </span>
+            ) : null}
+          </button>
+        );
+      })}
     </nav>
   );
 
   if (variant === 'dock') {
-    const isInbox = active.startsWith('inbox-');
-    const isGov = active.startsWith('gov-');
-    const inMainDock = active === 'overview' || isInbox || active === 'library' || isGov;
+    const inMainDock =
+      active === 'overview' || active === 'inbox' || active === 'library';
 
     const dockItems: ReadonlyArray<{
-      key: string;
-      route: CanonicalNavPage;
+      key: CanonicalNavPage;
       label: string;
       icon: LucideIcon;
       isActive: boolean;
@@ -696,41 +524,30 @@ export function Navigation({
     }> = [
       {
         key: 'overview',
-        route: 'overview',
         label: '概览',
         icon: LayoutDashboard,
         isActive: active === 'overview' && !moreOpen,
       },
       {
         key: 'inbox',
-        route: 'inbox-queue',
         label: '待整理',
         icon: Inbox,
-        isActive: isInbox && !moreOpen,
-        badge: pendingCount,
-        warn: true,
+        isActive: active === 'inbox' && !moreOpen,
+        badge: inboxCount,
+        warn: pendingCount > 0,
       },
       {
         key: 'library',
-        route: 'library',
         label: '媒体库',
         icon: Clapperboard,
         isActive: active === 'library' && !moreOpen,
-      },
-      {
-        key: 'gov',
-        route: 'gov-duplicates',
-        label: '治理',
-        icon: ShieldCheck,
-        isActive: isGov && !moreOpen,
-        badge: govAlertCount,
       },
     ];
 
     return (
       <>
         <nav className="dock" aria-label="移动端主导航">
-          {dockItems.map(({ key, route, label, icon: Icon, isActive, badge, warn }) => (
+          {dockItems.map(({ key, label, icon: Icon, isActive, badge, warn }) => (
             <button
               key={key}
               type="button"
@@ -739,7 +556,7 @@ export function Navigation({
               aria-current={isActive ? 'page' : undefined}
               onClick={() => {
                 setMoreOpen(false);
-                change(route);
+                change(key);
               }}
             >
               <Icon aria-hidden="true" />
@@ -760,10 +577,13 @@ export function Navigation({
           >
             <MoreHorizontal aria-hidden="true" />
             <span>更多</span>
-            {learnCount > 0 ? (
-              <span className="nav-badge">{formatBadge(learnCount)}</span>
-            ) : showSettingsDot ? (
-              <span className="nav-dot" aria-label="有提醒" />
+            {govAlertCount > 0 ? (
+              <span className="nav-badge">{formatBadge(govAlertCount)}</span>
+            ) : hasOpsError || showSettingsDot ? (
+              <span
+                className={`nav-dot${hasOpsError ? ' is-danger' : ''}`}
+                aria-label="有提醒"
+              />
             ) : null}
           </button>
         </nav>
@@ -791,7 +611,7 @@ export function Navigation({
                       关闭
                     </button>
                   </div>
-                  <div className="more-sheet-body">{renderTree(true)}</div>
+                  <div className="more-sheet-body">{renderSections(true)}</div>
                 </div>
               </div>,
               document.body,
@@ -801,5 +621,5 @@ export function Navigation({
     );
   }
 
-  return renderTree(false);
+  return renderSections(false);
 }
