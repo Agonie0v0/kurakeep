@@ -1,0 +1,362 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  FileText,
+  History,
+  RefreshCw,
+  RotateCcw,
+  Square,
+  TestTube2,
+} from 'lucide-react';
+import { useToast } from '../../components/Toast';
+import {
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  Panel,
+  ProgressBar,
+  Skeleton,
+  Stack,
+} from '../../components/ui';
+import { api } from '../../lib/api';
+import { formatDuration, formatShortTime, phaseLabel } from '../../lib/format';
+import type { RunActionRecord, RunRecord, SystemStatus } from '../../types/api';
+
+const RUN_STATUS_META: Record<string, [string, string]> = {
+  completed: ['已完成', 'b-ok'],
+  success: ['已完成', 'b-ok'],
+  running: ['运行中', 'b-accent'],
+  cancelled: ['已中止', 'b-warn'],
+  failed: ['异常终止', 'b-danger'],
+  error: ['异常终止', 'b-danger'],
+};
+
+const errMsg = (err: unknown) => (err instanceof Error ? err.message : undefined);
+
+export interface RunsRollbackTabProps {
+  status: SystemStatus | null;
+  isRunning: boolean;
+  onCancelRun: () => Promise<void>;
+  onTriggerRun?: (dryRun: boolean) => Promise<void>;
+  onOpenRunLogs: (runId: number) => void;
+}
+
+export function RunsRollbackTab({
+  status,
+  isRunning,
+  onCancelRun,
+  onTriggerRun,
+  onOpenRunLogs,
+}: RunsRollbackTabProps) {
+  const toast = useToast();
+  const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [runsLoading, setRunsLoading] = useState(true);
+  const [selectedRun, setSelectedRun] = useState<RunRecord | null>(null);
+  const [runActions, setRunActions] = useState<RunActionRecord[]>([]);
+  const [actionsLoading, setActionsLoading] = useState(false);
+  const [rollbackTarget, setRollbackTarget] = useState<RunRecord | null>(null);
+  const [rollingBack, setRollingBack] = useState(false);
+  const [runBusy, setRunBusy] = useState<'dry' | 'cancel' | null>(null);
+  const initialMountRef = useRef(true);
+
+  const loadRuns = useCallback(async () => {
+    setRunsLoading(true);
+    try {
+      const res = await api.getRuns(30);
+      setRuns(Array.isArray(res.items) ? res.items : []);
+    } catch (err) {
+      toast.error('加载批次失败', errMsg(err));
+    } finally {
+      setRunsLoading(false);
+    }
+  }, [toast]);
+
+  const loadActionsForRun = useCallback(
+    async (run: RunRecord) => {
+      setSelectedRun(run);
+      setActionsLoading(true);
+      try {
+        const res = await api.listRunActions(run.id);
+        setRunActions(Array.isArray(res.items) ? res.items : []);
+      } catch (err) {
+        setRunActions([]);
+        toast.error('加载批次操作流水失败', errMsg(err));
+      } finally {
+        setActionsLoading(false);
+      }
+    },
+    [toast],
+  );
+
+  useEffect(() => {
+    void loadRuns();
+  }, [loadRuns]);
+
+  useEffect(() => {
+    if (initialMountRef.current) {
+      initialMountRef.current = false;
+      return;
+    }
+    if (status && !status.running && status.last_run_at) {
+      void loadRuns();
+    }
+  }, [status?.running, status?.last_run_at, loadRuns]);
+
+  const handleDryRun = async () => {
+    setRunBusy('dry');
+    try {
+      if (onTriggerRun) await onTriggerRun(true);
+      else {
+        const res = await api.triggerRun(true);
+        toast.success(`已启动干跑 #${res.run_id}`);
+      }
+    } catch (err) {
+      toast.error('触发运行失败', errMsg(err));
+    } finally {
+      setRunBusy(null);
+    }
+  };
+
+  const handleConfirmRollback = async () => {
+    if (!rollbackTarget) return;
+    setRollingBack(true);
+    try {
+      const res = await api.rollbackRun(rollbackTarget.id);
+      if (res.failed > 0 || res.errors?.length > 0) {
+        toast.warning(
+          `批次 #${rollbackTarget.id} 回滚部分完成：还原 ${res.reverted}，失败 ${res.failed}`,
+          res.errors?.slice(0, 2).join('；') || res.note,
+        );
+      } else {
+        toast.success(
+          `批次 #${rollbackTarget.id} 回滚完成`,
+          `已逆序还原 ${res.reverted} 项保留文件${res.note ? ` · ${res.note}` : ''}`,
+        );
+      }
+      setRollbackTarget(null);
+      await loadRuns();
+      if (selectedRun?.id === rollbackTarget.id) {
+        await loadActionsForRun(rollbackTarget);
+      }
+    } catch (err) {
+      toast.error('回滚失败', errMsg(err));
+    } finally {
+      setRollingBack(false);
+    }
+  };
+
+  const progressPct =
+    status && status.total > 0
+      ? Math.min(100, Math.round((status.processed / status.total) * 100))
+      : 0;
+
+  return (
+    <div className="stack" data-testid="ops-runs-page">
+      <div className="kk-bar">
+        <span className="t-meta tnum">{runs.length} 个历史批次</span>
+        <div className="kk-bar-group">
+          <Button size="sm" loading={runsLoading} onClick={() => void loadRuns()}>
+            <RefreshCw size={13} aria-hidden="true" />
+            刷新
+          </Button>
+          {isRunning ? (
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={runBusy !== null}
+              onClick={() => {
+                setRunBusy('cancel');
+                void onCancelRun().finally(() => setRunBusy(null));
+              }}
+            >
+              <Square size={12} aria-hidden="true" />
+              中止当前任务
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant="primary"
+              loading={runBusy === 'dry'}
+              disabled={runBusy !== null}
+              onClick={() => void handleDryRun()}
+            >
+              <TestTube2 size={13} aria-hidden="true" />
+              干跑预览
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <div className="notice-bar" role="note">
+        <span className="u-inline-flex u-items-center u-gap-2">
+          <AlertTriangle size={15} aria-hidden="true" />
+          <span>
+            <strong>有限可逆回滚说明：</strong>
+            回滚仅按审计流水逆序将本轮保留的文件移回原目录并恢复原名，<strong>不包含</strong>回收站中已清理垃圾文件的恢复，也不提供全库每日快照。
+          </span>
+        </span>
+      </div>
+
+      <div className="split">
+        <Panel title="执行批次列表" flush>
+          {isRunning && status ? (
+            <Stack gap="2" className="u-p-4 u-px-5 u-border-b">
+              <div className="opt-row">
+                <span className="t-item">
+                  运行中 #{status.current_run_id} · {phaseLabel(status.phase)}
+                </span>
+                <span className="t-meta mono tnum">
+                  {status.processed}/{status.total} ({progressPct}%)
+                </span>
+              </div>
+              <ProgressBar value={progressPct} ariaLabel="当前批次执行进度" />
+            </Stack>
+          ) : null}
+
+          {runsLoading && runs.length === 0 ? (
+            <div className="panel-body">
+              <Skeleton size="item" />
+              <Skeleton size="item" />
+              <Skeleton size="item" />
+            </div>
+          ) : runs.length === 0 ? (
+            <div className="panel-body">
+              <EmptyState
+                compact
+                icon={<History size={20} />}
+                title="暂无执行批次"
+                description="点击右上角「干跑预览」即可开始首轮试运行。"
+              />
+            </div>
+          ) : (
+            <div className="list" data-testid="runs-list">
+              {runs.map((run) => {
+                const [stText, stTone] =
+                  RUN_STATUS_META[(run.status || '').toLowerCase()] ?? [
+                    run.status || '未知',
+                    'b-warn',
+                  ];
+                const isDry = run.mode === 'dry_run';
+                const isSel = selectedRun?.id === run.id;
+                const canRollback =
+                  !isDry &&
+                  run.status !== 'running' &&
+                  (run.jav_count > 0 || run.cn_count > 0 || run.ops_used > 0);
+                return (
+                  <div
+                    key={run.id}
+                    className={`row u-pointer${isSel ? ' sel' : ''}`}
+                    onClick={() => void loadActionsForRun(run)}
+                  >
+                    <div className="row-main">
+                      <div className="row-title u-wrap">
+                        <span className="badge mono">#{run.id}</span>
+                        <span className={`badge ${stTone}`}>{stText}</span>
+                        <span className="badge">{isDry ? '干跑' : '正式'}</span>
+                        <span className="t-meta mono">{formatShortTime(run.started_at)}</span>
+                      </div>
+                      <div className="t-meta mono tnum">
+                        日区 {run.jav_count} · 国产 {run.cn_count} · 跳过 {run.skipped_count} · 清理 {run.deleted_count} · ops {run.ops_used} ·{' '}
+                        {formatDuration(run.started_at, run.finished_at)}
+                      </div>
+                      {run.error_msg ? (
+                        <div className="t-meta u-danger">{run.error_msg}</div>
+                      ) : null}
+                    </div>
+                    <div className="row-act" onClick={(e) => e.stopPropagation()}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => onOpenRunLogs(run.id)}
+                      >
+                        <FileText size={13} aria-hidden="true" />
+                        日志
+                      </Button>
+                      {canRollback ? (
+                        <Button
+                          size="sm"
+                          className="btn-danger"
+                          onClick={() => setRollbackTarget(run)}
+                        >
+                          <RotateCcw size={13} aria-hidden="true" />
+                          回滚保留文件
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Panel>
+
+        <Panel
+          title={selectedRun ? `批次 #${selectedRun.id} 操作流水` : '批次操作流水'}
+          badge={
+            selectedRun ? (
+              <span className="badge tnum">{runActions.length} 条动作</span>
+            ) : undefined
+          }
+          className="sticky"
+          flush
+        >
+          {!selectedRun ? (
+            <div className="panel-body">
+              <EmptyState
+                compact
+                icon={<History size={20} />}
+                title="选择左侧运行批次查看审计动作"
+                description="点击任意批次行，可查看该轮执行的云端移动与重命名流水记录。"
+              />
+            </div>
+          ) : actionsLoading ? (
+            <div className="panel-body">
+              <Skeleton size="md" />
+              <Skeleton size="md" />
+            </div>
+          ) : runActions.length === 0 ? (
+            <div className="panel-body">
+              <EmptyState
+                compact
+                icon={<History size={20} />}
+                title="该批次无文件变更流水"
+                description="干跑预览或无新文件移动的批次不会产生可回滚的文件动作记录。"
+              />
+            </div>
+          ) : (
+            <div className="list">
+              {runActions.map((act) => (
+                <div className="row" key={act.id}>
+                  <div className="row-main">
+                    <div className="row-title u-wrap">
+                      <span className="badge mono">#{act.seq}</span>
+                      <span className="badge b-accent">{act.action_type}</span>
+                      <span className="badge">{act.status}</span>
+                    </div>
+                    <div className="t-meta mono u-break-all">
+                      {act.old_name} → {act.new_name}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Panel>
+      </div>
+
+      <ConfirmDialog
+        open={rollbackTarget !== null}
+        title={`确认回滚批次 #${rollbackTarget?.id ?? ''} 的保留文件`}
+        tone="danger"
+        confirmLabel="确认执行有限回滚"
+        busyLabel="正在逆序回滚…"
+        busy={rollingBack}
+        description={`将按审计流水逆序还原批次 #${rollbackTarget?.id ?? ''} 中所有已移动或重命名的保留文件。注意：已清理的垃圾文件不会从回收站恢复，且该操作受网盘限速保护。`}
+        onCancel={() => {
+          if (!rollingBack) setRollbackTarget(null);
+        }}
+        onConfirm={() => void handleConfirmRollback()}
+      />
+    </div>
+  );
+}
