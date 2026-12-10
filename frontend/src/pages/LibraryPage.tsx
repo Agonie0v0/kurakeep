@@ -401,7 +401,7 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
         description="这里只展示已成功整理入库的影片。先到「待整理」预览并确认入库，或在概览里触发一次整理，入库后会自动出现在这里。"
         actions={onNavigate ? (
           <>
-            <Button size="sm" variant="primary" onClick={() => onNavigate('inbox-browse')}>前往待整理</Button>
+            <Button size="sm" variant="primary" onClick={() => onNavigate('inbox', 'browse')}>前往待整理</Button>
             <Button size="sm" onClick={() => onNavigate('overview')}>回到概览</Button>
           </>
         ) : undefined}

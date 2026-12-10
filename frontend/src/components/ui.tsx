@@ -597,6 +597,128 @@ export function PageHeader({
   );
 }
 
+export interface SectionTabItem<T extends string = string> {
+  id: T;
+  label: ReactNode;
+  badge?: number;
+  warn?: boolean;
+  dot?: boolean;
+  dotTone?: 'warn' | 'danger' | 'ok';
+  disabled?: boolean;
+}
+
+export interface SectionTabsProps<T extends string = string> {
+  id?: string;
+  label: string;
+  tabs: readonly SectionTabItem<T>[];
+  active: T;
+  onChange: (tab: T) => void;
+  className?: string;
+}
+
+export function SectionTabs<T extends string = string>({
+  id,
+  label,
+  tabs,
+  active,
+  onChange,
+  className,
+}: SectionTabsProps<T>) {
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const reveal = () => {
+      const tab = el.querySelector<HTMLElement>('[aria-selected="true"]');
+      if (!tab) return;
+      const box = tab.getBoundingClientRect();
+      const bounds = el.getBoundingClientRect();
+      if (box.left < bounds.left || box.right > bounds.right) {
+        el.scrollLeft += box.left - bounds.left - (bounds.width - box.width) / 2;
+      }
+    };
+    reveal();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [active]);
+
+  const moveFocus = (targetIndex: number) => {
+    const nextTab = tabs[targetIndex];
+    if (!nextTab || nextTab.disabled) return;
+    onChange(nextTab.id);
+    const btnId = id ? `${id}-tab-${nextTab.id}` : undefined;
+    if (btnId) {
+      document.getElementById(btnId)?.focus();
+    } else {
+      const btns = containerRef.current?.querySelectorAll<HTMLElement>('[role="tab"]');
+      btns?.[targetIndex]?.focus();
+    }
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      className={cx('section-tabs', className)}
+      role="tablist"
+      aria-label={label}
+      onKeyDown={(event) => {
+        const enabledIndices = tabs
+          .map((t, idx) => (t.disabled ? -1 : idx))
+          .filter((idx) => idx >= 0);
+        if (!enabledIndices.length) return;
+        const activePos = enabledIndices.findIndex((idx) => tabs[idx]?.id === active);
+        const cur = activePos >= 0 ? activePos : 0;
+        let targetPos = -1;
+        if (event.key === 'ArrowRight') targetPos = (cur + 1) % enabledIndices.length;
+        else if (event.key === 'ArrowLeft')
+          targetPos = (cur + enabledIndices.length - 1) % enabledIndices.length;
+        else if (event.key === 'Home') targetPos = 0;
+        else if (event.key === 'End') targetPos = enabledIndices.length - 1;
+        if (targetPos < 0) return;
+        const targetIdx = enabledIndices[targetPos];
+        if (targetIdx === undefined) return;
+        event.preventDefault();
+        moveFocus(targetIdx);
+      }}
+    >
+      {tabs.map((tab) => {
+        const isActive = tab.id === active;
+        const badgeCount = typeof tab.badge === 'number' && tab.badge > 0 ? tab.badge : 0;
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            id={id ? `${id}-tab-${tab.id}` : undefined}
+            data-testid={id ? `${id}-tab-${tab.id}` : `section-tab-${tab.id}`}
+            className={cx('section-tab', isActive && 'is-active')}
+            aria-selected={isActive}
+            tabIndex={isActive ? 0 : -1}
+            disabled={tab.disabled}
+            onClick={() => onChange(tab.id)}
+          >
+            <span className="section-tab-label">{tab.label}</span>
+            {badgeCount > 0 ? (
+              <span className={cx('section-tab-badge', tab.warn && 'is-warn')}>
+                {badgeCount > 99 ? '99+' : badgeCount}
+              </span>
+            ) : null}
+            {tab.dot ? (
+              <span
+                className={cx('section-tab-dot', tab.dotTone && `is-${tab.dotTone}`)}
+                aria-hidden="true"
+              />
+            ) : null}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export interface PanelProps {
   title?: ReactNode;
   icon?: ReactNode;

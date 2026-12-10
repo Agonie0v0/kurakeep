@@ -26,10 +26,11 @@ import { formatBytes, formatTimestamp } from '../../lib/format';
 import type { BackupItem, BackupsListResponse } from '../../types/api';
 
 export interface BackupPanelProps {
+  embedded?: boolean;
   onRefreshAll?: () => Promise<void>;
 }
 
-export function BackupPanel({ onRefreshAll }: BackupPanelProps) {
+export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps) {
   const toast = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -202,16 +203,28 @@ export function BackupPanel({ onRefreshAll }: BackupPanelProps) {
 
   return (
     <div className="stack" data-testid="ops-backup-page">
-      <PageHeader
-        title="备份与配置迁移"
-        meta={data?.backup_dir ? `备份目录：${data.backup_dir}` : undefined}
-        actions={
+      {!embedded ? (
+        <PageHeader
+          title="备份与配置迁移"
+          meta={data?.backup_dir ? `备份目录：${data.backup_dir}` : undefined}
+          actions={
+            <Button variant="primary" loading={creating} onClick={() => void handleCreateBackup()}>
+              <HardDriveDownload size={14} aria-hidden="true" />
+              立即创建备份
+            </Button>
+          }
+        />
+      ) : (
+        <div className="kk-bar">
+          <span className="t-meta mono">
+            {data?.backup_dir ? `备份目录：${data.backup_dir}` : 'SQLite 一致性快照与 JSON 配置迁移'}
+          </span>
           <Button variant="primary" loading={creating} onClick={() => void handleCreateBackup()}>
             <HardDriveDownload size={14} aria-hidden="true" />
             立即创建备份
           </Button>
-        }
-      />
+        </div>
+      )}
 
       {/* 自动备份策略 */}
       <Panel

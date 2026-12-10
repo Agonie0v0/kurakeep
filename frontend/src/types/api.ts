@@ -6,44 +6,63 @@ export type CoverMode = 'local_strm' | 'cloud' | 'both';
 
 export type BlockedSourcePolicy = 'review' | 'skip';
 
-export type CanonicalNavPage =
+export type NavSectionId =
   | 'overview'
+  | 'inbox'
+  | 'library'
+  | 'governance'
+  | 'explorer'
+  | 'lab'
+  | 'ops'
+  | 'settings';
+
+export type CanonicalNavPage = NavSectionId;
+
+export type InboxTabId = 'browse' | 'queue' | 'learn' | 'blacklist';
+export type GovernanceTabId = 'duplicates' | 'rewash' | 'deadlinks' | 'emby';
+export type LabTabId = 'search' | 'sandbox' | 'words' | 'replay' | 'aliases';
+export type OpsTabId = 'logs' | 'runs' | 'health' | 'backup';
+export type SettingsTabId = 'storage' | 'engine' | 'media' | 'notify' | 'emby' | 'system';
+
+export type NavSubTab =
+  | InboxTabId
+  | GovernanceTabId
+  | LabTabId
+  | OpsTabId
+  | SettingsTabId;
+
+export type LegacyNavPage =
   | 'inbox-browse'
   | 'inbox-queue'
   | 'inbox-blacklist'
-  | 'library'
+  | 'workbench'
+  | 'history'
   | 'gov-duplicates'
   | 'gov-rewash'
   | 'gov-deadlinks'
   | 'gov-emby'
-  | 'explorer'
+  | 'rules'
   | 'rules-words'
   | 'rules-replay'
   | 'rules-learn'
   | 'rules-aliases'
   | 'lab-search'
   | 'lab-sandbox'
-  | 'ops-runs'
+  | 'sandbox'
+  | 'metatube'
   | 'ops-logs'
+  | 'ops-runs'
   | 'ops-health'
   | 'ops-backup'
+  | 'activity'
+  | 'logs'
+  | 'tasks'
   | 'set-storage'
   | 'set-engine'
   | 'set-media'
   | 'set-notify'
   | 'set-emby'
   | 'set-system';
-
-export type LegacyNavPage =
-  | 'inbox'
-  | 'lab'
-  | 'activity'
-  | 'settings'
-  | 'history'
-  | 'sandbox'
-  | 'logs'
-  | 'rules'
-  | 'workbench';
 
 export type NavPage = CanonicalNavPage | LegacyNavPage;
 
