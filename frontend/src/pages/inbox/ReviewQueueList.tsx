@@ -53,8 +53,8 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
       <div className="list">
         {[0, 1, 2].map((idx) => (
           <div key={idx} className="row">
-            <Skeleton style={{ width: '55%', height: '2.25rem' }} />
-            <Skeleton style={{ width: '9rem', height: '1.75rem' }} />
+            <Skeleton size="row" width="55" />
+            <Skeleton size="chip" width="sm" />
           </div>
         ))}
       </div>
@@ -63,7 +63,7 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
 
   if (items.length === 0) {
     return (
-      <div style={{ padding: '1rem' }}>
+      <div className="u-p-4">
         <EmptyState
           compact
           icon={<Inbox size={20} />}
@@ -97,8 +97,8 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
   return (
     <div className="list">
       {selectableIds.length > 0 ? (
-        <div className="row" style={{ paddingBlock: '0.5rem' }}>
-          <label className="row-lead" style={{ gap: '0.625rem', cursor: 'pointer' }}>
+        <div className="row u-py-2">
+          <label className="row-lead u-gap-2 u-pointer">
             <input
               ref={selectAllRef}
               type="checkbox"
@@ -140,11 +140,10 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
           <div
             key={item.id}
             data-testid="inbox-row"
-            className={`row${item.id === activeId ? ' sel' : ''}`}
-            style={{ cursor: 'pointer', opacity: isDismissed ? 0.62 : undefined }}
+            className={`row u-pointer${item.id === activeId ? ' sel' : ''}${isDismissed ? ' u-dim' : ''}`}
             onClick={() => onSelectReview(item.id)}
           >
-            <div className="row-lead" style={{ flex: '1 1 0', gap: '0.625rem' }}>
+            <div className="row-lead u-flex-1 u-gap-2">
               {isPending ? (
                 <input
                   type="checkbox"
@@ -154,9 +153,9 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
                   aria-label={`选择 ${item.source_name}`}
                 />
               ) : (
-                <span style={{ width: '1rem', flexShrink: 0 }} aria-hidden="true" />
+                <span className="u-spacer-sm" aria-hidden="true" />
               )}
-              <div className="row-main" style={{ flex: 1 }}>
+              <div className="row-main u-flex-1">
                 <div className="row-title">
                   <TypeBadge type={norm.effectiveType} />
                   {norm.effectiveNumber ? (

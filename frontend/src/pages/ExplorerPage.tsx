@@ -4,7 +4,7 @@ import {
 } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import {
-  Button, ConfirmDialog, EmptyState, Modal, PageHeader, Skeleton,
+  Button, Cluster, ConfirmDialog, EmptyState, Modal, PageHeader, Skeleton, Stack, TableWrap,
 } from '../components/ui';
 import { ApiError, api } from '../lib/api';
 import { formatBytes, formatTimestamp } from '../lib/format';
@@ -283,14 +283,14 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
   let tableBody;
   if (!ready) {
     tableBody = rootsLoading
-      ? <div className="panel-body">{[0, 1, 2, 3].map((i) => <Skeleton key={i} style={{ width: '100%', height: '2.25rem' }} />)}</div>
+      ? <div className="panel-body">{[0, 1, 2, 3].map((i) => <Skeleton key={i} size="row" width="full" />)}</div>
       : rootsError
         ? <EmptyState icon={<AlertCircle size={20} />} title="加载书签失败" description={rootsError} actions={<Button size="sm" onClick={() => window.location.reload()}>重试</Button>} />
         : settingsGuide;
   } else if (loading && !data) {
     tableBody = (
       <div className="panel-body" data-testid="explorer-loading">
-        {[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} style={{ width: '100%', height: '2.25rem' }} />)}
+        {[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} size="row" width="full" />)}
       </div>
     );
   } else if (error) {
@@ -318,15 +318,15 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
     );
   } else {
     tableBody = (
-      <div style={{ overflowX: 'auto', opacity: loading ? 0.6 : 1, transition: 'opacity 120ms' }} data-testid="explorer-table">
+      <TableWrap dimmed={loading} data-testid="explorer-table">
         <table className="tbl">
           <thead>
             <tr>
-              <th style={{ width: '2.5rem' }}>
+              <th className="u-col-check">
                 <input type="checkbox" checked={allSelected} onChange={toggleAll} aria-label="全选当前目录" />
               </th>
               <th>名称</th><th>类型</th><th>大小</th><th>修改时间</th>
-              <th style={{ textAlign: 'right' }}>操作</th>
+              <th className="u-right">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -338,11 +338,10 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
                   <td>
                     <input type="checkbox" checked={selected.has(e.id)} onChange={() => toggle(e.id)} aria-label={`选择 ${e.name}`} />
                   </td>
-                  <td style={{ maxWidth: '30rem' }}>
+                  <td className="u-max-w-cell-lg">
                     {renaming ? (
                       <input
-                        className="input"
-                        style={{ width: '100%' }}
+                        className="input u-w-full"
                         autoFocus
                         value={renameValue}
                         disabled={renameBusy}
@@ -354,19 +353,19 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
                         }}
                       />
                     ) : e.is_dir ? (
-                      <button type="button" className="t-item trunc" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', maxWidth: '100%', textAlign: 'left' }} onClick={() => enterDir(e)} title={e.name}>
-                        <Folder size={15} aria-hidden="true" style={{ flexShrink: 0, color: 'var(--accent)' }} />
+                      <button type="button" className="t-item trunc u-flex u-items-center u-gap-2 u-max-w-full u-left" onClick={() => enterDir(e)} title={e.name}>
+                        <Folder size={15} aria-hidden="true" className="u-shrink-0 u-accent" />
                         <span className="trunc">{e.name}</span>
                       </button>
                     ) : (
-                      <span className="t-item trunc" style={{ display: 'block' }} title={e.name}>{e.name}</span>
+                      <span className="t-item trunc u-block" title={e.name}>{e.name}</span>
                     )}
                   </td>
                   <td>{kindBadge(e)}</td>
                   <td className="mono t-meta tnum">{e.is_dir ? '—' : formatBytes(e.size)}</td>
-                  <td className="mono t-meta tnum" style={{ whiteSpace: 'nowrap' }}>{formatTimestamp(e.mtime)}</td>
-                  <td style={{ textAlign: 'right' }}>
-                    <div className="row-act" style={{ justifyContent: 'flex-end' }}>
+                  <td className="mono t-meta tnum u-nowrap">{formatTimestamp(e.mtime)}</td>
+                  <td className="u-right">
+                    <div className="row-act u-justify-end">
                       {renaming ? (
                         <>
                           <Button size="sm" variant="primary" loading={renameBusy} onClick={() => void submitRename(e)}>保存</Button>
@@ -389,7 +388,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
             })}
           </tbody>
         </table>
-      </div>
+      </TableWrap>
     );
   }
 
@@ -420,9 +419,9 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
 
       <div className="split-exp">
         <section className="panel">
-          <div className="panel-body" style={{ padding: '0.75rem', gap: '0.25rem' }}>
+          <div className="panel-body u-p-3 u-gap-1">
             {rootsLoading ? (
-              [0, 1, 2, 3].map((i) => <Skeleton key={i} style={{ width: '100%', height: '2.5rem' }} />)
+              [0, 1, 2, 3].map((i) => <Skeleton key={i} size="md" width="full" />)
             ) : (roots?.items ?? []).map((r) => (
               <button
                 key={r.key}
@@ -430,7 +429,6 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
                 className={`nav-item${activeKey === r.key ? ' active' : ''}`}
                 disabled={!r.configured}
                 title={r.configured ? r.ref : '未配置，请到设置 → 存储中填写该目录'}
-                style={r.configured ? undefined : { opacity: 0.5, cursor: 'not-allowed' }}
                 onClick={() => openRoot(r)}
               >
                 <span className="nav-main">
@@ -441,7 +439,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
               </button>
             ))}
             {!rootsLoading && roots && roots.items.some((r) => !r.configured) ? (
-              <button type="button" className="btn btn-sm btn-ghost" style={{ marginTop: '0.5rem', justifyContent: 'flex-start' }} onClick={goSettings}>
+              <button type="button" className="btn btn-sm btn-ghost u-mt-2 u-self-start" onClick={goSettings}>
                 <SettingsIcon size={13} aria-hidden="true" />去设置补全目录
               </button>
             ) : null}
@@ -449,21 +447,21 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
         </section>
 
         <section className="panel">
-          <div className="panel-head" style={{ flexWrap: 'wrap' }}>
-            <div className="panel-title" style={{ minWidth: 0, flexWrap: 'wrap' }}>
+          <div className="panel-head u-wrap">
+            <div className="panel-title u-min-w-0 u-wrap">
               <Button size="sm" variant="ghost" disabled={!canGoUp} onClick={goUp} aria-label="返回上级">
                 <ArrowUp size={14} aria-hidden="true" />上级
               </Button>
-              <nav aria-label="路径" className="mono t-item" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.125rem', minWidth: 0 }}>
+              <nav aria-label="路径" className="mono t-item u-flex u-wrap u-items-center u-gap-1 u-min-w-0">
                 {crumbs.length === 0 ? <span className="t-meta">未选择目录</span> : crumbs.map((c, i) => {
                   const last = i === crumbs.length - 1;
                   return (
-                    <span key={`${c.ref}-${i}`} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.125rem' }}>
-                      {i > 0 && !(isPathBackend && i === 1 && crumbs[0]!.label === '/') ? <span style={{ color: 'var(--muted)' }}>/</span> : null}
+                    <span key={`${c.ref}-${i}`} className="u-inline-flex u-items-center u-gap-1">
+                      {i > 0 && !(isPathBackend && i === 1 && crumbs[0]!.label === '/') ? <span className="u-muted">/</span> : null}
                       {last ? (
                         <strong>{c.label}</strong>
                       ) : (
-                        <button type="button" style={{ color: 'var(--accent)' }} onClick={() => goCrumb(i)}>{c.label}</button>
+                        <button type="button" className="u-accent" onClick={() => goCrumb(i)}>{c.label}</button>
                       )}
                     </span>
                   );
@@ -482,7 +480,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
           </div>
           {tableBody}
           {activeRoot && !error && items.length > 0 ? (
-            <div className="toolbar" style={{ borderTop: '1px solid var(--line-soft)' }}>
+            <div className="toolbar is-bordered-top">
               <span className="t-meta">已选 {selectedEntries.length} / {items.length} 项{junkItems.length > 0 ? ` · 疑似垃圾 ${junkItems.length}` : ''}</span>
             </div>
           ) : null}
@@ -500,7 +498,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
             </>
           )}
         >
-          <div style={{ display: 'grid', gap: '0.5rem' }}>
+          <Stack gap="2">
             <span className="t-meta">将创建在 <span className="mono">{data?.current || currentRef || '/'}</span> 下</span>
             <input
               className="input"
@@ -511,7 +509,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
               onChange={(e) => setMkdirName(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') void submitMkdir(); }}
             />
-          </div>
+          </Stack>
         </Modal>
       ) : null}
 
@@ -520,9 +518,9 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
         title="确认清理所选条目？"
         description={`将从云盘永久删除 ${deleteIds?.length ?? 0} 项，此操作不可撤销。收件箱与媒体库根目录受保护，不会被删除。`}
         detail={(
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem', maxHeight: '10rem', overflowY: 'auto' }}>
+          <Cluster gap="2">
             {deleteNames.map((n, i) => <span key={`${n}-${i}`} className="badge b-danger mono">{n}</span>)}
-          </div>
+          </Cluster>
         )}
         confirmLabel="确认清理"
         busy={deleteBusy}

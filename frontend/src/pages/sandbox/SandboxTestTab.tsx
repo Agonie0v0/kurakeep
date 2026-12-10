@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CornerDownRight, FlaskConical, Play, Trash2 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Button, EmptyState, Panel, Segmented, Skeleton } from '../../components/ui';
+import { Button, Cluster, EmptyState, InlineRow, Panel, Segmented, Skeleton, Stack } from '../../components/ui';
 import { api } from '../../lib/api';
 import type { RouteMode, SandboxResultItem } from '../../types/api';
 
@@ -199,14 +199,10 @@ function SandboxInputCard({
         onChange={(e) => onRawInputsChange(e.target.value)}
         placeholder="输入文件名或路径，每行一条..."
         aria-label="待测试列表"
-        className="input mono"
-        style={{ fontSize: '0.8125rem' }}
+        className="kk-textarea mono"
       />
 
-      <div
-        style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}
-        aria-label="快捷样本"
-      >
+      <Cluster gap="2" aria-label="快捷样本">
         {QUICK_CHIPS.map((chip) => (
           <button
             key={chip.label}
@@ -217,9 +213,9 @@ function SandboxInputCard({
             {chip.label}
           </button>
         ))}
-      </div>
+      </Cluster>
 
-      <div style={{ display: 'grid', gap: '0.75rem', borderTop: '1px solid var(--line-soft)', paddingTop: '1rem' }}>
+      <Stack gap="3" className="u-border-t u-pt-4">
         <div className="opt-row">
           <span className="t-label">路由模式</span>
           <Segmented
@@ -230,7 +226,7 @@ function SandboxInputCard({
           />
         </div>
         <div className="opt-row">
-          <label style={{ display: 'flex', gap: '0.625rem', alignItems: 'center' }}>
+          <label className="u-flex u-gap-2 u-items-center u-pointer">
             <button
               type="button"
               className="switch"
@@ -248,7 +244,7 @@ function SandboxInputCard({
             运行测试
           </Button>
         </div>
-      </div>
+      </Stack>
     </Panel>
   );
 }
@@ -268,10 +264,10 @@ function SandboxResultsCard({
     >
       {running && results.length === 0 ? (
         <div className="sandbox-grid">
-          <Skeleton style={{ height: '6.25rem' }} />
-          <Skeleton style={{ height: '6.25rem' }} />
-          <Skeleton style={{ height: '6.25rem' }} />
-          <Skeleton style={{ height: '6.25rem' }} />
+          <Skeleton size="card" />
+          <Skeleton size="card" />
+          <Skeleton size="card" />
+          <Skeleton size="card" />
         </div>
       ) : results.length === 0 ? (
         <div className="panel-body">
@@ -296,21 +292,21 @@ function SandboxResultsCard({
 
             return (
               <div key={`${r.input}-${idx}`} className="sandbox-item">
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
-                  <div style={{ display: 'flex', gap: '0.375rem', alignItems: 'center', minWidth: 0 }}>
+                <InlineRow gap="2" justify="between">
+                  <InlineRow gap="2" className="u-min-w-0">
                     <span className={`badge ${isJav ? 'b-jav' : 'b-cn'}`}>
                       {isJav ? '日区' : '国产'}
                     </span>
                     {num ? <span className="badge mono">{num}</span> : null}
                     {provider ? <span className="badge b-accent">{provider}</span> : null}
                     <span className="t-item trunc">{scrapedTitle || cleanTitle || '—'}</span>
-                  </div>
-                  <div style={{ display: 'flex', gap: '0.25rem', flexShrink: 0 }}>
+                  </InlineRow>
+                  <InlineRow gap="1" className="u-shrink-0">
                     {hasChineseSub ? <span className="badge b-ok">中字</span> : null}
                     {isUncensored ? <span className="badge b-warn">无码</span> : null}
                     {part ? <span className="badge">分片 {part}</span> : null}
-                  </div>
-                </div>
+                  </InlineRow>
+                </InlineRow>
 
                 <div className="mono t-meta trunc" title={r.input}>
                   {r.input}
@@ -321,22 +317,20 @@ function SandboxResultsCard({
                 ) : null}
 
                 {finalPath ? (
-                  <div
-                    className="mono trunc"
-                    style={{ fontSize: '0.78125rem', color: 'var(--accent)' }}
-                    title={finalPath}
-                  >
+                  <InlineRow gap="1" className="u-min-w-0 t-meta u-accent">
                     <CornerDownRight
                       size={13}
+                      className="u-shrink-0"
                       aria-hidden="true"
-                      style={{ verticalAlign: '-2px', marginRight: '0.25rem' }}
                     />
-                    {finalPath}
-                  </div>
+                    <span className="mono trunc" title={finalPath}>
+                      {finalPath}
+                    </span>
+                  </InlineRow>
                 ) : null}
 
                 {errMsg ? (
-                  <div className="t-meta" style={{ color: 'var(--warn)' }}>
+                  <div className="t-meta u-warn">
                     {errMsg}
                   </div>
                 ) : null}

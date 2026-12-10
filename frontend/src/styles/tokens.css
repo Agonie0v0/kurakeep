@@ -1,5 +1,7 @@
-/* KuraKeep v3 设计系统：基础令牌（字阶 / 间距 / 圆角 / 兼容别名）与全局重置
-   主题色板见 themes.css；玻璃材质见 liquid-glass.css。
+/* ==================== 1. tokens.css：基础设计令牌与全局重置 ====================
+   职责边界：仅定义四级字阶、间距阶梯、圆角、基础字体与全局重置，不含主题配色、壳层结构与页面/组件规则。
+   主题色板见 themes.css；壳层结构见 layout.css；公共组件与工具类见 components.css；
+   玻璃材质（仅限登录框/顶栏/Dock/浮层）见 liquid-glass.css；动效与降级见 motion.css。
    固定 16px 根字号，不做高分屏放大。 */
 :root {
   font-size: 16px;
@@ -10,11 +12,12 @@
   --fs-item: 0.875rem; /* 条目 */
   --fs-meta: 0.78125rem; /* 元信息 */
 
-  /* ---- 间距阶梯：4 8 12 16 24 32 ---- */
+  /* ---- 间距阶梯：4 8 12 16 20 24 32 ---- */
   --sp-1: 0.25rem;
   --sp-2: 0.5rem;
   --sp-3: 0.75rem;
   --sp-4: 1rem;
+  --sp-5: 1.25rem;
   --sp-6: 1.5rem;
   --sp-8: 2rem;
 
@@ -57,19 +60,18 @@
   --ok-soft-border: color-mix(in oklch, var(--ok) 30%, transparent);
   --warn-soft-border: color-mix(in oklch, var(--warn) 32%, transparent);
   --danger-soft-border: color-mix(in oklch, var(--danger) 32%, transparent);
-  --shadow: var(--shadow-panel);
+  --shadow: var(--content-shadow);
   --shadow-pill: var(--shadow-sm);
-  --glass-bg: var(--surface);
+  --glass-bg: var(--content-bg);
   --glass-heavy: var(--float);
-  --glass-border: var(--line);
   --header-bg: var(--top-bg);
   --header-shadow: none;
-  --card-highlight: inset 0 1px 0 oklch(1 0 0 / 0.6);
+  --card-highlight: 0 0 #0000;
   --player-surface: var(--float);
   --ambient-glow: transparent;
 
-  /* 旧 --lg-* 令牌：保留名称，值取新材质 */
-  --lg-surface: var(--surface);
+  /* 旧 --lg-* 令牌：保留名称，值取新材质（内容区统一采用实底） */
+  --lg-surface: var(--content-bg);
   --lg-surface-strong: var(--surface-solid);
   --lg-surface-subtle: var(--surface-2);
   --lg-track-surface: var(--surface-3);
@@ -83,8 +85,8 @@
   --lg-rim-border: var(--line);
   --lg-outer-hairline: var(--line-soft);
   --lg-sheen: linear-gradient(transparent, transparent);
-  --lg-shadow-card: var(--shadow-panel);
-  --lg-shadow-chrome: var(--shadow-panel);
+  --lg-shadow-card: var(--content-shadow);
+  --lg-shadow-chrome: var(--content-shadow);
 }
 
 :root[data-density="compact"] {
@@ -271,14 +273,4 @@ small,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    transition-duration: 0.01ms !important;
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-  }
 }

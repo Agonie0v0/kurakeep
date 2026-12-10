@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { BellRing } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Badge, Button } from '../../components/ui';
+import { Badge, Button, Stack } from '../../components/ui';
 import { api } from '../../lib/api';
 import type {
   NotifyTestResponse,
@@ -176,23 +176,21 @@ export function NotifyControlSection({
           title={testResult.ok ? '测试推送执行完成' : '测试推送存在异常'}
         >
           {testResult.results?.length ? (
-            <div style={{ display: 'grid', gap: '0.25rem' }}>
+            <Stack gap="1">
               {testResult.results.map((r, idx) => (
                 <div
                   key={`${r.channel}-${idx}`}
-                  className="t-meta"
-                  style={{ color: 'var(--ink)' }}
+                  className="t-meta u-ink"
                 >
                   <span
-                    className={`badge ${r.ok ? 'b-ok' : 'b-danger'}`}
-                    style={{ marginRight: '0.375rem' }}
+                    className={`badge ${r.ok ? 'b-ok' : 'b-danger'} u-mr-2`}
                   >
                     {r.channel} · {r.ok ? '成功' : '失败'}
                   </span>
                   <span className="mono">{r.message}</span>
                 </div>
               ))}
-            </div>
+            </Stack>
           ) : (
             <span className="t-meta">未启用任何推送通道</span>
           )}

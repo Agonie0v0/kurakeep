@@ -23,7 +23,7 @@ import type {
   UpdateState,
 } from '../types/api';
 import { useToast } from './Toast';
-import { Badge, Button } from './ui';
+import { Badge, Button, InlineRow, ProgressBar } from './ui';
 import { Block, Divider } from '../pages/settings/fields';
 
 export interface UpdateSettingsProps {
@@ -421,8 +421,7 @@ export function UpdateSettings({
             </div>
             <div className="kv-v">
               <a
-                className="text-button kk-mono"
-                style={{ maxWidth: '100%', minWidth: 0 }}
+                className="text-button kk-mono u-max-w-full u-min-w-0"
                 href={repoHref}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -469,32 +468,18 @@ export function UpdateSettings({
         healthPhase === 'ready_reloading') ? (
         <div className="update-progress" role="status" aria-live="polite">
           <div className="opt-row">
-            <strong style={{ fontSize: '0.8125rem' }}>
+            <strong className="t-item">
               {healthPhase === 'ready_reloading'
                 ? '新容器已通过 /api/health 就绪，正在刷新…'
                 : healthPhase === 'waiting_restart'
                   ? '容器重启中，正在轮询 /api/health…'
                   : effectiveState?.stage || statusKind}
             </strong>
-            <span
-              className="kk-mono tabular-nums"
-              style={{ fontSize: '0.75rem', fontWeight: 650 }}
-            >
+            <span className="kk-mono tabular-nums t-label u-fw-semibold u-ink">
               {progressPct}%
             </span>
           </div>
-          <div
-            className="update-progress-track"
-            role="progressbar"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={progressPct}
-          >
-            <div
-              className="update-progress-fill"
-              style={{ width: `${progressPct}%` }}
-            />
-          </div>
+          <ProgressBar value={progressPct} ariaLabel="容器更新进度" />
           {effectiveState?.detail ? (
             <span className="kk-mono t-meta">
               {effectiveState.error || effectiveState.detail}
@@ -505,8 +490,8 @@ export function UpdateSettings({
 
       {updateCheck && !issue && updateCheck.update_available ? (
         <div className="update-summary" role="status">
-          <div style={{ minWidth: 0 }}>
-            <strong style={{ display: 'block', fontSize: '0.84375rem' }}>
+          <div className="u-min-w-0">
+            <strong className="t-item u-block">
               发现新版本：{latestLabel}
             </strong>
             <span className="t-meta">
@@ -552,8 +537,8 @@ export function UpdateSettings({
           role="alertdialog"
           aria-label="确认在线更新"
         >
-          <div style={{ minWidth: 0, flex: '1 1 16rem' }}>
-            <strong style={{ display: 'block', fontSize: '0.8125rem' }}>
+          <div className="u-flex-wrap-item">
+            <strong className="t-item u-block">
               {confirmMode === 'force_pull'
                 ? '确认强制重拉当前镜像并重建容器？'
                 : '确认拉取更新镜像并平滑重启容器？'}
@@ -585,29 +570,20 @@ export function UpdateSettings({
       ) : null}
 
       {!canSelfUpdate ? (
-        <div className="kv" style={{ gap: '0.5rem' }} role="note">
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.5rem',
-              color: 'var(--warn)',
-              fontSize: '0.78125rem',
-              fontWeight: 600,
-            }}
-          >
+        <div className="kv u-gap-2" role="note">
+          <InlineRow gap="2" className="t-meta u-warn u-fw-semibold">
             <CircleAlert size={15} aria-hidden="true" />
             <span>
               {inDocker
                 ? '未挂载 /var/run/docker.sock，请使用 CLI 更新'
                 : '非 Docker 环境，请使用命令行更新'}
             </span>
-          </div>
+          </InlineRow>
           <div className="kk-input-row">
             <div className="update-cmd-box">
               <Terminal
                 size={14}
-                style={{ color: 'var(--accent)', flexShrink: 0 }}
+                className="u-accent u-shrink-0"
                 aria-hidden="true"
               />
               <span className="kk-truncate kk-mono">{updateCmd}</span>
@@ -652,15 +628,7 @@ export function UpdateSettings({
               const commitHref = safeExternalHref(c.url);
               return (
                 <li key={c.sha} className="update-commit-row">
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '0.5rem',
-                      minWidth: 0,
-                      flex: '1 1 14rem',
-                    }}
-                  >
+                  <InlineRow gap="2" className="u-flex-wrap-item">
                     <GitCommitHorizontal
                       size={15}
                       className="muted"
@@ -671,31 +639,17 @@ export function UpdateSettings({
                         href={commitHref}
                         target="_blank"
                         rel="noopener noreferrer"
-                        style={{
-                          color: 'var(--ink)',
-                          textDecoration: 'none',
-                          fontWeight: 500,
-                          overflowWrap: 'anywhere',
-                        }}
+                        className="u-ink u-fw-medium u-break-word u-no-underline"
                       >
                         {c.message}
                       </a>
                     ) : (
-                      <span
-                        style={{ fontWeight: 500, overflowWrap: 'anywhere' }}
-                      >
+                      <span className="u-fw-medium u-break-word">
                         {c.message}
                       </span>
                     )}
-                  </div>
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '0.5rem',
-                      flexShrink: 0,
-                    }}
-                  >
+                  </InlineRow>
+                  <InlineRow gap="2" className="u-shrink-0">
                     {c.date ? (
                       <span className="t-meta tabular-nums">
                         {formatShortTime(c.date)}
@@ -704,7 +658,7 @@ export function UpdateSettings({
                     <Badge variant="neutral" className="kk-mono">
                       {c.short_sha}
                     </Badge>
-                  </div>
+                  </InlineRow>
                 </li>
               );
             })}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Ban, Plus, ShieldAlert, X } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Button, EmptyState, PageHeader, Panel, Skeleton } from '../../components/ui';
+import { Button, Callout, Cluster, EmptyState, InlineRow, PageHeader, Panel, Skeleton } from '../../components/ui';
 import { api } from '../../lib/api';
 import type { BlockedSourcePolicy, PublicAppConfig } from '../../types/api';
 
@@ -110,8 +110,8 @@ export function BlacklistView({ embedded = false }: BlacklistViewProps = {}) {
 
       {loading ? (
         <Panel>
-          <Skeleton style={{ height: '2.5rem' }} />
-          <Skeleton style={{ height: '5rem' }} />
+          <Skeleton size="md" />
+          <Skeleton size="box" />
         </Panel>
       ) : !config ? (
         <Panel>
@@ -131,7 +131,7 @@ export function BlacklistView({ embedded = false }: BlacklistViewProps = {}) {
             ) : undefined
           }
           actions={
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <InlineRow gap="2">
               <span className="t-meta">命中策略</span>
               <select
                 className="input"
@@ -143,20 +143,19 @@ export function BlacklistView({ embedded = false }: BlacklistViewProps = {}) {
                 <option value="review">转入待确认（默认）</option>
                 <option value="skip">直接跳过不入库</option>
               </select>
-            </div>
+            </InlineRow>
           }
         >
-          <div className="notice-bar is-info">
+          <Callout tone="info">
             <span>
               支持域名（如 <code>98tang.cc</code>）、<code>@前缀</code> 或发布组关键词。也可以在「待确认队列」中点击「忽略并拉黑来源」自动提取并加入。
             </span>
-          </div>
+          </Callout>
 
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <InlineRow gap="2" wrap>
             <input
               type="text"
-              className="input mono"
-              style={{ flex: 1, minWidth: '15rem' }}
+              className="input mono u-flex-wrap-item"
               value={input}
               disabled={saving}
               placeholder="输入域名、@前缀或发布组标签（支持逗号分隔多条）"
@@ -177,7 +176,7 @@ export function BlacklistView({ embedded = false }: BlacklistViewProps = {}) {
               <Plus size={14} aria-hidden="true" />
               添加规则
             </Button>
-          </div>
+          </InlineRow>
 
           {blockedSources.length === 0 ? (
             <EmptyState
@@ -187,32 +186,25 @@ export function BlacklistView({ embedded = false }: BlacklistViewProps = {}) {
               description="添加常见推广站点域名或发布组标记后，后续命中的收件箱资源将按策略自动拦截。"
             />
           ) : (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <Cluster gap="2">
               {blockedSources.map((source) => (
                 <span
                   key={source}
-                  className="badge b-danger mono"
-                  style={{ height: '1.75rem', padding: '0 0.375rem 0 0.625rem', gap: '0.375rem' }}
+                  className="badge badge-tag b-danger mono"
                 >
                   <span>{source}</span>
                   <button
                     type="button"
+                    className="badge-tag-close"
                     disabled={saving}
                     aria-label={`移除 ${source}`}
                     onClick={() => void handleRemove(source)}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      color: 'inherit',
-                      padding: '0.125rem',
-                    }}
                   >
                     <X size={13} aria-hidden="true" />
                   </button>
                 </span>
               ))}
-            </div>
+            </Cluster>
           )}
         </Panel>
       )}

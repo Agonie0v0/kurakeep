@@ -1,6 +1,6 @@
-import type { CSSProperties, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { Ban, FolderOpen } from 'lucide-react';
-import { Badge, Button, Skeleton } from '../../components/ui';
+import { Badge, Button, Cluster, InlineRow, Skeleton, Stack } from '../../components/ui';
 import {
   formatBytes,
   formatShortTime,
@@ -29,21 +29,6 @@ export function compactSuffixBadge(
   return null;
 }
 
-const FLEX_ROW: CSSProperties = { display: 'flex', gap: '0.5rem' };
-const FOOTER: CSSProperties = {
-  display: 'flex',
-  justifyContent: 'flex-end',
-  flexWrap: 'wrap',
-  gap: '0.5rem',
-  paddingTop: '0.25rem',
-};
-const BADGE_WRAP: CSSProperties = {
-  display: 'flex',
-  flexWrap: 'wrap',
-  gap: '0.375rem',
-  marginTop: '0.25rem',
-};
-
 function DraftBar({
   draft,
   disabled,
@@ -61,11 +46,10 @@ function DraftBar({
 }) {
   const isCn = draft.type === 'cn';
   return (
-    <div style={{ display: 'grid', gap: '0.375rem' }}>
-      <div style={FLEX_ROW}>
+    <Stack gap="1">
+      <InlineRow gap="2">
         <select
-          className="input"
-          style={{ width: '7.5rem', flexShrink: 0 }}
+          className="input u-ctl-sm u-shrink-0"
           value={draft.type}
           disabled={disabled}
           aria-label="媒体分类"
@@ -76,8 +60,7 @@ function DraftBar({
         </select>
         {isCn ? (
           <input
-            className="input"
-            style={{ flex: 1 }}
+            className="input u-flex-1"
             type="text"
             value={draft.title}
             disabled={disabled}
@@ -90,8 +73,7 @@ function DraftBar({
           />
         ) : (
           <input
-            className="input mono"
-            style={{ flex: 1 }}
+            className="input mono u-flex-1"
             type="text"
             value={draft.number}
             disabled={disabled}
@@ -104,13 +86,13 @@ function DraftBar({
           />
         )}
         {action}
-      </div>
+      </InlineRow>
       {isReviewPanel && isCn ? (
         <span className="t-meta">
           应用标题更新归档预览；批准入库后，手动删减的垃圾词将自动沉淀至「修正学习建议」。
         </span>
       ) : null}
-    </div>
+    </Stack>
   );
 }
 
@@ -183,8 +165,8 @@ export function InboxPreviewPanel({
         }
       />
 
-      <div style={{ display: 'grid', gap: '0.375rem', minWidth: 0 }}>
-        <div className="row-title" style={{ flexWrap: 'wrap' }}>
+      <Stack gap="1">
+        <div className="row-title u-wrap">
           {suffixInfo ? <Badge variant={suffixInfo.variant}>{suffixInfo.text}</Badge> : null}
           {norm.partBadges.map((p) => (
             <Badge key={p} variant="brand">
@@ -193,26 +175,22 @@ export function InboxPreviewPanel({
           ))}
           {review.reason ? <Badge variant="warn">{review.reason}</Badge> : null}
         </div>
-        <div className="t-item" style={{ wordBreak: 'break-word' }}>
+        <div className="t-item u-break-word">
           {isJav ? movie?.title || '未匹配标题' : review.source_name}
         </div>
         {metaLine ? <div className="t-meta">{metaLine}</div> : null}
         <div className="t-meta mono trunc" title={review.source_name}>
           {review.source_name}
         </div>
-      </div>
+      </Stack>
 
       {norm.candidates.length > 0 ? (
-        <div style={{ display: 'grid', gap: '0.5rem' }}>
+        <Stack gap="2">
           <span className="t-label">MetaTube 候选源（点击切换）</span>
           <div
             role="group"
             aria-label="MetaTube 匹配候选"
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(11rem, 1fr))',
-              gap: '0.5rem',
-            }}
+            className="u-grid-auto u-gap-2"
           >
             {norm.candidates.map((cand) => {
               const key = `${cand.provider}::${cand.id}`;
@@ -221,25 +199,19 @@ export function InboxPreviewPanel({
                 <button
                   key={key}
                   type="button"
-                  className="kv"
+                  className={`kv u-left${isCurrent ? ' is-picked' : ''}`}
                   disabled={isBusy}
                   aria-pressed={isCurrent}
-                  style={{
-                    textAlign: 'left',
-                    ...(isCurrent
-                      ? { outline: '1.5px solid var(--accent-line)', background: 'var(--accent-soft)' }
-                      : null),
-                  }}
                   onClick={() => onRescrape({ provider: cand.provider, movie_id: cand.id })}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
+                  <InlineRow gap="2" justify="between">
                     <span className="badge b-accent">{cand.provider}</span>
                     <span className="mono t-meta">
                       {cand.score !== undefined && cand.score !== null
                         ? Number(cand.score).toFixed(1)
                         : cand.number}
                     </span>
-                  </div>
+                  </InlineRow>
                   <span className="t-item trunc" title={cand.title}>
                     {cand.title || cand.number}
                   </span>
@@ -252,7 +224,7 @@ export function InboxPreviewPanel({
               );
             })}
           </div>
-        </div>
+        </Stack>
       ) : null}
 
       <DraftBar
@@ -277,30 +249,30 @@ export function InboxPreviewPanel({
         <span className="t-label">目标目录</span>
         <span className="kv-v mono">{review.preview_target_dir || '—'}</span>
         {targetFiles.length > 0 ? (
-          <div style={BADGE_WRAP}>
+          <Cluster gap="2" className="u-mt-1">
             {targetFiles.slice(0, 8).map((f, idx) => (
-              <span className="badge mono" key={`${f}-${idx}`} title={f} style={{ maxWidth: '100%' }}>
+              <span className="badge mono u-max-w-full" key={`${f}-${idx}`} title={f}>
                 <span className="trunc">{f}</span>
               </span>
             ))}
             {targetFiles.length > 8 ? (
               <span className="badge">+{targetFiles.length - 8}</span>
             ) : null}
-          </div>
+          </Cluster>
         ) : null}
         {norm.deletedFiles.length > 0 ? (
-          <div style={BADGE_WRAP}>
+          <Cluster gap="2" className="u-mt-1">
             <span className="badge b-danger">清理 {norm.deletedFiles.length}</span>
             {norm.deletedFiles.slice(0, 4).map((f, idx) => (
-              <span className="badge mono" key={`${f}-${idx}`} title={f} style={{ maxWidth: '100%' }}>
+              <span className="badge mono u-max-w-full" key={`${f}-${idx}`} title={f}>
                 <span className="trunc">{f}</span>
               </span>
             ))}
-          </div>
+          </Cluster>
         ) : null}
       </div>
 
-      <div style={FOOTER}>
+      <InlineRow gap="2" justify="end" wrap className="u-mt-1">
         {isPending ? (
           <>
             <Button loading={busyAction === 'dry'} disabled={isBusy || engineRunning} onClick={onDryRun}>
@@ -339,7 +311,7 @@ export function InboxPreviewPanel({
             恢复待确认
           </Button>
         ) : null}
-      </div>
+      </InlineRow>
     </div>
   );
 }
@@ -395,8 +367,8 @@ export function InboxUnscrapedInspector({
         }
       />
 
-      <div style={{ display: 'grid', gap: '0.375rem', minWidth: 0 }}>
-        <div className="row-title" style={{ flexWrap: 'wrap' }}>
+      <Stack gap="1">
+        <div className="row-title u-wrap">
           <Badge variant="warn">未刮削</Badge>
           {guessSuffix ? (
             <Badge variant={guessSuffix.variant}>
@@ -405,14 +377,14 @@ export function InboxUnscrapedInspector({
           ) : null}
           {entry.settling ? <Badge variant="warn">静置中</Badge> : null}
         </div>
-        <div className="t-item" style={{ wordBreak: 'break-word' }}>
+        <div className="t-item u-break-word">
           {entry.guess_clean_title || entry.source_name}
         </div>
         <div className="t-meta mono trunc" title={entry.source_name}>
           {entry.source_name}
           {entry.mtime > 0 ? ` · ${formatShortTime(entry.mtime)}` : ''}
         </div>
-      </div>
+      </Stack>
 
       <DraftBar
         draft={draft}
@@ -435,7 +407,7 @@ export function InboxUnscrapedInspector({
         <span className="kv-v mono">{entry.inbox_ref || '—'}</span>
         {entry.is_dir ? (
           childState?.loading ? (
-            <Skeleton style={{ height: '1.5rem', width: '70%' }} />
+            <Skeleton size="title" width="70" />
           ) : childState?.error ? (
             <div className="t-meta">
               {childState.error}{' '}
@@ -449,13 +421,12 @@ export function InboxUnscrapedInspector({
             childState.items.length === 0 ? (
               <span className="t-meta">空目录</span>
             ) : (
-              <div style={BADGE_WRAP}>
+              <Cluster gap="2" className="u-mt-1">
                 {childState.items.slice(0, 8).map((child) => (
                   <span
-                    className="badge mono"
+                    className="badge mono u-max-w-full"
                     key={child.id || child.name}
                     title={child.name}
-                    style={{ maxWidth: '100%' }}
                   >
                     <span className="trunc">{child.name}</span>
                   </span>
@@ -463,7 +434,7 @@ export function InboxUnscrapedInspector({
                 {childState.items.length > 8 ? (
                   <span className="badge">+{childState.items.length - 8}</span>
                 ) : null}
-              </div>
+              </Cluster>
             )
           ) : onInspectChildren ? (
             <div>
@@ -476,7 +447,7 @@ export function InboxUnscrapedInspector({
         ) : null}
       </div>
 
-      <div style={FOOTER}>
+      <InlineRow gap="2" justify="end" wrap className="u-mt-1">
         {isDismissed ? (
           <Button loading={busyAction === 'restore'} disabled={isBusy} onClick={onRestore}>
             恢复待确认
@@ -504,7 +475,7 @@ export function InboxUnscrapedInspector({
             </Button>
           </>
         )}
-      </div>
+      </InlineRow>
     </div>
   );
 }

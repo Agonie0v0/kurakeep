@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ArrowRight, Plus, Trash2, Tv } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Badge, Button } from '../../components/ui';
+import { Badge, Button, InlineRow } from '../../components/ui';
 import { api } from '../../lib/api';
 import type {
   EmbyPathMapping,
@@ -246,18 +246,10 @@ export function EmbyMappingsSection({
       ) : (
         <div className="stack-sm">
           {emby.path_mappings.map((mapping, idx) => (
-            <div
-              key={idx}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.5rem',
-                flexWrap: 'wrap',
-              }}
-            >
+            <InlineRow key={idx} gap="2" wrap>
               <TextInput
                 mono
-                style={{ flex: 1, minWidth: '10rem' }}
+                className="u-flex-wrap-item"
                 value={mapping.cloud_prefix}
                 placeholder="云盘前缀，如 /115/日区库"
                 aria-label={`第 ${idx + 1} 条云盘前缀`}
@@ -268,11 +260,11 @@ export function EmbyMappingsSection({
               <ArrowRight
                 size={15}
                 aria-hidden="true"
-                style={{ color: 'var(--muted)', flexShrink: 0 }}
+                className="u-muted u-shrink-0"
               />
               <TextInput
                 mono
-                style={{ flex: 1, minWidth: '10rem' }}
+                className="u-flex-wrap-item"
                 value={mapping.emby_prefix}
                 placeholder="Emby 路径前缀，如 /media/strm/jav"
                 aria-label={`第 ${idx + 1} 条 Emby 路径前缀`}
@@ -288,7 +280,7 @@ export function EmbyMappingsSection({
               >
                 <Trash2 size={14} aria-hidden="true" />
               </Button>
-            </div>
+            </InlineRow>
           ))}
         </div>
       )}

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { FolderOpen, TestTube2 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Segmented } from '../../components/ui';
+import { Badge, Button, InlineRow, Segmented } from '../../components/ui';
 import { api } from '../../lib/api';
 import type {
   BackendType,
@@ -98,7 +98,7 @@ export function StorageSection({
     placeholder: string;
   }) => (
     <Field key={field.key} label={field.label} htmlFor={`cfg-route-${field.key}`}>
-      <div style={{ display: 'flex', gap: '0.5rem' }}>
+      <InlineRow gap="2">
         <TextInput
           id={`cfg-route-${field.key}`}
           type="text"
@@ -111,7 +111,7 @@ export function StorageSection({
           <FolderOpen size={14} aria-hidden="true" />
           浏览
         </Button>
-      </div>
+      </InlineRow>
     </Field>
   );
 
@@ -188,7 +188,7 @@ export function StorageSection({
               </Field>
             </>
           ) : (
-            <div style={{ gridColumn: '1 / -1' }}>
+            <div className="u-col-span-full">
               <Field
                 label="115 Cookies"
                 htmlFor="cfg-115-cookies"
