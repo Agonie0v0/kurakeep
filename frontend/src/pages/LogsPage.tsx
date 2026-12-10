@@ -22,6 +22,7 @@ import {
   EmptyState,
   PageHeader,
   Panel,
+  SectionTabs,
   Segmented,
   Skeleton,
 } from '../components/ui';
@@ -36,17 +37,25 @@ import type {
   DiagnosticsResult,
   LogEntry,
   NavPage,
+  OpsTabId,
   RunActionRecord,
   RunRecord,
+  SettingsTabId,
   SystemStatus,
 } from '../types/api';
 import { BackupPanel } from './ops/BackupPanel';
 
 export type LogsTab = 'live' | 'runs';
-export type OpsSubRoute = 'runs' | 'logs' | 'health' | 'backup';
+export type OpsSubRoute = OpsTabId;
 
 export interface LogsPageProps {
+  activeTab?: OpsTabId;
   subRoute?: OpsSubRoute;
+  onTabChange?: (tab: OpsTabId) => void;
+  counts?: {
+    hasError?: boolean;
+    isRunning?: boolean;
+  };
   liveLogs: LogEntry[];
   status: SystemStatus | null;
   sseConnected: boolean;
@@ -97,6 +106,7 @@ interface Probe {
   tone: string;
   meta: string;
   actionRoute?: NavPage;
+  actionTab?: SettingsTabId;
   actionLabel?: string;
 }
 
@@ -118,7 +128,8 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
       badge: d.storage.ok ? '在线' : '异常',
       tone: d.storage.ok ? 'b-ok' : 'b-danger',
       meta: join(ms(d.storage.latency_ms), d.storage.message),
-      actionRoute: 'set-storage',
+      actionRoute: 'settings',
+      actionTab: 'storage',
       actionLabel: '存储设置',
     },
     {
@@ -131,7 +142,8 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
         ms(d.metatube_service.latency_ms),
         d.metatube_service.message,
       ),
-      actionRoute: 'set-storage',
+      actionRoute: 'settings',
+      actionTab: 'storage',
       actionLabel: '刮削源设置',
     },
     {
@@ -151,7 +163,8 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
       badge: d.ffmpeg.ok ? '就绪' : '不可用',
       tone: d.ffmpeg.ok ? 'b-ok' : 'b-danger',
       meta: d.ffmpeg.message,
-      actionRoute: 'set-media',
+      actionRoute: 'settings',
+      actionTab: 'media',
       actionLabel: '封面设置',
     },
     {
@@ -159,7 +172,8 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
       label: 'AI 助手',
       ...aiBadge,
       meta: join(d.ai.model, d.ai.message),
-      actionRoute: 'set-media',
+      actionRoute: 'settings',
+      actionTab: 'media',
       actionLabel: 'AI 设置',
     },
   ];
@@ -184,7 +198,8 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
         d.notify.channels?.length ? d.notify.channels.join(' / ') : '',
         d.notify.message,
       ),
-      actionRoute: 'set-notify',
+      actionRoute: 'settings',
+      actionTab: 'notify',
       actionLabel: '推送设置',
     });
   } else {
@@ -194,7 +209,8 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
       badge: '未开启',
       tone: '',
       meta: 'Telegram / Bark / Webhook（默认关闭）',
-      actionRoute: 'set-notify',
+      actionRoute: 'settings',
+      actionTab: 'notify',
       actionLabel: '推送设置',
     });
   }
@@ -220,7 +236,8 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
       badge: embyBadge,
       tone: embyTone,
       meta: d.emby.message || '定点刷新与入库验收',
-      actionRoute: 'set-emby',
+      actionRoute: 'settings',
+      actionTab: 'emby',
       actionLabel: 'Emby 设置',
     });
   } else {
@@ -230,7 +247,8 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
       badge: '未开启',
       tone: '',
       meta: '定点刷新与异步验收（默认关闭）',
-      actionRoute: 'set-emby',
+      actionRoute: 'settings',
+      actionTab: 'emby',
       actionLabel: 'Emby 设置',
     });
   }
@@ -244,7 +262,8 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
       d.scheduler.last_run_at ? `上次 ${formatShortTime(d.scheduler.last_run_at)}` : '',
       d.scheduler.next_run_at ? `下次 ${formatShortTime(d.scheduler.next_run_at)}` : '',
     ),
-    actionRoute: 'set-engine',
+    actionRoute: 'settings',
+    actionTab: 'engine',
     actionLabel: '调度设置',
   });
 
@@ -263,7 +282,10 @@ const PROBE_LABELS = [
 ];
 
 export function LogsPage({
+  activeTab,
   subRoute,
+  onTabChange,
+  counts,
   liveLogs,
   status,
   sseConnected,
@@ -274,8 +296,21 @@ export function LogsPage({
   initialTab = 'live',
 }: LogsPageProps) {
   const toast = useToast();
-  const activeRoute: OpsSubRoute =
-    subRoute ?? (initialTab === 'runs' ? 'runs' : 'logs');
+  const [localRoute, setLocalRoute] = useState<OpsSubRoute>(
+    () => activeTab ?? subRoute ?? (initialTab === 'runs' ? 'runs' : 'logs'),
+  );
+  const activeRoute: OpsSubRoute = activeTab ?? subRoute ?? localRoute;
+
+  useEffect(() => {
+    if (activeTab) setLocalRoute(activeTab);
+    else if (subRoute) setLocalRoute(subRoute);
+  }, [activeTab, subRoute]);
+
+  const handleTabChange = (next: OpsTabId) => {
+    setLocalRoute(next);
+    if (onTabChange) onTabChange(next);
+    else onNavigate?.('ops', next);
+  };
 
   const [diag, setDiag] = useState<DiagnosticsResult | null>(null);
   const [diagLoading, setDiagLoading] = useState(false);
@@ -491,547 +526,555 @@ export function LogsPage({
     }
   };
 
-  if (activeRoute === 'backup') {
-    return <BackupPanel onRefreshAll={onRefreshAll} />;
-  }
-
-  const isRunning = Boolean(status?.running);
+  const isRunning = Boolean(counts?.isRunning ?? status?.running);
+  const hasError = Boolean(counts?.hasError ?? status?.last_error);
   const progressPct =
     status && status.total > 0
       ? Math.min(100, Math.round((status.processed / status.total) * 100))
       : 0;
 
-  /* -------------------- 系统体检 (ops-health) -------------------- */
-  if (activeRoute === 'health') {
-    const probes = diag ? buildProbes(diag) : null;
-    return (
-      <div className="stack" data-testid="ops-health-page">
-        <PageHeader
-          title="系统体检"
-          meta={
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.375rem' }}>
-              <span
-                className={`dot ${sseConnected ? 'ok live' : 'warn'}`}
-                aria-hidden="true"
-              />
-              {sseConnected ? '实时连接' : '重连中…'}
-              {diag?.checked_at ? ` · 上次体检 ${formatShortTime(diag.checked_at)}` : ''}
-            </span>
-          }
-          actions={
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={diagLoading}
-              onClick={() => void runDiagnostics()}
-              data-testid="run-diagnostics"
-            >
-              {diagLoading ? (
-                <RefreshCw size={14} className="kk-spin" aria-hidden="true" />
-              ) : (
-                <Stethoscope size={14} aria-hidden="true" />
-              )}
-              {diagLoading ? '体检中…' : '一键重新体检'}
-            </button>
-          }
-        />
+  const headerMeta = (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.375rem' }}>
+      <span
+        className={`dot ${sseConnected ? 'ok live' : 'warn'}`}
+        aria-hidden="true"
+      />
+      {sseConnected ? '实时连接' : '重连中…'}
+      {activeRoute === 'logs' && runFilter !== null ? ` · 仅显示批次 #${runFilter}` : ''}
+      {activeRoute === 'runs' ? ` · ${runs.length} 个历史批次` : ''}
+      {activeRoute === 'health' && diag?.checked_at
+        ? ` · 上次体检 ${formatShortTime(diag.checked_at)}`
+        : ''}
+    </span>
+  );
 
-        <Panel title="全链路健康检查" aria-busy={diagLoading}>
-          <div className="health-grid" data-testid="health-panel">
-            {probes
-              ? probes.map((p) => (
-                  <div className="kv" key={p.key} style={{ gap: '0.375rem' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
-                      <span className="t-item">{p.label}</span>
-                      <span className={`badge ${p.tone}`}>{p.badge}</span>
-                    </div>
-                    <span className="t-meta mono" style={{ overflowWrap: 'anywhere' }}>
-                      {p.meta || '—'}
-                    </span>
-                    {p.actionRoute && onNavigate ? (
-                      <div>
-                        <button
-                          type="button"
-                          className="text-button"
-                          onClick={() => onNavigate(p.actionRoute!)}
-                        >
-                          {p.actionLabel} →
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-                ))
-              : PROBE_LABELS.map((label) => (
-                  <div className="kv" key={label} style={{ gap: '0.375rem' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
-                      <span className="t-item">{label}</span>
-                      <span className={`badge ${diagFailed ? 'b-danger' : ''}`}>
-                        {diagFailed ? '失败' : '检测中'}
-                      </span>
-                    </div>
-                    {diagFailed ? (
-                      <span className="t-meta">体检请求失败，请重试</span>
-                    ) : (
-                      <Skeleton style={{ height: '0.875rem', width: '70%' }} />
-                    )}
-                  </div>
-                ))}
-          </div>
-        </Panel>
-      </div>
-    );
-  }
-
-  /* -------------------- 运行记录与回滚 (ops-runs) -------------------- */
-  if (activeRoute === 'runs') {
-    return (
-      <div className="stack" data-testid="ops-runs-page">
-        <PageHeader
-          title="运行记录与回滚"
-          meta={`${runs.length} 个历史批次`}
-          actions={
-            <>
-              <Button size="sm" loading={runsLoading} onClick={() => void loadRuns()}>
-                <RefreshCw size={13} aria-hidden="true" />
-                刷新
-              </Button>
-              {isRunning ? (
-                <Button
-                  size="sm"
-                  variant="danger"
-                  disabled={runBusy !== null}
-                  onClick={() => {
-                    setRunBusy('cancel');
-                    void onCancelRun().finally(() => setRunBusy(null));
-                  }}
-                >
-                  <Square size={12} aria-hidden="true" />
-                  中止当前任务
-                </Button>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  loading={runBusy === 'dry'}
-                  disabled={runBusy !== null}
-                  onClick={() => void handleDryRun()}
-                >
-                  <TestTube2 size={13} aria-hidden="true" />
-                  干跑预览
-                </Button>
-              )}
-            </>
-          }
-        />
-
-        <div className="notice-bar" role="note">
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
-            <AlertTriangle size={15} aria-hidden="true" />
-            <span>
-              <strong>有限可逆回滚说明：</strong>
-              回滚仅按审计流水逆序将本轮保留的文件移回原目录并恢复原名，<strong>不包含</strong>回收站中已清理垃圾文件的恢复，也不提供全库每日快照。
-            </span>
-          </span>
-        </div>
-
-        <div className="split">
-          <Panel title="执行批次列表" flush>
-            {isRunning && status ? (
-              <div
-                style={{
-                  padding: '0.875rem 1.25rem',
-                  display: 'grid',
-                  gap: '0.5rem',
-                  borderBottom: '1px solid var(--line-soft)',
-                }}
-              >
-                <div className="opt-row">
-                  <span className="t-item">
-                    运行中 #{status.current_run_id} · {phaseLabel(status.phase)}
-                  </span>
-                  <span className="t-meta mono tnum">
-                    {status.processed}/{status.total} ({progressPct}%)
-                  </span>
-                </div>
-                <div className="progress">
-                  <i style={{ width: `${progressPct}%` }} />
-                </div>
-              </div>
-            ) : null}
-
-            {runsLoading && runs.length === 0 ? (
-              <div className="panel-body">
-                <Skeleton style={{ height: '3.25rem' }} />
-                <Skeleton style={{ height: '3.25rem' }} />
-                <Skeleton style={{ height: '3.25rem' }} />
-              </div>
-            ) : runs.length === 0 ? (
-              <div className="panel-body">
-                <EmptyState
-                  compact
-                  icon={<History size={20} />}
-                  title="暂无执行批次"
-                  description="点击右上角「干跑预览」即可开始首轮试运行。"
-                />
-              </div>
-            ) : (
-              <div className="list" data-testid="runs-list">
-                {runs.map((run) => {
-                  const [stText, stTone] =
-                    RUN_STATUS_META[(run.status || '').toLowerCase()] ?? [
-                      run.status || '未知',
-                      'b-warn',
-                    ];
-                  const isDry = run.mode === 'dry_run';
-                  const isSel = selectedRun?.id === run.id;
-                  const canRollback =
-                    !isDry &&
-                    run.status !== 'running' &&
-                    (run.jav_count > 0 || run.cn_count > 0 || run.ops_used > 0);
-                  return (
-                    <div
-                      key={run.id}
-                      className={`row${isSel ? ' sel' : ''}`}
-                      style={{ cursor: 'pointer' }}
-                      onClick={() => void loadActionsForRun(run)}
-                    >
-                      <div className="row-main">
-                        <div className="row-title" style={{ flexWrap: 'wrap' }}>
-                          <span className="badge mono">#{run.id}</span>
-                          <span className={`badge ${stTone}`}>{stText}</span>
-                          <span className="badge">{isDry ? '干跑' : '正式'}</span>
-                          <span className="t-meta mono">{formatShortTime(run.started_at)}</span>
-                        </div>
-                        <div className="t-meta mono tnum">
-                          日区 {run.jav_count} · 国产 {run.cn_count} · 跳过 {run.skipped_count} · 清理 {run.deleted_count} · ops {run.ops_used} ·{' '}
-                          {formatDuration(run.started_at, run.finished_at)}
-                        </div>
-                        {run.error_msg ? (
-                          <div className="t-meta" style={{ color: 'var(--danger)' }}>
-                            {run.error_msg}
-                          </div>
-                        ) : null}
-                      </div>
-                      <div
-                        className="row-act"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => {
-                            setRunFilter(run.id);
-                            onNavigate?.('ops-logs');
-                          }}
-                        >
-                          <FileText size={13} aria-hidden="true" />
-                          日志
-                        </Button>
-                        {canRollback ? (
-                          <Button
-                            size="sm"
-                            className="btn-danger"
-                            onClick={() => setRollbackTarget(run)}
-                          >
-                            <RotateCcw size={13} aria-hidden="true" />
-                            回滚保留文件
-                          </Button>
-                        ) : null}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </Panel>
-
-          <Panel
-            title={selectedRun ? `批次 #${selectedRun.id} 操作流水` : '批次操作流水'}
-            badge={
-              selectedRun ? (
-                <span className="badge tnum">{runActions.length} 条动作</span>
-              ) : undefined
-            }
-            className="sticky"
-            flush
+  const headerActions =
+    activeRoute === 'health' ? (
+      <button
+        type="button"
+        className="btn btn-primary"
+        disabled={diagLoading}
+        onClick={() => void runDiagnostics()}
+        data-testid="run-diagnostics"
+      >
+        {diagLoading ? (
+          <RefreshCw size={14} className="kk-spin" aria-hidden="true" />
+        ) : (
+          <Stethoscope size={14} aria-hidden="true" />
+        )}
+        {diagLoading ? '体检中…' : '一键重新体检'}
+      </button>
+    ) : activeRoute === 'runs' ? (
+      <>
+        <Button size="sm" loading={runsLoading} onClick={() => void loadRuns()}>
+          <RefreshCw size={13} aria-hidden="true" />
+          刷新
+        </Button>
+        {isRunning ? (
+          <Button
+            size="sm"
+            variant="danger"
+            disabled={runBusy !== null}
+            onClick={() => {
+              setRunBusy('cancel');
+              void onCancelRun().finally(() => setRunBusy(null));
+            }}
           >
-            {!selectedRun ? (
-              <div className="panel-body">
-                <EmptyState
-                  compact
-                  icon={<History size={20} />}
-                  title="选择左侧运行批次查看审计动作"
-                  description="点击任意批次行，可查看该轮执行的云端移动与重命名流水记录。"
-                />
-              </div>
-            ) : actionsLoading ? (
-              <div className="panel-body">
-                <Skeleton style={{ height: '2.5rem' }} />
-                <Skeleton style={{ height: '2.5rem' }} />
-              </div>
-            ) : runActions.length === 0 ? (
-              <div className="panel-body">
-                <EmptyState
-                  compact
-                  icon={<History size={20} />}
-                  title="该批次无文件变更流水"
-                  description="干跑预览或无新文件移动的批次不会产生可回滚的文件动作记录。"
-                />
-              </div>
-            ) : (
-              <div className="list">
-                {runActions.map((act) => (
-                  <div className="row" key={act.id}>
-                    <div className="row-main">
-                      <div className="row-title" style={{ flexWrap: 'wrap' }}>
-                        <span className="badge mono">#{act.seq}</span>
-                        <span className="badge b-accent">{act.action_type}</span>
-                        <span className="badge">{act.status}</span>
-                      </div>
-                      <div className="t-meta mono" style={{ wordBreak: 'break-all' }}>
-                        {act.old_name} → {act.new_name}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Panel>
-        </div>
+            <Square size={12} aria-hidden="true" />
+            中止当前任务
+          </Button>
+        ) : (
+          <Button
+            size="sm"
+            variant="primary"
+            loading={runBusy === 'dry'}
+            disabled={runBusy !== null}
+            onClick={() => void handleDryRun()}
+          >
+            <TestTube2 size={13} aria-hidden="true" />
+            干跑预览
+          </Button>
+        )}
+      </>
+    ) : undefined;
 
-        <ConfirmDialog
-          open={rollbackTarget !== null}
-          title={`确认回滚批次 #${rollbackTarget?.id ?? ''} 的保留文件`}
-          tone="danger"
-          confirmLabel="确认执行有限回滚"
-          busyLabel="正在逆序回滚…"
-          busy={rollingBack}
-          description={`将按审计流水逆序还原批次 #${rollbackTarget?.id ?? ''} 中所有已移动或重命名的保留文件。注意：已清理的垃圾文件不会从回收站恢复，且该操作受网盘限速保护。`}
-          onCancel={() => {
-            if (!rollingBack) setRollbackTarget(null);
-          }}
-          onConfirm={() => void handleConfirmRollback()}
-        />
-      </div>
-    );
-  }
-
-  /* -------------------- 实时日志流 (ops-logs) -------------------- */
-  const levelSeg = (
-    <Segmented
-      ariaLabel="日志级别"
-      value={levelFilter as (typeof LEVEL_OPTIONS)[number]['value']}
-      options={LEVEL_OPTIONS}
-      onChange={setLevelFilter}
+  const sectionTabsEl = (
+    <SectionTabs<OpsTabId>
+      id="ops"
+      label="日志与体检标签"
+      active={activeRoute}
+      onChange={handleTabChange}
+      tabs={[
+        { id: 'logs', label: '实时日志' },
+        {
+          id: 'runs',
+          label: '运行记录与回滚',
+          dot: isRunning,
+          dotTone: 'ok',
+        },
+        {
+          id: 'health',
+          label: '系统体检',
+          dot: hasError,
+          dotTone: 'danger',
+        },
+        { id: 'backup', label: '备份与配置迁移' },
+      ]}
     />
   );
 
-  return (
-    <div className="stack" data-testid="logs-page">
-      <PageHeader
-        title="实时日志流"
-        meta={
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.375rem' }}>
-            <span
-              className={`dot ${sseConnected ? 'ok live' : 'warn'}`}
-              aria-hidden="true"
-            />
-            {sseConnected ? '实时连接' : '重连中…'}
-            {runFilter !== null ? ` · 仅显示批次 #${runFilter}` : ''}
-          </span>
-        }
-        actions={
-          onNavigate ? (
-            <Button size="sm" onClick={() => onNavigate('ops-runs')}>
-              <History size={13} aria-hidden="true" />
-              运行记录与回滚
-            </Button>
-          ) : undefined
-        }
-      />
+  const renderBody = () => {
+    if (activeRoute === 'backup') {
+      return <BackupPanel embedded onRefreshAll={onRefreshAll} />;
+    }
 
-      <Panel
-        title="日志流"
-        badge={
-          <span className="badge tnum">
-            {filteredLogs.length} / {displayedSource.length}
-          </span>
-        }
-        actions={levelSeg}
-        flush
-        className="logs-live-panel"
-      >
-        <div className="toolbar" data-testid="logs-toolbar">
-          <div className="filters">
-            <select
-              aria-label="日志模块"
-              className="input"
-              value={moduleFilter}
-              onChange={(e) => setModuleFilter(e.target.value)}
+    if (activeRoute === 'health') {
+      const probes = diag ? buildProbes(diag) : null;
+      return (
+        <div className="stack" data-testid="ops-health-page">
+          <Panel title="全链路健康检查" aria-busy={diagLoading}>
+            <div className="health-grid" data-testid="health-panel">
+              {probes
+                ? probes.map((p) => (
+                    <div className="kv" key={p.key} style={{ gap: '0.375rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                        <span className="t-item">{p.label}</span>
+                        <span className={`badge ${p.tone}`}>{p.badge}</span>
+                      </div>
+                      <span className="t-meta mono" style={{ overflowWrap: 'anywhere' }}>
+                        {p.meta || '—'}
+                      </span>
+                      {p.actionRoute && onNavigate ? (
+                        <div>
+                          <button
+                            type="button"
+                            className="text-button"
+                            onClick={() => onNavigate(p.actionRoute!, p.actionTab)}
+                          >
+                            {p.actionLabel} →
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ))
+                : PROBE_LABELS.map((label) => (
+                    <div className="kv" key={label} style={{ gap: '0.375rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
+                        <span className="t-item">{label}</span>
+                        <span className={`badge ${diagFailed ? 'b-danger' : ''}`}>
+                          {diagFailed ? '失败' : '检测中'}
+                        </span>
+                      </div>
+                      {diagFailed ? (
+                        <span className="t-meta">体检请求失败，请重试</span>
+                      ) : (
+                        <Skeleton style={{ height: '0.875rem', width: '70%' }} />
+                      )}
+                    </div>
+                  ))}
+            </div>
+          </Panel>
+        </div>
+      );
+    }
+
+    if (activeRoute === 'runs') {
+      return (
+        <div className="stack" data-testid="ops-runs-page">
+          <div className="notice-bar" role="note">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+              <AlertTriangle size={15} aria-hidden="true" />
+              <span>
+                <strong>有限可逆回滚说明：</strong>
+                回滚仅按审计流水逆序将本轮保留的文件移回原目录并恢复原名，<strong>不包含</strong>回收站中已清理垃圾文件的恢复，也不提供全库每日快照。
+              </span>
+            </span>
+          </div>
+
+          <div className="split">
+            <Panel title="执行批次列表" flush>
+              {isRunning && status ? (
+                <div
+                  style={{
+                    padding: '0.875rem 1.25rem',
+                    display: 'grid',
+                    gap: '0.5rem',
+                    borderBottom: '1px solid var(--line-soft)',
+                  }}
+                >
+                  <div className="opt-row">
+                    <span className="t-item">
+                      运行中 #{status.current_run_id} · {phaseLabel(status.phase)}
+                    </span>
+                    <span className="t-meta mono tnum">
+                      {status.processed}/{status.total} ({progressPct}%)
+                    </span>
+                  </div>
+                  <div className="progress">
+                    <i style={{ width: `${progressPct}%` }} />
+                  </div>
+                </div>
+              ) : null}
+
+              {runsLoading && runs.length === 0 ? (
+                <div className="panel-body">
+                  <Skeleton style={{ height: '3.25rem' }} />
+                  <Skeleton style={{ height: '3.25rem' }} />
+                  <Skeleton style={{ height: '3.25rem' }} />
+                </div>
+              ) : runs.length === 0 ? (
+                <div className="panel-body">
+                  <EmptyState
+                    compact
+                    icon={<History size={20} />}
+                    title="暂无执行批次"
+                    description="点击右上角「干跑预览」即可开始首轮试运行。"
+                  />
+                </div>
+              ) : (
+                <div className="list" data-testid="runs-list">
+                  {runs.map((run) => {
+                    const [stText, stTone] =
+                      RUN_STATUS_META[(run.status || '').toLowerCase()] ?? [
+                        run.status || '未知',
+                        'b-warn',
+                      ];
+                    const isDry = run.mode === 'dry_run';
+                    const isSel = selectedRun?.id === run.id;
+                    const canRollback =
+                      !isDry &&
+                      run.status !== 'running' &&
+                      (run.jav_count > 0 || run.cn_count > 0 || run.ops_used > 0);
+                    return (
+                      <div
+                        key={run.id}
+                        className={`row${isSel ? ' sel' : ''}`}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => void loadActionsForRun(run)}
+                      >
+                        <div className="row-main">
+                          <div className="row-title" style={{ flexWrap: 'wrap' }}>
+                            <span className="badge mono">#{run.id}</span>
+                            <span className={`badge ${stTone}`}>{stText}</span>
+                            <span className="badge">{isDry ? '干跑' : '正式'}</span>
+                            <span className="t-meta mono">{formatShortTime(run.started_at)}</span>
+                          </div>
+                          <div className="t-meta mono tnum">
+                            日区 {run.jav_count} · 国产 {run.cn_count} · 跳过 {run.skipped_count} · 清理 {run.deleted_count} · ops {run.ops_used} ·{' '}
+                            {formatDuration(run.started_at, run.finished_at)}
+                          </div>
+                          {run.error_msg ? (
+                            <div className="t-meta" style={{ color: 'var(--danger)' }}>
+                              {run.error_msg}
+                            </div>
+                          ) : null}
+                        </div>
+                        <div
+                          className="row-act"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setRunFilter(run.id);
+                              handleTabChange('logs');
+                            }}
+                          >
+                            <FileText size={13} aria-hidden="true" />
+                            日志
+                          </Button>
+                          {canRollback ? (
+                            <Button
+                              size="sm"
+                              className="btn-danger"
+                              onClick={() => setRollbackTarget(run)}
+                            >
+                              <RotateCcw size={13} aria-hidden="true" />
+                              回滚保留文件
+                            </Button>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </Panel>
+
+            <Panel
+              title={selectedRun ? `批次 #${selectedRun.id} 操作流水` : '批次操作流水'}
+              badge={
+                selectedRun ? (
+                  <span className="badge tnum">{runActions.length} 条动作</span>
+                ) : undefined
+              }
+              className="sticky"
+              flush
             >
-              <option value="all">全部模块</option>
-              {modules.map((mod) => (
-                <option key={mod} value={mod}>
-                  {mod}
-                </option>
-              ))}
-            </select>
-            <label style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
-              <Search
-                size={14}
-                aria-hidden="true"
-                style={{ position: 'absolute', left: '0.625rem', color: 'var(--muted)' }}
-              />
-              <input
-                aria-label="搜索日志"
+              {!selectedRun ? (
+                <div className="panel-body">
+                  <EmptyState
+                    compact
+                    icon={<History size={20} />}
+                    title="选择左侧运行批次查看审计动作"
+                    description="点击任意批次行，可查看该轮执行的云端移动与重命名流水记录。"
+                  />
+                </div>
+              ) : actionsLoading ? (
+                <div className="panel-body">
+                  <Skeleton style={{ height: '2.5rem' }} />
+                  <Skeleton style={{ height: '2.5rem' }} />
+                </div>
+              ) : runActions.length === 0 ? (
+                <div className="panel-body">
+                  <EmptyState
+                    compact
+                    icon={<History size={20} />}
+                    title="该批次无文件变更流水"
+                    description="干跑预览或无新文件移动的批次不会产生可回滚的文件动作记录。"
+                  />
+                </div>
+              ) : (
+                <div className="list">
+                  {runActions.map((act) => (
+                    <div className="row" key={act.id}>
+                      <div className="row-main">
+                        <div className="row-title" style={{ flexWrap: 'wrap' }}>
+                          <span className="badge mono">#{act.seq}</span>
+                          <span className="badge b-accent">{act.action_type}</span>
+                          <span className="badge">{act.status}</span>
+                        </div>
+                        <div className="t-meta mono" style={{ wordBreak: 'break-all' }}>
+                          {act.old_name} → {act.new_name}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Panel>
+          </div>
+
+          <ConfirmDialog
+            open={rollbackTarget !== null}
+            title={`确认回滚批次 #${rollbackTarget?.id ?? ''} 的保留文件`}
+            tone="danger"
+            confirmLabel="确认执行有限回滚"
+            busyLabel="正在逆序回滚…"
+            busy={rollingBack}
+            description={`将按审计流水逆序还原批次 #${rollbackTarget?.id ?? ''} 中所有已移动或重命名的保留文件。注意：已清理的垃圾文件不会从回收站恢复，且该操作受网盘限速保护。`}
+            onCancel={() => {
+              if (!rollingBack) setRollbackTarget(null);
+            }}
+            onConfirm={() => void handleConfirmRollback()}
+          />
+        </div>
+      );
+    }
+
+    const levelSeg = (
+      <Segmented
+        ariaLabel="日志级别"
+        value={levelFilter as (typeof LEVEL_OPTIONS)[number]['value']}
+        options={LEVEL_OPTIONS}
+        onChange={setLevelFilter}
+      />
+    );
+
+    return (
+      <div className="stack" data-testid="logs-page">
+        <Panel
+          title="日志流"
+          badge={
+            <span className="badge tnum">
+              {filteredLogs.length} / {displayedSource.length}
+            </span>
+          }
+          actions={levelSeg}
+          flush
+          className="logs-live-panel"
+        >
+          <div className="toolbar" data-testid="logs-toolbar">
+            <div className="filters">
+              <select
+                aria-label="日志模块"
                 className="input"
-                style={{ paddingLeft: '2rem', width: '14rem' }}
-                placeholder="搜索模块、批次或内容…"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </label>
-            {hasActiveFilter ? (
+                value={moduleFilter}
+                onChange={(e) => setModuleFilter(e.target.value)}
+              >
+                <option value="all">全部模块</option>
+                {modules.map((mod) => (
+                  <option key={mod} value={mod}>
+                    {mod}
+                  </option>
+                ))}
+              </select>
+              <label style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+                <Search
+                  size={14}
+                  aria-hidden="true"
+                  style={{ position: 'absolute', left: '0.625rem', color: 'var(--muted)' }}
+                />
+                <input
+                  aria-label="搜索日志"
+                  className="input"
+                  style={{ paddingLeft: '2rem', width: '14rem' }}
+                  placeholder="搜索模块、批次或内容…"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </label>
+              {hasActiveFilter ? (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => {
+                    setLevelFilter('all');
+                    setModuleFilter('all');
+                    setRunFilter(null);
+                    setQuery('');
+                  }}
+                >
+                  <X size={13} aria-hidden="true" />
+                  清除筛选
+                </button>
+              ) : null}
+            </div>
+            <div className="filters">
               <button
                 type="button"
-                className="btn btn-sm btn-ghost"
+                className="btn btn-sm"
                 onClick={() => {
-                  setLevelFilter('all');
-                  setModuleFilter('all');
-                  setRunFilter(null);
-                  setQuery('');
+                  if (live) {
+                    setPausedSnapshot(mergedLogs);
+                    setLive(false);
+                  } else {
+                    setPausedSnapshot(null);
+                    setLive(true);
+                  }
                 }}
               >
-                <X size={13} aria-hidden="true" />
-                清除筛选
+                {live ? <Pause size={13} aria-hidden="true" /> : <Play size={13} aria-hidden="true" />}
+                {live ? '暂停' : '继续'}
               </button>
-            ) : null}
-          </div>
-          <div className="filters">
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                if (live) {
-                  setPausedSnapshot(mergedLogs);
-                  setLive(false);
-                } else {
-                  setPausedSnapshot(null);
-                  setLive(true);
-                }
-              }}
-            >
-              {live ? <Pause size={13} aria-hidden="true" /> : <Play size={13} aria-hidden="true" />}
-              {live ? '暂停' : '继续'}
-            </button>
-            <button
-              type="button"
-              className={`chip${follow ? ' on' : ''}`}
-              aria-pressed={follow}
-              onClick={() => setFollow((v) => !v)}
-            >
-              跟随
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={!filteredLogs.length}
-              onClick={exportLogs}
-            >
-              <Download size={13} aria-hidden="true" />
-              导出
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost btn-icon"
-              aria-label="刷新日志"
-              disabled={logsLoading}
-              onClick={() => void loadHistoryLogs()}
-            >
-              <RefreshCw size={13} className={logsLoading ? 'kk-spin' : undefined} aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-
-        {logsError ? (
-          <div className="t-meta" role="alert" style={{ padding: '0 1.25rem 0.75rem', color: 'var(--danger)' }}>
-            {logsError}
-          </div>
-        ) : null}
-
-        <ol
-          ref={listRef}
-          className="list"
-          role="log"
-          data-testid="logs-list"
-          aria-label="运行日志列表"
-          aria-live="off"
-          onScroll={() => {
-            const el = listRef.current;
-            if (el && follow && el.scrollHeight - el.scrollTop - el.clientHeight > 48) {
-              setFollow(false);
-            }
-          }}
-          style={{
-            listStyle: 'none',
-            margin: 0,
-            padding: 0,
-            maxHeight: '38rem',
-            minHeight: '14rem',
-            overflow: 'auto',
-            borderTop: '1px solid var(--line-soft)',
-          }}
-        >
-          {filteredLogs.map((entry, idx) => {
-            const lvl = normLvl(entry.level);
-            const mod = (entry.module || 'core').trim();
-            return (
-              <li
-                key={`${entry.id}-${idx}`}
-                className="log-row"
-                data-level={lvl.toLowerCase()}
-                style={{
-                  gridTemplateColumns: LOG_COLS,
-                  width: 'max-content',
-                  minWidth: '100%',
-                }}
+              <button
+                type="button"
+                className={`chip${follow ? ' on' : ''}`}
+                aria-pressed={follow}
+                onClick={() => setFollow((v) => !v)}
               >
-                <time
-                  className="mono t-meta tnum"
-                  dateTime={String(entry.ts)}
-                  title={formatTimestamp(entry.ts)}
-                >
-                  {formatShortTime(entry.ts)}
-                </time>
-                <span>
-                  <span className={`badge ${lvlClass(lvl)}`}>{lvl}</span>
-                </span>
-                <span className="mono t-meta trunc" title={mod}>
-                  {mod}
-                </span>
-                <span className="mono t-meta">{entry.run_id ? `#${entry.run_id}` : '—'}</span>
-                <span className="mono" style={{ fontSize: '0.8125rem', whiteSpace: 'pre' }}>
-                  {entry.message}
-                </span>
-              </li>
-            );
-          })}
-          {!filteredLogs.length ? (
-            <li className="t-meta" style={{ padding: '2.25rem 1rem', textAlign: 'center', border: 0 }}>
-              {logsLoading ? '正在读取日志…' : '暂无匹配日志'}
-            </li>
-          ) : null}
-        </ol>
-
-        {!follow ? (
-          <div style={{ padding: '0.5rem 1.25rem', borderTop: '1px solid var(--line-soft)' }}>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setFollow(true)}>
-              <ArrowDown size={13} aria-hidden="true" />
-              跳到最新
-            </button>
+                跟随
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={!filteredLogs.length}
+                onClick={exportLogs}
+              >
+                <Download size={13} aria-hidden="true" />
+                导出
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost btn-icon"
+                aria-label="刷新日志"
+                disabled={logsLoading}
+                onClick={() => void loadHistoryLogs()}
+              >
+                <RefreshCw size={13} className={logsLoading ? 'kk-spin' : undefined} aria-hidden="true" />
+              </button>
+            </div>
           </div>
-        ) : null}
-      </Panel>
+
+          {logsError ? (
+            <div className="t-meta" role="alert" style={{ padding: '0 1.25rem 0.75rem', color: 'var(--danger)' }}>
+              {logsError}
+            </div>
+          ) : null}
+
+          <ol
+            ref={listRef}
+            className="list"
+            role="log"
+            data-testid="logs-list"
+            aria-label="运行日志列表"
+            aria-live="off"
+            onScroll={() => {
+              const el = listRef.current;
+              if (el && follow && el.scrollHeight - el.scrollTop - el.clientHeight > 48) {
+                setFollow(false);
+              }
+            }}
+            style={{
+              listStyle: 'none',
+              margin: 0,
+              padding: 0,
+              maxHeight: '38rem',
+              minHeight: '14rem',
+              overflow: 'auto',
+              borderTop: '1px solid var(--line-soft)',
+            }}
+          >
+            {filteredLogs.map((entry, idx) => {
+              const lvl = normLvl(entry.level);
+              const mod = (entry.module || 'core').trim();
+              return (
+                <li
+                  key={`${entry.id}-${idx}`}
+                  className="log-row"
+                  data-level={lvl.toLowerCase()}
+                  style={{
+                    gridTemplateColumns: LOG_COLS,
+                    width: 'max-content',
+                    minWidth: '100%',
+                  }}
+                >
+                  <time
+                    className="mono t-meta tnum"
+                    dateTime={String(entry.ts)}
+                    title={formatTimestamp(entry.ts)}
+                  >
+                    {formatShortTime(entry.ts)}
+                  </time>
+                  <span>
+                    <span className={`badge ${lvlClass(lvl)}`}>{lvl}</span>
+                  </span>
+                  <span className="mono t-meta trunc" title={mod}>
+                    {mod}
+                  </span>
+                  <span className="mono t-meta">{entry.run_id ? `#${entry.run_id}` : '—'}</span>
+                  <span className="mono" style={{ fontSize: '0.8125rem', whiteSpace: 'pre' }}>
+                    {entry.message}
+                  </span>
+                </li>
+              );
+            })}
+            {!filteredLogs.length ? (
+              <li className="t-meta" style={{ padding: '2.25rem 1rem', textAlign: 'center', border: 0 }}>
+                {logsLoading ? '正在读取日志…' : '暂无匹配日志'}
+              </li>
+            ) : null}
+          </ol>
+
+          {!follow ? (
+            <div style={{ padding: '0.5rem 1.25rem', borderTop: '1px solid var(--line-soft)' }}>
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setFollow(true)}>
+                <ArrowDown size={13} aria-hidden="true" />
+                跳到最新
+              </button>
+            </div>
+          ) : null}
+        </Panel>
+      </div>
+    );
+  };
+
+  return (
+    <div className="stack" data-testid="ops-page">
+      <PageHeader title="日志与体检" meta={headerMeta} actions={headerActions} />
+      {sectionTabsEl}
+      {renderBody()}
     </div>
   );
 }

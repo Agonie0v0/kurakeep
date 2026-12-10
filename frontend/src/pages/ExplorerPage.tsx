@@ -237,7 +237,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
       const res = await api.prepareInbox(toTargets(entries));
       if (res.prepared > 0) {
         toast.success('已送入整理预览', `${res.prepared} 项${res.failed ? `，${res.failed} 项失败` : ''}`);
-        onNavigate('inbox');
+        onNavigate('inbox', 'browse');
       } else {
         toast.error('送入整理预览失败', res.errors?.[0] ?? '没有可整理的条目');
       }
@@ -268,7 +268,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
   const deleteNames = (deleteIds ?? []).map((id) => items.find((e) => e.id === id)?.name ?? id);
   const noStorage = (rootsLoading ? false : (roots !== null && roots.items.every((r) => !r.configured)))
     || (error !== null && error.status === 400 && /尚未配置|未配置/.test(error.message));
-  const goSettings = () => onNavigate('settings');
+  const goSettings = () => onNavigate('settings', 'storage');
   const ready = currentRef !== null;
 
   const settingsGuide = (

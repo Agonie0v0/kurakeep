@@ -8,19 +8,18 @@
 
 KuraKeep（蔵库）是**个人影音库云盘自动整理与资产治理指挥台**：接管 CloudDrive2 / 115 云盘收件箱，零上传完成日区番号刮削（MetaTube）与国产资源洗名（纯 Go 繁转简 + 三词表 + 别名 + 可选 AI），输出封面与极简 `movie.nfo`，并提供重复查重、存量回洗、死链巡检、Emby 验收、有限回滚、TG 交互审批及 SQLite 一致性备份迁移。目标用户为单人自托管（NAS / Docker），原则是「默认保守护航，设好规则后放手，异常时能一眼看懂并介入」。
 
-## v1.0.0 导航契约（4 组 · 9 模块 · 23 子项）
+## 导航契约（8 个扁平一级板块 · 23 个 SectionTabs 子页）
 
-| 分组 | 一级模块 | 二级子项 / 路由 | 核心职责与主要 API |
+| 一级板块 | Hash 路由 | 二级页签（`?tab=`） | 核心职责与主要 API |
 | --- | --- | --- | --- |
-| 日常入库 | 概览总台 | `overview` | 运行状态、治理/学习快捷 KPI、14 日趋势、最近记录、全链路入口 (`/api/dashboard` `/api/status` `/api/run`) |
-| 日常入库 | 入库工作台 | `inbox-browse` 收件箱浏览<br>`inbox-queue` 待确认队列<br>`inbox-blacklist` 来源黑名单 | 浏览收件箱、待确认列表、国产 `manual_title` 改名重跑、忽略并拉黑来源、黑名单管理 (`/api/inbox*` `/api/review*`) |
-| 日常入库 | 影视媒体库 | `library` | 按日区/国产、演员、数据源、后缀、画质(`4K`/`1080p`/`720p`/`SD`)、死链/Emby/可疑状态筛选、封面与 `quality_json` 详情、CSV/JSON 导出 (`/api/history*` `/api/library/summary` `/api/cover/*`) |
-| 资产治理 | 媒体库治理 | `gov-duplicates` 重复检测<br>`gov-rewash` 存量库回洗<br>`gov-deadlinks` 死链巡检<br>`gov-emby` Emby 入库验收 | 指纹查重(`keep_selected`/`keep_all`)、国产存量回洗预览/执行与本地 STRM 目录同步重命名、游标式死链扫描与清理、Emby 定点刷新与验收 (`/api/duplicates*` `/api/library/rewash/*` `/api/deadlinks*` `/api/emby/*`) |
-| 资产治理 | 云盘浏览器 | `explorer` | 浏览、新建、重命名、删除云盘目录与文件，标记垃圾文件 (`/api/explorer/*`) |
-| 智能与规则 | 清洗与学习 | `rules-words` 模板与三词表<br>`rules-replay` 规则回放验证<br>`rules-learn` 修正学习建议<br>`rules-aliases` 别名映射库 | 命名模板与词表编辑（含繁转简开关）、100/500 条历史草稿回放 diff、人工改名学习候选采纳/拒绝、标题别名维护 (`/api/words*` `/api/sandbox/replay` `/api/learn/*` `/api/aliases*`) |
-| 智能与规则 | 刮削实验室 | `lab-search` MetaTube 搜索<br>`lab-sandbox` 文件名沙盒 | MetaTube 番号/关键词直搜与详情预览、多行文件名分流洗名沙盒 (`/api/metatube/*` `/api/sandbox/test`) |
-| 运维与系统 | 运行与运维 | `ops-runs` 运行记录与回滚<br>`ops-logs` 实时日志流<br>`ops-health` 系统体检<br>`ops-backup` 备份与配置迁移 | 批次审计与 `run_actions` 有限回滚（不恢复回收站）、SSE 实时日志、全链路体检（含通知/Emby）、SQLite `VACUUM INTO` 快照备份恢复、JSON 配置导出/导入 (`/api/runs*` `/api/logs` `/api/diagnostics/check` `/api/system/backups*` `/api/config/export` `/api/config/import`) |
-| 运维与系统 | 系统设置 | `set-storage` 存储与刮削源<br>`set-engine` 风控与退避<br>`set-media` 封面 · NFO · 防假片<br>`set-notify` 推送与 TG 交互<br>`set-emby` Emby 联动<br>`set-system` 安全 · 外观 · 更新 | CD2/115 凭据与目录路由、限流/黑名单策略/查重拦截/跨轮次退避/定时死链、封面/NFO/3 帧防假片/AI、TG(含长轮询)/Bark/Webhook、Emby 映射与延迟、改密/主题/Docker 自更新 (`/api/config` `/api/test/*` `/api/dirs` `/api/system/*`) |
+| 概览 | `#/overview` | — | 运行状态、治理/学习快捷 KPI、14 日趋势、最近记录、全链路入口 (`/api/dashboard` `/api/status` `/api/run`) |
+| 待整理 | `#/inbox` | `browse` 收件箱（默认）<br>`queue` 待确认队列<br>`learn` 学习建议<br>`blacklist` 来源黑名单 | 浏览收件箱、待确认队列核验与国产 `manual_title` 改名重跑、人工改名学习候选采纳/拒绝、忽略并拉黑来源与黑名单管理 (`/api/inbox*` `/api/review*` `/api/learn/*`) |
+| 媒体库 | `#/library` | — | 按日区/国产、演员、数据源、后缀、画质(`4K`/`1080p`/`720p`/`SD`)、死链/Emby/可疑状态筛选、封面与 `quality_json` 详情、CSV/JSON 导出 (`/api/history*` `/api/library/summary` `/api/cover/*`) |
+| 治理 | `#/governance` | `duplicates` 重复检测（默认）<br>`rewash` 存量库回洗<br>`deadlinks` 死链巡检<br>`emby` Emby 入库验收 | 指纹查重(`keep_selected`/`keep_all`)、国产存量回洗预览/执行与本地 STRM 目录同步重命名、游标式死链扫描与清理、Emby 定点刷新与验收 (`/api/duplicates*` `/api/library/rewash/*` `/api/deadlinks*` `/api/emby/*`) |
+| 云盘浏览器 | `#/explorer` | — | 浏览、新建、重命名、删除云盘目录与文件，标记垃圾文件 (`/api/explorer/*`) |
+| 刮削实验室 | `#/lab` | `search` MetaTube 搜索（默认）<br>`sandbox` 文件名沙盒<br>`words` 模板与词表<br>`replay` 规则回放<br>`aliases` 别名映射 | MetaTube 番号/关键词直搜与详情预览、多行文件名分流洗名沙盒、命名模板与词表编辑（含繁转简开关）、100/500 条历史草稿回放 diff、标题别名维护 (`/api/metatube/*` `/api/sandbox/*` `/api/words*` `/api/aliases*`) |
+| 日志与体检 | `#/ops` | `logs` 实时日志（默认）<br>`runs` 运行记录与回滚<br>`health` 系统体检<br>`backup` 备份与配置迁移 | SSE 实时日志、批次审计与 `run_actions` 有限回滚（不恢复回收站）、全链路体检（含通知/Emby）、SQLite `VACUUM INTO` 快照备份恢复、JSON 配置导出/导入 (`/api/logs` `/api/runs*` `/api/diagnostics/check` `/api/system/backups*` `/api/config/export` `/api/config/import`) |
+| 设置 | `#/settings` | `storage` 存储与刮削源（默认）<br>`engine` 风控与退避<br>`media` 封面 · NFO · 防假片<br>`notify` 推送与 TG<br>`emby` Emby 联动<br>`system` 安全 · 外观 · 更新 | CD2/115 凭据与目录路由、限流/黑名单策略/查重拦截/跨轮次退避/定时死链、封面/NFO/3 帧防假片/AI、TG(含长轮询)/Bark/Webhook、Emby 映射与延迟、账号改密/主题/Docker 自更新 (`/api/config` `/api/test/*` `/api/dirs` `/api/system/*`) |
 
 ## 安全与风控默认策略（v1.0.0）
 
@@ -30,6 +29,6 @@ KuraKeep（蔵库）是**个人影音库云盘自动整理与资产治理指挥�
 
 ## 原则
 
-- 所有现有 API 与旧版 Hash 路由（如 `#/history`、`#/sandbox`、`#/rules`、`#/logs`、`#/workbench`）保持 100% 向下兼容，新能力只增不改。
+- 所有现有 API 与旧版 Hash 路由（如 `#/history`、`#/sandbox`、`#/rules`、`#/logs`、`#/workbench`、`#/inbox-queue`、`#/gov-duplicates`、`#/rules-learn`、`#/ops-runs`、`#/set-storage` 等）保持 100% 向下兼容并自动重定向至新板块与 `?tab=` 页签，新能力只增不改。
 - 危险操作（删除、查重删冗、存量回洗、运行回滚、数据库恢复、含凭据导出、全量配置导入）必须有明确二次确认、边界校验与审计记录；根目录与已配置收件箱/目标库受嵌套保护。
 - 面向用户的提示与错误信息使用友好简体中文，并严禁在日志、API 脱敏视图或错误文本中泄漏任何凭据密钥。

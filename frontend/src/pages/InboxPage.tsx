@@ -7,13 +7,22 @@ import {
   ConfirmDialog,
   Modal,
   PageHeader,
+  SectionTabs,
   Segmented,
   type BadgeVariant,
 } from '../components/ui';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { api } from '../lib/api';
 import { normalizeReviewItem, toInboxTargetItem } from '../lib/format';
-import type { InboxEntry, LogEntry, NavPage, ReviewItem, SystemStatus } from '../types/api';
+import type {
+  InboxEntry,
+  InboxTabId,
+  LogEntry,
+  NavPage,
+  ReviewItem,
+  SystemStatus,
+} from '../types/api';
+import { RulesPage } from './RulesPage';
 import { BlacklistView } from './inbox/BlacklistView';
 import { InboxBrowseList } from './inbox/InboxBrowseList';
 import { entryMediaType } from './inbox/InboxBrowseRow';
@@ -57,11 +66,18 @@ function reviewStatusBadge(item: ReviewItem): { variant: BadgeVariant; text: str
 }
 
 export interface InboxPageProps {
+  activeTab?: InboxTabId;
   subRoute?: InboxSubRoute;
+  onTabChange?: (tab: InboxTabId) => void;
+  counts?: {
+    pendingCount?: number;
+    learnCount?: number;
+  };
   onNavigate?: (page: NavPage, subTab?: string) => void;
   onPendingCountChange?: (count: number) => void;
+  onLearnCountChange?: (count: number) => void;
   status?: SystemStatus | null;
-  /** 兼容旧调用：待整理页不再内嵌实时日志（日志见概览 / 活动页） */
+  /** 兼容旧调用：待整理页不再内嵌实时日志（日志见概览 / 日志与体检页） */
   liveLogs?: LogEntry[];
   sseConnected?: boolean;
   /** 从概览「核验」进入时，直接切到待确认队列并选中该条 */
@@ -69,19 +85,27 @@ export interface InboxPageProps {
 }
 
 export function InboxPage({
+  activeTab: activeTabProp,
   subRoute,
+  onTabChange,
+  counts,
   onNavigate,
   onPendingCountChange,
+  onLearnCountChange,
   status,
   focusReviewId,
 }: InboxPageProps) {
   const toast = useToast();
   const isWide = useMediaQuery('(min-width: 1280px)');
-  const [activeTab, setActiveTab] = useState<InboxTab>(() =>
-    subRoute === 'queue' || focusReviewId ? 'queue' : 'browse',
+  const [localTab, setLocalTab] = useState<InboxTabId>(() =>
+    activeTabProp ?? subRoute ?? (focusReviewId ? 'queue' : 'browse'),
   );
+  const resolvedTab: InboxTabId = activeTabProp ?? subRoute ?? localTab;
+  const activeTab: InboxTab = resolvedTab === 'queue' ? 'queue' : 'browse';
+
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
-  const [pendingCount, setPendingCount] = useState(0);
+  const [pendingCount, setPendingCount] = useState(counts?.pendingCount ?? 0);
+  const [syncedPendingOnce, setSyncedPendingOnce] = useState(false);
   const [drafts, setDrafts] = useState<Record<number, DraftEdit>>({});
   const [unscrapedDrafts, setUnscrapedDrafts] = useState<Record<string, DraftEdit>>({});
   const [selectedBrowseKey, setSelectedBrowseKey] = useState<string | null>(null);
@@ -99,22 +123,29 @@ export function InboxPage({
   const unconfigured = Boolean(status && !status.configured);
 
   useEffect(() => {
-    if (subRoute === 'browse' || subRoute === 'queue') {
-      setActiveTab(subRoute);
+    if (focusReviewId !== undefined) {
+      setSelectedReviewId(focusReviewId);
     }
-  }, [subRoute]);
+  }, [focusReviewId]);
+
+  useEffect(() => {
+    if (activeTabProp) setLocalTab(activeTabProp);
+    else if (subRoute) setLocalTab(subRoute);
+  }, [activeTabProp, subRoute]);
 
   const handleTabChange = useCallback(
-    (next: InboxTab) => {
-      setActiveTab(next);
-      onNavigate?.(next === 'queue' ? 'inbox-queue' : 'inbox-browse');
+    (next: InboxTabId) => {
+      setLocalTab(next);
+      if (onTabChange) onTabChange(next);
+      else onNavigate?.('inbox', next);
     },
-    [onNavigate],
+    [onNavigate, onTabChange],
   );
 
   const publishPendingCount = useCallback(
     (count: number) => {
       setPendingCount(count);
+      setSyncedPendingOnce(true);
       onPendingCountChange?.(count);
     },
     [onPendingCountChange],
@@ -138,17 +169,17 @@ export function InboxPage({
   syncInboxRef.current = browse.syncInboxWithReviews;
 
   useEffect(() => {
-    if (subRoute === 'blacklist') return;
+    if (resolvedTab === 'blacklist' || resolvedTab === 'learn') return;
     if (unconfigured || mountedOnceRef.current) return;
     mountedOnceRef.current = true;
     void browse.fetchInbox(false);
     void syncReviewsAndCount();
-  }, [subRoute, unconfigured, browse.fetchInbox, syncReviewsAndCount]);
+  }, [resolvedTab, unconfigured, browse.fetchInbox, syncReviewsAndCount]);
 
   useEffect(() => {
-    if (subRoute === 'blacklist') return;
+    if (resolvedTab === 'blacklist' || resolvedTab === 'learn') return;
     if (!unconfigured && activeTab === 'queue') void queue.loadQueue(queue.queueStatus);
-  }, [subRoute, unconfigured, activeTab, queue.queueStatus, queue.loadQueue]);
+  }, [resolvedTab, unconfigured, activeTab, queue.queueStatus, queue.loadQueue]);
 
   const activeBrowseEntry = useMemo(() => {
     const list = browse.filteredBrowseItems;
@@ -342,16 +373,65 @@ export function InboxPage({
   };
 
   const goExplorer = () => onNavigate?.('explorer');
+  const effectivePendingCount = syncedPendingOnce
+    ? pendingCount
+    : (counts?.pendingCount ?? pendingCount);
+  const learnCount = counts?.learnCount ?? 0;
 
-  if (subRoute === 'blacklist') {
-    return <BlacklistView />;
+  const sectionTabsEl = (
+    <SectionTabs<InboxTabId>
+      id="inbox"
+      label="待整理工作区标签"
+      active={resolvedTab}
+      onChange={handleTabChange}
+      tabs={[
+        { id: 'browse', label: '收件箱' },
+        {
+          id: 'queue',
+          label: '待确认队列',
+          badge: effectivePendingCount,
+          warn: effectivePendingCount > 0,
+        },
+        { id: 'learn', label: '学习建议', badge: learnCount },
+        { id: 'blacklist', label: '来源黑名单' },
+      ]}
+    />
+  );
+
+  if (resolvedTab === 'learn') {
+    return (
+      <>
+        <PageHeader
+          title="待整理"
+          meta="由国产手动改名自动沉淀 · 仅建议不自动生效"
+        />
+        {sectionTabsEl}
+        <RulesPage
+          subRoute="learn"
+          embedded
+          onNavigate={onNavigate}
+          onLearnCountChange={onLearnCountChange}
+        />
+      </>
+    );
+  }
+
+  if (resolvedTab === 'blacklist') {
+    return (
+      <>
+        <PageHeader title="待整理" meta="域名 / 发布组拦截策略管理" />
+        {sectionTabsEl}
+        <BlacklistView embedded />
+      </>
+    );
   }
 
   // ---------- 未配置存储 ----------
   if (unconfigured || (browse.inboxData && !browse.inboxData.configured)) {
     return (
       <>
-        <PageHeader title={activeTab === 'queue' ? '待确认队列' : '收件箱浏览'} />
+        <PageHeader title="待整理" />
+        {sectionTabsEl}
         <section className="panel" data-testid="inbox-onboarding">
           <div className="panel-body" style={{ justifyItems: 'center', textAlign: 'center', padding: '2.5rem 1.25rem' }}>
             <HardDrive size={28} aria-hidden="true" style={{ color: 'var(--accent)' }} />
@@ -360,22 +440,22 @@ export function InboxPage({
               先连接云盘并设置收件箱路径，之后这里会列出所有待整理的文件。
             </p>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', justifyContent: 'center' }}>
-              <Button onClick={() => onNavigate?.('set-storage')}>
+              <Button onClick={() => onNavigate?.('settings', 'storage')}>
                 <HardDrive aria-hidden="true" />
                 存储连接
               </Button>
               <ChevronRight size={14} className="muted" aria-hidden="true" />
-              <Button onClick={() => onNavigate?.('set-storage')}>
+              <Button onClick={() => onNavigate?.('settings', 'storage')}>
                 <FolderOpen aria-hidden="true" />
                 收件箱路径
               </Button>
               <ChevronRight size={14} className="muted" aria-hidden="true" />
-              <Button onClick={() => onNavigate?.('set-storage')}>
+              <Button onClick={() => onNavigate?.('settings', 'storage')}>
                 <Server aria-hidden="true" />
                 MetaTube
               </Button>
             </div>
-            <Button variant="primary" onClick={() => onNavigate?.('set-storage')}>
+            <Button variant="primary" onClick={() => onNavigate?.('settings', 'storage')}>
               配置存储
             </Button>
           </div>
@@ -534,7 +614,7 @@ export function InboxPage({
   return (
     <>
       <PageHeader
-        title={activeTab === 'queue' ? '待确认队列' : '收件箱浏览'}
+        title="待整理"
         meta={`${visibleCount} 项`}
         actions={
           <>
@@ -570,6 +650,8 @@ export function InboxPage({
         }
       />
 
+      {sectionTabsEl}
+
       <div className="split" data-testid="inbox-page">
         <div className="stack">
           <section className="panel">
@@ -577,7 +659,7 @@ export function InboxPage({
               activeTab={activeTab}
               onTabChange={handleTabChange}
               browseCount={browseTotalCount}
-              pendingCount={pendingCount}
+              pendingCount={effectivePendingCount}
               routeFilter={browse.routeFilter}
               onClearRouteFilter={() => browse.setRouteFilter('all')}
               showDismissed={browse.showDismissed}
