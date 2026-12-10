@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   Activity,
   Clapperboard,
+  Download,
   FlaskConical,
   FolderOpen,
   Inbox,
@@ -39,13 +40,19 @@ export interface NavSectionDef {
   tabs?: readonly NavTabDef[];
 }
 
-/** 8 个扁平一级导航板块（多子页板块内部通过 SectionTabs 切换） */
+/** 9 个扁平一级板块（多子页板块内部通过 SectionTabs 切换） */
 export const NAV_SECTIONS: readonly NavSectionDef[] = [
   {
     id: 'overview',
     name: '概览',
     icon: LayoutDashboard,
     keywords: '仪表盘 总览 趋势 引擎 快捷入口',
+  },
+  {
+    id: 'offline',
+    name: '离线下载',
+    icon: Download,
+    keywords: '离线 磁力 magnet ed2k torrent 种子 下载 115 cd2',
   },
   {
     id: 'inbox',
@@ -231,6 +238,35 @@ export const VALID_SECTIONS = new Set<CanonicalNavPage>(
   NAV_SECTIONS.map((s) => s.id),
 );
 
+export interface NavGroupDef {
+  id: 'workbench' | 'assets' | 'rules' | 'system';
+  label: string;
+  sectionIds: readonly CanonicalNavPage[];
+}
+
+export const NAV_GROUPS: readonly NavGroupDef[] = [
+  {
+    id: 'workbench',
+    label: '工作台',
+    sectionIds: ['overview', 'offline', 'inbox'],
+  },
+  {
+    id: 'assets',
+    label: '媒体资产',
+    sectionIds: ['library', 'governance', 'explorer'],
+  },
+  {
+    id: 'rules',
+    label: '规则',
+    sectionIds: ['lab'],
+  },
+  {
+    id: 'system',
+    label: '系统',
+    sectionIds: ['ops', 'settings'],
+  },
+];
+
 export interface ResolvedNavRoute {
   page: CanonicalNavPage;
   tab?: NavSubTab;
@@ -294,6 +330,10 @@ export function resolveNavRoute(
   }
 
   switch (clean) {
+    case 'downloads':
+    case 'download':
+    case 'offline-tasks':
+      return { page: 'offline' };
     case 'history':
       return { page: 'library' };
     case 'inbox-browse':
@@ -397,6 +437,7 @@ export function getSectionTabLabel(
 }
 
 export interface NavigationBadges {
+  offlineActiveCount?: number;
   pendingCount?: number;
   dupCount?: number;
   deadlinkCount?: number;
@@ -422,6 +463,7 @@ export function Navigation({
   active,
   change,
   variant = 'rail',
+  offlineActiveCount = 0,
   pendingCount = 0,
   dupCount = 0,
   deadlinkCount = 0,
@@ -443,16 +485,21 @@ export function Navigation({
     return () => window.removeEventListener('keydown', onKey);
   }, [moreOpen]);
 
-  const inboxCount = pendingCount + learnCount;
   const govAlertCount = dupCount + deadlinkCount + embyPendingCount;
   const showSettingsDot = hasUpdate || hasSettingsAlert;
 
   const sectionBadge = (
     id: CanonicalNavPage,
-  ): { count: number; warn?: boolean } => {
+  ): { count: number; warn?: boolean; dot?: boolean } => {
     switch (id) {
+      case 'offline':
+        return { count: offlineActiveCount };
       case 'inbox':
-        return { count: inboxCount, warn: pendingCount > 0 };
+        return {
+          count: pendingCount,
+          warn: pendingCount > 0,
+          dot: pendingCount === 0 && learnCount > 0,
+        };
       case 'governance':
         return { count: govAlertCount };
       default:
@@ -462,49 +509,73 @@ export function Navigation({
 
   const renderSections = (inSheet: boolean) => (
     <nav className="nav" aria-label={inSheet ? '全部功能目录' : '主导航'}>
-      {NAV_SECTIONS.map((sec) => {
-        const Icon = sec.icon;
-        const isActive = active === sec.id;
-        const badge = sectionBadge(sec.id);
-        const showOpsDot = sec.id === 'ops' && (hasOpsError || isRunning);
-        const showSetDot = sec.id === 'settings' && showSettingsDot;
-        const hasTail = badge.count > 0 || showOpsDot || showSetDot;
-
+      {NAV_GROUPS.map((group) => {
+        const groupLabelId = `${inSheet ? 'sheet' : 'rail'}-nav-group-${group.id}`;
         return (
-          <button
-            key={sec.id}
-            type="button"
-            data-testid={`nav-${sec.id}`}
-            className={`nav-item${isActive ? ' active' : ''}`}
-            aria-current={isActive ? 'page' : undefined}
-            onClick={() => {
-              change(sec.id);
-              if (inSheet) setMoreOpen(false);
-            }}
+          <div
+            key={group.id}
+            className="nav-group"
+            role="group"
+            aria-labelledby={groupLabelId}
           >
-            <span className="nav-main">
-              <Icon aria-hidden="true" />
-              <span className="nav-text">{sec.name}</span>
-            </span>
-            {hasTail ? (
-              <span className="nav-tail">
-                {badge.count > 0 ? (
-                  <span className={`nav-badge${badge.warn ? ' is-warn' : ''}`}>
-                    {formatBadge(badge.count)}
+            <div id={groupLabelId} className="nav-group-label">
+              {group.label}
+            </div>
+            {group.sectionIds.map((secId) => {
+              const sec = SECTION_META[secId];
+              if (!sec) return null;
+              const Icon = sec.icon;
+              const isActive = active === sec.id;
+              const badge = sectionBadge(sec.id);
+              const showOpsDot = sec.id === 'ops' && (hasOpsError || isRunning);
+              const showSetDot = sec.id === 'settings' && showSettingsDot;
+              const hasTail =
+                badge.count > 0 || Boolean(badge.dot) || showOpsDot || showSetDot;
+
+              return (
+                <button
+                  key={sec.id}
+                  type="button"
+                  data-testid={`nav-${sec.id}`}
+                  className={`nav-item${isActive ? ' active' : ''}`}
+                  aria-current={isActive ? 'page' : undefined}
+                  onClick={() => {
+                    change(sec.id);
+                    if (inSheet) setMoreOpen(false);
+                  }}
+                >
+                  <span className="nav-main">
+                    <Icon aria-hidden="true" />
+                    <span className="nav-text">{sec.name}</span>
                   </span>
-                ) : null}
-                {showOpsDot ? (
-                  <span
-                    className={`nav-dot${hasOpsError ? ' is-danger' : ' is-live'}`}
-                    aria-label={hasOpsError ? '最近运行异常' : '任务运行中'}
-                  />
-                ) : null}
-                {showSetDot ? (
-                  <span className="nav-dot" aria-label="有设置提醒或可用更新" />
-                ) : null}
-              </span>
-            ) : null}
-          </button>
+                  {hasTail ? (
+                    <span className="nav-tail">
+                      {badge.count > 0 ? (
+                        <span
+                          className={`nav-badge${badge.warn ? ' is-warn' : ''}`}
+                          data-testid={`nav-badge-${sec.id}`}
+                        >
+                          {formatBadge(badge.count)}
+                        </span>
+                      ) : null}
+                      {badge.dot ? (
+                        <span className="nav-dot" aria-label="有待处理学习建议" />
+                      ) : null}
+                      {showOpsDot ? (
+                        <span
+                          className={`nav-dot${hasOpsError ? ' is-danger' : ' is-live'}`}
+                          aria-label={hasOpsError ? '最近运行异常' : '任务运行中'}
+                        />
+                      ) : null}
+                      {showSetDot ? (
+                        <span className="nav-dot" aria-label="有设置提醒或可用更新" />
+                      ) : null}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
         );
       })}
     </nav>
@@ -533,7 +604,7 @@ export function Navigation({
         label: '待整理',
         icon: Inbox,
         isActive: active === 'inbox' && !moreOpen,
-        badge: inboxCount,
+        badge: pendingCount,
         warn: pendingCount > 0,
       },
       {
@@ -543,6 +614,8 @@ export function Navigation({
         isActive: active === 'library' && !moreOpen,
       },
     ];
+
+    const moreBadgeCount = offlineActiveCount + govAlertCount;
 
     return (
       <>
@@ -577,8 +650,8 @@ export function Navigation({
           >
             <MoreHorizontal aria-hidden="true" />
             <span>更多</span>
-            {govAlertCount > 0 ? (
-              <span className="nav-badge">{formatBadge(govAlertCount)}</span>
+            {moreBadgeCount > 0 ? (
+              <span className="nav-badge">{formatBadge(moreBadgeCount)}</span>
             ) : hasOpsError || showSettingsDot ? (
               <span
                 className={`nav-dot${hasOpsError ? ' is-danger' : ''}`}

@@ -13,6 +13,7 @@ import type {
   DirListResponse,
   DuplicateGroup,
   DuplicateResolveResponse,
+  EmbyBrowseResponse,
   EmbyStatusResponse,
   EmbyTestResponse,
   EmbyVerifyResponse,
@@ -35,6 +36,8 @@ import type {
   MetaTubeSearchResponse,
   MetaTubeTestResponse,
   NotifyTestResponse,
+  OfflineListResponse,
+  OfflineSubmitResponse,
   PublicAppConfig,
   ReviewItem,
   RewashExecuteItem,
@@ -388,6 +391,8 @@ export const api = {
     link_status?: string;
     emby_status?: string;
     suspect_only?: boolean;
+    min_rating?: number;
+    tag?: string;
   }) => {
     const sp = new URLSearchParams();
     sp.set('page', String(params.page ?? 1));
@@ -402,12 +407,100 @@ export const api = {
     if (params.link_status) sp.set('link_status', params.link_status);
     if (params.emby_status) sp.set('emby_status', params.emby_status);
     if (params.suspect_only) sp.set('suspect_only', 'true');
+    if (params.min_rating !== undefined && params.min_rating > 0) {
+      sp.set('min_rating', String(params.min_rating));
+    }
+    if (params.tag) sp.set('tag', params.tag);
     sp.set('only_live', params.only_live ? 'true' : 'false');
     return request<HistoryQueryResponse>(`/api/history?${sp.toString()}`);
   },
   exportHistoryUrl: (format: 'csv' | 'json') =>
     `/api/history/export?format=${format}`,
   getLibrarySummary: () => request<LibrarySummary>('/api/library/summary'),
+  updateHistoryMeta: (
+    id: number,
+    payload: { user_rating?: number; user_tags?: string[] },
+  ) =>
+    request<{ ok: boolean; item: HistoryItem }>(`/api/history/${id}/meta`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  // Offline Download
+  listOfflineTasks: () => request<OfflineListResponse>('/api/offline'),
+  addOfflineTasks: (payload: {
+    urls: string[];
+    torrents?: File[];
+    target_dir?: string;
+  }) => {
+    const urls = (payload.urls ?? []).map((u) => u.trim()).filter(Boolean);
+    const torrents = (payload.torrents ?? []).filter(Boolean);
+    const targetDir = payload.target_dir?.trim() || '';
+    if (torrents.length > 0) {
+      const fd = new FormData();
+      if (targetDir) fd.append('target_dir', targetDir);
+      if (urls.length > 0) fd.append('urls', urls.join('\n'));
+      for (const file of torrents) {
+        fd.append('torrents', file);
+      }
+      return request<OfflineSubmitResponse>('/api/offline', {
+        method: 'POST',
+        body: fd,
+      });
+    }
+    return request<OfflineSubmitResponse>('/api/offline', {
+      method: 'POST',
+      body: JSON.stringify({
+        urls,
+        ...(targetDir ? { target_dir: targetDir } : {}),
+      }),
+    });
+  },
+  deleteOfflineTasks: (params: {
+    hashes?: string[];
+    scope?: string;
+    delete_files?: boolean;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params.hashes && params.hashes.length > 0) {
+      sp.set('hash', params.hashes.join(','));
+    }
+    if (params.scope) {
+      sp.set('scope', params.scope);
+    }
+    if (params.delete_files) {
+      sp.set('delete_files', 'true');
+    }
+    const qs = sp.toString();
+    return request<{ ok: boolean; deleted?: number }>(
+      qs ? `/api/offline?${qs}` : '/api/offline',
+      { method: 'DELETE' },
+    );
+  },
+
+  // Emby Library Browse
+  browseEmbyLibrary: (
+    params: {
+      parent_id?: string;
+      q?: string;
+      limit?: number;
+      start?: number;
+    } = {},
+  ) => {
+    const sp = new URLSearchParams();
+    if (params.parent_id) sp.set('parent_id', params.parent_id);
+    if (params.q) sp.set('q', params.q);
+    if (params.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params.start !== undefined) sp.set('start', String(params.start));
+    const qs = sp.toString();
+    return request<EmbyBrowseResponse>(
+      qs ? `/api/emby/library?${qs}` : '/api/emby/library',
+    );
+  },
+  buildEmbyImageUrl: (
+    id: string,
+    kind: 'Primary' | 'Backdrop' | 'Thumb' = 'Primary',
+  ): string => buildEmbyImageUrl(id, kind),
 
   // Cloud Explorer
   getExplorerRoots: () => request<ExplorerRootsResponse>('/api/explorer/roots'),
@@ -517,4 +610,13 @@ export function buildMetaTubeImageUrl(
   if (!provider || !id) return null;
   const sp = new URLSearchParams({ kind, provider, id });
   return `/api/metatube/image?${sp.toString()}`;
+}
+
+export function buildEmbyImageUrl(
+  id?: string | null,
+  kind: 'Primary' | 'Backdrop' | 'Thumb' = 'Primary',
+): string {
+  const clean = (id || '').trim();
+  if (!clean) return '';
+  return `/api/emby/items/${encodeURIComponent(clean)}/image/${kind}`;
 }
