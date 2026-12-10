@@ -4,7 +4,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
 } from 'react';
 import { ArrowRight, Play, TestTube2, Square } from 'lucide-react';
@@ -12,12 +11,17 @@ import { useToast } from '../components/Toast';
 import {
   Badge,
   Button,
+  Callout,
   Chip,
+  Cluster,
   ConfirmDialog,
+  InlineRow,
   KpiStrip,
   PageHeader,
   Panel,
+  ProgressBar,
   Skeleton,
+  Stack,
   StatusDot,
 } from '../components/ui';
 import { api, buildCnCoverUrl } from '../lib/api';
@@ -75,11 +79,11 @@ interface PipelineStep {
   tone: StepTone;
 }
 
-const STEP_ICON: Record<StepTone, { text: string; style?: CSSProperties }> = {
+const STEP_ICON: Record<StepTone, { text: string; className?: string }> = {
   ok: { text: '✓' },
-  warn: { text: '!', style: { background: 'var(--warn-soft)', color: 'var(--warn)' } },
-  danger: { text: '✕', style: { background: 'var(--danger-soft)', color: 'var(--danger)' } },
-  idle: { text: '·', style: { background: 'var(--surface-3)', color: 'var(--muted)' } },
+  warn: { text: '!', className: 'is-warn' },
+  danger: { text: '✕', className: 'is-danger' },
+  idle: { text: '·', className: 'is-idle' },
 };
 
 function niceScaleMax(rawMax: number): number {
@@ -264,7 +268,7 @@ function Trend({ items }: { items: DailyStat[] }) {
 
 function EmptyLine({ children }: { children: ReactNode }) {
   return (
-    <div className="panel-body t-meta" style={{ textAlign: 'center', padding: '1.5rem 1.25rem' }}>
+    <div className="panel-body t-meta u-center-text">
       {children}
     </div>
   );
@@ -496,7 +500,7 @@ export function OverviewPage({
         <Panel>
           <EmptyLine>
             概览数据加载失败。
-            <Button size="sm" style={{ marginLeft: '0.75rem' }} onClick={() => void loadDashboard()}>
+            <Button size="sm" className="u-ml-3" onClick={() => void loadDashboard()}>
               重试
             </Button>
           </EmptyLine>
@@ -552,8 +556,8 @@ export function OverviewPage({
         <div className="engine-top">
           <div className="engine-state">
             <StatusDot tone={engineTone} live={isRunning} />
-            <div style={{ minWidth: 0 }}>
-              <div className="engine-title" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <div className="u-min-w-0">
+              <InlineRow gap="2" wrap className="engine-title">
                 {engineTitle}
                 {isRunning && status?.dry_run ? <Badge variant="warn">干跑</Badge> : null}
                 {isRunning && totalItems > 0 ? (
@@ -561,7 +565,7 @@ export function OverviewPage({
                     {processed} / {totalItems}
                   </span>
                 ) : null}
-              </div>
+              </InlineRow>
               <div className="t-meta">
                 {status && !status.configured ? (
                   <>
@@ -581,37 +585,33 @@ export function OverviewPage({
             </div>
           </div>
 
-          <div style={{ display: 'grid', gap: '0.625rem', minWidth: 0 }}>
+          <Stack gap="2">
             {isRunning ? (
               <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.375rem' }}>
+                <InlineRow justify="between" className="u-mb-1">
                   <span className="t-label">条目处理进度</span>
                   <span className="t-label mono tnum">
                     {processed} / {totalItems}
                   </span>
-                </div>
-                <div className="progress" role="progressbar" aria-valuenow={itemPct} aria-valuemin={0} aria-valuemax={100}>
-                  <i style={{ width: `${Math.max(itemPct, 2)}%` }} />
-                </div>
+                </InlineRow>
+                <ProgressBar value={itemPct} minVisible ariaLabel="条目处理进度" />
               </div>
             ) : null}
             <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.375rem' }}>
+              <InlineRow justify="between" className="u-mb-1">
                 <span className="t-label">风控操作配额</span>
                 <span className="t-label mono tnum">
                   {opsUsed} / {maxOps > 0 ? maxOps : '∞'}
                 </span>
-              </div>
-              <div className="progress" role="progressbar" aria-valuenow={opsPct} aria-valuemin={0} aria-valuemax={100}>
-                <i
-                  style={{
-                    width: `${Math.max(opsPct, 2)}%`,
-                    background: opsPct >= 85 ? 'var(--warn)' : undefined,
-                  }}
-                />
-              </div>
+              </InlineRow>
+              <ProgressBar
+                value={opsPct}
+                tone={opsPct >= 85 ? 'warn' : 'accent'}
+                minVisible
+                ariaLabel="风控操作配额"
+              />
             </div>
-          </div>
+          </Stack>
 
           <div className="engine-actions">
             <Button
@@ -646,17 +646,10 @@ export function OverviewPage({
         </div>
 
         {status?.last_error ? (
-          <div
-            role="alert"
-            className="t-meta"
-            style={{
-              padding: '0.625rem 1.5rem',
-              borderTop: '1px solid var(--line-soft)',
-              background: 'var(--danger-soft)',
-              color: 'var(--danger)',
-            }}
-          >
-            {status.last_error}
+          <div className="u-px-5 u-py-2 u-border-t">
+            <Callout tone="danger" role="alert">
+              {status.last_error}
+            </Callout>
           </div>
         ) : null}
 
@@ -666,12 +659,12 @@ export function OverviewPage({
             return (
               <li className="step" key={step.name}>
                 <div className="step-head">
-                  <span className="step-ico" style={icon.style}>
+                  <span className={`step-ico${icon.className ? ` ${icon.className}` : ''}`}>
                     {icon.text}
                   </span>
                   <span className="trunc">{step.name}</span>
                 </div>
-                <div className="t-meta trunc" style={{ paddingLeft: '1.875rem' }} title={step.meta}>
+                <div className="t-meta trunc" title={step.meta}>
                   {step.meta}
                 </div>
               </li>
@@ -722,13 +715,12 @@ export function OverviewPage({
             {
               key: 'pending',
               label: '待确认',
-              value: <span style={{ color: 'var(--warn)' }}>{totals.pending_review}</span>,
+              value: <span className="u-warn">{totals.pending_review}</span>,
               foot: (
                 <button
                   type="button"
                   className="text-button"
                   onClick={() => onNavigate('inbox', 'queue')}
-                  style={{ fontSize: '0.8125rem' }}
                 >
                   去处理 <ArrowRight size={13} aria-hidden="true" />
                 </button>
@@ -736,19 +728,18 @@ export function OverviewPage({
             },
           ]}
         />
-        <div style={{ borderTop: '1px solid var(--line-soft)' }}>
+        <div className="u-border-t">
           <KpiStrip
             items={[
               {
                 key: 'gov-dup',
                 label: '重复组待处置',
-                value: <span style={{ color: dupCount > 0 ? 'var(--accent)' : undefined }}>{dupCount}</span>,
+                value: <span className={dupCount > 0 ? 'u-accent' : undefined}>{dupCount}</span>,
                 foot: (
                   <button
                     type="button"
                     className="text-button"
                     onClick={() => onNavigate('governance', 'duplicates')}
-                    style={{ fontSize: '0.8125rem' }}
                   >
                     重复检测 <ArrowRight size={13} aria-hidden="true" />
                   </button>
@@ -757,13 +748,12 @@ export function OverviewPage({
               {
                 key: 'gov-dead',
                 label: '失效死链',
-                value: <span style={{ color: deadlinkCount > 0 ? 'var(--danger)' : undefined }}>{deadlinkCount}</span>,
+                value: <span className={deadlinkCount > 0 ? 'u-danger' : undefined}>{deadlinkCount}</span>,
                 foot: (
                   <button
                     type="button"
                     className="text-button"
                     onClick={() => onNavigate('governance', 'deadlinks')}
-                    style={{ fontSize: '0.8125rem' }}
                   >
                     死链巡检 <ArrowRight size={13} aria-hidden="true" />
                   </button>
@@ -772,13 +762,12 @@ export function OverviewPage({
               {
                 key: 'gov-emby',
                 label: 'Emby 待验收',
-                value: <span style={{ color: embyPendingCount > 0 ? 'var(--warn)' : undefined }}>{embyPendingCount}</span>,
+                value: <span className={embyPendingCount > 0 ? 'u-warn' : undefined}>{embyPendingCount}</span>,
                 foot: (
                   <button
                     type="button"
                     className="text-button"
                     onClick={() => onNavigate('governance', 'emby')}
-                    style={{ fontSize: '0.8125rem' }}
                   >
                     入库验收 <ArrowRight size={13} aria-hidden="true" />
                   </button>
@@ -787,13 +776,12 @@ export function OverviewPage({
               {
                 key: 'rules-learn',
                 label: '学习建议待审',
-                value: <span style={{ color: learnCount > 0 ? 'var(--cn)' : undefined }}>{learnCount}</span>,
+                value: <span className={learnCount > 0 ? 'u-cn' : undefined}>{learnCount}</span>,
                 foot: (
                   <button
                     type="button"
                     className="text-button"
                     onClick={() => onNavigate('inbox', 'learn')}
-                    style={{ fontSize: '0.8125rem' }}
                   >
                     审核词条 <ArrowRight size={13} aria-hidden="true" />
                   </button>
@@ -826,14 +814,13 @@ export function OverviewPage({
             <button
               key={`${item.page}:${item.tab}`}
               type="button"
-              className="kv"
-              style={{ textAlign: 'left', cursor: 'pointer' }}
+              className="kv u-left u-pointer"
               onClick={() => onNavigate(item.page, item.tab)}
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+              <InlineRow justify="between" gap="2">
                 <span className="t-item">{item.title}</span>
-                <ArrowRight size={13} aria-hidden="true" style={{ color: 'var(--muted)', flexShrink: 0 }} />
-              </div>
+                <ArrowRight size={13} aria-hidden="true" className="u-muted u-shrink-0" />
+              </InlineRow>
               <span className="t-meta trunc">{item.desc}</span>
             </button>
           ))}
@@ -902,9 +889,9 @@ export function OverviewPage({
             title="14 天入库趋势"
             actions={
               <div className="legend">
-                <span><i style={{ background: 'var(--jav)' }} />日区</span>
-                <span><i style={{ background: 'var(--cn)' }} />国产</span>
-                <span><i style={{ background: 'var(--warn)' }} />待确认</span>
+                <span><i className="u-dot-jav" />日区</span>
+                <span><i className="u-dot-cn" />国产</span>
+                <span><i className="u-dot-warn" />待确认</span>
                 <span className="tnum">合计 {trendSum} 部</span>
               </div>
             }
@@ -927,10 +914,10 @@ export function OverviewPage({
             flush
           >
             {inboxState === 'loading' ? (
-              <div style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.75rem' }}>
+              <Stack gap="3" className="u-p-4 u-px-5">
                 <Skeleton style={{ height: '1.5rem' }} />
                 <Skeleton style={{ height: '1.5rem' }} />
-              </div>
+              </Stack>
             ) : inboxState === 'unconfigured' ? (
               <EmptyLine>
                 尚未配置收件箱路径 ·{' '}
@@ -989,11 +976,10 @@ export function OverviewPage({
                     .join(' · ');
                   return (
                     <div
-                      className="row"
+                      className="row u-pointer"
                       key={item.id}
                       role="button"
                       tabIndex={0}
-                      style={{ cursor: 'pointer' }}
                       onClick={() => openLibrary({ focusId: item.id })}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
@@ -1064,7 +1050,7 @@ export function OverviewPage({
                       <span className="mono t-meta tnum" title={formatTimestamp(entry.ts)}>
                         {formatClockTime(entry.ts)}
                       </span>
-                      <span className={`badge ${levelBadgeClass(lvl)}`} style={{ justifySelf: 'start' }}>
+                      <span className={`badge ${levelBadgeClass(lvl)} u-self-start`}>
                         {lvl}
                       </span>
                       <span
@@ -1089,16 +1075,16 @@ export function OverviewPage({
                 </Button>
               }
             >
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+              <Cluster gap="2">
                 {actors.slice(0, 8).map((a) => (
                   <Chip key={a.name} onClick={() => openLibrary({ actor: a.name })}>
                     {a.name}{' '}
-                    <span className="tnum" style={{ color: 'var(--muted)' }}>
+                    <span className="tnum u-muted">
                       {a.count}
                     </span>
                   </Chip>
                 ))}
-              </div>
+              </Cluster>
             </Panel>
           ) : null}
         </div>

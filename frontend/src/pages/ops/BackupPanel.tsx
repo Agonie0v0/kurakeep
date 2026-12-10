@@ -14,8 +14,10 @@ import {
 import { useToast } from '../../components/Toast';
 import {
   Button,
+  Cluster,
   ConfirmDialog,
   EmptyState,
+  InlineRow,
   PageHeader,
   Panel,
   Segmented,
@@ -236,8 +238,8 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
           </Button>
         }
       >
-        <div className="set-row" style={{ paddingTop: 0 }}>
-          <div style={{ minWidth: 0 }}>
+        <div className="set-row u-pt-0">
+          <div className="u-min-w-0">
             <div className="t-item">启用每日定时一致性备份</div>
             <div className="t-meta">通过 VACUUM INTO 创建无锁一致快照，并按保留份数自动轮换旧快照</div>
           </div>
@@ -254,35 +256,33 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
         </div>
 
         <div className="field-grid">
-          <label className="stack-sm" style={{ gap: '0.25rem' }}>
+          <label className="stack-sm u-gap-1">
             <span className="t-label">每日执行时间（0–23 点）</span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <InlineRow gap="2">
               <input
                 type="number"
                 min={0}
                 max={23}
-                className="input tnum"
-                style={{ width: '100%' }}
+                className="input tnum u-w-full"
                 value={backupHour}
                 onChange={(e) => setBackupHour(Math.min(23, Math.max(0, Number(e.target.value) || 0)))}
               />
-              <span className="t-meta" style={{ flexShrink: 0 }}>点</span>
-            </div>
+              <span className="t-meta u-shrink-0">点</span>
+            </InlineRow>
           </label>
-          <label className="stack-sm" style={{ gap: '0.25rem' }}>
+          <label className="stack-sm u-gap-1">
             <span className="t-label">最多保留份数</span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <InlineRow gap="2">
               <input
                 type="number"
                 min={1}
                 max={60}
-                className="input tnum"
-                style={{ width: '100%' }}
+                className="input tnum u-w-full"
                 value={keepCount}
                 onChange={(e) => setKeepCount(Math.min(60, Math.max(1, Number(e.target.value) || 7)))}
               />
-              <span className="t-meta" style={{ flexShrink: 0 }}>份</span>
-            </div>
+              <span className="t-meta u-shrink-0">份</span>
+            </InlineRow>
           </label>
         </div>
       </Panel>
@@ -312,7 +312,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
             {items.map((item) => (
               <div className="row" key={item.name}>
                 <div className="row-main">
-                  <div className="row-title" style={{ flexWrap: 'wrap' }}>
+                  <div className="row-title u-wrap">
                     <span className="mono t-item">{item.name}</span>
                     <span className="badge mono tnum">{formatBytes(item.size)}</span>
                   </div>
@@ -352,13 +352,13 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
 
       {/* JSON 配置迁移 */}
       <Panel title="配置与词表 JSON 迁移">
-        <div className="kv" style={{ gap: '0.625rem' }}>
+        <div className="kv u-gap-3">
           <div className="opt-row">
             <div>
               <div className="t-item">导出 JSON</div>
               <div className="t-meta">默认自动脱敏全部 Token、Cookie 与 API Key；也可仅导出三词表与黑名单用于分享</div>
             </div>
-            <div className="row-act" style={{ flexWrap: 'wrap' }}>
+            <div className="row-act u-wrap">
               <a
                 className="btn btn-sm"
                 href={api.exportConfigUrl('words', false)}
@@ -387,7 +387,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
           </div>
         </div>
 
-        <div className="kv" style={{ gap: '0.625rem' }}>
+        <div className="kv u-gap-3">
           <div className="opt-row">
             <div>
               <div className="t-item">导入 JSON</div>
@@ -404,7 +404,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
             />
           </div>
 
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+          <Cluster gap="2">
             <input
               ref={fileRef}
               type="file"
@@ -430,9 +430,9 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
             ) : (
               <span className="t-meta">未选择文件</span>
             )}
-          </div>
+          </Cluster>
           {importError ? (
-            <div className="t-meta" style={{ color: 'var(--danger)' }} role="alert">
+            <div className="t-meta u-danger" role="alert">
               {importError}
             </div>
           ) : null}
@@ -477,9 +477,11 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
         tone="warning"
         confirmLabel="我了解风险，继续下载"
         description={
-          <span style={{ display: 'inline-flex', alignItems: 'flex-start', gap: '0.375rem' }}>
-            <AlertTriangle size={16} aria-hidden="true" style={{ flexShrink: 0, marginTop: '0.125rem' }} />
-            导出的 JSON 将包含 CD2 Token、115 Cookie、MetaTube Token、Telegram Bot Token、Emby API Key 等明文敏感凭据，仅用于私密迁移，切勿分享给他人。
+          <span className="u-inline-flex u-items-start u-gap-2">
+            <span className="kk-callout-icon" aria-hidden="true">
+              <AlertTriangle size={16} />
+            </span>
+            <span>导出的 JSON 将包含 CD2 Token、115 Cookie、MetaTube Token、Telegram Bot Token、Emby API Key 等明文敏感凭据，仅用于私密迁移，切勿分享给他人。</span>
           </span>
         }
         onCancel={() => setConfirmSecretExport(false)}
