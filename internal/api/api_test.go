@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1378,5 +1379,101 @@ func TestInboxEndpointsAndLifecycle(t *testing.T) {
 	_ = json.Unmarshal(raw, &orgFail)
 	if orgFail.OK || orgFail.Approved != 0 || orgFail.Failed != 1 || len(orgFail.Errors) != 1 {
 		t.Fatalf("expected scrape-fail review hold result, got %+v", orgFail)
+	}
+}
+
+func TestMetaTubeImageFastFailAndCircuitBreaker(t *testing.T) {
+	env := setupTestEnv(t, "secret")
+	env.login(t, "secret")
+
+	const imgPath = "/api/metatube/image?kind=thumb&provider=FANZA&id=ssis001"
+
+	// 1. Disabled MetaTube returns 400 immediately without external dial.
+	if r, raw := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
+		"metatube": map[string]any{"enabled": false},
+	}); r.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/config(disabled) = %d, %s", r.StatusCode, raw)
+	}
+	start := time.Now()
+	resp, _ := env.doJSON(t, http.MethodGet, imgPath, nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("disabled metatube image status = %d, want 400", resp.StatusCode)
+	}
+	if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
+		t.Fatalf("disabled metatube image took %v, want <500ms", elapsed)
+	}
+
+	// 2. Remote HTTP 404 returns 502 but must NOT trigger cooldown.
+	var notFoundHits atomic.Int32
+	notFoundSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		notFoundHits.Add(1)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(notFoundSrv.Close)
+
+	if r, raw := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
+		"metatube": map[string]any{"enabled": true, "base_url": notFoundSrv.URL},
+	}); r.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/config(404 srv) = %d, %s", r.StatusCode, raw)
+	}
+	for i := 0; i < 2; i++ {
+		resp, _ = env.doJSON(t, http.MethodGet, imgPath, nil)
+		if resp.StatusCode != http.StatusBadGateway {
+			t.Fatalf("404 upstream try %d status = %d, want 502", i+1, resp.StatusCode)
+		}
+	}
+	if notFoundHits.Load() != 2 {
+		t.Fatalf("404 upstream hits = %d, want 2 (no cooldown on 404)", notFoundHits.Load())
+	}
+	if env.srv.isMetaTubeImageDown(notFoundSrv.URL, time.Now()) {
+		t.Fatalf("HTTP 404 must not mark MetaTube image breaker down")
+	}
+
+	// 3. Unreachable upstream triggers 15s cooldown and subsequent call fast-fails (<500ms).
+	deadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	deadURL := deadSrv.URL
+	deadSrv.Close()
+
+	if r, raw := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
+		"metatube": map[string]any{"enabled": true, "base_url": deadURL},
+	}); r.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/config(dead srv) = %d, %s", r.StatusCode, raw)
+	}
+
+	start = time.Now()
+	resp, _ = env.doJSON(t, http.MethodGet, imgPath, nil)
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("unreachable first call status = %d, want 502", resp.StatusCode)
+	}
+	if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
+		t.Fatalf("unreachable first call took %v, want <500ms", elapsed)
+	}
+	if !env.srv.isMetaTubeImageDown(deadURL, time.Now()) {
+		t.Fatalf("expected cooldown active for %s", deadURL)
+	}
+
+	start = time.Now()
+	resp, raw := env.doJSON(t, http.MethodGet, imgPath, nil)
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("breaker fast-fail status = %d, want 502", resp.StatusCode)
+	}
+	if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
+		t.Fatalf("breaker fast-fail took %v, want <500ms", elapsed)
+	}
+	if !strings.Contains(string(raw), "冷却中") {
+		t.Fatalf("expected cooldown error message, got %s", raw)
+	}
+
+	// 4. Per-baseURL isolation: switching to a healthy baseURL succeeds while deadURL is cooling down.
+	if r, raw := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
+		"metatube": map[string]any{"enabled": true, "base_url": env.mtSrv.URL},
+	}); r.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/config(healthy srv) = %d, %s", r.StatusCode, raw)
+	}
+	resp, imgBytes := env.doJSON(t, http.MethodGet, imgPath, nil)
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(imgBytes, []byte{0xFF, 0xD8, 0xFF, 0xD9}) {
+		t.Fatalf("healthy baseURL during deadURL cooldown status=%d len=%d", resp.StatusCode, len(imgBytes))
 	}
 }

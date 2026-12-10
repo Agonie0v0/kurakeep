@@ -250,3 +250,66 @@ func TestLibrarySummaryExtendedStatsLedgerAndTags(t *testing.T) {
 		t.Fatalf("Tags = %+v", sum.Tags)
 	}
 }
+
+func TestQueryHistoryChineseActorsPrecision(t *testing.T) {
+	database := openTestDB(t)
+	ctx := context.Background()
+	ts := time.Now().Unix()
+
+	records := []*HistoryItem{
+		{
+			RunID: 1, Ts: ts, MediaType: "jav", Action: "ingested",
+			OriginalName: "SSIS-888.mp4", JavNumber: "SSIS-888",
+			JavActors: []string{"河北彩伽"},
+		},
+		{
+			RunID: 1, Ts: ts + 1, MediaType: "jav", Action: "ingested",
+			OriginalName: "IPX-999.mp4", JavNumber: "IPX-999",
+			JavActors: []string{"桃乃木香奈"},
+		},
+		{
+			RunID: 1, Ts: ts + 2, MediaType: "jav", Action: "ingested",
+			OriginalName: "MIDE-777.mp4", JavNumber: "MIDE-777",
+			JavActors: []string{"三上悠亚", "相泽南"},
+		},
+		{
+			RunID: 2, Ts: ts + 3, DryRun: true, MediaType: "jav", Action: "ingested",
+			OriginalName: "SSIS-889.mp4", JavNumber: "SSIS-889",
+			JavActors: []string{"河北彩伽"},
+		},
+		{
+			RunID: 2, Ts: ts + 4, MediaType: "jav", Action: "review",
+			OriginalName: "SSIS-890.mp4", JavNumber: "SSIS-890",
+			JavActors: []string{"河北彩伽"},
+		},
+	}
+	for _, it := range records {
+		if err := database.InsertHistory(ctx, it); err != nil {
+			t.Fatalf("InsertHistory(%s): %v", it.JavNumber, err)
+		}
+	}
+
+	items, total, err := database.QueryHistory(ctx, HistoryFilter{
+		Actor:    "河北彩伽",
+		Action:   "ingested",
+		OnlyLive: true,
+	})
+	if err != nil {
+		t.Fatalf("QueryHistory(河北彩伽): %v", err)
+	}
+	if total != 1 || len(items) != 1 || items[0].JavNumber != "SSIS-888" {
+		t.Fatalf("QueryHistory(河北彩伽) = total:%d items:%+v, want SSIS-888", total, items)
+	}
+
+	items2, total2, err := database.QueryHistory(ctx, HistoryFilter{
+		Actor:    "桃乃木香奈",
+		Action:   "ingested",
+		OnlyLive: true,
+	})
+	if err != nil {
+		t.Fatalf("QueryHistory(桃乃木香奈): %v", err)
+	}
+	if total2 != 1 || len(items2) != 1 || items2[0].JavNumber != "IPX-999" {
+		t.Fatalf("QueryHistory(桃乃木香奈) = total:%d items:%+v, want IPX-999", total2, items2)
+	}
+}
