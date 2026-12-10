@@ -18,14 +18,19 @@ import { useToast } from '../components/Toast';
 import {
   Badge,
   Button,
+  Cluster,
   ConfirmDialog,
   EmptyState,
+  InlineRow,
   KpiStrip,
   PageHeader,
   Panel,
+  ProgressBar,
   SectionTabs,
   Segmented,
   Skeleton,
+  Stack,
+  TableWrap,
 } from '../components/ui';
 import { api } from '../lib/api';
 import { formatBytes, formatShortTime, formatTimestamp } from '../lib/format';
@@ -232,7 +237,7 @@ function DuplicatesView({
             <Panel
               key={group.id}
               title={
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <span className="u-inline-flex u-items-center u-gap-2 u-wrap">
                   <span className={`badge ${group.media_type === 'jav' ? 'b-jav' : 'b-cn'}`}>
                     {group.media_type === 'jav' ? '日区指纹' : '国产指纹'}
                   </span>
@@ -279,11 +284,10 @@ function DuplicatesView({
                   return (
                     <label
                       key={rec.id}
-                      className={`kv${isPending && isKept ? ' is-picked' : ''}`}
-                      style={{ cursor: isPending ? 'pointer' : 'default', gap: '0.375rem' }}
+                      className={`kv u-gap-2${isPending ? (isKept ? ' is-picked u-pointer' : ' u-pointer') : ''}`}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+                      <InlineRow justify="between" gap="2">
+                        <span className="u-inline-flex u-items-center u-gap-2">
                           {isPending ? (
                             <input
                               type="checkbox"
@@ -304,13 +308,13 @@ function DuplicatesView({
                           )}
                         </span>
                         <span className="t-meta mono tnum">#{rec.id}</span>
-                      </div>
+                      </InlineRow>
 
-                      <div className="t-item" style={{ wordBreak: 'break-word' }}>
+                      <div className="t-item u-break-word">
                         {rec.jav_title || rec.original_name}
                       </div>
 
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
+                      <Cluster gap="1">
                         {rec.jav_number ? (
                           <span className="badge mono">
                             {rec.jav_number}{rec.jav_suffix}
@@ -323,9 +327,9 @@ function DuplicatesView({
                           <span className="badge mono tnum">{formatBytes(rec.file_size)}</span>
                         ) : null}
                         <span className="badge mono">{formatShortTime(rec.ts)}</span>
-                      </div>
+                      </Cluster>
 
-                      <div className="t-meta mono" style={{ wordBreak: 'break-all' }}>
+                      <div className="t-meta mono u-break-all">
                         {rec.target_dir || rec.source_path || '—'}
                       </div>
                     </label>
@@ -475,11 +479,10 @@ function RewashView() {
       </div>
 
       <Panel title="目标媒体库与干跑预览">
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+        <Cluster gap="2">
           <input
             type="text"
-            className="input mono"
-            style={{ flex: 1, minWidth: '16rem' }}
+            className="input mono u-flex-wrap-item"
             value={dirRef}
             onChange={(e) => setDirRef(e.target.value)}
             placeholder="留空默认扫描国产媒体库，或填写目录路径 / ID"
@@ -509,7 +512,7 @@ function RewashView() {
             <Sparkles size={14} aria-hidden="true" />
             生成干跑预览
           </Button>
-        </div>
+        </Cluster>
 
         {execResult ? (
           <div className={`notice-bar ${execResult.errors?.length ? '' : 'is-ok'}`}>
@@ -522,14 +525,14 @@ function RewashView() {
 
         {preview ? (
           <>
-            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            <Cluster gap="2">
               <span className="badge mono">{preview.dir_ref || '默认库'}</span>
               <span className="badge">扫描 {preview.total} 项</span>
               <span className="badge b-accent">将重命名 {preview.will_rename} 项</span>
               {preview.conflicts > 0 ? (
                 <span className="badge b-warn">冲突跳过 {preview.conflicts} 项</span>
               ) : null}
-            </div>
+            </Cluster>
 
             {preview.items.length === 0 ? (
               <EmptyState
@@ -539,11 +542,11 @@ function RewashView() {
                 description="没有需要回洗重命名的存量目录。"
               />
             ) : (
-              <div style={{ overflowX: 'auto' }}>
+              <TableWrap>
                 <table className="tbl">
                   <thead>
                     <tr>
-                      <th style={{ width: '2.5rem' }}>
+                      <th className="u-col-check">
                         <input
                           type="checkbox"
                           checked={allSelected}
@@ -578,7 +581,7 @@ function RewashView() {
                             />
                           </td>
                           <td>
-                            <div className="mono t-meta" style={{ wordBreak: 'break-all' }}>
+                            <div className="mono t-meta u-break-all">
                               {item.old_dir}
                             </div>
                             {item.old_video ? (
@@ -587,15 +590,9 @@ function RewashView() {
                           </td>
                           <td>
                             <div
-                              className="mono t-item"
-                              style={{
-                                wordBreak: 'break-all',
-                                color: item.conflict
-                                  ? 'var(--warn)'
-                                  : actionable
-                                    ? 'var(--accent)'
-                                    : 'var(--ink)',
-                              }}
+                              className={`mono t-item u-break-all ${
+                                item.conflict ? 'u-warn' : actionable ? 'u-accent' : 'u-ink'
+                              }`}
                             >
                               {item.new_dir}
                             </div>
@@ -605,10 +602,10 @@ function RewashView() {
                           </td>
                           <td>
                             {item.conflict ? (
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                              <Stack gap="1">
                                 <span className="badge b-warn">冲突跳过</span>
                                 {item.reason ? <span className="t-meta">{item.reason}</span> : null}
-                              </div>
+                              </Stack>
                             ) : actionable ? (
                               <span className="badge b-accent">将重命名</span>
                             ) : (
@@ -620,7 +617,7 @@ function RewashView() {
                     })}
                   </tbody>
                 </table>
-              </div>
+              </TableWrap>
             )}
           </>
         ) : (
@@ -760,21 +757,19 @@ function DeadlinksView({
       </div>
 
       <Panel title="游标轮转巡检与失效清单">
-        <div className="kv" style={{ gap: '0.5rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
+        <div className="kv u-gap-2">
+          <InlineRow justify="between" wrap gap="2">
             <span className="t-item tnum">
               游标巡检进度：{checkedCount} / {totalIngested} 条（{pct}%）
             </span>
             <span className="badge">按 last_checked_at 升序轮转 · 限速保护</span>
-          </div>
-          <div className="progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
-            <i style={{ width: `${Math.max(pct, totalIngested > 0 ? 2 : 0)}%` }} />
-          </div>
+          </InlineRow>
+          <ProgressBar value={pct} minVisible={totalIngested > 0} ariaLabel="游标巡检进度" />
         </div>
 
         {scanResult ? (
           <div className={`notice-bar ${scanResult.stopped_early ? '' : 'is-info'}`}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.375rem' }}>
+            <span className="u-inline-flex u-items-center u-gap-1">
               {scanResult.stopped_early ? <AlertTriangle size={14} aria-hidden="true" /> : null}
               最近巡检：已核验 {scanResult.checked} 条 · 发现失效 {scanResult.missing} 条
               {scanResult.message ? ` · ${scanResult.message}` : ''}
@@ -792,7 +787,7 @@ function DeadlinksView({
             description="已核验的入库记录在云端均有效。可在「系统设置 → 风控与退避」中开启每周定时游标巡检。"
           />
         ) : (
-          <div style={{ overflowX: 'auto' }}>
+          <TableWrap>
             <table className="tbl">
               <thead>
                 <tr>
@@ -800,30 +795,30 @@ function DeadlinksView({
                   <th>类型</th>
                   <th>云端目标路径</th>
                   <th>核验时间</th>
-                  <th style={{ textAlign: 'right' }}>操作</th>
+                  <th className="u-right">操作</th>
                 </tr>
               </thead>
               <tbody>
                 {items.map((item) => (
                   <tr key={item.id}>
                     <td>
-                      <div style={{ display: 'flex', gap: '0.375rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                      <Cluster gap="1">
                         {item.jav_number ? <span className="badge mono">{item.jav_number}</span> : null}
                         <span className="t-item">{item.jav_title || item.original_name}</span>
-                      </div>
+                      </Cluster>
                     </td>
                     <td>
                       <span className={`badge ${item.media_type === 'jav' ? 'b-jav' : 'b-cn'}`}>
                         {item.media_type === 'jav' ? '日区' : '国产'}
                       </span>
                     </td>
-                    <td className="mono t-meta" style={{ wordBreak: 'break-all' }}>
+                    <td className="mono t-meta u-break-all">
                       {item.target_dir || '—'}
                     </td>
-                    <td className="mono t-meta tnum" style={{ whiteSpace: 'nowrap' }}>
+                    <td className="mono t-meta tnum u-nowrap">
                       {formatTimestamp(item.last_checked_at)}
                     </td>
-                    <td style={{ textAlign: 'right' }}>
+                    <td className="u-right">
                       <Button
                         size="sm"
                         className="btn-danger"
@@ -836,7 +831,7 @@ function DeadlinksView({
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </Panel>
 
@@ -971,19 +966,19 @@ function EmbyVerifyView({
             {
               key: 'synced',
               label: 'Emby 已同步',
-              value: <span style={{ color: 'var(--ok)' }}>{statusData.synced}</span>,
+              value: <span className="u-ok">{statusData.synced}</span>,
               foot: <span className="t-meta">已在媒体库检索可见</span>,
             },
             {
               key: 'pending',
               label: '等待同步',
-              value: <span style={{ color: 'var(--warn)' }}>{statusData.pending}</span>,
+              value: <span className="u-warn">{statusData.pending}</span>,
               foot: <span className="t-meta">等待 STRM 生成或延迟验收</span>,
             },
             {
               key: 'missing',
               label: '尚未匹配',
-              value: <span style={{ color: 'var(--danger)' }}>{statusData.missing}</span>,
+              value: <span className="u-danger">{statusData.missing}</span>,
               foot: <span className="t-meta">可尝试定点刷新目录</span>,
             },
           ]}
@@ -1001,7 +996,7 @@ function EmbyVerifyView({
             />
           </div>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
+          <TableWrap>
             <table className="tbl">
               <thead>
                 <tr>
@@ -1009,7 +1004,7 @@ function EmbyVerifyView({
                   <th>云端目标路径</th>
                   <th>同步状态</th>
                   <th>最近核验</th>
-                  <th style={{ textAlign: 'right' }}>操作</th>
+                  <th className="u-right">操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -1018,12 +1013,12 @@ function EmbyVerifyView({
                   return (
                     <tr key={item.id}>
                       <td>
-                        <div style={{ display: 'flex', gap: '0.375rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                        <Cluster gap="1">
                           {item.jav_number ? <span className="badge mono">{item.jav_number}</span> : null}
                           <span className="t-item">{item.jav_title || item.original_name}</span>
-                        </div>
+                        </Cluster>
                       </td>
-                      <td className="mono t-meta" style={{ wordBreak: 'break-all' }}>
+                      <td className="mono t-meta u-break-all">
                         {item.target_dir || '—'}
                       </td>
                       <td>
@@ -1035,10 +1030,10 @@ function EmbyVerifyView({
                           <Badge variant="warn">待同步</Badge>
                         )}
                       </td>
-                      <td className="mono t-meta tnum" style={{ whiteSpace: 'nowrap' }}>
+                      <td className="mono t-meta tnum u-nowrap">
                         {formatShortTime(item.last_checked_at || item.ts)}
                       </td>
-                      <td style={{ textAlign: 'right' }}>
+                      <td className="u-right">
                         <Button
                           size="sm"
                           loading={verifying === item.id}
@@ -1055,7 +1050,7 @@ function EmbyVerifyView({
                 })}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </Panel>
     </div>
