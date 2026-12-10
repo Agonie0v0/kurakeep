@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Button, ConfirmDialog, Panel, Skeleton } from '../../components/ui';
+import { Button, Cluster, ConfirmDialog, InlineRow, Panel, Skeleton } from '../../components/ui';
 import { api } from '../../lib/api';
 import type { JavConfig, NavPage, WordsConfig } from '../../types/api';
 
@@ -315,7 +315,7 @@ function NamingTemplatePanel({
             ['file', 'file_template', '文件名模板', 'jav-file-tpl'],
           ] as const
         ).map(([field, key, label, id]) => (
-          <label key={key} htmlFor={id} className="stack-sm" style={{ gap: '0.25rem' }}>
+          <label key={key} htmlFor={id} className="u-grid u-gap-1">
             <span className="t-label">{label}</span>
             <input
               id={id}
@@ -323,17 +323,13 @@ function NamingTemplatePanel({
               value={jav[key]}
               onFocus={() => onActiveFieldChange(field)}
               onChange={(e) => onChangeJav({ ...jav, [key]: e.target.value })}
-              className="input mono"
-              style={{ width: '100%' }}
+              className="input mono u-w-full"
             />
           </label>
         ))}
       </div>
 
-      <div
-        style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem', alignItems: 'center' }}
-        aria-label="插入变量"
-      >
+      <Cluster gap="2" aria-label="插入变量">
         <span className="badge b-accent">
           插入到 {activeField === 'dir' ? '目录' : '文件名'}
         </span>
@@ -354,17 +350,16 @@ function NamingTemplatePanel({
             <span className="mono">{token}</span> {label}
           </button>
         ))}
-      </div>
+      </Cluster>
 
       <div
-        className="stack-sm"
+        className="stack-sm u-border-t u-pt-4"
         data-testid="naming-params-group"
-        style={{ borderTop: '1px solid var(--line-soft)', paddingTop: '1rem' }}
       >
         <h3 className="t-section">命名参数与后缀</h3>
         <div className="field-grid">
           {PARAM_FIELDS.map((f) => (
-            <label key={f.key} htmlFor={f.id} className="stack-sm" style={{ gap: '0.25rem' }}>
+            <label key={f.key} htmlFor={f.id} className="u-grid u-gap-1">
               <span className="t-label">
                 {f.label}
                 {f.kind === 'number' ? `（${f.unit}）` : ''}
@@ -382,8 +377,7 @@ function NamingTemplatePanel({
                       [f.key]: Math.max(f.min, Number(e.target.value) || f.fallback),
                     })
                   }
-                  className="input tnum"
-                  style={{ width: '100%' }}
+                  className="input tnum u-w-full"
                 />
               ) : (
                 <input
@@ -391,8 +385,7 @@ function NamingTemplatePanel({
                   type="text"
                   value={jav[f.key]}
                   onChange={(e) => onChangeJav({ ...jav, [f.key]: e.target.value })}
-                  className="input"
-                  style={{ width: '100%' }}
+                  className="input u-w-full"
                 />
               )}
             </label>
@@ -459,27 +452,22 @@ function NamingPreviewPanel({
   return (
     <Panel title="Emby 目录预览">
       <div
-        className="kv mono"
+        className="emby-tree-card"
         data-testid="emby-tree-preview"
-        style={{ fontSize: '0.8125rem', lineHeight: 1.9, gap: 0 }}
       >
         {lines.map((l, i) => (
-          <div
+          <InlineRow
             key={i}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.5rem',
-              paddingLeft: `${l.depth * 1.25}rem`,
-              minWidth: 0,
-            }}
+            gap="2"
+            className="u-min-w-0"
+            style={l.depth > 0 ? { paddingLeft: `${l.depth * 1.25}rem` } : undefined}
           >
-            <span style={{ display: 'inline-flex', color: 'var(--muted)', flexShrink: 0 }}>
+            <span className="u-inline-flex u-muted u-shrink-0">
               {l.icon}
             </span>
             <span className="trunc" title={l.text}>{l.text}</span>
             {l.tag}
-          </div>
+          </InlineRow>
         ))}
       </div>
     </Panel>
@@ -510,8 +498,8 @@ function WordsLibraryPanel({
         </button>
       }
     >
-      <div className="set-row" style={{ paddingTop: 0 }}>
-        <div style={{ minWidth: 0 }}>
+      <div className="set-row u-pt-0">
+        <div className="u-min-w-0">
           <div className="t-item">繁→简前置规范化</div>
           <div className="t-meta">在三词表清洗前先将繁体字转为简体，确保繁体广告词命中现有简体词表</div>
         </div>
@@ -543,7 +531,7 @@ function WordsLibraryPanel({
         ))}
       </div>
 
-      <div className="kv" style={{ gap: '0.5rem' }}>
+      <div className="kv u-gap-2">
         <div className="opt-row">
           <span className="t-label">来源黑名单预览 ({blockedSources.length})</span>
           {onNavigate ? (
@@ -559,7 +547,7 @@ function WordsLibraryPanel({
         {blockedSources.length === 0 ? (
           <span className="t-meta">暂无拉黑来源</span>
         ) : (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
+          <Cluster gap="2">
             {blockedSources.slice(0, 12).map((src) => (
               <span key={src} className="badge b-danger mono">
                 {src}
@@ -568,7 +556,7 @@ function WordsLibraryPanel({
             {blockedSources.length > 12 ? (
               <span className="badge">+{blockedSources.length - 12}</span>
             ) : null}
-          </div>
+          </Cluster>
         )}
       </div>
     </Panel>
@@ -598,8 +586,7 @@ export function NamingRulesTab({
   return (
     <>
       <div
-        className="field-grid"
-        style={{ alignItems: 'start' }}
+        className="field-grid u-items-start"
         role="tabpanel"
         id="sandbox-rules-panel-rules"
         aria-labelledby="sandbox-rules-tab-rules"
@@ -623,14 +610,11 @@ export function NamingRulesTab({
         </div>
       </div>
 
-      <div
+      <InlineRow
+        gap="2"
+        justify="end"
+        wrap
         data-testid="rules-save-bar"
-        style={{
-          display: 'flex',
-          justifyContent: 'flex-end',
-          gap: '0.5rem',
-          flexWrap: 'wrap',
-        }}
       >
         {onNavigate ? (
           <Button variant="secondary" onClick={() => onNavigate('lab', 'replay')}>
@@ -645,7 +629,7 @@ export function NamingRulesTab({
           <Save size={14} aria-hidden="true" />
           保存
         </Button>
-      </div>
+      </InlineRow>
 
       <ConfirmDialog
         open={rules.confirmResetOpen}
@@ -684,13 +668,13 @@ function WordListEditor({
   };
 
   return (
-    <div className="kv" style={{ gap: '0.625rem' }}>
+    <div className="kv u-gap-2">
       <div className="opt-row">
         <span className="t-label">
           {title} ({items.length})
         </span>
       </div>
-      <div style={{ display: 'flex', gap: '0.5rem' }}>
+      <InlineRow gap="2">
         <input
           type="text"
           value={input}
@@ -703,29 +687,28 @@ function WordListEditor({
           }}
           placeholder="输入词条，逗号分隔..."
           aria-label={title}
-          className="input"
-          style={{ flex: 1 }}
+          className="input u-flex-1"
         />
-        <button type="button" className="btn btn-sm" style={{ height: '2.125rem' }} onClick={addWords}>
+        <button type="button" className="btn" onClick={addWords}>
           <Plus size={13} aria-hidden="true" />
           添加
         </button>
-      </div>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
+      </InlineRow>
+      <Cluster gap="2">
         {items.map((word) => (
-          <span key={word} className="badge mono" style={{ gap: '0.25rem', paddingRight: '0.25rem' }}>
+          <span key={word} className="badge badge-tag mono">
             <span>{word}</span>
             <button
               type="button"
               onClick={() => onChange(items.filter((w) => w !== word))}
               aria-label={`删除 ${word}`}
-              style={{ display: 'inline-flex', color: 'var(--muted)' }}
+              className="badge-tag-close"
             >
               <X size={11} aria-hidden="true" />
             </button>
           </span>
         ))}
-      </div>
+      </Cluster>
     </div>
   );
 }

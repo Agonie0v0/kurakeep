@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { Badge, Button, Skeleton } from '../../components/ui';
+import { Badge, Button, InlineRow, Skeleton } from '../../components/ui';
 import { formatBytes, normalizeReviewItem, routeHintLabel } from '../../lib/format';
 import type { InboxEntry } from '../../types/api';
 import { compactSuffixBadge } from './InboxPreviewPanel';
@@ -75,14 +75,10 @@ export function InboxBrowseRow({
     <Fragment>
       <div
         data-testid="inbox-row"
-        className={`row${isActive ? ' sel' : ''}`}
-        style={{
-          cursor: 'pointer',
-          opacity: isDismissed || entry.settling ? 0.62 : undefined,
-        }}
+        className={`row u-pointer${isActive ? ' sel' : ''}${isDismissed || entry.settling ? ' u-dim' : ''}`}
         onClick={() => onSelectRow(entry.source_key)}
       >
-        <div className="row-lead" style={{ flex: '1 1 0', gap: '0.625rem' }}>
+        <div className="row-lead u-flex-1 u-gap-2">
           <input
             type="checkbox"
             checked={isSelected}
@@ -104,7 +100,7 @@ export function InboxBrowseRow({
               {isExpanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
             </button>
           ) : null}
-          <div className="row-main" style={{ flex: 1 }}>
+          <div className="row-main u-flex-1">
             <div className="row-title">
               <TypeBadge type={type} />
               {type === 'jav' && number ? (
@@ -172,14 +168,7 @@ export function InboxBrowseRow({
       </div>
 
       {entry.is_dir && isExpanded ? (
-        <div
-          style={{
-            padding: '0.5rem 1.25rem 0.75rem 3.5rem',
-            display: 'grid',
-            gap: '0.25rem',
-            background: 'var(--surface-2)',
-          }}
-        >
+        <div className="inbox-dir-children">
           {childState?.loading ? (
             <Skeleton style={{ height: '1.25rem', width: '55%' }} />
           ) : childState?.error ? (
@@ -193,17 +182,19 @@ export function InboxBrowseRow({
             <span className="t-meta">空目录</span>
           ) : (
             childState.items.map((child) => (
-              <div
+              <InlineRow
                 key={child.id || child.name}
-                style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem', minWidth: 0 }}
+                gap="3"
+                justify="between"
+                className="u-min-w-0"
               >
                 <span className="t-meta mono trunc" title={child.name}>
                   {child.name}
                 </span>
-                <span className="t-meta tnum" style={{ flexShrink: 0 }}>
+                <span className="t-meta tnum u-shrink-0">
                   {child.is_dir ? '目录' : formatBytes(child.size)}
                 </span>
-              </div>
+              </InlineRow>
             ))
           )}
         </div>
