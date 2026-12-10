@@ -1041,6 +1041,7 @@ export interface OfflineSubmitResponse {
             filename?: string;
             name?: string;
             info_hash?: string;
+            magnet_url?: string;
             magnet?: string;
           }
       >;

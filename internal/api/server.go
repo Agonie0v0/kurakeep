@@ -165,6 +165,8 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/test/emby", s.handleTestEmby)
 			priv.Get("/emby/status", s.handleGetEmbyStatus)
 			priv.Post("/emby/verify", s.handleVerifyEmby)
+			priv.Get("/emby/library", s.handleBrowseEmbyLibrary)
+			priv.Get("/emby/items/{id}/image/{kind}", s.handleGetEmbyItemImage)
 			priv.Post("/test/notify", s.handleTestNotify)
 
 			priv.Get("/runs/{id}/actions", s.handleListRunActions)
@@ -181,6 +183,7 @@ func (s *Server) buildRouter() chi.Router {
 
 			priv.Get("/history", s.handleQueryHistory)
 			priv.Get("/history/export", s.handleExportHistory)
+			priv.Patch("/history/{id}/meta", s.handleUpdateHistoryMeta)
 
 			priv.Get("/config", s.handleGetConfig)
 			priv.Put("/config", s.handleUpdateConfig)
@@ -213,6 +216,10 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Get("/cover/{id}", s.handleGetHistoryCover)
 			priv.Post("/history/{id}/cover/capture", s.handleCaptureHistoryCover)
 			priv.Post("/history/{id}/cover/upload", s.handleUploadHistoryCover)
+
+			priv.Get("/offline/tasks", s.handleListOfflineTasks)
+			priv.Post("/offline/tasks", s.handleAddOfflineTasks)
+			priv.Delete("/offline/tasks", s.handleDeleteOfflineTasks)
 		})
 
 		api.NotFound(func(w http.ResponseWriter, _ *http.Request) {
