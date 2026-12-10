@@ -27,6 +27,12 @@ func parseHistoryFilter(r *http.Request) db.HistoryFilter {
 	}
 	onlyLive := strings.EqualFold(q.Get("only_live"), "true") || q.Get("only_live") == "1"
 	suspectOnly := strings.EqualFold(q.Get("suspect_only"), "true") || q.Get("suspect_only") == "1"
+	minRating := 0
+	if raw := strings.TrimSpace(q.Get("min_rating")); raw != "" {
+		if mr, err := strconv.Atoi(raw); err == nil && mr > 0 {
+			minRating = mr
+		}
+	}
 
 	return db.HistoryFilter{
 		Page:        page,
@@ -42,6 +48,8 @@ func parseHistoryFilter(r *http.Request) db.HistoryFilter {
 		LinkStatus:  strings.TrimSpace(q.Get("link_status")),
 		EmbyStatus:  strings.TrimSpace(q.Get("emby_status")),
 		SuspectOnly: suspectOnly,
+		MinRating:   minRating,
+		Tag:         strings.TrimSpace(q.Get("tag")),
 	}
 }
 

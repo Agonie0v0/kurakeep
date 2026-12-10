@@ -592,6 +592,9 @@ func (e *Engine) VerifyEmbyItems(ctx context.Context, historyIDs []int64, refres
 		if vr.Found {
 			res.Synced++
 			_ = e.db.UpdateHistoryEmbyStatus(ctx, item.ID, "synced")
+			if strings.TrimSpace(vr.ItemID) != "" {
+				_ = e.db.UpdateHistoryEmbyItemID(ctx, item.ID, vr.ItemID)
+			}
 		} else {
 			res.Missing++
 			_ = e.db.UpdateHistoryEmbyStatus(ctx, item.ID, "missing")
@@ -688,6 +691,9 @@ func (e *Engine) scheduleEmbyPostIngest(cfg config.AppConfig, items []db.History
 			status := "missing"
 			if vr.Found {
 				status = "synced"
+				if strings.TrimSpace(vr.ItemID) != "" {
+					_ = e.db.UpdateHistoryEmbyItemID(vCtx, item.ID, vr.ItemID)
+				}
 			}
 			_ = e.db.UpdateHistoryEmbyStatus(vCtx, item.ID, status)
 		}
