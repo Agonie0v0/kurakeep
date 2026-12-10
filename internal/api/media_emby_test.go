@@ -14,28 +14,11 @@ import (
 
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/emby"
-	"github.com/go-chi/chi/v5"
 )
 
 func mountMediaEmbyTestServer(t *testing.T, env *testEnv) *httptest.Server {
 	t.Helper()
-	extra := chi.NewRouter()
-	extra.Use(env.srv.auth.RequireAuth)
-	extra.Patch("/api/history/{id}/meta", env.srv.handleUpdateHistoryMeta)
-	extra.Get("/api/emby/library", env.srv.handleBrowseEmbyLibrary)
-	extra.Get("/api/emby/items/{id}/image/{kind}", env.srv.handleGetEmbyItemImage)
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := r.URL.Path
-		if (r.Method == http.MethodPatch && strings.HasPrefix(p, "/api/history/") && strings.HasSuffix(p, "/meta")) ||
-			(r.Method == http.MethodGet && (p == "/api/emby/library" || strings.HasPrefix(p, "/api/emby/items/"))) {
-			extra.ServeHTTP(w, r)
-			return
-		}
-		env.srv.ServeHTTP(w, r)
-	}))
-	t.Cleanup(ts.Close)
-	return ts
+	return env.httpTS
 }
 
 func doTestRequest(t *testing.T, client *http.Client, method, fullURL string, body any) (*http.Response, []byte) {

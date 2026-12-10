@@ -427,7 +427,7 @@ export const api = {
     }),
 
   // Offline Download
-  listOfflineTasks: () => request<OfflineListResponse>('/api/offline'),
+  listOfflineTasks: () => request<OfflineListResponse>('/api/offline/tasks'),
   addOfflineTasks: (payload: {
     urls: string[];
     torrents?: File[];
@@ -443,12 +443,12 @@ export const api = {
       for (const file of torrents) {
         fd.append('torrents', file);
       }
-      return request<OfflineSubmitResponse>('/api/offline', {
+      return request<OfflineSubmitResponse>('/api/offline/tasks', {
         method: 'POST',
         body: fd,
       });
     }
-    return request<OfflineSubmitResponse>('/api/offline', {
+    return request<OfflineSubmitResponse>('/api/offline/tasks', {
       method: 'POST',
       body: JSON.stringify({
         urls,
@@ -473,7 +473,7 @@ export const api = {
     }
     const qs = sp.toString();
     return request<{ ok: boolean; deleted?: number }>(
-      qs ? `/api/offline?${qs}` : '/api/offline',
+      qs ? `/api/offline/tasks?${qs}` : '/api/offline/tasks',
       { method: 'DELETE' },
     );
   },

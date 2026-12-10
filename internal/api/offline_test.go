@@ -21,7 +21,6 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
-	"github.com/go-chi/chi/v5"
 )
 
 type apiMockOfflineStorage struct {
@@ -132,17 +131,7 @@ func setupOfflineTestEnv(t *testing.T, storageClient storage.Client) *offlineTes
 		t.Fatalf("NewServer error = %v", err)
 	}
 
-	r := chi.NewRouter()
-	r.Post("/api/auth/login", srv.handleLogin)
-	r.Group(func(priv chi.Router) {
-		priv.Use(srv.auth.RequireAuth)
-		priv.Put("/api/config", srv.handleUpdateConfig)
-		priv.Get("/api/offline", srv.handleListOfflineTasks)
-		priv.Post("/api/offline", srv.handleAddOfflineTasks)
-		priv.Delete("/api/offline", srv.handleDeleteOfflineTasks)
-	})
-
-	ts := httptest.NewServer(r)
+	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
 
 	jar, _ := cookiejar.New(nil)
@@ -170,15 +159,15 @@ func TestOfflineUnconfiguredAndUnsupportedGracefulDegradation(t *testing.T) {
 	env := setupOfflineTestEnv(t, plainStorage)
 
 	// Requires auth first.
-	if resp, _ := env.doJSON(t, http.MethodGet, "/api/offline", nil); resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated GET /api/offline status = %d, want 401", resp.StatusCode)
+	if resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /api/offline/tasks status = %d, want 401", resp.StatusCode)
 	}
 	env.login(t, "secret")
 
 	// Unconfigured storage -> HTTP 200 with supported=false, configured=false, tasks=[].
-	resp, raw := env.doJSON(t, http.MethodGet, "/api/offline", nil)
+	resp, raw := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("unconfigured GET /api/offline status = %d, body=%s", resp.StatusCode, raw)
+		t.Fatalf("unconfigured GET /api/offline/tasks status = %d, body=%s", resp.StatusCode, raw)
 	}
 	body := decodeMap(t, raw)
 	if body["supported"] != false || body["configured"] != false {
@@ -192,13 +181,13 @@ func TestOfflineUnconfiguredAndUnsupportedGracefulDegradation(t *testing.T) {
 	}
 
 	// Unconfigured POST / DELETE -> HTTP 400.
-	if resp, _ := env.doJSON(t, http.MethodPost, "/api/offline", map[string]any{
+	if resp, _ := env.doJSON(t, http.MethodPost, "/api/offline/tasks", map[string]any{
 		"urls": []string{"https://example.com/a.mp4"},
 	}); resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("unconfigured POST /api/offline status = %d, want 400", resp.StatusCode)
+		t.Fatalf("unconfigured POST /api/offline/tasks status = %d, want 400", resp.StatusCode)
 	}
-	if resp, _ := env.doJSON(t, http.MethodDelete, "/api/offline?hash=h1", nil); resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("unconfigured DELETE /api/offline status = %d, want 400", resp.StatusCode)
+	if resp, _ := env.doJSON(t, http.MethodDelete, "/api/offline/tasks?hash=h1", nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unconfigured DELETE /api/offline/tasks status = %d, want 400", resp.StatusCode)
 	}
 
 	// Configured credentials but storage client does not implement OfflineClient -> HTTP 200 supported=false, configured=true.
@@ -206,18 +195,18 @@ func TestOfflineUnconfiguredAndUnsupportedGracefulDegradation(t *testing.T) {
 		"mixed_inbox": "/inbox/mixed",
 		"jav_inbox":   "/inbox/jav",
 	})
-	resp, raw = env.doJSON(t, http.MethodGet, "/api/offline", nil)
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("unsupported GET /api/offline status = %d, body=%s", resp.StatusCode, raw)
+		t.Fatalf("unsupported GET /api/offline/tasks status = %d, body=%s", resp.StatusCode, raw)
 	}
 	body = decodeMap(t, raw)
 	if body["supported"] != false || body["configured"] != true {
 		t.Fatalf("expected supported=false configured=true, got %s", raw)
 	}
-	if resp, _ := env.doJSON(t, http.MethodPost, "/api/offline", map[string]any{
+	if resp, _ := env.doJSON(t, http.MethodPost, "/api/offline/tasks", map[string]any{
 		"urls": []string{"https://example.com/a.mp4"},
 	}); resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("unsupported POST /api/offline status = %d, want 400", resp.StatusCode)
+		t.Fatalf("unsupported POST /api/offline/tasks status = %d, want 400", resp.StatusCode)
 	}
 }
 
@@ -256,14 +245,14 @@ func TestOfflineEndpointsListAddJSONMultipartAndDelete(t *testing.T) {
 		"cn_inbox":    "/inbox/cn",
 	})
 
-	// 1. GET /api/offline returns tasks, targets, quota, and NO speed/peers.
-	resp, raw := env.doJSON(t, http.MethodGet, "/api/offline", nil)
+	// 1. GET /api/offline/tasks returns tasks, targets, quota, and NO speed/peers.
+	resp, raw := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/offline status = %d, body=%s", resp.StatusCode, raw)
+		t.Fatalf("GET /api/offline/tasks status = %d, body=%s", resp.StatusCode, raw)
 	}
 	listed := decodeMap(t, raw)
 	if listed["supported"] != true || listed["configured"] != true || listed["backend"] != "115" {
-		t.Fatalf("unexpected GET /api/offline meta: %s", raw)
+		t.Fatalf("unexpected GET /api/offline/tasks meta: %s", raw)
 	}
 	if int(listed["quota_total"].(float64)) != 200 || int(listed["quota_remain"].(float64)) != 175 {
 		t.Fatalf("unexpected quota: %s", raw)
@@ -271,20 +260,20 @@ func TestOfflineEndpointsListAddJSONMultipartAndDelete(t *testing.T) {
 	taskMap := listed["tasks"].([]any)[0].(map[string]any)
 	for _, forbidden := range []string{"speed", "peers"} {
 		if _, ok := taskMap[forbidden]; ok {
-			t.Fatalf("GET /api/offline task must not contain %q: %s", forbidden, raw)
+			t.Fatalf("GET /api/offline/tasks task must not contain %q: %s", forbidden, raw)
 		}
 	}
 
-	// 2. POST /api/offline with empty JSON payload -> 400.
-	if resp, _ := env.doJSON(t, http.MethodPost, "/api/offline", map[string]any{
+	// 2. POST /api/offline/tasks with empty JSON payload -> 400.
+	if resp, _ := env.doJSON(t, http.MethodPost, "/api/offline/tasks", map[string]any{
 		"urls":       []string{"  ", ""},
 		"target_dir": "/inbox/jav",
 	}); resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("empty POST /api/offline status = %d, want 400", resp.StatusCode)
+		t.Fatalf("empty POST /api/offline/tasks status = %d, want 400", resp.StatusCode)
 	}
 
-	// 3. POST /api/offline with application/json (deduplicates URLs).
-	resp, raw = env.doJSON(t, http.MethodPost, "/api/offline", map[string]any{
+	// 3. POST /api/offline/tasks with application/json (deduplicates URLs).
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/offline/tasks", map[string]any{
 		"urls": []string{
 			"https://example.com/a.mp4",
 			"https://example.com/a.mp4",
@@ -293,7 +282,7 @@ func TestOfflineEndpointsListAddJSONMultipartAndDelete(t *testing.T) {
 		"target_dir": "/inbox/jav",
 	})
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("JSON POST /api/offline status = %d, body=%s", resp.StatusCode, raw)
+		t.Fatalf("JSON POST /api/offline/tasks status = %d, body=%s", resp.StatusCode, raw)
 	}
 	addResp := decodeMap(t, raw)
 	if addResp["ok"] != true || int(addResp["submitted"].(float64)) != 2 {
@@ -303,7 +292,7 @@ func TestOfflineEndpointsListAddJSONMultipartAndDelete(t *testing.T) {
 		t.Fatalf("expected empty torrents array, got %v", addResp["torrents"])
 	}
 
-	// 4. POST /api/offline with multipart/form-data (.torrent via torrents & files + text urls dedup).
+	// 4. POST /api/offline/tasks with multipart/form-data (.torrent via torrents & files + text urls dedup).
 	torrent1, hash1 := makeTestTorrent(t, "Movie One.mp4")
 	torrent2, hash2 := makeTestTorrent(t, "Movie Two.mp4")
 
@@ -318,19 +307,19 @@ func TestOfflineEndpointsListAddJSONMultipartAndDelete(t *testing.T) {
 	_, _ = fw2.Write(torrent2)
 	_ = mw.Close()
 
-	req, err := http.NewRequest(http.MethodPost, env.offlineTS.URL+"/api/offline", &mpBuf)
+	req, err := http.NewRequest(http.MethodPost, env.offlineTS.URL+"/api/offline/tasks", &mpBuf)
 	if err != nil {
 		t.Fatalf("NewRequest error = %v", err)
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	mpHTTPResp, err := env.client.Do(req)
 	if err != nil {
-		t.Fatalf("multipart POST /api/offline error = %v", err)
+		t.Fatalf("multipart POST /api/offline/tasks error = %v", err)
 	}
 	mpRaw, _ := io.ReadAll(mpHTTPResp.Body)
 	_ = mpHTTPResp.Body.Close()
 	if mpHTTPResp.StatusCode != http.StatusOK {
-		t.Fatalf("multipart POST /api/offline status = %d, body=%s", mpHTTPResp.StatusCode, mpRaw)
+		t.Fatalf("multipart POST /api/offline/tasks status = %d, body=%s", mpHTTPResp.StatusCode, mpRaw)
 	}
 	mpDecoded := decodeMap(t, mpRaw)
 	// 1 uppercase magnet (deduped with torrent1), 1 ed2k, + torrent2 => 3 unique URLs submitted!
@@ -347,13 +336,13 @@ func TestOfflineEndpointsListAddJSONMultipartAndDelete(t *testing.T) {
 		t.Fatalf("unexpected mock addCall: %+v (hash2=%s)", lastAdd, hash2)
 	}
 
-	// 5. POST /api/offline with corrupted .torrent -> HTTP 400.
+	// 5. POST /api/offline/tasks with corrupted .torrent -> HTTP 400.
 	var badBuf bytes.Buffer
 	badW := multipart.NewWriter(&badBuf)
 	badFile, _ := badW.CreateFormFile("torrents", "bad.torrent")
 	_, _ = badFile.Write([]byte("not-valid-bencode"))
 	_ = badW.Close()
-	badReq, _ := http.NewRequest(http.MethodPost, env.offlineTS.URL+"/api/offline", &badBuf)
+	badReq, _ := http.NewRequest(http.MethodPost, env.offlineTS.URL+"/api/offline/tasks", &badBuf)
 	badReq.Header.Set("Content-Type", badW.FormDataContentType())
 	badResp, err := env.client.Do(badReq)
 	if err != nil {
@@ -364,16 +353,16 @@ func TestOfflineEndpointsListAddJSONMultipartAndDelete(t *testing.T) {
 		t.Fatalf("corrupted torrent status = %d, want 400", badResp.StatusCode)
 	}
 
-	// 6. DELETE /api/offline: missing params -> 400, invalid scope -> 400.
-	if resp, _ := env.doJSON(t, http.MethodDelete, "/api/offline", nil); resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("empty DELETE /api/offline status = %d, want 400", resp.StatusCode)
+	// 6. DELETE /api/offline/tasks: missing params -> 400, invalid scope -> 400.
+	if resp, _ := env.doJSON(t, http.MethodDelete, "/api/offline/tasks", nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty DELETE /api/offline/tasks status = %d, want 400", resp.StatusCode)
 	}
-	if resp, _ := env.doJSON(t, http.MethodDelete, "/api/offline?scope=bogus", nil); resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("invalid scope DELETE /api/offline status = %d, want 400", resp.StatusCode)
+	if resp, _ := env.doJSON(t, http.MethodDelete, "/api/offline/tasks?scope=bogus", nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid scope DELETE /api/offline/tasks status = %d, want 400", resp.StatusCode)
 	}
 
-	// 7. DELETE /api/offline?hash=h1,h2&delete_files=1
-	resp, raw = env.doJSON(t, http.MethodDelete, "/api/offline?hash=h1,h2&delete_files=1", nil)
+	// 7. DELETE /api/offline/tasks?hash=h1,h2&delete_files=1
+	resp, raw = env.doJSON(t, http.MethodDelete, "/api/offline/tasks?hash=h1,h2&delete_files=1", nil)
 	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["ok"] != true {
 		t.Fatalf("DELETE by hash failed: status=%d body=%s", resp.StatusCode, raw)
 	}
@@ -384,8 +373,8 @@ func TestOfflineEndpointsListAddJSONMultipartAndDelete(t *testing.T) {
 		t.Fatalf("unexpected deleteCall: %+v", delCall)
 	}
 
-	// 8. DELETE /api/offline?scope=done
-	resp, raw = env.doJSON(t, http.MethodDelete, "/api/offline?scope=done", nil)
+	// 8. DELETE /api/offline/tasks?scope=done
+	resp, raw = env.doJSON(t, http.MethodDelete, "/api/offline/tasks?scope=done", nil)
 	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["ok"] != true {
 		t.Fatalf("DELETE by scope failed: status=%d body=%s", resp.StatusCode, raw)
 	}
@@ -396,8 +385,8 @@ func TestOfflineEndpointsListAddJSONMultipartAndDelete(t *testing.T) {
 		t.Fatalf("clearCalls last = %q, want done", lastClear)
 	}
 
-	// 8b. DELETE /api/offline?hashes=h3,h4 (plural param variant without delete_files).
-	resp, raw = env.doJSON(t, http.MethodDelete, "/api/offline?hashes=h3,h4", nil)
+	// 8b. DELETE /api/offline/tasks?hashes=h3,h4 (plural param variant without delete_files).
+	resp, raw = env.doJSON(t, http.MethodDelete, "/api/offline/tasks?hashes=h3,h4", nil)
 	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["ok"] != true {
 		t.Fatalf("DELETE by hashes param failed: status=%d body=%s", resp.StatusCode, raw)
 	}
@@ -412,7 +401,7 @@ func TestOfflineEndpointsListAddJSONMultipartAndDelete(t *testing.T) {
 	mock.mu.Lock()
 	mock.listErr = errors.New("upstream timeout")
 	mock.mu.Unlock()
-	if resp, _ := env.doJSON(t, http.MethodGet, "/api/offline", nil); resp.StatusCode != http.StatusBadGateway {
-		t.Fatalf("upstream error GET /api/offline status = %d, want 502", resp.StatusCode)
+	if resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil); resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("upstream error GET /api/offline/tasks status = %d, want 502", resp.StatusCode)
 	}
 }
