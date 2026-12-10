@@ -1,13 +1,17 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
@@ -405,6 +409,51 @@ func (s *Server) handleListDirs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+const (
+	metaTubeImageTimeout  = 4 * time.Second
+	metaTubeImageCooldown = 15 * time.Second
+)
+
+func isMetaTubeImageNetworkErr(parentCtx, callCtx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if parentCtx != nil && parentCtx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || (callCtx != nil && errors.Is(callCtx.Err(), context.DeadlineExceeded)) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	var urlErr *url.Error
+	return errors.As(err, &urlErr)
+}
+
+func (s *Server) isMetaTubeImageDown(baseURL string, now time.Time) bool {
+	s.metaTubeImgMu.Lock()
+	defer s.metaTubeImgMu.Unlock()
+	return s.metaTubeImgDownURL == baseURL && now.Before(s.metaTubeImgDownUntil)
+}
+
+func (s *Server) markMetaTubeImageDown(baseURL string, until time.Time) {
+	s.metaTubeImgMu.Lock()
+	s.metaTubeImgDownURL = baseURL
+	s.metaTubeImgDownUntil = until
+	s.metaTubeImgMu.Unlock()
+}
+
+func (s *Server) clearMetaTubeImageDown(baseURL string) {
+	s.metaTubeImgMu.Lock()
+	if s.metaTubeImgDownURL == baseURL {
+		s.metaTubeImgDownURL = ""
+		s.metaTubeImgDownUntil = time.Time{}
+	}
+	s.metaTubeImgMu.Unlock()
+}
+
 func (s *Server) handleMetaTubeImage(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	kind := strings.ToLower(strings.TrimSpace(q.Get("kind")))
@@ -427,12 +476,29 @@ func (s *Server) handleMetaTubeImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	baseURL := strings.TrimRight(strings.TrimSpace(cfg.MetaTube.BaseURL), "/")
+	if !cfg.MetaTube.Enabled || baseURL == "" {
+		writeError(w, http.StatusBadRequest, "MetaTube 未启用或未配置服务地址")
+		return
+	}
+	if s.isMetaTubeImageDown(baseURL, time.Now()) {
+		writeError(w, http.StatusBadGateway, "MetaTube 服务暂不可达（冷却中）")
+		return
+	}
+
+	imgCtx, cancel := context.WithTimeout(r.Context(), metaTubeImageTimeout)
+	defer cancel()
+
 	mt := metatube.NewClientFromConfig(cfg.MetaTube)
-	data, ct, err := mt.FetchImage(r.Context(), kind, provider, id)
+	data, ct, err := mt.FetchImage(imgCtx, kind, provider, id)
 	if err != nil {
+		if isMetaTubeImageNetworkErr(r.Context(), imgCtx, err) {
+			s.markMetaTubeImageDown(baseURL, time.Now().Add(metaTubeImageCooldown))
+		}
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	s.clearMetaTubeImageDown(baseURL)
 
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Cache-Control", "public, max-age=86400")

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
@@ -48,14 +49,17 @@ func WithUpdater(mgr *updater.Manager) ServerOption {
 
 // Server exposes the REST/SSE HTTP API and embedded SPA static assets.
 type Server struct {
-	db              *db.DB
-	engine          *engine.Engine
-	updater         *updater.Manager
-	auth            *AuthManager
-	router          chi.Router
-	initialUsername string
-	initialPassword string
-	configMu        sync.Mutex
+	db                   *db.DB
+	engine               *engine.Engine
+	updater              *updater.Manager
+	auth                 *AuthManager
+	router               chi.Router
+	initialUsername      string
+	initialPassword      string
+	configMu             sync.Mutex
+	metaTubeImgMu        sync.Mutex
+	metaTubeImgDownURL   string
+	metaTubeImgDownUntil time.Time
 }
 
 // NewServer constructs and wires the HTTP router with auth middleware, API endpoints, and embedded SPA assets.

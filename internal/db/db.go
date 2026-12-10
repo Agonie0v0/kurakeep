@@ -1764,13 +1764,13 @@ func buildHistoryWhere(f HistoryFilter) (string, []any) {
 	}
 
 	if actor := strings.TrimSpace(f.Actor); actor != "" {
-		// jav_actors is stored via json.Marshal, so encode the needle the same way before LIKE.
+		// Prefer exact JSON array member match, falling back to escaped substring match for legacy rows.
 		needle := actor
 		if b, err := json.Marshal(actor); err == nil && len(b) >= 2 {
 			needle = string(b[1 : len(b)-1])
 		}
-		clauses = append(clauses, `jav_actors LIKE ? ESCAPE '\'`)
-		args = append(args, "%"+escapeLike(needle)+"%")
+		clauses = append(clauses, `((json_valid(jav_actors) AND EXISTS (SELECT 1 FROM json_each(jav_actors) WHERE json_each.value = ?)) OR jav_actors LIKE ? ESCAPE '\')`)
+		args = append(args, actor, "%"+escapeLike(needle)+"%")
 	}
 	if prov := strings.TrimSpace(f.Provider); prov != "" {
 		clauses = append(clauses, `jav_provider = ? COLLATE NOCASE`)
