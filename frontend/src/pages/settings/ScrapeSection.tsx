@@ -198,7 +198,7 @@ export function ScrapeSection({
             } · ${metatubeResult.message}`}
           >
             {metatubeResult.scrape_message ? (
-              <span className="t-meta" style={{ overflowWrap: 'anywhere' }}>
+              <span className="t-meta u-break-word">
                 {metatubeResult.scrape_message}
               </span>
             ) : null}

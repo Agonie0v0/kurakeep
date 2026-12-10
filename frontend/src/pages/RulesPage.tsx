@@ -14,10 +14,13 @@ import {
   Button,
   ConfirmDialog,
   EmptyState,
+  FilterBar,
+  InlineRow,
   PageHeader,
   Panel,
   Segmented,
   Skeleton,
+  TableWrap,
 } from '../components/ui';
 import { api } from '../lib/api';
 import { formatShortTime } from '../lib/format';
@@ -148,14 +151,13 @@ function ReplayView({
         flush
       >
         {embedded ? (
-          <div className="toolbar" style={{ borderBottom: '1px solid var(--line-soft)' }}>
+          <FilterBar border="bottom" actions={replayControls}>
             <span className="t-meta">
               {result
                 ? `样本 ${result.total} 条 · 变化 ${result.changed} 条`
                 : '离线模拟词表改动对近期入库标题的影响'}
             </span>
-            <div className="filters">{replayControls}</div>
-          </div>
+          </FilterBar>
         ) : null}
         {loading && !result ? (
           <div className="panel-body">
@@ -188,7 +190,7 @@ function ReplayView({
             />
           </div>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
+          <TableWrap>
             <table className="tbl">
               <thead>
                 <tr>
@@ -200,31 +202,27 @@ function ReplayView({
               <tbody>
                 {rows.map((row) => (
                   <tr key={row.id}>
-                    <td className="mono t-meta" style={{ maxWidth: '24rem', wordBreak: 'break-all' }}>
+                    <td className="mono t-meta u-max-w-cell-md u-break-all">
                       {row.original_name}
                     </td>
-                    <td className="t-meta" style={{ wordBreak: 'break-word' }}>
+                    <td className="t-meta u-break-word">
                       {row.old_title || '—'}
                     </td>
                     <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <InlineRow gap="2" wrap>
                         <span
-                          className="t-item"
-                          style={{
-                            color: row.changed ? 'var(--accent)' : 'var(--ink)',
-                            wordBreak: 'break-word',
-                          }}
+                          className={`t-item u-break-word ${row.changed ? 'u-accent' : 'u-ink'}`}
                         >
                           {row.new_title || '—'}
                         </span>
                         {row.changed ? <span className="badge b-accent">变化</span> : null}
-                      </div>
+                      </InlineRow>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </Panel>
     </div>
@@ -339,8 +337,8 @@ function LearnView({
               const isBusy = busyId === item.id;
               return (
                 <div className="row" key={item.id}>
-                  <div className="row-main" style={{ gap: '0.25rem' }}>
-                    <div className="row-title" style={{ flexWrap: 'wrap' }}>
+                  <div className="row-main u-gap-1">
+                    <div className="row-title u-wrap">
                       <span className="badge b-accent mono">{item.token}</span>
                       <span className="badge">
                         {TARGET_LIST_LABEL[item.target_list] ?? item.target_list}
@@ -463,22 +461,20 @@ function AliasesView({ embedded = false }: { embedded?: boolean }) {
       ) : null}
 
       <Panel title="新增映射规则">
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+        <InlineRow gap="2" wrap>
           <input
             type="text"
-            className="input"
-            style={{ flex: 1, minWidth: '12rem' }}
+            className="input u-flex-wrap-item"
             value={pattern}
             disabled={adding}
             placeholder="原写法，例如 糖心Vlog"
             aria-label="别名原写法"
             onChange={(e) => setPattern(e.target.value)}
           />
-          <ArrowRight size={15} aria-hidden="true" style={{ color: 'var(--muted)', flexShrink: 0 }} />
+          <ArrowRight size={15} aria-hidden="true" className="u-muted u-shrink-0" />
           <input
             type="text"
-            className="input"
-            style={{ flex: 1, minWidth: '12rem' }}
+            className="input u-flex-wrap-item"
             value={canonical}
             disabled={adding}
             placeholder="规范名，例如 糖心"
@@ -495,7 +491,7 @@ function AliasesView({ embedded = false }: { embedded?: boolean }) {
             <Plus size={14} aria-hidden="true" />
             添加映射
           </Button>
-        </div>
+        </InlineRow>
       </Panel>
 
       <Panel title="已生效映射" badge={<span className="badge tnum">{items.length}</span>} flush>
@@ -514,7 +510,7 @@ function AliasesView({ embedded = false }: { embedded?: boolean }) {
             />
           </div>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
+          <TableWrap>
             <table className="tbl">
               <thead>
                 <tr>
@@ -522,7 +518,7 @@ function AliasesView({ embedded = false }: { embedded?: boolean }) {
                   <th>规范名</th>
                   <th>命中次数</th>
                   <th>创建时间</th>
-                  <th style={{ textAlign: 'right' }}>操作</th>
+                  <th className="u-right">操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -532,7 +528,7 @@ function AliasesView({ embedded = false }: { embedded?: boolean }) {
                     <td className="mono t-item">{item.canonical}</td>
                     <td className="tnum t-meta">{item.hits}</td>
                     <td className="mono t-meta tnum">{formatShortTime(item.created_at)}</td>
-                    <td style={{ textAlign: 'right' }}>
+                    <td className="u-right">
                       <Button
                         size="sm"
                         className="btn-danger"
@@ -546,7 +542,7 @@ function AliasesView({ embedded = false }: { embedded?: boolean }) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </Panel>
 

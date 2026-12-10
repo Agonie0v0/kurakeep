@@ -39,7 +39,7 @@ export function Drawer({
     >
       <aside className="kk-drawer" onClick={(e) => e.stopPropagation()}>
         <header className="kk-drawer-head">
-          <div style={{ minWidth: 0 }}>
+          <div className="u-min-w-0">
             <h2 className="kk-truncate">{title}</h2>
             {subtitle ? <p>{subtitle}</p> : null}
           </div>
