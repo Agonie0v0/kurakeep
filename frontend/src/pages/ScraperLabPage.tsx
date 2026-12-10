@@ -8,8 +8,11 @@ import type {
   MetaTubeMovieResponse,
   MovieSearchResult,
   NavPage,
+  WordsConfig,
 } from '../types/api';
-import { RulesPage } from './RulesPage';
+import { AliasesTab } from './rules/AliasesTab';
+import { ReplayTab } from './rules/ReplayTab';
+import { NamingRulesTab } from './sandbox/NamingRulesTab';
 import { SandboxTestTab } from './sandbox/SandboxTestTab';
 
 export type ScraperLabSubRoute = LabTabId;
@@ -398,6 +401,7 @@ export function ScraperLabPage({
   const [localTab, setLocalTab] = useState<LabTabId>(() =>
     normalizeLabTab(activeTab ?? subRoute ?? initialTab),
   );
+  const [draftWords, setDraftWords] = useState<WordsConfig | null>(null);
   const currentTab: LabTabId = activeTab ?? subRoute ?? localTab;
 
   useEffect(() => {
@@ -431,13 +435,18 @@ export function ScraperLabPage({
       />
       {currentTab === 'search' ? <SearchTab onNavigate={onNavigate} /> : null}
       {currentTab === 'sandbox' ? <SandboxTestTab /> : null}
-      {currentTab === 'words' || currentTab === 'replay' || currentTab === 'aliases' ? (
-        <RulesPage
-          subRoute={currentTab}
-          embedded
-          onNavigate={onNavigate}
-        />
+      {currentTab === 'words' ? (
+        <div className="stack" data-testid="rules-words-page">
+          <NamingRulesTab
+            onWordsDraftChange={setDraftWords}
+            onNavigate={onNavigate}
+          />
+        </div>
       ) : null}
+      {currentTab === 'replay' ? (
+        <ReplayTab draftWords={draftWords} onNavigate={onNavigate} />
+      ) : null}
+      {currentTab === 'aliases' ? <AliasesTab /> : null}
     </div>
   );
 }
