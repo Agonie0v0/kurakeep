@@ -4,11 +4,13 @@ import { useToast } from '../components/Toast';
 import {
   Badge,
   Button,
+  Cluster,
   ConfirmDialog,
   Modal,
   PageHeader,
   SectionTabs,
   Segmented,
+  Stack,
   type BadgeVariant,
 } from '../components/ui';
 import { useMediaQuery } from '../hooks/useMediaQuery';
@@ -433,13 +435,13 @@ export function InboxPage({
         <PageHeader title="待整理" />
         {sectionTabsEl}
         <section className="panel" data-testid="inbox-onboarding">
-          <div className="panel-body" style={{ justifyItems: 'center', textAlign: 'center', padding: '2.5rem 1.25rem' }}>
-            <HardDrive size={28} aria-hidden="true" style={{ color: 'var(--accent)' }} />
+          <div className="panel-body u-grid u-justify-items-center u-center-text u-p-5">
+            <HardDrive size={28} aria-hidden="true" className="u-accent" />
             <h2 className="t-section">尚未配置存储</h2>
-            <p className="t-meta" style={{ margin: 0 }}>
+            <p className="t-meta u-m-0">
               先连接云盘并设置收件箱路径，之后这里会列出所有待整理的文件。
             </p>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', justifyContent: 'center' }}>
+            <Cluster gap="2" className="u-justify-center">
               <Button onClick={() => onNavigate?.('settings', 'storage')}>
                 <HardDrive aria-hidden="true" />
                 存储连接
@@ -454,7 +456,7 @@ export function InboxPage({
                 <Server aria-hidden="true" />
                 MetaTube
               </Button>
-            </div>
+            </Cluster>
             <Button variant="primary" onClick={() => onNavigate?.('settings', 'storage')}>
               配置存储
             </Button>
@@ -517,7 +519,7 @@ export function InboxPage({
   let inspectorTitle = '核验';
   let inspectorBadge: { variant: BadgeVariant; text: string } | null = null;
   let inspectorBody: ReactNode = (
-    <div className="panel-body t-meta" style={{ textAlign: 'center' }}>
+    <div className="panel-body t-meta u-center-text">
       当前筛选下没有待处理条目
     </div>
   );
@@ -775,10 +777,9 @@ export function InboxPage({
 
         <section
           ref={inspectorRef}
-          className="panel sticky"
+          className={`panel sticky${isWide ? ' is-scroll-pane' : ''}`}
           data-testid="inbox-inspector"
           aria-label="核验面板"
-          style={isWide ? { maxHeight: 'calc(100dvh - 6.5rem)', overflowY: 'auto' } : undefined}
         >
           <header className="panel-head">
             <div className="panel-title">
@@ -867,11 +868,11 @@ export function InboxPage({
             </>
           }
         >
-          <div style={{ display: 'grid', gap: '0.75rem' }}>
-            <p className="t-meta" style={{ margin: 0 }}>
+          <Stack gap="3">
+            <p className="t-meta u-m-0">
               将忽略「<span className="mono">{blockTarget.source_name}</span>」，并把来源特征写入来源黑名单。
             </p>
-            <label style={{ display: 'grid', gap: '0.375rem' }}>
+            <label className="kk-field">
               <span className="t-label">拉黑来源特征（可选，留空由系统自动提取域名或发布组）</span>
               <input
                 type="text"
@@ -885,7 +886,7 @@ export function InboxPage({
                 }}
               />
             </label>
-          </div>
+          </Stack>
         </Modal>
       ) : null}
     </>

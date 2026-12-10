@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Camera, Link2, Sparkles, Upload, X } from 'lucide-react';
 import { api, buildCnCoverUrl, buildMetaTubeImageUrl } from '../lib/api';
@@ -7,7 +7,7 @@ import {
 } from '../lib/format';
 import type { HistoryItem } from '../types/api';
 import { useToast } from './Toast';
-import { Badge, Button, artIndexFor } from './ui';
+import { Badge, Button, Cluster, InlineRow, Stack, artIndexFor } from './ui';
 
 export interface HistoryDetailContentProps {
   item: HistoryItem;
@@ -46,19 +46,21 @@ export function coverSources(
  * 影片封面：有真实封面时盖在渐变占位之上，全部加载失败则保留渐变占位（带番号）。
  * 渲染 .art 容器，children 放在封面上层（如 .art-top 徽标）。
  */
+export type CoverCodeSize = 'sm' | 'md' | 'lg' | 'xl';
+
 export function MediaCover({
   item,
   variant,
   bust,
   codeSize,
-  style,
+  className,
   children,
 }: {
   item: HistoryItem;
   variant: 'poster' | 'backdrop';
   bust?: number;
-  codeSize?: string;
-  style?: CSSProperties;
+  codeSize?: CoverCodeSize;
+  className?: string;
   children?: ReactNode;
 }) {
   const sources = useMemo(() => coverSources(item, variant, bust), [item, variant, bust]);
@@ -75,7 +77,7 @@ export function MediaCover({
   const src = sources[idx];
 
   return (
-    <div className={`art art-${artIndexFor(seed)} ${variant}`} style={style}>
+    <div className={[`art art-${artIndexFor(seed)} ${variant}`, className].filter(Boolean).join(' ')}>
       {src ? (
         <img
           key={src}
@@ -83,16 +85,13 @@ export function MediaCover({
           alt={item.jav_title || item.original_name}
           loading="lazy"
           referrerPolicy="no-referrer"
+          className={`art-img is-fade${loaded ? ' is-loaded' : ''}`}
           onLoad={() => setLoaded(true)}
           onError={() => { setLoaded(false); setIdx((n) => n + 1); }}
-          style={{
-            position: 'absolute', inset: 0, width: '100%', height: '100%',
-            objectFit: 'cover', zIndex: 0, opacity: loaded ? 1 : 0, transition: 'opacity 200ms',
-          }}
         />
       ) : null}
       {children}
-      <div className="art-code" style={codeSize ? { fontSize: codeSize } : undefined}>{code}</div>
+      <div className={codeSize ? `art-code is-${codeSize}` : 'art-code'}>{code}</div>
     </div>
   );
 }
@@ -250,13 +249,13 @@ export function HistoryDetailContent({
   ];
 
   return (
-    <div style={{ display: 'grid', gap: '1rem' }} data-testid={testId}>
+    <Stack gap="4" data-testid={testId}>
       <MediaCover
         item={item}
         variant="backdrop"
         bust={coverBust}
-        codeSize="1.5rem"
-        style={{ borderRadius: '0.75rem' }}
+        codeSize="xl"
+        className="is-rounded"
       >
         <div className="art-top">
           <span className="chip-on-art">{isJav ? '日区' : '国产'}{item.jav_provider ? ` · ${item.jav_provider}` : ''}</span>
@@ -264,7 +263,7 @@ export function HistoryDetailContent({
         </div>
       </MediaCover>
 
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
+      <Cluster gap="2">
         {actors.map((a) => <span key={a} className="badge b-jav">{a}</span>)}
         {item.jav_provider ? (
           <span className="badge mono">{item.jav_provider}{item.jav_id ? ` / ${item.jav_id}` : ''}</span>
@@ -287,11 +286,11 @@ export function HistoryDetailContent({
         {item.link_status === 'missing' ? <span className="badge b-danger">死链</span> : null}
         {item.link_status === 'ok' ? <span className="badge b-ok">云端链接正常</span> : null}
         {!inInspector ? <span className="badge mono">#{item.id}</span> : null}
-      </div>
+      </Cluster>
 
       {item.suspect_reason ? (
         <div className="notice-bar" role="status">
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.375rem' }}>
+          <span className="u-inline-flex u-items-center u-gap-2">
             <AlertTriangle size={14} aria-hidden="true" />
             疑似假片告警：{item.suspect_reason}
           </span>
@@ -311,9 +310,9 @@ export function HistoryDetailContent({
         <span className="kv-v mono">{item.target_dir || '—'}</span>
       </div>
       {qualityEntries.length > 0 || item.fingerprint || item.last_checked_at ? (
-        <div className="kv" style={{ gap: '0.375rem' }}>
+        <div className="kv u-gap-2">
           <span className="t-label">媒体质量与巡检指纹</span>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
+          <Cluster gap="2">
             {qualityEntries.map((entry) => (
               <span key={entry.label} className="badge mono">
                 {entry.label}: {entry.value}
@@ -325,7 +324,7 @@ export function HistoryDetailContent({
             {item.last_checked_at ? (
               <span className="badge mono">巡检: {formatTimestamp(item.last_checked_at)}</span>
             ) : null}
-          </div>
+          </Cluster>
         </div>
       ) : null}
       {item.message ? (
@@ -336,9 +335,9 @@ export function HistoryDetailContent({
       ) : null}
 
       {!isJav ? (
-        <div className="kv" data-testid="cn-cover-panel" style={{ gap: '0.5rem' }}>
+        <div className="kv u-gap-2" data-testid="cn-cover-panel">
           <span className="t-label">封面工坊 · {coverSourceLabel(item.cover_source)}</span>
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+          <InlineRow gap="2" wrap>
             {isDry ? (
               <span className="badge b-warn">干跑无实片，仅支持本地 / URL</span>
             ) : (
@@ -351,8 +350,7 @@ export function HistoryDetailContent({
                   onChange={(e) => setTimestampInput(e.target.value)}
                   placeholder="留空自动择优 / 秒数"
                   aria-label="抽帧时间点（秒）"
-                  className="input tnum"
-                  style={{ width: '11rem' }}
+                  className="input tnum u-ctl-md"
                 />
                 <Button size="sm" variant="primary" loading={busy === 'capture'} disabled={busy !== null} onClick={() => void handleCapture()}>
                   <Camera size={13} aria-hidden="true" />FFmpeg 重新截图
@@ -363,8 +361,8 @@ export function HistoryDetailContent({
             <Button size="sm" loading={busy === 'upload'} disabled={busy !== null} onClick={() => fileInputRef.current?.click()}>
               <Upload size={13} aria-hidden="true" />上传本地封面
             </Button>
-          </div>
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
+          </InlineRow>
+          <InlineRow gap="2">
             <input
               type="url"
               value={imageUrlInput}
@@ -372,13 +370,12 @@ export function HistoryDetailContent({
               onKeyDown={(e) => { if (e.key === 'Enter') void handleUploadUrl(); }}
               placeholder="http(s) 图片链接..."
               aria-label="远程封面图片链接"
-              className="input mono"
-              style={{ flex: 1 }}
+              className="input mono u-flex-1"
             />
             <Button size="sm" loading={busy === 'url'} disabled={busy !== null} onClick={() => void handleUploadUrl()}>
               <Link2 size={13} aria-hidden="true" />URL 替换
             </Button>
-          </div>
+          </InlineRow>
         </div>
       ) : null}
 
@@ -389,18 +386,18 @@ export function HistoryDetailContent({
             {g.files.length === 0 ? (
               <span className="t-meta">无记录</span>
             ) : (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }} data-testid={g.testId}>
+              <Cluster gap="2" data-testid={g.testId}>
                 {g.files.map((f, idx) => (
-                  <span key={`${f}-${idx}`} className={`badge mono${g.del ? ' b-danger' : ''}`} style={{ height: 'auto', minHeight: '1.25rem', whiteSpace: 'normal', wordBreak: 'break-all' }}>
+                  <span key={`${f}-${idx}`} className={`badge is-wrap mono${g.del ? ' b-danger' : ''}`}>
                     {f}
                   </span>
                 ))}
-              </div>
+              </Cluster>
             )}
           </div>
         )
       ))}
-    </div>
+    </Stack>
   );
 }
 
@@ -424,7 +421,7 @@ export function HistoryDetailDrawer({ item, onClose, onItemUpdated }: HistoryDet
     <div className="overlay" onClick={onClose} role="dialog" aria-modal="true" aria-label={heading}>
       <aside className="drawer" onClick={(e) => e.stopPropagation()}>
         <div className="panel-head">
-          <h3 className="t-section trunc" style={{ minWidth: 0 }}>{heading}</h3>
+          <h3 className="t-section trunc u-min-w-0">{heading}</h3>
           <button type="button" className="btn btn-sm btn-ghost btn-icon" onClick={onClose} aria-label="关闭详情">
             <X size={16} aria-hidden="true" />
           </button>

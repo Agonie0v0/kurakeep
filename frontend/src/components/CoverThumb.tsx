@@ -44,7 +44,7 @@ export function CoverThumb({
   }
 
   return (
-    <span className="kk-cover-thumb-wrap" style={{ display: 'inline-block', flexShrink: 0 }}>
+    <span className="kk-cover-thumb-wrap u-inline-flex u-shrink-0">
       <img
         src={src}
         alt={alt}

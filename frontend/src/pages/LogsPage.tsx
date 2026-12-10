@@ -9,7 +9,6 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
-  Search,
   Square,
   Stethoscope,
   TestTube2,
@@ -20,11 +19,15 @@ import {
   Button,
   ConfirmDialog,
   EmptyState,
+  InlineRow,
   PageHeader,
   Panel,
+  ProgressBar,
+  SearchInput,
   SectionTabs,
   Segmented,
   Skeleton,
+  Stack,
 } from '../components/ui';
 import { api } from '../lib/api';
 import {
@@ -82,8 +85,6 @@ const RUN_STATUS_META: Record<string, [string, string]> = {
   failed: ['异常终止', 'b-danger'],
   error: ['异常终止', 'b-danger'],
 };
-
-const LOG_COLS = '5rem 4rem 5.5rem 3.25rem max-content';
 
 const normLvl = (raw: string) => {
   const u = (raw || 'INFO').toUpperCase();
@@ -534,7 +535,7 @@ export function LogsPage({
       : 0;
 
   const headerMeta = (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.375rem' }}>
+    <span className="u-inline-flex u-items-center u-gap-1">
       <span
         className={`dot ${sseConnected ? 'ok live' : 'warn'}`}
         aria-hidden="true"
@@ -636,12 +637,12 @@ export function LogsPage({
             <div className="health-grid" data-testid="health-panel">
               {probes
                 ? probes.map((p) => (
-                    <div className="kv" key={p.key} style={{ gap: '0.375rem' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                    <div className="kv u-gap-1" key={p.key}>
+                      <InlineRow justify="between" gap="2">
                         <span className="t-item">{p.label}</span>
                         <span className={`badge ${p.tone}`}>{p.badge}</span>
-                      </div>
-                      <span className="t-meta mono" style={{ overflowWrap: 'anywhere' }}>
+                      </InlineRow>
+                      <span className="t-meta mono u-break-word">
                         {p.meta || '—'}
                       </span>
                       {p.actionRoute && onNavigate ? (
@@ -658,17 +659,17 @@ export function LogsPage({
                     </div>
                   ))
                 : PROBE_LABELS.map((label) => (
-                    <div className="kv" key={label} style={{ gap: '0.375rem' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
+                    <div className="kv u-gap-1" key={label}>
+                      <InlineRow justify="between" gap="2">
                         <span className="t-item">{label}</span>
                         <span className={`badge ${diagFailed ? 'b-danger' : ''}`}>
                           {diagFailed ? '失败' : '检测中'}
                         </span>
-                      </div>
+                      </InlineRow>
                       {diagFailed ? (
                         <span className="t-meta">体检请求失败，请重试</span>
                       ) : (
-                        <Skeleton style={{ height: '0.875rem', width: '70%' }} />
+                        <Skeleton size="sm" width="70" />
                       )}
                     </div>
                   ))}
@@ -682,7 +683,7 @@ export function LogsPage({
       return (
         <div className="stack" data-testid="ops-runs-page">
           <div className="notice-bar" role="note">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+            <span className="u-inline-flex u-items-center u-gap-2">
               <AlertTriangle size={15} aria-hidden="true" />
               <span>
                 <strong>有限可逆回滚说明：</strong>
@@ -694,14 +695,7 @@ export function LogsPage({
           <div className="split">
             <Panel title="执行批次列表" flush>
               {isRunning && status ? (
-                <div
-                  style={{
-                    padding: '0.875rem 1.25rem',
-                    display: 'grid',
-                    gap: '0.5rem',
-                    borderBottom: '1px solid var(--line-soft)',
-                  }}
-                >
+                <Stack gap="2" className="u-p-4 u-px-5 u-border-b">
                   <div className="opt-row">
                     <span className="t-item">
                       运行中 #{status.current_run_id} · {phaseLabel(status.phase)}
@@ -710,17 +704,15 @@ export function LogsPage({
                       {status.processed}/{status.total} ({progressPct}%)
                     </span>
                   </div>
-                  <div className="progress">
-                    <i style={{ width: `${progressPct}%` }} />
-                  </div>
-                </div>
+                  <ProgressBar value={progressPct} ariaLabel="当前批次执行进度" />
+                </Stack>
               ) : null}
 
               {runsLoading && runs.length === 0 ? (
                 <div className="panel-body">
-                  <Skeleton style={{ height: '3.25rem' }} />
-                  <Skeleton style={{ height: '3.25rem' }} />
-                  <Skeleton style={{ height: '3.25rem' }} />
+                  <Skeleton size="item" />
+                  <Skeleton size="item" />
+                  <Skeleton size="item" />
                 </div>
               ) : runs.length === 0 ? (
                 <div className="panel-body">
@@ -748,12 +740,11 @@ export function LogsPage({
                     return (
                       <div
                         key={run.id}
-                        className={`row${isSel ? ' sel' : ''}`}
-                        style={{ cursor: 'pointer' }}
+                        className={`row u-pointer${isSel ? ' sel' : ''}`}
                         onClick={() => void loadActionsForRun(run)}
                       >
                         <div className="row-main">
-                          <div className="row-title" style={{ flexWrap: 'wrap' }}>
+                          <div className="row-title u-wrap">
                             <span className="badge mono">#{run.id}</span>
                             <span className={`badge ${stTone}`}>{stText}</span>
                             <span className="badge">{isDry ? '干跑' : '正式'}</span>
@@ -764,7 +755,7 @@ export function LogsPage({
                             {formatDuration(run.started_at, run.finished_at)}
                           </div>
                           {run.error_msg ? (
-                            <div className="t-meta" style={{ color: 'var(--danger)' }}>
+                            <div className="t-meta u-danger">
                               {run.error_msg}
                             </div>
                           ) : null}
@@ -823,8 +814,8 @@ export function LogsPage({
                 </div>
               ) : actionsLoading ? (
                 <div className="panel-body">
-                  <Skeleton style={{ height: '2.5rem' }} />
-                  <Skeleton style={{ height: '2.5rem' }} />
+                  <Skeleton size="md" />
+                  <Skeleton size="md" />
                 </div>
               ) : runActions.length === 0 ? (
                 <div className="panel-body">
@@ -840,12 +831,12 @@ export function LogsPage({
                   {runActions.map((act) => (
                     <div className="row" key={act.id}>
                       <div className="row-main">
-                        <div className="row-title" style={{ flexWrap: 'wrap' }}>
+                        <div className="row-title u-wrap">
                           <span className="badge mono">#{act.seq}</span>
                           <span className="badge b-accent">{act.action_type}</span>
                           <span className="badge">{act.status}</span>
                         </div>
-                        <div className="t-meta mono" style={{ wordBreak: 'break-all' }}>
+                        <div className="t-meta mono u-break-all">
                           {act.old_name} → {act.new_name}
                         </div>
                       </div>
@@ -910,21 +901,13 @@ export function LogsPage({
                   </option>
                 ))}
               </select>
-              <label style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
-                <Search
-                  size={14}
-                  aria-hidden="true"
-                  style={{ position: 'absolute', left: '0.625rem', color: 'var(--muted)' }}
-                />
-                <input
-                  aria-label="搜索日志"
-                  className="input"
-                  style={{ paddingLeft: '2rem', width: '14rem' }}
-                  placeholder="搜索模块、批次或内容…"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                />
-              </label>
+              <SearchInput
+                aria-label="搜索日志"
+                inputClassName="u-ctl-lg"
+                placeholder="搜索模块、批次或内容…"
+                value={query}
+                onChange={setQuery}
+              />
               {hasActiveFilter ? (
                 <button
                   type="button"
@@ -988,14 +971,14 @@ export function LogsPage({
           </div>
 
           {logsError ? (
-            <div className="t-meta" role="alert" style={{ padding: '0 1.25rem 0.75rem', color: 'var(--danger)' }}>
+            <div className="t-meta u-px-5 u-mb-3 u-danger" role="alert">
               {logsError}
             </div>
           ) : null}
 
           <ol
             ref={listRef}
-            className="list"
+            className="list log-stream"
             role="log"
             data-testid="logs-list"
             aria-label="运行日志列表"
@@ -1006,15 +989,6 @@ export function LogsPage({
                 setFollow(false);
               }
             }}
-            style={{
-              listStyle: 'none',
-              margin: 0,
-              padding: 0,
-              maxHeight: '38rem',
-              minHeight: '14rem',
-              overflow: 'auto',
-              borderTop: '1px solid var(--line-soft)',
-            }}
           >
             {filteredLogs.map((entry, idx) => {
               const lvl = normLvl(entry.level);
@@ -1024,11 +998,6 @@ export function LogsPage({
                   key={`${entry.id}-${idx}`}
                   className="log-row"
                   data-level={lvl.toLowerCase()}
-                  style={{
-                    gridTemplateColumns: LOG_COLS,
-                    width: 'max-content',
-                    minWidth: '100%',
-                  }}
                 >
                   <time
                     className="mono t-meta tnum"
@@ -1044,21 +1013,21 @@ export function LogsPage({
                     {mod}
                   </span>
                   <span className="mono t-meta">{entry.run_id ? `#${entry.run_id}` : '—'}</span>
-                  <span className="mono" style={{ fontSize: '0.8125rem', whiteSpace: 'pre' }}>
+                  <span className="mono u-pre">
                     {entry.message}
                   </span>
                 </li>
               );
             })}
             {!filteredLogs.length ? (
-              <li className="t-meta" style={{ padding: '2.25rem 1rem', textAlign: 'center', border: 0 }}>
+              <li className="t-meta log-stream-empty">
                 {logsLoading ? '正在读取日志…' : '暂无匹配日志'}
               </li>
             ) : null}
           </ol>
 
           {!follow ? (
-            <div style={{ padding: '0.5rem 1.25rem', borderTop: '1px solid var(--line-soft)' }}>
+            <div className="u-py-2 u-px-5 u-border-t">
               <button type="button" className="btn btn-sm btn-ghost" onClick={() => setFollow(true)}>
                 <ArrowDown size={13} aria-hidden="true" />
                 跳到最新

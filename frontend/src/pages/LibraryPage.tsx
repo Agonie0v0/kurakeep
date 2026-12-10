@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Clapperboard, Download, Search, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Clapperboard, Download } from 'lucide-react';
 import { HistoryDetailDrawer, MediaCover } from '../components/HistoryDetailDrawer';
 import { useToast } from '../components/Toast';
-import { Button, Chip, EmptyState, PageHeader, Segmented, Skeleton } from '../components/ui';
+import {
+  Button, Chip, Cluster, EmptyState, InlineRow, PageHeader, SearchInput, Segmented, Skeleton, TableWrap,
+} from '../components/ui';
 import { api } from '../lib/api';
 import { actionLabel, formatBytes, formatShortTime, isTruthyFlag, safeParseJsonArray } from '../lib/format';
 import type { HistoryItem, LibraryCountItem, NavPage } from '../types/api';
@@ -76,10 +78,10 @@ function SkeletonGrid({ view }: { view: Exclude<ViewMode, 'table'> }) {
     <div className={poster ? 'poster-grid' : 'backdrop-grid'} data-testid="library-loading">
       {Array.from({ length: poster ? 8 : 6 }, (_, i) => (
         <div key={i} className="card">
-          <Skeleton style={{ width: '100%', aspectRatio: poster ? '2 / 3' : '16 / 9', borderRadius: 0 }} />
+          <Skeleton className={poster ? 'u-w-full poster' : 'u-w-full backdrop'} />
           <div className="card-body">
-            <Skeleton style={{ width: '88%', height: '0.875rem' }} />
-            <Skeleton style={{ width: '56%', height: '0.75rem', marginTop: '0.25rem' }} />
+            <Skeleton size="sm" width="88" />
+            <Skeleton size="xs" width="55" className="u-mt-1" />
           </div>
         </div>
       ))}
@@ -261,7 +263,7 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
     const sizeText = item.file_size ? formatBytes(item.file_size) : '';
     return (
       <button key={item.id} type="button" className="card" onClick={() => setDrawerItem(item)} title={title}>
-        <MediaCover item={item} variant="poster" bust={coverBusts[item.id]} codeSize="1.0625rem">
+        <MediaCover item={item} variant="poster" bust={coverBusts[item.id]} codeSize="sm">
           <div className="art-top">
             <span className="chip-on-art">{item.jav_provider || (item.media_type === 'jav' ? '日区' : '国产')}</span>
             {item.quality_tier || item.jav_suffix || extra ? (
@@ -275,11 +277,11 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
             {[names.join('、'), sizeText, formatShortTime(item.ts).slice(0, 5)].filter(Boolean).join(' · ')}
           </div>
           {item.link_status === 'missing' || item.suspect_reason || item.emby_status ? (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem', marginTop: '0.25rem' }}>
+            <Cluster gap="1" className="u-mt-1">
               {item.emby_status ? embyStatusBadge(item.emby_status) : null}
               {item.link_status === 'missing' ? <span className="badge b-danger">死链</span> : null}
               {item.suspect_reason ? <span className="badge b-warn">疑似假片</span> : null}
-            </div>
+            </Cluster>
           ) : null}
         </div>
       </button>
@@ -292,7 +294,7 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
     const sizeText = item.file_size ? formatBytes(item.file_size) : '';
     return (
       <button key={item.id} type="button" className="card" onClick={() => setDrawerItem(item)} title={title}>
-        <MediaCover item={item} variant="backdrop" bust={coverBusts[item.id]} codeSize="1.25rem">
+        <MediaCover item={item} variant="backdrop" bust={coverBusts[item.id]} codeSize="md">
           <div className="art-top">
             <span className="chip-on-art">
               {item.media_type === 'jav' ? '日区' : '国产'}{item.jav_provider ? ` · ${item.jav_provider}` : ''}
@@ -308,11 +310,11 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
             {[names.join('、'), sizeText, formatShortTime(item.ts)].filter(Boolean).join(' · ')}
           </div>
           {item.link_status === 'missing' || item.suspect_reason || item.emby_status ? (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem', marginTop: '0.25rem' }}>
+            <Cluster gap="1" className="u-mt-1">
               {item.emby_status ? embyStatusBadge(item.emby_status) : null}
               {item.link_status === 'missing' ? <span className="badge b-danger">死链</span> : null}
               {item.suspect_reason ? <span className="badge b-warn">疑似假片</span> : null}
-            </div>
+            </Cluster>
           ) : null}
         </div>
       </button>
@@ -320,7 +322,7 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
   };
 
   const renderTable = () => (
-    <div style={{ overflowX: 'auto' }} data-testid="library-table">
+    <TableWrap data-testid="library-table">
       <table className="tbl">
         <thead>
           <tr>
@@ -335,27 +337,27 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
             return (
               <tr
                 key={item.id}
-                style={{ cursor: 'pointer' }}
+                className="u-pointer"
                 tabIndex={0}
                 onClick={() => setDrawerItem(item)}
                 onKeyDown={(e) => { if (e.key === 'Enter') setDrawerItem(item); }}
               >
                 <td>
-                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', minWidth: 0 }}>
+                  <InlineRow gap="2" className="u-min-w-0">
                     {item.jav_number ? <span className="badge mono">{item.jav_number}{item.jav_suffix}</span> : null}
-                    <span className="t-item trunc" style={{ maxWidth: '22rem' }}>{item.jav_title || item.original_name}</span>
+                    <span className="t-item trunc u-max-w-cell-md">{item.jav_title || item.original_name}</span>
                     {extra ? <span className="badge b-warn">{extra}</span> : null}
-                  </div>
+                  </InlineRow>
                 </td>
                 <td>{typeBadge(String(item.media_type))}</td>
-                <td className="mono tnum" style={{ whiteSpace: 'nowrap' }}>
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.375rem' }}>
+                <td className="mono tnum u-nowrap">
+                  <div className="u-inline-flex u-items-center u-gap-1">
                     {item.quality_tier ? <span className="badge b-accent">{item.quality_tier}</span> : null}
                     <span className="t-meta">{item.file_size ? formatBytes(item.file_size) : '—'}</span>
                   </div>
                 </td>
                 <td>
-                  <div style={{ display: 'flex', gap: '0.375rem', flexWrap: 'wrap' }}>
+                  <Cluster gap="1">
                     {embyStatusBadge(item.emby_status)}
                     {linkStatusBadge(item.link_status)}
                     {item.suspect_reason ? (
@@ -364,17 +366,17 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
                     {!item.emby_status && !item.link_status && !item.suspect_reason ? (
                       <span className="t-meta">—</span>
                     ) : null}
-                  </div>
+                  </Cluster>
                 </td>
                 <td className="t-meta">{names.join('、') || '—'}</td>
-                <td className="mono t-meta trunc" style={{ maxWidth: '18rem' }} title={item.target_dir}>{item.target_dir || item.message || '—'}</td>
-                <td className="mono t-meta tnum" style={{ whiteSpace: 'nowrap' }}>{formatShortTime(item.ts)}</td>
+                <td className="mono t-meta trunc u-max-w-cell-sm" title={item.target_dir}>{item.target_dir || item.message || '—'}</td>
+                <td className="mono t-meta tnum u-nowrap">{formatShortTime(item.ts)}</td>
               </tr>
             );
           })}
         </tbody>
       </table>
-    </div>
+    </TableWrap>
   );
 
   let body;
@@ -382,7 +384,7 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
     body = view === 'table'
       ? (
         <div className="panel-body" data-testid="library-loading">
-          {[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} style={{ width: '100%', height: '2.25rem' }} />)}
+          {[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} size="row" width="full" />)}
         </div>
       )
       : <SkeletonGrid view={view} />;
@@ -422,29 +424,15 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
         meta={metaText}
         actions={(
           <>
-            <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
-              <Search size={14} aria-hidden="true" style={{ position: 'absolute', left: '0.625rem', color: 'var(--muted)', pointerEvents: 'none' }} />
-              <input
-                className="input"
-                style={{ width: '15rem', paddingLeft: '2rem', paddingRight: queryInput ? '2rem' : undefined }}
-                placeholder="搜索番号、片名、演员"
-                aria-label="搜索影视媒体库"
-                value={queryInput}
-                onChange={(e) => setQueryInput(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') { setPage(1); setAppliedQuery(queryInput.trim()); } }}
-              />
-              {queryInput ? (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-ghost btn-icon"
-                  aria-label="清空搜索"
-                  style={{ position: 'absolute', right: '0.125rem' }}
-                  onClick={() => { setQueryInput(''); setAppliedQuery(''); setPage(1); }}
-                >
-                  <X size={13} aria-hidden="true" />
-                </button>
-              ) : null}
-            </div>
+            <SearchInput
+              inputClassName="u-ctl-lg"
+              placeholder="搜索番号、片名、演员"
+              aria-label="搜索影视媒体库"
+              value={queryInput}
+              onChange={setQueryInput}
+              onClear={() => { setQueryInput(''); setAppliedQuery(''); setPage(1); }}
+              onKeyDown={(e) => { if (e.key === 'Enter') { setPage(1); setAppliedQuery(queryInput.trim()); } }}
+            />
             <a className="btn" href={exportHref('csv')} download="kurakeep-library.csv"><Download size={14} aria-hidden="true" />导出 CSV</a>
             <a className="btn" href={exportHref('json')} download="kurakeep-library.json"><Download size={14} aria-hidden="true" />导出 JSON</a>
           </>
@@ -503,7 +491,7 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
 
         {actorChips.length > 0 ? (
           <div className="actors">
-            <span className="t-label" style={{ marginRight: '0.25rem' }}>演员</span>
+            <span className="t-label u-mr-1">演员</span>
             <Chip active={actor === ''} onClick={() => { setActor(''); setPage(1); }}>全部</Chip>
             {actorChips.map((a) => (
               <Chip
@@ -517,10 +505,10 @@ export function LibraryPage({ initialActor = '', initialQuery = '', focusHistory
           </div>
         ) : null}
 
-        <div style={{ borderTop: '1px solid var(--line-soft)' }}>{body}</div>
+        <div className="u-border-t">{body}</div>
 
         {total > 0 ? (
-          <div className="toolbar" style={{ borderTop: '1px solid var(--line-soft)' }} data-testid="library-pagination">
+          <div className="toolbar is-bordered-top" data-testid="library-pagination">
             <span className="t-meta tnum">共 {total} 条 · 第 {page} / {totalPages} 页</span>
             <div className="row-act">
               <Button size="sm" disabled={page <= 1 || loading} onClick={() => setPage((p) => Math.max(1, p - 1))}>

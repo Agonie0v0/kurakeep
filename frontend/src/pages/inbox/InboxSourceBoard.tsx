@@ -32,7 +32,7 @@ export function InboxSourceBoard({
       }
     >
       {inboxes.length === 0 ? (
-        <div className="t-meta" style={{ padding: '1.25rem', textAlign: 'center' }}>
+        <div className="t-meta u-p-5 u-center-text">
           尚未配置收件箱路径
         </div>
       ) : (

@@ -140,8 +140,8 @@ export function AppearanceSection({ controller }: AppearanceSectionProps) {
           </div>
         </Field>
 
-        <Field label="玻璃透明度">
-          <div className="range-wrap" style={{ maxWidth: '32rem' }}>
+        <Field label="玻璃透明度" hint="顶栏、登录框与浮层的玻璃通透度">
+          <div className="range-wrap u-ctl-xl">
             <div className="opt-row">
               {isLiquid ? (
                 <Badge variant="brand">琉璃折射生效中</Badge>

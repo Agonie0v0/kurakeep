@@ -1,6 +1,14 @@
-/* KuraKeep v3 全局壳层：固定侧栏 + 黏性玻璃顶栏 + 移动端底部 Dock + 浮层
+/* ==================== 3. layout.css：全局壳层结构 ====================
+   职责边界：定义左侧栏（.rail）、黏性顶栏（.topbar）、工作区（.workspace）、命令面板（.cmdk）、
+   移动端底部 Dock（.dock）与更多抽屉（.more-sheet）的空间结构；玻璃模糊材质定义在 liquid-glass.css，
+   关键帧定义在 motion.css。
    红线：.app / .main / .workspace 上不得出现 transform 或 backdrop-filter，
    否则会破坏 position: fixed 子元素（侧栏、弹层）对视口的锚定。 */
+
+/* 旧版氛围光层已由 body 背景渐变取代 */
+.ambient-backdrop {
+  display: none !important;
+}
 
 /* ==================== 外壳 ==================== */
 .app {
@@ -29,9 +37,7 @@
   gap: 0.75rem;
   padding: 0.875rem 0.625rem 0.75rem;
   background: var(--rail-bg);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border-right: 1px solid var(--line-soft);
+  border-right: 1px solid var(--content-border);
 }
 
 .rail-head {
@@ -250,8 +256,6 @@
   justify-content: space-between;
   gap: 1rem;
   background: var(--top-bg);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
   border-bottom: 1px solid var(--line-soft);
 }
 .topbar-crumb {
@@ -367,10 +371,8 @@
   gap: 0.75rem;
   border-radius: var(--r-panel);
   background: var(--float);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--line);
-  box-shadow: var(--shadow-panel);
+  box-shadow: var(--shadow-glass);
   z-index: 50;
   animation: kk-pop-in 160ms var(--ease);
 }
@@ -404,10 +406,8 @@
   overflow: hidden;
   border-radius: var(--r-panel);
   background: var(--float);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--line);
-  box-shadow: var(--shadow-panel);
+  box-shadow: var(--shadow-glass);
   animation: kk-pop-in 160ms var(--ease);
 }
 .cmdk-in {
@@ -497,10 +497,8 @@
   padding: 1rem 1rem calc(1rem + env(safe-area-inset-bottom));
   border-radius: 1.25rem 1.25rem 0 0;
   background: var(--float);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
   border-top: 1px solid var(--line);
-  box-shadow: var(--shadow-panel);
+  box-shadow: var(--shadow-glass);
   overflow: hidden;
   animation: kk-sheet-up 180ms var(--ease);
 }
@@ -515,36 +513,6 @@
 .more-sheet-body {
   overflow-y: auto;
   min-height: 0;
-}
-
-@keyframes kk-sheet-up {
-  from {
-    opacity: 0;
-    transform: translateY(18px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-@keyframes kk-pop-in {
-  from {
-    opacity: 0;
-    transform: translateY(-6px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-@keyframes kk-fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
 }
 
 /* ==================== 响应式 ==================== */
@@ -599,8 +567,6 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
     align-items: stretch;
     background: var(--dock-bg);
-    backdrop-filter: blur(16px) saturate(1.5);
-    -webkit-backdrop-filter: blur(16px) saturate(1.5);
     border-top: 1px solid var(--line);
   }
   .dock-item {

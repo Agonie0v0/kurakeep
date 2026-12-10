@@ -56,8 +56,8 @@ export function InboxBrowseList(props: InboxBrowseListProps) {
       <div className="list">
         {[0, 1, 2, 3].map((idx) => (
           <div key={idx} className="row">
-            <Skeleton style={{ width: '55%', height: '2.25rem' }} />
-            <Skeleton style={{ width: '9rem', height: '1.75rem' }} />
+            <Skeleton size="row" width="55" />
+            <Skeleton size="chip" width="sm" />
           </div>
         ))}
       </div>
@@ -68,7 +68,7 @@ export function InboxBrowseList(props: InboxBrowseListProps) {
     const filtered = Boolean(query) || routeFilter !== 'all' || typeFiltered;
     const onlyDismissedHidden = totalCount > 0 && !showDismissed && dismissedCount > 0;
     return (
-      <div style={{ padding: '1rem' }}>
+      <div className="u-p-4">
         <EmptyState
           compact
           icon={<Inbox size={20} />}
@@ -103,8 +103,8 @@ export function InboxBrowseList(props: InboxBrowseListProps) {
 
   return (
     <div className="list">
-      <div className="row" style={{ paddingBlock: '0.5rem' }}>
-        <label className="row-lead" style={{ gap: '0.625rem', cursor: 'pointer' }}>
+      <div className="row u-py-2">
+        <label className="row-lead u-gap-2 u-pointer">
           <input
             ref={selectAllRef}
             type="checkbox"
