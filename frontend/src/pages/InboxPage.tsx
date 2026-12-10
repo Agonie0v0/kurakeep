@@ -24,8 +24,8 @@ import type {
   ReviewItem,
   SystemStatus,
 } from '../types/api';
-import { RulesPage } from './RulesPage';
 import { BlacklistView } from './inbox/BlacklistView';
+import { LearnTab } from './rules/LearnTab';
 import { InboxBrowseList } from './inbox/InboxBrowseList';
 import { entryMediaType } from './inbox/InboxBrowseRow';
 import { InboxPreviewPanel, InboxUnscrapedInspector } from './inbox/InboxPreviewPanel';
@@ -378,7 +378,15 @@ export function InboxPage({
   const effectivePendingCount = syncedPendingOnce
     ? pendingCount
     : (counts?.pendingCount ?? pendingCount);
-  const learnCount = counts?.learnCount ?? 0;
+  const [localLearnCount, setLocalLearnCount] = useState(0);
+  const handleLearnCountChange = useCallback(
+    (count: number) => {
+      setLocalLearnCount(count);
+      onLearnCountChange?.(count);
+    },
+    [onLearnCountChange],
+  );
+  const learnCount = counts?.learnCount ?? localLearnCount;
 
   const sectionTabsEl = (
     <SectionTabs<InboxTabId>
@@ -408,12 +416,7 @@ export function InboxPage({
           meta="由国产手动改名自动沉淀 · 仅建议不自动生效"
         />
         {sectionTabsEl}
-        <RulesPage
-          subRoute="learn"
-          embedded
-          onNavigate={onNavigate}
-          onLearnCountChange={onLearnCountChange}
-        />
+        <LearnTab onCountChange={handleLearnCountChange} />
       </>
     );
   }

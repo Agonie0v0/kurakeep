@@ -1,53 +1,14 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
-import { ArrowRight, Play, TestTube2, Square } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Activity, ArrowRight, Play, Square, Stethoscope, TestTube2 } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import {
-  Badge,
-  Button,
-  Callout,
-  Chip,
-  Cluster,
-  ConfirmDialog,
-  InlineRow,
-  KpiStrip,
-  PageHeader,
-  Panel,
-  ProgressBar,
-  Skeleton,
-  Stack,
-  StatusDot,
+  Badge, Button, Callout, ConfirmDialog, EmptyState, InlineRow, KpiStrip,
+  PageHeader, Panel, ProgressBar, Skeleton, Stack, StatusDot, type BadgeVariant,
 } from '../components/ui';
-import { api, buildCnCoverUrl } from '../lib/api';
-import {
-  actionLabel,
-  formatBytes,
-  formatShortTime,
-  formatTimestamp,
-  isTruthyFlag,
-  normalizeReviewItem,
-  phaseLabel,
-  routeHintLabel,
-} from '../lib/format';
-import type {
-  DailyStat,
-  DashboardResponse,
-  DiagnosticsResult,
-  HistoryItem,
-  InboxInfo,
-  LibraryCountItem,
-  LogEntry,
-  NavPage,
-  ReviewItem,
-  SystemStatus,
-} from '../types/api';
-import { CoverArt, TypeBadge } from './inbox/shared';
+import { api } from '../lib/api';
+import { actionLabel, formatBytes, formatShortTime, isTruthyFlag, normalizeReviewItem, phaseLabel, routeHintLabel } from '../lib/format';
+import type { DashboardResponse, DiagnosticsResult, HistoryItem, LogEntry, NavPage, ReviewItem, RunRecord, SystemStatus } from '../types/api';
+import { TypeBadge } from './inbox/shared';
 
 export interface OverviewPageProps {
   status: SystemStatus | null;
@@ -71,324 +32,188 @@ export interface OverviewPageProps {
   onAutoDiagnoseHandled?: () => void;
 }
 
-type StepTone = 'ok' | 'warn' | 'danger' | 'idle';
+interface ConnCell { key: string; label: string; badge: string; variant: BadgeVariant; detail: string; onAction?: () => void }
+interface ActivityRow { key: string; lead: ReactNode; title: string; sub: string; badge: string; variant: BadgeVariant; time: string; onClick: () => void }
 
-interface PipelineStep {
-  name: string;
-  meta: string;
-  tone: StepTone;
-}
-
-const STEP_ICON: Record<StepTone, { text: string; className?: string }> = {
-  ok: { text: '✓' },
-  warn: { text: '!', className: 'is-warn' },
-  danger: { text: '✕', className: 'is-danger' },
-  idle: { text: '·', className: 'is-idle' },
+const RUN_STATUS_META: Record<string, { label: string; variant: BadgeVariant }> = {
+  completed: { label: '已完成', variant: 'ok' },
+  success: { label: '已完成', variant: 'ok' },
+  running: { label: '运行中', variant: 'brand' },
+  cancelled: { label: '已中止', variant: 'warn' },
+  failed: { label: '异常', variant: 'danger' },
+  error: { label: '异常', variant: 'danger' },
 };
-
-function niceScaleMax(rawMax: number): number {
-  if (rawMax <= 4) return 4;
-  if (rawMax <= 8) return 8;
-  if (rawMax <= 10) return 10;
-  return Math.ceil(rawMax / 4) * 4;
-}
-
-function formatShortDate(raw: string): string {
-  const clean = raw.trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
-    return `${clean.slice(5, 7)}/${clean.slice(8, 10)}`;
-  }
-  return clean;
-}
-
-function normLogLevel(raw: string): string {
-  const upper = (raw || 'INFO').toUpperCase();
-  return upper === 'WARNING' ? 'WARN' : upper;
-}
-
-function levelBadgeClass(level: string): string {
-  if (level === 'ERROR') return 'b-danger';
-  if (level === 'WARN') return 'b-warn';
-  if (level === 'INFO') return 'b-accent';
-  return '';
-}
-
-function formatClockTime(ts: number | string | null | undefined): string {
-  const full = formatTimestamp(ts);
-  if (full.length >= 19 && full[10] === ' ') return full.slice(11, 19);
-  return full;
-}
+const ACTIVITY_ACTIONS = new Set(['ingested', 'dry_run', 'skipped', 'error']);
 
 function reviewSize(item: ReviewItem): string {
-  const total = normalizeReviewItem(item).files.reduce(
-    (sum, f) => sum + (f.size ?? 0),
-    0,
-  );
+  const total = normalizeReviewItem(item).files.reduce((sum, f) => sum + (f.size ?? 0), 0);
   return total > 0 ? formatBytes(total) : '';
 }
 
-function buildPipeline(
-  status: SystemStatus | null,
-  data: DashboardResponse | null,
-  diag: DiagnosticsResult | null,
-  probing: boolean,
-): PipelineStep[] {
-  const backend = (status?.backend || '').toUpperCase() || '云盘';
-  const configured = Boolean(status?.configured);
-  const probingMeta = '探测中…';
+function historyBadge(item: HistoryItem): { label: string; variant: BadgeVariant } {
+  if (item.action === 'ingested') return isTruthyFlag(item.dry_run) ? { label: '干跑预演', variant: 'warn' } : { label: '已入库', variant: 'ok' };
+  if (item.action === 'error') return { label: '异常', variant: 'danger' };
+  if (item.action === 'dry_run') return { label: actionLabel(item.action), variant: 'warn' };
+  return { label: actionLabel(item.action), variant: 'neutral' };
+}
 
-  // 1. 云盘收件箱
-  let storage: PipelineStep;
-  if (probing) {
-    storage = { name: '云盘收件箱', meta: `${backend} · ${probingMeta}`, tone: 'idle' };
-  } else if (diag) {
-    storage = {
-      name: '云盘收件箱',
-      meta: diag.storage.ok
-        ? `${backend} · ${diag.storage.latency_ms} ms`
-        : `${backend} · 连接失败`,
-      tone: diag.storage.ok ? 'ok' : 'danger',
-    };
-  } else if (data?.storage_ok) {
-    storage = { name: '云盘收件箱', meta: `${backend} · 在线`, tone: 'ok' };
-  } else {
-    storage = {
-      name: '云盘收件箱',
-      meta: configured ? `${backend} · 异常` : '尚未配置',
-      tone: configured ? 'warn' : 'idle',
-    };
-  }
-
-  // 2. 洗名与 AI
-  let wash: PipelineStep = { name: '洗名与 AI', meta: '规则洗名 · 就绪', tone: 'ok' };
-  if (diag?.ai.enabled) {
-    wash = diag.ai.configured
-      ? { name: '洗名与 AI', meta: `AI ${diag.ai.model || '已启用'} · 就绪`, tone: 'ok' }
-      : { name: '洗名与 AI', meta: 'AI 已启用 · 未配置密钥', tone: 'warn' };
-  }
-
-  // 3. MetaTube
-  let meta: PipelineStep;
-  if (!status?.metatube_enabled) {
-    meta = { name: 'MetaTube', meta: '未启用', tone: 'idle' };
-  } else if (probing) {
-    meta = { name: 'MetaTube', meta: probingMeta, tone: 'idle' };
-  } else if (diag) {
-    const svc = diag.metatube_service;
-    if (!svc.ok) {
-      meta = { name: 'MetaTube', meta: '服务离线', tone: 'danger' };
-    } else if (!diag.metatube_scrape.ok) {
-      meta = { name: 'MetaTube', meta: `${svc.providers_count} 个源 · 刮削异常`, tone: 'warn' };
-    } else {
-      meta = {
-        name: 'MetaTube',
-        meta: `${svc.providers_count} 个源 · ${svc.latency_ms} ms`,
-        tone: 'ok',
-      };
-    }
-  } else {
-    meta = {
-      name: 'MetaTube',
-      meta: data?.metatube_ok ? '服务在线' : '服务离线',
-      tone: data?.metatube_ok ? 'ok' : 'danger',
-    };
-  }
-
-  // 4. 封面与 NFO
-  let cover: PipelineStep = { name: '封面与 NFO', meta: 'FFmpeg · 待体检', tone: 'idle' };
-  if (probing) {
-    cover = { name: '封面与 NFO', meta: probingMeta, tone: 'idle' };
-  } else if (diag) {
-    cover = diag.ffmpeg.ok
-      ? { name: '封面与 NFO', meta: 'FFmpeg · 三帧抽图', tone: 'ok' }
-      : { name: '封面与 NFO', meta: 'FFmpeg 不可用', tone: 'warn' };
-  }
-
-  // 5. Emby 媒体库
-  const library: PipelineStep = {
-    name: 'Emby 媒体库',
-    meta: '日区 / 国产 · 分流归档',
-    tone: storage.tone === 'danger' ? 'warn' : storage.tone === 'ok' ? 'ok' : 'idle',
+function buildConnectivityCells(
+  status: SystemStatus | null, data: DashboardResponse, diag: DiagnosticsResult | null,
+  diagBusy: boolean, diagError: string, sseConnected: boolean, backendLabel: string,
+  metatubeEnabled: boolean, onOpenStorage: () => void, onRunDiagnostics: () => void,
+): ConnCell[] {
+  const storageCell = (): ConnCell => {
+    if (diagBusy) return { key: 'storage', label: '存储后端', badge: '探测中…', variant: 'neutral', detail: `${backendLabel} 检测中` };
+    if (diag) return { key: 'storage', label: '存储后端', badge: diag.storage.ok ? '在线' : '异常', variant: diag.storage.ok ? 'ok' : 'danger', detail: diag.storage.ok ? `${backendLabel} · ${diag.storage.latency_ms} ms` : diag.storage.message || `${backendLabel} 连接失败` };
+    if (!status?.configured) return { key: 'storage', label: '存储后端', badge: '未配置', variant: 'warn', detail: '前往配置存储 →', onAction: onOpenStorage };
+    return { key: 'storage', label: '存储后端', badge: data.storage_ok ? '在线' : '离线', variant: data.storage_ok ? 'ok' : 'danger', detail: `${backendLabel} · ${data.storage_ok ? '连接正常' : '连接异常'}` };
   };
-
-  return [storage, wash, meta, cover, library];
-}
-
-function Trend({ items }: { items: DailyStat[] }) {
-  const series = items.slice(-14);
-  const padded: Array<DailyStat | null> = [
-    ...Array.from({ length: Math.max(0, 14 - series.length) }, () => null),
-    ...series,
+  const metatubeCell = (): ConnCell => {
+    if (!metatubeEnabled) return { key: 'metatube', label: 'MetaTube', badge: '未启用', variant: 'neutral', detail: '仅使用本地规则' };
+    if (diagBusy) return { key: 'metatube', label: 'MetaTube', badge: '探测中…', variant: 'neutral', detail: '检测刮削服务' };
+    if (diag) {
+      if (!diag.metatube_service.ok) return { key: 'metatube', label: 'MetaTube', badge: '离线', variant: 'danger', detail: diag.metatube_service.message || '服务不可达' };
+      if (!diag.metatube_scrape.ok) return { key: 'metatube', label: 'MetaTube', badge: '刮削异常', variant: 'warn', detail: `${diag.metatube_service.providers_count} 个源 · 刮削受限` };
+      return { key: 'metatube', label: 'MetaTube', badge: '在线', variant: 'ok', detail: `${diag.metatube_service.providers_count} 个源 · ${diag.metatube_service.latency_ms} ms` };
+    }
+    return { key: 'metatube', label: 'MetaTube', badge: data.metatube_ok ? '在线' : '离线', variant: data.metatube_ok ? 'ok' : 'danger', detail: data.metatube_ok ? '服务可达' : '服务离线' };
+  };
+  const diagOk = Boolean(diag && diag.storage.ok && (!metatubeEnabled || (diag.metatube_service.ok && diag.metatube_scrape.ok)) && diag.ffmpeg.ok);
+  const diagCell: ConnCell = diagBusy
+    ? { key: 'diag', label: '链路体检', badge: '体检中…', variant: 'brand', detail: '正在校验全链路依赖' }
+    : diag
+      ? { key: 'diag', label: '链路体检', badge: diagOk ? '通过' : '发现异常', variant: diagOk ? 'ok' : 'warn', detail: `${formatShortTime(diag.checked_at)} · FFmpeg ${diag.ffmpeg.ok ? '就绪' : '不可用'}${diag.ai.enabled ? (diag.ai.configured ? ' · AI 就绪' : ' · AI 未配置') : ''}` }
+      : diagError
+        ? { key: 'diag', label: '链路体检', badge: '失败', variant: 'danger', detail: diagError }
+        : { key: 'diag', label: '链路体检', badge: '待检测', variant: 'neutral', detail: '立即快速检测', onAction: onRunDiagnostics };
+  return [
+    storageCell(), metatubeCell(),
+    { key: 'sse', label: '实时事件流', badge: sseConnected ? '已连接' : '重连中', variant: sseConnected ? 'ok' : 'warn', detail: sseConnected ? '状态与进度实时同步' : '等待 SSE 自动恢复' },
+    diagCell,
   ];
-  const totals = padded.map((d) =>
-    d ? Math.max(0, d.jav || 0) + Math.max(0, d.cn || 0) + Math.max(0, d.review || 0) : 0,
-  );
-  const scaleMax = niceScaleMax(Math.max(0, ...totals));
-
-  return (
-    <div className="chart">
-      <div className="bars">
-        {padded.map((d, i) => {
-          const tot = totals[i] ?? 0;
-          if (!d || tot === 0) {
-            return (
-              <div className="bar" key={i}>
-                <div className="bar-zero" />
-              </div>
-            );
-          }
-          const jav = Math.max(0, d.jav || 0);
-          const cn = Math.max(0, d.cn || 0);
-          const review = Math.max(0, d.review || 0);
-          const h = Math.max(14, Math.round((tot / scaleMax) * 100));
-          return (
-            <div
-              className="bar"
-              key={i}
-              title={`${formatShortDate(d.date)} · 日区 ${jav} · 国产 ${cn} · 待确认 ${review}`}
-            >
-              <span className="bar-n">{tot}</span>
-              <div className="bar-stack" style={{ height: `${h}%` }}>
-                {jav ? <i className="j" style={{ flex: jav }} /> : null}
-                {cn ? <i className="c" style={{ flex: cn }} /> : null}
-                {review ? <i className="r" style={{ flex: review }} /> : null}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-      <div className="dates">
-        {padded.map((d, i) => (
-          <span key={i}>{d ? formatShortDate(d.date) : ''}</span>
-        ))}
-      </div>
-    </div>
-  );
 }
 
-function EmptyLine({ children }: { children: ReactNode }) {
-  return (
-    <div className="panel-body t-meta u-center-text">
-      {children}
-    </div>
-  );
+function buildActivityRows(
+  latestRun: RunRecord | null, pendingItems: ReviewItem[], recentHistory: HistoryItem[],
+  onOpenRuns: () => void, onOpenReview: (id: number) => void, onOpenLibrary: (id: number) => void,
+): ActivityRow[] {
+  const rows: ActivityRow[] = [];
+  if (latestRun) {
+    const meta = RUN_STATUS_META[(latestRun.status || '').toLowerCase()] ?? { label: latestRun.status || '未知', variant: 'warn' as BadgeVariant };
+    rows.push({
+      key: `run-${latestRun.id}`,
+      lead: (<><Badge className="mono">#{latestRun.id}</Badge><Badge variant={latestRun.mode === 'dry_run' ? 'warn' : 'brand'}>{latestRun.mode === 'dry_run' ? '干跑' : '正式'}</Badge></>),
+      title: '最近一轮运行摘要',
+      sub: `日区 ${latestRun.jav_count} · 国产 ${latestRun.cn_count} · 待确认 ${latestRun.review_count} · 跳过 ${latestRun.skipped_count}${latestRun.error_msg ? ` · ${latestRun.error_msg}` : ''}`,
+      badge: meta.label, variant: meta.variant, time: formatShortTime(latestRun.finished_at || latestRun.started_at), onClick: onOpenRuns,
+    });
+  }
+  const budget = latestRun ? 7 : 8;
+  const pendingTake = Math.min(pendingItems.length, Math.max(4, budget - recentHistory.length));
+  for (const item of pendingItems.slice(0, pendingTake)) {
+    const norm = normalizeReviewItem(item);
+    rows.push({
+      key: `review-${item.id}`,
+      lead: (<><TypeBadge type={norm.effectiveType} />{norm.effectiveNumber ? <span className="badge mono">{norm.effectiveNumber}{item.jav_suffix ? `-${item.jav_suffix.replace(/^-/, '')}` : ''}</span> : null}</>),
+      title: item.source_name,
+      sub: [routeHintLabel(item.route_hint), reviewSize(item), item.reason].filter(Boolean).join(' · '),
+      badge: '待确认', variant: 'warn', time: formatShortTime(item.updated_at || item.created_at), onClick: () => onOpenReview(item.id),
+    });
+  }
+  for (const item of recentHistory.slice(0, budget - Math.min(pendingItems.length, pendingTake))) {
+    const actors = Array.isArray(item.jav_actors) ? item.jav_actors.filter(Boolean).join('、') : '';
+    const hb = historyBadge(item);
+    rows.push({
+      key: `history-${item.id}`,
+      lead: (<><TypeBadge type={item.media_type} />{item.jav_number ? <span className="badge mono">{item.jav_number}</span> : null}</>),
+      title: item.jav_title || item.original_name,
+      sub: [actors, item.jav_provider, item.message].filter(Boolean).join(' · ') || item.original_name,
+      badge: hb.label, variant: hb.variant, time: formatShortTime(item.ts), onClick: () => onOpenLibrary(item.id),
+    });
+  }
+  return rows;
 }
 
 export function OverviewPage({
-  status: liveStatus,
-  liveLogs = [],
-  sseConnected = false,
-  dupCount = 0,
-  deadlinkCount = 0,
-  embyPendingCount = 0,
-  learnCount = 0,
-  onNavigate,
-  onTriggerRun,
-  onCancelRun,
-  onOpenLibrary,
-  onOpenReview,
-  onPendingCountChange,
-  autoDiagnose = false,
-  onAutoDiagnoseHandled,
+  status: liveStatus, sseConnected = false, dupCount = 0, deadlinkCount = 0, embyPendingCount = 0, learnCount = 0,
+  onNavigate, onTriggerRun, onCancelRun, onOpenLibrary, onOpenReview, onPendingCountChange,
+  autoDiagnose = false, onAutoDiagnoseHandled,
 }: OverviewPageProps) {
   const toast = useToast();
   const [data, setData] = useState<DashboardResponse | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [pendingItems, setPendingItems] = useState<ReviewItem[]>([]);
-  const [historyLogs, setHistoryLogs] = useState<LogEntry[]>([]);
-  const [inboxes, setInboxes] = useState<InboxInfo[] | null>(null);
-  const [inboxState, setInboxState] = useState<'loading' | 'ok' | 'unconfigured' | 'error'>('loading');
-  const [actors, setActors] = useState<LibraryCountItem[]>([]);
+  const [latestRun, setLatestRun] = useState<RunRecord | null>(null);
   const [diag, setDiag] = useState<DiagnosticsResult | null>(null);
   const [diagBusy, setDiagBusy] = useState(false);
+  const [diagError, setDiagError] = useState('');
   const [triggerBusy, setTriggerBusy] = useState<'dry' | 'live' | 'cancel' | null>(null);
-  const [approveTarget, setApproveTarget] = useState<ReviewItem | null>(null);
-  const [approveBusy, setApproveBusy] = useState(false);
-  const [approveError, setApproveError] = useState('');
+  const [confirmLiveOpen, setConfirmLiveOpen] = useState(false);
+
   const wasRunningRef = useRef(false);
   const lastObservedRunRef = useRef<string | number | null>(null);
   const diagBusyRef = useRef(false);
+  const onPendingCountChangeRef = useRef(onPendingCountChange);
+  onPendingCountChangeRef.current = onPendingCountChange;
 
-  const loadDashboard = useCallback(async () => {
+  const loadOverview = useCallback(async () => {
     try {
-      const [res, reviewRes, logsRes, summary] = await Promise.all([
+      const [res, reviewRes, runsRes] = await Promise.all([
         api.getDashboard(),
         api.listReview('pending').catch(() => null),
-        api.getLogs({ limit: 12 }).catch(() => null),
-        api.getLibrarySummary().catch(() => null),
+        api.getRuns(1).catch(() => null),
       ]);
       setData(res);
       setLoadFailed(false);
+      onPendingCountChangeRef.current?.(res.totals?.pending_review ?? 0);
       if (reviewRes) setPendingItems(Array.isArray(reviewRes.items) ? reviewRes.items : []);
-      if (logsRes) setHistoryLogs(Array.isArray(logsRes.items) ? logsRes.items : []);
-      if (summary) setActors(Array.isArray(summary.actors) ? summary.actors : []);
+      if (runsRes) setLatestRun(Array.isArray(runsRes.items) ? (runsRes.items[0] ?? null) : null);
     } catch (err) {
       setLoadFailed(true);
       toast.error('加载概览失败', err instanceof Error ? err.message : undefined);
     }
   }, [toast]);
 
-  const loadInboxes = useCallback(async () => {
-    try {
-      const res = await api.listInbox();
-      if (!res.configured) {
-        setInboxState('unconfigured');
-        setInboxes([]);
-        return;
-      }
-      setInboxes(Array.isArray(res.inboxes) ? res.inboxes : []);
-      setInboxState('ok');
-    } catch {
-      setInboxState('error');
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadDashboard();
-    void loadInboxes();
-  }, [loadDashboard, loadInboxes]);
+  useEffect(() => { void loadOverview(); }, [loadOverview]);
 
   useEffect(() => {
     if (!liveStatus) return;
     const finishedRun = wasRunningRef.current && !liveStatus.running;
-    const runAtChanged =
-      lastObservedRunRef.current !== null &&
-      liveStatus.last_run_at !== lastObservedRunRef.current;
-
+    const runAtChanged = lastObservedRunRef.current !== null && liveStatus.last_run_at !== lastObservedRunRef.current;
     wasRunningRef.current = liveStatus.running;
-    if (liveStatus.last_run_at !== undefined) {
-      lastObservedRunRef.current = liveStatus.last_run_at;
-    }
-    if (finishedRun || runAtChanged) {
-      void loadDashboard();
-      void loadInboxes();
-    }
-  }, [liveStatus, loadDashboard, loadInboxes]);
+    if (liveStatus.last_run_at !== undefined) lastObservedRunRef.current = liveStatus.last_run_at;
+    if (finishedRun || runAtChanged) void loadOverview();
+  }, [liveStatus, loadOverview]);
+
+  const status = liveStatus ?? data?.status ?? null;
+  const metatubeEnabled = status?.metatube_enabled ?? true;
 
   const runDiagnostics = useCallback(async () => {
     if (diagBusyRef.current) return;
     diagBusyRef.current = true;
     setDiagBusy(true);
+    setDiagError('');
     try {
       const res = await api.runDiagnostics();
       setDiag(res);
       const failed: string[] = [];
       if (!res.storage.ok) failed.push('云盘存储');
-      if (!res.metatube_service.ok) failed.push('MetaTube 服务');
-      else if (!res.metatube_scrape.ok) failed.push('MetaTube 刮削');
-      if (!res.ffmpeg.ok) failed.push('FFmpeg');
-      if (failed.length === 0) {
-        toast.success('全链路体检通过', '存储、MetaTube、FFmpeg 均正常');
-      } else {
-        toast.warning('体检发现异常', failed.join('、'));
+      if (metatubeEnabled) {
+        if (!res.metatube_service.ok) failed.push('MetaTube 服务');
+        else if (!res.metatube_scrape.ok) failed.push('MetaTube 刮削');
       }
+      if (!res.ffmpeg.ok) failed.push('FFmpeg');
+      if (failed.length === 0) toast.success('全链路体检通过', '存储、MetaTube、FFmpeg 均正常');
+      else toast.warning('体检发现异常', failed.join('、'));
     } catch (err) {
-      toast.error('全链路体检失败', err instanceof Error ? err.message : undefined);
+      const msg = err instanceof Error ? err.message : '体检请求失败';
+      setDiagError(msg);
+      toast.error('全链路体检失败', msg);
     } finally {
       diagBusyRef.current = false;
       setDiagBusy(false);
     }
-  }, [toast]);
+  }, [metatubeEnabled, toast]);
 
   useEffect(() => {
     if (!autoDiagnose) return;
@@ -396,716 +221,151 @@ export function OverviewPage({
     void runDiagnostics();
   }, [autoDiagnose, onAutoDiagnoseHandled, runDiagnostics]);
 
-  const status = liveStatus ?? data?.status ?? null;
+  const recentHistory = useMemo(() => (data?.recent ?? []).filter((it) => ACTIVITY_ACTIONS.has(it.action)), [data]);
+  const runEngineAction = async (kind: 'dry' | 'live' | 'cancel', fn: () => Promise<void>) => {
+    setTriggerBusy(kind);
+    try { await fn(); } finally { setTriggerBusy(null); }
+  };
+  const openLibrary = (focusId?: number) => (onOpenLibrary ? onOpenLibrary(focusId !== undefined ? { focusId } : {}) : onNavigate('library'));
+  const openReview = (id: number) => (onOpenReview ? onOpenReview(id) : onNavigate('inbox', 'queue'));
+
+  if (!data && !loadFailed) return <><PageHeader title="概览" meta="运行状态、待办积压与最近动态" /><Skeleton size="banner" panel /><Skeleton size="hero" panel /><Skeleton size="xl" panel /></>;
+  if (!data) return <><PageHeader title="概览" meta="运行状态、待办积压与最近动态" /><Panel><EmptyState compact icon={<Activity size={20} />} title="概览数据加载失败" description="请检查服务状态后重试。" actions={<Button size="sm" variant="primary" onClick={() => void loadOverview()}>重试</Button>} /></Panel></>;
+
   const isRunning = Boolean(status?.running);
-  const totals = data?.totals ?? {
-    total_ingested: 0,
-    jav_ingested: 0,
-    cn_ingested: 0,
-    pending_review: 0,
-    deleted_junk: 0,
-  };
-
-  const mergedLogs = useMemo(() => {
-    const byKey = new Map<string, LogEntry>();
-    for (const item of [...historyLogs, ...liveLogs]) {
-      const key = item.id > 0 ? `id:${item.id}` : `${item.ts}-${item.module}-${item.message}`;
-      byKey.set(key, item);
-    }
-    return Array.from(byKey.values())
-      .sort((a, b) => (a.id > 0 && b.id > 0 ? a.id - b.id : 0))
-      .slice(-6)
-      .reverse();
-  }, [historyLogs, liveLogs]);
-
-  const recentItems = useMemo<HistoryItem[]>(
-    () =>
-      (data?.recent ?? [])
-        .filter((it) => it.action === 'ingested' && !isTruthyFlag(it.dry_run))
-        .slice(0, 4),
-    [data],
-  );
-
-  const pipeline = useMemo(
-    () => buildPipeline(status, data, diag, diagBusy),
-    [status, data, diag, diagBusy],
-  );
-
-  const handleQuickRun = async (dryRun: boolean) => {
-    setTriggerBusy(dryRun ? 'dry' : 'live');
-    try {
-      await onTriggerRun(dryRun);
-    } finally {
-      setTriggerBusy(null);
-    }
-  };
-
-  const handleCancel = async () => {
-    setTriggerBusy('cancel');
-    try {
-      await onCancelRun();
-    } finally {
-      setTriggerBusy(null);
-    }
-  };
-
-  const confirmApprove = async () => {
-    if (!approveTarget) return;
-    setApproveBusy(true);
-    setApproveError('');
-    try {
-      await api.approveReview(approveTarget.id, false);
-      toast.success('已正式入库', approveTarget.source_name);
-      const remaining = pendingItems.filter((it) => it.id !== approveTarget.id);
-      setPendingItems(remaining);
-      onPendingCountChange?.(remaining.length);
-      setApproveTarget(null);
-      void loadDashboard();
-      void loadInboxes();
-    } catch (err) {
-      setApproveError(err instanceof Error ? err.message : '入库失败');
-    } finally {
-      setApproveBusy(false);
-    }
-  };
-
-  const openLibrary = (opts: { actor?: string; focusId?: number }) => {
-    if (onOpenLibrary) onOpenLibrary(opts);
-    else onNavigate('library');
-  };
-
-  const openReview = (id: number) => {
-    if (onOpenReview) onOpenReview(id);
-    else onNavigate('inbox', 'queue');
-  };
-
-  if (!data && !loadFailed) {
-    return (
-      <>
-        <PageHeader title="概览" />
-        <Skeleton size="hero" panel />
-        <Skeleton size="banner" panel />
-        <div className="dash-cols">
-          <Skeleton size="xl" panel />
-          <Skeleton size="xl" panel />
-        </div>
-      </>
-    );
-  }
-
-  if (!data) {
-    return (
-      <>
-        <PageHeader title="概览" />
-        <Panel>
-          <EmptyLine>
-            概览数据加载失败。
-            <Button size="sm" className="u-ml-3" onClick={() => void loadDashboard()}>
-              重试
-            </Button>
-          </EmptyLine>
-        </Panel>
-      </>
-    );
-  }
-
-  const processed = status?.processed ?? 0;
-  const totalItems = status?.total ?? 0;
-  const itemPct =
-    totalItems > 0 ? Math.min(100, Math.round((processed / totalItems) * 100)) : isRunning ? 8 : 0;
-  const opsUsed = status?.ops_used ?? 0;
-  const maxOps = status?.max_ops ?? 0;
+  const backendLabel = (status?.backend || '').toUpperCase() || '云盘';
+  const pendingCount = data.totals?.pending_review ?? 0;
+  const [processed, totalItems, opsUsed, maxOps] = [status?.processed ?? 0, status?.total ?? 0, status?.ops_used ?? 0, status?.max_ops ?? 0];
+  const itemPct = totalItems > 0 ? Math.min(100, Math.round((processed / totalItems) * 100)) : isRunning ? 8 : 0;
   const opsPct = maxOps > 0 ? Math.min(100, Math.round((opsUsed / maxOps) * 100)) : 0;
+  const engineTone: 'ok' | 'warn' | 'danger' = status?.last_error ? 'danger' : status?.configured === false ? 'warn' : 'ok';
+  const engineTitle = isRunning ? `运行中 · ${phaseLabel(status?.phase ?? '')}` : status?.last_error ? '运行异常' : status && !status.configured ? '待配置存储' : '引擎就绪';
+  const scheduleText = `上次运行 ${formatShortTime(status?.last_run_at)} · ${status?.scheduler_enabled ? `下次 ${formatShortTime(status.next_run_at)}` : '手动触发模式'}`;
 
-  const engineTone: 'ok' | 'warn' | 'danger' = status?.last_error
-    ? 'danger'
-    : status?.configured === false
-      ? 'warn'
-      : 'ok';
-  const engineTitle = isRunning
-    ? `运行中 · ${phaseLabel(status?.phase ?? '')}`
-    : status?.last_error
-      ? '运行异常'
-      : status && !status.configured
-        ? '待配置存储'
-        : '引擎就绪';
-  const scheduleText = `上次整理 ${formatShortTime(status?.last_run_at)} · ${
-    status?.scheduler_enabled ? `下次 ${formatShortTime(status.next_run_at)}` : '手动模式'
-  }`;
+  const makeKpi = (key: string, label: string, count: number, tone: string | undefined, foot: string, onClick: () => void) => ({
+    key, label,
+    value: <button type="button" className={tone} onClick={onClick}>{count}</button>,
+    foot: <button type="button" className="text-button" onClick={onClick}>{foot}<ArrowRight size={13} aria-hidden="true" /></button>,
+  });
+  const kpiItems = [
+    makeKpi('pending', '待确认', pendingCount, pendingCount > 0 ? 'u-warn' : undefined, pendingCount > 0 ? '去核验处理' : '待确认队列', () => onNavigate('inbox', 'queue')),
+    makeKpi('learn', '学习建议', learnCount, learnCount > 0 ? 'u-cn' : undefined, '审核特征词', () => onNavigate('inbox', 'learn')),
+    makeKpi('duplicates', '重复检测', dupCount, dupCount > 0 ? 'u-accent' : undefined, dupCount > 0 ? '处理重复组' : '查看查重', () => onNavigate('governance', 'duplicates')),
+    {
+      key: 'assets', label: '待治资产',
+      value: <button type="button" className={deadlinkCount > 0 ? 'u-danger' : embyPendingCount > 0 ? 'u-warn' : undefined} onClick={() => onNavigate('governance', deadlinkCount > 0 || embyPendingCount === 0 ? 'deadlinks' : 'emby')}>{deadlinkCount + embyPendingCount}</button>,
+      foot: <InlineRow gap="2" wrap><button type="button" className="text-button" onClick={() => onNavigate('governance', 'deadlinks')}>死链 {deadlinkCount}</button><span className="t-meta" aria-hidden="true">·</span><button type="button" className="text-button" onClick={() => onNavigate('governance', 'emby')}>Emby {embyPendingCount}</button></InlineRow>,
+    },
+  ];
+  const progressBars = [
+    ...(isRunning ? [{ label: '条目处理进度', text: `${processed} / ${totalItems}`, value: itemPct, tone: 'accent' as const }] : []),
+    { label: '风控操作配额', text: `${opsUsed} / ${maxOps > 0 ? maxOps : '∞'}`, value: opsPct, tone: (opsPct >= 85 ? 'warn' : 'accent') as 'warn' | 'accent' },
+  ];
 
-  const jav = totals.total_ingested > 0 ? Math.round((totals.jav_ingested / totals.total_ingested) * 100) : 0;
-  const cn = totals.total_ingested > 0 ? Math.round((totals.cn_ingested / totals.total_ingested) * 100) : 0;
-
-  const daily = (data.daily_14d ?? []).slice(-14);
-  const trendSum = daily.reduce((acc, d) => acc + Math.max(0, d.jav || 0) + Math.max(0, d.cn || 0), 0);
-  const trendAny = daily.some((d) => (d.jav || 0) + (d.cn || 0) + (d.review || 0) > 0);
+  const connectivityCells = buildConnectivityCells(status, data, diag, diagBusy, diagError, sseConnected, backendLabel, metatubeEnabled, () => onNavigate('settings', 'storage'), () => void runDiagnostics());
+  const activityRows = buildActivityRows(latestRun, pendingItems, recentHistory, () => onNavigate('ops', 'runs'), openReview, (id) => openLibrary(id));
 
   return (
     <>
       <PageHeader
         title="概览"
+        meta="运行状态、待办积压与最近动态"
         actions={
-          <Button loading={diagBusy} onClick={() => void runDiagnostics()}>
-            {diagBusy ? '体检中…' : '全链路体检'}
-          </Button>
+          isRunning ? (
+            <Button variant="danger" loading={triggerBusy === 'cancel'} disabled={triggerBusy !== null} onClick={() => void runEngineAction('cancel', onCancelRun)}><Square aria-hidden="true" />安全中止</Button>
+          ) : (
+            <>
+              <Button loading={triggerBusy === 'dry'} disabled={triggerBusy !== null} onClick={() => void runEngineAction('dry', () => onTriggerRun(true))}><TestTube2 aria-hidden="true" />干跑预览</Button>
+              <Button variant="primary" loading={triggerBusy === 'live'} disabled={triggerBusy !== null} onClick={() => setConfirmLiveOpen(true)}><Play aria-hidden="true" />立即整理</Button>
+            </>
+          )
         }
       />
 
-      {/* 引擎面板 + 5 步管线 */}
-      <section className="panel" aria-label="整理引擎">
-        <div className="engine-top">
+      <Panel flush><KpiStrip items={kpiItems} /></Panel>
+
+      <Panel
+        title="运行状态与连通性"
+        actions={
+          <>
+            <Button size="sm" loading={diagBusy} onClick={() => void runDiagnostics()}><Stethoscope size={13} aria-hidden="true" />{diagBusy ? '体检中…' : '快速体检'}</Button>
+            <Button size="sm" variant="ghost" onClick={() => onNavigate('ops', 'health')}>前往系统体检 →</Button>
+          </>
+        }
+        flush
+      >
+        <div className="field-grid u-p-5 u-items-center">
           <div className="engine-state">
             <StatusDot tone={engineTone} live={isRunning} />
             <div className="u-min-w-0">
               <InlineRow gap="2" wrap className="engine-title">
-                {engineTitle}
-                {isRunning && status?.dry_run ? <Badge variant="warn">干跑</Badge> : null}
-                {isRunning && totalItems > 0 ? (
-                  <span className="t-meta tnum">
-                    {processed} / {totalItems}
-                  </span>
-                ) : null}
+                <span>{engineTitle}</span>
+                <Badge variant={status?.dry_run ? 'warn' : 'ok'}>{status?.dry_run ? '干跑' : '正式'}</Badge>
+                <Badge variant={status?.scheduler_enabled ? 'brand' : 'neutral'}>{status?.scheduler_enabled ? '定时调度' : '手动模式'}</Badge>
               </InlineRow>
-              <div className="t-meta">
-                {status && !status.configured ? (
-                  <>
-                    尚未配置云盘存储 ·{' '}
-                    <button
-                      type="button"
-                      className="text-button"
-                      onClick={() => onNavigate('settings', 'storage')}
-                    >
-                      前往设置
-                    </button>
-                  </>
-                ) : (
-                  scheduleText
-                )}
+              <div className="t-meta u-mt-1">
+                {status && !status.configured ? (<>尚未配置云盘存储 · <button type="button" className="text-button" onClick={() => onNavigate('settings', 'storage')}>前往设置</button></>) : scheduleText}
               </div>
             </div>
           </div>
 
           <Stack gap="2">
-            {isRunning ? (
-              <div>
-                <InlineRow justify="between" className="u-mb-1">
-                  <span className="t-label">条目处理进度</span>
-                  <span className="t-label mono tnum">
-                    {processed} / {totalItems}
-                  </span>
-                </InlineRow>
-                <ProgressBar value={itemPct} minVisible ariaLabel="条目处理进度" />
+            {progressBars.map((bar) => (
+              <div key={bar.label}>
+                <InlineRow justify="between" className="u-mb-1"><span className="t-label">{bar.label}</span><span className="t-label mono tnum">{bar.text}</span></InlineRow>
+                <ProgressBar value={bar.value} tone={bar.tone} minVisible ariaLabel={bar.label} />
               </div>
-            ) : null}
-            <div>
-              <InlineRow justify="between" className="u-mb-1">
-                <span className="t-label">风控操作配额</span>
-                <span className="t-label mono tnum">
-                  {opsUsed} / {maxOps > 0 ? maxOps : '∞'}
-                </span>
-              </InlineRow>
-              <ProgressBar
-                value={opsPct}
-                tone={opsPct >= 85 ? 'warn' : 'accent'}
-                minVisible
-                ariaLabel="风控操作配额"
-              />
-            </div>
+            ))}
           </Stack>
-
-          <div className="engine-actions">
-            <Button
-              loading={triggerBusy === 'dry'}
-              disabled={isRunning || triggerBusy !== null}
-              onClick={() => void handleQuickRun(true)}
-            >
-              <TestTube2 aria-hidden="true" />
-              干跑预览
-            </Button>
-            <Button
-              variant="primary"
-              loading={triggerBusy === 'live'}
-              disabled={isRunning || triggerBusy !== null}
-              onClick={() => void handleQuickRun(false)}
-            >
-              <Play aria-hidden="true" />
-              正式整理
-            </Button>
-            {isRunning ? (
-              <Button
-                variant="danger"
-                loading={triggerBusy === 'cancel'}
-                disabled={triggerBusy !== null}
-                onClick={() => void handleCancel()}
-              >
-                <Square aria-hidden="true" />
-                中止
-              </Button>
-            ) : null}
-          </div>
         </div>
 
-        {status?.last_error ? (
-          <div className="u-px-5 u-py-2 u-border-t">
-            <Callout tone="danger" role="alert">
-              {status.last_error}
-            </Callout>
-          </div>
-        ) : null}
+        {status?.last_error ? <div className="u-px-5 u-py-2 u-border-t"><Callout tone="danger" role="alert">{status.last_error}</Callout></div> : null}
 
-        <ol className="pipeline" aria-label="整理管线">
-          {pipeline.map((step) => {
-            const icon = STEP_ICON[step.tone];
-            return (
-              <li className="step" key={step.name}>
-                <div className="step-head">
-                  <span className={`step-ico${icon.className ? ` ${icon.className}` : ''}`}>
-                    {icon.text}
-                  </span>
-                  <span className="trunc">{step.name}</span>
-                </div>
-                <div className="t-meta trunc" title={step.meta}>
-                  {step.meta}
-                </div>
-              </li>
-            );
-          })}
-        </ol>
-      </section>
-
-      {/* 核心入库 + 资产治理与学习 KPI */}
-      <Panel flush>
-        <KpiStrip
-          items={[
-            {
-              key: 'total',
-              label: '总入库',
-              value: totals.total_ingested,
-              foot: (
-                <>
-                  <Badge variant={data.storage_ok ? 'ok' : 'warn'}>
-                    {data.storage_ok ? '在线' : status?.configured ? '异常' : '未配置'}
-                  </Badge>
-                  <span className="t-meta">含 NFO 与封面</span>
-                </>
-              ),
-            },
-            {
-              key: 'jav',
-              label: '日区 JAV',
-              value: totals.jav_ingested,
-              foot: (
-                <>
-                  <Badge variant="neutral" className="b-jav">{jav}%</Badge>
-                  <span className="t-meta">FANZA / JAVBUS / JAVDB</span>
-                </>
-              ),
-            },
-            {
-              key: 'cn',
-              label: '国产',
-              value: totals.cn_ingested,
-              foot: (
-                <>
-                  <Badge variant="neutral" className="b-cn">{cn}%</Badge>
-                  <span className="t-meta">繁简洗名 + 抽帧封面</span>
-                </>
-              ),
-            },
-            {
-              key: 'pending',
-              label: '待确认',
-              value: <span className="u-warn">{totals.pending_review}</span>,
-              foot: (
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => onNavigate('inbox', 'queue')}
-                >
-                  去处理 <ArrowRight size={13} aria-hidden="true" />
-                </button>
-              ),
-            },
-          ]}
-        />
-        <div className="u-border-t">
-          <KpiStrip
-            items={[
-              {
-                key: 'gov-dup',
-                label: '重复组待处置',
-                value: <span className={dupCount > 0 ? 'u-accent' : undefined}>{dupCount}</span>,
-                foot: (
-                  <button
-                    type="button"
-                    className="text-button"
-                    onClick={() => onNavigate('governance', 'duplicates')}
-                  >
-                    重复检测 <ArrowRight size={13} aria-hidden="true" />
-                  </button>
-                ),
-              },
-              {
-                key: 'gov-dead',
-                label: '失效死链',
-                value: <span className={deadlinkCount > 0 ? 'u-danger' : undefined}>{deadlinkCount}</span>,
-                foot: (
-                  <button
-                    type="button"
-                    className="text-button"
-                    onClick={() => onNavigate('governance', 'deadlinks')}
-                  >
-                    死链巡检 <ArrowRight size={13} aria-hidden="true" />
-                  </button>
-                ),
-              },
-              {
-                key: 'gov-emby',
-                label: 'Emby 待验收',
-                value: <span className={embyPendingCount > 0 ? 'u-warn' : undefined}>{embyPendingCount}</span>,
-                foot: (
-                  <button
-                    type="button"
-                    className="text-button"
-                    onClick={() => onNavigate('governance', 'emby')}
-                  >
-                    入库验收 <ArrowRight size={13} aria-hidden="true" />
-                  </button>
-                ),
-              },
-              {
-                key: 'rules-learn',
-                label: '学习建议待审',
-                value: <span className={learnCount > 0 ? 'u-cn' : undefined}>{learnCount}</span>,
-                foot: (
-                  <button
-                    type="button"
-                    className="text-button"
-                    onClick={() => onNavigate('inbox', 'learn')}
-                  >
-                    审核词条 <ArrowRight size={13} aria-hidden="true" />
-                  </button>
-                ),
-              },
-            ]}
-          />
-        </div>
-      </Panel>
-
-      {/* 快捷导航矩阵 */}
-      <Panel title="能力直达" badge={<span className="t-meta">快速进入治理、规则与运维模块</span>}>
-        <div className="matrix-grid">
-          {(
-            [
-              { page: 'governance', tab: 'duplicates', title: '重复检测', desc: dupCount > 0 ? `${dupCount} 组待处置` : '本地指纹零云端扫描' },
-              { page: 'governance', tab: 'rewash', title: '存量库回洗', desc: '干跑预览重命名与 STRM 同步' },
-              { page: 'governance', tab: 'deadlinks', title: '死链巡检', desc: deadlinkCount > 0 ? `${deadlinkCount} 条待清理` : '游标轮转限速检测' },
-              { page: 'governance', tab: 'emby', title: 'Emby 入库验收', desc: embyPendingCount > 0 ? `${embyPendingCount} 条待同步` : '定点刷新与可见性复核' },
-              { page: 'lab', tab: 'replay', title: '规则回放验证', desc: '词表修改前离线对比 100/500 条' },
-              { page: 'inbox', tab: 'learn', title: '修正学习建议', desc: learnCount > 0 ? `${learnCount} 条待审核` : '自动沉淀手动改名特征词' },
-              { page: 'lab', tab: 'aliases', title: '别名映射库', desc: '统一同物异名与厂牌规范名' },
-              { page: 'inbox', tab: 'blacklist', title: '来源黑名单', desc: '域名 / 发布组拦截策略管理' },
-              { page: 'ops', tab: 'runs', title: '运行记录与回滚', desc: '审计流水与保留文件有限回滚' },
-              { page: 'ops', tab: 'backup', title: '备份与配置迁移', desc: 'SQLite 一致性快照与 JSON 迁移' },
-              { page: 'settings', tab: 'notify', title: '推送与 TG 交互', desc: 'Telegram / Bark / Webhook 通知' },
-              { page: 'settings', tab: 'emby', title: 'Emby 联动设置', desc: '路径映射与刷新延迟配置' },
-            ] as const
-          ).map((item) => (
-            <button
-              key={`${item.page}:${item.tab}`}
-              type="button"
-              className="kv u-left u-pointer"
-              onClick={() => onNavigate(item.page, item.tab)}
-            >
-              <InlineRow justify="between" gap="2">
-                <span className="t-item">{item.title}</span>
-                <ArrowRight size={13} aria-hidden="true" className="u-muted u-shrink-0" />
-              </InlineRow>
-              <span className="t-meta trunc">{item.desc}</span>
-            </button>
+        <div className="u-grid-auto u-gap-4 u-p-5 u-border-t">
+          {connectivityCells.map((cell) => (
+            <div className="u-grid u-gap-1 u-min-w-0" key={cell.key}>
+              <InlineRow justify="between" gap="2"><span className="t-label">{cell.label}</span><Badge variant={cell.variant}>{cell.badge}</Badge></InlineRow>
+              <div className="t-meta trunc" title={cell.detail}>
+                {cell.onAction ? <button type="button" className="text-button" onClick={cell.onAction}>{cell.detail}</button> : cell.detail}
+              </div>
+            </div>
           ))}
         </div>
       </Panel>
 
-      <div className="dash-cols">
-        <div className="stack">
-          <Panel
-            title="需要你处理"
-            badge={<Badge variant="warn" className="tnum">{pendingItems.length}</Badge>}
-            actions={
-              <Button size="sm" variant="ghost" onClick={() => onNavigate('inbox', 'queue')}>
-                全部 →
-              </Button>
-            }
-            flush
-          >
-            {pendingItems.length === 0 ? (
-              <EmptyLine>没有需要你处理的条目，收件箱很干净。</EmptyLine>
-            ) : (
-              <div className="list">
-                {pendingItems.slice(0, 5).map((item) => {
-                  const norm = normalizeReviewItem(item);
-                  const size = reviewSize(item);
-                  const sub = [routeHintLabel(item.route_hint), size, item.reason]
-                    .filter(Boolean)
-                    .join(' · ');
-                  return (
-                    <div className="row" key={item.id}>
-                      <div className="row-main">
-                        <div className="row-title">
-                          <TypeBadge type={norm.effectiveType} />
-                          {norm.effectiveNumber ? (
-                            <span className="badge mono">{norm.effectiveNumber}{item.jav_suffix ? `-${item.jav_suffix.replace(/^-/, '')}` : ''}</span>
-                          ) : null}
-                          <span className="t-item trunc" title={item.source_name}>{item.source_name}</span>
-                        </div>
-                        <div className="t-meta trunc" title={sub}>{sub}</div>
-                      </div>
-                      <div className="row-act">
-                        <Button size="sm" onClick={() => openReview(item.id)}>
-                          核验
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          disabled={isRunning}
-                          title={isRunning ? '整理引擎运行中，暂不可入库' : undefined}
-                          onClick={() => {
-                            setApproveError('');
-                            setApproveTarget(item);
-                          }}
-                        >
-                          入库
-                        </Button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </Panel>
-
-          <Panel
-            title="14 天入库趋势"
-            actions={
-              <div className="legend">
-                <span><i className="u-dot-jav" />日区</span>
-                <span><i className="u-dot-cn" />国产</span>
-                <span><i className="u-dot-warn" />待确认</span>
-                <span className="tnum">合计 {trendSum} 部</span>
-              </div>
-            }
-            flush
-          >
-            {trendAny ? (
-              <Trend items={daily} />
-            ) : (
-              <EmptyLine>近 14 天暂无入库记录。</EmptyLine>
-            )}
-          </Panel>
-
-          <Panel
-            title="收件箱来源"
-            actions={
-              <Button size="sm" variant="ghost" onClick={() => onNavigate('explorer')}>
-                云盘浏览器 →
-              </Button>
-            }
-            flush
-          >
-            {inboxState === 'loading' ? (
-              <Stack gap="3" className="u-p-4 u-px-5">
-                <Skeleton size="title" />
-                <Skeleton size="title" />
-              </Stack>
-            ) : inboxState === 'unconfigured' ? (
-              <EmptyLine>
-                尚未配置收件箱路径 ·{' '}
-                <button type="button" className="text-button" onClick={() => onNavigate('settings', 'storage')}>
-                  前往设置
-                </button>
-              </EmptyLine>
-            ) : inboxState === 'error' || !inboxes || inboxes.length === 0 ? (
-              <EmptyLine>
-                {inboxState === 'error' ? '读取收件箱失败，请检查云盘连接。' : '暂无收件箱来源。'}
-              </EmptyLine>
-            ) : (
-              <div className="list">
-                {inboxes.map((box, idx) => (
-                  <div className="row" key={`${box.route}-${box.id || box.ref}-${idx}`}>
-                    <div className="row-main">
-                      <div className="t-item">{routeHintLabel(box.route)}</div>
-                      <div className="t-meta mono trunc" title={box.error || box.ref}>
-                        {box.error || box.ref || '—'}
-                      </div>
-                    </div>
-                    <span
-                      className={`badge ${box.error ? 'b-danger' : box.count > 0 ? 'b-warn' : 'b-ok'}`}
-                    >
-                      {box.error ? '路径异常' : box.count > 0 ? `${box.count} 待处理` : '已清空'}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Panel>
-        </div>
-
-        <div className="stack">
-          <Panel
-            title="最近入库"
-            actions={
-              <Button size="sm" variant="ghost" onClick={() => openLibrary({})}>
-                媒体库 →
-              </Button>
-            }
-            flush
-          >
-            {recentItems.length === 0 ? (
-              <EmptyLine>还没有入库记录，整理完成后会出现在这里。</EmptyLine>
-            ) : (
-              <div className="list">
-                {recentItems.map((item) => {
-                  const isJav = item.media_type === 'jav';
-                  const title = item.jav_title || item.original_name;
-                  const actorText = Array.isArray(item.jav_actors)
-                    ? item.jav_actors.filter(Boolean).join('、')
-                    : '';
-                  const sub = [actorText, item.jav_provider, formatShortTime(item.ts)]
-                    .filter(Boolean)
-                    .join(' · ');
-                  return (
-                    <div
-                      className="row u-pointer"
-                      key={item.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => openLibrary({ focusId: item.id })}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          openLibrary({ focusId: item.id });
-                        }
-                      }}
-                    >
-                      <div className="row-lead">
-                        {isJav && item.jav_provider && item.jav_id ? (
-                          <CoverArt
-                            provider={item.jav_provider}
-                            movieId={item.jav_id}
-                            code={item.jav_number || 'JAV'}
-                            alt={title}
-                          />
-                        ) : !isJav && item.cover_file ? (
-                          <CoverArt
-                            src={buildCnCoverUrl(item.id, item.cover_file)}
-                            code={item.jav_number || 'CN'}
-                            seed={String(item.id)}
-                            alt={title}
-                          />
-                        ) : (
-                          <CoverArt
-                            code={item.jav_number || (isJav ? 'JAV' : 'CN')}
-                            seed={item.jav_number || String(item.id)}
-                            alt={title}
-                          />
-                        )}
-                        <div className="row-main">
-                          <div className="row-title">
-                            <TypeBadge type={item.media_type} />
-                            <span className="t-item trunc" title={title}>{title}</span>
-                          </div>
-                          <div className="t-meta trunc" title={sub}>{sub}</div>
-                        </div>
-                      </div>
-                      <span className="badge b-ok">{actionLabel(item.action)}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </Panel>
-
-          <Panel
-            title="实时日志"
-            badge={<StatusDot tone={sseConnected ? 'ok' : 'warn'} live={sseConnected && isRunning} />}
-            actions={
-              <Button size="sm" variant="ghost" onClick={() => onNavigate('ops', 'logs')}>
-                完整日志 →
-              </Button>
-            }
-            flush
-          >
-            {mergedLogs.length === 0 ? (
-              <EmptyLine>暂无运行日志。</EmptyLine>
-            ) : (
-              <div className="list">
-                {mergedLogs.map((entry, idx) => {
-                  const lvl = normLogLevel(entry.level);
-                  return (
-                    <div
-                      className="log-row"
-                      key={entry.id > 0 ? `id-${entry.id}` : `log-${entry.ts}-${idx}`}
-                    >
-                      <span className="mono t-meta tnum" title={formatTimestamp(entry.ts)}>
-                        {formatClockTime(entry.ts)}
-                      </span>
-                      <span className={`badge ${levelBadgeClass(lvl)} u-self-start`}>
-                        {lvl}
-                      </span>
-                      <span
-                        className="trunc"
-                        title={entry.module ? `[${entry.module}] ${entry.message}` : entry.message}
-                      >
-                        {entry.message}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </Panel>
-
-          {actors.length > 0 ? (
-            <Panel
-              title="演员 Top"
-              actions={
-                <Button size="sm" variant="ghost" onClick={() => openLibrary({})}>
-                  全部 →
-                </Button>
-              }
-            >
-              <Cluster gap="2">
-                {actors.slice(0, 8).map((a) => (
-                  <Chip key={a.name} onClick={() => openLibrary({ actor: a.name })}>
-                    {a.name}{' '}
-                    <span className="tnum u-muted">
-                      {a.count}
-                    </span>
-                  </Chip>
-                ))}
-              </Cluster>
-            </Panel>
-          ) : null}
-        </div>
-      </div>
+      <Panel
+        title="最近动态"
+        actions={<><Button size="sm" variant="ghost" onClick={() => onNavigate('ops', 'runs')}>运行记录</Button><Button size="sm" variant="ghost" onClick={() => openLibrary()}>查看全部记录 →</Button></>}
+        flush
+      >
+        {activityRows.length === 0 ? (
+          <div className="u-p-4"><EmptyState compact icon={<Activity size={20} />} title="暂无最近动态" description="配置存储后点击右上角「干跑预览」或「立即整理」，动态将显示在这里。" /></div>
+        ) : (
+          <div className="list">
+            {activityRows.map((row) => (
+              <button type="button" className="row" key={row.key} onClick={row.onClick}>
+                <div className="row-main">
+                  <div className="row-title">{row.lead}<span className="t-item trunc" title={row.title}>{row.title}</span></div>
+                  <div className="t-meta trunc" title={row.sub}>{row.sub}</div>
+                </div>
+                <div className="row-act"><Badge variant={row.variant}>{row.badge}</Badge><span className="t-meta mono tnum">{row.time}</span></div>
+              </button>
+            ))}
+          </div>
+        )}
+      </Panel>
 
       <ConfirmDialog
-        open={approveTarget !== null}
-        title="确认正式入库"
-        tone="primary"
-        confirmLabel="确认正式入库"
-        busyLabel="正在入库…"
-        busy={approveBusy}
-        error={approveError}
-        description={`确定将「${approveTarget?.source_name ?? ''}」正式整理到媒体库吗？`}
-        onCancel={() => {
-          if (!approveBusy) {
-            setApproveTarget(null);
-            setApproveError('');
-          }
-        }}
-        onConfirm={() => void confirmApprove()}
+        open={confirmLiveOpen}
+        title="确认立即整理"
+        tone="warning"
+        confirmLabel="立即整理"
+        busyLabel="正在启动…"
+        busy={triggerBusy === 'live'}
+        description={`确定立即执行一次正式整理吗？引擎将扫描 ${backendLabel} 收件箱并执行刮削、重命名与归档操作。`}
+        detail="如仅需模拟预览而不移动文件，请取消并点击「干跑预览」。"
+        onCancel={() => { if (triggerBusy !== 'live') setConfirmLiveOpen(false); }}
+        onConfirm={async () => { await runEngineAction('live', () => onTriggerRun(false)); setConfirmLiveOpen(false); }}
       />
     </>
   );
