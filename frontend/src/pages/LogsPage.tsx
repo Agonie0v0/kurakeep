@@ -669,7 +669,7 @@ export function LogsPage({
                       {diagFailed ? (
                         <span className="t-meta">体检请求失败，请重试</span>
                       ) : (
-                        <Skeleton style={{ height: '0.875rem', width: '70%' }} />
+                        <Skeleton size="sm" width="70" />
                       )}
                     </div>
                   ))}
@@ -710,9 +710,9 @@ export function LogsPage({
 
               {runsLoading && runs.length === 0 ? (
                 <div className="panel-body">
-                  <Skeleton style={{ height: '3.25rem' }} />
-                  <Skeleton style={{ height: '3.25rem' }} />
-                  <Skeleton style={{ height: '3.25rem' }} />
+                  <Skeleton size="item" />
+                  <Skeleton size="item" />
+                  <Skeleton size="item" />
                 </div>
               ) : runs.length === 0 ? (
                 <div className="panel-body">
@@ -814,8 +814,8 @@ export function LogsPage({
                 </div>
               ) : actionsLoading ? (
                 <div className="panel-body">
-                  <Skeleton style={{ height: '2.5rem' }} />
-                  <Skeleton style={{ height: '2.5rem' }} />
+                  <Skeleton size="md" />
+                  <Skeleton size="md" />
                 </div>
               ) : runActions.length === 0 ? (
                 <div className="panel-body">

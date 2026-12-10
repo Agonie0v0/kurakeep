@@ -311,17 +311,51 @@ export function Toggle({
 // 兼容既有页面导入名称
 export const ToggleSwitch = Toggle;
 
+export type SkeletonSize =
+  | 'xs'
+  | 'sm'
+  | 'line'
+  | 'title'
+  | 'chip'
+  | 'heading'
+  | 'row'
+  | 'md'
+  | 'ctl'
+  | 'row-lg'
+  | 'item'
+  | 'item-lg'
+  | 'box'
+  | 'card'
+  | 'banner'
+  | 'lg'
+  | 'hero'
+  | 'panel'
+  | 'tall'
+  | 'xl'
+  | 'canvas';
+
+export type SkeletonWidth = 'full' | '88' | '80' | '70' | '55' | 'sm';
+
 export function Skeleton({
+  size,
+  width,
+  panel = false,
   className = '',
-  style,
 }: {
+  size?: SkeletonSize;
+  width?: SkeletonWidth;
+  panel?: boolean;
   className?: string;
-  style?: CSSProperties;
 }) {
   return (
     <div
-      className={`kk-skeleton${className ? ` ${className}` : ''}`}
-      style={style}
+      className={cx(
+        'kk-skeleton',
+        size && `kk-skeleton-${size}`,
+        width && `kk-skeleton-w-${width}`,
+        panel && 'is-panel',
+        className,
+      )}
       aria-hidden="true"
     />
   );

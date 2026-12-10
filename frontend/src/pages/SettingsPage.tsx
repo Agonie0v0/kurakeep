@@ -382,12 +382,12 @@ export function SettingsPage({
       return (
         <div className="settings-grid-2">
           <Panel>
-            <Skeleton style={{ height: '1.5rem', width: '9rem' }} />
-            <Skeleton style={{ height: '12rem' }} />
+            <Skeleton size="title" width="sm" />
+            <Skeleton size="panel" />
           </Panel>
           <Panel>
-            <Skeleton style={{ height: '1.5rem', width: '9rem' }} />
-            <Skeleton style={{ height: '14rem' }} />
+            <Skeleton size="title" width="sm" />
+            <Skeleton size="tall" />
           </Panel>
         </div>
       );
@@ -605,9 +605,8 @@ export function SettingsPage({
 
   return (
     <div
-      className="stack settings-single"
+      className={`stack settings-single${isDirty ? ' is-dirty' : ''}`}
       data-testid="settings-page"
-      style={isDirty ? { paddingBottom: '4.75rem' } : undefined}
     >
       <PageHeader
         title="设置"

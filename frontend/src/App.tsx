@@ -361,10 +361,10 @@ function AppContent() {
         <div className="ambient-backdrop" aria-hidden="true" />
         <div className="login-page">
           <div className="login-dialog kk-stack">
-            <Skeleton className="u-ctl-md" style={{ height: '2rem' }} />
-            <Skeleton style={{ height: '2.75rem' }} />
-            <Skeleton style={{ height: '2.75rem' }} />
-            <Skeleton style={{ height: '2.75rem' }} />
+            <Skeleton size="heading" className="u-ctl-md" />
+            <Skeleton size="ctl" />
+            <Skeleton size="ctl" />
+            <Skeleton size="ctl" />
           </div>
         </div>
       </>

@@ -110,8 +110,8 @@ export function BlacklistView({ embedded = false }: BlacklistViewProps = {}) {
 
       {loading ? (
         <Panel>
-          <Skeleton style={{ height: '2.5rem' }} />
-          <Skeleton style={{ height: '5rem' }} />
+          <Skeleton size="md" />
+          <Skeleton size="box" />
         </Panel>
       ) : !config ? (
         <Panel>

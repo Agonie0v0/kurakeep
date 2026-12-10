@@ -639,8 +639,7 @@ export function UpdateSettings({
                         href={commitHref}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="u-ink u-fw-medium u-break-word"
-                        style={{ textDecoration: 'none' }}
+                        className="u-ink u-fw-medium u-break-word u-no-underline"
                       >
                         {c.message}
                       </a>

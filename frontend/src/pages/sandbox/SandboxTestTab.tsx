@@ -264,10 +264,10 @@ function SandboxResultsCard({
     >
       {running && results.length === 0 ? (
         <div className="sandbox-grid">
-          <Skeleton style={{ height: '6.25rem' }} />
-          <Skeleton style={{ height: '6.25rem' }} />
-          <Skeleton style={{ height: '6.25rem' }} />
-          <Skeleton style={{ height: '6.25rem' }} />
+          <Skeleton size="card" />
+          <Skeleton size="card" />
+          <Skeleton size="card" />
+          <Skeleton size="card" />
         </div>
       ) : results.length === 0 ? (
         <div className="panel-body">
