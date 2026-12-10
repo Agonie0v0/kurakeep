@@ -39,7 +39,8 @@ const (
 		jav_suffix, target_dir, kept_files, deleted_files, ai_used, message,
 		cover_file, cover_source, target_dir_id, primary_file_id,
 		file_size, quality_tier, quality_json, fingerprint, suspect_reason,
-		last_checked_at, link_status, emby_status`
+		last_checked_at, link_status, emby_status,
+		user_rating, user_tags, emby_item_id`
 
 	reviewSelectCols = `
 		id, source_key, source_dir, source_id, source_name, is_dir, route_hint,
@@ -126,6 +127,9 @@ type HistoryItem struct {
 	LastCheckedAt int64    `json:"last_checked_at"`
 	LinkStatus    string   `json:"link_status"`
 	EmbyStatus    string   `json:"emby_status"`
+	UserRating    int      `json:"user_rating"`
+	UserTags      []string `json:"user_tags"`
+	EmbyItemID    string   `json:"emby_item_id"`
 }
 
 // HistoryFilter filters and paginates history queries.
@@ -146,6 +150,8 @@ type HistoryFilter struct {
 	LinkStatus  string `json:"link_status"`
 	EmbyStatus  string `json:"emby_status"`
 	SuspectOnly bool   `json:"suspect_only"`
+	MinRating   int    `json:"min_rating"`
+	Tag         string `json:"tag"`
 }
 
 // NameCount is a name with its occurrence count.
@@ -156,11 +162,15 @@ type NameCount struct {
 
 // LibrarySummary aggregates the successfully ingested library for filter chips and overview cards.
 type LibrarySummary struct {
-	Actors        []NameCount    `json:"actors"`
-	Providers     []NameCount    `json:"providers"`
-	SuffixCounts  map[string]int `json:"suffix_counts"`
-	QualityCounts map[string]int `json:"quality_counts"`
-	Totals        Totals         `json:"totals"`
+	Actors        []NameCount     `json:"actors"`
+	Providers     []NameCount     `json:"providers"`
+	SuffixCounts  map[string]int  `json:"suffix_counts"`
+	QualityCounts map[string]int  `json:"quality_counts"`
+	Totals        Totals          `json:"totals"`
+	TotalBytes    int64           `json:"total_bytes"`
+	ActorStats    []ActorStat     `json:"actor_stats"`
+	StorageLedger []StorageBucket `json:"storage_ledger"`
+	Tags          []NameCount     `json:"tags"`
 }
 
 // Totals contains aggregate dashboard counters.
@@ -378,7 +388,10 @@ CREATE TABLE IF NOT EXISTS history (
 	suspect_reason TEXT NOT NULL DEFAULT '',
 	last_checked_at INTEGER NOT NULL DEFAULT 0,
 	link_status TEXT NOT NULL DEFAULT '',
-	emby_status TEXT NOT NULL DEFAULT ''
+	emby_status TEXT NOT NULL DEFAULT '',
+	user_rating INTEGER NOT NULL DEFAULT 0,
+	user_tags TEXT NOT NULL DEFAULT '[]',
+	emby_item_id TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_history_ts ON history(ts DESC, id DESC);
@@ -443,6 +456,9 @@ CREATE INDEX IF NOT EXISTS idx_logs_id ON logs(id DESC);
 		{"history", "last_checked_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"history", "link_status", "TEXT NOT NULL DEFAULT ''"},
 		{"history", "emby_status", "TEXT NOT NULL DEFAULT ''"},
+		{"history", "user_rating", "INTEGER NOT NULL DEFAULT 0"},
+		{"history", "user_tags", "TEXT NOT NULL DEFAULT '[]'"},
+		{"history", "emby_item_id", "TEXT NOT NULL DEFAULT ''"},
 		{"review_queue", "manual_title", "TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, mig := range migrations {
@@ -705,6 +721,7 @@ func (d *DB) InsertHistory(ctx context.Context, item *HistoryItem) error {
 	if item.DeletedFiles == nil {
 		item.DeletedFiles = []string{}
 	}
+	item.UserTags = normalizeUserTags(item.UserTags)
 
 	actorsJSON, err := marshalStringSlice(item.JavActors)
 	if err != nil {
@@ -717,6 +734,10 @@ func (d *DB) InsertHistory(ctx context.Context, item *HistoryItem) error {
 	deletedJSON, err := marshalStringSlice(item.DeletedFiles)
 	if err != nil {
 		return fmt.Errorf("marshal deleted_files: %w", err)
+	}
+	userTagsJSON, err := marshalStringSlice(item.UserTags)
+	if err != nil {
+		return fmt.Errorf("marshal user_tags: %w", err)
 	}
 
 	sqlDB, err := d.rlockDB()
@@ -733,8 +754,9 @@ func (d *DB) InsertHistory(ctx context.Context, item *HistoryItem) error {
 			jav_suffix, target_dir, kept_files, deleted_files, ai_used, message,
 			cover_file, cover_source, target_dir_id, primary_file_id,
 			file_size, quality_tier, quality_json, fingerprint, suspect_reason,
-			last_checked_at, link_status, emby_status
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			last_checked_at, link_status, emby_status,
+			user_rating, user_tags, emby_item_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		item.RunID, item.Ts, boolToInt(item.DryRun), item.MediaType, item.Action,
 		item.OriginalName, item.SourcePath, item.JavNumber, item.JavProvider,
 		item.JavID, item.JavTitle, actorsJSON, item.JavCoverURL, item.JavSuffix,
@@ -742,6 +764,7 @@ func (d *DB) InsertHistory(ctx context.Context, item *HistoryItem) error {
 		item.CoverFile, item.CoverSource, item.TargetDirID, item.PrimaryFileID,
 		item.FileSize, item.QualityTier, item.QualityJSON, item.Fingerprint, item.SuspectReason,
 		item.LastCheckedAt, item.LinkStatus, item.EmbyStatus,
+		item.UserRating, userTagsJSON, strings.TrimSpace(item.EmbyItemID),
 	)
 	if err != nil {
 		return fmt.Errorf("insert history: %w", err)
@@ -1182,12 +1205,13 @@ func scanHistoryRows(ctx context.Context, sqlDB *sql.DB, query string, args ...a
 	items := make([]HistoryItem, 0)
 	for rows.Next() {
 		var (
-			item        HistoryItem
-			dryRunInt   int
-			aiUsedInt   int
-			actorsJSON  string
-			keptJSON    string
-			deletedJSON string
+			item         HistoryItem
+			dryRunInt    int
+			aiUsedInt    int
+			actorsJSON   string
+			keptJSON     string
+			deletedJSON  string
+			userTagsJSON string
 		)
 		if err := rows.Scan(
 			&item.ID, &item.RunID, &item.Ts, &dryRunInt, &item.MediaType, &item.Action,
@@ -1197,6 +1221,7 @@ func scanHistoryRows(ctx context.Context, sqlDB *sql.DB, query string, args ...a
 			&item.CoverFile, &item.CoverSource, &item.TargetDirID, &item.PrimaryFileID,
 			&item.FileSize, &item.QualityTier, &item.QualityJSON, &item.Fingerprint, &item.SuspectReason,
 			&item.LastCheckedAt, &item.LinkStatus, &item.EmbyStatus,
+			&item.UserRating, &userTagsJSON, &item.EmbyItemID,
 		); err != nil {
 			return nil, fmt.Errorf("scan history: %w", err)
 		}
@@ -1205,6 +1230,7 @@ func scanHistoryRows(ctx context.Context, sqlDB *sql.DB, query string, args ...a
 		item.JavActors = unmarshalStringSlice(actorsJSON)
 		item.KeptFiles = unmarshalStringSlice(keptJSON)
 		item.DeletedFiles = unmarshalStringSlice(deletedJSON)
+		item.UserTags = unmarshalStringSlice(userTagsJSON)
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -1781,6 +1807,14 @@ func buildHistoryWhere(f HistoryFilter) (string, []any) {
 	if f.SuspectOnly {
 		clauses = append(clauses, `suspect_reason != ''`)
 	}
+	if f.MinRating > 0 {
+		clauses = append(clauses, `user_rating >= ?`)
+		args = append(args, f.MinRating)
+	}
+	if tag := strings.TrimSpace(f.Tag); tag != "" {
+		clauses = append(clauses, `json_valid(user_tags) AND EXISTS (SELECT 1 FROM json_each(user_tags) WHERE json_each.value = ?)`)
+		args = append(args, tag)
+	}
 
 	if len(clauses) == 0 {
 		return "", args
@@ -1789,13 +1823,16 @@ func buildHistoryWhere(f HistoryFilter) (string, []any) {
 }
 
 // GetLibrarySummary aggregates live (non dry-run) successfully ingested records:
-// top 20 actors, providers, C/U suffix counts, quality tier counts, and dashboard totals.
+// top 20 actors, rich actor stats, storage ledger, user tags, providers, C/U suffix counts, quality tier counts, and dashboard totals.
 func (d *DB) GetLibrarySummary(ctx context.Context) (LibrarySummary, error) {
 	sum := LibrarySummary{
 		Actors:        []NameCount{},
 		Providers:     []NameCount{},
 		SuffixCounts:  map[string]int{"C": 0, "U": 0, "UC": 0, "none": 0},
 		QualityCounts: map[string]int{"4K": 0, "1080p": 0, "720p": 0, "SD": 0, "unknown": 0},
+		ActorStats:    []ActorStat{},
+		StorageLedger: defaultStorageLedger(),
+		Tags:          []NameCount{},
 	}
 
 	sqlDB, err := d.rlockDB()
@@ -1810,74 +1847,9 @@ func (d *DB) GetLibrarySummary(ctx context.Context) (LibrarySummary, error) {
 	}
 	sum.Totals = stats.Totals
 
-	rows, err := sqlDB.QueryContext(
-		ctx,
-		`SELECT jav_actors, jav_provider, jav_suffix, quality_tier FROM history WHERE dry_run = 0 AND action = 'ingested'`,
-	)
-	if err != nil {
-		return sum, fmt.Errorf("query library summary: %w", err)
+	if err := populateLibrarySummaryLocked(ctx, sqlDB, &sum); err != nil {
+		return sum, err
 	}
-	defer rows.Close()
-
-	actorCounts := map[string]int{}
-	providerCounts := map[string]int{}
-	for rows.Next() {
-		var actorsJSON, provider, suffix, qualityTier string
-		if err := rows.Scan(&actorsJSON, &provider, &suffix, &qualityTier); err != nil {
-			return sum, fmt.Errorf("scan library summary: %w", err)
-		}
-		seen := map[string]struct{}{}
-		for _, a := range unmarshalStringSlice(actorsJSON) {
-			a = strings.TrimSpace(a)
-			if a == "" {
-				continue
-			}
-			if _, dup := seen[a]; dup {
-				continue
-			}
-			seen[a] = struct{}{}
-			actorCounts[a]++
-		}
-		if p := strings.TrimSpace(provider); p != "" {
-			providerCounts[p]++
-		}
-		suf := strings.ToUpper(suffix)
-		hasC, hasU := strings.Contains(suf, "C"), strings.Contains(suf, "U")
-		if hasC {
-			sum.SuffixCounts["C"]++
-		}
-		if hasU {
-			sum.SuffixCounts["U"]++
-		}
-		switch {
-		case hasC && hasU:
-			sum.SuffixCounts["UC"]++
-		case !hasC && !hasU:
-			sum.SuffixCounts["none"]++
-		}
-
-		qt := strings.TrimSpace(qualityTier)
-		switch strings.ToUpper(qt) {
-		case "":
-			sum.QualityCounts["unknown"]++
-		case "4K":
-			sum.QualityCounts["4K"]++
-		case "1080P":
-			sum.QualityCounts["1080p"]++
-		case "720P":
-			sum.QualityCounts["720p"]++
-		case "SD":
-			sum.QualityCounts["SD"]++
-		default:
-			sum.QualityCounts[qt]++
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return sum, fmt.Errorf("iterate library summary: %w", err)
-	}
-
-	sum.Actors = topNameCounts(actorCounts, 20)
-	sum.Providers = topNameCounts(providerCounts, 0)
 	return sum, nil
 }
 

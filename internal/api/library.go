@@ -24,5 +24,19 @@ func (s *Server) handleLibrarySummary(w http.ResponseWriter, r *http.Request) {
 	if sum.QualityCounts == nil {
 		sum.QualityCounts = map[string]int{}
 	}
+	if sum.ActorStats == nil {
+		sum.ActorStats = []db.ActorStat{}
+	}
+	for i := range sum.ActorStats {
+		if sum.ActorStats[i].SampleCodes == nil {
+			sum.ActorStats[i].SampleCodes = []string{}
+		}
+	}
+	if sum.StorageLedger == nil {
+		sum.StorageLedger = []db.StorageBucket{}
+	}
+	if sum.Tags == nil {
+		sum.Tags = []db.NameCount{}
+	}
 	writeJSON(w, http.StatusOK, sum)
 }
