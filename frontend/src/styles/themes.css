@@ -1,9 +1,7 @@
-/* KuraKeep v3 主题色板（五套）
-   - pure-light     纯净晨雾：实色浅蓝，低干扰
-   - liquid-glass   液态琉璃（默认）：浅色玻璃，蓝紫青光斑
-   - liquid-aurora  极光薄荷：浅色玻璃，青绿光斑
-   - liquid-dusk    暮光蜜桃：浅色玻璃，暖粉光斑
-   - liquid-dark    暗夜琉璃：深色玻璃
+/* ==================== 2. themes.css：5 套 OKLCH 主题色板 ====================
+   职责边界：定义 5 套主题配色令牌（pure-light / liquid-glass / liquid-aurora / liquid-dusk / liquid-dark）。
+   - 内容区令牌（--surface-solid / --content-bg / --content-border / --content-shadow）：全部主题统一采用不透明实底，保证高可读性。
+   - 玻璃/浮层令牌（--top-bg / --float / --dock-bg / --glass-blur / --glass-border）：仅服务于登录框、顶栏、移动 Dock 与悬浮弹层。
    html[data-theme] = 明暗方案(light|dark)，html[data-preset] = 预设 id。
    玻璃透明度由 theme.ts 写入 --lg-opacity（0.35~0.95，默认 0.56）驱动。 */
 
@@ -13,13 +11,19 @@
   color-scheme: light;
   --bg-a: oklch(0.962 0.022 238);
   --bg-b: oklch(0.935 0.035 255);
-  --surface: oklch(1 0 0 / 0.86);
-  --surface-solid: oklch(1 0 0);
+
+  /* 内容区不透明实底令牌 */
+  --surface-solid: oklch(0.995 0.003 255);
+  --content-bg: var(--surface-solid);
+  --content-border: oklch(0.32 0.04 255 / 0.13);
+  --content-shadow: 0 1px 2px oklch(0.3 0.04 255 / 0.05);
+
+  --surface: var(--content-bg);
   --surface-2: oklch(0.968 0.008 250);
   --surface-3: oklch(0.94 0.014 250);
-  --line: oklch(0.89 0.014 250);
-  --line-soft: oklch(0.925 0.01 250);
-  --line-strong: oklch(0.8 0.02 250);
+  --line: oklch(0.32 0.04 255 / 0.14);
+  --line-soft: oklch(0.32 0.04 255 / 0.09);
+  --line-strong: oklch(0.32 0.04 255 / 0.24);
   --ink: oklch(0.2 0.03 255);
   --ink-2: oklch(0.38 0.025 255);
   --muted: oklch(0.52 0.02 255);
@@ -42,58 +46,68 @@
   --scrim: oklch(0.25 0.03 255 / 0.36);
 
   --shadow-sm: 0 1px 2px oklch(0.3 0.04 255 / 0.06);
-  --shadow-panel: var(--shadow-sm);
+  --shadow-panel: var(--content-shadow);
+  --shadow-glass: 0 10px 28px oklch(0.25 0.04 255 / 0.12);
   --body-spots: linear-gradient(transparent, transparent);
   --body-base: linear-gradient(180deg, var(--bg-a), var(--bg-b));
   --body-bg: var(--body-base);
 
-  --row-hover: oklch(0.97 0.01 250 / 0.8);
+  --row-hover: oklch(0.97 0.008 250);
   --switch-off: oklch(0.84 0.015 250);
-  --glass-blur: blur(10px);
-  --rail-bg: oklch(1 0 0 / 0.62);
-  --top-bg: oklch(0.97 0.015 245 / 0.72);
-  --float: oklch(1 0 0);
-  --nav-hover: oklch(1 0 0 / 0.7);
-  --dock-bg: oklch(1 0 0 / 0.9);
+  --glass-blur: none;
+  --glass-border: var(--content-border);
+  --rail-bg: oklch(0.985 0.006 250);
+  --top-bg: oklch(0.975 0.012 248 / 0.92);
+  --float: var(--surface-solid);
+  --nav-hover: oklch(0.32 0.04 255 / 0.06);
+  --dock-bg: oklch(0.99 0.004 255 / 0.95);
   --toast-bg: oklch(0.2 0.03 255);
   --toast-ink: oklch(1 0 0);
 }
 
-/* ==================== 三套浅色玻璃：共用材质令牌 ==================== */
+/* ==================== 三套浅色琉璃：内容实底 + 顶栏/浮层玻璃材质 ==================== */
 :root:is(
     [data-preset="liquid-glass"],
     [data-preset="liquid-aurora"],
     [data-preset="liquid-dusk"]
   ) {
   --g: var(--lg-opacity, 0.56);
-  --surface: oklch(1 0 0 / calc(var(--g) * 0.93));
-  --surface-solid: oklch(1 0 0 / calc(var(--g) * 1.286));
-  --surface-2: oklch(1 0 0 / calc(var(--g) * 0.714));
-  --surface-3: oklch(0.32 0.05 262 / 0.075);
-  --line: oklch(1 0 0 / 0.7);
-  --line-soft: oklch(0.32 0.05 262 / 0.1);
-  --line-strong: oklch(0.32 0.05 262 / 0.22);
+
+  /* 内容区不透明实底（所有面板、表格、表单与卡片共享） */
+  --surface-solid: oklch(0.995 0.003 255);
+  --content-bg: var(--surface-solid);
+  --content-border: oklch(0.32 0.04 255 / 0.13);
+  --content-shadow: 0 1px 2px oklch(0.3 0.04 255 / 0.05);
+
+  --surface: var(--content-bg);
+  --surface-2: oklch(0.968 0.007 255);
+  --surface-3: oklch(0.32 0.05 262 / 0.07);
+  --line: oklch(0.32 0.04 255 / 0.14);
+  --line-soft: oklch(0.32 0.04 255 / 0.09);
+  --line-strong: oklch(0.32 0.04 255 / 0.24);
   --ink: oklch(0.2 0.035 262);
   --ink-2: oklch(0.34 0.03 262);
   --muted: oklch(0.46 0.028 262);
+
+  /* 仅限登录框、顶栏、移动 Dock 与悬浮弹层的玻璃材质令牌 */
   --glass-blur: blur(28px) saturate(1.7);
-  --shadow-panel: inset 0 1px 0 oklch(1 0 0 / 0.95),
-    0 8px 24px oklch(0.42 0.1 262 / 0.1);
-  --rail-bg: oklch(1 0 0 / calc(var(--g) * 0.75));
-  --top-bg: oklch(1 0 0 / calc(var(--g) * 0.714));
-  --float: oklch(1 0 0 / calc(0.5 + var(--g) * 0.64));
-  --nav-hover: oklch(1 0 0 / calc(var(--g) * 0.98));
-  --row-hover: oklch(1 0 0 / calc(var(--g) * 0.89));
+  --glass-border: oklch(1 0 0 / 0.65);
+  --shadow-sm: 0 1px 2px oklch(0.3 0.04 255 / 0.06);
+  --shadow-panel: var(--content-shadow);
+  --shadow-glass: inset 0 1px 0 oklch(1 0 0 / 0.85),
+    0 10px 28px oklch(0.32 0.08 262 / 0.12);
+
+  /* 侧栏保持高可读中性衬底，不与光斑背景产生视觉冲突 */
+  --rail-bg: oklch(0.988 0.005 255 / 0.92);
+  --top-bg: oklch(1 0 0 / calc(var(--g) * 0.78));
+  --float: oklch(1 0 0 / calc(0.42 + var(--g) * 0.56));
+  --dock-bg: oklch(1 0 0 / calc(0.46 + var(--g) * 0.5));
+  --nav-hover: oklch(0.32 0.04 255 / 0.06);
+  --row-hover: oklch(0.97 0.008 255);
   --switch-off: oklch(0.32 0.05 262 / 0.2);
-  --dock-bg: oklch(1 0 0 / calc(var(--g) * 1.25));
   --body-bg: var(--body-spots), var(--body-base);
-  --card-highlight: inset 0 1px 0 oklch(1 0 0 / 0.9);
-  --lg-sheen: linear-gradient(
-    135deg,
-    oklch(1 0 0 / 0.38),
-    oklch(1 0 0 / 0.1) 45%,
-    transparent 65%
-  );
+  --card-highlight: 0 0 #0000;
+  --lg-sheen: linear-gradient(transparent, transparent);
 }
 
 :root[data-preset="liquid-glass"] {
@@ -125,7 +139,7 @@
   --accent-line: oklch(0.58 0.19 28 / 0.36);
 }
 
-/* ==================== 暗夜琉璃（深色玻璃） ==================== */
+/* ==================== 暗夜琉璃（深色实底内容 + 深色玻璃浮层） ==================== */
 :root[data-preset="liquid-dark"],
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -138,9 +152,14 @@
   --bg-a: oklch(0.17 0.03 262);
   --bg-b: oklch(0.14 0.03 290);
 
-  --surface: oklch(0.3 0.03 262 / calc(var(--g) * 0.893));
-  --surface-solid: oklch(0.34 0.03 262 / calc(var(--g) * 1.25));
-  --surface-2: oklch(0.4 0.03 262 / calc(var(--g) * 0.536));
+  /* 内容区深色不透明实底 */
+  --surface-solid: oklch(0.22 0.025 262);
+  --content-bg: var(--surface-solid);
+  --content-border: oklch(1 0 0 / 0.12);
+  --content-shadow: 0 1px 2px oklch(0 0 0 / 0.28);
+
+  --surface: var(--content-bg);
+  --surface-2: oklch(0.265 0.025 262);
   --surface-3: oklch(1 0 0 / 0.08);
   --line: oklch(1 0 0 / 0.14);
   --line-soft: oklch(1 0 0 / 0.09);
@@ -167,27 +186,26 @@
   --violet-soft: oklch(0.78 0.12 295 / 0.16);
 
   --glass-blur: blur(28px) saturate(1.5);
+  --glass-border: oklch(1 0 0 / 0.18);
   --shadow-sm: 0 1px 2px oklch(0 0 0 / 0.3);
-  --shadow-panel: inset 0 1px 0 oklch(1 0 0 / 0.12), 0 8px 24px oklch(0 0 0 / 0.3);
-  --rail-bg: oklch(0.2 0.03 262 / calc(var(--g) * 0.893));
-  --top-bg: oklch(0.2 0.03 262 / calc(var(--g) * 0.8));
-  --float: oklch(0.24 0.03 262 / calc(0.55 + var(--g) * 0.66));
+  --shadow-panel: var(--content-shadow);
+  --shadow-glass: inset 0 1px 0 oklch(1 0 0 / 0.14),
+    0 12px 30px oklch(0 0 0 / 0.38);
+
+  --rail-bg: oklch(0.185 0.025 262 / 0.94);
+  --top-bg: oklch(0.2 0.03 262 / calc(0.45 + var(--g) * 0.48));
+  --float: oklch(0.24 0.03 262 / calc(0.48 + var(--g) * 0.48));
+  --dock-bg: oklch(0.2 0.03 262 / calc(0.5 + var(--g) * 0.46));
   --nav-hover: oklch(1 0 0 / 0.08);
-  --row-hover: oklch(1 0 0 / 0.06);
+  --row-hover: oklch(1 0 0 / 0.05);
   --switch-off: oklch(1 0 0 / 0.22);
-  --dock-bg: oklch(0.2 0.03 262 / 0.8);
   --scrim: oklch(0.05 0.02 262 / 0.6);
   --toast-bg: oklch(0.96 0.01 262);
   --toast-ink: oklch(0.2 0.03 262);
-  --card-highlight: inset 0 1px 0 oklch(1 0 0 / 0.1);
+  --card-highlight: 0 0 #0000;
   --lg-rim-top: oklch(1 0 0 / 0.2);
   --lg-rim-bottom: oklch(1 0 0 / 0.06);
-  --lg-sheen: linear-gradient(
-    135deg,
-    oklch(1 0 0 / 0.1),
-    oklch(1 0 0 / 0.03) 45%,
-    transparent 65%
-  );
+  --lg-sheen: linear-gradient(transparent, transparent);
 }
 
 /* 氛围光关闭：仅保留底色渐变（须置于各预设之后） */

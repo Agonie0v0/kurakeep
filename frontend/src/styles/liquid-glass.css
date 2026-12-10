@@ -1,63 +1,46 @@
-/* ==================== 液态玻璃材质层 ====================
-   材质令牌（半透明面板 / blur(28px) saturate(1.7) / 顶部白高光 / 背景光斑）定义在 themes.css，
-   适用预设：liquid-glass / liquid-aurora / liquid-dusk（浅色）与 liquid-dark（深色）。
-   这里仅把材质应用到既有容器，并处理可读性与降级。
-   绝不在 .app / .workspace / .shell 上设置 transform 或 backdrop-filter。 */
+/* ==================== 5. liquid-glass.css：玻璃模糊材质层（仅限指定浮层与登录框） ====================
+   职责边界：仅保留登录弹窗（.login-dialog）、黏性顶栏（.topbar）、移动 Dock（.dock）与悬浮弹层
+   （.pop / .cmdk / .more-sheet）的玻璃模糊材质、遮罩轻模糊与无障碍降级规则；
+   内容区面板、表格、列表、抽屉、模态框与表单控件一律保持实底，禁止在此文件添加内容区容器规则。
+   红线：绝不在 .app / .main / .workspace 上设置 transform 或 backdrop-filter。 */
 
-/* 旧版氛围光层已由 body 背景渐变取代 */
-.ambient-backdrop {
-  display: none !important;
-}
-
-/* 旧版页面容器：套用玻璃面板材质（新版 .panel 在 components.css 中自带） */
+/* 仅对登录框、黏性顶栏、移动 Dock 与悬浮弹层应用玻璃模糊材质 */
 :root:is(
     [data-preset="liquid-glass"],
     [data-preset="liquid-aurora"],
     [data-preset="liquid-dusk"],
     [data-preset="liquid-dark"]
   )
-  :is(.kk-card, .kk-section, .settings-section, .kk-group) {
-  background: var(--surface);
-  border-color: var(--line);
-  box-shadow: var(--shadow-panel);
+  :is(.login-dialog, .topbar, .dock, .pop, .cmdk, .more-sheet) {
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
 }
 
-/* 旧版表单控件：玻璃上保持可读（仅限旧版容器内，避免影响命令面板等自带样式的输入框） */
 :root:is(
     [data-preset="liquid-glass"],
     [data-preset="liquid-aurora"],
     [data-preset="liquid-dusk"],
     [data-preset="liquid-dark"]
   )
-  :is(.kk-card, .kk-section, .settings-section, .kk-group, .modal-dialog, .kk-drawer)
-  :is(select, input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), textarea) {
-  background-color: var(--surface-solid);
-  border-color: var(--line);
-  color: var(--ink);
+  :is(.login-dialog, .pop, .cmdk, .more-sheet) {
+  border-color: var(--glass-border);
+  box-shadow: var(--shadow-glass);
 }
 
-select option,
-select optgroup {
-  background: #ffffff;
-  color: oklch(0.2 0.035 262);
-}
-:root[data-theme="dark"] select :is(option, optgroup) {
-  background: oklch(0.24 0.03 262);
-  color: oklch(0.96 0.01 262);
-}
-
-/* 弹层背景遮罩：只做轻模糊，不做二次玻璃 */
 :root:is(
     [data-preset="liquid-glass"],
     [data-preset="liquid-aurora"],
     [data-preset="liquid-dusk"],
     [data-preset="liquid-dark"]
   )
-  :is(.modal-backdrop, .kk-drawer-backdrop, .overlay) {
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
+  .dock {
+  border-top-color: var(--glass-border);
+}
+
+/* 模态/抽屉/登录遮罩背景：轻度模糊，不做二次厚玻璃 */
+:is(.modal-backdrop, .kk-drawer-backdrop, .overlay, .more-sheet-overlay, .login-page) {
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
 }
 
 /* ==================== 降级与无障碍 ==================== */
@@ -81,5 +64,22 @@ select optgroup {
     ) {
     --g: 0.95;
     --glass-blur: none;
+  }
+
+  :is(
+      .login-dialog,
+      .topbar,
+      .dock,
+      .pop,
+      .cmdk,
+      .more-sheet,
+      .modal-backdrop,
+      .kk-drawer-backdrop,
+      .overlay,
+      .more-sheet-overlay,
+      .login-page
+    ) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
 }

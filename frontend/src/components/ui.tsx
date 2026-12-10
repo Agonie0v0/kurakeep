@@ -3,11 +3,13 @@ import {
   useRef,
   type ButtonHTMLAttributes,
   type CSSProperties,
+  type HTMLAttributes,
+  type InputHTMLAttributes,
   type JSX,
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Loader2, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Loader2, Search, Trash2, X } from 'lucide-react';
 
 export type ButtonVariant =
   | 'primary'
@@ -900,6 +902,319 @@ export function ArtCover({
     <div className={cx('art', `art-${n}`, variant, className)}>
       {top ? <div className="art-top">{top}</div> : null}
       {code ? <span className="art-code">{code}</span> : null}
+    </div>
+  );
+}
+
+/* ==========================================================================
+   布局原语与公共结构块（供工作台各页面复用，避免手写内联布局样式）
+   ========================================================================== */
+
+export type SpacingToken = '0' | '1' | '2' | '3' | '4' | '5' | '6';
+
+export interface FilterBarProps extends HTMLAttributes<HTMLDivElement> {
+  filters?: ReactNode;
+  actions?: ReactNode;
+  border?: 'none' | 'top' | 'bottom';
+  ariaLabel?: string;
+  children?: ReactNode;
+}
+
+/** 工具栏与筛选栏容器（对应 .toolbar） */
+export function FilterBar({
+  filters,
+  actions,
+  border = 'none',
+  ariaLabel,
+  className,
+  children,
+  ...rest
+}: FilterBarProps) {
+  return (
+    <div
+      role="toolbar"
+      aria-label={ariaLabel}
+      className={cx(
+        'toolbar',
+        border === 'top' && 'is-bordered-top',
+        border === 'bottom' && 'is-bordered-bottom',
+        className,
+      )}
+      {...rest}
+    >
+      {filters ? <div className="filters">{filters}</div> : null}
+      {children}
+      {actions ? <div className="page-actions">{actions}</div> : null}
+    </div>
+  );
+}
+
+export interface TableWrapProps extends HTMLAttributes<HTMLDivElement> {
+  dimmed?: boolean;
+  children: ReactNode;
+}
+
+/** 数据表格横向滚动包裹容器 */
+export function TableWrap({
+  dimmed = false,
+  className,
+  children,
+  ...rest
+}: TableWrapProps) {
+  return (
+    <div
+      className={cx('u-table-scroll', dimmed && 'is-dimmed', className)}
+      {...rest}
+    >
+      {children}
+    </div>
+  );
+}
+
+export interface InlineRowProps extends HTMLAttributes<HTMLDivElement> {
+  gap?: SpacingToken;
+  align?: 'center' | 'start' | 'end';
+  justify?: 'start' | 'between' | 'end' | 'center';
+  wrap?: boolean;
+  children: ReactNode;
+}
+
+const alignClassMap = {
+  center: 'u-items-center',
+  start: 'u-items-start',
+  end: 'u-items-end',
+} as const;
+
+const justifyClassMap = {
+  start: '',
+  between: 'u-between',
+  end: 'u-justify-end',
+  center: 'u-justify-center',
+} as const;
+
+/** 水平弹性行布局 */
+export function InlineRow({
+  gap = '2',
+  align = 'center',
+  justify = 'start',
+  wrap = false,
+  className,
+  children,
+  ...rest
+}: InlineRowProps) {
+  return (
+    <div
+      className={cx(
+        'u-flex',
+        `u-gap-${gap}`,
+        alignClassMap[align],
+        justifyClassMap[justify],
+        wrap && 'u-wrap',
+        className,
+      )}
+      {...rest}
+    >
+      {children}
+    </div>
+  );
+}
+
+export interface StackProps extends HTMLAttributes<HTMLDivElement> {
+  gap?: SpacingToken;
+  alignStart?: boolean;
+  children: ReactNode;
+}
+
+/** 垂直网格堆叠容器 */
+export function Stack({
+  gap = '3',
+  alignStart = false,
+  className,
+  children,
+  ...rest
+}: StackProps) {
+  return (
+    <div
+      className={cx(
+        'u-grid',
+        'u-min-w-0',
+        `u-gap-${gap}`,
+        alignStart && 'u-content-start',
+        className,
+      )}
+      {...rest}
+    >
+      {children}
+    </div>
+  );
+}
+
+export interface ClusterProps extends HTMLAttributes<HTMLDivElement> {
+  gap?: SpacingToken;
+  align?: 'center' | 'start' | 'end';
+  children: ReactNode;
+}
+
+/** 自动换行胶囊 / 徽标 / 按钮簇 */
+export function Cluster({
+  gap = '2',
+  align = 'center',
+  className,
+  children,
+  ...rest
+}: ClusterProps) {
+  return (
+    <div
+      className={cx(
+        'u-flex',
+        'u-wrap',
+        alignClassMap[align],
+        `u-gap-${gap}`,
+        className,
+      )}
+      {...rest}
+    >
+      {children}
+    </div>
+  );
+}
+
+export type CalloutTone = 'neutral' | 'info' | 'ok' | 'warn' | 'danger';
+
+export interface CalloutProps extends Omit<HTMLAttributes<HTMLDivElement>, 'title'> {
+  tone?: CalloutTone;
+  icon?: ReactNode;
+  title?: ReactNode;
+  actions?: ReactNode;
+  children?: ReactNode;
+}
+
+/** 语义提示块（遵循 DESIGN.md：无 border-left 彩条与卡片嵌套） */
+export function Callout({
+  tone = 'info',
+  icon,
+  title,
+  actions,
+  className,
+  children,
+  role = 'note',
+  ...rest
+}: CalloutProps) {
+  return (
+    <div
+      role={role}
+      className={cx(
+        'kk-callout',
+        tone !== 'neutral' && `kk-callout-${tone}`,
+        className,
+      )}
+      {...rest}
+    >
+      <div className="kk-callout-main">
+        {icon ? (
+          <span className="kk-callout-icon" aria-hidden="true">
+            {icon}
+          </span>
+        ) : null}
+        <div className="kk-callout-body">
+          {title ? <strong className="kk-callout-title">{title}</strong> : null}
+          {children}
+        </div>
+      </div>
+      {actions ? <div className="kk-callout-actions">{actions}</div> : null}
+    </div>
+  );
+}
+
+export interface ProgressBarProps {
+  value: number;
+  tone?: 'accent' | 'ok' | 'warn' | 'danger';
+  minVisible?: boolean;
+  ariaLabel?: string;
+  className?: string;
+}
+
+/** 统一进度条（0~100） */
+export function ProgressBar({
+  value,
+  tone = 'accent',
+  minVisible = false,
+  ariaLabel,
+  className,
+}: ProgressBarProps) {
+  const clamped = Number.isFinite(value)
+    ? Math.max(0, Math.min(100, Math.round(value)))
+    : 0;
+  const displayPct = minVisible && clamped < 2 ? 2 : clamped;
+  return (
+    <div
+      className={cx('kk-progress', className)}
+      role="progressbar"
+      aria-label={ariaLabel}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={clamped}
+    >
+      <div
+        className={cx('kk-progress-bar', tone !== 'accent' && `is-${tone}`)}
+        style={{ width: `${displayPct}%` }}
+      />
+    </div>
+  );
+}
+
+export interface SearchInputProps
+  extends Omit<InputHTMLAttributes<HTMLInputElement>, 'onChange' | 'value' | 'size'> {
+  value: string;
+  onChange: (next: string) => void;
+  onClear?: () => void;
+  size?: 'sm' | 'md';
+  clearLabel?: string;
+  inputClassName?: string;
+}
+
+/** 带前置放大镜与一键清空按钮的紧凑搜索输入框 */
+export function SearchInput({
+  value,
+  onChange,
+  onClear,
+  size = 'md',
+  clearLabel = '清空搜索',
+  className,
+  inputClassName,
+  type = 'text',
+  ...rest
+}: SearchInputProps) {
+  return (
+    <div className={cx('kk-search-field', className)}>
+      <span className="kk-search-icon" aria-hidden="true">
+        <Search size={14} />
+      </span>
+      <input
+        type={type}
+        className={cx(
+          'input kk-search-input',
+          size === 'sm' && 'is-sm',
+          value && 'has-clear',
+          inputClassName,
+        )}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        {...rest}
+      />
+      {value ? (
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon btn-sm kk-search-clear"
+          aria-label={clearLabel}
+          onClick={() => {
+            if (onClear) onClear();
+            else onChange('');
+          }}
+        >
+          <X size={13} aria-hidden="true" />
+        </button>
+      ) : null}
     </div>
   );
 }

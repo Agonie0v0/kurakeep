@@ -78,7 +78,7 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
           </Button>
         }
       >
-        <div style={{ padding: '1rem 1.125rem', display: 'grid', gap: '0.75rem' }}>
+        <div className="kk-section-body u-grid u-gap-3">
           <ThemeCards controller={controller} />
           <div className="t-meta">主题会自动保存，所有页面即时生效。</div>
         </div>
@@ -173,7 +173,7 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
           label="玻璃透明度"
           align="start"
           control={
-            <div className="range-wrap" style={{ flex: '1 1 100%', maxWidth: '32rem' }}>
+            <div className="range-wrap u-ctl-xl">
               <div className="opt-row">
                 {isLiquid ? (
                   <Badge variant="brand">琉璃折射生效中</Badge>
@@ -219,6 +219,7 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
                   </Chip>
                 ))}
               </div>
+              <span className="t-meta">顶栏、登录框与浮层的玻璃通透度</span>
             </div>
           }
         />

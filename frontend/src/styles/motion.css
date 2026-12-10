@@ -1,4 +1,5 @@
-/* 视图切换、弹窗、Toast 与微动效定义（遵循 prefers-reduced-motion） */
+/* ==================== 6. motion.css：过渡、关键帧与 prefers-reduced-motion 无障碍降级 ====================
+   职责边界：统一管理视图进入、弹窗、抽屉、浮层、Toast 与骨架屏关键帧动效及无障碍降级策略。 */
 @keyframes view-enter {
   from {
     opacity: 0;
@@ -168,6 +169,37 @@
   50% {
     opacity: 0.6;
     transform: scale(0.86);
+  }
+}
+
+@keyframes kk-sheet-up {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes kk-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes kk-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }
 
