@@ -11,12 +11,14 @@ import {
 import { useToast } from '../../components/Toast';
 import {
   Button,
+  Callout,
   ConfirmDialog,
   EmptyState,
   Panel,
   ProgressBar,
   Skeleton,
   Stack,
+  TableWrap,
 } from '../../components/ui';
 import { api } from '../../lib/api';
 import { formatDuration, formatShortTime, phaseLabel } from '../../lib/format';
@@ -187,15 +189,13 @@ export function RunsRollbackTab({
         </div>
       </div>
 
-      <div className="notice-bar" role="note">
-        <span className="u-inline-flex u-items-center u-gap-2">
-          <AlertTriangle size={15} aria-hidden="true" />
-          <span>
-            <strong>有限可逆回滚说明：</strong>
-            回滚仅按审计流水逆序将本轮保留的文件移回原目录并恢复原名，<strong>不包含</strong>回收站中已清理垃圾文件的恢复，也不提供全库每日快照。
-          </span>
-        </span>
-      </div>
+      <Callout
+        tone="warn"
+        icon={<AlertTriangle size={15} aria-hidden="true" />}
+        title="有限可逆回滚说明"
+      >
+        回滚仅按审计流水逆序将本轮保留的文件移回原目录并恢复原名，不包含回收站中已清理垃圾文件的恢复，也不提供全库每日快照。
+      </Callout>
 
       <div className="split">
         <Panel title="执行批次列表" flush>
@@ -229,64 +229,102 @@ export function RunsRollbackTab({
               />
             </div>
           ) : (
-            <div className="list" data-testid="runs-list">
-              {runs.map((run) => {
-                const [stText, stTone] =
-                  RUN_STATUS_META[(run.status || '').toLowerCase()] ?? [
-                    run.status || '未知',
-                    'b-warn',
-                  ];
-                const isDry = run.mode === 'dry_run';
-                const isSel = selectedRun?.id === run.id;
-                const canRollback =
-                  !isDry &&
-                  run.status !== 'running' &&
-                  (run.jav_count > 0 || run.cn_count > 0 || run.ops_used > 0);
-                return (
-                  <div
-                    key={run.id}
-                    className={`row u-pointer${isSel ? ' sel' : ''}`}
-                    onClick={() => void loadActionsForRun(run)}
-                  >
-                    <div className="row-main">
-                      <div className="row-title u-wrap">
-                        <span className="badge mono">#{run.id}</span>
-                        <span className={`badge ${stTone}`}>{stText}</span>
-                        <span className="badge">{isDry ? '干跑' : '正式'}</span>
-                        <span className="t-meta mono">{formatShortTime(run.started_at)}</span>
-                      </div>
-                      <div className="t-meta mono tnum">
-                        日区 {run.jav_count} · 国产 {run.cn_count} · 跳过 {run.skipped_count} · 清理 {run.deleted_count} · ops {run.ops_used} ·{' '}
-                        {formatDuration(run.started_at, run.finished_at)}
-                      </div>
-                      {run.error_msg ? (
-                        <div className="t-meta u-danger">{run.error_msg}</div>
-                      ) : null}
-                    </div>
-                    <div className="row-act" onClick={(e) => e.stopPropagation()}>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => onOpenRunLogs(run.id)}
+            <TableWrap>
+              <table className="runs-table" data-testid="runs-list">
+                <thead>
+                  <tr>
+                    <th>批次</th>
+                    <th>模式与状态</th>
+                    <th>处理统计</th>
+                    <th className="u-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {runs.map((run) => {
+                    const [stText, stTone] =
+                      RUN_STATUS_META[(run.status || '').toLowerCase()] ?? [
+                        run.status || '未知',
+                        'b-warn',
+                      ];
+                    const isDry = run.mode === 'dry_run';
+                    const isSel = selectedRun?.id === run.id;
+                    const canRollback =
+                      !isDry &&
+                      run.status !== 'running' &&
+                      (run.jav_count > 0 || run.cn_count > 0 || run.ops_used > 0);
+                    return (
+                      <tr
+                        key={run.id}
+                        tabIndex={0}
+                        aria-selected={isSel}
+                        className={isSel ? 'is-selected' : undefined}
+                        onClick={() => void loadActionsForRun(run)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            void loadActionsForRun(run);
+                          }
+                        }}
                       >
-                        <FileText size={13} aria-hidden="true" />
-                        日志
-                      </Button>
-                      {canRollback ? (
-                        <Button
-                          size="sm"
-                          className="btn-danger"
-                          onClick={() => setRollbackTarget(run)}
-                        >
-                          <RotateCcw size={13} aria-hidden="true" />
-                          回滚保留文件
-                        </Button>
-                      ) : null}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                        <td>
+                          <div className="u-grid u-gap-1">
+                            <span className="badge mono u-self-start">#{run.id}</span>
+                            <span className="t-meta mono tnum">
+                              {formatShortTime(run.started_at)}
+                            </span>
+                          </div>
+                        </td>
+                        <td>
+                          <div className="u-flex u-wrap u-items-center u-gap-1">
+                            <span className="badge">{isDry ? '干跑' : '正式'}</span>
+                            <span className={`badge ${stTone}`}>{stText}</span>
+                          </div>
+                        </td>
+                        <td>
+                          <div className="u-grid u-gap-1">
+                            <div className="runs-stats-meta mono tnum">
+                              <span>日区 {run.jav_count}</span>
+                              <span>国产 {run.cn_count}</span>
+                              <span>跳过 {run.skipped_count}</span>
+                              <span>清理 {run.deleted_count}</span>
+                              <span>ops {run.ops_used}</span>
+                              <span>{formatDuration(run.started_at, run.finished_at)}</span>
+                            </div>
+                            {run.error_msg ? (
+                              <div className="t-meta u-danger u-break-word">
+                                {run.error_msg}
+                              </div>
+                            ) : null}
+                          </div>
+                        </td>
+                        <td className="u-right" onClick={(e) => e.stopPropagation()}>
+                          <div className="runs-actions-cell">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => onOpenRunLogs(run.id)}
+                            >
+                              <FileText size={13} aria-hidden="true" />
+                              日志
+                            </Button>
+                            {canRollback ? (
+                              <Button
+                                size="sm"
+                                className="btn-danger"
+                                onClick={() => setRollbackTarget(run)}
+                              >
+                                <RotateCcw size={13} aria-hidden="true" />
+                                回滚
+                              </Button>
+                            ) : null}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </TableWrap>
           )}
         </Panel>
 

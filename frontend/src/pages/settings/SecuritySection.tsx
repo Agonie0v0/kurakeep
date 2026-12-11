@@ -101,10 +101,9 @@ export function SecuritySection({
   const hasDefaultWarn = Boolean(defaultCredentials || defaultPassword);
 
   return (
-    <form onSubmit={(e) => void handleSubmit(e)} className="stack-sm">
+    <form onSubmit={(e) => void handleSubmit(e)} className="settings-security-form">
       <Block
         title="控制台账号与安全"
-        hint="支持单独修改用户名、单独修改密码或同时更新"
         actions={
           <>
             <Badge variant="brand">当前账号：{currentUsername}</Badge>
@@ -167,14 +166,14 @@ export function SecuritySection({
             />
           </Field>
         </div>
-
-        <div>
-          <Button type="submit" variant="primary" loading={saving}>
-            <CheckCircle2 size={14} aria-hidden="true" />
-            保存账号与安全设置
-          </Button>
-        </div>
       </Block>
+
+      <div className="settings-security-foot">
+        <Button type="submit" variant="primary" loading={saving}>
+          <CheckCircle2 size={14} aria-hidden="true" />
+          保存账号与安全设置
+        </Button>
+      </div>
     </form>
   );
 }
