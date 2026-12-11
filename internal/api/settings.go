@@ -185,6 +185,7 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.invalidateOfflineCache()
 	s.engine.NotifyConfigChanged()
 	writeJSON(w, http.StatusOK, toAPIPublicConfig(cfg))
 }
@@ -541,18 +542,14 @@ func (s *Server) handleExportConfig(w http.ResponseWriter, r *http.Request) {
 	case "all":
 		filename = "kurakeep-config.json"
 		includeSecrets := strings.EqualFold(q.Get("include_secrets"), "true") || q.Get("include_secrets") == "1"
-		exportCfg := cfg
-		exportCfg.Words = ensureNonNilWords(exportCfg.Words)
-		if !includeSecrets {
-			exportCfg.Cd2Token = ""
-			exportCfg.Cookies115 = ""
-			exportCfg.MetaTube.Token = ""
-			exportCfg.Ai.APIKey = ""
-			exportCfg.Notify.TelegramBotToken = ""
-			exportCfg.Notify.BarkKey = ""
-			exportCfg.Notify.WebhookSecret = ""
-			exportCfg.Emby.APIKey = ""
+		var exportCfg config.AppConfig
+		if includeSecrets {
+			exportCfg = cfg.Clone()
+		} else {
+			exportCfg = cfg.RedactedCopy()
 		}
+		exportCfg.Categories = exportCfg.EffectiveCategories()
+		exportCfg.Words = ensureNonNilWords(exportCfg.Words)
 		payload = exportCfg
 	default:
 		writeError(w, http.StatusBadRequest, "无效的导出范围 scope，可选 all 或 words")
@@ -648,6 +645,9 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 			if strings.TrimSpace(fullIncoming.MetaTube.Token) == "" {
 				fullIncoming.MetaTube.Token = curCfg.MetaTube.Token
 			}
+			if strings.TrimSpace(fullIncoming.TPDB.APIKey) == "" {
+				fullIncoming.TPDB.APIKey = curCfg.TPDB.APIKey
+			}
 			if strings.TrimSpace(fullIncoming.Ai.APIKey) == "" {
 				fullIncoming.Ai.APIKey = curCfg.Ai.APIKey
 			}
@@ -663,12 +663,14 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 			if strings.TrimSpace(fullIncoming.Emby.APIKey) == "" {
 				fullIncoming.Emby.APIKey = curCfg.Emby.APIKey
 			}
+			fullIncoming.Normalize()
 			savedCfg = fullIncoming
 		}
 
 		if err := s.db.SaveConfig(r.Context(), savedCfg); err != nil {
 			return err
 		}
+		s.invalidateOfflineCache()
 		s.engine.NotifyConfigChanged()
 		return nil
 	})

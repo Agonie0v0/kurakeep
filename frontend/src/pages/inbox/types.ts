@@ -9,15 +9,15 @@ import type {
 
 export type InboxTab = 'browse' | 'queue';
 export type InboxSubRoute = InboxTabId;
-export type RouteFilter = 'all' | 'mixed' | 'jav' | 'cn';
-export type TypeFilter = 'all' | 'jav' | 'cn';
+export type RouteFilter = string;
+export type TypeFilter = string;
 export type QueueStatusFilter = 'pending' | 'approved' | 'dismissed' | 'all';
 export type SuffixValue = '' | '-U' | '-C' | '-UC';
 
 export interface DraftEdit {
   number: string;
   title: string;
-  type: 'jav' | 'cn';
+  type: string;
   suffix?: SuffixValue;
 }
 
@@ -111,11 +111,14 @@ export function getDraftForReview(
 ): DraftEdit {
   const existing = drafts[item.id];
   if (existing) return existing;
-  const rawType = (item.manual_type || item.detected_type || 'jav').toLowerCase();
-  const type: 'jav' | 'cn' = rawType === 'cn' ? 'cn' : 'jav';
+  const rawType = (item.manual_type || item.detected_type || '').trim().toLowerCase();
+  const type = rawType;
   return {
     number: (item.manual_number || item.detected_number || '').trim(),
-    title: type === 'cn' ? defaultCnTitleFromReview(item) : (item.manual_title || '').trim(),
+    title:
+      type === 'jav' || type === ''
+        ? (item.manual_title || '').trim()
+        : (item.manual_title || '').trim() || defaultCnTitleFromReview(item),
     type,
     suffix: normalizeSuffixChip(item.jav_suffix),
   };

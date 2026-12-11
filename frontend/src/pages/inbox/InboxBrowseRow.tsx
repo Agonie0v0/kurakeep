@@ -1,7 +1,8 @@
 import { Fragment } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Badge, Button, InlineRow, Skeleton } from '../../components/ui';
-import { formatBytes, normalizeReviewItem, routeHintLabel } from '../../lib/format';
+import { formatRouteLabel, useCategories } from '../../lib/categories';
+import { formatBytes, normalizeReviewItem } from '../../lib/format';
 import type { InboxEntry } from '../../types/api';
 import { compactSuffixBadge } from './InboxPreviewPanel';
 import { TypeBadge } from './shared';
@@ -26,10 +27,10 @@ export interface InboxBrowseRowProps {
   onRestoreOne: (entry: InboxEntry) => void;
 }
 
-/** 收件箱条目的实际类型：已有刮削结果以结果为准，否则取文件名推断 */
-export function entryMediaType(entry: InboxEntry): 'jav' | 'cn' {
+/** 收件箱条目的实际类型：已有刮削结果以结果为准，否则取文件名推断（保留空字符串以兼容待分类条目） */
+export function entryMediaType(entry: InboxEntry): string {
   if (entry.review) return normalizeReviewItem(entry.review).effectiveType;
-  return entry.guess_type === 'cn' ? 'cn' : 'jav';
+  return (entry.guess_type || '').trim().toLowerCase();
 }
 
 export function InboxBrowseRow({
@@ -50,13 +51,19 @@ export function InboxBrowseRow({
   onDismissOne,
   onRestoreOne,
 }: InboxBrowseRowProps) {
+  const { categories, getMeta } = useCategories();
   const hasPending = Boolean(entry.review && entry.review_status === 'pending');
   const isDismissed = entry.review_status === 'dismissed';
   const isRowBusy = Boolean(rowBusy) || batchBusy;
   const type = entryMediaType(entry);
+  const catMeta = getMeta(type);
+  const isMetatube = catMeta.pipeline === 'scrape' && catMeta.scraper === 'metatube';
   const norm = entry.review ? normalizeReviewItem(entry.review) : null;
   const number = (norm?.effectiveNumber || entry.guess_number || '').trim();
-  const suffix = compactSuffixBadge(entry.review?.jav_suffix || entry.guess_suffix);
+  const showNumber = (catMeta.pipeline === 'scrape' || type === '') && Boolean(number);
+  const suffix = isMetatube
+    ? compactSuffixBadge(entry.review?.jav_suffix || entry.guess_suffix)
+    : null;
   const why = entry.settling
     ? '静置中，稍后再整理'
     : isDismissed
@@ -64,7 +71,7 @@ export function InboxBrowseRow({
       : entry.review?.reason ||
         (hasPending ? '待入库' : entry.review_status === 'approved' ? '已批准' : '未预览');
   const sub = [
-    routeHintLabel(entry.route_hint),
+    formatRouteLabel(categories, entry.route_hint),
     !entry.is_dir && entry.size > 0 ? formatBytes(entry.size) : entry.is_dir ? '文件夹' : '',
     why,
   ]
@@ -103,9 +110,7 @@ export function InboxBrowseRow({
           <div className="row-main u-flex-1">
             <div className="row-title">
               <TypeBadge type={type} />
-              {type === 'jav' && number ? (
-                <span className="badge mono">{number}</span>
-              ) : null}
+              {showNumber ? <span className="badge mono">{number}</span> : null}
               {suffix ? (
                 <Badge variant={suffix.variant} className="mono">
                   <span title={suffix.title}>{suffix.text}</span>

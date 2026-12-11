@@ -1,14 +1,35 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { artIndexFor, Badge } from '../../components/ui';
-import { buildMetaTubeImageUrl } from '../../lib/api';
+import { artIndexFor } from '../../components/ui';
+import { resolveScrapeImageUrl } from '../../lib/api';
+import { useCategories } from '../../lib/categories';
 
-/** 日区 / 国产 类型徽标（对应原型 .b-jav / .b-cn） */
-export function TypeBadge({ type }: { type: string }) {
-  const isJav = type === 'jav';
+/** 动态媒体分类徽标（使用分类色板 Token） */
+export function TypeBadge({ type, labelOverride }: { type: string; labelOverride?: string }) {
+  const { getMeta } = useCategories();
+  const meta = getMeta(type);
+  const label = labelOverride ?? meta.name;
   return (
-    <Badge variant="neutral" className={isJav ? 'b-jav' : 'b-cn'}>
-      {isJav ? '日区' : '国产'}
-    </Badge>
+    <span
+      className="badge"
+      style={{
+        background: meta.colorMeta.bg,
+        borderColor: meta.colorMeta.border,
+        color: meta.colorMeta.text,
+      }}
+    >
+      <span
+        style={{
+          display: 'inline-block',
+          width: 6,
+          height: 6,
+          borderRadius: '999px',
+          background: meta.colorMeta.dot,
+          flexShrink: 0,
+        }}
+        aria-hidden="true"
+      />
+      {label}
+    </span>
   );
 }
 
@@ -45,7 +66,16 @@ export function CoverArt({
   alt = '封面',
   className,
 }: CoverArtProps) {
-  const url = src ?? buildMetaTubeImageUrl(provider, movieId, kind);
+  const resolvedUrl =
+    src && (src.startsWith('/') || src.startsWith('data:') || src.startsWith('blob:'))
+      ? src
+      : resolveScrapeImageUrl({
+          provider,
+          movieId,
+          imageUrl: src,
+          kind,
+        });
+  const url = resolvedUrl;
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     setFailed(false);

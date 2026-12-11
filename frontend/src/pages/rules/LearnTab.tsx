@@ -108,7 +108,7 @@ export function LearnTab({ onCountChange }: LearnTabProps) {
               compact
               icon={<Sparkles size={20} />}
               title={status === 'pending' ? '暂无待审核的学习建议' : '暂无相关记录'}
-              description="在「待确认队列」修改国产标题并批准入库时，被重复删减的推广片段会自动汇总到这里供您一键采纳。"
+              description="在「待确认队列」修改标题并批准入库时，被重复删减的推广片段会自动汇总到这里供您一键采纳。"
             />
           </div>
         ) : (

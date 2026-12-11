@@ -203,8 +203,11 @@ func (s *Server) buildRouter() chi.Router {
 
 			priv.Post("/test/storage", s.handleTestStorage)
 			priv.Post("/test/metatube", s.handleTestMetaTube)
+			priv.Post("/test/tpdb", s.handleTestTPDB)
 			priv.Get("/dirs", s.handleListDirs)
 			priv.Get("/metatube/image", s.handleMetaTubeImage)
+			priv.Get("/tpdb/image", s.handleTPDBImage)
+			priv.Get("/categories/presets", s.handleCategoryPresets)
 
 			priv.Get("/library/summary", s.handleLibrarySummary)
 

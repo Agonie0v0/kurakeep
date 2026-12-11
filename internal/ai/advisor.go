@@ -311,6 +311,75 @@ func (a *Advisor) GuessJavNumber(ctx context.Context, names []string) (string, e
 	return strings.ToUpper(num), nil
 }
 
+// CategoryOption describes an enabled category candidate for AI classification fallback.
+type CategoryOption struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Hint string `json:"hint,omitempty"`
+}
+
+// ClassifyCategory asks the AI to select the best matching category ID from enabled candidates,
+// or decline when filenames do not match any category confidently.
+func (a *Advisor) ClassifyCategory(ctx context.Context, names []string, categories []CategoryOption) (string, error) {
+	if !a.Enabled() {
+		return "", ErrDisabled
+	}
+	if len(names) == 0 {
+		return "", errors.New("ai: empty filenames")
+	}
+
+	allowed := make(map[string]string, len(categories))
+	cleanedCats := make([]CategoryOption, 0, len(categories))
+	for _, cat := range categories {
+		id := strings.TrimSpace(cat.ID)
+		if id == "" {
+			continue
+		}
+		key := strings.ToLower(id)
+		if _, dup := allowed[key]; dup {
+			continue
+		}
+		allowed[key] = id
+		cleanedCats = append(cleanedCats, CategoryOption{
+			ID:   id,
+			Name: strings.TrimSpace(cat.Name),
+			Hint: strings.TrimSpace(cat.Hint),
+		})
+	}
+	if len(cleanedCats) == 0 {
+		return "", errors.New("ai: empty categories")
+	}
+
+	namesJSON, err := json.Marshal(names)
+	if err != nil {
+		return "", err
+	}
+	catsJSON, err := json.Marshal(cleanedCats)
+	if err != nil {
+		return "", err
+	}
+
+	prompt := fmt.Sprintf(
+		"下面是媒体资源的文件名列表与当前启用的分类列表。请根据文件名特征判断它最归属哪一个分类，只输出 JSON：{\"ok\": true, \"category_id\": \"分类id\"}；如果无法判断或均不符合，只输出 {\"ok\": false}。\n文件名：%s\n可选分类：%s",
+		string(namesJSON),
+		string(catsJSON),
+	)
+
+	var out struct {
+		CategoryID string `json:"category_id"`
+	}
+	if err := a.chatJSON(ctx, prompt, &out); err != nil {
+		return "", err
+	}
+
+	matchedID, ok := allowed[strings.ToLower(strings.TrimSpace(out.CategoryID))]
+	if !ok {
+		a.failures.Add(1)
+		return "", fmt.Errorf("ai returned invalid category_id %q", out.CategoryID)
+	}
+	return matchedID, nil
+}
+
 func containsDigit(s string) bool {
 	for _, r := range s {
 		if unicode.IsDigit(r) {

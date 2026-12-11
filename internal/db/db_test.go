@@ -1462,3 +1462,94 @@ func TestReplaceFromFileRejectsCorruptedAndRestoresSafely(t *testing.T) {
 		t.Fatalf("v1 table usable after legacy restore failed: %v", err)
 	}
 }
+
+func TestDashboardAndLibrarySummaryDynamicCategories(t *testing.T) {
+	database := openTestDB(t)
+	ctx := context.Background()
+
+	// Empty DB still returns non-nil ByCategory maps.
+	emptyStats, err := database.GetDashboardStats(ctx)
+	if err != nil {
+		t.Fatalf("GetDashboardStats(empty) error = %v", err)
+	}
+	if emptyStats.Totals.ByCategory == nil || len(emptyStats.Totals.ByCategory) != 0 {
+		t.Fatalf("expected non-nil empty Totals.ByCategory, got %#v", emptyStats.Totals.ByCategory)
+	}
+	for i, d := range emptyStats.Daily14d {
+		if d.ByCategory == nil || len(d.ByCategory) != 0 {
+			t.Fatalf("Daily14d[%d].ByCategory nil or non-empty: %#v", i, d.ByCategory)
+		}
+	}
+
+	emptySum, err := database.GetLibrarySummary(ctx)
+	if err != nil {
+		t.Fatalf("GetLibrarySummary(empty) error = %v", err)
+	}
+	if emptySum.Totals.ByCategory == nil || len(emptySum.Totals.ByCategory) != 0 {
+		t.Fatalf("expected non-nil empty LibrarySummary.Totals.ByCategory, got %#v", emptySum.Totals.ByCategory)
+	}
+
+	now := time.Now().In(time.Local)
+	todayNoon := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.Local).Unix()
+	seed := []*HistoryItem{
+		{Ts: todayNoon, MediaType: "jav", Action: "ingested", OriginalName: "SSIS-001.mp4"},
+		{Ts: todayNoon + 1, MediaType: "cn", Action: "ingested", OriginalName: "cn.mp4"},
+		{Ts: todayNoon + 2, MediaType: "western", Action: "ingested", OriginalName: "Brazzers.mp4"},
+		{Ts: todayNoon + 3, MediaType: "western", Action: "ingested", OriginalName: "Vixen.mp4"},
+		{Ts: todayNoon + 4, MediaType: "kr", Action: "ingested", OriginalName: "BJ.mp4"},
+		{Ts: todayNoon + 5, MediaType: "anime", Action: "ingested", OriginalName: "ova.mp4"},
+		{Ts: todayNoon + 6, MediaType: "custom-doc", Action: "ingested", OriginalName: "doc.mp4"},
+		{Ts: todayNoon + 7, DryRun: true, MediaType: "western", Action: "ingested", OriginalName: "dry.mp4"},
+	}
+	for _, it := range seed {
+		if err := database.InsertHistory(ctx, it); err != nil {
+			t.Fatalf("InsertHistory(%s) error = %v", it.OriginalName, err)
+		}
+	}
+
+	stats, err := database.GetDashboardStats(ctx)
+	if err != nil {
+		t.Fatalf("GetDashboardStats error = %v", err)
+	}
+	if stats.Totals.TotalIngested != 7 || stats.Totals.JavIngested != 1 || stats.Totals.CnIngested != 1 {
+		t.Fatalf("unexpected Totals: %+v", stats.Totals)
+	}
+	wantCats := map[string]int{
+		"jav":        1,
+		"cn":         1,
+		"western":    2,
+		"kr":         1,
+		"anime":      1,
+		"custom-doc": 1,
+	}
+	for k, want := range wantCats {
+		if stats.Totals.ByCategory[k] != want {
+			t.Fatalf("Totals.ByCategory[%q] = %d, want %d (all=%+v)", k, stats.Totals.ByCategory[k], want, stats.Totals.ByCategory)
+		}
+	}
+
+	todayStr := time.Unix(todayNoon, 0).In(time.Local).Format("2006-01-02")
+	var foundToday *DailyStat
+	for i := range stats.Daily14d {
+		if stats.Daily14d[i].Date == todayStr {
+			foundToday = &stats.Daily14d[i]
+			break
+		}
+	}
+	if foundToday == nil {
+		t.Fatalf("missing today %s in Daily14d", todayStr)
+	}
+	if foundToday.Jav != 1 || foundToday.Cn != 1 || foundToday.ByCategory["western"] != 2 || foundToday.ByCategory["kr"] != 1 || foundToday.ByCategory["anime"] != 1 || foundToday.ByCategory["custom-doc"] != 1 {
+		t.Fatalf("unexpected today DailyStat: %+v", *foundToday)
+	}
+
+	sum, err := database.GetLibrarySummary(ctx)
+	if err != nil {
+		t.Fatalf("GetLibrarySummary error = %v", err)
+	}
+	for k, want := range wantCats {
+		if sum.Totals.ByCategory[k] != want {
+			t.Fatalf("LibrarySummary.Totals.ByCategory[%q] = %d, want %d", k, sum.Totals.ByCategory[k], want)
+		}
+	}
+}

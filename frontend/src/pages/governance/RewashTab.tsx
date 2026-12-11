@@ -12,6 +12,7 @@ import {
   TableWrap,
 } from '../../components/ui';
 import { api } from '../../lib/api';
+import { useCategories } from '../../lib/categories';
 import type {
   PublicAppConfig,
   RewashExecuteResponse,
@@ -25,6 +26,7 @@ const isActionableRewash = (item: RewashPreviewItem) =>
 
 export function RewashTab() {
   const toast = useToast();
+  const { categories } = useCategories();
   const [config, setConfig] = useState<PublicAppConfig | null>(null);
   const [dirRef, setDirRef] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -40,7 +42,14 @@ export function RewashTab() {
       .getConfig()
       .then((cfg) => {
         setConfig(cfg);
-        setDirRef((prev) => prev || cfg.cn_library || cfg.jav_library || '');
+        const firstConfigured =
+          cfg.categories?.find((c) => c.enabled && c.pipeline !== 'scrape' && c.library_dir)
+            ?.library_dir ||
+          cfg.categories?.find((c) => c.enabled && c.library_dir)?.library_dir ||
+          cfg.cn_library ||
+          cfg.jav_library ||
+          '';
+        setDirRef((prev) => prev || firstConfigured);
       })
       .catch(() => {});
   }, []);
@@ -141,19 +150,34 @@ export function RewashTab() {
             className="input mono u-flex-wrap-item"
             value={dirRef}
             onChange={(e) => setDirRef(e.target.value)}
-            placeholder="留空默认扫描国产媒体库，或填写目录路径 / ID"
+            placeholder="留空默认扫描首条已启用的媒体库，或填写目录路径 / ID"
             aria-label="目标目录"
           />
-          {config?.cn_library ? (
-            <Button size="sm" onClick={() => setDirRef(config.cn_library)}>
-              国产库
-            </Button>
-          ) : null}
-          {config?.jav_library ? (
-            <Button size="sm" onClick={() => setDirRef(config.jav_library)}>
-              日区库
-            </Button>
-          ) : null}
+          {(() => {
+            const cfgCats = config?.categories ?? [];
+            const quickLibs =
+              cfgCats.length > 0
+                ? cfgCats
+                    .filter((c) => Boolean(c.library_dir))
+                    .map((c) => ({
+                      key: c.id,
+                      label: `${c.name}库`,
+                      dir: c.library_dir,
+                    }))
+                : [
+                    config?.cn_library
+                      ? { key: 'cn', label: `${categories.find((c) => c.id === 'cn')?.name || '国产'}库`, dir: config.cn_library }
+                      : null,
+                    config?.jav_library
+                      ? { key: 'jav', label: `${categories.find((c) => c.id === 'jav')?.name || '日区'}库`, dir: config.jav_library }
+                      : null,
+                  ].filter((x): x is { key: string; label: string; dir: string } => Boolean(x));
+            return quickLibs.map((lib) => (
+              <Button key={lib.key} size="sm" onClick={() => setDirRef(lib.dir)}>
+                {lib.label}
+              </Button>
+            ));
+          })()}
           {config ? (
             <Button size="sm" onClick={() => setPickerOpen(true)}>
               <FolderOpen size={14} aria-hidden="true" />

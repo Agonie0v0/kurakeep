@@ -99,7 +99,7 @@ export function safeParseJsonArray<T = string>(
 }
 
 export interface NormalizedReviewData {
-  effectiveType: 'jav' | 'cn';
+  effectiveType: string;
   effectiveNumber: string;
   files: Array<{ name: string; size?: number; is_dir?: boolean }>;
   previewFiles: string[];
@@ -112,8 +112,9 @@ export interface NormalizedReviewData {
 }
 
 export function normalizeReviewItem(item: ReviewItem): NormalizedReviewData {
-  const rawType = (item.manual_type || item.detected_type || 'jav').toLowerCase();
-  const effectiveType: 'jav' | 'cn' = rawType === 'cn' ? 'cn' : 'jav';
+  const effectiveType = (item.manual_type || item.detected_type || '')
+    .trim()
+    .toLowerCase();
   const effectiveNumber = (item.manual_number || item.detected_number || '').trim();
 
   const rawFiles = item.files ?? safeParseJsonArray(item.files_json);

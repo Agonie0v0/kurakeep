@@ -3,14 +3,19 @@ import { FolderOpen, TestTube2 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, InlineRow, Segmented } from '../../components/ui';
 import { api } from '../../lib/api';
+import { DEFAULT_CATEGORIES, cloneCategories } from '../../lib/categories';
 import type {
   BackendType,
+  CategoryConfig,
   NavPage,
   PublicAppConfig,
   StorageTestResponse,
   SystemStatus,
 } from '../../types/api';
+import { CategorySection, type PickDirHandler } from './CategorySection';
 import { Block, Divider, Field, ResultNote, TextArea, TextInput } from './fields';
+
+export type { PickDirHandler };
 
 export type RouteFieldKey =
   | 'mixed_inbox'
@@ -19,29 +24,41 @@ export type RouteFieldKey =
   | 'jav_library'
   | 'cn_library';
 
-const INBOX_ROUTE_FIELDS: ReadonlyArray<{
-  key: RouteFieldKey;
-  label: string;
-  placeholder: string;
-}> = [
-  { key: 'mixed_inbox', label: '混合收件箱', placeholder: '/downloads/mixed' },
-  { key: 'jav_inbox', label: '日区收件箱', placeholder: '/downloads/jav' },
-  { key: 'cn_inbox', label: '国产收件箱', placeholder: '/downloads/cn' },
-];
-
-const LIBRARY_ROUTE_FIELDS: ReadonlyArray<{
-  key: RouteFieldKey;
-  label: string;
-  placeholder: string;
-}> = [
-  { key: 'jav_library', label: '日区媒体库', placeholder: '/media/jav' },
-  { key: 'cn_library', label: '国产媒体库', placeholder: '/media/cn' },
-];
-
 const BACKEND_OPTIONS = [
   { value: 'cd2', label: 'CloudDrive2' },
   { value: '115', label: '115 网盘' },
 ] as const satisfies readonly { value: BackendType; label: string }[];
+
+export function resolveFallbackCategories(cfg: PublicAppConfig): CategoryConfig[] {
+  if (Array.isArray(cfg.categories) && cfg.categories.length > 0) {
+    return cfg.categories;
+  }
+  return cloneCategories(DEFAULT_CATEGORIES).map((cat) => {
+    if (cat.id === 'jav') {
+      return { ...cat, inbox_dir: cfg.jav_inbox, library_dir: cfg.jav_library };
+    }
+    if (cat.id === 'cn') {
+      return { ...cat, inbox_dir: cfg.cn_inbox, library_dir: cfg.cn_library };
+    }
+    return cat;
+  });
+}
+
+export function applyCategoriesSync(
+  cfg: PublicAppConfig,
+  nextCategories: CategoryConfig[],
+): PublicAppConfig {
+  const javCat = nextCategories.find((c) => c.id === 'jav');
+  const cnCat = nextCategories.find((c) => c.id === 'cn');
+  return {
+    ...cfg,
+    categories: nextCategories,
+    jav_inbox: javCat ? javCat.inbox_dir : '',
+    jav_library: javCat ? javCat.library_dir : '',
+    cn_inbox: cnCat ? cnCat.inbox_dir : '',
+    cn_library: cnCat ? cnCat.library_dir : '',
+  };
+}
 
 export interface StorageSectionProps {
   config: PublicAppConfig;
@@ -51,7 +68,7 @@ export interface StorageSectionProps {
   onChange: (next: PublicAppConfig) => void;
   onCd2TokenChange: (val: string) => void;
   onCookies115Change: (val: string) => void;
-  onPickDir: (key: RouteFieldKey, label: string) => void;
+  onPickDir: PickDirHandler;
   onNavigate?: (page: NavPage, subTab?: string) => void;
 }
 
@@ -92,40 +109,7 @@ export function StorageSection({
     }
   };
 
-  const renderRouteField = (
-    field: {
-      key: RouteFieldKey;
-      label: string;
-      placeholder: string;
-    },
-    spanFull = false,
-  ) => {
-    const content = (
-      <Field key={field.key} label={field.label} htmlFor={`cfg-route-${field.key}`}>
-        <InlineRow gap="2">
-          <TextInput
-            id={`cfg-route-${field.key}`}
-            type="text"
-            mono
-            value={config[field.key]}
-            onChange={(e) => onChange({ ...config, [field.key]: e.target.value })}
-            placeholder={field.placeholder}
-          />
-          <Button size="sm" onClick={() => onPickDir(field.key, field.label)}>
-            <FolderOpen size={14} aria-hidden="true" />
-            浏览
-          </Button>
-        </InlineRow>
-      </Field>
-    );
-    return spanFull ? (
-      <div key={field.key} className="field-span-2">
-        {content}
-      </div>
-    ) : (
-      content
-    );
-  };
+  const effectiveCategories = resolveFallbackCategories(config);
 
   return (
     <>
@@ -249,12 +233,49 @@ export function StorageSection({
 
       <Block title="目录路由">
         <div className="field-grid">
-          {INBOX_ROUTE_FIELDS.map((field) =>
-            renderRouteField(field, field.key === 'mixed_inbox'),
-          )}
-          {LIBRARY_ROUTE_FIELDS.map((field) => renderRouteField(field))}
+          <div className="field-span-2">
+            <Field
+              label="混合收件箱"
+              htmlFor="cfg-route-mixed_inbox"
+              hint="未分类文件统一入口，将按下方分类识别规则自动分流"
+            >
+              <InlineRow gap="2">
+                <TextInput
+                  id="cfg-route-mixed_inbox"
+                  type="text"
+                  mono
+                  value={config.mixed_inbox}
+                  onChange={(e) =>
+                    onChange({ ...config, mixed_inbox: e.target.value })
+                  }
+                  placeholder="/downloads/mixed"
+                />
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    onPickDir('mixed_inbox', '混合收件箱', {
+                      initialRef: config.mixed_inbox,
+                      onSelected: (ref) =>
+                        onChange({ ...config, mixed_inbox: ref }),
+                    })
+                  }
+                >
+                  <FolderOpen size={14} aria-hidden="true" />
+                  浏览
+                </Button>
+              </InlineRow>
+            </Field>
+          </div>
         </div>
       </Block>
+
+      <Divider />
+
+      <CategorySection
+        categories={effectiveCategories}
+        onChange={(nextCats) => onChange(applyCategoriesSync(config, nextCats))}
+        onPickDir={onPickDir}
+      />
     </>
   );
 }

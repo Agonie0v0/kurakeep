@@ -36,6 +36,9 @@ func TestAdvisorDisabledAndConfig(t *testing.T) {
 	if num, err := adv.GuessJavNumber(context.Background(), []string{"a.mp4"}); !errors.Is(err, ErrDisabled) || num != "" {
 		t.Fatalf("GuessJavNumber disabled = (%q, %v), want (\"\", ErrDisabled)", num, err)
 	}
+	if cat, err := adv.ClassifyCategory(context.Background(), []string{"a.mp4"}, []CategoryOption{{ID: "western", Name: "欧美"}}); !errors.Is(err, ErrDisabled) || cat != "" {
+		t.Fatalf("ClassifyCategory disabled = (%q, %v), want (\"\", ErrDisabled)", cat, err)
+	}
 	if adv.Calls() != 0 || adv.Failures() != 0 {
 		t.Fatalf("disabled advisor should not increment counters: calls=%d failures=%d", adv.Calls(), adv.Failures())
 	}
@@ -204,5 +207,53 @@ func TestAdvisorConcurrentCounters(t *testing.T) {
 
 	if adv.Calls() != 16 || adv.Failures() != 0 {
 		t.Errorf("concurrent counters = (calls=%d, failures=%d), want (16, 0)", adv.Calls(), adv.Failures())
+	}
+}
+
+func TestAdvisorClassifyCategory(t *testing.T) {
+	mode := "valid"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var content string
+		switch mode {
+		case "valid":
+			content = `{"ok": true, "category_id": "WESTERN"}`
+		case "unknown":
+			content = `{"ok": true, "category_id": "non_existent"}`
+		case "declined":
+			content = `{"ok": false}`
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]string{"content": content}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	adv := NewAdvisor(srv.URL, "k", "m", 5*time.Second)
+	cats := []CategoryOption{
+		{ID: "jav", Name: "日区", Hint: "日本番号"},
+		{ID: "western", Name: "欧美", Hint: "欧美厂商"},
+		{ID: "cn", Name: "国产", Hint: "中文自拍"},
+	}
+
+	got, err := adv.ClassifyCategory(context.Background(), []string{"Brazzers.24.01.01.Sample.mp4"}, cats)
+	if err != nil || got != "western" {
+		t.Fatalf("ClassifyCategory(valid) = (%q, %v), want (\"western\", nil)", got, err)
+	}
+
+	mode = "unknown"
+	if got, err := adv.ClassifyCategory(context.Background(), []string{"x.mp4"}, cats); err == nil || got != "" {
+		t.Fatalf("ClassifyCategory(unknown) = (%q, %v), want error", got, err)
+	}
+
+	mode = "declined"
+	if got, err := adv.ClassifyCategory(context.Background(), []string{"x.mp4"}, cats); err == nil || got != "" {
+		t.Fatalf("ClassifyCategory(declined) = (%q, %v), want error", got, err)
+	}
+
+	if adv.Calls() != 3 || adv.Failures() != 2 {
+		t.Fatalf("counters = (calls=%d, failures=%d), want (3, 2)", adv.Calls(), adv.Failures())
 	}
 }

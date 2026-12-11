@@ -108,8 +108,8 @@ func (e *Engine) ScanDuplicates(ctx context.Context) (int, error) {
 	for _, row := range rows {
 		fp := strings.TrimSpace(row.Fingerprint)
 		if fp == "" {
-			if row.MediaType == mediaTypeJAV && strings.TrimSpace(row.JavNumber) != "" {
-				fp = "jav:" + strings.ToUpper(strings.TrimSpace(row.JavNumber))
+			if num := strings.ToUpper(strings.TrimSpace(row.JavNumber)); num != "" && (row.MediaType == mediaTypeJAV || (row.JavProvider != "" && row.MediaType != "")) {
+				fp = strings.ToLower(strings.TrimSpace(row.MediaType)) + ":" + num
 			} else {
 				title := strings.TrimSpace(row.JavTitle)
 				if title == "" {
@@ -733,7 +733,11 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 		libRoots := e.resolveReservedDirs(ctx, client, cfg)
 
 		fallbackInboxID := ""
-		for _, ref := range []string{cfg.MixedInbox, cfg.CnInbox, cfg.JavInbox} {
+		fallbackRefs := []string{cfg.MixedInbox, cfg.CnInbox, cfg.JavInbox}
+		for _, cat := range cfg.EnabledCategories() {
+			fallbackRefs = append(fallbackRefs, cat.InboxDir)
+		}
+		for _, ref := range fallbackRefs {
 			if strings.TrimSpace(ref) == "" {
 				continue
 			}
@@ -900,9 +904,13 @@ func removeLocalStrmForHistory(cfg config.AppConfig, rec db.HistoryItem) {
 	if root == "" {
 		return
 	}
-	lib := cfg.CnLibrary
-	if rec.MediaType == mediaTypeJAV {
-		lib = cfg.JavLibrary
+	lib := strings.TrimSpace(cfg.CategoryLibraryDir(rec.MediaType))
+	if lib == "" {
+		if rec.MediaType == mediaTypeJAV {
+			lib = cfg.JavLibrary
+		} else {
+			lib = cfg.CnLibrary
+		}
 	}
 	relDir := relPathUnderLib(rec.TargetDir, lib)
 	if relDir == "" {

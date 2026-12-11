@@ -21,6 +21,56 @@ func downloadOptsFromConfig(cfg config.AppConfig) storage.DownloadOptions {
 	}
 }
 
+func categoryCoverSetting(cfg config.AppConfig, mediaType string, isNFO bool) bool {
+	norm := strings.ToLower(strings.TrimSpace(mediaType))
+	cat, ok := cfg.CategoryByID(norm)
+	if !ok {
+		if norm == mediaTypeCN {
+			if isNFO {
+				return cfg.Cover.GenerateNfo
+			}
+			return cfg.Cover.Enabled
+		}
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(cat.Pipeline)) {
+	case config.PipelineScrape:
+		return false
+	case config.PipelineArchive:
+		if isNFO {
+			return cat.NfoEnabled != nil && *cat.NfoEnabled
+		}
+		return cat.CoverEnabled != nil && *cat.CoverEnabled
+	default:
+		if isNFO {
+			if cat.NfoEnabled != nil {
+				return *cat.NfoEnabled
+			}
+			return cfg.Cover.GenerateNfo
+		}
+		if cat.CoverEnabled != nil {
+			return *cat.CoverEnabled
+		}
+		return cfg.Cover.Enabled
+	}
+}
+
+func shouldRunCategoryCover(cfg config.AppConfig, mediaType string) bool {
+	return categoryCoverSetting(cfg, mediaType, false)
+}
+
+func shouldRunCategoryNFO(cfg config.AppConfig, mediaType string) bool {
+	return categoryCoverSetting(cfg, mediaType, true)
+}
+
+func isScrapeCategory(cfg config.AppConfig, mediaType string) bool {
+	if p := strings.ToLower(strings.TrimSpace(cfg.CategoryPipeline(mediaType))); p != "" {
+		return p == config.PipelineScrape
+	}
+	norm := strings.ToLower(strings.TrimSpace(mediaType))
+	return norm == mediaTypeJAV || norm == "western"
+}
+
 func (e *Engine) executeIngestWithCover(
 	ctx context.Context,
 	cfg config.AppConfig,
@@ -40,8 +90,11 @@ func (e *Engine) executeIngestWithCover(
 		coverSource string
 	)
 
+	coverEnabled := shouldRunCategoryCover(cfg, plan.MediaType)
+	nfoEnabled := shouldRunCategoryNFO(cfg, plan.MediaType)
+
 	// Extract and validate candidate bundled images BEFORE executeStoragePlan removes source junk files.
-	if plan.MediaType == mediaTypeCN && !dryRun && cfg.Cover.Enabled && cfg.Cover.PreferBundledImage && len(plan.BundledImages) > 0 && e.coverSvc != nil {
+	if coverEnabled && !dryRun && cfg.Cover.PreferBundledImage && len(plan.BundledImages) > 0 && e.coverSvc != nil {
 		if acc, ok := client.(storage.FileAccessClient); ok && acc != nil {
 			dlOpts := downloadOptsFromConfig(cfg)
 			limit := min(3, len(plan.BundledImages))
@@ -80,9 +133,9 @@ func (e *Engine) executeIngestWithCover(
 	}
 
 	chosenImg := bundledImg
-	if plan.MediaType == mediaTypeCN && !dryRun && e.coverSvc != nil {
+	if (coverEnabled || nfoEnabled) && !dryRun && e.coverSvc != nil {
 		if acc, ok := client.(storage.FileAccessClient); ok && acc != nil && execRes.PrimaryFileID != "" {
-			if chosenImg == nil && cfg.Cover.Enabled && cfg.Cover.CaptureEnabled {
+			if coverEnabled && chosenImg == nil && cfg.Cover.CaptureEnabled {
 				if e.coverSvc.FFmpegAvailable() {
 					src, srcErr := acc.GetDownloadSource(ctx, execRes.PrimaryFileID, downloadOptsFromConfig(cfg))
 					if srcErr != nil {
@@ -108,7 +161,7 @@ func (e *Engine) executeIngestWithCover(
 				} else {
 					e.logf("WARN", "cover", runID, "运行环境未安装 ffmpeg，跳过远程抽帧 (%s)", plan.RelDir)
 				}
-			} else if chosenImg != nil {
+			} else if coverEnabled && chosenImg != nil {
 				// Reused bundled image; still enrich quality metadata via ffprobe if available.
 				if src, srcErr := acc.GetDownloadSource(ctx, execRes.PrimaryFileID, downloadOptsFromConfig(cfg)); srcErr == nil {
 					if probe, pErr := e.coverSvc.ProbeMediaInfo(ctx, src); pErr == nil && probe != nil {
@@ -118,7 +171,7 @@ func (e *Engine) executeIngestWithCover(
 			}
 		}
 
-		if cfg.Cover.GenerateNfo {
+		if nfoEnabled {
 			e.deliverCNMetadataNFO(ctx, runID, cfg, hist, originalName, plan.CleanTitle, plan.RelDir, execRes.TargetDirID, chosenImg != nil, client, pacer)
 		}
 	}
@@ -135,9 +188,9 @@ func (e *Engine) executeIngestWithCover(
 		}
 	}
 
-	if plan.MediaType == mediaTypeCN && !dryRun && cfg.Cover.Enabled && e.coverSvc != nil && chosenImg != nil {
+	if coverEnabled && !dryRun && e.coverSvc != nil && chosenImg != nil {
 		if err := e.persistAndDeliverCover(ctx, runID, cfg, hist, plan.RelDir, execRes.TargetDirID, chosenImg, coverSource, client, pacer); err != nil {
-			e.logf("WARN", "cover", runID, "国产封面生成/分发未完全成功 (%s): %v", plan.RelDir, err)
+			e.logf("WARN", "cover", runID, "封面生成/分发未完全成功 (%s): %v", plan.RelDir, err)
 		}
 	}
 
@@ -203,7 +256,7 @@ func (e *Engine) GetHistoryCoverBytes(ctx context.Context, historyID int64) ([]b
 	if err != nil {
 		return nil, os.ErrNotExist
 	}
-	relDir := deriveCNRelDir(item, cfg)
+	relDir := deriveCategoryRelDir(item, cfg)
 	if cfg.Cover.LocalStrmRoot != "" && relDir != "" {
 		if b, readErr := e.coverSvc.ReadLocalStrmPoster(cfg.Cover.LocalStrmRoot, relDir); readErr == nil && len(b) > 0 {
 			if name, saveErr := e.coverSvc.SaveCache(item.ID, b, nil); saveErr == nil && name != item.CoverFile {
@@ -216,7 +269,7 @@ func (e *Engine) GetHistoryCoverBytes(ctx context.Context, historyID int64) ([]b
 	return nil, os.ErrNotExist
 }
 
-// RecaptureHistoryCover re-extracts a CN cover frame using ffmpeg (at timestampSec if provided, or best frame).
+// RecaptureHistoryCover re-extracts a cover frame for non-scrape categories using ffmpeg (at timestampSec if provided, or best frame).
 func (e *Engine) RecaptureHistoryCover(ctx context.Context, historyID int64, timestampSec *float64) (*db.HistoryItem, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -229,9 +282,6 @@ func (e *Engine) RecaptureHistoryCover(ctx context.Context, historyID int64, tim
 	if err != nil {
 		return nil, err
 	}
-	if item.MediaType != mediaTypeCN {
-		return nil, errors.New("仅国产分类支持视频抽帧封面")
-	}
 	if item.DryRun {
 		return nil, errors.New("预演 (Dry-Run) 记录没有真实归档文件，无法抽帧")
 	}
@@ -239,6 +289,9 @@ func (e *Engine) RecaptureHistoryCover(ctx context.Context, historyID int64, tim
 	cfg, err := e.db.LoadConfig(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if isScrapeCategory(cfg, item.MediaType) {
+		return nil, errors.New("刮削分类使用元数据封面，不支持视频抽帧封面")
 	}
 	client, err := e.storageFactory(cfg)
 	if err != nil {
@@ -283,7 +336,7 @@ func (e *Engine) RecaptureHistoryCover(ctx context.Context, historyID int64, tim
 		return nil, err
 	}
 
-	relDir := deriveCNRelDir(item, cfg)
+	relDir := deriveCategoryRelDir(item, cfg)
 	pacer := e.newPacer(cfg.Engine, false, nil)
 	if err := e.persistAndDeliverCover(ctx, 0, cfg, item, relDir, targetDirID, img, "ffmpeg", client, pacer); err != nil {
 		return nil, err
@@ -291,7 +344,7 @@ func (e *Engine) RecaptureHistoryCover(ctx context.Context, historyID int64, tim
 	return e.db.GetHistory(ctx, item.ID)
 }
 
-// UploadHistoryCover replaces a CN history record's cover with user-provided image bytes.
+// UploadHistoryCover replaces a non-scrape history record's cover with user-provided image bytes.
 func (e *Engine) UploadHistoryCover(ctx context.Context, historyID int64, imgBytes []byte) (*db.HistoryItem, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -303,16 +356,16 @@ func (e *Engine) UploadHistoryCover(ctx context.Context, historyID int64, imgByt
 	if err != nil {
 		return nil, err
 	}
-	if item.MediaType != mediaTypeCN {
-		return nil, errors.New("仅国产分类支持手动上传封面")
-	}
 
-	img, err := cover.DecodeUploadedImage(imgBytes)
+	cfg, err := e.db.LoadConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
+	if isScrapeCategory(cfg, item.MediaType) {
+		return nil, errors.New("刮削分类使用元数据封面，不支持手动上传封面")
+	}
 
-	cfg, err := e.db.LoadConfig(ctx)
+	img, err := cover.DecodeUploadedImage(imgBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -337,18 +390,27 @@ func (e *Engine) UploadHistoryCover(ctx context.Context, historyID int64, imgByt
 		}
 	}
 
-	relDir := deriveCNRelDir(item, cfg)
+	relDir := deriveCategoryRelDir(item, cfg)
 	if err := e.persistAndDeliverCover(ctx, 0, cfg, item, relDir, targetDirID, img, "manual", client, pacer); err != nil {
 		return nil, err
 	}
 	return e.db.GetHistory(ctx, item.ID)
 }
 
-func deriveCNRelDir(item *db.HistoryItem, cfg config.AppConfig) string {
+func deriveCategoryRelDir(item *db.HistoryItem, cfg config.AppConfig) string {
 	if item == nil {
 		return ""
 	}
-	lib := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(cfg.CnLibrary), `\`, "/"), "/")
+	libRaw := strings.TrimSpace(cfg.CategoryLibraryDir(item.MediaType))
+	if libRaw == "" {
+		switch strings.ToLower(strings.TrimSpace(item.MediaType)) {
+		case mediaTypeCN:
+			libRaw = cfg.CnLibrary
+		case mediaTypeJAV:
+			libRaw = cfg.JavLibrary
+		}
+	}
+	lib := strings.TrimRight(strings.ReplaceAll(libRaw, `\`, "/"), "/")
 	td := strings.Trim(strings.ReplaceAll(strings.TrimSpace(item.TargetDir), `\`, "/"), "/")
 	if lib != "" {
 		libClean := strings.Trim(lib, "/")

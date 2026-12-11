@@ -33,6 +33,7 @@ import {
   StatusDot,
 } from '../components/ui';
 import { api } from '../lib/api';
+import { getCategoryMeta, useCategories } from '../lib/categories';
 import {
   formatBytes,
   formatShortTime,
@@ -41,8 +42,10 @@ import {
 } from '../lib/format';
 import '../styles/stitch-ingest.css';
 import type {
+  CategoryConfig,
   DailyStat,
   DashboardResponse,
+  DashboardTotals,
   DiagnosticsResult,
   HistoryItem,
   LibrarySummary,
@@ -90,19 +93,43 @@ interface ConnCell {
   onAction?: () => void;
 }
 
-const DEFAULT_LEDGER_BUCKETS: StorageBucket[] = [
-  { key: 'jav_4k', label: '日区 4K', count: 0, total_bytes: 0 },
-  { key: 'jav_hd', label: '日区 HD', count: 0, total_bytes: 0 },
-  { key: 'cn_4k', label: '国产 4K', count: 0, total_bytes: 0 },
-  { key: 'cn_hd', label: '国产 HD', count: 0, total_bytes: 0 },
-];
-
 const LEDGER_CLASS_MAP: Record<string, string> = {
   jav_4k: 'is-jav-4k',
   jav_hd: 'is-jav-hd',
   cn_4k: 'is-cn-4k',
   cn_hd: 'is-cn-hd',
 };
+
+function dailyCategoryCounts(d: DailyStat | null): Record<string, number> {
+  if (!d) return {};
+  if (d.by_category && Object.keys(d.by_category).length > 0) {
+    return d.by_category;
+  }
+  const fallback: Record<string, number> = {};
+  if ((d.jav || 0) > 0) fallback.jav = d.jav;
+  if ((d.cn || 0) > 0) fallback.cn = d.cn;
+  return fallback;
+}
+
+function totalsCategoryCounts(totals: DashboardTotals | undefined): Record<string, number> {
+  if (!totals) return {};
+  if (totals.by_category && Object.keys(totals.by_category).length > 0) {
+    return totals.by_category;
+  }
+  const fallback: Record<string, number> = {};
+  if ((totals.jav_ingested || 0) > 0) fallback.jav = totals.jav_ingested;
+  if ((totals.cn_ingested || 0) > 0) fallback.cn = totals.cn_ingested;
+  return fallback;
+}
+
+function ledgerBucketColor(
+  key: string,
+  categories: readonly CategoryConfig[],
+): string | undefined {
+  if (key in LEDGER_CLASS_MAP) return undefined;
+  const catId = key.replace(/_(4k|hd|sd|all)$/i, '').toLowerCase();
+  return getCategoryMeta(categories, catId).colorMeta.dot;
+}
 
 function reviewSize(item: ReviewItem): string {
   const total = normalizeReviewItem(item).files.reduce(
@@ -433,14 +460,46 @@ function EngineControlBar({
 }
 
 function SmoothTrendChart({ items }: { items: DailyStat[] }) {
+  const { categories, getMeta } = useCategories();
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const series = items.slice(-14);
   const padded: Array<DailyStat | null> = [
     ...Array.from({ length: Math.max(0, 14 - series.length) }, () => null),
     ...series,
   ];
-  const totals = padded.map((d) =>
-    d ? Math.max(0, d.jav || 0) + Math.max(0, d.cn || 0) : 0,
+  const dayMaps = padded.map(dailyCategoryCounts);
+
+  const catIds: string[] = [];
+  const seenCats = new Set<string>();
+  for (const cat of categories) {
+    if (cat.enabled) {
+      seenCats.add(cat.id);
+      catIds.push(cat.id);
+    }
+  }
+  for (const m of dayMaps) {
+    for (const key of Object.keys(m)) {
+      if (!seenCats.has(key) && (m[key] ?? 0) > 0) {
+        seenCats.add(key);
+        catIds.push(key);
+      }
+    }
+  }
+  if (catIds.length === 0) {
+    for (const cat of categories) {
+      seenCats.add(cat.id);
+      catIds.push(cat.id);
+    }
+  }
+
+  const catSeries = catIds.map((id) => {
+    const meta = getMeta(id);
+    const sum = dayMaps.reduce((acc, m) => acc + Math.max(0, m[id] ?? 0), 0);
+    return { id, name: meta.name, color: meta.colorMeta.dot, sum };
+  });
+
+  const totals = dayMaps.map((m) =>
+    Object.values(m).reduce((s, n) => s + Math.max(0, n || 0), 0),
   );
   const scaleMax = niceScaleMax(Math.max(0, ...totals));
 
@@ -451,9 +510,10 @@ function SmoothTrendChart({ items }: { items: DailyStat[] }) {
 
   const coords = padded.map((d, i) => {
     const x = padL + (i / 13) * plotW;
-    const val = d ? Math.max(0, d.jav || 0) + Math.max(0, d.cn || 0) : 0;
+    const catMap = dayMaps[i] ?? {};
+    const val = totals[i] ?? 0;
     const y = baseY - (val / scaleMax) * plotH;
-    return { x, y, val, stat: d };
+    return { x, y, val, stat: d, catMap };
   });
 
   const linePath = buildSmoothPath(coords);
@@ -463,22 +523,39 @@ function SmoothTrendChart({ items }: { items: DailyStat[] }) {
       : '';
 
   const hovered = hoverIdx !== null ? coords[hoverIdx] : null;
-  const sumJav = series.reduce((s, d) => s + Math.max(0, d.jav || 0), 0);
-  const sumCn = series.reduce((s, d) => s + Math.max(0, d.cn || 0), 0);
+  const total14d = totals.reduce((s, v) => s + v, 0);
   const sumRev = series.reduce((s, d) => s + Math.max(0, d.review || 0), 0);
+  const slotW = plotW / 14;
+  const barW = Math.min(18, slotW * 0.48);
+
+  const formatBreakdown = (map: Record<string, number>) => {
+    const parts = catSeries
+      .filter((c) => c.sum > 0 || (map[c.id] ?? 0) > 0 || categories.some((cfg) => cfg.id === c.id && cfg.enabled))
+      .map((c) => `${c.name} ${Math.max(0, map[c.id] ?? 0)}`);
+    return parts.join(' · ');
+  };
 
   return (
     <div className="stitch-trend-wrap">
       <div className="stitch-trend-meta" aria-live="polite">
         {hovered?.stat ? (
           <span>
-            {formatShortDate(hovered.stat.date)} · 入库 {hovered.val} 部（日区{' '}
-            {hovered.stat.jav || 0} · 国产 {hovered.stat.cn || 0} · 待确认{' '}
-            {hovered.stat.review || 0}）
+            {formatShortDate(hovered.stat.date)} · 入库 {hovered.val} 部（
+            {[formatBreakdown(hovered.catMap), `待确认 ${hovered.stat.review || 0}`]
+              .filter(Boolean)
+              .join(' · ')}
+            ）
           </span>
         ) : (
           <span>
-            近 14 日累计 {sumJav + sumCn} 部（日区 {sumJav} · 国产 {sumCn} · 待确认 {sumRev}）
+            近 14 日累计 {total14d} 部（
+            {[
+              catSeries.map((c) => `${c.name} ${c.sum}`).join(' · '),
+              `待确认 ${sumRev}`,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+            ）
           </span>
         )}
       </div>
@@ -492,7 +569,7 @@ function SmoothTrendChart({ items }: { items: DailyStat[] }) {
       >
         <defs>
           <linearGradient id="stitchTrendFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.24" />
+            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.18" />
             <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.01" />
           </linearGradient>
         </defs>
@@ -518,12 +595,40 @@ function SmoothTrendChart({ items }: { items: DailyStat[] }) {
         })}
 
         {areaPath ? <path d={areaPath} fill="url(#stitchTrendFill)" /> : null}
+
+        {coords.map((pt, i) => {
+          const isHover = hoverIdx === i;
+          let stackY = baseY;
+          return (
+            <g key={pt.stat ? `bar-${pt.stat.date}` : `bar-d-${i}`}>
+              {catSeries.map((c) => {
+                const count = Math.max(0, pt.catMap[c.id] ?? 0);
+                if (count <= 0) return null;
+                const h = Math.max(2, (count / scaleMax) * plotH);
+                stackY -= h;
+                return (
+                  <rect
+                    key={c.id}
+                    x={pt.x - barW / 2}
+                    y={stackY}
+                    width={barW}
+                    height={h}
+                    rx={2}
+                    fill={c.color}
+                    fillOpacity={isHover ? 0.92 : 0.65}
+                  />
+                );
+              })}
+            </g>
+          );
+        })}
+
         {linePath ? (
           <path
             d={linePath}
             fill="none"
             stroke="var(--accent)"
-            strokeWidth={2.25}
+            strokeWidth={2}
             strokeLinecap="round"
             strokeLinejoin="round"
           />
@@ -532,7 +637,6 @@ function SmoothTrendChart({ items }: { items: DailyStat[] }) {
         {coords.map((pt, i) => {
           const isLast = i === coords.length - 1;
           const isHover = hoverIdx === i;
-          const slotW = plotW / 14;
           const showLabel = Boolean(pt.stat) && (i % 2 === 0 || isLast);
           return (
             <g
@@ -541,7 +645,12 @@ function SmoothTrendChart({ items }: { items: DailyStat[] }) {
             >
               <title>
                 {pt.stat
-                  ? `${formatShortDate(pt.stat.date)}: 日区 ${pt.stat.jav || 0} · 国产 ${pt.stat.cn || 0} · 待确认 ${pt.stat.review || 0}`
+                  ? `${formatShortDate(pt.stat.date)}: ${[
+                      formatBreakdown(pt.catMap),
+                      `待确认 ${pt.stat.review || 0}`,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}`
                   : ''}
               </title>
               <rect
@@ -581,11 +690,35 @@ function SmoothTrendChart({ items }: { items: DailyStat[] }) {
           );
         })}
       </svg>
+      {catSeries.length > 0 ? (
+        <div
+          className="u-flex u-items-center u-gap-3 u-wrap t-meta"
+          data-testid="overview-trend-legend"
+        >
+          {catSeries.map((c) => (
+            <span key={c.id} className="u-inline-flex u-items-center u-gap-1">
+              <span
+                style={{
+                  display: 'inline-block',
+                  width: 8,
+                  height: 8,
+                  borderRadius: '999px',
+                  background: c.color,
+                }}
+                aria-hidden="true"
+              />
+              <span>{c.name}</span>
+              <span className="mono tnum u-ink">{c.sum}</span>
+            </span>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
 
 function StorageLedgerBlock({ buckets }: { buckets: StorageBucket[] }) {
+  const { categories } = useCategories();
   const bytesTotal = buckets.reduce((s, b) => s + Math.max(0, b.total_bytes || 0), 0);
   const countsTotal = buckets.reduce((s, b) => s + Math.max(0, b.count || 0), 0);
   const useBytes = bytesTotal > 0;
@@ -600,12 +733,13 @@ function StorageLedgerBlock({ buckets }: { buckets: StorageBucket[] }) {
               ? Math.max(0, bucket.total_bytes || 0)
               : Math.max(0, bucket.count || 0);
             if (weight <= 0) return null;
-            const cls = LEDGER_CLASS_MAP[bucket.key] ?? 'is-jav-4k';
+            const cls = LEDGER_CLASS_MAP[bucket.key];
+            const color = ledgerBucketColor(bucket.key, categories);
             return (
               <div
                 key={bucket.key}
-                className={`stitch-ledger-seg ${cls}`}
-                style={{ flexGrow: weight }}
+                className={`stitch-ledger-seg ${cls ?? ''}`}
+                style={color ? { flexGrow: weight, background: color } : { flexGrow: weight }}
                 title={`${bucket.label}: ${bucket.count} 部 · ${formatBytes(bucket.total_bytes)}`}
               />
             );
@@ -621,11 +755,16 @@ function StorageLedgerBlock({ buckets }: { buckets: StorageBucket[] }) {
             ? Math.max(0, bucket.total_bytes || 0)
             : Math.max(0, bucket.count || 0);
           const share = denominator > 0 ? Math.round((weight / denominator) * 100) : 0;
-          const cls = LEDGER_CLASS_MAP[bucket.key] ?? 'is-jav-4k';
+          const cls = LEDGER_CLASS_MAP[bucket.key];
+          const color = ledgerBucketColor(bucket.key, categories);
           return (
             <div key={bucket.key} className="stitch-ledger-item">
               <span className="stitch-ledger-left">
-                <span className={`stitch-ledger-dot ${cls}`} aria-hidden="true" />
+                <span
+                  className={`stitch-ledger-dot ${cls ?? ''}`}
+                  style={color ? { background: color } : undefined}
+                  aria-hidden="true"
+                />
                 <span className="u-ink-2">{bucket.label}</span>
               </span>
               <span className="stitch-ledger-stat">
@@ -784,6 +923,7 @@ export function OverviewPage({
   onAutoDiagnoseHandled,
 }: OverviewPageProps) {
   const toast = useToast();
+  const { categories, enabledCategories, getMeta } = useCategories();
   const [data, setData] = useState<DashboardResponse | null>(null);
   const [summary, setSummary] = useState<LibrarySummary | null>(null);
   const [offlineData, setOfflineData] = useState<OfflineListResponse | null>(null);
@@ -924,8 +1064,31 @@ export function OverviewPage({
 
   const ledgerBuckets = useMemo(() => {
     const src = summary?.storage_ledger;
-    return Array.isArray(src) && src.length > 0 ? src : DEFAULT_LEDGER_BUCKETS;
-  }, [summary]);
+    if (Array.isArray(src) && src.length > 0) return src;
+    return enabledCategories.flatMap((cat) => [
+      { key: `${cat.id}_4k`, label: `${cat.name} 4K`, count: 0, total_bytes: 0 },
+      { key: `${cat.id}_hd`, label: `${cat.name} HD`, count: 0, total_bytes: 0 },
+    ]);
+  }, [summary, enabledCategories]);
+
+  const kpiCategorySummary = useMemo(() => {
+    const map = totalsCategoryCounts(data?.totals);
+    const parts: string[] = [];
+    const seen = new Set<string>();
+    for (const cat of categories) {
+      const cnt = map[cat.id] ?? 0;
+      if (cat.enabled || cnt > 0) {
+        seen.add(cat.id);
+        parts.push(`${cat.name} ${cnt}`);
+      }
+    }
+    for (const [k, v] of Object.entries(map)) {
+      if (!seen.has(k) && v > 0) {
+        parts.push(`${getMeta(k).name} ${v}`);
+      }
+    }
+    return parts.slice(0, 4).join(' · ') || '已入库';
+  }, [categories, data?.totals, getMeta]);
 
   if (!data && !loadFailed) {
     return (
@@ -1061,7 +1224,7 @@ export function OverviewPage({
           <div className="stitch-kpi-top">
             <span>影视总库</span>
             <span className="stitch-pill is-ok">
-              日 {data.totals.jav_ingested} · 国 {data.totals.cn_ingested}
+              {kpiCategorySummary}
             </span>
           </div>
           <div className="stitch-kpi-val">{totalIngested.toLocaleString('en-US')}</div>
@@ -1121,7 +1284,7 @@ export function OverviewPage({
                 {recentPosters.map((item) => {
                   const title = item.jav_title || item.original_name;
                   const codeLine = [
-                    item.jav_number || (item.media_type === 'cn' ? '国产' : ''),
+                    item.jav_number || getMeta(item.media_type).name,
                     item.file_size ? formatBytes(item.file_size) : formatShortTime(item.ts),
                   ]
                     .filter(Boolean)

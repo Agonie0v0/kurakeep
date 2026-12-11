@@ -1,7 +1,8 @@
 import type { RefObject } from 'react';
 import { Inbox } from 'lucide-react';
 import { Badge, Button, EmptyState, Skeleton } from '../../components/ui';
-import { formatBytes, isTruthyFlag, normalizeReviewItem, routeHintLabel } from '../../lib/format';
+import { formatRouteLabel, useCategories } from '../../lib/categories';
+import { formatBytes, isTruthyFlag, normalizeReviewItem } from '../../lib/format';
 import type { ReviewItem } from '../../types/api';
 import { compactSuffixBadge } from './InboxPreviewPanel';
 import { computeReviewConfidence, type QueueStatusFilter } from './types';
@@ -57,6 +58,7 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
     onClearSelection,
     onRestoreOne,
   } = props;
+  const { categories, getMeta } = useCategories();
 
   if (loading && items.length === 0) {
     return (
@@ -130,22 +132,17 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
 
       {items.map((item) => {
         const norm = normalizeReviewItem(item);
+        const meta = getMeta(norm.effectiveType);
+        const isMetatube = meta.pipeline === 'scrape' && meta.scraper === 'metatube';
         const rowBusy = reviewBusyMap[item.id];
         const isPending = item.status === 'pending';
         const isDismissed = item.status === 'dismissed';
         const isDir = isTruthyFlag(item.is_dir);
-        const suffix = compactSuffixBadge(item.jav_suffix);
+        const suffix = isMetatube ? compactSuffixBadge(item.jav_suffix) : null;
         const size = norm.files.reduce((sum, f) => sum + (f.size ?? 0), 0);
         const conf = computeReviewConfidence(item);
         const isSelected = item.id === activeId;
         const busy = Boolean(rowBusy) || batchBusy;
-
-        const routeDotCls =
-          norm.effectiveType === 'jav'
-            ? 'is-jav'
-            : norm.effectiveType === 'cn'
-              ? 'is-cn'
-              : '';
 
         return (
           <div
@@ -207,9 +204,14 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
 
             <div className="stitch-review-card-foot">
               <span className="u-flex u-items-center u-gap-2 u-min-w-0">
-                <span className={`stitch-review-route-dot ${routeDotCls}`} aria-hidden="true" />
+                <span
+                  className="stitch-review-route-dot"
+                  style={{ background: meta.colorMeta.dot }}
+                  aria-hidden="true"
+                />
                 <span className="trunc">
-                  {routeHintLabel(item.route_hint)}
+                  {formatRouteLabel(categories, item.route_hint)}
+                  {meta.id && meta.id !== item.route_hint ? ` · ${meta.name}` : ''}
                   {item.reason ? ` · ${item.reason}` : ''}
                 </span>
               </span>

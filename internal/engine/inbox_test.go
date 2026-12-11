@@ -194,9 +194,9 @@ func TestListInboxEntriesShallowZeroNetworkAndReservedSkipping(t *testing.T) {
 	if !res.Configured || res.Backend != config.BackendCD2 {
 		t.Fatalf("unexpected header: %+v", res)
 	}
-	// Only /dl and /dl/日区 should be listed once each; CnInbox deduplicated; child dirs NEVER listed.
-	if got := spy.listDirHistory(); !slices.Equal(got, []string{"/dl", "/dl/日区"}) {
-		t.Fatalf("ListDir calls = %v, want [/dl /dl/日区]", got)
+	// Specific category inboxes are scanned before mixed; /dl/日区 and /dl listed once each; CnInbox deduplicated; child dirs NEVER listed.
+	if got := spy.listDirHistory(); !slices.Equal(got, []string{"/dl/日区", "/dl"}) {
+		t.Fatalf("ListDir calls = %v, want [/dl/日区 /dl]", got)
 	}
 	if mtHits.Load() != 0 || aiHits.Load() != 0 {
 		t.Fatalf("expected 0 MetaTube & 0 AI calls, got mt=%d ai=%d", mtHits.Load(), aiHits.Load())
@@ -204,7 +204,7 @@ func TestListInboxEntriesShallowZeroNetworkAndReservedSkipping(t *testing.T) {
 	if len(res.Inboxes) != 2 {
 		t.Fatalf("expected 2 deduplicated inboxes, got %+v", res.Inboxes)
 	}
-	if res.Inboxes[0].Count != 3 || res.Inboxes[1].Count != 1 {
+	if res.Inboxes[0].Count != 1 || res.Inboxes[1].Count != 3 {
 		t.Fatalf("unexpected inbox counts (reserved dirs should be excluded): %+v", res.Inboxes)
 	}
 	if len(res.Items) != 4 {
@@ -302,11 +302,11 @@ func TestListInboxEntriesPerInboxErrorIsolation(t *testing.T) {
 	if len(res.Inboxes) != 2 {
 		t.Fatalf("expected 2 inboxes, got %+v", res.Inboxes)
 	}
-	if res.Inboxes[0].Error != "" || res.Inboxes[0].Count != 1 {
-		t.Fatalf("healthy inbox unexpected: %+v", res.Inboxes[0])
+	if res.Inboxes[0].Error == "" || res.Inboxes[0].Count != 0 {
+		t.Fatalf("broken inbox should carry error without failing whole request: %+v", res.Inboxes[0])
 	}
-	if res.Inboxes[1].Error == "" || res.Inboxes[1].Count != 0 {
-		t.Fatalf("broken inbox should carry error without failing whole request: %+v", res.Inboxes[1])
+	if res.Inboxes[1].Error != "" || res.Inboxes[1].Count != 1 {
+		t.Fatalf("healthy inbox unexpected: %+v", res.Inboxes[1])
 	}
 	if len(res.Items) != 1 || res.Items[0].SourceName != "SSIS-001.mp4" {
 		t.Fatalf("expected healthy inbox item preserved, got %+v", res.Items)
@@ -765,8 +765,8 @@ func TestListInboxEntries115ImmutableIDs(t *testing.T) {
 	if len(res.Items) != 2 {
 		t.Fatalf("expected 2 items (nested jav dir skipped), got %+v", res.Items)
 	}
-	if got := spy.listDirHistory(); !slices.Equal(got, []string{mixedID, javID}) {
-		t.Fatalf("ListDir calls = %v, want [%s %s]", got, mixedID, javID)
+	if got := spy.listDirHistory(); !slices.Equal(got, []string{javID, mixedID}) {
+		t.Fatalf("ListDir calls = %v, want [%s %s]", got, javID, mixedID)
 	}
 
 	children, err := eng.ListInboxChildren(context.Background(), movieDir)

@@ -96,12 +96,16 @@ func computePlanFingerprint(rawName string, plan *resourcePlan) string {
 	if plan == nil {
 		return ""
 	}
-	if plan.MediaType == mediaTypeJAV {
+	if plan.MediaType == mediaTypeJAV || plan.Movie != nil {
 		num := strings.ToUpper(strings.TrimSpace(plan.Number))
 		if num == "" {
 			return ""
 		}
-		return "jav:" + num
+		mt := strings.ToLower(strings.TrimSpace(plan.MediaType))
+		if mt == "" {
+			mt = mediaTypeJAV
+		}
+		return mt + ":" + num
 	}
 	return cleaner.ComputeCNFingerprint(rawName, strings.TrimSpace(plan.CleanTitle))
 }

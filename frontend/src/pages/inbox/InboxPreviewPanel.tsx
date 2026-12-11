@@ -1,12 +1,16 @@
 import { Ban, CheckCircle2, FolderOpen, RotateCw, Trash2 } from 'lucide-react';
 import { Badge, Button, Cluster, InlineRow, Skeleton, Stack } from '../../components/ui';
 import {
+  formatRouteLabel,
+  getCategoryMeta,
+  useCategories,
+} from '../../lib/categories';
+import {
   formatBytes,
   formatShortTime,
   normalizeReviewItem,
-  routeHintLabel,
 } from '../../lib/format';
-import type { InboxEntry, ReviewItem } from '../../types/api';
+import type { CategoryConfig, InboxEntry, ReviewItem } from '../../types/api';
 import { CoverArt, TypeBadge } from './shared';
 import {
   computeReviewConfidence,
@@ -46,34 +50,41 @@ function computePreviewTargetPath(
   savedNumber: string,
   savedSuffix: SuffixValue,
   primaryFile: string,
+  categories: readonly CategoryConfig[],
 ): { targetPath: string; dirty: boolean } {
   const baseDir = (review.preview_target_dir || '').trim();
   const baseFile = primaryFile || review.source_name;
-  const draftSuffix = draft.type === 'jav' ? draft.suffix ?? savedSuffix : '';
+  const catMeta = getCategoryMeta(categories, draft.type);
+  const isUnclassified = !draft.type.trim();
+  const isScrape = !isUnclassified && catMeta.pipeline === 'scrape';
+  const isMetatube = isScrape && catMeta.scraper === 'metatube';
+  const draftSuffix = isMetatube ? draft.suffix ?? savedSuffix : '';
   const draftNum = draft.number.trim();
-  const savedType: 'jav' | 'cn' =
-    (review.manual_type || review.detected_type || 'jav').toLowerCase() === 'cn' ? 'cn' : 'jav';
+  const savedType = (review.manual_type || review.detected_type || '').trim().toLowerCase();
 
   const dirty =
     draft.type !== savedType ||
-    (draft.type === 'jav' &&
-      (draftNum !== savedNumber || draftSuffix !== savedSuffix)) ||
-    (draft.type === 'cn' &&
+    (isMetatube && (draftNum !== savedNumber || draftSuffix !== savedSuffix)) ||
+    (!isMetatube &&
       draft.title.trim() !== '' &&
       draft.title.trim() !== (review.manual_title || '').trim());
 
   if (!baseDir) {
-    if (draft.type === 'cn') {
+    if (isUnclassified) {
       const folder = draft.title.trim() || review.source_name.replace(/\.[^.]+$/, '');
-      return { targetPath: `/国产/${folder}/${baseFile}`, dirty };
+      return { targetPath: `/待分类/${folder}/${baseFile}`, dirty };
     }
-    const codeWithSuf = `${draftNum || '未识别'}${draftSuffix}`;
-    return { targetPath: `/日区/${codeWithSuf}/${codeWithSuf}.mp4`, dirty };
+    if (isMetatube) {
+      const codeWithSuf = `${draftNum || '未识别'}${draftSuffix}`;
+      return { targetPath: `/${catMeta.name}/${codeWithSuf}/${codeWithSuf}.mp4`, dirty };
+    }
+    const folder = draft.title.trim() || review.source_name.replace(/\.[^.]+$/, '');
+    return { targetPath: `/${catMeta.name}/${folder}/${baseFile}`, dirty };
   }
 
   let dirDisplay = baseDir.replace(/\/+$/, '');
   let fileDisplay = baseFile;
-  if (draft.type === 'jav' && savedNumber) {
+  if (isMetatube && savedNumber) {
     const oldToken = `${savedNumber}${savedSuffix}`;
     const newToken = `${draftNum || savedNumber}${draftSuffix}`;
     if (oldToken && newToken !== oldToken) {
@@ -117,6 +128,7 @@ export function InboxPreviewPanel({
   onBlockSource,
   onRestore,
 }: InboxPreviewPanelProps) {
+  const { categories, getMeta } = useCategories();
   const norm = normalizeReviewItem(review);
   const currentKey =
     norm.movie?.provider && norm.movie?.id ? `${norm.movie.provider}::${norm.movie.id}` : '';
@@ -124,8 +136,14 @@ export function InboxPreviewPanel({
   const activeSuffix = draft.suffix ?? savedSuffix;
   const isBusy = Boolean(busyAction);
   const isPending = review.status === 'pending';
-  const isJav = draft.type === 'jav';
+  const catMeta = getMeta(draft.type);
+  const isUnclassified = !draft.type.trim();
+  const isScrape = !isUnclassified && catMeta.pipeline === 'scrape';
+  const isMetatube = isScrape && catMeta.scraper === 'metatube';
+  const isTpdb = isScrape && catMeta.scraper === 'tpdb';
+  const isCleanOrArchive = !isUnclassified && !isScrape;
   const movie = norm.movie;
+  const hasScrapeInfo = isScrape || Boolean(movie);
   const actors = (movie?.actors ?? []).filter(Boolean);
   const studio = (movie?.maker || movie?.label || '').trim();
   const totalSize = norm.files.reduce((sum, f) => sum + (f.size ?? 0), 0);
@@ -142,29 +160,43 @@ export function InboxPreviewPanel({
     norm.effectiveNumber,
     savedSuffix,
     targetFiles[0] || review.source_name,
+    categories,
   );
 
-  const displayCode =
-    draft.type === 'jav'
-      ? `${draft.number.trim() || norm.effectiveNumber || '待识别'}${activeSuffix}`
-      : '国产清洗';
-  const displayTitle =
-    draft.type === 'jav'
-      ? movie?.title || '未匹配 MetaTube 片名'
-      : draft.title.trim() || review.manual_title || review.source_name;
+  const displayCode = isMetatube
+    ? `${draft.number.trim() || norm.effectiveNumber || '待识别'}${activeSuffix}`
+    : isTpdb
+      ? (movie?.number || studio || '').trim()
+      : '';
+  const displayTitle = isScrape
+    ? movie?.title || draft.title.trim() || (isTpdb ? '未匹配 TPDB 场景' : '未匹配 MetaTube 片名')
+    : draft.title.trim() || movie?.title || review.manual_title || review.source_name;
+  const candidateLabel =
+    isTpdb || movie?.provider?.toUpperCase() === 'TPDB'
+      ? 'TPDB 候选源（点击切换）'
+      : isMetatube
+        ? 'MetaTube 候选源（点击切换）'
+        : '刮削候选源（点击切换）';
 
   const bodyContent = (
     <>
-      {/* 1. MetaTube Preview Card */}
+      {/* 1. Scrape / Media Preview Card */}
       <div className="stitch-metatube-card">
         <div className="stitch-metatube-poster">
           <CoverArt
             variant="banner"
-            provider={isJav ? movie?.provider : undefined}
-            movieId={isJav ? movie?.id : undefined}
+            src={movie?.cover_url || undefined}
+            provider={hasScrapeInfo ? movie?.provider : undefined}
+            movieId={hasScrapeInfo ? movie?.id : undefined}
             kind="primary"
-            code={norm.effectiveNumber || (isJav ? 'JAV' : 'CN')}
-            seed={norm.effectiveNumber || review.source_name}
+            code={
+              isMetatube
+                ? norm.effectiveNumber || catMeta.name
+                : isTpdb
+                  ? movie?.number || catMeta.name
+                  : catMeta.name
+            }
+            seed={norm.effectiveNumber || movie?.title || review.source_name}
             alt={displayTitle}
           />
         </div>
@@ -173,7 +205,7 @@ export function InboxPreviewPanel({
           <div className="u-grid u-gap-1">
             <div className="u-flex u-items-center u-justify-between u-gap-2 u-wrap">
               <div className="u-flex u-items-center u-gap-2">
-                {isJav ? (
+                {displayCode ? (
                   <span className="stitch-pill is-brand mono">{displayCode}</span>
                 ) : null}
                 <TypeBadge type={draft.type} />
@@ -183,7 +215,7 @@ export function InboxPreviewPanel({
                   </Badge>
                 ))}
               </div>
-              {isJav ? (
+              {hasScrapeInfo ? (
                 <span className="t-meta">
                   刮削源：<strong className="u-ink">{movie?.provider || '未匹配'}</strong>
                   {conf.scorePct ? ` · ${conf.scorePct}%` : ''}
@@ -199,7 +231,7 @@ export function InboxPreviewPanel({
             </div>
           </div>
 
-          {isJav ? (
+          {hasScrapeInfo ? (
             <div className="stitch-metatube-meta-grid">
               <div>
                 <div className="t-label">演员</div>
@@ -227,7 +259,7 @@ export function InboxPreviewPanel({
       {/* 2. Candidate Selector */}
       {norm.candidates.length > 0 ? (
         <Stack gap="2">
-          <span className="t-label">MetaTube 候选源（点击切换）</span>
+          <span className="t-label">{candidateLabel}</span>
           <div
             role="group"
             aria-label="MetaTube 匹配候选"
@@ -274,9 +306,9 @@ export function InboxPreviewPanel({
         </Stack>
       ) : null}
 
-      {/* 3. 3-Column Override Form + Suffix Chips (-U / -C / -UC) + Title Input */}
+      {/* 3. Dynamic Override Form */}
       <div className="u-grid u-gap-3">
-        <div className="stitch-review-form-3">
+        <div className={isMetatube ? 'stitch-review-form-3' : 'stitch-review-form-2'}>
           <label className="kk-field">
             <span className="t-label">目标类型</span>
             <select
@@ -284,81 +316,100 @@ export function InboxPreviewPanel({
               value={draft.type}
               disabled={isBusy}
               aria-label="目标类型"
-              onChange={(e) =>
-                onDraftChange({ type: e.target.value as 'jav' | 'cn' }, draft)
-              }
+              onChange={(e) => onDraftChange({ type: e.target.value }, draft)}
             >
-              <option value="jav">日区正片 (JAV)</option>
-              <option value="cn">国产精选 (CN)</option>
+              <option value="">待分类（未指定）</option>
+              {categories.map((cat) => (
+                <option key={cat.id} value={cat.id}>
+                  {cat.name}
+                  {cat.enabled ? '' : ' (已停用)'}
+                </option>
+              ))}
+              {draft.type && !categories.some((c) => c.id === draft.type) ? (
+                <option value={draft.type}>{draft.type}</option>
+              ) : null}
             </select>
           </label>
 
-          <label className="kk-field">
-            <span className="t-label">番号</span>
-            <input
-              type="text"
-              className="input mono"
-              value={draft.number}
-              disabled={isBusy || draft.type === 'cn'}
-              placeholder={draft.type === 'cn' ? '国产模式无需番号' : '如 IPZZ-938'}
-              aria-label="番号"
-              onChange={(e) => onDraftChange({ number: e.target.value }, draft)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !isBusy) onRescrape();
-              }}
-            />
-          </label>
+          {isMetatube ? (
+            <>
+              <label className="kk-field">
+                <span className="t-label">番号</span>
+                <input
+                  type="text"
+                  className="input mono"
+                  value={draft.number}
+                  disabled={isBusy}
+                  placeholder="如 IPZZ-938"
+                  aria-label="番号"
+                  onChange={(e) => onDraftChange({ number: e.target.value }, draft)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !isBusy) onRescrape();
+                  }}
+                />
+              </label>
 
-          <div className="kk-field">
-            <span className="t-label">后缀标记</span>
-            <div className="stitch-suffix-group" role="group" aria-label="后缀标记">
-              {SUFFIX_OPTIONS.map((opt) => {
-                const pressed = draft.type === 'jav' && activeSuffix === opt.value;
-                return (
-                  <button
-                    key={opt.label}
-                    type="button"
-                    className="stitch-suffix-chip"
-                    aria-pressed={pressed}
-                    disabled={isBusy || draft.type === 'cn'}
-                    onClick={() => onDraftChange({ suffix: opt.value }, draft)}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+              <div className="kk-field">
+                <span className="t-label">后缀标记</span>
+                <div className="stitch-suffix-group" role="group" aria-label="后缀标记">
+                  {SUFFIX_OPTIONS.map((opt) => {
+                    const pressed = activeSuffix === opt.value;
+                    return (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        className="stitch-suffix-chip"
+                        aria-pressed={pressed}
+                        disabled={isBusy}
+                        onClick={() => onDraftChange({ suffix: opt.value }, draft)}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          ) : (
+            <label className="kk-field">
+              <span className="t-label">
+                {isTpdb ? '标题 / 搜索关键词' : isCleanOrArchive ? '整理标题' : '关键词 / 标题（选填）'}
+              </span>
+              <input
+                type="text"
+                className="input"
+                value={draft.title}
+                disabled={isBusy}
+                placeholder={
+                  isTpdb
+                    ? '输入 TPDB 场景标题或关键词…'
+                    : isCleanOrArchive
+                      ? `输入${catMeta.name}整理标题…`
+                      : '先选择目标类型，或输入标题关键词…'
+                }
+                aria-label={isTpdb ? 'TPDB 搜索标题' : '片名微调'}
+                onChange={(e) => onDraftChange({ title: e.target.value }, draft)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !isBusy) onRescrape();
+                }}
+              />
+            </label>
+          )}
         </div>
 
-        <label className="kk-field">
-          <span className="t-label">
-            {draft.type === 'cn' ? '片名' : '片名预览'}
-          </span>
-          {draft.type === 'cn' ? (
-            <input
-              type="text"
-              className="input"
-              value={draft.title}
-              disabled={isBusy}
-              placeholder="输入国产片名…"
-              aria-label="片名微调"
-              onChange={(e) => onDraftChange({ title: e.target.value }, draft)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !isBusy) onRescrape();
-              }}
-            />
-          ) : (
+        {isScrape ? (
+          <label className="kk-field">
+            <span className="t-label">片名预览</span>
             <input
               type="text"
               className="input"
               value={movie?.title || ''}
               readOnly
-              placeholder="等待 MetaTube 刮削片名"
+              placeholder={isTpdb ? '等待 TPDB 场景匹配结果' : '等待 MetaTube 刮削片名'}
               aria-label="片名预览"
             />
-          )}
-        </label>
+          </label>
+        ) : null}
       </div>
 
       {/* 4. Before / After Move Path Diff */}
@@ -447,7 +498,7 @@ export function InboxPreviewPanel({
               onClick={() => onRescrape()}
             >
               <RotateCw size={13} aria-hidden="true" />
-              {draft.type === 'cn' ? '应用标题' : '重新刮削'}
+              {isCleanOrArchive ? '应用标题' : isTpdb ? '搜索 / 重刮' : '重新刮削'}
             </Button>
             <Button
               size="sm"
@@ -523,11 +574,16 @@ export function InboxUnscrapedInspector({
   onRestore,
   onInspectChildren,
 }: InboxUnscrapedInspectorProps) {
+  const { categories, getMeta } = useCategories();
   const isBusy = Boolean(busyAction);
-  const isJav = entry.guess_type === 'jav';
+  const catMeta = getMeta(draft.type);
+  const isUnclassified = !draft.type.trim();
+  const isScrape = !isUnclassified && catMeta.pipeline === 'scrape';
+  const isMetatube = isScrape && catMeta.scraper === 'metatube';
+  const isTpdb = isScrape && catMeta.scraper === 'tpdb';
   const isDismissed = entry.review_status === 'dismissed';
-  const guessSuffix = compactSuffixBadge(entry.guess_suffix);
-  const code = entry.guess_number || (isJav ? '待识别' : '待洗名');
+  const guessSuffix = isMetatube ? compactSuffixBadge(entry.guess_suffix) : null;
+  const code = entry.guess_number || (isMetatube ? '待识别' : catMeta.name);
 
   return (
     <div className="panel-body">
@@ -538,7 +594,7 @@ export function InboxUnscrapedInspector({
         alt={entry.source_name}
         top={
           <>
-            <span className="chip-on-art">{routeHintLabel(entry.route_hint)}</span>
+            <span className="chip-on-art">{formatRouteLabel(categories, entry.route_hint)}</span>
             <span className="chip-on-art">
               {entry.is_dir ? '文件夹' : formatBytes(entry.size)}
             </span>
@@ -574,29 +630,26 @@ export function InboxUnscrapedInspector({
             value={draft.type}
             disabled={isBusy}
             aria-label="媒体分类"
-            onChange={(e) => onDraftChange({ type: e.target.value as 'jav' | 'cn' }, draft)}
+            onChange={(e) => onDraftChange({ type: e.target.value }, draft)}
           >
-            <option value="jav">日区 JAV</option>
-            <option value="cn">国产</option>
+            <option value="">待分类（未指定）</option>
+            {categories.map((cat) => (
+              <option key={cat.id} value={cat.id}>
+                {cat.name}
+                {cat.enabled ? '' : ' (已停用)'}
+              </option>
+            ))}
+            {draft.type && !categories.some((c) => c.id === draft.type) ? (
+              <option value={draft.type}>{draft.type}</option>
+            ) : null}
           </select>
         </label>
 
         <label className="kk-field">
-          <span className="t-label">{draft.type === 'cn' ? '手动标题' : '番号'}</span>
-          {draft.type === 'cn' ? (
-            <input
-              className="input"
-              type="text"
-              value={draft.title}
-              disabled={isBusy}
-              placeholder="输入国产标题"
-              aria-label="国产手动标题"
-              onChange={(e) => onDraftChange({ title: e.target.value }, draft)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !isBusy && !isDismissed) onPrepare();
-              }}
-            />
-          ) : (
+          <span className="t-label">
+            {isMetatube ? '番号' : isTpdb ? '标题 / 搜索关键词' : '整理标题'}
+          </span>
+          {isMetatube ? (
             <input
               className="input mono"
               type="text"
@@ -605,6 +658,25 @@ export function InboxUnscrapedInspector({
               placeholder="如 ABP-123"
               aria-label="手动番号"
               onChange={(e) => onDraftChange({ number: e.target.value }, draft)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !isBusy && !isDismissed) onPrepare();
+              }}
+            />
+          ) : (
+            <input
+              className="input"
+              type="text"
+              value={draft.title}
+              disabled={isBusy}
+              placeholder={
+                isTpdb
+                  ? '输入 TPDB 场景关键词'
+                  : isUnclassified
+                    ? '先选择目标分类或输入标题…'
+                    : `输入${catMeta.name}标题`
+              }
+              aria-label="手动标题"
+              onChange={(e) => onDraftChange({ title: e.target.value }, draft)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !isBusy && !isDismissed) onPrepare();
               }}

@@ -115,15 +115,17 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 	}
 
 	normalizedFilter := strings.ToLower(strings.TrimSpace(routeFilter))
-	switch normalizedFilter {
-	case "", "all", "mixed", mediaTypeJAV, mediaTypeCN:
-	default:
-		return nil, fmt.Errorf("无效的 route 参数: %s", routeFilter)
-	}
 
 	cfg, err := e.db.LoadConfig(ctx)
 	if err != nil {
 		return nil, err
+	}
+	switch normalizedFilter {
+	case "", "all", "mixed":
+	default:
+		if _, ok := cfg.CategoryByID(normalizedFilter); !ok {
+			return nil, fmt.Errorf("无效的 route 参数: %s", routeFilter)
+		}
 	}
 
 	nowUnix := e.nowFn().Unix()
@@ -481,8 +483,13 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 
 		if isPreparedPendingReview(existing) {
 			effType := effectiveReviewMediaType(existing)
+			if effType == "" {
+				res.Failed++
+				res.Errors = append(res.Errors, fmt.Sprintf("%s: 未能自动识别分类，请在工作台选择目标分类", displayName))
+				continue
+			}
 			existingMovie, _ := unmarshalScrapedPayload(existing.ScrapedJSON)
-			if effType == mediaTypeJAV && existingMovie == nil && cfg.MetaTube.OnScrapeFail == config.OnScrapeFailReview {
+			if shouldReviewOnScrapeFail(cfg, effType, existingMovie) {
 				res.Failed++
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: 刮削失败，已转入待确认队列", displayName))
 				continue
@@ -500,7 +507,12 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 				}
 				continue
 			}
-			if plan.MediaType == mediaTypeJAV && plan.Movie == nil && cfg.MetaTube.OnScrapeFail == config.OnScrapeFailReview {
+			if plan.NeedsReview || strings.TrimSpace(plan.MediaType) == "" {
+				res.Failed++
+				res.Errors = append(res.Errors, fmt.Sprintf("%s: 未能自动识别分类，已转入待确认队列", displayName))
+				continue
+			}
+			if shouldReviewOnScrapeFail(cfg, plan.MediaType, plan.Movie) {
 				res.Failed++
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: 刮削失败，已转入待确认队列", displayName))
 				continue
@@ -615,13 +627,11 @@ func (e *Engine) prepareTargetReview(
 
 	routeHint := resolveTargetEffectiveRoute(ctx, client, cfg, sourceID, target.InboxRef, target.RouteHint)
 	sourceDir := strings.TrimSpace(target.InboxRef)
-	if routeHint == mediaTypeJAV && strings.TrimSpace(cfg.JavInbox) != "" {
-		if normSrcDir := normalizeSourceID(backend, sourceDir); normSrcDir == "" || normSrcDir == normalizeSourceID(backend, cfg.MixedInbox) {
-			sourceDir = cfg.JavInbox
-		}
-	} else if routeHint == mediaTypeCN && strings.TrimSpace(cfg.CnInbox) != "" {
-		if normSrcDir := normalizeSourceID(backend, sourceDir); normSrcDir == "" || normSrcDir == normalizeSourceID(backend, cfg.MixedInbox) {
-			sourceDir = cfg.CnInbox
+	if routeHint != "mixed" {
+		if catInbox := strings.TrimSpace(cfg.CategoryInboxDir(routeHint)); catInbox != "" {
+			if normSrcDir := normalizeSourceID(backend, sourceDir); normSrcDir == "" || normSrcDir == normalizeSourceID(backend, cfg.MixedInbox) {
+				sourceDir = catInbox
+			}
 		}
 	}
 
@@ -668,7 +678,7 @@ func (e *Engine) prepareTargetReview(
 
 	aliases := e.loadTitleAliases(ctx)
 	plan, err := buildResourcePlan(ctx, entry, files, routeHint, cfg, mtClient, advisor, planOptions{
-		LiveScrape: liveScrape && cfg.MetaTube.Enabled,
+		LiveScrape: liveScrape,
 		AllowAI:    true,
 		Aliases:    aliases,
 	})
@@ -678,15 +688,29 @@ func (e *Engine) prepareTargetReview(
 	if plan.NoVideo {
 		return nil, plan, errors.New("未找到大于最小体积的视频文件")
 	}
-	if plan.MediaType == mediaTypeJAV && strings.TrimSpace(cfg.JavLibrary) == "" {
-		return nil, plan, errors.New("未配置日区目标库 (jav_library)")
-	}
-	if plan.MediaType == mediaTypeCN && strings.TrimSpace(cfg.CnLibrary) == "" {
-		return nil, plan, errors.New("未配置国产目标库 (cn_library)")
+
+	if !plan.NeedsReview && strings.TrimSpace(plan.MediaType) != "" {
+		cat, ok := cfg.CategoryByID(plan.MediaType)
+		if !ok {
+			cat = synthesizeFallbackCategory(plan.MediaType, cfg)
+		}
+		if strings.TrimSpace(categoryLibraryDirFallback(cfg, cat)) == "" {
+			switch plan.MediaType {
+			case mediaTypeJAV:
+				return nil, plan, errors.New("未配置日区目标库 (jav_library)")
+			case mediaTypeCN:
+				return nil, plan, errors.New("未配置国产目标库 (cn_library)")
+			default:
+				return nil, plan, fmt.Errorf("未配置分类 %q 的目标库目录", cat.Name)
+			}
+		}
 	}
 
-	reason := plan.ScrapeErr
-	if reason == "" && plan.MediaType == mediaTypeJAV && plan.Parsed.Confidence == "low" {
+	reason := strings.TrimSpace(plan.ScrapeErr)
+	if reason == "" {
+		reason = strings.TrimSpace(plan.Reason)
+	}
+	if reason == "" && isMetaTubeScrapeCategory(cfg, plan.MediaType) && plan.Parsed.Confidence == "low" {
 		reason = "低置信度番号，请人工复核"
 	}
 	rev := buildReviewItemFromPlan(backend, sourceDir, entry, routeHint, files, plan, reason)
@@ -699,22 +723,26 @@ func (e *Engine) prepareTargetReview(
 
 func configuredInboxRoutes(cfg config.AppConfig, routeFilter string) []inboxRouteSpec {
 	var routes []inboxRouteSpec
-	wantAll := routeFilter == "" || routeFilter == "all"
+	normFilter := strings.ToLower(strings.TrimSpace(routeFilter))
+	wantAll := normFilter == "" || normFilter == "all"
 
-	if (wantAll || routeFilter == "mixed") &&
+	hasAnyLib := false
+	for _, cat := range cfg.EnabledCategories() {
+		if strings.TrimSpace(cat.LibraryDir) != "" {
+			hasAnyLib = true
+		}
+		if strings.TrimSpace(cat.InboxDir) == "" || strings.TrimSpace(cat.LibraryDir) == "" {
+			continue
+		}
+		if wantAll || normFilter == cat.ID {
+			routes = append(routes, inboxRouteSpec{ref: cat.InboxDir, routeHint: cat.ID})
+		}
+	}
+
+	if (wantAll || normFilter == "mixed") &&
 		strings.TrimSpace(cfg.MixedInbox) != "" &&
-		(strings.TrimSpace(cfg.JavLibrary) != "" || strings.TrimSpace(cfg.CnLibrary) != "") {
+		hasAnyLib {
 		routes = append(routes, inboxRouteSpec{ref: cfg.MixedInbox, routeHint: "mixed"})
-	}
-	if (wantAll || routeFilter == mediaTypeJAV) &&
-		strings.TrimSpace(cfg.JavInbox) != "" &&
-		strings.TrimSpace(cfg.JavLibrary) != "" {
-		routes = append(routes, inboxRouteSpec{ref: cfg.JavInbox, routeHint: mediaTypeJAV})
-	}
-	if (wantAll || routeFilter == mediaTypeCN) &&
-		strings.TrimSpace(cfg.CnInbox) != "" &&
-		strings.TrimSpace(cfg.CnLibrary) != "" {
-		routes = append(routes, inboxRouteSpec{ref: cfg.CnInbox, routeHint: mediaTypeCN})
 	}
 	return routes
 }
@@ -724,19 +752,37 @@ func classifyInboxEntryGuess(name, routeHint string, cfg config.AppConfig) (gues
 }
 
 func classifyInboxEntryGuessWithAliases(name, routeHint string, cfg config.AppConfig, aliases []cleaner.TitleAlias) (guessType, guessNumber, guessSuffix, guessCleanTitle string) {
-	parsed := jav.ParseName(name)
-	if routeHint == mediaTypeJAV || (routeHint == "mixed" && parsed.IsJAV) {
-		return mediaTypeJAV, parsed.Number, jav.BuildSuffix(parsed, cfg.Jav), ""
+	clf := ClassifyEntry(context.Background(), name, nil, routeHint, "", cfg, nil, false)
+	if clf.Ambiguous || strings.TrimSpace(clf.CategoryID) == "" {
+		return "", "", "", ""
+	}
+	cat, ok := cfg.CategoryByID(clf.CategoryID)
+	if !ok {
+		cat = synthesizeFallbackCategory(clf.CategoryID, cfg)
 	}
 	maxLen := cfg.Jav.MaxTitleLen
 	if maxLen <= 0 {
 		maxLen = 60
 	}
-	cleaned := cleaner.CleanTitleWithOptions(name, maxLen, cfg.Words, cleaner.CleanOptions{
-		NormalizeSimplified: cfg.Words.NormalizeSimplified,
-		Aliases:             aliases,
-	})
-	return mediaTypeCN, "", "", cleaned
+	switch strings.ToLower(strings.TrimSpace(cat.Pipeline)) {
+	case config.PipelineScrape:
+		if strings.EqualFold(strings.TrimSpace(cat.Scraper), config.ScraperTPDB) {
+			cleaned := cleaner.CleanTitleWithOptions(name, maxLen, cfg.Words, cleaner.CleanOptions{
+				NormalizeSimplified: cfg.Words.NormalizeSimplified,
+				Aliases:             aliases,
+			})
+			return clf.CategoryID, "", "", cleaned
+		}
+		return clf.CategoryID, clf.ParsedJAV.Number, jav.BuildSuffix(clf.ParsedJAV, cfg.Jav), ""
+	case config.PipelineArchive:
+		return clf.CategoryID, "", "", cleanArchiveName(name, cfg.Words, maxLen)
+	default:
+		cleaned := cleaner.CleanTitleWithOptions(name, maxLen, cfg.Words, cleaner.CleanOptions{
+			NormalizeSimplified: cfg.Words.NormalizeSimplified,
+			Aliases:             aliases,
+		})
+		return clf.CategoryID, "", "", cleaned
+	}
 }
 
 func classifyChildKind(entry storage.Entry) string {
@@ -767,15 +813,15 @@ func childSortRank(kind string) int {
 	}
 }
 
-func normalizeRouteHint(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case mediaTypeJAV:
-		return mediaTypeJAV
-	case mediaTypeCN:
-		return mediaTypeCN
-	default:
+func normalizeRouteHint(cfg config.AppConfig, raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" || s == "mixed" {
 		return "mixed"
 	}
+	if cat, ok := cfg.CategoryByID(s); ok {
+		return cat.ID
+	}
+	return "mixed"
 }
 
 func effectiveBackendName(cfg config.AppConfig, client storage.Client) string {
@@ -810,37 +856,33 @@ func normalizeSourceID(backend, id string) string {
 }
 
 func resolveEffectiveRoute(cfg config.AppConfig, backend, sourceID, fallbackRoute string) string {
-	fallback := normalizeRouteHint(fallbackRoute)
+	fallback := normalizeRouteHint(cfg, fallbackRoute)
 	normID := normalizeSourceID(backend, sourceID)
 	if normID == "" {
 		return fallback
 	}
 	isCD2 := strings.EqualFold(strings.TrimSpace(backend), config.BackendCD2)
-	normJav := normalizeSourceID(backend, cfg.JavInbox)
-	normCn := normalizeSourceID(backend, cfg.CnInbox)
 
-	javMatch, javLen := matchInboxRouteID(normID, normJav, isCD2)
-	cnMatch, cnLen := matchInboxRouteID(normID, normCn, isCD2)
-
-	switch {
-	case javMatch && cnMatch:
-		if javLen > cnLen {
-			return mediaTypeJAV
+	bestID := ""
+	bestLen := -1
+	for _, cat := range cfg.EnabledCategories() {
+		if strings.TrimSpace(cat.InboxDir) == "" {
+			continue
 		}
-		if cnLen > javLen {
-			return mediaTypeCN
+		normInbox := normalizeSourceID(backend, cat.InboxDir)
+		matched, matchLen := matchInboxRouteID(normID, normInbox, isCD2)
+		if !matched {
+			continue
 		}
-		if fallback == mediaTypeJAV || fallback == mediaTypeCN {
-			return fallback
+		if matchLen > bestLen || (matchLen == bestLen && cat.ID == fallback) {
+			bestLen = matchLen
+			bestID = cat.ID
 		}
-		return mediaTypeJAV
-	case javMatch:
-		return mediaTypeJAV
-	case cnMatch:
-		return mediaTypeCN
-	default:
-		return fallback
 	}
+	if bestID != "" {
+		return bestID
+	}
+	return fallback
 }
 
 func matchInboxRouteID(normID, normInbox string, isCD2 bool) (bool, int) {
@@ -868,14 +910,12 @@ func resolveTargetEffectiveRoute(ctx context.Context, client storage.Client, cfg
 		}
 		if client != nil && !strings.EqualFold(client.BackendName(), config.BackendCD2) {
 			if refID, err := client.ResolveDir(ctx, trimmedRef); err == nil && strings.TrimSpace(refID) != "" {
-				if strings.TrimSpace(cfg.JavInbox) != "" {
-					if javID, err := client.ResolveDir(ctx, cfg.JavInbox); err == nil && refID == javID {
-						return mediaTypeJAV
+				for _, cat := range cfg.EnabledCategories() {
+					if strings.TrimSpace(cat.InboxDir) == "" {
+						continue
 					}
-				}
-				if strings.TrimSpace(cfg.CnInbox) != "" {
-					if cnID, err := client.ResolveDir(ctx, cfg.CnInbox); err == nil && refID == cnID {
-						return mediaTypeCN
+					if catID, err := client.ResolveDir(ctx, cat.InboxDir); err == nil && refID == catID {
+						return cat.ID
 					}
 				}
 			}
@@ -919,17 +959,15 @@ func targetDisplayName(target InboxTargetItem) string {
 
 func effectiveReviewMediaType(item *db.ReviewItem) string {
 	if item == nil {
-		return mediaTypeJAV
+		return ""
 	}
-	eff := strings.ToLower(strings.TrimSpace(item.ManualType))
-	if eff == mediaTypeJAV || eff == mediaTypeCN {
+	if eff := strings.ToLower(strings.TrimSpace(item.ManualType)); eff != "" {
 		return eff
 	}
-	eff = strings.ToLower(strings.TrimSpace(item.DetectedType))
-	if eff == mediaTypeJAV || eff == mediaTypeCN {
+	if eff := strings.ToLower(strings.TrimSpace(item.DetectedType)); eff != "" {
 		return eff
 	}
-	return mediaTypeJAV
+	return ""
 }
 
 func isPreparedPendingReview(item *db.ReviewItem) bool {
@@ -940,7 +978,32 @@ func isPreparedPendingReview(item *db.ReviewItem) bool {
 	if scraped != "" && scraped != "{}" {
 		return true
 	}
-	return effectiveReviewMediaType(item) == mediaTypeCN && strings.TrimSpace(item.PreviewTargetDir) != ""
+	return effectiveReviewMediaType(item) != "" && strings.TrimSpace(item.PreviewTargetDir) != ""
+}
+
+func isMetaTubeScrapeCategory(cfg config.AppConfig, mediaType string) bool {
+	cat, ok := cfg.CategoryByID(mediaType)
+	if !ok {
+		return strings.EqualFold(strings.TrimSpace(mediaType), mediaTypeJAV)
+	}
+	return strings.EqualFold(cat.Pipeline, config.PipelineScrape) && !strings.EqualFold(cat.Scraper, config.ScraperTPDB)
+}
+
+func shouldReviewOnScrapeFail(cfg config.AppConfig, mediaType string, movie *metatube.MovieInfo) bool {
+	if movie != nil {
+		return false
+	}
+	cat, ok := cfg.CategoryByID(mediaType)
+	if !ok {
+		return false
+	}
+	if !strings.EqualFold(cat.Pipeline, config.PipelineScrape) {
+		return false
+	}
+	if strings.EqualFold(cat.Scraper, config.ScraperTPDB) && (!cfg.TPDB.Enabled || strings.TrimSpace(cfg.TPDB.APIKey) == "") {
+		return false
+	}
+	return cfg.MetaTube.OnScrapeFail == config.OnScrapeFailReview
 }
 
 func haltRemainingTargets(total, succeeded int, failed *int, errs *[]string) {

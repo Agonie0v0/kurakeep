@@ -131,13 +131,14 @@ export function useInboxBrowse(
   );
 
   const routeSummary = useMemo(() => {
-    const counts: Record<RouteFilter, number> = { all: 0, mixed: 0, jav: 0, cn: 0 };
-    const errors: Record<RouteFilter, boolean> = { all: false, mixed: false, jav: false, cn: false };
+    const counts: Record<RouteFilter, number> = { all: 0 };
+    const errors: Record<RouteFilter, boolean> = { all: false };
     for (const box of inboxData?.inboxes ?? []) {
-      counts.all += box.count;
-      if (box.route === 'mixed' || box.route === 'jav' || box.route === 'cn') {
-        counts[box.route] += box.count;
-        if (box.error) errors[box.route] = true;
+      counts.all = (counts.all ?? 0) + box.count;
+      const route = (box.route || '').trim().toLowerCase();
+      if (route) {
+        counts[route] = (counts[route] ?? 0) + box.count;
+        if (box.error) errors[route] = true;
       }
       if (box.error) errors.all = true;
     }
@@ -150,8 +151,10 @@ export function useInboxBrowse(
       if (!showDismissed && item.review_status === 'dismissed') return false;
       if (routeFilter !== 'all' && item.route_hint !== routeFilter) return false;
       const norm = item.review ? normalizeReviewItem(item.review) : null;
-      if (typeFilter !== 'all') {
-        const type = norm ? norm.effectiveType : item.guess_type === 'cn' ? 'cn' : 'jav';
+      const type = norm ? norm.effectiveType : (item.guess_type || '').trim().toLowerCase();
+      if (typeFilter === 'unclassified') {
+        if (type !== '') return false;
+      } else if (typeFilter !== 'all') {
         if (type !== typeFilter) return false;
       }
       if (!q) return true;

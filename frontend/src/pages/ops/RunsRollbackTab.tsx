@@ -21,6 +21,7 @@ import {
   TableWrap,
 } from '../../components/ui';
 import { api } from '../../lib/api';
+import { useCategories } from '../../lib/categories';
 import { formatDuration, formatShortTime, phaseLabel } from '../../lib/format';
 import type { RunActionRecord, RunRecord, SystemStatus } from '../../types/api';
 
@@ -51,6 +52,7 @@ export function RunsRollbackTab({
   onOpenRunLogs,
 }: RunsRollbackTabProps) {
   const toast = useToast();
+  const { getMeta } = useCategories();
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [runsLoading, setRunsLoading] = useState(true);
   const [selectedRun, setSelectedRun] = useState<RunRecord | null>(null);
@@ -283,8 +285,8 @@ export function RunsRollbackTab({
                         <td>
                           <div className="u-grid u-gap-1">
                             <div className="runs-stats-meta mono tnum">
-                              <span>日区 {run.jav_count}</span>
-                              <span>国产 {run.cn_count}</span>
+                              <span>{getMeta('jav').name} {run.jav_count}</span>
+                              <span>{getMeta('cn').name} {run.cn_count}</span>
                               <span>跳过 {run.skipped_count}</span>
                               <span>清理 {run.deleted_count}</span>
                               <span>ops {run.ops_used}</span>

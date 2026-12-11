@@ -64,7 +64,7 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
     id: 'inbox',
     name: '收件箱',
     icon: Inbox,
-    keywords: '待整理 扫描 预览 混合 日区 国产 mixed jav cn inbox',
+    keywords: '待整理 扫描 预览 混合 日区 国产 欧美 韩区 动漫 mixed jav cn western kr anime inbox',
   },
   {
     id: 'review',
@@ -128,7 +128,7 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
       {
         id: 'search',
         label: 'MetaTube 直搜',
-        keywords: '番号直搜 刮削源 FANZA JAVBUS JAVDB search metatube',
+        keywords: '番号直搜 刮削源 FANZA JAVBUS JAVDB TPDB search metatube',
       },
       {
         id: 'replay',

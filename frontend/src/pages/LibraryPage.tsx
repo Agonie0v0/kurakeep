@@ -32,7 +32,8 @@ import {
   TableWrap,
   artIndexFor,
 } from '../components/ui';
-import { api, buildCnCoverUrl, buildEmbyImageUrl, buildMetaTubeImageUrl } from '../lib/api';
+import { api, buildCnCoverUrl, buildEmbyImageUrl, resolveScrapeImageUrl } from '../lib/api';
+import { useCategories, type CategoryMeta } from '../lib/categories';
 import { actionLabel, formatBytes, isTruthyFlag, safeParseJsonArray } from '../lib/format';
 import type {
   ActorStat,
@@ -55,7 +56,7 @@ export interface LibraryPageProps {
 
 type DataSource = 'kurakeep' | 'emby';
 type ViewMode = 'posters' | 'backdrops' | 'actors' | 'table';
-type MediaFilter = '' | 'jav' | 'cn';
+type MediaFilter = string;
 type SuffixFilter = '' | 'C' | 'U';
 type QualityFilter = '' | '4K' | '1080p' | '720p' | 'SD';
 
@@ -335,6 +336,7 @@ export function LibraryPage({
   const [embyError, setEmbyError] = useState<string | null>(null);
 
   // 详情抽屉 & 封面刷新
+  const { categories, getMeta } = useCategories();
   const [drawerItem, setDrawerItem] = useState<HistoryItem | null>(null);
   const [drawerEmbyItem, setDrawerEmbyItem] = useState<EmbyBrowseItem | null>(null);
   const [coverBusts, setCoverBusts] = useState<Record<number, number>>({});
@@ -729,9 +731,10 @@ export function LibraryPage({
     const title = item.jav_title || item.original_name;
     const code = item.jav_number ? `${item.jav_number}${item.jav_suffix || ''}` : '';
     const spec = item.quality_tier || (item.file_size ? formatBytes(item.file_size) : '');
+    const catMeta = getMeta(item.media_type);
     const subLine =
       tileVariant === 'poster'
-        ? [code || (item.media_type === 'jav' ? '日区' : '国产'), yearFromMedia(item.ts), spec]
+        ? [code || catMeta.name, yearFromMedia(item.ts), spec]
             .filter(Boolean)
             .join(' · ') || '—'
         : [
@@ -830,7 +833,11 @@ export function LibraryPage({
           {filteredActorStats.map((stat) => {
             const imgUrl =
               stat.cover_provider && stat.cover_movie_id
-                ? buildMetaTubeImageUrl(stat.cover_provider, stat.cover_movie_id, 'primary')
+                ? resolveScrapeImageUrl({
+                    provider: stat.cover_provider,
+                    movieId: stat.cover_movie_id,
+                    kind: 'primary',
+                  }) || (stat.cover_history_id ? buildCnCoverUrl(stat.cover_history_id) : null)
                 : stat.cover_history_id
                   ? buildCnCoverUrl(stat.cover_history_id)
                   : null;
@@ -1410,28 +1417,48 @@ export function LibraryPage({
               >
                 全部
               </Chip>
-              <Chip
-                active={mediaType === 'jav'}
-                aria-label="筛选日区"
-                data-testid="filter-jav"
-                onClick={() => {
-                  setMediaType((v) => (v === 'jav' ? '' : 'jav'));
-                  setPage(1);
-                }}
-              >
-                日区
-              </Chip>
-              <Chip
-                active={mediaType === 'cn'}
-                aria-label="筛选国产"
-                data-testid="filter-cn"
-                onClick={() => {
-                  setMediaType((v) => (v === 'cn' ? '' : 'cn'));
-                  setPage(1);
-                }}
-              >
-                国产
-              </Chip>
+              {(() => {
+                const chipCats: CategoryMeta[] = categories
+                  .filter((c) => c.enabled || c.id === mediaType)
+                  .map((c) => getMeta(c.id));
+                const seen = new Set(chipCats.map((c) => c.id));
+                const extraCats: CategoryMeta[] = [];
+                for (const it of items) {
+                  const t = (it.media_type || '').trim().toLowerCase();
+                  if (t && !seen.has(t)) {
+                    seen.add(t);
+                    extraCats.push(getMeta(t));
+                  }
+                }
+                if (mediaType && !seen.has(mediaType)) {
+                  extraCats.push(getMeta(mediaType));
+                }
+                return [...chipCats, ...extraCats].map((cat) => (
+                  <Chip
+                    key={cat.id}
+                    active={mediaType === cat.id}
+                    aria-label={`筛选${cat.name}`}
+                    data-testid={`filter-${cat.id}`}
+                    onClick={() => {
+                      setMediaType((v) => (v === cat.id ? '' : cat.id));
+                      setPage(1);
+                    }}
+                  >
+                    <span
+                      style={{
+                        display: 'inline-block',
+                        width: 6,
+                        height: 6,
+                        borderRadius: '999px',
+                        background: cat.colorMeta.dot,
+                        flexShrink: 0,
+                      }}
+                      aria-hidden="true"
+                    />
+                    {cat.name}
+                  </Chip>
+                ));
+              })()}
               <Chip
                 active={quality === '4K'}
                 aria-label="筛选 4K"

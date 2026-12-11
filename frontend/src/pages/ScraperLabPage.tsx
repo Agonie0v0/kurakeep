@@ -359,7 +359,7 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
               </h3>
               <Cluster gap="2">
                 {(movie.actors ?? []).map((a) => (
-                  <span key={a} className="badge b-jav">{a}</span>
+                  <span key={a} className="badge">{a}</span>
                 ))}
                 {movie.maker ? <span className="badge">{movie.maker}</span> : null}
                 {movie.release_date ? (

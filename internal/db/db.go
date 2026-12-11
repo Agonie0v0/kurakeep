@@ -176,19 +176,21 @@ type LibrarySummary struct {
 
 // Totals contains aggregate dashboard counters.
 type Totals struct {
-	TotalIngested int `json:"total_ingested"`
-	JavIngested   int `json:"jav_ingested"`
-	CnIngested    int `json:"cn_ingested"`
-	PendingReview int `json:"pending_review"`
-	DeletedJunk   int `json:"deleted_junk"`
+	TotalIngested int            `json:"total_ingested"`
+	JavIngested   int            `json:"jav_ingested"`
+	CnIngested    int            `json:"cn_ingested"`
+	ByCategory    map[string]int `json:"by_category"`
+	PendingReview int            `json:"pending_review"`
+	DeletedJunk   int            `json:"deleted_junk"`
 }
 
 // DailyStat contains per-day aggregated counts for the 14-day dashboard chart.
 type DailyStat struct {
-	Date   string `json:"date"`
-	Jav    int    `json:"jav"`
-	Cn     int    `json:"cn"`
-	Review int    `json:"review"`
+	Date       string         `json:"date"`
+	Jav        int            `json:"jav"`
+	Cn         int            `json:"cn"`
+	ByCategory map[string]int `json:"by_category"`
+	Review     int            `json:"review"`
 }
 
 // DashboardStats bundles overview totals and the 14-day daily series.
@@ -1257,19 +1259,43 @@ func (d *DB) GetDashboardStats(ctx context.Context) (DashboardStats, error) {
 
 func getDashboardStatsLocked(ctx context.Context, sqlDB *sql.DB) (DashboardStats, error) {
 	var stats DashboardStats
+	stats.Totals.ByCategory = map[string]int{}
 
-	err := sqlDB.QueryRowContext(
+	catRows, err := sqlDB.QueryContext(
 		ctx,
-		`SELECT
-			COUNT(*),
-			COALESCE(SUM(CASE WHEN media_type = 'jav' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN media_type = 'cn' THEN 1 ELSE 0 END), 0)
+		`SELECT LOWER(TRIM(media_type)), COUNT(*)
 		FROM history
-		WHERE dry_run = 0 AND action = 'ingested'`,
-	).Scan(&stats.Totals.TotalIngested, &stats.Totals.JavIngested, &stats.Totals.CnIngested)
+		WHERE dry_run = 0 AND action = 'ingested'
+		GROUP BY LOWER(TRIM(media_type))`,
+	)
 	if err != nil {
 		return stats, fmt.Errorf("query ingested totals: %w", err)
 	}
+	for catRows.Next() {
+		var (
+			mt  string
+			cnt int
+		)
+		if err := catRows.Scan(&mt, &cnt); err != nil {
+			catRows.Close()
+			return stats, fmt.Errorf("scan ingested totals: %w", err)
+		}
+		stats.Totals.TotalIngested += cnt
+		if mt != "" {
+			stats.Totals.ByCategory[mt] += cnt
+		}
+		switch mt {
+		case "jav":
+			stats.Totals.JavIngested += cnt
+		case "cn":
+			stats.Totals.CnIngested += cnt
+		}
+	}
+	if err := catRows.Err(); err != nil {
+		catRows.Close()
+		return stats, fmt.Errorf("iterate ingested totals: %w", err)
+	}
+	catRows.Close()
 
 	if err := sqlDB.QueryRowContext(
 		ctx,
@@ -1309,7 +1335,10 @@ func getDashboardStatsLocked(ctx context.Context, sqlDB *sql.DB) (DashboardStats
 	indexByDate := make(map[string]int, 14)
 	for i := 0; i < 14; i++ {
 		dateStr := start.AddDate(0, 0, i).Format("2006-01-02")
-		daily[i] = DailyStat{Date: dateStr}
+		daily[i] = DailyStat{
+			Date:       dateStr,
+			ByCategory: map[string]int{},
+		}
 		indexByDate[dateStr] = i
 	}
 
@@ -1337,9 +1366,13 @@ func getDashboardStatsLocked(ctx context.Context, sqlDB *sql.DB) (DashboardStats
 		if !ok {
 			continue
 		}
+		mt := strings.ToLower(strings.TrimSpace(mediaType))
 		switch action {
 		case "ingested":
-			switch mediaType {
+			if mt != "" {
+				daily[idx].ByCategory[mt]++
+			}
+			switch mt {
 			case "jav":
 				daily[idx].Jav++
 			case "cn":
@@ -1404,7 +1437,7 @@ func (d *DB) UpsertReviewItem(ctx context.Context, item *ReviewItem) error {
 	backend, keyRoute, keyID := parseReviewSourceKey(item.SourceKey)
 	normID := normalizeDBSourceID(backend, item.SourceID, keyID)
 	newRoute := normalizeDBRouteHint(item.RouteHint, keyRoute)
-	newSpecific := newRoute == "jav" || newRoute == "cn"
+	newSpecific := newRoute != "mixed"
 
 	if backend != "" && normID != "" {
 		conflicts, err := listConflictingReviewRowsTx(ctx, tx, backend, normID)
@@ -1768,22 +1801,18 @@ func normalizeDBRouteHint(routeHint, keyRoute string) string {
 	if r == "" {
 		r = strings.ToLower(strings.TrimSpace(keyRoute))
 	}
-	switch r {
-	case "jav", "cn":
-		return r
-	default:
+	if r == "" || r == "mixed" {
 		return "mixed"
 	}
+	return r
 }
 
 func reviewRouteRank(item ReviewItem) int {
 	_, keyRoute, _ := parseReviewSourceKey(item.SourceKey)
-	switch normalizeDBRouteHint(item.RouteHint, keyRoute) {
-	case "jav", "cn":
+	if normalizeDBRouteHint(item.RouteHint, keyRoute) != "mixed" {
 		return 1
-	default:
-		return 0
 	}
+	return 0
 }
 
 func reviewEditedRank(item ReviewItem) int {
@@ -2215,6 +2244,7 @@ func (d *DB) GetLibrarySummary(ctx context.Context) (LibrarySummary, error) {
 		Providers:     []NameCount{},
 		SuffixCounts:  map[string]int{"C": 0, "U": 0, "UC": 0, "none": 0},
 		QualityCounts: map[string]int{"4K": 0, "1080p": 0, "720p": 0, "SD": 0, "unknown": 0},
+		Totals:        Totals{ByCategory: map[string]int{}},
 		ActorStats:    []ActorStat{},
 		StorageLedger: defaultStorageLedger(),
 		Tags:          []NameCount{},

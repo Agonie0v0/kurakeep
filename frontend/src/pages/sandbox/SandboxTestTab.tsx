@@ -3,7 +3,9 @@ import { FlaskConical, Play, Trash2 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import { Button, Cluster, EmptyState, Panel, Segmented, Skeleton, Stack, TableWrap } from '../../components/ui';
 import { api } from '../../lib/api';
+import { useCategories, type CategoryMeta } from '../../lib/categories';
 import type { RouteMode, SandboxResultItem } from '../../types/api';
+import { TypeBadge } from '../inbox/shared';
 import '../../styles/stitch-media-sandbox.css';
 
 const SAMPLE_LINES: readonly string[] = [
@@ -31,7 +33,7 @@ const QUICK_CHIPS: ReadonlyArray<QuickChip> = [
   { label: 'IPZZ-123-UC_CD1', value: '[ThZu.Cc]IPZZ-123-UC_CD1.mkv' },
   { label: 'FC2-PPV', value: 'FC2-PPV-3456789 无码流出 1080p.mp4' },
   {
-    label: '国产洗名',
+    label: '标题洗名',
     value: '[91porn.com][最新地址 收藏不迷路] 2025-02-14 深圳约拍实录 1080p x265.mp4',
   },
 ];
@@ -156,12 +158,6 @@ function useSandboxTest(
 }
 
 
-const ROUTE_OPTIONS = [
-  { value: 'mixed', label: '混合分流' },
-  { value: 'jav', label: '日区 JAV' },
-  { value: 'cn', label: '国产洗名' },
-] as const satisfies readonly { value: RouteMode; label: string }[];
-
 interface SandboxInputCardProps {
   rawInputs: string;
   routeMode: RouteMode;
@@ -185,6 +181,19 @@ function SandboxInputCard({
   onApplyChip,
   onRun,
 }: SandboxInputCardProps) {
+  const { categories } = useCategories();
+  const routeOptions = useMemo(() => {
+    const opts: Array<{ value: RouteMode; label: string }> = [
+      { value: 'mixed', label: '混合分流' },
+    ];
+    for (const cat of categories) {
+      if (cat.enabled || cat.id === routeMode) {
+        opts.push({ value: cat.id, label: cat.name });
+      }
+    }
+    return opts;
+  }, [categories, routeMode]);
+
   const lineCount = useMemo(
     () =>
       rawInputs
@@ -240,7 +249,7 @@ function SandboxInputCard({
           <Segmented
             ariaLabel="路由模式"
             value={routeMode}
-            options={ROUTE_OPTIONS}
+            options={routeOptions}
             onChange={onRouteModeChange}
           />
         </div>
@@ -251,12 +260,12 @@ function SandboxInputCard({
               className="switch"
               role="switch"
               aria-checked={liveScrape}
-              aria-label="实时联网刮削 MetaTube"
+              aria-label="实时联网刮削"
               onClick={() => onLiveScrapeChange(!liveScrape)}
             >
               <i />
             </button>
-            <span className="t-item">实时联网刮削 MetaTube</span>
+            <span className="t-item">实时联网刮削</span>
           </label>
           <Button variant="primary" loading={running} onClick={onRun}>
             <Play size={14} aria-hidden="true" />
@@ -270,29 +279,34 @@ function SandboxInputCard({
 
 function resolveStatusPill(
   r: SandboxResultItem,
-  isJav: boolean,
+  catMeta: CategoryMeta,
   cleanTitle: string,
   errMsg?: string,
 ): { label: string; tone: string; title: string } {
   if (errMsg) {
     return { label: '异常', tone: 'b-danger', title: errMsg };
   }
-  if (isJav) {
+  if (catMeta.pipeline === 'scrape') {
     if (r.confidence === 'high') {
-      return { label: '高置信', tone: 'b-ok', title: '番号高置信匹配' };
+      return { label: '高置信', tone: 'b-ok', title: '高置信匹配' };
     }
     if (r.confidence === 'medium') {
-      return { label: '中置信', tone: 'b-warn', title: '番号中置信匹配，建议复核' };
+      return { label: '中置信', tone: 'b-warn', title: '中置信匹配，建议复核' };
     }
     if (r.confidence === 'low') {
       return { label: '待确认', tone: 'b-danger', title: '未识别或低置信度，将转入待确认' };
     }
-    return r.number || r.jav_number
-      ? { label: '已匹配', tone: 'b-ok', title: '已提取番号' }
-      : { label: '待确认', tone: 'b-warn', title: '未识别番号' };
+    if (catMeta.scraper === 'metatube') {
+      return r.number || r.jav_number
+        ? { label: '已匹配', tone: 'b-ok', title: '已提取番号' }
+        : { label: '待确认', tone: 'b-warn', title: '未识别番号' };
+    }
+    return r.scraped_title || r.movie?.title || r.number || r.jav_number
+      ? { label: '已匹配', tone: 'b-ok', title: '已匹配元数据' }
+      : { label: '待确认', tone: 'b-warn', title: '未匹配元数据' };
   }
   return cleanTitle && cleanTitle !== '未命名视频'
-    ? { label: '已洗名', tone: 'b-ok', title: '国产标题清洗完成' }
+    ? { label: '已洗名', tone: 'b-ok', title: `${catMeta.name}标题清洗完成` }
     : { label: '待确认', tone: 'b-warn', title: '清洗结果为空，需人工确认' };
 }
 
@@ -305,6 +319,7 @@ function SandboxResultsCard({
   running?: boolean;
   elapsedMs?: number | null;
 }) {
+  const { getMeta } = useCategories();
   return (
     <Panel
       title="实时解析对照结果"
@@ -351,7 +366,10 @@ function SandboxResultsCard({
             </thead>
             <tbody>
               {results.map((r, idx) => {
-                const isJav = (r.media_type || r.type || 'cn').toLowerCase() === 'jav';
+                const mediaType = (r.media_type || r.type || '').trim().toLowerCase();
+                const catMeta = getMeta(mediaType);
+                const isScrape = catMeta.pipeline === 'scrape';
+                const isMetatube = isScrape && catMeta.scraper === 'metatube';
                 const num = r.number || r.jav_number || '';
                 const suffixUpper = (r.suffix || '').toUpperCase();
                 const hasChineseSub = Boolean(r.has_chinese_sub) || suffixUpper.includes('C');
@@ -365,7 +383,7 @@ function SandboxResultsCard({
                   r.target_path || [r.target_dir, r.target_file].filter(Boolean).join('/');
                 const errMsg = r.scrape_error || r.error || r.message;
                 const displayTitle = scrapedTitle || cleanTitle || r.target_file || '—';
-                const statusPill = resolveStatusPill(r, isJav, cleanTitle, errMsg);
+                const statusPill = resolveStatusPill(r, catMeta, cleanTitle, errMsg);
                 const codeDisplay = num ? `${num}${r.suffix || ''}` : '—';
                 const subTitle = actors.length > 0 ? `${actors.join('、')} · ${r.input}` : r.input;
 
@@ -380,9 +398,7 @@ function SandboxResultsCard({
                       </span>
                     </td>
                     <td>
-                      <span className={`badge ${isJav ? 'b-jav' : 'b-cn'}`}>
-                        {isJav ? '日区' : '国产'}
-                      </span>
+                      <TypeBadge type={mediaType} />
                     </td>
                     <td>
                       <div className="stitch-sandbox-tags">
@@ -391,7 +407,9 @@ function SandboxResultsCard({
                         {part ? <span className="badge">分片 {part}</span> : null}
                         {provider ? <span className="badge b-accent">{provider}</span> : null}
                         {!hasChineseSub && !isUncensored && !part && !provider ? (
-                          <span className="t-meta">{isJav ? '标准提取' : '规则洗名'}</span>
+                          <span className="t-meta">
+                            {isMetatube ? '标准提取' : isScrape ? '在线刮削' : '规则洗名'}
+                          </span>
                         ) : null}
                       </div>
                     </td>
