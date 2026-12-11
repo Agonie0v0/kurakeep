@@ -9,6 +9,7 @@ import {
 import { FileUp, FolderOpen, Upload, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatBytes } from '../lib/format';
+import '../styles/stitch-ingest.css';
 import type {
   NavPage,
   OfflineSubmitResponse,
@@ -16,9 +17,27 @@ import type {
   OfflineTask,
 } from '../types/api';
 import { useToast } from './Toast';
-import { Button, Callout, InlineRow, Modal, Stack } from './ui';
+import { Button, Callout, Modal, Stack, Toggle } from './ui';
 
 export type OfflineTaskStatus = 'running' | 'done' | 'failed';
+
+const AUTO_ORGANIZE_KEY = 'kurakeep.offline.auto_organize';
+
+export function readOfflineAutoOrganize(): boolean {
+  try {
+    return window.localStorage.getItem(AUTO_ORGANIZE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function writeOfflineAutoOrganize(next: boolean): void {
+  try {
+    window.localStorage.setItem(AUTO_ORGANIZE_KEY, next ? '1' : '0');
+  } catch {
+    // ignore storage quota / privacy mode errors
+  }
+}
 
 export function normalizeOfflineStatus(task: OfflineTask): OfflineTaskStatus {
   const raw = (task.status_text || '').trim().toLowerCase();
@@ -87,6 +106,8 @@ export interface OfflineComposerProps {
   configured?: boolean;
   supported?: boolean;
   loadingTargets?: boolean;
+  autoOrganize?: boolean;
+  onAutoOrganizeChange?: (next: boolean) => void;
   onSubmitted?: (res: OfflineSubmitResponse) => void | Promise<void>;
   onNavigate?: (page: NavPage, subTab?: string) => void;
   submitLabel?: string;
@@ -97,6 +118,8 @@ export function OfflineComposer({
   configured = true,
   supported = true,
   loadingTargets = false,
+  autoOrganize: autoOrganizeProp,
+  onAutoOrganizeChange,
   onSubmitted,
   onNavigate,
   submitLabel = '提交任务',
@@ -108,9 +131,17 @@ export function OfflineComposer({
   const [urlsText, setUrlsText] = useState('');
   const [torrents, setTorrents] = useState<File[]>([]);
   const [targetDir, setTargetDir] = useState('');
+  const [localAutoOrganize, setLocalAutoOrganize] = useState(readOfflineAutoOrganize);
   const [dragActive, setDragActive] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  const autoOrganize = autoOrganizeProp ?? localAutoOrganize;
+  const handleToggleAutoOrganize = (next: boolean) => {
+    setLocalAutoOrganize(next);
+    writeOfflineAutoOrganize(next);
+    onAutoOrganizeChange?.(next);
+  };
 
   const configuredTargets = useMemo(
     () => targets.filter((t) => Boolean(t.ref) && t.configured !== false),
@@ -207,7 +238,7 @@ export function OfflineComposer({
 
   return (
     <div
-      className={`offline-composer${dragActive ? ' is-dragover' : ''}`}
+      className={`stitch-offline-composer${dragActive ? ' is-dragover' : ''}`}
       data-testid="offline-composer"
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
@@ -234,20 +265,50 @@ export function OfflineComposer({
         <Callout tone="info">当前存储后端不支持离线下载</Callout>
       ) : null}
 
-      <div className="kk-field">
-        <textarea
-          value={urlsText}
+      <textarea
+        value={urlsText}
+        onChange={(e) => {
+          setUrlsText(e.target.value);
+          if (errorMsg) setErrorMsg('');
+        }}
+        rows={4}
+        placeholder="magnet:?xt=... / ed2k://... / https://...（每行一条，或直接拖入 .torrent 文件）"
+        aria-label="下载链接"
+        data-testid="offline-urls-input"
+        className="stitch-offline-textarea"
+        disabled={blocked || submitting}
+      />
+
+      <div className="stitch-offline-dropbar">
+        <div className="u-flex u-items-center u-gap-2 u-min-w-0">
+          <FileUp size={15} aria-hidden="true" className="u-shrink-0" />
+          <span className="trunc">
+            {torrents.length > 0
+              ? `已附加 ${torrents.length} 个 .torrent 种子文件`
+              : '拖放 .torrent 文件到此处，或从本地选择种子'}
+          </span>
+        </div>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".torrent,application/x-bittorrent"
+          multiple
+          hidden
+          data-testid="offline-torrent-file-input"
           onChange={(e) => {
-            setUrlsText(e.target.value);
-            if (errorMsg) setErrorMsg('');
+            appendFiles(e.target.files);
+            e.target.value = '';
           }}
-          rows={4}
-          placeholder="magnet:?xt=... / ed2k://... / http(s)://...（每行一条，支持拖放 .torrent 到此面板）"
-          aria-label="下载链接"
-          data-testid="offline-urls-input"
-          className="input mono offline-urls-textarea"
-          disabled={blocked || submitting}
         />
+        <Button
+          size="sm"
+          data-testid="offline-torrent-pick"
+          disabled={blocked || submitting}
+          onClick={() => fileInputRef.current?.click()}
+        >
+          <Upload size={13} aria-hidden="true" />
+          选择 .torrent
+        </Button>
       </div>
 
       {torrents.length > 0 ? (
@@ -286,41 +347,18 @@ export function OfflineComposer({
         </Callout>
       ) : null}
 
-      <div className="offline-composer-bar">
-        <div className="offline-composer-left">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".torrent,application/x-bittorrent"
-            multiple
-            hidden
-            data-testid="offline-torrent-file-input"
-            onChange={(e) => {
-              appendFiles(e.target.files);
-              e.target.value = '';
-            }}
-          />
-          <Button
-            size="sm"
-            data-testid="offline-torrent-pick"
-            disabled={blocked || submitting}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Upload size={13} aria-hidden="true" />
-            选择 .torrent
-          </Button>
-
+      <div className="stitch-offline-bar">
+        <div className="stitch-offline-controls">
           {targets.length > 0 ? (
-            <InlineRow
-              gap="1"
-              wrap
+            <div
+              className="u-flex u-items-center u-gap-1 u-wrap"
               role="group"
-              aria-label="落盘目录"
+              aria-label="目标目录"
               data-testid="offline-target-chips"
             >
               <span className="t-label u-inline-flex u-items-center u-gap-1 u-mr-1">
                 <FolderOpen size={13} aria-hidden="true" />
-                落盘
+                目录
               </span>
               {targets.map((opt) => {
                 const active = Boolean(opt.ref) && targetDir === opt.ref;
@@ -340,8 +378,18 @@ export function OfflineComposer({
                   </button>
                 );
               })}
-            </InlineRow>
+            </div>
           ) : null}
+
+          <div className="stitch-auto-switch">
+            <Toggle
+              checked={autoOrganize}
+              disabled={blocked || submitting}
+              ariaLabel="完成后自动整理"
+              onChange={handleToggleAutoOrganize}
+            />
+            <span>完成后自动整理</span>
+          </div>
         </div>
 
         <Button

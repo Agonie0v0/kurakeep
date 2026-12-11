@@ -5,11 +5,9 @@ import {
   CheckCircle2,
   Clapperboard,
   Download,
-  Inbox,
   Play,
-  Sparkles,
+  RefreshCw,
   Square,
-  Stethoscope,
   TestTube2,
 } from 'lucide-react';
 import { MediaCover } from '../components/HistoryDetailDrawer';
@@ -20,18 +18,13 @@ import {
 } from '../components/OfflineAddModal';
 import { useToast } from '../components/Toast';
 import {
-  Badge,
   Button,
   Callout,
   ConfirmDialog,
   EmptyState,
-  InlineRow,
-  PageHeader,
-  Panel,
   ProgressBar,
   Skeleton,
   StatusDot,
-  type BadgeVariant,
 } from '../components/ui';
 import { api } from '../lib/api';
 import {
@@ -40,6 +33,7 @@ import {
   normalizeReviewItem,
   phaseLabel,
 } from '../lib/format';
+import '../styles/stitch-ingest.css';
 import type {
   DailyStat,
   DashboardResponse,
@@ -70,7 +64,7 @@ export interface OverviewPageProps {
   onCancelRun: () => Promise<void>;
   /** 跳转媒体库并聚焦某条入库记录 / 按演员筛选 */
   onOpenLibrary?: (opts: { actor?: string; focusId?: number }) => void;
-  /** 跳转待整理并选中某条待确认项 */
+  /** 跳转待确认队列并选中某条待确认项 */
   onOpenReview?: (reviewId: number) => void;
   /** 待确认数量变化（入库后同步侧栏角标） */
   onPendingCountChange?: (count: number) => void;
@@ -84,8 +78,8 @@ export interface OverviewPageProps {
 interface ConnCell {
   key: string;
   label: string;
-  badge: string;
-  variant: BadgeVariant;
+  tone: 'ok' | 'warn' | 'danger' | 'neutral';
+  statusText: string;
   detail: string;
   onAction?: () => void;
 }
@@ -127,6 +121,25 @@ function formatShortDate(raw: string): string {
   return clean;
 }
 
+/** 将折线坐标序列转换为平滑三次贝塞尔路径 */
+function buildSmoothPath(points: Array<{ x: number; y: number }>): string {
+  if (points.length === 0) return '';
+  if (points.length === 1) return `M ${points[0]!.x} ${points[0]!.y}`;
+  let d = `M ${points[0]!.x.toFixed(1)} ${points[0]!.y.toFixed(1)}`;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const p0 = points[Math.max(0, i - 1)]!;
+    const p1 = points[i]!;
+    const p2 = points[i + 1]!;
+    const p3 = points[Math.min(points.length - 1, i + 2)]!;
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  }
+  return d;
+}
+
 function buildConnectivityCells(
   status: SystemStatus | null,
   data: DashboardResponse,
@@ -143,56 +156,68 @@ function buildConnectivityCells(
     if (diagBusy) {
       return {
         key: 'storage',
-        label: '存储后端',
-        badge: '探测中',
-        variant: 'neutral',
-        detail: `${backendLabel} 检测中`,
+        label: backendLabel,
+        tone: 'neutral',
+        statusText: '探测中',
+        detail: `${backendLabel} 探测中`,
       };
     }
     if (diag) {
       return {
         key: 'storage',
-        label: '存储后端',
-        badge: diag.storage.ok ? '在线' : '异常',
-        variant: diag.storage.ok ? 'ok' : 'danger',
+        label: backendLabel,
+        tone: diag.storage.ok ? 'ok' : 'danger',
+        statusText: diag.storage.ok ? `${diag.storage.latency_ms}ms` : '异常',
         detail: diag.storage.ok
-          ? `${backendLabel} · ${diag.storage.latency_ms} ms`
+          ? `${backendLabel} · ${diag.storage.latency_ms}ms`
           : diag.storage.message || `${backendLabel} 连接失败`,
       };
     }
     if (!status?.configured) {
       return {
         key: 'storage',
-        label: '存储后端',
-        badge: '未配置',
-        variant: 'warn',
-        detail: '配置存储 →',
+        label: backendLabel,
+        tone: 'warn',
+        statusText: '未配置',
+        detail: '前往配置存储 →',
         onAction: onOpenStorage,
       };
     }
     return {
       key: 'storage',
-      label: '存储后端',
-      badge: data.storage_ok ? '在线' : '离线',
-      variant: data.storage_ok ? 'ok' : 'danger',
-      detail: `${backendLabel} · ${data.storage_ok ? '连接正常' : '连接异常'}`,
+      label: backendLabel,
+      tone: data.storage_ok ? 'ok' : 'danger',
+      statusText: data.storage_ok ? '已连接' : '离线',
+      detail: data.storage_ok ? `${backendLabel} 连接正常` : `${backendLabel} 连接异常`,
     };
   };
 
   const metatubeCell = (): ConnCell => {
     if (!metatubeEnabled) {
-      return { key: 'metatube', label: 'MetaTube', badge: '未启用', variant: 'neutral', detail: '本地规则模式' };
+      return {
+        key: 'metatube',
+        label: 'MetaTube',
+        tone: 'neutral',
+        statusText: '未启用',
+        detail: '仅本地规则模式',
+      };
     }
     if (diagBusy) {
-      return { key: 'metatube', label: 'MetaTube', badge: '探测中', variant: 'neutral', detail: '检测刮削服务' };
+      return {
+        key: 'metatube',
+        label: 'MetaTube',
+        tone: 'neutral',
+        statusText: '探测中',
+        detail: '检测刮削服务',
+      };
     }
     if (diag) {
       if (!diag.metatube_service.ok) {
         return {
           key: 'metatube',
           label: 'MetaTube',
-          badge: '离线',
-          variant: 'danger',
+          tone: 'danger',
+          statusText: '离线',
           detail: diag.metatube_service.message || '服务不可达',
         };
       }
@@ -200,67 +225,80 @@ function buildConnectivityCells(
         return {
           key: 'metatube',
           label: 'MetaTube',
-          badge: '受限',
-          variant: 'warn',
+          tone: 'warn',
+          statusText: '受限',
           detail: `${diag.metatube_service.providers_count} 个源`,
         };
       }
       return {
         key: 'metatube',
         label: 'MetaTube',
-        badge: '在线',
-        variant: 'ok',
-        detail: `${diag.metatube_service.providers_count} 个源 · ${diag.metatube_service.latency_ms} ms`,
+        tone: 'ok',
+        statusText: `${diag.metatube_service.latency_ms}ms`,
+        detail: `${diag.metatube_service.providers_count} 个源 · ${diag.metatube_service.latency_ms}ms`,
       };
     }
     return {
       key: 'metatube',
       label: 'MetaTube',
-      badge: data.metatube_ok ? '在线' : '离线',
-      variant: data.metatube_ok ? 'ok' : 'danger',
+      tone: data.metatube_ok ? 'ok' : 'danger',
+      statusText: data.metatube_ok ? '在线' : '离线',
       detail: data.metatube_ok ? '服务可达' : '服务离线',
     };
+  };
+
+  const sseCell: ConnCell = {
+    key: 'sse',
+    label: '实时事件流',
+    tone: sseConnected ? 'ok' : 'warn',
+    statusText: sseConnected ? 'SSE' : '轮询',
+    detail: sseConnected ? '实时同步中' : '定时轮询中',
   };
 
   const diagOk = Boolean(
     diag &&
       diag.storage.ok &&
       (!metatubeEnabled || (diag.metatube_service.ok && diag.metatube_scrape.ok)) &&
-      diag.ffmpeg.ok,
+      diag.ffmpeg.ok &&
+      (!diag.emby?.enabled || diag.emby.ok),
   );
   const diagCell: ConnCell = diagBusy
-    ? { key: 'diag', label: '链路体检', badge: '体检中', variant: 'brand', detail: '校验全链路依赖' }
+    ? {
+        key: 'diag',
+        label: '链路体检',
+        tone: 'neutral',
+        statusText: '体检中',
+        detail: '校验全链路依赖',
+      }
     : diag
       ? {
           key: 'diag',
-          label: '链路体检',
-          badge: diagOk ? '通过' : '异常',
-          variant: diagOk ? 'ok' : 'warn',
-          detail: `${formatShortTime(diag.checked_at)} · FFmpeg ${diag.ffmpeg.ok ? '就绪' : '缺失'}`,
+          label: diag.emby?.enabled ? 'FFmpeg / Emby' : '链路体检',
+          tone: diagOk ? 'ok' : 'warn',
+          statusText: diagOk ? '正常' : '异常',
+          detail: `${formatShortTime(diag.checked_at)} · FFmpeg ${diag.ffmpeg.ok ? '就绪' : '缺失'}${
+            diag.emby?.enabled ? ` · Emby ${diag.emby.ok ? '已连接' : '异常'}` : ''
+          }`,
         }
       : diagError
-        ? { key: 'diag', label: '链路体检', badge: '失败', variant: 'danger', detail: diagError }
+        ? {
+            key: 'diag',
+            label: '链路体检',
+            tone: 'danger',
+            statusText: '失败',
+            detail: diagError,
+            onAction: onRunDiagnostics,
+          }
         : {
             key: 'diag',
             label: '链路体检',
-            badge: '待检测',
-            variant: 'neutral',
-            detail: '立即检测 →',
+            tone: 'neutral',
+            statusText: '待测',
+            detail: '点击重测连通 →',
             onAction: onRunDiagnostics,
           };
 
-  return [
-    storageCell(),
-    metatubeCell(),
-    {
-      key: 'sse',
-      label: '实时事件流',
-      badge: sseConnected ? '已连接' : '轮询',
-      variant: sseConnected ? 'ok' : 'warn',
-      detail: sseConnected ? 'SSE 实时同步' : '8s 定时同步',
-    },
-    diagCell,
-  ];
+  return [storageCell(), metatubeCell(), sseCell, diagCell];
 }
 
 function EngineControlBar({
@@ -297,29 +335,38 @@ function EngineControlBar({
         ? '待配置存储'
         : '引擎就绪';
 
+  const scheduleText =
+    status?.scheduler_enabled && status?.next_run_at
+      ? `下次调度 ${formatShortTime(status.next_run_at)}`
+      : `上次 ${formatShortTime(status?.last_run_at)}`;
+
   return (
     <section
-      className="panel overview-engine-bar"
+      className="stitch-card stitch-engine-bar"
       data-testid="overview-engine-bar"
       aria-label="引擎状态与控制"
     >
-      <div className="overview-engine-row">
-        <div className="overview-engine-status">
-          <StatusDot tone={engineTone} live={isRunning} />
-          <span className="overview-engine-title">{engineTitle}</span>
-          <Badge variant={status?.dry_run ? 'warn' : 'ok'}>
-            {status?.dry_run ? '干跑' : '正式'}
-          </Badge>
-          <Badge variant={status?.scheduler_enabled ? 'brand' : 'neutral'}>
-            {status?.scheduler_enabled ? '定时' : '手动'}
-          </Badge>
-          <span className="t-meta mono tnum">
-            上次 {formatShortTime(status?.last_run_at)} · 配额 {opsUsed}/{maxOps > 0 ? maxOps : '∞'}
+      <div className="stitch-engine-row">
+        <div className="stitch-engine-left">
+          <span
+            className={`stitch-pill ${
+              engineTone === 'danger' ? 'is-danger' : engineTone === 'warn' ? 'is-warn' : 'is-ok'
+            }`}
+          >
+            <StatusDot tone={engineTone} live={isRunning} />
+            {engineTitle}
           </span>
+          <span className="stitch-engine-divider" aria-hidden="true" />
+          <span className="stitch-engine-meta">
+            {scheduleText} · 限流 {opsUsed}/{maxOps > 0 ? maxOps : '∞'}
+          </span>
+          {status?.dry_run ? (
+            <span className="stitch-pill is-warn">默认干跑</span>
+          ) : null}
         </div>
 
         {isRunning ? (
-          <div className="overview-engine-progress">
+          <div className="stitch-engine-progress">
             <ProgressBar value={itemPct} tone="accent" minVisible ariaLabel="整理进度" />
             <span className="t-meta mono tnum">
               {processed}/{totalItems}
@@ -327,7 +374,7 @@ function EngineControlBar({
           </div>
         ) : null}
 
-        <div className="overview-engine-actions">
+        <div className="stitch-engine-actions">
           {isRunning ? (
             <Button
               size="sm"
@@ -367,8 +414,9 @@ function EngineControlBar({
           )}
         </div>
       </div>
+
       {status?.last_error ? (
-        <div className="u-px-5 u-py-2 u-border-t">
+        <div className="stitch-engine-err">
           <Callout tone="danger" role="alert">
             {status.last_error}
           </Callout>
@@ -378,7 +426,7 @@ function EngineControlBar({
   );
 }
 
-function TrendSvgChart({ items }: { items: DailyStat[] }) {
+function SmoothTrendChart({ items }: { items: DailyStat[] }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const series = items.slice(-14);
   const padded: Array<DailyStat | null> = [
@@ -386,41 +434,63 @@ function TrendSvgChart({ items }: { items: DailyStat[] }) {
     ...series,
   ];
   const totals = padded.map((d) =>
-    d ? Math.max(0, d.jav || 0) + Math.max(0, d.cn || 0) + Math.max(0, d.review || 0) : 0,
+    d ? Math.max(0, d.jav || 0) + Math.max(0, d.cn || 0) : 0,
   );
   const scaleMax = niceScaleMax(Math.max(0, ...totals));
 
-  const [vbW, vbH, padL, padR, padT, padB] = [560, 160, 28, 8, 12, 24];
+  const [vbW, vbH, padL, padR, padT, padB] = [600, 142, 28, 12, 12, 24];
   const plotW = vbW - padL - padR;
   const plotH = vbH - padT - padB;
-  const slotW = plotW / 14;
-  const barW = Math.min(20, slotW * 0.56);
   const baseY = padT + plotH;
-  const hovered = hoverIdx !== null ? padded[hoverIdx] : null;
+
+  const coords = padded.map((d, i) => {
+    const x = padL + (i / 13) * plotW;
+    const val = d ? Math.max(0, d.jav || 0) + Math.max(0, d.cn || 0) : 0;
+    const y = baseY - (val / scaleMax) * plotH;
+    return { x, y, val, stat: d };
+  });
+
+  const linePath = buildSmoothPath(coords);
+  const areaPath =
+    coords.length > 0
+      ? `${linePath} L ${coords[coords.length - 1]!.x.toFixed(1)} ${baseY} L ${coords[0]!.x.toFixed(1)} ${baseY} Z`
+      : '';
+
+  const hovered = hoverIdx !== null ? coords[hoverIdx] : null;
+  const sumJav = series.reduce((s, d) => s + Math.max(0, d.jav || 0), 0);
+  const sumCn = series.reduce((s, d) => s + Math.max(0, d.cn || 0), 0);
+  const sumRev = series.reduce((s, d) => s + Math.max(0, d.review || 0), 0);
 
   return (
-    <div className="overview-trend-wrap">
-      <div className="overview-trend-meta t-meta tnum" aria-live="polite">
-        {hovered ? (
+    <div className="stitch-trend-wrap">
+      <div className="stitch-trend-meta" aria-live="polite">
+        {hovered?.stat ? (
           <span>
-            {formatShortDate(hovered.date)} · 日区 {hovered.jav || 0} · 国产{' '}
-            {hovered.cn || 0} · 待确认 {hovered.review || 0}
+            {formatShortDate(hovered.stat.date)} · 入库 {hovered.val} 部（日区{' '}
+            {hovered.stat.jav || 0} · 国产 {hovered.stat.cn || 0} · 待确认{' '}
+            {hovered.stat.review || 0}）
           </span>
         ) : (
           <span>
-            日区 {series.reduce((s, d) => s + (d.jav || 0), 0)} · 国产{' '}
-            {series.reduce((s, d) => s + (d.cn || 0), 0)} · 待确认{' '}
-            {series.reduce((s, d) => s + (d.review || 0), 0)}
+            近 14 日累计 {sumJav + sumCn} 部（日区 {sumJav} · 国产 {sumCn} · 待确认 {sumRev}）
           </span>
         )}
       </div>
+
       <svg
         viewBox={`0 0 ${vbW} ${vbH}`}
-        className="overview-trend-svg"
+        className="stitch-trend-svg"
         role="img"
         aria-label="最近 14 日入库趋势图"
         onMouseLeave={() => setHoverIdx(null)}
       >
+        <defs>
+          <linearGradient id="stitchTrendFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.24" />
+            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.01" />
+          </linearGradient>
+        </defs>
+
         {[0, 0.5, 1].map((ratio) => {
           const y = baseY - plotH * ratio;
           return (
@@ -434,59 +504,71 @@ function TrendSvgChart({ items }: { items: DailyStat[] }) {
                 strokeDasharray={ratio === 0 ? undefined : '3 3'}
                 strokeWidth={1}
               />
-              <text x={padL - 5} y={y + 4} textAnchor="end" className="overview-svg-axis">
+              <text x={padL - 6} y={y + 4} textAnchor="end" className="stitch-svg-axis">
                 {Math.round(scaleMax * ratio)}
               </text>
             </g>
           );
         })}
 
-        {padded.map((d, i) => {
-          const xCenter = padL + i * slotW + slotW / 2;
-          const x = xCenter - barW / 2;
-          const jav = d ? Math.max(0, d.jav || 0) : 0;
-          const cn = d ? Math.max(0, d.cn || 0) : 0;
-          const review = d ? Math.max(0, d.review || 0) : 0;
-          const tot = jav + cn + review;
-          const [hJav, hCn, hReview] = [
-            (jav / scaleMax) * plotH,
-            (cn / scaleMax) * plotH,
-            (review / scaleMax) * plotH,
-          ];
-          const yJav = baseY - hJav;
-          const yCn = yJav - hCn;
-          const yReview = yCn - hReview;
-          const showLabel = Boolean(d) && (i % 2 === 0 || i === 13);
+        {areaPath ? <path d={areaPath} fill="url(#stitchTrendFill)" /> : null}
+        {linePath ? (
+          <path
+            d={linePath}
+            fill="none"
+            stroke="var(--accent)"
+            strokeWidth={2.25}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        ) : null}
 
+        {coords.map((pt, i) => {
+          const isLast = i === coords.length - 1;
+          const isHover = hoverIdx === i;
+          const slotW = plotW / 14;
+          const showLabel = Boolean(pt.stat) && (i % 2 === 0 || isLast);
           return (
             <g
-              key={d ? d.date : `empty-${i}`}
-              className="overview-svg-col"
+              key={pt.stat ? pt.stat.date : `d-${i}`}
               onMouseEnter={() => setHoverIdx(i)}
             >
               <title>
-                {d ? `${formatShortDate(d.date)}: 日区 ${jav} · 国产 ${cn} · 待确认 ${review}` : ''}
+                {pt.stat
+                  ? `${formatShortDate(pt.stat.date)}: 日区 ${pt.stat.jav || 0} · 国产 ${pt.stat.cn || 0} · 待确认 ${pt.stat.review || 0}`
+                  : ''}
               </title>
               <rect
-                x={padL + i * slotW}
+                x={pt.x - slotW / 2}
                 y={padT}
                 width={slotW}
                 height={plotH}
-                fill={hoverIdx === i ? 'var(--surface-3)' : 'transparent'}
-                rx={4}
+                fill="transparent"
               />
-              {tot === 0 ? (
-                <rect x={x} y={baseY - 2} width={barW} height={2} rx={1} fill="var(--line)" />
-              ) : (
-                <>
-                  {jav > 0 ? <rect x={x} y={yJav} width={barW} height={Math.max(2, hJav)} rx={2} fill="var(--jav)" /> : null}
-                  {cn > 0 ? <rect x={x} y={yCn} width={barW} height={Math.max(2, hCn)} rx={2} fill="var(--cn)" /> : null}
-                  {review > 0 ? <rect x={x} y={yReview} width={barW} height={Math.max(2, hReview)} rx={2} fill="var(--warn)" /> : null}
-                </>
-              )}
-              {showLabel && d ? (
-                <text x={xCenter} y={vbH - 6} textAnchor="middle" className="overview-svg-axis">
-                  {formatShortDate(d.date)}
+              {isHover ? (
+                <line
+                  x1={pt.x}
+                  y1={padT}
+                  x2={pt.x}
+                  y2={baseY}
+                  stroke="var(--accent-line)"
+                  strokeDasharray="2 2"
+                  strokeWidth={1}
+                />
+              ) : null}
+              {isHover || isLast ? (
+                <circle
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={isHover ? 4.5 : 3.5}
+                  fill="var(--accent)"
+                  stroke="var(--surface-solid)"
+                  strokeWidth={2}
+                />
+              ) : null}
+              {showLabel && pt.stat ? (
+                <text x={pt.x} y={vbH - 5} textAnchor="middle" className="stitch-svg-axis">
+                  {formatShortDate(pt.stat.date)}
                 </text>
               ) : null}
             </g>
@@ -497,76 +579,69 @@ function TrendSvgChart({ items }: { items: DailyStat[] }) {
   );
 }
 
-function StorageLedgerPanel({
-  buckets,
-  totalBytes,
-}: {
-  buckets: StorageBucket[];
-  totalBytes?: number;
-}) {
+function StorageLedgerBlock({ buckets }: { buckets: StorageBucket[] }) {
   const bytesTotal = buckets.reduce((s, b) => s + Math.max(0, b.total_bytes || 0), 0);
   const countsTotal = buckets.reduce((s, b) => s + Math.max(0, b.count || 0), 0);
   const useBytes = bytesTotal > 0;
   const denominator = useBytes ? bytesTotal : countsTotal;
 
   return (
-    <Panel
-      title="空间账本"
-      badge={totalBytes ? <span className="badge mono tnum">{formatBytes(totalBytes)}</span> : undefined}
-    >
-      <div className="ledger-wrap" data-testid="overview-storage-ledger">
-        <div className="ledger-bar" role="img" aria-label="媒体库空间分布">
-          {denominator > 0 ? (
-            buckets.map((bucket) => {
-              const weight = useBytes
-                ? Math.max(0, bucket.total_bytes || 0)
-                : Math.max(0, bucket.count || 0);
-              if (weight <= 0) return null;
-              const cls = LEDGER_CLASS_MAP[bucket.key] ?? 'is-jav-4k';
-              return (
-                <div
-                  key={bucket.key}
-                  className={`ledger-seg ${cls}`}
-                  style={{ flexGrow: weight }}
-                  title={`${bucket.label}: ${bucket.count} 部 · ${formatBytes(bucket.total_bytes)}`}
-                />
-              );
-            })
-          ) : (
-            <div className="ledger-bar-empty" />
-          )}
-        </div>
-
-        <div className="ledger-legend">
-          {buckets.map((bucket) => {
+    <div className="stitch-ledger-section" data-testid="overview-storage-ledger">
+      <div className="stitch-ledger-bar" role="img" aria-label="媒体库空间分布">
+        {denominator > 0 ? (
+          buckets.map((bucket) => {
             const weight = useBytes
               ? Math.max(0, bucket.total_bytes || 0)
               : Math.max(0, bucket.count || 0);
-            const share = denominator > 0 ? Math.round((weight / denominator) * 100) : 0;
+            if (weight <= 0) return null;
             const cls = LEDGER_CLASS_MAP[bucket.key] ?? 'is-jav-4k';
             return (
-              <div key={bucket.key} className="ledger-item">
-                <span className={`ledger-dot ${cls}`} aria-hidden="true" />
-                <span className="ledger-label">{bucket.label}</span>
-                <span className="ledger-stat tnum">
-                  {bucket.count} 部 · {formatBytes(bucket.total_bytes)} · {share}%
-                </span>
-              </div>
+              <div
+                key={bucket.key}
+                className={`stitch-ledger-seg ${cls}`}
+                style={{ flexGrow: weight }}
+                title={`${bucket.label}: ${bucket.count} 部 · ${formatBytes(bucket.total_bytes)}`}
+              />
             );
-          })}
-        </div>
+          })
+        ) : (
+          <div className="ledger-bar-empty" />
+        )}
       </div>
-    </Panel>
+
+      <div className="stitch-ledger-legend">
+        {buckets.map((bucket) => {
+          const weight = useBytes
+            ? Math.max(0, bucket.total_bytes || 0)
+            : Math.max(0, bucket.count || 0);
+          const share = denominator > 0 ? Math.round((weight / denominator) * 100) : 0;
+          const cls = LEDGER_CLASS_MAP[bucket.key] ?? 'is-jav-4k';
+          return (
+            <div key={bucket.key} className="stitch-ledger-item">
+              <span className="stitch-ledger-left">
+                <span className={`stitch-ledger-dot ${cls}`} aria-hidden="true" />
+                <span className="u-ink-2">{bucket.label}</span>
+              </span>
+              <span className="stitch-ledger-stat">
+                {bucket.count} 部 · {formatBytes(bucket.total_bytes)} ({share}%)
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
-function OfflineMonitorPanel({
+function OfflineMonitorCard({
   offlineData,
   tasks,
+  backendLabel,
   onNavigate,
 }: {
   offlineData: OfflineListResponse | null;
   tasks: OfflineTask[];
+  backendLabel: string;
   onNavigate: (page: NavPage, subTab?: string) => void;
 }) {
   const rank = { running: 0, failed: 1, done: 2 } as const;
@@ -577,108 +652,111 @@ function OfflineMonitorPanel({
         (b.update_time || 0) - (a.update_time || 0),
     )
     .slice(0, 4);
-  const quotaKnown = typeof offlineData?.quota_total === 'number' && offlineData.quota_total > 0;
+
+  const targetLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const t of offlineData?.targets ?? []) {
+      if (t.ref) map.set(t.ref, t.label);
+    }
+    return map;
+  }, [offlineData?.targets]);
+
+  const quotaKnown =
+    typeof offlineData?.quota_total === 'number' && offlineData.quota_total > 0;
 
   return (
-    <Panel
-      title="离线监控"
-      badge={
-        offlineData?.configured && offlineData.supported ? (
-          <span className="badge mono tnum">{tasks.length}</span>
-        ) : undefined
-      }
-      actions={
-        <Button
-          size="sm"
-          variant="ghost"
+    <section className="stitch-card stitch-card-pad" aria-label="离线监控">
+      <div className="stitch-card-head">
+        <div className="u-flex u-items-center u-gap-2 u-min-w-0">
+          <h2 className="stitch-card-title">{backendLabel} 离线监控</h2>
+          {quotaKnown ? (
+            <span className="stitch-pill mono tnum">
+              配额 {offlineData?.quota_remain ?? 0}/{offlineData?.quota_total}
+            </span>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          className="stitch-link-btn"
           data-testid="overview-offline-manage"
           onClick={() => onNavigate('offline')}
         >
           管理
           <ArrowRight size={13} aria-hidden="true" />
-        </Button>
-      }
-      flush
-    >
+        </button>
+      </div>
+
       <div data-testid="overview-offline-panel">
         {!offlineData ? (
-          <div className="panel-body">
+          <div className="stitch-monitor-list">
             <Skeleton size="row" width="full" />
             <Skeleton size="row" width="80" />
           </div>
         ) : !offlineData.configured ? (
-          <div className="u-p-4">
-            <EmptyState
-              compact
-              icon={<Download size={18} />}
-              title="尚未配置存储"
-              actions={
-                <Button size="sm" onClick={() => onNavigate('settings', 'storage')}>
-                  存储设置
-                </Button>
-              }
-            />
-          </div>
+          <EmptyState
+            compact
+            icon={<Download size={18} />}
+            title="尚未配置存储"
+            actions={
+              <Button size="sm" onClick={() => onNavigate('settings', 'storage')}>
+                存储设置
+              </Button>
+            }
+          />
         ) : !offlineData.supported ? (
-          <div className="u-p-4">
-            <EmptyState compact icon={<Download size={18} />} title="当前后端不支持离线任务" />
-          </div>
+          <EmptyState compact icon={<Download size={18} />} title="当前后端不支持离线任务" />
+        ) : monitorTasks.length === 0 ? (
+          <EmptyState compact icon={<Download size={18} />} title="暂无离线任务" />
         ) : (
-          <>
-            {quotaKnown ? (
-              <div className="overview-offline-quota t-meta tnum">
-                <span>月配额</span>
-                <span className="mono u-fw-semibold u-ink">
-                  {offlineData.quota_remain ?? 0} / {offlineData.quota_total}
-                </span>
-              </div>
-            ) : null}
-            {monitorTasks.length === 0 ? (
-              <div className="u-p-4">
-                <EmptyState compact icon={<Download size={18} />} title="暂无离线任务" />
-              </div>
-            ) : (
-              <div className="list">
-                {monitorTasks.map((task) => {
-                  const st = normalizeOfflineStatus(task);
-                  const pct = taskProgressPct(task);
-                  const variant: BadgeVariant = st === 'done' ? 'ok' : st === 'failed' ? 'danger' : 'brand';
-                  const tone = st === 'done' ? 'ok' : st === 'failed' ? 'danger' : 'accent';
-                  const label = st === 'done' ? '已完成' : st === 'failed' ? '失败' : '进行中';
-                  const title = task.name || task.url || task.info_hash;
-                  return (
-                    <button
-                      key={task.info_hash || title}
-                      type="button"
-                      className="row overview-offline-row"
-                      onClick={() => onNavigate('offline')}
+          <div className="stitch-monitor-list">
+            {monitorTasks.map((task) => {
+              const st = normalizeOfflineStatus(task);
+              const pct = taskProgressPct(task);
+              const tone = st === 'done' ? 'ok' : st === 'failed' ? 'danger' : 'accent';
+              const statusLabel = st === 'done' ? '已完成' : st === 'failed' ? '失败' : '进行中';
+              const title = task.name || task.url || task.info_hash;
+              const dirText =
+                (task.dir_id && targetLabelMap.get(task.dir_id)) || task.dir_id || '默认目录';
+              const updated = formatShortTime(task.update_time || task.add_time);
+
+              return (
+                <button
+                  key={task.info_hash || title}
+                  type="button"
+                  className="stitch-monitor-item"
+                  onClick={() => onNavigate('offline')}
+                >
+                  <div className="stitch-monitor-head">
+                    <span className="stitch-monitor-name" title={title}>
+                      {title}
+                    </span>
+                    <span className="t-meta mono tnum u-shrink-0">
+                      {formatBytes(task.size)} · {updated}
+                    </span>
+                  </div>
+                  <div className="stitch-monitor-bar-row">
+                    <ProgressBar value={pct} tone={tone} ariaLabel={`${title} 进度 ${pct}%`} />
+                    <span
+                      className={`stitch-monitor-pct mono ${
+                        st === 'done' ? 'u-ok' : st === 'failed' ? 'u-danger' : 'u-accent'
+                      }`}
                     >
-                      <div className="overview-offline-main">
-                        <InlineRow justify="between" gap="2">
-                          <InlineRow gap="2" className="u-min-w-0">
-                            <Badge variant={variant}>{label}</Badge>
-                            <span className="t-item trunc" title={title}>
-                              {title}
-                            </span>
-                          </InlineRow>
-                          <span className="t-meta mono tnum u-shrink-0">{pct}%</span>
-                        </InlineRow>
-                        <InlineRow gap="2">
-                          <ProgressBar value={pct} tone={tone} ariaLabel={`${title} 进度 ${pct}%`} />
-                          <span className="t-meta mono tnum u-nowrap u-shrink-0">
-                            {formatBytes(task.size)}
-                          </span>
-                        </InlineRow>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </>
+                      {pct}%
+                    </span>
+                  </div>
+                  <div className="stitch-monitor-head t-meta">
+                    <span className="mono trunc" title={task.dir_id || dirText}>
+                      {dirText}
+                    </span>
+                    <span className="u-shrink-0">{statusLabel}</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         )}
       </div>
-    </Panel>
+    </section>
   );
 }
 
@@ -784,12 +862,12 @@ export function OverviewPage({
         else if (!res.metatube_scrape.ok) failed.push('MetaTube 刮削');
       }
       if (!res.ffmpeg.ok) failed.push('FFmpeg');
-      if (failed.length === 0) toast.success('全链路体检通过');
-      else toast.warning('体检发现异常', failed.join('、'));
+      if (failed.length === 0) toast.success('全链路连通测试通过');
+      else toast.warning('连通测试发现异常', failed.join('、'));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '体检请求失败';
+      const msg = err instanceof Error ? err.message : '诊断请求失败';
       setDiagError(msg);
-      toast.error('全链路体检失败', msg);
+      toast.error('连通测试失败', msg);
     } finally {
       diagBusyRef.current = false;
       setDiagBusy(false);
@@ -834,20 +912,20 @@ export function OverviewPage({
 
   if (!data && !loadFailed) {
     return (
-      <>
-        <PageHeader title="概览" />
+      <div className="stitch-view">
+        <h1 className="sr-only">概览控制台</h1>
         <Skeleton size="row-lg" panel />
         <Skeleton size="hero" panel />
         <Skeleton size="xl" panel />
-      </>
+      </div>
     );
   }
 
   if (!data) {
     return (
-      <>
-        <PageHeader title="概览" />
-        <Panel>
+      <div className="stitch-view">
+        <h1 className="sr-only">概览控制台</h1>
+        <div className="stitch-card stitch-card-pad">
           <EmptyState
             compact
             icon={<Activity size={20} />}
@@ -858,8 +936,8 @@ export function OverviewPage({
               </Button>
             }
           />
-        </Panel>
-      </>
+        </div>
+      </div>
     );
   }
 
@@ -867,18 +945,13 @@ export function OverviewPage({
   const pendingCount = data.totals?.pending_review ?? 0;
   const totalIngested = data.totals?.total_ingested ?? 0;
   const offlineActiveCount = offlineTasks.filter(isOfflineTaskActive).length;
+  const offlineDoneCount = offlineTasks.filter((t) => normalizeOfflineStatus(t) === 'done').length;
   const offlineQuotaKnown =
     typeof offlineData?.quota_total === 'number' && offlineData.quota_total > 0;
-
+  const govTotal = dupCount + deadlinkCount + embyPendingCount;
   const daily14d = Array.isArray(data.daily_14d) ? data.daily_14d : [];
-  const auto14d = daily14d.reduce((s, d) => s + Math.max(0, d.jav || 0) + Math.max(0, d.cn || 0), 0);
-  const review14d = daily14d.reduce((s, d) => s + Math.max(0, d.review || 0), 0);
-  const automationRate =
-    auto14d + review14d > 0
-      ? Math.round((auto14d / (auto14d + review14d)) * 100)
-      : totalIngested + pendingCount > 0
-        ? Math.round((totalIngested / (totalIngested + pendingCount)) * 100)
-        : null;
+  const k4Count = summary?.quality_counts?.['4K'] ?? 0;
+  const k4Share = totalIngested > 0 && k4Count > 0 ? Math.round((k4Count / totalIngested) * 100) : 0;
 
   const connectivityCells = buildConnectivityCells(
     status,
@@ -894,8 +967,8 @@ export function OverviewPage({
   );
 
   return (
-    <>
-      <PageHeader title="概览" />
+    <div className="stitch-view">
+      <h1 className="sr-only">概览控制台</h1>
 
       <EngineControlBar
         status={status}
@@ -905,264 +978,311 @@ export function OverviewPage({
         onCancelRun={() => void runEngineAction('cancel', onCancelRun)}
       />
 
-      <section className="overview-kpi-grid" data-testid="overview-kpi-grid" aria-label="核心指标">
+      <section
+        className="stitch-kpi-grid"
+        data-testid="overview-kpi-grid"
+        aria-label="核心指标"
+      >
         <button
           type="button"
-          className="bento-tile overview-kpi-card"
+          className="stitch-kpi-card"
           data-testid="kpi-pending"
           onClick={() => onNavigate('inbox', 'queue')}
         >
-          <div className="bento-tile-head">
+          <div className="stitch-kpi-top">
             <span>待确认</span>
-            <Inbox size={15} className="u-muted" aria-hidden="true" />
+            {pendingCount > 0 ? (
+              <span className="stitch-pill is-warn">需核验</span>
+            ) : (
+              <span className="stitch-pill is-ok">已清空</span>
+            )}
           </div>
-          <div className={`bento-tile-value${pendingCount > 0 ? ' u-warn' : ''}`}>{pendingCount}</div>
-          <div className="bento-tile-foot tnum">
-            <span>待核验</span>
-            <span>{learnCount > 0 ? `建议 ${learnCount}` : '→'}</span>
+          <div className={`stitch-kpi-val${pendingCount > 0 ? ' is-warn' : ''}`}>
+            {pendingCount}
+          </div>
+          <div className="stitch-kpi-foot">
+            <span>{pendingCount > 0 ? `${pendingCount} 项待核验` : '暂无低置信样本'}</span>
+            <span>{learnCount > 0 ? `建议 ${learnCount}` : '去审核 →'}</span>
           </div>
         </button>
 
         <button
           type="button"
-          className="bento-tile overview-kpi-card"
+          className="stitch-kpi-card"
           data-testid="kpi-offline"
           onClick={() => onNavigate('offline')}
         >
-          <div className="bento-tile-head">
-            <span>离线任务</span>
-            <Download size={15} className="u-muted" aria-hidden="true" />
+          <div className="stitch-kpi-top">
+            <span>离线队列</span>
+            <span className={`stitch-pill ${offlineActiveCount > 0 ? 'is-brand' : ''}`}>
+              {offlineActiveCount > 0 ? '同步中' : '空闲'}
+            </span>
           </div>
-          <div className="bento-tile-value">{offlineActiveCount}</div>
-          <div className="bento-tile-foot tnum">
-            <span>总计 {offlineTasks.length}</span>
+          <div className="stitch-kpi-val">
+            {offlineData?.configured && offlineData?.supported
+              ? `${offlineActiveCount} / ${offlineDoneCount}`
+              : offlineActiveCount}
+          </div>
+          <div className="stitch-kpi-foot">
             <span>
-              {offlineQuotaKnown ? `${offlineData?.quota_remain ?? 0}/${offlineData?.quota_total}` : '→'}
+              {offlineActiveCount} 进行中 · {offlineDoneCount} 已完成
+            </span>
+            <span>
+              {offlineQuotaKnown
+                ? `${offlineData?.quota_remain ?? 0}/${offlineData?.quota_total}`
+                : '工作台 →'}
             </span>
           </div>
         </button>
 
         <button
           type="button"
-          className="bento-tile overview-kpi-card"
+          className="stitch-kpi-card"
           data-testid="kpi-library"
           onClick={() => onNavigate('library')}
         >
-          <div className="bento-tile-head">
-            <span>媒体库</span>
-            <Clapperboard size={15} className="u-muted" aria-hidden="true" />
+          <div className="stitch-kpi-top">
+            <span>影视总库</span>
+            <span className="stitch-pill is-ok">
+              日 {data.totals.jav_ingested} · 国 {data.totals.cn_ingested}
+            </span>
           </div>
-          <div className="bento-tile-value">{totalIngested}</div>
-          <div className="bento-tile-foot tnum">
-            <span>日 {data.totals.jav_ingested} · 国 {data.totals.cn_ingested}</span>
-            <span>{summary?.total_bytes ? formatBytes(summary.total_bytes) : '→'}</span>
+          <div className="stitch-kpi-val">{totalIngested.toLocaleString('en-US')}</div>
+          <div className="stitch-kpi-foot">
+            <span>
+              {summary?.total_bytes ? formatBytes(summary.total_bytes) : '已入库记录'}
+              {k4Share > 0 ? ` · 4K ${k4Share}%` : ''}
+            </span>
+            <span>媒体库 →</span>
           </div>
         </button>
 
         <button
           type="button"
-          className="bento-tile overview-kpi-card"
-          data-testid="kpi-automation"
-          onClick={() => onNavigate('ops', 'runs')}
+          className="stitch-kpi-card"
+          data-testid="kpi-governance"
+          onClick={() => onNavigate('governance')}
         >
-          <div className="bento-tile-head">
-            <span>自动化命中</span>
-            <Sparkles size={15} className="u-muted" aria-hidden="true" />
-          </div>
-          <div className="bento-tile-value">{automationRate !== null ? `${automationRate}%` : '—'}</div>
-          <div className="bento-tile-foot tnum">
-            <span>清理 {data.totals.deleted_junk}</span>
-            <span>
-              {dupCount + deadlinkCount + embyPendingCount > 0
-                ? `待治 ${dupCount + deadlinkCount + embyPendingCount}`
-                : '→'}
+          <div className="stitch-kpi-top">
+            <span>待治资产</span>
+            <span className={`stitch-pill ${govTotal > 0 ? 'is-warn' : 'is-ok'}`}>
+              {govTotal > 0 ? '待巡检' : '健康'}
             </span>
+          </div>
+          <div className={`stitch-kpi-val${govTotal > 0 ? ' is-warn' : ''}`}>{govTotal}</div>
+          <div className="stitch-kpi-foot">
+            <span>
+              重复 {dupCount} · 死链 {deadlinkCount} · Emby {embyPendingCount}
+            </span>
+            <span>治理 →</span>
           </div>
         </button>
       </section>
 
-      <div className="overview-bento-grid">
-        <div className="overview-bento-col">
-          <Panel
-            title="最近入库"
-            badge={<span className="badge mono tnum">{recentPosters.length}</span>}
-            actions={
-              <Button size="sm" variant="ghost" onClick={() => openLibrary()}>
-                媒体库
+      <div className="stitch-bento-grid">
+        {/* Left 60%: Recent 6 Posters + 14-Day Smooth Trend + Storage Ledger */}
+        <div className="stitch-col-stack">
+          <section className="stitch-card stitch-card-pad" aria-label="最近入库">
+            <div className="stitch-card-head">
+              <div className="u-flex u-items-center u-gap-2">
+                <h2 className="stitch-card-title">最近入库</h2>
+                <span className="stitch-pill mono tnum">{recentPosters.length}</span>
+              </div>
+              <button
+                type="button"
+                className="stitch-link-btn"
+                onClick={() => openLibrary()}
+              >
+                全部
                 <ArrowRight size={13} aria-hidden="true" />
-              </Button>
-            }
-          >
+              </button>
+            </div>
+
             {recentPosters.length === 0 ? (
               <EmptyState compact icon={<Clapperboard size={18} />} title="暂无入库作品" />
             ) : (
-              <div className="overview-poster-grid" data-testid="overview-poster-wall">
+              <div className="stitch-poster-strip-6" data-testid="overview-poster-wall">
                 {recentPosters.map((item) => {
                   const title = item.jav_title || item.original_name;
+                  const codeLine = [
+                    item.jav_number || (item.media_type === 'cn' ? '国产' : ''),
+                    item.file_size ? formatBytes(item.file_size) : formatShortTime(item.ts),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
+
                   return (
                     <button
                       key={item.id}
                       type="button"
-                      className="overview-poster-card"
+                      className="stitch-poster-card"
                       data-testid="overview-poster-card"
                       title={title}
                       onClick={() => openLibrary(item.id)}
                     >
-                      <div className="overview-poster-frame">
+                      <div className="stitch-poster-frame">
                         <MediaCover item={item} variant="poster" codeSize="sm">
                           {item.quality_tier || item.jav_suffix ? (
                             <div className="art-top">
-                              <span className="chip-on-art">{item.quality_tier || item.jav_suffix}</span>
+                              <span className="chip-on-art">
+                                {item.quality_tier || item.jav_suffix}
+                              </span>
                             </div>
                           ) : null}
-                          <span className="overview-poster-hover">详情 ↗</span>
+                          <span className="stitch-poster-hover">详情 ↗</span>
                         </MediaCover>
                       </div>
-                      <span className="overview-poster-title">{title}</span>
-                      <span className="overview-poster-meta tnum">
-                        {[item.jav_number, item.file_size ? formatBytes(item.file_size) : '']
-                          .filter(Boolean)
-                          .join(' · ') || formatShortTime(item.ts)}
-                      </span>
+                      <span className="stitch-poster-title">{title}</span>
+                      <span className="stitch-poster-sub">{codeLine}</span>
                     </button>
                   );
                 })}
               </div>
             )}
-          </Panel>
+          </section>
 
-          <Panel
-            title="14 日入库趋势"
-            actions={
-              <div className="chart-legend">
-                <span className="chart-legend-item">
-                  <span className="chart-legend-dot u-dot-jav" aria-hidden="true" />
-                  日区
-                </span>
-                <span className="chart-legend-item">
-                  <span className="chart-legend-dot u-dot-cn" aria-hidden="true" />
-                  国产
-                </span>
-                <span className="chart-legend-item">
-                  <span className="chart-legend-dot u-dot-warn" aria-hidden="true" />
-                  待确认
-                </span>
+          <section className="stitch-card stitch-card-pad" aria-label="入库与存储">
+            <div className="stitch-card-head">
+              <div className="u-flex u-items-center u-gap-2">
+                <h2 className="stitch-card-title">入库与存储</h2>
+                {summary?.total_bytes ? (
+                  <span className="stitch-pill is-brand mono tnum">
+                    {formatBytes(summary.total_bytes)}
+                  </span>
+                ) : null}
               </div>
-            }
-          >
-            <div data-testid="overview-trend-chart">
-              <TrendSvgChart items={daily14d} />
+              <span className="t-meta">近 14 日趋势</span>
             </div>
-          </Panel>
 
-          <StorageLedgerPanel buckets={ledgerBuckets} totalBytes={summary?.total_bytes} />
+            <div data-testid="overview-trend-chart">
+              <SmoothTrendChart items={daily14d} />
+            </div>
+
+            <StorageLedgerBlock buckets={ledgerBuckets} />
+          </section>
         </div>
 
-        <div className="overview-bento-col">
-          <OfflineMonitorPanel offlineData={offlineData} tasks={offlineTasks} onNavigate={onNavigate} />
+        {/* Right 40%: Read-Only Offline Monitor + Priority Review + 2x2 Connectivity */}
+        <div className="stitch-col-stack">
+          <OfflineMonitorCard
+            offlineData={offlineData}
+            tasks={offlineTasks}
+            backendLabel={backendLabel}
+            onNavigate={onNavigate}
+          />
 
-          <Panel
-            title="待确认优先处理"
-            badge={pendingCount > 0 ? <Badge variant="warn" className="tnum">{pendingCount}</Badge> : undefined}
-            actions={
-              <Button size="sm" variant="ghost" onClick={() => onNavigate('inbox', 'queue')}>
-                队列
+          <section className="stitch-card stitch-card-pad" aria-label="高优待确认">
+            <div className="stitch-card-head">
+              <div className="u-flex u-items-center u-gap-2">
+                <h2 className="stitch-card-title">待确认</h2>
+                {pendingCount > 0 ? (
+                  <span className="stitch-pill is-warn tnum">{pendingCount}</span>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                className="stitch-link-btn"
+                onClick={() => onNavigate('inbox', 'queue')}
+              >
+                全部
                 <ArrowRight size={13} aria-hidden="true" />
-              </Button>
-            }
-            flush
-          >
+              </button>
+            </div>
+
             <div data-testid="overview-review-panel">
               {pendingItems.length === 0 ? (
-                <div className="u-p-4">
-                  <EmptyState compact icon={<CheckCircle2 size={18} />} title="暂无待确认项" />
-                </div>
+                <EmptyState compact icon={<CheckCircle2 size={18} />} title="暂无待确认项" />
               ) : (
-                <div className="list">
-                  {pendingItems.slice(0, 5).map((item) => {
+                <div className="stitch-review-quick-list">
+                  {pendingItems.slice(0, 4).map((item) => {
                     const norm = normalizeReviewItem(item);
                     const sz = reviewSize(item);
+                    const codeText = norm.effectiveNumber
+                      ? `${norm.effectiveNumber}${item.jav_suffix || ''}`
+                      : '';
                     return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        className="row"
-                        onClick={() => openReview(item.id)}
-                      >
-                        <div className="row-main">
-                          <div className="row-title">
+                      <div key={item.id} className="stitch-review-quick-row">
+                        <div className="stitch-review-quick-main">
+                          <div className="u-flex u-items-center u-gap-2 u-min-w-0">
                             <TypeBadge type={norm.effectiveType} />
-                            {norm.effectiveNumber ? (
-                              <span className="badge mono">
-                                {norm.effectiveNumber}
-                                {item.jav_suffix ? `-${item.jav_suffix.replace(/^-/, '')}` : ''}
-                              </span>
-                            ) : null}
                             <span className="t-item trunc" title={item.source_name}>
                               {item.source_name}
                             </span>
                           </div>
-                          {item.reason ? (
-                            <div className="t-meta trunc" title={item.reason}>
-                              {item.reason}
-                            </div>
-                          ) : null}
+                          <div className="t-meta trunc">
+                            {[codeText, item.reason, sz].filter(Boolean).join(' · ') ||
+                              formatShortTime(item.updated_at || item.created_at)}
+                          </div>
                         </div>
-                        <div className="row-act">
-                          {sz ? <span className="t-meta mono tnum">{sz}</span> : null}
-                          <span className="t-meta mono tnum">
-                            {formatShortTime(item.updated_at || item.created_at)}
-                          </span>
-                        </div>
-                      </button>
+                        <Button size="sm" onClick={() => openReview(item.id)}>
+                          确认
+                        </Button>
+                      </div>
                     );
                   })}
                 </div>
               )}
             </div>
-          </Panel>
+          </section>
 
-          <Panel
-            title="服务连通"
-            actions={
-              <>
+          <section className="stitch-card stitch-card-pad" aria-label="服务连通">
+            <div className="stitch-card-head">
+              <h2 className="stitch-card-title">服务连通</h2>
+              <div className="u-flex u-items-center u-gap-2">
                 <Button
                   size="sm"
                   loading={diagBusy}
                   data-testid="overview-diagnose-btn"
                   onClick={() => void runDiagnostics()}
                 >
-                  <Stethoscope size={13} aria-hidden="true" />
+                  <RefreshCw size={13} aria-hidden="true" />
+                  重测
+                </Button>
+                <button
+                  type="button"
+                  className="stitch-link-btn"
+                  onClick={() => onNavigate('ops', 'health')}
+                >
                   体检
-                </Button>
-                <Button size="sm" variant="ghost" onClick={() => onNavigate('ops', 'health')}>
-                  详情
                   <ArrowRight size={13} aria-hidden="true" />
-                </Button>
-              </>
-            }
-            flush
-          >
-            <div className="overview-conn-grid" data-testid="overview-connectivity-matrix">
+                </button>
+              </div>
+            </div>
+
+            <div className="stitch-svc-grid" data-testid="overview-connectivity-matrix">
               {connectivityCells.map((cell) => (
-                <div className="overview-conn-cell" key={cell.key}>
-                  <InlineRow justify="between" gap="2">
-                    <span className="t-label">{cell.label}</span>
-                    <Badge variant={cell.variant}>{cell.badge}</Badge>
-                  </InlineRow>
-                  <div className="t-meta trunc" title={cell.detail}>
-                    {cell.onAction ? (
-                      <button type="button" className="text-button" onClick={cell.onAction}>
-                        {cell.detail}
-                      </button>
-                    ) : (
-                      cell.detail
-                    )}
-                  </div>
+                <div className="stitch-svc-tile" key={cell.key} title={cell.detail}>
+                  <span className="stitch-svc-name">
+                    <StatusDot tone={cell.tone} />
+                    <span className="trunc">{cell.label}</span>
+                  </span>
+                  {cell.onAction ? (
+                    <button
+                      type="button"
+                      className="stitch-link-btn"
+                      onClick={cell.onAction}
+                    >
+                      {cell.statusText}
+                    </button>
+                  ) : (
+                    <span
+                      className={`stitch-svc-val ${
+                        cell.tone === 'ok'
+                          ? 'u-ok'
+                          : cell.tone === 'danger'
+                            ? 'u-danger'
+                            : cell.tone === 'warn'
+                              ? 'u-warn'
+                              : ''
+                      }`}
+                    >
+                      {cell.statusText}
+                    </span>
+                  )}
                 </div>
               ))}
             </div>
-          </Panel>
+          </section>
         </div>
       </div>
 
@@ -1182,6 +1302,6 @@ export function OverviewPage({
           setConfirmLiveOpen(false);
         }}
       />
-    </>
+    </div>
   );
 }
