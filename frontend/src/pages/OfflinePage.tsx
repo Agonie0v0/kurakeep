@@ -106,12 +106,12 @@ export function OfflinePage({
   const autoTriggeredHashesRef = useRef<Set<string>>(new Set());
 
   const loadTasks = useCallback(
-    async (silent = false) => {
+    async (silent = false, force = false) => {
       if (silent) setRefreshing(true);
       else setLoading(true);
       setLoadError('');
       try {
-        const res = await api.listOfflineTasks();
+        const res = await api.listOfflineTasks(force);
         setData(res);
         setFallbackCtx(null);
 
@@ -171,7 +171,7 @@ export function OfflinePage({
   );
 
   useEffect(() => {
-    void loadTasks(data !== null);
+    void loadTasks(data !== null, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshNonce]);
 
@@ -198,8 +198,9 @@ export function OfflinePage({
   useEffect(() => {
     if (!hasActiveTasks) return;
     const timer = window.setInterval(() => {
-      void loadTasks(true);
-    }, 10_000);
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void loadTasks(true, false);
+    }, 30_000);
     return () => window.clearInterval(timer);
   }, [hasActiveTasks, loadTasks]);
 
@@ -408,7 +409,7 @@ export function OfflinePage({
               loading={refreshing}
               disabled={loading}
               data-testid="offline-refresh"
-              onClick={() => void loadTasks(true)}
+              onClick={() => void loadTasks(true, true)}
             >
               <RefreshCw size={13} aria-hidden="true" />
               刷新

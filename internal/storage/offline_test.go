@@ -588,9 +588,12 @@ type mockCD2FullServer struct {
 	mu                 sync.Mutex
 	listsByPath        map[string]cd2OfflineFileListResult
 	listErrors         map[string]error
+	listByPathCalls    []string
 	listAllPages       map[string][]cd2OfflineFileListAllResult
+	listAllCalls       int
 	listAllErr         error
 	quotaByCloud       map[string]cd2OfflineQuotaInfo
+	quotaCalls         int
 	quotaErr           error
 	restartReqs        []cd2RestartOfflineFileRequest
 	restartResp        *cd2RestartOfflineResult
@@ -639,6 +642,7 @@ func startMockCD2FullServer(t *testing.T, m *mockCD2FullServer) string {
 					}
 					m.mu.Lock()
 					defer m.mu.Unlock()
+					m.listByPathCalls = append(m.listByPathCalls, req.Path)
 					if err, ok := m.listErrors[req.Path]; ok && err != nil {
 						return nil, err
 					}
@@ -655,6 +659,7 @@ func startMockCD2FullServer(t *testing.T, m *mockCD2FullServer) string {
 					}
 					m.mu.Lock()
 					defer m.mu.Unlock()
+					m.listAllCalls++
 					if m.listAllErr != nil {
 						return nil, m.listAllErr
 					}
@@ -682,6 +687,7 @@ func startMockCD2FullServer(t *testing.T, m *mockCD2FullServer) string {
 					}
 					m.mu.Lock()
 					defer m.mu.Unlock()
+					m.quotaCalls++
 					if m.quotaErr != nil {
 						return nil, m.quotaErr
 					}
@@ -1219,5 +1225,186 @@ func TestCD2ExplorerProtowireAndOps(t *testing.T) {
 	srv.mu.Unlock()
 	if !bytes.Equal(gotBig, bigPayload) || closedCount != 2 {
 		t.Fatalf("UploadStream mismatch: bytesEqual=%v closedCount=%d", bytes.Equal(gotBig, bigPayload), closedCount)
+	}
+}
+
+func TestCD2OfflineSkipsSubpathsAndQuotaDeduplication(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. When "/115" succeeds and returns OfflineStatus quota, subpaths must be skipped
+	// AND GetOfflineQuotaInfo must NOT be called.
+	srv := &mockCD2FullServer{
+		cloudAPIs: []cd2CloudAPI{
+			{Name: "115", UserName: "u115", Path: "/115"},
+		},
+		listErrors: map[string]error{
+			"/": status.Error(codes.Unimplemented, "BaseFsApi"),
+		},
+		listsByPath: map[string]cd2OfflineFileListResult{
+			"/115": {
+				Status: &cd2OfflineStatus{Quota: 45, Total: 50},
+				OfflineFiles: []cd2OfflineFile{
+					{Name: "a.mp4", InfoHash: "h1", Status: 1},
+				},
+			},
+		},
+		quotaByCloud: map[string]cd2OfflineQuotaInfo{
+			"115|u115": {Total: 50, Used: 5, Left: 45},
+		},
+	}
+	addr := startMockCD2FullServer(t, srv)
+	client, err := NewCd2Client(addr, "tok")
+	if err != nil {
+		t.Fatalf("NewCd2Client error = %v", err)
+	}
+	defer client.Close()
+
+	res, err := client.ListOfflineTasksInPaths(ctx, []string{"/115/mixed", "/115/jav", "/115/cn"})
+	if err != nil {
+		t.Fatalf("ListOfflineTasksInPaths error = %v", err)
+	}
+	srv.mu.Lock()
+	calls := append([]string(nil), srv.listByPathCalls...)
+	qCalls := srv.quotaCalls
+	srv.mu.Unlock()
+	if len(calls) != 2 || calls[0] != "/" || calls[1] != "/115" {
+		t.Fatalf("expected only [/ /115] probed, got %v", calls)
+	}
+	if qCalls != 0 {
+		t.Fatalf("expected 0 GetOfflineQuotaInfo RPCs when OfflineStatus already has quota, got %d", qCalls)
+	}
+	if res.QuotaTotal != 50 || res.QuotaRemain != 45 {
+		t.Fatalf("unexpected quota: %+v", res)
+	}
+
+	// 2. When ListAllOfflineFiles fails for 115|u115 on "/115", a second candidate "/115/mixed"
+	// only tries ListOfflineFilesByPath and does NOT repeat ListAllOfflineFiles for the same account.
+	srv2 := &mockCD2FullServer{
+		cloudAPIs: []cd2CloudAPI{
+			{Name: "115", UserName: "u115", Path: "/115"},
+		},
+		listErrors: map[string]error{
+			"/":    status.Error(codes.Unimplemented, "BaseFsApi"),
+			"/115": status.Error(codes.NotFound, "not found"),
+		},
+		listsByPath: map[string]cd2OfflineFileListResult{
+			"/115/mixed": {
+				OfflineFiles: []cd2OfflineFile{{Name: "b.mp4", InfoHash: "h2", Status: 2}},
+			},
+		},
+		listAllErr: status.Error(codes.NotFound, "listAll unavailable"),
+	}
+	addr2 := startMockCD2FullServer(t, srv2)
+	client2, _ := NewCd2Client(addr2, "tok")
+	defer client2.Close()
+
+	res2, err := client2.ListOfflineTasksInPaths(ctx, []string{"/115/mixed", "/115/jav"})
+	if err != nil || len(res2.Tasks) != 1 {
+		t.Fatalf("res2 = (%+v, %v)", res2, err)
+	}
+	srv2.mu.Lock()
+	laCalls := srv2.listAllCalls
+	paths2 := append([]string(nil), srv2.listByPathCalls...)
+	srv2.mu.Unlock()
+	if laCalls != 1 {
+		t.Fatalf("expected at most 1 ListAllOfflineFiles call per account, got %d", laCalls)
+	}
+	if len(paths2) != 3 || paths2[2] != "/115/mixed" {
+		t.Fatalf("expected /115/jav to be skipped once /115/mixed succeeded, got %v", paths2)
+	}
+
+	// 3. listAllOfflineFiles stops at maxPages=3 even if PageCount=10, and stops on duplicate pages.
+	srv3 := &mockCD2FullServer{
+		cloudAPIs: []cd2CloudAPI{{Name: "115", UserName: "u115", Path: "/115"}},
+		listErrors: map[string]error{
+			"/":    status.Error(codes.Unimplemented, "BaseFsApi"),
+			"/115": status.Error(codes.NotFound, "not found"),
+		},
+		listAllPages: map[string][]cd2OfflineFileListAllResult{
+			"115|u115": {
+				{PageNo: 1, PageCount: 10, OfflineFiles: []cd2OfflineFile{{Name: "p1", InfoHash: "h1"}}},
+				{PageNo: 2, PageCount: 10, OfflineFiles: []cd2OfflineFile{{Name: "p2", InfoHash: "h2"}}},
+				{PageNo: 3, PageCount: 10, OfflineFiles: []cd2OfflineFile{{Name: "p3", InfoHash: "h3"}}},
+				{PageNo: 4, PageCount: 10, OfflineFiles: []cd2OfflineFile{{Name: "p4", InfoHash: "h4"}}},
+			},
+		},
+	}
+	addr3 := startMockCD2FullServer(t, srv3)
+	client3, _ := NewCd2Client(addr3, "tok")
+	defer client3.Close()
+
+	res3, err := client3.ListOfflineTasks(ctx)
+	if err != nil || len(res3.Tasks) != 3 {
+		t.Fatalf("expected maxPages=3 to cap at 3 tasks, got (%+v, %v)", res3, err)
+	}
+	srv3.mu.Lock()
+	if srv3.listAllCalls != 3 {
+		t.Fatalf("expected 3 ListAllOfflineFiles calls, got %d", srv3.listAllCalls)
+	}
+	// Duplicate page 2 breaks early after 2 calls.
+	srv3.listAllCalls = 0
+	srv3.listAllPages["115|u115"] = []cd2OfflineFileListAllResult{
+		{PageNo: 1, PageCount: 5, OfflineFiles: []cd2OfflineFile{{Name: "p1", InfoHash: "h1"}}},
+		{PageNo: 2, PageCount: 5, OfflineFiles: []cd2OfflineFile{{Name: "p1", InfoHash: "h1"}}},
+		{PageNo: 3, PageCount: 5, OfflineFiles: []cd2OfflineFile{{Name: "p3", InfoHash: "h3"}}},
+	}
+	srv3.mu.Unlock()
+	res3b, err := client3.ListOfflineTasks(ctx)
+	if err != nil || len(res3b.Tasks) != 1 {
+		t.Fatalf("expected duplicate page break with 1 task, got (%+v, %v)", res3b, err)
+	}
+	srv3.mu.Lock()
+	if srv3.listAllCalls != 2 {
+		t.Fatalf("expected break after duplicate page 2 (2 calls), got %d", srv3.listAllCalls)
+	}
+	srv3.mu.Unlock()
+}
+
+func TestP115OfflineMaxPagesAndDuplicateBreak(t *testing.T) {
+	var pageCalls []string
+	tr := &mock115Transport{
+		handler: func(req *http.Request, _ string) (int, string) {
+			if req.URL.Path == "/app/uploadinfo" {
+				return 200, `{"state":true,"errno":0,"user_id":1001,"userkey":"ukey"}`
+			}
+			if req.URL.Path == "/lixian/" && req.URL.Query().Get("ac") == "task_lists" {
+				p := req.URL.Query().Get("page")
+				pageCalls = append(pageCalls, p)
+				return 200, fmt.Sprintf(`{"state":true,"page":%s,"page_count":10,"page_row":1,"total":100,"quota":90,"tasks":[{"info_hash":"h%s","name":"f%s.mp4","status":1}]}`, p, p, p)
+			}
+			return 404, `{"state":false}`
+		},
+	}
+	client, err := NewP115Client("UID=1001_A1_1; CID=c1; SEID=s1", option.Agent().WithHttpClient(tr).WithVersion("27.0.5.7"))
+	if err != nil {
+		t.Fatalf("NewP115Client error = %v", err)
+	}
+	res, err := client.ListOfflineTasks(context.Background())
+	if err != nil {
+		t.Fatalf("ListOfflineTasks error = %v", err)
+	}
+	if len(res.Tasks) != p115OfflineMaxPages || len(pageCalls) != p115OfflineMaxPages {
+		t.Fatalf("expected capped at %d pages, got tasks=%d calls=%v", p115OfflineMaxPages, len(res.Tasks), pageCalls)
+	}
+
+	// Duplicate tasks on page 2 triggers early break.
+	pageCalls = nil
+	trDup := &mock115Transport{
+		handler: func(req *http.Request, _ string) (int, string) {
+			if req.URL.Path == "/app/uploadinfo" {
+				return 200, `{"state":true,"errno":0,"user_id":1001,"userkey":"ukey"}`
+			}
+			if req.URL.Path == "/lixian/" && req.URL.Query().Get("ac") == "task_lists" {
+				p := req.URL.Query().Get("page")
+				pageCalls = append(pageCalls, p)
+				return 200, `{"state":true,"page":1,"page_count":5,"page_row":1,"total":100,"quota":90,"tasks":[{"info_hash":"same","name":"same.mp4","status":1}]}`
+			}
+			return 404, `{"state":false}`
+		},
+	}
+	clientDup, _ := NewP115Client("UID=1001_A1_1; CID=c1; SEID=s1", option.Agent().WithHttpClient(trDup).WithVersion("27.0.5.7"))
+	resDup, err := clientDup.ListOfflineTasks(context.Background())
+	if err != nil || len(resDup.Tasks) != 1 || len(pageCalls) != 2 {
+		t.Fatalf("expected duplicate break after page 2 with 1 task, got tasks=%d calls=%v err=%v", len(resDup.Tasks), pageCalls, err)
 	}
 }

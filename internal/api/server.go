@@ -60,6 +60,12 @@ type Server struct {
 	metaTubeImgMu        sync.Mutex
 	metaTubeImgDownURL   string
 	metaTubeImgDownUntil time.Time
+	offlineCacheMu       sync.Mutex
+	offlineCache         map[string]offlineListCacheEntry
+	offlineFlights       map[string]*offlineListFlight
+	offlineEpoch         uint64
+	explorerSpaceMu      sync.Mutex
+	explorerSpace        map[string]explorerSpaceCacheEntry
 }
 
 // NewServer constructs and wires the HTTP router with auth middleware, API endpoints, and embedded SPA assets.

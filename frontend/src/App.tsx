@@ -169,33 +169,58 @@ function AppContent() {
   }, []);
 
   const refreshRuntimeData = useCallback(async () => {
-    const [me, st, dash, rev, ver, dups, dl, emby, learn, offline] =
-      await Promise.all([
-        api.authMe().catch(() => null),
-        api.getStatus().catch(() => null),
-        api.getDashboard().catch(() => null),
-        api.listReview('pending').catch(() => ({ items: [] })),
-        api.getVersion().catch(() => null),
-        api.listDuplicates('pending').catch(() => null),
-        api.listDeadlinks().catch(() => null),
-        api.getEmbyStatus().catch(() => null),
-        api.listLearnCandidates('pending').catch(() => null),
-        api.listOfflineTasks().catch(() => null),
-      ]);
-    if (me) applyAuthMe(me);
-    if (st) setStatus(st);
-    if (dash?.totals) {
-      setLibraryTotal(dash.totals.total_ingested ?? 0);
-    }
-    setPendingCount(Array.isArray(rev.items) ? rev.items.length : 0);
-    if (ver) setVersionInfo(ver);
-    if (dups && Array.isArray(dups.items)) setDupCount(dups.items.length);
-    if (dl && Array.isArray(dl.items)) setDeadlinkCount(dl.items.length);
-    if (emby) setEmbyPendingCount((emby.pending ?? 0) + (emby.missing ?? 0));
-    if (learn && Array.isArray(learn.items)) setLearnCount(learn.items.length);
-    if (offline && Array.isArray(offline.tasks)) {
-      setOfflineActiveCount(offline.tasks.filter(isOfflineTaskActive).length);
-    }
+    await Promise.allSettled([
+      api
+        .authMe()
+        .then((me) => applyAuthMe(me))
+        .catch(() => null),
+      api
+        .getStatus()
+        .then((st) => setStatus(st))
+        .catch(() => null),
+      api
+        .getDashboard()
+        .then((dash) => {
+          if (dash?.totals) {
+            setLibraryTotal(dash.totals.total_ingested ?? 0);
+          }
+        })
+        .catch(() => null),
+      api
+        .listReview('pending')
+        .then((rev) => {
+          setPendingCount(Array.isArray(rev.items) ? rev.items.length : 0);
+        })
+        .catch(() => null),
+      api
+        .getVersion()
+        .then((ver) => setVersionInfo(ver))
+        .catch(() => null),
+      api
+        .listDuplicates('pending')
+        .then((dups) => {
+          if (dups && Array.isArray(dups.items)) setDupCount(dups.items.length);
+        })
+        .catch(() => null),
+      api
+        .listDeadlinks()
+        .then((dl) => {
+          if (dl && Array.isArray(dl.items)) setDeadlinkCount(dl.items.length);
+        })
+        .catch(() => null),
+      api
+        .getEmbyStatus()
+        .then((emby) => {
+          if (emby) setEmbyPendingCount((emby.pending ?? 0) + (emby.missing ?? 0));
+        })
+        .catch(() => null),
+      api
+        .listLearnCandidates('pending')
+        .then((learn) => {
+          if (learn && Array.isArray(learn.items)) setLearnCount(learn.items.length);
+        })
+        .catch(() => null),
+    ]);
   }, [applyAuthMe]);
 
   const handleCheckUpdate = useCallback(async (force: boolean) => {
@@ -221,7 +246,7 @@ function AppContent() {
       setAuthenticated(me.authenticated);
       applyAuthMe(me);
       if (me.authenticated) {
-        await refreshRuntimeData();
+        void refreshRuntimeData();
         void handleCheckUpdate(false);
       }
     } catch {

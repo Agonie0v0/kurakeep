@@ -674,40 +674,18 @@ export function OfflineAddModal({
 
     void (async () => {
       try {
-        const res = await api.listOfflineTasks();
+        const roots = await api.getExplorerRoots();
         if (cancelled) return;
-        let nextTargets = Array.isArray(res.targets) ? res.targets : [];
-        let nextBackend = res.backend || backendProp || '';
-        if (
-          res.configured &&
-          res.supported &&
-          !hasConfiguredOfflineTarget(nextTargets)
-        ) {
-          try {
-            const roots = await api.getExplorerRoots();
-            if (cancelled) return;
-            const inboxTargets = extractInboxTargetsFromRoots(roots);
-            if (hasConfiguredOfflineTarget(inboxTargets) || nextTargets.length === 0) {
-              nextTargets = inboxTargets;
-            }
-            if (!nextBackend && roots.backend) {
-              nextBackend = String(roots.backend);
-            }
-          } catch {
-            // keep existing targets
-          }
-        }
-        setTargets(nextTargets);
-        setConfigured(res.configured);
-        setSupported(res.supported);
-        setBackend(nextBackend);
-      } catch (err) {
-        const fb = await resolveOfflineFallback(err);
+        setTargets(extractInboxTargetsFromRoots(roots));
+        setConfigured(roots.items.some((r) => r.configured));
+        setSupported(true);
+        setBackend(roots.backend ? String(roots.backend) : backendProp ?? '');
+      } catch {
         if (cancelled) return;
-        setTargets(fb.targets);
-        setConfigured(fb.configured);
-        setSupported(fb.supported);
-        setBackend(fb.backend || backendProp || '');
+        setTargets([]);
+        setConfigured(true);
+        setSupported(true);
+        setBackend(backendProp ?? '');
       } finally {
         if (!cancelled) setLoadingTargets(false);
       }

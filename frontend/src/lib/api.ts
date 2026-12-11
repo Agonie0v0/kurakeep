@@ -87,23 +87,64 @@ export function setUnauthorizedHandler(handler: (() => void) | null) {
 async function request<T>(
   path: string,
   init: RequestInit = {},
-  options: { skipUnauthorized?: boolean } = {},
+  options: { skipUnauthorized?: boolean; timeoutMs?: number } = {},
 ): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const res = await fetch(path, {
-    credentials: 'include',
-    ...init,
-    headers,
-  });
 
-  if (res.status === 401 && !options.skipUnauthorized) {
-    onUnauthorizedHandler?.();
+  const timeoutMs = options.timeoutMs;
+  const hasTimeout = typeof timeoutMs === 'number' && timeoutMs > 0;
+  let controller: AbortController | null = null;
+  let timerId: number | undefined;
+  let timedOut = false;
+  const externalSignal = init.signal;
+  const onExternalAbort = () => {
+    controller?.abort(externalSignal?.reason);
+  };
+
+  if (hasTimeout) {
+    controller = new AbortController();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort(externalSignal.reason);
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+    timerId = window.setTimeout(() => {
+      timedOut = true;
+      controller?.abort();
+    }, timeoutMs);
   }
 
-  const text = await res.text();
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetch(path, {
+      credentials: 'include',
+      ...init,
+      ...(controller ? { signal: controller.signal } : {}),
+      headers,
+    });
+    if (res.status === 401 && !options.skipUnauthorized) {
+      onUnauthorizedHandler?.();
+    }
+    text = await res.text();
+  } catch (err) {
+    if (timedOut) {
+      throw new ApiError(408, '请求超时，请稍后重试');
+    }
+    throw err;
+  } finally {
+    if (timerId !== undefined) {
+      window.clearTimeout(timerId);
+    }
+    if (hasTimeout && externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
   let parsed: unknown = null;
   if (text) {
     try {
@@ -130,7 +171,11 @@ async function request<T>(
 export const api = {
   // Auth
   authMe: () =>
-    request<AuthMeResponse>('/api/auth/me', {}, { skipUnauthorized: true }),
+    request<AuthMeResponse>(
+      '/api/auth/me',
+      {},
+      { skipUnauthorized: true, timeoutMs: 10_000 },
+    ),
   login: (username: string, password: string) =>
     request<{ ok: boolean; username?: string }>(
       '/api/auth/login',
@@ -439,7 +484,12 @@ export const api = {
     }),
 
   // Offline Download
-  listOfflineTasks: () => request<OfflineListResponse>('/api/offline/tasks'),
+  listOfflineTasks: (force = false) =>
+    request<OfflineListResponse>(
+      force ? '/api/offline/tasks?force=1' : '/api/offline/tasks',
+      {},
+      { timeoutMs: 15_000 },
+    ),
   addOfflineTasks: (payload: {
     urls: string[];
     torrents?: File[];

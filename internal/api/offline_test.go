@@ -573,3 +573,189 @@ func TestOfflineCD2PathsFallbackAndRetry(t *testing.T) {
 		t.Fatalf("115 retry status = %d, want 400", resp.StatusCode)
 	}
 }
+
+type blockingCD2OfflineStorage struct {
+	*apiMockCD2OfflineStorage
+	callCount int
+	started   chan struct{}
+	release   chan struct{}
+}
+
+func (m *blockingCD2OfflineStorage) ListOfflineTasksInPaths(ctx context.Context, candidatePaths []string) (storage.OfflineListResult, error) {
+	m.mu.Lock()
+	m.callCount++
+	n := m.callCount
+	started := m.started
+	release := m.release
+	m.mu.Unlock()
+
+	if n == 1 && started != nil {
+		close(started)
+	}
+	if release != nil {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return storage.OfflineListResult{}, ctx.Err()
+		}
+	}
+	return m.apiMockCD2OfflineStorage.ListOfflineTasksInPaths(ctx, candidatePaths)
+}
+
+func TestOfflineCacheSingleflightForceAndInvalidation(t *testing.T) {
+	base := &apiMockOfflineStorage{
+		apiMockStorage: newAPIMockStorage(),
+		backendName:    config.BackendCD2,
+		listResult: storage.OfflineListResult{
+			Backend: config.BackendCD2,
+			Tasks: []storage.OfflineTask{
+				{InfoHash: "h1", Name: "movie.mp4", Status: 1, StatusText: storage.OfflineStatusRunning},
+			},
+		},
+		addHashes: []string{"h-new"},
+	}
+	cd2 := &apiMockCD2OfflineStorage{apiMockOfflineStorage: base}
+	mock := &blockingCD2OfflineStorage{
+		apiMockCD2OfflineStorage: cd2,
+		started:                  make(chan struct{}),
+		release:                  make(chan struct{}),
+	}
+	env := setupOfflineTestEnv(t, mock)
+	env.login(t, "secret")
+	configureStorage(t, env.testEnv, map[string]any{
+		"backend":     config.BackendCD2,
+		"cd2_address": "127.0.0.1:19798",
+		"cd2_token":   "tok-1",
+		"mixed_inbox": "/115/mixed",
+	})
+
+	// 1. Concurrent requests coalesce via singleflight into a single upstream call.
+	const workers = 5
+	var wg sync.WaitGroup
+	statuses := make([]int, workers)
+	wg.Add(workers)
+
+	// Start first request to hit the blocking gate.
+	go func() {
+		defer wg.Done()
+		resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+		statuses[0] = resp.StatusCode
+	}()
+	<-mock.started
+
+	// Launch remaining concurrent requests while flight #1 is still in progress.
+	for i := 1; i < workers; i++ {
+		idx := i
+		go func() {
+			defer wg.Done()
+			resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+			statuses[idx] = resp.StatusCode
+		}()
+	}
+	// Give goroutines a moment to enter singleflight wait, then release.
+	time.Sleep(30 * time.Millisecond)
+	close(mock.release)
+	wg.Wait()
+
+	for i, st := range statuses {
+		if st != http.StatusOK {
+			t.Fatalf("concurrent worker %d status = %d, want 200", i, st)
+		}
+	}
+	mock.mu.Lock()
+	mock.release = nil
+	mock.started = nil
+	callsAfterConcurrent := mock.callCount
+	mock.mu.Unlock()
+	if callsAfterConcurrent != 1 {
+		t.Fatalf("expected singleflight to coalesce into 1 upstream call, got %d", callsAfterConcurrent)
+	}
+
+	// 2. Subsequent non-force GET hits 30s TTL cache (0 new upstream calls).
+	if resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("cached GET status = %d, want 200", resp.StatusCode)
+	}
+	mock.mu.Lock()
+	if mock.callCount != 1 {
+		t.Fatalf("expected cache hit (callCount=1), got %d", mock.callCount)
+	}
+	mock.mu.Unlock()
+
+	// 3. ?force=1 bypasses cache.
+	if resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks?force=1", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("force GET status = %d, want 200", resp.StatusCode)
+	}
+	mock.mu.Lock()
+	if mock.callCount != 2 {
+		t.Fatalf("expected ?force=1 to bypass cache (callCount=2), got %d", mock.callCount)
+	}
+	mock.mu.Unlock()
+
+	// 4. Add / Retry / Delete invalidate cache.
+	if resp, _ := env.doJSON(t, http.MethodPost, "/api/offline/tasks", map[string]any{
+		"urls": []string{"https://example.com/a.mp4"},
+	}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST add status = %d", resp.StatusCode)
+	}
+	_, _ = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	mock.mu.Lock()
+	if mock.callCount != 3 {
+		t.Fatalf("expected Add to invalidate cache (callCount=3), got %d", mock.callCount)
+	}
+	mock.mu.Unlock()
+
+	if resp, _ := env.doJSON(t, http.MethodPost, "/api/offline/tasks/retry", map[string]any{
+		"info_hash": "h1",
+	}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST retry status = %d", resp.StatusCode)
+	}
+	_, _ = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	mock.mu.Lock()
+	if mock.callCount != 4 {
+		t.Fatalf("expected Retry to invalidate cache (callCount=4), got %d", mock.callCount)
+	}
+	mock.mu.Unlock()
+
+	if resp, _ := env.doJSON(t, http.MethodDelete, "/api/offline/tasks?hash=h1", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE status = %d", resp.StatusCode)
+	}
+	_, _ = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	mock.mu.Lock()
+	if mock.callCount != 5 {
+		t.Fatalf("expected Delete to invalidate cache (callCount=5), got %d", mock.callCount)
+	}
+	mock.mu.Unlock()
+
+	// 5. Config change misses old cache naturally.
+	configureStorage(t, env.testEnv, map[string]any{
+		"cd2_token": "tok-2",
+	})
+	_, _ = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	mock.mu.Lock()
+	if mock.callCount != 6 {
+		t.Fatalf("expected config fingerprint change to miss cache (callCount=6), got %d", mock.callCount)
+	}
+	mock.mu.Unlock()
+
+	// 6. Upstream errors on a cache miss are NOT cached.
+	configureStorage(t, env.testEnv, map[string]any{
+		"cd2_token": "tok-3",
+	})
+	mock.mu.Lock()
+	base.listErr = errors.New("upstream 502")
+	mock.mu.Unlock()
+	if resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil); resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("expected 502 on upstream error, got %d", resp.StatusCode)
+	}
+	mock.mu.Lock()
+	base.listErr = nil
+	mock.mu.Unlock()
+	if resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected recovery after uncached error, got %d", resp.StatusCode)
+	}
+	mock.mu.Lock()
+	if mock.callCount != 8 {
+		t.Fatalf("expected uncached error not to pollute cache (callCount=8), got %d", mock.callCount)
+	}
+	mock.mu.Unlock()
+}

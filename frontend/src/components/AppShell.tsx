@@ -210,13 +210,13 @@ export function AppShell({
             onClick={() => onNavigate('overview')}
             aria-label="KuraKeep 概览"
           >
-            <span className="brand-left">
-              <span className="brand-mark" aria-hidden="true">
-                <Clapperboard />
-              </span>
-              <span className="brand-name">KuraKeep</span>
+            <span className="brand-mark" aria-hidden="true">
+              <Clapperboard />
             </span>
-            <span className="brand-ver">{versionText}</span>
+            <span className="brand-copy">
+              <span className="brand-name">KuraKeep</span>
+              <span className="brand-ver">{versionText}</span>
+            </span>
           </button>
         </div>
 

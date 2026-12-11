@@ -1,6 +1,9 @@
 package api
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,11 +11,30 @@ import (
 	"mime/multipart"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
+
+const (
+	offlineListCacheTTL   = 30 * time.Second
+	offlineListRPCTimeout = 12 * time.Second
+)
+
+type offlineListCacheEntry struct {
+	resp      offlineListResponse
+	expiresAt time.Time
+}
+
+type offlineListFlight struct {
+	done       chan struct{}
+	resp       offlineListResponse
+	errBody    map[string]any
+	statusCode int
+	err        error
+}
 
 type offlineTargetOption struct {
 	Key        string `json:"key"`
@@ -100,6 +122,115 @@ func (s *Server) auditOffline(r *http.Request, msg string) {
 	})
 }
 
+func storageConfigFingerprint(cfg config.AppConfig) string {
+	h := sha256.New()
+	writeField := func(k, v string) {
+		_, _ = h.Write([]byte(k))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(strings.TrimSpace(v)))
+		_, _ = h.Write([]byte{0})
+	}
+	writeField("backend", normalizedBackend(cfg))
+	writeField("cd2_addr", cfg.Cd2Address)
+	writeField("cd2_tok", cfg.Cd2Token)
+	writeField("115_ck", cfg.Cookies115)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func offlineConfigFingerprint(cfg config.AppConfig) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(storageConfigFingerprint(cfg)))
+	for _, p := range []string{cfg.MixedInbox, cfg.JavInbox, cfg.CnInbox} {
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(strings.TrimSpace(p)))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func cloneOfflineListResponse(in offlineListResponse) offlineListResponse {
+	out := in
+	if in.Targets != nil {
+		out.Targets = append([]offlineTargetOption(nil), in.Targets...)
+	}
+	if in.Tasks != nil {
+		out.Tasks = append([]storage.OfflineTask(nil), in.Tasks...)
+	}
+	if in.Quota != nil {
+		q := *in.Quota
+		out.Quota = &q
+	}
+	return out
+}
+
+func (s *Server) invalidateOfflineCache() {
+	s.offlineCacheMu.Lock()
+	s.offlineEpoch++
+	s.offlineCache = nil
+	s.offlineCacheMu.Unlock()
+}
+
+func (s *Server) currentOfflineEpoch() uint64 {
+	s.offlineCacheMu.Lock()
+	ep := s.offlineEpoch
+	s.offlineCacheMu.Unlock()
+	return ep
+}
+
+func (s *Server) storeOfflineCacheIfUnchanged(key string, resp offlineListResponse, startEpoch uint64) {
+	s.offlineCacheMu.Lock()
+	defer s.offlineCacheMu.Unlock()
+	if s.offlineEpoch != startEpoch {
+		return
+	}
+	if s.offlineCache == nil {
+		s.offlineCache = make(map[string]offlineListCacheEntry)
+	}
+	if len(s.offlineCache) >= 32 {
+		now := time.Now()
+		for k, v := range s.offlineCache {
+			if !now.Before(v.expiresAt) {
+				delete(s.offlineCache, k)
+			}
+		}
+		if len(s.offlineCache) >= 32 {
+			s.offlineCache = make(map[string]offlineListCacheEntry)
+		}
+	}
+	s.offlineCache[key] = offlineListCacheEntry{
+		resp:      cloneOfflineListResponse(resp),
+		expiresAt: time.Now().Add(offlineListCacheTTL),
+	}
+}
+
+func (s *Server) finishOfflineFlight(key string, flight *offlineListFlight, startEpoch uint64, cacheable bool) {
+	s.offlineCacheMu.Lock()
+	if cur, ok := s.offlineFlights[key]; ok && cur == flight {
+		delete(s.offlineFlights, key)
+	}
+	if cacheable && s.offlineEpoch == startEpoch {
+		if s.offlineCache == nil {
+			s.offlineCache = make(map[string]offlineListCacheEntry)
+		}
+		if len(s.offlineCache) >= 32 {
+			now := time.Now()
+			for k, v := range s.offlineCache {
+				if !now.Before(v.expiresAt) {
+					delete(s.offlineCache, k)
+				}
+			}
+			if len(s.offlineCache) >= 32 {
+				s.offlineCache = make(map[string]offlineListCacheEntry)
+			}
+		}
+		s.offlineCache[key] = offlineListCacheEntry{
+			resp:      cloneOfflineListResponse(flight.resp),
+			expiresAt: time.Now().Add(offlineListCacheTTL),
+		}
+	}
+	close(flight.done)
+	s.offlineCacheMu.Unlock()
+}
+
 func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	cfg, err := s.db.LoadConfig(ctx)
@@ -123,36 +254,6 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	client, err := s.engine.NewStorageClient(cfg)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error":      "云盘存储连接失败: " + err.Error(),
-			"supported":  false,
-			"configured": true,
-			"backend":    backend,
-			"targets":    targets,
-		})
-		return
-	}
-	if closer, ok := client.(io.Closer); ok {
-		defer closer.Close()
-	}
-	if client.BackendName() != "" {
-		backend = client.BackendName()
-	}
-
-	oc, ok := client.(storage.OfflineClient)
-	if !ok {
-		writeJSON(w, http.StatusOK, offlineListResponse{
-			Supported:  false,
-			Configured: true,
-			Backend:    backend,
-			Targets:    targets,
-			Tasks:      []storage.OfflineTask{},
-		})
-		return
-	}
-
 	candidatePaths := make([]string, 0, len(targets))
 	for _, t := range targets {
 		if t.Configured && t.Ref != "" {
@@ -160,15 +261,118 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	var res storage.OfflineListResult
-	if lister, ok := oc.(storage.OfflinePathLister); ok && backend == config.BackendCD2 {
-		res, err = lister.ListOfflineTasksInPaths(ctx, candidatePaths)
-	} else {
-		res, err = oc.ListOfflineTasks(ctx)
+	fetchOfflineList := func(parentCtx context.Context) (offlineListResponse, int, map[string]any, error) {
+		queryCtx, cancel := context.WithTimeout(parentCtx, offlineListRPCTimeout)
+		defer cancel()
+
+		client, cerr := s.engine.NewStorageClient(cfg)
+		if cerr != nil {
+			return offlineListResponse{}, http.StatusBadRequest, map[string]any{
+				"error":      "云盘存储连接失败: " + cerr.Error(),
+				"supported":  false,
+				"configured": true,
+				"backend":    backend,
+				"targets":    targets,
+			}, cerr
+		}
+		if closer, ok := client.(io.Closer); ok {
+			defer closer.Close()
+		}
+
+		curBackend := backend
+		if client.BackendName() != "" {
+			curBackend = client.BackendName()
+		}
+
+		oc, ok := client.(storage.OfflineClient)
+		if !ok {
+			return offlineListResponse{
+				Supported:  false,
+				Configured: true,
+				Backend:    curBackend,
+				Targets:    targets,
+				Tasks:      []storage.OfflineTask{},
+			}, http.StatusOK, nil, nil
+		}
+
+		var res storage.OfflineListResult
+		var lerr error
+		if lister, ok := oc.(storage.OfflinePathLister); ok && curBackend == config.BackendCD2 {
+			res, lerr = lister.ListOfflineTasksInPaths(queryCtx, candidatePaths)
+		} else {
+			res, lerr = oc.ListOfflineTasks(queryCtx)
+		}
+		if lerr != nil {
+			return offlineListResponse{}, http.StatusBadGateway, map[string]any{
+				"error":      lerr.Error(),
+				"supported":  true,
+				"configured": true,
+				"backend":    curBackend,
+				"targets":    targets,
+			}, lerr
+		}
+
+		tasks := res.Tasks
+		if tasks == nil {
+			tasks = []storage.OfflineTask{}
+		}
+		if res.Backend != "" {
+			curBackend = res.Backend
+		}
+
+		quota := res.Quota
+		if quota == nil && (res.QuotaTotal > 0 || res.QuotaRemain > 0) {
+			used := res.QuotaTotal - res.QuotaRemain
+			if used < 0 {
+				used = 0
+			}
+			quota = &storage.OfflineQuota{
+				Total: res.QuotaTotal,
+				Used:  used,
+				Left:  res.QuotaRemain,
+			}
+		}
+
+		return offlineListResponse{
+			Supported:   true,
+			Configured:  true,
+			Backend:     curBackend,
+			Targets:     targets,
+			Tasks:       tasks,
+			QuotaTotal:  res.QuotaTotal,
+			QuotaRemain: res.QuotaRemain,
+			Quota:       quota,
+		}, http.StatusOK, nil, nil
 	}
-	if err != nil {
+
+	writeOfflineResult := func(resp offlineListResponse, statusCode int, errBody map[string]any, ferr error) {
+		if ferr != nil || statusCode != http.StatusOK {
+			if errBody != nil {
+				writeJSON(w, statusCode, errBody)
+			} else {
+				writeError(w, statusCode, ferr.Error())
+			}
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+	}
+
+	force := parseQueryBool(r.URL.Query().Get("force"))
+	cacheKey := offlineConfigFingerprint(cfg)
+
+	if force {
+		startEpoch := s.currentOfflineEpoch()
+		resp, statusCode, errBody, ferr := fetchOfflineList(ctx)
+		if ferr == nil && statusCode == http.StatusOK && resp.Supported {
+			s.storeOfflineCacheIfUnchanged(cacheKey, resp, startEpoch)
+		}
+		writeOfflineResult(resp, statusCode, errBody, ferr)
+		return
+	}
+
+	if err := ctx.Err(); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{
-			"error":      err.Error(),
+			"error":      "请求已取消",
 			"supported":  true,
 			"configured": true,
 			"backend":    backend,
@@ -176,37 +380,63 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 		})
 		return
 	}
-	tasks := res.Tasks
-	if tasks == nil {
-		tasks = []storage.OfflineTask{}
-	}
-	if res.Backend != "" {
-		backend = res.Backend
-	}
 
-	quota := res.Quota
-	if quota == nil && (res.QuotaTotal > 0 || res.QuotaRemain > 0) {
-		used := res.QuotaTotal - res.QuotaRemain
-		if used < 0 {
-			used = 0
-		}
-		quota = &storage.OfflineQuota{
-			Total: res.QuotaTotal,
-			Used:  used,
-			Left:  res.QuotaRemain,
-		}
+	s.offlineCacheMu.Lock()
+	if entry, ok := s.offlineCache[cacheKey]; ok && time.Now().Before(entry.expiresAt) {
+		cached := cloneOfflineListResponse(entry.resp)
+		s.offlineCacheMu.Unlock()
+		writeJSON(w, http.StatusOK, cached)
+		return
 	}
+	if flight, ok := s.offlineFlights[cacheKey]; ok {
+		s.offlineCacheMu.Unlock()
+		select {
+		case <-flight.done:
+			writeOfflineResult(cloneOfflineListResponse(flight.resp), flight.statusCode, flight.errBody, flight.err)
+		case <-ctx.Done():
+			writeJSON(w, http.StatusGatewayTimeout, map[string]any{
+				"error":      "获取离线任务列表超时或已取消",
+				"supported":  true,
+				"configured": true,
+				"backend":    backend,
+				"targets":    targets,
+			})
+		}
+		return
+	}
+	startEpoch := s.offlineEpoch
+	flight := &offlineListFlight{done: make(chan struct{})}
+	if s.offlineFlights == nil {
+		s.offlineFlights = make(map[string]*offlineListFlight)
+	}
+	s.offlineFlights[cacheKey] = flight
+	s.offlineCacheMu.Unlock()
 
-	writeJSON(w, http.StatusOK, offlineListResponse{
-		Supported:   true,
-		Configured:  true,
-		Backend:     backend,
-		Targets:     targets,
-		Tasks:       tasks,
-		QuotaTotal:  res.QuotaTotal,
-		QuotaRemain: res.QuotaRemain,
-		Quota:       quota,
-	})
+	completed := false
+	defer func() {
+		if !completed {
+			flight.statusCode = http.StatusInternalServerError
+			flight.err = fmt.Errorf("查询离线任务异常中断")
+			flight.errBody = map[string]any{
+				"error":      flight.err.Error(),
+				"supported":  true,
+				"configured": true,
+				"backend":    backend,
+				"targets":    targets,
+			}
+			s.finishOfflineFlight(cacheKey, flight, startEpoch, false)
+		}
+	}()
+
+	resp, statusCode, errBody, ferr := fetchOfflineList(context.Background())
+	flight.resp = resp
+	flight.statusCode = statusCode
+	flight.errBody = errBody
+	flight.err = ferr
+	completed = true
+	s.finishOfflineFlight(cacheKey, flight, startEpoch, ferr == nil && statusCode == http.StatusOK && resp.Supported)
+
+	writeOfflineResult(resp, statusCode, errBody, ferr)
 }
 
 func isEmptyOrRootOfflineTarget(dir string) bool {
@@ -258,6 +488,7 @@ func (s *Server) handleAddOfflineTasks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	s.invalidateOfflineCache()
 	if hashes == nil {
 		hashes = []string{}
 	}
@@ -324,6 +555,7 @@ func (s *Server) handleRetryOfflineTask(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	s.invalidateOfflineCache()
 
 	s.auditOffline(r, fmt.Sprintf("重试离线任务: hash=%s path=%s", infoHash, params.SavePath))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -361,6 +593,7 @@ func (s *Server) handleDeleteOfflineTasks(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		s.invalidateOfflineCache()
 		s.auditOffline(r, fmt.Sprintf("删除离线任务 %d 项 (delete_files=%v)", len(hashes), deleteFiles))
 	}
 	if scope != "" {
@@ -368,6 +601,7 @@ func (s *Server) handleDeleteOfflineTasks(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		s.invalidateOfflineCache()
 		s.auditOffline(r, fmt.Sprintf("清理离线任务: scope=%s", scope))
 	}
 
