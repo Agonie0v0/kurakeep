@@ -22,15 +22,16 @@
   --sp-8: 2rem;
 
   /* ---- 外壳与圆角 ---- */
-  --rail-w: 16.75rem;
-  --top-h: 3.5rem;
-  --r-panel: 0.875rem;
-  --r-ctl: 0.5625rem;
+  --rail-w: 16rem;
+  --top-h: 3.75rem;
+  --r-panel: 1rem;
+  --r-ctl: 0.625rem;
 
-  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "PingFang SC",
-    "Hiragino Sans GB", "Microsoft YaHei UI", system-ui, sans-serif;
-  --mono: ui-monospace, "Cascadia Mono", SFMono-Regular, Menlo, Consolas,
-    monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", system-ui,
+    sans-serif;
+  --mono: "Cascadia Code", "JetBrains Mono", ui-monospace, "SFMono-Regular",
+    Menlo, Consolas, monospace;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
 
   /* ---- 兼容旧页面的尺寸别名 ---- */
