@@ -5,6 +5,7 @@ import { DeadlinksTab } from './governance/DeadlinksTab';
 import { DuplicatesTab } from './governance/DuplicatesTab';
 import { EmbyTab } from './governance/EmbyTab';
 import { RewashTab } from './governance/RewashTab';
+import '../styles/stitch-media-sandbox.css';
 
 export type GovernanceSubRoute = GovernanceTabId;
 
@@ -51,10 +52,7 @@ export function GovernancePage({
 
   return (
     <div className="stack" data-testid="governance-page">
-      <PageHeader
-        title="治理"
-        meta="指纹查重、存量回洗、死链巡检与 Emby 入库验收"
-      />
+      <PageHeader title="资产治理" />
       <SectionTabs<GovernanceTabId>
         id="governance"
         label="媒体库治理标签"
