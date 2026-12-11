@@ -30,6 +30,7 @@ type apiMockExplorerStorage struct {
 	findFilesByPath     map[string]*storage.CloudFileInfo
 	findErr             error
 	spaceByPath         map[string]*storage.CloudSpaceInfo
+	spaceCalls          []string
 	detailByPath        map[string]*storage.CloudFileDetail
 	searchResults       []storage.CloudFileInfo
 	lastSearchQuery     string
@@ -205,6 +206,7 @@ func (m *apiMockExplorerStorage) GetSpaceInfo(ctx context.Context, targetPath st
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.spaceCalls = append(m.spaceCalls, targetPath)
 	if sp, ok := m.spaceByPath[targetPath]; ok {
 		cp := *sp
 		return &cp, nil
@@ -769,4 +771,84 @@ func TestExplorer115FallbacksAndConservativeCapabilities(t *testing.T) {
 	if len(items) != 1 || items[0].(map[string]any)["name"] != "SSIS-001.mp4" {
 		t.Fatalf("unexpected 115 search result: %s", raw)
 	}
+}
+
+func TestExplorerSpaceCacheAcrossSubdirsAndForce(t *testing.T) {
+	mock := newAPIMockExplorerStorage(config.BackendCD2)
+	mock.subFilesByDir["/115/inbox"] = []storage.CloudFileInfo{{ID: "/115/inbox/jav", Name: "jav", FullPath: "/115/inbox/jav", IsDir: true}}
+	mock.subFilesByDir["/115/inbox/jav"] = []storage.CloudFileInfo{}
+	mock.subFilesByDir["/115/library"] = []storage.CloudFileInfo{}
+	mock.subFilesByDir["/alist/movies"] = []storage.CloudFileInfo{}
+	mock.findFilesByPath["/115/inbox"] = &storage.CloudFileInfo{ID: "/115/inbox", Name: "inbox", FullPath: "/115/inbox", IsDir: true, CloudPath: "/115"}
+	mock.findFilesByPath["/115/inbox/jav"] = &storage.CloudFileInfo{ID: "/115/inbox/jav", Name: "jav", FullPath: "/115/inbox/jav", IsDir: true, CloudPath: "/115"}
+	mock.findFilesByPath["/115/library"] = &storage.CloudFileInfo{ID: "/115/library", Name: "library", FullPath: "/115/library", IsDir: true, CloudPath: "/115"}
+	mock.findFilesByPath["/alist/movies"] = &storage.CloudFileInfo{ID: "/alist/movies", Name: "movies", FullPath: "/alist/movies", IsDir: true, CloudPath: "/alist"}
+	mock.spaceByPath["/115/inbox"] = &storage.CloudSpaceInfo{TotalSpace: 1000, UsedSpace: 300, FreeSpace: 700}
+	mock.spaceByPath["/115/inbox/jav"] = &storage.CloudSpaceInfo{TotalSpace: 2000, UsedSpace: 500, FreeSpace: 1500}
+	mock.spaceByPath["/alist/movies"] = &storage.CloudSpaceInfo{TotalSpace: 5000, UsedSpace: 1000, FreeSpace: 4000}
+
+	env := setupExplorerTestEnv(t, mock)
+	env.login(t, "secret")
+	configureStorage(t, env, map[string]any{
+		"backend":     config.BackendCD2,
+		"cd2_address": "127.0.0.1:19798",
+		"cd2_token":   "tok",
+	})
+
+	// 1. Initial visit to /115/inbox fetches space once.
+	resp, raw := env.doJSON(t, http.MethodGet, "/api/explorer/list?ref=/115/inbox", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list /115/inbox status = %d", resp.StatusCode)
+	}
+	sp1 := decodeMap(t, raw)["space"].(map[string]any)
+	if int64(sp1["total_space"].(float64)) != 1000 {
+		t.Fatalf("unexpected space: %+v", sp1)
+	}
+
+	// 2. Navigating to /115/inbox/jav and /115/library reuses cached /115 space without calling GetSpaceInfo again.
+	for _, dir := range []string{"/115/inbox/jav", "/115/library"} {
+		resp, raw = env.doJSON(t, http.MethodGet, "/api/explorer/list?ref="+url.QueryEscape(dir), nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("list %s status = %d", dir, resp.StatusCode)
+		}
+		spSub := decodeMap(t, raw)["space"].(map[string]any)
+		if int64(spSub["total_space"].(float64)) != 1000 {
+			t.Fatalf("expected cached space 1000 on %s, got %+v", dir, spSub)
+		}
+	}
+	mock.mu.Lock()
+	if len(mock.spaceCalls) != 1 {
+		t.Fatalf("expected 1 GetSpaceInfo call across same mount subdirs, got %v", mock.spaceCalls)
+	}
+	mock.mu.Unlock()
+
+	// 3. ?force=1 bypasses space cache and refreshes cached entry.
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/explorer/list?ref=/115/inbox/jav&force=1", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("force list status = %d", resp.StatusCode)
+	}
+	spForce := decodeMap(t, raw)["space"].(map[string]any)
+	if int64(spForce["total_space"].(float64)) != 2000 {
+		t.Fatalf("expected refreshed space 2000 on force=1, got %+v", spForce)
+	}
+	mock.mu.Lock()
+	if len(mock.spaceCalls) != 2 {
+		t.Fatalf("expected 2 GetSpaceInfo calls after force=1, got %v", mock.spaceCalls)
+	}
+	mock.mu.Unlock()
+
+	// 4. Different mount prefix /alist/movies gets its own space entry.
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/explorer/list?ref=/alist/movies", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list /alist/movies status = %d", resp.StatusCode)
+	}
+	spAlist := decodeMap(t, raw)["space"].(map[string]any)
+	if int64(spAlist["total_space"].(float64)) != 5000 {
+		t.Fatalf("expected /alist space 5000, got %+v", spAlist)
+	}
+	mock.mu.Lock()
+	if len(mock.spaceCalls) != 3 {
+		t.Fatalf("expected 3 GetSpaceInfo calls across 2 mounts, got %v", mock.spaceCalls)
+	}
+	mock.mu.Unlock()
 }

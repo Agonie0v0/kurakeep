@@ -799,31 +799,39 @@ export function OverviewPage({
   const onOfflineCountChangeRef = useRef(onOfflineCountChange);
   onOfflineCountChangeRef.current = onOfflineCountChange;
 
-  const loadOverview = useCallback(async () => {
-    try {
-      const [dashRes, summaryRes, reviewRes, offlineRes] = await Promise.all([
-        api.getDashboard(),
-        api.getLibrarySummary().catch(() => null),
-        api.listReview('pending').catch(() => null),
-        api.listOfflineTasks().catch(() => null),
-      ]);
-      setData(dashRes);
-      setLoadFailed(false);
-      onPendingCountChangeRef.current?.(dashRes.totals?.pending_review ?? 0);
-      if (summaryRes) setSummary(summaryRes);
-      if (reviewRes) {
-        setPendingItems(Array.isArray(reviewRes.items) ? reviewRes.items : []);
+  const loadOverview = useCallback(
+    async (includeOffline = true) => {
+      if (includeOffline) {
+        void api
+          .listOfflineTasks()
+          .then((offlineRes) => {
+            if (!offlineRes) return;
+            setOfflineData(offlineRes);
+            const tasks = Array.isArray(offlineRes.tasks) ? offlineRes.tasks : [];
+            onOfflineCountChangeRef.current?.(tasks.filter(isOfflineTaskActive).length);
+          })
+          .catch(() => null);
       }
-      if (offlineRes) {
-        setOfflineData(offlineRes);
-        const tasks = Array.isArray(offlineRes.tasks) ? offlineRes.tasks : [];
-        onOfflineCountChangeRef.current?.(tasks.filter(isOfflineTaskActive).length);
+      try {
+        const [dashRes, summaryRes, reviewRes] = await Promise.all([
+          api.getDashboard(),
+          api.getLibrarySummary().catch(() => null),
+          api.listReview('pending').catch(() => null),
+        ]);
+        setData(dashRes);
+        setLoadFailed(false);
+        onPendingCountChangeRef.current?.(dashRes.totals?.pending_review ?? 0);
+        if (summaryRes) setSummary(summaryRes);
+        if (reviewRes) {
+          setPendingItems(Array.isArray(reviewRes.items) ? reviewRes.items : []);
+        }
+      } catch (err) {
+        setLoadFailed(true);
+        toast.error('加载概览失败', err instanceof Error ? err.message : undefined);
       }
-    } catch (err) {
-      setLoadFailed(true);
-      toast.error('加载概览失败', err instanceof Error ? err.message : undefined);
-    }
-  }, [toast]);
+    },
+    [toast],
+  );
 
   useEffect(() => {
     void loadOverview();
@@ -840,7 +848,7 @@ export function OverviewPage({
       lastObservedRunRef.current = liveStatus.last_run_at;
     }
     if (finishedRun || runAtChanged) {
-      void loadOverview();
+      void loadOverview(false);
     }
   }, [liveStatus, loadOverview]);
 

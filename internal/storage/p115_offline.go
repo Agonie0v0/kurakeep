@@ -10,6 +10,8 @@ import (
 	"github.com/deadblue/elevengo/option"
 )
 
+const p115OfflineMaxPages = 5
+
 var _ OfflineClient = (*P115Client)(nil)
 
 // ListOfflineTasks lists all 115 offline download tasks and account quota metadata.
@@ -33,7 +35,9 @@ func (c *P115Client) ListOfflineTasks(ctx context.Context) (OfflineListResult, e
 		if callCtx == nil {
 			callCtx = context.Background()
 		}
-		for page := 1; ; page++ {
+		seen := make(map[string]struct{})
+		prevPageIndex := 0
+		for page := 1; page <= p115OfflineMaxPages; page++ {
 			if err := checkContextCanceled(ctx); err != nil {
 				return OfflineListResult{}, err
 			}
@@ -45,13 +49,28 @@ func (c *P115Client) ListOfflineTasks(ctx context.Context) (OfflineListResult, e
 				res.QuotaTotal = spec.Result.QuotaTotal
 				res.QuotaRemain = spec.Result.QuotaRemain
 			}
+			newCount := 0
 			for _, t := range spec.Result.Tasks {
 				if t == nil {
 					continue
 				}
-				res.Tasks = append(res.Tasks, mapP115TaskInfo(t))
+				mapped := mapP115TaskInfo(t)
+				key := p115OfflineDedupKey(mapped)
+				if _, ok := seen[key]; ok {
+					continue
+				}
+				seen[key] = struct{}{}
+				res.Tasks = append(res.Tasks, mapped)
+				newCount++
 			}
-			if page >= spec.Result.PageCount || spec.Result.PageCount <= 0 {
+			curPage := spec.Result.PageIndex
+			if curPage > 0 && (curPage < page || curPage <= prevPageIndex) {
+				break
+			}
+			if curPage > 0 {
+				prevPageIndex = curPage
+			}
+			if newCount == 0 || page >= spec.Result.PageCount || spec.Result.PageCount <= 0 {
 				break
 			}
 		}
@@ -188,6 +207,13 @@ func mapP115TaskInfo(t *types.TaskInfo) OfflineTask {
 		AddTime:    t.AddTime,
 		UpdateTime: t.UpdateTime,
 	}
+}
+
+func p115OfflineDedupKey(t OfflineTask) string {
+	if h := strings.ToLower(strings.TrimSpace(t.InfoHash)); h != "" {
+		return "h:" + h
+	}
+	return "u:" + strings.TrimSpace(t.URL) + "|" + strings.TrimSpace(t.Name)
 }
 
 func mapP115OfflineStatus(status int) string {

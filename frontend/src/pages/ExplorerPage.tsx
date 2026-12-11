@@ -532,9 +532,9 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
       await api.syncExplorer(targetRef);
       toast.success('已同步云端变化');
       if (searchState) {
-        await executeSearch(searchState.query, true);
+        await executeSearch(searchState.query, false);
       } else {
-        reload(true);
+        reload(false);
       }
     } catch (err) {
       toast.error('同步失败', err instanceof Error ? err.message : undefined);
@@ -555,7 +555,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
         `${res.name || file.name}${res.size ? ` (${formatBytes(res.size)})` : ''}`,
       );
       setSearchState(null);
-      reload(true);
+      reload(false);
     } catch (err) {
       toast.error('上传失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -583,7 +583,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
       setShareOpen(false);
       setShareUrl('');
       setSharePassword('');
-      reload(true);
+      reload(false);
     } catch (err) {
       toast.error('转存失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -613,7 +613,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
       toast.success('已重命名', `${e.name} → ${renameValue.trim()}`);
       setRenamingId(null);
       setSelected(new Set());
-      handleRefresh(true);
+      handleRefresh(false);
     } catch (err) {
       toast.error('重命名失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -633,7 +633,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
       toast.success('目录已创建', mkdirName.trim());
       setMkdirOpen(false);
       setMkdirName('');
-      reload(true);
+      reload(false);
     } catch (err) {
       toast.error('新建目录失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -702,7 +702,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
       );
       setDeleteConfirm(null);
       setSelected(new Set());
-      handleRefresh(true);
+      handleRefresh(false);
     } catch (err) {
       toast.error(
         deleteConfirm.permanent ? '永久删除失败' : '删除失败',
@@ -749,7 +749,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
       }
       setTransferDraft(null);
       setSelected(new Set());
-      handleRefresh(true);
+      handleRefresh(false);
     } catch (err) {
       toast.error(
         transferDraft.mode === 'move' ? '移动失败' : '复制失败',

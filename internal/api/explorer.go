@@ -316,13 +316,81 @@ func parentRef(current string) string {
 	return parent
 }
 
+const (
+	explorerSpaceCacheTTL = 5 * time.Minute
+	explorerListTimeout   = 15 * time.Second
+)
+
+type explorerSpaceCacheEntry struct {
+	space     storage.CloudSpaceInfo
+	expiresAt time.Time
+}
+
+func explorerSpaceMountPrefix(resolved string, dirInfo *storage.CloudFileInfo) string {
+	if dirInfo != nil && strings.TrimSpace(dirInfo.CloudPath) != "" {
+		if cp := cleanSlashPath(dirInfo.CloudPath); cp != "/" {
+			return cp
+		}
+	}
+	p := cleanSlashPath(resolved)
+	if p == "/" {
+		return "/"
+	}
+	trimmed := strings.TrimPrefix(p, "/")
+	if idx := strings.IndexByte(trimmed, '/'); idx >= 0 {
+		return "/" + trimmed[:idx]
+	}
+	return "/" + trimmed
+}
+
+func (s *Server) getCachedExplorerSpace(key string) (*storage.CloudSpaceInfo, bool) {
+	s.explorerSpaceMu.Lock()
+	defer s.explorerSpaceMu.Unlock()
+	if s.explorerSpace == nil {
+		return nil, false
+	}
+	entry, ok := s.explorerSpace[key]
+	if !ok || !time.Now().Before(entry.expiresAt) {
+		if ok {
+			delete(s.explorerSpace, key)
+		}
+		return nil, false
+	}
+	cp := entry.space
+	return &cp, true
+}
+
+func (s *Server) setCachedExplorerSpace(key string, sp storage.CloudSpaceInfo) {
+	s.explorerSpaceMu.Lock()
+	defer s.explorerSpaceMu.Unlock()
+	if s.explorerSpace == nil {
+		s.explorerSpace = make(map[string]explorerSpaceCacheEntry)
+	}
+	if len(s.explorerSpace) >= 64 {
+		now := time.Now()
+		for k, v := range s.explorerSpace {
+			if !now.Before(v.expiresAt) {
+				delete(s.explorerSpace, k)
+			}
+		}
+		if len(s.explorerSpace) >= 64 {
+			s.explorerSpace = make(map[string]explorerSpaceCacheEntry)
+		}
+	}
+	s.explorerSpace[key] = explorerSpaceCacheEntry{
+		space:     sp,
+		expiresAt: time.Now().Add(explorerSpaceCacheTTL),
+	}
+}
+
 func (s *Server) handleExplorerList(w http.ResponseWriter, r *http.Request) {
 	cfg, client, closeFn, ok := s.openExplorerClient(w, r)
 	if !ok {
 		return
 	}
 	defer closeFn()
-	ctx := r.Context()
+	ctx, cancel := context.WithTimeout(r.Context(), explorerListTimeout)
+	defer cancel()
 
 	backendName := client.BackendName()
 	if backendName == "" {
@@ -361,8 +429,17 @@ func (s *Server) handleExplorerList(w http.ResponseWriter, r *http.Request) {
 		}
 		if cleanSlashPath(resolved) != "/" {
 			if sv, ok := client.(storage.ExplorerSpaceViewer); ok {
-				if sp, spErr := sv.GetSpaceInfo(ctx, resolved); spErr == nil && sp != nil && sp.TotalSpace > 0 {
-					space = sp
+				spaceKey := storageConfigFingerprint(cfg) + "|" + explorerSpaceMountPrefix(resolved, dirInfo)
+				if !forceRefresh {
+					if cached, hit := s.getCachedExplorerSpace(spaceKey); hit {
+						space = cached
+					}
+				}
+				if space == nil {
+					if sp, spErr := sv.GetSpaceInfo(ctx, resolved); spErr == nil && sp != nil && sp.TotalSpace > 0 {
+						space = sp
+						s.setCachedExplorerSpace(spaceKey, *sp)
+					}
 				}
 			}
 		}
