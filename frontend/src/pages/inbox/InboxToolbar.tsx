@@ -1,14 +1,17 @@
-import { X } from 'lucide-react';
 import { Button, Chip, FilterBar, SearchInput, Segmented } from '../../components/ui';
-import type { InboxTab, QueueStatusFilter, RouteFilter } from './types';
+import type { InboxTab, QueueStatusFilter, RouteFilter, TypeFilter } from './types';
 
 export interface InboxToolbarProps {
   activeTab: InboxTab;
-  onTabChange: (tab: InboxTab) => void;
-  browseCount: number;
-  pendingCount: number;
+  onTabChange?: (tab: InboxTab) => void;
+  browseCount?: number;
+  pendingCount?: number;
   routeFilter: RouteFilter;
+  routeCounts?: Record<RouteFilter, number>;
+  onRouteFilterChange?: (route: RouteFilter) => void;
   onClearRouteFilter: () => void;
+  typeFilter?: TypeFilter;
+  onTypeFilterChange?: (type: TypeFilter) => void;
   showDismissed: boolean;
   onShowDismissedChange: (show: boolean) => void;
   dismissedCount: number;
@@ -21,13 +24,6 @@ export interface InboxToolbarProps {
   onQueryChange: (value: string) => void;
 }
 
-const ROUTE_LABEL: Record<RouteFilter, string> = {
-  all: '全部来源',
-  mixed: '混合收件箱',
-  jav: '日区收件箱',
-  cn: '国产收件箱',
-};
-
 const QUEUE_STATUS_OPTIONS: readonly { value: QueueStatusFilter; label: string }[] = [
   { value: 'pending', label: '待确认' },
   { value: 'approved', label: '已批准' },
@@ -35,14 +31,15 @@ const QUEUE_STATUS_OPTIONS: readonly { value: QueueStatusFilter; label: string }
   { value: 'all', label: '全部' },
 ];
 
-/** 列表面板顶部工具条：视图切换（收件箱 / 待确认队列）、搜索、状态筛选 */
+/** 列表面板顶部工具条：收件箱按路由分流 + 已忽略 + 搜索 */
 export function InboxToolbar({
   activeTab,
-  onTabChange,
-  browseCount,
-  pendingCount,
   routeFilter,
+  routeCounts,
+  onRouteFilterChange,
   onClearRouteFilter,
+  typeFilter = 'all',
+  onTypeFilterChange,
   showDismissed,
   onShowDismissedChange,
   dismissedCount,
@@ -59,52 +56,69 @@ export function InboxToolbar({
       border="bottom"
       ariaLabel="待整理列表工具条"
       filters={
-        <>
-          <Segmented<InboxTab>
-            ariaLabel="视图切换"
-            value={activeTab}
-            onChange={onTabChange}
-            options={[
-              { value: 'browse', label: `收件箱 ${browseCount}` },
-              { value: 'queue', label: `待确认 ${pendingCount}` },
-            ]}
-          />
-          {activeTab === 'browse' ? (
-            <>
-              {routeFilter !== 'all' ? (
-                <Chip
-                  active
-                  className="u-inline-flex u-items-center u-gap-1"
-                  onClick={onClearRouteFilter}
-                  title="点击取消来源筛选"
-                >
-                  {ROUTE_LABEL[routeFilter]} <X size={11} aria-hidden="true" />
-                </Chip>
-              ) : null}
-              <Chip active={showDismissed} onClick={() => onShowDismissedChange(!showDismissed)}>
-                已忽略{dismissedCount > 0 ? ` ${dismissedCount}` : ''}
-              </Chip>
-            </>
-          ) : (
-            <>
+        activeTab === 'browse' ? (
+          <>
+            <Segmented<RouteFilter>
+              ariaLabel="按收件箱分区筛选"
+              value={routeFilter}
+              onChange={(next) => {
+                if (onRouteFilterChange) onRouteFilterChange(next);
+                else if (next === 'all') onClearRouteFilter();
+              }}
+              options={[
+                {
+                  value: 'all',
+                  label: routeCounts ? `全部 ${routeCounts.all}` : '全部',
+                },
+                {
+                  value: 'mixed',
+                  label: routeCounts ? `混合 ${routeCounts.mixed}` : '混合',
+                },
+                {
+                  value: 'jav',
+                  label: routeCounts ? `日区 ${routeCounts.jav}` : '日区',
+                },
+                {
+                  value: 'cn',
+                  label: routeCounts ? `国产 ${routeCounts.cn}` : '国产',
+                },
+              ]}
+            />
+            {onTypeFilterChange ? (
               <select
                 className="input is-sm u-ctl-sm"
-                value={queueStatus}
-                aria-label="按队列状态筛选"
-                onChange={(e) => onQueueStatusChange(e.target.value as QueueStatusFilter)}
+                value={typeFilter}
+                aria-label="按媒体类型筛选"
+                onChange={(e) => onTypeFilterChange(e.target.value as TypeFilter)}
               >
-                {QUEUE_STATUS_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
+                <option value="all">全部类型</option>
+                <option value="jav">日区 JAV</option>
+                <option value="cn">国产</option>
               </select>
-              <Button size="sm" loading={queueScanning} disabled={engineRunning} onClick={onScanAll}>
-                扫描全部
-              </Button>
-            </>
-          )}
-        </>
+            ) : null}
+            <Chip active={showDismissed} onClick={() => onShowDismissedChange(!showDismissed)}>
+              已忽略{dismissedCount > 0 ? ` ${dismissedCount}` : ''}
+            </Chip>
+          </>
+        ) : (
+          <>
+            <select
+              className="input is-sm u-ctl-sm"
+              value={queueStatus}
+              aria-label="按队列状态筛选"
+              onChange={(e) => onQueueStatusChange(e.target.value as QueueStatusFilter)}
+            >
+              {QUEUE_STATUS_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+            <Button size="sm" loading={queueScanning} disabled={engineRunning} onClick={onScanAll}>
+              扫描全部
+            </Button>
+          </>
+        )
       }
     >
       <SearchInput

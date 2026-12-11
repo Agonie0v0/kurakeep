@@ -1,0 +1,1050 @@
+/* ==================== stitch-ingest.css ====================
+   Stitch Liquid Studio 样式层：概览 Bento、离线任务工作台、收件箱与待确认双栏审核台
+   全部配色引用 themes.css / tokens.css 的 OKLCH 语义令牌，原生适配 5 套主题预设与紧凑密度。
+   约束：内容区实底、无嵌套阴影重卡、纯色平滑边框、字号 >= 0.75rem (12px)。 */
+
+/* ---- 通用语义胶囊与状态点 ---- */
+.stitch-view {
+  display: grid;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+
+:root[data-density="compact"] .stitch-view {
+  gap: var(--sp-3);
+}
+
+.stitch-card {
+  background: var(--content-bg);
+  border: 1px solid var(--content-border);
+  border-radius: var(--r-panel);
+  box-shadow: var(--content-shadow);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.stitch-card-pad {
+  padding: var(--sp-4) var(--sp-5);
+}
+
+:root[data-density="compact"] .stitch-card-pad {
+  padding: var(--sp-3) var(--sp-4);
+}
+
+.stitch-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--sp-3);
+}
+
+.stitch-card-head-lined {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  padding: var(--sp-3) var(--sp-5);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.stitch-card-title {
+  margin: 0;
+  font-size: var(--fs-section);
+  font-weight: 700;
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.stitch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.125rem 0.5625rem;
+  min-height: 1.375rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: var(--surface-3);
+  color: var(--ink-2);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.stitch-pill.is-ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.stitch-pill.is-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.stitch-pill.is-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.stitch-pill.is-brand {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.stitch-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--accent);
+  padding: 0.25rem 0.375rem;
+  border-radius: var(--r-ctl);
+  transition: background 140ms var(--ease);
+}
+
+.stitch-link-btn:hover {
+  background: var(--accent-soft);
+}
+
+/* ==================== Screen 1: 概览控制台 Bento ==================== */
+.stitch-engine-bar {
+  padding: 0.6875rem var(--sp-5);
+}
+
+.stitch-engine-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3) var(--sp-4);
+  flex-wrap: wrap;
+}
+
+.stitch-engine-left {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.stitch-engine-divider {
+  width: 1px;
+  height: 0.875rem;
+  background: var(--line);
+  flex-shrink: 0;
+}
+
+.stitch-engine-meta {
+  font-size: 0.8125rem;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.stitch-engine-progress {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: 1 1 10rem;
+  max-width: 15rem;
+  min-width: 8rem;
+}
+
+.stitch-engine-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-shrink: 0;
+}
+
+.stitch-engine-err {
+  margin-top: var(--sp-2);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--line-soft);
+}
+
+/* 4-Card Clickable KPI Strip */
+.stitch-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+
+:root[data-density="compact"] .stitch-kpi-grid {
+  gap: var(--sp-3);
+}
+
+.stitch-kpi-card {
+  width: 100%;
+  text-align: left;
+  padding: var(--sp-4) var(--sp-5);
+  background: var(--content-bg);
+  border: 1px solid var(--content-border);
+  border-radius: var(--r-panel);
+  box-shadow: var(--content-shadow);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-width: 0;
+  transition: transform 150ms var(--ease), border-color 150ms var(--ease), background 150ms var(--ease);
+}
+
+.stitch-kpi-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent-line);
+}
+
+.stitch-kpi-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.stitch-kpi-val {
+  font-size: 1.875rem;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.stitch-kpi-val.is-warn {
+  color: var(--warn);
+}
+
+.stitch-kpi-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  font-size: 0.75rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+.stitch-kpi-foot > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 60% : 40% Bento 主区 */
+.stitch-bento-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--sp-4);
+  align-items: start;
+}
+
+.stitch-col-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+
+/* 6 列 2:3 海报墙 */
+.stitch-poster-strip-6 {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--sp-3);
+}
+
+.stitch-poster-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  text-align: left;
+  min-width: 0;
+  color: inherit;
+}
+
+.stitch-poster-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  border-radius: var(--r-ctl);
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  transition: transform 150ms var(--ease), border-color 150ms var(--ease);
+}
+
+.stitch-poster-frame .art {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: 2 / 3;
+  padding: 0.5rem;
+}
+
+.stitch-poster-card:hover .stitch-poster-frame,
+.stitch-poster-card:focus-visible .stitch-poster-frame {
+  transform: translateY(-2px);
+  border-color: var(--accent-line);
+}
+
+.stitch-poster-hover {
+  position: absolute;
+  right: 0.4375rem;
+  bottom: 0.4375rem;
+  z-index: 2;
+  padding: 0.125rem 0.4375rem;
+  border-radius: 0.3125rem;
+  background: oklch(0.14 0.03 255 / 0.84);
+  color: #ffffff;
+  font-size: 0.75rem;
+  font-weight: 600;
+  opacity: 0;
+  transition: opacity 140ms var(--ease);
+}
+
+.stitch-poster-card:hover .stitch-poster-hover,
+.stitch-poster-card:focus-visible .stitch-poster-hover {
+  opacity: 1;
+}
+
+.stitch-poster-title {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stitch-poster-sub {
+  font-size: 0.75rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 14 日平滑 SVG 趋势图 + 空间账本 */
+.stitch-trend-wrap {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.stitch-trend-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+  color: var(--muted);
+  min-height: 1.25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.stitch-trend-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.stitch-svg-axis {
+  fill: var(--muted);
+  font-size: 0.75rem;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.stitch-ledger-section {
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--line-soft);
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.stitch-ledger-bar {
+  display: flex;
+  width: 100%;
+  height: 0.625rem;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-3);
+  gap: 2px;
+}
+
+.stitch-ledger-seg {
+  height: 100%;
+  min-width: 4px;
+  border-radius: 2px;
+}
+
+.stitch-ledger-seg.is-jav-4k,
+.stitch-ledger-dot.is-jav-4k {
+  background: var(--accent);
+}
+
+.stitch-ledger-seg.is-jav-hd,
+.stitch-ledger-dot.is-jav-hd {
+  background: var(--jav);
+}
+
+.stitch-ledger-seg.is-cn-4k,
+.stitch-ledger-dot.is-cn-4k {
+  background: var(--cn);
+}
+
+.stitch-ledger-seg.is-cn-hd,
+.stitch-ledger-dot.is-cn-hd {
+  background: var(--ok);
+}
+
+.stitch-ledger-legend {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2) var(--sp-5);
+}
+
+.stitch-ledger-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  font-size: 0.75rem;
+  min-width: 0;
+}
+
+.stitch-ledger-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4375rem;
+  min-width: 0;
+}
+
+.stitch-ledger-dot {
+  width: 0.5625rem;
+  height: 0.5625rem;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.stitch-ledger-stat {
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 右列：只读离线监控 / 待确认快处 / 服务连通 2x2 */
+.stitch-monitor-list {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.stitch-monitor-item {
+  width: 100%;
+  text-align: left;
+  display: grid;
+  gap: 0.375rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  transition: border-color 140ms var(--ease), background 140ms var(--ease);
+}
+
+.stitch-monitor-item:hover {
+  border-color: var(--accent-line);
+  background: var(--surface-solid);
+}
+
+.stitch-monitor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  font-size: 0.75rem;
+  min-width: 0;
+}
+
+.stitch-monitor-name {
+  font-weight: 650;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.stitch-monitor-bar-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.stitch-monitor-pct {
+  width: 2.75rem;
+  text-align: right;
+  font-size: 0.75rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.stitch-review-quick-list {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.stitch-review-quick-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  min-width: 0;
+  transition: border-color 140ms var(--ease);
+}
+
+.stitch-review-quick-row:hover {
+  border-color: var(--accent-line);
+}
+
+.stitch-review-quick-main {
+  display: grid;
+  gap: 0.1875rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.stitch-svc-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.stitch-svc-tile {
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.stitch-svc-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4375rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stitch-svc-val {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==================== Screen 3: 离线任务工作台 ==================== */
+.stitch-offline-composer {
+  display: grid;
+  gap: var(--sp-3);
+  padding: var(--sp-1);
+  border-radius: var(--r-ctl);
+  border: 1.5px dashed transparent;
+  transition: border-color 140ms var(--ease), background 140ms var(--ease);
+}
+
+.stitch-offline-composer.is-dragover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.stitch-offline-textarea {
+  width: 100%;
+  min-height: 6rem;
+  padding: 0.6875rem 0.875rem;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  resize: vertical;
+  transition: border-color 140ms var(--ease), background 140ms var(--ease), box-shadow 140ms var(--ease);
+}
+
+.stitch-offline-textarea:focus {
+  outline: none;
+  background: var(--surface-solid);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.stitch-offline-dropbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  padding: 0.5625rem 0.875rem;
+  border-radius: var(--r-ctl);
+  border: 1.5px dashed var(--line-strong);
+  background: var(--surface-2);
+  font-size: 0.75rem;
+  color: var(--ink-2);
+  transition: border-color 140ms var(--ease), background 140ms var(--ease);
+}
+
+.stitch-offline-composer.is-dragover .stitch-offline-dropbar {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.stitch-offline-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--line-soft);
+}
+
+.stitch-offline-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.stitch-auto-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink-2);
+  cursor: pointer;
+  padding-inline-start: var(--sp-1);
+}
+
+.stitch-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.stitch-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  text-align: left;
+}
+
+.stitch-table th {
+  padding: 0.6875rem 1rem;
+  font-size: 0.75rem;
+  font-weight: 650;
+  color: var(--muted);
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line-soft);
+  white-space: nowrap;
+}
+
+.stitch-table td {
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--line-soft);
+  vertical-align: middle;
+}
+
+:root[data-density="compact"] .stitch-table td {
+  padding-block: 0.5625rem;
+}
+
+.stitch-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.stitch-table tbody tr:hover {
+  background: var(--row-hover);
+}
+
+.stitch-offline-progress-cell {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 9rem;
+}
+
+.stitch-offline-progress-cell .kk-progress {
+  flex: 1 1 auto;
+}
+
+/* ==================== Screen 4: 待确认 38% : 62% 主从工作台 ==================== */
+.stitch-review-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.stitch-review-topbar-left,
+.stitch-review-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.stitch-split-review {
+  display: grid;
+  grid-template-columns: minmax(290px, 38%) minmax(0, 62%);
+  gap: var(--sp-4);
+  align-items: start;
+}
+
+.stitch-review-queue-col {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.stitch-review-queue-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--r-ctl);
+  background: var(--content-bg);
+  border: 1px solid var(--content-border);
+}
+
+.stitch-review-card {
+  width: 100%;
+  text-align: left;
+  padding: 0.875rem;
+  border-radius: var(--r-panel);
+  border: 1px solid var(--content-border);
+  background: var(--content-bg);
+  box-shadow: var(--content-shadow);
+  display: grid;
+  gap: 0.5rem;
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color 140ms var(--ease), background 140ms var(--ease);
+}
+
+.stitch-review-card:hover {
+  border-color: var(--line-strong);
+}
+
+.stitch-review-card.is-selected {
+  border: 1.5px solid var(--accent);
+  background: var(--accent-soft);
+}
+
+.stitch-review-card.is-dim {
+  opacity: 0.65;
+}
+
+.stitch-review-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.stitch-review-card-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.stitch-review-card-title {
+  font-size: 0.875rem;
+  font-weight: 650;
+  color: var(--ink);
+  word-break: break-all;
+  line-height: 1.35;
+}
+
+.stitch-review-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  font-size: 0.75rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.stitch-review-route-dot {
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--muted);
+}
+
+.stitch-review-route-dot.is-jav {
+  background: var(--accent);
+}
+
+.stitch-review-route-dot.is-cn {
+  background: var(--cn);
+}
+
+.stitch-review-detail {
+  background: var(--content-bg);
+  border: 1px solid var(--content-border);
+  border-radius: var(--r-panel);
+  box-shadow: var(--content-shadow);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.stitch-review-detail.is-sticky {
+  position: sticky;
+  top: 4.5rem;
+  max-height: calc(100dvh - 5.5rem);
+  display: flex;
+  flex-direction: column;
+}
+
+.stitch-review-detail-body {
+  padding: var(--sp-5);
+  display: grid;
+  gap: var(--sp-4);
+  overflow-y: auto;
+  flex: 1 1 auto;
+}
+
+.stitch-review-detail-foot {
+  padding: var(--sp-3) var(--sp-5);
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+/* MetaTube 预览卡 */
+.stitch-metatube-card {
+  display: flex;
+  gap: var(--sp-4);
+  padding: var(--sp-4);
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  min-width: 0;
+}
+
+.stitch-metatube-poster {
+  width: 5.75rem;
+  aspect-ratio: 2 / 3;
+  border-radius: var(--r-ctl);
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  background: var(--surface-3);
+  flex-shrink: 0;
+}
+
+.stitch-metatube-poster .art,
+.stitch-metatube-poster .art-banner {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: 2 / 3;
+  max-height: none;
+  border-radius: 0;
+  padding: 0.4375rem;
+}
+
+.stitch-metatube-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+
+.stitch-metatube-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--line-soft);
+  font-size: 0.75rem;
+}
+
+/* 3 列覆盖表单 + 后缀标记 */
+.stitch-review-form-3 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: var(--sp-3);
+  align-items: end;
+}
+
+.stitch-suffix-group {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: 2.125rem;
+}
+
+.stitch-suffix-chip {
+  flex: 1 1 0;
+  height: 100%;
+  padding: 0 0.5rem;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--line);
+  background: var(--surface-solid);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: border-color 140ms var(--ease), background 140ms var(--ease), color 140ms var(--ease);
+}
+
+.stitch-suffix-chip:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.stitch-suffix-chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+/* Before / After 移动路径对比 */
+.stitch-diff-box {
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.stitch-diff-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+}
+
+.stitch-diff-tag {
+  flex-shrink: 0;
+  padding: 0.0625rem 0.4375rem;
+  border-radius: 0.3125rem;
+  font-family: var(--sans);
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+
+.stitch-diff-tag.is-old {
+  background: var(--surface-3);
+  color: var(--ink-2);
+}
+
+.stitch-diff-tag.is-new {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.stitch-diff-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.stitch-diff-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--line-soft);
+  font-size: 0.75rem;
+  font-weight: 550;
+}
+
+/* ---- 响应式降级 ---- */
+@media (max-width: 1200px) {
+  .stitch-bento-grid,
+  .stitch-split-review {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .stitch-poster-strip-6 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .stitch-review-detail.is-sticky {
+    position: static;
+    max-height: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .stitch-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stitch-review-form-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .stitch-poster-strip-6 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stitch-ledger-legend,
+  .stitch-svc-grid,
+  .stitch-metatube-meta-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .stitch-metatube-card {
+    flex-direction: column;
+  }
+}
