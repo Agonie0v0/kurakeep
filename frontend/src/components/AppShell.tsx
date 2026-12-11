@@ -11,13 +11,18 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  Film,
+  HardDrive,
   HeartPulse,
   LogOut,
   Palette,
   Plus,
   Search,
   Settings,
+  Shield,
   ShieldCheck,
+  Sparkles,
+  Tv,
 } from 'lucide-react';
 import { useDiagnostics } from '../lib/diagnostics';
 import { formatDisplayVersion, phaseLabel } from '../lib/format';
@@ -184,57 +189,98 @@ export function AppShell({
         ? '同步中'
         : `${status.scheduler_enabled ? '定时' : '手动'} · ${status.dry_run ? '试运行' : '正式'}`;
 
-  const diagCells = useMemo(() => {
-    if (!hasChecked || !diagnostics) return null;
-    const storageOk = diagnostics.storage.ok;
-    const storageVal = storageOk
-      ? diagnostics.storage.latency_ms > 0
-        ? `正常 ${diagnostics.storage.latency_ms}ms`
-        : '正常'
-      : '异常';
+  type DiagTileTone = 'ok' | 'warn' | 'danger' | 'off';
 
-    let scrapeTone: 'ok' | 'warn' | 'danger' | 'neutral' = 'ok';
-    let scrapeVal = '正常';
-    if (status && !status.metatube_enabled) {
-      scrapeTone = 'neutral';
-      scrapeVal = '未启用';
-    } else if (!diagnostics.metatube_service.ok) {
-      scrapeTone = 'danger';
-      scrapeVal = '离线';
-    } else if (!diagnostics.metatube_scrape.ok) {
-      scrapeTone = 'warn';
-      scrapeVal = '外网异常';
+  const storageLatencyMs =
+    hasChecked && diagnostics?.storage.ok && diagnostics.storage.latency_ms > 0
+      ? diagnostics.storage.latency_ms
+      : 0;
+
+  const diagTiles = useMemo(() => {
+    const items: Array<{
+      key: string;
+      label: string;
+      tone: DiagTileTone;
+      hint: string;
+    }> = [];
+
+    if (!hasChecked || !diagnostics) {
+      items.push(
+        {
+          key: 'storage',
+          label: '存储',
+          tone: status && !status.configured ? 'warn' : 'off',
+          hint: status && !status.configured ? '尚未配置存储 · 点击查看' : '存储状态 · 点击体检',
+        },
+        {
+          key: 'scrape',
+          label: '刮削',
+          tone: 'off',
+          hint: '刮削状态 · 点击体检',
+        },
+        {
+          key: 'emby',
+          label: 'Emby',
+          tone: 'off',
+          hint: 'Emby 状态 · 点击体检',
+        },
+        {
+          key: 'ffmpeg',
+          label: '抽帧',
+          tone: 'off',
+          hint: 'FFmpeg 状态 · 点击体检',
+        },
+      );
+      return items;
     }
 
-    let embyTone: 'ok' | 'warn' | 'danger' | 'neutral' = 'neutral';
-    let embyVal = '未启用';
+    const storageOk = diagnostics.storage.ok;
+    const storageHint = storageOk
+      ? `存储：正常${diagnostics.storage.latency_ms > 0 ? ` (${diagnostics.storage.latency_ms}ms)` : ''}`
+      : `存储：${diagnostics.storage.message || '连接异常'}`;
+
+    let scrapeTone: DiagTileTone = 'ok';
+    let scrapeHint = '刮削：MetaTube 正常';
+    if (status && !status.metatube_enabled) {
+      scrapeTone = 'off';
+      scrapeHint = '刮削：未启用';
+    } else if (!diagnostics.metatube_service.ok) {
+      scrapeTone = 'danger';
+      scrapeHint = `刮削：${diagnostics.metatube_service.message || '服务离线'}`;
+    } else if (!diagnostics.metatube_scrape.ok) {
+      scrapeTone = 'warn';
+      scrapeHint = `刮削：${diagnostics.metatube_scrape.message || '外网实测异常'}`;
+    } else if (diagnostics.metatube_service.providers_count > 0) {
+      scrapeHint = `刮削：正常 (${diagnostics.metatube_service.providers_count} 源)`;
+    }
+
+    let embyTone: DiagTileTone = 'off';
+    let embyHint = 'Emby：未启用';
     if (diagnostics.emby?.enabled) {
       if (!diagnostics.emby.configured) {
         embyTone = 'warn';
-        embyVal = '待配置';
+        embyHint = 'Emby：待配置';
       } else if (diagnostics.emby.ok) {
         embyTone = 'ok';
-        embyVal = '在线';
+        embyHint = diagnostics.emby.message ? `Emby：${diagnostics.emby.message}` : 'Emby：在线';
       } else {
         embyTone = 'danger';
-        embyVal = '异常';
+        embyHint = `Emby：${diagnostics.emby.message || '连接异常'}`;
       }
     }
 
-    const ffmpegTone: 'ok' | 'danger' = diagnostics.ffmpeg.ok ? 'ok' : 'danger';
-    const ffmpegVal = diagnostics.ffmpeg.ok ? '可用' : '缺失';
+    const ffmpegTone: DiagTileTone = diagnostics.ffmpeg.ok ? 'ok' : 'danger';
+    const ffmpegHint = diagnostics.ffmpeg.ok
+      ? '抽帧：FFmpeg 可用'
+      : `抽帧：${diagnostics.ffmpeg.message || 'FFmpeg 缺失'}`;
 
-    return [
-      {
-        key: 'storage',
-        label: '存储',
-        val: storageVal,
-        tone: (storageOk ? 'ok' : 'danger') as 'ok' | 'warn' | 'danger' | 'neutral',
-      },
-      { key: 'scrape', label: '刮削', val: scrapeVal, tone: scrapeTone },
-      { key: 'emby', label: 'Emby', val: embyVal, tone: embyTone },
-      { key: 'ffmpeg', label: 'FFmpeg', val: ffmpegVal, tone: ffmpegTone },
-    ];
+    items.push(
+      { key: 'storage', label: '存储', tone: storageOk ? 'ok' : 'danger', hint: storageHint },
+      { key: 'scrape', label: '刮削', tone: scrapeTone, hint: scrapeHint },
+      { key: 'emby', label: 'Emby', tone: embyTone, hint: embyHint },
+      { key: 'ffmpeg', label: '抽帧', tone: ffmpegTone, hint: ffmpegHint },
+    );
+    return items;
   }, [diagnostics, hasChecked, status]);
 
   const hasUpdate = Boolean(updateCheck?.update_available);
@@ -385,7 +431,14 @@ export function AppShell({
                   }`}
                   aria-hidden="true"
                 />
-                <span className="trunc">{stateLabel}</span>
+                {storageLatencyMs > 0 && status?.configured && !isRunning && !hasOpsError ? (
+                  <>
+                    <span className="trunc">{storageName}</span>
+                    <span className="rail-telemetry-ms tnum">{storageLatencyMs}ms</span>
+                  </>
+                ) : (
+                  <span className="trunc">{stateLabel}</span>
+                )}
               </span>
               <span className="rail-telemetry-meta">
                 <span className="rail-telemetry-link">
@@ -399,34 +452,35 @@ export function AppShell({
               </span>
             </span>
 
-            {diagCells ? (
-              <span className="rail-telemetry-diag-grid">
-                {diagCells.map((cell) => (
+            <span className="rail-icon-dock">
+              {diagTiles.map((tile) => {
+                const Icon =
+                  tile.key === 'storage'
+                    ? HardDrive
+                    : tile.key === 'scrape'
+                      ? Sparkles
+                      : tile.key === 'emby'
+                        ? Tv
+                        : Film;
+                return (
                   <span
-                    className="rail-diag-item"
-                    key={cell.key}
-                    title={`${cell.label}：${cell.val}`}
+                    className="rail-icon-tile"
+                    key={tile.key}
+                    title={tile.hint}
                   >
-                    <span
-                      className={`rail-diag-dot${cell.tone !== 'neutral' ? ` is-${cell.tone}` : ''}`}
-                      aria-hidden="true"
-                    />
-                    <span className="rail-diag-name">{cell.label}</span>
-                    <span
-                      className={`rail-diag-val trunc${cell.tone === 'danger' ? ' is-danger' : cell.tone === 'warn' ? ' is-warn' : ''}`}
-                    >
-                      {cell.val}
+                    <span className={`rail-icon-badge is-${tile.tone}`} aria-hidden="true">
+                      <Icon size={15} strokeWidth={2} />
+                      {tile.tone === 'warn' || tile.tone === 'danger' ? (
+                        <span className={`rail-icon-alert is-${tile.tone}`} />
+                      ) : null}
                     </span>
+                    <span className="rail-icon-label">{tile.label}</span>
                   </span>
-                ))}
-              </span>
-            ) : (
-              <span className="rail-telemetry-sub">
-                尚未体检 · 点击查看链路状态
-              </span>
-            )}
+                );
+              })}
+            </span>
 
-            <span className="rail-telemetry-quota">
+            <span className="rail-telemetry-foot">
               <span className="rail-telemetry-row">
                 <span
                   className={`rail-telemetry-label${hasOpsError ? ' is-danger' : ''}`}
@@ -434,7 +488,13 @@ export function AppShell({
                 >
                   {statusMetaLine}
                 </span>
-                <span className="rail-telemetry-val tnum">配额 {opsText}</span>
+                <span
+                  className="rail-quota-inline tnum"
+                  title={`本轮风控操作配额：${opsText}`}
+                >
+                  <Shield size={12} aria-hidden="true" />
+                  <span>{opsText}</span>
+                </span>
               </span>
               <span
                 className="rail-slim-bar"
