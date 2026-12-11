@@ -1238,42 +1238,102 @@ button.kk-list-row { width: 100%; text-align: left; }
 .app-toast-close { width: 1.75rem; height: 1.75rem; border-radius: 0.5rem; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); flex: none; }
 .app-toast-close:hover { background: var(--subtle); color: var(--ink); }
 
-/* ==================== 9. 实心居中登录卡片 ==================== */
+/* ==================== 9. 氛围背景与磨砂居中登录卡片 ==================== */
 .login-page {
   position: relative;
   z-index: 10;
   min-height: 100dvh;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 4rem 1rem 2rem;
-  background: var(--body-bg);
+  padding: 3rem 1rem 2rem;
+  background: linear-gradient(155deg, var(--bg-a) 0%, var(--bg-b) 100%);
 }
-.login-topbar {
-  position: fixed;
-  top: 1rem;
-  right: 1.25rem;
-  z-index: 30;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
+.login-ambient {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+.login-ambient::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(64rem 44rem at 50% 42%, color-mix(in srgb, var(--surface-solid) 32%, transparent), transparent 72%),
+    radial-gradient(80rem 50rem at 50% 100%, color-mix(in srgb, var(--bg-b) 55%, transparent), transparent 70%);
+}
+.login-orb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(84px);
+  opacity: 0.92;
+  will-change: transform;
+}
+.login-orb-1 {
+  width: clamp(24rem, 44vw, 38rem);
+  height: clamp(24rem, 44vw, 38rem);
+  top: -10%;
+  left: -6%;
+  background: radial-gradient(
+    circle at 38% 38%,
+    color-mix(in srgb, var(--accent) 44%, transparent),
+    color-mix(in srgb, var(--accent) 12%, transparent) 58%,
+    transparent 76%
+  );
+}
+.login-orb-2 {
+  width: clamp(22rem, 40vw, 35rem);
+  height: clamp(22rem, 40vw, 35rem);
+  top: 8%;
+  right: -8%;
+  background: radial-gradient(
+    circle at 60% 40%,
+    color-mix(in srgb, var(--cn) 36%, transparent),
+    color-mix(in srgb, var(--ok) 14%, transparent) 55%,
+    transparent 76%
+  );
+}
+.login-orb-3 {
+  width: clamp(22rem, 42vw, 36rem);
+  height: clamp(22rem, 42vw, 36rem);
+  bottom: -14%;
+  left: 28%;
+  background: radial-gradient(
+    circle at 50% 50%,
+    color-mix(in srgb, var(--ok) 26%, transparent),
+    color-mix(in srgb, var(--jav) 14%, transparent) 58%,
+    transparent 76%
+  );
+}
+:root[data-theme="dark"] .login-ambient::after {
+  background:
+    radial-gradient(64rem 44rem at 50% 45%, color-mix(in srgb, var(--bg-a) 22%, transparent), transparent 72%),
+    radial-gradient(90rem 54rem at 50% 100%, rgba(7, 10, 18, 0.45), transparent 72%);
+}
+:root[data-theme="dark"] .login-orb {
+  opacity: 0.72;
 }
 .login-dialog {
+  position: relative;
+  z-index: 2;
   width: min(26.5rem, calc(100vw - 2rem));
   padding: 2rem 2rem 1.75rem;
   border-radius: 1.25rem;
   background: var(--surface-solid);
   border: 1px solid var(--content-border);
   box-shadow:
-    0 20px 50px -12px rgba(25, 27, 35, 0.1),
-    0 4px 14px -2px rgba(25, 27, 35, 0.05);
+    0 24px 60px -16px rgba(25, 27, 35, 0.14),
+    0 4px 16px -2px rgba(25, 27, 35, 0.06);
   color: var(--ink);
 }
 :root[data-theme="dark"] .login-dialog {
   box-shadow:
-    0 24px 60px -12px rgba(0, 0, 0, 0.55),
-    0 4px 16px rgba(0, 0, 0, 0.3);
+    0 28px 68px -14px rgba(0, 0, 0, 0.62),
+    0 6px 20px rgba(0, 0, 0, 0.34);
 }
 .login-header {
   margin-bottom: 1.5rem;
@@ -3066,7 +3126,6 @@ button.history-kpi-card:hover {
     max-width: min(var(--container-max), calc(100vw - 1.5rem));
     bottom: calc(4.625rem + env(safe-area-inset-bottom));
   }
-  .login-topbar { right: 1rem; }
   .kk-split-2, .bento-split-wide, .overview-ops-grid, .history-dock-grid { grid-template-columns: minmax(0, 1fr); }
   .bento-grid-3, .settings-bento-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

@@ -66,7 +66,7 @@ export function MediaCoverSection({
 
   return (
     <Block title="国产封面 · movie.nfo · 防假片">
-      <div>
+      <div className="switch-grid-2">
         <SwitchRow
           title="启用封面生成"
           desc="国产资源入库时自动生成 poster / fanart"

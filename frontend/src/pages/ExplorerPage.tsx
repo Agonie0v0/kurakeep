@@ -16,10 +16,13 @@ import {
   CloudOff,
   Copy,
   Download,
+  Film,
   Folder,
   FolderInput,
   FolderOpen,
   FolderPlus,
+  HardDrive,
+  Inbox,
   Info,
   Link2,
   Pencil,
@@ -115,6 +118,43 @@ const CONFLICT_POLICY_OPTIONS: ReadonlyArray<{
   { value: 'overwrite', label: '覆盖' },
   { value: 'skip', label: '跳过' },
 ];
+
+type ExplorerNavTone = 'jav' | 'cn';
+
+interface ExplorerRootDisplayMeta {
+  label: string;
+  group: 'top' | 'inbox' | 'library';
+  icon: 'drive' | 'inbox' | 'film';
+  tone?: ExplorerNavTone;
+}
+
+const ROOT_DISPLAY_META: Record<string, ExplorerRootDisplayMeta> = {
+  root: { label: '全部文件', group: 'top', icon: 'drive' },
+  mixed_inbox: { label: '混合', group: 'inbox', icon: 'inbox' },
+  jav_inbox: { label: '日区', group: 'inbox', icon: 'inbox', tone: 'jav' },
+  cn_inbox: { label: '国产', group: 'inbox', icon: 'inbox', tone: 'cn' },
+  jav_library: { label: '日区', group: 'library', icon: 'film', tone: 'jav' },
+  cn_library: { label: '国产', group: 'library', icon: 'film', tone: 'cn' },
+};
+
+function getRootDisplayMeta(r: ExplorerRootItem): ExplorerRootDisplayMeta {
+  const preset = ROOT_DISPLAY_META[r.key];
+  if (preset) return preset;
+  if (r.tag === 'inbox') return { label: r.label, group: 'inbox', icon: 'inbox' };
+  if (r.tag === 'library') return { label: r.label, group: 'library', icon: 'film' };
+  return { label: r.label, group: 'top', icon: 'drive' };
+}
+
+function renderRootIcon(kind: ExplorerRootDisplayMeta['icon']) {
+  switch (kind) {
+    case 'inbox':
+      return <Inbox size={15} aria-hidden="true" />;
+    case 'film':
+      return <Film size={15} aria-hidden="true" />;
+    default:
+      return <HardDrive size={15} aria-hidden="true" />;
+  }
+}
 
 const isJunk = (e: ExplorerEntry) => e.is_junk || e.kind === 'junk';
 
@@ -1086,6 +1126,42 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
     return Object.entries(detailData.hashes).filter(([, val]) => Boolean(val));
   }, [detailData?.hashes]);
 
+  const groupedRoots = useMemo(() => {
+    const top: ExplorerRootItem[] = [];
+    const inbox: ExplorerRootItem[] = [];
+    const library: ExplorerRootItem[] = [];
+    for (const r of roots?.items ?? []) {
+      const group = getRootDisplayMeta(r).group;
+      if (group === 'inbox') inbox.push(r);
+      else if (group === 'library') library.push(r);
+      else top.push(r);
+    }
+    return { top, inbox, library };
+  }, [roots?.items]);
+
+  const renderRootNavItem = (r: ExplorerRootItem) => {
+    const meta = getRootDisplayMeta(r);
+    return (
+      <button
+        key={r.key}
+        type="button"
+        className={`nav-item explorer-nav-item${activeKey === r.key ? ' active' : ''}${!r.configured ? ' is-unconfigured' : ''}`}
+        disabled={!r.configured}
+        title={r.configured ? r.ref : '未配置，请到设置 → 存储中填写'}
+        onClick={() => openRoot(r)}
+      >
+        <span className="nav-main">
+          {renderRootIcon(meta.icon)}
+          <span className="trunc">{meta.label}</span>
+          {meta.tone ? (
+            <span className={`explorer-nav-dot is-${meta.tone}`} aria-hidden="true" />
+          ) : null}
+        </span>
+        {!r.configured ? <span className="badge">未配置</span> : null}
+      </button>
+    );
+  };
+
   return (
     <div className="stack" data-testid="explorer-page">
       <PageHeader
@@ -1146,37 +1222,48 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
       />
 
       <div className="split-exp">
-        <section className="panel">
-          <div className="panel-body u-p-3 u-gap-1">
+        <section className="panel" aria-label="快捷目录">
+          <div className="panel-body explorer-nav">
             {rootsLoading ? (
-              [0, 1, 2, 3].map((i) => <Skeleton key={i} size="md" width="full" />)
+              <div className="explorer-nav-group">
+                {[0, 1, 2, 3].map((i) => (
+                  <Skeleton key={i} size="md" width="full" />
+                ))}
+              </div>
             ) : (
-              (roots?.items ?? []).map((r) => (
-                <button
-                  key={r.key}
-                  type="button"
-                  className={`nav-item${activeKey === r.key ? ' active' : ''}`}
-                  disabled={!r.configured}
-                  title={r.configured ? r.ref : '未配置，请到设置 → 存储中填写'}
-                  onClick={() => openRoot(r)}
-                >
-                  <span className="nav-main">
-                    <Folder size={15} aria-hidden="true" />
-                    <span className="trunc">{r.label}</span>
-                  </span>
-                  {!r.configured ? <span className="badge">未配置</span> : null}
-                </button>
-              ))
+              <>
+                {groupedRoots.top.length > 0 ? (
+                  <div className="explorer-nav-group">
+                    {groupedRoots.top.map(renderRootNavItem)}
+                  </div>
+                ) : null}
+
+                {groupedRoots.inbox.length > 0 ? (
+                  <div className="explorer-nav-group" role="group" aria-label="收件箱">
+                    <div className="explorer-nav-group-label">收件箱</div>
+                    {groupedRoots.inbox.map(renderRootNavItem)}
+                  </div>
+                ) : null}
+
+                {groupedRoots.library.length > 0 ? (
+                  <div className="explorer-nav-group" role="group" aria-label="媒体库">
+                    <div className="explorer-nav-group-label">媒体库</div>
+                    {groupedRoots.library.map(renderRootNavItem)}
+                  </div>
+                ) : null}
+              </>
             )}
             {!rootsLoading && roots && roots.items.some((r) => !r.configured) ? (
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost u-mt-2 u-self-start"
-                onClick={goSettings}
-              >
-                <SettingsIcon size={13} aria-hidden="true" />
-                补全目录设置
-              </button>
+              <div className="explorer-nav-foot">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost u-self-start"
+                  onClick={goSettings}
+                >
+                  <SettingsIcon size={13} aria-hidden="true" />
+                  补全目录设置
+                </button>
+              </div>
             ) : null}
           </div>
         </section>

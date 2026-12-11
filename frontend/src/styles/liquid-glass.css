@@ -1,8 +1,7 @@
-/* ==================== 5. liquid-glass.css：玻璃模糊材质层（仅限指定浮层、固定侧栏与黏性顶栏） ====================
-   职责边界：仅保留左侧栏（.rail）、黏性顶栏（.topbar）、移动 Dock（.dock）与悬浮弹层
-   （.pop / .cmdk / .more-sheet）的玻璃模糊材质、遮罩轻模糊与无障碍降级规则；
-   登录页（.login-page）、登录卡片（.login-dialog）与内容区面板、表格、列表、抽屉、模态框、表单控件一律保持实底，
-   禁止在此文件添加内容区或登录容器规则。
+/* ==================== 5. liquid-glass.css：玻璃模糊材质层（仅限指定浮层、固定侧栏、黏性顶栏与登录框） ====================
+   职责边界：仅保留左侧栏（.rail）、黏性顶栏（.topbar）、移动 Dock（.dock）、悬浮弹层
+   （.pop / .cmdk / .more-sheet）与登录磨砂卡片（.login-dialog）的玻璃模糊材质、遮罩轻模糊与无障碍降级规则；
+   内容区面板、表格、列表、抽屉、模态框与表单控件一律保持实底，禁止在此文件添加内容区容器规则。
    红线：绝不在 .app / .main / .workspace 上设置 transform 或 backdrop-filter。 */
 
 /* 仅对固定侧栏、黏性顶栏、移动 Dock 与悬浮弹层应用玻璃模糊材质 */
@@ -38,7 +37,30 @@
   border-top-color: var(--glass-border);
 }
 
-/* 模态/抽屉/登录遮罩背景：轻度模糊，不做二次厚玻璃 */
+/* 登录卡片：仅在支持 backdrop-filter 时启用清澈磨砂玻璃质感（@supports not / reduced-transparency 自动回退实底） */
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .login-dialog {
+    background: color-mix(in srgb, var(--surface-solid) 76%, transparent);
+    backdrop-filter: blur(28px) saturate(1.65);
+    -webkit-backdrop-filter: blur(28px) saturate(1.65);
+    border-color: color-mix(in srgb, var(--surface-solid) 75%, var(--content-border));
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.72),
+      0 24px 60px -16px rgba(25, 27, 35, 0.14),
+      0 4px 16px -2px rgba(25, 27, 35, 0.06);
+  }
+
+  :root[data-theme="dark"] .login-dialog {
+    background: color-mix(in srgb, var(--surface-solid) 72%, transparent);
+    border-color: color-mix(in srgb, rgba(255, 255, 255, 0.14) 55%, var(--content-border));
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.09),
+      0 28px 68px -14px rgba(0, 0, 0, 0.62),
+      0 6px 20px rgba(0, 0, 0, 0.34);
+  }
+}
+
+/* 模态/抽屉遮罩背景：轻度模糊，不做二次厚玻璃 */
 :is(.modal-backdrop, .kk-drawer-backdrop, .overlay, .more-sheet-overlay) {
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
@@ -68,6 +90,7 @@
   }
 
   :is(
+      .login-dialog,
       .rail,
       .topbar,
       .dock,
@@ -81,5 +104,10 @@
     ) {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
+  }
+
+  .login-dialog {
+    background: var(--surface-solid);
+    border-color: var(--content-border);
   }
 }

@@ -3,11 +3,8 @@ import {
   ArrowUpCircle,
   Check,
   CircleAlert,
-  Clock,
   Copy,
   ExternalLink,
-  GitBranch,
-  GitCommitHorizontal,
   Layers,
   Package,
   RefreshCw,
@@ -24,7 +21,6 @@ import type {
 } from '../types/api';
 import { useToast } from './Toast';
 import { Badge, Button, InlineRow, ProgressBar } from './ui';
-import { Block, Divider } from '../pages/settings/fields';
 
 export interface UpdateSettingsProps {
   versionInfo: SystemVersionInfo | null;
@@ -362,7 +358,9 @@ export function UpdateSettings({
               <Package size={14} className="muted" aria-hidden="true" />
             </div>
             <div className="kv-v mono t-item">{formatDisplayVersion(cur?.version)}</div>
-            <div className="t-meta mono">{cur?.short_commit || 'local'}</div>
+            <div className="t-meta mono">
+              {cur?.short_commit || 'local'} · {formatTimestamp(cur?.build_time)}
+            </div>
           </div>
 
           <div className="kv">
@@ -396,17 +394,7 @@ export function UpdateSettings({
 
           <div className="kv">
             <div className="opt-row">
-              <span className="t-label">构建时间</span>
-              <Clock size={14} className="muted" aria-hidden="true" />
-            </div>
-            <div className="kv-v tnum t-item">
-              {formatTimestamp(cur?.build_time)}
-            </div>
-          </div>
-
-          <div className="kv">
-            <div className="opt-row">
-              <span className="t-label">当前镜像</span>
+              <span className="t-label">镜像与仓库</span>
               <Layers size={14} className="muted" aria-hidden="true" />
             </div>
             <div
@@ -415,14 +403,7 @@ export function UpdateSettings({
             >
               {currentImage || '—'}
             </div>
-          </div>
-
-          <div className="kv">
-            <div className="opt-row">
-              <span className="t-label">GitHub 仓库</span>
-              <GitBranch size={14} className="muted" aria-hidden="true" />
-            </div>
-            <div className="kv-v">
+            <div className="t-meta">
               <a
                 className="text-button kk-mono u-max-w-full u-min-w-0"
                 href={repoHref}
@@ -432,7 +413,7 @@ export function UpdateSettings({
                 <span className="kk-truncate">
                   {cur?.repo || 'Agonie0v0/kurakeep'}
                 </span>
-                <ExternalLink size={13} aria-hidden="true" />
+                <ExternalLink size={12} aria-hidden="true" />
               </a>
             </div>
           </div>
@@ -607,75 +588,6 @@ export function UpdateSettings({
         </div>
       ) : null}
 
-      <Divider />
-
-      <Block
-        title="最近提交"
-        actions={
-          releaseHref ? (
-            <a
-              className="text-button"
-              href={releaseHref}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              GitHub
-              <ExternalLink size={13} aria-hidden="true" />
-            </a>
-          ) : undefined
-        }
-      >
-        {updateCheck?.commits && updateCheck.commits.length > 0 ? (
-          <ul className="list update-commit-list">
-            {updateCheck.commits.map((c) => {
-              const commitHref = safeExternalHref(c.url);
-              return (
-                <li key={c.sha} className="update-commit-row">
-                  <InlineRow gap="2" className="u-flex-wrap-item">
-                    <GitCommitHorizontal
-                      size={15}
-                      className="muted"
-                      aria-hidden="true"
-                    />
-                    {commitHref ? (
-                      <a
-                        href={commitHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="u-ink u-fw-medium u-break-word u-no-underline"
-                      >
-                        {c.message}
-                      </a>
-                    ) : (
-                      <span className="u-fw-medium u-break-word">
-                        {c.message}
-                      </span>
-                    )}
-                  </InlineRow>
-                  <InlineRow gap="2" className="u-shrink-0">
-                    {c.date ? (
-                      <span className="t-meta tabular-nums">
-                        {formatShortTime(c.date)}
-                      </span>
-                    ) : null}
-                    <Badge variant="neutral" className="kk-mono">
-                      {c.short_sha}
-                    </Badge>
-                  </InlineRow>
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <span className="t-meta">
-            {checking
-              ? '正在拉取提交记录…'
-              : updateCheck?.latest_message
-                ? `最新提交：${updateCheck.latest_message}`
-                : '当前已是最新版本'}
-          </span>
-        )}
-      </Block>
     </div>
   );
 }
