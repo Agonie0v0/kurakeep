@@ -1,11 +1,10 @@
 import type { RefObject } from 'react';
 import { Inbox } from 'lucide-react';
 import { Badge, Button, EmptyState, Skeleton } from '../../components/ui';
-import { isTruthyFlag, normalizeReviewItem, routeHintLabel, formatBytes } from '../../lib/format';
+import { formatBytes, isTruthyFlag, normalizeReviewItem, routeHintLabel } from '../../lib/format';
 import type { ReviewItem } from '../../types/api';
 import { compactSuffixBadge } from './InboxPreviewPanel';
-import { TypeBadge } from './shared';
-import type { QueueStatusFilter } from './types';
+import { computeReviewConfidence, type QueueStatusFilter } from './types';
 
 export interface ReviewQueueListProps {
   loading: boolean;
@@ -34,27 +33,38 @@ export interface ReviewQueueListProps {
   onRestoreOne: (item: ReviewItem) => void;
 }
 
-const STATUS_TEXT: Record<string, { text: string; cls: string }> = {
-  pending: { text: '待确认', cls: 'b-warn' },
-  approved: { text: '已批准', cls: 'b-ok' },
-  dismissed: { text: '已忽略', cls: '' },
-};
-
 export function ReviewQueueList(props: ReviewQueueListProps) {
   const {
-    loading, scanning, items, selectableIds, queueStatus, query, typeFiltered,
-    activeId, selectedIds, allSelected, selectAllRef, reviewBusyMap, batchBusy, engineRunning,
-    onSelectReview, onSwitchToBrowse, onScanAll, onClearQuery, onToggleSelectAll,
-    onToggleSelect, onClearSelection, onLiveApproveOne, onDismissOne, onRestoreOne,
+    loading,
+    scanning,
+    items,
+    selectableIds,
+    queueStatus,
+    query,
+    typeFiltered,
+    activeId,
+    selectedIds,
+    allSelected,
+    selectAllRef,
+    reviewBusyMap,
+    batchBusy,
+    onSelectReview,
+    onSwitchToBrowse,
+    onScanAll,
+    onClearQuery,
+    onToggleSelectAll,
+    onToggleSelect,
+    onClearSelection,
+    onRestoreOne,
   } = props;
 
   if (loading && items.length === 0) {
     return (
-      <div className="list">
+      <div className="stitch-review-queue-col">
         {[0, 1, 2].map((idx) => (
-          <div key={idx} className="row">
-            <Skeleton size="row" width="55" />
-            <Skeleton size="chip" width="sm" />
+          <div key={idx} className="stitch-review-card">
+            <Skeleton size="row" width="80" />
+            <Skeleton size="sm" width="55" />
           </div>
         ))}
       </div>
@@ -63,7 +73,7 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
 
   if (items.length === 0) {
     return (
-      <div className="u-p-4">
+      <div className="stitch-card stitch-card-pad">
         <EmptyState
           compact
           icon={<Inbox size={20} />}
@@ -77,10 +87,10 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
           actions={
             <>
               <Button size="sm" variant="primary" onClick={onSwitchToBrowse}>
-                浏览收件箱
+                查看收件箱
               </Button>
-              <Button size="sm" loading={scanning} disabled={engineRunning} onClick={onScanAll}>
-                扫描全部
+              <Button size="sm" loading={scanning} onClick={onScanAll}>
+                重新扫描
               </Button>
               {query ? (
                 <Button size="sm" variant="ghost" onClick={onClearQuery}>
@@ -95,10 +105,10 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
   }
 
   return (
-    <div className="list">
+    <div className="stitch-review-queue-col">
       {selectableIds.length > 0 ? (
-        <div className="row u-py-2">
-          <label className="row-lead u-gap-2 u-pointer">
+        <div className="stitch-review-queue-toolbar">
+          <label className="u-flex u-items-center u-gap-2 u-pointer">
             <input
               ref={selectAllRef}
               type="checkbox"
@@ -112,7 +122,7 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
           </label>
           {selectedIds.size > 0 ? (
             <Button size="sm" variant="ghost" onClick={onClearSelection}>
-              清空选择 ({selectedIds.size})
+              清空已选 ({selectedIds.size})
             </Button>
           ) : null}
         </div>
@@ -126,103 +136,97 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
         const isDir = isTruthyFlag(item.is_dir);
         const suffix = compactSuffixBadge(item.jav_suffix);
         const size = norm.files.reduce((sum, f) => sum + (f.size ?? 0), 0);
-        const statusInfo = STATUS_TEXT[item.status] ?? STATUS_TEXT.dismissed!;
-        const sub = [
-          routeHintLabel(item.route_hint),
-          size > 0 ? formatBytes(size) : isDir ? '文件夹' : '',
-          item.reason || statusInfo.text,
-        ]
-          .filter(Boolean)
-          .join(' · ');
+        const conf = computeReviewConfidence(item);
+        const isSelected = item.id === activeId;
         const busy = Boolean(rowBusy) || batchBusy;
+
+        const routeDotCls =
+          norm.effectiveType === 'jav'
+            ? 'is-jav'
+            : norm.effectiveType === 'cn'
+              ? 'is-cn'
+              : '';
 
         return (
           <div
             key={item.id}
+            role="option"
+            tabIndex={0}
+            aria-selected={isSelected}
             data-testid="inbox-row"
-            className={`row u-pointer${item.id === activeId ? ' sel' : ''}${isDismissed ? ' u-dim' : ''}`}
-            onClick={() => onSelectReview(item.id)}
+            className={`stitch-review-card${isSelected ? ' is-selected' : ''}${
+              isDismissed ? ' is-dim' : ''
+            }`}
+            onClick={() => onSelectReview(item.id, true)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onSelectReview(item.id, true);
+              }
+            }}
           >
-            <div className="row-lead u-flex-1 u-gap-2">
-              {isPending ? (
-                <input
-                  type="checkbox"
-                  checked={selectedIds.has(item.id)}
-                  onClick={(e) => e.stopPropagation()}
-                  onChange={() => onToggleSelect(item.id)}
-                  aria-label={`选择 ${item.source_name}`}
-                />
-              ) : (
-                <span className="u-spacer-sm" aria-hidden="true" />
-              )}
-              <div className="row-main u-flex-1">
-                <div className="row-title">
-                  <TypeBadge type={norm.effectiveType} />
-                  {norm.effectiveNumber ? (
-                    <span className="badge mono">{norm.effectiveNumber}</span>
-                  ) : null}
-                  {suffix ? (
-                    <Badge variant={suffix.variant} className="mono">
-                      <span title={suffix.title}>{suffix.text}</span>
-                    </Badge>
-                  ) : null}
-                  {norm.partBadges.map((p) => (
-                    <Badge key={p} variant="brand">
-                      {p}
-                    </Badge>
-                  ))}
-                  <span className="t-item trunc" title={item.source_name}>
+            <div className="stitch-review-card-top">
+              <div className="stitch-review-card-lead">
+                {isPending ? (
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.has(item.id)}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={() => onToggleSelect(item.id)}
+                    aria-label={`选择 ${item.source_name}`}
+                  />
+                ) : null}
+                <div className="u-grid u-gap-1 u-min-w-0 u-flex-1">
+                  <div className="stitch-review-card-title" title={item.source_name}>
                     {item.source_name}
-                  </span>
-                </div>
-                <div className="t-meta trunc" title={sub}>
-                  {sub}
+                  </div>
+                  {norm.effectiveNumber || suffix || norm.partBadges.length > 0 ? (
+                    <div className="u-flex u-items-center u-gap-1 u-wrap">
+                      {norm.effectiveNumber ? (
+                        <span className="badge mono">{norm.effectiveNumber}</span>
+                      ) : null}
+                      {suffix ? (
+                        <Badge variant={suffix.variant} className="mono">
+                          <span title={suffix.title}>{suffix.text}</span>
+                        </Badge>
+                      ) : null}
+                      {norm.partBadges.map((p) => (
+                        <Badge key={p} variant="brand">
+                          {p}
+                        </Badge>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               </div>
+
+              <span className={`stitch-pill is-${conf.tone} tnum`}>{conf.text}</span>
             </div>
 
-            <div className="row-act" onClick={(e) => e.stopPropagation()}>
-              {isDismissed ? (
-                <Button
-                  size="sm"
-                  loading={rowBusy === 'restore'}
-                  disabled={busy}
-                  onClick={() => onRestoreOne(item)}
-                >
-                  恢复
-                </Button>
-              ) : isPending ? (
-                <>
-                  <Button size="sm" onClick={() => onSelectReview(item.id, true)}>
-                    预览
-                  </Button>
+            <div className="stitch-review-card-foot">
+              <span className="u-flex u-items-center u-gap-2 u-min-w-0">
+                <span className={`stitch-review-route-dot ${routeDotCls}`} aria-hidden="true" />
+                <span className="trunc">
+                  {routeHintLabel(item.route_hint)}
+                  {item.reason ? ` · ${item.reason}` : ''}
+                </span>
+              </span>
+
+              <div className="u-flex u-items-center u-gap-2 u-shrink-0" onClick={(e) => e.stopPropagation()}>
+                <span className="u-ink-2">
+                  {size > 0 ? formatBytes(size) : isDir ? '文件夹' : '—'}
+                </span>
+                {isDismissed ? (
                   <Button
                     size="sm"
-                    variant="primary"
-                    loading={rowBusy === 'live'}
-                    disabled={busy || engineRunning}
-                    onClick={() => onLiveApproveOne(item)}
-                  >
-                    入库
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    loading={rowBusy === 'dismiss'}
+                    loading={rowBusy === 'restore'}
                     disabled={busy}
-                    onClick={() => onDismissOne(item)}
+                    onClick={() => onRestoreOne(item)}
                   >
-                    忽略
+                    恢复
                   </Button>
-                </>
-              ) : (
-                <>
-                  <span className={`badge ${statusInfo.cls}`}>{statusInfo.text}</span>
-                  <Button size="sm" onClick={() => onSelectReview(item.id, true)}>
-                    预览
-                  </Button>
-                </>
-              )}
+                ) : null}
+              </div>
             </div>
           </div>
         );

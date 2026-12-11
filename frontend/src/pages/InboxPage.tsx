@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ChevronRight, FolderOpen, HardDrive, Server } from 'lucide-react';
+import { ChevronRight, FolderOpen, HardDrive, RefreshCw, Server } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import {
   Badge,
@@ -8,6 +8,7 @@ import {
   ConfirmDialog,
   Modal,
   PageHeader,
+  SearchInput,
   SectionTabs,
   Segmented,
   Stack,
@@ -16,6 +17,7 @@ import {
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { api } from '../lib/api';
 import { normalizeReviewItem, toInboxTargetItem } from '../lib/format';
+import '../styles/stitch-ingest.css';
 import type {
   InboxEntry,
   InboxTabId,
@@ -25,7 +27,6 @@ import type {
   SystemStatus,
 } from '../types/api';
 import { BlacklistView } from './inbox/BlacklistView';
-import { LearnTab } from './rules/LearnTab';
 import { InboxBrowseList } from './inbox/InboxBrowseList';
 import { entryMediaType } from './inbox/InboxBrowseRow';
 import { InboxPreviewPanel, InboxUnscrapedInspector } from './inbox/InboxPreviewPanel';
@@ -36,14 +37,17 @@ import { ReviewQueueList } from './inbox/ReviewQueueList';
 import {
   getConfirmDescription,
   getDraftForReview,
+  normalizeSuffixChip,
   type ConfirmActionState,
   type DraftEdit,
   type InboxSubRoute,
   type InboxTab,
+  type QueueStatusFilter,
   type TypeFilter,
 } from './inbox/types';
 import { useInboxBrowse } from './inbox/useInboxBrowse';
 import { useReviewQueue } from './inbox/useReviewQueue';
+import { LearnTab } from './rules/LearnTab';
 
 function getDefaultDraftForEntry(entry: InboxEntry): DraftEdit {
   const type: 'jav' | 'cn' = entry.guess_type === 'cn' ? 'cn' : 'jav';
@@ -51,6 +55,7 @@ function getDefaultDraftForEntry(entry: InboxEntry): DraftEdit {
     type,
     number: entry.guess_number.trim(),
     title: (entry.guess_clean_title || entry.source_name.replace(/\.[^.]+$/, '')).trim(),
+    suffix: normalizeSuffixChip(entry.guess_suffix),
   };
 }
 
@@ -67,6 +72,13 @@ function reviewStatusBadge(item: ReviewItem): { variant: BadgeVariant; text: str
   return { variant: 'neutral', text: '已忽略' };
 }
 
+const QUEUE_STATUS_OPTIONS: readonly { value: QueueStatusFilter; label: string }[] = [
+  { value: 'pending', label: '待确认' },
+  { value: 'approved', label: '已批准' },
+  { value: 'dismissed', label: '已忽略' },
+  { value: 'all', label: '全部状态' },
+];
+
 export interface InboxPageProps {
   activeTab?: InboxTabId;
   subRoute?: InboxSubRoute;
@@ -79,10 +91,9 @@ export interface InboxPageProps {
   onPendingCountChange?: (count: number) => void;
   onLearnCountChange?: (count: number) => void;
   status?: SystemStatus | null;
-  /** 兼容旧调用：待整理页不再内嵌实时日志（日志见概览 / 日志与体检页） */
   liveLogs?: LogEntry[];
   sseConnected?: boolean;
-  /** 从概览「核验」进入时，直接切到待确认队列并选中该条 */
+  /** 从概览跳转待确认时，自动选中该条 */
   focusReviewId?: number;
 }
 
@@ -98,7 +109,7 @@ export function InboxPage({
   focusReviewId,
 }: InboxPageProps) {
   const toast = useToast();
-  const isWide = useMediaQuery('(min-width: 1280px)');
+  const isWide = useMediaQuery('(min-width: 1200px)');
   const [localTab, setLocalTab] = useState<InboxTabId>(() =>
     activeTabProp ?? subRoute ?? (focusReviewId ? 'queue' : 'browse'),
   );
@@ -203,6 +214,16 @@ export function InboxPage({
     return list[0] ?? null;
   }, [queue.filteredQueueItems, selectedReviewId]);
 
+  const queueTypeCounts = useMemo(() => {
+    let jav = 0;
+    let cn = 0;
+    for (const item of queue.queueItems) {
+      if (normalizeReviewItem(item).effectiveType === 'cn') cn += 1;
+      else jav += 1;
+    }
+    return { all: queue.queueItems.length, jav, cn };
+  }, [queue.queueItems]);
+
   const revealInspector = useCallback(() => {
     if (!isWide) {
       inspectorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -255,6 +276,7 @@ export function InboxPage({
         type: customDraft.type,
         number: customDraft.number.trim(),
         title: customDraft.title.trim(),
+        suffix: customDraft.suffix,
       };
       const updated = await api.rescrapeReview(created.id, {
         number: nextDraft.number,
@@ -279,21 +301,34 @@ export function InboxPage({
 
   const handleRescrapeReview = async (
     item: ReviewItem,
-    override?: { provider?: string; movie_id?: string },
+    override?: { provider?: string; movie_id?: string; number?: string },
     browseKey?: string,
   ) => {
     const draft = getDraftForReview(drafts, item);
     queue.setReviewBusy(item.id, 'rescrape');
     if (browseKey) browse.setEntryBusy(browseKey, 'rescrape');
     try {
+      const suffix = draft.suffix ?? normalizeSuffixChip(item.jav_suffix);
+      const baseNum = (override?.number ?? draft.number)
+        .trim()
+        .replace(/-(?:UC|CU|U|C)$/i, '');
+      const effectiveNum =
+        draft.type === 'jav' && baseNum && suffix ? `${baseNum}${suffix}` : baseNum;
+
       const updated = await api.rescrapeReview(item.id, {
-        number: draft.number.trim(),
+        number: effectiveNum,
         title: draft.type === 'cn' ? draft.title.trim() : undefined,
         type: draft.type,
-        ...override,
+        provider: override?.provider,
+        movie_id: override?.movie_id,
       });
       queue.updateQueueItem(updated);
       browse.applyReviewUpdateToInbox(updated);
+      setDrafts((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
       toast.success(
         override?.movie_id
           ? '已切换刮削候选'
@@ -411,10 +446,7 @@ export function InboxPage({
   if (resolvedTab === 'learn') {
     return (
       <>
-        <PageHeader
-          title="待整理"
-          meta="由国产手动改名自动沉淀 · 仅建议不自动生效"
-        />
+        <PageHeader title="学习与别名" />
         {sectionTabsEl}
         <LearnTab onCountChange={handleLearnCountChange} />
       </>
@@ -424,7 +456,7 @@ export function InboxPage({
   if (resolvedTab === 'blacklist') {
     return (
       <>
-        <PageHeader title="待整理" meta="域名 / 发布组拦截策略管理" />
+        <PageHeader title="来源黑名单" />
         {sectionTabsEl}
         <BlacklistView embedded />
       </>
@@ -435,15 +467,11 @@ export function InboxPage({
   if (unconfigured || (browse.inboxData && !browse.inboxData.configured)) {
     return (
       <>
-        <PageHeader title="待整理" />
-        {sectionTabsEl}
+        <PageHeader title={activeTab === 'queue' ? '待确认' : '收件箱'} />
         <section className="panel" data-testid="inbox-onboarding">
           <div className="panel-body u-grid u-justify-items-center u-center-text u-p-5">
             <HardDrive size={28} aria-hidden="true" className="u-accent" />
             <h2 className="t-section">尚未配置存储</h2>
-            <p className="t-meta u-m-0">
-              先连接云盘并设置收件箱路径，之后这里会列出所有待整理的文件。
-            </p>
             <Cluster gap="2" className="u-justify-center">
               <Button onClick={() => onNavigate?.('settings', 'storage')}>
                 <HardDrive aria-hidden="true" />
@@ -472,13 +500,13 @@ export function InboxPage({
   const isDismissConfirm =
     confirmState?.kind === 'inbox-dismiss' || confirmState?.kind === 'review-dismiss-one';
 
-  // ---------- 批量入库（页头主按钮） ----------
   const browseSelected = browse.selectedBrowseEntries;
   const queueSelectedIds = Array.from(queue.selectedReviewIds);
   const browseReady = browse.filteredBrowseItems.filter(
     (it) => it.review && it.review_status === 'pending',
   );
-  const bulkHasSelection = activeTab === 'browse' ? browseSelected.length > 0 : queueSelectedIds.length > 0;
+  const bulkHasSelection =
+    activeTab === 'browse' ? browseSelected.length > 0 : queueSelectedIds.length > 0;
   const bulkCount =
     activeTab === 'browse'
       ? bulkHasSelection
@@ -510,7 +538,7 @@ export function InboxPage({
 
   const handleRescan = () => {
     if (activeTab === 'browse') void browse.fetchInbox(true);
-    else void queue.loadQueue(queue.queueStatus);
+    else void queue.handleScanAllReview();
   };
   const rescanBusy =
     activeTab === 'browse' ? browse.inboxRefreshing : queue.queueLoading || queue.queueScanning;
@@ -518,7 +546,237 @@ export function InboxPage({
   const visibleCount =
     activeTab === 'browse' ? browse.filteredBrowseItems.length : queue.filteredQueueItems.length;
 
-  // ---------- 核验面板 ----------
+  // ---------- 待确认专用 38% : 62% Master-Detail 工作台 (Stitch Screen 4) ----------
+  if (activeTab === 'queue') {
+    const item = activeReviewItem;
+    const norm = item ? normalizeReviewItem(item) : null;
+    const inspectorTitle = item
+      ? `${norm?.effectiveNumber || (norm?.effectiveType === 'cn' ? '国产清洗' : '待识别')} · ${item.source_name}`
+      : '审核详情';
+    const inspectorBadge = item ? reviewStatusBadge(item) : null;
+
+    return (
+      <div className="stitch-view">
+        <h1 className="sr-only">待确认</h1>
+
+        <div className="stitch-review-topbar">
+          <div className="stitch-review-topbar-left">
+            <Segmented<TypeFilter>
+              ariaLabel="按类型筛选"
+              value={typeFilter}
+              onChange={setTypeFilter}
+              options={[
+                { value: 'all', label: `全部 (${queueTypeCounts.all})` },
+                { value: 'jav', label: `日区 (${queueTypeCounts.jav})` },
+                { value: 'cn', label: `国产 (${queueTypeCounts.cn})` },
+              ]}
+            />
+            <select
+              className="input is-sm u-ctl-sm"
+              value={queue.queueStatus}
+              aria-label="按队列状态筛选"
+              onChange={(e) => queue.setQueueStatus(e.target.value as QueueStatusFilter)}
+            >
+              {QUEUE_STATUS_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+            <SearchInput
+              size="sm"
+              className="u-ctl-lg"
+              inputClassName="u-w-full"
+              value={queue.queueQuery}
+              onChange={queue.setQueueQuery}
+              placeholder="搜索文件名、番号或片名…"
+              aria-label="搜索待确认队列"
+            />
+          </div>
+
+          <div className="stitch-review-topbar-right">
+            <Button
+              size="sm"
+              data-testid="inbox-refresh"
+              loading={rescanBusy}
+              disabled={engineRunning}
+              onClick={handleRescan}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              重新扫描
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={bulkBusy}
+              disabled={bulkCount === 0 || engineRunning}
+              onClick={handleBulkApprove}
+            >
+              批量入库{bulkCount > 0 ? ` ${bulkCount}` : ''}
+            </Button>
+          </div>
+        </div>
+
+        <div className="stitch-split-review" data-testid="inbox-page">
+          <div id="inbox-workspace-panel-queue" role="tabpanel">
+            <ReviewQueueList
+              loading={queue.queueLoading}
+              scanning={queue.queueScanning}
+              items={queue.filteredQueueItems}
+              selectableIds={queue.selectableQueueIds}
+              queueStatus={queue.queueStatus}
+              query={queue.queueQuery}
+              typeFiltered={typeFilter !== 'all'}
+              activeId={activeReviewItem?.id ?? null}
+              selectedIds={queue.selectedReviewIds}
+              allSelected={queue.allQueueSelected}
+              selectAllRef={queue.queueSelectAllRef}
+              reviewBusyMap={queue.reviewBusyMap}
+              batchBusy={queue.queueBusyGlobal}
+              engineRunning={engineRunning}
+              onSelectReview={handleSelectReview}
+              onSwitchToBrowse={() => handleTabChange('browse')}
+              onScanAll={() => void queue.handleScanAllReview()}
+              onClearQuery={() => queue.setQueueQuery('')}
+              onToggleSelectAll={queue.toggleQueueSelectAll}
+              onToggleSelect={queue.toggleQueueSelect}
+              onClearSelection={() => queue.setSelectedReviewIds(new Set())}
+              onLiveApproveOne={(it) => openConfirm({ kind: 'review-approve-one', item: it })}
+              onDismissOne={(it) => openConfirm({ kind: 'review-dismiss-one', item: it })}
+              onRestoreOne={(it) => void queue.handleRestoreReviewOne(it)}
+            />
+          </div>
+
+          <section
+            ref={inspectorRef}
+            className={`stitch-review-detail${isWide ? ' is-sticky' : ''}`}
+            data-testid="inbox-inspector"
+            aria-label="待确认审核工作台"
+          >
+            <header className="stitch-card-head-lined">
+              <h2 className="stitch-card-title trunc" title={inspectorTitle}>
+                {inspectorTitle}
+              </h2>
+              {inspectorBadge ? <Badge variant={inspectorBadge.variant}>{inspectorBadge.text}</Badge> : null}
+            </header>
+
+            {item ? (
+              <InboxPreviewPanel
+                mode="review"
+                review={item}
+                draft={getDraftForReview(drafts, item)}
+                busyAction={queue.reviewBusyMap[item.id]}
+                engineRunning={engineRunning}
+                onDraftChange={(patch, fallback) => setDraft(item.id, patch, fallback)}
+                onRescrape={(override) => void handleRescrapeReview(item, override)}
+                onDryRun={() => void queue.handleApproveReviewOne(item, true)}
+                onLiveOrganize={() => openConfirm({ kind: 'review-approve-one', item })}
+                onDismiss={() => openConfirm({ kind: 'review-dismiss-one', item })}
+                onBlockSource={() => {
+                  setBlockSourceInput('');
+                  setBlockTarget(item);
+                }}
+                onRestore={() => void queue.handleRestoreReviewOne(item)}
+              />
+            ) : (
+              <div className="panel-body t-meta u-center-text">
+                当前筛选下没有待确认条目
+              </div>
+            )}
+          </section>
+        </div>
+
+        <InboxSelectionBar
+          activeTab="queue"
+          browseCount={0}
+          browseBatchBusy={null}
+          queueCount={queue.selectedReviewIds.size}
+          queueBatchBusy={queue.queueBatchBusy}
+          engineRunning={engineRunning}
+          onClearBrowse={() => {}}
+          onPrepareBrowse={() => {}}
+          onDryRunBrowse={() => {}}
+          onLiveBrowse={() => {}}
+          onDismissBrowse={() => {}}
+          onClearQueue={() => queue.setSelectedReviewIds(new Set())}
+          onDryRunQueue={() =>
+            void queue.handleBatchApproveReview(Array.from(queue.selectedReviewIds), true)
+          }
+          onLiveQueue={() =>
+            openConfirm({
+              kind: 'review-approve-batch',
+              ids: Array.from(queue.selectedReviewIds),
+            })
+          }
+        />
+
+        <ConfirmDialog
+          open={confirmState !== null}
+          title={isDismissConfirm ? '确认忽略' : '确认正式入库'}
+          tone={isDismissConfirm ? 'warning' : 'primary'}
+          confirmLabel={isDismissConfirm ? '确认忽略' : '确认正式入库'}
+          busyLabel={isDismissConfirm ? '正在忽略…' : '正在执行入库…'}
+          busy={confirmBusy}
+          error={confirmError}
+          description={getConfirmDescription(confirmState)}
+          onCancel={() => {
+            if (!confirmBusy) {
+              setConfirmState(null);
+              setConfirmError('');
+            }
+          }}
+          onConfirm={() => void executeConfirm()}
+        />
+
+        {blockTarget ? (
+          <Modal
+            title="忽略并拉黑来源"
+            onClose={() => {
+              if (!blockBusy) setBlockTarget(null);
+            }}
+            footer={
+              <>
+                <Button variant="ghost" disabled={blockBusy} onClick={() => setBlockTarget(null)}>
+                  取消
+                </Button>
+                <Button
+                  variant="danger"
+                  loading={blockBusy}
+                  onClick={() => void handleConfirmBlockSource()}
+                >
+                  确认忽略并拉黑
+                </Button>
+              </>
+            }
+          >
+            <Stack gap="3">
+              <p className="t-meta u-m-0">
+                将忽略「<span className="mono">{blockTarget.source_name}</span>」，并把来源特征写入来源黑名单。
+              </p>
+              <label className="kk-field">
+                <span className="t-label">
+                  拉黑来源特征（可选，留空由系统自动提取域名或发布组）
+                </span>
+                <input
+                  type="text"
+                  className="input mono"
+                  value={blockSourceInput}
+                  disabled={blockBusy}
+                  placeholder="例如 98tang.cc 或 spam@（留空自动提取）"
+                  onChange={(e) => setBlockSourceInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !blockBusy) void handleConfirmBlockSource();
+                  }}
+                />
+              </label>
+            </Stack>
+          </Modal>
+        ) : null}
+      </div>
+    );
+  }
+
+  // ---------- 收件箱浏览工作台 (activeTab === 'browse') ----------
   let inspectorTitle = '核验';
   let inspectorBadge: { variant: BadgeVariant; text: string } | null = null;
   let inspectorBody: ReactNode = (
@@ -527,7 +785,7 @@ export function InboxPage({
     </div>
   );
 
-  if (activeTab === 'browse' && activeBrowseEntry) {
+  if (activeBrowseEntry) {
     const entry = activeBrowseEntry;
     const norm = entry.review ? normalizeReviewItem(entry.review) : null;
     const code =
@@ -538,6 +796,7 @@ export function InboxPage({
     inspectorBadge = browseStatusBadge(entry);
     inspectorBody = entry.review ? (
       <InboxPreviewPanel
+        mode="browse"
         review={entry.review}
         draft={getDraftForReview(drafts, entry.review)}
         busyAction={browse.entryBusyMap[entry.source_key] || queue.reviewBusyMap[entry.review.id]}
@@ -555,7 +814,12 @@ export function InboxPage({
           })
         }
         onDismiss={() =>
-          openConfirm({ kind: 'inbox-dismiss', entries: [entry], isBatch: false, label: entry.source_name })
+          openConfirm({
+            kind: 'inbox-dismiss',
+            entries: [entry],
+            isBatch: false,
+            label: entry.source_name,
+          })
         }
         onBlockSource={() => {
           setBlockSourceInput('');
@@ -583,70 +847,34 @@ export function InboxPage({
           })
         }
         onDismiss={() =>
-          openConfirm({ kind: 'inbox-dismiss', entries: [entry], isBatch: false, label: entry.source_name })
+          openConfirm({
+            kind: 'inbox-dismiss',
+            entries: [entry],
+            isBatch: false,
+            label: entry.source_name,
+          })
         }
         onRestore={() => void browse.handleRestoreFromBrowse(entry)}
         onInspectChildren={(e) => void browse.loadFolderChildren(e.source_id, true)}
       />
     );
-  } else if (activeTab === 'queue' && activeReviewItem) {
-    const item = activeReviewItem;
-    const norm = normalizeReviewItem(item);
-    inspectorTitle = `${norm.effectiveNumber || (norm.effectiveType === 'cn' ? '国产清洗' : '待识别')} 核验`;
-    inspectorBadge = reviewStatusBadge(item);
-    inspectorBody = (
-      <InboxPreviewPanel
-        review={item}
-        draft={getDraftForReview(drafts, item)}
-        busyAction={queue.reviewBusyMap[item.id]}
-        engineRunning={engineRunning}
-        onDraftChange={(patch, fallback) => setDraft(item.id, patch, fallback)}
-        onRescrape={(override) => void handleRescrapeReview(item, override)}
-        onDryRun={() => void queue.handleApproveReviewOne(item, true)}
-        onLiveOrganize={() => openConfirm({ kind: 'review-approve-one', item })}
-        onDismiss={() => openConfirm({ kind: 'review-dismiss-one', item })}
-        onBlockSource={() => {
-          setBlockSourceInput('');
-          setBlockTarget(item);
-        }}
-        onRestore={() => void queue.handleRestoreReviewOne(item)}
-      />
-    );
   }
-
-  const browseTotalCount = browse.allInboxItems.length - browse.dismissedBrowseCount;
 
   return (
     <>
       <PageHeader
-        title="待整理"
+        title="收件箱"
         meta={`${visibleCount} 项`}
         actions={
           <>
-            <Segmented<TypeFilter>
-              ariaLabel="按类型筛选"
-              value={typeFilter}
-              onChange={setTypeFilter}
-              options={[
-                { value: 'all', label: '全部' },
-                { value: 'jav', label: '日区' },
-                { value: 'cn', label: '国产' },
-              ]}
-            />
             <Button data-testid="inbox-refresh" loading={rescanBusy} onClick={handleRescan}>
+              <RefreshCw size={14} aria-hidden="true" />
               重新扫描
             </Button>
             <Button
               variant="primary"
               loading={bulkBusy}
               disabled={bulkCount === 0 || engineRunning}
-              title={
-                engineRunning
-                  ? '整理引擎运行中，暂不可入库'
-                  : bulkHasSelection
-                    ? '入库已勾选的条目'
-                    : '入库当前列表中已刮削预览的待入库条目'
-              }
               onClick={handleBulkApprove}
             >
               批量入库{bulkCount > 0 ? ` ${bulkCount}` : ''}
@@ -655,18 +883,17 @@ export function InboxPage({
         }
       />
 
-      {sectionTabsEl}
-
       <div className="split" data-testid="inbox-page">
         <div className="stack">
           <section className="panel">
             <InboxToolbar
-              activeTab={activeTab}
-              onTabChange={handleTabChange}
-              browseCount={browseTotalCount}
-              pendingCount={effectivePendingCount}
+              activeTab="browse"
               routeFilter={browse.routeFilter}
+              routeCounts={browse.routeSummary.counts}
+              onRouteFilterChange={browse.setRouteFilter}
               onClearRouteFilter={() => browse.setRouteFilter('all')}
+              typeFilter={typeFilter}
+              onTypeFilterChange={setTypeFilter}
               showDismissed={browse.showDismissed}
               onShowDismissedChange={browse.setShowDismissed}
               dismissedCount={browse.dismissedBrowseCount}
@@ -675,104 +902,70 @@ export function InboxPage({
               queueScanning={queue.queueScanning}
               onScanAll={() => void queue.handleScanAllReview()}
               engineRunning={engineRunning}
-              query={activeTab === 'browse' ? browse.browseQuery : queue.queueQuery}
-              onQueryChange={activeTab === 'browse' ? browse.setBrowseQuery : queue.setQueueQuery}
+              query={browse.browseQuery}
+              onQueryChange={browse.setBrowseQuery}
             />
 
-            {activeTab === 'browse' ? (
-              <div id="inbox-workspace-panel-browse" role="tabpanel">
-                <InboxBrowseList
-                  loading={browse.browseLoading}
-                  refreshing={browse.inboxRefreshing}
-                  hasData={Boolean(browse.inboxData)}
-                  items={browse.filteredBrowseItems}
-                  totalCount={browse.allInboxItems.length}
-                  dismissedCount={browse.dismissedBrowseCount}
-                  showDismissed={browse.showDismissed}
-                  routeFilter={browse.routeFilter}
-                  typeFiltered={typeFilter !== 'all'}
-                  query={browse.browseQuery}
-                  activeKey={activeBrowseEntry?.source_key ?? null}
-                  selectedKeys={browse.selectedKeys}
-                  allSelected={browse.allBrowseSelected}
-                  selectAllRef={browse.browseSelectAllRef}
-                  expandedDirs={browse.expandedDirs}
-                  childrenCache={browse.childrenCache}
-                  entryBusyMap={browse.entryBusyMap}
-                  batchBusy={browse.browseBusyGlobal}
-                  engineRunning={engineRunning}
-                  onSelectRow={handleSelectBrowse}
-                  onClearFilters={() => {
-                    browse.setBrowseQuery('');
-                    browse.setRouteFilter('all');
-                    setTypeFilter('all');
-                  }}
-                  onShowDismissed={() => browse.setShowDismissed(true)}
-                  onRefresh={() => void browse.fetchInbox(true)}
-                  onToggleSelectAll={browse.toggleBrowseSelectAll}
-                  onToggleSelect={browse.toggleBrowseSelect}
-                  onClearSelection={() => browse.setSelectedKeys(new Set())}
-                  onToggleDir={browse.toggleDirExpand}
-                  onRetryChildren={(dirId) => void browse.loadFolderChildren(dirId, true)}
-                  onPrepareOne={(entry) => void handlePrepareBrowseEntry(entry)}
-                  onLiveOrganizeOne={(entry) =>
-                    openConfirm({
-                      kind: 'inbox-organize',
-                      targets: [toInboxTargetItem(entry)],
-                      label: entry.source_name,
-                    })
-                  }
-                  onDismissOne={(entry) =>
-                    openConfirm({
-                      kind: 'inbox-dismiss',
-                      entries: [entry],
-                      isBatch: false,
-                      label: entry.source_name,
-                    })
-                  }
-                  onRestoreOne={(entry) => void browse.handleRestoreFromBrowse(entry)}
-                />
-              </div>
-            ) : (
-              <div id="inbox-workspace-panel-queue" role="tabpanel">
-                <ReviewQueueList
-                  loading={queue.queueLoading}
-                  scanning={queue.queueScanning}
-                  items={queue.filteredQueueItems}
-                  selectableIds={queue.selectableQueueIds}
-                  queueStatus={queue.queueStatus}
-                  query={queue.queueQuery}
-                  typeFiltered={typeFilter !== 'all'}
-                  activeId={activeReviewItem?.id ?? null}
-                  selectedIds={queue.selectedReviewIds}
-                  allSelected={queue.allQueueSelected}
-                  selectAllRef={queue.queueSelectAllRef}
-                  reviewBusyMap={queue.reviewBusyMap}
-                  batchBusy={queue.queueBusyGlobal}
-                  engineRunning={engineRunning}
-                  onSelectReview={handleSelectReview}
-                  onSwitchToBrowse={() => handleTabChange('browse')}
-                  onScanAll={() => void queue.handleScanAllReview()}
-                  onClearQuery={() => queue.setQueueQuery('')}
-                  onToggleSelectAll={queue.toggleQueueSelectAll}
-                  onToggleSelect={queue.toggleQueueSelect}
-                  onClearSelection={() => queue.setSelectedReviewIds(new Set())}
-                  onLiveApproveOne={(item) => openConfirm({ kind: 'review-approve-one', item })}
-                  onDismissOne={(item) => openConfirm({ kind: 'review-dismiss-one', item })}
-                  onRestoreOne={(item) => void queue.handleRestoreReviewOne(item)}
-                />
-              </div>
-            )}
+            <div id="inbox-workspace-panel-browse" role="tabpanel">
+              <InboxBrowseList
+                loading={browse.browseLoading}
+                refreshing={browse.inboxRefreshing}
+                hasData={Boolean(browse.inboxData)}
+                items={browse.filteredBrowseItems}
+                totalCount={browse.allInboxItems.length}
+                dismissedCount={browse.dismissedBrowseCount}
+                showDismissed={browse.showDismissed}
+                routeFilter={browse.routeFilter}
+                typeFiltered={typeFilter !== 'all'}
+                query={browse.browseQuery}
+                activeKey={activeBrowseEntry?.source_key ?? null}
+                selectedKeys={browse.selectedKeys}
+                allSelected={browse.allBrowseSelected}
+                selectAllRef={browse.browseSelectAllRef}
+                expandedDirs={browse.expandedDirs}
+                childrenCache={browse.childrenCache}
+                entryBusyMap={browse.entryBusyMap}
+                batchBusy={browse.browseBusyGlobal}
+                engineRunning={engineRunning}
+                onSelectRow={handleSelectBrowse}
+                onClearFilters={() => {
+                  browse.setBrowseQuery('');
+                  browse.setRouteFilter('all');
+                  setTypeFilter('all');
+                }}
+                onShowDismissed={() => browse.setShowDismissed(true)}
+                onRefresh={() => void browse.fetchInbox(true)}
+                onToggleSelectAll={browse.toggleBrowseSelectAll}
+                onToggleSelect={browse.toggleBrowseSelect}
+                onClearSelection={() => browse.setSelectedKeys(new Set())}
+                onToggleDir={browse.toggleDirExpand}
+                onRetryChildren={(dirId) => void browse.loadFolderChildren(dirId, true)}
+                onPrepareOne={(entry) => void handlePrepareBrowseEntry(entry)}
+                onLiveOrganizeOne={(entry) =>
+                  openConfirm({
+                    kind: 'inbox-organize',
+                    targets: [toInboxTargetItem(entry)],
+                    label: entry.source_name,
+                  })
+                }
+                onDismissOne={(entry) =>
+                  openConfirm({
+                    kind: 'inbox-dismiss',
+                    entries: [entry],
+                    isBatch: false,
+                    label: entry.source_name,
+                  })
+                }
+                onRestoreOne={(entry) => void browse.handleRestoreFromBrowse(entry)}
+              />
+            </div>
           </section>
 
           {browse.inboxData?.configured ? (
             <InboxSourceBoard
               inboxes={browse.inboxData.inboxes}
               routeFilter={browse.routeFilter}
-              onSelectRoute={(route) => {
-                browse.setRouteFilter(route);
-                if (route !== 'all') handleTabChange('browse');
-              }}
+              onSelectRoute={(route) => browse.setRouteFilter(route)}
               onOpenExplorer={goExplorer}
             />
           ) : null}
@@ -797,11 +990,11 @@ export function InboxPage({
       </div>
 
       <InboxSelectionBar
-        activeTab={activeTab}
+        activeTab="browse"
         browseCount={browse.selectedKeys.size}
         browseBatchBusy={browse.browseBatchBusy}
-        queueCount={queue.selectedReviewIds.size}
-        queueBatchBusy={queue.queueBatchBusy}
+        queueCount={0}
+        queueBatchBusy={null}
         engineRunning={engineRunning}
         onClearBrowse={() => browse.setSelectedKeys(new Set())}
         onPrepareBrowse={() => void browse.handlePrepareEntries(browse.selectedBrowseEntries, true)}
@@ -823,13 +1016,9 @@ export function InboxPage({
             label: `${browse.selectedBrowseEntries.length} 个条目`,
           })
         }
-        onClearQueue={() => queue.setSelectedReviewIds(new Set())}
-        onDryRunQueue={() =>
-          void queue.handleBatchApproveReview(Array.from(queue.selectedReviewIds), true)
-        }
-        onLiveQueue={() =>
-          openConfirm({ kind: 'review-approve-batch', ids: Array.from(queue.selectedReviewIds) })
-        }
+        onClearQueue={() => {}}
+        onDryRunQueue={() => {}}
+        onLiveQueue={() => {}}
       />
 
       <ConfirmDialog
@@ -876,7 +1065,9 @@ export function InboxPage({
               将忽略「<span className="mono">{blockTarget.source_name}</span>」，并把来源特征写入来源黑名单。
             </p>
             <label className="kk-field">
-              <span className="t-label">拉黑来源特征（可选，留空由系统自动提取域名或发布组）</span>
+              <span className="t-label">
+                拉黑来源特征（可选，留空由系统自动提取域名或发布组）
+              </span>
               <input
                 type="text"
                 className="input mono"

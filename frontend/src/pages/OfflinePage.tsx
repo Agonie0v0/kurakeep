@@ -6,6 +6,7 @@ import {
   FolderInput,
   Play,
   RefreshCw,
+  RotateCw,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -13,7 +14,9 @@ import {
   OfflineComposer,
   isOfflineTaskActive,
   normalizeOfflineStatus,
+  readOfflineAutoOrganize,
   taskProgressPct,
+  writeOfflineAutoOrganize,
   type OfflineTaskStatus,
 } from '../components/OfflineAddModal';
 import { useToast } from '../components/Toast';
@@ -23,15 +26,13 @@ import {
   Callout,
   ConfirmDialog,
   EmptyState,
-  InlineRow,
-  PageHeader,
-  Panel,
   ProgressBar,
   Skeleton,
   type BadgeVariant,
 } from '../components/ui';
 import { api } from '../lib/api';
 import { formatBytes, formatShortTime } from '../lib/format';
+import '../styles/stitch-ingest.css';
 import type { NavPage, OfflineListResponse, OfflineTask } from '../types/api';
 
 export interface OfflinePageProps {
@@ -52,6 +53,15 @@ const STATUS_META: Record<
   failed: { label: '失败', variant: 'danger', tone: 'danger' },
 };
 
+function inferSourceTag(task: OfflineTask): string {
+  const url = (task.url || '').trim().toLowerCase();
+  if (url.startsWith('magnet:')) return 'Magnet';
+  if (url.startsWith('ed2k:')) return 'ED2K';
+  if (url.startsWith('http://') || url.startsWith('https://')) return 'HTTP';
+  if (task.name?.toLowerCase().endsWith('.torrent')) return 'Torrent';
+  return '任务';
+}
+
 export function OfflinePage({
   onNavigate,
   onTriggerRun,
@@ -64,6 +74,8 @@ export function OfflinePage({
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [filter, setFilter] = useState<StatusFilter>('all');
+  const [autoOrganize, setAutoOrganize] = useState(readOfflineAutoOrganize);
+  const [retryingHash, setRetryingHash] = useState<string | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<OfflineTask | null>(null);
   const [deleteFilesChecked, setDeleteFilesChecked] = useState(false);
@@ -77,6 +89,10 @@ export function OfflinePage({
 
   const onCountRef = useRef(onOfflineCountChange);
   onCountRef.current = onOfflineCountChange;
+  const activeHashesRef = useRef<Set<string>>(new Set());
+  const autoOrganizeRef = useRef(autoOrganize);
+  autoOrganizeRef.current = autoOrganize;
+  const autoTriggeredHashesRef = useRef<Set<string>>(new Set());
 
   const loadTasks = useCallback(
     async (silent = false) => {
@@ -88,6 +104,28 @@ export function OfflinePage({
         setData(res);
         const tasks = Array.isArray(res.tasks) ? res.tasks : [];
         onCountRef.current?.(tasks.filter(isOfflineTaskActive).length);
+
+        const nextActive = new Set<string>();
+        let shouldAutoOrganize = false;
+        for (const t of tasks) {
+          const st = normalizeOfflineStatus(t);
+          if (st === 'running' && t.info_hash) {
+            nextActive.add(t.info_hash);
+          } else if (
+            st === 'done' &&
+            t.info_hash &&
+            activeHashesRef.current.has(t.info_hash) &&
+            !autoTriggeredHashesRef.current.has(t.info_hash)
+          ) {
+            autoTriggeredHashesRef.current.add(t.info_hash);
+            shouldAutoOrganize = true;
+          }
+        }
+        activeHashesRef.current = nextActive;
+        if (shouldAutoOrganize && autoOrganizeRef.current) {
+          toast.info('离线任务已落盘，自动触发整理');
+          void onTriggerRun(false);
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : '读取离线任务失败';
         setLoadError(msg);
@@ -97,7 +135,7 @@ export function OfflinePage({
         setRefreshing(false);
       }
     },
-    [toast],
+    [onTriggerRun, toast],
   );
 
   useEffect(() => {
@@ -153,6 +191,27 @@ export function OfflinePage({
     return tasks.filter((t) => normalizeOfflineStatus(t) === filter);
   }, [filter, tasks]);
 
+  const handleRetryTask = async (task: OfflineTask) => {
+    const rawUrl = (task.url || '').trim();
+    if (!rawUrl) {
+      toast.warning('该任务缺少原始链接，无法直接重试');
+      return;
+    }
+    setRetryingHash(task.info_hash || rawUrl);
+    try {
+      await api.addOfflineTasks({
+        urls: [rawUrl],
+        target_dir: task.dir_id || undefined,
+      });
+      toast.success('已重新提交离线任务', task.name || rawUrl);
+      await loadTasks(true);
+    } catch (err) {
+      toast.error('重试失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setRetryingHash(null);
+    }
+  };
+
   const handleDeleteConfirm = async () => {
     if (!deleteTarget?.info_hash) return;
     setDeleteBusy(true);
@@ -198,53 +257,91 @@ export function OfflinePage({
 
   const quotaKnown =
     typeof data?.quota_total === 'number' && data.quota_total > 0;
+  const backendLabel = data?.backend ? data.backend.toUpperCase() : '115 / CD2';
 
   return (
-    <>
-      <PageHeader
-        title="离线下载"
-        actions={
-          <Button
-            size="sm"
-            loading={refreshing}
-            disabled={loading}
-            data-testid="offline-refresh"
-            onClick={() => void loadTasks(true)}
-          >
-            <RefreshCw size={14} aria-hidden="true" />
-            刷新
-          </Button>
-        }
-      />
+    <div className="stitch-view">
+      <h1 className="sr-only">离线任务</h1>
 
-      <Panel title="提交离线任务">
+      {/* Upper Panel: Integrated URL + .torrent Composer */}
+      <section className="stitch-card stitch-card-pad" aria-label="新建离线任务">
+        <div className="stitch-card-head">
+          <h2 className="stitch-card-title">新建离线任务</h2>
+          {data?.backend ? (
+            <span className="stitch-pill mono">{backendLabel}</span>
+          ) : null}
+        </div>
         <OfflineComposer
           targets={targets}
           configured={data?.configured ?? true}
           supported={data?.supported ?? true}
           loadingTargets={loading && !data}
+          autoOrganize={autoOrganize}
+          onAutoOrganizeChange={(next) => {
+            setAutoOrganize(next);
+            writeOfflineAutoOrganize(next);
+          }}
           onNavigate={onNavigate}
           onSubmitted={() => loadTasks(true)}
         />
-      </Panel>
+      </section>
 
-      <Panel
-        title="任务队列"
-        badge={
-          <span className="badge mono tnum" aria-live="polite">
-            {tasks.length}
-          </span>
-        }
-        actions={
-          <InlineRow gap="2" wrap>
+      {/* Lower Panel: 115 / CD2 Queue Card */}
+      <section className="stitch-card" aria-label="离线任务队列">
+        <div className="stitch-card-head-lined" data-testid="offline-queue-toolbar">
+          <div className="u-flex u-items-center u-gap-3 u-wrap">
+            <div className="u-flex u-items-center u-gap-2">
+              <h2 className="stitch-card-title">任务队列</h2>
+              <span className="stitch-pill mono tnum" aria-live="polite">
+                {tasks.length}
+              </span>
+            </div>
             {quotaKnown ? (
               <span
-                className="badge b-accent mono tnum"
+                className="stitch-pill is-brand mono tnum"
                 data-testid="offline-quota"
               >
                 月配额 {data?.quota_remain ?? 0} / {data?.quota_total}
               </span>
             ) : null}
+          </div>
+
+          <div className="u-flex u-items-center u-gap-2 u-wrap">
+            <div className="seg" role="group" aria-label="任务状态筛选">
+              {(
+                [
+                  ['all', '全部', counts.all],
+                  ['running', '进行中', counts.running],
+                  ['done', '已完成', counts.done],
+                  ['failed', '失败', counts.failed],
+                ] as const
+              ).map(([key, label, cnt]) => {
+                const active = filter === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    className={active ? 'on' : undefined}
+                    aria-pressed={active}
+                    data-testid={`offline-filter-${key}`}
+                    onClick={() => setFilter(key)}
+                  >
+                    {label} <span className="tnum">{cnt}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <Button
+              size="sm"
+              loading={refreshing}
+              disabled={loading}
+              data-testid="offline-refresh"
+              onClick={() => void loadTasks(true)}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              刷新
+            </Button>
             <Button
               size="sm"
               disabled={counts.done === 0 || clearBusy || loading}
@@ -253,49 +350,17 @@ export function OfflinePage({
             >
               清理已完成
             </Button>
-            <Button
-              size="sm"
-              disabled={counts.failed === 0 || clearBusy || loading}
-              data-testid="offline-clear-failed"
-              onClick={() => setClearScope('failed')}
-            >
-              清理异常
-            </Button>
-          </InlineRow>
-        }
-        flush
-      >
-        <div
-          className="toolbar is-bordered-bottom"
-          data-testid="offline-queue-toolbar"
-        >
-          <div className="seg" role="group" aria-label="任务状态筛选">
-            {(
-              [
-                ['all', '全部', counts.all],
-                ['running', '进行中', counts.running],
-                ['done', '已完成', counts.done],
-                ['failed', '失败', counts.failed],
-              ] as const
-            ).map(([key, label, cnt]) => {
-              const active = filter === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  className={active ? 'on' : undefined}
-                  aria-pressed={active}
-                  data-testid={`offline-filter-${key}`}
-                  onClick={() => setFilter(key)}
-                >
-                  {label} <span className="tnum">{cnt}</span>
-                </button>
-              );
-            })}
+            {counts.failed > 0 ? (
+              <Button
+                size="sm"
+                disabled={clearBusy || loading}
+                data-testid="offline-clear-failed"
+                onClick={() => setClearScope('failed')}
+              >
+                清理失败
+              </Button>
+            ) : null}
           </div>
-          {data?.backend ? (
-            <span className="t-meta mono">{data.backend.toUpperCase()}</span>
-          ) : null}
         </div>
 
         <div data-testid="offline-queue-panel" aria-live="polite">
@@ -328,108 +393,144 @@ export function OfflinePage({
               />
             </div>
           ) : (
-            <div className="list">
-              {filteredTasks.map((task) => {
-                const st = normalizeOfflineStatus(task);
-                const meta = STATUS_META[st];
-                const pct = taskProgressPct(task);
-                const displayName = task.name || task.url || task.info_hash;
-                const dirLabel =
-                  (task.dir_id && targetLabelMap.get(task.dir_id)) ||
-                  task.dir_id ||
-                  '默认目录';
-                const updated = formatShortTime(task.update_time || task.add_time);
+            <div className="stitch-table-wrap">
+              <table className="stitch-table">
+                <thead>
+                  <tr>
+                    <th>任务名 / 来源</th>
+                    <th>状态</th>
+                    <th>进度</th>
+                    <th>体积</th>
+                    <th>目标路径</th>
+                    <th>更新时间</th>
+                    <th className="u-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredTasks.map((task) => {
+                    const st = normalizeOfflineStatus(task);
+                    const meta = STATUS_META[st];
+                    const pct = taskProgressPct(task);
+                    const displayName = task.name || task.url || task.info_hash;
+                    const sourceTag = inferSourceTag(task);
+                    const dirLabel =
+                      (task.dir_id && targetLabelMap.get(task.dir_id)) ||
+                      task.dir_id ||
+                      '默认目录';
+                    const updated = formatShortTime(task.update_time || task.add_time);
+                    const isRetrying =
+                      retryingHash !== null &&
+                      retryingHash === (task.info_hash || task.url);
 
-                return (
-                  <div
-                    key={task.info_hash || `${displayName}-${task.add_time}`}
-                    className="offline-task-row"
-                    data-testid="offline-task-row"
-                  >
-                    <div className="offline-task-main">
-                      <div className="offline-task-head">
-                        <Badge variant={meta.variant}>
-                          {st === 'done' ? (
-                            <CheckCircle2 size={12} aria-hidden="true" />
-                          ) : st === 'failed' ? (
-                            <XCircle size={12} aria-hidden="true" />
-                          ) : (
-                            <Clock size={12} aria-hidden="true" />
-                          )}
-                          {meta.label}
-                        </Badge>
-                        <span
-                          className="t-item trunc"
-                          title={displayName}
-                        >
-                          {displayName}
-                        </span>
-                      </div>
-
-                      <div className="offline-task-progress">
-                        <ProgressBar
-                          value={pct}
-                          tone={meta.tone}
-                          ariaLabel={`${displayName} 进度 ${pct}%`}
-                        />
-                        <span className="t-meta mono tnum offline-task-pct">
-                          {pct}%
-                        </span>
-                      </div>
-
-                      <div className="offline-task-meta t-meta tnum">
-                        <span>{formatBytes(task.size)}</span>
-                        <span className="mono trunc" title={task.dir_id || dirLabel}>
-                          {dirLabel}
-                        </span>
-                        <span className="mono">{updated}</span>
-                      </div>
-                    </div>
-
-                    <div className="offline-task-actions">
-                      {st === 'done' ? (
-                        <>
-                          <Button
-                            size="sm"
-                            variant="primary"
-                            data-testid="offline-organize-btn"
-                            onClick={() => setOrganizeConfirmOpen(true)}
-                          >
-                            <Play size={13} aria-hidden="true" />
-                            立即整理
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            data-testid="offline-inbox-btn"
-                            onClick={() => onNavigate('inbox', 'browse')}
-                          >
-                            <FolderInput size={13} aria-hidden="true" />
-                            收件箱
-                          </Button>
-                        </>
-                      ) : null}
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={!task.info_hash}
-                        aria-label={`删除任务 ${displayName}`}
-                        data-testid="offline-delete-btn"
-                        onClick={() => {
-                          setDeleteFilesChecked(false);
-                          setDeleteTarget(task);
-                        }}
+                    return (
+                      <tr
+                        key={task.info_hash || `${displayName}-${task.add_time}`}
+                        data-testid="offline-task-row"
                       >
-                        <Trash2 size={14} aria-hidden="true" />
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
+                        <td className="u-max-w-cell-md">
+                          <div className="u-flex u-items-center u-gap-2 u-min-w-0">
+                            <span className="t-item trunc" title={displayName}>
+                              {displayName}
+                            </span>
+                            <span className="stitch-pill">{sourceTag}</span>
+                          </div>
+                          {task.info_hash || task.url ? (
+                            <div
+                              className="t-meta mono trunc"
+                              title={task.url || task.info_hash}
+                            >
+                              {task.info_hash || task.url}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td>
+                          <Badge variant={meta.variant}>
+                            {st === 'done' ? (
+                              <CheckCircle2 size={12} aria-hidden="true" />
+                            ) : st === 'failed' ? (
+                              <XCircle size={12} aria-hidden="true" />
+                            ) : (
+                              <Clock size={12} aria-hidden="true" />
+                            )}
+                            {meta.label}
+                          </Badge>
+                        </td>
+                        <td>
+                          <div className="stitch-offline-progress-cell">
+                            <ProgressBar
+                              value={pct}
+                              tone={meta.tone}
+                              ariaLabel={`${displayName} 进度 ${pct}%`}
+                            />
+                            <span className="t-meta mono tnum u-shrink-0">
+                              {pct}%
+                            </span>
+                          </div>
+                        </td>
+                        <td className="mono tnum u-nowrap">{formatBytes(task.size)}</td>
+                        <td className="u-max-w-cell-sm">
+                          <span className="mono t-meta trunc u-block" title={task.dir_id || dirLabel}>
+                            {dirLabel}
+                          </span>
+                        </td>
+                        <td className="mono t-meta tnum u-nowrap">{updated}</td>
+                        <td className="u-right u-nowrap">
+                          <div className="u-inline-flex u-items-center u-gap-1">
+                            {st === 'done' ? (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="primary"
+                                  data-testid="offline-organize-btn"
+                                  onClick={() => setOrganizeConfirmOpen(true)}
+                                >
+                                  <Play size={12} aria-hidden="true" />
+                                  整理
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  data-testid="offline-inbox-btn"
+                                  onClick={() => onNavigate('inbox', 'browse')}
+                                >
+                                  <FolderInput size={13} aria-hidden="true" />
+                                  收件箱
+                                </Button>
+                              </>
+                            ) : st === 'failed' && task.url ? (
+                              <Button
+                                size="sm"
+                                loading={isRetrying}
+                                onClick={() => void handleRetryTask(task)}
+                              >
+                                <RotateCw size={12} aria-hidden="true" />
+                                重试
+                              </Button>
+                            ) : null}
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={!task.info_hash}
+                              aria-label={`删除任务 ${displayName}`}
+                              data-testid="offline-delete-btn"
+                              onClick={() => {
+                                setDeleteFilesChecked(false);
+                                setDeleteTarget(task);
+                              }}
+                            >
+                              <Trash2 size={14} aria-hidden="true" />
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           )}
         </div>
-      </Panel>
+      </section>
 
       <ConfirmDialog
         open={deleteTarget !== null}
@@ -486,6 +587,6 @@ export function OfflinePage({
         }}
         onConfirm={() => void handleOrganizeConfirm()}
       />
-    </>
+    </div>
   );
 }

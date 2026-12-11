@@ -1,3 +1,4 @@
+import { normalizeReviewItem } from '../../lib/format';
 import type {
   InboxChildItem,
   InboxEntry,
@@ -11,11 +12,13 @@ export type InboxSubRoute = InboxTabId;
 export type RouteFilter = 'all' | 'mixed' | 'jav' | 'cn';
 export type TypeFilter = 'all' | 'jav' | 'cn';
 export type QueueStatusFilter = 'pending' | 'approved' | 'dismissed' | 'all';
+export type SuffixValue = '' | '-U' | '-C' | '-UC';
 
 export interface DraftEdit {
   number: string;
   title: string;
   type: 'jav' | 'cn';
+  suffix?: SuffixValue;
 }
 
 export interface ChildCacheEntry {
@@ -55,6 +58,43 @@ export function routeBadgeVariant(routeHint: string): 'coral' | 'brand' | 'neutr
   return 'neutral';
 }
 
+export function normalizeSuffixChip(raw?: string | null): SuffixValue {
+  const upper = (raw || '').trim().toUpperCase();
+  if (!upper) return '';
+  const hasU = upper.includes('U');
+  const hasC = upper.includes('C');
+  if (hasU && hasC) return '-UC';
+  if (hasU) return '-U';
+  if (hasC) return '-C';
+  return '';
+}
+
+export interface ReviewConfidenceInfo {
+  text: string;
+  tone: 'brand' | 'warn' | 'ok' | 'neutral';
+  scorePct?: number;
+}
+
+export function computeReviewConfidence(item: ReviewItem): ReviewConfidenceInfo {
+  if (item.status === 'approved') return { text: '已批准', tone: 'ok' };
+  if (item.status === 'dismissed') return { text: '已忽略', tone: 'neutral' };
+
+  const norm = normalizeReviewItem(item);
+  const rawScore = norm.movie?.score ?? norm.candidates[0]?.score;
+  if (typeof rawScore === 'number' && Number.isFinite(rawScore) && rawScore > 0) {
+    const pct = rawScore <= 10 ? Math.round(rawScore * 10) : Math.min(100, Math.round(rawScore));
+    return {
+      text: `${pct}%`,
+      tone: pct >= 85 ? 'brand' : 'warn',
+      scorePct: pct,
+    };
+  }
+  if (norm.movie) {
+    return { text: '已匹配', tone: 'brand' };
+  }
+  return { text: '待核验', tone: 'warn' };
+}
+
 function defaultCnTitleFromReview(item: ReviewItem): string {
   if (item.manual_title?.trim()) return item.manual_title.trim();
   const dir = (item.preview_target_dir || '').replace(/[\\/]+$/, '');
@@ -77,6 +117,7 @@ export function getDraftForReview(
     number: (item.manual_number || item.detected_number || '').trim(),
     title: type === 'cn' ? defaultCnTitleFromReview(item) : (item.manual_title || '').trim(),
     type,
+    suffix: normalizeSuffixChip(item.jav_suffix),
   };
 }
 
