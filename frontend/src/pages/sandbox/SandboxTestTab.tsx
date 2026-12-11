@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { CornerDownRight, FlaskConical, Play, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FlaskConical, Play, Trash2 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Button, Cluster, EmptyState, InlineRow, Panel, Segmented, Skeleton, Stack } from '../../components/ui';
+import { Button, Cluster, EmptyState, Panel, Segmented, Skeleton, Stack, TableWrap } from '../../components/ui';
 import { api } from '../../lib/api';
 import type { RouteMode, SandboxResultItem } from '../../types/api';
+import '../../styles/stitch-media-sandbox.css';
 
 const SAMPLE_LINES: readonly string[] = [
   'hhd800.com@SSIS-816-C.mp4',
@@ -47,6 +48,7 @@ interface SandboxTestController {
   liveScrape: boolean;
   setLiveScrape: (next: boolean) => void;
   running: boolean;
+  elapsedMs: number | null;
   results: SandboxResultItem[];
   handleRunSandbox: () => Promise<void>;
   applyChip: (chip: QuickChip) => void;
@@ -61,6 +63,7 @@ function useSandboxTest(
   const [routeMode, setRouteMode] = useState<RouteMode>('mixed');
   const [liveScrape, setLiveScrape] = useState(false);
   const [running, setRunning] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState<number | null>(null);
   const [results, setResults] = useState<SandboxResultItem[]>([]);
   const autoRanRef = useRef(false);
 
@@ -68,6 +71,7 @@ function useSandboxTest(
     if (!autoRunOnMount || autoRanRef.current) return;
     let cancelled = false;
     setRunning(true);
+    const t0 = performance.now();
     void api
       .testSandbox({
         inputs: [...SAMPLE_LINES],
@@ -77,6 +81,7 @@ function useSandboxTest(
       .then((res) => {
         if (cancelled) return;
         autoRanRef.current = true;
+        setElapsedMs(Math.max(1, Math.round(performance.now() - t0)));
         setResults(Array.isArray(res.results) ? res.results : []);
       })
       .catch(() => {
@@ -100,6 +105,7 @@ function useSandboxTest(
       return;
     }
     setRunning(true);
+    const t0 = performance.now();
     try {
       const res = await api.testSandbox({
         inputs,
@@ -108,6 +114,7 @@ function useSandboxTest(
       });
       const list = Array.isArray(res.results) ? res.results : [];
       autoRanRef.current = true;
+      setElapsedMs(Math.max(1, Math.round(performance.now() - t0)));
       setResults(list);
       toast.success('沙盒测试完成', `共解析 ${list.length} 条`);
     } catch (err) {
@@ -141,6 +148,7 @@ function useSandboxTest(
     liveScrape,
     setLiveScrape,
     running,
+    elapsedMs,
     results,
     handleRunSandbox,
     applyChip,
@@ -177,9 +185,20 @@ function SandboxInputCard({
   onApplyChip,
   onRun,
 }: SandboxInputCardProps) {
+  const lineCount = useMemo(
+    () =>
+      rawInputs
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean).length,
+    [rawInputs],
+  );
+
   return (
     <Panel
-      title="批量测试输入"
+      title="测试文件名输入"
+      className="stitch-sandbox-panel"
+      badge={<span className="badge tnum">{lineCount} 条样例</span>}
       actions={
         <button
           type="button"
@@ -199,7 +218,7 @@ function SandboxInputCard({
         onChange={(e) => onRawInputsChange(e.target.value)}
         placeholder="输入文件名或路径，每行一条..."
         aria-label="待测试列表"
-        className="kk-textarea mono"
+        className="kk-textarea mono stitch-sandbox-textarea"
       />
 
       <Cluster gap="2" aria-label="快捷样本">
@@ -215,7 +234,7 @@ function SandboxInputCard({
         ))}
       </Cluster>
 
-      <Stack gap="3" className="u-border-t u-pt-4">
+      <Stack gap="3" className="stitch-sandbox-controls">
         <div className="opt-row">
           <span className="t-label">路由模式</span>
           <Segmented
@@ -225,8 +244,8 @@ function SandboxInputCard({
             onChange={onRouteModeChange}
           />
         </div>
-        <div className="opt-row">
-          <label className="u-flex u-gap-2 u-items-center u-pointer">
+        <div className="stitch-sandbox-switch-row">
+          <label className="stitch-sandbox-live-label">
             <button
               type="button"
               className="switch"
@@ -249,95 +268,162 @@ function SandboxInputCard({
   );
 }
 
+function resolveStatusPill(
+  r: SandboxResultItem,
+  isJav: boolean,
+  cleanTitle: string,
+  errMsg?: string,
+): { label: string; tone: string; title: string } {
+  if (errMsg) {
+    return { label: '异常', tone: 'b-danger', title: errMsg };
+  }
+  if (isJav) {
+    if (r.confidence === 'high') {
+      return { label: '高置信', tone: 'b-ok', title: '番号高置信匹配' };
+    }
+    if (r.confidence === 'medium') {
+      return { label: '中置信', tone: 'b-warn', title: '番号中置信匹配，建议复核' };
+    }
+    if (r.confidence === 'low') {
+      return { label: '待确认', tone: 'b-danger', title: '未识别或低置信度，将转入待确认' };
+    }
+    return r.number || r.jav_number
+      ? { label: '已匹配', tone: 'b-ok', title: '已提取番号' }
+      : { label: '待确认', tone: 'b-warn', title: '未识别番号' };
+  }
+  return cleanTitle && cleanTitle !== '未命名视频'
+    ? { label: '已洗名', tone: 'b-ok', title: '国产标题清洗完成' }
+    : { label: '待确认', tone: 'b-warn', title: '清洗结果为空，需人工确认' };
+}
+
 function SandboxResultsCard({
   results,
   running = false,
+  elapsedMs = null,
 }: {
   results: SandboxResultItem[];
   running?: boolean;
+  elapsedMs?: number | null;
 }) {
   return (
     <Panel
-      title="解析结果"
-      badge={<span className="badge tnum">{results.length} 条</span>}
+      title="实时解析对照结果"
+      className="stitch-sandbox-panel"
+      badge={
+        <span className="badge tnum">
+          {elapsedMs !== null ? `耗时 ${elapsedMs} ms · ` : ''}
+          {results.length} 条
+        </span>
+      }
       flush
     >
       {running && results.length === 0 ? (
-        <div className="sandbox-grid">
-          <Skeleton size="card" />
-          <Skeleton size="card" />
-          <Skeleton size="card" />
-          <Skeleton size="card" />
+        <div className="panel-body">
+          <Skeleton size="row" width="full" />
+          <Skeleton size="row" width="full" />
+          <Skeleton size="row" width="full" />
+          <Skeleton size="row" width="full" />
         </div>
       ) : results.length === 0 ? (
         <div className="panel-body">
           <EmptyState compact icon={<FlaskConical size={20} />} title="等待运行测试" />
         </div>
       ) : (
-        <div className="sandbox-grid" data-testid="sandbox-results-list">
-          {results.map((r, idx) => {
-            const isJav = (r.media_type || r.type || 'cn').toLowerCase() === 'jav';
-            const num = r.number || r.jav_number || '';
-            const suffixUpper = (r.suffix || '').toUpperCase();
-            const hasChineseSub = Boolean(r.has_chinese_sub) || suffixUpper.includes('C');
-            const isUncensored = Boolean(r.is_uncensored) || suffixUpper.includes('U');
-            const part = r.part || r.part_label || '';
-            const scrapedTitle = r.scraped_title || r.movie?.title || '';
-            const cleanTitle = r.clean_title || r.title || '';
-            const actors = r.actors ?? r.movie?.actors ?? [];
-            const provider = r.provider || r.movie?.provider || '';
-            const finalPath =
-              r.target_path || [r.target_dir, r.target_file].filter(Boolean).join('/');
-            const errMsg = r.scrape_error || r.error || r.message;
+        <TableWrap className="stitch-sandbox-table-wrap" data-testid="sandbox-results-list">
+          <table className="tbl stitch-sandbox-table">
+            <colgroup>
+              <col className="stitch-col-code" />
+              <col className="stitch-col-region" />
+              <col className="stitch-col-tags" />
+              <col className="stitch-col-title" />
+              <col className="stitch-col-dest" />
+              <col className="stitch-col-status" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th className="stitch-col-code">识别番号</th>
+                <th className="stitch-col-region">分区</th>
+                <th className="stitch-col-tags">清洗 / 标签</th>
+                <th className="stitch-col-title">洗净名</th>
+                <th className="stitch-col-dest">目标预览</th>
+                <th className="stitch-col-status">置信度</th>
+              </tr>
+            </thead>
+            <tbody>
+              {results.map((r, idx) => {
+                const isJav = (r.media_type || r.type || 'cn').toLowerCase() === 'jav';
+                const num = r.number || r.jav_number || '';
+                const suffixUpper = (r.suffix || '').toUpperCase();
+                const hasChineseSub = Boolean(r.has_chinese_sub) || suffixUpper.includes('C');
+                const isUncensored = Boolean(r.is_uncensored) || suffixUpper.includes('U');
+                const part = r.part || r.part_label || '';
+                const scrapedTitle = r.scraped_title || r.movie?.title || '';
+                const cleanTitle = r.clean_title || r.title || '';
+                const actors = r.actors ?? r.movie?.actors ?? [];
+                const provider = r.provider || r.movie?.provider || '';
+                const finalPath =
+                  r.target_path || [r.target_dir, r.target_file].filter(Boolean).join('/');
+                const errMsg = r.scrape_error || r.error || r.message;
+                const displayTitle = scrapedTitle || cleanTitle || r.target_file || '—';
+                const statusPill = resolveStatusPill(r, isJav, cleanTitle, errMsg);
+                const codeDisplay = num ? `${num}${r.suffix || ''}` : '—';
+                const subTitle = actors.length > 0 ? `${actors.join('、')} · ${r.input}` : r.input;
 
-            return (
-              <div key={`${r.input}-${idx}`} className="sandbox-item">
-                <InlineRow gap="2" justify="between">
-                  <InlineRow gap="2" className="u-min-w-0">
-                    <span className={`badge ${isJav ? 'b-jav' : 'b-cn'}`}>
-                      {isJav ? '日区' : '国产'}
-                    </span>
-                    {num ? <span className="badge mono">{num}</span> : null}
-                    {provider ? <span className="badge b-accent">{provider}</span> : null}
-                    <span className="t-item trunc">{scrapedTitle || cleanTitle || '—'}</span>
-                  </InlineRow>
-                  <InlineRow gap="1" className="u-shrink-0">
-                    {hasChineseSub ? <span className="badge b-ok">中字</span> : null}
-                    {isUncensored ? <span className="badge b-warn">无码</span> : null}
-                    {part ? <span className="badge">分片 {part}</span> : null}
-                  </InlineRow>
-                </InlineRow>
-
-                <div className="mono t-meta trunc" title={r.input}>
-                  {r.input}
-                </div>
-
-                {actors.length > 0 ? (
-                  <div className="t-meta">演员：{actors.join('、')}</div>
-                ) : null}
-
-                {finalPath ? (
-                  <InlineRow gap="1" className="u-min-w-0 t-meta u-accent">
-                    <CornerDownRight
-                      size={13}
-                      className="u-shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span className="mono trunc" title={finalPath}>
-                      {finalPath}
-                    </span>
-                  </InlineRow>
-                ) : null}
-
-                {errMsg ? (
-                  <div className="t-meta u-warn">
-                    {errMsg}
-                  </div>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
+                return (
+                  <tr key={`${r.input}-${idx}`}>
+                    <td>
+                      <span
+                        className={`mono stitch-trunc${num ? ' stitch-sandbox-code' : ' t-meta'}`}
+                        title={num ? codeDisplay : r.input}
+                      >
+                        {codeDisplay}
+                      </span>
+                    </td>
+                    <td>
+                      <span className={`badge ${isJav ? 'b-jav' : 'b-cn'}`}>
+                        {isJav ? '日区' : '国产'}
+                      </span>
+                    </td>
+                    <td>
+                      <div className="stitch-sandbox-tags">
+                        {hasChineseSub ? <span className="badge b-ok">中字</span> : null}
+                        {isUncensored ? <span className="badge b-warn">无码</span> : null}
+                        {part ? <span className="badge">分片 {part}</span> : null}
+                        {provider ? <span className="badge b-accent">{provider}</span> : null}
+                        {!hasChineseSub && !isUncensored && !part && !provider ? (
+                          <span className="t-meta">{isJav ? '标准提取' : '规则洗名'}</span>
+                        ) : null}
+                      </div>
+                    </td>
+                    <td>
+                      <div className="stitch-sandbox-cell-stack">
+                        <span className="t-item stitch-trunc" title={displayTitle}>
+                          {displayTitle}
+                        </span>
+                        <span className="mono stitch-sandbox-sub stitch-trunc" title={subTitle}>
+                          {subTitle}
+                        </span>
+                      </div>
+                    </td>
+                    <td>
+                      <span
+                        className={`mono stitch-trunc ${errMsg ? 'u-warn' : 't-meta'}`}
+                        title={errMsg ? `${finalPath || ''}（${errMsg}）` : finalPath || '—'}
+                      >
+                        {finalPath || errMsg || '—'}
+                      </span>
+                    </td>
+                    <td className="stitch-col-status">
+                      <span className={`badge ${statusPill.tone}`} title={statusPill.title}>
+                        {statusPill.label}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </TableWrap>
       )}
     </Panel>
   );
@@ -348,7 +434,7 @@ export function SandboxTestTab() {
 
   return (
     <div
-      className="split-lab"
+      className="stitch-sandbox-split"
       role="tabpanel"
       id="sandbox-rules-panel-sandbox"
       aria-labelledby="sandbox-rules-tab-sandbox"
@@ -366,7 +452,11 @@ export function SandboxTestTab() {
         onRun={() => void sandbox.handleRunSandbox()}
       />
 
-      <SandboxResultsCard results={sandbox.results} running={sandbox.running} />
+      <SandboxResultsCard
+        results={sandbox.results}
+        running={sandbox.running}
+        elapsedMs={sandbox.elapsedMs}
+      />
     </div>
   );
 }

@@ -14,6 +14,7 @@ import { AliasesTab } from './rules/AliasesTab';
 import { ReplayTab } from './rules/ReplayTab';
 import { NamingRulesTab } from './sandbox/NamingRulesTab';
 import { SandboxTestTab } from './sandbox/SandboxTestTab';
+import '../styles/stitch-media-sandbox.css';
 
 export type ScraperLabSubRoute = LabTabId;
 export type ScraperLabTab = LabTabId | 'rules';
@@ -28,7 +29,7 @@ export interface ScraperLabPageProps {
 
 function normalizeLabTab(tab?: ScraperLabTab): LabTabId {
   if (tab === 'rules') return 'words';
-  return tab ?? 'search';
+  return tab ?? 'sandbox';
 }
 
 const QUICK_CODES = ['SSIS-816', 'IPZZ-526', 'JUR-107', '200GANA-2890'] as const;
@@ -183,9 +184,10 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
       : '';
 
   return (
-    <div className="split-lab" data-testid="lab-search">
+    <div className="stitch-lab-split" data-testid="lab-search">
       <Panel
         title="MetaTube 多源直搜"
+        className="stitch-lab-panel"
         badge={
           searched && !failure ? (
             <span className="badge b-ok">{providerCount} 源命中</span>
@@ -308,6 +310,7 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
 
       <Panel
         title="元数据与 Emby 命名预览"
+        className="stitch-lab-panel"
         badge={
           selected ? (
             <span className="badge b-accent">
@@ -394,7 +397,7 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
 export function ScraperLabPage({
   activeTab,
   subRoute,
-  initialTab = 'search',
+  initialTab = 'sandbox',
   onTabChange,
   onNavigate,
 }: ScraperLabPageProps) {
@@ -402,7 +405,7 @@ export function ScraperLabPage({
     normalizeLabTab(activeTab ?? subRoute ?? initialTab),
   );
   const [draftWords, setDraftWords] = useState<WordsConfig | null>(null);
-  const currentTab: LabTabId = activeTab ?? subRoute ?? localTab;
+  const currentTab: LabTabId = normalizeLabTab(activeTab ?? subRoute ?? localTab);
 
   useEffect(() => {
     setLocalTab(normalizeLabTab(activeTab ?? subRoute ?? initialTab));
@@ -416,25 +419,23 @@ export function ScraperLabPage({
 
   return (
     <div className="stack" data-testid="sandbox-page">
-      <PageHeader
-        title="刮削实验室"
-        meta="MetaTube 直搜、文件名分流沙盒、命名模板与规则回放"
-      />
+      <PageHeader title="刮削与沙盒" />
       <SectionTabs<LabTabId>
         id="lab"
-        label="刮削实验室标签"
+        label="刮削与沙盒标签"
         active={currentTab}
         onChange={handleChangeTab}
         tabs={[
-          { id: 'search', label: 'MetaTube 搜索' },
           { id: 'sandbox', label: '文件名沙盒' },
-          { id: 'words', label: '模板与词表' },
+          { id: 'search', label: 'MetaTube 直搜' },
           { id: 'replay', label: '规则回放' },
-          { id: 'aliases', label: '别名映射' },
         ]}
       />
-      {currentTab === 'search' ? <SearchTab onNavigate={onNavigate} /> : null}
       {currentTab === 'sandbox' ? <SandboxTestTab /> : null}
+      {currentTab === 'search' ? <SearchTab onNavigate={onNavigate} /> : null}
+      {currentTab === 'replay' ? (
+        <ReplayTab draftWords={draftWords} onNavigate={onNavigate} />
+      ) : null}
       {currentTab === 'words' ? (
         <div className="stack" data-testid="rules-words-page">
           <NamingRulesTab
@@ -442,9 +443,6 @@ export function ScraperLabPage({
             onNavigate={onNavigate}
           />
         </div>
-      ) : null}
-      {currentTab === 'replay' ? (
-        <ReplayTab draftWords={draftWords} onNavigate={onNavigate} />
       ) : null}
       {currentTab === 'aliases' ? <AliasesTab /> : null}
     </div>

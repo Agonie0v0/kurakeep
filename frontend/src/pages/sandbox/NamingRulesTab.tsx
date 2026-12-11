@@ -22,6 +22,7 @@ import { useToast } from '../../components/Toast';
 import { Button, Cluster, ConfirmDialog, InlineRow, Panel, Skeleton } from '../../components/ui';
 import { api } from '../../lib/api';
 import type { JavConfig, NavPage, WordsConfig } from '../../types/api';
+import '../../styles/stitch-media-sandbox.css';
 
 const TEMPLATE_TOKENS = [
   ['{actor}', '主演员'],
@@ -576,15 +577,17 @@ export function NamingRulesTab({
 
   if (rules.loading || !rules.jav || !rules.words) {
     return (
-      <div className="field-grid">
-        <Skeleton size="canvas" />
-        <Skeleton size="canvas" />
+      <div className="stitch-naming-root">
+        <div className="field-grid">
+          <Skeleton size="canvas" />
+          <Skeleton size="canvas" />
+        </div>
       </div>
     );
   }
 
   return (
-    <>
+    <div className="stitch-naming-root">
       <div
         className="field-grid u-items-start"
         role="tabpanel"
@@ -642,7 +645,7 @@ export function NamingRulesTab({
         onCancel={() => rules.setConfirmResetOpen(false)}
         onConfirm={() => void rules.handleResetWords()}
       />
-    </>
+    </div>
   );
 }
 
