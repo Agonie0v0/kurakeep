@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Archive, RotateCcw, Save } from 'lucide-react';
+import { RotateCcw, Save } from 'lucide-react';
 import { DirPickerDialog } from '../components/DirPickerDialog';
 import { useToast } from '../components/Toast';
 import { UpdateSettings } from '../components/UpdateSettings';
@@ -859,20 +859,7 @@ export function SettingsPage({
                 />
               </Panel>
               <Panel>
-                <Block
-                  title="版本与更新"
-                  actions={
-                    onNavigate ? (
-                      <Button
-                        size="sm"
-                        onClick={() => onNavigate('ops', 'backup')}
-                      >
-                        <Archive size={13} aria-hidden="true" />
-                        备份与配置迁移 →
-                      </Button>
-                    ) : undefined
-                  }
-                >
+                <Block title="版本与更新">
                   <UpdateSettings
                     versionInfo={versionInfo}
                     updateCheck={updateCheck}
