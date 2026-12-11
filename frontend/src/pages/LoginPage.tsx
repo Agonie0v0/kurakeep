@@ -2,13 +2,12 @@ import { useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
   AlertTriangle,
   CircleAlert,
-  Clapperboard,
   Eye,
   EyeOff,
   Lock,
   User,
 } from 'lucide-react';
-import { ThemePicker } from '../components/ThemePicker';
+import { BrandMark } from '../components/BrandMark';
 import { Button } from '../components/ui';
 import { api } from '../lib/api';
 import { formatDisplayVersion } from '../lib/format';
@@ -36,6 +35,7 @@ export function LoginPage({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
+  void appearance;
   const showDefaultHint = Boolean(defaultCredentials || defaultPassword);
   const badgeVersion = formatDisplayVersion(versionText);
 
@@ -72,24 +72,24 @@ export function LoginPage({
   const passwordInvalid = Boolean(error && (!password || Boolean(username.trim())));
 
   return (
-    <>
-      <div className="ambient-backdrop" aria-hidden="true" />
-      <div className="login-page">
-        <div className="login-topbar">
-          <ThemePicker controller={appearance} />
-        </div>
+    <div className="login-page">
+      <div className="login-ambient" aria-hidden="true">
+        <span className="login-orb login-orb-1" />
+        <span className="login-orb login-orb-2" />
+        <span className="login-orb login-orb-3" />
+      </div>
 
-        <section
-          className="login-dialog"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="kurakeep-login-title"
-        >
-          <header className="login-header">
-            <div className="login-brand-row">
-              <span className="login-brand-mark" aria-hidden="true">
-                <Clapperboard size={18} />
-              </span>
+      <section
+        className="login-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="kurakeep-login-title"
+      >
+        <header className="login-header">
+          <div className="login-brand-row">
+            <span className="login-brand-mark" aria-hidden="true">
+              <BrandMark size={22} />
+            </span>
               <div className="login-brand-text">
                 <div className="login-title-line">
                   <h1 id="kurakeep-login-title">KuraKeep</h1>
@@ -210,6 +210,5 @@ export function LoginPage({
           ) : null}
         </section>
       </div>
-    </>
   );
 }

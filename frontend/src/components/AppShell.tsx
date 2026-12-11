@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
-import { Clapperboard, LogOut, Plus, Search } from 'lucide-react';
+import { ChevronRight, LogOut, Plus, Search } from 'lucide-react';
 import { formatDisplayVersion, phaseLabel } from '../lib/format';
 import { THEME_PRESETS, type AppearanceController } from '../lib/theme';
 import type {
@@ -10,6 +10,7 @@ import type {
   SystemVersionInfo,
   UpdateCheckResponse,
 } from '../types/api';
+import { BrandMark } from './BrandMark';
 import { CommandPalette, type CommandItem } from './CommandPalette';
 import {
   NAV_SECTIONS,
@@ -17,7 +18,6 @@ import {
   SECTION_META,
   getSectionGroupLabel,
 } from './Navigation';
-import { ThemePicker } from './ThemePicker';
 
 export interface AppShellProps {
   currentPage: CanonicalNavPage;
@@ -78,7 +78,6 @@ export function AppShell({
   defaultPassword = false,
   defaultCredentials = false,
   appearance,
-  onOpenAppearance,
   onOpenAddOffline,
   onLogout,
   versionInfo,
@@ -104,42 +103,68 @@ export function AppShell({
       ? ` ${status.processed}/${status.total}`
       : '';
 
+  const storageName = backendLabel(status?.backend);
   const stateLabel = !status
     ? '连接中'
     : isRunning
-      ? `运行${progressText}`
-      : status.last_error
-        ? '异常'
+      ? `整理中${progressText}`
+      : hasOpsError
+        ? `${storageName} · 异常`
         : status.configured
-          ? '在线'
-          : '待配置';
-  const statusTone: 'ok' | 'warn' | 'danger' | 'neutral' = !status
+          ? `${storageName} · 在线`
+          : `${storageName} · 待配置`;
+  const statusTone: 'live' | 'ok' | 'warn' | 'danger' | 'neutral' = !status
     ? 'neutral'
-    : status.last_error
+    : hasOpsError
       ? 'danger'
-      : status.configured
-        ? 'ok'
-        : 'warn';
+      : isRunning
+        ? 'live'
+        : status.configured
+          ? 'ok'
+          : 'warn';
   const statusTitle = isRunning
-    ? `运行中${progressText} · ${phaseLabel(status?.phase ?? '')}`
-    : status?.last_error
+    ? `整理中${progressText} · ${phaseLabel(status?.phase ?? '')}`
+    : hasOpsError
       ? '最近异常 · 点击查看系统体检'
       : '点击查看系统体检与连通状态';
+
+  const scheduleText = isRunning
+    ? status?.phase && status.phase !== 'idle'
+      ? phaseLabel(status.phase)
+      : '整理中'
+    : !status
+      ? '—'
+      : status.scheduler_enabled
+        ? '定时巡检'
+        : '手动触发';
+
+  const modeText = hasOpsError
+    ? '需体检'
+    : !status
+      ? '—'
+      : status.dry_run
+        ? '试运行'
+        : '正式入库';
+  const modeTone: 'default' | 'warn' | 'danger' = hasOpsError
+    ? 'danger'
+    : status?.dry_run
+      ? 'warn'
+      : 'default';
 
   const hasUpdate = Boolean(updateCheck?.update_available);
   const hasSettingsAlert = Boolean(
     hasUpdate || defaultPassword || defaultCredentials,
   );
-  const openMoreAppearance =
-    onOpenAppearance ?? (() => onNavigate('settings', 'system'));
 
   const sectionMeta = SECTION_META[currentPage] ?? SECTION_META.overview;
   const groupLabel = getSectionGroupLabel(currentPage);
   const versionText = formatDisplayVersion(versionInfo?.current?.version);
   const opsUsed = status?.ops_used ?? 0;
   const maxOps = status?.max_ops ?? 0;
-  const opsPct =
-    maxOps > 0 ? Math.min(100, Math.round((opsUsed / maxOps) * 100)) : 0;
+  const opsRatio = maxOps > 0 ? (opsUsed / maxOps) * 100 : 0;
+  const opsPct = Math.min(100, Math.round(opsRatio));
+  const quotaTone: 'normal' | 'warn' | 'danger' =
+    opsRatio >= 90 ? 'danger' : opsRatio >= 70 ? 'warn' : 'normal';
   const opsText = maxOps > 0 ? `${opsUsed} / ${maxOps}` : `${opsUsed} / —`;
 
   const items = useMemo<CommandItem[]>(() => {
@@ -211,7 +236,7 @@ export function AppShell({
             aria-label="KuraKeep 概览"
           >
             <span className="brand-mark" aria-hidden="true">
-              <Clapperboard />
+              <BrandMark size={18} />
             </span>
             <span className="brand-copy">
               <span className="brand-name">KuraKeep</span>
@@ -242,39 +267,72 @@ export function AppShell({
             type="button"
             className="rail-status"
             data-testid="rail-telemetry"
+            data-tone={statusTone}
             onClick={() => onNavigate('health')}
             title={statusTitle}
           >
-            <span className="rail-telemetry-row">
+            <span className="rail-telemetry-top">
               <span className="rail-telemetry-status">
                 <span
-                  className={`dot${statusTone !== 'neutral' ? ` ${statusTone}` : ''}${isRunning ? ' live' : ''}`}
+                  className={`dot${
+                    statusTone === 'live'
+                      ? ' live'
+                      : statusTone !== 'neutral'
+                        ? ` ${statusTone}`
+                        : ''
+                  }`}
                   aria-hidden="true"
                 />
-                <span className="trunc">
-                  {backendLabel(status?.backend)} · {stateLabel}
+                <span className="trunc">{stateLabel}</span>
+              </span>
+              <span className="rail-telemetry-meta">
+                <span className={`rail-telemetry-pill${sseConnected ? ' is-live' : ''}`}>
+                  {sseConnected ? (
+                    <span className="rail-live-dot" aria-hidden="true" />
+                  ) : null}
+                  <span>{sseConnected ? '实时' : '轮询'}</span>
+                </span>
+                <ChevronRight
+                  size={13}
+                  className="rail-telemetry-arrow"
+                  aria-hidden="true"
+                />
+              </span>
+            </span>
+
+            <span className="rail-telemetry-grid">
+              <span className="rail-telemetry-cell">
+                <span className="rail-telemetry-cell-label">调度</span>
+                <span className="rail-telemetry-cell-val trunc">{scheduleText}</span>
+              </span>
+              <span className="rail-telemetry-cell">
+                <span className="rail-telemetry-cell-label">模式</span>
+                <span
+                  className={`rail-telemetry-cell-val trunc${modeTone !== 'default' ? ` is-${modeTone}` : ''}`}
+                >
+                  {modeText}
                 </span>
               </span>
-              <span className="rail-telemetry-link">
-                {sseConnected ? '实时' : '轮询'}
+            </span>
+
+            <span className="rail-telemetry-quota">
+              <span className="rail-telemetry-row">
+                <span className="rail-telemetry-sub">风控配额</span>
+                <span className="rail-telemetry-val tnum">{opsText}</span>
               </span>
-            </span>
-            <span className="rail-telemetry-row">
-              <span className="rail-telemetry-sub">本轮操作配额</span>
-              <span className="rail-telemetry-val tnum">{opsText}</span>
-            </span>
-            <span
-              className="rail-slim-bar"
-              role="progressbar"
-              aria-valuenow={opsPct}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label="本轮操作配额占比"
-            >
               <span
-                className="rail-slim-bar-fill"
-                style={{ width: `${opsPct}%` }}
-              />
+                className="rail-slim-bar"
+                role="progressbar"
+                aria-valuenow={opsPct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label="风控配额占比"
+              >
+                <span
+                  className={`rail-slim-bar-fill${quotaTone !== 'normal' ? ` is-${quotaTone}` : ''}`}
+                  style={{ width: `${opsPct}%` }}
+                />
+              </span>
             </span>
           </button>
         </div>
@@ -323,7 +381,6 @@ export function AppShell({
                 <span className="badge b-accent">新版本</span>
               </button>
             ) : null}
-            <ThemePicker controller={appearance} openMore={openMoreAppearance} />
             {username ? (
               <button
                 type="button"

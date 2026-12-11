@@ -32,7 +32,7 @@ export function EngineCoreSection({ config, onChange }: EngineSectionProps) {
   return (
     <>
       <Block title="运行模式与调度">
-        <div>
+        <div className="switch-grid-2">
           <SwitchRow
             title="默认试运行"
             desc="仅模拟预览，不移动文件"
@@ -139,7 +139,7 @@ export function EnginePolicySection({ config, onChange }: EngineSectionProps) {
 
   return (
     <Block title="拦截与退避">
-      <div>
+      <div className="switch-grid-2">
         <SwitchRow
           title="入库前重复拦截"
           desc="入库前比对指纹，重复时转入待确认"

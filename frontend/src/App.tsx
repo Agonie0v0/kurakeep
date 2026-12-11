@@ -412,17 +412,19 @@ function AppContent() {
 
   if (checkingAuth) {
     return (
-      <>
-        <div className="ambient-backdrop" aria-hidden="true" />
-        <div className="login-page">
-          <div className="login-dialog kk-stack">
-            <Skeleton size="heading" className="u-ctl-md" />
-            <Skeleton size="ctl" />
-            <Skeleton size="ctl" />
-            <Skeleton size="ctl" />
-          </div>
+      <div className="login-page">
+        <div className="login-ambient" aria-hidden="true">
+          <span className="login-orb login-orb-1" />
+          <span className="login-orb login-orb-2" />
+          <span className="login-orb login-orb-3" />
         </div>
-      </>
+        <div className="login-dialog kk-stack">
+          <Skeleton size="heading" className="u-ctl-md" />
+          <Skeleton size="ctl" />
+          <Skeleton size="ctl" />
+          <Skeleton size="ctl" />
+        </div>
+      </div>
     );
   }
 
