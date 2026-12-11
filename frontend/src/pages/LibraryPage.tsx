@@ -67,8 +67,8 @@ const SOURCE_OPTIONS: ReadonlyArray<{ value: DataSource; label: string }> = [
 ];
 
 const VIEW_OPTIONS: ReadonlyArray<{ value: ViewMode; label: string }> = [
-  { value: 'posters', label: '海报墙' },
-  { value: 'backdrops', label: '剧照' },
+  { value: 'posters', label: '海报墙 2:3' },
+  { value: 'backdrops', label: '剧照 16:9' },
   { value: 'actors', label: '演员' },
   { value: 'table', label: '表格' },
 ];
@@ -98,6 +98,7 @@ function embyEffectiveRating(item: EmbyBrowseItem): number {
 
 function MediaTile({
   variant,
+  selected = false,
   testId,
   ariaLabel,
   onOpen,
@@ -108,6 +109,7 @@ function MediaTile({
   subLine,
 }: {
   variant: 'poster' | 'backdrop';
+  selected?: boolean;
   testId: string;
   ariaLabel: string;
   onOpen: () => void;
@@ -118,12 +120,13 @@ function MediaTile({
   subLine: string;
 }) {
   const isPoster = variant === 'poster';
+  const baseClass = isPoster ? 'emby-poster-card' : 'emby-backdrop-card';
   return (
     <button
       type="button"
       role="button"
       tabIndex={0}
-      className={isPoster ? 'emby-poster-card' : 'emby-backdrop-card'}
+      className={selected ? `${baseClass} is-selected` : baseClass}
       aria-label={ariaLabel}
       data-testid={testId}
       onClick={onOpen}
@@ -743,6 +746,7 @@ export function LibraryPage({
       <MediaTile
         key={item.id}
         variant={tileVariant}
+        selected={drawerItem?.id === item.id}
         testId={tileVariant === 'poster' ? `poster-card-${item.id}` : `backdrop-card-${item.id}`}
         ariaLabel={`查看 ${title} ${tileVariant === 'poster' ? '详情' : '剧照与详情'}`}
         onOpen={() => openHistoryDrawer(item)}
@@ -784,6 +788,7 @@ export function LibraryPage({
       <MediaTile
         key={item.id}
         variant={tileVariant}
+        selected={drawerEmbyItem?.id === item.id}
         testId={
           tileVariant === 'poster'
             ? `emby-poster-card-${item.id}`
@@ -905,6 +910,7 @@ export function LibraryPage({
                     key={item.id}
                     role="button"
                     tabIndex={0}
+                    className={drawerEmbyItem?.id === item.id ? 'is-selected' : undefined}
                     aria-label={`查看 Emby 影片 ${title} 详情`}
                     onClick={() => openEmbyDrawer(item)}
                     onKeyDown={(e) => {
@@ -995,6 +1001,7 @@ export function LibraryPage({
                   key={item.id}
                   role="button"
                   tabIndex={0}
+                  className={drawerItem?.id === item.id ? 'is-selected' : undefined}
                   aria-label={`查看 ${title} 详情`}
                   onClick={() => openHistoryDrawer(item)}
                   onKeyDown={(e) => {
@@ -1241,7 +1248,6 @@ export function LibraryPage({
     <>
       <PageHeader
         title="影视媒体库"
-        meta={liveCountText}
         actions={
           source === 'kurakeep' ? (
             <>
@@ -1266,12 +1272,22 @@ export function LibraryPage({
                 导出 JSON
               </a>
             </>
-          ) : undefined
+          ) : (
+            <Button
+              size="sm"
+              loading={embyLoading}
+              onClick={() => void loadEmbyLibrary()}
+              aria-label="刷新 Emby 实库"
+            >
+              <RefreshCw size={14} aria-hidden="true" />
+              同步 Emby
+            </Button>
+          )
         }
       />
 
-      <section className="panel">
-        {/* 顶部工具栏：数据源切换 + 实时计数 | 搜索框 + 4 视图分段切换 */}
+      <section className="panel emby-library-panel">
+        {/* 顶部工具栏：数据源切换 + 计数 + Emby 分库条 | 搜索框 + 4 视图分段切换 */}
         <div className="emby-toolbar">
           <div className="emby-toolbar-left">
             <div
@@ -1297,6 +1313,44 @@ export function LibraryPage({
             <span className="emby-source-count tnum" data-testid="lib-source-count">
               {liveCountText}
             </span>
+
+            {source === 'emby' && embyConfigured === true && embyViews.length > 0 ? (
+              <>
+                <span className="emby-subbar-divider" aria-hidden="true" />
+                <div
+                  className="emby-views-inline"
+                  role="group"
+                  aria-label="Emby 媒体分库"
+                  data-testid="emby-views-bar"
+                >
+                  <Chip
+                    active={embyParentId === ''}
+                    aria-label="全部 Emby 分库"
+                    data-testid="emby-view-all"
+                    onClick={() => {
+                      setEmbyParentId('');
+                      setEmbyPage(1);
+                    }}
+                  >
+                    全部
+                  </Chip>
+                  {embyViews.map((v) => (
+                    <Chip
+                      key={v.id}
+                      active={embyParentId === v.id}
+                      aria-label={`Emby 分库 ${v.name}`}
+                      data-testid={`emby-view-${v.id}`}
+                      onClick={() => {
+                        setEmbyParentId(embyParentId === v.id ? '' : v.id);
+                        setEmbyPage(1);
+                      }}
+                    >
+                      {v.name}
+                    </Chip>
+                  ))}
+                </div>
+              </>
+            ) : null}
           </div>
 
           <div className="emby-toolbar-right">
@@ -1344,57 +1398,7 @@ export function LibraryPage({
           </div>
         </div>
 
-        {/* Emby 实库分库 views 筛选芯片 */}
-        {source === 'emby' && embyConfigured === true && embyViews.length > 0 ? (
-          <div
-            className="emby-views-row"
-            role="group"
-            aria-label="Emby 媒体分库"
-            data-testid="emby-views-bar"
-          >
-            <div className="emby-subbar-group">
-              <Chip
-                active={embyParentId === ''}
-                aria-label="全部 Emby 分库"
-                data-testid="emby-view-all"
-                onClick={() => {
-                  setEmbyParentId('');
-                  setEmbyPage(1);
-                }}
-              >
-                全部
-              </Chip>
-              {embyViews.map((v) => (
-                <Chip
-                  key={v.id}
-                  active={embyParentId === v.id}
-                  aria-label={`Emby 分库 ${v.name}`}
-                  data-testid={`emby-view-${v.id}`}
-                  onClick={() => {
-                    setEmbyParentId(embyParentId === v.id ? '' : v.id);
-                    setEmbyPage(1);
-                  }}
-                >
-                  {v.name}
-                </Chip>
-              ))}
-            </div>
-            {activeActorFilter ? (
-              <button
-                type="button"
-                className="emby-actor-active-chip"
-                aria-label={`清除演员筛选 ${activeActorFilter}`}
-                data-testid="active-actor-chip"
-                onClick={() => setEmbyActor('')}
-              >
-                <span>演员: {activeActorFilter}</span>
-                <X size={12} aria-hidden="true" />
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-
-        {/* 次级筛选条（演员模式下自动隐藏） */}
+        {/* 次级筛选条（演员模式下隐藏筛选栏；Emby 模式下仅在有演员筛选时显示清除芯片） */}
         {source === 'kurakeep' && view !== 'actors' ? (
           <div className="emby-subbar" data-testid="lib-subbar">
             <div className="emby-subbar-group">
@@ -1585,7 +1589,6 @@ export function LibraryPage({
           </div>
         ) : source === 'emby' &&
           view !== 'actors' &&
-          embyViews.length === 0 &&
           activeActorFilter ? (
           <div className="emby-subbar" data-testid="lib-subbar">
             <button

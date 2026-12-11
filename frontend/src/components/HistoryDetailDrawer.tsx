@@ -232,6 +232,7 @@ export function HistoryDetailContent({
 }: HistoryDetailContentProps) {
   const toast = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const coverPanelRef = useRef<HTMLDetailsElement | null>(null);
 
   const activeKey = item ? `history:${item.id}` : embyItem ? `emby:${embyItem.id}` : '';
   const activeKeyRef = useRef(activeKey);
@@ -242,6 +243,7 @@ export function HistoryDetailContent({
   const [busy, setBusy] = useState<'capture' | 'upload' | 'url' | null>(null);
   const [verifyingEmby, setVerifyingEmby] = useState(false);
   const [coverBust, setCoverBust] = useState(0);
+  const [coverPanelOpen, setCoverPanelOpen] = useState(true);
 
   const [rating, setRating] = useState<number>(item?.user_rating ?? 0);
   const [hoverRating, setHoverRating] = useState<number>(0);
@@ -261,6 +263,7 @@ export function HistoryDetailContent({
     setBusy(null);
     setVerifyingEmby(false);
     setCoverBust(0);
+    setCoverPanelOpen(true);
     setHoverRating(0);
     setTagInput('');
     setSavingRating(false);
@@ -578,6 +581,18 @@ export function HistoryDetailContent({
 
   const displayedStars = hoverRating || rating;
 
+  const heroSummary = [
+    codeText,
+    isHistory ? (isJav ? '日区' : '国产') : embyItem?.type || '',
+    yearText,
+    qualityTier,
+    resolutionEntry,
+    codecEntry,
+    fileSize ? formatBytes(fileSize) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
   return (
     <div className="emby-detail-root" data-testid={testId}>
       {/* 全宽 16:9 模糊渐变头图 */}
@@ -619,19 +634,7 @@ export function HistoryDetailContent({
           {subtitle ? <div className="emby-hero-subtitle mono">{subtitle}</div> : null}
 
           <div className="emby-hero-meta">
-            {codeText ? <span className="badge mono">{codeText}</span> : null}
-            {isHistory ? (
-              <span className={`badge ${isJav ? 'b-jav' : 'b-cn'}`}>
-                {isJav ? '日区' : '国产'}
-              </span>
-            ) : embyItem?.type ? (
-              <span className="badge b-accent">{embyItem.type}</span>
-            ) : null}
-            {yearText ? <span className="mono tnum">{yearText}</span> : null}
-            {qualityTier ? <span className="badge b-accent mono">{qualityTier}</span> : null}
-            {resolutionEntry ? <span className="mono tnum">{resolutionEntry}</span> : null}
-            {codecEntry ? <span className="mono">{codecEntry}</span> : null}
-            {fileSize ? <span className="mono tnum">{formatBytes(fileSize)}</span> : null}
+            {heroSummary ? <span className="mono tnum">{heroSummary}</span> : null}
             {embyBadge}
           </div>
 
@@ -674,6 +677,19 @@ export function HistoryDetailContent({
               </Button>
             ) : null}
 
+            {isHistory && !isJav ? (
+              <Button
+                size="sm"
+                onClick={() => {
+                  setCoverPanelOpen(true);
+                  coverPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }}
+              >
+                <Camera size={14} aria-hidden="true" />
+                换封面 / 截帧
+              </Button>
+            ) : null}
+
             {isHistory && item.action !== 'ingested' ? (
               <span className={`badge ${item.action === 'error' ? 'b-danger' : 'b-warn'}`}>
                 {actionLabel(item.action)}
@@ -710,11 +726,11 @@ export function HistoryDetailContent({
           </div>
         ) : null}
 
-        {/* 交互式 5 星评分 & 内联标签 */}
+        {/* 交互式 5 星评分 & #标签（双列结构） */}
         {isHistory ? (
           <div className="emby-meta-section">
-            <div className="emby-meta-row">
-              <span className="t-label">个人评分</span>
+            <div className="emby-meta-col">
+              <span className="t-label">评分</span>
               <div
                 className="emby-stars"
                 role="group"
@@ -752,12 +768,12 @@ export function HistoryDetailContent({
               </div>
             </div>
 
-            <div className="emby-section-block">
-              <span className="t-label">自定义标签</span>
+            <div className="emby-meta-col">
+              <span className="t-label">标签</span>
               <div className="emby-tags-row" data-testid="drawer-tags">
                 {tags.map((t) => (
                   <span key={t} className="emby-tag-chip">
-                    <span>{t}</span>
+                    <span>#{t}</span>
                     <button
                       type="button"
                       className="emby-tag-remove"
@@ -776,7 +792,7 @@ export function HistoryDetailContent({
                     className="input emby-tag-input"
                     value={tagInput}
                     onChange={(e) => setTagInput(e.target.value)}
-                    placeholder="添加标签..."
+                    placeholder="+ 添加标签"
                     aria-label="新增标签"
                     disabled={savingTags}
                     data-testid="tag-input"
@@ -801,7 +817,7 @@ export function HistoryDetailContent({
             (embyItem.tags && embyItem.tags.length > 0)) ? (
           <div className="emby-meta-section">
             {(embyItem.user_rating ?? 0) > 0 || (embyItem.community_rating ?? 0) > 0 ? (
-              <div className="emby-meta-row">
+              <div className="emby-meta-col">
                 <span className="t-label">Emby 评分</span>
                 <Cluster gap="2">
                   {(embyItem.user_rating ?? 0) > 0 ? (
@@ -819,12 +835,12 @@ export function HistoryDetailContent({
               </div>
             ) : null}
             {embyItem.tags && embyItem.tags.length > 0 ? (
-              <div className="emby-section-block">
+              <div className="emby-meta-col">
                 <span className="t-label">Emby 标签</span>
                 <Cluster gap="1" data-testid="drawer-tags">
                   {embyItem.tags.map((t) => (
-                    <span key={t} className="badge">
-                      {t}
+                    <span key={t} className="emby-tag-chip">
+                      #{t}
                     </span>
                   ))}
                 </Cluster>
@@ -864,7 +880,13 @@ export function HistoryDetailContent({
 
         {/* 国产本地封面工坊（紧凑折叠区块） */}
         {isHistory && !isJav ? (
-          <details className="emby-collapse" open data-testid="cn-cover-panel">
+          <details
+            ref={coverPanelRef}
+            className="emby-collapse"
+            open={coverPanelOpen}
+            onToggle={(e) => setCoverPanelOpen(e.currentTarget.open)}
+            data-testid="cn-cover-panel"
+          >
             <summary className="emby-collapse-summary">
               <span>封面工坊 · {coverSourceLabel(item.cover_source)}</span>
               <ChevronDown size={15} aria-hidden="true" />
@@ -940,38 +962,45 @@ export function HistoryDetailContent({
           </details>
         ) : null}
 
-        {/* 紧凑键值技术规格表 */}
+        {/* 紧凑 2x2 键值技术规格表 */}
         <div className="emby-spec-grid" data-testid="drawer-tech-specs">
-          {qualityEntries.map((entry) => (
-            <div className="kv" key={entry.label}>
-              <span className="t-label">{entry.label}</span>
-              <span className="kv-v mono tnum">{entry.value}</span>
-            </div>
-          ))}
-
-          <div className="kv">
+          <div className="emby-spec-cell">
             <span className="t-label">Emby ID</span>
-            <span className="kv-v mono">{targetEmbyId || '—'}</span>
+            <span className="kv-v mono trunc" title={targetEmbyId || '—'}>
+              {targetEmbyId || '—'}
+            </span>
           </div>
 
           {isHistory ? (
             <>
-              <div className="kv">
+              <div className="emby-spec-cell">
                 <span className="t-label">链接状态</span>
                 <span className="kv-v">
                   {item.link_status === 'missing'
                     ? '死链'
                     : item.link_status === 'ok'
-                      ? '云端链接正常'
+                      ? '正常'
                       : '未巡检'}
                 </span>
               </div>
-              <div className="kv">
+              <div className="emby-spec-cell">
                 <span className="t-label">入库时间</span>
                 <span className="kv-v mono tnum">{formatTimestamp(item.ts)}</span>
               </div>
+              <div className="emby-spec-cell">
+                <span className="t-label">存储路径</span>
+                <span className="kv-v mono trunc" title={item.target_dir || '—'}>
+                  {item.target_dir || '—'}
+                </span>
+              </div>
+              {qualityEntries.map((entry) => (
+                <div className="emby-spec-cell" key={entry.label}>
+                  <span className="t-label">{entry.label}</span>
+                  <span className="kv-v mono tnum">{entry.value}</span>
+                </div>
+              ))}
               {item.jav_provider ? (
-                <div className="kv">
+                <div className="emby-spec-cell">
                   <span className="t-label">刮削来源</span>
                   <span className="kv-v mono">
                     {item.jav_provider}
@@ -980,34 +1009,34 @@ export function HistoryDetailContent({
                 </div>
               ) : null}
               {item.fingerprint ? (
-                <div className="kv">
+                <div className="emby-spec-cell">
                   <span className="t-label">媒体指纹</span>
-                  <span className="kv-v mono">{item.fingerprint}</span>
+                  <span className="kv-v mono trunc" title={item.fingerprint}>
+                    {item.fingerprint}
+                  </span>
                 </div>
               ) : null}
               {item.last_checked_at ? (
-                <div className="kv">
+                <div className="emby-spec-cell">
                   <span className="t-label">最近巡检</span>
                   <span className="kv-v mono tnum">{formatTimestamp(item.last_checked_at)}</span>
                 </div>
               ) : null}
               {!inInspector ? (
-                <div className="kv">
+                <div className="emby-spec-cell">
                   <span className="t-label">记录编号</span>
                   <span className="kv-v mono tnum">#{item.id}</span>
                 </div>
               ) : null}
 
-              <div className="kv emby-spec-span">
+              <div className="emby-spec-cell emby-spec-span">
                 <span className="t-label">源路径</span>
-                <span className="kv-v mono">{item.source_path || item.original_name || '—'}</span>
-              </div>
-              <div className="kv emby-spec-span">
-                <span className="t-label">目标目录</span>
-                <span className="kv-v mono">{item.target_dir || '—'}</span>
+                <span className="kv-v mono u-break-all">
+                  {item.source_path || item.original_name || '—'}
+                </span>
               </div>
               {item.message ? (
-                <div className="kv emby-spec-span">
+                <div className="emby-spec-cell emby-spec-span">
                   <span className="t-label">处理说明</span>
                   <span className="kv-v">{item.message}</span>
                 </div>
@@ -1015,15 +1044,21 @@ export function HistoryDetailContent({
             </>
           ) : (
             <>
-              <div className="kv">
+              <div className="emby-spec-cell">
                 <span className="t-label">创建日期</span>
                 <span className="kv-v mono tnum">
                   {embyItem?.date_created ? formatTimestamp(embyItem.date_created) : '—'}
                 </span>
               </div>
-              <div className="kv emby-spec-span">
-                <span className="t-label">媒体路径</span>
-                <span className="kv-v mono">{embyItem?.path || '—'}</span>
+              {qualityEntries.map((entry) => (
+                <div className="emby-spec-cell" key={entry.label}>
+                  <span className="t-label">{entry.label}</span>
+                  <span className="kv-v mono tnum">{entry.value}</span>
+                </div>
+              ))}
+              <div className="emby-spec-cell emby-spec-span">
+                <span className="t-label">存储路径</span>
+                <span className="kv-v mono u-break-all">{embyItem?.path || '—'}</span>
               </div>
             </>
           )}
