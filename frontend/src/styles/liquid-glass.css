@@ -1,17 +1,17 @@
-/* ==================== 5. liquid-glass.css：玻璃模糊材质层（仅限指定浮层与登录框） ====================
-   职责边界：仅保留登录弹窗（.login-dialog）、黏性顶栏（.topbar）、移动 Dock（.dock）与悬浮弹层
+/* ==================== 5. liquid-glass.css：玻璃模糊材质层（仅限指定浮层、固定侧栏、黏性顶栏与登录框） ====================
+   职责边界：仅保留登录弹窗（.login-dialog）、左侧栏（.rail）、黏性顶栏（.topbar）、移动 Dock（.dock）与悬浮弹层
    （.pop / .cmdk / .more-sheet）的玻璃模糊材质、遮罩轻模糊与无障碍降级规则；
    内容区面板、表格、列表、抽屉、模态框与表单控件一律保持实底，禁止在此文件添加内容区容器规则。
    红线：绝不在 .app / .main / .workspace 上设置 transform 或 backdrop-filter。 */
 
-/* 仅对登录框、黏性顶栏、移动 Dock 与悬浮弹层应用玻璃模糊材质 */
+/* 仅对登录框、固定侧栏、黏性顶栏、移动 Dock 与悬浮弹层应用玻璃模糊材质 */
 :root:is(
     [data-preset="liquid-glass"],
     [data-preset="liquid-aurora"],
     [data-preset="liquid-dusk"],
     [data-preset="liquid-dark"]
   )
-  :is(.login-dialog, .topbar, .dock, .pop, .cmdk, .more-sheet) {
+  :is(.login-dialog, .rail, .topbar, .dock, .pop, .cmdk, .more-sheet) {
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
 }
@@ -68,6 +68,7 @@
 
   :is(
       .login-dialog,
+      .rail,
       .topbar,
       .dock,
       .pop,
