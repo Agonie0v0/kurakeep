@@ -6,16 +6,18 @@ import {
   useState,
   type DragEvent,
 } from 'react';
-import { FileUp, FolderOpen, Upload, X } from 'lucide-react';
-import { api } from '../lib/api';
+import { FileUp, FolderOpen, FolderSearch, Upload, X } from 'lucide-react';
+import { ApiError, api } from '../lib/api';
 import { formatBytes } from '../lib/format';
 import '../styles/stitch-ingest.css';
 import type {
+  ExplorerRootsResponse,
   NavPage,
   OfflineSubmitResponse,
   OfflineTargetOption,
   OfflineTask,
 } from '../types/api';
+import { DirPickerDialog } from './DirPickerDialog';
 import { useToast } from './Toast';
 import { Button, Callout, Modal, Stack, Toggle } from './ui';
 
@@ -56,7 +58,11 @@ export function isOfflineTaskActive(task: OfflineTask): boolean {
 export function taskProgressPct(task: OfflineTask): number {
   const st = normalizeOfflineStatus(task);
   if (st === 'done') {
-    if (typeof task.percent === 'number' && Number.isFinite(task.percent) && task.percent > 0) {
+    if (
+      typeof task.percent === 'number' &&
+      Number.isFinite(task.percent) &&
+      task.percent > 0
+    ) {
       return Math.min(100, Math.round(task.percent));
     }
     return 100;
@@ -101,11 +107,119 @@ export function mergeTorrentFiles(
   return { files: next, rejected };
 }
 
+export function extractInboxTargetsFromRoots(
+  roots: ExplorerRootsResponse | null | undefined,
+): OfflineTargetOption[] {
+  if (!roots || !Array.isArray(roots.items)) return [];
+  return roots.items
+    .filter((r) => r.tag === 'inbox' || r.key.endsWith('_inbox'))
+    .map((r) => ({
+      key: r.key,
+      label: r.label,
+      ref: r.ref,
+      configured: r.configured,
+    }));
+}
+
+export function hasConfiguredOfflineTarget(
+  targets: OfflineTargetOption[] | null | undefined,
+): boolean {
+  return Boolean(
+    targets?.some((t) => Boolean(t.ref?.trim()) && t.configured !== false),
+  );
+}
+
+function normalizeOfflineTargets(raw: unknown): OfflineTargetOption[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      key: typeof item.key === 'string' ? item.key : String(item.ref ?? ''),
+      label: typeof item.label === 'string' ? item.label : String(item.key ?? item.ref ?? ''),
+      ref: typeof item.ref === 'string' ? item.ref : '',
+      configured: typeof item.configured === 'boolean' ? item.configured : Boolean(item.ref),
+    }));
+}
+
+export interface OfflineFallbackContext {
+  targets: OfflineTargetOption[];
+  backend: string;
+  configured: boolean;
+  supported: boolean;
+}
+
+/** 从失败响应（如 502）读取 targets，缺失时降级调用 getExplorerRoots 提取已配置收件箱目录 */
+export async function resolveOfflineFallback(
+  err?: unknown,
+): Promise<OfflineFallbackContext> {
+  const errObj =
+    err instanceof ApiError && err.data && typeof err.data === 'object'
+      ? (err.data as Record<string, unknown>)
+      : null;
+
+  let targets = normalizeOfflineTargets(errObj?.targets);
+  let backend = typeof errObj?.backend === 'string' ? errObj.backend : '';
+  let configured =
+    typeof errObj?.configured === 'boolean'
+      ? errObj.configured
+      : err instanceof ApiError && err.status === 400
+        ? false
+        : true;
+  const supported =
+    typeof errObj?.supported === 'boolean' ? errObj.supported : true;
+
+  if (!hasConfiguredOfflineTarget(targets)) {
+    try {
+      const roots = await api.getExplorerRoots();
+      const inboxTargets = extractInboxTargetsFromRoots(roots);
+      if (
+        hasConfiguredOfflineTarget(inboxTargets) ||
+        (targets.length === 0 && inboxTargets.length > 0)
+      ) {
+        targets = inboxTargets;
+      }
+      if (!backend && roots.backend) {
+        backend = String(roots.backend);
+      }
+      if (typeof errObj?.configured !== 'boolean') {
+        configured = roots.items.some((r) => r.configured);
+      }
+    } catch {
+      // keep existing extracted targets if roots lookup also fails
+    }
+  }
+
+  return { targets, backend, configured, supported };
+}
+
+function normalizeDirRef(raw: string | undefined | null): string {
+  const s = (raw ?? '').trim();
+  if (!s) return '';
+  if (s.startsWith('/')) {
+    const collapsed = s.replace(/\/+/g, '/');
+    return collapsed.length > 1 ? collapsed.replace(/\/+$/, '') : '/';
+  }
+  return s;
+}
+
+function isUsableTargetRef(raw: string | undefined | null): boolean {
+  const norm = normalizeDirRef(raw);
+  return Boolean(norm && norm !== '/' && norm !== '0');
+}
+
+function shortDirName(ref: string): string {
+  const norm = normalizeDirRef(ref);
+  const parts = norm.split('/').filter(Boolean);
+  return parts[parts.length - 1] || norm;
+}
+
 export interface OfflineComposerProps {
   targets: OfflineTargetOption[];
   configured?: boolean;
   supported?: boolean;
   loadingTargets?: boolean;
+  defaultTargetDir?: string;
+  backend?: string;
   autoOrganize?: boolean;
   onAutoOrganizeChange?: (next: boolean) => void;
   onSubmitted?: (res: OfflineSubmitResponse) => void | Promise<void>;
@@ -118,6 +232,8 @@ export function OfflineComposer({
   configured = true,
   supported = true,
   loadingTargets = false,
+  defaultTargetDir,
+  backend,
   autoOrganize: autoOrganizeProp,
   onAutoOrganizeChange,
   onSubmitted,
@@ -127,10 +243,14 @@ export function OfflineComposer({
   const toast = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
+  const prevDefaultRef = useRef<string | undefined>(defaultTargetDir);
+  const userSelectedDirRef = useRef(false);
 
   const [urlsText, setUrlsText] = useState('');
   const [torrents, setTorrents] = useState<File[]>([]);
   const [targetDir, setTargetDir] = useState('');
+  const [customPickedDir, setCustomPickedDir] = useState('');
+  const [dirPickerOpen, setDirPickerOpen] = useState(false);
   const [localAutoOrganize, setLocalAutoOrganize] = useState(readOfflineAutoOrganize);
   const [dragActive, setDragActive] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -143,18 +263,76 @@ export function OfflineComposer({
     onAutoOrganizeChange?.(next);
   };
 
+  const displayTargets = useMemo(() => {
+    const out = [...targets];
+    if (isUsableTargetRef(defaultTargetDir)) {
+      const normDefault = normalizeDirRef(defaultTargetDir);
+      if (!out.some((t) => normalizeDirRef(t.ref) === normDefault)) {
+        out.unshift({
+          key: 'current_dir',
+          label: `当前目录 (${shortDirName(normDefault)})`,
+          ref: defaultTargetDir!.trim(),
+          configured: true,
+        });
+      }
+    }
+    if (isUsableTargetRef(customPickedDir)) {
+      const normCustom = normalizeDirRef(customPickedDir);
+      if (!out.some((t) => normalizeDirRef(t.ref) === normCustom)) {
+        out.push({
+          key: 'custom_dir',
+          label: `自选 (${shortDirName(normCustom)})`,
+          ref: customPickedDir.trim(),
+          configured: true,
+        });
+      }
+    }
+    return out;
+  }, [targets, defaultTargetDir, customPickedDir]);
+
   const configuredTargets = useMemo(
-    () => targets.filter((t) => Boolean(t.ref) && t.configured !== false),
-    [targets],
+    () =>
+      displayTargets.filter(
+        (t) => isUsableTargetRef(t.ref) && t.configured !== false,
+      ),
+    [displayTargets],
   );
 
+  // 初始化或根据 defaultTargetDir 自动预选匹配目录（尊重用户手动切换）
   useEffect(() => {
-    if (targetDir && targets.some((t) => t.ref === targetDir)) return;
-    const first = configuredTargets[0] ?? targets.find((t) => Boolean(t.ref));
+    if (prevDefaultRef.current !== defaultTargetDir) {
+      prevDefaultRef.current = defaultTargetDir;
+      userSelectedDirRef.current = false;
+    }
+
+    if (userSelectedDirRef.current && isUsableTargetRef(targetDir)) {
+      return;
+    }
+
+    if (isUsableTargetRef(defaultTargetDir)) {
+      const normDefault = normalizeDirRef(defaultTargetDir);
+      const matched = displayTargets.find(
+        (t) => normalizeDirRef(t.ref) === normDefault && t.configured !== false,
+      );
+      setTargetDir(matched ? matched.ref : defaultTargetDir!.trim());
+      return;
+    }
+
+    if (
+      isUsableTargetRef(targetDir) &&
+      displayTargets.some(
+        (t) =>
+          normalizeDirRef(t.ref) === normalizeDirRef(targetDir) &&
+          t.configured !== false,
+      )
+    ) {
+      return;
+    }
+    const first = configuredTargets[0];
     if (first?.ref) {
       setTargetDir(first.ref);
     }
-  }, [configuredTargets, targetDir, targets]);
+  }, [configuredTargets, defaultTargetDir, displayTargets, targetDir]);
 
   const parsedUrls = useMemo(() => parseOfflineUrls(urlsText), [urlsText]);
   const itemCount = parsedUrls.length + torrents.length;
@@ -212,13 +390,20 @@ export function OfflineComposer({
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
+    const cleanDir = targetDir.trim();
+    if (!isUsableTargetRef(cleanDir)) {
+      const msg = '请先选择有效的保存目录（不能保存到根目录 /）';
+      setErrorMsg(msg);
+      toast.warning(msg);
+      return;
+    }
     setSubmitting(true);
     setErrorMsg('');
     try {
       const res = await api.addOfflineTasks({
         urls: parsedUrls,
         torrents,
-        target_dir: targetDir || undefined,
+        target_dir: cleanDir,
       });
       setUrlsText('');
       setTorrents([]);
@@ -250,10 +435,7 @@ export function OfflineComposer({
           tone="warn"
           actions={
             onNavigate ? (
-              <Button
-                size="sm"
-                onClick={() => onNavigate('settings', 'storage')}
-              >
+              <Button size="sm" onClick={() => onNavigate('settings', 'storage')}>
                 存储设置
               </Button>
             ) : undefined
@@ -272,7 +454,7 @@ export function OfflineComposer({
           if (errorMsg) setErrorMsg('');
         }}
         rows={4}
-        placeholder="magnet:?xt=... / ed2k://... / https://...（每行一条，或直接拖入 .torrent 文件）"
+        placeholder="magnet:?xt=... / ed2k://... / https://...（每行一条，支持拖放 .torrent）"
         aria-label="下载链接"
         data-testid="offline-urls-input"
         className="stitch-offline-textarea"
@@ -284,8 +466,8 @@ export function OfflineComposer({
           <FileUp size={15} aria-hidden="true" className="u-shrink-0" />
           <span className="trunc">
             {torrents.length > 0
-              ? `已附加 ${torrents.length} 个 .torrent 种子文件`
-              : '拖放 .torrent 文件到此处，或从本地选择种子'}
+              ? `已附加 ${torrents.length} 个种子文件`
+              : '拖放 .torrent 文件到此处，或本地选择'}
           </span>
         </div>
         <input
@@ -349,37 +531,73 @@ export function OfflineComposer({
 
       <div className="stitch-offline-bar">
         <div className="stitch-offline-controls">
-          {targets.length > 0 ? (
-            <div
-              className="u-flex u-items-center u-gap-1 u-wrap"
-              role="group"
-              aria-label="目标目录"
-              data-testid="offline-target-chips"
+          <div
+            className="u-flex u-items-center u-gap-1 u-wrap"
+            role="group"
+            aria-label="目标目录"
+            data-testid="offline-target-chips"
+          >
+            <span className="t-label u-inline-flex u-items-center u-gap-1 u-mr-1">
+              <FolderOpen size={13} aria-hidden="true" />
+              保存目录
+            </span>
+            {displayTargets.map((opt) => {
+              const active =
+                isUsableTargetRef(opt.ref) &&
+                normalizeDirRef(targetDir) === normalizeDirRef(opt.ref);
+              const disabled =
+                !isUsableTargetRef(opt.ref) ||
+                opt.configured === false ||
+                blocked ||
+                submitting;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  className={`chip${active ? ' on' : ''}`}
+                  aria-pressed={active}
+                  disabled={disabled}
+                  title={opt.ref || '未配置目录'}
+                  data-testid={`offline-target-${opt.key}`}
+                  onClick={() => {
+                    userSelectedDirRef.current = true;
+                    setTargetDir(opt.ref);
+                    if (errorMsg) setErrorMsg('');
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+
+            {configuredTargets.length === 0 && !loadingTargets ? (
+              <input
+                type="text"
+                className="input is-sm u-ctl-md mono"
+                value={targetDir}
+                disabled={blocked || submitting}
+                placeholder="输入保存目录，如 /downloads"
+                aria-label="保存目录路径"
+                data-testid="offline-target-custom-input"
+                onChange={(e) => {
+                  userSelectedDirRef.current = true;
+                  setTargetDir(e.target.value);
+                  if (errorMsg) setErrorMsg('');
+                }}
+              />
+            ) : null}
+
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={blocked || submitting}
+              data-testid="offline-target-browse"
+              onClick={() => setDirPickerOpen(true)}
             >
-              <span className="t-label u-inline-flex u-items-center u-gap-1 u-mr-1">
-                <FolderOpen size={13} aria-hidden="true" />
-                目录
-              </span>
-              {targets.map((opt) => {
-                const active = Boolean(opt.ref) && targetDir === opt.ref;
-                const disabled = !opt.ref || opt.configured === false || blocked || submitting;
-                return (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    className={`chip${active ? ' on' : ''}`}
-                    aria-pressed={active}
-                    disabled={disabled}
-                    title={opt.ref || '未配置目录'}
-                    data-testid={`offline-target-${opt.key}`}
-                    onClick={() => setTargetDir(opt.ref)}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
+              <FolderSearch size={13} aria-hidden="true" />
+              浏览…
+            </Button>
+          </div>
 
           <div className="stitch-auto-switch">
             <Toggle
@@ -403,6 +621,25 @@ export function OfflineComposer({
           {itemCount > 0 ? `${submitLabel} (${itemCount})` : submitLabel}
         </Button>
       </div>
+
+      <DirPickerDialog
+        open={dirPickerOpen}
+        title="选择离线保存目录"
+        initialRef={isUsableTargetRef(targetDir) ? targetDir : ''}
+        backend={backend || 'cd2'}
+        onClose={() => setDirPickerOpen(false)}
+        onSelect={(picked) => {
+          const clean = picked.trim();
+          if (!isUsableTargetRef(clean)) {
+            toast.warning('不能保存到根目录 /，请选择具体子目录');
+            return;
+          }
+          userSelectedDirRef.current = true;
+          setCustomPickedDir(clean);
+          setTargetDir(clean);
+          if (errorMsg) setErrorMsg('');
+        }}
+      />
     </div>
   );
 }
@@ -410,6 +647,8 @@ export function OfflineComposer({
 export interface OfflineAddModalProps {
   open: boolean;
   onClose: () => void;
+  defaultTargetDir?: string;
+  backend?: string;
   onSubmitted?: (res: OfflineSubmitResponse) => void | Promise<void>;
   onNavigate?: (page: NavPage, subTab?: string) => void;
 }
@@ -417,37 +656,67 @@ export interface OfflineAddModalProps {
 export function OfflineAddModal({
   open,
   onClose,
+  defaultTargetDir,
+  backend: backendProp,
   onSubmitted,
   onNavigate,
 }: OfflineAddModalProps) {
   const [targets, setTargets] = useState<OfflineTargetOption[]>([]);
   const [configured, setConfigured] = useState(true);
   const [supported, setSupported] = useState(true);
+  const [backend, setBackend] = useState(backendProp ?? '');
   const [loadingTargets, setLoadingTargets] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     setLoadingTargets(true);
-    void api
-      .listOfflineTasks()
-      .then((res) => {
+
+    void (async () => {
+      try {
+        const res = await api.listOfflineTasks();
         if (cancelled) return;
-        setTargets(Array.isArray(res.targets) ? res.targets : []);
+        let nextTargets = Array.isArray(res.targets) ? res.targets : [];
+        let nextBackend = res.backend || backendProp || '';
+        if (
+          res.configured &&
+          res.supported &&
+          !hasConfiguredOfflineTarget(nextTargets)
+        ) {
+          try {
+            const roots = await api.getExplorerRoots();
+            if (cancelled) return;
+            const inboxTargets = extractInboxTargetsFromRoots(roots);
+            if (hasConfiguredOfflineTarget(inboxTargets) || nextTargets.length === 0) {
+              nextTargets = inboxTargets;
+            }
+            if (!nextBackend && roots.backend) {
+              nextBackend = String(roots.backend);
+            }
+          } catch {
+            // keep existing targets
+          }
+        }
+        setTargets(nextTargets);
         setConfigured(res.configured);
         setSupported(res.supported);
-      })
-      .catch(() => {
+        setBackend(nextBackend);
+      } catch (err) {
+        const fb = await resolveOfflineFallback(err);
         if (cancelled) return;
-        setTargets([]);
-      })
-      .finally(() => {
+        setTargets(fb.targets);
+        setConfigured(fb.configured);
+        setSupported(fb.supported);
+        setBackend(fb.backend || backendProp || '');
+      } finally {
         if (!cancelled) setLoadingTargets(false);
-      });
+      }
+    })();
+
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, backendProp]);
 
   return (
     <Modal
@@ -462,6 +731,8 @@ export function OfflineAddModal({
           configured={configured}
           supported={supported}
           loadingTargets={loadingTargets}
+          defaultTargetDir={defaultTargetDir}
+          backend={backend}
           onNavigate={(page, tab) => {
             onClose();
             onNavigate?.(page, tab);

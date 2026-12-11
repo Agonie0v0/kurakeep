@@ -419,10 +419,10 @@ export function ScraperLabPage({
 
   return (
     <div className="stack" data-testid="sandbox-page">
-      <PageHeader title="刮削与沙盒" />
+      <PageHeader title="测试沙盒" />
       <SectionTabs<LabTabId>
         id="lab"
-        label="刮削与沙盒标签"
+        label="测试沙盒标签"
         active={currentTab}
         onChange={handleChangeTab}
         tabs={[

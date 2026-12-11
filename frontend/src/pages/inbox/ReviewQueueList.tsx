@@ -200,7 +200,9 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
                 </div>
               </div>
 
-              <span className={`stitch-pill is-${conf.tone} tnum`}>{conf.text}</span>
+              {!(isPending && !norm.movie && conf.text === '待确认') ? (
+                <span className={`stitch-pill is-${conf.tone} tnum`}>{conf.text}</span>
+              ) : null}
             </div>
 
             <div className="stitch-review-card-foot">

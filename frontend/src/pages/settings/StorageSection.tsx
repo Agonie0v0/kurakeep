@@ -92,28 +92,40 @@ export function StorageSection({
     }
   };
 
-  const renderRouteField = (field: {
-    key: RouteFieldKey;
-    label: string;
-    placeholder: string;
-  }) => (
-    <Field key={field.key} label={field.label} htmlFor={`cfg-route-${field.key}`}>
-      <InlineRow gap="2">
-        <TextInput
-          id={`cfg-route-${field.key}`}
-          type="text"
-          mono
-          value={config[field.key]}
-          onChange={(e) => onChange({ ...config, [field.key]: e.target.value })}
-          placeholder={field.placeholder}
-        />
-        <Button size="sm" onClick={() => onPickDir(field.key, field.label)}>
-          <FolderOpen size={14} aria-hidden="true" />
-          浏览
-        </Button>
-      </InlineRow>
-    </Field>
-  );
+  const renderRouteField = (
+    field: {
+      key: RouteFieldKey;
+      label: string;
+      placeholder: string;
+    },
+    spanFull = false,
+  ) => {
+    const content = (
+      <Field key={field.key} label={field.label} htmlFor={`cfg-route-${field.key}`}>
+        <InlineRow gap="2">
+          <TextInput
+            id={`cfg-route-${field.key}`}
+            type="text"
+            mono
+            value={config[field.key]}
+            onChange={(e) => onChange({ ...config, [field.key]: e.target.value })}
+            placeholder={field.placeholder}
+          />
+          <Button size="sm" onClick={() => onPickDir(field.key, field.label)}>
+            <FolderOpen size={14} aria-hidden="true" />
+            浏览
+          </Button>
+        </InlineRow>
+      </Field>
+    );
+    return spanFull ? (
+      <div key={field.key} className="field-span-2">
+        {content}
+      </div>
+    ) : (
+      content
+    );
+  };
 
   return (
     <>
@@ -123,7 +135,7 @@ export function StorageSection({
           <>
             {status?.configured && onNavigate ? (
               <Button size="sm" variant="ghost" onClick={() => onNavigate('inbox', 'browse')}>
-                待整理
+                收件箱
               </Button>
             ) : null}
             <Button
@@ -138,16 +150,18 @@ export function StorageSection({
         }
       >
         <div className="field-grid">
-          <Field label="后端类型">
-            <div>
-              <Segmented
-                ariaLabel="存储后端类型"
-                value={config.backend}
-                options={BACKEND_OPTIONS}
-                onChange={(val) => onChange({ ...config, backend: val })}
-              />
-            </div>
-          </Field>
+          <div className="field-span-2">
+            <Field label="后端类型">
+              <div>
+                <Segmented
+                  ariaLabel="存储后端类型"
+                  value={config.backend}
+                  options={BACKEND_OPTIONS}
+                  onChange={(val) => onChange({ ...config, backend: val })}
+                />
+              </div>
+            </Field>
+          </div>
 
           {config.backend === 'cd2' ? (
             <>
@@ -188,7 +202,7 @@ export function StorageSection({
               </Field>
             </>
           ) : (
-            <div className="u-col-span-full">
+            <div className="field-span-2">
               <Field
                 label="115 Cookies"
                 htmlFor="cfg-115-cookies"
@@ -233,9 +247,13 @@ export function StorageSection({
 
       <Divider />
 
-      <Block title="目录路由" hint="收件箱为待整理来源，媒体库为入库目标">
-        <div className="field-grid">{INBOX_ROUTE_FIELDS.map(renderRouteField)}</div>
-        <div className="field-grid">{LIBRARY_ROUTE_FIELDS.map(renderRouteField)}</div>
+      <Block title="目录路由">
+        <div className="field-grid">
+          {INBOX_ROUTE_FIELDS.map((field) =>
+            renderRouteField(field, field.key === 'mixed_inbox'),
+          )}
+          {LIBRARY_ROUTE_FIELDS.map((field) => renderRouteField(field))}
+        </div>
       </Block>
     </>
   );

@@ -62,7 +62,7 @@ export function InboxBrowseRow({
     : isDismissed
       ? '已忽略'
       : entry.review?.reason ||
-        (hasPending ? '已刮削预览，待入库' : entry.review_status === 'approved' ? '已批准' : '尚未刮削预览');
+        (hasPending ? '待入库' : entry.review_status === 'approved' ? '已批准' : '未预览');
   const sub = [
     routeHintLabel(entry.route_hint),
     !entry.is_dir && entry.size > 0 ? formatBytes(entry.size) : entry.is_dir ? '文件夹' : '',

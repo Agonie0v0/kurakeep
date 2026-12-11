@@ -16,7 +16,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { formatShortTime, formatTimestamp } from '../lib/format';
+import { formatDisplayVersion, formatShortTime, formatTimestamp } from '../lib/format';
 import type {
   SystemVersionInfo,
   UpdateCheckResponse,
@@ -284,8 +284,11 @@ export function UpdateSettings({
   }
 
   const issue = updateCheck?.error || '';
-  const latestLabel =
-    updateCheck?.latest_version || updateCheck?.latest_short_commit || '';
+  const latestLabel = updateCheck?.latest_version
+    ? /^v\d/i.test(updateCheck.latest_version.trim())
+      ? formatDisplayVersion(updateCheck.latest_version)
+      : updateCheck.latest_version.trim()
+    : updateCheck?.latest_short_commit || '';
   const releaseHref = safeExternalHref(updateCheck?.release_url);
   const repoHref = resolveRepoHref(cur?.repo);
   const progressPct =
@@ -358,7 +361,7 @@ export function UpdateSettings({
               <span className="t-label">当前版本</span>
               <Package size={14} className="muted" aria-hidden="true" />
             </div>
-            <div className="kv-v mono t-item">{cur?.version || 'dev'}</div>
+            <div className="kv-v mono t-item">{formatDisplayVersion(cur?.version)}</div>
             <div className="t-meta mono">{cur?.short_commit || 'local'}</div>
           </div>
 

@@ -21,7 +21,7 @@ FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS backend-builder
 
 ARG TARGETOS
 ARG TARGETARCH
-ARG VERSION=dev
+ARG VERSION=v1.0.1
 ARG COMMIT=none
 ARG BUILD_TIME=unknown
 

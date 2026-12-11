@@ -215,6 +215,13 @@ func (p *Pacer) Act(ctx context.Context, what string) error {
 // CollectResource recursively collects all file entries under entry up to maxDepth subdirectories.
 // When maxDepth <= 0, DefaultMaxCollectDepth (6) is used.
 func CollectResource(ctx context.Context, c Client, entry Entry, maxDepth int) ([]Entry, error) {
+	return CollectResourceExcluding(ctx, c, entry, maxDepth, nil)
+}
+
+// CollectResourceExcluding recursively collects all file entries under entry up to maxDepth subdirectories,
+// skipping any directory whose normalized path/ID is in excludedDirs.
+// When maxDepth <= 0, DefaultMaxCollectDepth (6) is used.
+func CollectResourceExcluding(ctx context.Context, c Client, entry Entry, maxDepth int, excludedDirs map[string]struct{}) ([]Entry, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -229,6 +236,31 @@ func CollectResource(ctx context.Context, c Client, entry Entry, maxDepth int) (
 	}
 	if c == nil {
 		return nil, &StopRunError{Message: "storage client is nil"}
+	}
+
+	isCD2 := strings.EqualFold(c.BackendName(), config.BackendCD2)
+	var normExcluded map[string]struct{}
+	if len(excludedDirs) > 0 {
+		normExcluded = make(map[string]struct{}, len(excludedDirs))
+		for raw := range excludedDirs {
+			if norm := normalizeExcludeDirID(raw, isCD2); norm != "" {
+				normExcluded[norm] = struct{}{}
+			}
+		}
+	}
+	isExcluded := func(id string) bool {
+		if len(normExcluded) == 0 {
+			return false
+		}
+		norm := normalizeExcludeDirID(id, isCD2)
+		if norm == "" {
+			return false
+		}
+		_, skip := normExcluded[norm]
+		return skip
+	}
+	if isExcluded(entry.ID) {
+		return nil, nil
 	}
 
 	var files []Entry
@@ -248,6 +280,9 @@ func CollectResource(ctx context.Context, c Client, entry Entry, maxDepth int) (
 		}
 		for _, child := range children {
 			if child.IsDir {
+				if isExcluded(child.ID) {
+					continue
+				}
 				if err := walk(child.ID, depth+1); err != nil {
 					return err
 				}
@@ -262,6 +297,25 @@ func CollectResource(ctx context.Context, c Client, entry Entry, maxDepth int) (
 		return nil, err
 	}
 	return files, nil
+}
+
+func normalizeExcludeDirID(id string, isCD2 bool) string {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return ""
+	}
+	if !isCD2 {
+		return trimmed
+	}
+	s := strings.ReplaceAll(trimmed, `\`, "/")
+	if !strings.HasPrefix(s, "/") {
+		s = "/" + s
+	}
+	cleaned := path.Clean(s)
+	if cleaned == "." {
+		return "/"
+	}
+	return cleaned
 }
 
 // EnsureDir resolves or creates a nested relative path under parentID.

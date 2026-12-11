@@ -2,12 +2,17 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"net/url"
+	"os"
 	"path"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/cleaner"
 	"github.com/Agonie0v0/kurakeep/internal/config"
@@ -31,14 +36,36 @@ type explorerRoot struct {
 	Configured bool   `json:"configured"`
 }
 
+type explorerBreadcrumb struct {
+	Name string `json:"name"`
+	Ref  string `json:"ref"`
+}
+
+type explorerCapabilities struct {
+	CanSearch            bool `json:"can_search"`
+	CanOfflineDownload   bool `json:"can_offline_download"`
+	CanAddShareLink      bool `json:"can_add_share_link"`
+	CanDeletePermanently bool `json:"can_delete_permanently"`
+	CanSyncFromCloud     bool `json:"can_sync_from_cloud"`
+	CanCopy              bool `json:"can_copy"`
+	CanMove              bool `json:"can_move"`
+	CanUpload            bool `json:"can_upload"`
+	CanDownload          bool `json:"can_download"`
+	ReadOnly             bool `json:"read_only"`
+}
+
 type explorerItem struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	IsDir  bool   `json:"is_dir"`
-	Size   int64  `json:"size"`
-	Mtime  int64  `json:"mtime"`
-	Kind   string `json:"kind"`
-	IsJunk bool   `json:"is_junk"`
+	ID                   string `json:"id"`
+	Name                 string `json:"name"`
+	FullPath             string `json:"full_path,omitempty"`
+	IsDir                bool   `json:"is_dir"`
+	Size                 int64  `json:"size"`
+	Mtime                int64  `json:"mtime"`
+	Kind                 string `json:"kind"`
+	IsJunk               bool   `json:"is_junk"`
+	CanDeletePermanently bool   `json:"can_delete_permanently,omitempty"`
+	ReadOnly             bool   `json:"read_only,omitempty"`
+	HasDetail            bool   `json:"has_detail,omitempty"`
 }
 
 func normalizedBackend(cfg config.AppConfig) string {
@@ -156,6 +183,128 @@ func classifyEntry(e storage.Entry, words config.WordsConfig) explorerItem {
 	return item
 }
 
+func classifyCloudFileInfo(f storage.CloudFileInfo, words config.WordsConfig) explorerItem {
+	id := f.FullPath
+	if id == "" {
+		id = f.ID
+	}
+	entry := storage.Entry{
+		ID:    id,
+		Name:  f.Name,
+		IsDir: f.IsDir,
+		Size:  f.Size,
+		Mtime: f.ModTime,
+	}
+	item := classifyEntry(entry, words)
+	item.FullPath = f.FullPath
+	item.CanDeletePermanently = f.CanDeletePermanently
+	item.ReadOnly = f.ReadOnly
+	item.HasDetail = f.HasDetailProperties
+	return item
+}
+
+func parseQueryBool(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func cleanSlashPath(p string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(p), `\`, "/")
+	if s == "" || s == "/" {
+		return "/"
+	}
+	if !strings.HasPrefix(s, "/") {
+		s = "/" + s
+	}
+	c := path.Clean(s)
+	if c == "." {
+		return "/"
+	}
+	return c
+}
+
+func buildBreadcrumbs(backend, resolved string) []explorerBreadcrumb {
+	if backend == config.Backend115 || !strings.HasPrefix(resolved, "/") {
+		crumbs := []explorerBreadcrumb{{Name: "根目录", Ref: "0"}}
+		if resolved != "" && resolved != "0" {
+			crumbs = append(crumbs, explorerBreadcrumb{Name: resolved, Ref: resolved})
+		}
+		return crumbs
+	}
+	cleaned := cleanSlashPath(resolved)
+	crumbs := []explorerBreadcrumb{{Name: "根目录", Ref: "/"}}
+	if cleaned == "/" {
+		return crumbs
+	}
+	cur := ""
+	for _, seg := range strings.Split(strings.TrimPrefix(cleaned, "/"), "/") {
+		if seg == "" {
+			continue
+		}
+		cur += "/" + seg
+		crumbs = append(crumbs, explorerBreadcrumb{Name: seg, Ref: cur})
+	}
+	return crumbs
+}
+
+func buildExplorerCapabilities(backend, resolved string, dirInfo *storage.CloudFileInfo) explorerCapabilities {
+	if backend != config.BackendCD2 {
+		return explorerCapabilities{CanMove: true}
+	}
+	if cleanSlashPath(resolved) == "/" {
+		canSearch := false
+		if dirInfo != nil {
+			canSearch = dirInfo.CanSearch
+		}
+		return explorerCapabilities{
+			CanSearch: canSearch,
+			ReadOnly:  true,
+		}
+	}
+	if dirInfo != nil {
+		ro := dirInfo.ReadOnly
+		return explorerCapabilities{
+			CanSearch:            dirInfo.CanSearch,
+			CanOfflineDownload:   dirInfo.CanOfflineDownload && !ro,
+			CanAddShareLink:      dirInfo.CanAddShareLink && !ro,
+			CanDeletePermanently: dirInfo.CanDeletePermanently && !ro,
+			CanSyncFromCloud:     dirInfo.CanSyncFileChangesFromCloud,
+			CanCopy:              !ro,
+			CanMove:              !ro,
+			CanUpload:            !ro,
+			CanDownload:          true,
+			ReadOnly:             ro,
+		}
+	}
+	// When FindFileByPath is unavailable on a non-root CD2 directory, use safe defaults
+	// with can_delete_permanently strictly disabled.
+	return explorerCapabilities{
+		CanSearch:            true,
+		CanOfflineDownload:   true,
+		CanAddShareLink:      true,
+		CanDeletePermanently: false,
+		CanSyncFromCloud:     true,
+		CanCopy:              true,
+		CanMove:              true,
+		CanUpload:            true,
+		CanDownload:          true,
+		ReadOnly:             false,
+	}
+}
+
+func sortExplorerItems(items []explorerItem) {
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].IsDir != items[j].IsDir {
+			return items[i].IsDir
+		}
+		return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
+	})
+}
+
 func parentRef(current string) string {
 	if !strings.HasPrefix(current, "/") || current == "/" {
 		return ""
@@ -175,38 +324,75 @@ func (s *Server) handleExplorerList(w http.ResponseWriter, r *http.Request) {
 	defer closeFn()
 	ctx := r.Context()
 
+	backendName := client.BackendName()
+	if backendName == "" {
+		backendName = normalizedBackend(cfg)
+	}
 	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
 	if ref == "" {
-		ref = backendRootRef(normalizedBackend(cfg))
+		ref = backendRootRef(backendName)
 	}
+	forceRefresh := parseQueryBool(r.URL.Query().Get("force"))
+
 	resolved, err := client.ResolveDir(ctx, ref)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	entries, err := client.ListDir(ctx, resolved)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
-	}
 
-	items := make([]explorerItem, 0, len(entries))
-	for _, e := range entries {
-		items = append(items, classifyEntry(e, cfg.Words))
-	}
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].IsDir != items[j].IsDir {
-			return items[i].IsDir
+	var items []explorerItem
+	var dirInfo *storage.CloudFileInfo
+	var space *storage.CloudSpaceInfo
+
+	if lister, ok := client.(storage.ExplorerSubFileLister); ok {
+		files, err := lister.ListSubFiles(ctx, resolved, forceRefresh)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
 		}
-		return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
-	})
+		items = make([]explorerItem, 0, len(files))
+		for _, f := range files {
+			items = append(items, classifyCloudFileInfo(f, cfg.Words))
+		}
+		if finder, ok := client.(storage.ExplorerInfoFinder); ok {
+			if info, infoErr := finder.FindFileInfo(ctx, resolved); infoErr == nil {
+				dirInfo = info
+			}
+		}
+		if cleanSlashPath(resolved) != "/" {
+			if sv, ok := client.(storage.ExplorerSpaceViewer); ok {
+				if sp, spErr := sv.GetSpaceInfo(ctx, resolved); spErr == nil && sp != nil && sp.TotalSpace > 0 {
+					space = sp
+				}
+			}
+		}
+	} else {
+		entries, err := client.ListDir(ctx, resolved)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		items = make([]explorerItem, 0, len(entries))
+		for _, e := range entries {
+			items = append(items, classifyEntry(e, cfg.Words))
+		}
+	}
+	sortExplorerItems(items)
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"backend": client.BackendName(),
-		"current": resolved,
-		"parent":  parentRef(resolved),
-		"items":   items,
-	})
+	payload := map[string]any{
+		"backend":      backendName,
+		"ref":          resolved,
+		"current":      resolved,
+		"parent_ref":   parentRef(resolved),
+		"parent":       parentRef(resolved),
+		"breadcrumbs":  buildBreadcrumbs(backendName, resolved),
+		"items":        items,
+		"capabilities": buildExplorerCapabilities(backendName, resolved, dirInfo),
+	}
+	if space != nil {
+		payload["space"] = space
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func validateEntryName(name string) (string, bool) {
@@ -221,8 +407,11 @@ func validateEntryName(name string) (string, bool) {
 func isProtectedRef(cfg config.AppConfig, id string) bool {
 	norm := func(v string) string {
 		v = strings.TrimSpace(v)
-		if v != "/" {
-			v = strings.TrimRight(v, "/")
+		if v == "" {
+			return ""
+		}
+		if strings.HasPrefix(v, "/") || strings.ContainsAny(v, `/\`) {
+			return cleanSlashPath(v)
 		}
 		return v
 	}
@@ -236,6 +425,63 @@ func isProtectedRef(cfg config.AppConfig, id string) bool {
 		}
 	}
 	return false
+}
+
+func isRootRef(ref string) bool {
+	s := strings.TrimSpace(ref)
+	if s == "" || s == "0" {
+		return true
+	}
+	if strings.HasPrefix(s, "/") || strings.ContainsAny(s, `/\`) {
+		return cleanSlashPath(s) == "/"
+	}
+	return false
+}
+
+func isSameOrSubpath(srcRef, destRef string) bool {
+	s := strings.TrimSpace(srcRef)
+	d := strings.TrimSpace(destRef)
+	if s == "" || d == "" {
+		return false
+	}
+	if strings.HasPrefix(s, "/") && strings.HasPrefix(d, "/") {
+		sc := cleanSlashPath(s)
+		dc := cleanSlashPath(d)
+		return sc == dc || strings.HasPrefix(dc, sc+"/")
+	}
+	return s == d
+}
+
+func cleanNonEmptyUniqueRefs(groups ...[]string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, list := range groups {
+		for _, raw := range list {
+			ref := strings.TrimSpace(raw)
+			if ref == "" {
+				continue
+			}
+			if _, ok := seen[ref]; ok {
+				continue
+			}
+			seen[ref] = struct{}{}
+			out = append(out, ref)
+		}
+	}
+	return out
+}
+
+func parseConflictPolicy(raw string) (uint32, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "rename":
+		return storage.CD2ConflictRename, true
+	case "overwrite":
+		return storage.CD2ConflictOverwrite, true
+	case "skip":
+		return storage.CD2ConflictSkip, true
+	default:
+		return 0, false
+	}
 }
 
 func (s *Server) handleExplorerMkdir(w http.ResponseWriter, r *http.Request) {
@@ -316,20 +562,17 @@ func (s *Server) handleExplorerRename(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleExplorerDelete(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		IDs []string `json:"ids"`
+		Refs      []string `json:"refs"`
+		IDs       []string `json:"ids"`
+		Permanent bool     `json:"permanent"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "删除请求格式错误")
 		return
 	}
-	ids := make([]string, 0, len(req.IDs))
-	for _, id := range req.IDs {
-		if id = strings.TrimSpace(id); id != "" {
-			ids = append(ids, id)
-		}
-	}
-	if len(ids) == 0 {
-		writeError(w, http.StatusBadRequest, "ids 不能为空")
+	refs := cleanNonEmptyUniqueRefs(req.Refs, req.IDs)
+	if len(refs) == 0 {
+		writeError(w, http.StatusBadRequest, "refs 不能为空")
 		return
 	}
 	cfg, client, closeFn, ok := s.openExplorerClient(w, r)
@@ -337,18 +580,747 @@ func (s *Server) handleExplorerDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer closeFn()
-	for _, id := range ids {
-		if isProtectedRef(cfg, id) {
-			writeError(w, http.StatusBadRequest, "不能删除云盘根目录或已配置的收件箱/目标库目录: "+id)
+	for _, ref := range refs {
+		if isProtectedRef(cfg, ref) {
+			writeError(w, http.StatusBadRequest, "不能删除云盘根目录或已配置的收件箱/目标库目录: "+ref)
 			return
 		}
 	}
 	ctx := r.Context()
-	what := fmt.Sprintf("explorer:%d 项", len(ids))
-	if err := client.Delete(ctx, ids, explorerPacer(cfg), what); err != nil {
+	if req.Permanent {
+		permDeleter, ok := client.(storage.ExplorerPermanentDeleter)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "当前存储后端不支持永久删除")
+			return
+		}
+		if err := permDeleter.DeleteFilesPermanently(ctx, refs); err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		s.auditExplorer(ctx, fmt.Sprintf("云盘浏览器永久删除 %d 项: %s", len(refs), strings.Join(refs, ", ")))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": len(refs), "permanent": true})
+		return
+	}
+
+	what := fmt.Sprintf("explorer:%d 项", len(refs))
+	if err := client.Delete(ctx, refs, explorerPacer(cfg), what); err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	s.auditExplorer(ctx, fmt.Sprintf("云盘浏览器删除 %d 项: %s", len(ids), strings.Join(ids, ", ")))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": len(ids)})
+	s.auditExplorer(ctx, fmt.Sprintf("云盘浏览器删除 %d 项: %s", len(refs), strings.Join(refs, ", ")))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": len(refs), "permanent": false})
+}
+
+func (s *Server) handleExplorerMove(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Refs             []string `json:"refs"`
+		DestRef          string   `json:"dest_ref"`
+		ConflictPolicy   string   `json:"conflict_policy"`
+		MoveAcrossClouds bool     `json:"move_across_clouds"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "移动请求格式错误")
+		return
+	}
+	refs := cleanNonEmptyUniqueRefs(req.Refs)
+	if len(refs) == 0 {
+		writeError(w, http.StatusBadRequest, "refs 不能为空")
+		return
+	}
+	destRef := strings.TrimSpace(req.DestRef)
+	if destRef == "" {
+		writeError(w, http.StatusBadRequest, "目标目录 dest_ref 不能为空")
+		return
+	}
+	policy, validPolicy := parseConflictPolicy(req.ConflictPolicy)
+	if !validPolicy {
+		writeError(w, http.StatusBadRequest, "不支持的 conflict_policy（可选 overwrite|rename|skip）")
+		return
+	}
+
+	cfg, client, closeFn, ok := s.openExplorerClient(w, r)
+	if !ok {
+		return
+	}
+	defer closeFn()
+
+	for _, ref := range refs {
+		if isProtectedRef(cfg, ref) {
+			writeError(w, http.StatusBadRequest, "不能移动云盘根目录或已配置的收件箱/目标库目录: "+ref)
+			return
+		}
+	}
+
+	ctx := r.Context()
+	resolvedDest, err := client.ResolveDir(ctx, destRef)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if normalizedBackend(cfg) == config.BackendCD2 && cleanSlashPath(resolvedDest) == "/" {
+		writeError(w, http.StatusBadRequest, "不能移动到云盘根目录 /")
+		return
+	}
+	for _, ref := range refs {
+		if isSameOrSubpath(ref, resolvedDest) {
+			writeError(w, http.StatusBadRequest, "不能将目录移动到自身或其子目录下: "+ref)
+			return
+		}
+	}
+
+	if mover, ok := client.(storage.ExplorerMover); ok {
+		if err := mover.MoveFiles(ctx, refs, resolvedDest, policy, req.MoveAcrossClouds); err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+	} else {
+		pacer := explorerPacer(cfg)
+		for _, ref := range refs {
+			if err := client.Move(ctx, ref, resolvedDest, pacer); err != nil {
+				writeError(w, http.StatusBadGateway, err.Error())
+				return
+			}
+		}
+	}
+
+	s.auditExplorer(ctx, fmt.Sprintf("云盘浏览器移动 %d 项 -> %s", len(refs), resolvedDest))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "moved": len(refs)})
+}
+
+func (s *Server) handleExplorerCopy(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Refs           []string `json:"refs"`
+		DestRef        string   `json:"dest_ref"`
+		ConflictPolicy string   `json:"conflict_policy"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "复制请求格式错误")
+		return
+	}
+	refs := cleanNonEmptyUniqueRefs(req.Refs)
+	if len(refs) == 0 {
+		writeError(w, http.StatusBadRequest, "refs 不能为空")
+		return
+	}
+	destRef := strings.TrimSpace(req.DestRef)
+	if destRef == "" {
+		writeError(w, http.StatusBadRequest, "目标目录 dest_ref 不能为空")
+		return
+	}
+	policy, validPolicy := parseConflictPolicy(req.ConflictPolicy)
+	if !validPolicy {
+		writeError(w, http.StatusBadRequest, "不支持的 conflict_policy（可选 overwrite|rename|skip）")
+		return
+	}
+
+	cfg, client, closeFn, ok := s.openExplorerClient(w, r)
+	if !ok {
+		return
+	}
+	defer closeFn()
+
+	copier, ok := client.(storage.ExplorerCopier)
+	if !ok {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("当前存储后端 (%s) 暂不支持复制文件，请使用移动功能或切换到 CloudDrive2", normalizedBackend(cfg)))
+		return
+	}
+	for _, ref := range refs {
+		if isRootRef(ref) {
+			writeError(w, http.StatusBadRequest, "不能复制云盘根目录: "+ref)
+			return
+		}
+	}
+
+	ctx := r.Context()
+	resolvedDest, err := client.ResolveDir(ctx, destRef)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if cleanSlashPath(resolvedDest) == "/" {
+		writeError(w, http.StatusBadRequest, "不能复制到云盘根目录 /")
+		return
+	}
+	for _, ref := range refs {
+		if isSameOrSubpath(ref, resolvedDest) {
+			writeError(w, http.StatusBadRequest, "不能将目录复制到自身或其子目录下: "+ref)
+			return
+		}
+	}
+
+	if err := copier.CopyFiles(ctx, refs, resolvedDest, policy); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	s.auditExplorer(ctx, fmt.Sprintf("云盘浏览器复制 %d 项 -> %s", len(refs), resolvedDest))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "copied": len(refs)})
+}
+
+func (s *Server) handleExplorerSearch(w http.ResponseWriter, r *http.Request) {
+	cfg, client, closeFn, ok := s.openExplorerClient(w, r)
+	if !ok {
+		return
+	}
+	defer closeFn()
+	ctx := r.Context()
+
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		writeError(w, http.StatusBadRequest, "搜索关键词 q 不能为空")
+		return
+	}
+	backendName := client.BackendName()
+	if backendName == "" {
+		backendName = normalizedBackend(cfg)
+	}
+	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
+	if ref == "" {
+		ref = backendRootRef(backendName)
+	}
+	fuzzy := true
+	if rawFuzzy := strings.TrimSpace(r.URL.Query().Get("fuzzy")); rawFuzzy != "" {
+		fuzzy = parseQueryBool(rawFuzzy)
+	}
+	forceRefresh := parseQueryBool(r.URL.Query().Get("force"))
+
+	resolved, err := client.ResolveDir(ctx, ref)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	var items []explorerItem
+	if searcher, ok := client.(storage.ExplorerSearcher); ok {
+		files, err := searcher.SearchFiles(ctx, resolved, q, forceRefresh, fuzzy)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		items = make([]explorerItem, 0, len(files))
+		for _, f := range files {
+			items = append(items, classifyCloudFileInfo(f, cfg.Words))
+		}
+	} else {
+		entries, err := client.ListDir(ctx, resolved)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		lowerQ := strings.ToLower(q)
+		items = make([]explorerItem, 0)
+		for _, e := range entries {
+			if fuzzy {
+				if !strings.Contains(strings.ToLower(e.Name), lowerQ) {
+					continue
+				}
+			} else if !strings.EqualFold(e.Name, q) {
+				continue
+			}
+			items = append(items, classifyEntry(e, cfg.Words))
+		}
+	}
+	sortExplorerItems(items)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"backend": backendName,
+		"ref":     resolved,
+		"query":   q,
+		"items":   items,
+	})
+}
+
+func (s *Server) handleExplorerDetail(w http.ResponseWriter, r *http.Request) {
+	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
+	if ref == "" {
+		writeError(w, http.StatusBadRequest, "ref 不能为空")
+		return
+	}
+	forceRefresh := parseQueryBool(r.URL.Query().Get("force"))
+
+	cfg, client, closeFn, ok := s.openExplorerClient(w, r)
+	if !ok {
+		return
+	}
+	defer closeFn()
+	ctx := r.Context()
+
+	finder, ok := client.(storage.ExplorerInfoFinder)
+	if !ok {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("当前存储后端 (%s) 暂不支持获取文件详细属性", normalizedBackend(cfg)))
+		return
+	}
+	info, err := finder.FindFileInfo(ctx, ref)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if info == nil {
+		writeError(w, http.StatusNotFound, "未找到指定文件或目录")
+		return
+	}
+
+	fullPath := info.FullPath
+	if fullPath == "" {
+		fullPath = ref
+	}
+	name := info.Name
+	if name == "" {
+		name = path.Base(fullPath)
+	}
+	id := info.ID
+	if id == "" {
+		id = fullPath
+	}
+
+	detail := info.Detail
+	if dv, ok := client.(storage.ExplorerDetailViewer); ok {
+		if info.HasDetailProperties || (info.IsDir && (detail == nil || forceRefresh)) {
+			if dp, dpErr := dv.GetFileDetailProperties(ctx, fullPath, forceRefresh); dpErr == nil && dp != nil {
+				if dp.OriginalPath == "" && detail != nil {
+					dp.OriginalPath = detail.OriginalPath
+				}
+				detail = dp
+			}
+		}
+	}
+
+	hashes := info.Hashes
+	if hashes == nil {
+		hashes = map[string]string{}
+	}
+
+	payload := map[string]any{
+		"id":          id,
+		"name":        name,
+		"full_path":   fullPath,
+		"is_dir":      info.IsDir,
+		"size":        info.Size,
+		"create_time": info.CreateTime,
+		"mod_time":    info.ModTime,
+		"access_time": info.AccessTime,
+		"cloud_name":  info.CloudName,
+		"read_only":   info.ReadOnly,
+		"hashes":      hashes,
+	}
+	if detail != nil {
+		payload["detail"] = detail
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *Server) handleExplorerDownload(w http.ResponseWriter, r *http.Request) {
+	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
+	if ref == "" || isRootRef(ref) {
+		writeError(w, http.StatusBadRequest, "请指定要下载的有效文件 ref")
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	if mode == "" {
+		mode = "stream"
+	}
+	if mode != "url" && mode != "stream" {
+		writeError(w, http.StatusBadRequest, "不支持的下载模式 mode（可选 url|stream）")
+		return
+	}
+
+	cfg, client, closeFn, ok := s.openExplorerClient(w, r)
+	if !ok {
+		return
+	}
+	defer closeFn()
+	ctx := r.Context()
+
+	fac, ok := client.(storage.FileAccessClient)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "当前存储后端不支持文件下载")
+		return
+	}
+
+	fileName := strings.TrimSpace(r.URL.Query().Get("name"))
+	if fileName == "" {
+		if strings.HasPrefix(ref, "/") {
+			fileName = path.Base(cleanSlashPath(ref))
+		} else {
+			fileName = path.Base(ref)
+		}
+	} else {
+		fileName = path.Base(strings.ReplaceAll(fileName, `\`, "/"))
+	}
+	if fileName == "" || fileName == "/" || fileName == "." {
+		fileName = "download"
+	}
+
+	src, err := fac.GetDownloadSource(ctx, ref, storage.DownloadOptions{
+		Cd2HttpBaseURL:   cfg.Cover.Cd2HttpBaseURL,
+		LocalMountPrefix: cfg.Cover.LocalMountPrefix,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	// Never expose upstream CD2/115 URLs or Bearer tokens to the browser.
+	if mode == "url" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"url":    "/api/explorer/download?ref=" + url.QueryEscape(ref) + "&mode=stream",
+			"name":   fileName,
+			"direct": false,
+		})
+		return
+	}
+
+	if src.LocalPath != "" {
+		f, err := os.Open(src.LocalPath)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "打开本地挂载文件失败: "+err.Error())
+			return
+		}
+		defer f.Close()
+		info, statErr := f.Stat()
+		if statErr != nil || info.IsDir() {
+			writeError(w, http.StatusBadRequest, "无法下载目录或无效文件")
+			return
+		}
+		w.Header().Set("Content-Disposition", buildAttachmentDisposition(fileName))
+		http.ServeContent(w, r, fileName, info.ModTime(), f)
+		return
+	}
+
+	upReq, err := http.NewRequestWithContext(ctx, http.MethodGet, src.URL, nil)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "构建下载请求失败: "+err.Error())
+		return
+	}
+	if rng := r.Header.Get("Range"); rng != "" {
+		upReq.Header.Set("Range", rng)
+	}
+	if ifRng := r.Header.Get("If-Range"); ifRng != "" {
+		upReq.Header.Set("If-Range", ifRng)
+	}
+	for k, v := range src.Headers {
+		upReq.Header.Set(k, v)
+	}
+
+	streamClient := &http.Client{
+		Transport: &http.Transport{
+			ResponseHeaderTimeout: 30 * time.Second,
+		},
+	}
+	upResp, err := streamClient.Do(upReq)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "请求远端下载流失败: "+err.Error())
+		return
+	}
+	defer upResp.Body.Close()
+
+	if upResp.StatusCode >= 400 {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("远端下载返回错误状态 %d", upResp.StatusCode))
+		return
+	}
+
+	ct := upResp.Header.Get("Content-Type")
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Disposition", buildAttachmentDisposition(fileName))
+	for _, hdr := range []string{"Content-Length", "Content-Range", "Accept-Ranges"} {
+		if val := upResp.Header.Get(hdr); val != "" {
+			w.Header().Set(hdr, val)
+		}
+	}
+	w.WriteHeader(upResp.StatusCode)
+	_, _ = io.Copy(w, upResp.Body)
+}
+
+func buildAttachmentDisposition(fileName string) string {
+	clean := strings.TrimSpace(fileName)
+	if clean == "" {
+		clean = "download"
+	}
+	var ascii strings.Builder
+	for _, r := range clean {
+		if r >= 0x20 && r <= 0x7e && r != '"' && r != '\\' && r != ';' {
+			ascii.WriteRune(r)
+		} else if r > 0x7e {
+			ascii.WriteByte('_')
+		}
+	}
+	fallback := strings.TrimSpace(ascii.String())
+	if fallback == "" {
+		fallback = "download"
+	}
+	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, fallback, url.PathEscape(clean))
+}
+
+type explorerBadRequestError struct {
+	msg string
+}
+
+func (e explorerBadRequestError) Error() string { return e.msg }
+
+func (s *Server) handleExplorerUpload(w http.ResponseWriter, r *http.Request) {
+	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+	mediaType, _, err := mime.ParseMediaType(ct)
+	if err != nil || mediaType != "multipart/form-data" {
+		writeError(w, http.StatusBadRequest, "请使用 multipart/form-data 格式上传文件")
+		return
+	}
+
+	cfg, client, closeFn, ok := s.openExplorerClient(w, r)
+	if !ok {
+		return
+	}
+	defer closeFn()
+	ctx := r.Context()
+
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "解析上传表单失败: "+err.Error())
+		return
+	}
+
+	uploadFromReader := func(targetParent, name string, src io.Reader) (string, int64, error) {
+		if strings.TrimSpace(targetParent) == "" {
+			targetParent = backendRootRef(normalizedBackend(cfg))
+		}
+		resolvedParent, rerr := client.ResolveDir(ctx, targetParent)
+		if rerr != nil {
+			return "", 0, rerr
+		}
+		if normalizedBackend(cfg) == config.BackendCD2 && cleanSlashPath(resolvedParent) == "/" {
+			return "", 0, explorerBadRequestError{msg: "不能直接上传到云盘根目录 /，请选择具体网盘目录"}
+		}
+		if su, ok := client.(storage.ExplorerStreamUploader); ok {
+			return su.UploadStream(ctx, resolvedParent, name, src, explorerPacer(cfg))
+		}
+		if fu, ok := client.(storage.FileUploadClient); ok {
+			const maxFallbackUpload = 64 << 20
+			data, rerr := io.ReadAll(io.LimitReader(src, maxFallbackUpload+1))
+			if rerr != nil {
+				return "", 0, rerr
+			}
+			if len(data) > maxFallbackUpload {
+				return "", 0, explorerBadRequestError{msg: "当前存储后端仅支持不超过 64MB 的文件上传"}
+			}
+			p, uerr := fu.UploadFile(ctx, resolvedParent, name, data, explorerPacer(cfg))
+			return p, int64(len(data)), uerr
+		}
+		return "", 0, explorerBadRequestError{msg: "当前存储后端不支持文件上传"}
+	}
+
+	parentRef := strings.TrimSpace(r.URL.Query().Get("parent_ref"))
+	var (
+		gotFile      bool
+		fileName     string
+		uploadedPath string
+		writtenSize  int64
+		spooledPath  string
+	)
+	defer func() {
+		if spooledPath != "" {
+			_ = os.Remove(spooledPath)
+		}
+	}()
+
+	for {
+		part, perr := mr.NextPart()
+		if errors.Is(perr, io.EOF) {
+			break
+		}
+		if perr != nil {
+			writeError(w, http.StatusBadRequest, "读取上传内容失败: "+perr.Error())
+			return
+		}
+
+		switch part.FormName() {
+		case "parent_ref":
+			valBytes, rerr := io.ReadAll(io.LimitReader(part, 4096))
+			_ = part.Close()
+			if rerr != nil {
+				writeError(w, http.StatusBadRequest, "读取 parent_ref 失败: "+rerr.Error())
+				return
+			}
+			parentRef = strings.TrimSpace(string(valBytes))
+		case "file":
+			if gotFile {
+				_ = part.Close()
+				continue
+			}
+			rawName := strings.ReplaceAll(strings.TrimSpace(part.FileName()), `\`, "/")
+			baseName := path.Base(rawName)
+			validName, valid := validateEntryName(baseName)
+			if !valid {
+				_ = part.Close()
+				writeError(w, http.StatusBadRequest, "上传文件名无效")
+				return
+			}
+			gotFile = true
+			fileName = validName
+
+			if parentRef != "" {
+				var uerr error
+				uploadedPath, writtenSize, uerr = uploadFromReader(parentRef, fileName, part)
+				_ = part.Close()
+				if uerr != nil {
+					var badReq explorerBadRequestError
+					if errors.As(uerr, &badReq) {
+						writeError(w, http.StatusBadRequest, badReq.Error())
+					} else {
+						writeError(w, http.StatusBadGateway, uerr.Error())
+					}
+					return
+				}
+			} else {
+				// If file part arrived before parent_ref, spool temporarily so remaining parts can be read.
+				tmp, terr := os.CreateTemp("", "kurakeep-upload-*")
+				if terr != nil {
+					_ = part.Close()
+					writeError(w, http.StatusInternalServerError, "创建上传临时文件失败: "+terr.Error())
+					return
+				}
+				spooledPath = tmp.Name()
+				_, cerr := io.Copy(tmp, part)
+				_ = part.Close()
+				_ = tmp.Close()
+				if cerr != nil {
+					writeError(w, http.StatusBadRequest, "读取上传文件流失败: "+cerr.Error())
+					return
+				}
+			}
+		default:
+			_ = part.Close()
+		}
+	}
+
+	if !gotFile {
+		writeError(w, http.StatusBadRequest, "缺少上传文件字段 file")
+		return
+	}
+
+	if spooledPath != "" {
+		f, oerr := os.Open(spooledPath)
+		if oerr != nil {
+			writeError(w, http.StatusInternalServerError, "打开上传临时文件失败: "+oerr.Error())
+			return
+		}
+		var uerr error
+		uploadedPath, writtenSize, uerr = uploadFromReader(parentRef, fileName, f)
+		_ = f.Close()
+		if uerr != nil {
+			var badReq explorerBadRequestError
+			if errors.As(uerr, &badReq) {
+				writeError(w, http.StatusBadRequest, badReq.Error())
+			} else {
+				writeError(w, http.StatusBadGateway, uerr.Error())
+			}
+			return
+		}
+	}
+
+	s.auditExplorer(ctx, fmt.Sprintf("云盘浏览器上传文件: %s (%d bytes)", uploadedPath, writtenSize))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"path": uploadedPath,
+		"name": fileName,
+		"size": writtenSize,
+	})
+}
+
+func (s *Server) handleExplorerShareLink(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ParentRef string `json:"parent_ref"`
+		URL       string `json:"url"`
+		Password  string `json:"password"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "分享转存请求格式错误")
+		return
+	}
+	shareURL := strings.TrimSpace(req.URL)
+	if shareURL == "" {
+		writeError(w, http.StatusBadRequest, "分享链接 url 不能为空")
+		return
+	}
+	parentRef := strings.TrimSpace(req.ParentRef)
+	if parentRef == "" || isRootRef(parentRef) {
+		writeError(w, http.StatusBadRequest, "转存目标目录不能为空，且不能为根目录 /")
+		return
+	}
+
+	cfg, client, closeFn, ok := s.openExplorerClient(w, r)
+	if !ok {
+		return
+	}
+	defer closeFn()
+	ctx := r.Context()
+
+	slc, ok := client.(storage.ExplorerShareLinker)
+	if !ok {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("当前存储后端 (%s) 不支持转存分享链接", normalizedBackend(cfg)))
+		return
+	}
+	resolvedParent, err := client.ResolveDir(ctx, parentRef)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if cleanSlashPath(resolvedParent) == "/" {
+		writeError(w, http.StatusBadRequest, "转存目标目录不能为根目录 /")
+		return
+	}
+	if err := slc.AddSharedLink(ctx, shareURL, strings.TrimSpace(req.Password), resolvedParent); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	s.auditExplorer(ctx, fmt.Sprintf("云盘浏览器转存分享链接 -> %s", resolvedParent))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleExplorerSync(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Ref string `json:"ref"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "云端同步请求格式错误")
+		return
+	}
+	ref := strings.TrimSpace(req.Ref)
+	if ref == "" || isRootRef(ref) {
+		writeError(w, http.StatusBadRequest, "请指定要同步的网盘目录 ref（不能为根目录 /）")
+		return
+	}
+
+	cfg, client, closeFn, ok := s.openExplorerClient(w, r)
+	if !ok {
+		return
+	}
+	defer closeFn()
+	ctx := r.Context()
+
+	syncer, ok := client.(storage.ExplorerCloudSyncer)
+	if !ok {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("当前存储后端 (%s) 不支持从云端同步变更", normalizedBackend(cfg)))
+		return
+	}
+	resolved, err := client.ResolveDir(ctx, ref)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if cleanSlashPath(resolved) == "/" {
+		writeError(w, http.StatusBadRequest, "不能对根目录 / 执行云端同步")
+		return
+	}
+	stats, err := syncer.SyncFileChangesFromCloud(ctx, resolved)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	s.auditExplorer(ctx, fmt.Sprintf("云盘浏览器同步云端变化: %s", resolved))
+	payload := map[string]any{"ok": true}
+	if stats != nil {
+		payload["stats"] = stats
+	}
+	writeJSON(w, http.StatusOK, payload)
 }

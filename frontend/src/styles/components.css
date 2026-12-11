@@ -1008,7 +1008,7 @@ button.kk-list-row { width: 100%; text-align: left; }
 .update-progress-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width 240ms ease; }
 .update-kv-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.5rem;
 }
 .update-cmd-box {
@@ -3093,6 +3093,7 @@ button.history-kpi-card:hover {
   .overview-health-row { grid-template-columns: minmax(0, 1fr); }
   .bento-grid-3, .bento-grid-5, .settings-bento-grid, .settings-bento-3 { grid-template-columns: minmax(0, 1fr); }
   .detail-hero-card, .detail-files-grid { grid-template-columns: minmax(0, 1fr); }
+  .update-kv-grid { grid-template-columns: minmax(0, 1fr); }
   .settings-field.is-span-2 { grid-column: auto; }
   .chart-plot { gap: 0.25rem; height: 9.5rem; }
   .chart-date { font-size: 0.75rem; }
@@ -3113,7 +3114,7 @@ button.history-kpi-card:hover {
 
 /* ---- 面板 ---- */
 .panel { background: var(--content-bg); border: 1px solid var(--content-border); border-radius: var(--r-panel); box-shadow: var(--content-shadow); overflow: hidden; backdrop-filter: none; -webkit-backdrop-filter: none; min-width: 0; }
-.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.875rem 1.25rem; border-bottom: 1px solid var(--line-soft); }
+.panel-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem 0.75rem; padding: 0.875rem 1.25rem; border-bottom: 1px solid var(--line-soft); }
 .panel-title { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
 .panel-body { padding: 1.25rem; display: grid; gap: 1rem; }
 .panel-body.flush { padding: 0; gap: 0; }
@@ -3287,6 +3288,7 @@ button.card:hover, a.card:hover { transform: translateY(-2px); border-color: var
 .sandbox-item { padding: 0.75rem 0.875rem; border-radius: var(--r-ctl); background: var(--surface-2); display: grid; gap: 0.25rem; min-width: 0; }
 .settings { max-width: 90rem; width: 100%; margin: 0; display: grid; grid-template-columns: 14rem minmax(0, 1fr); gap: 1.5rem; align-items: start; }
 .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.field-span-2 { grid-column: 1 / -1; }
 .set-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.875rem 0; border-bottom: 1px solid var(--line-soft); }
 .set-row:last-child { border-bottom: 0; }
 
@@ -3401,8 +3403,18 @@ button.card:hover, a.card:hover { transform: translateY(-2px); border-color: var
 }
 .health-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(14.5rem, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.75rem;
+}
+@media (max-width: 1100px) {
+  .health-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .health-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .notice-bar {
   display: flex;
@@ -3454,7 +3466,14 @@ button.card:hover, a.card:hover { transform: translateY(-2px); border-color: var
   align-content: start;
 }
 :is(.settings-grid-2, .settings-grid-2-wide) .field-grid {
-  grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.875rem 1rem;
+  align-items: start;
+}
+@media (max-width: 640px) {
+  :is(.settings-grid-2, .settings-grid-2-wide) .field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 @media (max-width: 1199px) {
   .settings-grid-2,

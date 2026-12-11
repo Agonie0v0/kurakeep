@@ -114,7 +114,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1rem;
-  align-items: stretch;
+  align-items: start;
 }
 
 .settings-layout .settings-col {
@@ -130,7 +130,6 @@
 }
 
 .settings-layout .panel > .panel-body {
-  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   gap: 1rem;
@@ -138,26 +137,43 @@
 }
 
 .settings-layout .field-grid {
-  grid-template-columns: repeat(auto-fit, minmax(12.25rem, 1fr));
-  gap: 0.875rem;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.875rem 1rem;
+  align-items: start;
+}
+
+.settings-layout .field-grid > * {
+  min-width: 0;
+}
+
+.settings-layout .field-grid .opt-row {
+  width: 100%;
+}
+
+.field-span-2 {
+  grid-column: 1 / -1;
 }
 
 .settings-security-form {
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
+  display: grid;
   gap: 1rem;
   min-width: 0;
 }
 
 .settings-security-foot {
-  margin-top: auto;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 0.5rem;
-  padding-top: 0.25rem;
+  padding-top: 0.875rem;
+  border-top: 1px solid var(--line-soft);
+}
+
+@media (max-width: 640px) {
+  .settings-layout .field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 1139px) {

@@ -93,7 +93,7 @@ export function ReplayTab({ draftWords = null, onNavigate }: ReplayTabProps) {
         actions={
           onNavigate ? (
             <Button size="sm" variant="ghost" onClick={() => onNavigate('lab', 'words')}>
-              返回编辑三词表
+              编辑命名规则
             </Button>
           ) : undefined
         }
@@ -103,7 +103,7 @@ export function ReplayTab({ draftWords = null, onNavigate }: ReplayTabProps) {
           <span className="t-meta">
             {result
               ? `样本 ${result.total} 条 · 变化 ${result.changed} 条`
-              : '离线模拟词表改动对近期入库标题的影响'}
+              : '对比词表改动对近期入库标题的影响'}
           </span>
         </FilterBar>
 
@@ -125,7 +125,7 @@ export function ReplayTab({ draftWords = null, onNavigate }: ReplayTabProps) {
               }
               description={
                 result && result.total > 0 && onlyChanged
-                  ? '关闭「仅看变化行」可查看全部回放样本，或在「模板与三词表」调整词表后再回放。'
+                  ? '关闭「仅看变化行」可查看全部样本，或在「命名规则」调整词表后重放。'
                   : '完成首次国产整理入库后即可在此离线回放验证新规则。'
               }
               actions={

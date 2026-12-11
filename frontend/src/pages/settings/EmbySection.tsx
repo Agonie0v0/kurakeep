@@ -103,8 +103,7 @@ export function EmbyServerSection({
 
   return (
     <Block
-      title="Emby 服务器连接与延迟策略"
-      hint="入库延迟后定点刷新变动目录，再异步验收影片是否在 Emby 中可见"
+      title="Emby 服务器"
       actions={
         <Button size="sm" loading={testing} onClick={() => void handleTestEmby()}>
           <Tv size={14} aria-hidden="true" />
@@ -114,8 +113,8 @@ export function EmbyServerSection({
     >
       <div>
         <SwitchRow
-          title="启用 Emby 联动与异步验收"
-          desc="默认关闭；开启后将配合路径映射定点刷新媒体库，并在延迟后核验是否成功入库"
+          title="启用 Emby 联动"
+          desc="入库后自动刷新媒体库并检查可见性"
           checked={emby.enabled}
           onChange={(v) => updateEmby({ enabled: v })}
           ariaLabel="启用 Emby 联动与异步验收"
@@ -227,8 +226,7 @@ export function EmbyMappingsSection({
 
   return (
     <Block
-      title="云盘 → Emby 路径前缀映射"
-      hint="将云盘归档目录前缀转换为 Emby 容器内可见的 STRM / 挂载路径前缀"
+      title="路径前缀映射"
       actions={
         <Button size="sm" onClick={handleAddMapping}>
           <Plus size={13} aria-hidden="true" />

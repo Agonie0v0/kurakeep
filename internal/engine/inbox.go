@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 
@@ -146,10 +147,6 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 	if err != nil {
 		return nil, err
 	}
-	reviewByKey := make(map[string]db.ReviewItem, len(reviews))
-	for _, rev := range reviews {
-		reviewByKey[rev.SourceKey] = rev
-	}
 
 	client, err := e.storageFactory(cfg)
 	if err != nil {
@@ -157,9 +154,28 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 	}
 	defer closeIfCloser(client)
 
+	backend := effectiveBackendName(cfg, client)
 	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
-	reserved := e.resolveReservedDirs(ctx, client, cfg)
+	reserved, nonMixedReserved := e.resolveReservedDirsWithNonMixed(ctx, client, cfg)
 	aliases := e.loadTitleAliases(ctx)
+
+	reviewByKey := make(map[string]db.ReviewItem, len(reviews))
+	reviewByNormKey := make(map[string]db.ReviewItem, len(reviews))
+	reviewByNormID := make(map[string]db.ReviewItem, len(reviews))
+	for _, rev := range reviews {
+		reviewByKey[rev.SourceKey] = rev
+		if normID := normalizeSourceID(backend, rev.SourceID); normID != "" {
+			normRoute := resolveEffectiveRoute(cfg, backend, normID, rev.RouteHint)
+			normKey := fmt.Sprintf("%s:%s:%s", backend, normRoute, normID)
+			if _, ok := reviewByNormKey[normKey]; !ok {
+				reviewByNormKey[normKey] = rev
+			}
+			prev, exists := reviewByNormID[normID]
+			if !exists || (isReviewTerminalStatus(prev.Status) && !isReviewTerminalStatus(rev.Status)) {
+				reviewByNormID[normID] = rev
+			}
+		}
+	}
 
 	seenInboxes := make(map[string]struct{}, len(routes))
 	seenEntries := make(map[string]struct{})
@@ -198,28 +214,33 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 
 		count := 0
 		for _, entry := range entries {
-			if isReservedDirEntry(entry.ID, entry.IsDir, reserved, isCD2) {
+			normEntryID := normalizeSourceID(backend, entry.ID)
+			if isReservedDirEntry(normEntryID, entry.IsDir, reserved, isCD2) {
 				continue
 			}
-			if _, dup := seenEntries[entry.ID]; dup {
+			if r.routeHint == "mixed" && isMixedSkippedEntry(normEntryID, normInboxID, nonMixedReserved, isCD2) {
 				continue
 			}
-			seenEntries[entry.ID] = struct{}{}
+			if _, dup := seenEntries[normEntryID]; dup {
+				continue
+			}
+			seenEntries[normEntryID] = struct{}{}
 			count++
 
-			sourceKey := fmt.Sprintf("%s:%s:%s", cfg.Backend, r.routeHint, entry.ID)
-			guessType, guessNumber, guessSuffix, guessCleanTitle := classifyInboxEntryGuessWithAliases(entry.Name, r.routeHint, cfg, aliases)
+			effectiveRoute := resolveEffectiveRoute(cfg, backend, normEntryID, r.routeHint)
+			sourceKey := fmt.Sprintf("%s:%s:%s", backend, effectiveRoute, normEntryID)
+			guessType, guessNumber, guessSuffix, guessCleanTitle := classifyInboxEntryGuessWithAliases(entry.Name, effectiveRoute, cfg, aliases)
 			settling := cfg.Engine.SettleMinutes > 0 &&
 				entry.Mtime > 0 &&
 				entry.Mtime > nowUnix-int64(cfg.Engine.SettleMinutes)*60
 
 			item := InboxEntry{
 				SourceKey:       sourceKey,
-				SourceID:        entry.ID,
+				SourceID:        normEntryID,
 				SourceName:      entry.Name,
 				InboxRef:        r.ref,
 				InboxID:         inboxID,
-				RouteHint:       r.routeHint,
+				RouteHint:       effectiveRoute,
 				IsDir:           entry.IsDir,
 				Size:            entry.Size,
 				Mtime:           entry.Mtime,
@@ -229,7 +250,14 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 				GuessSuffix:     guessSuffix,
 				GuessCleanTitle: guessCleanTitle,
 			}
-			if rev, ok := reviewByKey[sourceKey]; ok {
+			rev, ok := reviewByKey[sourceKey]
+			if !ok {
+				rev, ok = reviewByNormKey[sourceKey]
+			}
+			if !ok {
+				rev, ok = reviewByNormID[normEntryID]
+			}
+			if ok {
 				revCopy := rev
 				item.ReviewID = revCopy.ID
 				item.ReviewStatus = revCopy.Status
@@ -415,6 +443,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 	pacer := e.newPacer(cfg.Engine, dryRun, nil)
 	mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
 	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
+	backend := effectiveBackendName(cfg, client)
 	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
 	reserved := e.resolveReservedDirs(ctx, client, cfg)
 
@@ -427,19 +456,20 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 			break
 		}
 
-		if strings.TrimSpace(target.SourceID) == "" {
+		sourceID := normalizeSourceID(backend, target.SourceID)
+		if sourceID == "" {
 			res.Failed++
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: 缺少 source_id", displayName))
 			continue
 		}
-		if isReservedDirEntry(target.SourceID, target.IsDir, reserved, isCD2) {
+		if isReservedDirEntry(sourceID, target.IsDir, reserved, isCD2) {
 			res.Failed++
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: 不能直接整理保留目录", displayName))
 			continue
 		}
 
-		routeHint := normalizeRouteHint(target.RouteHint)
-		sourceKey := fmt.Sprintf("%s:%s:%s", cfg.Backend, routeHint, target.SourceID)
+		routeHint := resolveTargetEffectiveRoute(ctx, client, cfg, sourceID, target.InboxRef, target.RouteHint)
+		sourceKey := fmt.Sprintf("%s:%s:%s", backend, routeHint, sourceID)
 
 		var revID int64
 		existing, dbErr := e.db.GetReviewItemBySourceKey(ctx, sourceKey)
@@ -512,14 +542,18 @@ func (e *Engine) DismissInboxItems(ctx context.Context, targets []InboxTargetIte
 		return 0, err
 	}
 
+	backend := effectiveBackendName(cfg, nil)
 	dismissed := 0
 	for _, target := range targets {
-		sourceID := strings.TrimSpace(target.SourceID)
+		sourceID := normalizeSourceID(backend, target.SourceID)
 		if sourceID == "" {
 			continue
 		}
-		routeHint := normalizeRouteHint(target.RouteHint)
-		sourceKey := fmt.Sprintf("%s:%s:%s", cfg.Backend, routeHint, sourceID)
+		routeHint := resolveEffectiveRoute(cfg, backend, sourceID, target.RouteHint)
+		if routeHint == "mixed" && strings.TrimSpace(target.InboxRef) != "" {
+			routeHint = resolveEffectiveRoute(cfg, backend, target.InboxRef, routeHint)
+		}
+		sourceKey := fmt.Sprintf("%s:%s:%s", backend, routeHint, sourceID)
 
 		existing, err := e.db.GetReviewItemBySourceKey(ctx, sourceKey)
 		if err == nil && existing != nil {
@@ -570,7 +604,8 @@ func (e *Engine) prepareTargetReview(
 	target InboxTargetItem,
 	liveScrape bool,
 ) (*db.ReviewItem, *resourcePlan, error) {
-	sourceID := strings.TrimSpace(target.SourceID)
+	backend := effectiveBackendName(cfg, client)
+	sourceID := normalizeSourceID(backend, target.SourceID)
 	if sourceID == "" {
 		return nil, nil, errors.New("缺少 source_id")
 	}
@@ -578,16 +613,55 @@ func (e *Engine) prepareTargetReview(
 		return nil, nil, errors.New("不能直接操作保留目录")
 	}
 
-	routeHint := normalizeRouteHint(target.RouteHint)
+	routeHint := resolveTargetEffectiveRoute(ctx, client, cfg, sourceID, target.InboxRef, target.RouteHint)
+	sourceDir := strings.TrimSpace(target.InboxRef)
+	if routeHint == mediaTypeJAV && strings.TrimSpace(cfg.JavInbox) != "" {
+		if normSrcDir := normalizeSourceID(backend, sourceDir); normSrcDir == "" || normSrcDir == normalizeSourceID(backend, cfg.MixedInbox) {
+			sourceDir = cfg.JavInbox
+		}
+	} else if routeHint == mediaTypeCN && strings.TrimSpace(cfg.CnInbox) != "" {
+		if normSrcDir := normalizeSourceID(backend, sourceDir); normSrcDir == "" || normSrcDir == normalizeSourceID(backend, cfg.MixedInbox) {
+			sourceDir = cfg.CnInbox
+		}
+	}
+
+	sourceName := strings.TrimSpace(target.SourceName)
+	if sourceName == "" && isCD2 && sourceID != "/" {
+		sourceName = path.Base(sourceID)
+	}
 	entry := storage.Entry{
 		ID:    sourceID,
-		Name:  target.SourceName,
+		Name:  sourceName,
 		IsDir: target.IsDir,
 		Size:  target.Size,
 		Mtime: target.Mtime,
 	}
+	if !entry.IsDir && entry.Size <= 0 && client != nil {
+		parentDir := strings.TrimSpace(target.InboxRef)
+		if isCD2 && sourceID != "/" {
+			parentDir = path.Dir(sourceID)
+		}
+		if parentDir != "" {
+			if dirID, rErr := client.ResolveDir(ctx, parentDir); rErr == nil && strings.TrimSpace(dirID) != "" {
+				if children, lErr := client.ListDir(ctx, dirID); lErr == nil {
+					for _, child := range children {
+						if !child.IsDir && normalizeSourceID(backend, child.ID) == sourceID {
+							entry.Size = child.Size
+							if entry.Mtime == 0 {
+								entry.Mtime = child.Mtime
+							}
+							if entry.Name == "" {
+								entry.Name = child.Name
+							}
+							break
+						}
+					}
+				}
+			}
+		}
+	}
 
-	files, err := storage.CollectResource(ctx, client, entry, storage.DefaultMaxCollectDepth)
+	files, err := storage.CollectResourceExcluding(ctx, client, entry, storage.DefaultMaxCollectDepth, reserved)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -615,7 +689,7 @@ func (e *Engine) prepareTargetReview(
 	if reason == "" && plan.MediaType == mediaTypeJAV && plan.Parsed.Confidence == "low" {
 		reason = "低置信度番号，请人工复核"
 	}
-	rev := buildReviewItemFromPlan(cfg.Backend, target.InboxRef, entry, routeHint, files, plan, reason)
+	rev := buildReviewItemFromPlan(backend, sourceDir, entry, routeHint, files, plan, reason)
 	rev.Status = "pending"
 	if err := e.db.UpsertReviewItem(ctx, rev); err != nil {
 		return nil, plan, err
@@ -702,6 +776,135 @@ func normalizeRouteHint(raw string) string {
 	default:
 		return "mixed"
 	}
+}
+
+func effectiveBackendName(cfg config.AppConfig, client storage.Client) string {
+	if b := strings.TrimSpace(cfg.Backend); b != "" {
+		return b
+	}
+	if client != nil {
+		if b := strings.TrimSpace(client.BackendName()); b != "" {
+			return b
+		}
+	}
+	return config.BackendCD2
+}
+
+func normalizeSourceID(backend, id string) string {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.EqualFold(strings.TrimSpace(backend), config.BackendCD2) {
+		return trimmed
+	}
+	s := strings.ReplaceAll(trimmed, `\`, "/")
+	if !strings.HasPrefix(s, "/") {
+		s = "/" + s
+	}
+	cleaned := path.Clean(s)
+	if cleaned == "." {
+		return "/"
+	}
+	return cleaned
+}
+
+func resolveEffectiveRoute(cfg config.AppConfig, backend, sourceID, fallbackRoute string) string {
+	fallback := normalizeRouteHint(fallbackRoute)
+	normID := normalizeSourceID(backend, sourceID)
+	if normID == "" {
+		return fallback
+	}
+	isCD2 := strings.EqualFold(strings.TrimSpace(backend), config.BackendCD2)
+	normJav := normalizeSourceID(backend, cfg.JavInbox)
+	normCn := normalizeSourceID(backend, cfg.CnInbox)
+
+	javMatch, javLen := matchInboxRouteID(normID, normJav, isCD2)
+	cnMatch, cnLen := matchInboxRouteID(normID, normCn, isCD2)
+
+	switch {
+	case javMatch && cnMatch:
+		if javLen > cnLen {
+			return mediaTypeJAV
+		}
+		if cnLen > javLen {
+			return mediaTypeCN
+		}
+		if fallback == mediaTypeJAV || fallback == mediaTypeCN {
+			return fallback
+		}
+		return mediaTypeJAV
+	case javMatch:
+		return mediaTypeJAV
+	case cnMatch:
+		return mediaTypeCN
+	default:
+		return fallback
+	}
+}
+
+func matchInboxRouteID(normID, normInbox string, isCD2 bool) (bool, int) {
+	if normInbox == "" {
+		return false, 0
+	}
+	if normID == normInbox {
+		return true, len(normInbox)
+	}
+	if isCD2 && normInbox != "/" && strings.HasPrefix(normID, normInbox+"/") {
+		return true, len(normInbox)
+	}
+	return false, 0
+}
+
+func resolveTargetEffectiveRoute(ctx context.Context, client storage.Client, cfg config.AppConfig, sourceID, inboxRef, fallbackRoute string) string {
+	backend := effectiveBackendName(cfg, client)
+	route := resolveEffectiveRoute(cfg, backend, sourceID, fallbackRoute)
+	if route != "mixed" {
+		return route
+	}
+	if trimmedRef := strings.TrimSpace(inboxRef); trimmedRef != "" {
+		if refRoute := resolveEffectiveRoute(cfg, backend, trimmedRef, "mixed"); refRoute != "mixed" {
+			return refRoute
+		}
+		if client != nil && !strings.EqualFold(client.BackendName(), config.BackendCD2) {
+			if refID, err := client.ResolveDir(ctx, trimmedRef); err == nil && strings.TrimSpace(refID) != "" {
+				if strings.TrimSpace(cfg.JavInbox) != "" {
+					if javID, err := client.ResolveDir(ctx, cfg.JavInbox); err == nil && refID == javID {
+						return mediaTypeJAV
+					}
+				}
+				if strings.TrimSpace(cfg.CnInbox) != "" {
+					if cnID, err := client.ResolveDir(ctx, cfg.CnInbox); err == nil && refID == cnID {
+						return mediaTypeCN
+					}
+				}
+			}
+		}
+	}
+	return route
+}
+
+func isMixedSkippedEntry(normEntryID, normInboxID string, nonMixedReserved map[string]struct{}, isCD2 bool) bool {
+	if normEntryID == "" || len(nonMixedReserved) == 0 {
+		return false
+	}
+	for resID := range nonMixedReserved {
+		if resID == "" || resID == normInboxID {
+			continue
+		}
+		if normEntryID == resID {
+			return true
+		}
+		if isCD2 && resID != "/" && strings.HasPrefix(normEntryID, resID+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func isReviewTerminalStatus(status string) bool {
+	s := strings.ToLower(strings.TrimSpace(status))
+	return s == "approved" || s == "dismissed"
 }
 
 func targetDisplayName(target InboxTargetItem) string {

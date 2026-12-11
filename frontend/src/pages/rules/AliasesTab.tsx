@@ -124,7 +124,7 @@ export function AliasesTab() {
               compact
               icon={<BookMarked size={20} />}
               title="暂无别名映射规则"
-              description="添加常见厂牌、系列或片名的不同写法到规范名，清洗与回洗阶段会自动归一化。"
+              description="添加常见厂牌、系列或片名的不同写法到规范名，整理与批量重命名时会自动归一化。"
             />
           </div>
         ) : (

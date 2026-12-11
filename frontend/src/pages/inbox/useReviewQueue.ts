@@ -76,7 +76,7 @@ export function useReviewQueue(
     try {
       const res = await api.approveReview(item.id, dryRun);
       toast.success(
-        dryRun ? '已执行预演确认' : '已正式批准入库',
+        dryRun ? '试运行完成' : '已确认入库',
         res.record?.target_dir || item.preview_target_dir || item.source_name,
       );
       if (!dryRun) {
@@ -140,7 +140,7 @@ export function useReviewQueue(
           res.errors?.slice(0, 3).join('；'),
         );
       } else {
-        toast.success(dryRun ? `已完成 ${res.approved} 条预演` : `已正式入库 ${res.approved} 条`);
+        toast.success(dryRun ? `已完成 ${res.approved} 条试运行` : `已入库 ${res.approved} 条`);
       }
       await loadQueue(queueStatus);
       await syncReviewsAndCount();

@@ -64,7 +64,7 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
       if (res.stopped_early) {
         toast.warning('巡检已提前安全停止', res.message || `已巡检 ${res.checked} 条`);
       } else {
-        toast.success('本批死链巡检完成', `核验 ${res.checked} 条，发现死链 ${res.missing} 条`);
+        toast.success('本批死链巡检完成', `检查 ${res.checked} 条，发现死链 ${res.missing} 条`);
       }
       await loadDeadlinks();
     } catch (err) {
@@ -120,22 +120,21 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
         </div>
       </div>
 
-      <Panel title="游标轮转巡检与失效清单">
+      <Panel title="死链巡检进度与清单">
         <div className="kv u-gap-2">
           <InlineRow justify="between" wrap gap="2">
             <span className="t-item tnum">
-              游标巡检进度：{checkedCount} / {totalIngested} 条（{pct}%）
+              巡检进度：{checkedCount} / {totalIngested} 条（{pct}%）
             </span>
-            <span className="badge">按 last_checked_at 升序轮转 · 限速保护</span>
           </InlineRow>
-          <ProgressBar value={pct} minVisible={totalIngested > 0} ariaLabel="游标巡检进度" />
+          <ProgressBar value={pct} minVisible={totalIngested > 0} ariaLabel="巡检进度" />
         </div>
 
         {scanResult ? (
           <div className={`notice-bar ${scanResult.stopped_early ? '' : 'is-info'}`}>
             <span className="u-inline-flex u-items-center u-gap-1">
               {scanResult.stopped_early ? <AlertTriangle size={14} aria-hidden="true" /> : null}
-              最近巡检：已核验 {scanResult.checked} 条 · 发现失效 {scanResult.missing} 条
+              最近巡检：已检查 {scanResult.checked} 条 · 发现失效 {scanResult.missing} 条
               {scanResult.message ? ` · ${scanResult.message}` : ''}
             </span>
           </div>
@@ -148,7 +147,7 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
             compact
             icon={<Link2Off size={20} />}
             title="当前没有失效死链记录"
-            description="已核验的入库记录在云端均有效。可在「系统设置 → 风控与退避」中开启每周定时游标巡检。"
+            description="已检查的入库记录在云端均有效。可在「系统设置 → 风控与调度」开启定时巡检。"
           />
         ) : (
           <TableWrap>
@@ -158,7 +157,7 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
                   <th>资源</th>
                   <th>类型</th>
                   <th>云端目标路径</th>
-                  <th>核验时间</th>
+                  <th>检查时间</th>
                   <th className="u-right">操作</th>
                 </tr>
               </thead>

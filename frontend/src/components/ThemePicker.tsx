@@ -111,7 +111,7 @@ export function ThemePicker({ controller, openMore }: ThemePickerProps) {
                     openMore();
                   }}
                 >
-                  更多外观设置（强调色、玻璃透明度、密度）…
+                  更多外观设置…
                 </button>
               ) : null}
             </div>,

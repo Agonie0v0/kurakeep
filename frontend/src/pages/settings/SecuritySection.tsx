@@ -105,21 +105,18 @@ export function SecuritySection({
       <Block
         title="控制台账号与安全"
         actions={
-          <>
-            <Badge variant="brand">当前账号：{currentUsername}</Badge>
-            {hasDefaultWarn ? (
-              <Badge variant="warn">
-                {defaultCredentials ? '默认凭据未修改' : '默认密码 kurakeep'}
-              </Badge>
-            ) : null}
-          </>
+          hasDefaultWarn ? (
+            <Badge variant="warn">
+              {defaultCredentials ? '默认凭据未修改' : '默认密码 kurakeep'}
+            </Badge>
+          ) : undefined
         }
       >
         <div className="field-grid">
           <Field
             label="用户名"
             htmlFor="cfg-sec-username"
-            hint="2–32 个字符，不可含空格"
+            hint="2–32 个字符，不含空格"
           >
             <TextInput
               id="cfg-sec-username"
@@ -129,7 +126,7 @@ export function SecuritySection({
               autoComplete="username"
               minLength={USERNAME_MIN_LEN}
               maxLength={USERNAME_MAX_LEN}
-              placeholder="请输入用户名（2-32 位）"
+              placeholder="2–32 位用户名"
             />
           </Field>
 
@@ -144,7 +141,11 @@ export function SecuritySection({
             />
           </Field>
 
-          <Field label="新密码（选填，留空则仅改用户名）" htmlFor="cfg-sec-new">
+          <Field
+            label="新密码"
+            htmlFor="cfg-sec-new"
+            hint="至少 4 位，留空仅改用户名"
+          >
             <TextInput
               id="cfg-sec-new"
               type="password"
@@ -171,7 +172,7 @@ export function SecuritySection({
       <div className="settings-security-foot">
         <Button type="submit" variant="primary" loading={saving}>
           <CheckCircle2 size={14} aria-hidden="true" />
-          保存账号与安全设置
+          保存账号与安全
         </Button>
       </div>
     </form>

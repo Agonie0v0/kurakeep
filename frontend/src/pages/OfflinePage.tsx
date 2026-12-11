@@ -12,11 +12,15 @@ import {
 } from 'lucide-react';
 import {
   OfflineComposer,
+  extractInboxTargetsFromRoots,
+  hasConfiguredOfflineTarget,
   isOfflineTaskActive,
   normalizeOfflineStatus,
   readOfflineAutoOrganize,
+  resolveOfflineFallback,
   taskProgressPct,
   writeOfflineAutoOrganize,
+  type OfflineFallbackContext,
   type OfflineTaskStatus,
 } from '../components/OfflineAddModal';
 import { useToast } from '../components/Toast';
@@ -30,10 +34,15 @@ import {
   Skeleton,
   type BadgeVariant,
 } from '../components/ui';
-import { api } from '../lib/api';
+import { ApiError, api } from '../lib/api';
 import { formatBytes, formatShortTime } from '../lib/format';
 import '../styles/stitch-ingest.css';
-import type { NavPage, OfflineListResponse, OfflineTask } from '../types/api';
+import type {
+  NavPage,
+  OfflineListResponse,
+  OfflineTargetOption,
+  OfflineTask,
+} from '../types/api';
 
 export interface OfflinePageProps {
   onNavigate: (page: NavPage, subTab?: string) => void;
@@ -53,13 +62,13 @@ const STATUS_META: Record<
   failed: { label: '失败', variant: 'danger', tone: 'danger' },
 };
 
-function inferSourceTag(task: OfflineTask): string {
+function inferSourceTag(task: OfflineTask): string | null {
   const url = (task.url || '').trim().toLowerCase();
   if (url.startsWith('magnet:')) return 'Magnet';
   if (url.startsWith('ed2k:')) return 'ED2K';
   if (url.startsWith('http://') || url.startsWith('https://')) return 'HTTP';
   if (task.name?.toLowerCase().endsWith('.torrent')) return 'Torrent';
-  return '任务';
+  return null;
 }
 
 export function OfflinePage({
@@ -70,12 +79,14 @@ export function OfflinePage({
 }: OfflinePageProps) {
   const toast = useToast();
   const [data, setData] = useState<OfflineListResponse | null>(null);
+  const [fallbackTargets, setFallbackTargets] = useState<OfflineTargetOption[]>([]);
+  const [fallbackCtx, setFallbackCtx] = useState<OfflineFallbackContext | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [filter, setFilter] = useState<StatusFilter>('all');
   const [autoOrganize, setAutoOrganize] = useState(readOfflineAutoOrganize);
-  const [retryingHash, setRetryingHash] = useState<string | null>(null);
+  const [retryingKey, setRetryingKey] = useState<string | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<OfflineTask | null>(null);
   const [deleteFilesChecked, setDeleteFilesChecked] = useState(false);
@@ -102,6 +113,23 @@ export function OfflinePage({
       try {
         const res = await api.listOfflineTasks();
         setData(res);
+        setFallbackCtx(null);
+
+        let nextFallbackTargets: OfflineTargetOption[] = [];
+        if (
+          res.configured &&
+          res.supported &&
+          !hasConfiguredOfflineTarget(res.targets)
+        ) {
+          try {
+            const roots = await api.getExplorerRoots();
+            nextFallbackTargets = extractInboxTargetsFromRoots(roots);
+          } catch {
+            // ignore
+          }
+        }
+        setFallbackTargets(nextFallbackTargets);
+
         const tasks = Array.isArray(res.tasks) ? res.tasks : [];
         onCountRef.current?.(tasks.filter(isOfflineTaskActive).length);
 
@@ -130,6 +158,10 @@ export function OfflinePage({
         const msg = err instanceof Error ? err.message : '读取离线任务失败';
         setLoadError(msg);
         if (silent) toast.error('刷新离线任务失败', msg);
+
+        const fb = await resolveOfflineFallback(err);
+        setFallbackCtx(fb);
+        setFallbackTargets(fb.targets);
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -147,10 +179,16 @@ export function OfflinePage({
     () => (Array.isArray(data?.tasks) ? data.tasks : []),
     [data],
   );
-  const targets = useMemo(
-    () => (Array.isArray(data?.targets) ? data.targets : []),
-    [data],
-  );
+  const targets = useMemo(() => {
+    const primary = Array.isArray(data?.targets) ? data.targets : [];
+    if (hasConfiguredOfflineTarget(primary)) return primary;
+    if (fallbackTargets.length > 0) return fallbackTargets;
+    return primary;
+  }, [data?.targets, fallbackTargets]);
+
+  const effectiveConfigured = data?.configured ?? fallbackCtx?.configured ?? true;
+  const effectiveSupported = data?.supported ?? fallbackCtx?.supported ?? true;
+  const effectiveBackend = data?.backend || fallbackCtx?.backend || '';
 
   const hasActiveTasks = useMemo(
     () => tasks.some(isOfflineTaskActive),
@@ -192,23 +230,36 @@ export function OfflinePage({
   }, [filter, tasks]);
 
   const handleRetryTask = async (task: OfflineTask) => {
-    const rawUrl = (task.url || '').trim();
-    if (!rawUrl) {
-      toast.warning('该任务缺少原始链接，无法直接重试');
-      return;
-    }
-    setRetryingHash(task.info_hash || rawUrl);
+    const key = task.info_hash || task.url || task.save_path || task.name;
+    setRetryingKey(key);
     try {
-      await api.addOfflineTasks({
-        urls: [rawUrl],
-        target_dir: task.dir_id || undefined,
-      });
-      toast.success('已重新提交离线任务', task.name || rawUrl);
+      try {
+        await api.retryOfflineTask({
+          info_hash: task.info_hash || '',
+          url: task.url || '',
+          save_path: task.save_path || task.dir_id || '',
+          cloud_name: task.cloud_name || '',
+          cloud_account_id: task.cloud_account_id || '',
+          parent_id: task.parent_id || '',
+        });
+      } catch (err) {
+        const isUnsupported115 =
+          effectiveBackend === '115' &&
+          Boolean(task.url?.trim()) &&
+          err instanceof ApiError &&
+          (err.status === 400 || err.status === 404 || err.status === 501);
+        if (!isUnsupported115) throw err;
+        await api.addOfflineTasks({
+          urls: [task.url.trim()],
+          target_dir: task.dir_id || undefined,
+        });
+      }
+      toast.success('已重试离线任务', task.name || task.url || task.info_hash);
       await loadTasks(true);
     } catch (err) {
       toast.error('重试失败', err instanceof Error ? err.message : undefined);
     } finally {
-      setRetryingHash(null);
+      setRetryingKey(null);
     }
   };
 
@@ -255,27 +306,46 @@ export function OfflinePage({
     }
   };
 
-  const quotaKnown =
-    typeof data?.quota_total === 'number' && data.quota_total > 0;
-  const backendLabel = data?.backend ? data.backend.toUpperCase() : '115 / CD2';
+  const quotaTotal =
+    typeof data?.quota?.total === 'number' && data.quota.total > 0
+      ? data.quota.total
+      : typeof data?.quota_total === 'number' && data.quota_total > 0
+        ? data.quota_total
+        : 0;
+  const quotaRemain =
+    typeof data?.quota?.left === 'number'
+      ? data.quota.left
+      : typeof data?.quota_remain === 'number'
+        ? data.quota_remain
+        : typeof data?.quota?.used === 'number' && quotaTotal > 0
+          ? Math.max(0, quotaTotal - data.quota.used)
+          : undefined;
+  const quotaUsed =
+    typeof data?.quota?.used === 'number'
+      ? data.quota.used
+      : quotaTotal > 0 && quotaRemain !== undefined
+        ? Math.max(0, quotaTotal - quotaRemain)
+        : undefined;
+  const quotaKnown = quotaTotal > 0;
+  const backendLabel = effectiveBackend ? effectiveBackend.toUpperCase() : '115 / CD2';
 
   return (
     <div className="stitch-view">
       <h1 className="sr-only">离线任务</h1>
 
-      {/* Upper Panel: Integrated URL + .torrent Composer */}
       <section className="stitch-card stitch-card-pad" aria-label="新建离线任务">
         <div className="stitch-card-head">
           <h2 className="stitch-card-title">新建离线任务</h2>
-          {data?.backend ? (
+          {effectiveBackend ? (
             <span className="stitch-pill mono">{backendLabel}</span>
           ) : null}
         </div>
         <OfflineComposer
           targets={targets}
-          configured={data?.configured ?? true}
-          supported={data?.supported ?? true}
-          loadingTargets={loading && !data}
+          configured={effectiveConfigured}
+          supported={effectiveSupported}
+          loadingTargets={loading && !data && !fallbackCtx}
+          backend={effectiveBackend}
           autoOrganize={autoOrganize}
           onAutoOrganizeChange={(next) => {
             setAutoOrganize(next);
@@ -286,7 +356,6 @@ export function OfflinePage({
         />
       </section>
 
-      {/* Lower Panel: 115 / CD2 Queue Card */}
       <section className="stitch-card" aria-label="离线任务队列">
         <div className="stitch-card-head-lined" data-testid="offline-queue-toolbar">
           <div className="u-flex u-items-center u-gap-3 u-wrap">
@@ -301,7 +370,9 @@ export function OfflinePage({
                 className="stitch-pill is-brand mono tnum"
                 data-testid="offline-quota"
               >
-                月配额 {data?.quota_remain ?? 0} / {data?.quota_total}
+                {quotaRemain !== undefined
+                  ? `配额 剩余 ${quotaRemain} / ${quotaTotal}`
+                  : `配额 已用 ${quotaUsed ?? 0} / ${quotaTotal}`}
               </span>
             ) : null}
           </div>
@@ -413,14 +484,18 @@ export function OfflinePage({
                     const pct = taskProgressPct(task);
                     const displayName = task.name || task.url || task.info_hash;
                     const sourceTag = inferSourceTag(task);
+                    const rawTargetRef = task.save_path || task.dir_id || '';
                     const dirLabel =
-                      (task.dir_id && targetLabelMap.get(task.dir_id)) ||
-                      task.dir_id ||
+                      (rawTargetRef && targetLabelMap.get(rawTargetRef)) ||
+                      rawTargetRef ||
                       '默认目录';
                     const updated = formatShortTime(task.update_time || task.add_time);
-                    const isRetrying =
-                      retryingHash !== null &&
-                      retryingHash === (task.info_hash || task.url);
+                    const retryId =
+                      task.info_hash || task.url || task.save_path || task.name;
+                    const isRetrying = retryingKey !== null && retryingKey === retryId;
+                    const canRetry =
+                      st === 'failed' &&
+                      Boolean(task.info_hash || task.url || task.save_path);
 
                     return (
                       <tr
@@ -432,7 +507,9 @@ export function OfflinePage({
                             <span className="t-item trunc" title={displayName}>
                               {displayName}
                             </span>
-                            <span className="stitch-pill">{sourceTag}</span>
+                            {sourceTag ? (
+                              <span className="stitch-pill">{sourceTag}</span>
+                            ) : null}
                           </div>
                           {task.info_hash || task.url ? (
                             <div
@@ -469,7 +546,10 @@ export function OfflinePage({
                         </td>
                         <td className="mono tnum u-nowrap">{formatBytes(task.size)}</td>
                         <td className="u-max-w-cell-sm">
-                          <span className="mono t-meta trunc u-block" title={task.dir_id || dirLabel}>
+                          <span
+                            className="mono t-meta trunc u-block"
+                            title={rawTargetRef || dirLabel}
+                          >
                             {dirLabel}
                           </span>
                         </td>
@@ -497,10 +577,11 @@ export function OfflinePage({
                                   收件箱
                                 </Button>
                               </>
-                            ) : st === 'failed' && task.url ? (
+                            ) : canRetry ? (
                               <Button
                                 size="sm"
                                 loading={isRetrying}
+                                data-testid="offline-retry-btn"
                                 onClick={() => void handleRetryTask(task)}
                               >
                                 <RotateCw size={12} aria-hidden="true" />
@@ -565,8 +646,8 @@ export function OfflinePage({
         busy={clearBusy}
         description={
           clearScope === 'done'
-            ? `确定从离线列表中移除全部 ${counts.done} 条已完成记录吗？（不会删除已落盘的云盘文件）`
-            : `确定从离线列表中移除全部 ${counts.failed} 条失败记录吗？`
+            ? `移除全部 ${counts.done} 条已完成记录？（不删除云盘文件）`
+            : `移除全部 ${counts.failed} 条失败记录？`
         }
         onCancel={() => {
           if (!clearBusy) setClearScope(null);
@@ -581,7 +662,7 @@ export function OfflinePage({
         confirmLabel="立即整理"
         busyLabel="启动中…"
         busy={organizeBusy}
-        description="确定立即执行一次正式整理吗？引擎将扫描收件箱并归档已完成的离线资源。"
+        description="立即扫描收件箱并执行整理入库？"
         onCancel={() => {
           if (!organizeBusy) setOrganizeConfirmOpen(false);
         }}

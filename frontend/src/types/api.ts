@@ -435,6 +435,31 @@ export interface ExplorerRootsResponse {
   items: ExplorerRootItem[];
 }
 
+export interface ExplorerCapabilities {
+  can_search?: boolean;
+  can_offline_download?: boolean;
+  can_add_share_link?: boolean;
+  can_delete_permanently?: boolean;
+  can_sync_from_cloud?: boolean;
+  can_copy?: boolean;
+  can_move?: boolean;
+  can_upload?: boolean;
+  can_download?: boolean;
+  read_only?: boolean;
+}
+
+export interface ExplorerSpaceInfo {
+  total_space: number;
+  used_space: number;
+  free_space: number;
+}
+
+export interface ExplorerBreadcrumb {
+  ref: string;
+  label?: string;
+  name?: string;
+}
+
 export interface ExplorerEntry {
   id: string;
   name: string;
@@ -443,14 +468,104 @@ export interface ExplorerEntry {
   mtime: number;
   kind: ExplorerItemKind;
   is_junk: boolean;
+  can_delete_permanently?: boolean;
+  read_only?: boolean;
+  has_detail?: boolean;
+  full_path?: string;
 }
 
 export interface ExplorerListResponse {
   backend: BackendType | string;
-  current: string;
+  current?: string;
   /** 仅 CD2 可计算；115 后端为空串，需前端自维护面包屑栈 */
-  parent: string;
+  parent?: string;
+  ref?: string;
+  parent_ref?: string;
+  breadcrumbs?: Array<ExplorerBreadcrumb | string>;
   items: ExplorerEntry[];
+  capabilities?: ExplorerCapabilities;
+  space?: ExplorerSpaceInfo;
+}
+
+export type ExplorerConflictPolicy = 'overwrite' | 'rename' | 'skip';
+
+export interface ExplorerMovePayload {
+  refs: string[];
+  dest_ref: string;
+  conflict_policy?: ExplorerConflictPolicy;
+  move_across_clouds?: boolean;
+}
+
+export interface ExplorerMoveResponse {
+  ok: boolean;
+  moved: number;
+  error?: string;
+  message?: string;
+}
+
+export interface ExplorerCopyPayload {
+  refs: string[];
+  dest_ref: string;
+  conflict_policy?: ExplorerConflictPolicy;
+}
+
+export interface ExplorerCopyResponse {
+  ok: boolean;
+  copied: number;
+  error?: string;
+  message?: string;
+}
+
+export interface ExplorerSearchResponse {
+  backend: BackendType | string;
+  ref: string;
+  query: string;
+  items: ExplorerEntry[];
+}
+
+export interface ExplorerDetailProperties {
+  total_file_count: number;
+  total_folder_count: number;
+  total_size: number;
+  is_faved: boolean;
+  is_shared: boolean;
+  original_path: string;
+}
+
+export interface ExplorerDetailResponse {
+  id: string;
+  name: string;
+  full_path: string;
+  is_dir: boolean;
+  size: number;
+  create_time: number | string;
+  mod_time: number | string;
+  access_time: number | string;
+  cloud_name?: string;
+  read_only?: boolean;
+  hashes?: Record<string, string>;
+  detail?: ExplorerDetailProperties;
+}
+
+export interface ExplorerDownloadUrlResponse {
+  url: string;
+  name: string;
+  direct: boolean;
+}
+
+export interface ExplorerUploadResponse {
+  ok: boolean;
+  path: string;
+  name: string;
+  size: number;
+  error?: string;
+  message?: string;
+}
+
+export interface ExplorerShareLinkPayload {
+  parent_ref: string;
+  url: string;
+  password?: string;
 }
 
 export interface ExplorerOpResponse {
@@ -1018,6 +1133,25 @@ export interface OfflineTask {
   dir_id: string;
   add_time: number;
   update_time: number;
+  save_path?: string;
+  cloud_name?: string;
+  cloud_account_id?: string;
+  parent_id?: string;
+}
+
+export interface OfflineQuotaInfo {
+  total?: number;
+  used?: number;
+  left?: number;
+}
+
+export interface OfflineRetryPayload {
+  info_hash?: string;
+  url?: string;
+  save_path?: string;
+  cloud_name?: string;
+  cloud_account_id?: string;
+  parent_id?: string;
 }
 
 export interface OfflineTargetOption {
@@ -1035,6 +1169,7 @@ export interface OfflineListResponse {
   tasks: OfflineTask[];
   quota_total?: number;
   quota_remain?: number;
+  quota?: OfflineQuotaInfo;
   message?: string;
   error?: string;
 }

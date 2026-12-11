@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { Clapperboard, LogOut, Plus, Search } from 'lucide-react';
-import { phaseLabel } from '../lib/format';
+import { formatDisplayVersion, phaseLabel } from '../lib/format';
 import { THEME_PRESETS, type AppearanceController } from '../lib/theme';
 import type {
   CanonicalNavPage,
@@ -28,7 +28,7 @@ export interface AppShellProps {
   offlineActiveCount?: number;
   /** 「待确认」角标数字 */
   pendingCount: number;
-  /** 「影视媒体库」总入库数角标 */
+  /** 「媒体库」总入库数角标 */
   libraryTotalCount?: number;
   dupCount?: number;
   deadlinkCount?: number;
@@ -135,7 +135,7 @@ export function AppShell({
 
   const sectionMeta = SECTION_META[currentPage] ?? SECTION_META.overview;
   const groupLabel = getSectionGroupLabel(currentPage);
-  const versionText = versionInfo?.current?.version || 'v1.0.1';
+  const versionText = formatDisplayVersion(versionInfo?.current?.version);
   const opsUsed = status?.ops_used ?? 0;
   const maxOps = status?.max_ops ?? 0;
   const opsPct =
@@ -208,7 +208,7 @@ export function AppShell({
             type="button"
             className="brand"
             onClick={() => onNavigate('overview')}
-            aria-label="KuraKeep 概览控制台"
+            aria-label="KuraKeep 概览"
           >
             <span className="brand-left">
               <span className="brand-mark" aria-hidden="true">
@@ -388,7 +388,7 @@ export function AppShell({
         onClose={closePalette}
         onOpen={openPalette}
         items={items}
-        placeholder="搜索全部板块与子页、番号、演员或操作（如 查重 / 回洗 / 死链 / 备份）"
+        placeholder="搜索板块、番号、演员或操作（如 查重 / 重命名 / 死链 / 备份）"
       />
     </div>
   );

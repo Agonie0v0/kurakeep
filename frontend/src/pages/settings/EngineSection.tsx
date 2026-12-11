@@ -34,11 +34,11 @@ export function EngineCoreSection({ config, onChange }: EngineSectionProps) {
       <Block title="运行模式与调度">
         <div>
           <SwitchRow
-            title="默认干跑模式"
-            desc="只生成预览不真正移动文件，确认无误后再关闭"
+            title="默认试运行"
+            desc="仅模拟预览，不移动文件"
             checked={config.engine.dry_run}
             onChange={(v) => updateEngine({ dry_run: v })}
-            ariaLabel="默认干跑模式"
+            ariaLabel="默认试运行"
           />
           <SwitchRow
             title="后台定时巡检"
@@ -74,17 +74,19 @@ export function EngineCoreSection({ config, onChange }: EngineSectionProps) {
 
       <Divider />
 
-      <Block title="风控与限流" hint="控制每轮的处理量与写操作节奏，避免触发网盘风控">
+      <Block title="风控与限流" hint="控制单轮处理量与操作节奏">
         <div className="field-grid">
-          <Field label="最小主视频" htmlFor="cfg-eng-minmb">
-            <NumberUnit
-              id="cfg-eng-minmb"
-              min={1}
-              value={config.engine.min_video_mb}
-              unit="MB"
-              onChange={(v) => updateEngine({ min_video_mb: v })}
-            />
-          </Field>
+          <div className="field-span-2">
+            <Field label="最小主视频" htmlFor="cfg-eng-minmb">
+              <NumberUnit
+                id="cfg-eng-minmb"
+                min={1}
+                value={config.engine.min_video_mb}
+                unit="MB"
+                onChange={(v) => updateEngine({ min_video_mb: v })}
+              />
+            </Field>
+          </div>
 
           <Field label="单轮最多处理条目" htmlFor="cfg-eng-maxitems">
             <NumberUnit
@@ -136,21 +138,18 @@ export function EnginePolicySection({ config, onChange }: EngineSectionProps) {
     patchEngine(config, patch, onChange);
 
   return (
-    <Block
-      title="来源黑名单、重复拦截与跨轮次退避"
-      hint="提升入库稳定性：黑名单拦截、重复检测前置与风控熔断后的跨轮次延时退避"
-    >
+    <Block title="拦截与退避">
       <div>
         <SwitchRow
           title="入库前重复拦截"
-          desc="归档前比对本地指纹，若媒体库已有同资源则自动转入待确认队列"
+          desc="入库前比对指纹，重复时转入待确认"
           checked={Boolean(config.engine.duplicate_intercept)}
           onChange={(v) => updateEngine({ duplicate_intercept: v })}
           ariaLabel="入库前重复拦截"
         />
         <SwitchRow
-          title="跨轮次熔断自动退避"
-          desc="保留单轮 Fail-Fast 熔断；若上轮触发风控停机，下轮自动拉长操作延时"
+          title="跨轮次熔断退避"
+          desc="上轮触发风控熔断后，下轮自动拉长操作延时"
           checked={Boolean(config.engine.cross_run_backoff)}
           onChange={(v) => updateEngine({ cross_run_backoff: v })}
           ariaLabel="跨轮次熔断自动退避"
@@ -201,14 +200,11 @@ export function EngineDeadlinkSection({ config, onChange }: EngineSectionProps) 
   };
 
   return (
-    <Block
-      title="死链定期自动巡检"
-      hint="按 last_checked_at 升序低频巡检已入库记录，受单批上限与限速器保护"
-    >
+    <Block title="定时死链巡检" hint="按时间轮转低频检查失效链接">
       <div>
         <SwitchRow
           title="启用定时死链巡检"
-          desc="开启后按下方周期自动巡检一批历史记录，发现云端失效则标记死链"
+          desc="按下方周期自动检查历史记录，失效时标记死链"
           checked={deadlink.enabled}
           onChange={(v) => updateDeadlink({ enabled: v })}
           ariaLabel="启用定时死链巡检"

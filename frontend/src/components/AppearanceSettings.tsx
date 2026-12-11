@@ -63,7 +63,6 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
           <h2 className="appearance-studio-title">外观与主题</h2>
         </div>
         <div className="appearance-studio-head-right">
-          <span className="badge tnum">OKLCH 色彩空间</span>
           <Button size="xs" variant="secondary" onClick={resetAppearance}>
             <RotateCcw size={13} aria-hidden="true" />
             恢复默认

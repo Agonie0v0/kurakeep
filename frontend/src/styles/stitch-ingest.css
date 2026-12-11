@@ -919,6 +919,30 @@
   align-items: end;
 }
 
+.stitch-review-form-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3);
+  align-items: end;
+}
+
+.stitch-review-form-3 .kk-field,
+.stitch-review-form-2 .kk-field {
+  align-content: end;
+}
+
+.stitch-review-form-action {
+  display: flex;
+  align-items: flex-end;
+  align-self: end;
+  min-width: 0;
+}
+
+:is(.stitch-review-form-3, .stitch-review-form-2) :is(.input, .btn) {
+  height: 2.125rem;
+  box-sizing: border-box;
+}
+
 .stitch-suffix-group {
   display: flex;
   align-items: center;
@@ -1030,7 +1054,8 @@
   .stitch-kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .stitch-review-form-3 {
+  .stitch-review-form-3,
+  .stitch-review-form-2 {
     grid-template-columns: minmax(0, 1fr);
   }
 }

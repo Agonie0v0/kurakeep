@@ -17,9 +17,18 @@ import type {
   EmbyStatusResponse,
   EmbyTestResponse,
   EmbyVerifyResponse,
+  ExplorerCopyPayload,
+  ExplorerCopyResponse,
+  ExplorerDetailResponse,
+  ExplorerDownloadUrlResponse,
   ExplorerListResponse,
+  ExplorerMovePayload,
+  ExplorerMoveResponse,
   ExplorerOpResponse,
   ExplorerRootsResponse,
+  ExplorerSearchResponse,
+  ExplorerShareLinkPayload,
+  ExplorerUploadResponse,
   HistoryItem,
   HistoryQueryResponse,
   InboxChildrenResponse,
@@ -37,6 +46,7 @@ import type {
   MetaTubeTestResponse,
   NotifyTestResponse,
   OfflineListResponse,
+  OfflineRetryPayload,
   OfflineSubmitResponse,
   PublicAppConfig,
   ReviewItem,
@@ -60,9 +70,11 @@ import type {
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  data?: unknown;
+  constructor(status: number, message: string, data?: unknown) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -109,7 +121,7 @@ async function request<T>(
       (typeof errObj?.message === 'string' && errObj.message) ||
       (typeof parsed === 'string' && parsed) ||
       `HTTP ${res.status}`;
-    throw new ApiError(res.status, msg);
+    throw new ApiError(res.status, msg, parsed);
   }
 
   return parsed as T;
@@ -477,6 +489,11 @@ export const api = {
       { method: 'DELETE' },
     );
   },
+  retryOfflineTask: (payload: OfflineRetryPayload) =>
+    request<{ ok: boolean; message?: string }>('/api/offline/tasks/retry', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   // Emby Library Browse
   browseEmbyLibrary: (
@@ -504,10 +521,12 @@ export const api = {
 
   // Cloud Explorer
   getExplorerRoots: () => request<ExplorerRootsResponse>('/api/explorer/roots'),
-  listExplorer: (ref = '') =>
-    request<ExplorerListResponse>(
-      `/api/explorer/list?ref=${encodeURIComponent(ref)}`,
-    ),
+  listExplorer: (ref = '', force = false) => {
+    const sp = new URLSearchParams();
+    sp.set('ref', ref);
+    sp.set('force', force ? '1' : '0');
+    return request<ExplorerListResponse>(`/api/explorer/list?${sp.toString()}`);
+  },
   mkdirExplorer: (parent_ref: string, name: string) =>
     request<ExplorerOpResponse>('/api/explorer/mkdir', {
       method: 'POST',
@@ -518,10 +537,64 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ id, new_name }),
     }),
-  deleteExplorer: (ids: string[]) =>
+  deleteExplorer: (refs: string[], permanent = false) =>
     request<ExplorerOpResponse>('/api/explorer/delete', {
       method: 'POST',
-      body: JSON.stringify({ ids }),
+      body: JSON.stringify(permanent ? { refs, permanent: true } : { refs }),
+    }),
+  moveExplorer: (payload: ExplorerMovePayload) =>
+    request<ExplorerMoveResponse>('/api/explorer/move', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  copyExplorer: (payload: ExplorerCopyPayload) =>
+    request<ExplorerCopyResponse>('/api/explorer/copy', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  searchExplorer: (params: {
+    ref: string;
+    q: string;
+    fuzzy?: boolean;
+    force?: boolean;
+  }) => {
+    const sp = new URLSearchParams();
+    sp.set('ref', params.ref);
+    sp.set('q', params.q);
+    sp.set('fuzzy', params.fuzzy === false ? '0' : '1');
+    sp.set('force', params.force ? '1' : '0');
+    return request<ExplorerSearchResponse>(`/api/explorer/search?${sp.toString()}`);
+  },
+  getExplorerDetail: (ref: string, force = false) => {
+    const sp = new URLSearchParams();
+    sp.set('ref', ref);
+    sp.set('force', force ? '1' : '0');
+    return request<ExplorerDetailResponse>(`/api/explorer/detail?${sp.toString()}`);
+  },
+  getExplorerDownloadUrl: (ref: string) =>
+    request<ExplorerDownloadUrlResponse>(
+      `/api/explorer/download?ref=${encodeURIComponent(ref)}&mode=url`,
+    ),
+  buildExplorerDownloadStreamUrl: (ref: string) =>
+    `/api/explorer/download?ref=${encodeURIComponent(ref)}&mode=stream`,
+  uploadExplorerFile: (parent_ref: string, file: File) => {
+    const fd = new FormData();
+    fd.append('parent_ref', parent_ref);
+    fd.append('file', file);
+    return request<ExplorerUploadResponse>('/api/explorer/upload', {
+      method: 'POST',
+      body: fd,
+    });
+  },
+  addExplorerShareLink: (payload: ExplorerShareLinkPayload) =>
+    request<ExplorerOpResponse>('/api/explorer/share-link', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  syncExplorer: (ref: string) =>
+    request<ExplorerOpResponse>('/api/explorer/sync', {
+      method: 'POST',
+      body: JSON.stringify({ ref }),
     }),
 
   // Scrape Lab (MetaTube)

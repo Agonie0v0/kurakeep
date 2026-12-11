@@ -207,6 +207,14 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/explorer/mkdir", s.handleExplorerMkdir)
 			priv.Post("/explorer/rename", s.handleExplorerRename)
 			priv.Post("/explorer/delete", s.handleExplorerDelete)
+			priv.Post("/explorer/move", s.handleExplorerMove)
+			priv.Post("/explorer/copy", s.handleExplorerCopy)
+			priv.Get("/explorer/search", s.handleExplorerSearch)
+			priv.Get("/explorer/detail", s.handleExplorerDetail)
+			priv.Get("/explorer/download", s.handleExplorerDownload)
+			priv.Post("/explorer/upload", s.handleExplorerUpload)
+			priv.Post("/explorer/share-link", s.handleExplorerShareLink)
+			priv.Post("/explorer/sync", s.handleExplorerSync)
 
 			priv.Post("/metatube/search", s.handleMetaTubeSearch)
 			priv.Get("/metatube/movie", s.handleMetaTubeMovie)
@@ -223,6 +231,7 @@ func (s *Server) buildRouter() chi.Router {
 
 			priv.Get("/offline/tasks", s.handleListOfflineTasks)
 			priv.Post("/offline/tasks", s.handleAddOfflineTasks)
+			priv.Post("/offline/tasks/retry", s.handleRetryOfflineTask)
 			priv.Delete("/offline/tasks", s.handleDeleteOfflineTasks)
 		})
 

@@ -50,11 +50,11 @@ export function InboxSelectionBar({
           </Button>
           <Button size="xs" variant="secondary" loading={browseBatchBusy === 'dry'} disabled={busy || engineRunning} onClick={onDryRunBrowse}>
             <TestTube2 size={13} aria-hidden="true" />
-            干跑
+            试运行
           </Button>
           <Button size="xs" variant="primary" loading={browseBatchBusy === 'live'} disabled={busy || engineRunning} onClick={onLiveBrowse}>
             <CheckCheck size={13} aria-hidden="true" />
-            正式入库
+            确认入库
           </Button>
           <Button size="xs" variant="ghost" loading={browseBatchBusy === 'dismiss'} disabled={busy} onClick={onDismissBrowse}>
             <X size={13} aria-hidden="true" />
@@ -76,11 +76,11 @@ export function InboxSelectionBar({
           </Button>
           <Button size="xs" variant="secondary" loading={queueBatchBusy === 'dry'} disabled={busy || engineRunning} onClick={onDryRunQueue}>
             <TestTube2 size={13} aria-hidden="true" />
-            批量干跑
+            批量试运行
           </Button>
           <Button size="xs" variant="primary" loading={queueBatchBusy === 'live'} disabled={busy || engineRunning} onClick={onLiveQueue}>
             <CheckCheck size={13} aria-hidden="true" />
-            批量正式入库
+            批量入库
           </Button>
         </div>
       </div>

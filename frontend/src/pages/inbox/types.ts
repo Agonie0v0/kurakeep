@@ -92,7 +92,7 @@ export function computeReviewConfidence(item: ReviewItem): ReviewConfidenceInfo 
   if (norm.movie) {
     return { text: '已匹配', tone: 'brand' };
   }
-  return { text: '待核验', tone: 'warn' };
+  return { text: '待确认', tone: 'warn' };
 }
 
 function defaultCnTitleFromReview(item: ReviewItem): string {
@@ -125,13 +125,13 @@ export function getConfirmDescription(state: ConfirmActionState | null): string 
   if (!state) return '';
   switch (state.kind) {
     case 'inbox-organize':
-      return `确定将「${state.label}」正式整理到媒体库吗？`;
+      return `确定将「${state.label}」入库到媒体库吗？`;
     case 'inbox-dismiss':
       return `确定忽略「${state.label}」吗？可在「已忽略」中恢复。`;
     case 'review-approve-one':
-      return `确定正式入库「${state.item.source_name}」吗？`;
+      return `确定将「${state.item.source_name}」入库吗？`;
     case 'review-approve-batch':
-      return `确定批量正式入库选中的 ${state.ids.length} 个项目吗？`;
+      return `确定批量入库选中的 ${state.ids.length} 个项目吗？`;
     case 'review-dismiss-one':
       return `确定忽略「${state.item.source_name}」吗？可在「已忽略」中恢复。`;
   }

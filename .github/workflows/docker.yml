@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -56,6 +58,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -91,7 +95,10 @@ jobs:
           if [[ "${{ github.ref_type }}" == "tag" ]]; then
             VER="${{ github.ref_name }}"
           else
-            VER="main-${GITHUB_SHA::7}"
+            VER=$(git describe --tags --abbrev=0 2>/dev/null || echo v1.0.1)
+            if [[ -z "$VER" ]]; then
+              VER="v1.0.1"
+            fi
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "commit=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
