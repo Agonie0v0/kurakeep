@@ -1,4 +1,3 @@
-import { Image as ImageIcon } from 'lucide-react';
 import { Badge, Segmented } from '../../components/ui';
 import type {
   CoverConfig,
@@ -60,20 +59,13 @@ export function MediaCoverSection({
   onChange,
   onCapturePercentsChange,
 }: MediaCoverSectionProps) {
+  void ffmpegAvailable;
   const updateCover = (patch: Partial<CoverConfig>) => {
     onChange({ ...config, cover: { ...config.cover, ...patch } });
   };
 
   return (
-    <Block
-      title="国产封面 · movie.nfo · 防假片"
-      actions={
-        <Badge variant={ffmpegAvailable ? 'ok' : 'warn'}>
-          <ImageIcon size={12} aria-hidden="true" />
-          {ffmpegAvailable ? 'ffmpeg 就绪' : 'ffmpeg 未就绪'}
-        </Badge>
-      }
-    >
+    <Block title="国产封面 · movie.nfo · 防假片">
       <div>
         <SwitchRow
           title="启用封面生成"
@@ -104,15 +96,15 @@ export function MediaCoverSection({
           ariaLabel="同时生成 fanart.jpg"
         />
         <SwitchRow
-          title="国产自动生成极简 movie.nfo"
-          desc="复用封面投递通道（local_strm / cloud / both），Emby 直接识别标题与日期"
+          title="国产生成 movie.nfo"
+          desc="写入标题与日期供 Emby 识别"
           checked={Boolean(config.cover.generate_nfo)}
           onChange={(v) => updateCover({ generate_nfo: v })}
           ariaLabel="国产自动生成 movie.nfo"
         />
         <SwitchRow
-          title="抽帧零成本防假片校验"
-          desc="在已触发三帧抽图时比对 15%/30%/50% dHash，自动标疑静止广告假片，不增加云端拉流"
+          title="抽帧防假片校验"
+          desc="抽帧时比对画面哈希，自动标记静止假片"
           checked={Boolean(config.cover.anti_fake_enabled)}
           onChange={(v) => updateCover({ anti_fake_enabled: v })}
           ariaLabel="启用抽帧零成本防假片校验"
@@ -120,16 +112,18 @@ export function MediaCoverSection({
       </div>
 
       <div className="field-grid">
-        <Field label="保存位置">
-          <div>
-            <Segmented
-              ariaLabel="封面输出保存位置"
-              value={config.cover.mode}
-              options={COVER_MODE_OPTIONS}
-              onChange={(val) => updateCover({ mode: val })}
-            />
-          </div>
-        </Field>
+        <div className="field-span-2">
+          <Field label="保存位置">
+            <div>
+              <Segmented
+                ariaLabel="封面输出保存位置"
+                value={config.cover.mode}
+                options={COVER_MODE_OPTIONS}
+                onChange={(val) => updateCover({ mode: val })}
+              />
+            </div>
+          </Field>
+        </div>
 
         <Field label="抽帧时间点（%）" htmlFor="cfg-cover-percents">
           <TextInput
@@ -194,7 +188,7 @@ export function MediaAiSection({
   };
 
   return (
-    <Block title="AI 兜底助手" hint="仅在规则无法判定时兜底，未启用不会产生调用">
+    <Block title="AI 兜底助手">
       <div>
         <SwitchRow
           title="启用 AI 兜底"
@@ -213,16 +207,18 @@ export function MediaAiSection({
       </div>
 
       <div className="field-grid">
-        <Field label="API Base URL" htmlFor="cfg-ai-url">
-          <TextInput
-            id="cfg-ai-url"
-            type="text"
-            mono
-            value={config.ai.base_url}
-            onChange={(e) => updateAi({ base_url: e.target.value })}
-            placeholder="https://api.openai.com/v1"
-          />
-        </Field>
+        <div className="field-span-2">
+          <Field label="API Base URL" htmlFor="cfg-ai-url">
+            <TextInput
+              id="cfg-ai-url"
+              type="text"
+              mono
+              value={config.ai.base_url}
+              onChange={(e) => updateAi({ base_url: e.target.value })}
+              placeholder="https://api.openai.com/v1"
+            />
+          </Field>
+        </div>
 
         <Field
           label="API Key"

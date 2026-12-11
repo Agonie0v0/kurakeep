@@ -83,7 +83,7 @@ const QUALITY_OPTIONS = [
 
 const ACTION_OPTIONS = [
   ['ingested', '仅入库成功'],
-  ['', '全部动作（含干跑）'],
+  ['', '全部动作（含试运行）'],
   ['review', '待确认'],
   ['skipped', '已跳过'],
   ['dismissed', '已忽略'],
@@ -416,7 +416,7 @@ export function LibraryPage({
       setTotal(res.total ?? 0);
     } catch (err) {
       if (seq !== reqSeq.current) return;
-      toast.error('查询影视媒体库失败', err instanceof Error ? err.message : undefined);
+      toast.error('查询媒体库失败', err instanceof Error ? err.message : undefined);
     } finally {
       if (seq === reqSeq.current) setLoading(false);
     }
@@ -993,7 +993,7 @@ export function LibraryPage({
                 item.action !== 'ingested'
                   ? actionLabel(item.action)
                   : isTruthyFlag(item.dry_run)
-                    ? '干跑'
+                    ? '试运行'
                     : '';
               const rating = item.user_rating ?? 0;
               return (
@@ -1209,7 +1209,7 @@ export function LibraryPage({
               onNavigate ? (
                 <>
                   <Button size="sm" variant="primary" onClick={() => onNavigate('inbox', 'browse')}>
-                    前往待整理
+                    前往收件箱
                   </Button>
                   <Button size="sm" onClick={() => onNavigate('overview')}>
                     回到概览
@@ -1247,7 +1247,7 @@ export function LibraryPage({
   return (
     <>
       <PageHeader
-        title="影视媒体库"
+        title="媒体库"
         actions={
           source === 'kurakeep' ? (
             <>
@@ -1357,7 +1357,7 @@ export function LibraryPage({
             <SearchInput
               inputClassName="u-ctl-lg"
               placeholder={source === 'emby' ? '搜索 Emby 片名 / 原名' : '搜索番号、片名、演员'}
-              aria-label="搜索影视媒体库"
+              aria-label="搜索媒体库"
               data-testid="lib-search-input"
               value={queryInput}
               onChange={setQueryInput}

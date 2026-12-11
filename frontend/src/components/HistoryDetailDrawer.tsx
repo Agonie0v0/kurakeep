@@ -490,7 +490,7 @@ export function HistoryDetailContent({
       } else {
         toast.info(
           'Emby 验收完成',
-          `核验 ${res.checked} 条：已同步 ${res.synced} · 未匹配 ${res.missing}`,
+          `检查 ${res.checked} 条：已同步 ${res.synced} · 未匹配 ${res.missing}`,
         );
       }
     } catch (err) {
@@ -695,7 +695,7 @@ export function HistoryDetailContent({
                 {actionLabel(item.action)}
               </span>
             ) : null}
-            {isDry ? <span className="badge b-warn">干跑</span> : null}
+            {isDry ? <span className="badge b-warn">试运行</span> : null}
             {aiUsed ? (
               <Badge variant="info">
                 <Sparkles size={11} aria-hidden="true" />
@@ -712,7 +712,7 @@ export function HistoryDetailContent({
           <div className="notice-bar is-danger" role="status" data-testid="drawer-deadlink-alert">
             <span className="u-inline-flex u-items-center u-gap-2">
               <AlertTriangle size={14} aria-hidden="true" />
-              云端文件链接失效（死链），请前往「治理 → 死链巡检」核实或清理。
+              云端文件链接失效（死链），请前往「库治理 → 死链巡检」检查或清理。
             </span>
           </div>
         ) : null}
@@ -894,7 +894,7 @@ export function HistoryDetailContent({
             <div className="emby-collapse-body">
               <InlineRow gap="2" wrap>
                 {isDry ? (
-                  <span className="badge b-warn">干跑无实片，仅支持本地 / URL</span>
+                  <span className="badge b-warn">试运行无实片，仅支持本地 / URL</span>
                 ) : (
                   <>
                     <input

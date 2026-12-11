@@ -52,15 +52,15 @@ export function GovernancePage({
 
   return (
     <div className="stack" data-testid="governance-page">
-      <PageHeader title="资产治理" />
+      <PageHeader title="库治理" />
       <SectionTabs<GovernanceTabId>
         id="governance"
-        label="媒体库治理标签"
+        label="库治理标签"
         active={currentTab}
         onChange={handleTabChange}
         tabs={[
           { id: 'duplicates', label: '重复检测', badge: counts?.dupCount },
-          { id: 'rewash', label: '存量库回洗' },
+          { id: 'rewash', label: '批量重命名' },
           { id: 'deadlinks', label: '死链巡检', badge: counts?.deadlinkCount },
           { id: 'emby', label: 'Emby 入库验收', badge: counts?.embyPendingCount },
         ]}

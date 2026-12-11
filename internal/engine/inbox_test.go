@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -774,5 +775,289 @@ func TestListInboxEntries115ImmutableIDs(t *testing.T) {
 	}
 	if children.Ref != movieDir || len(children.Items) != 1 || children.Items[0].Kind != "video" {
 		t.Fatalf("unexpected 115 children: %+v", children)
+	}
+}
+
+func TestNestedCD2InboxDeduplicationAndEffectiveRoute(t *testing.T) {
+	now := time.Unix(1733630000, 0)
+	settledMtime := now.Add(-30 * time.Minute).Unix()
+
+	database := newTestDB(t)
+	spy := newSpyStorage(config.BackendCD2)
+
+	mixedID := spy.ensurePath("/115open/dl")
+	cnID := spy.addDir(mixedID, "国产", settledMtime)
+	javID := spy.addDir(mixedID, "日区", settledMtime)
+	spy.ensurePath("/115open/media/jav")
+	spy.ensurePath("/115open/media/cn")
+
+	cnFile := spy.addFile(cnID, "a.mp4", 300*1024*1024, settledMtime)
+	javFile := spy.addFile(javID, "SSIS-001.mp4", 400*1024*1024, settledMtime)
+	mixedFile := spy.addFile(mixedID, "MIXED-CLIP.mp4", 250*1024*1024, settledMtime)
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.BackendCD2
+	cfg.Cd2Address = "127.0.0.1:19798"
+	cfg.Cd2Token = "tok"
+	cfg.MixedInbox = "/115open/dl"
+	cfg.CnInbox = "/115open/dl/国产"
+	cfg.JavInbox = "/115open/dl/日区"
+	cfg.JavLibrary = "/115open/media/jav"
+	cfg.CnLibrary = "/115open/media/cn"
+	cfg.MetaTube.Enabled = false
+	cfg.MetaTube.OnScrapeFail = config.OnScrapeFailReview
+	if err := database.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("SaveConfig error = %v", err)
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return spy, nil }),
+		WithNowFunc(func() time.Time { return now }),
+		WithOpDelayOverride(0, 0),
+	)
+
+	// 1. CollectResourceExcluding skips nested reserved dirs when collecting /115open/dl.
+	collected, err := storage.CollectResourceExcluding(
+		context.Background(),
+		spy,
+		storage.Entry{ID: mixedID, Name: "dl", IsDir: true},
+		storage.DefaultMaxCollectDepth,
+		map[string]struct{}{
+			"/115open/dl/国产/":       {},
+			"/115open/dl/日区":        {},
+			"/115open/media/jav":    {},
+			"/115open/media/cn":     {},
+		},
+	)
+	if err != nil {
+		t.Fatalf("CollectResourceExcluding error = %v", err)
+	}
+	if len(collected) != 1 || collected[0].ID != mixedFile {
+		t.Fatalf("CollectResourceExcluding = %+v, want only %s", collected, mixedFile)
+	}
+
+	// 2. ListInboxEntries(all) returns each item once with canonical route_hint.
+	listed, err := eng.ListInboxEntries(context.Background(), "all")
+	if err != nil {
+		t.Fatalf("ListInboxEntries(all) error = %v", err)
+	}
+	if len(listed.Items) != 3 {
+		t.Fatalf("expected 3 deduplicated inbox items, got %d: %+v", len(listed.Items), listed.Items)
+	}
+	bySourceID := make(map[string]InboxEntry, len(listed.Items))
+	for _, it := range listed.Items {
+		bySourceID[it.SourceID] = it
+	}
+	if it, ok := bySourceID[cnFile]; !ok || it.RouteHint != "cn" || it.SourceKey != "cd2:cn:"+cnFile {
+		t.Fatalf("unexpected cn item in ListInboxEntries: %+v", bySourceID[cnFile])
+	}
+	if it, ok := bySourceID[javFile]; !ok || it.RouteHint != "jav" || it.SourceKey != "cd2:jav:"+javFile {
+		t.Fatalf("unexpected jav item in ListInboxEntries: %+v", bySourceID[javFile])
+	}
+	if it, ok := bySourceID[mixedFile]; !ok || it.RouteHint != "mixed" || it.SourceKey != "cd2:mixed:"+mixedFile {
+		t.Fatalf("unexpected mixed item in ListInboxEntries: %+v", bySourceID[mixedFile])
+	}
+
+	// ListInboxEntries(mixed) excludes items under cn_inbox/jav_inbox.
+	mixedOnly, err := eng.ListInboxEntries(context.Background(), "mixed")
+	if err != nil {
+		t.Fatalf("ListInboxEntries(mixed) error = %v", err)
+	}
+	if len(mixedOnly.Items) != 1 || mixedOnly.Items[0].SourceID != mixedFile {
+		t.Fatalf("expected only %s in route=mixed, got %+v", mixedFile, mixedOnly.Items)
+	}
+
+	// 3. Manually triggering PrepareInboxItems (prepareTargetReview) with route_hint="mixed"
+	// pointing to "/115open/dl/国产/a.mp4" (even without Size) must resolve effective route to "cn".
+	prepRes, err := eng.PrepareInboxItems(context.Background(), []InboxTargetItem{
+		{
+			SourceID:   "/115open/dl//国产/a.mp4/",
+			SourceName: "a.mp4",
+			InboxRef:   "/115open/dl",
+			RouteHint:  "mixed",
+			IsDir:      false,
+		},
+	}, false)
+	if err != nil {
+		t.Fatalf("PrepareInboxItems error = %v", err)
+	}
+	if !prepRes.OK || prepRes.Prepared != 1 || len(prepRes.Items) != 1 {
+		t.Fatalf("unexpected prepare result: %+v", prepRes)
+	}
+	if prepRes.Items[0].RouteHint != "cn" || prepRes.Items[0].SourceKey != "cd2:cn:"+cnFile {
+		t.Fatalf("expected prepared item route=cn key=%q, got route=%q key=%q", "cd2:cn:"+cnFile, prepRes.Items[0].RouteHint, prepRes.Items[0].SourceKey)
+	}
+
+	// Attempting to upsert the same physical file as mixed must NOT insert a second row or downgrade cn.
+	if err := database.UpsertReviewItem(context.Background(), &db.ReviewItem{
+		SourceKey:  "cd2:mixed:" + cnFile,
+		SourceDir:  "/115open/dl",
+		SourceID:   cnFile,
+		SourceName: "a.mp4",
+		RouteHint:  "mixed",
+		Status:     "pending",
+	}); err != nil {
+		t.Fatalf("UpsertReviewItem(mixed) error = %v", err)
+	}
+
+	// 4. ScanToWorkbench also keeps only 1 cn row for a.mp4.
+	_, pending, err := eng.ScanToWorkbench(context.Background())
+	if err != nil {
+		t.Fatalf("ScanToWorkbench error = %v", err)
+	}
+	cnMatches := 0
+	for _, rev := range pending {
+		if rev.SourceID == cnFile {
+			cnMatches++
+			if rev.RouteHint != "cn" || rev.SourceKey != "cd2:cn:"+cnFile {
+				t.Fatalf("unexpected review entry for %s: %+v", cnFile, rev)
+			}
+		}
+	}
+	if cnMatches != 1 {
+		t.Fatalf("expected exactly 1 review row for %s, got %d (pending=%+v)", cnFile, cnMatches, pending)
+	}
+
+	// 5. OrganizeInboxItems with route_hint="mixed" pointing to "/115open/dl/国产/a.mp4" reuses the cn item and routes as cn.
+	orgRes, err := eng.OrganizeInboxItems(context.Background(), []InboxTargetItem{
+		{
+			SourceID:   "/115open/dl/国产/a.mp4",
+			SourceName: "a.mp4",
+			InboxRef:   "/115open/dl",
+			RouteHint:  "mixed",
+			IsDir:      false,
+		},
+	}, true, false)
+	if err != nil {
+		t.Fatalf("OrganizeInboxItems error = %v", err)
+	}
+	if !orgRes.OK || orgRes.Approved != 1 || len(orgRes.Records) != 1 || orgRes.Records[0].MediaType != "cn" {
+		t.Fatalf("expected dry-run OrganizeInboxItems to reuse cn item, got %+v", orgRes)
+	}
+}
+
+func TestReviewQueueDeduplicatesPreseededMixedAndCN(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1733630000, 0)
+	settledMtime := now.Add(-30 * time.Minute).Unix()
+
+	dir := t.TempDir()
+	database, err := db.Open(dir)
+	if err != nil {
+		t.Fatalf("db.Open error = %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	spy := newSpyStorage(config.BackendCD2)
+	mixedID := spy.ensurePath("/115open/dl")
+	cnID := spy.addDir(mixedID, "国产", settledMtime)
+	spy.ensurePath("/115open/dl/日区")
+	spy.ensurePath("/115open/media/jav")
+	spy.ensurePath("/115open/media/cn")
+	cnFile := spy.addFile(cnID, "a.mp4", 300*1024*1024, settledMtime)
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.BackendCD2
+	cfg.Cd2Address = "127.0.0.1:19798"
+	cfg.Cd2Token = "tok"
+	cfg.MixedInbox = "/115open/dl"
+	cfg.CnInbox = "/115open/dl/国产"
+	cfg.JavInbox = "/115open/dl/日区"
+	cfg.JavLibrary = "/115open/media/jav"
+	cfg.CnLibrary = "/115open/media/cn"
+	if err := database.SaveConfig(ctx, cfg); err != nil {
+		t.Fatalf("SaveConfig error = %v", err)
+	}
+
+	insertLegacyDuplicates := func() {
+		rawDB, openErr := sql.Open("sqlite", database.Path())
+		if openErr != nil {
+			t.Fatalf("raw sql.Open error = %v", openErr)
+		}
+		defer rawDB.Close()
+		if _, err := rawDB.Exec(`PRAGMA busy_timeout=5000;`); err != nil {
+			t.Fatalf("pragma error = %v", err)
+		}
+		if _, err := rawDB.Exec(`DELETE FROM review_queue;`); err != nil {
+			t.Fatalf("clear review_queue error = %v", err)
+		}
+		// Seed newer edited mixed duplicate and older pending cn record.
+		_, err = rawDB.Exec(
+			`INSERT INTO review_queue (source_key, source_dir, source_id, source_name, is_dir, route_hint, status, manual_title, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+			"cd2:mixed:"+cnFile, "/115open/dl", cnFile, "a.mp4", "mixed", "edited", "保留自定义标题", 100, 200,
+		)
+		if err != nil {
+			t.Fatalf("insert mixed duplicate error = %v", err)
+		}
+		_, err = rawDB.Exec(
+			`INSERT INTO review_queue (source_key, source_dir, source_id, source_name, is_dir, route_hint, status, manual_title, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+			"cd2:cn:"+cnFile, "/115open/dl/国产", cnFile, "a.mp4", "cn", "pending", "", 90, 150,
+		)
+		if err != nil {
+			t.Fatalf("insert cn duplicate error = %v", err)
+		}
+	}
+
+	// 1. Direct DeduplicatePendingReviewItems keeps only 1 cd2:cn:... row and merges manual_title.
+	insertLegacyDuplicates()
+	before, err := database.ListReviewItems(ctx, "all")
+	if err != nil || len(before) != 2 {
+		t.Fatalf("expected 2 pre-seeded duplicate rows, got %d err=%v", len(before), err)
+	}
+	removed, err := database.DeduplicatePendingReviewItems(ctx)
+	if err != nil {
+		t.Fatalf("DeduplicatePendingReviewItems error = %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("removed = %d, want 1", removed)
+	}
+	after, err := database.ListReviewItems(ctx, "all")
+	if err != nil || len(after) != 1 {
+		t.Fatalf("expected 1 row after dedup, got %d err=%v (%+v)", len(after), err, after)
+	}
+	if after[0].SourceKey != "cd2:cn:"+cnFile || after[0].RouteHint != "cn" || after[0].ManualTitle != "保留自定义标题" {
+		t.Fatalf("unexpected surviving row after dedup: %+v", after[0])
+	}
+
+	// 2. ScanToWorkbench also deduplicates legacy mixed+cn pairs in DB down to 1 cd2:cn:... row.
+	if err := database.UpdateReviewItemStatus(ctx, after[0].ID, "approved"); err != nil {
+		t.Fatalf("mark approved error = %v", err)
+	}
+	insertLegacyDuplicates()
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return spy, nil }),
+		WithNowFunc(func() time.Time { return now }),
+		WithOpDelayOverride(0, 0),
+	)
+	_, pending, err := eng.ScanToWorkbench(ctx)
+	if err != nil {
+		t.Fatalf("ScanToWorkbench error = %v", err)
+	}
+	if len(pending) != 1 || pending[0].SourceKey != "cd2:cn:"+cnFile || pending[0].RouteHint != "cn" {
+		t.Fatalf("expected 1 cd2:cn row after ScanToWorkbench, got %+v", pending)
+	}
+
+	// 3. Re-opening DB via db.Open runs deduplication during init migration.
+	if err := database.UpdateReviewItemStatus(ctx, pending[0].ID, "approved"); err != nil {
+		t.Fatalf("mark approved error = %v", err)
+	}
+	insertLegacyDuplicates()
+	if err := database.Close(); err != nil {
+		t.Fatalf("Close error = %v", err)
+	}
+	reopened, err := db.Open(dir)
+	if err != nil {
+		t.Fatalf("reopen db.Open error = %v", err)
+	}
+	database = reopened
+	migratedPending, err := database.ListReviewItems(ctx, "pending")
+	if err != nil {
+		t.Fatalf("ListReviewItems after reopen error = %v", err)
+	}
+	if len(migratedPending) != 1 || migratedPending[0].SourceKey != "cd2:cn:"+cnFile {
+		t.Fatalf("expected db.Open migration to keep 1 cd2:cn row, got %+v", migratedPending)
 	}
 }

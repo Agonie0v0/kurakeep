@@ -30,10 +30,10 @@ export function NamingRulesPage({
 
   return (
     <div className="stack" data-testid="naming-page">
-      <PageHeader title="命名与词表" />
+      <PageHeader title="命名规则" />
       <SectionTabs<NamingTabId>
         id="naming"
-        label="命名与词表标签"
+        label="命名规则标签"
         active={currentTab}
         onChange={handleTabChange}
         tabs={[

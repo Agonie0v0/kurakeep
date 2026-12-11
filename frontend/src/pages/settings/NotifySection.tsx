@@ -110,8 +110,8 @@ export function NotifyControlSection({
 
   return (
     <Block
-      title="推送通知总控"
-      hint="推送失败仅记录日志，绝不阻塞主整理流程；修改后请先保存再测试推送"
+      title="通知总控"
+      hint="推送失败不影响主流程；修改后请先保存再测试"
       actions={
         <Button size="sm" loading={testing} onClick={() => void handleTestNotify()}>
           <BellRing size={14} aria-hidden="true" />
@@ -121,53 +121,55 @@ export function NotifyControlSection({
     >
       <div>
         <SwitchRow
-          title="启用推送通知总开关"
-          desc="默认关闭；开启后将按下方事件策略向已启用通道推送通知"
+          title="启用推送通知"
+          desc="开启后向已启用通道发送通知"
           checked={notify.enabled}
           onChange={(v) => updateNotify({ enabled: v })}
-          ariaLabel="启用推送通知总开关"
+          ariaLabel="启用推送通知"
         />
         <SwitchRow
           title="整理完成时推送摘要"
-          desc="每轮正式整理完成后发送入库、跳过与待确认统计"
+          desc="每轮整理完成后发送统计摘要"
           checked={notify.notify_on_success}
           onChange={(v) => updateNotify({ notify_on_success: v })}
           ariaLabel="整理完成时推送摘要"
         />
         <SwitchRow
-          title="发生异常 / 风控熔断时即时告警"
-          desc="触发限流熔断或任务错误时立即发送告警消息"
+          title="异常 / 风控告警"
+          desc="触发限流或任务错误时立即告警"
           checked={notify.notify_on_error}
           onChange={(v) => updateNotify({ notify_on_error: v })}
           ariaLabel="发生异常或风控熔断时即时告警"
         />
         <SwitchRow
           title="空跑静默"
-          desc="收件箱无新增待处理条目（EntriesTotal == 0）时不发送打扰通知"
+          desc="无新增条目时不发送通知"
           checked={notify.skip_empty_run}
           onChange={(v) => updateNotify({ skip_empty_run: v })}
           ariaLabel="空跑静默"
         />
         <SwitchRow
-          title="干跑模式静默"
-          desc="Dry-Run 预览期间不推送常规完成摘要（异常告警除外）"
+          title="试运行时静默"
+          desc="试运行期间不推送完成摘要（异常除外）"
           checked={notify.skip_dry_run}
           onChange={(v) => updateNotify({ skip_dry_run: v })}
-          ariaLabel="干跑模式静默"
+          ariaLabel="试运行时静默"
         />
       </div>
 
       <div className="field-grid">
-        <Field label="HTTP / SOCKS5 代理地址（可选）" htmlFor="cfg-notify-proxy">
-          <TextInput
-            id="cfg-notify-proxy"
-            type="text"
-            mono
-            value={notify.proxy_url}
-            onChange={(e) => updateNotify({ proxy_url: e.target.value })}
-            placeholder="http://192.168.1.2:7890"
-          />
-        </Field>
+        <div className="field-span-2">
+          <Field label="HTTP / SOCKS5 代理地址（可选）" htmlFor="cfg-notify-proxy">
+            <TextInput
+              id="cfg-notify-proxy"
+              type="text"
+              mono
+              value={notify.proxy_url}
+              onChange={(e) => updateNotify({ proxy_url: e.target.value })}
+              placeholder="http://192.168.1.2:7890"
+            />
+          </Field>
+        </div>
       </div>
 
       {testResult ? (
@@ -211,18 +213,18 @@ export function NotifyTelegramSection({
     patchNotify(config, patch, onChange);
 
   return (
-    <Block title="Telegram Bot & 长轮询">
+    <Block title="Telegram Bot">
       <div>
         <SwitchRow
           title="启用 Telegram 推送"
-          desc="通过 Bot API 发送整理摘要、待确认卡片与风控告警"
+          desc="发送整理摘要、待确认卡片与告警"
           checked={notify.telegram_enabled}
           onChange={(v) => updateNotify({ telegram_enabled: v })}
           ariaLabel="启用 Telegram 推送"
         />
         <SwitchRow
-          title="启用 Telegram 长轮询交互确认 (getUpdates)"
-          desc="无需公网域名，适配内网 NAS；仅响应白名单 Chat ID 的批准/忽略按钮回调"
+          title="启用长轮询交互"
+          desc="无需公网域名，仅响应白名单 Chat ID 回调"
           checked={notify.telegram_polling_enabled}
           onChange={(v) => updateNotify({ telegram_polling_enabled: v })}
           ariaLabel="启用 Telegram 长轮询交互确认"
@@ -262,7 +264,7 @@ export function NotifyTelegramSection({
           />
         </Field>
 
-        <Field label="自定义 API 反代 Base URL（可选）" htmlFor="cfg-tg-baseurl">
+        <Field label="API 反代地址（可选）" htmlFor="cfg-tg-baseurl">
           <TextInput
             id="cfg-tg-baseurl"
             type="text"
@@ -273,7 +275,7 @@ export function NotifyTelegramSection({
           />
         </Field>
 
-        <Field label="交互白名单 Chat IDs（逗号分隔）" htmlFor="cfg-tg-allow">
+        <Field label="白名单 Chat ID（逗号分隔）" htmlFor="cfg-tg-allow">
           <TextInput
             id="cfg-tg-allow"
             type="text"
@@ -360,11 +362,11 @@ export function NotifyWebhookSection({
     patchNotify(config, patch, onChange);
 
   return (
-    <Block title="通用 Webhook">
+    <Block title="Webhook">
       <div>
         <SwitchRow
           title="启用 Webhook 推送"
-          desc="以 JSON POST 形式将事件推送至自建接口或自动化平台"
+          desc="以 JSON POST 推送事件"
           checked={notify.webhook_enabled}
           onChange={(v) => updateNotify({ webhook_enabled: v })}
           ariaLabel="启用 Webhook 推送"
@@ -382,7 +384,7 @@ export function NotifyWebhookSection({
           />
         </Field>
         <Field
-          label="签名密钥 Secret（可选）"
+          label="签名密钥（可选）"
           htmlFor="cfg-wh-secret"
           extra={
             notify.webhook_secret_set ? (

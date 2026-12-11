@@ -102,7 +102,7 @@ export interface InboxPreviewPanelProps {
   onRestore?: () => void;
 }
 
-/** 核验详情面板：MetaTube 预览卡 / 候选切换 / 3 列覆盖表单 + 后缀标记 / 移动路径 Diff / 底部动作 */
+/** 详情面板：MetaTube 预览卡 / 候选切换 / 3 列覆盖表单 + 后缀标记 / 整理路径 Diff / 底部动作 */
 export function InboxPreviewPanel({
   review,
   draft,
@@ -173,7 +173,9 @@ export function InboxPreviewPanel({
           <div className="u-grid u-gap-1">
             <div className="u-flex u-items-center u-justify-between u-gap-2 u-wrap">
               <div className="u-flex u-items-center u-gap-2">
-                <span className="stitch-pill is-brand mono">{displayCode}</span>
+                {isJav ? (
+                  <span className="stitch-pill is-brand mono">{displayCode}</span>
+                ) : null}
                 <TypeBadge type={draft.type} />
                 {norm.partBadges.map((p) => (
                   <Badge key={p} variant="brand">
@@ -181,10 +183,12 @@ export function InboxPreviewPanel({
                   </Badge>
                 ))}
               </div>
-              <span className="t-meta">
-                刮削源：<strong className="u-ink">{movie?.provider || '未匹配'}</strong>
-                {conf.scorePct ? ` · ${conf.scorePct}%` : ''}
-              </span>
+              {isJav ? (
+                <span className="t-meta">
+                  刮削源：<strong className="u-ink">{movie?.provider || '未匹配'}</strong>
+                  {conf.scorePct ? ` · ${conf.scorePct}%` : ''}
+                </span>
+              ) : null}
             </div>
 
             <div className="t-section u-break-word" title={displayTitle}>
@@ -195,27 +199,28 @@ export function InboxPreviewPanel({
             </div>
           </div>
 
-          <div className="stitch-metatube-meta-grid">
-            <div>
-              <div className="t-label">演员</div>
-              <div className="t-item trunc" title={actors.join('、')}>
-                {actors.length > 0 ? actors.slice(0, 3).join('、') : '—'}
+          {isJav ? (
+            <div className="stitch-metatube-meta-grid">
+              <div>
+                <div className="t-label">演员</div>
+                <div className="t-item trunc" title={actors.join('、')}>
+                  {actors.length > 0 ? actors.slice(0, 3).join('、') : '—'}
+                </div>
+              </div>
+              <div>
+                <div className="t-label">发行日期 / 片商</div>
+                <div className="t-item tnum trunc">
+                  {[movie?.release_date, studio].filter(Boolean).join(' · ') || '—'}
+                </div>
               </div>
             </div>
-            <div>
-              <div className="t-label">发行日期 / 片商</div>
-              <div className="t-item tnum trunc">
-                {[movie?.release_date, studio].filter(Boolean).join(' · ') || '—'}
-              </div>
-            </div>
-          </div>
+          ) : null}
         </div>
       </div>
 
       {review.reason ? (
         <div className="u-flex u-items-center u-gap-2">
           <Badge variant="warn">{review.reason}</Badge>
-          <span className="t-meta">{routeHintLabel(review.route_hint)}</span>
         </div>
       ) : null}
 
@@ -328,7 +333,7 @@ export function InboxPreviewPanel({
 
         <label className="kk-field">
           <span className="t-label">
-            {draft.type === 'cn' ? '片名微调（批准入库后自动沉淀学习建议）' : '片名预览'}
+            {draft.type === 'cn' ? '片名' : '片名预览'}
           </span>
           {draft.type === 'cn' ? (
             <input
@@ -336,7 +341,7 @@ export function InboxPreviewPanel({
               className="input"
               value={draft.title}
               disabled={isBusy}
-              placeholder="输入国产归档片名…"
+              placeholder="输入国产片名…"
               aria-label="片名微调"
               onChange={(e) => onDraftChange({ title: e.target.value }, draft)}
               onKeyDown={(e) => {
@@ -359,7 +364,7 @@ export function InboxPreviewPanel({
       {/* 4. Before / After Move Path Diff */}
       <div className="stitch-diff-box" data-testid="review-path-diff">
         <div className="u-flex u-items-center u-justify-between u-gap-2">
-          <span className="t-label">移动路径预览</span>
+          <span className="t-label">整理路径预览</span>
           {dirty ? <span className="stitch-pill is-warn">修改待重刮更新</span> : null}
         </div>
         <div className="stitch-diff-row">
@@ -409,7 +414,7 @@ export function InboxPreviewPanel({
             onClick={onBlockSource}
           >
             <Ban size={13} aria-hidden="true" />
-            拉黑来源
+            屏蔽来源
           </Button>
         ) : null}
         {isPending ? (
@@ -433,7 +438,7 @@ export function InboxPreviewPanel({
               disabled={isBusy || engineRunning}
               onClick={onDryRun}
             >
-              干跑
+              试运行
             </Button>
             <Button
               size="sm"
@@ -542,15 +547,16 @@ export function InboxUnscrapedInspector({
       />
 
       <Stack gap="1">
-        <div className="row-title u-wrap">
-          <Badge variant="warn">未刮削</Badge>
-          {guessSuffix ? (
-            <Badge variant={guessSuffix.variant}>
-              <span title={guessSuffix.title}>{guessSuffix.text}</span>
-            </Badge>
-          ) : null}
-          {entry.settling ? <Badge variant="warn">静置中</Badge> : null}
-        </div>
+        {guessSuffix || entry.settling ? (
+          <div className="row-title u-wrap">
+            {guessSuffix ? (
+              <Badge variant={guessSuffix.variant}>
+                <span title={guessSuffix.title}>{guessSuffix.text}</span>
+              </Badge>
+            ) : null}
+            {entry.settling ? <Badge variant="warn">静置中</Badge> : null}
+          </div>
+        ) : null}
         <div className="t-item u-break-word">
           {entry.guess_clean_title || entry.source_name}
         </div>
@@ -560,7 +566,7 @@ export function InboxUnscrapedInspector({
         </div>
       </Stack>
 
-      <div className="stitch-review-form-3">
+      <div className={isDismissed ? 'stitch-review-form-2' : 'stitch-review-form-3'}>
         <label className="kk-field">
           <span className="t-label">目标类型</span>
           <select
@@ -583,7 +589,7 @@ export function InboxUnscrapedInspector({
               type="text"
               value={draft.title}
               disabled={isBusy}
-              placeholder="手动输入国产归档标题"
+              placeholder="输入国产标题"
               aria-label="国产手动标题"
               onChange={(e) => onDraftChange({ title: e.target.value }, draft)}
               onKeyDown={(e) => {
@@ -606,8 +612,8 @@ export function InboxUnscrapedInspector({
           )}
         </label>
 
-        <div>
-          {!isDismissed ? (
+        {!isDismissed ? (
+          <div className="stitch-review-form-action">
             <Button
               className="u-w-full"
               loading={busyAction === 'prepare'}
@@ -616,8 +622,8 @@ export function InboxUnscrapedInspector({
             >
               刮削预览
             </Button>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
       </div>
 
       <div className="kv">
@@ -681,7 +687,7 @@ export function InboxUnscrapedInspector({
               disabled={isBusy || engineRunning}
               onClick={onDryRun}
             >
-              干跑
+              试运行
             </Button>
             <Button
               className="btn-danger"

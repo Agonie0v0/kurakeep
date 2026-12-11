@@ -110,7 +110,7 @@ export function RunsRollbackTab({
       if (onTriggerRun) await onTriggerRun(true);
       else {
         const res = await api.triggerRun(true);
-        toast.success(`已启动干跑 #${res.run_id}`);
+        toast.success(`已启动试运行 #${res.run_id}`);
       }
     } catch (err) {
       toast.error('触发运行失败', errMsg(err));
@@ -183,7 +183,7 @@ export function RunsRollbackTab({
               onClick={() => void handleDryRun()}
             >
               <TestTube2 size={13} aria-hidden="true" />
-              干跑预览
+              试运行
             </Button>
           )}
         </div>
@@ -194,7 +194,7 @@ export function RunsRollbackTab({
         icon={<AlertTriangle size={15} aria-hidden="true" />}
         title="有限可逆回滚说明"
       >
-        回滚仅按审计流水逆序将本轮保留的文件移回原目录并恢复原名，不包含回收站中已清理垃圾文件的恢复，也不提供全库每日快照。
+        回滚仅按流水逆序移回本轮保留的文件并恢复原名，不恢复已清理的冗余文件，也不提供全库快照。
       </Callout>
 
       <div className="split">
@@ -225,7 +225,7 @@ export function RunsRollbackTab({
                 compact
                 icon={<History size={20} />}
                 title="暂无执行批次"
-                description="点击右上角「干跑预览」即可开始首轮试运行。"
+                description="点击右上角「试运行」开始首轮模拟。"
               />
             </div>
           ) : (
@@ -276,7 +276,7 @@ export function RunsRollbackTab({
                         </td>
                         <td>
                           <div className="u-flex u-wrap u-items-center u-gap-1">
-                            <span className="badge">{isDry ? '干跑' : '正式'}</span>
+                            <span className="badge">{isDry ? '试运行' : '正式'}</span>
                             <span className={`badge ${stTone}`}>{stText}</span>
                           </div>
                         </td>
@@ -358,7 +358,7 @@ export function RunsRollbackTab({
                 compact
                 icon={<History size={20} />}
                 title="该批次无文件变更流水"
-                description="干跑预览或无新文件移动的批次不会产生可回滚的文件动作记录。"
+                description="试运行或无文件移动的批次不会产生可回滚的文件动作记录。"
               />
             </div>
           ) : (

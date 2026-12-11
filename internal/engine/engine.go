@@ -552,11 +552,12 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 		}
 	}
 
-	workItems, err := e.collectInboxWorkItems(ctx, client, cfg, cfg.Engine.MaxItemsPerRun)
+	workItems, reserved, err := e.collectInboxWorkItemsWithReserved(ctx, client, cfg, cfg.Engine.MaxItemsPerRun)
 	if err != nil {
 		return e.abortRun(ctx, rec, pacer, advisor, err)
 	}
 
+	backend := effectiveBackendName(cfg, client)
 	rec.EntriesTotal = len(workItems)
 	e.updateRunProgress("scanning", 0, len(workItems))
 	e.logf("INFO", "engine", rec.ID, "扫描完成，共发现 %d 个待处理条目", len(workItems))
@@ -568,7 +569,7 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 		}
 
 		e.updateRunProgress("scanning", idx, len(workItems))
-		files, err := storage.CollectResource(ctx, client, item.entry, storage.DefaultMaxCollectDepth)
+		files, err := storage.CollectResourceExcluding(ctx, client, item.entry, storage.DefaultMaxCollectDepth, reserved)
 		if err != nil {
 			return e.abortRun(ctx, rec, pacer, advisor, err)
 		}
@@ -681,11 +682,13 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 					})
 					e.logf("INFO", "cn", rec.ID, "%s，按策略跳过: %s", blockReason, item.entry.Name)
 				} else {
-					sourceKey := fmt.Sprintf("%s:%s:%s", cfg.Backend, item.routeHint, item.entry.ID)
-					if e.isReviewDismissed(ctx, sourceKey) {
+					normID := normalizeSourceID(backend, item.entry.ID)
+					effectiveRoute := resolveEffectiveRoute(cfg, backend, normID, item.routeHint)
+					sourceKey := fmt.Sprintf("%s:%s:%s", backend, effectiveRoute, normID)
+					if e.isReviewDismissedEntry(ctx, sourceKey, backend, normID) {
 						rec.SkippedCount++
 					} else {
-						rev := buildReviewItemFromPlan(cfg.Backend, item.inboxRef, item.entry, item.routeHint, files, plan, blockReason)
+						rev := buildReviewItemFromPlan(backend, item.inboxRef, item.entry, effectiveRoute, files, plan, blockReason)
 						if upErr := e.db.UpsertReviewItem(ctx, rev); upErr != nil {
 							return e.abortRun(ctx, rec, pacer, advisor, upErr)
 						}
@@ -732,11 +735,13 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 						dupTitle = dupHits[0].OriginalName
 					}
 					dupReason := "命中库内疑似重复: " + dupTitle
-					sourceKey := fmt.Sprintf("%s:%s:%s", cfg.Backend, item.routeHint, item.entry.ID)
-					if e.isReviewDismissed(ctx, sourceKey) {
+					normID := normalizeSourceID(backend, item.entry.ID)
+					effectiveRoute := resolveEffectiveRoute(cfg, backend, normID, item.routeHint)
+					sourceKey := fmt.Sprintf("%s:%s:%s", backend, effectiveRoute, normID)
+					if e.isReviewDismissedEntry(ctx, sourceKey, backend, normID) {
 						rec.SkippedCount++
 					} else {
-						rev := buildReviewItemFromPlan(cfg.Backend, item.inboxRef, item.entry, item.routeHint, files, plan, dupReason)
+						rev := buildReviewItemFromPlan(backend, item.inboxRef, item.entry, effectiveRoute, files, plan, dupReason)
 						if upErr := e.db.UpsertReviewItem(ctx, rev); upErr != nil {
 							return e.abortRun(ctx, rec, pacer, advisor, upErr)
 						}
@@ -867,13 +872,16 @@ func (e *Engine) handleJavScrapeUnavailable(
 		return false, nil
 
 	default: // config.OnScrapeFailReview
-		sourceKey := fmt.Sprintf("%s:%s:%s", cfg.Backend, item.routeHint, item.entry.ID)
-		if e.isReviewDismissed(ctx, sourceKey) {
+		backend := effectiveBackendName(cfg, nil)
+		normID := normalizeSourceID(backend, item.entry.ID)
+		effectiveRoute := resolveEffectiveRoute(cfg, backend, normID, item.routeHint)
+		sourceKey := fmt.Sprintf("%s:%s:%s", backend, effectiveRoute, normID)
+		if e.isReviewDismissedEntry(ctx, sourceKey, backend, normID) {
 			rec.SkippedCount++
 			e.logf("INFO", "jav", rec.ID, "该待确认条目已被人工忽略，跳过重复入队: %s", item.entry.Name)
 			return true, nil
 		}
-		rev := buildReviewItemFromPlan(cfg.Backend, item.inboxRef, item.entry, item.routeHint, files, plan, reason)
+		rev := buildReviewItemFromPlan(backend, item.inboxRef, item.entry, effectiveRoute, files, plan, reason)
 		if err := e.db.UpsertReviewItem(ctx, rev); err != nil {
 			return true, err
 		}
@@ -1014,19 +1022,35 @@ func (e *Engine) executeStoragePlan(
 }
 
 func (e *Engine) resolveReservedDirs(ctx context.Context, client storage.Client, cfg config.AppConfig) map[string]struct{} {
+	reserved, _ := e.resolveReservedDirsWithNonMixed(ctx, client, cfg)
+	return reserved
+}
+
+func (e *Engine) resolveReservedDirsWithNonMixed(ctx context.Context, client storage.Client, cfg config.AppConfig) (map[string]struct{}, map[string]struct{}) {
 	reserved := make(map[string]struct{})
-	refs := []string{cfg.MixedInbox, cfg.JavInbox, cfg.CnInbox, cfg.JavLibrary, cfg.CnLibrary}
+	nonMixed := make(map[string]struct{})
 	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
-	for _, ref := range refs {
+
+	addRef := func(ref string, isNonMixed bool) {
 		trimmed := strings.TrimSpace(ref)
 		if trimmed == "" {
-			continue
+			return
 		}
 		if id, err := client.ResolveDir(ctx, trimmed); err == nil && strings.TrimSpace(id) != "" {
-			reserved[normalizeReservedID(id, isCD2)] = struct{}{}
+			norm := normalizeReservedID(id, isCD2)
+			reserved[norm] = struct{}{}
+			if isNonMixed {
+				nonMixed[norm] = struct{}{}
+			}
 		}
 	}
-	return reserved
+
+	addRef(cfg.MixedInbox, false)
+	addRef(cfg.JavInbox, true)
+	addRef(cfg.CnInbox, true)
+	addRef(cfg.JavLibrary, true)
+	addRef(cfg.CnLibrary, true)
+	return reserved, nonMixed
 }
 
 func normalizeReservedID(id string, isCD2 bool) string {
@@ -1065,23 +1089,15 @@ func isReservedDirEntry(entryID string, isDir bool, reserved map[string]struct{}
 }
 
 func (e *Engine) collectInboxWorkItems(ctx context.Context, client storage.Client, cfg config.AppConfig, maxItems int) ([]inboxWorkItem, error) {
-	type routeSpec struct {
-		ref       string
-		routeHint string
-	}
-	var routes []routeSpec
-	if strings.TrimSpace(cfg.MixedInbox) != "" && (strings.TrimSpace(cfg.JavLibrary) != "" || strings.TrimSpace(cfg.CnLibrary) != "") {
-		routes = append(routes, routeSpec{ref: cfg.MixedInbox, routeHint: "mixed"})
-	}
-	if strings.TrimSpace(cfg.JavInbox) != "" && strings.TrimSpace(cfg.JavLibrary) != "" {
-		routes = append(routes, routeSpec{ref: cfg.JavInbox, routeHint: "jav"})
-	}
-	if strings.TrimSpace(cfg.CnInbox) != "" && strings.TrimSpace(cfg.CnLibrary) != "" {
-		routes = append(routes, routeSpec{ref: cfg.CnInbox, routeHint: "cn"})
-	}
+	items, _, err := e.collectInboxWorkItemsWithReserved(ctx, client, cfg, maxItems)
+	return items, err
+}
 
+func (e *Engine) collectInboxWorkItemsWithReserved(ctx context.Context, client storage.Client, cfg config.AppConfig, maxItems int) ([]inboxWorkItem, map[string]struct{}, error) {
+	routes := configuredInboxRoutes(cfg, "all")
+	backend := effectiveBackendName(cfg, client)
 	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
-	reserved := e.resolveReservedDirs(ctx, client, cfg)
+	reserved, nonMixedReserved := e.resolveReservedDirsWithNonMixed(ctx, client, cfg)
 
 	seenInboxes := make(map[string]struct{}, len(routes))
 	seenEntries := make(map[string]struct{})
@@ -1090,37 +1106,47 @@ func (e *Engine) collectInboxWorkItems(ctx context.Context, client storage.Clien
 	for _, r := range routes {
 		inboxID, err := client.ResolveDir(ctx, r.ref)
 		if err != nil {
-			return nil, err
+			return nil, reserved, err
 		}
-		if _, dup := seenInboxes[inboxID]; dup {
+		normInboxID := normalizeReservedID(inboxID, isCD2)
+		if _, dup := seenInboxes[normInboxID]; dup {
 			continue
 		}
-		seenInboxes[inboxID] = struct{}{}
+		seenInboxes[normInboxID] = struct{}{}
 
 		entries, err := client.ListDir(ctx, inboxID)
 		if err != nil {
-			return nil, err
+			return nil, reserved, err
 		}
 		for _, entry := range entries {
-			if isReservedDirEntry(entry.ID, entry.IsDir, reserved, isCD2) {
+			normEntryID := normalizeSourceID(backend, entry.ID)
+			if isReservedDirEntry(normEntryID, entry.IsDir, reserved, isCD2) {
 				continue
 			}
-			if _, dup := seenEntries[entry.ID]; dup {
+			if r.routeHint == "mixed" && isMixedSkippedEntry(normEntryID, normInboxID, nonMixedReserved, isCD2) {
 				continue
 			}
-			seenEntries[entry.ID] = struct{}{}
+			if _, dup := seenEntries[normEntryID]; dup {
+				continue
+			}
+			seenEntries[normEntryID] = struct{}{}
+
+			entryCopy := entry
+			entryCopy.ID = normEntryID
+			effectiveRoute := resolveEffectiveRoute(cfg, backend, normEntryID, r.routeHint)
+
 			items = append(items, inboxWorkItem{
-				entry:     entry,
+				entry:     entryCopy,
 				inboxRef:  r.ref,
 				inboxID:   inboxID,
-				routeHint: r.routeHint,
+				routeHint: effectiveRoute,
 			})
 			if maxItems > 0 && len(items) >= maxItems {
-				return items, nil
+				return items, reserved, nil
 			}
 		}
 	}
-	return items, nil
+	return items, reserved, nil
 }
 
 func (e *Engine) checkSettling(entry storage.Entry, files []storage.Entry, settleMinutes int) (bool, string) {
@@ -1166,40 +1192,41 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
 	aliases := e.loadTitleAliases(ctx)
 
-	workItems, err := e.collectInboxWorkItems(ctx, client, cfg, cfg.Engine.MaxItemsPerRun)
+	workItems, reserved, err := e.collectInboxWorkItemsWithReserved(ctx, client, cfg, cfg.Engine.MaxItemsPerRun)
 	if err != nil {
 		return 0, nil, err
 	}
 
-	dismissedKeys := e.loadDismissedSourceKeys(ctx)
+	backend := effectiveBackendName(cfg, client)
 	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
-	reserved := e.resolveReservedDirs(ctx, client, cfg)
 	if existingPending, listErr := e.db.ListReviewItems(ctx, "pending"); listErr == nil {
 		for _, rev := range existingPending {
 			if isReservedDirEntry(rev.SourceID, rev.IsDir, reserved, isCD2) {
 				_ = e.db.UpdateReviewItemStatus(ctx, rev.ID, "dismissed")
-				if dismissedKeys == nil {
-					dismissedKeys = make(map[string]struct{})
-				}
-				dismissedKeys[rev.SourceKey] = struct{}{}
 			}
 		}
 	}
+	if _, dedupErr := e.db.DeduplicatePendingReviewItems(ctx); dedupErr != nil {
+		return 0, nil, dedupErr
+	}
+	dismissedKeys := e.loadDismissedSourceKeys(ctx)
 
 	scanned := 0
 	for _, item := range workItems {
 		if ctx.Err() != nil {
 			return scanned, nil, ctx.Err()
 		}
-		sourceKey := fmt.Sprintf("%s:%s:%s", cfg.Backend, item.routeHint, item.entry.ID)
-		if _, dismissed := dismissedKeys[sourceKey]; dismissed {
+		normID := normalizeSourceID(backend, item.entry.ID)
+		effectiveRoute := resolveEffectiveRoute(cfg, backend, normID, item.routeHint)
+		sourceKey := fmt.Sprintf("%s:%s:%s", backend, effectiveRoute, normID)
+		if isDismissedMatch(dismissedKeys, sourceKey, backend, normID) {
 			continue
 		}
-		files, err := storage.CollectResource(ctx, client, item.entry, storage.DefaultMaxCollectDepth)
+		files, err := storage.CollectResourceExcluding(ctx, client, item.entry, storage.DefaultMaxCollectDepth, reserved)
 		if err != nil {
 			return scanned, nil, err
 		}
-		plan, err := buildResourcePlan(ctx, item.entry, files, item.routeHint, cfg, mtClient, advisor, planOptions{
+		plan, err := buildResourcePlan(ctx, item.entry, files, effectiveRoute, cfg, mtClient, advisor, planOptions{
 			LiveScrape: cfg.MetaTube.Enabled,
 			AllowAI:    true,
 			Aliases:    aliases,
@@ -1231,7 +1258,7 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 		if reason == "" && plan.MediaType == mediaTypeJAV && plan.Parsed.Confidence == "low" {
 			reason = "低置信度番号，请人工复核"
 		}
-		rev := buildReviewItemFromPlan(cfg.Backend, item.inboxRef, item.entry, item.routeHint, files, plan, reason)
+		rev := buildReviewItemFromPlan(backend, item.inboxRef, item.entry, effectiveRoute, files, plan, reason)
 		if err := e.db.UpsertReviewItem(ctx, rev); err != nil {
 			return scanned, nil, err
 		}
@@ -1312,6 +1339,7 @@ func (e *Engine) RescrapeReviewItemWithOptions(
 	mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
 	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
 	aliases := e.loadTitleAliases(ctx)
+	effectiveRoute := resolveEffectiveRoute(cfg, effectiveBackendName(cfg, nil), item.SourceID, item.RouteHint)
 
 	var (
 		plan *resourcePlan
@@ -1321,7 +1349,7 @@ func (e *Engine) RescrapeReviewItemWithOptions(
 	if targetType == mediaTypeCN {
 		var autoTitle string
 		if manualTitle != "" {
-			if autoPlan, aErr := buildResourcePlan(ctx, entry, files, item.RouteHint, cfg, mtClient, advisor, planOptions{
+			if autoPlan, aErr := buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, mtClient, advisor, planOptions{
 				OverrideType: mediaTypeCN,
 				AllowAI:      false,
 				Aliases:      aliases,
@@ -1330,7 +1358,7 @@ func (e *Engine) RescrapeReviewItemWithOptions(
 			}
 		}
 
-		plan, err = buildResourcePlan(ctx, entry, files, item.RouteHint, cfg, mtClient, advisor, planOptions{
+		plan, err = buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, mtClient, advisor, planOptions{
 			OverrideType:  mediaTypeCN,
 			OverrideTitle: manualTitle,
 			AllowAI:       true,
@@ -1391,7 +1419,7 @@ func (e *Engine) RescrapeReviewItemWithOptions(
 			}
 		}
 
-		plan, err = buildResourcePlan(ctx, entry, files, item.RouteHint, cfg, mtClient, advisor, planOptions{
+		plan, err = buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, mtClient, advisor, planOptions{
 			OverrideType:   mediaTypeJAV,
 			OverrideNumber: number,
 			ExistingMovie:  selectedMovie,
@@ -1552,7 +1580,8 @@ func (e *Engine) approveOneWithDeps(
 	mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
 	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
 	aliases := e.loadTitleAliases(ctx)
-	plan, err := buildResourcePlan(ctx, entry, files, item.RouteHint, cfg, mtClient, advisor, planOptions{
+	effectiveRoute := resolveEffectiveRoute(cfg, effectiveBackendName(cfg, client), item.SourceID, item.RouteHint)
+	plan, err := buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, mtClient, advisor, planOptions{
 		OverrideType:   effectiveType,
 		OverrideNumber: effectiveNumber,
 		OverrideTitle:  strings.TrimSpace(item.ManualTitle),
@@ -1602,7 +1631,7 @@ func (e *Engine) approveOneWithDeps(
 			return nil, err
 		}
 		if plan.MediaType == mediaTypeCN && strings.TrimSpace(item.ManualTitle) != "" {
-			if autoPlan, aErr := buildResourcePlan(ctx, entry, files, item.RouteHint, cfg, mtClient, advisor, planOptions{
+			if autoPlan, aErr := buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, mtClient, advisor, planOptions{
 				OverrideType: mediaTypeCN,
 				AllowAI:      false,
 				Aliases:      aliases,
@@ -2032,17 +2061,47 @@ func (e *Engine) loadDismissedSourceKeys(ctx context.Context) map[string]struct{
 	if err != nil || len(items) == 0 {
 		return nil
 	}
-	keys := make(map[string]struct{}, len(items))
+	keys := make(map[string]struct{}, len(items)*2)
 	for _, it := range items {
 		keys[it.SourceKey] = struct{}{}
+		parts := strings.SplitN(strings.TrimSpace(it.SourceKey), ":", 3)
+		if len(parts) == 3 {
+			backend := strings.ToLower(strings.TrimSpace(parts[0]))
+			rawID := strings.TrimSpace(it.SourceID)
+			if rawID == "" {
+				rawID = parts[2]
+			}
+			if normID := normalizeSourceID(backend, rawID); backend != "" && normID != "" {
+				keys[backend+"::"+normID] = struct{}{}
+			}
+		}
 	}
 	return keys
+}
+
+func isDismissedMatch(dismissedKeys map[string]struct{}, sourceKey, backend, normID string) bool {
+	if len(dismissedKeys) == 0 {
+		return false
+	}
+	if _, ok := dismissedKeys[sourceKey]; ok {
+		return true
+	}
+	b := strings.ToLower(strings.TrimSpace(backend))
+	if b != "" && normID != "" {
+		_, ok := dismissedKeys[b+"::"+normID]
+		return ok
+	}
+	return false
 }
 
 func (e *Engine) isReviewDismissed(ctx context.Context, sourceKey string) bool {
 	keys := e.loadDismissedSourceKeys(ctx)
 	_, ok := keys[sourceKey]
 	return ok
+}
+
+func (e *Engine) isReviewDismissedEntry(ctx context.Context, sourceKey, backend, normID string) bool {
+	return isDismissedMatch(e.loadDismissedSourceKeys(ctx), sourceKey, backend, normID)
 }
 
 func closeIfCloser(v any) {

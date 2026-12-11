@@ -79,13 +79,13 @@ export function useInboxActions({
       const res = await api.organizeInbox(targets, dryRun, true);
       if (res.failed > 0) {
         toast.warning(
-          `${dryRun ? '干跑模拟' : '正式入库'}完成：成功 ${res.approved}，失败 ${res.failed}`,
+          `${dryRun ? '试运行' : '入库'}完成：成功 ${res.approved}，失败 ${res.failed}`,
           res.errors?.slice(0, 3).join('；'),
         );
       } else {
         const firstTarget = res.records?.[0]?.target_dir;
         toast.success(
-          dryRun ? `已完成 ${res.approved} 项干跑模拟` : `已正式入库 ${res.approved} 项`,
+          dryRun ? `已完成 ${res.approved} 项试运行` : `已入库 ${res.approved} 项`,
           targets.length === 1 ? firstTarget || targets[0]!.source_name : undefined,
         );
       }
@@ -96,7 +96,7 @@ export function useInboxActions({
       await syncReviewsAndCount();
     } catch (err) {
       toast.error(
-        dryRun ? '干跑模拟失败' : '正式入库失败',
+        dryRun ? '试运行失败' : '入库失败',
         err instanceof Error ? err.message : undefined,
       );
     } finally {

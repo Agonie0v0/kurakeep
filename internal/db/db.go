@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -480,6 +481,10 @@ CREATE INDEX IF NOT EXISTS idx_logs_id ON logs(id DESC);
 
 	if err := d.initV1Tables(ctx); err != nil {
 		return err
+	}
+
+	if _, err := d.deduplicatePendingReviewItemsLocked(ctx, d.sqlDB); err != nil {
+		return fmt.Errorf("deduplicate pending review items: %w", err)
 	}
 
 	var count int64
@@ -1352,7 +1357,10 @@ func getDashboardStatsLocked(ctx context.Context, sqlDB *sql.DB) (DashboardStats
 	return stats, nil
 }
 
-// UpsertReviewItem inserts or updates a review_queue record keyed by SourceKey.
+const nonTerminalReviewStatusesSQL = `LOWER(TRIM(status)) IN ('pending', 'matched', 'needs_review', 'edited')`
+
+// UpsertReviewItem inserts or updates a review_queue record keyed by SourceKey,
+// enforcing physical uniqueness per (backend, normalized_source_id) for non-terminal items.
 func (d *DB) UpsertReviewItem(ctx context.Context, item *ReviewItem) error {
 	if item == nil {
 		return errors.New("review item is nil")
@@ -1387,7 +1395,123 @@ func (d *DB) UpsertReviewItem(ctx context.Context, item *ReviewItem) error {
 	}
 	defer d.connMu.RUnlock()
 
-	row := sqlDB.QueryRowContext(
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin upsert review item tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	backend, keyRoute, keyID := parseReviewSourceKey(item.SourceKey)
+	normID := normalizeDBSourceID(backend, item.SourceID, keyID)
+	newRoute := normalizeDBRouteHint(item.RouteHint, keyRoute)
+	newSpecific := newRoute == "jav" || newRoute == "cn"
+
+	if backend != "" && normID != "" {
+		conflicts, err := listConflictingReviewRowsTx(ctx, tx, backend, normID)
+		if err != nil {
+			return fmt.Errorf("check review conflicts %q: %w", item.SourceKey, err)
+		}
+		if len(conflicts) > 0 {
+			sort.SliceStable(conflicts, func(i, j int) bool {
+				return reviewPriorityHigher(conflicts[i], conflicts[j])
+			})
+			survivor := conflicts[0]
+			for _, c := range conflicts {
+				if c.SourceKey == item.SourceKey && reviewRouteRank(c) >= reviewRouteRank(survivor) {
+					survivor = c
+					break
+				}
+			}
+			for _, c := range conflicts {
+				if c.ID != survivor.ID {
+					mergeReviewFields(&survivor, c)
+					if _, delErr := tx.ExecContext(ctx, `DELETE FROM review_queue WHERE id = ?`, c.ID); delErr != nil {
+						return fmt.Errorf("delete duplicate review item %d: %w", c.ID, delErr)
+					}
+				}
+			}
+
+			survivorRouteRank := reviewRouteRank(survivor)
+			if survivor.SourceKey != item.SourceKey && survivorRouteRank > 0 && !newSpecific {
+				// Never overwrite a specific route (jav/cn) with mixed.
+				if strings.EqualFold(item.Status, "dismissed") {
+					if _, err := tx.ExecContext(ctx, `UPDATE review_queue SET status = ?, updated_at = ? WHERE id = ?`, "dismissed", item.UpdatedAt, survivor.ID); err != nil {
+						return fmt.Errorf("dismiss existing review item %d: %w", survivor.ID, err)
+					}
+					survivor.Status = "dismissed"
+					survivor.UpdatedAt = item.UpdatedAt
+				}
+				*item = survivor
+				if err := tx.Commit(); err != nil {
+					return fmt.Errorf("commit upsert review item %q: %w", item.SourceKey, err)
+				}
+				return nil
+			}
+
+			if survivor.SourceKey != item.SourceKey {
+				if _, delErr := tx.ExecContext(ctx, `DELETE FROM review_queue WHERE source_key = ? AND id != ?`, item.SourceKey, survivor.ID); delErr != nil {
+					return fmt.Errorf("delete stale review key %q: %w", item.SourceKey, delErr)
+				}
+			}
+
+			merged := *item
+			merged.ID = survivor.ID
+			merged.CreatedAt = survivor.CreatedAt
+			if merged.ManualNumber == "" {
+				merged.ManualNumber = survivor.ManualNumber
+			}
+			if merged.ManualType == "" {
+				merged.ManualType = survivor.ManualType
+			}
+			if merged.ManualTitle == "" {
+				merged.ManualTitle = survivor.ManualTitle
+			}
+			if strings.TrimSpace(merged.Status) == "" {
+				merged.Status = survivor.Status
+			}
+			if strings.EqualFold(merged.Status, "dismissed") {
+				if merged.FilesJSON == "[]" && survivor.FilesJSON != "" && survivor.FilesJSON != "[]" {
+					merged.FilesJSON = survivor.FilesJSON
+				}
+				if merged.ScrapedJSON == "{}" && survivor.ScrapedJSON != "" && survivor.ScrapedJSON != "{}" {
+					merged.ScrapedJSON = survivor.ScrapedJSON
+				}
+				if merged.PreviewTargetDir == "" && survivor.PreviewTargetDir != "" {
+					merged.PreviewTargetDir = survivor.PreviewTargetDir
+				}
+				if merged.PreviewFilesJSON == "[]" && survivor.PreviewFilesJSON != "" && survivor.PreviewFilesJSON != "[]" {
+					merged.PreviewFilesJSON = survivor.PreviewFilesJSON
+				}
+				if merged.DeletedFilesJSON == "[]" && survivor.DeletedFilesJSON != "" && survivor.DeletedFilesJSON != "[]" {
+					merged.DeletedFilesJSON = survivor.DeletedFilesJSON
+				}
+			}
+
+			if _, err := tx.ExecContext(
+				ctx,
+				`UPDATE review_queue SET
+					source_key = ?, source_dir = ?, source_id = ?, source_name = ?, is_dir = ?, route_hint = ?,
+					files_json = ?, detected_type = ?, detected_number = ?, jav_suffix = ?, reason = ?, status = ?,
+					manual_number = ?, manual_type = ?, manual_title = ?, scraped_json = ?, preview_target_dir = ?,
+					preview_files_json = ?, deleted_files_json = ?, updated_at = ?
+				WHERE id = ?`,
+				merged.SourceKey, merged.SourceDir, merged.SourceID, merged.SourceName, boolToInt(merged.IsDir),
+				merged.RouteHint, merged.FilesJSON, merged.DetectedType, merged.DetectedNumber,
+				merged.JavSuffix, merged.Reason, merged.Status, merged.ManualNumber, merged.ManualType, merged.ManualTitle,
+				merged.ScrapedJSON, merged.PreviewTargetDir, merged.PreviewFilesJSON, merged.DeletedFilesJSON,
+				merged.UpdatedAt, merged.ID,
+			); err != nil {
+				return fmt.Errorf("update review item %q: %w", item.SourceKey, err)
+			}
+			*item = merged
+			if err := tx.Commit(); err != nil {
+				return fmt.Errorf("commit upsert review item %q: %w", item.SourceKey, err)
+			}
+			return nil
+		}
+	}
+
+	row := tx.QueryRowContext(
 		ctx,
 		`INSERT INTO review_queue (
 			source_key, source_dir, source_id, source_name, is_dir, route_hint,
@@ -1428,7 +1552,268 @@ func (d *DB) UpsertReviewItem(ctx context.Context, item *ReviewItem) error {
 	); err != nil {
 		return fmt.Errorf("upsert review item %q: %w", item.SourceKey, err)
 	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit upsert review item %q: %w", item.SourceKey, err)
+	}
 	return nil
+}
+
+// DeduplicatePendingReviewItems merges and deletes duplicate non-terminal review_queue records
+// sharing the same physical (backend, normalized_source_id), keeping non-mixed > edited > newest.
+func (d *DB) DeduplicatePendingReviewItems(ctx context.Context) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return 0, err
+	}
+	defer d.connMu.RUnlock()
+
+	return d.deduplicatePendingReviewItemsLocked(ctx, sqlDB)
+}
+
+func (d *DB) deduplicatePendingReviewItemsLocked(ctx context.Context, sqlDB *sql.DB) (int, error) {
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin deduplicate review tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(
+		ctx,
+		`SELECT`+reviewSelectCols+` FROM review_queue WHERE `+nonTerminalReviewStatusesSQL+` ORDER BY updated_at DESC, id DESC`,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("query pending reviews for dedup: %w", err)
+	}
+
+	type groupKey struct {
+		backend string
+		normID  string
+	}
+	groups := make(map[groupKey][]ReviewItem)
+	var order []groupKey
+
+	for rows.Next() {
+		item, scanErr := scanReviewRow(rows)
+		if scanErr != nil {
+			rows.Close()
+			return 0, fmt.Errorf("scan review for dedup: %w", scanErr)
+		}
+		backend, _, keyID := parseReviewSourceKey(item.SourceKey)
+		normID := normalizeDBSourceID(backend, item.SourceID, keyID)
+		if backend == "" || normID == "" {
+			continue
+		}
+		k := groupKey{backend: backend, normID: normID}
+		if _, exists := groups[k]; !exists {
+			order = append(order, k)
+		}
+		groups[k] = append(groups[k], item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("iterate pending reviews for dedup: %w", err)
+	}
+	rows.Close()
+
+	removed := 0
+	for _, k := range order {
+		grp := groups[k]
+		if len(grp) <= 1 {
+			continue
+		}
+		sort.SliceStable(grp, func(i, j int) bool {
+			return reviewPriorityHigher(grp[i], grp[j])
+		})
+		winner := grp[0]
+		changed := false
+		for _, loser := range grp[1:] {
+			if mergeReviewFields(&winner, loser) {
+				changed = true
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM review_queue WHERE id = ?`, loser.ID); err != nil {
+				return removed, fmt.Errorf("delete duplicate review item %d: %w", loser.ID, err)
+			}
+			removed++
+		}
+		if changed {
+			if _, err := tx.ExecContext(
+				ctx,
+				`UPDATE review_queue SET
+					manual_number = ?, manual_type = ?, manual_title = ?, scraped_json = ?,
+					preview_target_dir = ?, preview_files_json = ?, deleted_files_json = ?,
+					files_json = ?, created_at = ?
+				WHERE id = ?`,
+				winner.ManualNumber, winner.ManualType, winner.ManualTitle, winner.ScrapedJSON,
+				winner.PreviewTargetDir, winner.PreviewFilesJSON, winner.DeletedFilesJSON,
+				winner.FilesJSON, winner.CreatedAt, winner.ID,
+			); err != nil {
+				return removed, fmt.Errorf("update surviving review item %d: %w", winner.ID, err)
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return removed, fmt.Errorf("commit deduplicate review tx: %w", err)
+	}
+	return removed, nil
+}
+
+func listConflictingReviewRowsTx(ctx context.Context, tx *sql.Tx, backend, normID string) ([]ReviewItem, error) {
+	rows, err := tx.QueryContext(
+		ctx,
+		`SELECT`+reviewSelectCols+` FROM review_queue WHERE `+nonTerminalReviewStatusesSQL+` AND LOWER(source_key) LIKE ? ESCAPE '\' ORDER BY updated_at DESC, id DESC`,
+		escapeLike(strings.ToLower(backend))+":%",
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []ReviewItem
+	for rows.Next() {
+		row, err := scanReviewRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		rowBackend, _, rowKeyID := parseReviewSourceKey(row.SourceKey)
+		rowNormID := normalizeDBSourceID(rowBackend, row.SourceID, rowKeyID)
+		if rowBackend == backend && rowNormID == normID {
+			out = append(out, row)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func mergeReviewFields(dst *ReviewItem, src ReviewItem) bool {
+	changed := false
+	if strings.TrimSpace(dst.ManualNumber) == "" && strings.TrimSpace(src.ManualNumber) != "" {
+		dst.ManualNumber = src.ManualNumber
+		changed = true
+	}
+	if strings.TrimSpace(dst.ManualType) == "" && strings.TrimSpace(src.ManualType) != "" {
+		dst.ManualType = src.ManualType
+		changed = true
+	}
+	if strings.TrimSpace(dst.ManualTitle) == "" && strings.TrimSpace(src.ManualTitle) != "" {
+		dst.ManualTitle = src.ManualTitle
+		changed = true
+	}
+	if (strings.TrimSpace(dst.ScrapedJSON) == "" || strings.TrimSpace(dst.ScrapedJSON) == "{}") &&
+		strings.TrimSpace(src.ScrapedJSON) != "" && strings.TrimSpace(src.ScrapedJSON) != "{}" {
+		dst.ScrapedJSON = src.ScrapedJSON
+		changed = true
+	}
+	if strings.TrimSpace(dst.PreviewTargetDir) == "" && strings.TrimSpace(src.PreviewTargetDir) != "" {
+		dst.PreviewTargetDir = src.PreviewTargetDir
+		changed = true
+		if (strings.TrimSpace(dst.PreviewFilesJSON) == "" || strings.TrimSpace(dst.PreviewFilesJSON) == "[]") &&
+			strings.TrimSpace(src.PreviewFilesJSON) != "" && strings.TrimSpace(src.PreviewFilesJSON) != "[]" {
+			dst.PreviewFilesJSON = src.PreviewFilesJSON
+		}
+		if (strings.TrimSpace(dst.DeletedFilesJSON) == "" || strings.TrimSpace(dst.DeletedFilesJSON) == "[]") &&
+			strings.TrimSpace(src.DeletedFilesJSON) != "" && strings.TrimSpace(src.DeletedFilesJSON) != "[]" {
+			dst.DeletedFilesJSON = src.DeletedFilesJSON
+		}
+	}
+	if (strings.TrimSpace(dst.FilesJSON) == "" || strings.TrimSpace(dst.FilesJSON) == "[]") &&
+		strings.TrimSpace(src.FilesJSON) != "" && strings.TrimSpace(src.FilesJSON) != "[]" {
+		dst.FilesJSON = src.FilesJSON
+		changed = true
+	}
+	if src.CreatedAt > 0 && (dst.CreatedAt == 0 || src.CreatedAt < dst.CreatedAt) {
+		dst.CreatedAt = src.CreatedAt
+		changed = true
+	}
+	return changed
+}
+
+func parseReviewSourceKey(sourceKey string) (backend, route, id string) {
+	parts := strings.SplitN(strings.TrimSpace(sourceKey), ":", 3)
+	if len(parts) < 3 {
+		return "", "", ""
+	}
+	return strings.ToLower(strings.TrimSpace(parts[0])), strings.ToLower(strings.TrimSpace(parts[1])), parts[2]
+}
+
+func normalizeDBSourceID(backend, sourceID, fallbackKeyID string) string {
+	id := strings.TrimSpace(sourceID)
+	if id == "" {
+		id = strings.TrimSpace(fallbackKeyID)
+	}
+	if id == "" {
+		return ""
+	}
+	if !strings.EqualFold(strings.TrimSpace(backend), config.BackendCD2) {
+		return id
+	}
+	s := strings.ReplaceAll(id, `\`, "/")
+	if !strings.HasPrefix(s, "/") {
+		s = "/" + s
+	}
+	cleaned := path.Clean(s)
+	if cleaned == "." {
+		return "/"
+	}
+	return cleaned
+}
+
+func normalizeDBRouteHint(routeHint, keyRoute string) string {
+	r := strings.ToLower(strings.TrimSpace(routeHint))
+	if r == "" {
+		r = strings.ToLower(strings.TrimSpace(keyRoute))
+	}
+	switch r {
+	case "jav", "cn":
+		return r
+	default:
+		return "mixed"
+	}
+}
+
+func reviewRouteRank(item ReviewItem) int {
+	_, keyRoute, _ := parseReviewSourceKey(item.SourceKey)
+	switch normalizeDBRouteHint(item.RouteHint, keyRoute) {
+	case "jav", "cn":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func reviewEditedRank(item ReviewItem) int {
+	if strings.EqualFold(strings.TrimSpace(item.Status), "edited") {
+		return 2
+	}
+	if strings.TrimSpace(item.ManualNumber) != "" ||
+		strings.TrimSpace(item.ManualType) != "" ||
+		strings.TrimSpace(item.ManualTitle) != "" {
+		return 1
+	}
+	return 0
+}
+
+func reviewPriorityHigher(a, b ReviewItem) bool {
+	ra, rb := reviewRouteRank(a), reviewRouteRank(b)
+	if ra != rb {
+		return ra > rb
+	}
+	ea, eb := reviewEditedRank(a), reviewEditedRank(b)
+	if ea != eb {
+		return ea > eb
+	}
+	if a.UpdatedAt != b.UpdatedAt {
+		return a.UpdatedAt > b.UpdatedAt
+	}
+	if a.CreatedAt != b.CreatedAt {
+		return a.CreatedAt > b.CreatedAt
+	}
+	return a.ID > b.ID
 }
 
 // GetReviewItem fetches a single review item by ID.

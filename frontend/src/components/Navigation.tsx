@@ -50,9 +50,9 @@ export interface NavSectionDef {
 export const NAV_SECTIONS: readonly NavSectionDef[] = [
   {
     id: 'overview',
-    name: '概览控制台',
+    name: '概览',
     icon: LayoutDashboard,
-    keywords: '仪表盘 总览 趋势 引擎 快捷入口 overview dashboard',
+    keywords: '概览 仪表盘 总览 趋势 引擎 快捷入口 overview dashboard',
   },
   {
     id: 'offline',
@@ -74,15 +74,15 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
   },
   {
     id: 'library',
-    name: '影视媒体库',
+    name: '媒体库',
     icon: Clapperboard,
-    keywords: '影视媒体库 已入库 海报墙 剧照 演员 表格 4K Emby library history',
+    keywords: '媒体库 已入库 海报墙 剧照 演员 表格 4K Emby library history',
   },
   {
     id: 'governance',
-    name: '资产治理',
+    name: '库治理',
     icon: ShieldCheck,
-    keywords: '资产治理 查重 回洗 死链 emby governance',
+    keywords: '库治理 查重 批量重命名 死链 emby governance',
     defaultTab: 'duplicates',
     tabs: [
       {
@@ -92,7 +92,7 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
       },
       {
         id: 'rewash',
-        label: '存量库回洗',
+        label: '批量重命名',
         keywords: '重新清洗 批量重命名 存量 rewash',
       },
       {
@@ -115,9 +115,9 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
   },
   {
     id: 'sandbox',
-    name: '刮削与沙盒',
+    name: '测试沙盒',
     icon: FlaskConical,
-    keywords: '刮削 实验室 metatube 沙盒 规则回放 sandbox lab',
+    keywords: '测试沙盒 刮削 metatube 沙盒 规则回放 sandbox lab',
     defaultTab: 'sandbox',
     tabs: [
       {
@@ -139,9 +139,9 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
   },
   {
     id: 'naming',
-    name: '命名与词表',
+    name: '命名规则',
     icon: Tags,
-    keywords: '命名模板 词表 广告词 技术词 括号词 繁简 来源黑名单 naming words blacklist',
+    keywords: '命名规则 命名模板 词表 广告词 技术词 括号词 繁简 来源黑名单 naming words blacklist',
     defaultTab: 'words',
     tabs: [
       {
@@ -177,9 +177,9 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
   },
   {
     id: 'logs',
-    name: '日志与批次',
+    name: '运行日志',
     icon: Terminal,
-    keywords: '运维 日志 SSE 运行记录 批次 回滚 logs runs rollback',
+    keywords: '运行日志 运维 日志 SSE 运行记录 批次 回滚 logs runs rollback',
     defaultTab: 'logs',
     tabs: [
       {
@@ -228,7 +228,7 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
       {
         id: 'engine',
         label: '风控与调度',
-        keywords: '干跑 调度 退避 限流 黑名单策略 死链定时',
+        keywords: '试运行 调度 退避 限流 黑名单策略 死链定时',
       },
       {
         id: 'media',
@@ -273,27 +273,27 @@ export interface NavGroupDef {
 export const NAV_GROUPS: readonly NavGroupDef[] = [
   {
     id: 'overview',
-    label: '总览',
+    label: '概览',
     sectionIds: ['overview'],
   },
   {
     id: 'ingest',
-    label: '采集入库',
+    label: '整理',
     sectionIds: ['offline', 'inbox', 'review'],
   },
   {
     id: 'assets',
-    label: '媒体资产',
+    label: '媒体',
     sectionIds: ['library', 'governance', 'explorer'],
   },
   {
     id: 'rules',
-    label: '规则引擎',
+    label: '规则',
     sectionIds: ['sandbox', 'naming', 'learning'],
   },
   {
     id: 'system',
-    label: '系统运维',
+    label: '系统',
     sectionIds: ['logs', 'health', 'settings'],
   },
 ];
@@ -303,7 +303,7 @@ const SECTION_GROUP_LABEL: Record<CanonicalNavPage, string> = Object.fromEntries
 ) as Record<CanonicalNavPage, string>;
 
 export function getSectionGroupLabel(page: CanonicalNavPage): string {
-  return SECTION_GROUP_LABEL[page] ?? '总览';
+  return SECTION_GROUP_LABEL[page] ?? '概览';
 }
 
 export interface ResolvedNavRoute {

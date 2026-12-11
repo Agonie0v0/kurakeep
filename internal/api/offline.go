@@ -29,6 +29,7 @@ type offlineListResponse struct {
 	Tasks       []storage.OfflineTask `json:"tasks"`
 	QuotaTotal  int                   `json:"quota_total"`
 	QuotaRemain int                   `json:"quota_remain"`
+	Quota       *storage.OfflineQuota `json:"quota,omitempty"`
 }
 
 type offlineTorrentSummary struct {
@@ -124,11 +125,20 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 
 	client, err := s.engine.NewStorageClient(cfg)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "云盘存储连接失败: "+err.Error())
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error":      "云盘存储连接失败: " + err.Error(),
+			"supported":  false,
+			"configured": true,
+			"backend":    backend,
+			"targets":    targets,
+		})
 		return
 	}
 	if closer, ok := client.(io.Closer); ok {
 		defer closer.Close()
+	}
+	if client.BackendName() != "" {
+		backend = client.BackendName()
 	}
 
 	oc, ok := client.(storage.OfflineClient)
@@ -136,16 +146,34 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, offlineListResponse{
 			Supported:  false,
 			Configured: true,
-			Backend:    client.BackendName(),
+			Backend:    backend,
 			Targets:    targets,
 			Tasks:      []storage.OfflineTask{},
 		})
 		return
 	}
 
-	res, err := oc.ListOfflineTasks(ctx)
+	candidatePaths := make([]string, 0, len(targets))
+	for _, t := range targets {
+		if t.Configured && t.Ref != "" {
+			candidatePaths = append(candidatePaths, t.Ref)
+		}
+	}
+
+	var res storage.OfflineListResult
+	if lister, ok := oc.(storage.OfflinePathLister); ok && backend == config.BackendCD2 {
+		res, err = lister.ListOfflineTasksInPaths(ctx, candidatePaths)
+	} else {
+		res, err = oc.ListOfflineTasks(ctx)
+	}
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error":      err.Error(),
+			"supported":  true,
+			"configured": true,
+			"backend":    backend,
+			"targets":    targets,
+		})
 		return
 	}
 	tasks := res.Tasks
@@ -154,8 +182,19 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 	}
 	if res.Backend != "" {
 		backend = res.Backend
-	} else if client.BackendName() != "" {
-		backend = client.BackendName()
+	}
+
+	quota := res.Quota
+	if quota == nil && (res.QuotaTotal > 0 || res.QuotaRemain > 0) {
+		used := res.QuotaTotal - res.QuotaRemain
+		if used < 0 {
+			used = 0
+		}
+		quota = &storage.OfflineQuota{
+			Total: res.QuotaTotal,
+			Used:  used,
+			Left:  res.QuotaRemain,
+		}
 	}
 
 	writeJSON(w, http.StatusOK, offlineListResponse{
@@ -166,7 +205,25 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 		Tasks:       tasks,
 		QuotaTotal:  res.QuotaTotal,
 		QuotaRemain: res.QuotaRemain,
+		Quota:       quota,
 	})
+}
+
+func isEmptyOrRootOfflineTarget(dir string) bool {
+	s := strings.ReplaceAll(strings.TrimSpace(dir), `\`, "/")
+	if s == "" {
+		return true
+	}
+	return strings.Trim(s, "/") == ""
+}
+
+func firstConfiguredOfflineInbox(cfg config.AppConfig) string {
+	for _, p := range []string{cfg.MixedInbox, cfg.JavInbox, cfg.CnInbox} {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 func (s *Server) handleAddOfflineTasks(w http.ResponseWriter, r *http.Request) {
@@ -182,11 +239,19 @@ func (s *Server) handleAddOfflineTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, oc, closeFn, ok := s.openOfflineClient(w, r)
+	cfg, oc, closeFn, ok := s.openOfflineClient(w, r)
 	if !ok {
 		return
 	}
 	defer closeFn()
+
+	if isEmptyOrRootOfflineTarget(targetDir) {
+		targetDir = firstConfiguredOfflineInbox(cfg)
+		if targetDir == "" {
+			writeError(w, http.StatusBadRequest, "请先在设置中配置至少一个收件箱目录（混合/日区/国产），或手动指定保存目录")
+			return
+		}
+	}
 
 	hashes, err := oc.AddOfflineURLs(r.Context(), urls, targetDir)
 	if err != nil {
@@ -202,11 +267,66 @@ func (s *Server) handleAddOfflineTasks(w http.ResponseWriter, r *http.Request) {
 
 	s.auditOffline(r, fmt.Sprintf("提交离线任务 %d 条 (种子 %d 个) -> %s", len(urls), len(torrents), targetDir))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"submitted": len(urls),
-		"hashes":    hashes,
-		"torrents":  torrents,
+		"ok":         true,
+		"submitted":  len(urls),
+		"target_dir": targetDir,
+		"hashes":     hashes,
+		"torrents":   torrents,
 	})
+}
+
+func (s *Server) handleRetryOfflineTask(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		InfoHash       string `json:"info_hash"`
+		URL            string `json:"url"`
+		SavePath       string `json:"save_path"`
+		CloudName      string `json:"cloud_name"`
+		CloudAccountID string `json:"cloud_account_id"`
+		ParentID       string `json:"parent_id"`
+		DirID          string `json:"dir_id"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "重试请求 JSON 格式错误")
+		return
+	}
+	infoHash := strings.TrimSpace(req.InfoHash)
+	rawURL := strings.TrimSpace(req.URL)
+	if infoHash == "" && rawURL == "" {
+		writeError(w, http.StatusBadRequest, "请提供任务的 info_hash 或下载链接 url")
+		return
+	}
+
+	cfg, oc, closeFn, ok := s.openOfflineClient(w, r)
+	if !ok {
+		return
+	}
+	defer closeFn()
+
+	retryClient, ok := oc.(storage.OfflineRetryClient)
+	if !ok {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("当前存储后端 (%s) 暂不支持重试离线任务，请删除后重新提交", normalizedBackend(cfg)))
+		return
+	}
+
+	parentID := strings.TrimSpace(req.ParentID)
+	if parentID == "" {
+		parentID = strings.TrimSpace(req.DirID)
+	}
+	params := storage.OfflineRetryParams{
+		CloudName:      strings.TrimSpace(req.CloudName),
+		CloudAccountID: strings.TrimSpace(req.CloudAccountID),
+		InfoHash:       infoHash,
+		URL:            rawURL,
+		ParentID:       parentID,
+		SavePath:       strings.TrimSpace(req.SavePath),
+	}
+	if err := retryClient.RestartOfflineTask(r.Context(), params); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	s.auditOffline(r, fmt.Sprintf("重试离线任务: hash=%s path=%s", infoHash, params.SavePath))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleDeleteOfflineTasks(w http.ResponseWriter, r *http.Request) {

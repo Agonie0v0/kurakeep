@@ -5,6 +5,7 @@ import { useToast } from '../components/Toast';
 import { UpdateSettings } from '../components/UpdateSettings';
 import { Badge, Button, PageHeader, Panel, Skeleton } from '../components/ui';
 import { api } from '../lib/api';
+import { formatDisplayVersion } from '../lib/format';
 import type { AppearanceController } from '../lib/theme';
 import '../styles/settings-anchor.css';
 import type {
@@ -498,7 +499,7 @@ export function SettingsPage({
         serializeSnapshot(baselineConfig, EMPTY_SECRETS, baselinePercents),
   );
 
-  const instanceVersion = versionInfo?.current?.version || 'v1.0.1';
+  const instanceVersion = formatDisplayVersion(versionInfo?.current?.version);
   const shortCommit = versionInfo?.current?.short_commit;
   const instanceLabel = versionInfo?.in_docker ? 'Docker 容器' : '本地服务';
 
@@ -678,7 +679,7 @@ export function SettingsPage({
               {config ? (
                 <div className="row-act">
                   <Badge variant={config.engine.dry_run ? 'warn' : 'ok'}>
-                    {config.engine.dry_run ? '默认干跑' : '正式整理'}
+                    {config.engine.dry_run ? '默认试运行' : '正式整理'}
                   </Badge>
                   <Badge
                     variant={config.engine.scheduler_enabled ? 'ok' : 'neutral'}
@@ -860,7 +861,6 @@ export function SettingsPage({
               <Panel>
                 <Block
                   title="版本与更新"
-                  hint={`${instanceLabel} · ${instanceVersion}${shortCommit ? ` · ${shortCommit}` : ''}`}
                   actions={
                     onNavigate ? (
                       <Button

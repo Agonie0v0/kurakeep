@@ -501,8 +501,8 @@ function WordsLibraryPanel({
     >
       <div className="set-row u-pt-0">
         <div className="u-min-w-0">
-          <div className="t-item">繁→简前置规范化</div>
-          <div className="t-meta">在三词表清洗前先将繁体字转为简体，确保繁体广告词命中现有简体词表</div>
+          <div className="t-item">繁→简规范化</div>
+          <div className="t-meta">清洗前将繁体转为简体</div>
         </div>
         <button
           type="button"
@@ -546,7 +546,7 @@ function WordsLibraryPanel({
           ) : null}
         </div>
         {blockedSources.length === 0 ? (
-          <span className="t-meta">暂无拉黑来源</span>
+          <span className="t-meta">暂无屏蔽来源</span>
         ) : (
           <Cluster gap="2">
             {blockedSources.slice(0, 12).map((src) => (

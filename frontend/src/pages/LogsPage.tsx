@@ -80,10 +80,10 @@ export function LogsPage({
 
   return (
     <div className="stack" data-testid="ops-page">
-      <PageHeader title="日志与批次" meta={headerMeta} />
+      <PageHeader title="运行日志" meta={headerMeta} />
       <SectionTabs<OpsTabId>
         id="ops"
-        label="日志与批次标签"
+        label="运行日志标签"
         active={activeRoute}
         onChange={handleTabChange}
         tabs={[

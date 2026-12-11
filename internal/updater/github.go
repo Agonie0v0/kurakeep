@@ -149,7 +149,10 @@ func CheckGitHub(
 		}
 	}
 
-	res.IsDev = !env.InDocker && (current.Commit == "" || current.Commit == "none") && current.Version == "dev"
+	commit := strings.TrimSpace(current.Commit)
+	noCommit := commit == "" || strings.EqualFold(commit, "none")
+
+	res.IsDev = !env.InDocker && noCommit
 	if res.IsDev {
 		res.UpdateAvailable = false
 		return res
@@ -159,21 +162,15 @@ func CheckGitHub(
 		return res
 	}
 
-	if current.Commit == "" || current.Commit == "none" {
+	if noCommit {
 		if env.InDocker {
 			res.UpdateAvailable = true
 		}
 		return res
 	}
 
-	// Same release tag counts as up-to-date even before falling back to commit SHA comparison.
-	if res.LatestVersion != "" && current.Version != "dev" && current.Version == res.LatestVersion {
-		res.UpdateAvailable = false
-		return res
-	}
-
-	sameCommit := strings.HasPrefix(strings.ToLower(res.LatestCommit), strings.ToLower(current.Commit)) ||
-		strings.HasPrefix(strings.ToLower(current.Commit), strings.ToLower(res.LatestCommit))
+	sameCommit := strings.HasPrefix(strings.ToLower(res.LatestCommit), strings.ToLower(commit)) ||
+		strings.HasPrefix(strings.ToLower(commit), strings.ToLower(res.LatestCommit))
 	res.UpdateAvailable = !sameCommit
 	return res
 }

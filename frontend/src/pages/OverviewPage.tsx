@@ -361,7 +361,7 @@ function EngineControlBar({
             {scheduleText} · 限流 {opsUsed}/{maxOps > 0 ? maxOps : '∞'}
           </span>
           {status?.dry_run ? (
-            <span className="stitch-pill is-warn">默认干跑</span>
+            <span className="stitch-pill is-warn">默认试运行</span>
           ) : null}
         </div>
 
@@ -397,7 +397,7 @@ function EngineControlBar({
                 onClick={onDryRun}
               >
                 <TestTube2 size={13} aria-hidden="true" />
-                干跑预览
+                试运行
               </Button>
               <Button
                 size="sm"
@@ -913,7 +913,7 @@ export function OverviewPage({
   if (!data && !loadFailed) {
     return (
       <div className="stitch-view">
-        <h1 className="sr-only">概览控制台</h1>
+        <h1 className="sr-only">概览</h1>
         <Skeleton size="row-lg" panel />
         <Skeleton size="hero" panel />
         <Skeleton size="xl" panel />
@@ -924,7 +924,7 @@ export function OverviewPage({
   if (!data) {
     return (
       <div className="stitch-view">
-        <h1 className="sr-only">概览控制台</h1>
+        <h1 className="sr-only">概览</h1>
         <div className="stitch-card stitch-card-pad">
           <EmptyState
             compact
@@ -968,7 +968,7 @@ export function OverviewPage({
 
   return (
     <div className="stitch-view">
-      <h1 className="sr-only">概览控制台</h1>
+      <h1 className="sr-only">概览</h1>
 
       <EngineControlBar
         status={status}
@@ -992,7 +992,7 @@ export function OverviewPage({
           <div className="stitch-kpi-top">
             <span>待确认</span>
             {pendingCount > 0 ? (
-              <span className="stitch-pill is-warn">需核验</span>
+              <span className="stitch-pill is-warn">待确认</span>
             ) : (
               <span className="stitch-pill is-ok">已清空</span>
             )}
@@ -1001,8 +1001,8 @@ export function OverviewPage({
             {pendingCount}
           </div>
           <div className="stitch-kpi-foot">
-            <span>{pendingCount > 0 ? `${pendingCount} 项待核验` : '暂无低置信样本'}</span>
-            <span>{learnCount > 0 ? `建议 ${learnCount}` : '去审核 →'}</span>
+            <span>{pendingCount > 0 ? `${pendingCount} 项待确认` : '暂无低置信样本'}</span>
+            <span>{learnCount > 0 ? `建议 ${learnCount}` : '去处理 →'}</span>
           </div>
         </button>
 
@@ -1086,7 +1086,6 @@ export function OverviewPage({
             <div className="stitch-card-head">
               <div className="u-flex u-items-center u-gap-2">
                 <h2 className="stitch-card-title">最近入库</h2>
-                <span className="stitch-pill mono tnum">{recentPosters.length}</span>
               </div>
               <button
                 type="button"
@@ -1293,7 +1292,7 @@ export function OverviewPage({
         confirmLabel="立即整理"
         busyLabel="正在启动…"
         busy={triggerBusy === 'live'}
-        description={`确定立即执行一次正式整理吗？引擎将扫描 ${backendLabel} 收件箱并执行刮削、重命名与归档操作。`}
+        description={`确定立即执行一次正式整理吗？引擎将扫描 ${backendLabel} 收件箱并执行刮削、重命名与入库操作。`}
         onCancel={() => {
           if (triggerBusy !== 'live') setConfirmLiveOpen(false);
         }}

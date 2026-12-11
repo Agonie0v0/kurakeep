@@ -63,7 +63,7 @@ export function EmbyTab({ onNavigate, onCountChange }: EmbyTabProps) {
       });
       toast.success(
         opts.refresh ? '已触发定点刷新并复核' : 'Emby 可见性复核完成',
-        `核验 ${res.checked} 条：已同步 ${res.synced} · 未匹配 ${res.missing}`,
+        `检查 ${res.checked} 条：已同步 ${res.synced} · 未匹配 ${res.missing}`,
       );
       await loadStatus();
     } catch (err) {
@@ -172,7 +172,7 @@ export function EmbyTab({ onNavigate, onCountChange }: EmbyTabProps) {
                   <th>入库条目</th>
                   <th>云端目标路径</th>
                   <th>同步状态</th>
-                  <th>最近核验</th>
+                  <th>最近检查</th>
                   <th className="u-right">操作</th>
                 </tr>
               </thead>

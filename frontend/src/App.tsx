@@ -261,9 +261,9 @@ function AppContent() {
         const res = await api.triggerRun(dryRun);
         toast.success(
           dryRun
-            ? `已启动干跑任务 #${res.run_id}`
-            : `已启动正式整理任务 #${res.run_id}`,
-          '可在「实时日志」中观察进度',
+            ? `已启动试运行 #${res.run_id}`
+            : `已启动正式整理 #${res.run_id}`,
+          '可在「运行日志」中观察进度',
         );
         const st = await api.getStatus().catch(() => null);
         if (st) setStatus(st);
@@ -356,7 +356,7 @@ function AppContent() {
       {
         id: 'action:dry-run',
         group: '操作',
-        title: '干跑预览',
+        title: '试运行预览',
         subtitle: '仅模拟，不移动文件',
         run: () => void handleTriggerRun(true),
       },

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"net/http"
@@ -580,5 +581,643 @@ func TestExtractMagnetInfoHash(t *testing.T) {
 	}
 	if got := ExtractMagnetInfoHash("https://example.com/a.mp4"); got != "" {
 		t.Fatalf("non-magnet ExtractMagnetInfoHash = %q, want empty", got)
+	}
+}
+
+type mockCD2FullServer struct {
+	mu                 sync.Mutex
+	listsByPath        map[string]cd2OfflineFileListResult
+	listErrors         map[string]error
+	listAllPages       map[string][]cd2OfflineFileListAllResult
+	listAllErr         error
+	quotaByCloud       map[string]cd2OfflineQuotaInfo
+	quotaErr           error
+	restartReqs        []cd2RestartOfflineFileRequest
+	restartResp        *cd2RestartOfflineResult
+	restartErr         error
+	cloudAPIs          []cd2CloudAPI
+	cloudAPIsErr       error
+	subFiles           map[string][]cd2File
+	lastListSubReq     listSubFileRequest
+	findFiles          map[string]cd2File
+	findErr            error
+	searchResults      []cd2File
+	lastSearchReq      searchRequest
+	movedReqs          []moveFileRequest
+	copiedReqs         []copyFileRequest
+	permDeletedReqs    []multiFileRequest
+	detailProps        *cd2FileDetailProperties
+	lastDetailReq      cd2FileRequest
+	spaceInfo          *cd2SpaceInfo
+	sharedLinkReqs     []cd2AddSharedLinkRequest
+	syncStats          *cd2FileSystemChangeStatistics
+	uploadedChunks     map[uint64][]byte
+	closedHandles      []closeFileRequest
+	nextHandle         uint64
+}
+
+func startMockCD2FullServer(t *testing.T, m *mockCD2FullServer) string {
+	t.Helper()
+	if m.uploadedChunks == nil {
+		m.uploadedChunks = make(map[uint64][]byte)
+	}
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	gs := grpc.NewServer(grpc.ForceServerCodec(wireCodec{}))
+	gs.RegisterService(&grpc.ServiceDesc{
+		ServiceName: "clouddrive.CloudDriveFileSrv",
+		HandlerType: (*any)(nil),
+		Methods: []grpc.MethodDesc{
+			{
+				MethodName: "ListOfflineFilesByPath",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req cd2OfflineFileRequest
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					if err, ok := m.listErrors[req.Path]; ok && err != nil {
+						return nil, err
+					}
+					res := m.listsByPath[req.Path]
+					return &res, nil
+				},
+			},
+			{
+				MethodName: "ListAllOfflineFiles",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req cd2OfflineFileListAllRequest
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					if m.listAllErr != nil {
+						return nil, m.listAllErr
+					}
+					pages, ok := m.listAllPages[req.CloudName+"|"+req.CloudAccountID]
+					if !ok {
+						pages, ok = m.listAllPages[req.Path]
+					}
+					if !ok {
+						return nil, status.Error(codes.Unimplemented, "offline not supported")
+					}
+					idx := int(req.Page) - 1
+					if idx < 0 || idx >= len(pages) {
+						return &cd2OfflineFileListAllResult{PageNo: req.Page, PageCount: uint32(len(pages))}, nil
+					}
+					out := pages[idx]
+					return &out, nil
+				},
+			},
+			{
+				MethodName: "GetOfflineQuotaInfo",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req cd2OfflineQuotaRequest
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					if m.quotaErr != nil {
+						return nil, m.quotaErr
+					}
+					if q, ok := m.quotaByCloud[req.CloudName+"|"+req.CloudAccountID]; ok {
+						return &q, nil
+					}
+					return nil, status.Error(codes.Unimplemented, "quota not supported")
+				},
+			},
+			{
+				MethodName: "RestartOfflineTask",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req cd2RestartOfflineFileRequest
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					m.restartReqs = append(m.restartReqs, req)
+					if m.restartErr != nil {
+						return nil, m.restartErr
+					}
+					if m.restartResp != nil {
+						r := *m.restartResp
+						return &r, nil
+					}
+					return &cd2Empty{}, nil
+				},
+			},
+			{
+				MethodName: "GetAllCloudApis",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req cd2Empty
+					_ = dec(&req)
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					if m.cloudAPIsErr != nil {
+						return nil, m.cloudAPIsErr
+					}
+					return &cd2CloudAPIList{APIs: m.cloudAPIs}, nil
+				},
+			},
+			{
+				MethodName: "FindFileByPath",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req findFileByPathRequest
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					if m.findErr != nil {
+						return nil, m.findErr
+					}
+					if f, ok := m.findFiles[req.Path]; ok {
+						return &f, nil
+					}
+					return nil, status.Error(codes.NotFound, "not found")
+				},
+			},
+			{
+				MethodName: "MoveFile",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req moveFileRequest
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					m.movedReqs = append(m.movedReqs, req)
+					return &fileOperationResult{Success: true}, nil
+				},
+			},
+			{
+				MethodName: "CopyFile",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req copyFileRequest
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					m.copiedReqs = append(m.copiedReqs, req)
+					return &fileOperationResult{Success: true}, nil
+				},
+			},
+			{
+				MethodName: "DeleteFilesPermanently",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req multiFileRequest
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					m.permDeletedReqs = append(m.permDeletedReqs, req)
+					return &fileOperationResult{Success: true}, nil
+				},
+			},
+			{
+				MethodName: "GetFileDetailProperties",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req cd2FileRequest
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					m.lastDetailReq = req
+					if m.detailProps != nil {
+						dp := *m.detailProps
+						return &dp, nil
+					}
+					return &cd2FileDetailProperties{}, nil
+				},
+			},
+			{
+				MethodName: "GetSpaceInfo",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req cd2FileRequest
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					if m.spaceInfo != nil {
+						sp := *m.spaceInfo
+						return &sp, nil
+					}
+					return &cd2SpaceInfo{}, nil
+				},
+			},
+			{
+				MethodName: "AddSharedLink",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req cd2AddSharedLinkRequest
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					m.sharedLinkReqs = append(m.sharedLinkReqs, req)
+					return &cd2Empty{}, nil
+				},
+			},
+			{
+				MethodName: "SyncFileChangesFromCloud",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req cd2FileRequest
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					if m.syncStats != nil {
+						st := *m.syncStats
+						return &st, nil
+					}
+					return &cd2FileSystemChangeStatistics{}, nil
+				},
+			},
+			{
+				MethodName: "CreateFile",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req createFileRequest
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					m.nextHandle++
+					h := m.nextHandle
+					m.uploadedChunks[h] = nil
+					return &createFileResult{FileHandle: h}, nil
+				},
+			},
+			{
+				MethodName: "WriteToFile",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req writeFileRequest
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					m.uploadedChunks[req.FileHandle] = append(m.uploadedChunks[req.FileHandle], req.Buffer...)
+					if req.CloseFile {
+						m.closedHandles = append(m.closedHandles, closeFileRequest{FileHandle: req.FileHandle, UploadImmediately: req.UploadImmediately})
+					}
+					return &writeFileResult{BytesWritten: uint64(len(req.Buffer))}, nil
+				},
+			},
+			{
+				MethodName: "CloseFile",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req closeFileRequest
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					m.closedHandles = append(m.closedHandles, req)
+					return &fileOperationResult{Success: true}, nil
+				},
+			},
+		},
+		Streams: []grpc.StreamDesc{
+			{
+				StreamName:    "GetSubFiles",
+				ServerStreams: true,
+				Handler: func(_ any, stream grpc.ServerStream) error {
+					var req listSubFileRequest
+					if err := stream.RecvMsg(&req); err != nil {
+						return err
+					}
+					m.mu.Lock()
+					m.lastListSubReq = req
+					files := append([]cd2File(nil), m.subFiles[req.Path]...)
+					m.mu.Unlock()
+					return stream.SendMsg(&subFilesReply{SubFiles: files})
+				},
+			},
+			{
+				StreamName:    "GetSearchResults",
+				ServerStreams: true,
+				Handler: func(_ any, stream grpc.ServerStream) error {
+					var req searchRequest
+					if err := stream.RecvMsg(&req); err != nil {
+						return err
+					}
+					m.mu.Lock()
+					m.lastSearchReq = req
+					files := append([]cd2File(nil), m.searchResults...)
+					m.mu.Unlock()
+					return stream.SendMsg(&subFilesReply{SubFiles: files})
+				},
+			},
+		},
+	}, m)
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(gs.GracefulStop)
+	return lis.Addr().String()
+}
+
+func TestCD2OfflineBaseFsApiAndFallbackToListAll(t *testing.T) {
+	srv := &mockCD2FullServer{
+		cloudAPIs: []cd2CloudAPI{
+			{Name: "local", UserName: "loc1", Path: "/local"},
+			{Name: "115", UserName: "u115", Path: "/115"},
+		},
+		listErrors: map[string]error{
+			"/":          status.Error(codes.Unimplemented, "get_offline_files is not supported for BaseFsApi"),
+			"/local":     status.Error(codes.Unimplemented, "local drive does not support offline"),
+			"/115/inbox": status.Error(codes.NotFound, "not found"),
+		},
+		listsByPath: map[string]cd2OfflineFileListResult{
+			"/115": {OfflineFiles: nil}, // empty -> triggers ListAllOfflineFiles fallback
+		},
+		findFiles: map[string]cd2File{
+			"/115/inbox": {
+				Name:         "inbox",
+				FullPathName: "/115/inbox",
+				IsDirectory:  true,
+				CloudAPI:     &cd2CloudAPI{Name: "115", UserName: "u115", Path: "/115"},
+			},
+		},
+		listAllPages: map[string][]cd2OfflineFileListAllResult{
+			"115|u115": {
+				{
+					PageNo:    1,
+					PageCount: 2,
+					OfflineFiles: []cd2OfflineFile{
+						{Name: "a.mp4", Size: 100, URL: "magnet:?xt=urn:btih:h1", Status: 1, InfoHash: "h1", ParentID: "dir-115", PercentDone: 50},
+					},
+				},
+				{
+					PageNo:    2,
+					PageCount: 2,
+					OfflineFiles: []cd2OfflineFile{
+						{Name: "b.mp4", Size: 200, URL: "magnet:?xt=urn:btih:h2", Status: 3, InfoHash: "h2", ParentID: "dir-115", PercentDone: 10},
+					},
+				},
+			},
+		},
+		quotaByCloud: map[string]cd2OfflineQuotaInfo{
+			"115|u115": {Total: 100, Used: 25, Left: 75},
+		},
+	}
+	addr := startMockCD2FullServer(t, srv)
+	client, err := NewCd2Client(addr, "tok")
+	if err != nil {
+		t.Fatalf("NewCd2Client error = %v", err)
+	}
+	defer client.Close()
+
+	res, err := client.ListOfflineTasksInPaths(context.Background(), []string{"/115/inbox"})
+	if err != nil {
+		t.Fatalf("ListOfflineTasksInPaths error = %v", err)
+	}
+	if len(res.Tasks) != 2 {
+		t.Fatalf("len(Tasks) = %d, want 2: %+v", len(res.Tasks), res.Tasks)
+	}
+	if res.Tasks[0].CloudName != "115" || res.Tasks[0].CloudAccountID != "u115" || res.Tasks[0].ParentID != "dir-115" || res.Tasks[0].SavePath != "/115" {
+		t.Fatalf("unexpected task metadata: %+v", res.Tasks[0])
+	}
+	if res.QuotaTotal != 100 || res.QuotaRemain != 75 || res.Quota == nil || res.Quota.Used != 25 {
+		t.Fatalf("unexpected quota (must not double-count): total=%d remain=%d quota=%+v", res.QuotaTotal, res.QuotaRemain, res.Quota)
+	}
+}
+
+func TestCD2OfflineGlobalFatalAndAllFailedErrors(t *testing.T) {
+	srv := &mockCD2FullServer{
+		listErrors: map[string]error{
+			"/": status.Error(codes.Unauthenticated, "invalid token"),
+		},
+	}
+	addr := startMockCD2FullServer(t, srv)
+	client, err := NewCd2Client(addr, "bad")
+	if err != nil {
+		t.Fatalf("NewCd2Client error = %v", err)
+	}
+	defer client.Close()
+
+	var stopErr *StopRunError
+	if _, err := client.ListOfflineTasksInPaths(context.Background(), []string{"/115/inbox"}); !errors.As(err, &stopErr) {
+		t.Fatalf("expected StopRunError on Unauthenticated, got %v", err)
+	}
+
+	// All paths failing with non-fatal errors returns aggregated Chinese error.
+	srv.mu.Lock()
+	srv.listErrors = map[string]error{
+		"/":    status.Error(codes.Unimplemented, "BaseFsApi unsupported"),
+		"/115": status.Error(codes.NotFound, "path not found"),
+	}
+	srv.cloudAPIs = []cd2CloudAPI{{Name: "115", UserName: "u1", Path: "/115"}}
+	srv.listAllErr = status.Error(codes.Unimplemented, "not implemented")
+	srv.mu.Unlock()
+
+	_, err = client.ListOfflineTasksInPaths(context.Background(), nil)
+	if !errors.As(err, &stopErr) || !strings.Contains(err.Error(), "/115") {
+		t.Fatalf("expected aggregated Chinese error mentioning /115, got %v", err)
+	}
+}
+
+func TestCD2OfflineRestartTaskAndAddValidation(t *testing.T) {
+	srv := &mockCD2FullServer{
+		cloudAPIs: []cd2CloudAPI{{Name: "115", UserName: "u1", Path: "/115"}},
+		findFiles: map[string]cd2File{
+			"/115/inbox": {
+				Name:         "inbox",
+				FullPathName: "/115/inbox",
+				CloudAPI:     &cd2CloudAPI{Name: "115", UserName: "u1", Path: "/115"},
+			},
+		},
+	}
+	addr := startMockCD2FullServer(t, srv)
+	client, err := NewCd2Client(addr, "tok")
+	if err != nil {
+		t.Fatalf("NewCd2Client error = %v", err)
+	}
+	defer client.Close()
+
+	ctx := context.Background()
+
+	// Root "/" and "" must be rejected before RPC.
+	for _, dir := range []string{"", "/", "//"} {
+		if _, err := client.AddOfflineURLs(ctx, []string{"magnet:?xt=urn:btih:abc"}, dir); err == nil || !strings.Contains(err.Error(), "根目录") {
+			t.Fatalf("AddOfflineURLs(%q) expected root dir error, got %v", dir, err)
+		}
+	}
+
+	// RestartOfflineTask auto-resolves cloudName/cloudAccountId from SavePath.
+	err = client.RestartOfflineTask(ctx, OfflineRetryParams{
+		InfoHash: "h-dead",
+		URL:      "magnet:?xt=urn:btih:h-dead",
+		ParentID: "p123",
+		SavePath: "/115/inbox",
+	})
+	if err != nil {
+		t.Fatalf("RestartOfflineTask error = %v", err)
+	}
+	srv.mu.Lock()
+	req := srv.restartReqs[0]
+	srv.mu.Unlock()
+	if req.CloudName != "115" || req.CloudAccountID != "u1" || req.InfoHash != "h-dead" || req.ParentID != "p123" || req.Path != "/115/inbox" {
+		t.Fatalf("unexpected RestartOfflineFileRequest: %+v", req)
+	}
+
+	// FileOperationResult{Success:false} fails cleanly.
+	srv.mu.Lock()
+	srv.restartResp = &cd2RestartOfflineResult{HasSuccess: true, Success: false, ErrorMessage: "task expired"}
+	srv.mu.Unlock()
+	if err := client.RestartOfflineTask(ctx, OfflineRetryParams{InfoHash: "h-dead"}); err == nil || !strings.Contains(err.Error(), "task expired") {
+		t.Fatalf("expected error from FileOperationResult failure, got %v", err)
+	}
+}
+
+func TestCD2ExplorerProtowireAndOps(t *testing.T) {
+	// 1. Protowire round-trip for extended cd2File + new messages.
+	inFile := cd2File{
+		ID:                               "id-1",
+		Name:                             "movie.mp4",
+		FullPathName:                     "/115/inbox/movie.mp4",
+		Size:                             4096,
+		CreateTime:                       &cd2Timestamp{Seconds: 1700000001},
+		WriteTime:                        &cd2Timestamp{Seconds: 1700000002},
+		AccessTime:                       &cd2Timestamp{Seconds: 1700000003},
+		CloudAPI:                         &cd2CloudAPI{Name: "115", UserName: "u1", Path: "/115", ReadOnly: false},
+		IsDirectory:                      false,
+		IsRoot:                           false,
+		IsCloudRoot:                      false,
+		CanSearch:                        true,
+		HasDetailProperties:              true,
+		DetailProperties:                 &cd2FileDetailProperties{TotalFileCount: 1, TotalFolderCount: 0, TotalSize: 4096, IsFaved: true, IsShared: true, OriginalPath: "/orig"},
+		CanOfflineDownload:               true,
+		CanAddShareLink:                  true,
+		CanDeletePermanently:             true,
+		FileHashes:                       map[uint32]string{1: "md5abc", 2: "sha1def", 3: "pik789"},
+		CanSyncFileChangesFromCloud:      true,
+		SupportOfflineDownloadManagement: true,
+		ReadOnly:                         false,
+	}
+	var outFile cd2File
+	if err := outFile.unmarshalWire(inFile.marshalWire()); err != nil {
+		t.Fatalf("cd2File round-trip error = %v", err)
+	}
+	if outFile.CreateTime.Seconds != 1700000001 ||
+		outFile.AccessTime.Seconds != 1700000003 ||
+		!outFile.CanDeletePermanently ||
+		!outFile.CanSyncFileChangesFromCloud ||
+		outFile.FileHashes[1] != "md5abc" ||
+		outFile.FileHashes[2] != "sha1def" ||
+		outFile.DetailProperties == nil || !outFile.DetailProperties.IsFaved {
+		t.Fatalf("cd2File round-trip mismatch: %+v", outFile)
+	}
+
+	// 2. Full Cd2Client explorer RPCs against mock gRPC server.
+	srv := &mockCD2FullServer{
+		subFiles: map[string][]cd2File{
+			"/115/inbox": {inFile},
+		},
+		findFiles: map[string]cd2File{
+			"/115/inbox": {
+				Name:                        "inbox",
+				FullPathName:                "/115/inbox",
+				IsDirectory:                 true,
+				CanSearch:                   true,
+				CanOfflineDownload:          true,
+				CanAddShareLink:             true,
+				CanDeletePermanently:        true,
+				CanSyncFileChangesFromCloud: true,
+				HasDetailProperties:         true,
+				CloudAPI:                    &cd2CloudAPI{Name: "115", UserName: "u1", Path: "/115"},
+			},
+			"/115/inbox/movie.mp4": inFile,
+		},
+		searchResults: []cd2File{inFile},
+		detailProps:   &cd2FileDetailProperties{TotalFileCount: 10, TotalFolderCount: 2, TotalSize: 99999, IsFaved: true, OriginalPath: "/115/inbox"},
+		spaceInfo:     &cd2SpaceInfo{TotalSpace: 1000, UsedSpace: 400, FreeSpace: 600},
+		syncStats:     &cd2FileSystemChangeStatistics{CreateCount: 3, DeleteCount: 1, RenameCount: 2},
+	}
+	addr := startMockCD2FullServer(t, srv)
+	client, err := NewCd2Client(addr, "tok")
+	if err != nil {
+		t.Fatalf("NewCd2Client error = %v", err)
+	}
+	defer client.Close()
+	ctx := context.Background()
+
+	list, err := client.ListSubFiles(ctx, "/115/inbox", true)
+	if err != nil || len(list) != 1 || list[0].Hashes["md5"] != "md5abc" {
+		t.Fatalf("ListSubFiles = (%+v, %v)", list, err)
+	}
+	srv.mu.Lock()
+	if !srv.lastListSubReq.ForceRefresh {
+		t.Fatalf("expected ForceRefresh=true in GetSubFiles")
+	}
+	srv.mu.Unlock()
+
+	info, err := client.FindFileInfo(ctx, "/115/inbox/movie.mp4")
+	if err != nil || info.CloudName != "115" || info.Hashes["sha1"] != "sha1def" {
+		t.Fatalf("FindFileInfo = (%+v, %v)", info, err)
+	}
+
+	found, err := client.SearchFiles(ctx, "/115", "movie", true, true)
+	if err != nil || len(found) != 1 {
+		t.Fatalf("SearchFiles = (%+v, %v)", found, err)
+	}
+
+	if err := client.MoveFiles(ctx, []string{"/115/inbox/movie.mp4"}, "/115/dest", CD2ConflictOverwrite, true); err != nil {
+		t.Fatalf("MoveFiles error = %v", err)
+	}
+	srv.mu.Lock()
+	mv := srv.movedReqs[0]
+	srv.mu.Unlock()
+	if !mv.ExplicitConflictPolicy || mv.ConflictPolicy != int32(CD2ConflictOverwrite) || !mv.MoveAcrossClouds {
+		t.Fatalf("unexpected moveFileRequest: %+v", mv)
+	}
+
+	if err := client.CopyFiles(ctx, []string{"/115/inbox/movie.mp4"}, "/115/dest", CD2ConflictSkip); err != nil {
+		t.Fatalf("CopyFiles error = %v", err)
+	}
+	if err := client.DeleteFilesPermanently(ctx, []string{"/115/inbox/movie.mp4"}); err != nil {
+		t.Fatalf("DeleteFilesPermanently error = %v", err)
+	}
+	dp, err := client.GetFileDetailProperties(ctx, "/115/inbox", true)
+	if err != nil || dp.TotalFileCount != 10 {
+		t.Fatalf("GetFileDetailProperties = (%+v, %v)", dp, err)
+	}
+	sp, err := client.GetSpaceInfo(ctx, "/115/inbox")
+	if err != nil || sp.TotalSpace != 1000 || sp.FreeSpace != 600 {
+		t.Fatalf("GetSpaceInfo = (%+v, %v)", sp, err)
+	}
+	if err := client.AddSharedLink(ctx, "https://115.com/s/test", "abcd", "/115/inbox"); err != nil {
+		t.Fatalf("AddSharedLink error = %v", err)
+	}
+	st, err := client.SyncFileChangesFromCloud(ctx, "/115/inbox")
+	if err != nil || st.CreateCount != 3 || st.RenameCount != 2 {
+		t.Fatalf("SyncFileChangesFromCloud = (%+v, %v)", st, err)
+	}
+
+	// UploadStream multi-chunk (> 512KB) + 0-byte upload.
+	bigPayload := bytes.Repeat([]byte("KuraKeep"), (600*1024)/8)
+	upPath, written, err := client.UploadStream(ctx, "/115/inbox", "big.bin", bytes.NewReader(bigPayload), nil)
+	if err != nil || upPath != "/115/inbox/big.bin" || written != int64(len(bigPayload)) {
+		t.Fatalf("UploadStream(big) = (%q, %d, %v)", upPath, written, err)
+	}
+	zeroPath, zeroWritten, err := client.UploadStream(ctx, "/115/inbox", "empty.txt", io.LimitReader(bytes.NewReader(nil), 0), nil)
+	if err != nil || zeroPath != "/115/inbox/empty.txt" || zeroWritten != 0 {
+		t.Fatalf("UploadStream(empty) = (%q, %d, %v)", zeroPath, zeroWritten, err)
+	}
+	srv.mu.Lock()
+	gotBig := srv.uploadedChunks[1]
+	closedCount := len(srv.closedHandles)
+	srv.mu.Unlock()
+	if !bytes.Equal(gotBig, bigPayload) || closedCount != 2 {
+		t.Fatalf("UploadStream mismatch: bytesEqual=%v closedCount=%d", bytes.Equal(gotBig, bigPayload), closedCount)
 	}
 }

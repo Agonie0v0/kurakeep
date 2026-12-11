@@ -219,7 +219,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
       ) : (
         <div className="kk-bar">
           <span className="t-meta mono">
-            {data?.backup_dir ? `备份目录：${data.backup_dir}` : 'SQLite 一致性快照与 JSON 配置迁移'}
+            {data?.backup_dir ? `备份目录：${data.backup_dir}` : '数据库快照与配置迁移'}
           </span>
           <Button variant="primary" loading={creating} onClick={() => void handleCreateBackup()}>
             <HardDriveDownload size={14} aria-hidden="true" />
@@ -241,7 +241,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
         <div className="set-row u-pt-0">
           <div className="u-min-w-0">
             <div className="t-item">启用每日定时一致性备份</div>
-            <div className="t-meta">通过 VACUUM INTO 创建无锁一致快照，并按保留份数自动轮换旧快照</div>
+            <div className="t-meta">通过 VACUUM INTO 创建一致性快照，按保留份数自动轮换</div>
           </div>
           <button
             type="button"

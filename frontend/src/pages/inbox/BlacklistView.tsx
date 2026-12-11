@@ -148,7 +148,7 @@ export function BlacklistView({ embedded = false }: BlacklistViewProps = {}) {
         >
           <Callout tone="info">
             <span>
-              支持域名（如 <code>98tang.cc</code>）、<code>@前缀</code> 或发布组关键词。也可以在「待确认队列」中点击「忽略并拉黑来源」自动提取并加入。
+              支持域名（如 <code>98tang.cc</code>）、<code>@前缀</code> 或发布组关键词，也可在待确认队列点击「忽略并屏蔽来源」。
             </span>
           </Callout>
 

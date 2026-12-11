@@ -113,16 +113,18 @@ export function ScrapeSection({
         </div>
 
         <div className="field-grid">
-          <Field label="服务地址" htmlFor="cfg-mt-url">
-            <TextInput
-              id="cfg-mt-url"
-              type="text"
-              mono
-              value={config.metatube.base_url}
-              onChange={(e) => updateMetaTube({ base_url: e.target.value })}
-              placeholder="http://metatube:8080"
-            />
-          </Field>
+          <div className="field-span-2">
+            <Field label="服务地址" htmlFor="cfg-mt-url">
+              <TextInput
+                id="cfg-mt-url"
+                type="text"
+                mono
+                value={config.metatube.base_url}
+                onChange={(e) => updateMetaTube({ base_url: e.target.value })}
+                placeholder="http://metatube:8080"
+              />
+            </Field>
+          </div>
 
           <Field
             label="API Token"
@@ -218,7 +220,7 @@ export function ScrapeSection({
 
       <Block
         title="数据源优先级"
-        hint="拖拽卡片调整顺序，越靠前越先尝试；也可用方向键移动"
+        hint="拖拽或方向键调整顺序"
         actions={
           <Button
             size="sm"

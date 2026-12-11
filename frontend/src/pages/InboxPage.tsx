@@ -358,7 +358,7 @@ export function InboxPage({
         blockSourceInput.trim() || undefined,
       );
       toast.success(
-        '已忽略并拉黑来源',
+        '已忽略并屏蔽来源',
         res.source ? `已将「${res.source}」加入来源黑名单` : '来源黑名单已更新',
       );
       setBlockTarget(null);
@@ -368,7 +368,7 @@ export function InboxPage({
         syncReviewsAndCount(),
       ]);
     } catch (err) {
-      toast.error('拉黑来源失败', err instanceof Error ? err.message : undefined);
+      toast.error('屏蔽来源失败', err instanceof Error ? err.message : undefined);
     } finally {
       setBlockBusy(false);
       queue.setReviewBusy(blockTarget.id);
@@ -426,7 +426,7 @@ export function InboxPage({
   const sectionTabsEl = (
     <SectionTabs<InboxTabId>
       id="inbox"
-      label="待整理工作区标签"
+      label="整理工作区标签"
       active={resolvedTab}
       onChange={handleTabChange}
       tabs={[
@@ -712,10 +712,10 @@ export function InboxPage({
 
         <ConfirmDialog
           open={confirmState !== null}
-          title={isDismissConfirm ? '确认忽略' : '确认正式入库'}
+          title={isDismissConfirm ? '确认忽略' : '确认入库'}
           tone={isDismissConfirm ? 'warning' : 'primary'}
-          confirmLabel={isDismissConfirm ? '确认忽略' : '确认正式入库'}
-          busyLabel={isDismissConfirm ? '正在忽略…' : '正在执行入库…'}
+          confirmLabel={isDismissConfirm ? '确认忽略' : '确认入库'}
+          busyLabel={isDismissConfirm ? '正在忽略…' : '正在入库…'}
           busy={confirmBusy}
           error={confirmError}
           description={getConfirmDescription(confirmState)}
@@ -730,7 +730,7 @@ export function InboxPage({
 
         {blockTarget ? (
           <Modal
-            title="忽略并拉黑来源"
+            title="忽略并屏蔽来源"
             onClose={() => {
               if (!blockBusy) setBlockTarget(null);
             }}
@@ -744,7 +744,7 @@ export function InboxPage({
                   loading={blockBusy}
                   onClick={() => void handleConfirmBlockSource()}
                 >
-                  确认忽略并拉黑
+                  确认忽略并屏蔽
                 </Button>
               </>
             }
@@ -755,7 +755,7 @@ export function InboxPage({
               </p>
               <label className="kk-field">
                 <span className="t-label">
-                  拉黑来源特征（可选，留空由系统自动提取域名或发布组）
+                  屏蔽特征（可选，留空自动提取域名或发布组）
                 </span>
                 <input
                   type="text"
@@ -777,7 +777,7 @@ export function InboxPage({
   }
 
   // ---------- 收件箱浏览工作台 (activeTab === 'browse') ----------
-  let inspectorTitle = '核验';
+  let inspectorTitle = '详情';
   let inspectorBadge: { variant: BadgeVariant; text: string } | null = null;
   let inspectorBody: ReactNode = (
     <div className="panel-body t-meta u-center-text">
@@ -792,7 +792,7 @@ export function InboxPage({
       norm?.effectiveNumber ||
       entry.guess_number ||
       (entryMediaType(entry) === 'cn' ? '国产清洗' : '待识别');
-    inspectorTitle = `${code} 核验`;
+    inspectorTitle = `${code} 详情`;
     inspectorBadge = browseStatusBadge(entry);
     inspectorBody = entry.review ? (
       <InboxPreviewPanel
@@ -975,7 +975,7 @@ export function InboxPage({
           ref={inspectorRef}
           className={`panel sticky${isWide ? ' is-scroll-pane' : ''}`}
           data-testid="inbox-inspector"
-          aria-label="核验面板"
+          aria-label="详情面板"
         >
           <header className="panel-head">
             <div className="panel-title">
@@ -1023,10 +1023,10 @@ export function InboxPage({
 
       <ConfirmDialog
         open={confirmState !== null}
-        title={isDismissConfirm ? '确认忽略' : '确认正式入库'}
+        title={isDismissConfirm ? '确认忽略' : '确认入库'}
         tone={isDismissConfirm ? 'warning' : 'primary'}
-        confirmLabel={isDismissConfirm ? '确认忽略' : '确认正式入库'}
-        busyLabel={isDismissConfirm ? '正在忽略…' : '正在执行入库…'}
+        confirmLabel={isDismissConfirm ? '确认忽略' : '确认入库'}
+        busyLabel={isDismissConfirm ? '正在忽略…' : '正在入库…'}
         busy={confirmBusy}
         error={confirmError}
         description={getConfirmDescription(confirmState)}
@@ -1041,7 +1041,7 @@ export function InboxPage({
 
       {blockTarget ? (
         <Modal
-          title="忽略并拉黑来源"
+          title="忽略并屏蔽来源"
           onClose={() => {
             if (!blockBusy) setBlockTarget(null);
           }}
@@ -1055,7 +1055,7 @@ export function InboxPage({
                 loading={blockBusy}
                 onClick={() => void handleConfirmBlockSource()}
               >
-                确认忽略并拉黑
+                确认忽略并屏蔽
               </Button>
             </>
           }
@@ -1066,7 +1066,7 @@ export function InboxPage({
             </p>
             <label className="kk-field">
               <span className="t-label">
-                拉黑来源特征（可选，留空由系统自动提取域名或发布组）
+                屏蔽特征（可选，留空自动提取域名或发布组）
               </span>
               <input
                 type="text"

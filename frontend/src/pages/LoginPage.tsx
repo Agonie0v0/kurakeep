@@ -11,6 +11,7 @@ import {
 import { ThemePicker } from '../components/ThemePicker';
 import { Button } from '../components/ui';
 import { api } from '../lib/api';
+import { formatDisplayVersion } from '../lib/format';
 import type { AppearanceController } from '../lib/theme';
 
 export interface LoginPageProps {
@@ -36,7 +37,7 @@ export function LoginPage({
   const [error, setError] = useState('');
 
   const showDefaultHint = Boolean(defaultCredentials || defaultPassword);
-  const badgeVersion = versionText?.trim() || 'v1.0.1';
+  const badgeVersion = formatDisplayVersion(versionText);
 
   const handlePasswordKey = (e: KeyboardEvent<HTMLInputElement>) => {
     setCapsLockOn(Boolean(e.getModifierState?.('CapsLock')));
@@ -127,7 +128,7 @@ export function LoginPage({
                   disabled={submitting}
                   aria-invalid={usernameInvalid}
                   aria-describedby={error ? 'login-error' : undefined}
-                  placeholder="请输入用户名（默认 admin）"
+                  placeholder="请输入用户名"
                   className="login-input login-input-plain"
                 />
               </div>
@@ -164,7 +165,7 @@ export function LoginPage({
                   disabled={submitting}
                   aria-invalid={passwordInvalid}
                   aria-describedby={error ? 'login-error' : undefined}
-                  placeholder="请输入控制台密码"
+                  placeholder="请输入密码"
                   className="login-input"
                 />
                 <button

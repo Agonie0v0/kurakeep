@@ -38,17 +38,38 @@ const (
 // 115 and CloudDrive2 do not provide real-time download speed or peer counts,
 // so speed and peers fields are intentionally excluded.
 type OfflineTask struct {
-	InfoHash   string  `json:"info_hash"`
-	Name       string  `json:"name"`
-	Size       int64   `json:"size"`
-	Status     int     `json:"status"`
-	StatusText string  `json:"status_text"`
-	Percent    float64 `json:"percent"`
-	URL        string  `json:"url"`
-	FileID     string  `json:"file_id"`
-	DirID      string  `json:"dir_id"`
-	AddTime    int64   `json:"add_time"`
-	UpdateTime int64   `json:"update_time"`
+	InfoHash       string  `json:"info_hash"`
+	Name           string  `json:"name"`
+	Size           int64   `json:"size"`
+	Status         int     `json:"status"`
+	StatusText     string  `json:"status_text"`
+	Percent        float64 `json:"percent"`
+	URL            string  `json:"url"`
+	FileID         string  `json:"file_id"`
+	DirID          string  `json:"dir_id"`
+	AddTime        int64   `json:"add_time"`
+	UpdateTime     int64   `json:"update_time"`
+	CloudName      string  `json:"cloud_name,omitempty"`
+	CloudAccountID string  `json:"cloud_account_id,omitempty"`
+	ParentID       string  `json:"parent_id,omitempty"`
+	SavePath       string  `json:"save_path,omitempty"`
+}
+
+// OfflineQuota holds offline download quota counters.
+type OfflineQuota struct {
+	Total int `json:"total"`
+	Used  int `json:"used"`
+	Left  int `json:"left"`
+}
+
+// OfflineRetryParams specifies parameters for retrying a failed offline download task.
+type OfflineRetryParams struct {
+	CloudName      string `json:"cloud_name"`
+	CloudAccountID string `json:"cloud_account_id"`
+	InfoHash       string `json:"info_hash"`
+	URL            string `json:"url"`
+	ParentID       string `json:"parent_id"`
+	SavePath       string `json:"save_path"`
 }
 
 // OfflineListResult holds listed offline download tasks and account quota info.
@@ -56,6 +77,7 @@ type OfflineListResult struct {
 	Tasks       []OfflineTask `json:"tasks"`
 	QuotaTotal  int           `json:"quota_total"`
 	QuotaRemain int           `json:"quota_remain"`
+	Quota       *OfflineQuota `json:"quota,omitempty"`
 	Backend     string        `json:"backend"`
 }
 
@@ -65,6 +87,16 @@ type OfflineClient interface {
 	AddOfflineURLs(ctx context.Context, urls []string, targetDirRef string) (hashes []string, err error)
 	DeleteOfflineTasks(ctx context.Context, hashes []string, deleteFiles bool) error
 	ClearOfflineTasks(ctx context.Context, scope string) error
+}
+
+// OfflinePathLister is an optional extension allowing callers to supply configured candidate paths when listing offline tasks.
+type OfflinePathLister interface {
+	ListOfflineTasksInPaths(ctx context.Context, candidatePaths []string) (OfflineListResult, error)
+}
+
+// OfflineRetryClient is an optional extension for retrying failed offline download tasks.
+type OfflineRetryClient interface {
+	RestartOfflineTask(ctx context.Context, params OfflineRetryParams) error
 }
 
 // NormalizeOfflineScope validates and normalizes an offline clear scope string.

@@ -154,7 +154,7 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
           />
           <Button variant="primary" loading={scanning} onClick={() => void handleScan()}>
             <ScanSearch size={14} aria-hidden="true" />
-            重新扫描（零云端请求）
+            重新扫描
           </Button>
         </div>
       </div>
@@ -169,7 +169,7 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
           <EmptyState
             icon={<Copy size={20} />}
             title={statusFilter === 'pending' ? '当前没有待处置的重复资源' : '暂无重复组记录'}
-            description="点击右上角「重新扫描」，系统将基于本地历史入库指纹（零云端请求）快速比对同番号或同片名重复文件。"
+            description="点击右上角「重新扫描」，基于本地入库指纹快速比对重复文件。"
             actions={
               <Button size="sm" variant="primary" loading={scanning} onClick={() => void handleScan()}>
                 立即扫描

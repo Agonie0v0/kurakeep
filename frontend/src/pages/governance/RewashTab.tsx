@@ -66,11 +66,11 @@ export function RewashTab() {
         .map((it) => it.history_id);
       setSelectedIds(new Set(defaultIds));
       toast.success(
-        '干跑预览完成',
+        '试运行预览完成',
         `扫描 ${res.total} 项，将重命名 ${res.will_rename} 项，冲突跳过 ${res.conflicts} 项`,
       );
     } catch (err) {
-      toast.error('存量回洗预览失败', getErrorMessage(err));
+      toast.error('批量重命名预览失败', getErrorMessage(err));
     } finally {
       setPreviewing(false);
     }
@@ -93,15 +93,15 @@ export function RewashTab() {
       setConfirmOpen(false);
       if (res.errors?.length > 0) {
         toast.warning(
-          `回洗部分完成：重命名 ${res.renamed}，跳过 ${res.skipped}`,
+          `批量重命名部分完成：重命名 ${res.renamed}，跳过 ${res.skipped}`,
           res.errors.slice(0, 2).join('；'),
         );
       } else {
-        toast.success('存量库回洗完成', `成功重命名 ${res.renamed} 项`);
+        toast.success('批量重命名完成', `成功重命名 ${res.renamed} 项`);
       }
       await handlePreview();
     } catch (err) {
-      toast.error('执行存量回洗失败', getErrorMessage(err));
+      toast.error('执行批量重命名失败', getErrorMessage(err));
     } finally {
       setExecuting(false);
     }
@@ -123,7 +123,7 @@ export function RewashTab() {
   return (
     <div className="stack" data-testid="gov-rewash-page">
       <div className="kk-bar">
-        <span className="t-meta">按当前最新词表与别名映射重新清洗已入库目录</span>
+        <span className="t-meta">按最新命名规则与别名重新命名已入库目录</span>
         <Button
           variant="primary"
           disabled={selectedItems.length === 0 || executing}
@@ -134,7 +134,7 @@ export function RewashTab() {
         </Button>
       </div>
 
-      <Panel title="目标媒体库与干跑预览">
+      <Panel title="目标目录与试运行预览">
         <Cluster gap="2">
           <input
             type="text"
@@ -142,7 +142,7 @@ export function RewashTab() {
             value={dirRef}
             onChange={(e) => setDirRef(e.target.value)}
             placeholder="留空默认扫描国产媒体库，或填写目录路径 / ID"
-            aria-label="回洗目标目录"
+            aria-label="目标目录"
           />
           {config?.cn_library ? (
             <Button size="sm" onClick={() => setDirRef(config.cn_library)}>
@@ -166,7 +166,7 @@ export function RewashTab() {
             onClick={() => void handlePreview()}
           >
             <Sparkles size={14} aria-hidden="true" />
-            生成干跑预览
+            试运行预览
           </Button>
         </Cluster>
 
@@ -195,7 +195,7 @@ export function RewashTab() {
                 compact
                 icon={<CheckCircle2 size={20} />}
                 title="目录命名均已符合最新规则"
-                description="没有需要回洗重命名的存量目录。"
+                description="没有需要重命名的目录。"
               />
             ) : (
               <TableWrap>
@@ -280,8 +280,8 @@ export function RewashTab() {
           <EmptyState
             compact
             icon={<Sparkles size={20} />}
-            title="点击「生成干跑预览」开始对比"
-            description="仅做只读模拟计算，自动高亮目标重名冲突并跳过，确认无误后再真正执行云端重命名与 STRM 同步。"
+            title="点击「试运行预览」开始对比"
+            description="仅做只读计算并自动跳过重名冲突，确认后再执行云端重命名与 STRM 同步。"
           />
         )}
       </Panel>
@@ -289,7 +289,7 @@ export function RewashTab() {
       {config ? (
         <DirPickerDialog
           open={pickerOpen}
-          title="选择回洗目录"
+          title="选择目标目录"
           initialRef={dirRef}
           backend={config.backend}
           onClose={() => setPickerOpen(false)}
@@ -299,12 +299,12 @@ export function RewashTab() {
 
       <ConfirmDialog
         open={confirmOpen}
-        title="确认执行存量库回洗"
+        title="确认批量重命名"
         tone="warning"
         confirmLabel={`确认重命名 (${selectedItems.length})`}
-        busyLabel="正在执行回洗…"
+        busyLabel="正在重命名…"
         busy={executing}
-        description={`将对选中的 ${selectedItems.length} 个存量目录执行云端重命名（走限速器），并同步更新历史记录与本地 STRM 目录。冲突条目已自动排除。`}
+        description={`将对选中的 ${selectedItems.length} 个目录执行云端重命名（走限速器），并同步更新历史记录与本地 STRM 目录。冲突条目已自动排除。`}
         onCancel={() => {
           if (!executing) setConfirmOpen(false);
         }}

@@ -1,0 +1,318 @@
+/* ==================== explorer-actions.css ====================
+   云盘浏览增强区样式：容量条、搜索提示条、上下文批量栏、单行「更多」浮层、冲突策略与属性弹窗。
+   严格遵循 DESIGN.md：
+   - 所有容器与浮层采用实心不透明背景，禁止 backdrop-filter；
+   - 禁止嵌套卡片、禁止装饰性 border-left 彩条、禁止渐变字；
+   - 字号 >= 0.75rem (12px)，全部颜色使用 tokens.css / themes.css 语义令牌，兼容 5 套主题。 */
+
+.explorer-toolbar-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.explorer-search-form {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  max-width: 100%;
+}
+
+.explorer-search-input {
+  width: 13.5rem;
+  max-width: 100%;
+}
+
+/* ---- 容量进度条（内嵌在目录面板头部下方，无嵌套卡片） ---- */
+.explorer-space-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  padding: 0.5625rem 1.25rem;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 0.75rem;
+  color: var(--ink-2);
+}
+
+.explorer-space-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.explorer-space-track {
+  flex: 1 1 9rem;
+  max-width: 16rem;
+  min-width: 6rem;
+}
+
+.explorer-space-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- 搜索结果提示条 / 上传状态条 ---- */
+.explorer-search-banner,
+.explorer-upload-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  padding: 0.5625rem 1.25rem;
+  font-size: 0.8125rem;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.explorer-search-banner {
+  background: var(--accent-soft);
+  border-bottom-color: var(--accent-line);
+  color: var(--ink);
+}
+
+.explorer-upload-banner {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.explorer-banner-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+/* ---- 批量操作上下文栏（勾选 >= 1 项时显示） ---- */
+.explorer-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2) var(--sp-3);
+  flex-wrap: wrap;
+  padding: 0.625rem 1.25rem;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+  font-size: 0.8125rem;
+}
+
+.explorer-batch-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.explorer-batch-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+/* ---- 单行「更多 ▾」Portal 菜单（实底、无模糊、防父容器裁切） ---- */
+.explorer-menu-popover {
+  position: fixed;
+  z-index: 220;
+  min-width: 11.75rem;
+  max-width: calc(100vw - 1.5rem);
+  padding: 0.3125rem;
+  border-radius: var(--r-ctl);
+  background: var(--content-bg);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 4px 8px rgba(15, 23, 42, 0.14);
+  display: grid;
+  gap: 0.125rem;
+}
+
+.explorer-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 2rem;
+  padding: 0.375rem 0.625rem;
+  border-radius: 0.4375rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--ink);
+  text-align: left;
+  transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+
+.explorer-menu-item:hover:not(:disabled),
+.explorer-menu-item:focus-visible {
+  background: var(--surface-2);
+}
+
+.explorer-menu-item.is-danger {
+  color: var(--danger);
+}
+
+.explorer-menu-item.is-danger:hover:not(:disabled),
+.explorer-menu-item.is-danger:focus-visible {
+  background: var(--danger-soft);
+}
+
+.explorer-menu-divider {
+  height: 1px;
+  margin: 0.25rem 0.375rem;
+  background: var(--line-soft);
+}
+
+/* ---- 移动/复制弹窗：目标目录行 & 冲突处理策略单选 ---- */
+.explorer-target-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--r-ctl);
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+}
+
+.explorer-target-path {
+  min-width: 0;
+  flex: 1 1 12rem;
+  font-size: 0.8125rem;
+  color: var(--ink);
+  word-break: break-all;
+}
+
+.explorer-policy-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.explorer-policy-option {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 0.5rem 0.6875rem;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8125rem;
+  color: var(--ink);
+  cursor: pointer;
+  transition: border-color 140ms var(--ease), background 140ms var(--ease);
+}
+
+.explorer-policy-option:hover {
+  border-color: var(--line-strong);
+}
+
+.explorer-policy-option.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.explorer-policy-option input[type="radio"] {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* ---- 属性详情弹窗 ---- */
+.explorer-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.explorer-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.explorer-detail-full {
+  grid-column: 1 / -1;
+}
+
+.explorer-detail-kv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.explorer-hash-list {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.explorer-hash-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--r-ctl);
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+}
+
+.explorer-hash-meta {
+  display: grid;
+  gap: 0.125rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.explorer-hash-key {
+  font-size: 0.75rem;
+  font-weight: 650;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+
+.explorer-hash-val {
+  font-size: 0.78125rem;
+  color: var(--ink);
+  word-break: break-all;
+}
+
+@media (max-width: 720px) {
+  .explorer-search-form {
+    width: 100%;
+  }
+  .explorer-search-input {
+    flex: 1 1 auto;
+    width: 100%;
+  }
+  .explorer-space-bar,
+  .explorer-search-banner,
+  .explorer-upload-banner,
+  .explorer-batch-bar {
+    padding-inline: var(--sp-4);
+  }
+  .explorer-detail-grid,
+  .explorer-policy-group {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .explorer-menu-item,
+  .explorer-policy-option {
+    transition: none;
+  }
+}

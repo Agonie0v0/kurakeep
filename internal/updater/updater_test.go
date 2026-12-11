@@ -86,6 +86,59 @@ func TestCheckGitHubCases(t *testing.T) {
 	}
 }
 
+func TestCheckGitHubSameVersionDifferentCommit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/commits"):
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"sha":      "fedcba9876543210fedcba9876543210fedcba98",
+					"html_url": "https://github.com/Agonie0v0/kurakeep/commit/fedcba9",
+					"commit": map[string]any{
+						"message": "fix: nested inbox dedup",
+						"author":  map[string]any{"date": "2026-12-10T12:00:00Z"},
+					},
+				},
+			})
+		case strings.Contains(r.URL.Path, "/releases/latest"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v1.0.1",
+				"name":     "v1.0.1",
+				"html_url": "https://github.com/Agonie0v0/kurakeep/releases/tag/v1.0.1",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+
+	// Same tag version (v1.0.1 == v1.0.1) but main has newer commit -> UpdateAvailable=true.
+	current := version.Info{Version: "v1.0.1", Commit: "1111111222222333333", ShortCommit: "1111111", Repo: "Agonie0v0/kurakeep"}
+	res := CheckGitHub(ctx, srv.Client(), srv.URL, "Agonie0v0/kurakeep", current, EnvStatus{InDocker: true})
+	if res.LatestVersion != "v1.0.1" {
+		t.Fatalf("LatestVersion = %q, want v1.0.1", res.LatestVersion)
+	}
+	if res.IsDev || !res.UpdateAvailable {
+		t.Fatalf("expected same version with different commit to report UpdateAvailable=true & IsDev=false, got %+v", res)
+	}
+
+	// Same tag version and matching commit -> UpdateAvailable=false.
+	sameCommitInfo := version.Info{Version: "v1.0.1", Commit: "fedcba9876543210", ShortCommit: "fedcba9", Repo: "Agonie0v0/kurakeep"}
+	resSame := CheckGitHub(ctx, srv.Client(), srv.URL, "Agonie0v0/kurakeep", sameCommitInfo, EnvStatus{InDocker: true})
+	if resSame.UpdateAvailable {
+		t.Fatalf("expected UpdateAvailable=false when both version and commit match, got %+v", resSame)
+	}
+
+	// Default v1.0.1 with Commit="none" outside Docker -> IsDev=true, UpdateAvailable=false.
+	localDefault := version.Info{Version: "v1.0.1", Commit: "none", ShortCommit: "none", Repo: "Agonie0v0/kurakeep"}
+	resLocal := CheckGitHub(ctx, srv.Client(), srv.URL, "Agonie0v0/kurakeep", localDefault, EnvStatus{InDocker: false})
+	if !resLocal.IsDev || resLocal.UpdateAvailable {
+		t.Fatalf("expected local default v1.0.1 without commit to stay IsDev=true & UpdateAvailable=false, got %+v", resLocal)
+	}
+}
+
 func TestPullImageAndManagerStartUpdate(t *testing.T) {
 	var mu sync.Mutex
 	createdHelper := false

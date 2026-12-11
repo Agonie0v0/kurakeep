@@ -397,11 +397,179 @@ func TestOfflineEndpointsListAddJSONMultipartAndDelete(t *testing.T) {
 		t.Fatalf("unexpected plural deleteCall: %+v", delPlural)
 	}
 
-	// 9. Backend error propagates as 502.
+	// 9. Backend error propagates as 502 and preserves targets/backend/configured.
 	mock.mu.Lock()
 	mock.listErr = errors.New("upstream timeout")
 	mock.mu.Unlock()
-	if resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil); resp.StatusCode != http.StatusBadGateway {
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("upstream error GET /api/offline/tasks status = %d, want 502", resp.StatusCode)
+	}
+	errBody := decodeMap(t, raw)
+	if errBody["backend"] != config.Backend115 || errBody["configured"] != true || errBody["error"] == "" {
+		t.Fatalf("502 response missing metadata: %s", raw)
+	}
+	if targets, ok := errBody["targets"].([]any); !ok || len(targets) != 3 {
+		t.Fatalf("502 response must include 3 targets: %s", raw)
+	}
+}
+
+type apiMockCD2OfflineStorage struct {
+	*apiMockOfflineStorage
+	listInPathsCalls [][]string
+	retryCalls       []storage.OfflineRetryParams
+	retryErr         error
+}
+
+func (m *apiMockCD2OfflineStorage) ListOfflineTasksInPaths(ctx context.Context, candidatePaths []string) (storage.OfflineListResult, error) {
+	m.mu.Lock()
+	m.listInPathsCalls = append(m.listInPathsCalls, append([]string(nil), candidatePaths...))
+	m.mu.Unlock()
+	return m.ListOfflineTasks(ctx)
+}
+
+func (m *apiMockCD2OfflineStorage) RestartOfflineTask(ctx context.Context, params storage.OfflineRetryParams) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.retryCalls = append(m.retryCalls, params)
+	return m.retryErr
+}
+
+func TestOfflineCD2PathsFallbackAndRetry(t *testing.T) {
+	base := &apiMockOfflineStorage{
+		apiMockStorage: newAPIMockStorage(),
+		backendName:    config.BackendCD2,
+		listResult: storage.OfflineListResult{
+			Backend:     config.BackendCD2,
+			QuotaTotal:  80,
+			QuotaRemain: 60,
+			Quota:       &storage.OfflineQuota{Total: 80, Used: 20, Left: 60},
+			Tasks: []storage.OfflineTask{
+				{
+					InfoHash:       "h-fail",
+					Name:           "broken.mp4",
+					Status:         3,
+					StatusText:     storage.OfflineStatusFailed,
+					URL:            "magnet:?xt=urn:btih:h-fail",
+					CloudName:      "115",
+					CloudAccountID: "u1",
+					ParentID:       "p1",
+					SavePath:       "/115/jav",
+				},
+			},
+		},
+		addHashes: []string{"h-ok"},
+	}
+	mock := &apiMockCD2OfflineStorage{apiMockOfflineStorage: base}
+	env := setupOfflineTestEnv(t, mock)
+
+	// Retry endpoint requires auth.
+	if resp, _ := env.doJSON(t, http.MethodPost, "/api/offline/tasks/retry", map[string]any{"info_hash": "h"}); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated POST /api/offline/tasks/retry status = %d, want 401", resp.StatusCode)
+	}
+	env.login(t, "secret")
+
+	// Configure CD2 with only jav_inbox and cn_inbox (no mixed_inbox) to test ordered fallback.
+	configureStorage(t, env.testEnv, map[string]any{
+		"backend":     config.BackendCD2,
+		"cd2_address": "127.0.0.1:19798",
+		"cd2_token":   "tok",
+		"mixed_inbox": "",
+		"jav_inbox":   "/115/jav",
+		"cn_inbox":    "/115/cn",
+	})
+
+	// 1. GET passes configured candidate paths to ListOfflineTasksInPaths and exposes quota + CD2 fields.
+	resp, raw := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/offline/tasks status = %d, body=%s", resp.StatusCode, raw)
+	}
+	listed := decodeMap(t, raw)
+	quotaObj, ok := listed["quota"].(map[string]any)
+	if !ok || int(quotaObj["total"].(float64)) != 80 || int(quotaObj["used"].(float64)) != 20 || int(quotaObj["left"].(float64)) != 60 {
+		t.Fatalf("unexpected quota object: %s", raw)
+	}
+	mock.mu.Lock()
+	pathsCalled := mock.listInPathsCalls[0]
+	mock.mu.Unlock()
+	if len(pathsCalled) != 2 || pathsCalled[0] != "/115/jav" || pathsCalled[1] != "/115/cn" {
+		t.Fatalf("unexpected candidatePaths: %v", pathsCalled)
+	}
+
+	// 2. POST with empty or "/" target_dir falls back to first configured inbox (/115/jav).
+	for _, target := range []string{"", "/", "//"} {
+		resp, raw = env.doJSON(t, http.MethodPost, "/api/offline/tasks", map[string]any{
+			"urls":       []string{"https://example.com/a.mp4"},
+			"target_dir": target,
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST fallback target=%q status=%d body=%s", target, resp.StatusCode, raw)
+		}
+		mock.mu.Lock()
+		lastCall := mock.addCalls[len(mock.addCalls)-1]
+		mock.mu.Unlock()
+		if lastCall.TargetDir != "/115/jav" {
+			t.Fatalf("target=%q fell back to %q, want /115/jav", target, lastCall.TargetDir)
+		}
+	}
+
+	// 3. POST retry forwards all fields and succeeds.
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/offline/tasks/retry", map[string]any{
+		"info_hash":        "h-fail",
+		"url":              "magnet:?xt=urn:btih:h-fail",
+		"save_path":        "/115/jav",
+		"cloud_name":       "115",
+		"cloud_account_id": "u1",
+		"parent_id":        "p1",
+	})
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["ok"] != true {
+		t.Fatalf("POST /api/offline/tasks/retry failed: status=%d body=%s", resp.StatusCode, raw)
+	}
+	mock.mu.Lock()
+	rc := mock.retryCalls[0]
+	mock.mu.Unlock()
+	if rc.InfoHash != "h-fail" || rc.CloudName != "115" || rc.CloudAccountID != "u1" || rc.ParentID != "p1" || rc.SavePath != "/115/jav" {
+		t.Fatalf("unexpected retry params: %+v", rc)
+	}
+
+	// 4. Retry missing hash/url -> 400; upstream retry error -> 502.
+	if resp, _ := env.doJSON(t, http.MethodPost, "/api/offline/tasks/retry", map[string]any{}); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty retry status = %d, want 400", resp.StatusCode)
+	}
+	mock.mu.Lock()
+	mock.retryErr = errors.New("cd2 retry failed")
+	mock.mu.Unlock()
+	if resp, _ := env.doJSON(t, http.MethodPost, "/api/offline/tasks/retry", map[string]any{"info_hash": "h-fail"}); resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("upstream retry error status = %d, want 502", resp.StatusCode)
+	}
+
+	// 5. POST with empty target_dir when ALL inboxes unconfigured -> 400.
+	configureStorage(t, env.testEnv, map[string]any{
+		"mixed_inbox": "",
+		"jav_inbox":   "",
+		"cn_inbox":    "",
+	})
+	if resp, _ := env.doJSON(t, http.MethodPost, "/api/offline/tasks", map[string]any{
+		"urls":       []string{"https://example.com/a.mp4"},
+		"target_dir": "/",
+	}); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("all-unconfigured root target status = %d, want 400", resp.StatusCode)
+	}
+
+	// 6. 115 backend (non-OfflineRetryClient) returns 400 on /retry.
+	env115 := setupOfflineTestEnv(t, &apiMockOfflineStorage{
+		apiMockStorage: newAPIMockStorage(),
+		backendName:    config.Backend115,
+	})
+	env115.login(t, "secret")
+	configureStorage(t, env115.testEnv, map[string]any{
+		"backend":     config.Backend115,
+		"cookies_115": "UID=1_A1_1; CID=c; SEID=s",
+	})
+	if resp, _ := env115.doJSON(t, http.MethodPost, "/api/offline/tasks/retry", map[string]any{"info_hash": "h1"}); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("115 retry status = %d, want 400", resp.StatusCode)
 	}
 }

@@ -11,6 +11,14 @@ export function isTruthyFlag(val: boolean | number | undefined | null): boolean 
   return val === true || val === 1;
 }
 
+export function formatDisplayVersion(raw?: string | null): string {
+  const trimmed = (raw ?? '').trim();
+  if (/^v\d/i.test(trimmed)) {
+    return `v${trimmed.slice(1)}`;
+  }
+  return 'v1.0.1';
+}
+
 export function formatTimestamp(ts: number | string | null | undefined): string {
   if (ts === null || ts === undefined || ts === '' || ts === 0) return '—';
   let date: Date;
@@ -184,7 +192,7 @@ export function actionLabel(action: string): string {
     case 'ingested':
       return '已入库';
     case 'dry_run':
-      return '预演模拟';
+      return '试运行';
     case 'review':
       return '待确认';
     case 'skipped':
