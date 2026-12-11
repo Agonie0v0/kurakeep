@@ -635,28 +635,6 @@ export function AppShell({
                     type="button"
                     className="topbar-user-menu-item"
                     role="menuitem"
-                    aria-checked={privacyMode}
-                    onClick={() => {
-                      setUserMenuOpen(false);
-                      appearance.setPrivacyMode(!privacyMode);
-                    }}
-                  >
-                    {privacyMode ? (
-                      <EyeOff size={15} aria-hidden="true" />
-                    ) : (
-                      <Eye size={15} aria-hidden="true" />
-                    )}
-                    <span className="topbar-user-menu-item-label">
-                      隐私模式（隐藏封面）
-                    </span>
-                    {privacyMode ? (
-                      <span className="topbar-user-menu-state">开启</span>
-                    ) : null}
-                  </button>
-                  <button
-                    type="button"
-                    className="topbar-user-menu-item"
-                    role="menuitem"
                     onClick={() => {
                       setUserMenuOpen(false);
                       onNavigate('settings', 'system');
