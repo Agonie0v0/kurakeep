@@ -14,7 +14,13 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { api, buildCnCoverUrl, buildEmbyImageUrl, buildMetaTubeImageUrl } from '../lib/api';
+import {
+  api,
+  buildCnCoverUrl,
+  buildEmbyImageUrl,
+  resolveScrapeImageUrl,
+} from '../lib/api';
+import { useCategories } from '../lib/categories';
 import {
   actionLabel,
   coverSourceLabel,
@@ -48,20 +54,40 @@ export interface HistoryDetailDrawerProps {
   onSelectActor?: (actor: string) => void;
 }
 
-/** 按优先级给出封面候选地址：日区走 MetaTube 代理，国产走本地封面缓存，同步项兜底 Emby 代理。 */
+/** 按优先级给出封面候选地址：刮削源走 MetaTube/TPDB 代理，本地/截帧走封面缓存，同步项兜底 Emby 代理。 */
 export function coverSources(
   item: HistoryItem,
   variant: 'poster' | 'backdrop',
   bust?: number,
 ): string[] {
   const out: string[] = [];
-  if (item.media_type === 'jav') {
+  const provider = (item.jav_provider || '').trim().toLowerCase();
+  if (provider === 'tpdb') {
+    const tpdbUrl = resolveScrapeImageUrl({
+      provider: item.jav_provider,
+      movieId: item.jav_id,
+      imageUrl: item.jav_cover_url,
+      kind: variant === 'poster' ? 'primary' : 'backdrop',
+    });
+    if (tpdbUrl) out.push(tpdbUrl);
+  } else if (item.jav_provider && item.jav_id) {
     const kinds: Array<'primary' | 'thumb'> =
       variant === 'poster' ? ['primary', 'thumb'] : ['thumb', 'primary'];
     for (const kind of kinds) {
-      const url = buildMetaTubeImageUrl(item.jav_provider, item.jav_id, kind);
+      const url = resolveScrapeImageUrl({
+        provider: item.jav_provider,
+        movieId: item.jav_id,
+        imageUrl: item.jav_cover_url,
+        kind,
+      });
       if (url) out.push(url);
     }
+  } else if (item.jav_cover_url) {
+    const resolved = resolveScrapeImageUrl({
+      imageUrl: item.jav_cover_url,
+      kind: variant === 'poster' ? 'primary' : 'backdrop',
+    });
+    if (resolved) out.push(resolved);
   }
   if (item.cover_file) {
     out.push(buildCnCoverUrl(item.id, bust ? `${item.cover_file}-${bust}` : item.cover_file));
@@ -73,7 +99,7 @@ export function coverSources(
     );
     if (embyUrl) out.push(embyUrl);
   }
-  return out;
+  return Array.from(new Set(out.filter(Boolean)));
 }
 
 /** 按优先级给出 Emby 实库封面地址列表：Poster 优先 Primary，Backdrop 优先 Backdrop。 */
@@ -174,8 +200,10 @@ export function MediaCover({
   className?: string;
   children?: ReactNode;
 }) {
+  const { getMeta } = useCategories();
   const sources = useMemo(() => coverSources(item, variant, bust), [item, variant, bust]);
-  const code = item.jav_number || (item.media_type === 'jav' ? 'JAV' : 'CN');
+  const catMeta = getMeta(item.media_type);
+  const code = item.jav_number || catMeta.name;
   const seed = item.jav_number || item.original_name || String(item.id);
   const alt = item.jav_title || item.original_name;
 
@@ -355,10 +383,12 @@ export function HistoryDetailContent({
     return out;
   }, [qualityDetail, embyItem, item]);
 
+  const { getMeta } = useCategories();
   if (!item && !embyItem) return null;
 
   const isHistory = item !== null;
-  const isJav = isHistory ? item.media_type === 'jav' : false;
+  const catMeta = isHistory ? getMeta(item.media_type) : null;
+  const isScrape = isHistory ? catMeta?.pipeline === 'scrape' : false;
   const isDry = isHistory ? isTruthyFlag(item.dry_run) : false;
   const aiUsed = isHistory ? isTruthyFlag(item.ai_used) : false;
 
@@ -583,7 +613,7 @@ export function HistoryDetailContent({
 
   const heroSummary = [
     codeText,
-    isHistory ? (isJav ? '日区' : '国产') : embyItem?.type || '',
+    isHistory ? (catMeta?.name ?? item.media_type) : embyItem?.type || '',
     yearText,
     qualityTier,
     resolutionEntry,
@@ -677,7 +707,7 @@ export function HistoryDetailContent({
               </Button>
             ) : null}
 
-            {isHistory && !isJav ? (
+            {isHistory && !isScrape ? (
               <Button
                 size="sm"
                 onClick={() => {
@@ -878,8 +908,8 @@ export function HistoryDetailContent({
           </div>
         ) : null}
 
-        {/* 国产本地封面工坊（紧凑折叠区块） */}
-        {isHistory && !isJav ? (
+        {/* 非刮削分类本地封面工坊（紧凑折叠区块） */}
+        {isHistory && !isScrape ? (
           <details
             ref={coverPanelRef}
             className="emby-collapse"

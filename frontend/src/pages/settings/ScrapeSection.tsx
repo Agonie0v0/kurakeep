@@ -8,6 +8,8 @@ import type {
   OnScrapeFailPolicy,
   PublicAppConfig,
   PublicMetaTubeConfig,
+  PublicTPDBConfig,
+  TPDBTestResponse,
 } from '../../types/api';
 import {
   Block,
@@ -21,29 +23,87 @@ import {
 } from './fields';
 import { DEFAULT_PROVIDERS, ProviderPriorityList } from './ProviderPriorityList';
 
+export const DEFAULT_TPDB_CONFIG: PublicTPDBConfig = {
+  enabled: false,
+  base_url: 'https://api.theporndb.net',
+  api_key_set: false,
+  api_key_masked: '',
+  timeout_sec: 30,
+};
+
 export interface ScrapeSectionProps {
   config: PublicAppConfig;
   metatubeTokenInput: string;
+  tpdbApiKeyInput: string;
   onChange: (next: PublicAppConfig) => void;
   onTokenChange: (val: string) => void;
+  onTpdbApiKeyChange: (val: string) => void;
 }
 
 export function ScrapeSection({
   config,
   metatubeTokenInput,
+  tpdbApiKeyInput,
   onChange,
   onTokenChange,
+  onTpdbApiKeyChange,
 }: ScrapeSectionProps) {
   const toast = useToast();
   const [testingMetaTube, setTestingMetaTube] = useState(false);
   const [metatubeResult, setMetatubeResult] =
     useState<MetaTubeTestResponse | null>(null);
+  const [testingTpdb, setTestingTpdb] = useState(false);
+  const [tpdbResult, setTpdbResult] = useState<TPDBTestResponse | null>(null);
+
+  const tpdbCfg: PublicTPDBConfig = {
+    ...DEFAULT_TPDB_CONFIG,
+    ...(config.tpdb ?? {}),
+  };
 
   const updateMetaTube = (patch: Partial<PublicMetaTubeConfig>) => {
     onChange({
       ...config,
       metatube: { ...config.metatube, ...patch },
     });
+  };
+
+  const updateTpdb = (patch: Partial<PublicTPDBConfig>) => {
+    onChange({
+      ...config,
+      tpdb: { ...tpdbCfg, ...patch },
+    });
+  };
+
+  const handleTestTpdb = async () => {
+    setTestingTpdb(true);
+    setTpdbResult(null);
+    try {
+      const override: Partial<{
+        base_url: string;
+        api_key: string;
+        timeout_sec: number;
+      }> = {
+        base_url: tpdbCfg.base_url.trim(),
+        timeout_sec: tpdbCfg.timeout_sec,
+      };
+      if (tpdbApiKeyInput.trim()) {
+        override.api_key = tpdbApiKeyInput.trim();
+      }
+      const res = await api.testTPDB(override);
+      setTpdbResult(res);
+      if (res.ok) {
+        toast.success('ThePornDB 连通正常', res.sample_title || res.message);
+      } else {
+        toast.error('ThePornDB 探测失败', res.message);
+      }
+    } catch (err) {
+      toast.error(
+        '探测 ThePornDB 失败',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setTestingTpdb(false);
+    }
   };
 
   const handleTestMetaTube = async () => {
@@ -238,6 +298,93 @@ export function ScrapeSection({
           providers={config.metatube.provider_priority}
           onChange={(next) => updateMetaTube({ provider_priority: next })}
         />
+      </Block>
+
+      <Divider />
+
+      <Block
+        title="ThePornDB (欧美刮削)"
+        hint="为启用 TPDB 的分类提供元数据与海报封面"
+        actions={
+          <Button
+            size="sm"
+            loading={testingTpdb}
+            onClick={() => void handleTestTpdb()}
+          >
+            <TestTube2 size={14} aria-hidden="true" />
+            探测 TPDB
+          </Button>
+        }
+      >
+        <div>
+          <SwitchRow
+            title="启用 ThePornDB 刮削"
+            desc="欧美等分类选择 TPDB 作为刮削源时生效"
+            checked={tpdbCfg.enabled}
+            onChange={(v) => updateTpdb({ enabled: v })}
+            ariaLabel="启用 ThePornDB 刮削"
+          />
+        </div>
+
+        <div className="field-grid">
+          <div className="field-span-2">
+            <Field label="服务地址" htmlFor="cfg-tpdb-url">
+              <TextInput
+                id="cfg-tpdb-url"
+                type="text"
+                mono
+                value={tpdbCfg.base_url}
+                onChange={(e) => updateTpdb({ base_url: e.target.value })}
+                placeholder="https://api.theporndb.net"
+              />
+            </Field>
+          </div>
+
+          <Field
+            label="API Token"
+            htmlFor="cfg-tpdb-key"
+            extra={
+              tpdbCfg.api_key_set ? (
+                <Badge variant="ok">已配置 {tpdbCfg.api_key_masked}</Badge>
+              ) : null
+            }
+          >
+            <TextInput
+              id="cfg-tpdb-key"
+              type="password"
+              mono
+              value={tpdbApiKeyInput}
+              onChange={(e) => onTpdbApiKeyChange(e.target.value)}
+              placeholder={
+                tpdbCfg.api_key_set ? '留空保持不变' : 'Bearer API Token'
+              }
+            />
+          </Field>
+
+          <Field label="请求超时" htmlFor="cfg-tpdb-timeout">
+            <NumberUnit
+              id="cfg-tpdb-timeout"
+              min={3}
+              max={120}
+              value={tpdbCfg.timeout_sec}
+              unit="秒"
+              onChange={(v) => updateTpdb({ timeout_sec: Math.max(3, v || 30) })}
+            />
+          </Field>
+        </div>
+
+        {tpdbResult ? (
+          <ResultNote
+            tone={tpdbResult.ok ? 'ok' : 'danger'}
+            title={`${tpdbResult.ok ? 'ThePornDB 探测通过' : 'ThePornDB 探测失败'} · ${tpdbResult.message}`}
+          >
+            {tpdbResult.sample_title ? (
+              <span className="t-meta u-break-word">
+                示例片名：{tpdbResult.sample_title}
+              </span>
+            ) : null}
+          </ResultNote>
+        ) : null}
       </Block>
     </>
   );

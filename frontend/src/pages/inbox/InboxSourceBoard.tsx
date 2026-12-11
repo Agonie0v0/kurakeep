@@ -1,5 +1,5 @@
 import { Button, Panel } from '../../components/ui';
-import { routeHintLabel } from '../../lib/format';
+import { formatRouteLabel, useCategories } from '../../lib/categories';
 import type { InboxInfo } from '../../types/api';
 import type { RouteFilter } from './types';
 
@@ -11,7 +11,7 @@ export interface InboxSourceBoardProps {
 }
 
 function isRouteFilter(route: string): route is Exclude<RouteFilter, 'all'> {
-  return route === 'mixed' || route === 'jav' || route === 'cn';
+  return route.trim().length > 0;
 }
 
 /** 「收件箱来源」面板：各路由收件箱路径与待处理数，点击行可按来源筛选列表 */
@@ -21,6 +21,7 @@ export function InboxSourceBoard({
   onSelectRoute,
   onOpenExplorer,
 }: InboxSourceBoardProps) {
+  const { categories } = useCategories();
   return (
     <Panel
       title="收件箱来源"
@@ -44,7 +45,7 @@ export function InboxSourceBoard({
             const content = (
               <>
                 <div className="row-main">
-                  <div className="t-item">{routeHintLabel(box.route)}</div>
+                  <div className="t-item">{formatRouteLabel(categories, box.route)}</div>
                   <div className="t-meta mono trunc" title={box.error ? `${box.ref} · ${box.error}` : box.ref}>
                     {box.error || box.ref || '—'}
                   </div>

@@ -5,6 +5,7 @@ import { useToast } from '../components/Toast';
 import { UpdateSettings } from '../components/UpdateSettings';
 import { Badge, Button, PageHeader, Panel, Skeleton } from '../components/ui';
 import { api } from '../lib/api';
+import { useCategories } from '../lib/categories';
 import { formatDisplayVersion } from '../lib/format';
 import type { AppearanceController } from '../lib/theme';
 import '../styles/settings-anchor.css';
@@ -42,9 +43,15 @@ import {
   NotifyTelegramSection,
   NotifyWebhookSection,
 } from './settings/NotifySection';
-import { ScrapeSection } from './settings/ScrapeSection';
+import { DEFAULT_TPDB_CONFIG, ScrapeSection } from './settings/ScrapeSection';
 import { SecuritySection } from './settings/SecuritySection';
-import { StorageSection, type RouteFieldKey } from './settings/StorageSection';
+import {
+  StorageSection,
+  applyCategoriesSync,
+  resolveFallbackCategories,
+  type PickDirHandler,
+  type RouteFieldKey,
+} from './settings/StorageSection';
 
 export type SettingsSubRoute = SettingsTabId;
 
@@ -174,6 +181,7 @@ interface SecretInputs {
   cd2Token: string;
   cookies115: string;
   metatubeToken: string;
+  tpdbApiKey: string;
   aiApiKey: string;
   telegramBotToken: string;
   barkKey: string;
@@ -185,6 +193,7 @@ const EMPTY_SECRETS: SecretInputs = {
   cd2Token: '',
   cookies115: '',
   metatubeToken: '',
+  tpdbApiKey: '',
   aiApiKey: '',
   telegramBotToken: '',
   barkKey: '',
@@ -220,6 +229,7 @@ export function SettingsPage({
   defaultCredentials = false,
 }: SettingsPageProps) {
   const toast = useToast();
+  const { setCategories: syncGlobalCategories } = useCategories();
   const initialRoute = activeTab ?? subRoute ?? mapTabToSubRoute(initialTab);
   const shouldScrollOnMount = Boolean(
     initialTab || hasExplicitTabInHash() || (activeTab && activeTab !== 'storage'),
@@ -253,20 +263,36 @@ export function SettingsPage({
   const [capturePercentsText, setCapturePercentsText] = useState('15, 30, 50');
 
   const [pickerTarget, setPickerTarget] = useState<{
-    key: RouteFieldKey;
+    initialRef: string;
     label: string;
+    onSelect: (ref: string) => void;
   } | null>(null);
 
-  const applyConfigSnapshot = useCallback((cfg: PublicAppConfig) => {
-    const percents = cfg.cover?.capture_percents?.length
-      ? cfg.cover.capture_percents.join(', ')
-      : '15, 30, 50';
-    setConfig(cfg);
-    setBaselineConfig(cfg);
-    setBaselinePercents(percents);
-    setCapturePercentsText(percents);
-    setSecrets(EMPTY_SECRETS);
-  }, []);
+  const applyConfigSnapshot = useCallback(
+    (rawCfg: PublicAppConfig) => {
+      const normalizedCategories = resolveFallbackCategories(rawCfg);
+      const cfg: PublicAppConfig = applyCategoriesSync(
+        {
+          ...rawCfg,
+          tpdb: {
+            ...DEFAULT_TPDB_CONFIG,
+            ...(rawCfg.tpdb ?? {}),
+          },
+        },
+        normalizedCategories,
+      );
+      const percents = cfg.cover?.capture_percents?.length
+        ? cfg.cover.capture_percents.join(', ')
+        : '15, 30, 50';
+      setConfig(cfg);
+      setBaselineConfig(cfg);
+      setBaselinePercents(percents);
+      setCapturePercentsText(percents);
+      setSecrets(EMPTY_SECRETS);
+      syncGlobalCategories(normalizedCategories);
+    },
+    [syncGlobalCategories],
+  );
 
   const loadConfig = useCallback(async () => {
     setLoadingConfig(true);
@@ -405,14 +431,22 @@ export function SettingsPage({
         : [],
     };
 
+    const categoriesPayload = resolveFallbackCategories(config);
+    const syncedConfig = applyCategoriesSync(config, categoriesPayload);
+    const tpdbCfg = {
+      ...DEFAULT_TPDB_CONFIG,
+      ...(config.tpdb ?? {}),
+    };
+
     const patch: AppConfigPatch = {
       backend: config.backend,
       cd2_address: config.cd2_address,
       mixed_inbox: config.mixed_inbox,
-      jav_inbox: config.jav_inbox,
-      cn_inbox: config.cn_inbox,
-      jav_library: config.jav_library,
-      cn_library: config.cn_library,
+      jav_inbox: syncedConfig.jav_inbox,
+      cn_inbox: syncedConfig.cn_inbox,
+      jav_library: syncedConfig.jav_library,
+      cn_library: syncedConfig.cn_library,
+      categories: categoriesPayload,
       metatube: {
         enabled: config.metatube.enabled,
         base_url: config.metatube.base_url,
@@ -421,6 +455,11 @@ export function SettingsPage({
         translate_target: config.metatube.translate_target,
         provider_priority: config.metatube.provider_priority,
         on_scrape_fail: config.metatube.on_scrape_fail,
+      },
+      tpdb: {
+        enabled: tpdbCfg.enabled,
+        base_url: tpdbCfg.base_url.trim(),
+        timeout_sec: tpdbCfg.timeout_sec,
       },
       engine: config.engine,
       ai: {
@@ -464,6 +503,9 @@ export function SettingsPage({
     if (secrets.cookies115.trim()) patch.cookies_115 = secrets.cookies115.trim();
     if (secrets.metatubeToken.trim() && patch.metatube) {
       patch.metatube.token = secrets.metatubeToken.trim();
+    }
+    if (secrets.tpdbApiKey.trim() && patch.tpdb) {
+      patch.tpdb.api_key = secrets.tpdbApiKey.trim();
     }
     if (secrets.aiApiKey.trim() && patch.ai) {
       patch.ai.api_key = secrets.aiApiKey.trim();
@@ -628,6 +670,9 @@ export function SettingsPage({
                   <Badge variant={config.metatube.enabled ? 'ok' : 'neutral'}>
                     {config.metatube.enabled ? 'MetaTube 已启用' : 'MetaTube 已关闭'}
                   </Badge>
+                  {config.tpdb?.enabled ? (
+                    <Badge variant="ok">TPDB 已启用</Badge>
+                  ) : null}
                 </div>
               ) : null}
             </div>
@@ -646,7 +691,23 @@ export function SettingsPage({
                     onCookies115Change={(cookies115) =>
                       setSecrets((s) => ({ ...s, cookies115 }))
                     }
-                    onPickDir={(key, label) => setPickerTarget({ key, label })}
+                    onPickDir={((fieldPath, label, options) => {
+                      const initialRef =
+                        options?.initialRef ??
+                        (fieldPath in config
+                          ? String(config[fieldPath as RouteFieldKey] ?? '')
+                          : '');
+                      const onSelect =
+                        options?.onSelected ??
+                        ((ref: string) => {
+                          if (fieldPath in config) {
+                            setConfig((prev) =>
+                              prev ? { ...prev, [fieldPath as RouteFieldKey]: ref } : prev,
+                            );
+                          }
+                        });
+                      setPickerTarget({ initialRef, label, onSelect });
+                    }) satisfies PickDirHandler}
                     onNavigate={onNavigate}
                   />
                 </Panel>
@@ -654,9 +715,13 @@ export function SettingsPage({
                   <ScrapeSection
                     config={config}
                     metatubeTokenInput={secrets.metatubeToken}
+                    tpdbApiKeyInput={secrets.tpdbApiKey}
                     onChange={setConfig}
                     onTokenChange={(metatubeToken) =>
                       setSecrets((s) => ({ ...s, metatubeToken }))
+                    }
+                    onTpdbApiKeyChange={(tpdbApiKey) =>
+                      setSecrets((s) => ({ ...s, tpdbApiKey }))
                     }
                   />
                 </Panel>
@@ -906,12 +971,13 @@ export function SettingsPage({
         <DirPickerDialog
           open={pickerTarget !== null}
           title={pickerTarget ? `选择${pickerTarget.label}` : '选择目录'}
-          initialRef={pickerTarget ? config[pickerTarget.key] : ''}
+          initialRef={pickerTarget ? pickerTarget.initialRef : ''}
           backend={config.backend}
           onClose={() => setPickerTarget(null)}
           onSelect={(ref) => {
             if (!pickerTarget) return;
-            setConfig({ ...config, [pickerTarget.key]: ref });
+            pickerTarget.onSelect(ref);
+            setPickerTarget(null);
           }}
         />
       ) : null}

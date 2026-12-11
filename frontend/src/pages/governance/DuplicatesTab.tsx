@@ -13,8 +13,10 @@ import {
 } from '../../components/ui';
 import { api } from '../../lib/api';
 import { formatBytes, formatShortTime } from '../../lib/format';
+import { useCategories } from '../../lib/categories';
 import type { DuplicateGroup } from '../../types/api';
-import { getErrorMessage, getMediaBadgeMeta } from './shared';
+import { TypeBadge } from '../inbox/shared';
+import { getErrorMessage } from './shared';
 
 type DupStatusFilter = 'pending' | 'resolved' | 'all';
 
@@ -24,6 +26,7 @@ export interface DuplicatesTabProps {
 
 export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
   const toast = useToast();
+  const { getMeta } = useCategories();
   const onCountChangeRef = useRef(onCountChange);
   onCountChangeRef.current = onCountChange;
 
@@ -183,13 +186,13 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
           const keptSet = new Set(keepMap[group.id] ?? []);
           const deleteCount = group.records.filter((r) => !keptSet.has(r.id)).length;
           const isBusy = busyGroupId === group.id;
-          const mediaBadge = getMediaBadgeMeta(group.media_type, '指纹');
+          const catMeta = getMeta(group.media_type);
           return (
             <Panel
               key={group.id}
               title={
                 <span className="u-inline-flex u-items-center u-gap-2 u-wrap">
-                  <span className={`badge ${mediaBadge.className}`}>{mediaBadge.label}</span>
+                  <TypeBadge type={group.media_type} labelOverride={`${catMeta.name}指纹`} />
                   <span className="mono">{group.fingerprint}</span>
                   {!isPending ? <span className="badge b-ok">已处理</span> : null}
                 </span>

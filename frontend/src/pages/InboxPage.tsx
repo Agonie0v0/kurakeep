@@ -16,6 +16,7 @@ import {
 } from '../components/ui';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { api } from '../lib/api';
+import { useCategories } from '../lib/categories';
 import { normalizeReviewItem, toInboxTargetItem } from '../lib/format';
 import '../styles/stitch-ingest.css';
 import type {
@@ -50,7 +51,7 @@ import { useReviewQueue } from './inbox/useReviewQueue';
 import { LearnTab } from './rules/LearnTab';
 
 function getDefaultDraftForEntry(entry: InboxEntry): DraftEdit {
-  const type: 'jav' | 'cn' = entry.guess_type === 'cn' ? 'cn' : 'jav';
+  const type = (entry.guess_type || '').trim().toLowerCase();
   return {
     type,
     number: entry.guess_number.trim(),
@@ -109,6 +110,7 @@ export function InboxPage({
   focusReviewId,
 }: InboxPageProps) {
   const toast = useToast();
+  const { categories, getMeta } = useCategories();
   const isWide = useMediaQuery('(min-width: 1200px)');
   const [localTab, setLocalTab] = useState<InboxTabId>(() =>
     activeTabProp ?? subRoute ?? (focusReviewId ? 'queue' : 'browse'),
@@ -215,14 +217,40 @@ export function InboxPage({
   }, [queue.filteredQueueItems, selectedReviewId]);
 
   const queueTypeCounts = useMemo(() => {
-    let jav = 0;
-    let cn = 0;
+    const counts: Record<string, number> = { all: queue.queueItems.length, unclassified: 0 };
     for (const item of queue.queueItems) {
-      if (normalizeReviewItem(item).effectiveType === 'cn') cn += 1;
-      else jav += 1;
+      const t = normalizeReviewItem(item).effectiveType;
+      if (!t) counts.unclassified = (counts.unclassified ?? 0) + 1;
+      else counts[t] = (counts[t] ?? 0) + 1;
     }
-    return { all: queue.queueItems.length, jav, cn };
+    return counts;
   }, [queue.queueItems]);
+
+  const queueFilterOptions = useMemo(() => {
+    const opts: { value: TypeFilter; label: string }[] = [
+      { value: 'all', label: `全部 (${queueTypeCounts.all ?? 0})` },
+    ];
+    const seen = new Set<string>(['all', 'unclassified']);
+    for (const cat of categories) {
+      seen.add(cat.id);
+      const cnt = queueTypeCounts[cat.id] ?? 0;
+      if (cat.enabled || cnt > 0 || typeFilter === cat.id) {
+        opts.push({ value: cat.id, label: `${cat.name} (${cnt})` });
+      }
+    }
+    for (const key of Object.keys(queueTypeCounts)) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      opts.push({
+        value: key,
+        label: `${getMeta(key).name} (${queueTypeCounts[key] ?? 0})`,
+      });
+    }
+    if ((queueTypeCounts.unclassified ?? 0) > 0 || typeFilter === 'unclassified') {
+      opts.push({ value: 'unclassified', label: `待分类 (${queueTypeCounts.unclassified ?? 0})` });
+    }
+    return opts;
+  }, [categories, getMeta, queueTypeCounts, typeFilter]);
 
   const revealInspector = useCallback(() => {
     if (!isWide) {
@@ -278,9 +306,14 @@ export function InboxPage({
         title: customDraft.title.trim(),
         suffix: customDraft.suffix,
       };
+      const catMeta = getMeta(nextDraft.type);
+      const isMetatube =
+        Boolean(nextDraft.type.trim()) &&
+        catMeta.pipeline === 'scrape' &&
+        catMeta.scraper === 'metatube';
       const updated = await api.rescrapeReview(created.id, {
         number: nextDraft.number,
-        title: nextDraft.type === 'cn' ? nextDraft.title : undefined,
+        title: !isMetatube && nextDraft.title ? nextDraft.title : undefined,
         type: nextDraft.type,
       });
       browse.applyReviewUpdateToInbox(updated);
@@ -305,6 +338,11 @@ export function InboxPage({
     browseKey?: string,
   ) => {
     const draft = getDraftForReview(drafts, item);
+    const catMeta = getMeta(draft.type);
+    const isUnclassified = !draft.type.trim();
+    const isMetatube =
+      !isUnclassified && catMeta.pipeline === 'scrape' && catMeta.scraper === 'metatube';
+    const isCleanOrArchive = !isUnclassified && catMeta.pipeline !== 'scrape';
     queue.setReviewBusy(item.id, 'rescrape');
     if (browseKey) browse.setEntryBusy(browseKey, 'rescrape');
     try {
@@ -313,11 +351,11 @@ export function InboxPage({
         .trim()
         .replace(/-(?:UC|CU|U|C)$/i, '');
       const effectiveNum =
-        draft.type === 'jav' && baseNum && suffix ? `${baseNum}${suffix}` : baseNum;
+        isMetatube && baseNum && suffix ? `${baseNum}${suffix}` : baseNum;
 
       const updated = await api.rescrapeReview(item.id, {
         number: effectiveNum,
-        title: draft.type === 'cn' ? draft.title.trim() : undefined,
+        title: !isMetatube && draft.title.trim() ? draft.title.trim() : undefined,
         type: draft.type,
         provider: override?.provider,
         movie_id: override?.movie_id,
@@ -332,14 +370,14 @@ export function InboxPage({
       toast.success(
         override?.movie_id
           ? '已切换刮削候选'
-          : draft.type === 'cn'
-            ? '已应用国产标题'
+          : isCleanOrArchive
+            ? `已应用${catMeta.name}标题`
             : '重新刮削完成',
         updated.preview_target_dir || updated.source_name,
       );
     } catch (err) {
       toast.error(
-        draft.type === 'cn' ? '应用标题失败' : '重新刮削失败',
+        isCleanOrArchive ? '应用标题失败' : '重新刮削失败',
         err instanceof Error ? err.message : undefined,
       );
     } finally {
@@ -551,7 +589,7 @@ export function InboxPage({
     const item = activeReviewItem;
     const norm = item ? normalizeReviewItem(item) : null;
     const inspectorTitle = item
-      ? `${norm?.effectiveNumber || (norm?.effectiveType === 'cn' ? '国产清洗' : '待识别')} · ${item.source_name}`
+      ? `${norm?.effectiveNumber || getMeta(norm?.effectiveType || '').name} · ${item.source_name}`
       : '审核详情';
     const inspectorBadge = item ? reviewStatusBadge(item) : null;
 
@@ -565,11 +603,7 @@ export function InboxPage({
               ariaLabel="按类型筛选"
               value={typeFilter}
               onChange={setTypeFilter}
-              options={[
-                { value: 'all', label: `全部 (${queueTypeCounts.all})` },
-                { value: 'jav', label: `日区 (${queueTypeCounts.jav})` },
-                { value: 'cn', label: `国产 (${queueTypeCounts.cn})` },
-              ]}
+              options={queueFilterOptions}
             />
             <select
               className="input is-sm u-ctl-sm"
@@ -788,10 +822,11 @@ export function InboxPage({
   if (activeBrowseEntry) {
     const entry = activeBrowseEntry;
     const norm = entry.review ? normalizeReviewItem(entry.review) : null;
+    const browseType = entryMediaType(entry);
     const code =
       norm?.effectiveNumber ||
       entry.guess_number ||
-      (entryMediaType(entry) === 'cn' ? '国产清洗' : '待识别');
+      getMeta(browseType).name;
     inspectorTitle = `${code} 详情`;
     inspectorBadge = browseStatusBadge(entry);
     inspectorBody = entry.review ? (

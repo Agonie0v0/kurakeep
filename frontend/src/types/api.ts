@@ -1,8 +1,70 @@
-export type MediaType = 'jav' | 'cn';
+export type MediaType = string;
 export type BackendType = 'cd2' | '115';
 export type OnScrapeFailPolicy = 'review' | 'fallback_number' | 'skip';
-export type RouteMode = 'mixed' | 'jav' | 'cn';
+export type RouteMode = string;
 export type CoverMode = 'local_strm' | 'cloud' | 'both';
+
+export type PipelineType = 'scrape' | 'clean' | 'archive';
+export type ScraperType = '' | 'metatube' | 'tpdb';
+export type CategoryColor =
+  | 'sky'
+  | 'rose'
+  | 'amber'
+  | 'violet'
+  | 'emerald'
+  | 'teal'
+  | 'indigo'
+  | 'slate';
+export type MatchBuiltinType =
+  | ''
+  | 'jav_number'
+  | 'chinese'
+  | 'western'
+  | 'korean'
+  | 'anime';
+
+export interface CategoryMatchRule {
+  builtin: MatchBuiltinType | string;
+  keywords: string[];
+  regex: string;
+}
+
+export interface CategoryConfig {
+  id: string;
+  name: string;
+  enabled: boolean;
+  pipeline: PipelineType;
+  scraper: ScraperType;
+  inbox_dir: string;
+  library_dir: string;
+  dir_template: string;
+  file_template: string;
+  color: CategoryColor;
+  cover_enabled?: boolean;
+  nfo_enabled?: boolean;
+  match_rules: CategoryMatchRule;
+}
+
+export interface PublicTPDBConfig {
+  enabled: boolean;
+  base_url: string;
+  api_key_set: boolean;
+  api_key_masked: string;
+  timeout_sec: number;
+}
+
+export interface TPDBConfigPatch {
+  enabled?: boolean;
+  base_url?: string;
+  api_key?: string;
+  timeout_sec?: number;
+}
+
+export interface TPDBTestResponse {
+  ok: boolean;
+  message: string;
+  sample_title?: string;
+}
 
 export type BlockedSourcePolicy = 'review' | 'skip';
 
@@ -146,6 +208,7 @@ export interface DashboardTotals {
   cn_ingested: number;
   pending_review: number;
   deleted_junk: number;
+  by_category?: Record<string, number>;
 }
 
 export interface DailyStat {
@@ -153,6 +216,7 @@ export interface DailyStat {
   jav: number;
   cn: number;
   review: number;
+  by_category?: Record<string, number>;
 }
 
 export interface DashboardResponse {
@@ -428,6 +492,7 @@ export interface ExplorerRootItem {
   tag: string;
   ref: string;
   configured: boolean;
+  category_id?: string;
 }
 
 export interface ExplorerRootsResponse {
@@ -791,7 +856,9 @@ export interface PublicAppConfig {
   cn_inbox: string;
   jav_library: string;
   cn_library: string;
+  categories?: CategoryConfig[];
   metatube: PublicMetaTubeConfig;
+  tpdb?: PublicTPDBConfig;
   jav: JavConfig;
   engine: EngineConfig;
   ai: PublicAiConfig;
@@ -813,6 +880,7 @@ export interface AppConfigPatch {
   cn_inbox?: string;
   jav_library?: string;
   cn_library?: string;
+  categories?: CategoryConfig[];
   metatube?: {
     enabled?: boolean;
     base_url?: string;
@@ -823,6 +891,7 @@ export interface AppConfigPatch {
     provider_priority?: string[];
     on_scrape_fail?: OnScrapeFailPolicy;
   };
+  tpdb?: TPDBConfigPatch;
   jav?: Partial<JavConfig>;
   engine?: Partial<EngineConfig>;
   ai?: {

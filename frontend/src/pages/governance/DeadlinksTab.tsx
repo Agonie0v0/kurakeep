@@ -19,7 +19,8 @@ import type {
   DeadlinksScanResponse,
   HistoryItem,
 } from '../../types/api';
-import { getErrorMessage, getMediaBadgeMeta } from './shared';
+import { TypeBadge } from '../inbox/shared';
+import { getErrorMessage } from './shared';
 
 export interface DeadlinksTabProps {
   onCountChange?: (count: number) => void;
@@ -163,7 +164,6 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
               </thead>
               <tbody>
                 {items.map((item) => {
-                  const mediaBadge = getMediaBadgeMeta(item.media_type);
                   return (
                     <tr key={item.id}>
                       <td>
@@ -175,9 +175,7 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
                         </Cluster>
                       </td>
                       <td>
-                        <span className={`badge ${mediaBadge.className}`}>
-                          {mediaBadge.label}
-                        </span>
+                        <TypeBadge type={item.media_type} />
                       </td>
                       <td className="mono t-meta u-break-all">
                         {item.target_dir || '—'}

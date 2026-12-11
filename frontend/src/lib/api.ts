@@ -62,6 +62,7 @@ import type {
   StorageTestResponse,
   SystemStatus,
   SystemVersionInfo,
+  TPDBTestResponse,
   TitleAlias,
   UpdateCheckResponse,
   UpdateState,
@@ -269,7 +270,7 @@ export const api = {
     payload: {
       number: string;
       title?: string;
-      type: 'jav' | 'cn';
+      type: string;
       provider?: string;
       movie_id?: string;
     },
@@ -682,6 +683,13 @@ export const api = {
     request<StorageTestResponse>('/api/test/storage', { method: 'POST' }),
   testMetaTube: () =>
     request<MetaTubeTestResponse>('/api/test/metatube', { method: 'POST' }),
+  testTPDB: (
+    override?: Partial<{ base_url: string; api_key: string; timeout_sec: number }>,
+  ) =>
+    request<TPDBTestResponse>('/api/test/tpdb', {
+      method: 'POST',
+      body: JSON.stringify(override ?? {}),
+    }),
   listDirs: (ref = '') =>
     request<DirListResponse>(`/api/dirs?ref=${encodeURIComponent(ref)}`),
 
@@ -733,6 +741,42 @@ export function buildMetaTubeImageUrl(
   if (!provider || !id) return null;
   const sp = new URLSearchParams({ kind, provider, id });
   return `/api/metatube/image?${sp.toString()}`;
+}
+
+export function tpdbImageUrl(url?: string | null): string {
+  const clean = (url || '').trim();
+  if (!clean) return '';
+  return `/api/tpdb/image?url=${encodeURIComponent(clean)}`;
+}
+
+/** 统一解析 MetaTube / TPDB 封面代理地址 */
+export function resolveScrapeImageUrl(options: {
+  provider?: string | null;
+  movieId?: string | null;
+  imageUrl?: string | null;
+  kind?: 'primary' | 'thumb' | 'backdrop';
+}): string | null {
+  const provider = (options.provider || '').trim();
+  const providerLower = provider.toLowerCase();
+  const rawUrl = (options.imageUrl || '').trim();
+  if (providerLower === 'tpdb') {
+    return rawUrl ? tpdbImageUrl(rawUrl) : null;
+  }
+  const movieId = (options.movieId || '').trim();
+  if (provider && movieId) {
+    return buildMetaTubeImageUrl(provider, movieId, options.kind ?? 'thumb');
+  }
+  if (rawUrl) {
+    if (
+      /^https?:\/\//i.test(rawUrl) &&
+      (rawUrl.toLowerCase().includes('theporndb.net') ||
+        rawUrl.toLowerCase().includes('metadataapi.net'))
+    ) {
+      return tpdbImageUrl(rawUrl);
+    }
+    return rawUrl;
+  }
+  return null;
 }
 
 export function buildEmbyImageUrl(

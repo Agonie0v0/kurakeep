@@ -63,21 +63,20 @@ type offlineTorrentSummary struct {
 
 func buildOfflineTargets(cfg config.AppConfig) []offlineTargetOption {
 	creds := hasStorageCreds(cfg)
-	defs := []struct {
-		key   string
-		label string
-		ref   string
-	}{
-		{key: "mixed_inbox", label: "混合收件箱", ref: cfg.MixedInbox},
-		{key: "jav_inbox", label: "日区收件箱", ref: cfg.JavInbox},
-		{key: "cn_inbox", label: "国产收件箱", ref: cfg.CnInbox},
-	}
-	targets := make([]offlineTargetOption, 0, len(defs))
-	for _, d := range defs {
-		ref := strings.TrimSpace(d.ref)
+	cats := cfg.EnabledCategories()
+	targets := make([]offlineTargetOption, 0, 1+len(cats))
+	mixedRef := strings.TrimSpace(cfg.MixedInbox)
+	targets = append(targets, offlineTargetOption{
+		Key:        "mixed_inbox",
+		Label:      "混合收件箱",
+		Ref:        mixedRef,
+		Configured: creds && mixedRef != "",
+	})
+	for _, cat := range cats {
+		ref := strings.TrimSpace(cat.InboxDir)
 		targets = append(targets, offlineTargetOption{
-			Key:        d.key,
-			Label:      d.label,
+			Key:        cat.ID + "_inbox",
+			Label:      cat.Name + "收件箱",
 			Ref:        ref,
 			Configured: creds && ref != "",
 		})
@@ -140,9 +139,15 @@ func storageConfigFingerprint(cfg config.AppConfig) string {
 func offlineConfigFingerprint(cfg config.AppConfig) string {
 	h := sha256.New()
 	_, _ = h.Write([]byte(storageConfigFingerprint(cfg)))
-	for _, p := range []string{cfg.MixedInbox, cfg.JavInbox, cfg.CnInbox} {
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strings.TrimSpace(cfg.MixedInbox)))
+	for _, cat := range cfg.EnabledCategories() {
 		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(strings.TrimSpace(p)))
+		_, _ = h.Write([]byte(cat.ID))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(cat.Name))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(strings.TrimSpace(cat.InboxDir)))
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -448,12 +453,64 @@ func isEmptyOrRootOfflineTarget(dir string) bool {
 }
 
 func firstConfiguredOfflineInbox(cfg config.AppConfig) string {
-	for _, p := range []string{cfg.MixedInbox, cfg.JavInbox, cfg.CnInbox} {
+	if trimmed := strings.TrimSpace(cfg.MixedInbox); trimmed != "" {
+		return trimmed
+	}
+	for _, cat := range cfg.EnabledCategories() {
+		if trimmed := strings.TrimSpace(cat.InboxDir); trimmed != "" {
+			return trimmed
+		}
+	}
+	for _, p := range []string{cfg.JavInbox, cfg.CnInbox} {
 		if trimmed := strings.TrimSpace(p); trimmed != "" {
 			return trimmed
 		}
 	}
 	return ""
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func resolveOfflineTargetDir(cfg config.AppConfig, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if isEmptyOrRootOfflineTarget(trimmed) {
+		first := firstConfiguredOfflineInbox(cfg)
+		if first == "" {
+			return "", fmt.Errorf("请先在设置中配置至少一个收件箱目录，或手动指定保存目录")
+		}
+		return first, nil
+	}
+
+	lower := strings.ToLower(trimmed)
+	if lower == "mixed_inbox" || lower == "mixed" {
+		if p := strings.TrimSpace(cfg.MixedInbox); p != "" {
+			return p, nil
+		}
+		return "", fmt.Errorf("混合收件箱目录尚未配置")
+	}
+
+	if !strings.ContainsAny(trimmed, `/\`) && !isAllDigits(trimmed) {
+		for _, cat := range cfg.EnabledCategories() {
+			if lower == cat.ID+"_inbox" || lower == cat.ID {
+				if p := strings.TrimSpace(cat.InboxDir); p != "" {
+					return p, nil
+				}
+				return "", fmt.Errorf("分类「%s」的收件箱目录尚未配置", cat.Name)
+			}
+		}
+	}
+
+	return trimmed, nil
 }
 
 func (s *Server) handleAddOfflineTasks(w http.ResponseWriter, r *http.Request) {
@@ -475,13 +532,12 @@ func (s *Server) handleAddOfflineTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	defer closeFn()
 
-	if isEmptyOrRootOfflineTarget(targetDir) {
-		targetDir = firstConfiguredOfflineInbox(cfg)
-		if targetDir == "" {
-			writeError(w, http.StatusBadRequest, "请先在设置中配置至少一个收件箱目录（混合/日区/国产），或手动指定保存目录")
-			return
-		}
+	resolvedTarget, targetErr := resolveOfflineTargetDir(cfg, targetDir)
+	if targetErr != nil {
+		writeError(w, http.StatusBadRequest, targetErr.Error())
+		return
 	}
+	targetDir = resolvedTarget
 
 	hashes, err := oc.AddOfflineURLs(r.Context(), urls, targetDir)
 	if err != nil {
@@ -627,6 +683,9 @@ func parseAddOfflineRequest(w http.ResponseWriter, r *http.Request) (urls []stri
 			defer r.MultipartForm.RemoveAll()
 		}
 		targetDir = strings.TrimSpace(r.FormValue("target_dir"))
+		if targetDir == "" {
+			targetDir = strings.TrimSpace(r.FormValue("target"))
+		}
 		urls = append(urls, parseMultipartURLValues(r.MultipartForm.Value["urls"])...)
 
 		var headers []*multipart.FileHeader
@@ -654,11 +713,15 @@ func parseAddOfflineRequest(w http.ResponseWriter, r *http.Request) (urls []stri
 	var req struct {
 		URLs      json.RawMessage `json:"urls"`
 		TargetDir string          `json:"target_dir"`
+		Target    string          `json:"target"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		return nil, "", nil, fmt.Errorf("请求 JSON 格式错误")
 	}
 	targetDir = strings.TrimSpace(req.TargetDir)
+	if targetDir == "" {
+		targetDir = strings.TrimSpace(req.Target)
+	}
 	urls, err = parseFlexibleURLList(req.URLs)
 	if err != nil {
 		return nil, "", nil, err

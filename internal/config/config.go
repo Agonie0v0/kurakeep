@@ -20,7 +20,54 @@ const (
 
 	BlockedPolicyReview = "review"
 	BlockedPolicySkip   = "skip"
+
+	PipelineScrape  = "scrape"
+	PipelineClean   = "clean"
+	PipelineArchive = "archive"
+
+	ScraperNone     = ""
+	ScraperMetaTube = "metatube"
+	ScraperTPDB     = "tpdb"
+
+	MatchBuiltinNone    = ""
+	MatchBuiltinJav     = "jav_number"
+	MatchBuiltinCn      = "chinese"
+	MatchBuiltinWestern = "western"
+	MatchBuiltinKorean  = "korean"
+	MatchBuiltinAnime   = "anime"
 )
+
+// CategoryMatchRule defines built-in, keyword, and regex matching rules for auto-routing.
+type CategoryMatchRule struct {
+	Builtin  string   `json:"builtin"`
+	Keywords []string `json:"keywords"`
+	Regex    string   `json:"regex"`
+}
+
+// CategoryConfig defines a user-configurable media category, its pipeline, scraper, routes, and templates.
+type CategoryConfig struct {
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Enabled      bool              `json:"enabled"`
+	Pipeline     string            `json:"pipeline"`
+	Scraper      string            `json:"scraper"`
+	InboxDir     string            `json:"inbox_dir"`
+	LibraryDir   string            `json:"library_dir"`
+	DirTemplate  string            `json:"dir_template"`
+	FileTemplate string            `json:"file_template"`
+	Color        string            `json:"color"`
+	CoverEnabled *bool             `json:"cover_enabled,omitempty"`
+	NfoEnabled   *bool             `json:"nfo_enabled,omitempty"`
+	MatchRules   CategoryMatchRule `json:"match_rules"`
+}
+
+// TPDBConfig configures ThePornDB metadata scraping service.
+type TPDBConfig struct {
+	Enabled    bool   `json:"enabled"`
+	BaseURL    string `json:"base_url"`
+	APIKey     string `json:"api_key"`
+	TimeoutSec int    `json:"timeout_sec"`
+}
 
 // AppConfig defines the shared application configuration persisted in SQLite
 // and shared across storage, scraper, cleaner, engine, and web API packages.
@@ -30,13 +77,15 @@ type AppConfig struct {
 	Cd2Token   string `json:"cd2_token"`
 	Cookies115 string `json:"cookies_115"`
 
-	MixedInbox string `json:"mixed_inbox"`
-	JavInbox   string `json:"jav_inbox"`
-	CnInbox    string `json:"cn_inbox"`
-	JavLibrary string `json:"jav_library"`
-	CnLibrary  string `json:"cn_library"`
+	MixedInbox string           `json:"mixed_inbox"`
+	JavInbox   string           `json:"jav_inbox"`
+	CnInbox    string           `json:"cn_inbox"`
+	JavLibrary string           `json:"jav_library"`
+	CnLibrary  string           `json:"cn_library"`
+	Categories []CategoryConfig `json:"categories"`
 
 	MetaTube MetaTubeConfig `json:"metatube"`
+	TPDB     TPDBConfig     `json:"tpdb"`
 	Jav      JavConfig      `json:"jav"`
 	Engine   EngineConfig   `json:"engine"`
 	Ai       AiConfig       `json:"ai"`
@@ -189,7 +238,9 @@ type PublicAppConfig struct {
 	CnInbox          string               `json:"cn_inbox"`
 	JavLibrary       string               `json:"jav_library"`
 	CnLibrary        string               `json:"cn_library"`
+	Categories       []CategoryConfig     `json:"categories"`
 	MetaTube         PublicMetaTubeConfig `json:"metatube"`
+	TPDB             PublicTPDBConfig     `json:"tpdb"`
 	Jav              JavConfig            `json:"jav"`
 	Engine           EngineConfig         `json:"engine"`
 	Ai               PublicAiConfig       `json:"ai"`
@@ -212,6 +263,15 @@ type PublicMetaTubeConfig struct {
 	TranslateTarget  string   `json:"translate_target"`
 	ProviderPriority []string `json:"provider_priority"`
 	OnScrapeFail     string   `json:"on_scrape_fail"`
+}
+
+// PublicTPDBConfig is the API-safe view of TPDBConfig with APIKey masked.
+type PublicTPDBConfig struct {
+	Enabled      bool   `json:"enabled"`
+	BaseURL      string `json:"base_url"`
+	APIKeySet    bool   `json:"api_key_set"`
+	APIKeyMasked string `json:"api_key_masked"`
+	TimeoutSec   int    `json:"timeout_sec"`
 }
 
 // PublicAiConfig is the API-safe view of AiConfig.
@@ -272,7 +332,9 @@ type AppConfigPatch struct {
 	CnInbox    *string              `json:"cn_inbox"`
 	JavLibrary *string              `json:"jav_library"`
 	CnLibrary  *string              `json:"cn_library"`
+	Categories *[]CategoryConfig    `json:"categories"`
 	MetaTube   *MetaTubeConfigPatch `json:"metatube"`
+	TPDB       *TPDBConfigPatch     `json:"tpdb"`
 	Jav        *JavConfigPatch      `json:"jav"`
 	Engine     *EngineConfigPatch   `json:"engine"`
 	Ai         *AiConfigPatch       `json:"ai"`
@@ -294,6 +356,14 @@ type MetaTubeConfigPatch struct {
 	TranslateTarget  *string   `json:"translate_target"`
 	ProviderPriority *[]string `json:"provider_priority"`
 	OnScrapeFail     *string   `json:"on_scrape_fail"`
+}
+
+// TPDBConfigPatch represents a partial update payload for TPDBConfig.
+type TPDBConfigPatch struct {
+	Enabled    *bool   `json:"enabled"`
+	BaseURL    *string `json:"base_url"`
+	APIKey     *string `json:"api_key"`
+	TimeoutSec *int    `json:"timeout_sec"`
 }
 
 // JavConfigPatch represents a partial update payload for JavConfig.
@@ -445,10 +515,85 @@ func DefaultWords() WordsConfig {
 	}
 }
 
+// DefaultCategories returns the built-in default categories (jav and cn).
+func DefaultCategories() []CategoryConfig {
+	return []CategoryConfig{
+		{
+			ID:       "jav",
+			Name:     "日区",
+			Enabled:  true,
+			Pipeline: PipelineScrape,
+			Scraper:  ScraperMetaTube,
+			Color:    "sky",
+			MatchRules: CategoryMatchRule{
+				Builtin:  MatchBuiltinJav,
+				Keywords: []string{},
+			},
+		},
+		{
+			ID:       "cn",
+			Name:     "国产",
+			Enabled:  true,
+			Pipeline: PipelineClean,
+			Scraper:  ScraperNone,
+			Color:    "rose",
+			MatchRules: CategoryMatchRule{
+				Builtin:  MatchBuiltinCn,
+				Keywords: []string{},
+			},
+		},
+	}
+}
+
+// CategoryPresets returns optional preset category templates users can enable with one click.
+func CategoryPresets() []CategoryConfig {
+	return []CategoryConfig{
+		{
+			ID:           "western",
+			Name:         "欧美",
+			Enabled:      true,
+			Pipeline:     PipelineScrape,
+			Scraper:      ScraperTPDB,
+			DirTemplate:  "{studio}/{date} {title}",
+			FileTemplate: "{studio} - {date} - {title}",
+			Color:        "amber",
+			MatchRules: CategoryMatchRule{
+				Builtin:  MatchBuiltinWestern,
+				Keywords: []string{},
+			},
+		},
+		{
+			ID:       "kr",
+			Name:     "韩国",
+			Enabled:  true,
+			Pipeline: PipelineClean,
+			Scraper:  ScraperNone,
+			Color:    "violet",
+			MatchRules: CategoryMatchRule{
+				Builtin:  MatchBuiltinKorean,
+				Keywords: []string{"BJ", "Afreeca", "PandaTV", "韩国"},
+			},
+		},
+		{
+			ID:       "anime",
+			Name:     "动漫",
+			Enabled:  true,
+			Pipeline: PipelineClean,
+			Scraper:  ScraperNone,
+			Color:    "emerald",
+			MatchRules: CategoryMatchRule{
+				Builtin:  MatchBuiltinAnime,
+				Keywords: []string{"里番", "动漫", "Hentai", "OVA"},
+			},
+		},
+	}
+}
+
 // DefaultConfig returns a complete AppConfig populated with defaults.
 func DefaultConfig() AppConfig {
 	return AppConfig{
-		Backend: BackendCD2,
+		Backend:    BackendCD2,
+		Categories: DefaultCategories(),
 		MetaTube: MetaTubeConfig{
 			Enabled:          true,
 			BaseURL:          "http://metatube:8080",
@@ -457,6 +602,11 @@ func DefaultConfig() AppConfig {
 			TranslateTarget:  "zh-CN",
 			ProviderPriority: slices.Clone(defaultProviderPriority),
 			OnScrapeFail:     OnScrapeFailReview,
+		},
+		TPDB: TPDBConfig{
+			Enabled:    false,
+			BaseURL:    "https://api.theporndb.net",
+			TimeoutSec: 30,
 		},
 		Jav: JavConfig{
 			DirTemplate:          "{actor}/{number} {title}",
@@ -566,6 +716,9 @@ func (c AppConfig) Clone() AppConfig {
 	if c.Emby.PathMappings != nil {
 		out.Emby.PathMappings = slices.Clone(c.Emby.PathMappings)
 	}
+	if c.Categories != nil {
+		out.Categories = cloneCategorySlice(c.Categories)
+	}
 	return out
 }
 
@@ -575,6 +728,7 @@ func (c AppConfig) RedactedCopy() AppConfig {
 	out.Cd2Token = ""
 	out.Cookies115 = ""
 	out.MetaTube.Token = ""
+	out.TPDB.APIKey = ""
 	out.Ai.APIKey = ""
 	out.Notify.TelegramBotToken = ""
 	out.Notify.BarkKey = ""
@@ -599,6 +753,9 @@ func (c *AppConfig) Normalize() {
 	c.JavLibrary = strings.TrimSpace(c.JavLibrary)
 	c.CnLibrary = strings.TrimSpace(c.CnLibrary)
 
+	c.Categories = normalizeCategories(c.Categories, c.JavInbox, c.JavLibrary, c.CnInbox, c.CnLibrary)
+	syncLegacyRoutesFromCategories(c)
+
 	c.MetaTube.BaseURL = strings.TrimRight(strings.TrimSpace(c.MetaTube.BaseURL), "/")
 	if c.MetaTube.BaseURL == "" {
 		c.MetaTube.BaseURL = "http://metatube:8080"
@@ -606,6 +763,15 @@ func (c *AppConfig) Normalize() {
 	c.MetaTube.Token = strings.TrimSpace(c.MetaTube.Token)
 	if c.MetaTube.TimeoutSec <= 0 {
 		c.MetaTube.TimeoutSec = 45
+	}
+
+	c.TPDB.BaseURL = strings.TrimRight(strings.TrimSpace(c.TPDB.BaseURL), "/")
+	if c.TPDB.BaseURL == "" {
+		c.TPDB.BaseURL = "https://api.theporndb.net"
+	}
+	c.TPDB.APIKey = strings.TrimSpace(c.TPDB.APIKey)
+	if c.TPDB.TimeoutSec <= 0 {
+		c.TPDB.TimeoutSec = 30
 	}
 	c.MetaTube.TranslateTarget = strings.TrimSpace(c.MetaTube.TranslateTarget)
 	if c.MetaTube.TranslateTarget == "" {
@@ -799,12 +965,76 @@ func (c AppConfig) Configured() bool {
 		return false
 	}
 
-	mixedReady := strings.TrimSpace(c.MixedInbox) != "" &&
-		(strings.TrimSpace(c.JavLibrary) != "" || strings.TrimSpace(c.CnLibrary) != "")
-	javReady := strings.TrimSpace(c.JavInbox) != "" && strings.TrimSpace(c.JavLibrary) != ""
-	cnReady := strings.TrimSpace(c.CnInbox) != "" && strings.TrimSpace(c.CnLibrary) != ""
+	mixedReady := strings.TrimSpace(c.MixedInbox) != ""
+	hasLib := false
+	hasOwnRoute := false
+	for _, cat := range c.EnabledCategories() {
+		if strings.TrimSpace(cat.LibraryDir) == "" {
+			continue
+		}
+		hasLib = true
+		if strings.TrimSpace(cat.InboxDir) != "" {
+			hasOwnRoute = true
+			break
+		}
+	}
+	return (mixedReady && hasLib) || hasOwnRoute
+}
 
-	return mixedReady || javReady || cnReady
+// EffectiveCategories returns a normalized slice of configured categories without mutating c,
+// preserving compatibility for callers that populate legacy Jav*/Cn* fields directly.
+func (c AppConfig) EffectiveCategories() []CategoryConfig {
+	return normalizeCategories(c.Categories, c.JavInbox, c.JavLibrary, c.CnInbox, c.CnLibrary)
+}
+
+// EnabledCategories returns all enabled categories from EffectiveCategories.
+func (c AppConfig) EnabledCategories() []CategoryConfig {
+	eff := c.EffectiveCategories()
+	out := make([]CategoryConfig, 0, len(eff))
+	for _, cat := range eff {
+		if cat.Enabled {
+			out = append(out, cat)
+		}
+	}
+	return out
+}
+
+// CategoryByID looks up a category by ID (case-insensitive) from EffectiveCategories.
+func (c AppConfig) CategoryByID(id string) (CategoryConfig, bool) {
+	target := strings.ToLower(strings.TrimSpace(id))
+	if target == "" {
+		return CategoryConfig{}, false
+	}
+	for _, cat := range c.EffectiveCategories() {
+		if cat.ID == target {
+			return cat, true
+		}
+	}
+	return CategoryConfig{}, false
+}
+
+// CategoryLibraryDir returns the configured library directory for category id, or "".
+func (c AppConfig) CategoryLibraryDir(id string) string {
+	if cat, ok := c.CategoryByID(id); ok {
+		return cat.LibraryDir
+	}
+	return ""
+}
+
+// CategoryInboxDir returns the configured inbox directory for category id, or "".
+func (c AppConfig) CategoryInboxDir(id string) string {
+	if cat, ok := c.CategoryByID(id); ok {
+		return cat.InboxDir
+	}
+	return ""
+}
+
+// CategoryPipeline returns the configured pipeline for category id, or "".
+func (c AppConfig) CategoryPipeline(id string) string {
+	if cat, ok := c.CategoryByID(id); ok {
+		return cat.Pipeline
+	}
+	return ""
 }
 
 // ToPublic converts AppConfig into a secret-safe PublicAppConfig for HTTP responses.
@@ -819,6 +1049,16 @@ func (c AppConfig) ToPublic() PublicAppConfig {
 	if cloned.Emby.PathMappings == nil {
 		cloned.Emby.PathMappings = []PathMapping{}
 	}
+	effCats := cloned.EffectiveCategories()
+	javInbox, javLib := cloned.JavInbox, cloned.JavLibrary
+	cnInbox, cnLib := cloned.CnInbox, cloned.CnLibrary
+	for _, cat := range effCats {
+		if cat.ID == "jav" {
+			javInbox, javLib = cat.InboxDir, cat.LibraryDir
+		} else if cat.ID == "cn" {
+			cnInbox, cnLib = cat.InboxDir, cat.LibraryDir
+		}
+	}
 	return PublicAppConfig{
 		Backend:          cloned.Backend,
 		Cd2Address:       cloned.Cd2Address,
@@ -827,10 +1067,11 @@ func (c AppConfig) ToPublic() PublicAppConfig {
 		Cookies115Set:    cloned.Cookies115 != "",
 		Cookies115Masked: MaskSecret(cloned.Cookies115),
 		MixedInbox:       cloned.MixedInbox,
-		JavInbox:         cloned.JavInbox,
-		CnInbox:          cloned.CnInbox,
-		JavLibrary:       cloned.JavLibrary,
-		CnLibrary:        cloned.CnLibrary,
+		JavInbox:         javInbox,
+		CnInbox:          cnInbox,
+		JavLibrary:       javLib,
+		CnLibrary:        cnLib,
+		Categories:       effCats,
 		MetaTube: PublicMetaTubeConfig{
 			Enabled:          cloned.MetaTube.Enabled,
 			BaseURL:          cloned.MetaTube.BaseURL,
@@ -841,6 +1082,13 @@ func (c AppConfig) ToPublic() PublicAppConfig {
 			TranslateTarget:  cloned.MetaTube.TranslateTarget,
 			ProviderPriority: cloned.MetaTube.ProviderPriority,
 			OnScrapeFail:     cloned.MetaTube.OnScrapeFail,
+		},
+		TPDB: PublicTPDBConfig{
+			Enabled:      cloned.TPDB.Enabled,
+			BaseURL:      cloned.TPDB.BaseURL,
+			APIKeySet:    cloned.TPDB.APIKey != "",
+			APIKeyMasked: MaskSecret(cloned.TPDB.APIKey),
+			TimeoutSec:   cloned.TPDB.TimeoutSec,
 		},
 		Jav:    cloned.Jav,
 		Engine: cloned.Engine,
@@ -909,21 +1157,33 @@ func (c *AppConfig) ApplyUpdate(patch AppConfigPatch) {
 	if patch.MixedInbox != nil {
 		c.MixedInbox = *patch.MixedInbox
 	}
-	if patch.JavInbox != nil {
-		c.JavInbox = *patch.JavInbox
-	}
-	if patch.CnInbox != nil {
-		c.CnInbox = *patch.CnInbox
-	}
-	if patch.JavLibrary != nil {
-		c.JavLibrary = *patch.JavLibrary
-	}
-	if patch.CnLibrary != nil {
-		c.CnLibrary = *patch.CnLibrary
+	if patch.Categories != nil {
+		c.Categories = cloneCategorySlice(*patch.Categories)
+		syncLegacyRoutesFromCategories(c)
+	} else {
+		if patch.JavInbox != nil {
+			c.JavInbox = *patch.JavInbox
+			c.setCategoryDir("jav", true, *patch.JavInbox)
+		}
+		if patch.CnInbox != nil {
+			c.CnInbox = *patch.CnInbox
+			c.setCategoryDir("cn", true, *patch.CnInbox)
+		}
+		if patch.JavLibrary != nil {
+			c.JavLibrary = *patch.JavLibrary
+			c.setCategoryDir("jav", false, *patch.JavLibrary)
+		}
+		if patch.CnLibrary != nil {
+			c.CnLibrary = *patch.CnLibrary
+			c.setCategoryDir("cn", false, *patch.CnLibrary)
+		}
 	}
 
 	if patch.MetaTube != nil {
 		c.applyMetaTubePatch(*patch.MetaTube)
+	}
+	if patch.TPDB != nil {
+		c.applyTPDBPatch(*patch.TPDB)
 	}
 	if patch.Jav != nil {
 		c.applyJavPatch(*patch.Jav)
@@ -980,6 +1240,21 @@ func (c *AppConfig) applyMetaTubePatch(p MetaTubeConfigPatch) {
 	}
 	if p.OnScrapeFail != nil {
 		c.MetaTube.OnScrapeFail = *p.OnScrapeFail
+	}
+}
+
+func (c *AppConfig) applyTPDBPatch(p TPDBConfigPatch) {
+	if p.Enabled != nil {
+		c.TPDB.Enabled = *p.Enabled
+	}
+	if p.BaseURL != nil {
+		c.TPDB.BaseURL = *p.BaseURL
+	}
+	if p.APIKey != nil && strings.TrimSpace(*p.APIKey) != "" {
+		c.TPDB.APIKey = *p.APIKey
+	}
+	if p.TimeoutSec != nil {
+		c.TPDB.TimeoutSec = *p.TimeoutSec
 	}
 }
 
@@ -1278,4 +1553,244 @@ func cleanPathMappings(in []PathMapping) []PathMapping {
 		})
 	}
 	return out
+}
+
+func cloneBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneCategorySlice(in []CategoryConfig) []CategoryConfig {
+	if in == nil {
+		return nil
+	}
+	out := make([]CategoryConfig, len(in))
+	for i, cat := range in {
+		out[i] = cat
+		out[i].CoverEnabled = cloneBoolPtr(cat.CoverEnabled)
+		out[i].NfoEnabled = cloneBoolPtr(cat.NfoEnabled)
+		if cat.MatchRules.Keywords != nil {
+			out[i].MatchRules.Keywords = slices.Clone(cat.MatchRules.Keywords)
+		} else {
+			out[i].MatchRules.Keywords = []string{}
+		}
+	}
+	return out
+}
+
+func sanitizeCategoryID(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-':
+			b.WriteRune(r)
+		case r == ' ':
+			b.WriteByte('-')
+		}
+	}
+	return strings.Trim(b.String(), "-_")
+}
+
+func normalizeCategoryColor(raw, id string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "sky", "rose", "amber", "violet", "emerald", "teal", "indigo", "slate":
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+	switch id {
+	case "jav":
+		return "sky"
+	case "cn":
+		return "rose"
+	case "western":
+		return "amber"
+	case "kr":
+		return "violet"
+	case "anime":
+		return "emerald"
+	default:
+		return "slate"
+	}
+}
+
+func normalizeCategoryPipeline(raw, id string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case PipelineScrape, PipelineClean, PipelineArchive:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+	if id == "jav" || id == "western" {
+		return PipelineScrape
+	}
+	return PipelineClean
+}
+
+func normalizeCategoryScraper(raw, pipeline, id string) string {
+	if pipeline != PipelineScrape {
+		return ScraperNone
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ScraperMetaTube:
+		return ScraperMetaTube
+	case ScraperTPDB:
+		return ScraperTPDB
+	case ScraperNone:
+		if id == "jav" {
+			return ScraperMetaTube
+		}
+		if id == "western" {
+			return ScraperTPDB
+		}
+		return ScraperNone
+	default:
+		if id == "jav" {
+			return ScraperMetaTube
+		}
+		if id == "western" {
+			return ScraperTPDB
+		}
+		return ScraperNone
+	}
+}
+
+func normalizeMatchBuiltin(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case MatchBuiltinJav, MatchBuiltinCn, MatchBuiltinWestern, MatchBuiltinKorean, MatchBuiltinAnime:
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return MatchBuiltinNone
+	}
+}
+
+func normalizeCategories(raw []CategoryConfig, javInbox, javLib, cnInbox, cnLib string) []CategoryConfig {
+	source := raw
+	if len(source) == 0 {
+		source = DefaultCategories()
+	}
+
+	seen := make(map[string]struct{}, len(source))
+	out := make([]CategoryConfig, 0, len(source))
+	for _, cat := range source {
+		id := sanitizeCategoryID(cat.ID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+
+		name := strings.TrimSpace(cat.Name)
+		if name == "" {
+			switch id {
+			case "jav":
+				name = "日区"
+			case "cn":
+				name = "国产"
+			default:
+				name = id
+			}
+		}
+
+		pipeline := normalizeCategoryPipeline(cat.Pipeline, id)
+		scraper := normalizeCategoryScraper(cat.Scraper, pipeline, id)
+		color := normalizeCategoryColor(cat.Color, id)
+
+		kw := cleanStringSlice(cat.MatchRules.Keywords)
+		if kw == nil {
+			kw = []string{}
+		}
+
+		norm := CategoryConfig{
+			ID:           id,
+			Name:         name,
+			Enabled:      cat.Enabled,
+			Pipeline:     pipeline,
+			Scraper:      scraper,
+			InboxDir:     strings.TrimSpace(cat.InboxDir),
+			LibraryDir:   strings.TrimSpace(cat.LibraryDir),
+			DirTemplate:  strings.TrimSpace(cat.DirTemplate),
+			FileTemplate: strings.TrimSpace(cat.FileTemplate),
+			Color:        color,
+			CoverEnabled: cloneBoolPtr(cat.CoverEnabled),
+			NfoEnabled:   cloneBoolPtr(cat.NfoEnabled),
+			MatchRules: CategoryMatchRule{
+				Builtin:  normalizeMatchBuiltin(cat.MatchRules.Builtin),
+				Keywords: kw,
+				Regex:    strings.TrimSpace(cat.MatchRules.Regex),
+			},
+		}
+		if id == "jav" {
+			if norm.InboxDir == "" && strings.TrimSpace(javInbox) != "" {
+				norm.InboxDir = strings.TrimSpace(javInbox)
+			}
+			if norm.LibraryDir == "" && strings.TrimSpace(javLib) != "" {
+				norm.LibraryDir = strings.TrimSpace(javLib)
+			}
+		} else if id == "cn" {
+			if norm.InboxDir == "" && strings.TrimSpace(cnInbox) != "" {
+				norm.InboxDir = strings.TrimSpace(cnInbox)
+			}
+			if norm.LibraryDir == "" && strings.TrimSpace(cnLib) != "" {
+				norm.LibraryDir = strings.TrimSpace(cnLib)
+			}
+		}
+		out = append(out, norm)
+	}
+
+	if len(out) == 0 {
+		return normalizeCategories(DefaultCategories(), javInbox, javLib, cnInbox, cnLib)
+	}
+	return out
+}
+
+func syncLegacyRoutesFromCategories(c *AppConfig) {
+	c.JavInbox = ""
+	c.JavLibrary = ""
+	c.CnInbox = ""
+	c.CnLibrary = ""
+	for _, cat := range c.Categories {
+		switch sanitizeCategoryID(cat.ID) {
+		case "jav":
+			c.JavInbox = strings.TrimSpace(cat.InboxDir)
+			c.JavLibrary = strings.TrimSpace(cat.LibraryDir)
+		case "cn":
+			c.CnInbox = strings.TrimSpace(cat.InboxDir)
+			c.CnLibrary = strings.TrimSpace(cat.LibraryDir)
+		}
+	}
+}
+
+func (c *AppConfig) setCategoryDir(id string, isInbox bool, val string) {
+	if len(c.Categories) == 0 {
+		c.Categories = DefaultCategories()
+	}
+	trimmed := strings.TrimSpace(val)
+	for i := range c.Categories {
+		if sanitizeCategoryID(c.Categories[i].ID) == id {
+			if isInbox {
+				c.Categories[i].InboxDir = trimmed
+			} else {
+				c.Categories[i].LibraryDir = trimmed
+			}
+			return
+		}
+	}
+	for _, def := range DefaultCategories() {
+		if def.ID == id {
+			if isInbox {
+				def.InboxDir = trimmed
+			} else {
+				def.LibraryDir = trimmed
+			}
+			c.Categories = append(c.Categories, def)
+			return
+		}
+	}
 }

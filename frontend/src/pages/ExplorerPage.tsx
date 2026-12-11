@@ -37,6 +37,7 @@ import {
 import { DirPickerDialog } from '../components/DirPickerDialog';
 import { OfflineAddModal } from '../components/OfflineAddModal';
 import { useToast } from '../components/Toast';
+import { useCategories, getCategoryMeta } from '../lib/categories';
 import {
   Badge,
   Button,
@@ -57,6 +58,7 @@ import { formatBytes, formatTimestamp } from '../lib/format';
 import '../styles/stitch-media-sandbox.css';
 import '../styles/explorer-actions.css';
 import type {
+  CategoryConfig,
   ExplorerConflictPolicy,
   ExplorerDetailResponse,
   ExplorerEntry,
@@ -98,17 +100,22 @@ interface RowMenuState {
   openUp: boolean;
 }
 
-const ROOT_ROUTE: Record<string, RouteMode> = {
-  jav_inbox: 'jav',
-  cn_inbox: 'cn',
-  mixed_inbox: 'mixed',
-};
+function deriveRootCategoryId(r: ExplorerRootItem): string {
+  const explicit = (r.category_id ?? '').trim().toLowerCase();
+  if (explicit) return explicit;
+  if (r.key === 'mixed_inbox') return 'mixed';
+  if (r.key.endsWith('_inbox')) return r.key.slice(0, -'_inbox'.length).toLowerCase();
+  if (r.key.endsWith('_library')) return r.key.slice(0, -'_library'.length).toLowerCase();
+  return '';
+}
 
-const INBOX_ROUTE_PRIORITY: Record<string, number> = {
-  jav_inbox: 3,
-  cn_inbox: 2,
-  mixed_inbox: 1,
-};
+function isInboxRootItem(r: ExplorerRootItem): boolean {
+  return r.tag === 'inbox' || r.key.endsWith('_inbox');
+}
+
+function deriveInboxRouteHint(r: ExplorerRootItem): RouteMode {
+  return deriveRootCategoryId(r) || 'mixed';
+}
 
 const CONFLICT_POLICY_OPTIONS: ReadonlyArray<{
   value: ExplorerConflictPolicy;
@@ -119,30 +126,45 @@ const CONFLICT_POLICY_OPTIONS: ReadonlyArray<{
   { value: 'skip', label: '跳过' },
 ];
 
-type ExplorerNavTone = 'jav' | 'cn';
-
 interface ExplorerRootDisplayMeta {
   label: string;
   group: 'top' | 'inbox' | 'library';
   icon: 'drive' | 'inbox' | 'film';
-  tone?: ExplorerNavTone;
+  dotColor?: string;
 }
 
-const ROOT_DISPLAY_META: Record<string, ExplorerRootDisplayMeta> = {
-  root: { label: '全部文件', group: 'top', icon: 'drive' },
-  mixed_inbox: { label: '混合', group: 'inbox', icon: 'inbox' },
-  jav_inbox: { label: '日区', group: 'inbox', icon: 'inbox', tone: 'jav' },
-  cn_inbox: { label: '国产', group: 'inbox', icon: 'inbox', tone: 'cn' },
-  jav_library: { label: '日区', group: 'library', icon: 'film', tone: 'jav' },
-  cn_library: { label: '国产', group: 'library', icon: 'film', tone: 'cn' },
-};
+function getRootDisplayMeta(
+  r: ExplorerRootItem,
+  categories: readonly CategoryConfig[],
+): ExplorerRootDisplayMeta {
+  const group: ExplorerRootDisplayMeta['group'] =
+    r.tag === 'inbox' || r.key.endsWith('_inbox')
+      ? 'inbox'
+      : r.tag === 'library' || r.key.endsWith('_library')
+        ? 'library'
+        : 'top';
+  const icon: ExplorerRootDisplayMeta['icon'] =
+    group === 'inbox' ? 'inbox' : group === 'library' ? 'film' : 'drive';
 
-function getRootDisplayMeta(r: ExplorerRootItem): ExplorerRootDisplayMeta {
-  const preset = ROOT_DISPLAY_META[r.key];
-  if (preset) return preset;
-  if (r.tag === 'inbox') return { label: r.label, group: 'inbox', icon: 'inbox' };
-  if (r.tag === 'library') return { label: r.label, group: 'library', icon: 'film' };
-  return { label: r.label, group: 'top', icon: 'drive' };
+  if (r.key === 'root' || group === 'top') {
+    return { label: r.key === 'root' ? '全部文件' : r.label || r.key, group, icon };
+  }
+
+  const catId = deriveRootCategoryId(r);
+  if (catId === 'mixed') {
+    return { label: r.label || '混合', group, icon };
+  }
+  if (catId) {
+    const catMeta = getCategoryMeta(categories, catId);
+    const hasConfiguredMeta = categories.some((c) => c.id === catId);
+    return {
+      label: hasConfiguredMeta ? catMeta.name : r.label || catMeta.name,
+      group,
+      icon,
+      dotColor: catMeta.colorMeta.dot,
+    };
+  }
+  return { label: r.label || r.key, group, icon };
 }
 
 function renderRootIcon(kind: ExplorerRootDisplayMeta['icon']) {
@@ -210,7 +232,7 @@ function resolveRouteMatch(
   activeKey: string,
 ): { routeHint: RouteMode; matchedInboxRef?: string } {
   const inboxRoots = rootItems.filter(
-    (r) => r.configured && Boolean(r.ref) && r.key in INBOX_ROUTE_PRIORITY,
+    (r) => r.configured && Boolean(r.ref) && isInboxRootItem(r),
   );
   const candidates = [entry.full_path, entry.id, currentDir].filter(
     (v): v is string => Boolean(v && v.trim()),
@@ -223,7 +245,8 @@ function resolveRouteMatch(
     for (const root of inboxRoots) {
       if (!matchesInboxRoot(cand, root.ref)) continue;
       const normLen = normalizeMatchRef(root.ref).length;
-      const prio = INBOX_ROUTE_PRIORITY[root.key] ?? 0;
+      const route = deriveInboxRouteHint(root);
+      const prio = route === 'mixed' ? 1 : 3;
       const score = normLen * 10 + prio;
       if (score > bestScore) {
         bestScore = score;
@@ -234,12 +257,14 @@ function resolveRouteMatch(
 
   if (bestRoot) {
     return {
-      routeHint: ROOT_ROUTE[bestRoot.key] ?? 'mixed',
+      routeHint: deriveInboxRouteHint(bestRoot),
       matchedInboxRef: bestRoot.ref,
     };
   }
+  const activeRoot = rootItems.find((r) => r.key === activeKey);
   return {
-    routeHint: ROOT_ROUTE[activeKey] ?? 'mixed',
+    routeHint:
+      activeRoot && isInboxRootItem(activeRoot) ? deriveInboxRouteHint(activeRoot) : 'mixed',
   };
 }
 
@@ -271,6 +296,7 @@ async function copyText(text: string): Promise<boolean> {
 
 export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
   const toast = useToast();
+  const { categories } = useCategories();
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const nextForceRef = useRef(false);
   const detailReqIdRef = useRef(0);
@@ -1131,16 +1157,16 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
     const inbox: ExplorerRootItem[] = [];
     const library: ExplorerRootItem[] = [];
     for (const r of roots?.items ?? []) {
-      const group = getRootDisplayMeta(r).group;
+      const group = getRootDisplayMeta(r, categories).group;
       if (group === 'inbox') inbox.push(r);
       else if (group === 'library') library.push(r);
       else top.push(r);
     }
     return { top, inbox, library };
-  }, [roots?.items]);
+  }, [roots?.items, categories]);
 
   const renderRootNavItem = (r: ExplorerRootItem) => {
-    const meta = getRootDisplayMeta(r);
+    const meta = getRootDisplayMeta(r, categories);
     return (
       <button
         key={r.key}
@@ -1153,8 +1179,12 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
         <span className="nav-main">
           {renderRootIcon(meta.icon)}
           <span className="trunc">{meta.label}</span>
-          {meta.tone ? (
-            <span className={`explorer-nav-dot is-${meta.tone}`} aria-hidden="true" />
+          {meta.dotColor ? (
+            <span
+              className="explorer-nav-dot"
+              style={{ background: meta.dotColor }}
+              aria-hidden="true"
+            />
           ) : null}
         </span>
         {!r.configured ? <span className="badge">未配置</span> : null}

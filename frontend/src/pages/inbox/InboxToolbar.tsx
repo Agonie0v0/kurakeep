@@ -1,4 +1,5 @@
 import { Button, Chip, FilterBar, SearchInput, Segmented } from '../../components/ui';
+import { useCategories } from '../../lib/categories';
 import type { InboxTab, QueueStatusFilter, RouteFilter, TypeFilter } from './types';
 
 export interface InboxToolbarProps {
@@ -51,6 +52,43 @@ export function InboxToolbar({
   query,
   onQueryChange,
 }: InboxToolbarProps) {
+  const { categories, getMeta } = useCategories();
+
+  const routeOptions: { value: RouteFilter; label: string }[] = [
+    {
+      value: 'all',
+      label: routeCounts ? `全部 ${routeCounts.all ?? 0}` : '全部',
+    },
+  ];
+  const seenRoutes = new Set<string>(['all']);
+  if (!routeCounts || 'mixed' in routeCounts || routeFilter === 'mixed') {
+    seenRoutes.add('mixed');
+    routeOptions.push({
+      value: 'mixed',
+      label: routeCounts ? `混合 ${routeCounts.mixed ?? 0}` : '混合',
+    });
+  }
+  for (const cat of categories) {
+    if (cat.enabled || (routeCounts?.[cat.id] ?? 0) > 0 || routeFilter === cat.id) {
+      seenRoutes.add(cat.id);
+      routeOptions.push({
+        value: cat.id,
+        label: routeCounts ? `${cat.name} ${routeCounts[cat.id] ?? 0}` : cat.name,
+      });
+    }
+  }
+  if (routeCounts) {
+    for (const key of Object.keys(routeCounts)) {
+      if (seenRoutes.has(key)) continue;
+      seenRoutes.add(key);
+      const meta = getMeta(key);
+      routeOptions.push({
+        value: key,
+        label: `${meta.name} ${routeCounts[key] ?? 0}`,
+      });
+    }
+  }
+
   return (
     <FilterBar
       border="bottom"
@@ -65,24 +103,7 @@ export function InboxToolbar({
                 if (onRouteFilterChange) onRouteFilterChange(next);
                 else if (next === 'all') onClearRouteFilter();
               }}
-              options={[
-                {
-                  value: 'all',
-                  label: routeCounts ? `全部 ${routeCounts.all}` : '全部',
-                },
-                {
-                  value: 'mixed',
-                  label: routeCounts ? `混合 ${routeCounts.mixed}` : '混合',
-                },
-                {
-                  value: 'jav',
-                  label: routeCounts ? `日区 ${routeCounts.jav}` : '日区',
-                },
-                {
-                  value: 'cn',
-                  label: routeCounts ? `国产 ${routeCounts.cn}` : '国产',
-                },
-              ]}
+              options={routeOptions}
             />
             {onTypeFilterChange ? (
               <select
@@ -92,8 +113,13 @@ export function InboxToolbar({
                 onChange={(e) => onTypeFilterChange(e.target.value as TypeFilter)}
               >
                 <option value="all">全部类型</option>
-                <option value="jav">日区 JAV</option>
-                <option value="cn">国产</option>
+                <option value="unclassified">待分类</option>
+                {categories.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.name}
+                    {cat.enabled ? '' : ' (已停用)'}
+                  </option>
+                ))}
               </select>
             ) : null}
             <Chip active={showDismissed} onClick={() => onShowDismissedChange(!showDismissed)}>

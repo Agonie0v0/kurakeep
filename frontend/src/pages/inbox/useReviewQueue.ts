@@ -155,7 +155,11 @@ export function useReviewQueue(
     const q = queueQuery.trim().toLowerCase();
     return queueItems.filter((it) => {
       const norm = normalizeReviewItem(it);
-      if (typeFilter !== 'all' && norm.effectiveType !== typeFilter) return false;
+      if (typeFilter === 'unclassified') {
+        if (norm.effectiveType !== '') return false;
+      } else if (typeFilter !== 'all' && norm.effectiveType !== typeFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         it.source_name.toLowerCase().includes(q) ||

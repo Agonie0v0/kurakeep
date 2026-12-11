@@ -34,6 +34,7 @@ type explorerRoot struct {
 	Tag        string `json:"tag"`
 	Ref        string `json:"ref"`
 	Configured bool   `json:"configured"`
+	CategoryID string `json:"category_id,omitempty"`
 }
 
 type explorerBreadcrumb struct {
@@ -127,15 +128,36 @@ func (s *Server) handleExplorerRoots(w http.ResponseWriter, r *http.Request) {
 	items := []explorerRoot{
 		{Key: "root", Label: "云盘根目录", Tag: "root", Ref: backendRootRef(backend), Configured: creds},
 	}
-	for _, p := range []struct{ key, label, tag, ref string }{
-		{"mixed_inbox", "混合收件箱", "inbox", cfg.MixedInbox},
-		{"jav_inbox", "日区收件箱", "inbox", cfg.JavInbox},
-		{"cn_inbox", "国产收件箱", "inbox", cfg.CnInbox},
-		{"jav_library", "日区目标库", "library", cfg.JavLibrary},
-		{"cn_library", "国产目标库", "library", cfg.CnLibrary},
-	} {
-		ref := strings.TrimSpace(p.ref)
-		items = append(items, explorerRoot{Key: p.key, Label: p.label, Tag: p.tag, Ref: ref, Configured: creds && ref != ""})
+	mixedRef := strings.TrimSpace(cfg.MixedInbox)
+	items = append(items, explorerRoot{
+		Key:        "mixed_inbox",
+		Label:      "混合收件箱",
+		Tag:        "inbox",
+		Ref:        mixedRef,
+		Configured: creds && mixedRef != "",
+	})
+	cats := cfg.EnabledCategories()
+	for _, cat := range cats {
+		ref := strings.TrimSpace(cat.InboxDir)
+		items = append(items, explorerRoot{
+			Key:        cat.ID + "_inbox",
+			Label:      cat.Name + "收件箱",
+			Tag:        "inbox",
+			Ref:        ref,
+			Configured: creds && ref != "",
+			CategoryID: cat.ID,
+		})
+	}
+	for _, cat := range cats {
+		ref := strings.TrimSpace(cat.LibraryDir)
+		items = append(items, explorerRoot{
+			Key:        cat.ID + "_library",
+			Label:      cat.Name + "媒体库",
+			Tag:        "library",
+			Ref:        ref,
+			Configured: creds && ref != "",
+			CategoryID: cat.ID,
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"backend": backend, "items": items})
 }
@@ -496,7 +518,12 @@ func isProtectedRef(cfg config.AppConfig, id string) bool {
 	if id == "" || id == "/" || id == "0" {
 		return true
 	}
-	for _, p := range []string{cfg.MixedInbox, cfg.JavInbox, cfg.CnInbox, cfg.JavLibrary, cfg.CnLibrary} {
+	protected := make([]string, 0, 5+len(cfg.EffectiveCategories())*2)
+	protected = append(protected, cfg.MixedInbox, cfg.JavInbox, cfg.CnInbox, cfg.JavLibrary, cfg.CnLibrary)
+	for _, cat := range cfg.EffectiveCategories() {
+		protected = append(protected, cat.InboxDir, cat.LibraryDir)
+	}
+	for _, p := range protected {
 		if p = norm(p); p != "" && p == id {
 			return true
 		}

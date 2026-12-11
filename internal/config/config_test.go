@@ -582,3 +582,123 @@ func TestV1ApplyUpdatePartialAndSecretPreservation(t *testing.T) {
 		t.Fatalf("expected updated secrets, got tg=%q emby=%q", cfg.Notify.TelegramBotToken, cfg.Emby.APIKey)
 	}
 }
+
+func TestDynamicCategoriesPresetsTPDBAndBidirectionalSync(t *testing.T) {
+	// 1. DefaultCategories & CategoryPresets & TPDB defaults
+	def := DefaultConfig()
+	if len(def.Categories) != 2 || def.Categories[0].ID != "jav" || def.Categories[1].ID != "cn" {
+		t.Fatalf("unexpected DefaultCategories: %+v", def.Categories)
+	}
+	if def.Categories[0].Pipeline != PipelineScrape || def.Categories[0].Scraper != ScraperMetaTube || def.Categories[0].Color != "sky" || def.Categories[0].MatchRules.Builtin != MatchBuiltinJav {
+		t.Fatalf("unexpected default jav category: %+v", def.Categories[0])
+	}
+	if def.Categories[1].Pipeline != PipelineClean || def.Categories[1].Scraper != ScraperNone || def.Categories[1].Color != "rose" || def.Categories[1].MatchRules.Builtin != MatchBuiltinCn {
+		t.Fatalf("unexpected default cn category: %+v", def.Categories[1])
+	}
+	if def.TPDB.Enabled || def.TPDB.BaseURL != "https://api.theporndb.net" || def.TPDB.TimeoutSec != 30 {
+		t.Fatalf("unexpected TPDB defaults: %+v", def.TPDB)
+	}
+
+	presets := CategoryPresets()
+	if len(presets) != 3 || presets[0].ID != "western" || presets[1].ID != "kr" || presets[2].ID != "anime" {
+		t.Fatalf("unexpected CategoryPresets: %+v", presets)
+	}
+	if presets[0].Scraper != ScraperTPDB || presets[0].DirTemplate != "{studio}/{date} {title}" || presets[0].FileTemplate != "{studio} - {date} - {title}" {
+		t.Fatalf("unexpected western preset: %+v", presets[0])
+	}
+	if presets[1].Color != "violet" || !slices.Contains(presets[1].MatchRules.Keywords, "Afreeca") {
+		t.Fatalf("unexpected kr preset: %+v", presets[1])
+	}
+	if presets[2].Color != "emerald" || !slices.Contains(presets[2].MatchRules.Keywords, "OVA") {
+		t.Fatalf("unexpected anime preset: %+v", presets[2])
+	}
+
+	// 2. Clone & RedactedCopy & ToPublic TPDB masking
+	cov := true
+	def.Categories[0].CoverEnabled = &cov
+	def.Categories[0].MatchRules.Keywords = []string{"kw1"}
+	def.TPDB.Enabled = true
+	def.TPDB.APIKey = "tpdb-secret-9999"
+
+	redacted := def.RedactedCopy()
+	if redacted.TPDB.APIKey != "" {
+		t.Fatalf("RedactedCopy failed to clear TPDB.APIKey: %q", redacted.TPDB.APIKey)
+	}
+	*redacted.Categories[0].CoverEnabled = false
+	redacted.Categories[0].MatchRules.Keywords[0] = "mutated"
+	if !*def.Categories[0].CoverEnabled || def.Categories[0].MatchRules.Keywords[0] != "kw1" {
+		t.Fatalf("Clone/RedactedCopy shared category pointers/slices with original")
+	}
+
+	pub := def.ToPublic()
+	if !pub.TPDB.APIKeySet || pub.TPDB.APIKeyMasked != "••••••9999" || !pub.TPDB.Enabled {
+		t.Fatalf("unexpected PublicTPDBConfig: %+v", pub.TPDB)
+	}
+	if rawPub, err := json.Marshal(pub); err != nil || strings.Contains(string(rawPub), "tpdb-secret-9999") {
+		t.Fatalf("TPDB APIKey leaked into public JSON (err=%v)", err)
+	}
+
+	// 3. Normalize ID sanitization, dedup, fallbacks, and legacy struct compatibility
+	var legacy AppConfig
+	legacy.JavInbox = " /in/jav "
+	legacy.JavLibrary = " /lib/jav "
+	legacy.CnLibrary = " /lib/cn "
+	legacy.TPDB.BaseURL = " https://tpdb.local/ "
+	legacy.Normalize()
+	if len(legacy.Categories) != 2 || legacy.CategoryLibraryDir("jav") != "/lib/jav" || legacy.CategoryInboxDir("jav") != "/in/jav" || legacy.CategoryLibraryDir("cn") != "/lib/cn" {
+		t.Fatalf("legacy Normalize sync failed: cats=%+v", legacy.Categories)
+	}
+	if legacy.TPDB.BaseURL != "https://tpdb.local" || legacy.TPDB.TimeoutSec != 30 {
+		t.Fatalf("unexpected normalized TPDB: %+v", legacy.TPDB)
+	}
+
+	var messy AppConfig
+	messy.Categories = []CategoryConfig{
+		{ID: " Western! ", Name: "", Enabled: true, Pipeline: "bad", Scraper: "unknown", Color: "neon", LibraryDir: "/w1"},
+		{ID: "western", Name: "dup", Enabled: true, LibraryDir: "/w2"},
+		{ID: "!!!", Name: "invalid", Enabled: true},
+	}
+	messy.Normalize()
+	if len(messy.Categories) != 1 || messy.Categories[0].ID != "western" || messy.Categories[0].LibraryDir != "/w1" {
+		t.Fatalf("expected sanitized deduplicated categories, got %+v", messy.Categories)
+	}
+	if messy.Categories[0].Pipeline != PipelineScrape || messy.Categories[0].Scraper != ScraperTPDB || messy.Categories[0].Color != "amber" {
+		t.Fatalf("unexpected fallback normalization for western: %+v", messy.Categories[0])
+	}
+
+	// 4. Bidirectional ApplyUpdate sync (clearing/removing category clears legacy fields without resurrection!)
+	cfg := DefaultConfig()
+	cfg.Cd2Address = "http://127.0.0.1:19798"
+	cfg.Cd2Token = "tok"
+	cfg.JavInbox = "/dl/jav"
+	cfg.JavLibrary = "/media/jav"
+	cfg.Normalize()
+
+	emptyStr := ""
+	cfg.ApplyUpdate(AppConfigPatch{
+		Categories: &[]CategoryConfig{
+			{ID: "jav", Name: "日区", Enabled: false, Pipeline: PipelineScrape, Scraper: ScraperMetaTube, InboxDir: "", LibraryDir: ""},
+			{ID: "western", Name: "欧美", Enabled: true, Pipeline: PipelineScrape, Scraper: ScraperTPDB, InboxDir: "/dl/western", LibraryDir: "/media/western"},
+		},
+		TPDB: &TPDBConfigPatch{APIKey: &emptyStr},
+	})
+	if cfg.JavInbox != "" || cfg.JavLibrary != "" || cfg.CnInbox != "" || cfg.CnLibrary != "" {
+		t.Fatalf("clearing/removing jav & cn in Categories patch must clear legacy fields, got jav=(%q,%q) cn=(%q,%q)", cfg.JavInbox, cfg.JavLibrary, cfg.CnInbox, cfg.CnLibrary)
+	}
+	if !cfg.Configured() {
+		t.Fatal("expected Configured()=true when enabled western has InboxDir and LibraryDir")
+	}
+	if got := cfg.EnabledCategories(); len(got) != 1 || got[0].ID != "western" {
+		t.Fatalf("expected only enabled western category, got %+v", got)
+	}
+	if cfg.CategoryPipeline("western") != PipelineScrape || cfg.CategoryLibraryDir("western") != "/media/western" || cfg.CategoryInboxDir("western") != "/dl/western" {
+		t.Fatalf("helper mismatch for western: pipeline=%q lib=%q inbox=%q", cfg.CategoryPipeline("western"), cfg.CategoryLibraryDir("western"), cfg.CategoryInboxDir("western"))
+	}
+
+	// Legacy patch updates jav/cn categories when Categories patch is omitted.
+	newJavLib := "/media/jav-v2"
+	cfg.ApplyUpdate(AppConfigPatch{JavLibrary: &newJavLib})
+	if cfg.CategoryLibraryDir("jav") != "/media/jav-v2" || cfg.JavLibrary != "/media/jav-v2" {
+		t.Fatalf("legacy patch failed to update jav category: cat=%q field=%q", cfg.CategoryLibraryDir("jav"), cfg.JavLibrary)
+	}
+}

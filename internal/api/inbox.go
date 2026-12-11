@@ -12,10 +12,17 @@ import (
 func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
 	route := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("route")))
 	switch route {
-	case "", "all", "mixed", "jav", "cn":
+	case "", "all", "mixed":
 	default:
-		writeError(w, http.StatusBadRequest, "无效的 route 参数")
-		return
+		cfg, err := s.db.LoadConfig(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if _, ok := cfg.CategoryByID(route); !ok {
+			writeError(w, http.StatusBadRequest, "无效的 route 参数")
+			return
+		}
 	}
 
 	res, err := s.engine.ListInboxEntries(r.Context(), route)

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/Agonie0v0/kurakeep/internal/ai"
@@ -17,6 +19,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/jav"
 	"github.com/Agonie0v0/kurakeep/internal/metatube"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
+	"github.com/Agonie0v0/kurakeep/internal/tpdb"
 )
 
 const (
@@ -30,22 +33,23 @@ type fileMovePlan struct {
 }
 
 type resourcePlan struct {
-	MediaType     string
-	RelDir        string
-	TargetDir     string
-	Moves         []fileMovePlan
-	Junk          []storage.Entry
-	BundledImages []storage.Entry
-	NoVideo       bool
-	Parsed        jav.ParseResult
-	Number        string
-	Suffix        string
-	Movie         *metatube.MovieInfo
-	Candidates    []metatube.MovieSearchResult
-	ScrapeErr     string
-	CleanTitle    string
-	AiUsed        bool
-	Reason        string
+	MediaType      string
+	RelDir         string
+	TargetDir      string
+	Moves          []fileMovePlan
+	Junk           []storage.Entry
+	BundledImages  []storage.Entry
+	NoVideo        bool
+	NeedsReview    bool
+	Parsed         jav.ParseResult
+	Number         string
+	Suffix         string
+	Movie          *metatube.MovieInfo
+	Candidates     []metatube.MovieSearchResult
+	ScrapeErr      string
+	CleanTitle     string
+	AiUsed         bool
+	Reason         string
 	FileSize       int64
 	Quality        cleaner.QualityInfo
 	SourceParentID string
@@ -57,7 +61,7 @@ type scrapedPayload struct {
 }
 
 type planOptions struct {
-	OverrideType   string // "", "jav", "cn"
+	OverrideType   string // "", "jav", "cn", or any configured category ID
 	OverrideNumber string
 	OverrideTitle  string
 	LiveScrape     bool
@@ -68,6 +72,17 @@ type planOptions struct {
 	TrackAliasHits bool
 	IncrementHit   func(pattern string)
 	SourceParentID string
+}
+
+type keptVideo struct {
+	entry storage.Entry
+	part  int
+}
+
+type subEntry struct {
+	entry storage.Entry
+	info  jav.SubtitleInfo
+	part  int
 }
 
 func buildResourcePlan(
@@ -107,88 +122,113 @@ func buildResourcePlan(
 	}
 	if len(qualifyingVideos) == 0 {
 		plan.NoVideo = true
-		parsed := parseBestJAV(entry.Name, files)
-		plan.Parsed = parsed
-		plan.Number = parsed.Number
-		plan.Suffix = jav.BuildSuffix(parsed, cfg.Jav)
-		if opts.OverrideType == mediaTypeJAV || opts.OverrideType == mediaTypeCN {
-			plan.MediaType = opts.OverrideType
-		} else if routeHint == mediaTypeJAV || routeHint == mediaTypeCN {
-			plan.MediaType = routeHint
-		} else if parsed.IsJAV {
-			plan.MediaType = mediaTypeJAV
-		} else {
-			plan.MediaType = mediaTypeCN
-		}
+		clf := ClassifyEntry(ctx, entry.Name, files, routeHint, opts.OverrideType, cfg, advisor, false)
+		plan.Parsed = clf.ParsedJAV
+		plan.Number = clf.ParsedJAV.Number
+		plan.Suffix = jav.BuildSuffix(clf.ParsedJAV, cfg.Jav)
+		plan.MediaType = clf.CategoryID
 		return plan, nil
 	}
 
-	parsed := parseBestJAV(entry.Name, qualifyingVideos)
-	mediaType := strings.ToLower(strings.TrimSpace(opts.OverrideType))
-	if mediaType != mediaTypeJAV && mediaType != mediaTypeCN {
-		switch strings.ToLower(strings.TrimSpace(routeHint)) {
-		case mediaTypeJAV:
-			mediaType = mediaTypeJAV
-		case mediaTypeCN:
-			mediaType = mediaTypeCN
-		default:
-			if parsed.IsJAV {
-				mediaType = mediaTypeJAV
-			} else if opts.AllowAI && advisor != nil && advisor.AssistJavEnabled() {
-				guessNames := collectGuessNames(entry.Name, qualifyingVideos)
-				if guessed, err := advisor.GuessJavNumber(ctx, guessNames); err == nil && guessed != "" {
-					plan.AiUsed = true
-					gp := jav.ParseName(guessed)
-					if gp.IsJAV && gp.Number != "" {
-						parsed = gp
-					} else {
-						parsed = jav.ParseResult{
-							IsJAV:      true,
-							Number:     strings.ToUpper(strings.TrimSpace(guessed)),
-							Confidence: "low",
-						}
-					}
-					mediaType = mediaTypeJAV
-				} else {
-					mediaType = mediaTypeCN
-				}
-			} else {
-				mediaType = mediaTypeCN
-			}
-		}
+	clf := ClassifyEntry(ctx, entry.Name, qualifyingVideos, routeHint, opts.OverrideType, cfg, advisor, opts.AllowAI)
+	if clf.AiUsed {
+		plan.AiUsed = true
+	}
+	plan.Parsed = clf.ParsedJAV
+
+	if clf.Ambiguous || strings.TrimSpace(clf.CategoryID) == "" {
+		plan.MediaType = ""
+		plan.NeedsReview = true
+		plan.Reason = "混合收件箱未能自动识别分类，请手动选择目标分类"
+		plan.FileSize = qualifyingVideos[0].Size
+		plan.Quality = cleaner.ParseQualityFromNames(qualifyingVideos[0].Name, entry.Name)
+		return plan, nil
 	}
 
-	if mediaType == mediaTypeCN {
-		return buildCNPlan(ctx, entry, files, qualifyingVideos, cfg, advisor, opts, plan)
+	cat, ok := cfg.CategoryByID(clf.CategoryID)
+	if !ok {
+		cat = synthesizeFallbackCategory(clf.CategoryID, cfg)
 	}
-	return buildJAVPlan(ctx, entry, files, qualifyingVideos, parsed, cfg, mtClient, opts, plan)
+
+	switch strings.ToLower(strings.TrimSpace(cat.Pipeline)) {
+	case config.PipelineScrape:
+		if strings.EqualFold(strings.TrimSpace(cat.Scraper), config.ScraperTPDB) {
+			return buildTPDBPlan(ctx, entry, files, qualifyingVideos, cfg, cat, advisor, opts, plan)
+		}
+		return buildMetaTubePlan(ctx, entry, files, qualifyingVideos, clf.ParsedJAV, cfg, cat, mtClient, advisor, opts, plan)
+	case config.PipelineArchive:
+		return buildArchivePlan(ctx, entry, files, qualifyingVideos, cfg, cat, opts, plan)
+	default:
+		return buildCleanPlan(ctx, entry, files, qualifyingVideos, cfg, cat, advisor, opts, plan)
+	}
 }
 
-func buildJAVPlan(
-	ctx context.Context,
-	entry storage.Entry,
+func synthesizeFallbackCategory(id string, cfg config.AppConfig) config.CategoryConfig {
+	normID := strings.ToLower(strings.TrimSpace(id))
+	switch normID {
+	case mediaTypeJAV:
+		return config.CategoryConfig{
+			ID:           mediaTypeJAV,
+			Name:         "日区",
+			Enabled:      true,
+			Pipeline:     config.PipelineScrape,
+			Scraper:      config.ScraperMetaTube,
+			InboxDir:     cfg.JavInbox,
+			LibraryDir:   cfg.JavLibrary,
+			DirTemplate:  cfg.Jav.DirTemplate,
+			FileTemplate: cfg.Jav.FileTemplate,
+		}
+	case mediaTypeCN:
+		return config.CategoryConfig{
+			ID:         mediaTypeCN,
+			Name:       "国产",
+			Enabled:    true,
+			Pipeline:   config.PipelineClean,
+			Scraper:    config.ScraperNone,
+			InboxDir:   cfg.CnInbox,
+			LibraryDir: cfg.CnLibrary,
+		}
+	default:
+		return config.CategoryConfig{
+			ID:       normID,
+			Name:     normID,
+			Enabled:  true,
+			Pipeline: config.PipelineClean,
+			Scraper:  config.ScraperNone,
+		}
+	}
+}
+
+func categoryLibraryDirFallback(cfg config.AppConfig, cat config.CategoryConfig) string {
+	if lib := strings.TrimSpace(cat.LibraryDir); lib != "" {
+		return lib
+	}
+	if lib := strings.TrimSpace(cfg.CategoryLibraryDir(cat.ID)); lib != "" {
+		return lib
+	}
+	switch strings.ToLower(strings.TrimSpace(cat.ID)) {
+	case mediaTypeJAV:
+		return strings.TrimSpace(cfg.JavLibrary)
+	case mediaTypeCN:
+		return strings.TrimSpace(cfg.CnLibrary)
+	default:
+		return ""
+	}
+}
+
+func selectKeptVideosAndSubs(
 	files []storage.Entry,
 	qualifyingVideos []storage.Entry,
-	parsed jav.ParseResult,
-	cfg config.AppConfig,
-	mtClient *metatube.Client,
-	opts planOptions,
-	plan *resourcePlan,
-) (*resourcePlan, error) {
-	plan.MediaType = mediaTypeJAV
-
+	javCfg config.JavConfig,
+) ([]keptVideo, map[string]struct{}, []subEntry) {
 	videoNames := make([]string, len(qualifyingVideos))
 	for i, v := range qualifyingVideos {
 		videoNames[i] = v.Name
 	}
 	partMap := jav.DetectFolderParts(videoNames)
 
-	type keptVideo struct {
-		entry storage.Entry
-		part  int
-	}
 	var keptVideos []keptVideo
-	if cfg.Jav.KeepMultiParts && len(partMap) >= 2 {
+	if javCfg.KeepMultiParts && len(partMap) >= 2 {
 		byPart := make(map[int]storage.Entry)
 		var partOrder []int
 		for _, v := range qualifyingVideos {
@@ -208,7 +248,7 @@ func buildJAVPlan(
 	}
 	if len(keptVideos) == 0 {
 		p := 0
-		if cfg.Jav.KeepMultiParts {
+		if javCfg.KeepMultiParts {
 			p = partMap[qualifyingVideos[0].Name]
 			if p == 0 {
 				p = jav.ParseName(qualifyingVideos[0].Name).Part
@@ -216,6 +256,121 @@ func buildJAVPlan(
 		}
 		keptVideos = []keptVideo{{entry: qualifyingVideos[0], part: p}}
 	}
+
+	keptVideoIDs := make(map[string]struct{}, len(keptVideos))
+	for _, kv := range keptVideos {
+		keptVideoIDs[kv.entry.ID] = struct{}{}
+	}
+
+	var subs []subEntry
+	if javCfg.KeepSubtitles {
+		allNames := make([]string, 0, len(keptVideos)+len(files))
+		for _, kv := range keptVideos {
+			allNames = append(allNames, kv.entry.Name)
+		}
+		for _, f := range files {
+			if !f.IsDir && jav.ParseSubtitle(f.Name).IsSub {
+				allNames = append(allNames, f.Name)
+			}
+		}
+		folderParts := jav.DetectFolderParts(allNames)
+		for _, f := range files {
+			if f.IsDir {
+				continue
+			}
+			si := jav.ParseSubtitle(f.Name)
+			if !si.IsSub {
+				continue
+			}
+			p := si.Part
+			if p == 0 {
+				p = folderParts[f.Name]
+			}
+			subs = append(subs, subEntry{entry: f, info: si, part: p})
+		}
+	}
+
+	return keptVideos, keptVideoIDs, subs
+}
+
+func appendSubtitlesAndCollectJunk(
+	plan *resourcePlan,
+	entryName string,
+	files []storage.Entry,
+	keptVideoIDs map[string]struct{},
+	keptVideoCount int,
+	subs []subEntry,
+	usedTargetNames map[string]struct{},
+	firstVideoStem string,
+	videoStemsByPart map[int]string,
+) {
+	keptSubIDs := make(map[string]struct{}, len(subs))
+	// Sort subtitles largest-first so collisions keep the richer subtitle file.
+	sort.SliceStable(subs, func(i, j int) bool {
+		if subs[i].entry.Size != subs[j].entry.Size {
+			return subs[i].entry.Size > subs[j].entry.Size
+		}
+		return subs[i].entry.Name < subs[j].entry.Name
+	})
+	for _, s := range subs {
+		stem := firstVideoStem
+		if keptVideoCount > 1 && s.part > 0 {
+			if matchedStem, ok := videoStemsByPart[s.part]; ok {
+				stem = matchedStem
+			} else {
+				continue
+			}
+		}
+		if stem == "" {
+			continue
+		}
+		ext := filepathExtLower(s.entry.Name)
+		subName := jav.RenderSubtitleName(stem, s.info, ext)
+		if _, exists := usedTargetNames[strings.ToLower(subName)]; exists {
+			continue
+		}
+		usedTargetNames[strings.ToLower(subName)] = struct{}{}
+		keptSubIDs[s.entry.ID] = struct{}{}
+		plan.Moves = append(plan.Moves, fileMovePlan{
+			Source:     s.entry,
+			TargetName: subName,
+		})
+	}
+
+	for _, f := range files {
+		if f.IsDir {
+			continue
+		}
+		if _, ok := keptVideoIDs[f.ID]; ok {
+			continue
+		}
+		if _, ok := keptSubIDs[f.ID]; ok {
+			continue
+		}
+		plan.Junk = append(plan.Junk, f)
+	}
+
+	if len(plan.Moves) > 0 {
+		plan.FileSize = plan.Moves[0].Source.Size
+		plan.Quality = cleaner.ParseQualityFromNames(plan.Moves[0].Source.Name, entryName)
+	}
+}
+
+func buildMetaTubePlan(
+	ctx context.Context,
+	entry storage.Entry,
+	files []storage.Entry,
+	qualifyingVideos []storage.Entry,
+	parsed jav.ParseResult,
+	cfg config.AppConfig,
+	cat config.CategoryConfig,
+	mtClient *metatube.Client,
+	advisor *ai.Advisor,
+	opts planOptions,
+	plan *resourcePlan,
+) (*resourcePlan, error) {
+	plan.MediaType = cat.ID
+	keptVideos, keptVideoIDs, subs := selectKeptVideosAndSubs(files, qualifyingVideos, cfg.Jav)
 
 	// Merge flags across entry name and kept videos so folder/file tags combine cleanly.
 	entryParsed := jav.ParseName(entry.Name)
@@ -259,49 +414,29 @@ func buildJAVPlan(
 		number = parsed.Number
 	}
 
+	if number == "" && opts.AllowAI && opts.ExistingMovie == nil && advisor != nil && advisor.AssistJavEnabled() {
+		guessNames := collectGuessNames(entry.Name, qualifyingVideos)
+		if guessed, err := advisor.GuessJavNumber(ctx, guessNames); err == nil && strings.TrimSpace(guessed) != "" {
+			plan.AiUsed = true
+			gp := jav.ParseName(guessed)
+			if gp.IsJAV && gp.Number != "" {
+				number = gp.Number
+				parsed = gp
+			} else {
+				number = strings.ToUpper(strings.TrimSpace(guessed))
+				parsed = jav.ParseResult{
+					IsJAV:      true,
+					Number:     number,
+					Confidence: "low",
+				}
+			}
+		}
+	}
+
 	suffix := jav.BuildSuffix(parsed, cfg.Jav)
 	plan.Parsed = parsed
 	plan.Number = number
 	plan.Suffix = suffix
-
-	// Select subtitles and determine which files are kept vs junk.
-	keptVideoIDs := make(map[string]struct{}, len(keptVideos))
-	for _, kv := range keptVideos {
-		keptVideoIDs[kv.entry.ID] = struct{}{}
-	}
-
-	type subEntry struct {
-		entry storage.Entry
-		info  jav.SubtitleInfo
-		part  int
-	}
-	var subs []subEntry
-	if cfg.Jav.KeepSubtitles {
-		allNames := make([]string, 0, len(keptVideos)+len(files))
-		for _, kv := range keptVideos {
-			allNames = append(allNames, kv.entry.Name)
-		}
-		for _, f := range files {
-			if !f.IsDir && jav.ParseSubtitle(f.Name).IsSub {
-				allNames = append(allNames, f.Name)
-			}
-		}
-		folderParts := jav.DetectFolderParts(allNames)
-		for _, f := range files {
-			if f.IsDir {
-				continue
-			}
-			si := jav.ParseSubtitle(f.Name)
-			if !si.IsSub {
-				continue
-			}
-			p := si.Part
-			if p == 0 {
-				p = folderParts[f.Name]
-			}
-			subs = append(subs, subEntry{entry: f, info: si, part: p})
-		}
-	}
 
 	// Resolve MetaTube movie metadata.
 	plan.Candidates = opts.ExistingCands
@@ -326,9 +461,18 @@ func buildJAVPlan(
 		plan.ScrapeErr = "MetaTube 已禁用"
 	}
 
+	dirTpl := strings.TrimSpace(cat.DirTemplate)
+	if dirTpl == "" {
+		dirTpl = cfg.Jav.DirTemplate
+	}
+	fileTpl := strings.TrimSpace(cat.FileTemplate)
+	if fileTpl == "" {
+		fileTpl = cfg.Jav.FileTemplate
+	}
+
 	meta := buildJavMeta(number, suffix, plan.Movie)
-	plan.RelDir = jav.RenderDir(cfg.Jav.DirTemplate, meta, cfg.Jav)
-	plan.TargetDir = joinDisplayPath(cfg.JavLibrary, plan.RelDir)
+	plan.RelDir = jav.RenderDir(dirTpl, meta, cfg.Jav)
+	plan.TargetDir = joinDisplayPath(categoryLibraryDirFallback(cfg, cat), plan.RelDir)
 
 	usedTargetNames := make(map[string]struct{}, len(keptVideos)+len(subs))
 	videoStemsByPart := make(map[int]string, len(keptVideos))
@@ -338,7 +482,7 @@ func buildJAVPlan(
 		vMeta := meta
 		vMeta.Part = jav.FormatPart(kv.part, cfg.Jav)
 		ext := filepathExtLower(kv.entry.Name)
-		targetName := jav.RenderFile(cfg.Jav.FileTemplate, vMeta, ext, cfg.Jav)
+		targetName := jav.RenderFile(fileTpl, vMeta, ext, cfg.Jav)
 		targetName = deduplicateFileName(targetName, usedTargetNames)
 		usedTargetNames[strings.ToLower(targetName)] = struct{}{}
 
@@ -355,72 +499,171 @@ func buildJAVPlan(
 		})
 	}
 
-	keptSubIDs := make(map[string]struct{}, len(subs))
-	// Sort subtitles largest-first so collisions keep the richer subtitle file.
-	sort.SliceStable(subs, func(i, j int) bool {
-		if subs[i].entry.Size != subs[j].entry.Size {
-			return subs[i].entry.Size > subs[j].entry.Size
-		}
-		return subs[i].entry.Name < subs[j].entry.Name
-	})
-	for _, s := range subs {
-		stem := firstVideoStem
-		if len(keptVideos) > 1 && s.part > 0 {
-			if matchedStem, ok := videoStemsByPart[s.part]; ok {
-				stem = matchedStem
-			} else {
-				continue
-			}
-		}
-		if stem == "" {
-			continue
-		}
-		ext := filepathExtLower(s.entry.Name)
-		subName := jav.RenderSubtitleName(stem, s.info, ext)
-		if _, exists := usedTargetNames[strings.ToLower(subName)]; exists {
-			continue
-		}
-		usedTargetNames[strings.ToLower(subName)] = struct{}{}
-		keptSubIDs[s.entry.ID] = struct{}{}
-		plan.Moves = append(plan.Moves, fileMovePlan{
-			Source:     s.entry,
-			TargetName: subName,
-		})
-	}
-
-	for _, f := range files {
-		if f.IsDir {
-			continue
-		}
-		if _, ok := keptVideoIDs[f.ID]; ok {
-			continue
-		}
-		if _, ok := keptSubIDs[f.ID]; ok {
-			continue
-		}
-		plan.Junk = append(plan.Junk, f)
-	}
-
-	if len(plan.Moves) > 0 {
-		plan.FileSize = plan.Moves[0].Source.Size
-		plan.Quality = cleaner.ParseQualityFromNames(plan.Moves[0].Source.Name, entry.Name)
-	}
-
+	appendSubtitlesAndCollectJunk(plan, entry.Name, files, keptVideoIDs, len(keptVideos), subs, usedTargetNames, firstVideoStem, videoStemsByPart)
 	return plan, nil
 }
 
-func buildCNPlan(
+func buildTPDBPlan(
 	ctx context.Context,
 	entry storage.Entry,
 	files []storage.Entry,
 	qualifyingVideos []storage.Entry,
 	cfg config.AppConfig,
+	cat config.CategoryConfig,
 	advisor *ai.Advisor,
 	opts planOptions,
 	plan *resourcePlan,
 ) (*resourcePlan, error) {
-	plan.MediaType = mediaTypeCN
+	if (!cfg.TPDB.Enabled || strings.TrimSpace(cfg.TPDB.APIKey) == "") && opts.ExistingMovie == nil {
+		cleaned, err := buildCleanPlan(ctx, entry, files, qualifyingVideos, cfg, cat, advisor, opts, plan)
+		if err != nil {
+			return nil, err
+		}
+		if cleaned != nil {
+			cleaned.Reason = "TPDB 未配置，已按清洗模式处理"
+		}
+		return cleaned, nil
+	}
+
+	plan.MediaType = cat.ID
+	keptVideos, keptVideoIDs, subs := selectKeptVideosAndSubs(files, qualifyingVideos, cfg.Jav)
+
+	maxLen := cfg.Jav.MaxTitleLen
+	if maxLen <= 0 {
+		maxLen = 60
+	}
+
+	plan.Candidates = opts.ExistingCands
+	if opts.ExistingMovie != nil {
+		m := *opts.ExistingMovie
+		plan.Movie = &m
+	} else if opts.LiveScrape {
+		queryName := strings.TrimSpace(opts.OverrideNumber)
+		if queryName == "" {
+			queryName = strings.TrimSpace(opts.OverrideTitle)
+		}
+		explicitQuery := queryName != ""
+		if queryName == "" {
+			queryName = entry.Name
+			if entry.IsDir && cleaner.IsGenericDirName(entry.Name) && len(keptVideos) > 0 {
+				queryName = keptVideos[0].entry.Name
+			}
+		}
+
+		client := tpdb.NewClient(cfg.TPDB.BaseURL, cfg.TPDB.APIKey, time.Duration(cfg.TPDB.TimeoutSec)*time.Second)
+		res, err := client.ScrapeFilename(ctx, queryName)
+		if err != nil && ctx.Err() == nil && !explicitQuery && entry.IsDir && len(keptVideos) > 0 && keptVideos[0].entry.Name != "" && keptVideos[0].entry.Name != queryName {
+			if res2, err2 := client.ScrapeFilename(ctx, keptVideos[0].entry.Name); err2 == nil {
+				res = res2
+				err = nil
+			}
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, &storage.StopRunError{Message: "任务已取消", Err: ctx.Err()}
+			}
+			plan.ScrapeErr = err.Error()
+		} else if res != nil {
+			m := res.Movie
+			plan.Movie = &m
+			plan.Candidates = res.Candidates
+		}
+	}
+
+	var meta jav.Meta
+	if plan.Movie != nil {
+		num := strings.TrimSpace(plan.Movie.Number)
+		if num == "" {
+			num = strings.TrimSpace(plan.Movie.ID)
+		}
+		plan.Number = num
+		plan.CleanTitle = strings.TrimSpace(plan.Movie.Title)
+		meta = buildJavMeta(num, "", plan.Movie)
+	} else {
+		fallbackTitle := sanitizeCNTitle(opts.OverrideTitle, maxLen)
+		if fallbackTitle == "" {
+			titleSrc := entry.Name
+			if entry.IsDir && len(keptVideos) > 0 {
+				titleSrc = cleaner.ChooseTitleSource(entry.Name, keptVideos[0].entry.Name)
+			}
+			fallbackTitle = sanitizeCNTitle(cleanCNTitleWithAliases(titleSrc, maxLen, cfg.Words, opts.Aliases, opts.TrackAliasHits, opts.IncrementHit), maxLen)
+		}
+		if fallbackTitle == "" && len(keptVideos) > 0 {
+			fallbackTitle = sanitizeCNTitle(strings.TrimSuffix(keptVideos[0].entry.Name, filepathExtLower(keptVideos[0].entry.Name)), maxLen)
+		}
+		if fallbackTitle == "" {
+			fallbackTitle = sanitizeCNTitle(entry.Name, maxLen)
+		}
+		if fallbackTitle == "" {
+			fallbackTitle = "未命名欧美资源"
+		}
+		plan.CleanTitle = fallbackTitle
+		plan.Number = strings.TrimSpace(opts.OverrideNumber)
+		meta = jav.Meta{
+			Number: plan.Number,
+			Title:  fallbackTitle,
+		}
+	}
+
+	dirTpl := strings.TrimSpace(cat.DirTemplate)
+	if dirTpl == "" {
+		dirTpl = "{studio}/{date} {title}"
+	}
+	fileTpl := strings.TrimSpace(cat.FileTemplate)
+	if fileTpl == "" {
+		fileTpl = "{studio} - {date} - {title}"
+	}
+
+	plan.RelDir = jav.RenderDir(dirTpl, meta, cfg.Jav)
+	plan.TargetDir = joinDisplayPath(categoryLibraryDirFallback(cfg, cat), plan.RelDir)
+
+	usedTargetNames := make(map[string]struct{}, len(keptVideos)+len(subs))
+	videoStemsByPart := make(map[int]string, len(keptVideos))
+	firstVideoStem := ""
+
+	for i, kv := range keptVideos {
+		vMeta := meta
+		vMeta.Part = jav.FormatPart(kv.part, cfg.Jav)
+		vFileTpl := fileTpl
+		if vMeta.Part != "" && !strings.Contains(vFileTpl, "{part}") {
+			vFileTpl += "{part}"
+		}
+		ext := filepathExtLower(kv.entry.Name)
+		targetName := jav.RenderFile(vFileTpl, vMeta, ext, cfg.Jav)
+		targetName = deduplicateFileName(targetName, usedTargetNames)
+		usedTargetNames[strings.ToLower(targetName)] = struct{}{}
+
+		stem := strings.TrimSuffix(targetName, ext)
+		if i == 0 {
+			firstVideoStem = stem
+		}
+		if kv.part > 0 {
+			videoStemsByPart[kv.part] = stem
+		}
+		plan.Moves = append(plan.Moves, fileMovePlan{
+			Source:     kv.entry,
+			TargetName: targetName,
+		})
+	}
+
+	appendSubtitlesAndCollectJunk(plan, entry.Name, files, keptVideoIDs, len(keptVideos), subs, usedTargetNames, firstVideoStem, videoStemsByPart)
+	return plan, nil
+}
+
+func buildCleanPlan(
+	ctx context.Context,
+	entry storage.Entry,
+	files []storage.Entry,
+	qualifyingVideos []storage.Entry,
+	cfg config.AppConfig,
+	cat config.CategoryConfig,
+	advisor *ai.Advisor,
+	opts planOptions,
+	plan *resourcePlan,
+) (*resourcePlan, error) {
+	plan.MediaType = cat.ID
 	plan.BundledImages = cover.FilterBundledCandidates(files)
+	libDir := categoryLibraryDirFallback(cfg, cat)
 
 	maxLen := cfg.Jav.MaxTitleLen
 	if maxLen <= 0 {
@@ -478,7 +721,7 @@ func buildCNPlan(
 
 				plan.CleanTitle = folderTitle
 				plan.RelDir = folderTitle
-				plan.TargetDir = joinDisplayPath(cfg.CnLibrary, plan.RelDir)
+				plan.TargetDir = joinDisplayPath(libDir, plan.RelDir)
 
 				usedNames := make(map[string]struct{}, len(serialMatches))
 				keptIDs := make(map[string]struct{}, len(serialMatches))
@@ -570,7 +813,7 @@ func buildCNPlan(
 
 	plan.CleanTitle = cleanTitle
 	plan.RelDir = cleanTitle
-	plan.TargetDir = joinDisplayPath(cfg.CnLibrary, plan.RelDir)
+	plan.TargetDir = joinDisplayPath(libDir, plan.RelDir)
 
 	ext := filepathExtLower(mainVideo.Name)
 	targetFile := cleanTitle + ext
@@ -588,6 +831,139 @@ func buildCNPlan(
 		plan.Junk = append(plan.Junk, f)
 	}
 	return plan, nil
+}
+
+func buildArchivePlan(
+	_ context.Context,
+	entry storage.Entry,
+	files []storage.Entry,
+	qualifyingVideos []storage.Entry,
+	cfg config.AppConfig,
+	cat config.CategoryConfig,
+	opts planOptions,
+	plan *resourcePlan,
+) (*resourcePlan, error) {
+	plan.MediaType = cat.ID
+	plan.BundledImages = cover.FilterBundledCandidates(files)
+	libDir := categoryLibraryDirFallback(cfg, cat)
+
+	maxLen := cfg.Jav.MaxTitleLen
+	if maxLen <= 0 {
+		maxLen = 60
+	}
+
+	archiveTitle := sanitizeCNTitle(opts.OverrideTitle, maxLen)
+	if archiveTitle == "" {
+		titleSrc := entry.Name
+		if !entry.IsDir {
+			titleSrc = strings.TrimSuffix(entry.Name, filepathExtLower(entry.Name))
+		} else if cleaner.IsGenericDirName(entry.Name) && len(qualifyingVideos) > 0 {
+			vName := qualifyingVideos[0].Name
+			titleSrc = strings.TrimSuffix(vName, filepathExtLower(vName))
+		}
+		archiveTitle = cleanArchiveName(titleSrc, cfg.Words, maxLen)
+	}
+	if archiveTitle == "" {
+		archiveTitle = sanitizeCNTitle(entry.Name, maxLen)
+	}
+	if archiveTitle == "" {
+		archiveTitle = "未命名归档"
+	}
+
+	plan.CleanTitle = archiveTitle
+	plan.RelDir = archiveTitle
+	plan.TargetDir = joinDisplayPath(libDir, plan.RelDir)
+
+	usedNames := make(map[string]struct{}, len(qualifyingVideos)+4)
+	keptIDs := make(map[string]struct{}, len(qualifyingVideos)+4)
+
+	for _, v := range qualifyingVideos {
+		ext := filepathExtLower(v.Name)
+		stem := strings.TrimSuffix(v.Name, ext)
+		cleanedStem := cleanArchiveName(stem, cfg.Words, maxLen)
+		if cleanedStem == "" {
+			cleanedStem = archiveTitle
+		}
+		targetName := deduplicateFileName(cleanedStem+ext, usedNames)
+		usedNames[strings.ToLower(targetName)] = struct{}{}
+		keptIDs[v.ID] = struct{}{}
+		plan.Moves = append(plan.Moves, fileMovePlan{
+			Source:     v,
+			TargetName: targetName,
+		})
+	}
+
+	for _, f := range files {
+		if f.IsDir {
+			continue
+		}
+		if _, ok := keptIDs[f.ID]; ok {
+			continue
+		}
+		if jav.ParseSubtitle(f.Name).IsSub {
+			ext := filepathExtLower(f.Name)
+			stem := strings.TrimSuffix(f.Name, ext)
+			cleanedStem := cleanArchiveName(stem, cfg.Words, maxLen)
+			if cleanedStem == "" {
+				cleanedStem = strings.TrimSuffix(plan.Moves[0].TargetName, filepathExtLower(plan.Moves[0].TargetName))
+			}
+			targetName := deduplicateFileName(cleanedStem+ext, usedNames)
+			usedNames[strings.ToLower(targetName)] = struct{}{}
+			keptIDs[f.ID] = struct{}{}
+			plan.Moves = append(plan.Moves, fileMovePlan{
+				Source:     f,
+				TargetName: targetName,
+			})
+			continue
+		}
+		plan.Junk = append(plan.Junk, f)
+	}
+
+	if len(plan.Moves) > 0 {
+		plan.FileSize = plan.Moves[0].Source.Size
+		plan.Quality = cleaner.ParseQualityFromNames(plan.Moves[0].Source.Name, entry.Name)
+	}
+	return plan, nil
+}
+
+var (
+	archiveDomainAtRe = regexp.MustCompile(`(?i)(?:^|[\s\[【(（])(?:https?://)?(?:www\.)?[a-z0-9][a-z0-9.\-]{0,40}\.[a-z]{2,10}\s*@`)
+	archiveURLRe      = regexp.MustCompile(`(?i)https?://[^\s\]\)】）}]+`)
+	archiveBracketRe  = regexp.MustCompile(`[【\[]([^】\]]*)[】\]]`)
+)
+
+func cleanArchiveName(raw string, words config.WordsConfig, maxLen int) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = archiveDomainAtRe.ReplaceAllString(s, " ")
+	s = archiveURLRe.ReplaceAllString(s, " ")
+
+	s = archiveBracketRe.ReplaceAllStringFunc(s, func(full string) string {
+		inner := strings.ToLower(strings.TrimSpace(full))
+		for _, hint := range words.BracketHints {
+			if h := strings.ToLower(strings.TrimSpace(hint)); h != "" && strings.Contains(inner, h) {
+				return " "
+			}
+		}
+		for _, ad := range words.AdWords {
+			if a := strings.ToLower(strings.TrimSpace(ad)); a != "" && strings.Contains(inner, a) {
+				return " "
+			}
+		}
+		return full
+	})
+
+	for _, ad := range words.AdWords {
+		trimmed := strings.TrimSpace(ad)
+		if trimmed == "" {
+			continue
+		}
+		adRe := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(trimmed))
+		s = adRe.ReplaceAllString(s, " ")
+	}
+	return sanitizeCNTitle(s, maxLen)
 }
 
 func buildJavMeta(number, suffix string, movie *metatube.MovieInfo) jav.Meta {

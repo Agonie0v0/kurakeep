@@ -126,7 +126,7 @@ export function ReplayTab({ draftWords = null, onNavigate }: ReplayTabProps) {
               description={
                 result && result.total > 0 && onlyChanged
                   ? '关闭「仅看变化行」可查看全部样本，或在「命名规则」调整词表后重放。'
-                  : '完成首次国产整理入库后即可在此离线回放验证新规则。'
+                  : '完成首次标题整理入库后即可在此离线回放验证新规则。'
               }
               actions={
                 onlyChanged && result && result.total > 0 ? (

@@ -150,6 +150,7 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		if err := s.auth.ReloadSecret(r.Context()); err != nil {
 			return err
 		}
+		s.invalidateOfflineCache()
 		s.engine.NotifyConfigChanged()
 		return nil
 	})

@@ -11,6 +11,7 @@ import { ToastProvider, useToast } from './components/Toast';
 import { Skeleton } from './components/ui';
 import { useEventStream } from './hooks/useEventStream';
 import { api, setUnauthorizedHandler } from './lib/api';
+import { CategoryProvider } from './lib/categories';
 import { normalizeReviewItem } from './lib/format';
 import { useAppearance } from './lib/theme';
 import { ExplorerPage } from './pages/ExplorerPage';
@@ -28,6 +29,7 @@ import { ScraperLabPage } from './pages/ScraperLabPage';
 import { SettingsPage } from './pages/SettingsPage';
 import type {
   AuthMeResponse,
+  CategoryConfig,
   GovernanceTabId,
   HealthTabId,
   HistoryItem,
@@ -95,6 +97,7 @@ function AppContent() {
 
   const [liveLogs, setLiveLogs] = useState<LogEntry[]>([]);
   const [versionInfo, setVersionInfo] = useState<SystemVersionInfo | null>(null);
+  const [categories, setCategories] = useState<CategoryConfig[] | null>(null);
   const [updateCheck, setUpdateCheck] = useState<UpdateCheckResponse | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [liveUpdateState, setLiveUpdateState] = useState<UpdateState | null>(null);
@@ -220,6 +223,14 @@ function AppContent() {
           if (learn && Array.isArray(learn.items)) setLearnCount(learn.items.length);
         })
         .catch(() => null),
+      api
+        .getConfig()
+        .then((cfg) => {
+          if (Array.isArray(cfg.categories)) {
+            setCategories(cfg.categories);
+          }
+        })
+        .catch(() => null),
     ]);
   }, [applyAuthMe]);
 
@@ -324,6 +335,7 @@ function AppContent() {
     }
     setAuthenticated(false);
     setUsername('');
+    setCategories(null);
     setLiveLogs([]);
   }, []);
 
@@ -446,32 +458,36 @@ function AppContent() {
   }
 
   return (
-    <AppShell
-      currentPage={route.page}
-      currentSubTab={route.tab}
-      onNavigate={navigate}
-      status={status}
-      offlineActiveCount={offlineActiveCount}
-      pendingCount={pendingCount}
-      libraryTotalCount={libraryTotal}
-      dupCount={dupCount}
-      deadlinkCount={deadlinkCount}
-      embyPendingCount={embyPendingCount}
-      learnCount={learnCount}
-      sseConnected={sseConnected}
-      username={username}
-      defaultPassword={defaultPassword}
-      defaultCredentials={defaultCredentials}
-      appearance={appearance}
-      onOpenAppearance={() => navigate('settings', 'system')}
-      onOpenAddOffline={() => setAddOfflineOpen(true)}
-      onLogout={handleLogout}
-      versionInfo={versionInfo}
-      updateCheck={updateCheck}
-      onOpenUpdate={() => navigate('settings', 'system')}
-      onOpenCommandPalette={handleOpenCommandPalette}
-      commandItems={commandItems}
+    <CategoryProvider
+      externalCategories={categories}
+      onCategoriesChange={setCategories}
     >
+      <AppShell
+        currentPage={route.page}
+        currentSubTab={route.tab}
+        onNavigate={navigate}
+        status={status}
+        offlineActiveCount={offlineActiveCount}
+        pendingCount={pendingCount}
+        libraryTotalCount={libraryTotal}
+        dupCount={dupCount}
+        deadlinkCount={deadlinkCount}
+        embyPendingCount={embyPendingCount}
+        learnCount={learnCount}
+        sseConnected={sseConnected}
+        username={username}
+        defaultPassword={defaultPassword}
+        defaultCredentials={defaultCredentials}
+        appearance={appearance}
+        onOpenAppearance={() => navigate('settings', 'system')}
+        onOpenAddOffline={() => setAddOfflineOpen(true)}
+        onLogout={handleLogout}
+        versionInfo={versionInfo}
+        updateCheck={updateCheck}
+        onOpenUpdate={() => navigate('settings', 'system')}
+        onOpenCommandPalette={handleOpenCommandPalette}
+        commandItems={commandItems}
+      >
       {route.page === 'overview' ? (
         <OverviewPage
           status={status}
@@ -651,7 +667,8 @@ function AppContent() {
           void refreshOfflineCount();
         }}
       />
-    </AppShell>
+      </AppShell>
+    </CategoryProvider>
   );
 }
 

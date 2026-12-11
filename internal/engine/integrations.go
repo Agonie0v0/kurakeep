@@ -610,6 +610,9 @@ func embySearchHint(item db.HistoryItem) string {
 	if strings.TrimSpace(item.JavTitle) != "" {
 		return strings.TrimSpace(item.JavTitle)
 	}
+	if strings.TrimSpace(item.JavNumber) != "" {
+		return strings.TrimSpace(item.JavNumber)
+	}
 	return pathBaseDisplay(item.TargetDir)
 }
 

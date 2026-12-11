@@ -1,3 +1,6 @@
+import { DEFAULT_CATEGORIES, getCategoryMeta, type CategoryMeta } from '../../lib/categories';
+import type { CategoryConfig } from '../../types/api';
+
 export function getErrorMessage(err: unknown): string | undefined {
   return err instanceof Error ? err.message : undefined;
 }
@@ -5,10 +8,12 @@ export function getErrorMessage(err: unknown): string | undefined {
 export function getMediaBadgeMeta(
   mediaType: string,
   suffix = '',
-): { className: string; label: string } {
-  const isJav = mediaType === 'jav';
+  categories: readonly CategoryConfig[] = DEFAULT_CATEGORIES,
+): { className: string; label: string; colorMeta: CategoryMeta['colorMeta'] } {
+  const meta = getCategoryMeta(categories, mediaType);
   return {
-    className: isJav ? 'b-jav' : 'b-cn',
-    label: `${isJav ? '日区' : '国产'}${suffix}`,
+    className: '',
+    label: `${meta.name}${suffix}`,
+    colorMeta: meta.colorMeta,
   };
 }
