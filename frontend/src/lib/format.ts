@@ -16,7 +16,14 @@ export function formatDisplayVersion(raw?: string | null): string {
   if (/^v\d/i.test(trimmed)) {
     return `v${trimmed.slice(1)}`;
   }
-  return 'v1.0.1';
+  if (/^\d+\.\d+\.\d+/.test(trimmed)) {
+    return `v${trimmed}`;
+  }
+  const injected = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__.trim() : '';
+  if (injected) {
+    return /^v/i.test(injected) ? `v${injected.slice(1)}` : `v${injected}`;
+  }
+  return 'v1.0.2';
 }
 
 export function formatTimestamp(ts: number | string | null | undefined): string {

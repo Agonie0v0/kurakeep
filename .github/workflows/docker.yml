@@ -53,7 +53,7 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       packages: write
     steps:
       - name: Checkout
@@ -75,6 +75,31 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Compute build metadata
+        id: build_meta
+        shell: bash
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            VER="${{ github.ref_name }}"
+          elif [[ -f VERSION ]]; then
+            RAW=$(tr -d ' \t\r\n' < VERSION)
+            RAW="${RAW#v}"
+            RAW="${RAW#V}"
+            VER="v${RAW}"
+          else
+            VER=$(git describe --tags --abbrev=0 2>/dev/null || echo v1.0.2)
+          fi
+          if [[ -z "$VER" || "$VER" == "v" ]]; then
+            VER="v1.0.2"
+          fi
+          SEMVER="${VER#v}"
+          IFS='.' read -r MAJOR MINOR _ <<< "$SEMVER"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "semver=$SEMVER" >> "$GITHUB_OUTPUT"
+          echo "minor=${MAJOR}.${MINOR}" >> "$GITHUB_OUTPUT"
+          echo "commit=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -85,24 +110,10 @@ jobs:
             type=ref,event=pr
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=${{ steps.build_meta.outputs.semver }},enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+            type=raw,value=${{ steps.build_meta.outputs.minor }},enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
             type=sha,prefix=sha-
             type=raw,value=latest,enable={{is_default_branch}}
-
-      - name: Compute build metadata
-        id: build_meta
-        shell: bash
-        run: |
-          if [[ "${{ github.ref_type }}" == "tag" ]]; then
-            VER="${{ github.ref_name }}"
-          else
-            VER=$(git describe --tags --abbrev=0 2>/dev/null || echo v1.0.1)
-            if [[ -z "$VER" ]]; then
-              VER="v1.0.1"
-            fi
-          fi
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
-          echo "commit=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-          echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - name: Build and push multi-arch Docker image
         uses: docker/build-push-action@v6
@@ -118,3 +129,20 @@ jobs:
             BUILD_TIME=${{ steps.build_meta.outputs.build_time }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Create GitHub Release for new version
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          TAG="${{ steps.build_meta.outputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists, skipping."
+            exit 0
+          fi
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            gh release create "$TAG" --title "KuraKeep $TAG" --generate-notes
+          else
+            gh release create "$TAG" --target "${{ github.sha }}" --title "KuraKeep $TAG" --generate-notes
+          fi
