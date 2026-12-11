@@ -15,10 +15,13 @@ import { normalizeReviewItem } from './lib/format';
 import { useAppearance } from './lib/theme';
 import { ExplorerPage } from './pages/ExplorerPage';
 import { GovernancePage } from './pages/GovernancePage';
+import { HealthBackupPage } from './pages/HealthBackupPage';
 import { InboxPage } from './pages/InboxPage';
+import { LearningAliasesPage } from './pages/LearningAliasesPage';
 import { LibraryPage } from './pages/LibraryPage';
 import { LoginPage } from './pages/LoginPage';
 import { LogsPage } from './pages/LogsPage';
+import { NamingRulesPage } from './pages/NamingRulesPage';
 import { OfflinePage } from './pages/OfflinePage';
 import { OverviewPage } from './pages/OverviewPage';
 import { ScraperLabPage } from './pages/ScraperLabPage';
@@ -26,10 +29,12 @@ import { SettingsPage } from './pages/SettingsPage';
 import type {
   AuthMeResponse,
   GovernanceTabId,
+  HealthTabId,
   HistoryItem,
-  InboxTabId,
   LabTabId,
+  LearningTabId,
   LogEntry,
+  NamingTabId,
   NavPage,
   OpsTabId,
   ReviewItem,
@@ -41,14 +46,7 @@ import type {
 } from './types/api';
 
 /**
- * 解析当前 URL hash 并映射到 8 大扁平一级板块 + 子页签，完整兼容所有旧版路由：
- *  #/history -> library
- *  #/sandbox -> lab?tab=sandbox
- *  #/rules?tab=learn -> inbox?tab=learn
- *  #/rules -> lab?tab=words
- *  #/logs -> ops (?tab=runs -> ops?tab=runs)
- *  #/workbench -> inbox?tab=queue
- *  #/settings?tab=... / #/set-* -> settings?tab=...
+ * 解析当前 URL hash 并映射到 5 组 13 板块 + 子页签，完整兼容所有旧版路由
  */
 function parseHashRoute(): ResolvedNavRoute {
   const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
@@ -89,6 +87,7 @@ function AppContent() {
   const [addOfflineOpen, setAddOfflineOpen] = useState(false);
   const [offlineRefreshNonce, setOfflineRefreshNonce] = useState(0);
   const [pendingCount, setPendingCount] = useState(0);
+  const [libraryTotal, setLibraryTotal] = useState(0);
   const [dupCount, setDupCount] = useState(0);
   const [deadlinkCount, setDeadlinkCount] = useState(0);
   const [embyPendingCount, setEmbyPendingCount] = useState(0);
@@ -109,7 +108,7 @@ function AppContent() {
     const next = resolveNavRoute(rawPage, rawSubTab);
     setRoute(next);
     if (next.page === 'library') setLibraryCtx(null);
-    if (next.page === 'inbox') setInboxCtx(null);
+    if (next.page === 'inbox' || next.page === 'review') setInboxCtx(null);
     const targetHash = formatNavHash(next.page, next.tab);
     if (window.location.hash !== targetHash) {
       window.location.hash = targetHash;
@@ -127,7 +126,7 @@ function AppContent() {
 
   const openInbox = useCallback(
     (reviewId?: number) => {
-      navigate('inbox', 'queue');
+      navigate('review');
       if (reviewId !== undefined) {
         ctxNonceRef.current += 1;
         setInboxCtx({ reviewId, nonce: ctxNonceRef.current });
@@ -170,19 +169,24 @@ function AppContent() {
   }, []);
 
   const refreshRuntimeData = useCallback(async () => {
-    const [me, st, rev, ver, dups, dl, emby, learn, offline] = await Promise.all([
-      api.authMe().catch(() => null),
-      api.getStatus().catch(() => null),
-      api.listReview('pending').catch(() => ({ items: [] })),
-      api.getVersion().catch(() => null),
-      api.listDuplicates('pending').catch(() => null),
-      api.listDeadlinks().catch(() => null),
-      api.getEmbyStatus().catch(() => null),
-      api.listLearnCandidates('pending').catch(() => null),
-      api.listOfflineTasks().catch(() => null),
-    ]);
+    const [me, st, dash, rev, ver, dups, dl, emby, learn, offline] =
+      await Promise.all([
+        api.authMe().catch(() => null),
+        api.getStatus().catch(() => null),
+        api.getDashboard().catch(() => null),
+        api.listReview('pending').catch(() => ({ items: [] })),
+        api.getVersion().catch(() => null),
+        api.listDuplicates('pending').catch(() => null),
+        api.listDeadlinks().catch(() => null),
+        api.getEmbyStatus().catch(() => null),
+        api.listLearnCandidates('pending').catch(() => null),
+        api.listOfflineTasks().catch(() => null),
+      ]);
     if (me) applyAuthMe(me);
     if (st) setStatus(st);
+    if (dash?.totals) {
+      setLibraryTotal(dash.totals.total_ingested ?? 0);
+    }
     setPendingCount(Array.isArray(rev.items) ? rev.items.length : 0);
     if (ver) setVersionInfo(ver);
     if (dups && Array.isArray(dups.items)) setDupCount(dups.items.length);
@@ -259,7 +263,7 @@ function AppContent() {
           dryRun
             ? `已启动干跑任务 #${res.run_id}`
             : `已启动正式整理任务 #${res.run_id}`,
-          '可在「实时日志流」中观察进度',
+          '可在「实时日志」中观察进度',
         );
         const st = await api.getStatus().catch(() => null);
         if (st) setStatus(st);
@@ -368,7 +372,7 @@ function AppContent() {
         group: '操作',
         title: '全链路体检',
         subtitle: '检测存储 / MetaTube / FFmpeg / AI / 推送 / Emby',
-        run: () => navigate('ops', 'health'),
+        run: () => navigate('health', 'health'),
       },
     ];
     return [...actions, ...reviews, ...movies];
@@ -422,6 +426,7 @@ function AppContent() {
       status={status}
       offlineActiveCount={offlineActiveCount}
       pendingCount={pendingCount}
+      libraryTotalCount={libraryTotal}
       dupCount={dupCount}
       deadlinkCount={deadlinkCount}
       embyPendingCount={embyPendingCount}
@@ -474,7 +479,23 @@ function AppContent() {
       {route.page === 'inbox' ? (
         <InboxPage
           key={`inbox-${inboxCtx?.nonce ?? 0}`}
-          activeTab={(route.tab as InboxTabId) ?? 'browse'}
+          activeTab="browse"
+          onTabChange={(tab) => navigate('inbox', tab)}
+          counts={{ pendingCount, learnCount }}
+          onNavigate={navigate}
+          onPendingCountChange={setPendingCount}
+          onLearnCountChange={setLearnCount}
+          status={status}
+          liveLogs={liveLogs}
+          sseConnected={sseConnected}
+          focusReviewId={inboxCtx?.reviewId}
+        />
+      ) : null}
+
+      {route.page === 'review' ? (
+        <InboxPage
+          key={`review-${inboxCtx?.nonce ?? 0}`}
+          activeTab="queue"
           onTabChange={(tab) => navigate('inbox', tab)}
           counts={{ pendingCount, learnCount }}
           onNavigate={navigate}
@@ -514,18 +535,37 @@ function AppContent() {
 
       {route.page === 'explorer' ? <ExplorerPage onNavigate={navigate} /> : null}
 
-      {route.page === 'lab' ? (
+      {route.page === 'sandbox' ? (
         <ScraperLabPage
-          activeTab={(route.tab as LabTabId) ?? 'search'}
-          onTabChange={(tab) => navigate('lab', tab)}
+          activeTab={(route.tab as LabTabId) ?? 'sandbox'}
+          initialTab="sandbox"
+          onTabChange={(tab) => navigate('sandbox', tab)}
           onNavigate={navigate}
         />
       ) : null}
 
-      {route.page === 'ops' ? (
+      {route.page === 'naming' ? (
+        <NamingRulesPage
+          activeTab={(route.tab as NamingTabId) ?? 'words'}
+          onTabChange={(tab) => navigate('naming', tab)}
+          onNavigate={navigate}
+        />
+      ) : null}
+
+      {route.page === 'learning' ? (
+        <LearningAliasesPage
+          activeTab={(route.tab as LearningTabId) ?? 'learn'}
+          onTabChange={(tab) => navigate('learning', tab)}
+          counts={{ learnCount }}
+          onLearnCountChange={setLearnCount}
+          onNavigate={navigate}
+        />
+      ) : null}
+
+      {route.page === 'logs' ? (
         <LogsPage
           activeTab={(route.tab as OpsTabId) ?? 'logs'}
-          onTabChange={(tab) => navigate('ops', tab)}
+          onTabChange={(tab) => navigate('logs', tab)}
           counts={{
             hasError: Boolean(status?.last_error),
             isRunning: Boolean(status?.running),
@@ -535,6 +575,18 @@ function AppContent() {
           sseConnected={sseConnected}
           onCancelRun={handleCancelRun}
           onTriggerRun={handleTriggerRun}
+          onNavigate={navigate}
+          onRefreshAll={refreshRuntimeData}
+        />
+      ) : null}
+
+      {route.page === 'health' ? (
+        <HealthBackupPage
+          activeTab={(route.tab as HealthTabId) ?? 'health'}
+          onTabChange={(tab) => navigate('health', tab)}
+          counts={{
+            hasError: Boolean(status?.last_error),
+          }}
           onNavigate={navigate}
           onRefreshAll={refreshRuntimeData}
         />
@@ -562,6 +614,7 @@ function AppContent() {
           defaultCredentials={defaultCredentials}
         />
       ) : null}
+
       <OfflineAddModal
         open={addOfflineOpen}
         onClose={() => setAddOfflineOpen(false)}

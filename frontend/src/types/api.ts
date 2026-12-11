@@ -10,11 +10,15 @@ export type NavSectionId =
   | 'overview'
   | 'offline'
   | 'inbox'
+  | 'review'
   | 'library'
   | 'governance'
   | 'explorer'
-  | 'lab'
-  | 'ops'
+  | 'sandbox'
+  | 'naming'
+  | 'learning'
+  | 'logs'
+  | 'health'
   | 'settings';
 
 export type CanonicalNavPage = NavSectionId;
@@ -22,17 +26,25 @@ export type CanonicalNavPage = NavSectionId;
 export type InboxTabId = 'browse' | 'queue' | 'learn' | 'blacklist';
 export type GovernanceTabId = 'duplicates' | 'rewash' | 'deadlinks' | 'emby';
 export type LabTabId = 'search' | 'sandbox' | 'words' | 'replay' | 'aliases';
+export type NamingTabId = 'words' | 'blacklist';
+export type LearningTabId = 'learn' | 'aliases';
 export type OpsTabId = 'logs' | 'runs' | 'health' | 'backup';
+export type HealthTabId = 'health' | 'backup';
 export type SettingsTabId = 'storage' | 'engine' | 'media' | 'notify' | 'emby' | 'system';
 
 export type NavSubTab =
   | InboxTabId
   | GovernanceTabId
   | LabTabId
+  | NamingTabId
+  | LearningTabId
   | OpsTabId
+  | HealthTabId
   | SettingsTabId;
 
 export type LegacyNavPage =
+  | 'lab'
+  | 'ops'
   | 'inbox-browse'
   | 'inbox-queue'
   | 'inbox-blacklist'
@@ -49,14 +61,12 @@ export type LegacyNavPage =
   | 'rules-aliases'
   | 'lab-search'
   | 'lab-sandbox'
-  | 'sandbox'
   | 'metatube'
   | 'ops-logs'
   | 'ops-runs'
   | 'ops-health'
   | 'ops-backup'
   | 'activity'
-  | 'logs'
   | 'tasks'
   | 'set-storage'
   | 'set-engine'
