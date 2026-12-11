@@ -157,7 +157,7 @@ export function LiveLogsTab({
   return (
     <div className="stack" data-testid="logs-page">
       <Panel
-        title="日志流"
+        title="实时日志流"
         badge={
           <span className="badge tnum">
             {filteredLogs.length} / {displayedSource.length}
@@ -189,6 +189,15 @@ export function LiveLogsTab({
               value={query}
               onChange={setQuery}
             />
+            {runFilter !== null ? (
+              <button
+                type="button"
+                className="chip on"
+                onClick={onClearRunFilter}
+              >
+                批次 #{runFilter} ×
+              </button>
+            ) : null}
             {hasActiveFilter ? (
               <button
                 type="button"
@@ -257,9 +266,17 @@ export function LiveLogsTab({
           </div>
         ) : null}
 
+        <div className="logs-terminal-head" aria-hidden="true">
+          <span>时间</span>
+          <span>级别</span>
+          <span>模块</span>
+          <span>批次</span>
+          <span>日志内容</span>
+        </div>
+
         <ol
           ref={listRef}
-          className="list log-stream"
+          className="logs-terminal-list"
           role="log"
           data-testid="logs-list"
           aria-label="运行日志列表"
@@ -277,7 +294,7 @@ export function LiveLogsTab({
             return (
               <li
                 key={`${entry.id}-${idx}`}
-                className="log-row"
+                className="logs-terminal-row"
                 data-level={lvl.toLowerCase()}
               >
                 <time
@@ -293,21 +310,28 @@ export function LiveLogsTab({
                 <span className="mono t-meta trunc" title={mod}>
                   {mod}
                 </span>
-                <span className="mono t-meta">{entry.run_id ? `#${entry.run_id}` : '—'}</span>
-                <span className="mono u-pre">{entry.message}</span>
+                <span className="mono t-meta tnum">
+                  {entry.run_id ? `#${entry.run_id}` : '—'}
+                </span>
+                <span className="logs-terminal-msg">{entry.message}</span>
               </li>
             );
           })}
           {!filteredLogs.length ? (
-            <li className="t-meta log-stream-empty">
+            <li className="logs-terminal-empty">
               {logsLoading ? '正在读取日志…' : '暂无匹配日志'}
             </li>
           ) : null}
         </ol>
 
         {!follow ? (
-          <div className="u-py-2 u-px-5 u-border-t">
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setFollow(true)}>
+          <div className="logs-terminal-foot">
+            <span className="t-meta">已停止自动滚动</span>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => setFollow(true)}
+            >
               <ArrowDown size={13} aria-hidden="true" />
               跳到最新
             </button>

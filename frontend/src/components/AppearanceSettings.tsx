@@ -1,26 +1,16 @@
 import type { CSSProperties } from 'react';
-import { RotateCcw, SlidersHorizontal, Palette } from 'lucide-react';
+import { Palette, RotateCcw } from 'lucide-react';
 import {
   ACCENT_SWATCHES,
   GLASS_OPACITY_MAX,
   GLASS_OPACITY_MIN,
-  GLASS_OPACITY_PRESETS,
   THEME_PRESETS,
   isLiquidGlassPreset,
   type AppearanceController,
   type ThemeMode,
   type UIDensity,
 } from '../lib/theme';
-import { ThemeCards } from './ThemePicker';
-import {
-  Badge,
-  Button,
-  Chip,
-  Segmented,
-  SettingGroup,
-  SettingRow,
-  Toggle,
-} from './ui';
+import { Button, Chip, Segmented } from './ui';
 
 export interface AppearanceSettingsProps {
   controller: AppearanceController;
@@ -33,7 +23,7 @@ const MODE_OPTIONS = [
 ] as const satisfies readonly { value: ThemeMode; label: string }[];
 
 const DENSITY_OPTIONS = [
-  { value: 'modern', label: '标准' },
+  { value: 'modern', label: '现代' },
   { value: 'compact', label: '紧凑' },
 ] as const satisfies readonly { value: UIDensity; label: string }[];
 
@@ -66,164 +56,186 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
   );
 
   return (
-    <div className="appearance-settings">
-      <SettingGroup
-        title="主题"
-        icon={<Palette size={15} />}
-        tone="brand"
-        actions={
+    <div className="appearance-studio">
+      <div className="appearance-studio-head">
+        <div className="appearance-studio-title-wrap">
+          <Palette size={16} className="u-accent" aria-hidden="true" />
+          <h2 className="appearance-studio-title">外观与主题</h2>
+        </div>
+        <div className="appearance-studio-head-right">
+          <span className="badge tnum">OKLCH 色彩空间</span>
           <Button size="xs" variant="secondary" onClick={resetAppearance}>
             <RotateCcw size={13} aria-hidden="true" />
-            恢复默认外观
+            恢复默认
           </Button>
-        }
-      >
-        <div className="kk-section-body u-grid u-gap-3">
-          <ThemeCards controller={controller} />
-          <div className="t-meta">主题会自动保存，所有页面即时生效。</div>
         </div>
-        <SettingRow
-          label="明暗模式"
-          control={
-            <>
-              <Segmented
-                ariaLabel="明暗模式"
-                value={appearance.mode}
-                options={MODE_OPTIONS}
-                onChange={setMode}
-              />
-              <span className="t-meta">
-                「跟随系统」按系统明暗在已选浅色主题与暗夜琉璃之间切换
-              </span>
-            </>
-          }
-        />
-      </SettingGroup>
+      </div>
 
-      <SettingGroup
-        title="细节配置"
-        icon={<SlidersHorizontal size={15} />}
-        tone="coral"
-      >
-        <SettingRow
-          label="界面密度"
-          control={
-            <Segmented
-              ariaLabel="界面密度"
-              value={appearance.density}
-              options={DENSITY_OPTIONS}
-              onChange={setDensity}
-            />
-          }
-        />
-        <SettingRow
-          label="氛围光"
-          control={
-            <Toggle
-              checked={appearance.ambientGlow}
-              onChange={setAmbientGlow}
-              label="背景光斑"
-              description="关闭后仅保留底色渐变"
-              ariaLabel="氛围光"
-            />
-          }
-        />
-        <SettingRow
-          label="强调色"
-          align="start"
-          control={
-            <div className="accent-row">
-              <Chip
-                active={!appearance.customAccent}
-                onClick={() => setCustomAccent('')}
+      <div className="appearance-preset-grid" role="group" aria-label="主题预设">
+        {THEME_PRESETS.map((preset) => {
+          const selected = activePreset === preset.id;
+          const isDark = preset.scheme === 'dark';
+          const chromeBg = isDark
+            ? 'oklch(0.24 0.025 262 / 0.85)'
+            : 'oklch(1 0 0 / 0.88)';
+          const cardInnerBg = isDark
+            ? 'oklch(0.3 0.035 262 / 0.72)'
+            : 'oklch(1 0 0 / 0.72)';
+
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              className="appearance-preset-card"
+              aria-pressed={selected}
+              data-testid={`theme-${preset.id}`}
+              onClick={() => selectPreset(preset.id)}
+            >
+              <div
+                className="appearance-mini-ui"
+                style={{ background: preset.previewBg }}
+                aria-hidden="true"
               >
-                跟随主题
-              </Chip>
-              {ACCENT_SWATCHES.map((sw) => (
-                <button
-                  key={sw.color}
-                  type="button"
-                  className={`accent-dot${customAccent === sw.color.toLowerCase() ? ' active' : ''}`}
-                  style={{ backgroundColor: sw.color }}
-                  aria-label={`强调色 ${sw.label}`}
-                  title={sw.label}
-                  onClick={() => setCustomAccent(sw.color)}
+                <div
+                  className="appearance-mini-rail"
+                  style={{ background: chromeBg }}
                 />
-              ))}
-              <label
-                className={`accent-custom${appearance.customAccent && !isPresetAccent ? ' active' : ''}`}
-                title="自定义强调色"
-              >
-                <input
-                  type="color"
-                  aria-label="自定义强调色"
-                  value={
-                    appearance.customAccent ||
-                    activeMeta?.preview.accent ||
-                    '#3b6fe4'
-                  }
-                  onChange={(e) => setCustomAccent(e.target.value)}
+                <div className="appearance-mini-main">
+                  <div
+                    className="appearance-mini-top"
+                    style={{ background: chromeBg }}
+                  />
+                  <div
+                    className="appearance-mini-body"
+                    style={{ background: cardInnerBg }}
+                  >
+                    <div
+                      className="appearance-mini-pill"
+                      style={{ background: preset.previewAccent }}
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="appearance-preset-foot">
+                <span className="appearance-preset-name">{preset.name}</span>
+                <span
+                  className="appearance-preset-dot"
+                  style={{ background: preset.previewAccent }}
+                  aria-hidden="true"
                 />
-                自定义
-              </label>
-            </div>
-          }
-        />
-        <SettingRow
-          label="玻璃透明度"
-          align="start"
-          control={
-            <div className="range-wrap u-ctl-xl">
-              <div className="opt-row">
-                {isLiquid ? (
-                  <Badge variant="brand">琉璃折射生效中</Badge>
-                ) : (
-                  <button
-                    type="button"
-                    className="chip"
-                    onClick={() => selectPreset(targetLiquidPreset)}
-                  >
-                    切换到液态玻璃主题后生效
-                  </button>
-                )}
-                <span className="t-section tnum">{opacityPct}%</span>
               </div>
-              <input
-                type="range"
-                className="range"
-                min={Math.round(GLASS_OPACITY_MIN * 100)}
-                max={Math.round(GLASS_OPACITY_MAX * 100)}
-                step={1}
-                aria-label="玻璃透明度调节"
-                value={opacityPct}
-                disabled={!isLiquid}
-                style={{ '--range-pct': `${sliderPct.toFixed(1)}%` } as CSSProperties}
-                onChange={(e) => setGlassOpacity(Number(e.target.value) / 100)}
-              />
-              <div className="range-scale" aria-hidden="true">
-                <span>更通透 ({Math.round(GLASS_OPACITY_MIN * 100)}%)</span>
-                <span>更实体 ({Math.round(GLASS_OPACITY_MAX * 100)}%)</span>
-              </div>
-              <div className="filters" role="group" aria-label="玻璃透明度预设">
-                {GLASS_OPACITY_PRESETS.map((preset) => (
-                  <Chip
-                    key={preset.label}
-                    active={
-                      isLiquid &&
-                      Math.abs(appearance.glassOpacity - preset.value) < 0.005
-                    }
-                    onClick={() => isLiquid && setGlassOpacity(preset.value)}
-                    title={`${preset.label}（${Math.round(preset.value * 100)}%）`}
-                  >
-                    {preset.label} {Math.round(preset.value * 100)}%
-                  </Chip>
-                ))}
-              </div>
-              <span className="t-meta">顶栏、登录框与浮层的玻璃通透度</span>
-            </div>
-          }
-        />
-      </SettingGroup>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="appearance-control-bar">
+        <div className="appearance-opacity-ctl">
+          <label className="appearance-ctl-label" htmlFor="appearance-glass-opacity">
+            玻璃透明度
+          </label>
+          <input
+            id="appearance-glass-opacity"
+            type="range"
+            className="range"
+            min={Math.round(GLASS_OPACITY_MIN * 100)}
+            max={Math.round(GLASS_OPACITY_MAX * 100)}
+            step={1}
+            aria-label="玻璃透明度调节"
+            value={opacityPct}
+            disabled={!isLiquid}
+            style={{ '--range-pct': `${sliderPct.toFixed(1)}%` } as CSSProperties}
+            onChange={(e) => setGlassOpacity(Number(e.target.value) / 100)}
+          />
+          <span className="appearance-opacity-val">{opacityPct}%</span>
+          {!isLiquid ? (
+            <button
+              type="button"
+              className="chip"
+              onClick={() => selectPreset(targetLiquidPreset)}
+            >
+              切换琉璃生效
+            </button>
+          ) : null}
+        </div>
+
+        <span className="appearance-ctl-sep" aria-hidden="true" />
+
+        <div className="appearance-ctl-group">
+          <span className="appearance-ctl-label">界面密度</span>
+          <Segmented
+            ariaLabel="界面密度"
+            value={appearance.density}
+            options={DENSITY_OPTIONS}
+            onChange={setDensity}
+          />
+        </div>
+
+        <span className="appearance-ctl-sep" aria-hidden="true" />
+
+        <div className="appearance-ctl-group">
+          <span className="appearance-ctl-label">环境光斑</span>
+          <button
+            type="button"
+            role="switch"
+            className="switch"
+            aria-checked={appearance.ambientGlow}
+            aria-label="环境光斑"
+            onClick={() => setAmbientGlow(!appearance.ambientGlow)}
+          >
+            <i />
+          </button>
+        </div>
+      </div>
+
+      <div className="appearance-control-subbar">
+        <div className="appearance-ctl-group">
+          <span className="appearance-ctl-label">明暗模式</span>
+          <Segmented
+            ariaLabel="明暗模式"
+            value={appearance.mode}
+            options={MODE_OPTIONS}
+            onChange={setMode}
+          />
+        </div>
+
+        <div className="accent-row" role="group" aria-label="强调色">
+          <span className="appearance-ctl-label">强调色</span>
+          <Chip
+            active={!appearance.customAccent}
+            onClick={() => setCustomAccent('')}
+          >
+            跟随主题
+          </Chip>
+          {ACCENT_SWATCHES.map((sw) => (
+            <button
+              key={sw.color}
+              type="button"
+              className={`accent-dot${customAccent === sw.color.toLowerCase() ? ' active' : ''}`}
+              style={{ backgroundColor: sw.color }}
+              aria-label={`强调色 ${sw.label}`}
+              title={sw.label}
+              onClick={() => setCustomAccent(sw.color)}
+            />
+          ))}
+          <label
+            className={`accent-custom${appearance.customAccent && !isPresetAccent ? ' active' : ''}`}
+            title="自定义强调色"
+          >
+            <input
+              type="color"
+              aria-label="自定义强调色"
+              value={
+                appearance.customAccent ||
+                activeMeta?.preview.accent ||
+                '#3b6fe4'
+              }
+              onChange={(e) => setCustomAccent(e.target.value)}
+            />
+            自定义
+          </label>
+        </div>
+      </div>
     </div>
   );
 }

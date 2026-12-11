@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { PageHeader, SectionTabs } from '../components/ui';
+import { Badge, PageHeader, SectionTabs } from '../components/ui';
+import '../styles/settings-anchor.css';
 import type { LogEntry, NavPage, OpsTabId, SystemStatus } from '../types/api';
 import { BackupPanel } from './ops/BackupPanel';
 import { HealthCheckTab } from './ops/HealthCheckTab';
@@ -62,29 +63,32 @@ export function LogsPage({
   const hasError = Boolean(counts?.hasError ?? status?.last_error);
 
   const headerMeta = (
-    <span className="u-inline-flex u-items-center u-gap-1">
-      <span
-        className={`dot ${sseConnected ? 'ok live' : 'warn'}`}
-        aria-hidden="true"
-      />
-      {sseConnected ? '实时连接' : '重连中…'}
-      {activeRoute === 'logs' && runFilter !== null ? ` · 仅显示批次 #${runFilter}` : ''}
+    <span className="u-inline-flex u-items-center u-gap-2">
+      <span className="u-inline-flex u-items-center u-gap-1">
+        <span
+          className={`dot ${sseConnected ? 'ok live' : 'warn'}`}
+          aria-hidden="true"
+        />
+        {sseConnected ? '实时连接' : '重连中…'}
+      </span>
+      {activeRoute === 'logs' && runFilter !== null
+        ? `· 仅显示批次 #${runFilter}`
+        : null}
+      {hasError ? <Badge variant="danger">最近运行异常</Badge> : null}
     </span>
   );
 
   return (
     <div className="stack" data-testid="ops-page">
-      <PageHeader title="日志与体检" meta={headerMeta} />
+      <PageHeader title="日志与批次" meta={headerMeta} />
       <SectionTabs<OpsTabId>
         id="ops"
-        label="日志与体检标签"
+        label="日志与批次标签"
         active={activeRoute}
         onChange={handleTabChange}
         tabs={[
           { id: 'logs', label: '实时日志' },
           { id: 'runs', label: '运行记录与回滚', dot: isRunning, dotTone: 'ok' },
-          { id: 'health', label: '系统体检', dot: hasError, dotTone: 'danger' },
-          { id: 'backup', label: '备份与配置迁移' },
         ]}
       />
       {activeRoute === 'logs' ? (
