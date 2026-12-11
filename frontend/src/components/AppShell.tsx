@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
-import { Clapperboard, LogOut, Plus, Search, User } from 'lucide-react';
+import { Clapperboard, LogOut, Plus, Search } from 'lucide-react';
 import { phaseLabel } from '../lib/format';
 import { THEME_PRESETS, type AppearanceController } from '../lib/theme';
 import type {
@@ -15,7 +15,7 @@ import {
   NAV_SECTIONS,
   Navigation,
   SECTION_META,
-  getSectionTabLabel,
+  getSectionGroupLabel,
 } from './Navigation';
 import { ThemePicker } from './ThemePicker';
 
@@ -24,10 +24,12 @@ export interface AppShellProps {
   currentSubTab?: NavSubTab;
   onNavigate: (page: NavPage, subTab?: string) => void;
   status: SystemStatus | null;
-  /** 「离线下载」活跃任务角标数字 */
+  /** 「离线任务」活跃任务角标数字 */
   offlineActiveCount?: number;
-  /** 「待整理 / 待确认」角标数字 */
+  /** 「待确认」角标数字 */
   pendingCount: number;
+  /** 「影视媒体库」总入库数角标 */
+  libraryTotalCount?: number;
   dupCount?: number;
   deadlinkCount?: number;
   embyPendingCount?: number;
@@ -66,6 +68,7 @@ export function AppShell({
   status,
   offlineActiveCount = 0,
   pendingCount,
+  libraryTotalCount = 0,
   dupCount = 0,
   deadlinkCount = 0,
   embyPendingCount = 0,
@@ -131,19 +134,26 @@ export function AppShell({
     onOpenAppearance ?? (() => onNavigate('settings', 'system'));
 
   const sectionMeta = SECTION_META[currentPage] ?? SECTION_META.overview;
-  const tabLabel = getSectionTabLabel(currentPage, currentSubTab);
+  const groupLabel = getSectionGroupLabel(currentPage);
   const versionText = versionInfo?.current?.version || 'v1.0.1';
+  const opsUsed = status?.ops_used ?? 0;
+  const maxOps = status?.max_ops ?? 0;
+  const opsPct =
+    maxOps > 0 ? Math.min(100, Math.round((opsUsed / maxOps) * 100)) : 0;
+  const opsText = maxOps > 0 ? `${opsUsed} / ${maxOps}` : `${opsUsed} / —`;
 
   const items = useMemo<CommandItem[]>(() => {
     const pages: CommandItem[] = [];
     for (const sec of NAV_SECTIONS) {
+      const secGroup = getSectionGroupLabel(sec.id);
       pages.push({
         id: `section:${sec.id}`,
-        group: '板块',
+        group: secGroup,
         title: sec.name,
         subtitle: sec.tabs
           ? sec.tabs.map((t) => t.label).join(' · ')
           : sec.keywords || undefined,
+        hint: sec.id === currentPage && !currentSubTab ? '当前' : undefined,
         run: () => onNavigate(sec.id),
       });
       if (sec.tabs) {
@@ -153,6 +163,10 @@ export function AppShell({
             group: sec.name,
             title: `${sec.name} · ${tab.label}`,
             subtitle: tab.keywords || undefined,
+            hint:
+              sec.id === currentPage && tab.id === currentSubTab
+                ? '当前'
+                : undefined,
             run: () => onNavigate(sec.id, tab.id),
           });
         }
@@ -172,19 +186,19 @@ export function AppShell({
       run: () => void onLogout(),
     };
     return [...pages, ...(commandItems ?? []), ...themes, logout];
-  }, [appearance, commandItems, onLogout, onNavigate]);
+  }, [appearance, commandItems, currentPage, currentSubTab, onLogout, onNavigate]);
 
-  const breadcrumbContent = tabLabel ? (
+  const breadcrumbContent = (
     <>
-      <span>{sectionMeta.name}</span>
+      <span className="topbar-crumb-group">{groupLabel}</span>
       <span className="topbar-crumb-sep" aria-hidden="true">
         /
       </span>
-      <span className="topbar-crumb-cur">{tabLabel}</span>
+      <span className="topbar-crumb-cur">{sectionMeta.name}</span>
     </>
-  ) : (
-    <span className="topbar-crumb-cur">{sectionMeta.name}</span>
   );
+
+  const userInitial = username?.trim().slice(0, 1).toUpperCase() || 'A';
 
   return (
     <div className="app">
@@ -194,15 +208,15 @@ export function AppShell({
             type="button"
             className="brand"
             onClick={() => onNavigate('overview')}
-            aria-label="KuraKeep 概览"
+            aria-label="KuraKeep 概览控制台"
           >
-            <span className="brand-mark" aria-hidden="true">
-              <Clapperboard />
-            </span>
-            <span className="brand-copy">
+            <span className="brand-left">
+              <span className="brand-mark" aria-hidden="true">
+                <Clapperboard />
+              </span>
               <span className="brand-name">KuraKeep</span>
-              <span className="brand-ver">{versionText}</span>
             </span>
+            <span className="brand-ver">{versionText}</span>
           </button>
         </div>
 
@@ -212,6 +226,7 @@ export function AppShell({
           change={(next) => onNavigate(next)}
           offlineActiveCount={offlineActiveCount}
           pendingCount={pendingCount}
+          libraryTotalCount={libraryTotalCount}
           dupCount={dupCount}
           deadlinkCount={deadlinkCount}
           embyPendingCount={embyPendingCount}
@@ -227,23 +242,39 @@ export function AppShell({
             type="button"
             className="rail-status"
             data-testid="rail-telemetry"
-            onClick={() => onNavigate('ops', 'health')}
+            onClick={() => onNavigate('health')}
             title={statusTitle}
           >
-            <span
-              className={`dot${statusTone !== 'neutral' ? ` ${statusTone}` : ''}${isRunning ? ' live' : ''}`}
-              aria-hidden="true"
-            />
-            <span className="rail-telemetry-copy">
-              <span className="rail-telemetry-main">
-                {backendLabel(status?.backend)} · {stateLabel}
+            <span className="rail-telemetry-row">
+              <span className="rail-telemetry-status">
+                <span
+                  className={`dot${statusTone !== 'neutral' ? ` ${statusTone}` : ''}${isRunning ? ' live' : ''}`}
+                  aria-hidden="true"
+                />
+                <span className="trunc">
+                  {backendLabel(status?.backend)} · {stateLabel}
+                </span>
               </span>
-              <span className="rail-telemetry-sub tnum">
+              <span className="rail-telemetry-link">
                 {sseConnected ? '实时' : '轮询'}
-                {status && status.max_ops > 0
-                  ? ` · ${status.ops_used}/${status.max_ops}`
-                  : ''}
               </span>
+            </span>
+            <span className="rail-telemetry-row">
+              <span className="rail-telemetry-sub">本轮操作配额</span>
+              <span className="rail-telemetry-val tnum">{opsText}</span>
+            </span>
+            <span
+              className="rail-slim-bar"
+              role="progressbar"
+              aria-valuenow={opsPct}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="本轮操作配额占比"
+            >
+              <span
+                className="rail-slim-bar-fill"
+                style={{ width: `${opsPct}%` }}
+              />
             </span>
           </button>
         </div>
@@ -259,19 +290,20 @@ export function AppShell({
             <button
               type="button"
               className="cmd"
+              data-testid="cmd-trigger"
               onClick={openPalette}
-              aria-label="打开命令面板"
+              aria-label="打开全局命令面板"
             >
               <span>
                 <Search aria-hidden="true" />
-                <span className="trunc">搜索页面、影片或命令…</span>
+                <span className="trunc">搜索视图、番号、动作…</span>
               </span>
               <span className="kbd">{isMac ? '⌘ K' : 'Ctrl K'}</span>
             </button>
             {onOpenAddOffline ? (
               <button
                 type="button"
-                className="btn btn-primary btn-sm topbar-add-offline"
+                className="btn btn-primary topbar-add-offline"
                 data-testid="global-add-offline"
                 aria-label="离线任务"
                 onClick={onOpenAddOffline}
@@ -301,7 +333,9 @@ export function AppShell({
                 title={`当前账号：${username}（点击修改账号与密码）`}
                 data-testid="topbar-user-pill"
               >
-                <User size={14} aria-hidden="true" />
+                <span className="topbar-user-avatar" aria-hidden="true">
+                  {userInitial}
+                </span>
                 <span className="topbar-user-name">{username}</span>
                 {defaultCredentials || defaultPassword ? (
                   <span
@@ -338,6 +372,7 @@ export function AppShell({
         change={(next) => onNavigate(next)}
         offlineActiveCount={offlineActiveCount}
         pendingCount={pendingCount}
+        libraryTotalCount={libraryTotalCount}
         dupCount={dupCount}
         deadlinkCount={deadlinkCount}
         embyPendingCount={embyPendingCount}

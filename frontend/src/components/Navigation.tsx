@@ -8,17 +8,23 @@ import {
   FolderOpen,
   Inbox,
   LayoutDashboard,
+  ListChecks,
   MoreHorizontal,
   Settings,
   ShieldCheck,
+  Sparkles,
+  Tags,
+  Terminal,
   X,
   type LucideIcon,
 } from 'lucide-react';
 import type {
   CanonicalNavPage,
   GovernanceTabId,
-  InboxTabId,
+  HealthTabId,
   LabTabId,
+  LearningTabId,
+  NamingTabId,
   NavPage,
   NavSubTab,
   OpsTabId,
@@ -40,60 +46,43 @@ export interface NavSectionDef {
   tabs?: readonly NavTabDef[];
 }
 
-/** 9 个扁平一级板块（多子页板块内部通过 SectionTabs 切换） */
+/** 5 大一级目录 × 13 个二级板块 */
 export const NAV_SECTIONS: readonly NavSectionDef[] = [
   {
     id: 'overview',
-    name: '概览',
+    name: '概览控制台',
     icon: LayoutDashboard,
-    keywords: '仪表盘 总览 趋势 引擎 快捷入口',
+    keywords: '仪表盘 总览 趋势 引擎 快捷入口 overview dashboard',
   },
   {
     id: 'offline',
-    name: '离线下载',
+    name: '离线任务',
     icon: Download,
-    keywords: '离线 磁力 magnet ed2k torrent 种子 下载 115 cd2',
+    keywords: '离线 磁力 magnet ed2k torrent 种子 下载 115 cd2 offline',
   },
   {
     id: 'inbox',
-    name: '待整理',
+    name: '收件箱',
     icon: Inbox,
-    keywords: '入库 工作台 待整理 待确认 审核 学习 黑名单',
-    defaultTab: 'browse',
-    tabs: [
-      {
-        id: 'browse',
-        label: '收件箱',
-        keywords: '待整理 扫描 预览 mixed jav cn',
-      },
-      {
-        id: 'queue',
-        label: '待确认队列',
-        keywords: '核验 审核 手动标题 改名 批准 拉黑 workbench',
-      },
-      {
-        id: 'learn',
-        label: '学习建议',
-        keywords: '修正 学习 候选 采纳 词表建议 learn',
-      },
-      {
-        id: 'blacklist',
-        label: '来源黑名单',
-        keywords: '屏蔽 域名 发布组 拦截 blocked_sources',
-      },
-    ],
+    keywords: '待整理 扫描 预览 混合 日区 国产 mixed jav cn inbox',
+  },
+  {
+    id: 'review',
+    name: '待确认',
+    icon: ListChecks,
+    keywords: '待确认 核验 审核 手动标题 改名 批准 拉黑 review workbench queue',
   },
   {
     id: 'library',
-    name: '媒体库',
+    name: '影视媒体库',
     icon: Clapperboard,
-    keywords: '影视媒体库 已入库 海报墙 演员 画质 4K 1080p 历史 history',
+    keywords: '影视媒体库 已入库 海报墙 剧照 演员 表格 4K Emby library history',
   },
   {
     id: 'governance',
-    name: '治理',
+    name: '资产治理',
     icon: ShieldCheck,
-    keywords: '资产治理 查重 回洗 死链 emby',
+    keywords: '资产治理 查重 回洗 死链 emby governance',
     defaultTab: 'duplicates',
     tabs: [
       {
@@ -120,36 +109,64 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
   },
   {
     id: 'explorer',
-    name: '云盘浏览器',
+    name: '云盘浏览',
     icon: FolderOpen,
-    keywords: '文件浏览 目录 CD2 115 垃圾清理',
+    keywords: '文件浏览 目录 CD2 115 垃圾清理 explorer',
   },
   {
-    id: 'lab',
-    name: '刮削实验室',
+    id: 'sandbox',
+    name: '刮削与沙盒',
     icon: FlaskConical,
-    keywords: '实验室 metatube 沙盒 规则 模板 词表 回放 别名',
-    defaultTab: 'search',
+    keywords: '刮削 实验室 metatube 沙盒 规则回放 sandbox lab',
+    defaultTab: 'sandbox',
     tabs: [
-      {
-        id: 'search',
-        label: 'MetaTube 搜索',
-        keywords: '番号直搜 刮削源 FANZA JAVBUS JAVDB',
-      },
       {
         id: 'sandbox',
         label: '文件名沙盒',
         keywords: '沙盒 批量测试 分流 洗名 sandbox',
       },
       {
-        id: 'words',
-        label: '模板与词表',
-        keywords: '命名模板 广告词 技术词 括号词 繁简 rules',
+        id: 'search',
+        label: 'MetaTube 直搜',
+        keywords: '番号直搜 刮削源 FANZA JAVBUS JAVDB search metatube',
       },
       {
         id: 'replay',
         label: '规则回放',
         keywords: '回放 模拟 差异 diff replay',
+      },
+    ],
+  },
+  {
+    id: 'naming',
+    name: '命名与词表',
+    icon: Tags,
+    keywords: '命名模板 词表 广告词 技术词 括号词 繁简 来源黑名单 naming words blacklist',
+    defaultTab: 'words',
+    tabs: [
+      {
+        id: 'words',
+        label: '模板与词表',
+        keywords: '命名模板 广告词 技术词 括号词 繁简 rules words',
+      },
+      {
+        id: 'blacklist',
+        label: '来源黑名单',
+        keywords: '屏蔽 域名 发布组 拦截 blocked_sources blacklist',
+      },
+    ],
+  },
+  {
+    id: 'learning',
+    name: '学习与别名',
+    icon: Sparkles,
+    keywords: '修正 学习 候选 采纳 别名 规范名 映射 learn aliases',
+    defaultTab: 'learn',
+    tabs: [
+      {
+        id: 'learn',
+        label: '学习建议',
+        keywords: '修正 学习 候选 采纳 词表建议 learn',
       },
       {
         id: 'aliases',
@@ -159,10 +176,10 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
     ],
   },
   {
-    id: 'ops',
-    name: '日志与体检',
-    icon: Activity,
-    keywords: '运维 日志 运行记录 回滚 体检 备份 配置迁移',
+    id: 'logs',
+    name: '日志与批次',
+    icon: Terminal,
+    keywords: '运维 日志 SSE 运行记录 批次 回滚 logs runs rollback',
     defaultTab: 'logs',
     tabs: [
       {
@@ -175,9 +192,18 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
         label: '运行记录与回滚',
         keywords: '批次 任务 审计 有限回滚 rollback runs',
       },
+    ],
+  },
+  {
+    id: 'health',
+    name: '体检与备份',
+    icon: Activity,
+    keywords: '体检 诊断 连通性 FFmpeg 备份 快照 恢复 配置迁移 health backup',
+    defaultTab: 'health',
+    tabs: [
       {
         id: 'health',
-        label: '系统体检',
+        label: '全链路体检',
         keywords: '诊断 连通性 FFmpeg MetaTube 通知 Emby health',
       },
       {
@@ -189,24 +215,24 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
   },
   {
     id: 'settings',
-    name: '设置',
+    name: '系统设置',
     icon: Settings,
-    keywords: '系统设置 存储 风控 封面 推送 emby 安全 外观 更新',
+    keywords: '系统设置 存储 风控 封面 推送 emby 安全 外观 更新 settings',
     defaultTab: 'storage',
     tabs: [
       {
         id: 'storage',
-        label: '存储与刮削源',
+        label: '存储与刮削',
         keywords: 'CD2 115 收件箱 路径 MetaTube 优先级',
       },
       {
         id: 'engine',
-        label: '风控与退避',
+        label: '风控与调度',
         keywords: '干跑 调度 退避 限流 黑名单策略 死链定时',
       },
       {
         id: 'media',
-        label: '封面 · NFO · 防假片',
+        label: '封面与 NFO',
         keywords: '抽帧 fanart movie.nfo 假片检测 AI',
       },
       {
@@ -221,7 +247,7 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
       },
       {
         id: 'system',
-        label: '安全 · 外观 · 更新',
+        label: '安全与外观更新',
         keywords: '账号 用户名 密码 主题 琉璃 浅色 暗夜 Docker 自更新',
       },
     ],
@@ -239,16 +265,21 @@ export const VALID_SECTIONS = new Set<CanonicalNavPage>(
 );
 
 export interface NavGroupDef {
-  id: 'workbench' | 'assets' | 'rules' | 'system';
+  id: 'overview' | 'ingest' | 'assets' | 'rules' | 'system';
   label: string;
   sectionIds: readonly CanonicalNavPage[];
 }
 
 export const NAV_GROUPS: readonly NavGroupDef[] = [
   {
-    id: 'workbench',
-    label: '工作台',
-    sectionIds: ['overview', 'offline', 'inbox'],
+    id: 'overview',
+    label: '总览',
+    sectionIds: ['overview'],
+  },
+  {
+    id: 'ingest',
+    label: '采集入库',
+    sectionIds: ['offline', 'inbox', 'review'],
   },
   {
     id: 'assets',
@@ -257,25 +288,35 @@ export const NAV_GROUPS: readonly NavGroupDef[] = [
   },
   {
     id: 'rules',
-    label: '规则',
-    sectionIds: ['lab'],
+    label: '规则引擎',
+    sectionIds: ['sandbox', 'naming', 'learning'],
   },
   {
     id: 'system',
-    label: '系统',
-    sectionIds: ['ops', 'settings'],
+    label: '系统运维',
+    sectionIds: ['logs', 'health', 'settings'],
   },
 ];
+
+const SECTION_GROUP_LABEL: Record<CanonicalNavPage, string> = Object.fromEntries(
+  NAV_GROUPS.flatMap((g) => g.sectionIds.map((id) => [id, g.label])),
+) as Record<CanonicalNavPage, string>;
+
+export function getSectionGroupLabel(page: CanonicalNavPage): string {
+  return SECTION_GROUP_LABEL[page] ?? '总览';
+}
 
 export interface ResolvedNavRoute {
   page: CanonicalNavPage;
   tab?: NavSubTab;
 }
 
-const INBOX_TABS = new Set<InboxTabId>(['browse', 'queue', 'learn', 'blacklist']);
 const GOV_TABS = new Set<GovernanceTabId>(['duplicates', 'rewash', 'deadlinks', 'emby']);
-const LAB_TABS = new Set<LabTabId>(['search', 'sandbox', 'words', 'replay', 'aliases']);
-const OPS_TABS = new Set<OpsTabId>(['logs', 'runs', 'health', 'backup']);
+const SANDBOX_TABS = new Set<LabTabId>(['search', 'sandbox', 'replay']);
+const NAMING_TABS = new Set<NamingTabId>(['words', 'blacklist']);
+const LEARNING_TABS = new Set<LearningTabId>(['learn', 'aliases']);
+const LOGS_TABS = new Set<OpsTabId>(['logs', 'runs']);
+const HEALTH_TABS = new Set<HealthTabId>(['health', 'backup']);
 const SETTINGS_TABS = new Set<SettingsTabId>([
   'storage',
   'engine',
@@ -291,18 +332,26 @@ function normalizeSectionTab(
 ): NavSubTab | undefined {
   const tab = (rawTab || '').trim().toLowerCase();
   switch (page) {
-    case 'inbox':
-      return INBOX_TABS.has(tab as InboxTabId) ? (tab as InboxTabId) : 'browse';
     case 'governance':
       return GOV_TABS.has(tab as GovernanceTabId)
         ? (tab as GovernanceTabId)
         : 'duplicates';
-    case 'lab':
+    case 'sandbox':
+      return SANDBOX_TABS.has(tab as LabTabId) ? (tab as LabTabId) : 'sandbox';
+    case 'naming':
       if (tab === 'rules') return 'words';
-      return LAB_TABS.has(tab as LabTabId) ? (tab as LabTabId) : 'search';
-    case 'ops':
+      return NAMING_TABS.has(tab as NamingTabId) ? (tab as NamingTabId) : 'words';
+    case 'learning':
+      return LEARNING_TABS.has(tab as LearningTabId)
+        ? (tab as LearningTabId)
+        : 'learn';
+    case 'logs':
       if (tab === 'live') return 'logs';
-      return OPS_TABS.has(tab as OpsTabId) ? (tab as OpsTabId) : 'logs';
+      return LOGS_TABS.has(tab as OpsTabId) ? (tab as OpsTabId) : 'logs';
+    case 'health':
+      return HEALTH_TABS.has(tab as HealthTabId)
+        ? (tab as HealthTabId)
+        : 'health';
     case 'settings':
       if (tab === 'metatube') return 'storage';
       if (tab === 'security' || tab === 'appearance' || tab === 'update') {
@@ -316,13 +365,37 @@ function normalizeSectionTab(
   }
 }
 
-/** 将任意规范/旧版 NavPage (+ 可选 tab) 解析为 8 大板块 + 子页签 */
+/** 将任意规范/旧版 NavPage (+ 可选 tab) 解析为 5 组 13 板块 + 子页签 */
 export function resolveNavRoute(
   page: NavPage | string,
   subTab?: string,
 ): ResolvedNavRoute {
   const clean = (page || '').trim().toLowerCase();
   const tab = (subTab || '').trim().toLowerCase();
+
+  // 收件箱历史子页签分流到新的一级板块
+  if (clean === 'inbox') {
+    if (tab === 'queue') return { page: 'review' };
+    if (tab === 'blacklist') return { page: 'naming', tab: 'blacklist' };
+    if (tab === 'learn') return { page: 'learning', tab: 'learn' };
+    return { page: 'inbox' };
+  }
+
+  // 沙盒页历史子页签分流
+  if (clean === 'sandbox') {
+    if (tab === 'words' || tab === 'rules') return { page: 'naming', tab: 'words' };
+    if (tab === 'blacklist') return { page: 'naming', tab: 'blacklist' };
+    if (tab === 'aliases') return { page: 'learning', tab: 'aliases' };
+    if (tab === 'learn') return { page: 'learning', tab: 'learn' };
+    return { page: 'sandbox', tab: normalizeSectionTab('sandbox', tab) };
+  }
+
+  // 日志页历史子页签分流
+  if (clean === 'logs' || clean === 'activity') {
+    if (tab === 'health') return { page: 'health', tab: 'health' };
+    if (tab === 'backup') return { page: 'health', tab: 'backup' };
+    return { page: 'logs', tab: normalizeSectionTab('logs', tab) };
+  }
 
   if (VALID_SECTIONS.has(clean as CanonicalNavPage)) {
     const sec = clean as CanonicalNavPage;
@@ -337,14 +410,14 @@ export function resolveNavRoute(
     case 'history':
       return { page: 'library' };
     case 'inbox-browse':
-      return { page: 'inbox', tab: 'browse' };
+      return { page: 'inbox' };
     case 'inbox-queue':
     case 'workbench':
-      return { page: 'inbox', tab: 'queue' };
+      return { page: 'review' };
     case 'inbox-blacklist':
-      return { page: 'inbox', tab: 'blacklist' };
+      return { page: 'naming', tab: 'blacklist' };
     case 'rules-learn':
-      return { page: 'inbox', tab: 'learn' };
+      return { page: 'learning', tab: 'learn' };
 
     case 'gov-duplicates':
       return { page: 'governance', tab: 'duplicates' };
@@ -355,38 +428,48 @@ export function resolveNavRoute(
     case 'gov-emby':
       return { page: 'governance', tab: 'emby' };
 
+    case 'lab':
+      if (tab === 'search') return { page: 'sandbox', tab: 'search' };
+      if (tab === 'replay') return { page: 'sandbox', tab: 'replay' };
+      if (tab === 'words' || tab === 'rules') return { page: 'naming', tab: 'words' };
+      if (tab === 'blacklist') return { page: 'naming', tab: 'blacklist' };
+      if (tab === 'aliases') return { page: 'learning', tab: 'aliases' };
+      if (tab === 'learn') return { page: 'learning', tab: 'learn' };
+      return { page: 'sandbox', tab: 'sandbox' };
     case 'lab-search':
     case 'metatube':
-      return { page: 'lab', tab: 'search' };
+      return { page: 'sandbox', tab: 'search' };
     case 'lab-sandbox':
-    case 'sandbox':
-      return { page: 'lab', tab: 'sandbox' };
+      return { page: 'sandbox', tab: 'sandbox' };
     case 'rules-words':
-      return { page: 'lab', tab: 'words' };
+      return { page: 'naming', tab: 'words' };
     case 'rules-replay':
-      return { page: 'lab', tab: 'replay' };
+      return { page: 'sandbox', tab: 'replay' };
     case 'rules-aliases':
-      return { page: 'lab', tab: 'aliases' };
+      return { page: 'learning', tab: 'aliases' };
     case 'rules':
-      if (tab === 'learn') return { page: 'inbox', tab: 'learn' };
-      if (tab === 'replay') return { page: 'lab', tab: 'replay' };
-      if (tab === 'aliases') return { page: 'lab', tab: 'aliases' };
-      return { page: 'lab', tab: 'words' };
+      if (tab === 'learn') return { page: 'learning', tab: 'learn' };
+      if (tab === 'aliases') return { page: 'learning', tab: 'aliases' };
+      if (tab === 'replay') return { page: 'sandbox', tab: 'replay' };
+      if (tab === 'blacklist') return { page: 'naming', tab: 'blacklist' };
+      return { page: 'naming', tab: 'words' };
 
+    case 'ops':
+      if (tab === 'health') return { page: 'health', tab: 'health' };
+      if (tab === 'backup') return { page: 'health', tab: 'backup' };
+      if (tab === 'runs') return { page: 'logs', tab: 'runs' };
+      return { page: 'logs', tab: 'logs' };
     case 'ops-logs':
-      return { page: 'ops', tab: 'logs' };
+      return { page: 'logs', tab: 'logs' };
     case 'ops-runs':
-      return { page: 'ops', tab: 'runs' };
+      return { page: 'logs', tab: 'runs' };
     case 'ops-health':
-      return { page: 'ops', tab: 'health' };
+      return { page: 'health', tab: 'health' };
     case 'ops-backup':
-      return { page: 'ops', tab: 'backup' };
-    case 'logs':
-    case 'activity':
-      return { page: 'ops', tab: normalizeSectionTab('ops', tab) };
+      return { page: 'health', tab: 'backup' };
     case 'tasks':
       return {
-        page: 'ops',
+        page: 'logs',
         tab: tab === 'live' || tab === 'logs' ? 'logs' : 'runs',
       };
 
@@ -404,6 +487,12 @@ export function resolveNavRoute(
       return { page: 'settings', tab: 'system' };
 
     default:
+      if (clean.startsWith('set-')) {
+        return {
+          page: 'settings',
+          tab: normalizeSectionTab('settings', clean.slice(4)),
+        };
+      }
       return { page: 'overview' };
   }
 }
@@ -439,6 +528,7 @@ export function getSectionTabLabel(
 export interface NavigationBadges {
   offlineActiveCount?: number;
   pendingCount?: number;
+  libraryTotalCount?: number;
   dupCount?: number;
   deadlinkCount?: number;
   embyPendingCount?: number;
@@ -455,7 +545,8 @@ export interface NavigationProps extends NavigationBadges {
   variant?: 'rail' | 'dock';
 }
 
-function formatBadge(n: number): string {
+function formatBadge(n: number, exact = false): string {
+  if (exact) return n.toLocaleString('en-US');
   return n > 99 ? '99+' : String(n);
 }
 
@@ -465,6 +556,7 @@ export function Navigation({
   variant = 'rail',
   offlineActiveCount = 0,
   pendingCount = 0,
+  libraryTotalCount = 0,
   dupCount = 0,
   deadlinkCount = 0,
   embyPendingCount = 0,
@@ -490,18 +582,18 @@ export function Navigation({
 
   const sectionBadge = (
     id: CanonicalNavPage,
-  ): { count: number; warn?: boolean; dot?: boolean } => {
+  ): { count: number; warn?: boolean; info?: boolean; exact?: boolean } => {
     switch (id) {
       case 'offline':
-        return { count: offlineActiveCount };
-      case 'inbox':
-        return {
-          count: pendingCount,
-          warn: pendingCount > 0,
-          dot: pendingCount === 0 && learnCount > 0,
-        };
+        return { count: offlineActiveCount, info: true };
+      case 'review':
+        return { count: pendingCount, warn: pendingCount > 0 };
+      case 'library':
+        return { count: libraryTotalCount, exact: true };
       case 'governance':
-        return { count: govAlertCount };
+        return { count: govAlertCount, warn: govAlertCount > 0 };
+      case 'learning':
+        return { count: learnCount };
       default:
         return { count: 0 };
     }
@@ -527,10 +619,9 @@ export function Navigation({
               const Icon = sec.icon;
               const isActive = active === sec.id;
               const badge = sectionBadge(sec.id);
-              const showOpsDot = sec.id === 'ops' && (hasOpsError || isRunning);
+              const showLogsDot = sec.id === 'logs' && (hasOpsError || isRunning);
               const showSetDot = sec.id === 'settings' && showSettingsDot;
-              const hasTail =
-                badge.count > 0 || Boolean(badge.dot) || showOpsDot || showSetDot;
+              const hasTail = badge.count > 0 || showLogsDot || showSetDot;
 
               return (
                 <button
@@ -552,16 +643,13 @@ export function Navigation({
                     <span className="nav-tail">
                       {badge.count > 0 ? (
                         <span
-                          className={`nav-badge${badge.warn ? ' is-warn' : ''}`}
+                          className={`nav-badge${badge.warn ? ' is-warn' : badge.info ? ' is-info' : ''}`}
                           data-testid={`nav-badge-${sec.id}`}
                         >
-                          {formatBadge(badge.count)}
+                          {formatBadge(badge.count, badge.exact)}
                         </span>
                       ) : null}
-                      {badge.dot ? (
-                        <span className="nav-dot" aria-label="有待处理学习建议" />
-                      ) : null}
-                      {showOpsDot ? (
+                      {showLogsDot ? (
                         <span
                           className={`nav-dot${hasOpsError ? ' is-danger' : ' is-live'}`}
                           aria-label={hasOpsError ? '最近运行异常' : '任务运行中'}
@@ -583,7 +671,7 @@ export function Navigation({
 
   if (variant === 'dock') {
     const inMainDock =
-      active === 'overview' || active === 'inbox' || active === 'library';
+      active === 'overview' || active === 'review' || active === 'library';
 
     const dockItems: ReadonlyArray<{
       key: CanonicalNavPage;
@@ -600,10 +688,10 @@ export function Navigation({
         isActive: active === 'overview' && !moreOpen,
       },
       {
-        key: 'inbox',
-        label: '待整理',
-        icon: Inbox,
-        isActive: active === 'inbox' && !moreOpen,
+        key: 'review',
+        label: '待确认',
+        icon: ListChecks,
+        isActive: active === 'review' && !moreOpen,
         badge: pendingCount,
         warn: pendingCount > 0,
       },
@@ -615,7 +703,7 @@ export function Navigation({
       },
     ];
 
-    const moreBadgeCount = offlineActiveCount + govAlertCount;
+    const moreBadgeCount = offlineActiveCount + govAlertCount + learnCount;
 
     return (
       <>

@@ -94,7 +94,6 @@ export function LoginPage({
                   <h1 id="kurakeep-login-title">KuraKeep</h1>
                   <span className="badge login-version">{badgeVersion}</span>
                 </div>
-                <p className="login-subtitle">云盘影音整理与资产治理控制台</p>
               </div>
             </div>
           </header>
