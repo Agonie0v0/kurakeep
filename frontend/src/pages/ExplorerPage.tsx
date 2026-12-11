@@ -12,6 +12,7 @@ import type {
   ExplorerEntry, ExplorerListResponse, ExplorerRootItem, ExplorerRootsResponse,
   InboxTargetItem, NavPage, RouteMode,
 } from '../types/api';
+import '../styles/stitch-media-sandbox.css';
 
 export interface ExplorerPageProps {
   onNavigate: (page: NavPage, subTab?: string) => void;
@@ -393,10 +394,9 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
   }
 
   return (
-    <>
+    <div className="stack" data-testid="explorer-page">
       <PageHeader
-        title="云盘浏览器"
-        meta={data ? `${items.length} 项` : undefined}
+        title="云盘浏览"
         actions={(
           <>
             <Button disabled={!ready || Boolean(error)} onClick={() => setMkdirOpen(true)}>
@@ -452,7 +452,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
               <Button size="sm" variant="ghost" disabled={!canGoUp} onClick={goUp} aria-label="返回上级">
                 <ArrowUp size={14} aria-hidden="true" />上级
               </Button>
-              <nav aria-label="路径" className="mono t-item u-flex u-wrap u-items-center u-gap-1 u-min-w-0">
+              <nav aria-label="路径" className="mono stitch-explorer-crumb u-flex u-wrap u-items-center u-gap-1 u-min-w-0">
                 {crumbs.length === 0 ? <span className="t-meta">未选择目录</span> : crumbs.map((c, i) => {
                   const last = i === crumbs.length - 1;
                   return (
@@ -527,6 +527,6 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
         onCancel={() => { if (!deleteBusy) setDeleteIds(null); }}
         onConfirm={() => void confirmDelete()}
       />
-    </>
+    </div>
   );
 }
