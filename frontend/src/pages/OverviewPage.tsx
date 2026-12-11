@@ -1,10 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   Activity,
   ArrowRight,
   CheckCircle2,
   Clapperboard,
-  Download,
   Play,
   RefreshCw,
   Square,
@@ -635,11 +641,13 @@ function StorageLedgerBlock({ buckets }: { buckets: StorageBucket[] }) {
 
 function OfflineMonitorCard({
   offlineData,
+  offlineLoaded,
   tasks,
   backendLabel,
   onNavigate,
 }: {
   offlineData: OfflineListResponse | null;
+  offlineLoaded: boolean;
   tasks: OfflineTask[];
   backendLabel: string;
   onNavigate: (page: NavPage, subTab?: string) => void;
@@ -664,9 +672,75 @@ function OfflineMonitorCard({
   const quotaKnown =
     typeof offlineData?.quota_total === 'number' && offlineData.quota_total > 0;
 
+  let panelBody: ReactNode = null;
+  if (offlineLoaded && offlineData) {
+    if (!offlineData.configured) {
+      panelBody = (
+        <div className="u-flex u-items-center u-justify-between u-gap-2">
+          <span className="t-meta">尚未配置存储</span>
+          <Button size="sm" onClick={() => onNavigate('settings', 'storage')}>
+            存储设置
+          </Button>
+        </div>
+      );
+    } else if (offlineData.supported && monitorTasks.length > 0) {
+      panelBody = (
+        <div className="stitch-monitor-list">
+          {monitorTasks.map((task) => {
+            const st = normalizeOfflineStatus(task);
+            const pct = taskProgressPct(task);
+            const tone = st === 'done' ? 'ok' : st === 'failed' ? 'danger' : 'accent';
+            const statusLabel = st === 'done' ? '已完成' : st === 'failed' ? '失败' : '进行中';
+            const title = task.name || task.url || task.info_hash;
+            const dirText =
+              (task.dir_id && targetLabelMap.get(task.dir_id)) || task.dir_id || '默认目录';
+            const updated = formatShortTime(task.update_time || task.add_time);
+
+            return (
+              <button
+                key={task.info_hash || title}
+                type="button"
+                className="stitch-monitor-item"
+                onClick={() => onNavigate('offline')}
+              >
+                <div className="stitch-monitor-head">
+                  <span className="stitch-monitor-name" title={title}>
+                    {title}
+                  </span>
+                  <span className="t-meta mono tnum u-shrink-0">
+                    {formatBytes(task.size)} · {updated}
+                  </span>
+                </div>
+                <div className="stitch-monitor-bar-row">
+                  <ProgressBar value={pct} tone={tone} ariaLabel={`${title} 进度 ${pct}%`} />
+                  <span
+                    className={`stitch-monitor-pct mono ${
+                      st === 'done' ? 'u-ok' : st === 'failed' ? 'u-danger' : 'u-accent'
+                    }`}
+                  >
+                    {pct}%
+                  </span>
+                </div>
+                <div className="stitch-monitor-head t-meta">
+                  <span className="mono trunc" title={task.dir_id || dirText}>
+                    {dirText}
+                  </span>
+                  <span className="u-shrink-0">{statusLabel}</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      );
+    }
+  }
+
   return (
     <section className="stitch-card stitch-card-pad" aria-label="离线监控">
-      <div className="stitch-card-head">
+      <div
+        className="stitch-card-head"
+        style={panelBody ? undefined : { marginBottom: 0 }}
+      >
         <div className="u-flex u-items-center u-gap-2 u-min-w-0">
           <h2 className="stitch-card-title">{backendLabel} 离线监控</h2>
           {quotaKnown ? (
@@ -686,76 +760,7 @@ function OfflineMonitorCard({
         </button>
       </div>
 
-      <div data-testid="overview-offline-panel">
-        {!offlineData ? (
-          <div className="stitch-monitor-list">
-            <Skeleton size="row" width="full" />
-            <Skeleton size="row" width="80" />
-          </div>
-        ) : !offlineData.configured ? (
-          <EmptyState
-            compact
-            icon={<Download size={18} />}
-            title="尚未配置存储"
-            actions={
-              <Button size="sm" onClick={() => onNavigate('settings', 'storage')}>
-                存储设置
-              </Button>
-            }
-          />
-        ) : !offlineData.supported ? (
-          <EmptyState compact icon={<Download size={18} />} title="当前后端不支持离线任务" />
-        ) : monitorTasks.length === 0 ? (
-          <EmptyState compact icon={<Download size={18} />} title="暂无离线任务" />
-        ) : (
-          <div className="stitch-monitor-list">
-            {monitorTasks.map((task) => {
-              const st = normalizeOfflineStatus(task);
-              const pct = taskProgressPct(task);
-              const tone = st === 'done' ? 'ok' : st === 'failed' ? 'danger' : 'accent';
-              const statusLabel = st === 'done' ? '已完成' : st === 'failed' ? '失败' : '进行中';
-              const title = task.name || task.url || task.info_hash;
-              const dirText =
-                (task.dir_id && targetLabelMap.get(task.dir_id)) || task.dir_id || '默认目录';
-              const updated = formatShortTime(task.update_time || task.add_time);
-
-              return (
-                <button
-                  key={task.info_hash || title}
-                  type="button"
-                  className="stitch-monitor-item"
-                  onClick={() => onNavigate('offline')}
-                >
-                  <div className="stitch-monitor-head">
-                    <span className="stitch-monitor-name" title={title}>
-                      {title}
-                    </span>
-                    <span className="t-meta mono tnum u-shrink-0">
-                      {formatBytes(task.size)} · {updated}
-                    </span>
-                  </div>
-                  <div className="stitch-monitor-bar-row">
-                    <ProgressBar value={pct} tone={tone} ariaLabel={`${title} 进度 ${pct}%`} />
-                    <span
-                      className={`stitch-monitor-pct mono ${
-                        st === 'done' ? 'u-ok' : st === 'failed' ? 'u-danger' : 'u-accent'
-                      }`}
-                    >
-                      {pct}%
-                    </span>
-                  </div>
-                  <div className="stitch-monitor-head t-meta">
-                    <span className="mono trunc" title={task.dir_id || dirText}>
-                      {dirText}
-                    </span>
-                    <span className="u-shrink-0">{statusLabel}</span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      <div data-testid="overview-offline-panel">{panelBody}</div>
     </section>
   );
 }
@@ -782,6 +787,7 @@ export function OverviewPage({
   const [data, setData] = useState<DashboardResponse | null>(null);
   const [summary, setSummary] = useState<LibrarySummary | null>(null);
   const [offlineData, setOfflineData] = useState<OfflineListResponse | null>(null);
+  const [offlineLoaded, setOfflineLoaded] = useState(false);
   const [pendingItems, setPendingItems] = useState<ReviewItem[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);
 
@@ -810,7 +816,10 @@ export function OverviewPage({
             const tasks = Array.isArray(offlineRes.tasks) ? offlineRes.tasks : [];
             onOfflineCountChangeRef.current?.(tasks.filter(isOfflineTaskActive).length);
           })
-          .catch(() => null);
+          .catch(() => null)
+          .finally(() => {
+            setOfflineLoaded(true);
+          });
       }
       try {
         const [dashRes, summaryRes, reviewRes] = await Promise.all([
@@ -1173,6 +1182,7 @@ export function OverviewPage({
         <div className="stitch-col-stack">
           <OfflineMonitorCard
             offlineData={offlineData}
+            offlineLoaded={offlineLoaded}
             tasks={offlineTasks}
             backendLabel={backendLabel}
             onNavigate={onNavigate}

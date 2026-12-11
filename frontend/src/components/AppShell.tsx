@@ -1,5 +1,21 @@
-import { useCallback, useMemo, useState, type ReactNode } from 'react';
-import { ChevronRight, LogOut, Plus, Search } from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import {
+  ChevronDown,
+  ChevronRight,
+  HeartPulse,
+  LogOut,
+  Plus,
+  Search,
+  Settings,
+  ShieldCheck,
+} from 'lucide-react';
 import { formatDisplayVersion, phaseLabel } from '../lib/format';
 import { THEME_PRESETS, type AppearanceController } from '../lib/theme';
 import type {
@@ -89,6 +105,30 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userMenuWrapRef = useRef<HTMLDivElement>(null);
+  const userMenuTriggerRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target || userMenuWrapRef.current?.contains(target)) return;
+      setUserMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setUserMenuOpen(false);
+        userMenuTriggerRef.current?.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [userMenuOpen]);
 
   const openPalette = useCallback(() => {
     setPaletteOpen(true);
@@ -107,12 +147,14 @@ export function AppShell({
   const stateLabel = !status
     ? '连接中'
     : isRunning
-      ? `整理中${progressText}`
+      ? progressText
+        ? `整理${progressText}`
+        : '整理中'
       : hasOpsError
-        ? `${storageName} · 异常`
+        ? '异常'
         : status.configured
           ? `${storageName} · 在线`
-          : `${storageName} · 待配置`;
+          : '待配置';
   const statusTone: 'live' | 'ok' | 'warn' | 'danger' | 'neutral' = !status
     ? 'neutral'
     : hasOpsError
@@ -128,28 +170,13 @@ export function AppShell({
       ? '最近异常 · 点击查看系统体检'
       : '点击查看系统体检与连通状态';
 
-  const scheduleText = isRunning
-    ? status?.phase && status.phase !== 'idle'
-      ? phaseLabel(status.phase)
-      : '整理中'
-    : !status
-      ? '—'
-      : status.scheduler_enabled
-        ? '定时巡检'
-        : '手动触发';
-
-  const modeText = hasOpsError
-    ? '需体检'
-    : !status
-      ? '—'
-      : status.dry_run
-        ? '试运行'
-        : '正式入库';
-  const modeTone: 'default' | 'warn' | 'danger' = hasOpsError
-    ? 'danger'
-    : status?.dry_run
-      ? 'warn'
-      : 'default';
+  const statusMetaLine = hasOpsError
+    ? '发现异常 · 点击查看体检'
+    : isRunning
+      ? `运行中 · ${phaseLabel(status?.phase ?? '')}`
+      : !status
+        ? '正在同步运行状态'
+        : `${status.scheduler_enabled ? '定时巡检' : '手动触发'} · ${status.dry_run ? '试运行' : '正式入库'}`;
 
   const hasUpdate = Boolean(updateCheck?.update_available);
   const hasSettingsAlert = Boolean(
@@ -223,7 +250,8 @@ export function AppShell({
     </>
   );
 
-  const userInitial = username?.trim().slice(0, 1).toUpperCase() || 'A';
+  const displayUsername = username?.trim() || 'admin';
+  const userInitial = displayUsername.slice(0, 1).toUpperCase() || 'A';
 
   return (
     <div className="app">
@@ -267,7 +295,6 @@ export function AppShell({
             type="button"
             className="rail-status"
             data-testid="rail-telemetry"
-            data-tone={statusTone}
             onClick={() => onNavigate('health')}
             title={statusTitle}
           >
@@ -286,38 +313,27 @@ export function AppShell({
                 <span className="trunc">{stateLabel}</span>
               </span>
               <span className="rail-telemetry-meta">
-                <span className={`rail-telemetry-pill${sseConnected ? ' is-live' : ''}`}>
-                  {sseConnected ? (
-                    <span className="rail-live-dot" aria-hidden="true" />
-                  ) : null}
-                  <span>{sseConnected ? '实时' : '轮询'}</span>
+                <span className="rail-telemetry-link">
+                  {sseConnected ? '实时' : '轮询'}
                 </span>
                 <ChevronRight
-                  size={13}
+                  size={14}
                   className="rail-telemetry-arrow"
                   aria-hidden="true"
                 />
               </span>
             </span>
 
-            <span className="rail-telemetry-grid">
-              <span className="rail-telemetry-cell">
-                <span className="rail-telemetry-cell-label">调度</span>
-                <span className="rail-telemetry-cell-val trunc">{scheduleText}</span>
-              </span>
-              <span className="rail-telemetry-cell">
-                <span className="rail-telemetry-cell-label">模式</span>
-                <span
-                  className={`rail-telemetry-cell-val trunc${modeTone !== 'default' ? ` is-${modeTone}` : ''}`}
-                >
-                  {modeText}
-                </span>
-              </span>
+            <span
+              className={`rail-telemetry-sub${hasOpsError ? ' is-danger' : ''}`}
+              title={statusMetaLine}
+            >
+              {statusMetaLine}
             </span>
 
             <span className="rail-telemetry-quota">
               <span className="rail-telemetry-row">
-                <span className="rail-telemetry-sub">风控配额</span>
+                <span className="rail-telemetry-label">风控配额</span>
                 <span className="rail-telemetry-val tnum">{opsText}</span>
               </span>
               <span
@@ -381,19 +397,22 @@ export function AppShell({
                 <span className="badge b-accent">新版本</span>
               </button>
             ) : null}
-            {username ? (
+            <div className="topbar-user-wrap" ref={userMenuWrapRef}>
               <button
+                ref={userMenuTriggerRef}
                 type="button"
                 className="btn btn-pill topbar-user-pill"
-                onClick={() => onNavigate('settings', 'system')}
-                aria-label={`当前账号 ${username}，点击进入安全与账号设置`}
-                title={`当前账号：${username}（点击修改账号与密码）`}
+                onClick={() => setUserMenuOpen((prev) => !prev)}
+                aria-haspopup="menu"
+                aria-expanded={userMenuOpen}
+                aria-label={`当前账号 ${displayUsername}，打开账号菜单`}
+                title={`当前账号：${displayUsername}`}
                 data-testid="topbar-user-pill"
               >
                 <span className="topbar-user-avatar" aria-hidden="true">
                   {userInitial}
                 </span>
-                <span className="topbar-user-name">{username}</span>
+                <span className="topbar-user-name">{displayUsername}</span>
                 {defaultCredentials || defaultPassword ? (
                   <span
                     className="topbar-user-dot"
@@ -401,17 +420,82 @@ export function AppShell({
                     aria-hidden="true"
                   />
                 ) : null}
+                <ChevronDown
+                  size={14}
+                  className={`topbar-user-chevron${userMenuOpen ? ' is-open' : ''}`}
+                  aria-hidden="true"
+                />
               </button>
-            ) : null}
-            <button
-              type="button"
-              className="btn btn-ghost btn-icon"
-              aria-label="退出登录"
-              title="退出登录"
-              onClick={() => void onLogout()}
-            >
-              <LogOut aria-hidden="true" />
-            </button>
+
+              {userMenuOpen ? (
+                <div
+                  className="pop topbar-user-menu"
+                  role="menu"
+                  aria-label="账号菜单"
+                >
+                  <div className="topbar-user-menu-head">
+                    <span className="topbar-user-menu-name">
+                      {displayUsername}
+                    </span>
+                    {defaultCredentials || defaultPassword ? (
+                      <span className="topbar-user-menu-warn">
+                        默认密码，建议修改
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="topbar-user-menu-sep" role="separator" />
+                  <button
+                    type="button"
+                    className="topbar-user-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      onNavigate('settings', 'system');
+                    }}
+                  >
+                    <ShieldCheck size={15} aria-hidden="true" />
+                    <span>账号与安全</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="topbar-user-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      onNavigate('settings', 'storage');
+                    }}
+                  >
+                    <Settings size={15} aria-hidden="true" />
+                    <span>系统设置</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="topbar-user-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      onNavigate('health');
+                    }}
+                  >
+                    <HeartPulse size={15} aria-hidden="true" />
+                    <span>体检与备份</span>
+                  </button>
+                  <div className="topbar-user-menu-sep" role="separator" />
+                  <button
+                    type="button"
+                    className="topbar-user-menu-item is-danger"
+                    role="menuitem"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      void onLogout();
+                    }}
+                  >
+                    <LogOut size={15} aria-hidden="true" />
+                    <span>退出登录</span>
+                  </button>
+                </div>
+              ) : null}
+            </div>
           </div>
         </header>
 

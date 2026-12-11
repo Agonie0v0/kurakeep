@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
-  Download,
   FolderInput,
   Play,
   RefreshCw,
@@ -29,9 +28,7 @@ import {
   Button,
   Callout,
   ConfirmDialog,
-  EmptyState,
   ProgressBar,
-  Skeleton,
   type BadgeVariant,
 } from '../components/ui';
 import { ApiError, api } from '../lib/api';
@@ -450,20 +447,8 @@ export function OfflinePage({
                 {loadError}
               </Callout>
             </div>
-          ) : loading && !data ? (
-            <div className="panel-body">
-              <Skeleton size="row-lg" width="full" />
-              <Skeleton size="row-lg" width="full" />
-              <Skeleton size="row-lg" width="full" />
-            </div>
-          ) : filteredTasks.length === 0 ? (
-            <div className="u-p-4">
-              <EmptyState
-                compact
-                icon={<Download size={20} />}
-                title={tasks.length === 0 ? '暂无离线任务' : '当前筛选下无任务'}
-              />
-            </div>
+          ) : loading && !data ? null : tasks.length === 0 ? null : filteredTasks.length === 0 ? (
+            <div className="t-meta u-p-4">当前筛选下无任务</div>
           ) : (
             <div className="stitch-table-wrap">
               <table className="stitch-table">

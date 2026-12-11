@@ -120,41 +120,45 @@ export function NotifyControlSection({
       }
     >
       <div>
-        <SwitchRow
-          title="启用推送通知"
-          desc="开启后向已启用通道发送通知"
-          checked={notify.enabled}
-          onChange={(v) => updateNotify({ enabled: v })}
-          ariaLabel="启用推送通知"
-        />
-        <SwitchRow
-          title="整理完成时推送摘要"
-          desc="每轮整理完成后发送统计摘要"
-          checked={notify.notify_on_success}
-          onChange={(v) => updateNotify({ notify_on_success: v })}
-          ariaLabel="整理完成时推送摘要"
-        />
-        <SwitchRow
-          title="异常 / 风控告警"
-          desc="触发限流或任务错误时立即告警"
-          checked={notify.notify_on_error}
-          onChange={(v) => updateNotify({ notify_on_error: v })}
-          ariaLabel="发生异常或风控熔断时即时告警"
-        />
-        <SwitchRow
-          title="空跑静默"
-          desc="无新增条目时不发送通知"
-          checked={notify.skip_empty_run}
-          onChange={(v) => updateNotify({ skip_empty_run: v })}
-          ariaLabel="空跑静默"
-        />
-        <SwitchRow
-          title="试运行时静默"
-          desc="试运行期间不推送完成摘要（异常除外）"
-          checked={notify.skip_dry_run}
-          onChange={(v) => updateNotify({ skip_dry_run: v })}
-          ariaLabel="试运行时静默"
-        />
+        <div className="u-border-b">
+          <SwitchRow
+            title="启用推送通知"
+            desc="开启后向已启用通道发送通知"
+            checked={notify.enabled}
+            onChange={(v) => updateNotify({ enabled: v })}
+            ariaLabel="启用推送通知"
+          />
+        </div>
+        <div className="switch-grid-2">
+          <SwitchRow
+            title="整理完成时推送摘要"
+            desc="每轮整理完成后发送统计摘要"
+            checked={notify.notify_on_success}
+            onChange={(v) => updateNotify({ notify_on_success: v })}
+            ariaLabel="整理完成时推送摘要"
+          />
+          <SwitchRow
+            title="异常 / 风控告警"
+            desc="触发限流或任务错误时立即告警"
+            checked={notify.notify_on_error}
+            onChange={(v) => updateNotify({ notify_on_error: v })}
+            ariaLabel="发生异常或风控熔断时即时告警"
+          />
+          <SwitchRow
+            title="空跑静默"
+            desc="无新增条目时不发送通知"
+            checked={notify.skip_empty_run}
+            onChange={(v) => updateNotify({ skip_empty_run: v })}
+            ariaLabel="空跑静默"
+          />
+          <SwitchRow
+            title="试运行时静默"
+            desc="试运行期间不推送完成摘要（异常除外）"
+            checked={notify.skip_dry_run}
+            onChange={(v) => updateNotify({ skip_dry_run: v })}
+            ariaLabel="试运行时静默"
+          />
+        </div>
       </div>
 
       <div className="field-grid">
