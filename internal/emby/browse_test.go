@@ -265,3 +265,257 @@ func TestFetchImageValidationAndProxy(t *testing.T) {
 		t.Fatalf("FetchImage(missing) err = %v, want ErrImageNotFound", err)
 	}
 }
+
+func TestBrowseFoldersAndRichMetadataFilters(t *testing.T) {
+	const apiKey = "emby-v2-key"
+	var seenQueries []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Emby-Token") != apiKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/Library/MediaFolders":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Items": []map[string]any{
+					{"Id": "view-1", "Name": "精选电影", "CollectionType": "movies"},
+					{"Id": "view-2", "Name": "私有视频", "CollectionType": "homevideos"},
+				},
+			})
+		case "/Items":
+			seenQueries = append(seenQueries, r.URL.RawQuery)
+			if r.URL.Query().Get("Recursive") == "false" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"TotalRecordCount": 2,
+					"Items": []map[string]any{
+						{
+							"Id":         "fld-1",
+							"ParentId":   "view-1",
+							"Name":       "Studio A",
+							"Type":       "Folder",
+							"IsFolder":   true,
+							"ChildCount": 14,
+						},
+						{
+							"Id":           "mov-1",
+							"ParentId":     "view-1",
+							"Name":         "Sample Clip",
+							"Type":         "Movie",
+							"Overview":     "Test overview",
+							"PremiereDate": "2024-05-01T00:00:00Z",
+							"RunTimeTicks": 27000000000, // 45 min
+							"Container":    "mkv",
+							"Studios":      []any{map[string]any{"Name": "Brazzers"}, "Vixen"},
+							"People": []map[string]any{
+								{"Id": "p-1", "Name": "Jane Doe", "Role": "Lead", "Type": "Actor"},
+							},
+							"MediaSources": []map[string]any{
+								{
+									"Size": 1024,
+									"MediaStreams": []map[string]any{
+										{"Type": "Video", "Codec": "hevc", "Width": 1920, "Height": 1080},
+									},
+								},
+							},
+							"UserData": map[string]any{
+								"Played":           false,
+								"IsFavorite":       true,
+								"PlayedPercentage": 62.5,
+							},
+						},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"TotalRecordCount": 0, "Items": []any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+
+	// 1. Folders root lists views without hitting /Items
+	rootRes, err := c.BrowseItems(context.Background(), BrowseQuery{Mode: "folders", SearchTerm: "电影"})
+	if err != nil {
+		t.Fatalf("BrowseItems(folders root) error: %v", err)
+	}
+	if rootRes.Total != 1 || len(rootRes.Items) != 1 || !rootRes.Items[0].IsFolder || rootRes.Items[0].ID != "view-1" {
+		t.Fatalf("unexpected root folder browse result: %+v", rootRes)
+	}
+
+	// 2. Folders inside view-1: Recursive=false, no IncludeItemTypes restriction, rich fields mapped
+	childRes, err := c.BrowseItems(context.Background(), BrowseQuery{
+		Mode:      "folders",
+		ParentID:  "view-1",
+		SortBy:    "PremiereDate",
+		SortOrder: "Descending",
+	})
+	if err != nil {
+		t.Fatalf("BrowseItems(folders child) error: %v", err)
+	}
+	if len(childRes.Items) != 2 || !childRes.Items[0].IsFolder || childRes.Items[0].ChildCount != 14 {
+		t.Fatalf("unexpected child folder result: %+v", childRes)
+	}
+	mov := childRes.Items[1]
+	if mov.Overview != "Test overview" ||
+		mov.RuntimeMinutes != 45 ||
+		!slices.Equal(mov.Studios, []string{"Brazzers", "Vixen"}) ||
+		mov.PremiereDate != "2024-05-01T00:00:00Z" ||
+		!mov.IsFavorite ||
+		mov.PlaybackPct != 62.5 ||
+		mov.VideoCodec != "HEVC" ||
+		mov.Container != "mkv" ||
+		mov.ParentID != "view-1" ||
+		len(mov.People) != 1 || mov.People[0].ID != "p-1" || mov.People[0].Role != "Lead" {
+		t.Fatalf("rich metadata mismatch: %+v", mov)
+	}
+	q0 := seenQueries[0]
+	if !strings.Contains(q0, "Recursive=false") ||
+		!strings.Contains(q0, "ParentId=view-1") ||
+		strings.Contains(q0, "IncludeItemTypes=") ||
+		!strings.Contains(q0, "SortBy=IsFolder%2CPremiereDate%2CSortName") ||
+		!strings.Contains(q0, "SortOrder=Descending") {
+		t.Fatalf("unexpected folders child query: %s", q0)
+	}
+
+	// 3. Movies filter & index query params
+	_, err = c.BrowseItems(context.Background(), BrowseQuery{
+		Mode:           "movies",
+		Filter:         "favorite",
+		Genre:          "Drama",
+		Person:         "Jane Doe",
+		NameStartsWith: "#",
+		SortBy:         "CommunityRating",
+	})
+	if err != nil {
+		t.Fatalf("BrowseItems(movies filtered) error: %v", err)
+	}
+	q1 := seenQueries[1]
+	if !strings.Contains(q1, "Filters=IsFavorite") ||
+		!strings.Contains(q1, "Genres=Drama") ||
+		!strings.Contains(q1, "Person=Jane+Doe") ||
+		!strings.Contains(q1, "NameLessThan=A") ||
+		!strings.Contains(q1, "SortBy=CommunityRating%2CSortName") {
+		t.Fatalf("unexpected movies filtered query: %s", q1)
+	}
+
+	// Unplayed + letter NameStartsWith
+	_, err = c.BrowseItems(context.Background(), BrowseQuery{
+		Filter:         "unplayed",
+		NameStartsWith: "S",
+		SortBy:         "InvalidSortIgnored",
+	})
+	if err != nil {
+		t.Fatalf("BrowseItems(unplayed) error: %v", err)
+	}
+	q2 := seenQueries[2]
+	if !strings.Contains(q2, "Filters=IsUnplayed") ||
+		!strings.Contains(q2, "NameStartsWith=S") ||
+		!strings.Contains(q2, "SortBy=DateCreated%2CSortName") {
+		t.Fatalf("unexpected unplayed/letter query: %s", q2)
+	}
+}
+
+func TestGetItemDetailGenresAndImageWidth(t *testing.T) {
+	const apiKey = "emby-detail-key"
+	var sawImgQuery string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Emby-Token") != apiKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/Items":
+			if r.URL.Query().Get("Ids") == "fallback-2" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"Items": []any{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Items": []map[string]any{
+					{"Id": "item-1", "Name": "Detail Item", "Type": "Movie", "RunTimeTicks": 12000000000},
+				},
+			})
+		case "/Items/item-1/Ancestors":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"Id": "fld-parent", "Name": "Parent Folder", "Type": "Folder"},
+				{"Id": "view-root", "Name": "Movies", "Type": "CollectionFolder"},
+			})
+		case "/Users":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": "u-1"}})
+		case "/Users/u-1/Items/fallback-2":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id": "fallback-2", "Name": "User Scoped Item", "Type": "Video",
+			})
+		case "/Items/fallback-2/Ancestors":
+			http.NotFound(w, r)
+		case "/Genres":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Items": []map[string]any{
+					{"Name": "Thriller"},
+					{"Name": "Action"},
+					{"Name": "action"},
+					{"Name": "Comedy"},
+				},
+			})
+		case "/Items/item-1/Images/Primary":
+			sawImgQuery = r.URL.RawQuery
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+
+	// Invalid itemID rejected
+	if _, err := c.GetItemDetail(context.Background(), "../secret"); !errors.Is(err, ErrInvalidImageParam) {
+		t.Fatalf("expected ErrInvalidImageParam, got %v", err)
+	}
+
+	// Primary detail + ancestors
+	det, err := c.GetItemDetail(context.Background(), "item-1")
+	if err != nil {
+		t.Fatalf("GetItemDetail error: %v", err)
+	}
+	if !det.Configured || det.Item.Name != "Detail Item" || det.Item.RuntimeMinutes != 20 || len(det.Ancestors) != 2 {
+		t.Fatalf("unexpected GetItemDetail result: %+v", det)
+	}
+
+	// User fallback + 404 ancestors graceful degradation
+	det2, err := c.GetItemDetail(context.Background(), "fallback-2")
+	if err != nil {
+		t.Fatalf("GetItemDetail(fallback) error: %v", err)
+	}
+	if det2.Item.Name != "User Scoped Item" || det2.Ancestors == nil || len(det2.Ancestors) != 0 {
+		t.Fatalf("unexpected fallback detail: %+v", det2)
+	}
+
+	// Genres deduplicated & sorted
+	genres, err := c.ListGenres(context.Background(), "view-root")
+	if err != nil {
+		t.Fatalf("ListGenres error: %v", err)
+	}
+	if !slices.Equal(genres, []string{"Action", "Comedy", "Thriller"}) {
+		t.Fatalf("genres = %v, want [Action Comedy Thriller]", genres)
+	}
+
+	// FetchImageWithWidth custom & clamped widths
+	if _, _, err := c.FetchImageWithWidth(context.Background(), "item-1", "Primary", 420); err != nil {
+		t.Fatalf("FetchImageWithWidth(420) error: %v", err)
+	}
+	if sawImgQuery != "maxWidth=420&quality=90" {
+		t.Fatalf("sawImgQuery(420) = %q, want maxWidth=420&quality=90", sawImgQuery)
+	}
+	if _, _, err := c.FetchImageWithWidth(context.Background(), "item-1", "Primary", 5000); err != nil {
+		t.Fatalf("FetchImageWithWidth(5000) error: %v", err)
+	}
+	if sawImgQuery != "maxWidth=2000&quality=90" {
+		t.Fatalf("sawImgQuery(5000) = %q, want maxWidth=2000&quality=90", sawImgQuery)
+	}
+}

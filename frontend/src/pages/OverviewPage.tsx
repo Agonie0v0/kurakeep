@@ -34,6 +34,7 @@ import {
 } from '../components/ui';
 import { api } from '../lib/api';
 import { getCategoryMeta, useCategories } from '../lib/categories';
+import { useDiagnostics } from '../lib/diagnostics';
 import {
   formatBytes,
   formatShortTime,
@@ -924,6 +925,12 @@ export function OverviewPage({
 }: OverviewPageProps) {
   const toast = useToast();
   const { categories, enabledCategories, getMeta } = useCategories();
+  const {
+    diagnostics: diag,
+    loading: diagBusy,
+    error: diagError,
+    runCheck: runDiagnosticsCheck,
+  } = useDiagnostics();
   const [data, setData] = useState<DashboardResponse | null>(null);
   const [summary, setSummary] = useState<LibrarySummary | null>(null);
   const [offlineData, setOfflineData] = useState<OfflineListResponse | null>(null);
@@ -931,15 +938,11 @@ export function OverviewPage({
   const [pendingItems, setPendingItems] = useState<ReviewItem[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);
 
-  const [diag, setDiag] = useState<DiagnosticsResult | null>(null);
-  const [diagBusy, setDiagBusy] = useState(false);
-  const [diagError, setDiagError] = useState('');
   const [triggerBusy, setTriggerBusy] = useState<'dry' | 'live' | 'cancel' | null>(null);
   const [confirmLiveOpen, setConfirmLiveOpen] = useState(false);
 
   const wasRunningRef = useRef(false);
   const lastObservedRunRef = useRef<string | number | null>(null);
-  const diagBusyRef = useRef(false);
   const onPendingCountChangeRef = useRef(onPendingCountChange);
   onPendingCountChangeRef.current = onPendingCountChange;
   const onOfflineCountChangeRef = useRef(onOfflineCountChange);
@@ -1005,31 +1008,21 @@ export function OverviewPage({
   const metatubeEnabled = status?.metatube_enabled ?? true;
 
   const runDiagnostics = useCallback(async () => {
-    if (diagBusyRef.current) return;
-    diagBusyRef.current = true;
-    setDiagBusy(true);
-    setDiagError('');
-    try {
-      const res = await api.runDiagnostics();
-      setDiag(res);
-      const failed: string[] = [];
-      if (!res.storage.ok) failed.push('云盘存储');
-      if (metatubeEnabled) {
-        if (!res.metatube_service.ok) failed.push('MetaTube');
-        else if (!res.metatube_scrape.ok) failed.push('MetaTube 刮削');
-      }
-      if (!res.ffmpeg.ok) failed.push('FFmpeg');
-      if (failed.length === 0) toast.success('全链路连通测试通过');
-      else toast.warning('连通测试发现异常', failed.join('、'));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '诊断请求失败';
-      setDiagError(msg);
-      toast.error('连通测试失败', msg);
-    } finally {
-      diagBusyRef.current = false;
-      setDiagBusy(false);
+    const res = await runDiagnosticsCheck(true);
+    if (!res) {
+      toast.error('连通测试失败');
+      return;
     }
-  }, [metatubeEnabled, toast]);
+    const failed: string[] = [];
+    if (!res.storage.ok) failed.push('云盘存储');
+    if (metatubeEnabled) {
+      if (!res.metatube_service.ok) failed.push('MetaTube');
+      else if (!res.metatube_scrape.ok) failed.push('MetaTube 刮削');
+    }
+    if (!res.ffmpeg.ok) failed.push('FFmpeg');
+    if (failed.length === 0) toast.success('全链路连通测试通过');
+    else toast.warning('连通测试发现异常', failed.join('、'));
+  }, [metatubeEnabled, runDiagnosticsCheck, toast]);
 
   useEffect(() => {
     if (!autoDiagnose) return;

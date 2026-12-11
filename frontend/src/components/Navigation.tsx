@@ -318,6 +318,7 @@ const LEARNING_TABS = new Set<LearningTabId>(['learn', 'aliases']);
 const LOGS_TABS = new Set<OpsTabId>(['logs', 'runs']);
 const HEALTH_TABS = new Set<HealthTabId>(['health', 'backup']);
 const SETTINGS_TABS = new Set<SettingsTabId>([
+  'appearance',
   'storage',
   'engine',
   'media',
@@ -354,7 +355,7 @@ function normalizeSectionTab(
         : 'health';
     case 'settings':
       if (tab === 'metatube') return 'storage';
-      if (tab === 'security' || tab === 'appearance' || tab === 'update') {
+      if (tab === 'security' || tab === 'update') {
         return 'system';
       }
       return SETTINGS_TABS.has(tab as SettingsTabId)

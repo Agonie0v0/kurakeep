@@ -6,17 +6,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
 
 const (
-	defaultBrowseLimit = 50
-	maxBrowseLimit     = 200
-	maxEmbyImageBytes  = 16 << 20
+	defaultBrowseLimit     = 50
+	maxBrowseLimit         = 200
+	maxEmbyImageBytes      = 16 << 20
+	defaultImageMaxWidth   = 800
+	maxAllowedImageWidth   = 2000
+	defaultItemFieldsParam = "Path,Overview,Genres,People,Tags,Studios,ProductionYear,PremiereDate,DateCreated,RunTimeTicks,Container,MediaSources,UserData,CommunityRating,OriginalTitle,ChildCount,ParentId,IsFolder"
 )
 
 var (
@@ -40,35 +45,77 @@ type LibraryView struct {
 	CollectionType string `json:"collection_type"`
 }
 
-// BrowseQuery specifies filtering and pagination for Emby library browsing.
+// BrowseQuery specifies filtering, sorting, mode, and pagination for Emby library browsing.
 type BrowseQuery struct {
-	ParentID   string
-	SearchTerm string
-	Limit      int
-	StartIndex int
+	ParentID       string
+	SearchTerm     string
+	Limit          int
+	StartIndex     int
+	Mode           string // "movies" (default) or "folders"
+	SortBy         string
+	SortOrder      string
+	Filter         string // "", "unplayed", "played", "favorite"
+	Genre          string
+	NameStartsWith string
+	Person         string
 }
 
-// BrowseItem represents a normalized Emby movie/video entry.
+// PersonRef describes a cast or crew member associated with an Emby item.
+type PersonRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Role string `json:"role,omitempty"`
+	Type string `json:"type,omitempty"`
+}
+
+// AncestorNode represents one breadcrumb ancestor folder or library view of an Emby item.
+type AncestorNode struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+// ItemDetailResult wraps full metadata and breadcrumb ancestors for a single Emby item.
+type ItemDetailResult struct {
+	Configured bool           `json:"configured"`
+	ServerURL  string         `json:"server_url"`
+	Item       BrowseItem     `json:"item"`
+	Ancestors  []AncestorNode `json:"ancestors"`
+}
+
+// BrowseItem represents a normalized Emby movie, video, or folder entry.
 type BrowseItem struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	OriginalTitle   string   `json:"original_title"`
-	Type            string   `json:"type"`
-	ProductionYear  int      `json:"production_year"`
-	Path            string   `json:"path"`
-	Size            int64    `json:"size"`
-	Width           int      `json:"width"`
-	Height          int      `json:"height"`
-	QualityTier     string   `json:"quality_tier"`
-	Actors          []string `json:"actors"`
-	Tags            []string `json:"tags"`
-	CommunityRating float64  `json:"community_rating"`
-	UserRating      float64  `json:"user_rating"`
-	Watched         bool     `json:"watched"`
-	HasPrimary      bool     `json:"has_primary"`
-	HasBackdrop     bool     `json:"has_backdrop"`
-	DateCreated     string   `json:"date_created"`
-	WebURL          string   `json:"web_url"`
+	ID              string      `json:"id"`
+	Name            string      `json:"name"`
+	OriginalTitle   string      `json:"original_title"`
+	Type            string      `json:"type"`
+	ProductionYear  int         `json:"production_year"`
+	Path            string      `json:"path"`
+	Size            int64       `json:"size"`
+	Width           int         `json:"width"`
+	Height          int         `json:"height"`
+	QualityTier     string      `json:"quality_tier"`
+	Actors          []string    `json:"actors"`
+	Tags            []string    `json:"tags"`
+	CommunityRating float64     `json:"community_rating"`
+	UserRating      float64     `json:"user_rating"`
+	Watched         bool        `json:"watched"`
+	HasPrimary      bool        `json:"has_primary"`
+	HasBackdrop     bool        `json:"has_backdrop"`
+	DateCreated     string      `json:"date_created"`
+	WebURL          string      `json:"web_url"`
+	IsFolder        bool        `json:"is_folder"`
+	ChildCount      int         `json:"child_count,omitempty"`
+	Overview        string      `json:"overview,omitempty"`
+	RuntimeMinutes  int         `json:"runtime_minutes,omitempty"`
+	Studios         []string    `json:"studios,omitempty"`
+	PremiereDate    string      `json:"premiere_date,omitempty"`
+	IsFavorite      bool        `json:"is_favorite"`
+	PlaybackPct     float64     `json:"playback_pct,omitempty"`
+	VideoCodec      string      `json:"video_codec,omitempty"`
+	Container       string      `json:"container,omitempty"`
+	People          []PersonRef `json:"people,omitempty"`
+	ParentID        string      `json:"parent_id,omitempty"`
 }
 
 // BrowseResult bundles a page of Emby library items and the total matching count.
@@ -293,14 +340,45 @@ func (c *Client) ListViews(ctx context.Context) ([]LibraryView, error) {
 }
 
 type embyBrowsePerson struct {
+	ID   string `json:"Id"`
 	Name string `json:"Name"`
+	Role string `json:"Role"`
 	Type string `json:"Type"`
+}
+
+type embyStudioItem struct {
+	Name string `json:"Name"`
+}
+
+func (s *embyStudioItem) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*s = embyStudioItem{}
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var name string
+		if err := json.Unmarshal(data, &name); err != nil {
+			return err
+		}
+		s.Name = strings.TrimSpace(name)
+		return nil
+	}
+	var obj struct {
+		Name string `json:"Name"`
+	}
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return err
+	}
+	s.Name = strings.TrimSpace(obj.Name)
+	return nil
 }
 
 type embyMediaStream struct {
 	Type   string `json:"Type"`
 	Width  int    `json:"Width"`
 	Height int    `json:"Height"`
+	Codec  string `json:"Codec"`
 }
 
 type embyMediaSource struct {
@@ -310,17 +388,26 @@ type embyMediaSource struct {
 }
 
 type embyUserData struct {
-	Rating float64 `json:"Rating"`
-	Played bool    `json:"Played"`
+	Rating           float64 `json:"Rating"`
+	Played           bool    `json:"Played"`
+	IsFavorite       bool    `json:"IsFavorite"`
+	PlayedPercentage float64 `json:"PlayedPercentage"`
 }
 
 type embyBrowseItemDTO struct {
 	ID                string             `json:"Id"`
 	ServerID          string             `json:"ServerId"`
+	ParentID          string             `json:"ParentId"`
 	Name              string             `json:"Name"`
 	OriginalTitle     string             `json:"OriginalTitle"`
 	Type              string             `json:"Type"`
+	IsFolder          bool               `json:"IsFolder"`
+	ChildCount        int                `json:"ChildCount"`
+	Overview          string             `json:"Overview"`
 	ProductionYear    int                `json:"ProductionYear"`
+	PremiereDate      string             `json:"PremiereDate"`
+	RunTimeTicks      int64              `json:"RunTimeTicks"`
+	Container         string             `json:"Container"`
 	Path              string             `json:"Path"`
 	Width             int                `json:"Width"`
 	Height            int                `json:"Height"`
@@ -329,6 +416,7 @@ type embyBrowseItemDTO struct {
 	People            []embyBrowsePerson `json:"People"`
 	Tags              []string           `json:"Tags"`
 	Genres            []string           `json:"Genres"`
+	Studios           []embyStudioItem   `json:"Studios"`
 	MediaSources      []embyMediaSource  `json:"MediaSources"`
 	UserData          *embyUserData      `json:"UserData"`
 	ImageTags         map[string]string  `json:"ImageTags"`
@@ -340,7 +428,70 @@ type embyBrowseRespDTO struct {
 	TotalRecordCount int                 `json:"TotalRecordCount"`
 }
 
-// BrowseItems queries Emby items with metadata, media source dimensions, actors, tags, and user play state.
+var allowedSortByMap = map[string]string{
+	"datecreated":     "DateCreated,SortName",
+	"sortname":        "SortName",
+	"premieredate":    "PremiereDate,SortName",
+	"communityrating": "CommunityRating,SortName",
+	"runtime":         "Runtime,SortName",
+	"dateplayed":      "DatePlayed,SortName",
+	"random":          "Random",
+}
+
+func resolveBrowseSortBy(raw string, foldersMode bool) string {
+	key := strings.ToLower(strings.TrimSpace(raw))
+	mapped, ok := allowedSortByMap[key]
+	if foldersMode {
+		if !ok || mapped == "" {
+			return "IsFolder,SortName"
+		}
+		return "IsFolder," + mapped
+	}
+	if !ok || mapped == "" {
+		return "DateCreated,SortName"
+	}
+	return mapped
+}
+
+func resolveBrowseSortOrder(raw, defaultOrder string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "asc", "ascending":
+		return "Ascending"
+	case "desc", "descending":
+		return "Descending"
+	default:
+		return defaultOrder
+	}
+}
+
+func applyBrowseFilterParams(params url.Values, query BrowseQuery) {
+	if term := strings.TrimSpace(query.SearchTerm); term != "" {
+		params.Set("SearchTerm", term)
+	}
+	switch strings.ToLower(strings.TrimSpace(query.Filter)) {
+	case "unplayed":
+		params.Set("Filters", "IsUnplayed")
+	case "played":
+		params.Set("Filters", "IsPlayed")
+	case "favorite":
+		params.Set("Filters", "IsFavorite")
+	}
+	if genre := strings.TrimSpace(query.Genre); genre != "" {
+		params.Set("Genres", genre)
+	}
+	if person := strings.TrimSpace(query.Person); person != "" {
+		params.Set("Person", person)
+	}
+	if starts := strings.TrimSpace(query.NameStartsWith); starts != "" {
+		if starts == "#" {
+			params.Set("NameLessThan", "A")
+		} else {
+			params.Set("NameStartsWith", starts)
+		}
+	}
+}
+
+// BrowseItems queries Emby items in either flat "movies" mode (default) or hierarchical "folders" mode.
 func (c *Client) BrowseItems(ctx context.Context, query BrowseQuery) (BrowseResult, error) {
 	if err := c.checkReady(); err != nil {
 		return BrowseResult{}, err
@@ -358,20 +509,32 @@ func (c *Client) BrowseItems(ctx context.Context, query BrowseQuery) (BrowseResu
 		startIndex = 0
 	}
 
+	mode := strings.ToLower(strings.TrimSpace(query.Mode))
+	pid := strings.TrimSpace(query.ParentID)
+	if mode == "folders" && pid == "" {
+		return c.browseRootViewFolders(ctx, query, limit, startIndex)
+	}
+
 	params := url.Values{}
-	params.Set("Recursive", "true")
-	params.Set("Fields", "Path,Genres,People,Tags,ProductionYear,DateCreated,MediaSources,UserData,CommunityRating,OriginalTitle")
-	params.Set("IncludeItemTypes", "Movie,Video")
-	params.Set("SortBy", "DateCreated,SortName")
-	params.Set("SortOrder", "Descending")
+	params.Set("Fields", defaultItemFieldsParam)
 	params.Set("Limit", strconv.Itoa(limit))
 	params.Set("StartIndex", strconv.Itoa(startIndex))
-	if pid := strings.TrimSpace(query.ParentID); pid != "" {
+
+	if mode == "folders" {
+		params.Set("Recursive", "false")
 		params.Set("ParentId", pid)
+		params.Set("SortBy", resolveBrowseSortBy(query.SortBy, true))
+		params.Set("SortOrder", resolveBrowseSortOrder(query.SortOrder, "Ascending"))
+	} else {
+		params.Set("Recursive", "true")
+		params.Set("IncludeItemTypes", "Movie,Video")
+		params.Set("SortBy", resolveBrowseSortBy(query.SortBy, false))
+		params.Set("SortOrder", resolveBrowseSortOrder(query.SortOrder, "Descending"))
+		if pid != "" {
+			params.Set("ParentId", pid)
+		}
 	}
-	if term := strings.TrimSpace(query.SearchTerm); term != "" {
-		params.Set("SearchTerm", term)
-	}
+	applyBrowseFilterParams(params, query)
 
 	body, err := c.doGetJSON(ctx, c.opts.BaseURL+"/Items?"+params.Encode())
 	if err != nil {
@@ -397,11 +560,76 @@ func (c *Client) BrowseItems(ctx context.Context, query BrowseQuery) (BrowseResu
 	}, nil
 }
 
+func (c *Client) browseRootViewFolders(ctx context.Context, query BrowseQuery, limit, startIndex int) (BrowseResult, error) {
+	views, err := c.ListViews(ctx)
+	if err != nil {
+		return BrowseResult{}, err
+	}
+	term := strings.ToLower(strings.TrimSpace(query.SearchTerm))
+	filtered := make([]LibraryView, 0, len(views))
+	for _, v := range views {
+		if term != "" && !strings.Contains(strings.ToLower(v.Name), term) {
+			continue
+		}
+		filtered = append(filtered, v)
+	}
+
+	if strings.EqualFold(strings.TrimSpace(query.SortBy), "SortName") {
+		desc := strings.EqualFold(strings.TrimSpace(query.SortOrder), "Descending") ||
+			strings.EqualFold(strings.TrimSpace(query.SortOrder), "desc")
+		sort.SliceStable(filtered, func(i, j int) bool {
+			li := strings.ToLower(filtered[i].Name)
+			lj := strings.ToLower(filtered[j].Name)
+			if desc {
+				return li > lj
+			}
+			return li < lj
+		})
+	}
+
+	total := len(filtered)
+	if startIndex >= total {
+		return BrowseResult{Items: []BrowseItem{}, Total: total}, nil
+	}
+	end := startIndex + limit
+	if end > total {
+		end = total
+	}
+
+	items := make([]BrowseItem, 0, end-startIndex)
+	for _, v := range filtered[startIndex:end] {
+		items = append(items, BrowseItem{
+			ID:         v.ID,
+			Name:       v.Name,
+			Type:       "CollectionFolder",
+			IsFolder:   true,
+			HasPrimary: true,
+			Actors:     []string{},
+			Tags:       []string{},
+			WebURL:     c.buildItemWebURL(v.ID, ""),
+		})
+	}
+	return BrowseResult{
+		Items: items,
+		Total: total,
+	}, nil
+}
+
+func isFolderItemType(itemType string) bool {
+	switch strings.ToLower(strings.TrimSpace(itemType)) {
+	case "folder", "collectionfolder", "boxset", "userview", "series", "season":
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *Client) mapBrowseItem(dto embyBrowseItemDTO) BrowseItem {
 	itemPath := strings.TrimSpace(dto.Path)
 	var size int64
 	width := dto.Width
 	height := dto.Height
+	videoCodec := ""
 
 	for _, ms := range dto.MediaSources {
 		if itemPath == "" && strings.TrimSpace(ms.Path) != "" {
@@ -411,24 +639,39 @@ func (c *Client) mapBrowseItem(dto embyBrowseItemDTO) BrowseItem {
 			size = ms.Size
 		}
 		for _, stream := range ms.MediaStreams {
-			if strings.EqualFold(strings.TrimSpace(stream.Type), "Video") && (stream.Width > 0 || stream.Height > 0) {
-				if width == 0 || height == 0 {
+			if strings.EqualFold(strings.TrimSpace(stream.Type), "Video") {
+				if videoCodec == "" && strings.TrimSpace(stream.Codec) != "" {
+					videoCodec = strings.ToUpper(strings.TrimSpace(stream.Codec))
+				}
+				if (width == 0 || height == 0) && (stream.Width > 0 || stream.Height > 0) {
 					width = stream.Width
 					height = stream.Height
 				}
-				break
 			}
 		}
 	}
 
 	actors := extractActors(dto.People)
+	people := extractPeopleRefs(dto.People)
 	tags := mergeUniqueStrings(dto.Tags, dto.Genres)
+	studios := extractStudios(dto.Studios)
 
-	var userRating float64
-	var watched bool
+	var (
+		userRating  float64
+		watched     bool
+		isFavorite  bool
+		playbackPct float64
+	)
 	if dto.UserData != nil {
 		userRating = dto.UserData.Rating
 		watched = dto.UserData.Played
+		isFavorite = dto.UserData.IsFavorite
+		playbackPct = dto.UserData.PlayedPercentage
+	}
+
+	var runtimeMinutes int
+	if dto.RunTimeTicks > 0 {
+		runtimeMinutes = int(math.Round(float64(dto.RunTimeTicks) / 600000000.0))
 	}
 
 	id := strings.TrimSpace(dto.ID)
@@ -452,7 +695,165 @@ func (c *Client) mapBrowseItem(dto embyBrowseItemDTO) BrowseItem {
 		HasBackdrop:     len(dto.BackdropImageTags) > 0 || hasImageTag(dto.ImageTags, "Backdrop"),
 		DateCreated:     strings.TrimSpace(dto.DateCreated),
 		WebURL:          c.buildItemWebURL(id, dto.ServerID),
+		IsFolder:        dto.IsFolder || isFolderItemType(dto.Type),
+		ChildCount:      dto.ChildCount,
+		Overview:        strings.TrimSpace(dto.Overview),
+		RuntimeMinutes:  runtimeMinutes,
+		Studios:         studios,
+		PremiereDate:    strings.TrimSpace(dto.PremiereDate),
+		IsFavorite:      isFavorite,
+		PlaybackPct:     playbackPct,
+		VideoCodec:      videoCodec,
+		Container:       strings.TrimSpace(dto.Container),
+		People:          people,
+		ParentID:        strings.TrimSpace(dto.ParentID),
 	}
+}
+
+// GetItemDetail fetches full metadata and breadcrumb ancestors for a single Emby item.
+func (c *Client) GetItemDetail(ctx context.Context, itemID string) (ItemDetailResult, error) {
+	cleanID := strings.TrimSpace(itemID)
+	if !validItemIDRegex.MatchString(cleanID) {
+		return ItemDetailResult{}, fmt.Errorf("%w: 非法的条目 ID", ErrInvalidImageParam)
+	}
+	if err := c.checkReady(); err != nil {
+		return ItemDetailResult{Configured: c.Configured(), ServerURL: c.opts.BaseURL, Ancestors: []AncestorNode{}}, err
+	}
+
+	var (
+		dto   embyBrowseItemDTO
+		found bool
+	)
+
+	params := url.Values{}
+	params.Set("Ids", cleanID)
+	params.Set("Fields", defaultItemFieldsParam)
+	if body, err := c.doGetJSON(ctx, c.opts.BaseURL+"/Items?"+params.Encode()); err == nil {
+		var parsed embyBrowseRespDTO
+		if json.Unmarshal(body, &parsed) == nil && len(parsed.Items) > 0 {
+			dto = parsed.Items[0]
+			found = true
+		}
+	} else if isAuthStatusErr(err) {
+		return ItemDetailResult{Configured: c.Configured(), ServerURL: c.opts.BaseURL, Ancestors: []AncestorNode{}}, err
+	}
+
+	if !found {
+		uBody, uErr := c.doGetJSON(ctx, c.opts.BaseURL+"/Users?Limit=1")
+		if uErr != nil && isAuthStatusErr(uErr) {
+			return ItemDetailResult{Configured: c.Configured(), ServerURL: c.opts.BaseURL, Ancestors: []AncestorNode{}}, uErr
+		}
+		if uErr == nil {
+			if uid := parseFirstUserID(uBody); uid != "" {
+				endpoint := fmt.Sprintf("%s/Users/%s/Items/%s?Fields=%s",
+					c.opts.BaseURL, url.PathEscape(uid), url.PathEscape(cleanID), url.QueryEscape(defaultItemFieldsParam))
+				dBody, dErr := c.doGetJSON(ctx, endpoint)
+				if dErr != nil && isAuthStatusErr(dErr) {
+					return ItemDetailResult{Configured: c.Configured(), ServerURL: c.opts.BaseURL, Ancestors: []AncestorNode{}}, dErr
+				}
+				if dErr == nil && json.Unmarshal(dBody, &dto) == nil && strings.TrimSpace(dto.ID) != "" {
+					found = true
+				}
+			}
+		}
+	}
+
+	if !found {
+		return ItemDetailResult{Configured: c.Configured(), ServerURL: c.opts.BaseURL, Ancestors: []AncestorNode{}}, errors.New("未找到对应的 Emby 条目")
+	}
+
+	ancestors := c.fetchItemAncestors(ctx, cleanID)
+	return ItemDetailResult{
+		Configured: c.Configured(),
+		ServerURL:  c.opts.BaseURL,
+		Item:       c.mapBrowseItem(dto),
+		Ancestors:  ancestors,
+	}, nil
+}
+
+func (c *Client) fetchItemAncestors(ctx context.Context, cleanID string) []AncestorNode {
+	body, err := c.doGetJSON(ctx, fmt.Sprintf("%s/Items/%s/Ancestors", c.opts.BaseURL, url.PathEscape(cleanID)))
+	if err != nil {
+		return []AncestorNode{}
+	}
+	var dtos []struct {
+		ID   string `json:"Id"`
+		Name string `json:"Name"`
+		Type string `json:"Type"`
+	}
+	if err := json.Unmarshal(body, &dtos); err != nil {
+		return []AncestorNode{}
+	}
+	out := make([]AncestorNode, 0, len(dtos))
+	for _, d := range dtos {
+		id := strings.TrimSpace(d.ID)
+		name := strings.TrimSpace(d.Name)
+		if id == "" && name == "" {
+			continue
+		}
+		out = append(out, AncestorNode{
+			ID:   id,
+			Name: name,
+			Type: strings.TrimSpace(d.Type),
+		})
+	}
+	return out
+}
+
+// ListGenres retrieves deduplicated, sorted genre names from Emby, optionally scoped to parentID.
+func (c *Client) ListGenres(ctx context.Context, parentID string) ([]string, error) {
+	if err := c.checkReady(); err != nil {
+		return nil, err
+	}
+	params := url.Values{}
+	params.Set("SortBy", "SortName")
+	params.Set("SortOrder", "Ascending")
+	params.Set("Recursive", "true")
+	params.Set("IncludeItemTypes", "Movie,Video")
+	if pid := strings.TrimSpace(parentID); pid != "" {
+		params.Set("ParentId", pid)
+	}
+
+	body, err := c.doGetJSON(ctx, c.opts.BaseURL+"/Genres?"+params.Encode())
+	if err != nil {
+		return nil, err
+	}
+
+	type genreDTO struct {
+		Name string `json:"Name"`
+	}
+	var dtos []genreDTO
+	trimmed := strings.TrimSpace(string(body))
+	if strings.HasPrefix(trimmed, "[") {
+		if err := json.Unmarshal(body, &dtos); err != nil {
+			return nil, errors.New("解析 Emby 类型列表失败")
+		}
+	} else if trimmed != "" {
+		var env struct {
+			Items []genreDTO `json:"Items"`
+		}
+		if err := json.Unmarshal(body, &env); err != nil {
+			return nil, errors.New("解析 Emby 类型列表失败")
+		}
+		dtos = env.Items
+	}
+
+	seen := make(map[string]struct{}, len(dtos))
+	out := make([]string, 0, len(dtos))
+	for _, d := range dtos {
+		name := strings.TrimSpace(d.Name)
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func (c *Client) buildItemWebURL(itemID, serverID string) string {
@@ -464,6 +865,56 @@ func (c *Client) buildItemWebURL(itemID, serverID string) string {
 		u += "&serverId=" + url.QueryEscape(sid)
 	}
 	return u
+}
+
+func extractPeopleRefs(people []embyBrowsePerson) []PersonRef {
+	if len(people) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(people))
+	var out []PersonRef
+	for _, p := range people {
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			continue
+		}
+		id := strings.TrimSpace(p.ID)
+		role := strings.TrimSpace(p.Role)
+		typ := strings.TrimSpace(p.Type)
+		key := id + "\x00" + strings.ToLower(name) + "\x00" + strings.ToLower(role) + "\x00" + strings.ToLower(typ)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, PersonRef{
+			ID:   id,
+			Name: name,
+			Role: role,
+			Type: typ,
+		})
+	}
+	return out
+}
+
+func extractStudios(studios []embyStudioItem) []string {
+	if len(studios) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(studios))
+	var out []string
+	for _, s := range studios {
+		name := strings.TrimSpace(s.Name)
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, name)
+	}
+	return out
 }
 
 func extractActors(people []embyBrowsePerson) []string {
@@ -547,8 +998,13 @@ func ValidateImageParams(itemID, kind string) (string, string, error) {
 	return id, canonicalKind, nil
 }
 
-// FetchImage fetches item image bytes from Emby without exposing X-Emby-Token to callers.
+// FetchImage fetches item image bytes from Emby at default width (800) without exposing X-Emby-Token to callers.
 func (c *Client) FetchImage(ctx context.Context, itemID, kind string) ([]byte, string, error) {
+	return c.FetchImageWithWidth(ctx, itemID, kind, defaultImageMaxWidth)
+}
+
+// FetchImageWithWidth fetches item image bytes from Emby with a bounded maxWidth (default 800, max 2000).
+func (c *Client) FetchImageWithWidth(ctx context.Context, itemID, kind string, maxWidth int) ([]byte, string, error) {
 	cleanID, canonicalKind, err := ValidateImageParams(itemID, kind)
 	if err != nil {
 		return nil, "", err
@@ -557,7 +1013,13 @@ func (c *Client) FetchImage(ctx context.Context, itemID, kind string) ([]byte, s
 		return nil, "", err
 	}
 
-	endpoint := fmt.Sprintf("%s/Items/%s/Images/%s?maxWidth=800", c.opts.BaseURL, cleanID, canonicalKind)
+	w := maxWidth
+	if w <= 0 {
+		w = defaultImageMaxWidth
+	} else if w > maxAllowedImageWidth {
+		w = maxAllowedImageWidth
+	}
+	endpoint := fmt.Sprintf("%s/Items/%s/Images/%s?maxWidth=%d&quality=90", c.opts.BaseURL, cleanID, canonicalKind, w)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, "", fmt.Errorf("构造 Emby 图片请求失败: %s", c.sanitizeError(err))

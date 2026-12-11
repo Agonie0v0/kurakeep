@@ -8,14 +8,17 @@ import {
   GLASS_OPACITY_MIN,
   GLASS_OPACITY_PRESETS,
   HEX_ACCENT_COLOR,
+  PRIVACY_CHANGE_EVENT,
   THEME_PRESETS,
   THEME_STORAGE_KEY,
   applyAppearanceToDOM,
   isLiquidGlassPreset,
   loadInitialAppearance,
   normalizePresetId,
+  readPrivacyModePreference,
   resolveAppearanceTokens,
   sanitizeGlassOpacity,
+  writePrivacyModePreference,
   type AppearanceState,
   type ThemeMode,
   type ThemePresetId,
@@ -32,14 +35,17 @@ export {
   GLASS_OPACITY_MIN,
   GLASS_OPACITY_PRESETS,
   HEX_ACCENT_COLOR,
+  PRIVACY_CHANGE_EVENT,
   THEME_PRESETS,
   THEME_STORAGE_KEY,
   applyAppearanceToDOM,
   isLiquidGlassPreset,
   loadInitialAppearance,
   normalizePresetId,
+  readPrivacyModePreference,
   resolveAppearanceTokens,
   sanitizeGlassOpacity,
+  writePrivacyModePreference,
 };
 export type {
   AppearanceState,
@@ -92,12 +98,27 @@ export function useAppearance() {
           ambientGlow: appearance.ambientGlow,
           density: appearance.density,
           glassOpacity: appearance.glassOpacity,
+          privacyMode: appearance.privacyMode,
         }),
       );
     } catch {
       /* Storage may be unavailable. */
     }
   }, [appearance, systemDark]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPrivacyEvent = (event: Event) => {
+      const next = Boolean((event as CustomEvent<boolean>).detail);
+      setAppearance((prev) =>
+        prev.privacyMode === next ? prev : { ...prev, privacyMode: next },
+      );
+    };
+    window.addEventListener(PRIVACY_CHANGE_EVENT, onPrivacyEvent);
+    return () => {
+      window.removeEventListener(PRIVACY_CHANGE_EVENT, onPrivacyEvent);
+    };
+  }, []);
 
   const { resolvedScheme, activePreset } = resolveAppearanceTokens(
     appearance,
@@ -151,8 +172,16 @@ export function useAppearance() {
     setAppearance((prev) => ({ ...prev, glassOpacity }));
   }, []);
 
+  const setPrivacyMode = useCallback((privacyMode: boolean) => {
+    setAppearance((prev) =>
+      prev.privacyMode === privacyMode ? prev : { ...prev, privacyMode },
+    );
+    writePrivacyModePreference(privacyMode);
+  }, []);
+
   const resetAppearance = useCallback(() => {
     setAppearance({ ...DEFAULT_APPEARANCE });
+    writePrivacyModePreference(DEFAULT_APPEARANCE.privacyMode);
   }, []);
 
   return {
@@ -166,8 +195,39 @@ export function useAppearance() {
     setAmbientGlow,
     setDensity,
     setGlassOpacity,
+    setPrivacyMode,
     resetAppearance,
   };
+}
+
+export function usePrivacyMode(): [boolean, (next: boolean) => void] {
+  const [privacyMode, setLocal] = useState<boolean>(readPrivacyModePreference);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onChange = (event: Event) => {
+      const next = Boolean((event as CustomEvent<boolean>).detail);
+      setLocal(next);
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === APPEARANCE_STORAGE_KEY) {
+        setLocal(loadInitialAppearance().privacyMode);
+      }
+    };
+    window.addEventListener(PRIVACY_CHANGE_EVENT, onChange);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(PRIVACY_CHANGE_EVENT, onChange);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  const setPrivacy = useCallback((next: boolean) => {
+    setLocal(next);
+    writePrivacyModePreference(next);
+  }, []);
+
+  return [privacyMode, setPrivacy];
 }
 
 export type AppearanceController = ReturnType<typeof useAppearance>;

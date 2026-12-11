@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { PageHeader, SectionTabs } from '../components/ui';
+import { useDiagnostics } from '../lib/diagnostics';
 import type { HealthTabId, NavPage } from '../types/api';
 import { BackupPanel } from './ops/BackupPanel';
 import { HealthCheckTab } from './ops/HealthCheckTab';
@@ -21,8 +22,17 @@ export function HealthBackupPage({
   onNavigate,
   onRefreshAll,
 }: HealthBackupPageProps) {
+  const { diagnostics } = useDiagnostics();
   const [localTab, setLocalTab] = useState<HealthTabId>(activeTab ?? 'health');
   const currentTab: HealthTabId = activeTab ?? localTab;
+
+  const hasDiagIssue = Boolean(
+    diagnostics &&
+      diagnostics.checked_at > 0 &&
+      (!diagnostics.storage.ok ||
+        !diagnostics.ffmpeg.ok ||
+        (diagnostics.emby?.enabled && diagnostics.emby.configured && !diagnostics.emby.ok)),
+  );
 
   useEffect(() => {
     if (activeTab) setLocalTab(activeTab);
@@ -46,7 +56,7 @@ export function HealthBackupPage({
           {
             id: 'health',
             label: '全链路体检',
-            dot: Boolean(counts?.hasError),
+            dot: Boolean(counts?.hasError || hasDiagIssue),
             dotTone: 'danger',
           },
           { id: 'backup', label: '备份与配置迁移' },

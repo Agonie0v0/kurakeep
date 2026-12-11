@@ -2,8 +2,12 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +18,18 @@ import (
 )
 
 const diagnosticsTimeout = 8 * time.Second
+
+type diagnosticsCacheEntry struct {
+	fingerprint string
+	resp        diagnosticsResponse
+	expiresAt   int64
+}
+
+type diagnosticsFlight struct {
+	fingerprint string
+	done        chan struct{}
+	resp        diagnosticsResponse
+}
 
 type diagStorage struct {
 	OK        bool   `json:"ok"`
@@ -70,6 +86,10 @@ type diagEmby struct {
 
 type diagnosticsResponse struct {
 	CheckedAt       int64               `json:"checked_at"`
+	Cached          bool                `json:"cached"`
+	Stale           bool                `json:"stale"`
+	CacheTTLSec     int                 `json:"cache_ttl_sec"`
+	ExpiresAt       int64               `json:"expires_at"`
 	Storage         diagStorage         `json:"storage"`
 	MetaTubeService diagMetaTubeService `json:"metatube_service"`
 	MetaTubeScrape  diagMetaTubeScrape  `json:"metatube_scrape"`
@@ -80,15 +100,325 @@ type diagnosticsResponse struct {
 	Emby            *diagEmby           `json:"emby,omitempty"`
 }
 
-func (s *Server) handleDiagnosticsCheck(w http.ResponseWriter, r *http.Request) {
+func cloneDiagnosticsResponse(in diagnosticsResponse) diagnosticsResponse {
+	out := in
+	if in.Notify != nil {
+		n := *in.Notify
+		if in.Notify.Channels != nil {
+			n.Channels = slices.Clone(in.Notify.Channels)
+		}
+		out.Notify = &n
+	}
+	if in.Emby != nil {
+		e := *in.Emby
+		out.Emby = &e
+	}
+	return out
+}
+
+func diagnosticsTTLSec(cfg config.AppConfig) int {
+	mins := cfg.Engine.DiagnosticsCacheMin
+	if mins < 0 {
+		mins = 30
+	} else if mins > 1440 {
+		mins = 1440
+	}
+	return mins * 60
+}
+
+func diagnosticsConfigFingerprint(cfg config.AppConfig) string {
+	h := sha256.New()
+	write := func(k, v string) {
+		_, _ = h.Write([]byte(k))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(strings.TrimSpace(v)))
+		_, _ = h.Write([]byte{0})
+	}
+	writeBool := func(k string, b bool) {
+		write(k, strconv.FormatBool(b))
+	}
+	writeInt := func(k string, n int) {
+		write(k, strconv.Itoa(n))
+	}
+
+	write("storage", storageConfigFingerprint(cfg))
+
+	writeBool("mt_en", cfg.MetaTube.Enabled)
+	write("mt_url", cfg.MetaTube.BaseURL)
+	write("mt_tok", cfg.MetaTube.Token)
+	writeInt("mt_to", cfg.MetaTube.TimeoutSec)
+	writeBool("mt_tr", cfg.MetaTube.TranslateTitle)
+	write("mt_tt", cfg.MetaTube.TranslateTarget)
+	write("mt_prio", strings.Join(cfg.MetaTube.ProviderPriority, ","))
+	write("mt_fail", cfg.MetaTube.OnScrapeFail)
+
+	writeBool("tpdb_en", cfg.TPDB.Enabled)
+	write("tpdb_url", cfg.TPDB.BaseURL)
+	write("tpdb_key", cfg.TPDB.APIKey)
+	writeInt("tpdb_to", cfg.TPDB.TimeoutSec)
+
+	writeBool("emby_en", cfg.Emby.Enabled)
+	write("emby_url", cfg.Emby.BaseURL)
+	write("emby_key", cfg.Emby.APIKey)
+
+	writeBool("ai_en", cfg.Ai.Enabled)
+	write("ai_url", cfg.Ai.BaseURL)
+	write("ai_key", cfg.Ai.APIKey)
+	write("ai_model", cfg.Ai.Model)
+	writeBool("ai_jav", cfg.Ai.AssistJavNumber)
+
+	writeBool("nf_en", cfg.Notify.Enabled)
+	writeBool("nf_ok", cfg.Notify.NotifyOnSuccess)
+	writeBool("nf_err", cfg.Notify.NotifyOnError)
+	writeBool("nf_empty", cfg.Notify.SkipEmptyRun)
+	writeBool("nf_dry", cfg.Notify.SkipDryRun)
+	write("nf_proxy", cfg.Notify.ProxyURL)
+	writeBool("nf_tg_en", cfg.Notify.TelegramEnabled)
+	write("nf_tg_tok", cfg.Notify.TelegramBotToken)
+	write("nf_tg_chat", cfg.Notify.TelegramChatID)
+	write("nf_tg_url", cfg.Notify.TelegramBaseURL)
+	writeBool("nf_bk_en", cfg.Notify.BarkEnabled)
+	write("nf_bk_url", cfg.Notify.BarkURL)
+	write("nf_bk_key", cfg.Notify.BarkKey)
+	writeBool("nf_wh_en", cfg.Notify.WebhookEnabled)
+	write("nf_wh_url", cfg.Notify.WebhookURL)
+	write("nf_wh_sec", cfg.Notify.WebhookSecret)
+
+	writeBool("eng_sched", cfg.Engine.SchedulerEnabled)
+	writeInt("eng_poll", cfg.Engine.PollSeconds)
+	writeBool("eng_dry", cfg.Engine.DryRun)
+	writeInt("eng_diag_ttl", cfg.Engine.DiagnosticsCacheMin)
+
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *Server) invalidateDiagnosticsCache() {
+	s.diagMu.Lock()
+	s.diagEpoch++
+	s.diagCache = nil
+	s.diagMu.Unlock()
+}
+
+func (s *Server) populateStaticDiagnostics(cfg config.AppConfig, res *diagnosticsResponse) {
+	if svc := s.engine.CoverService(); svc != nil && svc.FFmpegAvailable() {
+		res.FFmpeg.OK = true
+		res.FFmpeg.Message = "FFmpeg 可用"
+	} else {
+		res.FFmpeg.OK = false
+		res.FFmpeg.Message = "FFmpeg 不可用"
+	}
+
+	res.Notify = checkDiagNotify(cfg)
+
+	aiConfigured := strings.TrimSpace(cfg.Ai.BaseURL) != "" && strings.TrimSpace(cfg.Ai.APIKey) != "" && strings.TrimSpace(cfg.Ai.Model) != ""
+	res.AI = diagAI{
+		Enabled:    cfg.Ai.Enabled,
+		Configured: aiConfigured,
+		Model:      cfg.Ai.Model,
+	}
+	switch {
+	case !cfg.Ai.Enabled:
+		res.AI.Message = "AI 辅助未启用"
+	case !aiConfigured:
+		res.AI.Message = "AI 已启用，但 Base URL / API Key / 模型 未配置完整"
+	default:
+		res.AI.Message = "AI 已启用并完成配置"
+	}
+
+	st := s.engine.Status()
+	res.Scheduler = diagScheduler{Enabled: st.SchedulerEnabled}
+	if st.NextRunAt != nil {
+		res.Scheduler.NextRunAt = *st.NextRunAt
+	}
+	if st.LastRunAt != nil {
+		res.Scheduler.LastRunAt = *st.LastRunAt
+	}
+}
+
+func (s *Server) buildOfflineDiagnosticsSkeleton(cfg config.AppConfig, ttlSec int) diagnosticsResponse {
+	backend := normalizedBackend(cfg)
+	mtReady := cfg.MetaTube.Enabled && strings.TrimSpace(cfg.MetaTube.BaseURL) != ""
+	embyConfigured := cfg.Emby.Enabled && strings.TrimSpace(cfg.Emby.BaseURL) != "" && strings.TrimSpace(cfg.Emby.APIKey) != ""
+
+	storageMsg := "尚未检测"
+	if !hasStorageCreds(cfg) {
+		storageMsg = "未配置云盘存储"
+	}
+	mtMsg := "MetaTube 未启用"
+	if mtReady {
+		mtMsg = "尚未检测"
+	}
+	embyMsg := "Emby 联动未启用"
+	if cfg.Emby.Enabled {
+		if embyConfigured {
+			embyMsg = "尚未检测"
+		} else {
+			embyMsg = "Emby 已启用，但地址或 API Key 未配置完整"
+		}
+	}
+
+	res := diagnosticsResponse{
+		CheckedAt:   0,
+		Cached:      false,
+		Stale:       true,
+		CacheTTLSec: ttlSec,
+		ExpiresAt:   0,
+		Storage:     diagStorage{Backend: backend, Message: storageMsg},
+		MetaTubeService: diagMetaTubeService{
+			Message: mtMsg,
+		},
+		MetaTubeScrape: diagMetaTubeScrape{
+			Message: mtMsg,
+		},
+		Emby: &diagEmby{
+			Enabled:    cfg.Emby.Enabled,
+			Configured: embyConfigured,
+			Message:    embyMsg,
+		},
+	}
+	s.populateStaticDiagnostics(cfg, &res)
+	return res
+}
+
+// handleGetDiagnostics handles GET /api/diagnostics without issuing any external or storage network calls.
+func (s *Server) handleGetDiagnostics(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.db.LoadConfig(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), diagnosticsTimeout)
+
+	ttlSec := diagnosticsTTLSec(cfg)
+	fp := diagnosticsConfigFingerprint(cfg)
+	nowUnix := time.Now().Unix()
+
+	s.diagMu.Lock()
+	if s.diagCache != nil && s.diagCache.fingerprint == fp {
+		res := cloneDiagnosticsResponse(s.diagCache.resp)
+		expiresAt := s.diagCache.expiresAt
+		s.diagMu.Unlock()
+
+		res.Cached = true
+		res.CacheTTLSec = ttlSec
+		res.ExpiresAt = expiresAt
+		res.Stale = ttlSec <= 0 || nowUnix >= expiresAt
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+	s.diagMu.Unlock()
+
+	writeJSON(w, http.StatusOK, s.buildOfflineDiagnosticsSkeleton(cfg, ttlSec))
+}
+
+func (s *Server) handleDiagnosticsCheck(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Force *bool `json:"force"`
+	}
+	if err := readOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	force := parseQueryBool(r.URL.Query().Get("force"))
+	if req.Force != nil && *req.Force {
+		force = true
+	}
+
+	cfg, err := s.db.LoadConfig(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	ttlSec := diagnosticsTTLSec(cfg)
+	fp := diagnosticsConfigFingerprint(cfg)
+	nowUnix := time.Now().Unix()
+
+	if !force {
+		s.diagMu.Lock()
+		if ttlSec > 0 && s.diagCache != nil && s.diagCache.fingerprint == fp && nowUnix < s.diagCache.expiresAt {
+			res := cloneDiagnosticsResponse(s.diagCache.resp)
+			expiresAt := s.diagCache.expiresAt
+			s.diagMu.Unlock()
+
+			res.Cached = true
+			res.Stale = false
+			res.CacheTTLSec = ttlSec
+			res.ExpiresAt = expiresAt
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		if s.diagFlight != nil && s.diagFlight.fingerprint == fp {
+			flight := s.diagFlight
+			s.diagMu.Unlock()
+			select {
+			case <-flight.done:
+				writeJSON(w, http.StatusOK, cloneDiagnosticsResponse(flight.resp))
+			case <-r.Context().Done():
+				writeError(w, http.StatusGatewayTimeout, "诊断检测超时或已取消")
+			}
+			return
+		}
+
+		startEpoch := s.diagEpoch
+		flight := &diagnosticsFlight{
+			fingerprint: fp,
+			done:        make(chan struct{}),
+		}
+		s.diagFlight = flight
+		s.diagMu.Unlock()
+
+		res := s.executeAndStoreDiagnostics(cfg, fp, ttlSec, startEpoch)
+		flight.resp = cloneDiagnosticsResponse(res)
+
+		s.diagMu.Lock()
+		if s.diagFlight == flight {
+			s.diagFlight = nil
+		}
+		close(flight.done)
+		s.diagMu.Unlock()
+
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+
+	s.diagMu.Lock()
+	startEpoch := s.diagEpoch
+	s.diagMu.Unlock()
+
+	res := s.executeAndStoreDiagnostics(cfg, fp, ttlSec, startEpoch)
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) executeAndStoreDiagnostics(cfg config.AppConfig, fp string, ttlSec int, startEpoch uint64) diagnosticsResponse {
+	ctx, cancel := context.WithTimeout(context.Background(), diagnosticsTimeout)
 	defer cancel()
 
+	res := s.runLiveDiagnostics(ctx, cfg)
+	checkedAt := time.Now().Unix()
+	expiresAt := checkedAt
+	if ttlSec > 0 {
+		expiresAt = checkedAt + int64(ttlSec)
+	}
+	res.CheckedAt = checkedAt
+	res.Cached = false
+	res.Stale = false
+	res.CacheTTLSec = ttlSec
+	res.ExpiresAt = expiresAt
+
+	s.diagMu.Lock()
+	if s.diagEpoch == startEpoch {
+		s.diagCache = &diagnosticsCacheEntry{
+			fingerprint: fp,
+			resp:        cloneDiagnosticsResponse(res),
+			expiresAt:   expiresAt,
+		}
+	}
+	s.diagMu.Unlock()
+
+	return res
+}
+
+func (s *Server) runLiveDiagnostics(ctx context.Context, cfg config.AppConfig) diagnosticsResponse {
 	backend := normalizedBackend(cfg)
 	mtReady := cfg.MetaTube.Enabled && strings.TrimSpace(cfg.MetaTube.BaseURL) != ""
 
@@ -171,13 +501,6 @@ func (s *Server) handleDiagnosticsCheck(w http.ResponseWriter, r *http.Request) 
 		})
 	}
 
-	run(func(m string) { res.FFmpeg.OK, res.FFmpeg.Message = false, m }, func() {
-		if svc := s.engine.CoverService(); svc != nil && svc.FFmpegAvailable() {
-			res.FFmpeg.OK = true
-			res.FFmpeg.Message = "FFmpeg 可用"
-		}
-	})
-
 	embyConfigured := cfg.Emby.Enabled && strings.TrimSpace(cfg.Emby.BaseURL) != "" && strings.TrimSpace(cfg.Emby.APIKey) != ""
 	embyDiag := &diagEmby{
 		Enabled:    cfg.Emby.Enabled,
@@ -198,30 +521,8 @@ func (s *Server) handleDiagnosticsCheck(w http.ResponseWriter, r *http.Request) 
 
 	wg.Wait()
 
-	notifyRes := checkDiagNotify(cfg)
-	res.Notify = notifyRes
-
-	aiConfigured := strings.TrimSpace(cfg.Ai.BaseURL) != "" && strings.TrimSpace(cfg.Ai.APIKey) != "" && strings.TrimSpace(cfg.Ai.Model) != ""
-	res.AI.Configured = aiConfigured
-	switch {
-	case !cfg.Ai.Enabled:
-		res.AI.Message = "AI 辅助未启用"
-	case !aiConfigured:
-		res.AI.Message = "AI 已启用，但 Base URL / API Key / 模型 未配置完整"
-	default:
-		res.AI.Message = "AI 已启用并完成配置"
-	}
-
-	st := s.engine.Status()
-	res.Scheduler.Enabled = st.SchedulerEnabled
-	if st.NextRunAt != nil {
-		res.Scheduler.NextRunAt = *st.NextRunAt
-	}
-	if st.LastRunAt != nil {
-		res.Scheduler.LastRunAt = *st.LastRunAt
-	}
-
-	writeJSON(w, http.StatusOK, res)
+	s.populateStaticDiagnostics(cfg, &res)
+	return res
 }
 
 func checkDiagNotify(cfg config.AppConfig) *diagNotify {

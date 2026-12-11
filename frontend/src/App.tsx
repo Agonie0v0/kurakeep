@@ -12,6 +12,7 @@ import { Skeleton } from './components/ui';
 import { useEventStream } from './hooks/useEventStream';
 import { api, setUnauthorizedHandler } from './lib/api';
 import { CategoryProvider } from './lib/categories';
+import { DiagnosticsProvider } from './lib/diagnostics';
 import { normalizeReviewItem } from './lib/format';
 import { useAppearance } from './lib/theme';
 import { ExplorerPage } from './pages/ExplorerPage';
@@ -80,6 +81,7 @@ function AppContent() {
   const [username, setUsername] = useState('');
 
   const [route, setRoute] = useState<ResolvedNavRoute>(() => parseHashRoute());
+  const [settingsScrollNonce, setSettingsScrollNonce] = useState(0);
   const [libraryCtx, setLibraryCtx] = useState<LibraryContext | null>(null);
   const [inboxCtx, setInboxCtx] = useState<InboxContext | null>(null);
   const [autoDiagnose, setAutoDiagnose] = useState(false);
@@ -110,6 +112,9 @@ function AppContent() {
   const navigate = useCallback((rawPage: NavPage, rawSubTab?: string) => {
     const next = resolveNavRoute(rawPage, rawSubTab);
     setRoute(next);
+    if (next.page === 'settings' && next.tab) {
+      setSettingsScrollNonce((n) => n + 1);
+    }
     if (next.page === 'library') setLibraryCtx(null);
     if (next.page === 'inbox' || next.page === 'review') setInboxCtx(null);
     const targetHash = formatNavHash(next.page, next.tab);
@@ -458,11 +463,12 @@ function AppContent() {
   }
 
   return (
-    <CategoryProvider
-      externalCategories={categories}
-      onCategoriesChange={setCategories}
-    >
-      <AppShell
+    <DiagnosticsProvider enabled={authenticated}>
+      <CategoryProvider
+        externalCategories={categories}
+        onCategoriesChange={setCategories}
+      >
+        <AppShell
         currentPage={route.page}
         currentSubTab={route.tab}
         onNavigate={navigate}
@@ -638,6 +644,7 @@ function AppContent() {
       {route.page === 'settings' ? (
         <SettingsPage
           activeTab={(route.tab as SettingsTabId) ?? 'storage'}
+          anchorScrollNonce={settingsScrollNonce}
           onTabChange={(tab) => navigate('settings', tab)}
           counts={{
             hasUpdate: Boolean(updateCheck?.update_available),
@@ -667,8 +674,9 @@ function AppContent() {
           void refreshOfflineCount();
         }}
       />
-      </AppShell>
-    </CategoryProvider>
+        </AppShell>
+      </CategoryProvider>
+    </DiagnosticsProvider>
   );
 }
 

@@ -6,6 +6,7 @@ import { UpdateSettings } from '../components/UpdateSettings';
 import { Badge, Button, PageHeader, Panel, Skeleton } from '../components/ui';
 import { api } from '../lib/api';
 import { useCategories } from '../lib/categories';
+import { useDiagnostics } from '../lib/diagnostics';
 import { formatDisplayVersion } from '../lib/format';
 import type { AppearanceController } from '../lib/theme';
 import '../styles/settings-anchor.css';
@@ -158,6 +159,7 @@ export interface SettingsPageProps {
   activeTab?: SettingsTabId;
   subRoute?: SettingsSubRoute;
   initialTab?: SettingsTab;
+  anchorScrollNonce?: number;
   onTabChange?: (tab: SettingsTabId) => void;
   counts?: {
     hasUpdate?: boolean;
@@ -213,6 +215,7 @@ export function SettingsPage({
   activeTab,
   subRoute,
   initialTab,
+  anchorScrollNonce = 0,
   onTabChange,
   counts,
   appearance,
@@ -230,6 +233,7 @@ export function SettingsPage({
 }: SettingsPageProps) {
   const toast = useToast();
   const { setCategories: syncGlobalCategories } = useCategories();
+  const { refreshCached: refreshDiagnosticsCache } = useDiagnostics();
   const initialRoute = activeTab ?? subRoute ?? mapTabToSubRoute(initialTab);
   const shouldScrollOnMount = Boolean(
     initialTab || hasExplicitTabInHash() || (activeTab && activeTab !== 'storage'),
@@ -274,6 +278,10 @@ export function SettingsPage({
       const cfg: PublicAppConfig = applyCategoriesSync(
         {
           ...rawCfg,
+          engine: {
+            ...rawCfg.engine,
+            diagnostics_cache_min: rawCfg.engine?.diagnostics_cache_min ?? 30,
+          },
           tpdb: {
             ...DEFAULT_TPDB_CONFIG,
             ...(rawCfg.tpdb ?? {}),
@@ -312,19 +320,22 @@ export function SettingsPage({
     void loadConfig();
   }, [loadConfig]);
 
-  // 响应外部 activeTab / subRoute 变更：高亮对应锚点并平滑滚动
+  // 响应外部 activeTab / subRoute / anchorScrollNonce 变更：高亮对应锚点并平滑滚动
+  const prevScrollNonceRef = useRef(anchorScrollNonce);
   useEffect(() => {
     const nextRoute = activeTab ?? subRoute;
+    const nonceChanged = prevScrollNonceRef.current !== anchorScrollNonce;
+    prevScrollNonceRef.current = anchorScrollNonce;
     if (!nextRoute) return;
 
     const internal = lastInternalClickRef.current;
-    if (internal && internal.tab === nextRoute) {
+    if (internal && internal.tab === nextRoute && !nonceChanged) {
       lastInternalClickRef.current = null;
       prevExternalRouteRef.current = nextRoute;
       return;
     }
 
-    if (prevExternalRouteRef.current !== nextRoute) {
+    if (prevExternalRouteRef.current !== nextRoute || nonceChanged) {
       prevExternalRouteRef.current = nextRoute;
       const targetAnchor = mapTabToAnchor(nextRoute);
       setActiveAnchor(targetAnchor);
@@ -335,7 +346,7 @@ export function SettingsPage({
         requestAnimationFrame(() => scrollToAnchorElement(targetAnchor, true));
       }
     }
-  }, [activeTab, subRoute, loadingConfig]);
+  }, [activeTab, subRoute, anchorScrollNonce, loadingConfig]);
 
   // 配置加载完成后执行挂起的锚点定位（例如从媒体库直达 #/settings?tab=emby）
   useEffect(() => {
@@ -525,7 +536,7 @@ export function SettingsPage({
 
     try {
       applyConfigSnapshot(await api.updateConfig(patch));
-      await onRefreshAll();
+      await Promise.all([onRefreshAll(), refreshDiagnosticsCache()]);
       toast.success('系统设置已保存');
     } catch (err) {
       toast.error('保存设置失败', err instanceof Error ? err.message : undefined);

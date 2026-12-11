@@ -110,10 +110,17 @@ func (s *Server) handleBrowseEmbyLibrary(w http.ResponseWriter, r *http.Request)
 	}
 
 	query := emby.BrowseQuery{
-		ParentID:   strings.TrimSpace(q.Get("parent_id")),
-		SearchTerm: strings.TrimSpace(q.Get("q")),
-		Limit:      limit,
-		StartIndex: start,
+		ParentID:       strings.TrimSpace(q.Get("parent_id")),
+		SearchTerm:     strings.TrimSpace(q.Get("q")),
+		Limit:          limit,
+		StartIndex:     start,
+		Mode:           strings.TrimSpace(q.Get("mode")),
+		SortBy:         strings.TrimSpace(q.Get("sort_by")),
+		SortOrder:      strings.TrimSpace(q.Get("sort_order")),
+		Filter:         strings.TrimSpace(q.Get("filter")),
+		Genre:          strings.TrimSpace(q.Get("genre")),
+		NameStartsWith: strings.TrimSpace(q.Get("name_starts_with")),
+		Person:         strings.TrimSpace(q.Get("person")),
 	}
 
 	ctx := r.Context()
@@ -159,6 +166,73 @@ func (s *Server) handleBrowseEmbyLibrary(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+// handleGetEmbyItemDetail handles GET /api/emby/items/{id}.
+func (s *Server) handleGetEmbyItemDetail(w http.ResponseWriter, r *http.Request) {
+	itemID := strings.TrimSpace(chi.URLParam(r, "id"))
+	cfg, err := s.db.LoadConfig(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	cli := newEmbyClientFromAppConfig(cfg)
+	if !cli.Configured() {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"configured": false,
+			"server_url": "",
+			"ancestors":  []emby.AncestorNode{},
+		})
+		return
+	}
+
+	detail, err := cli.GetItemDetail(r.Context(), itemID)
+	if err != nil {
+		switch {
+		case errors.Is(err, emby.ErrInvalidImageParam):
+			writeError(w, http.StatusBadRequest, err.Error())
+		case strings.Contains(err.Error(), "未找到"):
+			writeError(w, http.StatusNotFound, err.Error())
+		default:
+			writeError(w, http.StatusBadGateway, err.Error())
+		}
+		return
+	}
+	if detail.Ancestors == nil {
+		detail.Ancestors = []emby.AncestorNode{}
+	}
+	writeJSON(w, http.StatusOK, detail)
+}
+
+// handleGetEmbyGenres handles GET /api/emby/genres.
+func (s *Server) handleGetEmbyGenres(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.db.LoadConfig(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	cli := newEmbyClientFromAppConfig(cfg)
+	if !cli.Configured() {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"configured": false,
+			"items":      []string{},
+		})
+		return
+	}
+
+	parentID := strings.TrimSpace(r.URL.Query().Get("parent_id"))
+	items, err := cli.ListGenres(r.Context(), parentID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if items == nil {
+		items = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured": true,
+		"items":      items,
+	})
+}
+
 // handleGetEmbyItemImage handles GET /api/emby/items/{id}/image/{kind}.
 func (s *Server) handleGetEmbyItemImage(w http.ResponseWriter, r *http.Request) {
 	itemID := chi.URLParam(r, "id")
@@ -166,6 +240,16 @@ func (s *Server) handleGetEmbyItemImage(w http.ResponseWriter, r *http.Request) 
 	if _, _, err := emby.ValidateImageParams(itemID, kind); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+
+	var maxWidth int
+	if rawW := strings.TrimSpace(r.URL.Query().Get("maxWidth")); rawW != "" {
+		parsedW, convErr := strconv.Atoi(rawW)
+		if convErr != nil || parsedW <= 0 || parsedW > 2000 {
+			writeError(w, http.StatusBadRequest, "maxWidth 参数必须为 1-2000 的正整数")
+			return
+		}
+		maxWidth = parsedW
 	}
 
 	cfg, err := s.db.LoadConfig(r.Context())
@@ -179,7 +263,15 @@ func (s *Server) handleGetEmbyItemImage(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	data, contentType, err := cli.FetchImage(r.Context(), itemID, kind)
+	var (
+		data        []byte
+		contentType string
+	)
+	if maxWidth > 0 {
+		data, contentType, err = cli.FetchImageWithWidth(r.Context(), itemID, kind, maxWidth)
+	} else {
+		data, contentType, err = cli.FetchImage(r.Context(), itemID, kind)
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, emby.ErrInvalidImageParam):

@@ -138,6 +138,7 @@ type EngineConfig struct {
 	DuplicateIntercept   bool    `json:"duplicate_intercept"`
 	CrossRunBackoff      bool    `json:"cross_run_backoff"`
 	BackoffMaxMultiplier float64 `json:"backoff_max_multiplier"`
+	DiagnosticsCacheMin  int     `json:"diagnostics_cache_min"`
 }
 
 // AiConfig configures optional OpenAI-compatible AI fallback assistance.
@@ -395,6 +396,7 @@ type EngineConfigPatch struct {
 	DuplicateIntercept   *bool    `json:"duplicate_intercept"`
 	CrossRunBackoff      *bool    `json:"cross_run_backoff"`
 	BackoffMaxMultiplier *float64 `json:"backoff_max_multiplier"`
+	DiagnosticsCacheMin  *int     `json:"diagnostics_cache_min"`
 }
 
 // AiConfigPatch represents a partial update payload for AiConfig.
@@ -634,6 +636,7 @@ func DefaultConfig() AppConfig {
 			DuplicateIntercept:   false,
 			CrossRunBackoff:      false,
 			BackoffMaxMultiplier: 3.0,
+			DiagnosticsCacheMin:  30,
 		},
 		Words: DefaultWords(),
 		Cover: CoverConfig{
@@ -847,6 +850,11 @@ func (c *AppConfig) Normalize() {
 		c.Engine.BackoffMaxMultiplier = 1.0
 	} else if c.Engine.BackoffMaxMultiplier > 8.0 {
 		c.Engine.BackoffMaxMultiplier = 8.0
+	}
+	if c.Engine.DiagnosticsCacheMin < 0 {
+		c.Engine.DiagnosticsCacheMin = 30
+	} else if c.Engine.DiagnosticsCacheMin > 1440 {
+		c.Engine.DiagnosticsCacheMin = 1440
 	}
 
 	c.Ai.BaseURL = strings.TrimRight(strings.TrimSpace(c.Ai.BaseURL), "/")
@@ -1330,6 +1338,9 @@ func (c *AppConfig) applyEnginePatch(p EngineConfigPatch) {
 	}
 	if p.BackoffMaxMultiplier != nil {
 		c.Engine.BackoffMaxMultiplier = *p.BackoffMaxMultiplier
+	}
+	if p.DiagnosticsCacheMin != nil {
+		c.Engine.DiagnosticsCacheMin = *p.DiagnosticsCacheMin
 	}
 }
 

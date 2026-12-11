@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { RefreshCw, Stethoscope } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import { InlineRow, Panel, Skeleton } from '../../components/ui';
-import { api } from '../../lib/api';
+import { useDiagnostics } from '../../lib/diagnostics';
 import { formatShortTime } from '../../lib/format';
 import type { DiagnosticsResult, NavPage, SettingsTabId } from '../../types/api';
 
@@ -177,42 +177,60 @@ export interface HealthCheckTabProps {
 
 export function HealthCheckTab({ onNavigate }: HealthCheckTabProps) {
   const toast = useToast();
-  const [diag, setDiag] = useState<DiagnosticsResult | null>(null);
-  const [diagLoading, setDiagLoading] = useState(false);
-  const [diagFailed, setDiagFailed] = useState(false);
+  const {
+    diagnostics: diag,
+    loading: diagLoading,
+    initialized,
+    error: diagError,
+    hasChecked,
+    runCheck,
+  } = useDiagnostics();
 
-  const runDiagnostics = useCallback(async () => {
-    setDiagLoading(true);
-    setDiagFailed(false);
-    try {
-      setDiag(await api.runDiagnostics());
-    } catch (err) {
-      setDiagFailed(true);
-      toast.error('体检失败', err instanceof Error ? err.message : undefined);
-    } finally {
-      setDiagLoading(false);
-    }
-  }, [toast]);
-
+  const autoCheckedRef = useRef(false);
   useEffect(() => {
-    void runDiagnostics();
-  }, [runDiagnostics]);
+    if (!initialized || diagLoading || autoCheckedRef.current) return;
+    if (!hasChecked || diag?.stale) {
+      autoCheckedRef.current = true;
+      void runCheck(false);
+    }
+  }, [initialized, diagLoading, hasChecked, diag?.stale, runCheck]);
+
+  const prevErrorRef = useRef('');
+  useEffect(() => {
+    if (diagError && diagError !== prevErrorRef.current) {
+      toast.error('体检失败', diagError);
+    }
+    prevErrorRef.current = diagError;
+  }, [diagError, toast]);
 
   const probes = diag ? buildProbes(diag) : null;
+  const diagFailed = Boolean(diagError && !probes);
+
+  let cacheSummaryText = '全链路连接与依赖状态检查';
+  if (diag?.checked_at) {
+    const baseTime = `上次体检 ${formatShortTime(diag.checked_at)}`;
+    if (!diag.stale && typeof diag.expires_at === 'number' && diag.expires_at > 0) {
+      const remainMin = Math.max(
+        1,
+        Math.ceil((diag.expires_at - Math.floor(Date.now() / 1000)) / 60),
+      );
+      cacheSummaryText = `${baseTime} · 缓存有效（剩余 ${remainMin} 分钟）`;
+    } else if (diag.stale) {
+      cacheSummaryText = `${baseTime} · 缓存已过期`;
+    } else {
+      cacheSummaryText = baseTime;
+    }
+  }
 
   return (
     <div className="stack" data-testid="ops-health-page">
       <div className="kk-bar">
-        <span className="t-meta">
-          {diag?.checked_at
-            ? `上次体检 ${formatShortTime(diag.checked_at)}`
-            : '全链路连接与依赖状态检查'}
-        </span>
+        <span className="t-meta">{cacheSummaryText}</span>
         <button
           type="button"
           className="btn btn-primary"
           disabled={diagLoading}
-          onClick={() => void runDiagnostics()}
+          onClick={() => void runCheck(true)}
           data-testid="run-diagnostics"
         >
           {diagLoading ? (

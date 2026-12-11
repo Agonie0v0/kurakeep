@@ -9,13 +9,17 @@ import {
 import {
   ChevronDown,
   ChevronRight,
+  Eye,
+  EyeOff,
   HeartPulse,
   LogOut,
+  Palette,
   Plus,
   Search,
   Settings,
   ShieldCheck,
 } from 'lucide-react';
+import { useDiagnostics } from '../lib/diagnostics';
 import { formatDisplayVersion, phaseLabel } from '../lib/format';
 import { THEME_PRESETS, type AppearanceController } from '../lib/theme';
 import type {
@@ -108,6 +112,8 @@ export function AppShell({
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuWrapRef = useRef<HTMLDivElement>(null);
   const userMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  const { diagnostics, hasChecked } = useDiagnostics();
+  const privacyMode = appearance.appearance.privacyMode;
 
   useEffect(() => {
     if (!userMenuOpen) return;
@@ -171,12 +177,65 @@ export function AppShell({
       : '点击查看系统体检与连通状态';
 
   const statusMetaLine = hasOpsError
-    ? '发现异常 · 点击查看体检'
+    ? '发现异常'
     : isRunning
-      ? `运行中 · ${phaseLabel(status?.phase ?? '')}`
+      ? phaseLabel(status?.phase ?? '') || '整理中'
       : !status
-        ? '正在同步运行状态'
-        : `${status.scheduler_enabled ? '定时巡检' : '手动触发'} · ${status.dry_run ? '试运行' : '正式入库'}`;
+        ? '同步中'
+        : `${status.scheduler_enabled ? '定时' : '手动'} · ${status.dry_run ? '试运行' : '正式'}`;
+
+  const diagCells = useMemo(() => {
+    if (!hasChecked || !diagnostics) return null;
+    const storageOk = diagnostics.storage.ok;
+    const storageVal = storageOk
+      ? diagnostics.storage.latency_ms > 0
+        ? `正常 ${diagnostics.storage.latency_ms}ms`
+        : '正常'
+      : '异常';
+
+    let scrapeTone: 'ok' | 'warn' | 'danger' | 'neutral' = 'ok';
+    let scrapeVal = '正常';
+    if (status && !status.metatube_enabled) {
+      scrapeTone = 'neutral';
+      scrapeVal = '未启用';
+    } else if (!diagnostics.metatube_service.ok) {
+      scrapeTone = 'danger';
+      scrapeVal = '离线';
+    } else if (!diagnostics.metatube_scrape.ok) {
+      scrapeTone = 'warn';
+      scrapeVal = '外网异常';
+    }
+
+    let embyTone: 'ok' | 'warn' | 'danger' | 'neutral' = 'neutral';
+    let embyVal = '未启用';
+    if (diagnostics.emby?.enabled) {
+      if (!diagnostics.emby.configured) {
+        embyTone = 'warn';
+        embyVal = '待配置';
+      } else if (diagnostics.emby.ok) {
+        embyTone = 'ok';
+        embyVal = '在线';
+      } else {
+        embyTone = 'danger';
+        embyVal = '异常';
+      }
+    }
+
+    const ffmpegTone: 'ok' | 'danger' = diagnostics.ffmpeg.ok ? 'ok' : 'danger';
+    const ffmpegVal = diagnostics.ffmpeg.ok ? '可用' : '缺失';
+
+    return [
+      {
+        key: 'storage',
+        label: '存储',
+        val: storageVal,
+        tone: (storageOk ? 'ok' : 'danger') as 'ok' | 'warn' | 'danger' | 'neutral',
+      },
+      { key: 'scrape', label: '刮削', val: scrapeVal, tone: scrapeTone },
+      { key: 'emby', label: 'Emby', val: embyVal, tone: embyTone },
+      { key: 'ffmpeg', label: 'FFmpeg', val: ffmpegVal, tone: ffmpegTone },
+    ];
+  }, [diagnostics, hasChecked, status]);
 
   const hasUpdate = Boolean(updateCheck?.update_available);
   const hasSettingsAlert = Boolean(
@@ -231,14 +290,30 @@ export function AppShell({
       subtitle: preset.subtitle,
       run: () => appearance.selectPreset(preset.id),
     }));
+    const privacyCmd: CommandItem = {
+      id: 'action:privacy',
+      group: '外观',
+      title: '隐私模式（隐藏封面）',
+      subtitle: '遮罩全站海报、剧照与演员头像',
+      hint: privacyMode ? '已开启' : undefined,
+      run: () => appearance.setPrivacyMode(!privacyMode),
+    };
     const logout: CommandItem = {
       id: 'action:logout',
       group: '操作',
       title: '退出登录',
       run: () => void onLogout(),
     };
-    return [...pages, ...(commandItems ?? []), ...themes, logout];
-  }, [appearance, commandItems, currentPage, currentSubTab, onLogout, onNavigate]);
+    return [...pages, ...(commandItems ?? []), privacyCmd, ...themes, logout];
+  }, [
+    appearance,
+    commandItems,
+    currentPage,
+    currentSubTab,
+    onLogout,
+    onNavigate,
+    privacyMode,
+  ]);
 
   const breadcrumbContent = (
     <>
@@ -324,17 +399,42 @@ export function AppShell({
               </span>
             </span>
 
-            <span
-              className={`rail-telemetry-sub${hasOpsError ? ' is-danger' : ''}`}
-              title={statusMetaLine}
-            >
-              {statusMetaLine}
-            </span>
+            {diagCells ? (
+              <span className="rail-telemetry-diag-grid">
+                {diagCells.map((cell) => (
+                  <span
+                    className="rail-diag-item"
+                    key={cell.key}
+                    title={`${cell.label}：${cell.val}`}
+                  >
+                    <span
+                      className={`rail-diag-dot${cell.tone !== 'neutral' ? ` is-${cell.tone}` : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span className="rail-diag-name">{cell.label}</span>
+                    <span
+                      className={`rail-diag-val trunc${cell.tone === 'danger' ? ' is-danger' : cell.tone === 'warn' ? ' is-warn' : ''}`}
+                    >
+                      {cell.val}
+                    </span>
+                  </span>
+                ))}
+              </span>
+            ) : (
+              <span className="rail-telemetry-sub">
+                尚未体检 · 点击查看链路状态
+              </span>
+            )}
 
             <span className="rail-telemetry-quota">
               <span className="rail-telemetry-row">
-                <span className="rail-telemetry-label">风控配额</span>
-                <span className="rail-telemetry-val tnum">{opsText}</span>
+                <span
+                  className={`rail-telemetry-label${hasOpsError ? ' is-danger' : ''}`}
+                  title={statusMetaLine}
+                >
+                  {statusMetaLine}
+                </span>
+                <span className="rail-telemetry-val tnum">配额 {opsText}</span>
               </span>
               <span
                 className="rail-slim-bar"
@@ -370,7 +470,7 @@ export function AppShell({
             >
               <span>
                 <Search aria-hidden="true" />
-                <span className="trunc">搜索视图、番号、动作…</span>
+                <span className="trunc">搜索页面、番号或操作…</span>
               </span>
               <span className="kbd">{isMac ? '⌘ K' : 'Ctrl K'}</span>
             </button>
@@ -397,11 +497,26 @@ export function AppShell({
                 <span className="badge b-accent">新版本</span>
               </button>
             ) : null}
+            <button
+              type="button"
+              className={`btn topbar-privacy-btn${privacyMode ? ' is-active' : ''}`}
+              data-testid="topbar-privacy-toggle"
+              aria-pressed={privacyMode}
+              aria-label="隐私模式：隐藏全站封面"
+              title="隐私模式：隐藏全站封面"
+              onClick={() => appearance.setPrivacyMode(!privacyMode)}
+            >
+              {privacyMode ? (
+                <EyeOff size={15} aria-hidden="true" />
+              ) : (
+                <Eye size={15} aria-hidden="true" />
+              )}
+            </button>
             <div className="topbar-user-wrap" ref={userMenuWrapRef}>
               <button
                 ref={userMenuTriggerRef}
                 type="button"
-                className="btn btn-pill topbar-user-pill"
+                className="btn topbar-user-pill"
                 onClick={() => setUserMenuOpen((prev) => !prev)}
                 aria-haspopup="menu"
                 aria-expanded={userMenuOpen}
@@ -444,6 +559,40 @@ export function AppShell({
                     ) : null}
                   </div>
                   <div className="topbar-user-menu-sep" role="separator" />
+                  <button
+                    type="button"
+                    className="topbar-user-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      onNavigate('settings', 'appearance');
+                    }}
+                  >
+                    <Palette size={15} aria-hidden="true" />
+                    <span>外观与主题</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="topbar-user-menu-item"
+                    role="menuitem"
+                    aria-checked={privacyMode}
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      appearance.setPrivacyMode(!privacyMode);
+                    }}
+                  >
+                    {privacyMode ? (
+                      <EyeOff size={15} aria-hidden="true" />
+                    ) : (
+                      <Eye size={15} aria-hidden="true" />
+                    )}
+                    <span className="topbar-user-menu-item-label">
+                      隐私模式（隐藏封面）
+                    </span>
+                    {privacyMode ? (
+                      <span className="topbar-user-menu-state">开启</span>
+                    ) : null}
+                  </button>
                   <button
                     type="button"
                     className="topbar-user-menu-item"
