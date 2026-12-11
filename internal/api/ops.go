@@ -151,6 +151,8 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		s.invalidateOfflineCache()
+		s.invalidateDiagnosticsCache()
+		s.invalidateMetaTubeImageCache()
 		s.engine.NotifyConfigChanged()
 		return nil
 	})

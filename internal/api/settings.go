@@ -1,6 +1,7 @@
 package api
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -186,6 +186,10 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.invalidateOfflineCache()
+	s.invalidateDiagnosticsCache()
+	if patch.MetaTube != nil {
+		s.invalidateMetaTubeImageCache()
+	}
 	s.engine.NotifyConfigChanged()
 	writeJSON(w, http.StatusOK, toAPIPublicConfig(cfg))
 }
@@ -410,10 +414,29 @@ func (s *Server) handleListDirs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-const (
-	metaTubeImageTimeout  = 4 * time.Second
+var (
+	metaTubeImageTimeout  = 15 * time.Second
 	metaTubeImageCooldown = 15 * time.Second
 )
+
+const (
+	metaTubeImgCacheMaxItems   = 128
+	metaTubeImgCacheMaxBytes   = 32 << 20 // 32 MiB
+	metaTubeImgCacheMaxItemCap = 8 << 20  // 8 MiB per single cached entry
+)
+
+type metaTubeImgCacheEntry struct {
+	key         string
+	data        []byte
+	contentType string
+}
+
+type metaTubeImgFlight struct {
+	done        chan struct{}
+	data        []byte
+	contentType string
+	err         error
+}
 
 func isMetaTubeImageNetworkErr(parentCtx, callCtx context.Context, err error) bool {
 	if err == nil {
@@ -422,15 +445,26 @@ func isMetaTubeImageNetworkErr(parentCtx, callCtx context.Context, err error) bo
 	if parentCtx != nil && parentCtx.Err() != nil {
 		return false
 	}
-	if errors.Is(err, context.DeadlineExceeded) || (callCtx != nil && errors.Is(callCtx.Err(), context.DeadlineExceeded)) {
-		return true
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		(callCtx != nil && errors.Is(callCtx.Err(), context.DeadlineExceeded)) {
+		return false
 	}
 	var netErr net.Error
-	if errors.As(err, &netErr) {
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return false
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
 		return true
 	}
-	var urlErr *url.Error
-	return errors.As(err, &urlErr)
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && strings.EqualFold(opErr.Op, "dial") && !opErr.Timeout() {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "no such host") ||
+		strings.Contains(msg, "actively refused")
 }
 
 func (s *Server) isMetaTubeImageDown(baseURL string, now time.Time) bool {
@@ -439,20 +473,73 @@ func (s *Server) isMetaTubeImageDown(baseURL string, now time.Time) bool {
 	return s.metaTubeImgDownURL == baseURL && now.Before(s.metaTubeImgDownUntil)
 }
 
-func (s *Server) markMetaTubeImageDown(baseURL string, until time.Time) {
+func (s *Server) invalidateMetaTubeImageCache() {
 	s.metaTubeImgMu.Lock()
-	s.metaTubeImgDownURL = baseURL
-	s.metaTubeImgDownUntil = until
+	s.metaTubeImgEpoch++
+	s.metaTubeImgCache = nil
+	s.metaTubeImgLRU = nil
+	s.metaTubeImgBytes = 0
 	s.metaTubeImgMu.Unlock()
 }
 
-func (s *Server) clearMetaTubeImageDown(baseURL string) {
-	s.metaTubeImgMu.Lock()
-	if s.metaTubeImgDownURL == baseURL {
-		s.metaTubeImgDownURL = ""
-		s.metaTubeImgDownUntil = time.Time{}
+func (s *Server) lookupMetaTubeImageCacheLocked(key string) ([]byte, string, bool) {
+	if s.metaTubeImgCache == nil || s.metaTubeImgLRU == nil {
+		return nil, "", false
 	}
-	s.metaTubeImgMu.Unlock()
+	elem, ok := s.metaTubeImgCache[key]
+	if !ok {
+		return nil, "", false
+	}
+	s.metaTubeImgLRU.MoveToFront(elem)
+	ent := elem.Value.(*metaTubeImgCacheEntry)
+	return ent.data, ent.contentType, true
+}
+
+func (s *Server) storeMetaTubeImageCacheLocked(key string, data []byte, ct string) {
+	if len(data) == 0 || len(data) > metaTubeImgCacheMaxItemCap {
+		return
+	}
+	if s.metaTubeImgCache == nil {
+		s.metaTubeImgCache = make(map[string]*list.Element)
+	}
+	if s.metaTubeImgLRU == nil {
+		s.metaTubeImgLRU = list.New()
+	}
+	if elem, ok := s.metaTubeImgCache[key]; ok {
+		ent := elem.Value.(*metaTubeImgCacheEntry)
+		s.metaTubeImgBytes -= int64(len(ent.data))
+		ent.data = data
+		ent.contentType = ct
+		s.metaTubeImgBytes += int64(len(data))
+		s.metaTubeImgLRU.MoveToFront(elem)
+	} else {
+		elem := s.metaTubeImgLRU.PushFront(&metaTubeImgCacheEntry{
+			key:         key,
+			data:        data,
+			contentType: ct,
+		})
+		s.metaTubeImgCache[key] = elem
+		s.metaTubeImgBytes += int64(len(data))
+	}
+
+	for (len(s.metaTubeImgCache) > metaTubeImgCacheMaxItems || s.metaTubeImgBytes > metaTubeImgCacheMaxBytes) && s.metaTubeImgLRU.Len() > 0 {
+		back := s.metaTubeImgLRU.Back()
+		if back == nil {
+			break
+		}
+		ent := back.Value.(*metaTubeImgCacheEntry)
+		s.metaTubeImgLRU.Remove(back)
+		delete(s.metaTubeImgCache, ent.key)
+		s.metaTubeImgBytes -= int64(len(ent.data))
+	}
+}
+
+func writeMetaTubeImageOK(w http.ResponseWriter, data []byte, ct string) {
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 func (s *Server) handleMetaTubeImage(w http.ResponseWriter, r *http.Request) {
@@ -482,29 +569,87 @@ func (s *Server) handleMetaTubeImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "MetaTube 未启用或未配置服务地址")
 		return
 	}
-	if s.isMetaTubeImageDown(baseURL, time.Now()) {
+
+	cacheKey := baseURL + "\x00" + kind + "\x00" + provider + "\x00" + id
+	now := time.Now()
+
+	s.metaTubeImgMu.Lock()
+	if data, ct, hit := s.lookupMetaTubeImageCacheLocked(cacheKey); hit {
+		s.metaTubeImgMu.Unlock()
+		writeMetaTubeImageOK(w, data, ct)
+		return
+	}
+	if s.metaTubeImgDownURL == baseURL && now.Before(s.metaTubeImgDownUntil) {
+		s.metaTubeImgMu.Unlock()
 		writeError(w, http.StatusBadGateway, "MetaTube 服务暂不可达（冷却中）")
 		return
 	}
-
-	imgCtx, cancel := context.WithTimeout(r.Context(), metaTubeImageTimeout)
-	defer cancel()
-
-	mt := metatube.NewClientFromConfig(cfg.MetaTube)
-	data, ct, err := mt.FetchImage(imgCtx, kind, provider, id)
-	if err != nil {
-		if isMetaTubeImageNetworkErr(r.Context(), imgCtx, err) {
-			s.markMetaTubeImageDown(baseURL, time.Now().Add(metaTubeImageCooldown))
+	if flight, ok := s.metaTubeImgFlights[cacheKey]; ok {
+		s.metaTubeImgMu.Unlock()
+		select {
+		case <-flight.done:
+			if flight.err != nil {
+				writeError(w, http.StatusBadGateway, flight.err.Error())
+				return
+			}
+			writeMetaTubeImageOK(w, flight.data, flight.contentType)
+		case <-r.Context().Done():
+			writeError(w, http.StatusGatewayTimeout, "拉取 MetaTube 图片超时或已取消")
 		}
-		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	s.clearMetaTubeImageDown(baseURL)
 
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	startEpoch := s.metaTubeImgEpoch
+	flight := &metaTubeImgFlight{done: make(chan struct{})}
+	if s.metaTubeImgFlights == nil {
+		s.metaTubeImgFlights = make(map[string]*metaTubeImgFlight)
+	}
+	s.metaTubeImgFlights[cacheKey] = flight
+	s.metaTubeImgMu.Unlock()
+
+	go func() {
+		imgCtx, cancel := context.WithTimeout(context.Background(), metaTubeImageTimeout)
+		defer cancel()
+
+		mt := metatube.NewClientFromConfig(cfg.MetaTube)
+		data, ct, fetchErr := mt.FetchImage(imgCtx, kind, provider, id)
+		if fetchErr == nil && strings.TrimSpace(ct) == "" {
+			ct = http.DetectContentType(data)
+		}
+
+		s.metaTubeImgMu.Lock()
+		if cur, ok := s.metaTubeImgFlights[cacheKey]; ok && cur == flight {
+			delete(s.metaTubeImgFlights, cacheKey)
+		}
+		if fetchErr == nil {
+			if s.metaTubeImgDownURL == baseURL {
+				s.metaTubeImgDownURL = ""
+				s.metaTubeImgDownUntil = time.Time{}
+			}
+			if s.metaTubeImgEpoch == startEpoch {
+				s.storeMetaTubeImageCacheLocked(cacheKey, data, ct)
+			}
+		} else if isMetaTubeImageNetworkErr(nil, imgCtx, fetchErr) {
+			s.metaTubeImgDownURL = baseURL
+			s.metaTubeImgDownUntil = time.Now().Add(metaTubeImageCooldown)
+		}
+		flight.data = data
+		flight.contentType = ct
+		flight.err = fetchErr
+		close(flight.done)
+		s.metaTubeImgMu.Unlock()
+	}()
+
+	select {
+	case <-flight.done:
+		if flight.err != nil {
+			writeError(w, http.StatusBadGateway, flight.err.Error())
+			return
+		}
+		writeMetaTubeImageOK(w, flight.data, flight.contentType)
+	case <-r.Context().Done():
+		writeError(w, http.StatusGatewayTimeout, "拉取 MetaTube 图片超时或已取消")
+	}
 }
 
 func (s *Server) handleTestNotify(w http.ResponseWriter, r *http.Request) {
@@ -671,6 +816,8 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		s.invalidateOfflineCache()
+		s.invalidateDiagnosticsCache()
+		s.invalidateMetaTubeImageCache()
 		s.engine.NotifyConfigChanged()
 		return nil
 	})

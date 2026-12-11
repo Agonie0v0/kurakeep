@@ -92,7 +92,14 @@ export type NamingTabId = 'words' | 'blacklist';
 export type LearningTabId = 'learn' | 'aliases';
 export type OpsTabId = 'logs' | 'runs' | 'health' | 'backup';
 export type HealthTabId = 'health' | 'backup';
-export type SettingsTabId = 'storage' | 'engine' | 'media' | 'notify' | 'emby' | 'system';
+export type SettingsTabId =
+  | 'appearance'
+  | 'storage'
+  | 'engine'
+  | 'media'
+  | 'notify'
+  | 'emby'
+  | 'system';
 
 export type NavSubTab =
   | InboxTabId
@@ -659,6 +666,10 @@ export interface MetaTubeMovieResponse {
 export interface DiagnosticsResult {
   /** unix 秒 */
   checked_at: number;
+  cached?: boolean;
+  stale?: boolean;
+  cache_ttl_sec?: number;
+  expires_at?: number;
   storage: { ok: boolean; backend: string; latency_ms: number; message: string };
   metatube_service: {
     ok: boolean;
@@ -730,6 +741,7 @@ export interface EngineConfig {
   duplicate_intercept?: boolean;
   cross_run_backoff?: boolean;
   backoff_max_multiplier?: number;
+  diagnostics_cache_min?: number;
 }
 
 export interface PublicAiConfig {
@@ -1268,6 +1280,21 @@ export interface EmbyLibraryView {
   collection_type?: string;
 }
 
+export type EmbyBrowseMode = 'movies' | 'folders';
+
+export interface EmbyBrowsePerson {
+  id?: string;
+  name: string;
+  role?: string;
+  type?: string;
+}
+
+export interface EmbyAncestorNode {
+  id: string;
+  name: string;
+  type: string;
+}
+
 export interface EmbyBrowseItem {
   id: string;
   name: string;
@@ -1288,6 +1315,18 @@ export interface EmbyBrowseItem {
   has_backdrop?: boolean;
   date_created?: string;
   web_url?: string;
+  is_folder?: boolean;
+  child_count?: number;
+  overview?: string;
+  runtime_minutes?: number;
+  studios?: string[];
+  premiere_date?: string;
+  is_favorite?: boolean;
+  playback_pct?: number;
+  video_codec?: string;
+  container?: string;
+  people?: EmbyBrowsePerson[];
+  parent_id?: string;
 }
 
 export interface EmbyBrowseResponse {
@@ -1296,4 +1335,16 @@ export interface EmbyBrowseResponse {
   views: EmbyLibraryView[];
   items: EmbyBrowseItem[];
   total: number;
+}
+
+export interface EmbyItemDetailResponse {
+  configured: boolean;
+  server_url: string;
+  item: EmbyBrowseItem;
+  ancestors: EmbyAncestorNode[];
+}
+
+export interface EmbyGenresResponse {
+  configured: boolean;
+  items: string[];
 }

@@ -702,3 +702,48 @@ func TestDynamicCategoriesPresetsTPDBAndBidirectionalSync(t *testing.T) {
 		t.Fatalf("legacy patch failed to update jav category: cat=%q field=%q", cfg.CategoryLibraryDir("jav"), cfg.JavLibrary)
 	}
 }
+
+func TestDiagnosticsCacheMinDefaultsPatchAndBounds(t *testing.T) {
+	def := DefaultConfig()
+	if def.Engine.DiagnosticsCacheMin != 30 {
+		t.Fatalf("DefaultConfig DiagnosticsCacheMin = %d, want 30", def.Engine.DiagnosticsCacheMin)
+	}
+
+	// Legacy JSON omitting diagnostics_cache_min unmarshaled onto DefaultConfig keeps 30.
+	legacyCfg := DefaultConfig()
+	if err := json.Unmarshal([]byte(`{"engine":{"poll_seconds":900}}`), &legacyCfg); err != nil {
+		t.Fatalf("Unmarshal legacy JSON error = %v", err)
+	}
+	legacyCfg.Normalize()
+	if legacyCfg.Engine.DiagnosticsCacheMin != 30 {
+		t.Fatalf("legacy config DiagnosticsCacheMin = %d, want 30", legacyCfg.Engine.DiagnosticsCacheMin)
+	}
+
+	// Explicit 0 disables automatic cache usage and must be preserved across Normalize & ApplyUpdate.
+	zero := 0
+	legacyCfg.ApplyUpdate(AppConfigPatch{Engine: &EngineConfigPatch{DiagnosticsCacheMin: &zero}})
+	if legacyCfg.Engine.DiagnosticsCacheMin != 0 {
+		t.Fatalf("explicit 0 DiagnosticsCacheMin = %d, want 0", legacyCfg.Engine.DiagnosticsCacheMin)
+	}
+	var reloaded AppConfig = DefaultConfig()
+	raw, _ := json.Marshal(legacyCfg)
+	if err := json.Unmarshal(raw, &reloaded); err != nil {
+		t.Fatalf("Unmarshal roundtrip error = %v", err)
+	}
+	reloaded.Normalize()
+	if reloaded.Engine.DiagnosticsCacheMin != 0 {
+		t.Fatalf("roundtrip explicit 0 DiagnosticsCacheMin = %d, want 0", reloaded.Engine.DiagnosticsCacheMin)
+	}
+
+	// Negative resets to 30; >1440 clamps to 1440.
+	neg := -5
+	reloaded.ApplyUpdate(AppConfigPatch{Engine: &EngineConfigPatch{DiagnosticsCacheMin: &neg}})
+	if reloaded.Engine.DiagnosticsCacheMin != 30 {
+		t.Fatalf("negative DiagnosticsCacheMin = %d, want 30", reloaded.Engine.DiagnosticsCacheMin)
+	}
+	over := 5000
+	reloaded.ApplyUpdate(AppConfigPatch{Engine: &EngineConfigPatch{DiagnosticsCacheMin: &over}})
+	if reloaded.Engine.DiagnosticsCacheMin != 1440 {
+		t.Fatalf("clamped DiagnosticsCacheMin = %d, want 1440", reloaded.Engine.DiagnosticsCacheMin)
+	}
+}

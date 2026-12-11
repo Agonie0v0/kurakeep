@@ -69,6 +69,27 @@ export function EngineCoreSection({ config, onChange }: EngineSectionProps) {
               onChange={(v) => updateEngine({ settle_minutes: v })}
             />
           </Field>
+
+          <div className="field-span-2">
+            <Field
+              label="体检结果缓存时间"
+              htmlFor="cfg-eng-diag-cache"
+              hint="0 表示每次打开体检页都实时探测，默认 30 分钟"
+            >
+              <NumberUnit
+                id="cfg-eng-diag-cache"
+                min={0}
+                max={1440}
+                value={config.engine.diagnostics_cache_min ?? 30}
+                unit="分钟"
+                onChange={(v) =>
+                  updateEngine({
+                    diagnostics_cache_min: Math.min(1440, Math.max(0, v)),
+                  })
+                }
+              />
+            </Field>
+          </div>
         </div>
       </Block>
 

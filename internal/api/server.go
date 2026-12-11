@@ -1,6 +1,7 @@
 package api
 
 import (
+	"container/list"
 	"encoding/json"
 	"errors"
 	"io"
@@ -60,6 +61,15 @@ type Server struct {
 	metaTubeImgMu        sync.Mutex
 	metaTubeImgDownURL   string
 	metaTubeImgDownUntil time.Time
+	metaTubeImgEpoch     uint64
+	metaTubeImgCache     map[string]*list.Element
+	metaTubeImgLRU       *list.List
+	metaTubeImgBytes     int64
+	metaTubeImgFlights   map[string]*metaTubeImgFlight
+	diagMu               sync.Mutex
+	diagCache            *diagnosticsCacheEntry
+	diagFlight           *diagnosticsFlight
+	diagEpoch            uint64
 	offlineCacheMu       sync.Mutex
 	offlineCache         map[string]offlineListCacheEntry
 	offlineFlights       map[string]*offlineListFlight
@@ -176,7 +186,9 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Get("/emby/status", s.handleGetEmbyStatus)
 			priv.Post("/emby/verify", s.handleVerifyEmby)
 			priv.Get("/emby/library", s.handleBrowseEmbyLibrary)
+			priv.Get("/emby/items/{id}", s.handleGetEmbyItemDetail)
 			priv.Get("/emby/items/{id}/image/{kind}", s.handleGetEmbyItemImage)
+			priv.Get("/emby/genres", s.handleGetEmbyGenres)
 			priv.Post("/test/notify", s.handleTestNotify)
 
 			priv.Get("/runs/{id}/actions", s.handleListRunActions)
@@ -228,6 +240,7 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/metatube/search", s.handleMetaTubeSearch)
 			priv.Get("/metatube/movie", s.handleMetaTubeMovie)
 
+			priv.Get("/diagnostics", s.handleGetDiagnostics)
 			priv.Post("/diagnostics/check", s.handleDiagnosticsCheck)
 
 			priv.Get("/system/version", s.handleSystemVersion)

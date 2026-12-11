@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { artIndexFor } from '../../components/ui';
 import { resolveScrapeImageUrl } from '../../lib/api';
 import { useCategories } from '../../lib/categories';
+import { usePrivacyMode } from '../../lib/theme';
 
 /** 动态媒体分类徽标（使用分类色板 Token） */
 export function TypeBadge({ type, labelOverride }: { type: string; labelOverride?: string }) {
@@ -66,6 +67,7 @@ export function CoverArt({
   alt = '封面',
   className,
 }: CoverArtProps) {
+  const [privacyMode] = usePrivacyMode();
   const resolvedUrl =
     src && (src.startsWith('/') || src.startsWith('data:') || src.startsWith('blob:'))
       ? src
@@ -75,19 +77,19 @@ export function CoverArt({
           imageUrl: src,
           kind,
         });
-  const url = resolvedUrl;
+  const url = privacyMode ? '' : resolvedUrl;
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     setFailed(false);
   }, [url]);
-  const showImg = Boolean(url) && !failed;
+  const showImg = !privacyMode && Boolean(url) && !failed;
   const art = `art art-${artIndexFor(seed ?? code ?? '')}`;
 
   const img = showImg ? (
     <img
       src={url ?? undefined}
       alt={alt}
-      loading="lazy"
+      decoding="async"
       referrerPolicy="no-referrer"
       className="art-img"
       onError={() => setFailed(true)}

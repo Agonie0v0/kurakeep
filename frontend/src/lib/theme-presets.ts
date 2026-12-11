@@ -27,6 +27,8 @@ export interface ThemePresetMeta {
   previewBg: string;
   /** 主题预览卡强调色条（OKLCH） */
   previewAccent: string;
+  /** 与 themes.css 对齐的精确十六进制强调色（供 Favicon 等无 CSS 变量上下文同步） */
+  accentHex: string;
   material?: 'liquid-glass';
 }
 
@@ -45,6 +47,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     previewBg:
       'radial-gradient(circle at 20% 20%, oklch(0.84 0.11 252), transparent 60%), radial-gradient(circle at 85% 30%, oklch(0.87 0.1 322), transparent 60%), oklch(0.94 0.03 270)',
     previewAccent: 'oklch(0.56 0.19 258)',
+    accentHex: '#2e6be6',
     material: 'liquid-glass',
   },
   {
@@ -61,6 +64,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     previewBg:
       'radial-gradient(circle at 20% 20%, oklch(0.86 0.11 190), transparent 60%), radial-gradient(circle at 85% 30%, oklch(0.88 0.1 150), transparent 60%), oklch(0.95 0.03 200)',
     previewAccent: 'oklch(0.52 0.12 185)',
+    accentHex: '#0d9488',
     material: 'liquid-glass',
   },
   {
@@ -77,6 +81,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     previewBg:
       'radial-gradient(circle at 20% 20%, oklch(0.9 0.09 55), transparent 60%), radial-gradient(circle at 85% 30%, oklch(0.88 0.1 340), transparent 60%), oklch(0.95 0.03 20)',
     previewAccent: 'oklch(0.58 0.19 28)',
+    accentHex: '#ea580c',
     material: 'liquid-glass',
   },
   {
@@ -93,6 +98,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     previewBg:
       'linear-gradient(135deg, oklch(0.96 0.02 238), oklch(0.93 0.035 255))',
     previewAccent: 'oklch(0.56 0.19 258)',
+    accentHex: '#1d4ed8',
   },
   {
     id: 'liquid-dark',
@@ -108,6 +114,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     previewBg:
       'radial-gradient(circle at 20% 20%, oklch(0.4 0.13 265), transparent 60%), radial-gradient(circle at 85% 30%, oklch(0.36 0.11 310), transparent 60%), oklch(0.18 0.03 270)',
     previewAccent: 'oklch(0.7 0.15 258)',
+    accentHex: '#60a5fa',
     material: 'liquid-glass',
   },
 ];
@@ -143,6 +150,7 @@ export const GLASS_OPACITY_PRESETS = [
 
 export const THEME_STORAGE_KEY = 'kurakeep-theme';
 export const APPEARANCE_STORAGE_KEY = 'kurakeep-appearance';
+export const PRIVACY_CHANGE_EVENT = 'kk:privacy-change';
 
 function clampNumber(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -178,6 +186,7 @@ export interface AppearanceState {
   ambientGlow: boolean;
   density: UIDensity;
   glassOpacity: number;
+  privacyMode: boolean;
 }
 
 export const DEFAULT_APPEARANCE: AppearanceState = {
@@ -188,6 +197,7 @@ export const DEFAULT_APPEARANCE: AppearanceState = {
   ambientGlow: true,
   density: 'modern',
   glassOpacity: DEFAULT_GLASS_OPACITY,
+  privacyMode: false,
 };
 
 const VALID_LIGHT = new Set<ThemePresetId>(
@@ -253,6 +263,10 @@ export function loadInitialAppearance(): AppearanceState {
               raw.glassOpacity,
               DEFAULT_APPEARANCE.glassOpacity,
             );
+      const privacyMode =
+        typeof raw.privacyMode === 'boolean'
+          ? raw.privacyMode
+          : DEFAULT_APPEARANCE.privacyMode;
       return {
         mode,
         lightPreset,
@@ -261,6 +275,7 @@ export function loadInitialAppearance(): AppearanceState {
         ambientGlow,
         density,
         glassOpacity,
+        privacyMode,
       };
     }
   } catch {
@@ -292,6 +307,93 @@ function pickOnAccentColor(hex: string): '#ffffff' | '#071324' {
   return whiteContrast >= darkContrast ? '#ffffff' : '#071324';
 }
 
+function mixHex(hexA: string, hexB: string, weightB: number): string {
+  const parse = (hex: string) => [
+    Number.parseInt(hex.slice(1, 3), 16),
+    Number.parseInt(hex.slice(3, 5), 16),
+    Number.parseInt(hex.slice(5, 7), 16),
+  ];
+  const [r1, g1, b1] = parse(hexA);
+  const [r2, g2, b2] = parse(hexB);
+  const t = Math.min(1, Math.max(0, weightB));
+  const ch = (a: number, b: number) =>
+    Math.round(a * (1 - t) + b * t)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${ch(r1 ?? 0, r2 ?? 0)}${ch(g1 ?? 0, g2 ?? 0)}${ch(b1 ?? 0, b2 ?? 0)}`;
+}
+
+function buildFaviconDataUrl(accentHex: string): string {
+  const fg = pickOnAccentColor(accentHex);
+  const stop2 = mixHex(accentHex, '#000000', 0.12);
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">` +
+    `<defs><linearGradient id="g" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">` +
+    `<stop offset="0%" stop-color="${accentHex}"/><stop offset="100%" stop-color="${stop2}"/>` +
+    `</linearGradient></defs>` +
+    `<rect width="32" height="32" rx="8" fill="url(#g)"/>` +
+    `<g transform="translate(16 16) scale(0.84) translate(-16 -16)">` +
+    `<rect x="4.8" y="5" width="4.6" height="22" rx="2.3" fill="${fg}"/>` +
+    `<path d="M19.6 5H25.4L16.6 16L25.4 27H19.6L11 16.7V15.3L19.6 5Z" fill="${fg}"/>` +
+    `<path d="M20.6 15.49L26.4 11.81Q27.2 11.3 27.2 12.3V19.7Q27.2 20.7 26.4 20.19L20.6 16.51Q19.8 16 20.6 15.49Z" fill="${fg}"/>` +
+    `</g></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+function syncDocumentFavicon(accentHex: string): void {
+  if (typeof document === 'undefined' || !document.head) return;
+  let link = document.querySelector<HTMLLinkElement>(
+    'link#kk-favicon, link[rel*="icon"]',
+  );
+  if (!link) {
+    link = document.createElement('link');
+    link.id = 'kk-favicon';
+    link.rel = 'icon';
+    link.type = 'image/svg+xml';
+    document.head.appendChild(link);
+  } else if (!link.id) {
+    link.id = 'kk-favicon';
+  }
+  link.href = buildFaviconDataUrl(accentHex);
+
+  const metaTheme = document.querySelector<HTMLMetaElement>(
+    'meta[name="theme-color"]',
+  );
+  if (metaTheme) {
+    metaTheme.content = accentHex;
+  }
+}
+
+export function readPrivacyModePreference(): boolean {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.privacy) {
+    return document.documentElement.dataset.privacy === 'on';
+  }
+  return loadInitialAppearance().privacyMode;
+}
+
+export function writePrivacyModePreference(next: boolean): void {
+  if (typeof document !== 'undefined') {
+    document.documentElement.dataset.privacy = next ? 'on' : 'off';
+  }
+  try {
+    const raw = JSON.parse(
+      globalThis.localStorage?.getItem(APPEARANCE_STORAGE_KEY) || '{}',
+    );
+    const merged = raw && typeof raw === 'object' ? { ...raw, privacyMode: next } : { privacyMode: next };
+    globalThis.localStorage?.setItem(
+      APPEARANCE_STORAGE_KEY,
+      JSON.stringify(merged),
+    );
+  } catch {
+    /* Storage may be unavailable. */
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent<boolean>(PRIVACY_CHANGE_EVENT, { detail: next }),
+    );
+  }
+}
+
 export function applyAppearanceToDOM(
   state: AppearanceState,
   systemDark: boolean,
@@ -307,10 +409,15 @@ export function applyAppearanceToDOM(
   root.dataset.preset = activePreset;
   root.dataset.density = state.density;
   root.dataset.ambient = state.ambientGlow ? 'on' : 'off';
+  root.dataset.privacy = state.privacyMode ? 'on' : 'off';
   root.classList.toggle('dark', resolvedScheme === 'dark');
+
+  const presetMeta = THEME_PRESETS.find((p) => p.id === activePreset);
+  let activeAccentHex = presetMeta?.accentHex ?? '#2e6be6';
 
   if (state.customAccent && HEX_ACCENT_COLOR.test(state.customAccent)) {
     const c = state.customAccent;
+    activeAccentHex = c;
     root.style.setProperty('--accent', c);
     root.style.setProperty('--on-accent', pickOnAccentColor(c));
     root.style.setProperty(
@@ -322,6 +429,12 @@ export function applyAppearanceToDOM(
       `color-mix(in srgb, ${c} 12%, transparent)`,
     );
     root.style.setProperty(
+      '--accent-ink',
+      resolvedScheme === 'dark'
+        ? `color-mix(in srgb, ${c} 80%, #ffffff)`
+        : `color-mix(in srgb, ${c} 32%, #052620)`,
+    );
+    root.style.setProperty(
       '--accent-line',
       `color-mix(in srgb, ${c} 34%, transparent)`,
     );
@@ -331,6 +444,7 @@ export function applyAppearanceToDOM(
     root.style.removeProperty('--on-accent');
     root.style.removeProperty('--accent-hover');
     root.style.removeProperty('--accent-soft');
+    root.style.removeProperty('--accent-ink');
     root.style.removeProperty('--accent-line');
     root.style.removeProperty('--soft');
   }
@@ -341,4 +455,6 @@ export function applyAppearanceToDOM(
   } else {
     root.style.removeProperty('--lg-opacity');
   }
+
+  syncDocumentFavicon(activeAccentHex);
 }

@@ -331,3 +331,212 @@ func TestEmbyLibraryBrowseImageProxyAndVerifyWriteback(t *testing.T) {
 		t.Fatalf("expected emby_status=synced and emby_item_id=emby-item-777, got %+v", updated)
 	}
 }
+
+func TestEmbyBrowseFoldersDetailGenresAndMaxWidth(t *testing.T) {
+	env := setupTestEnv(t, "secret")
+	ts := mountMediaEmbyTestServer(t, env)
+
+	// 1. Auth guards on new endpoints
+	for _, path := range []string{"/api/emby/items/emby-1", "/api/emby/genres"} {
+		resp, _ := doTestRequest(t, env.client, http.MethodGet, ts.URL+path, nil)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("GET %s without auth status = %d, want 401", path, resp.StatusCode)
+		}
+	}
+
+	env.login(t, "secret")
+
+	// 2. Unconfigured graceful responses
+	resp, raw := doTestRequest(t, env.client, http.MethodGet, ts.URL+"/api/emby/items/emby-1", nil)
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["configured"] != false {
+		t.Fatalf("unconfigured detail = status %d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = doTestRequest(t, env.client, http.MethodGet, ts.URL+"/api/emby/genres", nil)
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["configured"] != false {
+		t.Fatalf("unconfigured genres = status %d body=%s", resp.StatusCode, raw)
+	}
+
+	// 3. Configure mock Emby with folders, filters, item detail, ancestors, genres, and maxWidth images
+	var (
+		lastFolderQuery string
+		lastMovieQuery  string
+		lastImgMaxWidth string
+	)
+	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Emby-Token") != "emby-tok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/Library/MediaFolders":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Items": []map[string]any{
+					{"Id": "view-1", "Name": "日区电影", "CollectionType": "movies"},
+					{"Id": "view-2", "Name": "欧美精选", "CollectionType": "movies"},
+				},
+			})
+		case "/Items":
+			q := r.URL.Query()
+			if q.Get("Ids") == "emby-99" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"TotalRecordCount": 1,
+					"Items": []map[string]any{
+						{
+							"Id":              "emby-99",
+							"ParentId":        "folder-1",
+							"Name":            "Feature Movie",
+							"Type":            "Movie",
+							"Overview":        "Full plot summary",
+							"RunTimeTicks":    54000000000,
+							"Container":       "mp4",
+							"PremiereDate":    "2024-05-01T00:00:00Z",
+							"Studios":         []map[string]any{{"Name": "S1"}},
+							"People":          []map[string]any{{"Id": "p1", "Name": "ActorA", "Role": "Lead", "Type": "Actor"}},
+							"MediaSources":    []map[string]any{{"Size": 1024, "MediaStreams": []map[string]any{{"Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 2160}}}},
+							"UserData":        map[string]any{"IsFavorite": true, "PlayedPercentage": 66.5},
+							"ImageTags":       map[string]string{"Primary": "p1"},
+						},
+					},
+				})
+				return
+			}
+			if q.Get("Ids") == "missing-999" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"TotalRecordCount": 0, "Items": []any{}})
+				return
+			}
+			if q.Get("Recursive") == "false" {
+				lastFolderQuery = r.URL.RawQuery
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"TotalRecordCount": 2,
+					"Items": []map[string]any{
+						{"Id": "folder-1", "Name": "2024", "Type": "Folder", "IsFolder": true, "ChildCount": 3},
+						{"Id": "emby-99", "Name": "Feature Movie", "Type": "Movie", "IsFolder": false},
+					},
+				})
+				return
+			}
+			lastMovieQuery = r.URL.RawQuery
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"TotalRecordCount": 1,
+				"Items": []map[string]any{
+					{"Id": "emby-99", "Name": "Feature Movie", "Type": "Movie"},
+				},
+			})
+		case "/Items/emby-99/Ancestors":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"Id": "folder-1", "Name": "2024", "Type": "Folder"},
+				{"Id": "view-1", "Name": "日区电影", "Type": "CollectionFolder"},
+			})
+		case "/Genres":
+			if r.URL.Query().Get("ParentId") != "view-1" {
+				t.Fatalf("Genres ParentId = %q, want view-1", r.URL.Query().Get("ParentId"))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Items": []map[string]any{{"Name": "Drama"}, {"Name": "Action"}},
+			})
+		case "/Items/emby-99/Images/Primary":
+			lastImgMaxWidth = r.URL.Query().Get("maxWidth")
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(embySrv.Close)
+
+	if resp, raw := doTestRequest(t, env.client, http.MethodPut, ts.URL+"/api/config", map[string]any{
+		"emby": map[string]any{
+			"enabled":  true,
+			"base_url": embySrv.URL,
+			"api_key":  "emby-tok",
+		},
+	}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/config status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 4. mode=folders root & child folder browse
+	resp, raw = doTestRequest(t, env.client, http.MethodGet, ts.URL+"/api/emby/library?mode=folders", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("folders root status=%d body=%s", resp.StatusCode, raw)
+	}
+	var rootBrowse struct {
+		Items []emby.BrowseItem `json:"items"`
+		Total int               `json:"total"`
+	}
+	_ = json.Unmarshal(raw, &rootBrowse)
+	if rootBrowse.Total != 2 || !rootBrowse.Items[0].IsFolder || rootBrowse.Items[0].ID != "view-1" {
+		t.Fatalf("unexpected folders root: %+v", rootBrowse)
+	}
+
+	resp, raw = doTestRequest(t, env.client, http.MethodGet, ts.URL+"/api/emby/library?mode=folders&parent_id=view-1", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(lastFolderQuery, "ParentId=view-1") {
+		t.Fatalf("folders child status=%d query=%q body=%s", resp.StatusCode, lastFolderQuery, raw)
+	}
+	var childBrowse struct {
+		Items []emby.BrowseItem `json:"items"`
+	}
+	_ = json.Unmarshal(raw, &childBrowse)
+	if len(childBrowse.Items) != 2 || !childBrowse.Items[0].IsFolder || childBrowse.Items[0].ChildCount != 3 {
+		t.Fatalf("unexpected folders child: %+v", childBrowse)
+	}
+
+	// 5. mode=movies filter/sort/genre/person/name_starts_with forwarding
+	resp, _ = doTestRequest(t, env.client, http.MethodGet,
+		ts.URL+"/api/emby/library?mode=movies&sort_by=CommunityRating&sort_order=Ascending&filter=favorite&genre=Drama&name_starts_with=F&person=ActorA", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("filtered movies status=%d", resp.StatusCode)
+	}
+	for _, wantParam := range []string{"Filters=IsFavorite", "Genres=Drama", "NameStartsWith=F", "Person=ActorA", "SortBy=CommunityRating", "SortOrder=Ascending"} {
+		if !strings.Contains(lastMovieQuery, wantParam) {
+			t.Fatalf("movie query %q missing %q", lastMovieQuery, wantParam)
+		}
+	}
+
+	// 6. GET /api/emby/items/{id}
+	resp, raw = doTestRequest(t, env.client, http.MethodGet, ts.URL+"/api/emby/items/emby-99", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET item detail status=%d body=%s", resp.StatusCode, raw)
+	}
+	var detail emby.ItemDetailResult
+	if err := json.Unmarshal(raw, &detail); err != nil {
+		t.Fatalf("unmarshal detail: %v", err)
+	}
+	if !detail.Configured || detail.Item.RuntimeMinutes != 90 || detail.Item.VideoCodec != "HEVC" || !detail.Item.IsFavorite || len(detail.Ancestors) != 2 {
+		t.Fatalf("unexpected item detail: %+v", detail)
+	}
+	if resp, _ := doTestRequest(t, env.client, http.MethodGet, ts.URL+"/api/emby/items/bad$id", nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad id status = %d, want 400", resp.StatusCode)
+	}
+	if resp, _ := doTestRequest(t, env.client, http.MethodGet, ts.URL+"/api/emby/items/missing-999", nil); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing id status = %d, want 404", resp.StatusCode)
+	}
+
+	// 7. GET /api/emby/genres
+	resp, raw = doTestRequest(t, env.client, http.MethodGet, ts.URL+"/api/emby/genres?parent_id=view-1", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET genres status=%d body=%s", resp.StatusCode, raw)
+	}
+	var genresResp struct {
+		Configured bool     `json:"configured"`
+		Items      []string `json:"items"`
+	}
+	_ = json.Unmarshal(raw, &genresResp)
+	if !genresResp.Configured || !slices.Equal(genresResp.Items, []string{"Action", "Drama"}) {
+		t.Fatalf("unexpected genres response: %+v", genresResp)
+	}
+
+	// 8. GET /api/emby/items/{id}/image/{kind}?maxWidth=...
+	for _, badW := range []string{"0", "-10", "2001", "abc"} {
+		if resp, _ := doTestRequest(t, env.client, http.MethodGet, ts.URL+"/api/emby/items/emby-99/image/Primary?maxWidth="+badW, nil); resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("maxWidth=%s status=%d, want 400", badW, resp.StatusCode)
+		}
+	}
+	resp, imgBytes := doTestRequest(t, env.client, http.MethodGet, ts.URL+"/api/emby/items/emby-99/image/Primary?maxWidth=420", nil)
+	if resp.StatusCode != http.StatusOK || lastImgMaxWidth != "420" || len(imgBytes) != 4 {
+		t.Fatalf("maxWidth=420 image status=%d maxWidth=%q len=%d", resp.StatusCode, lastImgMaxWidth, len(imgBytes))
+	}
+	if resp, _ := doTestRequest(t, env.client, http.MethodGet, ts.URL+"/api/emby/items/missing-999/image/Primary?maxWidth=420", nil); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing image with maxWidth status=%d, want 404", resp.StatusCode)
+	}
+}

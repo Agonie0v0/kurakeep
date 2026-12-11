@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -7,6 +15,7 @@ import {
   ChevronDown,
   ExternalLink,
   Link2,
+  Play,
   Plus,
   Sparkles,
   Star,
@@ -29,7 +38,13 @@ import {
   isTruthyFlag,
   safeParseJsonArray,
 } from '../lib/format';
-import type { EmbyBrowseItem, HistoryItem } from '../types/api';
+import { usePrivacyMode } from '../lib/theme';
+import type {
+  EmbyAncestorNode,
+  EmbyBrowseItem,
+  EmbyBrowsePerson,
+  HistoryItem,
+} from '../types/api';
 import '../styles/emby-library.css';
 import { useToast } from './Toast';
 import { Badge, Button, Cluster, InlineRow, artIndexFor } from './ui';
@@ -106,14 +121,15 @@ export function coverSources(
 export function embyCoverSources(
   item: EmbyBrowseItem,
   variant: 'poster' | 'backdrop',
+  maxWidth?: number,
 ): string[] {
   const out: string[] = [];
   if (variant === 'poster') {
-    if (item.has_primary !== false) out.push(buildEmbyImageUrl(item.id, 'Primary'));
-    if (item.has_backdrop) out.push(buildEmbyImageUrl(item.id, 'Backdrop'));
+    if (item.has_primary !== false) out.push(buildEmbyImageUrl(item.id, 'Primary', maxWidth));
+    if (item.has_backdrop) out.push(buildEmbyImageUrl(item.id, 'Backdrop', maxWidth));
   } else {
-    if (item.has_backdrop !== false) out.push(buildEmbyImageUrl(item.id, 'Backdrop'));
-    if (item.has_primary !== false) out.push(buildEmbyImageUrl(item.id, 'Primary'));
+    if (item.has_backdrop !== false) out.push(buildEmbyImageUrl(item.id, 'Backdrop', maxWidth));
+    if (item.has_primary !== false) out.push(buildEmbyImageUrl(item.id, 'Primary', maxWidth));
   }
   return Array.from(new Set(out.filter(Boolean)));
 }
@@ -139,22 +155,43 @@ export function ArtCoverSources({
   className?: string;
   children?: ReactNode;
 }) {
-  const sourceKey = sources.join('|');
+  const [privacyMode] = usePrivacyMode();
+  const effectiveSources = useMemo(
+    () => (privacyMode ? [] : sources),
+    [privacyMode, sources],
+  );
+  const sourceKey = effectiveSources.join('|');
+  const prevSourceKeyRef = useRef(sourceKey);
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const [idx, setIdx] = useState(0);
   const [loaded, setLoaded] = useState(false);
 
-  useEffect(() => {
-    setIdx(0);
-    setLoaded(false);
+  useLayoutEffect(() => {
+    if (prevSourceKeyRef.current !== sourceKey) {
+      prevSourceKeyRef.current = sourceKey;
+      setIdx(0);
+      setLoaded(false);
+    }
   }, [sourceKey]);
 
-  const src = sources[idx];
+  const src = privacyMode ? undefined : effectiveSources[idx];
+
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+    if (!src || !img) {
+      setLoaded(false);
+      return;
+    }
+    if (img.complete && img.naturalWidth > 0) {
+      setLoaded(true);
+    }
+  }, [src]);
 
   return (
     <div
       className={[
         `art art-${artIndexFor(seed)} ${variant}`,
-        loaded ? 'is-img-loaded' : '',
+        loaded && !privacyMode ? 'is-img-loaded' : '',
         className,
       ]
         .filter(Boolean)
@@ -162,10 +199,11 @@ export function ArtCoverSources({
     >
       {src ? (
         <img
+          ref={imgRef}
           key={src}
           src={src}
           alt={alt}
-          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           className={`art-img is-fade${loaded ? ' is-loaded' : ''}`}
           onLoad={() => setLoaded(true)}
@@ -178,6 +216,144 @@ export function ArtCoverSources({
       {children}
       <div className={codeSize ? `art-code is-${codeSize}` : 'art-code'}>{code}</div>
     </div>
+  );
+}
+
+/** 演员圆形头像（修复浏览器同步缓存竞态，并支持隐私模式） */
+export function ActorPortrait({
+  name,
+  imageUrl,
+}: {
+  name: string;
+  imageUrl: string | null;
+}) {
+  const [privacyMode] = usePrivacyMode();
+  const effectiveUrl = privacyMode ? null : imageUrl;
+  const prevUrlRef = useRef(effectiveUrl);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  useLayoutEffect(() => {
+    if (prevUrlRef.current !== effectiveUrl) {
+      prevUrlRef.current = effectiveUrl;
+      setLoaded(false);
+      setFailed(false);
+    }
+  }, [effectiveUrl]);
+
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+    if (!effectiveUrl || failed || !img) {
+      setLoaded(false);
+      return;
+    }
+    if (img.complete && img.naturalWidth > 0) {
+      setLoaded(true);
+    }
+  }, [effectiveUrl, failed]);
+
+  return (
+    <div className={`emby-actor-portrait art-${artIndexFor(name)}`}>
+      {effectiveUrl && !failed ? (
+        <img
+          ref={imgRef}
+          src={effectiveUrl}
+          alt={name}
+          decoding="async"
+          referrerPolicy="no-referrer"
+          className={`emby-actor-portrait-img${loaded ? ' is-loaded' : ''}`}
+          onLoad={() => setLoaded(true)}
+          onError={() => {
+            setLoaded(false);
+            setFailed(true);
+          }}
+        />
+      ) : null}
+      {!loaded ? (
+        <span className="emby-actor-initial" aria-hidden="true">
+          {name.slice(0, 1)}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+/** 媒体库海报 / 剧照卡片（KuraKeep & Emby 通用） */
+export function MediaTile({
+  variant,
+  selected = false,
+  testId,
+  ariaLabel,
+  onOpen,
+  cover,
+  cornerMarks,
+  rating,
+  playbackPct,
+  title,
+  subLine,
+  isFolder = false,
+}: {
+  variant: 'poster' | 'backdrop';
+  selected?: boolean;
+  testId: string;
+  ariaLabel: string;
+  onOpen: () => void;
+  cover: ReactNode;
+  cornerMarks?: ReactNode;
+  rating: number;
+  playbackPct?: number;
+  title: string;
+  subLine: string;
+  isFolder?: boolean;
+}) {
+  const isPoster = variant === 'poster';
+  const baseClass = isPoster ? 'emby-poster-card' : 'emby-backdrop-card';
+  const pct =
+    typeof playbackPct === 'number' && playbackPct > 0
+      ? Math.min(100, Math.max(2, Math.round(playbackPct)))
+      : 0;
+  return (
+    <button
+      type="button"
+      role="button"
+      tabIndex={0}
+      className={selected ? `${baseClass} is-selected` : baseClass}
+      aria-label={ariaLabel}
+      data-testid={testId}
+      onClick={onOpen}
+    >
+      <div className={isPoster ? 'emby-poster-frame' : 'emby-backdrop-frame'}>
+        {cover}
+        {cornerMarks}
+        {!isFolder ? (
+          <div className="emby-poster-overlay" aria-hidden="true">
+            <span className="emby-poster-play">
+              <Play size={18} fill="currentColor" />
+            </span>
+            {rating > 0 ? <span className="emby-poster-rating tnum">★ {rating}</span> : null}
+          </div>
+        ) : null}
+        {pct > 0 ? (
+          <div
+            className="emby-playback-bar"
+            role="progressbar"
+            aria-valuenow={pct}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label={`播放进度 ${pct}%`}
+          >
+            <span className="emby-playback-bar-fill" style={{ width: `${pct}%` }} />
+          </div>
+        ) : null}
+      </div>
+      <div className="emby-poster-info">
+        <div className={isPoster ? 'emby-poster-title' : 'emby-backdrop-title'} title={title}>
+          {title}
+        </div>
+        <div className={`${isPoster ? 'emby-poster-sub' : 'emby-backdrop-sub'} tnum`}>{subLine}</div>
+      </div>
+    </button>
   );
 }
 
@@ -284,6 +460,29 @@ export function HistoryDetailContent({
   const [savingTags, setSavingTags] = useState(false);
 
   const [resolvedServerUrl, setResolvedServerUrl] = useState<string>(embyServerUrl || '');
+  const [privacyMode] = usePrivacyMode();
+  const [embyDetail, setEmbyDetail] = useState<EmbyBrowseItem | null>(null);
+  const [embyAncestors, setEmbyAncestors] = useState<EmbyAncestorNode[]>([]);
+  const embyDetailId = !item ? embyItem?.id || '' : '';
+
+  useEffect(() => {
+    setEmbyDetail(null);
+    setEmbyAncestors([]);
+    if (!embyDetailId) return;
+    let cancelled = false;
+    void api
+      .getEmbyItemDetail(embyDetailId)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.item) setEmbyDetail(res.item);
+        if (Array.isArray(res.ancestors)) setEmbyAncestors(res.ancestors);
+        if (res.server_url) setResolvedServerUrl(res.server_url);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [embyDetailId]);
 
   useEffect(() => {
     setTimestampInput('');
@@ -336,14 +535,26 @@ export function HistoryDetailContent({
     }
   }, [item?.quality_json]);
 
+  const activeEmby =
+    !item && embyItem
+      ? embyDetail && embyDetail.id === embyItem.id
+        ? { ...embyItem, ...embyDetail }
+        : embyItem
+      : null;
+
   const qualityEntries = useMemo<Array<{ label: string; value: string }>>(() => {
     const out: Array<{ label: string; value: string }> = [];
-    if (embyItem && !item) {
-      if (embyItem.width && embyItem.height) {
-        out.push({ label: '分辨率', value: `${embyItem.width} × ${embyItem.height}` });
+    if (activeEmby && !item) {
+      if (activeEmby.width && activeEmby.height) {
+        out.push({ label: '分辨率', value: `${activeEmby.width} × ${activeEmby.height}` });
       }
-      if (embyItem.quality_tier) out.push({ label: '画质分级', value: embyItem.quality_tier });
-      if (embyItem.size) out.push({ label: '体积', value: formatBytes(embyItem.size) });
+      if (activeEmby.quality_tier) out.push({ label: '画质分级', value: activeEmby.quality_tier });
+      if (activeEmby.video_codec) out.push({ label: '视频编码', value: activeEmby.video_codec });
+      if (activeEmby.container) out.push({ label: '容器格式', value: activeEmby.container.toUpperCase() });
+      if (activeEmby.runtime_minutes && activeEmby.runtime_minutes > 0) {
+        out.push({ label: '时长', value: `${activeEmby.runtime_minutes} 分钟` });
+      }
+      if (activeEmby.size) out.push({ label: '体积', value: formatBytes(activeEmby.size) });
       return out;
     }
     if (!qualityDetail) return out;
@@ -384,7 +595,7 @@ export function HistoryDetailContent({
   }, [qualityDetail, embyItem, item]);
 
   const { getMeta } = useCategories();
-  if (!item && !embyItem) return null;
+  if (!item && !activeEmby) return null;
 
   const isHistory = item !== null;
   const catMeta = isHistory ? getMeta(item.media_type) : null;
@@ -394,42 +605,49 @@ export function HistoryDetailContent({
 
   const actors = isHistory
     ? safeParseJsonArray<string>(item.jav_actors)
-    : Array.isArray(embyItem?.actors)
-      ? embyItem.actors
+    : Array.isArray(activeEmby?.actors)
+      ? activeEmby.actors
       : [];
+  const embyPeople: EmbyBrowsePerson[] = !isHistory
+    ? Array.isArray(activeEmby?.people) && activeEmby.people.length > 0
+      ? activeEmby.people
+      : actors.map((name) => ({ name }))
+    : [];
   const keptFiles = isHistory ? safeParseJsonArray<string>(item.kept_files) : [];
   const deletedFiles = isHistory ? safeParseJsonArray<string>(item.deleted_files) : [];
 
   const title = isHistory
     ? item.jav_title || item.original_name
-    : embyItem?.name || embyItem?.original_title || '';
+    : activeEmby?.name || activeEmby?.original_title || '';
   const subtitle = isHistory
     ? item.jav_title && item.original_name && item.jav_title !== item.original_name
       ? item.original_name
       : ''
-    : embyItem?.original_title && embyItem.original_title !== title
-      ? embyItem.original_title
+    : activeEmby?.original_title && activeEmby.original_title !== title
+      ? activeEmby.original_title
       : '';
 
   const resolutionEntry = qualityEntries.find((e) => e.label === '分辨率')?.value;
   const codecEntry = qualityEntries.find((e) => e.label === '视频编码')?.value;
   const yearText = isHistory
     ? yearFromMedia(item.ts)
-    : embyItem?.production_year
-      ? String(embyItem.production_year)
-      : yearFromMedia(undefined, embyItem?.date_created);
-  const fileSize = isHistory ? item.file_size : embyItem?.size;
-  const qualityTier = isHistory ? item.quality_tier : embyItem?.quality_tier;
+    : activeEmby?.production_year
+      ? String(activeEmby.production_year)
+      : activeEmby?.premiere_date
+        ? activeEmby.premiere_date.slice(0, 4)
+        : yearFromMedia(undefined, activeEmby?.date_created);
+  const fileSize = isHistory ? item.file_size : activeEmby?.size;
+  const qualityTier = isHistory ? item.quality_tier : activeEmby?.quality_tier;
   const codeText = isHistory
     ? item.jav_number
       ? `${item.jav_number}${item.jav_suffix || ''}`
       : ''
     : '';
 
-  const targetEmbyId = isHistory ? item.emby_item_id?.trim() || '' : embyItem?.id || '';
+  const targetEmbyId = isHistory ? item.emby_item_id?.trim() || '' : activeEmby?.id || '';
   const hasEmbyId = Boolean(targetEmbyId);
   const embyOpenUrl =
-    (!isHistory && embyItem?.web_url) || buildEmbyWebUrl(targetEmbyId, resolvedServerUrl);
+    (!isHistory && activeEmby?.web_url) || buildEmbyWebUrl(targetEmbyId, resolvedServerUrl);
 
   const handleCapture = async () => {
     if (!item) return;
@@ -600,7 +818,7 @@ export function HistoryDetailContent({
     ) : item.emby_status === 'pending' ? (
       <span className="badge b-warn">Emby 待同步</span>
     ) : null
-  ) : embyItem?.watched ? (
+  ) : activeEmby?.watched ? (
     <span className="badge b-ok">
       <Check size={11} aria-hidden="true" />
       已观看
@@ -613,8 +831,9 @@ export function HistoryDetailContent({
 
   const heroSummary = [
     codeText,
-    isHistory ? (catMeta?.name ?? item.media_type) : embyItem?.type || '',
+    isHistory ? (catMeta?.name ?? item.media_type) : activeEmby?.type || '',
     yearText,
+    !isHistory && activeEmby?.runtime_minutes ? `${activeEmby.runtime_minutes} 分钟` : '',
     qualityTier,
     resolutionEntry,
     codecEntry,
@@ -631,10 +850,10 @@ export function HistoryDetailContent({
           <MediaCover item={item} variant="backdrop" bust={coverBust} codeSize="xl" />
         ) : (
           <ArtCoverSources
-            sources={embyCoverSources(embyItem!, 'backdrop')}
+            sources={embyCoverSources(activeEmby!, 'backdrop')}
             alt={title}
-            seed={embyItem!.id}
-            code={embyItem!.type || 'Emby'}
+            seed={activeEmby!.id}
+            code={activeEmby!.type || 'Emby'}
             variant="backdrop"
             codeSize="xl"
           />
@@ -649,10 +868,10 @@ export function HistoryDetailContent({
             <MediaCover item={item} variant="poster" bust={coverBust} codeSize="sm" />
           ) : (
             <ArtCoverSources
-              sources={embyCoverSources(embyItem!, 'poster')}
+              sources={embyCoverSources(activeEmby!, 'poster', 420)}
               alt={title}
-              seed={embyItem!.id}
-              code={embyItem!.type || 'Emby'}
+              seed={activeEmby!.id}
+              code={activeEmby!.type || 'Emby'}
               variant="poster"
               codeSize="sm"
             />
@@ -666,6 +885,17 @@ export function HistoryDetailContent({
           <div className="emby-hero-meta">
             {heroSummary ? <span className="mono tnum">{heroSummary}</span> : null}
             {embyBadge}
+            {!isHistory && activeEmby?.is_favorite ? (
+              <span className="badge b-warn">已收藏</span>
+            ) : null}
+            {!isHistory &&
+            typeof activeEmby?.playback_pct === 'number' &&
+            activeEmby.playback_pct > 0 &&
+            activeEmby.playback_pct < 100 ? (
+              <span className="badge b-accent tnum">
+                已播 {Math.round(activeEmby.playback_pct)}%
+              </span>
+            ) : null}
           </div>
 
           <div className="emby-hero-actions">
@@ -841,34 +1071,34 @@ export function HistoryDetailContent({
               </div>
             </div>
           </div>
-        ) : embyItem &&
-          ((embyItem.user_rating ?? 0) > 0 ||
-            (embyItem.community_rating ?? 0) > 0 ||
-            (embyItem.tags && embyItem.tags.length > 0)) ? (
+        ) : activeEmby &&
+          ((activeEmby.user_rating ?? 0) > 0 ||
+            (activeEmby.community_rating ?? 0) > 0 ||
+            (activeEmby.tags && activeEmby.tags.length > 0)) ? (
           <div className="emby-meta-section">
-            {(embyItem.user_rating ?? 0) > 0 || (embyItem.community_rating ?? 0) > 0 ? (
+            {(activeEmby.user_rating ?? 0) > 0 || (activeEmby.community_rating ?? 0) > 0 ? (
               <div className="emby-meta-col">
                 <span className="t-label">Emby 评分</span>
                 <Cluster gap="2">
-                  {(embyItem.user_rating ?? 0) > 0 ? (
+                  {(activeEmby.user_rating ?? 0) > 0 ? (
                     <span className="badge b-warn tnum">
                       <Star size={11} fill="currentColor" aria-hidden="true" />
-                      个人 {embyItem.user_rating}
+                      个人 {activeEmby.user_rating}
                     </span>
                   ) : null}
-                  {(embyItem.community_rating ?? 0) > 0 ? (
+                  {(activeEmby.community_rating ?? 0) > 0 ? (
                     <span className="badge tnum">
-                      社区 {embyItem.community_rating?.toFixed(1)}
+                      社区 {activeEmby.community_rating?.toFixed(1)}
                     </span>
                   ) : null}
                 </Cluster>
               </div>
             ) : null}
-            {embyItem.tags && embyItem.tags.length > 0 ? (
+            {activeEmby.tags && activeEmby.tags.length > 0 ? (
               <div className="emby-meta-col">
                 <span className="t-label">Emby 标签</span>
                 <Cluster gap="1" data-testid="drawer-tags">
-                  {embyItem.tags.map((t) => (
+                  {activeEmby.tags.map((t) => (
                     <span key={t} className="emby-tag-chip">
                       #{t}
                     </span>
@@ -879,8 +1109,15 @@ export function HistoryDetailContent({
           </div>
         ) : null}
 
+        {!isHistory && activeEmby?.overview ? (
+          <div className="emby-section-block" data-testid="drawer-overview">
+            <span className="t-label">剧情简介</span>
+            <p className="emby-overview-text">{activeEmby.overview}</p>
+          </div>
+        ) : null}
+
         {/* 圆形演职员头像栏 */}
-        {actors.length > 0 ? (
+        {isHistory && actors.length > 0 ? (
           <div className="emby-section-block" data-testid="drawer-actors">
             <span className="t-label">演职员</span>
             <div className="emby-cast-list">
@@ -902,6 +1139,47 @@ export function HistoryDetailContent({
                     {actorName.slice(0, 1)}
                   </span>
                   <span>{actorName}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : !isHistory && embyPeople.length > 0 ? (
+          <div className="emby-section-block" data-testid="drawer-actors">
+            <span className="t-label">演职员</span>
+            <div className="emby-cast-list">
+              {embyPeople.map((person, idx) => (
+                <button
+                  key={`${person.id || person.name}-${idx}`}
+                  type="button"
+                  role="button"
+                  tabIndex={0}
+                  className="emby-cast-btn"
+                  aria-label={`按演员 ${person.name} 筛选`}
+                  data-testid={`drawer-actor-${person.name}`}
+                  onClick={() => {
+                    onSelectActor?.(person.name);
+                    onRequestClose?.();
+                  }}
+                >
+                  <span className={`emby-cast-avatar art-${artIndexFor(person.name)}`} aria-hidden="true">
+                    {person.id && !privacyMode ? (
+                      <img
+                        src={buildEmbyImageUrl(person.id, 'Primary', 160)}
+                        alt=""
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        className="emby-cast-avatar-img"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                      />
+                    ) : null}
+                    <span>{person.name.slice(0, 1)}</span>
+                  </span>
+                  <span>
+                    {person.name}
+                    {person.role ? ` · ${person.role}` : ''}
+                  </span>
                 </button>
               ))}
             </div>
@@ -1075,20 +1353,38 @@ export function HistoryDetailContent({
           ) : (
             <>
               <div className="emby-spec-cell">
-                <span className="t-label">创建日期</span>
+                <span className="t-label">创建 / 首映日期</span>
                 <span className="kv-v mono tnum">
-                  {embyItem?.date_created ? formatTimestamp(embyItem.date_created) : '—'}
+                  {activeEmby?.premiere_date
+                    ? activeEmby.premiere_date.slice(0, 10)
+                    : activeEmby?.date_created
+                      ? formatTimestamp(activeEmby.date_created)
+                      : '—'}
                 </span>
               </div>
+              {activeEmby?.studios && activeEmby.studios.length > 0 ? (
+                <div className="emby-spec-cell">
+                  <span className="t-label">制片方 / 片商</span>
+                  <span className="kv-v">{activeEmby.studios.join('、')}</span>
+                </div>
+              ) : null}
               {qualityEntries.map((entry) => (
                 <div className="emby-spec-cell" key={entry.label}>
                   <span className="t-label">{entry.label}</span>
                   <span className="kv-v mono tnum">{entry.value}</span>
                 </div>
               ))}
+              {embyAncestors.length > 0 ? (
+                <div className="emby-spec-cell emby-spec-span">
+                  <span className="t-label">所属目录层级</span>
+                  <span className="kv-v">
+                    {embyAncestors.map((a) => a.name).join(' / ')}
+                  </span>
+                </div>
+              ) : null}
               <div className="emby-spec-cell emby-spec-span">
                 <span className="t-label">存储路径</span>
-                <span className="kv-v mono u-break-all">{embyItem?.path || '—'}</span>
+                <span className="kv-v mono u-break-all">{activeEmby?.path || '—'}</span>
               </div>
             </>
           )}

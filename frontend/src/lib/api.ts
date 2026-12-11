@@ -13,7 +13,10 @@ import type {
   DirListResponse,
   DuplicateGroup,
   DuplicateResolveResponse,
+  EmbyBrowseMode,
   EmbyBrowseResponse,
+  EmbyGenresResponse,
+  EmbyItemDetailResponse,
   EmbyStatusResponse,
   EmbyTestResponse,
   EmbyVerifyResponse,
@@ -549,26 +552,51 @@ export const api = {
   // Emby Library Browse
   browseEmbyLibrary: (
     params: {
+      mode?: EmbyBrowseMode;
       parent_id?: string;
       q?: string;
       limit?: number;
       start?: number;
+      sort_by?: string;
+      sort_order?: string;
+      filter?: string;
+      genre?: string;
+      name_starts_with?: string;
+      person?: string;
     } = {},
   ) => {
     const sp = new URLSearchParams();
+    if (params.mode) sp.set('mode', params.mode);
     if (params.parent_id) sp.set('parent_id', params.parent_id);
     if (params.q) sp.set('q', params.q);
     if (params.limit !== undefined) sp.set('limit', String(params.limit));
     if (params.start !== undefined) sp.set('start', String(params.start));
+    if (params.sort_by) sp.set('sort_by', params.sort_by);
+    if (params.sort_order) sp.set('sort_order', params.sort_order);
+    if (params.filter) sp.set('filter', params.filter);
+    if (params.genre) sp.set('genre', params.genre);
+    if (params.name_starts_with) sp.set('name_starts_with', params.name_starts_with);
+    if (params.person) sp.set('person', params.person);
     const qs = sp.toString();
     return request<EmbyBrowseResponse>(
       qs ? `/api/emby/library?${qs}` : '/api/emby/library',
     );
   },
+  getEmbyItemDetail: (id: string) =>
+    request<EmbyItemDetailResponse>(`/api/emby/items/${encodeURIComponent(id)}`),
+  getEmbyGenres: (parentId?: string) => {
+    const clean = (parentId || '').trim();
+    return request<EmbyGenresResponse>(
+      clean
+        ? `/api/emby/genres?parent_id=${encodeURIComponent(clean)}`
+        : '/api/emby/genres',
+    );
+  },
   buildEmbyImageUrl: (
     id: string,
     kind: 'Primary' | 'Backdrop' | 'Thumb' = 'Primary',
-  ): string => buildEmbyImageUrl(id, kind),
+    maxWidth?: number,
+  ): string => buildEmbyImageUrl(id, kind, maxWidth),
 
   // Cloud Explorer
   getExplorerRoots: () => request<ExplorerRootsResponse>('/api/explorer/roots'),
@@ -660,8 +688,12 @@ export const api = {
     ),
 
   // Diagnostics
-  runDiagnostics: () =>
-    request<DiagnosticsResult>('/api/diagnostics/check', { method: 'POST' }),
+  getDiagnostics: () => request<DiagnosticsResult>('/api/diagnostics'),
+  runDiagnostics: (force = true) =>
+    request<DiagnosticsResult>('/api/diagnostics/check', {
+      method: 'POST',
+      body: JSON.stringify({ force }),
+    }),
 
   // Config & Words
   getConfig: () => request<PublicAppConfig>('/api/config'),
@@ -782,8 +814,13 @@ export function resolveScrapeImageUrl(options: {
 export function buildEmbyImageUrl(
   id?: string | null,
   kind: 'Primary' | 'Backdrop' | 'Thumb' = 'Primary',
+  maxWidth?: number,
 ): string {
   const clean = (id || '').trim();
   if (!clean) return '';
-  return `/api/emby/items/${encodeURIComponent(clean)}/image/${kind}`;
+  const base = `/api/emby/items/${encodeURIComponent(clean)}/image/${kind}`;
+  if (typeof maxWidth === 'number' && maxWidth > 0) {
+    return `${base}?maxWidth=${Math.round(maxWidth)}`;
+  }
+  return base;
 }
