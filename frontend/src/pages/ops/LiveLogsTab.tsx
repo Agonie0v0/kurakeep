@@ -56,22 +56,43 @@ export function LiveLogsTab({
   const [levelFilter, setLevelFilter] = useState<string>('all');
   const [moduleFilter, setModuleFilter] = useState('all');
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const listRef = useRef<HTMLOListElement>(null);
+  const reqSeqRef = useRef(0);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed === debouncedQuery) return;
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(trimmed);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [query, debouncedQuery]);
 
   const loadHistoryLogs = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     setLogsLoading(true);
     setLogsError('');
     try {
-      const res = await api.getLogs({ limit: 300 });
+      const res = await api.getLogs({
+        limit: runFilter !== null ? 500 : 300,
+        run_id: runFilter ?? undefined,
+        level: levelFilter !== 'all' ? levelFilter : undefined,
+        q: debouncedQuery || undefined,
+      });
+      if (seq !== reqSeqRef.current) return;
       setHistoryLogs(Array.isArray(res.items) ? res.items : []);
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       const msg = err instanceof Error ? err.message : String(err);
       setLogsError(`加载日志失败：${msg}`);
       toast.error('加载日志失败', msg);
     } finally {
-      setLogsLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLogsLoading(false);
+      }
     }
-  }, [toast]);
+  }, [debouncedQuery, levelFilter, runFilter, toast]);
 
   useEffect(() => {
     void loadHistoryLogs();

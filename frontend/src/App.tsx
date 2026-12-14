@@ -46,6 +46,7 @@ import type {
   SystemVersionInfo,
   UpdateCheckResponse,
   UpdateState,
+  WordsConfig,
 } from './types/api';
 
 /**
@@ -90,6 +91,8 @@ function AppContent() {
   const [offlineActiveCount, setOfflineActiveCount] = useState(0);
   const [addOfflineOpen, setAddOfflineOpen] = useState(false);
   const [offlineRefreshNonce, setOfflineRefreshNonce] = useState(0);
+  const [inboxRefreshNonce, setInboxRefreshNonce] = useState(0);
+  const [draftWords, setDraftWords] = useState<WordsConfig | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
   const [libraryTotal, setLibraryTotal] = useState(0);
   const [dupCount, setDupCount] = useState(0);
@@ -108,6 +111,7 @@ function AppContent() {
   const [paletteReviews, setPaletteReviews] = useState<ReviewItem[]>([]);
   const paletteLoadedAtRef = useRef(0);
   const ctxNonceRef = useRef(0);
+  const prevRunningRef = useRef(false);
 
   const navigate = useCallback((rawPage: NavPage, rawSubTab?: string) => {
     const next = resolveNavRoute(rawPage, rawSubTab);
@@ -184,8 +188,12 @@ function AppContent() {
         .catch(() => null),
       api
         .getStatus()
-        .then((st) => setStatus(st))
+        .then((st) => {
+          prevRunningRef.current = Boolean(st?.running);
+          setStatus(st);
+        })
         .catch(() => null),
+      refreshOfflineCount(),
       api
         .getDashboard()
         .then((dash) => {
@@ -237,7 +245,7 @@ function AppContent() {
         })
         .catch(() => null),
     ]);
-  }, [applyAuthMe]);
+  }, [applyAuthMe, refreshOfflineCount]);
 
   const handleCheckUpdate = useCallback(async (force: boolean) => {
     setCheckingUpdate(true);
@@ -277,9 +285,20 @@ function AppContent() {
     void refreshAuthAndBootstrap();
   }, [refreshAuthAndBootstrap]);
 
-  const handleStatusEvent = useCallback((nextStatus: SystemStatus) => {
-    setStatus(nextStatus);
-  }, []);
+  const handleStatusEvent = useCallback(
+    (nextStatus: SystemStatus) => {
+      const wasRunning = prevRunningRef.current;
+      const nowRunning = Boolean(nextStatus?.running);
+      prevRunningRef.current = nowRunning;
+      setStatus(nextStatus);
+      if (wasRunning && !nowRunning) {
+        setOfflineRefreshNonce((n) => n + 1);
+        setInboxRefreshNonce((n) => n + 1);
+        void refreshRuntimeData();
+      }
+    },
+    [refreshRuntimeData],
+  );
 
   const handleLogEvent = useCallback((entry: LogEntry) => {
     setLiveLogs((prev) => [...prev.slice(-499), entry]);
@@ -307,7 +326,10 @@ function AppContent() {
           '可在「运行日志」中观察进度',
         );
         const st = await api.getStatus().catch(() => null);
-        if (st) setStatus(st);
+        if (st) {
+          prevRunningRef.current = Boolean(st.running);
+          setStatus(st);
+        }
       } catch (err) {
         toast.error(
           '触发运行失败',
@@ -413,8 +435,11 @@ function AppContent() {
         id: 'action:diagnose',
         group: '操作',
         title: '全链路体检',
-        subtitle: '检测存储 / MetaTube / FFmpeg / AI / 推送 / Emby',
-        run: () => navigate('health', 'health'),
+        subtitle: '检测存储 / MetaTube / TPDB / FFmpeg / AI / 推送 / Emby',
+        run: () => {
+          setAutoDiagnose(true);
+          navigate('health', 'health');
+        },
       },
     ];
     return [...actions, ...reviews, ...movies];
@@ -485,7 +510,7 @@ function AppContent() {
         defaultPassword={defaultPassword}
         defaultCredentials={defaultCredentials}
         appearance={appearance}
-        onOpenAppearance={() => navigate('settings', 'system')}
+        onOpenAppearance={() => navigate('settings', 'appearance')}
         onOpenAddOffline={() => setAddOfflineOpen(true)}
         onLogout={handleLogout}
         versionInfo={versionInfo}
@@ -538,6 +563,7 @@ function AppContent() {
           liveLogs={liveLogs}
           sseConnected={sseConnected}
           focusReviewId={inboxCtx?.reviewId}
+          refreshNonce={inboxRefreshNonce}
         />
       ) : null}
 
@@ -554,6 +580,7 @@ function AppContent() {
           liveLogs={liveLogs}
           sseConnected={sseConnected}
           focusReviewId={inboxCtx?.reviewId}
+          refreshNonce={inboxRefreshNonce}
         />
       ) : null}
 
@@ -582,12 +609,22 @@ function AppContent() {
         />
       ) : null}
 
-      {route.page === 'explorer' ? <ExplorerPage onNavigate={navigate} /> : null}
+      {route.page === 'explorer' ? (
+        <ExplorerPage
+          onNavigate={navigate}
+          onOfflineSubmitted={() => {
+            setOfflineRefreshNonce((n) => n + 1);
+            void refreshOfflineCount();
+          }}
+        />
+      ) : null}
 
       {route.page === 'sandbox' ? (
         <ScraperLabPage
           activeTab={(route.tab as LabTabId) ?? 'sandbox'}
           initialTab="sandbox"
+          draftWords={draftWords}
+          onWordsDraftChange={setDraftWords}
           onTabChange={(tab) => navigate('sandbox', tab)}
           onNavigate={navigate}
         />
@@ -596,6 +633,8 @@ function AppContent() {
       {route.page === 'naming' ? (
         <NamingRulesPage
           activeTab={(route.tab as NamingTabId) ?? 'words'}
+          draftWords={draftWords}
+          onWordsDraftChange={setDraftWords}
           onTabChange={(tab) => navigate('naming', tab)}
           onNavigate={navigate}
         />
@@ -638,6 +677,8 @@ function AppContent() {
           }}
           onNavigate={navigate}
           onRefreshAll={refreshRuntimeData}
+          autoDiagnose={autoDiagnose}
+          onAutoDiagnoseHandled={() => setAutoDiagnose(false)}
         />
       ) : null}
 
