@@ -34,32 +34,43 @@ export function useInboxActions({
     });
   }, []);
 
-  const handlePrepareEntries = async (entries: InboxEntry[], isBatch: boolean) => {
+  const handlePrepareEntries = async (
+    entries: InboxEntry[],
+    isBatch: boolean,
+    scrape = true,
+  ) => {
     if (entries.length === 0) return;
     if (isBatch) setBrowseBatchBusy('prepare');
     else setEntryBusy(entries[0]!.source_key, 'prepare');
 
     try {
-      const res = await api.prepareInbox(entries.map(toInboxTargetItem), true);
+      const res = await api.prepareInbox(entries.map(toInboxTargetItem), scrape);
       const revMap = new Map<string, ReviewItem>();
       for (const rev of res.items ?? []) revMap.set(rev.source_key, rev);
       if (revMap.size > 0) mergePreparedReviews(revMap);
 
       if (res.failed > 0) {
         toast.warning(
-          `刮削预览完成：成功 ${res.prepared}，失败 ${res.failed}`,
+          `${scrape ? '刮削预览' : '本地预览'}完成：成功 ${res.prepared}，失败 ${res.failed}`,
           res.errors?.slice(0, 3).join('；'),
         );
       } else {
         const firstPreview = res.items?.[0]?.preview_target_dir;
         toast.success(
-          entries.length === 1 ? '已完成刮削预览' : `已完成 ${res.prepared} 项刮削预览`,
+          entries.length === 1
+            ? scrape
+              ? '已完成刮削预览'
+              : '已完成本地预览'
+            : `已完成 ${res.prepared} 项${scrape ? '刮削预览' : '本地预览'}`,
           entries.length === 1 ? firstPreview || entries[0]!.source_name : undefined,
         );
       }
       await syncReviewsAndCount();
     } catch (err) {
-      toast.error('刮削预览失败', err instanceof Error ? err.message : undefined);
+      toast.error(
+        scrape ? '刮削预览失败' : '本地预览失败',
+        err instanceof Error ? err.message : undefined,
+      );
     } finally {
       if (isBatch) setBrowseBatchBusy(null);
       else setEntryBusy(entries[0]!.source_key);
@@ -70,13 +81,14 @@ export function useInboxActions({
     targets: InboxTargetItem[],
     dryRun: boolean,
     singleSourceKey?: string,
+    scrape = true,
   ) => {
     if (targets.length === 0) return;
     if (singleSourceKey) setEntryBusy(singleSourceKey, dryRun ? 'dry' : 'live');
     else setBrowseBatchBusy(dryRun ? 'dry' : 'live');
 
     try {
-      const res = await api.organizeInbox(targets, dryRun, true);
+      const res = await api.organizeInbox(targets, dryRun, scrape);
       if (res.failed > 0) {
         toast.warning(
           `${dryRun ? '试运行' : '入库'}完成：成功 ${res.approved}，失败 ${res.failed}`,

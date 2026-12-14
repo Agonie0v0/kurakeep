@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ChevronRight, FolderOpen, HardDrive, RefreshCw, Server } from 'lucide-react';
+import { ChevronRight, FolderOpen, HardDrive, RefreshCw, Server, SlidersHorizontal } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import {
   Badge,
@@ -12,6 +12,7 @@ import {
   SectionTabs,
   Segmented,
   Stack,
+  Toggle,
   type BadgeVariant,
 } from '../components/ui';
 import { useMediaQuery } from '../hooks/useMediaQuery';
@@ -34,6 +35,7 @@ import { InboxPreviewPanel, InboxUnscrapedInspector } from './inbox/InboxPreview
 import { InboxSelectionBar } from './inbox/InboxSelectionBar';
 import { InboxSourceBoard } from './inbox/InboxSourceBoard';
 import { InboxToolbar } from './inbox/InboxToolbar';
+import { ManualDirTab } from './inbox/ManualDirTab';
 import { ReviewQueueList } from './inbox/ReviewQueueList';
 import {
   getConfirmDescription,
@@ -123,6 +125,7 @@ export function InboxPage({
   const activeTab: InboxTab = resolvedTab === 'queue' ? 'queue' : 'browse';
 
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
+  const [browseScrapeEnabled, setBrowseScrapeEnabled] = useState(true);
   const [pendingCount, setPendingCount] = useState(counts?.pendingCount ?? 0);
   const [syncedPendingOnce, setSyncedPendingOnce] = useState(false);
   const [drafts, setDrafts] = useState<Record<number, DraftEdit>>({});
@@ -188,12 +191,19 @@ export function InboxPage({
   syncInboxRef.current = browse.syncInboxWithReviews;
 
   useEffect(() => {
-    if (resolvedTab === 'blacklist' || resolvedTab === 'learn') return;
+    if (resolvedTab === 'blacklist' || resolvedTab === 'learn' || resolvedTab === 'manual') {
+      return;
+    }
     if (unconfigured || mountedOnceRef.current) return;
     mountedOnceRef.current = true;
     void browse.fetchInbox(false);
     void syncReviewsAndCount();
   }, [resolvedTab, unconfigured, browse.fetchInbox, syncReviewsAndCount]);
+
+  useEffect(() => {
+    if (resolvedTab !== 'manual' || unconfigured || syncedPendingOnce) return;
+    void syncReviewsAndCount();
+  }, [resolvedTab, unconfigured, syncedPendingOnce, syncReviewsAndCount]);
 
   useEffect(() => {
     if (resolvedTab === 'blacklist' || resolvedTab === 'learn') return;
@@ -350,7 +360,7 @@ export function InboxPage({
     const hasOverride = hasUnscrapedDraftOverride(entry);
 
     if (!hasOverride || !customDraft) {
-      await browse.handlePrepareEntries([entry], false);
+      await browse.handlePrepareEntries([entry], false, browseScrapeEnabled);
       return;
     }
 
@@ -600,7 +610,12 @@ export function InboxPage({
             ? browse.allInboxItems.find((it) => it.source_id === confirmState.targets[0]!.source_id)
                 ?.source_key
             : undefined;
-        await browse.executeOrganizeTargets(confirmState.targets, false, key);
+        await browse.executeOrganizeTargets(
+          confirmState.targets,
+          false,
+          key,
+          browseScrapeEnabled,
+        );
       } else if (confirmState.kind === 'inbox-unscraped-with-draft') {
         await handleOrganizeUnscrapedWithDraft(confirmState.entry, false, true);
       } else if (confirmState.kind === 'inbox-dismiss') {
@@ -646,7 +661,8 @@ export function InboxPage({
       active={resolvedTab}
       onChange={handleTabChange}
       tabs={[
-        { id: 'browse', label: '收件箱' },
+        { id: 'browse', label: '收件箱整理' },
+        { id: 'manual', label: '指定目录整理' },
         {
           id: 'queue',
           label: '待确认队列',
@@ -655,6 +671,19 @@ export function InboxPage({
         },
         { id: 'learn', label: '学习建议', badge: learnCount },
         { id: 'blacklist', label: '来源黑名单' },
+      ]}
+    />
+  );
+
+  const manualWorkspaceTabsEl = (
+    <SectionTabs<InboxTabId>
+      id="inbox"
+      label="手动整理页签"
+      active={resolvedTab === 'manual' ? 'manual' : 'browse'}
+      onChange={handleTabChange}
+      tabs={[
+        { id: 'browse', label: '收件箱整理' },
+        { id: 'manual', label: '指定目录整理' },
       ]}
     />
   );
@@ -683,7 +712,7 @@ export function InboxPage({
   if (unconfigured || (browse.inboxData && !browse.inboxData.configured)) {
     return (
       <>
-        <PageHeader title={activeTab === 'queue' ? '待确认' : '收件箱'} />
+        <PageHeader title={activeTab === 'queue' ? '待确认' : '手动整理'} />
         <section className="panel" data-testid="inbox-onboarding">
           <div className="panel-body u-grid u-justify-items-center u-center-text u-p-5">
             <HardDrive size={28} aria-hidden="true" className="u-accent" />
@@ -990,6 +1019,38 @@ export function InboxPage({
     );
   }
 
+  // ---------- 指定任意云盘目录手动整理 (resolvedTab === 'manual') ----------
+  if (resolvedTab === 'manual') {
+    return (
+      <>
+        <PageHeader
+          title="手动整理"
+          meta="指定目录整理"
+          actions={
+            effectivePendingCount > 0 ? (
+              <Button size="sm" onClick={() => onNavigate?.('review')}>
+                待确认队列 ({effectivePendingCount})
+              </Button>
+            ) : undefined
+          }
+        />
+        {manualWorkspaceTabsEl}
+        <ManualDirTab
+          backend={status?.backend || browse.inboxData?.backend}
+          engineRunning={engineRunning}
+          onNavigate={onNavigate}
+          onPendingSync={syncReviewsAndCount}
+          onRefreshComplete={async () => {
+            await syncReviewsAndCount();
+            if (mountedOnceRef.current) {
+              await browse.fetchInbox(true);
+            }
+          }}
+        />
+      </>
+    );
+  }
+
   // ---------- 收件箱浏览工作台 (activeTab === 'browse') ----------
   let inspectorTitle = '详情';
   let inspectorBadge: { variant: BadgeVariant; text: string } | null = null;
@@ -1059,6 +1120,7 @@ export function InboxPage({
               [toInboxTargetItem(entry)],
               true,
               entry.source_key,
+              browseScrapeEnabled,
             );
           }
         }}
@@ -1090,7 +1152,7 @@ export function InboxPage({
   return (
     <>
       <PageHeader
-        title="收件箱"
+        title="手动整理"
         meta={`${visibleCount} 项`}
         actions={
           <>
@@ -1109,6 +1171,29 @@ export function InboxPage({
           </>
         }
       />
+
+      {manualWorkspaceTabsEl}
+
+      <section className="stitch-card stitch-card-pad" aria-label="本次执行选项">
+        <div className="u-flex u-items-center u-between u-gap-3 u-wrap">
+          <Toggle
+            checked={browseScrapeEnabled}
+            onChange={setBrowseScrapeEnabled}
+            disabled={engineRunning || bulkBusy}
+            ariaLabel="在线刮削"
+            label="在线刮削"
+            description="开启时预览与入库会请求在线刮削源；关闭则仅按本地规则洗名与分流"
+          />
+          <Button
+            size="sm"
+            data-testid="inbox-goto-routes"
+            onClick={() => onNavigate?.('auto-organize', 'routes')}
+          >
+            <SlidersHorizontal size={13} aria-hidden="true" />
+            路由与分类配置
+          </Button>
+        </div>
+      </section>
 
       <div className="split" data-testid="inbox-page">
         <div className="stack">
@@ -1224,9 +1309,20 @@ export function InboxPage({
         queueBatchBusy={null}
         engineRunning={engineRunning}
         onClearBrowse={() => browse.setSelectedKeys(new Set())}
-        onPrepareBrowse={() => void browse.handlePrepareEntries(browse.selectedBrowseEntries, true)}
+        onPrepareBrowse={() =>
+          void browse.handlePrepareEntries(
+            browse.selectedBrowseEntries,
+            true,
+            browseScrapeEnabled,
+          )
+        }
         onDryRunBrowse={() =>
-          void browse.executeOrganizeTargets(browse.selectedBrowseEntries.map(toInboxTargetItem), true)
+          void browse.executeOrganizeTargets(
+            browse.selectedBrowseEntries.map(toInboxTargetItem),
+            true,
+            undefined,
+            browseScrapeEnabled,
+          )
         }
         onLiveBrowse={() =>
           openConfirm({
