@@ -47,6 +47,13 @@ export function EngineCoreSection({ config, onChange }: EngineSectionProps) {
             onChange={(v) => updateEngine({ scheduler_enabled: v })}
             ariaLabel="后台定时巡检"
           />
+          <SwitchRow
+            title="离线完成后自动整理"
+            desc="云盘离线下载落盘（含磁力秒传）后由后台自动触发整理"
+            checked={Boolean(config.engine.auto_organize_offline)}
+            onChange={(v) => updateEngine({ auto_organize_offline: v })}
+            ariaLabel="离线完成后自动整理"
+          />
         </div>
 
         <div className="field-grid">
@@ -60,7 +67,11 @@ export function EngineCoreSection({ config, onChange }: EngineSectionProps) {
             />
           </Field>
 
-          <Field label="文件静置时间" htmlFor="cfg-eng-settle">
+          <Field
+            label="文件静置时间"
+            htmlFor="cfg-eng-settle"
+            hint="0 表示不等待静置直接处理"
+          >
             <NumberUnit
               id="cfg-eng-settle"
               min={0}
@@ -98,10 +109,14 @@ export function EngineCoreSection({ config, onChange }: EngineSectionProps) {
       <Block title="风控与限流" hint="控制单轮处理量与操作节奏">
         <div className="field-grid">
           <div className="field-span-2">
-            <Field label="最小主视频" htmlFor="cfg-eng-minmb">
+            <Field
+              label="最小主视频"
+              htmlFor="cfg-eng-minmb"
+              hint="0 表示不限制主视频最小体积"
+            >
               <NumberUnit
                 id="cfg-eng-minmb"
-                min={1}
+                min={0}
                 value={config.engine.min_video_mb}
                 unit="MB"
                 onChange={(v) => updateEngine({ min_video_mb: v })}

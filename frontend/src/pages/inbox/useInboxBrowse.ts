@@ -22,13 +22,16 @@ export function useInboxBrowse(
   const [childrenCache, setChildrenCache] = useState<Record<string, ChildCacheEntry>>({});
   const [expandedPreviews, setExpandedPreviews] = useState<Record<string, boolean>>({});
   const browseSelectAllRef = useRef<HTMLInputElement | null>(null);
+  const fetchSeqRef = useRef(0);
 
   const fetchInbox = useCallback(
     async (isManualRefresh: boolean) => {
+      const seq = ++fetchSeqRef.current;
       if (isManualRefresh) setInboxRefreshing(true);
       else setBrowseLoading(true);
       try {
         const res = await api.listInbox();
+        if (seq !== fetchSeqRef.current) return;
         setInboxData(res);
         setSelectedKeys((prev) => {
           if (prev.size === 0) return prev;
@@ -36,10 +39,13 @@ export function useInboxBrowse(
           return new Set(Array.from(prev).filter((k) => valid.has(k)));
         });
       } catch (err) {
+        if (seq !== fetchSeqRef.current) return;
         toast.error('加载收件箱列表失败', err instanceof Error ? err.message : undefined);
       } finally {
-        setBrowseLoading(false);
-        setInboxRefreshing(false);
+        if (seq === fetchSeqRef.current) {
+          setBrowseLoading(false);
+          setInboxRefreshing(false);
+        }
       }
     },
     [toast],
@@ -168,9 +174,23 @@ export function useInboxBrowse(
     });
   }, [allInboxItems, showDismissed, routeFilter, typeFilter, browseQuery]);
 
+  useEffect(() => {
+    setSelectedKeys((prev) => {
+      if (prev.size === 0) return prev;
+      const visible = new Set(filteredBrowseItems.map((it) => it.source_key));
+      let changed = false;
+      const next = new Set<string>();
+      for (const k of prev) {
+        if (visible.has(k)) next.add(k);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [filteredBrowseItems]);
+
   const selectedBrowseEntries = useMemo(
-    () => allInboxItems.filter((it) => selectedKeys.has(it.source_key)),
-    [allInboxItems, selectedKeys],
+    () => filteredBrowseItems.filter((it) => selectedKeys.has(it.source_key)),
+    [filteredBrowseItems, selectedKeys],
   );
 
   const allBrowseSelected =

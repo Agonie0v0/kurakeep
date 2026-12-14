@@ -25,6 +25,7 @@ const PROBE_LABELS = [
   '存储后端',
   'MetaTube 内网',
   'MetaTube 外网',
+  'ThePornDB',
   'FFmpeg',
   'AI 助手',
   '推送通知',
@@ -98,6 +99,31 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
         actionLabel: 'Emby 设置',
       };
 
+  const tpdbProbe: Probe | null = d.tpdb
+    ? {
+        key: 'tpdb',
+        label: 'ThePornDB',
+        badge: !d.tpdb.enabled
+          ? '未开启'
+          : !d.tpdb.configured
+            ? '待配置'
+            : d.tpdb.ok
+              ? '在线'
+              : '异常',
+        tone: !d.tpdb.enabled
+          ? ''
+          : !d.tpdb.configured
+            ? 'b-warn'
+            : d.tpdb.ok
+              ? 'b-ok'
+              : 'b-danger',
+        meta: join(ms(d.tpdb.latency_ms), d.tpdb.message || '欧美分类刮削源'),
+        actionRoute: 'settings',
+        actionTab: 'storage',
+        actionLabel: '刮削源设置',
+      }
+    : null;
+
   return [
     {
       key: 'storage',
@@ -134,6 +160,7 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
         d.metatube_scrape.message,
       ),
     },
+    ...(tpdbProbe ? [tpdbProbe] : []),
     {
       key: 'ffmpeg',
       label: 'FFmpeg',
@@ -173,9 +200,15 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
 
 export interface HealthCheckTabProps {
   onNavigate?: (page: NavPage, subTab?: string) => void;
+  autoDiagnose?: boolean;
+  onAutoDiagnoseHandled?: () => void;
 }
 
-export function HealthCheckTab({ onNavigate }: HealthCheckTabProps) {
+export function HealthCheckTab({
+  onNavigate,
+  autoDiagnose = false,
+  onAutoDiagnoseHandled,
+}: HealthCheckTabProps) {
   const toast = useToast();
   const {
     diagnostics: diag,
@@ -188,12 +221,20 @@ export function HealthCheckTab({ onNavigate }: HealthCheckTabProps) {
 
   const autoCheckedRef = useRef(false);
   useEffect(() => {
+    if (!autoDiagnose) return;
+    onAutoDiagnoseHandled?.();
+    autoCheckedRef.current = true;
+    void runCheck(true);
+  }, [autoDiagnose, onAutoDiagnoseHandled, runCheck]);
+
+  useEffect(() => {
+    if (autoDiagnose) return;
     if (!initialized || diagLoading || autoCheckedRef.current) return;
     if (!hasChecked || diag?.stale) {
       autoCheckedRef.current = true;
       void runCheck(false);
     }
-  }, [initialized, diagLoading, hasChecked, diag?.stale, runCheck]);
+  }, [autoDiagnose, initialized, diagLoading, hasChecked, diag?.stale, runCheck]);
 
   const prevErrorRef = useRef('');
   useEffect(() => {

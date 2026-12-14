@@ -832,8 +832,9 @@ function OfflineMonitorCard({
             const tone = st === 'done' ? 'ok' : st === 'failed' ? 'danger' : 'accent';
             const statusLabel = st === 'done' ? '已完成' : st === 'failed' ? '失败' : '进行中';
             const title = task.name || task.url || task.info_hash;
+            const ref = task.save_path || task.dir_id || '';
             const dirText =
-              (task.dir_id && targetLabelMap.get(task.dir_id)) || task.dir_id || '默认目录';
+              (ref && targetLabelMap.get(ref)) || ref || '默认目录';
             const updated = formatShortTime(task.update_time || task.add_time);
 
             return (
@@ -862,7 +863,7 @@ function OfflineMonitorCard({
                   </span>
                 </div>
                 <div className="stitch-monitor-head t-meta">
-                  <span className="mono trunc" title={task.dir_id || dirText}>
+                  <span className="mono trunc" title={ref || dirText}>
                     {dirText}
                   </span>
                   <span className="u-shrink-0">{statusLabel}</span>

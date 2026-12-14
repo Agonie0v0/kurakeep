@@ -191,7 +191,15 @@ export function EmbyBrowserView({
 
   const currentFolderId =
     folderPath.length > 0 ? folderPath[folderPath.length - 1]!.id : '';
-  const apiMode: EmbyBrowseMode = mode === 'folders' ? 'folders' : 'movies';
+  const inFolderContext = folderPath.length > 0;
+  const apiMode: EmbyBrowseMode =
+    mode === 'actors'
+      ? 'actors'
+      : mode === 'folders' || (mode === 'table' && inFolderContext)
+        ? 'folders'
+        : 'movies';
+  const effectiveParentId =
+    apiMode === 'folders' ? currentFolderId || undefined : parentId || undefined;
 
   const loadLibrary = useCallback(async () => {
     const seq = ++reqSeqRef.current;
@@ -200,15 +208,26 @@ export function EmbyBrowserView({
     try {
       const res = await api.browseEmbyLibrary({
         mode: apiMode,
-        parent_id: apiMode === 'folders' ? currentFolderId || undefined : parentId || undefined,
+        parent_id: effectiveParentId,
         q: query || undefined,
         sort_by:
-          apiMode === 'folders' && sortBy === 'DateCreated' ? undefined : sortBy,
+          apiMode === 'actors'
+            ? undefined
+            : apiMode === 'folders' && sortBy === 'DateCreated'
+              ? undefined
+              : sortBy,
         sort_order:
-          apiMode === 'folders' && sortBy === 'DateCreated' ? undefined : sortOrder,
+          apiMode === 'actors'
+            ? undefined
+            : apiMode === 'folders' && sortBy === 'DateCreated'
+              ? undefined
+              : sortOrder,
         filter: apiMode === 'movies' ? statusFilter || undefined : undefined,
         genre: apiMode === 'movies' ? genre || undefined : undefined,
-        name_starts_with: apiMode === 'movies' ? alphaFilter || undefined : undefined,
+        name_starts_with:
+          apiMode === 'movies' || apiMode === 'actors'
+            ? alphaFilter || undefined
+            : undefined,
         person: apiMode === 'movies' ? actorFilter || undefined : undefined,
         limit: PAGE_SIZE,
         start: (page - 1) * PAGE_SIZE,
@@ -227,8 +246,7 @@ export function EmbyBrowserView({
     }
   }, [
     apiMode,
-    currentFolderId,
-    parentId,
+    effectiveParentId,
     query,
     sortBy,
     sortOrder,
@@ -261,58 +279,11 @@ export function EmbyBrowserView({
     };
   }, [configured, apiMode, parentId, genre]);
 
-  const embyActorStats = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        name: string;
-        count: number;
-        total_size: number;
-        ratingSum: number;
-        rated: number;
-        sampleId: string;
-      }
-    >();
-    for (const item of items) {
-      if (isEmbyFolder(item)) continue;
-      const peopleNames =
-        Array.isArray(item.people) && item.people.length > 0
-          ? item.people.map((p) => p.name).filter(Boolean)
-          : Array.isArray(item.actors)
-            ? item.actors
-            : [];
-      const r = embyEffectiveRating(item);
-      for (const name of peopleNames) {
-        const clean = name.trim();
-        if (!clean) continue;
-        const prev = map.get(clean) ?? {
-          name: clean,
-          count: 0,
-          total_size: 0,
-          ratingSum: 0,
-          rated: 0,
-          sampleId: item.id,
-        };
-        prev.count += 1;
-        prev.total_size += item.size ?? 0;
-        if (r > 0) {
-          prev.ratingSum += r;
-          prev.rated += 1;
-        }
-        map.set(clean, prev);
-      }
-    }
-    const q = query.trim().toLowerCase();
-    return Array.from(map.values())
-      .filter((a) => !q || a.name.toLowerCase().includes(q))
-      .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.name.localeCompare(b.name)));
-  }, [items, query]);
-
   const countText = useMemo(() => {
     if (configured === false) return '未配置';
-    if (mode === 'actors') return `${embyActorStats.length} 位演员`;
+    if (mode === 'actors') return `${total} 位演员`;
     return `${total} 项`;
-  }, [configured, mode, embyActorStats.length, total]);
+  }, [configured, mode, total]);
 
   useEffect(() => {
     onSummaryRef.current?.({
@@ -348,7 +319,7 @@ export function EmbyBrowserView({
   const handleOpenItem = (item: EmbyBrowseItem) => {
     if (isEmbyFolder(item)) {
       setFolderPath((prev) => [...prev, { id: item.id, name: item.name || item.id }]);
-      setMode('folders');
+      setMode((cur) => (cur === 'table' ? 'table' : 'folders'));
       setPage(1);
       return;
     }
@@ -554,53 +525,77 @@ export function EmbyBrowserView({
       </div>
     );
   } else if (mode === 'actors') {
-    if (embyActorStats.length === 0) {
+    if (items.length === 0) {
       body = (
         <div className="panel-body">
           <EmptyState
             icon={<Users size={20} />}
             title="暂无 Emby 演员信息"
-            description="当前分库或分页结果中尚未包含演员元数据。"
+            description={
+              hasFilters
+                ? '当前分库或筛选条件下没有匹配的演员。'
+                : '当前 Emby 媒体库中尚未包含演员元数据。'
+            }
+            actions={
+              hasFilters ? (
+                <Button size="sm" onClick={resetFilters}>
+                  重置筛选
+                </Button>
+              ) : undefined
+            }
           />
         </div>
       );
     } else {
       body = (
         <div className="emby-actor-grid" data-testid="library-actor-grid">
-          {embyActorStats.map((stat) => (
-            <button
-              key={stat.name}
-              type="button"
-              role="button"
-              tabIndex={0}
-              className="emby-actor-card"
-              aria-label={`筛选 Emby 演员 ${stat.name}（${stat.count} 部）`}
-              data-testid={`actor-card-${stat.name}`}
-              onClick={() => {
-                onActorFilterChange(stat.name);
-                setMode('movies');
-                setPage(1);
-              }}
-            >
-              <ActorPortrait
-                name={stat.name}
-                imageUrl={buildEmbyImageUrl(stat.sampleId, 'Primary', 420)}
-              />
-              <span className="emby-actor-name" title={stat.name}>
-                {stat.name}
-              </span>
-              <div className="emby-actor-stats tnum">
-                <span>{stat.count} 部</span>
-                <span>{formatBytes(stat.total_size)}</span>
-                {stat.rated > 0 ? (
-                  <span className="emby-actor-rating">
-                    <Star size={11} fill="currentColor" aria-hidden="true" />
-                    {(stat.ratingSum / stat.rated).toFixed(1)}
-                  </span>
-                ) : null}
-              </div>
-            </button>
-          ))}
+          {items.map((actorItem) => {
+            const actorName = (actorItem.name || actorItem.id || '').trim();
+            const portraitUrl =
+              actorItem.id && actorItem.has_primary !== false
+                ? buildEmbyImageUrl(actorItem.id, 'Primary', 420)
+                : null;
+            const rating = embyEffectiveRating(actorItem);
+            const countSuffix =
+              typeof actorItem.child_count === 'number' && actorItem.child_count > 0
+                ? `（${actorItem.child_count} 部）`
+                : '';
+            return (
+              <button
+                key={actorItem.id || actorName}
+                type="button"
+                role="button"
+                tabIndex={0}
+                className="emby-actor-card"
+                aria-label={`筛选 Emby 演员 ${actorName}${countSuffix}`}
+                data-testid={`actor-card-${actorName}`}
+                onClick={() => {
+                  onActorFilterChange(actorName);
+                  setMode('movies');
+                  setPage(1);
+                }}
+              >
+                <ActorPortrait name={actorName || '?'} imageUrl={portraitUrl} />
+                <span className="emby-actor-name" title={actorName}>
+                  {actorName}
+                </span>
+                <div className="emby-actor-stats tnum">
+                  {typeof actorItem.child_count === 'number' && actorItem.child_count > 0 ? (
+                    <span>{actorItem.child_count} 部</span>
+                  ) : (
+                    <span>演员</span>
+                  )}
+                  {actorItem.size ? <span>{formatBytes(actorItem.size)}</span> : null}
+                  {rating > 0 ? (
+                    <span className="emby-actor-rating">
+                      <Star size={11} fill="currentColor" aria-hidden="true" />
+                      {rating.toFixed(1)}
+                    </span>
+                  ) : null}
+                </div>
+              </button>
+            );
+          })}
         </div>
       );
     }
@@ -727,8 +722,7 @@ export function EmbyBrowserView({
   }
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const showPagination =
-    configured === true && !error && mode !== 'actors' && total > 0;
+  const showPagination = configured === true && !error && total > 0;
 
   return (
     <>
@@ -781,7 +775,10 @@ export function EmbyBrowserView({
               </div>
             ) : null}
 
-            {mode === 'movies' && views.length > 0 ? (
+            {(mode === 'movies' ||
+              mode === 'actors' ||
+              (mode === 'table' && !inFolderContext)) &&
+            views.length > 0 ? (
               <>
                 <span className="emby-subbar-divider" aria-hidden="true" />
                 <div
@@ -917,8 +914,9 @@ export function EmbyBrowserView({
         </div>
       ) : null}
 
-      {/* 文件夹面包屑条 */}
-      {configured !== false && mode === 'folders' ? (
+      {/* 文件夹面包屑条（在文件夹模式，或下钻文件夹后切换到列表模式时均保留目录上下文） */}
+      {configured !== false &&
+      (mode === 'folders' || (mode === 'table' && inFolderContext)) ? (
         <nav className="emby-breadcrumbs" aria-label="Emby 文件夹路径" data-testid="emby-folder-breadcrumbs">
           {folderPath.length > 0 ? (
             <Button
@@ -961,11 +959,26 @@ export function EmbyBrowserView({
               </span>
             );
           })}
+          {mode === 'table' && inFolderContext ? (
+            <button
+              type="button"
+              className="emby-actor-active-chip u-ml-auto"
+              aria-label="退出当前文件夹"
+              data-testid="emby-exit-folder"
+              onClick={() => {
+                setFolderPath([]);
+                setPage(1);
+              }}
+            >
+              <span>退出目录</span>
+              <X size={12} aria-hidden="true" />
+            </button>
+          ) : null}
         </nav>
       ) : null}
 
       {/* A-Z & # 字母索引条 */}
-      {configured === true && mode === 'movies' ? (
+      {configured === true && (mode === 'movies' || mode === 'actors') ? (
         <div className="emby-alpha-bar" role="group" aria-label="首字母快速筛选" data-testid="emby-alpha-bar">
           {ALPHA_KEYS.map((letter) => {
             const active = alphaFilter === letter;

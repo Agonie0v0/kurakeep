@@ -1,5 +1,7 @@
+import { getCategoryMeta } from '../../lib/categories';
 import { normalizeReviewItem } from '../../lib/format';
 import type {
+  CategoryConfig,
   InboxChildItem,
   InboxEntry,
   InboxTabId,
@@ -34,6 +36,10 @@ export type ConfirmActionState =
       label: string;
     }
   | {
+      kind: 'inbox-unscraped-with-draft';
+      entry: InboxEntry;
+    }
+  | {
       kind: 'inbox-dismiss';
       entries: InboxEntry[];
       isBatch: boolean;
@@ -42,6 +48,7 @@ export type ConfirmActionState =
   | {
       kind: 'review-approve-one';
       item: ReviewItem;
+      browseKey?: string;
     }
   | {
       kind: 'review-approve-batch';
@@ -105,14 +112,8 @@ function defaultCnTitleFromReview(item: ReviewItem): string {
   return item.source_name.replace(/\.[^.]+$/, '').trim();
 }
 
-export function getDraftForReview(
-  drafts: Record<number, DraftEdit>,
-  item: ReviewItem,
-): DraftEdit {
-  const existing = drafts[item.id];
-  if (existing) return existing;
-  const rawType = (item.manual_type || item.detected_type || '').trim().toLowerCase();
-  const type = rawType;
+export function getDefaultDraftForReview(item: ReviewItem): DraftEdit {
+  const type = (item.manual_type || item.detected_type || '').trim().toLowerCase();
   return {
     number: (item.manual_number || item.detected_number || '').trim(),
     title:
@@ -124,11 +125,45 @@ export function getDraftForReview(
   };
 }
 
+export function getDraftForReview(
+  drafts: Record<number, DraftEdit>,
+  item: ReviewItem,
+): DraftEdit {
+  const existing = drafts[item.id];
+  if (existing) return existing;
+  return getDefaultDraftForReview(item);
+}
+
+export function hasPendingReviewEdits(
+  item: ReviewItem,
+  draft: DraftEdit,
+  categories: readonly CategoryConfig[],
+): boolean {
+  const baseline = getDefaultDraftForReview(item);
+  const catMeta = getCategoryMeta(categories, draft.type);
+  const isUnclassified = !draft.type.trim();
+  const isMetatube =
+    !isUnclassified && catMeta.pipeline === 'scrape' && catMeta.scraper === 'metatube';
+  const draftSuffix = isMetatube ? (draft.suffix ?? baseline.suffix ?? '') : '';
+  const baseSuffix = isMetatube ? (baseline.suffix ?? '') : '';
+
+  if (draft.type !== baseline.type) return true;
+  if (isMetatube) {
+    return (
+      draft.number.trim() !== baseline.number.trim() ||
+      draftSuffix !== baseSuffix
+    );
+  }
+  return draft.title.trim() !== baseline.title.trim();
+}
+
 export function getConfirmDescription(state: ConfirmActionState | null): string {
   if (!state) return '';
   switch (state.kind) {
     case 'inbox-organize':
       return `确定将「${state.label}」入库到媒体库吗？`;
+    case 'inbox-unscraped-with-draft':
+      return `确定应用当前修改并将「${state.entry.source_name}」入库到媒体库吗？`;
     case 'inbox-dismiss':
       return `确定忽略「${state.label}」吗？可在「已忽略」中恢复。`;
     case 'review-approve-one':

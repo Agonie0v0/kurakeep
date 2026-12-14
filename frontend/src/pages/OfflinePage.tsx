@@ -97,10 +97,17 @@ export function OfflinePage({
 
   const onCountRef = useRef(onOfflineCountChange);
   onCountRef.current = onOfflineCountChange;
-  const activeHashesRef = useRef<Set<string>>(new Set());
-  const autoOrganizeRef = useRef(autoOrganize);
-  autoOrganizeRef.current = autoOrganize;
-  const autoTriggeredHashesRef = useRef<Set<string>>(new Set());
+
+  const syncAutoOrganizeConfig = useCallback(async () => {
+    try {
+      const cfg = await api.getConfig();
+      const val = Boolean(cfg.engine?.auto_organize_offline);
+      setAutoOrganize(val);
+      writeOfflineAutoOrganize(val);
+    } catch {
+      // keep cached preference on network failure
+    }
+  }, []);
 
   const loadTasks = useCallback(
     async (silent = false, force = false) => {
@@ -129,28 +136,6 @@ export function OfflinePage({
 
         const tasks = Array.isArray(res.tasks) ? res.tasks : [];
         onCountRef.current?.(tasks.filter(isOfflineTaskActive).length);
-
-        const nextActive = new Set<string>();
-        let shouldAutoOrganize = false;
-        for (const t of tasks) {
-          const st = normalizeOfflineStatus(t);
-          if (st === 'running' && t.info_hash) {
-            nextActive.add(t.info_hash);
-          } else if (
-            st === 'done' &&
-            t.info_hash &&
-            activeHashesRef.current.has(t.info_hash) &&
-            !autoTriggeredHashesRef.current.has(t.info_hash)
-          ) {
-            autoTriggeredHashesRef.current.add(t.info_hash);
-            shouldAutoOrganize = true;
-          }
-        }
-        activeHashesRef.current = nextActive;
-        if (shouldAutoOrganize && autoOrganizeRef.current) {
-          toast.info('离线任务已落盘，自动触发整理');
-          void onTriggerRun(false);
-        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : '读取离线任务失败';
         setLoadError(msg);
@@ -164,11 +149,12 @@ export function OfflinePage({
         setRefreshing(false);
       }
     },
-    [onTriggerRun, toast],
+    [toast],
   );
 
   useEffect(() => {
     void loadTasks(data !== null, false);
+    void syncAutoOrganizeConfig();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshNonce]);
 

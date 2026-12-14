@@ -15,6 +15,7 @@ import {
   getCategoryColorMeta,
   pipelineLabel,
   scraperLabel,
+  useCategories,
 } from '../../lib/categories';
 import type {
   CategoryColor,
@@ -133,6 +134,8 @@ export function CategorySection({
   onChange,
   onPickDir,
 }: CategorySectionProps) {
+  const { presets } = useCategories();
+  const availablePresets = presets.length > 0 ? presets : CATEGORY_PRESETS;
   const [form, setForm] = useState<CategoryFormState | null>(null);
   const [formError, setFormError] = useState('');
 
@@ -252,7 +255,7 @@ export function CategorySection({
       hint="混合收件箱将按分类顺序与规则自动分流；各分类也可配置专属收件箱"
     >
       <div className="cat-preset-bar">
-        {CATEGORY_PRESETS.map((preset) => {
+        {availablePresets.map((preset) => {
           const exists = existingIds.has(preset.id.toLowerCase());
           return (
             <Button
