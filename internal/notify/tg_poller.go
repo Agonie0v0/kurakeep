@@ -12,11 +12,12 @@ import (
 )
 
 const (
-	defaultPollTimeoutSec = 30
-	defaultRetryBackoff   = 2 * time.Second
-	defaultMaxBackoff     = 30 * time.Second
-	maxCallbackAlertRunes = 180
-	maxEditMessageRunes   = 4000
+	defaultPollTimeoutSec   = 30
+	defaultRetryBackoff     = 2 * time.Second
+	defaultMaxBackoff       = 30 * time.Second
+	defaultCallbackEarlyAck = 2 * time.Second
+	maxCallbackAlertRunes   = 180
+	maxEditMessageRunes     = 4000
 )
 
 // PollerCallbacks wires Telegram interactive review actions into the host application.
@@ -71,6 +72,7 @@ type TelegramPoller struct {
 	pollTimeoutSec int
 	retryBackoff   time.Duration
 	maxBackoff     time.Duration
+	earlyAckDelay  time.Duration
 }
 
 // NewTelegramPoller creates a Telegram long-polling reviewer with strict chat ID whitelist enforcement.
@@ -105,6 +107,7 @@ func NewTelegramPoller(opts Options, allowedChatIDs []string, cb PollerCallbacks
 		pollTimeoutSec: pollTimeoutSec,
 		retryBackoff:   defaultRetryBackoff,
 		maxBackoff:     defaultMaxBackoff,
+		earlyAckDelay:  defaultCallbackEarlyAck,
 	}
 }
 
@@ -183,16 +186,16 @@ func (p *TelegramPoller) Run(ctx context.Context) {
 	}
 }
 
-// ProcessUpdate handles a single TelegramUpdate, enforcing strict chat whitelist checks
+// ProcessUpdate handles a single TelegramUpdate, enforcing strict chat/user whitelist checks
 // and dispatching kk:approve:<id> / kk:dismiss:<id> review actions.
 func (p *TelegramPoller) ProcessUpdate(ctx context.Context, upd TelegramUpdate) error {
 	if p == nil || upd.CallbackQuery == nil {
 		return nil
 	}
 	cbq := upd.CallbackQuery
-	chatID := extractCallbackChatID(cbq)
-	if !p.isAllowedChat(chatID) {
-		p.logf("WARN", "拦截未授权的 Telegram 回调操作 (chat_id=%s)", fallbackText(chatID, "unknown"))
+	allowed, actorDesc := p.authorizeCallback(cbq)
+	if !allowed {
+		p.logf("WARN", "拦截未授权的 Telegram 回调操作 (%s)", actorDesc)
 		if cbq.ID != "" {
 			if err := p.answerCallbackQuery(ctx, cbq.ID, "无权限操作", true); err != nil {
 				p.logf("WARN", "回复未授权 Telegram 回调失败: %s", sanitizeText(err.Error(), p.secrets))
@@ -223,10 +226,12 @@ func (p *TelegramPoller) ProcessUpdate(ctx context.Context, upd TelegramUpdate) 
 			}
 			return errors.New("Telegram 审核批准回调未配置")
 		}
-		feedback, err := p.cb.OnApprove(ctx, reviewID)
+		feedback, answeredEarly, err := p.runActionWithEarlyAck(ctx, cbq.ID, "⏳ 正在处理入库，请稍候...", func() (string, error) {
+			return p.cb.OnApprove(ctx, reviewID)
+		})
 		if err != nil {
 			errMsg := sanitizeText(err.Error(), p.secrets)
-			if cbq.ID != "" {
+			if cbq.ID != "" && !answeredEarly {
 				_ = p.answerCallbackQuery(ctx, cbq.ID, truncateRunes("批准失败: "+errMsg, maxCallbackAlertRunes), true)
 			}
 			return err
@@ -235,7 +240,7 @@ func (p *TelegramPoller) ProcessUpdate(ctx context.Context, upd TelegramUpdate) 
 		if feedback == "" {
 			feedback = "已批准入库"
 		}
-		if cbq.ID != "" {
+		if cbq.ID != "" && !answeredEarly {
 			if err := p.answerCallbackQuery(ctx, cbq.ID, truncateRunes(feedback, maxCallbackAlertRunes), false); err != nil {
 				p.logf("WARN", "回执 Telegram 批准提示失败: %s", sanitizeText(err.Error(), p.secrets))
 			}
@@ -250,14 +255,17 @@ func (p *TelegramPoller) ProcessUpdate(ctx context.Context, upd TelegramUpdate) 
 			}
 			return errors.New("Telegram 审核忽略回调未配置")
 		}
-		if err := p.cb.OnDismiss(ctx, reviewID); err != nil {
+		_, answeredEarly, err := p.runActionWithEarlyAck(ctx, cbq.ID, "⏳ 正在处理忽略，请稍候...", func() (string, error) {
+			return "", p.cb.OnDismiss(ctx, reviewID)
+		})
+		if err != nil {
 			errMsg := sanitizeText(err.Error(), p.secrets)
-			if cbq.ID != "" {
+			if cbq.ID != "" && !answeredEarly {
 				_ = p.answerCallbackQuery(ctx, cbq.ID, truncateRunes("忽略失败: "+errMsg, maxCallbackAlertRunes), true)
 			}
 			return err
 		}
-		if cbq.ID != "" {
+		if cbq.ID != "" && !answeredEarly {
 			if err := p.answerCallbackQuery(ctx, cbq.ID, "已忽略该审核项", false); err != nil {
 				p.logf("WARN", "回执 Telegram 忽略提示失败: %s", sanitizeText(err.Error(), p.secrets))
 			}
@@ -269,6 +277,45 @@ func (p *TelegramPoller) ProcessUpdate(ctx context.Context, upd TelegramUpdate) 
 	return nil
 }
 
+func (p *TelegramPoller) runActionWithEarlyAck(
+	ctx context.Context,
+	callbackID string,
+	progressText string,
+	fn func() (string, error),
+) (feedback string, answeredEarly bool, err error) {
+	type actionResult struct {
+		feedback string
+		err      error
+	}
+	resCh := make(chan actionResult, 1)
+	go func() {
+		fb, fnErr := fn()
+		resCh <- actionResult{feedback: fb, err: fnErr}
+	}()
+
+	earlyAck := p.earlyAckDelay
+	if earlyAck <= 0 {
+		earlyAck = defaultCallbackEarlyAck
+	}
+	timer := time.NewTimer(earlyAck)
+	defer timer.Stop()
+
+	select {
+	case res := <-resCh:
+		return res.feedback, false, res.err
+	case <-timer.C:
+		if callbackID != "" {
+			if ackErr := p.answerCallbackQuery(ctx, callbackID, progressText, false); ackErr != nil {
+				p.logf("WARN", "预回执 Telegram 回调失败: %s", sanitizeText(ackErr.Error(), p.secrets))
+			} else {
+				answeredEarly = true
+			}
+		}
+		res := <-resCh
+		return res.feedback, answeredEarly, res.err
+	}
+}
+
 func (p *TelegramPoller) isAllowedChat(chatID string) bool {
 	if chatID == "" || len(p.allowedChatIDs) == 0 {
 		return false
@@ -277,17 +324,39 @@ func (p *TelegramPoller) isAllowedChat(chatID string) bool {
 	return ok
 }
 
-func extractCallbackChatID(cbq *TelegramCallbackQuery) string {
-	if cbq == nil {
-		return ""
+// authorizeCallback validates both the clicking user (cbq.From.ID) and chat context (cbq.Message.Chat.ID).
+// 1) If cbq.From.ID is in allowedChatIDs, allow immediately (supports admin personal User ID clicking inside a group).
+// 2) In group/supergroup chats (Chat.ID < 0) where cbq.From is present, require cbq.From.ID to match allowedChatIDs
+//    so arbitrary group members cannot approve or dismiss items just because the bot posts to the group.
+// 3) For private chats (Chat.ID > 0) or synthetic updates without From, allow when Chat.ID matches allowedChatIDs.
+func (p *TelegramPoller) authorizeCallback(cbq *TelegramCallbackQuery) (bool, string) {
+	if cbq == nil || len(p.allowedChatIDs) == 0 {
+		return false, "chat_id=unknown"
+	}
+	var (
+		fromID  string
+		chatID  string
+		chatNum int64
+	)
+	if cbq.From != nil && cbq.From.ID != 0 {
+		fromID = strconv.FormatInt(cbq.From.ID, 10)
 	}
 	if cbq.Message != nil && cbq.Message.Chat.ID != 0 {
-		return strconv.FormatInt(cbq.Message.Chat.ID, 10)
+		chatNum = cbq.Message.Chat.ID
+		chatID = strconv.FormatInt(chatNum, 10)
 	}
-	if cbq.From != nil && cbq.From.ID != 0 {
-		return strconv.FormatInt(cbq.From.ID, 10)
+
+	desc := fmt.Sprintf("chat_id=%s, from_id=%s", fallbackText(chatID, "unknown"), fallbackText(fromID, "unknown"))
+	if fromID != "" && p.isAllowedChat(fromID) {
+		return true, desc
 	}
-	return ""
+	if chatNum < 0 && cbq.From != nil {
+		return false, desc
+	}
+	if chatID != "" && p.isAllowedChat(chatID) {
+		return true, desc
+	}
+	return false, desc
 }
 
 func parseReviewCallbackData(data string) (action string, reviewID int64, ok bool) {

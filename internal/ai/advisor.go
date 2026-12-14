@@ -40,7 +40,7 @@ type Advisor struct {
 
 // NewAdvisor constructs an Advisor directly from endpoint parameters.
 func NewAdvisor(baseURL, apiKey, model string, timeout time.Duration) *Advisor {
-	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	base := normalizeBaseURL(baseURL)
 	key := strings.TrimSpace(apiKey)
 	mdl := strings.TrimSpace(model)
 	if timeout <= 0 {
@@ -53,6 +53,96 @@ func NewAdvisor(baseURL, apiKey, model string, timeout time.Duration) *Advisor {
 		enabled:    base != "" && key != "" && mdl != "",
 		httpClient: &http.Client{Timeout: timeout},
 	}
+}
+
+func normalizeBaseURL(raw string) string {
+	base := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if base == "" {
+		return ""
+	}
+	const suffix = "/chat/completions"
+	for strings.HasSuffix(strings.ToLower(base), suffix) {
+		base = strings.TrimRight(base[:len(base)-len(suffix)], "/")
+	}
+	return base
+}
+
+func (a *Advisor) sanitizeText(s string) string {
+	if a != nil && a.apiKey != "" {
+		s = strings.ReplaceAll(s, a.apiKey, "***")
+	}
+	return s
+}
+
+func (a *Advisor) wrapErr(prefix string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if a != nil && a.apiKey != "" && strings.Contains(err.Error(), a.apiKey) {
+		return fmt.Errorf("%s: %s", prefix, a.sanitizeText(err.Error()))
+	}
+	return fmt.Errorf("%s: %w", prefix, err)
+}
+
+func stripMarkdownJSONFence(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if !strings.HasPrefix(s, "```") {
+		if fenceStart := strings.Index(s, "```"); fenceStart >= 0 {
+			if fenceEnd := strings.LastIndex(s, "```"); fenceEnd > fenceStart+3 {
+				s = strings.TrimSpace(s[fenceStart : fenceEnd+3])
+			}
+		}
+	}
+	if strings.HasPrefix(s, "```") {
+		if nl := strings.IndexByte(s, '\n'); nl >= 0 && !strings.Contains(s[:nl], "{") {
+			s = s[nl+1:]
+		} else {
+			s = strings.TrimPrefix(s, "```")
+			if len(s) >= 4 && strings.EqualFold(s[:4], "json") {
+				s = s[4:]
+			}
+		}
+		s = strings.TrimSpace(s)
+		if strings.HasSuffix(s, "```") {
+			s = strings.TrimSpace(strings.TrimSuffix(s, "```"))
+		}
+	}
+	return s
+}
+
+func sanitizeFilenameText(s string, replaceWithSpace bool) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	prevSpace := false
+	for _, r := range s {
+		isIllegal := r < 0x20 || r == 0x7f
+		if !isIllegal {
+			switch r {
+			case '/', '\\', ':', '*', '?', '"', '<', '>', '|':
+				isIllegal = true
+			}
+		}
+		if isIllegal {
+			if replaceWithSpace && !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		if unicode.IsSpace(r) {
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		prevSpace = false
+	}
+	return strings.Trim(strings.TrimSpace(b.String()), ".")
 }
 
 // NewAdvisorFromConfig constructs an Advisor from AiConfig.
@@ -134,12 +224,12 @@ func (a *Advisor) chatJSON(ctx context.Context, userPrompt string, dst any) erro
 
 	payload, err := json.Marshal(reqBody)
 	if err != nil {
-		return err
+		return a.wrapErr("ai marshal request failed", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.baseURL+"/chat/completions", bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return a.wrapErr("ai build request failed", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+a.apiKey)
@@ -148,14 +238,14 @@ func (a *Advisor) chatJSON(ctx context.Context, userPrompt string, dst any) erro
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
 		a.failures.Add(1)
-		return fmt.Errorf("ai request failed: %w", err)
+		return a.wrapErr("ai request failed", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
 		a.failures.Add(1)
-		return fmt.Errorf("ai read body failed: %w", err)
+		return a.wrapErr("ai read body failed", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		a.failures.Add(1)
@@ -165,14 +255,14 @@ func (a *Advisor) chatJSON(ctx context.Context, userPrompt string, dst any) erro
 	var parsed chatResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		a.failures.Add(1)
-		return fmt.Errorf("ai invalid response json: %w", err)
+		return a.wrapErr("ai invalid response json", err)
 	}
 	if len(parsed.Choices) == 0 {
 		a.failures.Add(1)
 		return errors.New("ai empty choices")
 	}
 
-	content := strings.TrimSpace(parsed.Choices[0].Message.Content)
+	content := stripMarkdownJSONFence(parsed.Choices[0].Message.Content)
 	if content == "" {
 		a.failures.Add(1)
 		return errors.New("ai empty message content")
@@ -184,7 +274,7 @@ func (a *Advisor) chatJSON(ctx context.Context, userPrompt string, dst any) erro
 	}
 	if err := json.Unmarshal([]byte(content), &probe); err != nil {
 		a.failures.Add(1)
-		return fmt.Errorf("ai invalid content json: %w", err)
+		return a.wrapErr("ai invalid content json", err)
 	}
 	if probe.OK != nil && !*probe.OK {
 		a.failures.Add(1)
@@ -192,7 +282,7 @@ func (a *Advisor) chatJSON(ctx context.Context, userPrompt string, dst any) erro
 	}
 	if err := json.Unmarshal([]byte(content), dst); err != nil {
 		a.failures.Add(1)
-		return fmt.Errorf("ai content field mismatch: %w", err)
+		return a.wrapErr("ai content field mismatch", err)
 	}
 	return nil
 }
@@ -264,7 +354,13 @@ func (a *Advisor) RefineTitle(ctx context.Context, originalNames []string, ruleT
 	if err := a.chatJSON(ctx, prompt, &out); err != nil {
 		return "", err
 	}
-	title := strings.TrimSpace(out.Title)
+	rawTitle := strings.TrimSpace(out.Title)
+	rawLower := strings.ToLower(rawTitle)
+	if strings.Contains(rawLower, "http") || strings.Contains(rawLower, ".com") {
+		a.failures.Add(1)
+		return "", errors.New("ai returned invalid refined title")
+	}
+	title := sanitizeFilenameText(rawTitle, true)
 	lower := strings.ToLower(title)
 	if title == "" || len([]rune(title)) > 60 || strings.Contains(lower, "http") || strings.Contains(lower, ".com") {
 		a.failures.Add(1)
@@ -295,10 +391,16 @@ func (a *Advisor) GuessJavNumber(ctx context.Context, names []string) (string, e
 		return "", err
 	}
 
-	num := strings.TrimSpace(out.Number)
+	rawNum := strings.TrimSpace(out.Number)
+	rawLower := strings.ToLower(rawNum)
+	if strings.Contains(rawLower, "http") || strings.Contains(rawLower, ".com") {
+		a.failures.Add(1)
+		return "", errors.New("ai returned invalid jav number")
+	}
+	num := strings.Trim(sanitizeFilenameText(rawNum, false), ".- ")
 	lower := strings.ToLower(num)
 	if num == "" || len([]rune(num)) > 32 ||
-		strings.ContainsAny(num, " \t\r\n/\\") ||
+		strings.ContainsAny(num, " \t\r\n/\\:*?\"<>|") ||
 		strings.Contains(lower, "http") || strings.Contains(lower, ".com") ||
 		!containsDigit(num) {
 		a.failures.Add(1)
@@ -375,7 +477,7 @@ func (a *Advisor) ClassifyCategory(ctx context.Context, names []string, categori
 	matchedID, ok := allowed[strings.ToLower(strings.TrimSpace(out.CategoryID))]
 	if !ok {
 		a.failures.Add(1)
-		return "", fmt.Errorf("ai returned invalid category_id %q", out.CategoryID)
+		return "", fmt.Errorf("ai returned invalid category_id %q", a.sanitizeText(out.CategoryID))
 	}
 	return matchedID, nil
 }

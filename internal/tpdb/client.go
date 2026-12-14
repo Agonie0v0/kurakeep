@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -32,8 +33,97 @@ const (
 	maxImageBytes = 20 << 20 // 20 MiB safety cap for proxied TPDB images
 )
 
-// ErrUnauthorized indicates that TPDB rejected the configured API key (HTTP 401/403).
+	// ErrUnauthorized indicates that TPDB rejected the configured API key (HTTP 401/403).
 var ErrUnauthorized = errors.New("TPDB API Key 无效或已过期")
+
+type allowedEndpointKey struct{}
+
+type allowedLiteralEndpoint struct {
+	addr netip.Addr
+	port string
+}
+
+var lookupNetIP = func(ctx context.Context, host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+var tpdbAPITransport = func() *http.Transport {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		return base.Clone()
+	}
+	return &http.Transport{}
+}()
+
+var tpdbImageTransport = func() *http.Transport {
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	tr.Proxy = nil
+	tr.DialContext = dialSafeImageContext
+	return tr
+}()
+
+func dialSafeImageContext(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, fmt.Errorf("无效的目标地址: %w", err)
+	}
+	cleanHost := normalizeHost(host)
+	if cleanHost == "" {
+		return nil, errors.New("目标主机名为空")
+	}
+
+	allowed, hasAllowed := ctx.Value(allowedEndpointKey{}).(allowedLiteralEndpoint)
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+
+	if literalIP, parseErr := netip.ParseAddr(cleanHost); parseErr == nil {
+		unmapped := literalIP.Unmap()
+		if isAlwaysBlockedIP(unmapped) {
+			return nil, fmt.Errorf("禁止访问受限网络地址 (%s)", unmapped)
+		}
+		if isBlockedImageIP(unmapped) {
+			if !(hasAllowed && allowed.addr.IsValid() && unmapped == allowed.addr && port == allowed.port) {
+				return nil, fmt.Errorf("禁止访问本地或内网地址 (%s)", unmapped)
+			}
+		}
+		return dialer.DialContext(ctx, network, net.JoinHostPort(unmapped.String(), port))
+	}
+
+	if isLocalOrPrivateHost(cleanHost) {
+		return nil, fmt.Errorf("禁止访问本地或内网域名 (%s)", cleanHost)
+	}
+
+	ips, err := lookupNetIP(ctx, cleanHost)
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("域名未解析出有效 IP (%s)", cleanHost)
+	}
+	for _, ip := range ips {
+		unmapped := ip.Unmap()
+		if isBlockedImageIP(unmapped) {
+			return nil, fmt.Errorf("拒绝 DNS 解析至内网或本地地址 (%s -> %s)", cleanHost, unmapped)
+		}
+	}
+
+	var lastErr error
+	for _, ip := range ips {
+		target := net.JoinHostPort(ip.Unmap().String(), port)
+		conn, dialErr := dialer.DialContext(ctx, network, target)
+		if dialErr == nil {
+			return conn, nil
+		}
+		lastErr = dialErr
+	}
+	return nil, lastErr
+}
 
 // TestResult describes the outcome of a TPDB connectivity and API key probe.
 type TestResult struct {
@@ -62,7 +152,8 @@ func NewClient(baseURL, apiKey string, timeout time.Duration) *Client {
 		baseURL: base,
 		apiKey:  strings.TrimSpace(apiKey),
 		httpClient: &http.Client{
-			Timeout: timeout,
+			Timeout:   timeout,
+			Transport: tpdbAPITransport,
 		},
 	}
 }
@@ -348,15 +439,20 @@ func (c *Client) ScrapeFilename(ctx context.Context, name string) (*metatube.Scr
 	}, nil
 }
 
-// FetchImage downloads an allowed TPDB cover/poster image after SSRF whitelist validation.
+// FetchImage downloads an allowed TPDB cover/poster image after SSRF whitelist and DNS-rebinding IP validation.
 func (c *Client) FetchImage(ctx context.Context, rawURL string) ([]byte, string, error) {
 	if !IsAllowedImageURL(rawURL, c.baseURL) {
 		return nil, "", errors.New("不允许访问的图片域名或协议")
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSpace(rawURL), nil)
+	reqCtx := ctx
+	if allowed, ok := parseConfiguredLiteralEndpoint(c.baseURL); ok {
+		reqCtx = context.WithValue(ctx, allowedEndpointKey{}, allowed)
+	}
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, strings.TrimSpace(rawURL), nil)
 	if err != nil {
-		return nil, "", fmt.Errorf("构造图片请求失败: %w", err)
+		return nil, "", fmt.Errorf("构造图片请求失败: %s", c.sanitizeError(err))
 	}
 	req.Header.Set("Accept", "image/*,*/*")
 	if u, uErr := url.Parse(rawURL); uErr == nil {
@@ -366,7 +462,8 @@ func (c *Client) FetchImage(ctx context.Context, rawURL string) ([]byte, string,
 	}
 
 	imgClient := &http.Client{
-		Timeout: c.httpClient.Timeout,
+		Timeout:   c.httpClient.Timeout,
+		Transport: tpdbImageTransport,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("图片重定向次数过多")
@@ -387,16 +484,50 @@ func (c *Client) FetchImage(ctx context.Context, rawURL string) ([]byte, string,
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, "", fmt.Errorf("TPDB 图片 HTTP %d", resp.StatusCode)
 	}
+	if resp.ContentLength > maxImageBytes {
+		return nil, "", fmt.Errorf("TPDB 图片体积超过上限 (%d bytes)", maxImageBytes)
+	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
 	if err != nil {
 		return nil, "", fmt.Errorf("读取 TPDB 图片失败: %w", err)
+	}
+	if int64(len(data)) > maxImageBytes {
+		return nil, "", fmt.Errorf("TPDB 图片体积超过上限 (%d bytes)", maxImageBytes)
 	}
 	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
 	if ct == "" {
 		ct = http.DetectContentType(data)
 	}
 	return data, ct, nil
+}
+
+func parseConfiguredLiteralEndpoint(configuredBaseURL string) (allowedLiteralEndpoint, bool) {
+	cfgBase := strings.TrimSpace(configuredBaseURL)
+	if cfgBase == "" {
+		return allowedLiteralEndpoint{}, false
+	}
+	u, err := url.Parse(cfgBase)
+	if err != nil || u.Opaque != "" || u.User != nil {
+		return allowedLiteralEndpoint{}, false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return allowedLiteralEndpoint{}, false
+	}
+	host := normalizeHost(u.Hostname())
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return allowedLiteralEndpoint{}, false
+	}
+	unmapped := addr.Unmap()
+	if isAlwaysBlockedIP(unmapped) {
+		return allowedLiteralEndpoint{}, false
+	}
+	return allowedLiteralEndpoint{
+		addr: unmapped,
+		port: effectivePort(u, scheme),
+	}, true
 }
 
 // IsAllowedImageURL checks rawURL against an SSRF allowlist.
@@ -421,6 +552,9 @@ func IsAllowedImageURL(rawURL, configuredBaseURL string) bool {
 
 	host := normalizeHost(u.Hostname())
 	if host == "" {
+		return false
+	}
+	if addr, addrErr := netip.ParseAddr(host); addrErr == nil && isAlwaysBlockedIP(addr) {
 		return false
 	}
 
@@ -493,6 +627,25 @@ func matchesAllowedTPDBDomain(host string) bool {
 		strings.HasSuffix(host, ".metadataapi.net")
 }
 
+func isAlwaysBlockedIP(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	unmapped := addr.Unmap()
+	return unmapped.IsLinkLocalUnicast() ||
+		unmapped.IsLinkLocalMulticast() ||
+		unmapped.IsMulticast() ||
+		unmapped.IsUnspecified()
+}
+
+func isBlockedImageIP(addr netip.Addr) bool {
+	if isAlwaysBlockedIP(addr) {
+		return true
+	}
+	unmapped := addr.Unmap()
+	return unmapped.IsLoopback() || unmapped.IsPrivate()
+}
+
 func isLocalOrPrivateHost(host string) bool {
 	if host == "" ||
 		host == "localhost" ||
@@ -506,13 +659,7 @@ func isLocalOrPrivateHost(host string) bool {
 	if err != nil {
 		return false
 	}
-	addr = addr.Unmap()
-	return addr.IsLoopback() ||
-		addr.IsPrivate() ||
-		addr.IsLinkLocalUnicast() ||
-		addr.IsLinkLocalMulticast() ||
-		addr.IsMulticast() ||
-		addr.IsUnspecified()
+	return isBlockedImageIP(addr)
 }
 
 // --- JSON models & decoding helpers ---
@@ -997,7 +1144,7 @@ func cleanFilename(raw string) string {
 	s = fnWWWDomainRe.ReplaceAllString(s, " ")
 
 	for range 8 {
-		next := fnTechTokenRe.ReplaceAllString(s, "$1 $3")
+		next := fnTechTokenRe.ReplaceAllString(s, "$1 $2")
 		if next == s {
 			break
 		}

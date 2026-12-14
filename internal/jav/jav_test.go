@@ -352,6 +352,96 @@ func TestParseNameCorpus(t *testing.T) {
 			wantJAV:  false,
 			wantConf: "low",
 		},
+		// --- Blacklisted prefix single-separator consumption regression cases ---
+		{
+			name:       "blacklisted prefix VIP-888 single hyphen before SSIS-001",
+			raw:        "VIP-888-SSIS-001.mp4",
+			wantJAV:    true,
+			wantNumber: "SSIS-001",
+			wantConf:   "high",
+		},
+		{
+			name:       "blacklisted prefix LIVE-2024 single underscore before IPX-123",
+			raw:        "LIVE-2024_IPX-123.mp4",
+			wantJAV:    true,
+			wantNumber: "IPX-123",
+			wantConf:   "high",
+		},
+		{
+			name:       "blacklisted prefix EP-01 single underscore before ABP-456",
+			raw:        "EP-01_ABP-456.mp4",
+			wantJAV:    true,
+			wantNumber: "ABP-456",
+			wantConf:   "high",
+		},
+		{
+			name:       "blacklisted prefix EP-001 3-digit single underscore before ABP-456",
+			raw:        "EP-001_ABP-456.mp4",
+			wantJAV:    true,
+			wantNumber: "ABP-456",
+			wantConf:   "high",
+		},
+		{
+			name:       "chained blacklisted prefixes before real JAV number",
+			raw:        "VIP-888-LIVE-2024_RAW-001-SONE-205.mp4",
+			wantJAV:    true,
+			wantNumber: "SONE-205",
+			wantConf:   "high",
+		},
+		// --- Attached single-letter C / U / UC suffixes without hyphen ---
+		{
+			name:       "attached C suffix without hyphen SSIS-001C",
+			raw:        "SSIS-001C.mp4",
+			wantJAV:    true,
+			wantNumber: "SSIS-001",
+			wantSub:    true,
+			wantSuffix: "-C",
+			wantConf:   "high",
+		},
+		{
+			name:       "attached lowercase c without separator ssis001c",
+			raw:        "ssis001c.mp4",
+			wantJAV:    true,
+			wantNumber: "SSIS-001",
+			wantSub:    true,
+			wantSuffix: "-C",
+			wantConf:   "medium",
+		},
+		{
+			name:       "attached U suffix without hyphen IPX-123U",
+			raw:        "IPX-123U.mp4",
+			wantJAV:    true,
+			wantNumber: "IPX-123",
+			wantUncen:  true,
+			wantSuffix: "-U",
+			wantConf:   "high",
+		},
+		{
+			name:       "attached UC suffix without hyphen SONE-205UC",
+			raw:        "SONE-205UC.mp4",
+			wantJAV:    true,
+			wantNumber: "SONE-205",
+			wantSub:    true,
+			wantUncen:  true,
+			wantSuffix: "-UC",
+			wantConf:   "high",
+		},
+		{
+			name:       "attached C suffix on FC2 and amateur codes",
+			raw:        "259LUXU-1234C.mp4",
+			wantJAV:    true,
+			wantNumber: "259LUXU-1234",
+			wantSub:    true,
+			wantSuffix: "-C",
+			wantConf:   "high",
+		},
+		{
+			name:       "preserve genuine non-C/U edition letter Z",
+			raw:        "IBW-512Z.mp4",
+			wantJAV:    true,
+			wantNumber: "IBW-512Z",
+			wantConf:   "high",
+		},
 	}
 
 	for _, tc := range tests {
@@ -551,5 +641,25 @@ func TestTemplateRenderingAndSanitization(t *testing.T) {
 	dirUnknown := RenderDir("{studio}/{actors}/{date} {number} {title}", metaNoActor, cfg)
 	if dirUnknown != "Prestige/未知女优/2024-01-15 ABP-123 简单标题" {
 		t.Errorf("RenderDir(unknown) = %q", dirUnknown)
+	}
+
+	// Trailing/leading dots and pure "." / ".." segments trimmed/rejected for Windows/SMB STRM parity
+	metaDots := Meta{
+		Number: "SSIS-001",
+		Title:  "标题末尾句号...",
+		Actors: []string{".三上悠亚."},
+		Studio: "S1 NO.1 STYLE.",
+		Series: "..",
+	}
+	cfgFull := cfg
+	cfgFull.MaxTitleLen = 60
+	dirDots := RenderDir("{studio}/{series}/./../{actor}/{number} {title}", metaDots, cfgFull)
+	wantDirDots := "S1 NO.1 STYLE/三上悠亚/SSIS-001 标题末尾句号"
+	if dirDots != wantDirDots {
+		t.Errorf("RenderDir(dots) = %q, want %q", dirDots, wantDirDots)
+	}
+	fileDots := RenderFile("{number} {title}", metaDots, "mp4", cfgFull)
+	if fileDots != "SSIS-001 标题末尾句号.mp4" {
+		t.Errorf("RenderFile(dots) = %q, want %q", fileDots, "SSIS-001 标题末尾句号.mp4")
 	}
 }

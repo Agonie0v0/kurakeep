@@ -366,3 +366,106 @@ func TestEmbyProxyValidationAndSecretRedaction(t *testing.T) {
 		t.Fatalf("API key leaked in error: %q", err.Error())
 	}
 }
+
+func TestSharedTransportWindowsForwardSlashUNCAndVerifyFallback(t *testing.T) {
+	// 1. Multiple NewClient instances share the same underlying *http.Transport (preventing goroutine/conn pool leaks)
+	c1 := NewClient(Options{Enabled: true, BaseURL: "http://emby:8096", APIKey: "k1", TimeoutSec: 5})
+	c2 := NewClient(Options{Enabled: true, BaseURL: "http://emby:8096", APIKey: "k2", TimeoutSec: 20})
+	if c1.httpClient.Transport != c2.httpClient.Transport || c1.httpClient.Transport == nil {
+		t.Fatal("expected NewClient instances without proxy to share package-level *http.Transport")
+	}
+	if c1.httpClient.Timeout == c2.httpClient.Timeout {
+		t.Fatal("expected per-client http.Client timeouts to remain independent")
+	}
+
+	// 2. Windows forward-slash paths, case-insensitive drive letters, and UNC paths (//NAS/Media & \\NAS\Media)
+	cPaths := NewClient(Options{
+		PathMappings: []PathMapping{
+			{CloudPrefix: "/115/WinFwd", EmbyPrefix: "D:/Media/JAV/"},
+			{CloudPrefix: "D:/CloudWin", EmbyPrefix: "E:/EmbyWin"},
+			{CloudPrefix: "/115/UNCFwd", EmbyPrefix: "//NAS/Media/JAV"},
+			{CloudPrefix: "/115/UNCBack", EmbyPrefix: `\\NAS\Media\CN`},
+			{CloudPrefix: "//NAS/CloudShare", EmbyPrefix: "/mnt/nas_share"},
+		},
+	})
+	pathCases := []struct {
+		in   string
+		want string
+	}{
+		{"/115/WinFwd/SSIS-001", "D:/Media/JAV/SSIS-001"},
+		{`d:\cloudwin\Actor\SSIS-002`, "E:/EmbyWin/Actor/SSIS-002"},
+		{"/115/UNCFwd/IPX-123", "//NAS/Media/JAV/IPX-123"},
+		{"/115/UNCBack/2024-05-01 测试", `\\NAS\Media\CN\2024-05-01 测试`},
+		{`\\nas\cloudshare\JAV\ABP-456`, "/mnt/nas_share/JAV/ABP-456"},
+	}
+	for _, tc := range pathCases {
+		if got := cPaths.MapCloudPath(tc.in); got != tc.want {
+			t.Errorf("MapCloudPath(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	if got := joinEmbyPath("D:/", "JAV/SSIS-001"); got != "D:/JAV/SSIS-001" {
+		t.Errorf("joinEmbyPath(D:/, JAV/SSIS-001) = %q, want D:/JAV/SSIS-001", got)
+	}
+	if got := joinEmbyPath("D:/", ""); got != "D:/" {
+		t.Errorf("joinEmbyPath(D:/, \"\") = %q, want D:/", got)
+	}
+	if !hasPathPrefix("d:/media/jav/ssis-001", "D:/Media") {
+		t.Error("expected case-insensitive Windows drive hasPathPrefix match")
+	}
+	if hasPathPrefix("d:/media2/ssis-001", "D:/Media") {
+		t.Error("unexpected partial segment match on Windows drive path")
+	}
+	if !hasPathPrefix(`\\nas\media\jav`, "//NAS/Media") {
+		t.Error("expected UNC case-insensitive hasPathPrefix match")
+	}
+
+	// 3. scoreItemPathMatch tightening: single generic segment or mismatched drive must NOT false-positive
+	if s := scoreItemPathMatch("/Movies", "/mnt/other_drive/Movies/Avatar/Avatar.mkv", "Movie"); s != 0 {
+		t.Errorf("single generic segment /Movies must not match across drives, got score=%d", s)
+	}
+	if s := scoreItemPathMatch("D:/Emby/JAV/SSIS-001", "E:/Emby/JAV/SSIS-001/SSIS-001.strm", "Movie"); s != 0 {
+		t.Errorf("different Windows drive must not match, got score=%d", s)
+	}
+	if s := scoreItemPathMatch("/115/JAV/SSIS-001", "/mnt/cd2/115/JAV/SSIS-001/SSIS-001.strm", "Movie"); s == 0 {
+		t.Error("valid multi-segment unmapped cloud suffix should still match Emby mount path")
+	}
+
+	// 4. VerifyItemVisible passes Limit=50 and falls back from mismatched translated title to JAV code / leaf stem
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("Limit") != "50" {
+			t.Errorf("expected Limit=50 on VerifyItemVisible /Items query, got %q", q.Get("Limit"))
+		}
+		term := q.Get("SearchTerm")
+		queries = append(queries, term)
+		w.Header().Set("Content-Type", "application/json")
+		if term == "SSIS-777" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Items": []map[string]any{
+					{"Id": "m-777", "Name": "SSIS-777 原版日文标题", "Path": "//NAS/Media/JAV/三上悠亚/SSIS-777 译名目录/SSIS-777.strm", "Type": "Movie"},
+				},
+				"TotalRecordCount": 1,
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"Items": []any{}, "TotalRecordCount": 0})
+	}))
+	defer srv.Close()
+
+	cVerify := NewClient(Options{
+		Enabled: true,
+		BaseURL: srv.URL,
+		APIKey:  "k",
+		PathMappings: []PathMapping{
+			{CloudPrefix: "/115/JAV", EmbyPrefix: "//NAS/Media/JAV"},
+		},
+	})
+	vr, err := cVerify.VerifyItemVisible(context.Background(), "/115/JAV/三上悠亚/SSIS-777 译名目录", "搜不到的中文长译名")
+	if err != nil {
+		t.Fatalf("VerifyItemVisible fallback failed: %v", err)
+	}
+	if !vr.Found || vr.ItemID != "m-777" {
+		t.Fatalf("expected fallback to find m-777 via JAV code, got %+v (queries=%v)", vr, queries)
+	}
+}

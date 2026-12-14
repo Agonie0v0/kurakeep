@@ -10,13 +10,36 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
 const (
 	defaultTimeoutSec    = 15
 	maxResponseBodyBytes = 4 << 20 // 4 MiB safety cap for Emby item queries
+	verifyItemsLimit     = "50"
+)
+
+var (
+	sharedEmbyTransport = func() *http.Transport {
+		if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+			return base.Clone()
+		}
+		return &http.Transport{}
+	}()
+
+	proxyTransportCache sync.Map // map[string]*http.Transport
+
+	javCodeSearchRe = regexp.MustCompile(`(?i)(?:FC2-PPV-\d{5,7}|HEYZO-\d{3,4}|\d{6}[-_]\d{2,3}|\d{0,3}[A-Z]{2,6}-\d{2,5})`)
+
+	genericPathSegments = map[string]struct{}{
+		"media": {}, "movies": {}, "movie": {}, "video": {}, "videos": {},
+		"tv": {}, "shows": {}, "mnt": {}, "data": {}, "share": {},
+		"downloads": {}, "download": {}, "library": {}, "strm": {}, "cloud": {},
+		"emby": {}, "jav": {}, "cn": {}, "115": {}, "cd2": {},
+	}
 )
 
 // PathMapping maps a cloud storage prefix to the path visible inside Emby.
@@ -51,6 +74,10 @@ type Client struct {
 	httpClient *http.Client
 	proxyErr   error
 	secrets    []string
+
+	userMu       sync.Mutex
+	cachedUserID string
+	userResolved bool
 }
 
 // NewClient constructs an Emby Client with normalized options, timeout, and optional proxy.
@@ -134,18 +161,30 @@ func buildHTTPClient(timeout time.Duration, proxyURL string) (*http.Client, erro
 	if err != nil {
 		return nil, err
 	}
+	if parsedProxy == nil {
+		return &http.Client{
+			Timeout:   timeout,
+			Transport: sharedEmbyTransport,
+		}, nil
+	}
+	key := parsedProxy.String()
+	if cached, ok := proxyTransportCache.Load(key); ok {
+		return &http.Client{
+			Timeout:   timeout,
+			Transport: cached.(*http.Transport),
+		}, nil
+	}
 	var transport *http.Transport
 	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
 		transport = base.Clone()
 	} else {
 		transport = &http.Transport{}
 	}
-	if parsedProxy != nil {
-		transport.Proxy = http.ProxyURL(parsedProxy)
-	}
+	transport.Proxy = http.ProxyURL(parsedProxy)
+	actual, _ := proxyTransportCache.LoadOrStore(key, transport)
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: transport,
+		Transport: actual.(*http.Transport),
 	}, nil
 }
 
@@ -193,58 +232,115 @@ func (c *Client) Configured() bool {
 
 // MapCloudPath normalizes slashes and performs longest-prefix mapping from cloud path to Emby path.
 func (c *Client) MapCloudPath(cloudPath string) string {
-	normCloud := normalizeCloudSlashPath(cloudPath)
+	rawTrim := strings.TrimSpace(cloudPath)
+	if rawTrim == "" {
+		return ""
+	}
+	// Distinguishes genuine UNC paths (\\NAS\Share or //NAS/Share without doubled internal slashes)
+	// from accidental double-backslash POSIX cloud paths like `\\媒体库\\JAV\\SSIS-001\`.
+	normCloud := normalizeCloudSlashPath(rawTrim)
 	if normCloud == "" || c == nil || len(c.opts.PathMappings) == 0 {
+		if strings.HasPrefix(normCloud, "//") && looksLikeDoubledCloudSlashes(rawTrim) {
+			return normCloud[1:]
+		}
 		return normCloud
 	}
 
-	bestLen := -1
-	var bestCloudPrefix string
-	var bestEmbyPrefix string
+	matchAgainstMappings := func(candidate string) (int, string, string) {
+		bestLen := -1
+		var bestCP, bestEP string
+		for _, m := range c.opts.PathMappings {
+			cp := normalizeCloudSlashPath(m.CloudPrefix)
+			ep := strings.TrimSpace(m.EmbyPrefix)
+			if cp == "" || ep == "" {
+				continue
+			}
+			if !hasPathPrefix(candidate, cp) {
+				continue
+			}
+			if len(cp) > bestLen {
+				bestLen = len(cp)
+				bestCP = cp
+				bestEP = ep
+			}
+		}
+		return bestLen, bestCP, bestEP
+	}
 
-	for _, m := range c.opts.PathMappings {
-		cp := normalizeCloudSlashPath(m.CloudPrefix)
-		ep := strings.TrimSpace(m.EmbyPrefix)
-		if cp == "" || ep == "" {
-			continue
-		}
-		if !hasPathPrefix(normCloud, cp) {
-			continue
-		}
-		if len(cp) > bestLen {
-			bestLen = len(cp)
-			bestCloudPrefix = cp
-			bestEmbyPrefix = ep
+	activeCloud := normCloud
+	bestLen, bestCloudPrefix, bestEmbyPrefix := matchAgainstMappings(activeCloud)
+	if bestLen < 0 && strings.HasPrefix(normCloud, "//") {
+		singleSlash := normCloud[1:]
+		if l, cp, ep := matchAgainstMappings(singleSlash); l >= 0 {
+			activeCloud = singleSlash
+			bestLen, bestCloudPrefix, bestEmbyPrefix = l, cp, ep
 		}
 	}
 
 	if bestLen < 0 {
+		if strings.HasPrefix(normCloud, "//") && looksLikeDoubledCloudSlashes(rawTrim) {
+			return normCloud[1:]
+		}
 		return normCloud
 	}
 
-	var suffix string
-	switch {
-	case normCloud == bestCloudPrefix:
-		suffix = ""
-	case bestCloudPrefix == "/":
-		suffix = strings.TrimPrefix(normCloud, "/")
-	default:
-		suffix = strings.TrimPrefix(normCloud, bestCloudPrefix+"/")
-	}
-
+	suffix := extractRelativePathSuffix(activeCloud, bestCloudPrefix)
 	return joinEmbyPath(bestEmbyPrefix, suffix)
 }
 
-func normalizeCloudSlashPath(raw string) string {
+func looksLikeDoubledCloudSlashes(raw string) bool {
+	s := strings.TrimRight(strings.TrimSpace(raw), `/\`)
+	if strings.HasPrefix(s, `\\`) {
+		return strings.Contains(s[2:], `\\`)
+	}
+	if strings.HasPrefix(s, "//") {
+		return strings.Contains(s[2:], "//")
+	}
+	return false
+}
+
+func collapseInternalSlashesPreserveUNC(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
 	}
+	isUNC := (strings.HasPrefix(s, `\\`) && !strings.HasPrefix(s, `\\\`)) ||
+		(strings.HasPrefix(s, "//") && !strings.HasPrefix(s, "///"))
 	s = strings.ReplaceAll(s, "\\", "/")
 	for strings.Contains(s, "//") {
 		s = strings.ReplaceAll(s, "//", "/")
 	}
-	if !strings.HasPrefix(s, "/") && !hasWindowsDrivePrefix(s) {
+	if isUNC {
+		if s == "/" {
+			return "//"
+		}
+		return "/" + s
+	}
+	return s
+}
+
+func normalizeCloudSlashPath(raw string) string {
+	s := collapseInternalSlashesPreserveUNC(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "//") {
+		if len(s) > 2 {
+			s = strings.TrimRight(s, "/")
+		}
+		return s
+	}
+	if hasWindowsDrivePrefix(s) {
+		if len(s) == 2 {
+			return s
+		}
+		trimmed := strings.TrimRight(s[2:], "/")
+		if trimmed == "" {
+			return s[:2] + "/"
+		}
+		return s[:2] + trimmed
+	}
+	if !strings.HasPrefix(s, "/") {
 		s = "/" + s
 	}
 	if len(s) > 1 {
@@ -257,52 +353,204 @@ func hasWindowsDrivePrefix(s string) bool {
 	if len(s) < 2 || s[1] != ':' {
 		return false
 	}
+	if len(s) > 2 && s[2] != '/' && s[2] != '\\' {
+		return false
+	}
 	ch := s[0]
 	return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
 }
 
+func extractRelativePathSuffix(fullPath, prefix string) string {
+	f := normalizeCloudSlashPath(fullPath)
+	p := normalizeCloudSlashPath(prefix)
+	if f == "" || p == "" {
+		return ""
+	}
+	if hasWindowsDrivePrefix(p) && hasWindowsDrivePrefix(f) {
+		fRest := strings.Trim(f[2:], "/")
+		pRest := strings.Trim(p[2:], "/")
+		if pRest == "" {
+			return fRest
+		}
+		if strings.EqualFold(fRest, pRest) {
+			return ""
+		}
+		if len(fRest) > len(pRest) && strings.EqualFold(fRest[:len(pRest)], pRest) && fRest[len(pRest)] == '/' {
+			return strings.TrimLeft(fRest[len(pRest)+1:], "/")
+		}
+		return ""
+	}
+	if strings.HasPrefix(p, "//") && strings.HasPrefix(f, "//") {
+		if strings.EqualFold(f, p) {
+			return ""
+		}
+		if len(f) > len(p) && strings.EqualFold(f[:len(p)], p) && f[len(p)] == '/' {
+			return strings.TrimLeft(f[len(p)+1:], "/")
+		}
+		return ""
+	}
+	if f == p {
+		return ""
+	}
+	if p == "/" {
+		return strings.TrimPrefix(f, "/")
+	}
+	return strings.TrimPrefix(f, p+"/")
+}
+
 func hasPathPrefix(fullPath, prefix string) bool {
-	if fullPath == prefix {
+	f := normalizeCloudSlashPath(fullPath)
+	p := normalizeCloudSlashPath(prefix)
+	if f == "" || p == "" {
+		return false
+	}
+
+	// Windows drive paths (e.g. D:/Media or d:\media): case-insensitive drive & segments
+	if hasWindowsDrivePrefix(f) || hasWindowsDrivePrefix(p) {
+		if !hasWindowsDrivePrefix(f) || !hasWindowsDrivePrefix(p) {
+			return false
+		}
+		if !strings.EqualFold(f[:2], p[:2]) {
+			return false
+		}
+		fRest := strings.ToLower(strings.Trim(f[2:], "/"))
+		pRest := strings.ToLower(strings.Trim(p[2:], "/"))
+		if pRest == "" {
+			return true
+		}
+		return fRest == pRest || strings.HasPrefix(fRest, pRest+"/")
+	}
+
+	// UNC paths (//NAS/Media or \\NAS\Media): case-insensitive server/share & segments
+	if strings.HasPrefix(f, "//") || strings.HasPrefix(p, "//") {
+		if !strings.HasPrefix(f, "//") || !strings.HasPrefix(p, "//") {
+			return false
+		}
+		fl := strings.ToLower(strings.TrimRight(f, "/"))
+		pl := strings.ToLower(strings.TrimRight(p, "/"))
+		if pl == "" {
+			return len(fl) > 2
+		}
+		return fl == pl || strings.HasPrefix(fl, pl+"/")
+	}
+
+	// POSIX paths (/media/jav)
+	if f == p {
 		return true
 	}
-	if prefix == "/" {
-		return strings.HasPrefix(fullPath, "/")
+	if p == "/" {
+		return strings.HasPrefix(f, "/")
 	}
-	return strings.HasPrefix(fullPath, prefix+"/")
+	return strings.HasPrefix(f, p+"/")
 }
 
 func joinEmbyPath(embyPrefix, suffix string) string {
 	embyPrefix = strings.TrimSpace(embyPrefix)
-	isWindowsStyle := strings.Contains(embyPrefix, "\\") && !strings.Contains(embyPrefix, "/")
-	if isWindowsStyle {
-		cleanPrefix := strings.TrimRight(embyPrefix, "\\")
-		if len(cleanPrefix) == 2 && cleanPrefix[1] == ':' {
-			cleanPrefix += "\\"
-		}
-		if suffix == "" {
-			return cleanPrefix
-		}
-		winSuffix := strings.ReplaceAll(suffix, "/", "\\")
-		if strings.HasSuffix(cleanPrefix, "\\") {
-			return cleanPrefix + winSuffix
-		}
-		return cleanPrefix + "\\" + winSuffix
+	if embyPrefix == "" {
+		return strings.Trim(suffix, "/")
+	}
+	cleanSuffix := strings.Trim(strings.ReplaceAll(suffix, "\\", "/"), "/")
+	for strings.Contains(cleanSuffix, "//") {
+		cleanSuffix = strings.ReplaceAll(cleanSuffix, "//", "/")
 	}
 
-	cleanPrefix := strings.ReplaceAll(embyPrefix, "\\", "/")
+	// 1. UNC backslash style: \\NAS\Media
+	if strings.HasPrefix(embyPrefix, `\\`) {
+		rest := strings.ReplaceAll(embyPrefix[2:], "/", `\`)
+		for strings.Contains(rest, `\\`) {
+			rest = strings.ReplaceAll(rest, `\\`, `\`)
+		}
+		rest = strings.Trim(rest, `\`)
+		base := `\\` + rest
+		if cleanSuffix == "" {
+			return base
+		}
+		winSuffix := strings.ReplaceAll(cleanSuffix, "/", `\`)
+		if rest == "" {
+			return `\\` + winSuffix
+		}
+		return base + `\` + winSuffix
+	}
+
+	// 2. UNC forward-slash style: //NAS/Media
+	if strings.HasPrefix(embyPrefix, "//") {
+		rest := strings.ReplaceAll(embyPrefix[2:], `\`, "/")
+		for strings.Contains(rest, "//") {
+			rest = strings.ReplaceAll(rest, "//", "/")
+		}
+		rest = strings.Trim(rest, "/")
+		base := "//" + rest
+		if cleanSuffix == "" {
+			return base
+		}
+		if rest == "" {
+			return "//" + cleanSuffix
+		}
+		return base + "/" + cleanSuffix
+	}
+
+	// 3. Windows drive letter: D:\Media (backslash) or D:/Media (forward slash)
+	if hasWindowsDrivePrefix(embyPrefix) {
+		drive := embyPrefix[:2]
+		afterDrive := embyPrefix[2:]
+		useBackslash := strings.HasPrefix(afterDrive, `\`) || (!strings.HasPrefix(afterDrive, "/") && strings.Contains(afterDrive, `\`))
+		sep := "/"
+		if useBackslash {
+			sep = `\`
+		}
+		rest := strings.ReplaceAll(strings.ReplaceAll(afterDrive, `\`, "/"), "//", "/")
+		for strings.Contains(rest, "//") {
+			rest = strings.ReplaceAll(rest, "//", "/")
+		}
+		rest = strings.Trim(rest, "/")
+		if useBackslash {
+			rest = strings.ReplaceAll(rest, "/", `\`)
+		}
+		if rest == "" {
+			if cleanSuffix == "" {
+				return drive + sep
+			}
+			s := cleanSuffix
+			if useBackslash {
+				s = strings.ReplaceAll(s, "/", `\`)
+			}
+			return drive + sep + s
+		}
+		base := drive + sep + rest
+		if cleanSuffix == "" {
+			return base
+		}
+		s := cleanSuffix
+		if useBackslash {
+			s = strings.ReplaceAll(s, "/", `\`)
+		}
+		return base + sep + s
+	}
+
+	// 4. Backslash-only relative/Windows path without drive letter
+	if strings.Contains(embyPrefix, `\`) && !strings.Contains(embyPrefix, "/") {
+		cleanPrefix := strings.TrimRight(embyPrefix, `\`)
+		if cleanSuffix == "" {
+			return cleanPrefix
+		}
+		return cleanPrefix + `\` + strings.ReplaceAll(cleanSuffix, "/", `\`)
+	}
+
+	// 5. Standard POSIX path (/media/jav)
+	cleanPrefix := strings.ReplaceAll(embyPrefix, `\`, "/")
 	for strings.Contains(cleanPrefix, "//") {
 		cleanPrefix = strings.ReplaceAll(cleanPrefix, "//", "/")
 	}
 	if len(cleanPrefix) > 1 {
 		cleanPrefix = strings.TrimRight(cleanPrefix, "/")
 	}
-	if suffix == "" {
+	if cleanSuffix == "" {
 		return cleanPrefix
 	}
 	if cleanPrefix == "/" {
-		return "/" + suffix
+		return "/" + cleanSuffix
 	}
-	return cleanPrefix + "/" + suffix
+	return cleanPrefix + "/" + cleanSuffix
 }
 
 type systemInfoResp struct {
@@ -421,8 +669,8 @@ type embyItemsResp struct {
 	TotalRecordCount int        `json:"TotalRecordCount"`
 }
 
-// VerifyItemVisible queries Emby items by searchHint and verifies whether any item path
-// matches the mapped Emby directory (including .strm files inside the target folder).
+// VerifyItemVisible queries Emby items by searchHint (with fallback to leaf folder stem / JAV code)
+// and verifies whether any item path matches the mapped Emby directory (including .strm files inside the target folder).
 func (c *Client) VerifyItemVisible(ctx context.Context, cloudTargetDir, searchHint string) (VerifyResult, error) {
 	if err := c.checkReady(); err != nil {
 		return VerifyResult{}, err
@@ -432,75 +680,43 @@ func (c *Client) VerifyItemVisible(ctx context.Context, cloudTargetDir, searchHi
 		return VerifyResult{Found: false, Reason: "目标路径为空"}, errors.New("目标路径不能为空")
 	}
 
-	term := strings.TrimSpace(searchHint)
-	if term == "" {
-		term = path.Base(strings.ReplaceAll(embyDir, "\\", "/"))
-	}
+	terms := buildVerifySearchTerms(embyDir, searchHint)
+	totalCandidates := 0
 
-	params := url.Values{}
-	params.Set("Recursive", "true")
-	params.Set("Fields", "Path")
-	if term != "" && term != "/" && term != "." {
-		params.Set("SearchTerm", term)
-	}
-	endpoint := c.opts.BaseURL + "/Items?" + params.Encode()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return VerifyResult{EmbyPath: embyDir}, fmt.Errorf("构造 Emby 查询请求失败: %s", c.sanitizeError(err))
-	}
-	req.Header.Set("X-Emby-Token", c.opts.APIKey)
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return VerifyResult{EmbyPath: embyDir}, fmt.Errorf("查询 Emby 媒体项失败: %s", c.sanitizeError(err))
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
-	if err != nil {
-		return VerifyResult{EmbyPath: embyDir}, fmt.Errorf("读取 Emby 查询响应失败: %s", c.sanitize(err.Error()))
-	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return VerifyResult{EmbyPath: embyDir}, errors.New("Emby 认证失败，请检查 API Key 是否正确")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return VerifyResult{EmbyPath: embyDir}, fmt.Errorf("查询 Emby 媒体项失败 (HTTP %d)", resp.StatusCode)
-	}
-
-	var parsed embyItemsResp
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return VerifyResult{EmbyPath: embyDir}, errors.New("解析 Emby 媒体列表响应失败")
-	}
-
-	bestIdx := -1
-	bestScore := 0
-	for i, item := range parsed.Items {
-		score := scoreItemPathMatch(embyDir, item.Path, item.Type)
-		if score > bestScore {
-			bestScore = score
-			bestIdx = i
+	for _, term := range terms {
+		items, err := c.searchVerifyItems(ctx, term)
+		if err != nil {
+			return VerifyResult{EmbyPath: embyDir}, err
 		}
-	}
+		totalCandidates += len(items)
 
-	if bestIdx >= 0 {
-		matched := parsed.Items[bestIdx]
-		matchedPath := strings.TrimSpace(matched.Path)
-		if matchedPath == "" {
-			matchedPath = embyDir
+		bestIdx := -1
+		bestScore := 0
+		for i, item := range items {
+			score := scoreItemPathMatch(embyDir, item.Path, item.Type)
+			if score > bestScore {
+				bestScore = score
+				bestIdx = i
+			}
 		}
-		return VerifyResult{
-			Found:    true,
-			ItemID:   matched.ID,
-			ItemName: matched.Name,
-			EmbyPath: matchedPath,
-		}, nil
+		if bestIdx >= 0 {
+			matched := items[bestIdx]
+			matchedPath := strings.TrimSpace(matched.Path)
+			if matchedPath == "" {
+				matchedPath = embyDir
+			}
+			return VerifyResult{
+				Found:    true,
+				ItemID:   matched.ID,
+				ItemName: matched.Name,
+				EmbyPath: matchedPath,
+			}, nil
+		}
 	}
 
 	reason := "Emby 未检索到匹配的媒体项"
-	if len(parsed.Items) > 0 {
-		reason = fmt.Sprintf("Emby 返回 %d 条候选，但路径均未命中目标目录", len(parsed.Items))
+	if totalCandidates > 0 {
+		reason = fmt.Sprintf("Emby 返回 %d 条候选，但路径均未命中目标目录", totalCandidates)
 	}
 	return VerifyResult{
 		Found:    false,
@@ -509,17 +725,137 @@ func (c *Client) VerifyItemVisible(ctx context.Context, cloudTargetDir, searchHi
 	}, nil
 }
 
+func buildVerifySearchTerms(embyDir, searchHint string) []string {
+	var terms []string
+	seen := make(map[string]struct{}, 4)
+	add := func(t string) {
+		t = strings.TrimSpace(t)
+		if t == "" || t == "/" || t == "//" || t == "." || t == `\` {
+			return
+		}
+		if len(t) == 2 && t[1] == ':' {
+			return
+		}
+		key := strings.ToLower(t)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		terms = append(terms, t)
+	}
+
+	leaf := path.Base(strings.TrimRight(strings.ReplaceAll(embyDir, "\\", "/"), "/"))
+	if strings.HasSuffix(strings.ToLower(leaf), ".strm") {
+		leaf = leaf[:len(leaf)-len(".strm")]
+	}
+
+	add(searchHint)
+	add(leaf)
+	if code := javCodeSearchRe.FindString(leaf); code != "" {
+		add(code)
+	}
+	if code := javCodeSearchRe.FindString(searchHint); code != "" {
+		add(code)
+	}
+	if fields := strings.Fields(leaf); len(fields) >= 2 && len([]rune(fields[0])) >= 4 {
+		add(fields[0])
+	}
+
+	if len(terms) == 0 {
+		return []string{""}
+	}
+	return terms
+}
+
+func (c *Client) searchVerifyItems(ctx context.Context, term string) ([]embyItem, error) {
+	params := url.Values{}
+	params.Set("Recursive", "true")
+	params.Set("Fields", "Path")
+	params.Set("Limit", verifyItemsLimit)
+	if term != "" {
+		params.Set("SearchTerm", term)
+	}
+	endpoint := c.opts.BaseURL + "/Items?" + params.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("构造 Emby 查询请求失败: %s", c.sanitizeError(err))
+	}
+	req.Header.Set("X-Emby-Token", c.opts.APIKey)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("查询 Emby 媒体项失败: %s", c.sanitizeError(err))
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("读取 Emby 查询响应失败: %s", c.sanitize(err.Error()))
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, errors.New("Emby 认证失败，请检查 API Key 是否正确")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("查询 Emby 媒体项失败 (HTTP %d)", resp.StatusCode)
+	}
+
+	var parsed embyItemsResp
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, errors.New("解析 Emby 媒体列表响应失败")
+	}
+	return parsed.Items, nil
+}
+
 func normalizeForMatch(p string) string {
-	s := strings.TrimSpace(p)
+	s := collapseInternalSlashesPreserveUNC(p)
 	if s == "" {
 		return ""
 	}
-	s = strings.ReplaceAll(s, "\\", "/")
-	for strings.Contains(s, "//") {
-		s = strings.ReplaceAll(s, "//", "/")
+	if strings.HasPrefix(s, "//") {
+		if len(s) > 2 {
+			s = strings.TrimRight(s, "/")
+		}
+		return strings.ToLower(s)
 	}
 	s = strings.TrimRight(s, "/")
 	return strings.ToLower(s)
+}
+
+func isSafeRelativeNeedle(normDir, normItem string) bool {
+	if hasWindowsDrivePrefix(normDir) || strings.HasPrefix(normDir, "//") {
+		return false
+	}
+	needle := strings.Trim(normDir, "/")
+	if len(needle) < 5 {
+		return false
+	}
+	segs := strings.Split(needle, "/")
+	if len(segs) < 2 {
+		return false
+	}
+	if len(segs) == 2 {
+		_, g0 := genericPathSegments[segs[0]]
+		_, g1 := genericPathSegments[segs[1]]
+		if g0 && g1 {
+			return false
+		}
+	}
+	if strings.HasSuffix(normItem, "/"+needle) || strings.HasSuffix(normItem, "/"+needle+".strm") {
+		return true
+	}
+	marker := "/" + needle + "/"
+	idx := strings.LastIndex(normItem, marker)
+	if idx < 0 {
+		return false
+	}
+	rem := strings.Trim(normItem[idx+len(marker):], "/")
+	if rem == "" {
+		return true
+	}
+	// Allow at most 2 levels inside target directory (e.g. <movie>.strm or CD1/<movie>.strm)
+	return strings.Count(rem, "/") <= 1
 }
 
 // scoreItemPathMatch returns >0 when itemPath belongs to or matches embyDir (case-insensitive),
@@ -543,9 +879,7 @@ func scoreItemPathMatch(embyDir, itemPath, itemType string) int {
 	case normItem == normDir+".strm":
 		baseScore = 35
 	default:
-		needle := strings.Trim(normDir, "/")
-		hay := "/" + strings.Trim(normItem, "/") + "/"
-		if needle != "" && (strings.Contains(hay, "/"+needle+"/") || strings.HasSuffix(normItem, "/"+needle+".strm")) {
+		if isSafeRelativeNeedle(normDir, normItem) {
 			baseScore = 20
 		}
 	}

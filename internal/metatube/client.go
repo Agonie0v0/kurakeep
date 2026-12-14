@@ -306,9 +306,15 @@ func (c *Client) FetchImage(ctx context.Context, kind, provider, id string) ([]b
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, "", fmt.Errorf("metatube image HTTP %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes))
+	if resp.ContentLength > maxImageBytes {
+		return nil, "", fmt.Errorf("metatube image exceeds max size (%d > %d bytes)", resp.ContentLength, maxImageBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
 	if err != nil {
 		return nil, "", err
+	}
+	if int64(len(data)) > maxImageBytes {
+		return nil, "", fmt.Errorf("metatube image exceeds max size (%d bytes)", maxImageBytes)
 	}
 	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
 	if ct == "" {
@@ -500,7 +506,9 @@ func (c *Client) ScrapeByNumber(ctx context.Context, number string, cfg config.M
 		go func(i int, p string) {
 			pCtx, pCancel := context.WithTimeout(searchCtx, perProvTimeout)
 			defer pCancel()
-			res, err := c.SearchMovies(pCtx, number, p, true)
+			// Only enable server-side all-provider fallback when no explicit provider is specified;
+			// otherwise N concurrent explicit-provider queries each fan out to M providers (N*M storm).
+			res, err := c.SearchMovies(pCtx, number, p, p == "")
 			ch <- provResult{idx: i, provider: p, cands: res, err: err}
 		}(idx, prov)
 	}
@@ -594,6 +602,33 @@ collectLoop:
 drained:
 
 	deduped := deduplicateCandidates(allCands)
+	hasValidMatch := func(cands []MovieSearchResult) bool {
+		for _, cnd := range cands {
+			if numberMatchTier(cnd.Number, number) >= 2 {
+				return true
+			}
+		}
+		return false
+	}
+
+	// If explicit providers succeeded without finding any valid tier>=2 number match,
+	// issue a single server-side fallback search (provider="", fallback=true) as a safety net.
+	alreadyQueriedAll := len(providers) == 1 && providers[0] == ""
+	if !alreadyQueriedAll && !hasValidMatch(deduped) && successCount > 0 && ctx.Err() == nil {
+		fCtx, fCancel := context.WithTimeout(ctx, perProvTimeout)
+		fbCands, fbErr := c.SearchMovies(fCtx, number, "", true)
+		fCancel()
+		if fbErr != nil {
+			errMsgs = append(errMsgs, fmt.Sprintf("ALL: %v", fbErr))
+		} else {
+			successCount++
+			if len(fbCands) > 0 {
+				allCands = append(allCands, fbCands...)
+				deduped = deduplicateCandidates(allCands)
+			}
+		}
+	}
+
 	if len(deduped) == 0 {
 		if successCount == 0 && len(errMsgs) > 0 {
 			if len(errMsgs) > 3 {
@@ -607,12 +642,22 @@ drained:
 
 	rankCandidates(deduped, number, cfg.ProviderPriority)
 
+	validCands := make([]MovieSearchResult, 0, len(deduped))
+	for _, cand := range deduped {
+		if numberMatchTier(cand.Number, number) >= 2 {
+			validCands = append(validCands, cand)
+		}
+	}
+	if len(validCands) == 0 {
+		return nil, ErrNotFound
+	}
+
 	var (
 		info    *MovieInfo
 		lastErr error
 	)
-	detailTries := min(defaultMaxDetailTries, len(deduped))
-	for _, cand := range deduped[:detailTries] {
+	detailTries := min(defaultMaxDetailTries, len(validCands))
+	for _, cand := range validCands[:detailTries] {
 		dCtx, dCancel := context.WithTimeout(ctx, 12*time.Second)
 		fetched, fetchErr := c.GetMovieInfo(dCtx, cand.Provider, cand.ID, true)
 		dCancel()
