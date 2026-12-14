@@ -16,7 +16,7 @@ const (
 	// KVOfflineOrganizedHashes stores offline task hashes that have already triggered auto-organize.
 	KVOfflineOrganizedHashes = "offline_organized_hashes"
 
-	defaultOfflinePollInterval = 30 * time.Second
+	defaultOfflinePollInterval = 120 * time.Second
 	maxOrganizedHashesHistory  = 500
 )
 
@@ -58,6 +58,9 @@ func (e *Engine) maybeTriggerOfflineAutoOrganize(ctx context.Context) {
 		return
 	}
 	if e.IsRunning() {
+		return
+	}
+	if !e.hasTrackedOrActiveOfflineTasks(ctx) {
 		return
 	}
 
@@ -111,12 +114,14 @@ func (e *Engine) maybeTriggerOfflineAutoOrganize(ctx context.Context) {
 	}
 	var readyHashes []string
 	readySet := make(map[string]struct{})
+	seenInListing := make(map[string]struct{}, len(listRes.Tasks))
 
 	for _, task := range listRes.Tasks {
 		hash := canonicalOfflineTaskHash(task)
 		if hash == "" {
 			continue
 		}
+		seenInListing[hash] = struct{}{}
 		if isOfflineTaskActive(task) {
 			if _, alreadyOrg := organizedSet[hash]; !alreadyOrg {
 				e.offlineActiveSeen[hash] = struct{}{}
@@ -136,6 +141,13 @@ func (e *Engine) maybeTriggerOfflineAutoOrganize(ctx context.Context) {
 					readyHashes = append(readyHashes, hash)
 				}
 			}
+			continue
+		}
+		delete(e.offlineActiveSeen, hash)
+	}
+	for prev := range e.offlineActiveSeen {
+		if _, ok := seenInListing[prev]; !ok {
+			delete(e.offlineActiveSeen, prev)
 		}
 	}
 	e.offlineMu.Unlock()
@@ -157,6 +169,36 @@ func (e *Engine) maybeTriggerOfflineAutoOrganize(ctx context.Context) {
 
 	e.markOfflineHashesOrganized(ctx, readyHashes)
 	e.logf("INFO", "offline", runID, "检测到 %d 个离线下载任务完成，已自动触发整理任务", len(readyHashes))
+}
+
+func (e *Engine) hasTrackedOrActiveOfflineTasks(ctx context.Context) bool {
+	if e == nil {
+		return false
+	}
+	e.offlineMu.Lock()
+	hasActive := len(e.offlineActiveSeen) > 0
+	e.offlineMu.Unlock()
+	if hasActive {
+		return true
+	}
+	tracked := e.readKVHashList(ctx, KVOfflineTrackedHashes)
+	if len(tracked) == 0 {
+		return false
+	}
+	organized := e.readKVHashList(ctx, KVOfflineOrganizedHashes)
+	if len(organized) == 0 {
+		return true
+	}
+	orgSet := make(map[string]struct{}, len(organized))
+	for _, h := range organized {
+		orgSet[h] = struct{}{}
+	}
+	for _, h := range tracked {
+		if _, done := orgSet[h]; !done {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) markOfflineHashesOrganized(ctx context.Context, hashes []string) {

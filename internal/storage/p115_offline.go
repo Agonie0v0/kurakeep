@@ -10,7 +10,7 @@ import (
 	"github.com/deadblue/elevengo/option"
 )
 
-const p115OfflineMaxPages = 5
+const p115OfflineMaxPages = 1
 
 var _ OfflineClient = (*P115Client)(nil)
 

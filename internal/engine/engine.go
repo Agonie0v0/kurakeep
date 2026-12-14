@@ -606,7 +606,10 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 
 	backend := effectiveBackendName(cfg, client)
 	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
-	offlineSnap := loadOfflineTaskSnapshot(ctx, client, cfg)
+	var offlineSnap offlineTaskSnapshot
+	if rec.Trigger == "offline_auto" || (cfg.Engine.AutoOrganizeOffline && e.hasTrackedOrActiveOfflineTasks(ctx)) {
+		offlineSnap = loadOfflineTaskSnapshot(ctx, client, cfg)
+	}
 	dismissedMap := e.loadDismissedUpdatedAtMap(ctx)
 	tgPromptsSent := 0
 
