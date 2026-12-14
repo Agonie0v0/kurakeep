@@ -11,10 +11,12 @@ import {
   ArrowRight,
   CheckCircle2,
   Clapperboard,
+  Inbox,
   Play,
   RefreshCw,
   Square,
   TestTube2,
+  Zap,
 } from 'lucide-react';
 import { MediaCover } from '../components/HistoryDetailDrawer';
 import {
@@ -341,12 +343,14 @@ function EngineControlBar({
   onDryRun,
   onLiveConfirm,
   onCancelRun,
+  onNavigate,
 }: {
   status: SystemStatus | null;
   triggerBusy: 'dry' | 'live' | 'cancel' | null;
   onDryRun: () => void;
   onLiveConfirm: () => void;
   onCancelRun: () => void;
+  onNavigate: (page: NavPage, subTab?: string) => void;
 }) {
   const isRunning = Boolean(status?.running);
   const processed = status?.processed ?? 0;
@@ -408,7 +412,25 @@ function EngineControlBar({
           </div>
         ) : null}
 
-        <div className="stitch-engine-actions">
+        <div className="stitch-engine-actions u-wrap">
+          <Button
+            size="sm"
+            variant="ghost"
+            data-testid="overview-goto-auto-organize"
+            onClick={() => onNavigate('auto-organize', 'run')}
+          >
+            <Zap size={13} aria-hidden="true" />
+            自动整理控制台
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            data-testid="overview-goto-manual-inbox"
+            onClick={() => onNavigate('inbox', 'browse')}
+          >
+            <Inbox size={13} aria-hidden="true" />
+            手动选片整理
+          </Button>
           {isRunning ? (
             <Button
               size="sm"
@@ -873,6 +895,17 @@ function OfflineMonitorCard({
           })}
         </div>
       );
+    } else if (
+      offlineData.supported &&
+      offlineData.from_cache &&
+      !offlineData.synced_at &&
+      monitorTasks.length === 0
+    ) {
+      panelBody = (
+        <div className="u-flex u-items-center u-justify-between u-gap-2">
+          <span className="t-meta">本地暂无任务，点「管理」同步云端</span>
+        </div>
+      );
     }
   }
 
@@ -953,7 +986,7 @@ export function OverviewPage({
     async (includeOffline = true) => {
       if (includeOffline) {
         void api
-          .listOfflineTasks()
+          .listOfflineTasks(false)
           .then((offlineRes) => {
             if (!offlineRes) return;
             setOfflineData(offlineRes);
@@ -1043,7 +1076,7 @@ export function OverviewPage({
   const openLibrary = (focusId?: number) =>
     onOpenLibrary ? onOpenLibrary(focusId !== undefined ? { focusId } : {}) : onNavigate('library');
   const openReview = (id: number) =>
-    onOpenReview ? onOpenReview(id) : onNavigate('inbox', 'queue');
+    onOpenReview ? onOpenReview(id) : onNavigate('review');
 
   const recentPosters = useMemo<HistoryItem[]>(() => {
     const all = data?.recent ?? [];
@@ -1150,6 +1183,7 @@ export function OverviewPage({
         onDryRun={() => void runEngineAction('dry', () => onTriggerRun(true))}
         onLiveConfirm={() => setConfirmLiveOpen(true)}
         onCancelRun={() => void runEngineAction('cancel', onCancelRun)}
+        onNavigate={onNavigate}
       />
 
       <section
@@ -1161,7 +1195,7 @@ export function OverviewPage({
           type="button"
           className="stitch-kpi-card"
           data-testid="kpi-pending"
-          onClick={() => onNavigate('inbox', 'queue')}
+          onClick={() => onNavigate('review')}
         >
           <div className="stitch-kpi-top">
             <span>待确认</span>
@@ -1356,7 +1390,7 @@ export function OverviewPage({
               <button
                 type="button"
                 className="stitch-link-btn"
-                onClick={() => onNavigate('inbox', 'queue')}
+                onClick={() => onNavigate('review')}
               >
                 全部
                 <ArrowRight size={13} aria-hidden="true" />
@@ -1365,7 +1399,19 @@ export function OverviewPage({
 
             <div data-testid="overview-review-panel">
               {pendingItems.length === 0 ? (
-                <EmptyState compact icon={<CheckCircle2 size={18} />} title="暂无待确认项" />
+                <EmptyState
+                  compact
+                  icon={<CheckCircle2 size={18} />}
+                  title="暂无待确认项"
+                  actions={
+                    <Button
+                      size="sm"
+                      onClick={() => onNavigate('inbox', 'browse')}
+                    >
+                      手动选片整理
+                    </Button>
+                  }
+                />
               ) : (
                 <div className="stitch-review-quick-list">
                   {pendingItems.slice(0, 4).map((item) => {

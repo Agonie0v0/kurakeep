@@ -16,12 +16,15 @@ import {
   Tags,
   Terminal,
   X,
+  Zap,
   type LucideIcon,
 } from 'lucide-react';
 import type {
+  AutoOrganizeTabId,
   CanonicalNavPage,
   GovernanceTabId,
   HealthTabId,
+  InboxTabId,
   LabTabId,
   LearningTabId,
   NamingTabId,
@@ -46,13 +49,42 @@ export interface NavSectionDef {
   tabs?: readonly NavTabDef[];
 }
 
-/** 5 大一级目录 × 13 个二级板块 */
+/** 5 大一级目录 × 14 个二级板块 */
 export const NAV_SECTIONS: readonly NavSectionDef[] = [
   {
     id: 'overview',
     name: '概览',
     icon: LayoutDashboard,
     keywords: '概览 仪表盘 总览 趋势 引擎 快捷入口 overview dashboard',
+  },
+  {
+    id: 'auto-organize',
+    name: '自动整理',
+    icon: Zap,
+    keywords: '自动整理 执行 监控 路由 分类 调度 风控 批次 回滚 auto organize schedule routes runs',
+    defaultTab: 'run',
+    tabs: [
+      {
+        id: 'run',
+        label: '执行与监控',
+        keywords: '自动整理 立即执行 试运行 监控 run',
+      },
+      {
+        id: 'routes',
+        label: '路由与分类',
+        keywords: '路由 分类 收件箱 目标库 routes categories',
+      },
+      {
+        id: 'schedule',
+        label: '调度与风控',
+        keywords: '定时 调度 静置 限流 退避 查重 schedule',
+      },
+      {
+        id: 'runs',
+        label: '批次与回滚',
+        keywords: '批次 运行记录 审计 回滚 runs rollback',
+      },
+    ],
   },
   {
     id: 'offline',
@@ -62,9 +94,22 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
   },
   {
     id: 'inbox',
-    name: '收件箱',
+    name: '手动整理',
     icon: Inbox,
-    keywords: '待整理 扫描 预览 混合 日区 国产 欧美 韩区 动漫 mixed jav cn western kr anime inbox',
+    keywords: '手动整理 收件箱 指定目录 待整理 扫描 预览 混合 日区 国产 欧美 韩区 动漫 mixed jav cn western kr anime inbox manual',
+    defaultTab: 'browse',
+    tabs: [
+      {
+        id: 'browse',
+        label: '收件箱整理',
+        keywords: '收件箱 待整理 扫描 预览 browse',
+      },
+      {
+        id: 'manual',
+        label: '指定目录整理',
+        keywords: '指定目录 任意目录 手动整理 强制分类 manual',
+      },
+    ],
   },
   {
     id: 'review',
@@ -284,7 +329,7 @@ export const NAV_GROUPS: readonly NavGroupDef[] = [
   {
     id: 'ingest',
     label: '整理',
-    sectionIds: ['offline', 'inbox', 'review'],
+    sectionIds: ['auto-organize', 'inbox', 'review', 'offline'],
   },
   {
     id: 'assets',
@@ -316,6 +361,8 @@ export interface ResolvedNavRoute {
   tab?: NavSubTab;
 }
 
+const AUTO_ORGANIZE_TABS = new Set<AutoOrganizeTabId>(['run', 'routes', 'schedule', 'runs']);
+const INBOX_TABS = new Set<InboxTabId>(['browse', 'manual']);
 const GOV_TABS = new Set<GovernanceTabId>(['duplicates', 'rewash', 'deadlinks', 'emby']);
 const SANDBOX_TABS = new Set<LabTabId>(['search', 'sandbox', 'replay']);
 const NAMING_TABS = new Set<NamingTabId>(['words', 'blacklist']);
@@ -338,6 +385,12 @@ function normalizeSectionTab(
 ): NavSubTab | undefined {
   const tab = (rawTab || '').trim().toLowerCase();
   switch (page) {
+    case 'auto-organize':
+      return AUTO_ORGANIZE_TABS.has(tab as AutoOrganizeTabId)
+        ? (tab as AutoOrganizeTabId)
+        : 'run';
+    case 'inbox':
+      return INBOX_TABS.has(tab as InboxTabId) ? (tab as InboxTabId) : 'browse';
     case 'governance':
       return GOV_TABS.has(tab as GovernanceTabId)
         ? (tab as GovernanceTabId)
@@ -371,7 +424,7 @@ function normalizeSectionTab(
   }
 }
 
-/** 将任意规范/旧版 NavPage (+ 可选 tab) 解析为 5 组 13 板块 + 子页签 */
+/** 将任意规范/旧版 NavPage (+ 可选 tab) 解析为 5 组 14 板块 + 子页签 */
 export function resolveNavRoute(
   page: NavPage | string,
   subTab?: string,
@@ -379,12 +432,13 @@ export function resolveNavRoute(
   const clean = (page || '').trim().toLowerCase();
   const tab = (subTab || '').trim().toLowerCase();
 
-  // 收件箱历史子页签分流到新的一级板块
+  // 收件箱/手动整理历史子页签分流
   if (clean === 'inbox') {
     if (tab === 'queue') return { page: 'review' };
     if (tab === 'blacklist') return { page: 'naming', tab: 'blacklist' };
     if (tab === 'learn') return { page: 'learning', tab: 'learn' };
-    return { page: 'inbox' };
+    if (tab === 'manual') return { page: 'inbox', tab: 'manual' };
+    return { page: 'inbox', tab: 'browse' };
   }
 
   // 沙盒页历史子页签分流
@@ -409,6 +463,11 @@ export function resolveNavRoute(
   }
 
   switch (clean) {
+    case 'auto':
+      return { page: 'auto-organize', tab: normalizeSectionTab('auto-organize', tab) };
+    case 'manual':
+    case 'manual-organize':
+      return { page: 'inbox', tab: tab === 'manual' ? 'manual' : 'browse' };
     case 'downloads':
     case 'download':
     case 'offline-tasks':
@@ -416,7 +475,7 @@ export function resolveNavRoute(
     case 'history':
       return { page: 'library' };
     case 'inbox-browse':
-      return { page: 'inbox' };
+      return { page: 'inbox', tab: 'browse' };
     case 'inbox-queue':
     case 'workbench':
       return { page: 'review' };
@@ -677,7 +736,7 @@ export function Navigation({
 
   if (variant === 'dock') {
     const inMainDock =
-      active === 'overview' || active === 'review' || active === 'library';
+      active === 'overview' || active === 'auto-organize' || active === 'inbox';
 
     const dockItems: ReadonlyArray<{
       key: CanonicalNavPage;
@@ -694,22 +753,21 @@ export function Navigation({
         isActive: active === 'overview' && !moreOpen,
       },
       {
-        key: 'review',
-        label: '待确认',
-        icon: ListChecks,
-        isActive: active === 'review' && !moreOpen,
-        badge: pendingCount,
-        warn: pendingCount > 0,
+        key: 'auto-organize',
+        label: '自动整理',
+        icon: Zap,
+        isActive: active === 'auto-organize' && !moreOpen,
       },
       {
-        key: 'library',
-        label: '媒体库',
-        icon: Clapperboard,
-        isActive: active === 'library' && !moreOpen,
+        key: 'inbox',
+        label: '手动整理',
+        icon: Inbox,
+        isActive: active === 'inbox' && !moreOpen,
       },
     ];
 
-    const moreBadgeCount = offlineActiveCount + govAlertCount + learnCount;
+    const moreBadgeCount =
+      pendingCount + offlineActiveCount + govAlertCount + learnCount;
 
     return (
       <>
