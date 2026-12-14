@@ -19,10 +19,16 @@ const (
 	kvAutoBackupLastDate = "auto_backup_last_date"
 	kvDeadLinkLastScan   = "deadlink_last_scan_at"
 	kvRiskBackoffStreak  = "risk_backoff_streak"
+
+	bgErrorCooldown          = 30 * time.Minute
+	maxTelegramReviewPrompts = 10
 )
 
 // ErrMaintenanceBusy is returned when restore/import or exclusive maintenance cannot run while a task is active.
 var ErrMaintenanceBusy = errors.New("当前有任务正在运行，请停止或等待完成后再执行此操作")
+
+// ErrReviewAlreadyApproved is returned when attempting to dismiss or restore an already approved review item.
+var ErrReviewAlreadyApproved = errors.New("该项目已批准入库，无法修改审核状态")
 
 // EmbyStatusResult matches GET /api/emby/status response payload.
 type EmbyStatusResult struct {
@@ -211,7 +217,14 @@ func (e *Engine) syncIntegrations(cfg config.AppConfig) {
 	opts := notifyOptionsFromConfig(cfg)
 	poller := notify.NewTelegramPoller(opts, cfg.Notify.TelegramAllowedChatIDs, notify.PollerCallbacks{
 		OnApprove: func(ctx context.Context, reviewID int64) (string, error) {
-			hist, err := e.ApproveReviewItem(ctx, reviewID, false)
+			curCfg := cfg
+			if e.db != nil {
+				if loaded, lErr := e.db.LoadConfig(ctx); lErr == nil {
+					curCfg = loaded
+				}
+			}
+			dryRun := curCfg.Engine.DryRun
+			hist, err := e.ApproveReviewItem(ctx, reviewID, dryRun)
 			if err != nil {
 				return "", err
 			}
@@ -222,16 +235,25 @@ func (e *Engine) syncIntegrations(cfg config.AppConfig) {
 			if title == "" {
 				title = hist.OriginalName
 			}
+			statusAfter := "approved"
+			if dryRun {
+				statusAfter = "pending"
+			}
+			e.hub.Publish("review", map[string]any{"id": reviewID, "status": statusAfter, "dry_run": dryRun})
+			e.hub.PublishStatus(e.Status())
+			if dryRun {
+				return fmt.Sprintf("待确认项 #%d 预演通过（Dry-Run 未改动云盘）：%s", reviewID, title), nil
+			}
 			return fmt.Sprintf("待确认项 #%d 已入库完成：%s", reviewID, title), nil
 		},
 		OnDismiss: func(ctx context.Context, reviewID int64) error {
-			if e.db == nil {
-				return errors.New("database is nil")
-			}
-			if _, err := e.db.GetReviewItem(ctx, reviewID); err != nil {
+			if err := e.DismissReviewItem(ctx, reviewID); err != nil {
 				return err
 			}
-			return e.db.UpdateReviewItemStatus(ctx, reviewID, "dismissed")
+			e.logf("INFO", "tg_poller", 0, "已通过 Telegram 忽略待确认项 #%d", reviewID)
+			e.hub.Publish("review", map[string]any{"id": reviewID, "status": "dismissed"})
+			e.hub.PublishStatus(e.Status())
+			return nil
 		},
 		OnLog: func(level, msg string) {
 			e.logf(level, "tg_poller", 0, "%s", msg)
@@ -307,6 +329,12 @@ func (e *Engine) maybeRunAutoBackup(ctx context.Context) {
 	if now.Hour() < cfg.Backup.Hour {
 		return
 	}
+	e.stateMu.RLock()
+	lastErrAt := e.lastBackupErrAt
+	e.stateMu.RUnlock()
+	if !lastErrAt.IsZero() && now.Sub(lastErrAt) < bgErrorCooldown {
+		return
+	}
 	today := now.Format("2006-01-02")
 	last, found, err := e.db.GetKV(ctx, kvAutoBackupLastDate)
 	if err == nil && found && strings.TrimSpace(last) == today {
@@ -315,7 +343,7 @@ func (e *Engine) maybeRunAutoBackup(ctx context.Context) {
 	if e.IsRunning() {
 		return
 	}
-	_ = e.WithMaintenanceLock(func() error {
+	lockErr := e.WithMaintenanceLock(func() error {
 		info, err := e.db.CreateBackup(ctx, "auto")
 		if err != nil {
 			e.logf("WARN", "backup", 0, "自动备份失败: %v", err)
@@ -330,6 +358,15 @@ func (e *Engine) maybeRunAutoBackup(ctx context.Context) {
 		e.logf("INFO", "backup", 0, "自动每日备份完成: %s (%d bytes)", info.Name, info.Size)
 		return nil
 	})
+	if lockErr != nil && !errors.Is(lockErr, ErrMaintenanceBusy) {
+		e.stateMu.Lock()
+		e.lastBackupErrAt = now
+		e.stateMu.Unlock()
+	} else if lockErr == nil {
+		e.stateMu.Lock()
+		e.lastBackupErrAt = time.Time{}
+		e.stateMu.Unlock()
+	}
 }
 
 func (e *Engine) deadlinkLoop(ctx context.Context) {
@@ -357,11 +394,17 @@ func (e *Engine) maybeRunScheduledDeadlinkScan(ctx context.Context) {
 	if e.IsRunning() {
 		return
 	}
+	now := e.nowFn()
+	e.stateMu.RLock()
+	lastErrAt := e.lastDeadlinkErrAt
+	e.stateMu.RUnlock()
+	if !lastErrAt.IsZero() && now.Sub(lastErrAt) < bgErrorCooldown {
+		return
+	}
 	intervalDays := cfg.DeadLink.IntervalDays
 	if intervalDays <= 0 {
 		intervalDays = 7
 	}
-	now := e.nowFn()
 	if rawLast, found, err := e.db.GetKV(ctx, kvDeadLinkLastScan); err == nil && found && strings.TrimSpace(rawLast) != "" {
 		if sec, parseErr := strconv.ParseInt(strings.TrimSpace(rawLast), 10, 64); parseErr == nil && sec > 0 {
 			if now.Sub(time.Unix(sec, 0)) < time.Duration(intervalDays)*24*time.Hour {
@@ -372,11 +415,83 @@ func (e *Engine) maybeRunScheduledDeadlinkScan(ctx context.Context) {
 
 	res, scanErr := e.ScanDeadLinks(ctx, cfg.DeadLink.BatchLimit)
 	if scanErr != nil {
-		e.logf("WARN", "deadlink", 0, "定时死链巡检未完成: %v", scanErr)
+		if !errors.Is(scanErr, ErrMaintenanceBusy) {
+			e.stateMu.Lock()
+			e.lastDeadlinkErrAt = now
+			e.stateMu.Unlock()
+			e.logf("WARN", "deadlink", 0, "定时死链巡检未完成: %v", scanErr)
+		}
 		return
 	}
+	if res != nil && res.StoppedEarly {
+		e.stateMu.Lock()
+		e.lastDeadlinkErrAt = now
+		e.stateMu.Unlock()
+		e.logf("WARN", "deadlink", 0, "定时死链巡检触发风控提前停止 (已检查 %d 条，缺失 %d 条)，将在冷却后继续", res.Checked, res.Missing)
+		return
+	}
+	e.stateMu.Lock()
+	e.lastDeadlinkErrAt = time.Time{}
+	e.stateMu.Unlock()
 	_ = e.db.SetKV(ctx, kvDeadLinkLastScan, strconv.FormatInt(e.nowFn().Unix(), 10))
 	e.logf("INFO", "deadlink", 0, "定时死链巡检完成: 检查 %d 条，发现缺失 %d 条", res.Checked, res.Missing)
+}
+
+func telegramReviewPromptConfigured(cfg config.AppConfig) bool {
+	if !cfg.Notify.TelegramEnabled {
+		return false
+	}
+	if !cfg.Notify.Enabled && !cfg.Notify.TelegramPollingEnabled {
+		return false
+	}
+	return strings.TrimSpace(cfg.Notify.TelegramBotToken) != "" && strings.TrimSpace(cfg.Notify.TelegramChatID) != ""
+}
+
+func formatTelegramReviewPromptText(item *db.ReviewItem) string {
+	var lines []string
+	lines = append(lines, fmt.Sprintf("KuraKeep 待确认项 #%d", item.ID))
+	lines = append(lines, fmt.Sprintf("名称: %s", item.SourceName))
+	if effType := effectiveReviewMediaType(item); effType != "" {
+		lines = append(lines, fmt.Sprintf("分类: %s", effType))
+	}
+	if num := firstNonEmpty(item.ManualNumber, item.DetectedNumber); num != "" {
+		lines = append(lines, fmt.Sprintf("番号: %s%s", num, item.JavSuffix))
+	}
+	if strings.TrimSpace(item.PreviewTargetDir) != "" {
+		lines = append(lines, fmt.Sprintf("目标目录: %s", item.PreviewTargetDir))
+	}
+	if strings.TrimSpace(item.Reason) != "" {
+		lines = append(lines, fmt.Sprintf("原因: %s", item.Reason))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (e *Engine) maybeSendTelegramReviewPromptAsync(cfg config.AppConfig, item *db.ReviewItem, runID int64) {
+	if e == nil || item == nil || item.ID <= 0 {
+		return
+	}
+	if !strings.EqualFold(strings.TrimSpace(item.Status), "pending") {
+		return
+	}
+	if !telegramReviewPromptConfigured(cfg) {
+		return
+	}
+	notifier := e.currentNotifier(cfg)
+	if notifier == nil {
+		return
+	}
+	reviewID := item.ID
+	summaryText := formatTelegramReviewPromptText(item)
+
+	e.bgWG.Add(1)
+	go func() {
+		defer e.bgWG.Done()
+		ctx, cancel := context.WithTimeout(e.effectiveCtx(), 15*time.Second)
+		defer cancel()
+		if err := notifier.SendTelegramReviewPrompt(ctx, reviewID, summaryText); err != nil {
+			e.logf("WARN", "notify", runID, "发送 Telegram 待确认交互通知失败 (#%d): %v", reviewID, err)
+		}
+	}()
 }
 
 // TestNotify dispatches a test message through all enabled notification channels.

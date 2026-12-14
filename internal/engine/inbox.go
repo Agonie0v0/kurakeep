@@ -361,51 +361,57 @@ func (e *Engine) PrepareInboxItems(ctx context.Context, targets []InboxTargetIte
 		return res, nil
 	}
 
-	cfg, err := e.db.LoadConfig(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !cfg.Configured() {
-		return nil, ErrNotConfigured
-	}
-
-	client, err := e.storageFactory(cfg)
-	if err != nil {
-		return nil, err
-	}
-	defer closeIfCloser(client)
-
-	mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
-	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
-	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
-	reserved := e.resolveReservedDirs(ctx, client, cfg)
-
-	for _, target := range targets {
-		displayName := targetDisplayName(target)
-		if ctx.Err() != nil {
-			res.Failed++
-			res.Errors = append(res.Errors, fmt.Sprintf("%s: 任务已取消", displayName))
-			haltRemainingTargets(len(targets), res.Prepared, &res.Failed, &res.Errors)
-			break
+	lockErr := e.WithMaintenanceLock(func() error {
+		cfg, err := e.db.LoadConfig(ctx)
+		if err != nil {
+			return err
+		}
+		if !cfg.Configured() {
+			return ErrNotConfigured
 		}
 
-		rev, _, err := e.prepareTargetReview(ctx, client, cfg, mtClient, advisor, reserved, isCD2, target, liveScrape)
+		client, err := e.storageFactory(cfg)
 		if err != nil {
-			res.Failed++
-			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, err))
-			var stopErr *storage.StopRunError
-			if errors.As(err, &stopErr) {
+			return err
+		}
+		defer closeIfCloser(client)
+
+		mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
+		advisor := ai.NewAdvisorFromConfig(cfg.Ai)
+		isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
+		reserved := e.resolveReservedDirs(ctx, client, cfg)
+
+		for _, target := range targets {
+			displayName := targetDisplayName(target)
+			if ctx.Err() != nil {
+				res.Failed++
+				res.Errors = append(res.Errors, fmt.Sprintf("%s: 任务已取消", displayName))
 				haltRemainingTargets(len(targets), res.Prepared, &res.Failed, &res.Errors)
 				break
 			}
-			continue
+
+			rev, _, err := e.prepareTargetReview(ctx, client, cfg, mtClient, advisor, reserved, isCD2, target, liveScrape)
+			if err != nil {
+				res.Failed++
+				res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, err))
+				var stopErr *storage.StopRunError
+				if errors.As(err, &stopErr) {
+					haltRemainingTargets(len(targets), res.Prepared, &res.Failed, &res.Errors)
+					break
+				}
+				continue
+			}
+
+			res.Prepared++
+			res.Items = append(res.Items, *rev)
 		}
 
-		res.Prepared++
-		res.Items = append(res.Items, *rev)
+		res.OK = res.Failed == 0
+		return nil
+	})
+	if lockErr != nil {
+		return nil, lockErr
 	}
-
-	res.OK = res.Failed == 0
 	return res, nil
 }
 
@@ -442,19 +448,47 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 	}
 	defer closeIfCloser(client)
 
-	pacer := e.newPacer(cfg.Engine, dryRun, nil)
+	runCtx, rec, finish, err := e.beginInteractiveSession(ctx, cfg, dryRun, "inbox_organize", len(targets))
+	if err != nil {
+		return nil, err
+	}
+	pacer := e.newPacerWithBackoff(runCtx, cfg, dryRun, func(ops, maxOps int, what string, sleeping bool) {
+		e.updateOps(ops, maxOps)
+	})
+	var runID int64
+	if rec != nil {
+		runID = rec.ID
+	}
+
 	mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
 	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
 	backend := effectiveBackendName(cfg, client)
 	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
-	reserved := e.resolveReservedDirs(ctx, client, cfg)
+	reserved := e.resolveReservedDirs(runCtx, client, cfg)
+	tgPromptsSent := 0
+	hitRisk := false
 
-	for _, target := range targets {
+	upsertPendingIfLive := func(rev *db.ReviewItem, wasPending bool) error {
+		if dryRun || rev == nil {
+			return nil
+		}
+		if err := e.db.UpsertReviewItem(runCtx, rev); err != nil {
+			return err
+		}
+		if !wasPending && tgPromptsSent < maxTelegramReviewPrompts {
+			tgPromptsSent++
+			e.maybeSendTelegramReviewPromptAsync(cfg, rev, runID)
+		}
+		return nil
+	}
+
+	for idx, target := range targets {
+		e.updateRunProgress("organizing", idx, len(targets))
 		displayName := targetDisplayName(target)
-		if ctx.Err() != nil {
+		if runCtx.Err() != nil {
 			res.Failed++
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: 任务已取消", displayName))
-			haltRemainingTargets(len(targets), res.Approved, &res.Failed, &res.Errors)
+			haltRemainingTargetsWithCancel(len(targets), res.Approved, &res.Failed, &res.Errors, true)
 			break
 		}
 
@@ -470,16 +504,21 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 			continue
 		}
 
-		routeHint := resolveTargetEffectiveRoute(ctx, client, cfg, sourceID, target.InboxRef, target.RouteHint)
+		routeHint := resolveTargetEffectiveRoute(runCtx, client, cfg, sourceID, target.InboxRef, target.RouteHint)
 		sourceKey := fmt.Sprintf("%s:%s:%s", backend, routeHint, sourceID)
 
-		var revID int64
-		existing, dbErr := e.db.GetReviewItemBySourceKey(ctx, sourceKey)
+		existing, dbErr := e.db.GetReviewItemBySourceKey(runCtx, sourceKey)
 		if dbErr != nil && !errors.Is(dbErr, sql.ErrNoRows) {
 			res.Failed++
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, dbErr))
 			continue
 		}
+		wasPending := existing != nil && strings.EqualFold(strings.TrimSpace(existing.Status), "pending")
+
+		var (
+			hist    *db.HistoryItem
+			execErr error
+		)
 
 		if isPreparedPendingReview(existing) {
 			effType := effectiveReviewMediaType(existing)
@@ -494,39 +533,121 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: 刮削失败，已转入待确认队列", displayName))
 				continue
 			}
-			revID = existing.ID
+			hist, execErr = e.approveOneWithDeps(runCtx, existing.ID, dryRun, cfg, client, pacer, runID, reserved)
 		} else {
-			rev, plan, err := e.prepareTargetReview(ctx, client, cfg, mtClient, advisor, reserved, isCD2, target, liveScrape)
+			rev, plan, entry, err := e.planTargetReview(runCtx, client, cfg, mtClient, advisor, reserved, isCD2, target, liveScrape, !dryRun)
 			if err != nil {
 				res.Failed++
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, err))
 				var stopErr *storage.StopRunError
 				if errors.As(err, &stopErr) {
-					haltRemainingTargets(len(targets), res.Approved, &res.Failed, &res.Errors)
+					if !isCancelError(runCtx, err) {
+						hitRisk = true
+					}
+					haltRemainingTargetsWithCancel(len(targets), res.Approved, &res.Failed, &res.Errors, isCancelError(runCtx, err))
 					break
 				}
 				continue
 			}
 			if plan.NeedsReview || strings.TrimSpace(plan.MediaType) == "" {
+				if upErr := upsertPendingIfLive(rev, wasPending); upErr != nil {
+					res.Failed++
+					res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, upErr))
+					continue
+				}
+				if rec != nil {
+					rec.ReviewCount++
+				}
 				res.Failed++
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: 未能自动识别分类，已转入待确认队列", displayName))
 				continue
 			}
+
+			// Enforce blocked-source policy on unreviewed clean-pipeline items.
+			if strings.EqualFold(cfg.CategoryPipeline(plan.MediaType), config.PipelineClean) {
+				if rule := cleaner.MatchBlockedSource([]string{entry.Name, target.InboxRef}, cfg.Words.BlockedSources); rule != "" {
+					blockReason := "命中屏蔽来源: " + rule
+					if cfg.Engine.BlockedSourcePolicy == config.BlockedPolicySkip {
+						if rec != nil {
+							rec.SkippedCount++
+						}
+						res.Failed++
+						res.Errors = append(res.Errors, fmt.Sprintf("%s: %s（按策略跳过）", displayName, blockReason))
+						continue
+					}
+					rev.Reason = blockReason
+					if upErr := upsertPendingIfLive(rev, wasPending); upErr != nil {
+						res.Failed++
+						res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, upErr))
+						continue
+					}
+					if rec != nil {
+						rec.ReviewCount++
+					}
+					res.Failed++
+					res.Errors = append(res.Errors, fmt.Sprintf("%s: %s，已转入待确认队列", displayName, blockReason))
+					continue
+				}
+			}
+
 			if shouldReviewOnScrapeFail(cfg, plan.MediaType, plan.Movie) {
+				if upErr := upsertPendingIfLive(rev, wasPending); upErr != nil {
+					res.Failed++
+					res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, upErr))
+					continue
+				}
+				if rec != nil {
+					rec.ReviewCount++
+				}
 				res.Failed++
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: 刮削失败，已转入待确认队列", displayName))
 				continue
 			}
-			revID = rev.ID
+
+			// Enforce duplicate-intercept policy on unreviewed items.
+			if cfg.Engine.DuplicateIntercept {
+				if fp := computePlanFingerprint(entry.Name, plan); fp != "" {
+					if dupHits, dupErr := e.db.FindIngestedByFingerprint(runCtx, fp); dupErr == nil && len(dupHits) > 0 {
+						dupTitle := firstNonEmpty(dupHits[0].JavTitle, dupHits[0].JavNumber, dupHits[0].OriginalName)
+						dupReason := "命中库内疑似重复: " + dupTitle
+						rev.Reason = dupReason
+						if upErr := upsertPendingIfLive(rev, wasPending); upErr != nil {
+							res.Failed++
+							res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, upErr))
+							continue
+						}
+						if rec != nil {
+							rec.ReviewCount++
+						}
+						res.Failed++
+						res.Errors = append(res.Errors, fmt.Sprintf("%s: %s，已转入待确认队列", displayName, dupReason))
+						continue
+					}
+				}
+			}
+
+			if dryRun {
+				// Simulate directly without creating ghost pending rows in review_queue.
+				hist, execErr = e.simulatePlannedTargetIngest(runCtx, cfg, client, pacer, entry, rev.SourceDir, plan, reserved)
+			} else {
+				if upErr := e.db.UpsertReviewItem(runCtx, rev); upErr != nil {
+					res.Failed++
+					res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, upErr))
+					continue
+				}
+				hist, execErr = e.approveOneWithDeps(runCtx, rev.ID, false, cfg, client, pacer, runID, reserved)
+			}
 		}
 
-		hist, err := e.approveOneWithDeps(ctx, revID, dryRun, cfg, client, pacer)
-		if err != nil {
+		if execErr != nil {
 			res.Failed++
-			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, err))
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, execErr))
 			var stopErr *storage.StopRunError
-			if errors.As(err, &stopErr) {
-				haltRemainingTargets(len(targets), res.Approved, &res.Failed, &res.Errors)
+			if errors.As(execErr, &stopErr) {
+				if !isCancelError(runCtx, execErr) {
+					hitRisk = true
+				}
+				haltRemainingTargetsWithCancel(len(targets), res.Approved, &res.Failed, &res.Errors, isCancelError(runCtx, execErr))
 				break
 			}
 			continue
@@ -534,10 +655,59 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 
 		res.Approved++
 		res.Records = append(res.Records, *hist)
+		if rec != nil && hist != nil {
+			recordIngestedRunStats(rec, hist.MediaType, len(hist.DeletedFiles))
+		}
+		e.updateRunProgress("organizing", idx+1, len(targets))
+	}
+
+	if !dryRun {
+		if hitRisk {
+			e.recordRiskBackoffOutcome(context.Background(), cfg, true)
+		} else if res.Failed == 0 {
+			e.recordRiskBackoffOutcome(context.Background(), cfg, false)
+		}
 	}
 
 	res.OK = res.Failed == 0
+	status := "completed"
+	errMsg := ""
+	if runCtx.Err() != nil {
+		status = "cancelled"
+		errMsg = "用户手动中止"
+	} else if res.Failed > 0 && res.Approved == 0 {
+		status = "failed"
+		if len(res.Errors) > 0 {
+			errMsg = res.Errors[0]
+		}
+	}
+	finish(pacer, status, errMsg)
 	return res, nil
+}
+
+func (e *Engine) simulatePlannedTargetIngest(
+	ctx context.Context,
+	cfg config.AppConfig,
+	client storage.Client,
+	pacer *storage.Pacer,
+	entry storage.Entry,
+	sourceDir string,
+	plan *resourcePlan,
+	reserved map[string]struct{},
+) (*db.HistoryItem, error) {
+	catCfg, catExists := cfg.CategoryByID(plan.MediaType)
+	if !catExists {
+		catCfg = synthesizeFallbackCategory(plan.MediaType, cfg)
+	}
+	libRef := categoryLibraryDirFallback(cfg, catCfg)
+	if strings.TrimSpace(libRef) == "" {
+		return nil, fmt.Errorf("目标库 (%s) 未配置", plan.MediaType)
+	}
+	libDirID, err := client.ResolveDir(ctx, libRef)
+	if err != nil {
+		return nil, err
+	}
+	return e.executeIngestWithCover(ctx, cfg, client, pacer, entry, libDirID, joinDisplayPath(sourceDir, entry.Name), entry.Name, plan, 0, true, "工作台预演确认", reserved)
 }
 
 // DismissInboxItems marks selected inbox entries as dismissed in review_queue without touching cloud files.
@@ -569,6 +739,9 @@ func (e *Engine) DismissInboxItems(ctx context.Context, targets []InboxTargetIte
 
 		existing, err := e.db.GetReviewItemBySourceKey(ctx, sourceKey)
 		if err == nil && existing != nil {
+			if strings.EqualFold(strings.TrimSpace(existing.Status), "approved") {
+				return dismissed, ErrReviewAlreadyApproved
+			}
 			if err := e.db.UpdateReviewItemStatus(ctx, existing.ID, "dismissed"); err != nil {
 				return dismissed, err
 			}
@@ -602,6 +775,16 @@ func (e *Engine) RestoreReviewItem(ctx context.Context, id int64) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if e.db == nil {
+		return errors.New("database is nil")
+	}
+	item, err := e.db.GetReviewItem(ctx, id)
+	if err != nil {
+		return err
+	}
+	if strings.EqualFold(strings.TrimSpace(item.Status), "approved") {
+		return ErrReviewAlreadyApproved
+	}
 	return e.db.UpdateReviewItemStatus(ctx, id, "pending")
 }
 
@@ -616,13 +799,35 @@ func (e *Engine) prepareTargetReview(
 	target InboxTargetItem,
 	liveScrape bool,
 ) (*db.ReviewItem, *resourcePlan, error) {
+	rev, plan, _, err := e.planTargetReview(ctx, client, cfg, mtClient, advisor, reserved, isCD2, target, liveScrape, false)
+	if err != nil {
+		return nil, plan, err
+	}
+	if err := e.db.UpsertReviewItem(ctx, rev); err != nil {
+		return nil, plan, err
+	}
+	return rev, plan, nil
+}
+
+func (e *Engine) planTargetReview(
+	ctx context.Context,
+	client storage.Client,
+	cfg config.AppConfig,
+	mtClient *metatube.Client,
+	advisor *ai.Advisor,
+	reserved map[string]struct{},
+	isCD2 bool,
+	target InboxTargetItem,
+	liveScrape bool,
+	trackAliasHits bool,
+) (*db.ReviewItem, *resourcePlan, storage.Entry, error) {
 	backend := effectiveBackendName(cfg, client)
 	sourceID := normalizeSourceID(backend, target.SourceID)
 	if sourceID == "" {
-		return nil, nil, errors.New("缺少 source_id")
+		return nil, nil, storage.Entry{}, errors.New("缺少 source_id")
 	}
 	if isReservedDirEntry(sourceID, target.IsDir, reserved, isCD2) {
-		return nil, nil, errors.New("不能直接操作保留目录")
+		return nil, nil, storage.Entry{}, errors.New("不能直接操作保留目录")
 	}
 
 	routeHint := resolveTargetEffectiveRoute(ctx, client, cfg, sourceID, target.InboxRef, target.RouteHint)
@@ -646,24 +851,28 @@ func (e *Engine) prepareTargetReview(
 		Size:  target.Size,
 		Mtime: target.Mtime,
 	}
-	if !entry.IsDir && entry.Size <= 0 && client != nil {
-		parentDir := strings.TrimSpace(target.InboxRef)
+	var sourceParentID string
+	if !entry.IsDir && client != nil {
+		parentDir := strings.TrimSpace(sourceDir)
 		if isCD2 && sourceID != "/" {
 			parentDir = path.Dir(sourceID)
 		}
 		if parentDir != "" {
 			if dirID, rErr := client.ResolveDir(ctx, parentDir); rErr == nil && strings.TrimSpace(dirID) != "" {
-				if children, lErr := client.ListDir(ctx, dirID); lErr == nil {
-					for _, child := range children {
-						if !child.IsDir && normalizeSourceID(backend, child.ID) == sourceID {
-							entry.Size = child.Size
-							if entry.Mtime == 0 {
-								entry.Mtime = child.Mtime
+				sourceParentID = dirID
+				if entry.Size <= 0 {
+					if children, lErr := client.ListDir(ctx, dirID); lErr == nil {
+						for _, child := range children {
+							if !child.IsDir && normalizeSourceID(backend, child.ID) == sourceID {
+								entry.Size = child.Size
+								if entry.Mtime == 0 {
+									entry.Mtime = child.Mtime
+								}
+								if entry.Name == "" {
+									entry.Name = child.Name
+								}
+								break
 							}
-							if entry.Name == "" {
-								entry.Name = child.Name
-							}
-							break
 						}
 					}
 				}
@@ -673,20 +882,27 @@ func (e *Engine) prepareTargetReview(
 
 	files, err := storage.CollectResourceExcluding(ctx, client, entry, storage.DefaultMaxCollectDepth, reserved)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, entry, err
 	}
 
 	aliases := e.loadTitleAliases(ctx)
 	plan, err := buildResourcePlan(ctx, entry, files, routeHint, cfg, mtClient, advisor, planOptions{
-		LiveScrape: liveScrape,
-		AllowAI:    true,
-		Aliases:    aliases,
+		LiveScrape:     liveScrape,
+		AllowAI:        true,
+		Aliases:        aliases,
+		TrackAliasHits: trackAliasHits,
+		IncrementHit: func(pattern string) {
+			if trackAliasHits && e.db != nil {
+				_ = e.db.IncrementAliasHits(context.Background(), pattern)
+			}
+		},
+		SourceParentID: sourceParentID,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, entry, err
 	}
 	if plan.NoVideo {
-		return nil, plan, errors.New("未找到大于最小体积的视频文件")
+		return nil, plan, entry, errors.New("未找到大于最小体积的视频文件")
 	}
 
 	if !plan.NeedsReview && strings.TrimSpace(plan.MediaType) != "" {
@@ -697,11 +913,11 @@ func (e *Engine) prepareTargetReview(
 		if strings.TrimSpace(categoryLibraryDirFallback(cfg, cat)) == "" {
 			switch plan.MediaType {
 			case mediaTypeJAV:
-				return nil, plan, errors.New("未配置日区目标库 (jav_library)")
+				return nil, plan, entry, errors.New("未配置日区目标库 (jav_library)")
 			case mediaTypeCN:
-				return nil, plan, errors.New("未配置国产目标库 (cn_library)")
+				return nil, plan, entry, errors.New("未配置国产目标库 (cn_library)")
 			default:
-				return nil, plan, fmt.Errorf("未配置分类 %q 的目标库目录", cat.Name)
+				return nil, plan, entry, fmt.Errorf("未配置分类 %q 的目标库目录", cat.Name)
 			}
 		}
 	}
@@ -715,10 +931,7 @@ func (e *Engine) prepareTargetReview(
 	}
 	rev := buildReviewItemFromPlan(backend, sourceDir, entry, routeHint, files, plan, reason)
 	rev.Status = "pending"
-	if err := e.db.UpsertReviewItem(ctx, rev); err != nil {
-		return nil, plan, err
-	}
-	return rev, plan, nil
+	return rev, plan, entry, nil
 }
 
 func configuredInboxRoutes(cfg config.AppConfig, routeFilter string) []inboxRouteSpec {
@@ -1007,9 +1220,17 @@ func shouldReviewOnScrapeFail(cfg config.AppConfig, mediaType string, movie *met
 }
 
 func haltRemainingTargets(total, succeeded int, failed *int, errs *[]string) {
+	haltRemainingTargetsWithCancel(total, succeeded, failed, errs, false)
+}
+
+func haltRemainingTargetsWithCancel(total, succeeded int, failed *int, errs *[]string, cancelled bool) {
 	remaining := total - succeeded - *failed
 	if remaining > 0 {
 		*failed += remaining
-		*errs = append(*errs, fmt.Sprintf("触发风控停机，剩余 %d 项中止", remaining))
+		if cancelled {
+			*errs = append(*errs, fmt.Sprintf("任务已取消，剩余 %d 项中止", remaining))
+		} else {
+			*errs = append(*errs, fmt.Sprintf("触发风控停机，剩余 %d 项中止", remaining))
+		}
 	}
 }

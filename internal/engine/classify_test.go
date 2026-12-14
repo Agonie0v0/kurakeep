@@ -152,6 +152,18 @@ func TestClassifyEntryPriorityAndBuiltins(t *testing.T) {
 		}
 	})
 
+	t.Run("fullwidth middle dot and dash do not block cn builtin", func(t *testing.T) {
+		for _, name := range []string{
+			"麻豆传媒・沈娜娜・新作特辑 1080p.mp4",
+			"国产厂牌ー夏季合集.mp4",
+		} {
+			res := ClassifyEntry(ctx, name, nil, "mixed", "", cfg, nil, false)
+			if res.CategoryID != "cn" || res.Confidence != "builtin" {
+				t.Fatalf("%q: got %+v, want cn/builtin", name, res)
+			}
+		}
+	})
+
 	t.Run("ambiguous numeric or single-token filename is not forced into cn", func(t *testing.T) {
 		for _, name := range []string{"123456.mp4", "video_1080p.mp4", "99887766"} {
 			res := ClassifyEntry(ctx, name, []storage.Entry{{Name: "123456.mp4"}}, "mixed", "", cfg, nil, false)

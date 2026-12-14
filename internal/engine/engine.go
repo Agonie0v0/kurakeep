@@ -145,6 +145,16 @@ type Engine struct {
 	schedCancel context.CancelFunc
 	schedWake   chan struct{}
 	schedWG     sync.WaitGroup
+	runWG       sync.WaitGroup
+
+	offlineWake         chan struct{}
+	offlinePollInterval time.Duration
+	offlineMu           sync.Mutex
+	offlineActiveSeen   map[string]struct{}
+
+	lastBackupErrAt   time.Time
+	lastDeadlinkErrAt time.Time
+	lastOfflineErrAt  time.Time
 
 	integMu      sync.Mutex
 	notifier     *notify.Notifier
@@ -167,14 +177,16 @@ func New(database *db.DB, hub *Hub, opts ...Option) *Engine {
 		coverDir = filepath.Join(os.TempDir(), "kurakeep-covers")
 	}
 	e := &Engine{
-		db:             database,
-		hub:            hub,
-		coverSvc:       cover.NewService(coverDir),
-		storageFactory: storage.NewClientFromConfig,
-		nowFn:          time.Now,
-		phase:          "idle",
-		baseCtx:        context.Background(),
-		schedWake:      make(chan struct{}, 1),
+		db:                database,
+		hub:               hub,
+		coverSvc:          cover.NewService(coverDir),
+		storageFactory:    storage.NewClientFromConfig,
+		nowFn:             time.Now,
+		phase:             "idle",
+		baseCtx:           context.Background(),
+		schedWake:         make(chan struct{}, 1),
+		offlineWake:       make(chan struct{}, 1),
+		offlineActiveSeen: make(map[string]struct{}),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -214,7 +226,7 @@ func (e *Engine) Start(ctx context.Context) {
 	e.schedCancel = cancel
 	e.stateMu.Unlock()
 
-	e.schedWG.Add(4)
+	e.schedWG.Add(5)
 	go func() {
 		defer e.schedWG.Done()
 		e.hub.RunHeartbeat(bgCtx, defaultPingInterval)
@@ -231,9 +243,19 @@ func (e *Engine) Start(ctx context.Context) {
 		defer e.schedWG.Done()
 		e.deadlinkLoop(bgCtx)
 	}()
+	go func() {
+		defer e.schedWG.Done()
+		e.offlineWatchLoop(bgCtx)
+	}()
 	if e.db != nil {
 		if cfg, err := e.db.LoadConfig(bgCtx); err == nil {
 			e.syncIntegrations(cfg)
+			if cfg.Engine.AutoOrganizeOffline {
+				select {
+				case e.offlineWake <- struct{}{}:
+				default:
+				}
+			}
 		}
 	}
 }
@@ -252,6 +274,7 @@ func (e *Engine) Stop() {
 		cancel()
 	}
 	e.schedWG.Wait()
+	e.runWG.Wait()
 	e.bgWG.Wait()
 }
 
@@ -260,6 +283,10 @@ func (e *Engine) NotifyConfigChanged() {
 	_ = e.ReloadConfigAndNotify(e.effectiveCtx())
 	select {
 	case e.schedWake <- struct{}{}:
+	default:
+	}
+	select {
+	case e.offlineWake <- struct{}{}:
 	default:
 	}
 	e.hub.PublishStatus(e.Status())
@@ -365,7 +392,9 @@ func (e *Engine) StartRun(dryRunOverride *bool, trigger string) (int64, error) {
 	e.setCancelFunc(runCancel)
 	e.hub.PublishStatus(e.Status())
 
+	e.runWG.Add(1)
 	go func() {
+		defer e.runWG.Done()
 		defer e.runMu.Unlock()
 		defer runCancel()
 		_ = e.executeRun(runCtx, rec, cfg, dryRun)
@@ -572,41 +601,67 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 
 	workItems, reserved, err := e.collectInboxWorkItemsWithReserved(ctx, client, cfg, cfg.Engine.MaxItemsPerRun)
 	if err != nil {
-		return e.abortRun(ctx, rec, pacer, advisor, err)
+		return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
 	}
 
 	backend := effectiveBackendName(cfg, client)
+	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
+	offlineSnap := loadOfflineTaskSnapshot(ctx, client, cfg)
+	dismissedMap := e.loadDismissedUpdatedAtMap(ctx)
+	tgPromptsSent := 0
+
 	rec.EntriesTotal = len(workItems)
 	e.updateRunProgress("scanning", 0, len(workItems))
 	e.logf("INFO", "engine", rec.ID, "扫描完成，共发现 %d 个待处理条目", len(workItems))
 
 	for idx, item := range workItems {
 		if ctx.Err() != nil {
-			finalErr = e.abortRun(ctx, rec, pacer, advisor, &storage.StopRunError{Message: "任务已取消", Err: ctx.Err()})
+			finalErr = e.abortRun(ctx, rec, pacer, advisor, dryRun, &storage.StopRunError{Message: "任务已取消", Err: ctx.Err()})
 			return finalErr
 		}
 
 		e.updateRunProgress("scanning", idx, len(workItems))
-		files, err := storage.CollectResourceExcluding(ctx, client, item.entry, storage.DefaultMaxCollectDepth, reserved)
-		if err != nil {
-			return e.abortRun(ctx, rec, pacer, advisor, err)
-		}
-
-		if settled, msg := e.checkSettling(item.entry, files, cfg.Engine.SettleMinutes); !settled {
+		if activeTask, active := offlineSnap.matchingActiveTask(backend, item); active {
 			rec.SkippedCount++
+			msg := fmt.Sprintf("离线下载进行中 (%.0f%%)，跳过未完成条目", activeTask.Percent)
 			_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
 				RunID:        rec.ID,
 				Ts:           e.nowFn().Unix(),
 				DryRun:       dryRun,
 				MediaType:    item.routeHint,
-				Action:       "skipped_settling",
+				Action:       "skipped",
 				OriginalName: item.entry.Name,
 				SourcePath:   joinDisplayPath(item.inboxRef, item.entry.Name),
 				Message:      msg,
 			})
-			e.logf("INFO", "engine", rec.ID, "%s: %s", msg, item.entry.Name)
+			e.logf("INFO", "offline", rec.ID, "%s: %s", msg, item.entry.Name)
 			e.updateRunProgress("scanning", idx+1, len(workItems))
 			continue
+		}
+
+		files, err := storage.CollectResourceExcluding(ctx, client, item.entry, storage.DefaultMaxCollectDepth, reserved)
+		if err != nil {
+			return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
+		}
+
+		bypassSettling := rec.Trigger == "offline_auto" && offlineSnap.matchesDoneTask(backend, item)
+		if !bypassSettling {
+			if settled, msg := e.checkSettling(item.entry, files, cfg.Engine.SettleMinutes); !settled {
+				rec.SkippedCount++
+				_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
+					RunID:        rec.ID,
+					Ts:           e.nowFn().Unix(),
+					DryRun:       dryRun,
+					MediaType:    item.routeHint,
+					Action:       "skipped_settling",
+					OriginalName: item.entry.Name,
+					SourcePath:   joinDisplayPath(item.inboxRef, item.entry.Name),
+					Message:      msg,
+				})
+				e.logf("INFO", "engine", rec.ID, "%s: %s", msg, item.entry.Name)
+				e.updateRunProgress("scanning", idx+1, len(workItems))
+				continue
+			}
 		}
 
 		if item.routeHint == "mixed" || strings.EqualFold(cfg.CategoryPipeline(item.routeHint), config.PipelineScrape) {
@@ -628,32 +683,16 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 			SourceParentID: item.inboxID,
 		})
 		if err != nil {
-			return e.abortRun(ctx, rec, pacer, advisor, err)
+			return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
 		}
 
 		// Hold ambiguous mixed-inbox entries for manual category assignment in workbench.
 		if plan.NeedsReview {
-			normID := normalizeSourceID(backend, item.entry.ID)
-			effectiveRoute := resolveEffectiveRoute(cfg, backend, normID, item.routeHint)
-			sourceKey := fmt.Sprintf("%s:%s:%s", backend, effectiveRoute, normID)
-			if e.isReviewDismissedEntry(ctx, sourceKey, backend, normID) {
-				rec.SkippedCount++
-			} else {
-				rev := buildReviewItemFromPlan(backend, item.inboxRef, item.entry, effectiveRoute, files, plan, plan.Reason)
-				if upErr := e.db.UpsertReviewItem(ctx, rev); upErr != nil {
-					return e.abortRun(ctx, rec, pacer, advisor, upErr)
-				}
-				rec.ReviewCount++
-				_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
-					RunID:        rec.ID,
-					Ts:           e.nowFn().Unix(),
-					DryRun:       dryRun,
-					MediaType:    "",
-					Action:       "review",
-					OriginalName: item.entry.Name,
-					SourcePath:   joinDisplayPath(item.inboxRef, item.entry.Name),
-					Message:      "转入待确认队列: " + plan.Reason,
-				})
+			enqueued, upErr := e.enqueueOrSimulateReview(ctx, rec, cfg, dryRun, backend, item, files, plan, plan.Reason, "", "转入待确认队列: "+plan.Reason, dismissedMap, &tgPromptsSent)
+			if upErr != nil {
+				return e.abortRun(ctx, rec, pacer, advisor, dryRun, upErr)
+			}
+			if enqueued {
 				e.logf("WARN", "mixed", rec.ID, "%s，转入待确认队列: %s", plan.Reason, item.entry.Name)
 			}
 			e.updateRunProgress("scanning", idx+1, len(workItems))
@@ -665,7 +704,7 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 		if strings.TrimSpace(plan.MediaType) != "" {
 			targetLibID, err = resolveCategoryLibID(plan.MediaType)
 			if err != nil {
-				return e.abortRun(ctx, rec, pacer, advisor, err)
+				return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
 			}
 			if targetLibID == "" {
 				rec.SkippedCount++
@@ -688,13 +727,45 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 			}
 		}
 
-		// No qualifying video >= MinVideoMB -> delete source entry and record deleted_no_video.
+		// No qualifying video >= MinVideoMB -> safely delete source entry (protecting nested reserved dirs & newly arrived videos).
 		if plan.NoVideo {
 			e.updateRunProgress("cleaning", idx, len(workItems))
-			if err := client.Delete(ctx, []string{item.entry.ID}, pacer, "删除无合格视频条目: "+item.entry.Name); err != nil {
-				return e.abortRun(ctx, rec, pacer, advisor, err)
-			}
+			minVideoBytes := int64(cfg.Engine.MinVideoMB) * 1024 * 1024
+			deleteTargets := []string{item.entry.ID}
 			delNames := collectEntryNames(files, item.entry.Name)
+
+			if item.entry.IsDir {
+				if isReservedDirEntry(item.entry.ID, true, reserved, isCD2) {
+					rec.SkippedCount++
+					e.updateRunProgress("cleaning", idx+1, len(workItems))
+					continue
+				}
+				if !dryRun {
+					canDeleteRoot, hasNewQualifyingVideo, leafFileIDs, inspErr := inspectNoVideoSourceDir(ctx, client, item.entry.ID, reserved, isCD2, minVideoBytes)
+					if inspErr != nil {
+						return e.abortRun(ctx, rec, pacer, advisor, dryRun, inspErr)
+					}
+					if hasNewQualifyingVideo {
+						rec.SkippedCount++
+						e.logf("INFO", "engine", rec.ID, "检测到目录内新到达合格视频，跳过清理源目录: %s", item.entry.Name)
+						e.updateRunProgress("cleaning", idx+1, len(workItems))
+						continue
+					}
+					if !canDeleteRoot {
+						if len(leafFileIDs) == 0 {
+							rec.SkippedCount++
+							e.logf("INFO", "engine", rec.ID, "源目录包含受保护子目录且无待清理文件，跳过删除: %s", item.entry.Name)
+							e.updateRunProgress("cleaning", idx+1, len(workItems))
+							continue
+						}
+						deleteTargets = leafFileIDs
+					}
+				}
+			}
+
+			if err := client.Delete(ctx, deleteTargets, pacer, "删除无合格视频条目: "+item.entry.Name); err != nil {
+				return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
+			}
 			rec.DeletedCount += len(delNames)
 			_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
 				RunID:        rec.ID,
@@ -735,27 +806,11 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 					})
 					e.logf("INFO", plan.MediaType, rec.ID, "%s，按策略跳过: %s", blockReason, item.entry.Name)
 				} else {
-					normID := normalizeSourceID(backend, item.entry.ID)
-					effectiveRoute := resolveEffectiveRoute(cfg, backend, normID, item.routeHint)
-					sourceKey := fmt.Sprintf("%s:%s:%s", backend, effectiveRoute, normID)
-					if e.isReviewDismissedEntry(ctx, sourceKey, backend, normID) {
-						rec.SkippedCount++
-					} else {
-						rev := buildReviewItemFromPlan(backend, item.inboxRef, item.entry, effectiveRoute, files, plan, blockReason)
-						if upErr := e.db.UpsertReviewItem(ctx, rev); upErr != nil {
-							return e.abortRun(ctx, rec, pacer, advisor, upErr)
-						}
-						rec.ReviewCount++
-						_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
-							RunID:        rec.ID,
-							Ts:           e.nowFn().Unix(),
-							DryRun:       dryRun,
-							MediaType:    plan.MediaType,
-							Action:       "review",
-							OriginalName: item.entry.Name,
-							SourcePath:   joinDisplayPath(item.inboxRef, item.entry.Name),
-							Message:      blockReason,
-						})
+					enqueued, upErr := e.enqueueOrSimulateReview(ctx, rec, cfg, dryRun, backend, item, files, plan, blockReason, plan.MediaType, blockReason, dismissedMap, &tgPromptsSent)
+					if upErr != nil {
+						return e.abortRun(ctx, rec, pacer, advisor, dryRun, upErr)
+					}
+					if enqueued {
 						e.logf("WARN", plan.MediaType, rec.ID, "%s，转入待确认队列: %s", blockReason, item.entry.Name)
 					}
 				}
@@ -768,9 +823,9 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 		isTPDBCleanFallback := strings.EqualFold(catCfg.Scraper, config.ScraperTPDB) &&
 			(!cfg.TPDB.Enabled || strings.TrimSpace(cfg.TPDB.APIKey) == "")
 		if strings.EqualFold(catCfg.Pipeline, config.PipelineScrape) && !isTPDBCleanFallback && plan.Movie == nil {
-			handled, err := e.handleJavScrapeUnavailable(ctx, rec, cfg, dryRun, item, files, plan)
+			handled, err := e.handleJavScrapeUnavailable(ctx, rec, cfg, dryRun, backend, item, files, plan, dismissedMap, &tgPromptsSent)
 			if err != nil {
-				return e.abortRun(ctx, rec, pacer, advisor, err)
+				return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
 			}
 			if handled {
 				e.updateRunProgress("scraping", idx+1, len(workItems))
@@ -790,29 +845,11 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 						dupTitle = dupHits[0].OriginalName
 					}
 					dupReason := "命中库内疑似重复: " + dupTitle
-					normID := normalizeSourceID(backend, item.entry.ID)
-					effectiveRoute := resolveEffectiveRoute(cfg, backend, normID, item.routeHint)
-					sourceKey := fmt.Sprintf("%s:%s:%s", backend, effectiveRoute, normID)
-					if e.isReviewDismissedEntry(ctx, sourceKey, backend, normID) {
-						rec.SkippedCount++
-					} else {
-						rev := buildReviewItemFromPlan(backend, item.inboxRef, item.entry, effectiveRoute, files, plan, dupReason)
-						if upErr := e.db.UpsertReviewItem(ctx, rev); upErr != nil {
-							return e.abortRun(ctx, rec, pacer, advisor, upErr)
-						}
-						rec.ReviewCount++
-						_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
-							RunID:        rec.ID,
-							Ts:           e.nowFn().Unix(),
-							DryRun:       dryRun,
-							MediaType:    plan.MediaType,
-							Action:       "review",
-							OriginalName: item.entry.Name,
-							SourcePath:   joinDisplayPath(item.inboxRef, item.entry.Name),
-							JavNumber:    plan.Number,
-							JavSuffix:    plan.Suffix,
-							Message:      dupReason,
-						})
+					enqueued, upErr := e.enqueueOrSimulateReview(ctx, rec, cfg, dryRun, backend, item, files, plan, dupReason, plan.MediaType, dupReason, dismissedMap, &tgPromptsSent)
+					if upErr != nil {
+						return e.abortRun(ctx, rec, pacer, advisor, dryRun, upErr)
+					}
+					if enqueued {
 						e.logf("WARN", plan.MediaType, rec.ID, "%s，拦截并转入待确认队列: %s", dupReason, item.entry.Name)
 					}
 					e.updateRunProgress("organizing", idx+1, len(workItems))
@@ -822,20 +859,15 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 		}
 
 		e.updateRunProgress("organizing", idx, len(workItems))
-		hist, execErr := e.executeIngestWithCover(ctx, cfg, client, pacer, item.entry, targetLibID, joinDisplayPath(item.inboxRef, item.entry.Name), item.entry.Name, plan, rec.ID, dryRun, "")
+		hist, execErr := e.executeIngestWithCover(ctx, cfg, client, pacer, item.entry, targetLibID, joinDisplayPath(item.inboxRef, item.entry.Name), item.entry.Name, plan, rec.ID, dryRun, "", reserved)
 		if execErr != nil {
-			return e.abortRun(ctx, rec, pacer, advisor, execErr)
+			return e.abortRun(ctx, rec, pacer, advisor, dryRun, execErr)
 		}
 		if !dryRun && hist != nil && hist.Action == "ingested" {
 			liveIngested = append(liveIngested, *hist)
 		}
 
-		if plan.MediaType == mediaTypeJAV {
-			rec.JavCount++
-		} else {
-			rec.CnCount++
-		}
-		rec.DeletedCount += len(plan.Junk)
+		recordIngestedRunStats(rec, plan.MediaType, len(plan.Junk))
 
 		e.logf("INFO", plan.MediaType, rec.ID, "入库完成 [%s] %s -> %s (cover=%s)", plan.MediaType, item.entry.Name, hist.TargetDir, hist.CoverSource)
 		e.updateRunProgress("organizing", idx+1, len(workItems))
@@ -845,10 +877,12 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 	rec.AiCalls = advisor.Calls()
 	rec.AiFailures = advisor.Failures()
 	rec.Status = "completed"
-	e.logf("INFO", "engine", rec.ID, "整理完成: 总计=%d 日区=%d 国产=%d 跳过=%d 待确认=%d 删除=%d 操作=%d",
-		rec.EntriesTotal, rec.JavCount, rec.CnCount, rec.SkippedCount, rec.ReviewCount, rec.DeletedCount, rec.OpsUsed)
+	e.logf("INFO", "engine", rec.ID, "整理完成: 总计=%d 入库=%d (日区=%d 国产=%d) 跳过=%d 待确认=%d 删除=%d 操作=%d",
+		rec.EntriesTotal, rec.IngestedCount, rec.JavCount, rec.CnCount, rec.SkippedCount, rec.ReviewCount, rec.DeletedCount, rec.OpsUsed)
 	e.finishRunState(rec, "")
-	e.recordRiskBackoffOutcome(ctx, cfg, false)
+	if !dryRun {
+		e.recordRiskBackoffOutcome(ctx, cfg, false)
+	}
 	if !dryRun && len(liveIngested) > 0 {
 		e.scheduleEmbyPostIngest(cfg, liveIngested)
 	}
@@ -856,7 +890,92 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 	return nil
 }
 
-func (e *Engine) abortRun(ctx context.Context, rec *db.RunRecord, pacer *storage.Pacer, advisor *ai.Advisor, err error) error {
+func recordIngestedRunStats(rec *db.RunRecord, mediaType string, deletedJunkCount int) {
+	if rec == nil {
+		return
+	}
+	mt := strings.ToLower(strings.TrimSpace(mediaType))
+	rec.IngestedCount++
+	if rec.CategoryCounts == nil {
+		rec.CategoryCounts = make(map[string]int)
+	}
+	if mt != "" {
+		rec.CategoryCounts[mt]++
+	}
+	switch mt {
+	case mediaTypeJAV:
+		rec.JavCount++
+	case mediaTypeCN:
+		rec.CnCount++
+	}
+	if deletedJunkCount > 0 {
+		rec.DeletedCount += deletedJunkCount
+	}
+}
+
+func maxEntryMtime(entry storage.Entry, files []storage.Entry) int64 {
+	latest := entry.Mtime
+	for _, f := range files {
+		if f.Mtime > latest {
+			latest = f.Mtime
+		}
+	}
+	return latest
+}
+
+func (e *Engine) enqueueOrSimulateReview(
+	ctx context.Context,
+	rec *db.RunRecord,
+	cfg config.AppConfig,
+	dryRun bool,
+	backend string,
+	item inboxWorkItem,
+	files []storage.Entry,
+	plan *resourcePlan,
+	reason string,
+	histMediaType string,
+	histMsg string,
+	dismissedMap map[string]int64,
+	tgPromptsSent *int,
+) (bool, error) {
+	normID := normalizeSourceID(backend, item.entry.ID)
+	effectiveRoute := resolveEffectiveRoute(cfg, backend, normID, item.routeHint)
+	sourceKey := fmt.Sprintf("%s:%s:%s", backend, effectiveRoute, normID)
+	if isDismissedMatchAt(dismissedMap, sourceKey, backend, normID, maxEntryMtime(item.entry, files)) {
+		rec.SkippedCount++
+		return false, nil
+	}
+
+	if !dryRun {
+		rev := buildReviewItemFromPlan(backend, item.inboxRef, item.entry, effectiveRoute, files, plan, reason)
+		prev, prevErr := e.db.GetReviewItemBySourceKey(ctx, rev.SourceKey)
+		wasPending := prevErr == nil && prev != nil && strings.EqualFold(strings.TrimSpace(prev.Status), "pending")
+		if err := e.db.UpsertReviewItem(ctx, rev); err != nil {
+			return false, err
+		}
+		if !wasPending && tgPromptsSent != nil && *tgPromptsSent < maxTelegramReviewPrompts {
+			*tgPromptsSent++
+			e.maybeSendTelegramReviewPromptAsync(cfg, rev, rec.ID)
+		}
+	}
+
+	rec.ReviewCount++
+	_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
+		RunID:        rec.ID,
+		Ts:           e.nowFn().Unix(),
+		DryRun:       dryRun,
+		MediaType:    histMediaType,
+		Action:       "review",
+		OriginalName: item.entry.Name,
+		SourcePath:   joinDisplayPath(item.inboxRef, item.entry.Name),
+		JavNumber:    plan.Number,
+		JavSuffix:    plan.Suffix,
+		Message:      histMsg,
+	})
+	return true, nil
+}
+
+func (e *Engine) abortRun(ctx context.Context, rec *db.RunRecord, pacer *storage.Pacer, advisor *ai.Advisor, dryRun bool, err error) error {
 	rec.OpsUsed = pacer.Ops()
 	rec.AiCalls = advisor.Calls()
 	rec.AiFailures = advisor.Failures()
@@ -875,7 +994,7 @@ func (e *Engine) abortRun(ctx context.Context, rec *db.RunRecord, pacer *storage
 	e.finishRunState(rec, err.Error())
 	if e.db != nil {
 		if cfg, cfgErr := e.db.LoadConfig(context.Background()); cfgErr == nil {
-			if isStopRunError(err) {
+			if !dryRun && isStopRunError(err) {
 				e.recordRiskBackoffOutcome(context.Background(), cfg, true)
 			}
 			e.notifyRunErrorAsync(cfg, rec, err.Error())
@@ -889,9 +1008,12 @@ func (e *Engine) handleJavScrapeUnavailable(
 	rec *db.RunRecord,
 	cfg config.AppConfig,
 	dryRun bool,
+	backend string,
 	item inboxWorkItem,
 	files []storage.Entry,
 	plan *resourcePlan,
+	dismissedMap map[string]int64,
+	tgPromptsSent *int,
 ) (bool, error) {
 	reason := plan.ScrapeErr
 	if reason == "" {
@@ -933,32 +1055,14 @@ func (e *Engine) handleJavScrapeUnavailable(
 		return false, nil
 
 	default: // config.OnScrapeFailReview
-		backend := effectiveBackendName(cfg, nil)
-		normID := normalizeSourceID(backend, item.entry.ID)
-		effectiveRoute := resolveEffectiveRoute(cfg, backend, normID, item.routeHint)
-		sourceKey := fmt.Sprintf("%s:%s:%s", backend, effectiveRoute, normID)
-		if e.isReviewDismissedEntry(ctx, sourceKey, backend, normID) {
-			rec.SkippedCount++
+		enqueued, err := e.enqueueOrSimulateReview(ctx, rec, cfg, dryRun, backend, item, files, plan, reason, mediaType, "转入待确认队列: "+reason, dismissedMap, tgPromptsSent)
+		if err != nil {
+			return true, err
+		}
+		if !enqueued {
 			e.logf("INFO", mediaType, rec.ID, "该待确认条目已被人工忽略，跳过重复入队: %s", item.entry.Name)
 			return true, nil
 		}
-		rev := buildReviewItemFromPlan(backend, item.inboxRef, item.entry, effectiveRoute, files, plan, reason)
-		if err := e.db.UpsertReviewItem(ctx, rev); err != nil {
-			return true, err
-		}
-		rec.ReviewCount++
-		_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
-			RunID:        rec.ID,
-			Ts:           e.nowFn().Unix(),
-			DryRun:       dryRun,
-			MediaType:    mediaType,
-			Action:       "review",
-			OriginalName: item.entry.Name,
-			SourcePath:   joinDisplayPath(item.inboxRef, item.entry.Name),
-			JavNumber:    plan.Number,
-			JavSuffix:    plan.Suffix,
-			Message:      "转入待确认队列: " + reason,
-		})
 		e.logf("WARN", mediaType, rec.ID, "刮削失败已写入待确认队列（保留源目录）: %s (%s)", item.entry.Name, reason)
 		return true, nil
 	}
@@ -972,34 +1076,32 @@ type execStorageResult struct {
 
 func (e *Engine) executeStoragePlan(
 	ctx context.Context,
+	cfg config.AppConfig,
 	client storage.Client,
 	pacer *storage.Pacer,
 	entry storage.Entry,
 	libDirID string,
 	plan *resourcePlan,
 	runID int64,
+	reserved map[string]struct{},
 ) (execStorageResult, error) {
 	var res execStorageResult
-	targetDirID, err := storage.EnsureDir(ctx, client, libDirID, plan.RelDir, pacer)
+	backend := client.BackendName()
+	isCD2 := strings.EqualFold(backend, config.BackendCD2)
+	isDry := pacer != nil && pacer.DryRun
+
+	if len(reserved) == 0 && !isDry {
+		reserved = e.resolveReservedDirs(ctx, client, cfg)
+	}
+
+	targetDirID, createdActions, nextSeq, err := ensureTargetDirWithActions(ctx, client, libDirID, plan.RelDir, pacer, runID, backend, 1)
 	if err != nil {
+		res.Actions = append(res.Actions, createdActions...)
 		return res, err
 	}
 	res.TargetDirID = targetDirID
-
-	backend := client.BackendName()
-	isCD2 := strings.EqualFold(backend, config.BackendCD2)
-	seq := 1
-	res.Actions = append(res.Actions, db.RunAction{
-		RunID:      runID,
-		Seq:        seq,
-		ActionType: "mkdir",
-		Backend:    backend,
-		DstID:      targetDirID,
-		NewName:    plan.RelDir,
-		ParentID:   libDirID,
-		Status:     "applied",
-	})
-	seq++
+	res.Actions = append(res.Actions, createdActions...)
+	seq := nextSeq
 
 	origParentID := strings.TrimSpace(plan.SourceParentID)
 	if entry.IsDir {
@@ -1008,8 +1110,22 @@ func (e *Engine) executeStoragePlan(
 		origParentID = path.Dir(entry.ID)
 	}
 
+	var fileParents map[string]string
+	if entry.IsDir && !isCD2 && !isDry {
+		fileParents = mapSubtreeFileParents(ctx, client, entry.ID, reserved, isCD2)
+	}
+
 	for i, m := range plan.Moves {
 		curID := m.Source.ID
+		fileOrigParentID := origParentID
+		if isCD2 && strings.HasPrefix(curID, "/") {
+			fileOrigParentID = path.Dir(curID)
+		} else if fileParents != nil {
+			if pID := strings.TrimSpace(fileParents[curID]); pID != "" {
+				fileOrigParentID = pID
+			}
+		}
+
 		if m.Source.Name != m.TargetName {
 			preID := curID
 			if err := client.Rename(ctx, curID, m.TargetName, pacer); err != nil {
@@ -1027,7 +1143,7 @@ func (e *Engine) executeStoragePlan(
 				DstID:      curID,
 				OldName:    m.Source.Name,
 				NewName:    m.TargetName,
-				ParentID:   origParentID,
+				ParentID:   fileOrigParentID,
 				Status:     "applied",
 			})
 			seq++
@@ -1049,7 +1165,7 @@ func (e *Engine) executeStoragePlan(
 			DstID:      postMoveID,
 			OldName:    m.TargetName,
 			NewName:    plan.TargetDir,
-			ParentID:   origParentID,
+			ParentID:   fileOrigParentID,
 			Status:     "applied",
 		})
 		seq++
@@ -1070,8 +1186,22 @@ func (e *Engine) executeStoragePlan(
 				return res, err
 			}
 		}
-		if err := client.Delete(ctx, []string{entry.ID}, pacer, "清理空源目录: "+entry.Name); err != nil {
-			return res, err
+		if !isReservedDirEntry(entry.ID, true, reserved, isCD2) {
+			canDeleteSource := true
+			if !isDry {
+				var checkErr error
+				canDeleteSource, checkErr = canSafelyDeleteLiveSourceDir(ctx, client, entry.ID, reserved, isCD2)
+				if checkErr != nil {
+					return res, checkErr
+				}
+			}
+			if canDeleteSource {
+				if err := client.Delete(ctx, []string{entry.ID}, pacer, "清理空源目录: "+entry.Name); err != nil {
+					return res, err
+				}
+			} else if runID > 0 {
+				e.logf("INFO", plan.MediaType, runID, "源目录仍存在未处理文件或受保护子目录，已安全保留源目录: %s", entry.Name)
+			}
 		}
 	}
 
@@ -1080,6 +1210,226 @@ func (e *Engine) executeStoragePlan(
 			entry.Name, plan.TargetDir, len(plan.Moves), len(plan.Junk))
 	}
 	return res, nil
+}
+
+func ensureTargetDirWithActions(
+	ctx context.Context,
+	client storage.Client,
+	parentID string,
+	relPath string,
+	pacer *storage.Pacer,
+	runID int64,
+	backend string,
+	startSeq int,
+) (string, []db.RunAction, int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if client == nil {
+		return "", nil, startSeq, &storage.StopRunError{Message: "storage client is nil"}
+	}
+	cleaned := path.Clean(strings.ReplaceAll(strings.TrimSpace(relPath), `\`, "/"))
+	cleaned = strings.Trim(cleaned, "/")
+	if cleaned == "" || cleaned == "." {
+		return parentID, nil, startSeq, nil
+	}
+
+	curID := parentID
+	seq := startSeq
+	dryCreated := false
+	var actions []db.RunAction
+
+	for _, seg := range strings.Split(cleaned, "/") {
+		seg = strings.TrimSpace(seg)
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		if !dryCreated {
+			entries, err := client.ListDir(ctx, curID)
+			if err != nil {
+				var stopErr *storage.StopRunError
+				if errors.As(err, &stopErr) {
+					return "", actions, seq, err
+				}
+				return "", actions, seq, &storage.StopRunError{Message: "检查目标目录失败: " + seg, Err: err}
+			}
+			foundID := ""
+			for _, ent := range entries {
+				if ent.IsDir && ent.Name == seg {
+					foundID = ent.ID
+					break
+				}
+			}
+			if foundID != "" {
+				curID = foundID
+				continue
+			}
+		}
+		parentBefore := curID
+		nextID, err := client.Mkdir(ctx, curID, seg, pacer)
+		if err != nil {
+			return "", actions, seq, err
+		}
+		actions = append(actions, db.RunAction{
+			RunID:      runID,
+			Seq:        seq,
+			ActionType: "mkdir",
+			Backend:    backend,
+			DstID:      nextID,
+			NewName:    seg,
+			ParentID:   parentBefore,
+			Status:     "applied",
+		})
+		seq++
+		curID = nextID
+		if pacer != nil && pacer.DryRun {
+			dryCreated = true
+		}
+	}
+	return curID, actions, seq, nil
+}
+
+func mapSubtreeFileParents(ctx context.Context, client storage.Client, rootDirID string, reserved map[string]struct{}, isCD2 bool) map[string]string {
+	parents := make(map[string]string)
+	var walk func(dirID string, depth int)
+	walk = func(dirID string, depth int) {
+		if depth > storage.DefaultMaxCollectDepth || ctx.Err() != nil {
+			return
+		}
+		children, err := client.ListDir(ctx, dirID)
+		if err != nil {
+			return
+		}
+		for _, child := range children {
+			if child.IsDir {
+				if isReservedDirEntry(child.ID, true, reserved, isCD2) {
+					continue
+				}
+				walk(child.ID, depth+1)
+				continue
+			}
+			parents[child.ID] = dirID
+		}
+	}
+	walk(rootDirID, 0)
+	return parents
+}
+
+func canSafelyDeleteLiveSourceDir(ctx context.Context, client storage.Client, rootDirID string, reserved map[string]struct{}, isCD2 bool) (bool, error) {
+	if isReservedDirEntry(rootDirID, true, reserved, isCD2) {
+		return false, nil
+	}
+	safe := true
+	var walk func(dirID string, depth int) error
+	walk = func(dirID string, depth int) error {
+		if !safe {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return &storage.StopRunError{Message: "检查源目录已取消", Err: err}
+		}
+		if depth > storage.DefaultMaxCollectDepth {
+			safe = false
+			return nil
+		}
+		children, err := client.ListDir(ctx, dirID)
+		if err != nil {
+			if isNotFoundError(err) {
+				if depth == 0 {
+					// Already deleted externally; skip redundant Delete call.
+					safe = false
+				}
+				return nil
+			}
+			if isStopRunError(err) {
+				return err
+			}
+			safe = false
+			return nil
+		}
+		for _, child := range children {
+			if !child.IsDir {
+				// Any remaining file (e.g., newly arrived episode not in plan.Moves/plan.Junk) blocks deleting the source directory.
+				safe = false
+				return nil
+			}
+			if isReservedDirEntry(child.ID, true, reserved, isCD2) {
+				safe = false
+				return nil
+			}
+			if err := walk(child.ID, depth+1); err != nil {
+				return err
+			}
+			if !safe {
+				return nil
+			}
+		}
+		return nil
+	}
+	if err := walk(rootDirID, 0); err != nil {
+		return false, err
+	}
+	return safe, nil
+}
+
+func inspectNoVideoSourceDir(
+	ctx context.Context,
+	client storage.Client,
+	rootDirID string,
+	reserved map[string]struct{},
+	isCD2 bool,
+	minVideoBytes int64,
+) (canDeleteRoot bool, hasNewQualifyingVideo bool, leafFileIDs []string, err error) {
+	if isReservedDirEntry(rootDirID, true, reserved, isCD2) {
+		return false, false, nil, nil
+	}
+	canDeleteRoot = true
+	var walk func(dirID string, depth int) error
+	walk = func(dirID string, depth int) error {
+		if err := ctx.Err(); err != nil {
+			return &storage.StopRunError{Message: "检查源目录已取消", Err: err}
+		}
+		if depth > storage.DefaultMaxCollectDepth {
+			canDeleteRoot = false
+			return nil
+		}
+		children, lErr := client.ListDir(ctx, dirID)
+		if lErr != nil {
+			if isNotFoundError(lErr) {
+				if depth == 0 {
+					canDeleteRoot = false
+				}
+				return nil
+			}
+			return lErr
+		}
+		for _, child := range children {
+			if child.IsDir {
+				if isReservedDirEntry(child.ID, true, reserved, isCD2) {
+					canDeleteRoot = false
+					continue
+				}
+				if wErr := walk(child.ID, depth+1); wErr != nil {
+					return wErr
+				}
+				if hasNewQualifyingVideo {
+					return nil
+				}
+				continue
+			}
+			if cleaner.IsVideo(child.Name) && child.Size >= minVideoBytes {
+				hasNewQualifyingVideo = true
+				canDeleteRoot = false
+				return nil
+			}
+			leafFileIDs = append(leafFileIDs, child.ID)
+		}
+		return nil
+	}
+	if wErr := walk(rootDirID, 0); wErr != nil {
+		return false, false, nil, wErr
+	}
+	return canDeleteRoot, hasNewQualifyingVideo, leafFileIDs, nil
 }
 
 func (e *Engine) resolveReservedDirs(ctx context.Context, client storage.Client, cfg config.AppConfig) map[string]struct{} {
@@ -1239,109 +1589,128 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cfg, err := e.db.LoadConfig(ctx)
-	if err != nil {
-		return 0, nil, err
-	}
-	if !cfg.Configured() {
-		return 0, nil, ErrNotConfigured
-	}
-
-	client, err := e.storageFactory(cfg)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer closeIfCloser(client)
-
-	mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
-	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
-	aliases := e.loadTitleAliases(ctx)
-
-	workItems, reserved, err := e.collectInboxWorkItemsWithReserved(ctx, client, cfg, cfg.Engine.MaxItemsPerRun)
-	if err != nil {
-		return 0, nil, err
-	}
-
-	backend := effectiveBackendName(cfg, client)
-	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
-	if existingPending, listErr := e.db.ListReviewItems(ctx, "pending"); listErr == nil {
-		for _, rev := range existingPending {
-			if isReservedDirEntry(rev.SourceID, rev.IsDir, reserved, isCD2) {
-				_ = e.db.UpdateReviewItemStatus(ctx, rev.ID, "dismissed")
-			}
-		}
-	}
-	if _, dedupErr := e.db.DeduplicatePendingReviewItems(ctx); dedupErr != nil {
-		return 0, nil, dedupErr
-	}
-	dismissedKeys := e.loadDismissedSourceKeys(ctx)
-
-	scanned := 0
-	for _, item := range workItems {
-		if ctx.Err() != nil {
-			return scanned, nil, ctx.Err()
-		}
-		normID := normalizeSourceID(backend, item.entry.ID)
-		effectiveRoute := resolveEffectiveRoute(cfg, backend, normID, item.routeHint)
-		sourceKey := fmt.Sprintf("%s:%s:%s", backend, effectiveRoute, normID)
-		if isDismissedMatch(dismissedKeys, sourceKey, backend, normID) {
-			continue
-		}
-		files, err := storage.CollectResourceExcluding(ctx, client, item.entry, storage.DefaultMaxCollectDepth, reserved)
+	var (
+		scanned int
+		pending []db.ReviewItem
+	)
+	lockErr := e.WithMaintenanceLock(func() error {
+		cfg, err := e.db.LoadConfig(ctx)
 		if err != nil {
-			return scanned, nil, err
+			return err
 		}
-		plan, err := buildResourcePlan(ctx, item.entry, files, effectiveRoute, cfg, mtClient, advisor, planOptions{
-			LiveScrape: true,
-			AllowAI:    true,
-			Aliases:    aliases,
-		})
-		if err != nil {
-			return scanned, nil, err
-		}
-		if plan.NoVideo {
-			continue
-		}
-		if !plan.NeedsReview && strings.TrimSpace(plan.MediaType) != "" {
-			cat, ok := cfg.CategoryByID(plan.MediaType)
-			if !ok {
-				cat = synthesizeFallbackCategory(plan.MediaType, cfg)
-			}
-			if strings.TrimSpace(categoryLibraryDirFallback(cfg, cat)) == "" {
-				continue
-			}
+		if !cfg.Configured() {
+			return ErrNotConfigured
 		}
 
-		reason := strings.TrimSpace(plan.ScrapeErr)
-		if !plan.NeedsReview && strings.EqualFold(cfg.CategoryPipeline(plan.MediaType), config.PipelineClean) {
-			if rule := cleaner.MatchBlockedSource([]string{item.entry.Name, item.inboxRef}, cfg.Words.BlockedSources); rule != "" {
-				if cfg.Engine.BlockedSourcePolicy == config.BlockedPolicySkip {
+		client, err := e.storageFactory(cfg)
+		if err != nil {
+			return err
+		}
+		defer closeIfCloser(client)
+
+		mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
+		advisor := ai.NewAdvisorFromConfig(cfg.Ai)
+		aliases := e.loadTitleAliases(ctx)
+
+		workItems, reserved, err := e.collectInboxWorkItemsWithReserved(ctx, client, cfg, cfg.Engine.MaxItemsPerRun)
+		if err != nil {
+			return err
+		}
+
+		backend := effectiveBackendName(cfg, client)
+		isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
+		existingPendingKeys := make(map[string]struct{})
+		if existingPending, listErr := e.db.ListReviewItems(ctx, "pending"); listErr == nil {
+			for _, rev := range existingPending {
+				if isReservedDirEntry(rev.SourceID, rev.IsDir, reserved, isCD2) {
+					_ = e.db.UpdateReviewItemStatus(ctx, rev.ID, "dismissed")
 					continue
 				}
-				if reason == "" {
-					reason = "命中屏蔽来源: " + rule
-				}
+				existingPendingKeys[rev.SourceKey] = struct{}{}
 			}
 		}
-		if reason == "" {
-			reason = strings.TrimSpace(plan.Reason)
+		if _, dedupErr := e.db.DeduplicatePendingReviewItems(ctx); dedupErr != nil {
+			return dedupErr
 		}
-		if reason == "" && isMetaTubeScrapeCategory(cfg, plan.MediaType) && plan.Parsed.Confidence == "low" {
-			reason = "低置信度番号，请人工复核"
-		}
-		rev := buildReviewItemFromPlan(backend, item.inboxRef, item.entry, effectiveRoute, files, plan, reason)
-		if err := e.db.UpsertReviewItem(ctx, rev); err != nil {
-			return scanned, nil, err
-		}
-		scanned++
-	}
+		dismissedMap := e.loadDismissedUpdatedAtMap(ctx)
+		tgPromptsSent := 0
 
-	pending, err := e.db.ListReviewItems(ctx, "pending")
-	if err != nil {
-		return scanned, nil, err
-	}
-	e.logf("INFO", "workbench", 0, "工作台只读扫描完成，共预览/更新 %d 项", scanned)
-	return scanned, pending, nil
+		for _, item := range workItems {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			normID := normalizeSourceID(backend, item.entry.ID)
+			effectiveRoute := resolveEffectiveRoute(cfg, backend, normID, item.routeHint)
+			sourceKey := fmt.Sprintf("%s:%s:%s", backend, effectiveRoute, normID)
+			if isDismissedMatchAt(dismissedMap, sourceKey, backend, normID, item.entry.Mtime) {
+				continue
+			}
+			files, err := storage.CollectResourceExcluding(ctx, client, item.entry, storage.DefaultMaxCollectDepth, reserved)
+			if err != nil {
+				return err
+			}
+			if isDismissedMatchAt(dismissedMap, sourceKey, backend, normID, maxEntryMtime(item.entry, files)) {
+				continue
+			}
+			plan, err := buildResourcePlan(ctx, item.entry, files, effectiveRoute, cfg, mtClient, advisor, planOptions{
+				LiveScrape: true,
+				AllowAI:    true,
+				Aliases:    aliases,
+			})
+			if err != nil {
+				return err
+			}
+			if plan.NoVideo {
+				continue
+			}
+			if !plan.NeedsReview && strings.TrimSpace(plan.MediaType) != "" {
+				cat, ok := cfg.CategoryByID(plan.MediaType)
+				if !ok {
+					cat = synthesizeFallbackCategory(plan.MediaType, cfg)
+				}
+				if strings.TrimSpace(categoryLibraryDirFallback(cfg, cat)) == "" {
+					continue
+				}
+			}
+
+			reason := strings.TrimSpace(plan.ScrapeErr)
+			if !plan.NeedsReview && strings.EqualFold(cfg.CategoryPipeline(plan.MediaType), config.PipelineClean) {
+				if rule := cleaner.MatchBlockedSource([]string{item.entry.Name, item.inboxRef}, cfg.Words.BlockedSources); rule != "" {
+					if cfg.Engine.BlockedSourcePolicy == config.BlockedPolicySkip {
+						continue
+					}
+					if reason == "" {
+						reason = "命中屏蔽来源: " + rule
+					}
+				}
+			}
+			if reason == "" {
+				reason = strings.TrimSpace(plan.Reason)
+			}
+			if reason == "" && isMetaTubeScrapeCategory(cfg, plan.MediaType) && plan.Parsed.Confidence == "low" {
+				reason = "低置信度番号，请人工复核"
+			}
+			rev := buildReviewItemFromPlan(backend, item.inboxRef, item.entry, effectiveRoute, files, plan, reason)
+			_, wasPending := existingPendingKeys[rev.SourceKey]
+			if err := e.db.UpsertReviewItem(ctx, rev); err != nil {
+				return err
+			}
+			existingPendingKeys[rev.SourceKey] = struct{}{}
+			if !wasPending && tgPromptsSent < maxTelegramReviewPrompts {
+				tgPromptsSent++
+				e.maybeSendTelegramReviewPromptAsync(cfg, rev, 0)
+			}
+			scanned++
+		}
+
+		pending, err = e.db.ListReviewItems(ctx, "pending")
+		if err != nil {
+			return err
+		}
+		e.logf("INFO", "workbench", 0, "工作台只读扫描完成，共预览/更新 %d 项", scanned)
+		return nil
+	})
+	return scanned, pending, lockErr
 }
 
 // RescrapeReviewItem updates a review item's number/type or switches its MetaTube candidate and recalculates preview paths.
@@ -1592,6 +1961,62 @@ func (e *Engine) RescrapeReviewItemWithOptions(
 	return e.db.GetReviewItem(ctx, id)
 }
 
+func (e *Engine) beginInteractiveSession(
+	ctx context.Context,
+	cfg config.AppConfig,
+	dryRun bool,
+	trigger string,
+	total int,
+) (context.Context, *db.RunRecord, func(pacer *storage.Pacer, status string, errMsg string), error) {
+	runCtx, runCancel := context.WithCancel(ctx)
+	var rec *db.RunRecord
+	if !dryRun && e.db != nil {
+		var err error
+		rec, err = e.initRunState(cfg, false, trigger)
+		if err != nil {
+			runCancel()
+			return nil, nil, nil, err
+		}
+		rec.EntriesTotal = total
+	}
+	e.stateMu.Lock()
+	e.running = true
+	e.phase = "organizing"
+	if rec != nil {
+		e.currentRunID = rec.ID
+	} else {
+		e.currentRunID = 0
+	}
+	e.processed = 0
+	e.total = total
+	e.opsUsed = 0
+	e.maxOps = cfg.Engine.MaxOpsPerRun
+	e.cancelCurrent = runCancel
+	e.stateMu.Unlock()
+	e.hub.PublishStatus(e.Status())
+
+	finish := func(pacer *storage.Pacer, status string, errMsg string) {
+		defer runCancel()
+		if rec != nil {
+			if pacer != nil {
+				rec.OpsUsed = pacer.Ops()
+			}
+			rec.Status = status
+			rec.ErrorMsg = errMsg
+			e.finishRunState(rec, errMsg)
+			return
+		}
+		e.stateMu.Lock()
+		e.running = false
+		e.phase = "idle"
+		e.currentRunID = 0
+		e.cancelCurrent = nil
+		e.stateMu.Unlock()
+		e.hub.PublishStatus(e.Status())
+	}
+	return runCtx, rec, finish, nil
+}
+
 // ApproveReviewItem executes the confirmed plan for a single review item and writes history.
 // When dryRun is true, storage writes are simulated and the item remains pending.
 func (e *Engine) ApproveReviewItem(ctx context.Context, id int64, dryRun bool) (*db.HistoryItem, error) {
@@ -1616,8 +2041,43 @@ func (e *Engine) ApproveReviewItem(ctx context.Context, id int64, dryRun bool) (
 	}
 	defer closeIfCloser(client)
 
-	pacer := e.newPacer(cfg.Engine, dryRun, nil)
-	return e.approveOneWithDeps(ctx, id, dryRun, cfg, client, pacer)
+	runCtx, rec, finish, err := e.beginInteractiveSession(ctx, cfg, dryRun, "review_approve", 1)
+	if err != nil {
+		return nil, err
+	}
+	pacer := e.newPacerWithBackoff(runCtx, cfg, dryRun, func(ops, maxOps int, what string, sleeping bool) {
+		e.updateOps(ops, maxOps)
+	})
+	var reserved map[string]struct{}
+	if !dryRun {
+		reserved = e.resolveReservedDirs(runCtx, client, cfg)
+	}
+	var runID int64
+	if rec != nil {
+		runID = rec.ID
+	}
+
+	hist, err := e.approveOneWithDeps(runCtx, id, dryRun, cfg, client, pacer, runID, reserved)
+	if err != nil {
+		if isCancelError(runCtx, err) {
+			finish(pacer, "cancelled", "用户手动中止")
+		} else {
+			if !dryRun && isStopRunError(err) {
+				e.recordRiskBackoffOutcome(context.Background(), cfg, true)
+			}
+			finish(pacer, "failed", err.Error())
+		}
+		return nil, err
+	}
+	if rec != nil && hist != nil {
+		recordIngestedRunStats(rec, hist.MediaType, len(hist.DeletedFiles))
+	}
+	e.updateRunProgress("organizing", 1, 1)
+	if !dryRun {
+		e.recordRiskBackoffOutcome(context.Background(), cfg, false)
+	}
+	finish(pacer, "completed", "")
+	return hist, nil
 }
 
 // ApproveReviewBatch approves multiple review items sequentially using a shared Pacer and client.
@@ -1647,30 +2107,79 @@ func (e *Engine) ApproveReviewBatch(ctx context.Context, ids []int64, dryRun boo
 	}
 	defer closeIfCloser(client)
 
-	pacer := e.newPacer(cfg.Engine, dryRun, nil)
-	for _, id := range ids {
-		if ctx.Err() != nil {
+	runCtx, rec, finish, err := e.beginInteractiveSession(ctx, cfg, dryRun, "review_batch", len(ids))
+	if err != nil {
+		return 0, len(ids), []string{err.Error()}
+	}
+	pacer := e.newPacerWithBackoff(runCtx, cfg, dryRun, func(ops, maxOps int, what string, sleeping bool) {
+		e.updateOps(ops, maxOps)
+	})
+	var reserved map[string]struct{}
+	if !dryRun {
+		reserved = e.resolveReservedDirs(runCtx, client, cfg)
+	}
+	var runID int64
+	if rec != nil {
+		runID = rec.ID
+	}
+
+	hitRisk := false
+	for idx, id := range ids {
+		e.updateRunProgress("organizing", idx, len(ids))
+		if runCtx.Err() != nil {
 			failed++
 			errs = append(errs, fmt.Sprintf("#%d: 已取消", id))
 			continue
 		}
-		if _, err := e.approveOneWithDeps(ctx, id, dryRun, cfg, client, pacer); err != nil {
+		hist, err := e.approveOneWithDeps(runCtx, id, dryRun, cfg, client, pacer, runID, reserved)
+		if err != nil {
 			failed++
 			errs = append(errs, fmt.Sprintf("#%d: %v", id, err))
 			var stopErr *storage.StopRunError
 			if errors.As(err, &stopErr) {
+				if !isCancelError(runCtx, err) {
+					hitRisk = true
+				}
 				// Halt further storage calls on fatal / rate-limit errors.
 				remaining := len(ids) - approved - failed
 				if remaining > 0 {
 					failed += remaining
-					errs = append(errs, fmt.Sprintf("触发风控停机，剩余 %d 项中止", remaining))
+					if isCancelError(runCtx, err) {
+						errs = append(errs, fmt.Sprintf("任务已取消，剩余 %d 项中止", remaining))
+					} else {
+						errs = append(errs, fmt.Sprintf("触发风控停机，剩余 %d 项中止", remaining))
+					}
 				}
 				break
 			}
 			continue
 		}
 		approved++
+		if rec != nil && hist != nil {
+			recordIngestedRunStats(rec, hist.MediaType, len(hist.DeletedFiles))
+		}
+		e.updateRunProgress("organizing", idx+1, len(ids))
 	}
+
+	if !dryRun {
+		if hitRisk {
+			e.recordRiskBackoffOutcome(context.Background(), cfg, true)
+		} else if failed == 0 {
+			e.recordRiskBackoffOutcome(context.Background(), cfg, false)
+		}
+	}
+	status := "completed"
+	errMsg := ""
+	if runCtx.Err() != nil {
+		status = "cancelled"
+		errMsg = "用户手动中止"
+	} else if failed > 0 && approved == 0 {
+		status = "failed"
+		if len(errs) > 0 {
+			errMsg = errs[0]
+		}
+	}
+	finish(pacer, status, errMsg)
 	return approved, failed, errs
 }
 
@@ -1681,6 +2190,8 @@ func (e *Engine) approveOneWithDeps(
 	cfg config.AppConfig,
 	client storage.Client,
 	pacer *storage.Pacer,
+	runID int64,
+	reserved map[string]struct{},
 ) (*db.HistoryItem, error) {
 	item, err := e.db.GetReviewItem(ctx, id)
 	if err != nil {
@@ -1722,6 +2233,11 @@ func (e *Engine) approveOneWithDeps(
 		return nil, errors.New("缺少有效番号，请先填写番号或切换分类后再入库")
 	}
 
+	var sourceParentID string
+	if !dryRun && !entry.IsDir && strings.TrimSpace(item.SourceDir) != "" && !strings.EqualFold(client.BackendName(), config.BackendCD2) {
+		sourceParentID, _ = client.ResolveDir(ctx, item.SourceDir)
+	}
+
 	mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
 	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
 	aliases := e.loadTitleAliases(ctx)
@@ -1740,6 +2256,7 @@ func (e *Engine) approveOneWithDeps(
 				_ = e.db.IncrementAliasHits(context.Background(), pattern)
 			}
 		},
+		SourceParentID: sourceParentID,
 	})
 	if err != nil {
 		return nil, err
@@ -1761,7 +2278,7 @@ func (e *Engine) approveOneWithDeps(
 	if dryRun {
 		customMsg = "工作台预演确认"
 	}
-	hist, err := e.executeIngestWithCover(ctx, cfg, client, pacer, entry, libDirID, joinDisplayPath(item.SourceDir, item.SourceName), item.SourceName, plan, 0, dryRun, customMsg)
+	hist, err := e.executeIngestWithCover(ctx, cfg, client, pacer, entry, libDirID, joinDisplayPath(item.SourceDir, item.SourceName), item.SourceName, plan, runID, dryRun, customMsg, reserved)
 	if err != nil {
 		return nil, err
 	}
@@ -1781,7 +2298,7 @@ func (e *Engine) approveOneWithDeps(
 		}
 		e.scheduleEmbyPostIngest(cfg, []db.HistoryItem{*hist})
 	}
-	e.logf("INFO", "workbench", 0, "%s #%d (%s -> %s)", hist.Message, item.ID, item.SourceName, plan.TargetDir)
+	e.logf("INFO", "workbench", runID, "%s #%d (%s -> %s)", hist.Message, item.ID, item.SourceName, plan.TargetDir)
 	return hist, nil
 }
 
@@ -1789,6 +2306,16 @@ func (e *Engine) approveOneWithDeps(
 func (e *Engine) DismissReviewItem(ctx context.Context, id int64) error {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if e.db == nil {
+		return errors.New("database is nil")
+	}
+	item, err := e.db.GetReviewItem(ctx, id)
+	if err != nil {
+		return err
+	}
+	if strings.EqualFold(strings.TrimSpace(item.Status), "approved") {
+		return ErrReviewAlreadyApproved
 	}
 	return e.db.UpdateReviewItemStatus(ctx, id, "dismissed")
 }
@@ -2137,9 +2664,15 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 }
 
 func (e *Engine) schedulerLoop(ctx context.Context) {
+	var (
+		activePollSec int
+		deadline      time.Time
+	)
 	for {
 		cfg, err := e.db.LoadConfig(ctx)
 		if err != nil || !cfg.Engine.SchedulerEnabled || !cfg.Configured() {
+			activePollSec = 0
+			deadline = time.Time{}
 			e.setNextRunAt(nil)
 			select {
 			case <-ctx.Done():
@@ -2153,19 +2686,33 @@ func (e *Engine) schedulerLoop(ctx context.Context) {
 		if pollSec <= 0 {
 			pollSec = 1800
 		}
-		maxJitterSec := pollSec / 10
-		if maxJitterSec > 60 {
-			maxJitterSec = 60
+		now := e.nowFn()
+		if deadline.IsZero() || pollSec != activePollSec {
+			maxJitterSec := pollSec / 10
+			if maxJitterSec > 60 {
+				maxJitterSec = 60
+			}
+			var jitter time.Duration
+			if maxJitterSec > 0 {
+				jitter = time.Duration(rand.IntN(maxJitterSec+1)) * time.Second
+			}
+			waitDur := time.Duration(pollSec)*time.Second + jitter
+			activePollSec = pollSec
+			deadline = now.Add(waitDur)
+			nextAt := deadline.Unix()
+			e.setNextRunAt(&nextAt)
 		}
-		var jitter time.Duration
-		if maxJitterSec > 0 {
-			jitter = time.Duration(rand.IntN(maxJitterSec+1)) * time.Second
-		}
-		waitDur := time.Duration(pollSec)*time.Second + jitter
-		nextAt := e.nowFn().Add(waitDur).Unix()
-		e.setNextRunAt(&nextAt)
 
-		timer := time.NewTimer(waitDur)
+		rem := deadline.Sub(now)
+		if rem <= 0 {
+			activePollSec = 0
+			deadline = time.Time{}
+			e.setNextRunAt(nil)
+			_, _ = e.RunOnce(ctx, nil, "scheduler")
+			continue
+		}
+
+		timer := time.NewTimer(rem)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -2175,6 +2722,8 @@ func (e *Engine) schedulerLoop(ctx context.Context) {
 			timer.Stop()
 			continue
 		case <-timer.C:
+			activePollSec = 0
+			deadline = time.Time{}
 			e.setNextRunAt(nil)
 			_, _ = e.RunOnce(ctx, nil, "scheduler")
 		}
@@ -2333,14 +2882,19 @@ func collectEntryNames(files []storage.Entry, fallbackName string) []string {
 	return extractEntryNames(files)
 }
 
-func (e *Engine) loadDismissedSourceKeys(ctx context.Context) map[string]struct{} {
+func (e *Engine) loadDismissedUpdatedAtMap(ctx context.Context) map[string]int64 {
 	items, err := e.db.ListReviewItems(ctx, "dismissed")
 	if err != nil || len(items) == 0 {
 		return nil
 	}
-	keys := make(map[string]struct{}, len(items)*2)
+	keys := make(map[string]int64, len(items)*2)
+	putMax := func(k string, ts int64) {
+		if prev, exists := keys[k]; !exists || ts > prev {
+			keys[k] = ts
+		}
+	}
 	for _, it := range items {
-		keys[it.SourceKey] = struct{}{}
+		putMax(it.SourceKey, it.UpdatedAt)
 		parts := strings.SplitN(strings.TrimSpace(it.SourceKey), ":", 3)
 		if len(parts) == 3 {
 			backend := strings.ToLower(strings.TrimSpace(parts[0]))
@@ -2349,36 +2903,41 @@ func (e *Engine) loadDismissedSourceKeys(ctx context.Context) map[string]struct{
 				rawID = parts[2]
 			}
 			if normID := normalizeSourceID(backend, rawID); backend != "" && normID != "" {
-				keys[backend+"::"+normID] = struct{}{}
+				putMax(backend+"::"+normID, it.UpdatedAt)
 			}
 		}
 	}
 	return keys
 }
 
-func isDismissedMatch(dismissedKeys map[string]struct{}, sourceKey, backend, normID string) bool {
-	if len(dismissedKeys) == 0 {
+func isDismissedMatchAt(dismissedMap map[string]int64, sourceKey, backend, normID string, entryMtime int64) bool {
+	if len(dismissedMap) == 0 {
 		return false
 	}
-	if _, ok := dismissedKeys[sourceKey]; ok {
-		return true
+	updatedAt, ok := dismissedMap[sourceKey]
+	if !ok {
+		b := strings.ToLower(strings.TrimSpace(backend))
+		if b != "" && normID != "" {
+			updatedAt, ok = dismissedMap[b+"::"+normID]
+		}
 	}
-	b := strings.ToLower(strings.TrimSpace(backend))
-	if b != "" && normID != "" {
-		_, ok := dismissedKeys[b+"::"+normID]
-		return ok
+	if !ok {
+		return false
 	}
-	return false
+	if strings.EqualFold(strings.TrimSpace(backend), config.BackendCD2) && entryMtime > 0 && updatedAt > 0 && entryMtime > updatedAt {
+		return false
+	}
+	return true
 }
 
 func (e *Engine) isReviewDismissed(ctx context.Context, sourceKey string) bool {
-	keys := e.loadDismissedSourceKeys(ctx)
-	_, ok := keys[sourceKey]
+	m := e.loadDismissedUpdatedAtMap(ctx)
+	_, ok := m[sourceKey]
 	return ok
 }
 
 func (e *Engine) isReviewDismissedEntry(ctx context.Context, sourceKey, backend, normID string) bool {
-	return isDismissedMatch(e.loadDismissedSourceKeys(ctx), sourceKey, backend, normID)
+	return isDismissedMatchAt(e.loadDismissedUpdatedAtMap(ctx), sourceKey, backend, normID, 0)
 }
 
 func closeIfCloser(v any) {

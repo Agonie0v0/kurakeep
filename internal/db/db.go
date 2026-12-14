@@ -76,22 +76,24 @@ type BackupInfo struct {
 
 // RunRecord represents a single organizer execution run stored in the runs table.
 type RunRecord struct {
-	ID           int64  `json:"id"`
-	Mode         string `json:"mode"`
-	Trigger      string `json:"trigger"`
-	Status       string `json:"status"`
-	StartedAt    int64  `json:"started_at"`
-	FinishedAt   int64  `json:"finished_at"`
-	EntriesTotal int    `json:"entries_total"`
-	JavCount     int    `json:"jav_count"`
-	CnCount      int    `json:"cn_count"`
-	SkippedCount int    `json:"skipped_count"`
-	ReviewCount  int    `json:"review_count"`
-	DeletedCount int    `json:"deleted_count"`
-	OpsUsed      int    `json:"ops_used"`
-	AiCalls      int    `json:"ai_calls"`
-	AiFailures   int    `json:"ai_failures"`
-	ErrorMsg     string `json:"error_msg"`
+	ID             int64          `json:"id"`
+	Mode           string         `json:"mode"`
+	Trigger        string         `json:"trigger"`
+	Status         string         `json:"status"`
+	StartedAt      int64          `json:"started_at"`
+	FinishedAt     int64          `json:"finished_at"`
+	EntriesTotal   int            `json:"entries_total"`
+	IngestedCount  int            `json:"ingested_count"`
+	CategoryCounts map[string]int `json:"category_counts,omitempty"`
+	JavCount       int            `json:"jav_count"`
+	CnCount        int            `json:"cn_count"`
+	SkippedCount   int            `json:"skipped_count"`
+	ReviewCount    int            `json:"review_count"`
+	DeletedCount   int            `json:"deleted_count"`
+	OpsUsed        int            `json:"ops_used"`
+	AiCalls        int            `json:"ai_calls"`
+	AiFailures     int            `json:"ai_failures"`
+	ErrorMsg       string         `json:"error_msg"`
 }
 
 // HistoryItem represents a single media processing record stored in the history table.
@@ -248,6 +250,14 @@ type LogEntry struct {
 	Message string `json:"message"`
 }
 
+// LogFilter specifies query filters for logs retrieval.
+type LogFilter struct {
+	Limit int
+	Level string
+	Query string
+	RunID *int64
+}
+
 // Open opens (or creates) {dataDir}/kurakeep.db, configures SQLite PRAGMAs, and initializes all tables.
 func Open(dataDir string) (*DB, error) {
 	trimmed := strings.TrimSpace(dataDir)
@@ -256,31 +266,28 @@ func Open(dataDir string) (*DB, error) {
 	}
 
 	var (
-		dsn         string
+		dbPath      string
 		resolvedDir string
 	)
 	if trimmed == ":memory:" {
-		dsn = ":memory:"
+		dbPath = ":memory:"
 	} else {
 		if err := os.MkdirAll(trimmed, 0o755); err != nil {
 			return nil, fmt.Errorf("create data dir %q: %w", trimmed, err)
 		}
 		resolvedDir = filepath.Clean(trimmed)
-		dsn = filepath.Join(resolvedDir, "kurakeep.db")
+		dbPath = filepath.Join(resolvedDir, "kurakeep.db")
 	}
 
-	sqlDB, err := sql.Open("sqlite", dsn)
+	sqlDB, err := openSingleConnSQLite(dbPath)
 	if err != nil {
-		return nil, fmt.Errorf("open sqlite %q: %w", dsn, err)
+		return nil, fmt.Errorf("open sqlite %q: %w", dbPath, err)
 	}
-	// Single-connection pool prevents intra-process SQLITE_BUSY under modernc.org/sqlite.
-	sqlDB.SetMaxOpenConns(1)
-	sqlDB.SetMaxIdleConns(1)
 
 	d := &DB{
 		sqlDB:   sqlDB,
 		dataDir: resolvedDir,
-		path:    dsn,
+		path:    dbPath,
 		maxLogs: defaultMaxLogs,
 	}
 
@@ -340,7 +347,7 @@ CREATE TABLE IF NOT EXISTS kv (
 	updated_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS runs (
+	CREATE TABLE IF NOT EXISTS runs (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	mode TEXT NOT NULL DEFAULT '',
 	trigger TEXT NOT NULL DEFAULT '',
@@ -348,6 +355,8 @@ CREATE TABLE IF NOT EXISTS runs (
 	started_at INTEGER NOT NULL DEFAULT 0,
 	finished_at INTEGER NOT NULL DEFAULT 0,
 	entries_total INTEGER NOT NULL DEFAULT 0,
+	ingested_count INTEGER NOT NULL DEFAULT 0,
+	category_counts TEXT NOT NULL DEFAULT '{}',
 	jav_count INTEGER NOT NULL DEFAULT 0,
 	cn_count INTEGER NOT NULL DEFAULT 0,
 	skipped_count INTEGER NOT NULL DEFAULT 0,
@@ -437,6 +446,7 @@ CREATE TABLE IF NOT EXISTS logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_logs_id ON logs(id DESC);
+CREATE INDEX IF NOT EXISTS idx_logs_run_id ON logs(run_id, id DESC);
 `
 	if _, err := d.sqlDB.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("init schema: %w", err)
@@ -463,6 +473,8 @@ CREATE INDEX IF NOT EXISTS idx_logs_id ON logs(id DESC);
 		{"history", "user_tags", "TEXT NOT NULL DEFAULT '[]'"},
 		{"history", "emby_item_id", "TEXT NOT NULL DEFAULT ''"},
 		{"review_queue", "manual_title", "TEXT NOT NULL DEFAULT ''"},
+		{"runs", "ingested_count", "INTEGER NOT NULL DEFAULT 0"},
+		{"runs", "category_counts", "TEXT NOT NULL DEFAULT '{}'"},
 	}
 	for _, mig := range migrations {
 		if err := d.ensureColumn(ctx, mig.table, mig.column, mig.def); err != nil {
@@ -487,6 +499,19 @@ CREATE INDEX IF NOT EXISTS idx_logs_id ON logs(id DESC);
 
 	if _, err := d.deduplicatePendingReviewItemsLocked(ctx, d.sqlDB); err != nil {
 		return fmt.Errorf("deduplicate pending review items: %w", err)
+	}
+
+	nowUnix := time.Now().Unix()
+	if _, err := d.sqlDB.ExecContext(
+		ctx,
+		`UPDATE runs
+		 SET status = 'failed',
+		     error_msg = '进程重启，未完成任务已中止',
+		     finished_at = CASE WHEN finished_at <= 0 THEN ? ELSE finished_at END
+		 WHERE status = 'running'`,
+		nowUnix,
+	); err != nil {
+		return fmt.Errorf("abort stale running runs: %w", err)
 	}
 
 	var count int64
@@ -574,6 +599,8 @@ func (d *DB) CreateRun(ctx context.Context, r *RunRecord) error {
 	if r.StartedAt == 0 {
 		r.StartedAt = time.Now().Unix()
 	}
+	normalizeRunCounters(r)
+	catJSON := marshalCategoryCounts(r.CategoryCounts)
 
 	sqlDB, err := d.rlockDB()
 	if err != nil {
@@ -585,12 +612,12 @@ func (d *DB) CreateRun(ctx context.Context, r *RunRecord) error {
 		ctx,
 		`INSERT INTO runs (
 			mode, trigger, status, started_at, finished_at,
-			entries_total, jav_count, cn_count, skipped_count, review_count,
-			deleted_count, ops_used, ai_calls, ai_failures, error_msg
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			entries_total, ingested_count, category_counts, jav_count, cn_count,
+			skipped_count, review_count, deleted_count, ops_used, ai_calls, ai_failures, error_msg
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.Mode, r.Trigger, r.Status, r.StartedAt, r.FinishedAt,
-		r.EntriesTotal, r.JavCount, r.CnCount, r.SkippedCount, r.ReviewCount,
-		r.DeletedCount, r.OpsUsed, r.AiCalls, r.AiFailures, r.ErrorMsg,
+		r.EntriesTotal, r.IngestedCount, catJSON, r.JavCount, r.CnCount,
+		r.SkippedCount, r.ReviewCount, r.DeletedCount, r.OpsUsed, r.AiCalls, r.AiFailures, r.ErrorMsg,
 	)
 	if err != nil {
 		return fmt.Errorf("create run: %w", err)
@@ -608,6 +635,8 @@ func (d *DB) UpdateRun(ctx context.Context, r *RunRecord) error {
 	if r == nil {
 		return errors.New("run record is nil")
 	}
+	normalizeRunCounters(r)
+	catJSON := marshalCategoryCounts(r.CategoryCounts)
 
 	sqlDB, err := d.rlockDB()
 	if err != nil {
@@ -619,12 +648,12 @@ func (d *DB) UpdateRun(ctx context.Context, r *RunRecord) error {
 		ctx,
 		`UPDATE runs SET
 			mode = ?, trigger = ?, status = ?, started_at = ?, finished_at = ?,
-			entries_total = ?, jav_count = ?, cn_count = ?, skipped_count = ?, review_count = ?,
-			deleted_count = ?, ops_used = ?, ai_calls = ?, ai_failures = ?, error_msg = ?
+			entries_total = ?, ingested_count = ?, category_counts = ?, jav_count = ?, cn_count = ?,
+			skipped_count = ?, review_count = ?, deleted_count = ?, ops_used = ?, ai_calls = ?, ai_failures = ?, error_msg = ?
 		WHERE id = ?`,
 		r.Mode, r.Trigger, r.Status, r.StartedAt, r.FinishedAt,
-		r.EntriesTotal, r.JavCount, r.CnCount, r.SkippedCount, r.ReviewCount,
-		r.DeletedCount, r.OpsUsed, r.AiCalls, r.AiFailures, r.ErrorMsg,
+		r.EntriesTotal, r.IngestedCount, catJSON, r.JavCount, r.CnCount,
+		r.SkippedCount, r.ReviewCount, r.DeletedCount, r.OpsUsed, r.AiCalls, r.AiFailures, r.ErrorMsg,
 		r.ID,
 	)
 	if err != nil {
@@ -648,17 +677,12 @@ func (d *DB) GetRun(ctx context.Context, id int64) (*RunRecord, error) {
 	row := sqlDB.QueryRowContext(
 		ctx,
 		`SELECT id, mode, trigger, status, started_at, finished_at,
-			entries_total, jav_count, cn_count, skipped_count, review_count,
-			deleted_count, ops_used, ai_calls, ai_failures, error_msg
+			entries_total, ingested_count, category_counts, jav_count, cn_count,
+			skipped_count, review_count, deleted_count, ops_used, ai_calls, ai_failures, error_msg
 		FROM runs WHERE id = ?`,
 		id,
 	)
-	var r RunRecord
-	err = row.Scan(
-		&r.ID, &r.Mode, &r.Trigger, &r.Status, &r.StartedAt, &r.FinishedAt,
-		&r.EntriesTotal, &r.JavCount, &r.CnCount, &r.SkippedCount, &r.ReviewCount,
-		&r.DeletedCount, &r.OpsUsed, &r.AiCalls, &r.AiFailures, &r.ErrorMsg,
-	)
+	r, err := scanRunRow(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, sql.ErrNoRows
@@ -683,8 +707,8 @@ func (d *DB) ListRuns(ctx context.Context, limit int) ([]RunRecord, error) {
 	rows, err := sqlDB.QueryContext(
 		ctx,
 		`SELECT id, mode, trigger, status, started_at, finished_at,
-			entries_total, jav_count, cn_count, skipped_count, review_count,
-			deleted_count, ops_used, ai_calls, ai_failures, error_msg
+			entries_total, ingested_count, category_counts, jav_count, cn_count,
+			skipped_count, review_count, deleted_count, ops_used, ai_calls, ai_failures, error_msg
 		FROM runs ORDER BY id DESC LIMIT ?`,
 		limit,
 	)
@@ -695,12 +719,8 @@ func (d *DB) ListRuns(ctx context.Context, limit int) ([]RunRecord, error) {
 
 	out := make([]RunRecord, 0)
 	for rows.Next() {
-		var r RunRecord
-		if err := rows.Scan(
-			&r.ID, &r.Mode, &r.Trigger, &r.Status, &r.StartedAt, &r.FinishedAt,
-			&r.EntriesTotal, &r.JavCount, &r.CnCount, &r.SkippedCount, &r.ReviewCount,
-			&r.DeletedCount, &r.OpsUsed, &r.AiCalls, &r.AiFailures, &r.ErrorMsg,
-		); err != nil {
+		r, err := scanRunRow(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan run: %w", err)
 		}
 		out = append(out, r)
@@ -709,6 +729,58 @@ func (d *DB) ListRuns(ctx context.Context, limit int) ([]RunRecord, error) {
 		return nil, fmt.Errorf("iterate runs: %w", err)
 	}
 	return out, nil
+}
+
+func normalizeRunCounters(r *RunRecord) {
+	if r == nil {
+		return
+	}
+	sumCats := 0
+	for _, c := range r.CategoryCounts {
+		if c > 0 {
+			sumCats += c
+		}
+	}
+	legacySum := max(0, r.JavCount) + max(0, r.CnCount)
+	if r.IngestedCount < sumCats {
+		r.IngestedCount = sumCats
+	}
+	if r.IngestedCount < legacySum {
+		r.IngestedCount = legacySum
+	}
+}
+
+func marshalCategoryCounts(m map[string]int) string {
+	if len(m) == 0 {
+		return "{}"
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+func scanRunRow(s rowScanner) (RunRecord, error) {
+	var (
+		r       RunRecord
+		catJSON string
+	)
+	if err := s.Scan(
+		&r.ID, &r.Mode, &r.Trigger, &r.Status, &r.StartedAt, &r.FinishedAt,
+		&r.EntriesTotal, &r.IngestedCount, &catJSON, &r.JavCount, &r.CnCount,
+		&r.SkippedCount, &r.ReviewCount, &r.DeletedCount, &r.OpsUsed, &r.AiCalls, &r.AiFailures, &r.ErrorMsg,
+	); err != nil {
+		return r, err
+	}
+	if strings.TrimSpace(catJSON) != "" && strings.TrimSpace(catJSON) != "{}" {
+		var m map[string]int
+		if err := json.Unmarshal([]byte(catJSON), &m); err == nil && len(m) > 0 {
+			r.CategoryCounts = m
+		}
+	}
+	normalizeRunCounters(&r)
+	return r, nil
 }
 
 // InsertHistory inserts a history record and populates item.ID and item.Ts.
@@ -862,6 +934,34 @@ func (d *DB) UpdateHistoryCover(ctx context.Context, id int64, coverFile, coverS
 	)
 	if err != nil {
 		return fmt.Errorf("update history cover %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// UpdateHistoryKeptFiles updates kept_files on an existing history record.
+func (d *DB) UpdateHistoryKeptFiles(ctx context.Context, id int64, keptFiles []string) error {
+	keptJSON, err := marshalStringSlice(keptFiles)
+	if err != nil {
+		return fmt.Errorf("marshal kept_files: %w", err)
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
+		ctx,
+		`UPDATE history SET kept_files = ? WHERE id = ?`,
+		keptJSON, id,
+	)
+	if err != nil {
+		return fmt.Errorf("update history kept_files %d: %w", id, err)
 	}
 	n, err := res.RowsAffected()
 	if err == nil && n == 0 {
@@ -1058,6 +1158,44 @@ func (d *DB) ListRecentIngestedCN(ctx context.Context, limit int) ([]HistoryItem
 	if limit <= 0 {
 		limit = defaultRecentCNLimit
 	}
+	return d.ListIngestedByMediaTypes(ctx, []string{"cn"}, limit)
+}
+
+// ListIngestedByMediaTypes returns live-ingested history items matching any of mediaTypes ordered newest-first.
+// When limit <= 0, all matching records are returned without truncation.
+func (d *DB) ListIngestedByMediaTypes(ctx context.Context, mediaTypes []string, limit int) ([]HistoryItem, error) {
+	seen := make(map[string]struct{}, len(mediaTypes))
+	normTypes := make([]string, 0, len(mediaTypes))
+	for _, mt := range mediaTypes {
+		t := strings.ToLower(strings.TrimSpace(mt))
+		if t == "" {
+			continue
+		}
+		if _, dup := seen[t]; dup {
+			continue
+		}
+		seen[t] = struct{}{}
+		normTypes = append(normTypes, t)
+	}
+	if len(normTypes) == 0 {
+		normTypes = []string{"cn"}
+	}
+
+	placeholders := make([]string, len(normTypes))
+	args := make([]any, 0, len(normTypes)+1)
+	for i, mt := range normTypes {
+		placeholders[i] = "?"
+		args = append(args, mt)
+	}
+
+	query := `SELECT` + historySelectCols + `
+		FROM history
+		WHERE dry_run = 0 AND action = 'ingested' AND LOWER(TRIM(media_type)) IN (` + strings.Join(placeholders, ", ") + `)
+		ORDER BY ts DESC, id DESC`
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
+	}
 
 	sqlDB, err := d.rlockDB()
 	if err != nil {
@@ -1065,15 +1203,7 @@ func (d *DB) ListRecentIngestedCN(ctx context.Context, limit int) ([]HistoryItem
 	}
 	defer d.connMu.RUnlock()
 
-	return scanHistoryRows(
-		ctx,
-		sqlDB,
-		`SELECT`+historySelectCols+`
-		FROM history
-		WHERE dry_run = 0 AND action = 'ingested' AND media_type = 'cn'
-		ORDER BY ts DESC, id DESC LIMIT ?`,
-		limit,
-	)
+	return scanHistoryRows(ctx, sqlDB, query, args...)
 }
 
 // ListIngestedForFingerprint returns all live-ingested history records for fingerprint indexing/dedup scans.
@@ -1564,9 +1694,27 @@ func (d *DB) UpsertReviewItem(ctx context.Context, item *ReviewItem) error {
 			jav_suffix = excluded.jav_suffix,
 			reason = excluded.reason,
 			status = CASE WHEN excluded.status != '' THEN excluded.status ELSE review_queue.status END,
-			manual_number = CASE WHEN excluded.manual_number != '' THEN excluded.manual_number ELSE review_queue.manual_number END,
-			manual_type = CASE WHEN excluded.manual_type != '' THEN excluded.manual_type ELSE review_queue.manual_type END,
-			manual_title = CASE WHEN excluded.manual_title != '' THEN excluded.manual_title ELSE review_queue.manual_title END,
+			manual_number = CASE
+				WHEN LOWER(TRIM(review_queue.status)) IN ('approved', 'dismissed')
+				     AND LOWER(TRIM(excluded.status)) NOT IN ('', 'approved', 'dismissed')
+				THEN excluded.manual_number
+				WHEN excluded.manual_number != '' THEN excluded.manual_number
+				ELSE review_queue.manual_number
+			END,
+			manual_type = CASE
+				WHEN LOWER(TRIM(review_queue.status)) IN ('approved', 'dismissed')
+				     AND LOWER(TRIM(excluded.status)) NOT IN ('', 'approved', 'dismissed')
+				THEN excluded.manual_type
+				WHEN excluded.manual_type != '' THEN excluded.manual_type
+				ELSE review_queue.manual_type
+			END,
+			manual_title = CASE
+				WHEN LOWER(TRIM(review_queue.status)) IN ('approved', 'dismissed')
+				     AND LOWER(TRIM(excluded.status)) NOT IN ('', 'approved', 'dismissed')
+				THEN excluded.manual_title
+				WHEN excluded.manual_title != '' THEN excluded.manual_title
+				ELSE review_queue.manual_title
+			END,
 			scraped_json = excluded.scraped_json,
 			preview_target_dir = excluded.preview_target_dir,
 			preview_files_json = excluded.preview_files_json,
@@ -2080,17 +2228,44 @@ func (d *DB) pruneLogsLocked(ctx context.Context, sqlDB *sql.DB, keep int64) err
 
 // QueryLogs returns the most recent logs matching level and substring query, ordered newest-first.
 func (d *DB) QueryLogs(ctx context.Context, limit int, level, query string) ([]LogEntry, error) {
+	return d.QueryLogsByFilter(ctx, LogFilter{
+		Limit: limit,
+		Level: level,
+		Query: query,
+	})
+}
+
+// QueryLogsForRun returns the most recent logs matching level, substring query, and positive runID, ordered newest-first.
+func (d *DB) QueryLogsForRun(ctx context.Context, limit int, level, query string, runID int64) ([]LogEntry, error) {
+	f := LogFilter{
+		Limit: limit,
+		Level: level,
+		Query: query,
+	}
+	if runID > 0 {
+		f.RunID = &runID
+	}
+	return d.QueryLogsByFilter(ctx, f)
+}
+
+// QueryLogsByFilter returns the most recent logs matching f, ordered newest-first.
+func (d *DB) QueryLogsByFilter(ctx context.Context, f LogFilter) ([]LogEntry, error) {
+	limit := f.Limit
 	if limit <= 0 {
 		limit = defaultLogsLimit
 	}
-	clauses := make([]string, 0, 2)
-	args := make([]any, 0, 4)
+	clauses := make([]string, 0, 3)
+	args := make([]any, 0, 5)
 
-	if lvl := strings.TrimSpace(level); lvl != "" {
+	if f.RunID != nil {
+		clauses = append(clauses, `run_id = ?`)
+		args = append(args, *f.RunID)
+	}
+	if lvl := strings.TrimSpace(f.Level); lvl != "" && !strings.EqualFold(lvl, "all") {
 		clauses = append(clauses, `UPPER(level) = UPPER(?)`)
 		args = append(args, lvl)
 	}
-	if q := strings.TrimSpace(query); q != "" {
+	if q := strings.TrimSpace(f.Query); q != "" {
 		pat := "%" + escapeLike(q) + "%"
 		clauses = append(clauses, `(message LIKE ? ESCAPE '\' OR module LIKE ? ESCAPE '\')`)
 		args = append(args, pat, pat)
@@ -2393,6 +2568,20 @@ func (d *DB) CreateBackup(ctx context.Context, tag string) (BackupInfo, error) {
 	d.backupMu.Lock()
 	defer d.backupMu.Unlock()
 
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return info, err
+	}
+	defer d.connMu.RUnlock()
+
+	return d.createBackupWithConn(ctx, sqlDB, dir, tag)
+}
+
+func (d *DB) createBackupWithConn(ctx context.Context, sqlDB *sql.DB, dir, tag string) (BackupInfo, error) {
+	var info BackupInfo
+	if sqlDB == nil {
+		return info, errors.New("database is closed")
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return info, fmt.Errorf("创建备份目录失败: %w", err)
 	}
@@ -2409,13 +2598,7 @@ func (d *DB) CreateBackup(ctx context.Context, tag string) (BackupInfo, error) {
 	tmpPath := filepath.Join(dir, fmt.Sprintf(".tmp-%s-%d.db", baseStamp, now.UnixNano()))
 	_ = os.Remove(tmpPath)
 
-	sqlDB, err := d.rlockDB()
-	if err != nil {
-		return info, err
-	}
-	_, execErr := sqlDB.ExecContext(ctx, `VACUUM INTO ?`, tmpPath)
-	d.connMu.RUnlock()
-	if execErr != nil {
+	if _, execErr := sqlDB.ExecContext(ctx, `VACUUM INTO ?`, tmpPath); execErr != nil {
 		_ = os.Remove(tmpPath)
 		return info, fmt.Errorf("执行 SQLite VACUUM INTO 备份失败: %w", execErr)
 	}
@@ -2551,9 +2734,9 @@ func (d *DB) DeleteBackup(name string) error {
 	return nil
 }
 
-// ReplaceFromFile safely validates srcPath, takes a pre-restore safety backup, swaps the
-// underlying SQLite file under write lock, removes stale -wal/-shm files, reopens the
-// connection pool, and re-runs schema initialization/migrations.
+// ReplaceFromFile safely validates srcPath, takes a pre-restore safety backup under exclusive lock,
+// swaps the underlying SQLite file without prematurely deleting -wal/-shm before rename succeeds,
+// and reopens + initializes the connection using a non-canceling background context.
 func (d *DB) ReplaceFromFile(ctx context.Context, srcPath string) error {
 	if d == nil || d.path == ":memory:" || strings.TrimSpace(d.dataDir) == "" {
 		return errors.New("内存数据库不支持恢复操作")
@@ -2572,18 +2755,24 @@ func (d *DB) ReplaceFromFile(ctx context.Context, srcPath string) error {
 		return err
 	}
 
-	if _, err := d.CreateBackup(ctx, "pre-restore"); err != nil {
-		return fmt.Errorf("恢复前创建自动备份失败: %w", err)
-	}
-
 	tmpTarget := filepath.Join(filepath.Dir(d.path), fmt.Sprintf(".restore-%d.db.tmp", time.Now().UnixNano()))
 	if err := copyFileSynced(srcPath, tmpTarget); err != nil {
 		_ = os.Remove(tmpTarget)
 		return fmt.Errorf("准备恢复临时文件失败: %w", err)
 	}
 
+	// Lock order matches CreateBackup (backupMu -> connMu) so concurrent backup/restore calls never deadlock,
+	// and holding connMu.Lock() across pre-restore backup + swap prevents any writes from slipping in between.
+	d.backupMu.Lock()
+	defer d.backupMu.Unlock()
+
 	d.connMu.Lock()
 	defer d.connMu.Unlock()
+
+	if _, err := d.createBackupWithConn(ctx, d.sqlDB, d.BackupDir(), "pre-restore"); err != nil {
+		_ = os.Remove(tmpTarget)
+		return fmt.Errorf("恢复前创建自动备份失败: %w", err)
+	}
 
 	if d.sqlDB != nil {
 		if err := d.sqlDB.Close(); err != nil {
@@ -2593,18 +2782,54 @@ func (d *DB) ReplaceFromFile(ctx context.Context, srcPath string) error {
 		d.sqlDB = nil
 	}
 
-	_ = os.Remove(d.path + "-wal")
-	_ = os.Remove(d.path + "-shm")
+	reopenWithBackgroundInit := func() {
+		if reopened, openErr := openSingleConnSQLite(d.path); openErr == nil {
+			d.sqlDB = reopened
+			initCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			_ = d.init(initCtx)
+		}
+	}
+
+	walPath, shmPath := d.path+"-wal", d.path+"-shm"
+	walBak, shmBak := tmpTarget+"-wal.bak", tmpTarget+"-shm.bak"
+	walMoved, shmMoved := false, false
+	restoreSidecars := func() {
+		if walMoved {
+			_ = os.Rename(walBak, walPath)
+		}
+		if shmMoved {
+			_ = os.Rename(shmBak, shmPath)
+		}
+	}
+
+	if err := stashOptionalFile(walPath, walBak, &walMoved); err != nil {
+		_ = os.Remove(tmpTarget)
+		reopenWithBackgroundInit()
+		return fmt.Errorf("暂存原数据库 WAL 文件失败: %w", err)
+	}
+	if err := stashOptionalFile(shmPath, shmBak, &shmMoved); err != nil {
+		_ = os.Remove(tmpTarget)
+		restoreSidecars()
+		reopenWithBackgroundInit()
+		return fmt.Errorf("暂存原数据库 SHM 文件失败: %w", err)
+	}
 
 	if err := os.Rename(tmpTarget, d.path); err != nil {
 		_ = os.Remove(tmpTarget)
-		// Best-effort reopen of the existing database so the instance stays usable.
-		if reopened, openErr := openSingleConnSQLite(d.path); openErr == nil {
-			d.sqlDB = reopened
-			_ = d.init(ctx)
-		}
+		restoreSidecars()
+		reopenWithBackgroundInit()
 		return fmt.Errorf("替换数据库文件失败: %w", err)
 	}
+
+	if walMoved {
+		_ = os.Remove(walBak)
+	}
+	if shmMoved {
+		_ = os.Remove(shmBak)
+	}
+	_ = os.Remove(walPath)
+	_ = os.Remove(shmPath)
 
 	newSQLDB, err := openSingleConnSQLite(d.path)
 	if err != nil {
@@ -2612,7 +2837,11 @@ func (d *DB) ReplaceFromFile(ctx context.Context, srcPath string) error {
 	}
 	d.sqlDB = newSQLDB
 
-	if err := d.init(ctx); err != nil {
+	// Always run post-swap schema initialization against a non-canceling background context
+	// so client HTTP disconnect/timeout never leaves d.sqlDB closed.
+	initCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := d.init(initCtx); err != nil {
 		_ = d.sqlDB.Close()
 		d.sqlDB = nil
 		return fmt.Errorf("初始化恢复后的数据库架构失败: %w", err)
@@ -2620,11 +2849,47 @@ func (d *DB) ReplaceFromFile(ctx context.Context, srcPath string) error {
 	return nil
 }
 
-func openSingleConnSQLite(dsn string) (*sql.DB, error) {
-	sqlDB, err := sql.Open("sqlite", dsn)
+func stashOptionalFile(src, dst string, moved *bool) error {
+	if _, err := os.Stat(src); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	_ = os.Remove(dst)
+	if err := os.Rename(src, dst); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if moved != nil {
+		*moved = true
+	}
+	return nil
+}
+
+func sqliteDriverDSN(dbPath string) string {
+	trimmed := strings.TrimSpace(dbPath)
+	if trimmed == "" || trimmed == ":memory:" {
+		return ":memory:"
+	}
+	const pragmaParams = "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	if strings.Contains(trimmed, "?") {
+		if strings.Contains(trimmed, "busy_timeout") {
+			return trimmed
+		}
+		return trimmed + "&" + pragmaParams
+	}
+	return trimmed + "?" + pragmaParams
+}
+
+func openSingleConnSQLite(dbPath string) (*sql.DB, error) {
+	sqlDB, err := sql.Open("sqlite", sqliteDriverDSN(dbPath))
 	if err != nil {
 		return nil, err
 	}
+	// Single-connection pool prevents intra-process SQLITE_BUSY under modernc.org/sqlite.
 	sqlDB.SetMaxOpenConns(1)
 	sqlDB.SetMaxIdleConns(1)
 	return sqlDB, nil
