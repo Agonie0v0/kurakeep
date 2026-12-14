@@ -1061,3 +1061,181 @@ func TestReviewQueueDeduplicatesPreseededMixedAndCN(t *testing.T) {
 		t.Fatalf("expected db.Open migration to keep 1 cd2:cn row, got %+v", migratedPending)
 	}
 }
+
+func TestForceRouteOverrideAndArbitraryDirPreservesInboxRef(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1733630000, 0)
+	settledMtime := now.Add(-30 * time.Minute).Unix()
+
+	// Part 1: CD2 ForceRoute overrides directory prefix matching and re-plans mismatched prepared pending review.
+	{
+		database := newTestDB(t)
+		spy := newSpyStorage(config.BackendCD2)
+		mixedID := spy.ensurePath("/dl")
+		javID := spy.addDir(mixedID, "日区", settledMtime)
+		cnID := spy.addDir(mixedID, "国产", settledMtime)
+		spy.ensurePath("/media/jav")
+		spy.ensurePath("/media/cn")
+
+		// File inside /dl/日区 with a JAV number name, forced to cn.
+		forcedFile := spy.addFile(javID, "SSIS-001 强制国产.mp4", 300*1024*1024, settledMtime)
+		// Another file in /dl/国产 that gets pre-prepared as cn, then has ManualType edited to jav,
+		// and finally organized with ForceRoute=true, RouteHint="cn".
+		replannedFile := spy.addFile(cnID, "重规划测试片.mp4", 260*1024*1024, settledMtime)
+
+		cfg := config.DefaultConfig()
+		cfg.Backend = config.BackendCD2
+		cfg.Cd2Address = "127.0.0.1:19798"
+		cfg.Cd2Token = "tok"
+		cfg.MixedInbox = "/dl"
+		cfg.JavInbox = "/dl/日区"
+		cfg.CnInbox = "/dl/国产"
+		cfg.JavLibrary = "/media/jav"
+		cfg.CnLibrary = "/media/cn"
+		cfg.MetaTube.Enabled = false
+		cfg.Cover.Enabled = false
+		if err := database.SaveConfig(ctx, cfg); err != nil {
+			t.Fatalf("SaveConfig error = %v", err)
+		}
+
+		eng := New(database, NewHub(),
+			WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return spy, nil }),
+			WithNowFunc(func() time.Time { return now }),
+			WithOpDelayOverride(0, 0),
+		)
+
+		// PrepareInboxItems with ForceRoute=true, RouteHint="cn" on file in /dl/日区:
+		// must override /dl/日区 prefix match and preserve InboxRef="/dl/日区".
+		prepRes, err := eng.PrepareInboxItems(ctx, []InboxTargetItem{{
+			SourceID:   forcedFile,
+			SourceName: "SSIS-001 强制国产.mp4",
+			InboxRef:   "/dl/日区",
+			RouteHint:  "cn",
+			ForceRoute: true,
+			IsDir:      false,
+		}}, false)
+		if err != nil || !prepRes.OK || len(prepRes.Items) != 1 {
+			t.Fatalf("PrepareInboxItems(ForceRoute) failed: res=%+v err=%v", prepRes, err)
+		}
+		if prepRes.Items[0].RouteHint != "cn" || prepRes.Items[0].DetectedType != "cn" || prepRes.Items[0].SourceDir != "/dl/日区" {
+			t.Fatalf("unexpected forced prepare item: %+v", prepRes.Items[0])
+		}
+
+		// Pre-seed a prepared pending review item whose SourceKey is cd2:cn:... but ManualType was changed to "jav".
+		if err := database.UpsertReviewItem(ctx, &db.ReviewItem{
+			SourceKey:        "cd2:cn:" + replannedFile,
+			SourceDir:        "/dl/国产",
+			SourceID:         replannedFile,
+			SourceName:       "重规划测试片.mp4",
+			IsDir:            false,
+			RouteHint:        "cn",
+			DetectedType:     "cn",
+			ManualType:       "jav",
+			ScrapedJSON:      `{"movie":{"id":"FAKE-1","number":"FAKE-1","title":"Wrong JAV"}}`,
+			PreviewTargetDir: "/media/jav/FAKE-1",
+			Status:           "pending",
+		}); err != nil {
+			t.Fatalf("seed mismatched prepared review: %v", err)
+		}
+
+		// OrganizeInboxItems with ForceRoute=true, RouteHint="cn" must NOT take shortcut approve as "jav";
+		// it must re-plan via planTargetReview and ingest as "cn".
+		orgRes, err := eng.OrganizeInboxItems(ctx, []InboxTargetItem{{
+			SourceID:   replannedFile,
+			SourceName: "重规划测试片.mp4",
+			InboxRef:   "/dl/国产",
+			RouteHint:  "cn",
+			ForceRoute: true,
+			IsDir:      false,
+		}}, false, false)
+		if err != nil || !orgRes.OK || orgRes.Approved != 1 || len(orgRes.Records) != 1 {
+			t.Fatalf("OrganizeInboxItems(ForceRoute re-plan) failed: res=%+v err=%v", orgRes, err)
+		}
+		if orgRes.Records[0].MediaType != "cn" {
+			t.Fatalf("expected re-planned MediaType=cn, got %q (%+v)", orgRes.Records[0].MediaType, orgRes.Records[0])
+		}
+		if !spy.exists("/media/cn/重规划测试片/重规划测试片.mp4") {
+			t.Fatalf("expected file ingested to /media/cn/重规划测试片/重规划测试片.mp4")
+		}
+	}
+
+	// Part 2: 115 backend arbitrary directory & mixed inbox with ForceRoute=true preserve InboxRef for sourceParentID.
+	{
+		database := newTestDB(t)
+		spy := newSpyStorage(config.Backend115)
+		mixedID := spy.ensurePath("/dl")
+		spy.ensurePath("/dl/cn")
+		customDirID := spy.ensurePath("/custom/archive")
+		spy.ensurePath("/media/cn")
+		spy.ensurePath("/media/jav")
+
+		// Single file inside /custom/archive AND single file inside /dl (MixedInbox), passed with Size=0
+		// so planTargetReview must resolve InboxRef (NOT cfg.CategoryInboxDir("cn")=/dl/cn) to hydrate Size and sourceParentID.
+		customFile := spy.addFile(customDirID, "任意目录国产片.mp4", 220*1024*1024, settledMtime)
+		mixedFile := spy.addFile(mixedID, "混合目录强制国产片.mp4", 240*1024*1024, settledMtime)
+
+		cfg := config.DefaultConfig()
+		cfg.Backend = config.Backend115
+		cfg.Cookies115 = "UID=1_1_1; CID=2; SEID=3"
+		cfg.MixedInbox = "/dl"
+		cfg.CnInbox = "/dl/cn"
+		cfg.CnLibrary = "/media/cn"
+		cfg.JavLibrary = "/media/jav"
+		cfg.Cover.Enabled = false
+		if err := database.SaveConfig(ctx, cfg); err != nil {
+			t.Fatalf("SaveConfig error = %v", err)
+		}
+
+		eng := New(database, NewHub(),
+			WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return spy, nil }),
+			WithNowFunc(func() time.Time { return now }),
+			WithOpDelayOverride(0, 0),
+		)
+
+		prepCustom, err := eng.PrepareInboxItems(ctx, []InboxTargetItem{
+			{
+				SourceID:   customFile,
+				SourceName: "任意目录国产片.mp4",
+				InboxRef:   "/custom/archive",
+				RouteHint:  "cn",
+				ForceRoute: true,
+				IsDir:      false,
+			},
+			{
+				SourceID:   mixedFile,
+				SourceName: "混合目录强制国产片.mp4",
+				InboxRef:   "/dl",
+				RouteHint:  "cn",
+				ForceRoute: true,
+				IsDir:      false,
+			},
+		}, false)
+		if err != nil || !prepCustom.OK || prepCustom.Prepared != 2 || len(prepCustom.Items) != 2 {
+			t.Fatalf("115 PrepareInboxItems(ForceRoute) failed: res=%+v err=%v", prepCustom, err)
+		}
+		if prepCustom.Items[0].SourceDir != "/custom/archive" {
+			t.Fatalf("expected custom SourceDir preserved as /custom/archive, got %q", prepCustom.Items[0].SourceDir)
+		}
+		if prepCustom.Items[1].SourceDir != "/dl" {
+			t.Fatalf("expected ForceRoute to preserve MixedInbox InboxRef /dl instead of replacing with /dl/cn, got %q", prepCustom.Items[1].SourceDir)
+		}
+
+		// Live Organize from arbitrary dir (without prior prepare) must move file cleanly out of /custom/archive.
+		customFile2 := spy.addFile(customDirID, "任意目录直入库.mp4", 210*1024*1024, settledMtime)
+		orgCustom, err := eng.OrganizeInboxItems(ctx, []InboxTargetItem{{
+			SourceID:   customFile2,
+			SourceName: "任意目录直入库.mp4",
+			InboxRef:   "/custom/archive",
+			RouteHint:  "cn",
+			ForceRoute: true,
+			IsDir:      false,
+		}}, false, false)
+		if err != nil || !orgCustom.OK || orgCustom.Approved != 1 {
+			t.Fatalf("115 OrganizeInboxItems(arbitrary dir, ForceRoute) failed: res=%+v err=%v", orgCustom, err)
+		}
+		gotCN := testNames(spy.listChildrenByPath("/media/cn/任意目录直入库"))
+		if !slices.Equal(gotCN, []string{"任意目录直入库.mp4"}) {
+			t.Fatalf("expected arbitrary dir file ingested to /media/cn/任意目录直入库, got %v", gotCN)
+		}
+	}
+}
