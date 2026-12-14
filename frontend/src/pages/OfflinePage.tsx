@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
+  Download,
   FolderInput,
   Play,
   RefreshCw,
@@ -28,6 +29,7 @@ import {
   Button,
   Callout,
   ConfirmDialog,
+  EmptyState,
   ProgressBar,
   type BadgeVariant,
 } from '../components/ui';
@@ -115,7 +117,9 @@ export function OfflinePage({
       else setLoading(true);
       setLoadError('');
       try {
-        const res = await api.listOfflineTasks(force);
+        const res = await api.listOfflineTasks(
+          force ? { sync: true, force: true } : false,
+        );
         setData(res);
         setFallbackCtx(null);
 
@@ -139,7 +143,7 @@ export function OfflinePage({
       } catch (err) {
         const msg = err instanceof Error ? err.message : '读取离线任务失败';
         setLoadError(msg);
-        if (silent) toast.error('刷新离线任务失败', msg);
+        if (silent) toast.error(force ? '同步云端离线任务失败' : '读取离线任务失败', msg);
 
         const fb = await resolveOfflineFallback(err);
         setFallbackCtx(fb);
@@ -172,20 +176,6 @@ export function OfflinePage({
   const effectiveConfigured = data?.configured ?? fallbackCtx?.configured ?? true;
   const effectiveSupported = data?.supported ?? fallbackCtx?.supported ?? true;
   const effectiveBackend = data?.backend || fallbackCtx?.backend || '';
-
-  const hasActiveTasks = useMemo(
-    () => tasks.some(isOfflineTaskActive),
-    [tasks],
-  );
-
-  useEffect(() => {
-    if (!hasActiveTasks) return;
-    const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      void loadTasks(true, false);
-    }, 30_000);
-    return () => window.clearInterval(timer);
-  }, [hasActiveTasks, loadTasks]);
 
   const targetLabelMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -239,7 +229,7 @@ export function OfflinePage({
         });
       }
       toast.success('已重试离线任务', task.name || task.url || task.info_hash);
-      await loadTasks(true);
+      await loadTasks(true, false);
     } catch (err) {
       toast.error('重试失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -257,7 +247,7 @@ export function OfflinePage({
       });
       toast.success('已删除离线任务');
       setDeleteTarget(null);
-      await loadTasks(true);
+      await loadTasks(true, false);
     } catch (err) {
       toast.error('删除任务失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -272,7 +262,7 @@ export function OfflinePage({
       await api.deleteOfflineTasks({ scope: clearScope });
       toast.success(clearScope === 'done' ? '已清理已完成任务' : '已清理异常任务');
       setClearScope(null);
-      await loadTasks(true);
+      await loadTasks(true, false);
     } catch (err) {
       toast.error('清理失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -336,7 +326,7 @@ export function OfflinePage({
             writeOfflineAutoOrganize(next);
           }}
           onNavigate={onNavigate}
-          onSubmitted={() => loadTasks(true)}
+          onSubmitted={() => loadTasks(true, false)}
         />
       </section>
 
@@ -349,6 +339,16 @@ export function OfflinePage({
                 {tasks.length}
               </span>
             </div>
+            {data ? (
+              <span
+                className={`stitch-pill${data.synced_at ? ' mono tnum' : ''}`}
+                data-testid="offline-sync-status"
+              >
+                {data.synced_at
+                  ? `上次同步 ${formatShortTime(data.synced_at)}`
+                  : '仅本地缓存 · 未同步云端'}
+              </span>
+            ) : null}
             {quotaKnown ? (
               <span
                 className="stitch-pill is-brand mono tnum"
@@ -390,12 +390,12 @@ export function OfflinePage({
             <Button
               size="sm"
               loading={refreshing}
-              disabled={loading}
+              disabled={loading || !effectiveConfigured || !effectiveSupported}
               data-testid="offline-refresh"
               onClick={() => void loadTasks(true, true)}
             >
               <RefreshCw size={13} aria-hidden="true" />
-              刷新
+              同步云端
             </Button>
             <Button
               size="sm"
@@ -425,7 +425,7 @@ export function OfflinePage({
                 tone="danger"
                 role="alert"
                 actions={
-                  <Button size="sm" onClick={() => void loadTasks(false)}>
+                  <Button size="sm" onClick={() => void loadTasks(false, false)}>
                     重试
                   </Button>
                 }
@@ -433,7 +433,52 @@ export function OfflinePage({
                 {loadError}
               </Callout>
             </div>
-          ) : loading && !data ? null : tasks.length === 0 ? null : filteredTasks.length === 0 ? (
+          ) : loading && !data ? null : tasks.length === 0 ? (
+            <div className="u-p-4">
+              <EmptyState
+                compact
+                icon={<Download size={20} />}
+                title={
+                  !effectiveConfigured
+                    ? '尚未配置云盘存储'
+                    : !effectiveSupported
+                      ? '当前存储后端不支持离线下载'
+                      : data?.synced_at
+                        ? '当前暂无离线任务'
+                        : '尚未同步云端离线任务'
+                }
+                description={
+                  !effectiveConfigured
+                    ? '请先在系统设置中完成存储连接配置。'
+                    : !effectiveSupported
+                      ? '请切换到支持离线下载的云盘存储后端。'
+                      : '为降低云盘风控，打开页面默认不自动拉取云端历史任务；点击「同步云端」仅拉取最新一页。'
+                }
+                actions={
+                  !effectiveConfigured ? (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => onNavigate('settings', 'storage')}
+                    >
+                      配置存储
+                    </Button>
+                  ) : effectiveSupported ? (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      loading={refreshing}
+                      data-testid="offline-empty-sync"
+                      onClick={() => void loadTasks(true, true)}
+                    >
+                      <RefreshCw size={13} aria-hidden="true" />
+                      同步云端
+                    </Button>
+                  ) : undefined
+                }
+              />
+            </div>
+          ) : filteredTasks.length === 0 ? (
             <div className="t-meta u-p-4">当前筛选下无任务</div>
           ) : (
             <div className="stitch-table-wrap">
