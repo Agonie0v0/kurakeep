@@ -99,10 +99,15 @@ export function OfflinePage({
 
   const onCountRef = useRef(onOfflineCountChange);
   onCountRef.current = onOfflineCountChange;
+  const mounted = useRef(false);
+  const taskRequest = useRef(0);
+  const configRequest = useRef(0);
 
   const syncAutoOrganizeConfig = useCallback(async () => {
+    const request = ++configRequest.current;
     try {
       const cfg = await api.getConfig();
+      if (request !== configRequest.current) return;
       const val = Boolean(cfg.engine?.auto_organize_offline);
       setAutoOrganize(val);
       writeOfflineAutoOrganize(val);
@@ -113,6 +118,8 @@ export function OfflinePage({
 
   const loadTasks = useCallback(
     async (silent = false, force = false) => {
+      if (!mounted.current) return;
+      const request = ++taskRequest.current;
       if (silent) setRefreshing(true);
       else setLoading(true);
       setLoadError('');
@@ -120,8 +127,11 @@ export function OfflinePage({
         const res = await api.listOfflineTasks(
           force ? { sync: true, force: true } : false,
         );
+        if (request !== taskRequest.current) return;
         setData(res);
         setFallbackCtx(null);
+        const tasks = Array.isArray(res.tasks) ? res.tasks : [];
+        onCountRef.current?.(tasks.filter(isOfflineTaskActive).length);
 
         let nextFallbackTargets: OfflineTargetOption[] = [];
         if (
@@ -136,29 +146,36 @@ export function OfflinePage({
             // ignore
           }
         }
-        setFallbackTargets(nextFallbackTargets);
-
-        const tasks = Array.isArray(res.tasks) ? res.tasks : [];
-        onCountRef.current?.(tasks.filter(isOfflineTaskActive).length);
+        if (request === taskRequest.current) setFallbackTargets(nextFallbackTargets);
       } catch (err) {
+        if (request !== taskRequest.current) return;
         const msg = err instanceof Error ? err.message : '读取离线任务失败';
         setLoadError(msg);
         if (silent) toast.error(force ? '同步云端离线任务失败' : '读取离线任务失败', msg);
 
         const fb = await resolveOfflineFallback(err);
+        if (request !== taskRequest.current) return;
         setFallbackCtx(fb);
         setFallbackTargets(fb.targets);
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (request === taskRequest.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [toast],
   );
 
   useEffect(() => {
+    mounted.current = true;
     void loadTasks(data !== null, false);
     void syncAutoOrganizeConfig();
+    return () => {
+      mounted.current = false;
+      taskRequest.current++;
+      configRequest.current++;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshNonce]);
 
@@ -322,6 +339,7 @@ export function OfflinePage({
           backend={effectiveBackend}
           autoOrganize={autoOrganize}
           onAutoOrganizeChange={(next) => {
+            configRequest.current++;
             setAutoOrganize(next);
             writeOfflineAutoOrganize(next);
           }}

@@ -6,11 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"mime"
 	"net/http"
-	"path"
-	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -145,6 +141,8 @@ func (s *Server) buildRouter() chi.Router {
 
 			priv.Get("/status", s.handleGetStatus)
 			priv.Get("/dashboard", s.handleGetDashboard)
+			priv.Get("/panel", s.handleGetPanel)
+			priv.Get("/panel/connections", s.handleGetPanelConnections)
 
 			priv.Post("/run", s.handleTriggerRun)
 			priv.Post("/run/cancel", s.handleCancelRun)
@@ -276,50 +274,6 @@ func (s *Server) buildRouter() chi.Router {
 		r.Handle("/*", spaHandler)
 	}
 	return r
-}
-
-func newSPAHandler(distFS fs.FS) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-
-		cleaned := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-		if cleaned == "" {
-			cleaned = "index.html"
-		}
-
-		if info, err := fs.Stat(distFS, cleaned); err == nil && !info.IsDir() {
-			serveEmbeddedFile(w, r, distFS, cleaned)
-			return
-		}
-
-		// SPA fallback to index.html for client-side paths.
-		serveEmbeddedFile(w, r, distFS, "index.html")
-	})
-}
-
-func serveEmbeddedFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) {
-	data, err := fs.ReadFile(fsys, name)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	if ct := mime.TypeByExtension(filepath.Ext(name)); ct != "" {
-		w.Header().Set("Content-Type", ct)
-	}
-	if strings.HasPrefix(name, "assets/") {
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	} else {
-		w.Header().Set("Cache-Control", "no-cache")
-	}
-	if r.Method == http.MethodHead {
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
 }
 
 func readJSON(r *http.Request, dst any) error {

@@ -1,6 +1,7 @@
 import { useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   CircleAlert,
   Eye,
   EyeOff,
@@ -35,7 +36,6 @@ export function LoginPage({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  void appearance;
   const showDefaultHint = Boolean(defaultCredentials || defaultPassword);
   const badgeVersion = formatDisplayVersion(versionText);
 
@@ -72,17 +72,10 @@ export function LoginPage({
   const passwordInvalid = Boolean(error && (!password || Boolean(username.trim())));
 
   return (
-    <div className="login-page">
-      <div className="login-ambient" aria-hidden="true">
-        <span className="login-orb login-orb-1" />
-        <span className="login-orb login-orb-2" />
-        <span className="login-orb login-orb-3" />
-      </div>
+    <main className="login-page">
 
       <section
         className="login-dialog"
-        role="dialog"
-        aria-modal="true"
         aria-labelledby="kurakeep-login-title"
       >
         <header className="login-header">
@@ -92,11 +85,12 @@ export function LoginPage({
             </span>
               <div className="login-brand-text">
                 <div className="login-title-line">
-                  <h1 id="kurakeep-login-title">KuraKeep</h1>
+                  <strong className="brand-name">KuraKeep</strong>
                   <span className="badge login-version">{badgeVersion}</span>
                 </div>
               </div>
             </div>
+            <h1 id="kurakeep-login-title">登录工作台</h1>
           </header>
 
           <form
@@ -199,16 +193,19 @@ export function LoginPage({
               loading={submitting}
               className="login-submit"
             >
-              {submitting ? '正在登录…' : '登录控制台'}
+              {submitting ? '正在登录…' : <>登录 <ArrowRight /></>}
             </Button>
           </form>
 
           {showDefaultHint ? (
             <footer className="login-footer">
-              默认凭据：admin / kurakeep · 登录后建议前往设置修改
+              首次登录后，请在「账号与安全」修改默认密码。
             </footer>
           ) : null}
         </section>
-      </div>
+        <button className="login-mode" type="button" onClick={() => appearance.setMode(appearance.resolvedScheme === 'dark' ? 'light' : 'dark')}>
+          {appearance.resolvedScheme === 'dark' ? '浅色模式' : '深色模式'}
+        </button>
+      </main>
   );
 }

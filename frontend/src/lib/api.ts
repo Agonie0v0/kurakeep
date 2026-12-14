@@ -9,6 +9,8 @@ import type {
   CategoryConfig,
   ConfigImportResponse,
   DashboardResponse,
+  PanelResponse,
+  PanelConnections,
   DeadlinksListResponse,
   DeadlinksScanResponse,
   DiagnosticsResult,
@@ -218,8 +220,11 @@ export const api = {
   },
 
   // Dashboard & Status
-  getStatus: () => request<SystemStatus>('/api/status'),
+  getStatus: (signal?: AbortSignal) => request<SystemStatus>('/api/status', { signal }, { timeoutMs: 8_000 }),
   getDashboard: () => request<DashboardResponse>('/api/dashboard'),
+  getPanel: (signal?: AbortSignal) => request<PanelResponse>('/api/panel', { signal }),
+  getConnections: (signal: AbortSignal) =>
+    request<PanelConnections>('/api/panel/connections', { signal }),
 
   // Run & Logs
   triggerRun: (dry_run?: boolean) =>
@@ -268,8 +273,10 @@ export const api = {
     }),
 
   // Review / Workbench
-  listReview: (status = 'pending') =>
-    request<{ items: ReviewItem[] }>(`/api/review?status=${encodeURIComponent(status)}`),
+  listReview: (status = 'pending', limit?: number) =>
+    request<{ items: ReviewItem[] }>(
+      `/api/review?status=${encodeURIComponent(status)}${limit ? `&limit=${limit}` : ''}`,
+    ),
   scanReview: () =>
     request<{ ok: boolean; scanned: number; items: ReviewItem[] }>('/api/review/scan', {
       method: 'POST',
@@ -458,8 +465,8 @@ export const api = {
     }),
 
   // History
-  getHistoryItem: (id: number) =>
-    request<HistoryItem>(`/api/history/${encodeURIComponent(String(id))}`),
+  getHistoryItem: (id: number, signal?: AbortSignal) =>
+    request<HistoryItem>(`/api/history/${encodeURIComponent(String(id))}`, { signal }),
   queryHistory: (params: {
     page?: number;
     page_size?: number;
@@ -476,7 +483,7 @@ export const api = {
     suspect_only?: boolean;
     min_rating?: number;
     tag?: string;
-  }) => {
+  }, signal?: AbortSignal) => {
     const sp = new URLSearchParams();
     sp.set('page', String(params.page ?? 1));
     sp.set('page_size', String(params.page_size ?? 25));
@@ -495,11 +502,11 @@ export const api = {
     }
     if (params.tag) sp.set('tag', params.tag);
     sp.set('only_live', params.only_live ? 'true' : 'false');
-    return request<HistoryQueryResponse>(`/api/history?${sp.toString()}`);
+    return request<HistoryQueryResponse>(`/api/history?${sp.toString()}`, { signal });
   },
   exportHistoryUrl: (format: 'csv' | 'json') =>
     `/api/history/export?format=${format}`,
-  getLibrarySummary: () => request<LibrarySummary>('/api/library/summary'),
+  getLibrarySummary: (signal?: AbortSignal) => request<LibrarySummary>('/api/library/summary', { signal }),
   updateHistoryMeta: (
     id: number,
     payload: { user_rating?: number; user_tags?: string[] },
@@ -597,6 +604,7 @@ export const api = {
       name_starts_with?: string;
       person?: string;
     } = {},
+    signal?: AbortSignal,
   ) => {
     const sp = new URLSearchParams();
     if (params.mode) sp.set('mode', params.mode);
@@ -613,16 +621,18 @@ export const api = {
     const qs = sp.toString();
     return request<EmbyBrowseResponse>(
       qs ? `/api/emby/library?${qs}` : '/api/emby/library',
+      { signal },
     );
   },
   getEmbyItemDetail: (id: string) =>
     request<EmbyItemDetailResponse>(`/api/emby/items/${encodeURIComponent(id)}`),
-  getEmbyGenres: (parentId?: string) => {
+  getEmbyGenres: (parentId?: string, signal?: AbortSignal) => {
     const clean = (parentId || '').trim();
     return request<EmbyGenresResponse>(
       clean
         ? `/api/emby/genres?parent_id=${encodeURIComponent(clean)}`
         : '/api/emby/genres',
+      { signal },
     );
   },
   buildEmbyImageUrl: (

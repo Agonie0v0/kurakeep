@@ -65,6 +65,11 @@ type DB struct {
 	maxLogs  int64
 	logCount atomic.Int64
 	pruneMu  sync.Mutex
+
+	dashboard    summaryCache[DashboardStats]
+	library      summaryCache[LibrarySummary]
+	panelHistory summaryCache[panelHistoryStats]
+	ingested     summaryCache[int]
 }
 
 // BackupInfo describes a persisted SQLite backup file in BackupDir.
@@ -328,6 +333,12 @@ func (d *DB) rlockDB() (*sql.DB, error) {
 }
 
 func (d *DB) init(ctx context.Context) error {
+	// Restore can replace the file with a different library at the same revision.
+	d.dashboard.entry.Store(nil)
+	d.library.entry.Store(nil)
+	d.panelHistory.entry.Store(nil)
+	d.ingested.entry.Store(nil)
+
 	pragmas := []string{
 		`PRAGMA journal_mode=WAL;`,
 		`PRAGMA synchronous=NORMAL;`,
@@ -486,11 +497,19 @@ CREATE INDEX IF NOT EXISTS idx_logs_run_id ON logs(run_id, id DESC);
 		`CREATE INDEX IF NOT EXISTS idx_history_quality ON history(quality_tier);`,
 		`CREATE INDEX IF NOT EXISTS idx_history_fingerprint ON history(fingerprint);`,
 		`CREATE INDEX IF NOT EXISTS idx_history_checked ON history(last_checked_at);`,
+		`CREATE INDEX IF NOT EXISTS idx_history_feed ON history(dry_run, action, ts DESC, id DESC, media_type);`,
+		`CREATE INDEX IF NOT EXISTS idx_history_panel_status ON history(dry_run, action, link_status COLLATE NOCASE, emby_status, file_size, quality_tier)
+			WHERE dry_run = 0 AND action = 'ingested';`,
+		`CREATE INDEX IF NOT EXISTS idx_history_deleted ON history(dry_run, deleted_files)
+			WHERE dry_run = 0 AND deleted_files != '' AND deleted_files != '[]';`,
 	}
 	for _, idxStmt := range postMigrationIndexes {
 		if _, err := d.sqlDB.ExecContext(ctx, idxStmt); err != nil {
 			return fmt.Errorf("create index %q: %w", idxStmt, err)
 		}
+	}
+	if _, err := d.sqlDB.ExecContext(ctx, summaryRevisionSchema); err != nil {
+		return fmt.Errorf("init summary revision: %w", err)
 	}
 
 	if err := d.initV1Tables(ctx); err != nil {
@@ -564,17 +583,19 @@ func (d *DB) SetKV(ctx context.Context, key, val string) error {
 
 // LoadConfig loads AppConfig from SQLite kv storage and normalizes defaults.
 func (d *DB) LoadConfig(ctx context.Context) (config.AppConfig, error) {
-	cfg := config.DefaultConfig()
-	raw, ok, err := d.GetKV(ctx, configKVKey)
+	raw, _, err := d.GetKV(ctx, configKVKey)
 	if err != nil {
-		return cfg, err
+		return config.DefaultConfig(), err
 	}
-	if !ok || strings.TrimSpace(raw) == "" {
-		cfg.Normalize()
-		return cfg, nil
-	}
-	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-		return cfg, fmt.Errorf("unmarshal app_config: %w", err)
+	return decodeConfig(raw)
+}
+
+func decodeConfig(raw string) (config.AppConfig, error) {
+	cfg := config.DefaultConfig()
+	if strings.TrimSpace(raw) != "" {
+		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+			return cfg, fmt.Errorf("unmarshal app_config: %w", err)
+		}
 	}
 	cfg.Normalize()
 	return cfg, nil
@@ -878,10 +899,30 @@ func (d *DB) QueryHistory(ctx context.Context, f HistoryFilter) ([]HistoryItem, 
 	}
 	defer d.connMu.RUnlock()
 
+	// Keep the total and rows in the same snapshot during concurrent ingestion.
+	tx, err := sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
+	count := func(tx *sql.Tx) (int, error) {
+		var total int
+		err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM history `+whereSQL, args...).Scan(&total)
+		return total, err
+	}
 	var total int
-	countQuery := `SELECT COUNT(*) FROM history ` + whereSQL
-	if err := sqlDB.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
+	// The default library view has one shared count across all pages.
+	f.Page, f.PageSize = 0, 0
+	if f == (HistoryFilter{OnlyLive: true, Action: "ingested"}) {
+		total, err = cached(ctx, tx, &d.ingested, count)
+	} else {
+		total, err = count(tx)
+	}
+	if err != nil {
 		return nil, 0, fmt.Errorf("count history: %w", err)
+	}
+	if total == 0 || page-1 > (total-1)/pageSize {
+		return []HistoryItem{}, total, nil
 	}
 
 	offset := (page - 1) * pageSize
@@ -889,7 +930,7 @@ func (d *DB) QueryHistory(ctx context.Context, f HistoryFilter) ([]HistoryItem, 
 	FROM history ` + whereSQL + ` ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`
 
 	queryArgs := append(append([]any{}, args...), pageSize, offset)
-	items, err := scanHistoryRows(ctx, sqlDB, selectQuery, queryArgs...)
+	items, err := scanHistoryRows(ctx, tx, selectQuery, queryArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1332,7 +1373,11 @@ func (d *DB) ListAllHistoryForExport(ctx context.Context, f HistoryFilter) ([]Hi
 	return scanHistoryRows(ctx, sqlDB, selectQuery, args...)
 }
 
-func scanHistoryRows(ctx context.Context, sqlDB *sql.DB, query string, args ...any) ([]HistoryItem, error) {
+type historyReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func scanHistoryRows(ctx context.Context, sqlDB historyReader, query string, args ...any) ([]HistoryItem, error) {
 	rows, err := sqlDB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query history: %w", err)
@@ -1384,10 +1429,28 @@ func (d *DB) GetDashboardStats(ctx context.Context) (DashboardStats, error) {
 	}
 	defer d.connMu.RUnlock()
 
-	return getDashboardStatsLocked(ctx, sqlDB)
+	tx, err := sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return DashboardStats{}, err
+	}
+	defer tx.Rollback()
+	return d.dashboardStatsLocked(ctx, tx)
 }
 
-func getDashboardStatsLocked(ctx context.Context, sqlDB *sql.DB) (DashboardStats, error) {
+func (d *DB) dashboardStatsLocked(ctx context.Context, tx *sql.Tx) (DashboardStats, error) {
+	stats, err := cached(ctx, tx, &d.dashboard, func(tx *sql.Tx) (DashboardStats, error) {
+		return queryDashboardHistory(ctx, tx)
+	})
+	if err != nil {
+		return DashboardStats{}, err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM review_queue WHERE status = 'pending'`).Scan(&stats.Totals.PendingReview); err != nil {
+		return DashboardStats{}, fmt.Errorf("query pending review total: %w", err)
+	}
+	return stats.clone(), nil
+}
+
+func queryDashboardHistory(ctx context.Context, sqlDB *sql.Tx) (DashboardStats, error) {
 	var stats DashboardStats
 	stats.Totals.ByCategory = map[string]int{}
 
@@ -1396,7 +1459,7 @@ func getDashboardStatsLocked(ctx context.Context, sqlDB *sql.DB) (DashboardStats
 		`SELECT LOWER(TRIM(media_type)), COUNT(*)
 		FROM history
 		WHERE dry_run = 0 AND action = 'ingested'
-		GROUP BY LOWER(TRIM(media_type))`,
+		GROUP BY media_type`,
 	)
 	if err != nil {
 		return stats, fmt.Errorf("query ingested totals: %w", err)
@@ -1427,16 +1490,11 @@ func getDashboardStatsLocked(ctx context.Context, sqlDB *sql.DB) (DashboardStats
 	}
 	catRows.Close()
 
-	if err := sqlDB.QueryRowContext(
-		ctx,
-		`SELECT COUNT(*) FROM review_queue WHERE status = 'pending'`,
-	).Scan(&stats.Totals.PendingReview); err != nil {
-		return stats, fmt.Errorf("query pending review total: %w", err)
-	}
-
 	delRows, err := sqlDB.QueryContext(
 		ctx,
-		`SELECT deleted_files FROM history WHERE dry_run = 0 AND deleted_files != '' AND deleted_files != '[]'`,
+		`SELECT deleted_files, COUNT(*) FROM history
+		 WHERE dry_run = 0 AND deleted_files != '' AND deleted_files != '[]'
+		 GROUP BY deleted_files`,
 	)
 	if err != nil {
 		return stats, fmt.Errorf("query deleted files: %w", err)
@@ -1444,11 +1502,12 @@ func getDashboardStatsLocked(ctx context.Context, sqlDB *sql.DB) (DashboardStats
 	deletedTotal := 0
 	for delRows.Next() {
 		var raw string
-		if err := delRows.Scan(&raw); err != nil {
+		var count int
+		if err := delRows.Scan(&raw, &count); err != nil {
 			delRows.Close()
 			return stats, fmt.Errorf("scan deleted files: %w", err)
 		}
-		deletedTotal += len(unmarshalStringSlice(raw))
+		deletedTotal += count * len(unmarshalStringSlice(raw))
 	}
 	if err := delRows.Err(); err != nil {
 		delRows.Close()
@@ -1474,8 +1533,9 @@ func getDashboardStatsLocked(ctx context.Context, sqlDB *sql.DB) (DashboardStats
 
 	histRows, err := sqlDB.QueryContext(
 		ctx,
-		`SELECT ts, media_type, action FROM history WHERE dry_run = 0 AND ts >= ?`,
-		start.Unix(),
+		`SELECT ts, media_type, action FROM history
+		 WHERE dry_run = 0 AND action IN ('ingested', 'review') AND ts >= ? AND ts < ?`,
+		start.Unix(), today.AddDate(0, 0, 1).Unix(),
 	)
 	if err != nil {
 		return stats, fmt.Errorf("query daily stats: %w", err)
@@ -2041,6 +2101,11 @@ func (d *DB) GetReviewItemBySourceKey(ctx context.Context, sourceKey string) (*R
 
 // ListReviewItems returns review items filtered by status (empty or "all" returns all items).
 func (d *DB) ListReviewItems(ctx context.Context, status string) ([]ReviewItem, error) {
+	return d.ListReviewItemsLimited(ctx, status, 0)
+}
+
+// ListReviewItemsLimited optionally restricts the result to the newest entries.
+func (d *DB) ListReviewItemsLimited(ctx context.Context, status string, limit int) ([]ReviewItem, error) {
 	status = strings.TrimSpace(status)
 	var (
 		query string
@@ -2051,6 +2116,10 @@ func (d *DB) ListReviewItems(ctx context.Context, status string) ([]ReviewItem, 
 	} else {
 		query = `SELECT` + reviewSelectCols + ` FROM review_queue WHERE status = ? ORDER BY updated_at DESC, id DESC`
 		args = append(args, status)
+	}
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
 	}
 
 	sqlDB, err := d.rlockDB()
@@ -2414,30 +2483,44 @@ func buildHistoryWhere(f HistoryFilter) (string, []any) {
 // GetLibrarySummary aggregates live (non dry-run) successfully ingested records:
 // top 20 actors, rich actor stats, storage ledger, user tags, providers, C/U suffix counts, quality tier counts, and dashboard totals.
 func (d *DB) GetLibrarySummary(ctx context.Context) (LibrarySummary, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return LibrarySummary{}, err
+	}
+	defer d.connMu.RUnlock()
+	tx, err := sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return LibrarySummary{}, err
+	}
+	defer tx.Rollback()
+
+	stats, err := d.dashboardStatsLocked(ctx, tx)
+	if err != nil {
+		return LibrarySummary{}, err
+	}
+	sum, err := cached(ctx, tx, &d.library, func(tx *sql.Tx) (LibrarySummary, error) {
+		return queryLibrarySummary(ctx, tx)
+	})
+	if err != nil {
+		return LibrarySummary{}, err
+	}
+	sum = sum.clone()
+	sum.Totals = stats.Totals
+	return sum, nil
+}
+
+func queryLibrarySummary(ctx context.Context, tx *sql.Tx) (LibrarySummary, error) {
 	sum := LibrarySummary{
 		Actors:        []NameCount{},
 		Providers:     []NameCount{},
 		SuffixCounts:  map[string]int{"C": 0, "U": 0, "UC": 0, "none": 0},
 		QualityCounts: map[string]int{"4K": 0, "1080p": 0, "720p": 0, "SD": 0, "unknown": 0},
-		Totals:        Totals{ByCategory: map[string]int{}},
 		ActorStats:    []ActorStat{},
 		StorageLedger: defaultStorageLedger(),
 		Tags:          []NameCount{},
 	}
 
-	sqlDB, err := d.rlockDB()
-	if err != nil {
-		return sum, err
-	}
-	defer d.connMu.RUnlock()
-
-	stats, err := getDashboardStatsLocked(ctx, sqlDB)
-	if err != nil {
-		return sum, err
-	}
-	sum.Totals = stats.Totals
-
-	if err := populateLibrarySummaryLocked(ctx, sqlDB, &sum); err != nil {
+	if err := populateLibrarySummaryLocked(ctx, tx, &sum); err != nil {
 		return sum, err
 	}
 	return sum, nil
@@ -2478,7 +2561,7 @@ func marshalStringSlice(in []string) (string, error) {
 }
 
 func unmarshalStringSlice(raw string) []string {
-	if strings.TrimSpace(raw) == "" {
+	if raw == "[]" || strings.TrimSpace(raw) == "" {
 		return []string{}
 	}
 	var out []string

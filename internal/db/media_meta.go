@@ -172,7 +172,7 @@ func coverSourceScore(coverFile, javProvider, javID, javCoverURL string) int {
 	}
 }
 
-func resolveCategoryLabelMapLocked(ctx context.Context, sqlDB *sql.DB) (map[string]string, []string) {
+func resolveCategoryLabelMapLocked(ctx context.Context, sqlDB *sql.Tx) (map[string]string, []string) {
 	labels := map[string]string{
 		"jav":     "日区",
 		"cn":      "国产",
@@ -215,7 +215,7 @@ func resolveCategoryLabelMapLocked(ctx context.Context, sqlDB *sql.DB) (map[stri
 	return labels, seedOrder
 }
 
-func populateLibrarySummaryLocked(ctx context.Context, sqlDB *sql.DB, sum *LibrarySummary) error {
+func populateLibrarySummaryLocked(ctx context.Context, sqlDB *sql.Tx, sum *LibrarySummary) error {
 	catLabels, seedCats := resolveCategoryLabelMapLocked(ctx, sqlDB)
 	ledger := make([]StorageBucket, 0, len(seedCats)*2)
 	cat4KIdx := make(map[string]int, len(seedCats)+4)
@@ -253,27 +253,27 @@ func populateLibrarySummaryLocked(ctx context.Context, sqlDB *sql.DB, sum *Libra
 	}
 	defer rows.Close()
 
-	actorCounts := map[string]int{}
 	providerCounts := map[string]int{}
 	tagCounts := map[string]int{}
 	actorStatsMap := map[string]*actorAccumulator{}
 
+	// Reuse scan destinations instead of allocating 13 pointers per item.
+	var (
+		id          int64
+		mediaType   string
+		javNumber   string
+		actorsJSON  string
+		provider    string
+		suffix      string
+		qualityTier string
+		fileSize    int64
+		userRating  int
+		userTagsRaw string
+		coverFile   string
+		javCoverURL string
+		javID       string
+	)
 	for rows.Next() {
-		var (
-			id          int64
-			mediaType   string
-			javNumber   string
-			actorsJSON  string
-			provider    string
-			suffix      string
-			qualityTier string
-			fileSize    int64
-			userRating  int
-			userTagsRaw string
-			coverFile   string
-			javCoverURL string
-			javID       string
-		)
 		if err := rows.Scan(
 			&id, &mediaType, &javNumber, &actorsJSON, &provider, &suffix, &qualityTier,
 			&fileSize, &userRating, &userTagsRaw, &coverFile, &javCoverURL, &javID,
@@ -309,7 +309,6 @@ func populateLibrarySummaryLocked(ctx context.Context, sqlDB *sql.DB, sum *Libra
 				continue
 			}
 			seenActors[a] = struct{}{}
-			actorCounts[a]++
 
 			acc, ok := actorStatsMap[a]
 			if !ok {
@@ -382,11 +381,14 @@ func populateLibrarySummaryLocked(ctx context.Context, sqlDB *sql.DB, sum *Libra
 		return fmt.Errorf("iterate library summary: %w", err)
 	}
 
-	sum.Actors = topNameCounts(actorCounts, 20)
+	// ActorStats already has the desired count-descending/name-ascending order.
+	sum.ActorStats = buildActorStats(actorStatsMap)
+	for _, actor := range sum.ActorStats[:min(20, len(sum.ActorStats))] {
+		sum.Actors = append(sum.Actors, NameCount{Name: actor.Name, Count: actor.Count})
+	}
 	sum.Providers = topNameCounts(providerCounts, 0)
 	sum.Tags = topNameCounts(tagCounts, 0)
 	sum.StorageLedger = ledger
-	sum.ActorStats = buildActorStats(actorStatsMap)
 	return nil
 }
 

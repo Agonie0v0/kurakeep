@@ -1,7 +1,6 @@
 /* ==================== 2. themes.css：5 套 Stitch Liquid Studio 主题色板 ====================
    职责边界：定义 5 套主题配色令牌（liquid-glass / liquid-aurora / liquid-dusk / pure-light / liquid-dark）。
-   - 默认主预设 `liquid-glass` 采用 Stitch "KuraKeep Liquid Studio" 浅色琉璃色板：
-     #faf8ff 晨雾微光画布、#2e6be6 / #0051c8 钴蓝主色、#dae2ff 导航激活底、#f3f3fe / #ededf8 次级表面。
+   - 默认主预设 `liquid-glass` 采用湖面青绿与浅灰白工作区。
    - 内容区令牌（--surface-solid / --content-bg / --content-border / --content-shadow）：统一实底高可读。
    - 玻璃/浮层令牌（--rail-bg / --top-bg / --float / --dock-bg / --glass-blur / --glass-border）：服务于侧栏、顶栏、登录框与浮层。
    html[data-theme] = 明暗方案(light|dark)，html[data-preset] = 预设 id。
@@ -115,18 +114,30 @@
 
 /* 默认主预设：液态琉璃 (Stitch KuraKeep Liquid Studio) */
 :root[data-preset="liquid-glass"] {
-  --bg-a: #faf8ff;
-  --bg-b: #f3f3fe;
-  --body-spots:
-    radial-gradient(58rem 40rem at 0% 0%, rgba(46, 107, 230, 0.085), transparent 54%),
-    radial-gradient(52rem 36rem at 100% 0%, rgba(178, 197, 255, 0.18), transparent 50%),
-    radial-gradient(56rem 42rem at 70% 100%, rgba(16, 185, 129, 0.055), transparent 56%);
-  --body-base: linear-gradient(160deg, #faf8ff 0%, #f5f5ff 100%);
-  --accent: #2e6be6;
-  --accent-hover: #0051c8;
-  --accent-soft: #dae2ff;
-  --accent-ink: #001847;
-  --accent-line: rgba(46, 107, 230, 0.34);
+  --bg-a: #f5f7f8;
+  --bg-b: #eef4f3;
+  --body-spots: radial-gradient(70rem 32rem at 70% 0%, #eaf3f2, transparent 70%);
+  --body-base: linear-gradient(var(--bg-a), var(--bg-a));
+  --ink: #162f32;
+  --ink-2: #3d5158;
+  --muted: #64757b;
+  --surface-2: #f3f6f7;
+  --surface-3: #eaf0f1;
+  --content-border: #e1e9e9;
+  --content-shadow: 0 2px 4px rgba(32, 63, 64, 0.025);
+  --line: #dde6e7;
+  --line-soft: #e9eeee;
+  --line-strong: #cad7d8;
+  --rail-bg: #fff;
+  --top-bg: rgb(255 255 255 / calc(.65 + var(--g) * .35));
+  --nav-hover: #f2f6f6;
+  --row-hover: #f1f7f6;
+  --accent: #087d72;
+  --accent-hover: #06665d;
+  --accent-soft: #e0f3ef;
+  --accent-ink: #076f65;
+  --accent-line: #a7d6ce;
+  --ok: #07805b;
 }
 
 /* 极光薄荷 */

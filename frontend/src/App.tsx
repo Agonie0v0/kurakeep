@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppShell } from './components/AppShell';
 import type { CommandItem } from './components/CommandPalette';
 import {
@@ -6,29 +6,16 @@ import {
   resolveNavRoute,
   type ResolvedNavRoute,
 } from './components/Navigation';
-import { OfflineAddModal, isOfflineTaskActive } from './components/OfflineAddModal';
+import { isOfflineTaskActive } from './lib/offline';
 import { ToastProvider, useToast } from './components/Toast';
-import { Skeleton } from './components/ui';
+import { Button, Callout, ConfirmDialog, Skeleton } from './components/ui';
 import { useEventStream } from './hooks/useEventStream';
 import { api, setUnauthorizedHandler } from './lib/api';
 import { CategoryProvider } from './lib/categories';
 import { DiagnosticsProvider } from './lib/diagnostics';
 import { normalizeReviewItem } from './lib/format';
 import { useAppearance } from './lib/theme';
-import { AutoOrganizePage } from './pages/AutoOrganizePage';
-import { ExplorerPage } from './pages/ExplorerPage';
-import { GovernancePage } from './pages/GovernancePage';
-import { HealthBackupPage } from './pages/HealthBackupPage';
-import { InboxPage } from './pages/InboxPage';
-import { LearningAliasesPage } from './pages/LearningAliasesPage';
-import { LibraryPage } from './pages/LibraryPage';
 import { LoginPage } from './pages/LoginPage';
-import { LogsPage } from './pages/LogsPage';
-import { NamingRulesPage } from './pages/NamingRulesPage';
-import { OfflinePage } from './pages/OfflinePage';
-import { OverviewPage } from './pages/OverviewPage';
-import { ScraperLabPage } from './pages/ScraperLabPage';
-import { SettingsPage } from './pages/SettingsPage';
 import type {
   AuthMeResponse,
   AutoOrganizeTabId,
@@ -41,7 +28,9 @@ import type {
   LogEntry,
   NamingTabId,
   NavPage,
+  OfflineTask,
   OpsTabId,
+  PanelResponse,
   ReviewItem,
   SettingsTabId,
   SystemStatus,
@@ -51,9 +40,38 @@ import type {
   WordsConfig,
 } from './types/api';
 
-/**
- * 解析当前 URL hash 并映射到 5 组 13 板块 + 子页签，完整兼容所有旧版路由
- */
+const AutoOrganizePage = lazy(() => import('./pages/AutoOrganizePage').then(m => ({ default: m.AutoOrganizePage })));
+const ExplorerPage = lazy(() => import('./pages/ExplorerPage').then(m => ({ default: m.ExplorerPage })));
+const GovernancePage = lazy(() => import('./pages/GovernancePage').then(m => ({ default: m.GovernancePage })));
+const HealthBackupPage = lazy(() => import('./pages/HealthBackupPage').then(m => ({ default: m.HealthBackupPage })));
+const InboxPage = lazy(() => import('./pages/InboxPage').then(m => ({ default: m.InboxPage })));
+const LearningAliasesPage = lazy(() => import('./pages/LearningAliasesPage').then(m => ({ default: m.LearningAliasesPage })));
+const LibraryPage = lazy(() => import('./pages/LibraryPage').then(m => ({ default: m.LibraryPage })));
+const LogsPage = lazy(() => import('./pages/LogsPage').then(m => ({ default: m.LogsPage })));
+const NamingRulesPage = lazy(() => import('./pages/NamingRulesPage').then(m => ({ default: m.NamingRulesPage })));
+const OfflinePage = lazy(() => import('./pages/OfflinePage').then(m => ({ default: m.OfflinePage })));
+const OverviewPage = lazy(() => import('./pages/OverviewPage').then(m => ({ default: m.OverviewPage })));
+const ScraperLabPage = lazy(() => import('./pages/ScraperLabPage').then(m => ({ default: m.ScraperLabPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
+
+const OfflineAddModal = lazy(() => import('./components/OfflineAddModal').then(m => ({ default: m.OfflineAddModal })));
+
+// An open tab can outlive a deployment and reference a previous chunk hash.
+class PageBoundary extends Component<{ children: ReactNode }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return <Callout tone="danger" role="alert">
+      页面加载失败，请检查连接后 <Button size="sm" onClick={() => location.reload()}>重新加载</Button>
+    </Callout>;
+  }
+}
+
 function parseHashRoute(): ResolvedNavRoute {
   const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
   const [rawPath = '', rawQuery = ''] = rawHash.split('?');
@@ -64,6 +82,7 @@ function parseHashRoute(): ResolvedNavRoute {
 
 interface LibraryContext {
   actor?: string;
+  query?: string;
   focusId?: number;
   nonce: number;
 }
@@ -90,6 +109,11 @@ function AppContent() {
   const [autoDiagnose, setAutoDiagnose] = useState(false);
 
   const [status, setStatus] = useState<SystemStatus | null>(null);
+  const [panel, setPanel] = useState<PanelResponse | null>(null);
+  const [panelError, setPanelError] = useState('');
+  const [offlineTasks, setOfflineTasks] = useState<OfflineTask[] | null>();
+  const [confirmCommand, setConfirmCommand] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [offlineActiveCount, setOfflineActiveCount] = useState(0);
   const [addOfflineOpen, setAddOfflineOpen] = useState(false);
   const [offlineRefreshNonce, setOfflineRefreshNonce] = useState(0);
@@ -113,7 +137,12 @@ function AppContent() {
   const [paletteReviews, setPaletteReviews] = useState<ReviewItem[]>([]);
   const paletteLoadedAtRef = useRef(0);
   const ctxNonceRef = useRef(0);
-  const prevRunningRef = useRef(false);
+  const lastStatus = useRef<SystemStatus | null>(null);
+  const activePage = useRef(route.page);
+  const sessionRevision = useRef(0);
+  const panelRequest = useRef<AbortController | null>(null);
+  const offlineRequest = useRef(0);
+  const statusRevision = useRef(0);
 
   const navigate = useCallback((rawPage: NavPage, rawSubTab?: string) => {
     const next = resolveNavRoute(rawPage, rawSubTab);
@@ -130,7 +159,7 @@ function AppContent() {
   }, []);
 
   const openLibrary = useCallback(
-    (opts: { actor?: string; focusId?: number }) => {
+    (opts: { actor?: string; focusId?: number; query?: string }) => {
       navigate('library');
       ctxNonceRef.current += 1;
       setLibraryCtx({ ...opts, nonce: ctxNonceRef.current });
@@ -173,93 +202,84 @@ function AppContent() {
   }, []);
 
   const refreshOfflineCount = useCallback(async () => {
+    const request = ++offlineRequest.current;
+    // 离线页在挂载和 refreshNonce 变化时自行读取同一个本地列表，并回传角标。
+    if (activePage.current === 'offline') return;
+    setOfflineTasks((prior) => prior ?? undefined);
     try {
       const res = await api.listOfflineTasks();
+      if (request !== offlineRequest.current) return;
       const tasks = Array.isArray(res.tasks) ? res.tasks : [];
+      setOfflineTasks(tasks);
       setOfflineActiveCount(tasks.filter(isOfflineTaskActive).length);
     } catch {
-      // ignore offline polling errors on background refresh
+      if (request === offlineRequest.current) setOfflineTasks(null);
     }
   }, []);
 
+  // SSE 在重连时仅发送快照。两次快照间可能已经完整执行了一次短任务。
+  const acceptStatus = useCallback((next: SystemStatus) => {
+    const prev = lastStatus.current;
+    lastStatus.current = next;
+    statusRevision.current++;
+    setStatus(next);
+    if (!prev) return false;
+    const runEnded = prev.running && (!next.running || prev.current_run_id !== next.current_run_id);
+    const completionChanged = next.last_run_at != null && prev.last_run_at !== next.last_run_at;
+    if (!runEnded && !completionChanged) return false;
+    setOfflineRefreshNonce((n) => n + 1);
+    setInboxRefreshNonce((n) => n + 1);
+    return true;
+  }, []);
+
+  const refreshPanel = useCallback(async () => {
+    panelRequest.current?.abort();
+    const req = new AbortController();
+    panelRequest.current = req;
+    const revision = statusRevision.current;
+    try {
+      const next = await api.getPanel(req.signal);
+      if (req.signal.aborted) return;
+      if (revision === statusRevision.current) acceptStatus(next.status);
+      setLibraryTotal(next.totals.total_ingested);
+      setPendingCount(next.counts.pending);
+      setDupCount(next.counts.duplicates);
+      setDeadlinkCount(next.counts.deadlinks);
+      setEmbyPendingCount(next.emby_enabled ? next.counts.emby : 0);
+      setLearnCount(next.counts.learn);
+      setCategories(next.categories);
+      setPanel(next);
+      setPanelError('');
+      paletteLoadedAtRef.current = 0;
+    } catch (error) {
+      if (!req.signal.aborted) setPanelError(error instanceof Error ? error.message : '面板读取失败');
+    }
+  }, [acceptStatus]);
+
+  const refreshOverview = useCallback(async () => {
+    await Promise.all([refreshPanel(), refreshOfflineCount()]);
+  }, [refreshPanel, refreshOfflineCount]);
+
   const refreshRuntimeData = useCallback(async () => {
+    const session = sessionRevision.current;
     await Promise.allSettled([
-      api
-        .authMe()
-        .then((me) => applyAuthMe(me))
-        .catch(() => null),
-      api
-        .getStatus()
-        .then((st) => {
-          prevRunningRef.current = Boolean(st?.running);
-          setStatus(st);
-        })
-        .catch(() => null),
-      refreshOfflineCount(),
-      api
-        .getDashboard()
-        .then((dash) => {
-          if (dash?.totals) {
-            setLibraryTotal(dash.totals.total_ingested ?? 0);
-          }
-        })
-        .catch(() => null),
-      api
-        .listReview('pending')
-        .then((rev) => {
-          setPendingCount(Array.isArray(rev.items) ? rev.items.length : 0);
-        })
-        .catch(() => null),
-      api
-        .getVersion()
-        .then((ver) => setVersionInfo(ver))
-        .catch(() => null),
-      api
-        .listDuplicates('pending')
-        .then((dups) => {
-          if (dups && Array.isArray(dups.items)) setDupCount(dups.items.length);
-        })
-        .catch(() => null),
-      api
-        .listDeadlinks()
-        .then((dl) => {
-          if (dl && Array.isArray(dl.items)) setDeadlinkCount(dl.items.length);
-        })
-        .catch(() => null),
-      api
-        .getEmbyStatus()
-        .then((emby) => {
-          if (emby) setEmbyPendingCount((emby.pending ?? 0) + (emby.missing ?? 0));
-        })
-        .catch(() => null),
-      api
-        .listLearnCandidates('pending')
-        .then((learn) => {
-          if (learn && Array.isArray(learn.items)) setLearnCount(learn.items.length);
-        })
-        .catch(() => null),
-      api
-        .getConfig()
-        .then((cfg) => {
-          if (Array.isArray(cfg.categories)) {
-            setCategories(cfg.categories);
-          }
-        })
-        .catch(() => null),
+      refreshOverview(),
+      api.authMe().then((me) => {
+        if (session !== sessionRevision.current) return;
+        applyAuthMe(me);
+        setAuthenticated(me.authenticated);
+      }),
+      api.getVersion().then(setVersionInfo),
     ]);
-  }, [applyAuthMe, refreshOfflineCount]);
+  }, [applyAuthMe, refreshOverview]);
 
   const handleCheckUpdate = useCallback(async (force: boolean) => {
     setCheckingUpdate(true);
     try {
-      const [ver, chk] = await Promise.all([
-        api.getVersion().catch(() => null),
-        api.checkUpdate(force),
+      await Promise.allSettled([
+        api.getVersion().then(setVersionInfo),
+        api.checkUpdate(force).then(setUpdateCheck),
       ]);
-      if (ver) setVersionInfo(ver);
-      setUpdateCheck(chk);
-    } catch {
-      // ignore background update check network errors
     } finally {
       setCheckingUpdate(false);
     }
@@ -272,7 +292,7 @@ function AppContent() {
       setAuthenticated(me.authenticated);
       applyAuthMe(me);
       if (me.authenticated) {
-        void refreshRuntimeData();
+        void refreshOverview();
         void handleCheckUpdate(false);
       }
     } catch {
@@ -281,29 +301,70 @@ function AppContent() {
     } finally {
       setCheckingAuth(false);
     }
-  }, [applyAuthMe, handleCheckUpdate, refreshRuntimeData]);
+  }, [applyAuthMe, handleCheckUpdate, refreshOverview]);
 
   useEffect(() => {
-    void refreshAuthAndBootstrap();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void refreshAuthAndBootstrap();
+    });
+    return () => { active = false; };
   }, [refreshAuthAndBootstrap]);
 
-  const handleStatusEvent = useCallback(
-    (nextStatus: SystemStatus) => {
-      const wasRunning = prevRunningRef.current;
-      const nowRunning = Boolean(nextStatus?.running);
-      prevRunningRef.current = nowRunning;
-      setStatus(nextStatus);
-      if (wasRunning && !nowRunning) {
-        setOfflineRefreshNonce((n) => n + 1);
-        setInboxRefreshNonce((n) => n + 1);
-        void refreshRuntimeData();
-      }
-    },
-    [refreshRuntimeData],
-  );
+  useEffect(() => {
+    if (activePage.current === route.page) return;
+    activePage.current = route.page;
+    if (route.page === 'offline') offlineRequest.current++;
+    window.scrollTo(0, 0);
+    if (authenticated && route.page === 'overview') void refreshOverview();
+  }, [authenticated, route.page, refreshOverview]);
 
-  const handleLogEvent = useCallback((entry: LogEntry) => {
-    setLiveLogs((prev) => [...prev.slice(-499), entry]);
+  useEffect(() => {
+    if (authenticated) return;
+    sessionRevision.current++;
+    panelRequest.current?.abort();
+    offlineRequest.current++;
+    statusRevision.current++;
+    lastStatus.current = null;
+    setPanel(null);
+    setPanelError('');
+    setOfflineTasks(undefined);
+    setOfflineActiveCount(0);
+    setPendingCount(0);
+    setLibraryTotal(0);
+    setDupCount(0);
+    setDeadlinkCount(0);
+    setEmbyPendingCount(0);
+    setLearnCount(0);
+    setCategories(null);
+    setDraftWords(null);
+    setLibraryCtx(null);
+    setInboxCtx(null);
+    setAutoDiagnose(false);
+    setStatus(null);
+    setConfirmCommand(false);
+    setAddOfflineOpen(false);
+    paletteLoadedAtRef.current = 0;
+    setPaletteMovies([]);
+    setPaletteReviews([]);
+    setLiveLogs([]);
+  }, [authenticated]);
+
+  const handleStatusEvent = useCallback((next: SystemStatus) => {
+    if (acceptStatus(next)) void refreshOverview();
+  }, [acceptStatus, refreshOverview]);
+
+  // 首次状态、轮询、触发和取消后的快照都服从相同的版本约束，避免迟到的响应覆盖 SSE。
+  const syncStatus = useCallback(async (signal?: AbortSignal) => {
+    const revision = statusRevision.current;
+    const next = await api.getStatus(signal).catch(() => null);
+    if (!next || signal?.aborted || revision !== statusRevision.current) return false;
+    handleStatusEvent(next);
+    return true;
+  }, [handleStatusEvent]);
+
+  const handleLogEvent = useCallback((entries: LogEntry[]) => {
+    setLiveLogs((prev) => [...prev, ...entries].slice(-500));
   }, []);
 
   const handleUpdateEvent = useCallback((state: UpdateState) => {
@@ -313,25 +374,25 @@ function AppContent() {
   const { connected: sseConnected } = useEventStream({
     enabled: authenticated,
     onStatus: handleStatusEvent,
+    syncStatus,
     onLog: handleLogEvent,
     onUpdate: handleUpdateEvent,
   });
 
   const handleTriggerRun = useCallback(
     async (dryRun: boolean) => {
+      const session = sessionRevision.current;
       try {
         const res = await api.triggerRun(dryRun);
+        if (session !== sessionRevision.current) return;
         toast.success(
           dryRun
             ? `已启动试运行 #${res.run_id}`
             : `已启动正式整理 #${res.run_id}`,
           '可在「运行日志」中观察进度',
         );
-        const st = await api.getStatus().catch(() => null);
-        if (st) {
-          prevRunningRef.current = Boolean(st.running);
-          setStatus(st);
-        }
+        statusRevision.current++;
+        await syncStatus();
       } catch (err) {
         toast.error(
           '触发运行失败',
@@ -339,50 +400,67 @@ function AppContent() {
         );
       }
     },
-    [toast],
+    [syncStatus, toast],
   );
 
   const handleCancelRun = useCallback(async () => {
+    const session = sessionRevision.current;
     try {
       await api.cancelRun();
+      if (session !== sessionRevision.current) return;
       toast.info('已发送安全中止信号', '当前操作完成后将停机');
-      const st = await api.getStatus().catch(() => null);
-      if (st) setStatus(st);
+      statusRevision.current++;
+      await syncStatus();
     } catch (err) {
       toast.error(
         '中止任务失败',
         err instanceof Error ? err.message : undefined,
       );
     }
-  }, [toast]);
+  }, [syncStatus, toast]);
 
   const handleLogout = useCallback(async () => {
     try {
       await api.logout();
     } catch {
-      // clear client session anyway
+      toast.error('退出失败，请检查连接后重试');
+      return;
     }
     setAuthenticated(false);
     setUsername('');
-    setCategories(null);
-    setLiveLogs([]);
-  }, []);
+  }, [toast]);
+
+  useEffect(() => {
+    paletteLoadedAtRef.current = 0;
+    setPaletteReviews([]);
+  }, [pendingCount]);
 
   /** 命令面板被打开时懒加载：最近 50 条已入库影片 + 待确认条目（30 秒内不重复请求） */
   const handleOpenCommandPalette = useCallback(() => {
     const now = Date.now();
     if (now - paletteLoadedAtRef.current < 30_000) return;
+    const session = sessionRevision.current;
     paletteLoadedAtRef.current = now;
     void api
-      .queryHistory({ page: 1, page_size: 50, only_live: true })
-      .then((res) => setPaletteMovies(Array.isArray(res.items) ? res.items : []))
+      .queryHistory({ page: 1, page_size: 50, only_live: true, action: 'ingested' })
+      .then((res) => {
+        if (session === sessionRevision.current && now === paletteLoadedAtRef.current) {
+          setPaletteMovies(res.items ?? []);
+        }
+      })
       .catch(() => {
-        paletteLoadedAtRef.current = 0;
+        if (now === paletteLoadedAtRef.current) paletteLoadedAtRef.current = 0;
       });
     void api
-      .listReview('pending')
-      .then((res) => setPaletteReviews(Array.isArray(res.items) ? res.items : []))
-      .catch(() => {});
+      .listReview('pending', 30)
+      .then((res) => {
+        if (session === sessionRevision.current && now === paletteLoadedAtRef.current) {
+          setPaletteReviews(res.items ?? []);
+        }
+      })
+      .catch(() => {
+        if (now === paletteLoadedAtRef.current) paletteLoadedAtRef.current = 0;
+      });
   }, []);
 
   const commandItems = useMemo<CommandItem[]>(() => {
@@ -445,7 +523,7 @@ function AppContent() {
         group: '操作',
         title: '正式整理',
         subtitle: '立即执行一次整理',
-        run: () => void handleTriggerRun(false),
+        run: () => setConfirmCommand(true),
       },
       {
         id: 'action:diagnose',
@@ -470,19 +548,7 @@ function AppContent() {
 
   if (checkingAuth) {
     return (
-      <div className="login-page">
-        <div className="login-ambient" aria-hidden="true">
-          <span className="login-orb login-orb-1" />
-          <span className="login-orb login-orb-2" />
-          <span className="login-orb login-orb-3" />
-        </div>
-        <div className="login-dialog kk-stack">
-          <Skeleton size="heading" className="u-ctl-md" />
-          <Skeleton size="ctl" />
-          <Skeleton size="ctl" />
-          <Skeleton size="ctl" />
-        </div>
-      </div>
+      <div className="app-loading" role="status">正在连接 KuraKeep…</div>
     );
   }
 
@@ -526,34 +592,32 @@ function AppContent() {
         defaultPassword={defaultPassword}
         defaultCredentials={defaultCredentials}
         appearance={appearance}
-        onOpenAppearance={() => navigate('settings', 'appearance')}
         onOpenAddOffline={() => setAddOfflineOpen(true)}
         onLogout={handleLogout}
         versionInfo={versionInfo}
         updateCheck={updateCheck}
         onOpenUpdate={() => navigate('settings', 'system')}
         onOpenCommandPalette={handleOpenCommandPalette}
+        onLibrarySearch={(query) => openLibrary({ query })}
         commandItems={commandItems}
       >
+      <PageBoundary key={route.page}>
+      <Suspense fallback={<div role="status" aria-label="正在加载页面"><Skeleton size="heading" /></div>}>
       {route.page === 'overview' ? (
         <OverviewPage
+          username={username}
           status={status}
-          liveLogs={liveLogs}
+          panel={panel}
+          error={panelError}
+          onRefresh={refreshOverview}
           sseConnected={sseConnected}
-          dupCount={dupCount}
-          deadlinkCount={deadlinkCount}
-          embyPendingCount={embyPendingCount}
-          learnCount={learnCount}
-          offlineRefreshNonce={offlineRefreshNonce}
+          offlineTasks={offlineTasks}
+          onNewOffline={() => setAddOfflineOpen(true)}
           onNavigate={navigate}
           onTriggerRun={handleTriggerRun}
           onCancelRun={handleCancelRun}
           onOpenLibrary={openLibrary}
           onOpenReview={openInbox}
-          onPendingCountChange={setPendingCount}
-          onOfflineCountChange={setOfflineActiveCount}
-          autoDiagnose={autoDiagnose}
-          onAutoDiagnoseHandled={() => setAutoDiagnose(false)}
         />
       ) : null}
 
@@ -618,6 +682,8 @@ function AppContent() {
         <LibraryPage
           key={`library-${libraryCtx?.nonce ?? 0}`}
           initialActor={libraryCtx?.actor}
+          initialQuery={libraryCtx?.query}
+          refreshNonce={inboxRefreshNonce}
           focusHistoryId={libraryCtx?.focusId}
           onNavigate={navigate}
         />
@@ -736,6 +802,22 @@ function AppContent() {
         />
       ) : null}
 
+      </Suspense>
+      </PageBoundary>
+      <ConfirmDialog
+        open={confirmCommand}
+        title="确认正式整理"
+        description="将按配置移动、重命名文件，并把符合清理规则的文件移入回收站。"
+        confirmLabel="开始正式整理"
+        busy={starting}
+        onCancel={() => setConfirmCommand(false)}
+        onConfirm={async () => {
+          setStarting(true);
+          try { await handleTriggerRun(false); }
+          finally { setStarting(false); setConfirmCommand(false); }
+        }}
+      />
+      {addOfflineOpen && <PageBoundary><Suspense fallback={<div role="status" className="overlay">正在打开离线任务…</div>}>
       <OfflineAddModal
         open={addOfflineOpen}
         onClose={() => setAddOfflineOpen(false)}
@@ -745,6 +827,7 @@ function AppContent() {
           void refreshOfflineCount();
         }}
       />
+      </Suspense></PageBoundary>}
         </AppShell>
       </CategoryProvider>
     </DiagnosticsProvider>

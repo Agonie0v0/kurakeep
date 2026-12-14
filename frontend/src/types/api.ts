@@ -238,6 +238,18 @@ export interface DashboardResponse {
   metatube_ok: boolean;
 }
 
+export type PanelConnections = Pick<DashboardResponse, 'storage_ok' | 'metatube_ok'>;
+
+export interface PanelResponse extends Omit<DashboardResponse, keyof PanelConnections> {
+  counts: { pending: number; duplicates: number; deadlinks: number; emby: number; learn: number };
+  backend: string;
+  metatube_enabled: boolean;
+  emby_enabled: boolean;
+  categories: CategoryConfig[];
+  total_bytes: number;
+  count_4k: number;
+}
+
 export interface RunRecord {
   id: number;
   mode: string;

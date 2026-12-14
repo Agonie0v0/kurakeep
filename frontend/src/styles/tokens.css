@@ -22,12 +22,12 @@
   --sp-8: 2rem;
 
   /* ---- 外壳与圆角 ---- */
-  --rail-w: 16rem;
-  --top-h: 3.75rem;
-  --r-panel: 1rem;
-  --r-ctl: 0.625rem;
+  --rail-w: 14rem;
+  --top-h: 4.25rem;
+  --r-panel: 0.9375rem;
+  --r-ctl: 0.55rem;
 
-  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI",
+  --sans: "DM Sans Variable", -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI",
     "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", system-ui,
     sans-serif;
   --mono: "Cascadia Code", "JetBrains Mono", ui-monospace, "SFMono-Regular",
@@ -39,7 +39,7 @@
   --radius-panel: var(--r-panel);
   --radius-control: var(--r-ctl);
   --row-py: 0.625rem;
-  --container-max: 128rem;
+  --container-max: 102rem;
 
   /* ---- 兼容旧页面的颜色别名（全部映射到新令牌，随主题切换） ---- */
   --bg: var(--bg-a);

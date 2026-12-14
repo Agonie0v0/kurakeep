@@ -11,21 +11,18 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
-  Film,
-  HardDrive,
   HeartPulse,
   LogOut,
+  Moon,
+  PanelLeft,
   Palette,
   Plus,
   Search,
   Settings,
-  Shield,
   ShieldCheck,
-  Sparkles,
-  Tv,
+  Sun,
 } from 'lucide-react';
-import { useDiagnostics } from '../lib/diagnostics';
-import { formatDisplayVersion, phaseLabel } from '../lib/format';
+import { formatDisplayVersion } from '../lib/format';
 import { THEME_PRESETS, type AppearanceController } from '../lib/theme';
 import type {
   CanonicalNavPage,
@@ -64,13 +61,13 @@ export interface AppShellProps {
   defaultPassword?: boolean;
   defaultCredentials?: boolean;
   appearance: AppearanceController;
-  onOpenAppearance?: () => void;
   onOpenAddOffline?: () => void;
   onLogout: () => Promise<void> | void;
   versionInfo?: SystemVersionInfo | null;
   updateCheck?: UpdateCheckResponse | null;
   onOpenUpdate?: () => void;
   onOpenCommandPalette?: () => void;
+  onLibrarySearch: (query: string) => void;
   commandItems?: readonly CommandItem[];
   topbarActions?: ReactNode;
   children: ReactNode;
@@ -79,12 +76,6 @@ export interface AppShellProps {
 const isMac =
   typeof navigator !== 'undefined' &&
   /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
-
-function backendLabel(backend?: string): string {
-  if (!backend) return '存储';
-  if (backend === 'cd2') return 'CD2';
-  return backend.toUpperCase();
-}
 
 export function AppShell({
   currentPage,
@@ -109,6 +100,7 @@ export function AppShell({
   updateCheck,
   onOpenUpdate,
   onOpenCommandPalette,
+  onLibrarySearch,
   commandItems,
   topbarActions,
   children,
@@ -117,7 +109,11 @@ export function AppShell({
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuWrapRef = useRef<HTMLDivElement>(null);
   const userMenuTriggerRef = useRef<HTMLButtonElement>(null);
-  const { diagnostics, hasChecked } = useDiagnostics();
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return localStorage.getItem('kurakeep.rail') === 'collapsed'; }
+    catch { return false; }
+  });
+  const dark = appearance.resolvedScheme === 'dark';
   const privacyMode = appearance.appearance.privacyMode;
 
   useEffect(() => {
@@ -149,140 +145,6 @@ export function AppShell({
 
   const isRunning = Boolean(status?.running);
   const hasOpsError = Boolean(status?.last_error);
-  const progressText =
-    isRunning && status && status.total > 0
-      ? ` ${status.processed}/${status.total}`
-      : '';
-
-  const storageName = backendLabel(status?.backend);
-  const stateLabel = !status
-    ? '连接中'
-    : isRunning
-      ? progressText
-        ? `整理${progressText}`
-        : '整理中'
-      : hasOpsError
-        ? '异常'
-        : status.configured
-          ? `${storageName} · 在线`
-          : '待配置';
-  const statusTone: 'live' | 'ok' | 'warn' | 'danger' | 'neutral' = !status
-    ? 'neutral'
-    : hasOpsError
-      ? 'danger'
-      : isRunning
-        ? 'live'
-        : status.configured
-          ? 'ok'
-          : 'warn';
-  const statusTitle = isRunning
-    ? `整理中${progressText} · ${phaseLabel(status?.phase ?? '')}`
-    : hasOpsError
-      ? '最近异常 · 点击查看系统体检'
-      : '点击查看系统体检与连通状态';
-
-  const statusMetaLine = hasOpsError
-    ? '发现异常'
-    : isRunning
-      ? phaseLabel(status?.phase ?? '') || '整理中'
-      : !status
-        ? '同步中'
-        : `${status.scheduler_enabled ? '定时' : '手动'} · ${status.dry_run ? '试运行' : '正式'}`;
-
-  type DiagTileTone = 'ok' | 'warn' | 'danger' | 'off';
-
-  const storageLatencyMs =
-    hasChecked && diagnostics?.storage.ok && diagnostics.storage.latency_ms > 0
-      ? diagnostics.storage.latency_ms
-      : 0;
-
-  const diagTiles = useMemo(() => {
-    const items: Array<{
-      key: string;
-      label: string;
-      tone: DiagTileTone;
-      hint: string;
-    }> = [];
-
-    if (!hasChecked || !diagnostics) {
-      items.push(
-        {
-          key: 'storage',
-          label: '存储',
-          tone: status && !status.configured ? 'warn' : 'off',
-          hint: status && !status.configured ? '尚未配置存储 · 点击查看' : '存储状态 · 点击体检',
-        },
-        {
-          key: 'scrape',
-          label: '刮削',
-          tone: 'off',
-          hint: '刮削状态 · 点击体检',
-        },
-        {
-          key: 'emby',
-          label: 'Emby',
-          tone: 'off',
-          hint: 'Emby 状态 · 点击体检',
-        },
-        {
-          key: 'ffmpeg',
-          label: '抽帧',
-          tone: 'off',
-          hint: 'FFmpeg 状态 · 点击体检',
-        },
-      );
-      return items;
-    }
-
-    const storageOk = diagnostics.storage.ok;
-    const storageHint = storageOk
-      ? `存储：正常${diagnostics.storage.latency_ms > 0 ? ` (${diagnostics.storage.latency_ms}ms)` : ''}`
-      : `存储：${diagnostics.storage.message || '连接异常'}`;
-
-    let scrapeTone: DiagTileTone = 'ok';
-    let scrapeHint = '刮削：MetaTube 正常';
-    if (status && !status.metatube_enabled) {
-      scrapeTone = 'off';
-      scrapeHint = '刮削：未启用';
-    } else if (!diagnostics.metatube_service.ok) {
-      scrapeTone = 'danger';
-      scrapeHint = `刮削：${diagnostics.metatube_service.message || '服务离线'}`;
-    } else if (!diagnostics.metatube_scrape.ok) {
-      scrapeTone = 'warn';
-      scrapeHint = `刮削：${diagnostics.metatube_scrape.message || '外网实测异常'}`;
-    } else if (diagnostics.metatube_service.providers_count > 0) {
-      scrapeHint = `刮削：正常 (${diagnostics.metatube_service.providers_count} 源)`;
-    }
-
-    let embyTone: DiagTileTone = 'off';
-    let embyHint = 'Emby：未启用';
-    if (diagnostics.emby?.enabled) {
-      if (!diagnostics.emby.configured) {
-        embyTone = 'warn';
-        embyHint = 'Emby：待配置';
-      } else if (diagnostics.emby.ok) {
-        embyTone = 'ok';
-        embyHint = diagnostics.emby.message ? `Emby：${diagnostics.emby.message}` : 'Emby：在线';
-      } else {
-        embyTone = 'danger';
-        embyHint = `Emby：${diagnostics.emby.message || '连接异常'}`;
-      }
-    }
-
-    const ffmpegTone: DiagTileTone = diagnostics.ffmpeg.ok ? 'ok' : 'danger';
-    const ffmpegHint = diagnostics.ffmpeg.ok
-      ? '抽帧：FFmpeg 可用'
-      : `抽帧：${diagnostics.ffmpeg.message || 'FFmpeg 缺失'}`;
-
-    items.push(
-      { key: 'storage', label: '存储', tone: storageOk ? 'ok' : 'danger', hint: storageHint },
-      { key: 'scrape', label: '刮削', tone: scrapeTone, hint: scrapeHint },
-      { key: 'emby', label: 'Emby', tone: embyTone, hint: embyHint },
-      { key: 'ffmpeg', label: '抽帧', tone: ffmpegTone, hint: ffmpegHint },
-    );
-    return items;
-  }, [diagnostics, hasChecked, status]);
-
   const hasUpdate = Boolean(updateCheck?.update_available);
   const hasSettingsAlert = Boolean(
     hasUpdate || defaultPassword || defaultCredentials,
@@ -291,15 +153,8 @@ export function AppShell({
   const sectionMeta = SECTION_META[currentPage] ?? SECTION_META.overview;
   const groupLabel = getSectionGroupLabel(currentPage);
   const versionText = formatDisplayVersion(versionInfo?.current?.version);
-  const opsUsed = status?.ops_used ?? 0;
-  const maxOps = status?.max_ops ?? 0;
-  const opsRatio = maxOps > 0 ? (opsUsed / maxOps) * 100 : 0;
-  const opsPct = Math.min(100, Math.round(opsRatio));
-  const quotaTone: 'normal' | 'warn' | 'danger' =
-    opsRatio >= 90 ? 'danger' : opsRatio >= 70 ? 'warn' : 'normal';
-  const opsText = maxOps > 0 ? `${opsUsed} / ${maxOps}` : `${opsUsed} / —`;
-
   const items = useMemo<CommandItem[]>(() => {
+    if (!paletteOpen) return [];
     const pages: CommandItem[] = [];
     for (const sec of NAV_SECTIONS) {
       const secGroup = getSectionGroupLabel(sec.id);
@@ -354,6 +209,7 @@ export function AppShell({
   }, [
     appearance,
     commandItems,
+    paletteOpen,
     currentPage,
     currentSubTab,
     onLogout,
@@ -363,10 +219,10 @@ export function AppShell({
 
   const breadcrumbContent = (
     <>
-      <span className="topbar-crumb-group">{groupLabel}</span>
-      <span className="topbar-crumb-sep" aria-hidden="true">
-        /
-      </span>
+      {currentPage !== 'overview' && <>
+        <span className="topbar-crumb-group">{groupLabel}</span>
+        <ChevronRight className="topbar-crumb-sep" aria-hidden="true" />
+      </>}
       <span className="topbar-crumb-cur">{sectionMeta.name}</span>
     </>
   );
@@ -375,7 +231,7 @@ export function AppShell({
   const userInitial = displayUsername.slice(0, 1).toUpperCase() || 'A';
 
   return (
-    <div className="app">
+    <div className={`app${collapsed ? ' rail-collapsed' : ''}`}>
       <aside className="rail" aria-label="主导航栏">
         <div className="rail-head">
           <button
@@ -389,7 +245,6 @@ export function AppShell({
             </span>
             <span className="brand-copy">
               <span className="brand-name">KuraKeep</span>
-              <span className="brand-ver">{versionText}</span>
             </span>
           </button>
         </div>
@@ -411,112 +266,27 @@ export function AppShell({
           isRunning={isRunning}
         />
 
-        <div className="rail-foot">
-          <button
-            type="button"
-            className="rail-status"
-            data-testid="rail-telemetry"
-            onClick={() => onNavigate('health')}
-            title={statusTitle}
-          >
-            <span className="rail-telemetry-top">
-              <span className="rail-telemetry-status">
-                <span
-                  className={`dot${
-                    statusTone === 'live'
-                      ? ' live'
-                      : statusTone !== 'neutral'
-                        ? ` ${statusTone}`
-                        : ''
-                  }`}
-                  aria-hidden="true"
-                />
-                {storageLatencyMs > 0 && status?.configured && !isRunning && !hasOpsError ? (
-                  <>
-                    <span className="trunc">{storageName}</span>
-                    <span className="rail-telemetry-ms tnum">{storageLatencyMs}ms</span>
-                  </>
-                ) : (
-                  <span className="trunc">{stateLabel}</span>
-                )}
-              </span>
-              <span className="rail-telemetry-meta">
-                <span className="rail-telemetry-link">
-                  {sseConnected ? '实时' : '轮询'}
-                </span>
-                <ChevronRight
-                  size={14}
-                  className="rail-telemetry-arrow"
-                  aria-hidden="true"
-                />
-              </span>
-            </span>
-
-            <span className="rail-icon-dock">
-              {diagTiles.map((tile) => {
-                const Icon =
-                  tile.key === 'storage'
-                    ? HardDrive
-                    : tile.key === 'scrape'
-                      ? Sparkles
-                      : tile.key === 'emby'
-                        ? Tv
-                        : Film;
-                return (
-                  <span
-                    className="rail-icon-tile"
-                    key={tile.key}
-                    title={tile.hint}
-                  >
-                    <span className={`rail-icon-badge is-${tile.tone}`} aria-hidden="true">
-                      <Icon size={15} strokeWidth={2} />
-                      {tile.tone === 'warn' || tile.tone === 'danger' ? (
-                        <span className={`rail-icon-alert is-${tile.tone}`} />
-                      ) : null}
-                    </span>
-                    <span className="rail-icon-label">{tile.label}</span>
-                  </span>
-                );
-              })}
-            </span>
-
-            <span className="rail-telemetry-foot">
-              <span className="rail-telemetry-row">
-                <span
-                  className={`rail-telemetry-label${hasOpsError ? ' is-danger' : ''}`}
-                  title={statusMetaLine}
-                >
-                  {statusMetaLine}
-                </span>
-                <span
-                  className="rail-quota-inline tnum"
-                  title={`本轮风控操作配额：${opsText}`}
-                >
-                  <Shield size={12} aria-hidden="true" />
-                  <span>{opsText}</span>
-                </span>
-              </span>
-              <span
-                className="rail-slim-bar"
-                role="progressbar"
-                aria-valuenow={opsPct}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-label="风控配额占比"
-              >
-                <span
-                  className={`rail-slim-bar-fill${quotaTone !== 'normal' ? ` is-${quotaTone}` : ''}`}
-                  style={{ width: `${opsPct}%` }}
-                />
-              </span>
-            </span>
-          </button>
-        </div>
+        <button className="rail-foot" data-testid="rail-telemetry" onClick={() => onNavigate('health')} title="查看系统体检">
+          <span className={`dot ${sseConnected ? 'ok' : 'warn'}`} />
+          <span>{sseConnected ? '实时连接' : '轮询模式'}</span>
+          <span className="brand-ver">{versionText}</span>
+        </button>
       </aside>
 
       <div className="main">
         <header className="topbar">
           <nav className="topbar-crumb" aria-label="当前位置">
+            <button
+              className="topbar-icon rail-toggle"
+              aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
+              aria-expanded={!collapsed}
+              onClick={() => {
+                setCollapsed(!collapsed);
+                try { localStorage.setItem('kurakeep.rail', collapsed ? 'expanded' : 'collapsed'); }
+                catch { /* The toggle still works without browser storage. */ }
+              }}
+            ><PanelLeft /></button>
+            <span className="mobile-brand brand-mark"><BrandMark /></span>
             {breadcrumbContent}
           </nav>
 
@@ -530,27 +300,27 @@ export function AppShell({
             >
               <span>
                 <Search aria-hidden="true" />
-                <span className="trunc">搜索页面、番号或操作…</span>
+                <span className="trunc">搜索页面、影片或操作</span>
               </span>
               <span className="kbd">{isMac ? '⌘ K' : 'Ctrl K'}</span>
             </button>
             {onOpenAddOffline ? (
               <button
                 type="button"
-                className="btn btn-primary topbar-add-offline"
+                className="btn topbar-add-offline"
                 data-testid="global-add-offline"
-                aria-label="离线任务"
+                aria-label="新建离线任务"
                 onClick={onOpenAddOffline}
               >
                 <Plus size={14} aria-hidden="true" />
-                <span className="btn-label">离线任务</span>
+                <span className="btn-label">新建离线任务</span>
               </button>
             ) : null}
             {topbarActions}
             {hasUpdate && onOpenUpdate ? (
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-sm topbar-update"
                 onClick={onOpenUpdate}
                 title="有新版本可用"
               >
@@ -558,8 +328,14 @@ export function AppShell({
               </button>
             ) : null}
             <button
+              className="topbar-icon"
+              aria-label={dark ? '切换到浅色' : '切换到深色'}
+              title={dark ? '切换到浅色' : '切换到深色'}
+              onClick={() => appearance.setMode(dark ? 'light' : 'dark')}
+            >{dark ? <Sun /> : <Moon />}</button>
+            <button
               type="button"
-              className={`btn topbar-privacy-btn${privacyMode ? ' is-active' : ''}`}
+              className={`topbar-icon topbar-privacy-btn${privacyMode ? ' is-active' : ''}`}
               data-testid="topbar-privacy-toggle"
               aria-pressed={privacyMode}
               aria-label="隐私模式：隐藏全站封面"
@@ -576,7 +352,7 @@ export function AppShell({
               <button
                 ref={userMenuTriggerRef}
                 type="button"
-                className="btn topbar-user-pill"
+                className="topbar-user-pill"
                 onClick={() => setUserMenuOpen((prev) => !prev)}
                 aria-haspopup="menu"
                 aria-expanded={userMenuOpen}
@@ -687,9 +463,6 @@ export function AppShell({
         </header>
 
         <main className="workspace">
-          <div className="mobile-crumb-bar" aria-label="当前位置">
-            {breadcrumbContent}
-          </div>
           {children}
         </main>
       </div>
@@ -715,6 +488,7 @@ export function AppShell({
         open={paletteOpen}
         onClose={closePalette}
         onOpen={openPalette}
+        onLibrarySearch={onLibrarySearch}
         items={items}
         placeholder="搜索板块、番号、演员或操作（如 查重 / 重命名 / 死链 / 备份）"
       />

@@ -30,8 +30,50 @@ type dashboardResponse struct {
 	MetaTubeOK bool                `json:"metatube_ok"`
 }
 
+type panelResponse struct {
+	db.PanelStats
+	Status          engine.SystemStatus     `json:"status"`
+	Backend         string                  `json:"backend"`
+	MetaTubeEnabled bool                    `json:"metatube_enabled"`
+	EmbyEnabled     bool                    `json:"emby_enabled"`
+	Categories      []config.CategoryConfig `json:"categories"`
+}
+
+type panelConnections struct {
+	StorageOK  bool `json:"storage_ok"`
+	MetaTubeOK bool `json:"metatube_ok"`
+}
+
 func (s *Server) handleGetStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.engine.Status())
+}
+
+// Keep initial rendering independent of storage and scraper latency. Only expose
+// the config fields needed by the shell, never the complete AppConfig.
+func (s *Server) handleGetPanel(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	stats, cfg, err := s.db.GetPanelStats(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取面板统计失败，请刷新重试")
+		return
+	}
+	writeJSON(w, http.StatusOK, panelResponse{
+		PanelStats:      stats,
+		Status:          s.engine.StatusWithConfig(cfg),
+		Backend:         cfg.Backend,
+		MetaTubeEnabled: cfg.MetaTube.Enabled,
+		EmbyEnabled:     cfg.Emby.Enabled,
+		Categories:      cfg.Categories,
+	})
+}
+
+func (s *Server) handleGetPanelConnections(w http.ResponseWriter, r *http.Request) {
+	connections, err := s.dashboardConnections(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取连接配置失败，请检查系统设置")
+		return
+	}
+	writeJSON(w, http.StatusOK, connections)
 }
 
 func (s *Server) handleGetDashboard(w http.ResponseWriter, r *http.Request) {
@@ -59,10 +101,26 @@ func (s *Server) handleGetDashboard(w http.ResponseWriter, r *http.Request) {
 		recent = []db.HistoryItem{}
 	}
 
-	cfg, err := s.db.LoadConfig(ctx)
+	connections, err := s.dashboardConnections(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+
+	writeJSON(w, http.StatusOK, dashboardResponse{
+		Status:     status,
+		Totals:     stats.Totals,
+		Daily14d:   stats.Daily14d,
+		Recent:     recent,
+		StorageOK:  connections.StorageOK,
+		MetaTubeOK: connections.MetaTubeOK,
+	})
+}
+
+func (s *Server) dashboardConnections(ctx context.Context) (panelConnections, error) {
+	cfg, err := s.db.LoadConfig(ctx)
+	if err != nil {
+		return panelConnections{}, err
 	}
 
 	var (
@@ -137,14 +195,7 @@ func (s *Server) handleGetDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, http.StatusOK, dashboardResponse{
-		Status:     status,
-		Totals:     stats.Totals,
-		Daily14d:   stats.Daily14d,
-		Recent:     recent,
-		StorageOK:  storageOK,
-		MetaTubeOK: metatubeOK,
-	})
+	return panelConnections{StorageOK: storageOK, MetaTubeOK: metatubeOK}, nil
 }
 
 func hasStorageCreds(cfg config.AppConfig) bool {
