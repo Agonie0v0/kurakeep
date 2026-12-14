@@ -641,7 +641,38 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 
 		files, err := storage.CollectResourceExcluding(ctx, client, item.entry, storage.DefaultMaxCollectDepth, reserved)
 		if err != nil {
-			return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
+			if isStopRunError(err) || ctx.Err() != nil {
+				return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
+			}
+			if isNotFoundError(err) {
+				rec.SkippedCount++
+				e.logf("INFO", "engine", rec.ID, "扫描时源条目已不存在，跳过: %s (%v)", item.entry.Name, err)
+				e.updateRunProgress("scanning", idx+1, len(workItems))
+				continue
+			}
+			enqueued, upErr := e.enqueueOrSimulateReview(
+				ctx,
+				rec,
+				cfg,
+				dryRun,
+				backend,
+				item,
+				[]storage.Entry{},
+				&resourcePlan{NeedsReview: true, Reason: err.Error()},
+				err.Error(),
+				"",
+				"转入待确认队列: "+err.Error(),
+				dismissedMap,
+				&tgPromptsSent,
+			)
+			if upErr != nil {
+				return e.abortRun(ctx, rec, pacer, advisor, dryRun, upErr)
+			}
+			if enqueued {
+				e.logf("WARN", "engine", rec.ID, "收集目录资源受限 (%v)，已转入待确认队列并继续后续任务: %s", err, item.entry.Name)
+			}
+			e.updateRunProgress("scanning", idx+1, len(workItems))
+			continue
 		}
 
 		bypassSettling := rec.Trigger == "offline_auto" && offlineSnap.matchesDoneTask(backend, item)
@@ -860,14 +891,18 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 
 		e.updateRunProgress("organizing", idx, len(workItems))
 		hist, execErr := e.executeIngestWithCover(ctx, cfg, client, pacer, item.entry, targetLibID, joinDisplayPath(item.inboxRef, item.entry.Name), item.entry.Name, plan, rec.ID, dryRun, "", reserved)
+		if hist != nil && hist.Action == "ingested" {
+			if !dryRun {
+				liveIngested = append(liveIngested, *hist)
+			}
+			recordIngestedRunStats(rec, plan.MediaType, len(plan.Junk))
+		}
 		if execErr != nil {
+			if !dryRun && len(liveIngested) > 0 {
+				e.scheduleEmbyPostIngest(cfg, liveIngested)
+			}
 			return e.abortRun(ctx, rec, pacer, advisor, dryRun, execErr)
 		}
-		if !dryRun && hist != nil && hist.Action == "ingested" {
-			liveIngested = append(liveIngested, *hist)
-		}
-
-		recordIngestedRunStats(rec, plan.MediaType, len(plan.Junk))
 
 		e.logf("INFO", plan.MediaType, rec.ID, "入库完成 [%s] %s -> %s (cover=%s)", plan.MediaType, item.entry.Name, hist.TargetDir, hist.CoverSource)
 		e.updateRunProgress("organizing", idx+1, len(workItems))
@@ -1647,7 +1682,27 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 			}
 			files, err := storage.CollectResourceExcluding(ctx, client, item.entry, storage.DefaultMaxCollectDepth, reserved)
 			if err != nil {
-				return err
+				if isStopRunError(err) || ctx.Err() != nil {
+					return err
+				}
+				if isNotFoundError(err) {
+					continue
+				}
+				rev := buildReviewItemFromPlan(backend, item.inboxRef, item.entry, effectiveRoute, []storage.Entry{}, &resourcePlan{
+					NeedsReview: true,
+					Reason:      err.Error(),
+				}, err.Error())
+				_, wasPending := existingPendingKeys[rev.SourceKey]
+				if upErr := e.db.UpsertReviewItem(ctx, rev); upErr != nil {
+					return upErr
+				}
+				existingPendingKeys[rev.SourceKey] = struct{}{}
+				if !wasPending && tgPromptsSent < maxTelegramReviewPrompts {
+					tgPromptsSent++
+					e.maybeSendTelegramReviewPromptAsync(cfg, rev, 0)
+				}
+				scanned++
+				continue
 			}
 			if isDismissedMatchAt(dismissedMap, sourceKey, backend, normID, maxEntryMtime(item.entry, files)) {
 				continue
@@ -2767,6 +2822,12 @@ func buildReviewItemFromPlan(
 	plan *resourcePlan,
 	reason string,
 ) *db.ReviewItem {
+	if files == nil {
+		files = []storage.Entry{}
+	}
+	if plan == nil {
+		plan = &resourcePlan{}
+	}
 	filesJSON, _ := json.Marshal(files)
 	return &db.ReviewItem{
 		SourceKey:        fmt.Sprintf("%s:%s:%s", backend, routeHint, entry.ID),

@@ -149,10 +149,11 @@ func (e *Engine) executeIngestWithCover(
 
 	chosenImg := bundledImg
 	var (
-		posterJPEG []byte
-		fanartJPEG []byte
-		hasPoster  bool
-		hasFanart  bool
+		posterJPEG    []byte
+		fanartJPEG    []byte
+		hasPoster     bool
+		hasFanart     bool
+		coverFatalErr error
 	)
 
 	if (coverEnabled || nfoEnabled) && !dryRun && e.coverSvc != nil {
@@ -200,7 +201,7 @@ func (e *Engine) executeIngestWithCover(
 			if renderErr != nil {
 				e.logf("WARN", "cover", runID, "封面渲染失败 (%s): %v", plan.RelDir, renderErr)
 			} else {
-				delivered, warnings := e.coverSvc.Deliver(ctx, cfg.Cover, plan.RelDir, execRes.TargetDirID, posterJPEG, fanartJPEG, client, pacer)
+				delivered, warnings, deliverErr := e.coverSvc.DeliverWithError(ctx, cfg.Cover, plan.RelDir, execRes.TargetDirID, posterJPEG, fanartJPEG, client, pacer)
 				for _, w := range warnings {
 					e.logf("WARN", "cover", runID, "%s: %s", plan.RelDir, w)
 				}
@@ -215,11 +216,14 @@ func (e *Engine) executeIngestWithCover(
 				if slices.Contains(delivered, "cloud:fanart.jpg") {
 					hist.KeptFiles, _ = appendKeptFileIfMissing(hist.KeptFiles, "fanart.jpg")
 				}
+				if deliverErr != nil {
+					coverFatalErr = deliverErr
+				}
 			}
 		}
 
-		if nfoEnabled {
-			e.deliverCNMetadataNFO(ctx, runID, cfg, hist, originalName, plan.CleanTitle, plan.RelDir, execRes.TargetDirID, hasPoster, hasFanart, client, pacer)
+		if nfoEnabled && coverFatalErr == nil {
+			coverFatalErr = e.deliverCNMetadataNFO(ctx, runID, cfg, hist, originalName, plan.CleanTitle, plan.RelDir, execRes.TargetDirID, hasPoster, hasFanart, client, pacer)
 		}
 	}
 
@@ -250,6 +254,9 @@ func (e *Engine) executeIngestWithCover(
 		}
 	}
 
+	if coverFatalErr != nil {
+		return hist, coverFatalErr
+	}
 	return hist, nil
 }
 
@@ -274,7 +281,7 @@ func (e *Engine) persistAndDeliverCover(
 		return err
 	}
 
-	delivered, warnings := e.coverSvc.Deliver(ctx, cfg.Cover, relDir, targetDirID, posterJPEG, fanartJPEG, client, pacer)
+	delivered, warnings, deliverErr := e.coverSvc.DeliverWithError(ctx, cfg.Cover, relDir, targetDirID, posterJPEG, fanartJPEG, client, pacer)
 	for _, w := range warnings {
 		e.logf("WARN", "cover", runID, "%s: %s", relDir, w)
 	}
@@ -308,7 +315,7 @@ func (e *Engine) persistAndDeliverCover(
 			_ = e.db.UpdateHistoryKeptFiles(context.Background(), hist.ID, hist.KeptFiles)
 		}
 	}
-	return nil
+	return deliverErr
 }
 
 // GetHistoryCoverBytes returns JPEG bytes for a CN history record from local cache, local STRM dir, or cloud storage.
