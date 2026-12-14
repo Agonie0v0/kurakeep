@@ -35,6 +35,9 @@ const (
 	MatchBuiltinWestern = "western"
 	MatchBuiltinKorean  = "korean"
 	MatchBuiltinAnime   = "anime"
+
+	// ClearSecretSentinel explicitly clears a persisted secret when passed in a config update or import.
+	ClearSecretSentinel = "__CLEAR__"
 )
 
 // CategoryMatchRule defines built-in, keyword, and regex matching rules for auto-routing.
@@ -139,7 +142,11 @@ type EngineConfig struct {
 	CrossRunBackoff      bool    `json:"cross_run_backoff"`
 	BackoffMaxMultiplier float64 `json:"backoff_max_multiplier"`
 	DiagnosticsCacheMin  int     `json:"diagnostics_cache_min"`
+	AutoOrganizeOffline  bool    `json:"auto_organize_offline"`
 }
+
+// PublicEngineConfig aliases EngineConfig for API-safe views.
+type PublicEngineConfig = EngineConfig
 
 // AiConfig configures optional OpenAI-compatible AI fallback assistance.
 type AiConfig struct {
@@ -243,7 +250,7 @@ type PublicAppConfig struct {
 	MetaTube         PublicMetaTubeConfig `json:"metatube"`
 	TPDB             PublicTPDBConfig     `json:"tpdb"`
 	Jav              JavConfig            `json:"jav"`
-	Engine           EngineConfig         `json:"engine"`
+	Engine           PublicEngineConfig   `json:"engine"`
 	Ai               PublicAiConfig       `json:"ai"`
 	Words            WordsConfig          `json:"words"`
 	Cover            CoverConfig          `json:"cover"`
@@ -397,6 +404,7 @@ type EngineConfigPatch struct {
 	CrossRunBackoff      *bool    `json:"cross_run_backoff"`
 	BackoffMaxMultiplier *float64 `json:"backoff_max_multiplier"`
 	DiagnosticsCacheMin  *int     `json:"diagnostics_cache_min"`
+	AutoOrganizeOffline  *bool    `json:"auto_organize_offline"`
 }
 
 // AiConfigPatch represents a partial update payload for AiConfig.
@@ -748,8 +756,8 @@ func (c *AppConfig) Normalize() {
 	}
 
 	c.Cd2Address = strings.TrimSpace(c.Cd2Address)
-	c.Cd2Token = strings.TrimSpace(c.Cd2Token)
-	c.Cookies115 = strings.TrimSpace(c.Cookies115)
+	c.Cd2Token = normalizeSecretValue(c.Cd2Token)
+	c.Cookies115 = normalizeSecretValue(c.Cookies115)
 	c.MixedInbox = strings.TrimSpace(c.MixedInbox)
 	c.JavInbox = strings.TrimSpace(c.JavInbox)
 	c.CnInbox = strings.TrimSpace(c.CnInbox)
@@ -763,7 +771,7 @@ func (c *AppConfig) Normalize() {
 	if c.MetaTube.BaseURL == "" {
 		c.MetaTube.BaseURL = "http://metatube:8080"
 	}
-	c.MetaTube.Token = strings.TrimSpace(c.MetaTube.Token)
+	c.MetaTube.Token = normalizeSecretValue(c.MetaTube.Token)
 	if c.MetaTube.TimeoutSec <= 0 {
 		c.MetaTube.TimeoutSec = 45
 	}
@@ -772,7 +780,7 @@ func (c *AppConfig) Normalize() {
 	if c.TPDB.BaseURL == "" {
 		c.TPDB.BaseURL = "https://api.theporndb.net"
 	}
-	c.TPDB.APIKey = strings.TrimSpace(c.TPDB.APIKey)
+	c.TPDB.APIKey = normalizeSecretValue(c.TPDB.APIKey)
 	if c.TPDB.TimeoutSec <= 0 {
 		c.TPDB.TimeoutSec = 30
 	}
@@ -817,13 +825,13 @@ func (c *AppConfig) Normalize() {
 	if c.Engine.PollSeconds <= 0 {
 		c.Engine.PollSeconds = 1800
 	}
-	if c.Engine.MinVideoMB <= 0 {
+	if c.Engine.MinVideoMB < 0 {
 		c.Engine.MinVideoMB = 50
 	}
-	if c.Engine.OpDelayMinSec <= 0 {
+	if c.Engine.OpDelayMinSec < 0 {
 		c.Engine.OpDelayMinSec = 3
 	}
-	if c.Engine.OpDelayMaxSec <= 0 {
+	if c.Engine.OpDelayMaxSec < 0 {
 		c.Engine.OpDelayMaxSec = 8
 	}
 	if c.Engine.OpDelayMaxSec < c.Engine.OpDelayMinSec {
@@ -835,7 +843,7 @@ func (c *AppConfig) Normalize() {
 	if c.Engine.MaxItemsPerRun <= 0 {
 		c.Engine.MaxItemsPerRun = 20
 	}
-	if c.Engine.SettleMinutes <= 0 {
+	if c.Engine.SettleMinutes < 0 {
 		c.Engine.SettleMinutes = 10
 	}
 	c.Engine.BlockedSourcePolicy = strings.ToLower(strings.TrimSpace(c.Engine.BlockedSourcePolicy))
@@ -858,7 +866,7 @@ func (c *AppConfig) Normalize() {
 	}
 
 	c.Ai.BaseURL = strings.TrimRight(strings.TrimSpace(c.Ai.BaseURL), "/")
-	c.Ai.APIKey = strings.TrimSpace(c.Ai.APIKey)
+	c.Ai.APIKey = normalizeSecretValue(c.Ai.APIKey)
 	c.Ai.Model = strings.TrimSpace(c.Ai.Model)
 
 	defaults := DefaultWords()
@@ -906,7 +914,7 @@ func (c *AppConfig) Normalize() {
 	}
 
 	c.Notify.ProxyURL = strings.TrimSpace(c.Notify.ProxyURL)
-	c.Notify.TelegramBotToken = strings.TrimSpace(c.Notify.TelegramBotToken)
+	c.Notify.TelegramBotToken = normalizeSecretValue(c.Notify.TelegramBotToken)
 	c.Notify.TelegramChatID = strings.TrimSpace(c.Notify.TelegramChatID)
 	c.Notify.TelegramBaseURL = strings.TrimRight(strings.TrimSpace(c.Notify.TelegramBaseURL), "/")
 	if c.Notify.TelegramBaseURL == "" {
@@ -921,19 +929,19 @@ func (c *AppConfig) Normalize() {
 	if c.Notify.BarkURL == "" {
 		c.Notify.BarkURL = "https://api.day.app"
 	}
-	c.Notify.BarkKey = strings.TrimSpace(c.Notify.BarkKey)
+	c.Notify.BarkKey = normalizeSecretValue(c.Notify.BarkKey)
 	c.Notify.WebhookURL = strings.TrimSpace(c.Notify.WebhookURL)
-	c.Notify.WebhookSecret = strings.TrimSpace(c.Notify.WebhookSecret)
+	c.Notify.WebhookSecret = normalizeSecretValue(c.Notify.WebhookSecret)
 
 	c.Emby.BaseURL = strings.TrimRight(strings.TrimSpace(c.Emby.BaseURL), "/")
-	c.Emby.APIKey = strings.TrimSpace(c.Emby.APIKey)
+	c.Emby.APIKey = normalizeSecretValue(c.Emby.APIKey)
 	c.Emby.PathMappings = cleanPathMappings(c.Emby.PathMappings)
 	if c.Emby.RefreshDelaySec < 0 {
 		c.Emby.RefreshDelaySec = 0
 	} else if c.Emby.RefreshDelaySec > 600 {
 		c.Emby.RefreshDelaySec = 600
 	}
-	if c.Emby.VerifyDelayMin <= 0 {
+	if c.Emby.VerifyDelayMin < 0 {
 		c.Emby.VerifyDelayMin = 5
 	} else if c.Emby.VerifyDelayMin > 120 {
 		c.Emby.VerifyDelayMin = 120
@@ -1156,12 +1164,8 @@ func (c *AppConfig) ApplyUpdate(patch AppConfigPatch) {
 	if patch.Cd2Address != nil {
 		c.Cd2Address = *patch.Cd2Address
 	}
-	if patch.Cd2Token != nil && strings.TrimSpace(*patch.Cd2Token) != "" {
-		c.Cd2Token = *patch.Cd2Token
-	}
-	if patch.Cookies115 != nil && strings.TrimSpace(*patch.Cookies115) != "" {
-		c.Cookies115 = *patch.Cookies115
-	}
+	applySecretPatch(&c.Cd2Token, patch.Cd2Token)
+	applySecretPatch(&c.Cookies115, patch.Cookies115)
 	if patch.MixedInbox != nil {
 		c.MixedInbox = *patch.MixedInbox
 	}
@@ -1231,9 +1235,7 @@ func (c *AppConfig) applyMetaTubePatch(p MetaTubeConfigPatch) {
 	if p.BaseURL != nil {
 		c.MetaTube.BaseURL = *p.BaseURL
 	}
-	if p.Token != nil && strings.TrimSpace(*p.Token) != "" {
-		c.MetaTube.Token = *p.Token
-	}
+	applySecretPatch(&c.MetaTube.Token, p.Token)
 	if p.TimeoutSec != nil {
 		c.MetaTube.TimeoutSec = *p.TimeoutSec
 	}
@@ -1258,9 +1260,7 @@ func (c *AppConfig) applyTPDBPatch(p TPDBConfigPatch) {
 	if p.BaseURL != nil {
 		c.TPDB.BaseURL = *p.BaseURL
 	}
-	if p.APIKey != nil && strings.TrimSpace(*p.APIKey) != "" {
-		c.TPDB.APIKey = *p.APIKey
-	}
+	applySecretPatch(&c.TPDB.APIKey, p.APIKey)
 	if p.TimeoutSec != nil {
 		c.TPDB.TimeoutSec = *p.TimeoutSec
 	}
@@ -1342,6 +1342,9 @@ func (c *AppConfig) applyEnginePatch(p EngineConfigPatch) {
 	if p.DiagnosticsCacheMin != nil {
 		c.Engine.DiagnosticsCacheMin = *p.DiagnosticsCacheMin
 	}
+	if p.AutoOrganizeOffline != nil {
+		c.Engine.AutoOrganizeOffline = *p.AutoOrganizeOffline
+	}
 }
 
 func (c *AppConfig) applyAiPatch(p AiConfigPatch) {
@@ -1351,9 +1354,7 @@ func (c *AppConfig) applyAiPatch(p AiConfigPatch) {
 	if p.BaseURL != nil {
 		c.Ai.BaseURL = *p.BaseURL
 	}
-	if p.APIKey != nil && strings.TrimSpace(*p.APIKey) != "" {
-		c.Ai.APIKey = *p.APIKey
-	}
+	applySecretPatch(&c.Ai.APIKey, p.APIKey)
 	if p.Model != nil {
 		c.Ai.Model = *p.Model
 	}
@@ -1450,9 +1451,7 @@ func (c *AppConfig) applyNotifyPatch(p NotifyConfigPatch) {
 	if p.TelegramEnabled != nil {
 		c.Notify.TelegramEnabled = *p.TelegramEnabled
 	}
-	if p.TelegramBotToken != nil && strings.TrimSpace(*p.TelegramBotToken) != "" {
-		c.Notify.TelegramBotToken = *p.TelegramBotToken
-	}
+	applySecretPatch(&c.Notify.TelegramBotToken, p.TelegramBotToken)
 	if p.TelegramChatID != nil {
 		c.Notify.TelegramChatID = *p.TelegramChatID
 	}
@@ -1471,18 +1470,14 @@ func (c *AppConfig) applyNotifyPatch(p NotifyConfigPatch) {
 	if p.BarkURL != nil {
 		c.Notify.BarkURL = *p.BarkURL
 	}
-	if p.BarkKey != nil && strings.TrimSpace(*p.BarkKey) != "" {
-		c.Notify.BarkKey = *p.BarkKey
-	}
+	applySecretPatch(&c.Notify.BarkKey, p.BarkKey)
 	if p.WebhookEnabled != nil {
 		c.Notify.WebhookEnabled = *p.WebhookEnabled
 	}
 	if p.WebhookURL != nil {
 		c.Notify.WebhookURL = *p.WebhookURL
 	}
-	if p.WebhookSecret != nil && strings.TrimSpace(*p.WebhookSecret) != "" {
-		c.Notify.WebhookSecret = *p.WebhookSecret
-	}
+	applySecretPatch(&c.Notify.WebhookSecret, p.WebhookSecret)
 }
 
 func (c *AppConfig) applyEmbyPatch(p EmbyConfigPatch) {
@@ -1492,9 +1487,7 @@ func (c *AppConfig) applyEmbyPatch(p EmbyConfigPatch) {
 	if p.BaseURL != nil {
 		c.Emby.BaseURL = *p.BaseURL
 	}
-	if p.APIKey != nil && strings.TrimSpace(*p.APIKey) != "" {
-		c.Emby.APIKey = *p.APIKey
-	}
+	applySecretPatch(&c.Emby.APIKey, p.APIKey)
 	if p.PathMappings != nil {
 		c.Emby.PathMappings = cleanPathMappings(*p.PathMappings)
 	}
@@ -1516,6 +1509,29 @@ func (c *AppConfig) applyDeadLinkPatch(p DeadLinkConfigPatch) {
 	if p.BatchLimit != nil {
 		c.DeadLink.BatchLimit = *p.BatchLimit
 	}
+}
+
+func applySecretPatch(dst *string, src *string) {
+	if dst == nil || src == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(*src)
+	if trimmed == "" {
+		return
+	}
+	if trimmed == ClearSecretSentinel {
+		*dst = ""
+		return
+	}
+	*dst = trimmed
+}
+
+func normalizeSecretValue(v string) string {
+	trimmed := strings.TrimSpace(v)
+	if trimmed == ClearSecretSentinel {
+		return ""
+	}
+	return trimmed
 }
 
 func normalizePercents(in []int) []int {

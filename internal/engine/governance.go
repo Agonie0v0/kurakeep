@@ -99,68 +99,79 @@ func (e *Engine) ScanDuplicates(ctx context.Context) (int, error) {
 	if e.db == nil {
 		return 0, errors.New("database is nil")
 	}
-	rows, err := e.db.ListIngestedForFingerprint(ctx)
-	if err != nil {
-		return 0, err
-	}
+	var groups int
+	err := e.WithMaintenanceLock(func() error {
+		rows, err := e.db.ListIngestedForFingerprint(ctx)
+		if err != nil {
+			return err
+		}
 
-	grouped := make(map[string][]db.HistoryItem)
-	for _, row := range rows {
-		fp := strings.TrimSpace(row.Fingerprint)
-		if fp == "" {
-			if num := strings.ToUpper(strings.TrimSpace(row.JavNumber)); num != "" && (row.MediaType == mediaTypeJAV || (row.JavProvider != "" && row.MediaType != "")) {
-				fp = strings.ToLower(strings.TrimSpace(row.MediaType)) + ":" + num
-			} else {
-				title := strings.TrimSpace(row.JavTitle)
-				if title == "" {
-					title = pathBaseDisplay(row.TargetDir)
+		grouped := make(map[string][]db.HistoryItem)
+		for _, row := range rows {
+			fp := strings.TrimSpace(row.Fingerprint)
+			if fp == "" {
+				if num := strings.ToUpper(strings.TrimSpace(row.JavNumber)); num != "" && (row.MediaType == mediaTypeJAV || (row.JavProvider != "" && row.MediaType != "")) {
+					fp = strings.ToLower(strings.TrimSpace(row.MediaType)) + ":" + num
+				} else {
+					title := strings.TrimSpace(row.JavTitle)
+					if title == "" {
+						title = pathBaseDisplay(row.TargetDir)
+					}
+					fp = cleaner.ComputeCNFingerprint(row.OriginalName, title)
 				}
-				fp = cleaner.ComputeCNFingerprint(row.OriginalName, title)
+				if fp != "" {
+					_ = e.db.UpdateHistoryFingerprint(ctx, row.ID, fp)
+					row.Fingerprint = fp
+				}
 			}
-			if fp != "" {
-				_ = e.db.UpdateHistoryFingerprint(ctx, row.ID, fp)
-				row.Fingerprint = fp
+			if fp == "" {
+				continue
 			}
+			grouped[fp] = append(grouped[fp], row)
 		}
-		if fp == "" {
-			continue
-		}
-		grouped[fp] = append(grouped[fp], row)
-	}
 
-	groups := 0
-	for fp, members := range grouped {
-		if len(members) < 2 {
-			continue
-		}
-		sort.SliceStable(members, func(i, j int) bool {
-			ri := cleaner.QualityRank(members[i].QualityTier)
-			rj := cleaner.QualityRank(members[j].QualityTier)
-			if ri != rj {
-				return ri > rj
+		for fp, members := range grouped {
+			if len(members) < 2 {
+				continue
 			}
-			if members[i].FileSize != members[j].FileSize {
-				return members[i].FileSize > members[j].FileSize
+			sort.SliceStable(members, func(i, j int) bool {
+				ri := cleaner.QualityRank(members[i].QualityTier)
+				rj := cleaner.QualityRank(members[j].QualityTier)
+				if ri != rj {
+					return ri > rj
+				}
+				if members[i].FileSize != members[j].FileSize {
+					return members[i].FileSize > members[j].FileSize
+				}
+				return members[i].ID > members[j].ID
+			})
+			historyIDs := make([]int64, len(members))
+			for i, m := range members {
+				historyIDs[i] = m.ID
 			}
-			return members[i].ID > members[j].ID
-		})
-		historyIDs := make([]int64, len(members))
-		for i, m := range members {
-			historyIDs[i] = m.ID
+			grp := &db.DuplicateGroup{
+				Fingerprint:   fp,
+				MediaType:     members[0].MediaType,
+				RecommendedID: members[0].ID,
+				HistoryIDs:    historyIDs,
+				Status:        "pending",
+			}
+			if err := e.db.UpsertDuplicateGroup(ctx, grp); err != nil {
+				return err
+			}
+			groups++
 		}
-		grp := &db.DuplicateGroup{
-			Fingerprint:   fp,
-			MediaType:     members[0].MediaType,
-			RecommendedID: members[0].ID,
-			HistoryIDs:    historyIDs,
-			Status:        "pending",
+
+		if pendingGroups, pErr := e.db.ListDuplicateGroups(ctx, "pending"); pErr == nil {
+			for _, pg := range pendingGroups {
+				if len(grouped[strings.TrimSpace(pg.Fingerprint)]) < 2 {
+					_ = e.db.UpdateDuplicateGroupStatus(ctx, pg.ID, "resolved")
+				}
+			}
 		}
-		if err := e.db.UpsertDuplicateGroup(ctx, grp); err != nil {
-			return groups, err
-		}
-		groups++
-	}
-	return groups, nil
+		return nil
+	})
+	return groups, err
 }
 
 // ListDuplicateGroups returns duplicate groups filtered by status alongside hydrated HistoryItem records.
@@ -241,26 +252,15 @@ func (e *Engine) ResolveDuplicateGroup(ctx context.Context, groupID int64, actio
 		byID[h.ID] = h
 	}
 
-	keptDirIDs := make(map[string]struct{}, len(keepSet))
-	keptDirs := make(map[string]struct{}, len(keepSet))
-	for id := range keepSet {
-		if rec, ok := byID[id]; ok {
-			if d := strings.TrimSpace(rec.TargetDirID); d != "" {
-				keptDirIDs[d] = struct{}{}
-			}
-			if p := normalizeDisplaySlash(rec.TargetDir); p != "" {
-				keptDirs[p] = struct{}{}
-			}
-		}
-	}
-
 	var toDelete []db.HistoryItem
+	deletingIDSet := make(map[int64]struct{})
 	for _, id := range grp.HistoryIDs {
 		if _, kept := keepSet[id]; kept {
 			continue
 		}
 		if rec, ok := byID[id]; ok && rec.Action == "ingested" && !rec.DryRun {
 			toDelete = append(toDelete, rec)
+			deletingIDSet[rec.ID] = struct{}{}
 		}
 	}
 	if len(toDelete) == 0 {
@@ -268,6 +268,24 @@ func (e *Engine) ResolveDuplicateGroup(ctx context.Context, groupID int64, actio
 			return 0, nil, err
 		}
 		return 0, nil, nil
+	}
+
+	// Mark directories shared with any kept or other active ingested history record outside toDelete.
+	keptDirIDs := make(map[string]struct{})
+	keptDirs := make(map[string]struct{})
+	for _, h := range allHist {
+		if h.Action != "ingested" || h.DryRun {
+			continue
+		}
+		if _, deleting := deletingIDSet[h.ID]; deleting {
+			continue
+		}
+		if d := strings.TrimSpace(h.TargetDirID); d != "" {
+			keptDirIDs[d] = struct{}{}
+		}
+		if p := normalizeDisplaySlash(h.TargetDir); p != "" {
+			keptDirs[p] = struct{}{}
+		}
 	}
 
 	deleted := 0
@@ -293,16 +311,59 @@ func (e *Engine) ResolveDuplicateGroup(ctx context.Context, groupID int64, actio
 			}
 			dirID := strings.TrimSpace(rec.TargetDirID)
 			dirPath := normalizeDisplaySlash(rec.TargetDir)
+			primaryID := strings.TrimSpace(rec.PrimaryFileID)
 			_, sharedByID := keptDirIDs[dirID]
 			_, sharedByPath := keptDirs[dirPath]
 			_, isRoot := protectedDirs[normalizeReservedID(dirID, isCD2)]
 			canDeleteDir := dirID != "" && !sharedByID && !sharedByPath && !isRoot
 
+			if canDeleteDir {
+				entries, lErr := client.ListDir(ctx, dirID)
+				if lErr != nil {
+					if !isNotFoundError(lErr) {
+						if isStopRunError(lErr) {
+							errs = append(errs, fmt.Sprintf("#%d 检查目录失败: %v", rec.ID, lErr))
+							e.recordRiskBackoffOutcome(ctx, cfg, true)
+							return lErr
+						}
+						canDeleteDir = false
+					}
+				} else {
+					ownedNames := make(map[string]struct{}, len(rec.KeptFiles))
+					for _, kf := range rec.KeptFiles {
+						if n := strings.ToLower(strings.TrimSpace(kf)); n != "" {
+							ownedNames[n] = struct{}{}
+						}
+					}
+					for _, ent := range entries {
+						if ent.IsDir {
+							canDeleteDir = false
+							break
+						}
+						if cleaner.IsVideo(ent.Name) {
+							if primaryID != "" && ent.ID == primaryID {
+								continue
+							}
+							if _, owned := ownedNames[strings.ToLower(strings.TrimSpace(ent.Name))]; owned {
+								continue
+							}
+							canDeleteDir = false
+							break
+						}
+					}
+				}
+			}
+
+			if !canDeleteDir && primaryID == "" {
+				errs = append(errs, fmt.Sprintf("#%d 缺少可安全删除的目录或主文件 ID", rec.ID))
+				continue
+			}
+
 			var delErr error
 			if canDeleteDir {
 				delErr = client.Delete(ctx, []string{dirID}, pacer, "重复版本清理目录: "+rec.OriginalName)
-			} else if strings.TrimSpace(rec.PrimaryFileID) != "" {
-				delErr = client.Delete(ctx, []string{rec.PrimaryFileID}, pacer, "重复版本清理文件: "+rec.OriginalName)
+			} else {
+				delErr = client.Delete(ctx, []string{primaryID}, pacer, "重复版本清理文件: "+rec.OriginalName)
 			}
 			if delErr != nil && !isNotFoundError(delErr) {
 				errs = append(errs, fmt.Sprintf("#%d 删除失败: %v", rec.ID, delErr))
@@ -330,7 +391,7 @@ func (e *Engine) ResolveDuplicateGroup(ctx context.Context, groupID int64, actio
 	return deleted, errs, nil
 }
 
-// RewashPreview computes a dry-run rename plan for existing ingested CN items using current word rules and aliases.
+// RewashPreview computes a dry-run rename plan for existing ingested clean-pipeline items using current word rules and aliases.
 func (e *Engine) RewashPreview(ctx context.Context, dirRef string) (*RewashPreviewResult, error) {
 	if e.db == nil {
 		return nil, errors.New("database is nil")
@@ -345,20 +406,20 @@ func (e *Engine) RewashPreview(ctx context.Context, dirRef string) (*RewashPrevi
 		maxLen = 60
 	}
 
-	rows, err := e.db.ListRecentIngestedCN(ctx, 5000)
+	rows, err := e.db.ListIngestedByMediaTypes(ctx, cleanPipelineMediaTypes(cfg), 0)
 	if err != nil {
 		return nil, err
 	}
 
 	normRef := normalizeDisplaySlash(dirRef)
-	cnLib := normalizeDisplaySlash(cfg.CnLibrary)
 
 	filtered := make([]db.HistoryItem, 0, len(rows))
 	existingDirs := make(map[string]int64, len(rows))
 	for _, r := range rows {
 		normTarget := normalizeDisplaySlash(r.TargetDir)
 		existingDirs[strings.ToLower(normTarget)] = r.ID
-		if normRef != "" && !matchesDirPrefix(normTarget, cnLib, normRef) {
+		libDir := normalizeDisplaySlash(categoryLibraryDirForHistory(cfg, r.MediaType))
+		if normRef != "" && !matchesDirPrefix(normTarget, libDir, normRef) {
 			continue
 		}
 		filtered = append(filtered, r)
@@ -433,7 +494,7 @@ func (e *Engine) RewashPreview(ctx context.Context, dirRef string) (*RewashPrevi
 	return res, nil
 }
 
-// RewashExecute renames selected CN directories in cloud storage, local STRM mirror, and SQLite history.
+// RewashExecute renames selected clean-pipeline directories and inner primary/sidecar files in cloud storage, local STRM mirror, and SQLite history.
 func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []RewashExecuteItem) (*RewashExecuteResult, error) {
 	if e.db == nil {
 		return nil, errors.New("database is nil")
@@ -446,20 +507,24 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 		return res, nil
 	}
 
-	allRows, err := e.db.ListRecentIngestedCN(ctx, 5000)
-	if err != nil {
-		return nil, err
-	}
-	byID := make(map[int64]db.HistoryItem, len(allRows))
-	for _, r := range allRows {
-		byID[r.ID] = r
-	}
-
 	lockErr := e.WithMaintenanceLock(func() error {
 		cfg, err := e.db.LoadConfig(ctx)
 		if err != nil {
 			return err
 		}
+		maxLen := cfg.Jav.MaxTitleLen
+		if maxLen <= 0 {
+			maxLen = 60
+		}
+		allRows, err := e.db.ListIngestedByMediaTypes(ctx, cleanPipelineMediaTypes(cfg), 0)
+		if err != nil {
+			return err
+		}
+		byID := make(map[int64]db.HistoryItem, len(allRows))
+		for _, r := range allRows {
+			byID[r.ID] = r
+		}
+
 		client, err := e.storageFactory(cfg)
 		if err != nil {
 			return err
@@ -468,7 +533,6 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 
 		pacer := e.newPacerWithBackoff(ctx, cfg, false, nil)
 		isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
-		cnLib := normalizeDisplaySlash(cfg.CnLibrary)
 
 		for _, it := range items {
 			if ctx.Err() != nil {
@@ -480,20 +544,24 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 				res.Errors = append(res.Errors, fmt.Sprintf("#%d 未找到对应入库记录", it.HistoryID))
 				continue
 			}
-			oldDir := strings.TrimSpace(it.OldDir)
+			oldDir := strings.TrimSpace(hist.TargetDir)
 			if oldDir == "" {
-				oldDir = hist.TargetDir
+				oldDir = strings.TrimSpace(it.OldDir)
 			}
-			newDir := strings.TrimSpace(it.NewDir)
-			newBase := pathBaseDisplay(newDir)
-			if newBase == "" || normalizeDisplaySlash(oldDir) == normalizeDisplaySlash(newDir) {
+			newBase := sanitizeCNTitle(pathBaseDisplay(it.NewDir), maxLen)
+			if newBase == "" {
+				res.Skipped++
+				continue
+			}
+			newDir := joinDisplayPath(pathDirDisplay(oldDir), newBase)
+			if normalizeDisplaySlash(oldDir) == normalizeDisplaySlash(newDir) {
 				res.Skipped++
 				continue
 			}
 
-			dirID := strings.TrimSpace(it.DirID)
+			dirID := strings.TrimSpace(hist.TargetDirID)
 			if dirID == "" {
-				dirID = strings.TrimSpace(hist.TargetDirID)
+				dirID = strings.TrimSpace(it.DirID)
 			}
 			if dirID == "" {
 				res.Skipped++
@@ -514,24 +582,114 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 			newDirID := dirID
 			newPrimaryFileID := hist.PrimaryFileID
 			if isCD2 && strings.HasPrefix(dirID, "/") {
-				newDirID = joinDisplayPath(pathDirDisplay(dirID), newBase)
+				newDirID = joinCD2ChildPath(pathDirDisplay(dirID), newBase)
 				if strings.HasPrefix(hist.PrimaryFileID, dirID+"/") {
 					newPrimaryFileID = newDirID + strings.TrimPrefix(hist.PrimaryFileID, dirID)
 				}
 			}
 
+			oldTitle := firstNonEmpty(strings.TrimSpace(hist.JavTitle), pathBaseDisplay(oldDir))
+			expectedOldVideo := firstVideoFileName(hist.KeptFiles, oldTitle+".mp4")
+			oldVideoStem := strings.TrimSuffix(expectedOldVideo, filepathExtLower(expectedOldVideo))
+			updatedKeptFiles := append([]string(nil), hist.KeptFiles...)
+			renamedMap := make(map[string]string)
+
+			if entries, lErr := client.ListDir(ctx, newDirID); lErr == nil && len(entries) > 0 {
+				var primaryEntry *storage.Entry
+				var videoEntries []storage.Entry
+				for i := range entries {
+					ent := entries[i]
+					if ent.IsDir || !cleaner.IsVideo(ent.Name) {
+						continue
+					}
+					videoEntries = append(videoEntries, ent)
+					if newPrimaryFileID != "" && ent.ID == newPrimaryFileID {
+						primaryEntry = &entries[i]
+						break
+					}
+				}
+				if primaryEntry == nil {
+					for i := range entries {
+						if !entries[i].IsDir && cleaner.IsVideo(entries[i].Name) && strings.EqualFold(entries[i].Name, expectedOldVideo) {
+							primaryEntry = &entries[i]
+							break
+						}
+					}
+				}
+				if primaryEntry == nil && len(videoEntries) == 1 {
+					vCopy := videoEntries[0]
+					primaryEntry = &vCopy
+				}
+
+				if primaryEntry != nil {
+					oldExt := filepathExtLower(primaryEntry.Name)
+					actualOldStem := strings.TrimSuffix(primaryEntry.Name, oldExt)
+					if actualOldStem != "" {
+						oldVideoStem = actualOldStem
+					}
+					newVideoName := newBase + oldExt
+					if primaryEntry.Name != newVideoName {
+						if vErr := client.Rename(ctx, primaryEntry.ID, newVideoName, pacer); vErr != nil {
+							e.logf("WARN", "rewash", 0, "重命名目录内视频文件失败 (#%d %s -> %s): %v", hist.ID, primaryEntry.Name, newVideoName, vErr)
+							if isStopRunError(vErr) && !isNotFoundError(vErr) {
+								res.OK = false
+								res.Errors = append(res.Errors, fmt.Sprintf("#%d 视频重命名触发风控: %v", hist.ID, vErr))
+								e.recordRiskBackoffOutcome(ctx, cfg, true)
+								_ = e.db.UpdateHistoryRewash(ctx, hist.ID, newBase, newDir, updatedKeptFiles, newDirID, newPrimaryFileID, cleaner.ComputeCNFingerprint(hist.OriginalName, newBase))
+								return vErr
+							}
+						} else {
+							renamedMap[strings.ToLower(primaryEntry.Name)] = newVideoName
+							renamedMap[strings.ToLower(expectedOldVideo)] = newVideoName
+							if isCD2 && strings.HasPrefix(newDirID, "/") {
+								newPrimaryFileID = joinCD2ChildPath(newDirID, newVideoName)
+							} else {
+								newPrimaryFileID = primaryEntry.ID
+							}
+						}
+					} else if newPrimaryFileID == "" {
+						newPrimaryFileID = primaryEntry.ID
+					}
+
+					// Rename matching-stem subtitle sidecars inside cloud folder if present.
+					if oldVideoStem != "" {
+						for _, ent := range entries {
+							if ent.IsDir || ent.ID == primaryEntry.ID || isGeneratedSidecarFile(ent.Name) {
+								continue
+							}
+							if newSubName, ok := replaceMatchingFileStem(ent.Name, oldVideoStem, newBase); ok && newSubName != ent.Name {
+								if sErr := client.Rename(ctx, ent.ID, newSubName, pacer); sErr == nil {
+									renamedMap[strings.ToLower(ent.Name)] = newSubName
+								}
+							}
+						}
+					}
+				}
+			}
+
+			if len(renamedMap) > 0 {
+				for i, kf := range updatedKeptFiles {
+					if mapped, ok := renamedMap[strings.ToLower(strings.TrimSpace(kf))]; ok {
+						updatedKeptFiles[i] = mapped
+					}
+				}
+			}
+
+			libDir := normalizeDisplaySlash(categoryLibraryDirForHistory(cfg, hist.MediaType))
 			if e.coverSvc != nil && strings.TrimSpace(cfg.Cover.LocalStrmRoot) != "" {
-				oldRel := relPathUnderLib(oldDir, cnLib)
-				newRel := relPathUnderLib(newDir, cnLib)
+				oldRel := relPathUnderLib(oldDir, libDir)
+				newRel := relPathUnderLib(newDir, libDir)
 				if oldRel != "" && newRel != "" {
 					if strmErr := e.coverSvc.RenameLocalStrmDir(cfg.Cover.LocalStrmRoot, oldRel, newRel); strmErr != nil {
 						e.logf("WARN", "rewash", 0, "重命名本地 STRM 目录失败 (%s -> %s): %v", oldRel, newRel, strmErr)
+					} else {
+						renameLocalStrmInnerFiles(cfg.Cover.LocalStrmRoot, newRel, oldVideoStem, newBase)
 					}
 				}
 			}
 
 			fp := cleaner.ComputeCNFingerprint(hist.OriginalName, newBase)
-			if updErr := e.db.UpdateHistoryRewash(ctx, hist.ID, newBase, newDir, hist.KeptFiles, newDirID, newPrimaryFileID, fp); updErr != nil {
+			if updErr := e.db.UpdateHistoryRewash(ctx, hist.ID, newBase, newDir, updatedKeptFiles, newDirID, newPrimaryFileID, fp); updErr != nil {
 				res.Errors = append(res.Errors, fmt.Sprintf("#%d 更新数据库失败: %v", hist.ID, updErr))
 				res.OK = false
 				continue
@@ -613,6 +771,7 @@ func (e *Engine) ScanDeadLinks(ctx context.Context, limit int) (*DeadlinksScanRe
 		defer closeIfCloser(client)
 
 		pacer := e.newPacerWithBackoff(ctx, cfg, false, nil)
+		isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
 
 		for _, item := range targets {
 			if ctx.Err() != nil {
@@ -629,17 +788,8 @@ func (e *Engine) ScanDeadLinks(ctx context.Context, limit int) (*DeadlinksScanRe
 			}
 
 			linkStatus := "ok"
-			if strings.TrimSpace(item.TargetDirID) != "" {
-				entries, lErr := client.ListDir(ctx, item.TargetDirID)
-				if lErr != nil {
-					if isStopRunError(lErr) {
-						res.StoppedEarly = true
-						res.Message = "触发风控限制，巡检已提前安全停止"
-						e.recordRiskBackoffOutcome(ctx, cfg, true)
-						return nil
-					}
-					linkStatus = "missing"
-				} else if strings.TrimSpace(item.PrimaryFileID) != "" {
+			checkEntries := func(entries []storage.Entry) {
+				if strings.TrimSpace(item.PrimaryFileID) != "" {
 					foundPrimary := false
 					for _, ent := range entries {
 						if ent.ID == item.PrimaryFileID {
@@ -650,16 +800,76 @@ func (e *Engine) ScanDeadLinks(ctx context.Context, limit int) (*DeadlinksScanRe
 					if !foundPrimary {
 						linkStatus = "missing"
 					}
+					return
 				}
-			} else if strings.TrimSpace(item.TargetDir) != "" {
-				if _, rErr := client.ResolveDir(ctx, item.TargetDir); rErr != nil {
-					if isStopRunError(rErr) {
+				if wantVideo := firstVideoFileName(item.KeptFiles, ""); wantVideo != "" {
+					foundVideo := false
+					for _, ent := range entries {
+						if !ent.IsDir && strings.EqualFold(ent.Name, wantVideo) {
+							foundVideo = true
+							break
+						}
+					}
+					if !foundVideo {
+						linkStatus = "missing"
+					}
+				}
+			}
+
+			if strings.TrimSpace(item.TargetDirID) != "" {
+				entries, lErr := client.ListDir(ctx, item.TargetDirID)
+				if lErr != nil {
+					if isNotFoundError(lErr) {
+						linkStatus = "missing"
+					} else if isStopRunError(lErr) {
 						res.StoppedEarly = true
 						res.Message = "触发风控限制，巡检已提前安全停止"
 						e.recordRiskBackoffOutcome(ctx, cfg, true)
 						return nil
+					} else {
+						linkStatus = "missing"
 					}
-					linkStatus = "missing"
+				} else {
+					checkEntries(entries)
+				}
+			} else if strings.TrimSpace(item.TargetDir) != "" {
+				dirToCheck := strings.TrimSpace(item.TargetDir)
+				if isCD2 {
+					dirToCheck = normalizeReservedID(dirToCheck, true)
+				} else {
+					resolvedID, rErr := client.ResolveDir(ctx, dirToCheck)
+					if rErr != nil {
+						if isNotFoundError(rErr) {
+							linkStatus = "missing"
+						} else if isStopRunError(rErr) {
+							res.StoppedEarly = true
+							res.Message = "触发风控限制，巡检已提前安全停止"
+							e.recordRiskBackoffOutcome(ctx, cfg, true)
+							return nil
+						} else {
+							linkStatus = "missing"
+						}
+						dirToCheck = ""
+					} else {
+						dirToCheck = resolvedID
+					}
+				}
+				if dirToCheck != "" {
+					entries, lErr := client.ListDir(ctx, dirToCheck)
+					if lErr != nil {
+						if isNotFoundError(lErr) {
+							linkStatus = "missing"
+						} else if isStopRunError(lErr) {
+							res.StoppedEarly = true
+							res.Message = "触发风控限制，巡检已提前安全停止"
+							e.recordRiskBackoffOutcome(ctx, cfg, true)
+							return nil
+						} else {
+							linkStatus = "missing"
+						}
+					} else {
+						checkEntries(entries)
+					}
 				}
 			}
 
@@ -685,14 +895,16 @@ func (e *Engine) CleanDeadLink(ctx context.Context, historyID int64) error {
 	if e.db == nil {
 		return errors.New("database is nil")
 	}
-	target, err := e.db.GetHistory(ctx, historyID)
-	if err != nil {
-		return err
-	}
-	if cfg, cfgErr := e.db.LoadConfig(ctx); cfgErr == nil && cfg.Cover.LocalStrmRoot != "" {
-		removeLocalStrmForHistory(cfg, *target)
-	}
-	return e.db.UpdateHistoryAction(ctx, historyID, "deleted_deadlink", "死链记录已清理")
+	return e.WithMaintenanceLock(func() error {
+		target, err := e.db.GetHistory(ctx, historyID)
+		if err != nil {
+			return err
+		}
+		if cfg, cfgErr := e.db.LoadConfig(ctx); cfgErr == nil && cfg.Cover.LocalStrmRoot != "" {
+			removeLocalStrmForHistory(cfg, *target)
+		}
+		return e.db.UpdateHistoryAction(ctx, historyID, "deleted_deadlink", "死链记录已清理")
+	})
 }
 
 // RollbackRun replays non-deleted actions for runID in reverse sequence order.
@@ -795,25 +1007,28 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 					opErr = errors.New("missing move rollback metadata")
 				} else {
 					if isCD2 && strings.HasPrefix(restoreParent, "/") {
-						if _, rErr := client.ResolveDir(ctx, restoreParent); rErr != nil && isNotFoundError(rErr) {
-							parentBase := pathDirDisplay(restoreParent)
-							leafName := pathBaseDisplay(restoreParent)
-							if parentBase != "" && leafName != "" {
-								_, _ = client.Mkdir(ctx, parentBase, leafName, pacer)
-							}
+						restoreParent = normalizeReservedID(restoreParent, true)
+						if mkErr := ensureCD2DirExistsForRollback(ctx, client, restoreParent, pacer); mkErr != nil {
+							opErr = mkErr
 						}
 					} else if _, lErr := client.ListDir(ctx, restoreParent); lErr != nil && fallbackInboxID != "" {
 						restoreParent = fallbackInboxID
 					}
 
-					opErr = client.Move(ctx, fileID, restoreParent, pacer)
+					if opErr == nil {
+						opErr = client.Move(ctx, fileID, restoreParent, pacer)
+					}
 					if opErr == nil && isCD2 && strings.HasPrefix(restoreParent, "/") {
 						baseName := pathBaseDisplay(fileID)
 						if baseName == "" {
 							baseName = strings.TrimSpace(act.OldName)
 						}
 						if baseName != "" {
-							remappedID[fileID] = joinDisplayPath(restoreParent, baseName)
+							restoredPath := joinCD2ChildPath(restoreParent, baseName)
+							if preMoveSrc := strings.TrimSpace(act.SrcID); preMoveSrc != "" {
+								remappedID[preMoveSrc] = restoredPath
+							}
+							remappedID[fileID] = restoredPath
 						}
 					}
 				}
@@ -1004,10 +1219,110 @@ func isNotFoundError(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "not found") ||
-		strings.Contains(msg, "no such file") ||
+		strings.Contains(msg, "not exist") ||
+		strings.Contains(msg, "does not exist") ||
+		strings.Contains(msg, "no such") ||
+		strings.Contains(msg, "missing id") ||
 		strings.Contains(msg, "不存在") ||
+		strings.Contains(msg, "未找到") ||
 		strings.Contains(msg, "404") ||
 		strings.Contains(msg, "enoent")
+}
+
+func categoryLibraryDirForHistory(cfg config.AppConfig, mediaType string) string {
+	if cat, ok := cfg.CategoryByID(mediaType); ok {
+		if d := categoryLibraryDirFallback(cfg, cat); strings.TrimSpace(d) != "" {
+			return d
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(mediaType), mediaTypeJAV) {
+		return cfg.JavLibrary
+	}
+	return cfg.CnLibrary
+}
+
+func replaceMatchingFileStem(fileName, oldStem, newStem string) (string, bool) {
+	if oldStem == "" || newStem == "" {
+		return "", false
+	}
+	if len(fileName) <= len(oldStem) || !strings.EqualFold(fileName[:len(oldStem)], oldStem) {
+		return "", false
+	}
+	rest := fileName[len(oldStem):]
+	if !strings.HasPrefix(rest, ".") {
+		return "", false
+	}
+	return newStem + rest, true
+}
+
+func renameLocalStrmInnerFiles(localStrmRoot, relDir, oldStem, newBase string) {
+	if strings.TrimSpace(localStrmRoot) == "" || strings.TrimSpace(relDir) == "" || oldStem == "" || newBase == "" {
+		return
+	}
+	destDir, err := cover.ResolveLocalStrmDir(localStrmRoot, relDir)
+	if err != nil {
+		return
+	}
+	entries, err := os.ReadDir(destDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || isGeneratedSidecarFile(entry.Name()) {
+			continue
+		}
+		if newName, ok := replaceMatchingFileStem(entry.Name(), oldStem, newBase); ok && newName != entry.Name() {
+			_ = os.Rename(filepath.Join(destDir, entry.Name()), filepath.Join(destDir, newName))
+		}
+	}
+}
+
+func ensureCD2DirExistsForRollback(ctx context.Context, client storage.Client, dirPath string, pacer *storage.Pacer) error {
+	norm := normalizeReservedID(dirPath, true)
+	if norm == "" || norm == "/" {
+		return nil
+	}
+	if _, err := client.ListDir(ctx, norm); err == nil {
+		return nil
+	} else if !isNotFoundError(err) {
+		return err
+	}
+
+	var missing []string
+	cur := norm
+	existingBase := "/"
+	for cur != "" && cur != "/" {
+		missing = append(missing, pathBaseDisplay(cur))
+		parent := pathDirDisplay(cur)
+		if parent == "" || parent == "/" {
+			existingBase = "/"
+			break
+		}
+		if _, err := client.ListDir(ctx, parent); err == nil {
+			existingBase = parent
+			break
+		} else if !isNotFoundError(err) {
+			return err
+		}
+		cur = parent
+	}
+
+	for i := len(missing) - 1; i >= 0; i-- {
+		seg := missing[i]
+		if seg == "" {
+			continue
+		}
+		nextID, err := client.Mkdir(ctx, existingBase, seg, pacer)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(nextID) != "" {
+			existingBase = nextID
+		} else {
+			existingBase = joinCD2ChildPath(existingBase, seg)
+		}
+	}
+	return nil
 }
 
 func trimNonEmpty(s string) string {
@@ -1041,12 +1356,13 @@ func (e *Engine) deliverCNMetadataNFO(
 	cleanTitle string,
 	relDir string,
 	targetDirID string,
-	hasCover bool,
+	hasPoster bool,
+	hasFanart bool,
 	client storage.Client,
 	pacer *storage.Pacer,
-) {
+) error {
 	if e.coverSvc == nil || hist == nil {
-		return
+		return nil
 	}
 	premiered, _ := cleaner.ExtractDate(originalName)
 	nfoBytes, err := cover.RenderCNNFO(cover.CNMovieNFO{
@@ -1054,14 +1370,14 @@ func (e *Engine) deliverCNMetadataNFO(
 		OriginalTitle: originalName,
 		Premiered:     premiered,
 		DateAdded:     e.nowFn().Format("2006-01-02"),
-		HasPoster:     hasCover,
-		HasFanart:     hasCover,
+		HasPoster:     hasPoster,
+		HasFanart:     hasFanart,
 	})
 	if err != nil {
 		e.logf("WARN", "nfo", runID, "生成国产 movie.nfo 失败 (%s): %v", relDir, err)
-		return
+		return nil
 	}
-	delivered, warns := e.coverSvc.DeliverNFO(ctx, cfg.Cover, relDir, targetDirID, nfoBytes, client, pacer)
+	delivered, warns, fatalErr := e.coverSvc.DeliverNFOWithError(ctx, cfg.Cover, relDir, targetDirID, nfoBytes, client, pacer)
 	for _, w := range warns {
 		e.logf("WARN", "nfo", runID, "写入 movie.nfo 警告 (%s): %s", relDir, w)
 	}
@@ -1077,6 +1393,7 @@ func (e *Engine) deliverCNMetadataNFO(
 			hist.KeptFiles = append(hist.KeptFiles, "movie.nfo")
 		}
 	}
+	return fatalErr
 }
 
 func (e *Engine) recordRunActions(ctx context.Context, runID, historyID int64, backend string, actions []db.RunAction) {

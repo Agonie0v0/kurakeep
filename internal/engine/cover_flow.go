@@ -5,6 +5,7 @@ import (
 	"errors"
 	"image"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/Agonie0v0/kurakeep/internal/cleaner"
@@ -71,6 +72,19 @@ func isScrapeCategory(cfg config.AppConfig, mediaType string) bool {
 	return norm == mediaTypeJAV || norm == "western"
 }
 
+func appendKeptFileIfMissing(kept []string, fileName string) ([]string, bool) {
+	trimmed := strings.TrimSpace(fileName)
+	if trimmed == "" {
+		return kept, false
+	}
+	for _, existing := range kept {
+		if strings.EqualFold(strings.TrimSpace(existing), trimmed) {
+			return kept, false
+		}
+	}
+	return append(kept, trimmed), true
+}
+
 func (e *Engine) executeIngestWithCover(
 	ctx context.Context,
 	cfg config.AppConfig,
@@ -84,6 +98,7 @@ func (e *Engine) executeIngestWithCover(
 	runID int64,
 	dryRun bool,
 	customMsg string,
+	reserved map[string]struct{},
 ) (*db.HistoryItem, error) {
 	var (
 		bundledImg  image.Image
@@ -117,7 +132,7 @@ func (e *Engine) executeIngestWithCover(
 		}
 	}
 
-	execRes, err := e.executeStoragePlan(ctx, client, pacer, entry, targetLibID, plan, runID)
+	execRes, err := e.executeStoragePlan(ctx, cfg, client, pacer, entry, targetLibID, plan, runID, reserved)
 	if err != nil {
 		if e.db != nil && runID > 0 && !dryRun && len(execRes.Actions) > 0 {
 			e.recordRunActions(ctx, runID, 0, client.BackendName(), execRes.Actions)
@@ -133,6 +148,14 @@ func (e *Engine) executeIngestWithCover(
 	}
 
 	chosenImg := bundledImg
+	var (
+		posterJPEG    []byte
+		fanartJPEG    []byte
+		hasPoster     bool
+		hasFanart     bool
+		coverFatalErr error
+	)
+
 	if (coverEnabled || nfoEnabled) && !dryRun && e.coverSvc != nil {
 		if acc, ok := client.(storage.FileAccessClient); ok && acc != nil && execRes.PrimaryFileID != "" {
 			if coverEnabled && chosenImg == nil && cfg.Cover.CaptureEnabled {
@@ -171,8 +194,36 @@ func (e *Engine) executeIngestWithCover(
 			}
 		}
 
-		if nfoEnabled {
-			e.deliverCNMetadataNFO(ctx, runID, cfg, hist, originalName, plan.CleanTitle, plan.RelDir, execRes.TargetDirID, chosenImg != nil, client, pacer)
+		// Deliver cover image FIRST so movie.nfo reflects actual cover delivery and cloud sidecars are recorded in KeptFiles.
+		if coverEnabled && chosenImg != nil {
+			var renderErr error
+			posterJPEG, fanartJPEG, renderErr = cover.RenderCovers(chosenImg, cfg.Cover.GenerateFanart)
+			if renderErr != nil {
+				e.logf("WARN", "cover", runID, "封面渲染失败 (%s): %v", plan.RelDir, renderErr)
+			} else {
+				delivered, warnings, deliverErr := e.coverSvc.DeliverWithError(ctx, cfg.Cover, plan.RelDir, execRes.TargetDirID, posterJPEG, fanartJPEG, client, pacer)
+				for _, w := range warnings {
+					e.logf("WARN", "cover", runID, "%s: %s", plan.RelDir, w)
+				}
+				if len(delivered) > 0 {
+					e.logf("INFO", "cover", runID, "封面已输出 (%s): %s", strings.Join(delivered, ", "), plan.RelDir)
+				}
+				hasPoster = slices.Contains(delivered, "poster.jpg") || slices.Contains(delivered, "cloud:poster.jpg")
+				hasFanart = slices.Contains(delivered, "fanart.jpg") || slices.Contains(delivered, "cloud:fanart.jpg")
+				if slices.Contains(delivered, "cloud:poster.jpg") {
+					hist.KeptFiles, _ = appendKeptFileIfMissing(hist.KeptFiles, "poster.jpg")
+				}
+				if slices.Contains(delivered, "cloud:fanart.jpg") {
+					hist.KeptFiles, _ = appendKeptFileIfMissing(hist.KeptFiles, "fanart.jpg")
+				}
+				if deliverErr != nil {
+					coverFatalErr = deliverErr
+				}
+			}
+		}
+
+		if nfoEnabled && coverFatalErr == nil {
+			coverFatalErr = e.deliverCNMetadataNFO(ctx, runID, cfg, hist, originalName, plan.CleanTitle, plan.RelDir, execRes.TargetDirID, hasPoster, hasFanart, client, pacer)
 		}
 	}
 
@@ -188,12 +239,24 @@ func (e *Engine) executeIngestWithCover(
 		}
 	}
 
-	if coverEnabled && !dryRun && e.coverSvc != nil && chosenImg != nil {
-		if err := e.persistAndDeliverCover(ctx, runID, cfg, hist, plan.RelDir, execRes.TargetDirID, chosenImg, coverSource, client, pacer); err != nil {
-			e.logf("WARN", "cover", runID, "封面生成/分发未完全成功 (%s): %v", plan.RelDir, err)
+	if coverEnabled && !dryRun && e.coverSvc != nil && len(posterJPEG) > 0 {
+		coverFile, cacheErr := e.coverSvc.SaveCache(hist.ID, posterJPEG, fanartJPEG)
+		if cacheErr != nil {
+			e.logf("WARN", "cover", runID, "封面本地缓存保存失败 (%s): %v", plan.RelDir, cacheErr)
+		} else {
+			hist.CoverFile = coverFile
+			hist.CoverSource = coverSource
+			if e.db != nil && hist.ID > 0 {
+				if updErr := e.db.UpdateHistoryCover(context.Background(), hist.ID, coverFile, coverSource); updErr != nil {
+					e.logf("WARN", "cover", runID, "更新封面记录失败 (%s): %v", plan.RelDir, updErr)
+				}
+			}
 		}
 	}
 
+	if coverFatalErr != nil {
+		return hist, coverFatalErr
+	}
 	return hist, nil
 }
 
@@ -218,12 +281,28 @@ func (e *Engine) persistAndDeliverCover(
 		return err
 	}
 
-	delivered, warnings := e.coverSvc.Deliver(ctx, cfg.Cover, relDir, targetDirID, posterJPEG, fanartJPEG, client, pacer)
+	delivered, warnings, deliverErr := e.coverSvc.DeliverWithError(ctx, cfg.Cover, relDir, targetDirID, posterJPEG, fanartJPEG, client, pacer)
 	for _, w := range warnings {
 		e.logf("WARN", "cover", runID, "%s: %s", relDir, w)
 	}
 	if len(delivered) > 0 {
 		e.logf("INFO", "cover", runID, "封面已输出 (%s): %s", strings.Join(delivered, ", "), relDir)
+	}
+
+	keptChanged := false
+	if slices.Contains(delivered, "cloud:poster.jpg") {
+		var added bool
+		hist.KeptFiles, added = appendKeptFileIfMissing(hist.KeptFiles, "poster.jpg")
+		if added {
+			keptChanged = true
+		}
+	}
+	if slices.Contains(delivered, "cloud:fanart.jpg") {
+		var added bool
+		hist.KeptFiles, added = appendKeptFileIfMissing(hist.KeptFiles, "fanart.jpg")
+		if added {
+			keptChanged = true
+		}
 	}
 
 	hist.CoverFile = coverFile
@@ -232,8 +311,11 @@ func (e *Engine) persistAndDeliverCover(
 		if err := e.db.UpdateHistoryCover(context.Background(), hist.ID, coverFile, coverSource); err != nil {
 			return err
 		}
+		if keptChanged {
+			_ = e.db.UpdateHistoryKeptFiles(context.Background(), hist.ID, hist.KeptFiles)
+		}
 	}
-	return nil
+	return deliverErr
 }
 
 // GetHistoryCoverBytes returns JPEG bytes for a CN history record from local cache, local STRM dir, or cloud storage.
@@ -274,74 +356,82 @@ func (e *Engine) RecaptureHistoryCover(ctx context.Context, historyID int64, tim
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if e.coverSvc == nil || !e.coverSvc.FFmpegAvailable() {
-		return nil, errors.New("当前环境未安装 ffmpeg，无法重新抽帧")
-	}
-
-	item, err := e.db.GetHistory(ctx, historyID)
-	if err != nil {
-		return nil, err
-	}
-	if item.DryRun {
-		return nil, errors.New("预演 (Dry-Run) 记录没有真实归档文件，无法抽帧")
-	}
-
-	cfg, err := e.db.LoadConfig(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if isScrapeCategory(cfg, item.MediaType) {
-		return nil, errors.New("刮削分类使用元数据封面，不支持视频抽帧封面")
-	}
-	client, err := e.storageFactory(cfg)
-	if err != nil {
-		return nil, err
-	}
-	defer closeIfCloser(client)
-
-	acc, ok := client.(storage.FileAccessClient)
-	if !ok || acc == nil {
-		return nil, errors.New("当前存储客户端不支持获取下载直链")
-	}
-
-	targetDirID := item.TargetDirID
-	fileID := item.PrimaryFileID
-	if fileID == "" {
-		if targetDirID == "" && item.TargetDir != "" {
-			targetDirID, _ = client.ResolveDir(ctx, item.TargetDir)
+	var out *db.HistoryItem
+	err := e.WithMaintenanceLock(func() error {
+		if e.coverSvc == nil || !e.coverSvc.FFmpegAvailable() {
+			return errors.New("当前环境未安装 ffmpeg，无法重新抽帧")
 		}
-		if targetDirID != "" {
-			entries, listErr := client.ListDir(ctx, targetDirID)
-			if listErr == nil {
-				fileID = pickPrimaryVideoEntryID(entries, item.KeptFiles)
+
+		item, err := e.db.GetHistory(ctx, historyID)
+		if err != nil {
+			return err
+		}
+		if item.DryRun {
+			return errors.New("预演 (Dry-Run) 记录没有真实归档文件，无法抽帧")
+		}
+
+		cfg, err := e.db.LoadConfig(ctx)
+		if err != nil {
+			return err
+		}
+		if isScrapeCategory(cfg, item.MediaType) {
+			return errors.New("刮削分类使用元数据封面，不支持视频抽帧封面")
+		}
+		client, err := e.storageFactory(cfg)
+		if err != nil {
+			return err
+		}
+		defer closeIfCloser(client)
+
+		acc, ok := client.(storage.FileAccessClient)
+		if !ok || acc == nil {
+			return errors.New("当前存储客户端不支持获取下载直链")
+		}
+
+		targetDirID := item.TargetDirID
+		fileID := item.PrimaryFileID
+		if fileID == "" {
+			if targetDirID == "" && item.TargetDir != "" {
+				targetDirID, _ = client.ResolveDir(ctx, item.TargetDir)
+			}
+			if targetDirID != "" {
+				entries, listErr := client.ListDir(ctx, targetDirID)
+				if listErr == nil {
+					fileID = pickPrimaryVideoEntryID(entries, item.KeptFiles)
+				}
 			}
 		}
-	}
-	if fileID == "" {
-		return nil, errors.New("未找到该记录对应的云端视频文件（可能已移动或删除）")
-	}
+		if fileID == "" {
+			return errors.New("未找到该记录对应的云端视频文件（可能已移动或删除）")
+		}
 
-	src, err := acc.GetDownloadSource(ctx, fileID, downloadOptsFromConfig(cfg))
+		src, err := acc.GetDownloadSource(ctx, fileID, downloadOptsFromConfig(cfg))
+		if err != nil {
+			return err
+		}
+
+		var img image.Image
+		if timestampSec != nil && *timestampSec >= 0 {
+			img, err = e.coverSvc.CaptureAt(ctx, src, *timestampSec)
+		} else {
+			img, _, err = e.coverSvc.CaptureBest(ctx, src, cfg.Cover.CapturePercents)
+		}
+		if err != nil {
+			return err
+		}
+
+		relDir := deriveCategoryRelDir(item, cfg)
+		pacer := e.newPacerWithBackoff(ctx, cfg, false, nil)
+		if err := e.persistAndDeliverCover(ctx, 0, cfg, item, relDir, targetDirID, img, "ffmpeg", client, pacer); err != nil {
+			return err
+		}
+		out, err = e.db.GetHistory(ctx, item.ID)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	var img image.Image
-	if timestampSec != nil && *timestampSec >= 0 {
-		img, err = e.coverSvc.CaptureAt(ctx, src, *timestampSec)
-	} else {
-		img, _, err = e.coverSvc.CaptureBest(ctx, src, cfg.Cover.CapturePercents)
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	relDir := deriveCategoryRelDir(item, cfg)
-	pacer := e.newPacer(cfg.Engine, false, nil)
-	if err := e.persistAndDeliverCover(ctx, 0, cfg, item, relDir, targetDirID, img, "ffmpeg", client, pacer); err != nil {
-		return nil, err
-	}
-	return e.db.GetHistory(ctx, item.ID)
+	return out, nil
 }
 
 // UploadHistoryCover replaces a non-scrape history record's cover with user-provided image bytes.
@@ -349,52 +439,60 @@ func (e *Engine) UploadHistoryCover(ctx context.Context, historyID int64, imgByt
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if e.coverSvc == nil {
-		return nil, errors.New("封面服务未初始化")
-	}
-	item, err := e.db.GetHistory(ctx, historyID)
-	if err != nil {
-		return nil, err
-	}
-
-	cfg, err := e.db.LoadConfig(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if isScrapeCategory(cfg, item.MediaType) {
-		return nil, errors.New("刮削分类使用元数据封面，不支持手动上传封面")
-	}
-
-	img, err := cover.DecodeUploadedImage(imgBytes)
-	if err != nil {
-		return nil, err
-	}
-
-	var (
-		client      storage.Client
-		pacer       *storage.Pacer
-		targetDirID = item.TargetDirID
-	)
-	mode := strings.ToLower(strings.TrimSpace(cfg.Cover.Mode))
-	needCloud := !item.DryRun && (mode == config.CoverModeCloud || mode == config.CoverModeBoth)
-	if needCloud && cfg.Configured() {
-		if c, cErr := e.storageFactory(cfg); cErr == nil {
-			client = c
-			defer closeIfCloser(client)
-			pacer = e.newPacer(cfg.Engine, false, nil)
-			if targetDirID == "" && item.TargetDir != "" {
-				targetDirID, _ = client.ResolveDir(ctx, item.TargetDir)
-			}
-		} else {
-			e.logf("WARN", "cover", 0, "手动替换封面时连接存储失败: %v", cErr)
+	var out *db.HistoryItem
+	err := e.WithMaintenanceLock(func() error {
+		if e.coverSvc == nil {
+			return errors.New("封面服务未初始化")
 		}
-	}
+		item, err := e.db.GetHistory(ctx, historyID)
+		if err != nil {
+			return err
+		}
 
-	relDir := deriveCategoryRelDir(item, cfg)
-	if err := e.persistAndDeliverCover(ctx, 0, cfg, item, relDir, targetDirID, img, "manual", client, pacer); err != nil {
+		cfg, err := e.db.LoadConfig(ctx)
+		if err != nil {
+			return err
+		}
+		if isScrapeCategory(cfg, item.MediaType) {
+			return errors.New("刮削分类使用元数据封面，不支持手动上传封面")
+		}
+
+		img, err := cover.DecodeUploadedImage(imgBytes)
+		if err != nil {
+			return err
+		}
+
+		var (
+			client      storage.Client
+			pacer       *storage.Pacer
+			targetDirID = item.TargetDirID
+		)
+		mode := strings.ToLower(strings.TrimSpace(cfg.Cover.Mode))
+		needCloud := !item.DryRun && (mode == config.CoverModeCloud || mode == config.CoverModeBoth)
+		if needCloud && cfg.Configured() {
+			if c, cErr := e.storageFactory(cfg); cErr == nil {
+				client = c
+				defer closeIfCloser(client)
+				pacer = e.newPacerWithBackoff(ctx, cfg, false, nil)
+				if targetDirID == "" && item.TargetDir != "" {
+					targetDirID, _ = client.ResolveDir(ctx, item.TargetDir)
+				}
+			} else {
+				e.logf("WARN", "cover", 0, "手动替换封面时连接存储失败: %v", cErr)
+			}
+		}
+
+		relDir := deriveCategoryRelDir(item, cfg)
+		if err := e.persistAndDeliverCover(ctx, 0, cfg, item, relDir, targetDirID, img, "manual", client, pacer); err != nil {
+			return err
+		}
+		out, err = e.db.GetHistory(ctx, item.ID)
+		return err
+	})
+	if err != nil {
 		return nil, err
 	}
-	return e.db.GetHistory(ctx, item.ID)
+	return out, nil
 }
 
 func deriveCategoryRelDir(item *db.HistoryItem, cfg config.AppConfig) string {

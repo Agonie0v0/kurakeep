@@ -394,7 +394,7 @@ func containsHanzi(s string) bool {
 
 func containsJapaneseKana(s string) bool {
 	for _, r := range s {
-		if r >= 0x3040 && r <= 0x30FF {
+		if (r >= 0x3041 && r <= 0x3096) || (r >= 0x30A1 && r <= 0x30FA) {
 			return true
 		}
 	}

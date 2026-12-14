@@ -177,7 +177,48 @@ func (e *Engine) BlockReviewSource(ctx context.Context, reviewID int64, explicit
 	return src, append([]string(nil), cfg.Words.BlockedSources...), nil
 }
 
-// ReplayCNWords replays CN cleaning words and aliases against recently ingested CN history items without touching storage.
+func cleanPipelineMediaTypes(cfg config.AppConfig) []string {
+	configured := make(map[string]string)
+	seen := make(map[string]struct{})
+	var out []string
+	for _, cat := range cfg.EffectiveCategories() {
+		id := strings.ToLower(strings.TrimSpace(cat.ID))
+		if id == "" {
+			continue
+		}
+		pipeline := strings.ToLower(strings.TrimSpace(cat.Pipeline))
+		configured[id] = pipeline
+		if pipeline != config.PipelineClean {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	for _, preset := range config.CategoryPresets() {
+		id := strings.ToLower(strings.TrimSpace(preset.ID))
+		if id == "" {
+			continue
+		}
+		if _, exists := configured[id]; exists {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(preset.Pipeline), config.PipelineClean) {
+			if _, dup := seen[id]; !dup {
+				seen[id] = struct{}{}
+				out = append(out, id)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return []string{mediaTypeCN}
+	}
+	return out
+}
+
+// ReplayCNWords replays CN cleaning words and aliases against recently ingested clean-pipeline history items without touching storage.
 func (e *Engine) ReplayCNWords(ctx context.Context, limit int, draftWords *config.WordsConfig) (*SandboxReplayResult, error) {
 	if e.db == nil {
 		return nil, errors.New("database is nil")
@@ -203,7 +244,7 @@ func (e *Engine) ReplayCNWords(ctx context.Context, limit int, draftWords *confi
 	}
 	aliases := e.loadTitleAliases(ctx)
 
-	rows, err := e.db.ListRecentIngestedCN(ctx, limit)
+	rows, err := e.db.ListIngestedByMediaTypes(ctx, cleanPipelineMediaTypes(cfg), limit)
 	if err != nil {
 		return nil, err
 	}

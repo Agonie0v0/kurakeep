@@ -1552,4 +1552,195 @@ func TestDashboardAndLibrarySummaryDynamicCategories(t *testing.T) {
 			t.Fatalf("LibrarySummary.Totals.ByCategory[%q] = %d, want %d", k, sum.Totals.ByCategory[k], want)
 		}
 	}
+
+	// Verify StorageLedger dynamically includes buckets for all categories present in history.
+	ledgerByKey := make(map[string]StorageBucket, len(sum.StorageLedger))
+	ledgerCountSum := 0
+	for _, b := range sum.StorageLedger {
+		ledgerByKey[b.Key] = b
+		ledgerCountSum += b.Count
+	}
+	if ledgerCountSum != 7 {
+		t.Fatalf("StorageLedger total count = %d, want 7 (ledger=%+v)", ledgerCountSum, sum.StorageLedger)
+	}
+	for _, wantKey := range []string{"jav_hd", "cn_hd", "western_hd", "kr_hd", "anime_hd", "custom-doc_hd"} {
+		if b, ok := ledgerByKey[wantKey]; !ok || b.Count == 0 {
+			t.Fatalf("StorageLedger missing or zero bucket %q: %+v", wantKey, sum.StorageLedger)
+		}
+	}
+}
+
+func TestPragmaDSNPersistsAcrossReconnectionsAndStaleRunsCleanup(t *testing.T) {
+	dir := t.TempDir()
+	database, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open(%q): %v", dir, err)
+	}
+	ctx := context.Background()
+
+	// Force connection recycle in database/sql pool by dropping idle conns to 0 and issuing a query.
+	database.sqlDB.SetMaxIdleConns(0)
+	if _, err := database.sqlDB.ExecContext(ctx, `SELECT 1`); err != nil {
+		t.Fatalf("SELECT 1: %v", err)
+	}
+	database.sqlDB.SetMaxIdleConns(1)
+
+	var busyTimeout, foreignKeys int
+	if err := database.sqlDB.QueryRowContext(ctx, `PRAGMA busy_timeout;`).Scan(&busyTimeout); err != nil {
+		t.Fatalf("PRAGMA busy_timeout: %v", err)
+	}
+	if err := database.sqlDB.QueryRowContext(ctx, `PRAGMA foreign_keys;`).Scan(&foreignKeys); err != nil {
+		t.Fatalf("PRAGMA foreign_keys: %v", err)
+	}
+	if busyTimeout != 5000 || foreignKeys != 1 {
+		t.Fatalf("reconnected pragmas = (busy_timeout=%d, foreign_keys=%d), want (5000, 1)", busyTimeout, foreignKeys)
+	}
+
+	// Seed a zombie 'running' run and a 'completed' run, close DB, and reopen to verify crash recovery.
+	staleRun := &RunRecord{Mode: "live", Trigger: "scheduler", Status: "running", StartedAt: 1700000000}
+	if err := database.CreateRun(ctx, staleRun); err != nil {
+		t.Fatalf("CreateRun(stale): %v", err)
+	}
+	doneRun := &RunRecord{Mode: "live", Trigger: "manual", Status: "completed", StartedAt: 1700000010, FinishedAt: 1700000020}
+	if err := database.CreateRun(ctx, doneRun); err != nil {
+		t.Fatalf("CreateRun(done): %v", err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Reopen: %v", err)
+	}
+	defer reopened.Close()
+
+	gotStale, err := reopened.GetRun(ctx, staleRun.ID)
+	if err != nil {
+		t.Fatalf("GetRun(stale): %v", err)
+	}
+	if gotStale.Status != "failed" || gotStale.ErrorMsg != "进程重启，未完成任务已中止" || gotStale.FinishedAt <= 0 {
+		t.Fatalf("expected stale running run aborted on Open, got %+v", gotStale)
+	}
+	gotDone, err := reopened.GetRun(ctx, doneRun.ID)
+	if err != nil || gotDone.Status != "completed" || gotDone.FinishedAt != 1700000020 {
+		t.Fatalf("completed run unexpectedly modified: %+v err=%v", gotDone, err)
+	}
+}
+
+func TestUpsertReviewItemResetsManualFieldsAfterTerminalStatus(t *testing.T) {
+	database := openTestDB(t)
+	ctx := context.Background()
+
+	// 1. Insert, manually edit, and approve an item at a reusable CD2 folder path.
+	first := &ReviewItem{
+		SourceKey:      "cd2:mixed:/inbox/temp_folder",
+		SourceDir:      "/inbox",
+		SourceID:       "/inbox/temp_folder",
+		SourceName:     "temp_folder",
+		IsDir:          true,
+		RouteHint:      "mixed",
+		DetectedType:   "jav",
+		DetectedNumber: "OLD-001",
+		Status:         "pending",
+	}
+	if err := database.UpsertReviewItem(ctx, first); err != nil {
+		t.Fatalf("UpsertReviewItem(first): %v", err)
+	}
+	if err := database.UpdateReviewItemScrape(ctx, first.ID, ReviewScrapeUpdate{
+		ManualNumber: "SSIS-999",
+		ManualType:   "jav",
+		ManualTitle:  "旧片手工标题",
+	}); err != nil {
+		t.Fatalf("UpdateReviewItemScrape: %v", err)
+	}
+	if err := database.UpdateReviewItemStatus(ctx, first.ID, "approved"); err != nil {
+		t.Fatalf("UpdateReviewItemStatus(approved): %v", err)
+	}
+
+	// 2. New movie arrives at the exact same path -> pending upsert with empty manual_* MUST clear old manual edits!
+	second := &ReviewItem{
+		SourceKey:    "cd2:mixed:/inbox/temp_folder",
+		SourceDir:    "/inbox",
+		SourceID:     "/inbox/temp_folder",
+		SourceName:   "temp_folder",
+		IsDir:        true,
+		RouteHint:    "mixed",
+		DetectedType: "cn",
+		Status:       "pending",
+	}
+	if err := database.UpsertReviewItem(ctx, second); err != nil {
+		t.Fatalf("UpsertReviewItem(second): %v", err)
+	}
+	if second.Status != "pending" || second.ManualNumber != "" || second.ManualType != "" || second.ManualTitle != "" {
+		t.Fatalf("stale manual_* leaked from approved item into new pending item: %+v", second)
+	}
+
+	fetched, err := database.GetReviewItem(ctx, second.ID)
+	if err != nil {
+		t.Fatalf("GetReviewItem: %v", err)
+	}
+	if fetched.ManualNumber != "" || fetched.ManualType != "" || fetched.ManualTitle != "" {
+		t.Fatalf("persisted row still contains stale manual_*: %+v", fetched)
+	}
+}
+
+func TestListIngestedByMediaTypesUnboundedAndQueryLogsForRun(t *testing.T) {
+	database := openTestDB(t)
+	ctx := context.Background()
+	now := time.Now().Unix()
+
+	for _, mt := range []string{"cn", "kr", "anime", "custom_clean", "jav", "western"} {
+		if err := database.InsertHistory(ctx, &HistoryItem{
+			RunID: 1, Ts: now, MediaType: mt, Action: "ingested", OriginalName: mt + ".mp4",
+		}); err != nil {
+			t.Fatalf("InsertHistory(%s): %v", mt, err)
+		}
+	}
+
+	cleanRows, err := database.ListIngestedByMediaTypes(ctx, []string{"cn", "kr", "anime", "custom_clean"}, 0)
+	if err != nil {
+		t.Fatalf("ListIngestedByMediaTypes: %v", err)
+	}
+	if len(cleanRows) != 4 {
+		t.Fatalf("expected 4 clean-category rows, got %d: %+v", len(cleanRows), cleanRows)
+	}
+
+	// Logs filtering by RunID
+	_ = database.InsertLog(ctx, &LogEntry{Ts: now, Level: "INFO", Module: "engine", RunID: 11, Message: "msg-r11"})
+	_ = database.InsertLog(ctx, &LogEntry{Ts: now + 1, Level: "ERROR", Module: "engine", RunID: 22, Message: "msg-r22"})
+	r11Logs, err := database.QueryLogsForRun(ctx, 50, "", "", 11)
+	if err != nil || len(r11Logs) != 1 || r11Logs[0].Message != "msg-r11" {
+		t.Fatalf("QueryLogsForRun(11) = %+v, err=%v", r11Logs, err)
+	}
+}
+
+func TestReplaceFromFileCanceledContextNeverClosesDB(t *testing.T) {
+	database := openTestDB(t)
+	ctx := context.Background()
+
+	if err := database.SetKV(ctx, "k", "before"); err != nil {
+		t.Fatalf("SetKV: %v", err)
+	}
+	snap, err := database.CreateBackup(ctx, "snap")
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	snapPath, err := database.BackupFilePath(snap.Name)
+	if err != nil {
+		t.Fatalf("BackupFilePath: %v", err)
+	}
+	if err := database.SetKV(ctx, "k", "after"); err != nil {
+		t.Fatalf("SetKV(after): %v", err)
+	}
+
+	// Calling ReplaceFromFile with an already-canceled context fails cleanly without closing the active DB.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	_ = database.ReplaceFromFile(canceledCtx, snapPath)
+
+	val, ok, err := database.GetKV(ctx, "k")
+	if err != nil || !ok || val != "after" {
+		t.Fatalf("active DB unusable or corrupted after canceled ReplaceFromFile: (%q, %v, %v)", val, ok, err)
+	}
 }
