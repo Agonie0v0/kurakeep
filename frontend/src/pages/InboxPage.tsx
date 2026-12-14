@@ -38,6 +38,7 @@ import { ReviewQueueList } from './inbox/ReviewQueueList';
 import {
   getConfirmDescription,
   getDraftForReview,
+  hasPendingReviewEdits,
   normalizeSuffixChip,
   type ConfirmActionState,
   type DraftEdit,
@@ -96,6 +97,8 @@ export interface InboxPageProps {
   sseConnected?: boolean;
   /** 从概览跳转待确认时，自动选中该条 */
   focusReviewId?: number;
+  /** 后台整理完成时的外部刷新信号 */
+  refreshNonce?: number;
 }
 
 export function InboxPage({
@@ -108,6 +111,7 @@ export function InboxPage({
   onLearnCountChange,
   status,
   focusReviewId,
+  refreshNonce = 0,
 }: InboxPageProps) {
   const toast = useToast();
   const { categories, getMeta } = useCategories();
@@ -196,6 +200,27 @@ export function InboxPage({
     if (!unconfigured && activeTab === 'queue') void queue.loadQueue(queue.queueStatus);
   }, [resolvedTab, unconfigured, activeTab, queue.queueStatus, queue.loadQueue]);
 
+  const prevRefreshNonceRef = useRef(refreshNonce);
+  useEffect(() => {
+    if (prevRefreshNonceRef.current === refreshNonce) return;
+    prevRefreshNonceRef.current = refreshNonce;
+    if (unconfigured) return;
+    void syncReviewsAndCount();
+    if (resolvedTab === 'queue') {
+      void queue.loadQueue(queue.queueStatus);
+    } else if (resolvedTab === 'browse') {
+      void browse.fetchInbox(true);
+    }
+  }, [
+    refreshNonce,
+    unconfigured,
+    resolvedTab,
+    syncReviewsAndCount,
+    queue.loadQueue,
+    queue.queueStatus,
+    browse.fetchInbox,
+  ]);
+
   const activeBrowseEntry = useMemo(() => {
     const list = browse.filteredBrowseItems;
     if (list.length === 0) return null;
@@ -276,16 +301,53 @@ export function InboxPage({
     setUnscrapedDrafts((prev) => ({ ...prev, [sourceKey]: { ...(prev[sourceKey] ?? fallback), ...patch } }));
   };
 
-  const handlePrepareBrowseEntry = async (entry: InboxEntry) => {
-    setSelectedBrowseKey(entry.source_key);
+  const hasUnscrapedDraftOverride = (entry: InboxEntry): boolean => {
     const defaultDraft = getDefaultDraftForEntry(entry);
     const customDraft = unscrapedDrafts[entry.source_key];
-    const hasOverride = Boolean(
+    return Boolean(
       customDraft &&
         (customDraft.type !== defaultDraft.type ||
           customDraft.number.trim() !== defaultDraft.number.trim() ||
-          customDraft.title.trim() !== defaultDraft.title.trim()),
+          customDraft.title.trim() !== defaultDraft.title.trim() ||
+          (customDraft.suffix ?? defaultDraft.suffix) !== defaultDraft.suffix),
     );
+  };
+
+  const buildRescrapePayload = (
+    draft: DraftEdit,
+    fallbackSuffix: string | undefined,
+    override?: { provider?: string; movie_id?: string; number?: string },
+  ) => {
+    const catMeta = getMeta(draft.type);
+    const isUnclassified = !draft.type.trim();
+    const isMetatube =
+      !isUnclassified && catMeta.pipeline === 'scrape' && catMeta.scraper === 'metatube';
+    const isCleanOrArchive = !isUnclassified && catMeta.pipeline !== 'scrape';
+    const suffix = draft.suffix ?? normalizeSuffixChip(fallbackSuffix);
+    const baseNum = (override?.number ?? draft.number)
+      .trim()
+      .replace(/-(?:UC|CU|U|C)$/i, '');
+    const effectiveNum =
+      isMetatube && baseNum && suffix ? `${baseNum}${suffix}` : baseNum;
+
+    return {
+      catMeta,
+      isMetatube,
+      isCleanOrArchive,
+      payload: {
+        number: effectiveNum,
+        title: !isMetatube && draft.title.trim() ? draft.title.trim() : undefined,
+        type: draft.type,
+        provider: override?.provider,
+        movie_id: override?.movie_id,
+      },
+    };
+  };
+
+  const handlePrepareBrowseEntry = async (entry: InboxEntry) => {
+    setSelectedBrowseKey(entry.source_key);
+    const customDraft = unscrapedDrafts[entry.source_key];
+    const hasOverride = hasUnscrapedDraftOverride(entry);
 
     if (!hasOverride || !customDraft) {
       await browse.handlePrepareEntries([entry], false);
@@ -306,18 +368,15 @@ export function InboxPage({
         title: customDraft.title.trim(),
         suffix: customDraft.suffix,
       };
-      const catMeta = getMeta(nextDraft.type);
-      const isMetatube =
-        Boolean(nextDraft.type.trim()) &&
-        catMeta.pipeline === 'scrape' &&
-        catMeta.scraper === 'metatube';
-      const updated = await api.rescrapeReview(created.id, {
-        number: nextDraft.number,
-        title: !isMetatube && nextDraft.title ? nextDraft.title : undefined,
-        type: nextDraft.type,
-      });
+      const { payload } = buildRescrapePayload(nextDraft, entry.guess_suffix);
+      const updated = await api.rescrapeReview(created.id, payload);
       browse.applyReviewUpdateToInbox(updated);
-      setDrafts((prev) => ({ ...prev, [updated.id]: nextDraft }));
+      setDrafts((prev) => {
+        if (!(updated.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[updated.id];
+        return next;
+      });
       setUnscrapedDrafts((prev) => {
         const next = { ...prev };
         delete next[entry.source_key];
@@ -332,34 +391,22 @@ export function InboxPage({
     }
   };
 
-  const handleRescrapeReview = async (
+  const applyReviewRescrape = async (
     item: ReviewItem,
     override?: { provider?: string; movie_id?: string; number?: string },
     browseKey?: string,
-  ) => {
+    silentToast = false,
+  ): Promise<ReviewItem> => {
     const draft = getDraftForReview(drafts, item);
-    const catMeta = getMeta(draft.type);
-    const isUnclassified = !draft.type.trim();
-    const isMetatube =
-      !isUnclassified && catMeta.pipeline === 'scrape' && catMeta.scraper === 'metatube';
-    const isCleanOrArchive = !isUnclassified && catMeta.pipeline !== 'scrape';
+    const { catMeta, isCleanOrArchive, payload } = buildRescrapePayload(
+      draft,
+      item.jav_suffix,
+      override,
+    );
     queue.setReviewBusy(item.id, 'rescrape');
     if (browseKey) browse.setEntryBusy(browseKey, 'rescrape');
     try {
-      const suffix = draft.suffix ?? normalizeSuffixChip(item.jav_suffix);
-      const baseNum = (override?.number ?? draft.number)
-        .trim()
-        .replace(/-(?:UC|CU|U|C)$/i, '');
-      const effectiveNum =
-        isMetatube && baseNum && suffix ? `${baseNum}${suffix}` : baseNum;
-
-      const updated = await api.rescrapeReview(item.id, {
-        number: effectiveNum,
-        title: !isMetatube && draft.title.trim() ? draft.title.trim() : undefined,
-        type: draft.type,
-        provider: override?.provider,
-        movie_id: override?.movie_id,
-      });
+      const updated = await api.rescrapeReview(item.id, payload);
       queue.updateQueueItem(updated);
       browse.applyReviewUpdateToInbox(updated);
       setDrafts((prev) => {
@@ -367,22 +414,146 @@ export function InboxPage({
         delete next[item.id];
         return next;
       });
-      toast.success(
-        override?.movie_id
-          ? '已切换刮削候选'
-          : isCleanOrArchive
-            ? `已应用${catMeta.name}标题`
-            : '重新刮削完成',
-        updated.preview_target_dir || updated.source_name,
-      );
+      if (!silentToast) {
+        toast.success(
+          override?.movie_id
+            ? '已切换刮削候选'
+            : isCleanOrArchive
+              ? `已应用${catMeta.name}标题`
+              : '重新刮削完成',
+          updated.preview_target_dir || updated.source_name,
+        );
+      }
+      return updated;
     } catch (err) {
-      toast.error(
-        isCleanOrArchive ? '应用标题失败' : '重新刮削失败',
-        err instanceof Error ? err.message : undefined,
-      );
+      if (!silentToast) {
+        toast.error(
+          isCleanOrArchive ? '应用标题失败' : '重新刮削失败',
+          err instanceof Error ? err.message : undefined,
+        );
+      }
+      throw err;
     } finally {
       queue.setReviewBusy(item.id);
       if (browseKey) browse.setEntryBusy(browseKey);
+    }
+  };
+
+  const handleRescrapeReview = async (
+    item: ReviewItem,
+    override?: { provider?: string; movie_id?: string; number?: string },
+    browseKey?: string,
+  ) => {
+    try {
+      await applyReviewRescrape(item, override, browseKey, false);
+    } catch {
+      // toast already handled in applyReviewRescrape
+    }
+  };
+
+  const handleApproveReviewWithDraft = async (
+    item: ReviewItem,
+    dryRun: boolean,
+    browseKey?: string,
+    rethrow = false,
+  ) => {
+    const currentDraft = getDraftForReview(drafts, item);
+    const needsRescrape = hasPendingReviewEdits(item, currentDraft, categories);
+    let targetItem = item;
+    try {
+      if (needsRescrape) {
+        targetItem = await applyReviewRescrape(item, undefined, browseKey, true);
+      }
+      const busyLabel = dryRun ? 'dry' : 'live';
+      queue.setReviewBusy(targetItem.id, busyLabel);
+      if (browseKey) browse.setEntryBusy(browseKey, busyLabel);
+      try {
+        const res = await api.approveReview(targetItem.id, dryRun);
+        toast.success(
+          dryRun ? '试运行完成' : '已确认入库',
+          res.record?.target_dir || targetItem.preview_target_dir || targetItem.source_name,
+        );
+        if (!dryRun) {
+          if (browseKey) {
+            await browse.fetchInbox(true);
+          }
+          if (activeTab === 'queue') {
+            await queue.loadQueue(queue.queueStatus);
+          }
+          await syncReviewsAndCount();
+        }
+      } finally {
+        queue.setReviewBusy(targetItem.id);
+        if (browseKey) browse.setEntryBusy(browseKey);
+      }
+    } catch (err) {
+      if (!rethrow) {
+        toast.error(
+          dryRun ? '试运行失败' : '批准操作失败',
+          err instanceof Error ? err.message : undefined,
+        );
+      } else {
+        throw err;
+      }
+    }
+  };
+
+  const handleOrganizeUnscrapedWithDraft = async (
+    entry: InboxEntry,
+    dryRun: boolean,
+    rethrow = false,
+  ) => {
+    const customDraft =
+      unscrapedDrafts[entry.source_key] ?? getDefaultDraftForEntry(entry);
+    const busyLabel = dryRun ? 'dry' : 'live';
+    browse.setEntryBusy(entry.source_key, busyLabel);
+    try {
+      const prep = await api.prepareInbox([toInboxTargetItem(entry)], false);
+      const created = prep.items?.[0];
+      if (!created) {
+        throw new Error(prep.errors?.slice(0, 3).join('；') || '未能创建待整理条目');
+      }
+      const nextDraft: DraftEdit = {
+        type: customDraft.type,
+        number: customDraft.number.trim(),
+        title: customDraft.title.trim(),
+        suffix: customDraft.suffix,
+      };
+      const { payload } = buildRescrapePayload(nextDraft, entry.guess_suffix);
+      const updated = await api.rescrapeReview(created.id, payload);
+      browse.applyReviewUpdateToInbox(updated);
+      setDrafts((prev) => {
+        if (!(updated.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[updated.id];
+        return next;
+      });
+      setUnscrapedDrafts((prev) => {
+        const next = { ...prev };
+        delete next[entry.source_key];
+        return next;
+      });
+
+      const res = await api.approveReview(updated.id, dryRun);
+      toast.success(
+        dryRun ? '试运行完成' : '已确认入库',
+        res.record?.target_dir || updated.preview_target_dir || updated.source_name,
+      );
+      if (!dryRun) {
+        await browse.fetchInbox(true);
+      }
+      await syncReviewsAndCount();
+    } catch (err) {
+      if (!rethrow) {
+        toast.error(
+          dryRun ? '试运行失败' : '入库失败',
+          err instanceof Error ? err.message : undefined,
+        );
+      } else {
+        throw err;
+      }
+    } finally {
+      browse.setEntryBusy(entry.source_key);
     }
   };
 
@@ -430,10 +601,17 @@ export function InboxPage({
                 ?.source_key
             : undefined;
         await browse.executeOrganizeTargets(confirmState.targets, false, key);
+      } else if (confirmState.kind === 'inbox-unscraped-with-draft') {
+        await handleOrganizeUnscrapedWithDraft(confirmState.entry, false, true);
       } else if (confirmState.kind === 'inbox-dismiss') {
         await browse.handleDismissEntries(confirmState.entries, confirmState.isBatch);
       } else if (confirmState.kind === 'review-approve-one') {
-        await queue.handleApproveReviewOne(confirmState.item, false);
+        await handleApproveReviewWithDraft(
+          confirmState.item,
+          false,
+          confirmState.browseKey,
+          true,
+        );
       } else if (confirmState.kind === 'review-approve-batch') {
         await queue.handleBatchApproveReview(confirmState.ids, false);
       } else {
@@ -539,7 +717,7 @@ export function InboxPage({
     confirmState?.kind === 'inbox-dismiss' || confirmState?.kind === 'review-dismiss-one';
 
   const browseSelected = browse.selectedBrowseEntries;
-  const queueSelectedIds = Array.from(queue.selectedReviewIds);
+  const queueSelectedIds = queue.visibleSelectedReviewIds;
   const browseReady = browse.filteredBrowseItems.filter(
     (it) => it.review && it.review_status === 'pending',
   );
@@ -672,6 +850,10 @@ export function InboxPage({
               onSwitchToBrowse={() => handleTabChange('browse')}
               onScanAll={() => void queue.handleScanAllReview()}
               onClearQuery={() => queue.setQueueQuery('')}
+              onResetFilters={() => {
+                queue.setQueueQuery('');
+                setTypeFilter('all');
+              }}
               onToggleSelectAll={queue.toggleQueueSelectAll}
               onToggleSelect={queue.toggleQueueSelect}
               onClearSelection={() => queue.setSelectedReviewIds(new Set())}
@@ -703,7 +885,7 @@ export function InboxPage({
                 engineRunning={engineRunning}
                 onDraftChange={(patch, fallback) => setDraft(item.id, patch, fallback)}
                 onRescrape={(override) => void handleRescrapeReview(item, override)}
-                onDryRun={() => void queue.handleApproveReviewOne(item, true)}
+                onDryRun={() => void handleApproveReviewWithDraft(item, true)}
                 onLiveOrganize={() => openConfirm({ kind: 'review-approve-one', item })}
                 onDismiss={() => openConfirm({ kind: 'review-dismiss-one', item })}
                 onBlockSource={() => {
@@ -724,7 +906,7 @@ export function InboxPage({
           activeTab="queue"
           browseCount={0}
           browseBatchBusy={null}
-          queueCount={queue.selectedReviewIds.size}
+          queueCount={queueSelectedIds.length}
           queueBatchBusy={queue.queueBatchBusy}
           engineRunning={engineRunning}
           onClearBrowse={() => {}}
@@ -733,13 +915,11 @@ export function InboxPage({
           onLiveBrowse={() => {}}
           onDismissBrowse={() => {}}
           onClearQueue={() => queue.setSelectedReviewIds(new Set())}
-          onDryRunQueue={() =>
-            void queue.handleBatchApproveReview(Array.from(queue.selectedReviewIds), true)
-          }
+          onDryRunQueue={() => void queue.handleBatchApproveReview(queueSelectedIds, true)}
           onLiveQueue={() =>
             openConfirm({
               kind: 'review-approve-batch',
-              ids: Array.from(queue.selectedReviewIds),
+              ids: queueSelectedIds,
             })
           }
         />
@@ -839,13 +1019,13 @@ export function InboxPage({
         onDraftChange={(patch, fallback) => setDraft(entry.review!.id, patch, fallback)}
         onRescrape={(override) => void handleRescrapeReview(entry.review!, override, entry.source_key)}
         onDryRun={() =>
-          void browse.executeOrganizeTargets([toInboxTargetItem(entry)], true, entry.source_key)
+          void handleApproveReviewWithDraft(entry.review!, true, entry.source_key)
         }
         onLiveOrganize={() =>
           openConfirm({
-            kind: 'inbox-organize',
-            targets: [toInboxTargetItem(entry)],
-            label: entry.source_name,
+            kind: 'review-approve-one',
+            item: entry.review!,
+            browseKey: entry.source_key,
           })
         }
         onDismiss={() =>
@@ -871,16 +1051,28 @@ export function InboxPage({
         childState={entry.is_dir ? browse.childrenCache[entry.source_id] : undefined}
         onDraftChange={(patch, fallback) => setUnscrapedDraft(entry.source_key, patch, fallback)}
         onPrepare={() => void handlePrepareBrowseEntry(entry)}
-        onDryRun={() =>
-          void browse.executeOrganizeTargets([toInboxTargetItem(entry)], true, entry.source_key)
-        }
-        onLiveOrganize={() =>
-          openConfirm({
-            kind: 'inbox-organize',
-            targets: [toInboxTargetItem(entry)],
-            label: entry.source_name,
-          })
-        }
+        onDryRun={() => {
+          if (hasUnscrapedDraftOverride(entry)) {
+            void handleOrganizeUnscrapedWithDraft(entry, true);
+          } else {
+            void browse.executeOrganizeTargets(
+              [toInboxTargetItem(entry)],
+              true,
+              entry.source_key,
+            );
+          }
+        }}
+        onLiveOrganize={() => {
+          if (hasUnscrapedDraftOverride(entry)) {
+            openConfirm({ kind: 'inbox-unscraped-with-draft', entry });
+          } else {
+            openConfirm({
+              kind: 'inbox-organize',
+              targets: [toInboxTargetItem(entry)],
+              label: entry.source_name,
+            });
+          }
+        }}
         onDismiss={() =>
           openConfirm({
             kind: 'inbox-dismiss',
@@ -1026,7 +1218,7 @@ export function InboxPage({
 
       <InboxSelectionBar
         activeTab="browse"
-        browseCount={browse.selectedKeys.size}
+        browseCount={browse.selectedBrowseEntries.length}
         browseBatchBusy={browse.browseBatchBusy}
         queueCount={0}
         queueBatchBusy={null}

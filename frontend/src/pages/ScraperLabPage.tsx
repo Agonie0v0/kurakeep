@@ -3,6 +3,7 @@ import { Loader2, Search, Settings2 } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import { ArtCover, Cluster, InlineRow, PageHeader, Panel, SectionTabs, Stack } from '../components/ui';
 import { ApiError, api, buildMetaTubeImageUrl } from '../lib/api';
+import { usePrivacyMode } from '../lib/theme';
 import type {
   LabTabId,
   MetaTubeMovieResponse,
@@ -23,6 +24,8 @@ export interface ScraperLabPageProps {
   activeTab?: LabTabId;
   subRoute?: ScraperLabSubRoute;
   initialTab?: ScraperLabTab;
+  draftWords?: WordsConfig | null;
+  onWordsDraftChange?: (words: WordsConfig | null) => void;
   onTabChange?: (tab: LabTabId) => void;
   onNavigate?: (page: NavPage, subTab?: string) => void;
 }
@@ -69,7 +72,9 @@ function CoverImage({
   className?: string;
   alt: string;
 }) {
-  const url = buildMetaTubeImageUrl(provider, id, kind);
+  const [privacyMode] = usePrivacyMode();
+  const rawUrl = buildMetaTubeImageUrl(provider, id, kind);
+  const url = privacyMode ? null : rawUrl;
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   if (!url || failedUrl === url) {
     return (
@@ -86,7 +91,7 @@ function CoverImage({
       src={url}
       alt={alt}
       loading="lazy"
-      className={className}
+      className={[className, 'art-img'].filter(Boolean).join(' ')}
       onError={() => setFailedUrl(url)}
     />
   );
@@ -398,13 +403,18 @@ export function ScraperLabPage({
   activeTab,
   subRoute,
   initialTab = 'sandbox',
+  draftWords: externalDraftWords,
+  onWordsDraftChange,
   onTabChange,
   onNavigate,
 }: ScraperLabPageProps) {
   const [localTab, setLocalTab] = useState<LabTabId>(() =>
     normalizeLabTab(activeTab ?? subRoute ?? initialTab),
   );
-  const [draftWords, setDraftWords] = useState<WordsConfig | null>(null);
+  const [localDraftWords, setLocalDraftWords] = useState<WordsConfig | null>(null);
+  const draftWords =
+    externalDraftWords !== undefined ? externalDraftWords : localDraftWords;
+  const handleWordsDraftChange = onWordsDraftChange ?? setLocalDraftWords;
   const currentTab: LabTabId = normalizeLabTab(activeTab ?? subRoute ?? localTab);
 
   useEffect(() => {
@@ -439,7 +449,8 @@ export function ScraperLabPage({
       {currentTab === 'words' ? (
         <div className="stack" data-testid="rules-words-page">
           <NamingRulesTab
-            onWordsDraftChange={setDraftWords}
+            draftWords={draftWords}
+            onWordsDraftChange={handleWordsDraftChange}
             onNavigate={onNavigate}
           />
         </div>

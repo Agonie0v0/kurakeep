@@ -1,4 +1,4 @@
-import { Badge, Segmented } from '../../components/ui';
+import { Segmented } from '../../components/ui';
 import type {
   CoverConfig,
   CoverMode,
@@ -7,8 +7,10 @@ import type {
 } from '../../types/api';
 import {
   Block,
+  CLEAR_SECRET_SENTINEL,
   Divider,
   Field,
+  SecretStatusExtra,
   SwitchRow,
   TextInput,
 } from './fields';
@@ -224,18 +226,28 @@ export function MediaAiSection({
           label="API Key"
           htmlFor="cfg-ai-key"
           extra={
-            config.ai.api_key_set ? (
-              <Badge variant="ok">已配置 {config.ai.api_key_masked}</Badge>
-            ) : null
+            <SecretStatusExtra
+              isSet={config.ai.api_key_set}
+              masked={config.ai.api_key_masked}
+              inputValue={aiApiKeyInput}
+              onStageClear={() => onAiApiKeyChange(CLEAR_SECRET_SENTINEL)}
+              onUndoClear={() => onAiApiKeyChange('')}
+            />
           }
         >
           <TextInput
             id="cfg-ai-key"
             type="password"
             mono
-            value={aiApiKeyInput}
+            value={aiApiKeyInput === CLEAR_SECRET_SENTINEL ? '' : aiApiKeyInput}
             onChange={(e) => onAiApiKeyChange(e.target.value)}
-            placeholder={config.ai.api_key_set ? '留空保持不变' : 'sk-...'}
+            placeholder={
+              aiApiKeyInput === CLEAR_SECRET_SENTINEL
+                ? '保存后将清空已存 API Key（输入新值可覆盖）'
+                : config.ai.api_key_set
+                  ? '留空保持不变'
+                  : 'sk-...'
+            }
           />
         </Field>
 

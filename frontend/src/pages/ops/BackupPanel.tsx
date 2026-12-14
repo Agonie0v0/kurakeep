@@ -17,7 +17,6 @@ import {
   Cluster,
   ConfirmDialog,
   EmptyState,
-  InlineRow,
   PageHeader,
   Panel,
   Segmented,
@@ -26,6 +25,7 @@ import {
 import { api } from '../../lib/api';
 import { formatBytes, formatTimestamp } from '../../lib/format';
 import type { BackupItem, BackupsListResponse } from '../../types/api';
+import { NumberUnit } from '../settings/fields';
 
 export interface BackupPanelProps {
   embedded?: boolean;
@@ -256,33 +256,29 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
         </div>
 
         <div className="field-grid">
-          <label className="stack-sm u-gap-1">
+          <label className="stack-sm u-gap-1" htmlFor="backup-policy-hour">
             <span className="t-label">每日执行时间（0–23 点）</span>
-            <InlineRow gap="2">
-              <input
-                type="number"
-                min={0}
-                max={23}
-                className="input tnum u-w-full"
-                value={backupHour}
-                onChange={(e) => setBackupHour(Math.min(23, Math.max(0, Number(e.target.value) || 0)))}
-              />
-              <span className="t-meta u-shrink-0">点</span>
-            </InlineRow>
+            <NumberUnit
+              id="backup-policy-hour"
+              min={0}
+              max={23}
+              fallback={3}
+              value={backupHour}
+              unit="点"
+              onChange={(v) => setBackupHour(Math.min(23, Math.max(0, Math.floor(v))))}
+            />
           </label>
-          <label className="stack-sm u-gap-1">
+          <label className="stack-sm u-gap-1" htmlFor="backup-policy-keep">
             <span className="t-label">最多保留份数</span>
-            <InlineRow gap="2">
-              <input
-                type="number"
-                min={1}
-                max={60}
-                className="input tnum u-w-full"
-                value={keepCount}
-                onChange={(e) => setKeepCount(Math.min(60, Math.max(1, Number(e.target.value) || 7)))}
-              />
-              <span className="t-meta u-shrink-0">份</span>
-            </InlineRow>
+            <NumberUnit
+              id="backup-policy-keep"
+              min={1}
+              max={60}
+              fallback={7}
+              value={keepCount}
+              unit="份"
+              onChange={(v) => setKeepCount(Math.min(60, Math.max(1, Math.floor(v))))}
+            />
           </label>
         </div>
       </Panel>

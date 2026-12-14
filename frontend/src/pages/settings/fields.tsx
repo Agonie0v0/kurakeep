@@ -1,10 +1,59 @@
-import type {
-  InputHTMLAttributes,
-  ReactNode,
-  SelectHTMLAttributes,
-  TextareaHTMLAttributes,
+import {
+  useEffect,
+  useRef,
+  useState,
+  type InputHTMLAttributes,
+  type ReactNode,
+  type SelectHTMLAttributes,
+  type TextareaHTMLAttributes,
 } from 'react';
-import { Callout, InlineRow, Stack } from '../../components/ui';
+import { Badge, Callout, InlineRow, Stack } from '../../components/ui';
+
+export const CLEAR_SECRET_SENTINEL = '__CLEAR__';
+
+export function SecretStatusExtra({
+  isSet,
+  masked,
+  inputValue,
+  onStageClear,
+  onUndoClear,
+  showUnset = false,
+}: {
+  isSet: boolean;
+  masked?: string;
+  inputValue: string;
+  onStageClear: () => void;
+  onUndoClear: () => void;
+  showUnset?: boolean;
+}) {
+  const isClearStaged = inputValue.trim() === CLEAR_SECRET_SENTINEL;
+  if (isSet && isClearStaged) {
+    return (
+      <InlineRow gap="2">
+        <Badge variant="warn">保存后将清空</Badge>
+        <button type="button" className="text-button" onClick={onUndoClear}>
+          撤销
+        </button>
+      </InlineRow>
+    );
+  }
+  if (isSet) {
+    return (
+      <InlineRow gap="2">
+        <Badge variant="ok">
+          已配置{masked ? ` ${masked}` : ''}
+        </Badge>
+        <button type="button" className="text-button" onClick={onStageClear}>
+          清空
+        </button>
+      </InlineRow>
+    );
+  }
+  if (showUnset) {
+    return <Badge variant="neutral">未配置</Badge>;
+  }
+  return null;
+}
 
 /* 设置页共享小组件：全部基于 v3 设计系统类（.input / .switch / .set-row / .field-grid / .kv） */
 
@@ -108,13 +157,14 @@ export function SelectInput({
   );
 }
 
-/** 带单位后缀的数字输入 */
+/** 带单位后缀的数字输入（支持输入/退格过程中暂留空串或中间值，失焦时钳制回退） */
 export function NumberUnit({
   id,
   value,
   unit,
   min = 1,
   max,
+  fallback,
   onChange,
 }: {
   id: string;
@@ -122,8 +172,25 @@ export function NumberUnit({
   unit: string;
   min?: number;
   max?: number;
+  fallback?: number;
   onChange: (next: number) => void;
 }) {
+  const [raw, setRaw] = useState<string>(() => String(value));
+  const focusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setRaw(String(value));
+    }
+  }, [value]);
+
+  const clampVal = (num: number): number => {
+    let next = num;
+    if (min !== undefined) next = Math.max(min, next);
+    if (max !== undefined) next = Math.min(max, next);
+    return next;
+  };
+
   return (
     <InlineRow gap="2">
       <input
@@ -131,11 +198,36 @@ export function NumberUnit({
         type="number"
         min={min}
         max={max}
-        value={value}
+        value={raw}
         className="input tnum u-w-full"
+        onFocus={() => {
+          focusedRef.current = true;
+        }}
         onChange={(e) => {
-          const parsed = Number(e.target.value);
-          onChange(Number.isFinite(parsed) ? Math.max(min, parsed) : min);
+          const text = e.target.value;
+          setRaw(text);
+          const trimmed = text.trim();
+          if (trimmed === '' || trimmed === '-') return;
+          const parsed = Number(trimmed);
+          if (!Number.isFinite(parsed)) return;
+          const inMin = min === undefined || parsed >= min;
+          const inMax = max === undefined || parsed <= max;
+          if (inMin && inMax) {
+            onChange(parsed);
+          }
+        }}
+        onBlur={() => {
+          focusedRef.current = false;
+          const trimmed = raw.trim();
+          const parsed = trimmed === '' ? Number.NaN : Number(trimmed);
+          const defaultVal = fallback ?? min ?? 0;
+          const finalVal = Number.isFinite(parsed)
+            ? clampVal(parsed)
+            : clampVal(defaultVal);
+          setRaw(String(finalVal));
+          if (finalVal !== value) {
+            onChange(finalVal);
+          }
         }}
       />
       <span className="t-meta u-shrink-0">{unit}</span>

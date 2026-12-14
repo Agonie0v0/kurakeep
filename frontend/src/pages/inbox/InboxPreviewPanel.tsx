@@ -14,6 +14,7 @@ import type { CategoryConfig, InboxEntry, ReviewItem } from '../../types/api';
 import { CoverArt, TypeBadge } from './shared';
 import {
   computeReviewConfidence,
+  hasPendingReviewEdits,
   normalizeSuffixChip,
   type ChildCacheEntry,
   type DraftEdit,
@@ -60,14 +61,7 @@ function computePreviewTargetPath(
   const isMetatube = isScrape && catMeta.scraper === 'metatube';
   const draftSuffix = isMetatube ? draft.suffix ?? savedSuffix : '';
   const draftNum = draft.number.trim();
-  const savedType = (review.manual_type || review.detected_type || '').trim().toLowerCase();
-
-  const dirty =
-    draft.type !== savedType ||
-    (isMetatube && (draftNum !== savedNumber || draftSuffix !== savedSuffix)) ||
-    (!isMetatube &&
-      draft.title.trim() !== '' &&
-      draft.title.trim() !== (review.manual_title || '').trim());
+  const dirty = hasPendingReviewEdits(review, draft, categories);
 
   if (!baseDir) {
     if (isUnclassified) {

@@ -399,14 +399,11 @@ export function MediaCover({
 }
 
 async function refetchHistoryItem(target: HistoryItem): Promise<HistoryItem | null> {
-  const q = (target.jav_number || target.original_name || '').trim();
-  if (q) {
-    const res = await api.queryHistory({ q, page: 1, page_size: 50, only_live: false });
-    const hit = (res.items ?? []).find((it) => it.id === target.id);
-    if (hit) return hit;
+  try {
+    return await api.getHistoryItem(target.id);
+  } catch {
+    return null;
   }
-  const fallback = await api.queryHistory({ page: 1, page_size: 200, only_live: false });
-  return (fallback.items ?? []).find((it) => it.id === target.id) ?? null;
 }
 
 function buildEmbyWebUrl(itemId: string, serverUrl?: string): string {
@@ -592,7 +589,7 @@ export function HistoryDetailContent({
       out.push({ label: lbl, value: formatted });
     }
     return out;
-  }, [qualityDetail, embyItem, item]);
+  }, [qualityDetail, activeEmby, embyDetail, embyItem, item]);
 
   const { getMeta } = useCategories();
   if (!item && !activeEmby) return null;

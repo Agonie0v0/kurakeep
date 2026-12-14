@@ -84,7 +84,7 @@ interface AnchorNavItem {
 }
 
 const ANCHOR_ITEMS: readonly AnchorNavItem[] = [
-  { id: 'sec-appearance', label: '外观与主题', tab: 'system' },
+  { id: 'sec-appearance', label: '外观与主题', tab: 'appearance' },
   { id: 'sec-storage', label: '存储与刮削', tab: 'storage' },
   { id: 'sec-engine', label: '风控与调度', tab: 'engine' },
   { id: 'sec-media', label: '封面与 NFO', tab: 'media' },
@@ -94,6 +94,8 @@ const ANCHOR_ITEMS: readonly AnchorNavItem[] = [
 
 function mapTabToSubRoute(tab?: SettingsTab): SettingsSubRoute {
   switch (tab) {
+    case 'appearance':
+      return 'appearance';
     case 'engine':
       return 'engine';
     case 'media':
@@ -103,7 +105,6 @@ function mapTabToSubRoute(tab?: SettingsTab): SettingsSubRoute {
     case 'emby':
       return 'emby';
     case 'security':
-    case 'appearance':
     case 'update':
     case 'system':
       return 'system';
@@ -703,6 +704,21 @@ export function SettingsPage({
                       setSecrets((s) => ({ ...s, cookies115 }))
                     }
                     onPickDir={((fieldPath, label, options) => {
+                      const hasUnsavedStorageCreds = Boolean(
+                        baselineConfig &&
+                          (config.backend !== baselineConfig.backend ||
+                            config.cd2_address.trim() !==
+                              baselineConfig.cd2_address.trim() ||
+                            secrets.cd2Token.trim() !== '' ||
+                            secrets.cookies115.trim() !== ''),
+                      );
+                      if (hasUnsavedStorageCreds) {
+                        toast.warning(
+                          '存储连接配置有未保存更改',
+                          '请先点击右上角「保存设置」使新存储凭据生效，再浏览云端目录',
+                        );
+                        return;
+                      }
                       const initialRef =
                         options?.initialRef ??
                         (fieldPath in config
@@ -871,7 +887,13 @@ export function SettingsPage({
                     <EmbyMappingsSection config={config} onChange={setConfig} />
                   </Panel>
                   <Panel>
-                    <NotifyControlSection config={config} onChange={setConfig} />
+                    <NotifyControlSection
+                      config={config}
+                      telegramBotTokenInput={secrets.telegramBotToken}
+                      barkKeyInput={secrets.barkKey}
+                      webhookSecretInput={secrets.webhookSecret}
+                      onChange={setConfig}
+                    />
                   </Panel>
                 </div>
                 <div className="settings-grid-2">

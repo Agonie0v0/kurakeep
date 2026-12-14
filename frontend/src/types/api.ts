@@ -687,6 +687,13 @@ export interface DiagnosticsResult {
   ai: { enabled: boolean; configured: boolean; model: string; message: string };
   notify?: { enabled: boolean; configured: boolean; channels: string[]; message: string };
   emby?: { enabled: boolean; configured: boolean; ok: boolean; message: string };
+  tpdb?: {
+    enabled: boolean;
+    configured: boolean;
+    ok: boolean;
+    latency_ms?: number;
+    message: string;
+  };
   scheduler: {
     enabled: boolean;
     /** unix 秒，无则 0 */
@@ -742,6 +749,7 @@ export interface EngineConfig {
   cross_run_backoff?: boolean;
   backoff_max_multiplier?: number;
   diagnostics_cache_min?: number;
+  auto_organize_offline?: boolean;
 }
 
 export interface PublicAiConfig {
@@ -1280,7 +1288,7 @@ export interface EmbyLibraryView {
   collection_type?: string;
 }
 
-export type EmbyBrowseMode = 'movies' | 'folders';
+export type EmbyBrowseMode = 'movies' | 'folders' | 'actors';
 
 export interface EmbyBrowsePerson {
   id?: string;
