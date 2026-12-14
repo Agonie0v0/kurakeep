@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { FolderOpen, TestTube2 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, InlineRow, Segmented } from '../../components/ui';
+import { Button, InlineRow, Segmented } from '../../components/ui';
 import { api } from '../../lib/api';
 import { DEFAULT_CATEGORIES, cloneCategories } from '../../lib/categories';
 import type {
@@ -13,7 +13,16 @@ import type {
   SystemStatus,
 } from '../../types/api';
 import { CategorySection, type PickDirHandler } from './CategorySection';
-import { Block, Divider, Field, ResultNote, TextArea, TextInput } from './fields';
+import {
+  Block,
+  CLEAR_SECRET_SENTINEL,
+  Divider,
+  Field,
+  ResultNote,
+  SecretStatusExtra,
+  TextArea,
+  TextInput,
+} from './fields';
 
 export type { PickDirHandler };
 
@@ -92,7 +101,22 @@ export function StorageSection({
     setTestingStorage(true);
     setStorageResult(null);
     try {
-      const res = await api.testStorage();
+      const override: Partial<{
+        backend: BackendType;
+        cd2_address: string;
+        cd2_token: string;
+        cookies_115: string;
+      }> = {
+        backend: config.backend,
+        cd2_address: config.cd2_address.trim(),
+      };
+      if (cd2TokenInput.trim()) {
+        override.cd2_token = cd2TokenInput.trim();
+      }
+      if (cookies115Input.trim()) {
+        override.cookies_115 = cookies115Input.trim();
+      }
+      const res = await api.testStorage(override);
       setStorageResult(res);
       if (res.ok) {
         toast.success('存储后端连通正常', res.message);
@@ -166,21 +190,28 @@ export function StorageSection({
                 label="API Token"
                 htmlFor="cfg-cd2-token"
                 extra={
-                  <Badge variant={config.cd2_token_set ? 'ok' : 'neutral'}>
-                    {config.cd2_token_set
-                      ? `已配置 ${config.cd2_token_masked}`
-                      : '未配置'}
-                  </Badge>
+                  <SecretStatusExtra
+                    isSet={config.cd2_token_set}
+                    masked={config.cd2_token_masked}
+                    inputValue={cd2TokenInput}
+                    showUnset
+                    onStageClear={() => onCd2TokenChange(CLEAR_SECRET_SENTINEL)}
+                    onUndoClear={() => onCd2TokenChange('')}
+                  />
                 }
               >
                 <TextInput
                   id="cfg-cd2-token"
                   type="password"
                   mono
-                  value={cd2TokenInput}
+                  value={cd2TokenInput === CLEAR_SECRET_SENTINEL ? '' : cd2TokenInput}
                   onChange={(e) => onCd2TokenChange(e.target.value)}
                   placeholder={
-                    config.cd2_token_set ? '留空保持不变' : 'Bearer Token'
+                    cd2TokenInput === CLEAR_SECRET_SENTINEL
+                      ? '保存后将清空已存 Token（输入新值可覆盖）'
+                      : config.cd2_token_set
+                        ? '留空保持不变'
+                        : 'Bearer Token'
                   }
                 />
               </Field>
@@ -191,23 +222,28 @@ export function StorageSection({
                 label="115 Cookies"
                 htmlFor="cfg-115-cookies"
                 extra={
-                  <Badge variant={config.cookies_115_set ? 'ok' : 'neutral'}>
-                    {config.cookies_115_set
-                      ? `已配置 ${config.cookies_115_masked}`
-                      : '未配置'}
-                  </Badge>
+                  <SecretStatusExtra
+                    isSet={config.cookies_115_set}
+                    masked={config.cookies_115_masked}
+                    inputValue={cookies115Input}
+                    showUnset
+                    onStageClear={() => onCookies115Change(CLEAR_SECRET_SENTINEL)}
+                    onUndoClear={() => onCookies115Change('')}
+                  />
                 }
               >
                 <TextArea
                   id="cfg-115-cookies"
                   rows={3}
                   mono
-                  value={cookies115Input}
+                  value={cookies115Input === CLEAR_SECRET_SENTINEL ? '' : cookies115Input}
                   onChange={(e) => onCookies115Change(e.target.value)}
                   placeholder={
-                    config.cookies_115_set
-                      ? '留空保持不变'
-                      : 'UID=...; CID=...; SEID=...; KID=...'
+                    cookies115Input === CLEAR_SECRET_SENTINEL
+                      ? '保存后将清空已存 Cookies（输入新值可覆盖）'
+                      : config.cookies_115_set
+                        ? '留空保持不变'
+                        : 'UID=...; CID=...; SEID=...; KID=...'
                   }
                 />
               </Field>

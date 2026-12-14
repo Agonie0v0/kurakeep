@@ -33,10 +33,7 @@ func (s *Server) handleTestTPDB(w http.ResponseWriter, r *http.Request) {
 	if req.BaseURL != nil && strings.TrimSpace(*req.BaseURL) != "" {
 		baseURL = strings.TrimSpace(*req.BaseURL)
 	}
-	apiKey := strings.TrimSpace(cfg.TPDB.APIKey)
-	if req.APIKey != nil && strings.TrimSpace(*req.APIKey) != "" {
-		apiKey = strings.TrimSpace(*req.APIKey)
-	}
+	apiKey := resolveSecretOverride(req.APIKey, strings.TrimSpace(cfg.TPDB.APIKey))
 	timeoutSec := cfg.TPDB.TimeoutSec
 	if req.TimeoutSec != nil && *req.TimeoutSec > 0 {
 		timeoutSec = *req.TimeoutSec
@@ -99,7 +96,7 @@ func (s *Server) handleTPDBImage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)

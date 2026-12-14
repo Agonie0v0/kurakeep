@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -20,9 +21,15 @@ import (
 )
 
 func main() {
-	if isSelfUpdateHelperInvocation(os.Args[1:]) {
-		runSelfUpdateHelperMode(os.Args[1:])
-		return
+	if err := run(os.Args[1:]); err != nil {
+		log.Printf("%v", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if isSelfUpdateHelperInvocation(args) {
+		return runSelfUpdateHelperMode(args)
 	}
 
 	ver := version.Current()
@@ -38,7 +45,7 @@ func main() {
 
 	database, err := db.Open(dataDir)
 	if err != nil {
-		log.Fatalf("open database (%s): %v", dataDir, err)
+		return fmt.Errorf("open database (%s): %w", dataDir, err)
 	}
 	defer func() {
 		if closeErr := database.Close(); closeErr != nil {
@@ -62,7 +69,7 @@ func main() {
 		api.WithInitialPassword(initialPwd),
 	)
 	if err != nil {
-		log.Fatalf("init api server: %v", err)
+		return fmt.Errorf("init api server: %w", err)
 	}
 
 	httpServer := &http.Server{
@@ -89,11 +96,12 @@ func main() {
 		if err := httpServer.Shutdown(shutdownCtx); err != nil {
 			log.Printf("http shutdown error: %v", err)
 		}
+		return nil
 	case serveErr := <-errCh:
 		if serveErr != nil {
-			log.Printf("http server error: %v", serveErr)
-			os.Exit(1)
+			return fmt.Errorf("http server error: %w", serveErr)
 		}
+		return nil
 	}
 }
 
@@ -115,14 +123,16 @@ func isSelfUpdateHelperInvocation(args []string) bool {
 	return false
 }
 
-func runSelfUpdateHelperMode(args []string) {
-	fs := flag.NewFlagSet("kurakeep-self-update-helper", flag.ExitOnError)
+func runSelfUpdateHelperMode(args []string) error {
+	fs := flag.NewFlagSet("kurakeep-self-update-helper", flag.ContinueOnError)
 	_ = fs.Bool("self-update-helper", false, "run one-shot container replacement helper")
 	targetID := fs.String("target-id", "", "target container ID")
 	targetName := fs.String("target-name", "", "target container name")
 	newImage := fs.String("new-image", "", "new image reference")
 	dockerSock := fs.String("docker-sock", "/var/run/docker.sock", "docker socket path")
-	_ = fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("[self-update] parse flags: %w", err)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -133,6 +143,7 @@ func runSelfUpdateHelperMode(args []string) {
 		NewImage:   *newImage,
 		DockerSock: *dockerSock,
 	}); err != nil {
-		log.Fatalf("[self-update] helper failed: %v", err)
+		return fmt.Errorf("[self-update] helper failed: %w", err)
 	}
+	return nil
 }

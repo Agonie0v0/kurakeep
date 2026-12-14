@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Film } from 'lucide-react';
 import { buildMetaTubeImageUrl } from '../lib/api';
+import { usePrivacyMode } from '../lib/theme';
 
 export interface CoverThumbProps {
   src?: string | null;
@@ -21,7 +22,9 @@ export function CoverThumb({
   className = '',
   fallbackLabel,
 }: CoverThumbProps) {
-  const src = directSrc ?? buildMetaTubeImageUrl(provider, movieId, kind);
+  const [privacyMode] = usePrivacyMode();
+  const rawSrc = directSrc ?? buildMetaTubeImageUrl(provider, movieId, kind);
+  const src = privacyMode ? null : rawSrc;
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -52,7 +55,7 @@ export function CoverThumb({
         referrerPolicy="no-referrer"
         onLoad={(e) => e.currentTarget.classList.add('loaded')}
         onError={() => setFailed(true)}
-        className={`kk-cover-thumb${className ? ` ${className}` : ''}`}
+        className={`kk-cover-thumb art-img${className ? ` ${className}` : ''}`}
       />
     </span>
   );

@@ -31,7 +31,9 @@ var (
 	// ErrSelfUpdateUnavailable is returned when Docker Socket or self container cannot be accessed.
 	ErrSelfUpdateUnavailable = errors.New("当前环境未挂载 Docker Socket 或无法识别当前容器，请使用命令行更新")
 
-	containerIDHexRe = regexp.MustCompile(`[0-9a-f]{64}`)
+	containerIDHexRe   = regexp.MustCompile(`[0-9a-f]{64}`)
+	mountContainerIDRe = regexp.MustCompile(`(?i)/containers/([0-9a-f]{64})(?:/|$|\s)`)
+	cgroupContainerRe  = regexp.MustCompile(`(?i)(?:/docker/|docker-|containerd-)([0-9a-f]{64})`)
 )
 
 // UpdateState represents the real-time self-update lifecycle published via REST and SSE.
@@ -164,6 +166,7 @@ type ContainerInspectRaw struct {
 	} `json:"NetworkSettings"`
 	Mounts []struct {
 		Type        string `json:"Type"`
+		Name        string `json:"Name"`
 		Source      string `json:"Source"`
 		Destination string `json:"Destination"`
 	} `json:"Mounts"`
@@ -205,26 +208,32 @@ func (c *DockerClient) InspectContainer(ctx context.Context, idOrName string) (*
 }
 
 type imageInspect struct {
-	ID string `json:"Id"`
+	ID     string         `json:"Id"`
+	Config map[string]any `json:"Config"`
 }
 
 // InspectImage returns the local Docker image ID (digest/sha256) for ref.
 func (c *DockerClient) InspectImage(ctx context.Context, ref string) (string, error) {
+	id, _, err := c.inspectImageDetail(ctx, ref)
+	return id, err
+}
+
+func (c *DockerClient) inspectImageDetail(ctx context.Context, ref string) (string, map[string]any, error) {
 	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	resp, err := c.doRequest(pctx, http.MethodGet, "/images/"+url.PathEscape(ref)+"/json", nil)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", decodeDockerError(resp)
+		return "", nil, decodeDockerError(resp)
 	}
 	var img imageInspect
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&img); err != nil {
-		return "", err
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&img); err != nil {
+		return "", nil, err
 	}
-	return img.ID, nil
+	return img.ID, img.Config, nil
 }
 
 type pullProgressLine struct {
@@ -539,6 +548,9 @@ type Manager struct {
 	ffmpegAvailable     func() bool
 	forceInDocker       *bool
 	overrideContainerID string
+	helperWatchDelay    time.Duration
+	helperWatchPoll     time.Duration
+	helperWatchTimeout  time.Duration
 
 	mu          sync.Mutex
 	cachedCheck *CheckResult
@@ -550,9 +562,12 @@ type Manager struct {
 func NewManager(opts ...ManagerOption) *Manager {
 	sock := envOrDefault("KURAKEEP_DOCKER_SOCK", defaultDockerSocket)
 	m := &Manager{
-		docker:        NewDockerClient(sock),
-		githubBaseURL: defaultGitHubAPIBase,
-		githubClient:  &http.Client{Timeout: githubCheckTimeout},
+		docker:             NewDockerClient(sock),
+		githubBaseURL:      defaultGitHubAPIBase,
+		githubClient:       &http.Client{Timeout: githubCheckTimeout},
+		helperWatchDelay:   2 * time.Second,
+		helperWatchPoll:    1500 * time.Millisecond,
+		helperWatchTimeout: 2 * time.Minute,
 		state: UpdateState{
 			Status: "idle",
 			Stage:  "就绪",
@@ -684,6 +699,10 @@ func (m *Manager) runUpdate(ctx context.Context, env EnvStatus, targetImage stri
 		fail("读取当前容器配置失败: " + err.Error())
 		return
 	}
+	if err := validatePersistentDataMount(inspect); err != nil {
+		fail(err.Error())
+		return
+	}
 
 	repo, tag := SplitImageRef(targetImage)
 	lastEmit := time.Time{}
@@ -743,6 +762,19 @@ func (m *Manager) runUpdate(ctx context.Context, env EnvStatus, targetImage stri
 		}
 	}
 
+	helperHostConfig := map[string]any{
+		"AutoRemove": true,
+		"Binds":      []string{hostSock + ":" + sockInContainer},
+	}
+	if inspect.HostConfig != nil {
+		if secOpt, ok := inspect.HostConfig["SecurityOpt"]; ok && nonEmptySliceAny(secOpt) {
+			helperHostConfig["SecurityOpt"] = deepCloneValue(secOpt)
+		}
+		if groupAdd, ok := inspect.HostConfig["GroupAdd"]; ok && nonEmptySliceAny(groupAdd) {
+			helperHostConfig["GroupAdd"] = deepCloneValue(groupAdd)
+		}
+	}
+
 	helperPayload := map[string]any{
 		"Image": targetImage,
 		"Entrypoint": []string{
@@ -755,10 +787,7 @@ func (m *Manager) runUpdate(ctx context.Context, env EnvStatus, targetImage stri
 			"--new-image", targetImage,
 			"--docker-sock", sockInContainer,
 		},
-		"HostConfig": map[string]any{
-			"AutoRemove": true,
-			"Binds":      []string{hostSock + ":" + sockInContainer},
-		},
+		"HostConfig": helperHostConfig,
 	}
 
 	helperName := fmt.Sprintf("kurakeep-updater-%d", time.Now().Unix())
@@ -768,7 +797,9 @@ func (m *Manager) runUpdate(ctx context.Context, env EnvStatus, targetImage stri
 		return
 	}
 	if err := m.docker.StartContainer(ctx, helperID); err != nil {
-		_ = m.docker.RemoveContainer(ctx, helperID, true)
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		_ = m.docker.RemoveContainer(cleanCtx, helperID, true)
+		cleanCancel()
 		fail("启动更新辅助容器失败: " + err.Error())
 		return
 	}
@@ -780,6 +811,98 @@ func (m *Manager) runUpdate(ctx context.Context, env EnvStatus, targetImage stri
 	st.Detail = "旧容器即将重启并切换至新版，完成后页面将自动重连"
 	st.UpdatedAt = time.Now().Unix()
 	m.setState(st)
+
+	m.watchHelperLifecycle(ctx, helperID, fail)
+}
+
+func (m *Manager) watchHelperLifecycle(ctx context.Context, helperID string, fail func(string)) {
+	delay := m.helperWatchDelay
+	if delay <= 0 {
+		delay = 2 * time.Second
+	}
+	poll := m.helperWatchPoll
+	if poll <= 0 {
+		poll = 1500 * time.Millisecond
+	}
+	timeout := m.helperWatchTimeout
+	if timeout <= 0 {
+		timeout = 2 * time.Minute
+	}
+
+	deadline := time.Now().Add(timeout)
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(delay):
+	}
+
+	for {
+		if m.State().Status != "restarting" {
+			return
+		}
+		hInspect, err := m.docker.InspectContainer(ctx, helperID)
+		if err == nil && hInspect != nil {
+			if !hInspect.State.Running && !hInspect.State.Restarting {
+				detail := strings.TrimSpace(hInspect.State.Error)
+				if detail != "" {
+					fail(fmt.Sprintf("更新辅助容器异常退出 (code=%d: %s)，当前容器未完成切换", hInspect.State.ExitCode, detail))
+				} else {
+					fail(fmt.Sprintf("更新辅助容器异常退出 (code=%d)，当前容器未完成切换", hInspect.State.ExitCode))
+				}
+				return
+			}
+		} else if err != nil && isDockerHTTPNotFound(err) {
+			fail("更新辅助容器已退出且未停止当前容器，自更新未生效，请检查容器权限或日志")
+			return
+		}
+
+		if !time.Now().Before(deadline) {
+			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			_ = m.docker.RemoveContainer(cleanCtx, helperID, true)
+			cleanCancel()
+			fail("等待更新辅助容器切换超时，已自动重置更新状态")
+			return
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(poll):
+		}
+	}
+}
+
+func isDockerHTTPNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(err.Error(), "Docker API HTTP 404")
+}
+
+func nonEmptySliceAny(v any) bool {
+	switch s := v.(type) {
+	case []string:
+		return len(s) > 0
+	case []any:
+		return len(s) > 0
+	default:
+		return false
+	}
+}
+
+func deepCloneValue(v any) any {
+	if v == nil {
+		return nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return v
+	}
+	var out any
+	if err := json.Unmarshal(b, &out); err != nil {
+		return v
+	}
+	return out
 }
 
 func (m *Manager) setState(st UpdateState) {
@@ -856,6 +979,26 @@ func isRunningInDocker() bool {
 }
 
 func detectContainerCandidates(override string) []string {
+	var cgroupStr, mountinfoStr, hostname string
+	if b, err := os.ReadFile("/proc/self/cgroup"); err == nil {
+		cgroupStr = string(b)
+	}
+	if b, err := os.ReadFile("/proc/self/mountinfo"); err == nil {
+		mountinfoStr = string(b)
+	}
+	if hn, err := os.Hostname(); err == nil {
+		hostname = hn
+	}
+	return parseContainerCandidatesFromProc(
+		override,
+		os.Getenv("KURAKEEP_CONTAINER_ID"),
+		cgroupStr,
+		mountinfoStr,
+		hostname,
+	)
+}
+
+func parseContainerCandidatesFromProc(override, envID, cgroupData, mountinfoData, hostname string) []string {
 	var out []string
 	seen := make(map[string]struct{})
 	add := func(s string) {
@@ -871,19 +1014,33 @@ func detectContainerCandidates(override string) []string {
 	}
 
 	add(override)
-	add(os.Getenv("KURAKEEP_CONTAINER_ID"))
-	for _, p := range []string{"/proc/self/cgroup", "/proc/self/mountinfo"} {
-		b, err := os.ReadFile(p)
-		if err != nil {
-			continue
-		}
-		for _, match := range containerIDHexRe.FindAllString(string(b), 4) {
-			add(match)
+	add(envID)
+
+	// 1. High-confidence container paths in mountinfo (/containers/<64hex>/) and cgroup scopes.
+	for _, sub := range mountContainerIDRe.FindAllStringSubmatch(mountinfoData, -1) {
+		if len(sub) > 1 {
+			add(strings.ToLower(sub[1]))
 		}
 	}
-	if hn, err := os.Hostname(); err == nil {
-		add(hn)
+	for _, sub := range mountContainerIDRe.FindAllStringSubmatch(cgroupData, -1) {
+		if len(sub) > 1 {
+			add(strings.ToLower(sub[1]))
+		}
 	}
+	for _, sub := range cgroupContainerRe.FindAllStringSubmatch(cgroupData, -1) {
+		if len(sub) > 1 {
+			add(strings.ToLower(sub[1]))
+		}
+	}
+
+	// 2. Generic 64-hex fallback across cgroup and mountinfo, plus container hostname.
+	for _, match := range containerIDHexRe.FindAllString(strings.ToLower(cgroupData), -1) {
+		add(match)
+	}
+	for _, match := range containerIDHexRe.FindAllString(strings.ToLower(mountinfoData), -1) {
+		add(match)
+	}
+	add(hostname)
 	return out
 }
 

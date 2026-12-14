@@ -27,7 +27,7 @@ import {
   Skeleton,
   TableWrap,
 } from '../components/ui';
-import { api, buildCnCoverUrl, resolveScrapeImageUrl } from '../lib/api';
+import { ApiError, api, buildCnCoverUrl, resolveScrapeImageUrl } from '../lib/api';
 import { useCategories, type CategoryMeta } from '../lib/categories';
 import { actionLabel, formatBytes, isTruthyFlag, safeParseJsonArray } from '../lib/format';
 import type {
@@ -203,6 +203,7 @@ export function LibraryPage({
   const [selectedTag, setSelectedTag] = useState<string>('');
   const [linkStatus, setLinkStatus] = useState<string>('');
   const [embyStatus, setEmbyStatus] = useState<string>('');
+  const [provider, setProvider] = useState<string>('');
   const [suspectOnly, setSuspectOnly] = useState(false);
   const [action, setAction] = useState<string>('ingested');
   const [actor, setActor] = useState(initialActor);
@@ -211,9 +212,10 @@ export function LibraryPage({
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
 
-  // 媒体库摘要（演员墙 / 标签 / 画质计数 / 总入库数）
+  // 媒体库摘要（演员墙 / 标签 / 刮削源 / 画质计数 / 总入库数）
   const [actorStats, setActorStats] = useState<ActorStat[]>([]);
   const [summaryTags, setSummaryTags] = useState<LibraryCountItem[]>([]);
+  const [summaryProviders, setSummaryProviders] = useState<LibraryCountItem[]>([]);
   const [qualityCounts, setQualityCounts] = useState<Record<string, number>>({});
   const [ingestedTotal, setIngestedTotal] = useState<number | null>(null);
 
@@ -277,6 +279,7 @@ export function LibraryPage({
       const res = await api.getLibrarySummary();
       setActorStats(Array.isArray(res.actor_stats) ? res.actor_stats : []);
       setSummaryTags(Array.isArray(res.tags) ? res.tags : []);
+      setSummaryProviders(Array.isArray(res.providers) ? res.providers : []);
       setQualityCounts(res.quality_counts ?? {});
       setIngestedTotal(res.totals?.total_ingested ?? null);
     } catch {
@@ -296,6 +299,7 @@ export function LibraryPage({
         q: appliedQuery,
         only_live: action === 'ingested',
         actor,
+        provider: provider || undefined,
         suffix,
         quality: quality || undefined,
         link_status: linkStatus || undefined,
@@ -319,6 +323,7 @@ export function LibraryPage({
     action,
     appliedQuery,
     actor,
+    provider,
     suffix,
     quality,
     linkStatus,
@@ -339,26 +344,21 @@ export function LibraryPage({
     }
   }, [source, loadItems]);
 
-  // 深链：按 id 找到那条记录并打开抽屉
+  // 深链：按 id 直接拉取单条记录并打开抽屉
   useEffect(() => {
     if (!focusHistoryId) return;
     let cancelled = false;
     void (async () => {
       try {
-        for (let p = 1; p <= 10; p += 1) {
-          const res = await api.queryHistory({ page: p, page_size: 500 });
-          if (cancelled) return;
-          const hit = (res.items ?? []).find((it) => it.id === focusHistoryId);
-          if (hit) {
-            setDrawerEmbyItem(null);
-            setDrawerItem(hit);
-            return;
-          }
-          if (p * 500 >= (res.total ?? 0)) break;
-        }
-        if (!cancelled) toast.info('未找到该条记录', `#${focusHistoryId} 可能已被清理`);
+        const hit = await api.getHistoryItem(focusHistoryId);
+        if (cancelled) return;
+        setDrawerEmbyItem(null);
+        setDrawerItem(hit);
       } catch (err) {
-        if (!cancelled) {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 404) {
+          toast.info('未找到该条记录', `#${focusHistoryId} 可能已被清理`);
+        } else {
           toast.error('加载记录详情失败', err instanceof Error ? err.message : undefined);
         }
       }
@@ -412,6 +412,7 @@ export function LibraryPage({
     mediaType ||
       suffix ||
       quality ||
+      provider ||
       minRating > 0 ||
       selectedTag ||
       linkStatus ||
@@ -425,6 +426,7 @@ export function LibraryPage({
   const isAllQuickActive =
     !mediaType &&
     !quality &&
+    !provider &&
     !suffix &&
     minRating === 0 &&
     !selectedTag &&
@@ -435,6 +437,7 @@ export function LibraryPage({
   const resetQuickFilters = () => {
     setMediaType('');
     setQuality('');
+    setProvider('');
     setSuffix('');
     setMinRating(0);
     setSelectedTag('');
@@ -459,6 +462,7 @@ export function LibraryPage({
     if (action) sp.set('action', action);
     if (appliedQuery) sp.set('q', appliedQuery);
     if (actor) sp.set('actor', actor);
+    if (provider) sp.set('provider', provider);
     if (suffix) sp.set('suffix', suffix);
     if (quality) sp.set('quality', quality);
     if (linkStatus) sp.set('link_status', linkStatus);
@@ -1058,16 +1062,50 @@ export function LibraryPage({
                 仅死链
               </Chip>
               <Chip
-                active={embyStatus === 'missing' || embyStatus === 'pending'}
+                active={embyStatus === 'pending'}
                 aria-label="筛选 Emby 待同步"
                 data-testid="filter-emby-pending"
                 onClick={() => {
-                  setEmbyStatus((v) => (v ? '' : 'pending'));
+                  setEmbyStatus((v) => (v === 'pending' ? '' : 'pending'));
                   setPage(1);
                 }}
               >
                 Emby 待同步
               </Chip>
+              <Chip
+                active={embyStatus === 'missing'}
+                aria-label="筛选 Emby 未匹配"
+                data-testid="filter-emby-missing"
+                onClick={() => {
+                  setEmbyStatus((v) => (v === 'missing' ? '' : 'missing'));
+                  setPage(1);
+                }}
+              >
+                Emby 未匹配
+              </Chip>
+
+              {summaryProviders.length > 0 || provider ? (
+                <select
+                  className="input emby-filter-select"
+                  aria-label="按刮削源筛选"
+                  data-testid="filter-provider-select"
+                  value={provider}
+                  onChange={(e) => {
+                    setProvider(e.target.value);
+                    setPage(1);
+                  }}
+                >
+                  <option value="">全部刮削源</option>
+                  {summaryProviders.map((p) => (
+                    <option key={p.name} value={p.name}>
+                      {p.count ? `${p.name} (${p.count})` : p.name}
+                    </option>
+                  ))}
+                  {provider && !summaryProviders.some((p) => p.name === provider) ? (
+                    <option value={provider}>{provider}</option>
+                  ) : null}
+                </select>
+              ) : null}
 
               <select
                 className="input emby-filter-select"

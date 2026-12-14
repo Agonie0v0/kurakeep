@@ -29,6 +29,7 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
   const { getMeta } = useCategories();
   const onCountChangeRef = useRef(onCountChange);
   onCountChangeRef.current = onCountChange;
+  const reqSeqRef = useRef(0);
 
   const [statusFilter, setStatusFilter] = useState<DupStatusFilter>('pending');
   const [groups, setGroups] = useState<DuplicateGroup[]>([]);
@@ -44,13 +45,17 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
 
   const loadGroups = useCallback(
     async (st: DupStatusFilter = statusFilter) => {
+      const seq = ++reqSeqRef.current;
       setLoading(true);
       try {
         const res = await api.listDuplicates(st);
+        if (seq !== reqSeqRef.current) return;
         const list = Array.isArray(res.items) ? res.items : [];
         setGroups(list);
         if (st === 'pending') {
           onCountChangeRef.current?.(list.length);
+        } else if (st === 'all') {
+          onCountChangeRef.current?.(list.filter((g) => g.status === 'pending').length);
         }
         setKeepMap((prev) => {
           const next = { ...prev };
@@ -66,9 +71,12 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
           return next;
         });
       } catch (err) {
+        if (seq !== reqSeqRef.current) return;
         toast.error('加载重复组失败', getErrorMessage(err));
       } finally {
-        setLoading(false);
+        if (seq === reqSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [statusFilter, toast],

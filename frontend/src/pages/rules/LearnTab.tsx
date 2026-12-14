@@ -4,6 +4,7 @@ import { useToast } from '../../components/Toast';
 import {
   Button,
   EmptyState,
+  InlineRow,
   Panel,
   Segmented,
   Skeleton,
@@ -18,6 +19,13 @@ const TARGET_LIST_LABEL: Record<string, string> = {
   tech_tokens: '技术规格词',
 };
 
+const MIN_HITS_OPTIONS = [
+  { value: 1, label: '全部频次' },
+  { value: 2, label: '命中 ≥ 2 次' },
+  { value: 3, label: '命中 ≥ 3 次' },
+  { value: 5, label: '命中 ≥ 5 次' },
+] as const;
+
 type LearnStatusFilter = 'pending' | 'accepted' | 'rejected';
 
 export interface LearnTabProps {
@@ -28,32 +36,52 @@ export function LearnTab({ onCountChange }: LearnTabProps) {
   const toast = useToast();
   const onCountChangeRef = useRef(onCountChange);
   onCountChangeRef.current = onCountChange;
+  const reqSeqRef = useRef(0);
 
   const [status, setStatus] = useState<LearnStatusFilter>('pending');
+  const [minHits, setMinHits] = useState<number>(1);
   const [items, setItems] = useState<LearnCandidate[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<number | null>(null);
 
   const loadCandidates = useCallback(
-    async (st: LearnStatusFilter = status) => {
+    async (st: LearnStatusFilter = status, hits: number = minHits) => {
+      const seq = ++reqSeqRef.current;
       setLoading(true);
       try {
-        const res = await api.listLearnCandidates(st);
+        const res = await api.listLearnCandidates(st, hits > 1 ? hits : undefined);
+        if (seq !== reqSeqRef.current) return;
         const list = Array.isArray(res.items) ? res.items : [];
         setItems(list);
-        if (st === 'pending') onCountChangeRef.current?.(list.length);
+        if (st === 'pending') {
+          if (hits <= 1) {
+            onCountChangeRef.current?.(list.length);
+          } else {
+            void api
+              .listLearnCandidates('pending')
+              .then((allRes) => {
+                if (seq === reqSeqRef.current && Array.isArray(allRes.items)) {
+                  onCountChangeRef.current?.(allRes.items.length);
+                }
+              })
+              .catch(() => {});
+          }
+        }
       } catch (err) {
+        if (seq !== reqSeqRef.current) return;
         toast.error('加载学习建议失败', err instanceof Error ? err.message : undefined);
       } finally {
-        setLoading(false);
+        if (seq === reqSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
-    [status, toast],
+    [minHits, status, toast],
   );
 
   useEffect(() => {
-    void loadCandidates(status);
-  }, [loadCandidates, status]);
+    void loadCandidates(status, minHits);
+  }, [loadCandidates, minHits, status]);
 
   const handleAction = async (item: LearnCandidate, action: 'accept' | 'reject') => {
     setBusyId(item.id);
@@ -68,7 +96,7 @@ export function LearnTab({ onCountChange }: LearnTabProps) {
         await api.rejectLearnCandidate(item.id);
         toast.info('已忽略该候选词', item.token);
       }
-      await loadCandidates(status);
+      await loadCandidates(status, minHits);
     } catch (err) {
       toast.error('操作失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -76,17 +104,31 @@ export function LearnTab({ onCountChange }: LearnTabProps) {
     }
   };
 
-  const statusSeg = (
-    <Segmented<LearnStatusFilter>
-      ariaLabel="候选状态筛选"
-      value={status}
-      onChange={setStatus}
-      options={[
-        { value: 'pending', label: '待审核' },
-        { value: 'accepted', label: '已采纳' },
-        { value: 'rejected', label: '已忽略' },
-      ]}
-    />
+  const filterControls = (
+    <InlineRow gap="2" wrap>
+      <select
+        className="input is-sm u-ctl-sm"
+        aria-label="最低命中次数筛选"
+        value={minHits}
+        onChange={(e) => setMinHits(Number(e.target.value) || 1)}
+      >
+        {MIN_HITS_OPTIONS.map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+      <Segmented<LearnStatusFilter>
+        ariaLabel="候选状态筛选"
+        value={status}
+        onChange={setStatus}
+        options={[
+          { value: 'pending', label: '待审核' },
+          { value: 'accepted', label: '已采纳' },
+          { value: 'rejected', label: '已忽略' },
+        ]}
+      />
+    </InlineRow>
   );
 
   return (
@@ -94,7 +136,7 @@ export function LearnTab({ onCountChange }: LearnTabProps) {
       <Panel
         title="候选清洗词列表"
         badge={<span className="badge tnum">{items.length} 条</span>}
-        actions={statusSeg}
+        actions={filterControls}
         flush
       >
         {loading ? (

@@ -72,6 +72,7 @@ import type {
 
 export interface ExplorerPageProps {
   onNavigate: (page: NavPage, subTab?: string) => void;
+  onOfflineSubmitted?: () => void;
 }
 
 interface Crumb {
@@ -294,12 +295,13 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
+export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPageProps) {
   const toast = useToast();
   const { categories } = useCategories();
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const nextForceRef = useRef(false);
   const detailReqIdRef = useRef(0);
+  const searchReqIdRef = useRef(0);
 
   const [roots, setRoots] = useState<ExplorerRootsResponse | null>(null);
   const [rootsLoading, setRootsLoading] = useState(true);
@@ -474,6 +476,8 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
   );
 
   const resetTransient = () => {
+    searchReqIdRef.current += 1;
+    setSearchBusy(false);
     setSelected(new Set());
     setRenamingId(null);
     setRowMenu(null);
@@ -542,12 +546,15 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
   const executeSearch = async (queryText: string, force = false) => {
     const q = queryText.trim();
     if (!q) {
+      searchReqIdRef.current += 1;
+      setSearchBusy(false);
       setSearchState(null);
       setSelected(new Set());
       return;
     }
     const targetRef = resolvedCurrent || currentRef || '';
     if (!targetRef) return;
+    const reqId = ++searchReqIdRef.current;
     setSearchBusy(true);
     setRowMenu(null);
     try {
@@ -557,6 +564,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
         fuzzy: true,
         force,
       });
+      if (searchReqIdRef.current !== reqId) return;
       setSelected(new Set());
       setSearchState({
         query: res.query || q,
@@ -564,9 +572,10 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
         items: Array.isArray(res.items) ? res.items : [],
       });
     } catch (err) {
+      if (searchReqIdRef.current !== reqId) return;
       toast.error('搜索失败', err instanceof Error ? err.message : undefined);
     } finally {
-      setSearchBusy(false);
+      if (searchReqIdRef.current === reqId) setSearchBusy(false);
     }
   };
 
@@ -576,6 +585,8 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
   };
 
   const exitSearch = () => {
+    searchReqIdRef.current += 1;
+    setSearchBusy(false);
     setSearchState(null);
     setSearchInput('');
     setSelected(new Set());
@@ -739,7 +750,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
           '已送入待确认',
           `${res.prepared} 项${res.failed ? `，${res.failed} 项失败` : ''}`,
         );
-        onNavigate('inbox', 'browse');
+        onNavigate('review');
       } else {
         toast.error('送入待确认失败', res.errors?.[0] ?? '没有可整理的条目');
       }
@@ -828,7 +839,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
 
   const handleDownload = (entry: ExplorerEntry) => {
     setRowMenu(null);
-    const url = api.buildExplorerDownloadStreamUrl(entry.id);
+    const url = api.buildExplorerDownloadStreamUrl(entry.id, entry.name);
     const link = document.createElement('a');
     link.href = url;
     link.download = entry.name;
@@ -841,7 +852,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
   const handleCopyDownloadLink = async (entry: ExplorerEntry) => {
     setRowMenu(null);
     try {
-      const res = await api.getExplorerDownloadUrl(entry.id);
+      const res = await api.getExplorerDownloadUrl(entry.id, entry.name);
       const rawUrl = (res.url || '').trim();
       const fullUrl = rawUrl.startsWith('/')
         ? new URL(rawUrl, window.location.origin).toString()
@@ -2084,7 +2095,7 @@ export function ExplorerPage({ onNavigate }: ExplorerPageProps) {
         onClose={() => setOfflineOpen(false)}
         onNavigate={onNavigate}
         onSubmitted={() => {
-          toast.info('离线任务已提交');
+          onOfflineSubmitted?.();
         }}
       />
 

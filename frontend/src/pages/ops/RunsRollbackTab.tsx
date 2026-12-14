@@ -42,6 +42,7 @@ export interface RunsRollbackTabProps {
   onCancelRun: () => Promise<void>;
   onTriggerRun?: (dryRun: boolean) => Promise<void>;
   onOpenRunLogs: (runId: number) => void;
+  onRefreshAll?: () => Promise<void>;
 }
 
 export function RunsRollbackTab({
@@ -50,6 +51,7 @@ export function RunsRollbackTab({
   onCancelRun,
   onTriggerRun,
   onOpenRunLogs,
+  onRefreshAll,
 }: RunsRollbackTabProps) {
   const toast = useToast();
   const { getMeta } = useCategories();
@@ -62,6 +64,7 @@ export function RunsRollbackTab({
   const [rollingBack, setRollingBack] = useState(false);
   const [runBusy, setRunBusy] = useState<'dry' | 'cancel' | null>(null);
   const initialMountRef = useRef(true);
+  const actionReqSeqRef = useRef(0);
 
   const loadRuns = useCallback(async () => {
     setRunsLoading(true);
@@ -77,16 +80,21 @@ export function RunsRollbackTab({
 
   const loadActionsForRun = useCallback(
     async (run: RunRecord) => {
+      const seq = ++actionReqSeqRef.current;
       setSelectedRun(run);
       setActionsLoading(true);
       try {
         const res = await api.listRunActions(run.id);
+        if (seq !== actionReqSeqRef.current) return;
         setRunActions(Array.isArray(res.items) ? res.items : []);
       } catch (err) {
+        if (seq !== actionReqSeqRef.current) return;
         setRunActions([]);
         toast.error('加载批次操作流水失败', errMsg(err));
       } finally {
-        setActionsLoading(false);
+        if (seq === actionReqSeqRef.current) {
+          setActionsLoading(false);
+        }
       }
     },
     [toast],
@@ -138,7 +146,7 @@ export function RunsRollbackTab({
         );
       }
       setRollbackTarget(null);
-      await loadRuns();
+      await Promise.all([loadRuns(), onRefreshAll?.()]);
       if (selectedRun?.id === rollbackTarget.id) {
         await loadActionsForRun(rollbackTarget);
       }

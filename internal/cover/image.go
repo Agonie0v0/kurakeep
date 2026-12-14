@@ -35,6 +35,10 @@ const (
 	PosterMaxHeight = 900
 	FanartMaxWidth  = 1280
 	FanartMaxHeight = 720
+
+	// MaxImageDimension and MaxImagePixels guard against decompression-bomb OOMs.
+	MaxImageDimension = 12000
+	MaxImagePixels    = 64_000_000
 )
 
 var (
@@ -128,13 +132,38 @@ func isLikelyAdImageName(name string) bool {
 	return false
 }
 
-// DecodeAndValidateBundled decodes image bytes and rejects tiny, banner-shaped, or blank images.
+func decodeImageDimensions(data []byte) (image.Config, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return image.Config{}, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return image.Config{}, fmt.Errorf("图片尺寸无效 (%dx%d)", cfg.Width, cfg.Height)
+	}
+	if cfg.Width > MaxImageDimension || cfg.Height > MaxImageDimension || int64(cfg.Width)*int64(cfg.Height) > MaxImagePixels {
+		return image.Config{}, fmt.Errorf("图片分辨率过大 (%dx%d)，超过安全上限 (%dx%d / %d MP)", cfg.Width, cfg.Height, MaxImageDimension, MaxImageDimension, MaxImagePixels/1_000_000)
+	}
+	return cfg, nil
+}
+
+// DecodeAndValidateBundled decodes image bytes and rejects tiny, banner-shaped, oversized, or blank images.
 func DecodeAndValidateBundled(data []byte) (image.Image, error) {
 	if len(data) == 0 {
 		return nil, errors.New("图片数据为空")
 	}
 	if len(data) > MaxCoverBytes {
 		return nil, fmt.Errorf("图片体积超过 %d MB 上限", MaxCoverBytes/(1024*1024))
+	}
+	cfg, err := decodeImageDimensions(data)
+	if err != nil {
+		return nil, fmt.Errorf("无法解析或校验图片尺寸: %w", err)
+	}
+	if cfg.Width < MinBundledWidth || cfg.Height < MinBundledHeight {
+		return nil, fmt.Errorf("图片分辨率过小 (%dx%d)", cfg.Width, cfg.Height)
+	}
+	ratio := float64(cfg.Width) / float64(cfg.Height)
+	if ratio < 0.45 || ratio > 2.4 {
+		return nil, fmt.Errorf("图片比例异常 (%.2f)，疑似横幅广告或长条截图", ratio)
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -144,10 +173,6 @@ func DecodeAndValidateBundled(data []byte) (image.Image, error) {
 	w, h := b.Dx(), b.Dy()
 	if w < MinBundledWidth || h < MinBundledHeight {
 		return nil, fmt.Errorf("图片分辨率过小 (%dx%d)", w, h)
-	}
-	ratio := float64(w) / float64(h)
-	if ratio < 0.45 || ratio > 2.4 {
-		return nil, fmt.Errorf("图片比例异常 (%.2f)，疑似横幅广告或长条截图", ratio)
 	}
 	m := analyzeMetrics(img)
 	if m.stdLuma < 6.0 {
@@ -163,6 +188,13 @@ func DecodeUploadedImage(data []byte) (image.Image, error) {
 	}
 	if len(data) > MaxCoverBytes {
 		return nil, fmt.Errorf("图片体积超过 %d MB 上限", MaxCoverBytes/(1024*1024))
+	}
+	cfg, err := decodeImageDimensions(data)
+	if err != nil {
+		return nil, fmt.Errorf("无法解码或校验上传的图片尺寸（支持 JPG/PNG/WebP/BMP）: %w", err)
+	}
+	if cfg.Width < 16 || cfg.Height < 16 {
+		return nil, fmt.Errorf("图片尺寸过小 (%dx%d)", cfg.Width, cfg.Height)
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {

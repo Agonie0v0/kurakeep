@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -22,6 +23,7 @@ import { useToast } from '../../components/Toast';
 import { Button, Cluster, ConfirmDialog, InlineRow, Panel, Skeleton } from '../../components/ui';
 import { api } from '../../lib/api';
 import type { JavConfig, NavPage, WordsConfig } from '../../types/api';
+import { NumberUnit } from '../settings/fields';
 import '../../styles/stitch-media-sandbox.css';
 
 const TEMPLATE_TOKENS = [
@@ -115,7 +117,7 @@ interface NamingRulesController {
   confirmResetOpen: boolean;
   setConfirmResetOpen: (open: boolean) => void;
   previewCases: NamingPreviewCases | null;
-  loadRulesAndWords: () => Promise<void>;
+  loadRulesAndWords: (discardDraft?: boolean) => Promise<void>;
   handleSave: () => Promise<void>;
   handleResetWords: () => Promise<void>;
 }
@@ -152,15 +154,20 @@ function renderPreview(
 }
 
 
-function useNamingRules(onWordsDraftChange?: (words: WordsConfig) => void): NamingRulesController {
+function useNamingRules(
+  draftWords?: WordsConfig | null,
+  onWordsDraftChange?: (words: WordsConfig | null) => void,
+): NamingRulesController {
   const toast = useToast();
   const [loading, setLoading] = useState(true);
   const [jav, setJav] = useState<JavConfig | null>(null);
-  const [words, setWordsState] = useState<WordsConfig | null>(null);
+  const [words, setWordsState] = useState<WordsConfig | null>(draftWords ?? null);
   const [activeField, setActiveField] = useState<'dir' | 'file'>('dir');
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const draftWordsRef = useRef(draftWords);
+  draftWordsRef.current = draftWords;
 
   const setWords = useCallback(
     (next: WordsConfig) => {
@@ -170,26 +177,36 @@ function useNamingRules(onWordsDraftChange?: (words: WordsConfig) => void): Nami
     [onWordsDraftChange],
   );
 
-  const loadRulesAndWords = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [cfg, w] = await Promise.all([api.getConfig(), api.getWords()]);
-      setJav(cfg.jav);
-      const merged: WordsConfig = {
-        ad_words: w.ad_words ?? [],
-        bracket_hints: w.bracket_hints ?? [],
-        tech_tokens: w.tech_tokens ?? [],
-        normalize_simplified: w.normalize_simplified ?? cfg.words?.normalize_simplified ?? false,
-        blocked_sources: w.blocked_sources ?? cfg.words?.blocked_sources ?? [],
-      };
-      setWordsState(merged);
-      onWordsDraftChange?.(merged);
-    } catch (err) {
-      toast.error('加载规则失败', err instanceof Error ? err.message : undefined);
-    } finally {
-      setLoading(false);
-    }
-  }, [onWordsDraftChange, toast]);
+  const loadRulesAndWords = useCallback(
+    async (discardDraft = false) => {
+      setLoading(true);
+      try {
+        const [cfg, w] = await Promise.all([api.getConfig(), api.getWords()]);
+        setJav(cfg.jav);
+        const merged: WordsConfig = {
+          ad_words: w.ad_words ?? [],
+          bracket_hints: w.bracket_hints ?? [],
+          tech_tokens: w.tech_tokens ?? [],
+          normalize_simplified:
+            w.normalize_simplified ?? cfg.words?.normalize_simplified ?? false,
+          blocked_sources: w.blocked_sources ?? cfg.words?.blocked_sources ?? [],
+        };
+        if (!discardDraft && draftWordsRef.current) {
+          setWordsState(draftWordsRef.current);
+        } else {
+          setWordsState(merged);
+          if (discardDraft) {
+            onWordsDraftChange?.(null);
+          }
+        }
+      } catch (err) {
+        toast.error('加载规则失败', err instanceof Error ? err.message : undefined);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [onWordsDraftChange, toast],
+  );
 
   useEffect(() => {
     void loadRulesAndWords();
@@ -236,19 +253,22 @@ function useNamingRules(onWordsDraftChange?: (words: WordsConfig) => void): Nami
         api.updateWords(words),
       ]);
       setJav(updatedCfg.jav);
-      setWords(updatedWords);
+      setWordsState(updatedWords);
+      onWordsDraftChange?.(null);
       toast.success('命名模板与词库已保存');
     } catch (err) {
       toast.error('保存失败', err instanceof Error ? err.message : undefined);
     } finally {
       setSaving(false);
     }
-  }, [jav, words, toast]);
+  }, [jav, onWordsDraftChange, toast, words]);
 
   const handleResetWords = useCallback(async () => {
     setResetting(true);
     try {
-      setWords(await api.resetWords());
+      const resetRes = await api.resetWords();
+      setWordsState(resetRes);
+      onWordsDraftChange?.(null);
       setConfirmResetOpen(false);
       toast.success('已恢复默认词库');
     } catch (err) {
@@ -256,7 +276,7 @@ function useNamingRules(onWordsDraftChange?: (words: WordsConfig) => void): Nami
     } finally {
       setResetting(false);
     }
-  }, [toast]);
+  }, [onWordsDraftChange, toast]);
 
   return {
     loading,
@@ -361,24 +381,21 @@ function NamingTemplatePanel({
         <div className="field-grid">
           {PARAM_FIELDS.map((f) => (
             <label key={f.key} htmlFor={f.id} className="u-grid u-gap-1">
-              <span className="t-label">
-                {f.label}
-                {f.kind === 'number' ? `（${f.unit}）` : ''}
-              </span>
+              <span className="t-label">{f.label}</span>
               {f.kind === 'number' ? (
-                <input
+                <NumberUnit
                   id={f.id}
-                  type="number"
                   min={f.min}
                   max={f.max}
+                  fallback={f.fallback}
                   value={jav[f.key]}
-                  onChange={(e) =>
+                  unit={f.unit}
+                  onChange={(v) =>
                     onChangeJav({
                       ...jav,
-                      [f.key]: Math.max(f.min, Number(e.target.value) || f.fallback),
+                      [f.key]: Math.max(f.min, v),
                     })
                   }
-                  className="input tnum u-w-full"
                 />
               ) : (
                 <input
@@ -565,15 +582,17 @@ function WordsLibraryPanel({
 }
 
 export interface NamingRulesTabProps {
-  onWordsDraftChange?: (words: WordsConfig) => void;
+  draftWords?: WordsConfig | null;
+  onWordsDraftChange?: (words: WordsConfig | null) => void;
   onNavigate?: (page: NavPage, subTab?: string) => void;
 }
 
 export function NamingRulesTab({
+  draftWords,
   onWordsDraftChange,
   onNavigate,
 }: NamingRulesTabProps = {}) {
-  const rules = useNamingRules(onWordsDraftChange);
+  const rules = useNamingRules(draftWords, onWordsDraftChange);
 
   if (rules.loading || !rules.jav || !rules.words) {
     return (
@@ -620,11 +639,11 @@ export function NamingRulesTab({
         data-testid="rules-save-bar"
       >
         {onNavigate ? (
-          <Button variant="secondary" onClick={() => onNavigate('lab', 'replay')}>
+          <Button variant="secondary" onClick={() => onNavigate('sandbox', 'replay')}>
             保存前回放验证 →
           </Button>
         ) : null}
-        <Button variant="secondary" disabled={rules.saving} onClick={() => void rules.loadRulesAndWords()}>
+        <Button variant="secondary" disabled={rules.saving} onClick={() => void rules.loadRulesAndWords(true)}>
           <RotateCcw size={14} aria-hidden="true" />
           放弃修改
         </Button>

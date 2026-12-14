@@ -7,11 +7,55 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/deadblue/elevengo"
 	eerrors "github.com/deadblue/elevengo/lowlevel/errors"
 	"github.com/deadblue/elevengo/option"
 )
+
+const (
+	p115DefaultOpTimeout = 30 * time.Second
+	p115BatchMoveChunk   = 100
+)
+
+var _ ExplorerMover = (*P115Client)(nil)
+
+func runP115WithContext[T any](ctx context.Context, fn func() (T, error)) (T, error) {
+	var zero T
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, &StopRunError{Message: "任务已取消", Err: err}
+	}
+	callCtx, cancel := withTimeoutCap(ctx, p115DefaultOpTimeout)
+	defer cancel()
+
+	type opResult struct {
+		val T
+		err error
+	}
+	done := make(chan opResult, 1)
+	go func() {
+		v, err := fn()
+		done <- opResult{val: v, err: err}
+	}()
+
+	select {
+	case <-callCtx.Done():
+		return zero, &StopRunError{Message: "115 请求已取消或超时", Err: callCtx.Err()}
+	case r := <-done:
+		return r.val, r.err
+	}
+}
+
+func execP115WithContext(ctx context.Context, fn func() error) error {
+	_, err := runP115WithContext(ctx, func() (struct{}, error) {
+		return struct{}{}, fn()
+	})
+	return err
+}
 
 // P115Client implements Client via elevengo against 115 Cloud Web APIs.
 type P115Client struct {
@@ -102,11 +146,17 @@ func (c *P115Client) BackendName() string {
 
 // TestConnection verifies 115 account authentication using UserGet.
 func (c *P115Client) TestConnection(ctx context.Context) error {
-	if ctx != nil && ctx.Err() != nil {
-		return &StopRunError{Message: "任务已取消", Err: ctx.Err()}
+	if err := checkContextCanceled(ctx); err != nil {
+		return err
 	}
-	var info elevengo.UserInfo
-	if err := c.agent.UserGet(&info); err != nil {
+	if c == nil || c.agent == nil {
+		return &StopRunError{Message: "115 客户端未初始化"}
+	}
+	err := execP115WithContext(ctx, func() error {
+		var info elevengo.UserInfo
+		return c.agent.UserGet(&info)
+	})
+	if err != nil {
 		return wrapStopRun("115 连接测试失败", err)
 	}
 	return nil
@@ -114,8 +164,11 @@ func (c *P115Client) TestConnection(ctx context.Context) error {
 
 // ResolveDir resolves a numeric 115 dir ID directly or looks up a path via DirGetId.
 func (c *P115Client) ResolveDir(ctx context.Context, ref string) (string, error) {
-	if ctx != nil && ctx.Err() != nil {
-		return "", &StopRunError{Message: "任务已取消", Err: ctx.Err()}
+	if err := checkContextCanceled(ctx); err != nil {
+		return "", err
+	}
+	if c == nil || c.agent == nil {
+		return "", &StopRunError{Message: "115 客户端未初始化"}
 	}
 	trimmed := strings.TrimSpace(ref)
 	if trimmed == "" || trimmed == "/" || trimmed == "0" {
@@ -124,58 +177,76 @@ func (c *P115Client) ResolveDir(ctx context.Context, ref string) (string, error)
 	if isAllDigits(trimmed) {
 		return trimmed, nil
 	}
-	dirID, err := c.agent.DirGetId(trimmed)
+	dirID, err := runP115WithContext(ctx, func() (string, error) {
+		return c.agent.DirGetId(trimmed)
+	})
 	if err != nil {
-		return "", wrapStopRun("解析 115 目录失败: "+trimmed, err)
+		return "", wrapCloudOpError("解析 115 目录失败: "+trimmed, err)
 	}
 	return dirID, nil
 }
 
+func (c *P115Client) resolveDirOrRoot(ctx context.Context, dirRef string) (string, error) {
+	if err := checkContextCanceled(ctx); err != nil {
+		return "", err
+	}
+	targetID := strings.TrimSpace(dirRef)
+	if targetID == "" || targetID == "/" || targetID == "0" {
+		return "0", nil
+	}
+	if isAllDigits(targetID) {
+		return targetID, nil
+	}
+	return c.ResolveDir(ctx, targetID)
+}
+
 // ListDir enumerates files and directories inside dirID using FileIterate.
 func (c *P115Client) ListDir(ctx context.Context, dirID string) ([]Entry, error) {
-	if ctx != nil && ctx.Err() != nil {
-		return nil, &StopRunError{Message: "任务已取消", Err: ctx.Err()}
+	if c == nil || c.agent == nil {
+		return nil, &StopRunError{Message: "115 客户端未初始化"}
 	}
-	targetID := strings.TrimSpace(dirID)
-	if targetID == "" || targetID == "/" {
-		targetID = "0"
-	} else if !isAllDigits(targetID) {
-		resolved, err := c.ResolveDir(ctx, targetID)
+	targetID, err := c.resolveDirOrRoot(ctx, dirID)
+	if err != nil {
+		return nil, err
+	}
+
+	entries, err := runP115WithContext(ctx, func() ([]Entry, error) {
+		it, err := c.agent.FileIterate(targetID)
 		if err != nil {
 			return nil, err
 		}
-		targetID = resolved
-	}
-
-	it, err := c.agent.FileIterate(targetID)
+		out := make([]Entry, 0, it.Count())
+		for _, f := range it.Items() {
+			if ctx != nil && ctx.Err() != nil {
+				return nil, &StopRunError{Message: "列举目录已取消", Err: ctx.Err()}
+			}
+			var mtime int64
+			if !f.ModifiedTime.IsZero() {
+				mtime = f.ModifiedTime.Unix()
+			}
+			out = append(out, Entry{
+				ID:    f.FileId,
+				Name:  f.Name,
+				IsDir: f.IsDirectory,
+				Size:  f.Size,
+				Mtime: mtime,
+			})
+		}
+		return out, nil
+	})
 	if err != nil {
-		return nil, wrapStopRun("列举 115 目录失败: "+targetID, err)
-	}
-
-	entries := make([]Entry, 0, it.Count())
-	for _, f := range it.Items() {
-		if ctx != nil && ctx.Err() != nil {
-			return nil, &StopRunError{Message: "列举目录已取消", Err: ctx.Err()}
-		}
-		var mtime int64
-		if !f.ModifiedTime.IsZero() {
-			mtime = f.ModifiedTime.Unix()
-		}
-		entries = append(entries, Entry{
-			ID:    f.FileId,
-			Name:  f.Name,
-			IsDir: f.IsDirectory,
-			Size:  f.Size,
-			Mtime: mtime,
-		})
+		return nil, wrapCloudOpError("列举 115 目录失败: "+targetID, err)
 	}
 	return entries, nil
 }
 
 // Mkdir creates a directory under parentID, returning existing dir ID when target already exists.
 func (c *P115Client) Mkdir(ctx context.Context, parentID, name string, pacer *Pacer) (string, error) {
-	if ctx != nil && ctx.Err() != nil {
-		return "", &StopRunError{Message: "任务已取消", Err: ctx.Err()}
+	if err := checkContextCanceled(ctx); err != nil {
+		return "", err
+	}
+	if c == nil || c.agent == nil {
+		return "", &StopRunError{Message: "115 客户端未初始化"}
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -192,8 +263,17 @@ func (c *P115Client) Mkdir(ctx context.Context, parentID, name string, pacer *Pa
 	if pacer != nil && pacer.DryRun {
 		return "dry-run:" + pid + "/" + name, nil
 	}
+	if !isAllDigits(pid) {
+		resolved, err := c.ResolveDir(ctx, pid)
+		if err != nil {
+			return "", err
+		}
+		pid = resolved
+	}
 
-	dirID, err := c.agent.DirMake(pid, name)
+	dirID, err := runP115WithContext(ctx, func() (string, error) {
+		return c.agent.DirMake(pid, name)
+	})
 	if err != nil {
 		if is115ExistError(err) {
 			entries, listErr := c.ListDir(ctx, pid)
@@ -205,15 +285,18 @@ func (c *P115Client) Mkdir(ctx context.Context, parentID, name string, pacer *Pa
 				}
 			}
 		}
-		return "", wrapStopRun("115 创建目录失败: "+name, err)
+		return "", wrapCloudOpError("115 创建目录失败: "+name, err)
 	}
 	return dirID, nil
 }
 
 // Rename renames a file or directory ID on 115.
 func (c *P115Client) Rename(ctx context.Context, id, newName string, pacer *Pacer) error {
-	if ctx != nil && ctx.Err() != nil {
-		return &StopRunError{Message: "任务已取消", Err: ctx.Err()}
+	if err := checkContextCanceled(ctx); err != nil {
+		return err
+	}
+	if c == nil || c.agent == nil {
+		return &StopRunError{Message: "115 客户端未初始化"}
 	}
 	newName = strings.TrimSpace(newName)
 	if newName == "" {
@@ -227,26 +310,101 @@ func (c *P115Client) Rename(ctx context.Context, id, newName string, pacer *Pace
 		return nil
 	}
 
-	if err := c.agent.FileRename(id, newName); err != nil {
-		return wrapStopRun("115 重命名失败: "+newName, err)
+	err := execP115WithContext(ctx, func() error {
+		return c.agent.FileRename(id, newName)
+	})
+	if err != nil {
+		return wrapCloudOpError("115 重命名失败: "+newName, err)
 	}
 	return nil
 }
 
 // Move moves a file or directory ID into targetDirID on 115.
 func (c *P115Client) Move(ctx context.Context, id, targetDirID string, pacer *Pacer) error {
-	if ctx != nil && ctx.Err() != nil {
-		return &StopRunError{Message: "任务已取消", Err: ctx.Err()}
+	if err := checkContextCanceled(ctx); err != nil {
+		return err
 	}
-	if err := pacer.Act(ctx, "移动文件 -> "+targetDirID); err != nil {
+	if c == nil || c.agent == nil {
+		return &StopRunError{Message: "115 客户端未初始化"}
+	}
+	destID := strings.TrimSpace(targetDirID)
+	if destID == "" || destID == "/" {
+		destID = "0"
+	}
+
+	if err := pacer.Act(ctx, "移动文件 -> "+destID); err != nil {
 		return err
 	}
 	if pacer != nil && pacer.DryRun {
 		return nil
 	}
+	if !isAllDigits(destID) {
+		resolved, err := c.ResolveDir(ctx, destID)
+		if err != nil {
+			return err
+		}
+		destID = resolved
+	}
 
-	if err := c.agent.FileMove(targetDirID, []string{id}); err != nil {
-		return wrapStopRun("115 移动文件失败", err)
+	err := execP115WithContext(ctx, func() error {
+		return c.agent.FileMove(destID, []string{id})
+	})
+	if err != nil {
+		return wrapCloudOpError("115 移动文件失败", err)
+	}
+	return nil
+}
+
+// MoveFiles batch-moves files or directories into destDirRef on 115, implementing ExplorerMover.
+func (c *P115Client) MoveFiles(ctx context.Context, srcRefs []string, destDirRef string, _ uint32, _ bool) error {
+	if err := checkContextCanceled(ctx); err != nil {
+		return err
+	}
+	if c == nil || c.agent == nil {
+		return &StopRunError{Message: "115 客户端未初始化"}
+	}
+
+	cleaned := make([]string, 0, len(srcRefs))
+	seen := make(map[string]struct{}, len(srcRefs))
+	for _, raw := range srcRefs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if !isAllDigits(id) {
+			resolved, err := c.ResolveDir(ctx, id)
+			if err != nil {
+				return err
+			}
+			id = resolved
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleaned = append(cleaned, id)
+	}
+	if len(cleaned) == 0 {
+		return &StopRunError{Message: "请指定要移动的文件或目录"}
+	}
+
+	destID, err := c.resolveDirOrRoot(ctx, destDirRef)
+	if err != nil {
+		return err
+	}
+
+	for start := 0; start < len(cleaned); start += p115BatchMoveChunk {
+		end := start + p115BatchMoveChunk
+		if end > len(cleaned) {
+			end = len(cleaned)
+		}
+		batch := cleaned[start:end]
+		err := execP115WithContext(ctx, func() error {
+			return c.agent.FileMove(destID, batch)
+		})
+		if err != nil {
+			return wrapCloudOpError("115 批量移动文件失败", err)
+		}
 	}
 	return nil
 }
@@ -256,8 +414,11 @@ func (c *P115Client) Delete(ctx context.Context, ids []string, pacer *Pacer, wha
 	if len(ids) == 0 {
 		return nil
 	}
-	if ctx != nil && ctx.Err() != nil {
-		return &StopRunError{Message: "任务已取消", Err: ctx.Err()}
+	if err := checkContextCanceled(ctx); err != nil {
+		return err
+	}
+	if c == nil || c.agent == nil {
+		return &StopRunError{Message: "115 客户端未初始化"}
 	}
 
 	cleaned := make([]string, 0, len(ids))
@@ -281,27 +442,41 @@ func (c *P115Client) Delete(ctx context.Context, ids []string, pacer *Pacer, wha
 		return nil
 	}
 
-	if err := c.agent.FileDelete(cleaned); err != nil {
-		return wrapStopRun("115 删除文件失败", err)
+	err := execP115WithContext(ctx, func() error {
+		return c.agent.FileDelete(cleaned)
+	})
+	if err != nil {
+		return wrapCloudOpError("115 删除文件失败", err)
 	}
 	return nil
 }
 
 // GetDownloadSource creates an authenticated 115 download ticket and captures media duration when available.
 func (c *P115Client) GetDownloadSource(ctx context.Context, fileID string, _ DownloadOptions) (*DownloadSource, error) {
-	if ctx != nil && ctx.Err() != nil {
-		return nil, &StopRunError{Message: "任务已取消", Err: ctx.Err()}
+	if err := checkContextCanceled(ctx); err != nil {
+		return nil, err
 	}
-	var f elevengo.File
-	if err := c.agent.FileGet(fileID, &f); err != nil {
-		return nil, wrapStopRun("115 获取文件属性失败: "+fileID, err)
+	if c == nil || c.agent == nil {
+		return nil, &StopRunError{Message: "115 客户端未初始化"}
+	}
+	f, err := runP115WithContext(ctx, func() (elevengo.File, error) {
+		var out elevengo.File
+		err := c.agent.FileGet(fileID, &out)
+		return out, err
+	})
+	if err != nil {
+		return nil, wrapCloudOpError("115 获取文件属性失败: "+fileID, err)
 	}
 	if strings.TrimSpace(f.PickCode) == "" {
 		return nil, fmt.Errorf("115 文件缺少 PickCode: %s", fileID)
 	}
-	var ticket elevengo.DownloadTicket
-	if err := c.agent.DownloadCreateTicket(f.PickCode, &ticket); err != nil {
-		return nil, wrapStopRun("115 创建下载链接失败: "+f.Name, err)
+	ticket, err := runP115WithContext(ctx, func() (elevengo.DownloadTicket, error) {
+		var out elevengo.DownloadTicket
+		err := c.agent.DownloadCreateTicket(f.PickCode, &out)
+		return out, err
+	})
+	if err != nil {
+		return nil, wrapCloudOpError("115 创建下载链接失败: "+f.Name, err)
 	}
 	if strings.TrimSpace(ticket.Url) == "" {
 		return nil, fmt.Errorf("115 未返回有效下载地址: %s", f.Name)
@@ -315,42 +490,69 @@ func (c *P115Client) GetDownloadSource(ctx context.Context, fileID string, _ Dow
 
 // DownloadBytes downloads small files (such as bundled cover images) up to maxBytes from 115.
 func (c *P115Client) DownloadBytes(ctx context.Context, fileID string, maxBytes int64, opts DownloadOptions) ([]byte, error) {
+	if err := checkContextCanceled(ctx); err != nil {
+		return nil, err
+	}
+	if c == nil || c.agent == nil {
+		return nil, &StopRunError{Message: "115 客户端未初始化"}
+	}
 	if maxBytes <= 0 {
 		maxBytes = 16 << 20
 	}
-	var f elevengo.File
-	if err := c.agent.FileGet(fileID, &f); err != nil {
-		return nil, wrapStopRun("115 获取文件属性失败: "+fileID, err)
+	f, err := runP115WithContext(ctx, func() (elevengo.File, error) {
+		var out elevengo.File
+		err := c.agent.FileGet(fileID, &out)
+		return out, err
+	})
+	if err != nil {
+		return nil, wrapCloudOpError("115 获取文件属性失败: "+fileID, err)
 	}
 	if strings.TrimSpace(f.PickCode) == "" {
 		return nil, fmt.Errorf("115 文件缺少 PickCode: %s", fileID)
 	}
 
-	var ticket elevengo.DownloadTicket
-	if err := c.agent.DownloadCreateTicket(f.PickCode, &ticket); err == nil && strings.TrimSpace(ticket.Url) != "" {
-		if body, fetchErr := c.agent.Fetch(ticket.Url); fetchErr == nil {
-			defer body.Close()
-			data, readErr := io.ReadAll(io.LimitReader(body, maxBytes+1))
-			if readErr == nil && int64(len(data)) <= maxBytes {
-				return data, nil
+	ticket, ticketErr := runP115WithContext(ctx, func() (elevengo.DownloadTicket, error) {
+		var out elevengo.DownloadTicket
+		err := c.agent.DownloadCreateTicket(f.PickCode, &out)
+		return out, err
+	})
+	if ticketErr == nil && strings.TrimSpace(ticket.Url) != "" {
+		data, fetchErr := runP115WithContext(ctx, func() ([]byte, error) {
+			body, err := c.agent.Fetch(ticket.Url)
+			if err != nil {
+				return nil, err
 			}
+			defer body.Close()
+			return io.ReadAll(io.LimitReader(body, maxBytes+1))
+		})
+		if fetchErr == nil && int64(len(data)) <= maxBytes {
+			return data, nil
 		}
 		if data, dlErr := fetchBytesWithHeaders(ctx, ticket.Url, ticket.Headers, maxBytes); dlErr == nil {
 			return data, nil
 		}
 	}
 
-	if imgURL, imgErr := c.agent.ImageGetUrl(f.PickCode); imgErr == nil && strings.TrimSpace(imgURL) != "" {
-		if body, fetchErr := c.agent.Fetch(imgURL); fetchErr == nil {
-			defer body.Close()
-			data, readErr := io.ReadAll(io.LimitReader(body, maxBytes+1))
-			if readErr != nil {
-				return nil, readErr
+	imgURL, imgErr := runP115WithContext(ctx, func() (string, error) {
+		return c.agent.ImageGetUrl(f.PickCode)
+	})
+	if imgErr == nil && strings.TrimSpace(imgURL) != "" {
+		data, fetchErr := runP115WithContext(ctx, func() ([]byte, error) {
+			body, err := c.agent.Fetch(imgURL)
+			if err != nil {
+				return nil, err
 			}
+			defer body.Close()
+			return io.ReadAll(io.LimitReader(body, maxBytes+1))
+		})
+		if fetchErr == nil {
 			if int64(len(data)) > maxBytes {
 				return nil, fmt.Errorf("file size exceeds limit %d bytes", maxBytes)
 			}
 			return data, nil
+		}
+		if errors.Is(fetchErr, context.Canceled) || errors.Is(fetchErr, context.DeadlineExceeded) {
+			return nil, fetchErr
 		}
 		return fetchBytesWithHeaders(ctx, imgURL, nil, maxBytes)
 	}
@@ -359,8 +561,11 @@ func (c *P115Client) DownloadBytes(ctx context.Context, fileID string, maxBytes 
 
 // UploadFile uploads a small cover file into parentDirID via 115 UploadSample, removing any prior duplicate first.
 func (c *P115Client) UploadFile(ctx context.Context, parentDirID, fileName string, data []byte, pacer *Pacer) (string, error) {
-	if ctx != nil && ctx.Err() != nil {
-		return "", &StopRunError{Message: "任务已取消", Err: ctx.Err()}
+	if err := checkContextCanceled(ctx); err != nil {
+		return "", err
+	}
+	if c == nil || c.agent == nil {
+		return "", &StopRunError{Message: "115 客户端未初始化"}
 	}
 	pid := strings.TrimSpace(parentDirID)
 	if pid == "" || pid == "/" {
@@ -377,6 +582,13 @@ func (c *P115Client) UploadFile(ctx context.Context, parentDirID, fileName strin
 	if pacer != nil && pacer.DryRun {
 		return "dry-run:" + pid + "/" + fileName, nil
 	}
+	if !isAllDigits(pid) {
+		resolved, err := c.ResolveDir(ctx, pid)
+		if err != nil {
+			return "", err
+		}
+		pid = resolved
+	}
 
 	// Avoid 115 auto-generating "poster (1).jpg" when updating covers in place.
 	if existing, err := c.ListDir(ctx, pid); err == nil {
@@ -387,13 +599,17 @@ func (c *P115Client) UploadFile(ctx context.Context, parentDirID, fileName strin
 			}
 		}
 		if len(dupIDs) > 0 {
-			_ = c.agent.FileDelete(dupIDs)
+			_ = execP115WithContext(ctx, func() error {
+				return c.agent.FileDelete(dupIDs)
+			})
 		}
 	}
 
-	fileID, err := c.agent.UploadSample(pid, fileName, int64(len(data)), bytes.NewReader(data))
+	fileID, err := runP115WithContext(ctx, func() (string, error) {
+		return c.agent.UploadSample(pid, fileName, int64(len(data)), bytes.NewReader(data))
+	})
 	if err != nil {
-		return "", wrapStopRun("115 上传文件失败: "+fileName, err)
+		return "", wrapCloudOpError("115 上传文件失败: "+fileName, err)
 	}
 	return fileID, nil
 }

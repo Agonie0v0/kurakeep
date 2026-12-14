@@ -159,13 +159,13 @@ func (c *Cd2Client) ListSubFiles(ctx context.Context, dirPath string, forceRefre
 	}
 	stream, err := c.conn.NewStream(callCtx, desc, cd2MethodGetSubFiles)
 	if err != nil {
-		return nil, wrapStopRun("CD2 GetSubFiles 调用失败", err)
+		return nil, wrapCloudOpError("CD2 GetSubFiles 调用失败: "+cleaned, err)
 	}
 	if err := stream.SendMsg(&listSubFileRequest{Path: cleaned, ForceRefresh: forceRefresh}); err != nil {
-		return nil, wrapStopRun("CD2 发送 GetSubFiles 请求失败", err)
+		return nil, wrapCloudOpError("CD2 发送 GetSubFiles 请求失败: "+cleaned, err)
 	}
 	if err := stream.CloseSend(); err != nil {
-		return nil, wrapStopRun("CD2 CloseSend 失败", err)
+		return nil, wrapCloudOpError("CD2 CloseSend 失败: "+cleaned, err)
 	}
 	return recvCD2SubFiles(stream, cleaned)
 }
@@ -185,7 +185,7 @@ func (c *Cd2Client) FindFileInfo(ctx context.Context, fullPath string) (*CloudFi
 	req := findFileByPathRequest{Path: cleaned}
 	var resp cd2File
 	if err := c.conn.Invoke(callCtx, cd2MethodFindFileByPath, &req, &resp); err != nil {
-		return nil, wrapStopRun("CD2 FindFileByPath 失败: "+cleaned, err)
+		return nil, wrapCloudOpError("CD2 FindFileByPath 失败: "+cleaned, err)
 	}
 	info := cd2FileToCloudFileInfo(resp, "")
 	if info.FullPath == "" {
@@ -258,9 +258,12 @@ func (c *Cd2Client) MoveFiles(ctx context.Context, paths []string, destPath stri
 	}
 	var resp fileOperationResult
 	if err := c.conn.Invoke(callCtx, cd2MethodMoveFile, &req, &resp); err != nil {
-		return wrapStopRun("CD2 移动失败", err)
+		return wrapCloudOpError("CD2 移动失败", err)
 	}
 	if !resp.Success {
+		if isCloudNotFoundMessage(resp.ErrorMessage) {
+			return wrapNotFoundError(fmt.Sprintf("CD2 移动失败: %s", resp.ErrorMessage), nil)
+		}
 		return &StopRunError{Message: fmt.Sprintf("CD2 移动失败: %s", resp.ErrorMessage)}
 	}
 	return nil
@@ -339,7 +342,7 @@ func (c *Cd2Client) GetFileDetailProperties(ctx context.Context, targetPath stri
 	req := cd2FileRequest{Path: cleaned, ForceRefresh: forceRefresh}
 	var resp cd2FileDetailProperties
 	if err := c.conn.Invoke(callCtx, cd2MethodGetFileDetailProperties, &req, &resp); err != nil {
-		return nil, wrapStopRun("CD2 获取详细属性失败: "+cleaned, err)
+		return nil, wrapCloudOpError("CD2 获取详细属性失败: "+cleaned, err)
 	}
 	return &CloudFileDetail{
 		TotalFileCount:   resp.TotalFileCount,
@@ -496,7 +499,12 @@ func (c *Cd2Client) UploadStream(ctx context.Context, parentDirID, fileName stri
 		}, &closeRes)
 		cancelClose()
 		if cerr != nil {
-			return "", 0, wrapStopRun("CD2 关闭文件失败: "+targetPath, cerr)
+			return "", 0, wrapCloudOpError("CD2 关闭文件失败: "+targetPath, cerr)
+		}
+		if !closeRes.Success {
+			return "", 0, &StopRunError{
+				Message: fmt.Sprintf("CD2 关闭文件失败 (%s): %s", targetPath, closeRes.ErrorMessage),
+			}
 		}
 		closed = true
 		return targetPath, 0, nil
@@ -505,6 +513,9 @@ func (c *Cd2Client) UploadStream(ctx context.Context, parentDirID, fileName stri
 	var offset uint64
 	cur := buf1[:n1]
 	for {
+		if err := checkContextCanceled(ctx); err != nil {
+			return "", int64(offset), err
+		}
 		n2, err2 := readChunkFull(r, buf2)
 		if err2 != nil && !errors.Is(err2, io.EOF) {
 			return "", int64(offset), wrapStopRun("读取上传文件流失败: "+targetPath, err2)
@@ -523,7 +534,12 @@ func (c *Cd2Client) UploadStream(ctx context.Context, parentDirID, fileName stri
 		werr := c.conn.Invoke(writeCtx, cd2MethodWriteToFile, &writeReq, &writeRes)
 		cancelWrite()
 		if werr != nil {
-			return "", int64(offset), wrapStopRun("CD2 写入文件失败: "+targetPath, werr)
+			return "", int64(offset), wrapCloudOpError("CD2 写入文件失败: "+targetPath, werr)
+		}
+		if writeRes.BytesWritten != uint64(len(cur)) {
+			return "", int64(offset), &StopRunError{
+				Message: fmt.Sprintf("CD2 写入字节数不完整 (%s): wrote %d, want %d", targetPath, writeRes.BytesWritten, len(cur)),
+			}
 		}
 		offset += uint64(len(cur))
 		if isLast {
@@ -553,7 +569,7 @@ func recvCD2SubFiles(stream grpc.ClientStream, fallbackDir string) ([]CloudFileI
 			break
 		}
 		if err != nil {
-			return nil, wrapStopRun("CD2 接收文件列表流失败", err)
+			return nil, wrapCloudOpError("CD2 接收文件列表流失败: "+fallbackDir, err)
 		}
 		for _, f := range reply.SubFiles {
 			out = append(out, cd2FileToCloudFileInfo(f, fallbackDir))

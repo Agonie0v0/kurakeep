@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"path"
 	"sort"
 	"strings"
 	"time"
 )
+
+const rollbackOpTimeout = 60 * time.Second
 
 // HelperOptions configures the one-shot self-update container replacement flow.
 type HelperOptions struct {
@@ -57,6 +60,16 @@ func RunSelfUpdateHelper(ctx context.Context, opts HelperOptions) error {
 	if err != nil {
 		return fmt.Errorf("inspect target container %s: %w", opts.TargetID, err)
 	}
+	if err := validatePersistentDataMount(inspect); err != nil {
+		return err
+	}
+
+	var oldImageConfig map[string]any
+	if strings.TrimSpace(inspect.Image) != "" {
+		if _, imgCfg, imgErr := dc.inspectImageDetail(ctx, inspect.Image); imgErr == nil {
+			oldImageConfig = imgCfg
+		}
+	}
 
 	targetName := strings.TrimPrefix(strings.TrimSpace(opts.TargetName), "/")
 	if targetName == "" {
@@ -66,7 +79,7 @@ func RunSelfUpdateHelper(ctx context.Context, opts HelperOptions) error {
 		targetName = "kurakeep"
 	}
 
-	createPayload, extraNetworks := buildRecreatePayload(inspect, opts.NewImage)
+	createPayload, extraNetworks := buildRecreatePayloadWithOldImage(inspect, oldImageConfig, opts.NewImage)
 	backupName := fmt.Sprintf("%s-rollback-%d", targetName, time.Now().Unix())
 
 	log.Printf("[self-update] stopping old container %s (%s)", targetName, inspect.ID)
@@ -74,15 +87,23 @@ func RunSelfUpdateHelper(ctx context.Context, opts HelperOptions) error {
 		return fmt.Errorf("stop old container: %w", err)
 	}
 
+	cleanupContainer := func(id string) error {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), rollbackOpTimeout)
+		defer cancel()
+		return dc.RemoveContainer(cleanCtx, id, true)
+	}
+
 	renamed := false
 	rollback := func(cause error) error {
 		log.Printf("[self-update] update failed (%v), attempting automatic rollback...", cause)
+		rbCtx, cancel := context.WithTimeout(context.Background(), rollbackOpTimeout)
+		defer cancel()
 		if renamed {
-			if rbErr := dc.RenameContainer(ctx, inspect.ID, targetName); rbErr != nil {
+			if rbErr := dc.RenameContainer(rbCtx, inspect.ID, targetName); rbErr != nil {
 				log.Printf("[self-update] rollback rename warning: %v", rbErr)
 			}
 		}
-		if rbErr := dc.StartContainer(ctx, inspect.ID); rbErr != nil {
+		if rbErr := dc.StartContainer(rbCtx, inspect.ID); rbErr != nil {
 			return fmt.Errorf("%w (自动回滚旧容器也失败: %v)", cause, rbErr)
 		}
 		return fmt.Errorf("%w (已自动回滚并重启旧版本容器)", cause)
@@ -106,23 +127,23 @@ func RunSelfUpdateHelper(ctx context.Context, opts HelperOptions) error {
 		}
 		connectBody["Container"] = newID
 		if err := dc.ConnectNetwork(ctx, netAttach.name, connectBody); err != nil {
-			_ = dc.RemoveContainer(ctx, newID, true)
+			_ = cleanupContainer(newID)
 			return rollback(fmt.Errorf("attach extra network %s: %w", netAttach.name, err))
 		}
 	}
 
 	if err := dc.StartContainer(ctx, newID); err != nil {
-		_ = dc.RemoveContainer(ctx, newID, true)
+		_ = cleanupContainer(newID)
 		return rollback(fmt.Errorf("start new container: %w", err))
 	}
 
 	log.Printf("[self-update] verifying new container %s stability...", newID)
 	if err := waitForStableContainer(ctx, dc, newID, opts.HealthPollInterval, opts.HealthWaitDuration); err != nil {
-		_ = dc.RemoveContainer(ctx, newID, true)
+		_ = cleanupContainer(newID)
 		return rollback(fmt.Errorf("new container failed health check: %w", err))
 	}
 
-	if err := dc.RemoveContainer(ctx, inspect.ID, true); err != nil {
+	if err := cleanupContainer(inspect.ID); err != nil {
 		log.Printf("[self-update] warning: cleanup backup container %s failed: %v", backupName, err)
 	}
 	log.Printf("[self-update] container %s updated to %s (%s) successfully", targetName, opts.NewImage, newID)
@@ -135,6 +156,10 @@ type networkAttachment struct {
 }
 
 func buildRecreatePayload(inspect *ContainerInspectRaw, newImage string) (map[string]any, []networkAttachment) {
+	return buildRecreatePayloadWithOldImage(inspect, nil, newImage)
+}
+
+func buildRecreatePayloadWithOldImage(inspect *ContainerInspectRaw, oldImageConfig map[string]any, newImage string) (map[string]any, []networkAttachment) {
 	payload := make(map[string]any)
 	shortID := inspect.ID
 	if len(shortID) > 12 {
@@ -152,8 +177,33 @@ func buildRecreatePayload(inspect *ContainerInspectRaw, newImage string) (map[st
 		delete(payload, "Hostname")
 	}
 
+	// Do not overwrite the new image's Entrypoint or WorkingDir with old image defaults
+	// unless the user explicitly customized them on the container.
+	if oldImageConfig != nil {
+		if equalCommandSlice(payload["Entrypoint"], oldImageConfig["Entrypoint"]) {
+			delete(payload, "Entrypoint")
+		}
+		if equalTrimmedStr(payload["WorkingDir"], oldImageConfig["WorkingDir"]) {
+			delete(payload, "WorkingDir")
+		}
+	} else {
+		if isDefaultImageEntrypoint(payload["Entrypoint"]) {
+			delete(payload, "Entrypoint")
+		}
+		if isDefaultImageWorkingDir(payload["WorkingDir"]) {
+			delete(payload, "WorkingDir")
+		}
+	}
+
 	if inspect.HostConfig != nil {
-		payload["HostConfig"] = deepCloneMap(inspect.HostConfig)
+		hostCfg := deepCloneMap(inspect.HostConfig)
+		if secOpt, ok := inspect.HostConfig["SecurityOpt"]; ok && nonEmptySliceAny(secOpt) {
+			hostCfg["SecurityOpt"] = deepCloneValue(secOpt)
+		}
+		if groupAdd, ok := inspect.HostConfig["GroupAdd"]; ok && nonEmptySliceAny(groupAdd) {
+			hostCfg["GroupAdd"] = deepCloneValue(groupAdd)
+		}
+		payload["HostConfig"] = hostCfg
 	}
 
 	// Docker create accepts only one primary endpoint in NetworkingConfig; extra networks must use /networks/{name}/connect.
@@ -303,4 +353,232 @@ func deepCloneMap(src map[string]any) map[string]any {
 	var out map[string]any
 	_ = json.Unmarshal(b, &out)
 	return out
+}
+
+func toStringSliceAny(v any) ([]string, bool) {
+	if v == nil {
+		return nil, true
+	}
+	switch raw := v.(type) {
+	case []string:
+		return raw, true
+	case []any:
+		out := make([]string, 0, len(raw))
+		for _, item := range raw {
+			s, ok := item.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, s)
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
+func equalCommandSlice(a, b any) bool {
+	sa, okA := toStringSliceAny(a)
+	sb, okB := toStringSliceAny(b)
+	if !okA || !okB || len(sa) != len(sb) {
+		return false
+	}
+	for i := range sa {
+		if sa[i] != sb[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func equalTrimmedStr(a, b any) bool {
+	sa, _ := a.(string)
+	sb, _ := b.(string)
+	return strings.TrimSpace(sa) == strings.TrimSpace(sb)
+}
+
+func isDefaultImageEntrypoint(v any) bool {
+	s, ok := toStringSliceAny(v)
+	if !ok {
+		return false
+	}
+	if len(s) == 0 {
+		return true
+	}
+	return len(s) == 1 && strings.TrimSpace(s[0]) == "/usr/local/bin/kurakeep"
+}
+
+func isDefaultImageWorkingDir(v any) bool {
+	if v == nil {
+		return true
+	}
+	s, ok := v.(string)
+	if !ok {
+		return false
+	}
+	trimmed := strings.TrimSpace(s)
+	return trimmed == "" || trimmed == "/"
+}
+
+func cleanContainerPosixPath(p string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(p), `\`, "/")
+	if s == "" {
+		return ""
+	}
+	if !strings.HasPrefix(s, "/") {
+		s = "/" + s
+	}
+	cleaned := path.Clean(s)
+	if cleaned == "." {
+		return "/"
+	}
+	return cleaned
+}
+
+func containerDataDir(inspect *ContainerInspectRaw) string {
+	const defaultDir = "/data"
+	if inspect == nil || inspect.Config == nil {
+		return defaultDir
+	}
+	envs, ok := toStringSliceAny(inspect.Config["Env"])
+	if !ok {
+		return defaultDir
+	}
+	var rinseFallback string
+	for _, entry := range envs {
+		eq := strings.IndexByte(entry, '=')
+		if eq <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(entry[:eq])
+		val := strings.TrimSpace(entry[eq+1:])
+		if val == "" {
+			continue
+		}
+		switch key {
+		case "KURAKEEP_DATA_DIR":
+			if cleaned := cleanContainerPosixPath(val); cleaned != "" && cleaned != "/" {
+				return cleaned
+			}
+		case "RINSE_DATA_DIR":
+			if cleaned := cleanContainerPosixPath(val); cleaned != "" && cleaned != "/" {
+				rinseFallback = cleaned
+			}
+		}
+	}
+	if rinseFallback != "" {
+		return rinseFallback
+	}
+	return defaultDir
+}
+
+func mountCoversTarget(mountDst, targetDir string) bool {
+	dst := cleanContainerPosixPath(mountDst)
+	target := cleanContainerPosixPath(targetDir)
+	if dst == "" || dst == "/" || target == "" || target == "/" {
+		return false
+	}
+	return target == dst || strings.HasPrefix(target, dst+"/")
+}
+
+func parseDockerBindSpec(spec string) (source, destination string, ok bool) {
+	s := strings.TrimSpace(spec)
+	if s == "" {
+		return "", "", false
+	}
+	// Strip optional trailing :<options> (e.g. :rw, :ro, :z, :rslave) when the last segment is not a path.
+	if lastColon := strings.LastIndexByte(s, ':'); lastColon > 0 {
+		tail := s[lastColon+1:]
+		if tail != "" && !strings.HasPrefix(tail, "/") && !strings.HasPrefix(tail, `\`) {
+			// Ensure there is still a container destination ":/" earlier in the string.
+			if strings.Contains(s[:lastColon], ":/") {
+				s = s[:lastColon]
+			}
+		}
+	}
+	sepIdx := strings.LastIndex(s, ":/")
+	if sepIdx <= 0 {
+		return "", "", false
+	}
+	src := strings.TrimSpace(s[:sepIdx])
+	dst := cleanContainerPosixPath(s[sepIdx+1:])
+	if src == "" || dst == "" {
+		return "", "", false
+	}
+	return src, dst, true
+}
+
+func isAnonymousVolumeName(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	if len(trimmed) != 64 {
+		return false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func validatePersistentDataMount(inspect *ContainerInspectRaw) error {
+	dataDir := containerDataDir(inspect)
+	if inspect == nil {
+		return fmt.Errorf("拒绝执行自更新：无法校验数据目录 %s 挂载配置", dataDir)
+	}
+
+	if inspect.HostConfig != nil {
+		if binds, ok := toStringSliceAny(inspect.HostConfig["Binds"]); ok {
+			for _, b := range binds {
+				src, dst, valid := parseDockerBindSpec(b)
+				if valid && src != "" && !isAnonymousVolumeName(src) && mountCoversTarget(dst, dataDir) {
+					return nil
+				}
+			}
+		}
+		if rawMounts, ok := inspect.HostConfig["Mounts"].([]any); ok {
+			for _, item := range rawMounts {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				typ, _ := m["Type"].(string)
+				src, _ := m["Source"].(string)
+				dst, _ := m["Target"].(string)
+				if dst == "" {
+					dst, _ = m["Destination"].(string)
+				}
+				typ = strings.ToLower(strings.TrimSpace(typ))
+				src = strings.TrimSpace(src)
+				if !mountCoversTarget(dst, dataDir) || src == "" {
+					continue
+				}
+				if typ == "bind" {
+					return nil
+				}
+				if typ == "volume" && !isAnonymousVolumeName(src) {
+					return nil
+				}
+			}
+		}
+	}
+
+	for _, mt := range inspect.Mounts {
+		if !mountCoversTarget(mt.Destination, dataDir) {
+			continue
+		}
+		typ := strings.ToLower(strings.TrimSpace(mt.Type))
+		if typ == "bind" && strings.TrimSpace(mt.Source) != "" {
+			return nil
+		}
+		if typ == "volume" {
+			volName := strings.TrimSpace(mt.Name)
+			if volName != "" && !isAnonymousVolumeName(volName) {
+				return nil
+			}
+		}
+	}
+
+	return fmt.Errorf("拒绝执行自更新：数据目录 %s 未配置持久化目录绑定或命名卷（当前为匿名卷或容器临时层），重建容器会导致数据库丢失", dataDir)
 }
