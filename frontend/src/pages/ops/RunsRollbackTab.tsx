@@ -258,10 +258,21 @@ export function RunsRollbackTab({
                       ];
                     const isDry = run.mode === 'dry_run';
                     const isSel = selectedRun?.id === run.id;
+                    const extraCategories = Object.entries(run.category_counts ?? {}).filter(
+                      ([catId, cnt]) =>
+                        catId !== 'jav' &&
+                        catId !== 'cn' &&
+                        typeof cnt === 'number' &&
+                        cnt > 0,
+                    );
                     const canRollback =
                       !isDry &&
                       run.status !== 'running' &&
-                      (run.jav_count > 0 || run.cn_count > 0 || run.ops_used > 0);
+                      ((run.ingested_count ?? 0) > 0 ||
+                        extraCategories.length > 0 ||
+                        run.jav_count > 0 ||
+                        run.cn_count > 0 ||
+                        run.ops_used > 0);
                     return (
                       <tr
                         key={run.id}
@@ -295,6 +306,11 @@ export function RunsRollbackTab({
                             <div className="runs-stats-meta mono tnum">
                               <span>{getMeta('jav').name} {run.jav_count}</span>
                               <span>{getMeta('cn').name} {run.cn_count}</span>
+                              {extraCategories.map(([catId, cnt]) => (
+                                <span key={catId}>
+                                  {getMeta(catId).name} {cnt}
+                                </span>
+                              ))}
                               <span>跳过 {run.skipped_count}</span>
                               <span>清理 {run.deleted_count}</span>
                               <span>ops {run.ops_used}</span>

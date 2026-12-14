@@ -243,6 +243,8 @@ export interface RunRecord {
   started_at: number | string;
   finished_at: number | string;
   entries_total: number;
+  ingested_count?: number;
+  category_counts?: Record<string, number>;
   jav_count: number;
   cn_count: number;
   skipped_count: number;
