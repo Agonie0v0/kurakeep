@@ -2,7 +2,7 @@
 
 - **register**: product
 - **platform**: web（SPA，Go 单二进制通过 `//go:embed` 内嵌 `web/dist`）
-- **version**: v1.0.0
+- **version**: v1.1.0
 
 ## 定位
 
@@ -10,9 +10,11 @@ KuraKeep（蔵库）是**个人影音库云盘自动整理与资产治理指挥�
 
 ## 导航契约（5 大一级分组 · 14 个板块）
 
+桌面侧栏分为概览、资源整理、媒体管理、工具与规则、系统管理。移动端底栏提供概览、自动整理、手动整理、媒体库和更多入口。桌面「工作台」与移动「概览」共用 `#/overview`。
+
 | 一级板块 | Hash 路由 | 二级页签（`?tab=`） | 核心职责与主要 API |
 | --- | --- | --- | --- |
-| 概览 | `#/overview` | — | 运行状态、治理/学习快捷 KPI、14 日趋势、最近记录、自动/手动整理快捷入口 (`/api/dashboard` `/api/status` `/api/run` `/api/offline/tasks`) |
+| 工作台 | `#/overview` | — | 查看引擎状态、入库量、媒体容量、待确认和离线任务。支持近 7 天或 14 天趋势、最近入库预览与 6 个可编辑快捷操作 (`/api/panel` `/api/panel/connections` `/api/run` `/api/offline/tasks`) |
 | 自动整理 | `#/auto-organize` | `run` 执行与监控（默认）<br>`routes` 路由与分类<br>`schedule` 调度与风控<br>`runs` 批次与回滚 | 全自动流水线执行与进度监控、媒体分类与路由规则编排、定时调度与退避风控策略、运行批次审计与有限回滚 (`/api/run*` `/api/config` `/api/runs*`) |
 | 手动整理 | `#/inbox` | `browse` 收件箱整理（默认）<br>`manual` 指定目录整理 | 收件箱选片浏览与按需「在线刮削」开关控制；**指定目录整理**支持任意云盘目录浏览、强制分类覆写（`force_route`）、预览与正式入库 (`/api/inbox*` `/api/explorer/*`) |
 | 待确认 | `#/review` | — | 待确认队列核验、`manual_title`/番号改名重跑、批准入库、忽略与来源拉黑 (`/api/review*`) |
@@ -27,7 +29,11 @@ KuraKeep（蔵库）是**个人影音库云盘自动整理与资产治理指挥�
 | 体检与备份 | `#/health` | `health` 全链路体检（默认）<br>`backup` 备份与配置迁移 | 全链路体检（存储/刮削/FFmpeg/通知/Emby）、SQLite `VACUUM INTO` 快照备份恢复、JSON 配置导出/导入 (`/api/diagnostics/check` `/api/system/backups*` `/api/config/export` `/api/config/import`) |
 | 系统设置 | `#/settings` | `storage` 存储与刮削（默认）<br>`appearance` 外观与主题<br>`engine` 风控与调度<br>`media` 封面与 NFO<br>`notify` 推送与 TG<br>`emby` Emby 联动<br>`system` 安全与更新 | CD2/115 凭据与目录路由、外观主题、限流/风控、封面/NFO/防假片/AI、TG(含长轮询)/Bark/Webhook、Emby 映射与延迟、账号改密/Docker 自更新 (`/api/config` `/api/test/*` `/api/dirs` `/api/system/*`) |
 
-## 安全与风控默认策略（v1.0.0）
+## 工作台数据加载
+
+`GET /api/panel` 从同一份 SQLite 快照读取统计、配置和最近 10 条正式入库记录。离线任务单独读取本地缓存。已配置存储或启用 MetaTube 时，工作台在显示统计后再请求 `/api/panel/connections`。有待确认项时只取最新 3 条预览，打开媒体容量明细时再请求 `/api/library/summary`。原有 `/api/dashboard` 和 `/api/status` 仍可使用。
+
+## 安全与风控默认策略（v1.1.0）
 
 - **默认保守护航**：除 `words.normalize_simplified`（纯 Go 繁转简）默认为 `true`、`engine.dry_run` 默认为 `true`、`engine.blocked_source_policy` 默认为 `"review"` 外，其余所有高风险写能力与外部联动（`duplicate_intercept`、`cross_run_backoff`、`cover.generate_nfo`、`cover.anti_fake_enabled`、`backup.enabled`、`notify.enabled`、`notify.telegram_polling_enabled`、`emby.enabled`、`deadlink.enabled`、`ai.enabled`、`engine.scheduler_enabled`）在默认配置中均保持 **关闭 (`false`)**，需用户按需显式开启。
 - **离线任务本地优先低风控**：`GET /api/offline/tasks` 默认仅读取本地 SQLite 缓存快照与本系统提交记录（0 云盘 RPC），`POST / DELETE / Retry` 成功后立即同步更新本地缓存；页面无后台定时轮询，仅用户主动点击「同步云端」时通过 `?sync=1&force=1` 按云账号去重拉取第 1 页最新任务。

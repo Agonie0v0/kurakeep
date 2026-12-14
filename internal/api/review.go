@@ -12,11 +12,21 @@ import (
 )
 
 func (s *Server) handleListReview(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
 	status := "pending"
-	if r.URL.Query().Has("status") {
-		status = r.URL.Query().Get("status")
+	if q.Has("status") {
+		status = q.Get("status")
 	}
-	items, err := s.db.ListReviewItems(r.Context(), status)
+	limit := 0
+	if raw := q.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			writeError(w, http.StatusBadRequest, "limit 必须为正整数")
+			return
+		}
+		limit = n
+	}
+	items, err := s.db.ListReviewItemsLimited(r.Context(), status, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

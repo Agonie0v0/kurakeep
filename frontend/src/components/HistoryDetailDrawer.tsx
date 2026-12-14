@@ -13,6 +13,7 @@ import {
   Camera,
   Check,
   ChevronDown,
+  Clapperboard,
   ExternalLink,
   Link2,
   Play,
@@ -202,6 +203,7 @@ export function ArtCoverSources({
           ref={imgRef}
           key={src}
           src={src}
+          loading="lazy"
           alt={alt}
           decoding="async"
           referrerPolicy="no-referrer"
@@ -213,6 +215,7 @@ export function ArtCoverSources({
           }}
         />
       ) : null}
+      {!loaded && <Clapperboard className="art-placeholder" aria-hidden="true" />}
       {children}
       <div className={codeSize ? `art-code is-${codeSize}` : 'art-code'}>{code}</div>
     </div>
@@ -259,6 +262,7 @@ export function ActorPortrait({
         <img
           ref={imgRef}
           src={effectiveUrl}
+          loading="lazy"
           alt={name}
           decoding="async"
           referrerPolicy="no-referrer"

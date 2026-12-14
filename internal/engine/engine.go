@@ -300,7 +300,11 @@ func (e *Engine) Status() SystemStatus {
 			cfg = loaded
 		}
 	}
+	return e.StatusWithConfig(cfg)
+}
 
+// StatusWithConfig combines live progress with the caller's config snapshot.
+func (e *Engine) StatusWithConfig(cfg config.AppConfig) SystemStatus {
 	e.stateMu.RLock()
 	st := SystemStatus{
 		Running:          e.running,

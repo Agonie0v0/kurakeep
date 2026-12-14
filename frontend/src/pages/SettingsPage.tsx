@@ -137,12 +137,6 @@ function mapTabToAnchor(tab?: SettingsTab | SettingsTabId): AnchorSectionId {
   }
 }
 
-function hasExplicitTabInHash(): boolean {
-  if (typeof window === 'undefined') return false;
-  const raw = window.location.hash.replace(/^#\/?/, '').trim().toLowerCase();
-  return raw.includes('?tab=') || raw.startsWith('set-');
-}
-
 function scrollToAnchorElement(anchorId: AnchorSectionId, smooth = true): void {
   const el = document.getElementById(anchorId);
   if (!el) return;
@@ -235,25 +229,9 @@ export function SettingsPage({
   const toast = useToast();
   const { setCategories: syncGlobalCategories } = useCategories();
   const { refreshCached: refreshDiagnosticsCache } = useDiagnostics();
-  const initialRoute = activeTab ?? subRoute ?? mapTabToSubRoute(initialTab);
-  const shouldScrollOnMount = Boolean(
-    initialTab || hasExplicitTabInHash() || (activeTab && activeTab !== 'storage'),
-  );
-
-  const [activeAnchor, setActiveAnchor] = useState<AnchorSectionId>(() =>
-    shouldScrollOnMount
-      ? mapTabToAnchor(initialTab ?? activeTab ?? subRoute)
-      : 'sec-appearance',
-  );
-
-  const prevExternalRouteRef = useRef<SettingsSubRoute>(initialRoute);
-  const lastInternalClickRef = useRef<{
-    tab: SettingsTabId;
-    anchor: AnchorSectionId;
-  } | null>(null);
-  const pendingScrollAnchorRef = useRef<AnchorSectionId | null>(
-    shouldScrollOnMount ? mapTabToAnchor(initialTab ?? activeTab ?? subRoute) : null,
-  );
+  const routeTab = activeTab ?? subRoute ?? mapTabToSubRoute(initialTab);
+  const [activeAnchor, setActiveAnchor] = useState(() => mapTabToAnchor(routeTab));
+  const positionedRef = useRef(false);
   const ignoreSpyUntilRef = useRef(0);
 
   const [config, setConfig] = useState<PublicAppConfig | null>(null);
@@ -321,45 +299,18 @@ export function SettingsPage({
     void loadConfig();
   }, [loadConfig]);
 
-  // 响应外部 activeTab / subRoute / anchorScrollNonce 变更：高亮对应锚点并平滑滚动
-  const prevScrollNonceRef = useRef(anchorScrollNonce);
+  // 配置加载后按已解析的路由定位。同页重复点击也由 anchorScrollNonce 触发。
   useEffect(() => {
-    const nextRoute = activeTab ?? subRoute;
-    const nonceChanged = prevScrollNonceRef.current !== anchorScrollNonce;
-    prevScrollNonceRef.current = anchorScrollNonce;
-    if (!nextRoute) return;
-
-    const internal = lastInternalClickRef.current;
-    if (internal && internal.tab === nextRoute && !nonceChanged) {
-      lastInternalClickRef.current = null;
-      prevExternalRouteRef.current = nextRoute;
-      return;
-    }
-
-    if (prevExternalRouteRef.current !== nextRoute || nonceChanged) {
-      prevExternalRouteRef.current = nextRoute;
-      const targetAnchor = mapTabToAnchor(nextRoute);
-      setActiveAnchor(targetAnchor);
-      ignoreSpyUntilRef.current = Date.now() + 700;
-      if (loadingConfig) {
-        pendingScrollAnchorRef.current = targetAnchor;
-      } else {
-        requestAnimationFrame(() => scrollToAnchorElement(targetAnchor, true));
-      }
-    }
-  }, [activeTab, subRoute, anchorScrollNonce, loadingConfig]);
-
-  // 配置加载完成后执行挂起的锚点定位（例如从媒体库直达 #/settings?tab=emby）
-  useEffect(() => {
-    if (loadingConfig || !pendingScrollAnchorRef.current) return;
-    const target = pendingScrollAnchorRef.current;
-    pendingScrollAnchorRef.current = null;
-    ignoreSpyUntilRef.current = Date.now() + 700;
+    const target = mapTabToAnchor(routeTab);
+    setActiveAnchor(target);
+    if (loadingConfig) return;
     const raf = requestAnimationFrame(() => {
-      scrollToAnchorElement(target, false);
+      ignoreSpyUntilRef.current = Date.now() + 700;
+      scrollToAnchorElement(target, positionedRef.current);
+      positionedRef.current = true;
     });
     return () => cancelAnimationFrame(raf);
-  }, [loadingConfig]);
+  }, [routeTab, anchorScrollNonce, loadingConfig]);
 
   // 滚动监听：根据视口位置自动同步左侧激活锚点
   useEffect(() => {
@@ -405,15 +356,6 @@ export function SettingsPage({
   }, []);
 
   const handleAnchorClick = (item: AnchorNavItem) => {
-    setActiveAnchor(item.id);
-    ignoreSpyUntilRef.current = Date.now() + 750;
-    scrollToAnchorElement(item.id, true);
-
-    const currentPropTab = activeTab ?? subRoute;
-    lastInternalClickRef.current =
-      item.tab !== currentPropTab
-        ? { tab: item.tab, anchor: item.id }
-        : null;
     if (onTabChange) onTabChange(item.tab);
     else onNavigate?.('settings', item.tab);
   };

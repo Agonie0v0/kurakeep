@@ -1,17 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { api } from '../lib/api';
 import type { LogEntry, SystemStatus, UpdateState } from '../types/api';
 
 interface UseEventStreamOptions {
   enabled: boolean;
+  syncStatus: (signal: AbortSignal) => Promise<boolean>;
   onStatus?: (status: SystemStatus) => void;
-  onLog?: (log: LogEntry) => void;
+  onLog?: (logs: LogEntry[]) => void;
   onUpdate?: (state: UpdateState) => void;
 }
 
-export function useEventStream({ enabled, onStatus, onLog, onUpdate }: UseEventStreamOptions) {
+export function useEventStream({ enabled, onStatus, onLog, onUpdate, syncStatus }: UseEventStreamOptions) {
   const [connected, setConnected] = useState(false);
-  const [lastPingAt, setLastPingAt] = useState<number | null>(null);
 
   const onStatusRef = useRef(onStatus);
   const onLogRef = useRef(onLog);
@@ -30,6 +29,11 @@ export function useEventStream({ enabled, onStatus, onLog, onUpdate }: UseEventS
     let es: EventSource | null = null;
     let reconnectTimer: number | null = null;
     let retryMs = 1500;
+    let logTimer: number | undefined;
+    let logs: LogEntry[] = [];
+    let lastStatus = 0;
+    const controller = new AbortController();
+    let polling = false;
 
     const connect = () => {
       if (cancelled) return;
@@ -51,8 +55,8 @@ export function useEventStream({ enabled, onStatus, onLog, onUpdate }: UseEventS
         if (cancelled) return;
         try {
           const parsed = JSON.parse((ev as MessageEvent).data) as SystemStatus;
+          lastStatus = Date.now();
           onStatusRef.current?.(parsed);
-          setLastPingAt(Date.now());
         } catch {
           // ignore malformed payload
         }
@@ -62,7 +66,15 @@ export function useEventStream({ enabled, onStatus, onLog, onUpdate }: UseEventS
         if (cancelled) return;
         try {
           const parsed = JSON.parse((ev as MessageEvent).data) as LogEntry;
-          onLogRef.current?.(parsed);
+          logs.push(parsed);
+          if (logs.length > 500) logs.shift();
+          if (logTimer === undefined) {
+            logTimer = window.setTimeout(() => {
+              logTimer = undefined;
+              onLogRef.current?.(logs);
+              logs = [];
+            }, 100);
+          }
         } catch {
           // ignore malformed payload
         }
@@ -76,11 +88,6 @@ export function useEventStream({ enabled, onStatus, onLog, onUpdate }: UseEventS
         } catch {
           // ignore malformed payload
         }
-      });
-
-      es.addEventListener('ping', () => {
-        if (cancelled) return;
-        setLastPingAt(Date.now());
       });
 
       es.onerror = () => {
@@ -104,29 +111,34 @@ export function useEventStream({ enabled, onStatus, onLog, onUpdate }: UseEventS
 
     connect();
 
-    // Fallback polling via /api/status when SSE is down or as periodic sync
-    const pollTimer = window.setInterval(async () => {
-      if (cancelled) return;
+    // SSE sends a snapshot on connect. Poll only to recover from missed events.
+    const sync = async (onResume = false) => {
+      if (cancelled || document.hidden || polling) return;
+      if (!onResume && es?.readyState === EventSource.OPEN && Date.now() - lastStatus < 60_000) return;
+      polling = true;
       try {
-        const status = await api.getStatus();
-        if (!cancelled) {
-          onStatusRef.current?.(status);
-        }
-      } catch {
-        // handled globally by api client on 401
+        if (await syncStatus(controller.signal)) lastStatus = Date.now();
+      } finally {
+        polling = false;
       }
-    }, 8000);
+    };
+    const pollTimer = window.setInterval(() => void sync(), 8000);
+    const onVisibilityChange = () => void sync(true);
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       cancelled = true;
+      controller.abort();
       setConnected(false);
       es?.close();
       if (reconnectTimer !== null) {
         window.clearTimeout(reconnectTimer);
       }
       window.clearInterval(pollTimer);
+      window.clearTimeout(logTimer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [enabled]);
+  }, [enabled, syncStatus]);
 
-  return { connected, lastPingAt };
+  return { connected };
 }

@@ -53,7 +53,7 @@ export interface NavSectionDef {
 export const NAV_SECTIONS: readonly NavSectionDef[] = [
   {
     id: 'overview',
-    name: '概览',
+    name: '工作台',
     icon: LayoutDashboard,
     keywords: '概览 仪表盘 总览 趋势 引擎 快捷入口 overview dashboard',
   },
@@ -328,22 +328,22 @@ export const NAV_GROUPS: readonly NavGroupDef[] = [
   },
   {
     id: 'ingest',
-    label: '整理',
+    label: '资源整理',
     sectionIds: ['auto-organize', 'inbox', 'review', 'offline'],
   },
   {
     id: 'assets',
-    label: '媒体',
+    label: '媒体管理',
     sectionIds: ['library', 'governance', 'explorer'],
   },
   {
     id: 'rules',
-    label: '规则',
+    label: '工具与规则',
     sectionIds: ['sandbox', 'naming', 'learning'],
   },
   {
     id: 'system',
-    label: '系统',
+    label: '系统管理',
     sectionIds: ['logs', 'health', 'settings'],
   },
 ];
@@ -574,7 +574,8 @@ export function formatNavHash(
   subTab?: NavSubTab,
 ): string {
   const sec = SECTION_META[page];
-  if (!sec?.tabs || !subTab || subTab === sec.defaultTab) {
+  // 设置页签对应长页面中的分区，默认的存储区也需要明确保留在链接中。
+  if (!sec?.tabs || !subTab || (page !== 'settings' && subTab === sec.defaultTab)) {
     return `#/${page}`;
   }
   return `#/${page}?tab=${subTab}`;
@@ -693,6 +694,8 @@ export function Navigation({
                   key={sec.id}
                   type="button"
                   data-testid={`nav-${sec.id}`}
+                  title={sec.name}
+                  aria-label={sec.name}
                   className={`nav-item${isActive ? ' active' : ''}`}
                   aria-current={isActive ? 'page' : undefined}
                   onClick={() => {
@@ -736,7 +739,7 @@ export function Navigation({
 
   if (variant === 'dock') {
     const inMainDock =
-      active === 'overview' || active === 'auto-organize' || active === 'inbox';
+      active === 'overview' || active === 'auto-organize' || active === 'inbox' || active === 'library';
 
     const dockItems: ReadonlyArray<{
       key: CanonicalNavPage;
@@ -763,6 +766,12 @@ export function Navigation({
         label: '手动整理',
         icon: Inbox,
         isActive: active === 'inbox' && !moreOpen,
+      },
+      {
+        key: 'library',
+        label: '媒体库',
+        icon: Clapperboard,
+        isActive: active === 'library' && !moreOpen,
       },
     ];
 

@@ -1,5 +1,5 @@
 /* ==================== 3. layout.css：全局壳层结构 ====================
-   职责边界：定义 256px(16rem) 左侧栏（.rail）、60px(3.75rem) 黏性顶栏（.topbar）、工作区（.workspace）、
+   职责边界：定义可收起的左侧栏（.rail）、黏性顶栏（.topbar）、工作区（.workspace）、
    命令面板（.cmdk）、移动端底部 Dock（.dock）与更多抽屉（.more-sheet）的空间结构；
    玻璃模糊材质定义在 liquid-glass.css，关键帧定义在 motion.css。
    红线：.app / .main / .workspace 上不得出现 transform 或 backdrop-filter，
@@ -19,7 +19,7 @@
   flex-direction: column;
 }
 
-/* ==================== 侧栏（桌面 > 900px，256px 固定在视口左侧） ==================== */
+/* ==================== 侧栏（桌面 > 900px，固定在视口左侧） ==================== */
 .rail {
   position: fixed;
   top: 0;
@@ -224,215 +224,7 @@
   animation: kk-pulse-dot 1.4s ease-in-out infinite;
 }
 
-/* 底部图标坞健康微卡 + 3px 风控配额条 */
-.rail-foot {
-  border-top: 1px solid var(--line-soft);
-  padding: 0.75rem;
-  background: transparent;
-  flex-shrink: 0;
-}
-.rail-status {
-  display: flex;
-  flex-direction: column;
-  gap: 0.625rem;
-  width: 100%;
-  padding: 0.75rem;
-  border-radius: 0.75rem;
-  background: color-mix(in srgb, var(--surface-solid) 72%, transparent);
-  border: 1px solid var(--line-soft);
-  font-size: 0.75rem;
-  color: var(--ink-2);
-  text-align: left;
-  transition: border-color 140ms var(--ease), background 140ms var(--ease);
-}
-:root[data-preset="pure-light"] .rail-status {
-  background: var(--surface-2);
-  border-color: var(--line);
-}
-:root:is([data-preset="liquid-dark"], [data-theme="dark"]) .rail-status {
-  background: color-mix(in srgb, var(--surface-2) 78%, transparent);
-  border-color: var(--line-soft);
-}
-.rail-status:hover {
-  border-color: var(--line-strong);
-  background: color-mix(in srgb, var(--surface-solid) 88%, transparent);
-}
-:root[data-preset="pure-light"] .rail-status:hover {
-  background: var(--surface-3);
-}
-:root:is([data-preset="liquid-dark"], [data-theme="dark"]) .rail-status:hover {
-  background: var(--surface-3);
-  border-color: var(--line-strong);
-}
-.rail-telemetry-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.375rem;
-  width: 100%;
-  min-width: 0;
-}
-.rail-telemetry-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4375rem;
-  min-width: 0;
-  font-size: 0.78125rem;
-  font-weight: 600;
-  line-height: 1.25;
-  color: var(--ink);
-}
-.rail-telemetry-ms {
-  font-size: 0.75rem;
-  font-weight: 500;
-  color: var(--muted);
-  font-family: var(--mono);
-  flex-shrink: 0;
-}
-.rail-telemetry-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.1875rem;
-  flex-shrink: 0;
-}
-.rail-telemetry-link {
-  color: var(--muted);
-  font-size: 0.75rem;
-  font-weight: 500;
-  line-height: 1.25;
-}
-.rail-telemetry-arrow {
-  color: var(--muted);
-  flex-shrink: 0;
-  transition: color 140ms var(--ease);
-}
-.rail-status:hover .rail-telemetry-arrow {
-  color: var(--ink-2);
-}
-.rail-icon-dock {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0.375rem;
-  width: 100%;
-}
-.rail-icon-tile {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.3125rem;
-  min-width: 0;
-}
-.rail-icon-badge {
-  position: relative;
-  width: 2rem;
-  height: 2rem;
-  border-radius: 0.5rem;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: transform 140ms var(--ease);
-}
-.rail-status:hover .rail-icon-badge {
-  transform: translateY(-1px);
-}
-.rail-icon-badge.is-ok {
-  background: var(--ok-soft);
-  color: var(--ok);
-}
-.rail-icon-badge.is-warn {
-  background: var(--warn-soft);
-  color: var(--warn);
-}
-.rail-icon-badge.is-danger {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-.rail-icon-badge.is-off {
-  background: var(--surface-3);
-  color: var(--muted);
-}
-.rail-icon-alert {
-  position: absolute;
-  top: 0.1875rem;
-  right: 0.1875rem;
-  width: 0.375rem;
-  height: 0.375rem;
-  border-radius: 50%;
-}
-.rail-icon-alert.is-warn {
-  background: var(--warn);
-}
-.rail-icon-alert.is-danger {
-  background: var(--danger);
-}
-.rail-icon-label {
-  font-size: 0.75rem;
-  font-weight: 500;
-  line-height: 1.2;
-  color: var(--ink-2);
-  white-space: nowrap;
-}
-.rail-telemetry-foot {
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
-  width: 100%;
-  padding-top: 0.5rem;
-  border-top: 1px solid var(--line-soft);
-}
-.rail-telemetry-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  width: 100%;
-  min-width: 0;
-}
-.rail-telemetry-label {
-  font-size: 0.75rem;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-.rail-telemetry-label.is-danger {
-  color: var(--danger);
-  font-weight: 500;
-}
-.rail-quota-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  font-size: 0.75rem;
-  font-weight: 550;
-  color: var(--ink-2);
-  font-family: var(--mono);
-  flex-shrink: 0;
-}
-.rail-slim-bar {
-  display: block;
-  width: 100%;
-  height: 0.1875rem;
-  border-radius: 999px;
-  background: var(--surface-3);
-  overflow: hidden;
-}
-.rail-slim-bar-fill {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--accent);
-  transition: width 240ms var(--ease), background 180ms var(--ease);
-}
-.rail-slim-bar-fill.is-warn {
-  background: var(--warn);
-}
-.rail-slim-bar-fill.is-danger {
-  background: var(--danger);
-}
-
-/* 状态点（侧栏 / 通用） */
+/* 连接状态 */
 .dot {
   width: 0.5rem;
   height: 0.5rem;
@@ -453,12 +245,8 @@
   background: var(--ok);
   animation: kk-pulse-dot 1.4s ease-in-out infinite;
 }
-.rail-status .dot {
-  width: 0.4375rem;
-  height: 0.4375rem;
-}
 
-/* ==================== 顶栏（60px / 3.75rem 黏性玻璃 + 一级目录 / 二级板块面包屑） ==================== */
+/* ==================== 黏性顶栏与面包屑 ==================== */
 .topbar {
   position: sticky;
   top: 0;

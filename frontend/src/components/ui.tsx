@@ -838,24 +838,16 @@ export function Segmented<T extends string = string>({
 
 export function Chip({
   active = false,
-  onClick,
   children,
-  title,
   className,
-}: {
-  active?: boolean;
-  onClick?: () => void;
-  children: ReactNode;
-  title?: string;
-  className?: string;
-}) {
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & { active?: boolean }) {
   return (
     <button
       type="button"
       className={cx('chip', active && 'on', className)}
       aria-pressed={active}
-      title={title}
-      onClick={onClick}
+      {...props}
     >
       {children}
     </button>

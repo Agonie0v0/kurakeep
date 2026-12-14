@@ -35,19 +35,19 @@ export interface ThemePresetMeta {
 export const THEME_PRESETS: readonly ThemePresetMeta[] = [
   {
     id: 'liquid-glass',
-    name: '液态琉璃',
-    subtitle: '默认 · 通透折射',
+    name: '湖畔青瓷',
+    subtitle: '默认 · 清透青绿',
     scheme: 'light',
     preview: {
-      bg: '#e4ebfb',
-      surface: '#f5f8ff',
-      accent: '#3b6fe4',
-      ink: '#141a2e',
+      bg: '#f5f7f8',
+      surface: '#ffffff',
+      accent: '#087d72',
+      ink: '#162f32',
     },
     previewBg:
-      'radial-gradient(circle at 20% 20%, oklch(0.84 0.11 252), transparent 60%), radial-gradient(circle at 85% 30%, oklch(0.87 0.1 322), transparent 60%), oklch(0.94 0.03 270)',
-    previewAccent: 'oklch(0.56 0.19 258)',
-    accentHex: '#2e6be6',
+      'linear-gradient(145deg, #e0f3ef, #f5f7f8)',
+    previewAccent: '#087d72',
+    accentHex: '#087d72',
     material: 'liquid-glass',
   },
   {
@@ -413,7 +413,7 @@ export function applyAppearanceToDOM(
   root.classList.toggle('dark', resolvedScheme === 'dark');
 
   const presetMeta = THEME_PRESETS.find((p) => p.id === activePreset);
-  let activeAccentHex = presetMeta?.accentHex ?? '#2e6be6';
+  let activeAccentHex = presetMeta?.accentHex ?? '#087d72';
 
   if (state.customAccent && HEX_ACCENT_COLOR.test(state.customAccent)) {
     const c = state.customAccent;

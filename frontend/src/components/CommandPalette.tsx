@@ -25,6 +25,7 @@ export interface CommandPaletteProps {
   onClose: () => void;
   /** 当面板关闭时按下 Ctrl+K / ⌘K 的回调（用于打开）；缺省则只处理关闭 */
   onOpen?: () => void;
+  onLibrarySearch?: (query: string) => void;
   items: readonly CommandItem[];
   placeholder?: string;
 }
@@ -91,6 +92,7 @@ export function CommandPalette({
   open,
   onClose,
   onOpen,
+  onLibrarySearch,
   items,
   placeholder = '输入页面、番号（SSIS-816）、演员或操作',
 }: CommandPaletteProps) {
@@ -100,10 +102,20 @@ export function CommandPalette({
   const listRef = useRef<HTMLDivElement>(null);
   const prevFocus = useRef<HTMLElement | null>(null);
 
-  const results = useMemo(
-    () => filterCommandItems(items, query),
-    [items, query],
-  );
+  const results = useMemo(() => {
+    if (!open) return [];
+    const matches = filterCommandItems(items, query);
+    const text = query.trim();
+    if (text && onLibrarySearch) {
+      matches.splice(3, 0, {
+        id: 'library-search',
+        group: '媒体库',
+        title: `在全部入库影片中搜索「${text}」`,
+        run: () => onLibrarySearch(text),
+      });
+    }
+    return matches;
+  }, [items, query, open, onLibrarySearch]);
 
   // Ctrl+K / ⌘K 全局开关
   useEffect(() => {
@@ -166,7 +178,9 @@ export function CommandPalette({
 
   const onInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return;
-    if (event.key === 'ArrowDown') {
+    if (event.key === 'Tab') {
+      event.preventDefault();
+    } else if (event.key === 'ArrowDown') {
       event.preventDefault();
       setCursor((prev) => Math.min(prev + 1, results.length - 1));
     } else if (event.key === 'ArrowUp') {
@@ -194,7 +208,11 @@ export function CommandPalette({
             ref={inputRef}
             value={query}
             placeholder={placeholder}
-            aria-label="搜索影片、番号、云盘文件或命令"
+            aria-label="搜索影片、番号或命令"
+            role="combobox"
+            aria-expanded={open}
+            aria-controls="command-results"
+            aria-activedescendant={results[cursor] ? `command-result-${cursor}` : undefined}
             autoComplete="off"
             spellCheck={false}
             onChange={(event) => {
@@ -205,11 +223,13 @@ export function CommandPalette({
           />
           <span className="kbd">ESC</span>
         </div>
-        <div className="cmdk-list" ref={listRef} role="listbox">
+        <div className="cmdk-list" id="command-results" ref={listRef} role="listbox">
           {results.length > 0 ? (
             results.map((item, index) => (
               <button
                 key={item.id}
+                id={`command-result-${index}`}
+                tabIndex={-1}
                 type="button"
                 role="option"
                 aria-selected={index === cursor}
