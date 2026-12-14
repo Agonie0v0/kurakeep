@@ -26,10 +26,11 @@ import (
 
 type mockOfflineUploadStorage struct {
 	*mockStorage
-	offlineMu    sync.Mutex
-	offlineTasks []storage.OfflineTask
-	uploaded     map[string][]byte
-	uploadOrder  []string
+	offlineMu       sync.Mutex
+	offlineTasks    []storage.OfflineTask
+	uploaded        map[string][]byte
+	uploadOrder     []string
+	uploadErrByFile map[string]error
 }
 
 func newMockOfflineUploadStorage(backend string) *mockOfflineUploadStorage {
@@ -69,6 +70,15 @@ func (m *mockOfflineUploadStorage) ClearOfflineTasks(ctx context.Context, scope 
 func (m *mockOfflineUploadStorage) UploadFile(ctx context.Context, parentDirID, fileName string, data []byte, pacer *storage.Pacer) (string, error) {
 	if err := pacer.Act(ctx, "upload:"+fileName); err != nil {
 		return "", err
+	}
+	m.offlineMu.Lock()
+	var injectedErr error
+	if m.uploadErrByFile != nil {
+		injectedErr = m.uploadErrByFile[fileName]
+	}
+	m.offlineMu.Unlock()
+	if injectedErr != nil {
+		return "", injectedErr
 	}
 	id := m.addFile(parentDirID, fileName, int64(len(data)), 100)
 	m.offlineMu.Lock()
@@ -1026,5 +1036,141 @@ func TestAudit_LifecycleSchedulerDeadlineMaintenanceGuardsAndMultiCategoryStats(
 	storedRun, err := database.GetRun(ctx, rec.ID)
 	if err != nil || storedRun.IngestedCount != 1 || storedRun.CategoryCounts["kr"] != 1 {
 		t.Fatalf("expected persisted RunRecord to preserve IngestedCount & CategoryCounts, got %+v err=%v", storedRun, err)
+	}
+}
+
+func TestAudit_DeepNestedFolderDoesNotBlockSubsequentItems(t *testing.T) {
+	ctx := context.Background()
+	database := newTestDB(t)
+	ms := newMockStorage(config.BackendCD2)
+	ms.strictMissingDirs = true
+	cnInbox := ms.ensurePath("/inbox/cn")
+	ms.ensurePath("/inbox/jav")
+	ms.ensurePath("/library/cn")
+	ms.ensurePath("/library/jav")
+
+	// 7-level nested folder sorting BEFORE normal item ("00_超深嵌套包" < "01_正常后续国产片")
+	deepRoot := ms.addDir(cnInbox, "00_超深嵌套包", 100)
+	cur := deepRoot
+	for _, seg := range []string{"d1", "d2", "d3", "d4", "d5", "d6", "d7"} {
+		cur = ms.addDir(cur, seg, 100)
+	}
+	ms.addFile(cur, "deep.mp4", 60*1024*1024, 100)
+
+	normalDir := ms.addDir(cnInbox, "正常后续国产片", 100)
+	ms.addFile(normalDir, "正常后续国产片.mp4", 60*1024*1024, 100)
+
+	saveEngineTestConfig(t, database, ms, func(c *config.AppConfig) {
+		c.Engine.DryRun = false
+	})
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+		WithNowFunc(func() time.Time { return time.Unix(1700060000, 0) }),
+		WithOpDelayOverride(0, 0),
+	)
+
+	// 1. ScanToWorkbench must NOT abort on 00_超深嵌套包; both items are surfaced in pending review queue.
+	scanned, pending, err := eng.ScanToWorkbench(ctx)
+	if err != nil {
+		t.Fatalf("ScanToWorkbench should not abort on >6 depth folder, got err=%v", err)
+	}
+	if scanned != 2 || len(pending) != 2 {
+		t.Fatalf("expected scanned=2 pending=2, got scanned=%d pending=%+v", scanned, pending)
+	}
+	deepRev, err := database.GetReviewItemBySourceKey(ctx, "cd2:cn:"+deepRoot)
+	if err != nil {
+		t.Fatalf("GetReviewItemBySourceKey(deepRoot): %v", err)
+	}
+	if deepRev.FilesJSON != "[]" || !strings.Contains(deepRev.Reason, "最大深度") {
+		t.Fatalf("expected deep folder FilesJSON='[]' and depth reason, got FilesJSON=%q Reason=%q", deepRev.FilesJSON, deepRev.Reason)
+	}
+
+	// 2. RunOnce must hold 00_超深嵌套包 in review_queue AND still organize 01_正常后续国产片!
+	dry := false
+	rec, err := eng.RunOnce(ctx, &dry, "manual")
+	if err != nil {
+		t.Fatalf("RunOnce should continue past >6 depth folder, got err=%v", err)
+	}
+	if rec.Status != "completed" || rec.ReviewCount != 1 || rec.CnCount != 1 {
+		t.Fatalf("expected Status=completed ReviewCount=1 CnCount=1, got %+v", rec)
+	}
+	if !ms.exists(deepRoot) {
+		t.Fatalf("deep folder held in review must remain untouched in inbox")
+	}
+	if !ms.exists("/library/cn/正常后续国产片/正常后续国产片.mp4") {
+		t.Fatalf("subsequent normal item must be organized to /library/cn/正常后续国产片/正常后续国产片.mp4")
+	}
+}
+
+func TestAudit_FatalStopRunOnCloudCoverOrNFOUploadPersistsHistoryAndHalts(t *testing.T) {
+	ctx := context.Background()
+	database := newTestDB(t)
+	ms := newMockOfflineUploadStorage(config.BackendCD2)
+	ms.strictMissingDirs = true
+	cnInbox := ms.ensurePath("/inbox/cn")
+	ms.ensurePath("/inbox/jav")
+	ms.ensurePath("/library/cn")
+	ms.ensurePath("/library/jav")
+
+	d1 := ms.addDir(cnInbox, "01_首部封面风控片", 100)
+	ms.addFile(d1, "首部封面风控片.mp4", 60*1024*1024, 100)
+	ms.addFile(d1, "cover.jpg", 80*1024, 100)
+
+	d2 := ms.addDir(cnInbox, "02_次部待中止片", 100)
+	d2Vid := ms.addFile(d2, "次部待中止片.mp4", 60*1024*1024, 100)
+
+	ms.uploadErrByFile = map[string]error{
+		"poster.jpg": &storage.StopRunError{Message: "cloud upload rate-limited on poster.jpg"},
+	}
+
+	saveEngineTestConfig(t, database, ms.mockStorage, func(c *config.AppConfig) {
+		c.Engine.DryRun = false
+		c.Engine.CrossRunBackoff = true
+		c.Cover.Enabled = true
+		c.Cover.GenerateNfo = true
+		c.Cover.PreferBundledImage = true
+		c.Cover.GenerateFanart = true
+		c.Cover.Mode = config.CoverModeCloud
+	})
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+		WithNowFunc(func() time.Time { return time.Unix(1700070000, 0) }),
+		WithOpDelayOverride(0, 0),
+	)
+
+	dry := false
+	rec, runErr := eng.RunOnce(ctx, &dry, "manual")
+	if runErr == nil || !isStopRunError(runErr) {
+		t.Fatalf("expected StopRunError from cloud poster upload, got %v", runErr)
+	}
+	if rec.Status != "failed" || rec.IngestedCount != 1 || rec.CnCount != 1 {
+		t.Fatalf("expected failed run with IngestedCount=1 for already-moved item, got %+v", rec)
+	}
+
+	// Remaining NFO/fanart uploads and second inbox item MUST be skipped!
+	ms.offlineMu.Lock()
+	uploadedCount := len(ms.uploadOrder)
+	ms.offlineMu.Unlock()
+	if uploadedCount != 0 {
+		t.Fatalf("expected fanart.jpg & movie.nfo skipped after poster.jpg StopRunError, got uploadOrder=%v", ms.uploadOrder)
+	}
+	if !ms.exists(d2) || !ms.exists(d2Vid) {
+		t.Fatalf("second item MUST remain untouched after StopRunError halt")
+	}
+
+	// Already-moved first item MUST have its HistoryItem & RunActions persisted, and risk backoff incremented!
+	hists, err := database.ListAllHistoryForExport(ctx, db.HistoryFilter{MediaType: "cn", Action: "ingested"})
+	if err != nil || len(hists) != 1 {
+		t.Fatalf("expected 1 persisted ingested history row for already-moved video, got len=%d err=%v", len(hists), err)
+	}
+	actions, err := database.ListRunActions(ctx, rec.ID)
+	if err != nil || len(actions) == 0 || actions[0].HistoryID != hists[0].ID {
+		t.Fatalf("expected run_actions persisted with HistoryID=%d, got %+v err=%v", hists[0].ID, actions, err)
+	}
+	streak, _, _ := database.GetKV(ctx, kvRiskBackoffStreak)
+	if streak != "1" {
+		t.Fatalf("expected risk_backoff_streak incremented to 1, got %q", streak)
 	}
 }

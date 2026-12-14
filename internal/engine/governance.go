@@ -1360,9 +1360,9 @@ func (e *Engine) deliverCNMetadataNFO(
 	hasFanart bool,
 	client storage.Client,
 	pacer *storage.Pacer,
-) {
+) error {
 	if e.coverSvc == nil || hist == nil {
-		return
+		return nil
 	}
 	premiered, _ := cleaner.ExtractDate(originalName)
 	nfoBytes, err := cover.RenderCNNFO(cover.CNMovieNFO{
@@ -1375,9 +1375,9 @@ func (e *Engine) deliverCNMetadataNFO(
 	})
 	if err != nil {
 		e.logf("WARN", "nfo", runID, "生成国产 movie.nfo 失败 (%s): %v", relDir, err)
-		return
+		return nil
 	}
-	delivered, warns := e.coverSvc.DeliverNFO(ctx, cfg.Cover, relDir, targetDirID, nfoBytes, client, pacer)
+	delivered, warns, fatalErr := e.coverSvc.DeliverNFOWithError(ctx, cfg.Cover, relDir, targetDirID, nfoBytes, client, pacer)
 	for _, w := range warns {
 		e.logf("WARN", "nfo", runID, "写入 movie.nfo 警告 (%s): %s", relDir, w)
 	}
@@ -1393,6 +1393,7 @@ func (e *Engine) deliverCNMetadataNFO(
 			hist.KeptFiles = append(hist.KeptFiles, "movie.nfo")
 		}
 	}
+	return fatalErr
 }
 
 func (e *Engine) recordRunActions(ctx context.Context, runID, historyID int64, backend string, actions []db.RunAction) {
