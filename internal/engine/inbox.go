@@ -79,6 +79,7 @@ type InboxTargetItem struct {
 	SourceName string `json:"source_name"`
 	InboxRef   string `json:"inbox_ref"`
 	RouteHint  string `json:"route_hint"`
+	ForceRoute bool   `json:"force_route,omitempty"`
 	IsDir      bool   `json:"is_dir"`
 	Size       int64  `json:"size"`
 	Mtime      int64  `json:"mtime"`
@@ -504,7 +505,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 			continue
 		}
 
-		routeHint := resolveTargetEffectiveRoute(runCtx, client, cfg, sourceID, target.InboxRef, target.RouteHint)
+		routeHint := resolveTargetEffectiveRouteForTarget(runCtx, client, cfg, target)
 		sourceKey := fmt.Sprintf("%s:%s:%s", backend, routeHint, sourceID)
 
 		existing, dbErr := e.db.GetReviewItemBySourceKey(runCtx, sourceKey)
@@ -520,7 +521,12 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 			execErr error
 		)
 
-		if isPreparedPendingReview(existing) {
+		usePrepared := isPreparedPendingReview(existing)
+		if usePrepared && target.ForceRoute && effectiveReviewMediaType(existing) != routeHint {
+			usePrepared = false
+		}
+
+		if usePrepared {
 			effType := effectiveReviewMediaType(existing)
 			if effType == "" {
 				res.Failed++
@@ -731,10 +737,7 @@ func (e *Engine) DismissInboxItems(ctx context.Context, targets []InboxTargetIte
 		if sourceID == "" {
 			continue
 		}
-		routeHint := resolveEffectiveRoute(cfg, backend, sourceID, target.RouteHint)
-		if routeHint == "mixed" && strings.TrimSpace(target.InboxRef) != "" {
-			routeHint = resolveEffectiveRoute(cfg, backend, target.InboxRef, routeHint)
-		}
+		routeHint := resolveTargetEffectiveRouteForTarget(ctx, nil, cfg, target)
 		sourceKey := fmt.Sprintf("%s:%s:%s", backend, routeHint, sourceID)
 
 		existing, err := e.db.GetReviewItemBySourceKey(ctx, sourceKey)
@@ -830,11 +833,12 @@ func (e *Engine) planTargetReview(
 		return nil, nil, storage.Entry{}, errors.New("不能直接操作保留目录")
 	}
 
-	routeHint := resolveTargetEffectiveRoute(ctx, client, cfg, sourceID, target.InboxRef, target.RouteHint)
+	routeHint := resolveTargetEffectiveRouteForTarget(ctx, client, cfg, target)
 	sourceDir := strings.TrimSpace(target.InboxRef)
 	if routeHint != "mixed" {
 		if catInbox := strings.TrimSpace(cfg.CategoryInboxDir(routeHint)); catInbox != "" {
-			if normSrcDir := normalizeSourceID(backend, sourceDir); normSrcDir == "" || normSrcDir == normalizeSourceID(backend, cfg.MixedInbox) {
+			normSrcDir := normalizeSourceID(backend, sourceDir)
+			if sourceDir == "" || (!target.ForceRoute && normSrcDir == normalizeSourceID(backend, cfg.MixedInbox)) {
 				sourceDir = catInbox
 			}
 		}
@@ -930,6 +934,9 @@ func (e *Engine) planTargetReview(
 		reason = "低置信度番号，请人工复核"
 	}
 	rev := buildReviewItemFromPlan(backend, sourceDir, entry, routeHint, files, plan, reason)
+	if target.ForceRoute && routeHint != "mixed" {
+		rev.ManualType = routeHint
+	}
 	rev.Status = "pending"
 	return rev, plan, entry, nil
 }
@@ -1109,6 +1116,15 @@ func matchInboxRouteID(normID, normInbox string, isCD2 bool) (bool, int) {
 		return true, len(normInbox)
 	}
 	return false, 0
+}
+
+func resolveTargetEffectiveRouteForTarget(ctx context.Context, client storage.Client, cfg config.AppConfig, target InboxTargetItem) string {
+	if target.ForceRoute {
+		return normalizeRouteHint(cfg, target.RouteHint)
+	}
+	backend := effectiveBackendName(cfg, client)
+	sourceID := normalizeSourceID(backend, target.SourceID)
+	return resolveTargetEffectiveRoute(ctx, client, cfg, sourceID, target.InboxRef, target.RouteHint)
 }
 
 func resolveTargetEffectiveRoute(ctx context.Context, client storage.Client, cfg config.AppConfig, sourceID, inboxRef, fallbackRoute string) string {
