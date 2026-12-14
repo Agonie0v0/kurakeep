@@ -1,0 +1,530 @@
+/* ==================== organize-workbench.css ====================
+   自动整理与整理工作台专用布局样式。
+   设计边界：
+   - 所有内容面板采用 themes.css 不透明实底令牌（--content-bg / --content-border / --content-shadow）。
+   - 禁止 backdrop-filter、卡片套卡片、border-left 装饰彩条、background-clip: text 渐变文字。
+   - 全部正文与元信息字号 >= 0.75rem (12px)，原生兼容 5 套主题与紧凑密度。 */
+
+.ow-page {
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  gap: var(--sp-4);
+}
+
+.ow-page.is-dirty {
+  padding-bottom: 4.75rem;
+}
+
+:root[data-density="compact"] .ow-page {
+  gap: var(--sp-3);
+}
+
+/* ---- 通用内联状态胶囊 ---- */
+.ow-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 1.5rem;
+  padding: 0.125rem 0.625rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: var(--surface-3);
+  color: var(--ink-2);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ow-pill.is-ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.ow-pill.is-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.ow-pill.is-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.ow-pill.is-brand {
+  background: var(--accent-soft);
+  color: var(--accent-ink, var(--accent));
+}
+
+/* ---- 顶部/页签内工具控制条（供路由/调度草稿及后续手动目录页复用） ---- */
+.ow-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-3) var(--sp-4);
+  padding: var(--sp-3) var(--sp-5);
+  border-radius: var(--r-panel);
+  background: var(--content-bg);
+  border: 1px solid var(--content-border);
+  box-shadow: var(--content-shadow);
+  min-width: 0;
+}
+
+:root[data-density="compact"] .ow-toolbar {
+  padding: var(--sp-2) var(--sp-4);
+}
+
+.ow-toolbar-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-3);
+  min-width: 0;
+}
+
+/* ---- 1. 自动整理控制面板 ---- */
+.ow-control-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-3) var(--sp-4);
+  padding: var(--sp-4) var(--sp-5);
+}
+
+:root[data-density="compact"] .ow-control-head {
+  padding: var(--sp-3) var(--sp-4);
+}
+
+.ow-control-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.ow-control-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  flex-shrink: 0;
+}
+
+.ow-control-alert {
+  padding: 0 var(--sp-5) var(--sp-4);
+}
+
+:root[data-density="compact"] .ow-control-alert {
+  padding: 0 var(--sp-4) var(--sp-3);
+}
+
+.ow-control-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 1px solid var(--line-soft);
+}
+
+.ow-metric {
+  display: grid;
+  gap: var(--sp-2);
+  align-content: start;
+  padding: var(--sp-3) var(--sp-5);
+  border-right: 1px solid var(--line-soft);
+  min-width: 0;
+}
+
+.ow-metric:last-child {
+  border-right: 0;
+}
+
+:root[data-density="compact"] .ow-metric {
+  padding: var(--sp-2) var(--sp-4);
+}
+
+.ow-metric-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.ow-metric-label {
+  font-size: 0.75rem;
+  font-weight: 550;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.ow-metric-value {
+  font-size: var(--fs-item);
+  font-weight: 650;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+.ow-quota-row {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.ow-scheduler-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.ow-scheduler-wrap .kk-toggle-row {
+  width: 100%;
+}
+
+/* ---- 2. 监控双栏（实时日志流 + 路由总览） ---- */
+.ow-monitor-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: var(--sp-4);
+  align-items: start;
+}
+
+:root[data-density="compact"] .ow-monitor-grid {
+  gap: var(--sp-3);
+}
+
+/* 进度区（内嵌于 Panel 顶部，底部分隔线） */
+.ow-progress-section {
+  display: grid;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-5);
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+:root[data-density="compact"] .ow-progress-section {
+  padding: var(--sp-2) var(--sp-4);
+}
+
+.ow-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ow-progress-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-item);
+  font-weight: 650;
+  color: var(--ink);
+  min-width: 0;
+}
+
+.ow-progress-counts {
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 实时日志小窗 */
+.ow-log-head {
+  display: grid;
+  grid-template-columns: 5.5rem 4.125rem 5.75rem minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-5);
+  font-size: 0.75rem;
+  font-weight: 650;
+  color: var(--muted);
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.ow-log-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 22rem;
+  min-height: 12rem;
+  overflow-y: auto;
+  background: var(--content-bg);
+}
+
+.ow-log-row {
+  display: grid;
+  grid-template-columns: 5.5rem 4.125rem 5.75rem minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--sp-2);
+  padding: 0.4375rem var(--sp-5);
+  border-bottom: 1px solid var(--line-soft);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+  transition: background 120ms ease;
+}
+
+:root[data-density="compact"] .ow-log-row {
+  padding: 0.3125rem var(--sp-4);
+}
+
+.ow-log-row:last-child {
+  border-bottom: 0;
+}
+
+.ow-log-row:hover {
+  background: var(--row-hover);
+}
+
+.ow-log-row[data-level="error"] {
+  background: color-mix(in oklch, var(--danger) 5%, transparent);
+}
+
+.ow-log-row[data-level="warn"] {
+  background: color-mix(in oklch, var(--warn) 5%, transparent);
+}
+
+.ow-log-msg {
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.ow-log-empty {
+  padding: var(--sp-6) var(--sp-4);
+}
+
+.ow-log-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-5);
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ---- 3. 路由总览列表 ---- */
+.ow-route-list {
+  display: grid;
+}
+
+.ow-route-row {
+  display: grid;
+  gap: 0.375rem;
+  padding: var(--sp-3) var(--sp-5);
+  border-bottom: 1px solid var(--line-soft);
+  min-width: 0;
+  transition: background 120ms ease;
+}
+
+:root[data-density="compact"] .ow-route-row {
+  padding: var(--sp-2) var(--sp-4);
+}
+
+.ow-route-row:last-child {
+  border-bottom: 0;
+}
+
+.ow-route-row:hover {
+  background: var(--row-hover);
+}
+
+.ow-route-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.ow-route-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.ow-route-dot {
+  width: 0.5625rem;
+  height: 0.5625rem;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.ow-route-name {
+  font-size: var(--fs-item);
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.ow-route-flow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+  min-width: 0;
+}
+
+.ow-route-path {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.ow-route-path.is-missing {
+  font-family: var(--sans);
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.ow-route-arrow {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.ow-route-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-5);
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ---- 4. 最近运行摘要表 ---- */
+.ow-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  background: var(--content-bg);
+}
+
+.ow-table th {
+  text-align: left;
+  padding: 0.625rem var(--sp-5);
+  font-size: 0.75rem;
+  font-weight: 650;
+  color: var(--muted);
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--content-border);
+  white-space: nowrap;
+}
+
+.ow-table td {
+  padding: 0.6875rem var(--sp-5);
+  border-bottom: 1px solid var(--line-soft);
+  vertical-align: middle;
+}
+
+:root[data-density="compact"] .ow-table th,
+:root[data-density="compact"] .ow-table td {
+  padding-block: 0.5rem;
+  padding-inline: var(--sp-4);
+}
+
+.ow-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.ow-table tbody tr:hover td {
+  background: var(--row-hover);
+}
+
+.ow-run-stats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.625rem;
+  font-size: 0.75rem;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- 5. 路由与调度草稿对齐 ---- */
+.ow-routes-stack,
+.ow-schedule-stack {
+  display: grid;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+
+.ow-schedule-grid {
+  align-items: stretch;
+}
+
+.ow-schedule-grid > .panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.ow-schedule-grid > .panel > .panel-body {
+  flex: 1 1 auto;
+  align-content: start;
+}
+
+/* ---- 响应式断点 ---- */
+@media (max-width: 1199px) {
+  .ow-control-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ow-metric:nth-child(2n) {
+    border-right: 0;
+  }
+
+  .ow-metric:nth-child(n + 3) {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .ow-monitor-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 767px) {
+  .ow-log-head {
+    display: none;
+  }
+
+  .ow-log-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.25rem;
+    padding: var(--sp-2) var(--sp-4);
+  }
+}
+
+@media (max-width: 640px) {
+  .ow-control-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ow-metric {
+    border-right: 0;
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .ow-metric:first-child {
+    border-top: 0;
+  }
+}
