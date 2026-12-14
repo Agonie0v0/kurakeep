@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/emby"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/Agonie0v0/kurakeep/internal/updater"
 	"github.com/Agonie0v0/kurakeep/web"
@@ -68,14 +69,19 @@ type Server struct {
 	metaTubeImgFlights   map[string]*metaTubeImgFlight
 	diagMu               sync.Mutex
 	diagCache            *diagnosticsCacheEntry
+	dashProbeCache       *dashboardProbeCacheEntry
 	diagFlight           *diagnosticsFlight
 	diagEpoch            uint64
 	offlineCacheMu       sync.Mutex
 	offlineCache         map[string]offlineListCacheEntry
 	offlineFlights       map[string]*offlineListFlight
 	offlineEpoch         uint64
+	offlineTrackMu       sync.Mutex
 	explorerSpaceMu      sync.Mutex
 	explorerSpace        map[string]explorerSpaceCacheEntry
+	embyClientMu         sync.Mutex
+	embyClientKey        string
+	embyClient           *emby.Client
 }
 
 // NewServer constructs and wires the HTTP router with auth middleware, API endpoints, and embedded SPA assets.
@@ -205,6 +211,7 @@ func (s *Server) buildRouter() chi.Router {
 
 			priv.Get("/history", s.handleQueryHistory)
 			priv.Get("/history/export", s.handleExportHistory)
+			priv.Get("/history/{id}", s.handleGetHistoryItem)
 			priv.Patch("/history/{id}/meta", s.handleUpdateHistoryMeta)
 
 			priv.Get("/config", s.handleGetConfig)
@@ -217,6 +224,7 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/test/metatube", s.handleTestMetaTube)
 			priv.Post("/test/tpdb", s.handleTestTPDB)
 			priv.Get("/dirs", s.handleListDirs)
+			priv.Post("/dirs", s.handleListDirs)
 			priv.Get("/metatube/image", s.handleMetaTubeImage)
 			priv.Get("/tpdb/image", s.handleTPDBImage)
 			priv.Get("/categories/presets", s.handleCategoryPresets)

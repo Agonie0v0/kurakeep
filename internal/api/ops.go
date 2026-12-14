@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
@@ -147,7 +149,9 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		if err := s.db.ReplaceFromFile(r.Context(), targetPath); err != nil {
 			return err
 		}
-		if err := s.auth.ReloadSecret(r.Context()); err != nil {
+		reloadCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := s.auth.ReloadSecret(reloadCtx); err != nil {
 			return err
 		}
 		s.invalidateOfflineCache()
