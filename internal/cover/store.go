@@ -148,6 +148,16 @@ func (s *Service) ReadLocalStrmPoster(localStrmRoot, relDir string) ([]byte, err
 	return os.ReadFile(filepath.Join(dir, "poster.jpg"))
 }
 
+func isFatalCloudUploadErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var stopErr *storage.StopRunError
+	return errors.As(err, &stopErr) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded)
+}
+
 // Deliver writes poster/fanart to local STRM directory and/or uploads them to cloud storage according to cfg.Mode.
 func (s *Service) Deliver(
 	ctx context.Context,
@@ -159,8 +169,24 @@ func (s *Service) Deliver(
 	client storage.Client,
 	pacer *storage.Pacer,
 ) (delivered []string, warnings []string) {
+	delivered, warnings, _ = s.DeliverWithError(ctx, cfg, relDir, targetDirID, posterJPEG, fanartJPEG, client, pacer)
+	return delivered, warnings
+}
+
+// DeliverWithError writes poster/fanart according to cfg.Mode and surfaces fatal cloud stop/cancellation errors,
+// aborting any remaining cloud uploads immediately when *storage.StopRunError or context cancellation occurs.
+func (s *Service) DeliverWithError(
+	ctx context.Context,
+	cfg config.CoverConfig,
+	relDir string,
+	targetDirID string,
+	posterJPEG []byte,
+	fanartJPEG []byte,
+	client storage.Client,
+	pacer *storage.Pacer,
+) (delivered []string, warnings []string, fatalErr error) {
 	if len(posterJPEG) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
@@ -202,18 +228,36 @@ func (s *Service) Deliver(
 	}
 
 	if wantCloud {
+		if ctx != nil && ctx.Err() != nil {
+			fatalErr = ctx.Err()
+			warnings = append(warnings, fmt.Sprintf("[中断] 任务已取消或超时，已中止云端封面上传: %v", fatalErr))
+			return delivered, warnings, fatalErr
+		}
 		if targetDirID == "" {
 			warnings = append(warnings, "缺少云端目标目录 ID，跳过上传封面到网盘")
 		} else if uploader, ok := client.(storage.FileUploadClient); !ok || client == nil {
 			warnings = append(warnings, "当前存储客户端不支持文件上传")
 		} else {
 			if _, err := uploader.UploadFile(ctx, targetDirID, "poster.jpg", posterJPEG, pacer); err != nil {
+				if isFatalCloudUploadErr(err) {
+					warnings = append(warnings, fmt.Sprintf("[中断] 云端上传已中止 (poster.jpg): %v", err))
+					return delivered, warnings, err
+				}
 				warnings = append(warnings, "上传云端 poster.jpg 失败: "+err.Error())
 			} else {
 				delivered = append(delivered, "cloud:poster.jpg")
 			}
 			if len(fanartJPEG) > 0 {
+				if ctx != nil && ctx.Err() != nil {
+					fatalErr = ctx.Err()
+					warnings = append(warnings, fmt.Sprintf("[中断] 任务已取消或超时，已中止云端 fanart.jpg 上传: %v", fatalErr))
+					return delivered, warnings, fatalErr
+				}
 				if _, err := uploader.UploadFile(ctx, targetDirID, "fanart.jpg", fanartJPEG, pacer); err != nil {
+					if isFatalCloudUploadErr(err) {
+						warnings = append(warnings, fmt.Sprintf("[中断] 云端上传已中止 (fanart.jpg): %v", err))
+						return delivered, warnings, err
+					}
 					warnings = append(warnings, "上传云端 fanart.jpg 失败: "+err.Error())
 				} else {
 					delivered = append(delivered, "cloud:fanart.jpg")
@@ -222,7 +266,7 @@ func (s *Service) Deliver(
 		}
 	}
 
-	return delivered, warnings
+	return delivered, warnings, nil
 }
 
 // DeliverNFO writes movie.nfo to the local STRM directory and/or uploads it to cloud storage according to cfg.Mode.
@@ -235,8 +279,22 @@ func (s *Service) DeliverNFO(
 	client storage.Client,
 	pacer *storage.Pacer,
 ) (delivered []string, warnings []string) {
+	delivered, warnings, _ = s.DeliverNFOWithError(ctx, cfg, relDir, targetDirID, nfoXML, client, pacer)
+	return delivered, warnings
+}
+
+// DeliverNFOWithError writes movie.nfo according to cfg.Mode and surfaces fatal cloud stop/cancellation errors.
+func (s *Service) DeliverNFOWithError(
+	ctx context.Context,
+	cfg config.CoverConfig,
+	relDir string,
+	targetDirID string,
+	nfoXML []byte,
+	client storage.Client,
+	pacer *storage.Pacer,
+) (delivered []string, warnings []string, fatalErr error) {
 	if len(nfoXML) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
@@ -270,12 +328,21 @@ func (s *Service) DeliverNFO(
 	}
 
 	if wantCloud {
+		if ctx != nil && ctx.Err() != nil {
+			fatalErr = ctx.Err()
+			warnings = append(warnings, fmt.Sprintf("[中断] 任务已取消或超时，已中止云端 movie.nfo 上传: %v", fatalErr))
+			return delivered, warnings, fatalErr
+		}
 		if targetDirID == "" {
 			warnings = append(warnings, "缺少云端目标目录 ID，跳过上传 movie.nfo 到网盘")
 		} else if uploader, ok := client.(storage.FileUploadClient); !ok || client == nil {
 			warnings = append(warnings, "当前存储客户端不支持文件上传")
 		} else {
 			if _, err := uploader.UploadFile(ctx, targetDirID, "movie.nfo", nfoXML, pacer); err != nil {
+				if isFatalCloudUploadErr(err) {
+					warnings = append(warnings, fmt.Sprintf("[中断] 云端上传已中止 (movie.nfo): %v", err))
+					return delivered, warnings, err
+				}
 				warnings = append(warnings, "上传云端 movie.nfo 失败: "+err.Error())
 			} else {
 				delivered = append(delivered, "cloud:movie.nfo")
@@ -283,7 +350,7 @@ func (s *Service) DeliverNFO(
 		}
 	}
 
-	return delivered, warnings
+	return delivered, warnings, nil
 }
 
 // RenameLocalStrmDir renames a local STRM directory (and its cover/NFO sidecars) during stock library rewash.
@@ -333,23 +400,53 @@ func (s *Service) RenameLocalStrmDir(localStrmRoot, oldRelDir, newRelDir string)
 		return fmt.Errorf("目标本地 STRM 路径已存在且不是目录: %s", newRelDir)
 	}
 
-	// Target directory already exists: merge files from oldDir into newDir cleanly.
-	entries, err := os.ReadDir(oldDir)
+	// Target directory already exists: recursively merge files and subdirectories from oldDir into newDir.
+	return mergeMoveDir(oldDir, newDir)
+}
+
+func mergeMoveDir(srcDir, dstDir string) error {
+	entries, err := os.ReadDir(srcDir)
 	if err != nil {
 		return err
 	}
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return err
+	}
 	for _, entry := range entries {
-		srcPath := filepath.Join(oldDir, entry.Name())
-		dstPath := filepath.Join(newDir, entry.Name())
-		if !entry.IsDir() {
-			if dstInfo, statErr := os.Stat(dstPath); statErr == nil && !dstInfo.IsDir() {
-				_ = os.Remove(dstPath)
-			}
+		srcPath := filepath.Join(srcDir, entry.Name())
+		dstPath := filepath.Join(dstDir, entry.Name())
+		srcInfo, err := entry.Info()
+		if err != nil {
+			return err
 		}
-		if moveErr := os.Rename(srcPath, dstPath); moveErr != nil {
-			return moveErr
+		dstInfo, dstErr := os.Lstat(dstPath)
+		if errors.Is(dstErr, os.ErrNotExist) {
+			if err := os.Rename(srcPath, dstPath); err != nil {
+				return err
+			}
+			continue
+		}
+		if dstErr != nil {
+			return dstErr
+		}
+		if srcInfo.IsDir() {
+			if !dstInfo.IsDir() {
+				return fmt.Errorf("无法合并本地 STRM 子目录到同名文件: %s", dstPath)
+			}
+			if err := mergeMoveDir(srcPath, dstPath); err != nil {
+				return err
+			}
+			continue
+		}
+		if dstInfo.IsDir() {
+			return fmt.Errorf("无法将本地 STRM 文件覆盖到同名目录: %s", dstPath)
+		}
+		if err := os.Remove(dstPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := os.Rename(srcPath, dstPath); err != nil {
+			return err
 		}
 	}
-	_ = os.Remove(oldDir)
-	return nil
+	return os.Remove(srcDir)
 }
