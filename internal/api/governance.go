@@ -3,6 +3,7 @@ package api
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -12,6 +13,10 @@ import (
 func (s *Server) handleScanDuplicates(w http.ResponseWriter, r *http.Request) {
 	groups, err := s.engine.ScanDuplicates(r.Context())
 	if err != nil {
+		if errors.Is(err, engine.ErrMaintenanceBusy) || errors.Is(err, engine.ErrAlreadyRunning) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -88,6 +93,10 @@ func (s *Server) handleRewashPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.engine.RewashPreview(r.Context(), req.DirRef)
 	if err != nil {
+		if errors.Is(err, engine.ErrMaintenanceBusy) || errors.Is(err, engine.ErrAlreadyRunning) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -151,18 +160,69 @@ func (s *Server) handleCleanDeadlink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.engine.CleanDeadLink(r.Context(), id); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
 			writeError(w, http.StatusNotFound, "历史记录不存在")
-			return
+		case errors.Is(err, engine.ErrMaintenanceBusy), errors.Is(err, engine.ErrAlreadyRunning):
+			writeError(w, http.StatusConflict, err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleTestEmby(w http.ResponseWriter, r *http.Request) {
-	ok, name, ver, msg := s.engine.TestEmby(r.Context())
+	var req struct {
+		Enabled *bool   `json:"enabled"`
+		BaseURL *string `json:"base_url"`
+		APIKey  *string `json:"api_key"`
+	}
+	if err := readOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+
+	var (
+		ok   bool
+		name string
+		ver  string
+		msg  string
+	)
+	if req.Enabled == nil && req.BaseURL == nil && req.APIKey == nil {
+		ok, name, ver, msg = s.engine.TestEmby(r.Context())
+	} else {
+		cfg, err := s.db.LoadConfig(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		testCfg := cfg.Clone()
+		if req.BaseURL != nil && strings.TrimSpace(*req.BaseURL) != "" {
+			testCfg.Emby.BaseURL = strings.TrimRight(strings.TrimSpace(*req.BaseURL), "/")
+		}
+		testCfg.Emby.APIKey = resolveSecretOverride(req.APIKey, testCfg.Emby.APIKey)
+
+		if strings.TrimSpace(testCfg.Emby.BaseURL) == "" || strings.TrimSpace(testCfg.Emby.APIKey) == "" {
+			ok = false
+			msg = "Emby 未启用或未配置地址与 API Key"
+		} else {
+			// Allow testing unsaved URL + API Key connectivity even before toggling Emby enabled in DB.
+			testCfg.Emby.Enabled = true
+			cli := newEmbyClientFromAppConfig(testCfg)
+			var testErr error
+			name, ver, testErr = cli.TestConnection(r.Context())
+			if testErr != nil {
+				ok = false
+				msg = testErr.Error()
+			} else {
+				ok = true
+				msg = fmt.Sprintf("连接成功：%s (v%s)", name, ver)
+			}
+		}
+	}
+
 	resp := map[string]any{
 		"ok":      ok,
 		"message": msg,

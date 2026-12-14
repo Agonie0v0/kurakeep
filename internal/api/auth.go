@@ -9,7 +9,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -28,17 +31,39 @@ const (
 	kvPasswordHash    = "admin_password_hash"
 	kvSessionSecret   = "session_secret"
 	sessionTTL        = 7 * 24 * time.Hour
+
+	loginMaxFailures     = 5
+	loginFailureWindow   = 5 * time.Minute
+	loginLockoutDuration = 1 * time.Minute
+	loginMaxTrackedIPs   = 1024
+	errTooManyLoginTries = "登录尝试过于频繁，请稍后再试"
 )
 
 var errInvalidOldPassword = errors.New("当前密码错误")
 
-// AuthManager handles username/password verification, credential updates, and HMAC-signed session cookies.
+type loginAttemptEntry struct {
+	failures    []time.Time
+	lockedUntil time.Time
+	lastSeen    time.Time
+}
+
+// AuthManager handles username/password verification, credential updates, login rate limiting, and HMAC-signed session cookies.
 type AuthManager struct {
-	db          *db.DB
-	envUsername string
-	envPassword string
-	mu          sync.RWMutex
-	secret      []byte
+	db            *db.DB
+	envUsername   string
+	envPassword   string
+	mu            sync.RWMutex
+	secret        []byte
+	nowFn         func() time.Time
+	loginMu       sync.Mutex
+	loginAttempts map[string]*loginAttemptEntry
+}
+
+func (a *AuthManager) now() time.Time {
+	if a.nowFn != nil {
+		return a.nowFn()
+	}
+	return time.Now()
 }
 
 func resolveEnvFallback(initial string, envKeys []string, fallback string) string {
@@ -99,13 +124,12 @@ func (a *AuthManager) ensureSecret(ctx context.Context) error {
 	return nil
 }
 
-// ReloadSecret clears the cached HMAC session secret and reloads kvSessionSecret from SQLite,
-// generating and persisting a new secret if missing (e.g. after database restore).
+// ReloadSecret reloads kvSessionSecret from SQLite, generating and persisting a new secret if missing
+// (e.g. after database restore) without wiping the in-memory secret on transient DB errors.
 func (a *AuthManager) ReloadSecret(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	a.secret = nil
 	raw, ok, err := a.db.GetKV(ctx, kvSessionSecret)
 	if err != nil {
 		return err
@@ -203,7 +227,8 @@ func (a *AuthManager) VerifyCredentials(ctx context.Context, username, password 
 	return gotUser != "" && password != "" && (userMatch&pwdMatch) == 1
 }
 
-// UpdateCredentials verifies oldPassword and atomically validates and updates username and/or password in SQLite kv.
+// UpdateCredentials verifies oldPassword, updates username and/or password in SQLite kv,
+// and rotates kvSessionSecret under lock so previously issued session tokens are immediately invalidated.
 func (a *AuthManager) UpdateCredentials(ctx context.Context, oldPassword, newPassword, newUsername string) error {
 	if !a.VerifyPassword(ctx, oldPassword) {
 		return errInvalidOldPassword
@@ -235,6 +260,14 @@ func (a *AuthManager) UpdateCredentials(ctx context.Context, oldPassword, newPas
 		hashedPwd = string(hashed)
 	}
 
+	newSecret := make([]byte, 32)
+	if _, err := rand.Read(newSecret); err != nil {
+		return fmt.Errorf("rotate session secret: %w", err)
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
 	if validUser != "" {
 		if err := a.db.SetKV(ctx, kvUsername, validUser); err != nil {
 			return err
@@ -245,6 +278,10 @@ func (a *AuthManager) UpdateCredentials(ctx context.Context, oldPassword, newPas
 			return err
 		}
 	}
+	if err := a.db.SetKV(ctx, kvSessionSecret, hex.EncodeToString(newSecret)); err != nil {
+		return err
+	}
+	a.secret = newSecret
 	return nil
 }
 
@@ -276,7 +313,7 @@ func (a *AuthManager) verifyToken(token string) bool {
 		return false
 	}
 	expUnix, err := strconv.ParseInt(parts[0], 10, 64)
-	if err != nil || time.Now().Unix() > expUnix {
+	if err != nil || a.now().Unix() > expUnix {
 		return false
 	}
 	payload := parts[0] + "." + parts[1]
@@ -305,7 +342,7 @@ func (a *AuthManager) IsAuthenticated(r *http.Request) bool {
 }
 
 func (a *AuthManager) setSessionCookie(w http.ResponseWriter, r *http.Request) error {
-	exp := time.Now().Add(sessionTTL)
+	exp := a.now().Add(sessionTTL)
 	tok, err := a.signToken(exp.Unix())
 	if err != nil {
 		return err
@@ -371,7 +408,131 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func clientIPFromRequest(r *http.Request) string {
+	if r == nil {
+		return "unknown"
+	}
+	remoteHost := strings.TrimSpace(r.RemoteAddr)
+	if h, _, err := net.SplitHostPort(remoteHost); err == nil {
+		remoteHost = h
+	}
+	if remoteHost == "" {
+		remoteHost = "unknown"
+	}
+	if remoteAddr, err := netip.ParseAddr(remoteHost); err == nil {
+		unmapped := remoteAddr.Unmap()
+		if unmapped.IsLoopback() || unmapped.IsPrivate() {
+			if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+				first, _, _ := strings.Cut(xff, ",")
+				if candidate, pErr := netip.ParseAddr(strings.TrimSpace(first)); pErr == nil {
+					return candidate.Unmap().String()
+				}
+			}
+			if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+				if candidate, pErr := netip.ParseAddr(xri); pErr == nil {
+					return candidate.Unmap().String()
+				}
+			}
+		}
+		return unmapped.String()
+	}
+	return remoteHost
+}
+
+func pruneFailureWindow(failures []time.Time, now time.Time) []time.Time {
+	kept := failures[:0]
+	for _, t := range failures {
+		if now.Sub(t) < loginFailureWindow {
+			kept = append(kept, t)
+		}
+	}
+	return kept
+}
+
+func (a *AuthManager) checkLoginAllowed(ip string) (bool, time.Duration) {
+	a.loginMu.Lock()
+	defer a.loginMu.Unlock()
+
+	if len(a.loginAttempts) == 0 {
+		return true, 0
+	}
+	entry, ok := a.loginAttempts[ip]
+	if !ok || entry == nil {
+		return true, 0
+	}
+	now := a.now()
+	if now.Before(entry.lockedUntil) {
+		return false, entry.lockedUntil.Sub(now)
+	}
+	entry.failures = pruneFailureWindow(entry.failures, now)
+	if len(entry.failures) == 0 {
+		delete(a.loginAttempts, ip)
+	}
+	return true, 0
+}
+
+func (a *AuthManager) recordLoginFailure(ip string) bool {
+	a.loginMu.Lock()
+	defer a.loginMu.Unlock()
+
+	now := a.now()
+	if a.loginAttempts == nil {
+		a.loginAttempts = make(map[string]*loginAttemptEntry)
+	}
+	entry, exists := a.loginAttempts[ip]
+	if !exists {
+		if len(a.loginAttempts) >= loginMaxTrackedIPs {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, v := range a.loginAttempts {
+				if v == nil {
+					delete(a.loginAttempts, k)
+					continue
+				}
+				if !now.Before(v.lockedUntil) {
+					v.failures = pruneFailureWindow(v.failures, now)
+					if len(v.failures) == 0 {
+						delete(a.loginAttempts, k)
+						continue
+					}
+				}
+				if oldestKey == "" || v.lastSeen.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = v.lastSeen
+				}
+			}
+			if len(a.loginAttempts) >= loginMaxTrackedIPs && oldestKey != "" {
+				delete(a.loginAttempts, oldestKey)
+			}
+		}
+		entry = &loginAttemptEntry{}
+		a.loginAttempts[ip] = entry
+	}
+	entry.failures = pruneFailureWindow(entry.failures, now)
+	entry.failures = append(entry.failures, now)
+	entry.lastSeen = now
+	if len(entry.failures) >= loginMaxFailures {
+		entry.lockedUntil = now.Add(loginLockoutDuration)
+		return true
+	}
+	return false
+}
+
+func (a *AuthManager) clearLoginFailures(ip string) {
+	a.loginMu.Lock()
+	delete(a.loginAttempts, ip)
+	a.loginMu.Unlock()
+}
+
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	clientIP := clientIPFromRequest(r)
+	if allowed, retryAfter := s.auth.checkLoginAllowed(clientIP); !allowed {
+		secs := max(1, int(math.Ceil(retryAfter.Seconds())))
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		writeError(w, http.StatusTooManyRequests, errTooManyLoginTries)
+		return
+	}
+
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -380,11 +541,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	ctx := r.Context()
-	if strings.TrimSpace(req.Username) == "" || req.Password == "" || !s.auth.VerifyCredentials(ctx, req.Username, req.Password) {
+	if strings.TrimSpace(req.Username) == "" || req.Password == "" {
 		writeError(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
+	ctx := r.Context()
+	if !s.auth.VerifyCredentials(ctx, req.Username, req.Password) {
+		s.auth.recordLoginFailure(clientIP)
+		writeError(w, http.StatusUnauthorized, "用户名或密码错误")
+		return
+	}
+	s.auth.clearLoginFailures(clientIP)
 	if err := s.auth.setSessionCookie(w, r); err != nil {
 		writeError(w, http.StatusInternalServerError, "创建会话失败")
 		return
@@ -414,6 +581,10 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	if err := s.auth.UpdateCredentials(ctx, req.OldPassword, req.NewPassword, req.Username); err != nil {
 		// Return 400 rather than 401 so frontend shows inline error instead of forcing logout.
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.auth.setSessionCookie(w, r); err != nil {
+		writeError(w, http.StatusInternalServerError, "刷新会话失败")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
