@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -8,6 +9,17 @@ import (
 
 	"github.com/Agonie0v0/kurakeep/internal/engine"
 )
+
+func (s *Server) resolveEffectiveDryRun(ctx context.Context, explicit *bool) (bool, error) {
+	if explicit != nil {
+		return *explicit, nil
+	}
+	cfg, err := s.db.LoadConfig(ctx)
+	if err != nil {
+		return true, err
+	}
+	return cfg.Engine.DryRun, nil
+}
 
 func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
 	route := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("route")))
@@ -68,11 +80,14 @@ func (s *Server) handlePrepareInbox(w http.ResponseWriter, r *http.Request) {
 
 	res, err := s.engine.PrepareInboxItems(r.Context(), req.Items, scrape)
 	if err != nil {
-		if errors.Is(err, engine.ErrNotConfigured) {
+		switch {
+		case errors.Is(err, engine.ErrNotConfigured):
 			writeError(w, http.StatusBadRequest, err.Error())
-			return
+		case errors.Is(err, engine.ErrAlreadyRunning), errors.Is(err, engine.ErrMaintenanceBusy):
+			writeError(w, http.StatusConflict, err.Error())
+		default:
+			writeError(w, http.StatusBadGateway, err.Error())
 		}
-		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -92,9 +107,10 @@ func (s *Server) handleOrganizeInbox(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "items 不能为空")
 		return
 	}
-	dryRun := false
-	if req.DryRun != nil {
-		dryRun = *req.DryRun
+	dryRun, dryErr := s.resolveEffectiveDryRun(r.Context(), req.DryRun)
+	if dryErr != nil {
+		writeError(w, http.StatusInternalServerError, dryErr.Error())
+		return
 	}
 	scrape := true
 	if req.Scrape != nil {
@@ -104,7 +120,7 @@ func (s *Server) handleOrganizeInbox(w http.ResponseWriter, r *http.Request) {
 	res, err := s.engine.OrganizeInboxItems(r.Context(), req.Items, dryRun, scrape)
 	if err != nil {
 		switch {
-		case errors.Is(err, engine.ErrAlreadyRunning):
+		case errors.Is(err, engine.ErrAlreadyRunning), errors.Is(err, engine.ErrMaintenanceBusy):
 			writeError(w, http.StatusConflict, err.Error())
 		case errors.Is(err, engine.ErrNotConfigured):
 			writeError(w, http.StatusBadRequest, err.Error())

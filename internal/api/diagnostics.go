@@ -15,6 +15,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/metatube"
 	"github.com/Agonie0v0/kurakeep/internal/notify"
+	"github.com/Agonie0v0/kurakeep/internal/tpdb"
 )
 
 const diagnosticsTimeout = 8 * time.Second
@@ -84,6 +85,14 @@ type diagEmby struct {
 	Message    string `json:"message"`
 }
 
+type diagTPDB struct {
+	Enabled    bool   `json:"enabled"`
+	Configured bool   `json:"configured"`
+	OK         bool   `json:"ok"`
+	LatencyMs  int64  `json:"latency_ms"`
+	Message    string `json:"message"`
+}
+
 type diagnosticsResponse struct {
 	CheckedAt       int64               `json:"checked_at"`
 	Cached          bool                `json:"cached"`
@@ -93,6 +102,7 @@ type diagnosticsResponse struct {
 	Storage         diagStorage         `json:"storage"`
 	MetaTubeService diagMetaTubeService `json:"metatube_service"`
 	MetaTubeScrape  diagMetaTubeScrape  `json:"metatube_scrape"`
+	TPDB            *diagTPDB           `json:"tpdb,omitempty"`
 	FFmpeg          diagFFmpeg          `json:"ffmpeg"`
 	AI              diagAI              `json:"ai"`
 	Scheduler       diagScheduler       `json:"scheduler"`
@@ -102,6 +112,10 @@ type diagnosticsResponse struct {
 
 func cloneDiagnosticsResponse(in diagnosticsResponse) diagnosticsResponse {
 	out := in
+	if in.TPDB != nil {
+		t := *in.TPDB
+		out.TPDB = &t
+	}
 	if in.Notify != nil {
 		n := *in.Notify
 		if in.Notify.Channels != nil {
@@ -196,6 +210,7 @@ func (s *Server) invalidateDiagnosticsCache() {
 	s.diagMu.Lock()
 	s.diagEpoch++
 	s.diagCache = nil
+	s.dashProbeCache = nil
 	s.diagMu.Unlock()
 }
 
@@ -239,6 +254,7 @@ func (s *Server) buildOfflineDiagnosticsSkeleton(cfg config.AppConfig, ttlSec in
 	backend := normalizedBackend(cfg)
 	mtReady := cfg.MetaTube.Enabled && strings.TrimSpace(cfg.MetaTube.BaseURL) != ""
 	embyConfigured := cfg.Emby.Enabled && strings.TrimSpace(cfg.Emby.BaseURL) != "" && strings.TrimSpace(cfg.Emby.APIKey) != ""
+	tpdbConfigured := cfg.TPDB.Enabled && strings.TrimSpace(cfg.TPDB.APIKey) != ""
 
 	storageMsg := "尚未检测"
 	if !hasStorageCreds(cfg) {
@@ -256,6 +272,14 @@ func (s *Server) buildOfflineDiagnosticsSkeleton(cfg config.AppConfig, ttlSec in
 			embyMsg = "Emby 已启用，但地址或 API Key 未配置完整"
 		}
 	}
+	tpdbMsg := "TPDB 未启用"
+	if cfg.TPDB.Enabled {
+		if tpdbConfigured {
+			tpdbMsg = "尚未检测"
+		} else {
+			tpdbMsg = "TPDB 已启用，但尚未配置 API Key"
+		}
+	}
 
 	res := diagnosticsResponse{
 		CheckedAt:   0,
@@ -269,6 +293,11 @@ func (s *Server) buildOfflineDiagnosticsSkeleton(cfg config.AppConfig, ttlSec in
 		},
 		MetaTubeScrape: diagMetaTubeScrape{
 			Message: mtMsg,
+		},
+		TPDB: &diagTPDB{
+			Enabled:    cfg.TPDB.Enabled,
+			Configured: tpdbConfigured,
+			Message:    tpdbMsg,
 		},
 		Emby: &diagEmby{
 			Enabled:    cfg.Emby.Enabled,
@@ -412,6 +441,7 @@ func (s *Server) executeAndStoreDiagnostics(cfg config.AppConfig, fp string, ttl
 			resp:        cloneDiagnosticsResponse(res),
 			expiresAt:   expiresAt,
 		}
+		s.dashProbeCache = nil
 	}
 	s.diagMu.Unlock()
 
@@ -498,6 +528,45 @@ func (s *Server) runLiveDiagnostics(ctx context.Context, cfg config.AppConfig) d
 			}
 			res.MetaTubeScrape.OK = true
 			res.MetaTubeScrape.Message = fmt.Sprintf("外网实测刮削 SSIS-001 成功（%s）", title)
+		})
+	}
+
+	tpdbKey := strings.TrimSpace(cfg.TPDB.APIKey)
+	tpdbConfigured := cfg.TPDB.Enabled && tpdbKey != ""
+	tpdbDiag := &diagTPDB{
+		Enabled:    cfg.TPDB.Enabled,
+		Configured: tpdbConfigured,
+		Message:    "TPDB 未启用",
+	}
+	if cfg.TPDB.Enabled && !tpdbConfigured {
+		tpdbDiag.Message = "TPDB 已启用，但尚未配置 API Key"
+	}
+	res.TPDB = tpdbDiag
+	if tpdbConfigured {
+		run(func(m string) { res.TPDB.OK, res.TPDB.Message = false, m }, func() {
+			timeoutSec := cfg.TPDB.TimeoutSec
+			if timeoutSec <= 0 {
+				timeoutSec = 15
+			}
+			cli := tpdb.NewClient(cfg.TPDB.BaseURL, tpdbKey, time.Duration(timeoutSec)*time.Second)
+			start := time.Now()
+			tr, tErr := cli.TestConnection(ctx)
+			res.TPDB.LatencyMs = time.Since(start).Milliseconds()
+			if tErr != nil {
+				msg := tErr.Error()
+				if tr != nil && strings.TrimSpace(tr.Message) != "" {
+					msg = tr.Message
+				}
+				res.TPDB.OK = false
+				res.TPDB.Message = msg
+				return
+			}
+			res.TPDB.OK = true
+			if tr != nil && strings.TrimSpace(tr.Message) != "" {
+				res.TPDB.Message = tr.Message
+			} else {
+				res.TPDB.Message = "TPDB 连接正常"
+			}
 		})
 	}
 

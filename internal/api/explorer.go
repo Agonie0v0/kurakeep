@@ -26,7 +26,28 @@ var (
 	junkExts     = map[string]struct{}{".txt": {}, ".url": {}, ".html": {}, ".htm": {}, ".apk": {}, ".torrent": {}, ".lnk": {}}
 	subtitleExts = map[string]struct{}{".srt": {}, ".ass": {}, ".ssa": {}, ".sub": {}, ".vtt": {}, ".sup": {}, ".idx": {}}
 	imageExts    = map[string]struct{}{".jpg": {}, ".jpeg": {}, ".png": {}, ".webp": {}, ".gif": {}, ".bmp": {}}
+
+	explorerDownloadTransport = newExplorerDownloadTransport()
+	explorerDownloadClient    = &http.Client{Transport: explorerDownloadTransport}
+
+	maxExplorerFallbackUploadBytes int64 = 64 << 20
+	maxExplorerSpoolBytes          int64 = 512 << 20
+	maxExplorerStreamUploadBytes   int64 = 16 << 30
 )
+
+func newExplorerDownloadTransport() *http.Transport {
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	tr.ResponseHeaderTimeout = 30 * time.Second
+	tr.MaxIdleConns = 64
+	tr.MaxIdleConnsPerHost = 16
+	tr.IdleConnTimeout = 90 * time.Second
+	return tr
+}
 
 type explorerRoot struct {
 	Key        string `json:"key"`
@@ -274,6 +295,18 @@ func buildBreadcrumbs(backend, resolved string) []explorerBreadcrumb {
 }
 
 func buildExplorerCapabilities(backend, resolved string, dirInfo *storage.CloudFileInfo) explorerCapabilities {
+	if backend == config.Backend115 {
+		trimmed := strings.TrimSpace(resolved)
+		isRoot := trimmed == "" || trimmed == "0" || trimmed == "/"
+		return explorerCapabilities{
+			CanSearch:          true,
+			CanOfflineDownload: !isRoot,
+			CanMove:            true,
+			CanUpload:          !isRoot,
+			CanDownload:        true,
+			ReadOnly:           false,
+		}
+	}
 	if backend != config.BackendCD2 {
 		return explorerCapabilities{CanMove: true}
 	}
@@ -502,33 +535,167 @@ func validateEntryName(name string) (string, bool) {
 	return name, true
 }
 
-// isProtectedRef reports whether id is a backend root or a configured inbox/library directory.
-func isProtectedRef(cfg config.AppConfig, id string) bool {
-	norm := func(v string) string {
-		v = strings.TrimSpace(v)
-		if v == "" {
-			return ""
-		}
-		if strings.HasPrefix(v, "/") || strings.ContainsAny(v, `/\`) {
-			return cleanSlashPath(v)
-		}
-		return v
+func normalizeExplorerRef(backend, raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return ""
 	}
-	id = norm(id)
-	if id == "" || id == "/" || id == "0" {
+	if backend == config.Backend115 {
+		if v == "/" {
+			return "0"
+		}
+		if isAllDigits(v) {
+			return v
+		}
+		return cleanSlashPath(v)
+	}
+	return cleanSlashPath(v)
+}
+
+func slashPathPrefixes(cleaned string) []string {
+	cleaned = cleanSlashPath(cleaned)
+	if cleaned == "/" {
+		return nil
+	}
+	segs := strings.Split(strings.TrimPrefix(cleaned, "/"), "/")
+	out := make([]string, 0, len(segs))
+	cur := ""
+	for _, seg := range segs {
+		if seg == "" {
+			continue
+		}
+		cur += "/" + seg
+		out = append(out, cur)
+	}
+	return out
+}
+
+func configuredProtectedRawRefs(cfg config.AppConfig) []string {
+	out := make([]string, 0, 5+len(cfg.EffectiveCategories())*2)
+	out = append(out, cfg.MixedInbox, cfg.JavInbox, cfg.CnInbox, cfg.JavLibrary, cfg.CnLibrary)
+	for _, cat := range cfg.EffectiveCategories() {
+		out = append(out, cat.InboxDir, cat.LibraryDir)
+	}
+	return out
+}
+
+type protectedRefMatcher struct {
+	backend        string
+	protectedPaths []string
+	protectedIDs   map[string]struct{}
+}
+
+func newProtectedRefMatcher(ctx context.Context, client storage.Client, cfg config.AppConfig) *protectedRefMatcher {
+	backend := normalizedBackend(cfg)
+	if client != nil && strings.TrimSpace(client.BackendName()) != "" {
+		backend = strings.ToLower(strings.TrimSpace(client.BackendName()))
+	}
+	m := &protectedRefMatcher{
+		backend:      backend,
+		protectedIDs: make(map[string]struct{}),
+	}
+	seenPaths := make(map[string]struct{})
+	resolvedCache := make(map[string]string)
+
+	resolve115 := func(ref string) {
+		if client == nil || ref == "" {
+			return
+		}
+		if cid, ok := resolvedCache[ref]; ok {
+			if cid != "" {
+				m.protectedIDs[cid] = struct{}{}
+			}
+			return
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		cid, err := client.ResolveDir(ctx, ref)
+		cid = strings.TrimSpace(cid)
+		if err == nil && cid != "" {
+			resolvedCache[ref] = cid
+			m.protectedIDs[cid] = struct{}{}
+		} else {
+			resolvedCache[ref] = ""
+		}
+	}
+
+	for _, raw := range configuredProtectedRawRefs(cfg) {
+		norm := normalizeExplorerRef(backend, raw)
+		if norm == "" || norm == "/" || norm == "0" {
+			continue
+		}
+		if backend == config.Backend115 {
+			if isAllDigits(norm) {
+				m.protectedIDs[norm] = struct{}{}
+				continue
+			}
+			if _, ok := seenPaths[norm]; !ok {
+				seenPaths[norm] = struct{}{}
+				m.protectedPaths = append(m.protectedPaths, norm)
+			}
+			for _, prefix := range slashPathPrefixes(norm) {
+				m.protectedIDs[prefix] = struct{}{}
+				resolve115(prefix)
+			}
+			continue
+		}
+		if _, ok := seenPaths[norm]; !ok {
+			seenPaths[norm] = struct{}{}
+			m.protectedPaths = append(m.protectedPaths, norm)
+		}
+	}
+	return m
+}
+
+func (m *protectedRefMatcher) matches(ctx context.Context, client storage.Client, targetRef string) bool {
+	trimmed := strings.TrimSpace(targetRef)
+	if trimmed == "" || trimmed == "/" || (m.backend == config.Backend115 && trimmed == "0") {
 		return true
 	}
-	protected := make([]string, 0, 5+len(cfg.EffectiveCategories())*2)
-	protected = append(protected, cfg.MixedInbox, cfg.JavInbox, cfg.CnInbox, cfg.JavLibrary, cfg.CnLibrary)
-	for _, cat := range cfg.EffectiveCategories() {
-		protected = append(protected, cat.InboxDir, cat.LibraryDir)
+	norm := normalizeExplorerRef(m.backend, trimmed)
+	if norm == "" || norm == "/" || norm == "0" {
+		return true
 	}
-	for _, p := range protected {
-		if p = norm(p); p != "" && p == id {
-			return true
+	if _, ok := m.protectedIDs[norm]; ok {
+		return true
+	}
+	if strings.HasPrefix(norm, "/") {
+		for _, p := range m.protectedPaths {
+			if p == norm || strings.HasPrefix(p, norm+"/") {
+				return true
+			}
+		}
+	}
+	if m.backend == config.Backend115 && client != nil && !isAllDigits(norm) {
+		if ctx == nil || ctx.Err() == nil {
+			if resolved, err := client.ResolveDir(ctx, norm); err == nil {
+				resolved = strings.TrimSpace(resolved)
+				if resolved == "" || resolved == "0" {
+					return true
+				}
+				if _, ok := m.protectedIDs[resolved]; ok {
+					return true
+				}
+			}
 		}
 	}
 	return false
+}
+
+// isProtectedRef reports whether id is a backend root, a configured inbox/library directory, or any ancestor parent directory thereof.
+func isProtectedRef(cfg config.AppConfig, id string) bool {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" || trimmed == "/" || trimmed == "0" {
+		return true
+	}
+	return newProtectedRefMatcher(context.Background(), nil, cfg).matches(context.Background(), nil, id)
+}
+
+// isProtectedOrAncestorRef reports whether targetRef is a backend root, a configured inbox/library directory,
+// or any ancestor parent directory thereof (resolving 115 path-configured directories & ancestors to numeric CIDs).
+func isProtectedOrAncestorRef(ctx context.Context, client storage.Client, cfg config.AppConfig, targetRef string) bool {
+	return newProtectedRefMatcher(ctx, client, cfg).matches(ctx, client, targetRef)
 }
 
 func isRootRef(ref string) bool {
@@ -543,12 +710,17 @@ func isRootRef(ref string) bool {
 }
 
 func isSameOrSubpath(srcRef, destRef string) bool {
+	return isSameOrSubpathForBackend("", srcRef, destRef)
+}
+
+func isSameOrSubpathForBackend(backend, srcRef, destRef string) bool {
 	s := strings.TrimSpace(srcRef)
 	d := strings.TrimSpace(destRef)
 	if s == "" || d == "" {
 		return false
 	}
-	if strings.HasPrefix(s, "/") && strings.HasPrefix(d, "/") {
+	b := strings.ToLower(strings.TrimSpace(backend))
+	if b == config.BackendCD2 || strings.ContainsAny(s, `/\`) || strings.ContainsAny(d, `/\`) || (!isAllDigits(s) && !isAllDigits(d)) {
 		sc := cleanSlashPath(s)
 		dc := cleanSlashPath(d)
 		return sc == dc || strings.HasPrefix(dc, sc+"/")
@@ -651,11 +823,11 @@ func (s *Server) handleExplorerRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer closeFn()
-	if isProtectedRef(cfg, id) {
-		writeError(w, http.StatusBadRequest, "不能重命名云盘根目录或已配置的收件箱/目标库目录")
+	ctx := r.Context()
+	if isProtectedOrAncestorRef(ctx, client, cfg, id) {
+		writeError(w, http.StatusBadRequest, "不能重命名云盘根目录或已配置的收件箱/目标库目录（含上级保护目录）")
 		return
 	}
-	ctx := r.Context()
 	if err := client.Rename(ctx, id, newName, explorerPacer(cfg)); err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -684,13 +856,14 @@ func (s *Server) handleExplorerDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer closeFn()
+	ctx := r.Context()
+	matcher := newProtectedRefMatcher(ctx, client, cfg)
 	for _, ref := range refs {
-		if isProtectedRef(cfg, ref) {
-			writeError(w, http.StatusBadRequest, "不能删除云盘根目录或已配置的收件箱/目标库目录: "+ref)
+		if matcher.matches(ctx, client, ref) {
+			writeError(w, http.StatusBadRequest, "不能删除云盘根目录或已配置的收件箱/目标库目录（含上级保护目录）: "+ref)
 			return
 		}
 	}
-	ctx := r.Context()
 	if req.Permanent {
 		permDeleter, ok := client.(storage.ExplorerPermanentDeleter)
 		if !ok {
@@ -748,25 +921,36 @@ func (s *Server) handleExplorerMove(w http.ResponseWriter, r *http.Request) {
 	}
 	defer closeFn()
 
+	ctx := r.Context()
+	matcher := newProtectedRefMatcher(ctx, client, cfg)
 	for _, ref := range refs {
-		if isProtectedRef(cfg, ref) {
-			writeError(w, http.StatusBadRequest, "不能移动云盘根目录或已配置的收件箱/目标库目录: "+ref)
+		if matcher.matches(ctx, client, ref) {
+			writeError(w, http.StatusBadRequest, "不能移动云盘根目录或已配置的收件箱/目标库目录（含上级保护目录）: "+ref)
 			return
 		}
 	}
 
-	ctx := r.Context()
 	resolvedDest, err := client.ResolveDir(ctx, destRef)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	if normalizedBackend(cfg) == config.BackendCD2 && cleanSlashPath(resolvedDest) == "/" {
+	backendName := normalizedBackend(cfg)
+	if strings.TrimSpace(client.BackendName()) != "" {
+		backendName = strings.ToLower(strings.TrimSpace(client.BackendName()))
+	}
+	if backendName == config.BackendCD2 && cleanSlashPath(resolvedDest) == "/" {
 		writeError(w, http.StatusBadRequest, "不能移动到云盘根目录 /")
 		return
 	}
 	for _, ref := range refs {
-		if isSameOrSubpath(ref, resolvedDest) {
+		checkSrc := ref
+		if backendName == config.Backend115 && !isAllDigits(strings.TrimSpace(ref)) {
+			if rSrc, rErr := client.ResolveDir(ctx, ref); rErr == nil && strings.TrimSpace(rSrc) != "" {
+				checkSrc = strings.TrimSpace(rSrc)
+			}
+		}
+		if isSameOrSubpathForBackend(backendName, checkSrc, resolvedDest) {
 			writeError(w, http.StatusBadRequest, "不能将目录移动到自身或其子目录下: "+ref)
 			return
 		}
@@ -845,8 +1029,12 @@ func (s *Server) handleExplorerCopy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "不能复制到云盘根目录 /")
 		return
 	}
+	backendName := normalizedBackend(cfg)
+	if strings.TrimSpace(client.BackendName()) != "" {
+		backendName = strings.ToLower(strings.TrimSpace(client.BackendName()))
+	}
 	for _, ref := range refs {
-		if isSameOrSubpath(ref, resolvedDest) {
+		if isSameOrSubpathForBackend(backendName, ref, resolvedDest) {
 			writeError(w, http.StatusBadRequest, "不能将目录复制到自身或其子目录下: "+ref)
 			return
 		}
@@ -1065,8 +1253,12 @@ func (s *Server) handleExplorerDownload(w http.ResponseWriter, r *http.Request) 
 
 	// Never expose upstream CD2/115 URLs or Bearer tokens to the browser.
 	if mode == "url" {
+		streamURL := "/api/explorer/download?ref=" + url.QueryEscape(ref) + "&mode=stream"
+		if strings.TrimSpace(r.URL.Query().Get("name")) != "" {
+			streamURL += "&name=" + url.QueryEscape(fileName)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"url":    "/api/explorer/download?ref=" + url.QueryEscape(ref) + "&mode=stream",
+			"url":    streamURL,
 			"name":   fileName,
 			"direct": false,
 		})
@@ -1105,12 +1297,7 @@ func (s *Server) handleExplorerDownload(w http.ResponseWriter, r *http.Request) 
 		upReq.Header.Set(k, v)
 	}
 
-	streamClient := &http.Client{
-		Transport: &http.Transport{
-			ResponseHeaderTimeout: 30 * time.Second,
-		},
-	}
-	upResp, err := streamClient.Do(upReq)
+	upResp, err := explorerDownloadClient.Do(upReq)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "请求远端下载流失败: "+err.Error())
 		return
@@ -1158,10 +1345,33 @@ func buildAttachmentDisposition(fileName string) string {
 }
 
 type explorerBadRequestError struct {
-	msg string
+	msg    string
+	status int
 }
 
 func (e explorerBadRequestError) Error() string { return e.msg }
+
+func writeExplorerUploadError(w http.ResponseWriter, err error, prefix string) {
+	var maxBytesErr *http.MaxBytesError
+	if errors.As(err, &maxBytesErr) {
+		writeError(w, http.StatusRequestEntityTooLarge, "上传文件体积超出当前存储后端或服务限制")
+		return
+	}
+	var badReq explorerBadRequestError
+	if errors.As(err, &badReq) {
+		status := badReq.status
+		if status == 0 {
+			status = http.StatusBadRequest
+		}
+		writeError(w, status, badReq.Error())
+		return
+	}
+	if prefix != "" {
+		writeError(w, http.StatusBadRequest, prefix+err.Error())
+		return
+	}
+	writeError(w, http.StatusBadGateway, err.Error())
+}
 
 func (s *Server) handleExplorerUpload(w http.ResponseWriter, r *http.Request) {
 	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
@@ -1178,9 +1388,21 @@ func (s *Server) handleExplorerUpload(w http.ResponseWriter, r *http.Request) {
 	defer closeFn()
 	ctx := r.Context()
 
+	_, isStreamUploader := client.(storage.ExplorerStreamUploader)
+	_, isFallbackUploader := client.(storage.FileUploadClient)
+	if !isStreamUploader && !isFallbackUploader {
+		writeError(w, http.StatusBadRequest, "当前存储后端不支持文件上传")
+		return
+	}
+	if isStreamUploader {
+		r.Body = http.MaxBytesReader(w, r.Body, maxExplorerStreamUploadBytes)
+	} else {
+		r.Body = http.MaxBytesReader(w, r.Body, maxExplorerFallbackUploadBytes+(1<<20))
+	}
+
 	mr, err := r.MultipartReader()
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "解析上传表单失败: "+err.Error())
+		writeExplorerUploadError(w, err, "解析上传表单失败: ")
 		return
 	}
 
@@ -1199,13 +1421,16 @@ func (s *Server) handleExplorerUpload(w http.ResponseWriter, r *http.Request) {
 			return su.UploadStream(ctx, resolvedParent, name, src, explorerPacer(cfg))
 		}
 		if fu, ok := client.(storage.FileUploadClient); ok {
-			const maxFallbackUpload = 64 << 20
-			data, rerr := io.ReadAll(io.LimitReader(src, maxFallbackUpload+1))
+			maxFallback := maxExplorerFallbackUploadBytes
+			data, rerr := io.ReadAll(io.LimitReader(src, maxFallback+1))
 			if rerr != nil {
 				return "", 0, rerr
 			}
-			if len(data) > maxFallbackUpload {
-				return "", 0, explorerBadRequestError{msg: "当前存储后端仅支持不超过 64MB 的文件上传"}
+			if int64(len(data)) > maxFallback {
+				return "", 0, explorerBadRequestError{
+					msg:    "当前存储后端仅支持不超过 64MB 的文件上传",
+					status: http.StatusRequestEntityTooLarge,
+				}
 			}
 			p, uerr := fu.UploadFile(ctx, resolvedParent, name, data, explorerPacer(cfg))
 			return p, int64(len(data)), uerr
@@ -1233,7 +1458,7 @@ func (s *Server) handleExplorerUpload(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if perr != nil {
-			writeError(w, http.StatusBadRequest, "读取上传内容失败: "+perr.Error())
+			writeExplorerUploadError(w, perr, "读取上传内容失败: ")
 			return
 		}
 
@@ -1242,7 +1467,7 @@ func (s *Server) handleExplorerUpload(w http.ResponseWriter, r *http.Request) {
 			valBytes, rerr := io.ReadAll(io.LimitReader(part, 4096))
 			_ = part.Close()
 			if rerr != nil {
-				writeError(w, http.StatusBadRequest, "读取 parent_ref 失败: "+rerr.Error())
+				writeExplorerUploadError(w, rerr, "读取 parent_ref 失败: ")
 				return
 			}
 			parentRef = strings.TrimSpace(string(valBytes))
@@ -1267,16 +1492,15 @@ func (s *Server) handleExplorerUpload(w http.ResponseWriter, r *http.Request) {
 				uploadedPath, writtenSize, uerr = uploadFromReader(parentRef, fileName, part)
 				_ = part.Close()
 				if uerr != nil {
-					var badReq explorerBadRequestError
-					if errors.As(uerr, &badReq) {
-						writeError(w, http.StatusBadRequest, badReq.Error())
-					} else {
-						writeError(w, http.StatusBadGateway, uerr.Error())
-					}
+					writeExplorerUploadError(w, uerr, "")
 					return
 				}
 			} else {
-				// If file part arrived before parent_ref, spool temporarily so remaining parts can be read.
+				// If file part arrived before parent_ref, spool temporarily with a strict size cap so disk cannot fill up.
+				spoolCap := maxExplorerSpoolBytes
+				if !isStreamUploader && maxExplorerFallbackUploadBytes < spoolCap {
+					spoolCap = maxExplorerFallbackUploadBytes
+				}
 				tmp, terr := os.CreateTemp("", "kurakeep-upload-*")
 				if terr != nil {
 					_ = part.Close()
@@ -1284,11 +1508,19 @@ func (s *Server) handleExplorerUpload(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				spooledPath = tmp.Name()
-				_, cerr := io.Copy(tmp, part)
+				spooledBytes, cerr := io.Copy(tmp, io.LimitReader(part, spoolCap+1))
 				_ = part.Close()
 				_ = tmp.Close()
 				if cerr != nil {
-					writeError(w, http.StatusBadRequest, "读取上传文件流失败: "+cerr.Error())
+					writeExplorerUploadError(w, cerr, "读取上传文件流失败: ")
+					return
+				}
+				if spooledBytes > spoolCap {
+					if !isStreamUploader {
+						writeError(w, http.StatusRequestEntityTooLarge, "当前存储后端仅支持不超过 64MB 的文件上传")
+					} else {
+						writeError(w, http.StatusRequestEntityTooLarge, "上传文件超过临时缓冲落盘上限 (512MB)，请先传 parent_ref 字段后再传文件流")
+					}
 					return
 				}
 			}
@@ -1312,12 +1544,7 @@ func (s *Server) handleExplorerUpload(w http.ResponseWriter, r *http.Request) {
 		uploadedPath, writtenSize, uerr = uploadFromReader(parentRef, fileName, f)
 		_ = f.Close()
 		if uerr != nil {
-			var badReq explorerBadRequestError
-			if errors.As(uerr, &badReq) {
-				writeError(w, http.StatusBadRequest, badReq.Error())
-			} else {
-				writeError(w, http.StatusBadGateway, uerr.Error())
-			}
+			writeExplorerUploadError(w, uerr, "")
 			return
 		}
 	}

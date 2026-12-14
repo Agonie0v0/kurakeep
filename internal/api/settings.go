@@ -16,7 +16,70 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/Agonie0v0/kurakeep/internal/metatube"
+	"github.com/Agonie0v0/kurakeep/internal/notify"
 )
+
+const secretClearSentinel = "__CLEAR__"
+
+func resolveSecretOverride(incoming *string, current string) string {
+	if incoming == nil {
+		return current
+	}
+	trimmed := strings.TrimSpace(*incoming)
+	if trimmed == secretClearSentinel {
+		return ""
+	}
+	if trimmed == "" {
+		return current
+	}
+	return trimmed
+}
+
+func mergeImportedSecret(incoming, current string) string {
+	trimmed := strings.TrimSpace(incoming)
+	if trimmed == secretClearSentinel {
+		return ""
+	}
+	if trimmed == "" {
+		return current
+	}
+	return incoming
+}
+
+func applySecretClearSentinels(cfg *config.AppConfig, patch config.AppConfigPatch) {
+	isClear := func(p *string) bool {
+		return p != nil && strings.TrimSpace(*p) == secretClearSentinel
+	}
+	if isClear(patch.Cd2Token) {
+		cfg.Cd2Token = ""
+	}
+	if isClear(patch.Cookies115) {
+		cfg.Cookies115 = ""
+	}
+	if patch.MetaTube != nil && isClear(patch.MetaTube.Token) {
+		cfg.MetaTube.Token = ""
+	}
+	if patch.TPDB != nil && isClear(patch.TPDB.APIKey) {
+		cfg.TPDB.APIKey = ""
+	}
+	if patch.Ai != nil && isClear(patch.Ai.APIKey) {
+		cfg.Ai.APIKey = ""
+	}
+	if patch.Notify != nil {
+		if isClear(patch.Notify.TelegramBotToken) {
+			cfg.Notify.TelegramBotToken = ""
+		}
+		if isClear(patch.Notify.BarkKey) {
+			cfg.Notify.BarkKey = ""
+		}
+		if isClear(patch.Notify.WebhookSecret) {
+			cfg.Notify.WebhookSecret = ""
+		}
+	}
+	if patch.Emby != nil && isClear(patch.Emby.APIKey) {
+		cfg.Emby.APIKey = ""
+	}
+}
 
 type apiPublicNotifyConfig struct {
 	Enabled                bool   `json:"enabled"`
@@ -181,6 +244,7 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg.ApplyUpdate(patch)
+	applySecretClearSentinels(&cfg, patch)
 	if err := s.db.SaveConfig(r.Context(), cfg); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -261,19 +325,47 @@ func ensureNonNilWords(w config.WordsConfig) config.WordsConfig {
 	return w
 }
 
+type storageTestOverride struct {
+	Backend    *string `json:"backend"`
+	Cd2Address *string `json:"cd2_address"`
+	Cd2Token   *string `json:"cd2_token"`
+	Cookies115 *string `json:"cookies_115"`
+}
+
+func applyStorageTestOverride(base config.AppConfig, ov storageTestOverride) config.AppConfig {
+	out := base.Clone()
+	if ov.Backend != nil && strings.TrimSpace(*ov.Backend) != "" {
+		out.Backend = strings.ToLower(strings.TrimSpace(*ov.Backend))
+	}
+	if ov.Cd2Address != nil && strings.TrimSpace(*ov.Cd2Address) != "" {
+		out.Cd2Address = strings.TrimSpace(*ov.Cd2Address)
+	}
+	out.Cd2Token = resolveSecretOverride(ov.Cd2Token, out.Cd2Token)
+	out.Cookies115 = resolveSecretOverride(ov.Cookies115, out.Cookies115)
+	out.Normalize()
+	return out
+}
+
 func (s *Server) handleTestStorage(w http.ResponseWriter, r *http.Request) {
+	var ov storageTestOverride
+	if err := readOptionalJSON(r, &ov); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+
 	ctx := r.Context()
 	cfg, err := s.db.LoadConfig(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	testCfg := applyStorageTestOverride(cfg, ov)
 
-	client, err := s.engine.NewStorageClient(cfg)
+	client, err := s.engine.NewStorageClient(testCfg)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      false,
-			"backend": cfg.Backend,
+			"backend": testCfg.Backend,
 			"message": err.Error(),
 		})
 		return
@@ -318,6 +410,18 @@ func (s *Server) handleTestStorage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTestMetaTube(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled          *bool     `json:"enabled"`
+		BaseURL          *string   `json:"base_url"`
+		Token            *string   `json:"token"`
+		TimeoutSec       *int      `json:"timeout_sec"`
+		ProviderPriority *[]string `json:"provider_priority"`
+	}
+	if err := readOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+
 	ctx := r.Context()
 	cfg, err := s.db.LoadConfig(ctx)
 	if err != nil {
@@ -325,7 +429,28 @@ func (s *Server) handleTestMetaTube(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mt := metatube.NewClientFromConfig(cfg.MetaTube)
+	mtCfg := cfg.Clone().MetaTube
+	if req.Enabled != nil {
+		mtCfg.Enabled = *req.Enabled
+	}
+	if req.BaseURL != nil && strings.TrimSpace(*req.BaseURL) != "" {
+		mtCfg.BaseURL = strings.TrimRight(strings.TrimSpace(*req.BaseURL), "/")
+	}
+	mtCfg.Token = resolveSecretOverride(req.Token, mtCfg.Token)
+	if req.TimeoutSec != nil && *req.TimeoutSec > 0 {
+		mtCfg.TimeoutSec = *req.TimeoutSec
+	}
+	if req.ProviderPriority != nil {
+		prios := make([]string, 0, len(*req.ProviderPriority))
+		for _, p := range *req.ProviderPriority {
+			if trimmed := strings.TrimSpace(p); trimmed != "" {
+				prios = append(prios, trimmed)
+			}
+		}
+		mtCfg.ProviderPriority = prios
+	}
+
+	mt := metatube.NewClientFromConfig(mtCfg)
 	info, err := mt.TestConnection(ctx)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -335,7 +460,7 @@ func (s *Server) handleTestMetaTube(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	prov, title, latencyMs, scrapeErr := mt.ProbeLiveScrape(ctx, cfg.MetaTube, "SSIS-001")
+	prov, title, latencyMs, scrapeErr := mt.ProbeLiveScrape(ctx, mtCfg, "SSIS-001")
 	scrapeOK := scrapeErr == nil
 	scrapeMsg := ""
 	if scrapeOK {
@@ -358,14 +483,26 @@ func (s *Server) handleTestMetaTube(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListDirs(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		storageTestOverride
+		Ref string `json:"ref"`
+	}
+	if r.Method == http.MethodPost {
+		if err := readOptionalJSON(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "请求格式错误")
+			return
+		}
+	}
+
 	ctx := r.Context()
 	cfg, err := s.db.LoadConfig(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	testCfg := applyStorageTestOverride(cfg, req.storageTestOverride)
 
-	client, err := s.engine.NewStorageClient(cfg)
+	client, err := s.engine.NewStorageClient(testCfg)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -374,7 +511,10 @@ func (s *Server) handleListDirs(w http.ResponseWriter, r *http.Request) {
 		defer closer.Close()
 	}
 
-	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
+	ref := strings.TrimSpace(req.Ref)
+	if ref == "" {
+		ref = strings.TrimSpace(r.URL.Query().Get("ref"))
+	}
 	if ref == "" {
 		if strings.EqualFold(client.BackendName(), config.Backend115) {
 			ref = "0"
@@ -536,7 +676,7 @@ func (s *Server) storeMetaTubeImageCacheLocked(key string, data []byte, ct strin
 
 func writeMetaTubeImageOK(w http.ResponseWriter, data []byte, ct string) {
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", "private, max-age=86400")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
@@ -652,14 +792,104 @@ func (s *Server) handleMetaTubeImage(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func hasNotifyPatchFields(p apiNotifyConfigPatch) bool {
+	return p.Enabled != nil ||
+		p.NotifyOnSuccess != nil ||
+		p.NotifyOnError != nil ||
+		p.SkipEmptyRun != nil ||
+		p.SkipDryRun != nil ||
+		p.ProxyURL != nil ||
+		p.TelegramEnabled != nil ||
+		p.TelegramBotToken != nil ||
+		p.TelegramChatID != nil ||
+		p.TelegramBaseURL != nil ||
+		p.TelegramPollingEnabled != nil ||
+		len(p.TelegramAllowedChatIDs) > 0 ||
+		p.BarkEnabled != nil ||
+		p.BarkURL != nil ||
+		p.BarkKey != nil ||
+		p.WebhookEnabled != nil ||
+		p.WebhookURL != nil ||
+		p.WebhookSecret != nil
+}
+
 func (s *Server) handleTestNotify(w http.ResponseWriter, r *http.Request) {
-	ok, results, err := s.engine.TestNotify(r.Context())
+	var req struct {
+		apiNotifyConfigPatch
+		Notify *apiNotifyConfigPatch `json:"notify"`
+	}
+	if err := readOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	patchIn := req.apiNotifyConfigPatch
+	if req.Notify != nil {
+		patchIn = *req.Notify
+	}
+	if !hasNotifyPatchFields(patchIn) {
+		ok, results, err := s.engine.TestNotify(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      ok,
+			"results": results,
+		})
+		return
+	}
+
+	apiWrapper := apiAppConfigPatch{Notify: &patchIn}
+	cfgPatch, err := apiWrapper.toConfigPatch()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "telegram_allowed_chat_ids 格式错误")
+		return
+	}
+
+	cfg, err := s.db.LoadConfig(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	testCfg := cfg.Clone()
+	testCfg.ApplyUpdate(cfgPatch)
+	applySecretClearSentinels(&testCfg, cfgPatch)
+
+	notifier := notify.New(notify.Options{
+		Enabled:          testCfg.Notify.Enabled,
+		NotifyOnSuccess:  testCfg.Notify.NotifyOnSuccess,
+		NotifyOnError:    testCfg.Notify.NotifyOnError,
+		SkipEmptyRun:     testCfg.Notify.SkipEmptyRun,
+		SkipDryRun:       testCfg.Notify.SkipDryRun,
+		ProxyURL:         testCfg.Notify.ProxyURL,
+		TelegramEnabled:  testCfg.Notify.TelegramEnabled,
+		TelegramBotToken: testCfg.Notify.TelegramBotToken,
+		TelegramChatID:   testCfg.Notify.TelegramChatID,
+		TelegramBaseURL:  testCfg.Notify.TelegramBaseURL,
+		BarkEnabled:      testCfg.Notify.BarkEnabled,
+		BarkURL:          testCfg.Notify.BarkURL,
+		BarkKey:          testCfg.Notify.BarkKey,
+		WebhookEnabled:   testCfg.Notify.WebhookEnabled,
+		WebhookURL:       testCfg.Notify.WebhookURL,
+		WebhookSecret:    testCfg.Notify.WebhookSecret,
+	})
+	results := notifier.SendTest(r.Context())
+	if len(results) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      false,
+			"results": []notify.ChannelResult{},
+		})
+		return
+	}
+	allOK := true
+	for _, res := range results {
+		if !res.OK {
+			allOK = false
+			break
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      ok,
+		"ok":      allOK,
 		"results": results,
 	})
 }
@@ -781,33 +1011,15 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 			curCfg.ApplyUpdate(config.AppConfigPatch{Words: &wordsPatch})
 			savedCfg = curCfg
 		} else {
-			if strings.TrimSpace(fullIncoming.Cd2Token) == "" {
-				fullIncoming.Cd2Token = curCfg.Cd2Token
-			}
-			if strings.TrimSpace(fullIncoming.Cookies115) == "" {
-				fullIncoming.Cookies115 = curCfg.Cookies115
-			}
-			if strings.TrimSpace(fullIncoming.MetaTube.Token) == "" {
-				fullIncoming.MetaTube.Token = curCfg.MetaTube.Token
-			}
-			if strings.TrimSpace(fullIncoming.TPDB.APIKey) == "" {
-				fullIncoming.TPDB.APIKey = curCfg.TPDB.APIKey
-			}
-			if strings.TrimSpace(fullIncoming.Ai.APIKey) == "" {
-				fullIncoming.Ai.APIKey = curCfg.Ai.APIKey
-			}
-			if strings.TrimSpace(fullIncoming.Notify.TelegramBotToken) == "" {
-				fullIncoming.Notify.TelegramBotToken = curCfg.Notify.TelegramBotToken
-			}
-			if strings.TrimSpace(fullIncoming.Notify.BarkKey) == "" {
-				fullIncoming.Notify.BarkKey = curCfg.Notify.BarkKey
-			}
-			if strings.TrimSpace(fullIncoming.Notify.WebhookSecret) == "" {
-				fullIncoming.Notify.WebhookSecret = curCfg.Notify.WebhookSecret
-			}
-			if strings.TrimSpace(fullIncoming.Emby.APIKey) == "" {
-				fullIncoming.Emby.APIKey = curCfg.Emby.APIKey
-			}
+			fullIncoming.Cd2Token = mergeImportedSecret(fullIncoming.Cd2Token, curCfg.Cd2Token)
+			fullIncoming.Cookies115 = mergeImportedSecret(fullIncoming.Cookies115, curCfg.Cookies115)
+			fullIncoming.MetaTube.Token = mergeImportedSecret(fullIncoming.MetaTube.Token, curCfg.MetaTube.Token)
+			fullIncoming.TPDB.APIKey = mergeImportedSecret(fullIncoming.TPDB.APIKey, curCfg.TPDB.APIKey)
+			fullIncoming.Ai.APIKey = mergeImportedSecret(fullIncoming.Ai.APIKey, curCfg.Ai.APIKey)
+			fullIncoming.Notify.TelegramBotToken = mergeImportedSecret(fullIncoming.Notify.TelegramBotToken, curCfg.Notify.TelegramBotToken)
+			fullIncoming.Notify.BarkKey = mergeImportedSecret(fullIncoming.Notify.BarkKey, curCfg.Notify.BarkKey)
+			fullIncoming.Notify.WebhookSecret = mergeImportedSecret(fullIncoming.Notify.WebhookSecret, curCfg.Notify.WebhookSecret)
+			fullIncoming.Emby.APIKey = mergeImportedSecret(fullIncoming.Emby.APIKey, curCfg.Emby.APIKey)
 			fullIncoming.Normalize()
 			savedCfg = fullIncoming
 		}

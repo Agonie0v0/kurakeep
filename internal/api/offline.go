@@ -19,8 +19,10 @@ import (
 )
 
 const (
-	offlineListCacheTTL   = 30 * time.Second
-	offlineListRPCTimeout = 12 * time.Second
+	offlineListCacheTTL     = 30 * time.Second
+	offlineListRPCTimeout   = 12 * time.Second
+	kvOfflineTrackedHashes  = "offline_tracked_hashes"
+	maxOfflineTrackedHashes = 200
 )
 
 type offlineListCacheEntry struct {
@@ -266,7 +268,9 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	fetchOfflineList := func(parentCtx context.Context) (offlineListResponse, int, map[string]any, error) {
+	force := parseQueryBool(r.URL.Query().Get("force"))
+
+	fetchOfflineList := func(parentCtx context.Context, forceRefresh bool) (offlineListResponse, int, map[string]any, error) {
 		queryCtx, cancel := context.WithTimeout(parentCtx, offlineListRPCTimeout)
 		defer cancel()
 
@@ -302,7 +306,16 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 
 		var res storage.OfflineListResult
 		var lerr error
-		if lister, ok := oc.(storage.OfflinePathLister); ok && curBackend == config.BackendCD2 {
+		if forceRefresh {
+			if setter, ok := oc.(interface{ SetForceRefresh(bool) }); ok {
+				setter.SetForceRefresh(true)
+			}
+		}
+		if fl, ok := oc.(interface {
+			ListOfflineTasksInPathsWithForce(context.Context, []string, bool) (storage.OfflineListResult, error)
+		}); ok && curBackend == config.BackendCD2 {
+			res, lerr = fl.ListOfflineTasksInPathsWithForce(queryCtx, candidatePaths, forceRefresh)
+		} else if lister, ok := oc.(storage.OfflinePathLister); ok && curBackend == config.BackendCD2 {
 			res, lerr = lister.ListOfflineTasksInPaths(queryCtx, candidatePaths)
 		} else {
 			res, lerr = oc.ListOfflineTasks(queryCtx)
@@ -362,12 +375,11 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, resp)
 	}
 
-	force := parseQueryBool(r.URL.Query().Get("force"))
 	cacheKey := offlineConfigFingerprint(cfg)
 
 	if force {
 		startEpoch := s.currentOfflineEpoch()
-		resp, statusCode, errBody, ferr := fetchOfflineList(ctx)
+		resp, statusCode, errBody, ferr := fetchOfflineList(ctx, true)
 		if ferr == nil && statusCode == http.StatusOK && resp.Supported {
 			s.storeOfflineCacheIfUnchanged(cacheKey, resp, startEpoch)
 		}
@@ -433,7 +445,7 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 		}
 	}()
 
-	resp, statusCode, errBody, ferr := fetchOfflineList(context.Background())
+	resp, statusCode, errBody, ferr := fetchOfflineList(context.Background(), false)
 	flight.resp = resp
 	flight.statusCode = statusCode
 	flight.errBody = errBody
@@ -446,23 +458,23 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 
 func isEmptyOrRootOfflineTarget(dir string) bool {
 	s := strings.ReplaceAll(strings.TrimSpace(dir), `\`, "/")
-	if s == "" {
+	if s == "" || s == "0" {
 		return true
 	}
 	return strings.Trim(s, "/") == ""
 }
 
 func firstConfiguredOfflineInbox(cfg config.AppConfig) string {
-	if trimmed := strings.TrimSpace(cfg.MixedInbox); trimmed != "" {
+	if trimmed := strings.TrimSpace(cfg.MixedInbox); !isEmptyOrRootOfflineTarget(trimmed) {
 		return trimmed
 	}
 	for _, cat := range cfg.EnabledCategories() {
-		if trimmed := strings.TrimSpace(cat.InboxDir); trimmed != "" {
+		if trimmed := strings.TrimSpace(cat.InboxDir); !isEmptyOrRootOfflineTarget(trimmed) {
 			return trimmed
 		}
 	}
 	for _, p := range []string{cfg.JavInbox, cfg.CnInbox} {
-		if trimmed := strings.TrimSpace(p); trimmed != "" {
+		if trimmed := strings.TrimSpace(p); !isEmptyOrRootOfflineTarget(trimmed) {
 			return trimmed
 		}
 	}
@@ -551,6 +563,7 @@ func (s *Server) handleAddOfflineTasks(w http.ResponseWriter, r *http.Request) {
 	if torrents == nil {
 		torrents = []offlineTorrentSummary{}
 	}
+	s.recordTrackedOfflineHashes(context.WithoutCancel(r.Context()), hashes, torrents, urls)
 
 	s.auditOffline(r, fmt.Sprintf("提交离线任务 %d 条 (种子 %d 个) -> %s", len(urls), len(torrents), targetDir))
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -824,6 +837,69 @@ func dedupeOfflineURLs(urls []string) []string {
 		out = append(out, u)
 	}
 	return out
+}
+
+func (s *Server) recordTrackedOfflineHashes(ctx context.Context, returnedHashes []string, torrents []offlineTorrentSummary, submittedURLs []string) {
+	if s.db == nil {
+		return
+	}
+	var incoming []string
+	seenIncoming := make(map[string]struct{})
+	addHash := func(raw string) {
+		h := strings.ToLower(strings.TrimSpace(raw))
+		if h == "" {
+			return
+		}
+		if _, exists := seenIncoming[h]; exists {
+			return
+		}
+		seenIncoming[h] = struct{}{}
+		incoming = append(incoming, h)
+	}
+	for _, h := range returnedHashes {
+		addHash(h)
+	}
+	for _, t := range torrents {
+		addHash(t.InfoHash)
+	}
+	for _, u := range submittedURLs {
+		addHash(storage.ExtractMagnetInfoHash(u))
+	}
+	if len(incoming) == 0 {
+		return
+	}
+
+	s.offlineTrackMu.Lock()
+	defer s.offlineTrackMu.Unlock()
+
+	var existing []string
+	if raw, ok, err := s.db.GetKV(ctx, kvOfflineTrackedHashes); err == nil && ok && strings.TrimSpace(raw) != "" {
+		_ = json.Unmarshal([]byte(raw), &existing)
+	}
+
+	merged := make([]string, 0, len(existing)+len(incoming))
+	seenExisting := make(map[string]struct{}, len(existing))
+	for _, raw := range existing {
+		h := strings.ToLower(strings.TrimSpace(raw))
+		if h == "" {
+			continue
+		}
+		if _, inNew := seenIncoming[h]; inNew {
+			continue
+		}
+		if _, dup := seenExisting[h]; dup {
+			continue
+		}
+		seenExisting[h] = struct{}{}
+		merged = append(merged, h)
+	}
+	merged = append(merged, incoming...)
+	if len(merged) > maxOfflineTrackedHashes {
+		merged = merged[len(merged)-maxOfflineTrackedHashes:]
+	}
+	if encoded, err := json.Marshal(merged); err == nil {
+		_ = s.db.SetKV(ctx, kvOfflineTrackedHashes, string(encoded))
+	}
 }
 
 func parseQueryHashes(groups ...[]string) []string {
