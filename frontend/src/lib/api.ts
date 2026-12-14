@@ -510,12 +510,23 @@ export const api = {
     }),
 
   // Offline Download
-  listOfflineTasks: (force = false) =>
-    request<OfflineListResponse>(
-      force ? '/api/offline/tasks?force=1' : '/api/offline/tasks',
+  listOfflineTasks: (
+    opts: boolean | { sync?: boolean; force?: boolean } = false,
+  ) => {
+    const force = typeof opts === 'boolean' ? opts : Boolean(opts?.force);
+    const sync =
+      force || (typeof opts === 'object' && opts !== null && Boolean(opts.sync));
+    const path = force
+      ? '/api/offline/tasks?sync=1&force=1'
+      : sync
+        ? '/api/offline/tasks?sync=1'
+        : '/api/offline/tasks';
+    return request<OfflineListResponse>(
+      path,
       {},
-      { timeoutMs: 15_000 },
-    ),
+      { timeoutMs: sync ? 30_000 : 10_000 },
+    );
+  },
   addOfflineTasks: (payload: {
     urls: string[];
     torrents?: File[];

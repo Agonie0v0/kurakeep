@@ -70,6 +70,7 @@ export type BlockedSourcePolicy = 'review' | 'skip';
 
 export type NavSectionId =
   | 'overview'
+  | 'auto-organize'
   | 'offline'
   | 'inbox'
   | 'review'
@@ -85,7 +86,8 @@ export type NavSectionId =
 
 export type CanonicalNavPage = NavSectionId;
 
-export type InboxTabId = 'browse' | 'queue' | 'learn' | 'blacklist';
+export type AutoOrganizeTabId = 'run' | 'routes' | 'schedule' | 'runs';
+export type InboxTabId = 'browse' | 'manual' | 'queue' | 'learn' | 'blacklist';
 export type GovernanceTabId = 'duplicates' | 'rewash' | 'deadlinks' | 'emby';
 export type LabTabId = 'search' | 'sandbox' | 'words' | 'replay' | 'aliases';
 export type NamingTabId = 'words' | 'blacklist';
@@ -102,6 +104,7 @@ export type SettingsTabId =
   | 'system';
 
 export type NavSubTab =
+  | AutoOrganizeTabId
   | InboxTabId
   | GovernanceTabId
   | LabTabId
@@ -351,6 +354,7 @@ export interface InboxTargetItem {
   source_name: string;
   inbox_ref: string;
   route_hint: RouteMode | string;
+  force_route?: boolean;
   is_dir: boolean;
   size?: number;
   mtime?: number;
@@ -1258,6 +1262,8 @@ export interface OfflineListResponse {
   backend: BackendType | string;
   targets: OfflineTargetOption[];
   tasks: OfflineTask[];
+  synced_at?: number;
+  from_cache?: boolean;
   quota_total?: number;
   quota_remain?: number;
   quota?: OfflineQuotaInfo;
