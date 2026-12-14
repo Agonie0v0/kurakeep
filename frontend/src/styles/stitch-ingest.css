@@ -691,8 +691,13 @@
   border-bottom: 0;
 }
 
-.stitch-table tbody tr:hover {
+.stitch-table tbody tr:hover td {
   background: var(--row-hover);
+}
+
+.stitch-table tbody tr.sel td,
+.stitch-table tbody tr.sel:hover td {
+  background: var(--accent-soft);
 }
 
 .stitch-offline-progress-cell {

@@ -123,11 +123,20 @@ function logLevelBadgeVariant(level: string): BadgeVariant {
 function triggerLabel(trigger: string): string {
   switch ((trigger || '').trim().toLowerCase()) {
     case 'scheduler':
+    case 'schedule':
       return '定时巡检';
+    case 'auto':
+      return '自动整理';
     case 'offline_auto':
       return '离线自动';
     case 'telegram':
       return 'TG 触发';
+    case 'inbox_organize':
+      return '手动整理';
+    case 'review_approve':
+      return '待确认批准';
+    case 'review_batch':
+      return '批量批准';
     case 'manual':
       return '手动触发';
     default:
