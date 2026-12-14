@@ -386,6 +386,7 @@ func TestV1_RewashAndRollbackBothBackends(t *testing.T) {
 		t.Run(backend, func(t *testing.T) {
 			database := newTestDB(t)
 			ms := newMockStorage(backend)
+			ms.strictMissingDirs = true
 			inboxID := ms.ensurePath("/inbox/cn")
 			ms.ensurePath("/library/cn")
 			ms.ensurePath("/inbox/jav")
@@ -440,8 +441,12 @@ func TestV1_RewashAndRollbackBothBackends(t *testing.T) {
 			if err != nil || !execRes.OK || execRes.Renamed != 1 {
 				t.Fatalf("RewashExecute(%s) err=%v res=%+v", backend, err, execRes)
 			}
-			if _, statErr := os.Stat(filepath.Join(strmRoot, "标准影片", "测试影片.strm")); statErr != nil {
-				t.Fatalf("expected STRM dir renamed: %v", statErr)
+			if _, statErr := os.Stat(filepath.Join(strmRoot, "标准影片", "标准影片.strm")); statErr != nil {
+				t.Fatalf("expected STRM dir and inner .strm renamed: %v", statErr)
+			}
+			childrenAfterRewash := ms.listChildrenByPath("/library/cn/标准影片")
+			if len(childrenAfterRewash) != 1 || childrenAfterRewash[0].name != "标准影片.mp4" {
+				t.Fatalf("expected cloud inner video renamed to 标准影片.mp4, got %+v", childrenAfterRewash)
 			}
 
 			// Now test Rollback on a fresh live run

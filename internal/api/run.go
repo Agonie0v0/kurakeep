@@ -75,7 +75,22 @@ func (s *Server) handleQueryLogs(w http.ResponseWriter, r *http.Request) {
 	level := strings.TrimSpace(r.URL.Query().Get("level"))
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 
-	items, err := s.db.QueryLogs(r.Context(), limit, level, query)
+	var runIDPtr *int64
+	if rawRun := strings.TrimSpace(r.URL.Query().Get("run_id")); rawRun != "" {
+		parsedRun, err := strconv.ParseInt(rawRun, 10, 64)
+		if err != nil || parsedRun < 0 {
+			writeError(w, http.StatusBadRequest, "无效的 run_id 参数")
+			return
+		}
+		runIDPtr = &parsedRun
+	}
+
+	items, err := s.db.QueryLogsByFilter(r.Context(), db.LogFilter{
+		Limit: limit,
+		Level: level,
+		Query: query,
+		RunID: runIDPtr,
+	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

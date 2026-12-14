@@ -45,10 +45,11 @@ type mockStorage struct {
 	sources     map[string]*storage.DownloadSource
 	seq         int
 	connErr     error
-	mkdirCalls  []string
-	renameCalls []string
-	moveCalls   []string
-	deleteCalls [][]string
+	mkdirCalls        []string
+	renameCalls       []string
+	moveCalls         []string
+	deleteCalls       [][]string
+	strictMissingDirs bool
 }
 
 func newMockStorage(backend string) *mockStorage {
@@ -209,6 +210,11 @@ func (m *mockStorage) ListDir(ctx context.Context, dirID string) ([]storage.Entr
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.strictMissingDirs {
+		if dn, ok := m.nodes[dirID]; !ok || !dn.isDir {
+			return nil, &storage.StopRunError{Message: "dir not found: " + dirID}
+		}
+	}
 	var out []storage.Entry
 	for _, n := range m.nodes {
 		if n.parentID == dirID {
@@ -271,9 +277,35 @@ func (m *mockStorage) Rename(ctx context.Context, id, newName string, pacer *sto
 	n.name = newName
 	if m.backend == config.BackendCD2 {
 		newID := joinCD2ChildPath(n.parentID, newName)
+		oldIsDir := n.isDir
 		delete(m.nodes, id)
 		n.id = newID
 		m.nodes[newID] = n
+		if oldIsDir && id != "/" && id != newID {
+			oldPrefix := id + "/"
+			type childRemap struct {
+				oldKey string
+				node   *mockNode
+			}
+			var descendants []childRemap
+			for k, child := range m.nodes {
+				if strings.HasPrefix(k, oldPrefix) {
+					descendants = append(descendants, childRemap{oldKey: k, node: child})
+				}
+			}
+			for _, d := range descendants {
+				delete(m.nodes, d.oldKey)
+			}
+			for _, d := range descendants {
+				d.node.id = newID + strings.TrimPrefix(d.oldKey, id)
+				if d.node.parentID == id {
+					d.node.parentID = newID
+				} else if strings.HasPrefix(d.node.parentID, oldPrefix) {
+					d.node.parentID = newID + strings.TrimPrefix(d.node.parentID, id)
+				}
+				m.nodes[d.node.id] = d.node
+			}
+		}
 	}
 	return nil
 }
@@ -291,6 +323,9 @@ func (m *mockStorage) Move(ctx context.Context, id, targetDirID string, pacer *s
 	n, ok := m.nodes[id]
 	if !ok {
 		return &storage.StopRunError{Message: "move missing id: " + id}
+	}
+	if targetNode, tOK := m.nodes[targetDirID]; !tOK || !targetNode.isDir {
+		return &storage.StopRunError{Message: "move target dir not found: " + targetDirID}
 	}
 	n.parentID = targetDirID
 	if m.backend == config.BackendCD2 {
