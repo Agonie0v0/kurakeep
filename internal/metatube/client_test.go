@@ -35,8 +35,13 @@ func TestClientScrapeByNumberRankingAndTranslate(t *testing.T) {
 			if got := r.URL.Query().Get("q"); got != "SSIS-001" {
 				t.Errorf("search q = %q, want SSIS-001", got)
 			}
-			if got := r.URL.Query().Get("fallback"); got != "true" {
-				t.Errorf("search fallback = %q, want true", got)
+			provParam := r.URL.Query().Get("provider")
+			wantFallback := "false"
+			if provParam == "" {
+				wantFallback = "true"
+			}
+			if got := r.URL.Query().Get("fallback"); got != wantFallback {
+				t.Errorf("search provider=%q fallback=%q, want %q", provParam, got, wantFallback)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"data": []MovieSearchResult{
@@ -447,5 +452,97 @@ func TestScrapeByNumberLegacyConfigFallbackToAVBASE(t *testing.T) {
 	mu.Unlock()
 	if avbaseHits != 1 {
 		t.Fatalf("expected AVBASE to be queried once as fallback, got %d", avbaseHits)
+	}
+}
+
+func TestScrapeByNumberRejectsFuzzyMismatchAndSingleFallbackSearch(t *testing.T) {
+	var mu sync.Mutex
+	var searchCalls []string
+	detailCalled := false
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/v1/providers":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": ProvidersInfo{
+					MovieProviders: map[string]string{"FANZA": "1.0", "JAVDB": "1.0"},
+				},
+			})
+		case r.URL.Path == "/v1/movies/search":
+			prov := r.URL.Query().Get("provider")
+			fb := r.URL.Query().Get("fallback")
+			mu.Lock()
+			searchCalls = append(searchCalls, prov+":"+fb)
+			mu.Unlock()
+			// Return only tier=1 substring mismatch (SSIS-123 for query SSIS-12) and tier=0 unrelated match.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []MovieSearchResult{
+					{ID: "ssis123", Number: "SSIS-123", Title: "Substring Mismatch", Provider: "FANZA", Score: 9.8},
+					{ID: "unrelated", Number: "ABP-999", Title: "Unrelated", Provider: "JAVDB", Score: 9.9},
+				},
+			})
+		case strings.HasPrefix(r.URL.Path, "/v1/movies/"):
+			mu.Lock()
+			detailCalled = true
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := config.DefaultConfig().MetaTube
+	cfg.BaseURL = srv.URL
+	cfg.ProviderPriority = []string{"FANZA", "JAVDB"}
+	client := NewClientFromConfig(cfg)
+
+	_, err := client.ScrapeByNumber(context.Background(), "SSIS-12", cfg)
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound when all candidates have numberMatchTier < 2, got %v", err)
+	}
+	mu.Lock()
+	gotDetail := detailCalled
+	calls := slices.Clone(searchCalls)
+	mu.Unlock()
+	if gotDetail {
+		t.Fatal("GetMovieInfo must not be called for candidates with numberMatchTier < 2")
+	}
+	// 2 explicit provider searches with fallback=false + 1 single fallback search with provider="" and fallback=true
+	fallbackCount := 0
+	for _, c := range calls {
+		if c == ":true" {
+			fallbackCount++
+		} else if strings.HasSuffix(c, ":true") {
+			t.Errorf("explicit provider call unexpectedly used fallback=true: %s", c)
+		}
+	}
+	if fallbackCount != 1 {
+		t.Errorf("expected exactly 1 fallback search (:true), got %d in %v", fallbackCount, calls)
+	}
+}
+
+func TestFetchImageRejectsOversizedPayload(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		// Stream maxImageBytes + 16 bytes without upfront Content-Length (chunked)
+		chunk := make([]byte, 64<<10)
+		written := 0
+		target := maxImageBytes + 16
+		for written < target {
+			n := min(len(chunk), target-written)
+			if _, err := w.Write(chunk[:n]); err != nil {
+				return
+			}
+			written += n
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL, "", 10*time.Second)
+	_, _, err := client.FetchImage(context.Background(), "primary", "FANZA", "oversized")
+	if err == nil {
+		t.Fatal("expected error when image exceeds maxImageBytes, got nil")
 	}
 }

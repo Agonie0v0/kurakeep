@@ -63,38 +63,38 @@ var (
 	fullDateCompactRe = regexp.MustCompile(`(?:^|[^0-9])((?:19|20)\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:$|[^0-9])`)
 
 	// Number tier regexes.
-	fc2Re             = regexp.MustCompile(`(?i)(?:^|` + sep + `)FC2[-_ ]?(?:PPV[-_ ]?)?(\d{5,7})(?:$|` + sep + `)`)
-	heyzoRe           = regexp.MustCompile(`(?i)(?:^|` + sep + `)(HEYZO)[-_ ]?(\d{3,4})(?:$|` + sep + `)`)
-	tokyoHotHintRe    = regexp.MustCompile(`(?i)(?:^|` + sep + `)tokyo[-_ ]?hot(?:$|` + sep + `)`)
-	tokyoHotCodeRe    = regexp.MustCompile(`(?i)(?:^|` + sep + `)([nk]\d{3,5})(?:$|` + sep + `)`)
-	bareTokyoHotRe    = regexp.MustCompile(`(?i)(?:^|` + sep + `)(n\d{4})(?:$|` + sep + `)`)
-	uncensoredAttachedRe = regexp.MustCompile(`(?i)(?:^|` + sep + `)(?:1pondo|carib(?:beancom)?|10musume|pacopacomama)[-_ ]?(\d{6}[-_]\d{2,3})(?:$|` + sep + `)`)
+	fc2Re                = regexp.MustCompile(`(?i)(?:^|` + sep + `)FC2[-_ ]?(?:PPV[-_ ]?)?(\d{5,7})([CcUu]?)(?:$|` + sep + `)`)
+	heyzoRe              = regexp.MustCompile(`(?i)(?:^|` + sep + `)(HEYZO)[-_ ]?(\d{3,4})([CcUu]?)(?:$|` + sep + `)`)
+	tokyoHotHintRe       = regexp.MustCompile(`(?i)(?:^|` + sep + `)tokyo[-_ ]?hot(?:$|` + sep + `)`)
+	tokyoHotCodeRe       = regexp.MustCompile(`(?i)(?:^|` + sep + `)([nk]\d{3,5})([CcUu]?)(?:$|` + sep + `)`)
+	bareTokyoHotRe       = regexp.MustCompile(`(?i)(?:^|` + sep + `)(n\d{4})([CcUu]?)(?:$|` + sep + `)`)
+	uncensoredAttachedRe = regexp.MustCompile(`(?i)(?:^|` + sep + `)(?:1pondo|carib(?:beancom)?|10musume|pacopacomama)[-_ ]?(\d{6}[-_]\d{2,3})([CcUu]?)(?:$|` + sep + `)`)
 	uncensoredHintRe     = regexp.MustCompile(`(?i)(?:^|` + sep + `)(?:1pondo|carib(?:beancom)?|10musume|pacopacomama)(?:$|` + sep + `)`)
-	uncensoredCodeRe  = regexp.MustCompile(`(?:^|` + sep + `)(\d{6}[-_]\d{2,3})(?:$|` + sep + `)`)
-	bareUncensoredRe  = regexp.MustCompile(`(?:^|` + sep + `)(\d{6}[-_]\d{3})(?:$|` + sep + `)`)
-	amateurRe         = regexp.MustCompile(`(?i)(?:^|` + sep + `)(\d{3}[A-Za-z]{3,5})([-_ ]?)(\d{3,5})(?:$|` + sep + `)`)
-	t28Re             = regexp.MustCompile(`(?i)(?:^|` + sep + `)(T28)[-_ ]?(\d{3,4})(?:$|` + sep + `)`)
-	s2mbdRe           = regexp.MustCompile(`(?i)(?:^|` + sep + `)(S2MBD)[-_ ]?(\d{3,4})(?:$|` + sep + `)`)
-	mkdSRe            = regexp.MustCompile(`(?i)(?:^|` + sep + `)(MKD)[-_ ]?(S\d{2,3})(?:$|` + sep + `)`)
-	mkyRe             = regexp.MustCompile(`(?i)(?:^|` + sep + `)(MKY)[-_ ]?([A-Za-z]{2})[-_ ]?(\d{3})(?:$|` + sep + `)`)
-	standardRe        = regexp.MustCompile(`(?:^|` + sep + `)(([A-Za-z]{2,6})([-_ ]?)(\d{3,5})([A-Za-z]?))(?:$|` + sep + `)`)
+	uncensoredCodeRe     = regexp.MustCompile(`(?:^|` + sep + `)(\d{6}[-_]\d{2,3})([CcUu]?)(?:$|` + sep + `)`)
+	bareUncensoredRe     = regexp.MustCompile(`(?:^|` + sep + `)(\d{6}[-_]\d{3})([CcUu]?)(?:$|` + sep + `)`)
+	amateurRe            = regexp.MustCompile(`(?i)(?:^|` + sep + `)(\d{3}[A-Za-z]{3,5})([-_ ]?)(\d{3,5})([CcUu]?)(?:$|` + sep + `)`)
+	t28Re                = regexp.MustCompile(`(?i)(?:^|` + sep + `)(T28)[-_ ]?(\d{3,4})([CcUu]?)(?:$|` + sep + `)`)
+	s2mbdRe              = regexp.MustCompile(`(?i)(?:^|` + sep + `)(S2MBD)[-_ ]?(\d{3,4})([CcUu]?)(?:$|` + sep + `)`)
+	mkdSRe               = regexp.MustCompile(`(?i)(?:^|` + sep + `)(MKD)[-_ ]?(S\d{2,3})([CcUu]?)(?:$|` + sep + `)`)
+	mkyRe                = regexp.MustCompile(`(?i)(?:^|` + sep + `)(MKY)[-_ ]?([A-Za-z]{2})[-_ ]?(\d{3})([CcUu]?)(?:$|` + sep + `)`)
+	standardRe           = regexp.MustCompile(`(?:^|` + sep + `)(([A-Za-z]{2,6})([-_ ]?)(\d{3,5})([A-Za-z]?))(?:$|` + sep + `)`)
 
 	// Subtitle / uncensored markers.
-	chSubDashRe         = regexp.MustCompile(`(?i)(?:[-_.(\[【（]C)(?:$|[\s._\-\[\]()【】（）])`)
-	chSubWordRe         = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\]()【】（）]|[0-9])(CHS|CHT|CH)(?:$|[\s._\-\[\]()【】（）])`)
+	chSubDashRe         = regexp.MustCompile(`(?i)(?:[-_.(\[【（]C)(?:$|` + sep + `)`)
+	chSubWordRe         = regexp.MustCompile(`(?i)(?:^|` + sep + `|[0-9])(CHS|CHT|CH)(?:$|` + sep + `)`)
 	chSubCJKRe          = regexp.MustCompile(`中字|中文|字幕`)
-	uncensoredChineseRe = regexp.MustCompile(`(?i)(?:[-_\s.\[\](【（]|[0-9])UC(?:$|[\s._\-\[\]()【】（）])`)
-	uncensoredOnlyRe    = regexp.MustCompile(`(?i)[-_\[【(（]U(?:$|[\s._\-\[\]()【】（）])`)
+	uncensoredChineseRe = regexp.MustCompile(`(?i)(?:[-_\s.\[\](【（]|[0-9])(?:UC|CU)(?:$|` + sep + `)`)
+	uncensoredOnlyRe    = regexp.MustCompile(`(?i)[-_\[【(（]U(?:$|` + sep + `)`)
 	uncensoredWordRe    = regexp.MustCompile(`(?i)(?:^|` + sep + `)(?:UNCENSORED|LEAK)(?:$|` + sep + `)|无码|無碼|破解|流出`)
 
 	// Part markers.
-	cdPartRe          = regexp.MustCompile(`(?i)(?:^|` + sep + `)(?:CD|Part|Disc)[-_ ]?(\d{1,2})(?:$|` + sep + `)`)
-	numericSerialRe   = regexp.MustCompile(`(?i)^(?:p[-_ ]?)?(\d{1,2})$`)
-	trailingABDCRe    = regexp.MustCompile(`(?i)[-_]([ABD])[-_]C$`)
-	trailingADRe   = regexp.MustCompile(`(?i)[-_]([A-D])$`)
+	cdPartRe        = regexp.MustCompile(`(?i)(?:^|` + sep + `)(?:CD|Part|Disc)[-_ ]?(\d{1,2})(?:$|` + sep + `)`)
+	numericSerialRe = regexp.MustCompile(`(?i)^(?:p[-_ ]?)?(\d{1,2})$`)
+	trailingABDCRe  = regexp.MustCompile(`(?i)[-_]([ABD])[-_]C$`)
+	trailingADRe    = regexp.MustCompile(`(?i)[-_]([A-D])$`)
 
 	// Trailing tag stripping on candidate string for number detection (e.g. SSIS-001UC / SSIS-001CH).
-	attachedTagRe = regexp.MustCompile(`(?i)([0-9])(CHS|CHT|CH|UC)(?:$|` + sep + `)`)
+	attachedTagRe = regexp.MustCompile(`(?i)([0-9])(CHS|CHT|CH|UC|CU)(?:$|` + sep + `)`)
 )
 
 var standardPrefixBlacklist = map[string]bool{
@@ -285,130 +285,169 @@ func ParseName(raw string) ParseResult {
 	return res
 }
 
+func applyAttachedCU(res *ParseResult, suffix string) {
+	switch strings.ToUpper(suffix) {
+	case "C":
+		res.HasChineseSub = true
+	case "U":
+		res.IsUncensored = true
+	}
+}
+
 func matchJAVNumber(res *ParseResult, s string) {
 	// 1. FC2
-	if m := fc2Re.FindStringSubmatch(s); len(m) == 2 {
+	if m := fc2Re.FindStringSubmatch(s); len(m) == 3 {
 		res.IsJAV = true
 		res.Number = "FC2-PPV-" + m[1]
 		res.RawMatch = strings.TrimSpace(m[0])
 		res.Confidence = "high"
+		applyAttachedCU(res, m[2])
 		return
 	}
 
 	// 2. Uncensored studios
-	if m := heyzoRe.FindStringSubmatch(s); len(m) == 3 {
+	if m := heyzoRe.FindStringSubmatch(s); len(m) == 4 {
 		res.IsJAV = true
 		res.Number = "HEYZO-" + m[2]
 		res.RawMatch = strings.TrimSpace(m[0])
 		res.Confidence = "high"
+		applyAttachedCU(res, m[3])
 		return
 	}
-	if m := uncensoredAttachedRe.FindStringSubmatch(s); len(m) == 2 {
+	if m := uncensoredAttachedRe.FindStringSubmatch(s); len(m) == 3 {
 		res.IsJAV = true
 		res.Number = m[1]
-		res.RawMatch = m[1]
+		res.RawMatch = m[1] + m[2]
 		res.Confidence = "high"
+		applyAttachedCU(res, m[2])
 		return
 	}
 	if uncensoredHintRe.MatchString(s) {
-		if m := uncensoredCodeRe.FindStringSubmatch(s); len(m) == 2 {
+		if m := uncensoredCodeRe.FindStringSubmatch(s); len(m) == 3 {
 			res.IsJAV = true
 			res.Number = m[1]
-			res.RawMatch = m[1]
+			res.RawMatch = m[1] + m[2]
 			res.Confidence = "high"
+			applyAttachedCU(res, m[2])
 			return
 		}
 	}
 	if tokyoHotHintRe.MatchString(s) {
-		if m := tokyoHotCodeRe.FindStringSubmatch(s); len(m) == 2 {
+		if m := tokyoHotCodeRe.FindStringSubmatch(s); len(m) == 3 {
 			res.IsJAV = true
 			res.Number = strings.ToLower(m[1])
-			res.RawMatch = m[1]
+			res.RawMatch = m[1] + m[2]
 			res.Confidence = "high"
+			applyAttachedCU(res, m[2])
 			return
 		}
 	}
-	if m := bareUncensoredRe.FindStringSubmatch(s); len(m) == 2 && validMMDDYY(m[1][:6]) {
+	if m := bareUncensoredRe.FindStringSubmatch(s); len(m) == 3 && validMMDDYY(m[1][:6]) {
 		res.IsJAV = true
 		res.Number = m[1]
-		res.RawMatch = m[1]
+		res.RawMatch = m[1] + m[2]
 		res.Confidence = "medium"
+		applyAttachedCU(res, m[2])
 		return
 	}
-	if m := bareTokyoHotRe.FindStringSubmatch(s); len(m) == 2 {
+	if m := bareTokyoHotRe.FindStringSubmatch(s); len(m) == 3 {
 		res.IsJAV = true
 		res.Number = strings.ToLower(m[1])
-		res.RawMatch = m[1]
+		res.RawMatch = m[1] + m[2]
 		res.Confidence = "medium"
+		applyAttachedCU(res, m[2])
 		return
 	}
 
 	// 3. Amateur numeric prefix (e.g. 200GANA-1234, 259LUXU-1234, 300MIUM-999)
-	if m := amateurRe.FindStringSubmatch(s); len(m) == 4 {
+	if m := amateurRe.FindStringSubmatch(s); len(m) == 5 {
 		res.IsJAV = true
 		res.Number = strings.ToUpper(m[1]) + "-" + m[3]
-		res.RawMatch = m[1] + m[2] + m[3]
+		res.RawMatch = m[1] + m[2] + m[3] + m[4]
 		if m[2] != "" {
 			res.Confidence = "high"
 		} else {
 			res.Confidence = "medium"
 		}
+		applyAttachedCU(res, m[4])
 		return
 	}
 
 	// 4. Special hybrid numbers
-	if m := t28Re.FindStringSubmatch(s); len(m) == 3 {
+	if m := t28Re.FindStringSubmatch(s); len(m) == 4 {
 		res.IsJAV = true
 		res.Number = "T28-" + m[2]
 		res.RawMatch = strings.TrimSpace(m[0])
 		res.Confidence = "high"
+		applyAttachedCU(res, m[3])
 		return
 	}
-	if m := s2mbdRe.FindStringSubmatch(s); len(m) == 3 {
+	if m := s2mbdRe.FindStringSubmatch(s); len(m) == 4 {
 		res.IsJAV = true
 		res.Number = "S2MBD-" + m[2]
 		res.RawMatch = strings.TrimSpace(m[0])
 		res.Confidence = "high"
+		applyAttachedCU(res, m[3])
 		return
 	}
-	if m := mkdSRe.FindStringSubmatch(s); len(m) == 3 {
+	if m := mkdSRe.FindStringSubmatch(s); len(m) == 4 {
 		res.IsJAV = true
 		res.Number = "MKD-" + strings.ToUpper(m[2])
 		res.RawMatch = strings.TrimSpace(m[0])
 		res.Confidence = "high"
+		applyAttachedCU(res, m[3])
 		return
 	}
-	if m := mkyRe.FindStringSubmatch(s); len(m) == 4 {
+	if m := mkyRe.FindStringSubmatch(s); len(m) == 5 {
 		res.IsJAV = true
 		res.Number = "MKY-" + strings.ToUpper(m[2]) + "-" + m[3]
 		res.RawMatch = strings.TrimSpace(m[0])
 		res.Confidence = "high"
+		applyAttachedCU(res, m[4])
 		return
 	}
 
-	// 5. Standard censored JAV (scan all matches, skipping blacklisted tokens)
-	matches := standardRe.FindAllStringSubmatch(s, -1)
-	for _, m := range matches {
-		if len(m) < 6 {
-			continue
+	// 5. Standard censored JAV (scan iteratively without consuming trailing separator on skipped tokens)
+	for offset := 0; offset < len(s); {
+		sub := s[offset:]
+		loc := standardRe.FindStringSubmatchIndex(sub)
+		if loc == nil || len(loc) < 12 {
+			break
 		}
-		fullToken := strings.ToUpper(m[1])
-		prefix := strings.ToUpper(m[2])
-		sepChar := m[3]
-		digits := m[4]
-		trailing := strings.ToUpper(m[5])
+		rawToken := sub[loc[2]:loc[3]]
+		fullToken := strings.ToUpper(rawToken)
+		prefix := strings.ToUpper(sub[loc[4]:loc[5]])
+		sepChar := sub[loc[6]:loc[7]]
+		digits := sub[loc[8]:loc[9]]
+		trailing := strings.ToUpper(sub[loc[10]:loc[11]])
 
-		if standardPrefixBlacklist[prefix] || standardTokenBlacklist[fullToken] {
+		// Advance only to the end of group 1 (loc[3]) so any trailing separator remains
+		// available as the leading delimiter for the immediately following token.
+		nextOffset := offset + loc[3]
+		if nextOffset <= offset {
+			nextOffset = offset + 1
+		}
+		offset = nextOffset
+
+		baseToken := fullToken
+		if trailing == "C" || trailing == "U" {
+			baseToken = fullToken[:len(fullToken)-1]
+		}
+		if standardPrefixBlacklist[prefix] || standardTokenBlacklist[fullToken] || standardTokenBlacklist[baseToken] {
 			continue
 		}
 		if len(prefix) == 2 && sepChar == "" && digits == "264" {
 			continue
 		}
 
-		// If the trailing single letter is C/U without separator? Wait: handle standard match cleanly.
+		if trailing == "C" || trailing == "U" {
+			applyAttachedCU(res, trailing)
+			trailing = ""
+		}
+
 		res.IsJAV = true
 		res.Number = prefix + "-" + digits + trailing
-		res.RawMatch = m[1]
+		res.RawMatch = rawToken
 		switch {
 		case sepChar == "-" || sepChar == "_":
 			res.Confidence = "high"

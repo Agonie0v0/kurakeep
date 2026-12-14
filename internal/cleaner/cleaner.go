@@ -180,29 +180,26 @@ func stripDates(text string) string {
 	return text
 }
 
-func buildTokenRegex(words config.WordsConfig, normalizeSimplified bool) *regexp.Regexp {
-	tokens := make([]string, 0, len(words.AdWords)+len(words.TechTokens))
-	seen := make(map[string]struct{}, len(words.AdWords)+len(words.TechTokens))
-	addTok := func(w string) {
+func buildWordListRegex(wordList []string, normalizeSimplified bool) *regexp.Regexp {
+	if len(wordList) == 0 {
+		return nil
+	}
+	tokens := make([]string, 0, len(wordList))
+	seen := make(map[string]struct{}, len(wordList))
+	for _, w := range wordList {
 		t := strings.TrimSpace(w)
 		if t == "" {
-			return
+			continue
 		}
 		if normalizeSimplified {
 			t = ToSimplified(t)
 		}
 		key := strings.ToLower(t)
 		if _, ok := seen[key]; ok {
-			return
+			continue
 		}
 		seen[key] = struct{}{}
 		tokens = append(tokens, t)
-	}
-	for _, w := range words.AdWords {
-		addTok(w)
-	}
-	for _, w := range words.TechTokens {
-		addTok(w)
 	}
 	sort.SliceStable(tokens, func(i, j int) bool {
 		return len([]rune(tokens[i])) > len([]rune(tokens[j]))
@@ -215,6 +212,34 @@ func buildTokenRegex(words config.WordsConfig, normalizeSimplified bool) *regexp
 		escaped[i] = regexp.QuoteMeta(tok)
 	}
 	return regexp.MustCompile(`(?i)(?:` + strings.Join(escaped, "|") + `)`)
+}
+
+func buildTokenRegex(words config.WordsConfig, normalizeSimplified bool) *regexp.Regexp {
+	combined := make([]string, 0, len(words.AdWords)+len(words.TechTokens))
+	combined = append(combined, words.AdWords...)
+	combined = append(combined, words.TechTokens...)
+	return buildWordListRegex(combined, normalizeSimplified)
+}
+
+func isAdBracketInner(inner string, words config.WordsConfig, normalizeSimplified bool) bool {
+	lowerInner := strings.ToLower(inner)
+	for _, hint := range words.BracketHints {
+		h := strings.TrimSpace(hint)
+		if normalizeSimplified && h != "" {
+			h = ToSimplified(h)
+		}
+		if h != "" && strings.Contains(lowerInner, strings.ToLower(h)) {
+			return true
+		}
+	}
+	if builtinBracketHint.MatchString(inner) {
+		return true
+	}
+	// If bracket contains a domain/URL without a following "@title" payload, treat the whole bracket as site spam.
+	if !domainAtRe.MatchString(inner) && (urlRe.MatchString(inner) || wwwDomainRe.MatchString(inner) || domainRe.MatchString(inner)) {
+		return true
+	}
+	return false
 }
 
 func stripDomains(s string) string {
@@ -367,12 +392,13 @@ func applyTitleAliases(text string, aliases []TitleAlias, normalizeSimplified bo
 	valid := make([]normalizedAlias, 0, len(aliases))
 	for _, a := range aliases {
 		pat := strings.TrimSpace(norm.NFKC.String(a.Pattern))
-		canon := strings.TrimSpace(a.Canonical)
+		canon := strings.TrimSpace(norm.NFKC.String(a.Canonical))
 		if pat == "" || canon == "" {
 			continue
 		}
 		if normalizeSimplified {
 			pat = ToSimplified(pat)
+			canon = ToSimplified(canon)
 		}
 		valid = append(valid, normalizedAlias{
 			pattern:   pat,
@@ -436,16 +462,24 @@ func applyTitleAliases(text string, aliases []TitleAlias, normalizeSimplified bo
 		}
 
 		// Avoid double-expanding when text already contains the canonical form around this match
-		// (e.g. alias "玩偶" -> "玩偶姐姐" on text already containing "玩偶姐姐").
+		// (e.g. alias "玩偶" -> "玩偶姐姐" on text already containing "玩偶姐姐",
+		// or Traditional alias "麻豆" -> "麻豆傳媒" on "麻豆传媒 沈娜娜").
 		alreadyCanonical := false
 		lowerCanon := strings.ToLower(a.canonical)
-		if len(lowerCanon) == len(a.canonical) {
-			if off := strings.Index(lowerCanon, a.lowerPat); off >= 0 {
+		if len(lowerCanon) == len(a.canonical) && a.lowerPat != "" {
+			for searchFrom := 0; searchFrom <= len(lowerCanon)-len(a.lowerPat); {
+				idx := strings.Index(lowerCanon[searchFrom:], a.lowerPat)
+				if idx < 0 {
+					break
+				}
+				off := searchFrom + idx
 				canonStart := start - off
 				canonEnd := canonStart + len(a.canonical)
 				if canonStart >= 0 && canonEnd <= len(text) && strings.EqualFold(text[canonStart:canonEnd], a.canonical) {
 					alreadyCanonical = true
+					break
 				}
+				searchFrom = off + 1
 			}
 		}
 
@@ -481,34 +515,44 @@ func CleanTitleWithOptions(raw string, maxLen int, words config.WordsConfig, opt
 	if opts.NormalizeSimplified {
 		text = ToSimplified(text)
 	}
+	adTokRe := buildWordListRegex(words.AdWords, opts.NormalizeSimplified)
 	customTokRe := buildTokenRegex(words, opts.NormalizeSimplified)
 
-	// 1) Brackets FIRST (before stripDomains removes domain hints inside brackets):
-	// drop whole block if hint/domain matches or if stripping noise/dates leaves it empty.
+	// 1) Strip ad-brackets FIRST (before stripDomains removes domain hints inside brackets),
+	// and capture adStrippedStem right after ad-brackets, domains, and ad-words removal
+	// so fallback on date/pure-number filenames never resurrects ad domains!
 	text = bracketRe.ReplaceAllStringFunc(text, func(match string) string {
 		sub := bracketRe.FindStringSubmatch(match)
 		if len(sub) < 2 {
 			return " "
 		}
 		inner := sub[1]
-		lowerInner := strings.ToLower(inner)
-		for _, hint := range words.BracketHints {
-			h := strings.TrimSpace(hint)
-			if opts.NormalizeSimplified && h != "" {
-				h = ToSimplified(h)
-			}
-			if h != "" && strings.Contains(lowerInner, strings.ToLower(h)) {
-				return " "
-			}
-		}
-		if builtinBracketHint.MatchString(inner) {
+		if isAdBracketInner(inner, words, opts.NormalizeSimplified) {
 			return " "
 		}
-		// If bracket contains a domain/URL without a following "@title" payload, treat the whole bracket as site spam.
-		if !domainAtRe.MatchString(inner) && (urlRe.MatchString(inner) || wwwDomainRe.MatchString(inner) || domainRe.MatchString(inner)) {
+		innerNoAd := stripDomains(inner)
+		if adTokRe != nil {
+			innerNoAd = adTokRe.ReplaceAllString(innerNoAd, " ")
+		}
+		if strings.TrimSpace(sepRe.ReplaceAllString(innerNoAd, " ")) == "" {
 			return " "
 		}
-		cleanedInner := cleanTextPass(inner, customTokRe, true, true)
+		return match
+	})
+
+	adStripped := stripDomains(text)
+	if adTokRe != nil {
+		adStripped = adTokRe.ReplaceAllString(adStripped, " ")
+	}
+	adStrippedStem := strings.Trim(strings.TrimSpace(spaceRe.ReplaceAllString(adStripped, " ")), " _-")
+
+	// Clean remaining non-ad brackets.
+	text = bracketRe.ReplaceAllStringFunc(text, func(match string) string {
+		sub := bracketRe.FindStringSubmatch(match)
+		if len(sub) < 2 {
+			return " "
+		}
+		cleanedInner := cleanTextPass(sub[1], customTokRe, true, true)
 		if cleanedInner == "" {
 			return " "
 		}
@@ -528,6 +572,9 @@ func CleanTitleWithOptions(raw string, maxLen int, words config.WordsConfig, opt
 		text = next
 	}
 
+	if text == "" {
+		text = adStrippedStem
+	}
 	if text == "" {
 		text = strings.TrimSpace(spaceRe.ReplaceAllString(originalStem, " "))
 	}
