@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/cover"
+	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -66,11 +69,14 @@ func (s *Server) handleCaptureHistoryCover(w http.ResponseWriter, r *http.Reques
 
 	updated, err := s.engine.RecaptureHistoryCover(r.Context(), id, req.TimestampSec)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
 			writeError(w, http.StatusNotFound, "历史记录不存在")
-			return
+		case errors.Is(err, engine.ErrMaintenanceBusy), errors.Is(err, engine.ErrAlreadyRunning):
+			writeError(w, http.StatusConflict, err.Error())
+		default:
+			writeError(w, http.StatusBadRequest, err.Error())
 		}
-		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -130,11 +136,14 @@ func (s *Server) handleUploadHistoryCover(w http.ResponseWriter, r *http.Request
 
 	updated, err := s.engine.UploadHistoryCover(r.Context(), id, imgBytes)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
 			writeError(w, http.StatusNotFound, "历史记录不存在")
-			return
+		case errors.Is(err, engine.ErrMaintenanceBusy), errors.Is(err, engine.ErrAlreadyRunning):
+			writeError(w, http.StatusConflict, err.Error())
+		default:
+			writeError(w, http.StatusBadRequest, err.Error())
 		}
-		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -144,18 +153,152 @@ func (s *Server) handleUploadHistoryCover(w http.ResponseWriter, r *http.Request
 	})
 }
 
+const maxRemoteImageRedirects = 3
+
+var (
+	zeroNetPrefix = netip.MustParsePrefix("0.0.0.0/8")
+	cgnatPrefix   = netip.MustParsePrefix("100.64.0.0/10")
+
+	remoteImageLookupNetIP = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	}
+	remoteImageDialTarget = func(ctx context.Context, network, target string) (net.Conn, error) {
+		d := &net.Dialer{Timeout: 10 * time.Second}
+		return d.DialContext(ctx, network, target)
+	}
+	remoteImageClient = newSafeRemoteImageClient()
+)
+
+func isBlockedRemoteImageIP(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	ip := addr.Unmap()
+	if ip.IsUnspecified() ||
+		ip.IsLoopback() ||
+		ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast() ||
+		!ip.IsGlobalUnicast() {
+		return true
+	}
+	if ip.Is4() && (zeroNetPrefix.Contains(ip) || cgnatPrefix.Contains(ip)) {
+		return true
+	}
+	return false
+}
+
+func validateRemoteImageURL(u *url.URL) error {
+	if u == nil || u.Opaque != "" || u.User != nil {
+		return errors.New("仅支持标准的 http/https 图片链接")
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return errors.New("仅支持 http 或 https 协议的图片链接")
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if host == "" {
+		return errors.New("图片链接缺少主机名")
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return errors.New("禁止访问本地回环地址")
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if isBlockedRemoteImageIP(ip) {
+			return fmt.Errorf("禁止访问内网或受限 IP 地址: %s", ip)
+		}
+	}
+	return nil
+}
+
+func safeRemoteImageDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	cleanHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if cleanHost == "" {
+		return nil, errors.New("目标主机名为空")
+	}
+	if cleanHost == "localhost" || strings.HasSuffix(cleanHost, ".localhost") {
+		return nil, errors.New("禁止访问本地回环地址")
+	}
+
+	var ips []netip.Addr
+	if literal, pErr := netip.ParseAddr(cleanHost); pErr == nil {
+		ips = []netip.Addr{literal}
+	} else {
+		resolved, lErr := remoteImageLookupNetIP(ctx, cleanHost)
+		if lErr != nil {
+			return nil, lErr
+		}
+		ips = resolved
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("无法解析主机地址: %s", cleanHost)
+	}
+	for _, ip := range ips {
+		if isBlockedRemoteImageIP(ip) {
+			return nil, fmt.Errorf("禁止访问内网或受限地址: %s", ip)
+		}
+	}
+
+	var lastErr error
+	for _, ip := range ips {
+		conn, dErr := remoteImageDialTarget(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		if dErr == nil {
+			return conn, nil
+		}
+		lastErr = dErr
+	}
+	return nil, lastErr
+}
+
+func newSafeRemoteImageClient() *http.Client {
+	transport := &http.Transport{
+		Proxy:                 nil,
+		DialContext:           safeRemoteImageDialContext,
+		ResponseHeaderTimeout: 15 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   4,
+		IdleConnTimeout:       30 * time.Second,
+	}
+	return &http.Client{
+		Timeout:   15 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) > maxRemoteImageRedirects {
+				return fmt.Errorf("图片重定向次数超过上限 (%d 次)", maxRemoteImageRedirects)
+			}
+			if err := validateRemoteImageURL(req.URL); err != nil {
+				return fmt.Errorf("禁止重定向到不安全的目标地址: %w", err)
+			}
+			return nil
+		},
+	}
+}
+
 func fetchRemoteImage(ctx context.Context, rawURL string) ([]byte, error) {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return nil, errors.New("无效的图片链接")
+	}
+	if err := validateRemoteImageURL(parsed); err != nil {
+		return nil, err
+	}
+
 	dlCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, rawURL, nil)
+	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "KuraKeep-CoverFetcher/1.0")
 
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := remoteImageClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

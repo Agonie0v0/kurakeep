@@ -1,8 +1,10 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -51,6 +53,40 @@ func parseHistoryFilter(r *http.Request) db.HistoryFilter {
 		MinRating:   minRating,
 		Tag:         strings.TrimSpace(q.Get("tag")),
 	}
+}
+
+func (s *Server) handleGetHistoryItem(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	item, err := s.db.GetHistory(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "历史记录不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if item == nil {
+		writeError(w, http.StatusNotFound, "历史记录不存在")
+		return
+	}
+	if item.JavActors == nil {
+		item.JavActors = []string{}
+	}
+	if item.KeptFiles == nil {
+		item.KeptFiles = []string{}
+	}
+	if item.DeletedFiles == nil {
+		item.DeletedFiles = []string{}
+	}
+	if item.UserTags == nil {
+		item.UserTags = []string{}
+	}
+	writeJSON(w, http.StatusOK, item)
 }
 
 func (s *Server) handleQueryHistory(w http.ResponseWriter, r *http.Request) {

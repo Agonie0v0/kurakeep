@@ -14,6 +14,13 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/metatube"
 )
 
+type dashboardProbeCacheEntry struct {
+	fingerprint string
+	storageOK   bool
+	metatubeOK  bool
+	expiresAt   int64
+}
+
 type dashboardResponse struct {
 	Status     engine.SystemStatus `json:"status"`
 	Totals     db.Totals           `json:"totals"`
@@ -61,40 +68,74 @@ func (s *Server) handleGetDashboard(w http.ResponseWriter, r *http.Request) {
 	var (
 		storageOK  bool
 		metatubeOK bool
-		wg         sync.WaitGroup
+		cacheHit   bool
 	)
-	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
+	ttlSec := diagnosticsTTLSec(cfg)
+	fp := diagnosticsConfigFingerprint(cfg)
+	nowUnix := time.Now().Unix()
 
-	if hasStorageCreds(cfg) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			client, clientErr := s.engine.NewStorageClient(cfg)
-			if clientErr != nil {
-				return
-			}
-			if closer, ok := client.(io.Closer); ok {
-				defer closer.Close()
-			}
-			if testErr := client.TestConnection(probeCtx); testErr == nil {
-				storageOK = true
-			}
-		}()
+	s.diagMu.Lock()
+	if ttlSec > 0 && s.diagCache != nil && s.diagCache.fingerprint == fp && nowUnix < s.diagCache.expiresAt {
+		storageOK = s.diagCache.resp.Storage.OK
+		metatubeOK = s.diagCache.resp.MetaTubeService.OK
+		cacheHit = true
+	} else if ttlSec > 0 && s.dashProbeCache != nil && s.dashProbeCache.fingerprint == fp && nowUnix < s.dashProbeCache.expiresAt {
+		storageOK = s.dashProbeCache.storageOK
+		metatubeOK = s.dashProbeCache.metatubeOK
+		cacheHit = true
 	}
+	startEpoch := s.diagEpoch
+	s.diagMu.Unlock()
 
-	if cfg.MetaTube.Enabled && strings.TrimSpace(cfg.MetaTube.BaseURL) != "" {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			mt := metatube.NewClientFromConfig(cfg.MetaTube)
-			if _, testErr := mt.TestConnection(probeCtx); testErr == nil {
-				metatubeOK = true
+	if !cacheHit {
+		var wg sync.WaitGroup
+		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+
+		if hasStorageCreds(cfg) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				client, clientErr := s.engine.NewStorageClient(cfg)
+				if clientErr != nil {
+					return
+				}
+				if closer, ok := client.(io.Closer); ok {
+					defer closer.Close()
+				}
+				if testErr := client.TestConnection(probeCtx); testErr == nil {
+					storageOK = true
+				}
+			}()
+		}
+
+		if cfg.MetaTube.Enabled && strings.TrimSpace(cfg.MetaTube.BaseURL) != "" {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				mt := metatube.NewClientFromConfig(cfg.MetaTube)
+				if _, testErr := mt.TestConnection(probeCtx); testErr == nil {
+					metatubeOK = true
+				}
+			}()
+		}
+
+		wg.Wait()
+
+		if ttlSec > 0 && ctx.Err() == nil {
+			checkedAt := time.Now().Unix()
+			s.diagMu.Lock()
+			if s.diagEpoch == startEpoch {
+				s.dashProbeCache = &dashboardProbeCacheEntry{
+					fingerprint: fp,
+					storageOK:   storageOK,
+					metatubeOK:  metatubeOK,
+					expiresAt:   checkedAt + int64(ttlSec),
+				}
 			}
-		}()
+			s.diagMu.Unlock()
+		}
 	}
-
-	wg.Wait()
 
 	writeJSON(w, http.StatusOK, dashboardResponse{
 		Status:     status,
