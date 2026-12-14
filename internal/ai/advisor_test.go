@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -255,5 +256,67 @@ func TestAdvisorClassifyCategory(t *testing.T) {
 
 	if adv.Calls() != 3 || adv.Failures() != 2 {
 		t.Fatalf("counters = (calls=%d, failures=%d), want (3, 2)", adv.Calls(), adv.Failures())
+	}
+}
+
+func TestAdvisorMarkdownFencesBaseURLSanitizeAndKeyRedaction(t *testing.T) {
+	var seenPaths []string
+	callIdx := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPaths = append(seenPaths, r.URL.Path)
+		callIdx++
+		w.Header().Set("Content-Type", "application/json")
+		var content string
+		switch callIdx {
+		case 1:
+			content = "```json\n{\"ok\": true, \"title\": \"糖心/小猫咪:日常*特辑?\\n完整<版>|\"}\n```"
+		case 2:
+			content = "Here is the JSON:\n```\n{\"ok\": true, \"number\": \"../SSIS:001*?|\\u0007\"}\n```"
+		case 3:
+			content = "```JSON {\"ok\": true, \"number\": \"CUSTOM-99*?|<>\"} ```"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]string{"content": content}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	// BaseURL configured with trailing /chat/completions/ must NOT double /chat/completions
+	adv := NewAdvisor(srv.URL+"/v1/chat/completions/", "sk-SUPER-SECRET-KEY-999", "gpt-4o-mini", 5*time.Second)
+	title, err := adv.RefineTitle(context.Background(), []string{"raw.mp4"}, "raw")
+	if err != nil {
+		t.Fatalf("RefineTitle with markdown fence failed: %v", err)
+	}
+	if strings.ContainsAny(title, `/\:*?"<>|`+"\n\r\t") || title != "糖心 小猫咪 日常 特辑 完整 版" {
+		t.Fatalf("sanitized RefineTitle = %q, want %q", title, "糖心 小猫咪 日常 特辑 完整 版")
+	}
+
+	num, err := adv.GuessJavNumber(context.Background(), []string{"raw.mp4"})
+	if err != nil || num != "SSIS-001" {
+		t.Fatalf("GuessJavNumber with fence & illegal chars = (%q, %v), want (SSIS-001, nil)", num, err)
+	}
+
+	num2, err := adv.GuessJavNumber(context.Background(), []string{"raw.mp4"})
+	if err != nil || strings.ContainsAny(num2, `/\:*?"<>|`) || num2 != "CUSTOM-99" {
+		t.Fatalf("GuessJavNumber fallback sanitization = (%q, %v), want (CUSTOM-99, nil)", num2, err)
+	}
+
+	for _, p := range seenPaths {
+		if p != "/v1/chat/completions" {
+			t.Fatalf("request path = %q, want /v1/chat/completions (no double /chat/completions)", p)
+		}
+	}
+
+	// API key must never appear in returned error strings even if embedded in URL or upstream error
+	secretKey := "sk-LEAK-TEST-TOKEN-12345"
+	badAdv := NewAdvisor("http://127.0.0.1:1/"+secretKey+"/chat/completions", secretKey, "m", 200*time.Millisecond)
+	_, err = badAdv.RefineTitle(context.Background(), []string{"a.mp4"}, "a")
+	if err == nil {
+		t.Fatal("expected connection error")
+	}
+	if strings.Contains(err.Error(), secretKey) {
+		t.Fatalf("API key leaked in error string: %q", err.Error())
 	}
 }

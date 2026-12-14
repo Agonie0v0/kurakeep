@@ -30,11 +30,14 @@ func (s *Server) handleListReview(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleScanReview(w http.ResponseWriter, r *http.Request) {
 	scanned, items, err := s.engine.ScanToWorkbench(r.Context())
 	if err != nil {
-		if errors.Is(err, engine.ErrNotConfigured) {
+		switch {
+		case errors.Is(err, engine.ErrNotConfigured):
 			writeError(w, http.StatusBadRequest, err.Error())
-			return
+		case errors.Is(err, engine.ErrAlreadyRunning), errors.Is(err, engine.ErrMaintenanceBusy):
+			writeError(w, http.StatusConflict, err.Error())
+		default:
+			writeError(w, http.StatusBadGateway, err.Error())
 		}
-		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	if items == nil {
@@ -125,9 +128,10 @@ func (s *Server) handleApproveReview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	dryRun := false
-	if req.DryRun != nil {
-		dryRun = *req.DryRun
+	dryRun, dryErr := s.resolveEffectiveDryRun(r.Context(), req.DryRun)
+	if dryErr != nil {
+		writeError(w, http.StatusInternalServerError, dryErr.Error())
+		return
 	}
 
 	rec, err := s.engine.ApproveReviewItem(r.Context(), id, dryRun)
@@ -135,7 +139,7 @@ func (s *Server) handleApproveReview(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			writeError(w, http.StatusNotFound, "待确认条目不存在")
-		case errors.Is(err, engine.ErrAlreadyRunning):
+		case errors.Is(err, engine.ErrAlreadyRunning), errors.Is(err, engine.ErrMaintenanceBusy):
 			writeError(w, http.StatusConflict, err.Error())
 		case errors.Is(err, engine.ErrNotConfigured):
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -180,9 +184,10 @@ func (s *Server) handleApproveReviewBatch(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "ids 不能为空")
 		return
 	}
-	dryRun := false
-	if req.DryRun != nil {
-		dryRun = *req.DryRun
+	dryRun, dryErr := s.resolveEffectiveDryRun(r.Context(), req.DryRun)
+	if dryErr != nil {
+		writeError(w, http.StatusInternalServerError, dryErr.Error())
+		return
 	}
 
 	approved, failed, errs := s.engine.ApproveReviewBatch(r.Context(), req.IDs, dryRun)

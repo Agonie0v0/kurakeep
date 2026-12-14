@@ -31,6 +31,35 @@ func newEmbyClientFromAppConfig(cfg config.AppConfig) *emby.Client {
 	})
 }
 
+func embyClientCacheKey(cfg config.AppConfig) string {
+	var b strings.Builder
+	b.WriteString(strconv.FormatBool(cfg.Emby.Enabled))
+	b.WriteByte(0)
+	b.WriteString(strings.TrimSpace(cfg.Emby.BaseURL))
+	b.WriteByte(0)
+	b.WriteString(strings.TrimSpace(cfg.Emby.APIKey))
+	for _, m := range cfg.Emby.PathMappings {
+		b.WriteByte(0)
+		b.WriteString(m.CloudPrefix)
+		b.WriteByte(0)
+		b.WriteString(m.EmbyPrefix)
+	}
+	return b.String()
+}
+
+func (s *Server) embyClientForConfig(cfg config.AppConfig) *emby.Client {
+	key := embyClientCacheKey(cfg)
+	s.embyClientMu.Lock()
+	defer s.embyClientMu.Unlock()
+	if s.embyClient != nil && s.embyClientKey == key {
+		return s.embyClient
+	}
+	cli := newEmbyClientFromAppConfig(cfg)
+	s.embyClientKey = key
+	s.embyClient = cli
+	return cli
+}
+
 // handleUpdateHistoryMeta handles PATCH /api/history/{id}/meta.
 func (s *Server) handleUpdateHistoryMeta(w http.ResponseWriter, r *http.Request) {
 	id, err := parseIDParam(r)
@@ -83,7 +112,7 @@ func (s *Server) handleBrowseEmbyLibrary(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	cli := newEmbyClientFromAppConfig(cfg)
+	cli := s.embyClientForConfig(cfg)
 	if !cli.Configured() {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"configured": false,
@@ -174,7 +203,7 @@ func (s *Server) handleGetEmbyItemDetail(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	cli := newEmbyClientFromAppConfig(cfg)
+	cli := s.embyClientForConfig(cfg)
 	if !cli.Configured() {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"configured": false,
@@ -209,7 +238,7 @@ func (s *Server) handleGetEmbyGenres(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	cli := newEmbyClientFromAppConfig(cfg)
+	cli := s.embyClientForConfig(cfg)
 	if !cli.Configured() {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"configured": false,
@@ -257,7 +286,7 @@ func (s *Server) handleGetEmbyItemImage(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	cli := newEmbyClientFromAppConfig(cfg)
+	cli := s.embyClientForConfig(cfg)
 	if !cli.Configured() {
 		writeError(w, http.StatusBadRequest, "Emby 未启用或未配置地址与 API Key")
 		return

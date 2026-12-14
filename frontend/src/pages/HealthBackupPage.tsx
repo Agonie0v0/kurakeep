@@ -13,6 +13,8 @@ export interface HealthBackupPageProps {
   };
   onNavigate?: (page: NavPage, subTab?: string) => void;
   onRefreshAll?: () => Promise<void>;
+  autoDiagnose?: boolean;
+  onAutoDiagnoseHandled?: () => void;
 }
 
 export function HealthBackupPage({
@@ -21,6 +23,8 @@ export function HealthBackupPage({
   counts,
   onNavigate,
   onRefreshAll,
+  autoDiagnose = false,
+  onAutoDiagnoseHandled,
 }: HealthBackupPageProps) {
   const { diagnostics } = useDiagnostics();
   const [localTab, setLocalTab] = useState<HealthTabId>(activeTab ?? 'health');
@@ -31,7 +35,8 @@ export function HealthBackupPage({
       diagnostics.checked_at > 0 &&
       (!diagnostics.storage.ok ||
         !diagnostics.ffmpeg.ok ||
-        (diagnostics.emby?.enabled && diagnostics.emby.configured && !diagnostics.emby.ok)),
+        (diagnostics.emby?.enabled && diagnostics.emby.configured && !diagnostics.emby.ok) ||
+        (diagnostics.tpdb?.enabled && diagnostics.tpdb.configured && !diagnostics.tpdb.ok)),
   );
 
   useEffect(() => {
@@ -63,7 +68,11 @@ export function HealthBackupPage({
         ]}
       />
       {currentTab === 'health' ? (
-        <HealthCheckTab onNavigate={onNavigate} />
+        <HealthCheckTab
+          onNavigate={onNavigate}
+          autoDiagnose={autoDiagnose}
+          onAutoDiagnoseHandled={onAutoDiagnoseHandled}
+        />
       ) : (
         <BackupPanel embedded onRefreshAll={onRefreshAll} />
       )}

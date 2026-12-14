@@ -229,6 +229,21 @@ func TestCleanTitleRealWorldNoisyCases(t *testing.T) {
 			raw:  "2024.05.01_02_小美 123_456_789.mp4",
 			want: "02 小美",
 		},
+		{
+			name: "ad bracket + date + tech fallback never resurrects ad domain",
+			raw:  "【最新地址www.xxx.com】2024-05-20_1080p.mp4",
+			want: "2024-05-20_1080p",
+		},
+		{
+			name: "ad bracket + pure digits fallback never resurrects ad forum bracket",
+			raw:  "【广告论坛】886699.mp4",
+			want: "886699",
+		},
+		{
+			name: "leading domain@ + date fallback never resurrects domain",
+			raw:  "www.98T.la@2024-05-20.mp4",
+			want: "2024-05-20",
+		},
 	}
 
 	for _, tc := range cases {
@@ -374,6 +389,7 @@ func TestCleanTitleWithOptionsTraditionalAndAliases(t *testing.T) {
 		{Pattern: "tx", Canonical: "糖心"},
 		{Pattern: "txvlog", Canonical: "糖心Vlog"},
 		{Pattern: "玩偶", Canonical: "玩偶姐姐"},
+		{Pattern: "麻豆", Canonical: "麻豆傳媒"},
 	}
 
 	aliasCases := []struct {
@@ -385,6 +401,9 @@ func TestCleanTitleWithOptionsTraditionalAndAliases(t *testing.T) {
 		{"TX 小猫咪的日常.mp4", 60, "糖心 小猫咪的日常"},
 		{"玩偶 森林第一集.mp4", 60, "玩偶姐姐 森林第一集"},
 		{"玩偶姐姐 森林第一集.mp4", 60, "玩偶姐姐 森林第一集"},
+		{"麻豆传媒 沈娜娜.mp4", 60, "麻豆传媒 沈娜娜"},
+		{"麻豆傳媒 沈娜娜.mp4", 60, "麻豆传媒 沈娜娜"},
+		{"麻豆 沈娜娜.mp4", 60, "麻豆传媒 沈娜娜"},
 		{"Matrix 黑客帝国.mp4", 60, "Matrix 黑客帝国"},
 		{"TXVlog 超长标题截断测试内容.mp4", 8, "糖心Vlog 超"},
 	}

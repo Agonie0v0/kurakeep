@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -517,5 +518,137 @@ func TestGetItemDetailGenresAndImageWidth(t *testing.T) {
 	}
 	if sawImgQuery != "maxWidth=2000&quality=90" {
 		t.Fatalf("sawImgQuery(5000) = %q, want maxWidth=2000&quality=90", sawImgQuery)
+	}
+}
+
+func TestBrowseItemsAdminUserPreferenceCachingAndActorsMode(t *testing.T) {
+	const apiKey = "emby-actors-key"
+	var (
+		usersCalls   atomic.Int32
+		lastItemsUID string
+		personsQuery string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Emby-Token") != apiKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/Users":
+			usersCalls.Add(1)
+			// First user is a restricted kid account; second is a disabled admin; third is an active administrator!
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"Id":   "user-kid",
+					"Name": "Kids",
+					"Policy": map[string]any{
+						"IsAdministrator":  false,
+						"IsDisabled":       false,
+						"EnableAllFolders": false,
+					},
+				},
+				{
+					"Id":   "user-disabled-admin",
+					"Name": "OldAdmin",
+					"Policy": map[string]any{
+						"IsAdministrator": true,
+						"IsDisabled":      true,
+					},
+				},
+				{
+					"Id":   "user-real-admin",
+					"Name": "MasterAdmin",
+					"Policy": map[string]any{
+						"IsAdministrator":  true,
+						"IsDisabled":       false,
+						"EnableAllFolders": true,
+					},
+				},
+			})
+		case "/Items":
+			lastItemsUID = r.URL.Query().Get("UserId")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"TotalRecordCount": 1,
+				"Items": []map[string]any{
+					{"Id": "m-1", "Name": "Played Movie", "Type": "Movie", "UserData": map[string]any{"Played": true}},
+				},
+			})
+		case "/Persons":
+			personsQuery = r.URL.RawQuery
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"TotalRecordCount": 86,
+				"Items": []map[string]any{
+					{
+						"Id":         "person-yua",
+						"ServerId":   "srv-9",
+						"Name":       "三上悠亚",
+						"Type":       "Person",
+						"MovieCount": 28,
+						"ImageTags":  map[string]string{"Primary": "ptag1"},
+						"UserData":   map[string]any{"IsFavorite": true},
+					},
+					{
+						"Id":         "person-arata",
+						"ServerId":   "srv-9",
+						"Name":       "新有菜",
+						"ChildCount": 19,
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+
+	// 1. Movies browse selects active administrator UserId (skipping first restricted account and disabled admin)
+	movRes, err := c.BrowseItems(context.Background(), BrowseQuery{
+		Mode:   "movies",
+		Filter: "played",
+		SortBy: "dateplayed",
+	})
+	if err != nil {
+		t.Fatalf("BrowseItems(movies) error: %v", err)
+	}
+	if lastItemsUID != "user-real-admin" {
+		t.Fatalf("UserId on /Items = %q, want user-real-admin", lastItemsUID)
+	}
+	if len(movRes.Items) != 1 || !movRes.Items[0].Watched {
+		t.Fatalf("unexpected movies result: %+v", movRes)
+	}
+
+	// 2. Actors browse reuses cached admin UserId (no extra /Users call) and returns paginated real Person IDs!
+	actRes, err := c.BrowseItems(context.Background(), BrowseQuery{
+		Mode:       "actors",
+		ParentID:   "view-jav",
+		SearchTerm: "三上",
+		Limit:      24,
+		StartIndex: 24,
+	})
+	if err != nil {
+		t.Fatalf("BrowseItems(actors) error: %v", err)
+	}
+	if usersCalls.Load() != 1 {
+		t.Fatalf("expected /Users to be cached per Client (1 call), got %d", usersCalls.Load())
+	}
+	if !strings.Contains(personsQuery, "UserId=user-real-admin") ||
+		!strings.Contains(personsQuery, "ParentId=view-jav") ||
+		!strings.Contains(personsQuery, "PersonTypes=Actor") ||
+		!strings.Contains(personsQuery, "Limit=24") ||
+		!strings.Contains(personsQuery, "StartIndex=24") {
+		t.Fatalf("unexpected /Persons query: %s", personsQuery)
+	}
+	if actRes.Total != 86 || len(actRes.Items) != 2 {
+		t.Fatalf("unexpected actors result: %+v", actRes)
+	}
+	if actRes.Items[0].ID != "person-yua" || !actRes.Items[0].HasPrimary || actRes.Items[0].ChildCount != 28 || !actRes.Items[0].IsFavorite || actRes.Items[0].IsFolder {
+		t.Fatalf("actor[0] mismatch: %+v", actRes.Items[0])
+	}
+	if actRes.Items[1].ID != "person-arata" || actRes.Items[1].Type != "Person" || actRes.Items[1].ChildCount != 19 {
+		t.Fatalf("actor[1] mismatch: %+v", actRes.Items[1])
 	}
 }

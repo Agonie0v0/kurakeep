@@ -24,6 +24,13 @@ const (
 
 var telegramBotPathRe = regexp.MustCompile(`/bot[^/\s?]+`)
 
+var sharedNotifyTransport = func() *http.Transport {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		return base.Clone()
+	}
+	return &http.Transport{}
+}()
+
 // Options configures notification behavior and channel credentials.
 // It is intentionally decoupled from internal/config so this package compiles in isolation.
 type Options struct {
@@ -170,6 +177,12 @@ func buildHTTPClient(timeout time.Duration, proxyURL string) (*http.Client, erro
 	parsedProxy, err := validateProxyURL(proxyURL)
 	if err != nil {
 		return nil, err
+	}
+	if parsedProxy == nil {
+		return &http.Client{
+			Timeout:   timeout,
+			Transport: sharedNotifyTransport,
+		}, nil
 	}
 	var transport *http.Transport
 	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {

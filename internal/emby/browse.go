@@ -51,7 +51,7 @@ type BrowseQuery struct {
 	SearchTerm     string
 	Limit          int
 	StartIndex     int
-	Mode           string // "movies" (default) or "folders"
+	Mode           string // "movies" (default), "folders", or "actors"
 	SortBy         string
 	SortOrder      string
 	Filter         string // "", "unplayed", "played", "favorite"
@@ -225,28 +225,103 @@ func parseLibraryViews(body []byte) ([]LibraryView, error) {
 	return views, nil
 }
 
-func parseFirstUserID(body []byte) string {
+type embyUserPolicyDTO struct {
+	IsAdministrator  bool  `json:"IsAdministrator"`
+	IsDisabled       bool  `json:"IsDisabled"`
+	EnableAllFolders *bool `json:"EnableAllFolders"`
+}
+
+type embyUserDTO struct {
+	ID     string             `json:"Id"`
+	Name   string             `json:"Name"`
+	Policy *embyUserPolicyDTO `json:"Policy"`
+}
+
+func parsePreferredUserID(body []byte) string {
 	trimmed := strings.TrimSpace(string(body))
 	if trimmed == "" {
 		return ""
 	}
-	type userDTO struct {
-		ID string `json:"Id"`
-	}
+	var users []embyUserDTO
 	if strings.HasPrefix(trimmed, "[") {
-		var users []userDTO
-		if json.Unmarshal(body, &users) == nil && len(users) > 0 {
-			return strings.TrimSpace(users[0].ID)
+		if json.Unmarshal(body, &users) != nil {
+			return ""
 		}
-		return ""
+	} else {
+		var env struct {
+			Items []embyUserDTO `json:"Items"`
+		}
+		if json.Unmarshal(body, &env) != nil {
+			return ""
+		}
+		users = env.Items
 	}
-	var env struct {
-		Items []userDTO `json:"Items"`
+
+	bestID := ""
+	bestTier := -1
+	for _, u := range users {
+		uid := strings.TrimSpace(u.ID)
+		if uid == "" {
+			continue
+		}
+		disabled := u.Policy != nil && u.Policy.IsDisabled
+		isAdmin := u.Policy != nil && u.Policy.IsAdministrator
+		allFolders := u.Policy == nil || u.Policy.EnableAllFolders == nil || *u.Policy.EnableAllFolders
+
+		tier := 0
+		switch {
+		case !disabled && isAdmin:
+			tier = 3
+		case !disabled && allFolders:
+			tier = 2
+		case !disabled:
+			tier = 1
+		default:
+			tier = 0
+		}
+		if tier > bestTier {
+			bestTier = tier
+			bestID = uid
+			if tier == 3 {
+				break
+			}
+		}
 	}
-	if json.Unmarshal(body, &env) == nil && len(env.Items) > 0 {
-		return strings.TrimSpace(env.Items[0].ID)
+	return bestID
+}
+
+// resolvePreferredUserID queries /Users once per Client instance and selects an enabled
+// administrator user (falling back to the first unrestricted/available user).
+func (c *Client) resolvePreferredUserID(ctx context.Context) (string, error) {
+	c.userMu.Lock()
+	if c.userResolved {
+		uid := c.cachedUserID
+		c.userMu.Unlock()
+		return uid, nil
 	}
-	return ""
+	c.userMu.Unlock()
+
+	body, err := c.doGetJSON(ctx, c.opts.BaseURL+"/Users")
+	if err != nil {
+		if isAuthStatusErr(err) {
+			return "", err
+		}
+		var se *httpStatusError
+		if errors.As(err, &se) && se.status == http.StatusNotFound {
+			c.userMu.Lock()
+			c.userResolved = true
+			c.cachedUserID = ""
+			c.userMu.Unlock()
+		}
+		return "", nil
+	}
+
+	uid := parsePreferredUserID(body)
+	c.userMu.Lock()
+	c.cachedUserID = uid
+	c.userResolved = true
+	c.userMu.Unlock()
+	return uid, nil
 }
 
 // ListViews retrieves available top-level Emby library views with resilient endpoint fallbacks.
@@ -287,25 +362,23 @@ func (c *Client) ListViews(ctx context.Context) ([]LibraryView, error) {
 		return nil, authErr
 	}
 
-	// 2. Fallback: look up first user and query /Users/{id}/Views
-	if uBody, err := c.doGetJSON(ctx, c.opts.BaseURL+"/Users?Limit=1"); err == nil {
-		if uid := parseFirstUserID(uBody); uid != "" {
-			vBody, vErr := c.doGetJSON(ctx, c.opts.BaseURL+"/Users/"+url.PathEscape(uid)+"/Views")
-			if vErr == nil {
-				views, pErr := parseLibraryViews(vBody)
-				done, authErr := recordAttempt(views, pErr)
-				if authErr != nil {
-					return nil, authErr
-				}
-				if done {
-					return views, nil
-				}
-			} else if _, authErr := recordAttempt(nil, vErr); authErr != nil {
+	// 2. Fallback: look up preferred admin/unrestricted user and query /Users/{id}/Views
+	if uid, err := c.resolvePreferredUserID(ctx); err != nil {
+		return nil, err
+	} else if uid != "" {
+		vBody, vErr := c.doGetJSON(ctx, c.opts.BaseURL+"/Users/"+url.PathEscape(uid)+"/Views")
+		if vErr == nil {
+			views, pErr := parseLibraryViews(vBody)
+			done, authErr := recordAttempt(views, pErr)
+			if authErr != nil {
 				return nil, authErr
 			}
+			if done {
+				return views, nil
+			}
+		} else if _, authErr := recordAttempt(nil, vErr); authErr != nil {
+			return nil, authErr
 		}
-	} else if _, authErr := recordAttempt(nil, err); authErr != nil {
-		return nil, authErr
 	}
 
 	// 3. Fallback: selectable media folders / top-level collection folders
@@ -403,6 +476,8 @@ type embyBrowseItemDTO struct {
 	Type              string             `json:"Type"`
 	IsFolder          bool               `json:"IsFolder"`
 	ChildCount        int                `json:"ChildCount"`
+	MovieCount        int                `json:"MovieCount"`
+	VideoCount        int                `json:"VideoCount"`
 	Overview          string             `json:"Overview"`
 	ProductionYear    int                `json:"ProductionYear"`
 	PremiereDate      string             `json:"PremiereDate"`
@@ -511,14 +586,25 @@ func (c *Client) BrowseItems(ctx context.Context, query BrowseQuery) (BrowseResu
 
 	mode := strings.ToLower(strings.TrimSpace(query.Mode))
 	pid := strings.TrimSpace(query.ParentID)
+	if mode == "actors" {
+		return c.browseActors(ctx, query, limit, startIndex)
+	}
 	if mode == "folders" && pid == "" {
 		return c.browseRootViewFolders(ctx, query, limit, startIndex)
+	}
+
+	uid, err := c.resolvePreferredUserID(ctx)
+	if err != nil {
+		return BrowseResult{}, err
 	}
 
 	params := url.Values{}
 	params.Set("Fields", defaultItemFieldsParam)
 	params.Set("Limit", strconv.Itoa(limit))
 	params.Set("StartIndex", strconv.Itoa(startIndex))
+	if uid != "" {
+		params.Set("UserId", uid)
+	}
 
 	if mode == "folders" {
 		params.Set("Recursive", "false")
@@ -549,6 +635,89 @@ func (c *Client) BrowseItems(ctx context.Context, query BrowseQuery) (BrowseResu
 	items := make([]BrowseItem, 0, len(parsed.Items))
 	for _, dto := range parsed.Items {
 		items = append(items, c.mapBrowseItem(dto))
+	}
+	total := parsed.TotalRecordCount
+	if total < len(items) {
+		total = len(items)
+	}
+	return BrowseResult{
+		Items: items,
+		Total: total,
+	}, nil
+}
+
+func (c *Client) browseActors(ctx context.Context, query BrowseQuery, limit, startIndex int) (BrowseResult, error) {
+	uid, err := c.resolvePreferredUserID(ctx)
+	if err != nil {
+		return BrowseResult{}, err
+	}
+
+	params := url.Values{}
+	params.Set("Fields", "Overview,UserData,ChildCount,PrimaryImageAspectRatio")
+	params.Set("PersonTypes", "Actor")
+	params.Set("Recursive", "true")
+	params.Set("Limit", strconv.Itoa(limit))
+	params.Set("StartIndex", strconv.Itoa(startIndex))
+	if uid != "" {
+		params.Set("UserId", uid)
+	}
+	if pid := strings.TrimSpace(query.ParentID); pid != "" {
+		params.Set("ParentId", pid)
+	}
+	if term := strings.TrimSpace(query.SearchTerm); term != "" {
+		params.Set("SearchTerm", term)
+	}
+	if strings.EqualFold(strings.TrimSpace(query.Filter), "favorite") {
+		params.Set("Filters", "IsFavorite")
+	}
+	if starts := strings.TrimSpace(query.NameStartsWith); starts != "" {
+		if starts == "#" {
+			params.Set("NameLessThan", "A")
+		} else {
+			params.Set("NameStartsWith", starts)
+		}
+	}
+
+	sortKey := strings.ToLower(strings.TrimSpace(query.SortBy))
+	if sortKey == "" || sortKey == "datecreated" {
+		params.Set("SortBy", "SortName")
+		params.Set("SortOrder", resolveBrowseSortOrder(query.SortOrder, "Ascending"))
+	} else {
+		params.Set("SortBy", resolveBrowseSortBy(query.SortBy, false))
+		params.Set("SortOrder", resolveBrowseSortOrder(query.SortOrder, "Ascending"))
+	}
+
+	body, err := c.doGetJSON(ctx, c.opts.BaseURL+"/Persons?"+params.Encode())
+	if err != nil {
+		var se *httpStatusError
+		if errors.As(err, &se) && se.status == http.StatusNotFound {
+			fallbackParams := url.Values{}
+			for k, v := range params {
+				if k != "PersonTypes" {
+					fallbackParams[k] = v
+				}
+			}
+			fallbackParams.Set("IncludeItemTypes", "Person")
+			body, err = c.doGetJSON(ctx, c.opts.BaseURL+"/Items?"+fallbackParams.Encode())
+		}
+		if err != nil {
+			return BrowseResult{}, err
+		}
+	}
+
+	var parsed embyBrowseRespDTO
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return BrowseResult{}, errors.New("解析 Emby 演员列表失败")
+	}
+
+	items := make([]BrowseItem, 0, len(parsed.Items))
+	for _, dto := range parsed.Items {
+		if strings.TrimSpace(dto.Type) == "" {
+			dto.Type = "Person"
+		}
+		mapped := c.mapBrowseItem(dto)
+		mapped.IsFolder = false
+		items = append(items, mapped)
 	}
 	total := parsed.TotalRecordCount
 	if total < len(items) {
@@ -674,6 +843,11 @@ func (c *Client) mapBrowseItem(dto embyBrowseItemDTO) BrowseItem {
 		runtimeMinutes = int(math.Round(float64(dto.RunTimeTicks) / 600000000.0))
 	}
 
+	childCount := dto.ChildCount
+	if childCount == 0 && (dto.MovieCount+dto.VideoCount) > 0 {
+		childCount = dto.MovieCount + dto.VideoCount
+	}
+
 	id := strings.TrimSpace(dto.ID)
 	return BrowseItem{
 		ID:              id,
@@ -696,7 +870,7 @@ func (c *Client) mapBrowseItem(dto embyBrowseItemDTO) BrowseItem {
 		DateCreated:     strings.TrimSpace(dto.DateCreated),
 		WebURL:          c.buildItemWebURL(id, dto.ServerID),
 		IsFolder:        dto.IsFolder || isFolderItemType(dto.Type),
-		ChildCount:      dto.ChildCount,
+		ChildCount:      childCount,
 		Overview:        strings.TrimSpace(dto.Overview),
 		RuntimeMinutes:  runtimeMinutes,
 		Studios:         studios,
@@ -739,21 +913,19 @@ func (c *Client) GetItemDetail(ctx context.Context, itemID string) (ItemDetailRe
 	}
 
 	if !found {
-		uBody, uErr := c.doGetJSON(ctx, c.opts.BaseURL+"/Users?Limit=1")
-		if uErr != nil && isAuthStatusErr(uErr) {
+		uid, uErr := c.resolvePreferredUserID(ctx)
+		if uErr != nil {
 			return ItemDetailResult{Configured: c.Configured(), ServerURL: c.opts.BaseURL, Ancestors: []AncestorNode{}}, uErr
 		}
-		if uErr == nil {
-			if uid := parseFirstUserID(uBody); uid != "" {
-				endpoint := fmt.Sprintf("%s/Users/%s/Items/%s?Fields=%s",
-					c.opts.BaseURL, url.PathEscape(uid), url.PathEscape(cleanID), url.QueryEscape(defaultItemFieldsParam))
-				dBody, dErr := c.doGetJSON(ctx, endpoint)
-				if dErr != nil && isAuthStatusErr(dErr) {
-					return ItemDetailResult{Configured: c.Configured(), ServerURL: c.opts.BaseURL, Ancestors: []AncestorNode{}}, dErr
-				}
-				if dErr == nil && json.Unmarshal(dBody, &dto) == nil && strings.TrimSpace(dto.ID) != "" {
-					found = true
-				}
+		if uid != "" {
+			endpoint := fmt.Sprintf("%s/Users/%s/Items/%s?Fields=%s",
+				c.opts.BaseURL, url.PathEscape(uid), url.PathEscape(cleanID), url.QueryEscape(defaultItemFieldsParam))
+			dBody, dErr := c.doGetJSON(ctx, endpoint)
+			if dErr != nil && isAuthStatusErr(dErr) {
+				return ItemDetailResult{Configured: c.Configured(), ServerURL: c.opts.BaseURL, Ancestors: []AncestorNode{}}, dErr
+			}
+			if dErr == nil && json.Unmarshal(dBody, &dto) == nil && strings.TrimSpace(dto.ID) != "" {
+				found = true
 			}
 		}
 	}

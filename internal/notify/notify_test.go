@@ -843,3 +843,136 @@ func TestTelegramPollerRunBackoffAndCancel(t *testing.T) {
 	}
 	logsMu.Unlock()
 }
+
+func TestTelegramPollerGroupChatUserAuthAndEarlyAck(t *testing.T) {
+	type tgCall struct {
+		path string
+		body map[string]any
+	}
+	var (
+		mu    sync.Mutex
+		calls []tgCall
+	)
+
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		calls = append(calls, tgCall{path: r.URL.Path, body: body})
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer tgSrv.Close()
+
+	var approved []int64
+	poller := NewTelegramPoller(
+		Options{
+			TelegramEnabled:  true,
+			TelegramBotToken: "grp-tok",
+			TelegramChatID:   "-100987654", // Bot posts to group chat
+			TelegramBaseURL:  tgSrv.URL,
+		},
+		[]string{"-100987654", "777001"}, // Group ID + Admin personal User ID
+		PollerCallbacks{
+			OnApprove: func(ctx context.Context, reviewID int64) (string, error) {
+				mu.Lock()
+				approved = append(approved, reviewID)
+				mu.Unlock()
+				if reviewID == 202 {
+					time.Sleep(70 * time.Millisecond)
+					return "慢速入库完成", nil
+				}
+				if reviewID == 203 {
+					time.Sleep(70 * time.Millisecond)
+					return "", errors.New("网盘移动超时")
+				}
+				return "群内管理员批准成功", nil
+			},
+		},
+	)
+	poller.earlyAckDelay = 20 * time.Millisecond
+
+	// 1. Unauthorized group member (From.ID = 666999) in group -100987654 MUST be rejected
+	// even though group ID -100987654 is in allowedChatIDs!
+	err := poller.ProcessUpdate(context.Background(), TelegramUpdate{
+		UpdateID: 1,
+		CallbackQuery: &TelegramCallbackQuery{
+			ID:      "cb-grp-member",
+			From:    &TelegramUser{ID: 666999, Username: "intruder"},
+			Message: &TelegramMessage{MessageID: 100, Chat: TelegramChat{ID: -100987654}, Text: "待确认 #200"},
+			Data:    "kk:approve:200",
+		},
+	})
+	if err != nil {
+		t.Fatalf("unauthorized group member should return nil error, got %v", err)
+	}
+	mu.Lock()
+	if len(approved) != 0 {
+		t.Fatalf("unauthorized group member must not trigger OnApprove, got %v", approved)
+	}
+	if len(calls) != 1 || calls[0].body["text"] != "无权限操作" {
+		t.Fatalf("expected unauthorized callback answer, got %+v", calls)
+	}
+	calls = nil
+	mu.Unlock()
+
+	// 2. Authorized admin (From.ID = 777001) clicking inside group -100987654 (or another group -100111222) MUST succeed!
+	err = poller.ProcessUpdate(context.Background(), TelegramUpdate{
+		UpdateID: 2,
+		CallbackQuery: &TelegramCallbackQuery{
+			ID:      "cb-grp-admin",
+			From:    &TelegramUser{ID: 777001, Username: "admin"},
+			Message: &TelegramMessage{MessageID: 101, Chat: TelegramChat{ID: -100111222}, Text: "待确认 #201"},
+			Data:    "kk:approve:201",
+		},
+	})
+	if err != nil {
+		t.Fatalf("authorized admin in group failed: %v", err)
+	}
+
+	// 3. Slow OnApprove (> earlyAckDelay) sends early answerCallbackQuery first, then edits message once done
+	err = poller.ProcessUpdate(context.Background(), TelegramUpdate{
+		UpdateID: 3,
+		CallbackQuery: &TelegramCallbackQuery{
+			ID:      "cb-slow-ok",
+			From:    &TelegramUser{ID: 777001},
+			Message: &TelegramMessage{MessageID: 102, Chat: TelegramChat{ID: -100987654}, Text: "待确认 #202"},
+			Data:    "kk:approve:202",
+		},
+	})
+	if err != nil {
+		t.Fatalf("slow approve failed: %v", err)
+	}
+
+	// 4. Slow OnApprove that fails sends early answerCallbackQuery and keeps inline buttons intact (no editMessageText)
+	err = poller.ProcessUpdate(context.Background(), TelegramUpdate{
+		UpdateID: 4,
+		CallbackQuery: &TelegramCallbackQuery{
+			ID:      "cb-slow-fail",
+			From:    &TelegramUser{ID: 777001},
+			Message: &TelegramMessage{MessageID: 103, Chat: TelegramChat{ID: -100987654}, Text: "待确认 #203"},
+			Data:    "kk:approve:203",
+		},
+	})
+	if err == nil {
+		t.Fatal("expected error from failing slow OnApprove")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	// Step 2: answer + edit (2)
+	// Step 3: early-answer + edit (2)
+	// Step 4: early-answer only, NO edit (1) => total 5 calls
+	if len(calls) != 5 {
+		t.Fatalf("expected 5 TG API calls, got %d: %+v", len(calls), calls)
+	}
+	if calls[2].path != "/botgrp-tok/answerCallbackQuery" || !strings.Contains(calls[2].body["text"].(string), "正在处理") {
+		t.Fatalf("expected early progress ack on slow approve, got %+v", calls[2])
+	}
+	if calls[3].path != "/botgrp-tok/editMessageText" || !strings.Contains(calls[3].body["text"].(string), "✅ 慢速入库完成") {
+		t.Fatalf("expected message edit after slow approve completed, got %+v", calls[3])
+	}
+	if calls[4].path != "/botgrp-tok/answerCallbackQuery" {
+		t.Fatalf("expected only early answerCallbackQuery (no editMessageText) on failed slow approve, got %+v", calls[4])
+	}
+}

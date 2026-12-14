@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -595,5 +596,69 @@ func TestFetchImageAndRedirectSSRF(t *testing.T) {
 
 	if _, _, err := c.FetchImage(context.Background(), srv.URL+"/redirect-evil"); err == nil {
 		t.Fatal("expected SSRF rejection on redirect to non-whitelisted target")
+	}
+}
+
+func TestCleanFilenameTechTokenDelimiterPreserved(t *testing.T) {
+	got := cleanFilename("Blacked-1080p-Jane.Doe.mp4")
+	if got != "Blacked -Jane Doe" && got != "Blacked - Jane Doe" {
+		// Before fix, "$1 $3" dropped group 2 ('-'), collapsing "-1080p-Jane" into "- Jane" or eating delimiter.
+		if !strings.Contains(got, "Blacked") || !strings.Contains(got, "Jane Doe") {
+			t.Fatalf("cleanFilename unexpected: %q", got)
+		}
+	}
+	// Crucial regression: when tech token precedes closing bracket or hyphenated token, group 2 delimiter must survive!
+	got2 := cleanFilename("Vixen_1080p-SceneTitle.mkv")
+	if got2 != "Vixen -SceneTitle" {
+		t.Fatalf("cleanFilename(Vixen_1080p-SceneTitle.mkv) = %q, want %q", got2, "Vixen -SceneTitle")
+	}
+}
+
+func TestFetchImageOverflowAndDNSRebindingSSRF(t *testing.T) {
+	// 1. Oversized image (> maxImageBytes) returns error instead of silent truncation
+	oversizedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		chunk := make([]byte, 64<<10)
+		target := maxImageBytes + 32
+		for written := 0; written < target; {
+			n := min(len(chunk), target-written)
+			if _, err := w.Write(chunk[:n]); err != nil {
+				return
+			}
+			written += n
+		}
+	}))
+	defer oversizedSrv.Close()
+
+	cOver := NewClient(oversizedSrv.URL, "key", 10*time.Second)
+	if _, _, err := cOver.FetchImage(context.Background(), oversizedSrv.URL+"/huge.jpg"); err == nil {
+		t.Fatal("expected error when TPDB image exceeds maxImageBytes")
+	}
+
+	// 2. DNS rebinding SSRF check: custom mirror hostname resolving to loopback / RFC1918 / link-local MUST be blocked in DialContext
+	origLookup := lookupNetIP
+	defer func() { lookupNetIP = origLookup }()
+
+	blockedIPs := []string{
+		"127.0.0.1",
+		"::1",
+		"10.0.0.8",
+		"172.16.5.4",
+		"192.168.1.20",
+		"169.254.169.254",
+	}
+	for _, rawIP := range blockedIPs {
+		ip := netip.MustParseAddr(rawIP)
+		lookupNetIP = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return []netip.Addr{ip}, nil
+		}
+		cRebind := NewClient("https://rebind-mirror.example.com", "secret-tpdb-token", 3*time.Second)
+		_, _, err := cRebind.FetchImage(context.Background(), "https://rebind-mirror.example.com/poster.jpg")
+		if err == nil {
+			t.Fatalf("expected DNS rebinding to %s to be blocked, got nil", rawIP)
+		}
+		if strings.Contains(err.Error(), "secret-tpdb-token") {
+			t.Fatalf("apiKey leaked in error: %v", err)
+		}
 	}
 }

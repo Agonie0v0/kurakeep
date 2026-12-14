@@ -21,6 +21,7 @@ export function useReviewQueue(
   const [reviewBusyMap, setReviewBusyMap] = useState<Record<number, string>>({});
   const [queueBatchBusy, setQueueBatchBusy] = useState<'dry' | 'live' | null>(null);
   const queueSelectAllRef = useRef<HTMLInputElement | null>(null);
+  const loadSeqRef = useRef(0);
 
   const setReviewBusy = useCallback((id: number, action?: string) => {
     setReviewBusyMap((prev) => {
@@ -37,27 +38,34 @@ export function useReviewQueue(
 
   const loadQueue = useCallback(
     async (targetStatus = queueStatus) => {
+      const seq = ++loadSeqRef.current;
       setQueueLoading(true);
       try {
         const res = await api.listReview(targetStatus);
+        if (seq !== loadSeqRef.current) return;
         const list = Array.isArray(res.items) ? res.items : [];
         setQueueItems(list);
         setSelectedReviewIds(new Set());
         if (targetStatus === 'pending') publishPendingCount(list.length);
         else void syncReviewsAndCount();
       } catch (err) {
+        if (seq !== loadSeqRef.current) return;
         toast.error('加载待确认队列失败', err instanceof Error ? err.message : undefined);
       } finally {
-        setQueueLoading(false);
+        if (seq === loadSeqRef.current) {
+          setQueueLoading(false);
+        }
       }
     },
     [queueStatus, publishPendingCount, syncReviewsAndCount, toast],
   );
 
   const handleScanAllReview = async () => {
+    const seq = ++loadSeqRef.current;
     setQueueScanning(true);
     try {
       const res = await api.scanReview();
+      if (seq !== loadSeqRef.current) return;
       setQueueStatus('pending');
       const list = Array.isArray(res.items) ? res.items : [];
       setQueueItems(list);
@@ -65,9 +73,12 @@ export function useReviewQueue(
       setSelectedReviewIds(new Set());
       toast.success('全量扫描预览完成', `新发现 / 更新 ${res.scanned ?? list.length} 条`);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       toast.error('全量扫描失败', err instanceof Error ? err.message : undefined);
     } finally {
-      setQueueScanning(false);
+      if (seq === loadSeqRef.current) {
+        setQueueScanning(false);
+      }
     }
   };
 
@@ -176,6 +187,25 @@ export function useReviewQueue(
     [filteredQueueItems],
   );
 
+  useEffect(() => {
+    setSelectedReviewIds((prev) => {
+      if (prev.size === 0) return prev;
+      const allowed = new Set(selectableQueueIds);
+      let changed = false;
+      const next = new Set<number>();
+      for (const id of prev) {
+        if (allowed.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [selectableQueueIds]);
+
+  const visibleSelectedReviewIds = useMemo(() => {
+    const allowed = new Set(selectableQueueIds);
+    return Array.from(selectedReviewIds).filter((id) => allowed.has(id));
+  }, [selectableQueueIds, selectedReviewIds]);
+
   const allQueueSelected =
     selectableQueueIds.length > 0 && selectableQueueIds.every((id) => selectedReviewIds.has(id));
   const someQueueSelected =
@@ -214,7 +244,7 @@ export function useReviewQueue(
     queueLoading, queueScanning, selectedReviewIds, setSelectedReviewIds,
     queueExpanded, reviewBusyMap, queueBatchBusy,
     queueBusyGlobal: queueBatchBusy !== null, queueSelectAllRef,
-    filteredQueueItems, selectableQueueIds, allQueueSelected,
+    filteredQueueItems, selectableQueueIds, visibleSelectedReviewIds, allQueueSelected,
     setReviewBusy, updateQueueItem, loadQueue, handleScanAllReview,
     handleApproveReviewOne, handleDismissReviewOne, handleRestoreReviewOne,
     handleBatchApproveReview, toggleQueueSelectAll, toggleQueueSelect, setQueueItemExpanded,

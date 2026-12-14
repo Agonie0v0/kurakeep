@@ -7,12 +7,16 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"os"
 	"path"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
+	eerrors "github.com/deadblue/elevengo/lowlevel/errors"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // DefaultMaxCollectDepth is the default maximum subdirectory depth when collecting a resource.
@@ -104,6 +108,93 @@ func wrapStopRun(msg string, err error) error {
 		return err
 	}
 	return &StopRunError{Message: msg, Err: err}
+}
+
+func isCloudNotFoundMessage(msg string) bool {
+	trimmed := strings.TrimSpace(msg)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	for _, excluded := range []string{
+		"unimplemented",
+		"not implemented",
+		"method not found",
+		"service not found",
+		"unknown service",
+		"unknown method",
+	} {
+		if strings.Contains(lower, excluded) {
+			return false
+		}
+	}
+	if strings.Contains(lower, "not found") ||
+		strings.Contains(lower, "not exist") ||
+		strings.Contains(lower, "doesn't exist") ||
+		strings.Contains(lower, "don't exist") ||
+		strings.Contains(lower, "no such") ||
+		strings.Contains(lower, "enoent") {
+		return true
+	}
+	return strings.Contains(trimmed, "不存在") ||
+		strings.Contains(trimmed, "未找到") ||
+		strings.Contains(trimmed, "找不到")
+}
+
+func isCloudNotFoundError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, eerrors.ErrNotExist) {
+		return true
+	}
+	if st, ok := status.FromError(err); ok {
+		switch st.Code() {
+		case codes.NotFound:
+			return true
+		case codes.Unauthenticated,
+			codes.PermissionDenied,
+			codes.Unavailable,
+			codes.Canceled,
+			codes.DeadlineExceeded,
+			codes.ResourceExhausted,
+			codes.Unimplemented:
+			return false
+		default:
+			return isCloudNotFoundMessage(st.Message())
+		}
+	}
+	return isCloudNotFoundMessage(err.Error())
+}
+
+func wrapNotFoundError(msg string, err error) error {
+	if err == nil {
+		if strings.Contains(strings.ToLower(msg), "not found") {
+			return errors.New(msg)
+		}
+		return fmt.Errorf("%s (not found)", msg)
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "not found") || strings.Contains(strings.ToLower(msg), "not found") {
+		return fmt.Errorf("%s: %w", msg, err)
+	}
+	return fmt.Errorf("%s (not found): %w", msg, err)
+}
+
+func wrapCloudOpError(msg string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var stopErr *StopRunError
+	if errors.As(err, &stopErr) {
+		return err
+	}
+	if isCloudNotFoundError(err) {
+		return wrapNotFoundError(msg, err)
+	}
+	return wrapStopRun(msg, err)
 }
 
 // Pacer enforces per-run operation caps, random cooldown delays, and cancellation checks.
@@ -270,13 +361,11 @@ func CollectResourceExcluding(ctx context.Context, c Client, entry Entry, maxDep
 			return &StopRunError{Message: "收集资源已取消", Err: err}
 		}
 		if depth > maxDepth {
-			return &StopRunError{
-				Message: fmt.Sprintf("目录嵌套超过最大深度 %d: %s", maxDepth, entry.Name),
-			}
+			return fmt.Errorf("目录嵌套超过最大深度 %d: %s", maxDepth, entry.Name)
 		}
 		children, err := c.ListDir(ctx, dirID)
 		if err != nil {
-			return wrapStopRun("列举目录失败: "+dirID, err)
+			return wrapCloudOpError("列举目录失败: "+dirID, err)
 		}
 		for _, child := range children {
 			if child.IsDir {

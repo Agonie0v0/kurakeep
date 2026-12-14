@@ -221,9 +221,14 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
     defaultTab: 'storage',
     tabs: [
       {
+        id: 'appearance',
+        label: '外观与主题',
+        keywords: '主题 琉璃 浅色 暗夜 透明度 隐私模式 appearance',
+      },
+      {
         id: 'storage',
         label: '存储与刮削',
-        keywords: 'CD2 115 收件箱 路径 MetaTube 优先级',
+        keywords: 'CD2 115 收件箱 路径 MetaTube TPDB 优先级',
       },
       {
         id: 'engine',
@@ -247,8 +252,8 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
       },
       {
         id: 'system',
-        label: '安全与外观更新',
-        keywords: '账号 用户名 密码 主题 琉璃 浅色 暗夜 Docker 自更新',
+        label: '安全与更新',
+        keywords: '账号 用户名 密码 Docker 自更新',
       },
     ],
   },

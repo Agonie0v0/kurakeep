@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ArrowRight, Plus, Trash2, Tv } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, InlineRow } from '../../components/ui';
+import { Button, InlineRow } from '../../components/ui';
 import { api } from '../../lib/api';
 import type {
   EmbyPathMapping,
@@ -11,10 +11,12 @@ import type {
 } from '../../types/api';
 import {
   Block,
+  CLEAR_SECRET_SENTINEL,
   Divider,
   Field,
   NumberUnit,
   ResultNote,
+  SecretStatusExtra,
   SwitchRow,
   TextInput,
 } from './fields';
@@ -84,7 +86,18 @@ export function EmbyServerSection({
     setTesting(true);
     setTestResult(null);
     try {
-      const res = await api.testEmby();
+      const override: Partial<{
+        enabled: boolean;
+        base_url: string;
+        api_key: string;
+      }> = {
+        enabled: emby.enabled,
+        base_url: emby.base_url.trim(),
+      };
+      if (embyApiKeyInput.trim()) {
+        override.api_key = embyApiKeyInput.trim();
+      }
+      const res = await api.testEmby(override);
       setTestResult(res);
       if (res.ok) {
         toast.success(
@@ -137,18 +150,28 @@ export function EmbyServerSection({
           label="API Key"
           htmlFor="cfg-emby-key"
           extra={
-            emby.api_key_set ? (
-              <Badge variant="ok">已配置 {emby.api_key_masked}</Badge>
-            ) : null
+            <SecretStatusExtra
+              isSet={emby.api_key_set}
+              masked={emby.api_key_masked}
+              inputValue={embyApiKeyInput}
+              onStageClear={() => onEmbyApiKeyChange(CLEAR_SECRET_SENTINEL)}
+              onUndoClear={() => onEmbyApiKeyChange('')}
+            />
           }
         >
           <TextInput
             id="cfg-emby-key"
             type="password"
             mono
-            value={embyApiKeyInput}
+            value={embyApiKeyInput === CLEAR_SECRET_SENTINEL ? '' : embyApiKeyInput}
             onChange={(e) => onEmbyApiKeyChange(e.target.value)}
-            placeholder={emby.api_key_set ? '留空保持不变' : 'Emby API Key'}
+            placeholder={
+              embyApiKeyInput === CLEAR_SECRET_SENTINEL
+                ? '保存后将清空已存 API Key（输入新值可覆盖）'
+                : emby.api_key_set
+                  ? '留空保持不变'
+                  : 'Emby API Key'
+            }
           />
         </Field>
 
@@ -163,14 +186,18 @@ export function EmbyServerSection({
           />
         </Field>
 
-        <Field label="可见性验收延迟" htmlFor="cfg-emby-verify-delay">
+        <Field
+          label="可见性验收延迟"
+          htmlFor="cfg-emby-verify-delay"
+          hint="0 表示不等待延迟或关闭延时验收"
+        >
           <NumberUnit
             id="cfg-emby-verify-delay"
-            min={1}
+            min={0}
             max={120}
             value={emby.verify_delay_min}
             unit="分钟"
-            onChange={(v) => updateEmby({ verify_delay_min: Math.max(1, v) })}
+            onChange={(v) => updateEmby({ verify_delay_min: Math.max(0, v) })}
           />
         </Field>
       </div>

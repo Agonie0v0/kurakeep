@@ -87,8 +87,12 @@ func cleanRenderedSegment(seg string) string {
 	s = orphanHyphenRe.ReplaceAllString(s, " - ")
 	s = multiHyphenRe.ReplaceAllString(s, "-")
 	s = multiSpaceRe.ReplaceAllString(s, " ")
-	s = strings.Trim(s, " -")
-	return strings.TrimSpace(s)
+	s = strings.Trim(s, " .-")
+	s = strings.TrimSpace(s)
+	if s == "." || s == ".." {
+		return ""
+	}
+	return s
 }
 
 func applyTemplate(tpl string, meta Meta, cfg config.JavConfig) string {

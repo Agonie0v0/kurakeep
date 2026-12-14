@@ -94,6 +94,12 @@ type OfflinePathLister interface {
 	ListOfflineTasksInPaths(ctx context.Context, candidatePaths []string) (OfflineListResult, error)
 }
 
+// OfflineForcePathLister is an optional extension allowing callers to force-refresh remote offline task caches.
+type OfflineForcePathLister interface {
+	OfflinePathLister
+	ListOfflineTasksInPathsWithForce(ctx context.Context, candidatePaths []string, forceRefresh bool) (OfflineListResult, error)
+}
+
 // OfflineRetryClient is an optional extension for retrying failed offline download tasks.
 type OfflineRetryClient interface {
 	RestartOfflineTask(ctx context.Context, params OfflineRetryParams) error
@@ -186,8 +192,60 @@ func TorrentToMagnet(data []byte) (magnetURL, name, infoHash string, err error) 
 
 	sum := sha1.Sum(data[infoEntry.start:infoEntry.end])
 	infoHash = hex.EncodeToString(sum[:])
-	magnetURL = "magnet:?xt=urn:btih:" + infoHash + "&dn=" + encodeMagnetDN(name)
+
+	var mb strings.Builder
+	mb.WriteString("magnet:?xt=urn:btih:")
+	mb.WriteString(infoHash)
+	mb.WriteString("&dn=")
+	mb.WriteString(encodeMagnetDN(name))
+	for _, tr := range extractTorrentTrackers(topVal.dict) {
+		mb.WriteString("&tr=")
+		mb.WriteString(url.QueryEscape(tr))
+	}
+	magnetURL = mb.String()
 	return magnetURL, name, infoHash, nil
+}
+
+func extractTorrentTrackers(root map[string]bencodeValue) []string {
+	var trackers []string
+	seen := make(map[string]struct{})
+	addTracker := func(raw []byte) {
+		if len(raw) == 0 || bytes.IndexByte(raw, 0) >= 0 {
+			return
+		}
+		s := strings.TrimSpace(string(raw))
+		if s == "" || strings.ContainsAny(s, "\r\n\t ") {
+			return
+		}
+		u, err := url.Parse(s)
+		if err != nil || u.Scheme == "" {
+			return
+		}
+		if _, exists := seen[s]; exists {
+			return
+		}
+		seen[s] = struct{}{}
+		trackers = append(trackers, s)
+	}
+
+	if ann, ok := root["announce"]; ok && ann.kind == bencodeBytes {
+		addTracker(ann.bytes)
+	}
+	if annList, ok := root["announce-list"]; ok && annList.kind == bencodeList {
+		for _, tier := range annList.list {
+			switch tier.kind {
+			case bencodeList:
+				for _, item := range tier.list {
+					if item.kind == bencodeBytes {
+						addTracker(item.bytes)
+					}
+				}
+			case bencodeBytes:
+				addTracker(tier.bytes)
+			}
+		}
+	}
+	return trackers
 }
 
 func extractTorrentName(info map[string]bencodeValue) (string, error) {
