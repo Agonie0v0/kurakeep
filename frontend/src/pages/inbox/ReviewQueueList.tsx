@@ -26,6 +26,7 @@ export interface ReviewQueueListProps {
   onSwitchToBrowse: () => void;
   onScanAll: () => void;
   onClearQuery: () => void;
+  onResetFilters?: () => void;
   onToggleSelectAll: () => void;
   onToggleSelect: (id: number) => void;
   onClearSelection: () => void;
@@ -53,6 +54,7 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
     onSwitchToBrowse,
     onScanAll,
     onClearQuery,
+    onResetFilters,
     onToggleSelectAll,
     onToggleSelect,
     onClearSelection,
@@ -94,9 +96,9 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
               <Button size="sm" loading={scanning} onClick={onScanAll}>
                 重新扫描
               </Button>
-              {query ? (
-                <Button size="sm" variant="ghost" onClick={onClearQuery}>
-                  清除搜索
+              {query || typeFiltered ? (
+                <Button size="sm" variant="ghost" onClick={onResetFilters ?? onClearQuery}>
+                  {query && !typeFiltered ? '清除搜索' : '重置筛选'}
                 </Button>
               ) : null}
             </>

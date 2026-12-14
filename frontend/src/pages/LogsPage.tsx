@@ -104,6 +104,7 @@ export function LogsPage({
           isRunning={isRunning}
           onCancelRun={onCancelRun}
           onTriggerRun={onTriggerRun}
+          onRefreshAll={onRefreshAll}
           onOpenRunLogs={(runId) => {
             setRunFilter(runId);
             handleTabChange('logs');

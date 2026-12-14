@@ -315,6 +315,7 @@ export function scraperLabel(scraper: ScraperType | string): string {
 export interface CategoryContextValue {
   categories: CategoryConfig[];
   enabledCategories: CategoryConfig[];
+  presets: CategoryConfig[];
   loaded: boolean;
   setCategories: (next: readonly CategoryConfig[]) => void;
   refreshCategories: () => Promise<void>;
@@ -324,6 +325,7 @@ export interface CategoryContextValue {
 const DEFAULT_CTX: CategoryContextValue = {
   categories: DEFAULT_CATEGORIES,
   enabledCategories: DEFAULT_CATEGORIES,
+  presets: CATEGORY_PRESETS,
   loaded: false,
   setCategories: () => {},
   refreshCategories: async () => {},
@@ -346,7 +348,28 @@ export function CategoryProvider({
   const [internalCategories, setInternalCategories] = useState<CategoryConfig[]>(
     () => normalizeCategoriesList(externalCategories),
   );
+  const [presets, setPresets] = useState<CategoryConfig[]>(() =>
+    cloneCategories(CATEGORY_PRESETS),
+  );
   const [loaded, setLoaded] = useState<boolean>(Boolean(externalCategories?.length));
+
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .getCategoryPresets()
+      .then((res) => {
+        if (cancelled) return;
+        if (Array.isArray(res?.items) && res.items.length > 0) {
+          setPresets(res.items.map((item) => cloneCategory(item)));
+        }
+      })
+      .catch(() => {
+        // fallback to local CATEGORY_PRESETS on error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (externalCategories && externalCategories.length > 0) {
@@ -387,20 +410,21 @@ export function CategoryProvider({
   );
 
   const getMeta = useCallback(
-    (id: string) => getCategoryMeta(categories, id),
-    [categories],
+    (id: string) => getCategoryMeta([...categories, ...presets], id),
+    [categories, presets],
   );
 
   const value = useMemo<CategoryContextValue>(
     () => ({
       categories,
       enabledCategories,
+      presets,
       loaded,
       setCategories,
       refreshCategories,
       getMeta,
     }),
-    [categories, enabledCategories, getMeta, loaded, refreshCategories, setCategories],
+    [categories, enabledCategories, getMeta, loaded, presets, refreshCategories, setCategories],
   );
 
   return (

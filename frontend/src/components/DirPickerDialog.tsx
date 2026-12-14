@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -33,43 +33,54 @@ export function DirPickerDialog({
   const [items, setItems] = useState<DirEntryItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const reqSeqRef = useRef(0);
+  const rootRef = backend === '115' ? '0' : '/';
 
-  const loadDir = useCallback(async (ref: string, pushPrev?: string) => {
-    setLoading(true);
-    setError('');
-    try {
-      const data = await api.listDirs(ref);
-      const resolved = data.current || ref || '/';
-      if (pushPrev !== undefined) {
-        setHistoryStack((prev) => [...prev, pushPrev]);
+  const loadDir = useCallback(
+    async (ref: string, stackUpdater?: (prev: string[]) => string[]) => {
+      const seq = ++reqSeqRef.current;
+      setLoading(true);
+      setError('');
+      try {
+        const data = await api.listDirs(ref);
+        if (seq !== reqSeqRef.current) return;
+        const resolved = data.current || ref || rootRef;
+        if (stackUpdater) {
+          setHistoryStack(stackUpdater);
+        }
+        setCurrentRef(resolved);
+        setManualInput(resolved);
+        setItems(Array.isArray(data.items) ? data.items : []);
+      } catch (err) {
+        if (seq !== reqSeqRef.current) return;
+        setError(err instanceof Error ? err.message : '加载目录失败');
+        setItems([]);
+      } finally {
+        if (seq === reqSeqRef.current) {
+          setLoading(false);
+        }
       }
-      setCurrentRef(resolved);
-      setManualInput(resolved);
-      setItems(Array.isArray(data.items) ? data.items : []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '加载目录失败');
-      setItems([]);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    [rootRef],
+  );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      reqSeqRef.current += 1;
+      return;
+    }
     setHistoryStack([]);
-    const startRef = initialRef.trim() || (backend === '115' ? '0' : '/');
+    const startRef = initialRef.trim() || rootRef;
     void loadDir(startRef);
-  }, [open, initialRef, backend, loadDir]);
+  }, [open, initialRef, rootRef, loadDir]);
 
-  const canGoUp =
-    historyStack.length > 0 ||
-    (currentRef.startsWith('/') && currentRef !== '/');
+  const isAtRoot = !currentRef || currentRef === '/' || currentRef === '0';
+  const canGoUp = historyStack.length > 0 || !isAtRoot;
 
   const handleGoUp = () => {
     if (historyStack.length > 0) {
-      const prev = historyStack[historyStack.length - 1] ?? '/';
-      setHistoryStack((s) => s.slice(0, -1));
-      void loadDir(prev);
+      const prev = historyStack[historyStack.length - 1] ?? rootRef;
+      void loadDir(prev, (s) => s.slice(0, -1));
       return;
     }
     if (currentRef.startsWith('/') && currentRef !== '/') {
@@ -77,6 +88,10 @@ export function DirPickerDialog({
       parts.pop();
       const parent = parts.length > 0 ? `/${parts.join('/')}` : '/';
       void loadDir(parent);
+      return;
+    }
+    if (!isAtRoot) {
+      void loadDir(rootRef);
     }
   };
 
@@ -86,13 +101,13 @@ export function DirPickerDialog({
       (currentRef === '/'
         ? `/${entry.name}`
         : `${currentRef.replace(/\/$/, '')}/${entry.name}`);
-    void loadDir(nextRef, currentRef);
+    const prevRef = currentRef;
+    void loadDir(nextRef, (prev) => [...prev, prevRef]);
   };
 
   const handleJump = () => {
-    const target = manualInput.trim() || (backend === '115' ? '0' : '/');
-    setHistoryStack([]);
-    void loadDir(target);
+    const target = manualInput.trim() || rootRef;
+    void loadDir(target, () => []);
   };
 
   return (
@@ -206,7 +221,7 @@ export function DirPickerDialog({
           <div className="u-min-w-0 u-flex-1 t-meta">
             <span className="muted">当前选中：</span>
             <code className="kk-mono u-break-all">
-              {currentRef || '/'}
+              {currentRef || rootRef}
             </code>
           </div>
           <InlineRow gap="2">

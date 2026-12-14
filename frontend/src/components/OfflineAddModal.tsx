@@ -252,15 +252,51 @@ export function OfflineComposer({
   const [customPickedDir, setCustomPickedDir] = useState('');
   const [dirPickerOpen, setDirPickerOpen] = useState(false);
   const [localAutoOrganize, setLocalAutoOrganize] = useState(readOfflineAutoOrganize);
+  const [savingAutoOrganize, setSavingAutoOrganize] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+  useEffect(() => {
+    if (autoOrganizeProp !== undefined) return;
+    let cancelled = false;
+    void api
+      .getConfig()
+      .then((cfg) => {
+        if (cancelled) return;
+        const val = Boolean(cfg.engine?.auto_organize_offline);
+        setLocalAutoOrganize(val);
+        writeOfflineAutoOrganize(val);
+      })
+      .catch(() => {
+        // fallback to cached preference
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [autoOrganizeProp]);
+
   const autoOrganize = autoOrganizeProp ?? localAutoOrganize;
   const handleToggleAutoOrganize = (next: boolean) => {
+    const prev = autoOrganize;
     setLocalAutoOrganize(next);
     writeOfflineAutoOrganize(next);
     onAutoOrganizeChange?.(next);
+    setSavingAutoOrganize(true);
+    void api
+      .updateConfig({ engine: { auto_organize_offline: next } })
+      .catch((err) => {
+        setLocalAutoOrganize(prev);
+        writeOfflineAutoOrganize(prev);
+        onAutoOrganizeChange?.(prev);
+        toast.error(
+          '更新自动整理开关失败',
+          err instanceof Error ? err.message : undefined,
+        );
+      })
+      .finally(() => {
+        setSavingAutoOrganize(false);
+      });
   };
 
   const displayTargets = useMemo(() => {
@@ -602,7 +638,7 @@ export function OfflineComposer({
           <div className="stitch-auto-switch">
             <Toggle
               checked={autoOrganize}
-              disabled={blocked || submitting}
+              disabled={blocked || submitting || savingAutoOrganize}
               ariaLabel="完成后自动整理"
               onChange={handleToggleAutoOrganize}
             />
@@ -666,6 +702,7 @@ export function OfflineAddModal({
   const [supported, setSupported] = useState(true);
   const [backend, setBackend] = useState(backendProp ?? '');
   const [loadingTargets, setLoadingTargets] = useState(false);
+  const [autoOrganize, setAutoOrganize] = useState(readOfflineAutoOrganize);
 
   useEffect(() => {
     if (!open) return;
@@ -673,22 +710,29 @@ export function OfflineAddModal({
     setLoadingTargets(true);
 
     void (async () => {
-      try {
-        const roots = await api.getExplorerRoots();
-        if (cancelled) return;
+      const [rootsRes, cfgRes] = await Promise.allSettled([
+        api.getExplorerRoots(),
+        api.getConfig(),
+      ]);
+      if (cancelled) return;
+      if (cfgRes.status === 'fulfilled') {
+        const val = Boolean(cfgRes.value.engine?.auto_organize_offline);
+        setAutoOrganize(val);
+        writeOfflineAutoOrganize(val);
+      }
+      if (rootsRes.status === 'fulfilled') {
+        const roots = rootsRes.value;
         setTargets(extractInboxTargetsFromRoots(roots));
         setConfigured(roots.items.some((r) => r.configured));
         setSupported(true);
         setBackend(roots.backend ? String(roots.backend) : backendProp ?? '');
-      } catch {
-        if (cancelled) return;
+      } else {
         setTargets([]);
         setConfigured(true);
         setSupported(true);
         setBackend(backendProp ?? '');
-      } finally {
-        if (!cancelled) setLoadingTargets(false);
       }
+      setLoadingTargets(false);
     })();
 
     return () => {
@@ -711,6 +755,8 @@ export function OfflineAddModal({
           loadingTargets={loadingTargets}
           defaultTargetDir={defaultTargetDir}
           backend={backend}
+          autoOrganize={autoOrganize}
+          onAutoOrganizeChange={setAutoOrganize}
           onNavigate={(page, tab) => {
             onClose();
             onNavigate?.(page, tab);

@@ -1,14 +1,24 @@
 import { useState } from 'react';
 import { BellRing } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Stack } from '../../components/ui';
+import { Button, Stack } from '../../components/ui';
 import { api } from '../../lib/api';
 import type {
+  NotifyConfigPatch,
   NotifyTestResponse,
   PublicAppConfig,
   PublicNotifyConfig,
 } from '../../types/api';
-import { Block, Divider, Field, ResultNote, SwitchRow, TextInput } from './fields';
+import {
+  Block,
+  CLEAR_SECRET_SENTINEL,
+  Divider,
+  Field,
+  ResultNote,
+  SecretStatusExtra,
+  SwitchRow,
+  TextInput,
+} from './fields';
 
 export const DEFAULT_NOTIFY_CONFIG: PublicNotifyConfig = {
   enabled: false,
@@ -57,6 +67,12 @@ export interface NotifySectionBaseProps {
   onChange: (next: PublicAppConfig) => void;
 }
 
+export interface NotifyControlSectionProps extends NotifySectionBaseProps {
+  telegramBotTokenInput?: string;
+  barkKeyInput?: string;
+  webhookSecretInput?: string;
+}
+
 export interface NotifyTelegramSectionProps extends NotifySectionBaseProps {
   telegramBotTokenInput: string;
   onTelegramBotTokenChange: (val: string) => void;
@@ -80,8 +96,11 @@ export interface NotifySectionProps
 
 export function NotifyControlSection({
   config,
+  telegramBotTokenInput = '',
+  barkKeyInput = '',
+  webhookSecretInput = '',
   onChange,
-}: NotifySectionBaseProps) {
+}: NotifyControlSectionProps) {
   const toast = useToast();
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<NotifyTestResponse | null>(null);
@@ -94,7 +113,36 @@ export function NotifyControlSection({
     setTesting(true);
     setTestResult(null);
     try {
-      const res = await api.testNotify();
+      const override: NotifyConfigPatch = {
+        enabled: notify.enabled,
+        notify_on_success: notify.notify_on_success,
+        notify_on_error: notify.notify_on_error,
+        skip_empty_run: notify.skip_empty_run,
+        skip_dry_run: notify.skip_dry_run,
+        proxy_url: notify.proxy_url.trim(),
+        telegram_enabled: notify.telegram_enabled,
+        telegram_chat_id: notify.telegram_chat_id.trim(),
+        telegram_base_url: notify.telegram_base_url.trim(),
+        telegram_polling_enabled: notify.telegram_polling_enabled,
+        telegram_allowed_chat_ids:
+          typeof notify.telegram_allowed_chat_ids === 'string'
+            ? notify.telegram_allowed_chat_ids.trim()
+            : '',
+        bark_enabled: notify.bark_enabled,
+        bark_url: notify.bark_url.trim(),
+        webhook_enabled: notify.webhook_enabled,
+        webhook_url: notify.webhook_url.trim(),
+      };
+      if (telegramBotTokenInput.trim()) {
+        override.telegram_bot_token = telegramBotTokenInput.trim();
+      }
+      if (barkKeyInput.trim()) {
+        override.bark_key = barkKeyInput.trim();
+      }
+      if (webhookSecretInput.trim()) {
+        override.webhook_secret = webhookSecretInput.trim();
+      }
+      const res = await api.testNotify(override);
       setTestResult(res);
       if (res.ok) {
         toast.success('测试推送已发送', '请检查各已启用推送通道');
@@ -111,7 +159,7 @@ export function NotifyControlSection({
   return (
     <Block
       title="通知总控"
-      hint="推送失败不影响主流程；修改后请先保存再测试"
+      hint="推送失败不影响主流程；支持修改后直接测试推送"
       actions={
         <Button size="sm" loading={testing} onClick={() => void handleTestNotify()}>
           <BellRing size={14} aria-hidden="true" />
@@ -240,19 +288,31 @@ export function NotifyTelegramSection({
           label="Bot Token"
           htmlFor="cfg-tg-token"
           extra={
-            notify.telegram_bot_token_set ? (
-              <Badge variant="ok">已配置 {notify.telegram_bot_token_masked}</Badge>
-            ) : null
+            <SecretStatusExtra
+              isSet={notify.telegram_bot_token_set}
+              masked={notify.telegram_bot_token_masked}
+              inputValue={telegramBotTokenInput}
+              onStageClear={() => onTelegramBotTokenChange(CLEAR_SECRET_SENTINEL)}
+              onUndoClear={() => onTelegramBotTokenChange('')}
+            />
           }
         >
           <TextInput
             id="cfg-tg-token"
             type="password"
             mono
-            value={telegramBotTokenInput}
+            value={
+              telegramBotTokenInput === CLEAR_SECRET_SENTINEL
+                ? ''
+                : telegramBotTokenInput
+            }
             onChange={(e) => onTelegramBotTokenChange(e.target.value)}
             placeholder={
-              notify.telegram_bot_token_set ? '留空保持不变' : '123456:ABC-DEF...'
+              telegramBotTokenInput === CLEAR_SECRET_SENTINEL
+                ? '保存后将清空已存 Bot Token（输入新值可覆盖）'
+                : notify.telegram_bot_token_set
+                  ? '留空保持不变'
+                  : '123456:ABC-DEF...'
             }
           />
         </Field>
@@ -336,18 +396,28 @@ export function NotifyBarkSection({
           label="Device Key"
           htmlFor="cfg-bark-key"
           extra={
-            notify.bark_key_set ? (
-              <Badge variant="ok">已配置 {notify.bark_key_masked}</Badge>
-            ) : null
+            <SecretStatusExtra
+              isSet={notify.bark_key_set}
+              masked={notify.bark_key_masked}
+              inputValue={barkKeyInput}
+              onStageClear={() => onBarkKeyChange(CLEAR_SECRET_SENTINEL)}
+              onUndoClear={() => onBarkKeyChange('')}
+            />
           }
         >
           <TextInput
             id="cfg-bark-key"
             type="password"
             mono
-            value={barkKeyInput}
+            value={barkKeyInput === CLEAR_SECRET_SENTINEL ? '' : barkKeyInput}
             onChange={(e) => onBarkKeyChange(e.target.value)}
-            placeholder={notify.bark_key_set ? '留空保持不变' : 'Bark Device Key'}
+            placeholder={
+              barkKeyInput === CLEAR_SECRET_SENTINEL
+                ? '保存后将清空已存 Device Key（输入新值可覆盖）'
+                : notify.bark_key_set
+                  ? '留空保持不变'
+                  : 'Bark Device Key'
+            }
           />
         </Field>
       </div>
@@ -391,19 +461,29 @@ export function NotifyWebhookSection({
           label="签名密钥（可选）"
           htmlFor="cfg-wh-secret"
           extra={
-            notify.webhook_secret_set ? (
-              <Badge variant="ok">已配置 {notify.webhook_secret_masked}</Badge>
-            ) : null
+            <SecretStatusExtra
+              isSet={notify.webhook_secret_set}
+              masked={notify.webhook_secret_masked}
+              inputValue={webhookSecretInput}
+              onStageClear={() => onWebhookSecretChange(CLEAR_SECRET_SENTINEL)}
+              onUndoClear={() => onWebhookSecretChange('')}
+            />
           }
         >
           <TextInput
             id="cfg-wh-secret"
             type="password"
             mono
-            value={webhookSecretInput}
+            value={
+              webhookSecretInput === CLEAR_SECRET_SENTINEL ? '' : webhookSecretInput
+            }
             onChange={(e) => onWebhookSecretChange(e.target.value)}
             placeholder={
-              notify.webhook_secret_set ? '留空保持不变' : 'HMAC-SHA256 签名密钥'
+              webhookSecretInput === CLEAR_SECRET_SENTINEL
+                ? '保存后将清空已存密钥（输入新值可覆盖）'
+                : notify.webhook_secret_set
+                  ? '留空保持不变'
+                  : 'HMAC-SHA256 签名密钥'
             }
           />
         </Field>
@@ -424,7 +504,13 @@ export function NotifySection({
 }: NotifySectionProps) {
   return (
     <>
-      <NotifyControlSection config={config} onChange={onChange} />
+      <NotifyControlSection
+        config={config}
+        telegramBotTokenInput={telegramBotTokenInput}
+        barkKeyInput={barkKeyInput}
+        webhookSecretInput={webhookSecretInput}
+        onChange={onChange}
+      />
       <Divider />
       <NotifyTelegramSection
         config={config}

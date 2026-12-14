@@ -1,10 +1,12 @@
 import type {
   AppConfigPatch,
   AuthMeResponse,
+  BackendType,
   BackupItem,
   BackupRestoreResponse,
   BackupsListResponse,
   BlockSourceResponse,
+  CategoryConfig,
   ConfigImportResponse,
   DashboardResponse,
   DeadlinksListResponse,
@@ -47,6 +49,7 @@ import type {
   MetaTubeSearchPayload,
   MetaTubeSearchResponse,
   MetaTubeTestResponse,
+  NotifyConfigPatch,
   NotifyTestResponse,
   OfflineListResponse,
   OfflineRetryPayload,
@@ -226,11 +229,14 @@ export const api = {
     }),
   cancelRun: () => request<{ ok: boolean }>('/api/run/cancel', { method: 'POST' }),
   getRuns: (limit = 30) => request<{ items: RunRecord[] }>(`/api/runs?limit=${limit}`),
-  getLogs: (params: { limit?: number; level?: string; q?: string } = {}) => {
+  getLogs: (params: { limit?: number; level?: string; q?: string; run_id?: number } = {}) => {
     const sp = new URLSearchParams();
     sp.set('limit', String(params.limit ?? 200));
     if (params.level) sp.set('level', params.level);
     if (params.q) sp.set('q', params.q);
+    if (params.run_id !== undefined && params.run_id > 0) {
+      sp.set('run_id', String(params.run_id));
+    }
     return request<{ items: LogEntry[] }>(`/api/logs?${sp.toString()}`);
   },
 
@@ -332,10 +338,16 @@ export const api = {
     }),
 
   // Learn Candidates & Title Aliases
-  listLearnCandidates: (status = 'pending') =>
-    request<{ items: LearnCandidate[] }>(
-      `/api/learn/candidates?status=${encodeURIComponent(status)}`,
-    ),
+  listLearnCandidates: (status = 'pending', minHits?: number) => {
+    const sp = new URLSearchParams();
+    sp.set('status', status);
+    if (minHits !== undefined && minHits > 0) {
+      sp.set('min_hits', String(minHits));
+    }
+    return request<{ items: LearnCandidate[] }>(
+      `/api/learn/candidates?${sp.toString()}`,
+    );
+  },
   acceptLearnCandidate: (id: number) =>
     request<{ ok: boolean }>(`/api/learn/candidates/${id}/accept`, {
       method: 'POST',
@@ -388,8 +400,13 @@ export const api = {
     }),
   cleanDeadlink: (id: number) =>
     request<{ ok: boolean }>(`/api/deadlinks/${id}/clean`, { method: 'POST' }),
-  testEmby: () =>
-    request<EmbyTestResponse>('/api/test/emby', { method: 'POST' }),
+  testEmby: (
+    override?: Partial<{ enabled: boolean; base_url: string; api_key: string }>,
+  ) =>
+    request<EmbyTestResponse>('/api/test/emby', {
+      method: 'POST',
+      body: JSON.stringify(override ?? {}),
+    }),
   getEmbyStatus: () => request<EmbyStatusResponse>('/api/emby/status'),
   verifyEmby: (payload: { history_ids?: number[]; refresh?: boolean } = {}) =>
     request<EmbyVerifyResponse>('/api/emby/verify', {
@@ -434,10 +451,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ mode, data }),
     }),
-  testNotify: () =>
-    request<NotifyTestResponse>('/api/test/notify', { method: 'POST' }),
+  testNotify: (override?: NotifyConfigPatch) =>
+    request<NotifyTestResponse>('/api/test/notify', {
+      method: 'POST',
+      body: JSON.stringify(override ?? {}),
+    }),
 
   // History
+  getHistoryItem: (id: number) =>
+    request<HistoryItem>(`/api/history/${encodeURIComponent(String(id))}`),
   queryHistory: (params: {
     page?: number;
     page_size?: number;
@@ -650,12 +672,18 @@ export const api = {
     sp.set('force', force ? '1' : '0');
     return request<ExplorerDetailResponse>(`/api/explorer/detail?${sp.toString()}`);
   },
-  getExplorerDownloadUrl: (ref: string) =>
-    request<ExplorerDownloadUrlResponse>(
-      `/api/explorer/download?ref=${encodeURIComponent(ref)}&mode=url`,
-    ),
-  buildExplorerDownloadStreamUrl: (ref: string) =>
-    `/api/explorer/download?ref=${encodeURIComponent(ref)}&mode=stream`,
+  getExplorerDownloadUrl: (ref: string, name?: string) => {
+    const cleanName = (name || '').trim();
+    const nameParam = cleanName ? `&name=${encodeURIComponent(cleanName)}` : '';
+    return request<ExplorerDownloadUrlResponse>(
+      `/api/explorer/download?ref=${encodeURIComponent(ref)}&mode=url${nameParam}`,
+    );
+  },
+  buildExplorerDownloadStreamUrl: (ref: string, name?: string) => {
+    const cleanName = (name || '').trim();
+    const nameParam = cleanName ? `&name=${encodeURIComponent(cleanName)}` : '';
+    return `/api/explorer/download?ref=${encodeURIComponent(ref)}&mode=stream${nameParam}`;
+  },
   uploadExplorerFile: (parent_ref: string, file: File) => {
     const fd = new FormData();
     fd.append('parent_ref', parent_ref);
@@ -710,11 +738,34 @@ export const api = {
     }),
   resetWords: () => request<WordsConfig>('/api/words/reset', { method: 'POST' }),
 
-  // Tests & Dirs & Images
-  testStorage: () =>
-    request<StorageTestResponse>('/api/test/storage', { method: 'POST' }),
-  testMetaTube: () =>
-    request<MetaTubeTestResponse>('/api/test/metatube', { method: 'POST' }),
+  // Tests & Dirs & Images & Presets
+  getCategoryPresets: () =>
+    request<{ items: CategoryConfig[] }>('/api/categories/presets'),
+  testStorage: (
+    override?: Partial<{
+      backend: BackendType;
+      cd2_address: string;
+      cd2_token: string;
+      cookies_115: string;
+    }>,
+  ) =>
+    request<StorageTestResponse>('/api/test/storage', {
+      method: 'POST',
+      body: JSON.stringify(override ?? {}),
+    }),
+  testMetaTube: (
+    override?: Partial<{
+      enabled: boolean;
+      base_url: string;
+      token: string;
+      timeout_sec: number;
+      provider_priority: string[];
+    }>,
+  ) =>
+    request<MetaTubeTestResponse>('/api/test/metatube', {
+      method: 'POST',
+      body: JSON.stringify(override ?? {}),
+    }),
   testTPDB: (
     override?: Partial<{ base_url: string; api_key: string; timeout_sec: number }>,
   ) =>

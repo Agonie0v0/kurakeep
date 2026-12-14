@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Play, Sparkles } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import {
@@ -25,20 +25,26 @@ export function ReplayTab({ draftWords = null, onNavigate }: ReplayTabProps) {
   const [onlyChanged, setOnlyChanged] = useState(true);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<SandboxReplayResponse | null>(null);
+  const reqSeqRef = useRef(0);
 
   const runReplay = useCallback(
     async (targetLimit: number = limit) => {
+      const seq = ++reqSeqRef.current;
       setLoading(true);
       try {
         const res = await api.replaySandbox({
           limit: targetLimit,
           words: draftWords ?? undefined,
         });
+        if (seq !== reqSeqRef.current) return;
         setResult(res);
       } catch (err) {
+        if (seq !== reqSeqRef.current) return;
         toast.error('规则回放失败', err instanceof Error ? err.message : undefined);
       } finally {
-        setLoading(false);
+        if (seq === reqSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [draftWords, limit, toast],
@@ -92,7 +98,7 @@ export function ReplayTab({ draftWords = null, onNavigate }: ReplayTabProps) {
         }
         actions={
           onNavigate ? (
-            <Button size="sm" variant="ghost" onClick={() => onNavigate('lab', 'words')}>
+            <Button size="sm" variant="ghost" onClick={() => onNavigate('naming', 'words')}>
               编辑命名规则
             </Button>
           ) : undefined

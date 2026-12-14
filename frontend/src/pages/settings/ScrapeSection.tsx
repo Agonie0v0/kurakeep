@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { RotateCcw, TestTube2 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Badge, Button } from '../../components/ui';
+import { Button } from '../../components/ui';
 import { api } from '../../lib/api';
 import type {
   MetaTubeTestResponse,
@@ -13,10 +13,12 @@ import type {
 } from '../../types/api';
 import {
   Block,
+  CLEAR_SECRET_SENTINEL,
   Divider,
   Field,
   NumberUnit,
   ResultNote,
+  SecretStatusExtra,
   SelectInput,
   SwitchRow,
   TextInput,
@@ -86,7 +88,7 @@ export function ScrapeSection({
         base_url: tpdbCfg.base_url.trim(),
         timeout_sec: tpdbCfg.timeout_sec,
       };
-      if (tpdbApiKeyInput.trim()) {
+      if (tpdbApiKeyInput.trim() && tpdbApiKeyInput.trim() !== CLEAR_SECRET_SENTINEL) {
         override.api_key = tpdbApiKeyInput.trim();
       }
       const res = await api.testTPDB(override);
@@ -110,7 +112,22 @@ export function ScrapeSection({
     setTestingMetaTube(true);
     setMetatubeResult(null);
     try {
-      const res = await api.testMetaTube();
+      const override: Partial<{
+        enabled: boolean;
+        base_url: string;
+        token: string;
+        timeout_sec: number;
+        provider_priority: string[];
+      }> = {
+        enabled: config.metatube.enabled,
+        base_url: config.metatube.base_url.trim(),
+        timeout_sec: config.metatube.timeout_sec,
+        provider_priority: config.metatube.provider_priority,
+      };
+      if (metatubeTokenInput.trim()) {
+        override.token = metatubeTokenInput.trim();
+      }
+      const res = await api.testMetaTube(override);
       setMetatubeResult(res);
       if (res.ok && res.scrape_ok !== false) {
         toast.success(
@@ -190,19 +207,29 @@ export function ScrapeSection({
             label="API Token"
             htmlFor="cfg-mt-token"
             extra={
-              config.metatube.token_set ? (
-                <Badge variant="ok">已配置 {config.metatube.token_masked}</Badge>
-              ) : null
+              <SecretStatusExtra
+                isSet={config.metatube.token_set}
+                masked={config.metatube.token_masked}
+                inputValue={metatubeTokenInput}
+                onStageClear={() => onTokenChange(CLEAR_SECRET_SENTINEL)}
+                onUndoClear={() => onTokenChange('')}
+              />
             }
           >
             <TextInput
               id="cfg-mt-token"
               type="password"
               mono
-              value={metatubeTokenInput}
+              value={
+                metatubeTokenInput === CLEAR_SECRET_SENTINEL ? '' : metatubeTokenInput
+              }
               onChange={(e) => onTokenChange(e.target.value)}
               placeholder={
-                config.metatube.token_set ? '留空保持不变' : '未启用鉴权可留空'
+                metatubeTokenInput === CLEAR_SECRET_SENTINEL
+                  ? '保存后将清空已存 Token（输入新值可覆盖）'
+                  : config.metatube.token_set
+                    ? '留空保持不变'
+                    : '未启用鉴权可留空'
               }
             />
           </Field>
@@ -228,9 +255,10 @@ export function ScrapeSection({
               id="cfg-mt-timeout"
               min={3}
               max={120}
+              fallback={20}
               value={config.metatube.timeout_sec}
               unit="秒"
-              onChange={(v) => updateMetaTube({ timeout_sec: Math.max(3, v || 20) })}
+              onChange={(v) => updateMetaTube({ timeout_sec: Math.max(3, v) })}
             />
           </Field>
 
@@ -344,19 +372,27 @@ export function ScrapeSection({
             label="API Token"
             htmlFor="cfg-tpdb-key"
             extra={
-              tpdbCfg.api_key_set ? (
-                <Badge variant="ok">已配置 {tpdbCfg.api_key_masked}</Badge>
-              ) : null
+              <SecretStatusExtra
+                isSet={tpdbCfg.api_key_set}
+                masked={tpdbCfg.api_key_masked}
+                inputValue={tpdbApiKeyInput}
+                onStageClear={() => onTpdbApiKeyChange(CLEAR_SECRET_SENTINEL)}
+                onUndoClear={() => onTpdbApiKeyChange('')}
+              />
             }
           >
             <TextInput
               id="cfg-tpdb-key"
               type="password"
               mono
-              value={tpdbApiKeyInput}
+              value={tpdbApiKeyInput === CLEAR_SECRET_SENTINEL ? '' : tpdbApiKeyInput}
               onChange={(e) => onTpdbApiKeyChange(e.target.value)}
               placeholder={
-                tpdbCfg.api_key_set ? '留空保持不变' : 'Bearer API Token'
+                tpdbApiKeyInput === CLEAR_SECRET_SENTINEL
+                  ? '保存后将清空已存 Token（输入新值可覆盖）'
+                  : tpdbCfg.api_key_set
+                    ? '留空保持不变'
+                    : 'Bearer API Token'
               }
             />
           </Field>
@@ -366,9 +402,10 @@ export function ScrapeSection({
               id="cfg-tpdb-timeout"
               min={3}
               max={120}
+              fallback={30}
               value={tpdbCfg.timeout_sec}
               unit="秒"
-              onChange={(v) => updateTpdb({ timeout_sec: Math.max(3, v || 30) })}
+              onChange={(v) => updateTpdb({ timeout_sec: Math.max(3, v) })}
             />
           </Field>
         </div>

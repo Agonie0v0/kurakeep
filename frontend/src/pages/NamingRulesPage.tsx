@@ -1,17 +1,21 @@
 import { useEffect, useState } from 'react';
 import { PageHeader, SectionTabs } from '../components/ui';
-import type { NamingTabId, NavPage } from '../types/api';
+import type { NamingTabId, NavPage, WordsConfig } from '../types/api';
 import { BlacklistView } from './inbox/BlacklistView';
 import { NamingRulesTab } from './sandbox/NamingRulesTab';
 
 export interface NamingRulesPageProps {
   activeTab?: NamingTabId;
+  draftWords?: WordsConfig | null;
+  onWordsDraftChange?: (words: WordsConfig | null) => void;
   onTabChange?: (tab: NamingTabId) => void;
   onNavigate?: (page: NavPage, subTab?: string) => void;
 }
 
 export function NamingRulesPage({
   activeTab,
+  draftWords,
+  onWordsDraftChange,
   onTabChange,
   onNavigate,
 }: NamingRulesPageProps) {
@@ -43,7 +47,11 @@ export function NamingRulesPage({
       />
       {currentTab === 'words' ? (
         <div className="stack" data-testid="rules-words-page">
-          <NamingRulesTab onNavigate={onNavigate} />
+          <NamingRulesTab
+            draftWords={draftWords}
+            onWordsDraftChange={onWordsDraftChange}
+            onNavigate={onNavigate}
+          />
         </div>
       ) : (
         <BlacklistView embedded />
