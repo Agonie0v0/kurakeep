@@ -26,11 +26,12 @@ import (
 
 type mockOfflineUploadStorage struct {
 	*mockStorage
-	offlineMu       sync.Mutex
-	offlineTasks    []storage.OfflineTask
-	uploaded        map[string][]byte
-	uploadOrder     []string
-	uploadErrByFile map[string]error
+	offlineMu        sync.Mutex
+	offlineTasks     []storage.OfflineTask
+	listOfflineCalls int
+	uploaded         map[string][]byte
+	uploadOrder      []string
+	uploadErrByFile  map[string]error
 }
 
 func newMockOfflineUploadStorage(backend string) *mockOfflineUploadStorage {
@@ -49,10 +50,23 @@ func (m *mockOfflineUploadStorage) setOfflineTasks(tasks []storage.OfflineTask) 
 func (m *mockOfflineUploadStorage) ListOfflineTasks(ctx context.Context) (storage.OfflineListResult, error) {
 	m.offlineMu.Lock()
 	defer m.offlineMu.Unlock()
+	m.listOfflineCalls++
 	return storage.OfflineListResult{
 		Tasks:   append([]storage.OfflineTask(nil), m.offlineTasks...),
 		Backend: m.BackendName(),
 	}, nil
+}
+
+func (m *mockOfflineUploadStorage) listOfflineCount() int {
+	m.offlineMu.Lock()
+	defer m.offlineMu.Unlock()
+	return m.listOfflineCalls
+}
+
+func (m *mockOfflineUploadStorage) resetListOfflineCount() {
+	m.offlineMu.Lock()
+	defer m.offlineMu.Unlock()
+	m.listOfflineCalls = 0
 }
 
 func (m *mockOfflineUploadStorage) AddOfflineURLs(ctx context.Context, urls []string, targetDirRef string) ([]string, error) {
@@ -920,8 +934,10 @@ func TestAudit_OfflineAutoOrganizeAndSkipActiveOfflineTask(t *testing.T) {
 		t.Fatalf("expected 1 offline_auto run, got %+v", runsBefore)
 	}
 
-	// Simulate restart: new Engine instance with same DB must NOT re-trigger already-organized hash!
+	// Simulate restart: new Engine instance with same DB must NOT re-trigger already-organized hash
+	// and must make 0 ListOfflineTasks calls.
 	_ = database.SetKV(ctx, KVOfflineTrackedHashes, string(trackedJSON))
+	ms.resetListOfflineCount()
 	eng2 := New(database, NewHub(),
 		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
 		WithNowFunc(func() time.Time { return now }),
@@ -933,6 +949,80 @@ func TestAudit_OfflineAutoOrganizeAndSkipActiveOfflineTask(t *testing.T) {
 	runsAfter, _ := database.ListRuns(ctx, 10)
 	if len(runsAfter) != 1 {
 		t.Fatalf("already organized hash MUST NOT re-trigger across restarts, got %d runs", len(runsAfter))
+	}
+	if got := ms.listOfflineCount(); got != 0 {
+		t.Fatalf("expected 0 ListOfflineTasks calls for already-organized hash, got %d", got)
+	}
+}
+
+func TestAudit_ZeroOfflinePollLeakOnIdleWatchAndRegularRunOnce(t *testing.T) {
+	ctx := context.Background()
+	database := newTestDB(t)
+	ms := newMockOfflineUploadStorage(config.BackendCD2)
+	ms.strictMissingDirs = true
+	cnInbox := ms.ensurePath("/inbox/cn")
+	ms.ensurePath("/inbox/jav")
+	ms.ensurePath("/library/cn")
+	ms.ensurePath("/library/jav")
+
+	now := time.Unix(1700045000, 0)
+	ms.addFile(cnInbox, "常规整理国产片.mp4", 60*1024*1024, now.Unix()-3600)
+
+	ms.setOfflineTasks([]storage.OfflineTask{
+		{
+			InfoHash:   "1111111111111111111111111111111111111111",
+			Name:       "常规整理国产片.mp4",
+			SavePath:   "/inbox/cn",
+			StatusText: storage.OfflineStatusRunning,
+			Percent:    30,
+		},
+	})
+
+	saveEngineTestConfig(t, database, ms.mockStorage, func(c *config.AppConfig) {
+		c.Engine.DryRun = false
+		c.Engine.AutoOrganizeOffline = true
+		c.Engine.SettleMinutes = 10
+	})
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+		WithNowFunc(func() time.Time { return now }),
+		WithOpDelayOverride(0, 0),
+	)
+
+	// 1. No tracked or active offline hashes -> maybeTriggerOfflineAutoOrganize makes 0 ListOfflineTasks calls.
+	eng.maybeTriggerOfflineAutoOrganize(ctx)
+	if got := ms.listOfflineCount(); got != 0 {
+		t.Fatalf("expected 0 ListOfflineTasks calls in maybeTriggerOfflineAutoOrganize without tracked hashes, got %d", got)
+	}
+
+	// 2. Regular RunOnce ("manual" and "auto") with AutoOrganizeOffline=true but no tracked/active hashes
+	// must skip loadOfflineTaskSnapshot (0 ListOfflineTasks calls).
+	dry := true
+	if _, err := eng.RunOnce(ctx, &dry, "manual"); err != nil {
+		t.Fatalf("RunOnce(manual) err = %v", err)
+	}
+	if _, err := eng.RunOnce(ctx, &dry, "auto"); err != nil {
+		t.Fatalf("RunOnce(auto) err = %v", err)
+	}
+	if got := ms.listOfflineCount(); got != 0 {
+		t.Fatalf("expected 0 ListOfflineTasks calls in regular RunOnce(manual/auto), got %d", got)
+	}
+
+	// 3. Once a tracked hash exists, RunOnce(manual) queries ListOfflineTasks and skips the active download.
+	trackedJSON, _ := json.Marshal([]string{"1111111111111111111111111111111111111111"})
+	if err := database.SetKV(ctx, KVOfflineTrackedHashes, string(trackedJSON)); err != nil {
+		t.Fatalf("SetKV tracked: %v", err)
+	}
+	rec, err := eng.RunOnce(ctx, &dry, "manual")
+	if err != nil {
+		t.Fatalf("RunOnce(manual with tracked) err = %v", err)
+	}
+	if got := ms.listOfflineCount(); got != 1 {
+		t.Fatalf("expected 1 ListOfflineTasks call when tracked hash exists, got %d", got)
+	}
+	if rec.SkippedCount != 1 {
+		t.Fatalf("expected active offline task skipped, got rec=%+v", rec)
 	}
 }
 

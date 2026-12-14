@@ -28,6 +28,7 @@ type apiMockOfflineStorage struct {
 
 	mu          sync.Mutex
 	backendName string
+	listCalls   int
 	listResult  storage.OfflineListResult
 	listErr     error
 	addCalls    []mockAddOfflineCall
@@ -62,6 +63,7 @@ func (m *apiMockOfflineStorage) ListOfflineTasks(ctx context.Context) (storage.O
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.listCalls++
 	if m.listErr != nil {
 		return storage.OfflineListResult{}, m.listErr
 	}
@@ -156,7 +158,36 @@ func makeTestTorrent(t *testing.T, name string) (data []byte, infoHash string) {
 func TestOfflineUnconfiguredAndUnsupportedGracefulDegradation(t *testing.T) {
 	// 1. Storage client without OfflineClient support (apiMockStorage).
 	plainStorage := newAPIMockStorage()
-	env := setupOfflineTestEnv(t, plainStorage)
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("db.Open error = %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	var factoryCalls int
+	eng := engine.New(database, engine.NewHub(),
+		engine.WithStorageFactory(func(config.AppConfig) (storage.Client, error) {
+			factoryCalls++
+			return plainStorage, nil
+		}),
+		engine.WithOpDelayOverride(0, 0),
+	)
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"))
+	if err != nil {
+		t.Fatalf("NewServer error = %v", err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	jar, _ := cookiejar.New(nil)
+	env := &offlineTestEnv{
+		testEnv: &testEnv{
+			db:     database,
+			srv:    srv,
+			httpTS: ts,
+			client: &http.Client{Jar: jar, Timeout: 5 * time.Second},
+		},
+		offlineTS: ts,
+	}
 
 	// Requires auth first.
 	if resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil); resp.StatusCode != http.StatusUnauthorized {
@@ -164,7 +195,7 @@ func TestOfflineUnconfiguredAndUnsupportedGracefulDegradation(t *testing.T) {
 	}
 	env.login(t, "secret")
 
-	// Unconfigured storage -> HTTP 200 with supported=false, configured=false, tasks=[].
+	// Unconfigured storage -> HTTP 200 with supported=false, configured=false, tasks=[], 0 storage factory calls.
 	resp, raw := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("unconfigured GET /api/offline/tasks status = %d, body=%s", resp.StatusCode, raw)
@@ -179,6 +210,9 @@ func TestOfflineUnconfiguredAndUnsupportedGracefulDegradation(t *testing.T) {
 	if targets, ok := body["targets"].([]any); !ok || len(targets) != 3 {
 		t.Fatalf("expected 3 targets, got %v", body["targets"])
 	}
+	if factoryCalls != 0 {
+		t.Fatalf("unconfigured GET must make 0 storage factory calls, got %d", factoryCalls)
+	}
 
 	// Unconfigured POST / DELETE -> HTTP 400.
 	if resp, _ := env.doJSON(t, http.MethodPost, "/api/offline/tasks", map[string]any{
@@ -190,19 +224,49 @@ func TestOfflineUnconfiguredAndUnsupportedGracefulDegradation(t *testing.T) {
 		t.Fatalf("unconfigured DELETE /api/offline/tasks status = %d, want 400", resp.StatusCode)
 	}
 
-	// Configured credentials but storage client does not implement OfflineClient -> HTTP 200 supported=false, configured=true.
+	// Configured credentials (CD2) -> default GET never constructs storage client (from_cache=true, supported=true).
 	configureStorage(t, env.testEnv, map[string]any{
 		"mixed_inbox": "/inbox/mixed",
 		"jav_inbox":   "/inbox/jav",
 	})
 	resp, raw = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("unsupported GET /api/offline/tasks status = %d, body=%s", resp.StatusCode, raw)
+		t.Fatalf("default GET /api/offline/tasks status = %d, body=%s", resp.StatusCode, raw)
+	}
+	body = decodeMap(t, raw)
+	if body["supported"] != true || body["configured"] != true || body["from_cache"] != true {
+		t.Fatalf("expected supported=true configured=true from_cache=true before sync, got %s", raw)
+	}
+	if factoryCalls != 0 {
+		t.Fatalf("default GET must make 0 storage factory calls, got %d", factoryCalls)
+	}
+
+	// Sync (?sync=1) discovers client does not implement OfflineClient and persists supported=false in snapshot.
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/offline/tasks?sync=1", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("unsupported sync GET /api/offline/tasks?sync=1 status = %d, body=%s", resp.StatusCode, raw)
 	}
 	body = decodeMap(t, raw)
 	if body["supported"] != false || body["configured"] != true {
-		t.Fatalf("expected supported=false configured=true, got %s", raw)
+		t.Fatalf("expected supported=false configured=true after sync, got %s", raw)
 	}
+	if factoryCalls != 1 {
+		t.Fatalf("expected 1 storage factory call on ?sync=1, got %d", factoryCalls)
+	}
+
+	// Subsequent default GET preserves snapshot's supported=false with 0 new factory calls.
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("cached unsupported GET /api/offline/tasks status = %d, body=%s", resp.StatusCode, raw)
+	}
+	body = decodeMap(t, raw)
+	if body["supported"] != false || body["configured"] != true || body["from_cache"] != true {
+		t.Fatalf("expected cached supported=false configured=true from_cache=true, got %s", raw)
+	}
+	if factoryCalls != 1 {
+		t.Fatalf("cached GET must not invoke storage factory (got %d)", factoryCalls)
+	}
+
 	if resp, _ := env.doJSON(t, http.MethodPost, "/api/offline/tasks", map[string]any{
 		"urls": []string{"https://example.com/a.mp4"},
 	}); resp.StatusCode != http.StatusBadRequest {
@@ -245,14 +309,36 @@ func TestOfflineEndpointsListAddJSONMultipartAndDelete(t *testing.T) {
 		"cn_inbox":    "/inbox/cn",
 	})
 
-	// 1. GET /api/offline/tasks returns tasks, targets, quota, and NO speed/peers.
+	// 1. Default GET /api/offline/tasks makes 0 upstream RPCs (from_cache=true, empty before sync).
 	resp, raw := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/offline/tasks status = %d, body=%s", resp.StatusCode, raw)
+		t.Fatalf("default GET /api/offline/tasks status = %d, body=%s", resp.StatusCode, raw)
+	}
+	defaultBody := decodeMap(t, raw)
+	if defaultBody["from_cache"] != true || defaultBody["supported"] != true || defaultBody["configured"] != true {
+		t.Fatalf("unexpected default GET meta: %s", raw)
+	}
+	mock.mu.Lock()
+	if mock.listCalls != 0 {
+		mock.mu.Unlock()
+		t.Fatalf("expected 0 upstream calls on default GET, got %d", mock.listCalls)
+	}
+	mock.mu.Unlock()
+
+	// 1b. GET /api/offline/tasks?sync=1 fetches upstream, sets synced_at & from_cache=false, and NO speed/peers.
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/offline/tasks?sync=1", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/offline/tasks?sync=1 status = %d, body=%s", resp.StatusCode, raw)
 	}
 	listed := decodeMap(t, raw)
 	if listed["supported"] != true || listed["configured"] != true || listed["backend"] != "115" {
-		t.Fatalf("unexpected GET /api/offline/tasks meta: %s", raw)
+		t.Fatalf("unexpected GET /api/offline/tasks?sync=1 meta: %s", raw)
+	}
+	if _, hasFromCache := listed["from_cache"]; hasFromCache && listed["from_cache"] != false {
+		t.Fatalf("expected from_cache=false on sync, got %s", raw)
+	}
+	if syncedAt, ok := listed["synced_at"].(float64); !ok || syncedAt <= 0 {
+		t.Fatalf("expected positive synced_at after sync, got %s", raw)
 	}
 	if int(listed["quota_total"].(float64)) != 200 || int(listed["quota_remain"].(float64)) != 175 {
 		t.Fatalf("unexpected quota: %s", raw)
@@ -263,6 +349,12 @@ func TestOfflineEndpointsListAddJSONMultipartAndDelete(t *testing.T) {
 			t.Fatalf("GET /api/offline/tasks task must not contain %q: %s", forbidden, raw)
 		}
 	}
+	mock.mu.Lock()
+	if mock.listCalls != 1 {
+		mock.mu.Unlock()
+		t.Fatalf("expected 1 upstream call after ?sync=1, got %d", mock.listCalls)
+	}
+	mock.mu.Unlock()
 
 	// 2. POST /api/offline/tasks with empty JSON payload -> 400.
 	if resp, _ := env.doJSON(t, http.MethodPost, "/api/offline/tasks", map[string]any{
@@ -336,6 +428,36 @@ func TestOfflineEndpointsListAddJSONMultipartAndDelete(t *testing.T) {
 		t.Fatalf("unexpected mock addCall: %+v (hash2=%s)", lastAdd, hash2)
 	}
 
+	// 4b. Default GET after POST immediately surfaces newly submitted local tasks with 0 upstream RPCs.
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET after POST status = %d, body=%s", resp.StatusCode, raw)
+	}
+	mock.mu.Lock()
+	if mock.listCalls != 1 {
+		mock.mu.Unlock()
+		t.Fatalf("expected 0 new upstream calls on GET after POST, got listCalls=%d", mock.listCalls)
+	}
+	mock.mu.Unlock()
+	afterAdd := decodeMap(t, raw)
+	afterAddTasks := afterAdd["tasks"].([]any)
+	if len(afterAddTasks) < 5 {
+		t.Fatalf("expected snapshot task + 5 submitted tasks merged locally, got %d (%s)", len(afterAddTasks), raw)
+	}
+	foundTorrent2 := false
+	for _, rawTask := range afterAddTasks {
+		tm := rawTask.(map[string]any)
+		if tm["info_hash"] == hash2 {
+			foundTorrent2 = true
+			if tm["name"] != "Movie Two.mp4" || tm["save_path"] != "/inbox/cn" || tm["status_text"] != storage.OfflineStatusRunning {
+				t.Fatalf("unexpected local torrent task entry: %+v", tm)
+			}
+		}
+	}
+	if !foundTorrent2 {
+		t.Fatalf("expected submitted torrent2 (%s) visible immediately in default GET: %s", hash2, raw)
+	}
+
 	// 5. POST /api/offline/tasks with corrupted .torrent -> HTTP 400.
 	var badBuf bytes.Buffer
 	badW := multipart.NewWriter(&badBuf)
@@ -397,13 +519,13 @@ func TestOfflineEndpointsListAddJSONMultipartAndDelete(t *testing.T) {
 		t.Fatalf("unexpected plural deleteCall: %+v", delPlural)
 	}
 
-	// 9. Backend error propagates as 502 and preserves targets/backend/configured.
+	// 9. Backend error on ?sync=1 propagates as 502 and preserves targets/backend/configured.
 	mock.mu.Lock()
 	mock.listErr = errors.New("upstream timeout")
 	mock.mu.Unlock()
-	resp, raw = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/offline/tasks?sync=1", nil)
 	if resp.StatusCode != http.StatusBadGateway {
-		t.Fatalf("upstream error GET /api/offline/tasks status = %d, want 502", resp.StatusCode)
+		t.Fatalf("upstream error GET /api/offline/tasks?sync=1 status = %d, want 502", resp.StatusCode)
 	}
 	errBody := decodeMap(t, raw)
 	if errBody["backend"] != config.Backend115 || errBody["configured"] != true || errBody["error"] == "" {
@@ -417,8 +539,16 @@ func TestOfflineEndpointsListAddJSONMultipartAndDelete(t *testing.T) {
 type apiMockCD2OfflineStorage struct {
 	*apiMockOfflineStorage
 	listInPathsCalls [][]string
+	forceCalls       []bool
+	setForceCalls    []bool
 	retryCalls       []storage.OfflineRetryParams
 	retryErr         error
+}
+
+func (m *apiMockCD2OfflineStorage) SetForceRefresh(force bool) {
+	m.mu.Lock()
+	m.setForceCalls = append(m.setForceCalls, force)
+	m.mu.Unlock()
 }
 
 func (m *apiMockCD2OfflineStorage) ListOfflineTasksInPaths(ctx context.Context, candidatePaths []string) (storage.OfflineListResult, error) {
@@ -426,6 +556,13 @@ func (m *apiMockCD2OfflineStorage) ListOfflineTasksInPaths(ctx context.Context, 
 	m.listInPathsCalls = append(m.listInPathsCalls, append([]string(nil), candidatePaths...))
 	m.mu.Unlock()
 	return m.ListOfflineTasks(ctx)
+}
+
+func (m *apiMockCD2OfflineStorage) ListOfflineTasksInPathsWithForce(ctx context.Context, candidatePaths []string, forceRefresh bool) (storage.OfflineListResult, error) {
+	m.mu.Lock()
+	m.forceCalls = append(m.forceCalls, forceRefresh)
+	m.mu.Unlock()
+	return m.ListOfflineTasksInPaths(ctx, candidatePaths)
 }
 
 func (m *apiMockCD2OfflineStorage) RestartOfflineTask(ctx context.Context, params storage.OfflineRetryParams) error {
@@ -482,10 +619,10 @@ func TestOfflineCD2PathsFallbackAndRetry(t *testing.T) {
 		"cn_inbox":    "/115/cn",
 	})
 
-	// 1. GET passes configured candidate paths to ListOfflineTasksInPaths and exposes quota + CD2 fields.
-	resp, raw := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	// 1. GET ?sync=1 passes configured candidate paths to ListOfflineTasksInPaths and exposes quota + CD2 fields.
+	resp, raw := env.doJSON(t, http.MethodGet, "/api/offline/tasks?sync=1", nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/offline/tasks status = %d, body=%s", resp.StatusCode, raw)
+		t.Fatalf("GET /api/offline/tasks?sync=1 status = %d, body=%s", resp.StatusCode, raw)
 	}
 	listed := decodeMap(t, raw)
 	quotaObj, ok := listed["quota"].(map[string]any)
@@ -516,7 +653,7 @@ func TestOfflineCD2PathsFallbackAndRetry(t *testing.T) {
 		}
 	}
 
-	// 3. POST retry forwards all fields and succeeds.
+	// 3. POST retry forwards all fields, succeeds, and updates local snapshot status to running.
 	resp, raw = env.doJSON(t, http.MethodPost, "/api/offline/tasks/retry", map[string]any{
 		"info_hash":        "h-fail",
 		"url":              "magnet:?xt=urn:btih:h-fail",
@@ -530,9 +667,28 @@ func TestOfflineCD2PathsFallbackAndRetry(t *testing.T) {
 	}
 	mock.mu.Lock()
 	rc := mock.retryCalls[0]
+	callsBeforeDefault := mock.listCalls
 	mock.mu.Unlock()
 	if rc.InfoHash != "h-fail" || rc.CloudName != "115" || rc.CloudAccountID != "u1" || rc.ParentID != "p1" || rc.SavePath != "/115/jav" {
 		t.Fatalf("unexpected retry params: %+v", rc)
+	}
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET after retry status = %d, body=%s", resp.StatusCode, raw)
+	}
+	mock.mu.Lock()
+	if mock.listCalls != callsBeforeDefault {
+		mock.mu.Unlock()
+		t.Fatalf("expected 0 upstream calls after retry default GET, got %d -> %d", callsBeforeDefault, mock.listCalls)
+	}
+	mock.mu.Unlock()
+	for _, item := range decodeMap(t, raw)["tasks"].([]any) {
+		tm := item.(map[string]any)
+		if tm["info_hash"] == "h-fail" {
+			if int(tm["status"].(float64)) != 0 || tm["status_text"] != storage.OfflineStatusRunning || tm["percent"].(float64) != 0 {
+				t.Fatalf("expected retried task locally updated to running (status=0, percent=0), got %+v", tm)
+			}
+		}
 	}
 
 	// 4. Retry missing hash/url -> 400; upstream retry error -> 502.
@@ -602,14 +758,39 @@ func (m *blockingCD2OfflineStorage) ListOfflineTasksInPaths(ctx context.Context,
 	return m.apiMockCD2OfflineStorage.ListOfflineTasksInPaths(ctx, candidatePaths)
 }
 
+func (m *blockingCD2OfflineStorage) ListOfflineTasksInPathsWithForce(ctx context.Context, candidatePaths []string, forceRefresh bool) (storage.OfflineListResult, error) {
+	m.mu.Lock()
+	m.forceCalls = append(m.forceCalls, forceRefresh)
+	m.callCount++
+	n := m.callCount
+	started := m.started
+	release := m.release
+	m.mu.Unlock()
+
+	if n == 1 && started != nil {
+		close(started)
+	}
+	if release != nil {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return storage.OfflineListResult{}, ctx.Err()
+		}
+	}
+	return m.apiMockCD2OfflineStorage.ListOfflineTasksInPaths(ctx, candidatePaths)
+}
+
 func TestOfflineCacheSingleflightForceAndInvalidation(t *testing.T) {
 	base := &apiMockOfflineStorage{
 		apiMockStorage: newAPIMockStorage(),
 		backendName:    config.BackendCD2,
 		listResult: storage.OfflineListResult{
-			Backend: config.BackendCD2,
+			Backend:     config.BackendCD2,
+			QuotaTotal:  100,
+			QuotaRemain: 80,
 			Tasks: []storage.OfflineTask{
-				{InfoHash: "h1", Name: "movie.mp4", Status: 1, StatusText: storage.OfflineStatusRunning},
+				{InfoHash: "h1", Name: "movie.mp4", Status: 3, StatusText: storage.OfflineStatusFailed, Percent: 12, URL: "magnet:?xt=urn:btih:h1"},
+				{InfoHash: "h2", Name: "finished.mp4", Status: 2, StatusText: storage.OfflineStatusDone, Percent: 100, URL: "magnet:?xt=urn:btih:h2"},
 			},
 		},
 		addHashes: []string{"h-new"},
@@ -629,30 +810,42 @@ func TestOfflineCacheSingleflightForceAndInvalidation(t *testing.T) {
 		"mixed_inbox": "/115/mixed",
 	})
 
-	// 1. Concurrent requests coalesce via singleflight into a single upstream call.
+	// 0. Default GET never triggers upstream RPCs.
+	resp, raw := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("default GET status = %d, body=%s", resp.StatusCode, raw)
+	}
+	mock.mu.Lock()
+	if mock.callCount != 0 {
+		mock.mu.Unlock()
+		t.Fatalf("expected 0 upstream calls on default GET, got %d", mock.callCount)
+	}
+	mock.mu.Unlock()
+
+	// 1. Concurrent ?sync=1 requests coalesce via singleflight into a single upstream call.
 	const workers = 5
 	var wg sync.WaitGroup
 	statuses := make([]int, workers)
+	bodies := make([][]byte, workers)
 	wg.Add(workers)
 
-	// Start first request to hit the blocking gate.
 	go func() {
 		defer wg.Done()
-		resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
-		statuses[0] = resp.StatusCode
+		r, b := env.doJSON(t, http.MethodGet, "/api/offline/tasks?sync=1", nil)
+		statuses[0] = r.StatusCode
+		bodies[0] = b
 	}()
 	<-mock.started
 
-	// Launch remaining concurrent requests while flight #1 is still in progress.
 	for i := 1; i < workers; i++ {
 		idx := i
 		go func() {
 			defer wg.Done()
-			resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
-			statuses[idx] = resp.StatusCode
+			r, b := env.doJSON(t, http.MethodGet, "/api/offline/tasks?sync=1", nil)
+			statuses[idx] = r.StatusCode
+			bodies[idx] = b
 		}()
 	}
-	// Give goroutines a moment to enter singleflight wait, then release.
 	time.Sleep(30 * time.Millisecond)
 	close(mock.release)
 	wg.Wait()
@@ -661,6 +854,10 @@ func TestOfflineCacheSingleflightForceAndInvalidation(t *testing.T) {
 		if st != http.StatusOK {
 			t.Fatalf("concurrent worker %d status = %d, want 200", i, st)
 		}
+		m := decodeMap(t, bodies[i])
+		if syncedAt, ok := m["synced_at"].(float64); !ok || syncedAt <= 0 {
+			t.Fatalf("worker %d missing synced_at: %s", i, bodies[i])
+		}
 	}
 	mock.mu.Lock()
 	mock.release = nil
@@ -668,94 +865,174 @@ func TestOfflineCacheSingleflightForceAndInvalidation(t *testing.T) {
 	callsAfterConcurrent := mock.callCount
 	mock.mu.Unlock()
 	if callsAfterConcurrent != 1 {
-		t.Fatalf("expected singleflight to coalesce into 1 upstream call, got %d", callsAfterConcurrent)
+		t.Fatalf("expected ?sync=1 singleflight to coalesce into 1 upstream call, got %d", callsAfterConcurrent)
 	}
 
-	// 2. Subsequent non-force GET hits 30s TTL cache (0 new upstream calls).
-	if resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil); resp.StatusCode != http.StatusOK {
+	// 2. Subsequent default GET hits SQLite snapshot (0 new upstream calls, from_cache=true, synced_at>0).
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("cached GET status = %d, want 200", resp.StatusCode)
+	}
+	cachedBody := decodeMap(t, raw)
+	if cachedBody["from_cache"] != true || cachedBody["synced_at"].(float64) <= 0 || len(cachedBody["tasks"].([]any)) != 2 {
+		t.Fatalf("unexpected cached GET body: %s", raw)
 	}
 	mock.mu.Lock()
 	if mock.callCount != 1 {
-		t.Fatalf("expected cache hit (callCount=1), got %d", mock.callCount)
+		mock.mu.Unlock()
+		t.Fatalf("expected 0 new calls on cached GET (callCount=1), got %d", mock.callCount)
 	}
 	mock.mu.Unlock()
 
-	// 3. ?force=1 bypasses cache.
+	// 3. ?sync=1 executes remote query (force=false), and ?force=1 executes remote query with SetForceRefresh(true).
+	if resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks?sync=1", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("second ?sync=1 GET status = %d, want 200", resp.StatusCode)
+	}
 	if resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks?force=1", nil); resp.StatusCode != http.StatusOK {
-		t.Fatalf("force GET status = %d, want 200", resp.StatusCode)
+		t.Fatalf("?force=1 GET status = %d, want 200", resp.StatusCode)
 	}
 	mock.mu.Lock()
-	if mock.callCount != 2 {
-		t.Fatalf("expected ?force=1 to bypass cache (callCount=2), got %d", mock.callCount)
+	if mock.callCount != 3 || len(mock.forceCalls) != 3 || mock.forceCalls[1] || !mock.forceCalls[2] || len(mock.setForceCalls) != 1 || !mock.setForceCalls[0] {
+		mock.mu.Unlock()
+		t.Fatalf("expected ?sync=1 (force=false) and ?force=1 (force=true), callCount=%d forceCalls=%v setForce=%v", mock.callCount, mock.forceCalls, mock.setForceCalls)
 	}
 	mock.mu.Unlock()
 
-	// 4. Add / Retry / Delete invalidate cache.
+	// 4. POST adds local task immediately visible on default GET with 0 upstream calls.
 	if resp, _ := env.doJSON(t, http.MethodPost, "/api/offline/tasks", map[string]any{
-		"urls": []string{"https://example.com/a.mp4"},
+		"urls":       []string{"https://example.com/a.mp4"},
+		"target_dir": "/115/mixed",
 	}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("POST add status = %d", resp.StatusCode)
 	}
-	_, _ = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET after POST status = %d", resp.StatusCode)
+	}
+	afterAdd := decodeMap(t, raw)
+	if len(afterAdd["tasks"].([]any)) != 3 {
+		t.Fatalf("expected 3 tasks (1 local + 2 snapshot) on default GET, got %s", raw)
+	}
 	mock.mu.Lock()
 	if mock.callCount != 3 {
-		t.Fatalf("expected Add to invalidate cache (callCount=3), got %d", mock.callCount)
+		mock.mu.Unlock()
+		t.Fatalf("expected 0 upstream calls on GET after POST (callCount=3), got %d", mock.callCount)
 	}
 	mock.mu.Unlock()
 
+	// 5. Retry updates local snapshot status to running (status=0, percent=0) with 0 upstream calls on default GET.
 	if resp, _ := env.doJSON(t, http.MethodPost, "/api/offline/tasks/retry", map[string]any{
 		"info_hash": "h1",
 	}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("POST retry status = %d", resp.StatusCode)
 	}
-	_, _ = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	_, raw = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	for _, rawTask := range decodeMap(t, raw)["tasks"].([]any) {
+		tm := rawTask.(map[string]any)
+		if tm["info_hash"] == "h1" && (int(tm["status"].(float64)) != 0 || tm["status_text"] != storage.OfflineStatusRunning || tm["percent"].(float64) != 0) {
+			t.Fatalf("expected h1 updated to running in cache, got %+v", tm)
+		}
+	}
+	mock.mu.Lock()
+	if mock.callCount != 3 {
+		mock.mu.Unlock()
+		t.Fatalf("expected 0 upstream calls on GET after retry (callCount=3), got %d", mock.callCount)
+	}
+	mock.mu.Unlock()
+
+	// 6. DELETE by hash and by scope remove tasks from snapshot & local tasks immediately (0 upstream calls).
+	if resp, _ := env.doJSON(t, http.MethodDelete, "/api/offline/tasks?hash=h1", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE by hash status = %d", resp.StatusCode)
+	}
+	_, raw = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	if len(decodeMap(t, raw)["tasks"].([]any)) != 2 {
+		t.Fatalf("expected 2 remaining tasks after deleting h1, got %s", raw)
+	}
+	if resp, _ := env.doJSON(t, http.MethodDelete, "/api/offline/tasks?scope=done", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE by scope=done status = %d", resp.StatusCode)
+	}
+	_, raw = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	remaining := decodeMap(t, raw)["tasks"].([]any)
+	if len(remaining) != 1 || remaining[0].(map[string]any)["info_hash"] != "h-new" {
+		t.Fatalf("expected only h-new local task after clearing done, got %s", raw)
+	}
+	mock.mu.Lock()
+	if mock.callCount != 3 {
+		mock.mu.Unlock()
+		t.Fatalf("expected 0 upstream calls after DELETE (callCount=3), got %d", mock.callCount)
+	}
+	mock.mu.Unlock()
+
+	// 7. ?sync=1 after POST/DELETE cleans local tasks and syncs remote snapshot.
+	if resp, raw = env.doJSON(t, http.MethodGet, "/api/offline/tasks?sync=1", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("?sync=1 status = %d", resp.StatusCode)
+	}
+	syncedBody := decodeMap(t, raw)
+	if len(syncedBody["tasks"].([]any)) != 2 || syncedBody["from_cache"] == true {
+		t.Fatalf("expected 2 remote tasks with from_cache=false after sync, got %s", raw)
+	}
 	mock.mu.Lock()
 	if mock.callCount != 4 {
-		t.Fatalf("expected Retry to invalidate cache (callCount=4), got %d", mock.callCount)
+		mock.mu.Unlock()
+		t.Fatalf("expected callCount=4 after ?sync=1, got %d", mock.callCount)
 	}
 	mock.mu.Unlock()
 
-	if resp, _ := env.doJSON(t, http.MethodDelete, "/api/offline/tasks?hash=h1", nil); resp.StatusCode != http.StatusOK {
-		t.Fatalf("DELETE status = %d", resp.StatusCode)
-	}
-	_, _ = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
-	mock.mu.Lock()
-	if mock.callCount != 5 {
-		t.Fatalf("expected Delete to invalidate cache (callCount=5), got %d", mock.callCount)
-	}
-	mock.mu.Unlock()
-
-	// 5. Config change misses old cache naturally.
+	// 8. Config fingerprint change isolates old snapshot/local tasks with 0 upstream calls on default GET.
 	configureStorage(t, env.testEnv, map[string]any{
 		"cd2_token": "tok-2",
 	})
-	_, _ = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET after config change status = %d", resp.StatusCode)
+	}
+	changedBody := decodeMap(t, raw)
+	if len(changedBody["tasks"].([]any)) != 0 || changedBody["from_cache"] != true {
+		t.Fatalf("expected empty tasks on changed config fingerprint, got %s", raw)
+	}
 	mock.mu.Lock()
-	if mock.callCount != 6 {
-		t.Fatalf("expected config fingerprint change to miss cache (callCount=6), got %d", mock.callCount)
+	if mock.callCount != 4 {
+		mock.mu.Unlock()
+		t.Fatalf("expected 0 upstream calls on default GET after config change (callCount=4), got %d", mock.callCount)
 	}
 	mock.mu.Unlock()
 
-	// 6. Upstream errors on a cache miss are NOT cached.
-	configureStorage(t, env.testEnv, map[string]any{
-		"cd2_token": "tok-3",
-	})
+	// 9. Upstream errors on ?sync=1 are NOT persisted as snapshot and return 502.
 	mock.mu.Lock()
 	base.listErr = errors.New("upstream 502")
 	mock.mu.Unlock()
-	if resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil); resp.StatusCode != http.StatusBadGateway {
-		t.Fatalf("expected 502 on upstream error, got %d", resp.StatusCode)
+	if resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks?sync=1", nil); resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("expected 502 on upstream error during ?sync=1, got %d", resp.StatusCode)
 	}
 	mock.mu.Lock()
 	base.listErr = nil
 	mock.mu.Unlock()
-	if resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil); resp.StatusCode != http.StatusOK {
+	if resp, _ := env.doJSON(t, http.MethodGet, "/api/offline/tasks?sync=1", nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected recovery after uncached error, got %d", resp.StatusCode)
 	}
 	mock.mu.Lock()
-	if mock.callCount != 8 {
-		t.Fatalf("expected uncached error not to pollute cache (callCount=8), got %d", mock.callCount)
+	if mock.callCount != 6 {
+		mock.mu.Unlock()
+		t.Fatalf("expected callCount=6 after recovery sync, got %d", mock.callCount)
 	}
 	mock.mu.Unlock()
+
+	// 10. Local tasks cap at maxOfflineLocalTasks (200).
+	cfgNow, _ := env.db.LoadConfig(context.Background())
+	fpNow := offlineConfigFingerprint(cfgNow)
+	many := make([]storage.OfflineTask, 205)
+	for i := range many {
+		many[i] = storage.OfflineTask{InfoHash: fmt.Sprintf("cap-%03d", i), Name: fmt.Sprintf("f%03d.mp4", i)}
+	}
+	env.srv.appendLocalOfflineTasks(context.Background(), fpNow, many)
+	_, raw = env.doJSON(t, http.MethodGet, "/api/offline/tasks", nil)
+	if got := len(decodeMap(t, raw)["tasks"].([]any)); got > maxOfflineLocalTasks+len(base.listResult.Tasks) {
+		t.Fatalf("unexpected task count exceeding local cap: %d", got)
+	}
+	env.srv.offlineTrackMu.Lock()
+	localStored, ok := env.srv.readPersistedOfflineLocalTasksLocked(context.Background(), fpNow)
+	env.srv.offlineTrackMu.Unlock()
+	if !ok || len(localStored.Tasks) != maxOfflineLocalTasks {
+		t.Fatalf("expected persisted local tasks capped at %d, got ok=%v len=%d", maxOfflineLocalTasks, ok, len(localStored.Tasks))
+	}
 }
