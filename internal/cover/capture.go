@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"math"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -46,6 +47,8 @@ type capturedFrame struct {
 const (
 	defaultProbeTimeout   = 15 * time.Second
 	defaultCaptureTimeout = 25 * time.Second
+	cmdWaitDelay          = 3 * time.Second
+	minSampleGapSec       = 0.8
 )
 
 // Capturer wraps ffmpeg and ffprobe to capture single remote or local video frames.
@@ -122,10 +125,15 @@ func (c *Capturer) ProbeDuration(ctx context.Context, src *storage.DownloadSourc
 	args = append(args,
 		"-show_entries", "format=duration",
 		"-of", "default=noprint_wrappers=1:nokey=1",
-		target,
 	)
+	if strings.TrimSpace(src.LocalPath) != "" {
+		args = append(args, "--", target)
+	} else {
+		args = append(args, target)
+	}
 
 	cmd := exec.CommandContext(pctx, c.ffprobeBin(), args...)
+	cmd.WaitDelay = cmdWaitDelay
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return 0, fmt.Errorf("ffprobe 探测时长失败: %w (%s)", err, trimCmdErr(out))
@@ -177,6 +185,7 @@ func (c *Capturer) CaptureAt(ctx context.Context, src *storage.DownloadSource, s
 	)
 
 	cmd := exec.CommandContext(cctx, c.ffmpegBin(), args...)
+	cmd.WaitDelay = cmdWaitDelay
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
@@ -187,16 +196,30 @@ func (c *Capturer) CaptureAt(ctx context.Context, src *storage.DownloadSource, s
 		return nil, err
 	}
 
-	data, readErr := io.ReadAll(io.LimitReader(stdout, MaxCoverBytes))
+	data, readErr := io.ReadAll(io.LimitReader(stdout, MaxCoverBytes+1))
+	overflow := int64(len(data)) > MaxCoverBytes
+	if overflow || readErr != nil {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_, _ = io.Copy(io.Discard, stdout)
+		_ = stdout.Close()
+	}
 	waitErr := cmd.Wait()
 	if readErr != nil {
 		return nil, readErr
+	}
+	if overflow {
+		return nil, fmt.Errorf("ffmpeg 输出图像体积超过 %d MB 上限 (ss=%.1fs)", MaxCoverBytes/(1024*1024), sec)
 	}
 	if waitErr != nil {
 		return nil, fmt.Errorf("ffmpeg 抽帧失败 (ss=%.1fs): %w (%s)", sec, waitErr, trimCmdErr(stderr.Bytes()))
 	}
 	if len(data) == 0 {
 		return nil, fmt.Errorf("ffmpeg 未输出图像数据 (ss=%.1fs)", sec)
+	}
+	if _, cfgErr := decodeImageDimensions(data); cfgErr != nil {
+		return nil, fmt.Errorf("校验 ffmpeg 输出帧尺寸失败: %w", cfgErr)
 	}
 	img, _, decErr := image.Decode(bytes.NewReader(data))
 	if decErr != nil {
@@ -234,10 +257,15 @@ func (c *Capturer) ProbeMediaInfo(ctx context.Context, src *storage.DownloadSour
 		"-select_streams", "v:0",
 		"-show_entries", "stream=width,height,codec_name:format=duration,bit_rate",
 		"-of", "json",
-		target,
 	)
+	if strings.TrimSpace(src.LocalPath) != "" {
+		args = append(args, "--", target)
+	} else {
+		args = append(args, target)
+	}
 
 	cmd := exec.CommandContext(pctx, c.ffprobeBin(), args...)
+	cmd.WaitDelay = cmdWaitDelay
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -326,37 +354,34 @@ func (c *Capturer) CaptureBestDetailed(ctx context.Context, src *storage.Downloa
 		dur = src.Duration
 	}
 
-	var timestamps []float64
-	if dur >= 2.0 {
-		for _, pct := range percents {
-			ts := dur * float64(pct) / 100.0
-			if ts < 0.5 {
-				ts = 0.5
-			}
-			if ts > dur-0.5 {
-				ts = max(0.1, dur-0.5)
-			}
-			timestamps = append(timestamps, ts)
-		}
-	} else {
-		timestamps = []float64{45, 180, 420, 2.0}
-	}
+	timestamps := buildSampleTimestamps(dur, percents)
 
 	var (
-		frames    []capturedFrame
-		bestImg   image.Image
-		bestTs    float64
-		bestScore = -1e18
-		lastErr   error
+		frames              []capturedFrame
+		bestImg             image.Image
+		bestTs              float64
+		bestScore           = -1e18
+		lastErr             error
+		firstSuccessIdx     = -1
+		laterDecodeFailures = 0
 	)
-	for _, ts := range timestamps {
+	for idx, ts := range timestamps {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		img, err := c.CaptureAt(ctx, src, ts)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			lastErr = err
+			if firstSuccessIdx >= 0 {
+				laterDecodeFailures++
+			}
 			continue
+		}
+		if firstSuccessIdx < 0 {
+			firstSuccessIdx = idx
 		}
 		score := ScoreFrame(img)
 		var hash uint64
@@ -397,8 +422,56 @@ func (c *Capturer) CaptureBestDetailed(ctx context.Context, src *storage.Downloa
 	}
 	if checkAntiFake {
 		res.SuspectReason = evaluateAntiFakeFrames(frames)
+		if res.SuspectReason == "" && dur >= 10.0 && firstSuccessIdx >= 0 && laterDecodeFailures >= 2 {
+			res.SuspectReason = "视频后段多处抽帧解码失败，疑似流截断或文件损坏"
+		}
 	}
 	return res, nil
+}
+
+func buildSampleTimestamps(dur float64, percents []int) []float64 {
+	if len(percents) == 0 {
+		percents = []int{15, 30, 50}
+	}
+	if dur <= 0 {
+		return []float64{45, 180, 420, 2.0}
+	}
+	if dur < 1.0 {
+		return []float64{max(0.0, dur*0.5)}
+	}
+
+	low, high := 0.5, dur-0.5
+	if dur < 2.0 {
+		low = 0.1
+		high = max(low, dur-0.1)
+	} else if high < low {
+		high = low
+	}
+
+	var timestamps []float64
+	for _, pct := range percents {
+		ts := dur * float64(pct) / 100.0
+		if ts < low {
+			ts = low
+		}
+		if ts > high {
+			ts = high
+		}
+		tooClose := false
+		for _, prev := range timestamps {
+			if math.Abs(ts-prev) < minSampleGapSec {
+				tooClose = true
+				break
+			}
+		}
+		if !tooClose {
+			timestamps = append(timestamps, ts)
+		}
+	}
+	if len(timestamps) == 0 {
+		timestamps = append(timestamps, low)
+	}
+	return timestamps
 }
 
 func evaluateAntiFakeFrames(frames []capturedFrame) string {
@@ -465,6 +538,13 @@ func sourceTarget(src *storage.DownloadSource) string {
 	return strings.TrimSpace(src.URL)
 }
 
+func sanitizeHTTPHeaderPart(s string) string {
+	s = strings.ReplaceAll(s, "\r", "")
+	s = strings.ReplaceAll(s, "\n", "")
+	s = strings.ReplaceAll(s, "\x00", "")
+	return strings.TrimSpace(s)
+}
+
 func buildHTTPHeaderArgs(headers map[string]string) []string {
 	if len(headers) == 0 {
 		return nil
@@ -477,9 +557,10 @@ func buildHTTPHeaderArgs(headers map[string]string) []string {
 
 	var args []string
 	var headerLines strings.Builder
-	for _, k := range keys {
-		val := strings.TrimSpace(headers[k])
-		if val == "" {
+	for _, rawKey := range keys {
+		k := sanitizeHTTPHeaderPart(rawKey)
+		val := sanitizeHTTPHeaderPart(headers[rawKey])
+		if k == "" || val == "" || strings.Contains(k, ":") {
 			continue
 		}
 		if strings.EqualFold(k, "user-agent") {
