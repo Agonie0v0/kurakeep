@@ -56,6 +56,46 @@ func TestTorrentToMagnetSingleAndMultiFile(t *testing.T) {
 	if parsed.Scheme != "magnet" || parsed.Query().Get("xt") != "urn:btih:"+wantHash || parsed.Query().Get("dn") != name {
 		t.Fatalf("unexpected magnet URL: %q", magnet)
 	}
+	if trs := parsed.Query()["tr"]; len(trs) != 1 || trs[0] != "http://tracker.example/announce" {
+		t.Fatalf("expected single announce tracker in magnet tr, got %v (%q)", trs, magnet)
+	}
+
+	// Multi-tier announce-list with duplicate trackers must preserve order and deduplicate.
+	announceListTorrent := []byte(
+		"d" +
+			"8:announce" + bencodeStr("udp://tracker1.example:1337/announce") +
+			"13:announce-listll" +
+			bencodeStr("udp://tracker1.example:1337/announce") +
+			bencodeStr("https://tracker2.example/announce?passkey=abc&x=1") +
+			"el" +
+			bencodeStr("http://tracker3.example:8080/announce") +
+			bencodeStr("https://tracker2.example/announce?passkey=abc&x=1") +
+			"ee" +
+			"4:info" + rawInfo +
+			"e",
+	)
+	magnetWithTR, _, _, err := TorrentToMagnet(announceListTorrent)
+	if err != nil {
+		t.Fatalf("TorrentToMagnet(announce-list) error = %v", err)
+	}
+	parsedTR, err := url.Parse(magnetWithTR)
+	if err != nil {
+		t.Fatalf("url.Parse(%q) error = %v", magnetWithTR, err)
+	}
+	wantTRs := []string{
+		"udp://tracker1.example:1337/announce",
+		"https://tracker2.example/announce?passkey=abc&x=1",
+		"http://tracker3.example:8080/announce",
+	}
+	gotTRs := parsedTR.Query()["tr"]
+	if len(gotTRs) != len(wantTRs) {
+		t.Fatalf("magnet trackers = %v, want %v (raw=%q)", gotTRs, wantTRs, magnetWithTR)
+	}
+	for i := range wantTRs {
+		if gotTRs[i] != wantTRs[i] {
+			t.Fatalf("tracker[%d] = %q, want %q", i, gotTRs[i], wantTRs[i])
+		}
+	}
 
 	// Multi-file torrent preferring name.utf-8 over legacy name.
 	multiInfo := "d5:filesld6:lengthi500e4:pathl" + bencodeStr("CD1") + bencodeStr("video.mp4") + "eed6:lengthi12e4:pathl" + bencodeStr("sub.srt") + "eee4:name" + bencodeStr("legacy_name") + "10:name.utf-8" + bencodeStr("中文合集") + "e"
@@ -553,6 +593,12 @@ func TestP115OfflineStatusMappingAndMockHTTP(t *testing.T) {
 	if hashes, err := client.AddOfflineURLs(ctx, []string{"  ", ""}, "777"); err != nil || len(hashes) != 0 {
 		t.Fatalf("AddOfflineURLs(empty) = (%v, %v)", hashes, err)
 	}
+	// Root "0", "", "/", "//" must be rejected before RPC in P115 AddOfflineURLs.
+	for _, rootRef := range []string{"0", "", "/", "//", "   "} {
+		if _, err := client.AddOfflineURLs(ctx, []string{"magnet:?xt=urn:btih:abc"}, rootRef); !errors.As(err, &stopErr) || !strings.Contains(err.Error(), "根目录") {
+			t.Fatalf("AddOfflineURLs(%q) expected root StopRunError, got %v", rootRef, err)
+		}
+	}
 	// ResolveDir failure prevents AddOfflineURLs and returns StopRunError.
 	if _, err := client.AddOfflineURLs(ctx, []string{"magnet:?xt=urn:btih:abc"}, "/MissingDir"); !errors.As(err, &stopErr) {
 		t.Fatalf("expected StopRunError on ResolveDir failure, got %v", err)
@@ -589,6 +635,7 @@ type mockCD2FullServer struct {
 	listsByPath        map[string]cd2OfflineFileListResult
 	listErrors         map[string]error
 	listByPathCalls    []string
+	listByPathReqs     []cd2OfflineFileRequest
 	listAllPages       map[string][]cd2OfflineFileListAllResult
 	listAllCalls       int
 	listAllErr         error
@@ -643,6 +690,7 @@ func startMockCD2FullServer(t *testing.T, m *mockCD2FullServer) string {
 					m.mu.Lock()
 					defer m.mu.Unlock()
 					m.listByPathCalls = append(m.listByPathCalls, req.Path)
+					m.listByPathReqs = append(m.listByPathReqs, req)
 					if err, ok := m.listErrors[req.Path]; ok && err != nil {
 						return nil, err
 					}
@@ -1228,11 +1276,11 @@ func TestCD2ExplorerProtowireAndOps(t *testing.T) {
 	}
 }
 
-func TestCD2OfflineSkipsSubpathsAndQuotaDeduplication(t *testing.T) {
+func TestCD2OfflineQueriesCandidateSubpathsAndDeduplicatesQuota(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. When "/115" succeeds and returns OfflineStatus quota, subpaths must be skipped
-	// AND GetOfflineQuotaInfo must NOT be called.
+	// 1. Even when "/115" mount root returns 1 task and OfflineStatus quota, configured candidate
+	// inbox subpaths MUST still be queried and merged/deduped, while GetOfflineQuotaInfo is NOT called.
 	srv := &mockCD2FullServer{
 		cloudAPIs: []cd2CloudAPI{
 			{Name: "115", UserName: "u115", Path: "/115"},
@@ -1244,7 +1292,24 @@ func TestCD2OfflineSkipsSubpathsAndQuotaDeduplication(t *testing.T) {
 			"/115": {
 				Status: &cd2OfflineStatus{Quota: 45, Total: 50},
 				OfflineFiles: []cd2OfflineFile{
-					{Name: "a.mp4", InfoHash: "h1", Status: 1},
+					{Name: "root_task.mp4", InfoHash: "h1", Status: 1},
+				},
+			},
+			"/115/mixed": {
+				OfflineFiles: []cd2OfflineFile{
+					{Name: "root_task.mp4", InfoHash: "h1", Status: 1},
+					{Name: "inbox_task.mp4", InfoHash: "h2", Status: 2, PercentDone: 100},
+				},
+			},
+		},
+		listAllPages: map[string][]cd2OfflineFileListAllResult{
+			"115|u115": {
+				{
+					PageNo:    1,
+					PageCount: 1,
+					OfflineFiles: []cd2OfflineFile{
+						{Name: "account_task.mp4", InfoHash: "h3", Status: 1},
+					},
 				},
 			},
 		},
@@ -1259,26 +1324,39 @@ func TestCD2OfflineSkipsSubpathsAndQuotaDeduplication(t *testing.T) {
 	}
 	defer client.Close()
 
-	res, err := client.ListOfflineTasksInPaths(ctx, []string{"/115/mixed", "/115/jav", "/115/cn"})
+	res, err := client.ListOfflineTasksInPathsWithForce(ctx, []string{"/115/mixed", "/115/jav", "/115/cn"}, true)
 	if err != nil {
-		t.Fatalf("ListOfflineTasksInPaths error = %v", err)
+		t.Fatalf("ListOfflineTasksInPathsWithForce error = %v", err)
 	}
 	srv.mu.Lock()
 	calls := append([]string(nil), srv.listByPathCalls...)
+	reqs := append([]cd2OfflineFileRequest(nil), srv.listByPathReqs...)
 	qCalls := srv.quotaCalls
+	laCalls := srv.listAllCalls
 	srv.mu.Unlock()
-	if len(calls) != 2 || calls[0] != "/" || calls[1] != "/115" {
-		t.Fatalf("expected only [/ /115] probed, got %v", calls)
+	if len(calls) != 5 || calls[0] != "/" || calls[1] != "/115" || calls[2] != "/115/mixed" || calls[3] != "/115/jav" || calls[4] != "/115/cn" {
+		t.Fatalf("expected all candidate paths probed [/ /115 /115/mixed /115/jav /115/cn], got %v", calls)
+	}
+	for _, r := range reqs {
+		if !r.ForceRefresh {
+			t.Fatalf("expected ForceRefresh=true on %+v", r)
+		}
+	}
+	if laCalls != 1 {
+		t.Fatalf("expected ListAllOfflineFiles called once even when /115 had 1 task, got %d", laCalls)
 	}
 	if qCalls != 0 {
 		t.Fatalf("expected 0 GetOfflineQuotaInfo RPCs when OfflineStatus already has quota, got %d", qCalls)
+	}
+	if len(res.Tasks) != 3 {
+		t.Fatalf("expected 3 merged deduplicated tasks (h1, h2, h3), got %+v", res.Tasks)
 	}
 	if res.QuotaTotal != 50 || res.QuotaRemain != 45 {
 		t.Fatalf("unexpected quota: %+v", res)
 	}
 
-	// 2. When ListAllOfflineFiles fails for 115|u115 on "/115", a second candidate "/115/mixed"
-	// only tries ListOfflineFilesByPath and does NOT repeat ListAllOfflineFiles for the same account.
+	// 2. When ListAllOfflineFiles fails for 115|u115 on "/115", subsequent candidate paths
+	// still run ListOfflineFilesByPath without repeating ListAllOfflineFiles for the same account.
 	srv2 := &mockCD2FullServer{
 		cloudAPIs: []cd2CloudAPI{
 			{Name: "115", UserName: "u115", Path: "/115"},
@@ -1291,26 +1369,30 @@ func TestCD2OfflineSkipsSubpathsAndQuotaDeduplication(t *testing.T) {
 			"/115/mixed": {
 				OfflineFiles: []cd2OfflineFile{{Name: "b.mp4", InfoHash: "h2", Status: 2}},
 			},
+			"/115/jav": {
+				OfflineFiles: []cd2OfflineFile{{Name: "c.mp4", InfoHash: "h3", Status: 1}},
+			},
 		},
 		listAllErr: status.Error(codes.NotFound, "listAll unavailable"),
 	}
 	addr2 := startMockCD2FullServer(t, srv2)
 	client2, _ := NewCd2Client(addr2, "tok")
 	defer client2.Close()
+	client2.SetForceRefresh(true)
 
 	res2, err := client2.ListOfflineTasksInPaths(ctx, []string{"/115/mixed", "/115/jav"})
-	if err != nil || len(res2.Tasks) != 1 {
-		t.Fatalf("res2 = (%+v, %v)", res2, err)
+	if err != nil || len(res2.Tasks) != 2 {
+		t.Fatalf("res2 = (%+v, %v), want 2 tasks from both candidate paths", res2, err)
 	}
 	srv2.mu.Lock()
-	laCalls := srv2.listAllCalls
-	paths2 := append([]string(nil), srv2.listByPathCalls...)
+	laCalls2 := srv2.listAllCalls
+	reqs2 := append([]cd2OfflineFileRequest(nil), srv2.listByPathReqs...)
 	srv2.mu.Unlock()
-	if laCalls != 1 {
-		t.Fatalf("expected at most 1 ListAllOfflineFiles call per account, got %d", laCalls)
+	if laCalls2 != 1 {
+		t.Fatalf("expected at most 1 ListAllOfflineFiles call per account, got %d", laCalls2)
 	}
-	if len(paths2) != 3 || paths2[2] != "/115/mixed" {
-		t.Fatalf("expected /115/jav to be skipped once /115/mixed succeeded, got %v", paths2)
+	if len(reqs2) != 4 || !reqs2[0].ForceRefresh {
+		t.Fatalf("expected SetForceRefresh(true) propagated to all 4 path probes, got %+v", reqs2)
 	}
 
 	// 3. listAllOfflineFiles stops at maxPages=3 even if PageCount=10, and stops on duplicate pages.
@@ -1406,5 +1488,126 @@ func TestP115OfflineMaxPagesAndDuplicateBreak(t *testing.T) {
 	resDup, err := clientDup.ListOfflineTasks(context.Background())
 	if err != nil || len(resDup.Tasks) != 1 || len(pageCalls) != 2 {
 		t.Fatalf("expected duplicate break after page 2 with 1 task, got tasks=%d calls=%v err=%v", len(resDup.Tasks), pageCalls, err)
+	}
+}
+
+func TestCD2MultiMountDeleteErrorPreservationAndClearContinue(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		clearedPaths []string
+		removedPaths []string
+		tasksOn115   = []cd2OfflineFile{{Name: "stuck.mp4", InfoHash: "h-stuck", Status: 2}}
+		fail115Del   = true
+	)
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	gs := grpc.NewServer(grpc.ForceServerCodec(wireCodec{}))
+	gs.RegisterService(&grpc.ServiceDesc{
+		ServiceName: "clouddrive.CloudDriveFileSrv",
+		HandlerType: (*any)(nil),
+		Methods: []grpc.MethodDesc{
+			{
+				MethodName: "GetAllCloudApis",
+				Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req cd2Empty
+					_ = dec(&req)
+					return &cd2CloudAPIList{
+						APIs: []cd2CloudAPI{
+							{Name: "local", UserName: "loc", Path: "/local"},
+							{Name: "pikpak", UserName: "pk1", Path: "/pikpak"},
+							{Name: "115", UserName: "u1", Path: "/115"},
+						},
+					}, nil
+				},
+			},
+			{
+				MethodName: "ListOfflineFilesByPath",
+				Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req cd2OfflineFileRequest
+					_ = dec(&req)
+					mu.Lock()
+					defer mu.Unlock()
+					switch req.Path {
+					case "/", "/local":
+						return nil, status.Error(codes.Unimplemented, "unsupported")
+					case "/115":
+						return &cd2OfflineFileListResult{OfflineFiles: append([]cd2OfflineFile(nil), tasksOn115...)}, nil
+					default:
+						return &cd2OfflineFileListResult{}, nil
+					}
+				},
+			},
+			{
+				MethodName: "RemoveOfflineFiles",
+				Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req cd2RemoveOfflineFilesRequest
+					_ = dec(&req)
+					mu.Lock()
+					defer mu.Unlock()
+					removedPaths = append(removedPaths, req.Path)
+					switch req.Path {
+					case "/local":
+						return nil, status.Error(codes.Unimplemented, "local unsupported")
+					case "/pikpak":
+						// Unrelated mount returns no-op Success: true!
+						return &fileOperationResult{Success: true}, nil
+					case "/115":
+						if fail115Del {
+							return &fileOperationResult{Success: false, ErrorMessage: "115 delete rate limited"}, nil
+						}
+						tasksOn115 = nil
+						return &fileOperationResult{Success: true}, nil
+					default:
+						return &fileOperationResult{Success: true}, nil
+					}
+				},
+			},
+			{
+				MethodName: "ClearOfflineFiles",
+				Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req cd2ClearOfflineFileRequest
+					_ = dec(&req)
+					mu.Lock()
+					defer mu.Unlock()
+					if req.Path == "/local" {
+						return nil, status.Error(codes.Unimplemented, "local does not support ClearOfflineFiles")
+					}
+					clearedPaths = append(clearedPaths, req.Path)
+					if req.Path == "/115" {
+						tasksOn115 = nil
+					}
+					return &cd2Empty{}, nil
+				},
+			},
+		},
+	}, struct{}{})
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(gs.GracefulStop)
+
+	client, err := NewCd2Client(lis.Addr().String(), "tok")
+	if err != nil {
+		t.Fatalf("NewCd2Client: %v", err)
+	}
+	defer client.Close()
+	ctx := context.Background()
+
+	// 1. DeleteOfflineTasks must NOT let /pikpak's no-op Success:true swallow /115's explicit failure while h-stuck still exists!
+	err = client.DeleteOfflineTasks(ctx, []string{"h-stuck"}, false)
+	if err == nil || !strings.Contains(err.Error(), "115 delete rate limited") {
+		t.Fatalf("expected /115 delete failure to surface instead of being swallowed by /pikpak, got %v", err)
+	}
+
+	// 2. ClearOfflineTasks must NOT break when /local returns Unimplemented; it must continue and clear /pikpak and /115!
+	if err := client.ClearOfflineTasks(ctx, "done"); err != nil {
+		t.Fatalf("ClearOfflineTasks error = %v", err)
+	}
+	mu.Lock()
+	gotCleared := append([]string(nil), clearedPaths...)
+	mu.Unlock()
+	if len(gotCleared) != 2 || gotCleared[0] != "/pikpak" || gotCleared[1] != "/115" {
+		t.Fatalf("expected ClearOfflineFiles to continue past /local Unimplemented to [/pikpak /115], got %v", gotCleared)
 	}
 }

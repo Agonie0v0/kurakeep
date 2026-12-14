@@ -3,7 +3,10 @@ package cover
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/xml"
+	"errors"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -13,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
@@ -355,10 +359,18 @@ func TestRenderCNNFO(t *testing.T) {
 
 type mockUploadClient struct {
 	storage.Client
-	uploaded map[string][]byte
+	uploaded  map[string][]byte
+	callOrder []string
+	failMap   map[string]error
 }
 
 func (m *mockUploadClient) UploadFile(_ context.Context, parentDirID, fileName string, data []byte, _ *storage.Pacer) (string, error) {
+	m.callOrder = append(m.callOrder, fileName)
+	if m.failMap != nil {
+		if err, ok := m.failMap[fileName]; ok && err != nil {
+			return "", err
+		}
+	}
 	if m.uploaded == nil {
 		m.uploaded = make(map[string][]byte)
 	}
@@ -555,5 +567,284 @@ func TestProbeMediaInfoAndAntiFakeWithFFmpegIfInstalled(t *testing.T) {
 	}
 	if corruptRes == nil || corruptRes.SuspectReason != "视频无法解码或文件损坏" {
 		t.Fatalf("expected decode-failure suspect reason, got %+v (err=%v)", corruptRes, err)
+	}
+}
+
+func makeMinimalPNGHeader(width, height uint32) []byte {
+	var buf bytes.Buffer
+	buf.Write([]byte("\x89PNG\r\n\x1a\n"))
+	var ihdr [13]byte
+	binary.BigEndian.PutUint32(ihdr[0:4], width)
+	binary.BigEndian.PutUint32(ihdr[4:8], height)
+	ihdr[8] = 8 // bit depth
+	ihdr[9] = 2 // RGB truecolor
+	var lenBytes [4]byte
+	binary.BigEndian.PutUint32(lenBytes[:], uint32(len(ihdr)))
+	buf.Write(lenBytes[:])
+	crc := crc32.NewIEEE()
+	_, _ = crc.Write([]byte("IHDR"))
+	_, _ = crc.Write(ihdr[:])
+	buf.WriteString("IHDR")
+	buf.Write(ihdr[:])
+	var crcBytes [4]byte
+	binary.BigEndian.PutUint32(crcBytes[:], crc.Sum32())
+	buf.Write(crcBytes[:])
+	return buf.Bytes()
+}
+
+func TestImageDecompressionBombProtection(t *testing.T) {
+	// 1. Dimension > 12000 rejected before pixel allocation.
+	wideBomb := makeMinimalPNGHeader(20000, 1000)
+	if _, err := DecodeAndValidateBundled(wideBomb); err == nil || !strings.Contains(err.Error(), "分辨率过大") {
+		t.Fatalf("expected DecodeAndValidateBundled to reject 20000x1000 bomb, got %v", err)
+	}
+	if _, err := DecodeUploadedImage(wideBomb); err == nil || !strings.Contains(err.Error(), "分辨率过大") {
+		t.Fatalf("expected DecodeUploadedImage to reject 20000x1000 bomb, got %v", err)
+	}
+
+	// 2. Total pixels > 64_000_000 (e.g. 9000x9000 = 81_000_000) rejected even though width & height <= 12000.
+	pixelBomb := makeMinimalPNGHeader(9000, 9000)
+	if _, err := DecodeAndValidateBundled(pixelBomb); err == nil || !strings.Contains(err.Error(), "分辨率过大") {
+		t.Fatalf("expected DecodeAndValidateBundled to reject 9000x9000 (81MP) bomb, got %v", err)
+	}
+	if _, err := DecodeUploadedImage(pixelBomb); err == nil || !strings.Contains(err.Error(), "分辨率过大") {
+		t.Fatalf("expected DecodeUploadedImage to reject 9000x9000 (81MP) bomb, got %v", err)
+	}
+}
+
+func TestSampleTimestampDeduplicationCRLFAndShortOrTruncatedVideo(t *testing.T) {
+	// 1. Short video (1.5s and 2.0s) timestamp clamping must deduplicate timestamps closer than 0.8s.
+	ts15 := buildSampleTimestamps(1.5, []int{15, 30, 50})
+	if len(ts15) != 1 {
+		t.Fatalf("expected 1.5s clip timestamps to deduplicate to 1 sample, got %v", ts15)
+	}
+	ts20 := buildSampleTimestamps(2.0, []int{10, 20, 25})
+	if len(ts20) != 1 || ts20[0] != 0.5 {
+		t.Fatalf("expected clamped 2.0s [10,20,25] timestamps to deduplicate to [0.5], got %v", ts20)
+	}
+
+	// 2. HTTP header args must strip \r and \n to block CRLF injection.
+	hdrArgs := buildHTTPHeaderArgs(map[string]string{
+		"User-Agent":    "Mozilla/5.0\r\nX-Injected: bad",
+		"Authorization": "Bearer tok\r\nEvil: yes",
+	})
+	for _, a := range hdrArgs {
+		if strings.Contains(a, "X-Injected:\r\n") || strings.Contains(a, "\r\nEvil:") {
+			t.Fatalf("CRLF injection was not stripped from header arg: %q", a)
+		}
+	}
+	joined := strings.Join(hdrArgs, "|")
+	if strings.Contains(joined, "Mozilla/5.0\r") || strings.Contains(joined, "Mozilla/5.0\n") {
+		t.Fatalf("expected User-Agent CRLF stripped, got %q", joined)
+	}
+
+	cap := NewCapturer()
+	if !cap.Available() || !cap.ffprobeAvailable() {
+		return
+	}
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	// 3. Real 1.5s short video must NOT be falsely flagged as static fake video, AND leading '-' local filename works with "--".
+	shortDir := filepath.Join(tmp, "dashdir")
+	if err := os.MkdirAll(shortDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shortClip := filepath.Join(shortDir, "-short_clip.mp4")
+	genShort := exec.Command(cap.ffmpegBin(),
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc=duration=1.5:size=640x360:rate=10",
+		"-pix_fmt", "yuv420p",
+		shortClip,
+	)
+	if out, err := genShort.CombinedOutput(); err == nil {
+		// Test relative "-short_clip.mp4" inside working dir to verify "--" prevents ffprobe option parsing!
+		origWD, wdErr := os.Getwd()
+		if wdErr == nil {
+			_ = os.Chdir(shortDir)
+			_, probeDashErr := cap.ProbeDuration(ctx, &storage.DownloadSource{LocalPath: "-short_clip.mp4"})
+			_, infoDashErr := cap.ProbeMediaInfo(ctx, &storage.DownloadSource{LocalPath: "-short_clip.mp4"})
+			_ = os.Chdir(origWD)
+			if probeDashErr != nil || infoDashErr != nil {
+				t.Fatalf("expected ffprobe '--' to handle leading-dash filename, got durErr=%v infoErr=%v", probeDashErr, infoDashErr)
+			}
+		}
+
+		shortRes, err := cap.CaptureBestDetailed(ctx, &storage.DownloadSource{LocalPath: shortClip}, []int{15, 30, 50}, true)
+		if err != nil {
+			t.Fatalf("CaptureBestDetailed(1.5s short) failed: %v", err)
+		}
+		if shortRes.SuspectReason != "" {
+			t.Fatalf("1.5s short video falsely flagged as suspect: %q (frames=%d)", shortRes.SuspectReason, shortRes.FrameCount)
+		}
+	} else {
+		t.Logf("skip synthetic short clip: %v (%s)", err, string(out))
+	}
+
+	// 4. Duration >= 10s where frame 1 succeeds (at 1.5s) but actual video stream ends at 3s (so 30%=4.5s and 60%=9.0s fail to output a frame):
+	// simulate stream header claiming Duration=15s via DownloadSource.Duration with non-existent ffprobe so dur=15s,
+	// while real stream only has 2.5s of frames!
+	truncClip := filepath.Join(tmp, "truncated_tail.mp4")
+	genTrunc := exec.Command(cap.ffmpegBin(),
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "mandelbrot=size=640x360:rate=10",
+		"-t", "2.2",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p",
+		truncClip,
+	)
+	if out, err := genTrunc.CombinedOutput(); err == nil {
+		truncCap := &Capturer{
+			FFmpegPath:  cap.FFmpegPath,
+			FFprobePath: "nonexistent-ffprobe-binary-for-test",
+		}
+		// Duration metadata claims 15.0s -> samples at 10% (1.5s -> succeeds), 50% (7.5s -> fails), 80% (12.0s -> fails).
+		truncRes, err := truncCap.CaptureBestDetailed(ctx, &storage.DownloadSource{
+			LocalPath: truncClip,
+			Duration:  15.0,
+		}, []int{10, 50, 80}, true)
+		if err != nil {
+			t.Fatalf("expected partial capture to return first valid frame, got err=%v", err)
+		}
+		if truncRes.FrameCount != 1 || !strings.Contains(truncRes.SuspectReason, "疑似流截断或文件损坏") {
+			t.Fatalf("expected truncated stream suspect reason with 1 frame, got %+v", truncRes)
+		}
+	} else {
+		t.Logf("skip synthetic truncated clip: %v (%s)", err, string(out))
+	}
+}
+
+func TestDeliverFatalStopAbortsRemainingAndRecursiveStrmDirMerge(t *testing.T) {
+	svc := NewService(t.TempDir())
+	strmRoot := t.TempDir()
+
+	// 1. StopRunError on poster.jpg MUST abort remaining fanart.jpg upload and surface fatal error.
+	stopClient := &mockUploadClient{
+		failMap: map[string]error{
+			"poster.jpg": &storage.StopRunError{Message: "操作次数已达上限"},
+		},
+	}
+	delivered, warnings, fatalErr := svc.DeliverWithError(
+		context.Background(),
+		config.CoverConfig{Mode: config.CoverModeCloud},
+		"MovieA",
+		"dir-1",
+		[]byte("poster-data"),
+		[]byte("fanart-data"),
+		stopClient,
+		nil,
+	)
+	var stopErr *storage.StopRunError
+	if !errors.As(fatalErr, &stopErr) {
+		t.Fatalf("expected *storage.StopRunError from DeliverWithError, got %v", fatalErr)
+	}
+	if len(delivered) != 0 || len(stopClient.callOrder) != 1 || stopClient.callOrder[0] != "poster.jpg" {
+		t.Fatalf("expected fanart.jpg upload to be aborted after poster.jpg StopRunError, calls=%v delivered=%v", stopClient.callOrder, delivered)
+	}
+	if len(warnings) == 0 || !strings.Contains(warnings[0], "[中断]") {
+		t.Fatalf("expected fatal stop marker in warnings, got %v", warnings)
+	}
+
+	// Canceled context before DeliverNFO aborts immediately without calling UploadFile.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	nfoClient := &mockUploadClient{}
+	_, nfoWarns, nfoFatal := svc.DeliverNFOWithError(
+		cctx,
+		config.CoverConfig{Mode: config.CoverModeCloud},
+		"MovieA",
+		"dir-1",
+		[]byte("<movie/>"),
+		nfoClient,
+		nil,
+	)
+	if !errors.Is(nfoFatal, context.Canceled) || len(nfoClient.callOrder) != 0 || len(nfoWarns) == 0 {
+		t.Fatalf("expected canceled DeliverNFOWithError to abort before UploadFile, err=%v calls=%v warns=%v", nfoFatal, nfoClient.callOrder, nfoWarns)
+	}
+
+	// 2. RenameLocalStrmDir must recursively merge nested subdirectories when both old and new dirs contain them.
+	oldSub := filepath.Join(strmRoot, "OldMovie", "extrafanart", "nested")
+	newSub := filepath.Join(strmRoot, "NewMovie", "extrafanart", "nested")
+	if err := os.MkdirAll(oldSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(newSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldSub, "shot1.jpg"), []byte("new-shot1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldSub, "shot2.jpg"), []byte("only-in-old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newSub, "shot1.jpg"), []byte("stale-shot1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newSub, "keep.jpg"), []byte("keep-in-new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.RenameLocalStrmDir(strmRoot, "OldMovie", "NewMovie"); err != nil {
+		t.Fatalf("RenameLocalStrmDir recursive merge failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(strmRoot, "OldMovie")); !os.IsNotExist(err) {
+		t.Fatalf("expected OldMovie removed after recursive merge, stat err=%v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(newSub, "shot1.jpg")); err != nil || string(got) != "new-shot1" {
+		t.Fatalf("shot1.jpg = (%q, %v), want new-shot1", string(got), err)
+	}
+	if got, err := os.ReadFile(filepath.Join(newSub, "shot2.jpg")); err != nil || string(got) != "only-in-old" {
+		t.Fatalf("shot2.jpg = (%q, %v), want only-in-old", string(got), err)
+	}
+	if got, err := os.ReadFile(filepath.Join(newSub, "keep.jpg")); err != nil || string(got) != "keep-in-new" {
+		t.Fatalf("keep.jpg = (%q, %v), want keep-in-new", string(got), err)
+	}
+}
+
+func TestCaptureAtOverflowNoPipeDeadlock(t *testing.T) {
+	if os.Getenv("KURAKEEP_FAKE_FFMPEG_OVERFLOW") == "1" {
+		// Emit 20 MB (> MaxCoverBytes 15 MB) to stdout; without kill/drain before Wait(), parent & child would deadlock!
+		chunk := bytes.Repeat([]byte("A"), 64*1024)
+		for written := 0; written < 20*1024*1024; written += len(chunk) {
+			if _, err := os.Stdout.Write(chunk); err != nil {
+				os.Exit(0)
+			}
+		}
+		os.Exit(0)
+	}
+
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Skipf("os.Executable unavailable: %v", err)
+	}
+	// Wrap self test binary via tiny cmd/sh shim or env var so exec.CommandContext invokes TestCaptureAtOverflowNoPipeDeadlock.
+	t.Setenv("KURAKEEP_FAKE_FFMPEG_OVERFLOW", "1")
+	shimDir := t.TempDir()
+	var shimPath string
+	if filepath.Ext(selfExe) == ".exe" {
+		shimPath = filepath.Join(shimDir, "fake-ffmpeg.bat")
+		script := "@echo off\r\n\"" + selfExe + "\" -test.run=^TestCaptureAtOverflowNoPipeDeadlock$\r\n"
+		if err := os.WriteFile(shimPath, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		shimPath = filepath.Join(shimDir, "fake-ffmpeg")
+		script := "#!/bin/sh\nexec \"" + selfExe + "\" -test.run='^TestCaptureAtOverflowNoPipeDeadlock$'\n"
+		if err := os.WriteFile(shimPath, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cap := &Capturer{
+		FFmpegPath:     shimPath,
+		CaptureTimeout: 10 * time.Second,
+	}
+	t0 := time.Now()
+	_, capErr := cap.CaptureAt(context.Background(), &storage.DownloadSource{LocalPath: "dummy.mp4"}, 1.0)
+	elapsed := time.Since(t0)
+	if capErr == nil || !strings.Contains(capErr.Error(), "上限") {
+		t.Fatalf("expected overflow limit error from CaptureAt, got %v", capErr)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("CaptureAt overflow took %v (pipe deadlock not prevented)", elapsed)
 	}
 }

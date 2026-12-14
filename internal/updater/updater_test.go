@@ -143,6 +143,7 @@ func TestPullImageAndManagerStartUpdate(t *testing.T) {
 	var mu sync.Mutex
 	createdHelper := false
 	startedHelper := false
+	var helperPayload map[string]any
 	oldID := "1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff"
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -158,8 +159,14 @@ func TestPullImageAndManagerStartUpdate(t *testing.T) {
 					"Image":    "ghcr.io/agonie0v0/kurakeep:latest",
 					"Hostname": oldID[:12],
 				},
+				"HostConfig": map[string]any{
+					"Binds":       []string{"/host/data:/data", "/host/docker.sock:/var/run/docker.sock"},
+					"SecurityOpt": []string{"label=disable"},
+					"GroupAdd":    []string{"998"},
+				},
 				"Mounts": []map[string]any{
 					{"Type": "bind", "Source": "/host/docker.sock", "Destination": "/var/run/docker.sock"},
+					{"Type": "bind", "Source": "/host/data", "Destination": "/data"},
 				},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/images/create":
@@ -171,6 +178,7 @@ func TestPullImageAndManagerStartUpdate(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/containers/create":
 			mu.Lock()
 			createdHelper = true
+			_ = json.NewDecoder(r.Body).Decode(&helperPayload)
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"Id": "helper123456"})
 		case r.Method == http.MethodPost && r.URL.Path == "/containers/helper123456/start":
@@ -220,9 +228,16 @@ func TestPullImageAndManagerStartUpdate(t *testing.T) {
 	}
 	mu.Lock()
 	ok := createdHelper && startedHelper
+	hc, _ := helperPayload["HostConfig"].(map[string]any)
 	mu.Unlock()
 	if !ok {
 		t.Fatalf("expected helper container created and started")
+	}
+	if secOpt, _ := toStringSliceAny(hc["SecurityOpt"]); len(secOpt) != 1 || secOpt[0] != "label=disable" {
+		t.Fatalf("expected helper container to inherit SecurityOpt, got %v", hc["SecurityOpt"])
+	}
+	if grpAdd, _ := toStringSliceAny(hc["GroupAdd"]); len(grpAdd) != 1 || grpAdd[0] != "998" {
+		t.Fatalf("expected helper container to inherit GroupAdd, got %v", hc["GroupAdd"])
 	}
 
 	stMu.Lock()
@@ -361,9 +376,10 @@ func TestRunSelfUpdateHelperRollbackOnCrash(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/containers/"+oldID+"/json":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"Id":     oldID,
-				"Name":   "/kurakeep",
-				"Config": map[string]any{"Image": "ghcr.io/agonie0v0/kurakeep:latest"},
+				"Id":         oldID,
+				"Name":       "/kurakeep",
+				"Config":     map[string]any{"Image": "ghcr.io/agonie0v0/kurakeep:latest"},
+				"HostConfig": map[string]any{"Binds": []string{"/host/data:/data"}},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/containers/"+oldID+"/stop":
 			ops = append(ops, "stop-old")
@@ -425,5 +441,343 @@ func TestRunSelfUpdateHelperRollbackOnCrash(t *testing.T) {
 	}
 	if !foundRestoreRename {
 		t.Fatalf("expected rollback rename to kurakeep, got ops=%v", ops)
+	}
+}
+
+func TestRunSelfUpdateHelperRollbackSucceedsWhenOuterContextExpires(t *testing.T) {
+	oldID := "1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff"
+	newID := "slow222233334444555566667777888899990000aaaabbbbccccddddeeeeffff"
+
+	var (
+		mu          sync.Mutex
+		removedNew  bool
+		renamedBack bool
+		restoredOld bool
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/containers/"+oldID+"/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id":         oldID,
+				"Name":       "/kurakeep",
+				"Config":     map[string]any{"Image": "ghcr.io/agonie0v0/kurakeep:latest"},
+				"HostConfig": map[string]any{"Binds": []string{"kurakeep_data:/data:rw"}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/containers/"+oldID+"/stop":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/containers/"+oldID+"/rename":
+			if r.URL.Query().Get("name") == "kurakeep" {
+				renamedBack = true
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/containers/create":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": newID})
+		case r.Method == http.MethodPost && r.URL.Path == "/containers/"+newID+"/start":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/containers/"+newID+"/json":
+			// New container stays in starting/not-yet-running state until outer ctx expires!
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id": newID,
+				"State": map[string]any{
+					"Running":  false,
+					"ExitCode": 0,
+				},
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/containers/"+newID:
+			removedNew = true
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/containers/"+oldID+"/start":
+			restoredOld = true
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dc := NewHTTPDockerClient(srv.URL, srv.Client())
+	shortCtx, cancel := context.WithTimeout(context.Background(), 70*time.Millisecond)
+	defer cancel()
+
+	err := RunSelfUpdateHelper(shortCtx, HelperOptions{
+		TargetID:           oldID,
+		TargetName:         "kurakeep",
+		NewImage:           "ghcr.io/agonie0v0/kurakeep:latest",
+		Client:             dc,
+		SettleDelay:        5 * time.Millisecond,
+		HealthPollInterval: 15 * time.Millisecond,
+		HealthWaitDuration: 10 * time.Second,
+	})
+	if err == nil || !strings.Contains(err.Error(), "已自动回滚") {
+		t.Fatalf("expected successful automatic rollback on ctx timeout, got %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !removedNew || !renamedBack || !restoredOld {
+		t.Fatalf("expected RemoveContainer(new)=%t, RenameContainer(kurakeep)=%t, StartContainer(old)=%t on expired ctx", removedNew, renamedBack, restoredOld)
+	}
+}
+
+func TestAnonymousDataVolumeGuardAndRecreateEntrypointInheritance(t *testing.T) {
+	oldID := "1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff"
+	anonVol := "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+
+	// 1. Anonymous 64-hex volume on /data must be refused BEFORE stopping old container.
+	stopped := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/containers/"+oldID+"/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id":     oldID,
+				"Name":   "/kurakeep",
+				"Config": map[string]any{"Image": "ghcr.io/agonie0v0/kurakeep:latest"},
+				"Mounts": []map[string]any{
+					{
+						"Type":        "volume",
+						"Name":        anonVol,
+						"Source":      "/var/lib/docker/volumes/" + anonVol + "/_data",
+						"Destination": "/data",
+					},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/containers/"+oldID+"/stop":
+			stopped = true
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dc := NewHTTPDockerClient(srv.URL, srv.Client())
+	err := RunSelfUpdateHelper(context.Background(), HelperOptions{
+		TargetID:    oldID,
+		TargetName:  "kurakeep",
+		NewImage:    "ghcr.io/agonie0v0/kurakeep:latest",
+		Client:      dc,
+		SettleDelay: 2 * time.Millisecond,
+	})
+	if err == nil || !strings.Contains(err.Error(), "匿名卷") {
+		t.Fatalf("expected anonymous volume data-loss guard error, got %v", err)
+	}
+	if stopped {
+		t.Fatal("must refuse self-update BEFORE stopping old container when /data is an anonymous volume")
+	}
+
+	// 2. Named volume must pass validatePersistentDataMount.
+	namedInspect := &ContainerInspectRaw{
+		ID: oldID,
+		Mounts: []struct {
+			Type        string `json:"Type"`
+			Name        string `json:"Name"`
+			Source      string `json:"Source"`
+			Destination string `json:"Destination"`
+		}{
+			{Type: "volume", Name: "kurakeep_prod_data", Source: "/var/lib/docker/volumes/kurakeep_prod_data/_data", Destination: "/data"},
+		},
+	}
+	if err := validatePersistentDataMount(namedInspect); err != nil {
+		t.Fatalf("expected named volume to be accepted, got %v", err)
+	}
+
+	// 3. buildRecreatePayloadWithOldImage strips old image default Entrypoint/WorkingDir while preserving custom ones & SecurityOpt/GroupAdd.
+	oldImgCfg := map[string]any{
+		"Entrypoint": []any{"/legacy/kurakeep"},
+		"WorkingDir": "/legacy",
+	}
+	defaultInspect := &ContainerInspectRaw{
+		ID: oldID,
+		Config: map[string]any{
+			"Entrypoint": []any{"/legacy/kurakeep"},
+			"WorkingDir": "/legacy",
+			"Env":        []any{"TZ=Asia/Shanghai"},
+		},
+		HostConfig: map[string]any{
+			"SecurityOpt": []any{"apparmor=unconfined"},
+			"GroupAdd":    []any{"999"},
+		},
+	}
+	defPayload, _ := buildRecreatePayloadWithOldImage(defaultInspect, oldImgCfg, "ghcr.io/agonie0v0/kurakeep:v2")
+	if _, hasEP := defPayload["Entrypoint"]; hasEP {
+		t.Fatalf("expected uncustomized old image Entrypoint to be stripped, got %v", defPayload["Entrypoint"])
+	}
+	if _, hasWD := defPayload["WorkingDir"]; hasWD {
+		t.Fatalf("expected uncustomized old image WorkingDir to be stripped, got %v", defPayload["WorkingDir"])
+	}
+	hc, _ := defPayload["HostConfig"].(map[string]any)
+	if sec, _ := toStringSliceAny(hc["SecurityOpt"]); len(sec) != 1 || sec[0] != "apparmor=unconfined" {
+		t.Fatalf("expected HostConfig.SecurityOpt inherited, got %v", hc["SecurityOpt"])
+	}
+	if grp, _ := toStringSliceAny(hc["GroupAdd"]); len(grp) != 1 || grp[0] != "999" {
+		t.Fatalf("expected HostConfig.GroupAdd inherited, got %v", hc["GroupAdd"])
+	}
+
+	customInspect := &ContainerInspectRaw{
+		ID: oldID,
+		Config: map[string]any{
+			"Entrypoint": []any{"/custom/wrapper.sh", "/usr/local/bin/kurakeep"},
+			"WorkingDir": "/srv/custom",
+		},
+	}
+	custPayload, _ := buildRecreatePayloadWithOldImage(customInspect, oldImgCfg, "ghcr.io/agonie0v0/kurakeep:v2")
+	if ep, _ := toStringSliceAny(custPayload["Entrypoint"]); len(ep) != 2 || ep[0] != "/custom/wrapper.sh" {
+		t.Fatalf("expected customized Entrypoint preserved, got %v", custPayload["Entrypoint"])
+	}
+	if custPayload["WorkingDir"] != "/srv/custom" {
+		t.Fatalf("expected customized WorkingDir preserved, got %v", custPayload["WorkingDir"])
+	}
+}
+
+func TestManagerResetsStuckRestartingAndMountinfoCandidates(t *testing.T) {
+	// 1. mountinfo scanning prioritizes /containers/<64hex>/ even after >4 overlay2/volume 64-hex hashes.
+	realID := "9999888877776666555544443333222211110000aaaabbbbccccddddeeeeffff"
+	noise := []string{
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+		"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+		"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+	}
+	var mountLines strings.Builder
+	for i, h := range noise {
+		fmt.Fprintf(&mountLines, "%d 1 0:40 / /data rw - ext4 /var/lib/docker/volumes/%s/_data rw\n", 100+i, h)
+	}
+	fmt.Fprintf(&mountLines, "200 1 0:41 /containers/%s/resolv.conf /etc/resolv.conf rw - ext4 /dev/sda1 rw\n", realID)
+
+	cands := parseContainerCandidatesFromProc("", "", "0::/\n", mountLines.String(), "custom-host")
+	if len(cands) == 0 || cands[0] != realID {
+		t.Fatalf("expected /containers/<64hex>/ match %q first, got %v", realID, cands)
+	}
+
+	// 2. Manager resets stuck "restarting" to "failed" if helper exits without stopping current container.
+	oldID := "1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/version":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Version": "26.0.0"})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/containers/"+oldID+"/json"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id":         oldID,
+				"Name":       "/kurakeep",
+				"Image":      "sha256:oldimage",
+				"Config":     map[string]any{"Image": "ghcr.io/agonie0v0/kurakeep:latest"},
+				"HostConfig": map[string]any{"Binds": []string{"/host/data:/data"}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/images/create":
+			_, _ = w.Write([]byte(`{"id":"l1","status":"Pull complete","progressDetail":{"current":10,"total":10}}` + "\n"))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/images/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": "sha256:newimage"})
+		case r.Method == http.MethodPost && r.URL.Path == "/containers/create":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": "helper-crashed"})
+		case r.Method == http.MethodPost && r.URL.Path == "/containers/helper-crashed/start":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/containers/helper-crashed/json":
+			// Simulate helper exited with error before stopping old container.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id": "helper-crashed",
+				"State": map[string]any{
+					"Running":  false,
+					"ExitCode": 1,
+					"Error":    "permission denied on docker.sock",
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dc := NewHTTPDockerClient(srv.URL, srv.Client())
+	mgr := NewManager(WithDockerClient(dc), WithEnvOverride(true, oldID))
+	mgr.helperWatchDelay = 20 * time.Millisecond
+	mgr.helperWatchPoll = 10 * time.Millisecond
+	mgr.helperWatchTimeout = 200 * time.Millisecond
+
+	if _, err := mgr.StartUpdate(context.Background(), false); err != nil {
+		t.Fatalf("StartUpdate failed: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.State().Status == "failed" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if mgr.State().Status != "failed" || !strings.Contains(mgr.State().Error, "异常退出") {
+		t.Fatalf("expected stuck restarting state reset to failed, got %+v", mgr.State())
+	}
+}
+
+func TestCheckGitHubSemverComparisonLocalDockerBuild(t *testing.T) {
+	var releaseTag = "v1.0.3"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/commits"):
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"sha":      "abcdef1234567890abcdef1234567890abcdef12",
+					"html_url": "https://github.com/Agonie0v0/kurakeep/commit/abcdef1",
+					"commit": map[string]any{
+						"message": "chore: release v1.0.3",
+						"author":  map[string]any{"date": "2026-12-12T00:00:00Z"},
+					},
+				},
+			})
+		case strings.Contains(r.URL.Path, "/releases/latest"):
+			if releaseTag == "" {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": releaseTag,
+				"name":     releaseTag,
+				"html_url": "https://github.com/Agonie0v0/kurakeep/releases/tag/" + releaseTag,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	dockerEnv := EnvStatus{InDocker: true}
+
+	// Same version local Docker build (Commit="none") -> UpdateAvailable=false!
+	same := CheckGitHub(ctx, srv.Client(), srv.URL, "Agonie0v0/kurakeep",
+		version.Info{Version: "v1.0.3", Commit: "none", Repo: "Agonie0v0/kurakeep"}, dockerEnv)
+	if same.UpdateAvailable {
+		t.Fatalf("expected UpdateAvailable=false for local Docker build on same semver v1.0.3, got %+v", same)
+	}
+
+	// Newer local Docker build (v1.1.0 > v1.0.3) -> UpdateAvailable=false!
+	newer := CheckGitHub(ctx, srv.Client(), srv.URL, "Agonie0v0/kurakeep",
+		version.Info{Version: "v1.1.0", Commit: "none", Repo: "Agonie0v0/kurakeep"}, dockerEnv)
+	if newer.UpdateAvailable {
+		t.Fatalf("expected UpdateAvailable=false for newer local Docker build v1.1.0, got %+v", newer)
+	}
+
+	// Older local Docker build (v1.0.2 < v1.0.3) -> UpdateAvailable=true!
+	older := CheckGitHub(ctx, srv.Client(), srv.URL, "Agonie0v0/kurakeep",
+		version.Info{Version: "v1.0.2", Commit: "none", Repo: "Agonie0v0/kurakeep"}, dockerEnv)
+	if !older.UpdateAvailable {
+		t.Fatalf("expected UpdateAvailable=true for older local Docker build v1.0.2 < v1.0.3, got %+v", older)
+	}
+
+	// Pre-release local build (v1.0.3-rc.1 < v1.0.3) -> UpdateAvailable=true!
+	prerelease := CheckGitHub(ctx, srv.Client(), srv.URL, "Agonie0v0/kurakeep",
+		version.Info{Version: "v1.0.3-rc.1", Commit: "none", Repo: "Agonie0v0/kurakeep"}, dockerEnv)
+	if !prerelease.UpdateAvailable {
+		t.Fatalf("expected UpdateAvailable=true for v1.0.3-rc.1 < v1.0.3, got %+v", prerelease)
+	}
+
+	// Repo with no GitHub releases/tags yet + local semver v1.0.3 (Commit="none") -> UpdateAvailable=false!
+	releaseTag = ""
+	noRel := CheckGitHub(ctx, srv.Client(), srv.URL, "Agonie0v0/kurakeep",
+		version.Info{Version: "v1.0.3", Commit: "none", Repo: "Agonie0v0/kurakeep"}, dockerEnv)
+	if noRel.UpdateAvailable {
+		t.Fatalf("expected UpdateAvailable=false when local Docker has semver v1.0.3 and repo has no newer release, got %+v", noRel)
 	}
 }
