@@ -15,6 +15,7 @@ import { CategoryProvider } from './lib/categories';
 import { DiagnosticsProvider } from './lib/diagnostics';
 import { normalizeReviewItem } from './lib/format';
 import { useAppearance } from './lib/theme';
+import { AutoOrganizePage } from './pages/AutoOrganizePage';
 import { ExplorerPage } from './pages/ExplorerPage';
 import { GovernancePage } from './pages/GovernancePage';
 import { HealthBackupPage } from './pages/HealthBackupPage';
@@ -30,6 +31,7 @@ import { ScraperLabPage } from './pages/ScraperLabPage';
 import { SettingsPage } from './pages/SettingsPage';
 import type {
   AuthMeResponse,
+  AutoOrganizeTabId,
   CategoryConfig,
   GovernanceTabId,
   HealthTabId,
@@ -418,6 +420,20 @@ function AppContent() {
         run: () => setAddOfflineOpen(true),
       },
       {
+        id: 'action:auto-organize',
+        group: '操作',
+        title: '打开自动整理工作台',
+        subtitle: '控制台、目录路由、调度风控与批次记录',
+        run: () => navigate('auto-organize', 'run'),
+      },
+      {
+        id: 'action:manual-organize',
+        group: '操作',
+        title: '手动整理：指定云盘目录',
+        subtitle: '浏览任意云盘目录并选择文件或目录手动整理',
+        run: () => navigate('inbox', 'manual'),
+      },
+      {
         id: 'action:dry-run',
         group: '操作',
         title: '试运行预览',
@@ -541,6 +557,20 @@ function AppContent() {
         />
       ) : null}
 
+      {route.page === 'auto-organize' ? (
+        <AutoOrganizePage
+          activeTab={(route.tab as AutoOrganizeTabId) ?? 'run'}
+          onTabChange={(tab) => navigate('auto-organize', tab)}
+          status={status}
+          liveLogs={liveLogs}
+          sseConnected={sseConnected}
+          onTriggerRun={handleTriggerRun}
+          onCancelRun={handleCancelRun}
+          onNavigate={navigate}
+          onRefreshAll={refreshRuntimeData}
+        />
+      ) : null}
+
       {route.page === 'offline' ? (
         <OfflinePage
           onNavigate={navigate}
@@ -553,7 +583,7 @@ function AppContent() {
       {route.page === 'inbox' ? (
         <InboxPage
           key={`inbox-${inboxCtx?.nonce ?? 0}`}
-          activeTab="browse"
+          activeTab={route.tab === 'manual' ? 'manual' : 'browse'}
           onTabChange={(tab) => navigate('inbox', tab)}
           counts={{ pendingCount, learnCount }}
           onNavigate={navigate}
