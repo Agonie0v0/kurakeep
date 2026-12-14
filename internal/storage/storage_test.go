@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,19 +25,26 @@ import (
 )
 
 type mockCD2Server struct {
-	mu           sync.Mutex
-	expectedAuth string
-	subFiles     map[string][][]cd2File // path -> streamed chunks
-	created      []createFolderRequest
-	renamed      []renameFileRequest
-	moved        []moveFileRequest
-	deleted      []multiFileRequest
-	failNext     string
-	downloadInfo map[string]downloadUrlPathInfo
-	uploaded     map[string][]byte
-	nextHandle   uint64
-	openHandles  map[uint64]string
-	openBuffers  map[uint64][]byte
+	mu               sync.Mutex
+	expectedAuth     string
+	subFiles         map[string][][]cd2File // path -> streamed chunks
+	listErrors       map[string]error
+	findFiles        map[string]cd2File
+	created          []createFolderRequest
+	renamed          []renameFileRequest
+	moved            []moveFileRequest
+	deleted          []multiFileRequest
+	failNext         string
+	downloadInfo     map[string]downloadUrlPathInfo
+	uploaded         map[string][]byte
+	nextHandle       uint64
+	openHandles      map[uint64]string
+	openBuffers      map[uint64][]byte
+	closedReqs       []closeFileRequest
+	writeFailAtChunk int
+	writeCalls       int
+	writeShortBytes  bool
+	closeFailMsg     string
 }
 
 func (m *mockCD2Server) checkAuth(ctx context.Context) error {
@@ -61,8 +69,12 @@ func (m *mockCD2Server) getSubFilesHandler(srv any, stream grpc.ServerStream) er
 	}
 
 	m.mu.Lock()
+	listErr := m.listErrors[req.Path]
 	chunks := m.subFiles[req.Path]
 	m.mu.Unlock()
+	if listErr != nil {
+		return listErr
+	}
 
 	for _, chunk := range chunks {
 		if err := stream.SendMsg(&subFilesReply{SubFiles: chunk}); err != nil {
@@ -70,6 +82,23 @@ func (m *mockCD2Server) getSubFilesHandler(srv any, stream grpc.ServerStream) er
 		}
 	}
 	return nil
+}
+
+func (m *mockCD2Server) findFileByPathHandler(ctx context.Context, dec func(any) error) (any, error) {
+	if err := m.checkAuth(ctx); err != nil {
+		return nil, err
+	}
+	var req findFileByPathRequest
+	if err := dec(&req); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	f, ok := m.findFiles[req.Path]
+	m.mu.Unlock()
+	if !ok {
+		return nil, status.Error(codes.NotFound, "file not found: "+req.Path)
+	}
+	return &f, nil
 }
 
 func (m *mockCD2Server) createFolderHandler(ctx context.Context, dec func(any) error) (any, error) {
@@ -194,14 +223,23 @@ func (m *mockCD2Server) writeToFileHandler(ctx context.Context, dec func(any) er
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.writeCalls++
+	if m.writeFailAtChunk > 0 && m.writeCalls == m.writeFailAtChunk {
+		return nil, status.Error(codes.DeadlineExceeded, "chunk write timed out")
+	}
+	if m.writeShortBytes && len(req.Buffer) > 1 {
+		return &writeFileResult{BytesWritten: uint64(len(req.Buffer) - 1)}, nil
+	}
 	fullPath := m.openHandles[req.FileHandle]
 	buf := append(m.openBuffers[req.FileHandle], req.Buffer...)
 	m.openBuffers[req.FileHandle] = buf
 	if req.CloseFile && fullPath != "" {
-		if m.uploaded == nil {
-			m.uploaded = make(map[string][]byte)
+		if req.UploadImmediately {
+			if m.uploaded == nil {
+				m.uploaded = make(map[string][]byte)
+			}
+			m.uploaded[fullPath] = buf
 		}
-		m.uploaded[fullPath] = buf
 		delete(m.openHandles, req.FileHandle)
 		delete(m.openBuffers, req.FileHandle)
 	}
@@ -218,12 +256,18 @@ func (m *mockCD2Server) closeFileHandler(ctx context.Context, dec func(any) erro
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.closedReqs = append(m.closedReqs, req)
+	if m.closeFailMsg != "" {
+		return &fileOperationResult{Success: false, ErrorMessage: m.closeFailMsg}, nil
+	}
 	fullPath := m.openHandles[req.FileHandle]
 	if fullPath != "" {
-		if m.uploaded == nil {
-			m.uploaded = make(map[string][]byte)
+		if req.UploadImmediately {
+			if m.uploaded == nil {
+				m.uploaded = make(map[string][]byte)
+			}
+			m.uploaded[fullPath] = m.openBuffers[req.FileHandle]
 		}
-		m.uploaded[fullPath] = m.openBuffers[req.FileHandle]
 		delete(m.openHandles, req.FileHandle)
 		delete(m.openBuffers, req.FileHandle)
 	}
@@ -242,6 +286,12 @@ func startMockCD2Server(t *testing.T, srv *mockCD2Server) string {
 		ServiceName: "clouddrive.CloudDriveFileSrv",
 		HandlerType: (*any)(nil),
 		Methods: []grpc.MethodDesc{
+			{
+				MethodName: "FindFileByPath",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					return srv.findFileByPathHandler(ctx, dec)
+				},
+			},
 			{
 				MethodName: "CreateFolder",
 				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
@@ -605,11 +655,17 @@ func TestCollectResourceDepthAndSingleFile(t *testing.T) {
 		t.Fatalf("CollectResource(depth=2) = (%d files, %v), want 3", len(files), err)
 	}
 
-	// Exceeding maxDepth=1 must return *StopRunError
+	// Exceeding maxDepth=1 must return a regular descriptive error (NOT *StopRunError) so one deep folder does not abort the whole run.
 	_, err = CollectResource(ctx, client, Entry{ID: "/root", Name: "root", IsDir: true}, 1)
+	if err == nil {
+		t.Fatal("expected error on maxDepth exceeded, got nil")
+	}
 	var stopErr *StopRunError
-	if !errors.As(err, &stopErr) {
-		t.Fatalf("expected *StopRunError on maxDepth exceeded, got %T (%v)", err, err)
+	if errors.As(err, &stopErr) {
+		t.Fatalf("expected non-StopRunError on maxDepth exceeded, got %T (%v)", err, err)
+	}
+	if !strings.Contains(err.Error(), "超过最大深度") {
+		t.Fatalf("unexpected maxDepth error message: %v", err)
 	}
 }
 
@@ -808,6 +864,14 @@ func TestCd2ClientDownloadSourceAndUploadFile(t *testing.T) {
 
 	srv := &mockCD2Server{
 		expectedAuth: "tok",
+		findFiles: map[string]cd2File{
+			"/cn/test/cover.jpg": {
+				ID:           "f-cover",
+				Name:         "cover.jpg",
+				FullPathName: "/cn/test/cover.jpg",
+				IsDirectory:  false,
+			},
+		},
 		downloadInfo: map[string]downloadUrlPathInfo{
 			"/cn/test/cover.jpg": {
 				DownloadURLPath:   "/files/cover.jpg",
@@ -845,8 +909,12 @@ func TestCd2ClientDownloadSourceAndUploadFile(t *testing.T) {
 		t.Fatalf("write local file: %v", err)
 	}
 	localSrc, err := client.GetDownloadSource(ctx, "/cn/test/cover.jpg", DownloadOptions{LocalMountPrefix: mountDir})
-	if err != nil || localSrc.LocalPath != localImg {
-		t.Fatalf("expected LocalPath %q, got (%+v, %v)", localImg, localSrc, err)
+	realLocalImg, _ := filepath.EvalSymlinks(localImg)
+	if realLocalImg == "" {
+		realLocalImg = localImg
+	}
+	if err != nil || localSrc.LocalPath != realLocalImg {
+		t.Fatalf("expected LocalPath %q, got (%+v, %v)", realLocalImg, localSrc, err)
 	}
 	localData, err := client.DownloadBytes(ctx, "/cn/test/cover.jpg", 1024, DownloadOptions{LocalMountPrefix: mountDir})
 	if err != nil || string(localData) != "local-fuse-bytes" {
@@ -868,5 +936,290 @@ func TestCd2ClientDownloadSourceAndUploadFile(t *testing.T) {
 	srv.mu.Unlock()
 	if !bytes.Equal(gotUploaded, payload) {
 		t.Fatalf("uploaded payload length = %d, want %d", len(gotUploaded), len(payload))
+	}
+}
+
+func TestNotFoundErrorSemanticsCD2AndP115(t *testing.T) {
+	srv := &mockCD2Server{
+		expectedAuth: "tok",
+		listErrors: map[string]error{
+			"/missing":   status.Error(codes.NotFound, "directory does not exist"),
+			"/ratelimit": status.Error(codes.ResourceExhausted, "too many requests"),
+		},
+	}
+	addr := startMockCD2Server(t, srv)
+	cd2Client, err := NewCd2Client(addr, "tok")
+	if err != nil {
+		t.Fatalf("NewCd2Client: %v", err)
+	}
+	defer cd2Client.Close()
+
+	ctx := context.Background()
+	_, err = cd2Client.ListDir(ctx, "/missing")
+	if err == nil {
+		t.Fatal("expected error for /missing")
+	}
+	var stopErr *StopRunError
+	if errors.As(err, &stopErr) {
+		t.Fatalf("expected regular not-found error on codes.NotFound, got *StopRunError: %v", err)
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "not found") {
+		t.Fatalf("expected 'not found' in error message, got %v", err)
+	}
+
+	_, err = cd2Client.ListDir(ctx, "/ratelimit")
+	if !errors.As(err, &stopErr) {
+		t.Fatalf("expected *StopRunError on ResourceExhausted, got %T (%v)", err, err)
+	}
+
+	// P115 NotFound vs auth failure.
+	tr := &mock115Transport{
+		handler: func(req *http.Request, _ string) (int, string) {
+			switch req.URL.Path {
+			case "/app/uploadinfo":
+				return 200, `{"state":true,"errno":0,"user_id":1001,"userkey":"ukey"}`
+			case "/files/getid":
+				if strings.Contains(req.URL.RawQuery, "MissingPath") {
+					return 200, `{"state":true,"id":0}`
+				}
+				return 200, `{"state":false,"errno":990001,"error":"user not login"}`
+			case "/files":
+				return 200, `{"state":false,"errno":20008,"error":"target does not exist"}`
+			default:
+				return 404, `{"state":false}`
+			}
+		},
+	}
+	p115, err := NewP115Client("UID=1001_A1_1; CID=c1; SEID=s1", option.Agent().WithHttpClient(tr).WithVersion("27.0.5.7"))
+	if err != nil {
+		t.Fatalf("NewP115Client: %v", err)
+	}
+
+	_, err = p115.ResolveDir(ctx, "/MissingPath")
+	if err == nil || errors.As(err, &stopErr) || !strings.Contains(strings.ToLower(err.Error()), "not found") {
+		t.Fatalf("expected regular not-found error from P115 ResolveDir, got %T (%v)", err, err)
+	}
+	_, err = p115.ListDir(ctx, "99999")
+	if err == nil || errors.As(err, &stopErr) || !strings.Contains(strings.ToLower(err.Error()), "not found") {
+		t.Fatalf("expected regular not-found error from P115 ListDir, got %T (%v)", err, err)
+	}
+	_, err = p115.ResolveDir(ctx, "/AuthFail")
+	if !errors.As(err, &stopErr) {
+		t.Fatalf("expected *StopRunError on P115 auth failure, got %T (%v)", err, err)
+	}
+}
+
+func TestCD2UploadAbortAlreadyExistsAndMountSecurity(t *testing.T) {
+	// 1. Negative phrases must NEVER match isCD2AlreadyExists.
+	for _, neg := range []string{
+		"parent directory not exists",
+		"file does not exist",
+		"path doesn't exist",
+		"no such file or directory",
+		"not found",
+		"父目录不存在",
+	} {
+		if isCD2AlreadyExists(neg) {
+			t.Fatalf("isCD2AlreadyExists(%q) = true, want false", neg)
+		}
+	}
+	for _, pos := range []string{
+		"folder already exists",
+		"file exists",
+		"target exists",
+		"目录已存在",
+	} {
+		if !isCD2AlreadyExists(pos) {
+			t.Fatalf("isCD2AlreadyExists(%q) = false, want true", pos)
+		}
+	}
+
+	srv := &mockCD2Server{
+		expectedAuth: "tok",
+		findFiles: map[string]cd2File{
+			"/lib/ExistingDir":  {Name: "ExistingDir", FullPathName: "/lib/ExistingDir", IsDirectory: true},
+			"/lib/ExistingFile": {Name: "ExistingFile", FullPathName: "/lib/ExistingFile", IsDirectory: false},
+			"/mnt/dir_entry":    {Name: "dir_entry", FullPathName: "/mnt/dir_entry", IsDirectory: true},
+			"/mnt/real.mp4":     {Name: "real.mp4", FullPathName: "/mnt/real.mp4", IsDirectory: false},
+		},
+	}
+	addr := startMockCD2Server(t, srv)
+	client, err := NewCd2Client(addr, "tok")
+	if err != nil {
+		t.Fatalf("NewCd2Client: %v", err)
+	}
+	defer client.Close()
+	ctx := context.Background()
+	pacer := NewPacer(0, 0, 50, false, nil)
+
+	// 2. Mkdir with "parent directory not exists" must NOT succeed silently.
+	srv.mu.Lock()
+	srv.failNext = "parent directory not exists"
+	srv.mu.Unlock()
+	if _, err := client.Mkdir(ctx, "/missing", "Child", pacer); err == nil {
+		t.Fatal("expected Mkdir to fail when parent directory not exists")
+	}
+
+	// 3. Mkdir AlreadyExists succeeds when FindFileInfo confirms IsDir, fails when path is a file.
+	srv.mu.Lock()
+	srv.failNext = "folder already exists"
+	srv.mu.Unlock()
+	if got, err := client.Mkdir(ctx, "/lib", "ExistingDir", pacer); err != nil || got != "/lib/ExistingDir" {
+		t.Fatalf("Mkdir(ExistingDir) = (%q, %v), want (/lib/ExistingDir, nil)", got, err)
+	}
+
+	srv.mu.Lock()
+	srv.failNext = "file already exists"
+	srv.mu.Unlock()
+	if _, err := client.Mkdir(ctx, "/lib", "ExistingFile", pacer); err == nil || !strings.Contains(err.Error(), "不是目录") {
+		t.Fatalf("expected Mkdir(ExistingFile) to fail because existing target is a file, got %v", err)
+	}
+
+	// 4. Mid-upload chunk failure must abort with UploadImmediately=false and never commit corrupt data.
+	big := bytes.Repeat([]byte("X"), cd2WriteChunkSize+200)
+	srv.mu.Lock()
+	srv.writeCalls = 0
+	srv.writeFailAtChunk = 2
+	srv.mu.Unlock()
+	if _, err := client.UploadFile(ctx, "/lib", "partial.jpg", big, pacer); err == nil {
+		t.Fatal("expected UploadFile error on chunk 2 timeout")
+	}
+	srv.mu.Lock()
+	_, committed := srv.uploaded["/lib/partial.jpg"]
+	closedReqs := append([]closeFileRequest(nil), srv.closedReqs...)
+	srv.writeFailAtChunk = 0
+	srv.writeShortBytes = true
+	srv.mu.Unlock()
+	if committed {
+		t.Fatal("corrupt partial upload must NOT be committed to cloud storage")
+	}
+	if len(closedReqs) == 0 || closedReqs[len(closedReqs)-1].UploadImmediately {
+		t.Fatalf("expected defer CloseFile with UploadImmediately=false, got %+v", closedReqs)
+	}
+
+	// Short BytesWritten must fail and abort cleanly.
+	if _, err := client.UploadFile(ctx, "/lib", "short.jpg", []byte("abcdef"), pacer); err == nil || !strings.Contains(err.Error(), "字节数不完整") {
+		t.Fatalf("expected short write error, got %v", err)
+	}
+	srv.mu.Lock()
+	srv.writeShortBytes = false
+	srv.closeFailMsg = "disk quota exceeded"
+	srv.mu.Unlock()
+	if _, err := client.UploadFile(ctx, "/lib", "empty.jpg", nil, pacer); err == nil || !strings.Contains(err.Error(), "disk quota exceeded") {
+		t.Fatalf("expected empty UploadFile CloseFile failure, got %v", err)
+	}
+	srv.mu.Lock()
+	srv.closeFailMsg = ""
+	srv.mu.Unlock()
+
+	// 5. GetDownloadSource LocalMountPrefix security checks.
+	mountRoot := t.TempDir()
+	outsideDir := t.TempDir()
+	outsideSecret := filepath.Join(outsideDir, "kurakeep.db")
+	_ = os.WriteFile(outsideSecret, []byte("sqlite-secret"), 0o600)
+
+	// Local file exists under mountRoot, but NOT in CD2 -> must be rejected!
+	untrackedLocal := filepath.Join(mountRoot, "data", "kurakeep.db")
+	_ = os.MkdirAll(filepath.Dir(untrackedLocal), 0o755)
+	_ = os.WriteFile(untrackedLocal, []byte("local-only-secret"), 0o600)
+	if src, err := client.GetDownloadSource(ctx, "/data/kurakeep.db", DownloadOptions{LocalMountPrefix: mountRoot}); err == nil {
+		t.Fatalf("expected local-only file missing from CD2 to be rejected, got %+v", src)
+	}
+
+	// Local file exists, but CD2 says it's a directory -> rejected!
+	fakeFileForDir := filepath.Join(mountRoot, "mnt", "dir_entry")
+	_ = os.MkdirAll(filepath.Dir(fakeFileForDir), 0o755)
+	_ = os.WriteFile(fakeFileForDir, []byte("fake"), 0o644)
+	if src, err := client.GetDownloadSource(ctx, "/mnt/dir_entry", DownloadOptions{LocalMountPrefix: mountRoot}); err == nil {
+		t.Fatalf("expected CD2 directory entry to be rejected as file download, got %+v", src)
+	}
+
+	// Symlink pointing outside mountRoot -> rejected!
+	symlinkPath := filepath.Join(mountRoot, "mnt", "real.mp4")
+	if symErr := os.Symlink(outsideSecret, symlinkPath); symErr == nil {
+		if src, err := client.GetDownloadSource(ctx, "/mnt/real.mp4", DownloadOptions{LocalMountPrefix: mountRoot}); err == nil {
+			t.Fatalf("expected symlink escaping LocalMountPrefix to be rejected, got %+v", src)
+		}
+	}
+}
+
+func TestP115AutoResolveExplorerMoverAndContextCancellation(t *testing.T) {
+	var (
+		mu        sync.Mutex
+		addBodies []string
+		moveForms []url.Values
+	)
+	tr := &mock115Transport{
+		handler: func(req *http.Request, body string) (int, string) {
+			switch req.URL.Path {
+			case "/app/uploadinfo":
+				return 200, `{"state":true,"errno":0,"user_id":1001,"userkey":"ukey"}`
+			case "/files/getid":
+				if strings.Contains(req.URL.RawQuery, "SlowHang") {
+					time.Sleep(2 * time.Second)
+				}
+				return 200, `{"state":true,"id":"777"}`
+			case "/files/add":
+				mu.Lock()
+				addBodies = append(addBodies, body)
+				mu.Unlock()
+				return 200, `{"state":true,"file_id":"888","file_name":"Sub"}`
+			case "/files/move":
+				vals, _ := url.ParseQuery(body)
+				mu.Lock()
+				moveForms = append(moveForms, vals)
+				mu.Unlock()
+				return 200, `{"state":true}`
+			default:
+				return 404, `{"state":false}`
+			}
+		},
+	}
+	client, err := NewP115Client("UID=1001_A1_1; CID=c1; SEID=s1", option.Agent().WithHttpClient(tr).WithVersion("27.0.5.7"))
+	if err != nil {
+		t.Fatalf("NewP115Client: %v", err)
+	}
+	ctx := context.Background()
+	pacer := NewPacer(0, 0, 20, false, nil)
+
+	// Mkdir with non-numeric path resolves "/Library" -> "777" and "/" -> "0".
+	if _, err := client.Mkdir(ctx, "/Library", "Sub", pacer); err != nil {
+		t.Fatalf("Mkdir(/Library) error = %v", err)
+	}
+	if _, err := client.Mkdir(ctx, "/", "RootSub", pacer); err != nil {
+		t.Fatalf("Mkdir(/) error = %v", err)
+	}
+	// Move with non-numeric path resolves "/Library" -> "777".
+	if err := client.Move(ctx, "9001", "/Library", pacer); err != nil {
+		t.Fatalf("Move(/Library) error = %v", err)
+	}
+	// ExplorerMover MoveFiles batch-moves after resolving destDirRef.
+	var mover ExplorerMover = client
+	if err := mover.MoveFiles(ctx, []string{"9001", "9002", "9001"}, "/Library", CD2ConflictRename, false); err != nil {
+		t.Fatalf("MoveFiles error = %v", err)
+	}
+
+	mu.Lock()
+	gotAdds := append([]string(nil), addBodies...)
+	gotMoves := append([]url.Values(nil), moveForms...)
+	mu.Unlock()
+	if len(gotAdds) != 2 || !strings.Contains(gotAdds[0], "pid=777") || !strings.Contains(gotAdds[1], "pid=0") {
+		t.Fatalf("expected Mkdir pid=777 and pid=0, got %v", gotAdds)
+	}
+	if len(gotMoves) != 2 || gotMoves[0].Get("pid") != "777" || gotMoves[1].Get("pid") != "777" || gotMoves[1].Get("fid[1]") != "9002" {
+		t.Fatalf("unexpected Move/MoveFiles forms: %+v", gotMoves)
+	}
+
+	// Blocking elevengo call must return promptly when ctx times out.
+	shortCtx, cancel := context.WithTimeout(context.Background(), 45*time.Millisecond)
+	defer cancel()
+	t0 := time.Now()
+	_, err = client.ResolveDir(shortCtx, "/SlowHang")
+	var stopErr *StopRunError
+	if !errors.As(err, &stopErr) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected *StopRunError wrapping DeadlineExceeded, got %T (%v)", err, err)
+	}
+	if elapsed := time.Since(t0); elapsed > 600*time.Millisecond {
+		t.Fatalf("context cancellation took too long: %v", elapsed)
 	}
 }

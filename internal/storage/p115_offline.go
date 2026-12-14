@@ -31,10 +31,6 @@ func (c *P115Client) ListOfflineTasks(ctx context.Context) (OfflineListResult, e
 	// OfflineIterate hides QuotaTotal/QuotaRemain and TaskInfo timestamps/dir_id,
 	// so call the identical OfflineListSpec via LowlevelClient when available.
 	if llc := c.agent.LowlevelClient(); llc != nil {
-		callCtx := ctx
-		if callCtx == nil {
-			callCtx = context.Background()
-		}
 		seen := make(map[string]struct{})
 		prevPageIndex := 0
 		for page := 1; page <= p115OfflineMaxPages; page++ {
@@ -42,7 +38,12 @@ func (c *P115Client) ListOfflineTasks(ctx context.Context) (OfflineListResult, e
 				return OfflineListResult{}, err
 			}
 			spec := (&llapi.OfflineListSpec{}).Init(page)
-			if err := llc.CallApi(spec, callCtx); err != nil {
+			err := execP115WithContext(ctx, func() error {
+				callCtx, cancel := withTimeoutCap(ctx, p115DefaultOpTimeout)
+				defer cancel()
+				return llc.CallApi(spec, callCtx)
+			})
+			if err != nil {
 				return OfflineListResult{}, wrapStopRun("115 获取离线任务列表失败", err)
 			}
 			if page == 1 {
@@ -77,28 +78,36 @@ func (c *P115Client) ListOfflineTasks(ctx context.Context) (OfflineListResult, e
 		return res, nil
 	}
 
-	it, err := c.agent.OfflineIterate()
+	tasks, err := runP115WithContext(ctx, func() ([]OfflineTask, error) {
+		it, err := c.agent.OfflineIterate()
+		if err != nil {
+			return nil, err
+		}
+		var out []OfflineTask
+		for _, t := range it.Items() {
+			if err := checkContextCanceled(ctx); err != nil {
+				return nil, err
+			}
+			if t == nil {
+				continue
+			}
+			out = append(out, OfflineTask{
+				InfoHash:   t.InfoHash,
+				Name:       t.Name,
+				Size:       t.Size,
+				Status:     t.Status,
+				StatusText: mapP115OfflineStatus(t.Status),
+				Percent:    clampPercent(t.Percent),
+				URL:        t.Url,
+				FileID:     t.FileId,
+			})
+		}
+		return out, nil
+	})
 	if err != nil {
 		return OfflineListResult{}, wrapStopRun("115 获取离线任务列表失败", err)
 	}
-	for _, t := range it.Items() {
-		if err := checkContextCanceled(ctx); err != nil {
-			return OfflineListResult{}, err
-		}
-		if t == nil {
-			continue
-		}
-		res.Tasks = append(res.Tasks, OfflineTask{
-			InfoHash:   t.InfoHash,
-			Name:       t.Name,
-			Size:       t.Size,
-			Status:     t.Status,
-			StatusText: mapP115OfflineStatus(t.Status),
-			Percent:    clampPercent(t.Percent),
-			URL:        t.Url,
-			FileID:     t.FileId,
-		})
-	}
+	res.Tasks = append(res.Tasks, tasks...)
 	return res, nil
 }
 
@@ -116,25 +125,35 @@ func (c *P115Client) AddOfflineURLs(ctx context.Context, urls []string, targetDi
 		return []string{}, nil
 	}
 
-	var opts []*option.OfflineAddOptions
-	if strings.TrimSpace(targetDirRef) != "" {
-		dirID, err := c.ResolveDir(ctx, targetDirRef)
-		if err != nil {
-			return nil, err
-		}
-		if dirID != "" {
-			opts = append(opts, option.OfflineAdd().WithSaveDirId(dirID))
-		}
+	trimmedTarget := strings.TrimSpace(targetDirRef)
+	if isP115RootOfflineRef(trimmedTarget) {
+		return nil, &StopRunError{Message: "离线下载不能保存到 115 根目录 (0)，请选择具体网盘目录或先配置收件箱"}
 	}
 
-	if err := checkContextCanceled(ctx); err != nil {
-		return nil, err
+	dirID, err := c.ResolveDir(ctx, trimmedTarget)
+	if err != nil {
+		return nil, wrapStopRun("115 解析离线保存目录失败", err)
 	}
-	rawHashes, err := c.agent.OfflineAddUrl(cleaned, opts...)
+	if isP115RootOfflineRef(dirID) {
+		return nil, &StopRunError{Message: "离线下载不能保存到 115 根目录 (0)，请选择具体网盘目录或先配置收件箱"}
+	}
+	opts := []*option.OfflineAddOptions{option.OfflineAdd().WithSaveDirId(dirID)}
+
+	rawHashes, err := runP115WithContext(ctx, func() ([]string, error) {
+		return c.agent.OfflineAddUrl(cleaned, opts...)
+	})
 	if err != nil {
 		return nil, wrapStopRun("115 添加离线任务失败", err)
 	}
 	return cleanNonEmptyStrings(rawHashes), nil
+}
+
+func isP115RootOfflineRef(ref string) bool {
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" || trimmed == "0" {
+		return true
+	}
+	return strings.Trim(strings.ReplaceAll(trimmed, `\`, "/"), "/") == ""
 }
 
 // DeleteOfflineTasks removes one or more 115 offline tasks by info hash.
@@ -155,7 +174,10 @@ func (c *P115Client) DeleteOfflineTasks(ctx context.Context, hashes []string, de
 	if deleteFiles {
 		opts = append(opts, option.OfflineDelete().DeleteDownloadedFiles())
 	}
-	if err := c.agent.OfflineDelete(cleaned, opts...); err != nil {
+	err := execP115WithContext(ctx, func() error {
+		return c.agent.OfflineDelete(cleaned, opts...)
+	})
+	if err != nil {
 		return wrapStopRun("115 删除离线任务失败", err)
 	}
 	return nil
@@ -187,7 +209,10 @@ func (c *P115Client) ClearOfflineTasks(ctx context.Context, scope string) error 
 		flag = elevengo.OfflineClearRunning
 	}
 
-	if err := c.agent.OfflineClear(flag); err != nil {
+	err = execP115WithContext(ctx, func() error {
+		return c.agent.OfflineClear(flag)
+	})
+	if err != nil {
 		return wrapStopRun("115 清理离线任务失败", err)
 	}
 	return nil
