@@ -3,11 +3,14 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"sort"
 	"strings"
+
+	"github.com/Agonie0v0/kurakeep/internal/config"
 )
 
 // ErrInvalidRating indicates a user_rating outside the allowed 0..5 range.
@@ -169,7 +172,73 @@ func coverSourceScore(coverFile, javProvider, javID, javCoverURL string) int {
 	}
 }
 
+func resolveCategoryLabelMapLocked(ctx context.Context, sqlDB *sql.DB) (map[string]string, []string) {
+	labels := map[string]string{
+		"jav":     "日区",
+		"cn":      "国产",
+		"western": "欧美",
+		"kr":      "韩国",
+		"anime":   "动漫",
+		"other":   "其他",
+	}
+	for _, p := range config.CategoryPresets() {
+		if id := strings.ToLower(strings.TrimSpace(p.ID)); id != "" && strings.TrimSpace(p.Name) != "" {
+			labels[id] = strings.TrimSpace(p.Name)
+		}
+	}
+
+	seedOrder := []string{"jav", "cn"}
+	seenSeed := map[string]struct{}{"jav": {}, "cn": {}}
+
+	var rawCfg string
+	if err := sqlDB.QueryRowContext(ctx, `SELECT v FROM kv WHERE k = ?`, configKVKey).Scan(&rawCfg); err == nil && strings.TrimSpace(rawCfg) != "" {
+		cfg := config.DefaultConfig()
+		if json.Unmarshal([]byte(rawCfg), &cfg) == nil {
+			cfg.Normalize()
+			for _, cat := range cfg.EffectiveCategories() {
+				id := strings.ToLower(strings.TrimSpace(cat.ID))
+				if id == "" {
+					continue
+				}
+				if strings.TrimSpace(cat.Name) != "" {
+					labels[id] = strings.TrimSpace(cat.Name)
+				}
+				if cat.Enabled {
+					if _, exists := seenSeed[id]; !exists {
+						seenSeed[id] = struct{}{}
+						seedOrder = append(seedOrder, id)
+					}
+				}
+			}
+		}
+	}
+	return labels, seedOrder
+}
+
 func populateLibrarySummaryLocked(ctx context.Context, sqlDB *sql.DB, sum *LibrarySummary) error {
+	catLabels, seedCats := resolveCategoryLabelMapLocked(ctx, sqlDB)
+	ledger := make([]StorageBucket, 0, len(seedCats)*2)
+	cat4KIdx := make(map[string]int, len(seedCats)+4)
+	ensureCategoryBuckets := func(catID string) int {
+		if idx, ok := cat4KIdx[catID]; ok {
+			return idx
+		}
+		label := catLabels[catID]
+		if strings.TrimSpace(label) == "" {
+			label = catID
+		}
+		idx := len(ledger)
+		cat4KIdx[catID] = idx
+		ledger = append(ledger,
+			StorageBucket{Key: catID + "_4k", Label: label + " 4K"},
+			StorageBucket{Key: catID + "_hd", Label: label + " HD"},
+		)
+		return idx
+	}
+	for _, cid := range seedCats {
+		ensureCategoryBuckets(cid)
+	}
+
 	rows, err := sqlDB.QueryContext(
 		ctx,
 		`SELECT
@@ -188,7 +257,6 @@ func populateLibrarySummaryLocked(ctx context.Context, sqlDB *sql.DB, sum *Libra
 	providerCounts := map[string]int{}
 	tagCounts := map[string]int{}
 	actorStatsMap := map[string]*actorAccumulator{}
-	ledger := defaultStorageLedger()
 
 	for rows.Next() {
 		var (
@@ -217,22 +285,17 @@ func populateLibrarySummaryLocked(ctx context.Context, sqlDB *sql.DB, sum *Libra
 		sum.TotalBytes += sz
 
 		is4K := strings.EqualFold(strings.TrimSpace(qualityTier), "4K")
-		switch strings.ToLower(strings.TrimSpace(mediaType)) {
-		case "jav":
-			idx := 1
-			if is4K {
-				idx = 0
-			}
-			ledger[idx].Count++
-			ledger[idx].TotalBytes += sz
-		case "cn":
-			idx := 3
-			if is4K {
-				idx = 2
-			}
-			ledger[idx].Count++
-			ledger[idx].TotalBytes += sz
+		mt := strings.ToLower(strings.TrimSpace(mediaType))
+		if mt == "" {
+			mt = "other"
 		}
+		baseIdx := ensureCategoryBuckets(mt)
+		bucketIdx := baseIdx + 1
+		if is4K {
+			bucketIdx = baseIdx
+		}
+		ledger[bucketIdx].Count++
+		ledger[bucketIdx].TotalBytes += sz
 
 		cScore := coverSourceScore(coverFile, provider, javID, javCoverURL)
 		code := strings.TrimSpace(javNumber)

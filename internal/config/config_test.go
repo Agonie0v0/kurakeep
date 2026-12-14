@@ -140,7 +140,7 @@ func TestNormalize(t *testing.T) {
 	if cfg.Jav.DirTemplate != "{actor}/{number} {title}" || cfg.Jav.FileTemplate != "{number}{suffix}{part}" || cfg.Jav.MaxActors != 3 || cfg.Jav.MaxTitleLen != 60 {
 		t.Fatalf("unexpected normalized Jav config: %+v", cfg.Jav)
 	}
-	if cfg.Engine.PollSeconds != 1800 || cfg.Engine.MinVideoMB != 50 || cfg.Engine.OpDelayMinSec != 12 || cfg.Engine.OpDelayMaxSec != 12 || cfg.Engine.MaxOpsPerRun != 60 || cfg.Engine.MaxItemsPerRun != 20 || cfg.Engine.SettleMinutes != 10 {
+	if cfg.Engine.PollSeconds != 1800 || cfg.Engine.MinVideoMB != 0 || cfg.Engine.OpDelayMinSec != 12 || cfg.Engine.OpDelayMaxSec != 12 || cfg.Engine.MaxOpsPerRun != 60 || cfg.Engine.MaxItemsPerRun != 20 || cfg.Engine.SettleMinutes != 0 {
 		t.Fatalf("unexpected normalized Engine config: %+v", cfg.Engine)
 	}
 	defWords := DefaultWords()
@@ -352,7 +352,7 @@ func TestV1ConfigDefaultsAndNormalization(t *testing.T) {
 	if zero.Notify.TelegramBaseURL != "https://api.telegram.org" || zero.Notify.BarkURL != "https://api.day.app" || zero.Notify.TelegramAllowedChatIDs == nil {
 		t.Fatalf("unexpected zero Notify normalize: %+v", zero.Notify)
 	}
-	if zero.Emby.RefreshDelaySec != 0 || zero.Emby.VerifyDelayMin != 5 || zero.Emby.PathMappings == nil {
+	if zero.Emby.RefreshDelaySec != 0 || zero.Emby.VerifyDelayMin != 0 || zero.Emby.PathMappings == nil {
 		t.Fatalf("unexpected zero Emby normalize: %+v", zero.Emby)
 	}
 	if zero.DeadLink.IntervalDays != 7 || zero.DeadLink.BatchLimit != 50 {
@@ -745,5 +745,135 @@ func TestDiagnosticsCacheMinDefaultsPatchAndBounds(t *testing.T) {
 	reloaded.ApplyUpdate(AppConfigPatch{Engine: &EngineConfigPatch{DiagnosticsCacheMin: &over}})
 	if reloaded.Engine.DiagnosticsCacheMin != 1440 {
 		t.Fatalf("clamped DiagnosticsCacheMin = %d, want 1440", reloaded.Engine.DiagnosticsCacheMin)
+	}
+}
+
+func TestSecretClearingSentinelAllNineSecretsAndAutoOrganizeOffline(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Engine.AutoOrganizeOffline {
+		t.Fatal("expected AutoOrganizeOffline default false")
+	}
+
+	cfg.Cd2Token = "s-cd2"
+	cfg.Cookies115 = "s-115"
+	cfg.MetaTube.Token = "s-mt"
+	cfg.TPDB.APIKey = "s-tpdb"
+	cfg.Ai.APIKey = "s-ai"
+	cfg.Notify.TelegramBotToken = "s-tg"
+	cfg.Notify.BarkKey = "s-bark"
+	cfg.Notify.WebhookSecret = "s-wh"
+	cfg.Emby.APIKey = "s-emby"
+
+	// Empty / whitespace strings still preserve all 9 secrets.
+	emptyPatch := `{
+		"cd2_token": "",
+		"cookies_115": "  ",
+		"metatube": {"token": ""},
+		"tpdb": {"api_key": "   "},
+		"ai": {"api_key": ""},
+		"notify": {"telegram_bot_token": "", "bark_key": " ", "webhook_secret": ""},
+		"emby": {"api_key": ""},
+		"engine": {"auto_organize_offline": true}
+	}`
+	var p1 AppConfigPatch
+	if err := json.Unmarshal([]byte(emptyPatch), &p1); err != nil {
+		t.Fatalf("unmarshal emptyPatch: %v", err)
+	}
+	cfg.ApplyUpdate(p1)
+	if cfg.Cd2Token != "s-cd2" || cfg.Cookies115 != "s-115" || cfg.MetaTube.Token != "s-mt" ||
+		cfg.TPDB.APIKey != "s-tpdb" || cfg.Ai.APIKey != "s-ai" || cfg.Notify.TelegramBotToken != "s-tg" ||
+		cfg.Notify.BarkKey != "s-bark" || cfg.Notify.WebhookSecret != "s-wh" || cfg.Emby.APIKey != "s-emby" {
+		t.Fatalf("empty strings must preserve all 9 secrets: %+v", cfg)
+	}
+	if !cfg.Engine.AutoOrganizeOffline || !cfg.ToPublic().Engine.AutoOrganizeOffline {
+		t.Fatalf("expected AutoOrganizeOffline=true in config and ToPublic()")
+	}
+
+	// "__CLEAR__" sentinel (including surrounding whitespace) clears all 9 secrets to "".
+	clearPatch := `{
+		"cd2_token": "__CLEAR__",
+		"cookies_115": " __CLEAR__ ",
+		"metatube": {"token": "__CLEAR__"},
+		"tpdb": {"api_key": "__CLEAR__"},
+		"ai": {"api_key": " __CLEAR__"},
+		"notify": {
+			"telegram_bot_token": "__CLEAR__",
+			"bark_key": "__CLEAR__",
+			"webhook_secret": "__CLEAR__ "
+		},
+		"emby": {"api_key": "__CLEAR__"},
+		"engine": {"auto_organize_offline": false}
+	}`
+	var p2 AppConfigPatch
+	if err := json.Unmarshal([]byte(clearPatch), &p2); err != nil {
+		t.Fatalf("unmarshal clearPatch: %v", err)
+	}
+	cfg.ApplyUpdate(p2)
+	if cfg.Cd2Token != "" || cfg.Cookies115 != "" || cfg.MetaTube.Token != "" ||
+		cfg.TPDB.APIKey != "" || cfg.Ai.APIKey != "" || cfg.Notify.TelegramBotToken != "" ||
+		cfg.Notify.BarkKey != "" || cfg.Notify.WebhookSecret != "" || cfg.Emby.APIKey != "" {
+		t.Fatalf("__CLEAR__ failed to clear all 9 secrets: %+v", cfg)
+	}
+	pub := cfg.ToPublic()
+	if pub.Cd2TokenSet || pub.Cookies115Set || pub.MetaTube.TokenSet || pub.TPDB.APIKeySet ||
+		pub.Ai.APIKeySet || pub.Notify.TelegramBotTokenSet || pub.Notify.BarkKeySet ||
+		pub.Notify.WebhookSecretSet || pub.Emby.APIKeySet {
+		t.Fatalf("expected all *_set flags false after __CLEAR__: %+v", pub)
+	}
+	if cfg.Engine.AutoOrganizeOffline {
+		t.Fatal("expected AutoOrganizeOffline updated back to false")
+	}
+}
+
+func TestZeroValueDisablementAndNegativeFallback(t *testing.T) {
+	cfg := DefaultConfig()
+	zero := 0
+	cfg.ApplyUpdate(AppConfigPatch{
+		Engine: &EngineConfigPatch{
+			SettleMinutes: &zero,
+			OpDelayMinSec: &zero,
+			OpDelayMaxSec: &zero,
+			MinVideoMB:    &zero,
+		},
+		Emby: &EmbyConfigPatch{
+			VerifyDelayMin: &zero,
+		},
+	})
+	if cfg.Engine.SettleMinutes != 0 || cfg.Engine.OpDelayMinSec != 0 || cfg.Engine.OpDelayMaxSec != 0 ||
+		cfg.Engine.MinVideoMB != 0 || cfg.Emby.VerifyDelayMin != 0 {
+		t.Fatalf("zero disablement values were overwritten by Normalize: engine=%+v emby=%+v", cfg.Engine, cfg.Emby)
+	}
+
+	// Roundtrip through JSON onto DefaultConfig (simulating db.LoadConfig) preserves explicit 0s.
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	reloaded := DefaultConfig()
+	if err := json.Unmarshal(raw, &reloaded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	reloaded.Normalize()
+	if reloaded.Engine.SettleMinutes != 0 || reloaded.Engine.OpDelayMinSec != 0 || reloaded.Engine.OpDelayMaxSec != 0 ||
+		reloaded.Engine.MinVideoMB != 0 || reloaded.Emby.VerifyDelayMin != 0 {
+		t.Fatalf("roundtrip lost explicit 0 values: engine=%+v emby=%+v", reloaded.Engine, reloaded.Emby)
+	}
+
+	// Negative values reset to defaults.
+	neg := -1
+	reloaded.ApplyUpdate(AppConfigPatch{
+		Engine: &EngineConfigPatch{
+			SettleMinutes: &neg,
+			OpDelayMinSec: &neg,
+			OpDelayMaxSec: &neg,
+			MinVideoMB:    &neg,
+		},
+		Emby: &EmbyConfigPatch{
+			VerifyDelayMin: &neg,
+		},
+	})
+	if reloaded.Engine.SettleMinutes != 10 || reloaded.Engine.OpDelayMinSec != 3 || reloaded.Engine.OpDelayMaxSec != 8 ||
+		reloaded.Engine.MinVideoMB != 50 || reloaded.Emby.VerifyDelayMin != 5 {
+		t.Fatalf("negative values did not fall back to defaults: engine=%+v emby=%+v", reloaded.Engine, reloaded.Emby)
 	}
 }
