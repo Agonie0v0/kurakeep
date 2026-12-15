@@ -147,12 +147,6 @@ export function UpdateSettings({
   }, []);
 
   useEffect(() => {
-    if (!updateCheck && !checking) {
-      void onCheckRef.current(false);
-    }
-  }, [updateCheck, checking]);
-
-  useEffect(() => {
     if (healthPhase !== 'idle') return;
     if (statusKind === 'restarting') {
       baselineCommitRef.current = cur?.commit || baselineCommitRef.current;
@@ -232,7 +226,7 @@ export function UpdateSettings({
 
   useEffect(() => {
     if (healthPhase !== 'ready_reloading') return;
-    toast.success('容器已完成升级', '正在刷新页面加载新版控制台…');
+    toast.success('更新完成', '正在刷新页面…');
     const timer = window.setTimeout(() => {
       window.location.reload();
     }, 900);
@@ -264,8 +258,8 @@ export function UpdateSettings({
       const res = await api.applyUpdate(force);
       setLocalUpdateState(res.state);
       toast.info(
-        '已启动容器自更新流程',
-        '正在拉取镜像并准备平滑重建，完成后将自动重连',
+        '正在更新',
+        '正在下载更新，稍后将自动重新连接。',
       );
       if (res.state.status === 'restarting') {
         setHealthPhase('waiting_restart');
@@ -313,7 +307,6 @@ export function UpdateSettings({
       <div className="stack-sm">
         <div className="opt-row">
           <div className="row-act">
-            <span className="t-label">版本与源码</span>
             {statusBadge}
           </div>
           <div className="row-act">
@@ -328,7 +321,7 @@ export function UpdateSettings({
                 }}
               >
                 <RefreshCw size={13} aria-hidden="true" />
-                强制重拉
+                重新下载镜像
               </Button>
             ) : null}
             <Button
@@ -358,66 +351,64 @@ export function UpdateSettings({
               <Package size={14} className="muted" aria-hidden="true" />
             </div>
             <div className="kv-v mono t-item">{formatDisplayVersion(cur?.version)}</div>
-            <div className="t-meta mono">
-              {cur?.short_commit || 'local'} · {formatTimestamp(cur?.build_time)}
-            </div>
           </div>
 
           <div className="kv">
             <div className="opt-row">
-              <span className="t-label">远端最新</span>
+              <span className="t-label">最新版本</span>
               <Sparkles size={14} className="muted" aria-hidden="true" />
             </div>
             <div className="kv-v mono t-item">{latestLabel || '—'}</div>
-            <div className="t-meta">
-              {updateCheck?.latest_date
-                ? formatShortTime(updateCheck.latest_date)
-                : updateCheck?.update_available
-                  ? '可升级'
-                  : '同步状态'}
-            </div>
           </div>
 
-          <div className="kv">
-            <div className="opt-row">
-              <span className="t-label">运行环境</span>
-              <Server size={14} className="muted" aria-hidden="true" />
-            </div>
-            <div className="kv-v t-item">
-              {inDocker ? 'Docker 容器' : '本地源码'}
-            </div>
-            <div className="t-meta">
-              {dockerSockOK ? 'Socket 已挂载' : '未挂载 Socket'} ·{' '}
-              {ffmpegOK ? 'FFmpeg 就绪' : 'FFmpeg 未就绪'}
-            </div>
-          </div>
-
-          <div className="kv">
-            <div className="opt-row">
-              <span className="t-label">镜像与仓库</span>
-              <Layers size={14} className="muted" aria-hidden="true" />
-            </div>
-            <div
-              className="kv-v mono kk-truncate"
-              title={currentImage || undefined}
-            >
-              {currentImage || '—'}
-            </div>
-            <div className="t-meta">
-              <a
-                className="text-button kk-mono u-max-w-full u-min-w-0"
-                href={repoHref}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <span className="kk-truncate">
-                  {cur?.repo || 'Agonie0v0/kurakeep'}
-                </span>
-                <ExternalLink size={12} aria-hidden="true" />
-              </a>
-            </div>
-          </div>
         </div>
+        <details className="setup-fold">
+          <summary>版本详情</summary>
+          <div className="update-kv-grid">
+            <div className="kv">
+              <div className="opt-row">
+                <span className="t-label">运行环境</span>
+                <Server size={14} className="muted" aria-hidden="true" />
+              </div>
+              <div className="kv-v t-item">
+                {inDocker ? 'Docker 容器' : '本地运行'}
+              </div>
+              <div className="t-meta">
+                {dockerSockOK ? 'Socket 已挂载' : '未挂载 Socket'} ·{' '}
+                {ffmpegOK ? 'FFmpeg 就绪' : 'FFmpeg 未就绪'}
+              </div>
+            </div>
+            <div className="kv">
+              <div className="opt-row">
+                <span className="t-label">镜像与仓库</span>
+                <Layers size={14} className="muted" aria-hidden="true" />
+              </div>
+              <div
+                className="kv-v mono kk-truncate"
+                title={currentImage || undefined}
+              >
+                {currentImage || '—'}
+              </div>
+              <div className="t-meta">
+                <a
+                  className="text-button kk-mono u-max-w-full u-min-w-0"
+                  href={repoHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span className="kk-truncate">
+                    {cur?.repo || 'Agonie0v0/kurakeep'}
+                  </span>
+                  <ExternalLink size={12} aria-hidden="true" />
+                </a>
+              </div>
+            </div>
+          </div>
+          <div className="t-meta mono">
+            {cur?.short_commit || 'local'} · {formatTimestamp(cur?.build_time)}
+            {updateCheck?.latest_date ? ` · 最新发布于 ${formatShortTime(updateCheck.latest_date)}` : ''}
+          </div>
+        </details>
       </div>
 
       {issue ? (
@@ -454,9 +445,9 @@ export function UpdateSettings({
           <div className="opt-row">
             <strong className="t-item">
               {healthPhase === 'ready_reloading'
-                ? '新容器已通过 /api/health 就绪，正在刷新…'
+                ? '更新完成，正在刷新…'
                 : healthPhase === 'waiting_restart'
-                  ? '容器重启中，正在轮询 /api/health…'
+                  ? '正在等待服务重启…'
                   : effectiveState?.stage || statusKind}
             </strong>
             <span className="kk-mono tabular-nums t-label u-fw-semibold u-ink">
@@ -524,8 +515,8 @@ export function UpdateSettings({
           <div className="u-flex-wrap-item">
             <strong className="t-item u-block">
               {confirmMode === 'force_pull'
-                ? '确认强制重拉当前镜像并重建容器？'
-                : '确认拉取更新镜像并平滑重启容器？'}
+                ? '重新下载当前镜像并重建容器？'
+                : '下载更新并重启容器？'}
             </strong>
             <span className="t-meta">
               重建期间服务短暂中断约 5–10 秒，数据卷完整保留。
@@ -547,7 +538,7 @@ export function UpdateSettings({
               onClick={() => void handleApply(confirmMode === 'force_pull')}
             >
               <ArrowUpCircle size={14} aria-hidden="true" />
-              {confirmMode === 'force_pull' ? '确认重拉' : '确认更新'}
+              {confirmMode === 'force_pull' ? '确认重新下载' : '确认更新'}
             </Button>
           </div>
         </div>
@@ -559,7 +550,7 @@ export function UpdateSettings({
             <CircleAlert size={15} aria-hidden="true" />
             <span>
               {inDocker
-                ? '未挂载 /var/run/docker.sock，请使用 CLI 更新'
+                ? '未挂载 /var/run/docker.sock，请使用下方命令更新'
                 : '非 Docker 环境，请使用命令行更新'}
             </span>
           </InlineRow>

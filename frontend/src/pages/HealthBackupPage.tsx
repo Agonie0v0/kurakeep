@@ -13,8 +13,6 @@ export interface HealthBackupPageProps {
   };
   onNavigate?: (page: NavPage, subTab?: string) => void;
   onRefreshAll?: () => Promise<void>;
-  autoDiagnose?: boolean;
-  onAutoDiagnoseHandled?: () => void;
 }
 
 export function HealthBackupPage({
@@ -23,8 +21,6 @@ export function HealthBackupPage({
   counts,
   onNavigate,
   onRefreshAll,
-  autoDiagnose = false,
-  onAutoDiagnoseHandled,
 }: HealthBackupPageProps) {
   const { diagnostics } = useDiagnostics();
   const [localTab, setLocalTab] = useState<HealthTabId>(activeTab ?? 'health');
@@ -51,28 +47,24 @@ export function HealthBackupPage({
 
   return (
     <div className="stack" data-testid="health-page">
-      <PageHeader title="体检与备份" />
+      <PageHeader title="检查与备份" />
       <SectionTabs<HealthTabId>
         id="health"
-        label="体检与备份标签"
+        label="检查与备份标签"
         active={currentTab}
         onChange={handleTabChange}
         tabs={[
           {
             id: 'health',
-            label: '全链路体检',
+            label: '连接检查',
             dot: Boolean(counts?.hasError || hasDiagIssue),
             dotTone: 'danger',
           },
-          { id: 'backup', label: '备份与配置迁移' },
+          { id: 'backup', label: '备份与恢复' },
         ]}
       />
       {currentTab === 'health' ? (
-        <HealthCheckTab
-          onNavigate={onNavigate}
-          autoDiagnose={autoDiagnose}
-          onAutoDiagnoseHandled={onAutoDiagnoseHandled}
-        />
+        <HealthCheckTab onNavigate={onNavigate} />
       ) : (
         <BackupPanel embedded onRefreshAll={onRefreshAll} />
       )}

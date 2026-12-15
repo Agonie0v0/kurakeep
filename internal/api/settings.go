@@ -17,6 +17,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/Agonie0v0/kurakeep/internal/metatube"
 	"github.com/Agonie0v0/kurakeep/internal/notify"
+	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
 const secretClearSentinel = "__CLEAR__"
@@ -374,7 +375,15 @@ func (s *Server) handleTestStorage(w http.ResponseWriter, r *http.Request) {
 		defer closer.Close()
 	}
 
-	if err := client.TestConnection(ctx); err != nil {
+	// CD2 verifies its connection by listing the root. Reuse that result.
+	// A 115 credential check should not enumerate the user's entire drive.
+	var entries []storage.Entry
+	if strings.EqualFold(client.BackendName(), config.BackendCD2) {
+		entries, err = client.ListDir(ctx, "/")
+	} else {
+		err = client.TestConnection(ctx)
+	}
+	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      false,
 			"backend": client.BackendName(),
@@ -383,22 +392,15 @@ func (s *Server) handleTestStorage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rootRef := "/"
-	if strings.EqualFold(client.BackendName(), config.Backend115) {
-		rootRef = "0"
-	}
-	var previewEntries []map[string]any
-	if entries, listErr := client.ListDir(ctx, rootRef); listErr == nil {
-		limit := min(len(entries), 10)
-		previewEntries = make([]map[string]any, 0, limit)
-		for _, e := range entries[:limit] {
-			previewEntries = append(previewEntries, map[string]any{
-				"id":     e.ID,
-				"name":   e.Name,
-				"is_dir": e.IsDir,
-				"size":   e.Size,
-			})
-		}
+	limit := min(len(entries), 10)
+	previewEntries := make([]map[string]any, 0, limit)
+	for _, e := range entries[:limit] {
+		previewEntries = append(previewEntries, map[string]any{
+			"id":     e.ID,
+			"name":   e.Name,
+			"is_dir": e.IsDir,
+			"size":   e.Size,
+		})
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

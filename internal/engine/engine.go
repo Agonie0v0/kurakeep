@@ -180,7 +180,7 @@ func New(database *db.DB, hub *Hub, opts ...Option) *Engine {
 		db:                database,
 		hub:               hub,
 		coverSvc:          cover.NewService(coverDir),
-		storageFactory:    storage.NewClientFromConfig,
+		storageFactory:    storage.NewClientFactory(),
 		nowFn:             time.Now,
 		phase:             "idle",
 		baseCtx:           context.Background(),

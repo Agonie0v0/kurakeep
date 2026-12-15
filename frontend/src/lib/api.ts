@@ -10,7 +10,6 @@ import type {
   ConfigImportResponse,
   DashboardResponse,
   PanelResponse,
-  PanelConnections,
   DeadlinksListResponse,
   DeadlinksScanResponse,
   DiagnosticsResult,
@@ -223,8 +222,6 @@ export const api = {
   getStatus: (signal?: AbortSignal) => request<SystemStatus>('/api/status', { signal }, { timeoutMs: 8_000 }),
   getDashboard: () => request<DashboardResponse>('/api/dashboard'),
   getPanel: (signal?: AbortSignal) => request<PanelResponse>('/api/panel', { signal }),
-  getConnections: (signal: AbortSignal) =>
-    request<PanelConnections>('/api/panel/connections', { signal }),
 
   // Run & Logs
   triggerRun: (dry_run?: boolean) =>
@@ -468,6 +465,7 @@ export const api = {
   getHistoryItem: (id: number, signal?: AbortSignal) =>
     request<HistoryItem>(`/api/history/${encodeURIComponent(String(id))}`, { signal }),
   queryHistory: (params: {
+    run_id?: number;
     page?: number;
     page_size?: number;
     media_type?: string;
@@ -487,6 +485,7 @@ export const api = {
     const sp = new URLSearchParams();
     sp.set('page', String(params.page ?? 1));
     sp.set('page_size', String(params.page_size ?? 25));
+    if (params.run_id !== undefined) sp.set('run_id', String(params.run_id));
     if (params.media_type) sp.set('media_type', params.media_type);
     if (params.action) sp.set('action', params.action);
     if (params.q) sp.set('q', params.q);
@@ -517,23 +516,12 @@ export const api = {
     }),
 
   // Offline Download
-  listOfflineTasks: (
-    opts: boolean | { sync?: boolean; force?: boolean } = false,
-  ) => {
-    const force = typeof opts === 'boolean' ? opts : Boolean(opts?.force);
-    const sync =
-      force || (typeof opts === 'object' && opts !== null && Boolean(opts.sync));
-    const path = force
-      ? '/api/offline/tasks?sync=1&force=1'
-      : sync
-        ? '/api/offline/tasks?sync=1'
-        : '/api/offline/tasks';
-    return request<OfflineListResponse>(
-      path,
+  listOfflineTasks: (sync = false) =>
+    request<OfflineListResponse>(
+      sync ? '/api/offline/tasks?sync=1' : '/api/offline/tasks',
       {},
       { timeoutMs: sync ? 30_000 : 10_000 },
-    );
-  },
+    ),
   addOfflineTasks: (payload: {
     urls: string[];
     torrents?: File[];

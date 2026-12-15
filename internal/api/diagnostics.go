@@ -362,64 +362,55 @@ func (s *Server) handleDiagnosticsCheck(w http.ResponseWriter, r *http.Request) 
 	fp := diagnosticsConfigFingerprint(cfg)
 	nowUnix := time.Now().Unix()
 
-	if !force {
-		s.diagMu.Lock()
-		if ttlSec > 0 && s.diagCache != nil && s.diagCache.fingerprint == fp && nowUnix < s.diagCache.expiresAt {
-			res := cloneDiagnosticsResponse(s.diagCache.resp)
-			expiresAt := s.diagCache.expiresAt
-			s.diagMu.Unlock()
-
-			res.Cached = true
-			res.Stale = false
-			res.CacheTTLSec = ttlSec
-			res.ExpiresAt = expiresAt
-			writeJSON(w, http.StatusOK, res)
-			return
-		}
-		if s.diagFlight != nil && s.diagFlight.fingerprint == fp {
-			flight := s.diagFlight
-			s.diagMu.Unlock()
-			select {
-			case <-flight.done:
-				writeJSON(w, http.StatusOK, cloneDiagnosticsResponse(flight.resp))
-			case <-r.Context().Done():
-				writeError(w, http.StatusGatewayTimeout, "诊断检测超时或已取消")
-			}
-			return
-		}
-
-		startEpoch := s.diagEpoch
-		flight := &diagnosticsFlight{
-			fingerprint: fp,
-			done:        make(chan struct{}),
-		}
-		s.diagFlight = flight
+	s.diagMu.Lock()
+	if !force && ttlSec > 0 && s.diagCache != nil && s.diagCache.fingerprint == fp && nowUnix < s.diagCache.expiresAt {
+		res := cloneDiagnosticsResponse(s.diagCache.resp)
+		expiresAt := s.diagCache.expiresAt
 		s.diagMu.Unlock()
 
-		res := s.executeAndStoreDiagnostics(cfg, fp, ttlSec, startEpoch)
-		flight.resp = cloneDiagnosticsResponse(res)
-
-		s.diagMu.Lock()
-		if s.diagFlight == flight {
-			s.diagFlight = nil
-		}
-		close(flight.done)
-		s.diagMu.Unlock()
-
+		res.Cached = true
+		res.Stale = false
+		res.CacheTTLSec = ttlSec
+		res.ExpiresAt = expiresAt
 		writeJSON(w, http.StatusOK, res)
 		return
 	}
+	// Force bypasses a previous result, but joins an identical check in progress.
+	if s.diagFlight != nil && s.diagFlight.fingerprint == fp {
+		flight := s.diagFlight
+		s.diagMu.Unlock()
+		select {
+		case <-flight.done:
+			writeJSON(w, http.StatusOK, cloneDiagnosticsResponse(flight.resp))
+		case <-r.Context().Done():
+			writeError(w, http.StatusGatewayTimeout, "诊断检测超时或已取消")
+		}
+		return
+	}
 
-	s.diagMu.Lock()
 	startEpoch := s.diagEpoch
+	flight := &diagnosticsFlight{
+		fingerprint: fp,
+		done:        make(chan struct{}),
+	}
+	s.diagFlight = flight
 	s.diagMu.Unlock()
 
-	res := s.executeAndStoreDiagnostics(cfg, fp, ttlSec, startEpoch)
+	res := s.executeAndStoreDiagnostics(r.Context(), cfg, fp, ttlSec, startEpoch)
+	flight.resp = cloneDiagnosticsResponse(res)
+
+	s.diagMu.Lock()
+	if s.diagFlight == flight {
+		s.diagFlight = nil
+	}
+	close(flight.done)
+	s.diagMu.Unlock()
+
 	writeJSON(w, http.StatusOK, res)
 }
 
-func (s *Server) executeAndStoreDiagnostics(cfg config.AppConfig, fp string, ttlSec int, startEpoch uint64) diagnosticsResponse {
-	ctx, cancel := context.WithTimeout(context.Background(), diagnosticsTimeout)
+func (s *Server) executeAndStoreDiagnostics(parent context.Context, cfg config.AppConfig, fp string, ttlSec int, startEpoch uint64) diagnosticsResponse {
+	ctx, cancel := context.WithTimeout(parent, diagnosticsTimeout)
 	defer cancel()
 
 	res := s.runLiveDiagnostics(ctx, cfg)
@@ -435,7 +426,7 @@ func (s *Server) executeAndStoreDiagnostics(cfg config.AppConfig, fp string, ttl
 	res.ExpiresAt = expiresAt
 
 	s.diagMu.Lock()
-	if s.diagEpoch == startEpoch {
+	if s.diagEpoch == startEpoch && parent.Err() == nil {
 		s.diagCache = &diagnosticsCacheEntry{
 			fingerprint: fp,
 			resp:        cloneDiagnosticsResponse(res),

@@ -30,7 +30,7 @@ export function AliasesTab() {
       const res = await api.listAliases();
       setItems(Array.isArray(res.items) ? res.items : []);
     } catch (err) {
-      toast.error('加载别名映射失败', err instanceof Error ? err.message : undefined);
+      toast.error('加载别名失败', err instanceof Error ? err.message : undefined);
     } finally {
       setLoading(false);
     }
@@ -44,7 +44,7 @@ export function AliasesTab() {
     const p = pattern.trim();
     const c = canonical.trim();
     if (!p || !c) {
-      toast.warning('请填写原写法与规范名');
+      toast.warning('请填写原写法和新写法');
       return;
     }
     setAdding(true);
@@ -53,7 +53,7 @@ export function AliasesTab() {
       setItems((prev) => [res.item, ...prev.filter((it) => it.id !== res.item.id)]);
       setPattern('');
       setCanonical('');
-      toast.success('已添加别名映射', `${p} → ${c}`);
+      toast.success('已添加别名', `${p} → ${c}`);
     } catch (err) {
       toast.error('添加别名失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -67,7 +67,7 @@ export function AliasesTab() {
     try {
       await api.deleteAlias(deleteTarget.id);
       setItems((prev) => prev.filter((it) => it.id !== deleteTarget.id));
-      toast.success('已删除别名映射', `${deleteTarget.pattern} → ${deleteTarget.canonical}`);
+      toast.success('已删除别名', `${deleteTarget.pattern} → ${deleteTarget.canonical}`);
       setDeleteTarget(null);
     } catch (err) {
       toast.error('删除失败', err instanceof Error ? err.message : undefined);
@@ -78,14 +78,14 @@ export function AliasesTab() {
 
   return (
     <div className="stack" data-testid="rules-aliases-page">
-      <Panel title="新增映射规则">
+      <Panel title="添加别名">
         <InlineRow gap="2" wrap>
           <input
             type="text"
             className="input u-flex-wrap-item"
             value={pattern}
             disabled={adding}
-            placeholder="原写法，例如 糖心Vlog"
+            placeholder="原写法，例如 月光系列"
             aria-label="别名原写法"
             onChange={(e) => setPattern(e.target.value)}
           />
@@ -95,11 +95,11 @@ export function AliasesTab() {
             className="input u-flex-wrap-item"
             value={canonical}
             disabled={adding}
-            placeholder="规范名，例如 糖心"
-            aria-label="规范名称"
+            placeholder="替换为，例如 月光"
+            aria-label="替换为"
             onChange={(e) => setCanonical(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void handleCreate();
               }
@@ -107,12 +107,12 @@ export function AliasesTab() {
           />
           <Button variant="primary" loading={adding} onClick={() => void handleCreate()}>
             <Plus size={14} aria-hidden="true" />
-            添加映射
+            添加
           </Button>
         </InlineRow>
       </Panel>
 
-      <Panel title="已生效映射" badge={<span className="badge tnum">{items.length}</span>} flush>
+      <Panel title="已添加的别名" flush>
         {loading ? (
           <div className="panel-body">
             <Skeleton size="md" />
@@ -123,8 +123,8 @@ export function AliasesTab() {
             <EmptyState
               compact
               icon={<BookMarked size={20} />}
-              title="暂无别名映射规则"
-              description="添加常见厂牌、系列或片名的不同写法到规范名，整理与批量重命名时会自动归一化。"
+              title="暂无别名"
+              description="整理时，标题中的原写法会换成新写法。"
             />
           </div>
         ) : (
@@ -133,8 +133,8 @@ export function AliasesTab() {
               <thead>
                 <tr>
                   <th>原写法</th>
-                  <th>规范名</th>
-                  <th>命中次数</th>
+                  <th>替换为</th>
+                  <th>替换次数</th>
                   <th>创建时间</th>
                   <th className="u-right">操作</th>
                 </tr>
@@ -166,14 +166,14 @@ export function AliasesTab() {
 
       <ConfirmDialog
         open={deleteTarget !== null}
-        title="确认删除别名映射"
+        title="确认删除别名"
         tone="danger"
         confirmLabel="确认删除"
         busyLabel="正在删除…"
         busy={deleting}
         description={
           deleteTarget
-            ? `确定删除映射「${deleteTarget.pattern} → ${deleteTarget.canonical}」吗？`
+            ? `确定删除别名「${deleteTarget.pattern} → ${deleteTarget.canonical}」吗？`
             : ''
         }
         onCancel={() => {

@@ -27,7 +27,7 @@ export interface InboxToolbarProps {
 
 const QUEUE_STATUS_OPTIONS: readonly { value: QueueStatusFilter; label: string }[] = [
   { value: 'pending', label: '待确认' },
-  { value: 'approved', label: '已批准' },
+  { value: 'approved', label: '已入库' },
   { value: 'dismissed', label: '已忽略' },
   { value: 'all', label: '全部' },
 ];
@@ -153,7 +153,7 @@ export function InboxToolbar({
         inputClassName="u-w-full"
         value={query}
         onChange={onQueryChange}
-        placeholder={activeTab === 'browse' ? '搜索名称、番号或洗名…' : '搜索文件名、番号或片名…'}
+        placeholder="搜索文件名、番号或片名…"
         aria-label={activeTab === 'browse' ? '搜索收件箱条目' : '搜索待确认队列'}
       />
     </FilterBar>

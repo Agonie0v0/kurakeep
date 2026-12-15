@@ -116,6 +116,9 @@ func (e *Engine) executeIngestWithCover(
 			for _, cand := range plan.BundledImages[:limit] {
 				raw, err := acc.DownloadBytes(ctx, cand.ID, cover.MaxCoverBytes, dlOpts)
 				if err != nil {
+					if isStopRunError(err) {
+						return nil, err
+					}
 					e.logf("DEBUG", "cover", runID, "读取包内图片失败 (%s): %v", cand.Name, err)
 					continue
 				}
@@ -162,6 +165,9 @@ func (e *Engine) executeIngestWithCover(
 				if e.coverSvc.FFmpegAvailable() {
 					src, srcErr := acc.GetDownloadSource(ctx, execRes.PrimaryFileID, downloadOptsFromConfig(cfg))
 					if srcErr != nil {
+						if isStopRunError(srcErr) {
+							coverFatalErr = srcErr
+						}
 						e.logf("WARN", "cover", runID, "获取视频直链失败，跳过自动抽帧 (%s): %v", plan.RelDir, srcErr)
 					} else {
 						capRes, capErr := e.coverSvc.CaptureBestDetailed(ctx, src, cfg.Cover.CapturePercents, cfg.Cover.AntiFakeEnabled)
@@ -190,12 +196,14 @@ func (e *Engine) executeIngestWithCover(
 					if probe, pErr := e.coverSvc.ProbeMediaInfo(ctx, src); pErr == nil && probe != nil {
 						mergeProbeIntoHistory(hist, plan.Quality, probe)
 					}
+				} else if isStopRunError(srcErr) {
+					coverFatalErr = srcErr
 				}
 			}
 		}
 
 		// Deliver cover image FIRST so movie.nfo reflects actual cover delivery and cloud sidecars are recorded in KeptFiles.
-		if coverEnabled && chosenImg != nil {
+		if coverEnabled && chosenImg != nil && coverFatalErr == nil {
 			var renderErr error
 			posterJPEG, fanartJPEG, renderErr = cover.RenderCovers(chosenImg, cfg.Cover.GenerateFanart)
 			if renderErr != nil {

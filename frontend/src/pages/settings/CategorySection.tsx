@@ -13,8 +13,6 @@ import {
   CATEGORY_PRESETS,
   cloneCategory,
   getCategoryColorMeta,
-  pipelineLabel,
-  scraperLabel,
   useCategories,
 } from '../../lib/categories';
 import type {
@@ -191,22 +189,22 @@ export function CategorySection({
       return;
     }
     if (!/^[a-z0-9][a-z0-9_-]*$/.test(id)) {
-      setFormError('分类 ID 仅支持小写字母、数字、- 和 _，且需以字母或数字开头');
+      setFormError('分类代号 仅支持小写字母、数字、- 和 _，且需以字母或数字开头');
       return;
     }
     const duplicate = categories.some(
       (cat, idx) => idx !== form.editIndex && cat.id.toLowerCase() === id,
     );
     if (duplicate) {
-      setFormError(`分类 ID「${id}」已存在，请更换`);
+      setFormError(`分类代号「${id}」已存在，请更换`);
       return;
     }
     if (!libraryDir) {
-      setFormError('请填写或选择目标媒体库目录');
+      setFormError('请选择存放目录');
       return;
     }
     if (form.pipeline === 'scrape' && !form.scraper) {
-      setFormError('刮削入库管线请选择刮削数据源（MetaTube 或 TPDB）');
+      setFormError('请选择资料源');
       return;
     }
 
@@ -250,44 +248,20 @@ export function CategorySection({
   };
 
   return (
-    <Block
-      title="媒体分类与整理路由"
-      hint="混合收件箱将按分类顺序与规则自动分流；各分类也可配置专属收件箱"
-    >
-      <div className="cat-preset-bar">
-        {availablePresets.map((preset) => {
-          const exists = existingIds.has(preset.id.toLowerCase());
-          return (
-            <Button
-              key={preset.id}
-              size="sm"
-              disabled={exists}
-              title={exists ? `已添加「${preset.name}」` : `添加${preset.name}预设`}
-              onClick={() => openPresetModal(preset)}
-            >
-              <Plus size={14} aria-hidden="true" />
-              {preset.name}
-            </Button>
-          );
-        })}
-        <Button size="sm" variant="secondary" onClick={openCustomModal}>
-          <Plus size={14} aria-hidden="true" />
-          自定义
-        </Button>
-      </div>
-
+    <Block title="存放目录">
       <div className="cat-list" data-testid="category-list">
         {categories.map((cat, index) => {
           const colorMeta = getCategoryColorMeta(cat.color);
-          const pipeSummary =
-            cat.pipeline === 'scrape' && cat.scraper
-              ? `${pipelineLabel(cat.pipeline)} · ${scraperLabel(cat.scraper)}`
-              : pipelineLabel(cat.pipeline);
+          const setLibrary = (value: string) => {
+            onChange(categories.map((item, i) =>
+              i === index ? { ...item, library_dir: value } : item,
+            ));
+          };
 
           return (
             <div
               key={cat.id}
-              className="cat-row"
+              className="cat-row folder-rule"
               data-disabled={!cat.enabled ? 'true' : undefined}
             >
               <div className="cat-row-main">
@@ -299,27 +273,34 @@ export function CategorySection({
                 <div className="cat-row-copy">
                   <div className="cat-row-title">
                     <span className="cat-row-name">{cat.name}</span>
-                    <span className="cat-row-slug mono">{cat.id}</span>
-                    <span className="cat-row-meta">{pipeSummary}</span>
                     {!cat.enabled ? (
                       <span className="cat-row-muted">已停用</span>
                     ) : null}
                   </div>
-                  <div className="cat-row-paths">
-                    <span className="mono trunc" title={cat.inbox_dir || '混合收件箱'}>
-                      {cat.inbox_dir || '混合收件箱'}
-                    </span>
-                    <span aria-hidden="true">→</span>
-                    <span
-                      className={cat.library_dir ? 'mono trunc' : 'cat-row-warn'}
-                      title={cat.library_dir || '未配置目标媒体库'}
-                    >
-                      {cat.library_dir || '未配置目标媒体库'}
-                    </span>
-                  </div>
+                  {cat.inbox_dir && <span className="t-meta u-break-word">收件箱 {cat.inbox_dir}</span>}
                 </div>
               </div>
 
+              <div className="folder-choice">
+                <TextInput
+                  value={cat.library_dir}
+                  mono
+                  aria-label={`${cat.name}存放目录`}
+                  placeholder="选择存放目录"
+                  onChange={event => setLibrary(event.target.value)}
+                />
+                <Button
+                  size="sm"
+                  aria-label={`选择${cat.name}存放目录`}
+                  onClick={() => onPickDir(`categories.${cat.id}.library_dir`, `${cat.name}存放目录`, {
+                    initialRef: cat.library_dir,
+                    onSelected: setLibrary,
+                  })}
+                >
+                  <FolderOpen size={14} aria-hidden="true" />
+                  选择目录
+                </Button>
+              </div>
               <div className="cat-row-actions">
                 <Switch
                   checked={cat.enabled}
@@ -370,6 +351,30 @@ export function CategorySection({
           );
         })}
       </div>
+
+      <details className="setup-fold">
+        <summary>添加分类</summary>
+        <div className="cat-preset-bar">
+          {availablePresets.map((preset) => {
+            if (existingIds.has(preset.id.toLowerCase())) return null;
+            return (
+              <Button
+                key={preset.id}
+                size="sm"
+                title={`添加${preset.name}预设`}
+                onClick={() => openPresetModal(preset)}
+              >
+                <Plus size={14} aria-hidden="true" />
+                {preset.name}
+              </Button>
+            );
+          })}
+          <Button size="sm" variant="secondary" onClick={openCustomModal}>
+            <Plus size={14} aria-hidden="true" />
+            自定义
+          </Button>
+        </div>
+      </details>
 
       <Modal
         open={form !== null}
@@ -424,9 +429,9 @@ export function CategorySection({
               </Field>
 
               <Field
-                label="分类 ID (slug)"
+                label="分类代号"
                 htmlFor="cat-ed-id"
-                hint={form.mode === 'edit' ? '已有分类 ID 不可修改' : '小写字母/数字/-/_'}
+                hint={form.mode === 'edit' ? '保存后无法修改' : '小写字母/数字/-/_'}
               >
                 <TextInput
                   id="cat-ed-id"
@@ -450,89 +455,14 @@ export function CategorySection({
               </Field>
 
               <div className="field-span-2">
-                <Field label="分类色标">
-                  <div className="cat-color-picker" role="group" aria-label="分类色标">
-                    {CATEGORY_COLOR_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        className="cat-color-chip"
-                        aria-pressed={form.color === opt.id}
-                        onClick={() =>
-                          setForm((prev) => (prev ? { ...prev, color: opt.id } : prev))
-                        }
-                      >
-                        <span
-                          className="cat-color-dot"
-                          style={{ backgroundColor: opt.dot }}
-                          aria-hidden="true"
-                        />
-                        <span>{opt.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                </Field>
-              </div>
-
-              <Field label="处理管线" htmlFor="cat-ed-pipeline">
-                <SelectInput
-                  id="cat-ed-pipeline"
-                  value={form.pipeline}
-                  onChange={(e) => {
-                    const nextPipeline = e.target.value as PipelineType;
-                    setForm((prev) =>
-                      prev
-                        ? {
-                            ...prev,
-                            pipeline: nextPipeline,
-                            scraper:
-                              nextPipeline === 'scrape'
-                                ? prev.scraper || 'metatube'
-                                : '',
-                          }
-                        : prev,
-                    );
-                  }}
-                >
-                  <option value="scrape">刮削入库</option>
-                  <option value="clean">清洗抽帧</option>
-                  <option value="archive">轻整理</option>
-                </SelectInput>
-              </Field>
-
-              <Field label="刮削数据源" htmlFor="cat-ed-scraper">
-                <SelectInput
-                  id="cat-ed-scraper"
-                  disabled={form.pipeline !== 'scrape'}
-                  value={form.pipeline === 'scrape' ? form.scraper : ''}
-                  onChange={(e) =>
-                    setForm((prev) =>
-                      prev
-                        ? { ...prev, scraper: e.target.value as ScraperType }
-                        : prev,
-                    )
-                  }
-                >
-                  {form.pipeline !== 'scrape' ? (
-                    <option value="">当前管线无需刮削</option>
-                  ) : (
-                    <>
-                      <option value="metatube">MetaTube</option>
-                      <option value="tpdb">ThePornDB (TPDB)</option>
-                    </>
-                  )}
-                </SelectInput>
-              </Field>
-
-              <div className="field-span-2">
-                <Field label="专属收件箱（可空）" htmlFor="cat-ed-inbox">
+                <Field label="专属收件箱（可选）" htmlFor="cat-ed-inbox">
                   <InlineRow gap="2">
                     <TextInput
                       id="cat-ed-inbox"
                       type="text"
                       mono
                       value={form.inbox_dir}
-                      placeholder="留空则仅从混合收件箱自动分流"
+                      placeholder="留空使用共用收件箱"
                       onChange={(e) =>
                         setForm((prev) =>
                           prev ? { ...prev, inbox_dir: e.target.value } : prev,
@@ -563,7 +493,7 @@ export function CategorySection({
               </div>
 
               <div className="field-span-2">
-                <Field label="目标媒体库（必填）" htmlFor="cat-ed-library">
+                <Field label="存放目录（必填）" htmlFor="cat-ed-library">
                   <InlineRow gap="2">
                     <TextInput
                       id="cat-ed-library"
@@ -599,123 +529,201 @@ export function CategorySection({
                   </InlineRow>
                 </Field>
               </div>
-
-              <Field label="目录命名模板覆盖" htmlFor="cat-ed-dir-tpl">
-                <TextInput
-                  id="cat-ed-dir-tpl"
-                  type="text"
-                  mono
-                  value={form.dir_template}
-                  placeholder="留空使用全局默认模板"
-                  onChange={(e) =>
-                    setForm((prev) =>
-                      prev ? { ...prev, dir_template: e.target.value } : prev,
-                    )
-                  }
-                />
-              </Field>
-
-              <Field label="文件命名模板覆盖" htmlFor="cat-ed-file-tpl">
-                <TextInput
-                  id="cat-ed-file-tpl"
-                  type="text"
-                  mono
-                  value={form.file_template}
-                  placeholder="留空使用全局默认模板"
-                  onChange={(e) =>
-                    setForm((prev) =>
-                      prev ? { ...prev, file_template: e.target.value } : prev,
-                    )
-                  }
-                />
-              </Field>
-
-              <Field label="内置识别规则" htmlFor="cat-ed-builtin">
+              <Field label="整理方式" htmlFor="cat-ed-pipeline">
                 <SelectInput
-                  id="cat-ed-builtin"
-                  value={form.builtin}
-                  onChange={(e) =>
+                  id="cat-ed-pipeline"
+                  value={form.pipeline}
+                  onChange={(e) => {
+                    const nextPipeline = e.target.value as PipelineType;
                     setForm((prev) =>
-                      prev ? { ...prev, builtin: e.target.value } : prev,
-                    )
-                  }
+                      prev
+                        ? {
+                            ...prev,
+                            pipeline: nextPipeline,
+                            scraper:
+                              nextPipeline === 'scrape'
+                                ? prev.scraper || 'metatube'
+                                : '',
+                          }
+                        : prev,
+                    );
+                  }}
                 >
-                  <option value="">无内置规则（仅按关键词/正则/AI）</option>
-                  <option value="jav_number">日区番号识别 (jav_number)</option>
-                  <option value="chinese">国产特征识别 (chinese)</option>
-                  <option value="western">欧美站点与日期识别 (western)</option>
-                  <option value="korean">韩国主播/韩语识别 (korean)</option>
-                  <option value="anime">动漫/里番识别 (anime)</option>
+                  <option value="scrape">获取影片资料</option>
+                  <option value="clean">整理文件名并提取封面</option>
+                  <option value="archive">只归档</option>
                 </SelectInput>
               </Field>
 
-              <Field label="匹配正则（可选）" htmlFor="cat-ed-regex">
-                <TextInput
-                  id="cat-ed-regex"
-                  type="text"
-                  mono
-                  value={form.regex}
-                  placeholder="(?i)\b(brazzers|blacked)\b"
+              <Field label="资料源" htmlFor="cat-ed-scraper">
+                <SelectInput
+                  id="cat-ed-scraper"
+                  disabled={form.pipeline !== 'scrape'}
+                  value={form.pipeline === 'scrape' ? form.scraper : ''}
                   onChange={(e) =>
                     setForm((prev) =>
-                      prev ? { ...prev, regex: e.target.value } : prev,
+                      prev
+                        ? { ...prev, scraper: e.target.value as ScraperType }
+                        : prev,
                     )
                   }
-                />
+                >
+                  {form.pipeline !== 'scrape' ? (
+                    <option value="">无需获取资料</option>
+                  ) : (
+                    <>
+                      <option value="metatube">MetaTube</option>
+                      <option value="tpdb">ThePornDB (TPDB)</option>
+                    </>
+                  )}
+                </SelectInput>
               </Field>
+            </div>
+            <details className="setup-fold">
+              <summary>命名、识别与封面</summary>
+              <div className="cat-editor-grid">
+                <div className="field-span-2">
+                  <Field label="分类色标">
+                    <div className="cat-color-picker" role="group" aria-label="分类色标">
+                      {CATEGORY_COLOR_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className="cat-color-chip"
+                          aria-pressed={form.color === opt.id}
+                          onClick={() =>
+                            setForm((prev) => (prev ? { ...prev, color: opt.id } : prev))
+                          }
+                        >
+                          <span
+                            className="cat-color-dot"
+                            style={{ backgroundColor: opt.dot }}
+                            aria-hidden="true"
+                          />
+                          <span>{opt.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </Field>
+                </div>
 
-              <div className="field-span-2">
-                <Field label="分流关键词（逗号分隔）" htmlFor="cat-ed-keywords">
+                <Field label="目录命名模板" htmlFor="cat-ed-dir-tpl">
                   <TextInput
-                    id="cat-ed-keywords"
+                    id="cat-ed-dir-tpl"
                     type="text"
-                    value={form.keywordsText}
-                    placeholder="例如：BJ, Afreeca, PandaTV, 韩国"
+                    mono
+                    value={form.dir_template}
+                    placeholder="留空使用默认模板"
                     onChange={(e) =>
                       setForm((prev) =>
-                        prev ? { ...prev, keywordsText: e.target.value } : prev,
+                        prev ? { ...prev, dir_template: e.target.value } : prev,
                       )
                     }
                   />
                 </Field>
+
+                <Field label="文件命名模板" htmlFor="cat-ed-file-tpl">
+                  <TextInput
+                    id="cat-ed-file-tpl"
+                    type="text"
+                    mono
+                    value={form.file_template}
+                    placeholder="留空使用默认模板"
+                    onChange={(e) =>
+                      setForm((prev) =>
+                        prev ? { ...prev, file_template: e.target.value } : prev,
+                      )
+                    }
+                  />
+                </Field>
+
+                <Field label="内置识别规则" htmlFor="cat-ed-builtin">
+                  <SelectInput
+                    id="cat-ed-builtin"
+                    value={form.builtin}
+                    onChange={(e) =>
+                      setForm((prev) =>
+                        prev ? { ...prev, builtin: e.target.value } : prev,
+                      )
+                    }
+                  >
+                    <option value="">仅使用自定义规则或 AI</option>
+                    <option value="jav_number">日区番号</option>
+                    <option value="chinese">国产影片</option>
+                    <option value="western">欧美站点与日期</option>
+                    <option value="korean">韩国主播或韩语</option>
+                    <option value="anime">动漫</option>
+                  </SelectInput>
+                </Field>
+
+                <Field label="正则表达式（可选）" htmlFor="cat-ed-regex">
+                  <TextInput
+                    id="cat-ed-regex"
+                    type="text"
+                    mono
+                    value={form.regex}
+                    placeholder="(?i)\b(brazzers|blacked)\b"
+                    onChange={(e) =>
+                      setForm((prev) =>
+                        prev ? { ...prev, regex: e.target.value } : prev,
+                      )
+                    }
+                  />
+                </Field>
+
+                <div className="field-span-2">
+                  <Field label="识别关键词（逗号分隔）" htmlFor="cat-ed-keywords">
+                    <TextInput
+                      id="cat-ed-keywords"
+                      type="text"
+                      value={form.keywordsText}
+                      placeholder="例如：BJ, Afreeca, PandaTV, 韩国"
+                      onChange={(e) =>
+                        setForm((prev) =>
+                          prev ? { ...prev, keywordsText: e.target.value } : prev,
+                        )
+                      }
+                    />
+                  </Field>
+                </div>
+
+                <Field label="封面" htmlFor="cat-ed-cover">
+                  <SelectInput
+                    id="cat-ed-cover"
+                    value={form.coverMode}
+                    onChange={(e) =>
+                      setForm((prev) =>
+                        prev
+                          ? { ...prev, coverMode: e.target.value as BoolOverride }
+                          : prev,
+                      )
+                    }
+                  >
+                    <option value="default">使用默认设置</option>
+                    <option value="true">生成封面</option>
+                    <option value="false">禁用封面</option>
+                  </SelectInput>
+                </Field>
+
+                <Field label="影片信息文件（NFO）" htmlFor="cat-ed-nfo">
+                  <SelectInput
+                    id="cat-ed-nfo"
+                    value={form.nfoMode}
+                    onChange={(e) =>
+                      setForm((prev) =>
+                        prev
+                          ? { ...prev, nfoMode: e.target.value as BoolOverride }
+                          : prev,
+                      )
+                    }
+                  >
+                    <option value="default">使用默认设置</option>
+                    <option value="true">生成 NFO</option>
+                    <option value="false">禁用 NFO</option>
+                  </SelectInput>
+                </Field>
               </div>
-
-              <Field label="封面策略覆盖" htmlFor="cat-ed-cover">
-                <SelectInput
-                  id="cat-ed-cover"
-                  value={form.coverMode}
-                  onChange={(e) =>
-                    setForm((prev) =>
-                      prev
-                        ? { ...prev, coverMode: e.target.value as BoolOverride }
-                        : prev,
-                    )
-                  }
-                >
-                  <option value="default">跟随全局设置</option>
-                  <option value="true">强制开启封面</option>
-                  <option value="false">禁用封面</option>
-                </SelectInput>
-              </Field>
-
-              <Field label="NFO 策略覆盖" htmlFor="cat-ed-nfo">
-                <SelectInput
-                  id="cat-ed-nfo"
-                  value={form.nfoMode}
-                  onChange={(e) =>
-                    setForm((prev) =>
-                      prev
-                        ? { ...prev, nfoMode: e.target.value as BoolOverride }
-                        : prev,
-                    )
-                  }
-                >
-                  <option value="default">跟随全局设置</option>
-                  <option value="true">强制生成 NFO</option>
-                  <option value="false">禁用 NFO</option>
-                </SelectInput>
-              </Field>
-            </div>
+            </details>
 
             {formError ? (
               <p className="cat-editor-error" role="alert">

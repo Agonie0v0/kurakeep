@@ -15,6 +15,7 @@ export interface CommandItem {
   group: string;
   title: string;
   subtitle?: string;
+  keywords?: string;
   /** 右侧补充提示（如快捷键、状态） */
   hint?: string;
   run: () => void;
@@ -51,7 +52,7 @@ function subsequenceScore(text: string, token: string): number {
 
 function scoreItem(item: CommandItem, tokens: string[]): number {
   const title = item.title.toLowerCase();
-  const rest = `${item.subtitle ?? ''} ${item.group} ${item.hint ?? ''}`.toLowerCase();
+  const rest = `${item.keywords ?? ''} ${item.subtitle ?? ''} ${item.group} ${item.hint ?? ''}`.toLowerCase();
   let total = 0;
   for (const token of tokens) {
     const inTitle = title.indexOf(token);

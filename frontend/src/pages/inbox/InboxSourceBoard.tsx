@@ -28,7 +28,7 @@ export function InboxSourceBoard({
       flush
       actions={
         <Button size="sm" variant="ghost" onClick={onOpenExplorer}>
-          云盘浏览器 →
+          云盘文件
         </Button>
       }
     >

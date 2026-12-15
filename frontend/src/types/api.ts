@@ -238,9 +238,8 @@ export interface DashboardResponse {
   metatube_ok: boolean;
 }
 
-export type PanelConnections = Pick<DashboardResponse, 'storage_ok' | 'metatube_ok'>;
-
-export interface PanelResponse extends Omit<DashboardResponse, keyof PanelConnections> {
+export interface PanelResponse extends Omit<DashboardResponse, 'storage_ok' | 'metatube_ok'> {
+  storage_configured: boolean;
   counts: { pending: number; duplicates: number; deadlinks: number; emby: number; learn: number };
   backend: string;
   metatube_enabled: boolean;

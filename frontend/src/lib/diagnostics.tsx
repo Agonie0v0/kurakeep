@@ -1,155 +1,66 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from './api';
 import type { DiagnosticsResult } from '../types/api';
 
-export interface DiagnosticsContextValue {
+interface DiagnosticsContextValue {
   diagnostics: DiagnosticsResult | null;
   loading: boolean;
-  initialized: boolean;
   error: string;
-  hasChecked: boolean;
-  refreshCached: () => Promise<DiagnosticsResult | null>;
-  runCheck: (force?: boolean) => Promise<DiagnosticsResult | null>;
-  clearDiagnostics: () => void;
+  refreshCached: () => Promise<void>;
+  runCheck: () => Promise<void>;
 }
 
-const DEFAULT_CTX: DiagnosticsContextValue = {
-  diagnostics: null,
-  loading: false,
-  initialized: false,
-  error: '',
-  hasChecked: false,
-  refreshCached: async () => null,
-  runCheck: async () => null,
-  clearDiagnostics: () => {},
-};
+const DiagnosticsContext = createContext<DiagnosticsContextValue | null>(null);
 
-const DiagnosticsContext = createContext<DiagnosticsContextValue>(DEFAULT_CTX);
-
-export interface DiagnosticsProviderProps {
-  enabled?: boolean;
-  children: ReactNode;
-}
-
-export function DiagnosticsProvider({
-  enabled = true,
-  children,
-}: DiagnosticsProviderProps) {
+export function DiagnosticsProvider({ children }: { children: ReactNode }) {
   const [diagnostics, setDiagnostics] = useState<DiagnosticsResult | null>(null);
   const [loading, setLoading] = useState(false);
-  const [initialized, setInitialized] = useState(false);
   const [error, setError] = useState('');
+  const revision = useRef(0);
+  const checking = useRef(false);
 
-  const inFlightRef = useRef<Promise<DiagnosticsResult | null> | null>(null);
-  const initialLoadedRef = useRef(false);
-
-  const refreshCached = useCallback(async (): Promise<DiagnosticsResult | null> => {
+  // Navigation and config changes only read the server's local snapshot.
+  const refreshCached = useCallback(async () => {
+    const request = ++revision.current;
     try {
-      const res = await api.getDiagnostics();
-      if (res && typeof res.checked_at === 'number' && res.checked_at > 0) {
-        setDiagnostics(res);
-        return res;
-      }
-      setDiagnostics(null);
-      return null;
-    } catch {
-      return null;
-    } finally {
-      setInitialized(true);
-    }
-  }, []);
-
-  const runCheck = useCallback(
-    async (force = true): Promise<DiagnosticsResult | null> => {
-      if (inFlightRef.current && !force) {
-        return inFlightRef.current;
-      }
-      let task: Promise<DiagnosticsResult | null> | null = null;
-      task = (async () => {
-        setLoading(true);
+      const snapshot = await api.getDiagnostics();
+      if (request === revision.current) {
+        setDiagnostics(snapshot.checked_at > 0 ? snapshot : null);
         setError('');
-        try {
-          const res = await api.runDiagnostics(force);
-          setDiagnostics(res);
-          setInitialized(true);
-          return res;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : '体检请求失败';
-          setError(msg);
-          return null;
-        } finally {
-          setLoading(false);
-          if (inFlightRef.current === task) {
-            inFlightRef.current = null;
-          }
-        }
-      })();
-      inFlightRef.current = task;
-      return task;
-    },
-    [],
-  );
-
-  const clearDiagnostics = useCallback(() => {
-    setDiagnostics(null);
-    setError('');
-    setLoading(false);
-    setInitialized(false);
-    initialLoadedRef.current = false;
+      }
+    } catch {
+      if (request === revision.current) setDiagnostics(null);
+    }
   }, []);
 
-  useEffect(() => {
-    if (!enabled) {
-      clearDiagnostics();
-      return;
-    }
-    if (!initialLoadedRef.current) {
-      initialLoadedRef.current = true;
-      void refreshCached();
-    }
-  }, [enabled, refreshCached, clearDiagnostics]);
+  useEffect(() => { void refreshCached(); }, [refreshCached]);
 
-  const hasChecked = Boolean(diagnostics && diagnostics.checked_at > 0);
-
-  const value = useMemo<DiagnosticsContextValue>(
-    () => ({
-      diagnostics,
-      loading,
-      initialized,
-      error,
-      hasChecked,
-      refreshCached,
-      runCheck,
-      clearDiagnostics,
-    }),
-    [
-      diagnostics,
-      loading,
-      initialized,
-      error,
-      hasChecked,
-      refreshCached,
-      runCheck,
-      clearDiagnostics,
-    ],
-  );
+  const runCheck = useCallback(async () => {
+    if (checking.current) return;
+    checking.current = true;
+    const request = ++revision.current;
+    setLoading(true);
+    setError('');
+    try {
+      const result = await api.runDiagnostics();
+      if (request === revision.current) setDiagnostics(result);
+    } catch (err) {
+      if (request === revision.current) setError(err instanceof Error ? err.message : '检查失败');
+    } finally {
+      checking.current = false;
+      setLoading(false);
+    }
+  }, []);
 
   return (
-    <DiagnosticsContext.Provider value={value}>
+    <DiagnosticsContext.Provider value={{ diagnostics, loading, error, refreshCached, runCheck }}>
       {children}
     </DiagnosticsContext.Provider>
   );
 }
 
 export function useDiagnostics(): DiagnosticsContextValue {
-  return useContext(DiagnosticsContext);
+  const context = useContext(DiagnosticsContext);
+  if (!context) throw new Error('Missing DiagnosticsProvider');
+  return context;
 }

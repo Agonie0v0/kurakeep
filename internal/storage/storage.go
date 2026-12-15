@@ -457,6 +457,30 @@ func EnsureDir(ctx context.Context, c Client, parentID, relPath string, pacer *P
 	return curID, nil
 }
 
+// NewClientFactory scopes one active 115 session to an engine. A credential
+// change always creates a separate cookie jar. A shared gate also covers
+// concurrent requests that are still finishing on the previous session.
+func NewClientFactory() func(config.AppConfig) (Client, error) {
+	var mu sync.Mutex
+	var current *P115Client
+	gate := newP115Gate()
+	return func(cfg config.AppConfig) (Client, error) {
+		if !strings.EqualFold(strings.TrimSpace(cfg.Backend), config.Backend115) {
+			return NewClientFromConfig(cfg)
+		}
+		cred, err := Parse115Cookie(cfg.Cookies115)
+		if err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if current == nil || *current.cred != *cred {
+			current = newP115Client(cred, gate)
+		}
+		return current, nil
+	}
+}
+
 // NewClientFromConfig constructs the configured storage Client implementation.
 func NewClientFromConfig(cfg config.AppConfig) (Client, error) {
 	switch strings.ToLower(strings.TrimSpace(cfg.Backend)) {

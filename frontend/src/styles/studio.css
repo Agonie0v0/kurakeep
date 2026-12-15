@@ -1,4 +1,4 @@
-/* Shared workspace chrome. Use the same lake panorama on both entry points. */
+/* Workspace and sign-in */
 .app-loading {
   display: grid;
   min-height: 100dvh;
@@ -7,39 +7,39 @@
 }
 
 .login-page {
-  position: relative;
   min-height: 100dvh;
-  display: flex;
-  align-items: center;
-  padding: 3rem 10vw;
-  background: #d7ece3 url('./kura.webp') 66% center / cover no-repeat;
+  display: grid;
+  place-items: center;
+  padding: 4.5rem 5vw;
+  background: radial-gradient(at 76% 18%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 67%);
 }
-.login-page::before {
+.login-content { padding: clamp(2rem, 5vw, 4.6rem) clamp(2rem, 4.2vw, 4rem); }
+.login-dialog::after {
   content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, #f8fff8a8, transparent 70%);
+  background: #d7eee7 url('./film-reel.webp') 91% center / cover no-repeat;
 }
-:root[data-theme='dark'] .login-page::before { background: #081c2c75; }
-.login-page .login-dialog { padding: clamp(1.5rem, 3.2vw, 2.75rem); border-radius: 1.5rem; }
-.login-page .login-brand-mark { width: 2rem; height: 2rem; box-shadow: none; }
+:root[data-theme='dark'] .login-dialog::after { filter: brightness(.72); }
 .login-brand-mark svg, .brand-mark svg { width: 1.45rem; height: 1.45rem; }
-.login-brand-row { gap: .55rem; margin-bottom: 2rem; }
-.login-page .login-version { color: var(--muted); background: transparent; padding-left: 0; border: 0; }
-.login-page .login-form { gap: 1.2rem; }
-.login-page .login-input { height: 2.85rem; }
-.login-page .login-footer { line-height: 1.6; margin-bottom: 0; }
+.login-page .login-form { gap: 1.25rem; }
+.login-page .login-input, .login-page .login-submit { height: 2.85rem; }
 .login-mode {
   position: absolute;
   right: 1.5rem;
   top: 1.5rem;
-  padding: .5rem .85rem;
+  width: 2.5rem;
+  height: 2.5rem;
+  display: grid;
+  place-items: center;
   background: var(--float);
   border: 1px solid var(--line);
-  border-radius: var(--r-ctl);
-  font-size: var(--fs-meta);
+  border-radius: 50%;
 }
 .login-mode:hover { background: var(--surface-solid); }
+.preview-results { display: grid; gap: .75rem; min-width: 0; }
+.preview-files { max-height: 56dvh; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+.preview-entry { display: grid; gap: .45rem; padding: .85rem 0; border-top: 1px solid var(--line); }
+.preview-entry .badge { flex-shrink: 0; }
+.preview-entry summary { cursor: pointer; }
 .brand-name { font-size: 1.4rem; font-weight: 780; letter-spacing: -.045em; }
 .brand-mark { width: 2.15rem; height: 2.15rem; box-shadow: none; border-radius: .65rem; }
 .btn-primary { background: var(--accent); box-shadow: 0 2px 3px #172e3210; }
@@ -159,8 +159,11 @@
   :root[data-density='compact'] .workspace { padding: .8rem .8rem 5.75rem; }
 }
 @media (max-width: 690px) {
-  .login-page { padding: 13rem 1rem 2rem; align-items: flex-start; justify-content: center; background-position: 79% center; }
-  .login-page::before { background: linear-gradient(0deg, #e1f4ecad, transparent 80%); }
+  .login-page { padding: 4.5rem 1rem 2rem; }
+  .login-dialog { max-width: 26rem; grid-template-columns: minmax(0, 1fr); }
+  .login-dialog::after { grid-row: 1; height: clamp(8rem, 24svh, 13rem); background-position: right center; }
+  .login-content { padding: 1.6rem; }
+  .login-brand-row { margin-bottom: 1.5rem; font-size: 1.5rem; }
   .login-mode { top: 1rem; right: 1rem; }
   .topbar .cmd {
     flex: none;
@@ -186,6 +189,6 @@
   .topbar-icon, .topbar .cmd, .topbar .topbar-add-offline { width: 2rem; }
   .topbar-user-pill { width: 2.1rem; }
 }
-@media (max-width: 690px) and (max-height: 740px) {
-  .login-page { padding-top: 6rem; }
+@media (max-width: 690px) and (max-height: 600px) {
+  .login-dialog::after { display: none; }
 }

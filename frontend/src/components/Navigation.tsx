@@ -66,22 +66,22 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
     tabs: [
       {
         id: 'run',
-        label: '执行与监控',
+        label: '整理',
         keywords: '自动整理 立即执行 试运行 监控 run',
       },
       {
         id: 'routes',
-        label: '路由与分类',
+        label: '整理规则',
         keywords: '路由 分类 收件箱 目标库 routes categories',
       },
       {
         id: 'schedule',
-        label: '调度与风控',
+        label: '整理计划',
         keywords: '定时 调度 静置 限流 退避 查重 schedule',
       },
       {
         id: 'runs',
-        label: '批次与回滚',
+        label: '整理记录',
         keywords: '批次 运行记录 审计 回滚 runs rollback',
       },
     ],
@@ -101,12 +101,12 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
     tabs: [
       {
         id: 'browse',
-        label: '收件箱整理',
+        label: '收件箱',
         keywords: '收件箱 待整理 扫描 预览 browse',
       },
       {
         id: 'manual',
-        label: '指定目录整理',
+        label: '按目录整理',
         keywords: '指定目录 任意目录 手动整理 强制分类 manual',
       },
     ],
@@ -125,14 +125,14 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
   },
   {
     id: 'governance',
-    name: '库治理',
+    name: '媒体库维护',
     icon: ShieldCheck,
     keywords: '库治理 查重 批量重命名 死链 emby governance',
     defaultTab: 'duplicates',
     tabs: [
       {
         id: 'duplicates',
-        label: '重复检测',
+        label: '重复文件',
         keywords: '查重 重复文件 去重 指纹 duplicates',
       },
       {
@@ -142,42 +142,42 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
       },
       {
         id: 'deadlinks',
-        label: '死链巡检',
+        label: '失效文件',
         keywords: '失效 链接 strm 巡检 deadlinks',
       },
       {
         id: 'emby',
-        label: 'Emby 入库验收',
+        label: 'Emby 同步',
         keywords: 'emby 同步 验收 定点刷新 可见性',
       },
     ],
   },
   {
     id: 'explorer',
-    name: '云盘浏览',
+    name: '云盘文件',
     icon: FolderOpen,
-    keywords: '文件浏览 目录 CD2 115 垃圾清理 explorer',
+    keywords: '云盘浏览 文件浏览 目录 CD2 115 垃圾清理 explorer',
   },
   {
     id: 'sandbox',
-    name: '测试沙盒',
+    name: '规则测试',
     icon: FlaskConical,
     keywords: '测试沙盒 刮削 metatube 沙盒 规则回放 sandbox lab',
     defaultTab: 'sandbox',
     tabs: [
       {
         id: 'sandbox',
-        label: '文件名沙盒',
+        label: '测试文件名',
         keywords: '沙盒 批量测试 分流 洗名 sandbox',
       },
       {
         id: 'search',
-        label: 'MetaTube 直搜',
+        label: '搜索资料',
         keywords: '番号直搜 刮削源 FANZA JAVBUS JAVDB TPDB search metatube',
       },
       {
         id: 'replay',
-        label: '规则回放',
+        label: '历史对比',
         keywords: '回放 模拟 差异 diff replay',
       },
     ],
@@ -215,7 +215,7 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
       },
       {
         id: 'aliases',
-        label: '别名映射',
+        label: '标题别名',
         keywords: '别名 规范名 映射 aliases',
       },
     ],
@@ -234,26 +234,26 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
       },
       {
         id: 'runs',
-        label: '运行记录与回滚',
+        label: '整理记录',
         keywords: '批次 任务 审计 有限回滚 rollback runs',
       },
     ],
   },
   {
     id: 'health',
-    name: '体检与备份',
+    name: '检查与备份',
     icon: Activity,
     keywords: '体检 诊断 连通性 FFmpeg 备份 快照 恢复 配置迁移 health backup',
     defaultTab: 'health',
     tabs: [
       {
         id: 'health',
-        label: '全链路体检',
-        keywords: '诊断 连通性 FFmpeg MetaTube 通知 Emby health',
+        label: '连接检查',
+        keywords: '全链路体检 诊断 连通性 FFmpeg MetaTube 通知 Emby health',
       },
       {
         id: 'backup',
-        label: '备份与配置迁移',
+        label: '备份与恢复',
         keywords: 'SQLite 快照 恢复 导出 导入 JSON backup',
       },
     ],
@@ -266,39 +266,34 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
     defaultTab: 'storage',
     tabs: [
       {
-        id: 'appearance',
-        label: '外观与主题',
-        keywords: '主题 琉璃 浅色 暗夜 透明度 隐私模式 appearance',
-      },
-      {
         id: 'storage',
-        label: '存储与刮削',
+        label: '云盘与资料源',
         keywords: 'CD2 115 收件箱 路径 MetaTube TPDB 优先级',
       },
       {
         id: 'engine',
-        label: '风控与调度',
+        label: '整理计划',
         keywords: '试运行 调度 退避 限流 黑名单策略 死链定时',
       },
       {
         id: 'media',
-        label: '封面与 NFO',
+        label: '封面与资料',
         keywords: '抽帧 fanart movie.nfo 假片检测 AI',
       },
       {
         id: 'notify',
-        label: '推送与 TG',
-        keywords: '通知 Telegram Bark Webhook 长轮询',
-      },
-      {
-        id: 'emby',
-        label: 'Emby 联动',
-        keywords: 'emby 路径映射 API 刷新延迟',
+        label: '通知与 Emby',
+        keywords: '通知 Telegram Bark Webhook 长轮询 emby 路径映射 API 刷新延迟',
       },
       {
         id: 'system',
-        label: '安全与更新',
+        label: '账号与更新',
         keywords: '账号 用户名 密码 Docker 自更新',
+      },
+      {
+        id: 'appearance',
+        label: '外观与主题',
+        keywords: '主题 琉璃 浅色 暗夜 透明度 隐私模式 appearance',
       },
     ],
   },
@@ -413,6 +408,7 @@ function normalizeSectionTab(
         : 'health';
     case 'settings':
       if (tab === 'metatube') return 'storage';
+      if (tab === 'emby') return 'notify';
       if (tab === 'security' || tab === 'update') {
         return 'system';
       }

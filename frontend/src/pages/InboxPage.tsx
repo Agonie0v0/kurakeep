@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ChevronRight, FolderOpen, HardDrive, RefreshCw, Server, SlidersHorizontal } from 'lucide-react';
+import { FolderOpen, HardDrive, Inbox, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import {
   Badge,
   Button,
-  Cluster,
   ConfirmDialog,
+  EmptyState,
   Modal,
   PageHeader,
   SearchInput,
@@ -66,19 +66,19 @@ function getDefaultDraftForEntry(entry: InboxEntry): DraftEdit {
 function browseStatusBadge(entry: InboxEntry): { variant: BadgeVariant; text: string } {
   if (entry.review_status === 'dismissed') return { variant: 'neutral', text: '已忽略' };
   if (entry.review && entry.review_status === 'pending') return { variant: 'warn', text: '待确认' };
-  if (entry.review_status === 'approved') return { variant: 'ok', text: '已批准' };
-  return { variant: 'neutral', text: '未刮削' };
+  if (entry.review_status === 'approved') return { variant: 'ok', text: '已入库' };
+  return { variant: 'neutral', text: '未匹配' };
 }
 
 function reviewStatusBadge(item: ReviewItem): { variant: BadgeVariant; text: string } {
   if (item.status === 'pending') return { variant: 'warn', text: '待确认' };
-  if (item.status === 'approved') return { variant: 'ok', text: '已批准' };
+  if (item.status === 'approved') return { variant: 'ok', text: '已入库' };
   return { variant: 'neutral', text: '已忽略' };
 }
 
 const QUEUE_STATUS_OPTIONS: readonly { value: QueueStatusFilter; label: string }[] = [
   { value: 'pending', label: '待确认' },
-  { value: 'approved', label: '已批准' },
+  { value: 'approved', label: '已入库' },
   { value: 'dismissed', label: '已忽略' },
   { value: 'all', label: '全部状态' },
 ];
@@ -134,11 +134,12 @@ export function InboxPage({
   const [selectedReviewId, setSelectedReviewId] = useState<number | null>(focusReviewId ?? null);
   const [confirmState, setConfirmState] = useState<ConfirmActionState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const confirming = useRef(false);
   const [confirmError, setConfirmError] = useState('');
   const [blockTarget, setBlockTarget] = useState<ReviewItem | null>(null);
   const [blockSourceInput, setBlockSourceInput] = useState('');
   const [blockBusy, setBlockBusy] = useState(false);
-  const mountedOnceRef = useRef(false);
+  const reviewSyncSeq = useRef(0);
   const syncInboxRef = useRef<(byKey: Map<string, ReviewItem>) => void>(() => {});
   const inspectorRef = useRef<HTMLElement>(null);
   const engineRunning = Boolean(status?.running);
@@ -174,8 +175,10 @@ export function InboxPage({
   );
 
   const syncReviewsAndCount = useCallback(async () => {
+    const seq = ++reviewSyncSeq.current;
     try {
       const res = await api.listReview('all');
+      if (seq !== reviewSyncSeq.current) return;
       const all = Array.isArray(res.items) ? res.items : [];
       publishPendingCount(all.filter((r) => r.status === 'pending').length);
       const byKey = new Map<string, ReviewItem>();
@@ -190,46 +193,19 @@ export function InboxPage({
   const queue = useReviewQueue(publishPendingCount, syncReviewsAndCount, typeFilter);
   syncInboxRef.current = browse.syncInboxWithReviews;
 
+  // 切换页面与任务完成只同步本地记录，云盘内容由用户主动读取。
   useEffect(() => {
-    if (resolvedTab === 'blacklist' || resolvedTab === 'learn' || resolvedTab === 'manual') {
-      return;
-    }
-    if (unconfigured || mountedOnceRef.current) return;
-    mountedOnceRef.current = true;
-    void browse.fetchInbox(false);
-    void syncReviewsAndCount();
-  }, [resolvedTab, unconfigured, browse.fetchInbox, syncReviewsAndCount]);
-
-  useEffect(() => {
-    if (resolvedTab !== 'manual' || unconfigured || syncedPendingOnce) return;
-    void syncReviewsAndCount();
-  }, [resolvedTab, unconfigured, syncedPendingOnce, syncReviewsAndCount]);
-
-  useEffect(() => {
-    if (resolvedTab === 'blacklist' || resolvedTab === 'learn') return;
-    if (!unconfigured && activeTab === 'queue') void queue.loadQueue(queue.queueStatus);
-  }, [resolvedTab, unconfigured, activeTab, queue.queueStatus, queue.loadQueue]);
+    if (!unconfigured && resolvedTab === 'queue') void queue.loadQueue(queue.queueStatus);
+  }, [resolvedTab, unconfigured, queue.queueStatus, queue.loadQueue, refreshNonce]);
 
   const prevRefreshNonceRef = useRef(refreshNonce);
   useEffect(() => {
     if (prevRefreshNonceRef.current === refreshNonce) return;
     prevRefreshNonceRef.current = refreshNonce;
-    if (unconfigured) return;
-    void syncReviewsAndCount();
-    if (resolvedTab === 'queue') {
-      void queue.loadQueue(queue.queueStatus);
-    } else if (resolvedTab === 'browse') {
-      void browse.fetchInbox(true);
+    if (!unconfigured && resolvedTab !== 'queue' && browse.inboxData) {
+      void syncReviewsAndCount();
     }
-  }, [
-    refreshNonce,
-    unconfigured,
-    resolvedTab,
-    syncReviewsAndCount,
-    queue.loadQueue,
-    queue.queueStatus,
-    browse.fetchInbox,
-  ]);
+  }, [refreshNonce, unconfigured, resolvedTab, syncReviewsAndCount, browse.inboxData]);
 
   const activeBrowseEntry = useMemo(() => {
     const list = browse.filteredBrowseItems;
@@ -369,7 +345,7 @@ export function InboxPage({
       const prep = await api.prepareInbox([toInboxTargetItem(entry)], false);
       const created = prep.items?.[0];
       if (!created) {
-        toast.warning('刮削预览未生成条目', prep.errors?.slice(0, 3).join('；'));
+        toast.warning('在线预览未生成条目', prep.errors?.slice(0, 3).join('；'));
         return;
       }
       const nextDraft: DraftEdit = {
@@ -392,10 +368,10 @@ export function InboxPage({
         delete next[entry.source_key];
         return next;
       });
-      toast.success('已完成刮削预览', updated.preview_target_dir || updated.source_name);
+      toast.success('已完成在线预览', updated.preview_target_dir || updated.source_name);
       await syncReviewsAndCount();
     } catch (err) {
-      toast.error('刮削预览失败', err instanceof Error ? err.message : undefined);
+      toast.error('在线预览失败', err instanceof Error ? err.message : undefined);
     } finally {
       browse.setEntryBusy(entry.source_key);
     }
@@ -427,10 +403,10 @@ export function InboxPage({
       if (!silentToast) {
         toast.success(
           override?.movie_id
-            ? '已切换刮削候选'
+            ? '已切换影片资料'
             : isCleanOrArchive
               ? `已应用${catMeta.name}标题`
-              : '重新刮削完成',
+              : '重新匹配完成',
           updated.preview_target_dir || updated.source_name,
         );
       }
@@ -438,7 +414,7 @@ export function InboxPage({
     } catch (err) {
       if (!silentToast) {
         toast.error(
-          isCleanOrArchive ? '应用标题失败' : '重新刮削失败',
+          isCleanOrArchive ? '应用标题失败' : '重新匹配失败',
           err instanceof Error ? err.message : undefined,
         );
       }
@@ -480,12 +456,12 @@ export function InboxPage({
       try {
         const res = await api.approveReview(targetItem.id, dryRun);
         toast.success(
-          dryRun ? '试运行完成' : '已确认入库',
+          dryRun ? '模拟整理完成' : '已确认入库',
           res.record?.target_dir || targetItem.preview_target_dir || targetItem.source_name,
         );
         if (!dryRun) {
           if (browseKey) {
-            await browse.fetchInbox(true);
+            browse.removeOrganized(new Set([targetItem.source_id]));
           }
           if (activeTab === 'queue') {
             await queue.loadQueue(queue.queueStatus);
@@ -499,7 +475,7 @@ export function InboxPage({
     } catch (err) {
       if (!rethrow) {
         toast.error(
-          dryRun ? '试运行失败' : '批准操作失败',
+          dryRun ? '模拟整理失败' : '入库失败',
           err instanceof Error ? err.message : undefined,
         );
       } else {
@@ -546,17 +522,17 @@ export function InboxPage({
 
       const res = await api.approveReview(updated.id, dryRun);
       toast.success(
-        dryRun ? '试运行完成' : '已确认入库',
+        dryRun ? '模拟整理完成' : '已确认入库',
         res.record?.target_dir || updated.preview_target_dir || updated.source_name,
       );
       if (!dryRun) {
-        await browse.fetchInbox(true);
+        browse.removeOrganized(new Set([entry.source_id]));
       }
       await syncReviewsAndCount();
     } catch (err) {
       if (!rethrow) {
         toast.error(
-          dryRun ? '试运行失败' : '入库失败',
+          dryRun ? '模拟整理失败' : '入库失败',
           err instanceof Error ? err.message : undefined,
         );
       } else {
@@ -600,7 +576,8 @@ export function InboxPage({
   };
 
   const executeConfirm = async () => {
-    if (!confirmState) return;
+    if (!confirmState || confirming.current) return;
+    confirming.current = true;
     setConfirmBusy(true);
     setConfirmError('');
     try {
@@ -636,6 +613,7 @@ export function InboxPage({
     } catch (err) {
       setConfirmError(err instanceof Error ? err.message : '操作失败');
     } finally {
+      confirming.current = false;
       setConfirmBusy(false);
     }
   };
@@ -661,11 +639,11 @@ export function InboxPage({
       active={resolvedTab}
       onChange={handleTabChange}
       tabs={[
-        { id: 'browse', label: '收件箱整理' },
-        { id: 'manual', label: '指定目录整理' },
+        { id: 'browse', label: '收件箱' },
+        { id: 'manual', label: '按目录整理' },
         {
           id: 'queue',
-          label: '待确认队列',
+          label: '待确认',
           badge: effectivePendingCount,
           warn: effectivePendingCount > 0,
         },
@@ -682,8 +660,8 @@ export function InboxPage({
       active={resolvedTab === 'manual' ? 'manual' : 'browse'}
       onChange={handleTabChange}
       tabs={[
-        { id: 'browse', label: '收件箱整理' },
-        { id: 'manual', label: '指定目录整理' },
+        { id: 'browse', label: '收件箱' },
+        { id: 'manual', label: '按目录整理' },
       ]}
     />
   );
@@ -717,22 +695,6 @@ export function InboxPage({
           <div className="panel-body u-grid u-justify-items-center u-center-text u-p-5">
             <HardDrive size={28} aria-hidden="true" className="u-accent" />
             <h2 className="t-section">尚未配置存储</h2>
-            <Cluster gap="2" className="u-justify-center">
-              <Button onClick={() => onNavigate?.('settings', 'storage')}>
-                <HardDrive aria-hidden="true" />
-                存储连接
-              </Button>
-              <ChevronRight size={14} className="muted" aria-hidden="true" />
-              <Button onClick={() => onNavigate?.('settings', 'storage')}>
-                <FolderOpen aria-hidden="true" />
-                收件箱路径
-              </Button>
-              <ChevronRight size={14} className="muted" aria-hidden="true" />
-              <Button onClick={() => onNavigate?.('settings', 'storage')}>
-                <Server aria-hidden="true" />
-                MetaTube
-              </Button>
-            </Cluster>
             <Button variant="primary" onClick={() => onNavigate?.('settings', 'storage')}>
               配置存储
             </Button>
@@ -762,7 +724,7 @@ export function InboxPage({
         : queue.queueStatus === 'pending' || queue.queueStatus === 'all'
           ? queue.selectableQueueIds.length
           : 0;
-  const bulkBusy = browse.browseBatchBusy !== null || queue.queueBatchBusy !== null;
+  const bulkBusy = browse.browseBusyGlobal || queue.queueBusyGlobal;
 
   const handleBulkApprove = () => {
     if (bulkCount === 0) return;
@@ -782,11 +744,11 @@ export function InboxPage({
   };
 
   const handleRescan = () => {
-    if (activeTab === 'browse') void browse.fetchInbox(true);
+    if (activeTab === 'browse') void browse.fetchInbox(Boolean(browse.inboxData));
     else void queue.handleScanAllReview();
   };
   const rescanBusy =
-    activeTab === 'browse' ? browse.inboxRefreshing : queue.queueLoading || queue.queueScanning;
+    activeTab === 'browse' ? browse.inboxRefreshing || browse.browseLoading : queue.queueLoading || queue.queueScanning;
 
   const visibleCount =
     activeTab === 'browse' ? browse.filteredBrowseItems.length : queue.filteredQueueItems.length;
@@ -840,29 +802,28 @@ export function InboxPage({
               size="sm"
               data-testid="inbox-refresh"
               loading={rescanBusy}
-              disabled={engineRunning}
+              disabled={engineRunning || bulkBusy}
               onClick={handleRescan}
             >
               <RefreshCw size={13} aria-hidden="true" />
-              重新扫描
+              扫描收件箱
             </Button>
             <Button
               size="sm"
               variant="primary"
-              loading={bulkBusy}
-              disabled={bulkCount === 0 || engineRunning}
+              loading={queue.queueBatchBusy === 'live'}
+              disabled={bulkCount === 0 || engineRunning || rescanBusy || bulkBusy}
               onClick={handleBulkApprove}
             >
-              批量入库{bulkCount > 0 ? ` ${bulkCount}` : ''}
+              开始整理{bulkCount > 0 ? ` ${bulkCount}` : ''}
             </Button>
           </div>
         </div>
 
-        <div className="stitch-split-review" data-testid="inbox-page">
+        <div className={item ? 'stitch-split-review' : undefined} data-testid="inbox-page">
           <div id="inbox-workspace-panel-queue" role="tabpanel">
             <ReviewQueueList
               loading={queue.queueLoading}
-              scanning={queue.queueScanning}
               items={queue.filteredQueueItems}
               selectableIds={queue.selectableQueueIds}
               queueStatus={queue.queueStatus}
@@ -873,11 +834,9 @@ export function InboxPage({
               allSelected={queue.allQueueSelected}
               selectAllRef={queue.queueSelectAllRef}
               reviewBusyMap={queue.reviewBusyMap}
-              batchBusy={queue.queueBusyGlobal}
-              engineRunning={engineRunning}
+              batchBusy={bulkBusy || rescanBusy}
               onSelectReview={handleSelectReview}
               onSwitchToBrowse={() => handleTabChange('browse')}
-              onScanAll={() => void queue.handleScanAllReview()}
               onClearQuery={() => queue.setQueueQuery('')}
               onResetFilters={() => {
                 queue.setQueueQuery('');
@@ -892,7 +851,7 @@ export function InboxPage({
             />
           </div>
 
-          <section
+          {item && <section
             ref={inspectorRef}
             className={`stitch-review-detail${isWide ? ' is-sticky' : ''}`}
             data-testid="inbox-inspector"
@@ -905,12 +864,11 @@ export function InboxPage({
               {inspectorBadge ? <Badge variant={inspectorBadge.variant}>{inspectorBadge.text}</Badge> : null}
             </header>
 
-            {item ? (
               <InboxPreviewPanel
                 mode="review"
                 review={item}
                 draft={getDraftForReview(drafts, item)}
-                busyAction={queue.reviewBusyMap[item.id]}
+                busyAction={queue.reviewBusyMap[item.id] || (bulkBusy || rescanBusy ? 'pending' : undefined)}
                 engineRunning={engineRunning}
                 onDraftChange={(patch, fallback) => setDraft(item.id, patch, fallback)}
                 onRescrape={(override) => void handleRescrapeReview(item, override)}
@@ -923,16 +881,12 @@ export function InboxPage({
                 }}
                 onRestore={() => void queue.handleRestoreReviewOne(item)}
               />
-            ) : (
-              <div className="panel-body t-meta u-center-text">
-                当前筛选下没有待确认条目
-              </div>
-            )}
-          </section>
+          </section>}
         </div>
 
         <InboxSelectionBar
           activeTab="queue"
+          disabled={bulkBusy || rescanBusy}
           browseCount={0}
           browseBatchBusy={null}
           queueCount={queueSelectedIds.length}
@@ -955,9 +909,9 @@ export function InboxPage({
 
         <ConfirmDialog
           open={confirmState !== null}
-          title={isDismissConfirm ? '确认忽略' : '确认入库'}
+          title={isDismissConfirm ? '确认忽略' : '确认整理'}
           tone={isDismissConfirm ? 'warning' : 'primary'}
-          confirmLabel={isDismissConfirm ? '确认忽略' : '确认入库'}
+          confirmLabel={isDismissConfirm ? '确认忽略' : '开始整理'}
           busyLabel={isDismissConfirm ? '正在忽略…' : '正在入库…'}
           busy={confirmBusy}
           error={confirmError}
@@ -1025,11 +979,10 @@ export function InboxPage({
       <>
         <PageHeader
           title="手动整理"
-          meta="指定目录整理"
           actions={
             effectivePendingCount > 0 ? (
               <Button size="sm" onClick={() => onNavigate?.('review')}>
-                待确认队列 ({effectivePendingCount})
+                待确认 ({effectivePendingCount})
               </Button>
             ) : undefined
           }
@@ -1040,13 +993,40 @@ export function InboxPage({
           engineRunning={engineRunning}
           onNavigate={onNavigate}
           onPendingSync={syncReviewsAndCount}
-          onRefreshComplete={async () => {
-            await syncReviewsAndCount();
-            if (mountedOnceRef.current) {
-              await browse.fetchInbox(true);
-            }
-          }}
+          onRefreshComplete={browse.invalidateInbox}
         />
+      </>
+    );
+  }
+
+  if (!browse.inboxData) {
+    return (
+      <>
+        <PageHeader
+          title="手动整理"
+          actions={effectivePendingCount > 0 ? (
+            <Button size="sm" onClick={() => onNavigate?.('review')}>
+              待确认 ({effectivePendingCount})
+            </Button>
+          ) : undefined}
+        />
+        {manualWorkspaceTabsEl}
+        <section className="panel" data-testid="inbox-page" aria-busy={rescanBusy}>
+          <EmptyState
+            icon={<Inbox size={22} />}
+            title={browse.browseError ? '读取收件箱失败' : '选择要整理的文件'}
+            description={browse.browseError || undefined}
+            actions={
+              <>
+                <Button variant="primary" data-testid="inbox-refresh" loading={rescanBusy} onClick={handleRescan}>
+                  <FolderOpen size={15} aria-hidden="true" />
+                  {browse.browseError ? '重试' : '读取收件箱'}
+                </Button>
+                <Button onClick={goExplorer}>云盘文件</Button>
+              </>
+            }
+          />
+        </section>
       </>
     );
   }
@@ -1075,7 +1055,7 @@ export function InboxPage({
         mode="browse"
         review={entry.review}
         draft={getDraftForReview(drafts, entry.review)}
-        busyAction={browse.entryBusyMap[entry.source_key] || queue.reviewBusyMap[entry.review.id]}
+        busyAction={browse.entryBusyMap[entry.source_key] || queue.reviewBusyMap[entry.review.id] || (bulkBusy || rescanBusy ? 'pending' : undefined)}
         engineRunning={engineRunning}
         onDraftChange={(patch, fallback) => setDraft(entry.review!.id, patch, fallback)}
         onRescrape={(override) => void handleRescrapeReview(entry.review!, override, entry.source_key)}
@@ -1107,7 +1087,7 @@ export function InboxPage({
       <InboxUnscrapedInspector
         entry={entry}
         draft={unscrapedDrafts[entry.source_key] ?? getDefaultDraftForEntry(entry)}
-        busyAction={browse.entryBusyMap[entry.source_key]}
+        busyAction={browse.entryBusyMap[entry.source_key] || (bulkBusy || rescanBusy ? 'pending' : undefined)}
         engineRunning={engineRunning}
         childState={entry.is_dir ? browse.childrenCache[entry.source_id] : undefined}
         onDraftChange={(patch, fallback) => setUnscrapedDraft(entry.source_key, patch, fallback)}
@@ -1156,17 +1136,17 @@ export function InboxPage({
         meta={`${visibleCount} 项`}
         actions={
           <>
-            <Button data-testid="inbox-refresh" loading={rescanBusy} onClick={handleRescan}>
+            <Button data-testid="inbox-refresh" loading={rescanBusy} disabled={bulkBusy} onClick={handleRescan}>
               <RefreshCw size={14} aria-hidden="true" />
-              重新扫描
+              刷新收件箱
             </Button>
             <Button
               variant="primary"
-              loading={bulkBusy}
-              disabled={bulkCount === 0 || engineRunning}
+              loading={browse.browseBatchBusy === 'live'}
+              disabled={bulkCount === 0 || engineRunning || rescanBusy || bulkBusy}
               onClick={handleBulkApprove}
             >
-              批量入库{bulkCount > 0 ? ` ${bulkCount}` : ''}
+              开始整理{bulkCount > 0 ? ` ${bulkCount}` : ''}
             </Button>
           </>
         }
@@ -1180,9 +1160,8 @@ export function InboxPage({
             checked={browseScrapeEnabled}
             onChange={setBrowseScrapeEnabled}
             disabled={engineRunning || bulkBusy}
-            ariaLabel="在线刮削"
-            label="在线刮削"
-            description="开启时预览与入库会请求在线刮削源；关闭则仅按本地规则洗名与分流"
+            ariaLabel="在线查找资料"
+            label="在线查找资料"
           />
           <Button
             size="sm"
@@ -1190,7 +1169,7 @@ export function InboxPage({
             onClick={() => onNavigate?.('auto-organize', 'routes')}
           >
             <SlidersHorizontal size={13} aria-hidden="true" />
-            路由与分类配置
+            分类设置
           </Button>
         </div>
       </section>
@@ -1237,7 +1216,7 @@ export function InboxPage({
                 expandedDirs={browse.expandedDirs}
                 childrenCache={browse.childrenCache}
                 entryBusyMap={browse.entryBusyMap}
-                batchBusy={browse.browseBusyGlobal}
+                batchBusy={bulkBusy || rescanBusy}
                 engineRunning={engineRunning}
                 onSelectRow={handleSelectBrowse}
                 onClearFilters={() => {
@@ -1303,6 +1282,7 @@ export function InboxPage({
 
       <InboxSelectionBar
         activeTab="browse"
+        disabled={bulkBusy || rescanBusy}
         browseCount={browse.selectedBrowseEntries.length}
         browseBatchBusy={browse.browseBatchBusy}
         queueCount={0}
@@ -1346,9 +1326,9 @@ export function InboxPage({
 
       <ConfirmDialog
         open={confirmState !== null}
-        title={isDismissConfirm ? '确认忽略' : '确认入库'}
+        title={isDismissConfirm ? '确认忽略' : '确认整理'}
         tone={isDismissConfirm ? 'warning' : 'primary'}
-        confirmLabel={isDismissConfirm ? '确认忽略' : '确认入库'}
+        confirmLabel={isDismissConfirm ? '确认忽略' : '开始整理'}
         busyLabel={isDismissConfirm ? '正在忽略…' : '正在入库…'}
         busy={confirmBusy}
         error={confirmError}

@@ -1,7 +1,5 @@
-import { useEffect, useRef } from 'react';
 import { RefreshCw, Stethoscope } from 'lucide-react';
-import { useToast } from '../../components/Toast';
-import { InlineRow, Panel, Skeleton } from '../../components/ui';
+import { Callout, InlineRow, Panel } from '../../components/ui';
 import { useDiagnostics } from '../../lib/diagnostics';
 import { formatShortTime } from '../../lib/format';
 import type { DiagnosticsResult, NavPage, SettingsTabId } from '../../types/api';
@@ -21,18 +19,6 @@ const ms = (n: number | undefined) => (n && n > 0 ? `${n} ms` : '');
 const join = (...parts: Array<string | undefined>) =>
   parts.filter(Boolean).join(' · ');
 
-const PROBE_LABELS = [
-  '存储后端',
-  'MetaTube 内网',
-  'MetaTube 外网',
-  'ThePornDB',
-  'FFmpeg',
-  'AI 助手',
-  '推送通知',
-  'Emby 联动',
-  '后台定时调度',
-];
-
 function buildProbes(d: DiagnosticsResult): Probe[] {
   const aiBadge = !d.ai.enabled
     ? { badge: '未启用', tone: '' }
@@ -43,7 +29,7 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
   const notifyProbe: Probe = d.notify
     ? {
         key: 'notify',
-        label: '推送通知',
+        label: '通知',
         badge: !d.notify.enabled ? '未开启' : d.notify.configured ? '已启用' : '待配置',
         tone: !d.notify.enabled ? '' : d.notify.configured ? 'b-ok' : 'b-warn',
         meta: join(
@@ -52,23 +38,23 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
         ),
         actionRoute: 'settings',
         actionTab: 'notify',
-        actionLabel: '推送设置',
+        actionLabel: '通知设置',
       }
     : {
         key: 'notify',
-        label: '推送通知',
+        label: '通知',
         badge: '未开启',
         tone: '',
-        meta: 'Telegram / Bark / Webhook（默认关闭）',
+        meta: '',
         actionRoute: 'settings',
         actionTab: 'notify',
-        actionLabel: '推送设置',
+        actionLabel: '通知设置',
       };
 
   const embyProbe: Probe = d.emby
     ? {
         key: 'emby',
-        label: 'Emby 联动',
+        label: 'Emby',
         badge: !d.emby.enabled
           ? '未开启'
           : !d.emby.configured
@@ -83,17 +69,17 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
             : d.emby.ok
               ? 'b-ok'
               : 'b-danger',
-        meta: d.emby.message || '定点刷新与入库验收',
+        meta: d.emby.message || '',
         actionRoute: 'settings',
         actionTab: 'emby',
         actionLabel: 'Emby 设置',
       }
     : {
         key: 'emby',
-        label: 'Emby 联动',
+        label: 'Emby',
         badge: '未开启',
         tone: '',
-        meta: '定点刷新与异步验收（默认关闭）',
+        meta: '',
         actionRoute: 'settings',
         actionTab: 'emby',
         actionLabel: 'Emby 设置',
@@ -117,27 +103,27 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
             : d.tpdb.ok
               ? 'b-ok'
               : 'b-danger',
-        meta: join(ms(d.tpdb.latency_ms), d.tpdb.message || '欧美分类刮削源'),
+        meta: join(ms(d.tpdb.latency_ms), d.tpdb.message || '欧美影片资料'),
         actionRoute: 'settings',
         actionTab: 'storage',
-        actionLabel: '刮削源设置',
+        actionLabel: '资料源设置',
       }
     : null;
 
   return [
     {
       key: 'storage',
-      label: `存储后端${d.storage.backend ? ` ${d.storage.backend.toUpperCase()}` : ''}`,
+      label: `云盘${d.storage.backend ? ` ${d.storage.backend.toUpperCase()}` : ''}`,
       badge: d.storage.ok ? '在线' : '异常',
       tone: d.storage.ok ? 'b-ok' : 'b-danger',
       meta: join(ms(d.storage.latency_ms), d.storage.message),
       actionRoute: 'settings',
       actionTab: 'storage',
-      actionLabel: '存储设置',
+      actionLabel: '云盘设置',
     },
     {
       key: 'mt-internal',
-      label: 'MetaTube 内网',
+      label: 'MetaTube 服务',
       badge: d.metatube_service.ok ? '在线' : '异常',
       tone: d.metatube_service.ok ? 'b-ok' : 'b-danger',
       meta: join(
@@ -147,11 +133,11 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
       ),
       actionRoute: 'settings',
       actionTab: 'storage',
-      actionLabel: '刮削源设置',
+      actionLabel: '资料源设置',
     },
     {
       key: 'mt-external',
-      label: 'MetaTube 外网',
+      label: 'MetaTube 搜索',
       badge: d.metatube_scrape.ok ? '在线' : '异常',
       tone: d.metatube_scrape.ok ? 'b-ok' : 'b-danger',
       meta: join(
@@ -184,7 +170,7 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
     embyProbe,
     {
       key: 'scheduler',
-      label: '后台定时调度',
+      label: '定时整理',
       badge: d.scheduler.enabled ? '已启用' : '手动模式',
       tone: d.scheduler.enabled ? 'b-ok' : '',
       meta: join(
@@ -193,136 +179,57 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
       ),
       actionRoute: 'settings',
       actionTab: 'engine',
-      actionLabel: '调度设置',
+      actionLabel: '整理计划',
     },
   ];
 }
 
 export interface HealthCheckTabProps {
   onNavigate?: (page: NavPage, subTab?: string) => void;
-  autoDiagnose?: boolean;
-  onAutoDiagnoseHandled?: () => void;
 }
 
-export function HealthCheckTab({
-  onNavigate,
-  autoDiagnose = false,
-  onAutoDiagnoseHandled,
-}: HealthCheckTabProps) {
-  const toast = useToast();
-  const {
-    diagnostics: diag,
-    loading: diagLoading,
-    initialized,
-    error: diagError,
-    hasChecked,
-    runCheck,
-  } = useDiagnostics();
-
-  const autoCheckedRef = useRef(false);
-  useEffect(() => {
-    if (!autoDiagnose) return;
-    onAutoDiagnoseHandled?.();
-    autoCheckedRef.current = true;
-    void runCheck(true);
-  }, [autoDiagnose, onAutoDiagnoseHandled, runCheck]);
-
-  useEffect(() => {
-    if (autoDiagnose) return;
-    if (!initialized || diagLoading || autoCheckedRef.current) return;
-    if (!hasChecked || diag?.stale) {
-      autoCheckedRef.current = true;
-      void runCheck(false);
-    }
-  }, [autoDiagnose, initialized, diagLoading, hasChecked, diag?.stale, runCheck]);
-
-  const prevErrorRef = useRef('');
-  useEffect(() => {
-    if (diagError && diagError !== prevErrorRef.current) {
-      toast.error('体检失败', diagError);
-    }
-    prevErrorRef.current = diagError;
-  }, [diagError, toast]);
-
-  const probes = diag ? buildProbes(diag) : null;
-  const diagFailed = Boolean(diagError && !probes);
-
-  let cacheSummaryText = '全链路连接与依赖状态检查';
-  if (diag?.checked_at) {
-    const baseTime = `上次体检 ${formatShortTime(diag.checked_at)}`;
-    if (!diag.stale && typeof diag.expires_at === 'number' && diag.expires_at > 0) {
-      const remainMin = Math.max(
-        1,
-        Math.ceil((diag.expires_at - Math.floor(Date.now() / 1000)) / 60),
-      );
-      cacheSummaryText = `${baseTime} · 缓存有效（剩余 ${remainMin} 分钟）`;
-    } else if (diag.stale) {
-      cacheSummaryText = `${baseTime} · 缓存已过期`;
-    } else {
-      cacheSummaryText = baseTime;
-    }
-  }
-
+export function HealthCheckTab({ onNavigate }: HealthCheckTabProps) {
+  const { diagnostics, loading, error, runCheck } = useDiagnostics();
   return (
     <div className="stack" data-testid="ops-health-page">
       <div className="kk-bar">
-        <span className="t-meta">{cacheSummaryText}</span>
+        <span className="t-meta">
+          {diagnostics ? `上次检查 ${formatShortTime(diagnostics.checked_at)}` : '暂无检查记录'}
+        </span>
         <button
           type="button"
           className="btn btn-primary"
-          disabled={diagLoading}
-          onClick={() => void runCheck(true)}
+          disabled={loading}
+          onClick={() => void runCheck()}
           data-testid="run-diagnostics"
         >
-          {diagLoading ? (
-            <RefreshCw size={14} className="kk-spin" aria-hidden="true" />
-          ) : (
-            <Stethoscope size={14} aria-hidden="true" />
-          )}
-          {diagLoading ? '体检中…' : '一键重新体检'}
+          {loading ? <RefreshCw size={14} className="kk-spin" /> : <Stethoscope size={14} />}
+          {loading ? '检查中…' : '检查连接'}
         </button>
       </div>
-
-      <Panel title="全链路健康检查" aria-busy={diagLoading}>
-        <div className="health-grid" data-testid="health-panel">
-          {probes
-            ? probes.map((p) => (
-                <div className="kv u-gap-1" key={p.key}>
-                  <InlineRow justify="between" gap="2">
-                    <span className="t-item">{p.label}</span>
-                    <span className={`badge ${p.tone}`}>{p.badge}</span>
-                  </InlineRow>
-                  <span className="t-meta mono u-break-word">{p.meta || '—'}</span>
-                  {p.actionRoute && onNavigate ? (
-                    <div>
-                      <button
-                        type="button"
-                        className="text-button"
-                        onClick={() => onNavigate(p.actionRoute!, p.actionTab)}
-                      >
-                        {p.actionLabel} →
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              ))
-            : PROBE_LABELS.map((label) => (
-                <div className="kv u-gap-1" key={label}>
-                  <InlineRow justify="between" gap="2">
-                    <span className="t-item">{label}</span>
-                    <span className={`badge ${diagFailed ? 'b-danger' : ''}`}>
-                      {diagFailed ? '失败' : '检测中'}
-                    </span>
-                  </InlineRow>
-                  {diagFailed ? (
-                    <span className="t-meta">体检请求失败，请重试</span>
-                  ) : (
-                    <Skeleton size="sm" width="70" />
-                  )}
-                </div>
-              ))}
-        </div>
-      </Panel>
+      {error && <Callout role="alert" tone="danger">{error}</Callout>}
+      {diagnostics && (
+        <Panel aria-busy={loading}>
+          <div className="health-grid" data-testid="health-panel">
+            {buildProbes(diagnostics).map((p) => (
+              <div className="kv u-gap-1" key={p.key}>
+                <InlineRow justify="between" gap="2">
+                  <span className="t-item">{p.label}</span>
+                  <span className={`badge ${p.tone}`}>{p.badge}</span>
+                </InlineRow>
+                {p.meta && <span className="t-meta mono u-break-word">{p.meta}</span>}
+                {p.actionRoute && onNavigate && (
+                  <div>
+                    <button className="text-button" onClick={() => onNavigate(p.actionRoute!, p.actionTab)}>
+                      {p.actionLabel} →
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </Panel>
+      )}
     </div>
   );
 }

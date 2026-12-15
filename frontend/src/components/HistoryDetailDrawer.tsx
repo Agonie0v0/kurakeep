@@ -46,6 +46,7 @@ import type {
   EmbyBrowsePerson,
   HistoryItem,
 } from '../types/api';
+import { formatNavHash } from './Navigation';
 import '../styles/emby-library.css';
 import { useToast } from './Toast';
 import { Badge, Button, Cluster, InlineRow, artIndexFor } from './ui';
@@ -733,17 +734,17 @@ export function HistoryDetailContent({
       }
       if (res.synced > 0) {
         toast.success(
-          'Emby 同步验收通过',
+          'Emby 已同步',
           updated?.emby_item_id ? `Emby ID: ${updated.emby_item_id}` : undefined,
         );
       } else {
         toast.info(
-          'Emby 验收完成',
+          'Emby 检查完成',
           `检查 ${res.checked} 条：已同步 ${res.synced} · 未匹配 ${res.missing}`,
         );
       }
     } catch (err) {
-      toast.error('Emby 验收失败', err instanceof Error ? err.message : undefined);
+      toast.error('检查 Emby 失败', err instanceof Error ? err.message : undefined);
     } finally {
       if (activeKeyRef.current === targetKey) setVerifyingEmby(false);
     }
@@ -934,7 +935,7 @@ export function HistoryDetailContent({
                 data-testid="drawer-verify-emby"
               >
                 <Tv size={14} aria-hidden="true" />
-                验收 Emby 同步
+                检查 Emby 同步
               </Button>
             ) : null}
 
@@ -956,7 +957,7 @@ export function HistoryDetailContent({
                 {actionLabel(item.action)}
               </span>
             ) : null}
-            {isDry ? <span className="badge b-warn">试运行</span> : null}
+            {isDry ? <span className="badge b-warn">预览</span> : null}
             {aiUsed ? (
               <Badge variant="info">
                 <Sparkles size={11} aria-hidden="true" />
@@ -973,7 +974,8 @@ export function HistoryDetailContent({
           <div className="notice-bar is-danger" role="status" data-testid="drawer-deadlink-alert">
             <span className="u-inline-flex u-items-center u-gap-2">
               <AlertTriangle size={14} aria-hidden="true" />
-              云端文件链接失效（死链），请前往「库治理 → 死链巡检」检查或清理。
+              云盘文件已失效
+                <a className="text-button" href={formatNavHash('governance', 'deadlinks')}>查看失效文件</a>
             </span>
           </div>
         ) : null}
@@ -1203,7 +1205,7 @@ export function HistoryDetailContent({
             <div className="emby-collapse-body">
               <InlineRow gap="2" wrap>
                 {isDry ? (
-                  <span className="badge b-warn">试运行无实片，仅支持本地 / URL</span>
+                  <span className="badge b-warn">预览仅支持本地图片或网址</span>
                 ) : (
                   <>
                     <input
@@ -1286,7 +1288,7 @@ export function HistoryDetailContent({
                 <span className="t-label">链接状态</span>
                 <span className="kv-v">
                   {item.link_status === 'missing'
-                    ? '死链'
+                    ? '文件失效'
                     : item.link_status === 'ok'
                       ? '正常'
                       : '未巡检'}
@@ -1310,7 +1312,7 @@ export function HistoryDetailContent({
               ))}
               {item.jav_provider ? (
                 <div className="emby-spec-cell">
-                  <span className="t-label">刮削来源</span>
+                  <span className="t-label">资料来源</span>
                   <span className="kv-v mono">
                     {item.jav_provider}
                     {item.jav_id ? ` / ${item.jav_id}` : ''}

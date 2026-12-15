@@ -82,11 +82,11 @@ export function SecuritySection({
       setConfirmPassword('');
       await onRefreshAll();
       if (userChanged && hasNewPassword) {
-        toast.success('控制台账号与密码已更新');
+        toast.success('账号与密码已更新');
       } else if (userChanged) {
-        toast.success(`控制台用户名已更新为 ${trimmedUser}`);
+        toast.success(`用户名已更新为 ${trimmedUser}`);
       } else {
-        toast.success('控制台登录密码已更新');
+        toast.success('登录密码已更新');
       }
     } catch (err) {
       toast.error(
@@ -103,11 +103,11 @@ export function SecuritySection({
   return (
     <form onSubmit={(e) => void handleSubmit(e)} className="settings-security-form">
       <Block
-        title="控制台账号与安全"
+        title="登录账号"
         actions={
           hasDefaultWarn ? (
             <Badge variant="warn">
-              {defaultCredentials ? '默认凭据未修改' : '默认密码 kurakeep'}
+              {defaultCredentials ? '请修改默认登录信息' : '请修改默认密码'}
             </Badge>
           ) : undefined
         }
@@ -116,7 +116,6 @@ export function SecuritySection({
           <Field
             label="用户名"
             htmlFor="cfg-sec-username"
-            hint="2–32 个字符，不含空格"
           >
             <TextInput
               id="cfg-sec-username"
@@ -126,7 +125,7 @@ export function SecuritySection({
               autoComplete="username"
               minLength={USERNAME_MIN_LEN}
               maxLength={USERNAME_MAX_LEN}
-              placeholder="2–32 位用户名"
+              placeholder="2–32 个字符，不含空格"
             />
           </Field>
 
@@ -137,7 +136,7 @@ export function SecuritySection({
               value={oldPassword}
               onChange={(e) => setOldPassword(e.target.value)}
               autoComplete="current-password"
-              placeholder={defaultPassword ? '当前默认密码 kurakeep' : '请输入当前密码'}
+              placeholder={defaultPassword ? '输入当前密码' : '请输入当前密码'}
             />
           </Field>
 
@@ -152,7 +151,7 @@ export function SecuritySection({
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               autoComplete="new-password"
-              placeholder="至少 4 位字符"
+              placeholder="输入新密码"
             />
           </Field>
 
@@ -172,7 +171,7 @@ export function SecuritySection({
       <div className="settings-security-foot">
         <Button type="submit" variant="primary" loading={saving}>
           <CheckCircle2 size={14} aria-hidden="true" />
-          保存账号与安全
+          保存账号
         </Button>
       </div>
     </form>

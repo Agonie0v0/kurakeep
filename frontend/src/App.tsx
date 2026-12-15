@@ -1,4 +1,5 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { PreviewDialog } from './components/PreviewResults';
 import { AppShell } from './components/AppShell';
 import type { CommandItem } from './components/CommandPalette';
 import {
@@ -106,13 +107,13 @@ function AppContent() {
   const [settingsScrollNonce, setSettingsScrollNonce] = useState(0);
   const [libraryCtx, setLibraryCtx] = useState<LibraryContext | null>(null);
   const [inboxCtx, setInboxCtx] = useState<InboxContext | null>(null);
-  const [autoDiagnose, setAutoDiagnose] = useState(false);
 
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [panel, setPanel] = useState<PanelResponse | null>(null);
   const [panelError, setPanelError] = useState('');
   const [offlineTasks, setOfflineTasks] = useState<OfflineTask[] | null>();
-  const [confirmCommand, setConfirmCommand] = useState(false);
+  const [confirmRun, setConfirmRun] = useState(false);
+  const [previewRunId, setPreviewRunId] = useState<number | null>(null);
   const [starting, setStarting] = useState(false);
   const [offlineActiveCount, setOfflineActiveCount] = useState(0);
   const [addOfflineOpen, setAddOfflineOpen] = useState(false);
@@ -326,6 +327,7 @@ function AppContent() {
     offlineRequest.current++;
     statusRevision.current++;
     lastStatus.current = null;
+    setPreviewRunId(null);
     setPanel(null);
     setPanelError('');
     setOfflineTasks(undefined);
@@ -340,9 +342,8 @@ function AppContent() {
     setDraftWords(null);
     setLibraryCtx(null);
     setInboxCtx(null);
-    setAutoDiagnose(false);
     setStatus(null);
-    setConfirmCommand(false);
+    setConfirmRun(false);
     setAddOfflineOpen(false);
     paletteLoadedAtRef.current = 0;
     setPaletteMovies([]);
@@ -383,19 +384,15 @@ function AppContent() {
     async (dryRun: boolean) => {
       const session = sessionRevision.current;
       try {
-        const res = await api.triggerRun(dryRun);
+        const result = await api.triggerRun(dryRun);
         if (session !== sessionRevision.current) return;
-        toast.success(
-          dryRun
-            ? `已启动试运行 #${res.run_id}`
-            : `已启动正式整理 #${res.run_id}`,
-          '可在「运行日志」中观察进度',
-        );
+        if (!dryRun) toast.success('已开始整理');
         statusRevision.current++;
         await syncStatus();
+        if (dryRun && session === sessionRevision.current) setPreviewRunId(result.run_id);
       } catch (err) {
         toast.error(
-          '触发运行失败',
+          '启动失败',
           err instanceof Error ? err.message : undefined,
         );
       }
@@ -408,12 +405,12 @@ function AppContent() {
     try {
       await api.cancelRun();
       if (session !== sessionRevision.current) return;
-      toast.info('已发送安全中止信号', '当前操作完成后将停机');
+      toast.info('当前操作完成后将停止整理');
       statusRevision.current++;
       await syncStatus();
     } catch (err) {
       toast.error(
-        '中止任务失败',
+        '停止整理失败',
         err instanceof Error ? err.message : undefined,
       );
     }
@@ -494,52 +491,30 @@ function AppContent() {
         id: 'action:add-offline',
         group: '操作',
         title: '新建离线任务',
-        subtitle: 'magnet / ed2k / http(s) / .torrent',
+        keywords: 'magnet ed2k http https torrent 种子 下载',
         run: () => setAddOfflineOpen(true),
       },
-      {
-        id: 'action:auto-organize',
-        group: '操作',
-        title: '打开自动整理工作台',
-        subtitle: '控制台、目录路由、调度风控与批次记录',
-        run: () => navigate('auto-organize', 'run'),
-      },
-      {
-        id: 'action:manual-organize',
-        group: '操作',
-        title: '手动整理：指定云盘目录',
-        subtitle: '浏览任意云盘目录并选择文件或目录手动整理',
-        run: () => navigate('inbox', 'manual'),
-      },
-      {
+    ];
+    if (status?.configured && !status.running) {
+      actions.push({
         id: 'action:dry-run',
         group: '操作',
-        title: '试运行预览',
-        subtitle: '仅模拟，不移动文件',
+        title: '预览整理',
+        keywords: '试运行 模拟',
         run: () => void handleTriggerRun(true),
-      },
-      {
+      }, {
         id: 'action:live-run',
         group: '操作',
-        title: '正式整理',
-        subtitle: '立即执行一次整理',
-        run: () => setConfirmCommand(true),
-      },
-      {
-        id: 'action:diagnose',
-        group: '操作',
-        title: '全链路体检',
-        subtitle: '检测存储 / MetaTube / TPDB / FFmpeg / AI / 推送 / Emby',
-        run: () => {
-          setAutoDiagnose(true);
-          navigate('health', 'health');
-        },
-      },
-    ];
+        title: '开始整理',
+        keywords: '正式整理 立即执行',
+        run: () => setConfirmRun(true),
+      });
+    }
     return [...actions, ...reviews, ...movies];
   }, [
     handleTriggerRun,
-    navigate,
+    status?.configured,
+    status?.running,
     openInbox,
     openLibrary,
     paletteMovies,
@@ -554,23 +529,12 @@ function AppContent() {
 
   if (!authenticated) {
     return (
-      <LoginPage
-        defaultPassword={defaultPassword}
-        defaultCredentials={defaultCredentials}
-        appearance={appearance}
-        versionText={versionInfo?.current?.version}
-        onLoginSuccess={(goToSettings) => {
-          if (goToSettings) {
-            navigate('settings', 'system');
-          }
-          void refreshAuthAndBootstrap();
-        }}
-      />
+      <LoginPage appearance={appearance} onLoginSuccess={refreshAuthAndBootstrap} />
     );
   }
 
   return (
-    <DiagnosticsProvider enabled={authenticated}>
+    <DiagnosticsProvider>
       <CategoryProvider
         externalCategories={categories}
         onCategoriesChange={setCategories}
@@ -605,16 +569,15 @@ function AppContent() {
       <Suspense fallback={<div role="status" aria-label="正在加载页面"><Skeleton size="heading" /></div>}>
       {route.page === 'overview' ? (
         <OverviewPage
-          username={username}
           status={status}
           panel={panel}
           error={panelError}
           onRefresh={refreshOverview}
-          sseConnected={sseConnected}
+          onConfirmRun={() => setConfirmRun(true)}
           offlineTasks={offlineTasks}
           onNewOffline={() => setAddOfflineOpen(true)}
           onNavigate={navigate}
-          onTriggerRun={handleTriggerRun}
+          onPreview={() => handleTriggerRun(true)}
           onCancelRun={handleCancelRun}
           onOpenLibrary={openLibrary}
           onOpenReview={openInbox}
@@ -638,7 +601,7 @@ function AppContent() {
       {route.page === 'offline' ? (
         <OfflinePage
           onNavigate={navigate}
-          onTriggerRun={handleTriggerRun}
+          onConfirmRun={() => setConfirmRun(true)}
           onOfflineCountChange={setOfflineActiveCount}
           refreshNonce={offlineRefreshNonce}
         />
@@ -773,8 +736,6 @@ function AppContent() {
           }}
           onNavigate={navigate}
           onRefreshAll={refreshRuntimeData}
-          autoDiagnose={autoDiagnose}
-          onAutoDiagnoseHandled={() => setAutoDiagnose(false)}
         />
       ) : null}
 
@@ -788,7 +749,6 @@ function AppContent() {
             hasCredentialAlert: Boolean(defaultCredentials || defaultPassword),
           }}
           appearance={appearance}
-          status={status}
           versionInfo={versionInfo}
           updateCheck={updateCheck}
           liveUpdateState={liveUpdateState}
@@ -804,17 +764,21 @@ function AppContent() {
 
       </Suspense>
       </PageBoundary>
+      {previewRunId !== null && (
+        <PreviewDialog runId={previewRunId} status={status} onClose={() => setPreviewRunId(null)} />
+      )}
       <ConfirmDialog
-        open={confirmCommand}
-        title="确认正式整理"
-        description="将按配置移动、重命名文件，并把符合清理规则的文件移入回收站。"
-        confirmLabel="开始正式整理"
+        open={confirmRun}
+        title="开始整理收件箱？"
+        tone="warning"
+        description="将重新扫描所有已启用的收件箱，移动并重命名文件，符合清理规则的文件会移入回收站。"
+        confirmLabel="开始整理"
         busy={starting}
-        onCancel={() => setConfirmCommand(false)}
+        onCancel={() => setConfirmRun(false)}
         onConfirm={async () => {
           setStarting(true);
           try { await handleTriggerRun(false); }
-          finally { setStarting(false); setConfirmCommand(false); }
+          finally { setStarting(false); setConfirmRun(false); }
         }}
       />
       {addOfflineOpen && <PageBoundary><Suspense fallback={<div role="status" className="overlay">正在打开离线任务…</div>}>

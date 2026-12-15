@@ -380,7 +380,9 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 
 	cacheKey := offlineConfigFingerprint(cfg)
 	flightKey := cacheKey + ":sync"
-	if force {
+	// 115 has a single listing mode. An explicit refresh and an ordinary
+	// sync can share the same in-flight query.
+	if force && backend == config.BackendCD2 {
 		flightKey = cacheKey + ":force"
 	}
 
@@ -436,7 +438,7 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 		}
 	}()
 
-	resp, statusCode, errBody, ferr := fetchOfflineList(context.Background(), force)
+	resp, statusCode, errBody, ferr := fetchOfflineList(ctx, force)
 	if ferr == nil && statusCode == http.StatusOK {
 		s.persistSyncedOfflineSnapshot(context.Background(), cacheKey, startEpoch, time.Now().Unix(), &resp)
 	}

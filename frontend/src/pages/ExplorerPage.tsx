@@ -299,7 +299,9 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
   const toast = useToast();
   const { categories } = useCategories();
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
-  const nextForceRef = useRef(false);
+  const listReqIdRef = useRef(0);
+  const listPending = useRef(false);
+  const actionPending = useRef(false);
   const detailReqIdRef = useRef(0);
   const searchReqIdRef = useRef(0);
 
@@ -311,7 +313,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
   const [data, setData] = useState<ExplorerListResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<{ message: string; status: number } | null>(null);
-  const [nonce, setNonce] = useState(0);
+  const [needsRefresh, setNeedsRefresh] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -381,12 +383,10 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
   const canDownload = caps.can_download !== undefined ? caps.can_download === true : true;
   const canDeletePermanently = caps.can_delete_permanently === true;
 
-  const reload = useCallback((force = false) => {
-    nextForceRef.current = force;
-    setNonce((n) => n + 1);
-  }, []);
+  const operationBusy = renameBusy || mkdirBusy || deleteBusy || prepareBusy || uploadBusy ||
+    syncBusy || shareBusy || transferBusy;
 
-  // 书签加载
+  // 书签来自本地配置。打开具体目录时才读取云盘。
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -394,13 +394,6 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
         const res = await api.getExplorerRoots();
         if (cancelled) return;
         setRoots(res);
-        const first =
-          res.items.find((r) => r.key === 'mixed_inbox' && r.configured) ??
-          res.items.find((r) => r.configured);
-        if (first) {
-          setActiveKey(first.key);
-          setStack([{ ref: first.ref, label: first.label }]);
-        }
       } catch (err) {
         if (!cancelled) setRootsError(err instanceof Error ? err.message : '加载书签失败');
       } finally {
@@ -409,37 +402,40 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
     })();
     return () => {
       cancelled = true;
+      listReqIdRef.current += 1;
+      searchReqIdRef.current += 1;
+      detailReqIdRef.current += 1;
     };
   }, []);
 
-  // 目录列表加载
-  useEffect(() => {
-    if (currentRef === null) return;
-    let cancelled = false;
-    const force = nextForceRef.current;
-    nextForceRef.current = false;
+  const loadDirectory = async (nextStack: Crumb[], force = false) => {
+    const ref = nextStack.at(-1)?.ref;
+    if (!ref || listPending.current || operationBusy) return;
+    listPending.current = true;
+    const requestId = ++listReqIdRef.current;
+    resetTransient();
+    setStack(nextStack);
+    setData(null);
+    setNeedsRefresh(false);
     setLoading(true);
     setError(null);
-    void (async () => {
-      try {
-        const res = await api.listExplorer(currentRef, force);
-        if (cancelled) return;
-        setData({ ...res, items: Array.isArray(res.items) ? res.items : [] });
-      } catch (err) {
-        if (cancelled) return;
-        setData(null);
-        setError({
-          message: err instanceof Error ? err.message : '读取目录失败',
-          status: err instanceof ApiError ? err.status : 0,
-        });
-      } finally {
-        if (!cancelled) setLoading(false);
+    try {
+      const res = await api.listExplorer(ref, force);
+      if (requestId !== listReqIdRef.current) return;
+      setData({ ...res, items: Array.isArray(res.items) ? res.items : [] });
+    } catch (err) {
+      if (requestId !== listReqIdRef.current) return;
+      setError({
+        message: err instanceof Error ? err.message : '读取目录失败',
+        status: err instanceof ApiError ? err.status : 0,
+      });
+    } finally {
+      if (requestId === listReqIdRef.current) {
+        listPending.current = false;
+        setLoading(false);
       }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [currentRef, nonce]);
+    }
+  };
 
   // 关闭行菜单的全局监听
   useEffect(() => {
@@ -486,15 +482,18 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
   };
 
   const openRoot = (r: ExplorerRootItem) => {
-    if (!r.configured) return;
-    resetTransient();
+    if (!r.configured || !r.ref || operationBusy || loading) return;
     setActiveKey(r.key);
-    setStack([{ ref: r.ref, label: r.label }]);
+    if (r.ref === currentRef && data) {
+      resetTransient();
+      setStack([{ ref: r.ref, label: r.label }]);
+      return;
+    }
+    void loadDirectory([{ ref: r.ref, label: r.label }]);
   };
 
   const enterDir = (e: ExplorerEntry) => {
-    resetTransient();
-    setStack((s) => [...s, { ref: e.id, label: e.name }]);
+    void loadDirectory([...stack, { ref: e.id, label: e.name }]);
   };
 
   // 面包屑：CD2 由 current/ref 路径推导；115 使用前端栈
@@ -512,22 +511,15 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
   }, [isPathBackend, data?.current, data?.ref, stack]);
 
   const goCrumb = (index: number) => {
-    resetTransient();
-    if (isPathBackend) {
-      const c = crumbs[index]!;
-      setStack([{ ref: c.ref, label: c.label }]);
-    } else {
-      setStack((s) => s.slice(0, index + 1));
-    }
+    void loadDirectory(isPathBackend ? [crumbs[index]!] : stack.slice(0, index + 1));
   };
 
   const canGoUp = isPathBackend ? Boolean(resolvedParent) : stack.length > 1;
   const goUp = () => {
-    resetTransient();
     if (isPathBackend) {
-      if (resolvedParent) setStack([{ ref: resolvedParent, label: resolvedParent }]);
+      if (resolvedParent) void loadDirectory([{ ref: resolvedParent, label: resolvedParent }]);
     } else {
-      setStack((s) => (s.length > 1 ? s.slice(0, -1) : s));
+      if (stack.length > 1) void loadDirectory(stack.slice(0, -1));
     }
   };
 
@@ -544,6 +536,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
   const selectJunk = () => setSelected(new Set(junkItems.map((e) => e.id)));
 
   const executeSearch = async (queryText: string, force = false) => {
+    if (searchBusy || loading || operationBusy) return;
     const q = queryText.trim();
     if (!q) {
       searchReqIdRef.current += 1;
@@ -597,22 +590,18 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
     if (searchState) {
       void executeSearch(searchState.query, force);
     } else {
-      reload(force);
+      void loadDirectory(stack, force);
     }
   };
 
   const handleSyncCloud = async () => {
     const targetRef = resolvedCurrent || currentRef || '';
-    if (!targetRef) return;
+    if (!targetRef || operationBusy) return;
     setSyncBusy(true);
     try {
       await api.syncExplorer(targetRef);
       toast.success('已同步云端变化');
-      if (searchState) {
-        await executeSearch(searchState.query, false);
-      } else {
-        reload(false);
-      }
+      setNeedsRefresh(true);
     } catch (err) {
       toast.error('同步失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -622,7 +611,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
 
   const handleUploadFile = async (file: File) => {
     const targetRef = resolvedCurrent || currentRef || '';
-    if (!targetRef) return;
+    if (!targetRef || operationBusy) return;
     setUploadBusy(true);
     setUploadingName(file.name);
     try {
@@ -631,8 +620,8 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
         '上传成功',
         `${res.name || file.name}${res.size ? ` (${formatBytes(res.size)})` : ''}`,
       );
-      setSearchState(null);
-      reload(false);
+      exitSearch();
+      setNeedsRefresh(true);
     } catch (err) {
       toast.error('上传失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -648,7 +637,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
       return;
     }
     const parentRef = resolvedCurrent || currentRef || '';
-    if (!parentRef) return;
+    if (!parentRef || operationBusy) return;
     setShareBusy(true);
     try {
       await api.addExplorerShareLink({
@@ -660,7 +649,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
       setShareOpen(false);
       setShareUrl('');
       setSharePassword('');
-      reload(false);
+      setNeedsRefresh(true);
     } catch (err) {
       toast.error('转存失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -674,7 +663,20 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
     setRenameValue(e.name);
   };
 
+  // 同步更新目录和搜索结果，避免写操作后再次请求云盘。
+  const updateEntries = (update: (entries: ExplorerEntry[]) => ExplorerEntry[]) => {
+    setData((prev) => prev && { ...prev, items: update(prev.items) });
+    setSearchState((prev) => prev && { ...prev, items: update(prev.items) });
+    setSelected(new Set());
+  };
+
+  const removeEntries = (refs: string[]) => {
+    const removed = new Set(refs);
+    updateEntries((entries) => entries.filter((entry) => !removed.has(entry.id)));
+  };
+
   const submitRename = async (e: ExplorerEntry) => {
+    if (operationBusy) return;
     const msg = validName(renameValue);
     if (msg) {
       toast.warning(msg);
@@ -689,8 +691,14 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
       await api.renameExplorer(e.id, renameValue.trim());
       toast.success('已重命名', `${e.name} → ${renameValue.trim()}`);
       setRenamingId(null);
-      setSelected(new Set());
-      handleRefresh(false);
+      const name = renameValue.trim();
+      const renamedPath = (path: string) => path.slice(0, path.lastIndexOf('/') + 1) + name;
+      updateEntries((entries) => entries.map((entry) => entry.id === e.id ? {
+        ...entry,
+        name,
+        id: isPathBackend ? renamedPath(entry.id) : entry.id,
+        full_path: entry.full_path ? renamedPath(entry.full_path) : undefined,
+      } : entry));
     } catch (err) {
       toast.error('重命名失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -699,6 +707,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
   };
 
   const submitMkdir = async () => {
+    if (operationBusy || !data || readOnly) return;
     const msg = validName(mkdirName);
     if (msg) {
       toast.warning(msg);
@@ -706,11 +715,22 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
     }
     setMkdirBusy(true);
     try {
-      await api.mkdirExplorer(resolvedCurrent, mkdirName.trim());
+      const res = await api.mkdirExplorer(resolvedCurrent, mkdirName.trim());
       toast.success('目录已创建', mkdirName.trim());
       setMkdirOpen(false);
       setMkdirName('');
-      reload(false);
+      exitSearch();
+      if (typeof res.id === 'string' && res.id) {
+        const folder: ExplorerEntry = {
+          id: res.id, name: mkdirName.trim(), is_dir: true, is_junk: false, kind: 'dir', size: 0, mtime: 0,
+        };
+        setData((prev) => prev && ({
+          ...prev,
+          items: [folder, ...prev.items.filter((item) => item.id !== folder.id)],
+        }));
+      } else {
+        setNeedsRefresh(true);
+      }
     } catch (err) {
       toast.error('新建目录失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -740,11 +760,14 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
   };
 
   const sendToPreview = async (entries: ExplorerEntry[]) => {
-    if (entries.length === 0) return;
+    if (entries.length === 0 || operationBusy || searchBusy || actionPending.current) return;
+    actionPending.current = true;
     setRowMenu(null);
     setPrepareBusy(true);
+    const requestId = listReqIdRef.current;
     try {
       const res = await api.prepareInbox(toTargets(entries));
+      if (requestId !== listReqIdRef.current) return;
       if (res.prepared > 0) {
         toast.success(
           '已送入待确认',
@@ -757,6 +780,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
     } catch (err) {
       toast.error('送入待确认失败', err instanceof Error ? err.message : undefined);
     } finally {
+      actionPending.current = false;
       setPrepareBusy(false);
     }
   };
@@ -767,7 +791,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
   };
 
   const confirmDelete = async () => {
-    if (!deleteConfirm) return;
+    if (!deleteConfirm || operationBusy) return;
     setDeleteBusy(true);
     try {
       const res = await api.deleteExplorer(deleteConfirm.refs, deleteConfirm.permanent);
@@ -778,8 +802,8 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
         `${n} 项${deleteConfirm.permanent ? '已彻底清除' : '已移出目录'}`,
       );
       setDeleteConfirm(null);
-      setSelected(new Set());
-      handleRefresh(false);
+      if (n === deleteConfirm.refs.length) removeEntries(deleteConfirm.refs);
+      else setNeedsRefresh(true);
     } catch (err) {
       toast.error(
         deleteConfirm.permanent ? '永久删除失败' : '删除失败',
@@ -797,7 +821,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
   };
 
   const submitTransfer = async () => {
-    if (!transferDraft) return;
+    if (!transferDraft || operationBusy) return;
     const destRef = transferDraft.destRef.trim();
     if (!destRef) {
       toast.warning('请选择目标目录');
@@ -816,6 +840,11 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
             : {}),
         });
         toast.success('移动完成', `已移动 ${res.moved ?? refs.length} 项`);
+        if (res.moved === refs.length && destRef !== resolvedCurrent && transferDraft.policy !== 'skip') {
+          removeEntries(refs);
+        } else {
+          setNeedsRefresh(true);
+        }
       } else {
         const res = await api.copyExplorer({
           refs,
@@ -823,10 +852,10 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
           conflict_policy: transferDraft.policy,
         });
         toast.success('复制完成', `已复制 ${res.copied ?? refs.length} 项`);
+        if (destRef === resolvedCurrent || searchState) setNeedsRefresh(true);
       }
       setTransferDraft(null);
       setSelected(new Set());
-      handleRefresh(false);
     } catch (err) {
       toast.error(
         transferDraft.mode === 'move' ? '移动失败' : '复制失败',
@@ -912,6 +941,8 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
     (error !== null && error.status === 400 && /尚未配置|未配置/.test(error.message));
   const goSettings = () => onNavigate('settings', 'storage');
   const ready = currentRef !== null;
+  const defaultRoot = roots?.items.find((item) => item.key === 'root' && item.configured && item.ref)
+    ?? roots?.items.find((item) => item.configured && item.ref);
 
   const space = data?.space;
   const spaceKnown = Boolean(space && space.total_space > 0);
@@ -925,12 +956,11 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
   const settingsGuide = (
     <EmptyState
       icon={<CloudOff size={20} />}
-      title="云盘存储尚未配置"
-      description="请先在「设置 → 存储」完成 CD2 或 115 连接配置。"
+      title="尚未配置云盘"
       actions={
         <Button size="sm" variant="primary" onClick={goSettings}>
           <SettingsIcon size={14} aria-hidden="true" />
-          前往设置
+          配置存储
         </Button>
       }
     />
@@ -947,11 +977,21 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
     ) : rootsError ? (
       <EmptyState
         icon={<AlertCircle size={20} />}
-        title="加载书签失败"
+        title="读取快捷目录失败"
         description={rootsError}
         actions={
           <Button size="sm" onClick={() => window.location.reload()}>
             重试
+          </Button>
+        }
+      />
+    ) : defaultRoot ? (
+      <EmptyState
+        icon={<FolderOpen size={22} />}
+        title="选择要浏览的目录"
+        actions={
+          <Button variant="primary" onClick={() => openRoot(defaultRoot)}>
+            打开{getRootDisplayMeta(defaultRoot, categories).label}
           </Button>
         }
       />
@@ -975,7 +1015,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
         title="读取目录失败"
         description={error.message}
         actions={
-          <Button size="sm" onClick={() => reload(false)}>
+          <Button size="sm" onClick={() => void loadDirectory(stack)}>
             <RefreshCw size={14} aria-hidden="true" />
             重试
           </Button>
@@ -987,8 +1027,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
       <EmptyState
         compact
         icon={<Search size={20} />}
-        title="未找到匹配条目"
-        description={`关键词「${searchState.query}」下无结果`}
+        title="没有匹配的文件"
         actions={
           <Button size="sm" onClick={exitSearch}>
             退出搜索
@@ -999,7 +1038,6 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
       <EmptyState
         icon={<FolderOpen size={20} />}
         title="当前目录为空"
-        description="可新建目录或上传文件到此位置。"
         actions={
           <>
             {!readOnly ? (
@@ -1008,7 +1046,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
                 新建目录
               </Button>
             ) : null}
-            <Button size="sm" onClick={() => reload(false)}>
+            <Button size="sm" onClick={() => void loadDirectory(stack)}>
               <RefreshCw size={14} aria-hidden="true" />
               刷新
             </Button>
@@ -1125,7 +1163,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
                               disabled={prepareBusy}
                               onClick={() => void sendToPreview([e])}
                             >
-                              整理
+                              预览
                             </Button>
                           )}
                           <button
@@ -1183,7 +1221,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
         key={r.key}
         type="button"
         className={`nav-item explorer-nav-item${activeKey === r.key ? ' active' : ''}${!r.configured ? ' is-unconfigured' : ''}`}
-        disabled={!r.configured}
+        disabled={!r.configured || loading || operationBusy}
         title={r.configured ? r.ref : '未配置，请到设置 → 存储中填写'}
         onClick={() => openRoot(r)}
       >
@@ -1206,8 +1244,8 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
   return (
     <div className="stack" data-testid="explorer-page">
       <PageHeader
-        title="云盘浏览"
-        actions={
+        title="云盘文件"
+        actions={data ? (
           <>
             <input
               ref={uploadInputRef}
@@ -1222,7 +1260,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
             />
             {canUpload ? (
               <Button
-                disabled={!ready || Boolean(error) || uploadBusy}
+                disabled={operationBusy || searchBusy}
                 loading={uploadBusy}
                 data-testid="explorer-upload-btn"
                 onClick={() => uploadInputRef.current?.click()}
@@ -1233,7 +1271,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
             ) : null}
             {canAddShareLink ? (
               <Button
-                disabled={!ready || Boolean(error)}
+                disabled={operationBusy || searchBusy}
                 data-testid="explorer-share-btn"
                 onClick={() => setShareOpen(true)}
               >
@@ -1243,23 +1281,23 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
             ) : null}
             {canOfflineDownload ? (
               <Button
-                disabled={!ready || Boolean(error)}
+                disabled={operationBusy || searchBusy}
                 data-testid="explorer-offline-btn"
                 onClick={() => setOfflineOpen(true)}
               >
                 <CloudDownload size={14} aria-hidden="true" />
-                离线下载到此目录
+                离线下载
               </Button>
             ) : null}
             <Button
-              disabled={!ready || Boolean(error) || readOnly}
+              disabled={readOnly || operationBusy || searchBusy}
               onClick={() => setMkdirOpen(true)}
             >
               <FolderPlus size={14} aria-hidden="true" />
               新建目录
             </Button>
           </>
-        }
+        ) : undefined}
       />
 
       <div className="split-exp">
@@ -1309,13 +1347,14 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
           </div>
         </section>
 
-        <section className="panel">
+        <section className="panel" aria-busy={loading || searchBusy}>
+          {ready ? (
           <div className="panel-head u-wrap">
             <div className="panel-title u-min-w-0 u-wrap">
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={!canGoUp}
+                disabled={!canGoUp || loading || operationBusy}
                 onClick={goUp}
                 aria-label="返回上级"
               >
@@ -1345,6 +1384,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
                           <button
                             type="button"
                             className="u-accent"
+                            disabled={loading || operationBusy}
                             onClick={() => goCrumb(i)}
                           >
                             {c.label}
@@ -1381,7 +1421,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
                     size="sm"
                     type="submit"
                     loading={searchBusy}
-                    disabled={!ready || loading || !searchInput.trim()}
+                    disabled={loading || operationBusy || !searchInput.trim()}
                     data-testid="explorer-search-btn"
                   >
                     搜索
@@ -1397,7 +1437,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={!ready || loading || searchBusy}
+                disabled={loading || searchBusy || operationBusy}
                 onClick={() => handleRefresh(false)}
                 aria-label="刷新"
               >
@@ -1407,29 +1447,43 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={!ready || loading || searchBusy}
+                disabled={loading || searchBusy || operationBusy}
                 data-testid="explorer-force-refresh"
                 onClick={() => handleRefresh(true)}
                 aria-label="强制刷新"
               >
                 <RotateCw size={14} aria-hidden="true" />
-                强刷
+                强制刷新
               </Button>
               {canSyncFromCloud ? (
                 <Button
                   size="sm"
                   variant="ghost"
                   loading={syncBusy}
-                  disabled={!ready || loading}
+                  disabled={loading || searchBusy || operationBusy}
                   data-testid="explorer-sync-btn"
                   onClick={() => void handleSyncCloud()}
                 >
                   <RefreshCw size={14} aria-hidden="true" />
-                  同步云端变化
+                  同步云盘
                 </Button>
               ) : null}
             </div>
           </div>
+          ) : null}
+
+          {needsRefresh ? (
+            <Callout
+              tone="info"
+              actions={
+                <Button size="sm" disabled={operationBusy || searchBusy} onClick={() => void loadDirectory(stack, true)}>
+                  刷新目录
+                </Button>
+              }
+            >
+              目录内容可能已变化
+            </Callout>
+          ) : null}
 
           {spaceKnown && space ? (
             <div className="explorer-space-bar" data-testid="explorer-space-bar">
@@ -1475,7 +1529,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
                 </span>
               </div>
               <Button size="sm" variant="secondary" onClick={exitSearch}>
-                退出搜索，返回原目录
+                退出搜索
               </Button>
             </div>
           ) : null}
@@ -1483,6 +1537,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
           {selectedEntries.length >= 1 ? (
             <div
               className="explorer-batch-bar"
+              inert={operationBusy || searchBusy}
               role="region"
               aria-label="批量操作"
               data-testid="explorer-batch-bar"
@@ -1502,7 +1557,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
                   loading={prepareBusy}
                   onClick={() => void sendToPreview(selectedEntries)}
                 >
-                  送入待确认
+                  预览
                 </Button>
                 {canMove ? (
                   <Button
@@ -1557,7 +1612,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
             </div>
           ) : null}
 
-          {tableBody}
+          <div inert={operationBusy || searchBusy}>{tableBody}</div>
 
           {activeRoot && !error && items.length > 0 ? (
             <div className="toolbar is-bordered-top">
@@ -1632,7 +1687,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
                   onClick={() => void sendToPreview([menuEntry])}
                 >
                   <FolderInput size={14} aria-hidden="true" />
-                  送入待确认
+                  预览
                 </button>
               ) : null}
 

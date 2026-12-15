@@ -52,12 +52,12 @@ export function LearningAliasesPage({
       <PageHeader title="学习与别名" />
       <SectionTabs<LearningTabId>
         id="learning"
-        label="学习与别名标签"
+        label="学习与别名"
         active={currentTab}
         onChange={handleTabChange}
         tabs={[
           { id: 'learn', label: '学习建议', badge: learnCount },
-          { id: 'aliases', label: '别名映射' },
+          { id: 'aliases', label: '标题别名' },
         ]}
       />
       {currentTab === 'learn' ? (

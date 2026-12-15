@@ -200,9 +200,13 @@ export function actionLabel(action: string): string {
     case 'ingested':
       return '已入库';
     case 'dry_run':
-      return '试运行';
+      return '预览';
     case 'review':
       return '待确认';
+    case 'skipped_settling':
+      return '等待文件稳定';
+    case 'deleted_no_video':
+      return '无合格视频';
     case 'skipped':
       return '已跳过';
     case 'dismissed':
@@ -222,13 +226,13 @@ export function phaseLabel(phase: string): string {
     case 'scanning':
       return '扫描目录';
     case 'scraping':
-      return '刮削元数据';
+      return '查找影片资料';
     case 'organizing':
-      return '云端整理';
+      return '整理文件';
     case 'cleaning':
-      return '清理垃圾';
+      return '清理文件';
     case 'cancelling':
-      return '正在中止';
+      return '正在停止';
     default:
       return phase;
   }
