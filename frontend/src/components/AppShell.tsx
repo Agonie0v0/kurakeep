@@ -162,9 +162,7 @@ export function AppShell({
         id: `section:${sec.id}`,
         group: secGroup,
         title: sec.name,
-        subtitle: sec.tabs
-          ? sec.tabs.map((t) => t.label).join(' · ')
-          : sec.keywords || undefined,
+        keywords: sec.keywords,
         hint: sec.id === currentPage && !currentSubTab ? '当前' : undefined,
         run: () => onNavigate(sec.id),
       });
@@ -174,7 +172,7 @@ export function AppShell({
             id: `tab:${sec.id}:${tab.id}`,
             group: sec.name,
             title: `${sec.name} · ${tab.label}`,
-            subtitle: tab.keywords || undefined,
+            keywords: tab.keywords,
             hint:
               sec.id === currentPage && tab.id === currentSubTab
                 ? '当前'
@@ -188,14 +186,14 @@ export function AppShell({
       id: `theme:${preset.id}`,
       group: '主题',
       title: `切换主题：${preset.name}`,
-      subtitle: preset.subtitle,
+      keywords: preset.subtitle,
       run: () => appearance.selectPreset(preset.id),
     }));
     const privacyCmd: CommandItem = {
       id: 'action:privacy',
       group: '外观',
       title: '隐私模式（隐藏封面）',
-      subtitle: '遮罩全站海报、剧照与演员头像',
+      keywords: '遮罩 海报 剧照 演员头像',
       hint: privacyMode ? '已开启' : undefined,
       run: () => appearance.setPrivacyMode(!privacyMode),
     };
@@ -268,7 +266,7 @@ export function AppShell({
 
         <button className="rail-foot" data-testid="rail-telemetry" onClick={() => onNavigate('health')} title="查看系统体检">
           <span className={`dot ${sseConnected ? 'ok' : 'warn'}`} />
-          <span>{sseConnected ? '实时连接' : '轮询模式'}</span>
+          <span>{sseConnected ? '实时更新' : '定时更新'}</span>
           <span className="brand-ver">{versionText}</span>
         </button>
       </aside>
@@ -490,7 +488,7 @@ export function AppShell({
         onOpen={openPalette}
         onLibrarySearch={onLibrarySearch}
         items={items}
-        placeholder="搜索板块、番号、演员或操作（如 查重 / 重命名 / 死链 / 备份）"
+        placeholder="搜索页面、影片或操作"
       />
     </div>
   );

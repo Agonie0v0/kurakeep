@@ -9,7 +9,6 @@ import { computeReviewConfidence, type QueueStatusFilter } from './types';
 
 export interface ReviewQueueListProps {
   loading: boolean;
-  scanning: boolean;
   items: ReviewItem[];
   selectableIds: number[];
   queueStatus: QueueStatusFilter;
@@ -21,10 +20,8 @@ export interface ReviewQueueListProps {
   selectAllRef: RefObject<HTMLInputElement | null>;
   reviewBusyMap: Record<number, string>;
   batchBusy: boolean;
-  engineRunning: boolean;
   onSelectReview: (id: number, reveal?: boolean) => void;
   onSwitchToBrowse: () => void;
-  onScanAll: () => void;
   onClearQuery: () => void;
   onResetFilters?: () => void;
   onToggleSelectAll: () => void;
@@ -38,7 +35,6 @@ export interface ReviewQueueListProps {
 export function ReviewQueueList(props: ReviewQueueListProps) {
   const {
     loading,
-    scanning,
     items,
     selectableIds,
     queueStatus,
@@ -52,7 +48,6 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
     batchBusy,
     onSelectReview,
     onSwitchToBrowse,
-    onScanAll,
     onClearQuery,
     onResetFilters,
     onToggleSelectAll,
@@ -85,16 +80,13 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
             query || typeFiltered
               ? '未找到匹配项目'
               : queueStatus === 'pending'
-                ? '待确认队列为空'
+                ? '暂无待确认项目'
                 : '暂无记录'
           }
           actions={
             <>
               <Button size="sm" variant="primary" onClick={onSwitchToBrowse}>
                 查看收件箱
-              </Button>
-              <Button size="sm" loading={scanning} onClick={onScanAll}>
-                重新扫描
               </Button>
               {query || typeFiltered ? (
                 <Button size="sm" variant="ghost" onClick={onResetFilters ?? onClearQuery}>

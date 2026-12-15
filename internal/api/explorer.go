@@ -1242,16 +1242,8 @@ func (s *Server) handleExplorerDownload(w http.ResponseWriter, r *http.Request) 
 		fileName = "download"
 	}
 
-	src, err := fac.GetDownloadSource(ctx, ref, storage.DownloadOptions{
-		Cd2HttpBaseURL:   cfg.Cover.Cd2HttpBaseURL,
-		LocalMountPrefix: cfg.Cover.LocalMountPrefix,
-	})
-	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-
-	// Never expose upstream CD2/115 URLs or Bearer tokens to the browser.
+	// This URL only points back to our authenticated handler. Resolve the
+	// remote ticket once, when the browser actually requests the stream.
 	if mode == "url" {
 		streamURL := "/api/explorer/download?ref=" + url.QueryEscape(ref) + "&mode=stream"
 		if strings.TrimSpace(r.URL.Query().Get("name")) != "" {
@@ -1265,6 +1257,14 @@ func (s *Server) handleExplorerDownload(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	src, err := fac.GetDownloadSource(ctx, ref, storage.DownloadOptions{
+		Cd2HttpBaseURL:   cfg.Cover.Cd2HttpBaseURL,
+		LocalMountPrefix: cfg.Cover.LocalMountPrefix,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
 	if src.LocalPath != "" {
 		f, err := os.Open(src.LocalPath)
 		if err != nil {
@@ -1297,7 +1297,12 @@ func (s *Server) handleExplorerDownload(w http.ResponseWriter, r *http.Request) 
 		upReq.Header.Set(k, v)
 	}
 
-	upResp, err := explorerDownloadClient.Do(upReq)
+	var upResp *http.Response
+	if direct, ok := client.(*storage.P115Client); ok {
+		upResp, err = direct.OpenDownload(explorerDownloadClient, upReq)
+	} else {
+		upResp, err = explorerDownloadClient.Do(upReq)
+	}
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "请求远端下载流失败: "+err.Error())
 		return

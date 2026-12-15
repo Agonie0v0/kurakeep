@@ -45,7 +45,7 @@ import type {
 
 export interface OfflinePageProps {
   onNavigate: (page: NavPage, subTab?: string) => void;
-  onTriggerRun: (dryRun: boolean) => Promise<void>;
+  onConfirmRun: () => void;
   onOfflineCountChange?: (count: number) => void;
   refreshNonce?: number;
 }
@@ -72,7 +72,7 @@ function inferSourceTag(task: OfflineTask): string | null {
 
 export function OfflinePage({
   onNavigate,
-  onTriggerRun,
+  onConfirmRun,
   onOfflineCountChange,
   refreshNonce = 0,
 }: OfflinePageProps) {
@@ -94,9 +94,6 @@ export function OfflinePage({
   const [clearScope, setClearScope] = useState<'done' | 'failed' | null>(null);
   const [clearBusy, setClearBusy] = useState(false);
 
-  const [organizeConfirmOpen, setOrganizeConfirmOpen] = useState(false);
-  const [organizeBusy, setOrganizeBusy] = useState(false);
-
   const onCountRef = useRef(onOfflineCountChange);
   onCountRef.current = onOfflineCountChange;
   const mounted = useRef(false);
@@ -117,16 +114,14 @@ export function OfflinePage({
   }, []);
 
   const loadTasks = useCallback(
-    async (silent = false, force = false) => {
+    async (silent = false, sync = false) => {
       if (!mounted.current) return;
       const request = ++taskRequest.current;
       if (silent) setRefreshing(true);
       else setLoading(true);
       setLoadError('');
       try {
-        const res = await api.listOfflineTasks(
-          force ? { sync: true, force: true } : false,
-        );
+        const res = await api.listOfflineTasks(sync);
         if (request !== taskRequest.current) return;
         setData(res);
         setFallbackCtx(null);
@@ -151,7 +146,7 @@ export function OfflinePage({
         if (request !== taskRequest.current) return;
         const msg = err instanceof Error ? err.message : '读取离线任务失败';
         setLoadError(msg);
-        if (silent) toast.error(force ? '同步云端离线任务失败' : '读取离线任务失败', msg);
+        if (silent) toast.error(sync ? '同步失败' : '读取离线任务失败', msg);
 
         const fb = await resolveOfflineFallback(err);
         if (request !== taskRequest.current) return;
@@ -169,7 +164,7 @@ export function OfflinePage({
 
   useEffect(() => {
     mounted.current = true;
-    void loadTasks(data !== null, false);
+    void loadTasks(data !== null);
     void syncAutoOrganizeConfig();
     return () => {
       mounted.current = false;
@@ -246,7 +241,7 @@ export function OfflinePage({
         });
       }
       toast.success('已重试离线任务', task.name || task.url || task.info_hash);
-      await loadTasks(true, false);
+      await loadTasks(true);
     } catch (err) {
       toast.error('重试失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -264,7 +259,7 @@ export function OfflinePage({
       });
       toast.success('已删除离线任务');
       setDeleteTarget(null);
-      await loadTasks(true, false);
+      await loadTasks(true);
     } catch (err) {
       toast.error('删除任务失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -279,21 +274,11 @@ export function OfflinePage({
       await api.deleteOfflineTasks({ scope: clearScope });
       toast.success(clearScope === 'done' ? '已清理已完成任务' : '已清理异常任务');
       setClearScope(null);
-      await loadTasks(true, false);
+      await loadTasks(true);
     } catch (err) {
       toast.error('清理失败', err instanceof Error ? err.message : undefined);
     } finally {
       setClearBusy(false);
-    }
-  };
-
-  const handleOrganizeConfirm = async () => {
-    setOrganizeBusy(true);
-    try {
-      await onTriggerRun(false);
-      setOrganizeConfirmOpen(false);
-    } finally {
-      setOrganizeBusy(false);
     }
   };
 
@@ -318,7 +303,6 @@ export function OfflinePage({
         ? Math.max(0, quotaTotal - quotaRemain)
         : undefined;
   const quotaKnown = quotaTotal > 0;
-  const backendLabel = effectiveBackend ? effectiveBackend.toUpperCase() : '115 / CD2';
 
   return (
     <div className="stitch-view">
@@ -327,9 +311,6 @@ export function OfflinePage({
       <section className="stitch-card stitch-card-pad" aria-label="新建离线任务">
         <div className="stitch-card-head">
           <h2 className="stitch-card-title">新建离线任务</h2>
-          {effectiveBackend ? (
-            <span className="stitch-pill mono">{backendLabel}</span>
-          ) : null}
         </div>
         <OfflineComposer
           targets={targets}
@@ -344,7 +325,7 @@ export function OfflinePage({
             writeOfflineAutoOrganize(next);
           }}
           onNavigate={onNavigate}
-          onSubmitted={() => loadTasks(true, false)}
+          onSubmitted={() => loadTasks(true)}
         />
       </section>
 
@@ -364,7 +345,7 @@ export function OfflinePage({
               >
                 {data.synced_at
                   ? `上次同步 ${formatShortTime(data.synced_at)}`
-                  : '仅本地缓存 · 未同步云端'}
+                  : '尚未同步'}
               </span>
             ) : null}
             {quotaKnown ? (
@@ -373,8 +354,8 @@ export function OfflinePage({
                 data-testid="offline-quota"
               >
                 {quotaRemain !== undefined
-                  ? `配额 剩余 ${quotaRemain} / ${quotaTotal}`
-                  : `配额 已用 ${quotaUsed ?? 0} / ${quotaTotal}`}
+                  ? `剩余 ${quotaRemain} / ${quotaTotal}`
+                  : `已用 ${quotaUsed ?? 0} / ${quotaTotal}`}
               </span>
             ) : null}
           </div>
@@ -408,7 +389,7 @@ export function OfflinePage({
             <Button
               size="sm"
               loading={refreshing}
-              disabled={loading || !effectiveConfigured || !effectiveSupported}
+              disabled={loading || refreshing || !effectiveConfigured || !effectiveSupported}
               data-testid="offline-refresh"
               onClick={() => void loadTasks(true, true)}
             >
@@ -443,7 +424,7 @@ export function OfflinePage({
                 tone="danger"
                 role="alert"
                 actions={
-                  <Button size="sm" onClick={() => void loadTasks(false, false)}>
+                  <Button size="sm" onClick={() => void loadTasks(false)}>
                     重试
                   </Button>
                 }
@@ -451,49 +432,12 @@ export function OfflinePage({
                 {loadError}
               </Callout>
             </div>
-          ) : loading && !data ? null : tasks.length === 0 ? (
+          ) : (loading && !data) || !effectiveConfigured || !effectiveSupported ? null : tasks.length === 0 ? (
             <div className="u-p-4">
               <EmptyState
                 compact
                 icon={<Download size={20} />}
-                title={
-                  !effectiveConfigured
-                    ? '尚未配置云盘存储'
-                    : !effectiveSupported
-                      ? '当前存储后端不支持离线下载'
-                      : data?.synced_at
-                        ? '当前暂无离线任务'
-                        : '尚未同步云端离线任务'
-                }
-                description={
-                  !effectiveConfigured
-                    ? '请先在系统设置中完成存储连接配置。'
-                    : !effectiveSupported
-                      ? '请切换到支持离线下载的云盘存储后端。'
-                      : '为降低云盘风控，打开页面默认不自动拉取云端历史任务；点击「同步云端」仅拉取最新一页。'
-                }
-                actions={
-                  !effectiveConfigured ? (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      onClick={() => onNavigate('settings', 'storage')}
-                    >
-                      配置存储
-                    </Button>
-                  ) : effectiveSupported ? (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      loading={refreshing}
-                      data-testid="offline-empty-sync"
-                      onClick={() => void loadTasks(true, true)}
-                    >
-                      <RefreshCw size={13} aria-hidden="true" />
-                      同步云端
-                    </Button>
-                  ) : undefined
-                }
+                title="暂无离线任务"
               />
             </div>
           ) : filteredTasks.length === 0 ? (
@@ -597,10 +541,10 @@ export function OfflinePage({
                                   size="sm"
                                   variant="primary"
                                   data-testid="offline-organize-btn"
-                                  onClick={() => setOrganizeConfirmOpen(true)}
+                                  onClick={onConfirmRun}
                                 >
                                   <Play size={12} aria-hidden="true" />
-                                  整理
+                                  整理收件箱
                                 </Button>
                                 <Button
                                   size="sm"
@@ -688,20 +632,6 @@ export function OfflinePage({
           if (!clearBusy) setClearScope(null);
         }}
         onConfirm={() => void handleClearScopeConfirm()}
-      />
-
-      <ConfirmDialog
-        open={organizeConfirmOpen}
-        title="确认立即整理"
-        tone="warning"
-        confirmLabel="立即整理"
-        busyLabel="启动中…"
-        busy={organizeBusy}
-        description="立即扫描收件箱并执行整理入库？"
-        onCancel={() => {
-          if (!organizeBusy) setOrganizeConfirmOpen(false);
-        }}
-        onConfirm={() => void handleOrganizeConfirm()}
       />
     </div>
   );

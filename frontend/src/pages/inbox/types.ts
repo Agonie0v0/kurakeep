@@ -83,7 +83,7 @@ export interface ReviewConfidenceInfo {
 }
 
 export function computeReviewConfidence(item: ReviewItem): ReviewConfidenceInfo {
-  if (item.status === 'approved') return { text: '已批准', tone: 'ok' };
+  if (item.status === 'approved') return { text: '已入库', tone: 'ok' };
   if (item.status === 'dismissed') return { text: '已忽略', tone: 'neutral' };
 
   const norm = normalizeReviewItem(item);

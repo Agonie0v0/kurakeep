@@ -35,7 +35,7 @@ export interface ThemePresetMeta {
 export const THEME_PRESETS: readonly ThemePresetMeta[] = [
   {
     id: 'liquid-glass',
-    name: '湖畔青瓷',
+    name: '青瓷',
     subtitle: '默认 · 清透青绿',
     scheme: 'light',
     preview: {

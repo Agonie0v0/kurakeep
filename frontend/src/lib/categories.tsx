@@ -291,7 +291,7 @@ export function isScrapeCategory(
 export function pipelineLabel(pipeline: PipelineType | string): string {
   switch (pipeline) {
     case 'scrape':
-      return '刮削入库';
+      return '匹配影片资料';
     case 'clean':
       return '清洗抽帧';
     case 'archive':

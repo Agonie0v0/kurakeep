@@ -1,5 +1,5 @@
 /**
- * 兼容层：旧的「沙盒与规则」页已并入「刮削实验室」。
+ * 兼容层：旧的「沙盒与规则」页已并入「规则测试」。
  * 保留旧导出名，供尚未迁移的引用使用。
  */
 import { ScraperLabPage, type ScraperLabPageProps } from './ScraperLabPage';

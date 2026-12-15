@@ -22,6 +22,7 @@ export function useReviewQueue(
   const [queueBatchBusy, setQueueBatchBusy] = useState<'dry' | 'live' | null>(null);
   const queueSelectAllRef = useRef<HTMLInputElement | null>(null);
   const loadSeqRef = useRef(0);
+  const scanningRef = useRef(false);
 
   const setReviewBusy = useCallback((id: number, action?: string) => {
     setReviewBusyMap((prev) => {
@@ -61,6 +62,8 @@ export function useReviewQueue(
   );
 
   const handleScanAllReview = async () => {
+    if (scanningRef.current || queueLoading) return;
+    scanningRef.current = true;
     const seq = ++loadSeqRef.current;
     setQueueScanning(true);
     try {
@@ -71,14 +74,13 @@ export function useReviewQueue(
       setQueueItems(list);
       publishPendingCount(list.length);
       setSelectedReviewIds(new Set());
-      toast.success('全量扫描预览完成', `新发现 / 更新 ${res.scanned ?? list.length} 条`);
+      toast.success('扫描完成', `新增或更新 ${res.scanned ?? list.length} 项`);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
-      toast.error('全量扫描失败', err instanceof Error ? err.message : undefined);
+      toast.error('扫描失败', err instanceof Error ? err.message : undefined);
     } finally {
-      if (seq === loadSeqRef.current) {
-        setQueueScanning(false);
-      }
+      scanningRef.current = false;
+      setQueueScanning(false);
     }
   };
 
@@ -87,7 +89,7 @@ export function useReviewQueue(
     try {
       const res = await api.approveReview(item.id, dryRun);
       toast.success(
-        dryRun ? '试运行完成' : '已确认入库',
+        dryRun ? '模拟整理完成' : '已确认入库',
         res.record?.target_dir || item.preview_target_dir || item.source_name,
       );
       if (!dryRun) {
@@ -100,7 +102,7 @@ export function useReviewQueue(
         await syncReviewsAndCount();
       }
     } catch (err) {
-      toast.error('批准操作失败', err instanceof Error ? err.message : undefined);
+      toast.error('入库失败', err instanceof Error ? err.message : undefined);
     } finally {
       setReviewBusy(item.id);
     }
@@ -151,12 +153,12 @@ export function useReviewQueue(
           res.errors?.slice(0, 3).join('；'),
         );
       } else {
-        toast.success(dryRun ? `已完成 ${res.approved} 条试运行` : `已入库 ${res.approved} 条`);
+        toast.success(dryRun ? `已完成 ${res.approved} 条模拟整理` : `已入库 ${res.approved} 条`);
       }
       await loadQueue(queueStatus);
       await syncReviewsAndCount();
     } catch (err) {
-      toast.error('批量批准失败', err instanceof Error ? err.message : undefined);
+      toast.error('批量入库失败', err instanceof Error ? err.message : undefined);
     } finally {
       setQueueBatchBusy(null);
     }
@@ -243,7 +245,7 @@ export function useReviewQueue(
     queueItems, queueStatus, setQueueStatus, queueQuery, setQueueQuery,
     queueLoading, queueScanning, selectedReviewIds, setSelectedReviewIds,
     queueExpanded, reviewBusyMap, queueBatchBusy,
-    queueBusyGlobal: queueBatchBusy !== null, queueSelectAllRef,
+    queueBusyGlobal: queueBatchBusy !== null || Object.keys(reviewBusyMap).length > 0, queueSelectAllRef,
     filteredQueueItems, selectableQueueIds, visibleSelectedReviewIds, allQueueSelected,
     setReviewBusy, updateQueueItem, loadQueue, handleScanAllReview,
     handleApproveReviewOne, handleDismissReviewOne, handleRestoreReviewOne,

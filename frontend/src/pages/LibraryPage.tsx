@@ -123,7 +123,7 @@ function LibrarySearch({
 
 const ACTION_OPTIONS = [
   ['ingested', '仅入库成功'],
-  ['', '全部动作（含试运行）'],
+  ['', '全部记录（含预览）'],
   ['review', '待确认'],
   ['skipped', '已跳过'],
   ['dismissed', '已忽略'],
@@ -417,7 +417,7 @@ export const LibraryPage = memo(function LibraryPage({
     quality !== '4K' && quality && (quality === 'unknown' ? '未知画质' : quality),
     provider,
     selectedTag,
-    linkStatus && '仅死链',
+    linkStatus && '仅文件失效',
     embyStatus && (embyStatus === 'missing' ? 'Emby 未匹配' : 'Emby 待同步'),
     suspectOnly && '疑似假片',
     action !== 'ingested' && ACTION_OPTIONS.find(([value]) => value === action)?.[1],
@@ -498,7 +498,7 @@ export const LibraryPage = memo(function LibraryPage({
     item.link_status === 'missing' || item.emby_status === 'missing' ? (
       <div className="emby-corner-marks">
         {item.link_status === 'missing' ? (
-          <span className="emby-corner-dot is-danger" title="死链" aria-label="死链" />
+          <span className="emby-corner-dot is-danger" title="文件失效" aria-label="文件失效" />
         ) : null}
         {item.emby_status === 'missing' ? (
           <span
@@ -558,7 +558,6 @@ export const LibraryPage = memo(function LibraryPage({
         <EmptyState
           icon={<Users size={20} />}
           title="暂无演员统计"
-          description={actorQuery ? '没有匹配该关键词的演员。' : '影片入库后，这里会显示有演职员信息的演员。'}
           actions={actorQuery && <Button onClick={() => handleSearch('')}>清空搜索</Button>}
         />
       );
@@ -615,7 +614,7 @@ export const LibraryPage = memo(function LibraryPage({
                 item.action !== 'ingested'
                   ? actionLabel(item.action)
                   : isTruthyFlag(item.dry_run)
-                    ? '试运行'
+                    ? '预览'
                     : '';
               const rating = item.user_rating ?? 0;
               return (
@@ -660,7 +659,7 @@ export const LibraryPage = memo(function LibraryPage({
                     <div className="u-flex u-wrap u-items-center u-gap-1">
                       {embyStatusBadge(item.emby_status)}
                       {item.link_status === 'missing' ? (
-                        <span className="badge b-danger">死链</span>
+                        <span className="badge b-danger">文件失效</span>
                       ) : null}
                       {item.suspect_reason ? (
                         <span className="badge b-warn" title={item.suspect_reason}>
@@ -721,7 +720,6 @@ export const LibraryPage = memo(function LibraryPage({
           <EmptyState
             icon={<Clapperboard size={20} />}
             title="没有符合筛选条件的影片"
-            description="换个关键词，或放宽类型、画质、评分、标签或演员筛选。"
             actions={
               <Button size="sm" onClick={resetAllKuraKeepFilters}>
                 重置筛选
@@ -733,18 +731,10 @@ export const LibraryPage = memo(function LibraryPage({
         <div className="panel-body">
           <EmptyState
             icon={<Clapperboard size={20} />}
-            title="媒体库还是空的"
-            description="成功整理入库的影片会自动出现在这里。"
+            title="暂无影片"
             actions={
               onNavigate ? (
-                <>
-                  <Button size="sm" variant="primary" onClick={() => onNavigate('inbox', 'browse')}>
-                    前往收件箱
-                  </Button>
-                  <Button size="sm" onClick={() => onNavigate('overview')}>
-                    回到概览
-                  </Button>
-                </>
+                <Button size="sm" variant="primary" onClick={() => onNavigate('inbox', 'browse')}>手动整理</Button>
               ) : undefined
             }
           />
@@ -986,14 +976,14 @@ export const LibraryPage = memo(function LibraryPage({
                     </Chip>
                     <Chip
                       active={linkStatus === 'missing'}
-                      aria-label="仅看死链"
+                      aria-label="仅看文件失效"
                       data-testid="filter-deadlink"
                       onClick={() => {
                         setLinkStatus((v) => (v === 'missing' ? '' : 'missing'));
                         setPage(1);
                       }}
                     >
-                      仅死链
+                      仅文件失效
                     </Chip>
                     <Chip
                       active={embyStatus === 'pending'}
@@ -1042,7 +1032,7 @@ export const LibraryPage = memo(function LibraryPage({
                     {summaryProviders.length > 0 || provider ? (
                       <select
                         className="input emby-filter-select"
-                        aria-label="按刮削源筛选"
+                        aria-label="按资料源筛选"
                         data-testid="filter-provider-select"
                         value={provider}
                         onChange={(e) => {
@@ -1050,7 +1040,7 @@ export const LibraryPage = memo(function LibraryPage({
                           setPage(1);
                         }}
                       >
-                        <option value="">全部刮削源</option>
+                        <option value="">全部资料源</option>
                         {summaryProviders.map((p) => (
                           <option key={p.name} value={p.name}>
                             {p.count ? `${p.name} (${p.count})` : p.name}
@@ -1098,9 +1088,9 @@ export const LibraryPage = memo(function LibraryPage({
                         </option>
                       ))}
                     </select>
-                    {summary.loading && <span className="t-meta" role="status">正在读取标签和刮削源…</span>}
+                    {summary.loading && <span className="t-meta" role="status">正在读取标签和资料源…</span>}
                     {summary.error && (
-                      <Button size="sm" onClick={summary.reload}>重试读取标签和刮削源</Button>
+                      <Button size="sm" onClick={summary.reload}>重试读取标签和资料源</Button>
                     )}
                   </div>
                 </>

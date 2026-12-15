@@ -101,11 +101,11 @@ export function EmbyServerSection({
       setTestResult(res);
       if (res.ok) {
         toast.success(
-          'Emby 连通测试通过',
+          'Emby 已连接',
           [res.server_name, res.version].filter(Boolean).join(' · ') || res.message,
         );
       } else {
-        toast.error('Emby 连通失败', res.message);
+        toast.error('Emby 连接失败', res.message);
       }
     } catch (err) {
       toast.error('测试 Emby 失败', err instanceof Error ? err.message : undefined);
@@ -130,7 +130,7 @@ export function EmbyServerSection({
           desc="入库后自动刷新媒体库并检查可见性"
           checked={emby.enabled}
           onChange={(v) => updateEmby({ enabled: v })}
-          ariaLabel="启用 Emby 联动与异步验收"
+          ariaLabel="入库后同步 Emby"
         />
       </div>
 
@@ -167,7 +167,7 @@ export function EmbyServerSection({
             onChange={(e) => onEmbyApiKeyChange(e.target.value)}
             placeholder={
               embyApiKeyInput === CLEAR_SECRET_SENTINEL
-                ? '保存后将清空已存 API Key（输入新值可覆盖）'
+                ? '保存后清空，输入新值可替换'
                 : emby.api_key_set
                   ? '留空保持不变'
                   : 'Emby API Key'
@@ -175,7 +175,7 @@ export function EmbyServerSection({
           />
         </Field>
 
-        <Field label="定点刷新延迟" htmlFor="cfg-emby-refresh-delay">
+        <Field label="入库后多久刷新" htmlFor="cfg-emby-refresh-delay">
           <NumberUnit
             id="cfg-emby-refresh-delay"
             min={0}
@@ -187,7 +187,7 @@ export function EmbyServerSection({
         </Field>
 
         <Field
-          label="可见性验收延迟"
+          label="刷新后多久检查"
           htmlFor="cfg-emby-verify-delay"
           hint="0 表示不等待延迟或关闭延时验收"
         >
@@ -208,7 +208,7 @@ export function EmbyServerSection({
           title={
             testResult.ok
               ? `Emby 连通正常${testResult.server_name ? ` · ${testResult.server_name}` : ''}${testResult.version ? ` (${testResult.version})` : ''}`
-              : 'Emby 连通失败'
+              : 'Emby 连接失败'
           }
         >
           {testResult.message ? (
@@ -253,19 +253,18 @@ export function EmbyMappingsSection({
 
   return (
     <Block
-      title="路径前缀映射"
+      title="目录对应关系"
       actions={
         <Button size="sm" onClick={handleAddMapping}>
           <Plus size={13} aria-hidden="true" />
-          添加映射
+          添加目录
         </Button>
       }
     >
       {emby.path_mappings.length === 0 ? (
         <div className="kv">
           <span className="t-meta">
-            尚未配置路径映射。例如将 <code className="mono">/115/日区库</code> 映射为{' '}
-            <code className="mono">/media/strm/jav</code>，点击右上角「添加映射」即可配置。
+            对应同一部影片的云盘目录和 Emby 目录。
           </span>
         </div>
       ) : (
@@ -276,8 +275,8 @@ export function EmbyMappingsSection({
                 mono
                 className="u-flex-wrap-item"
                 value={mapping.cloud_prefix}
-                placeholder="云盘前缀，如 /115/日区库"
-                aria-label={`第 ${idx + 1} 条云盘前缀`}
+                placeholder="云盘目录，如 /115/日区库"
+                aria-label={`第 ${idx + 1} 条云盘目录`}
                 onChange={(e) =>
                   handleUpdateMapping(idx, 'cloud_prefix', e.target.value)
                 }
@@ -291,8 +290,8 @@ export function EmbyMappingsSection({
                 mono
                 className="u-flex-wrap-item"
                 value={mapping.emby_prefix}
-                placeholder="Emby 路径前缀，如 /media/strm/jav"
-                aria-label={`第 ${idx + 1} 条 Emby 路径前缀`}
+                placeholder="Emby 目录，如 /media/strm/jav"
+                aria-label={`第 ${idx + 1} 条 Emby 目录`}
                 onChange={(e) =>
                   handleUpdateMapping(idx, 'emby_prefix', e.target.value)
                 }

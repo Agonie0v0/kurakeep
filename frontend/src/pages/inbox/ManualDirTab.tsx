@@ -113,6 +113,8 @@ export function ManualDirTab({
   const [execResult, setExecResult] = useState<ManualExecResult | null>(null);
 
   const dirReqSeqRef = useRef(0);
+  const pendingDirRef = useRef('');
+  const actionPending = useRef(false);
   const selectAllRef = useRef<HTMLInputElement | null>(null);
 
   const effectiveBackend = listData?.backend || rootsData?.backend || backendProp || 'cd2';
@@ -122,8 +124,12 @@ export function ManualDirTab({
   const loadDirectory = useCallback(
     async (targetRef: string, force = false) => {
       const cleanRef = targetRef.trim();
-      if (!cleanRef) return;
+      if (!cleanRef || pendingDirRef.current === cleanRef) return;
+      pendingDirRef.current = cleanRef;
       const seq = ++dirReqSeqRef.current;
+      setListData(null);
+      setSelectedIds(new Set());
+      setExecResult(null);
       setCurrentRef(cleanRef);
       setPathInput(cleanRef);
       setListLoading(true);
@@ -138,13 +144,13 @@ export function ManualDirTab({
         });
         setCurrentRef(resolved);
         setPathInput(resolved);
-        setSelectedIds(new Set());
       } catch (err) {
         if (seq !== dirReqSeqRef.current) return;
         const msg = err instanceof Error ? err.message : '读取云盘目录失败';
         setListError(msg);
       } finally {
         if (seq === dirReqSeqRef.current) {
+          pendingDirRef.current = '';
           setListLoading(false);
         }
       }
@@ -161,13 +167,6 @@ export function ManualDirTab({
         const res = await api.getExplorerRoots();
         if (cancelled) return;
         setRootsData(res);
-        const first =
-          res.items.find((r) => r.key === 'mixed_inbox' && r.configured && r.ref) ??
-          res.items.find((r) => r.configured && r.ref);
-        if (first) {
-          setDirStack([{ ref: first.ref, label: first.label }]);
-          await loadDirectory(first.ref, false);
-        }
       } catch (err) {
         if (cancelled) return;
         setRootsError(err instanceof Error ? err.message : '加载快捷目录失败');
@@ -178,7 +177,7 @@ export function ManualDirTab({
     return () => {
       cancelled = true;
     };
-  }, [loadDirectory]);
+  }, []);
 
   const configuredRoots = useMemo(
     () => (rootsData?.items ?? []).filter((r) => r.configured && Boolean(r.ref)),
@@ -247,7 +246,7 @@ export function ManualDirTab({
   };
 
   const selectRoot = (root: ExplorerRootItem) => {
-    if (!root.configured || !root.ref) return;
+    if (!root.configured || !root.ref || root.ref === resolvedCurrent) return;
     setDirStack([{ ref: root.ref, label: root.label }]);
     void loadDirectory(root.ref, false);
   };
@@ -292,24 +291,25 @@ export function ManualDirTab({
 
   const selectedStrategyLabel =
     routeStrategy === 'auto'
-      ? '按规则自动识别'
-      : `强制归入「${getMeta(routeStrategy).name}」`;
+      ? '自动识别'
+      : `归入「${getMeta(routeStrategy).name}」`;
 
   const handlePrepare = async () => {
     const targets = buildTargets();
-    if (targets.length === 0) return;
+    if (targets.length === 0 || actionPending.current || listLoading) return;
+    actionPending.current = true;
     setBusyAction('prepare');
     try {
       const res = await api.prepareInbox(targets, scrapeEnabled);
-      setExecResult({ mode: 'prepare', data: res });
+      setExecResult({ mode: 'prepare', data: { ...res, items: res.items ?? [], errors: res.errors ?? [] } });
       if (res.failed > 0) {
         toast.warning(
-          `待确认预览完成：成功 ${res.prepared}，失败 ${res.failed}`,
+          `已加入待确认：成功 ${res.prepared}，失败 ${res.failed}`,
           res.errors?.slice(0, 3).join('；'),
         );
       } else {
         toast.success(
-          `已送入待确认 ${res.prepared} 项`,
+          `已加入待确认 ${res.prepared} 项`,
           res.items?.[0]?.preview_target_dir || undefined,
         );
       }
@@ -317,55 +317,71 @@ export function ManualDirTab({
         await onPendingSync?.();
       }
     } catch (err) {
-      toast.error('送入待确认失败', err instanceof Error ? err.message : undefined);
+      toast.error('加入待确认失败', err instanceof Error ? err.message : undefined);
     } finally {
+      actionPending.current = false;
       setBusyAction(null);
     }
   };
 
   const handleOrganize = async (dryRun: boolean) => {
     const targets = buildTargets();
-    if (targets.length === 0) return;
+    if (targets.length === 0 || actionPending.current || listLoading || engineRunning) return;
+    actionPending.current = true;
     setBusyAction(dryRun ? 'dry' : 'live');
     if (!dryRun) setConfirmLiveError('');
     try {
       const res = await api.organizeInbox(targets, dryRun, scrapeEnabled);
-      setExecResult({ mode: dryRun ? 'dry' : 'live', data: res });
+      setExecResult({
+        mode: dryRun ? 'dry' : 'live',
+        data: { ...res, records: res.records ?? [], errors: res.errors ?? [] },
+      });
       if (res.failed > 0) {
         toast.warning(
-          `${dryRun ? '试运行' : '正式入库'}完成：成功 ${res.approved}，失败 ${res.failed}`,
+          `${dryRun ? '模拟整理' : '入库'}完成：成功 ${res.approved}，失败 ${res.failed}`,
           res.errors?.slice(0, 3).join('；'),
         );
       } else {
         toast.success(
-          dryRun ? `试运行通过 ${res.approved} 项` : `正式入库完成 ${res.approved} 项`,
+          dryRun ? `模拟整理通过 ${res.approved} 项` : `入库完成 ${res.approved} 项`,
           res.records?.[0]?.target_dir || undefined,
         );
       }
       if (!dryRun) {
         setConfirmLiveOpen(false);
         setSelectedIds(new Set());
-        await loadDirectory(resolvedCurrent || currentRef, true);
+        if (res.approved > 0) {
+          if (res.approved === targets.length) {
+            const organized = new Set(targets.map((target) => target.source_id));
+            setListData((prev) => prev && ({ ...prev, items: prev.items.filter((item) => !organized.has(item.id)) }));
+          } else {
+            setListData(null);
+            setListError('已整理部分文件，请刷新目录查看剩余文件。');
+          }
+          await onRefreshComplete?.();
+        }
         await onPendingSync?.();
-        await onRefreshComplete?.();
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : dryRun ? '试运行失败' : '正式入库失败';
+      const msg = err instanceof Error ? err.message : dryRun ? '模拟整理失败' : '入库失败';
       if (!dryRun) setConfirmLiveError(msg);
-      toast.error(dryRun ? '试运行失败' : '正式入库失败', msg);
+      toast.error(dryRun ? '模拟整理失败' : '入库失败', msg);
     } finally {
+      actionPending.current = false;
       setBusyAction(null);
     }
   };
 
   const handleManualPathSubmit = () => {
+    if (listLoading || busyAction) return;
     const target = pathInput.trim() || currentRef;
     if (!target) {
       setPickerOpen(true);
       return;
     }
-    setDirStack([{ ref: target, label: target }]);
-    void loadDirectory(target, true);
+    const refresh = target === resolvedCurrent;
+    if (!refresh) setDirStack([{ ref: target, label: target }]);
+    void loadDirectory(target, refresh);
   };
 
   const noStorageConfigured =
@@ -374,12 +390,12 @@ export function ManualDirTab({
   return (
     <div className="stitch-view" data-testid="manual-dir-tab">
       {/* 目录选择工具栏 */}
-      <section className="stitch-card stitch-card-pad" aria-label="选择云盘目录">
+      <section className="stitch-card stitch-card-pad" aria-label="选择云盘目录" inert={Boolean(busyAction)}>
         <div className="stitch-card-head">
           <div className="u-flex u-items-center u-gap-2 u-wrap">
             <h2 className="stitch-card-title">
               <FolderOpen size={16} aria-hidden="true" className="u-accent" />
-              指定云盘目录
+              云盘目录
             </h2>
             <span className="stitch-pill mono">{effectiveBackend.toUpperCase()}</span>
           </div>
@@ -391,7 +407,7 @@ export function ManualDirTab({
               onClick={() => onNavigate('auto-organize', 'routes')}
             >
               <SlidersHorizontal size={13} aria-hidden="true" />
-              路由与分类配置
+              分类设置
             </Button>
           ) : null}
         </div>
@@ -424,6 +440,7 @@ export function ManualDirTab({
                     type="button"
                     className={`chip${isActive ? ' on' : ''}`}
                     aria-pressed={isActive}
+                    disabled={isActive || listLoading}
                     title={root.ref}
                     data-testid={`manual-root-${root.key}`}
                     onClick={() => selectRoot(root)}
@@ -448,26 +465,29 @@ export function ManualDirTab({
             <input
               type="text"
               className="input is-sm mono u-flex-1"
+              style={{ flexBasis: '13rem' }}
               value={pathInput}
+              disabled={listLoading}
               placeholder={
                 effectiveBackend === '115'
-                  ? '输入 115 目录 ID 或点击「选择目录…」'
+                  ? '输入目录 ID 或路径'
                   : '输入云盘目录路径，如 /downloads'
               }
               aria-label="当前目录路径"
               data-testid="manual-dir-path-input"
               onChange={(e) => setPathInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') handleManualPathSubmit();
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleManualPathSubmit();
               }}
             />
             <Button
               size="sm"
               data-testid="manual-dir-pick"
+              disabled={listLoading}
               onClick={() => setPickerOpen(true)}
             >
               <FolderSearch size={13} aria-hidden="true" />
-              选择目录…
+              选择目录
             </Button>
             <Button
               size="sm"
@@ -478,19 +498,19 @@ export function ManualDirTab({
               onClick={handleManualPathSubmit}
             >
               <RefreshCw size={13} aria-hidden="true" />
-              加载目录
+              {currentRef && pathInput.trim() === currentRef ? '刷新目录' : '打开目录'}
             </Button>
           </div>
 
           {dirStack.length > 1 ? (
             <div className="u-flex u-items-center u-gap-1 u-wrap t-meta">
-              <span>当前路径栈：</span>
               {dirStack.map((crumb, idx) => (
                 <span key={`${crumb.ref}-${idx}`} className="u-inline-flex u-items-center u-gap-1">
                   {idx > 0 ? <span aria-hidden="true">/</span> : null}
                   <button
                     type="button"
                     className="stitch-link-btn"
+                    disabled={listLoading || idx === dirStack.length - 1}
                     onClick={() => {
                       setDirStack((s) => s.slice(0, idx + 1));
                       void loadDirectory(crumb.ref, false);
@@ -506,22 +526,23 @@ export function ManualDirTab({
       </section>
 
       {/* 本次手动整理参数栏 */}
-      <section className="stitch-card stitch-card-pad" aria-label="本次手动整理参数">
+      {listData && items.length > 0 ? (
+      <section className="stitch-card stitch-card-pad" aria-label="整理选项" inert={Boolean(busyAction)}>
         <div className="u-flex u-items-center u-between u-gap-3 u-wrap">
           <div className="u-flex u-items-center u-gap-3 u-wrap">
             <label className="u-inline-flex u-items-center u-gap-2">
-              <span className="t-label u-nowrap">目标分类策略</span>
+              <span className="t-label u-nowrap">目标分类</span>
               <select
                 className="input is-sm u-ctl-md"
                 value={routeStrategy}
-                aria-label="目标分类策略"
+                aria-label="目标分类"
                 data-testid="manual-route-select"
                 onChange={(e) => setRouteStrategy(e.target.value)}
               >
-                <option value="auto">按规则自动识别</option>
+                <option value="auto">自动识别</option>
                 {categories.map((cat) => (
                   <option key={cat.id} value={cat.id}>
-                    强制归入：{cat.name}
+                    {cat.name}
                     {cat.enabled ? '' : ' (已停用)'}
                   </option>
                 ))}
@@ -532,8 +553,8 @@ export function ManualDirTab({
               checked={scrapeEnabled}
               onChange={setScrapeEnabled}
               disabled={busyAction !== null}
-              ariaLabel="在线刮削"
-              label="在线刮削"
+              ariaLabel="在线查找资料"
+              label="在线查找资料"
             />
           </div>
 
@@ -560,9 +581,12 @@ export function ManualDirTab({
           </div>
         </div>
       </section>
+      ) : null}
 
       {/* 文件/目录多选列表 + 批量执行栏 */}
+      {currentRef || noStorageConfigured ? (
       <section className="stitch-card" aria-label="目录内容与批量整理">
+        {listData && items.length > 0 ? (
         <div className="stitch-card-head-lined">
           <div className="u-flex u-items-center u-gap-2 u-wrap">
             <h3 className="stitch-card-title">目录内容</h3>
@@ -598,7 +622,7 @@ export function ManualDirTab({
               onClick={() => void handlePrepare()}
             >
               <FolderSearch size={13} aria-hidden="true" />
-              送入待确认预览
+              加入待确认
             </Button>
             <Button
               size="sm"
@@ -608,7 +632,7 @@ export function ManualDirTab({
               onClick={() => void handleOrganize(true)}
             >
               <TestTube2 size={13} aria-hidden="true" />
-              试运行预览
+              模拟整理
             </Button>
             <Button
               size="sm"
@@ -622,10 +646,11 @@ export function ManualDirTab({
               }}
             >
               <Play size={13} aria-hidden="true" />
-              立即正式入库
+              开始整理
             </Button>
           </div>
         </div>
+        ) : null}
 
         {noStorageConfigured ? (
           <div className="u-p-4">
@@ -633,7 +658,6 @@ export function ManualDirTab({
               compact
               icon={<FolderOpen size={20} />}
               title="尚未配置云盘存储"
-              description="请先在系统设置中完成 CloudDrive2 或 115 连接配置，再来指定目录手动整理。"
               actions={
                 onNavigate ? (
                   <Button
@@ -641,7 +665,7 @@ export function ManualDirTab({
                     variant="primary"
                     onClick={() => onNavigate('settings', 'storage')}
                   >
-                    前往配置存储
+                    配置存储
                   </Button>
                 ) : undefined
               }
@@ -669,20 +693,6 @@ export function ManualDirTab({
             {[0, 1, 2, 3].map((i) => (
               <Skeleton key={i} size="row" width="full" />
             ))}
-          </div>
-        ) : !currentRef ? (
-          <div className="u-p-4">
-            <EmptyState
-              compact
-              icon={<FolderSearch size={20} />}
-              title="请选择要整理的云盘目录"
-              description="可点击上方快捷目录或「选择目录…」浏览任意云盘文件夹。"
-              actions={
-                <Button size="sm" variant="primary" onClick={() => setPickerOpen(true)}>
-                  选择目录…
-                </Button>
-              }
-            />
           </div>
         ) : visibleItems.length === 0 ? (
           <div className="u-p-4">
@@ -713,7 +723,7 @@ export function ManualDirTab({
             />
           </div>
         ) : (
-          <div className="stitch-table-wrap">
+          <div className="stitch-table-wrap" inert={Boolean(busyAction)}>
             <table className="stitch-table" data-testid="manual-dir-table">
               <thead>
                 <tr>
@@ -812,6 +822,7 @@ export function ManualDirTab({
           </div>
         )}
       </section>
+      ) : null}
 
       {/* 执行结果面板 */}
       {execResult ? (
@@ -824,10 +835,10 @@ export function ManualDirTab({
             <div className="u-flex u-items-center u-gap-2 u-wrap">
               <h3 className="stitch-card-title">
                 {execResult.mode === 'prepare'
-                  ? '送入待确认预览结果'
+                  ? '预览结果'
                   : execResult.mode === 'dry'
-                    ? '试运行预览结果'
-                    : '正式入库结果'}
+                    ? '模拟整理结果'
+                    : '整理结果'}
               </h3>
               {execResult.mode === 'prepare' ? (
                 <>
@@ -866,7 +877,7 @@ export function ManualDirTab({
                   onClick={() => onNavigate('review')}
                 >
                   <CheckCheck size={13} aria-hidden="true" />
-                  前往待确认队列
+                  查看待确认
                 </Button>
               ) : null}
               {onNavigate &&
@@ -978,8 +989,8 @@ export function ManualDirTab({
 
       <DirPickerDialog
         open={pickerOpen}
-        title="选择要手动整理的云盘目录"
-        initialRef={resolvedCurrent || currentRef}
+        title="选择云盘目录"
+        initialRef={pathInput.trim() || resolvedCurrent}
         backend={effectiveBackend}
         onClose={() => setPickerOpen(false)}
         onSelect={(picked) => {
@@ -992,13 +1003,13 @@ export function ManualDirTab({
 
       <ConfirmDialog
         open={confirmLiveOpen}
-        title="确认立即正式入库"
+        title="确认整理"
         tone="warning"
-        confirmLabel="立即正式入库"
+        confirmLabel="开始整理"
         busyLabel="正在入库…"
         busy={busyAction === 'live'}
         error={confirmLiveError}
-        description={`确定将选中的 ${selectedEntries.length} 项按「${selectedStrategyLabel}」（${scrapeEnabled ? '开启在线刮削' : '关闭在线刮削'}）正式整理入库吗？`}
+        description={`将按${selectedStrategyLabel}整理 ${selectedEntries.length} 项，移动并重命名文件，符合清理规则的文件会移入回收站。`}
         onCancel={() => {
           if (busyAction !== 'live') {
             setConfirmLiveOpen(false);

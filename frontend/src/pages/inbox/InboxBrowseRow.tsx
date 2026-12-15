@@ -69,7 +69,7 @@ export function InboxBrowseRow({
     : isDismissed
       ? '已忽略'
       : entry.review?.reason ||
-        (hasPending ? '待入库' : entry.review_status === 'approved' ? '已批准' : '未预览');
+        (hasPending ? '待入库' : entry.review_status === 'approved' ? '已入库' : '未预览');
   const sub = [
     formatRouteLabel(categories, entry.route_hint),
     !entry.is_dir && entry.size > 0 ? formatBytes(entry.size) : entry.is_dir ? '文件夹' : '',
@@ -156,7 +156,7 @@ export function InboxBrowseRow({
                 disabled={isRowBusy || engineRunning}
                 onClick={() => onLiveOrganizeOne(entry)}
               >
-                入库
+                开始整理
               </Button>
               <Button
                 size="sm"

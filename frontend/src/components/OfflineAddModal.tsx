@@ -441,15 +441,15 @@ export function OfflineComposer({
           actions={
             onNavigate ? (
               <Button size="sm" onClick={() => onNavigate('settings', 'storage')}>
-                存储设置
+                连接云盘
               </Button>
             ) : undefined
           }
         >
-          尚未配置云盘存储，无法提交离线任务
+          请先连接云盘
         </Callout>
       ) : !loadingTargets && !supported ? (
-        <Callout tone="info">当前存储后端不支持离线下载</Callout>
+        <Callout tone="info">当前云盘不支持离线下载</Callout>
       ) : null}
 
       <textarea
@@ -459,7 +459,7 @@ export function OfflineComposer({
           if (errorMsg) setErrorMsg('');
         }}
         rows={4}
-        placeholder="magnet:?xt=... / ed2k://... / https://...（每行一条，支持拖放 .torrent）"
+        placeholder="粘贴磁力、ed2k 或 HTTP 链接，每行一条"
         aria-label="下载链接"
         data-testid="offline-urls-input"
         className="stitch-offline-textarea"
@@ -472,7 +472,7 @@ export function OfflineComposer({
           <span className="trunc">
             {torrents.length > 0
               ? `已附加 ${torrents.length} 个种子文件`
-              : '拖放 .torrent 文件到此处，或本地选择'}
+              : '选择或拖入 .torrent 文件'}
           </span>
         </div>
         <input

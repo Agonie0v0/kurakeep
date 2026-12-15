@@ -67,49 +67,46 @@ export function MediaCoverSection({
   };
 
   return (
-    <Block title="国产封面 · movie.nfo · 防假片">
+    <Block title="国产影片封面与资料">
       <div className="switch-grid-2">
         <SwitchRow
-          title="启用封面生成"
-          desc="国产资源入库时自动生成 poster / fanart"
+          title="自动生成封面"
           checked={config.cover.enabled}
           onChange={(v) => updateCover({ enabled: v })}
           ariaLabel="启用国产资源自动封面生成"
         />
         <SwitchRow
-          title="优先包内图片"
-          desc="压缩包或目录里已有海报图时直接复用"
+          title="优先使用已有图片"
           checked={config.cover.prefer_bundled_image}
           onChange={(v) => updateCover({ prefer_bundled_image: v })}
           ariaLabel="优先复用包内自带图片"
         />
         <SwitchRow
-          title="无图时远程抽帧"
-          desc="没有可用图片时按下方时间点从视频抽取三帧"
+          title="没有图片时从视频截图"
+          desc="将从云盘读取三处视频片段。"
           checked={config.cover.capture_enabled}
           onChange={(v) => updateCover({ capture_enabled: v })}
-          ariaLabel="无可用图时远程抽帧"
+          ariaLabel="没有图片时从视频截图"
         />
         <SwitchRow
-          title="生成背景图 fanart"
-          desc="同时写出 fanart.jpg，供 Emby 背景使用"
+          title="生成背景图"
           checked={config.cover.generate_fanart}
           onChange={(v) => updateCover({ generate_fanart: v })}
           ariaLabel="同时生成 fanart.jpg"
         />
         <SwitchRow
-          title="国产生成 movie.nfo"
+          title="保存影片信息（NFO）"
           desc="写入标题与日期供 Emby 识别"
           checked={Boolean(config.cover.generate_nfo)}
           onChange={(v) => updateCover({ generate_nfo: v })}
           ariaLabel="国产自动生成 movie.nfo"
         />
         <SwitchRow
-          title="抽帧防假片校验"
-          desc="抽帧时比对画面哈希，自动标记静止假片"
+          title="标记疑似静止画面"
+          desc="对比三张截图，画面相同时提醒。"
           checked={Boolean(config.cover.anti_fake_enabled)}
           onChange={(v) => updateCover({ anti_fake_enabled: v })}
-          ariaLabel="启用抽帧零成本防假片校验"
+          ariaLabel="标记疑似静止画面"
         />
       </div>
 
@@ -127,53 +124,58 @@ export function MediaCoverSection({
           </Field>
         </div>
 
-        <Field label="抽帧时间点（%）" htmlFor="cfg-cover-percents">
-          <TextInput
-            id="cfg-cover-percents"
-            type="text"
-            mono
-            value={capturePercentsText}
-            onChange={(e) => onCapturePercentsChange(e.target.value)}
-            placeholder="15, 30, 50"
-          />
-        </Field>
+          <details className="field-span-2 setup-fold">
+            <summary>截图位置与目录</summary>
+            <div className="field-grid">
+              <Field label="截图位置（视频进度百分比）" htmlFor="cfg-cover-percents">
+                <TextInput
+                  id="cfg-cover-percents"
+                  type="text"
+                  mono
+                  value={capturePercentsText}
+                  onChange={(e) => onCapturePercentsChange(e.target.value)}
+                  placeholder="15, 30, 50"
+                />
+              </Field>
 
-        <Field label="本地 STRM 目录" htmlFor="cfg-cover-strm">
-          <TextInput
-            id="cfg-cover-strm"
-            type="text"
-            mono
-            value={config.cover.local_strm_root}
-            onChange={(e) => updateCover({ local_strm_root: e.target.value })}
-            placeholder="/strm_cn"
-          />
-        </Field>
+              <Field label="本地 STRM 目录" htmlFor="cfg-cover-strm">
+                <TextInput
+                  id="cfg-cover-strm"
+                  type="text"
+                  mono
+                  value={config.cover.local_strm_root}
+                  onChange={(e) => updateCover({ local_strm_root: e.target.value })}
+                  placeholder="/strm_cn"
+                />
+              </Field>
 
-        <Field label="CD2 HTTP 基址" htmlFor="cfg-cover-cd2http">
-          <TextInput
-            id="cfg-cover-cd2http"
-            type="text"
-            mono
-            value={config.cover.cd2_http_base_url}
-            onChange={(e) =>
-              updateCover({ cd2_http_base_url: e.target.value })
-            }
-            placeholder="http://127.0.0.1:19798"
-          />
-        </Field>
+              <Field label="CloudDrive2 访问地址" htmlFor="cfg-cover-cd2http">
+                <TextInput
+                  id="cfg-cover-cd2http"
+                  type="text"
+                  mono
+                  value={config.cover.cd2_http_base_url}
+                  onChange={(e) =>
+                    updateCover({ cd2_http_base_url: e.target.value })
+                  }
+                  placeholder="http://127.0.0.1:19798"
+                />
+              </Field>
 
-        <Field label="本地挂载前缀" htmlFor="cfg-cover-mount">
-          <TextInput
-            id="cfg-cover-mount"
-            type="text"
-            mono
-            value={config.cover.local_mount_prefix}
-            onChange={(e) =>
-              updateCover({ local_mount_prefix: e.target.value })
-            }
-            placeholder="/CloudNAS"
-          />
-        </Field>
+              <Field label="本地挂载前缀" htmlFor="cfg-cover-mount">
+                <TextInput
+                  id="cfg-cover-mount"
+                  type="text"
+                  mono
+                  value={config.cover.local_mount_prefix}
+                  onChange={(e) =>
+                    updateCover({ local_mount_prefix: e.target.value })
+                  }
+                  placeholder="/CloudNAS"
+                />
+              </Field>
+            </div>
+          </details>
       </div>
     </Block>
   );
@@ -190,18 +192,18 @@ export function MediaAiSection({
   };
 
   return (
-    <Block title="AI 兜底助手">
+    <Block title="AI 辅助">
       <div>
         <SwitchRow
-          title="启用 AI 兜底"
-          desc="辅助清洗国产文件名与判定主视频"
+          title="用 AI 识别文件"
+          desc="识别主视频并整理国产影片名称。"
           checked={config.ai.enabled}
           onChange={(v) => updateAi({ enabled: v })}
           ariaLabel="启用 AI 辅助清洗与主视频判定"
         />
         <SwitchRow
           title="AI 辅助番号识别"
-          desc="允许 AI 对疑难番号做猜测并交由刮削验证"
+          desc="无法识别编号时，用 AI 推测并查询资料核对。"
           checked={config.ai.assist_jav_number}
           onChange={(v) => updateAi({ assist_jav_number: v })}
           ariaLabel="允许 AI 辅助疑难番号猜测"
@@ -243,7 +245,7 @@ export function MediaAiSection({
             onChange={(e) => onAiApiKeyChange(e.target.value)}
             placeholder={
               aiApiKeyInput === CLEAR_SECRET_SENTINEL
-                ? '保存后将清空已存 API Key（输入新值可覆盖）'
+                ? '保存后清空，输入新值可替换'
                 : config.ai.api_key_set
                   ? '留空保持不变'
                   : 'sk-...'

@@ -6,29 +6,21 @@ import {
   Eye,
   EyeOff,
   Lock,
+  Moon,
+  Sun,
   User,
 } from 'lucide-react';
 import { BrandMark } from '../components/BrandMark';
 import { Button } from '../components/ui';
 import { api } from '../lib/api';
-import { formatDisplayVersion } from '../lib/format';
 import type { AppearanceController } from '../lib/theme';
 
 export interface LoginPageProps {
-  defaultPassword: boolean;
-  defaultCredentials?: boolean;
-  versionText?: string;
   appearance: AppearanceController;
-  onLoginSuccess: (goToSettings: boolean) => void;
+  onLoginSuccess: () => void;
 }
 
-export function LoginPage({
-  defaultPassword,
-  defaultCredentials = false,
-  versionText,
-  appearance,
-  onLoginSuccess,
-}: LoginPageProps) {
+export function LoginPage({ appearance, onLoginSuccess }: LoginPageProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -36,8 +28,7 @@ export function LoginPage({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  const showDefaultHint = Boolean(defaultCredentials || defaultPassword);
-  const badgeVersion = formatDisplayVersion(versionText);
+  const dark = appearance.resolvedScheme === 'dark';
 
   const handlePasswordKey = (e: KeyboardEvent<HTMLInputElement>) => {
     setCapsLockOn(Boolean(e.getModifierState?.('CapsLock')));
@@ -51,14 +42,14 @@ export function LoginPage({
       return;
     }
     if (!password) {
-      setError('请输入控制台密码');
+      setError('请输入密码');
       return;
     }
     setSubmitting(true);
     setError('');
     try {
       await api.login(trimmedUser, password);
-      onLoginSuccess(false);
+      onLoginSuccess();
     } catch (err) {
       setError(
         err instanceof Error ? err.message : '登录失败，请检查用户名或密码',
@@ -73,26 +64,12 @@ export function LoginPage({
 
   return (
     <main className="login-page">
-
-      <section
-        className="login-dialog"
-        aria-labelledby="kurakeep-login-title"
-      >
-        <header className="login-header">
-          <div className="login-brand-row">
-            <span className="login-brand-mark" aria-hidden="true">
-              <BrandMark size={22} />
-            </span>
-              <div className="login-brand-text">
-                <div className="login-title-line">
-                  <strong className="brand-name">KuraKeep</strong>
-                  <span className="badge login-version">{badgeVersion}</span>
-                </div>
-              </div>
-            </div>
-            <h1 id="kurakeep-login-title">登录工作台</h1>
-          </header>
-
+      <section className="login-dialog" aria-labelledby="kurakeep-login-title">
+        <div className="login-content">
+          <h1 className="login-brand-row" id="kurakeep-login-title">
+            <span className="login-brand-mark" aria-hidden="true"><BrandMark size={24} /></span>
+            KuraKeep
+          </h1>
           <form
             onSubmit={(e) => void handleSubmit(e)}
             className="login-form"
@@ -122,7 +99,6 @@ export function LoginPage({
                   disabled={submitting}
                   aria-invalid={usernameInvalid}
                   aria-describedby={error ? 'login-error' : undefined}
-                  placeholder="请输入用户名"
                   className="login-input login-input-plain"
                 />
               </div>
@@ -159,7 +135,6 @@ export function LoginPage({
                   disabled={submitting}
                   aria-invalid={passwordInvalid}
                   aria-describedby={error ? 'login-error' : undefined}
-                  placeholder="请输入密码"
                   className="login-input"
                 />
                 <button
@@ -196,16 +171,16 @@ export function LoginPage({
               {submitting ? '正在登录…' : <>登录 <ArrowRight /></>}
             </Button>
           </form>
-
-          {showDefaultHint ? (
-            <footer className="login-footer">
-              首次登录后，请在「账号与安全」修改默认密码。
-            </footer>
-          ) : null}
-        </section>
-        <button className="login-mode" type="button" onClick={() => appearance.setMode(appearance.resolvedScheme === 'dark' ? 'light' : 'dark')}>
-          {appearance.resolvedScheme === 'dark' ? '浅色模式' : '深色模式'}
-        </button>
-      </main>
+        </div>
+      </section>
+      <button
+        className="login-mode"
+        type="button"
+        aria-label={dark ? '切换到浅色模式' : '切换到深色模式'}
+        onClick={() => appearance.setMode(dark ? 'light' : 'dark')}
+      >
+        {dark ? <Sun size={19} /> : <Moon size={19} />}
+      </button>
+    </main>
   );
 }

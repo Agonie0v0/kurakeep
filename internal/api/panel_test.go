@@ -41,7 +41,7 @@ func TestPanelLocalDataAndConnectionCache(t *testing.T) {
 	if panel.Recent == nil || len(panel.Recent) != 0 || len(panel.Daily14d) != 14 || panel.Counts != (db.PanelCounts{}) {
 		t.Fatalf("unexpected empty panel: %+v", panel)
 	}
-	if panel.Backend != "cd2" || !panel.MetaTubeEnabled || !panel.EmbyEnabled || len(panel.Categories) == 0 {
+	if panel.Backend != "cd2" || !panel.StorageConfigured || !panel.MetaTubeEnabled || !panel.EmbyEnabled || len(panel.Categories) == 0 {
 		t.Fatalf("unexpected panel config: %+v", panel)
 	}
 	if st.testCalls.Load() != 0 || mtHits.Load() != 0 {
@@ -56,6 +56,33 @@ func TestPanelLocalDataAndConnectionCache(t *testing.T) {
 	}
 	if st.testCalls.Load() != 1 || mtHits.Load() != 1 {
 		t.Fatalf("expected one shared probe, got storage %d, scraper %d", st.testCalls.Load(), mtHits.Load())
+	}
+}
+
+func Test115PanelReadsOnlyCachedConnections(t *testing.T) {
+	st := &countingDiagStorage{apiMockStorage: newAPIMockStorage()}
+	env := setupDiagTestEnv(t, st, http.NotFound)
+	env.login(t, "secret")
+	configureStorage(t, env, map[string]any{
+		"backend": "115", "cookies_115": "UID=1001_A1_1; CID=c1; SEID=s1",
+		"metatube": map[string]any{"enabled": false},
+	})
+	for _, path := range []string{"/api/panel", "/api/panel/connections", "/api/dashboard", "/api/diagnostics", "/api/offline/tasks"} {
+		resp, raw := env.doJSON(t, http.MethodGet, path, nil)
+		if resp.StatusCode != http.StatusOK || st.testCalls.Load() != 0 {
+			t.Fatalf("%s: %d, probes=%d", path, resp.StatusCode, st.testCalls.Load())
+		}
+		if path == "/api/panel" && decodeMap(t, raw)["storage_configured"] != true {
+			t.Fatal("panel did not recognize configured 115 credentials")
+		}
+	}
+	resp, _ := env.doJSON(t, http.MethodPost, "/api/diagnostics/check", nil)
+	if resp.StatusCode != http.StatusOK || st.testCalls.Load() != 1 {
+		t.Fatal("explicit diagnostic did not check storage")
+	}
+	resp, raw := env.doJSON(t, http.MethodGet, "/api/panel/connections", nil)
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["storage_ok"] != true || st.testCalls.Load() != 1 {
+		t.Fatal("panel did not reuse explicit diagnostic")
 	}
 }
 

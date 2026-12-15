@@ -90,7 +90,7 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
     setScanning(true);
     try {
       const res = await api.scanDuplicates();
-      toast.success('本地指纹扫描完成', `发现 ${res.groups ?? 0} 组重复`);
+      toast.success('本地查重完成', `发现 ${res.groups ?? 0} 组重复`);
       setStatusFilter('pending');
       await loadGroups('pending');
     } catch (err) {
@@ -116,7 +116,7 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
       toast.success('已标记为全部保留', group.fingerprint);
       await loadGroups(statusFilter);
     } catch (err) {
-      toast.error('处置失败', getErrorMessage(err));
+      toast.error('处理失败', getErrorMessage(err));
     } finally {
       setBusyGroupId(null);
     }
@@ -137,7 +137,7 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
           res.errors.slice(0, 2).join('；'),
         );
       } else {
-        toast.success('重复处置完成', `已保留 ${keepIds.length} 份，清理 ${res.deleted} 份`);
+        toast.success('已处理重复文件', `已保留 ${keepIds.length} 份，清理 ${res.deleted} 份`);
       }
       setConfirmGroup(null);
       await loadGroups(statusFilter);
@@ -158,14 +158,14 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
             value={statusFilter}
             onChange={setStatusFilter}
             options={[
-              { value: 'pending', label: '待处置' },
+              { value: 'pending', label: '待处理' },
               { value: 'resolved', label: '已处理' },
               { value: 'all', label: '全部' },
             ]}
           />
           <Button variant="primary" loading={scanning} onClick={() => void handleScan()}>
             <ScanSearch size={14} aria-hidden="true" />
-            重新扫描
+            本地查重
           </Button>
         </div>
       </div>
@@ -179,13 +179,7 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
         <Panel>
           <EmptyState
             icon={<Copy size={20} />}
-            title={statusFilter === 'pending' ? '当前没有待处置的重复资源' : '暂无重复组记录'}
-            description="点击右上角「重新扫描」，基于本地入库指纹快速比对重复文件。"
-            actions={
-              <Button size="sm" variant="primary" loading={scanning} onClick={() => void handleScan()}>
-                立即扫描
-              </Button>
-            }
+            title={statusFilter === 'pending' ? '暂无待处理的重复文件' : '暂无重复文件'}
           />
         </Panel>
       ) : (
@@ -200,7 +194,7 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
               key={group.id}
               title={
                 <span className="u-inline-flex u-items-center u-gap-2 u-wrap">
-                  <TypeBadge type={group.media_type} labelOverride={`${catMeta.name}指纹`} />
+                  <TypeBadge type={group.media_type} labelOverride={catMeta.name} />
                   <span className="mono">{group.fingerprint}</span>
                   {!isPending ? <span className="badge b-ok">已处理</span> : null}
                 </span>
@@ -229,7 +223,7 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
                       }
                     >
                       <Trash2 size={13} aria-hidden="true" />
-                      保留所选 ({keptSet.size}) 并删其余 ({deleteCount})
+                      删除未选文件 ({deleteCount})
                     </Button>
                   </>
                 ) : (
@@ -258,7 +252,7 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
                             />
                           ) : null}
                           {isRec ? (
-                            <span className="badge b-ok">系统推荐保留</span>
+                            <span className="badge b-ok">推荐保留</span>
                           ) : isPending ? (
                             <span className={`badge ${isKept ? 'b-accent' : 'b-danger'}`}>
                               {isKept ? '已选保留' : '待移入回收站'}
@@ -303,14 +297,14 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
 
       <ConfirmDialog
         open={confirmGroup !== null}
-        title="确认保留所选并删除其余重复文件"
+        title="删除未选中的文件？"
         tone="danger"
         confirmLabel="确认删除其余重复项"
         busyLabel="正在清理重复文件…"
         busy={busyGroupId !== null}
         description={
           confirmGroup
-            ? `指纹「${confirmGroup.group.fingerprint}」将保留 ${confirmGroup.keepIds.length} 份，并把其余 ${confirmGroup.deleteCount} 份经限速器移出云盘（记入审计日志）。`
+            ? `保留选中的 ${confirmGroup.keepIds.length} 份，从云盘删除其余 ${confirmGroup.deleteCount} 份。`
             : ''
         }
         onCancel={() => {

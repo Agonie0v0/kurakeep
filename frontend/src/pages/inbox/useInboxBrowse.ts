@@ -12,7 +12,8 @@ export function useInboxBrowse(
 ) {
   const toast = useToast();
   const [inboxData, setInboxData] = useState<InboxResponse | null>(null);
-  const [browseLoading, setBrowseLoading] = useState(true);
+  const [browseLoading, setBrowseLoading] = useState(false);
+  const [browseError, setBrowseError] = useState('');
   const [inboxRefreshing, setInboxRefreshing] = useState(false);
   const [routeFilter, setRouteFilter] = useState<RouteFilter>('all');
   const [browseQuery, setBrowseQuery] = useState('');
@@ -23,10 +24,35 @@ export function useInboxBrowse(
   const [expandedPreviews, setExpandedPreviews] = useState<Record<string, boolean>>({});
   const browseSelectAllRef = useRef<HTMLInputElement | null>(null);
   const fetchSeqRef = useRef(0);
+  const readingRef = useRef(false);
+  const childrenPending = useRef(new Set<string>());
+
+  const resetChildren = useCallback(() => {
+    childrenPending.current.clear();
+    setExpandedDirs({});
+    setChildrenCache({});
+  }, []);
+
+  // 整理可能只部分成功。旧目录失效后由用户决定何时再次读取。
+  const invalidateInbox = useCallback(() => {
+    fetchSeqRef.current += 1;
+    readingRef.current = false;
+    setInboxData(null);
+    setBrowseLoading(false);
+    setInboxRefreshing(false);
+    setBrowseError('');
+    setSelectedKeys(new Set());
+    setExpandedPreviews({});
+    resetChildren();
+  }, [resetChildren]);
 
   const fetchInbox = useCallback(
     async (isManualRefresh: boolean) => {
+      if (readingRef.current) return;
+      readingRef.current = true;
       const seq = ++fetchSeqRef.current;
+      setBrowseError('');
+      resetChildren();
       if (isManualRefresh) setInboxRefreshing(true);
       else setBrowseLoading(true);
       try {
@@ -40,15 +66,18 @@ export function useInboxBrowse(
         });
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
-        toast.error('加载收件箱列表失败', err instanceof Error ? err.message : undefined);
+        const message = err instanceof Error ? err.message : '读取收件箱失败';
+        setBrowseError(message);
+        if (isManualRefresh) toast.error('刷新收件箱失败', message);
       } finally {
         if (seq === fetchSeqRef.current) {
+          readingRef.current = false;
           setBrowseLoading(false);
           setInboxRefreshing(false);
         }
       }
     },
-    [toast],
+    [toast, resetChildren],
   );
 
   const syncInboxWithReviews = useCallback((byKey: Map<string, ReviewItem>) => {
@@ -120,14 +149,29 @@ export function useInboxBrowse(
     });
   }, []);
 
-  const clearSelectedKeys = useCallback(() => setSelectedKeys(new Set()), []);
+  const removeOrganized = useCallback((sourceIds: Set<string>) => {
+    setInboxData((prev) => {
+      if (!prev) return prev;
+      const removed = new Map<string, number>();
+      const items = prev.items.filter((item) => {
+        if (!sourceIds.has(item.source_id)) return true;
+        removed.set(item.inbox_ref, (removed.get(item.inbox_ref) ?? 0) + 1);
+        return false;
+      });
+      const inboxes = prev.inboxes.map((box) => ({
+        ...box,
+        count: Math.max(0, box.count - (removed.get(box.ref) ?? 0)),
+      }));
+      return { ...prev, items, inboxes };
+    });
+  }, []);
 
   const actions = useInboxActions({
-    fetchInbox,
+    invalidateInbox,
+    removeOrganized,
     syncReviewsAndCount,
     mergePreparedReviews,
     removeDismissedSelection,
-    clearSelectedKeys,
   });
 
   const allInboxItems = inboxData?.items ?? [];
@@ -229,31 +273,38 @@ export function useInboxBrowse(
 
   const loadFolderChildren = async (dirId: string, force = false) => {
     const existing = childrenCache[dirId];
-    if (!force && existing && (existing.loading || (!existing.error && existing.items.length >= 0))) return;
+    if (readingRef.current || childrenPending.current.has(dirId)) return;
+    if (!force && existing && !existing.error) return;
+    const seq = fetchSeqRef.current;
+    childrenPending.current.add(dirId);
     setChildrenCache((prev) => ({ ...prev, [dirId]: { loading: true, items: existing?.items ?? [], error: '' } }));
     try {
       const res = await api.listInboxChildren(dirId);
+      if (seq !== fetchSeqRef.current) return;
       setChildrenCache((prev) => ({
         ...prev,
         [dirId]: { loading: false, items: Array.isArray(res.items) ? res.items : [], error: '' },
       }));
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
       setChildrenCache((prev) => ({
         ...prev,
         [dirId]: { loading: false, items: [], error: err instanceof Error ? err.message : '读取子目录失败' },
       }));
+    } finally {
+      if (seq === fetchSeqRef.current) childrenPending.current.delete(dirId);
     }
   };
 
   const toggleDirExpand = (entry: InboxEntry) => {
-    if (!entry.is_dir) return;
+    if (!entry.is_dir || readingRef.current) return;
     const willExpand = !expandedDirs[entry.source_id];
     setExpandedDirs((prev) => ({ ...prev, [entry.source_id]: willExpand }));
     if (willExpand && !childrenCache[entry.source_id]) void loadFolderChildren(entry.source_id);
   };
 
   return {
-    inboxData, allInboxItems, browseLoading, inboxRefreshing,
+    inboxData, allInboxItems, browseLoading, inboxRefreshing, browseError, invalidateInbox, removeOrganized,
     routeFilter, setRouteFilter, browseQuery, setBrowseQuery,
     showDismissed, setShowDismissed, selectedKeys, setSelectedKeys,
     expandedDirs, childrenCache, expandedPreviews, browseSelectAllRef,

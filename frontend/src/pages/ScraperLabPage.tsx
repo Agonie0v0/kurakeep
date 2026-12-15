@@ -117,7 +117,7 @@ function Hint({
 
 function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: string) => void }) {
   const toast = useToast();
-  const [query, setQuery] = useState('SSIS-816');
+  const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [searched, setSearched] = useState(false);
   const [items, setItems] = useState<MovieSearchResult[]>([]);
@@ -151,7 +151,7 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
   const runSearch = async (raw: string) => {
     const q = raw.trim();
     if (!q) {
-      toast.warning('请输入番号或标题关键词');
+      toast.warning('请输入编号或片名');
       return;
     }
     setSearching(true);
@@ -181,7 +181,6 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
     void runSearch(query);
   };
 
-  const providerCount = new Set(items.map((i) => i.provider)).size;
   const movie = detail?.movie;
   const previewPath =
     detail && (detail.preview_dir || detail.preview_file)
@@ -189,23 +188,20 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
       : '';
 
   return (
-    <div className="stitch-lab-split" data-testid="lab-search">
-      <Panel
-        title="MetaTube 多源直搜"
-        className="stitch-lab-panel"
-        badge={
-          searched && !failure ? (
-            <span className="badge b-ok">{providerCount} 源命中</span>
-          ) : undefined
-        }
-      >
+    <div
+      className="stitch-lab-split"
+      role="tabpanel"
+      aria-labelledby="lab-tab-search"
+      data-testid="lab-search"
+    >
+      <Panel title="查找影片" className="stitch-lab-panel">
         <form onSubmit={onSubmit} className="u-flex u-gap-2">
           <input
             className="input mono u-flex-1"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="番号或标题关键词"
-            aria-label="番号或标题关键词"
+            placeholder="编号或片名"
+            aria-label="编号或片名"
           />
           <button type="submit" className="btn btn-primary" disabled={searching}>
             {searching ? (
@@ -223,6 +219,7 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
               key={code}
               type="button"
               className="chip mono"
+              disabled={searching}
               onClick={() => {
                 setQuery(code);
                 void runSearch(code);
@@ -234,10 +231,10 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
         </Cluster>
 
         {searching ? (
-          <Hint title="正在并发检索多个源…">首次检索可能需要几秒</Hint>
+          <Hint title="正在搜索…" />
         ) : failure ? (
           <Hint
-            title={failure.disabled ? 'MetaTube 尚未启用' : '检索失败'}
+            title={failure.disabled ? 'MetaTube 尚未启用' : '搜索失败'}
             action={
               failure.disabled ? (
                 <button
@@ -249,7 +246,7 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
                   }}
                 >
                   <Settings2 size={13} aria-hidden="true" />
-                  去设置启用 MetaTube
+                  前往设置
                 </button>
               ) : (
                 <button
@@ -264,12 +261,8 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
           >
             {failure.message}
           </Hint>
-        ) : !searched ? (
-          <Hint title="输入番号开始直搜">
-            直接调用 MetaTube 查看各刮削源返回的候选与元数据，不会改动任何文件。
-          </Hint>
-        ) : items.length === 0 ? (
-          <Hint title="没有找到候选">换一个番号写法（如去掉后缀 -C）或关键词再试。</Hint>
+        ) : !searched ? null : items.length === 0 ? (
+          <Hint title="没有找到影片">换个关键词或去掉编号后缀再试。</Hint>
         ) : (
           <Stack gap="2" data-testid="lab-candidates">
             {items.map((x) => {
@@ -313,21 +306,11 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
         )}
       </Panel>
 
-      <Panel
-        title="元数据与 Emby 命名预览"
-        className="stitch-lab-panel"
-        badge={
-          selected ? (
-            <span className="badge b-accent">
-              {selected.provider} · {selected.id}
-            </span>
-          ) : undefined
-        }
-      >
+      <Panel title="影片详情" className="stitch-lab-panel">
         {!selected ? (
-          <Hint title="尚未选择候选">在左侧搜索并点击一条结果，这里会显示完整元数据与目标路径。</Hint>
+          <Hint title="选择影片查看详情" />
         ) : detailLoading ? (
-          <Hint title="正在读取完整元数据…" />
+          <Hint title="正在读取…" />
         ) : detailError || !movie ? (
           <Hint
             title="读取详情失败"
@@ -386,7 +369,7 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
                 </Cluster>
               ) : null}
               <div className="kv">
-                <span className="t-label">目标路径（按当前命名模板生成）</span>
+                <span className="t-label">存放路径</span>
                 <span className="kv-v mono" data-testid="lab-preview-path">
                   {previewPath || '—'}
                 </span>
@@ -424,21 +407,21 @@ export function ScraperLabPage({
   const handleChangeTab = (next: LabTabId) => {
     setLocalTab(next);
     if (onTabChange) onTabChange(next);
-    else onNavigate?.('lab', next);
+    else onNavigate?.('sandbox', next);
   };
 
   return (
     <div className="stack" data-testid="sandbox-page">
-      <PageHeader title="测试沙盒" />
+      <PageHeader title="规则测试" />
       <SectionTabs<LabTabId>
         id="lab"
-        label="测试沙盒标签"
+        label="规则测试"
         active={currentTab}
         onChange={handleChangeTab}
         tabs={[
-          { id: 'sandbox', label: '文件名沙盒' },
-          { id: 'search', label: 'MetaTube 直搜' },
-          { id: 'replay', label: '规则回放' },
+          { id: 'sandbox', label: '测试文件名' },
+          { id: 'search', label: '搜索资料' },
+          { id: 'replay', label: '历史对比' },
         ]}
       />
       {currentTab === 'sandbox' ? <SandboxTestTab /> : null}

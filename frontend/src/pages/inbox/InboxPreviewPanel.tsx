@@ -170,7 +170,7 @@ export function InboxPreviewPanel({
       ? 'TPDB 候选源（点击切换）'
       : isMetatube
         ? 'MetaTube 候选源（点击切换）'
-        : '刮削候选源（点击切换）';
+        : '其他匹配';
 
   const bodyContent = (
     <>
@@ -211,7 +211,7 @@ export function InboxPreviewPanel({
               </div>
               {hasScrapeInfo ? (
                 <span className="t-meta">
-                  刮削源：<strong className="u-ink">{movie?.provider || '未匹配'}</strong>
+                  资料源：<strong className="u-ink">{movie?.provider || '未匹配'}</strong>
                   {conf.scorePct ? ` · ${conf.scorePct}%` : ''}
                 </span>
               ) : null}
@@ -399,7 +399,7 @@ export function InboxPreviewPanel({
               className="input"
               value={movie?.title || ''}
               readOnly
-              placeholder={isTpdb ? '等待 TPDB 场景匹配结果' : '等待 MetaTube 刮削片名'}
+              placeholder={isTpdb ? '等待 TPDB 场景匹配结果' : '等待匹配片名'}
               aria-label="片名预览"
             />
           </label>
@@ -483,7 +483,7 @@ export function InboxPreviewPanel({
               disabled={isBusy || engineRunning}
               onClick={onDryRun}
             >
-              试运行
+              模拟整理
             </Button>
             <Button
               size="sm"
@@ -492,7 +492,7 @@ export function InboxPreviewPanel({
               onClick={() => onRescrape()}
             >
               <RotateCw size={13} aria-hidden="true" />
-              {isCleanOrArchive ? '应用标题' : isTpdb ? '搜索 / 重刮' : '重新刮削'}
+              {isCleanOrArchive ? '应用标题' : isTpdb ? '重新搜索' : '重新匹配'}
             </Button>
             <Button
               size="sm"
@@ -502,7 +502,7 @@ export function InboxPreviewPanel({
               data-testid="review-confirm-btn"
               onClick={onLiveOrganize}
             >
-              确认入库
+              开始整理
             </Button>
           </>
         ) : review.status === 'dismissed' && onRestore ? (
@@ -553,7 +553,7 @@ export interface InboxUnscrapedInspectorProps {
   onInspectChildren?: (entry: InboxEntry) => void;
 }
 
-/** 尚未刮削的收件箱条目：同款核验版式，主操作为「刮削预览」 */
+/** 尚未匹配的收件箱条目：同款核验版式，主操作为「在线预览」 */
 export function InboxUnscrapedInspector({
   entry,
   draft,
@@ -686,7 +686,7 @@ export function InboxUnscrapedInspector({
               disabled={isBusy}
               onClick={onPrepare}
             >
-              刮削预览
+              预览
             </Button>
           </div>
         ) : null}
@@ -753,7 +753,7 @@ export function InboxUnscrapedInspector({
               disabled={isBusy || engineRunning}
               onClick={onDryRun}
             >
-              试运行
+              模拟整理
             </Button>
             <Button
               className="btn-danger"
@@ -769,7 +769,7 @@ export function InboxUnscrapedInspector({
               disabled={isBusy || engineRunning}
               onClick={onLiveOrganize}
             >
-              确认入库
+              开始整理
             </Button>
           </>
         )}

@@ -69,11 +69,8 @@ export function LogsPage({
           className={`dot ${sseConnected ? 'ok live' : 'warn'}`}
           aria-hidden="true"
         />
-        {sseConnected ? '实时连接' : '重连中…'}
+        {sseConnected ? '实时更新' : '重连中…'}
       </span>
-      {activeRoute === 'logs' && runFilter !== null
-        ? `· 仅显示批次 #${runFilter}`
-        : null}
       {hasError ? <Badge variant="danger">最近运行异常</Badge> : null}
     </span>
   );
@@ -88,7 +85,7 @@ export function LogsPage({
         onChange={handleTabChange}
         tabs={[
           { id: 'logs', label: '实时日志' },
-          { id: 'runs', label: '运行记录与回滚', dot: isRunning, dotTone: 'ok' },
+          { id: 'runs', label: '整理记录', dot: isRunning, dotTone: 'ok' },
         ]}
       />
       {activeRoute === 'logs' ? (

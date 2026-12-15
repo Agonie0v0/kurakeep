@@ -32,11 +32,12 @@ type dashboardResponse struct {
 
 type panelResponse struct {
 	db.PanelStats
-	Status          engine.SystemStatus     `json:"status"`
-	Backend         string                  `json:"backend"`
-	MetaTubeEnabled bool                    `json:"metatube_enabled"`
-	EmbyEnabled     bool                    `json:"emby_enabled"`
-	Categories      []config.CategoryConfig `json:"categories"`
+	Status            engine.SystemStatus     `json:"status"`
+	Backend           string                  `json:"backend"`
+	StorageConfigured bool                    `json:"storage_configured"`
+	MetaTubeEnabled   bool                    `json:"metatube_enabled"`
+	EmbyEnabled       bool                    `json:"emby_enabled"`
+	Categories        []config.CategoryConfig `json:"categories"`
 }
 
 type panelConnections struct {
@@ -58,12 +59,13 @@ func (s *Server) handleGetPanel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, panelResponse{
-		PanelStats:      stats,
-		Status:          s.engine.StatusWithConfig(cfg),
-		Backend:         cfg.Backend,
-		MetaTubeEnabled: cfg.MetaTube.Enabled,
-		EmbyEnabled:     cfg.Emby.Enabled,
-		Categories:      cfg.Categories,
+		PanelStats:        stats,
+		Status:            s.engine.StatusWithConfig(cfg),
+		Backend:           cfg.Backend,
+		StorageConfigured: hasStorageCreds(cfg),
+		MetaTubeEnabled:   cfg.MetaTube.Enabled,
+		EmbyEnabled:       cfg.Emby.Enabled,
+		Categories:        cfg.Categories,
 	})
 }
 
@@ -145,7 +147,9 @@ func (s *Server) dashboardConnections(ctx context.Context) (panelConnections, er
 	startEpoch := s.diagEpoch
 	s.diagMu.Unlock()
 
-	if !cacheHit {
+	// Legacy dashboards must not turn a page load into a 115 login. A
+	// deliberate diagnostic check populates the same cache above.
+	if !cacheHit && cfg.Backend != config.Backend115 {
 		var wg sync.WaitGroup
 		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()

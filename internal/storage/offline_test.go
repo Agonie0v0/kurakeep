@@ -548,6 +548,7 @@ func TestP115OfflineStatusMappingAndMockHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewP115Client error = %v", err)
 	}
+	client.http.gate.interval = 0
 	ctx := context.Background()
 
 	listRes, err := client.ListOfflineTasks(ctx)
@@ -1480,6 +1481,7 @@ func TestP115OfflineMaxPagesAndDuplicateBreak(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewP115Client error = %v", err)
 	}
+	client.http.gate.interval = 0
 	res, err := client.ListOfflineTasks(context.Background())
 	if err != nil {
 		t.Fatalf("ListOfflineTasks error = %v", err)

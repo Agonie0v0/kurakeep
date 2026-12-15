@@ -94,13 +94,13 @@ export function ScrapeSection({
       const res = await api.testTPDB(override);
       setTpdbResult(res);
       if (res.ok) {
-        toast.success('ThePornDB 连通正常', res.sample_title || res.message);
+        toast.success('ThePornDB 已连接', res.sample_title || res.message);
       } else {
-        toast.error('ThePornDB 探测失败', res.message);
+        toast.error('ThePornDB 连接失败', res.message);
       }
     } catch (err) {
       toast.error(
-        '探测 ThePornDB 失败',
+        '测试 ThePornDB 失败',
         err instanceof Error ? err.message : undefined,
       );
     } finally {
@@ -131,17 +131,17 @@ export function ScrapeSection({
       setMetatubeResult(res);
       if (res.ok && res.scrape_ok !== false) {
         toast.success(
-          'MetaTube 连通及实测刮削正常',
+          'MetaTube 已连接，可获取影片资料',
           res.scrape_message || res.message,
         );
       } else if (res.ok && res.scrape_ok === false) {
-        toast.warning('MetaTube 内网在线，但外网实测刮削失败', res.scrape_message);
+        toast.warning('已连接 MetaTube，获取影片资料失败', res.scrape_message);
       } else {
         toast.error('MetaTube 服务不可用', res.message);
       }
     } catch (err) {
       toast.error(
-        '探测 MetaTube 失败',
+        '测试 MetaTube 失败',
         err instanceof Error ? err.message : undefined,
       );
     } finally {
@@ -168,21 +168,21 @@ export function ScrapeSection({
             onClick={() => void handleTestMetaTube()}
           >
             <TestTube2 size={14} aria-hidden="true" />
-            探测 MetaTube
+            测试 MetaTube
           </Button>
         }
       >
         <div>
           <SwitchRow
-            title="启用元数据刮削"
-            desc="关闭后入库只使用本地解析出的番号与标题"
+            title="从 MetaTube 获取资料"
+            desc="关闭后只使用文件名里的编号和标题。"
             checked={config.metatube.enabled}
             onChange={(v) => updateMetaTube({ enabled: v })}
-            ariaLabel="启用元数据刮削"
+            ariaLabel="从 MetaTube 获取资料"
           />
           <SwitchRow
             title="自动翻译标题"
-            desc="将日文标题翻译为目标语言后写入目录名"
+            desc="使用翻译后的标题命名目录。"
             checked={config.metatube.translate_title}
             onChange={(v) => updateMetaTube({ translate_title: v })}
             ariaLabel="自动翻译标题"
@@ -226,15 +226,15 @@ export function ScrapeSection({
               onChange={(e) => onTokenChange(e.target.value)}
               placeholder={
                 metatubeTokenInput === CLEAR_SECRET_SENTINEL
-                  ? '保存后将清空已存 Token（输入新值可覆盖）'
+                  ? '保存后清空，输入新值可替换'
                   : config.metatube.token_set
                     ? '留空保持不变'
-                    : '未启用鉴权可留空'
+                    : '无需登录时留空'
               }
             />
           </Field>
 
-          <Field label="失败策略" htmlFor="cfg-mt-fail">
+          <Field label="找不到资料时" htmlFor="cfg-mt-fail">
             <SelectInput
               id="cfg-mt-fail"
               value={config.metatube.on_scrape_fail}
@@ -244,9 +244,9 @@ export function ScrapeSection({
                 })
               }
             >
-              <option value="review">转入待确认队列</option>
-              <option value="fallback_number">仅用番号兜底入库</option>
-              <option value="skip">跳过保持原样</option>
+              <option value="review">移到待确认</option>
+              <option value="fallback_number">只用编号入库</option>
+              <option value="skip">跳过</option>
             </SelectInput>
           </Field>
 
@@ -281,10 +281,10 @@ export function ScrapeSection({
             tone={resultTone}
             title={`${
               !metatubeResult.ok
-                ? 'MetaTube 探测失败'
+                ? 'MetaTube 连接失败'
                 : metatubeResult.scrape_ok === false
-                  ? 'MetaTube 内网在线 · 外网刮削超时'
-                  : 'MetaTube 服务与实测刮削正常'
+                  ? '已连接 MetaTube，获取资料超时'
+                  : 'MetaTube 已连接，可获取影片资料'
             } · ${metatubeResult.message}`}
           >
             {metatubeResult.scrape_message ? (
@@ -304,35 +304,33 @@ export function ScrapeSection({
         ) : null}
       </Block>
 
+      <details className="setup-fold">
+        <summary>资料源顺序</summary>
+        <Block
+          actions={
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() =>
+                updateMetaTube({ provider_priority: [...DEFAULT_PROVIDERS] })
+              }
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+              恢复默认
+            </Button>
+          }
+        >
+          <ProviderPriorityList
+            providers={config.metatube.provider_priority}
+            onChange={(next) => updateMetaTube({ provider_priority: next })}
+          />
+        </Block>
+      </details>
+
       <Divider />
 
       <Block
-        title="数据源优先级"
-        hint="拖拽或方向键调整顺序"
-        actions={
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() =>
-              updateMetaTube({ provider_priority: [...DEFAULT_PROVIDERS] })
-            }
-          >
-            <RotateCcw size={14} aria-hidden="true" />
-            恢复默认
-          </Button>
-        }
-      >
-        <ProviderPriorityList
-          providers={config.metatube.provider_priority}
-          onChange={(next) => updateMetaTube({ provider_priority: next })}
-        />
-      </Block>
-
-      <Divider />
-
-      <Block
-        title="ThePornDB (欧美刮削)"
-        hint="为启用 TPDB 的分类提供元数据与海报封面"
+        title="ThePornDB"
         actions={
           <Button
             size="sm"
@@ -340,17 +338,16 @@ export function ScrapeSection({
             onClick={() => void handleTestTpdb()}
           >
             <TestTube2 size={14} aria-hidden="true" />
-            探测 TPDB
+            测试 TPDB
           </Button>
         }
       >
         <div>
           <SwitchRow
-            title="启用 ThePornDB 刮削"
-            desc="欧美等分类选择 TPDB 作为刮削源时生效"
+            title="从 ThePornDB 获取资料"
             checked={tpdbCfg.enabled}
             onChange={(v) => updateTpdb({ enabled: v })}
-            ariaLabel="启用 ThePornDB 刮削"
+            ariaLabel="从 ThePornDB 获取资料"
           />
         </div>
 
@@ -389,7 +386,7 @@ export function ScrapeSection({
               onChange={(e) => onTpdbApiKeyChange(e.target.value)}
               placeholder={
                 tpdbApiKeyInput === CLEAR_SECRET_SENTINEL
-                  ? '保存后将清空已存 Token（输入新值可覆盖）'
+                  ? '保存后清空，输入新值可替换'
                   : tpdbCfg.api_key_set
                     ? '留空保持不变'
                     : 'Bearer API Token'
@@ -413,7 +410,7 @@ export function ScrapeSection({
         {tpdbResult ? (
           <ResultNote
             tone={tpdbResult.ok ? 'ok' : 'danger'}
-            title={`${tpdbResult.ok ? 'ThePornDB 探测通过' : 'ThePornDB 探测失败'} · ${tpdbResult.message}`}
+            title={`${tpdbResult.ok ? 'ThePornDB 连接成功' : 'ThePornDB 连接失败'} · ${tpdbResult.message}`}
           >
             {tpdbResult.sample_title ? (
               <span className="t-meta u-break-word">

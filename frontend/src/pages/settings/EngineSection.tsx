@@ -31,25 +31,23 @@ export function EngineCoreSection({ config, onChange }: EngineSectionProps) {
 
   return (
     <>
-      <Block title="运行模式与调度">
+      <Block title="自动整理">
         <div className="switch-grid-2">
           <SwitchRow
-            title="默认试运行"
-            desc="仅模拟预览，不移动文件"
+            title="自动整理仅预览"
+            desc={config.engine.dry_run ? undefined : '自动整理会移动和清理文件。'}
             checked={config.engine.dry_run}
             onChange={(v) => updateEngine({ dry_run: v })}
-            ariaLabel="默认试运行"
+            ariaLabel="自动整理仅预览"
           />
           <SwitchRow
-            title="后台定时巡检"
-            desc="按下方轮询间隔自动扫描收件箱并整理"
+            title="定时整理"
             checked={config.engine.scheduler_enabled}
             onChange={(v) => updateEngine({ scheduler_enabled: v })}
-            ariaLabel="后台定时巡检"
+            ariaLabel="定时整理"
           />
           <SwitchRow
             title="离线完成后自动整理"
-            desc="云盘离线下载落盘（含磁力秒传）后由后台自动触发整理"
             checked={Boolean(config.engine.auto_organize_offline)}
             onChange={(v) => updateEngine({ auto_organize_offline: v })}
             ariaLabel="离线完成后自动整理"
@@ -57,7 +55,7 @@ export function EngineCoreSection({ config, onChange }: EngineSectionProps) {
         </div>
 
         <div className="field-grid">
-          <Field label="轮询间隔" htmlFor="cfg-eng-poll">
+          <Field label="检查收件箱间隔" htmlFor="cfg-eng-poll">
             <NumberUnit
               id="cfg-eng-poll"
               min={10}
@@ -68,9 +66,9 @@ export function EngineCoreSection({ config, onChange }: EngineSectionProps) {
           </Field>
 
           <Field
-            label="文件静置时间"
+            label="修改后等待"
             htmlFor="cfg-eng-settle"
-            hint="0 表示不等待静置直接处理"
+            hint="填 0 可立即处理"
           >
             <NumberUnit
               id="cfg-eng-settle"
@@ -81,11 +79,75 @@ export function EngineCoreSection({ config, onChange }: EngineSectionProps) {
             />
           </Field>
 
+        </div>
+      </Block>
+
+      <Divider />
+
+      <details className="setup-fold">
+        <summary>操作间隔与数量限制</summary>
+        <div className="field-grid">
           <div className="field-span-2">
             <Field
-              label="体检结果缓存时间"
+              label="最小视频大小"
+              htmlFor="cfg-eng-minmb"
+              hint="填 0 接受任意大小"
+            >
+              <NumberUnit
+                id="cfg-eng-minmb"
+                min={0}
+                value={config.engine.min_video_mb}
+                unit="MB"
+                onChange={(v) => updateEngine({ min_video_mb: v })}
+              />
+            </Field>
+          </div>
+
+          <Field label="每次最多整理" htmlFor="cfg-eng-maxitems">
+            <NumberUnit
+              id="cfg-eng-maxitems"
+              min={1}
+              value={config.engine.max_items_per_run}
+              unit="项"
+              onChange={(v) => updateEngine({ max_items_per_run: v })}
+            />
+          </Field>
+
+          <Field label="每次最多修改云盘" htmlFor="cfg-eng-maxops">
+            <NumberUnit
+              id="cfg-eng-maxops"
+              min={1}
+              value={config.engine.max_ops_per_run}
+              unit="次"
+              onChange={(v) => updateEngine({ max_ops_per_run: v })}
+            />
+          </Field>
+
+          <Field label="最短操作间隔" htmlFor="cfg-eng-delaymin">
+            <NumberUnit
+              id="cfg-eng-delaymin"
+              min={0}
+              value={config.engine.op_delay_min_sec}
+              unit="秒"
+              onChange={(v) => updateEngine({ op_delay_min_sec: v })}
+            />
+          </Field>
+
+          <Field label="最长操作间隔" htmlFor="cfg-eng-delaymax">
+            <NumberUnit
+              id="cfg-eng-delaymax"
+              min={0}
+              value={config.engine.op_delay_max_sec}
+              unit="秒"
+              onChange={(v) => updateEngine({ op_delay_max_sec: v })}
+            />
+          </Field>
+        </div>
+          <div className="u-mt-3">
+            <Field
+              label="保留连接检查结果"
               htmlFor="cfg-eng-diag-cache"
-              hint="0 表示每次打开体检页都实时探测，默认 30 分钟"
+              hint="填 0 每次重新检查"
             >
               <NumberUnit
                 id="cfg-eng-diag-cache"
@@ -101,70 +163,7 @@ export function EngineCoreSection({ config, onChange }: EngineSectionProps) {
               />
             </Field>
           </div>
-        </div>
-      </Block>
-
-      <Divider />
-
-      <Block title="风控与限流" hint="控制单轮处理量与操作节奏">
-        <div className="field-grid">
-          <div className="field-span-2">
-            <Field
-              label="最小主视频"
-              htmlFor="cfg-eng-minmb"
-              hint="0 表示不限制主视频最小体积"
-            >
-              <NumberUnit
-                id="cfg-eng-minmb"
-                min={0}
-                value={config.engine.min_video_mb}
-                unit="MB"
-                onChange={(v) => updateEngine({ min_video_mb: v })}
-              />
-            </Field>
-          </div>
-
-          <Field label="单轮最多处理条目" htmlFor="cfg-eng-maxitems">
-            <NumberUnit
-              id="cfg-eng-maxitems"
-              min={1}
-              value={config.engine.max_items_per_run}
-              unit="项"
-              onChange={(v) => updateEngine({ max_items_per_run: v })}
-            />
-          </Field>
-
-          <Field label="单轮写操作上限" htmlFor="cfg-eng-maxops">
-            <NumberUnit
-              id="cfg-eng-maxops"
-              min={1}
-              value={config.engine.max_ops_per_run}
-              unit="次"
-              onChange={(v) => updateEngine({ max_ops_per_run: v })}
-            />
-          </Field>
-
-          <Field label="最小操作延时" htmlFor="cfg-eng-delaymin">
-            <NumberUnit
-              id="cfg-eng-delaymin"
-              min={0}
-              value={config.engine.op_delay_min_sec}
-              unit="秒"
-              onChange={(v) => updateEngine({ op_delay_min_sec: v })}
-            />
-          </Field>
-
-          <Field label="最大操作延时" htmlFor="cfg-eng-delaymax">
-            <NumberUnit
-              id="cfg-eng-delaymax"
-              min={0}
-              value={config.engine.op_delay_max_sec}
-              unit="秒"
-              onChange={(v) => updateEngine({ op_delay_max_sec: v })}
-            />
-          </Field>
-        </div>
-      </Block>
+      </details>
     </>
   );
 }
@@ -174,26 +173,26 @@ export function EnginePolicySection({ config, onChange }: EngineSectionProps) {
     patchEngine(config, patch, onChange);
 
   return (
-    <Block title="拦截与退避">
+    <Block title="异常处理">
       <div className="switch-grid-2">
         <SwitchRow
-          title="入库前重复拦截"
-          desc="入库前比对指纹，重复时转入待确认"
+          title="检查重复文件"
+          desc="重复文件移到待确认。"
           checked={Boolean(config.engine.duplicate_intercept)}
           onChange={(v) => updateEngine({ duplicate_intercept: v })}
-          ariaLabel="入库前重复拦截"
+          ariaLabel="检查重复文件"
         />
         <SwitchRow
-          title="跨轮次熔断退避"
-          desc="上轮触发风控熔断后，下轮自动拉长操作延时"
+          title="云盘限速后放慢整理"
+          desc="下次整理时自动延长操作间隔。"
           checked={Boolean(config.engine.cross_run_backoff)}
           onChange={(v) => updateEngine({ cross_run_backoff: v })}
-          ariaLabel="跨轮次熔断自动退避"
+          ariaLabel="云盘限速后放慢整理"
         />
       </div>
 
       <div className="field-grid">
-        <Field label="来源黑名单命中策略" htmlFor="cfg-eng-bl-policy">
+        <Field label="遇到已屏蔽的来源" htmlFor="cfg-eng-bl-policy">
           <SelectInput
             id="cfg-eng-bl-policy"
             value={config.engine.blocked_source_policy ?? 'review'}
@@ -203,12 +202,12 @@ export function EnginePolicySection({ config, onChange }: EngineSectionProps) {
               })
             }
           >
-            <option value="review">转入待确认队列（默认）</option>
-            <option value="skip">直接跳过不入库</option>
+            <option value="review">移到待确认</option>
+            <option value="skip">跳过</option>
           </SelectInput>
         </Field>
 
-        <Field label="最大退避倍率" htmlFor="cfg-eng-backoff-max">
+        <Field label="最长间隔倍数" htmlFor="cfg-eng-backoff-max">
           <NumberUnit
             id="cfg-eng-backoff-max"
             min={1}
@@ -236,18 +235,17 @@ export function EngineDeadlinkSection({ config, onChange }: EngineSectionProps) 
   };
 
   return (
-    <Block title="定时死链巡检" hint="按时间轮转低频检查失效链接">
+    <Block title="失效链接">
       <div>
         <SwitchRow
-          title="启用定时死链巡检"
-          desc="按下方周期自动检查历史记录，失效时标记死链"
+          title="定时检查链接"
           checked={deadlink.enabled}
           onChange={(v) => updateDeadlink({ enabled: v })}
-          ariaLabel="启用定时死链巡检"
+          ariaLabel="定时检查链接"
         />
       </div>
       <div className="field-grid">
-        <Field label="巡检间隔" htmlFor="cfg-dl-days">
+        <Field label="检查间隔" htmlFor="cfg-dl-days">
           <NumberUnit
             id="cfg-dl-days"
             min={1}
@@ -257,7 +255,7 @@ export function EngineDeadlinkSection({ config, onChange }: EngineSectionProps) 
             onChange={(v) => updateDeadlink({ interval_days: Math.max(1, v) })}
           />
         </Field>
-        <Field label="单批巡检上限" htmlFor="cfg-dl-limit">
+        <Field label="每次最多检查" htmlFor="cfg-dl-limit">
           <NumberUnit
             id="cfg-dl-limit"
             min={5}
