@@ -18,6 +18,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -45,13 +46,18 @@ jobs:
           npm run build
 
       - name: Go vet & test
+        timeout-minutes: 10
         run: |
+          set -o pipefail
+          echo "==> go vet ./..."
           go vet ./...
-          go test -race -count=1 ./...
+          echo "==> go test -race -count=1 -timeout 4m ./..."
+          timeout -k 15s 6m go test -race -count=1 -timeout 4m ./...
 
   docker:
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: write
       packages: write
