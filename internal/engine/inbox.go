@@ -75,14 +75,15 @@ type InboxChildrenResponse struct {
 
 // InboxTargetItem identifies a user-selected inbox entry for prepare, organize, or dismiss operations.
 type InboxTargetItem struct {
-	SourceID   string `json:"source_id"`
-	SourceName string `json:"source_name"`
-	InboxRef   string `json:"inbox_ref"`
-	RouteHint  string `json:"route_hint"`
-	ForceRoute bool   `json:"force_route,omitempty"`
-	IsDir      bool   `json:"is_dir"`
-	Size       int64  `json:"size"`
-	Mtime      int64  `json:"mtime"`
+	articleParent string
+	SourceID      string `json:"source_id"`
+	SourceName    string `json:"source_name"`
+	InboxRef      string `json:"inbox_ref"`
+	RouteHint     string `json:"route_hint"`
+	ForceRoute    bool   `json:"force_route,omitempty"`
+	IsDir         bool   `json:"is_dir"`
+	Size          int64  `json:"size"`
+	Mtime         int64  `json:"mtime"`
 }
 
 // InboxPrepareResult summarizes selective preparation into review_queue.
@@ -106,9 +107,11 @@ type InboxOrganizeResult struct {
 type inboxRouteSpec struct {
 	ref       string
 	routeHint string
+	id        string
+	article   *articleSource
 }
 
-// ListInboxEntries performs a shallow, zero-recursion listing of configured inboxes matching routeFilter.
+// ListInboxEntries lists immediate resource entries, expanding only the two Article routing levels.
 // It never calls storage.CollectResource, MetaTube, or AI.
 func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*InboxResponse, error) {
 	if ctx == nil {
@@ -142,7 +145,8 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 	}
 
 	routes := configuredInboxRoutes(cfg, normalizedFilter)
-	if len(routes) == 0 {
+	includeArticle := cfg.Article.Inbox != "" && (normalizedFilter == "" || normalizedFilter == "all" || normalizedFilter == "mixed")
+	if len(routes) == 0 && !includeArticle {
 		return resp, nil
 	}
 
@@ -160,6 +164,13 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 	backend := effectiveBackendName(cfg, client)
 	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
 	reserved, nonMixedReserved := e.resolveReservedDirsWithNonMixed(ctx, client, cfg)
+	if includeArticle {
+		articleRoutes, err := articleInboxRoutes(ctx, client, cfg, reserved)
+		if err != nil {
+			return nil, err
+		}
+		routes = append(routes, articleRoutes...)
+	}
 	aliases := e.loadTitleAliases(ctx)
 
 	reviewByKey := make(map[string]db.ReviewItem, len(reviews))
@@ -188,7 +199,7 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 			return nil, ctx.Err()
 		}
 
-		inboxID, err := client.ResolveDir(ctx, r.ref)
+		inboxID, err := r.resolveID(ctx, client)
 		if err != nil {
 			resp.Inboxes = append(resp.Inboxes, InboxInfo{
 				Route: r.routeHint,
@@ -218,10 +229,7 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 		count := 0
 		for _, entry := range entries {
 			normEntryID := normalizeSourceID(backend, entry.ID)
-			if isReservedDirEntry(normEntryID, entry.IsDir, reserved, isCD2) {
-				continue
-			}
-			if r.routeHint == "mixed" && isMixedSkippedEntry(normEntryID, normInboxID, nonMixedReserved, isCD2) {
+			if r.skipEntry(entry, normInboxID, reserved, nonMixedReserved, isCD2) {
 				continue
 			}
 			if _, dup := seenEntries[normEntryID]; dup {
@@ -232,7 +240,13 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 
 			effectiveRoute := resolveEffectiveRoute(cfg, backend, normEntryID, r.routeHint)
 			sourceKey := fmt.Sprintf("%s:%s:%s", backend, effectiveRoute, normEntryID)
-			guessType, guessNumber, guessSuffix, guessCleanTitle := classifyInboxEntryGuessWithAliases(entry.Name, effectiveRoute, cfg, aliases)
+			var clf ClassificationResult
+			if r.article != nil {
+				clf, _ = classifyArticle(*r.article, entry.Name, nil, cfg)
+			} else {
+				clf = ClassifyEntry(ctx, entry.Name, nil, effectiveRoute, "", cfg, nil, false)
+			}
+			guessType, guessNumber, guessSuffix, guessCleanTitle := inboxEntryGuess(entry.Name, clf, cfg, aliases)
 			settling := cfg.Engine.SettleMinutes > 0 &&
 				entry.Mtime > 0 &&
 				entry.Mtime > nowUnix-int64(cfg.Engine.SettleMinutes)*60
@@ -380,9 +394,12 @@ func (e *Engine) PrepareInboxItems(ctx context.Context, targets []InboxTargetIte
 		mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
 		advisor := ai.NewAdvisorFromConfig(cfg.Ai)
 		isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
-		reserved := e.resolveReservedDirs(ctx, client, cfg)
+		resolved, reserved, err := e.prepareInboxTargets(ctx, client, cfg, targets)
+		if err != nil {
+			return err
+		}
 
-		for _, target := range targets {
+		for _, target := range resolved {
 			displayName := targetDisplayName(target)
 			if ctx.Err() != nil {
 				res.Failed++
@@ -449,6 +466,10 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 	}
 	defer closeIfCloser(client)
 
+	targets, reserved, err := e.prepareInboxTargets(ctx, client, cfg, targets)
+	if err != nil {
+		return nil, err
+	}
 	runCtx, rec, finish, err := e.beginInteractiveSession(ctx, cfg, dryRun, "inbox_organize", len(targets))
 	if err != nil {
 		return nil, err
@@ -465,7 +486,6 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
 	backend := effectiveBackendName(cfg, client)
 	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
-	reserved := e.resolveReservedDirs(runCtx, client, cfg)
 	tgPromptsSent := 0
 	hitRisk := false
 
@@ -835,6 +855,10 @@ func (e *Engine) planTargetReview(
 
 	routeHint := resolveTargetEffectiveRouteForTarget(ctx, client, cfg, target)
 	sourceDir := strings.TrimSpace(target.InboxRef)
+	article, err := articleRef(cfg, sourceDir)
+	if err != nil {
+		return nil, nil, storage.Entry{}, err
+	}
 	if routeHint != "mixed" {
 		if catInbox := strings.TrimSpace(cfg.CategoryInboxDir(routeHint)); catInbox != "" {
 			normSrcDir := normalizeSourceID(backend, sourceDir)
@@ -856,7 +880,19 @@ func (e *Engine) planTargetReview(
 		Mtime: target.Mtime,
 	}
 	var sourceParentID string
-	if !entry.IsDir && client != nil {
+	if article != nil {
+		sourceParentID = target.articleParent
+		if sourceParentID == "" {
+			sourceParentID, err = resolveSourceParent(ctx, client, cfg, sourceDir)
+			if err != nil {
+				return nil, nil, entry, err
+			}
+		}
+		entry, err = readArticleEntry(ctx, client, sourceParentID, entry)
+		if err != nil {
+			return nil, nil, entry, err
+		}
+	} else if !entry.IsDir && client != nil {
 		parentDir := strings.TrimSpace(sourceDir)
 		if isCD2 && sourceID != "/" {
 			parentDir = path.Dir(sourceID)
@@ -888,9 +924,20 @@ func (e *Engine) planTargetReview(
 	if err != nil {
 		return nil, nil, entry, err
 	}
+	articleOrigin := article != nil
+	if articleOrigin {
+		item := inboxWorkItem{entry: entry, inboxRef: sourceDir, inboxID: sourceParentID, article: article}
+		if err := e.checkArticleDownload(ctx, client, cfg, item, files); err != nil {
+			return nil, nil, entry, err
+		}
+		if target.ForceRoute {
+			article = nil
+		}
+	}
 
 	aliases := e.loadTitleAliases(ctx)
 	plan, err := buildResourcePlan(ctx, entry, files, routeHint, cfg, mtClient, advisor, planOptions{
+		Article:        article,
 		LiveScrape:     liveScrape,
 		AllowAI:        true,
 		Aliases:        aliases,
@@ -907,6 +954,9 @@ func (e *Engine) planTargetReview(
 	}
 	if plan.NoVideo {
 		return nil, plan, entry, errors.New("未找到大于最小体积的视频文件")
+	}
+	if articleOrigin {
+		plan.Junk = nil
 	}
 
 	if !plan.NeedsReview && strings.TrimSpace(plan.MediaType) != "" {
@@ -967,12 +1017,7 @@ func configuredInboxRoutes(cfg config.AppConfig, routeFilter string) []inboxRout
 	return routes
 }
 
-func classifyInboxEntryGuess(name, routeHint string, cfg config.AppConfig) (guessType, guessNumber, guessSuffix, guessCleanTitle string) {
-	return classifyInboxEntryGuessWithAliases(name, routeHint, cfg, nil)
-}
-
-func classifyInboxEntryGuessWithAliases(name, routeHint string, cfg config.AppConfig, aliases []cleaner.TitleAlias) (guessType, guessNumber, guessSuffix, guessCleanTitle string) {
-	clf := ClassifyEntry(context.Background(), name, nil, routeHint, "", cfg, nil, false)
+func inboxEntryGuess(name string, clf ClassificationResult, cfg config.AppConfig, aliases []cleaner.TitleAlias) (guessType, guessNumber, guessSuffix, guessCleanTitle string) {
 	if clf.Ambiguous || strings.TrimSpace(clf.CategoryID) == "" {
 		return "", "", "", ""
 	}
@@ -1134,6 +1179,9 @@ func resolveTargetEffectiveRoute(ctx context.Context, client storage.Client, cfg
 		return route
 	}
 	if trimmedRef := strings.TrimSpace(inboxRef); trimmedRef != "" {
+		if src, _ := articleRef(cfg, trimmedRef); src != nil {
+			return "mixed"
+		}
 		if refRoute := resolveEffectiveRoute(cfg, backend, trimmedRef, "mixed"); refRoute != "mixed" {
 			return refRoute
 		}

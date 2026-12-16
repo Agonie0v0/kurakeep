@@ -10,6 +10,7 @@ import type {
   PublicAppConfig,
   StorageTestResponse,
 } from '../../types/api';
+import { ArticleSection } from './ArticleSection';
 import { CategorySection, type PickDirHandler } from './CategorySection';
 import {
   Block,
@@ -74,7 +75,7 @@ export function hasDriveAccess(config: PublicAppConfig): boolean {
 }
 
 export function hasOrganizingFolders(config: PublicAppConfig): boolean {
-  const sharedInbox = config.mixed_inbox.trim();
+  const sharedInbox = config.mixed_inbox.trim() || config.article?.inbox.trim();
   return resolveFallbackCategories(config).some(cat =>
     cat.enabled && cat.library_dir.trim() && (cat.inbox_dir.trim() || sharedInbox),
   );
@@ -275,6 +276,7 @@ export function OrganizingFolders({ config, onChange, onPickDir }: Pick<StorageS
             <Field
               label="收件箱"
               htmlFor="cfg-route-mixed_inbox"
+              hint="只接收 Article 下载时，这里可以留空。"
             >
               <InlineRow gap="2">
                 <TextInput
@@ -306,6 +308,14 @@ export function OrganizingFolders({ config, onChange, onPickDir }: Pick<StorageS
           </div>
         </div>
       </Block>
+
+      <ArticleSection
+        article={config.article}
+        backend={config.backend}
+        categories={categories}
+        onChange={(article) => onChange({ ...config, article })}
+        onPickDir={onPickDir}
+      />
 
       <CategorySection
         categories={categories}

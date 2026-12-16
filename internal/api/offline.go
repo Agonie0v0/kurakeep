@@ -166,6 +166,9 @@ func offlineConfigFingerprint(cfg config.AppConfig) string {
 	_, _ = h.Write([]byte(storageConfigFingerprint(cfg)))
 	_, _ = h.Write([]byte{0})
 	_, _ = h.Write([]byte(strings.TrimSpace(cfg.MixedInbox)))
+	if cfg.Article.Inbox != "" {
+		_, _ = h.Write([]byte("\x00article\x00" + cfg.Article.Inbox))
+	}
 	for _, cat := range cfg.EnabledCategories() {
 		_, _ = h.Write([]byte{0})
 		_, _ = h.Write([]byte(cat.ID))
@@ -259,6 +262,11 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 	}
 
 	candidatePaths := make([]string, 0, len(targets))
+	// Probe Article's mount for externally submitted tasks. Only its leaf
+	// directories are destinations, so the root stays out of the add form.
+	if cfg.Article.Inbox != "" {
+		candidatePaths = append(candidatePaths, cfg.Article.Inbox)
+	}
 	for _, t := range targets {
 		if t.Configured && t.Ref != "" {
 			candidatePaths = append(candidatePaths, t.Ref)

@@ -34,7 +34,7 @@ export function InboxSourceBoard({
     >
       {inboxes.length === 0 ? (
         <div className="t-meta u-p-5 u-center-text">
-          尚未配置收件箱路径
+          暂无收件箱分区。Article 创建板块和分类目录后，刷新即可查看。
         </div>
       ) : (
         <div className="list">

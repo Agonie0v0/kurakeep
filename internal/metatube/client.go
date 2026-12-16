@@ -811,6 +811,11 @@ func canonicalAlnum(s string) string {
 	return norm
 }
 
+// SameNumber requires an exact or canonical match, as in ScrapeByNumber.
+func SameNumber(candidateNumber, targetNumber string) bool {
+	return numberMatchTier(candidateNumber, targetNumber) >= 2
+}
+
 func numberMatchTier(candidateNumber, targetNumber string) int {
 	cTrim := strings.TrimSpace(candidateNumber)
 	tTrim := strings.TrimSpace(targetNumber)

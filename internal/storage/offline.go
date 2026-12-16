@@ -74,11 +74,61 @@ type OfflineRetryParams struct {
 
 // OfflineListResult holds listed offline download tasks and account quota info.
 type OfflineListResult struct {
-	Tasks       []OfflineTask `json:"tasks"`
-	QuotaTotal  int           `json:"quota_total"`
-	QuotaRemain int           `json:"quota_remain"`
-	Quota       *OfflineQuota `json:"quota,omitempty"`
-	Backend     string        `json:"backend"`
+	SnapshotPartial bool          `json:"-"` // Article snapshot hit its page budget; absence does not prove completion.
+	Tasks           []OfflineTask `json:"tasks"`
+	QuotaTotal      int           `json:"quota_total"`
+	QuotaRemain     int           `json:"quota_remain"`
+	Quota           *OfflineQuota `json:"quota,omitempty"`
+	Backend         string        `json:"backend"`
+}
+
+// OfflineSnapshotLister checks the required inbox's account beyond the first
+// page for ingestion. Other paths only need the regular one-page snapshot.
+type OfflineSnapshotLister interface {
+	ListOfflineSnapshot(ctx context.Context, requiredPath string, otherPaths []string) (OfflineListResult, error)
+}
+
+const offlineSnapshotPages = 5
+
+type offlinePage struct {
+	index, pages, total int
+	tasks               []OfflineTask
+}
+
+// Fetch sequentially through each backend's normal request gate. Stop on
+// inconsistent pagination instead of mistaking a partial history for a complete one.
+func readOfflineSnapshot(ctx context.Context, backend string, fetch func(int) (offlinePage, error)) (OfflineListResult, error) {
+	res := OfflineListResult{Backend: backend}
+	seen := make(map[string]struct{})
+	var pages, total int
+	for page := 1; page <= offlineSnapshotPages; page++ {
+		if err := checkContextCanceled(ctx); err != nil {
+			return OfflineListResult{}, err
+		}
+		p, err := fetch(page)
+		if err != nil {
+			return OfflineListResult{}, err
+		}
+		if p.index != 0 && p.index != page {
+			return OfflineListResult{}, fmt.Errorf("%s 离线任务请求第 %d 页，返回第 %d 页", backend, page, p.index)
+		}
+		pages, total = max(pages, p.pages), max(total, p.total)
+		before := len(seen)
+		for _, task := range p.tasks {
+			seen[offlineTaskDedupKey(task)] = struct{}{}
+		}
+		if len(seen) == before && (page > 1 || pages > 1 || total > 0) {
+			return OfflineListResult{}, fmt.Errorf("%s 离线任务第 %d 页数据为空或重复", backend, page)
+		}
+		// Keep all observations. A running task must take precedence even when
+		// the same hash is also present in the completed history.
+		res.Tasks = append(res.Tasks, p.tasks...)
+		if page >= pages && len(seen) >= total {
+			return res, nil
+		}
+	}
+	res.SnapshotPartial = true
+	return res, nil
 }
 
 // OfflineClient is an optional storage Client capability for cloud offline download management.

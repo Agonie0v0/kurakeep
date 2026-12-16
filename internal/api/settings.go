@@ -246,6 +246,10 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg.ApplyUpdate(patch)
 	applySecretClearSentinels(&cfg, patch)
+	if err := cfg.ValidateArticle(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err := s.db.SaveConfig(r.Context(), cfg); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -985,6 +989,13 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 		fullIncoming = config.DefaultConfig()
 		if err := json.Unmarshal(req.Data, &fullIncoming); err != nil {
 			writeError(w, http.StatusBadRequest, "完整配置解析失败: "+err.Error())
+			return
+		}
+		// Keep the incoming secret-clear sentinels intact until mergeImportedSecret.
+		preview := fullIncoming.Clone()
+		preview.Normalize()
+		if err := preview.ValidateArticle(); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}

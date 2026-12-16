@@ -157,6 +157,9 @@ func (s *Server) handleExplorerRoots(w http.ResponseWriter, r *http.Request) {
 		Ref:        mixedRef,
 		Configured: creds && mixedRef != "",
 	})
+	if cfg.Article.Inbox != "" {
+		items = append(items, explorerRoot{Key: "article_inbox", Label: "Article 收件箱", Tag: "inbox", Ref: cfg.Article.Inbox, Configured: creds})
+	}
 	cats := cfg.EnabledCategories()
 	for _, cat := range cats {
 		ref := strings.TrimSpace(cat.InboxDir)
@@ -572,7 +575,7 @@ func slashPathPrefixes(cleaned string) []string {
 
 func configuredProtectedRawRefs(cfg config.AppConfig) []string {
 	out := make([]string, 0, 5+len(cfg.EffectiveCategories())*2)
-	out = append(out, cfg.MixedInbox, cfg.JavInbox, cfg.CnInbox, cfg.JavLibrary, cfg.CnLibrary)
+	out = append(out, cfg.MixedInbox, cfg.Article.Inbox, cfg.JavInbox, cfg.CnInbox, cfg.JavLibrary, cfg.CnLibrary)
 	for _, cat := range cfg.EffectiveCategories() {
 		out = append(out, cat.InboxDir, cat.LibraryDir)
 	}

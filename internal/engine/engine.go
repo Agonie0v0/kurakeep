@@ -128,6 +128,8 @@ type Engine struct {
 
 	runMu   sync.Mutex
 	stateMu sync.RWMutex
+	// Accessed under runMu. Previews never consume the next live batch.
+	articleCursor, previewCursor, workbenchCursor articleScanCursor
 
 	running       bool
 	phase         string
@@ -539,6 +541,7 @@ type inboxWorkItem struct {
 	inboxRef  string
 	inboxID   string
 	routeHint string
+	article   *articleSource
 }
 
 func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.AppConfig, dryRun bool) error {
@@ -603,18 +606,35 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 		return id, nil
 	}
 
-	workItems, reserved, err := e.collectInboxWorkItemsWithReserved(ctx, client, cfg, cfg.Engine.MaxItemsPerRun)
+	dismissedMap := e.loadDismissedUpdatedAtMap(ctx)
+	cursor := &e.articleCursor
+	if dryRun {
+		cursor = &e.previewCursor
+	}
+	workItems, reserved, err := e.collectInboxBatch(ctx, client, cfg, cfg.Engine.MaxItemsPerRun, cursor, dismissedMap)
 	if err != nil {
 		return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
+	}
+	if !dryRun {
+		e.previewCursor = e.articleCursor
 	}
 
 	backend := effectiveBackendName(cfg, client)
 	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
 	var offlineSnap offlineTaskSnapshot
-	if rec.Trigger == "offline_auto" || (cfg.Engine.AutoOrganizeOffline && e.hasTrackedOrActiveOfflineTasks(ctx)) {
-		offlineSnap = loadOfflineTaskSnapshot(ctx, client, cfg)
+	var hasArticle bool
+	for _, item := range workItems {
+		if item.article != nil {
+			hasArticle = true
+			break
+		}
 	}
-	dismissedMap := e.loadDismissedUpdatedAtMap(ctx)
+	if hasArticle || rec.Trigger == "offline_auto" || (cfg.Engine.AutoOrganizeOffline && e.hasTrackedOrActiveOfflineTasks(ctx)) {
+		offlineSnap, err = loadOfflineTaskSnapshotForBatch(ctx, client, cfg, hasArticle)
+		if err != nil && hasArticle {
+			return e.abortRun(ctx, rec, pacer, advisor, dryRun, fmt.Errorf("Article 任务状态查询失败，已暂停本轮整理: %w", err))
+		}
+	}
 	tgPromptsSent := 0
 
 	rec.EntriesTotal = len(workItems)
@@ -628,9 +648,8 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 		}
 
 		e.updateRunProgress("scanning", idx, len(workItems))
-		if activeTask, active := offlineSnap.matchingActiveTask(backend, item); active {
+		if msg := offlineSnap.skipReason(backend, item); msg != "" {
 			rec.SkippedCount++
-			msg := fmt.Sprintf("离线下载进行中 (%.0f%%)，跳过未完成条目", activeTask.Percent)
 			_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
 				RunID:        rec.ID,
 				Ts:           e.nowFn().Unix(),
@@ -682,7 +701,13 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 			continue
 		}
 
-		bypassSettling := rec.Trigger == "offline_auto" && offlineSnap.matchesDoneTask(backend, item)
+		if item.article != nil && articleIncomplete(item.entry, files) {
+			rec.SkippedCount++
+			e.logf("INFO", "article", rec.ID, "存在下载临时文件，保留原处: %s", joinDisplayPath(item.inboxRef, item.entry.Name))
+			e.updateRunProgress("scanning", idx+1, len(workItems))
+			continue
+		}
+		bypassSettling := item.article == nil && rec.Trigger == "offline_auto" && offlineSnap.matchesDoneTask(backend, item)
 		if !bypassSettling {
 			if settled, msg := e.checkSettling(item.entry, files, cfg.Engine.SettleMinutes); !settled {
 				rec.SkippedCount++
@@ -709,6 +734,7 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 		}
 
 		plan, err := buildResourcePlan(ctx, item.entry, files, item.routeHint, cfg, mtClient, advisor, planOptions{
+			Article:        item.article,
 			LiveScrape:     true,
 			AllowAI:        true,
 			Aliases:        aliases,
@@ -724,9 +750,16 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 			return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
 		}
 
+		if item.article != nil && plan.NoVideo {
+			rec.SkippedCount++
+			e.logf("INFO", "article", rec.ID, "无合格视频，保留原处: %s", joinDisplayPath(item.inboxRef, item.entry.Name))
+			e.updateRunProgress("scanning", idx+1, len(workItems))
+			continue
+		}
+
 		// Hold ambiguous mixed-inbox entries for manual category assignment in workbench.
 		if plan.NeedsReview {
-			enqueued, upErr := e.enqueueOrSimulateReview(ctx, rec, cfg, dryRun, backend, item, files, plan, plan.Reason, "", "转入待确认队列: "+plan.Reason, dismissedMap, &tgPromptsSent)
+			enqueued, upErr := e.enqueueOrSimulateReview(ctx, rec, cfg, dryRun, backend, item, files, plan, plan.Reason, plan.MediaType, "转入待确认队列: "+plan.Reason, dismissedMap, &tgPromptsSent)
 			if upErr != nil {
 				return e.abortRun(ctx, rec, pacer, advisor, dryRun, upErr)
 			}
@@ -1476,6 +1509,11 @@ func inspectNoVideoSourceDir(
 
 func (e *Engine) resolveReservedDirs(ctx context.Context, client storage.Client, cfg config.AppConfig) map[string]struct{} {
 	reserved, _ := e.resolveReservedDirsWithNonMixed(ctx, client, cfg)
+	if cfg.Article.Inbox != "" {
+		if id, err := client.ResolveDir(ctx, cfg.Article.Inbox); err == nil {
+			reserved[normalizeReservedID(id, client.BackendName() == config.BackendCD2)] = struct{}{}
+		}
+	}
 	return reserved
 }
 
@@ -1551,17 +1589,57 @@ func (e *Engine) collectInboxWorkItems(ctx context.Context, client storage.Clien
 }
 
 func (e *Engine) collectInboxWorkItemsWithReserved(ctx context.Context, client storage.Client, cfg config.AppConfig, maxItems int) ([]inboxWorkItem, map[string]struct{}, error) {
+	return e.collectInboxBatch(ctx, client, cfg, maxItems, &e.workbenchCursor, nil)
+}
+
+func (e *Engine) collectInboxBatch(ctx context.Context, client storage.Client, cfg config.AppConfig, maxItems int, cursor *articleScanCursor, dismissed map[string]int64) ([]inboxWorkItem, map[string]struct{}, error) {
 	routes := configuredInboxRoutes(cfg, "all")
 	backend := effectiveBackendName(cfg, client)
 	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
 	reserved, nonMixedReserved := e.resolveReservedDirsWithNonMixed(ctx, client, cfg)
+	batch := cfg.Article.Inbox != "" && maxItems > 0
+	articleRoutes, nextSection, err := articleInboxPage(ctx, client, cfg, reserved, cursor.section, batch)
+	if err != nil {
+		return nil, reserved, err
+	}
+	routes = append(routes, articleRoutes...)
+	var pending map[string]struct{}
+	if len(articleRoutes) > 0 && e.db != nil {
+		reviews, err := e.db.ListReviewItems(ctx, "pending")
+		if err != nil {
+			return nil, reserved, err
+		}
+		pending = make(map[string]struct{}, len(reviews))
+		for _, rev := range reviews {
+			if strings.HasPrefix(rev.SourceKey, backend+":") {
+				pending[normalizeSourceID(backend, rev.SourceID)] = struct{}{}
+			}
+		}
+	}
 
+	if batch && cursor.route != "" {
+		for i, r := range routes {
+			if r.scanKey() == cursor.route {
+				routes = routes[i:]
+				break
+			}
+		}
+	}
 	seenInboxes := make(map[string]struct{}, len(routes))
 	seenEntries := make(map[string]struct{})
 	var items []inboxWorkItem
+	remaining := articleDirectoryBatch
 
-	for _, r := range routes {
-		inboxID, err := client.ResolveDir(ctx, r.ref)
+	for i, r := range routes {
+		routeKey := r.scanKey()
+		if batch && r.article != nil {
+			if remaining == 0 {
+				*cursor = articleScanCursor{section: cursor.section, route: routeKey}
+				return items, reserved, nil
+			}
+			remaining--
+		}
+		inboxID, err := r.resolveID(ctx, client)
 		if err != nil {
 			return nil, reserved, err
 		}
@@ -1573,15 +1651,29 @@ func (e *Engine) collectInboxWorkItemsWithReserved(ctx context.Context, client s
 
 		entries, err := client.ListDir(ctx, inboxID)
 		if err != nil {
-			return nil, reserved, err
-		}
-		for _, entry := range entries {
-			normEntryID := normalizeSourceID(backend, entry.ID)
-			if isReservedDirEntry(normEntryID, entry.IsDir, reserved, isCD2) {
+			if r.article != nil && !isStopRunError(err) && isNotFoundError(err) {
 				continue
 			}
-			if r.routeHint == "mixed" && isMixedSkippedEntry(normEntryID, normInboxID, nonMixedReserved, isCD2) {
+			return nil, reserved, err
+		}
+		if batch {
+			sortArticleEntries(entries)
+		}
+		for j, entry := range entries {
+			if batch && routeKey == cursor.route && cursor.after != "" && articleEntryKey(entry) <= cursor.after {
 				continue
+			}
+			normEntryID := normalizeSourceID(backend, entry.ID)
+			if r.skipEntry(entry, normInboxID, reserved, nonMixedReserved, isCD2) {
+				continue
+			}
+			if r.article != nil {
+				if !entry.IsDir && entry.Size < int64(cfg.Engine.MinVideoMB)<<20 {
+					continue
+				}
+				if _, held := pending[normEntryID]; held || isDismissedMatchAt(dismissed, backend+":mixed:"+normEntryID, backend, normEntryID, entry.Mtime) {
+					continue
+				}
 			}
 			if _, dup := seenEntries[normEntryID]; dup {
 				continue
@@ -1597,12 +1689,24 @@ func (e *Engine) collectInboxWorkItemsWithReserved(ctx context.Context, client s
 				inboxRef:  r.ref,
 				inboxID:   inboxID,
 				routeHint: effectiveRoute,
+				article:   r.article,
 			})
 			if maxItems > 0 && len(items) >= maxItems {
+				if batch {
+					switch {
+					case j+1 < len(entries):
+						*cursor = articleScanCursor{section: cursor.section, route: routeKey, after: articleEntryKey(entry)}
+					case i+1 < len(routes):
+						*cursor = articleScanCursor{section: cursor.section, route: routes[i+1].scanKey()}
+					default:
+						*cursor = articleScanCursor{section: nextSection}
+					}
+				}
 				return items, reserved, nil
 			}
 		}
 	}
+	*cursor = articleScanCursor{section: nextSection}
 	return items, reserved, nil
 }
 
@@ -1654,13 +1758,21 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 		advisor := ai.NewAdvisorFromConfig(cfg.Ai)
 		aliases := e.loadTitleAliases(ctx)
 
-		workItems, reserved, err := e.collectInboxWorkItemsWithReserved(ctx, client, cfg, cfg.Engine.MaxItemsPerRun)
+		dismissedMap := e.loadDismissedUpdatedAtMap(ctx)
+		workItems, reserved, err := e.collectInboxBatch(ctx, client, cfg, cfg.Engine.MaxItemsPerRun, &e.workbenchCursor, dismissedMap)
 		if err != nil {
 			return err
 		}
 
 		backend := effectiveBackendName(cfg, client)
 		isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
+		var offlineSnap offlineTaskSnapshot
+		if cfg.Article.Inbox != "" {
+			offlineSnap, err = loadOfflineTaskSnapshot(ctx, client, cfg)
+			if err != nil {
+				return fmt.Errorf("Article 任务状态查询失败: %w", err)
+			}
+		}
 		existingPendingKeys := make(map[string]struct{})
 		if existingPending, listErr := e.db.ListReviewItems(ctx, "pending"); listErr == nil {
 			for _, rev := range existingPending {
@@ -1674,7 +1786,6 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 		if _, dedupErr := e.db.DeduplicatePendingReviewItems(ctx); dedupErr != nil {
 			return dedupErr
 		}
-		dismissedMap := e.loadDismissedUpdatedAtMap(ctx)
 		tgPromptsSent := 0
 
 		for _, item := range workItems {
@@ -1684,6 +1795,9 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 			normID := normalizeSourceID(backend, item.entry.ID)
 			effectiveRoute := resolveEffectiveRoute(cfg, backend, normID, item.routeHint)
 			sourceKey := fmt.Sprintf("%s:%s:%s", backend, effectiveRoute, normID)
+			if _, held := existingPendingKeys[sourceKey]; item.article != nil && (held || offlineSnap.skipReason(backend, item) != "") {
+				continue
+			}
 			if isDismissedMatchAt(dismissedMap, sourceKey, backend, normID, item.entry.Mtime) {
 				continue
 			}
@@ -1711,10 +1825,16 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 				scanned++
 				continue
 			}
+			if item.article != nil {
+				if settled, _ := e.checkSettling(item.entry, files, cfg.Engine.SettleMinutes); !settled || articleIncomplete(item.entry, files) {
+					continue
+				}
+			}
 			if isDismissedMatchAt(dismissedMap, sourceKey, backend, normID, maxEntryMtime(item.entry, files)) {
 				continue
 			}
 			plan, err := buildResourcePlan(ctx, item.entry, files, effectiveRoute, cfg, mtClient, advisor, planOptions{
+				Article:    item.article,
 				LiveScrape: true,
 				AllowAI:    true,
 				Aliases:    aliases,
@@ -2295,8 +2415,32 @@ func (e *Engine) approveOneWithDeps(
 		return nil, errors.New("缺少有效番号，请先填写番号或切换分类后再入库")
 	}
 
+	article, err := articleRef(cfg, item.SourceDir)
+	if err != nil {
+		return nil, err
+	}
 	var sourceParentID string
-	if !dryRun && !entry.IsDir && strings.TrimSpace(item.SourceDir) != "" && !strings.EqualFold(client.BackendName(), config.BackendCD2) {
+	if !dryRun && article != nil {
+		sourceParentID, err = resolveSourceParent(ctx, client, cfg, item.SourceDir)
+		if err != nil {
+			return nil, err
+		}
+		entry, err = readArticleEntry(ctx, client, sourceParentID, entry)
+		if err != nil {
+			return nil, err
+		}
+		current, err := storage.CollectResourceExcluding(ctx, client, entry, storage.DefaultMaxCollectDepth, reserved)
+		if err != nil {
+			return nil, err
+		}
+		if !sameArticleFiles(files, current) {
+			return nil, errors.New("Article 文件清单或文件信息已变化，请在收件箱重新扫描并预览")
+		}
+		files = current
+		if err := e.checkArticleDownload(ctx, client, cfg, inboxWorkItem{entry: entry, inboxRef: item.SourceDir, inboxID: sourceParentID, article: article}, files); err != nil {
+			return nil, err
+		}
+	} else if !dryRun && !entry.IsDir && strings.TrimSpace(item.SourceDir) != "" && !strings.EqualFold(client.BackendName(), config.BackendCD2) {
 		sourceParentID, _ = client.ResolveDir(ctx, item.SourceDir)
 	}
 
@@ -2325,6 +2469,9 @@ func (e *Engine) approveOneWithDeps(
 	}
 	if plan.NoVideo {
 		return nil, errors.New("未找到合格视频文件，无法执行入库")
+	}
+	if article != nil {
+		plan.Junk = nil
 	}
 
 	libRef := categoryLibraryDirFallback(cfg, catCfg)

@@ -61,6 +61,7 @@ type scrapedPayload struct {
 }
 
 type planOptions struct {
+	Article        *articleSource
 	OverrideType   string // "", "jav", "cn", or any configured category ID
 	OverrideNumber string
 	OverrideTitle  string
@@ -122,6 +123,9 @@ func buildResourcePlan(
 	}
 	if len(qualifyingVideos) == 0 {
 		plan.NoVideo = true
+		if opts.Article != nil {
+			return plan, nil
+		}
 		clf := ClassifyEntry(ctx, entry.Name, files, routeHint, opts.OverrideType, cfg, advisor, false)
 		plan.Parsed = clf.ParsedJAV
 		plan.Number = clf.ParsedJAV.Number
@@ -130,7 +134,14 @@ func buildResourcePlan(
 		return plan, nil
 	}
 
-	clf := ClassifyEntry(ctx, entry.Name, qualifyingVideos, routeHint, opts.OverrideType, cfg, advisor, opts.AllowAI)
+	var clf ClassificationResult
+	if opts.Article != nil {
+		clf, plan.Reason = classifyArticle(*opts.Article, entry.Name, qualifyingVideos, cfg)
+		// Article requires independent evidence for routing and number lookup.
+		opts.AllowAI = false
+	} else {
+		clf = ClassifyEntry(ctx, entry.Name, qualifyingVideos, routeHint, opts.OverrideType, cfg, advisor, opts.AllowAI)
+	}
 	if clf.AiUsed {
 		plan.AiUsed = true
 	}
@@ -139,7 +150,11 @@ func buildResourcePlan(
 	if clf.Ambiguous || strings.TrimSpace(clf.CategoryID) == "" {
 		plan.MediaType = ""
 		plan.NeedsReview = true
-		plan.Reason = "混合收件箱未能自动识别分类，请手动选择目标分类"
+		if opts.Article != nil {
+			plan.Number = clf.ParsedJAV.Number
+		} else {
+			plan.Reason = "混合收件箱未能自动识别分类，请手动选择目标分类"
+		}
 		plan.FileSize = qualifyingVideos[0].Size
 		plan.Quality = cleaner.ParseQualityFromNames(qualifyingVideos[0].Name, entry.Name)
 		return plan, nil
@@ -150,17 +165,29 @@ func buildResourcePlan(
 		cat = synthesizeFallbackCategory(clf.CategoryID, cfg)
 	}
 
+	if opts.Article != nil {
+		if reason := articlePlanRisk(cat, cfg, files, qualifyingVideos); reason != "" {
+			plan.NeedsReview, plan.Reason, plan.Number = true, reason, clf.ParsedJAV.Number
+			return plan, nil
+		}
+	}
+	var err error
 	switch strings.ToLower(strings.TrimSpace(cat.Pipeline)) {
 	case config.PipelineScrape:
 		if strings.EqualFold(strings.TrimSpace(cat.Scraper), config.ScraperTPDB) {
-			return buildTPDBPlan(ctx, entry, files, qualifyingVideos, cfg, cat, advisor, opts, plan)
+			plan, err = buildTPDBPlan(ctx, entry, files, qualifyingVideos, cfg, cat, advisor, opts, plan)
+		} else {
+			plan, err = buildMetaTubePlan(ctx, entry, files, qualifyingVideos, clf.ParsedJAV, cfg, cat, mtClient, advisor, opts, plan)
 		}
-		return buildMetaTubePlan(ctx, entry, files, qualifyingVideos, clf.ParsedJAV, cfg, cat, mtClient, advisor, opts, plan)
 	case config.PipelineArchive:
-		return buildArchivePlan(ctx, entry, files, qualifyingVideos, cfg, cat, opts, plan)
+		plan, err = buildArchivePlan(ctx, entry, files, qualifyingVideos, cfg, cat, opts, plan)
 	default:
-		return buildCleanPlan(ctx, entry, files, qualifyingVideos, cfg, cat, advisor, opts, plan)
+		plan, err = buildCleanPlan(ctx, entry, files, qualifyingVideos, cfg, cat, advisor, opts, plan)
 	}
+	if err == nil && opts.Article != nil {
+		checkArticlePlan(plan, cat, entry.Name, qualifyingVideos)
+	}
+	return plan, err
 }
 
 func synthesizeFallbackCategory(id string, cfg config.AppConfig) config.CategoryConfig {

@@ -14,32 +14,50 @@ const p115OfflineMaxPages = 1
 
 var _ OfflineClient = (*P115Client)(nil)
 
-// ListOfflineTasks lists all 115 offline download tasks and account quota metadata.
-func (c *P115Client) ListOfflineTasks(ctx context.Context) (OfflineListResult, error) {
+// Fetch one page through the same gate as other 115 requests. The SDK's task
+// iterator silently swallows errors on subsequent pages.
+func (c *P115Client) offlinePage(ctx context.Context, page int) (*types.OfflineListResult, error) {
 	if err := checkContextCanceled(ctx); err != nil {
-		return OfflineListResult{}, err
+		return nil, err
 	}
 	if c == nil || c.cred == nil {
-		return OfflineListResult{}, &StopRunError{Message: "115 客户端未初始化"}
+		return nil, &StopRunError{Message: "115 客户端未初始化"}
 	}
-
-	res := OfflineListResult{
-		Tasks:   []OfflineTask{},
-		Backend: c.BackendName(),
-	}
-
-	// Use one page, as before. SDK iteration can silently swallow page errors.
-	spec := (&llapi.OfflineListSpec{}).Init(p115OfflineMaxPages)
+	spec := (&llapi.OfflineListSpec{}).Init(page)
 	err := c.exec(ctx, func() error {
 		return c.agent.LowlevelClient().CallApi(spec, c.http.ctx)
 	})
 	if err != nil {
-		return OfflineListResult{}, wrapStopRun("115 获取离线任务列表失败", err)
+		return nil, wrapStopRun("115 获取离线任务列表失败", err)
 	}
-	res.QuotaTotal = spec.Result.QuotaTotal
-	res.QuotaRemain = spec.Result.QuotaRemain
+	return &spec.Result, nil
+}
+
+func (c *P115Client) ListOfflineSnapshot(ctx context.Context, _ string, _ []string) (OfflineListResult, error) {
+	return readOfflineSnapshot(ctx, c.BackendName(), func(page int) (offlinePage, error) {
+		data, err := c.offlinePage(ctx, page)
+		if err != nil {
+			return offlinePage{}, err
+		}
+		p := offlinePage{index: data.PageIndex, pages: data.PageCount, total: data.TaskCount}
+		for _, task := range data.Tasks {
+			if task != nil {
+				p.tasks = append(p.tasks, mapP115TaskInfo(task))
+			}
+		}
+		return p, nil
+	})
+}
+
+// ListOfflineTasks returns the first page and account quota for the dashboard.
+func (c *P115Client) ListOfflineTasks(ctx context.Context) (OfflineListResult, error) {
+	data, err := c.offlinePage(ctx, p115OfflineMaxPages)
+	if err != nil {
+		return OfflineListResult{}, err
+	}
+	res := OfflineListResult{Tasks: []OfflineTask{}, Backend: c.BackendName(), QuotaTotal: data.QuotaTotal, QuotaRemain: data.QuotaRemain}
 	seen := make(map[string]struct{})
-	for _, t := range spec.Result.Tasks {
+	for _, t := range data.Tasks {
 		if t == nil {
 			continue
 		}
