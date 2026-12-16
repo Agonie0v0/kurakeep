@@ -631,11 +631,11 @@ export function LibraryRootsView({
         onConfirm={() => void handleConfirmRemoveIndexOnly()}
       />
 
-      {/* 安全确认 2：危险操作 —— 删除索引与真实文件（必须二次输入确认） */}
+      {/* 安全确认 2：危险操作 —— 删除索引与已索引文件（必须二次输入确认） */}
       <Modal
         open={destroyTarget !== null}
         onClose={destroying ? undefined : () => setDestroyTarget(null)}
-        title="高危操作：删除索引与底层文件"
+        title="高危操作：删除索引与已索引文件"
         className="confirm-dialog"
         footer={
           <>
@@ -653,7 +653,7 @@ export function LibraryRootsView({
               onClick={() => void handleConfirmDestroyFiles()}
               data-testid="pro-root-confirm-destroy"
             >
-              确认永久删除索引与文件
+              确认永久删除索引与已索引文件
             </Button>
           </>
         }
@@ -663,10 +663,11 @@ export function LibraryRootsView({
             <Callout
               tone="danger"
               icon={<AlertTriangle size={16} />}
-              title="警告：此操作将不可逆地删除真实文件！"
+              title="警告：此操作将不可逆地删除已索引媒体文件与追踪资产！"
             >
-              将清理路径 <code className="mono">{destroyTarget.root_path}</code>{' '}
-              下的真实媒体文件，并同步删除数据库索引记录。
+              将仅删除路径 <code className="mono">{destroyTarget.root_path}</code>{' '}
+              下由 KuraKeep 索引追踪的媒体文件与关联资产（NFO、海报、字幕等），并清理因此变空的子目录与数据库索引记录；未纳入索引的普通文件及{' '}
+              <code className="mono">.kurakeep_recycle</code> 回收站目录将被保留。
             </Callout>
             <div className="u-grid u-gap-1">
               <label className="t-meta" htmlFor="destroy-root-confirm">

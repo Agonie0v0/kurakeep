@@ -1,0 +1,128 @@
+package library
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+)
+
+const (
+	defaultWatchTickInterval = 10 * time.Second
+	defaultWatchIntervalSec  = 300
+)
+
+// StartScheduler starts a background loop that polls enabled library_roots with WatchEnabled=true
+// and triggers incremental scans whenever (now - LastScannedAt) >= WatchIntervalSec.
+// Calling StartScheduler while already running is a no-op.
+func (s *Service) StartScheduler(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.schedMu.Lock()
+	if s.schedCancel != nil {
+		s.schedMu.Unlock()
+		return
+	}
+	sctx, cancel := context.WithCancel(ctx)
+	s.schedCancel = cancel
+	s.schedWG.Add(1)
+	s.schedMu.Unlock()
+
+	tick := s.opts.WatchTickInterval
+	if tick <= 0 {
+		tick = defaultWatchTickInterval
+	}
+	go s.schedulerLoop(sctx, tick)
+}
+
+// StopScheduler cancels the background watch scheduler and waits for any active tick to finish.
+func (s *Service) StopScheduler() {
+	s.schedMu.Lock()
+	cancel := s.schedCancel
+	s.schedCancel = nil
+	s.schedMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	s.schedWG.Wait()
+}
+
+func (s *Service) schedulerLoop(ctx context.Context, tick time.Duration) {
+	defer s.schedWG.Done()
+	ticker := time.NewTicker(tick)
+	defer ticker.Stop()
+
+	s.pollWatchedRoots(ctx)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.pollWatchedRoots(ctx)
+		}
+	}
+}
+
+func (s *Service) rootSchedLock(rootID int64) *sync.Mutex {
+	s.schedMu.Lock()
+	defer s.schedMu.Unlock()
+	if s.schedRootLocks == nil {
+		s.schedRootLocks = map[int64]*sync.Mutex{}
+	}
+	mu := s.schedRootLocks[rootID]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		s.schedRootLocks[rootID] = mu
+	}
+	return mu
+}
+
+func (s *Service) pollWatchedRoots(ctx context.Context) {
+	if s.db == nil || ctx.Err() != nil {
+		return
+	}
+	roots, err := s.db.ListLibraryRoots(ctx, "", "")
+	if err != nil {
+		return
+	}
+	for _, r := range roots {
+		if ctx.Err() != nil {
+			return
+		}
+		if !r.WatchEnabled {
+			continue
+		}
+		intervalSec := int64(r.WatchIntervalSec)
+		if intervalSec <= 0 {
+			intervalSec = defaultWatchIntervalSec
+		}
+
+		rootMu := s.rootSchedLock(r.ID)
+		rootMu.Lock()
+
+		nowUnix := s.now().Unix()
+		s.schedMu.Lock()
+		lastAttempt := s.schedLastAttempt[r.ID]
+		s.schedMu.Unlock()
+
+		effectiveLast := max(r.LastScannedAt, lastAttempt)
+		if effectiveLast > 0 && nowUnix-effectiveLast < intervalSec {
+			rootMu.Unlock()
+			continue
+		}
+
+		s.schedMu.Lock()
+		s.schedLastAttempt[r.ID] = nowUnix
+		s.schedMu.Unlock()
+
+		_, scanErr := s.ScanRoot(ctx, r.ID)
+		rootMu.Unlock()
+
+		if scanErr != nil && !errors.Is(scanErr, ErrBusy) && ctx.Err() != nil {
+			return
+		}
+	}
+}

@@ -135,6 +135,18 @@ export interface ArticleDirectory extends ArticleRule {
   matched_rule_index?: number;
 }
 
+export interface NFODeliveryResult {
+  saved_to_db: boolean;
+  written_targets?: string[];
+  warnings?: string[];
+  status: 'synced' | 'partial' | 'cached_only' | 'failed' | string;
+  retryable: boolean;
+}
+
+export interface MediaDetailWithDelivery extends MediaDetail {
+  nfo_delivery?: NFODeliveryResult;
+}
+
 export class ApiError extends Error {
   status: number;
   data?: unknown;
@@ -875,9 +887,9 @@ export const api = {
     return request<MediaItemsResponse>(`/api/media/items?${sp.toString()}`, { signal });
   },
   getMediaItem: (id: number, signal?: AbortSignal) =>
-    request<MediaDetail>(`/api/media/items/${id}`, { signal }),
+    request<MediaDetailWithDelivery>(`/api/media/items/${id}`, { signal }),
   updateMediaItem: (id: number, patch: MediaItemMetaUpdate) =>
-    request<MediaDetail>(`/api/media/items/${id}`, {
+    request<MediaDetailWithDelivery>(`/api/media/items/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
@@ -886,7 +898,7 @@ export const api = {
   getMediaItemNFO: (id: number) =>
     request<NFODocumentView>(`/api/media/items/${id}/nfo`),
   updateMediaItemNFO: (id: number, xml: string) =>
-    request<MediaDetail>(`/api/media/items/${id}/nfo`, {
+    request<MediaDetailWithDelivery>(`/api/media/items/${id}/nfo`, {
       method: 'PUT',
       body: JSON.stringify({ xml }),
     }),

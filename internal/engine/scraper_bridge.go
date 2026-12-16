@@ -158,9 +158,10 @@ func (e *Engine) NewScraperEngine(cfg config.AppConfig) (*scraper.Engine, error)
 			APIKey:     apiKey,
 			APISecret:  apiSecret,
 			UserAgent:  sc.UserAgent,
-			Cookie:     p.Cookie,
-			TimeoutSec: p.TimeoutSec,
-			Headers:    p.Headers,
+			Cookie:       p.Cookie,
+			TimeoutSec:   p.TimeoutSec,
+			RateLimitRPS: p.RateLimitRPS,
+			Headers:      p.Headers,
 			Extra:      p.Extra,
 		}
 	}

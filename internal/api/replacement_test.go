@@ -137,3 +137,135 @@ func TestReplacementPreviewExecuteRecordsAndRestore(t *testing.T) {
 		t.Fatalf("expected old video restored to %s: %v", oldVideo, err)
 	}
 }
+
+func TestReplacementAPI_RejectsSwappedSourceAndSwappedRestoreTarget(t *testing.T) {
+	localRoot := t.TempDir()
+	existingDir := filepath.Join(localRoot, "library", "SSIS-001")
+	incomingDir := filepath.Join(localRoot, "inbox", "SSIS-001-4K")
+	if err := os.MkdirAll(existingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(incomingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	oldVideo := filepath.Join(existingDir, "SSIS-001-1080p.mp4")
+	newVideo := filepath.Join(incomingDir, "SSIS-001-4K-C.mp4")
+	if err := os.WriteFile(oldVideo, []byte("old-1080p"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newVideo, []byte("new-4k-subtitled-v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	eng := engine.New(database, engine.NewHub(), engine.WithOpDelayOverride(0, 0))
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	jar, _ := cookiejar.New(nil)
+	env := &testEnv{db: database, srv: srv, httpTS: ts, client: &http.Client{Jar: jar, Timeout: 5 * time.Second}}
+	env.login(t, "secret")
+	configureStorage(t, env, map[string]any{
+		"backend":     "local",
+		"local_root":  localRoot,
+		"mixed_inbox": "/inbox",
+		"jav_library": "/library",
+		"cn_library":  "/library",
+		"engine": map[string]any{
+			"op_delay_min_sec": 0,
+			"op_delay_max_sec": 0,
+		},
+		"replacement": map[string]any{
+			"enabled":         true,
+			"prefer_subtitle": true,
+			"recycle_dir":     ".kurakeep_recycle",
+		},
+	})
+
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/replacement/preview", map[string]any{
+		"library_root": "/library",
+		"existing": map[string]any{
+			"number": "SSIS-001",
+			"dir":    "/library/SSIS-001",
+			"files":  []map[string]any{{"path": "/library/SSIS-001/SSIS-001-1080p.mp4", "size": 9, "quality": "1080p"}},
+		},
+		"incoming": map[string]any{
+			"number": "SSIS-001",
+			"dir":    "/inbox/SSIS-001-4K",
+			"files":  []map[string]any{{"path": "/inbox/SSIS-001-4K/SSIS-001-4K-C.mp4", "size": 19, "quality": "4K", "has_subtitle": true}},
+		},
+	})
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["decision"] != "replace" {
+		t.Fatalf("preview status=%d body=%s", resp.StatusCode, raw)
+	}
+	plan := decodeMap(t, raw)
+
+	// Swap source file on disk -> execute MUST reject and leave files untouched.
+	if err := os.WriteFile(newVideo, []byte("new-4k-subtitled-v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/replacement/execute", map[string]any{
+		"plan":          plan,
+		"media_item_id": 0,
+	})
+	if resp.StatusCode == http.StatusOK {
+		t.Fatalf("expected execute to reject swapped source file, got 200: %s", raw)
+	}
+	if _, err := os.Stat(oldVideo); err != nil {
+		t.Fatalf("expected old video untouched after rejected execute: %v", err)
+	}
+	if _, err := os.Stat(newVideo); err != nil {
+		t.Fatalf("expected incoming video untouched after rejected execute: %v", err)
+	}
+
+	// Re-preview after swap -> execute succeeds.
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/replacement/preview", map[string]any{
+		"library_root": "/library",
+		"existing": map[string]any{
+			"number": "SSIS-001",
+			"dir":    "/library/SSIS-001",
+			"files":  []map[string]any{{"path": "/library/SSIS-001/SSIS-001-1080p.mp4", "size": 9, "quality": "1080p"}},
+		},
+		"incoming": map[string]any{
+			"number": "SSIS-001",
+			"dir":    "/inbox/SSIS-001-4K",
+			"files":  []map[string]any{{"path": "/inbox/SSIS-001-4K/SSIS-001-4K-C.mp4", "size": 19, "quality": "4K", "has_subtitle": true}},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("re-preview failed: %d %s", resp.StatusCode, raw)
+	}
+	plan = decodeMap(t, raw)
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/replacement/execute", map[string]any{
+		"plan":          plan,
+		"media_item_id": 0,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("execute after re-preview failed: %d %s", resp.StatusCode, raw)
+	}
+	recordID := int64(decodeMap(t, raw)["record_id"].(float64))
+
+	// Swap installed target with a 3rd file -> restore MUST reject!
+	installed := filepath.Join(existingDir, "SSIS-001-4K-C.mp4")
+	if err := os.WriteFile(installed, []byte("third-party-file-XX"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/replacement/records/%d/restore", recordID), nil)
+	if resp.StatusCode == http.StatusOK {
+		t.Fatalf("expected restore to reject swapped 3rd file at target, got 200: %s", raw)
+	}
+	got, _ := os.ReadFile(installed)
+	if string(got) != "third-party-file-XX" {
+		t.Fatalf("3rd file must not be moved away on failed restore, got %q", string(got))
+	}
+}

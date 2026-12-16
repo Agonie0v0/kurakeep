@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,17 +49,73 @@ type scrapeJobState struct {
 	TrailerFile      string              `json:"trailer_file,omitempty"`
 }
 
+// ErrPlanStale is returned when a preview organize snapshot no longer matches current config or live files.
+var ErrPlanStale = errors.New("预览快照已过期，请重新扫描预览")
+
 type organizePlanSnapshot struct {
-	MediaType    string   `json:"media_type"`
-	OrganizeMode string   `json:"organize_mode"`
-	Number       string   `json:"number,omitempty"`
-	Suffix       string   `json:"suffix,omitempty"`
-	RelDir       string   `json:"rel_dir,omitempty"`
-	TargetDir    string   `json:"target_dir,omitempty"`
-	Moves        []string `json:"moves,omitempty"`
-	Junk         []string `json:"junk,omitempty"`
-	Protected    []string `json:"protected,omitempty"`
-	DryRun       bool     `json:"dry_run,omitempty"`
+	Backend        string            `json:"backend"`
+	SourceID       string            `json:"source_id"`
+	SourceDir      string            `json:"source_dir,omitempty"`
+	SourceParentID string            `json:"source_parent_id,omitempty"`
+	SourceName     string            `json:"source_name,omitempty"`
+	IsDir          bool              `json:"is_dir"`
+	CategoryID     string            `json:"category_id"`
+	MediaType      string            `json:"media_type"`
+	OrganizeMode   string            `json:"organize_mode"`
+	LibDir         string            `json:"lib_dir,omitempty"`
+	RelDir         string            `json:"rel_dir,omitempty"`
+	TargetDir      string            `json:"target_dir,omitempty"`
+	Number         string            `json:"number,omitempty"`
+	Suffix         string            `json:"suffix,omitempty"`
+	CleanTitle     string            `json:"clean_title,omitempty"`
+	Movie          *metadata.Movie   `json:"movie,omitempty"`
+	Files          []storage.Entry   `json:"files,omitempty"`
+	Moves          []fileMovePlan    `json:"moves,omitempty"`
+	Junk           []storage.Entry   `json:"junk,omitempty"`
+	ProtectedFiles []storage.Entry   `json:"protected_files,omitempty"`
+	RulesHash      string            `json:"rules_hash,omitempty"`
+	DryRun         bool              `json:"dry_run,omitempty"`
+}
+
+type planSnapshotInput struct {
+	Cfg        config.AppConfig
+	Backend    string
+	SourceDir  string
+	Entry      storage.Entry
+	Files      []storage.Entry
+	Plan       *resourcePlan
+	LibDir     string
+	SourcePath string
+}
+
+func computePlanRulesHash(cfg config.AppConfig, categoryID string) string {
+	catID := strings.ToLower(strings.TrimSpace(categoryID))
+	var cat config.CategoryConfig
+	if catID != "" {
+		var ok bool
+		cat, ok = cfg.CategoryByID(catID)
+		if !ok {
+			cat = synthesizeFallbackCategory(catID, cfg)
+		}
+	}
+	payload := struct {
+		Backend             string                `json:"backend"`
+		Category            config.CategoryConfig `json:"category"`
+		MinVideoMB          int                   `json:"min_video_mb"`
+		ProtectUnknownFiles bool                  `json:"protect_unknown_files"`
+		Jav                 config.JavConfig      `json:"jav"`
+		Words               config.WordsConfig    `json:"words"`
+	}{
+		Backend:             strings.ToLower(strings.TrimSpace(cfg.Backend)),
+		Category:            cat,
+		MinVideoMB:          cfg.Engine.MinVideoMB,
+		ProtectUnknownFiles: cfg.Engine.ProtectUnknownFiles,
+		Jav:                 cfg.Jav,
+		Words:               cfg.Words,
+	}
+	raw, _ := json.Marshal(payload)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 func (e *Engine) effectiveArtworkDownloader() *artwork.Downloader {
@@ -71,29 +129,58 @@ func (e *Engine) saveOrganizePlanSnapshot(
 	ctx context.Context,
 	runID int64,
 	sourceKey string,
-	mode string,
 	status string,
-	sourcePath string,
-	plan *resourcePlan,
+	in planSnapshotInput,
 	dryRun bool,
 ) int64 {
-	if e == nil || e.db == nil || plan == nil {
+	if e == nil || e.db == nil || in.Plan == nil {
 		return 0
 	}
+	plan := in.Plan
+	mode := strings.ToLower(strings.TrimSpace(plan.OrganizeMode))
 	if mode == "" {
 		mode = config.OrganizeModeMove
 	}
+	libDir := strings.TrimSpace(in.LibDir)
+	if libDir == "" && strings.TrimSpace(plan.MediaType) != "" {
+		cat, ok := in.Cfg.CategoryByID(plan.MediaType)
+		if !ok {
+			cat = synthesizeFallbackCategory(plan.MediaType, in.Cfg)
+		}
+		libDir = categoryLibraryDirFallback(in.Cfg, cat)
+	}
+	files := slices.Clone(in.Files)
+	if len(files) == 0 && !in.Entry.IsDir && in.Entry.ID != "" {
+		files = []storage.Entry{in.Entry}
+	}
+	var movieCopy *metadata.Movie
+	if plan.Movie != nil {
+		m := *plan.Movie
+		movieCopy = &m
+	}
 	snap := organizePlanSnapshot{
-		MediaType:    plan.MediaType,
-		OrganizeMode: mode,
-		Number:       plan.Number,
-		Suffix:       plan.Suffix,
-		RelDir:       plan.RelDir,
-		TargetDir:    plan.TargetDir,
-		Moves:        extractMoveTargetNames(plan.Moves),
-		Junk:         extractEntryNames(plan.Junk),
-		Protected:    extractEntryNames(plan.ProtectedFiles),
-		DryRun:       dryRun,
+		Backend:        strings.ToLower(strings.TrimSpace(in.Backend)),
+		SourceID:       in.Entry.ID,
+		SourceDir:      strings.TrimSpace(in.SourceDir),
+		SourceParentID: strings.TrimSpace(plan.SourceParentID),
+		SourceName:     in.Entry.Name,
+		IsDir:          in.Entry.IsDir,
+		CategoryID:     strings.ToLower(strings.TrimSpace(plan.MediaType)),
+		MediaType:      strings.ToLower(strings.TrimSpace(plan.MediaType)),
+		OrganizeMode:   mode,
+		LibDir:         libDir,
+		RelDir:         plan.RelDir,
+		TargetDir:      plan.TargetDir,
+		Number:         plan.Number,
+		Suffix:         plan.Suffix,
+		CleanTitle:     plan.CleanTitle,
+		Movie:          movieCopy,
+		Files:          files,
+		Moves:          slices.Clone(plan.Moves),
+		Junk:           slices.Clone(plan.Junk),
+		ProtectedFiles: slices.Clone(plan.ProtectedFiles),
+		RulesHash:      computePlanRulesHash(in.Cfg, plan.MediaType),
+		DryRun:         dryRun,
 	}
 	raw, err := json.Marshal(snap)
 	if err != nil {
@@ -105,7 +192,7 @@ func (e *Engine) saveOrganizePlanSnapshot(
 		CategoryID:   plan.MediaType,
 		OrganizeMode: mode,
 		Status:       status,
-		SourcePath:   sourcePath,
+		SourcePath:   in.SourcePath,
 		TargetDir:    plan.TargetDir,
 		PlanJSON:     string(raw),
 	}
@@ -791,6 +878,227 @@ func (e *Engine) RetryScrapeJob(ctx context.Context, jobID int64) (*db.ScrapeJob
 	return out, err
 }
 
+func (e *Engine) validateOrganizePlanSnapshot(
+	ctx context.Context,
+	cfg config.AppConfig,
+	client storage.Client,
+	planRec *db.OrganizePlanRecord,
+	reserved map[string]struct{},
+	dryRun bool,
+) (*organizePlanSnapshot, error) {
+	if planRec == nil {
+		return nil, ErrPlanStale
+	}
+	switch strings.ToLower(strings.TrimSpace(planRec.Status)) {
+	case "applied":
+		return nil, errors.New("该整理计划已执行")
+	case "stale":
+		return nil, ErrPlanStale
+	}
+	var snap organizePlanSnapshot
+	if err := json.Unmarshal([]byte(planRec.PlanJSON), &snap); err != nil {
+		if !dryRun {
+			e.updateOrganizePlanSnapshotStatus(ctx, planRec.ID, "stale")
+		}
+		return nil, ErrPlanStale
+	}
+	markStale := func() error {
+		if !dryRun {
+			e.updateOrganizePlanSnapshotStatus(ctx, planRec.ID, "stale")
+		}
+		return ErrPlanStale
+	}
+
+	backend := effectiveBackendName(cfg, client)
+	if snap.Backend != "" && !strings.EqualFold(snap.Backend, backend) {
+		return nil, markStale()
+	}
+
+	catID := firstNonEmpty(snap.CategoryID, snap.MediaType, planRec.CategoryID)
+	catCfg, catExists := cfg.CategoryByID(catID)
+	if !catExists && catID != "" {
+		catCfg = synthesizeFallbackCategory(catID, cfg)
+	}
+	effMode := strings.ToLower(strings.TrimSpace(catCfg.OrganizeMode))
+	if effMode == "" {
+		effMode = config.OrganizeModeMove
+	}
+	snapMode := strings.ToLower(strings.TrimSpace(firstNonEmpty(snap.OrganizeMode, planRec.OrganizeMode)))
+	if effMode != snapMode {
+		return nil, markStale()
+	}
+
+	effLibDir := categoryLibraryDirFallback(cfg, catCfg)
+	if normalizeDisplaySlash(effLibDir) != normalizeDisplaySlash(snap.LibDir) {
+		return nil, markStale()
+	}
+	if effMode != config.OrganizeModeInplace && snap.RelDir != "" && snap.TargetDir != "" {
+		effTargetDir := joinDisplayPath(effLibDir, snap.RelDir)
+		if normalizeDisplaySlash(effTargetDir) != normalizeDisplaySlash(snap.TargetDir) {
+			return nil, markStale()
+		}
+	}
+	if snap.RulesHash == "" || computePlanRulesHash(cfg, catID) != snap.RulesHash {
+		return nil, markStale()
+	}
+
+	liveOK, err := e.verifySnapshotLiveFiles(ctx, client, backend, &snap, reserved)
+	if err != nil {
+		if isStopRunError(err) || isCancelError(ctx, err) {
+			return nil, err
+		}
+		return nil, markStale()
+	}
+	if !liveOK {
+		return nil, markStale()
+	}
+	return &snap, nil
+}
+
+func (e *Engine) verifySnapshotLiveFiles(
+	ctx context.Context,
+	client storage.Client,
+	backend string,
+	snap *organizePlanSnapshot,
+	reserved map[string]struct{},
+) (bool, error) {
+	if client == nil || snap == nil || strings.TrimSpace(snap.SourceID) == "" {
+		return false, nil
+	}
+	normSourceID := normalizeSourceID(backend, snap.SourceID)
+	expected := make(map[string]storage.Entry, len(snap.Files))
+	for _, f := range snap.Files {
+		expected[normalizeSourceID(backend, f.ID)] = f
+	}
+	if len(expected) == 0 && !snap.IsDir {
+		return false, nil
+	}
+
+	if snap.IsDir {
+		if snap.SourceParentID != "" {
+			siblings, err := client.ListDir(ctx, snap.SourceParentID)
+			if err != nil {
+				if isNotFoundError(err) {
+					return false, nil
+				}
+				return false, err
+			}
+			dirFound := false
+			for _, s := range siblings {
+				if normalizeSourceID(backend, s.ID) == normSourceID && s.IsDir && (snap.SourceName == "" || s.Name == snap.SourceName) {
+					dirFound = true
+					break
+				}
+			}
+			if !dirFound {
+				return false, nil
+			}
+		}
+		current, err := storage.CollectResourceExcluding(ctx, client, storage.Entry{
+			ID:    snap.SourceID,
+			Name:  snap.SourceName,
+			IsDir: true,
+		}, storage.DefaultMaxCollectDepth, reserved)
+		if err != nil {
+			if isNotFoundError(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		if len(current) != len(expected) {
+			return false, nil
+		}
+		for _, cur := range current {
+			exp, ok := expected[normalizeSourceID(backend, cur.ID)]
+			if !ok || cur.Name != exp.Name || cur.IsDir != exp.IsDir || cur.Size != exp.Size || cur.Mtime != exp.Mtime {
+				return false, nil
+			}
+		}
+		return true, nil
+	}
+
+	parentID := strings.TrimSpace(snap.SourceParentID)
+	if parentID == "" && isPathBasedBackend(backend) && strings.HasPrefix(normSourceID, "/") {
+		parentID = path.Dir(normSourceID)
+	}
+	if parentID == "" && strings.TrimSpace(snap.SourceDir) != "" {
+		parentID, _ = client.ResolveDir(ctx, snap.SourceDir)
+	}
+	if parentID == "" {
+		return false, nil
+	}
+	current, err := storage.CollectResourceExcluding(ctx, client, storage.Entry{
+		ID:    parentID,
+		IsDir: true,
+	}, storage.DefaultMaxCollectDepth, reserved)
+	if err != nil {
+		if isNotFoundError(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	liveByID := make(map[string]storage.Entry, len(current))
+	for _, cur := range current {
+		liveByID[normalizeSourceID(backend, cur.ID)] = cur
+	}
+	for id, exp := range expected {
+		cur, ok := liveByID[id]
+		if !ok || cur.Name != exp.Name || cur.IsDir != exp.IsDir || cur.Size != exp.Size || cur.Mtime != exp.Mtime {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func buildResourcePlanFromSnapshot(snap *organizePlanSnapshot) *resourcePlan {
+	if snap == nil {
+		return nil
+	}
+	catID := firstNonEmpty(snap.CategoryID, snap.MediaType)
+	var movieCopy *metadata.Movie
+	if snap.Movie != nil {
+		m := *snap.Movie
+		movieCopy = &m
+	}
+	hasSub := false
+	for _, m := range snap.Moves {
+		if jav.ParseSubtitle(m.TargetName).IsSub || jav.ParseSubtitle(m.Source.Name).IsSub {
+			hasSub = true
+			break
+		}
+	}
+	parsed := jav.ParseName(snap.SourceName)
+	if snap.Number != "" {
+		parsed.IsJAV = true
+		parsed.Number = snap.Number
+	}
+	if snap.Suffix != "" {
+		parsed.Suffix = snap.Suffix
+	}
+	plan := &resourcePlan{
+		MediaType:      catID,
+		OrganizeMode:   snap.OrganizeMode,
+		RelDir:         snap.RelDir,
+		TargetDir:      snap.TargetDir,
+		Moves:          slices.Clone(snap.Moves),
+		Junk:           slices.Clone(snap.Junk),
+		ProtectedFiles: slices.Clone(snap.ProtectedFiles),
+		BundledImages:  cover.FilterBundledCandidates(snap.Files),
+		Parsed:         parsed,
+		Number:         snap.Number,
+		Suffix:         snap.Suffix,
+		CleanTitle:     snap.CleanTitle,
+		Movie:          movieCopy,
+		SourceParentID: snap.SourceParentID,
+		HasLocalSub:    hasSub,
+	}
+	if len(plan.Moves) > 0 {
+		plan.FileSize = plan.Moves[0].Source.Size
+		plan.Quality = cleaner.ParseQualityFromNames(plan.Moves[0].Source.Name, snap.SourceName)
+	}
+	return plan
+}
+
 // ApproveOrganizePlan executes a previously persisted OrganizePlanRecord (e.g., when PreviewBeforeLive held a plan).
 func (e *Engine) ApproveOrganizePlan(ctx context.Context, planID int64) (*db.HistoryItem, error) {
 	if ctx == nil {
@@ -799,21 +1107,127 @@ func (e *Engine) ApproveOrganizePlan(ctx context.Context, planID int64) (*db.His
 	if e.db == nil {
 		return nil, errors.New("database is nil")
 	}
+	if !e.runMu.TryLock() {
+		return nil, ErrAlreadyRunning
+	}
+	defer e.runMu.Unlock()
+
 	planRec, err := e.db.GetOrganizePlan(ctx, planID)
 	if err != nil {
 		return nil, err
 	}
-	if strings.EqualFold(planRec.Status, "applied") {
+	switch strings.ToLower(strings.TrimSpace(planRec.Status)) {
+	case "applied":
 		return nil, errors.New("该整理计划已执行")
+	case "stale":
+		return nil, ErrPlanStale
 	}
+
+	cfg, err := e.db.LoadConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !cfg.Configured() {
+		return nil, ErrNotConfigured
+	}
+	client, err := e.storageFactory(cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer closeIfCloser(client)
+
+	reserved := e.resolveReservedDirs(ctx, client, cfg)
+	snap, err := e.validateOrganizePlanSnapshot(ctx, cfg, client, planRec, reserved, false)
+	if err != nil {
+		return nil, err
+	}
+
+	runCtx, rec, finish, err := e.beginInteractiveSession(ctx, cfg, false, "review_approve", 1)
+	if err != nil {
+		return nil, err
+	}
+	pacer := e.newPacerWithBackoff(runCtx, cfg, false, func(ops, maxOps int, what string, sleeping bool) {
+		e.updateOps(ops, maxOps)
+	})
+	var runID int64
+	if rec != nil {
+		runID = rec.ID
+	}
+
+	hist, execErr := e.executeValidatedSnapshot(runCtx, cfg, client, pacer, planRec, snap, runID, false, reserved, "工作台手动批准入库")
+	if execErr != nil {
+		if isCancelError(runCtx, execErr) {
+			finish(pacer, "cancelled", "用户手动中止")
+		} else {
+			if isStopRunError(execErr) {
+				e.recordRiskBackoffOutcome(context.Background(), cfg, true)
+			}
+			finish(pacer, "failed", execErr.Error())
+		}
+		e.updateOrganizePlanSnapshotStatus(ctx, planID, "failed")
+		return nil, execErr
+	}
+
+	if rec != nil && hist != nil {
+		junkDeleted := 0
+		if snap.IsDir && isDestructiveOrganizeMode(snap.OrganizeMode) {
+			junkDeleted = len(snap.Junk)
+		}
+		recordIngestedRunStats(rec, hist.MediaType, junkDeleted)
+	}
+	e.updateRunProgress("organizing", 1, 1)
+	e.recordRiskBackoffOutcome(context.Background(), cfg, false)
+	finish(pacer, "completed", "")
+
+	e.updateOrganizePlanSnapshotStatus(ctx, planID, "applied")
 	if review, rErr := e.db.GetReviewItemBySourceKey(ctx, planRec.SourceKey); rErr == nil && review != nil {
-		hist, err := e.ApproveReviewItem(ctx, review.ID, false)
+		_ = e.db.UpdateReviewItemStatus(ctx, review.ID, "approved")
+	}
+	return hist, nil
+}
+
+func (e *Engine) executeValidatedSnapshot(
+	ctx context.Context,
+	cfg config.AppConfig,
+	client storage.Client,
+	pacer *storage.Pacer,
+	planRec *db.OrganizePlanRecord,
+	snap *organizePlanSnapshot,
+	runID int64,
+	dryRun bool,
+	reserved map[string]struct{},
+	customMsg string,
+) (*db.HistoryItem, error) {
+	plan := buildResourcePlanFromSnapshot(snap)
+	if plan == nil {
+		return nil, ErrPlanStale
+	}
+	if len(plan.Moves) == 0 {
+		return nil, errors.New("未找到可执行的文件移动计划")
+	}
+	var libDirID string
+	if plan.OrganizeMode != config.OrganizeModeInplace {
+		libRef := strings.TrimSpace(snap.LibDir)
+		if libRef == "" {
+			return nil, fmt.Errorf("目标库 (%s) 未配置", plan.MediaType)
+		}
+		var err error
+		libDirID, err = client.ResolveDir(ctx, libRef)
 		if err != nil {
-			e.updateOrganizePlanSnapshotStatus(ctx, planID, "failed")
 			return nil, err
 		}
-		e.updateOrganizePlanSnapshotStatus(ctx, planID, "applied")
-		return hist, nil
 	}
-	return nil, errors.New("未找到对应的待执行条目快照")
+	entry := storage.Entry{
+		ID:    snap.SourceID,
+		Name:  snap.SourceName,
+		IsDir: snap.IsDir,
+	}
+	if !entry.IsDir && len(snap.Files) > 0 {
+		entry = snap.Files[0]
+	}
+	sourcePath := planRec.SourcePath
+	if sourcePath == "" {
+		sourcePath = joinDisplayPath(snap.SourceDir, snap.SourceName)
+	}
+	return e.executeIngestWithCover(ctx, cfg, client, pacer, entry, libDirID, sourcePath, snap.SourceName, plan, runID, dryRun, customMsg, reserved)
 }

@@ -964,6 +964,7 @@ func (e *Engine) planTargetReview(
 			}
 		},
 		SourceParentID: sourceParentID,
+		SourceDirPath:  resolveSourceOSDir(client, entry, sourceParentID),
 	})
 	if err != nil {
 		return nil, nil, entry, err

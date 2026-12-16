@@ -130,6 +130,27 @@ func TestLocalClientBasicOps(t *testing.T) {
 	if err := c.Delete(ctx, []string{"/"}, nil, ""); err == nil {
 		t.Fatal("deleting root must be refused")
 	}
+	for _, rootAlias := range []string{"/", ".", "./", "//", root} {
+		if err := c.Delete(ctx, []string{rootAlias}, nil, ""); err == nil {
+			t.Fatalf("deleting root alias %q must be refused", rootAlias)
+		}
+	}
+	if _, err := os.Stat(root); err != nil {
+		t.Fatalf("local root must still exist: %v", err)
+	}
+	if p, ok := c.ResolveOSPath("/dest"); !ok || p != filepath.Join(root, "dest") {
+		t.Fatalf("ResolveOSPath(/dest) = (%q, %v)", p, ok)
+	}
+	if p, ok := c.ResolveOSPath("../outside"); ok || p != "" {
+		t.Fatalf("ResolveOSPath escaping path should fail, got (%q, %v)", p, ok)
+	}
+	if _, ok := c.ResolveOSPath(""); ok {
+		t.Fatal("ResolveOSPath empty string must return false")
+	}
+	var resolver OSPathResolver = c
+	if p, ok := resolver.ResolveOSPath("/"); !ok || p != root {
+		t.Fatalf("OSPathResolver.ResolveOSPath(/) = (%q, %v)", p, ok)
+	}
 	if _, err := c.ListDir(ctx, "/nope"); err == nil || !strings.Contains(strings.ToLower(err.Error()), "not found") {
 		t.Fatalf("expected not-found error, got %v", err)
 	}

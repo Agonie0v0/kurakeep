@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"os"
@@ -21,13 +22,21 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/nfo"
 	"github.com/Agonie0v0/kurakeep/internal/scraper"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
-	"github.com/Agonie0v0/kurakeep/internal/subtitle"
 )
 
 // ItemSummary represents a paginated media item plus incremental scan timestamps.
 type ItemSummary struct {
 	db.MediaItem
 	ScanMeta ItemScanMeta `json:"scan_meta"`
+}
+
+// NFODeliveryResult reports the outcome of persisting and delivering movie.nfo.
+type NFODeliveryResult struct {
+	SavedToDB      bool     `json:"saved_to_db"`
+	WrittenTargets []string `json:"written_targets,omitempty"`
+	Warnings       []string `json:"warnings,omitempty"`
+	Status         string   `json:"status"` // synced | partial | cached_only | failed
+	Retryable      bool     `json:"retryable"`
 }
 
 // ItemDetail bundles full media item state, versions, files, assets, actors, and scan metadata.
@@ -39,6 +48,7 @@ type ItemDetail struct {
 	Actors      []db.MediaActorLink   `json:"actors"`
 	FieldTraces []metadata.FieldTrace `json:"field_traces,omitempty"`
 	ScanMeta    ItemScanMeta          `json:"scan_meta"`
+	NFODelivery *NFODeliveryResult    `json:"nfo_delivery,omitempty"`
 }
 
 // ItemMetaUpdate updates editable metadata fields and per-field lock toggles.
@@ -315,15 +325,23 @@ func (s *Service) UpdateItemMeta(ctx context.Context, itemID int64, upd ItemMeta
 	if upd.SyncNFO != nil {
 		syncNFO = *upd.SyncNFO
 	}
+	var nfoDelivery *NFODeliveryResult
 	if syncNFO {
-		if err := s.writeUpdatedNFOFromItem(ctx, ic, upd); err != nil && isFatal(err) {
-			return nil, err
+		delRes, nerr := s.writeUpdatedNFOFromItem(ctx, ic, upd)
+		nfoDelivery = delRes
+		if nerr != nil && (errors.Is(nerr, context.Canceled) || errors.Is(nerr, context.DeadlineExceeded) || nfoDelivery == nil) {
+			return nil, nerr
 		}
 	}
-	return s.GetItemDetail(ctx, itemID)
+	detail, err := s.GetItemDetail(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	detail.NFODelivery = nfoDelivery
+	return detail, nil
 }
 
-func (s *Service) writeUpdatedNFOFromItem(ctx context.Context, ic *itemContext, upd ItemMetaUpdate) error {
+func (s *Service) writeUpdatedNFOFromItem(ctx context.Context, ic *itemContext, upd ItemMetaUpdate) (*NFODeliveryResult, error) {
 	existingDoc := s.loadExistingNFODoc(ctx, ic)
 	doc := itemToNFODoc(ic.item)
 	if existingDoc != nil {
@@ -366,11 +384,11 @@ func (s *Service) writeUpdatedNFOFromItem(ctx context.Context, ic *itemContext, 
 		doc.LockData = *upd.LockData
 	}
 	if doc.Title == "" && doc.OriginalTitle == "" {
-		return nil
+		return nil, nil
 	}
 	xmlBytes, err := nfo.Render(doc)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	return s.persistAndDeliverNFO(ctx, ic, xmlBytes, string(storage.OverwriteOverwrite))
 }
@@ -505,22 +523,49 @@ func (s *Service) loadExistingNFODoc(ctx context.Context, ic *itemContext) *nfo.
 	return doc
 }
 
-func (s *Service) persistAndDeliverNFO(ctx context.Context, ic *itemContext, xmlBytes []byte, overwrite string) error {
+func (s *Service) persistAndDeliverNFO(ctx context.Context, ic *itemContext, xmlBytes []byte, overwrite string) (*NFODeliveryResult, error) {
 	if len(xmlBytes) == 0 {
-		return nil
+		return nil, nil
 	}
 	if err := s.db.UpdateMediaNFOCache(ctx, ic.item.ID, string(xmlBytes)); err != nil {
-		return err
+		return nil, err
 	}
+	res := &NFODeliveryResult{SavedToDB: true}
 	art := effectiveArtworkConfig(ic.cfg, ic.item.CategoryID)
-	delivered, _, fatalErr := s.deliverFile(ctx, ic, art, "movie.nfo", xmlBytes, overwrite)
+	delivered, warnings, fatalErr := s.deliverFile(ctx, ic, art, "movie.nfo", xmlBytes, overwrite)
+	res.WrittenTargets = slices.Clone(delivered)
+	res.Warnings = uniqueStrings(warnings)
 	if fatalErr != nil {
-		return fatalErr
+		if !slices.Contains(res.Warnings, fatalErr.Error()) {
+			res.Warnings = append(res.Warnings, fatalErr.Error())
+		}
+		res.Status = "failed"
+		res.Retryable = true
+		s.recordAsset(ctx, ic.item.ID, "nfo", "nfo", "", "", "", "", "failed", ic.item.Provider, strings.Join(res.Warnings, "; "), 0, 0, 0)
+		return res, fatalErr
+	}
+	switch {
+	case len(delivered) > 0 && len(res.Warnings) == 0:
+		res.Status = "synced"
+		res.Retryable = false
+	case len(delivered) > 0 && len(res.Warnings) > 0:
+		res.Status = "partial"
+		res.Retryable = true
+	case len(res.Warnings) > 0:
+		res.Status = "failed"
+		res.Retryable = true
+	default:
+		res.Status = "cached_only"
+		res.Retryable = true
 	}
 	if len(delivered) > 0 {
 		s.recordAsset(ctx, ic.item.ID, "nfo", "nfo", "", joinSlash(ic.item.TargetDir, "movie.nfo"), "", "", "present", ic.item.Provider, "", 0, 0, int64(len(xmlBytes)))
+	} else if len(res.Warnings) > 0 {
+		s.recordAsset(ctx, ic.item.ID, "nfo", "nfo", "", "", "", "", "failed", ic.item.Provider, strings.Join(res.Warnings, "; "), 0, 0, 0)
+	} else {
+		s.recordAsset(ctx, ic.item.ID, "nfo", "nfo", "", "", "", "", "missing", ic.item.Provider, "", 0, 0, 0)
 	}
-	return nil
+	return res, nil
 }
 
 // GetNFO returns the current movie.nfo XML and parsed Document for itemID.
@@ -566,10 +611,16 @@ func (s *Service) SaveNFO(ctx context.Context, itemID int64, xmlText string) (*I
 	if len(ic.item.Actors) > 0 {
 		s.syncActorsFromItem(ctx, ic.item.ID, ic.item.Actors)
 	}
-	if err := s.persistAndDeliverNFO(ctx, ic, []byte(xmlText), string(storage.OverwriteOverwrite)); err != nil {
+	nfoDelivery, err := s.persistAndDeliverNFO(ctx, ic, []byte(xmlText), string(storage.OverwriteOverwrite))
+	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || nfoDelivery == nil) {
 		return nil, err
 	}
-	return s.GetItemDetail(ctx, itemID)
+	detail, err := s.GetItemDetail(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	detail.NFODelivery = nfoDelivery
+	return detail, nil
 }
 
 // RescrapeItem performs an in-place rescrape honoring LockedFields and OverwritePolicy.
@@ -675,18 +726,27 @@ func (s *Service) RescrapeItem(ctx context.Context, itemID int64, opts RescrapeO
 		hasTrailer = slices.Contains(del, "trailer.mp4") || slices.Contains(del, "cloud:trailer.mp4") || slices.Contains(del, "metadata:trailer.mp4")
 	}
 
+	var nfoDelivery *NFODeliveryResult
 	if wantNFO {
 		incomingDoc := movieToNFODoc(mv, hasPoster, hasThumb, hasFanart, hasTrailer)
 		existingDoc := s.loadExistingNFODoc(ctx, ic)
 		merged := nfo.MergeLocked(existingDoc, incomingDoc, ic.item.LockedFields)
 		if xmlBytes, merr := nfo.Render(merged); merr == nil {
-			if nerr := s.persistAndDeliverNFO(ctx, ic, xmlBytes, policy); nerr != nil {
+			delRes, nerr := s.persistAndDeliverNFO(ctx, ic, xmlBytes, policy)
+			nfoDelivery = delRes
+			if delRes != nil {
+				out.Warnings = append(out.Warnings, delRes.Warnings...)
+				if len(delRes.WrittenTargets) > 0 {
+					out.Delivered = append(out.Delivered, "movie.nfo")
+				}
+			}
+			if nerr != nil {
 				if isFatal(nerr) {
 					return nil, nerr
 				}
-				out.Warnings = append(out.Warnings, "deliver movie.nfo: "+nerr.Error())
-			} else {
-				out.Delivered = append(out.Delivered, "movie.nfo")
+				if delRes == nil {
+					out.Warnings = append(out.Warnings, "deliver movie.nfo: "+nerr.Error())
+				}
 			}
 		}
 	}
@@ -695,6 +755,7 @@ func (s *Service) RescrapeItem(ctx context.Context, itemID int64, opts RescrapeO
 	if err != nil {
 		return nil, err
 	}
+	detail.NFODelivery = nfoDelivery
 	out.Item = detail
 	return out, nil
 }
@@ -908,7 +969,29 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 	}
 
 	rootID := "/"
-	if !strings.EqualFold(ic.client.BackendName(), config.BackendLocal) {
+	switch {
+	case mode == config.OrganizeModeInplace:
+		if ic.item.TargetDirID != "" {
+			destDirRef = ic.item.TargetDirID
+		} else if ic.item.TargetDir != "" {
+			if resolved, rerr := ic.client.ResolveDir(ctx, ic.item.TargetDir); rerr == nil {
+				destDirRef = resolved
+			}
+		}
+	case strings.EqualFold(ic.client.BackendName(), config.BackendLocal):
+		resolvedBase, rerr := ic.client.ResolveDir(ctx, baseRoot)
+		if rerr != nil {
+			return nil, rerr
+		}
+		rootID, err = storage.EnsureDir(ctx, ic.client, "/", resolvedBase, pacer)
+		if err != nil {
+			return nil, err
+		}
+		destDirRef, err = ensureDirRespectingDryRun(ctx, ic.client, rootID, newRelDir, pacer, opts.DryRun)
+		if err != nil {
+			return nil, err
+		}
+	default:
 		rootID, err = ic.client.ResolveDir(ctx, baseRoot)
 		if err != nil {
 			return nil, err
@@ -917,13 +1000,48 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 		if err != nil {
 			return nil, err
 		}
-	} else {
-		destDirRef, err = storage.EnsureDir(ctx, ic.client, "/", newRelDir, pacer)
-		if err != nil {
-			return nil, err
-		}
 	}
 	out.NewDirID = destDirRef
+
+	// Snapshot original owned filenames and multi-work status BEFORE moving/copying files.
+	ownOrigNames := make(map[string]bool, len(files))
+	ownOrigStems := make(map[string]bool, len(files))
+	for _, f := range files {
+		cleanName := strings.TrimSpace(f.FileName)
+		if cleanName == "" {
+			continue
+		}
+		ownOrigNames[strings.ToLower(cleanName)] = true
+		if f.Kind == "video" || f.Kind == "strm" {
+			stem := strings.TrimSuffix(cleanName, filepath.Ext(cleanName))
+			if stem != "" {
+				ownOrigStems[strings.ToLower(stem)] = true
+			}
+		}
+	}
+	otherCount, _ := s.db.CountOtherMediaItemsInDir(ctx, ic.item.ID, ic.item.TargetDir, ic.item.TargetDirID)
+	isMultiWorkDir := otherCount > 0
+	if !isMultiWorkDir && ic.item.TargetDirID != "" {
+		if preEntries, lerr := ic.client.ListDir(ctx, ic.item.TargetDirID); lerr == nil {
+			for _, e := range preEntries {
+				if !e.IsDir && isFeatureVideoName(e.Name) && !ownOrigNames[strings.ToLower(strings.TrimSpace(e.Name))] {
+					isMultiWorkDir = true
+					break
+				}
+			}
+		}
+	}
+
+	storedTargetDir := newDirPath
+	if mode != config.OrganizeModeInplace && strings.EqualFold(ic.client.BackendName(), config.BackendLocal) && destDirRef != "" {
+		localBase := strings.TrimSpace(ic.cfg.LocalRoot)
+		if localBase == "" && ic.root != nil {
+			localBase = ic.root.RootPath
+		}
+		if localBase != "" {
+			storedTargetDir = joinSlash(localBase, destDirRef)
+		}
+	}
 
 	// Count video files for part naming.
 	var videoCount int
@@ -954,7 +1072,7 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 		out.Operations = append(out.Operations, opDesc)
 		if !opts.DryRun {
 			f.FileName = newName
-			f.FilePath = joinSlash(newDirPath, newName)
+			f.FilePath = joinSlash(storedTargetDir, newName)
 			if newID != "" {
 				f.StorageFileID = newID
 			}
@@ -984,7 +1102,7 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 		out.Operations = append(out.Operations, opDesc)
 		if !opts.DryRun {
 			f.FileName = newName
-			f.FilePath = joinSlash(newDirPath, newName)
+			f.FilePath = joinSlash(storedTargetDir, newName)
 			if newID != "" {
 				f.StorageFileID = newID
 			}
@@ -995,9 +1113,17 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 	// Transfer sidecar assets present in the old directory when moving/copying to a different directory.
 	if mode != config.OrganizeModeInplace && ic.item.TargetDirID != "" && ic.item.TargetDirID != destDirRef {
 		if entries, lerr := ic.client.ListDir(ctx, ic.item.TargetDirID); lerr == nil {
+			if !isMultiWorkDir {
+				for _, e := range entries {
+					if !e.IsDir && isFeatureVideoName(e.Name) && !ownOrigNames[strings.ToLower(strings.TrimSpace(e.Name))] {
+						isMultiWorkDir = true
+						break
+					}
+				}
+			}
 			for _, e := range entries {
 				if e.IsDir {
-					if strings.EqualFold(e.Name, "extrafanart") {
+					if !isMultiWorkDir && strings.EqualFold(e.Name, "extrafanart") {
 						if subDirID, serr := storage.EnsureDir(ctx, ic.client, destDirRef, "extrafanart", pacer); serr == nil {
 							if exs, xerr := ic.client.ListDir(ctx, e.ID); xerr == nil {
 								for _, xf := range exs {
@@ -1008,6 +1134,14 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 									}
 								}
 							}
+						}
+					}
+					continue
+				}
+				if isMultiWorkDir {
+					if isOwnedItemSidecar(e.Name, ic.item, ownOrigStems) {
+						if _, op, terr := transferFile(ctx, ic.client, mode, e.ID, e.Name, destDirRef, e.Name, pacer, opts.DryRun); terr == nil {
+							out.Operations = append(out.Operations, op)
 						}
 					}
 					continue
@@ -1025,13 +1159,51 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 		if s.cover != nil && ic.relDir != "" && newRelDir != "" && ic.relDir != newRelDir {
 			_ = s.cover.RenameLocalStrmDir(ic.cfg.Cover.LocalStrmRoot, ic.relDir, newRelDir)
 		}
-		ic.item.TargetDir = newDirPath
+		if cleanSlash(ic.item.TargetDir) != cleanSlash(storedTargetDir) {
+			wk := workKeyForReorganizedItem(ic.item, files)
+			if newKey := db.CanonicalMediaItemKey(storedTargetDir, wk); newKey != "" && newKey != ic.item.ItemKey {
+				if s.db.AdoptMediaItemKey(ctx, ic.item.ID, newKey) == nil {
+					ic.item.ItemKey = newKey
+				}
+			}
+		}
+		ic.item.TargetDir = storedTargetDir
 		ic.item.TargetDirID = destDirRef
 		if err := s.db.UpsertMediaItem(ctx, ic.item); err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
+}
+
+func ensureDirRespectingDryRun(ctx context.Context, client storage.Client, parentID, relPath string, pacer *storage.Pacer, dryRun bool) (string, error) {
+	dirID, err := storage.EnsureDir(ctx, client, parentID, relPath, pacer)
+	if err == nil || !dryRun {
+		return dirID, err
+	}
+	// In dry-run, parentID may not exist on disk yet because EnsureDir simulated its creation.
+	cleaned := strings.Trim(cleanSlash(relPath), "/")
+	if cleaned == "" || cleaned == "." {
+		return parentID, nil
+	}
+	return joinSlash(parentID, cleaned), nil
+}
+
+func workKeyForReorganizedItem(item *db.MediaItem, files []db.MediaFile) string {
+	var fnames []string
+	for _, f := range files {
+		if (f.Kind == "video" || f.Kind == "strm") && strings.TrimSpace(f.FileName) != "" {
+			fnames = append(fnames, f.FileName)
+		}
+	}
+	if len(fnames) > 0 {
+		for _, g := range jav.GroupFilesByWork(fnames) {
+			if len(g.Videos) > 0 && g.WorkKey != "" {
+				return g.WorkKey
+			}
+		}
+	}
+	return db.WorkKeyFromMediaItem(item)
 }
 
 func validateBackendMode(client storage.Client, mode string) error {
@@ -1119,5 +1291,50 @@ func isSidecarAssetName(name string) bool {
 		"fanart.jpg", "fanart.jpeg", "fanart.png":
 		return true
 	}
-	return isTrailerName(lower) || subtitle.ParseSubtitleFile(name).IsSubtitle
+	return isTrailerName(lower)
+}
+
+func isOwnedItemSidecar(name string, item *db.MediaItem, ownStems map[string]bool) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return false
+	}
+	// Never transfer shared/generic sidecars in multi-work directories.
+	switch lower {
+	case "movie.nfo", "poster.jpg", "poster.jpeg", "poster.png",
+		"thumb.jpg", "thumb.jpeg", "thumb.png",
+		"fanart.jpg", "fanart.jpeg", "fanart.png":
+		return false
+	}
+	ext := strings.ToLower(filepath.Ext(lower))
+	stem := strings.TrimSuffix(lower, ext)
+	if isTrailerName(lower) && stem == "trailer" {
+		return false
+	}
+	// Only consider non-subtitle sidecar file types (NFO, artwork, item-prefixed trailer).
+	isCandidateSidecar := ext == ".nfo" || isImageName(lower) || isTrailerName(lower)
+	if !isCandidateSidecar {
+		return false
+	}
+	if item != nil {
+		if p := jav.ParseName(name); p.IsJAV {
+			if (item.Number != "" && strings.EqualFold(p.Number, item.Number)) ||
+				(item.OriginalNumber != "" && strings.EqualFold(p.Number, item.OriginalNumber)) {
+				return true
+			}
+			return false
+		}
+		for _, num := range []string{item.Number, item.OriginalNumber} {
+			ln := strings.ToLower(strings.TrimSpace(num))
+			if ln != "" && (stem == ln || strings.HasPrefix(stem, ln+"-") || strings.HasPrefix(stem, ln+"_") || strings.HasPrefix(stem, ln+".")) {
+				return true
+			}
+		}
+	}
+	for own := range ownStems {
+		if own != "" && (stem == own || strings.HasPrefix(stem, own+"-") || strings.HasPrefix(stem, own+"_") || strings.HasPrefix(stem, own+".")) {
+			return true
+		}
+	}
+	return false
 }

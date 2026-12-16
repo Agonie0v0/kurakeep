@@ -359,3 +359,115 @@ func TestProMediaLibraryEndToEnd(t *testing.T) {
 		t.Fatalf("index-only root deletion touched media file on disk: %v", statErr)
 	}
 }
+
+func TestMediaProNFODeliveryStatusAndIndexedOnlyRootDelete(t *testing.T) {
+	localRoot := t.TempDir()
+	workDir := filepath.Join(localRoot, "Actors", "SSIS-888")
+	_ = os.MkdirAll(workDir, 0o755)
+	_ = os.WriteFile(filepath.Join(workDir, "SSIS-888.mp4"), []byte("video-888"), 0o644)
+
+	personalNote := filepath.Join(localRoot, "personal", "note.txt")
+	recycleFile := filepath.Join(localRoot, ".kurakeep_recycle", "restore.txt")
+	_ = os.MkdirAll(filepath.Dir(personalNote), 0o755)
+	_ = os.MkdirAll(filepath.Dir(recycleFile), 0o755)
+	_ = os.WriteFile(personalNote, []byte("keep-personal"), 0o644)
+	_ = os.WriteFile(recycleFile, []byte("keep-recycle"), 0o644)
+
+	dataDir := t.TempDir()
+	database, err := db.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	eng := engine.New(database, engine.NewHub(), engine.WithOpDelayOverride(0, 0))
+	libSvc := library.New(database, eng.CoverService(), storage.NewClientFromConfig, library.Options{DataDir: dataDir})
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"), WithLibraryService(libSvc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	env := &testEnv{db: database, srv: srv, httpTS: ts, client: newJarClient(t)}
+	env.login(t, "secret")
+
+	// Start with local_strm mode targeting a regular file -> NFO delivery fails with warning while DB saves!
+	blockedStrmRoot := filepath.Join(dataDir, "blocked-strm-file")
+	_ = os.WriteFile(blockedStrmRoot, []byte("not-a-directory"), 0o644)
+	configureStorage(t, env, map[string]any{
+		"backend":    "local",
+		"local_root": localRoot,
+		"engine":     map[string]any{"op_delay_min_sec": 0, "op_delay_max_sec": 0},
+		"artwork":    map[string]any{"enabled": true, "mode": "local_strm", "metadata_root": blockedStrmRoot},
+		"cover":      map[string]any{"mode": "local_strm", "local_strm_root": blockedStrmRoot},
+	})
+
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/media/roots", map[string]any{
+		"name":        "Safe Root",
+		"category_id": "jav",
+		"backend":     "local",
+		"root_kind":   "library",
+		"root_path":   localRoot,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create root: %d %s", resp.StatusCode, raw)
+	}
+	var root db.LibraryRoot
+	_ = json.Unmarshal(raw, &root)
+
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/roots/%d/scan", root.ID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("scan root: %d %s", resp.StatusCode, raw)
+	}
+
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/media/items?q=SSIS-888", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list items: %d %s", resp.StatusCode, raw)
+	}
+	itemID := int64(decodeMap(t, raw)["items"].([]any)[0].(map[string]any)["id"].(float64))
+
+	xmlPayload := `<?xml version="1.0" encoding="UTF-8"?><movie><title>API NFO Test</title><num>SSIS-888</num></movie>`
+	resp, raw = env.doJSON(t, http.MethodPut, fmt.Sprintf("/api/media/items/%d/nfo", itemID), map[string]any{
+		"xml": xmlPayload,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT nfo failed: %d %s", resp.StatusCode, raw)
+	}
+	deliv, ok := decodeMap(t, raw)["nfo_delivery"].(map[string]any)
+	if !ok || deliv["saved_to_db"] != true || deliv["status"] != "failed" || deliv["retryable"] != true {
+		t.Fatalf("expected failed retryable nfo_delivery, got %s", raw)
+	}
+
+	// Switch to cloud mode and retry PUT nfo -> synced!
+	configureStorage(t, env, map[string]any{
+		"artwork": map[string]any{"enabled": true, "mode": "cloud", "metadata_root": ""},
+		"cover":   map[string]any{"mode": "cloud", "local_strm_root": ""},
+	})
+	resp, raw = env.doJSON(t, http.MethodPut, fmt.Sprintf("/api/media/items/%d/nfo", itemID), map[string]any{
+		"xml": xmlPayload,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("retry PUT nfo failed: %d %s", resp.StatusCode, raw)
+	}
+	delivOK, ok := decodeMap(t, raw)["nfo_delivery"].(map[string]any)
+	if !ok || delivOK["status"] != "synced" || delivOK["retryable"] != false {
+		t.Fatalf("expected synced nfo_delivery on retry, got %s", raw)
+	}
+
+	// Confirmed delete_files=true deletes indexed SSIS-888 files & empty Actors dir,
+	// while preserving personal/note.txt and .kurakeep_recycle/restore.txt!
+	resp, raw = env.doJSON(t, http.MethodDelete, fmt.Sprintf("/api/media/roots/%d?delete_files=true&confirm=true", root.ID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("confirmed delete root failed: %d %s", resp.StatusCode, raw)
+	}
+	if _, err := os.Stat(workDir); !os.IsNotExist(err) {
+		t.Fatalf("expected indexed item dir %q removed, err=%v", workDir, err)
+	}
+	if _, err := os.Stat(personalNote); err != nil {
+		t.Fatalf("unindexed personal/note.txt must be preserved: %v", err)
+	}
+	if _, err := os.Stat(recycleFile); err != nil {
+		t.Fatalf(".kurakeep_recycle/restore.txt must be preserved: %v", err)
+	}
+}

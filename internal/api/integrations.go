@@ -25,6 +25,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/actor"
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/Agonie0v0/kurakeep/internal/library"
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/scraper"
@@ -281,7 +282,7 @@ type integrationMetadataScrapeReq struct {
 	URL             string   `json:"url"`
 	IncludeImages   bool     `json:"include_images"`
 	IncludeHDPoster bool     `json:"include_hd_poster"`
-	Translate       bool     `json:"translate"`
+	Translate       *bool    `json:"translate"`
 	Providers       []string `json:"providers"`
 	NoCache         bool     `json:"no_cache"`
 }
@@ -293,12 +294,6 @@ type integrationImageSet struct {
 	Cover       string   `json:"cover,omitempty"`
 	Fanart      string   `json:"fanart,omitempty"`
 	ExtraFanart []string `json:"extra_fanart,omitempty"`
-}
-
-type integrationImageBlob struct {
-	ContentType string `json:"content_type"`
-	Base64      string `json:"base64"`
-	SourceURL   string `json:"source_url,omitempty"`
 }
 
 func (s *Server) executeMetadataScrapeQueryOnly(
@@ -317,8 +312,8 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 	}
 
 	scrapeCfg := cfg.Clone()
-	if !req.Translate {
-		scrapeCfg.Translator.Enabled = false
+	if req.Translate != nil {
+		scrapeCfg.Translator.Enabled = *req.Translate
 	}
 
 	eng, err := s.newScraperEngine(scrapeCfg)
@@ -360,21 +355,16 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 		warnings = append(warnings, res.ConflictReason)
 	}
 
-	var images integrationImageSet
-	if req.IncludeImages {
-		images = integrationImageSet{
-			Poster:      firstNonEmptyStr(mv.PosterURL, mv.ThumbURL),
-			Thumb:       firstNonEmptyStr(mv.ThumbURL, mv.BigThumbURL),
-			Cover:       firstNonEmptyStr(mv.CoverURL, mv.BigCoverURL),
-			Fanart:      firstNonEmptyStr(mv.BigCoverURL, mv.CoverURL),
-			ExtraFanart: slices.Clone(mv.ExtraFanart),
-		}
-		if req.IncludeHDPoster {
-			images.HDPoster = firstNonEmptyStr(mv.HDPosterURL, mv.PosterURL)
-			if images.HDPoster != "" {
-				images.Poster = images.HDPoster
-			}
-		}
+	images := integrationImageSet{
+		Poster:      firstNonEmptyStr(mv.PosterURL, mv.ThumbURL),
+		HDPoster:    firstNonEmptyStr(mv.HDPosterURL, mv.PosterURL),
+		Thumb:       firstNonEmptyStr(mv.ThumbURL, mv.BigThumbURL),
+		Cover:       firstNonEmptyStr(mv.CoverURL, mv.BigCoverURL),
+		Fanart:      firstNonEmptyStr(mv.BigCoverURL, mv.CoverURL),
+		ExtraFanart: slices.Clone(mv.ExtraFanart),
+	}
+	if req.IncludeHDPoster && images.HDPoster != "" {
+		images.Poster = images.HDPoster
 	}
 
 	out := map[string]any{
@@ -388,7 +378,7 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 	}
 
 	if req.IncludeImages {
-		imageData := make(map[string]integrationImageBlob)
+		imageData := make(map[string]string)
 		fetchTarget := func(kind, imgURL string) {
 			if imgURL == "" || ctx.Err() != nil {
 				return
@@ -398,14 +388,14 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 				warnings = append(warnings, kind+": "+ferr.Error())
 				return
 			}
+			ct = strings.TrimSpace(ct)
+			if semi := strings.IndexByte(ct, ';'); semi >= 0 {
+				ct = strings.TrimSpace(ct[:semi])
+			}
 			if ct == "" {
 				ct = http.DetectContentType(b)
 			}
-			imageData[kind] = integrationImageBlob{
-				ContentType: ct,
-				Base64:      base64.StdEncoding.EncodeToString(b),
-				SourceURL:   imgURL,
-			}
+			imageData[kind] = fmt.Sprintf("data:%s;base64,%s", ct, base64.StdEncoding.EncodeToString(b))
 		}
 		posterURL := images.Poster
 		if req.IncludeHDPoster && images.HDPoster != "" {
@@ -448,7 +438,7 @@ func (s *Server) handleIntegrationMetadataBatch(w http.ResponseWriter, r *http.R
 		Numbers         []string `json:"numbers"`
 		IncludeImages   bool     `json:"include_images"`
 		IncludeHDPoster bool     `json:"include_hd_poster"`
-		Translate       bool     `json:"translate"`
+		Translate       *bool    `json:"translate"`
 		Providers       []string `json:"providers"`
 		NoCache         bool     `json:"no_cache"`
 	}
@@ -711,7 +701,14 @@ func (s *Server) runIntegrationOrganizeTask(task *openAPITask, dryRun bool, call
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	rec, err := s.engine.RunOnce(ctx, &dryRun, "openapi:"+task.TaskID)
+	rec, err := s.engine.RunScopedOrganize(ctx, engine.ScopedOrganizeRequest{
+		SourceDir:  task.SourceDir,
+		TargetDir:  task.TargetDir,
+		CategoryID: task.CategoryID,
+		Mode:       task.Mode,
+		DryRun:     dryRun,
+		Trigger:    "openapi:" + task.TaskID,
+	})
 
 	task.mu.Lock()
 	task.FinishedAt = time.Now().Unix()
@@ -919,9 +916,14 @@ func (s *Server) handleEmbyWebhook(w http.ResponseWriter, r *http.Request) {
 	if strings.EqualFold(strings.TrimSpace(parsed.Event), "library.new") {
 		if parseQueryBool(q.Get("sync_actors")) {
 			actorsTriggered = true
+			webhookItemID := itemID
 			go func() {
 				_, _ = s.actors.SyncFromLibrary(context.Background())
-				_, _ = s.actors.StartEmbyBackfill(context.Background(), actor.EmbyBackfillOptions{OnlyMissing: true})
+				_, _ = s.actors.StartEmbyBackfill(context.Background(), actor.EmbyBackfillOptions{
+					EmbyItemID:  webhookItemID,
+					OnlyMissing: true,
+					PushToEmby:  true,
+				})
 			}()
 		}
 		if parseQueryBool(q.Get("backfill_missing")) {

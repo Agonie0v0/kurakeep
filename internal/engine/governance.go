@@ -941,7 +941,7 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 		defer closeIfCloser(client)
 
 		pacer := e.newPacerWithBackoff(ctx, cfg, false, nil)
-		isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
+		isPathBased := isPathBasedBackend(client.BackendName())
 		libRoots := e.resolveReservedDirs(ctx, client, cfg)
 
 		fallbackInboxID := ""
@@ -989,6 +989,13 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 					opErr = errors.New("missing rename rollback metadata")
 				} else {
 					opErr = client.Rename(ctx, targetID, act.OldName, pacer)
+					if opErr == nil && isPathBased && strings.HasPrefix(targetID, "/") {
+						revertedPath := joinBackendChildPath(pathDirDisplay(targetID), act.OldName)
+						remappedID[targetID] = revertedPath
+						if src := strings.TrimSpace(act.SrcID); src != "" {
+							remappedID[src] = revertedPath
+						}
+					}
 				}
 
 			case "move":
@@ -1006,7 +1013,7 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 				if fileID == "" || restoreParent == "" {
 					opErr = errors.New("missing move rollback metadata")
 				} else {
-					if isCD2 && strings.HasPrefix(restoreParent, "/") {
+					if isPathBased && strings.HasPrefix(restoreParent, "/") {
 						restoreParent = normalizeReservedID(restoreParent, true)
 						if mkErr := ensureCD2DirExistsForRollback(ctx, client, restoreParent, pacer); mkErr != nil {
 							opErr = mkErr
@@ -1018,13 +1025,13 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 					if opErr == nil {
 						opErr = client.Move(ctx, fileID, restoreParent, pacer)
 					}
-					if opErr == nil && isCD2 && strings.HasPrefix(restoreParent, "/") {
+					if opErr == nil && isPathBased && strings.HasPrefix(restoreParent, "/") {
 						baseName := pathBaseDisplay(fileID)
 						if baseName == "" {
 							baseName = strings.TrimSpace(act.OldName)
 						}
 						if baseName != "" {
-							restoredPath := joinCD2ChildPath(restoreParent, baseName)
+							restoredPath := joinBackendChildPath(restoreParent, baseName)
 							if preMoveSrc := strings.TrimSpace(act.SrcID); preMoveSrc != "" {
 								remappedID[preMoveSrc] = restoredPath
 							}
@@ -1033,11 +1040,26 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 					}
 				}
 
+			case "copy", "hardlink", "symlink":
+				targetID := strings.TrimSpace(act.DstID)
+				if targetID == "" {
+					opErr = fmt.Errorf("missing %s rollback metadata", act.ActionType)
+				} else if norm := normalizeReservedID(targetID, isPathBased); norm == "/" {
+					opErr = errors.New("refusing to delete root directory")
+				} else if _, isRoot := libRoots[norm]; isRoot {
+					opErr = errors.New("refusing to delete library root directory")
+				} else {
+					opErr = client.Delete(ctx, []string{targetID}, pacer, "回滚删除 "+act.ActionType+" 目标文件")
+					if isNotFoundError(opErr) {
+						opErr = nil
+					}
+				}
+
 			case "mkdir":
 				dirID := strings.TrimSpace(act.DstID)
 				if dirID == "" {
 					opErr = errors.New("missing mkdir rollback metadata")
-				} else if _, isRoot := libRoots[normalizeReservedID(dirID, isCD2)]; isRoot {
+				} else if _, isRoot := libRoots[normalizeReservedID(dirID, isPathBased)]; isRoot {
 					opErr = errors.New("refusing to delete library root directory")
 				} else {
 					if actErr := pacer.Act(ctx, "rollback_list_dir:"+dirID); actErr != nil {

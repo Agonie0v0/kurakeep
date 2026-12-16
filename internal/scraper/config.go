@@ -34,6 +34,7 @@ type ProviderSettings struct {
 	TimeoutSec     int
 	MaxConcurrency int
 	CooldownSec    int
+	RateLimitRPS   float64
 	Extra          map[string]string
 }
 

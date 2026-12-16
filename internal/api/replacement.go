@@ -55,6 +55,7 @@ func (s *Server) hydrateExistingVersionFromMediaItem(r *http.Request, mediaItemI
 				Path:        f.FilePath,
 				FileID:      f.StorageFileID,
 				Size:        f.Size,
+				Fingerprint: f.Fingerprint,
 				Quality:     detail.Item.QualityTier,
 				HasSubtitle: detail.Item.HasSubtitle,
 				Part:        f.Part,

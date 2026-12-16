@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -128,7 +129,7 @@ func countsAsFailure(ctx context.Context, err error) bool {
 	if err == nil || ctx.Err() != nil {
 		return false
 	}
-	if errors.Is(err, metadata.ErrNotFound) || errors.Is(err, context.Canceled) || errors.Is(err, ErrCoolingDown) {
+	if errors.Is(err, metadata.ErrNotFound) || errors.Is(err, providers.ErrProviderSkipped) || errors.Is(err, context.Canceled) || errors.Is(err, ErrCoolingDown) {
 		return false
 	}
 	return true
@@ -145,12 +146,58 @@ type sharedResp struct {
 	url    *url.URL
 }
 
+type rateLimiter struct {
+	mu       sync.Mutex
+	interval time.Duration
+	next     time.Time
+}
+
+func newRateLimiter(rps float64) *rateLimiter {
+	if rps <= 0 || math.IsNaN(rps) || math.IsInf(rps, 0) {
+		return nil
+	}
+	iv := time.Duration(float64(time.Second) / rps)
+	if iv <= 0 {
+		iv = time.Nanosecond
+	}
+	return &rateLimiter{interval: iv}
+}
+
+func (r *rateLimiter) wait(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	now := time.Now()
+	if r.next.IsZero() || !now.Before(r.next) {
+		r.next = now.Add(r.interval)
+		r.mu.Unlock()
+		return nil
+	}
+	waitFor := r.next.Sub(now)
+	r.next = r.next.Add(r.interval)
+	r.mu.Unlock()
+
+	t := time.NewTimer(waitFor)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // govDoer is the providers.Doer handed to every provider: per-provider concurrency limiter,
-// singleflight de-duplication of identical GETs and proxy-aware transport.
+// per-provider rate limiter, singleflight de-duplication of identical GETs and proxy-aware transport.
 type govDoer struct {
 	name    string
 	client  *http.Client
 	lim     chan struct{}
+	rate    *rateLimiter
 	flight  *flightGroup
 	timeout time.Duration
 }
@@ -164,6 +211,9 @@ func (g *govDoer) Do(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		defer g.release()
+		if err := g.rate.wait(ctx); err != nil {
+			return nil, err
+		}
 		return g.client.Do(req)
 	}
 	key := g.name + "\x00" + flightKey(req)
@@ -175,6 +225,9 @@ func (g *govDoer) Do(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		defer g.release()
+		if err := g.rate.wait(sctx); err != nil {
+			return nil, err
+		}
 		r2 := req.Clone(sctx)
 		resp, err := g.client.Do(r2)
 		if err != nil {

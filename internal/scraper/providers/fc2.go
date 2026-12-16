@@ -132,10 +132,14 @@ func fc2ParseDetail(body []byte, id, root, pageURL string) (*metadata.Movie, err
 	if err != nil {
 		return nil, err
 	}
-	var title string
+	var h3Title string
 	if h := Find(doc, Tag("h3")); h != nil {
-		title = Text(h)
+		h3Title = Text(h)
 	}
+	if err := checkHTMLDocError(doc, pageURL, h3Title); err != nil {
+		return nil, err
+	}
+	title := h3Title
 	if title == "" {
 		title = fc2SiteSuff.ReplaceAllString(Meta(doc, "og:title"), "")
 	}

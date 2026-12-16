@@ -27,8 +27,9 @@ var fieldGroup = map[string]string{
 }
 
 var accessors = map[string]accessor{
-	"title":         {s: func(m *metadata.Movie) *string { return &m.Title }},
-	"summary":       {s: func(m *metadata.Movie) *string { return &m.Summary }},
+	"title":          {s: func(m *metadata.Movie) *string { return &m.Title }},
+	"original_title": {s: func(m *metadata.Movie) *string { return &m.OriginalTitle }},
+	"summary":        {s: func(m *metadata.Movie) *string { return &m.Summary }},
 	"director":      {s: func(m *metadata.Movie) *string { return &m.Director }},
 	"maker":         {s: func(m *metadata.Movie) *string { return &m.Maker }},
 	"label":         {s: func(m *metadata.Movie) *string { return &m.Label }},
@@ -125,12 +126,24 @@ func newMerge(cfg Config, in Input, src []Source) *mergeState {
 	return m
 }
 
-// ordered returns sources ordered for a field (explicit field order, then group order, then global order).
-func (m *mergeState) ordered(field string) []Source {
-	list := m.cfg.FieldPriorities[field]
-	if len(list) == 0 {
-		if g := fieldGroup[field]; g != "" {
-			list = m.cfg.FieldPriorities[g]
+// ordered returns sources ordered for the first configured field (or its priority group),
+// falling back to the global priority order when none are configured.
+func (m *mergeState) ordered(fields ...string) []Source {
+	var list []string
+	for _, field := range fields {
+		f := strings.ToLower(strings.TrimSpace(field))
+		if f == "" {
+			continue
+		}
+		if l := m.cfg.FieldPriorities[f]; len(l) > 0 {
+			list = l
+			break
+		}
+		if g := fieldGroup[f]; g != "" {
+			if l := m.cfg.FieldPriorities[g]; len(l) > 0 {
+				list = l
+				break
+			}
 		}
 	}
 	if len(list) == 0 {
@@ -206,6 +219,7 @@ func (m *mergeState) run(ctx context.Context) {
 	m.trace(metadata.FieldTrace{Field: "number", Provider: top.Provider, SourceURL: top.Movie.Homepage, OriginalValue: m.in.Identity.Original, Reason: reason, Candidates: numCands})
 
 	m.mergeTitle(ctx)
+	m.mergeOriginalTitle()
 	m.mergeSummary(ctx)
 	for _, f := range plainStringFields {
 		m.mergeString(f)
@@ -259,7 +273,8 @@ func (m *mergeState) mergeString(field string) {
 	a := accessors[field]
 	var cands []metadata.FieldCandidate
 	var chosen *Source
-	for i, s := range m.ordered(field) {
+	orderedSrc := m.ordered(field)
+	for i, s := range orderedSrc {
 		mv := s.Movie
 		v := strings.TrimSpace(*a.s(&mv))
 		if v == "" {
@@ -267,7 +282,7 @@ func (m *mergeState) mergeString(field string) {
 		}
 		cands = append(cands, metadata.FieldCandidate{Provider: s.Provider, Value: v, Score: float64(len(m.src) - i)})
 		if chosen == nil {
-			c := m.ordered(field)[i]
+			c := orderedSrc[i]
 			chosen = &c
 		}
 	}
@@ -341,7 +356,6 @@ func (m *mergeState) translateCtx(ctx context.Context) (context.Context, context
 func (m *mergeState) mergeTitle(ctx context.Context) {
 	if m.applyLock("title") {
 		if m.in.Existing != nil {
-			m.out.OriginalTitle = firstNonEmpty(m.in.Existing.OriginalTitle, m.in.Existing.Title)
 			m.out.TranslatedTitle = m.in.Existing.TranslatedTitle
 		}
 		return
@@ -349,6 +363,52 @@ func (m *mergeState) mergeTitle(ctx context.Context) {
 	var cands []metadata.FieldCandidate
 	var chosen *Source
 	for _, s := range m.ordered("title") {
+		s := s
+		t := firstNonEmpty(s.Movie.Title, s.Movie.OriginalTitle)
+		if t == "" {
+			continue
+		}
+		cands = append(cands, metadata.FieldCandidate{Provider: s.Provider, Value: t})
+		if chosen == nil {
+			chosen = &s
+		}
+	}
+	if chosen == nil {
+		return
+	}
+	titleVal := firstNonEmpty(chosen.Movie.Title, chosen.Movie.OriginalTitle)
+	tr := metadata.FieldTrace{Field: "title", Provider: chosen.Provider, SourceURL: chosen.Movie.Homepage, OriginalValue: titleVal, Reason: "highest-priority non-empty value", Candidates: cands}
+	m.out.Title = titleVal
+	if chosen.Movie.TranslatedTitle != "" {
+		m.out.TranslatedTitle = chosen.Movie.TranslatedTitle
+		m.out.Title = chosen.Movie.TranslatedTitle
+		tr.TranslatedValue = chosen.Movie.TranslatedTitle
+		tr.Reason += "; translation supplied by source"
+	} else if m.cfg.Translator != nil && m.cfg.Translator.Enabled() {
+		translateInput := firstNonEmpty(chosen.Movie.OriginalTitle, chosen.Movie.Title)
+		tctx, cancel := m.translateCtx(ctx)
+		translated, err := m.cfg.Translator.TranslateTitle(tctx, translateInput, m.in.actorsHint(m.src))
+		cancel()
+		switch {
+		case err != nil:
+			m.warnings = append(m.warnings, "title translation failed: "+err.Error())
+		case strings.TrimSpace(translated) != "" && translated != translateInput:
+			m.out.TranslatedTitle = strings.TrimSpace(translated)
+			m.out.Title = m.out.TranslatedTitle
+			tr.TranslatedValue = m.out.TranslatedTitle
+			tr.Reason += "; translated"
+		}
+	}
+	m.trace(tr)
+}
+
+func (m *mergeState) mergeOriginalTitle() {
+	if m.applyLock("original_title") {
+		return
+	}
+	var cands []metadata.FieldCandidate
+	var chosen *Source
+	for _, s := range m.ordered("original_title", "title") {
 		s := s
 		t := firstNonEmpty(s.Movie.OriginalTitle, s.Movie.Title)
 		if t == "" {
@@ -362,30 +422,13 @@ func (m *mergeState) mergeTitle(ctx context.Context) {
 	if chosen == nil {
 		return
 	}
-	original := firstNonEmpty(chosen.Movie.OriginalTitle, chosen.Movie.Title)
-	tr := metadata.FieldTrace{Field: "title", Provider: chosen.Provider, SourceURL: chosen.Movie.Homepage, OriginalValue: original, Reason: "highest-priority non-empty value", Candidates: cands}
-	m.out.OriginalTitle = original
-	m.out.Title = original
-	if chosen.Movie.TranslatedTitle != "" {
-		m.out.TranslatedTitle = chosen.Movie.TranslatedTitle
-		m.out.Title = chosen.Movie.TranslatedTitle
-		tr.TranslatedValue = chosen.Movie.TranslatedTitle
-		tr.Reason += "; translation supplied by source"
-	} else if m.cfg.Translator != nil && m.cfg.Translator.Enabled() {
-		tctx, cancel := m.translateCtx(ctx)
-		translated, err := m.cfg.Translator.TranslateTitle(tctx, original, m.in.actorsHint(m.src))
-		cancel()
-		switch {
-		case err != nil:
-			m.warnings = append(m.warnings, "title translation failed: "+err.Error())
-		case strings.TrimSpace(translated) != "" && translated != original:
-			m.out.TranslatedTitle = strings.TrimSpace(translated)
-			m.out.Title = m.out.TranslatedTitle
-			tr.TranslatedValue = m.out.TranslatedTitle
-			tr.Reason += "; translated"
-		}
+	orig := firstNonEmpty(chosen.Movie.OriginalTitle, chosen.Movie.Title)
+	m.out.OriginalTitle = orig
+	reason := "highest-priority non-empty value"
+	if len(cands) == 1 {
+		reason = "only source with a value"
 	}
-	m.trace(tr)
+	m.trace(metadata.FieldTrace{Field: "original_title", Provider: chosen.Provider, SourceURL: chosen.Movie.Homepage, OriginalValue: orig, Reason: reason, Candidates: cands})
 }
 
 func (m *mergeState) mergeSummary(ctx context.Context) {
@@ -398,7 +441,7 @@ func (m *mergeState) mergeSummary(ctx context.Context) {
 	}
 	var cands []metadata.FieldCandidate
 	var chosen *Source
-	for _, s := range m.ordered("summary") {
+	for _, s := range m.ordered("summary", "plot") {
 		s := s
 		t := firstNonEmpty(s.Movie.OriginalSummary, s.Movie.Summary)
 		if t == "" {
@@ -502,7 +545,7 @@ func (m *mergeState) mergeTags() {
 	seen := map[string]bool{}
 	var out []string
 	var firstProvider, firstURL string
-	for _, s := range m.ordered("tags") {
+	for _, s := range m.ordered("genres", "tags") {
 		var raw []string
 		raw = append(raw, s.Movie.Genres...)
 		raw = append(raw, s.Movie.Tags...)
@@ -544,7 +587,7 @@ func (m *mergeState) mergeFanart() {
 	var out []string
 	var cands []metadata.FieldCandidate
 	first := ""
-	for _, s := range m.ordered("fanart") {
+	for _, s := range m.ordered("extra_fanart", "fanart") {
 		if len(s.Movie.ExtraFanart) == 0 {
 			continue
 		}

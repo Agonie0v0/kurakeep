@@ -80,6 +80,8 @@ type Options struct {
 	SubtitleRegistry func(cfg config.AppConfig) *subtitle.Registry
 	// FFmpegPath is used by the playback command builder (default "ffmpeg").
 	FFmpegPath string
+	// WatchTickInterval overrides how often StartScheduler polls library_roots (default 10s).
+	WatchTickInterval time.Duration
 	// Now overrides the clock (tests).
 	Now func() time.Time
 }
@@ -97,6 +99,12 @@ type Service struct {
 	backfillMu   sync.Mutex
 	backfill     BackfillProgress
 	backfillStop context.CancelFunc
+
+	schedMu          sync.Mutex
+	schedCancel      context.CancelFunc
+	schedWG          sync.WaitGroup
+	schedLastAttempt map[int64]int64
+	schedRootLocks   map[int64]*sync.Mutex
 }
 
 // New constructs the library service.
@@ -132,11 +140,13 @@ func New(d *db.DB, coverSvc *cover.Service, storageFactory func(config.AppConfig
 		opts.Now = time.Now
 	}
 	return &Service{
-		db:             d,
-		cover:          coverSvc,
-		storageFactory: storageFactory,
-		opts:           opts,
-		scanning:       map[int64]bool{},
+		db:               d,
+		cover:            coverSvc,
+		storageFactory:   storageFactory,
+		opts:             opts,
+		scanning:         map[int64]bool{},
+		schedLastAttempt: map[int64]int64{},
+		schedRootLocks:   map[int64]*sync.Mutex{},
 	}
 }
 

@@ -87,6 +87,11 @@ type URLProvider interface {
 	MatchURL(raw string) (id string, ok bool)
 }
 
+// ErrProviderSkipped is returned by a provider when it is not applicable to the current
+// call context (for example LOCAL_NFO with neither Dir nor configured roots), so callers
+// do not treat it as a successful miss or a remote failure.
+var ErrProviderSkipped = errors.New("provider skipped")
+
 // HTTPError is returned for non-2xx responses.
 type HTTPError struct {
 	Status  int
@@ -108,6 +113,106 @@ func IsBlocked(err error) bool {
 		return he.Status == 403 || he.Status == 429 || he.Status == 451 || he.Status == 503
 	}
 	return false
+}
+
+// LooksLikeErrorPage inspects a page title/heading and body text for HTTP 200 error,
+// maintenance, 404/missing, geo-block, access-denied, or age-gate pages.
+func LooksLikeErrorPage(title, bodyText string) error {
+	t := strings.ToLower(CleanText(title))
+	b := strings.ToLower(CleanText(bodyText))
+	if t == "" && b == "" {
+		return nil
+	}
+	snip := FirstNonEmpty(CleanText(title), CleanText(bodyText))
+	if len([]rune(snip)) > 120 {
+		snip = string([]rune(snip)[:120])
+	}
+
+	containsAny := func(s string, subs ...string) bool {
+		for _, sub := range subs {
+			if strings.Contains(s, sub) {
+				return true
+			}
+		}
+		return false
+	}
+
+	classify := func(s string, isTitle bool) error {
+		if s == "" {
+			return nil
+		}
+		norm := strings.Trim(s, " .!！?？:：-|｜")
+
+		// 1. Service unavailable / maintenance / server errors (503)
+		if containsAny(s, "service unavailable", "temporarily unavailable", "503 service", "502 bad gateway", "504 gateway",
+			"internal server error", "under maintenance", "site maintenance", "maintenance mode",
+			"ただいまメンテナンス", "メンテナンス中", "アクセスが集中", "現在混み合って", "一時的に利用", "しばらくたってから",
+			"an error occurred", "unexpected error", "システムエラー", "エラーが発生しました") {
+			return &HTTPError{Status: http.StatusServiceUnavailable, Snippet: snip}
+		}
+		if isTitle {
+			switch norm {
+			case "maintenance", "error", "server error", "application error", "エラー", "500", "502", "503", "504":
+				return &HTTPError{Status: http.StatusServiceUnavailable, Snippet: snip}
+			}
+			if strings.HasPrefix(norm, "error:") || strings.HasPrefix(norm, "error ") ||
+				strings.HasPrefix(norm, "503 ") || strings.HasPrefix(norm, "502 ") || strings.HasPrefix(norm, "504 ") {
+				return &HTTPError{Status: http.StatusServiceUnavailable, Snippet: snip}
+			}
+		}
+
+		// 2. Access denied / geo-block / age-gate (403)
+		if containsAny(s, "access denied", "403 forbidden", "just a moment...", "attention required!", "verify you are human",
+			"利用いただけません", "お住まいの地域", "日本国内からのみ", "not available in your country", "not available in your region",
+			"age verification", "年齢確認", "あなたは18歳以上", "18歳以上ですか") {
+			return &HTTPError{Status: http.StatusForbidden, Snippet: snip}
+		}
+		if isTitle {
+			if containsAny(s, "just a moment", "attention required", "age check") {
+				return &HTTPError{Status: http.StatusForbidden, Snippet: snip}
+			}
+			switch norm {
+			case "forbidden", "403", "access denied", "age check":
+				return &HTTPError{Status: http.StatusForbidden, Snippet: snip}
+			}
+		}
+
+		// 3. 404 / missing pages
+		if containsAny(s, "404 not found", "404 error", "page not found", "file not found", "the requested url was not found",
+			"指定されたページが見つかりません", "お探しのページが見つかりません", "お探しのページは", "ページが見つかりません", "お探しの商品") {
+			return fmt.Errorf("%s: %w", snip, metadata.ErrNotFound)
+		}
+		if isTitle {
+			switch norm {
+			case "404", "not found", "見つかりません", "ページが見つかりません":
+				return fmt.Errorf("%s: %w", snip, metadata.ErrNotFound)
+			}
+			if strings.HasPrefix(norm, "404 ") || strings.HasSuffix(norm, " 404") || strings.Contains(norm, "not found") {
+				return fmt.Errorf("%s: %w", snip, metadata.ErrNotFound)
+			}
+		}
+		return nil
+	}
+
+	if err := classify(t, true); err != nil {
+		return err
+	}
+	if err := classify(b, false); err != nil {
+		return err
+	}
+
+	// 4. Japanese generic apology pages ("申し訳ございません")
+	if containsAny(t, "申し訳ございません") || containsAny(b, "申し訳ございません") {
+		if containsAny(b, "見つかりません", "お探し", "存在しません", "削除") || containsAny(t, "見つかりません", "お探し") {
+			return fmt.Errorf("%s: %w", snip, metadata.ErrNotFound)
+		}
+		if containsAny(b, "利用", "地域", "アクセス") || containsAny(t, "利用", "地域", "アクセス") {
+			return &HTTPError{Status: http.StatusForbidden, Snippet: snip}
+		}
+		return &HTTPError{Status: http.StatusServiceUnavailable, Snippet: snip}
+	}
+
+	return nil
 }
 
 // Response is a fully buffered HTTP response.

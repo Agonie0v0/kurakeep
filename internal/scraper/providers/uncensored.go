@@ -337,7 +337,13 @@ func (p *Uncensored) fetchJSON(ctx context.Context, site, code, root string) (*m
 		return nil, err
 	}
 	var j uncJSON
-	if err := json.Unmarshal(bytes.TrimPrefix(body, []byte("\xef\xbb\xbf")), &j); err != nil {
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(body, []byte("\xef\xbb\xbf")))
+	if err := json.Unmarshal(trimmed, &j); err != nil {
+		if bytes.HasPrefix(trimmed, []byte("<")) {
+			if herr := checkHTMLBodyError(trimmed, jsonURL); herr != nil {
+				return nil, herr
+			}
+		}
 		return nil, fmt.Errorf("%s: parse json %s: %w", p.Name(), code, err)
 	}
 	if strings.TrimSpace(j.Title) == "" {
@@ -466,6 +472,9 @@ func uncParseCarib(body []byte, code, root string) (*metadata.Movie, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkHTMLDocError(doc, root+"/moviepages/"+code+"/index.html"); err != nil {
+		return nil, err
+	}
 	title := ""
 	if h := Find(doc, Tag("h1")); h != nil {
 		title = CleanText(Text(h))
@@ -552,6 +561,15 @@ func (p *Uncensored) fetchHeyzo(ctx context.Context, code, root string) (*metada
 func uncParseHeyzo(body []byte, code, root string) (*metadata.Movie, error) {
 	doc, err := ParseHTML(body)
 	if err != nil {
+		return nil, err
+	}
+	var movieH1 string
+	if mv := Find(doc, ID("movie")); mv != nil {
+		if h := Find(mv, Tag("h1")); h != nil {
+			movieH1 = CleanText(Text(h))
+		}
+	}
+	if err := checkHTMLDocError(doc, root+"/moviepages/"+code+"/index.html", movieH1); err != nil {
 		return nil, err
 	}
 	title := ""

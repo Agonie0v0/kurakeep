@@ -29,9 +29,11 @@ var (
 
 // EmbyBackfillOptions controls which actors are synced and whether local metadata/avatars are pushed back.
 type EmbyBackfillOptions struct {
-	OnlyMissing bool `json:"only_missing"`
-	Limit       int  `json:"limit"`
-	PushToEmby  bool `json:"push_to_emby"`
+	OnlyMissing bool     `json:"only_missing"`
+	Limit       int      `json:"limit"`
+	PushToEmby  bool     `json:"push_to_emby"`
+	EmbyItemID  string   `json:"emby_item_id,omitempty"`
+	ActorNames  []string `json:"actor_names,omitempty"`
 }
 
 // EmbySyncStatus captures progress and diagnostics of the Emby actor backfill worker.
@@ -105,14 +107,130 @@ func (s *Service) StartEmbyBackfill(ctx context.Context, opts EmbyBackfillOption
 		return failSetup(ErrEmbyNotConfigured)
 	}
 
+	targetNormSet := make(map[string]bool)
+	hintPersonIDByNorm := make(map[string]string)
+	targetPersonIDs := make(map[string]bool)
+
+	for _, rawName := range opts.ActorNames {
+		if norm := db.NormalizeActorName(rawName); norm != "" {
+			targetNormSet[norm] = true
+		}
+	}
+
+	if itemID := strings.TrimSpace(opts.EmbyItemID); itemID != "" {
+		_, _ = s.SyncFromLibrary(ctx)
+		people, perr := embyClient.GetItemPeople(ctx, itemID)
+		if perr != nil {
+			return failSetup(perr)
+		}
+		existingActors, listErr := s.db.ListActors(ctx, "", "", 0, 0)
+		if listErr != nil {
+			return failSetup(listErr)
+		}
+		actorByNormOrAlias := make(map[string]db.Actor, len(existingActors)*2)
+		for _, ea := range existingActors {
+			if ea.NormalizedName != "" {
+				actorByNormOrAlias[ea.NormalizedName] = ea
+			}
+			for _, al := range ea.Aliases {
+				if na := db.NormalizeActorName(al); na != "" {
+					if _, ok := actorByNormOrAlias[na]; !ok {
+						actorByNormOrAlias[na] = ea
+					}
+				}
+			}
+		}
+
+		for _, p := range people {
+			t := strings.TrimSpace(p.Type)
+			if t != "" && !strings.EqualFold(t, "Actor") {
+				continue
+			}
+			cleanName := strings.TrimSpace(p.Name)
+			norm := db.NormalizeActorName(cleanName)
+			if norm == "" {
+				continue
+			}
+			targetNormSet[norm] = true
+			pid := strings.TrimSpace(p.ID)
+			if pid != "" {
+				hintPersonIDByNorm[norm] = pid
+				targetPersonIDs[pid] = true
+			}
+			if existing, ok := actorByNormOrAlias[norm]; !ok {
+				newActor := &db.Actor{
+					Name:         cleanName,
+					EmbyPersonID: pid,
+				}
+				if uerr := s.db.UpsertActor(ctx, newActor); uerr != nil {
+					return failSetup(uerr)
+				}
+				actorByNormOrAlias[norm] = *newActor
+			} else if existing.EmbyPersonID == "" && pid != "" {
+				existing.EmbyPersonID = pid
+				_ = s.db.UpsertActor(ctx, &existing)
+			}
+		}
+	}
+
 	actors, err := s.db.ListActors(ctx, "", "", 0, 0)
 	if err != nil {
 		return failSetup(err)
 	}
 
+	targeted := len(targetNormSet) > 0 || len(targetPersonIDs) > 0
+	if len(opts.ActorNames) > 0 {
+		presentNorm := make(map[string]bool, len(actors)*2)
+		for _, a := range actors {
+			if a.NormalizedName != "" {
+				presentNorm[a.NormalizedName] = true
+			}
+			for _, al := range a.Aliases {
+				if na := db.NormalizeActorName(al); na != "" {
+					presentNorm[na] = true
+				}
+			}
+		}
+		needReload := false
+		for _, rawName := range opts.ActorNames {
+			cleanName := strings.TrimSpace(rawName)
+			norm := db.NormalizeActorName(cleanName)
+			if norm != "" && !presentNorm[norm] {
+				if uerr := s.db.UpsertActor(ctx, &db.Actor{Name: cleanName}); uerr == nil {
+					presentNorm[norm] = true
+					needReload = true
+				}
+			}
+		}
+		if needReload {
+			if refreshed, rerr := s.db.ListActors(ctx, "", "", 0, 0); rerr == nil {
+				actors = refreshed
+			}
+		}
+	}
+
 	queue := make([]db.Actor, 0, len(actors))
 	for _, a := range actors {
-		if opts.OnlyMissing && s.isActorEmbyComplete(a) {
+		if targeted {
+			matched := targetNormSet[a.NormalizedName] || (a.EmbyPersonID != "" && targetPersonIDs[a.EmbyPersonID])
+			if !matched {
+				for _, al := range a.Aliases {
+					if targetNormSet[db.NormalizeActorName(al)] {
+						matched = true
+						break
+					}
+				}
+			}
+			if !matched {
+				continue
+			}
+			if a.EmbyPersonID == "" {
+				if pid := hintPersonIDByNorm[a.NormalizedName]; pid != "" {
+					a.EmbyPersonID = pid
+				}
+			}
+		}
+		if opts.OnlyMissing && !opts.PushToEmby && s.isActorEmbyComplete(a) {
 			continue
 		}
 		queue = append(queue, a)
@@ -134,7 +252,7 @@ func (s *Service) StartEmbyBackfill(ctx context.Context, opts EmbyBackfillOption
 	snap := s.copySyncStatusLocked()
 	s.syncMu.Unlock()
 
-	go s.runEmbyBackfill(runCtx, cancel, doneCh, embyClient, queue, opts.PushToEmby)
+	go s.runEmbyBackfill(runCtx, cancel, doneCh, embyClient, queue, opts.PushToEmby, opts.OnlyMissing)
 	return snap, nil
 }
 
@@ -188,6 +306,7 @@ func (s *Service) runEmbyBackfill(
 	client EmbyClient,
 	queue []db.Actor,
 	pushToEmby bool,
+	onlyMissing bool,
 ) {
 	defer func() {
 		cancel()
@@ -209,7 +328,7 @@ func (s *Service) runEmbyBackfill(
 		s.syncStatus.Current = a.Name
 		s.syncMu.Unlock()
 
-		outcome, errMsg := s.syncSingleActorWithEmby(ctx, client, a, pushToEmby)
+		outcome, errMsg := s.syncSingleActorWithEmby(ctx, client, a, pushToEmby, onlyMissing)
 		if ctx.Err() != nil && outcome == syncOutcomeCanceled {
 			return
 		}
@@ -240,7 +359,7 @@ const (
 	syncOutcomeCanceled
 )
 
-func (s *Service) syncSingleActorWithEmby(ctx context.Context, client EmbyClient, a db.Actor, pushToEmby bool) (syncOutcome, string) {
+func (s *Service) syncSingleActorWithEmby(ctx context.Context, client EmbyClient, a db.Actor, pushToEmby, onlyMissing bool) (syncOutcome, string) {
 	person, err := s.lookupEmbyPerson(ctx, client, a)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -304,7 +423,7 @@ func (s *Service) syncSingleActorWithEmby(ctx context.Context, client EmbyClient
 	}
 
 	if pushToEmby && firstErr == nil {
-		if err := s.pushActorToEmby(ctx, client, a, extra, *person, hadLocalBio, hadLocalAvatar); err != nil {
+		if err := s.pushActorToEmby(ctx, client, a, extra, *person, hadLocalBio, hadLocalAvatar, onlyMissing); err != nil {
 			if ctx.Err() != nil {
 				return syncOutcomeCanceled, ""
 			}
@@ -335,7 +454,20 @@ func (s *Service) lookupEmbyPerson(ctx context.Context, client EmbyClient, a db.
 			return nil, err
 		}
 	}
-	return client.FindPersonByName(ctx, a.Name)
+	p, err := client.FindPersonByName(ctx, a.Name)
+	if err != nil || p != nil {
+		return p, err
+	}
+	for _, al := range a.Aliases {
+		if clean := strings.TrimSpace(al); clean != "" {
+			if ap, aerr := client.FindPersonByName(ctx, clean); aerr != nil {
+				return nil, aerr
+			} else if ap != nil {
+				return ap, nil
+			}
+		}
+	}
+	return nil, nil
 }
 
 func (s *Service) pushActorToEmby(
@@ -346,17 +478,20 @@ func (s *Service) pushActorToEmby(
 	person emby.Person,
 	hadLocalBio bool,
 	hadLocalAvatar bool,
+	onlyMissing bool,
 ) error {
 	var (
 		upd          emby.PersonMetadataUpdate
 		needMetaPush bool
 	)
 	localBio := strings.TrimSpace(a.Bio)
-	if hadLocalBio && localBio != strings.TrimSpace(person.Overview) {
+	embyBio := strings.TrimSpace(person.Overview)
+	if hadLocalBio && localBio != embyBio && (!onlyMissing || embyBio == "") {
 		upd.Overview = &localBio
 		needMetaPush = true
 	}
-	if extra.TMDBID != "" && strings.TrimSpace(findTMDBProviderID(person.ProviderIDs)) != extra.TMDBID {
+	embyTMDB := strings.TrimSpace(findTMDBProviderID(person.ProviderIDs))
+	if extra.TMDBID != "" && embyTMDB != extra.TMDBID && (!onlyMissing || embyTMDB == "") {
 		upd.ProviderIDs = map[string]string{"Tmdb": extra.TMDBID}
 		needMetaPush = true
 	}

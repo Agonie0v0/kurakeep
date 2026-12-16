@@ -28,6 +28,12 @@ type LocalClient struct {
 	realRoot string // root with symlinks resolved
 }
 
+// OSPathResolver is optionally implemented by storage clients backed by a local filesystem
+// to resolve a storage ID or path reference into an absolute OS filesystem path.
+type OSPathResolver interface {
+	ResolveOSPath(idOrPath string) (string, bool)
+}
+
 var (
 	_ Client            = (*LocalClient)(nil)
 	_ FileAccessClient  = (*LocalClient)(nil)
@@ -35,6 +41,7 @@ var (
 	_ FileCopyClient    = (*LocalClient)(nil)
 	_ FileLinkClient    = (*LocalClient)(nil)
 	_ FileReplaceClient = (*LocalClient)(nil)
+	_ OSPathResolver    = (*LocalClient)(nil)
 )
 
 // NewLocalClient creates a client confined to root. The directory must already exist.
@@ -63,6 +70,18 @@ func NewLocalClient(root string) (*LocalClient, error) {
 
 // Root returns the absolute root directory.
 func (c *LocalClient) Root() string { return c.root }
+
+// ResolveOSPath translates a LocalClient storage ID or path into a verified OS path under root.
+func (c *LocalClient) ResolveOSPath(idOrPath string) (string, bool) {
+	if c == nil || c.root == "" || strings.TrimSpace(idOrPath) == "" {
+		return "", false
+	}
+	_, abs, err := c.resolve(idOrPath, true)
+	if err != nil {
+		return "", false
+	}
+	return abs, true
+}
 
 // BackendName returns "local".
 func (c *LocalClient) BackendName() string { return backendLocalName }
@@ -437,7 +456,7 @@ func (c *LocalClient) Delete(ctx context.Context, ids []string, pacer *Pacer, wh
 		if err != nil {
 			return err
 		}
-		if rel == "/" {
+		if rel == "/" || filepath.Clean(abs) == filepath.Clean(c.root) || (c.realRoot != "" && filepath.Clean(abs) == filepath.Clean(c.realRoot)) {
 			return &StopRunError{Message: "拒绝删除本地根目录"}
 		}
 		targets = append(targets, abs)
@@ -457,6 +476,9 @@ func (c *LocalClient) Delete(ctx context.Context, ids []string, pacer *Pacer, wh
 		return nil
 	}
 	for i, abs := range targets {
+		if filepath.Clean(abs) == filepath.Clean(c.root) || (c.realRoot != "" && filepath.Clean(abs) == filepath.Clean(c.realRoot)) {
+			return &StopRunError{Message: "拒绝删除本地根目录"}
+		}
 		if _, err := os.Lstat(abs); errors.Is(err, fs.ErrNotExist) {
 			return localOpErr("本地删除失败: "+rels[i], err)
 		}

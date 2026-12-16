@@ -1,6 +1,7 @@
 package scraper
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
@@ -32,6 +33,15 @@ func providerApplies(name, kind string, fingerprints bool) bool {
 		return kind == "standard" || kind == "amateur" || kind == "fc2" || kind == "heyzo" || kind == "datecode"
 	}
 	return true // custom plugins and injected providers decide for themselves
+}
+
+func hasLocalNFORoots(s ProviderSettings) bool {
+	for _, r := range filepath.SplitList(strings.TrimSpace(s.Extra["roots"])) {
+		if strings.TrimSpace(r) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // selectProviders returns the ordered, de-duplicated, enabled, applicable provider list.
@@ -66,6 +76,16 @@ func (e *Engine) selectProviders(kind string, opts *ScrapeOptions, fingerprints 
 		}
 		if !providerApplies(up, kind, fingerprints) && !(explicit && opts.Force) {
 			continue
+		}
+		if up == "LOCAL_NFO" && !(explicit && opts != nil && opts.Force) {
+			dir := ""
+			if opts != nil {
+				dir = strings.TrimSpace(opts.Dir)
+			}
+			s, _ := e.cfg.settings(up)
+			if dir == "" && !hasLocalNFORoots(s) {
+				continue
+			}
 		}
 		out = append(out, up)
 	}
