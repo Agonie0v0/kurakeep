@@ -176,9 +176,14 @@ func TestLocalClientRejectsTraversal(t *testing.T) {
 			t.Errorf("Delete(%q) must fail", ref)
 		}
 	}
-	// Absolute OS path outside the root is rejected, inside is accepted.
-	if _, err := c.ResolveDir(ctx, outside); err == nil {
-		t.Error("absolute path outside root must fail")
+	// Absolute OS path outside the root (and its parent) is rejected, inside is accepted.
+	if _, err := c.ResolveDir(ctx, outside); !errors.Is(err, ErrPathEscapesRoot) {
+		t.Errorf("absolute path outside root must fail, got err = %v", err)
+	}
+	if parent := filepath.Dir(root); parent != root && parent != "/" {
+		if _, err := c.ResolveDir(ctx, parent); !errors.Is(err, ErrPathEscapesRoot) {
+			t.Errorf("parent directory outside root (%q) must fail, got err = %v", parent, err)
+		}
 	}
 	if got, err := c.ResolveDir(ctx, filepath.Join(root, "ok")); err != nil || got != "/ok" {
 		t.Errorf("absolute path inside root = (%q, %v), want /ok", got, err)
