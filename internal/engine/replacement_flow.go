@@ -12,16 +12,15 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/jav"
-	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/replacement"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 	"github.com/Agonie0v0/kurakeep/internal/subtitle"
 )
 
-// isDisplayPathUnder reports whether p equals root or lies below it (slash-normalized, case-insensitive).
+// Storage paths may be case-sensitive, even for identically named works.
 func isDisplayPathUnder(root, p string) bool {
-	r := strings.ToLower(normalizeDisplaySlash(root))
-	q := strings.ToLower(normalizeDisplaySlash(p))
+	r := normalizeDisplaySlash(root)
+	q := normalizeDisplaySlash(p)
 	if r == "" || q == "" {
 		return false
 	}
@@ -64,59 +63,26 @@ func (e *Engine) findMatchingMediaItemForReplacement(ctx context.Context, plan *
 	if num == "" && providerID == "" {
 		return nil, false, nil
 	}
-	seen := make(map[int64]db.MediaItem)
-	collect := func(f db.MediaFilter) error {
-		items, _, qErr := e.db.QueryMediaItems(ctx, f)
-		if qErr != nil {
-			return qErr
-		}
-		for _, it := range items {
-			seen[it.ID] = it
-		}
-		return nil
+	scope = db.NormalizeStorageScope(scope)
+	candidates, err := e.db.ReplacementCandidates(ctx, strings.TrimSpace(plan.MediaType), num, providerID, scope)
+	if err != nil {
+		return nil, false, err
 	}
-	if num != "" {
-		if err := collect(db.MediaFilter{Query: num, PageSize: 200}); err != nil {
-			return nil, false, err
-		}
-	}
-	if strings.TrimSpace(plan.MediaType) != "" {
-		if err := collect(db.MediaFilter{CategoryID: plan.MediaType, PageSize: 500}); err != nil {
-			return nil, false, err
-		}
-	}
-	wantScope := db.NormalizeStorageScope(scope)
-	var hits []db.MediaItem
-	for _, it := range seen {
-		matched := false
-		if num != "" && it.Number != "" && (metadata.SameNumber(it.Number, num) || metadata.CanonicalNumber(it.Number) == metadata.CanonicalNumber(num)) {
-			matched = true
-		}
-		if !matched && num == "" && providerID != "" && strings.EqualFold(strings.TrimSpace(it.ProviderID), providerID) {
-			matched = true
-		}
-		if !matched {
+	var matchID int64
+	for _, item := range candidates {
+		if !isDisplayPathUnder(libRef, item.TargetDir) {
 			continue
 		}
-		if strings.TrimSpace(plan.MediaType) != "" && !strings.EqualFold(strings.TrimSpace(it.CategoryID), strings.TrimSpace(plan.MediaType)) {
-			continue
+		if matchID != 0 {
+			return nil, true, nil
 		}
-		if itScope := db.NormalizeStorageScope(it.StorageScope); itScope != "" && wantScope != "" && itScope != wantScope {
-			continue
-		}
-		if !isDisplayPathUnder(libRef, it.TargetDir) {
-			continue
-		}
-		hits = append(hits, it)
+		matchID = item.ID
 	}
-	switch len(hits) {
-	case 0:
+	if matchID == 0 {
 		return nil, false, nil
-	case 1:
-		return &hits[0], false, nil
-	default:
-		return nil, true, nil
 	}
+	mi, err = e.db.GetMediaItem(ctx, matchID)
+	return mi, false, err
 }
 
 // genericSharedAssetName reports sidecar names that are not tied to a specific video stem and therefore are
@@ -363,56 +329,41 @@ func (e *Engine) insertReplacementHistory(ctx context.Context, in replacementHis
 		Message:       msg,
 	}
 	if e.db != nil {
-		var syncedItem *db.MediaItem
-		var syncedFiles []db.MediaFile
-		if res != nil && res.MediaSynced && mi.ID > 0 {
-			syncedItem, _ = e.db.GetMediaItem(ctx, mi.ID)
-			syncedFiles, _ = e.db.ListMediaFiles(ctx, mi.ID)
+		hist.StorageScope = mi.StorageScope
+		if res != nil && res.MediaSyncError != "" {
+			hist.Message += "，索引同步失败：" + res.MediaSyncError
+			e.logf("WARN", hist.MediaType, hist.RunID, "%s", hist.Message)
 		}
-		_ = e.db.InsertHistory(context.Background(), hist)
-		// Preserve exact multi-part FileSize / QualityTier / media_files (Mtime, SHA-256) written by replSvc.Execute.
-		if syncedItem != nil {
-			_ = e.db.UpsertMediaItem(context.Background(), syncedItem)
-			_ = e.db.ReplaceMediaFilesForItem(context.Background(), syncedItem.ID, syncedFiles)
+		if err := e.db.AppendReplacementHistory(context.Background(), hist); err != nil {
+			e.logf("ERROR", hist.MediaType, hist.RunID, "保存洗版历史失败: %v", err)
 		}
 	}
 	return hist
 }
 
-// enrichIngestedMediaIdentity stamps StorageScope on the v2 media_item created by InsertHistory and
-// populates Mtime + SHA-256 Fingerprint on local media_files so subsequent replacement checks have full identity.
-func (e *Engine) enrichIngestedMediaIdentity(ctx context.Context, cfg config.AppConfig, client storage.Client, hist *db.HistoryItem) {
+// Populate identity only on the row created by this ingest in the current store.
+func (e *Engine) enrichIngestedMediaIdentity(ctx context.Context, cfg config.AppConfig, client storage.Client, hist *db.HistoryItem, actions []db.RunAction) {
 	if e == nil || e.db == nil || hist == nil || hist.DryRun || hist.ID <= 0 {
 		return
 	}
 	scope := storageInstanceID(cfg, client)
-	if scope == "" && client == nil {
+	if scope == "" || client == nil {
 		return
 	}
-	items, _, err := e.db.QueryMediaItems(ctx, db.MediaFilter{CategoryID: hist.MediaType, PageSize: 200})
+	itemID, err := e.db.MediaItemIDForHistory(ctx, hist.ID, scope)
 	if err != nil {
 		return
 	}
-	var target *db.MediaItem
-	for i := range items {
-		if items[i].HistoryID == hist.ID {
-			target = &items[i]
-			break
-		}
-	}
-	if target == nil {
-		return
-	}
-	if scope != "" && target.StorageScope == "" {
-		target.StorageScope = scope
-		_ = e.db.UpsertMediaItem(ctx, target)
-	}
-	if client == nil {
-		return
-	}
-	files, fErr := e.db.ListMediaFiles(ctx, target.ID)
+	files, fErr := e.db.ListMediaFiles(ctx, itemID)
 	if fErr != nil || len(files) == 0 {
 		return
+	}
+	verified := make(map[string]fileIdentity, len(actions))
+	for _, act := range actions {
+		meta, ok, err := parseRunActionMeta(act.MetaJSON)
+		if err == nil && ok && meta.IdentityCaptured && !meta.IsDir && meta.StorageInstanceID == scope {
+			verified[act.DstID] = meta.identity(act.DstID)
+		}
 	}
 	for i := range files {
 		f := files[i]
@@ -423,7 +374,10 @@ func (e *Engine) enrichIngestedMediaIdentity(ctx context.Context, cfg config.App
 		if ref == "" {
 			continue
 		}
-		ident, ok := captureFileIdentity(ctx, client, ref)
+		ident, ok := verified[ref]
+		if !ok {
+			ident, ok = captureFileIdentity(ctx, client, ref)
+		}
 		if !ok {
 			continue
 		}
@@ -474,15 +428,22 @@ func (e *Engine) tryAutoReplaceOnIngest(
 		return false, false, err
 	}
 	unitEntry := unitItem.entry
-	if ambiguous {
-		reason := "库内存在多个同番号作品，无法确定洗版目标，请人工确认"
-		if _, upErr := e.enqueueOrSimulateReview(ctx, rec, cfg, dryRun, backend, unitItem, unitFiles, plan, reason, plan.MediaType, reason, dismissedMap, tgPromptsSent); upErr != nil {
+	block := func(reason string) (bool, bool, error) {
+		in := planSnapshotInput{Client: client, TaskKind: snapshotTaskAmbiguousReplacement, LibDir: libRef}
+		in.applyScope(scope)
+		if _, upErr := e.enqueueOrSimulateReview(ctx, rec, cfg, dryRun, backend, in, unitItem, unitFiles, plan, reason, plan.MediaType, reason, dismissedMap, tgPromptsSent); upErr != nil {
 			return true, false, upErr
 		}
 		return true, false, nil
 	}
+	if ambiguous {
+		return block("库内存在多个同番号作品，无法确定洗版目标，请人工确认")
+	}
 	if mi == nil {
 		return false, false, nil
+	}
+	if instanceID == "" || mi.StorageScope != instanceID {
+		return block("旧版索引缺少可核对的存储实例，请确认归属后重扫")
 	}
 
 	existing, err := e.buildExistingReplacementVersion(ctx, mi, plan)
@@ -490,14 +451,19 @@ func (e *Engine) tryAutoReplaceOnIngest(
 		return false, false, err
 	}
 	if len(existing.Files) == 0 {
-		return false, false, nil
+		return block("旧版索引缺少目标文件，请重扫媒体库")
+	}
+	for _, f := range existing.Files {
+		if client.BackendName() == config.BackendLocal && !storage.IsContentHash(f.Fingerprint) && (f.Mtime == 0 || f.Size <= 0) {
+			return block("旧版索引缺少文件身份，请核对后重扫媒体库")
+		}
 	}
 	incoming := buildIncomingReplacementVersion(unitItem, plan, mi, isPathBased)
 	if len(incoming.Files) == 0 {
 		return false, false, nil
 	}
 
-	replSvc := e.NewReplacementService(client, cfg.Replacement)
+	replSvc := e.NewReplacementService(client, cfg.Replacement).WithStorageConfig(cfg)
 	replSvc.Pacer = pacer
 	replPlan, pErr := replSvc.Preview(ctx, replacement.PreviewRequest{
 		Existing:    existing,
@@ -508,31 +474,24 @@ func (e *Engine) tryAutoReplaceOnIngest(
 	if pErr != nil {
 		return false, false, pErr
 	}
+	if replPlan.Decision == replacement.DecisionReject {
+		return block("洗版校验失败，请人工核对：" + strings.Join(replPlan.Reasons, "，"))
+	}
 
 	autoOK, autoWhy := replSvc.CanAutoExecute(replPlan)
 	if autoOK && !dryRun && !cfg.Engine.PreviewBeforeLive {
 		replPlan.RequireContentIdentity = true
+		cleanup := prepareSourceCleanup(ctx, client, plan.Junk)
 		replRes, execErr := replSvc.Execute(ctx, replPlan, mi.ID)
 		if execErr != nil {
 			return true, false, execErr
 		}
 		junkDeleted := 0
 		if unitEntry.IsDir && isDestructiveOrganizeMode(plan.OrganizeMode) {
-			if len(plan.Junk) > 0 {
-				junkIDs := make([]string, 0, len(plan.Junk))
-				for _, j := range plan.Junk {
-					junkIDs = append(junkIDs, j.ID)
-				}
-				if dErr := client.Delete(ctx, junkIDs, pacer, "清理洗版垃圾文件: "+unitEntry.Name); dErr != nil {
-					return true, false, dErr
-				}
-				junkDeleted = len(junkIDs)
+			if err := cleanup.execute(ctx, client, pacer, unitEntry.ID, reserved, true, "清理洗版垃圾文件: "); err != nil {
+				return true, false, err
 			}
-			if !isReservedDirEntry(unitEntry.ID, true, reserved, isPathBased) {
-				if canDel, checkErr := canSafelyDeleteLiveSourceDir(ctx, client, unitEntry.ID, reserved, isPathBased); checkErr == nil && canDel {
-					_ = client.Delete(ctx, []string{unitEntry.ID}, pacer, "清理洗版空源目录: "+unitEntry.Name)
-				}
-			}
+			junkDeleted = len(plan.Junk)
 		}
 		e.insertReplacementHistory(ctx, replacementHistoryInput{
 			RunID:        rec.ID,
@@ -552,30 +511,16 @@ func (e *Engine) tryAutoReplaceOnIngest(
 		if autoWhy != "" && replSvc.ShouldAutoExecute(replPlan) {
 			reason += "（" + autoWhy + "）"
 		}
-		enqueued, upErr := e.enqueueOrSimulateReview(ctx, rec, cfg, dryRun, backend, unitItem, unitFiles, plan, reason, plan.MediaType, reason, dismissedMap, tgPromptsSent)
-		if upErr != nil {
-			return true, false, upErr
+		in := planSnapshotInput{
+			LibDir:            libRef,
+			Client:            client,
+			TaskKind:          snapshotTaskReplacement,
+			ReplacementPlan:   replPlan,
+			ReplacementItemID: mi.ID,
 		}
-		if enqueued && !dryRun {
-			normID := normalizeSourceID(backend, unitEntry.ID)
-			effRoute := resolveEffectiveRoute(cfg, backend, normID, unitItem.routeHint)
-			sk := fmt.Sprintf("%s:%s:%s", backend, effRoute, normID)
-			in := planSnapshotInput{
-				Cfg:               cfg,
-				Backend:           backend,
-				SourceDir:         unitItem.inboxRef,
-				Entry:             unitEntry,
-				Files:             unitFiles,
-				Plan:              plan,
-				LibDir:            libRef,
-				SourcePath:        joinDisplayPath(unitItem.inboxRef, unitEntry.Name),
-				Client:            client,
-				TaskKind:          snapshotTaskReplacement,
-				ReplacementPlan:   replPlan,
-				ReplacementItemID: mi.ID,
-			}
-			in.applyScope(scope)
-			e.persistReviewSnapshot(ctx, rec.ID, sk, in)
+		in.applyScope(scope)
+		if _, upErr := e.enqueueOrSimulateReview(ctx, rec, cfg, dryRun, backend, in, unitItem, unitFiles, plan, reason, plan.MediaType, reason, dismissedMap, tgPromptsSent); upErr != nil {
+			return true, false, upErr
 		}
 		return true, false, nil
 	}
@@ -646,27 +591,17 @@ func (e *Engine) executeReplacementSnapshot(
 			Message:      firstNonEmpty(customMsg, "洗版预演"),
 		}, nil
 	}
-	svc := e.NewReplacementService(client, cfg.Replacement)
+	svc := e.NewReplacementService(client, cfg.Replacement).WithStorageConfig(cfg)
 	svc.Pacer = pacer
+	cleanup := prepareSourceCleanup(ctx, client, snap.Junk)
+	cleanup.requireHashes(snap.FileHashes)
 	res, execErr := svc.Execute(ctx, snap.ReplacementPlan, mi.ID)
 	if execErr != nil {
 		return nil, execErr
 	}
-	isPathBased := client != nil && isPathBasedBackend(client.BackendName())
 	if snap.IsDir && isDestructiveOrganizeMode(snap.OrganizeMode) && client != nil {
-		if len(snap.Junk) > 0 {
-			junkIDs := make([]string, 0, len(snap.Junk))
-			for _, j := range snap.Junk {
-				junkIDs = append(junkIDs, j.ID)
-			}
-			if dErr := client.Delete(ctx, junkIDs, pacer, "清理洗版垃圾文件: "+snap.SourceName); dErr != nil {
-				return nil, dErr
-			}
-		}
-		if snap.SourceID != "" && !isReservedDirEntry(snap.SourceID, true, reserved, isPathBased) {
-			if canDel, checkErr := canSafelyDeleteLiveSourceDir(ctx, client, snap.SourceID, reserved, isPathBased); checkErr == nil && canDel {
-				_ = client.Delete(ctx, []string{snap.SourceID}, pacer, "清理洗版空源目录: "+snap.SourceName)
-			}
+		if err := cleanup.execute(ctx, client, pacer, snap.SourceID, reserved, true, "清理洗版垃圾文件: "); err != nil {
+			return nil, err
 		}
 	}
 	msg := ""

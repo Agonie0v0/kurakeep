@@ -153,16 +153,16 @@ func (e *Engine) NewScraperEngine(cfg config.AppConfig) (*scraper.Engine, error)
 			apiKey = strings.TrimSpace(p.Token)
 		}
 		provs[up] = scraper.ProviderSettings{
-			Enabled:    p.Enabled,
-			BaseURL:    p.BaseURL,
-			APIKey:     apiKey,
-			APISecret:  apiSecret,
-			UserAgent:  sc.UserAgent,
+			Enabled:      p.Enabled,
+			BaseURL:      p.BaseURL,
+			APIKey:       apiKey,
+			APISecret:    apiSecret,
+			UserAgent:    sc.UserAgent,
 			Cookie:       p.Cookie,
 			TimeoutSec:   p.TimeoutSec,
 			RateLimitRPS: p.RateLimitRPS,
 			Headers:      p.Headers,
-			Extra:      p.Extra,
+			Extra:        p.Extra,
 		}
 	}
 	// Keep TPDB provider synced even if caller mutated cfg.TPDB without re-normalizing.
@@ -279,7 +279,7 @@ func (e *Engine) PreviewReplacement(ctx context.Context, req replacement.Preview
 			defer closeIfCloser(client)
 		}
 	}
-	svc := e.NewReplacementService(client, cfg.Replacement)
+	svc := e.NewReplacementService(client, cfg.Replacement).WithStorageConfig(cfg)
 	return svc.Preview(ctx, req)
 }
 
@@ -306,7 +306,7 @@ func (e *Engine) ExecuteReplacement(ctx context.Context, plan *replacement.Plan,
 		}
 		defer closeIfCloser(client)
 
-		svc := e.NewReplacementService(client, cfg.Replacement)
+		svc := e.NewReplacementService(client, cfg.Replacement).WithStorageConfig(cfg)
 		svc.Pacer = e.newPacerWithBackoff(ctx, cfg, false, nil)
 		res, execErr := svc.Execute(ctx, plan, mediaItemID)
 		if execErr != nil {
@@ -341,7 +341,7 @@ func (e *Engine) RestoreReplacement(ctx context.Context, recordID int64) (*repla
 		}
 		defer closeIfCloser(client)
 
-		svc := e.NewReplacementService(client, cfg.Replacement)
+		svc := e.NewReplacementService(client, cfg.Replacement).WithStorageConfig(cfg)
 		svc.Pacer = e.newPacerWithBackoff(ctx, cfg, false, nil)
 		res, restErr := svc.Restore(ctx, recordID)
 		if restErr != nil {

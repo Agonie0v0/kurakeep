@@ -981,23 +981,28 @@ func TestV2EngineReplacementWorkflow(t *testing.T) {
 		WithOpDelayOverride(0, 0),
 	)
 
+	mi := &db.MediaItem{StorageScope: lc.StorageInstanceID(), CategoryID: "jav", Number: "SSIS-001", TargetDir: libRel}
+	if err := database.UpsertMediaItem(ctx, mi); err != nil {
+		t.Fatal(err)
+	}
 	plan, err := eng.PreviewReplacement(ctx, replacement.PreviewRequest{
+		MediaItemID: mi.ID,
 		Existing: replacement.Version{
 			Number: "SSIS-001",
 			Dir:    libRel,
-			Files:  []replacement.VideoFile{{Path: libRel + "/SSIS-001.mp4", FileID: libRel + "/SSIS-001.mp4", Size: 100 << 20, Quality: "1080P", HasSubtitle: false}},
+			Files:  []replacement.VideoFile{{Path: libRel + "/SSIS-001.mp4", FileID: libRel + "/SSIS-001.mp4", Size: 9, Quality: "1080P", HasSubtitle: false}},
 		},
 		Incoming: replacement.Version{
 			Number: "SSIS-001",
 			Dir:    inRel,
-			Files:  []replacement.VideoFile{{Path: inRel + "/SSIS-001-C.mp4", FileID: inRel + "/SSIS-001-C.mp4", Size: 200 << 20, Quality: "4K", HasSubtitle: true}},
+			Files:  []replacement.VideoFile{{Path: inRel + "/SSIS-001-C.mp4", FileID: inRel + "/SSIS-001-C.mp4", Size: int64(len("NEW-4K-SUBBED-CONTENT")), Quality: "4K", HasSubtitle: true}},
 		},
 	})
 	if err != nil || plan.Decision != replacement.DecisionReplace {
 		t.Fatalf("PreviewReplacement = (%+v, %v)", plan, err)
 	}
 
-	res, err := eng.ExecuteReplacement(ctx, plan, 1)
+	res, err := eng.ExecuteReplacement(ctx, plan, mi.ID)
 	if err != nil || res.RecordID <= 0 {
 		t.Fatalf("ExecuteReplacement = (%+v, %v)", res, err)
 	}
@@ -1008,7 +1013,7 @@ func TestV2EngineReplacementWorkflow(t *testing.T) {
 		t.Fatalf("expected old file moved to recycle_dir")
 	}
 
-	recs, err := eng.ListReplacements(ctx, "replaced", 1, 10)
+	recs, err := eng.ListReplacements(ctx, "replaced", mi.ID, 10)
 	if err != nil || len(recs) != 1 {
 		t.Fatalf("ListReplacements = (%+v, %v)", recs, err)
 	}

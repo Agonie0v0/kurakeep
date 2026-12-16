@@ -644,7 +644,9 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
         media_item_id: existingMode === 'library' ? selectedMediaId : 0,
       });
       setConfirmExecuteOpen(false);
-      toast.success(
+      if (res.media_sync_error) {
+        toast.warning('洗版完成，媒体库索引同步失败', res.media_sync_error);
+      } else toast.success(
         '洗版执行完成',
         res.recycle_dir
           ? `旧版已安全移入回收目录：${res.recycle_dir}`
@@ -665,7 +667,9 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
     try {
       const res = await api.restoreReplacement(restoreTarget.id);
       setRestoreTarget(null);
-      toast.success(
+      if (res.media_sync_error) {
+        toast.warning('旧版已恢复，媒体库索引同步失败', res.media_sync_error);
+      } else toast.success(
         '已一键恢复旧版',
         `恢复文件 ${res.restored_moves?.length ?? 0} 项${
           res.moved_aside_to_recycle?.length

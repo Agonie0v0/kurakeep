@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { useToast } from '../../components/Toast';
 import { api } from '../../lib/api';
 import { toInboxTargetItem } from '../../lib/format';
@@ -20,6 +20,7 @@ export function useInboxActions({
   removeDismissedSelection,
 }: UseInboxActionsOptions) {
   const toast = useToast();
+  const previewIds = useRef(new Map<string, number>());
   const [entryBusyMap, setEntryBusyMap] = useState<Record<string, string>>({});
   const [browseBatchBusy, setBrowseBatchBusy] = useState<
     'prepare' | 'dry' | 'live' | 'dismiss' | null
@@ -88,7 +89,18 @@ export function useInboxActions({
     else setBrowseBatchBusy(dryRun ? 'dry' : 'live');
 
     try {
-      const res = await api.organizeInbox(targets, dryRun, scrape);
+      const items = dryRun ? targets : targets.map((target) => ({
+        ...target,
+        plan_id: target.plan_id ?? previewIds.current.get(target.source_id),
+      }));
+      const res = await api.organizeInbox(items, dryRun, scrape);
+      if (dryRun) {
+        for (const [source, id] of Object.entries(res.plan_ids ?? {})) {
+          previewIds.current.set(source, id);
+        }
+      } else if (res.approved === targets.length) {
+        for (const target of targets) previewIds.current.delete(target.source_id);
+      }
       if (res.failed > 0) {
         toast.warning(
           `${dryRun ? '模拟整理' : '入库'}完成：成功 ${res.approved}，失败 ${res.failed}`,

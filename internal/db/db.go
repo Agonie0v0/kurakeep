@@ -47,7 +47,10 @@ const (
 		id, source_key, source_dir, source_id, source_name, is_dir, route_hint,
 		files_json, detected_type, detected_number, jav_suffix, reason, status,
 		manual_number, manual_type, manual_title, scraped_json, preview_target_dir,
-		preview_files_json, deleted_files_json, created_at, updated_at`
+		preview_files_json, deleted_files_json, created_at, updated_at,
+		plan_id,
+		COALESCE((SELECT p.organize_mode FROM organize_plans p WHERE p.id = review_queue.plan_id), ''),
+		COALESCE((SELECT p.status FROM organize_plans p WHERE p.id = review_queue.plan_id), '')`
 )
 
 var (
@@ -103,21 +106,23 @@ type RunRecord struct {
 
 // HistoryItem represents a single media processing record stored in the history table.
 type HistoryItem struct {
-	ID           int64    `json:"id"`
-	RunID        int64    `json:"run_id"`
-	Ts           int64    `json:"ts"`
-	DryRun       bool     `json:"dry_run"`
-	MediaType    string   `json:"media_type"`
-	Action       string   `json:"action"`
-	OriginalName string   `json:"original_name"`
-	SourcePath   string   `json:"source_path"`
-	JavNumber    string   `json:"jav_number"`
-	JavProvider  string   `json:"jav_provider"`
-	JavID        string   `json:"jav_id"`
-	JavTitle     string   `json:"jav_title"`
-	JavActors    []string `json:"jav_actors"`
-	JavCoverURL  string   `json:"jav_cover_url"`
-	JavSuffix    string   `json:"jav_suffix"`
+	// StorageScope binds the synchronous index write to the storage that performed the ingest.
+	StorageScope  string   `json:"-"`
+	ID            int64    `json:"id"`
+	RunID         int64    `json:"run_id"`
+	Ts            int64    `json:"ts"`
+	DryRun        bool     `json:"dry_run"`
+	MediaType     string   `json:"media_type"`
+	Action        string   `json:"action"`
+	OriginalName  string   `json:"original_name"`
+	SourcePath    string   `json:"source_path"`
+	JavNumber     string   `json:"jav_number"`
+	JavProvider   string   `json:"jav_provider"`
+	JavID         string   `json:"jav_id"`
+	JavTitle      string   `json:"jav_title"`
+	JavActors     []string `json:"jav_actors"`
+	JavCoverURL   string   `json:"jav_cover_url"`
+	JavSuffix     string   `json:"jav_suffix"`
 	TargetDir     string   `json:"target_dir"`
 	KeptFiles     []string `json:"kept_files"`
 	DeletedFiles  []string `json:"deleted_files"`
@@ -210,6 +215,9 @@ type DashboardStats struct {
 // ReviewItem represents an entry waiting for manual confirmation or re-scraping in review_queue.
 type ReviewItem struct {
 	ID               int64  `json:"id"`
+	PlanID           int64  `json:"plan_id"`
+	OrganizeMode     string `json:"organize_mode,omitempty"`
+	PlanStatus       string `json:"plan_status,omitempty"`
 	SourceKey        string `json:"source_key"`
 	SourceDir        string `json:"source_dir"`
 	SourceID         string `json:"source_id"`
@@ -424,6 +432,7 @@ CREATE INDEX IF NOT EXISTS idx_history_stats ON history(dry_run, action, media_t
 
 CREATE TABLE IF NOT EXISTS review_queue (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	plan_id INTEGER NOT NULL DEFAULT 0,
 	source_key TEXT UNIQUE NOT NULL,
 	source_dir TEXT NOT NULL DEFAULT '',
 	source_id TEXT NOT NULL DEFAULT '',
@@ -486,6 +495,7 @@ CREATE INDEX IF NOT EXISTS idx_logs_run_id ON logs(run_id, id DESC);
 		{"history", "user_tags", "TEXT NOT NULL DEFAULT '[]'"},
 		{"history", "emby_item_id", "TEXT NOT NULL DEFAULT ''"},
 		{"review_queue", "manual_title", "TEXT NOT NULL DEFAULT ''"},
+		{"review_queue", "plan_id", "INTEGER NOT NULL DEFAULT 0"},
 		{"runs", "ingested_count", "INTEGER NOT NULL DEFAULT 0"},
 		{"runs", "category_counts", "TEXT NOT NULL DEFAULT '{}'"},
 	}
@@ -814,6 +824,15 @@ func scanRunRow(s rowScanner) (RunRecord, error) {
 
 // InsertHistory inserts a history record and populates item.ID and item.Ts.
 func (d *DB) InsertHistory(ctx context.Context, item *HistoryItem) error {
+	return d.insertHistory(ctx, item, true)
+}
+
+// AppendReplacementHistory preserves the exact file list and identity already synced by the replacement service.
+func (d *DB) AppendReplacementHistory(ctx context.Context, item *HistoryItem) error {
+	return d.insertHistory(ctx, item, false)
+}
+
+func (d *DB) insertHistory(ctx context.Context, item *HistoryItem, syncIndex bool) error {
 	if item == nil {
 		return errors.New("history item is nil")
 	}
@@ -855,7 +874,7 @@ func (d *DB) InsertHistory(ctx context.Context, item *HistoryItem) error {
 	defer d.connMu.RUnlock()
 
 	act := strings.ToLower(strings.TrimSpace(item.Action))
-	shouldSyncV2 := !item.DryRun && (act == "ingested" || act == "replaced")
+	shouldSyncV2 := syncIndex && !item.DryRun && (act == "ingested" || act == "replaced")
 	execHistoryInsert := func(exec interface {
 		ExecContext(context.Context, string, ...any) (sql.Result, error)
 	}) (int64, error) {
@@ -889,7 +908,7 @@ func (d *DB) InsertHistory(ctx context.Context, item *HistoryItem) error {
 		return id, nil
 	}
 
-	if !shouldSyncV2 {
+	if !shouldSyncV2 && syncIndex {
 		id, err := execHistoryInsert(sqlDB)
 		if err != nil {
 			return err
@@ -911,8 +930,10 @@ func (d *DB) InsertHistory(ctx context.Context, item *HistoryItem) error {
 	item.ID = id
 
 	nowUnix := time.Now().Unix()
-	if err := syncHistoryItemToV2Tx(ctx, tx, *item, nowUnix, true); err != nil {
-		return fmt.Errorf("sync history %d to v2 media: %w", id, err)
+	if shouldSyncV2 {
+		if err := syncHistoryItemToV2Tx(ctx, tx, *item, nowUnix, true); err != nil {
+			return fmt.Errorf("sync history %d to v2 media: %w", id, err)
+		}
 	}
 	if _, err := tx.ExecContext(
 		ctx,
@@ -1764,6 +1785,7 @@ func (d *DB) UpsertReviewItem(ctx context.Context, item *ReviewItem) error {
 			if _, err := tx.ExecContext(
 				ctx,
 				`UPDATE review_queue SET
+					plan_id = 0,
 					source_key = ?, source_dir = ?, source_id = ?, source_name = ?, is_dir = ?, route_hint = ?,
 					files_json = ?, detected_type = ?, detected_number = ?, jav_suffix = ?, reason = ?, status = ?,
 					manual_number = ?, manual_type = ?, manual_title = ?, scraped_json = ?, preview_target_dir = ?,
@@ -1794,6 +1816,7 @@ func (d *DB) UpsertReviewItem(ctx context.Context, item *ReviewItem) error {
 			preview_files_json, deleted_files_json, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(source_key) DO UPDATE SET
+			plan_id = 0,
 			source_dir = excluded.source_dir,
 			source_id = excluded.source_id,
 			source_name = excluded.source_name,
@@ -2246,6 +2269,7 @@ func (d *DB) UpdateReviewItemScrape(ctx context.Context, id int64, upd ReviewScr
 	res, err := sqlDB.ExecContext(
 		ctx,
 		`UPDATE review_queue SET
+			plan_id = 0,
 			manual_number = ?,
 			manual_type = ?,
 			manual_title = ?,
@@ -2442,7 +2466,7 @@ func scanReviewRow(s rowScanner) (ReviewItem, error) {
 		&item.DetectedNumber, &item.JavSuffix, &item.Reason, &item.Status,
 		&item.ManualNumber, &item.ManualType, &item.ManualTitle, &item.ScrapedJSON,
 		&item.PreviewTargetDir, &item.PreviewFilesJSON, &item.DeletedFilesJSON,
-		&item.CreatedAt, &item.UpdatedAt,
+		&item.CreatedAt, &item.UpdatedAt, &item.PlanID, &item.OrganizeMode, &item.PlanStatus,
 	)
 	if err != nil {
 		return item, err

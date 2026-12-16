@@ -230,7 +230,7 @@ func (s *Service) ManualCropPoster(ctx context.Context, itemID int64, x, y, w, h
 	if fErr != nil {
 		return nil, fErr
 	}
-	s.recordAsset(ctx, itemID, "poster", "poster", "", joinSlash(ic.item.TargetDir, "poster.jpg"), "", cacheFile, "present", ic.item.Provider, "", opts.PosterWidth, opts.PosterHeight, int64(len(posterJPEG)))
+	s.recordArtworkDelivery(ctx, ic, delP, "poster.jpg", posterJPEG, "poster", "poster", "", cacheFile, ic.item.Provider, opts.PosterWidth, opts.PosterHeight)
 
 	delT, warnsT, fErr := s.deliverFile(ctx, ic, art, "thumb.jpg", thumbJPEG, config.OverwriteReplace)
 	out.Delivered = append(out.Delivered, delT...)
@@ -238,7 +238,7 @@ func (s *Service) ManualCropPoster(ctx context.Context, itemID int64, x, y, w, h
 	if fErr != nil {
 		return nil, fErr
 	}
-	s.recordAsset(ctx, itemID, "thumb", "thumb", "", joinSlash(ic.item.TargetDir, "thumb.jpg"), "", "", "present", ic.item.Provider, "", opts.ThumbWidth, opts.ThumbHeight, int64(len(thumbJPEG)))
+	s.recordArtworkDelivery(ctx, ic, delT, "thumb.jpg", thumbJPEG, "thumb", "thumb", "", "", ic.item.Provider, opts.ThumbWidth, opts.ThumbHeight)
 
 	return out, nil
 }
@@ -311,7 +311,7 @@ func (s *Service) ApplyWatermarks(ctx context.Context, itemID int64, badges []st
 	if fErr != nil {
 		return nil, fErr
 	}
-	s.recordAsset(ctx, itemID, "poster", "poster", "", joinSlash(ic.item.TargetDir, "poster.jpg"), "", cacheFile, "present", ic.item.Provider, "", wmPoster.Bounds().Dx(), wmPoster.Bounds().Dy(), int64(len(posterJPEG)))
+	s.recordArtworkDelivery(ctx, ic, delP, "poster.jpg", posterJPEG, "poster", "poster", "", cacheFile, ic.item.Provider, wmPoster.Bounds().Dx(), wmPoster.Bounds().Dy())
 
 	if thumbBytes, _, terr := s.GetArtworkBytes(ctx, itemID, "thumb"); terr == nil {
 		if thumbImg, derr := decodeArtworkImage(thumbBytes); derr == nil {
@@ -323,7 +323,7 @@ func (s *Service) ApplyWatermarks(ctx context.Context, itemID int64, badges []st
 				if fErr != nil {
 					return nil, fErr
 				}
-				s.recordAsset(ctx, itemID, "thumb", "thumb", "", joinSlash(ic.item.TargetDir, "thumb.jpg"), "", "", "present", ic.item.Provider, "", wmThumb.Bounds().Dx(), wmThumb.Bounds().Dy(), int64(len(thumbJPEG)))
+				s.recordArtworkDelivery(ctx, ic, delT, "thumb.jpg", thumbJPEG, "thumb", "thumb", "", "", ic.item.Provider, wmThumb.Bounds().Dx(), wmThumb.Bounds().Dy())
 			}
 		}
 	}
@@ -355,7 +355,7 @@ func (s *Service) UploadArtwork(ctx context.Context, itemID int64, kind string, 
 		if fErr != nil {
 			return nil, fErr
 		}
-		s.recordAsset(ctx, itemID, "trailer", "trailer", "", joinSlash(ic.item.TargetDir, rel), "", "", "present", "upload", "", 0, 0, int64(len(data)))
+		s.recordArtworkDelivery(ctx, ic, del, rel, data, "trailer", "trailer", "", "", "upload", 0, 0)
 		return out, nil
 	}
 
@@ -387,7 +387,7 @@ func (s *Service) UploadArtwork(ctx context.Context, itemID int64, kind string, 
 		if fErr != nil {
 			return nil, fErr
 		}
-		s.recordAsset(ctx, itemID, normKind, normKind, "", joinSlash(ic.item.TargetDir, rel), "", cacheFile, "present", "upload", "", w, h, int64(len(jpegBytes)))
+		s.recordArtworkDelivery(ctx, ic, del, rel, jpegBytes, normKind, normKind, "", cacheFile, "upload", w, h)
 	case "extrafanart":
 		assets, _ := s.db.ListMediaAssets(ctx, itemID)
 		nextIdx := 1
@@ -408,7 +408,7 @@ func (s *Service) UploadArtwork(ctx context.Context, itemID int64, kind string, 
 		if fErr != nil {
 			return nil, fErr
 		}
-		s.recordAsset(ctx, itemID, "extrafanart", name, "", joinSlash(ic.item.TargetDir, rel), "", "", "present", "upload", "", w, h, int64(len(jpegBytes)))
+		s.recordArtworkDelivery(ctx, ic, del, rel, jpegBytes, "extrafanart", name, "", "", "upload", w, h)
 	default:
 		return nil, fmt.Errorf("%w: unsupported artwork kind %q", ErrInvalidArgument, kind)
 	}

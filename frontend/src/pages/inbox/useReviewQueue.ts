@@ -87,7 +87,7 @@ export function useReviewQueue(
   const handleApproveReviewOne = async (item: ReviewItem, dryRun: boolean) => {
     setReviewBusy(item.id, dryRun ? 'dry' : 'live');
     try {
-      const res = await api.approveReview(item.id, dryRun);
+      const res = await api.approveReview(item.id, dryRun, item.plan_id);
       toast.success(
         dryRun ? '模拟整理完成' : '已确认入库',
         res.record?.target_dir || item.preview_target_dir || item.source_name,
@@ -142,11 +142,13 @@ export function useReviewQueue(
     }
   };
 
-  const handleBatchApproveReview = async (ids: number[], dryRun: boolean) => {
+  const planVersions = () => Object.fromEntries(queueItems.map((item) => [item.id, item.plan_id]));
+
+  const handleBatchApproveReview = async (ids: number[], dryRun: boolean, versions = planVersions()) => {
     if (ids.length === 0) return;
     setQueueBatchBusy(dryRun ? 'dry' : 'live');
     try {
-      const res = await api.approveReviewBatch(ids, dryRun);
+      const res = await api.approveReviewBatch(ids, dryRun, versions);
       if (res.failed > 0) {
         toast.warning(
           `批量处理完成：成功 ${res.approved}，失败 ${res.failed}`,
@@ -249,6 +251,6 @@ export function useReviewQueue(
     filteredQueueItems, selectableQueueIds, visibleSelectedReviewIds, allQueueSelected,
     setReviewBusy, updateQueueItem, loadQueue, handleScanAllReview,
     handleApproveReviewOne, handleDismissReviewOne, handleRestoreReviewOne,
-    handleBatchApproveReview, toggleQueueSelectAll, toggleQueueSelect, setQueueItemExpanded,
+    handleBatchApproveReview, planVersions, toggleQueueSelectAll, toggleQueueSelect, setQueueItemExpanded,
   };
 }

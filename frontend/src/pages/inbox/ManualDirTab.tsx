@@ -277,8 +277,12 @@ export function ManualDirTab({
   const buildTargets = (): InboxTargetItem[] => {
     const isAuto = routeStrategy === 'auto';
     const inboxRef = resolvedCurrent || currentRef;
+    const planIds = execResult?.mode === 'prepare'
+      ? Object.fromEntries(execResult.data.items.map((item) => [item.source_id, item.plan_id]))
+      : execResult?.mode === 'dry' ? execResult.data.plan_ids : undefined;
     return selectedEntries.map((entry) => ({
       source_id: entry.id,
+      plan_id: planIds?.[entry.id],
       source_name: entry.name,
       inbox_ref: inboxRef,
       route_hint: isAuto ? 'mixed' : routeStrategy,

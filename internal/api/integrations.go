@@ -14,9 +14,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"path"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +26,7 @@ import (
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/actor"
+	"github.com/Agonie0v0/kurakeep/internal/artwork"
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
@@ -31,6 +34,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/scraper"
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/text/unicode/norm"
 )
 
 type apiKeyCtxKey struct{}
@@ -233,7 +237,8 @@ func isNGiScrapeRoute(r *http.Request) bool {
 	if r == nil || r.URL == nil {
 		return false
 	}
-	return strings.TrimRight(r.URL.Path, "/") == "/api/integrations/metadata/scrape"
+	p := strings.TrimRight(r.URL.Path, "/")
+	return p == "/api/integrations/metadata/scrape" || p == "/api/integrations/metadata/scrape/extended"
 }
 
 func writeNGiError(w http.ResponseWriter, status int, code, msg string) {
@@ -312,12 +317,14 @@ type integrationMetadataScrapeReq struct {
 	Translate       *bool    `json:"translate"`
 	Providers       []string `json:"providers"`
 	NoCache         bool     `json:"no_cache"`
+	numberOnly      bool
 }
 
 const (
-	ngiMaxScrapeReqBytes  = 64 << 10
-	ngiMaxImageDataStills = 12
-	ngiMaxImageDataBytes  = 20 << 20
+	ngiMaxScrapeReqBytes      = 4 << 10
+	extendedMaxScrapeReqBytes = 64 << 10
+	ngiMaxImageDataStills     = 12
+	ngiMaxImageDataBytes      = 20 << 20
 )
 
 type ngiTranslatedBy struct {
@@ -349,6 +356,13 @@ type ngiMetadata struct {
 	DmmCID         *string         `json:"dmm_cid"`
 	Rating         *float64        `json:"rating"`
 	Votes          *int            `json:"votes"`
+	HDPoster       *ngiHDPoster    `json:"hd_poster,omitempty"`
+}
+
+type ngiHDPoster struct {
+	Source string `json:"source"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
 }
 
 type ngiImages struct {
@@ -390,26 +404,20 @@ func nonNilStringSlice(in []string) []string {
 }
 
 func isValidNGiNumber(num string) bool {
-	if len(num) == 0 || len(num) > 128 {
+	if len(num) == 0 || len(num) > 80 || strings.HasPrefix(num, ".") || strings.HasSuffix(num, ".") || strings.Contains(num, "..") {
 		return false
 	}
-	if strings.Contains(num, "..") {
-		return false
-	}
-	hasAlnum := false
+	hasDigit := false
 	for _, r := range num {
-		if r < 0x20 || r == 0x7f {
+		switch {
+		case r >= '0' && r <= '9':
+			hasDigit = true
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '-', r == '_', r == '.':
+		default:
 			return false
-		}
-		switch r {
-		case '/', '\\', '?', '#', '<', '>', '"':
-			return false
-		}
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-			hasAlnum = true
 		}
 	}
-	return hasAlnum
+	return hasDigit
 }
 
 func isValidHTTPURL(raw string) bool {
@@ -560,7 +568,7 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 	if err := ctx.Err(); err != nil {
 		return nil, http.StatusRequestTimeout, "timeout", err
 	}
-	num := strings.TrimSpace(req.Number)
+	num := strings.TrimSpace(norm.NFKC.String(req.Number))
 	filename := strings.TrimSpace(req.Filename)
 	rawURL := strings.TrimSpace(req.URL)
 	if num == "" && filename == "" && rawURL == "" {
@@ -572,20 +580,24 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 	if rawURL != "" && !isValidHTTPURL(rawURL) {
 		return nil, http.StatusBadRequest, "invalid_request", errors.New("url 必须为合法的 http/https 地址")
 	}
+	if req.numberOnly && !cfg.Scraper.Enabled {
+		return nil, http.StatusServiceUnavailable, "source_config", errors.New("请启用全局刮削引擎并配置数据源")
+	}
 
 	scrapeCfg := cfg.Clone()
-	if req.Translate != nil {
-		scrapeCfg.Translator.Enabled = *req.Translate
+	if req.Translate != nil && !*req.Translate {
+		scrapeCfg.Translator.Enabled = false
 	}
 
 	eng, err := s.newScraperEngine(scrapeCfg)
 	if err != nil {
-		return nil, http.StatusBadRequest, "invalid_request", err
+		return nil, http.StatusServiceUnavailable, "source_config", err
 	}
 
 	opts := &scraper.ScrapeOptions{
-		Providers: req.Providers,
-		NoCache:   req.NoCache,
+		Providers:  req.Providers,
+		NoCache:    req.NoCache || req.numberOnly,
+		OnlineOnly: req.numberOnly,
 	}
 
 	var res *metadata.ScrapeResult
@@ -597,17 +609,26 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 	default:
 		res, err = eng.ScrapeFilename(ctx, filename, opts)
 	}
-	if ctx.Err() != nil {
+	if errors.Is(ctx.Err(), context.Canceled) {
 		return nil, http.StatusRequestTimeout, "timeout", ctx.Err()
 	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return nil, http.StatusGatewayTimeout, "timeout", errors.New("获取元数据超时")
+	}
+	if res != nil && res.Conflict {
+		return nil, http.StatusBadGateway, "scrape_failed", errors.New(firstNonEmptyStr(res.ConflictReason, "无法确定影片"))
+	}
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			return nil, http.StatusRequestTimeout, "timeout", err
+		if errors.Is(err, scraper.ErrNoProviders) {
+			return nil, http.StatusServiceUnavailable, "source_config", errors.New("未启用适用的刮削来源")
 		}
 		if errors.Is(err, metadata.ErrNotFound) {
 			return nil, http.StatusNotFound, "not_found", err
 		}
 		return nil, http.StatusBadGateway, "scrape_failed", err
+	}
+	if res == nil || firstNonEmptyStr(res.Movie.Title, res.Movie.OriginalTitle) == "" {
+		return nil, http.StatusBadGateway, "scrape_failed", errors.New("来源资料不完整")
 	}
 
 	mv := res.Movie
@@ -616,25 +637,27 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 	if warnings == nil {
 		warnings = []string{}
 	}
-	if res.Conflict && res.ConflictReason != "" {
-		warnings = append(warnings, res.ConflictReason)
-	}
-
+	meta := buildNGiMetadata(mv, res.Identity, scrapeCfg)
 	stills := nonNilStringSlice(mv.ExtraFanart)
-	var hdPosterURL *string
-	if req.IncludeHDPoster {
-		hdPosterURL = strPtrOrNil(mv.HDPosterURL)
-	}
 	images := ngiImages{
-		Cover:    strPtrOrNil(firstNonEmptyStr(mv.CoverURL, mv.BigCoverURL)),
-		Poster:   strPtrOrNil(firstNonEmptyStr(mv.PosterURL, mv.ThumbURL, mv.BigThumbURL)),
-		HDPoster: hdPosterURL,
-		Stills:   stills,
+		Cover:  strPtrOrNil(firstNonEmptyStr(mv.CoverURL, mv.BigCoverURL)),
+		Poster: strPtrOrNil(mv.PosterURL),
+		Stills: stills,
+	}
+	var hdBytes []byte
+	if req.IncludeHDPoster {
+		var hdErr error
+		hdBytes, meta.HDPoster, hdErr = verifiedHDPoster(ctx, eng, mv)
+		if hdErr != nil {
+			warnings = append(warnings, "hd_poster: "+hdErr.Error())
+		} else {
+			images.HDPoster = strPtrOrNil(mv.HDPosterURL)
+		}
 	}
 
 	out := map[string]any{
 		"number":   firstNonEmptyStr(mv.Number, res.Identity.Canonical, num),
-		"metadata": buildNGiMetadata(mv, res.Identity, scrapeCfg),
+		"metadata": meta,
 		"images":   images,
 		"warnings": warnings,
 	}
@@ -648,31 +671,32 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 			if targetURL == nil || strings.TrimSpace(*targetURL) == "" {
 				return nil
 			}
-			if ctx.Err() != nil {
-				warnings = append(warnings, slot+": "+ctx.Err().Error())
-				return nil
-			}
 			if usedBytes >= ngiMaxImageDataBytes {
 				warnings = append(warnings, slot+": skipped after reaching 20 MiB image_data limit")
 				return nil
 			}
-			b, ct, ferr := eng.FetchImage(ctx, *targetURL)
-			if ferr != nil {
-				warnings = append(warnings, slot+": "+ferr.Error())
-				return nil
+			b := hdBytes
+			if slot != "hd_poster" {
+				if err := ctx.Err(); err != nil {
+					warnings = append(warnings, slot+": "+err.Error())
+					return nil
+				}
+				var ferr error
+				b, _, ferr = eng.FetchImage(ctx, *targetURL)
+				if ferr == nil && usedBytes+int64(len(b)) <= ngiMaxImageDataBytes {
+					_, ferr = artwork.DecodeImage(b)
+				}
+				if ferr != nil {
+					warnings = append(warnings, slot+": "+ferr.Error())
+					return nil
+				}
 			}
 			if usedBytes+int64(len(b)) > ngiMaxImageDataBytes {
 				warnings = append(warnings, slot+": exceeds 20 MiB image_data limit")
 				return nil
 			}
 			usedBytes += int64(len(b))
-			ct = strings.TrimSpace(ct)
-			if semi := strings.IndexByte(ct, ';'); semi >= 0 {
-				ct = strings.TrimSpace(ct[:semi])
-			}
-			if ct == "" {
-				ct = http.DetectContentType(b)
-			}
+			ct := http.DetectContentType(b)
 			dataURL := fmt.Sprintf("data:%s;base64,%s", ct, base64.StdEncoding.EncodeToString(b))
 			return &dataURL
 		}
@@ -698,28 +722,113 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 	return out, http.StatusOK, "", nil
 }
 
+// Validate the full image even for URL-only requests. Reuse these exact bytes for embedding.
+func verifiedHDPoster(ctx context.Context, eng *scraper.Engine, mv metadata.Movie) ([]byte, *ngiHDPoster, error) {
+	if strings.TrimSpace(mv.HDPosterURL) == "" {
+		return nil, nil, errors.New("来源未提供高清海报")
+	}
+	data, _, err := eng.FetchImage(ctx, mv.HDPosterURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	img, err := artwork.DecodeImage(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	minW, minH := 1000, 600
+	if h > w {
+		minW, minH = minH, minW
+	}
+	if err := artwork.ValidateHDPoster(img, minW, minH); err != nil {
+		return nil, nil, err
+	}
+	source := mv.Provider
+	for _, trace := range mv.FieldTraces {
+		if trace.Field == "hd_poster_url" && trace.Provider != "" {
+			source = trace.Provider
+			break
+		}
+	}
+	return data, &ngiHDPoster{Source: source, Width: w, Height: h}, nil
+}
+
+// The public number-only route has an exact, case-sensitive schema. The extended
+// route keeps the filename, URL and provider options used by KuraKeep clients.
+func decodeMetadataRequest(body []byte, extended bool, req *integrationMetadataScrapeReq) error {
+	if !extended {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(body, &fields); err != nil {
+			return err
+		}
+		for k, v := range fields {
+			switch k {
+			case "number", "include_images", "include_hd_poster", "translate":
+				if string(v) == "null" {
+					return fmt.Errorf("%s 不能为 null", k)
+				}
+			default:
+				return fmt.Errorf("不支持的参数 %q", k)
+			}
+		}
+		req.numberOnly = true
+	}
+	if err := json.Unmarshal(body, req); err != nil {
+		return err
+	}
+	if !extended && strings.TrimSpace(req.Number) == "" {
+		return errors.New("需要提供番号 number")
+	}
+	return nil
+}
+
 func (s *Server) handleIntegrationMetadataScrape(w http.ResponseWriter, r *http.Request) {
+	s.handleMetadataQuery(w, r, false)
+}
+
+func (s *Server) handleIntegrationMetadataScrapeExtended(w http.ResponseWriter, r *http.Request) {
+	s.handleMetadataQuery(w, r, true)
+}
+
+func (s *Server) handleMetadataQuery(w http.ResponseWriter, r *http.Request, extended bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r == nil || r.Body == nil {
 		writeNGiError(w, http.StatusBadRequest, "invalid_request", "请求格式错误")
 		return
 	}
-	rawBody, rerr := io.ReadAll(io.LimitReader(r.Body, ngiMaxScrapeReqBytes+1))
+	if cerr := r.Context().Err(); cerr != nil {
+		writeNGiError(w, http.StatusRequestTimeout, "timeout", cerr.Error())
+		return
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		writeNGiError(w, http.StatusUnsupportedMediaType, "content_type", "需要 application/json 请求")
+		return
+	}
+	limit := int64(ngiMaxScrapeReqBytes)
+	if extended {
+		limit = extendedMaxScrapeReqBytes
+	}
+	rawBody, rerr := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if rerr != nil {
 		writeNGiError(w, http.StatusBadRequest, "invalid_request", "读取请求失败")
 		return
 	}
-	if len(rawBody) > ngiMaxScrapeReqBytes {
+	if int64(len(rawBody)) > limit {
 		writeNGiError(w, http.StatusRequestEntityTooLarge, "too_large", "请求体超过大小限制")
 		return
 	}
 	var req integrationMetadataScrapeReq
-	if err := json.Unmarshal(rawBody, &req); err != nil {
-		writeNGiError(w, http.StatusBadRequest, "invalid_request", "请求格式错误")
+	if err := decodeMetadataRequest(rawBody, extended, &req); err != nil {
+		writeNGiError(w, http.StatusBadRequest, "invalid_request", "请求格式错误，请核对参数名称与类型。扩展参数请用 /api/integrations/metadata/scrape/extended")
 		return
 	}
-	if cerr := r.Context().Err(); cerr != nil {
-		writeNGiError(w, http.StatusRequestTimeout, "timeout", cerr.Error())
+	select {
+	case s.metadataSlots <- struct{}{}:
+		defer func() { <-s.metadataSlots }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		writeNGiError(w, http.StatusTooManyRequests, "busy", "已有两项查询正在处理，请稍后重试")
 		return
 	}
 	cfg, err := s.db.LoadConfig(r.Context())
@@ -731,12 +840,24 @@ func (s *Server) handleIntegrationMetadataScrape(w http.ResponseWriter, r *http.
 		writeNGiError(w, http.StatusInternalServerError, "scrape_failed", err.Error())
 		return
 	}
-	payload, status, code, serr := s.executeMetadataScrapeQueryOnly(r.Context(), cfg, req)
+	timeout := min(600, max(1, cfg.Scraper.TimeoutSec))
+	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(timeout)*time.Second)
+	defer cancel()
+	payload, status, code, serr := s.executeMetadataScrapeQueryOnly(ctx, cfg, req)
 	if serr != nil {
 		if code == "" {
 			code = "scrape_failed"
 		}
 		writeNGiError(w, status, code, serr.Error())
+		return
+	}
+	current, err := s.db.LoadConfig(r.Context())
+	if err != nil {
+		writeNGiError(w, http.StatusInternalServerError, "scrape_failed", err.Error())
+		return
+	}
+	if !reflect.DeepEqual(current, cfg) {
+		writeNGiError(w, http.StatusConflict, "config_changed", "刮削期间配置发生变化，请重试")
 		return
 	}
 	writeJSON(w, http.StatusOK, payload)

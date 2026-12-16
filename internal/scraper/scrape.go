@@ -4,15 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
-	"unicode"
-
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/scraper/merger"
@@ -66,72 +63,10 @@ func (e *Engine) fieldPriorityProviders() map[string]bool {
 	return out
 }
 
-func searchCandidateSatisfiesField(field string, c metadata.SearchCandidate) bool {
-	switch strings.ToLower(strings.TrimSpace(field)) {
-	case "title":
-		return strings.TrimSpace(c.Title) != ""
-	case "actors":
-		return len(c.Actors) > 0
-	case "release_date":
-		return strings.TrimSpace(c.ReleaseDate) != ""
-	case "homepage":
-		return strings.TrimSpace(c.Homepage) != ""
-	case "score":
-		return c.Score > 0
-	case "cover", "cover_url":
-		return strings.TrimSpace(c.CoverURL) != ""
-	case "thumb", "thumb_url":
-		return strings.TrimSpace(c.ThumbURL) != ""
-	case "poster", "poster_url":
-		return strings.TrimSpace(c.PosterURL) != ""
-	default:
-		// Fields not populated on SearchCandidate (summary/plot, genres/tags,
-		// original_title, director, maker, label, series, runtime, trailer_url,
-		// extra_fanart, hd_poster_url, big_cover_url, big_thumb_url) cannot be
-		// verified as non-empty from search hits alone.
-		return false
-	}
-}
-
-func (e *Engine) hasPendingFieldPrioritySource(names []string, done map[int]searchOutcome, valid func([]metadata.SearchCandidate) bool) bool {
-	if len(e.cfg.FieldPriorities) == 0 {
-		return false
-	}
-	inNames := make(map[string]int, len(names))
-	for i, n := range names {
-		inNames[strings.ToUpper(n)] = i
-	}
-	for field, list := range e.cfg.FieldPriorities {
-		for _, prov := range list {
-			up := strings.ToUpper(strings.TrimSpace(prov))
-			idx, ok := inNames[up]
-			if !ok {
-				continue
-			}
-			oc, finished := done[idx]
-			if !finished {
-				return true
-			}
-			if oc.err == nil {
-				satisfied := false
-				for _, c := range oc.cands {
-					if valid([]metadata.SearchCandidate{c}) && searchCandidateSatisfiesField(field, c) {
-						satisfied = true
-						break
-					}
-				}
-				if satisfied {
-					break
-				}
-			}
-		}
-	}
-	return false
-}
-
 // searchAll queries providers in parallel. After the first valid hit it waits FastWinGrace for the
 // remaining providers (so a dead / geo-blocked source can never stall scraping) and then cancels them,
-// unless a provider explicitly needed as a top field-priority source is still running within timeout.
+// unless a configured field source is still running. Search previews cannot tell us which
+// fields will actually be present in the details, so keep all selected fallback sources.
 func (e *Engine) searchAll(ctx context.Context, names []string, q providers.Query, cacheKey string, noCache bool, valid func([]metadata.SearchCandidate) bool) []searchOutcome {
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -149,7 +84,13 @@ func (e *Engine) searchAll(ctx context.Context, names []string, q providers.Quer
 		}(i, n)
 	}
 	out := make([]searchOutcome, 0, len(names))
-	doneMap := make(map[int]searchOutcome, len(names))
+	priority := e.fieldPriorityProviders()
+	pendingPriority := 0
+	for _, name := range names {
+		if priority[strings.ToUpper(name)] {
+			pendingPriority++
+		}
+	}
 	var graceCh <-chan time.Time
 	var timer *time.Timer
 	graceExpired := false
@@ -163,18 +104,20 @@ loop:
 		select {
 		case r := <-ch:
 			out = append(out, r)
-			doneMap[r.idx] = r
+			if priority[strings.ToUpper(r.name)] {
+				pendingPriority--
+			}
 			if r.err == nil && valid(r.cands) && timer == nil {
 				timer = time.NewTimer(e.cfg.FastWinGrace)
 				graceCh = timer.C
 			}
-			if graceExpired && !e.hasPendingFieldPrioritySource(names, doneMap, valid) {
+			if graceExpired && pendingPriority == 0 {
 				break loop
 			}
 		case <-graceCh:
 			graceExpired = true
 			graceCh = nil
-			if !e.hasPendingFieldPrioritySource(names, doneMap, valid) {
+			if pendingPriority == 0 {
 				break loop
 			}
 		case <-ctx.Done():
@@ -213,358 +156,6 @@ type pick struct {
 	ambiguous []metadata.SearchCandidate
 }
 
-const (
-	minFreeTextRelevance    = 0.25
-	strongFreeTextRelevance = 0.75
-)
-
-func normFreeText(s string) string {
-	s = norm.NFKC.String(s)
-	var b strings.Builder
-	b.Grow(len(s))
-	lastSpace := true
-	for _, r := range strings.ToLower(s) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(r)
-			lastSpace = false
-		} else if !lastSpace {
-			b.WriteByte(' ')
-			lastSpace = true
-		}
-	}
-	return strings.TrimSpace(b.String())
-}
-
-func uniqueTokens(normStr string) []string {
-	if normStr == "" {
-		return nil
-	}
-	fields := strings.Fields(normStr)
-	out := make([]string, 0, len(fields))
-	seen := make(map[string]struct{}, len(fields))
-	for _, f := range fields {
-		if _, ok := seen[f]; !ok {
-			seen[f] = struct{}{}
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
-func tokenOverlapStats(queryToks, candToks []string) (cov, jaccard float64, overlap int) {
-	if len(queryToks) == 0 || len(candToks) == 0 {
-		return 0, 0, 0
-	}
-	set := make(map[string]struct{}, len(candToks))
-	for _, t := range candToks {
-		set[t] = struct{}{}
-	}
-	for _, t := range queryToks {
-		if _, ok := set[t]; ok {
-			overlap++
-		}
-	}
-	if overlap == 0 {
-		return 0, 0, 0
-	}
-	cov = float64(overlap) / float64(len(queryToks))
-	union := len(queryToks) + len(candToks) - overlap
-	if union > 0 {
-		jaccard = float64(overlap) / float64(union)
-	}
-	return cov, jaccard, overlap
-}
-
-func containsTokenPhrase(haystack, needle string) bool {
-	if haystack == "" || needle == "" {
-		return false
-	}
-	if haystack == needle {
-		return true
-	}
-	return strings.Contains(" "+haystack+" ", " "+needle+" ")
-}
-
-type numericID struct {
-	label string
-	num   string
-}
-
-var (
-	cjkPartRe    = regexp.MustCompile(`第\s*0*(\d+)\s*[部集话話卷巻回期篇]`)
-	dateTripleRe = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])(?:19|20)?(\d{2})[-./\s]+(\d{1,2})[-./\s]+(\d{1,2})(?:$|[^\p{L}\p{N}])`)
-)
-
-func canonPartLabel(s string) string {
-	switch s {
-	case "part", "pt":
-		return "part"
-	case "vol", "volume":
-		return "vol"
-	case "ep", "episode":
-		return "ep"
-	default:
-		return ""
-	}
-}
-
-func trimLeadingZeros(s string) string {
-	out := strings.TrimLeft(s, "0")
-	if out == "" {
-		return "0"
-	}
-	return out
-}
-
-func isASCIIDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func extractNumericIDs(raw string) []numericID {
-	s := norm.NFKC.String(strings.ToLower(raw))
-	var toks []string
-	var cur strings.Builder
-	flush := func() {
-		if cur.Len() > 0 {
-			toks = append(toks, cur.String())
-			cur.Reset()
-		}
-	}
-	for _, r := range s {
-		switch {
-		case r == '#':
-			flush()
-			toks = append(toks, "#")
-		case unicode.IsLetter(r) || unicode.IsDigit(r):
-			cur.WriteRune(r)
-		default:
-			flush()
-		}
-	}
-	flush()
-
-	var ids []numericID
-	for i := 0; i < len(toks); i++ {
-		tok := toks[i]
-		if tok == "#" {
-			if i+1 < len(toks) && isASCIIDigits(toks[i+1]) {
-				ids = append(ids, numericID{label: "#", num: trimLeadingZeros(toks[i+1])})
-				i++
-			}
-			continue
-		}
-		if isASCIIDigits(tok) {
-			lbl := ""
-			if i > 0 {
-				lbl = canonPartLabel(toks[i-1])
-			}
-			ids = append(ids, numericID{label: lbl, num: trimLeadingZeros(tok)})
-			continue
-		}
-		splitIdx := -1
-		for k := 0; k < len(tok); k++ {
-			if tok[k] >= '0' && tok[k] <= '9' {
-				splitIdx = k
-				break
-			}
-			if tok[k] < 'a' || tok[k] > 'z' {
-				splitIdx = -1
-				break
-			}
-		}
-		if splitIdx > 0 && isASCIIDigits(tok[splitIdx:]) {
-			if lbl := canonPartLabel(tok[:splitIdx]); lbl != "" {
-				ids = append(ids, numericID{label: lbl, num: trimLeadingZeros(tok[splitIdx:])})
-			}
-		}
-	}
-	for _, m := range cjkPartRe.FindAllStringSubmatch(s, -1) {
-		ids = append(ids, numericID{label: "part", num: trimLeadingZeros(m[1])})
-	}
-	return ids
-}
-
-func numericSetsEqual(a, b map[string]struct{}) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k := range a {
-		if _, ok := b[k]; !ok {
-			return false
-		}
-	}
-	return true
-}
-
-func numericIdentifiersConflict(queryText string, cand metadata.SearchCandidate) bool {
-	qIDs := extractNumericIDs(queryText)
-	tIDs := extractNumericIDs(cand.Title)
-	if len(qIDs) == 0 || len(tIDs) == 0 {
-		return false
-	}
-	qLabeled := map[string]struct{}{}
-	tLabeled := map[string]struct{}{}
-	qAll := map[string]struct{}{}
-	tAll := map[string]struct{}{}
-	for _, id := range qIDs {
-		qAll[id.num] = struct{}{}
-		if id.label != "" {
-			qLabeled[id.num] = struct{}{}
-		}
-	}
-	hasFourDigitTitle := false
-	for _, id := range tIDs {
-		tAll[id.num] = struct{}{}
-		if len(id.num) == 4 {
-			hasFourDigitTitle = true
-		}
-		if id.label != "" {
-			tLabeled[id.num] = struct{}{}
-		}
-	}
-	if len(qLabeled) > 0 && len(tLabeled) > 0 {
-		if !numericSetsEqual(qLabeled, tLabeled) {
-			return true
-		}
-		for n := range tAll {
-			if _, ok := qAll[n]; !ok {
-				return true
-			}
-		}
-		return false
-	}
-	if !hasFourDigitTitle {
-		qn := normFreeText(queryText)
-		if m := dateTripleRe.FindStringSubmatch(qn); m != nil {
-			mo, _ := strconv.Atoi(m[2])
-			da, _ := strconv.Atoi(m[3])
-			if mo >= 1 && mo <= 12 && da >= 1 && da <= 31 {
-				dateParts := map[string]struct{}{
-					trimLeadingZeros(m[1]): {},
-					trimLeadingZeros(m[2]): {},
-					trimLeadingZeros(m[3]): {},
-				}
-				if len(m[1]) == 4 {
-					dateParts[trimLeadingZeros(m[1][2:])] = struct{}{}
-				}
-				filtered := map[string]struct{}{}
-				for _, id := range qIDs {
-					if id.label != "" {
-						filtered[id.num] = struct{}{}
-						continue
-					}
-					if _, isDate := dateParts[id.num]; !isDate {
-						filtered[id.num] = struct{}{}
-					}
-				}
-				if len(filtered) > 0 {
-					qAll = filtered
-				}
-			}
-		}
-	}
-	return !numericSetsEqual(qAll, tAll)
-}
-
-func hasExplicitPartMarker(raw string) bool {
-	for _, id := range extractNumericIDs(raw) {
-		if id.label != "" {
-			return true
-		}
-	}
-	return false
-}
-
-// freeTextRelevance computes normalized [0, 1] relevance between free-text query and candidate.
-func freeTextRelevance(queryText string, cand metadata.SearchCandidate) float64 {
-	if strings.TrimSpace(queryText) == "" {
-		return 1.0
-	}
-	nq := normFreeText(queryText)
-	if nq == "" {
-		return 1.0
-	}
-	nt := normFreeText(cand.Title)
-	nn := normFreeText(cand.Number)
-	if nt == "" && nn == "" {
-		return 0
-	}
-	numConflict := numericIdentifiersConflict(queryText, cand)
-	if nt == nq && !numConflict {
-		return 1.0
-	}
-	if !numConflict && nn != "" && metadata.NormalizeAlnum(queryText) == metadata.NormalizeAlnum(cand.Number) {
-		return 0.95
-	}
-
-	qToks := uniqueTokens(nq)
-	tToks := uniqueTokens(nt)
-	tCov, tJac, _ := tokenOverlapStats(qToks, tToks)
-	compactQ := strings.ReplaceAll(nq, " ", "")
-	compactT := strings.ReplaceAll(nt, " ", "")
-	titleSim := merger.Similarity(compactQ, compactT)
-
-	score := 0.0
-	switch {
-	case nt != "" && containsTokenPhrase(nt, nq):
-		ratio := float64(len([]rune(nq))) / float64(max(1, len([]rune(nt))))
-		score = 0.70 + 0.25*ratio
-	case nt != "" && len([]rune(nt)) >= 3 && containsTokenPhrase(nq, nt):
-		score = 0.45 + 0.40*tCov
-	default:
-		score = 0.55*tCov + 0.30*tJac
-		if len(qToks) <= 1 && len(tToks) <= 1 && titleSim > score {
-			score = titleSim
-		}
-	}
-
-	combined := normFreeText(cand.Title + " " + cand.Number + " " + strings.Join(cand.Actors, " "))
-	cToks := uniqueTokens(combined)
-	cCov, cJac, cOverlap := tokenOverlapStats(qToks, cToks)
-	if cOverlap == 0 && titleSim < 0.35 {
-		return 0
-	}
-	if combScore := 0.50*cCov + 0.25*cJac; combScore > score {
-		if combScore > 0.78 {
-			combScore = 0.78
-		}
-		score = combScore
-	}
-	if numConflict {
-		if score > 0.45 {
-			score = 0.45
-		} else if score >= minFreeTextRelevance {
-			score = max(minFreeTextRelevance, score*0.75)
-		}
-	} else if hasExplicitPartMarker(queryText) && len(extractNumericIDs(cand.Title)) == 0 &&
-		(nn == "" || metadata.NormalizeAlnum(queryText) != metadata.NormalizeAlnum(cand.Number)) {
-		if score > 0.65 {
-			score = 0.65
-		}
-	}
-	if score > 1.0 {
-		score = 1.0
-	}
-	return score
-}
-
-func isDecisiveFreeTextWinner(topRel, otherRel float64) bool {
-	if topRel >= 0.98 && otherRel < 0.95 {
-		return true
-	}
-	return topRel >= strongFreeTextRelevance && (topRel-otherRel) >= 0.20
-}
-
-var punctRe = regexp.MustCompile(`[\s\p{P}\p{S}]+`)
-
 func sameWork(a, b metadata.SearchCandidate) bool {
 	if a.ID != "" && a.ID == b.ID {
 		return true
@@ -592,6 +183,9 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 	names := e.selectProviders(kind, &opts, fp)
 	res := &metadata.ScrapeResult{Identity: id}
 	if len(names) == 0 {
+		if opts.OnlineOnly {
+			return nil, ErrNoProviders
+		}
 		return nil, metadata.ErrNotFound
 	}
 
@@ -615,7 +209,7 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 			return false
 		}
 		if !fp && strings.TrimSpace(text) != "" {
-			return freeTextRelevance(text, c) >= minFreeTextRelevance
+			return merger.FreeTextRelevance(text, c) >= merger.MinFreeTextRelevance
 		}
 		return true
 	}
@@ -629,9 +223,13 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 	}
 
 	outcomes := e.searchAll(ctx, names, q, cacheKey, opts.NoCache, validAny)
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
 
 	var allCands []metadata.SearchCandidate
 	var errMsgs []string
+	var timedOut bool
 	success := 0
 	picks := make([]pick, 0, len(outcomes))
 	for _, o := range outcomes {
@@ -647,6 +245,7 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 					success++
 				}
 			default:
+				timedOut = timedOut || providerTimedOut(o.err)
 				errMsgs = append(errMsgs, fmt.Sprintf("%s: %v", o.name, o.err))
 			}
 			res.Traces = append(res.Traces, tr)
@@ -675,7 +274,7 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 					return ti > tj
 				}
 			} else if !fp && strings.TrimSpace(text) != "" {
-				ri, rj := freeTextRelevance(text, valid[i]), freeTextRelevance(text, valid[j])
+				ri, rj := merger.FreeTextRelevance(text, valid[i]), merger.FreeTextRelevance(text, valid[j])
 				if ri != rj {
 					return ri > rj
 				}
@@ -702,7 +301,7 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 			}
 		} else {
 			if !fp && strings.TrimSpace(text) != "" {
-				p.rel = freeTextRelevance(text, valid[0])
+				p.rel = merger.FreeTextRelevance(text, valid[0])
 			}
 			for _, other := range valid[1:] {
 				distinct := !sameWork(valid[0], other)
@@ -716,8 +315,8 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 					p.ambiguous = append(p.ambiguous, other)
 					continue
 				}
-				otherRel := freeTextRelevance(text, other)
-				if !isDecisiveFreeTextWinner(p.rel, otherRel) {
+				otherRel := merger.FreeTextRelevance(text, other)
+				if !merger.IsDecisiveFreeTextWinner(p.rel, otherRel) {
 					p.ambiguous = append(p.ambiguous, other)
 				}
 			}
@@ -727,6 +326,9 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 	res.Candidates = e.rankCandidates(allCands, id, structured, names, text, fp)
 
 	if len(picks) == 0 {
+		if timedOut {
+			return res, fmt.Errorf("%w: %w (%s)", ErrAllProvidersFailed, context.DeadlineExceeded, strings.Join(errMsgs, "; "))
+		}
 		if success == 0 && len(errMsgs) > 0 {
 			if len(errMsgs) > 3 {
 				errMsgs = append(errMsgs[:3], fmt.Sprintf("...共 %d 个数据源异常", len(errMsgs)))
@@ -739,7 +341,7 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 	if !structured && !fp && strings.TrimSpace(text) != "" {
 		var strong []pick
 		for _, p := range picks {
-			if p.rel >= strongFreeTextRelevance {
+			if p.rel >= merger.StrongFreeTextRelevance {
 				strong = append(strong, p)
 			}
 		}
@@ -770,7 +372,7 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 			}
 			return picks[i].idx < picks[j].idx
 		})
-		if picks[0].rel < strongFreeTextRelevance {
+		if picks[0].rel < merger.StrongFreeTextRelevance {
 			res.Conflict = true
 			res.ConflictReason = fmt.Sprintf("%s free-text match %q has weak relevance (%.2f) for %q", picks[0].name, picks[0].cand.Title, picks[0].rel, text)
 			res.Movie = picks[0].cand.ToMovie()
@@ -793,25 +395,28 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 		picks = kept
 	}
 	type detail struct {
-		src   merger.Source
-		trace metadata.ProviderTrace
-		warn  string
-		ok    bool
+		index    int
+		src      merger.Source
+		trace    metadata.ProviderTrace
+		warn     string
+		ok       bool
+		timedOut bool
 	}
 	details := make([]detail, len(picks))
-	var wg sync.WaitGroup
+	// Shared provider requests can outlive an individual caller's deadline.
+	// Buffer each result so the caller can stop waiting without blocking the workers.
+	completed := make(chan detail, len(picks))
 	for i, p := range picks {
-		wg.Add(1)
 		go func(i int, p pick) {
-			defer wg.Done()
 			start := time.Now()
-			d := detail{trace: metadata.ProviderTrace{Provider: p.name, Query: "detail:" + p.cand.ID}}
+			d := detail{index: i, trace: metadata.ProviderTrace{Provider: p.name, Query: "detail:" + p.cand.ID}}
 			st, err := e.state(p.name)
 			var mv *metadata.Movie
 			if err == nil {
 				mv, err = e.callDetail(ctx, st, p.cand.ID, opts.NoCache)
 			}
 			d.trace.LatencyMs = time.Since(start).Milliseconds()
+			d.timedOut = providerTimedOut(err)
 			switch {
 			case err == nil && mv != nil:
 				d.trace.OK, d.trace.CandidateCount = true, 1
@@ -836,21 +441,41 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 					d.warn = fmt.Sprintf("%s detail fetch failed: empty movie detail", p.name)
 				}
 			}
-			details[i] = d
+			completed <- d
 		}(i, p)
 	}
-	wg.Wait()
+	for range picks {
+		select {
+		case d := <-completed:
+			details[d.index] = d
+		case <-ctx.Done():
+			return res, ctx.Err()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
 	var sources []merger.Source
 	for _, d := range details {
+		timedOut = timedOut || d.timedOut
 		res.Traces = append(res.Traces, d.trace)
 		if d.warn != "" {
 			res.Warnings = append(res.Warnings, d.warn)
 		}
 		if d.ok {
+			if !structured && !fp && merger.FreeTextRelevance(text, d.src.Movie.ToCandidate()) < merger.StrongFreeTextRelevance {
+				res.Conflict = true
+				res.ConflictReason = fmt.Sprintf("%s detail %q does not match query %q", d.src.Provider, d.src.Movie.Title, text)
+				res.Warnings = append(res.Warnings, res.ConflictReason)
+				return res, nil
+			}
 			sources = append(sources, d.src)
 		}
 	}
 	if len(sources) == 0 {
+		if timedOut {
+			return res, fmt.Errorf("%w: %w", ErrAllProvidersFailed, context.DeadlineExceeded)
+		}
 		return res, fmt.Errorf("%w: all detail fetches failed", ErrAllProvidersFailed)
 	}
 
@@ -892,7 +517,7 @@ func (e *Engine) rankCandidates(in []metadata.SearchCandidate, id metadata.Numbe
 			t = tierOf(c, id)
 			c.Confidence = confidenceFor(t, true)
 		} else if useRel {
-			rel := freeTextRelevance(queryText, c)
+			rel := merger.FreeTextRelevance(queryText, c)
 			c.Confidence = rel
 			rels[len(out)] = rel
 		} else {
@@ -942,6 +567,14 @@ func (e *Engine) rankCandidates(in []metadata.SearchCandidate, id metadata.Numbe
 	return sorted
 }
 
+func providerTimedOut(err error) bool {
+	var networkErr net.Error
+	var httpErr *providers.HTTPError
+	return errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &networkErr) && networkErr.Timeout()) ||
+		(errors.As(err, &httpErr) && (httpErr.Status == http.StatusRequestTimeout || httpErr.Status == http.StatusGatewayTimeout))
+}
+
 func allowSearchResultFallback(cand metadata.SearchCandidate, err error) bool {
 	if strings.TrimSpace(cand.Title) == "" {
 		return false
@@ -952,7 +585,7 @@ func allowSearchResultFallback(cand metadata.SearchCandidate, err error) bool {
 	if err == nil {
 		return false
 	}
-	if providers.IsBlocked(err) || errors.Is(err, metadata.ErrNotFound) {
+	if providers.IsBlocked(err) || errors.Is(err, metadata.ErrNotFound) || providerTimedOut(err) || errors.Is(err, context.Canceled) {
 		return false
 	}
 	var he *providers.HTTPError

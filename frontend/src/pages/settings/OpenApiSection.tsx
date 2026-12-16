@@ -414,6 +414,9 @@ export function OpenApiSection({
           <pre className="mono t-meta" style={{ whiteSpace: 'pre-wrap', overflow: 'auto' }}>
             {METADATA_SCRAPE_EXAMPLE}
           </pre>
+          <span className="t-meta">
+            番号查询每次重新获取资料，仅接受示例中的四个字段，请求体上限 4 KiB。使用 filename、url、providers 或 no_cache 时，请改用 /api/integrations/metadata/scrape/extended。
+          </span>
         </Stack>
       </details>
     </Stack>

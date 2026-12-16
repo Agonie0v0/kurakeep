@@ -274,8 +274,18 @@ func TestHistoryToScanToReopenToSecondWorkCanonicalConsistency(t *testing.T) {
 	}
 
 	// 2. ScanRoot finds the same canonical item -> count remains 1!
-	if _, err := svc.ScanRoot(ctx, root.ID); err != nil {
+	initial, err := svc.ScanRoot(ctx, root.ID)
+	if err != nil {
 		t.Fatalf("ScanRoot 1: %v", err)
+	}
+	if initial.ClaimRequired != nil {
+		initial, err = svc.ScanRootWithOptions(ctx, root.ID, *initial.ClaimRequired)
+		if err != nil {
+			t.Fatalf("confirm old history: %v", err)
+		}
+	}
+	if len(initial.Errors) > 0 || initial.TotalItems != 1 {
+		t.Fatalf("history scan: %+v", initial)
 	}
 	_, total1, _ := d.QueryMediaItems(ctx, db.MediaFilter{})
 	if total1 != 1 {
@@ -313,8 +323,12 @@ func TestHistoryToScanToReopenToSecondWorkCanonicalConsistency(t *testing.T) {
 	}
 
 	svc2 := New(d, covSvc, nil, Options{DataDir: dataDir})
-	if _, err := svc2.ScanRoot(ctx, root.ID); err != nil {
-		t.Fatalf("ScanRoot 2: %v", err)
+	review, err := svc2.ScanRoot(ctx, root.ID)
+	if err != nil || review.ClaimRequired == nil {
+		t.Fatalf("legacy root must ask for confirmation: %+v %v", review, err)
+	}
+	if _, err := svc2.ScanRootWithOptions(ctx, root.ID, *review.ClaimRequired); err != nil {
+		t.Fatal(err)
 	}
 
 	actorItems, _, _ := d.QueryMediaItems(ctx, db.MediaFilter{Query: "ActorShared"})

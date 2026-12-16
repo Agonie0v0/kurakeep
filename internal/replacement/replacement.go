@@ -85,9 +85,10 @@ var (
 
 // Service previews, executes and restores replacements.
 type Service struct {
-	client storage.Client
-	store  Store
-	cfg    config.ReplacementConfig
+	client       storage.Client
+	store        Store
+	cfg          config.ReplacementConfig
+	storageScope string
 
 	// Pacer optionally rate-limits forward moves (rollback moves are never paced or capped).
 	Pacer *storage.Pacer
@@ -95,7 +96,13 @@ type Service struct {
 
 // New constructs a Service.
 func New(client storage.Client, store Store, cfg config.ReplacementConfig) *Service {
-	return &Service{client: client, store: store, cfg: cfg}
+	return &Service{client: client, store: store, cfg: cfg, storageScope: storage.InstanceID(config.AppConfig{}, client)}
+}
+
+// WithStorageConfig provides the account/address for adapters that only expose BackendName.
+func (s *Service) WithStorageConfig(cfg config.AppConfig) *Service {
+	s.storageScope = storage.InstanceID(cfg, s.client)
+	return s
 }
 
 // Config returns the replacement configuration the service was built with.
@@ -169,12 +176,16 @@ type Step struct {
 
 // Plan is the result of Preview.
 type Plan struct {
-	Decision string   `json:"decision"` // replace | keep | reject
-	Reasons  []string `json:"reasons"`
-	Steps    []Step   `json:"steps"`
-	Warnings []string `json:"warnings"`
-	Existing Version  `json:"existing"`
-	Incoming Version  `json:"incoming"`
+	StorageScope string   `json:"storage_scope"`
+	MediaItemID  int64    `json:"media_item_id"`
+	TargetDir    string   `json:"target_dir"`
+	LibraryRoot  string   `json:"library_root,omitempty"`
+	Decision     string   `json:"decision"` // replace | keep | reject
+	Reasons      []string `json:"reasons"`
+	Steps        []Step   `json:"steps"`
+	Warnings     []string `json:"warnings"`
+	Existing     Version  `json:"existing"`
+	Incoming     Version  `json:"incoming"`
 
 	Number        string `json:"number"` // canonical number
 	Forced        bool   `json:"forced"` // Force changed a keep into replace
@@ -228,11 +239,24 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (*Plan, error
 	existing := normalizeVersion(req.Existing)
 	incoming := normalizeVersion(req.Incoming)
 	assetIDs := make(map[string]fileIdentity)
+	var identityErr error
 	if s.client != nil {
-		s.populateVersionIdentities(ctx, &existing, assetIDs)
-		s.populateVersionIdentities(ctx, &incoming, assetIDs)
+		identityErr = s.verifyTarget(ctx, req.MediaItemID, existing.Number, existing.Dir, s.storageScope)
+		if identityErr == nil {
+			identityErr = s.populateVersionIdentities(ctx, &existing, assetIDs, true)
+		}
+		if identityErr == nil {
+			identityErr = s.verifyIndexedFiles(ctx, req.MediaItemID, existing)
+		}
+		if identityErr == nil {
+			identityErr = s.populateVersionIdentities(ctx, &incoming, assetIDs, false)
+		}
 	}
 	plan := &Plan{
+		StorageScope:  s.storageScope,
+		MediaItemID:   req.MediaItemID,
+		TargetDir:     existing.Dir,
+		LibraryRoot:   cleanPath(req.LibraryRoot),
 		Existing:      existing,
 		Incoming:      incoming,
 		Reasons:       []string{},
@@ -251,6 +275,9 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (*Plan, error
 
 	if reason := checkIdentity(existing, incoming); reason != "" {
 		return reject(reason)
+	}
+	if identityErr != nil {
+		return reject(identityErr.Error())
 	}
 	if reason := checkParts(existing, incoming); reason != "" {
 		return reject(reason)
@@ -743,25 +770,25 @@ func (s *Service) lookupLiveEntry(ctx context.Context, dirCache map[string][]sto
 	return findEntryStrict(entries, "", baseName)
 }
 
-func (s *Service) populateVersionIdentities(ctx context.Context, v *Version, assetOut map[string]fileIdentity) {
-	if s == nil || s.client == nil || v == nil {
-		return
-	}
+func (s *Service) populateVersionIdentities(ctx context.Context, v *Version, assetOut map[string]fileIdentity, existing bool) error {
 	dirCache := make(map[string][]storage.Entry)
 	for i := range v.Files {
 		f := &v.Files[i]
 		ent, ok := s.lookupLiveEntry(ctx, dirCache, f.Path, f.FileID, v.Dir)
 		if !ok {
-			continue
+			return fmt.Errorf("无法核对洗版文件 %s，文件不存在或 ID 已变更", f.Path)
 		}
-		if ent.ID != "" && (f.FileID == "" || f.FileID == f.Path) {
-			f.FileID = ent.ID
+		// An indexed target is evidence, never replace its expected hash with a fresh one.
+		// Stand-alone incoming size estimates are used for scoring only until listed.
+		expectedSize := f.Size
+		if !existing && f.Mtime == 0 && f.Fingerprint == "" {
+			expectedSize = 0
 		}
-		f.Size = ent.Size
-		f.Mtime = ent.Mtime
-		// Live identity wins: a full-content hash when the backend can hash cheaply, otherwise none (the caller's
-		// value could not be verified by this backend anyway).
-		f.Fingerprint = contentHashOrEmpty(ctx, s.client, ent.ID)
+		fp, err := s.verifyLiveEntryIdentity(ctx, ent, expectedSize, f.Mtime, f.Fingerprint, f.Path)
+		if err != nil {
+			return err
+		}
+		f.FileID, f.Size, f.Mtime, f.Fingerprint = ent.ID, ent.Size, ent.Mtime, fp
 	}
 	for _, a := range v.Assets {
 		ent, ok := s.lookupLiveEntry(ctx, dirCache, a, v.assetID(a), v.Dir)
@@ -778,6 +805,7 @@ func (s *Service) populateVersionIdentities(ctx context.Context, v *Version, ass
 			Fingerprint: contentHashOrEmpty(ctx, s.client, ent.ID),
 		}
 	}
+	return nil
 }
 
 func isPathBasedClient(c storage.Client) bool {

@@ -392,7 +392,7 @@ export function InboxPage({
         suffix: customDraft.suffix,
       };
       const { payload } = buildRescrapePayload(nextDraft, entry.guess_suffix);
-      const updated = await api.rescrapeReview(created.id, payload);
+      const updated = await api.rescrapeReview(created.id, { ...payload, plan_id: created.plan_id });
       browse.applyReviewUpdateToInbox(updated);
       setDrafts((prev) => {
         if (!(updated.id in prev)) return prev;
@@ -429,7 +429,7 @@ export function InboxPage({
     queue.setReviewBusy(item.id, 'rescrape');
     if (browseKey) browse.setEntryBusy(browseKey, 'rescrape');
     try {
-      const updated = await api.rescrapeReview(item.id, payload);
+      const updated = await api.rescrapeReview(item.id, { ...payload, plan_id: item.plan_id });
       queue.updateQueueItem(updated);
       browse.applyReviewUpdateToInbox(updated);
       setDrafts((prev) => {
@@ -488,12 +488,16 @@ export function InboxPage({
     try {
       if (needsRescrape) {
         targetItem = await applyReviewRescrape(item, undefined, browseKey, true);
+        if (!dryRun) {
+          toast.info('已更新预览，请核对后再次确认入库', targetItem.preview_target_dir || targetItem.source_name);
+          return;
+        }
       }
       const busyLabel = dryRun ? 'dry' : 'live';
       queue.setReviewBusy(targetItem.id, busyLabel);
       if (browseKey) browse.setEntryBusy(browseKey, busyLabel);
       try {
-        const res = await api.approveReview(targetItem.id, dryRun);
+        const res = await api.approveReview(targetItem.id, dryRun, targetItem.plan_id);
         toast.success(
           dryRun ? '试运行完成' : '已确认入库',
           res.record?.target_dir || targetItem.preview_target_dir || targetItem.source_name,
@@ -545,7 +549,7 @@ export function InboxPage({
         suffix: customDraft.suffix,
       };
       const { payload } = buildRescrapePayload(nextDraft, entry.guess_suffix);
-      const updated = await api.rescrapeReview(created.id, payload);
+      const updated = await api.rescrapeReview(created.id, { ...payload, plan_id: created.plan_id });
       browse.applyReviewUpdateToInbox(updated);
       setDrafts((prev) => {
         if (!(updated.id in prev)) return prev;
@@ -559,13 +563,11 @@ export function InboxPage({
         return next;
       });
 
-      const res = await api.approveReview(updated.id, dryRun);
-      toast.success(
-        dryRun ? '试运行完成' : '已确认入库',
-        res.record?.target_dir || updated.preview_target_dir || updated.source_name,
-      );
-      if (!dryRun) {
-        browse.removeOrganized(new Set([entry.source_id]));
+      if (dryRun) {
+        const res = await api.approveReview(updated.id, true, updated.plan_id);
+        toast.success('试运行完成', res.record?.target_dir || updated.preview_target_dir || updated.source_name);
+      } else {
+        toast.info('已生成预览，请核对后确认入库', updated.preview_target_dir || updated.source_name);
       }
       await syncReviewsAndCount();
     } catch (err) {
@@ -644,7 +646,7 @@ export function InboxPage({
           true,
         );
       } else if (confirmState.kind === 'review-approve-batch') {
-        await queue.handleBatchApproveReview(confirmState.ids, false);
+        await queue.handleBatchApproveReview(confirmState.ids, false, confirmState.planIds);
       } else {
         await queue.handleDismissReviewOne(confirmState.item);
       }
@@ -777,6 +779,7 @@ export function InboxPage({
     } else {
       openConfirm({
         kind: 'review-approve-batch',
+        planIds: queue.planVersions(),
         ids: bulkHasSelection ? queueSelectedIds : queue.selectableQueueIds,
       });
     }
@@ -942,6 +945,7 @@ export function InboxPage({
           onLiveQueue={() =>
             openConfirm({
               kind: 'review-approve-batch',
+              planIds: queue.planVersions(),
               ids: queueSelectedIds,
             })
           }

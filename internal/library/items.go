@@ -608,35 +608,17 @@ func (s *Service) persistAndDeliverNFO(ctx context.Context, ic *itemContext, xml
 		res.Retryable = true
 	}
 
-	assetLocalPath := ""
-	var assetSize, assetMtime int64
-	assetFP := ""
-	if len(delivered) > 0 {
+	target := targetDeliveryIdentity(ctx, ic, delivered, nfoFileName, xmlBytes)
+	var assetLocalPath string
+	if slices.Contains(delivered, "cloud:"+nfoFileName) {
 		assetLocalPath = joinSlash(ic.item.TargetDir, nfoFileName)
-		assetSize = int64(len(xmlBytes))
-		if ic.client != nil && ic.item.TargetDirID != "" {
-			if ents, lerr := ic.client.ListDir(ctx, ic.item.TargetDirID); lerr == nil {
-				for _, e := range ents {
-					if !e.IsDir && strings.EqualFold(e.Name, nfoFileName) {
-						assetSize = e.Size
-						assetMtime = e.Mtime
-						if _, ok := ic.client.(storage.OSPathResolver); ok || strings.EqualFold(ic.client.BackendName(), config.BackendLocal) {
-							if fp, herr := storage.ComputeFileSHA256(ctx, ic.client, e.ID); herr == nil {
-								assetFP = fp
-							}
-						}
-						break
-					}
-				}
-			}
-		}
 	}
 
 	switch res.Status {
 	case "synced":
-		s.recordAssetWithMeta(ctx, ic.item.ID, "nfo", "nfo", "", assetLocalPath, "", "", "present", ic.item.Provider, "", 0, 0, assetSize, assetMtime, assetFP)
+		s.recordAssetWithMeta(ctx, ic.item.ID, "nfo", "nfo", "", assetLocalPath, target.id, "", "present", ic.item.Provider, "", 0, 0, int64(len(xmlBytes)), target.mtime, target.fp)
 	case "partial":
-		s.recordAssetWithMeta(ctx, ic.item.ID, "nfo", "nfo", "", assetLocalPath, "", "", "partial", ic.item.Provider, strings.Join(res.Warnings, "; "), 0, 0, assetSize, assetMtime, assetFP)
+		s.recordAssetWithMeta(ctx, ic.item.ID, "nfo", "nfo", "", assetLocalPath, target.id, "", "partial", ic.item.Provider, strings.Join(res.Warnings, "; "), 0, 0, int64(len(xmlBytes)), target.mtime, target.fp)
 	case "failed":
 		s.recordAssetWithMeta(ctx, ic.item.ID, "nfo", "nfo", "", "", "", "", "failed", ic.item.Provider, strings.Join(res.Warnings, "; "), 0, 0, 0, 0, "")
 	default:
@@ -869,15 +851,11 @@ func (s *Service) deliverItemArtworkFromMovie(
 				if img != nil {
 					w, h = img.Bounds().Dx(), img.Bounds().Dy()
 				}
-				status := "present"
-				if len(del) == 0 {
-					status = "failed"
-				}
 				cf := ""
 				if kind == "poster" {
 					cf = cacheName
 				}
-				s.recordAsset(ctx, ic.item.ID, kind, kind, srcURL, joinSlash(ic.item.TargetDir, relFile), "", cf, status, ic.item.Provider, "", w, h, int64(len(data)))
+				s.recordArtworkDelivery(ctx, ic, del, relFile, data, kind, kind, srcURL, cf, ic.item.Provider, w, h)
 			}
 			deliverPart(art.DownloadPoster, "poster", "poster.jpg", rendered.PosterJPEG, posterURL, posterImg)
 			if fatalErr != nil {
@@ -908,7 +886,7 @@ func (s *Service) deliverItemArtworkFromMovie(
 					return delivered, warnings, fErr
 				}
 				delivered = append(delivered, del...)
-				s.recordAsset(ctx, ic.item.ID, "extrafanart", ex.Name, ex.SourceURL, joinSlash(ic.item.TargetDir, rel), "", "", "present", ic.item.Provider, "", ex.Width, ex.Height, int64(len(ex.Data)))
+				s.recordArtworkDelivery(ctx, ic, del, rel, ex.Data, "extrafanart", ex.Name, ex.SourceURL, "", ic.item.Provider, ex.Width, ex.Height)
 			}
 		}
 	}
@@ -917,7 +895,7 @@ func (s *Service) deliverItemArtworkFromMovie(
 		data, ext, err := s.opts.Trailers.DownloadTrailer(ctx, mv.TrailerURL, 0)
 		if err != nil {
 			warnings = append(warnings, "download trailer: "+err.Error())
-			s.recordAsset(ctx, ic.item.ID, "trailer", "trailer", mv.TrailerURL, "", "", "", "failed", ic.item.Provider, err.Error(), 0, 0, 0)
+			s.recordAssetWithMeta(ctx, ic.item.ID, "trailer", "trailer", mv.TrailerURL, "", "", "", "failed", ic.item.Provider, err.Error(), 0, 0, 0, 0, "")
 		} else {
 			if ext == "" {
 				ext = ".mp4"
@@ -929,7 +907,7 @@ func (s *Service) deliverItemArtworkFromMovie(
 				return delivered, warnings, fErr
 			}
 			delivered = append(delivered, del...)
-			s.recordAsset(ctx, ic.item.ID, "trailer", "trailer", mv.TrailerURL, joinSlash(ic.item.TargetDir, rel), "", "", "present", ic.item.Provider, "", 0, 0, int64(len(data)))
+			s.recordArtworkDelivery(ctx, ic, del, rel, data, "trailer", "trailer", mv.TrailerURL, "", ic.item.Provider, 0, 0)
 		}
 	}
 	return delivered, warnings, nil
@@ -963,6 +941,15 @@ func (s *Service) BatchRescrape(ctx context.Context, itemIDs []int64, opts Rescr
 // ReorganizeItem reorganizes an indexed item's directory and files using its existing metadata
 // under the selected organize mode (move, copy, hardlink, symlink, inplace, reorganize).
 func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts ReorganizeOptions) (*ReorganizeResult, error) {
+	initial, err := s.getItem(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	release, err := s.reserveRoot(initial.RootID, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	ic, err := s.itemCtx(ctx, itemID)
 	if err != nil {
 		return nil, err
@@ -986,6 +973,14 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 		return nil, err
 	}
 
+	storageScope := s.storageScopeForRoot(ic.cfg, ic.root, ic.client)
+	if ic.item.RootID != initial.RootID || storageScope == "" || db.NormalizeStorageScope(ic.item.StorageScope) != storageScope ||
+		(ic.item.RootID > 0 && (ic.root == nil || db.NormalizeStorageScope(ic.root.StorageScope) != storageScope)) {
+		return nil, fmt.Errorf("%w: 存储实例与原媒体库不匹配或尚未验证，请核对后扫描", ErrIdentityConflict)
+	}
+	if ic.item.TargetDirID == "" {
+		return nil, fmt.Errorf("%w: 作品缺少来源目录，请先扫描", ErrIdentityConflict)
+	}
 	files, err := s.db.ListMediaFiles(ctx, itemID)
 	if err != nil {
 		return nil, err
@@ -1037,49 +1032,11 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 	}
 
 	pacer := storage.NewPacerFromConfig(ic.cfg.Engine, opts.DryRun, nil)
-	destDirRef := newDirPath
-	if strings.EqualFold(ic.client.BackendName(), config.BackendLocal) && ic.root != nil && strings.HasPrefix(strings.ToLower(cleanSlash(newDirPath)), strings.ToLower(cleanSlash(ic.root.RootPath))) {
-		rel := strings.TrimPrefix(cleanSlash(newDirPath), cleanSlash(ic.root.RootPath))
-		if rel == "" {
-			rel = "/"
-		}
-		destDirRef = rel
+	srcDirID := ic.item.TargetDirID
+	assets, err := s.db.ListMediaAssets(ctx, itemID)
+	if err != nil {
+		return nil, err
 	}
-
-	rootID := "/"
-	switch {
-	case mode == config.OrganizeModeInplace:
-		if ic.item.TargetDirID != "" {
-			destDirRef = ic.item.TargetDirID
-		} else if ic.item.TargetDir != "" {
-			if resolved, rerr := ic.client.ResolveDir(ctx, ic.item.TargetDir); rerr == nil {
-				destDirRef = resolved
-			}
-		}
-	case strings.EqualFold(ic.client.BackendName(), config.BackendLocal):
-		resolvedBase, rerr := ic.client.ResolveDir(ctx, baseRoot)
-		if rerr != nil {
-			return nil, rerr
-		}
-		rootID, err = storage.EnsureDir(ctx, ic.client, "/", resolvedBase, pacer)
-		if err != nil {
-			return nil, err
-		}
-		destDirRef, err = ensureDirRespectingDryRun(ctx, ic.client, rootID, newRelDir, pacer, opts.DryRun)
-		if err != nil {
-			return nil, err
-		}
-	default:
-		rootID, err = ic.client.ResolveDir(ctx, baseRoot)
-		if err != nil {
-			return nil, err
-		}
-		destDirRef, err = storage.EnsureDir(ctx, ic.client, rootID, newRelDir, pacer)
-		if err != nil {
-			return nil, err
-		}
-	}
-	out.NewDirID = destDirRef
 
 	// Snapshot original owned filenames and multi-work status BEFORE moving/copying files.
 	ownOrigNames := make(map[string]bool, len(files))
@@ -1097,68 +1054,40 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 			}
 		}
 	}
-	otherCount, _ := s.db.CountOtherMediaItemsInDir(ctx, ic.item.ID, ic.item.TargetDir, ic.item.TargetDirID)
+	otherCount, err := s.db.CountOtherMediaItemsInDir(ctx, ic.item.ID, ic.item.TargetDir, srcDirID)
+	if err != nil {
+		return nil, err
+	}
 	isMultiWorkDir := otherCount > 0
-	var preEntries []storage.Entry
 	foreignSubNames := map[string]bool{}
 	ownWorkKey := workKeyForReorganizedItem(ic.item, files)
-	if ic.item.TargetDirID != "" {
-		if ents, lerr := ic.client.ListDir(ctx, ic.item.TargetDirID); lerr == nil {
-			preEntries = ents
-			var dirNames []string
-			for _, e := range ents {
-				if e.IsDir {
-					continue
-				}
-				if isFeatureVideoName(e.Name) {
-					dirNames = append(dirNames, e.Name)
-					if !ownOrigNames[strings.ToLower(strings.TrimSpace(e.Name))] {
-						isMultiWorkDir = true
-					}
-				} else if subtitle.ParseSubtitleFile(e.Name).IsSubtitle {
-					dirNames = append(dirNames, e.Name)
-				}
+	ents, err := ic.client.ListDir(ctx, srcDirID)
+	if err != nil {
+		return nil, err
+	}
+	var dirNames []string
+	for _, e := range ents {
+		if e.IsDir {
+			continue
+		}
+		if isFeatureVideoName(e.Name) {
+			dirNames = append(dirNames, e.Name)
+			if !ownOrigNames[strings.ToLower(strings.TrimSpace(e.Name))] {
+				isMultiWorkDir = true
 			}
-			if len(dirNames) > 0 {
-				for _, g := range jav.GroupFilesByWork(dirNames) {
-					if g.WorkKey != "" && ownWorkKey != "" && !strings.EqualFold(g.WorkKey, ownWorkKey) {
-						for _, sf := range g.Subtitles {
-							foreignSubNames[strings.ToLower(strings.TrimSpace(sf.Name))] = true
-						}
-					}
+		} else if subtitle.ParseSubtitleFile(e.Name).IsSubtitle {
+			dirNames = append(dirNames, e.Name)
+		}
+	}
+	if len(dirNames) > 0 {
+		for _, g := range jav.GroupFilesByWork(dirNames) {
+			if g.WorkKey != "" && ownWorkKey != "" && !strings.EqualFold(g.WorkKey, ownWorkKey) {
+				for _, sf := range g.Subtitles {
+					foreignSubNames[strings.ToLower(strings.TrimSpace(sf.Name))] = true
 				}
 			}
 		}
 	}
-
-	rootUsesVirtual := ic.root != nil &&
-		strings.EqualFold(ic.client.BackendName(), config.BackendLocal) &&
-		strings.TrimSpace(ic.cfg.LocalRoot) != "" &&
-		!isSameOrSubPath(cleanSlash(ic.root.RootPath), cleanSlash(ic.cfg.LocalRoot)) &&
-		!isStandaloneLocalRootPath(ic.cfg.LocalRoot, ic.root.RootPath)
-
-	storedTargetDir := newDirPath
-	if mode != config.OrganizeModeInplace && strings.EqualFold(ic.client.BackendName(), config.BackendLocal) && destDirRef != "" {
-		if rootUsesVirtual && strings.TrimSpace(opts.TargetRootDir) == "" {
-			storedTargetDir = cleanSlash(destDirRef)
-			out.NewDir = storedTargetDir
-		} else {
-			localBase := strings.TrimSpace(ic.cfg.LocalRoot)
-			if localBase == "" && ic.root != nil {
-				localBase = ic.root.RootPath
-			}
-			if localBase != "" {
-				storedTargetDir = joinSlash(localBase, destDirRef)
-			}
-		}
-	}
-
-	storageScope := s.storageScopeForRoot(ic.cfg, ic.root, ic.client)
-	_, supportsLocalHash := ic.client.(storage.OSPathResolver)
-	if !supportsLocalHash {
-		supportsLocalHash = strings.EqualFold(ic.client.BackendName(), config.BackendLocal)
-	}
-	srcDirID := ic.item.TargetDirID
 
 	// Count video files for part naming.
 	var videoCount int
@@ -1168,7 +1097,11 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 		}
 	}
 
-	keepFileKeys := make(map[string]struct{}, len(files))
+	if videoCount == 0 {
+		return nil, fmt.Errorf("%w: 缺少已索引视频", ErrIdentityConflict)
+	}
+	var work []workTransfer
+	partStems := map[int]string{}
 	primaryStem := ""
 	for _, f := range files {
 		if f.Kind != "video" && f.Kind != "strm" {
@@ -1180,31 +1113,12 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 		}
 		ext := filepath.Ext(f.FileName)
 		newName := jav.RenderFile(opts.FileTemplate, m, ext, ic.cfg.Jav)
+		stem := strings.TrimSuffix(newName, filepath.Ext(newName))
 		if primaryStem == "" {
-			primaryStem = strings.TrimSuffix(newName, ext)
+			primaryStem = stem
 		}
-		newID, opDesc, opErr := transferFile(ctx, ic.client, mode, srcDirID, f.StorageFileID, f.FileName, destDirRef, newName, pacer, opts.DryRun)
-		if opErr != nil {
-			return nil, opErr
-		}
-		out.Operations = append(out.Operations, opDesc)
-		keepFileKeys[f.FileKey] = struct{}{}
-		if !opts.DryRun {
-			f.FileName = newName
-			f.FilePath = joinSlash(storedTargetDir, newName)
-			if newID != "" {
-				f.StorageFileID = newID
-			}
-			if supportsLocalHash && f.StorageFileID != "" {
-				if fp, herr := storage.ComputeFileSHA256(ctx, ic.client, f.StorageFileID); herr == nil {
-					f.Fingerprint = fp
-				}
-			}
-			_ = s.db.UpsertMediaFile(ctx, &f)
-			if ic.item.PrimaryFileID == "" || f.Part <= 1 {
-				ic.item.PrimaryFileID = f.StorageFileID
-			}
-		}
+		partStems[f.Part] = stem
+		work = append(work, workTransfer{srcParent: srcDirID, src: indexedIdentity(f), dstName: newName, file: &f})
 	}
 
 	// Handle subtitles belonging to this item; skip any subtitle owned by or matching another work.
@@ -1217,121 +1131,74 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 			out.Warnings = append(out.Warnings, "skipped foreign subtitle "+f.FileName)
 			continue
 		}
-		stem := primaryStem
-		if stem == "" {
-			stem = strings.TrimSuffix(f.FileName, filepath.Ext(f.FileName))
-		}
+		stem := firstNonEmpty(partStems[f.Part], primaryStem)
 		info := jav.ParseSubtitle(f.FileName)
 		newName := jav.RenderSubtitleName(stem, info, filepath.Ext(f.FileName))
-		newID, opDesc, opErr := transferFile(ctx, ic.client, mode, srcDirID, f.StorageFileID, f.FileName, destDirRef, newName, pacer, opts.DryRun)
-		if opErr != nil {
-			out.Warnings = append(out.Warnings, "subtitle "+f.FileName+": "+opErr.Error())
-			continue
-		}
-		out.Operations = append(out.Operations, opDesc)
-		keepFileKeys[f.FileKey] = struct{}{}
+		work = append(work, workTransfer{srcParent: srcDirID, src: indexedIdentity(f), dstName: newName, file: &f})
 		keptSubCount++
-		if !opts.DryRun {
-			f.FileName = newName
-			f.FilePath = joinSlash(storedTargetDir, newName)
-			if newID != "" {
-				f.StorageFileID = newID
-			}
-			if supportsLocalHash && f.StorageFileID != "" {
-				if fp, herr := storage.ComputeFileSHA256(ctx, ic.client, f.StorageFileID); herr == nil {
-					f.Fingerprint = fp
-				}
-			}
-			_ = s.db.UpsertMediaFile(ctx, &f)
-		}
 	}
-
-	// Transfer sidecar assets present in the old directory when moving/copying to a different directory.
-	if mode != config.OrganizeModeInplace && ic.item.TargetDirID != "" && ic.item.TargetDirID != destDirRef {
-		entries := preEntries
-		if entries == nil {
-			if lents, lerr := ic.client.ListDir(ctx, ic.item.TargetDirID); lerr == nil {
-				entries = lents
-			}
-		}
-		if entries != nil {
-			if !isMultiWorkDir {
-				for _, e := range entries {
-					if !e.IsDir && isFeatureVideoName(e.Name) && !ownOrigNames[strings.ToLower(strings.TrimSpace(e.Name))] {
-						isMultiWorkDir = true
-						break
-					}
-				}
-			}
-			for _, e := range entries {
-				if e.IsDir {
-					if !isMultiWorkDir && strings.EqualFold(e.Name, "extrafanart") {
-						if subDirID, serr := storage.EnsureDir(ctx, ic.client, destDirRef, "extrafanart", pacer); serr == nil {
-							if exs, xerr := ic.client.ListDir(ctx, e.ID); xerr == nil {
-								for _, xf := range exs {
-									if !xf.IsDir {
-										if _, op, terr := transferFile(ctx, ic.client, mode, e.ID, xf.ID, xf.Name, subDirID, xf.Name, pacer, opts.DryRun); terr == nil {
-											out.Operations = append(out.Operations, op)
-										}
-									}
-								}
-							}
-						}
-					}
-					continue
-				}
-				if isMultiWorkDir {
-					if isOwnedItemSidecar(e.Name, ic.item, ownOrigStems) {
-						if _, op, terr := transferFile(ctx, ic.client, mode, srcDirID, e.ID, e.Name, destDirRef, e.Name, pacer, opts.DryRun); terr == nil {
-							out.Operations = append(out.Operations, op)
-						}
-					}
-					continue
-				}
-				if isSidecarAssetName(e.Name) {
-					if _, op, terr := transferFile(ctx, ic.client, mode, srcDirID, e.ID, e.Name, destDirRef, e.Name, pacer, opts.DryRun); terr == nil {
-						out.Operations = append(out.Operations, op)
-					}
-				}
-			}
-		}
-	}
-
-	if !opts.DryRun {
-		_ = s.db.PruneStaleMediaFiles(ctx, ic.item.ID, keepFileKeys)
-		ic.item.HasSubtitle = keptSubCount > 0 || jav.ParseName(ic.item.Number+ic.item.Suffix).HasChineseSub || strings.Contains(strings.ToUpper(ic.item.Suffix), "C")
-		if s.cover != nil && ic.relDir != "" && newRelDir != "" && ic.relDir != newRelDir {
-			_ = s.cover.RenameLocalStrmDir(ic.cfg.Cover.LocalStrmRoot, ic.relDir, newRelDir)
-		}
-		if cleanSlash(ic.item.TargetDir) != cleanSlash(storedTargetDir) || db.NormalizeStorageScope(ic.item.StorageScope) != db.NormalizeStorageScope(storageScope) {
-			wk := workKeyForReorganizedItem(ic.item, files)
-			if newKey := db.CanonicalMediaItemKeyForScope(storageScope, storedTargetDir, wk); newKey != "" && newKey != ic.item.ItemKey {
-				if s.db.AdoptMediaItemKey(ctx, ic.item.ID, newKey) == nil {
-					ic.item.ItemKey = newKey
-				}
-			}
-		}
-		ic.item.StorageScope = storageScope
-		ic.item.TargetDir = storedTargetDir
-		ic.item.TargetDirID = destDirRef
-		if err := s.db.UpsertMediaItem(ctx, ic.item); err != nil {
+	if mode != config.OrganizeModeInplace {
+		sidecars, warnings, err := s.planSidecars(ctx, ic, ents, assets, isMultiWorkDir, ownOrigStems)
+		if err != nil {
 			return nil, err
 		}
+		work = append(work, sidecars...)
+		out.Warnings = append(out.Warnings, warnings...)
+	}
+	for i := range work {
+		op := &work[i]
+		if _, err := op.src.verify(ctx, ic.client, op.srcParent); err != nil {
+			return nil, err
+		}
+		out.Operations = append(out.Operations, fmt.Sprintf("%s %s -> %s", mode, op.src.name, op.dstName))
+	}
+	destDirRef, err := resolveWorkDestination(ctx, ic, mode, baseRoot, newRelDir, pacer)
+	if err != nil {
+		return nil, err
+	}
+	out.NewDirID = destDirRef
+	rootUsesVirtual := ic.root != nil &&
+		strings.EqualFold(ic.client.BackendName(), config.BackendLocal) &&
+		strings.TrimSpace(ic.cfg.LocalRoot) != "" &&
+		!isSameOrSubPath(cleanSlash(ic.root.RootPath), cleanSlash(ic.cfg.LocalRoot)) &&
+		!isStandaloneLocalRootPath(ic.cfg.LocalRoot, ic.root.RootPath)
+
+	storedTargetDir := newDirPath
+	if mode != config.OrganizeModeInplace && strings.EqualFold(ic.client.BackendName(), config.BackendLocal) && destDirRef != "" {
+		if rootUsesVirtual && strings.TrimSpace(opts.TargetRootDir) == "" {
+			storedTargetDir = cleanSlash(destDirRef)
+			out.NewDir = storedTargetDir
+		} else {
+			rootCfg, _ := rootStorageConfig(ic.cfg, ic.root)
+			localBase := strings.TrimSpace(rootCfg.LocalRoot)
+			if localBase == "" && ic.root != nil {
+				localBase = ic.root.RootPath
+			}
+			if localBase != "" {
+				storedTargetDir = joinSlash(localBase, destDirRef)
+			}
+		}
+	}
+	if err := preflightWork(ctx, ic.client, work, mode, destDirRef, pacer); err != nil {
+		return nil, err
+	}
+	if !isMultiWorkDir && (mode == config.OrganizeModeMove || mode == config.OrganizeModeReorganize) && ic.relDir != "" && newRelDir != "" && ic.relDir != newRelDir {
+		local, err := s.planLocalArtifacts(ctx, ic, newRelDir, pacer, out)
+		if err != nil {
+			return nil, err
+		}
+		work = append(work, local...)
+	}
+	if opts.DryRun {
+		return out, nil
+	}
+	ic.item.HasSubtitle = keptSubCount > 0 || jav.ParseName(ic.item.Number+ic.item.Suffix).HasChineseSub || strings.Contains(strings.ToUpper(ic.item.Suffix), "C")
+	ic.item.TargetDir = storedTargetDir
+	ic.item.TargetDirID = destDirRef
+	if err := s.applyWork(ctx, ic, work, assets, mode, pacer); err != nil {
+		return nil, err
 	}
 	return out, nil
-}
-
-func ensureDirRespectingDryRun(ctx context.Context, client storage.Client, parentID, relPath string, pacer *storage.Pacer, dryRun bool) (string, error) {
-	dirID, err := storage.EnsureDir(ctx, client, parentID, relPath, pacer)
-	if err == nil || !dryRun {
-		return dirID, err
-	}
-	// In dry-run, parentID may not exist on disk yet because EnsureDir simulated its creation.
-	cleaned := strings.Trim(cleanSlash(relPath), "/")
-	if cleaned == "" || cleaned == "." {
-		return parentID, nil
-	}
-	return joinSlash(parentID, cleaned), nil
 }
 
 func workKeyForReorganizedItem(item *db.MediaItem, files []db.MediaFile) string {
@@ -1380,123 +1247,6 @@ func isSubtitleOwnedByOtherWork(subFileName string, item *db.MediaItem) bool {
 		return false
 	}
 	return item.Number != "" || item.OriginalNumber != ""
-}
-
-func hasTargetCollision(entries []storage.Entry, targetName string, caseInsensitive bool) bool {
-	for _, e := range entries {
-		if e.Name == targetName || (caseInsensitive && strings.EqualFold(e.Name, targetName)) {
-			return true
-		}
-	}
-	return false
-}
-
-func transferFile(
-	ctx context.Context,
-	client storage.Client,
-	mode string,
-	srcDirID, srcID, oldName, dstDirID, newName string,
-	pacer *storage.Pacer,
-	dryRun bool,
-) (newID, op string, err error) {
-	op = fmt.Sprintf("%s %s -> %s", mode, oldName, newName)
-	if dryRun || srcID == "" {
-		return srcID, op, nil
-	}
-	if srcDirID == "" && strings.Contains(srcID, "/") {
-		srcDirID = path.Dir(cleanSlash(srcID))
-	}
-	isLocal := strings.EqualFold(client.BackendName(), config.BackendLocal)
-	sameDir := srcDirID != "" && dstDirID != "" && (srcDirID == dstDirID || (isLocal && strings.EqualFold(cleanSlash(srcDirID), cleanSlash(dstDirID))))
-
-	// Precheck target directory for filename collisions BEFORE mutating any file.
-	if dstDirID != "" {
-		if sameDir && oldName == newName {
-			return srcID, op, nil
-		}
-		if entries, lerr := client.ListDir(ctx, dstDirID); lerr == nil {
-			switch mode {
-			case config.OrganizeModeInplace:
-				if !strings.EqualFold(oldName, newName) && hasTargetCollision(entries, newName, isLocal) {
-					return "", op, fmt.Errorf("%w: %s", storage.ErrAlreadyExists, newName)
-				}
-			case config.OrganizeModeMove, config.OrganizeModeReorganize:
-				if !sameDir {
-					if hasTargetCollision(entries, newName, isLocal) {
-						return "", op, fmt.Errorf("%w: %s", storage.ErrAlreadyExists, newName)
-					}
-					if oldName != newName && hasTargetCollision(entries, oldName, isLocal) {
-						return "", op, fmt.Errorf("%w: %s", storage.ErrAlreadyExists, oldName)
-					}
-				} else if !strings.EqualFold(oldName, newName) && hasTargetCollision(entries, newName, isLocal) {
-					return "", op, fmt.Errorf("%w: %s", storage.ErrAlreadyExists, newName)
-				}
-			case config.OrganizeModeCopy, config.OrganizeModeHardlink, config.OrganizeModeSymlink:
-				if hasTargetCollision(entries, newName, isLocal) {
-					return "", op, fmt.Errorf("%w: %s", storage.ErrAlreadyExists, newName)
-				}
-			}
-		}
-	}
-
-	switch mode {
-	case config.OrganizeModeInplace:
-		if oldName != newName {
-			if err := client.Rename(ctx, srcID, newName, pacer); err != nil {
-				return "", op, err
-			}
-			if strings.HasPrefix(srcID, "/") {
-				return joinSlash(path.Dir(srcID), newName), op, nil
-			}
-		}
-		return srcID, op, nil
-	case config.OrganizeModeMove, config.OrganizeModeReorganize:
-		if sameDir {
-			if oldName != newName {
-				if err := client.Rename(ctx, srcID, newName, pacer); err != nil {
-					return "", op, err
-				}
-				if strings.HasPrefix(srcID, "/") || isLocal {
-					return joinSlash(dstDirID, newName), op, nil
-				}
-			}
-			return srcID, op, nil
-		}
-		curID := srcID
-		if err := client.Move(ctx, curID, dstDirID, pacer); err != nil {
-			return "", op, err
-		}
-		movedID := curID
-		if strings.HasPrefix(curID, "/") || isLocal {
-			movedID = joinSlash(dstDirID, oldName)
-		}
-		if oldName != newName {
-			if err := client.Rename(ctx, movedID, newName, pacer); err != nil {
-				// Compensate: move the file back to its original parent directory.
-				if srcDirID != "" {
-					_ = client.Move(context.Background(), movedID, srcDirID, pacer)
-				}
-				return "", op, fmt.Errorf("rename after move failed: %w", err)
-			}
-			if strings.HasPrefix(curID, "/") || isLocal {
-				return joinSlash(dstDirID, newName), op, nil
-			}
-		}
-		return movedID, op, nil
-	case config.OrganizeModeCopy:
-		cp := client.(storage.FileCopyClient)
-		id, err := cp.CopyFile(ctx, srcID, dstDirID, newName, pacer)
-		return id, op, err
-	case config.OrganizeModeHardlink:
-		lk := client.(storage.FileLinkClient)
-		id, err := lk.LinkFile(ctx, srcID, dstDirID, newName, storage.LinkHard, pacer)
-		return id, op, err
-	case config.OrganizeModeSymlink:
-		lk := client.(storage.FileLinkClient)
-		id, err := lk.LinkFile(ctx, srcID, dstDirID, newName, storage.LinkSoft, pacer)
-		return id, op, err
-	}
-	return srcID, op, nil
 }
 
 func isSidecarAssetName(name string) bool {

@@ -211,14 +211,14 @@ func (s *Service) DeliverWithError(
 				warnings = append(warnings, "创建本地 STRM 封面目录失败: "+err.Error())
 			} else {
 				posterPath := filepath.Join(destDir, "poster.jpg")
-				if err := os.WriteFile(posterPath, posterJPEG, 0o644); err != nil {
+				if err := writeLocalFile(ctx, cfg.LocalStrmRoot, posterPath, posterJPEG, storage.OverwriteOverwrite); err != nil {
 					warnings = append(warnings, "写入本地 poster.jpg 失败: "+err.Error())
 				} else {
 					delivered = append(delivered, "poster.jpg")
 				}
 				if len(fanartJPEG) > 0 {
 					fanartPath := filepath.Join(destDir, "fanart.jpg")
-					if err := os.WriteFile(fanartPath, fanartJPEG, 0o644); err != nil {
+					if err := writeLocalFile(ctx, cfg.LocalStrmRoot, fanartPath, fanartJPEG, storage.OverwriteOverwrite); err != nil {
 						warnings = append(warnings, "写入本地 fanart.jpg 失败: "+err.Error())
 					} else {
 						delivered = append(delivered, "fanart.jpg")
@@ -239,13 +239,14 @@ func (s *Service) DeliverWithError(
 		} else if uploader, ok := client.(storage.FileUploadClient); !ok || client == nil {
 			warnings = append(warnings, "当前存储客户端不支持文件上传")
 		} else {
-			if _, err := uploader.UploadFile(ctx, targetDirID, "poster.jpg", posterJPEG, pacer); err != nil {
+			if id, err := uploader.UploadFile(ctx, targetDirID, "poster.jpg", posterJPEG, pacer); err != nil {
 				if isFatalCloudUploadErr(err) {
 					warnings = append(warnings, fmt.Sprintf("[中断] 云端上传已中止 (poster.jpg): %v", err))
 					return delivered, warnings, err
 				}
 				warnings = append(warnings, "上传云端 poster.jpg 失败: "+err.Error())
 			} else {
+				recordArtifact(ctx, "", id, posterJPEG)
 				delivered = append(delivered, "cloud:poster.jpg")
 			}
 			if len(fanartJPEG) > 0 {
@@ -254,13 +255,14 @@ func (s *Service) DeliverWithError(
 					warnings = append(warnings, fmt.Sprintf("[中断] 任务已取消或超时，已中止云端 fanart.jpg 上传: %v", fatalErr))
 					return delivered, warnings, fatalErr
 				}
-				if _, err := uploader.UploadFile(ctx, targetDirID, "fanart.jpg", fanartJPEG, pacer); err != nil {
+				if id, err := uploader.UploadFile(ctx, targetDirID, "fanart.jpg", fanartJPEG, pacer); err != nil {
 					if isFatalCloudUploadErr(err) {
 						warnings = append(warnings, fmt.Sprintf("[中断] 云端上传已中止 (fanart.jpg): %v", err))
 						return delivered, warnings, err
 					}
 					warnings = append(warnings, "上传云端 fanart.jpg 失败: "+err.Error())
 				} else {
+					recordArtifact(ctx, "", id, fanartJPEG)
 					delivered = append(delivered, "cloud:fanart.jpg")
 				}
 			}
@@ -319,7 +321,7 @@ func (s *Service) DeliverNFOWithError(
 				warnings = append(warnings, "创建本地 STRM 目录失败: "+err.Error())
 			} else {
 				nfoPath := filepath.Join(destDir, "movie.nfo")
-				if err := os.WriteFile(nfoPath, nfoXML, 0o644); err != nil {
+				if err := writeLocalFile(ctx, cfg.LocalStrmRoot, nfoPath, nfoXML, storage.OverwriteOverwrite); err != nil {
 					warnings = append(warnings, "写入本地 movie.nfo 失败: "+err.Error())
 				} else {
 					delivered = append(delivered, "movie.nfo")
@@ -339,13 +341,14 @@ func (s *Service) DeliverNFOWithError(
 		} else if uploader, ok := client.(storage.FileUploadClient); !ok || client == nil {
 			warnings = append(warnings, "当前存储客户端不支持文件上传")
 		} else {
-			if _, err := uploader.UploadFile(ctx, targetDirID, "movie.nfo", nfoXML, pacer); err != nil {
+			if id, err := uploader.UploadFile(ctx, targetDirID, "movie.nfo", nfoXML, pacer); err != nil {
 				if isFatalCloudUploadErr(err) {
 					warnings = append(warnings, fmt.Sprintf("[中断] 云端上传已中止 (movie.nfo): %v", err))
 					return delivered, warnings, err
 				}
 				warnings = append(warnings, "上传云端 movie.nfo 失败: "+err.Error())
 			} else {
+				recordArtifact(ctx, "", id, nfoXML)
 				delivered = append(delivered, "cloud:movie.nfo")
 			}
 		}
@@ -523,7 +526,7 @@ func (s *Service) DeliverArtifact(
 			if mode == config.CoverModeLocalStrm {
 				warnings = append(warnings, fmt.Sprintf("未设置本地 STRM 目录，跳过写入 %s", cleanFile))
 			}
-		} else if ok, warn := writeLocalArtifact(localStrmRoot, relDir, cleanFile, data, policy); warn != "" {
+		} else if ok, warn := writeLocalArtifact(ctx, localStrmRoot, relDir, cleanFile, data, policy); warn != "" {
 			warnings = append(warnings, warn)
 		} else if ok {
 			delivered = append(delivered, cleanFile)
@@ -533,7 +536,7 @@ func (s *Service) DeliverArtifact(
 	if wantMeta {
 		if strings.TrimSpace(metadataRoot) == "" {
 			warnings = append(warnings, fmt.Sprintf("未设置元数据目录 (metadata_dir)，跳过写入 %s", cleanFile))
-		} else if ok, warn := writeLocalArtifact(metadataRoot, relDir, cleanFile, data, policy); warn != "" {
+		} else if ok, warn := writeLocalArtifact(ctx, metadataRoot, relDir, cleanFile, data, policy); warn != "" {
 			warnings = append(warnings, warn)
 		} else if ok {
 			delivered = append(delivered, "metadata:"+cleanFile)
@@ -584,6 +587,9 @@ func (s *Service) DeliverArtifact(
 				}
 				warnings = append(warnings, fmt.Sprintf("上传云端 %s 失败: %v", cleanFile, err))
 			} else {
+				if res.Action == storage.ReplaceActionCreated {
+					recordArtifact(ctx, "", res.ID, data)
+				}
 				delivered = append(delivered, "cloud:"+cleanFile)
 			}
 		}
@@ -593,7 +599,7 @@ func (s *Service) DeliverArtifact(
 
 // writeLocalArtifact writes data to root/relDir/relFile honoring the overwrite policy. ok reports that the file is
 // present afterwards; warn is non-empty on failure.
-func writeLocalArtifact(root, relDir, relFile string, data []byte, policy storage.OverwritePolicy) (ok bool, warn string) {
+func writeLocalArtifact(ctx context.Context, root, relDir, relFile string, data []byte, policy storage.OverwritePolicy) (ok bool, warn string) {
 	dir, err := ResolveLocalStrmDir(root, relDir)
 	if err != nil {
 		return false, "本地目录解析失败: " + err.Error()
@@ -608,34 +614,7 @@ func writeLocalArtifact(root, relDir, relFile string, data []byte, policy storag
 	if err := ensureNotEscapingBySymlink(root, filepath.Dir(target)); err != nil {
 		return false, err.Error()
 	}
-	if st, err := os.Lstat(target); err == nil {
-		if st.IsDir() {
-			return false, fmt.Sprintf("本地已存在同名目录，跳过写入 %s", relFile)
-		}
-		switch policy {
-		case storage.OverwriteFillMissing:
-			return true, ""
-		case storage.OverwriteOverwrite:
-		default:
-			return false, fmt.Sprintf("本地 %s 已存在，已保留原件", relFile)
-		}
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(target), ".kk_tmp_*")
-	if err != nil {
-		return false, fmt.Sprintf("写入本地 %s 失败: %v", relFile, err)
-	}
-	tmpName := tmp.Name()
-	_, werr := tmp.Write(data)
-	if cerr := tmp.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr != nil {
-		_ = os.Remove(tmpName)
-		return false, fmt.Sprintf("写入本地 %s 失败: %v", relFile, werr)
-	}
-	_ = os.Chmod(tmpName, 0o644)
-	if err := os.Rename(tmpName, target); err != nil {
-		_ = os.Remove(tmpName)
+	if err := writeLocalFile(ctx, root, target, data, policy); err != nil {
 		return false, fmt.Sprintf("写入本地 %s 失败: %v", relFile, err)
 	}
 	return true, ""

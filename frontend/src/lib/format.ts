@@ -317,6 +317,7 @@ export function coverSourceLabel(src?: string): string {
 
 export function toInboxTargetItem(entry: InboxEntry): InboxTargetItem {
   return {
+    plan_id: entry.review?.status === 'pending' ? entry.review.plan_id : undefined,
     source_id: entry.source_id,
     source_name: entry.source_name,
     inbox_ref: entry.inbox_ref,

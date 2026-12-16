@@ -22,9 +22,10 @@ const (
 
 // PollerCallbacks wires Telegram interactive review actions into the host application.
 type PollerCallbacks struct {
-	OnApprove func(ctx context.Context, reviewID int64) (string, error)
-	OnDismiss func(ctx context.Context, reviewID int64) error
-	OnLog     func(level, msg string)
+	OnApprove        func(ctx context.Context, reviewID int64) (string, error)
+	OnApprovePreview func(ctx context.Context, reviewID, planID int64) (string, error)
+	OnDismiss        func(ctx context.Context, reviewID int64) error
+	OnLog            func(level, msg string)
 }
 
 // TelegramChat represents a Telegram chat object inside a message.
@@ -209,7 +210,7 @@ func (p *TelegramPoller) ProcessUpdate(ctx context.Context, upd TelegramUpdate) 
 		return nil
 	}
 
-	action, reviewID, ok := parseReviewCallbackData(data)
+	action, reviewID, planID, ok := parseReviewCallbackData(data)
 	if !ok {
 		p.logf("WARN", "收到格式无效的 Telegram 审核指令: %s", sanitizeText(data, p.secrets))
 		if cbq.ID != "" {
@@ -220,13 +221,16 @@ func (p *TelegramPoller) ProcessUpdate(ctx context.Context, upd TelegramUpdate) 
 
 	switch action {
 	case "approve":
-		if p.cb.OnApprove == nil {
+		if p.cb.OnApprove == nil && p.cb.OnApprovePreview == nil {
 			if cbq.ID != "" {
 				_ = p.answerCallbackQuery(ctx, cbq.ID, "审核批准处理器未配置", true)
 			}
 			return errors.New("Telegram 审核批准回调未配置")
 		}
 		feedback, answeredEarly, err := p.runActionWithEarlyAck(ctx, cbq.ID, "⏳ 正在处理入库，请稍候...", func() (string, error) {
+			if p.cb.OnApprovePreview != nil {
+				return p.cb.OnApprovePreview(ctx, reviewID, planID)
+			}
 			return p.cb.OnApprove(ctx, reviewID)
 		})
 		if err != nil {
@@ -325,10 +329,10 @@ func (p *TelegramPoller) isAllowedChat(chatID string) bool {
 }
 
 // authorizeCallback validates both the clicking user (cbq.From.ID) and chat context (cbq.Message.Chat.ID).
-// 1) If cbq.From.ID is in allowedChatIDs, allow immediately (supports admin personal User ID clicking inside a group).
-// 2) In group/supergroup chats (Chat.ID < 0) where cbq.From is present, require cbq.From.ID to match allowedChatIDs
-//    so arbitrary group members cannot approve or dismiss items just because the bot posts to the group.
-// 3) For private chats (Chat.ID > 0) or synthetic updates without From, allow when Chat.ID matches allowedChatIDs.
+//  1. If cbq.From.ID is in allowedChatIDs, allow immediately (supports admin personal User ID clicking inside a group).
+//  2. In group/supergroup chats (Chat.ID < 0) where cbq.From is present, require cbq.From.ID to match allowedChatIDs
+//     so arbitrary group members cannot approve or dismiss items just because the bot posts to the group.
+//  3. For private chats (Chat.ID > 0) or synthetic updates without From, allow when Chat.ID matches allowedChatIDs.
 func (p *TelegramPoller) authorizeCallback(cbq *TelegramCallbackQuery) (bool, string) {
 	if cbq == nil || len(p.allowedChatIDs) == 0 {
 		return false, "chat_id=unknown"
@@ -359,19 +363,25 @@ func (p *TelegramPoller) authorizeCallback(cbq *TelegramCallbackQuery) (bool, st
 	return false, desc
 }
 
-func parseReviewCallbackData(data string) (action string, reviewID int64, ok bool) {
+func parseReviewCallbackData(data string) (action string, reviewID, planID int64, ok bool) {
 	parts := strings.Split(data, ":")
-	if len(parts) != 3 || parts[0] != "kk" {
-		return "", 0, false
+	if (len(parts) != 3 && len(parts) != 4) || parts[0] != "kk" {
+		return "", 0, 0, false
 	}
 	if parts[1] != "approve" && parts[1] != "dismiss" {
-		return "", 0, false
+		return "", 0, 0, false
 	}
 	id, err := strconv.ParseInt(parts[2], 10, 64)
 	if err != nil || id <= 0 {
-		return "", 0, false
+		return "", 0, 0, false
 	}
-	return parts[1], id, true
+	if len(parts) == 4 {
+		planID, err = strconv.ParseInt(parts[3], 10, 64)
+		if err != nil || planID <= 0 || parts[1] != "approve" {
+			return "", 0, 0, false
+		}
+	}
+	return parts[1], id, planID, true
 }
 
 type getUpdatesReq struct {

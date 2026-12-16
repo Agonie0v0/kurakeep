@@ -1,4 +1,4 @@
-import { getCategoryMeta, type CategoryMeta } from '../../lib/categories';
+import { getCategoryMeta, organizeModeLabel, type CategoryMeta } from '../../lib/categories';
 import { normalizeReviewItem } from '../../lib/format';
 import type {
   CategoryConfig,
@@ -102,6 +102,7 @@ export type ConfirmActionState =
   | {
       kind: 'review-approve-batch';
       ids: number[];
+      planIds: Record<number, number>;
     }
   | {
       kind: 'review-dismiss-one';
@@ -393,11 +394,11 @@ export function getConfirmDescription(state: ConfirmActionState | null): string 
     case 'inbox-organize':
       return `确定将「${state.label}」入库到媒体库吗？`;
     case 'inbox-unscraped-with-draft':
-      return `确定应用当前修改并将「${state.entry.source_name}」入库到媒体库吗？`;
+      return `先应用修改并生成「${state.entry.source_name}」的新预览，核对后再确认入库。`;
     case 'inbox-dismiss':
       return `确定忽略「${state.label}」吗？可在「已忽略」中恢复。`;
     case 'review-approve-one':
-      return `确定将「${state.item.source_name}」入库吗？`;
+      return `确定将「${state.item.source_name}」${organizeModeLabel(state.item.organize_mode)}到「${state.item.preview_target_dir || '媒体库'}」吗？`;
     case 'review-approve-batch':
       return `确定批量入库选中的 ${state.ids.length} 个项目吗？`;
     case 'review-dismiss-one':

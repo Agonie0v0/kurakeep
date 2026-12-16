@@ -854,6 +854,7 @@ func TestAstraA5_AutoReplaceWiredIntoNormalIngest(t *testing.T) {
 
 	// Seed indexed media_item + media_file for SSIS-001 (720p).
 	mi := &db.MediaItem{
+		StorageScope:  lc.StorageInstanceID(),
 		ItemKey:       "work:/library/jav/三上悠亚/ssis-001::jav:ssis-001",
 		CategoryID:    "jav",
 		Number:        "SSIS-001",
@@ -870,6 +871,7 @@ func TestAstraA5_AutoReplaceWiredIntoNormalIngest(t *testing.T) {
 	}
 	if err := database.UpsertMediaFile(ctx, &db.MediaFile{
 		MediaItemID:   mi.ID,
+		Fingerprint:   contentHashIfCheap(ctx, lc, mi.PrimaryFileID),
 		FileKey:       "test:ssis-001:720p",
 		Kind:          "video",
 		FileName:      "SSIS-001-720p.mp4",
@@ -946,6 +948,7 @@ func TestAstraA5_AutoReplaceWiredIntoNormalIngest(t *testing.T) {
 
 		mi2 := &db.MediaItem{
 			ItemKey:       "work:/library/jav/三上悠亚/ssis-001::jav:ssis-001",
+			StorageScope:  lc2.StorageInstanceID(),
 			CategoryID:    "jav",
 			Number:        "SSIS-001",
 			QualityTier:   "4K",
@@ -959,6 +962,7 @@ func TestAstraA5_AutoReplaceWiredIntoNormalIngest(t *testing.T) {
 		_ = db2.UpsertMediaFile(ctx, &db.MediaFile{
 			MediaItemID:   mi2.ID,
 			FileKey:       "test:ssis-001:4k",
+			Fingerprint:   contentHashIfCheap(ctx, lc2, mi2.PrimaryFileID),
 			Kind:          "video",
 			FileName:      "SSIS-001-4K.mp4",
 			FilePath:      "/library/jav/三上悠亚/SSIS-001/SSIS-001-4K.mp4",

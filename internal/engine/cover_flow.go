@@ -110,6 +110,7 @@ func (e *Engine) executeIngestWithCover(
 	dryRun bool,
 	customMsg string,
 	reserved map[string]struct{},
+	approvedPlanID int64,
 ) (*db.HistoryItem, error) {
 	var (
 		bundledImg  image.Image
@@ -148,10 +149,11 @@ func (e *Engine) executeIngestWithCover(
 	}
 
 	var planSnapshotID int64
-	if !dryRun && e.db != nil {
+	// An approval already owns an immutable snapshot. The caller updates its status.
+	if !dryRun && e.db != nil && approvedPlanID == 0 {
 		backend := effectiveBackendName(cfg, client)
 		sourceKey := fmt.Sprintf("%s:%s:%s", backend, plan.MediaType, normalizeSourceID(backend, entry.ID))
-		planSnapshotID = e.saveOrganizePlanSnapshot(ctx, runID, sourceKey, "planned", planSnapshotInput{
+		planSnapshotID = e.saveOrganizePlanSnapshot(ctx, runID, sourceKey, "executing", planSnapshotInput{
 			Cfg:        cfg,
 			Backend:    backend,
 			Entry:      entry,
@@ -161,10 +163,10 @@ func (e *Engine) executeIngestWithCover(
 	}
 
 	execRes, err := e.executeStoragePlan(ctx, cfg, client, pacer, entry, targetLibID, plan, runID, reserved)
-	// recordActions must run only after all sidecars of this item were delivered so mkdir actions capture
-	// the exact generated_sidecars; every return path below records what was actually done.
+	// Only the delivery that actually created a file can claim it for rollback.
+	ctx = cover.TrackArtifacts(ctx)
 	recordActions := func(historyID int64) {
-		if e.db != nil && runID > 0 && !dryRun && len(execRes.Actions) > 0 {
+		if e.db != nil && runID > 0 && !dryRun {
 			e.recordRunActions(ctx, cfg, client, runID, historyID, execRes.Actions)
 		}
 	}
@@ -176,6 +178,7 @@ func (e *Engine) executeIngestWithCover(
 	e.updateOrganizePlanSnapshotStatus(ctx, planSnapshotID, "applied")
 
 	hist := buildHistoryFromPlan(runID, e.nowFn().Unix(), dryRun, sourcePath, originalName, plan)
+	hist.StorageScope = storageInstanceID(cfg, client)
 	hist.TargetDirID = execRes.TargetDirID
 	hist.PrimaryFileID = execRes.PrimaryFileID
 	if customMsg != "" {
@@ -189,7 +192,7 @@ func (e *Engine) executeIngestWithCover(
 				return nil, err
 			}
 			if !dryRun {
-				e.enrichIngestedMediaIdentity(ctx, cfg, client, hist)
+				e.enrichIngestedMediaIdentity(ctx, cfg, client, hist, execRes.Actions)
 			}
 		}
 		// Record after asset delivery (deferred so the fatal-error return path records too).
@@ -338,7 +341,7 @@ func (e *Engine) executeIngestWithCover(
 			return nil, err
 		}
 		if !dryRun {
-			e.enrichIngestedMediaIdentity(ctx, cfg, client, hist)
+			e.enrichIngestedMediaIdentity(ctx, cfg, client, hist, execRes.Actions)
 		}
 		recordActions(hist.ID)
 	}

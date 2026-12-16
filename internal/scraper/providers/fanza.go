@@ -362,8 +362,7 @@ func (p *Fanza) parseDetail(body []byte, cid string) (*metadata.Movie, error) {
 	if runtime > 0 {
 		evidenceFields++
 	}
-	hasProductStructure := len(rows) > 0 || sampleBlock != nil || len(samples) > 0
-	if rawNo == "" && evidenceFields < 2 && !(strings.TrimSpace(h1IDTitle) != "" && hasProductStructure) {
+	if rawNo == "" && evidenceFields < 2 && len(samples) == 0 {
 		return nil, fmt.Errorf("FANZA %s: no product evidence: %w", cid, metadata.ErrNotFound)
 	}
 

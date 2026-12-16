@@ -71,6 +71,9 @@ func (e *Engine) selectProviders(kind string, opts *ScrapeOptions, fingerprints 
 			continue
 		}
 		seen[up] = true
+		if up == "LOCAL_NFO" && opts != nil && opts.OnlineOnly {
+			continue
+		}
 		if s, ok := e.cfg.settings(up); ok && !s.Enabled {
 			continue
 		}

@@ -352,6 +352,7 @@ export const api = {
   rescrapeReview: async (
     id: number,
     payload: {
+      plan_id?: number;
       number?: string;
       title?: string;
       type?: string;
@@ -379,23 +380,21 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(source ? { source } : {}),
     }),
-  approveReview: (id: number, dry_run?: boolean) =>
+  approveReview: (id: number, dry_run: boolean, plan_id: number) =>
     request<{ ok: boolean; record: HistoryItem }>(`/api/review/${id}/approve`, {
       method: 'POST',
-      body: JSON.stringify(dry_run === undefined ? {} : { dry_run }),
+      body: JSON.stringify({ dry_run, plan_id }),
     }),
   dismissReview: (id: number) =>
     request<{ ok: boolean }>(`/api/review/${id}/dismiss`, { method: 'POST' }),
   restoreReview: (id: number) =>
     request<{ ok: boolean }>(`/api/review/${id}/restore`, { method: 'POST' }),
-  approveReviewBatch: (ids: number[], dry_run?: boolean) =>
+  approveReviewBatch: (ids: number[], dry_run: boolean, plan_ids: Record<number, number>) =>
     request<{ ok: boolean; approved: number; failed: number; errors: string[] }>(
       '/api/review/approve-batch',
       {
         method: 'POST',
-        body: JSON.stringify(
-          dry_run === undefined ? { ids } : { ids, dry_run },
-        ),
+        body: JSON.stringify({ ids, dry_run, plan_ids }),
       },
     ),
 
@@ -868,9 +867,10 @@ export const api = {
       method: 'DELETE',
       body: JSON.stringify(opts ?? {}),
     }),
-  scanMediaRoot: (id: number) =>
+  scanMediaRoot: (id: number, claim?: MediaScanResult['claim_required']) =>
     request<MediaScanResult>(`/api/media/roots/${id}/scan`, {
       method: 'POST',
+      body: claim ? JSON.stringify(claim) : undefined,
     }),
   listMediaItems: (params: MediaItemsQuery = {}, signal?: AbortSignal) => {
     const sp = new URLSearchParams();

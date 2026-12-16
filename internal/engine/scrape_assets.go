@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -54,61 +55,65 @@ type scrapeJobState struct {
 var ErrPlanStale = errors.New("预览快照已过期，请重新扫描预览")
 
 type organizePlanSnapshot struct {
-	Backend        string            `json:"backend"`
-	SourceID       string            `json:"source_id"`
-	SourceDir      string            `json:"source_dir,omitempty"`
-	SourceParentID string            `json:"source_parent_id,omitempty"`
-	SourceName     string            `json:"source_name,omitempty"`
-	IsDir          bool              `json:"is_dir"`
-	CategoryID     string            `json:"category_id"`
-	MediaType      string            `json:"media_type"`
-	OrganizeMode   string            `json:"organize_mode"`
-	LibDir         string            `json:"lib_dir,omitempty"`
-	RelDir         string            `json:"rel_dir,omitempty"`
-	TargetDir      string            `json:"target_dir,omitempty"`
-	Number         string            `json:"number,omitempty"`
-	Suffix         string            `json:"suffix,omitempty"`
-	CleanTitle     string            `json:"clean_title,omitempty"`
-	Movie          *metadata.Movie   `json:"movie,omitempty"`
-	Files          []storage.Entry   `json:"files,omitempty"`
-	Moves          []fileMovePlan    `json:"moves,omitempty"`
-	Junk           []storage.Entry   `json:"junk,omitempty"`
-	ProtectedFiles []storage.Entry   `json:"protected_files,omitempty"`
-	RulesHash      string            `json:"rules_hash,omitempty"`
-	DryRun         bool              `json:"dry_run,omitempty"`
+	ReviewID       int64           `json:"review_id,omitempty"`
+	Backend        string          `json:"backend"`
+	SourceID       string          `json:"source_id"`
+	SourceDir      string          `json:"source_dir,omitempty"`
+	SourceParentID string          `json:"source_parent_id,omitempty"`
+	SourceName     string          `json:"source_name,omitempty"`
+	IsDir          bool            `json:"is_dir"`
+	CategoryID     string          `json:"category_id"`
+	MediaType      string          `json:"media_type"`
+	OrganizeMode   string          `json:"organize_mode"`
+	LibDir         string          `json:"lib_dir,omitempty"`
+	RelDir         string          `json:"rel_dir,omitempty"`
+	TargetDir      string          `json:"target_dir,omitempty"`
+	Number         string          `json:"number,omitempty"`
+	Suffix         string          `json:"suffix,omitempty"`
+	CleanTitle     string          `json:"clean_title,omitempty"`
+	Movie          *metadata.Movie `json:"movie,omitempty"`
+	Files          []storage.Entry `json:"files,omitempty"`
+	Moves          []fileMovePlan  `json:"moves,omitempty"`
+	Junk           []storage.Entry `json:"junk,omitempty"`
+	ProtectedFiles []storage.Entry `json:"protected_files,omitempty"`
+	RulesHash      string          `json:"rules_hash,omitempty"`
+	DryRun         bool            `json:"dry_run,omitempty"`
 
 	// v2 fields.
 	Version           int               `json:"version,omitempty"`
 	StorageInstanceID string            `json:"storage_instance_id,omitempty"`
 	FileHashes        map[string]string `json:"file_hashes,omitempty"` // normalized file ID -> "sha256:<hex>"
 	// Explicit request overrides (OpenAPI scoped runs / manual choices) take precedence over category defaults.
-	ExplicitMode       string `json:"explicit_mode,omitempty"`
-	ExplicitTargetDir  string `json:"explicit_target_dir,omitempty"`
-	ExplicitCategoryID string `json:"explicit_category_id,omitempty"`
-	// TaskKind is "organize" (default) or "replacement" (pending quality replacement awaiting approval).
-	TaskKind               string            `json:"task_kind,omitempty"`
-	ReplacementPlan        *replacement.Plan `json:"replacement_plan,omitempty"`
-	ReplacementMediaItemID int64             `json:"replacement_media_item_id,omitempty"`
+	ExplicitMode           string                    `json:"explicit_mode,omitempty"`
+	ExplicitTargetDir      string                    `json:"explicit_target_dir,omitempty"`
+	ExplicitCategoryID     string                    `json:"explicit_category_id,omitempty"`
+	TaskKind               string                    `json:"task_kind,omitempty"`
+	ReplacementPolicy      *config.ReplacementConfig `json:"replacement_policy,omitempty"`
+	ReplacementPlan        *replacement.Plan         `json:"replacement_plan,omitempty"`
+	ReplacementMediaItemID int64                     `json:"replacement_media_item_id,omitempty"`
 }
 
 const (
-	planSnapshotVersion        = 2
-	snapshotTaskOrganize       = "organize"
-	snapshotTaskReplacement    = "replacement"
-	planStatusPlanned          = "planned"
-	planStatusSuperseded       = "superseded"
-	planStatusDismissed        = "dismissed"
-	planStatusApplied          = "applied"
-	planStatusStale            = "stale"
+	planSnapshotVersion              = 3
+	snapshotTaskOrganize             = "organize"
+	snapshotTaskReplacement          = "replacement"
+	planStatusPlanned                = "planned"
+	snapshotTaskAmbiguousReplacement = "replacement_pending_target"
+	planStatusDraft                  = "draft"
+	planStatusSuperseded             = "superseded"
+	planStatusDismissed              = "dismissed"
+	planStatusApplied                = "applied"
+	planStatusStale                  = "stale"
 )
 
 // ErrReviewDismissed is returned when approving a review item or plan that has been dismissed.
 var ErrReviewDismissed = errors.New("该项目已被忽略，请先恢复并重新扫描预览")
 
-// ErrNoValidSnapshot is returned when PreviewBeforeLive requires a planned snapshot but none is valid.
-var ErrNoValidSnapshot = errors.New("未找到有效的整理预览快照（已开启执行前预览），请重新扫描预览")
+// ErrNoValidSnapshot means the review needs an executable preview before approval.
+var ErrNoValidSnapshot = errors.New("未找到可执行的整理预览，请先确认候选并重新扫描预览")
 
 type planSnapshotInput struct {
+	Review     *db.ReviewItem
 	Cfg        config.AppConfig
 	Backend    string
 	SourceDir  string
@@ -126,10 +131,6 @@ type planSnapshotInput struct {
 	TaskKind           string
 	ReplacementPlan    *replacement.Plan
 	ReplacementItemID  int64
-	// Supersede marks all other planned snapshots of the same source key as superseded.
-	Supersede bool
-	// PreservePendingReplacement keeps an existing planned replacement snapshot (passive rescans only).
-	PreservePendingReplacement bool
 }
 
 // scopeExplicit copies explicit scoped-run overrides into a snapshot input.
@@ -140,6 +141,18 @@ func (in *planSnapshotInput) applyScope(scope *ScopedOrganizeRequest) {
 	in.ExplicitMode = strings.ToLower(strings.TrimSpace(scope.Mode))
 	in.ExplicitTargetDir = strings.TrimSpace(scope.TargetDir)
 	in.ExplicitCategoryID = strings.ToLower(strings.TrimSpace(scope.CategoryID))
+	if in.ExplicitTargetDir != "" {
+		in.LibDir = in.ExplicitTargetDir
+	}
+}
+
+func (in planSnapshotInput) applyOverrides(plan *resourcePlan) {
+	if in.ExplicitMode != "" {
+		plan.OrganizeMode = in.ExplicitMode
+	}
+	if in.ExplicitTargetDir != "" && !plan.NoVideo && plan.OrganizeMode != config.OrganizeModeInplace {
+		plan.TargetDir = joinDisplayPath(in.ExplicitTargetDir, plan.RelDir)
+	}
 }
 
 func computePlanRulesHash(cfg config.AppConfig, categoryID, explicitMode, explicitTargetDir string) string {
@@ -159,12 +172,14 @@ func computePlanRulesHash(cfg config.AppConfig, categoryID, explicitMode, explic
 		cat.LibraryDir = td
 	}
 	payload := struct {
-		Backend             string                `json:"backend"`
-		Category            config.CategoryConfig `json:"category"`
-		MinVideoMB          int                   `json:"min_video_mb"`
-		ProtectUnknownFiles bool                  `json:"protect_unknown_files"`
-		Jav                 config.JavConfig      `json:"jav"`
-		Words               config.WordsConfig    `json:"words"`
+		Backend             string                   `json:"backend"`
+		Category            config.CategoryConfig    `json:"category"`
+		MinVideoMB          int                      `json:"min_video_mb"`
+		ProtectUnknownFiles bool                     `json:"protect_unknown_files"`
+		Jav                 config.JavConfig         `json:"jav"`
+		Words               config.WordsConfig       `json:"words"`
+		Article             config.ArticleConfig     `json:"article"`
+		Replacement         config.ReplacementConfig `json:"replacement"`
 	}{
 		Backend:             strings.ToLower(strings.TrimSpace(cfg.Backend)),
 		Category:            cat,
@@ -172,6 +187,8 @@ func computePlanRulesHash(cfg config.AppConfig, categoryID, explicitMode, explic
 		ProtectUnknownFiles: cfg.Engine.ProtectUnknownFiles,
 		Jav:                 cfg.Jav,
 		Words:               cfg.Words,
+		Article:             cfg.Article,
+		Replacement:         cfg.Replacement,
 	}
 	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)
@@ -250,6 +267,17 @@ func (e *Engine) saveOrganizePlanSnapshot(
 		ReplacementPlan:        in.ReplacementPlan,
 		ReplacementMediaItemID: in.ReplacementItemID,
 	}
+	if in.Review != nil {
+		snap.ReviewID = in.Review.ID
+	}
+	if snap.TaskKind == snapshotTaskReplacement {
+		snap.ReplacementPolicy = &in.Cfg.Replacement
+		if snap.ReplacementPlan != nil {
+			snap.TargetDir = snap.ReplacementPlan.Existing.Dir
+		}
+	} else if snap.TaskKind == snapshotTaskAmbiguousReplacement {
+		snap.TargetDir = ""
+	}
 	if in.Client != nil {
 		snap.StorageInstanceID = storageInstanceID(in.Cfg, in.Client)
 		if !dryRun {
@@ -266,12 +294,12 @@ func (e *Engine) saveOrganizePlanSnapshot(
 			}
 		}
 	}
-	if in.Supersede && strings.TrimSpace(sourceKey) != "" {
-		e.markOrganizePlansForSource(ctx, sourceKey, planStatusSuperseded, runID)
+	if status == planStatusPlanned && !snap.hasSourceIdentity(in.Client) {
+		status = planStatusDraft
 	}
 	raw, err := json.Marshal(snap)
 	if err != nil {
-		raw = []byte("{}")
+		return 0
 	}
 	rec := &db.OrganizePlanRecord{
 		RunID:        runID,
@@ -280,11 +308,17 @@ func (e *Engine) saveOrganizePlanSnapshot(
 		OrganizeMode: mode,
 		Status:       status,
 		SourcePath:   in.SourcePath,
-		TargetDir:    plan.TargetDir,
+		TargetDir:    snap.TargetDir,
 		PlanJSON:     string(raw),
 	}
+	rec.ReviewID = snap.ReviewID
 	if err := e.db.SaveOrganizePlan(ctx, rec); err != nil {
 		return 0
+	}
+	if in.Review != nil {
+		in.Review.PlanID = rec.ID
+		in.Review.OrganizeMode = mode
+		in.Review.PlanStatus = status
 	}
 	return rec.ID
 }
@@ -296,8 +330,7 @@ func (e *Engine) updateOrganizePlanSnapshotStatus(ctx context.Context, id int64,
 	_ = e.db.UpdateOrganizePlanStatus(ctx, id, status)
 }
 
-// markOrganizePlansForSource moves every "planned" snapshot of sourceKey to status, except the one
-// keyed by (keepRunID, sourceKey) which the caller is about to overwrite (keepRunID < 0 keeps none).
+// markOrganizePlansForSource also retires drafts so dismissal applies to every pending version.
 func (e *Engine) markOrganizePlansForSource(ctx context.Context, sourceKey, status string, keepRunID int64) {
 	if e == nil || e.db == nil || strings.TrimSpace(sourceKey) == "" {
 		return
@@ -307,7 +340,7 @@ func (e *Engine) markOrganizePlansForSource(ctx context.Context, sourceKey, stat
 		return
 	}
 	for _, p := range plans {
-		if !strings.EqualFold(strings.TrimSpace(p.Status), planStatusPlanned) {
+		if !strings.EqualFold(strings.TrimSpace(p.Status), planStatusPlanned) && p.Status != planStatusDraft {
 			continue
 		}
 		if keepRunID >= 0 && p.RunID == keepRunID {
@@ -334,43 +367,29 @@ func (e *Engine) reopenDismissedPlansForSource(ctx context.Context, sourceKey st
 	}
 }
 
-// latestOrganizePlanForSource returns the most recently updated snapshot of sourceKey (nil when none).
+// Status changes never advance the current preview revision.
 func (e *Engine) latestOrganizePlanForSource(ctx context.Context, sourceKey string) (*db.OrganizePlanRecord, error) {
 	if e == nil || e.db == nil || strings.TrimSpace(sourceKey) == "" {
 		return nil, nil
 	}
-	plans, err := e.db.ListOrganizePlans(ctx, 0, sourceKey, 500)
+	plans, err := e.db.ListOrganizePlans(ctx, 0, sourceKey, 1)
 	if err != nil || len(plans) == 0 {
 		return nil, err
 	}
-	best := 0
-	for i := 1; i < len(plans); i++ {
-		if plans[i].UpdatedAt > plans[best].UpdatedAt || (plans[i].UpdatedAt == plans[best].UpdatedAt && plans[i].ID > plans[best].ID) {
-			best = i
-		}
-	}
-	p := plans[best]
-	return &p, nil
+	return &plans[0], nil
 }
 
-// persistReviewSnapshot supersedes previous planned snapshots of sourceKey and, when the plan is executable,
-// stores a fresh versioned "planned" snapshot (runID 0 for workbench/rescrape/prepare contexts).
+// A draft retains scope and source identity, but cannot be executed.
 func (e *Engine) persistReviewSnapshot(ctx context.Context, runID int64, sourceKey string, in planSnapshotInput) int64 {
-	if e == nil || e.db == nil || strings.TrimSpace(sourceKey) == "" {
+	if e == nil || e.db == nil || strings.TrimSpace(sourceKey) == "" || in.Plan == nil {
 		return 0
 	}
 	plan := in.Plan
-	if in.PreservePendingReplacement {
-		if latest, _ := e.latestOrganizePlanForSource(ctx, sourceKey); latest != nil && strings.EqualFold(latest.Status, planStatusPlanned) && strings.Contains(latest.PlanJSON, `"task_kind":"`+snapshotTaskReplacement+`"`) {
-			return latest.ID
-		}
+	status := planStatusPlanned
+	if plan.NoVideo || plan.NeedsReview || plan.Conflict || strings.TrimSpace(plan.MediaType) == "" || len(plan.Moves) == 0 || in.TaskKind == snapshotTaskAmbiguousReplacement || shouldReviewOnScrapeFail(in.Cfg, plan.MediaType, plan.Movie) {
+		status = planStatusDraft
 	}
-	if plan == nil || plan.NoVideo || plan.NeedsReview || strings.TrimSpace(plan.MediaType) == "" || len(plan.Moves) == 0 {
-		e.markOrganizePlansForSource(ctx, sourceKey, planStatusSuperseded, -1)
-		return 0
-	}
-	in.Supersede = true
-	return e.saveOrganizePlanSnapshot(ctx, runID, sourceKey, planStatusPlanned, in, false)
+	return e.saveOrganizePlanSnapshot(ctx, runID, sourceKey, status, in, false)
 }
 
 func collectArtworkBadges(parsed jav.ParseResult, q cleaner.QualityInfo, hasSub bool, movie *metadata.Movie, rawName string, allowed []string) []string {
@@ -1060,6 +1079,9 @@ func (e *Engine) validateOrganizePlanSnapshot(
 		return nil, ErrPlanStale
 	case planStatusDismissed:
 		return nil, ErrReviewDismissed
+	case planStatusPlanned:
+	default:
+		return nil, ErrNoValidSnapshot
 	}
 	var snap organizePlanSnapshot
 	if err := json.Unmarshal([]byte(planRec.PlanJSON), &snap); err != nil {
@@ -1075,12 +1097,28 @@ func (e *Engine) validateOrganizePlanSnapshot(
 		return ErrPlanStale
 	}
 
-	backend := effectiveBackendName(cfg, client)
-	if snap.Backend != "" && !strings.EqualFold(snap.Backend, backend) {
+	if snap.Version != planSnapshotVersion || !snap.matchesStorage(cfg, client) ||
+		(snap.TaskKind != snapshotTaskOrganize && snap.TaskKind != snapshotTaskReplacement) {
 		return nil, markStale()
 	}
-	if snap.StorageInstanceID != "" && !strings.EqualFold(snap.StorageInstanceID, storageInstanceID(cfg, client)) {
-		return nil, markStale()
+	if snap.ReviewID != 0 {
+		// A queue merge can remove or reroute the original review. Detached
+		// previews must also be rejected by the direct plan-ID endpoint.
+		review, err := e.db.GetReviewItem(ctx, snap.ReviewID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if review == nil || review.PlanID != planRec.ID || review.SourceKey != planRec.SourceKey || review.Status != "pending" {
+			return nil, markStale()
+		}
+	}
+	if snap.TaskKind == snapshotTaskReplacement {
+		if snap.ReplacementPolicy == nil || snap.ReplacementPlan == nil || snap.ReplacementMediaItemID <= 0 {
+			return nil, markStale()
+		}
+		if changes := replacementPolicyChanges(*snap.ReplacementPolicy, cfg.Replacement); changes != "" {
+			return nil, fmt.Errorf("%w，洗版策略已变更（%s），请按当前规则重新预览确认", markStale(), changes)
+		}
 	}
 
 	catID := firstNonEmpty(snap.ExplicitCategoryID, snap.CategoryID, snap.MediaType, planRec.CategoryID)
@@ -1104,7 +1142,11 @@ func (e *Engine) validateOrganizePlanSnapshot(
 	if normalizeDisplaySlash(effLibDir) != normalizeDisplaySlash(snap.LibDir) {
 		return nil, markStale()
 	}
-	if effMode != config.OrganizeModeInplace && snap.RelDir != "" && snap.TargetDir != "" {
+	if snap.TaskKind == snapshotTaskReplacement {
+		if snap.TargetDir != snap.ReplacementPlan.Existing.Dir {
+			return nil, markStale()
+		}
+	} else if effMode != config.OrganizeModeInplace && snap.RelDir != "" && snap.TargetDir != "" {
 		effTargetDir := joinDisplayPath(effLibDir, snap.RelDir)
 		if normalizeDisplaySlash(effTargetDir) != normalizeDisplaySlash(snap.TargetDir) {
 			return nil, markStale()
@@ -1118,30 +1160,92 @@ func (e *Engine) validateOrganizePlanSnapshot(
 		return &snap, nil
 	}
 
-	liveOK, err := e.verifySnapshotLiveFiles(ctx, client, backend, &snap, reserved)
+	article, err := articleRef(cfg, snap.SourceDir)
 	if err != nil {
-		if isStopRunError(err) || isCancelError(ctx, err) {
-			return nil, err
-		}
-		return nil, markStale()
+		return nil, err
 	}
-	if !liveOK {
-		return nil, markStale()
-	}
-	for _, f := range snap.Files {
-		want := snap.FileHashes[normalizeSourceID(backend, f.ID)]
-		if !storage.IsContentHash(want) {
-			continue
-		}
-		got, hErr := storage.ComputeFileSHA256(ctx, client, f.ID)
-		if hErr != nil || got != want {
-			if hErr != nil && (isStopRunError(hErr) || isCancelError(ctx, hErr)) {
-				return nil, hErr
-			}
+	// An ordinary approval can move just the listed episodes. Downloads and
+	// replacements require a complete, unchanged set of files.
+	allowArrivals := article == nil && snap.TaskKind == snapshotTaskOrganize
+	if err := e.verifySnapshotSource(ctx, client, &snap, reserved, allowArrivals); err != nil {
+		if errors.Is(err, ErrPlanStale) {
 			return nil, markStale()
+		}
+		return nil, err
+	}
+	if article != nil {
+		snap.Junk = nil
+		entry := storage.Entry{ID: snap.SourceID, Name: snap.SourceName, IsDir: snap.IsDir}
+		item := inboxWorkItem{entry: entry, inboxRef: snap.SourceDir, inboxID: snap.SourceParentID, article: article}
+		if err := e.checkArticleDownload(ctx, client, cfg, item, snap.Files); err != nil {
+			return nil, err
 		}
 	}
 	return &snap, nil
+}
+
+func replacementPolicyChanges(before, after config.ReplacementConfig) string {
+	var changes []string
+	add := func(name string, oldValue, newValue any) {
+		oldJSON, _ := json.Marshal(oldValue)
+		newJSON, _ := json.Marshal(newValue)
+		if string(oldJSON) != string(newJSON) {
+			changes = append(changes, fmt.Sprintf("%s %s → %s", name, oldJSON, newJSON))
+		}
+	}
+	add("启用洗版", before.Enabled, after.Enabled)
+	add("自动替换", before.AutoReplace, after.AutoReplace)
+	add("优先字幕", before.PreferSubtitle, after.PreferSubtitle)
+	add("画质顺序", before.QualityOrder, after.QualityOrder)
+	add("最小体积增幅", before.MinSizeGainPct, after.MinSizeGainPct)
+	add("回收目录", before.RecycleDir, after.RecycleDir)
+	add("保留天数", before.RetentionDays, after.RetentionDays)
+	add("白名单", before.WhitelistNumbers, after.WhitelistNumbers)
+	add("关联 STRM 源文件", before.LinkStrmOriginal, after.LinkStrmOriginal)
+	return strings.Join(changes, "，")
+}
+
+func (snap *organizePlanSnapshot) hasSourceIdentity(client storage.Client) bool {
+	if client == nil || snap.StorageInstanceID == "" || snap.SourceID == "" || len(snap.Files) == 0 {
+		return false
+	}
+	if _, local := client.(storage.OSPathResolver); local {
+		for _, file := range snap.Files {
+			if !file.IsDir && !storage.IsContentHash(snap.FileHashes[normalizeSourceID(snap.Backend, file.ID)]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (snap *organizePlanSnapshot) matchesStorage(cfg config.AppConfig, client storage.Client) bool {
+	return snap.hasSourceIdentity(client) && strings.EqualFold(snap.Backend, effectiveBackendName(cfg, client)) &&
+		snap.StorageInstanceID == storageInstanceID(cfg, client)
+}
+
+func (e *Engine) verifySnapshotSource(ctx context.Context, client storage.Client, snap *organizePlanSnapshot, reserved map[string]struct{}, allowArrivals bool) error {
+	liveOK, err := e.verifySnapshotLiveFiles(ctx, client, snap.Backend, snap, reserved, allowArrivals)
+	if err != nil && (isStopRunError(err) || isCancelError(ctx, err)) {
+		return err
+	}
+	if !liveOK || err != nil {
+		return ErrPlanStale
+	}
+	for _, f := range snap.Files {
+		want := snap.FileHashes[normalizeSourceID(snap.Backend, f.ID)]
+		if !storage.IsContentHash(want) {
+			continue
+		}
+		got, err := storage.ComputeFileSHA256(ctx, client, f.ID)
+		if err != nil && (isStopRunError(err) || isCancelError(ctx, err)) {
+			return err
+		}
+		if err != nil || got != want {
+			return ErrPlanStale
+		}
+	}
+	return nil
 }
 
 func (e *Engine) verifySnapshotLiveFiles(
@@ -1150,6 +1254,7 @@ func (e *Engine) verifySnapshotLiveFiles(
 	backend string,
 	snap *organizePlanSnapshot,
 	reserved map[string]struct{},
+	allowArrivals bool,
 ) (bool, error) {
 	if client == nil || snap == nil || strings.TrimSpace(snap.SourceID) == "" {
 		return false, nil
@@ -1194,16 +1299,21 @@ func (e *Engine) verifySnapshotLiveFiles(
 			}
 			return false, err
 		}
-		if len(current) != len(expected) {
+		if !allowArrivals && len(current) != len(expected) {
 			return false, nil
 		}
 		for _, cur := range current {
-			exp, ok := expected[normalizeSourceID(backend, cur.ID)]
+			id := normalizeSourceID(backend, cur.ID)
+			exp, ok := expected[id]
+			if !ok && allowArrivals {
+				continue
+			}
 			if !ok || cur.Name != exp.Name || cur.IsDir != exp.IsDir || cur.Size != exp.Size || cur.Mtime != exp.Mtime {
 				return false, nil
 			}
+			delete(expected, id)
 		}
-		return true, nil
+		return len(expected) == 0, nil
 	}
 
 	parentID := strings.TrimSpace(snap.SourceParentID)
@@ -1269,6 +1379,7 @@ func buildResourcePlanFromSnapshot(snap *organizePlanSnapshot) *resourcePlan {
 		RelDir:         snap.RelDir,
 		TargetDir:      snap.TargetDir,
 		Moves:          slices.Clone(snap.Moves),
+		SourceHashes:   snap.FileHashes,
 		Junk:           slices.Clone(snap.Junk),
 		ProtectedFiles: slices.Clone(snap.ProtectedFiles),
 		BundledImages:  cover.FilterBundledCandidates(snap.Files),
@@ -1304,19 +1415,18 @@ func (e *Engine) ApproveOrganizePlan(ctx context.Context, planID int64) (*db.His
 	if err != nil {
 		return nil, err
 	}
-	switch strings.ToLower(strings.TrimSpace(planRec.Status)) {
-	case "applied":
-		return nil, errors.New("该整理计划已执行")
-	case "stale", planStatusSuperseded:
-		return nil, ErrPlanStale
-	case planStatusDismissed:
-		return nil, ErrReviewDismissed
+	review, err := e.db.GetReviewItemBySourceKey(ctx, planRec.SourceKey)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
 	}
-	if review, rErr := e.db.GetReviewItemBySourceKey(ctx, planRec.SourceKey); rErr == nil && review != nil {
-		switch strings.ToLower(strings.TrimSpace(review.Status)) {
-		case "dismissed":
+	if review != nil {
+		if strings.EqualFold(review.Status, "dismissed") {
 			return nil, ErrReviewDismissed
-		case "approved":
+		}
+		if review.PlanID != planID {
+			return nil, ErrPlanStale
+		}
+		if strings.EqualFold(review.Status, "approved") {
 			return nil, ErrReviewAlreadyApproved
 		}
 	}
@@ -1413,7 +1523,11 @@ func (e *Engine) executeValidatedSnapshot(
 			return nil, fmt.Errorf("目标库 (%s) 未配置", plan.MediaType)
 		}
 		var err error
-		libDirID, err = client.ResolveDir(ctx, libRef)
+		if snap.ExplicitTargetDir != "" {
+			libDirID, err = resolveScopedTargetLibID(ctx, client, libRef, pacer, runID, snap.Backend)
+		} else {
+			libDirID, err = client.ResolveDir(ctx, libRef)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1430,5 +1544,5 @@ func (e *Engine) executeValidatedSnapshot(
 	if sourcePath == "" {
 		sourcePath = joinDisplayPath(snap.SourceDir, snap.SourceName)
 	}
-	return e.executeIngestWithCover(ctx, cfg, client, pacer, entry, libDirID, sourcePath, snap.SourceName, plan, runID, dryRun, customMsg, reserved)
+	return e.executeIngestWithCover(ctx, cfg, client, pacer, entry, libDirID, sourcePath, snap.SourceName, plan, runID, dryRun, customMsg, reserved, planRec.ID)
 }

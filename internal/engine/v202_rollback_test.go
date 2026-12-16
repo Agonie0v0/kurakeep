@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
+	"github.com/Agonie0v0/kurakeep/internal/cover"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
@@ -343,18 +344,21 @@ func TestV202Rollback_MkdirGeneratedSidecarsIdentityChecked(t *testing.T) {
 			t.Fatal(err)
 		}
 		dir := filepath.Join(root, "library", "jav", "ABC-123")
+		lc, err := storage.NewLocalClient(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tracked := cover.TrackArtifacts(ctx)
+		svc := cover.NewService(t.TempDir())
 		for name, body := range map[string]string{
 			"movie.nfo":                     "<movie><title>generated</title></movie>",
 			"poster.jpg":                    "generated-poster",
 			"extrafanart/extrafanart-1.jpg": "generated-extra",
 		} {
-			if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), []byte(body), 0o644); err != nil {
-				t.Fatal(err)
+			_, warns, err := svc.DeliverArtifact(tracked, "", "", config.CoverModeCloud, "ABC-123", "/library/jav/ABC-123", name, []byte(body), "fail_if_exists", lc, nil)
+			if err != nil || len(warns) > 0 {
+				t.Fatalf("deliver: %v %v", warns, err)
 			}
-		}
-		lc, err := storage.NewLocalClient(root)
-		if err != nil {
-			t.Fatal(err)
 		}
 		database := newTestDB(t)
 		cfg := config.DefaultConfig()
@@ -370,7 +374,7 @@ func TestV202Rollback_MkdirGeneratedSidecarsIdentityChecked(t *testing.T) {
 			WithOpDelayOverride(0, 0),
 		)
 		const runID = 4242
-		eng.recordRunActions(ctx, cfg, lc, runID, 0, []db.RunAction{{
+		eng.recordRunActions(tracked, cfg, lc, runID, 0, []db.RunAction{{
 			Seq: 1, ActionType: "mkdir", DstID: "/library/jav/ABC-123", NewName: "ABC-123", ParentID: "/library/jav",
 		}})
 		return eng, database, dir, runID, lc

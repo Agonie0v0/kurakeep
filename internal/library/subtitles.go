@@ -120,7 +120,7 @@ func (s *Service) ListSubtitles(ctx context.Context, itemID int64) ([]SubtitleFi
 					continue
 				}
 				info := subtitle.ParseSubtitleFile(e.Name)
-				if !info.IsSubtitle {
+				if !info.IsSubtitle || isSubtitleOwnedByOtherWork(e.Name, ic.item) {
 					continue
 				}
 				mf := &db.MediaFile{
@@ -131,8 +131,9 @@ func (s *Service) ListSubtitles(ctx context.Context, itemID int64) ([]SubtitleFi
 					FilePath:      joinSlash(ic.item.TargetDir, e.Name),
 					StorageFileID: e.ID,
 					Size:          e.Size,
-					Part:          info.Part,
-					Lang:          info.Lang,
+					Mtime:         e.Mtime, Fingerprint: s.computeFileFingerprint(ctx, ic.client, e, isLocalStorage(ic.client)),
+					Part: info.Part,
+					Lang: info.Lang,
 				}
 				_ = s.db.UpsertMediaFile(ctx, mf)
 				out = append(out, SubtitleFileView{
@@ -235,19 +236,24 @@ func (s *Service) SaveSubtitleEdit(ctx context.Context, itemID, fileID int64, ne
 		return nil, err
 	}
 	mf.Size = int64(len(edited))
+	mf.Mtime, mf.Fingerprint = 0, ""
 	// Refresh StorageFileID if backend recreated the file with a new ID.
 	if ic.client != nil && ic.item.TargetDirID != "" {
 		if entries, lerr := ic.client.ListDir(ctx, ic.item.TargetDirID); lerr == nil {
 			for _, e := range entries {
 				if !e.IsDir && strings.EqualFold(e.Name, mf.FileName) {
 					mf.StorageFileID = e.ID
+					mf.Size, mf.Mtime = e.Size, e.Mtime
+					mf.Fingerprint = s.computeFileFingerprint(ctx, ic.client, e, isLocalStorage(ic.client))
 					break
 				}
 			}
 		}
 	}
-	_ = s.db.UpsertMediaFile(ctx, mf)
-	s.recordAsset(ctx, itemID, "subtitle", mf.FileName, "", mf.FilePath, mf.StorageFileID, "", "present", "edit", "", 0, 0, mf.Size)
+	if err := s.db.UpsertMediaFile(ctx, mf); err != nil {
+		return nil, err
+	}
+	s.recordAssetWithMeta(ctx, itemID, "subtitle", mf.FileName, "", mf.FilePath, mf.StorageFileID, "", "present", "edit", "", 0, 0, mf.Size, mf.Mtime, mf.Fingerprint)
 	return &SubtitleFileView{
 		ID:            mf.ID,
 		MediaItemID:   mf.MediaItemID,
@@ -354,12 +360,12 @@ func (s *Service) DownloadSubtitle(ctx context.Context, itemID int64, res subtit
 		return nil, err
 	}
 
-	var storageID string
+	var entry storage.Entry
 	if ic.client != nil && ic.item.TargetDirID != "" {
 		if entries, lerr := ic.client.ListDir(ctx, ic.item.TargetDirID); lerr == nil {
 			for _, e := range entries {
 				if !e.IsDir && strings.EqualFold(e.Name, fileName) {
-					storageID = e.ID
+					entry = e
 					break
 				}
 			}
@@ -372,15 +378,15 @@ func (s *Service) DownloadSubtitle(ctx context.Context, itemID int64, res subtit
 		Kind:          "subtitle",
 		FileName:      fileName,
 		FilePath:      joinSlash(ic.item.TargetDir, fileName),
-		StorageFileID: storageID,
-		Size:          int64(len(utf8Data)),
-		Part:          opts.Part,
-		Lang:          langCode,
+		StorageFileID: entry.ID, Size: entry.Size, Mtime: entry.Mtime,
+		Fingerprint: s.computeFileFingerprint(ctx, ic.client, entry, isLocalStorage(ic.client)),
+		Part:        opts.Part,
+		Lang:        langCode,
 	}
 	if err := s.db.UpsertMediaFile(ctx, mf); err != nil {
 		return nil, err
 	}
-	s.recordAsset(ctx, itemID, "subtitle", fileName, res.DownloadURL, mf.FilePath, storageID, "", "present", res.Provider, "", 0, 0, mf.Size)
+	s.recordAssetWithMeta(ctx, itemID, "subtitle", fileName, res.DownloadURL, mf.FilePath, mf.StorageFileID, "", "present", res.Provider, "", 0, 0, mf.Size, mf.Mtime, mf.Fingerprint)
 	if !ic.item.HasSubtitle {
 		ic.item.HasSubtitle = true
 		_ = s.db.UpsertMediaItem(ctx, ic.item)

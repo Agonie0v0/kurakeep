@@ -87,6 +87,8 @@ func TestFanzaRejectsHTTP200ErrorPageAndRequiresProductEvidence(t *testing.T) {
 			_, _ = w.Write([]byte(`<html><body><h1>Service unavailable</h1></body></html>`))
 		case r.URL.Path == "/digital/videoa/-/detail/=/cid=ssis00002/":
 			_, _ = w.Write([]byte(`<html><body><h1>Welcome to Storefront</h1><p>Just a landing banner</p></body></html>`))
+		case r.URL.Path == "/digital/videoa/-/detail/=/cid=ssis00004/":
+			_, _ = w.Write([]byte(`<html><body><h1>Welcome to Storefront</h1><table><tr><td>Language</td><td>Japanese</td></tr></table></body></html>`))
 		case r.URL.Path == "/digital/videoa/-/detail/=/cid=ssis00003/":
 			// Valid product with 2 real fields (date + actors) even without rawNo row.
 			_, _ = w.Write([]byte(`<html><body><h1>SSIS-003 Genuine Movie</h1><table><tr><td>配信開始日：</td><td>2024/01/02</td></tr><tr><td>出演者：</td><td><a>女優A</a></td></tr></table></body></html>`))
@@ -104,6 +106,9 @@ func TestFanzaRejectsHTTP200ErrorPageAndRequiresProductEvidence(t *testing.T) {
 	}
 	if _, err := p.GetMovie(context.Background(), "ssis00002"); !errors.Is(err, metadata.ErrNotFound) {
 		t.Fatalf("HTTP 200 non-product page without evidence must return ErrNotFound, got %v", err)
+	}
+	if _, err := p.GetMovie(context.Background(), "ssis00004"); !errors.Is(err, metadata.ErrNotFound) {
+		t.Fatalf("unrelated storefront table treated as product: %v", err)
 	}
 	m, err := p.GetMovie(context.Background(), "ssis00003")
 	if err != nil || m.ReleaseDate != "2024-01-02" || len(m.Actors) != 1 {

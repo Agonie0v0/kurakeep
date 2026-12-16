@@ -84,6 +84,10 @@ export function LibraryRootsView({
   const [loading, setLoading] = useState(true);
   const [scanningId, setScanningId] = useState<number | null>(null);
   const [lastScanResult, setLastScanResult] = useState<MediaScanResult | null>(null);
+  const [pendingClaim, setPendingClaim] = useState<{
+    root: MediaRoot;
+    claim: NonNullable<MediaScanResult['claim_required']>;
+  } | null>(null);
 
   // 新增 / 编辑弹窗
   const [formOpen, setFormOpen] = useState(false);
@@ -199,15 +203,23 @@ export function LibraryRootsView({
     }
   };
 
-  const handleScanRoot = async (r: MediaRoot) => {
+  const handleScanRoot = async (r: MediaRoot, claim?: MediaScanResult['claim_required']) => {
     setScanningId(r.id);
     try {
-      const res = await api.scanMediaRoot(r.id);
+      const res = await api.scanMediaRoot(r.id, claim);
+      if (res.claim_required) {
+        setPendingClaim({ root: r, claim: res.claim_required });
+        return;
+      }
       setLastScanResult(res);
-      toast.success(
-        `扫描完成：${r.name}`,
-        `发现 ${res.discovered_dirs} 目录 · 新增 ${res.created_items} · 更新 ${res.updated_items} · 跳过 ${res.skipped_unchanged}`,
-      );
+      if (res.errors?.length) {
+        toast.warning(`扫描「${r.name}」发现 ${res.errors.length} 项异常`, res.errors[0]);
+      } else {
+        toast.success(
+          `扫描完成：${r.name}`,
+          `发现 ${res.discovered_dirs} 目录 · 新增 ${res.created_items} · 更新 ${res.updated_items} · 跳过 ${res.skipped_unchanged}`,
+        );
+      }
       await loadRoots();
       onRootsChanged?.();
     } catch (err) {
@@ -294,7 +306,7 @@ export function LibraryRootsView({
       {lastScanResult ? (
         <div className="library-filters">
           <Callout
-            tone={lastScanResult.offline ? 'danger' : 'ok'}
+            tone={lastScanResult.offline ? 'danger' : lastScanResult.errors?.length ? 'warn' : 'ok'}
             title={
               lastScanResult.offline
                 ? `目录 #${lastScanResult.root_id} 当前离线`
@@ -308,6 +320,9 @@ export function LibraryRootsView({
                 发现目录 {lastScanResult.discovered_dirs} · 新增 {lastScanResult.created_items} · 更新{' '}
                 {lastScanResult.updated_items} · 跳过未变更 {lastScanResult.skipped_unchanged} · 当前索引共{' '}
                 {lastScanResult.total_items} 部 ({formatBytes(lastScanResult.total_bytes)})
+                {lastScanResult.errors?.map((message, index) => (
+                  <span key={index}><br />{message}</span>
+                ))}
               </span>
             )}
           </Callout>
@@ -621,6 +636,25 @@ export function LibraryRootsView({
         initialRef={rootPath}
         onClose={() => setDirPickerOpen(false)}
         onSelect={(ref) => setRootPath(ref)}
+      />
+
+      <ConfirmDialog
+        open={pendingClaim !== null}
+        title="确认旧索引对应的原始存储"
+        tone="warning"
+        description="部分旧记录缺少存储或文件身份。请核对目录里的文件仍是原件。确认后将以当前内容建立校验记录，后续重整和删除会以此为准。"
+        detail={pendingClaim && (
+          <div>
+            <div>存储实例 {pendingClaim.claim.confirm_storage_scope}</div>
+            <div>原始路径 {pendingClaim.claim.confirm_root_path}</div>
+          </div>
+        )}
+        confirmLabel="已核对原件，开始扫描"
+        onCancel={() => setPendingClaim(null)}
+        onConfirm={() => {
+          if (pendingClaim) void handleScanRoot(pendingClaim.root, pendingClaim.claim);
+          setPendingClaim(null);
+        }}
       />
 
       {/* 安全确认 1：仅移除索引（绝不触碰磁盘/云盘文件） */}
