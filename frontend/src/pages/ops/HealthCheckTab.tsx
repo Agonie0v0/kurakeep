@@ -1,10 +1,16 @@
-import { useEffect, useRef } from 'react';
-import { RefreshCw, Stethoscope } from 'lucide-react';
-import { useToast } from '../../components/Toast';
-import { InlineRow, Panel, Skeleton } from '../../components/ui';
+import { useEffect, useState } from 'react';
+import { Download, Radar, RefreshCw, Stethoscope } from 'lucide-react';
+import { Callout, InlineRow, Panel, Stack } from '../../components/ui';
+import { api } from '../../lib/api';
 import { useDiagnostics } from '../../lib/diagnostics';
 import { formatShortTime } from '../../lib/format';
-import type { DiagnosticsResult, NavPage, SettingsTabId } from '../../types/api';
+import type {
+  BackfillSummary,
+  DiagnosticsResponse,
+  NavPage,
+  ScrapeJob,
+  SettingsTabId,
+} from '../../types/api';
 
 interface Probe {
   key: string;
@@ -21,29 +27,29 @@ const ms = (n: number | undefined) => (n && n > 0 ? `${n} ms` : '');
 const join = (...parts: Array<string | undefined>) =>
   parts.filter(Boolean).join(' · ');
 
-const PROBE_LABELS = [
-  '存储后端',
-  'MetaTube 内网',
-  'MetaTube 外网',
-  'ThePornDB',
-  'FFmpeg',
-  'AI 助手',
-  '推送通知',
-  'Emby 联动',
-  '后台定时调度',
-];
-
-function buildProbes(d: DiagnosticsResult): Probe[] {
+function buildProbes(d: DiagnosticsResponse): Probe[] {
   const aiBadge = !d.ai.enabled
     ? { badge: '未启用', tone: '' }
     : d.ai.configured
       ? { badge: '就绪', tone: 'b-ok' }
       : { badge: '未配置', tone: 'b-warn' };
 
+  const scraperBadge = !d.scraper.enabled
+    ? { badge: '未启用', tone: '' }
+    : d.scraper.ok
+      ? { badge: '在线', tone: 'b-ok' }
+      : { badge: '异常', tone: 'b-danger' };
+
+  const translatorBadge = !d.translator.enabled
+    ? { badge: '未开启', tone: '' }
+    : d.translator.configured
+      ? { badge: '就绪', tone: 'b-ok' }
+      : { badge: '待配置', tone: 'b-warn' };
+
   const notifyProbe: Probe = d.notify
     ? {
         key: 'notify',
-        label: '推送通知',
+        label: '通知',
         badge: !d.notify.enabled ? '未开启' : d.notify.configured ? '已启用' : '待配置',
         tone: !d.notify.enabled ? '' : d.notify.configured ? 'b-ok' : 'b-warn',
         meta: join(
@@ -52,23 +58,23 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
         ),
         actionRoute: 'settings',
         actionTab: 'notify',
-        actionLabel: '推送设置',
+        actionLabel: '通知设置',
       }
     : {
         key: 'notify',
-        label: '推送通知',
+        label: '通知',
         badge: '未开启',
         tone: '',
-        meta: 'Telegram / Bark / Webhook（默认关闭）',
+        meta: '',
         actionRoute: 'settings',
         actionTab: 'notify',
-        actionLabel: '推送设置',
+        actionLabel: '通知设置',
       };
 
   const embyProbe: Probe = d.emby
     ? {
         key: 'emby',
-        label: 'Emby 联动',
+        label: 'Emby',
         badge: !d.emby.enabled
           ? '未开启'
           : !d.emby.configured
@@ -83,17 +89,17 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
             : d.emby.ok
               ? 'b-ok'
               : 'b-danger',
-        meta: d.emby.message || '定点刷新与入库验收',
+        meta: d.emby.message || '',
         actionRoute: 'settings',
         actionTab: 'emby',
         actionLabel: 'Emby 设置',
       }
     : {
         key: 'emby',
-        label: 'Emby 联动',
+        label: 'Emby',
         badge: '未开启',
         tone: '',
-        meta: '定点刷新与异步验收（默认关闭）',
+        meta: '',
         actionRoute: 'settings',
         actionTab: 'emby',
         actionLabel: 'Emby 设置',
@@ -117,17 +123,22 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
             : d.tpdb.ok
               ? 'b-ok'
               : 'b-danger',
-        meta: join(ms(d.tpdb.latency_ms), d.tpdb.message || '欧美分类刮削源'),
+        meta: join(ms(d.tpdb.latency_ms), d.tpdb.message || '欧美影片资料'),
         actionRoute: 'settings',
         actionTab: 'storage',
-        actionLabel: '刮削源设置',
+        actionLabel: '资料源设置',
       }
     : null;
+
+  const storageLabel =
+    d.storage.backend === 'local'
+      ? '本地存储'
+      : `云盘${d.storage.backend ? ` ${d.storage.backend.toUpperCase()}` : ''}`;
 
   return [
     {
       key: 'storage',
-      label: `存储后端${d.storage.backend ? ` ${d.storage.backend.toUpperCase()}` : ''}`,
+      label: storageLabel,
       badge: d.storage.ok ? '在线' : '异常',
       tone: d.storage.ok ? 'b-ok' : 'b-danger',
       meta: join(ms(d.storage.latency_ms), d.storage.message),
@@ -136,29 +147,41 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
       actionLabel: '存储设置',
     },
     {
-      key: 'mt-internal',
-      label: 'MetaTube 内网',
-      badge: d.metatube_service.ok ? '在线' : '异常',
-      tone: d.metatube_service.ok ? 'b-ok' : 'b-danger',
+      key: 'scraper',
+      label: '内置多源刮削',
+      ...scraperBadge,
       meta: join(
-        d.metatube_service.ok ? `${d.metatube_service.providers_count} 个影片源` : '',
-        ms(d.metatube_service.latency_ms),
-        d.metatube_service.message,
+        `${d.scraper.providers_count} 个已启用源`,
+        d.scraper.custom_plugins > 0 ? `${d.scraper.custom_plugins} 个插件` : '',
+        ms(d.scraper.latency_ms),
+        d.scraper.message,
       ),
       actionRoute: 'settings',
       actionTab: 'storage',
-      actionLabel: '刮削源设置',
+      actionLabel: '刮削设置',
     },
     {
-      key: 'mt-external',
-      label: 'MetaTube 外网',
-      badge: d.metatube_scrape.ok ? '在线' : '异常',
-      tone: d.metatube_scrape.ok ? 'b-ok' : 'b-danger',
+      key: 'translator',
+      label: '翻译引擎',
+      ...translatorBadge,
+      meta: join(d.translator.provider, d.translator.target_lang, d.translator.message),
+      actionRoute: 'settings',
+      actionTab: 'storage',
+      actionLabel: '翻译设置',
+    },
+    {
+      key: 'openapi',
+      label: 'Open API',
+      badge: d.openapi.enabled ? '已启用' : '未开启',
+      tone: d.openapi.enabled ? 'b-ok' : '',
       meta: join(
-        d.metatube_scrape.provider,
-        ms(d.metatube_scrape.latency_ms),
-        d.metatube_scrape.message,
+        `有效密钥 ${d.openapi.active_keys} 个`,
+        d.openapi.allow_organize_submit ? '允许触发整理' : '仅元数据查询',
+        d.openapi.webhook_configured ? '已配置回调' : '',
       ),
+      actionRoute: 'settings',
+      actionTab: 'storage',
+      actionLabel: 'Open API',
     },
     ...(tpdbProbe ? [tpdbProbe] : []),
     {
@@ -184,7 +207,7 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
     embyProbe,
     {
       key: 'scheduler',
-      label: '后台定时调度',
+      label: '定时整理',
       badge: d.scheduler.enabled ? '已启用' : '手动模式',
       tone: d.scheduler.enabled ? 'b-ok' : '',
       meta: join(
@@ -193,136 +216,155 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
       ),
       actionRoute: 'settings',
       actionTab: 'engine',
-      actionLabel: '调度设置',
+      actionLabel: '整理计划',
     },
   ];
 }
 
 export interface HealthCheckTabProps {
   onNavigate?: (page: NavPage, subTab?: string) => void;
-  autoDiagnose?: boolean;
-  onAutoDiagnoseHandled?: () => void;
 }
 
-export function HealthCheckTab({
-  onNavigate,
-  autoDiagnose = false,
-  onAutoDiagnoseHandled,
-}: HealthCheckTabProps) {
-  const toast = useToast();
-  const {
-    diagnostics: diag,
-    loading: diagLoading,
-    initialized,
-    error: diagError,
-    hasChecked,
-    runCheck,
-  } = useDiagnostics();
-
-  const autoCheckedRef = useRef(false);
-  useEffect(() => {
-    if (!autoDiagnose) return;
-    onAutoDiagnoseHandled?.();
-    autoCheckedRef.current = true;
-    void runCheck(true);
-  }, [autoDiagnose, onAutoDiagnoseHandled, runCheck]);
+export function HealthCheckTab({ onNavigate }: HealthCheckTabProps) {
+  const { diagnostics, loading, error, runCheck } = useDiagnostics();
+  const [backfill, setBackfill] = useState<BackfillSummary | null>(null);
+  const [jobs, setJobs] = useState<ScrapeJob[]>([]);
 
   useEffect(() => {
-    if (autoDiagnose) return;
-    if (!initialized || diagLoading || autoCheckedRef.current) return;
-    if (!hasChecked || diag?.stale) {
-      autoCheckedRef.current = true;
-      void runCheck(false);
-    }
-  }, [autoDiagnose, initialized, diagLoading, hasChecked, diag?.stale, runCheck]);
+    let active = true;
+    void api.getBackfillSummary().then((sum) => {
+      if (active) setBackfill(sum);
+    }).catch(() => {});
+    void api.listScrapeJobs({ limit: 100 }).then((res) => {
+      if (active) setJobs(Array.isArray(res.items) ? res.items : []);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [diagnostics?.checked_at]);
 
-  const prevErrorRef = useRef('');
-  useEffect(() => {
-    if (diagError && diagError !== prevErrorRef.current) {
-      toast.error('体检失败', diagError);
-    }
-    prevErrorRef.current = diagError;
-  }, [diagError, toast]);
-
-  const probes = diag ? buildProbes(diag) : null;
-  const diagFailed = Boolean(diagError && !probes);
-
-  let cacheSummaryText = '全链路连接与依赖状态检查';
-  if (diag?.checked_at) {
-    const baseTime = `上次体检 ${formatShortTime(diag.checked_at)}`;
-    if (!diag.stale && typeof diag.expires_at === 'number' && diag.expires_at > 0) {
-      const remainMin = Math.max(
-        1,
-        Math.ceil((diag.expires_at - Math.floor(Date.now() / 1000)) / 60),
-      );
-      cacheSummaryText = `${baseTime} · 缓存有效（剩余 ${remainMin} 分钟）`;
-    } else if (diag.stale) {
-      cacheSummaryText = `${baseTime} · 缓存已过期`;
-    } else {
-      cacheSummaryText = baseTime;
-    }
-  }
+  const jobCounts = {
+    total: jobs.length,
+    running: jobs.filter((j) => j.status === 'running' || j.status === 'pending').length,
+    done: jobs.filter((j) => j.status === 'done').length,
+    partial: jobs.filter((j) => j.status === 'partial_assets').length,
+    failed: jobs.filter((j) => j.status === 'failed' || j.status === 'needs_review').length,
+  };
 
   return (
     <div className="stack" data-testid="ops-health-page">
       <div className="kk-bar">
-        <span className="t-meta">{cacheSummaryText}</span>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={diagLoading}
-          onClick={() => void runCheck(true)}
-          data-testid="run-diagnostics"
-        >
-          {diagLoading ? (
-            <RefreshCw size={14} className="kk-spin" aria-hidden="true" />
-          ) : (
-            <Stethoscope size={14} aria-hidden="true" />
-          )}
-          {diagLoading ? '体检中…' : '一键重新体检'}
-        </button>
+        <span className="t-meta">
+          {diagnostics ? `上次检查 ${formatShortTime(diagnostics.checked_at)}` : '暂无检查记录'}
+        </span>
+        <InlineRow gap="2">
+          <a
+            href={api.exportDiagnosticsUrl()}
+            download="kurakeep-diagnostics.json"
+            className="btn"
+            data-testid="export-diagnostics"
+          >
+            <Download size={14} aria-hidden="true" />
+            导出脱敏诊断信息
+          </a>
+          <button
+            type="button"
+            className="btn"
+            disabled={loading}
+            onClick={() => void runCheck(true)}
+            data-testid="probe-all-scrapers"
+          >
+            <Radar size={14} aria-hidden="true" />
+            探活全部数据源
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={loading}
+            onClick={() => void runCheck(false)}
+            data-testid="run-diagnostics"
+          >
+            {loading ? <RefreshCw size={14} className="kk-spin" /> : <Stethoscope size={14} />}
+            {loading ? '检查中…' : '检查连接'}
+          </button>
+        </InlineRow>
       </div>
-
-      <Panel title="全链路健康检查" aria-busy={diagLoading}>
-        <div className="health-grid" data-testid="health-panel">
-          {probes
-            ? probes.map((p) => (
-                <div className="kv u-gap-1" key={p.key}>
-                  <InlineRow justify="between" gap="2">
-                    <span className="t-item">{p.label}</span>
-                    <span className={`badge ${p.tone}`}>{p.badge}</span>
-                  </InlineRow>
-                  <span className="t-meta mono u-break-word">{p.meta || '—'}</span>
-                  {p.actionRoute && onNavigate ? (
-                    <div>
-                      <button
-                        type="button"
-                        className="text-button"
-                        onClick={() => onNavigate(p.actionRoute!, p.actionTab)}
-                      >
-                        {p.actionLabel} →
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              ))
-            : PROBE_LABELS.map((label) => (
-                <div className="kv u-gap-1" key={label}>
-                  <InlineRow justify="between" gap="2">
-                    <span className="t-item">{label}</span>
-                    <span className={`badge ${diagFailed ? 'b-danger' : ''}`}>
-                      {diagFailed ? '失败' : '检测中'}
-                    </span>
-                  </InlineRow>
-                  {diagFailed ? (
-                    <span className="t-meta">体检请求失败，请重试</span>
-                  ) : (
-                    <Skeleton size="sm" width="70" />
-                  )}
-                </div>
-              ))}
-        </div>
-      </Panel>
+      {error && <Callout role="alert" tone="danger">{error}</Callout>}
+      {diagnostics && (
+        <Panel aria-busy={loading}>
+          <div className="health-grid" data-testid="health-panel">
+            {buildProbes(diagnostics).map((p) => (
+              <div className="kv u-gap-1" key={p.key}>
+                <InlineRow justify="between" gap="2">
+                  <span className="t-item">{p.label}</span>
+                  <span className={`badge ${p.tone}`}>{p.badge}</span>
+                </InlineRow>
+                {p.meta && <span className="t-meta mono u-break-word">{p.meta}</span>}
+                {p.actionRoute && onNavigate && (
+                  <div>
+                    <button className="text-button" onClick={() => onNavigate(p.actionRoute!, p.actionTab)}>
+                      {p.actionLabel} →
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </Panel>
+      )}
+      {diagnostics?.scraper_providers && diagnostics.scraper_providers.length > 0 && (
+        <Panel title="内置刮削源连通性明细">
+          <div className="health-grid" data-testid="scraper-providers-health">
+            {diagnostics.scraper_providers.map((sp) => (
+              <div className="kv u-gap-1" key={sp.provider}>
+                <InlineRow justify="between" gap="2">
+                  <span className="t-item mono">{sp.provider}</span>
+                  <span className={`badge ${sp.ok ? 'b-ok' : 'b-danger'}`}>
+                    {sp.ok ? '正常' : '异常'}
+                  </span>
+                </InlineRow>
+                <span className="t-meta mono u-break-word">
+                  {join(ms(sp.latency_ms), sp.sample_number, sp.title || sp.message)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </Panel>
+      )}
+      {backfill && (
+        <Panel
+          title="媒体补齐与刮削任务统计"
+          actions={
+            onNavigate ? (
+              <button type="button" className="text-button" onClick={() => onNavigate('library')}>
+                前往媒体库 →
+              </button>
+            ) : undefined
+          }
+        >
+          <Stack gap="3">
+            <div className="health-grid" data-testid="health-backfill-stats">
+              <div className="kv u-gap-1">
+                <span className="t-label">索引媒体</span>
+                <span className="t-item mono">{backfill.total_items} 部（缺核心资源 {backfill.items_missing_core} 部）</span>
+              </div>
+              <div className="kv u-gap-1">
+                <span className="t-label">刮削 / 补齐任务</span>
+                <span className="t-item mono">
+                  共 {jobCounts.total} · 完成 {jobCounts.done} · 进行中 {jobCounts.running} · 部分 {jobCounts.partial} · 异常 {jobCounts.failed}
+                </span>
+              </div>
+            </div>
+            {Object.keys(backfill.missing_by_kind ?? {}).length > 0 && (
+              <InlineRow gap="2" wrap>
+                {Object.entries(backfill.missing_by_kind).map(([kind, count]) => (
+                  <span key={kind} className="badge mono">
+                    缺 {kind}: {count}
+                  </span>
+                ))}
+              </InlineRow>
+            )}
+          </Stack>
+        </Panel>
+      )}
     </div>
   );
 }

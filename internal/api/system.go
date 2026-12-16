@@ -10,10 +10,12 @@ import (
 )
 
 func (s *Server) handleSystemVersion(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, s.updater.VersionStatus(r.Context()))
 }
 
 func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	q := strings.TrimSpace(r.URL.Query().Get("force"))
 	force := strings.EqualFold(q, "true") || q == "1"
 	res := s.updater.Check(r.Context(), force)

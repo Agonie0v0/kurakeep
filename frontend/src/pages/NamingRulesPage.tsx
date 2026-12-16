@@ -37,7 +37,7 @@ export function NamingRulesPage({
       <PageHeader title="命名规则" />
       <SectionTabs<NamingTabId>
         id="naming"
-        label="命名规则标签"
+        label="命名规则"
         active={currentTab}
         onChange={handleTabChange}
         tabs={[

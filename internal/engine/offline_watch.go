@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -320,6 +321,9 @@ func listOfflineTasksForConfig(ctx context.Context, client storage.Client, cfg c
 	}
 	if pl, ok := client.(storage.OfflinePathLister); ok && pl != nil {
 		var paths []string
+		if cfg.Article.Inbox != "" {
+			paths = append(paths, cfg.Article.Inbox)
+		}
 		for _, r := range configuredInboxRoutes(cfg, "all") {
 			if ref := strings.TrimSpace(r.ref); ref != "" {
 				paths = append(paths, ref)
@@ -373,31 +377,41 @@ func isOfflineTaskActive(task storage.OfflineTask) bool {
 type offlineTaskSnapshot struct {
 	active []storage.OfflineTask
 	done   []storage.OfflineTask
+	other  []storage.OfflineTask
 }
 
-func loadOfflineTaskSnapshot(ctx context.Context, client storage.Client, cfg config.AppConfig) offlineTaskSnapshot {
+func loadOfflineTaskSnapshot(ctx context.Context, client storage.Client, cfg config.AppConfig) (offlineTaskSnapshot, error) {
 	var snap offlineTaskSnapshot
 	listRes, supported, err := listOfflineTasksForConfig(ctx, client, cfg)
 	if !supported || err != nil {
-		return snap
+		return snap, err
 	}
 	for _, task := range listRes.Tasks {
 		if isOfflineTaskActive(task) {
 			snap.active = append(snap.active, task)
 		} else if isOfflineTaskDone(task) {
 			snap.done = append(snap.done, task)
+		} else {
+			snap.other = append(snap.other, task)
 		}
 	}
-	return snap
+	return snap, nil
 }
 
-func (s offlineTaskSnapshot) matchingActiveTask(backend string, item inboxWorkItem) (storage.OfflineTask, bool) {
+func (s offlineTaskSnapshot) skipReason(backend string, item inboxWorkItem) string {
 	for _, t := range s.active {
 		if offlineTaskMatchesWorkItem(backend, t, item) {
-			return t, true
+			return fmt.Sprintf("离线下载进行中 (%.0f%%)，跳过未完成条目", t.Percent)
 		}
 	}
-	return storage.OfflineTask{}, false
+	if item.article != nil {
+		for _, t := range s.other {
+			if offlineTaskMatchesWorkItem(backend, t, item) {
+				return "Article 离线任务失败、取消或状态未知，保留原处"
+			}
+		}
+	}
+	return ""
 }
 
 func (s offlineTaskSnapshot) matchesDoneTask(backend string, item inboxWorkItem) bool {

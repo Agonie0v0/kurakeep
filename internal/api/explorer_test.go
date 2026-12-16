@@ -373,10 +373,10 @@ func TestExplorerCD2FullOperationsAndSecurity(t *testing.T) {
 			ReadOnly:             false,
 		},
 		{
-			ID:        "/115/inbox/subdir",
-			Name:      "subdir",
-			FullPath:  "/115/inbox/subdir",
-			IsDir:     true,
+			ID:                  "/115/inbox/subdir",
+			Name:                "subdir",
+			FullPath:            "/115/inbox/subdir",
+			IsDir:               true,
 			HasDetailProperties: true,
 		},
 	}

@@ -1,6 +1,18 @@
 import type {
+  APIKeyInfo,
+  ActorConflict,
+  ActorDetail,
+  ActorInput,
+  ActorSyncResult,
+  ActorView,
   AppConfigPatch,
+  ArticleConfig,
+  ArtworkActionResult,
   AuthMeResponse,
+  BackfillOptions,
+  BackfillProgress,
+  BackfillRunResult,
+  BackfillSummary,
   BackendType,
   BackupItem,
   BackupRestoreResponse,
@@ -8,20 +20,22 @@ import type {
   BlockSourceResponse,
   CategoryConfig,
   ConfigImportResponse,
+  CreatedAPIKey,
   DashboardResponse,
   PanelResponse,
-  PanelConnections,
   DeadlinksListResponse,
   DeadlinksScanResponse,
-  DiagnosticsResult,
+  DiagnosticsResponse,
   DirListResponse,
   DuplicateGroup,
   DuplicateResolveResponse,
+  EmbyBackfillOptions,
   EmbyBrowseMode,
   EmbyBrowseResponse,
   EmbyGenresResponse,
   EmbyItemDetailResponse,
   EmbyStatusResponse,
+  EmbySyncStatus,
   EmbyTestResponse,
   EmbyVerifyResponse,
   ExplorerCopyPayload,
@@ -47,16 +61,34 @@ import type {
   LearnCandidate,
   LibrarySummary,
   LogEntry,
-  MetaTubeMovieResponse,
-  MetaTubeSearchPayload,
-  MetaTubeSearchResponse,
-  MetaTubeTestResponse,
+  MediaBatchResult,
+  MediaDetail,
+  MediaItemMetaUpdate,
+  MediaItemsQuery,
+  MediaItemsResponse,
+  MediaProbeResult,
+  MediaReorganizeOptions,
+  MediaReorganizeResult,
+  MediaRescrapeOptions,
+  MediaRescrapeResult,
+  MediaRoot,
+  MediaRootInput,
+  MediaScanResult,
+  MergePreview,
+  NFODocumentView,
   NotifyConfigPatch,
   NotifyTestResponse,
   OfflineListResponse,
   OfflineRetryPayload,
   OfflineSubmitResponse,
+  OrganizePlanRecord,
   PublicAppConfig,
+  ReplacementExecutePayload,
+  ReplacementExecuteResult,
+  ReplacementPlan,
+  ReplacementPreviewPayload,
+  ReplacementRecord,
+  ReplacementRestoreResult,
   ReviewItem,
   RewashExecuteItem,
   RewashExecuteResponse,
@@ -67,11 +99,30 @@ import type {
   RunRollbackResponse,
   SandboxReplayResponse,
   SandboxResultItem,
+  ScrapeJob,
+  ScraperConfigPatch,
+  ScraperMovieResponse,
+  ScraperPluginTestPayload,
+  ScraperPluginTestResponse,
+  ScraperProvidersResponse,
+  ScraperSearchPayload,
+  ScraperSearchResponse,
+  ScraperTestResponse,
+  ScraperURLPayload,
+  ScraperURLResponse,
   StorageTestResponse,
+  SubtitleDownloadOptions,
+  SubtitleFileView,
+  SubtitlePreview,
+  SubtitleSearchQuery,
+  SubtitleSearchResult,
   SystemStatus,
   SystemVersionInfo,
+  TPDBConfigPatch,
   TPDBTestResponse,
   TitleAlias,
+  TranslatorConfigPatch,
+  TranslatorTestResponse,
   UpdateCheckResponse,
   UpdateState,
   WordsConfig,
@@ -223,8 +274,6 @@ export const api = {
   getStatus: (signal?: AbortSignal) => request<SystemStatus>('/api/status', { signal }, { timeoutMs: 8_000 }),
   getDashboard: () => request<DashboardResponse>('/api/dashboard'),
   getPanel: (signal?: AbortSignal) => request<PanelResponse>('/api/panel', { signal }),
-  getConnections: (signal: AbortSignal) =>
-    request<PanelConnections>('/api/panel/connections', { signal }),
 
   // Run & Logs
   triggerRun: (dry_run?: boolean) =>
@@ -284,11 +333,14 @@ export const api = {
   rescrapeReview: async (
     id: number,
     payload: {
-      number: string;
+      number?: string;
       title?: string;
-      type: string;
+      type?: string;
       provider?: string;
       movie_id?: string;
+      url?: string;
+      providers?: string[];
+      locked_fields?: string[];
     },
   ): Promise<ReviewItem> => {
     const res = await request<ReviewItem | { item: ReviewItem }>(
@@ -468,6 +520,7 @@ export const api = {
   getHistoryItem: (id: number, signal?: AbortSignal) =>
     request<HistoryItem>(`/api/history/${encodeURIComponent(String(id))}`, { signal }),
   queryHistory: (params: {
+    run_id?: number;
     page?: number;
     page_size?: number;
     media_type?: string;
@@ -487,6 +540,7 @@ export const api = {
     const sp = new URLSearchParams();
     sp.set('page', String(params.page ?? 1));
     sp.set('page_size', String(params.page_size ?? 25));
+    if (params.run_id !== undefined) sp.set('run_id', String(params.run_id));
     if (params.media_type) sp.set('media_type', params.media_type);
     if (params.action) sp.set('action', params.action);
     if (params.q) sp.set('q', params.q);
@@ -517,23 +571,12 @@ export const api = {
     }),
 
   // Offline Download
-  listOfflineTasks: (
-    opts: boolean | { sync?: boolean; force?: boolean } = false,
-  ) => {
-    const force = typeof opts === 'boolean' ? opts : Boolean(opts?.force);
-    const sync =
-      force || (typeof opts === 'object' && opts !== null && Boolean(opts.sync));
-    const path = force
-      ? '/api/offline/tasks?sync=1&force=1'
-      : sync
-        ? '/api/offline/tasks?sync=1'
-        : '/api/offline/tasks';
-    return request<OfflineListResponse>(
-      path,
+  listOfflineTasks: (sync = false) =>
+    request<OfflineListResponse>(
+      sync ? '/api/offline/tasks?sync=1' : '/api/offline/tasks',
       {},
       { timeoutMs: sync ? 30_000 : 10_000 },
-    );
-  },
+    ),
   addOfflineTasks: (payload: {
     urls: string[];
     torrents?: File[];
@@ -725,24 +768,355 @@ export const api = {
       body: JSON.stringify({ ref }),
     }),
 
-  // Scrape Lab (MetaTube)
-  searchMetaTube: (payload: MetaTubeSearchPayload) =>
-    request<MetaTubeSearchResponse>('/api/metatube/search', {
+  // Built-in Multi-Source Scraper & Translator (KuraKeep 2.0)
+  listScraperProviders: () =>
+    request<ScraperProvidersResponse>('/api/scraper/providers'),
+  testScraper: (
+    override?: {
+      provider?: string;
+      sample?: string;
+      scraper?: ScraperConfigPatch;
+      tpdb?: TPDBConfigPatch;
+      proxy_url?: string;
+      timeout_sec?: number;
+      providers?: ScraperConfigPatch['providers'];
+    },
+  ) =>
+    request<ScraperTestResponse>('/api/scraper/test', {
+      method: 'POST',
+      body: JSON.stringify(override ?? {}),
+    }),
+  searchScraper: (payload: ScraperSearchPayload) =>
+    request<ScraperSearchResponse>('/api/scraper/search', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  getMetaTubeMovie: (provider: string, id: string) =>
-    request<MetaTubeMovieResponse>(
-      `/api/metatube/movie?provider=${encodeURIComponent(provider)}&id=${encodeURIComponent(id)}`,
+  getScraperMovie: (provider: string, id: string, noCache = false) => {
+    const sp = new URLSearchParams({ provider, id });
+    if (noCache) sp.set('no_cache', '1');
+    return request<ScraperMovieResponse>(`/api/scraper/movie?${sp.toString()}`);
+  },
+  scrapeScraperUrl: (payload: ScraperURLPayload) =>
+    request<ScraperURLResponse>('/api/scraper/url', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  testScraperPlugin: (payload: ScraperPluginTestPayload) =>
+    request<ScraperPluginTestResponse>('/api/scraper/plugins/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  clearScraperCache: (provider?: string) =>
+    request<{ ok: boolean; deleted: number }>('/api/scraper/cache/clear', {
+      method: 'POST',
+      body: JSON.stringify(provider ? { provider } : {}),
+    }),
+  testTranslator: (
+    payload?: {
+      text?: string;
+      actors?: string[];
+      translator?: TranslatorConfigPatch;
+    } & TranslatorConfigPatch,
+  ) =>
+    request<TranslatorTestResponse>('/api/translator/test', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
+
+  // Pro Media Library (KuraKeep 2.0)
+  listMediaRoots: (params?: { category_id?: string; backend?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.category_id) sp.set('category_id', params.category_id);
+    if (params?.backend) sp.set('backend', params.backend);
+    const qs = sp.toString();
+    return request<{ items: MediaRoot[] }>(qs ? `/api/media/roots?${qs}` : '/api/media/roots');
+  },
+  createMediaRoot: (input: MediaRootInput) =>
+    request<MediaRoot>('/api/media/roots', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  updateMediaRoot: (id: number, input: Partial<MediaRootInput>) =>
+    request<MediaRoot>(`/api/media/roots/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  deleteMediaRoot: (
+    id: number,
+    opts?: { delete_index_items?: boolean; delete_files?: boolean; confirm?: boolean },
+  ) =>
+    request<{ ok: boolean }>(`/api/media/roots/${id}`, {
+      method: 'DELETE',
+      body: JSON.stringify(opts ?? {}),
+    }),
+  scanMediaRoot: (id: number) =>
+    request<MediaScanResult>(`/api/media/roots/${id}/scan`, {
+      method: 'POST',
+    }),
+  listMediaItems: (params: MediaItemsQuery = {}, signal?: AbortSignal) => {
+    const sp = new URLSearchParams();
+    sp.set('page', String(params.page ?? 1));
+    sp.set('page_size', String(params.page_size ?? 25));
+    if (params.root_id !== undefined && params.root_id > 0) sp.set('root_id', String(params.root_id));
+    if (params.category_id) sp.set('category_id', params.category_id);
+    if (params.q) sp.set('q', params.q);
+    if (params.actor) sp.set('actor', params.actor);
+    if (params.tag) sp.set('tag', params.tag);
+    if (params.quality) sp.set('quality', params.quality);
+    if (params.missing_asset_kind) sp.set('missing_asset_kind', params.missing_asset_kind);
+    if (params.has_subtitle !== undefined) sp.set('has_subtitle', params.has_subtitle ? 'true' : 'false');
+    return request<MediaItemsResponse>(`/api/media/items?${sp.toString()}`, { signal });
+  },
+  getMediaItem: (id: number, signal?: AbortSignal) =>
+    request<MediaDetail>(`/api/media/items/${id}`, { signal }),
+  updateMediaItem: (id: number, patch: MediaItemMetaUpdate) =>
+    request<MediaDetail>(`/api/media/items/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteMediaItem: (id: number) =>
+    request<{ ok: boolean }>(`/api/media/items/${id}`, { method: 'DELETE' }),
+  getMediaItemNFO: (id: number) =>
+    request<NFODocumentView>(`/api/media/items/${id}/nfo`),
+  updateMediaItemNFO: (id: number, xml: string) =>
+    request<MediaDetail>(`/api/media/items/${id}/nfo`, {
+      method: 'PUT',
+      body: JSON.stringify({ xml }),
+    }),
+  rescrapeMediaItem: (id: number, opts?: MediaRescrapeOptions) =>
+    request<MediaRescrapeResult>(`/api/media/items/${id}/rescrape`, {
+      method: 'POST',
+      body: JSON.stringify(opts ?? {}),
+    }),
+  reorganizeMediaItem: (id: number, opts?: MediaReorganizeOptions) =>
+    request<MediaReorganizeResult>(`/api/media/items/${id}/reorganize`, {
+      method: 'POST',
+      body: JSON.stringify(opts ?? {}),
+    }),
+  probeMediaItem: (id: number) =>
+    request<MediaProbeResult>(`/api/media/items/${id}/probe`, {
+      method: 'POST',
+    }),
+  cropMediaArtwork: (id: number, crop: { x: number; y: number; w: number; h: number }) =>
+    request<ArtworkActionResult>(`/api/media/items/${id}/artwork/crop`, {
+      method: 'POST',
+      body: JSON.stringify(crop),
+    }),
+  watermarkMediaArtwork: (
+    id: number,
+    opts?: { badges?: string[]; position?: string; style?: string },
+  ) =>
+    request<ArtworkActionResult>(`/api/media/items/${id}/artwork/watermark`, {
+      method: 'POST',
+      body: JSON.stringify(opts ?? {}),
+    }),
+  uploadMediaArtworkFile: (id: number, kind: string, file: File) => {
+    const fd = new FormData();
+    fd.append('kind', kind);
+    fd.append('file', file);
+    return request<ArtworkActionResult>(`/api/media/items/${id}/artwork/upload`, {
+      method: 'POST',
+      body: fd,
+    });
+  },
+  uploadMediaArtworkUrl: (id: number, kind: string, image_url: string) =>
+    request<ArtworkActionResult>(`/api/media/items/${id}/artwork/upload`, {
+      method: 'POST',
+      body: JSON.stringify({ kind, image_url }),
+    }),
+  listMediaSubtitles: (id: number) =>
+    request<{ items: SubtitleFileView[] }>(`/api/media/items/${id}/subtitles`),
+  getMediaSubtitle: (id: number, assetId: number, maxLines?: number) =>
+    request<SubtitlePreview>(
+      `/api/media/items/${id}/subtitles/${assetId}${maxLines ? `?max_lines=${maxLines}` : ''}`,
+    ),
+  updateMediaSubtitle: (id: number, assetId: number, text: string) =>
+    request<SubtitleFileView>(`/api/media/items/${id}/subtitles/${assetId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ text }),
+    }),
+  searchMediaSubtitles: (id: number, query?: SubtitleSearchQuery) =>
+    request<{ items: SubtitleSearchResult[]; warnings: string[] }>(
+      `/api/media/items/${id}/subtitles/search`,
+      {
+        method: 'POST',
+        body: JSON.stringify(query ?? {}),
+      },
+    ),
+  downloadMediaSubtitle: (
+    id: number,
+    payload: SubtitleDownloadOptions & {
+      result?: SubtitleSearchResult;
+    } & Partial<{
+      provider: string;
+      id: string;
+      title: string;
+      lang: string;
+      filename: string;
+      download_url: string;
+      score: number;
+      downloads: number;
+    }>,
+  ) =>
+    request<SubtitleFileView>(`/api/media/items/${id}/subtitles/download`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getBackfillSummary: (params?: { root_id?: number; category_id?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.root_id) sp.set('root_id', String(params.root_id));
+    if (params?.category_id) sp.set('category_id', params.category_id);
+    const qs = sp.toString();
+    return request<BackfillSummary>(
+      qs ? `/api/media/backfill/summary?${qs}` : '/api/media/backfill/summary',
+    );
+  },
+  runBackfill: (opts?: BackfillOptions & { async?: boolean }) =>
+    request<BackfillRunResult | { ok: boolean; accepted: boolean; progress: BackfillProgress }>(
+      '/api/media/backfill/run',
+      {
+        method: 'POST',
+        body: JSON.stringify(opts ?? {}),
+      },
+    ),
+  getBackfillStatus: () => request<BackfillProgress>('/api/media/backfill/status'),
+  batchRescrapeMedia: (item_ids: number[], options?: MediaRescrapeOptions) =>
+    request<MediaBatchResult>('/api/media/batch/rescrape', {
+      method: 'POST',
+      body: JSON.stringify({ item_ids, ...(options ? { options } : {}) }),
+    }),
+  batchProbeMedia: (item_ids: number[]) =>
+    request<MediaBatchResult>('/api/media/batch/probe', {
+      method: 'POST',
+      body: JSON.stringify({ item_ids }),
+    }),
+  listScrapeJobs: (params?: { status?: string; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.status) sp.set('status', params.status);
+    if (params?.limit) sp.set('limit', String(params.limit));
+    const qs = sp.toString();
+    return request<{ items: ScrapeJob[] }>(qs ? `/api/scrape/jobs?${qs}` : '/api/scrape/jobs');
+  },
+  retryScrapeJob: (id: number) =>
+    request<ScrapeJob>(`/api/scrape/jobs/${id}/retry`, { method: 'POST' }),
+  listOrganizePlans: (params?: { run_id?: number; source_key?: string; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.run_id) sp.set('run_id', String(params.run_id));
+    if (params?.source_key) sp.set('source_key', params.source_key);
+    if (params?.limit) sp.set('limit', String(params.limit));
+    const qs = sp.toString();
+    return request<{ items: OrganizePlanRecord[] }>(
+      qs ? `/api/organize/plans?${qs}` : '/api/organize/plans',
+    );
+  },
+  approveOrganizePlan: (id: number) =>
+    request<{ ok: boolean; record: HistoryItem }>(`/api/organize/plans/${id}/approve`, {
+      method: 'POST',
+    }),
+
+  // Pro Actors (KuraKeep 2.0)
+  syncActors: () => request<ActorSyncResult>('/api/actors/sync', { method: 'POST' }),
+  listActors: (params?: { q?: string; sync_status?: string; limit?: number; offset?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set('q', params.q);
+    if (params?.sync_status) sp.set('sync_status', params.sync_status);
+    if (params?.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params?.offset !== undefined) sp.set('offset', String(params.offset));
+    const qs = sp.toString();
+    return request<{ items: ActorView[] }>(qs ? `/api/actors?${qs}` : '/api/actors');
+  },
+  upsertActor: (input: ActorInput) =>
+    request<ActorView>('/api/actors', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  getActor: (id: number) => request<ActorDetail>(`/api/actors/${id}`),
+  patchActor: (id: number, patch: Partial<Omit<ActorInput, 'id'>>) =>
+    request<ActorView>(`/api/actors/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteActor: (id: number) =>
+    request<{ ok: boolean }>(`/api/actors/${id}`, { method: 'DELETE' }),
+  listActorConflicts: () => request<{ items: ActorConflict[] }>('/api/actors/conflicts'),
+  previewActorMerge: (target_id: number, source_ids: number[]) =>
+    request<MergePreview>('/api/actors/merge/preview', {
+      method: 'POST',
+      body: JSON.stringify({ target_id, source_ids }),
+    }),
+  mergeActors: (target_id: number, source_ids: number[]) =>
+    request<{ ok: boolean; preview: MergePreview }>('/api/actors/merge', {
+      method: 'POST',
+      body: JSON.stringify({ target_id, source_ids }),
+    }),
+  startActorEmbySync: (opts?: EmbyBackfillOptions) =>
+    request<EmbySyncStatus>('/api/actors/emby-sync', {
+      method: 'POST',
+      body: JSON.stringify(opts ?? {}),
+    }),
+  getActorEmbySyncStatus: () => request<EmbySyncStatus>('/api/actors/emby-sync/status'),
+  cancelActorEmbySync: () =>
+    request<{ ok: boolean; status: EmbySyncStatus }>('/api/actors/emby-sync/cancel', {
+      method: 'POST',
+    }),
+
+  // Intelligent Replacement (KuraKeep 2.0)
+  listReplacementRecords: (params?: {
+    status?: string;
+    media_item_id?: number;
+    limit?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.status) sp.set('status', params.status);
+    if (params?.media_item_id) sp.set('media_item_id', String(params.media_item_id));
+    if (params?.limit) sp.set('limit', String(params.limit));
+    const qs = sp.toString();
+    return request<{ items: ReplacementRecord[] }>(
+      qs ? `/api/replacement/records?${qs}` : '/api/replacement/records',
+    );
+  },
+  previewReplacement: (payload: ReplacementPreviewPayload) =>
+    request<ReplacementPlan>('/api/replacement/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  executeReplacement: (payload: ReplacementExecutePayload) =>
+    request<ReplacementExecuteResult>('/api/replacement/execute', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  restoreReplacement: (id: number) =>
+    request<ReplacementRestoreResult>(`/api/replacement/records/${id}/restore`, {
+      method: 'POST',
+    }),
+
+  // Open API Key Management
+  listAPIKeys: () => request<{ items: APIKeyInfo[] }>('/api/open-api/keys'),
+  createAPIKey: (payload: {
+    name: string;
+    scopes: string[];
+    allowed_dirs?: string[];
+    rate_limit_rpm?: number;
+    expires_at?: number;
+  }) =>
+    request<CreatedAPIKey>('/api/open-api/keys', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteAPIKey: (id: number, mode?: 'delete' | 'revoke') =>
+    request<{ ok: boolean }>(
+      `/api/open-api/keys/${id}${mode === 'revoke' ? '?mode=revoke' : ''}`,
+      { method: 'DELETE' },
     ),
 
   // Diagnostics
-  getDiagnostics: () => request<DiagnosticsResult>('/api/diagnostics'),
-  runDiagnostics: (force = true) =>
-    request<DiagnosticsResult>('/api/diagnostics/check', {
+  getDiagnostics: () => request<DiagnosticsResponse>('/api/diagnostics'),
+  runDiagnostics: (force = true, probe_scraper = false) =>
+    request<DiagnosticsResponse>('/api/diagnostics/check', {
       method: 'POST',
-      body: JSON.stringify({ force }),
+      body: JSON.stringify({ force, probe_scraper }),
     }),
+  exportDiagnosticsUrl: () => '/api/diagnostics/export',
 
   // Config & Words
   getConfig: () => request<PublicAppConfig>('/api/config'),
@@ -760,6 +1134,18 @@ export const api = {
   resetWords: () => request<WordsConfig>('/api/words/reset', { method: 'POST' }),
 
   // Tests & Dirs & Images & Presets
+  classifyArticle: (payload: {
+    section: string;
+    category: string;
+    name: string;
+    article: ArticleConfig;
+    categories: CategoryConfig[];
+  }, signal?: AbortSignal) =>
+    request<{ target: string; number: string; reason: string }>('/api/article/classify', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+    }),
   getCategoryPresets: () =>
     request<{ items: CategoryConfig[] }>('/api/categories/presets'),
   testStorage: (
@@ -768,22 +1154,10 @@ export const api = {
       cd2_address: string;
       cd2_token: string;
       cookies_115: string;
+      local_root: string;
     }>,
   ) =>
     request<StorageTestResponse>('/api/test/storage', {
-      method: 'POST',
-      body: JSON.stringify(override ?? {}),
-    }),
-  testMetaTube: (
-    override?: Partial<{
-      enabled: boolean;
-      base_url: string;
-      token: string;
-      timeout_sec: number;
-      provider_priority: string[];
-    }>,
-  ) =>
-    request<MetaTubeTestResponse>('/api/test/metatube', {
       method: 'POST',
       body: JSON.stringify(override ?? {}),
     }),
@@ -837,14 +1211,51 @@ export function buildCnCoverUrl(id: number, bust?: string | number): string {
   return bust !== undefined && bust !== '' ? `${base}?v=${encodeURIComponent(String(bust))}` : base;
 }
 
-export function buildMetaTubeImageUrl(
-  provider?: string,
-  id?: string,
-  kind: 'primary' | 'thumb' | 'backdrop' = 'thumb',
-): string | null {
+export function buildMediaArtworkUrl(
+  itemId: number,
+  kind: 'poster' | 'thumb' | 'fanart' | 'extrafanart' | 'trailer' | 'nfo' | string = 'poster',
+  bust?: string | number,
+): string {
+  const base = `/api/media/items/${itemId}/artwork/${encodeURIComponent(kind)}`;
+  return bust !== undefined && bust !== '' ? `${base}?v=${encodeURIComponent(String(bust))}` : base;
+}
+
+export function buildMediaStreamUrl(
+  itemId: number,
+  opts?: { kind?: string; transcode?: boolean; seek?: number },
+): string {
+  const sp = new URLSearchParams();
+  if (opts?.kind) sp.set('kind', opts.kind);
+  if (opts?.transcode) sp.set('transcode', '1');
+  if (opts?.seek !== undefined && opts.seek > 0) sp.set('seek', String(opts.seek));
+  const qs = sp.toString();
+  return qs ? `/api/media/items/${itemId}/stream?${qs}` : `/api/media/items/${itemId}/stream`;
+}
+
+export function buildActorAvatarUrl(id: number, bust?: string | number): string {
+  const base = `/api/actors/${id}/avatar`;
+  return bust !== undefined && bust !== '' ? `${base}?v=${encodeURIComponent(String(bust))}` : base;
+}
+
+export function buildScraperImageUrl(options: {
+  url?: string | null;
+  provider?: string | null;
+  id?: string | null;
+  kind?: 'poster' | 'primary' | 'thumb' | 'cover' | 'backdrop' | 'fanart';
+}): string | null {
+  const rawUrl = (options.url || '').trim();
+  if (rawUrl) {
+    return `/api/scraper/image?url=${encodeURIComponent(rawUrl)}`;
+  }
+  const provider = (options.provider || '').trim();
+  const id = (options.id || '').trim();
   if (!provider || !id) return null;
-  const sp = new URLSearchParams({ kind, provider, id });
-  return `/api/metatube/image?${sp.toString()}`;
+  const sp = new URLSearchParams({
+    provider,
+    id,
+    kind: options.kind ?? 'thumb',
+  });
+  return `/api/scraper/image?${sp.toString()}`;
 }
 
 export function tpdbImageUrl(url?: string | null): string {
@@ -853,12 +1264,12 @@ export function tpdbImageUrl(url?: string | null): string {
   return `/api/tpdb/image?url=${encodeURIComponent(clean)}`;
 }
 
-/** 统一解析 MetaTube / TPDB 封面代理地址 */
+/** 统一解析内置刮削源 / TPDB 封面代理地址 */
 export function resolveScrapeImageUrl(options: {
   provider?: string | null;
   movieId?: string | null;
   imageUrl?: string | null;
-  kind?: 'primary' | 'thumb' | 'backdrop';
+  kind?: 'poster' | 'primary' | 'thumb' | 'cover' | 'backdrop' | 'fanart';
 }): string | null {
   const provider = (options.provider || '').trim();
   const providerLower = provider.toLowerCase();
@@ -867,9 +1278,6 @@ export function resolveScrapeImageUrl(options: {
     return rawUrl ? tpdbImageUrl(rawUrl) : null;
   }
   const movieId = (options.movieId || '').trim();
-  if (provider && movieId) {
-    return buildMetaTubeImageUrl(provider, movieId, options.kind ?? 'thumb');
-  }
   if (rawUrl) {
     if (
       /^https?:\/\//i.test(rawUrl) &&
@@ -878,7 +1286,13 @@ export function resolveScrapeImageUrl(options: {
     ) {
       return tpdbImageUrl(rawUrl);
     }
-    return rawUrl;
+    if (rawUrl.startsWith('/api/')) {
+      return rawUrl;
+    }
+    return buildScraperImageUrl({ url: rawUrl });
+  }
+  if (provider && movieId) {
+    return buildScraperImageUrl({ provider, id: movieId, kind: options.kind ?? 'thumb' });
   }
   return null;
 }

@@ -22,6 +22,7 @@ export function useReviewQueue(
   const [queueBatchBusy, setQueueBatchBusy] = useState<'dry' | 'live' | null>(null);
   const queueSelectAllRef = useRef<HTMLInputElement | null>(null);
   const loadSeqRef = useRef(0);
+  const scanningRef = useRef(false);
 
   const setReviewBusy = useCallback((id: number, action?: string) => {
     setReviewBusyMap((prev) => {
@@ -61,6 +62,8 @@ export function useReviewQueue(
   );
 
   const handleScanAllReview = async () => {
+    if (scanningRef.current || queueLoading) return;
+    scanningRef.current = true;
     const seq = ++loadSeqRef.current;
     setQueueScanning(true);
     try {
@@ -71,14 +74,13 @@ export function useReviewQueue(
       setQueueItems(list);
       publishPendingCount(list.length);
       setSelectedReviewIds(new Set());
-      toast.success('全量扫描预览完成', `新发现 / 更新 ${res.scanned ?? list.length} 条`);
+      toast.success('扫描完成', `新增或更新 ${res.scanned ?? list.length} 项`);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
-      toast.error('全量扫描失败', err instanceof Error ? err.message : undefined);
+      toast.error('扫描失败', err instanceof Error ? err.message : undefined);
     } finally {
-      if (seq === loadSeqRef.current) {
-        setQueueScanning(false);
-      }
+      scanningRef.current = false;
+      setQueueScanning(false);
     }
   };
 
@@ -243,7 +245,7 @@ export function useReviewQueue(
     queueItems, queueStatus, setQueueStatus, queueQuery, setQueueQuery,
     queueLoading, queueScanning, selectedReviewIds, setSelectedReviewIds,
     queueExpanded, reviewBusyMap, queueBatchBusy,
-    queueBusyGlobal: queueBatchBusy !== null, queueSelectAllRef,
+    queueBusyGlobal: queueBatchBusy !== null || Object.keys(reviewBusyMap).length > 0, queueSelectAllRef,
     filteredQueueItems, selectableQueueIds, visibleSelectedReviewIds, allQueueSelected,
     setReviewBusy, updateQueueItem, loadQueue, handleScanAllReview,
     handleApproveReviewOne, handleDismissReviewOne, handleRestoreReviewOne,

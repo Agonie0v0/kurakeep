@@ -730,8 +730,8 @@ func (m *Manager) runUpdate(ctx context.Context, env EnvStatus, targetImage stri
 		st := m.State()
 		st.Status = "succeeded"
 		st.Percent = 100
-		st.Stage = "已是最新镜像"
-		st.Detail = "本地镜像与远端摘要一致，无需重启；若刚推送代码请等待 GitHub Actions 构建完成后再重试"
+		st.Stage = "镜像未变化，已跳过重启"
+		st.Detail = fmt.Sprintf("拉取的 %s 与当前镜像一致。若有更高版本，请检查是否固定了镜像标签，或等待镜像源同步。", targetImage)
 		st.UpdatedAt = time.Now().Unix()
 		m.setState(st)
 		return
@@ -908,6 +908,9 @@ func deepCloneValue(v any) any {
 func (m *Manager) setState(st UpdateState) {
 	m.mu.Lock()
 	m.state = st
+	if st.Status == "succeeded" {
+		m.cachedCheck = nil
+	}
 	cb := m.onProgress
 	m.mu.Unlock()
 

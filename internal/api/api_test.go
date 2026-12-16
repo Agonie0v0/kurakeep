@@ -27,9 +27,59 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
-	"github.com/Agonie0v0/kurakeep/internal/metatube"
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
+	"github.com/Agonie0v0/kurakeep/internal/scraper"
+	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
+
+type apiMockScraperProvider struct {
+	name    string
+	imgBase string
+	hits    atomic.Int32
+}
+
+func (p *apiMockScraperProvider) Name() string { return p.name }
+
+func (p *apiMockScraperProvider) MatchURL(raw string) (string, bool) {
+	if strings.Contains(raw, "ssis001") {
+		return "ssis001", true
+	}
+	return "", false
+}
+
+func (p *apiMockScraperProvider) Search(_ context.Context, q providers.Query) ([]metadata.SearchCandidate, error) {
+	p.hits.Add(1)
+	if strings.EqualFold(strings.TrimSpace(q.Number), "SSIS-001") {
+		return []metadata.SearchCandidate{{
+			ID:       "ssis001",
+			Number:   "SSIS-001",
+			Title:    "Test Movie",
+			Provider: p.name,
+			Score:    9.5,
+			ThumbURL: p.imgBase + "/v1/images/thumb/FANZA/ssis001",
+			CoverURL: p.imgBase + "/v1/images/cover/FANZA/ssis001",
+		}}, nil
+	}
+	return nil, nil
+}
+
+func (p *apiMockScraperProvider) GetMovie(_ context.Context, id string) (*metadata.Movie, error) {
+	p.hits.Add(1)
+	if id == "ssis001" {
+		return &metadata.Movie{
+			ID:        "ssis001",
+			Number:    "SSIS-001",
+			Title:     "Test Movie",
+			Provider:  p.name,
+			Actors:    []string{"三上悠亚"},
+			ThumbURL:  p.imgBase + "/v1/images/thumb/FANZA/ssis001",
+			CoverURL:  p.imgBase + "/v1/images/cover/FANZA/ssis001",
+			PosterURL: p.imgBase + "/v1/images/poster/FANZA/ssis001",
+		}, nil
+	}
+	return nil, metadata.ErrNotFound
+}
 
 // --- Minimal mock storage for API tests ---
 
@@ -91,7 +141,7 @@ func joinPath(parent, name string) string {
 	return strings.TrimRight(parent, "/") + "/" + name
 }
 
-func (m *apiMockStorage) BackendName() string                 { return config.BackendCD2 }
+func (m *apiMockStorage) BackendName() string                  { return config.BackendCD2 }
 func (m *apiMockStorage) TestConnection(context.Context) error { return nil }
 func (m *apiMockStorage) ResolveDir(_ context.Context, ref string) (string, error) {
 	if strings.TrimSpace(ref) == "" {
@@ -195,7 +245,8 @@ func (m *apiMockStorage) Delete(ctx context.Context, ids []string, pacer *storag
 type testEnv struct {
 	db     *db.DB
 	ms     *apiMockStorage
-	mtSrv  *httptest.Server
+	imgSrv *httptest.Server
+	prov   *apiMockScraperProvider
 	srv    *Server
 	httpTS *httptest.Server
 	client *http.Client
@@ -215,51 +266,33 @@ func setupTestEnvWithOptions(t *testing.T, opts ...ServerOption) *testEnv {
 	t.Cleanup(func() { _ = database.Close() })
 
 	ms := newAPIMockStorage()
-	mtSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/v1/providers":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": metatube.ProvidersInfo{
-					MovieProviders: map[string]string{"FANZA": "1.0"},
-					ActorProviders: map[string]string{"GFRIENDS": "1.0"},
-				},
-			})
-		case r.URL.Path == "/v1/movies/search":
-			w.Header().Set("Content-Type", "application/json")
-			q := strings.ToUpper(r.URL.Query().Get("q"))
-			if q == "SSIS-001" {
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"data": []metatube.MovieSearchResult{
-						{ID: "ssis001", Number: "SSIS-001", Title: "Test Movie", Provider: "FANZA", Score: 9.5},
-					},
-				})
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": []metatube.MovieSearchResult{}})
-		case r.URL.Path == "/v1/movies/FANZA/ssis001":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": metatube.MovieInfo{
-					ID:       "ssis001",
-					Number:   "SSIS-001",
-					Title:    "Test Movie",
-					Provider: "FANZA",
-					Actors:   []string{"三上悠亚"},
-				},
-			})
-		case r.URL.Path == "/v1/images/thumb/FANZA/ssis001":
+		case strings.HasPrefix(r.URL.Path, "/v1/images/"):
 			w.Header().Set("Content-Type", "image/jpeg")
 			_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
 		default:
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(mtSrv.Close)
+	t.Cleanup(imgSrv.Close)
 
+	prov := &apiMockScraperProvider{name: "FANZA", imgBase: imgSrv.URL}
 	now := time.Unix(1700000000, 0)
 	eng := engine.New(database, engine.NewHub(),
 		engine.WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+		engine.WithScraperFactory(func(cfg config.AppConfig) (*scraper.Engine, error) {
+			se, err := scraper.New(scraper.Config{
+				TimeoutSec:             5,
+				ProviderPriority:       []string{"FANZA"},
+				AllowPrivateImageHosts: true,
+			})
+			if err != nil {
+				return nil, err
+			}
+			se.Register(prov)
+			return se, nil
+		}),
 		engine.WithNowFunc(func() time.Time { return now }),
 		engine.WithOpDelayOverride(0, 0),
 	)
@@ -274,7 +307,8 @@ func setupTestEnvWithOptions(t *testing.T, opts ...ServerOption) *testEnv {
 	return &testEnv{
 		db:     database,
 		ms:     ms,
-		mtSrv:  mtSrv,
+		imgSrv: imgSrv,
+		prov:   prov,
 		srv:    srv,
 		httpTS: ts,
 		client: &http.Client{Jar: jar, Timeout: 5 * time.Second},
@@ -641,11 +675,11 @@ func TestAuthManagerUnit(t *testing.T) {
 
 	// ValidateUsername edge cases
 	validCases := map[string]string{
-		"ab":                     "ab",
-		"  alice  ":              "alice",
-		"管理员":                    "管理员",
-		strings.Repeat("a", 32):  strings.Repeat("a", 32),
-		strings.Repeat("汉", 32):  strings.Repeat("汉", 32),
+		"ab":                    "ab",
+		"  alice  ":             "alice",
+		"管理员":                   "管理员",
+		strings.Repeat("a", 32): strings.Repeat("a", 32),
+		strings.Repeat("汉", 32): strings.Repeat("汉", 32),
 	}
 	for raw, want := range validCases {
 		got, err := ValidateUsername(raw)
@@ -703,10 +737,15 @@ func TestConfigMaskingSecretPreservationAndWords(t *testing.T) {
 		"mixed_inbox": "/downloads/mixed",
 		"jav_library": "/media/jav",
 		"cn_library":  "/media/cn",
-		"metatube": map[string]any{
-			"enabled":  true,
-			"base_url": env.mtSrv.URL,
-			"token":    "mt-token-7777",
+		"scraper": map[string]any{
+			"enabled": true,
+			"providers": map[string]any{
+				"FANZA": map[string]any{"enabled": true, "token": "scr-token-7777"},
+			},
+		},
+		"translator": map[string]any{
+			"enabled": true,
+			"api_key": "tr-key-6666",
 		},
 		"ai": map[string]any{
 			"enabled": true,
@@ -722,21 +761,26 @@ func TestConfigMaskingSecretPreservationAndWords(t *testing.T) {
 	if !pub.Cd2TokenSet || pub.Cd2TokenMasked == "cd2-super-secret-9999" || !strings.HasSuffix(pub.Cd2TokenMasked, "9999") {
 		t.Fatalf("unexpected masked cd2 token: set=%v masked=%q", pub.Cd2TokenSet, pub.Cd2TokenMasked)
 	}
-	if strings.Contains(string(raw), "cd2-super-secret-9999") || strings.Contains(string(raw), "sk-test-8888") {
+	if strings.Contains(string(raw), "cd2-super-secret-9999") || strings.Contains(string(raw), "sk-test-8888") || strings.Contains(string(raw), "scr-token-7777") || strings.Contains(string(raw), "tr-key-6666") {
 		t.Fatalf("plaintext secret leaked in PublicAppConfig response: %s", raw)
 	}
 
 	// Empty secrets on subsequent PUT must preserve existing secrets!
 	resp, raw = env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
 		"cd2_token": "",
-		"metatube":  map[string]any{"token": "   "},
-		"ai":        map[string]any{"api_key": ""},
+		"scraper": map[string]any{
+			"providers": map[string]any{
+				"FANZA": map[string]any{"token": "   "},
+			},
+		},
+		"translator": map[string]any{"api_key": ""},
+		"ai":         map[string]any{"api_key": ""},
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT /api/config empty secrets status = %d", resp.StatusCode)
 	}
 	_ = json.Unmarshal(raw, &pub)
-	if !pub.Cd2TokenSet || !pub.MetaTube.TokenSet || !pub.Ai.APIKeySet {
+	if !pub.Cd2TokenSet || !pub.Scraper.Providers["FANZA"].TokenSet || !pub.Translator.APIKeySet || !pub.Ai.APIKeySet {
 		t.Fatalf("empty secret patch overwrote existing secrets: %+v", pub)
 	}
 
@@ -765,7 +809,7 @@ func TestConfigMaskingSecretPreservationAndWords(t *testing.T) {
 	}
 }
 
-func TestStorageMetaTubeDirsAndImageProxy(t *testing.T) {
+func TestStorageScraperDirsAndImageProxy(t *testing.T) {
 	env := setupTestEnv(t, "secret")
 	env.login(t, "secret")
 
@@ -777,7 +821,7 @@ func TestStorageMetaTubeDirsAndImageProxy(t *testing.T) {
 		"backend":     "cd2",
 		"cd2_address": "127.0.0.1:19798",
 		"cd2_token":   "tok",
-		"metatube":    map[string]any{"enabled": true, "base_url": env.mtSrv.URL},
+		"scraper":     map[string]any{"enabled": true},
 	})
 
 	// Test storage
@@ -791,15 +835,15 @@ func TestStorageMetaTubeDirsAndImageProxy(t *testing.T) {
 		t.Fatalf("test/storage expected ok=true: %s", raw)
 	}
 
-	// Test MetaTube
-	resp, raw = env.doJSON(t, http.MethodPost, "/api/test/metatube", nil)
+	// Test built-in scraper provider
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/scraper/test", map[string]any{"provider": "FANZA"})
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("test/metatube status = %d", resp.StatusCode)
+		t.Fatalf("scraper/test status = %d", resp.StatusCode)
 	}
-	var mtRes map[string]any
-	_ = json.Unmarshal(raw, &mtRes)
-	if mtRes["ok"] != true {
-		t.Fatalf("test/metatube expected ok=true: %s", raw)
+	var scRes map[string]any
+	_ = json.Unmarshal(raw, &scRes)
+	if scRes["ok"] != true {
+		t.Fatalf("scraper/test expected ok=true: %s", raw)
 	}
 
 	// List dirs (must exclude files and return sorted dirs)
@@ -817,11 +861,11 @@ func TestStorageMetaTubeDirsAndImageProxy(t *testing.T) {
 	}
 
 	// Image proxy whitelist validation
-	resp, _ = env.doJSON(t, http.MethodGet, "/api/metatube/image?kind=../../etc&provider=FANZA&id=ssis001", nil)
+	resp, _ = env.doJSON(t, http.MethodGet, "/api/scraper/image?kind=../../etc&provider=FANZA&id=ssis001", nil)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid image kind status = %d, want 400", resp.StatusCode)
 	}
-	resp, imgBytes := env.doJSON(t, http.MethodGet, "/api/metatube/image?kind=thumb&provider=FANZA&id=ssis001", nil)
+	resp, imgBytes := env.doJSON(t, http.MethodGet, "/api/scraper/image?kind=thumb&provider=FANZA&id=ssis001", nil)
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/jpeg" {
 		t.Fatalf("valid image proxy status=%d ct=%q", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
@@ -851,7 +895,8 @@ func TestSandboxReviewHistoryExportDashboardSSEAndSPA(t *testing.T) {
 		"mixed_inbox": "/downloads/mixed",
 		"jav_library": "/media/jav",
 		"cn_library":  "/media/cn",
-		"metatube":    map[string]any{"enabled": true, "base_url": env.mtSrv.URL, "translate_title": false},
+		"scraper":     map[string]any{"enabled": true},
+		"translator":  map[string]any{"enabled": false},
 		"engine":      map[string]any{"dry_run": false},
 	})
 
@@ -965,7 +1010,7 @@ func TestSandboxReviewHistoryExportDashboardSSEAndSPA(t *testing.T) {
 	}
 	var dash dashboardResponse
 	_ = json.Unmarshal(raw, &dash)
-	if !dash.StorageOK || !dash.MetaTubeOK || dash.Totals.JavIngested != 1 || len(dash.Daily14d) != 14 {
+	if !dash.StorageOK || !dash.ScraperOK || dash.Totals.JavIngested != 1 || len(dash.Daily14d) != 14 {
 		t.Fatalf("unexpected dashboard: %+v", dash)
 	}
 
@@ -1188,7 +1233,8 @@ func TestInboxEndpointsAndLifecycle(t *testing.T) {
 		"jav_inbox":   "/dl/jav",
 		"jav_library": "/media/jav",
 		"cn_library":  "/media/cn",
-		"metatube":    map[string]any{"enabled": true, "base_url": env.mtSrv.URL, "translate_title": false, "on_scrape_fail": "review"},
+		"scraper":     map[string]any{"enabled": true, "on_scrape_fail": "review"},
+		"translator":  map[string]any{"enabled": false},
 		"engine":      map[string]any{"dry_run": false, "settle_minutes": 10},
 		"cover":       map[string]any{"enabled": false},
 	})
@@ -1382,98 +1428,74 @@ func TestInboxEndpointsAndLifecycle(t *testing.T) {
 	}
 }
 
-func TestMetaTubeImageFastFailAndCircuitBreaker(t *testing.T) {
+func TestScraperImageSSRFAndFastFail(t *testing.T) {
 	env := setupTestEnv(t, "secret")
 	env.login(t, "secret")
 
-	const imgPath = "/api/metatube/image?kind=thumb&provider=FANZA&id=ssis001"
+	const imgPath = "/api/scraper/image?kind=thumb&provider=FANZA&id=ssis001"
 
-	// 1. Disabled MetaTube returns 400 immediately without external dial.
+	// 1. Disabled Scraper returns 400 immediately without external dial.
 	if r, raw := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
-		"metatube": map[string]any{"enabled": false},
+		"scraper": map[string]any{"enabled": false},
 	}); r.StatusCode != http.StatusOK {
 		t.Fatalf("PUT /api/config(disabled) = %d, %s", r.StatusCode, raw)
 	}
 	start := time.Now()
 	resp, _ := env.doJSON(t, http.MethodGet, imgPath, nil)
 	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("disabled metatube image status = %d, want 400", resp.StatusCode)
+		t.Fatalf("disabled scraper image status = %d, want 400", resp.StatusCode)
 	}
 	if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
-		t.Fatalf("disabled metatube image took %v, want <500ms", elapsed)
+		t.Fatalf("disabled scraper image took %v, want <500ms", elapsed)
 	}
 
-	// 2. Remote HTTP 404 returns 502 but must NOT trigger cooldown.
-	var notFoundHits atomic.Int32
+	// 2. Production SSRF guard blocks loopback/private URLs when AllowPrivateImageHosts is false.
+	if r, raw := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
+		"scraper": map[string]any{"enabled": true},
+	}); r.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/config(enabled) = %d, %s", r.StatusCode, raw)
+	}
+	ssrfSrv, err := NewServer(env.db, engine.New(env.db, engine.NewHub()), WithInitialPassword("secret"))
+	if err != nil {
+		t.Fatalf("NewServer(ssrf) = %v", err)
+	}
+	ssrfTS := httptest.NewServer(ssrfSrv)
+	t.Cleanup(ssrfTS.Close)
+	ssrfJar, _ := cookiejar.New(nil)
+	ssrfClient := &http.Client{Jar: ssrfJar, Timeout: 5 * time.Second}
+	loginBody, _ := json.Marshal(map[string]string{"username": "admin", "password": "secret"})
+	loginResp, err := ssrfClient.Post(ssrfTS.URL+"/api/auth/login", "application/json", bytes.NewReader(loginBody))
+	if err != nil || loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("ssrf login failed: err=%v resp=%v", err, loginResp)
+	}
+	loginResp.Body.Close()
+
+	blockedResp, blockedBody := func() (*http.Response, []byte) {
+		r, err := ssrfClient.Get(ssrfTS.URL + "/api/scraper/image?url=" + url.QueryEscape("http://127.0.0.1/secret.jpg"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		return r, b
+	}()
+	if blockedResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("SSRF loopback status = %d, want 400: %s", blockedResp.StatusCode, blockedBody)
+	}
+
+	// 3. Remote HTTP 404 returns 502.
 	notFoundSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		notFoundHits.Add(1)
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(notFoundSrv.Close)
-
-	if r, raw := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
-		"metatube": map[string]any{"enabled": true, "base_url": notFoundSrv.URL},
-	}); r.StatusCode != http.StatusOK {
-		t.Fatalf("PUT /api/config(404 srv) = %d, %s", r.StatusCode, raw)
-	}
-	for i := 0; i < 2; i++ {
-		resp, _ = env.doJSON(t, http.MethodGet, imgPath, nil)
-		if resp.StatusCode != http.StatusBadGateway {
-			t.Fatalf("404 upstream try %d status = %d, want 502", i+1, resp.StatusCode)
-		}
-	}
-	if notFoundHits.Load() != 2 {
-		t.Fatalf("404 upstream hits = %d, want 2 (no cooldown on 404)", notFoundHits.Load())
-	}
-	if env.srv.isMetaTubeImageDown(notFoundSrv.URL, time.Now()) {
-		t.Fatalf("HTTP 404 must not mark MetaTube image breaker down")
-	}
-
-	// 3. Unreachable upstream triggers 15s cooldown and subsequent call fast-fails (<500ms).
-	deadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	deadURL := deadSrv.URL
-	deadSrv.Close()
-
-	if r, raw := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
-		"metatube": map[string]any{"enabled": true, "base_url": deadURL},
-	}); r.StatusCode != http.StatusOK {
-		t.Fatalf("PUT /api/config(dead srv) = %d, %s", r.StatusCode, raw)
-	}
-
-	start = time.Now()
-	resp, _ = env.doJSON(t, http.MethodGet, imgPath, nil)
+	resp, _ = env.doJSON(t, http.MethodGet, "/api/scraper/image?url="+url.QueryEscape(notFoundSrv.URL+"/missing.jpg"), nil)
 	if resp.StatusCode != http.StatusBadGateway {
-		t.Fatalf("unreachable first call status = %d, want 502", resp.StatusCode)
-	}
-	if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
-		t.Fatalf("unreachable first call took %v, want <500ms", elapsed)
-	}
-	if !env.srv.isMetaTubeImageDown(deadURL, time.Now()) {
-		t.Fatalf("expected cooldown active for %s", deadURL)
+		t.Fatalf("404 upstream status = %d, want 502", resp.StatusCode)
 	}
 
-	start = time.Now()
-	resp, raw := env.doJSON(t, http.MethodGet, imgPath, nil)
-	if resp.StatusCode != http.StatusBadGateway {
-		t.Fatalf("breaker fast-fail status = %d, want 502", resp.StatusCode)
-	}
-	if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
-		t.Fatalf("breaker fast-fail took %v, want <500ms", elapsed)
-	}
-	if !strings.Contains(string(raw), "冷却中") {
-		t.Fatalf("expected cooldown error message, got %s", raw)
-	}
-
-	// 4. Per-baseURL isolation: switching to a healthy baseURL succeeds while deadURL is cooling down.
-	if r, raw := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
-		"metatube": map[string]any{"enabled": true, "base_url": env.mtSrv.URL},
-	}); r.StatusCode != http.StatusOK {
-		t.Fatalf("PUT /api/config(healthy srv) = %d, %s", r.StatusCode, raw)
-	}
+	// 4. Valid image proxy returns 200 and serves JPEG bytes.
 	resp, imgBytes := env.doJSON(t, http.MethodGet, imgPath, nil)
 	if resp.StatusCode != http.StatusOK || !bytes.Equal(imgBytes, []byte{0xFF, 0xD8, 0xFF, 0xD9}) {
-		t.Fatalf("healthy baseURL during deadURL cooldown status=%d len=%d", resp.StatusCode, len(imgBytes))
+		t.Fatalf("healthy scraper image status=%d len=%d", resp.StatusCode, len(imgBytes))
 	}
 }

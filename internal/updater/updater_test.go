@@ -86,56 +86,125 @@ func TestCheckGitHubCases(t *testing.T) {
 	}
 }
 
-func TestCheckGitHubSameVersionDifferentCommit(t *testing.T) {
+func TestCheckGitHubReleaseIgnoresUnpublishedCommits(t *testing.T) {
+	const releaseCommit = "eb3af3e63963fefd2261e326d13eb4e3093e715b"
+	const docsCommit = "1e2abcd606e35cc13bac63defcaa7301fc799677"
+	const releaseURL = "https://github.com/Agonie0v0/kurakeep/releases/tag/v1.1.3"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.Contains(r.URL.Path, "/commits"):
-			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{
-					"sha":      "fedcba9876543210fedcba9876543210fedcba98",
-					"html_url": "https://github.com/Agonie0v0/kurakeep/commit/fedcba9",
-					"commit": map[string]any{
-						"message": "fix: nested inbox dedup",
-						"author":  map[string]any{"date": "2026-12-10T12:00:00Z"},
-					},
-				},
+		switch r.URL.Path {
+		case "/repos/Agonie0v0/kurakeep/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"tag_name": "v1.1.3", "name": "KuraKeep v1.1.3", "html_url": releaseURL,
+				"published_at": "2026-12-16T03:21:32Z", "target_commitish": releaseCommit,
 			})
-		case strings.Contains(r.URL.Path, "/releases/latest"):
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"tag_name": "v1.0.1",
-				"name":     "v1.0.1",
-				"html_url": "https://github.com/Agonie0v0/kurakeep/releases/tag/v1.0.1",
-			})
+		case "/repos/Agonie0v0/kurakeep/commits":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"sha": docsCommit, "commit": map[string]string{"message": "docs: rewrite README"},
+			}})
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
 
-	ctx := context.Background()
-
-	// Same tag version (v1.0.1 == v1.0.1) but main has newer commit -> UpdateAvailable=true.
-	current := version.Info{Version: "v1.0.1", Commit: "1111111222222333333", ShortCommit: "1111111", Repo: "Agonie0v0/kurakeep"}
-	res := CheckGitHub(ctx, srv.Client(), srv.URL, "Agonie0v0/kurakeep", current, EnvStatus{InDocker: true})
-	if res.LatestVersion != "v1.0.1" {
-		t.Fatalf("LatestVersion = %q, want v1.0.1", res.LatestVersion)
+	for _, tc := range []struct {
+		name, current, commit         string
+		inDocker, wantUpdate, wantDev bool
+	}{
+		{"readme after release", "v1.1.3", releaseCommit, true, false, false},
+		{"same version rebuilt", "1.1.3+local", "0123456", true, false, false},
+		{"newer running image", "v1.1.4", "0123456", true, false, false},
+		{"older release", "v1.1.2", "b651ddb", true, true, false},
+		{"matching main but older version", "v1.1.2", docsCommit, true, true, false},
+		{"prerelease", "v1.1.3-rc.1", releaseCommit, true, true, false},
+		{"local development", "v1.1.2", "none", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cur := version.Info{Version: tc.current, Commit: tc.commit}
+			res := CheckGitHub(t.Context(), srv.Client(), srv.URL, "Agonie0v0/kurakeep", cur, EnvStatus{InDocker: tc.inDocker})
+			if res.Error != "" || res.UpdateAvailable != tc.wantUpdate || res.IsDev != tc.wantDev {
+				t.Fatalf("unexpected release comparison: %+v", res)
+			}
+			if res.LatestVersion != "v1.1.3" || res.ReleaseURL != releaseURL || res.LatestCommit != releaseCommit ||
+				res.LatestShortCommit != "eb3af3e" || res.LatestMessage != "KuraKeep v1.1.3" || res.LatestDate != "2026-12-16T03:21:32Z" {
+				t.Fatalf("expected consistent release metadata: %+v", res)
+			}
+		})
 	}
-	if res.IsDev || !res.UpdateAvailable {
-		t.Fatalf("expected same version with different commit to report UpdateAvailable=true & IsDev=false, got %+v", res)
-	}
+}
 
-	// Same tag version and matching commit -> UpdateAvailable=false.
-	sameCommitInfo := version.Info{Version: "v1.0.1", Commit: "fedcba9876543210", ShortCommit: "fedcba9", Repo: "Agonie0v0/kurakeep"}
-	resSame := CheckGitHub(ctx, srv.Client(), srv.URL, "Agonie0v0/kurakeep", sameCommitInfo, EnvStatus{InDocker: true})
-	if resSame.UpdateAvailable {
-		t.Fatalf("expected UpdateAvailable=false when both version and commit match, got %+v", resSame)
+func TestCheckGitHubVersionedBuildWithoutRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name, tags, wantVersion string
+		wantUpdate, wantError   bool
+	}{
+		{"same stable tag", `[{"name":"v1.2.0-rc.1"},{"name":"v1.1.3"}]`, "v1.1.3", false, false},
+		{"newer tag", `[{"name":"v1.1.2"},{"name":"v1.1.4"}]`, "v1.1.4", true, false},
+		{"no comparable tag", `[{"name":"main"}]`, "", false, true},
+		{"unavailable", "", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/test/repo/releases/latest":
+					http.NotFound(w, r)
+				case "/repos/test/repo/tags":
+					if tc.tags == "" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					_, _ = w.Write([]byte(tc.tags))
+				default:
+					t.Errorf("unexpected request for versioned build: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			cur := version.Info{Version: "v1.1.3", Commit: "eb3af3e"}
+			res := CheckGitHub(t.Context(), srv.Client(), srv.URL, "test/repo", cur, EnvStatus{InDocker: true})
+			if (res.Error != "") != tc.wantError || res.UpdateAvailable != tc.wantUpdate || res.LatestVersion != tc.wantVersion {
+				t.Fatalf("unexpected tag fallback: %+v", res)
+			}
+		})
 	}
+}
 
-	// Default v1.0.1 with Commit="none" outside Docker -> IsDev=true, UpdateAvailable=false.
-	localDefault := version.Info{Version: "v1.0.1", Commit: "none", ShortCommit: "none", Repo: "Agonie0v0/kurakeep"}
-	resLocal := CheckGitHub(ctx, srv.Client(), srv.URL, "Agonie0v0/kurakeep", localDefault, EnvStatus{InDocker: false})
-	if !resLocal.IsDev || resLocal.UpdateAvailable {
-		t.Fatalf("expected local default v1.0.1 without commit to stay IsDev=true & UpdateAvailable=false, got %+v", resLocal)
+func TestUnchangedImageRechecksReleaseWithoutRestart(t *testing.T) {
+	const image = "ghcr.io/agonie0v0/kurakeep:latest"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/version":
+			_, _ = w.Write([]byte(`{"Version":"26.0.0"}`))
+		case "/containers/kurakeep/json":
+			_, _ = w.Write([]byte(`{"Id":"kurakeep","Image":"sha256:same","HostConfig":{"Binds":["/host/data:/data"]}}`))
+		case "/images/create":
+			_, _ = w.Write([]byte(`{"status":"Already exists"}`))
+		case "/images/" + image + "/json":
+			_, _ = w.Write([]byte(`{"Id":"sha256:same"}`))
+		case "/repos/" + version.Current().Repo + "/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]string{"tag_name": version.Current().Version, "target_commitish": "main"})
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	mgr := NewManager(
+		WithEnvOverride(true, "kurakeep"),
+		WithDockerClient(NewHTTPDockerClient(srv.URL, srv.Client())),
+		WithGitHubClient(srv.URL, srv.Client()),
+	)
+	mgr.cachedCheck = &CheckResult{UpdateAvailable: true}
+	mgr.cachedAt = time.Now()
+	mgr.runUpdate(t.Context(), EnvStatus{ContainerID: "kurakeep"}, image, false)
+	if st := mgr.State(); st.Status != "succeeded" || !strings.Contains(st.Detail, image) {
+		t.Fatalf("expected unchanged image: %+v", st)
+	}
+	for _, force := range []bool{false, true} {
+		res := mgr.Check(t.Context(), force)
+		if res.Error != "" || res.UpdateAvailable || res.LatestVersion != version.Current().Version || res.LatestCommit != "" {
+			t.Fatalf("unexpected result after pull (force=%t): %+v", force, res)
+		}
 	}
 }
 

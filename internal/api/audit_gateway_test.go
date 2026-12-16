@@ -24,7 +24,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
-	"github.com/Agonie0v0/kurakeep/internal/metatube"
+	"github.com/Agonie0v0/kurakeep/internal/scraper"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
@@ -666,6 +666,27 @@ func TestInstantOverridesSecretClearSentinelAndPrivateImageCache(t *testing.T) {
 
 	ms := newAPIMockStorage()
 	ms.ensurePath("/unsaved-root/inbox")
+	tpdbImgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
+	}))
+	t.Cleanup(tpdbImgSrv.Close)
+
+	var overrideTokenSeen string
+	overrideScraperFactory := func(cfg config.AppConfig) (*scraper.Engine, error) {
+		overrideTokenSeen = cfg.Scraper.Providers["FANZA"].Token
+		se, err := scraper.New(scraper.Config{
+			TimeoutSec:             2,
+			ProviderPriority:       []string{"FANZA"},
+			AllowPrivateImageHosts: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		se.Register(&diagMockProvider{name: "FANZA", imgURL: tpdbImgSrv.URL})
+		return se, nil
+	}
+
 	eng := engine.New(database, engine.NewHub(),
 		engine.WithStorageFactory(func(cfg config.AppConfig) (storage.Client, error) {
 			lastFactoryCfg = cfg
@@ -674,9 +695,10 @@ func TestInstantOverridesSecretClearSentinelAndPrivateImageCache(t *testing.T) {
 			}
 			return ms, nil
 		}),
+		engine.WithScraperFactory(overrideScraperFactory),
 		engine.WithOpDelayOverride(0, 0),
 	)
-	srv, err := NewServer(database, eng, WithInitialPassword("secret"))
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"), WithScraperFactory(overrideScraperFactory))
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -692,35 +714,7 @@ func TestInstantOverridesSecretClearSentinelAndPrivateImageCache(t *testing.T) {
 	}
 	env.login(t, "secret")
 
-	// Mock MetaTube, Emby, Webhook, and TPDB servers requiring specific tokens.
-	mtOverrideSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/images/thumb/FANZA/img1" {
-			w.Header().Set("Content-Type", "image/jpeg")
-			_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
-			return
-		}
-		if r.Header.Get("Authorization") != "Bearer unsaved-mt-token" {
-			http.Error(w, "bad token", http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/v1/providers":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": metatube.ProvidersInfo{MovieProviders: map[string]string{"FANZA": "1.0"}},
-			})
-		case "/v1/movies/search":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": []metatube.MovieSearchResult{{ID: "id1", Number: "SSIS-001", Title: "OverrideHit", Provider: "FANZA"}},
-			})
-		case "/v1/movies/FANZA/id1":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": metatube.MovieInfo{ID: "id1", Number: "SSIS-001", Title: "OverrideHit", Provider: "FANZA"},
-			})
-		}
-	}))
-	t.Cleanup(mtOverrideSrv.Close)
-
+	// Mock Emby and Webhook servers requiring specific tokens.
 	embyOverrideSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Emby-Token") != "unsaved-emby-key" {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -733,19 +727,10 @@ func TestInstantOverridesSecretClearSentinelAndPrivateImageCache(t *testing.T) {
 
 	var webhookHits atomic.Int32
 	webhookOverrideSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Rinse-Signature") == "" && r.Header.Get("X-KuraKeep-Signature") == "" {
-			// Still count delivery; secret signs payload.
-		}
 		webhookHits.Add(1)
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	t.Cleanup(webhookOverrideSrv.Close)
-
-	tpdbImgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "image/jpeg")
-		_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
-	}))
-	t.Cleanup(tpdbImgSrv.Close)
 
 	// 1. Test /api/test/storage & POST /api/dirs with unsaved overrides (DB remains unconfigured!).
 	resp, raw := env.doJSON(t, http.MethodPost, "/api/test/storage", map[string]any{
@@ -767,14 +752,15 @@ func TestInstantOverridesSecretClearSentinelAndPrivateImageCache(t *testing.T) {
 		t.Fatalf("POST /api/dirs override failed: status=%d body=%s", resp.StatusCode, raw)
 	}
 
-	// 2. Test /api/test/metatube, /api/test/emby, /api/test/notify with unsaved overrides.
-	resp, raw = env.doJSON(t, http.MethodPost, "/api/test/metatube", map[string]any{
-		"enabled":  true,
-		"base_url": mtOverrideSrv.URL,
-		"token":    "unsaved-mt-token",
+	// 2. Test /api/scraper/test, /api/test/emby, /api/test/notify with unsaved overrides.
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/scraper/test", map[string]any{
+		"provider": "FANZA",
+		"providers": map[string]any{
+			"FANZA": map[string]any{"enabled": true, "token": "unsaved-scr-token"},
+		},
 	})
-	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["ok"] != true || decodeMap(t, raw)["scrape_ok"] != true {
-		t.Fatalf("test/metatube override failed: status=%d body=%s", resp.StatusCode, raw)
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["ok"] != true || overrideTokenSeen != "unsaved-scr-token" {
+		t.Fatalf("scraper/test override failed: status=%d body=%s tokenSeen=%q", resp.StatusCode, raw, overrideTokenSeen)
 	}
 
 	resp, raw = env.doJSON(t, http.MethodPost, "/api/test/emby", map[string]any{
@@ -798,7 +784,7 @@ func TestInstantOverridesSecretClearSentinelAndPrivateImageCache(t *testing.T) {
 
 	// Verify DB config was NEVER mutated by any of the instant tests!
 	savedAfterTests, _ := env.db.LoadConfig(context.Background())
-	if savedAfterTests.Cd2Token != "" || savedAfterTests.MetaTube.Token != "" || savedAfterTests.Emby.APIKey != "" || savedAfterTests.Notify.WebhookSecret != "" {
+	if savedAfterTests.Cd2Token != "" || savedAfterTests.Scraper.Providers["FANZA"].Token != "" || savedAfterTests.Emby.APIKey != "" || savedAfterTests.Notify.WebhookSecret != "" {
 		t.Fatalf("instant-test endpoints leaked unsaved overrides into DB: %+v", savedAfterTests)
 	}
 
@@ -806,10 +792,18 @@ func TestInstantOverridesSecretClearSentinelAndPrivateImageCache(t *testing.T) {
 	if resp, raw := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
 		"cd2_token":   "tok-1",
 		"cookies_115": "UID=1_a_1;CID=2;SEID=3",
-		"metatube":    map[string]any{"enabled": true, "base_url": mtOverrideSrv.URL, "token": "mt-1"},
-		"tpdb":        map[string]any{"enabled": true, "base_url": tpdbImgSrv.URL, "api_key": "tpdb-1"},
-		"ai":          map[string]any{"api_key": "ai-1"},
-		"emby":        map[string]any{"api_key": "emby-1"},
+		"scraper": map[string]any{
+			"enabled": true,
+			"providers": map[string]any{
+				"FANZA": map[string]any{"enabled": true, "token": "scr-1"},
+			},
+		},
+		"translator": map[string]any{"api_key": "tr-1"},
+		"subtitle":   map[string]any{"opensubtitles_api_key": "sub-1"},
+		"openapi":    map[string]any{"webhook_secret": "oa-1"},
+		"tpdb":       map[string]any{"enabled": true, "base_url": tpdbImgSrv.URL, "api_key": "tpdb-1"},
+		"ai":         map[string]any{"api_key": "ai-1"},
+		"emby":       map[string]any{"api_key": "emby-1"},
 		"notify": map[string]any{
 			"telegram_bot_token": "tg-1",
 			"bark_key":           "bk-1",
@@ -819,10 +813,10 @@ func TestInstantOverridesSecretClearSentinelAndPrivateImageCache(t *testing.T) {
 		t.Fatalf("seed secrets PUT /api/config status=%d body=%s", resp.StatusCode, raw)
 	}
 
-	// Private Cache-Control check on /api/metatube/image and /api/tpdb/image.
-	mtImgResp, _ := env.doJSON(t, http.MethodGet, "/api/metatube/image?kind=thumb&provider=FANZA&id=img1", nil)
-	if mtImgResp.StatusCode != http.StatusOK || mtImgResp.Header.Get("Cache-Control") != "private, max-age=86400" {
-		t.Fatalf("metatube image Cache-Control = %q (status=%d), want 'private, max-age=86400'", mtImgResp.Header.Get("Cache-Control"), mtImgResp.StatusCode)
+	// Private Cache-Control check on /api/scraper/image and /api/tpdb/image.
+	scrImgResp, _ := env.doJSON(t, http.MethodGet, "/api/scraper/image?kind=thumb&provider=FANZA&id=img1", nil)
+	if scrImgResp.StatusCode != http.StatusOK || scrImgResp.Header.Get("Cache-Control") != "private, max-age=86400" {
+		t.Fatalf("scraper image Cache-Control = %q (status=%d), want 'private, max-age=86400'", scrImgResp.Header.Get("Cache-Control"), scrImgResp.StatusCode)
 	}
 	tpdbImgResp, _ := env.doJSON(t, http.MethodGet, "/api/tpdb/image?url="+url.QueryEscape(tpdbImgSrv.URL+"/p.jpg"), nil)
 	if tpdbImgResp.StatusCode != http.StatusOK || tpdbImgResp.Header.Get("Cache-Control") != "private, max-age=3600" {
@@ -833,10 +827,13 @@ func TestInstantOverridesSecretClearSentinelAndPrivateImageCache(t *testing.T) {
 	curCfg, _ := env.db.LoadConfig(context.Background())
 	importPayload := curCfg.RedactedCopy()
 	importPayload.Cd2Token = "__CLEAR__"
-	importPayload.MetaTube.Token = "__CLEAR__"
+	fanza := importPayload.Scraper.Providers["FANZA"]
+	fanza.Token = "__CLEAR__"
+	importPayload.Scraper.Providers["FANZA"] = fanza
+	importPayload.Translator.APIKey = "__CLEAR__"
 	importPayload.Notify.TelegramBotToken = "__CLEAR__"
 	importPayload.Emby.APIKey = "__CLEAR__"
-	// TPDB.APIKey, Ai.APIKey, Cookies115, BarkKey, WebhookSecret are "" in RedactedCopy -> must be preserved!
+	// TPDB.APIKey, Ai.APIKey, Cookies115, BarkKey, WebhookSecret, Subtitle.OpenSubtitlesAPIKey, OpenAPI.WebhookSecret are "" -> must be preserved!
 
 	resp, raw = env.doJSON(t, http.MethodPost, "/api/config/import", map[string]any{
 		"mode": "full",
@@ -846,18 +843,17 @@ func TestInstantOverridesSecretClearSentinelAndPrivateImageCache(t *testing.T) {
 		t.Fatalf("config/import full with __CLEAR__ status=%d body=%s", resp.StatusCode, raw)
 	}
 	afterImport, _ := env.db.LoadConfig(context.Background())
-	if afterImport.Cd2Token != "" || afterImport.MetaTube.Token != "" || afterImport.Notify.TelegramBotToken != "" || afterImport.Emby.APIKey != "" {
-		t.Fatalf("expected __CLEAR__ secrets to be cleared on full import: cd2=%q mt=%q tg=%q emby=%q",
-			afterImport.Cd2Token, afterImport.MetaTube.Token, afterImport.Notify.TelegramBotToken, afterImport.Emby.APIKey)
+	if afterImport.Cd2Token != "" || afterImport.Scraper.Providers["FANZA"].Token != "" || afterImport.Translator.APIKey != "" || afterImport.Notify.TelegramBotToken != "" || afterImport.Emby.APIKey != "" {
+		t.Fatalf("expected __CLEAR__ secrets to be cleared on full import: cd2=%q scr=%q tr=%q tg=%q emby=%q",
+			afterImport.Cd2Token, afterImport.Scraper.Providers["FANZA"].Token, afterImport.Translator.APIKey, afterImport.Notify.TelegramBotToken, afterImport.Emby.APIKey)
 	}
-	if afterImport.TPDB.APIKey != "tpdb-1" || afterImport.Ai.APIKey != "ai-1" || afterImport.Notify.BarkKey != "bk-1" || afterImport.Notify.WebhookSecret != "wh-1" || afterImport.Cookies115 == "" {
+	if afterImport.TPDB.APIKey != "tpdb-1" || afterImport.Ai.APIKey != "ai-1" || afterImport.Notify.BarkKey != "bk-1" || afterImport.Notify.WebhookSecret != "wh-1" || afterImport.Cookies115 == "" || afterImport.Subtitle.OpenSubtitlesAPIKey != "sub-1" || afterImport.OpenAPI.WebhookSecret != "oa-1" {
 		t.Fatalf("expected empty secrets to be preserved on full import: %+v", afterImport)
 	}
 }
 
 func TestGetHistoryByIDDryRunDefaultsDiagnosticsTPDBDashboardCacheAndUpdateLock(t *testing.T) {
 	st := &countingDiagStorage{apiMockStorage: newAPIMockStorage()}
-	var mtHits atomic.Int32
 	var tpdbHits atomic.Int32
 
 	tpdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -873,25 +869,9 @@ func TestGetHistoryByIDDryRunDefaultsDiagnosticsTPDBDashboardCacheAndUpdateLock(
 	}))
 	t.Cleanup(tpdbSrv.Close)
 
-	env := setupDiagTestEnv(t, st, func(w http.ResponseWriter, r *http.Request) {
-		mtHits.Add(1)
+	env, scrHits := setupDiagTestEnv(t, st, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/v1/providers":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": metatube.ProvidersInfo{MovieProviders: map[string]string{"FANZA": "1.0"}},
-			})
-		case "/v1/movies/search":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": []metatube.MovieSearchResult{{ID: "s1", Number: "SSIS-001", Title: "Sample", Provider: "FANZA"}},
-			})
-		case "/v1/movies/FANZA/s1":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": metatube.MovieInfo{ID: "s1", Number: "SSIS-001", Title: "Sample", Provider: "FANZA"},
-			})
-		default:
-			http.NotFound(w, r)
-		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
 
 	// Unauthenticated GET /api/history/1 -> 401.
@@ -925,7 +905,7 @@ func TestGetHistoryByIDDryRunDefaultsDiagnosticsTPDBDashboardCacheAndUpdateLock(
 		t.Fatalf("unexpected history item: %+v err=%v", gotHist, err)
 	}
 
-	// 2. Configure storage + MetaTube + TPDB with Engine.DryRun = true (the safety default!).
+	// 2. Configure storage + Scraper + TPDB with Engine.DryRun = true (the safety default!).
 	st.ensurePath("/inbox/cn")
 	st.ensurePath("/library/cn")
 	settled := time.Unix(1700000000, 0).Add(-1 * time.Hour).Unix()
@@ -939,7 +919,8 @@ func TestGetHistoryByIDDryRunDefaultsDiagnosticsTPDBDashboardCacheAndUpdateLock(
 	configureStorage(t, env, map[string]any{
 		"cn_inbox":   "/inbox/cn",
 		"cn_library": "/library/cn",
-		"metatube":   map[string]any{"enabled": true, "base_url": env.mtSrv.URL, "translate_title": false},
+		"scraper":    map[string]any{"enabled": true},
+		"translator": map[string]any{"enabled": false},
 		"tpdb":       map[string]any{"enabled": true, "base_url": tpdbSrv.URL, "api_key": "tpdb-live-key", "timeout_sec": 10},
 		"engine":     map[string]any{"dry_run": true, "diagnostics_cache_min": 30},
 		"cover":      map[string]any{"enabled": false},
@@ -1013,7 +994,7 @@ func TestGetHistoryByIDDryRunDefaultsDiagnosticsTPDBDashboardCacheAndUpdateLock(
 
 	// 3. Diagnostics TPDB offline skeleton + live probe + Dashboard cache reuse.
 	st.testCalls.Store(0)
-	mtHits.Store(0)
+	scrHits.Store(0)
 	tpdbHits.Store(0)
 
 	resp, raw = env.doJSON(t, http.MethodGet, "/api/diagnostics", nil)
@@ -1039,9 +1020,9 @@ func TestGetHistoryByIDDryRunDefaultsDiagnosticsTPDBDashboardCacheAndUpdateLock(
 		t.Fatalf("expected live TPDB diagnostic ok=true with 1 hit, got %+v hits=%d", liveDiag.TPDB, tpdbHits.Load())
 	}
 
-	// GET /api/dashboard must reuse fresh diagCache without firing new storage or MetaTube probes!
+	// GET /api/dashboard must reuse fresh diagCache without firing new storage or scraper probes!
 	storageBeforeDash := st.testCalls.Load()
-	mtBeforeDash := mtHits.Load()
+	scrBeforeDash := scrHits.Load()
 	for range 3 {
 		resp, raw = env.doJSON(t, http.MethodGet, "/api/dashboard", nil)
 		if resp.StatusCode != http.StatusOK {
@@ -1049,13 +1030,13 @@ func TestGetHistoryByIDDryRunDefaultsDiagnosticsTPDBDashboardCacheAndUpdateLock(
 		}
 		var dash dashboardResponse
 		_ = json.Unmarshal(raw, &dash)
-		if !dash.StorageOK || !dash.MetaTubeOK {
-			t.Fatalf("expected cached StorageOK=true MetaTubeOK=true on dashboard, got %+v", dash)
+		if !dash.StorageOK || !dash.ScraperOK {
+			t.Fatalf("expected cached StorageOK=true ScraperOK=true on dashboard, got %+v", dash)
 		}
 	}
-	if st.testCalls.Load() != storageBeforeDash || mtHits.Load() != mtBeforeDash {
-		t.Fatalf("GET /api/dashboard fired live probes despite fresh diagCache: storage %d->%d, mt %d->%d",
-			storageBeforeDash, st.testCalls.Load(), mtBeforeDash, mtHits.Load())
+	if st.testCalls.Load() != storageBeforeDash || scrHits.Load() != scrBeforeDash {
+		t.Fatalf("GET /api/dashboard fired live probes despite fresh diagCache: storage %d->%d, scr %d->%d",
+			storageBeforeDash, st.testCalls.Load(), scrBeforeDash, scrHits.Load())
 	}
 
 	// 4. POST /api/system/update/apply rejects with 409 Conflict when maintenance lock is held!

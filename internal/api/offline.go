@@ -158,6 +158,7 @@ func storageConfigFingerprint(cfg config.AppConfig) string {
 	writeField("cd2_addr", cfg.Cd2Address)
 	writeField("cd2_tok", cfg.Cd2Token)
 	writeField("115_ck", cfg.Cookies115)
+	writeField("local_root", cfg.LocalRoot)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -166,6 +167,9 @@ func offlineConfigFingerprint(cfg config.AppConfig) string {
 	_, _ = h.Write([]byte(storageConfigFingerprint(cfg)))
 	_, _ = h.Write([]byte{0})
 	_, _ = h.Write([]byte(strings.TrimSpace(cfg.MixedInbox)))
+	if cfg.Article.Inbox != "" {
+		_, _ = h.Write([]byte("\x00article\x00" + cfg.Article.Inbox))
+	}
 	for _, cat := range cfg.EnabledCategories() {
 		_, _ = h.Write([]byte{0})
 		_, _ = h.Write([]byte(cat.ID))
@@ -259,6 +263,11 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 	}
 
 	candidatePaths := make([]string, 0, len(targets))
+	// Probe Article's mount for externally submitted tasks. Only its leaf
+	// directories are destinations, so the root stays out of the add form.
+	if cfg.Article.Inbox != "" {
+		candidatePaths = append(candidatePaths, cfg.Article.Inbox)
+	}
 	for _, t := range targets {
 		if t.Configured && t.Ref != "" {
 			candidatePaths = append(candidatePaths, t.Ref)
@@ -380,7 +389,9 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 
 	cacheKey := offlineConfigFingerprint(cfg)
 	flightKey := cacheKey + ":sync"
-	if force {
+	// 115 has a single listing mode. An explicit refresh and an ordinary
+	// sync can share the same in-flight query.
+	if force && backend == config.BackendCD2 {
 		flightKey = cacheKey + ":force"
 	}
 
@@ -436,7 +447,7 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 		}
 	}()
 
-	resp, statusCode, errBody, ferr := fetchOfflineList(context.Background(), force)
+	resp, statusCode, errBody, ferr := fetchOfflineList(ctx, force)
 	if ferr == nil && statusCode == http.StatusOK {
 		s.persistSyncedOfflineSnapshot(context.Background(), cacheKey, startEpoch, time.Now().Unix(), &resp)
 	}

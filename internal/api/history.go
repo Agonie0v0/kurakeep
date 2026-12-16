@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -13,8 +14,23 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/db"
 )
 
-func parseHistoryFilter(r *http.Request) db.HistoryFilter {
-	q := r.URL.Query()
+func parseHistoryFilter(r *http.Request) (db.HistoryFilter, error) {
+	// URL.Query drops malformed values, which could silently broaden a run-scoped query.
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return db.HistoryFilter{}, errors.New("历史记录查询参数无效")
+	}
+	var runID int64
+	if len(q["run_id"]) > 1 {
+		return db.HistoryFilter{}, errors.New("只能指定一个 run_id")
+	}
+	if raw := q.Get("run_id"); raw != "" {
+		id, err := strconv.ParseUint(raw, 10, 63)
+		if err != nil || id == 0 {
+			return db.HistoryFilter{}, errors.New("run_id 必须为正整数")
+		}
+		runID = int64(id)
+	}
 	page := 1
 	if raw := strings.TrimSpace(q.Get("page")); raw != "" {
 		if p, err := strconv.Atoi(raw); err == nil && p > 0 {
@@ -37,6 +53,7 @@ func parseHistoryFilter(r *http.Request) db.HistoryFilter {
 	}
 
 	return db.HistoryFilter{
+		RunID:       runID,
 		Page:        page,
 		PageSize:    pageSize,
 		MediaType:   strings.TrimSpace(q.Get("media_type")),
@@ -52,7 +69,7 @@ func parseHistoryFilter(r *http.Request) db.HistoryFilter {
 		SuspectOnly: suspectOnly,
 		MinRating:   minRating,
 		Tag:         strings.TrimSpace(q.Get("tag")),
-	}
+	}, nil
 }
 
 func (s *Server) handleGetHistoryItem(w http.ResponseWriter, r *http.Request) {
@@ -90,7 +107,11 @@ func (s *Server) handleGetHistoryItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleQueryHistory(w http.ResponseWriter, r *http.Request) {
-	filter := parseHistoryFilter(r)
+	filter, err := parseHistoryFilter(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	items, total, err := s.db.QueryHistory(r.Context(), filter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -108,7 +129,11 @@ func (s *Server) handleQueryHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleExportHistory(w http.ResponseWriter, r *http.Request) {
-	filter := parseHistoryFilter(r)
+	filter, err := parseHistoryFilter(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	items, err := s.db.ListAllHistoryForExport(r.Context(), filter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

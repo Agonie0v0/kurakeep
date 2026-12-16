@@ -1,0 +1,264 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Copy, FolderOpen, Plus, Trash2 } from 'lucide-react';
+import { useToast } from '../../components/Toast';
+import { Button, InlineRow } from '../../components/ui';
+import { api } from '../../lib/api';
+import type { ArticleConfig, ArticleRule, BackendType, CategoryConfig } from '../../types/api';
+import type { PickDirHandler } from './CategorySection';
+import { Block, Field, SelectInput, TextInput } from './fields';
+
+interface ArticleSectionProps {
+  article: ArticleConfig;
+  backend: BackendType;
+  categories: CategoryConfig[];
+  onChange: (article: ArticleConfig) => void;
+  onPickDir: PickDirHandler;
+}
+
+const exampleRoot = '/115open/Article';
+const folderPattern = '/{section}/{category}';
+
+function articleRoot(inbox: string) {
+  return inbox.trim().replaceAll('\\', '/').replace(/\/+/g, '/').replace(/\/$/, '');
+}
+
+export function articleConfigError(article?: ArticleConfig): string {
+  if (!article) return '';
+  const root = articleRoot(article.inbox);
+  if (article.inbox.trim() && (!root || root === '0' || root === '/0' || /[{}]/.test(root))) {
+    return '请选择板块上方的专用目录，填写固定路径或 CID。';
+  }
+  const invalid = (article.rules ?? []).findIndex(
+    (rule) => (!rule.section.trim() && !rule.category.trim()) || !rule.target,
+  );
+  return invalid < 0 ? '' : `第 ${invalid + 1} 条映射需要填写板块或分类，并选择目标。`;
+}
+
+export function ArticleSection({ article, backend, categories, onChange, onPickDir }: ArticleSectionProps) {
+  const toast = useToast();
+  const templateRef = useRef<HTMLElement>(null);
+  const inbox = article?.inbox ?? '';
+  const rules = article?.rules ?? [];
+  const root = articleRoot(inbox);
+  const direct115 = backend === '115';
+  const error = articleConfigError(article);
+  const templateRoot = direct115 || !root || /[{}]/.test(root) ? exampleRoot : root;
+  const targets = categories.filter((cat) => cat.enabled && cat.id !== 'review');
+  const setInbox = (value: string) => onChange({ inbox: value, rules });
+  const setRules = (next: ArticleRule[]) => onChange({ inbox, rules: next });
+  const updateRule = (index: number, patch: Partial<ArticleRule>) => {
+    setRules(rules.map((rule, i) => (index === i ? { ...rule, ...patch } : rule)));
+  };
+
+  async function copyTemplate() {
+    try {
+      await navigator.clipboard.writeText(templateRoot + folderPattern);
+    } catch {
+      // On HTTP NAS dashboards, leave the path selected for manual copying.
+      if (templateRef.current) window.getSelection()?.selectAllChildren(templateRef.current);
+      toast.warning('请手动复制保存目录', '按 Ctrl+C 或长按选中的路径复制。');
+      return;
+    }
+    toast.success('已复制 Article 保存目录');
+  }
+
+  return (
+    <details className="setup-fold article-settings">
+      <summary>
+        Article 联动{' '}
+        <span className={error ? 't-label u-warn' : 't-label'}>
+          {error ? '请检查设置' : inbox.trim() ? '已选择目录' : '未启用'}
+        </span>
+      </summary>
+      <div className="stack-sm">
+        <Field
+          label="Article 专用收件箱"
+          htmlFor="cfg-article-inbox"
+          hint="选择板块和分类的上级目录，与其他收件箱、存放目录分开。清空后关闭联动并保留映射。"
+        >
+          <InlineRow className="u-min-w-0">
+            <TextInput
+              id="cfg-article-inbox"
+              mono
+              value={inbox}
+              placeholder={direct115 ? '115 目录 CID 或 /Article' : exampleRoot}
+              onChange={(event) => setInbox(event.target.value)}
+            />
+            <Button
+              size="sm"
+              aria-label="选择 Article 专用收件箱"
+              onClick={() => onPickDir('article.inbox', 'Article 专用收件箱', {
+                initialRef: inbox,
+                onSelected: setInbox,
+              })}
+            >
+              <FolderOpen size={14} aria-hidden="true" />
+              选择目录
+            </Button>
+          </InlineRow>
+        </Field>
+
+        <Field
+          label="Article 0.2.41 · 下载器设置 → CloudDrive → 保存目录"
+          hint={
+            <>
+              {direct115 && '此处为示例。请将前缀换成 Article 所用 CloudDrive2 中该目录的实际挂载路径，保留两个变量。'}
+              在 Article「规则管理」选择对应的保存路径。先预览，再到「整理计划」关掉「默认只预览」并开启「定时整理」。
+            </>
+          }
+        >
+          <div className="article-template">
+            <code className="mono" ref={templateRef}>{templateRoot}<span className="u-accent">{folderPattern}</span></code>
+            <Button size="sm" onClick={() => void copyTemplate()}>
+              <Copy size={14} aria-hidden="true" />
+              复制模板
+            </Button>
+          </div>
+        </Field>
+
+        <Block
+          title="分类映射"
+          hint="默认按板块和分类精确识别。自定义映射至少填一项，两项都匹配的映射优先。目录与番号等明确标识冲突时转入待确认。"
+          actions={
+            <Button size="sm" onClick={() => setRules([...rules, { section: '', category: '', target: 'review' }])}>
+              <Plus size={14} aria-hidden="true" />
+              添加映射
+            </Button>
+          }
+        >
+          {rules.map((rule, index) => {
+            const id = 'article-rule-' + index;
+            const missing = rule.target !== 'review' && !targets.some((cat) => cat.id === rule.target);
+            return (
+              <div className="article-rule" role="group" aria-label={`第 ${index + 1} 条映射`} key={id}>
+                <Field label="板块" htmlFor={id + '-section'}>
+                  <TextInput
+                    id={id + '-section'}
+                    placeholder="任意板块"
+                    value={rule.section}
+                    onChange={(event) => updateRule(index, { section: event.target.value })}
+                  />
+                </Field>
+                <Field label="分类" htmlFor={id + '-category'}>
+                  <TextInput
+                    id={id + '-category'}
+                    placeholder="任意分类"
+                    value={rule.category}
+                    onChange={(event) => updateRule(index, { category: event.target.value })}
+                  />
+                </Field>
+                <Field label="整理到" htmlFor={id + '-target'}>
+                  <InlineRow className="u-min-w-0">
+                    <SelectInput
+                      id={id + '-target'}
+                      value={rule.target}
+                      onChange={(event) => updateRule(index, { target: event.target.value })}
+                    >
+                      {missing && <option disabled value={rule.target}>{rule.target} 不可用，转待确认</option>}
+                      <option value="review">待确认</option>
+                      {targets.map((cat) => (
+                        <option key={cat.id} value={cat.id}>
+                          {cat.name}{!cat.library_dir.trim() && '（未选存放目录）'}
+                        </option>
+                      ))}
+                    </SelectInput>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`删除第 ${index + 1} 条映射`}
+                      onClick={() => setRules(rules.filter((_, i) => i !== index))}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                    </Button>
+                  </InlineRow>
+                </Field>
+              </div>
+            );
+          })}
+        </Block>
+        {error && <span className="t-meta u-danger" role="alert">{error}</span>}
+        <ArticleTrial article={article} categories={categories} />
+      </div>
+    </details>
+  );
+}
+
+function ArticleTrial({ article, categories }: Pick<ArticleSectionProps, 'article' | 'categories'>) {
+  const toast = useToast();
+  const [sample, setSample] = useState({ section: '', category: '', name: '' });
+  const [result, setResult] = useState<Awaited<ReturnType<typeof api.classifyArticle>> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const pending = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    setResult(null);
+    setBusy(false);
+    return () => pending.current?.abort();
+  }, [sample, article, categories]);
+
+  async function classify(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !sample.name.trim()) return;
+    const request = new AbortController();
+    pending.current = request;
+    setBusy(true);
+    try {
+      const next = await api.classifyArticle({
+        ...sample,
+        article: article ?? { inbox: '', rules: [] },
+        categories,
+      }, request.signal);
+      if (!request.signal.aborted) setResult(next);
+    } catch (err) {
+      if (!request.signal.aborted) toast.error('试分失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      if (!request.signal.aborted) setBusy(false);
+    }
+  }
+
+  const target = categories.find((cat) => cat.id === result?.target)?.name || result?.target;
+  return (
+    <details className="setup-fold">
+      <summary>试分一条 <span className="t-label">本地试分，包含未保存的映射</span></summary>
+      <form className="stack-sm" onSubmit={classify}>
+        <div className="article-rule">
+          <Field label="板块" htmlFor="article-trial-section">
+            <TextInput
+              id="article-trial-section"
+              placeholder="如 国产原创区"
+              value={sample.section}
+              onChange={(e) => setSample({ ...sample, section: e.target.value })}
+            />
+          </Field>
+          <Field label="分类" htmlFor="article-trial-category">
+            <TextInput
+              id="article-trial-category"
+              placeholder="如 国产品牌"
+              value={sample.category}
+              onChange={(e) => setSample({ ...sample, category: e.target.value })}
+            />
+          </Field>
+          <Field label="文件名" htmlFor="article-trial-name">
+            <InlineRow className="u-min-w-0">
+              <TextInput
+                id="article-trial-name"
+                required
+                placeholder="示例.mp4"
+                value={sample.name}
+                onChange={(e) => setSample({ ...sample, name: e.target.value })}
+              />
+              <Button type="submit" size="sm" loading={busy} disabled={!sample.name.trim()}>试分</Button>
+            </InlineRow>
+          </Field>
+        </div>
+        {result && (
+          <InlineRow wrap role="status" className="t-meta u-break-word">
+            <strong className={target ? 'u-ok' : 'u-warn'}>{target || '待确认'}</strong>
+            {result.number && <span className="mono">{result.number}</span>}
+            <span>{result.reason}</span>
+          </InlineRow>
+        )}
+      </form>
+    </details>
+  );
+}

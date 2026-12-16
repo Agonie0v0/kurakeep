@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ChevronRight, FolderOpen, HardDrive, RefreshCw, Server, SlidersHorizontal } from 'lucide-react';
+import { FolderOpen, HardDrive, Inbox, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import {
   Badge,
   Button,
-  Cluster,
   ConfirmDialog,
+  EmptyState,
   Modal,
   PageHeader,
   SearchInput,
@@ -41,14 +41,17 @@ import {
   getConfirmDescription,
   getDraftForReview,
   hasPendingReviewEdits,
+  isNumberScrapeCategory,
   normalizeSuffixChip,
   type ConfirmActionState,
   type DraftEdit,
   type InboxSubRoute,
   type InboxTab,
   type QueueStatusFilter,
+  type RescrapeOverride,
   type TypeFilter,
 } from './inbox/types';
+import type { ProviderOptionItem } from './inbox/InboxPreviewPanel';
 import { useInboxBrowse } from './inbox/useInboxBrowse';
 import { useReviewQueue } from './inbox/useReviewQueue';
 import { LearnTab } from './rules/LearnTab';
@@ -134,11 +137,13 @@ export function InboxPage({
   const [selectedReviewId, setSelectedReviewId] = useState<number | null>(focusReviewId ?? null);
   const [confirmState, setConfirmState] = useState<ConfirmActionState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const confirming = useRef(false);
   const [confirmError, setConfirmError] = useState('');
   const [blockTarget, setBlockTarget] = useState<ReviewItem | null>(null);
   const [blockSourceInput, setBlockSourceInput] = useState('');
   const [blockBusy, setBlockBusy] = useState(false);
-  const mountedOnceRef = useRef(false);
+  const [scraperProviders, setScraperProviders] = useState<ProviderOptionItem[]>([]);
+  const reviewSyncSeq = useRef(0);
   const syncInboxRef = useRef<(byKey: Map<string, ReviewItem>) => void>(() => {});
   const inspectorRef = useRef<HTMLElement>(null);
   const engineRunning = Boolean(status?.running);
@@ -154,6 +159,29 @@ export function InboxPage({
     if (activeTabProp) setLocalTab(activeTabProp);
     else if (subRoute) setLocalTab(subRoute);
   }, [activeTabProp, subRoute]);
+
+  useEffect(() => {
+    if (unconfigured) return;
+    let cancelled = false;
+    void api
+      .listScraperProviders()
+      .then((res) => {
+        if (cancelled || !Array.isArray(res?.providers)) return;
+        setScraperProviders(
+          res.providers.map((p) => ({
+            id: p.id,
+            name: p.name || p.id,
+            enabled: Boolean(p.enabled),
+          })),
+        );
+      })
+      .catch(() => {
+        // Fallback provider list inside InboxPreviewPanel remains available
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [unconfigured]);
 
   const handleTabChange = useCallback(
     (next: InboxTabId) => {
@@ -174,8 +202,10 @@ export function InboxPage({
   );
 
   const syncReviewsAndCount = useCallback(async () => {
+    const seq = ++reviewSyncSeq.current;
     try {
       const res = await api.listReview('all');
+      if (seq !== reviewSyncSeq.current) return;
       const all = Array.isArray(res.items) ? res.items : [];
       publishPendingCount(all.filter((r) => r.status === 'pending').length);
       const byKey = new Map<string, ReviewItem>();
@@ -190,46 +220,19 @@ export function InboxPage({
   const queue = useReviewQueue(publishPendingCount, syncReviewsAndCount, typeFilter);
   syncInboxRef.current = browse.syncInboxWithReviews;
 
+  // 切换页面与任务完成只同步本地记录，云盘内容由用户主动读取。
   useEffect(() => {
-    if (resolvedTab === 'blacklist' || resolvedTab === 'learn' || resolvedTab === 'manual') {
-      return;
-    }
-    if (unconfigured || mountedOnceRef.current) return;
-    mountedOnceRef.current = true;
-    void browse.fetchInbox(false);
-    void syncReviewsAndCount();
-  }, [resolvedTab, unconfigured, browse.fetchInbox, syncReviewsAndCount]);
-
-  useEffect(() => {
-    if (resolvedTab !== 'manual' || unconfigured || syncedPendingOnce) return;
-    void syncReviewsAndCount();
-  }, [resolvedTab, unconfigured, syncedPendingOnce, syncReviewsAndCount]);
-
-  useEffect(() => {
-    if (resolvedTab === 'blacklist' || resolvedTab === 'learn') return;
-    if (!unconfigured && activeTab === 'queue') void queue.loadQueue(queue.queueStatus);
-  }, [resolvedTab, unconfigured, activeTab, queue.queueStatus, queue.loadQueue]);
+    if (!unconfigured && resolvedTab === 'queue') void queue.loadQueue(queue.queueStatus);
+  }, [resolvedTab, unconfigured, queue.queueStatus, queue.loadQueue, refreshNonce]);
 
   const prevRefreshNonceRef = useRef(refreshNonce);
   useEffect(() => {
     if (prevRefreshNonceRef.current === refreshNonce) return;
     prevRefreshNonceRef.current = refreshNonce;
-    if (unconfigured) return;
-    void syncReviewsAndCount();
-    if (resolvedTab === 'queue') {
-      void queue.loadQueue(queue.queueStatus);
-    } else if (resolvedTab === 'browse') {
-      void browse.fetchInbox(true);
+    if (!unconfigured && resolvedTab !== 'queue' && browse.inboxData) {
+      void syncReviewsAndCount();
     }
-  }, [
-    refreshNonce,
-    unconfigured,
-    resolvedTab,
-    syncReviewsAndCount,
-    queue.loadQueue,
-    queue.queueStatus,
-    browse.fetchInbox,
-  ]);
+  }, [refreshNonce, unconfigured, resolvedTab, syncReviewsAndCount, browse.inboxData]);
 
   const activeBrowseEntry = useMemo(() => {
     const list = browse.filteredBrowseItems;
@@ -326,30 +329,40 @@ export function InboxPage({
   const buildRescrapePayload = (
     draft: DraftEdit,
     fallbackSuffix: string | undefined,
-    override?: { provider?: string; movie_id?: string; number?: string },
+    override?: RescrapeOverride,
   ) => {
     const catMeta = getMeta(draft.type);
     const isUnclassified = !draft.type.trim();
-    const isMetatube =
-      !isUnclassified && catMeta.pipeline === 'scrape' && catMeta.scraper === 'metatube';
+    const isNumberScrape = !isUnclassified && isNumberScrapeCategory(catMeta);
     const isCleanOrArchive = !isUnclassified && catMeta.pipeline !== 'scrape';
     const suffix = draft.suffix ?? normalizeSuffixChip(fallbackSuffix);
     const baseNum = (override?.number ?? draft.number)
       .trim()
       .replace(/-(?:UC|CU|U|C)$/i, '');
     const effectiveNum =
-      isMetatube && baseNum && suffix ? `${baseNum}${suffix}` : baseNum;
+      isNumberScrape && baseNum && suffix ? `${baseNum}${suffix}` : baseNum;
+    const manualTitle = (override?.title ?? draft.title).trim();
+    const scrapeUrl = (override?.url ?? draft.url ?? '').trim();
+    const providers = (override?.providers ?? draft.providers ?? [])
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const lockedFields = (override?.locked_fields ?? draft.locked_fields ?? [])
+      .map((f) => f.trim())
+      .filter(Boolean);
 
     return {
       catMeta,
-      isMetatube,
+      isNumberScrape,
       isCleanOrArchive,
       payload: {
         number: effectiveNum,
-        title: !isMetatube && draft.title.trim() ? draft.title.trim() : undefined,
+        title: manualTitle ? manualTitle : undefined,
         type: draft.type,
         provider: override?.provider,
         movie_id: override?.movie_id,
+        url: scrapeUrl || undefined,
+        providers: providers.length > 0 ? providers : undefined,
+        locked_fields: lockedFields.length > 0 ? lockedFields : undefined,
       },
     };
   };
@@ -403,7 +416,7 @@ export function InboxPage({
 
   const applyReviewRescrape = async (
     item: ReviewItem,
-    override?: { provider?: string; movie_id?: string; number?: string },
+    override?: RescrapeOverride,
     browseKey?: string,
     silentToast = false,
   ): Promise<ReviewItem> => {
@@ -426,11 +439,13 @@ export function InboxPage({
       });
       if (!silentToast) {
         toast.success(
-          override?.movie_id
-            ? '已切换刮削候选'
-            : isCleanOrArchive
-              ? `已应用${catMeta.name}标题`
-              : '重新刮削完成',
+          payload.url
+            ? '已按指定链接重新刮削'
+            : override?.movie_id
+              ? '已切换刮削候选'
+              : isCleanOrArchive
+                ? `已应用${catMeta.name}标题`
+                : '重新刮削完成',
           updated.preview_target_dir || updated.source_name,
         );
       }
@@ -451,7 +466,7 @@ export function InboxPage({
 
   const handleRescrapeReview = async (
     item: ReviewItem,
-    override?: { provider?: string; movie_id?: string; number?: string },
+    override?: RescrapeOverride,
     browseKey?: string,
   ) => {
     try {
@@ -485,7 +500,7 @@ export function InboxPage({
         );
         if (!dryRun) {
           if (browseKey) {
-            await browse.fetchInbox(true);
+            browse.removeOrganized(new Set([targetItem.source_id]));
           }
           if (activeTab === 'queue') {
             await queue.loadQueue(queue.queueStatus);
@@ -550,7 +565,7 @@ export function InboxPage({
         res.record?.target_dir || updated.preview_target_dir || updated.source_name,
       );
       if (!dryRun) {
-        await browse.fetchInbox(true);
+        browse.removeOrganized(new Set([entry.source_id]));
       }
       await syncReviewsAndCount();
     } catch (err) {
@@ -600,7 +615,8 @@ export function InboxPage({
   };
 
   const executeConfirm = async () => {
-    if (!confirmState) return;
+    if (!confirmState || confirming.current) return;
+    confirming.current = true;
     setConfirmBusy(true);
     setConfirmError('');
     try {
@@ -636,6 +652,7 @@ export function InboxPage({
     } catch (err) {
       setConfirmError(err instanceof Error ? err.message : '操作失败');
     } finally {
+      confirming.current = false;
       setConfirmBusy(false);
     }
   };
@@ -661,11 +678,11 @@ export function InboxPage({
       active={resolvedTab}
       onChange={handleTabChange}
       tabs={[
-        { id: 'browse', label: '收件箱整理' },
-        { id: 'manual', label: '指定目录整理' },
+        { id: 'browse', label: '收件箱' },
+        { id: 'manual', label: '按目录整理' },
         {
           id: 'queue',
-          label: '待确认队列',
+          label: '待确认',
           badge: effectivePendingCount,
           warn: effectivePendingCount > 0,
         },
@@ -682,8 +699,8 @@ export function InboxPage({
       active={resolvedTab === 'manual' ? 'manual' : 'browse'}
       onChange={handleTabChange}
       tabs={[
-        { id: 'browse', label: '收件箱整理' },
-        { id: 'manual', label: '指定目录整理' },
+        { id: 'browse', label: '收件箱' },
+        { id: 'manual', label: '按目录整理' },
       ]}
     />
   );
@@ -717,22 +734,6 @@ export function InboxPage({
           <div className="panel-body u-grid u-justify-items-center u-center-text u-p-5">
             <HardDrive size={28} aria-hidden="true" className="u-accent" />
             <h2 className="t-section">尚未配置存储</h2>
-            <Cluster gap="2" className="u-justify-center">
-              <Button onClick={() => onNavigate?.('settings', 'storage')}>
-                <HardDrive aria-hidden="true" />
-                存储连接
-              </Button>
-              <ChevronRight size={14} className="muted" aria-hidden="true" />
-              <Button onClick={() => onNavigate?.('settings', 'storage')}>
-                <FolderOpen aria-hidden="true" />
-                收件箱路径
-              </Button>
-              <ChevronRight size={14} className="muted" aria-hidden="true" />
-              <Button onClick={() => onNavigate?.('settings', 'storage')}>
-                <Server aria-hidden="true" />
-                MetaTube
-              </Button>
-            </Cluster>
             <Button variant="primary" onClick={() => onNavigate?.('settings', 'storage')}>
               配置存储
             </Button>
@@ -762,7 +763,7 @@ export function InboxPage({
         : queue.queueStatus === 'pending' || queue.queueStatus === 'all'
           ? queue.selectableQueueIds.length
           : 0;
-  const bulkBusy = browse.browseBatchBusy !== null || queue.queueBatchBusy !== null;
+  const bulkBusy = browse.browseBusyGlobal || queue.queueBusyGlobal;
 
   const handleBulkApprove = () => {
     if (bulkCount === 0) return;
@@ -782,11 +783,11 @@ export function InboxPage({
   };
 
   const handleRescan = () => {
-    if (activeTab === 'browse') void browse.fetchInbox(true);
+    if (activeTab === 'browse') void browse.fetchInbox(Boolean(browse.inboxData));
     else void queue.handleScanAllReview();
   };
   const rescanBusy =
-    activeTab === 'browse' ? browse.inboxRefreshing : queue.queueLoading || queue.queueScanning;
+    activeTab === 'browse' ? browse.inboxRefreshing || browse.browseLoading : queue.queueLoading || queue.queueScanning;
 
   const visibleCount =
     activeTab === 'browse' ? browse.filteredBrowseItems.length : queue.filteredQueueItems.length;
@@ -840,29 +841,28 @@ export function InboxPage({
               size="sm"
               data-testid="inbox-refresh"
               loading={rescanBusy}
-              disabled={engineRunning}
+              disabled={engineRunning || bulkBusy}
               onClick={handleRescan}
             >
               <RefreshCw size={13} aria-hidden="true" />
-              重新扫描
+              扫描收件箱
             </Button>
             <Button
               size="sm"
               variant="primary"
-              loading={bulkBusy}
-              disabled={bulkCount === 0 || engineRunning}
+              loading={queue.queueBatchBusy === 'live'}
+              disabled={bulkCount === 0 || engineRunning || rescanBusy || bulkBusy}
               onClick={handleBulkApprove}
             >
-              批量入库{bulkCount > 0 ? ` ${bulkCount}` : ''}
+              开始整理{bulkCount > 0 ? ` ${bulkCount}` : ''}
             </Button>
           </div>
         </div>
 
-        <div className="stitch-split-review" data-testid="inbox-page">
+        <div className={item ? 'stitch-split-review' : undefined} data-testid="inbox-page">
           <div id="inbox-workspace-panel-queue" role="tabpanel">
             <ReviewQueueList
               loading={queue.queueLoading}
-              scanning={queue.queueScanning}
               items={queue.filteredQueueItems}
               selectableIds={queue.selectableQueueIds}
               queueStatus={queue.queueStatus}
@@ -873,11 +873,9 @@ export function InboxPage({
               allSelected={queue.allQueueSelected}
               selectAllRef={queue.queueSelectAllRef}
               reviewBusyMap={queue.reviewBusyMap}
-              batchBusy={queue.queueBusyGlobal}
-              engineRunning={engineRunning}
+              batchBusy={bulkBusy || rescanBusy}
               onSelectReview={handleSelectReview}
               onSwitchToBrowse={() => handleTabChange('browse')}
-              onScanAll={() => void queue.handleScanAllReview()}
               onClearQuery={() => queue.setQueueQuery('')}
               onResetFilters={() => {
                 queue.setQueueQuery('');
@@ -892,7 +890,7 @@ export function InboxPage({
             />
           </div>
 
-          <section
+          {item && <section
             ref={inspectorRef}
             className={`stitch-review-detail${isWide ? ' is-sticky' : ''}`}
             data-testid="inbox-inspector"
@@ -905,13 +903,13 @@ export function InboxPage({
               {inspectorBadge ? <Badge variant={inspectorBadge.variant}>{inspectorBadge.text}</Badge> : null}
             </header>
 
-            {item ? (
               <InboxPreviewPanel
                 mode="review"
                 review={item}
                 draft={getDraftForReview(drafts, item)}
-                busyAction={queue.reviewBusyMap[item.id]}
+                busyAction={queue.reviewBusyMap[item.id] || (bulkBusy || rescanBusy ? 'pending' : undefined)}
                 engineRunning={engineRunning}
+                availableProviders={scraperProviders}
                 onDraftChange={(patch, fallback) => setDraft(item.id, patch, fallback)}
                 onRescrape={(override) => void handleRescrapeReview(item, override)}
                 onDryRun={() => void handleApproveReviewWithDraft(item, true)}
@@ -923,16 +921,12 @@ export function InboxPage({
                 }}
                 onRestore={() => void queue.handleRestoreReviewOne(item)}
               />
-            ) : (
-              <div className="panel-body t-meta u-center-text">
-                当前筛选下没有待确认条目
-              </div>
-            )}
-          </section>
+          </section>}
         </div>
 
         <InboxSelectionBar
           activeTab="queue"
+          disabled={bulkBusy || rescanBusy}
           browseCount={0}
           browseBatchBusy={null}
           queueCount={queueSelectedIds.length}
@@ -955,9 +949,9 @@ export function InboxPage({
 
         <ConfirmDialog
           open={confirmState !== null}
-          title={isDismissConfirm ? '确认忽略' : '确认入库'}
+          title={isDismissConfirm ? '确认忽略' : '确认整理'}
           tone={isDismissConfirm ? 'warning' : 'primary'}
-          confirmLabel={isDismissConfirm ? '确认忽略' : '确认入库'}
+          confirmLabel={isDismissConfirm ? '确认忽略' : '开始整理'}
           busyLabel={isDismissConfirm ? '正在忽略…' : '正在入库…'}
           busy={confirmBusy}
           error={confirmError}
@@ -1025,11 +1019,10 @@ export function InboxPage({
       <>
         <PageHeader
           title="手动整理"
-          meta="指定目录整理"
           actions={
             effectivePendingCount > 0 ? (
               <Button size="sm" onClick={() => onNavigate?.('review')}>
-                待确认队列 ({effectivePendingCount})
+                待确认 ({effectivePendingCount})
               </Button>
             ) : undefined
           }
@@ -1040,13 +1033,40 @@ export function InboxPage({
           engineRunning={engineRunning}
           onNavigate={onNavigate}
           onPendingSync={syncReviewsAndCount}
-          onRefreshComplete={async () => {
-            await syncReviewsAndCount();
-            if (mountedOnceRef.current) {
-              await browse.fetchInbox(true);
-            }
-          }}
+          onRefreshComplete={browse.invalidateInbox}
         />
+      </>
+    );
+  }
+
+  if (!browse.inboxData) {
+    return (
+      <>
+        <PageHeader
+          title="手动整理"
+          actions={effectivePendingCount > 0 ? (
+            <Button size="sm" onClick={() => onNavigate?.('review')}>
+              待确认 ({effectivePendingCount})
+            </Button>
+          ) : undefined}
+        />
+        {manualWorkspaceTabsEl}
+        <section className="panel" data-testid="inbox-page" aria-busy={rescanBusy}>
+          <EmptyState
+            icon={<Inbox size={22} />}
+            title={browse.browseError ? '读取收件箱失败' : '选择要整理的文件'}
+            description={browse.browseError || undefined}
+            actions={
+              <>
+                <Button variant="primary" data-testid="inbox-refresh" loading={rescanBusy} onClick={handleRescan}>
+                  <FolderOpen size={15} aria-hidden="true" />
+                  {browse.browseError ? '重试' : '读取收件箱'}
+                </Button>
+                <Button onClick={goExplorer}>云盘文件</Button>
+              </>
+            }
+          />
+        </section>
       </>
     );
   }
@@ -1075,8 +1095,9 @@ export function InboxPage({
         mode="browse"
         review={entry.review}
         draft={getDraftForReview(drafts, entry.review)}
-        busyAction={browse.entryBusyMap[entry.source_key] || queue.reviewBusyMap[entry.review.id]}
+        busyAction={browse.entryBusyMap[entry.source_key] || queue.reviewBusyMap[entry.review.id] || (bulkBusy || rescanBusy ? 'pending' : undefined)}
         engineRunning={engineRunning}
+        availableProviders={scraperProviders}
         onDraftChange={(patch, fallback) => setDraft(entry.review!.id, patch, fallback)}
         onRescrape={(override) => void handleRescrapeReview(entry.review!, override, entry.source_key)}
         onDryRun={() =>
@@ -1107,7 +1128,7 @@ export function InboxPage({
       <InboxUnscrapedInspector
         entry={entry}
         draft={unscrapedDrafts[entry.source_key] ?? getDefaultDraftForEntry(entry)}
-        busyAction={browse.entryBusyMap[entry.source_key]}
+        busyAction={browse.entryBusyMap[entry.source_key] || (bulkBusy || rescanBusy ? 'pending' : undefined)}
         engineRunning={engineRunning}
         childState={entry.is_dir ? browse.childrenCache[entry.source_id] : undefined}
         onDraftChange={(patch, fallback) => setUnscrapedDraft(entry.source_key, patch, fallback)}
@@ -1156,17 +1177,17 @@ export function InboxPage({
         meta={`${visibleCount} 项`}
         actions={
           <>
-            <Button data-testid="inbox-refresh" loading={rescanBusy} onClick={handleRescan}>
+            <Button data-testid="inbox-refresh" loading={rescanBusy} disabled={bulkBusy} onClick={handleRescan}>
               <RefreshCw size={14} aria-hidden="true" />
-              重新扫描
+              刷新收件箱
             </Button>
             <Button
               variant="primary"
-              loading={bulkBusy}
-              disabled={bulkCount === 0 || engineRunning}
+              loading={browse.browseBatchBusy === 'live'}
+              disabled={bulkCount === 0 || engineRunning || rescanBusy || bulkBusy}
               onClick={handleBulkApprove}
             >
-              批量入库{bulkCount > 0 ? ` ${bulkCount}` : ''}
+              开始整理{bulkCount > 0 ? ` ${bulkCount}` : ''}
             </Button>
           </>
         }
@@ -1182,7 +1203,6 @@ export function InboxPage({
             disabled={engineRunning || bulkBusy}
             ariaLabel="在线刮削"
             label="在线刮削"
-            description="开启时预览与入库会请求在线刮削源；关闭则仅按本地规则洗名与分流"
           />
           <Button
             size="sm"
@@ -1190,7 +1210,7 @@ export function InboxPage({
             onClick={() => onNavigate?.('auto-organize', 'routes')}
           >
             <SlidersHorizontal size={13} aria-hidden="true" />
-            路由与分类配置
+            分类设置
           </Button>
         </div>
       </section>
@@ -1237,7 +1257,7 @@ export function InboxPage({
                 expandedDirs={browse.expandedDirs}
                 childrenCache={browse.childrenCache}
                 entryBusyMap={browse.entryBusyMap}
-                batchBusy={browse.browseBusyGlobal}
+                batchBusy={bulkBusy || rescanBusy}
                 engineRunning={engineRunning}
                 onSelectRow={handleSelectBrowse}
                 onClearFilters={() => {
@@ -1303,6 +1323,7 @@ export function InboxPage({
 
       <InboxSelectionBar
         activeTab="browse"
+        disabled={bulkBusy || rescanBusy}
         browseCount={browse.selectedBrowseEntries.length}
         browseBatchBusy={browse.browseBatchBusy}
         queueCount={0}
@@ -1346,9 +1367,9 @@ export function InboxPage({
 
       <ConfirmDialog
         open={confirmState !== null}
-        title={isDismissConfirm ? '确认忽略' : '确认入库'}
+        title={isDismissConfirm ? '确认忽略' : '确认整理'}
         tone={isDismissConfirm ? 'warning' : 'primary'}
-        confirmLabel={isDismissConfirm ? '确认忽略' : '确认入库'}
+        confirmLabel={isDismissConfirm ? '确认忽略' : '开始整理'}
         busyLabel={isDismissConfirm ? '正在忽略…' : '正在入库…'}
         busy={confirmBusy}
         error={confirmError}

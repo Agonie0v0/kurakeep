@@ -2,7 +2,9 @@ package updater
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -79,12 +81,15 @@ type githubCommitResp struct {
 }
 
 type githubReleaseResp struct {
-	TagName string `json:"tag_name"`
-	Name    string `json:"name"`
-	HTMLURL string `json:"html_url"`
+	TagName         string `json:"tag_name"`
+	Name            string `json:"name"`
+	HTMLURL         string `json:"html_url"`
+	PublishedAt     string `json:"published_at"`
+	TargetCommitish string `json:"target_commitish"`
 }
 
-// CheckGitHub queries GitHub commits and latest release for repo and compares against current build info.
+// CheckGitHub compares versioned builds with published versions. Only unversioned
+// builds track main, which can include changes without a corresponding image.
 func CheckGitHub(
 	ctx context.Context,
 	httpClient *http.Client,
@@ -126,112 +131,93 @@ func CheckGitHub(
 	reqCtx, cancel := context.WithTimeout(ctx, githubCheckTimeout)
 	defer cancel()
 
+	commit := strings.TrimSpace(current.Commit)
+	noCommit := commit == "" || strings.EqualFold(commit, "none")
+	res.IsDev = !env.InDocker && noCommit
+
+	if local, ok := parseSemver(current.Version); ok {
+		release, remote, err := latestGitHubVersion(reqCtx, httpClient, base, repo)
+		if err != nil {
+			res.Error = fmt.Sprintf("检查 GitHub 发布版本失败: %v", err)
+			return res
+		}
+		res.LatestVersion = strings.TrimSpace(release.TagName)
+		res.LatestMessage = strings.TrimSpace(release.Name)
+		if res.LatestMessage == "" {
+			res.LatestMessage = res.LatestVersion
+		}
+		res.LatestDate = strings.TrimSpace(release.PublishedAt)
+		if url := strings.TrimSpace(release.HTMLURL); url != "" {
+			res.ReleaseURL = url
+		}
+		// GitHub also accepts a branch name as target_commitish.
+		sha := strings.TrimSpace(release.TargetCommitish)
+		if len(sha) == 40 {
+			if _, err := hex.DecodeString(sha); err == nil {
+				res.LatestCommit = sha
+				res.LatestShortCommit = sha[:7]
+			}
+		}
+		res.UpdateAvailable = !res.IsDev && compareSemver(local, remote) < 0
+		return res
+	}
+
 	commits, err := fetchGitHubCommits(reqCtx, httpClient, base, repo)
 	if err != nil {
 		res.Error = fmt.Sprintf("检查 GitHub 更新失败: %v", err)
 		return res
 	}
+	if len(commits) == 0 || commits[0].SHA == "" {
+		res.Error = "未获取到 main 分支的最新提交"
+		return res
+	}
 	res.Commits = commits
-	if len(commits) > 0 {
-		res.LatestCommit = commits[0].SHA
-		res.LatestShortCommit = commits[0].ShortSHA
-		res.LatestMessage = commits[0].Message
-		res.LatestDate = commits[0].Date
-		res.LatestVersion = "main@" + commits[0].ShortSHA
-		if commits[0].URL != "" {
-			res.ReleaseURL = commits[0].URL
-		}
+	latest := commits[0]
+	res.LatestCommit = latest.SHA
+	res.LatestShortCommit = latest.ShortSHA
+	res.LatestMessage = latest.Message
+	res.LatestDate = latest.Date
+	res.LatestVersion = "main@" + latest.ShortSHA
+	if latest.URL != "" {
+		res.ReleaseURL = latest.URL
 	}
-
-	var remoteTag string
-	if rel, ok := fetchLatestGitHubRelease(reqCtx, httpClient, base, repo); ok && rel.TagName != "" {
-		remoteTag = strings.TrimSpace(rel.TagName)
-		res.LatestVersion = remoteTag
-		if rel.HTMLURL != "" {
-			res.ReleaseURL = rel.HTMLURL
-		}
-	}
-
-	commit := strings.TrimSpace(current.Commit)
-	noCommit := commit == "" || strings.EqualFold(commit, "none")
-
-	res.IsDev = !env.InDocker && noCommit
-	if res.IsDev {
-		res.UpdateAvailable = false
-		return res
-	}
-
-	if noCommit {
-		if !env.InDocker {
-			return res
-		}
-		curSem, curOK := parseSemver(current.Version)
-		if !curOK {
-			if res.LatestCommit != "" || remoteTag != "" {
-				res.UpdateAvailable = true
-			}
-			return res
-		}
-		remoteSem, remoteOK := parseSemver(remoteTag)
-		if !remoteOK {
-			if tagName, tagSem, ok := fetchLatestGitHubSemverTag(reqCtx, httpClient, base, repo); ok {
-				remoteTag = tagName
-				remoteSem = tagSem
-				remoteOK = true
-				if res.LatestVersion == "" || strings.HasPrefix(res.LatestVersion, "main@") {
-					res.LatestVersion = tagName
-				}
-			}
-		}
-		if remoteOK {
-			res.UpdateAvailable = compareSemver(curSem, remoteSem) < 0
-			return res
-		}
-		// Local Docker build on an explicit semantic version without remote release/tag to outrank it.
-		res.UpdateAvailable = false
-		return res
-	}
-
-	if res.LatestCommit == "" {
-		if curSem, curOK := parseSemver(current.Version); curOK {
-			if remoteSem, remoteOK := parseSemver(remoteTag); remoteOK {
-				res.UpdateAvailable = compareSemver(curSem, remoteSem) < 0
-			}
-		}
-		return res
-	}
-
-	sameCommit := strings.HasPrefix(strings.ToLower(res.LatestCommit), strings.ToLower(commit)) ||
-		strings.HasPrefix(strings.ToLower(commit), strings.ToLower(res.LatestCommit))
-	res.UpdateAvailable = !sameCommit
+	shortLen := min(len(commit), len(latest.SHA))
+	sameCommit := strings.EqualFold(commit[:shortLen], latest.SHA[:shortLen])
+	res.UpdateAvailable = !res.IsDev && (noCommit || !sameCommit)
 	return res
+}
+
+var errGitHubNotFound = errors.New("HTTP 404")
+
+func fetchGitHubJSON(ctx context.Context, client *http.Client, endpoint string, target any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "KuraKeep-Updater")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return errGitHubNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(body, target)
 }
 
 func fetchGitHubCommits(ctx context.Context, client *http.Client, base, repo string) ([]CommitSummary, error) {
 	endpoint := fmt.Sprintf("%s/repos/%s/commits?sha=main&per_page=5", base, repo)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "KuraKeep-Updater")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-
 	var raw []githubCommitResp
-	if err := json.Unmarshal(body, &raw); err != nil {
+	if err := fetchGitHubJSON(ctx, client, endpoint, &raw); err != nil {
 		return nil, err
 	}
 
@@ -261,82 +247,48 @@ func fetchGitHubCommits(ctx context.Context, client *http.Client, base, repo str
 	return out, nil
 }
 
-func fetchLatestGitHubRelease(ctx context.Context, client *http.Client, base, repo string) (githubReleaseResp, bool) {
-	endpoint := fmt.Sprintf("%s/repos/%s/releases/latest", base, repo)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return githubReleaseResp{}, false
+func latestGitHubVersion(ctx context.Context, client *http.Client, base, repo string) (githubReleaseResp, semverVersion, error) {
+	endpoint := fmt.Sprintf("%s/repos/%s", base, repo)
+	var release githubReleaseResp
+	err := fetchGitHubJSON(ctx, client, endpoint+"/releases/latest", &release)
+	if err != nil && !errors.Is(err, errGitHubNotFound) {
+		return githubReleaseResp{}, semverVersion{}, err
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "KuraKeep-Updater")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return githubReleaseResp{}, false
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return githubReleaseResp{}, false
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return githubReleaseResp{}, false
-	}
-	var rel githubReleaseResp
-	if err := json.Unmarshal(body, &rel); err != nil {
-		return githubReleaseResp{}, false
-	}
-	return rel, true
-}
-
-type githubTagResp struct {
-	Name string `json:"name"`
-}
-
-func fetchLatestGitHubSemverTag(ctx context.Context, client *http.Client, base, repo string) (string, semverVersion, bool) {
-	endpoint := fmt.Sprintf("%s/repos/%s/tags?per_page=20", base, repo)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return "", semverVersion{}, false
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "KuraKeep-Updater")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", semverVersion{}, false
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", semverVersion{}, false
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return "", semverVersion{}, false
-	}
-	var tags []githubTagResp
-	if err := json.Unmarshal(body, &tags); err != nil {
-		return "", semverVersion{}, false
+	if v, ok := parseSemver(release.TagName); ok {
+		return release, v, nil
 	}
 
-	var bestName string
-	var bestVer semverVersion
-	var found bool
-	for _, t := range tags {
-		name := strings.TrimSpace(t.Name)
-		ver, ok := parseSemver(name)
-		if !ok {
+	// Repositories without a versioned Release can still publish stable tags.
+	var tags []struct {
+		Name   string `json:"name"`
+		Commit struct {
+			SHA string `json:"sha"`
+		} `json:"commit"`
+	}
+	if err := fetchGitHubJSON(ctx, client, endpoint+"/tags?per_page=20", &tags); err != nil {
+		return githubReleaseResp{}, semverVersion{}, err
+	}
+	var best githubReleaseResp
+	var bestVersion semverVersion
+	for _, tag := range tags {
+		name := strings.TrimSpace(tag.Name)
+		v, ok := parseSemver(name)
+		if !ok || v.prerelease != "" {
 			continue
 		}
-		if !found || compareSemver(ver, bestVer) > 0 {
-			bestName = name
-			bestVer = ver
-			found = true
+		if best.TagName == "" || compareSemver(v, bestVersion) > 0 {
+			best = githubReleaseResp{
+				TagName:         name,
+				TargetCommitish: tag.Commit.SHA,
+				HTMLURL:         "https://github.com/" + repo + "/tree/" + name,
+			}
+			bestVersion = v
 		}
 	}
-	return bestName, bestVer, found
+	if best.TagName == "" {
+		return githubReleaseResp{}, semverVersion{}, errors.New("未找到可比较的发布版本或稳定标签")
+	}
+	return best, bestVersion, nil
 }
 
 type semverVersion struct {

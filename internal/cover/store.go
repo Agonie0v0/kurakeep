@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -449,4 +450,214 @@ func mergeMoveDir(srcDir, dstDir string) error {
 		}
 	}
 	return os.Remove(srcDir)
+}
+
+// ModeMetadataDir stores artifacts in a dedicated metadata directory tree (cfg.Artwork.MetadataRoot) instead of
+// next to the media/STRM files.
+const ModeMetadataDir = config.CoverModeMetadataDir
+
+// CleanArtifactPath validates a slash-separated artifact path relative to a movie directory
+// (for example "poster.jpg" or "extrafanart/extrafanart-1.jpg") and returns it normalized.
+// Absolute paths, drive letters, empty/"."/".." segments and control characters are rejected.
+func CleanArtifactPath(rel string) (string, error) {
+	s := strings.ReplaceAll(strings.TrimSpace(rel), `\`, "/")
+	if s == "" || strings.HasPrefix(s, "/") {
+		return "", fmt.Errorf("非法产物路径: %q", rel)
+	}
+	segs := strings.Split(s, "/")
+	for _, seg := range segs {
+		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, ":*?\"<>|\x00") || strings.TrimSpace(seg) != seg {
+			return "", fmt.Errorf("非法产物路径: %q", rel)
+		}
+		for _, r := range seg {
+			if r < 0x20 {
+				return "", fmt.Errorf("非法产物路径: %q", rel)
+			}
+		}
+	}
+	return strings.Join(segs, "/"), nil
+}
+
+// DeliverArtifact writes one generated artifact (poster.jpg, thumb.jpg, fanart.jpg, movie.nfo, trailer.mp4,
+// subtitles, or nested files such as extrafanart/extrafanart-1.jpg) according to mode:
+//
+//   - local_strm   : localStrmRoot/relDir/relFilePath
+//   - metadata_dir : metadataRoot/relDir/relFilePath only
+//   - cloud        : targetDirID/relFilePath through client (nested directories are created)
+//   - both         : local_strm + cloud
+//
+// overwrite is a storage.OverwritePolicy name: "fail_if_exists" (default for unknown values), "fill_missing" or
+// "overwrite". Cloud writes use storage.FileReplaceClient when implemented (115, CD2 and local clients: backup,
+// upload, verify, delete backup, restore on failure) and otherwise the generic storage.ReplaceFile.
+//
+// delivered lists artifacts that are present at the destination afterwards ("poster.jpg" for local_strm,
+// "metadata:poster.jpg" for metadata_dir, "cloud:poster.jpg" for cloud); files kept under fill_missing count as
+// present. fatalErr is non-nil only for cancellation or *storage.StopRunError, in which case callers must stop.
+func (s *Service) DeliverArtifact(
+	ctx context.Context,
+	localStrmRoot, metadataRoot, mode, relDir, targetDirID, relFilePath string,
+	data []byte,
+	overwrite string,
+	client storage.Client,
+	pacer *storage.Pacer,
+) (delivered []string, warnings []string, fatalErr error) {
+	if len(data) == 0 {
+		return nil, nil, nil
+	}
+	cleanFile, err := CleanArtifactPath(relFilePath)
+	if err != nil {
+		return nil, []string{err.Error()}, nil
+	}
+	policy := storage.NormalizeOverwritePolicy(overwrite)
+
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		mode = config.CoverModeLocalStrm
+	}
+	wantLocal := mode == config.CoverModeLocalStrm || mode == config.CoverModeBoth
+	wantMeta := mode == ModeMetadataDir
+	wantCloud := mode == config.CoverModeCloud || mode == config.CoverModeBoth
+
+	if wantLocal {
+		if strings.TrimSpace(localStrmRoot) == "" {
+			if mode == config.CoverModeLocalStrm {
+				warnings = append(warnings, fmt.Sprintf("未设置本地 STRM 目录，跳过写入 %s", cleanFile))
+			}
+		} else if ok, warn := writeLocalArtifact(localStrmRoot, relDir, cleanFile, data, policy); warn != "" {
+			warnings = append(warnings, warn)
+		} else if ok {
+			delivered = append(delivered, cleanFile)
+		}
+	}
+
+	if wantMeta {
+		if strings.TrimSpace(metadataRoot) == "" {
+			warnings = append(warnings, fmt.Sprintf("未设置元数据目录 (metadata_dir)，跳过写入 %s", cleanFile))
+		} else if ok, warn := writeLocalArtifact(metadataRoot, relDir, cleanFile, data, policy); warn != "" {
+			warnings = append(warnings, warn)
+		} else if ok {
+			delivered = append(delivered, "metadata:"+cleanFile)
+		}
+	}
+
+	if wantCloud {
+		if ctx != nil && ctx.Err() != nil {
+			fatalErr = ctx.Err()
+			warnings = append(warnings, fmt.Sprintf("[中断] 任务已取消或超时，已中止云端 %s 上传: %v", cleanFile, fatalErr))
+			return delivered, warnings, fatalErr
+		}
+		switch {
+		case strings.TrimSpace(targetDirID) == "":
+			warnings = append(warnings, fmt.Sprintf("缺少云端目标目录 ID，跳过上传 %s 到网盘", cleanFile))
+		case client == nil:
+			warnings = append(warnings, "当前存储客户端不可用，跳过云端上传")
+		default:
+			up, ok := client.(storage.FileUploadClient)
+			if !ok {
+				warnings = append(warnings, "当前存储客户端不支持文件上传")
+				break
+			}
+			dirID := targetDirID
+			dirPart, name := path.Split(cleanFile)
+			if dirPart != "" {
+				dirID, err = storage.EnsureDir(ctx, client, targetDirID, strings.Trim(dirPart, "/"), pacer)
+				if err != nil {
+					if isFatalCloudUploadErr(err) {
+						warnings = append(warnings, fmt.Sprintf("[中断] 云端创建目录已中止 (%s): %v", dirPart, err))
+						return delivered, warnings, err
+					}
+					warnings = append(warnings, fmt.Sprintf("创建云端目录 %s 失败: %v", dirPart, err))
+					break
+				}
+			}
+			var res storage.ReplaceResult
+			if rc, ok := client.(storage.FileReplaceClient); ok {
+				res, err = rc.ReplaceFile(ctx, dirID, name, data, policy, pacer)
+			} else {
+				res, err = storage.ReplaceFile(ctx, client, up, dirID, name, data, policy, pacer)
+			}
+			warnings = append(warnings, res.Warnings...)
+			if err != nil {
+				if isFatalCloudUploadErr(err) {
+					warnings = append(warnings, fmt.Sprintf("[中断] 云端上传已中止 (%s): %v", cleanFile, err))
+					return delivered, warnings, err
+				}
+				warnings = append(warnings, fmt.Sprintf("上传云端 %s 失败: %v", cleanFile, err))
+			} else {
+				delivered = append(delivered, "cloud:"+cleanFile)
+			}
+		}
+	}
+	return delivered, warnings, nil
+}
+
+// writeLocalArtifact writes data to root/relDir/relFile honoring the overwrite policy. ok reports that the file is
+// present afterwards; warn is non-empty on failure.
+func writeLocalArtifact(root, relDir, relFile string, data []byte, policy storage.OverwritePolicy) (ok bool, warn string) {
+	dir, err := ResolveLocalStrmDir(root, relDir)
+	if err != nil {
+		return false, "本地目录解析失败: " + err.Error()
+	}
+	target := filepath.Join(dir, filepath.FromSlash(relFile))
+	if !isInsideDir(dir, target) {
+		return false, fmt.Sprintf("拒绝写入越界路径: %s", relFile)
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return false, "创建本地目录失败: " + err.Error()
+	}
+	if err := ensureNotEscapingBySymlink(root, filepath.Dir(target)); err != nil {
+		return false, err.Error()
+	}
+	if st, err := os.Lstat(target); err == nil {
+		if st.IsDir() {
+			return false, fmt.Sprintf("本地已存在同名目录，跳过写入 %s", relFile)
+		}
+		switch policy {
+		case storage.OverwriteFillMissing:
+			return true, ""
+		case storage.OverwriteOverwrite:
+		default:
+			return false, fmt.Sprintf("本地 %s 已存在，已保留原件", relFile)
+		}
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".kk_tmp_*")
+	if err != nil {
+		return false, fmt.Sprintf("写入本地 %s 失败: %v", relFile, err)
+	}
+	tmpName := tmp.Name()
+	_, werr := tmp.Write(data)
+	if cerr := tmp.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		_ = os.Remove(tmpName)
+		return false, fmt.Sprintf("写入本地 %s 失败: %v", relFile, werr)
+	}
+	_ = os.Chmod(tmpName, 0o644)
+	if err := os.Rename(tmpName, target); err != nil {
+		_ = os.Remove(tmpName)
+		return false, fmt.Sprintf("写入本地 %s 失败: %v", relFile, err)
+	}
+	return true, ""
+}
+
+func isInsideDir(dir, target string) bool {
+	rel, err := filepath.Rel(dir, target)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// ensureNotEscapingBySymlink verifies that dir (which exists) resolves, after symlink evaluation, inside root.
+func ensureNotEscapingBySymlink(root, dir string) error {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil // root does not exist yet / cannot be resolved: nothing to compare against
+	}
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	if realDir != realRoot && !isInsideDir(realRoot, realDir) {
+		return fmt.Errorf("拒绝写入越界路径 (符号链接指向根目录之外): %s", dir)
+	}
+	return nil
 }

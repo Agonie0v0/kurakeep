@@ -1,0 +1,935 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  Clapperboard,
+  Cpu,
+  GalleryVerticalEnd,
+  Image,
+  List,
+  RefreshCw,
+  SlidersHorizontal,
+  Sparkles,
+  Star,
+  X,
+} from 'lucide-react';
+import { ArtCoverSources, MediaTile } from '../../components/HistoryDetailDrawer';
+import { useToast } from '../../components/Toast';
+import {
+  Badge,
+  Button,
+  Chip,
+  EmptyState,
+  InlineRow,
+  SearchInput,
+  Skeleton,
+  TableWrap,
+} from '../../components/ui';
+import { api } from '../../lib/api';
+import { useCategories } from '../../lib/categories';
+import { formatBytes } from '../../lib/format';
+import type { MediaItem, MediaRoot } from '../../types/api';
+import { LibraryPager } from './LibraryPager';
+import { MediaDetailDrawer, mediaItemCoverSources } from './MediaDetailDrawer';
+import { useLibraryRequest } from './useLibraryRequest';
+
+type ProViewMode = 'posters' | 'backdrops' | 'list';
+
+const VIEW_MODES: ReadonlyArray<{ value: ProViewMode; label: string; icon: typeof List }> = [
+  { value: 'posters', label: '海报墙', icon: GalleryVerticalEnd },
+  { value: 'backdrops', label: '横版封面墙', icon: Image },
+  { value: 'list', label: '列表模式', icon: List },
+];
+
+const MISSING_KIND_OPTIONS = [
+  ['', '全部资产状态'],
+  ['any', '缺任意核心资产'],
+  ['nfo', '缺 NFO'],
+  ['poster', '缺 Poster'],
+  ['thumb', '缺 Thumb'],
+  ['fanart', '缺 Fanart'],
+  ['extrafanart', '缺 ExtraFanart'],
+  ['trailer', '缺 Trailer'],
+  ['subtitle', '缺字幕'],
+] as const;
+
+const QUALITY_OPTIONS = [
+  ['', '全部画质 / LTX'],
+  ['8K', '8K'],
+  ['4K', '4K'],
+  ['2K', '2K'],
+  ['1080p', '1080p'],
+  ['720p', '720p'],
+  ['SD', 'SD'],
+  ['unknown', '未知画质'],
+] as const;
+
+const SUBTITLE_OPTIONS = [
+  ['', '全部字幕状态'],
+  ['true', '含中文字幕'],
+  ['false', '无中文字幕'],
+] as const;
+
+function ProSearchBox({
+  query,
+  onSearch,
+}: {
+  query: string;
+  onSearch: (next: string) => void;
+}) {
+  const [input, setInput] = useState(query);
+  const [composing, setComposing] = useState(false);
+
+  useEffect(() => setInput(query), [query]);
+  useEffect(() => {
+    if (composing || input.trim() === query) return;
+    const t = window.setTimeout(() => onSearch(input.trim()), 250);
+    return () => window.clearTimeout(t);
+  }, [input, query, composing, onSearch]);
+
+  return (
+    <SearchInput
+      placeholder="搜索番号、译名、原名、路径"
+      aria-label="搜索 Pro 媒体库"
+      data-testid="pro-lib-search"
+      value={input}
+      onChange={setInput}
+      onCompositionStart={() => setComposing(true)}
+      onCompositionEnd={() => setComposing(false)}
+      onClear={() => {
+        setInput('');
+        onSearch('');
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && !e.nativeEvent.isComposing) onSearch(input.trim());
+      }}
+    />
+  );
+}
+
+export interface MediaIndexViewProps {
+  initialActor?: string;
+  initialQuery?: string;
+  initialMissingKind?: string;
+  refreshNonce?: number;
+  onGoRoots?: () => void;
+  onGoBackfill?: () => void;
+  onCountTextChange?: (text: string) => void;
+}
+
+export function MediaIndexView({
+  initialActor = '',
+  initialQuery = '',
+  initialMissingKind = '',
+  refreshNonce = 0,
+  onGoRoots,
+  onGoBackfill,
+  onCountTextChange,
+}: MediaIndexViewProps) {
+  const toast = useToast();
+  const { categories, getMeta } = useCategories();
+
+  const [view, setView] = useState<ProViewMode>('posters');
+  const [showFilters, setShowFilters] = useState(false);
+  const [roots, setRoots] = useState<MediaRoot[]>([]);
+
+  // 筛选条件
+  const [rootId, setRootId] = useState<number>(0);
+  const [categoryId, setCategoryId] = useState<string>('');
+  const [missingKind, setMissingKind] = useState<string>(initialMissingKind);
+  const [quality, setQuality] = useState<string>('');
+  const [subtitleFlag, setSubtitleFlag] = useState<'' | 'true' | 'false'>('');
+  const [actor, setActor] = useState<string>(initialActor);
+  const [tagInput, setTagInput] = useState<string>('');
+  const [appliedTag, setAppliedTag] = useState<string>('');
+  const [minRating, setMinRating] = useState<number>(0);
+  const [appliedQuery, setAppliedQuery] = useState<string>(initialQuery.trim());
+  const [page, setPage] = useState<number>(1);
+
+  // 跨页多选与批量操作
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
+  const [batchBusy, setBatchBusy] = useState<'rescrape' | 'probe' | 'backfill' | null>(null);
+
+  // 详情抽屉与封面刷新
+  const [activeItemId, setActiveItemId] = useState<number | null>(null);
+  const [coverBusts, setCoverBusts] = useState<Record<number, number>>({});
+
+  useEffect(() => {
+    if (initialActor !== undefined) {
+      setActor(initialActor);
+      setPage(1);
+    }
+  }, [initialActor]);
+
+  useEffect(() => {
+    if (initialQuery !== undefined) {
+      setAppliedQuery(initialQuery.trim());
+      setPage(1);
+    }
+  }, [initialQuery]);
+
+  useEffect(() => {
+    if (initialMissingKind !== undefined && initialMissingKind !== '') {
+      setMissingKind(initialMissingKind);
+      setShowFilters(true);
+      setPage(1);
+    }
+  }, [initialMissingKind]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .listMediaRoots()
+      .then((res) => {
+        if (!cancelled) setRoots(res.items ?? []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshNonce]);
+
+  const loadItems = useCallback(
+    (signal: AbortSignal) =>
+      api.listMediaItems(
+        {
+          page,
+          page_size: 24,
+          root_id: rootId > 0 ? rootId : undefined,
+          category_id: categoryId || undefined,
+          q: appliedQuery || undefined,
+          actor: actor || undefined,
+          tag: appliedTag || undefined,
+          quality: quality || undefined,
+          missing_asset_kind: missingKind || undefined,
+          has_subtitle:
+            subtitleFlag === '' ? undefined : subtitleFlag === 'true',
+        },
+        signal,
+      ),
+    [
+      page,
+      rootId,
+      categoryId,
+      appliedQuery,
+      actor,
+      appliedTag,
+      quality,
+      missingKind,
+      subtitleFlag,
+      refreshNonce,
+    ],
+  );
+
+  const req = useLibraryRequest(loadItems, true);
+  const rawItems = req.data?.items ?? [];
+  const total = req.data?.total ?? 0;
+  const { reload, update } = req;
+
+  const visibleItems = useMemo(() => {
+    if (minRating <= 0) return rawItems;
+    return rawItems.filter((it) => (it.user_rating ?? 0) >= minRating);
+  }, [rawItems, minRating]);
+
+  useEffect(() => {
+    if (!onCountTextChange) return;
+    if (req.loading) onCountTextChange('读取中…');
+    else if (req.error) onCountTextChange('读取失败');
+    else if (minRating > 0) onCountTextChange(`${visibleItems.length} / ${total} 部`);
+    else onCountTextChange(`${total} 部`);
+  }, [req.loading, req.error, total, visibleItems.length, minRating, onCountTextChange]);
+
+  const categoryIds = useMemo(() => {
+    const set = new Set(categories.filter((c) => c.enabled).map((c) => c.id));
+    if (categoryId) set.add(categoryId);
+    for (const it of rawItems) {
+      if (it.category_id) set.add(it.category_id.toLowerCase());
+    }
+    return Array.from(set);
+  }, [categories, categoryId, rawItems]);
+
+  const hasFilters = Boolean(
+    rootId > 0 ||
+      categoryId ||
+      missingKind ||
+      quality ||
+      subtitleFlag ||
+      actor ||
+      appliedTag ||
+      minRating > 0 ||
+      appliedQuery,
+  );
+
+  const resetFilters = () => {
+    setRootId(0);
+    setCategoryId('');
+    setMissingKind('');
+    setQuality('');
+    setSubtitleFlag('');
+    setActor('');
+    setTagInput('');
+    setAppliedTag('');
+    setMinRating(0);
+    setAppliedQuery('');
+    setPage(1);
+  };
+
+  const toggleSelectId = (id: number) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const pageIds = useMemo(() => visibleItems.map((it) => it.id), [visibleItems]);
+  const allPageSelected =
+    pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id));
+
+  const toggleSelectPage = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allPageSelected) {
+        for (const id of pageIds) next.delete(id);
+      } else {
+        for (const id of pageIds) next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const handleBatchRescrape = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    setBatchBusy('rescrape');
+    try {
+      const res = await api.batchRescrapeMedia(ids, { overwrite_policy: 'fill_missing' });
+      toast.success(
+        `批量重刮完成：成功 ${res.succeeded} / ${res.total}`,
+        res.failed > 0 ? `失败 ${res.failed} 项` : undefined,
+      );
+      const bustNow = Date.now();
+      setCoverBusts((prev) => {
+        const next = { ...prev };
+        for (const id of ids) next[id] = bustNow;
+        return next;
+      });
+      reload();
+    } catch (err) {
+      toast.error('批量重刮失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBatchBusy(null);
+    }
+  };
+
+  const handleBatchProbe = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    setBatchBusy('probe');
+    try {
+      const res = await api.batchProbeMedia(ids);
+      toast.success(
+        `批量画质探测完成：成功 ${res.succeeded} / ${res.total}`,
+        res.failed > 0 ? `失败 ${res.failed} 项` : undefined,
+      );
+      reload();
+    } catch (err) {
+      toast.error('批量探测画质失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBatchBusy(null);
+    }
+  };
+
+  const handleBatchBackfill = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    setBatchBusy('backfill');
+    try {
+      await api.runBackfill({
+        item_ids: ids,
+        kinds: ['nfo', 'poster', 'thumb', 'fanart', 'extrafanart', 'trailer', 'subtitle'],
+        overwrite_policy: 'fill_missing',
+        async: true,
+      });
+      toast.success(
+        `已为 ${ids.length} 部选中影片启动补齐任务`,
+        '可在「资源补齐」标签查看实时进度与作业详情',
+      );
+      onGoBackfill?.();
+    } catch (err) {
+      toast.error('启动一键补齐失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBatchBusy(null);
+    }
+  };
+
+  const handleItemUpdated = (updatedItem: MediaItem) => {
+    setCoverBusts((prev) => ({ ...prev, [updatedItem.id]: Date.now() }));
+    update((prev) => ({
+      ...prev,
+      items: prev.items.map((it) => (it.id === updatedItem.id ? updatedItem : it)),
+    }));
+  };
+
+  const handleItemDeleted = (deletedId: number) => {
+    setSelectedIds((prev) => {
+      if (!prev.has(deletedId)) return prev;
+      const next = new Set(prev);
+      next.delete(deletedId);
+      return next;
+    });
+    reload();
+  };
+
+  const renderTile = (item: MediaItem, variant: 'poster' | 'backdrop') => {
+    const isChecked = selectedIds.has(item.id);
+    const title = item.translated_title || item.title || item.original_title || item.number;
+    const code = item.number ? `${item.number}${item.suffix || ''}` : '';
+    const catMeta = getMeta(item.category_id);
+    const subLine =
+      variant === 'poster'
+        ? [code || catMeta.name, item.year > 0 ? String(item.year) : '', item.quality_tier]
+            .filter(Boolean)
+            .join(' · ') || '—'
+        : [
+            (item.actors ?? []).slice(0, 2).join('、'),
+            code,
+            item.file_size ? formatBytes(item.file_size) : '',
+          ]
+            .filter(Boolean)
+            .join(' · ') || '—';
+
+    return (
+      <div
+        key={item.id}
+        className={`pro-tile-wrap${isChecked ? ' is-checked' : ''}`}
+      >
+        <button
+          type="button"
+          className={`pro-select-toggle${isChecked ? ' is-checked' : ''}`}
+          aria-pressed={isChecked}
+          aria-label={isChecked ? `取消选择 ${title}` : `选择 ${title}`}
+          data-testid={`pro-select-${item.id}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleSelectId(item.id);
+          }}
+        >
+          {isChecked ? <Check size={13} aria-hidden="true" /> : null}
+        </button>
+
+        <MediaTile
+          variant={variant}
+          selected={activeItemId === item.id}
+          testId={`pro-${variant}-card-${item.id}`}
+          ariaLabel={`打开 ${title} 专业详情`}
+          onOpen={() => setActiveItemId(item.id)}
+          cover={
+            <ArtCoverSources
+              sources={mediaItemCoverSources(item, variant, coverBusts[item.id])}
+              alt={title}
+              seed={item.number || String(item.id)}
+              code={item.number || catMeta.name}
+              variant={variant}
+              codeSize={variant === 'poster' ? 'sm' : 'md'}
+            />
+          }
+          cornerMarks={
+            item.link_status === 'missing' || item.has_subtitle ? (
+              <div className="emby-corner-marks">
+                {item.has_subtitle ? (
+                  <span className="badge b-ok" style={{ height: '1.1rem', paddingInline: '0.3rem' }}>
+                    字
+                  </span>
+                ) : null}
+                {item.link_status === 'missing' ? (
+                  <span className="emby-corner-dot is-danger" title="文件失效" />
+                ) : null}
+              </div>
+            ) : null
+          }
+          rating={item.user_rating ?? 0}
+          title={title}
+          subLine={subLine}
+        />
+      </div>
+    );
+  };
+
+  return (
+    <div data-testid="pro-media-index">
+      {/* 工具栏 */}
+      <div className="emby-toolbar">
+        <InlineRow gap="2" wrap>
+          <select
+            className="input emby-filter-select"
+            aria-label="按索引目录筛选"
+            data-testid="pro-filter-root"
+            value={rootId}
+            onChange={(e) => {
+              setRootId(Number(e.target.value) || 0);
+              setPage(1);
+            }}
+          >
+            <option value={0}>全部索引目录 ({roots.length})</option>
+            {roots.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name} [{r.backend}]
+              </option>
+            ))}
+          </select>
+
+          <Button size="sm" onClick={toggleSelectPage} disabled={visibleItems.length === 0}>
+            {allPageSelected ? '取消全选本页' : '全选本页'}
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => reload()}
+            disabled={req.loading}
+            aria-label="刷新媒体索引"
+          >
+            <RefreshCw className={req.loading ? 'kk-spin' : undefined} size={13} aria-hidden="true" />
+            刷新
+          </Button>
+        </InlineRow>
+
+        <ProSearchBox
+          query={appliedQuery}
+          onSearch={(q) => {
+            setAppliedQuery(q);
+            setPage(1);
+          }}
+        />
+
+        <div className="seg library-modes" role="group" aria-label="视图模式">
+          {VIEW_MODES.map(({ value, label, icon: Icon }) => (
+            <button
+              key={value}
+              type="button"
+              className={view === value ? 'on' : undefined}
+              aria-pressed={view === value}
+              data-testid={`pro-view-${value}`}
+              onClick={() => setView(value)}
+            >
+              <Icon aria-hidden="true" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 筛选条 */}
+      <div className="library-filters">
+        <div className="library-quick-filters">
+          <div className="library-category-line" role="group" aria-label="分类筛选">
+            <Chip
+              active={!categoryId}
+              onClick={() => {
+                setCategoryId('');
+                setPage(1);
+              }}
+            >
+              全部
+            </Chip>
+            {categoryIds.map((id) => {
+              const cat = getMeta(id);
+              return (
+                <Chip
+                  key={id}
+                  active={categoryId === id}
+                  onClick={() => {
+                    setCategoryId((prev) => (prev === id ? '' : id));
+                    setPage(1);
+                  }}
+                >
+                  <span
+                    className="library-category-dot"
+                    style={{ background: cat.colorMeta.dot }}
+                    aria-hidden="true"
+                  />
+                  {cat.name}
+                </Chip>
+              );
+            })}
+          </div>
+
+          <span className="emby-subbar-divider" aria-hidden="true" />
+
+          <div className="library-quick-group">
+            <Chip
+              active={quality === '4K'}
+              onClick={() => {
+                setQuality((v) => (v === '4K' ? '' : '4K'));
+                setPage(1);
+              }}
+            >
+              4K
+            </Chip>
+            <Chip
+              active={subtitleFlag === 'true'}
+              onClick={() => {
+                setSubtitleFlag((v) => (v === 'true' ? '' : 'true'));
+                setPage(1);
+              }}
+            >
+              中字
+            </Chip>
+            <Chip
+              active={minRating === 4}
+              onClick={() => setMinRating((v) => (v === 4 ? 0 : 4))}
+            >
+              <Star size={13} aria-hidden="true" />
+              4+ 星
+            </Chip>
+            <Chip
+              active={missingKind === 'any'}
+              onClick={() => {
+                setMissingKind((v) => (v === 'any' ? '' : 'any'));
+                setPage(1);
+              }}
+            >
+              缺核心资产
+            </Chip>
+          </div>
+
+          {actor ? (
+            <button
+              type="button"
+              className="emby-actor-active-chip"
+              onClick={() => {
+                setActor('');
+                setPage(1);
+              }}
+            >
+              <span className="trunc">演员 · {actor}</span>
+              <X size={12} aria-hidden="true" />
+            </button>
+          ) : null}
+
+          <div className="library-filter-actions">
+            {hasFilters ? (
+              <Button variant="ghost" onClick={resetFilters}>
+                重置
+              </Button>
+            ) : null}
+            <Button
+              className="library-more"
+              aria-expanded={showFilters}
+              onClick={() => setShowFilters((v) => !v)}
+            >
+              <SlidersHorizontal aria-hidden="true" />
+              {showFilters ? '收起' : '高级筛选'}
+            </Button>
+          </div>
+        </div>
+
+        {showFilters ? (
+          <div className="library-advanced-line">
+            <select
+              className="input emby-filter-select"
+              aria-label="按缺失资产筛选"
+              data-testid="pro-filter-missing"
+              value={missingKind}
+              onChange={(e) => {
+                setMissingKind(e.target.value);
+                setPage(1);
+              }}
+            >
+              {MISSING_KIND_OPTIONS.map(([val, lbl]) => (
+                <option key={val || 'all'} value={val}>
+                  {lbl}
+                </option>
+              ))}
+            </select>
+
+            <select
+              className="input emby-filter-select"
+              aria-label="按画质分层筛选"
+              data-testid="pro-filter-quality"
+              value={quality}
+              onChange={(e) => {
+                setQuality(e.target.value);
+                setPage(1);
+              }}
+            >
+              {QUALITY_OPTIONS.map(([val, lbl]) => (
+                <option key={val || 'all'} value={val}>
+                  {lbl}
+                </option>
+              ))}
+            </select>
+
+            <select
+              className="input emby-filter-select"
+              aria-label="按字幕标记筛选"
+              data-testid="pro-filter-subtitle"
+              value={subtitleFlag}
+              onChange={(e) => {
+                setSubtitleFlag(e.target.value as '' | 'true' | 'false');
+                setPage(1);
+              }}
+            >
+              {SUBTITLE_OPTIONS.map(([val, lbl]) => (
+                <option key={val || 'all'} value={val}>
+                  {lbl}
+                </option>
+              ))}
+            </select>
+
+            <InlineRow gap="1">
+              <input
+                type="text"
+                className="input is-sm"
+                style={{ width: '9.5rem' }}
+                placeholder="按标签过滤..."
+                aria-label="按标签过滤"
+                value={tagInput}
+                onChange={(e) => setTagInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    setAppliedTag(tagInput.trim());
+                    setPage(1);
+                  }
+                }}
+              />
+              <Button
+                size="sm"
+                onClick={() => {
+                  setAppliedTag(tagInput.trim());
+                  setPage(1);
+                }}
+              >
+                应用标签
+              </Button>
+            </InlineRow>
+          </div>
+        ) : null}
+      </div>
+
+      {/* 跨页多选批量操作条 */}
+      {selectedIds.size > 0 ? (
+        <div className="pro-batch-bar" data-testid="pro-batch-bar">
+          <div className="pro-batch-info">
+            <span>已跨页选中 {selectedIds.size} 部影片</span>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setSelectedIds(new Set())}
+              disabled={batchBusy !== null}
+            >
+              清空已选
+            </Button>
+          </div>
+          <div className="pro-batch-actions">
+            <Button
+              size="sm"
+              loading={batchBusy === 'rescrape'}
+              disabled={batchBusy !== null}
+              onClick={() => void handleBatchRescrape()}
+              data-testid="pro-batch-rescrape"
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              批量原地重刮
+            </Button>
+            <Button
+              size="sm"
+              loading={batchBusy === 'probe'}
+              disabled={batchBusy !== null}
+              onClick={() => void handleBatchProbe()}
+              data-testid="pro-batch-probe"
+            >
+              <Cpu size={13} aria-hidden="true" />
+              批量探测画质
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={batchBusy === 'backfill'}
+              disabled={batchBusy !== null}
+              onClick={() => void handleBatchBackfill()}
+              data-testid="pro-batch-backfill"
+            >
+              <Sparkles size={13} aria-hidden="true" />
+              一键补齐选中项
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* 列表内容 */}
+      {req.loading ? (
+        view === 'list' ? (
+          <div className="panel-body">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <Skeleton key={i} size="row" width="full" />
+            ))}
+          </div>
+        ) : (
+          <div className={view === 'posters' ? 'emby-poster-grid' : 'emby-backdrop-grid'}>
+            {Array.from({ length: view === 'posters' ? 8 : 6 }, (_, i) => (
+              <div key={i} className="emby-skeleton-card">
+                <Skeleton
+                  className={
+                    view === 'posters' ? 'emby-skeleton-poster' : 'emby-skeleton-backdrop'
+                  }
+                />
+                <Skeleton size="sm" width="88" />
+                <Skeleton size="xs" width="55" />
+              </div>
+            ))}
+          </div>
+        )
+      ) : req.error ? (
+        <EmptyState
+          icon={<Clapperboard />}
+          title="读取 Pro 媒体库失败"
+          description={req.error}
+          actions={<Button onClick={reload}>重试</Button>}
+        />
+      ) : visibleItems.length === 0 ? (
+        <div className="panel-body">
+          <EmptyState
+            icon={<Clapperboard size={20} />}
+            title={hasFilters ? '没有符合筛选条件的媒体条目' : '媒体库索引暂无内容'}
+            description={
+              hasFilters
+                ? undefined
+                : '请先前往「索引目录」添加本地或云盘目录并执行增量扫描。'
+            }
+            actions={
+              hasFilters ? (
+                <Button size="sm" onClick={resetFilters}>
+                  重置筛选
+                </Button>
+              ) : onGoRoots ? (
+                <Button size="sm" variant="primary" onClick={onGoRoots}>
+                  前往索引目录
+                </Button>
+              ) : undefined
+            }
+          />
+        </div>
+      ) : view === 'posters' ? (
+        <div className="emby-poster-grid" data-testid="pro-poster-grid">
+          {visibleItems.map((it) => renderTile(it, 'poster'))}
+        </div>
+      ) : view === 'backdrops' ? (
+        <div className="emby-backdrop-grid" data-testid="pro-backdrop-grid">
+          {visibleItems.map((it) => renderTile(it, 'backdrop'))}
+        </div>
+      ) : (
+        <TableWrap data-testid="pro-table-view">
+          <table className="tbl emby-table">
+            <thead>
+              <tr>
+                <th style={{ width: '2.5rem' }}>
+                  <input
+                    type="checkbox"
+                    aria-label="全选本页"
+                    checked={allPageSelected}
+                    onChange={toggleSelectPage}
+                  />
+                </th>
+                <th>番号 / 片名</th>
+                <th>演员</th>
+                <th>画质 / 体积</th>
+                <th>属性 / 状态</th>
+                <th>评分</th>
+                <th>目录</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleItems.map((it) => {
+                const displayTitle =
+                  it.translated_title || it.title || it.original_title || it.number;
+                const checked = selectedIds.has(it.id);
+                return (
+                  <tr
+                    key={it.id}
+                    role="button"
+                    tabIndex={0}
+                    className={activeItemId === it.id ? 'is-selected' : undefined}
+                    onClick={() => setActiveItemId(it.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setActiveItemId(it.id);
+                      }
+                    }}
+                  >
+                    <td onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        aria-label={`选择 ${displayTitle}`}
+                        onChange={() => toggleSelectId(it.id)}
+                      />
+                    </td>
+                    <td>
+                      <InlineRow gap="2" className="u-min-w-0">
+                        {it.number ? (
+                          <span className="badge mono">
+                            {it.number}
+                            {it.suffix}
+                          </span>
+                        ) : null}
+                        <span className="t-item trunc u-max-w-cell-md">{displayTitle}</span>
+                      </InlineRow>
+                    </td>
+                    <td className="t-meta">{(it.actors ?? []).join('、') || '—'}</td>
+                    <td className="mono tnum u-nowrap">
+                      <InlineRow gap="1">
+                        {it.quality_tier ? <Badge variant="brand">{it.quality_tier}</Badge> : null}
+                        <span className="t-meta">
+                          {it.file_size ? formatBytes(it.file_size) : '—'}
+                        </span>
+                      </InlineRow>
+                    </td>
+                    <td>
+                      <InlineRow gap="1" wrap>
+                        {it.has_subtitle ? <Badge variant="ok">中字</Badge> : null}
+                        {it.is_uncensored ? <Badge variant="coral">无码</Badge> : null}
+                        {it.locked_fields && it.locked_fields.length > 0 ? (
+                          <Badge variant="warn">锁 {it.locked_fields.length}</Badge>
+                        ) : null}
+                        {it.link_status === 'missing' ? (
+                          <Badge variant="danger">失效</Badge>
+                        ) : null}
+                      </InlineRow>
+                    </td>
+                    <td className="tnum">
+                      {(it.user_rating ?? 0) > 0 ? (
+                        <span className="emby-table-rating">
+                          <Star size={12} fill="currentColor" aria-hidden="true" />
+                          {it.user_rating}
+                        </span>
+                      ) : (
+                        <span className="t-meta">—</span>
+                      )}
+                    </td>
+                    <td className="mono t-meta trunc u-max-w-cell-sm" title={it.target_dir}>
+                      {it.target_dir || '—'}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </TableWrap>
+      )}
+
+      <LibraryPager page={page} total={total} onChange={setPage} />
+
+      <MediaDetailDrawer
+        itemId={activeItemId}
+        onClose={() => setActiveItemId(null)}
+        onItemUpdated={handleItemUpdated}
+        onItemDeleted={handleItemDeleted}
+        onSelectActor={(name) => {
+          setActor(name);
+          setPage(1);
+        }}
+      />
+    </div>
+  );
+}

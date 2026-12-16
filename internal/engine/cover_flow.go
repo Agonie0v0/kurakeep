@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"os"
 	"slices"
@@ -36,7 +38,16 @@ func categoryCoverSetting(cfg config.AppConfig, mediaType string, isNFO bool) bo
 	}
 	switch strings.ToLower(strings.TrimSpace(cat.Pipeline)) {
 	case config.PipelineScrape:
-		return false
+		if isNFO {
+			if cat.NfoEnabled != nil {
+				return *cat.NfoEnabled
+			}
+			return cfg.Artwork.GenerateNFO
+		}
+		if cat.CoverEnabled != nil {
+			return *cat.CoverEnabled
+		}
+		return cfg.Artwork.Enabled
 	case config.PipelineArchive:
 		if isNFO {
 			return cat.NfoEnabled != nil && *cat.NfoEnabled
@@ -107,15 +118,19 @@ func (e *Engine) executeIngestWithCover(
 
 	coverEnabled := shouldRunCategoryCover(cfg, plan.MediaType)
 	nfoEnabled := shouldRunCategoryNFO(cfg, plan.MediaType)
+	isScrape := isScrapeCategory(cfg, plan.MediaType)
 
 	// Extract and validate candidate bundled images BEFORE executeStoragePlan removes source junk files.
-	if coverEnabled && !dryRun && cfg.Cover.PreferBundledImage && len(plan.BundledImages) > 0 && e.coverSvc != nil {
+	if !isScrape && coverEnabled && !dryRun && cfg.Cover.PreferBundledImage && len(plan.BundledImages) > 0 && e.coverSvc != nil {
 		if acc, ok := client.(storage.FileAccessClient); ok && acc != nil {
 			dlOpts := downloadOptsFromConfig(cfg)
 			limit := min(3, len(plan.BundledImages))
 			for _, cand := range plan.BundledImages[:limit] {
 				raw, err := acc.DownloadBytes(ctx, cand.ID, cover.MaxCoverBytes, dlOpts)
 				if err != nil {
+					if isStopRunError(err) {
+						return nil, err
+					}
 					e.logf("DEBUG", "cover", runID, "读取包内图片失败 (%s): %v", cand.Name, err)
 					continue
 				}
@@ -132,19 +147,92 @@ func (e *Engine) executeIngestWithCover(
 		}
 	}
 
+	var planSnapshotID int64
+	if !dryRun && e.db != nil {
+		sourceKey := fmt.Sprintf("%s:%s:%s", effectiveBackendName(cfg, client), plan.MediaType, normalizeSourceID(effectiveBackendName(cfg, client), entry.ID))
+		planSnapshotID = e.saveOrganizePlanSnapshot(ctx, runID, sourceKey, plan.OrganizeMode, "planned", sourcePath, plan, false)
+	}
+
 	execRes, err := e.executeStoragePlan(ctx, cfg, client, pacer, entry, targetLibID, plan, runID, reserved)
 	if err != nil {
+		e.updateOrganizePlanSnapshotStatus(ctx, planSnapshotID, "failed")
 		if e.db != nil && runID > 0 && !dryRun && len(execRes.Actions) > 0 {
 			e.recordRunActions(ctx, runID, 0, client.BackendName(), execRes.Actions)
 		}
 		return nil, err
 	}
+	e.updateOrganizePlanSnapshotStatus(ctx, planSnapshotID, "applied")
 
 	hist := buildHistoryFromPlan(runID, e.nowFn().Unix(), dryRun, sourcePath, originalName, plan)
 	hist.TargetDirID = execRes.TargetDirID
 	hist.PrimaryFileID = execRes.PrimaryFileID
 	if customMsg != "" {
 		hist.Message = customMsg
+	}
+
+	if isScrape {
+		if e.db != nil {
+			if err := e.db.InsertHistory(context.Background(), hist); err != nil {
+				if runID > 0 && !dryRun && len(execRes.Actions) > 0 {
+					e.recordRunActions(ctx, runID, 0, client.BackendName(), execRes.Actions)
+				}
+				return nil, err
+			}
+			if runID > 0 && !dryRun && len(execRes.Actions) > 0 {
+				e.recordRunActions(ctx, runID, hist.ID, client.BackendName(), execRes.Actions)
+			}
+		}
+		if !dryRun && e.coverSvc != nil {
+			cat, ok := cfg.CategoryByID(plan.MediaType)
+			if !ok {
+				cat = synthesizeFallbackCategory(plan.MediaType, cfg)
+			}
+			primaryName := ""
+			if len(plan.Moves) > 0 {
+				primaryName = plan.Moves[0].TargetName
+			}
+			jobState := scrapeJobState{
+				HistoryID:        hist.ID,
+				TargetDir:        plan.TargetDir,
+				RelDir:           plan.RelDir,
+				TargetDirID:      execRes.TargetDirID,
+				PrimaryFileID:    execRes.PrimaryFileID,
+				PrimaryVideoName: primaryName,
+				OriginalName:     originalName,
+				CategoryID:       plan.MediaType,
+				Number:           plan.Number,
+				Suffix:           plan.Suffix,
+				Parsed:           plan.Parsed,
+				Quality:          plan.Quality,
+				HasLocalSub:      plan.HasLocalSub,
+				Movie:            plan.Movie,
+				CompletedSteps:   map[string]bool{"scrape": plan.Movie != nil, "organize": true},
+			}
+			var job *db.ScrapeJob
+			if e.db != nil {
+				tracesRaw, _ := json.Marshal(plan.Traces)
+				stateRaw, _ := json.Marshal(jobState)
+				job = &db.ScrapeJob{
+					JobKey:      fmt.Sprintf("run:%d:%s:%s:%d", runID, plan.MediaType, firstNonEmpty(plan.Number, entry.ID), hist.ID),
+					SourceKey:   fmt.Sprintf("%s:%s:%s", effectiveBackendName(cfg, client), plan.MediaType, normalizeSourceID(effectiveBackendName(cfg, client), entry.ID)),
+					Number:      plan.Number,
+					CategoryID:  plan.MediaType,
+					Status:      "running",
+					Step:        "assets",
+					Attempts:    1,
+					MaxAttempts: 3,
+					TracesJSON:  string(tracesRaw),
+					ResultJSON:  string(stateRaw),
+				}
+				if jErr := e.db.CreateScrapeJob(ctx, job); jErr != nil {
+					job = nil
+				}
+			}
+			if fatalErr := e.executeScrapeAssetDelivery(ctx, cfg, cat, runID, hist, &jobState, job, client, pacer); fatalErr != nil {
+				return hist, fatalErr
+			}
+		}
+		return hist, nil
 	}
 
 	chosenImg := bundledImg
@@ -162,6 +250,9 @@ func (e *Engine) executeIngestWithCover(
 				if e.coverSvc.FFmpegAvailable() {
 					src, srcErr := acc.GetDownloadSource(ctx, execRes.PrimaryFileID, downloadOptsFromConfig(cfg))
 					if srcErr != nil {
+						if isStopRunError(srcErr) {
+							coverFatalErr = srcErr
+						}
 						e.logf("WARN", "cover", runID, "获取视频直链失败，跳过自动抽帧 (%s): %v", plan.RelDir, srcErr)
 					} else {
 						capRes, capErr := e.coverSvc.CaptureBestDetailed(ctx, src, cfg.Cover.CapturePercents, cfg.Cover.AntiFakeEnabled)
@@ -190,12 +281,14 @@ func (e *Engine) executeIngestWithCover(
 					if probe, pErr := e.coverSvc.ProbeMediaInfo(ctx, src); pErr == nil && probe != nil {
 						mergeProbeIntoHistory(hist, plan.Quality, probe)
 					}
+				} else if isStopRunError(srcErr) {
+					coverFatalErr = srcErr
 				}
 			}
 		}
 
 		// Deliver cover image FIRST so movie.nfo reflects actual cover delivery and cloud sidecars are recorded in KeptFiles.
-		if coverEnabled && chosenImg != nil {
+		if coverEnabled && chosenImg != nil && coverFatalErr == nil {
 			var renderErr error
 			posterJPEG, fanartJPEG, renderErr = cover.RenderCovers(chosenImg, cfg.Cover.GenerateFanart)
 			if renderErr != nil {
@@ -339,12 +432,17 @@ func (e *Engine) GetHistoryCoverBytes(ctx context.Context, historyID int64) ([]b
 		return nil, os.ErrNotExist
 	}
 	relDir := deriveCategoryRelDir(item, cfg)
-	if cfg.Cover.LocalStrmRoot != "" && relDir != "" {
-		if b, readErr := e.coverSvc.ReadLocalStrmPoster(cfg.Cover.LocalStrmRoot, relDir); readErr == nil && len(b) > 0 {
-			if name, saveErr := e.coverSvc.SaveCache(item.ID, b, nil); saveErr == nil && name != item.CoverFile {
-				_ = e.db.UpdateHistoryCover(ctx, item.ID, name, item.CoverSource)
+	if relDir != "" {
+		for _, root := range []string{cfg.Cover.LocalStrmRoot, cfg.Artwork.MetadataRoot} {
+			if strings.TrimSpace(root) == "" {
+				continue
 			}
-			return b, nil
+			if b, readErr := e.coverSvc.ReadLocalStrmPoster(root, relDir); readErr == nil && len(b) > 0 {
+				if name, saveErr := e.coverSvc.SaveCache(item.ID, b, nil); saveErr == nil && name != item.CoverFile {
+					_ = e.db.UpdateHistoryCover(ctx, item.ID, name, item.CoverSource)
+				}
+				return b, nil
+			}
 		}
 	}
 

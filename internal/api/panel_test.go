@@ -16,11 +16,11 @@ import (
 
 func TestPanelLocalDataAndConnectionCache(t *testing.T) {
 	st := &countingDiagStorage{apiMockStorage: newAPIMockStorage()}
-	var mtHits atomic.Int32
-	env := setupDiagTestEnv(t, st, func(w http.ResponseWriter, _ *http.Request) {
-		mtHits.Add(1)
+	var scraperHits atomic.Int32
+	env, _ := setupDiagTestEnv(t, st, func(w http.ResponseWriter, _ *http.Request) {
+		scraperHits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":{"movie_providers":{"sample":"1.0"}}}`))
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
 	for _, path := range []string{"/api/panel", "/api/panel/connections"} {
 		if resp, _ := env.doJSON(t, http.MethodGet, path, nil); resp.StatusCode != http.StatusUnauthorized {
@@ -30,8 +30,13 @@ func TestPanelLocalDataAndConnectionCache(t *testing.T) {
 	env.login(t, "secret")
 	configureStorage(t, env, map[string]any{
 		"cd2_token": "private-storage",
-		"metatube":  map[string]any{"enabled": true, "base_url": env.mtSrv.URL, "token": "private-scraper"},
-		"emby":      map[string]any{"enabled": true, "api_key": "private-emby"},
+		"scraper": map[string]any{
+			"enabled": true,
+			"providers": map[string]any{
+				"FANZA": map[string]any{"enabled": true, "token": "private-scraper"},
+			},
+		},
+		"emby": map[string]any{"enabled": true, "api_key": "private-emby"},
 	})
 	resp, raw := env.doJSON(t, http.MethodGet, "/api/panel", nil)
 	var panel panelResponse
@@ -41,21 +46,48 @@ func TestPanelLocalDataAndConnectionCache(t *testing.T) {
 	if panel.Recent == nil || len(panel.Recent) != 0 || len(panel.Daily14d) != 14 || panel.Counts != (db.PanelCounts{}) {
 		t.Fatalf("unexpected empty panel: %+v", panel)
 	}
-	if panel.Backend != "cd2" || !panel.MetaTubeEnabled || !panel.EmbyEnabled || len(panel.Categories) == 0 {
+	if panel.Backend != "cd2" || !panel.StorageConfigured || !panel.ScraperEnabled || panel.ProvidersCount == 0 || !panel.EmbyEnabled || len(panel.Categories) == 0 {
 		t.Fatalf("unexpected panel config: %+v", panel)
 	}
-	if st.testCalls.Load() != 0 || mtHits.Load() != 0 {
+	if st.testCalls.Load() != 0 || scraperHits.Load() != 0 {
 		t.Fatal("local panel requested a live probe")
 	}
 	for _, path := range []string{"/api/panel/connections", "/api/dashboard", "/api/panel/connections"} {
 		resp, raw := env.doJSON(t, http.MethodGet, path, nil)
 		var result panelConnections
-		if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &result) != nil || !result.StorageOK || !result.MetaTubeOK {
+		if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &result) != nil || !result.StorageOK || !result.ScraperOK {
 			t.Fatalf("%s: %d %s", path, resp.StatusCode, raw)
 		}
 	}
-	if st.testCalls.Load() != 1 || mtHits.Load() != 1 {
-		t.Fatalf("expected one shared probe, got storage %d, scraper %d", st.testCalls.Load(), mtHits.Load())
+	if st.testCalls.Load() != 1 || scraperHits.Load() != 0 {
+		t.Fatalf("expected one shared storage probe and zero external scraper hits, got storage %d, scraper %d", st.testCalls.Load(), scraperHits.Load())
+	}
+}
+
+func Test115PanelReadsOnlyCachedConnections(t *testing.T) {
+	st := &countingDiagStorage{apiMockStorage: newAPIMockStorage()}
+	env, _ := setupDiagTestEnv(t, st, http.NotFound)
+	env.login(t, "secret")
+	configureStorage(t, env, map[string]any{
+		"backend": "115", "cookies_115": "UID=1001_A1_1; CID=c1; SEID=s1",
+		"scraper": map[string]any{"enabled": false},
+	})
+	for _, path := range []string{"/api/panel", "/api/panel/connections", "/api/dashboard", "/api/diagnostics", "/api/offline/tasks"} {
+		resp, raw := env.doJSON(t, http.MethodGet, path, nil)
+		if resp.StatusCode != http.StatusOK || st.testCalls.Load() != 0 {
+			t.Fatalf("%s: %d, probes=%d", path, resp.StatusCode, st.testCalls.Load())
+		}
+		if path == "/api/panel" && decodeMap(t, raw)["storage_configured"] != true {
+			t.Fatal("panel did not recognize configured 115 credentials")
+		}
+	}
+	resp, _ := env.doJSON(t, http.MethodPost, "/api/diagnostics/check", nil)
+	if resp.StatusCode != http.StatusOK || st.testCalls.Load() != 1 {
+		t.Fatal("explicit diagnostic did not check storage")
+	}
+	resp, raw := env.doJSON(t, http.MethodGet, "/api/panel/connections", nil)
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["storage_ok"] != true || st.testCalls.Load() != 1 {
+		t.Fatal("panel did not reuse explicit diagnostic")
 	}
 }
 

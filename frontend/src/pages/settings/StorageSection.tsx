@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FolderOpen, TestTube2 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import { Button, InlineRow, Segmented } from '../../components/ui';
@@ -12,6 +12,7 @@ import type {
   StorageTestResponse,
   SystemStatus,
 } from '../../types/api';
+import { ArticleSection } from './ArticleSection';
 import { CategorySection, type PickDirHandler } from './CategorySection';
 import {
   Block,
@@ -36,6 +37,7 @@ export type RouteFieldKey =
 const BACKEND_OPTIONS = [
   { value: 'cd2', label: 'CloudDrive2' },
   { value: '115', label: '115 网盘' },
+  { value: 'local', label: '本地存储' },
 ] as const satisfies readonly { value: BackendType; label: string }[];
 
 export function resolveFallbackCategories(cfg: PublicAppConfig): CategoryConfig[] {
@@ -69,6 +71,23 @@ export function applyCategoriesSync(
   };
 }
 
+export function hasDriveAccess(config: PublicAppConfig): boolean {
+  if (config.backend === '115') {
+    return config.cookies_115_set;
+  }
+  if (config.backend === 'local') {
+    return Boolean(config.local_root?.trim());
+  }
+  return Boolean(config.cd2_address.trim() && config.cd2_token_set);
+}
+
+export function hasOrganizingFolders(config: PublicAppConfig): boolean {
+  const sharedInbox = config.mixed_inbox.trim() || config.article?.inbox.trim();
+  return resolveFallbackCategories(config).some(cat =>
+    cat.enabled && cat.library_dir.trim() && (cat.inbox_dir.trim() || sharedInbox),
+  );
+}
+
 export interface StorageSectionProps {
   config: PublicAppConfig;
   status: SystemStatus | null;
@@ -96,8 +115,15 @@ export function StorageSection({
   const [testingStorage, setTestingStorage] = useState(false);
   const [storageResult, setStorageResult] =
     useState<StorageTestResponse | null>(null);
+  const testSequence = useRef(0);
+  useEffect(() => {
+    testSequence.current += 1;
+    setTestingStorage(false);
+    setStorageResult(null);
+  }, [config.backend, config.cd2_address, config.local_root, cd2TokenInput, cookies115Input]);
 
   const handleTestStorage = async () => {
+    const request = ++testSequence.current;
     setTestingStorage(true);
     setStorageResult(null);
     try {
@@ -106,9 +132,11 @@ export function StorageSection({
         cd2_address: string;
         cd2_token: string;
         cookies_115: string;
+        local_root: string;
       }> = {
         backend: config.backend,
         cd2_address: config.cd2_address.trim(),
+        local_root: config.local_root?.trim() ?? '',
       };
       if (cd2TokenInput.trim()) {
         override.cd2_token = cd2TokenInput.trim();
@@ -117,28 +145,22 @@ export function StorageSection({
         override.cookies_115 = cookies115Input.trim();
       }
       const res = await api.testStorage(override);
-      setStorageResult(res);
-      if (res.ok) {
-        toast.success('存储后端连通正常', res.message);
-      } else {
-        toast.error('存储后端连通失败', res.message);
-      }
+      if (request === testSequence.current) setStorageResult(res);
     } catch (err) {
+      if (request !== testSequence.current) return;
       toast.error(
-        '测试存储连通失败',
+        '连接失败',
         err instanceof Error ? err.message : undefined,
       );
     } finally {
-      setTestingStorage(false);
+      if (request === testSequence.current) setTestingStorage(false);
     }
   };
-
-  const effectiveCategories = resolveFallbackCategories(config);
 
   return (
     <>
       <Block
-        title="后端与凭据"
+        title="连接云盘"
         actions={
           <>
             {status?.configured && onNavigate ? (
@@ -152,28 +174,24 @@ export function StorageSection({
               onClick={() => void handleTestStorage()}
             >
               <TestTube2 size={14} aria-hidden="true" />
-              测试连通
+              测试连接
             </Button>
           </>
         }
       >
         <div className="field-grid">
           <div className="field-span-2">
-            <Field label="后端类型">
-              <div>
-                <Segmented
-                  ariaLabel="存储后端类型"
-                  value={config.backend}
-                  options={BACKEND_OPTIONS}
-                  onChange={(val) => onChange({ ...config, backend: val })}
-                />
-              </div>
-            </Field>
+              <Segmented
+                ariaLabel="云盘类型"
+                value={config.backend}
+                options={BACKEND_OPTIONS}
+                onChange={(val) => onChange({ ...config, backend: val })}
+              />
           </div>
 
           {config.backend === 'cd2' ? (
             <>
-              <Field label="gRPC 地址" htmlFor="cfg-cd2-addr">
+              <Field label="服务器地址" htmlFor="cfg-cd2-addr">
                 <TextInput
                   id="cfg-cd2-addr"
                   type="text"
@@ -187,7 +205,7 @@ export function StorageSection({
               </Field>
 
               <Field
-                label="API Token"
+                label="访问令牌（Token）"
                 htmlFor="cfg-cd2-token"
                 extra={
                   <SecretStatusExtra
@@ -208,18 +226,37 @@ export function StorageSection({
                   onChange={(e) => onCd2TokenChange(e.target.value)}
                   placeholder={
                     cd2TokenInput === CLEAR_SECRET_SENTINEL
-                      ? '保存后将清空已存 Token（输入新值可覆盖）'
+                      ? '保存后清空令牌，输入新值可替换'
                       : config.cd2_token_set
                         ? '留空保持不变'
-                        : 'Bearer Token'
+                        : '粘贴 CloudDrive2 令牌'
                   }
                 />
               </Field>
             </>
+          ) : config.backend === 'local' ? (
+            <div className="field-span-2">
+              <Field
+                label="本地存储根目录（local_root）"
+                htmlFor="cfg-local-root"
+                hint="直接读写本机挂载目录，支持硬链接与软链接整理模式。"
+              >
+                <TextInput
+                  id="cfg-local-root"
+                  type="text"
+                  mono
+                  value={config.local_root ?? ''}
+                  onChange={(e) =>
+                    onChange({ ...config, local_root: e.target.value })
+                  }
+                  placeholder="/media 或 D:\Media"
+                />
+              </Field>
+            </div>
           ) : (
             <div className="field-span-2">
               <Field
-                label="115 Cookies"
+                label="115 登录信息（Cookie）"
                 htmlFor="cfg-115-cookies"
                 extra={
                   <SecretStatusExtra
@@ -240,7 +277,7 @@ export function StorageSection({
                   onChange={(e) => onCookies115Change(e.target.value)}
                   placeholder={
                     cookies115Input === CLEAR_SECRET_SENTINEL
-                      ? '保存后将清空已存 Cookies（输入新值可覆盖）'
+                      ? '保存后清空 Cookie，输入新值可替换'
                       : config.cookies_115_set
                         ? '留空保持不变'
                         : 'UID=...; CID=...; SEID=...; KID=...'
@@ -254,7 +291,7 @@ export function StorageSection({
         {storageResult ? (
           <ResultNote
             tone={storageResult.ok ? 'ok' : 'danger'}
-            title={`${storageResult.ok ? '连通测试通过' : '连通测试失败'} · ${storageResult.message}`}
+            title={`${storageResult.ok ? '连接成功' : '连接失败'} · ${storageResult.message}`}
           >
             {storageResult.entries && storageResult.entries.length > 0 ? (
               <span className="mono t-meta">
@@ -267,13 +304,22 @@ export function StorageSection({
 
       <Divider />
 
-      <Block title="目录路由">
+      <OrganizingFolders config={config} onChange={onChange} onPickDir={onPickDir} />
+    </>
+  );
+}
+
+export function OrganizingFolders({ config, onChange, onPickDir }: Pick<StorageSectionProps, 'config' | 'onChange' | 'onPickDir'>) {
+  const categories = resolveFallbackCategories(config);
+  return (
+    <>
+      <Block>
         <div className="field-grid">
           <div className="field-span-2">
             <Field
-              label="混合收件箱"
+              label="收件箱"
               htmlFor="cfg-route-mixed_inbox"
-              hint="未分类文件统一入口，将按下方分类识别规则自动分流"
+              hint="待整理文件放在这里，也可以为每个分类单独选收件箱。"
             >
               <InlineRow gap="2">
                 <TextInput
@@ -288,6 +334,7 @@ export function StorageSection({
                 />
                 <Button
                   size="sm"
+                  aria-label="选择收件箱"
                   onClick={() =>
                     onPickDir('mixed_inbox', '混合收件箱', {
                       initialRef: config.mixed_inbox,
@@ -297,7 +344,7 @@ export function StorageSection({
                   }
                 >
                   <FolderOpen size={14} aria-hidden="true" />
-                  浏览
+                  选择目录
                 </Button>
               </InlineRow>
             </Field>
@@ -305,10 +352,16 @@ export function StorageSection({
         </div>
       </Block>
 
-      <Divider />
+      <ArticleSection
+        article={config.article}
+        backend={config.backend}
+        categories={categories}
+        onChange={(article) => onChange({ ...config, article })}
+        onPickDir={onPickDir}
+      />
 
       <CategorySection
-        categories={effectiveCategories}
+        categories={categories}
         onChange={(nextCats) => onChange(applyCategoriesSync(config, nextCats))}
         onPickDir={onPickDir}
       />

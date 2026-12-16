@@ -1,0 +1,226 @@
+package merger
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
+)
+
+type fakeTr struct {
+	enabled bool
+	err     error
+	calls   int
+	actors  [][]string
+}
+
+func (f *fakeTr) Enabled() bool { return f.enabled }
+func (f *fakeTr) TranslateTitle(_ context.Context, text string, actors []string) (string, error) {
+	f.calls++
+	f.actors = append(f.actors, actors)
+	if f.err != nil {
+		return "", f.err
+	}
+	return "ZH:" + text, nil
+}
+func (f *fakeTr) TranslateSummary(_ context.Context, text string, actors []string) (string, error) {
+	f.calls++
+	if f.err != nil {
+		return "", f.err
+	}
+	return "ZHS:" + text, nil
+}
+
+func src(provider string, m metadata.Movie) Source {
+	m.Provider = provider
+	return Source{Provider: provider, Movie: m}
+}
+
+func baseSources() []Source {
+	return []Source{
+		src("JAVBUS", metadata.Movie{ID: "SSIS-001", Number: "SSIS-001", Title: "新人NO.1STYLE 三上悠亜AVデビュー", Actors: []string{"三上悠亜", "Yua Mikami"}, Maker: "エスワン", ReleaseDate: "2021-01-01", Runtime: 120, Genres: []string{"美少女", "単体作品", "Blacklisted"}, CoverURL: "https://bus/c.jpg", Homepage: "https://bus/SSIS-001"}),
+		src("FANZA", metadata.Movie{ID: "ssis00001", Number: "SSIS-001", Title: "新人NO.1STYLE 三上悠亜AVデビュー", Summary: "あらすじ", Actors: []string{"三上悠亜"}, ReleaseDate: "2021-01-05", BigCoverURL: "https://dmm/pl.jpg", HDPosterURL: "https://dmm/pl.jpg", ExtraFanart: []string{"https://dmm/1.jpg", "https://dmm/2.jpg"}, Genres: []string{"単体作品", "デビュー作品"}, Homepage: "https://dmm/ssis00001"}),
+	}
+}
+
+func TestMergePriorityTracesAndAliases(t *testing.T) {
+	cfg := Config{
+		ProviderPriority: []string{"FANZA", "JAVBUS"},
+		FieldPriorities:  map[string][]string{"runtime": {"JAVBUS", "FANZA"}, "actors": {"JAVBUS"}},
+		ActorAliasMap:    map[string]string{"Yua Mikami": "三上悠亜"},
+		TagAliasMap:      map[string]string{"単体作品": "单体作品"},
+		TagBlacklist:     []string{"blacklisted"},
+	}
+	res := Merge(context.Background(), cfg, Input{Identity: metadata.NewIdentity("SSIS-001"), Sources: baseSources()})
+	if res.Conflict {
+		t.Fatalf("unexpected conflict: %s", res.ConflictReason)
+	}
+	m := res.Movie
+	if m.Provider != "FANZA" || m.Number != "SSIS-001" || m.ID != "ssis00001" {
+		t.Fatalf("identity: %+v", m)
+	}
+	if m.Maker != "エスワン" || m.Runtime != 120 {
+		t.Fatalf("fallback fields: maker=%q runtime=%d", m.Maker, m.Runtime)
+	}
+	if m.BigCoverURL != "https://dmm/pl.jpg" || m.CoverURL != "https://bus/c.jpg" || m.HDPosterURL == "" {
+		t.Fatalf("images: %+v", m)
+	}
+	if !slices.Equal(m.Actors, []string{"三上悠亜"}) {
+		t.Fatalf("actors alias merge: %v", m.Actors)
+	}
+	if !slices.Equal(m.Genres, []string{"美少女", "单体作品", "デビュー作品"}) && !slices.Equal(m.Genres, []string{"单体作品", "デビュー作品", "美少女"}) {
+		t.Fatalf("genres: %v", m.Genres)
+	}
+	if slices.Contains(m.Genres, "Blacklisted") {
+		t.Fatalf("blacklist ignored: %v", m.Genres)
+	}
+	if len(m.ExtraFanart) != 2 || m.SourceIDs["FANZA"] != "ssis00001" || m.SourceIDs["JAVBUS"] != "SSIS-001" {
+		t.Fatalf("fanart/source ids: %+v %+v", m.ExtraFanart, m.SourceIDs)
+	}
+	traces := map[string]metadata.FieldTrace{}
+	for _, tr := range m.FieldTraces {
+		traces[tr.Field] = tr
+	}
+	for _, f := range []string{"number", "title", "summary", "maker", "release_date", "runtime", "actors", "genres", "cover_url", "big_cover_url", "extra_fanart"} {
+		if traces[f].Provider == "" {
+			t.Errorf("missing provenance for %s", f)
+		}
+	}
+	if traces["title"].Provider != "FANZA" || len(traces["title"].Candidates) != 2 {
+		t.Errorf("title trace: %+v", traces["title"])
+	}
+	if traces["runtime"].Provider != "JAVBUS" {
+		t.Errorf("runtime must follow FieldPriorities: %+v", traces["runtime"])
+	}
+	if traces["actors"].Provider != "JAVBUS" {
+		t.Errorf("actors priority: %+v", traces["actors"])
+	}
+	if len(res.Used) != 2 {
+		t.Errorf("used: %v", res.Used)
+	}
+}
+
+func TestMergeDropsWrongNumberAndConflictsWhenNothingLeft(t *testing.T) {
+	srcs := append(baseSources(), src("JAVDB", metadata.Movie{ID: "x", Number: "SSIS-123", Title: "Different work entirely here"}))
+	res := Merge(context.Background(), Config{ProviderPriority: []string{"FANZA", "JAVBUS", "JAVDB"}}, Input{Identity: metadata.NewIdentity("SSIS-001"), Sources: srcs})
+	if res.Conflict || !slices.Equal(res.Dropped, []string{"JAVDB"}) {
+		t.Fatalf("dropped=%v conflict=%v", res.Dropped, res.Conflict)
+	}
+	res = Merge(context.Background(), Config{}, Input{Identity: metadata.NewIdentity("SSIS-12"), Sources: baseSources()})
+	if !res.Conflict || !strings.Contains(res.ConflictReason, "no provider result matches") {
+		t.Fatalf("expected conflict, got %+v", res)
+	}
+	if res = Merge(context.Background(), Config{}, Input{}); !res.Conflict {
+		t.Fatal("empty input must conflict")
+	}
+}
+
+func TestMergeConflictOnReleaseDateAndTitle(t *testing.T) {
+	a := src("FANZA", metadata.Movie{Number: "ABC-123", Title: "完全に別のタイトルがここにあります", ReleaseDate: "2019-03-01"})
+	b := src("JAVBUS", metadata.Movie{Number: "ABC-123", Title: "完全に別のタイトルがここにあります", ReleaseDate: "2022-07-01"})
+	res := Merge(context.Background(), Config{ProviderPriority: []string{"FANZA", "JAVBUS"}}, Input{Identity: metadata.NewIdentity("ABC-123"), Sources: []Source{b, a}})
+	if !res.Conflict || !strings.Contains(res.ConflictReason, "release date mismatch") {
+		t.Fatalf("date conflict expected: %+v", res)
+	}
+	if res.Movie.Provider != "FANZA" || len(res.Movie.FieldTraces) != 0 {
+		t.Fatalf("conflict must return unmerged top source: %+v", res.Movie)
+	}
+
+	a.Movie.ReleaseDate, b.Movie.ReleaseDate = "2020-01-01", "2020-01-03"
+	b.Movie.Title = "まったく似ていない文字列とシナリオ"
+	a.Movie.Title = "xyzxyzxyz 異なる作品名称テスト用"
+	res = Merge(context.Background(), Config{ProviderPriority: []string{"FANZA", "JAVBUS"}}, Input{Identity: metadata.NewIdentity("ABC-123"), Sources: []Source{a, b}})
+	if !res.Conflict || !strings.Contains(res.ConflictReason, "title mismatch") {
+		t.Fatalf("title conflict expected: %+v", res)
+	}
+
+	// same number, titles in different scripts (zh vs jp) must not conflict.
+	a.Movie.Title = "完全に別のタイトルがここにあります"
+	b.Movie.Title = "这是完全不同语言的标题文字"
+	res = Merge(context.Background(), Config{}, Input{Identity: metadata.NewIdentity("ABC-123"), Sources: []Source{a, b}})
+	if res.Conflict {
+		t.Fatalf("different script titles must not conflict: %s", res.ConflictReason)
+	}
+}
+
+func TestMergeLockedFieldsPreserved(t *testing.T) {
+	existing := &metadata.Movie{Title: "我的标题", Summary: "我的简介", Maker: "自定义厂商", Actors: []string{"用户演员"}, LockedFields: []string{"title"}}
+	res := Merge(context.Background(), Config{LockedFields: []string{"summary", "actors", "maker"}}, Input{Identity: metadata.NewIdentity("SSIS-001"), Sources: baseSources(), Existing: existing})
+	m := res.Movie
+	if m.Title != "我的标题" || m.Summary != "我的简介" || m.Maker != "自定义厂商" || !slices.Equal(m.Actors, []string{"用户演员"}) {
+		t.Fatalf("locked fields overwritten: %+v", m)
+	}
+	for _, f := range []string{"title", "summary", "actors", "maker"} {
+		if !slices.Contains(m.LockedFields, f) {
+			t.Errorf("LockedFields missing %s: %v", f, m.LockedFields)
+		}
+	}
+	var lockedTrace int
+	for _, tr := range m.FieldTraces {
+		if tr.Locked {
+			lockedTrace++
+		}
+	}
+	if lockedTrace != 4 {
+		t.Errorf("locked traces=%d want 4", lockedTrace)
+	}
+	if m.ReleaseDate == "" {
+		t.Error("unlocked fields must still merge")
+	}
+}
+
+func TestMergeTranslation(t *testing.T) {
+	tr := &fakeTr{enabled: true}
+	res := Merge(context.Background(), Config{Translator: tr, ProviderPriority: []string{"FANZA", "JAVBUS"}}, Input{Identity: metadata.NewIdentity("SSIS-001"), Sources: baseSources()})
+	m := res.Movie
+	if m.Title != "ZH:新人NO.1STYLE 三上悠亜AVデビュー" || m.TranslatedTitle != m.Title || m.OriginalTitle != "新人NO.1STYLE 三上悠亜AVデビュー" {
+		t.Fatalf("title translation: %+v", m)
+	}
+	if m.Summary != "ZHS:あらすじ" || m.OriginalSummary != "あらすじ" {
+		t.Fatalf("summary translation: %q / %q", m.Summary, m.OriginalSummary)
+	}
+	if len(tr.actors) == 0 || !slices.Contains(tr.actors[0], "三上悠亜") {
+		t.Fatalf("actors not passed for protection: %v", tr.actors)
+	}
+	for _, trc := range m.FieldTraces {
+		if trc.Field == "title" && (trc.OriginalValue == "" || trc.TranslatedValue == "") {
+			t.Fatalf("title trace lacks original/translated: %+v", trc)
+		}
+	}
+
+	failing := &fakeTr{enabled: true, err: errors.New("boom")}
+	res = Merge(context.Background(), Config{Translator: failing}, Input{Identity: metadata.NewIdentity("SSIS-001"), Sources: baseSources()})
+	if res.Movie.Title != res.Movie.OriginalTitle || res.Movie.TranslatedTitle != "" {
+		t.Fatalf("failure must keep original: %+v", res.Movie)
+	}
+	if !strings.Contains(strings.Join(res.Movie.Warnings, "|"), "title translation failed") {
+		t.Fatalf("warning missing: %v", res.Movie.Warnings)
+	}
+
+	off := &fakeTr{enabled: false}
+	_ = Merge(context.Background(), Config{Translator: off}, Input{Identity: metadata.NewIdentity("SSIS-001"), Sources: baseSources()})
+	if off.calls != 0 {
+		t.Fatal("disabled translator must not be called")
+	}
+	// locked title is never translated
+	tr2 := &fakeTr{enabled: true}
+	_ = Merge(context.Background(), Config{Translator: tr2, LockedFields: []string{"title", "summary"}}, Input{Identity: metadata.NewIdentity("SSIS-001"), Sources: baseSources(), Existing: &metadata.Movie{Title: "x", Summary: "y"}})
+	if tr2.calls != 0 {
+		t.Fatalf("locked fields must skip translation, calls=%d", tr2.calls)
+	}
+}
+
+func TestSimilarity(t *testing.T) {
+	if Similarity("abcdef", "abcdef") != 1 || Similarity("abcdef", "uvwxyz") != 0 {
+		t.Fatal("similarity bounds")
+	}
+	if s := Similarity("三上悠亜デビュー", "三上悠亜AVデビュー"); s < 0.5 {
+		t.Fatalf("similar titles scored %.2f", s)
+	}
+	if len(LockableFields()) < 15 {
+		t.Fatal("lockable fields")
+	}
+}

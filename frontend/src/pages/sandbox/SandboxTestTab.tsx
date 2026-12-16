@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { FlaskConical, Play, Trash2 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import { Button, Cluster, EmptyState, Panel, Segmented, Skeleton, Stack, TableWrap } from '../../components/ui';
@@ -8,16 +8,16 @@ import type { RouteMode, SandboxResultItem } from '../../types/api';
 import { TypeBadge } from '../inbox/shared';
 import '../../styles/stitch-media-sandbox.css';
 
-const SAMPLE_LINES: readonly string[] = [
-  'hhd800.com@SSIS-816-C.mp4',
-  '[ThZu.Cc]IPZZ-123-UC_CD1.mkv',
-  'FC2-PPV-3456789 无码流出 1080p.mp4',
+const SAMPLE_LINES = [
+  'SSIS-816-C.mp4',
+  'IPZZ-123-UC_CD1.mkv',
+  'FC2-PPV-3456789 1080p.mp4',
   '200GANA-2890 中文字幕.mp4',
-  '[91porn.com][最新地址 收藏不迷路] 2025-02-14 深圳约拍实录 1080p x265.mp4',
-  '【威尼斯人 永久发布页】探花精选 2024-11-20 酒店日常 4K.mkv',
+  '2025-02-14 城市漫步 1080p x265.mp4',
+  '秋日街景 2024-11-20 4K.mkv',
   'HEYZO-3120-A.mp4',
   'HEYZO-3120-B.mp4',
-];
+] as const;
 
 const SAMPLE_INPUTS = SAMPLE_LINES.join('\n');
 
@@ -28,19 +28,12 @@ interface QuickChip {
 }
 
 const QUICK_CHIPS: ReadonlyArray<QuickChip> = [
-  { label: '全部样本', value: SAMPLE_INPUTS, replace: true },
-  { label: 'SSIS-816-C', value: 'hhd800.com@SSIS-816-C.mp4' },
-  { label: 'IPZZ-123-UC_CD1', value: '[ThZu.Cc]IPZZ-123-UC_CD1.mkv' },
-  { label: 'FC2-PPV', value: 'FC2-PPV-3456789 无码流出 1080p.mp4' },
-  {
-    label: '标题洗名',
-    value: '[91porn.com][最新地址 收藏不迷路] 2025-02-14 深圳约拍实录 1080p x265.mp4',
-  },
+  { label: '填入全部示例', value: SAMPLE_INPUTS, replace: true },
+  { label: 'SSIS-816-C', value: SAMPLE_LINES[0] },
+  { label: 'IPZZ-123-UC_CD1', value: SAMPLE_LINES[1] },
+  { label: 'FC2-PPV', value: SAMPLE_LINES[2] },
+  { label: '中文片名', value: SAMPLE_LINES[4] },
 ];
-
-interface UseSandboxTestOptions {
-  autoRunOnMount?: boolean;
-}
 
 interface SandboxTestController {
   rawInputs: string;
@@ -50,52 +43,18 @@ interface SandboxTestController {
   liveScrape: boolean;
   setLiveScrape: (next: boolean) => void;
   running: boolean;
-  elapsedMs: number | null;
   results: SandboxResultItem[];
   handleRunSandbox: () => Promise<void>;
   applyChip: (chip: QuickChip) => void;
 }
 
-function useSandboxTest(
-  options?: UseSandboxTestOptions,
-): SandboxTestController {
+function useSandboxTest(): SandboxTestController {
   const toast = useToast();
-  const autoRunOnMount = Boolean(options?.autoRunOnMount);
-  const [rawInputs, setRawInputs] = useState(SAMPLE_INPUTS);
+  const [rawInputs, setRawInputs] = useState('');
   const [routeMode, setRouteMode] = useState<RouteMode>('mixed');
   const [liveScrape, setLiveScrape] = useState(false);
   const [running, setRunning] = useState(false);
-  const [elapsedMs, setElapsedMs] = useState<number | null>(null);
   const [results, setResults] = useState<SandboxResultItem[]>([]);
-  const autoRanRef = useRef(false);
-
-  useEffect(() => {
-    if (!autoRunOnMount || autoRanRef.current) return;
-    let cancelled = false;
-    setRunning(true);
-    const t0 = performance.now();
-    void api
-      .testSandbox({
-        inputs: [...SAMPLE_LINES],
-        route_mode: 'mixed',
-        live_scrape: false,
-      })
-      .then((res) => {
-        if (cancelled) return;
-        autoRanRef.current = true;
-        setElapsedMs(Math.max(1, Math.round(performance.now() - t0)));
-        setResults(Array.isArray(res.results) ? res.results : []);
-      })
-      .catch(() => {
-        // Silent for initial auto-preview; manual execution surfaces errors via toast.
-      })
-      .finally(() => {
-        if (!cancelled) setRunning(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [autoRunOnMount]);
 
   const handleRunSandbox = useCallback(async () => {
     const inputs = rawInputs
@@ -103,11 +62,10 @@ function useSandboxTest(
       .map((s) => s.trim())
       .filter(Boolean);
     if (inputs.length === 0) {
-      toast.warning('请先输入至少一行测试路径或文件名');
+      toast.warning('请输入文件名或路径');
       return;
     }
     setRunning(true);
-    const t0 = performance.now();
     try {
       const res = await api.testSandbox({
         inputs,
@@ -115,12 +73,10 @@ function useSandboxTest(
         live_scrape: liveScrape,
       });
       const list = Array.isArray(res.results) ? res.results : [];
-      autoRanRef.current = true;
-      setElapsedMs(Math.max(1, Math.round(performance.now() - t0)));
       setResults(list);
-      toast.success('沙盒测试完成', `共解析 ${list.length} 条`);
+      toast.success('测试完成', `共解析 ${list.length} 条`);
     } catch (err) {
-      toast.error('沙盒测试失败', err instanceof Error ? err.message : undefined);
+      toast.error('测试失败', err instanceof Error ? err.message : undefined);
     } finally {
       setRunning(false);
     }
@@ -150,13 +106,11 @@ function useSandboxTest(
     liveScrape,
     setLiveScrape,
     running,
-    elapsedMs,
     results,
     handleRunSandbox,
     applyChip,
   };
 }
-
 
 interface SandboxInputCardProps {
   rawInputs: string;
@@ -184,7 +138,7 @@ function SandboxInputCard({
   const { categories } = useCategories();
   const routeOptions = useMemo(() => {
     const opts: Array<{ value: RouteMode; label: string }> = [
-      { value: 'mixed', label: '混合分流' },
+      { value: 'mixed', label: '自动识别' },
     ];
     for (const cat of categories) {
       if (cat.enabled || cat.id === routeMode) {
@@ -194,20 +148,10 @@ function SandboxInputCard({
     return opts;
   }, [categories, routeMode]);
 
-  const lineCount = useMemo(
-    () =>
-      rawInputs
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .filter(Boolean).length,
-    [rawInputs],
-  );
-
   return (
     <Panel
-      title="测试文件名输入"
+      title="文件名或路径"
       className="stitch-sandbox-panel"
-      badge={<span className="badge tnum">{lineCount} 条样例</span>}
       actions={
         <button
           type="button"
@@ -225,12 +169,12 @@ function SandboxInputCard({
         rows={10}
         value={rawInputs}
         onChange={(e) => onRawInputsChange(e.target.value)}
-        placeholder="输入文件名或路径，每行一条..."
-        aria-label="待测试列表"
+        placeholder="每行输入一个文件名或路径"
+        aria-label="文件名或路径"
         className="kk-textarea mono stitch-sandbox-textarea"
       />
 
-      <Cluster gap="2" aria-label="快捷样本">
+      <Cluster gap="2" aria-label="文件名示例">
         {QUICK_CHIPS.map((chip) => (
           <button
             key={chip.label}
@@ -245,9 +189,9 @@ function SandboxInputCard({
 
       <Stack gap="3" className="stitch-sandbox-controls">
         <div className="opt-row">
-          <span className="t-label">路由模式</span>
+          <span className="t-label">分类</span>
           <Segmented
-            ariaLabel="路由模式"
+            ariaLabel="分类"
             value={routeMode}
             options={routeOptions}
             onChange={onRouteModeChange}
@@ -260,12 +204,12 @@ function SandboxInputCard({
               className="switch"
               role="switch"
               aria-checked={liveScrape}
-              aria-label="实时联网刮削"
+              aria-label="联网查询资料"
               onClick={() => onLiveScrapeChange(!liveScrape)}
             >
               <i />
             </button>
-            <span className="t-item">实时联网刮削</span>
+            <span className="t-item">联网查询资料</span>
           </label>
           <Button variant="primary" loading={running} onClick={onRun}>
             <Play size={14} aria-hidden="true" />
@@ -288,48 +232,40 @@ function resolveStatusPill(
   }
   if (catMeta.pipeline === 'scrape') {
     if (r.confidence === 'high') {
-      return { label: '高置信', tone: 'b-ok', title: '高置信匹配' };
+      return { label: '已匹配', tone: 'b-ok', title: '匹配度高' };
     }
     if (r.confidence === 'medium') {
-      return { label: '中置信', tone: 'b-warn', title: '中置信匹配，建议复核' };
+      return { label: '建议核对', tone: 'b-warn', title: '匹配度一般，建议核对' };
     }
     if (r.confidence === 'low') {
-      return { label: '待确认', tone: 'b-danger', title: '未识别或低置信度，将转入待确认' };
+      return { label: '待确认', tone: 'b-danger', title: '无法准确识别，整理时需确认' };
     }
-    if (catMeta.scraper === 'metatube') {
+    if (catMeta.scraper === 'builtin') {
       return r.number || r.jav_number
-        ? { label: '已匹配', tone: 'b-ok', title: '已提取番号' }
-        : { label: '待确认', tone: 'b-warn', title: '未识别番号' };
+        ? { label: '已匹配', tone: 'b-ok', title: '已识别编号' }
+        : { label: '待确认', tone: 'b-warn', title: '未识别编号' };
     }
     return r.scraped_title || r.movie?.title || r.number || r.jav_number
-      ? { label: '已匹配', tone: 'b-ok', title: '已匹配元数据' }
-      : { label: '待确认', tone: 'b-warn', title: '未匹配元数据' };
+      ? { label: '已匹配', tone: 'b-ok', title: '已找到影片资料' }
+      : { label: '待确认', tone: 'b-warn', title: '缺少影片资料' };
   }
   return cleanTitle && cleanTitle !== '未命名视频'
-    ? { label: '已洗名', tone: 'b-ok', title: `${catMeta.name}标题清洗完成` }
-    : { label: '待确认', tone: 'b-warn', title: '清洗结果为空，需人工确认' };
+    ? { label: '已处理', tone: 'b-ok', title: `${catMeta.name}标题已处理` }
+    : { label: '待确认', tone: 'b-warn', title: '标题为空，请确认' };
 }
 
 function SandboxResultsCard({
   results,
   running = false,
-  elapsedMs = null,
 }: {
   results: SandboxResultItem[];
   running?: boolean;
-  elapsedMs?: number | null;
 }) {
   const { getMeta } = useCategories();
   return (
     <Panel
-      title="实时解析对照结果"
+      title="测试结果"
       className="stitch-sandbox-panel"
-      badge={
-        <span className="badge tnum">
-          {elapsedMs !== null ? `耗时 ${elapsedMs} ms · ` : ''}
-          {results.length} 条
-        </span>
-      }
       flush
     >
       {running && results.length === 0 ? (
@@ -356,36 +292,39 @@ function SandboxResultsCard({
             </colgroup>
             <thead>
               <tr>
-                <th className="stitch-col-code">识别番号</th>
-                <th className="stitch-col-region">分区</th>
-                <th className="stitch-col-tags">清洗 / 标签</th>
-                <th className="stitch-col-title">洗净名</th>
-                <th className="stitch-col-dest">目标预览</th>
-                <th className="stitch-col-status">置信度</th>
+                <th className="stitch-col-code">编号</th>
+                <th className="stitch-col-region">分类</th>
+                <th className="stitch-col-tags">标签</th>
+                <th className="stitch-col-title">整理后标题</th>
+                <th className="stitch-col-dest">存放路径</th>
+                <th className="stitch-col-status">状态</th>
               </tr>
             </thead>
             <tbody>
               {results.map((r, idx) => {
                 const mediaType = (r.media_type || r.type || '').trim().toLowerCase();
                 const catMeta = getMeta(mediaType);
-                const isScrape = catMeta.pipeline === 'scrape';
-                const isMetatube = isScrape && catMeta.scraper === 'metatube';
                 const num = r.number || r.jav_number || '';
                 const suffixUpper = (r.suffix || '').toUpperCase();
                 const hasChineseSub = Boolean(r.has_chinese_sub) || suffixUpper.includes('C');
                 const isUncensored = Boolean(r.is_uncensored) || suffixUpper.includes('U');
                 const part = r.part || r.part_label || '';
                 const scrapedTitle = r.scraped_title || r.movie?.title || '';
+                const translatedTitle = r.translated_title || r.movie?.translated_title || '';
+                const originalTitle = r.original_title || r.movie?.original_title || '';
                 const cleanTitle = r.clean_title || r.title || '';
                 const actors = r.actors ?? r.movie?.actors ?? [];
                 const provider = r.provider || r.movie?.provider || '';
                 const finalPath =
                   r.target_path || [r.target_dir, r.target_file].filter(Boolean).join('/');
                 const errMsg = r.scrape_error || r.error || r.message;
-                const displayTitle = scrapedTitle || cleanTitle || r.target_file || '—';
+                const displayTitle =
+                  translatedTitle || scrapedTitle || cleanTitle || r.target_file || '—';
                 const statusPill = resolveStatusPill(r, catMeta, cleanTitle, errMsg);
                 const codeDisplay = num ? `${num}${r.suffix || ''}` : '—';
                 const subTitle = actors.length > 0 ? `${actors.join('、')} · ${r.input}` : r.input;
+                const fieldTraces = r.field_traces ?? r.movie?.field_traces ?? [];
+                const warnings = r.warnings ?? r.movie?.warnings ?? [];
 
                 return (
                   <tr key={`${r.input}-${idx}`}>
@@ -407,9 +346,7 @@ function SandboxResultsCard({
                         {part ? <span className="badge">分片 {part}</span> : null}
                         {provider ? <span className="badge b-accent">{provider}</span> : null}
                         {!hasChineseSub && !isUncensored && !part && !provider ? (
-                          <span className="t-meta">
-                            {isMetatube ? '标准提取' : isScrape ? '在线刮削' : '规则洗名'}
-                          </span>
+                          <span className="t-meta">—</span>
                         ) : null}
                       </div>
                     </td>
@@ -418,9 +355,45 @@ function SandboxResultsCard({
                         <span className="t-item stitch-trunc" title={displayTitle}>
                           {displayTitle}
                         </span>
+                        {originalTitle && originalTitle !== displayTitle ? (
+                          <span
+                            className="t-meta stitch-trunc"
+                            title={`原片名: ${originalTitle}`}
+                          >
+                            原名：{originalTitle}
+                          </span>
+                        ) : null}
                         <span className="mono stitch-sandbox-sub stitch-trunc" title={subTitle}>
                           {subTitle}
                         </span>
+                        {fieldTraces.length > 0 ? (
+                          <div className="stitch-sandbox-tags" title="字段来源溯源">
+                            {fieldTraces.slice(0, 6).map((ft) => (
+                              <span
+                                key={ft.field}
+                                className="chip mono"
+                                title={[
+                                  `${ft.field} ← ${ft.provider}`,
+                                  ft.original_value ? `原值: ${ft.original_value}` : '',
+                                  ft.translated_value ? `译文: ${ft.translated_value}` : '',
+                                  ft.reason ? `原因: ${ft.reason}` : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join('\n')}
+                              >
+                                {ft.field}:{ft.provider}
+                              </span>
+                            ))}
+                          </div>
+                        ) : null}
+                        {warnings.length > 0 ? (
+                          <span
+                            className="t-meta u-warn stitch-trunc"
+                            title={warnings.join('；')}
+                          >
+                            ⚠ {warnings.join('；')}
+                          </span>
+                        ) : null}
                       </div>
                     </td>
                     <td>
@@ -448,14 +421,14 @@ function SandboxResultsCard({
 }
 
 export function SandboxTestTab() {
-  const sandbox = useSandboxTest({ autoRunOnMount: true });
+  const sandbox = useSandboxTest();
 
   return (
     <div
       className="stitch-sandbox-split"
       role="tabpanel"
-      id="sandbox-rules-panel-sandbox"
-      aria-labelledby="sandbox-rules-tab-sandbox"
+      id="lab-panel-sandbox"
+      aria-labelledby="lab-tab-sandbox"
       data-testid="sandbox-split"
     >
       <SandboxInputCard
@@ -470,11 +443,7 @@ export function SandboxTestTab() {
         onRun={() => void sandbox.handleRunSandbox()}
       />
 
-      <SandboxResultsCard
-        results={sandbox.results}
-        running={sandbox.running}
-        elapsedMs={sandbox.elapsedMs}
-      />
+      <SandboxResultsCard results={sandbox.results} running={sandbox.running} />
     </div>
   );
 }

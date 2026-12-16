@@ -4,7 +4,6 @@ import {
   Check,
   Folder,
   FolderOpen,
-  RefreshCw,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import type { DirEntryItem } from '../types/api';
@@ -21,7 +20,7 @@ export interface DirPickerDialogProps {
 
 export function DirPickerDialog({
   open,
-  title = '选择云端目录',
+  title = '选择云盘目录',
   initialRef = '',
   backend = 'cd2',
   onClose,
@@ -30,14 +29,17 @@ export function DirPickerDialog({
   const [currentRef, setCurrentRef] = useState(initialRef);
   const [manualInput, setManualInput] = useState(initialRef);
   const [historyStack, setHistoryStack] = useState<string[]>([]);
-  const [items, setItems] = useState<DirEntryItem[]>([]);
+  const [items, setItems] = useState<DirEntryItem[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const reqSeqRef = useRef(0);
+  const pendingRef = useRef(false);
   const rootRef = backend === '115' ? '0' : '/';
 
   const loadDir = useCallback(
     async (ref: string, stackUpdater?: (prev: string[]) => string[]) => {
+      if (pendingRef.current) return;
+      pendingRef.current = true;
       const seq = ++reqSeqRef.current;
       setLoading(true);
       setError('');
@@ -54,9 +56,11 @@ export function DirPickerDialog({
       } catch (err) {
         if (seq !== reqSeqRef.current) return;
         setError(err instanceof Error ? err.message : '加载目录失败');
-        setItems([]);
+        setManualInput(ref);
+        setItems(null);
       } finally {
         if (seq === reqSeqRef.current) {
+          pendingRef.current = false;
           setLoading(false);
         }
       }
@@ -65,14 +69,19 @@ export function DirPickerDialog({
   );
 
   useEffect(() => {
-    if (!open) {
-      reqSeqRef.current += 1;
-      return;
-    }
-    setHistoryStack([]);
+    if (!open) return;
     const startRef = initialRef.trim() || rootRef;
-    void loadDir(startRef);
-  }, [open, initialRef, rootRef, loadDir]);
+    setCurrentRef(startRef);
+    setManualInput(startRef);
+    setItems(null);
+    setHistoryStack([]);
+    setError('');
+    setLoading(false);
+    return () => {
+      reqSeqRef.current += 1;
+      pendingRef.current = false;
+    };
+  }, [open, initialRef, rootRef]);
 
   const isAtRoot = !currentRef || currentRef === '/' || currentRef === '0';
   const canGoUp = historyStack.length > 0 || !isAtRoot;
@@ -107,7 +116,7 @@ export function DirPickerDialog({
 
   const handleJump = () => {
     const target = manualInput.trim() || rootRef;
-    void loadDir(target, () => []);
+    void loadDir(target, target === currentRef ? undefined : () => []);
   };
 
   return (
@@ -136,37 +145,29 @@ export function DirPickerDialog({
           <input
             type="text"
             value={manualInput}
+            aria-label="目录路径或 ID"
+            disabled={loading}
             onChange={(e) => setManualInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') handleJump();
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                handleJump();
+              }
             }}
             placeholder={
               backend === '115'
                 ? '输入 115 目录 ID 或 /路径'
-                : '输入云端目录路径，如 /downloads'
+                : '输入目录路径，如 /downloads'
             }
             className="input is-sm kk-mono u-flex-1"
           />
           <Button
             size="xs"
-            variant="secondary"
+            variant="primary"
             onClick={handleJump}
-            disabled={loading}
+            loading={loading}
           >
-            前往
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() => void loadDir(currentRef)}
-            disabled={loading}
-            aria-label="刷新目录"
-          >
-            <RefreshCw
-              size={14}
-              className={loading ? 'kk-spin' : undefined}
-              aria-hidden="true"
-            />
+            {items && currentRef === manualInput.trim() ? '刷新目录' : '打开目录'}
           </Button>
         </div>
 
@@ -178,14 +179,15 @@ export function DirPickerDialog({
             <Skeleton size="row" width="80" />
           </Stack>
         ) : error ? (
-          <div className="update-alert">
+          <div className="update-alert" role="alert">
             <strong className="u-block u-mb-1">
               无法读取目录列表
             </strong>
             <span>{error}</span>
-            <p className="muted">
-              请确认已在「系统设置」中配置有效的存储后端凭据并保存。
-            </p>
+          </div>
+        ) : !items ? (
+          <div className="t-meta u-center-text u-p-5">
+            打开目录后可浏览子文件夹
           </div>
         ) : items.length === 0 ? (
           <div className="t-meta u-center-text u-p-5">
@@ -231,8 +233,9 @@ export function DirPickerDialog({
             <Button
               size="sm"
               variant="primary"
+              disabled={loading || Boolean(error) || !currentRef || currentRef !== manualInput.trim()}
               onClick={() => {
-                onSelect(currentRef || manualInput.trim());
+                onSelect(currentRef);
                 onClose();
               }}
             >

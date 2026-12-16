@@ -3,11 +3,11 @@ package engine
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,7 +15,9 @@ import (
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
-	"github.com/Agonie0v0/kurakeep/internal/metatube"
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
+	"github.com/Agonie0v0/kurakeep/internal/scraper"
+	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
@@ -146,12 +148,8 @@ func TestListInboxEntriesShallowZeroNetworkAndReservedSkipping(t *testing.T) {
 		t.Fatalf("seed review item: %v", err)
 	}
 
-	var mtHits atomic.Int32
-	mtSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mtHits.Add(1)
-		http.Error(w, "should not be called", http.StatusInternalServerError)
-	}))
-	defer mtSrv.Close()
+	var scHits atomic.Int32
+	scraperFactory, _ := newMockScraperFactory(t, nil, &scHits)
 
 	var aiHits atomic.Int32
 	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -169,8 +167,7 @@ func TestListInboxEntriesShallowZeroNetworkAndReservedSkipping(t *testing.T) {
 	cfg.CnInbox = "/dl/日区" // intentionally duplicates jav_inbox ID to test inboxID deduplication
 	cfg.JavLibrary = "/dl/媒体库/日区"
 	cfg.CnLibrary = "/media/cn"
-	cfg.MetaTube.Enabled = true
-	cfg.MetaTube.BaseURL = mtSrv.URL
+	cfg.Scraper.Enabled = true
 	cfg.Ai.Enabled = true
 	cfg.Ai.BaseURL = aiSrv.URL
 	cfg.Ai.APIKey = "sk-test"
@@ -183,6 +180,7 @@ func TestListInboxEntriesShallowZeroNetworkAndReservedSkipping(t *testing.T) {
 
 	eng := New(database, NewHub(),
 		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return spy, nil }),
+		WithScraperFactory(scraperFactory),
 		WithNowFunc(func() time.Time { return now }),
 		WithOpDelayOverride(0, 0),
 	)
@@ -198,8 +196,8 @@ func TestListInboxEntriesShallowZeroNetworkAndReservedSkipping(t *testing.T) {
 	if got := spy.listDirHistory(); !slices.Equal(got, []string{"/dl/日区", "/dl"}) {
 		t.Fatalf("ListDir calls = %v, want [/dl/日区 /dl]", got)
 	}
-	if mtHits.Load() != 0 || aiHits.Load() != 0 {
-		t.Fatalf("expected 0 MetaTube & 0 AI calls, got mt=%d ai=%d", mtHits.Load(), aiHits.Load())
+	if scHits.Load() != 0 || aiHits.Load() != 0 {
+		t.Fatalf("expected 0 scraper & 0 AI calls, got sc=%d ai=%d", scHits.Load(), aiHits.Load())
 	}
 	if len(res.Inboxes) != 2 {
 		t.Fatalf("expected 2 deduplicated inboxes, got %+v", res.Inboxes)
@@ -375,7 +373,7 @@ func TestPrepareInboxItemsSelectiveNoVideoRestoreAndStopRun(t *testing.T) {
 	settledMtime := now.Add(-30 * time.Minute).Unix()
 
 	database := newTestDB(t)
-	mtSrv := newMockMetaTubeServer(t)
+	scraperFactory, _ := newMockScraperFactory(t, nil, nil)
 	spy := newSpyStorage(config.BackendCD2)
 
 	mixed := spy.ensurePath("/dl")
@@ -412,14 +410,16 @@ func TestPrepareInboxItemsSelectiveNoVideoRestoreAndStopRun(t *testing.T) {
 	cfg.MixedInbox = "/dl"
 	cfg.JavLibrary = "/media/jav"
 	cfg.CnLibrary = "/media/cn"
-	cfg.MetaTube.BaseURL = mtSrv.URL
-	cfg.MetaTube.TranslateTitle = false
+	cfg.Scraper.Enabled = true
+	cfg.Translator.Enabled = false
+	cfg.Translator.TranslateTitle = false
 	if err := database.SaveConfig(context.Background(), cfg); err != nil {
 		t.Fatalf("SaveConfig error = %v", err)
 	}
 
 	eng := New(database, NewHub(),
 		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return spy, nil }),
+		WithScraperFactory(scraperFactory),
 		WithNowFunc(func() time.Time { return now }),
 		WithOpDelayOverride(0, 0),
 	)
@@ -486,33 +486,35 @@ func TestOrganizeInboxItemsReusePreparedScrapeFailDryRunLiveAndBusy(t *testing.T
 	settledMtime := now.Add(-30 * time.Minute).Unix()
 
 	database := newTestDB(t)
-	var mtSearchHits atomic.Int32
-	mtSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/v1/movies/search":
-			mtSearchHits.Add(1)
-			q := r.URL.Query().Get("q")
-			if q == "SSIS-001" {
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"data": []metatube.MovieSearchResult{
-						{ID: "ssis001", Number: "SSIS-001", Title: "Prepared Title", Provider: "FANZA", Score: 9.8},
-					},
-				})
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": []metatube.MovieSearchResult{}})
-		case "/v1/movies/FANZA/ssis001":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": metatube.MovieInfo{
-					ID: "ssis001", Number: "SSIS-001", Title: "Prepared Title", Provider: "FANZA", Actors: []string{"三上悠亜"},
-				},
-			})
-		default:
-			http.NotFound(w, r)
+	var scSearchHits atomic.Int32
+	scraperFactory := func(c config.AppConfig) (*scraper.Engine, error) {
+		sc, err := scraper.New(scraper.Config{
+			ProviderPriority: []string{"FANZA"},
+			MaxSources:       1,
+			FastWinGrace:     50 * time.Millisecond,
+			Providers:        disabledBuiltinProviderMap("FANZA"),
+		})
+		if err != nil {
+			return nil, err
 		}
-	}))
-	defer mtSrv.Close()
+		sc.Register(&mockScraperProvider{
+			name: "FANZA",
+			search: func(ctx context.Context, q providers.Query) ([]metadata.SearchCandidate, error) {
+				scSearchHits.Add(1)
+				if strings.EqualFold(q.Identity.Canonical, "SSIS-001") {
+					return []metadata.SearchCandidate{{ID: "ssis001", Number: "SSIS-001", Title: "Prepared Title", Provider: "FANZA", Score: 9.8}}, nil
+				}
+				return nil, nil
+			},
+			movie: func(ctx context.Context, id string) (*metadata.Movie, error) {
+				if id == "ssis001" {
+					return &metadata.Movie{ID: "ssis001", Number: "SSIS-001", Title: "Prepared Title", Provider: "FANZA", Actors: []string{"三上悠亜"}}, nil
+				}
+				return nil, metadata.ErrNotFound
+			},
+		})
+		return sc, nil
+	}
 
 	spy := newSpyStorage(config.BackendCD2)
 	mixed := spy.ensurePath("/dl")
@@ -535,9 +537,10 @@ func TestOrganizeInboxItemsReusePreparedScrapeFailDryRunLiveAndBusy(t *testing.T
 	cfg.MixedInbox = "/dl"
 	cfg.JavLibrary = "/media/jav"
 	cfg.CnLibrary = "/media/cn"
-	cfg.MetaTube.BaseURL = mtSrv.URL
-	cfg.MetaTube.TranslateTitle = false
-	cfg.MetaTube.OnScrapeFail = config.OnScrapeFailReview
+	cfg.Scraper.Enabled = true
+	cfg.Translator.Enabled = false
+	cfg.Translator.TranslateTitle = false
+	cfg.Scraper.OnScrapeFail = config.OnScrapeFailReview
 	cfg.Cover.Enabled = false
 	if err := database.SaveConfig(context.Background(), cfg); err != nil {
 		t.Fatalf("SaveConfig error = %v", err)
@@ -545,6 +548,7 @@ func TestOrganizeInboxItemsReusePreparedScrapeFailDryRunLiveAndBusy(t *testing.T
 
 	eng := New(database, NewHub(),
 		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return spy, nil }),
+		WithScraperFactory(scraperFactory),
 		WithNowFunc(func() time.Time { return now }),
 		WithOpDelayOverride(0, 0),
 	)
@@ -566,9 +570,9 @@ func TestOrganizeInboxItemsReusePreparedScrapeFailDryRunLiveAndBusy(t *testing.T
 		t.Fatalf("PrepareInboxItems failed: res=%+v err=%v", prepRes, err)
 	}
 
-	// 3. Dry-run organize reusing prepared items: must NOT re-scrape MetaTube or re-list /dl/SSIS-001-C or /dl/国产测试片!
+	// 3. Dry-run organize reusing prepared items: must NOT re-scrape or re-list /dl/SSIS-001-C or /dl/国产测试片!
 	spy.resetListDirHistory()
-	mtBefore := mtSearchHits.Load()
+	scBefore := scSearchHits.Load()
 	dryRes, err := eng.OrganizeInboxItems(context.Background(), []InboxTargetItem{
 		{SourceID: dJav, SourceName: "SSIS-001-C", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
 		{SourceID: dCn, SourceName: "国产测试片", InboxRef: "/dl", RouteHint: "mixed", IsDir: true},
@@ -579,8 +583,8 @@ func TestOrganizeInboxItemsReusePreparedScrapeFailDryRunLiveAndBusy(t *testing.T
 	if !dryRes.OK || dryRes.Approved != 2 || dryRes.Failed != 0 || len(dryRes.Records) != 2 {
 		t.Fatalf("unexpected dry-run organize result: %+v", dryRes)
 	}
-	if mtSearchHits.Load() != mtBefore {
-		t.Fatalf("prepared JAV item should be reused without re-scraping MetaTube")
+	if scSearchHits.Load() != scBefore {
+		t.Fatalf("prepared JAV item should be reused without re-scraping")
 	}
 	for _, listed := range spy.listDirHistory() {
 		if listed == dJav || listed == dCn {
@@ -804,8 +808,8 @@ func TestNestedCD2InboxDeduplicationAndEffectiveRoute(t *testing.T) {
 	cfg.JavInbox = "/115open/dl/日区"
 	cfg.JavLibrary = "/115open/media/jav"
 	cfg.CnLibrary = "/115open/media/cn"
-	cfg.MetaTube.Enabled = false
-	cfg.MetaTube.OnScrapeFail = config.OnScrapeFailReview
+	cfg.Scraper.Enabled = false
+	cfg.Scraper.OnScrapeFail = config.OnScrapeFailReview
 	if err := database.SaveConfig(context.Background(), cfg); err != nil {
 		t.Fatalf("SaveConfig error = %v", err)
 	}
@@ -823,10 +827,10 @@ func TestNestedCD2InboxDeduplicationAndEffectiveRoute(t *testing.T) {
 		storage.Entry{ID: mixedID, Name: "dl", IsDir: true},
 		storage.DefaultMaxCollectDepth,
 		map[string]struct{}{
-			"/115open/dl/国产/":       {},
-			"/115open/dl/日区":        {},
-			"/115open/media/jav":    {},
-			"/115open/media/cn":     {},
+			"/115open/dl/国产/":    {},
+			"/115open/dl/日区":     {},
+			"/115open/media/jav": {},
+			"/115open/media/cn":  {},
 		},
 	)
 	if err != nil {
@@ -1092,7 +1096,7 @@ func TestForceRouteOverrideAndArbitraryDirPreservesInboxRef(t *testing.T) {
 		cfg.CnInbox = "/dl/国产"
 		cfg.JavLibrary = "/media/jav"
 		cfg.CnLibrary = "/media/cn"
-		cfg.MetaTube.Enabled = false
+		cfg.Scraper.Enabled = false
 		cfg.Cover.Enabled = false
 		if err := database.SaveConfig(ctx, cfg); err != nil {
 			t.Fatalf("SaveConfig error = %v", err)

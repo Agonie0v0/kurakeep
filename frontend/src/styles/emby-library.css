@@ -1,5 +1,5 @@
 /* ==================== emby-library.css：Emby 混合媒体库与宽幅沉浸详情抽屉 ====================
-   全部配色引用 themes.css / tokens.css 中的 OKLCH 语义令牌，适配 5 套预设（默认 liquid-glass 至暗夜 liquid-dark）。
+   全部配色引用 themes.css / tokens.css 中的 OKLCH 语义令牌，适配 10 套主题预设（默认 liquid-glass 至暗夜 obsidian-amber）。
    遵循 DESIGN.md：内容区保持实底、无嵌套阴影卡、无 border-left 彩条、字号不低于 0.75rem (12px)。 */
 
 /* ---- 顶部混合工具栏 & Emby 分库条 & 次级筛选条 ---- */

@@ -29,8 +29,26 @@ export function ThemeCards({ controller, onSelected }: ThemeCardsProps) {
           >
             <div className="theme-pv" style={{ background: preset.previewBg }}>
               <i style={{ background: preset.previewAccent }} />
-              <b />
-              <b />
+              <b
+                style={
+                  preset.scheme === 'dark'
+                    ? {
+                        background: 'rgba(255, 255, 255, 0.14)',
+                        borderColor: 'rgba(255, 255, 255, 0.22)',
+                      }
+                    : undefined
+                }
+              />
+              <b
+                style={
+                  preset.scheme === 'dark'
+                    ? {
+                        background: 'rgba(255, 255, 255, 0.14)',
+                        borderColor: 'rgba(255, 255, 255, 0.22)',
+                      }
+                    : undefined
+                }
+              />
             </div>
             <div className="t-item">{preset.name}</div>
             <div className="t-meta">{preset.subtitle}</div>
@@ -100,8 +118,29 @@ export function ThemePicker({ controller, openMore }: ThemePickerProps) {
               role="dialog"
               aria-label="选择主题"
             >
-              <h3 className="t-section">选择主题</h3>
-              <ThemeCards controller={controller} />
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '0.5rem',
+                }}
+              >
+                <h3 className="t-section">选择主题</h3>
+                <span className="t-meta">{THEME_PRESETS.length} 套内置</span>
+              </div>
+              <div
+                className="theme-picker-scroll"
+                style={{
+                  maxHeight: 'min(26.5rem, calc(100dvh - 12rem))',
+                  overflowY: 'auto',
+                  padding: '0.1875rem 0.25rem 0.1875rem 0.1875rem',
+                  marginInline: '-0.1875rem',
+                  overscrollBehavior: 'contain',
+                }}
+              >
+                <ThemeCards controller={controller} />
+              </div>
               {openMore ? (
                 <button
                   type="button"

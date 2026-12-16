@@ -142,7 +142,9 @@ func (c *Cd2Client) ListOfflineTasksInPathsWithForce(ctx context.Context, candid
 
 		// Record quota once per cloud account/mount without extra RPCs when status already carries quota.
 		if _, recorded := quotaByAccount[acctKey]; !recorded {
-			if q, ok := c.resolveTargetQuota(ctx, target, st, quotaQueried); ok {
+			if q, ok, err := c.resolveTargetQuota(ctx, target, st, quotaQueried); err != nil {
+				return OfflineListResult{}, err
+			} else if ok {
 				quotaByAccount[acctKey] = q
 				quotaOrder = append(quotaOrder, acctKey)
 			}
@@ -241,7 +243,10 @@ func (c *Cd2Client) GetOfflineQuotaInfo(ctx context.Context, cloudName, cloudAcc
 	cloudName = strings.TrimSpace(cloudName)
 	cloudAccountID = strings.TrimSpace(cloudAccountID)
 	if (cloudName == "" || cloudAccountID == "") && p != "" && p != "/" {
-		cn, ca := c.resolveCloudAccountForPath(ctx, p)
+		cn, ca, err := c.resolveCloudAccountForPath(ctx, p)
+		if err != nil {
+			return nil, err
+		}
 		if cloudName == "" {
 			cloudName = cn
 		}
@@ -299,7 +304,10 @@ func (c *Cd2Client) RestartOfflineTask(ctx context.Context, params OfflineRetryP
 			lookupPath = cleanCD2Path(parentID)
 		}
 		if lookupPath != "" && lookupPath != "/" {
-			cn, ca := c.resolveCloudAccountForPath(ctx, lookupPath)
+			cn, ca, err := c.resolveCloudAccountForPath(ctx, lookupPath)
+			if err != nil {
+				return err
+			}
 			if cloudName == "" {
 				cloudName = cn
 			}
@@ -348,10 +356,15 @@ func (c *Cd2Client) DeleteOfflineTasks(ctx context.Context, hashes []string, del
 		return nil
 	}
 
-	targets := c.resolveCloudTargets(ctx)
+	targets, err := c.resolveCloudTargets(ctx)
+	if err != nil {
+		return err
+	}
 	existedBefore := make(map[string]struct{})
 	if len(targets) > 1 {
-		if preList, preErr := c.ListOfflineTasks(ctx); preErr == nil {
+		if preList, preErr := c.ListOfflineTasks(ctx); isCD2GlobalFatalErr(preErr) {
+			return preErr
+		} else if preErr == nil {
 			for _, t := range preList.Tasks {
 				if h := strings.ToLower(strings.TrimSpace(t.InfoHash)); h != "" {
 					existedBefore[h] = struct{}{}
@@ -396,6 +409,9 @@ func (c *Cd2Client) DeleteOfflineTasks(ctx context.Context, hashes []string, del
 		}
 		if !resp.Success {
 			explicitErr = &StopRunError{Message: fmt.Sprintf("CD2 删除离线任务失败: %s", resp.ErrorMessage)}
+			if cloudRiskMessage(resp.ErrorMessage) {
+				return explicitErr
+			}
 			if !isCloudNotFoundMessage(resp.ErrorMessage) {
 				explicitAllNotFound = false
 			}
@@ -473,7 +489,10 @@ func (c *Cd2Client) ClearOfflineTasks(ctx context.Context, scope string) error {
 		filter = 3
 	}
 
-	targets := c.resolveCloudTargets(ctx)
+	targets, err := c.resolveCloudTargets(ctx)
+	if err != nil {
+		return err
+	}
 	var anyOK bool
 	var needFallback bool
 	var lastErr error
@@ -796,17 +815,22 @@ func offlineFileWireDedupKey(f cd2OfflineFile) string {
 	return "u:" + strings.TrimSpace(f.URL) + "|" + strings.TrimSpace(f.Name)
 }
 
-func (c *Cd2Client) resolveCloudAccountForPath(ctx context.Context, targetPath string) (string, string) {
+func (c *Cd2Client) resolveCloudAccountForPath(ctx context.Context, targetPath string) (string, string, error) {
 	p := cleanCD2Path(targetPath)
 	if p != "/" {
 		findCtx, cancel := withTimeoutCap(ctx, cd2OfflineRPCTimeout)
 		info, err := c.FindFileInfo(findCtx, p)
 		cancel()
+		if isCD2GlobalFatalErr(err) {
+			return "", "", err
+		}
 		if err == nil && info != nil && info.CloudName != "" {
-			return info.CloudName, info.CloudAccountID
+			return info.CloudName, info.CloudAccountID, nil
 		}
 	}
-	if apis, err := c.listCloudAPIs(ctx); err == nil {
+	if apis, err := c.listCloudAPIs(ctx); isCD2GlobalFatalErr(err) {
+		return "", "", wrapCD2OfflineErr("GetAllCloudApis", err)
+	} else if err == nil {
 		bestLen := -1
 		var name, accountID string
 		for _, a := range apis {
@@ -822,12 +846,12 @@ func (c *Cd2Client) resolveCloudAccountForPath(ctx context.Context, targetPath s
 				}
 			}
 		}
-		return name, accountID
+		return name, accountID, nil
 	}
-	return "", ""
+	return "", "", nil
 }
 
-func (c *Cd2Client) resolveTargetQuota(ctx context.Context, target cd2CloudTarget, st *cd2OfflineStatus, quotaQueried map[string]struct{}) (OfflineQuota, bool) {
+func (c *Cd2Client) resolveTargetQuota(ctx context.Context, target cd2CloudTarget, st *cd2OfflineStatus, quotaQueried map[string]struct{}) (OfflineQuota, bool, error) {
 	if hasCD2QuotaInfo(st) {
 		total := int(st.Total)
 		left := int(st.Quota)
@@ -835,7 +859,7 @@ func (c *Cd2Client) resolveTargetQuota(ctx context.Context, target cd2CloudTarge
 		if used < 0 {
 			used = 0
 		}
-		return OfflineQuota{Total: total, Used: used, Left: left}, true
+		return OfflineQuota{Total: total, Used: used, Left: left}, true, nil
 	}
 	if target.CloudName != "" {
 		acctKey := cd2QuotaAccountKey(target)
@@ -845,14 +869,16 @@ func (c *Cd2Client) resolveTargetQuota(ctx context.Context, target cd2CloudTarge
 			if qPath == "" {
 				qPath = target.CandidatePath
 			}
-			if q, err := c.GetOfflineQuotaInfo(ctx, target.CloudName, target.CloudAccountID, qPath); err == nil && q != nil {
+			if q, err := c.GetOfflineQuotaInfo(ctx, target.CloudName, target.CloudAccountID, qPath); isCD2GlobalFatalErr(err) {
+				return OfflineQuota{}, false, err
+			} else if err == nil && q != nil {
 				if q.Total != 0 || q.Used != 0 || q.Left != 0 {
-					return *q, true
+					return *q, true, nil
 				}
 			}
 		}
 	}
-	return OfflineQuota{}, false
+	return OfflineQuota{}, false, nil
 }
 
 func cd2RootMountKey(targetPath string) string {
@@ -929,8 +955,10 @@ func (c *Cd2Client) discoverCloudPaths(ctx context.Context) ([]string, error) {
 	return paths, nil
 }
 
-func (c *Cd2Client) resolveCloudTargets(ctx context.Context) []cd2CloudTarget {
-	if apis, err := c.listCloudAPIs(ctx); err == nil && len(apis) > 0 {
+func (c *Cd2Client) resolveCloudTargets(ctx context.Context) ([]cd2CloudTarget, error) {
+	if apis, err := c.listCloudAPIs(ctx); isCD2GlobalFatalErr(err) {
+		return nil, wrapCD2OfflineErr("GetAllCloudApis", err)
+	} else if err == nil && len(apis) > 0 {
 		targets := make([]cd2CloudTarget, 0, len(apis))
 		for _, a := range apis {
 			targets = append(targets, cd2CloudTarget{
@@ -939,9 +967,9 @@ func (c *Cd2Client) resolveCloudTargets(ctx context.Context) []cd2CloudTarget {
 				Path:           cleanCD2Path(a.Path),
 			})
 		}
-		return targets
+		return targets, nil
 	}
-	return []cd2CloudTarget{{Path: "/"}}
+	return []cd2CloudTarget{{Path: "/"}}, nil
 }
 
 func convertCD2OfflineFiles(files []cd2OfflineFile) []OfflineTask {
@@ -1036,7 +1064,7 @@ func isCD2AuthOrCancelErr(err error) bool {
 	}
 	if st, ok := status.FromError(err); ok {
 		switch st.Code() {
-		case codes.Unauthenticated, codes.PermissionDenied, codes.Unavailable, codes.Canceled, codes.DeadlineExceeded:
+		case codes.Unauthenticated, codes.PermissionDenied, codes.Unavailable, codes.Canceled, codes.DeadlineExceeded, codes.ResourceExhausted:
 			return true
 		}
 	}
@@ -1047,7 +1075,7 @@ func isCD2AuthOrCancelErr(err error) bool {
 // that must abort offline probing across all paths, while treating per-path/BaseFsApi errors
 // (such as Unimplemented, InvalidArgument, FailedPrecondition, NotFound) as non-fatal.
 func isCD2GlobalFatalErr(err error) bool {
-	return isCD2AuthOrCancelErr(err)
+	return err != nil && (isCD2AuthOrCancelErr(err) || cloudRiskMessage(compactCD2ErrText(err)))
 }
 
 func compactCD2ErrText(err error) string {

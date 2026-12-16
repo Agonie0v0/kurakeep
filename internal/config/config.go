@@ -1,22 +1,25 @@
 package config
 
 import (
+	"encoding/json"
 	"math"
 	"slices"
 	"strings"
 )
 
 const (
-	BackendCD2 = "cd2"
-	Backend115 = "115"
+	BackendCD2   = "cd2"
+	Backend115   = "115"
+	BackendLocal = "local"
 
 	OnScrapeFailReview         = "review"
 	OnScrapeFailFallbackNumber = "fallback_number"
 	OnScrapeFailSkip           = "skip"
 
-	CoverModeLocalStrm = "local_strm"
-	CoverModeCloud     = "cloud"
-	CoverModeBoth      = "both"
+	CoverModeLocalStrm   = "local_strm"
+	CoverModeCloud       = "cloud"
+	CoverModeBoth        = "both"
+	CoverModeMetadataDir = "metadata_dir"
 
 	BlockedPolicyReview = "review"
 	BlockedPolicySkip   = "skip"
@@ -25,9 +28,13 @@ const (
 	PipelineClean   = "clean"
 	PipelineArchive = "archive"
 
-	ScraperNone     = ""
-	ScraperMetaTube = "metatube"
-	ScraperTPDB     = "tpdb"
+	ScraperNone    = ""
+	ScraperBuiltin = "builtin"
+	ScraperTPDB    = "tpdb"
+	ScraperStashDB = "stashdb"
+
+	// legacyScraperMetaTube is the v1.x category scraper id; it is migrated to ScraperBuiltin on load.
+	legacyScraperMetaTube = "metatube"
 
 	MatchBuiltinNone    = ""
 	MatchBuiltinJav     = "jav_number"
@@ -49,19 +56,27 @@ type CategoryMatchRule struct {
 
 // CategoryConfig defines a user-configurable media category, its pipeline, scraper, routes, and templates.
 type CategoryConfig struct {
-	ID           string            `json:"id"`
-	Name         string            `json:"name"`
-	Enabled      bool              `json:"enabled"`
-	Pipeline     string            `json:"pipeline"`
-	Scraper      string            `json:"scraper"`
-	InboxDir     string            `json:"inbox_dir"`
-	LibraryDir   string            `json:"library_dir"`
-	DirTemplate  string            `json:"dir_template"`
-	FileTemplate string            `json:"file_template"`
-	Color        string            `json:"color"`
-	CoverEnabled *bool             `json:"cover_enabled,omitempty"`
-	NfoEnabled   *bool             `json:"nfo_enabled,omitempty"`
-	MatchRules   CategoryMatchRule `json:"match_rules"`
+	ID                 string            `json:"id"`
+	Name               string            `json:"name"`
+	Enabled            bool              `json:"enabled"`
+	Pipeline           string            `json:"pipeline"`
+	Scraper            string            `json:"scraper"`
+	InboxDir           string            `json:"inbox_dir"`
+	LibraryDir         string            `json:"library_dir"`
+	DirTemplate        string            `json:"dir_template"`
+	FileTemplate       string            `json:"file_template"`
+	Color              string            `json:"color"`
+	CoverEnabled       *bool             `json:"cover_enabled,omitempty"`
+	NfoEnabled         *bool             `json:"nfo_enabled,omitempty"`
+	OrganizeMode       string            `json:"organize_mode,omitempty"`
+	ScraperProviders   []string          `json:"scraper_providers,omitempty"`
+	WatermarkOverride  *bool             `json:"watermark_override,omitempty"`
+	ExtraFanartEnabled *bool             `json:"extra_fanart_enabled,omitempty"`
+	TrailerEnabled     *bool             `json:"trailer_enabled,omitempty"`
+	SubtitleEnabled    *bool             `json:"subtitle_enabled,omitempty"`
+	WatchEnabled       bool              `json:"watch_enabled,omitempty"`
+	WatchIntervalSec   int               `json:"watch_interval_sec,omitempty"`
+	MatchRules         CategoryMatchRule `json:"match_rules"`
 }
 
 // TPDBConfig configures ThePornDB metadata scraping service.
@@ -79,29 +94,39 @@ type AppConfig struct {
 	Cd2Address string `json:"cd2_address"`
 	Cd2Token   string `json:"cd2_token"`
 	Cookies115 string `json:"cookies_115"`
+	LocalRoot  string `json:"local_root"`
 
 	MixedInbox string           `json:"mixed_inbox"`
+	Article    ArticleConfig    `json:"article"`
 	JavInbox   string           `json:"jav_inbox"`
 	CnInbox    string           `json:"cn_inbox"`
 	JavLibrary string           `json:"jav_library"`
 	CnLibrary  string           `json:"cn_library"`
 	Categories []CategoryConfig `json:"categories"`
 
-	MetaTube MetaTubeConfig `json:"metatube"`
-	TPDB     TPDBConfig     `json:"tpdb"`
-	Jav      JavConfig      `json:"jav"`
-	Engine   EngineConfig   `json:"engine"`
-	Ai       AiConfig       `json:"ai"`
-	Words    WordsConfig    `json:"words"`
-	Cover    CoverConfig    `json:"cover"`
-	Backup   BackupConfig   `json:"backup"`
-	Notify   NotifyConfig   `json:"notify"`
-	Emby     EmbyConfig     `json:"emby"`
-	DeadLink DeadLinkConfig `json:"deadlink"`
+	TPDB        TPDBConfig        `json:"tpdb"`
+	Scraper     ScraperConfig     `json:"scraper"`
+	Translator  TranslatorConfig  `json:"translator"`
+	Artwork     ArtworkConfig     `json:"artwork"`
+	Subtitle    SubtitleConfig    `json:"subtitle"`
+	Replacement ReplacementConfig `json:"replacement"`
+	OpenAPI     OpenAPIConfig     `json:"openapi"`
+	Jav         JavConfig         `json:"jav"`
+	Engine      EngineConfig      `json:"engine"`
+	Ai          AiConfig          `json:"ai"`
+	Words       WordsConfig       `json:"words"`
+	Cover       CoverConfig       `json:"cover"`
+	Backup      BackupConfig      `json:"backup"`
+	Notify      NotifyConfig      `json:"notify"`
+	Emby        EmbyConfig        `json:"emby"`
+	DeadLink    DeadLinkConfig    `json:"deadlink"`
+
+	jsonMigrated bool
 }
 
-// MetaTubeConfig configures the MetaTube metadata scraping service.
-type MetaTubeConfig struct {
+// legacyMetaTubeImport is the v1.x `"metatube": {...}` config block. It is only read while
+// decoding old DB/backup/import JSON and migrated into Scraper/Translator; it is never persisted.
+type legacyMetaTubeImport struct {
 	Enabled          bool     `json:"enabled"`
 	BaseURL          string   `json:"base_url"`
 	Token            string   `json:"token"`
@@ -143,6 +168,8 @@ type EngineConfig struct {
 	BackoffMaxMultiplier float64 `json:"backoff_max_multiplier"`
 	DiagnosticsCacheMin  int     `json:"diagnostics_cache_min"`
 	AutoOrganizeOffline  bool    `json:"auto_organize_offline"`
+	PreviewBeforeLive    bool    `json:"preview_before_live"`
+	ProtectUnknownFiles  bool    `json:"protect_unknown_files"`
 }
 
 // PublicEngineConfig aliases EngineConfig for API-safe views.
@@ -235,42 +262,36 @@ type DeadLinkConfig struct {
 
 // PublicAppConfig is the API-safe configuration view with all secrets masked.
 type PublicAppConfig struct {
-	Backend          string               `json:"backend"`
-	Cd2Address       string               `json:"cd2_address"`
-	Cd2TokenSet      bool                 `json:"cd2_token_set"`
-	Cd2TokenMasked   string               `json:"cd2_token_masked"`
-	Cookies115Set    bool                 `json:"cookies_115_set"`
-	Cookies115Masked string               `json:"cookies_115_masked"`
-	MixedInbox       string               `json:"mixed_inbox"`
-	JavInbox         string               `json:"jav_inbox"`
-	CnInbox          string               `json:"cn_inbox"`
-	JavLibrary       string               `json:"jav_library"`
-	CnLibrary        string               `json:"cn_library"`
-	Categories       []CategoryConfig     `json:"categories"`
-	MetaTube         PublicMetaTubeConfig `json:"metatube"`
-	TPDB             PublicTPDBConfig     `json:"tpdb"`
-	Jav              JavConfig            `json:"jav"`
-	Engine           PublicEngineConfig   `json:"engine"`
-	Ai               PublicAiConfig       `json:"ai"`
-	Words            WordsConfig          `json:"words"`
-	Cover            CoverConfig          `json:"cover"`
-	Backup           BackupConfig         `json:"backup"`
-	Notify           PublicNotifyConfig   `json:"notify"`
-	Emby             PublicEmbyConfig     `json:"emby"`
-	DeadLink         DeadLinkConfig       `json:"deadlink"`
-}
-
-// PublicMetaTubeConfig is the API-safe view of MetaTubeConfig.
-type PublicMetaTubeConfig struct {
-	Enabled          bool     `json:"enabled"`
-	BaseURL          string   `json:"base_url"`
-	TokenSet         bool     `json:"token_set"`
-	TokenMasked      string   `json:"token_masked"`
-	TimeoutSec       int      `json:"timeout_sec"`
-	TranslateTitle   bool     `json:"translate_title"`
-	TranslateTarget  string   `json:"translate_target"`
-	ProviderPriority []string `json:"provider_priority"`
-	OnScrapeFail     string   `json:"on_scrape_fail"`
+	Backend          string                  `json:"backend"`
+	Cd2Address       string                  `json:"cd2_address"`
+	Cd2TokenSet      bool                    `json:"cd2_token_set"`
+	Cd2TokenMasked   string                  `json:"cd2_token_masked"`
+	Cookies115Set    bool                    `json:"cookies_115_set"`
+	Cookies115Masked string                  `json:"cookies_115_masked"`
+	LocalRoot        string                  `json:"local_root"`
+	MixedInbox       string                  `json:"mixed_inbox"`
+	Article          ArticleConfig           `json:"article"`
+	JavInbox         string                  `json:"jav_inbox"`
+	CnInbox          string                  `json:"cn_inbox"`
+	JavLibrary       string                  `json:"jav_library"`
+	CnLibrary        string                  `json:"cn_library"`
+	Categories       []CategoryConfig        `json:"categories"`
+	TPDB             PublicTPDBConfig        `json:"tpdb"`
+	Scraper          PublicScraperConfig     `json:"scraper"`
+	Translator       PublicTranslatorConfig  `json:"translator"`
+	Artwork          PublicArtworkConfig     `json:"artwork"`
+	Subtitle         PublicSubtitleConfig    `json:"subtitle"`
+	Replacement      PublicReplacementConfig `json:"replacement"`
+	OpenAPI          PublicOpenAPIConfig     `json:"openapi"`
+	Jav              JavConfig               `json:"jav"`
+	Engine           PublicEngineConfig      `json:"engine"`
+	Ai               PublicAiConfig          `json:"ai"`
+	Words            WordsConfig             `json:"words"`
+	Cover            CoverConfig             `json:"cover"`
+	Backup           BackupConfig            `json:"backup"`
+	Notify           PublicNotifyConfig      `json:"notify"`
+	Emby             PublicEmbyConfig        `json:"emby"`
+	DeadLink         DeadLinkConfig          `json:"deadlink"`
 }
 
 // PublicTPDBConfig is the API-safe view of TPDBConfig with APIKey masked.
@@ -331,39 +352,34 @@ type PublicEmbyConfig struct {
 // AppConfigPatch represents a partial update payload for AppConfig.
 // Nil pointer fields leave existing values untouched; empty secret strings do not overwrite.
 type AppConfigPatch struct {
-	Backend    *string              `json:"backend"`
-	Cd2Address *string              `json:"cd2_address"`
-	Cd2Token   *string              `json:"cd2_token"`
-	Cookies115 *string              `json:"cookies_115"`
-	MixedInbox *string              `json:"mixed_inbox"`
-	JavInbox   *string              `json:"jav_inbox"`
-	CnInbox    *string              `json:"cn_inbox"`
-	JavLibrary *string              `json:"jav_library"`
-	CnLibrary  *string              `json:"cn_library"`
-	Categories *[]CategoryConfig    `json:"categories"`
-	MetaTube   *MetaTubeConfigPatch `json:"metatube"`
-	TPDB       *TPDBConfigPatch     `json:"tpdb"`
-	Jav        *JavConfigPatch      `json:"jav"`
-	Engine     *EngineConfigPatch   `json:"engine"`
-	Ai         *AiConfigPatch       `json:"ai"`
-	Words      *WordsConfigPatch    `json:"words"`
-	Cover      *CoverConfigPatch    `json:"cover"`
-	Backup     *BackupConfigPatch   `json:"backup"`
-	Notify     *NotifyConfigPatch   `json:"notify"`
-	Emby       *EmbyConfigPatch     `json:"emby"`
-	DeadLink   *DeadLinkConfigPatch `json:"deadlink"`
-}
-
-// MetaTubeConfigPatch represents a partial update payload for MetaTubeConfig.
-type MetaTubeConfigPatch struct {
-	Enabled          *bool     `json:"enabled"`
-	BaseURL          *string   `json:"base_url"`
-	Token            *string   `json:"token"`
-	TimeoutSec       *int      `json:"timeout_sec"`
-	TranslateTitle   *bool     `json:"translate_title"`
-	TranslateTarget  *string   `json:"translate_target"`
-	ProviderPriority *[]string `json:"provider_priority"`
-	OnScrapeFail     *string   `json:"on_scrape_fail"`
+	Backend     *string                 `json:"backend"`
+	Cd2Address  *string                 `json:"cd2_address"`
+	Cd2Token    *string                 `json:"cd2_token"`
+	Cookies115  *string                 `json:"cookies_115"`
+	LocalRoot   *string                 `json:"local_root"`
+	MixedInbox  *string                 `json:"mixed_inbox"`
+	Article     *ArticleConfig          `json:"article"`
+	JavInbox    *string                 `json:"jav_inbox"`
+	CnInbox     *string                 `json:"cn_inbox"`
+	JavLibrary  *string                 `json:"jav_library"`
+	CnLibrary   *string                 `json:"cn_library"`
+	Categories  *[]CategoryConfig       `json:"categories"`
+	TPDB        *TPDBConfigPatch        `json:"tpdb"`
+	Scraper     *ScraperConfigPatch     `json:"scraper"`
+	Translator  *TranslatorConfigPatch  `json:"translator"`
+	Artwork     *ArtworkConfigPatch     `json:"artwork"`
+	Subtitle    *SubtitleConfigPatch    `json:"subtitle"`
+	Replacement *ReplacementConfigPatch `json:"replacement"`
+	OpenAPI     *OpenAPIConfigPatch     `json:"openapi"`
+	Jav         *JavConfigPatch         `json:"jav"`
+	Engine      *EngineConfigPatch      `json:"engine"`
+	Ai          *AiConfigPatch          `json:"ai"`
+	Words       *WordsConfigPatch       `json:"words"`
+	Cover       *CoverConfigPatch       `json:"cover"`
+	Backup      *BackupConfigPatch      `json:"backup"`
+	Notify      *NotifyConfigPatch      `json:"notify"`
+	Emby        *EmbyConfigPatch        `json:"emby"`
+	DeadLink    *DeadLinkConfigPatch    `json:"deadlink"`
 }
 
 // TPDBConfigPatch represents a partial update payload for TPDBConfig.
@@ -405,6 +421,8 @@ type EngineConfigPatch struct {
 	BackoffMaxMultiplier *float64 `json:"backoff_max_multiplier"`
 	DiagnosticsCacheMin  *int     `json:"diagnostics_cache_min"`
 	AutoOrganizeOffline  *bool    `json:"auto_organize_offline"`
+	PreviewBeforeLive    *bool    `json:"preview_before_live"`
+	ProtectUnknownFiles  *bool    `json:"protect_unknown_files"`
 }
 
 // AiConfigPatch represents a partial update payload for AiConfig.
@@ -486,10 +504,6 @@ type DeadLinkConfigPatch struct {
 	BatchLimit   *int  `json:"batch_limit"`
 }
 
-var defaultProviderPriority = []string{
-	"FANZA", "AVBASE", "JAVBUS", "JAV321", "MGS", "DUGA", "FC2", "HEYZO", "1PONDO", "CARIBBEANCOM",
-}
-
 var defaultAdWords = []string{
 	"永久地址", "永久发布", "发布页", "发布站", "最新地址", "最新域名",
 	"防走失", "防屏蔽", "收藏本站", "收藏不迷路", "不迷路",
@@ -529,24 +543,26 @@ func DefaultWords() WordsConfig {
 func DefaultCategories() []CategoryConfig {
 	return []CategoryConfig{
 		{
-			ID:       "jav",
-			Name:     "日区",
-			Enabled:  true,
-			Pipeline: PipelineScrape,
-			Scraper:  ScraperMetaTube,
-			Color:    "sky",
+			ID:           "jav",
+			Name:         "日区",
+			Enabled:      true,
+			Pipeline:     PipelineScrape,
+			Scraper:      ScraperBuiltin,
+			Color:        "sky",
+			OrganizeMode: OrganizeModeMove,
 			MatchRules: CategoryMatchRule{
 				Builtin:  MatchBuiltinJav,
 				Keywords: []string{},
 			},
 		},
 		{
-			ID:       "cn",
-			Name:     "国产",
-			Enabled:  true,
-			Pipeline: PipelineClean,
-			Scraper:  ScraperNone,
-			Color:    "rose",
+			ID:           "cn",
+			Name:         "国产",
+			Enabled:      true,
+			Pipeline:     PipelineClean,
+			Scraper:      ScraperNone,
+			Color:        "rose",
+			OrganizeMode: OrganizeModeMove,
 			MatchRules: CategoryMatchRule{
 				Builtin:  MatchBuiltinCn,
 				Keywords: []string{},
@@ -567,30 +583,33 @@ func CategoryPresets() []CategoryConfig {
 			DirTemplate:  "{studio}/{date} {title}",
 			FileTemplate: "{studio} - {date} - {title}",
 			Color:        "amber",
+			OrganizeMode: OrganizeModeMove,
 			MatchRules: CategoryMatchRule{
 				Builtin:  MatchBuiltinWestern,
 				Keywords: []string{},
 			},
 		},
 		{
-			ID:       "kr",
-			Name:     "韩国",
-			Enabled:  true,
-			Pipeline: PipelineClean,
-			Scraper:  ScraperNone,
-			Color:    "violet",
+			ID:           "kr",
+			Name:         "韩国",
+			Enabled:      true,
+			Pipeline:     PipelineClean,
+			Scraper:      ScraperNone,
+			Color:        "violet",
+			OrganizeMode: OrganizeModeMove,
 			MatchRules: CategoryMatchRule{
 				Builtin:  MatchBuiltinKorean,
 				Keywords: []string{"BJ", "Afreeca", "PandaTV", "韩国"},
 			},
 		},
 		{
-			ID:       "anime",
-			Name:     "动漫",
-			Enabled:  true,
-			Pipeline: PipelineClean,
-			Scraper:  ScraperNone,
-			Color:    "emerald",
+			ID:           "anime",
+			Name:         "动漫",
+			Enabled:      true,
+			Pipeline:     PipelineClean,
+			Scraper:      ScraperNone,
+			Color:        "emerald",
+			OrganizeMode: OrganizeModeMove,
 			MatchRules: CategoryMatchRule{
 				Builtin:  MatchBuiltinAnime,
 				Keywords: []string{"里番", "动漫", "Hentai", "OVA"},
@@ -604,20 +623,18 @@ func DefaultConfig() AppConfig {
 	return AppConfig{
 		Backend:    BackendCD2,
 		Categories: DefaultCategories(),
-		MetaTube: MetaTubeConfig{
-			Enabled:          true,
-			BaseURL:          "http://metatube:8080",
-			TimeoutSec:       45,
-			TranslateTitle:   true,
-			TranslateTarget:  "zh-CN",
-			ProviderPriority: slices.Clone(defaultProviderPriority),
-			OnScrapeFail:     OnScrapeFailReview,
-		},
+		Article:    ArticleConfig{Rules: []ArticleRule{}},
 		TPDB: TPDBConfig{
 			Enabled:    false,
 			BaseURL:    "https://api.theporndb.net",
 			TimeoutSec: 30,
 		},
+		Scraper:     DefaultScraperConfig(),
+		Translator:  DefaultTranslatorConfig(),
+		Artwork:     DefaultArtworkConfig(),
+		Subtitle:    DefaultSubtitleConfig(),
+		Replacement: DefaultReplacementConfig(),
+		OpenAPI:     DefaultOpenAPIConfig(),
 		Jav: JavConfig{
 			DirTemplate:          "{actor}/{number} {title}",
 			FileTemplate:         "{number}{suffix}{part}",
@@ -645,6 +662,7 @@ func DefaultConfig() AppConfig {
 			CrossRunBackoff:      false,
 			BackoffMaxMultiplier: 3.0,
 			DiagnosticsCacheMin:  30,
+			ProtectUnknownFiles:  true,
 		},
 		Words: DefaultWords(),
 		Cover: CoverConfig{
@@ -700,12 +718,15 @@ func MaskSecret(secret string) string {
 	return "••••"
 }
 
-// Clone returns a deep copy of AppConfig with independent slice backing arrays.
+// Clone returns a deep copy of AppConfig with independent slice and map backing arrays.
 func (c AppConfig) Clone() AppConfig {
 	out := c
-	if c.MetaTube.ProviderPriority != nil {
-		out.MetaTube.ProviderPriority = slices.Clone(c.MetaTube.ProviderPriority)
-	}
+	out.Article.Rules = slices.Clone(c.Article.Rules)
+	out.Scraper = c.Scraper.clone()
+	out.Translator = c.Translator.clone()
+	out.Artwork = c.Artwork.clone()
+	out.Subtitle = c.Subtitle.clone()
+	out.Replacement = c.Replacement.clone()
 	if c.Words.AdWords != nil {
 		out.Words.AdWords = slices.Clone(c.Words.AdWords)
 	}
@@ -738,8 +759,11 @@ func (c AppConfig) RedactedCopy() AppConfig {
 	out := c.Clone()
 	out.Cd2Token = ""
 	out.Cookies115 = ""
-	out.MetaTube.Token = ""
 	out.TPDB.APIKey = ""
+	out.Scraper.redact()
+	out.Translator.APIKey = ""
+	out.Subtitle.OpenSubtitlesAPIKey = ""
+	out.OpenAPI.WebhookSecret = ""
 	out.Ai.APIKey = ""
 	out.Notify.TelegramBotToken = ""
 	out.Notify.BarkKey = ""
@@ -748,33 +772,68 @@ func (c AppConfig) RedactedCopy() AppConfig {
 	return out
 }
 
+// UnmarshalJSON decodes AppConfig and migrates legacy v1 MetaTube/AI/Cover settings when 2.0 fields are absent.
+func (c *AppConfig) UnmarshalJSON(data []byte) error {
+	type rawAppConfig AppConfig
+	if err := json.Unmarshal(data, (*rawAppConfig)(c)); err != nil {
+		return err
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err == nil && len(keys) > 0 {
+		has := func(k string) bool {
+			raw, ok := keys[k]
+			return ok && len(raw) > 0 && string(raw) != "null"
+		}
+		var legacy *legacyMetaTubeImport
+		if has("metatube") {
+			legacy = &legacyMetaTubeImport{}
+			if err := json.Unmarshal(keys["metatube"], legacy); err != nil {
+				legacy = nil
+			}
+		}
+		c.migrateLegacyFromFlags(
+			true,
+			legacy,
+			has("scraper"),
+			has("translator"),
+			has("tpdb"),
+			has("ai"),
+			has("cover"),
+			has("artwork"),
+		)
+		c.jsonMigrated = true
+	}
+	return nil
+}
+
 // Normalize fills zero or invalid values with safe defaults in place.
 func (c *AppConfig) Normalize() {
+	c.normalize(!c.jsonMigrated)
+}
+
+func (c *AppConfig) normalize(runLegacyMigration bool) {
 	c.Backend = strings.ToLower(strings.TrimSpace(c.Backend))
-	if c.Backend != BackendCD2 && c.Backend != Backend115 {
+	if c.Backend != BackendCD2 && c.Backend != Backend115 && c.Backend != BackendLocal {
 		c.Backend = BackendCD2
 	}
 
 	c.Cd2Address = strings.TrimSpace(c.Cd2Address)
 	c.Cd2Token = normalizeSecretValue(c.Cd2Token)
 	c.Cookies115 = normalizeSecretValue(c.Cookies115)
+	c.LocalRoot = strings.TrimSpace(c.LocalRoot)
 	c.MixedInbox = strings.TrimSpace(c.MixedInbox)
+	c.Article.normalize()
 	c.JavInbox = strings.TrimSpace(c.JavInbox)
 	c.CnInbox = strings.TrimSpace(c.CnInbox)
 	c.JavLibrary = strings.TrimSpace(c.JavLibrary)
 	c.CnLibrary = strings.TrimSpace(c.CnLibrary)
 
+	if runLegacyMigration {
+		c.migrateLegacyFromFlags(false, nil, false, false, false, false, false, false)
+	}
+
 	c.Categories = normalizeCategories(c.Categories, c.JavInbox, c.JavLibrary, c.CnInbox, c.CnLibrary)
 	syncLegacyRoutesFromCategories(c)
-
-	c.MetaTube.BaseURL = strings.TrimRight(strings.TrimSpace(c.MetaTube.BaseURL), "/")
-	if c.MetaTube.BaseURL == "" {
-		c.MetaTube.BaseURL = "http://metatube:8080"
-	}
-	c.MetaTube.Token = normalizeSecretValue(c.MetaTube.Token)
-	if c.MetaTube.TimeoutSec <= 0 {
-		c.MetaTube.TimeoutSec = 45
-	}
 
 	c.TPDB.BaseURL = strings.TrimRight(strings.TrimSpace(c.TPDB.BaseURL), "/")
 	if c.TPDB.BaseURL == "" {
@@ -784,21 +843,6 @@ func (c *AppConfig) Normalize() {
 	if c.TPDB.TimeoutSec <= 0 {
 		c.TPDB.TimeoutSec = 30
 	}
-	c.MetaTube.TranslateTarget = strings.TrimSpace(c.MetaTube.TranslateTarget)
-	if c.MetaTube.TranslateTarget == "" {
-		c.MetaTube.TranslateTarget = "zh-CN"
-	}
-	c.MetaTube.ProviderPriority = cleanStringSlice(c.MetaTube.ProviderPriority)
-	if len(c.MetaTube.ProviderPriority) == 0 {
-		c.MetaTube.ProviderPriority = slices.Clone(defaultProviderPriority)
-	}
-	c.MetaTube.OnScrapeFail = strings.ToLower(strings.TrimSpace(c.MetaTube.OnScrapeFail))
-	switch c.MetaTube.OnScrapeFail {
-	case OnScrapeFailReview, OnScrapeFailFallbackNumber, OnScrapeFailSkip:
-	default:
-		c.MetaTube.OnScrapeFail = OnScrapeFailReview
-	}
-
 	c.Jav.DirTemplate = strings.TrimSpace(c.Jav.DirTemplate)
 	if c.Jav.DirTemplate == "" {
 		c.Jav.DirTemplate = "{actor}/{number} {title}"
@@ -893,7 +937,7 @@ func (c *AppConfig) Normalize() {
 
 	c.Cover.Mode = strings.ToLower(strings.TrimSpace(c.Cover.Mode))
 	switch c.Cover.Mode {
-	case CoverModeLocalStrm, CoverModeCloud, CoverModeBoth:
+	case CoverModeLocalStrm, CoverModeCloud, CoverModeBoth, CoverModeMetadataDir:
 	default:
 		c.Cover.Mode = CoverModeLocalStrm
 	}
@@ -901,6 +945,13 @@ func (c *AppConfig) Normalize() {
 	c.Cover.Cd2HttpBaseURL = strings.TrimRight(strings.TrimSpace(c.Cover.Cd2HttpBaseURL), "/")
 	c.Cover.LocalMountPrefix = strings.TrimSpace(c.Cover.LocalMountPrefix)
 	c.Cover.CapturePercents = normalizePercents(c.Cover.CapturePercents)
+
+	c.Scraper.normalize()
+	c.Translator.normalize()
+	c.Artwork.normalize()
+	c.Subtitle.normalize()
+	c.Replacement.normalize()
+	c.OpenAPI.normalize()
 
 	if c.Backup.Hour < 0 {
 		c.Backup.Hour = 0
@@ -974,6 +1025,8 @@ func (c AppConfig) Configured() bool {
 		authReady = strings.TrimSpace(c.Cookies115) != ""
 	case BackendCD2:
 		authReady = strings.TrimSpace(c.Cd2Address) != "" && strings.TrimSpace(c.Cd2Token) != ""
+	case BackendLocal:
+		authReady = strings.TrimSpace(c.LocalRoot) != ""
 	default:
 		return false
 	}
@@ -981,7 +1034,7 @@ func (c AppConfig) Configured() bool {
 		return false
 	}
 
-	mixedReady := strings.TrimSpace(c.MixedInbox) != ""
+	mixedReady := strings.TrimSpace(c.MixedInbox) != "" || strings.TrimSpace(c.Article.Inbox) != ""
 	hasLib := false
 	hasOwnRoute := false
 	for _, cat := range c.EnabledCategories() {
@@ -1082,23 +1135,14 @@ func (c AppConfig) ToPublic() PublicAppConfig {
 		Cd2TokenMasked:   MaskSecret(cloned.Cd2Token),
 		Cookies115Set:    cloned.Cookies115 != "",
 		Cookies115Masked: MaskSecret(cloned.Cookies115),
+		LocalRoot:        cloned.LocalRoot,
 		MixedInbox:       cloned.MixedInbox,
+		Article:          cloned.Article,
 		JavInbox:         javInbox,
 		CnInbox:          cnInbox,
 		JavLibrary:       javLib,
 		CnLibrary:        cnLib,
 		Categories:       effCats,
-		MetaTube: PublicMetaTubeConfig{
-			Enabled:          cloned.MetaTube.Enabled,
-			BaseURL:          cloned.MetaTube.BaseURL,
-			TokenSet:         cloned.MetaTube.Token != "",
-			TokenMasked:      MaskSecret(cloned.MetaTube.Token),
-			TimeoutSec:       cloned.MetaTube.TimeoutSec,
-			TranslateTitle:   cloned.MetaTube.TranslateTitle,
-			TranslateTarget:  cloned.MetaTube.TranslateTarget,
-			ProviderPriority: cloned.MetaTube.ProviderPriority,
-			OnScrapeFail:     cloned.MetaTube.OnScrapeFail,
-		},
 		TPDB: PublicTPDBConfig{
 			Enabled:      cloned.TPDB.Enabled,
 			BaseURL:      cloned.TPDB.BaseURL,
@@ -1106,8 +1150,14 @@ func (c AppConfig) ToPublic() PublicAppConfig {
 			APIKeyMasked: MaskSecret(cloned.TPDB.APIKey),
 			TimeoutSec:   cloned.TPDB.TimeoutSec,
 		},
-		Jav:    cloned.Jav,
-		Engine: cloned.Engine,
+		Scraper:     cloned.Scraper.toPublic(),
+		Translator:  cloned.Translator.toPublic(),
+		Artwork:     cloned.Artwork,
+		Subtitle:    cloned.Subtitle.toPublic(),
+		Replacement: cloned.Replacement,
+		OpenAPI:     cloned.OpenAPI.toPublic(),
+		Jav:         cloned.Jav,
+		Engine:      cloned.Engine,
 		Ai: PublicAiConfig{
 			Enabled:         cloned.Ai.Enabled,
 			BaseURL:         cloned.Ai.BaseURL,
@@ -1166,8 +1216,15 @@ func (c *AppConfig) ApplyUpdate(patch AppConfigPatch) {
 	}
 	applySecretPatch(&c.Cd2Token, patch.Cd2Token)
 	applySecretPatch(&c.Cookies115, patch.Cookies115)
+	if patch.LocalRoot != nil {
+		c.LocalRoot = *patch.LocalRoot
+	}
 	if patch.MixedInbox != nil {
 		c.MixedInbox = *patch.MixedInbox
+	}
+	if patch.Article != nil {
+		c.Article = *patch.Article
+		c.Article.Rules = slices.Clone(patch.Article.Rules)
 	}
 	if patch.Categories != nil {
 		c.Categories = cloneCategorySlice(*patch.Categories)
@@ -1191,11 +1248,26 @@ func (c *AppConfig) ApplyUpdate(patch AppConfigPatch) {
 		}
 	}
 
-	if patch.MetaTube != nil {
-		c.applyMetaTubePatch(*patch.MetaTube)
-	}
 	if patch.TPDB != nil {
 		c.applyTPDBPatch(*patch.TPDB)
+	}
+	if patch.Scraper != nil {
+		c.Scraper.applyPatch(*patch.Scraper)
+	}
+	if patch.Translator != nil {
+		c.Translator.applyPatch(*patch.Translator)
+	}
+	if patch.Artwork != nil {
+		c.Artwork.applyPatch(*patch.Artwork)
+	}
+	if patch.Subtitle != nil {
+		c.Subtitle.applyPatch(*patch.Subtitle)
+	}
+	if patch.Replacement != nil {
+		c.Replacement.applyPatch(*patch.Replacement)
+	}
+	if patch.OpenAPI != nil {
+		c.OpenAPI.applyPatch(*patch.OpenAPI)
 	}
 	if patch.Jav != nil {
 		c.applyJavPatch(*patch.Jav)
@@ -1225,32 +1297,23 @@ func (c *AppConfig) ApplyUpdate(patch AppConfigPatch) {
 		c.applyDeadLinkPatch(*patch.DeadLink)
 	}
 
-	c.Normalize()
-}
+	if patch.TPDB != nil && patch.Scraper == nil {
+		c.syncTPDBToScraperProvider()
+	} else if patch.Scraper != nil && patch.TPDB == nil && patch.Scraper.Providers != nil {
+		for k := range *patch.Scraper.Providers {
+			if strings.EqualFold(strings.TrimSpace(k), "TPDB") {
+				c.syncScraperProviderToTPDB()
+				break
+			}
+		}
+	}
+	if patch.Cover != nil && patch.Artwork == nil {
+		c.syncPatchedCoverToArtwork(*patch.Cover)
+	} else if patch.Artwork != nil && patch.Cover == nil {
+		c.syncPatchedArtworkToCover(*patch.Artwork)
+	}
 
-func (c *AppConfig) applyMetaTubePatch(p MetaTubeConfigPatch) {
-	if p.Enabled != nil {
-		c.MetaTube.Enabled = *p.Enabled
-	}
-	if p.BaseURL != nil {
-		c.MetaTube.BaseURL = *p.BaseURL
-	}
-	applySecretPatch(&c.MetaTube.Token, p.Token)
-	if p.TimeoutSec != nil {
-		c.MetaTube.TimeoutSec = *p.TimeoutSec
-	}
-	if p.TranslateTitle != nil {
-		c.MetaTube.TranslateTitle = *p.TranslateTitle
-	}
-	if p.TranslateTarget != nil {
-		c.MetaTube.TranslateTarget = *p.TranslateTarget
-	}
-	if p.ProviderPriority != nil {
-		c.MetaTube.ProviderPriority = cleanStringSlice(*p.ProviderPriority)
-	}
-	if p.OnScrapeFail != nil {
-		c.MetaTube.OnScrapeFail = *p.OnScrapeFail
-	}
+	c.normalize(false)
 }
 
 func (c *AppConfig) applyTPDBPatch(p TPDBConfigPatch) {
@@ -1344,6 +1407,12 @@ func (c *AppConfig) applyEnginePatch(p EngineConfigPatch) {
 	}
 	if p.AutoOrganizeOffline != nil {
 		c.Engine.AutoOrganizeOffline = *p.AutoOrganizeOffline
+	}
+	if p.PreviewBeforeLive != nil {
+		c.Engine.PreviewBeforeLive = *p.PreviewBeforeLive
+	}
+	if p.ProtectUnknownFiles != nil {
+		c.Engine.ProtectUnknownFiles = *p.ProtectUnknownFiles
 	}
 }
 
@@ -1599,6 +1668,13 @@ func cloneCategorySlice(in []CategoryConfig) []CategoryConfig {
 		out[i] = cat
 		out[i].CoverEnabled = cloneBoolPtr(cat.CoverEnabled)
 		out[i].NfoEnabled = cloneBoolPtr(cat.NfoEnabled)
+		out[i].WatermarkOverride = cloneBoolPtr(cat.WatermarkOverride)
+		out[i].ExtraFanartEnabled = cloneBoolPtr(cat.ExtraFanartEnabled)
+		out[i].TrailerEnabled = cloneBoolPtr(cat.TrailerEnabled)
+		out[i].SubtitleEnabled = cloneBoolPtr(cat.SubtitleEnabled)
+		if cat.ScraperProviders != nil {
+			out[i].ScraperProviders = slices.Clone(cat.ScraperProviders)
+		}
 		if cat.MatchRules.Keywords != nil {
 			out[i].MatchRules.Keywords = slices.Clone(cat.MatchRules.Keywords)
 		} else {
@@ -1663,13 +1739,15 @@ func normalizeCategoryScraper(raw, pipeline, id string) string {
 		return ScraperNone
 	}
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case ScraperMetaTube:
-		return ScraperMetaTube
+	case legacyScraperMetaTube, ScraperBuiltin:
+		return ScraperBuiltin
 	case ScraperTPDB:
 		return ScraperTPDB
+	case ScraperStashDB:
+		return ScraperStashDB
 	case ScraperNone:
 		if id == "jav" {
-			return ScraperMetaTube
+			return ScraperBuiltin
 		}
 		if id == "western" {
 			return ScraperTPDB
@@ -1677,7 +1755,7 @@ func normalizeCategoryScraper(raw, pipeline, id string) string {
 		return ScraperNone
 	default:
 		if id == "jav" {
-			return ScraperMetaTube
+			return ScraperBuiltin
 		}
 		if id == "western" {
 			return ScraperTPDB
@@ -1734,19 +1812,34 @@ func normalizeCategories(raw []CategoryConfig, javInbox, javLib, cnInbox, cnLib 
 			kw = []string{}
 		}
 
+		watchInterval := cat.WatchIntervalSec
+		if watchInterval < 0 {
+			watchInterval = 0
+		} else if cat.WatchEnabled && watchInterval == 0 {
+			watchInterval = 60
+		}
+
 		norm := CategoryConfig{
-			ID:           id,
-			Name:         name,
-			Enabled:      cat.Enabled,
-			Pipeline:     pipeline,
-			Scraper:      scraper,
-			InboxDir:     strings.TrimSpace(cat.InboxDir),
-			LibraryDir:   strings.TrimSpace(cat.LibraryDir),
-			DirTemplate:  strings.TrimSpace(cat.DirTemplate),
-			FileTemplate: strings.TrimSpace(cat.FileTemplate),
-			Color:        color,
-			CoverEnabled: cloneBoolPtr(cat.CoverEnabled),
-			NfoEnabled:   cloneBoolPtr(cat.NfoEnabled),
+			ID:                 id,
+			Name:               name,
+			Enabled:            cat.Enabled,
+			Pipeline:           pipeline,
+			Scraper:            scraper,
+			InboxDir:           strings.TrimSpace(cat.InboxDir),
+			LibraryDir:         strings.TrimSpace(cat.LibraryDir),
+			DirTemplate:        strings.TrimSpace(cat.DirTemplate),
+			FileTemplate:       strings.TrimSpace(cat.FileTemplate),
+			Color:              color,
+			CoverEnabled:       cloneBoolPtr(cat.CoverEnabled),
+			NfoEnabled:         cloneBoolPtr(cat.NfoEnabled),
+			OrganizeMode:       normalizeOrganizeMode(cat.OrganizeMode),
+			ScraperProviders:   cleanUpperStringSlice(cat.ScraperProviders),
+			WatermarkOverride:  cloneBoolPtr(cat.WatermarkOverride),
+			ExtraFanartEnabled: cloneBoolPtr(cat.ExtraFanartEnabled),
+			TrailerEnabled:     cloneBoolPtr(cat.TrailerEnabled),
+			SubtitleEnabled:    cloneBoolPtr(cat.SubtitleEnabled),
+			WatchEnabled:       cat.WatchEnabled,
+			WatchIntervalSec:   watchInterval,
 			MatchRules: CategoryMatchRule{
 				Builtin:  normalizeMatchBuiltin(cat.MatchRules.Builtin),
 				Keywords: kw,

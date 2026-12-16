@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { RotateCcw, Save } from 'lucide-react';
 import { DirPickerDialog } from '../components/DirPickerDialog';
 import { useToast } from '../components/Toast';
@@ -7,9 +7,9 @@ import { Badge, Button, PageHeader, Panel, Skeleton } from '../components/ui';
 import { api } from '../lib/api';
 import { useCategories } from '../lib/categories';
 import { useDiagnostics } from '../lib/diagnostics';
-import { formatDisplayVersion } from '../lib/format';
 import type { AppearanceController } from '../lib/theme';
 import '../styles/settings-anchor.css';
+import './settings/setup.css';
 import type {
   AppConfigPatch,
   NavPage,
@@ -21,20 +21,27 @@ import type {
   UpdateState,
 } from '../types/api';
 import { AppearanceSection } from './settings/AppearanceSection';
+import { articleConfigError } from './settings/ArticleSection';
 import {
   DEFAULT_EMBY_CONFIG,
   EmbyMappingsSection,
   EmbyServerSection,
 } from './settings/EmbySection';
 import {
+  DEFAULT_REPLACEMENT_CONFIG,
   EngineCoreSection,
   EngineDeadlinkSection,
   EnginePolicySection,
+  EngineReplacementSection,
 } from './settings/EngineSection';
 import { Block, Divider } from './settings/fields';
 import {
+  DEFAULT_ARTWORK_CONFIG,
+  DEFAULT_SUBTITLE_CONFIG,
   MediaAiSection,
+  MediaArtworkSection,
   MediaCoverSection,
+  MediaSubtitleSection,
   parseCapturePercents,
 } from './settings/MediaSection';
 import {
@@ -44,10 +51,22 @@ import {
   NotifyTelegramSection,
   NotifyWebhookSection,
 } from './settings/NotifySection';
-import { DEFAULT_TPDB_CONFIG, ScrapeSection } from './settings/ScrapeSection';
+import { DEFAULT_OPENAPI_CONFIG } from './settings/OpenApiSection';
+import {
+  DEFAULT_SCRAPER_CONFIG,
+  DEFAULT_TPDB_CONFIG,
+  DEFAULT_TRANSLATOR_CONFIG,
+  EMPTY_PROVIDER_SECRET,
+  ScrapeSection,
+  buildScraperDraftPatch,
+  buildTranslatorDraftPatch,
+  type ProviderSecretInputs,
+} from './settings/ScrapeSection';
 import { SecuritySection } from './settings/SecuritySection';
 import {
   StorageSection,
+  hasDriveAccess,
+  hasOrganizingFolders,
   applyCategoriesSync,
   resolveFallbackCategories,
   type PickDirHandler,
@@ -59,7 +78,6 @@ export type SettingsSubRoute = SettingsTabId;
 /** 兼容旧版 SettingsTab 导出 */
 export type SettingsTab =
   | 'storage'
-  | 'metatube'
   | 'media'
   | 'engine'
   | 'notify'
@@ -84,12 +102,12 @@ interface AnchorNavItem {
 }
 
 const ANCHOR_ITEMS: readonly AnchorNavItem[] = [
+  { id: 'sec-storage', label: '云盘与资料源', tab: 'storage' },
+  { id: 'sec-engine', label: '整理计划', tab: 'engine' },
+  { id: 'sec-media', label: '封面与资料', tab: 'media' },
+  { id: 'sec-emby', label: '通知与 Emby', tab: 'emby' },
+  { id: 'sec-system', label: '账号与更新', tab: 'system' },
   { id: 'sec-appearance', label: '外观与主题', tab: 'appearance' },
-  { id: 'sec-storage', label: '存储与刮削', tab: 'storage' },
-  { id: 'sec-engine', label: '风控与调度', tab: 'engine' },
-  { id: 'sec-media', label: '封面与 NFO', tab: 'media' },
-  { id: 'sec-emby', label: '推送与 Emby', tab: 'emby' },
-  { id: 'sec-system', label: '安全与更新', tab: 'system' },
 ];
 
 function mapTabToSubRoute(tab?: SettingsTab): SettingsSubRoute {
@@ -109,7 +127,6 @@ function mapTabToSubRoute(tab?: SettingsTab): SettingsSubRoute {
     case 'system':
       return 'system';
     case 'storage':
-    case 'metatube':
     default:
       return 'storage';
   }
@@ -131,23 +148,9 @@ function mapTabToAnchor(tab?: SettingsTab | SettingsTabId): AnchorSectionId {
     case 'system':
       return 'sec-system';
     case 'storage':
-    case 'metatube':
     default:
       return 'sec-storage';
   }
-}
-
-function scrollToAnchorElement(anchorId: AnchorSectionId, smooth = true): void {
-  const el = document.getElementById(anchorId);
-  if (!el) return;
-  const prefersReduced =
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  el.scrollIntoView({
-    behavior: smooth && !prefersReduced ? 'smooth' : 'auto',
-    block: 'start',
-  });
 }
 
 export interface SettingsPageProps {
@@ -177,8 +180,11 @@ export interface SettingsPageProps {
 interface SecretInputs {
   cd2Token: string;
   cookies115: string;
-  metatubeToken: string;
+  providerSecrets: Record<string, ProviderSecretInputs>;
   tpdbApiKey: string;
+  translatorApiKey: string;
+  opensubtitlesApiKey: string;
+  openapiWebhookSecret: string;
   aiApiKey: string;
   telegramBotToken: string;
   barkKey: string;
@@ -189,8 +195,11 @@ interface SecretInputs {
 const EMPTY_SECRETS: SecretInputs = {
   cd2Token: '',
   cookies115: '',
-  metatubeToken: '',
+  providerSecrets: {},
   tpdbApiKey: '',
+  translatorApiKey: '',
+  opensubtitlesApiKey: '',
+  openapiWebhookSecret: '',
   aiApiKey: '',
   telegramBotToken: '',
   barkKey: '',
@@ -230,9 +239,7 @@ export function SettingsPage({
   const { setCategories: syncGlobalCategories } = useCategories();
   const { refreshCached: refreshDiagnosticsCache } = useDiagnostics();
   const routeTab = activeTab ?? subRoute ?? mapTabToSubRoute(initialTab);
-  const [activeAnchor, setActiveAnchor] = useState(() => mapTabToAnchor(routeTab));
-  const positionedRef = useRef(false);
-  const ignoreSpyUntilRef = useRef(0);
+  const activeAnchor = mapTabToAnchor(routeTab);
 
   const [config, setConfig] = useState<PublicAppConfig | null>(null);
   const [baselineConfig, setBaselineConfig] = useState<PublicAppConfig | null>(
@@ -257,6 +264,7 @@ export function SettingsPage({
       const cfg: PublicAppConfig = applyCategoriesSync(
         {
           ...rawCfg,
+          local_root: rawCfg.local_root ?? '',
           engine: {
             ...rawCfg.engine,
             diagnostics_cache_min: rawCfg.engine?.diagnostics_cache_min ?? 30,
@@ -264,6 +272,34 @@ export function SettingsPage({
           tpdb: {
             ...DEFAULT_TPDB_CONFIG,
             ...(rawCfg.tpdb ?? {}),
+          },
+          scraper: {
+            ...DEFAULT_SCRAPER_CONFIG,
+            ...(rawCfg.scraper ?? {}),
+            providers: {
+              ...DEFAULT_SCRAPER_CONFIG.providers,
+              ...(rawCfg.scraper?.providers ?? {}),
+            },
+          },
+          translator: {
+            ...DEFAULT_TRANSLATOR_CONFIG,
+            ...(rawCfg.translator ?? {}),
+          },
+          artwork: {
+            ...DEFAULT_ARTWORK_CONFIG,
+            ...(rawCfg.artwork ?? {}),
+          },
+          subtitle: {
+            ...DEFAULT_SUBTITLE_CONFIG,
+            ...(rawCfg.subtitle ?? {}),
+          },
+          replacement: {
+            ...DEFAULT_REPLACEMENT_CONFIG,
+            ...(rawCfg.replacement ?? {}),
+          },
+          openapi: {
+            ...DEFAULT_OPENAPI_CONFIG,
+            ...(rawCfg.openapi ?? {}),
           },
         },
         normalizedCategories,
@@ -287,7 +323,7 @@ export function SettingsPage({
       applyConfigSnapshot(await api.getConfig());
     } catch (err) {
       toast.error(
-        '加载系统配置失败',
+        '读取设置失败',
         err instanceof Error ? err.message : undefined,
       );
     } finally {
@@ -299,61 +335,16 @@ export function SettingsPage({
     void loadConfig();
   }, [loadConfig]);
 
-  // 配置加载后按已解析的路由定位。同页重复点击也由 anchorScrollNonce 触发。
   useEffect(() => {
-    const target = mapTabToAnchor(routeTab);
-    setActiveAnchor(target);
-    if (loadingConfig) return;
-    const raf = requestAnimationFrame(() => {
-      ignoreSpyUntilRef.current = Date.now() + 700;
-      scrollToAnchorElement(target, positionedRef.current);
-      positionedRef.current = true;
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [routeTab, anchorScrollNonce, loadingConfig]);
-
-  // 滚动监听：根据视口位置自动同步左侧激活锚点
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    let frame = 0;
-
-    const updateActiveByScroll = () => {
-      frame = 0;
-      if (Date.now() < ignoreSpyUntilRef.current) return;
-
-      const docEl = document.documentElement;
-      if (
-        window.innerHeight + window.scrollY >=
-        docEl.scrollHeight - 24
-      ) {
-        setActiveAnchor('sec-system');
-        return;
+    window.scrollTo({ top: 0 });
+    const button = document.querySelector<HTMLElement>('.settings-anchor-btn[aria-current="true"]');
+    if (button && button.parentElement) {
+      const nav = button.parentElement;
+      if (nav.scrollWidth > nav.clientWidth) {
+        nav.scrollLeft = button.offsetLeft - (nav.clientWidth - button.clientWidth) / 2;
       }
-
-      const threshold = 136;
-      let current: AnchorSectionId = 'sec-appearance';
-      for (const item of ANCHOR_ITEMS) {
-        const el = document.getElementById(item.id);
-        if (!el) continue;
-        const rect = el.getBoundingClientRect();
-        if (rect.top <= threshold) {
-          current = item.id;
-        }
-      }
-      setActiveAnchor(current);
-    };
-
-    const onScroll = () => {
-      if (frame) return;
-      frame = window.requestAnimationFrame(updateActiveByScroll);
-    };
-
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => {
-      window.removeEventListener('scroll', onScroll);
-      if (frame) window.cancelAnimationFrame(frame);
-    };
-  }, []);
+    }
+  }, [routeTab, anchorScrollNonce]);
 
   const handleAnchorClick = (item: AnchorNavItem) => {
     if (onTabChange) onTabChange(item.tab);
@@ -367,6 +358,11 @@ export function SettingsPage({
 
   const handleSaveConfig = async () => {
     if (!config) return;
+    const articleError = articleConfigError(config.article);
+    if (articleError) {
+      toast.warning('请检查 Article 联动', articleError);
+      return;
+    }
     setSaving(true);
     const notifyCfg = {
       ...DEFAULT_NOTIFY_CONFIG,
@@ -391,24 +387,71 @@ export function SettingsPage({
       ...DEFAULT_TPDB_CONFIG,
       ...(config.tpdb ?? {}),
     };
+    const scraperCfg = {
+      ...DEFAULT_SCRAPER_CONFIG,
+      ...(config.scraper ?? {}),
+    };
+    const translatorCfg = {
+      ...DEFAULT_TRANSLATOR_CONFIG,
+      ...(config.translator ?? {}),
+    };
+    const artworkCfg = {
+      ...DEFAULT_ARTWORK_CONFIG,
+      ...(config.artwork ?? {}),
+    };
+    const subtitleCfg = {
+      ...DEFAULT_SUBTITLE_CONFIG,
+      ...(config.subtitle ?? {}),
+    };
+    const replacementCfg = {
+      ...DEFAULT_REPLACEMENT_CONFIG,
+      ...(config.replacement ?? {}),
+    };
+    const openapiCfg = {
+      ...DEFAULT_OPENAPI_CONFIG,
+      ...(config.openapi ?? {}),
+    };
+
+    const effectiveProviderSecrets: Record<string, ProviderSecretInputs> = {
+      ...secrets.providerSecrets,
+      ...(secrets.tpdbApiKey.trim()
+        ? {
+            TPDB: {
+              ...(secrets.providerSecrets.TPDB ?? EMPTY_PROVIDER_SECRET),
+              api_key: secrets.tpdbApiKey.trim(),
+            },
+          }
+        : {}),
+    };
 
     const patch: AppConfigPatch = {
       backend: config.backend,
       cd2_address: config.cd2_address,
+      local_root: config.local_root,
       mixed_inbox: config.mixed_inbox,
+      article: config.article,
       jav_inbox: syncedConfig.jav_inbox,
       cn_inbox: syncedConfig.cn_inbox,
       jav_library: syncedConfig.jav_library,
       cn_library: syncedConfig.cn_library,
       categories: categoriesPayload,
-      metatube: {
-        enabled: config.metatube.enabled,
-        base_url: config.metatube.base_url,
-        timeout_sec: config.metatube.timeout_sec,
-        translate_title: config.metatube.translate_title,
-        translate_target: config.metatube.translate_target,
-        provider_priority: config.metatube.provider_priority,
-        on_scrape_fail: config.metatube.on_scrape_fail,
+      scraper: buildScraperDraftPatch(scraperCfg, effectiveProviderSecrets),
+      translator: buildTranslatorDraftPatch(translatorCfg, secrets.translatorApiKey),
+      artwork: artworkCfg,
+      subtitle: {
+        enabled: subtitleCfg.enabled,
+        match_local: subtitleCfg.match_local,
+        online_enabled: subtitleCfg.online_enabled,
+        online_providers: subtitleCfg.online_providers,
+        preferred_langs: subtitleCfg.preferred_langs,
+        auto_backfill: subtitleCfg.auto_backfill,
+      },
+      replacement: replacementCfg,
+      openapi: {
+        enabled: openapiCfg.enabled,
+        default_rate_limit_rpm: openapiCfg.default_rate_limit_rpm,
+        allow_organize_submit: openapiCfg.allow_organize_submit,
+        webhook_url: openapiCfg.webhook_url,
       },
       tpdb: {
         enabled: tpdbCfg.enabled,
@@ -455,11 +498,14 @@ export function SettingsPage({
 
     if (secrets.cd2Token.trim()) patch.cd2_token = secrets.cd2Token.trim();
     if (secrets.cookies115.trim()) patch.cookies_115 = secrets.cookies115.trim();
-    if (secrets.metatubeToken.trim() && patch.metatube) {
-      patch.metatube.token = secrets.metatubeToken.trim();
-    }
     if (secrets.tpdbApiKey.trim() && patch.tpdb) {
       patch.tpdb.api_key = secrets.tpdbApiKey.trim();
+    }
+    if (secrets.opensubtitlesApiKey.trim() && patch.subtitle) {
+      patch.subtitle.opensubtitles_api_key = secrets.opensubtitlesApiKey.trim();
+    }
+    if (secrets.openapiWebhookSecret.trim() && patch.openapi) {
+      patch.openapi.webhook_secret = secrets.openapiWebhookSecret.trim();
     }
     if (secrets.aiApiKey.trim() && patch.ai) {
       patch.ai.api_key = secrets.aiApiKey.trim();
@@ -476,11 +522,10 @@ export function SettingsPage({
     if (secrets.embyApiKey.trim() && patch.emby) {
       patch.emby.api_key = secrets.embyApiKey.trim();
     }
-
     try {
       applyConfigSnapshot(await api.updateConfig(patch));
-      await Promise.all([onRefreshAll(), refreshDiagnosticsCache()]);
-      toast.success('系统设置已保存');
+      await Promise.allSettled([onRefreshAll(), refreshDiagnosticsCache()]);
+      toast.success('设置已保存');
     } catch (err) {
       toast.error('保存设置失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -495,9 +540,6 @@ export function SettingsPage({
         serializeSnapshot(baselineConfig, EMPTY_SECRETS, baselinePercents),
   );
 
-  const instanceVersion = formatDisplayVersion(versionInfo?.current?.version);
-  const shortCommit = versionInfo?.current?.short_commit;
-  const instanceLabel = versionInfo?.in_docker ? 'Docker 容器' : '本地服务';
 
   const showSystemDot = Boolean(
     counts?.hasUpdate ||
@@ -539,38 +581,10 @@ export function SettingsPage({
       className={`settings-anchor-page${isDirty ? ' is-dirty' : ''}`}
       data-testid="settings-page"
     >
-      <PageHeader
-        title="系统设置"
-        meta={isDirty ? '有未保存的设置更改' : undefined}
-        actions={
-          <>
-            {isDirty ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={saving}
-                onClick={handleDiscard}
-              >
-                <RotateCcw size={14} aria-hidden="true" />
-                还原
-              </Button>
-            ) : null}
-            <Button
-              variant="primary"
-              loading={saving}
-              disabled={!config}
-              data-testid="settings-save-header"
-              onClick={() => void handleSaveConfig()}
-            >
-              <Save size={14} aria-hidden="true" />
-              保存设置
-            </Button>
-          </>
-        }
-      />
+      <PageHeader title="系统设置" />
 
       <div className="settings-layout">
-        <nav className="settings-anchor-nav" aria-label="设置分区锚点">
+        <nav className="settings-anchor-nav" aria-label="设置分区">
           {ANCHOR_ITEMS.map((item) => {
             const isCurrent = activeAnchor === item.id;
             return (
@@ -586,7 +600,7 @@ export function SettingsPage({
                 {item.id === 'sec-system' && showSystemDot ? (
                   <span
                     className="settings-anchor-dot"
-                    aria-label="有可用更新或默认凭据提醒"
+                    aria-label="有新版本或需更改默认密码"
                   />
                 ) : null}
               </button>
@@ -595,43 +609,14 @@ export function SettingsPage({
         </nav>
 
         <div className="settings-main-stack">
-          {/* 1. 外观与主题（顶部全宽卡） */}
-          <section
-            id="sec-appearance"
-            className="settings-section-anchor"
-            aria-label="外观与主题"
-          >
-            <Panel>
-              <AppearanceSection controller={appearance} />
-            </Panel>
-          </section>
-
-          {/* 2. 存储与刮削 */}
           <section
             id="sec-storage"
             className="settings-section-anchor"
-            aria-labelledby="sec-storage-heading"
+            aria-label="云盘与资料源"
+            hidden={activeAnchor !== 'sec-storage'}
           >
-            <div className="settings-section-head-line">
-              <h2 id="sec-storage-heading" className="settings-section-label">
-                存储与刮削
-              </h2>
-              {config ? (
-                <div className="row-act">
-                  <Badge variant="brand">
-                    {config.backend === '115' ? '115 网盘' : 'CloudDrive2'}
-                  </Badge>
-                  <Badge variant={config.metatube.enabled ? 'ok' : 'neutral'}>
-                    {config.metatube.enabled ? 'MetaTube 已启用' : 'MetaTube 已关闭'}
-                  </Badge>
-                  {config.tpdb?.enabled ? (
-                    <Badge variant="ok">TPDB 已启用</Badge>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
             {config ? (
-              <div className="settings-grid-2">
+              <>
                 <Panel>
                   <StorageSection
                     config={config}
@@ -651,13 +636,19 @@ export function SettingsPage({
                           (config.backend !== baselineConfig.backend ||
                             config.cd2_address.trim() !==
                               baselineConfig.cd2_address.trim() ||
+                            (config.local_root ?? '').trim() !==
+                              (baselineConfig.local_root ?? '').trim() ||
                             secrets.cd2Token.trim() !== '' ||
                             secrets.cookies115.trim() !== ''),
                       );
+                      if (!hasUnsavedStorageCreds && !hasDriveAccess(config)) {
+                        toast.warning('请先连接云盘');
+                        return;
+                      }
                       if (hasUnsavedStorageCreds) {
                         toast.warning(
-                          '存储连接配置有未保存更改',
-                          '请先点击右上角「保存设置」使新存储凭据生效，再浏览云端目录',
+                          '请先保存云盘设置',
+                          '保存后即可选择目录。',
                         );
                         return;
                       }
@@ -681,50 +672,58 @@ export function SettingsPage({
                   />
                 </Panel>
                 <Panel>
-                  <ScrapeSection
-                    config={config}
-                    metatubeTokenInput={secrets.metatubeToken}
-                    tpdbApiKeyInput={secrets.tpdbApiKey}
-                    onChange={setConfig}
-                    onTokenChange={(metatubeToken) =>
-                      setSecrets((s) => ({ ...s, metatubeToken }))
-                    }
-                    onTpdbApiKeyChange={(tpdbApiKey) =>
-                      setSecrets((s) => ({ ...s, tpdbApiKey }))
-                    }
-                  />
+                  <details className="setup-fold" open>
+                    <summary>刮削引擎、翻译与开放接口（KuraKeep 2.0）</summary>
+                    <div className="stack">
+                      <ScrapeSection
+                        config={config}
+                        providerSecrets={secrets.providerSecrets}
+                        tpdbApiKeyInput={secrets.tpdbApiKey}
+                        translatorApiKeyInput={secrets.translatorApiKey}
+                        openapiWebhookSecretInput={secrets.openapiWebhookSecret}
+                        onChange={setConfig}
+                        onProviderSecretChange={(providerId, field, val) =>
+                          setSecrets((s) => ({
+                            ...s,
+                            providerSecrets: {
+                              ...s.providerSecrets,
+                              [providerId]: {
+                                ...(s.providerSecrets[providerId] ?? EMPTY_PROVIDER_SECRET),
+                                [field]: val,
+                              },
+                            },
+                          }))
+                        }
+                        onTpdbApiKeyChange={(tpdbApiKey) =>
+                          setSecrets((s) => ({ ...s, tpdbApiKey }))
+                        }
+                        onTranslatorApiKeyChange={(translatorApiKey) =>
+                          setSecrets((s) => ({ ...s, translatorApiKey }))
+                        }
+                        onOpenapiWebhookSecretChange={(openapiWebhookSecret) =>
+                          setSecrets((s) => ({ ...s, openapiWebhookSecret }))
+                        }
+                      />
+                    </div>
+                  </details>
                 </Panel>
-              </div>
+                {onNavigate && hasDriveAccess(config) && hasOrganizingFolders(config) && !isDirty && (
+                  <div className="setup-next">
+                    <Button variant="primary" onClick={() => onNavigate('auto-organize', 'run')}>前往自动整理</Button>
+                  </div>
+                )}
+              </>
             ) : (
               renderSectionPlaceholder()
             )}
           </section>
 
-          {/* 3. 风控与调度 */}
           <section
             id="sec-engine"
             className="settings-section-anchor"
-            aria-labelledby="sec-engine-heading"
+            aria-label="整理计划"
+            hidden={activeAnchor !== 'sec-engine'}
           >
-            <div className="settings-section-head-line">
-              <h2 id="sec-engine-heading" className="settings-section-label">
-                风控与调度
-              </h2>
-              {config ? (
-                <div className="row-act">
-                  <Badge variant={config.engine.dry_run ? 'warn' : 'ok'}>
-                    {config.engine.dry_run ? '默认试运行' : '正式整理'}
-                  </Badge>
-                  <Badge
-                    variant={config.engine.scheduler_enabled ? 'ok' : 'neutral'}
-                  >
-                    {config.engine.scheduler_enabled
-                      ? `每 ${config.engine.poll_seconds}s 巡检`
-                      : '手动触发'}
-                  </Badge>
-                </div>
-              ) : null}
-            </div>
             {config ? (
               <div className="settings-grid-2">
                 <Panel>
@@ -733,6 +732,9 @@ export function SettingsPage({
                 <div className="settings-col">
                   <Panel>
                     <EnginePolicySection config={config} onChange={setConfig} />
+                  </Panel>
+                  <Panel>
+                    <EngineReplacementSection config={config} onChange={setConfig} />
                   </Panel>
                   <Panel>
                     <EngineDeadlinkSection config={config} onChange={setConfig} />
@@ -744,75 +746,62 @@ export function SettingsPage({
             )}
           </section>
 
-          {/* 4. 封面与 NFO */}
           <section
             id="sec-media"
             className="settings-section-anchor"
-            aria-labelledby="sec-media-heading"
+            aria-label="封面与资料"
+            hidden={activeAnchor !== 'sec-media'}
           >
-            <div className="settings-section-head-line">
-              <h2 id="sec-media-heading" className="settings-section-label">
-                封面与 NFO
-              </h2>
-              <div className="row-act">
-                <Badge variant={versionInfo?.ffmpeg_available ? 'ok' : 'warn'}>
-                  {versionInfo?.ffmpeg_available ? 'FFmpeg 就绪' : 'FFmpeg 未就绪'}
-                </Badge>
-                {config ? (
-                  <Badge variant={config.ai.enabled ? 'brand' : 'neutral'}>
-                    {config.ai.enabled ? 'AI 兜底已开启' : 'AI 兜底未开启'}
-                  </Badge>
-                ) : null}
-              </div>
-            </div>
+            {versionInfo && !versionInfo.ffmpeg_available && (
+              <Badge variant="warn">未检测到 FFmpeg，无法从视频提取封面</Badge>
+            )}
             {config ? (
               <div className="settings-grid-2">
                 <Panel>
-                  <MediaCoverSection
+                  <MediaArtworkSection config={config} onChange={setConfig} />
+                  <Divider />
+                  <MediaSubtitleSection
                     config={config}
-                    capturePercentsText={capturePercentsText}
-                    ffmpegAvailable={Boolean(versionInfo?.ffmpeg_available)}
+                    opensubtitlesApiKeyInput={secrets.opensubtitlesApiKey}
                     onChange={setConfig}
-                    onCapturePercentsChange={setCapturePercentsText}
-                  />
-                </Panel>
-                <Panel>
-                  <MediaAiSection
-                    config={config}
-                    aiApiKeyInput={secrets.aiApiKey}
-                    onChange={setConfig}
-                    onAiApiKeyChange={(aiApiKey) =>
-                      setSecrets((s) => ({ ...s, aiApiKey }))
+                    onOpensubtitlesApiKeyChange={(opensubtitlesApiKey) =>
+                      setSecrets((s) => ({ ...s, opensubtitlesApiKey }))
                     }
                   />
                 </Panel>
+                <div className="settings-col">
+                  <Panel>
+                    <MediaCoverSection
+                      config={config}
+                      capturePercentsText={capturePercentsText}
+                      ffmpegAvailable={Boolean(versionInfo?.ffmpeg_available)}
+                      onChange={setConfig}
+                      onCapturePercentsChange={setCapturePercentsText}
+                    />
+                  </Panel>
+                  <Panel>
+                    <MediaAiSection
+                      config={config}
+                      aiApiKeyInput={secrets.aiApiKey}
+                      onChange={setConfig}
+                      onAiApiKeyChange={(aiApiKey) =>
+                        setSecrets((s) => ({ ...s, aiApiKey }))
+                      }
+                    />
+                  </Panel>
+                </div>
               </div>
             ) : (
               renderSectionPlaceholder()
             )}
           </section>
 
-          {/* 5. 推送与 Emby */}
           <section
             id="sec-emby"
             className="settings-section-anchor"
-            aria-labelledby="sec-emby-heading"
+            aria-label="通知与 Emby"
+            hidden={activeAnchor !== 'sec-emby'}
           >
-            <div className="settings-section-head-line">
-              <h2 id="sec-emby-heading" className="settings-section-label">
-                推送与 Emby
-              </h2>
-              {config ? (
-                <div className="row-act">
-                  <Badge variant={config.emby?.enabled ? 'ok' : 'neutral'}>
-                    {config.emby?.enabled ? 'Emby 已启用' : 'Emby 未启用'}
-                  </Badge>
-                  <Badge variant={config.notify?.enabled ? 'ok' : 'neutral'}>
-                    {config.notify?.enabled ? '推送已开启' : '推送未开启'}
-                  </Badge>
-                </div>
-              ) : null}
-            </div>
             {config ? (
               <>
                 <div className="settings-grid-2">
@@ -826,7 +815,10 @@ export function SettingsPage({
                       }
                     />
                     <Divider />
-                    <EmbyMappingsSection config={config} onChange={setConfig} />
+                    <details className="setup-fold">
+                      <summary>Emby 目录对应关系</summary>
+                      <EmbyMappingsSection config={config} onChange={setConfig} />
+                    </details>
                   </Panel>
                   <Panel>
                     <NotifyControlSection
@@ -875,20 +867,12 @@ export function SettingsPage({
             )}
           </section>
 
-          {/* 6. 安全与更新 */}
           <section
             id="sec-system"
             className="settings-section-anchor"
-            aria-labelledby="sec-system-heading"
+            aria-label="账号与更新"
+            hidden={activeAnchor !== 'sec-system'}
           >
-            <div className="settings-section-head-line">
-              <h2 id="sec-system-heading" className="settings-section-label">
-                安全与更新
-              </h2>
-              <Badge variant={updateCheck?.update_available ? 'warn' : 'neutral'}>
-                {`${instanceLabel} · ${instanceVersion}${shortCommit ? ` · ${shortCommit}` : ''}`}
-              </Badge>
-            </div>
             <div className="settings-grid-2">
               <Panel>
                 <SecuritySection
@@ -906,11 +890,20 @@ export function SettingsPage({
                     liveUpdateState={liveUpdateState}
                     checking={checkingUpdate}
                     onCheck={onCheckUpdate}
-                    onRefreshVersion={onRefreshAll}
                   />
                 </Block>
               </Panel>
             </div>
+          </section>
+          <section
+            id="sec-appearance"
+            hidden={activeAnchor !== 'sec-appearance'}
+            className="settings-section-anchor"
+            aria-label="外观与主题"
+          >
+            <Panel>
+              <AppearanceSection controller={appearance} />
+            </Panel>
           </section>
         </div>
       </div>
@@ -926,7 +919,7 @@ export function SettingsPage({
               onClick={handleDiscard}
             >
               <RotateCcw size={14} aria-hidden="true" />
-              还原
+              撤销更改
             </Button>
             <Button
               size="sm"
@@ -936,7 +929,7 @@ export function SettingsPage({
               onClick={() => void handleSaveConfig()}
             >
               <Save size={14} aria-hidden="true" />
-              保存
+              保存设置
             </Button>
           </div>
         </div>

@@ -13,9 +13,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Agonie0v0/kurakeep/internal/actor"
 	"github.com/Agonie0v0/kurakeep/internal/api"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
+	"github.com/Agonie0v0/kurakeep/internal/library"
 	"github.com/Agonie0v0/kurakeep/internal/updater"
 	"github.com/Agonie0v0/kurakeep/internal/version"
 )
@@ -62,11 +64,19 @@ func run(args []string) error {
 	eng.Start(appCtx)
 	defer eng.Stop()
 
+	libSvc := library.New(database, eng.CoverService(), eng.NewStorageClient, library.Options{
+		DataDir:        dataDir,
+		ScraperFactory: eng.NewScraperEngine,
+	})
+	actorSvc := actor.NewDefault(database, dataDir)
+
 	apiServer, err := api.NewServer(
 		database,
 		eng,
 		api.WithInitialUsername(initialUser),
 		api.WithInitialPassword(initialPwd),
+		api.WithLibraryService(libSvc),
+		api.WithActorService(actorSvc),
 	)
 	if err != nil {
 		return fmt.Errorf("init api server: %w", err)

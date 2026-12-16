@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Film } from 'lucide-react';
-import { buildMetaTubeImageUrl } from '../lib/api';
+import { buildScraperImageUrl } from '../lib/api';
 import { usePrivacyMode } from '../lib/theme';
 
 export interface CoverThumbProps {
   src?: string | null;
   provider?: string;
   movieId?: string;
-  kind?: 'primary' | 'thumb' | 'backdrop';
+  kind?: 'primary' | 'thumb' | 'backdrop' | 'poster' | 'cover' | 'fanart';
   alt?: string;
   className?: string;
   fallbackLabel?: string;
@@ -23,7 +23,7 @@ export function CoverThumb({
   fallbackLabel,
 }: CoverThumbProps) {
   const [privacyMode] = usePrivacyMode();
-  const rawSrc = directSrc ?? buildMetaTubeImageUrl(provider, movieId, kind);
+  const rawSrc = directSrc ?? buildScraperImageUrl({ provider, id: movieId, kind });
   const src = privacyMode ? null : rawSrc;
   const [failed, setFailed] = useState(false);
 

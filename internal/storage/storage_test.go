@@ -763,6 +763,7 @@ func TestP115ClientWithMockHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewP115Client error = %v", err)
 	}
+	client.http.gate.interval = 0
 	if client.BackendName() != "115" {
 		t.Fatalf("BackendName() = %q", client.BackendName())
 	}
@@ -994,6 +995,7 @@ func TestNotFoundErrorSemanticsCD2AndP115(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewP115Client: %v", err)
 	}
+	p115.http.gate.interval = 0
 
 	_, err = p115.ResolveDir(ctx, "/MissingPath")
 	if err == nil || errors.As(err, &stopErr) || !strings.Contains(strings.ToLower(err.Error()), "not found") {
@@ -1179,6 +1181,7 @@ func TestP115AutoResolveExplorerMoverAndContextCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewP115Client: %v", err)
 	}
+	client.http.gate.interval = 0
 	ctx := context.Background()
 	pacer := NewPacer(0, 0, 20, false, nil)
 

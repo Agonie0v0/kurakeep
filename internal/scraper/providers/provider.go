@@ -1,0 +1,277 @@
+// Package providers contains the Provider interface of the KuraKeep 2.0 scraper
+// engine, shared HTTP/HTML helpers, a registry, and the built-in providers
+// (FANZA, JAVDB, JAVBUS, AVBASE, FC2, MGS, UNCENSORED, TPDB, STASHDB, LOCAL_NFO).
+//
+// This package must NOT import internal/scraper (the engine imports it) nor
+// internal/config / internal/db.
+package providers
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
+)
+
+// DefaultUserAgent is used when Options.UserAgent is empty.
+const DefaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+// DefaultMaxBytes caps every response body read by Base.
+const DefaultMaxBytes int64 = 4 << 20
+
+// Query carries everything a provider may need to look a work up.
+type Query struct {
+	Number   string                  // primary number text (as typed / parsed)
+	Identity metadata.NumberIdentity // parsed identity (aliases, product id, flags)
+	Text     string                  // free text / cleaned filename (TPDB, StashDB)
+	Dir      string                  // directory of the media file (LOCAL_NFO)
+	Oshash   string                  // StashDB fingerprints
+	Phash    string
+}
+
+// Terms returns the ordered list of search terms (aliases first, then Number/Text).
+func (q Query) Terms() []string {
+	var out []string
+	out = append(out, q.Identity.QueryAliases...)
+	if q.Number != "" {
+		out = append(out, q.Number)
+	}
+	if q.Text != "" {
+		out = append(out, q.Text)
+	}
+	return metadata.UniqueStrings(out)
+}
+
+// Doer is the minimal HTTP client contract (satisfied by *http.Client and by the engine's governed client).
+type Doer interface {
+	Do(req *http.Request) (*http.Response, error)
+}
+
+// Options configures a provider instance. Every provider honours BaseURL and HTTP so that
+// tests can point it at an httptest.Server serving fixtures.
+type Options struct {
+	BaseURL   string            // overrides the provider default site root
+	HTTP      Doer              // nil -> http.Client with 20s timeout
+	UserAgent string            // overrides DefaultUserAgent
+	Cookie    string            // raw Cookie header
+	Headers   map[string]string // extra static headers
+	APIKey    string            // API key / token (DMM api_id, TPDB, StashDB, ...)
+	APISecret string            // secondary secret (e.g. DMM affiliate_id)
+	Language  string            // preferred language hint (ja, zh, en)
+	MaxBytes  int64             // response cap; <=0 -> DefaultMaxBytes
+	Extra     map[string]string // provider specific knobs
+}
+
+// Provider is one scraping source.
+type Provider interface {
+	// Name is the canonical upper-case provider id (e.g. "FANZA").
+	Name() string
+	// Search returns candidates for the query. No result must yield (nil, nil), not an error.
+	Search(ctx context.Context, q Query) ([]metadata.SearchCandidate, error)
+	// GetMovie fetches full metadata for a candidate ID previously returned by Search.
+	GetMovie(ctx context.Context, id string) (*metadata.Movie, error)
+}
+
+// URLProvider is implemented by providers able to scrape a detail page URL directly.
+type URLProvider interface {
+	// MatchURL reports whether raw is a detail URL of this provider and returns the id to pass to GetMovie.
+	MatchURL(raw string) (id string, ok bool)
+}
+
+// HTTPError is returned for non-2xx responses.
+type HTTPError struct {
+	Status  int
+	URL     string
+	Snippet string
+}
+
+func (e *HTTPError) Error() string {
+	if e.Snippet != "" {
+		return fmt.Sprintf("HTTP %d %s: %s", e.Status, e.URL, e.Snippet)
+	}
+	return fmt.Sprintf("HTTP %d %s", e.Status, e.URL)
+}
+
+// IsBlocked reports whether err looks like a block / rate limit / geo wall (403/429/451/503).
+func IsBlocked(err error) bool {
+	var he *HTTPError
+	if errors.As(err, &he) {
+		return he.Status == 403 || he.Status == 429 || he.Status == 451 || he.Status == 503
+	}
+	return false
+}
+
+// Response is a fully buffered HTTP response.
+type Response struct {
+	Status int
+	URL    string // final URL after redirects
+	Header http.Header
+	Body   []byte
+}
+
+// Base provides HTTP plumbing shared by providers.
+type Base struct {
+	ProviderName string
+	Root         string // resolved site root without trailing slash
+	Opts         Options
+}
+
+// NewBase builds a Base with BaseURL override applied.
+func NewBase(name, defaultRoot string, opts Options) *Base {
+	root := strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/")
+	if root == "" {
+		root = strings.TrimRight(defaultRoot, "/")
+	}
+	if opts.HTTP == nil {
+		opts.HTTP = &http.Client{Timeout: 20 * time.Second}
+	}
+	if opts.MaxBytes <= 0 {
+		opts.MaxBytes = DefaultMaxBytes
+	}
+	return &Base{ProviderName: name, Root: root, Opts: opts}
+}
+
+// Name implements Provider.Name.
+func (b *Base) Name() string { return b.ProviderName }
+
+// URL joins the site root with a path (or returns an absolute URL untouched).
+func (b *Base) URL(pathOrURL string) string {
+	if strings.HasPrefix(pathOrURL, "http://") || strings.HasPrefix(pathOrURL, "https://") {
+		return pathOrURL
+	}
+	if !strings.HasPrefix(pathOrURL, "/") {
+		pathOrURL = "/" + pathOrURL
+	}
+	return b.Root + pathOrURL
+}
+
+// Abs resolves ref (possibly relative or protocol-relative) against the site root.
+func (b *Base) Abs(ref string) string { return AbsURL(b.Root, ref) }
+
+// Fetch performs a request with provider defaults (UA, cookie, headers) applied.
+func (b *Base) Fetch(ctx context.Context, method, rawURL string, body []byte, headers map[string]string) (*Response, error) {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, rd)
+	if err != nil {
+		return nil, err
+	}
+	ua := b.Opts.UserAgent
+	if ua == "" {
+		ua = DefaultUserAgent
+	}
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "ja,zh-CN;q=0.9,en;q=0.8")
+	if b.Opts.Cookie != "" {
+		req.Header.Set("Cookie", b.Opts.Cookie)
+	}
+	for k, v := range b.Opts.Headers {
+		req.Header.Set(k, v)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := b.Opts.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	limit := b.Opts.MaxBytes
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s: response exceeds %d bytes", b.ProviderName, limit)
+	}
+	final := rawURL
+	if resp.Request != nil && resp.Request.URL != nil {
+		final = resp.Request.URL.String()
+	}
+	out := &Response{Status: resp.StatusCode, URL: final, Header: resp.Header, Body: data}
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return out, fmt.Errorf("%s %s: %w", b.ProviderName, rawURL, metadata.ErrNotFound)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		snip := strings.TrimSpace(string(data))
+		if len(snip) > 160 {
+			snip = snip[:160]
+		}
+		return out, &HTTPError{Status: resp.StatusCode, URL: rawURL, Snippet: snip}
+	}
+	return out, nil
+}
+
+// Get fetches rawURL and returns the body.
+func (b *Base) Get(ctx context.Context, rawURL string, headers map[string]string) ([]byte, error) {
+	r, err := b.Fetch(ctx, http.MethodGet, rawURL, nil, headers)
+	if err != nil {
+		return nil, err
+	}
+	return r.Body, nil
+}
+
+// QueryURL builds root+path with the given query parameters.
+func (b *Base) QueryURL(path string, params url.Values) string {
+	u := b.URL(path)
+	if len(params) == 0 {
+		return u
+	}
+	sep := "?"
+	if strings.Contains(u, "?") {
+		sep = "&"
+	}
+	return u + sep + params.Encode()
+}
+
+// ---- registry ----------------------------------------------------------------
+
+// Factory builds a provider from options.
+type Factory func(opts Options) Provider
+
+var (
+	regMu    sync.RWMutex
+	registry = map[string]Factory{}
+)
+
+// Register adds (or replaces) a provider factory under an upper-cased name. Call from init().
+func Register(name string, f Factory) {
+	regMu.Lock()
+	defer regMu.Unlock()
+	registry[strings.ToUpper(strings.TrimSpace(name))] = f
+}
+
+// New instantiates a registered provider by (case-insensitive) name.
+func New(name string, opts Options) (Provider, bool) {
+	regMu.RLock()
+	f, ok := registry[strings.ToUpper(strings.TrimSpace(name))]
+	regMu.RUnlock()
+	if !ok {
+		return nil, false
+	}
+	return f(opts), true
+}
+
+// Names lists registered provider names in sorted order.
+func Names() []string {
+	regMu.RLock()
+	defer regMu.RUnlock()
+	out := make([]string, 0, len(registry))
+	for k := range registry {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}

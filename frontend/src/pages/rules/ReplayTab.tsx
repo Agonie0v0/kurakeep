@@ -5,7 +5,6 @@ import {
   Button,
   EmptyState,
   FilterBar,
-  InlineRow,
   Panel,
   Segmented,
   Skeleton,
@@ -40,7 +39,7 @@ export function ReplayTab({ draftWords = null, onNavigate }: ReplayTabProps) {
         setResult(res);
       } catch (err) {
         if (seq !== reqSeqRef.current) return;
-        toast.error('规则回放失败', err instanceof Error ? err.message : undefined);
+        toast.error('历史对比失败', err instanceof Error ? err.message : undefined);
       } finally {
         if (seq === reqSeqRef.current) {
           setLoading(false);
@@ -62,7 +61,7 @@ export function ReplayTab({ draftWords = null, onNavigate }: ReplayTabProps) {
   const replayControls = (
     <>
       <Segmented<string>
-        ariaLabel="回放样本量"
+        ariaLabel="对比范围"
         value={String(limit)}
         onChange={(v) => setLimit(v === '500' ? 500 : 100)}
         options={[
@@ -76,30 +75,24 @@ export function ReplayTab({ draftWords = null, onNavigate }: ReplayTabProps) {
           checked={onlyChanged}
           onChange={(e) => setOnlyChanged(e.target.checked)}
         />
-        仅看变化行
+        只看有变化的标题
       </label>
       <Button variant="primary" loading={loading} onClick={() => void runReplay(limit)}>
         <Play size={14} aria-hidden="true" />
-        重新回放
+        重新对比
       </Button>
     </>
   );
 
   return (
-    <div className="stack" data-testid="rules-replay-page">
+    <div className="stack" role="tabpanel" aria-labelledby="lab-tab-replay" data-testid="rules-replay-page">
       <Panel
-        title="草稿词表回放差异表"
-        badge={
-          draftWords ? (
-            <span className="badge b-accent">使用当前草稿词表</span>
-          ) : (
-            <span className="badge">使用当前已保存词表</span>
-          )
-        }
+        title="标题变化"
+        badge={draftWords ? <span className="badge b-accent">未保存的词表</span> : undefined}
         actions={
           onNavigate ? (
             <Button size="sm" variant="ghost" onClick={() => onNavigate('naming', 'words')}>
-              编辑命名规则
+              编辑词表
             </Button>
           ) : undefined
         }
@@ -107,9 +100,7 @@ export function ReplayTab({ draftWords = null, onNavigate }: ReplayTabProps) {
       >
         <FilterBar border="bottom" actions={replayControls}>
           <span className="t-meta">
-            {result
-              ? `样本 ${result.total} 条 · 变化 ${result.changed} 条`
-              : '对比词表改动对近期入库标题的影响'}
+            {result ? `共 ${result.total} 条，变化 ${result.changed} 条` : null}
           </span>
         </FilterBar>
 
@@ -126,13 +117,8 @@ export function ReplayTab({ draftWords = null, onNavigate }: ReplayTabProps) {
               icon={<Sparkles size={20} />}
               title={
                 result && result.total > 0 && onlyChanged
-                  ? '没有产生标题变化的条目'
-                  : '暂无可回放的历史样本'
-              }
-              description={
-                result && result.total > 0 && onlyChanged
-                  ? '关闭「仅看变化行」可查看全部样本，或在「命名规则」调整词表后重放。'
-                  : '完成首次标题整理入库后即可在此离线回放验证新规则。'
+                  ? '标题没有变化'
+                  : '暂无整理记录'
               }
               actions={
                 onlyChanged && result && result.total > 0 ? (
@@ -150,7 +136,7 @@ export function ReplayTab({ draftWords = null, onNavigate }: ReplayTabProps) {
                 <tr>
                   <th>原始文件名</th>
                   <th>原标题</th>
-                  <th>回放新标题</th>
+                  <th>新标题</th>
                 </tr>
               </thead>
               <tbody>
@@ -160,15 +146,8 @@ export function ReplayTab({ draftWords = null, onNavigate }: ReplayTabProps) {
                       {row.original_name}
                     </td>
                     <td className="t-meta u-break-word">{row.old_title || '—'}</td>
-                    <td>
-                      <InlineRow gap="2" wrap>
-                        <span
-                          className={`t-item u-break-word ${row.changed ? 'u-accent' : 'u-ink'}`}
-                        >
-                          {row.new_title || '—'}
-                        </span>
-                        {row.changed ? <span className="badge b-accent">变化</span> : null}
-                      </InlineRow>
+                    <td className={`t-item u-break-word ${row.changed ? 'u-accent' : 'u-ink'}`}>
+                      {row.new_title || '—'}
                     </td>
                   </tr>
                 ))}

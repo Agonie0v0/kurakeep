@@ -2,7 +2,10 @@ package jav
 
 import (
 	"fmt"
+	"path"
 	"regexp"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -13,15 +16,41 @@ import (
 
 // ParseResult describes the parsed JAV number, tags, part index, and confidence.
 type ParseResult struct {
-	IsJAV         bool   `json:"is_jav"`
-	Number        string `json:"number"`
-	RawMatch      string `json:"raw_match"`
-	HasChineseSub bool   `json:"has_chinese_sub"`
-	IsUncensored  bool   `json:"is_uncensored"`
-	Suffix        string `json:"suffix"`
-	Part          int    `json:"part"`
-	PartLabel     string `json:"part_label"`
-	Confidence    string `json:"confidence"`
+	IsJAV          bool     `json:"is_jav"`
+	Number         string   `json:"number"`
+	OriginalNumber string   `json:"original_number"`
+	QueryAliases   []string `json:"query_aliases,omitempty"`
+	RawMatch       string   `json:"raw_match"`
+	HasChineseSub  bool     `json:"has_chinese_sub"`
+	IsUncensored   bool     `json:"is_uncensored"`
+	ResolutionTag  string   `json:"resolution_tag,omitempty"`
+	IsVR           bool     `json:"is_vr"`
+	IsHDR          bool     `json:"is_hdr"`
+	Suffix         string   `json:"suffix"`
+	Part           int      `json:"part"`
+	PartLabel      string   `json:"part_label"`
+	Confidence     string   `json:"confidence"`
+}
+
+// WorkFile represents a classified file inside a WorkGroup.
+type WorkFile struct {
+	Path         string       `json:"path"`
+	Name         string       `json:"name"`
+	Kind         string       `json:"kind"` // video | subtitle | other
+	Part         int          `json:"part"`
+	Parsed       ParseResult  `json:"parsed"`
+	SubtitleInfo SubtitleInfo `json:"subtitle_info,omitempty"`
+}
+
+// WorkGroup groups multi-work directory files (videos, parts, subtitles, sidecars) by work identity.
+type WorkGroup struct {
+	WorkKey   string      `json:"work_key"`
+	Number    string      `json:"number"`
+	IsJAV     bool        `json:"is_jav"`
+	Parsed    ParseResult `json:"parsed"`
+	Videos    []WorkFile  `json:"videos"`
+	Subtitles []WorkFile  `json:"subtitles"`
+	Others    []WorkFile  `json:"others,omitempty"`
 }
 
 // SubtitleInfo describes a subtitle file's extension match, language suffix, and part index.
@@ -45,6 +74,12 @@ var subtitleExts = map[string]struct{}{
 	".srt": {}, ".ass": {}, ".ssa": {}, ".vtt": {}, ".sub": {}, ".idx": {},
 }
 
+var videoExts = map[string]struct{}{
+	".mp4": {}, ".mkv": {}, ".avi": {}, ".mov": {}, ".wmv": {},
+	".ts": {}, ".m2ts": {}, ".flv": {}, ".webm": {}, ".rmvb": {},
+	".mpg": {}, ".mpeg": {}, ".m4v": {}, ".3gp": {}, ".strm": {},
+}
+
 var defaultJavCfg = config.DefaultConfig().Jav
 
 // Delimiter class used around tokens (RE2 \b treats '_' as a word char, so we use explicit delimiters).
@@ -57,6 +92,11 @@ var (
 
 	// Tech tokens & dimensions stripped so codes like H264 / X265 / 1080p never look like JAV numbers.
 	techTokenRe = regexp.MustCompile(`(?i)(^|` + sep + `)(?:480[pi]|720[pi]|1080[pi]|2160[pi]|4320[pi]|4k|2k|8k|60fps|30fps|120fps|[xh]\.?26[45]|hevc|avc|aac|ac3|dts|flac|fhd|uhd|hdr10?|dvdrip|bdrip|webrip|web-?dl|bluray|hdtv|hdrip|10bit|8bit|remux|mp4|mkv|avi|mov|wmv|flv|s\d{1,2}e\d{1,4}|\d{3,4}x\d{3,4})($|` + sep + `)`)
+
+	// Resolution / VR / HDR tag detection (evaluated before techTokenRe strips tokens).
+	resTokenRe = regexp.MustCompile(`(?i)(?:^|` + sep + `)(8k|4320[pi]|4k|2160[pi]|uhd|2k|1440[pi]|1080[pi]|fhd|720[pi]|480[pi])(?:$|` + sep + `|\d+fps)`)
+	hdrTokenRe = regexp.MustCompile(`(?i)(?:^|` + sep + `)(?:hdr10\+?|hdr|dolby[-_. ]?vision|dovi)(?:$|` + sep + `)`)
+	vrTokenRe  = regexp.MustCompile(`(?i)(?:^|` + sep + `)(?:3d[-_. ]?vr|vr[-_. ]?3d|vr[-_. ]?180|vr[-_. ]?360|180x180|3d[-_. ]?sbs|lr180|sbs|oculus|vr版?)(?:$|` + sep + `)`)
 
 	// Full dates (YYYY-MM-DD / YYYY.MM.DD / YYYYMMDD / YYYY年MM月DD日) masked before standard matching.
 	fullDateSepRe     = regexp.MustCompile(`(?:^|[^0-9])((?:19|20)\d{2})[-_./年](0?[1-9]|1[0-2])[-_./月](0?[1-9]|[12]\d|3[01])日?(?:$|[^0-9])`)
@@ -78,6 +118,7 @@ var (
 	mkdSRe               = regexp.MustCompile(`(?i)(?:^|` + sep + `)(MKD)[-_ ]?(S\d{2,3})([CcUu]?)(?:$|` + sep + `)`)
 	mkyRe                = regexp.MustCompile(`(?i)(?:^|` + sep + `)(MKY)[-_ ]?([A-Za-z]{2})[-_ ]?(\d{3})([CcUu]?)(?:$|` + sep + `)`)
 	standardRe           = regexp.MustCompile(`(?:^|` + sep + `)(([A-Za-z]{2,6})([-_ ]?)(\d{3,5})([A-Za-z]?))(?:$|` + sep + `)`)
+	standardTwoDigitRe   = regexp.MustCompile(`(?:^|` + sep + `)(([A-Za-z]{2,6})([-_])(\d{2})([A-Za-z]?))(?:$|` + sep + `)`)
 
 	// Subtitle / uncensored markers.
 	chSubDashRe         = regexp.MustCompile(`(?i)(?:[-_.(\[【（]C)(?:$|` + sep + `)`)
@@ -140,14 +181,14 @@ func stripKnownExt(name string) (stem string, ext string) {
 	return trimmed, ""
 }
 
-// preprocess strips known file extensions, normalizes Unicode NFKC, removes domains/URLs and tech tokens.
-func preprocess(raw string) string {
-	s, _ := stripKnownExt(raw)
+// preprocessWithoutTech strips known file extensions, normalizes Unicode NFKC, and removes URLs/domains.
+func preprocessWithoutTech(raw string) string {
+	s, ext := stripKnownExt(raw)
 	s = norm.NFKC.String(s)
 
 	// If subtitle language tag immediately precedes stripped subtitle extension (e.g. "SSIS-001.zh.srt" -> "SSIS-001.zh"),
 	// strip trailing known lang tag so it doesn't interfere with matching.
-	if _, ext := stripKnownExt(raw); ext != "" {
+	if ext != "" {
 		if _, isSub := subtitleExts[ext]; isSub {
 			if idx := strings.LastIndex(s, "."); idx > 0 {
 				if normalizeLangTag(s[idx+1:]) != "" {
@@ -166,6 +207,12 @@ func preprocess(raw string) string {
 		}
 		s = next
 	}
+	return strings.TrimSpace(s)
+}
+
+// preprocess strips known file extensions, normalizes Unicode NFKC, removes domains/URLs and tech tokens.
+func preprocess(raw string) string {
+	s := preprocessWithoutTech(raw)
 	for i := 0; i < 6; i++ {
 		next := techTokenRe.ReplaceAllString(s, "$1 $2")
 		if next == s {
@@ -174,6 +221,54 @@ func preprocess(raw string) string {
 		s = next
 	}
 	return strings.TrimSpace(s)
+}
+
+func resolutionRank(tag string) int {
+	switch strings.ToUpper(tag) {
+	case "8K":
+		return 6
+	case "4K":
+		return 5
+	case "2K":
+		return 4
+	case "1080P":
+		return 3
+	case "720P":
+		return 2
+	case "480P":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func extractMediaTechFlags(withoutTech string) (resTag string, isVR, isHDR bool) {
+	for _, m := range resTokenRe.FindAllStringSubmatch(withoutTech, -1) {
+		if len(m) < 2 {
+			continue
+		}
+		var cand string
+		switch strings.ToLower(m[1]) {
+		case "8k", "4320p", "4320i":
+			cand = "8K"
+		case "4k", "2160p", "2160i", "uhd":
+			cand = "4K"
+		case "2k", "1440p", "1440i":
+			cand = "2K"
+		case "1080p", "1080i", "fhd":
+			cand = "1080P"
+		case "720p", "720i":
+			cand = "720P"
+		case "480p", "480i":
+			cand = "480P"
+		}
+		if resolutionRank(cand) > resolutionRank(resTag) {
+			resTag = cand
+		}
+	}
+	isHDR = hdrTokenRe.MatchString(withoutTech)
+	isVR = vrTokenRe.MatchString(withoutTech)
+	return resTag, isVR, isHDR
 }
 
 func maskDates(s string) string {
@@ -247,6 +342,12 @@ func extractPartFromPreprocessed(cleaned string) (part int, hasExplicit bool, tr
 // ParseName parses a file or directory name into structured JAV metadata.
 func ParseName(raw string) ParseResult {
 	res := ParseResult{Confidence: "low"}
+	withoutTech := preprocessWithoutTech(raw)
+	if withoutTech == "" {
+		return res
+	}
+	res.ResolutionTag, res.IsVR, res.IsHDR = extractMediaTechFlags(withoutTech)
+
 	cleaned := preprocess(raw)
 	if cleaned == "" {
 		return res
@@ -280,6 +381,8 @@ func ParseName(raw string) ParseResult {
 		return res
 	}
 
+	res.OriginalNumber = res.Number
+	res.QueryAliases = buildQueryAliases(res.Number)
 	res.Suffix = BuildSuffix(res, defaultJavCfg)
 	res.PartLabel = FormatPart(res.Part, defaultJavCfg)
 	return res
@@ -408,9 +511,22 @@ func matchJAVNumber(res *ParseResult, s string) {
 	}
 
 	// 5. Standard censored JAV (scan iteratively without consuming trailing separator on skipped tokens)
+	if matchStandardRegex(res, s, standardRe, false) {
+		return
+	}
+	// 6. Two-digit hyphen/underscore standard codes (e.g. ABC-12 -> alias ABC-012)
+	matchStandardRegex(res, s, standardTwoDigitRe, true)
+}
+
+var twoDigitExtraBlacklist = map[string]bool{
+	"TV": true, "AV": true, "ID": true, "KB": true, "MB": true, "GB": true,
+	"TB": true, "PX": true, "HZ": true, "PT": true, "PG": true, "PM": true, "AM": true,
+}
+
+func matchStandardRegex(res *ParseResult, s string, re *regexp.Regexp, twoDigit bool) bool {
 	for offset := 0; offset < len(s); {
 		sub := s[offset:]
-		loc := standardRe.FindStringSubmatchIndex(sub)
+		loc := re.FindStringSubmatchIndex(sub)
 		if loc == nil || len(loc) < 12 {
 			break
 		}
@@ -436,6 +552,9 @@ func matchJAVNumber(res *ParseResult, s string) {
 		if standardPrefixBlacklist[prefix] || standardTokenBlacklist[fullToken] || standardTokenBlacklist[baseToken] {
 			continue
 		}
+		if twoDigit && (twoDigitExtraBlacklist[prefix] || sepChar == "") {
+			continue
+		}
 		if len(prefix) == 2 && sepChar == "" && digits == "264" {
 			continue
 		}
@@ -449,6 +568,10 @@ func matchJAVNumber(res *ParseResult, s string) {
 		res.Number = prefix + "-" + digits + trailing
 		res.RawMatch = rawToken
 		switch {
+		case twoDigit && len(prefix) >= 3:
+			res.Confidence = "high"
+		case twoDigit:
+			res.Confidence = "medium"
 		case sepChar == "-" || sepChar == "_":
 			res.Confidence = "high"
 		case sepChar == " " && len(prefix) >= 3:
@@ -458,8 +581,79 @@ func matchJAVNumber(res *ParseResult, s string) {
 		default:
 			res.Confidence = "low"
 		}
-		return
+		return true
 	}
+	return false
+}
+
+var (
+	amateurNumRe    = regexp.MustCompile(`^(\d{3})([A-Z]{3,5})-(\d+)$`)
+	fc2AliasRe      = regexp.MustCompile(`^FC2-PPV-(\d+)$`)
+	uncenAliasRe    = regexp.MustCompile(`^(\d{6})([_-])(\d{2,3})$`)
+	stdNumberSplit  = regexp.MustCompile(`^([A-Z]{2,6})-(\d+)([A-Z]?)$`)
+)
+
+func buildQueryAliases(number string) []string {
+	normNum := strings.ToUpper(strings.TrimSpace(number))
+	if normNum == "" {
+		return nil
+	}
+	seen := map[string]struct{}{normNum: {}}
+	var aliases []string
+	add := func(cand string) {
+		cand = strings.ToUpper(strings.TrimSpace(cand))
+		if cand == "" {
+			return
+		}
+		if _, dup := seen[cand]; dup {
+			return
+		}
+		seen[cand] = struct{}{}
+		aliases = append(aliases, cand)
+	}
+
+	if m := amateurNumRe.FindStringSubmatch(normNum); len(m) == 4 {
+		stripped := m[2] + "-" + m[3]
+		add(stripped)
+		if len(m[3]) == 2 {
+			add(m[1] + m[2] + "-0" + m[3])
+			add(m[2] + "-0" + m[3])
+		} else if len(m[3]) > 3 && strings.HasPrefix(m[3], "0") {
+			trimmed := strings.TrimLeft(m[3], "0")
+			for len(trimmed) < 3 {
+				trimmed = "0" + trimmed
+			}
+			add(m[1] + m[2] + "-" + trimmed)
+			add(m[2] + "-" + trimmed)
+		}
+		return aliases
+	}
+	if m := fc2AliasRe.FindStringSubmatch(normNum); len(m) == 2 {
+		add("FC2-" + m[1])
+		add(m[1])
+		return aliases
+	}
+	if m := uncenAliasRe.FindStringSubmatch(number); len(m) == 4 {
+		if m[2] == "_" {
+			add(m[1] + "-" + m[3])
+		} else {
+			add(m[1] + "_" + m[3])
+		}
+		return aliases
+	}
+	if m := stdNumberSplit.FindStringSubmatch(normNum); len(m) == 4 {
+		prefix, digits, trailing := m[1], m[2], m[3]
+		if len(digits) == 2 {
+			add(prefix + "-0" + digits + trailing)
+		} else if len(digits) > 3 && strings.HasPrefix(digits, "0") {
+			trimmed := strings.TrimLeft(digits, "0")
+			for len(trimmed) < 3 {
+				trimmed = "0" + trimmed
+			}
+			add(prefix + "-" + trimmed + trailing)
+		}
+	}
+	return aliases
 }
 
 // DetectFolderParts inspects multiple filenames in a directory to disambiguate trailing -C
@@ -586,9 +780,340 @@ func ParseSubtitle(name string) SubtitleInfo {
 			}
 		}
 	}
+	if info.LangSuffix == "" {
+		// Also recognize bare language-named subtitle files (e.g. "chinese.srt", "chs.ass")
+		if lang := normalizeLangTag(normStem); lang != "" {
+			info.LangSuffix = lang
+		}
+	}
 
 	cleaned := preprocess(normStem)
 	part, _, _ := extractPartFromPreprocessed(cleaned)
 	info.Part = part
 	return info
+}
+
+// GroupFilesByWork groups a multi-work directory's file paths/names by canonical work identity,
+// disambiguating multi-part videos per work group and pairing subtitles to their matching works.
+func GroupFilesByWork(files []string) []WorkGroup {
+	if len(files) == 0 {
+		return []WorkGroup{}
+	}
+
+	var (
+		order     []string
+		groupsMap = make(map[string]*WorkGroup)
+		aliasIdx  = make(map[string]string) // uppercase number/alias -> workKey
+		stemIdx   = make(map[string]string) // normalized video stem -> workKey
+		subQueue  []WorkFile
+		otherList []WorkFile
+	)
+
+	ensureGroup := func(workKey, number string, parsed ParseResult) *WorkGroup {
+		if g, ok := groupsMap[workKey]; ok {
+			return g
+		}
+		g := &WorkGroup{
+			WorkKey:   workKey,
+			Number:    number,
+			IsJAV:     parsed.IsJAV,
+			Parsed:    parsed,
+			Videos:    []WorkFile{},
+			Subtitles: []WorkFile{},
+		}
+		groupsMap[workKey] = g
+		order = append(order, workKey)
+		if parsed.IsJAV {
+			aliasIdx[strings.ToUpper(parsed.Number)] = workKey
+			for _, a := range parsed.QueryAliases {
+				u := strings.ToUpper(a)
+				if _, exists := aliasIdx[u]; !exists {
+					aliasIdx[u] = workKey
+				}
+			}
+		}
+		return g
+	}
+
+	// Pass 1: classify all entries and build primary video work groups.
+	for _, rawPath := range files {
+		base := path.Base(strings.ReplaceAll(strings.TrimSpace(rawPath), `\`, "/"))
+		if base == "" || base == "." || base == "/" {
+			continue
+		}
+		_, ext := stripKnownExt(base)
+		if _, isVid := videoExts[ext]; isVid {
+			p := ParseName(base)
+			var wk, num string
+			if p.IsJAV {
+				num = p.Number
+				wk = "jav:" + strings.ToUpper(p.Number)
+			} else {
+				wk = "stem:" + cleanGroupStem(base)
+			}
+			g := ensureGroup(wk, num, p)
+			g.Videos = append(g.Videos, WorkFile{
+				Path:   rawPath,
+				Name:   base,
+				Kind:   "video",
+				Part:   p.Part,
+				Parsed: p,
+			})
+			for _, st := range candidateWorkStems(base) {
+				if _, exists := stemIdx[st]; !exists {
+					stemIdx[st] = wk
+				}
+			}
+			continue
+		}
+		if _, isSub := subtitleExts[ext]; isSub {
+			subInfo := ParseSubtitle(base)
+			subParsed := ParseName(base)
+			subQueue = append(subQueue, WorkFile{
+				Path:         rawPath,
+				Name:         base,
+				Kind:         "subtitle",
+				Part:         subInfo.Part,
+				Parsed:       subParsed,
+				SubtitleInfo: subInfo,
+			})
+			continue
+		}
+		otherList = append(otherList, WorkFile{
+			Path:   rawPath,
+			Name:   base,
+			Kind:   "other",
+			Parsed: ParseName(base),
+		})
+	}
+
+	// Pass 2: disambiguate parts per video group (-A/-B/-C vs -C) and aggregate group metadata.
+	for _, wk := range order {
+		g := groupsMap[wk]
+		if len(g.Videos) == 0 {
+			continue
+		}
+		vidNames := make([]string, len(g.Videos))
+		for i, v := range g.Videos {
+			vidNames[i] = v.Name
+		}
+		partMap := DetectFolderParts(vidNames)
+		agg := g.Videos[0].Parsed
+		for i := range g.Videos {
+			if p, ok := partMap[g.Videos[i].Name]; ok && p > 0 {
+				g.Videos[i].Part = p
+				g.Videos[i].Parsed.Part = p
+				g.Videos[i].Parsed.PartLabel = FormatPart(p, defaultJavCfg)
+				// When -C is disambiguated as Part 3 in an A/B/C folder, clear standalone -C sub guess if no explicit sub marker exists.
+				if p == 3 && g.Videos[i].Parsed.HasChineseSub && !hasExplicitSubMarker(g.Videos[i].Name) {
+					g.Videos[i].Parsed.HasChineseSub = false
+					g.Videos[i].Parsed.Suffix = BuildSuffix(g.Videos[i].Parsed, defaultJavCfg)
+				}
+			}
+			mergeGroupParsed(&agg, g.Videos[i].Parsed)
+		}
+		// Keep group-level Parsed representative without forcing a single part if multi-part.
+		if len(g.Videos) > 1 {
+			agg.Part = 0
+			agg.PartLabel = ""
+		}
+		agg.Suffix = BuildSuffix(agg, defaultJavCfg)
+		g.Parsed = agg
+		sort.SliceStable(g.Videos, func(i, j int) bool {
+			if g.Videos[i].Part != g.Videos[j].Part {
+				if g.Videos[i].Part == 0 {
+					return false
+				}
+				if g.Videos[j].Part == 0 {
+					return true
+				}
+				return g.Videos[i].Part < g.Videos[j].Part
+			}
+			return g.Videos[i].Name < g.Videos[j].Name
+		})
+	}
+
+	// Pass 3: match subtitles to their respective work groups.
+	matchGroupForFile := func(wf WorkFile) string {
+		if wf.Parsed.IsJAV {
+			if wk, ok := aliasIdx[strings.ToUpper(wf.Parsed.Number)]; ok {
+				return wk
+			}
+			for _, a := range wf.Parsed.QueryAliases {
+				if wk, ok := aliasIdx[strings.ToUpper(a)]; ok {
+					return wk
+				}
+			}
+		}
+		for _, st := range candidateWorkStems(wf.Name) {
+			if wk, ok := stemIdx[st]; ok {
+				return wk
+			}
+		}
+		if len(order) == 1 && wf.Kind == "subtitle" {
+			return order[0]
+		}
+		return ""
+	}
+
+	var unmatchedSubs []WorkFile
+	for _, sub := range subQueue {
+		wk := matchGroupForFile(sub)
+		if wk == "" {
+			unmatchedSubs = append(unmatchedSubs, sub)
+			continue
+		}
+		g := groupsMap[wk]
+		// If group uses -A/-B/-C naming for videos, also check letter part on subtitle.
+		if sub.Part == 0 && len(g.Videos) > 1 {
+			names := make([]string, 0, len(g.Videos)+1)
+			for _, v := range g.Videos {
+				names = append(names, v.Name)
+			}
+			names = append(names, sub.Name)
+			if pMap := DetectFolderParts(names); pMap[sub.Name] > 0 {
+				sub.Part = pMap[sub.Name]
+				sub.SubtitleInfo.Part = sub.Part
+			}
+		}
+		g.Subtitles = append(g.Subtitles, sub)
+		if isChineseSubtitleLang(sub.SubtitleInfo.LangSuffix) {
+			g.Parsed.HasChineseSub = true
+			g.Parsed.Suffix = BuildSuffix(g.Parsed, defaultJavCfg)
+		}
+	}
+
+	for _, wk := range order {
+		g := groupsMap[wk]
+		sort.SliceStable(g.Subtitles, func(i, j int) bool {
+			if g.Subtitles[i].Part != g.Subtitles[j].Part {
+				return g.Subtitles[i].Part < g.Subtitles[j].Part
+			}
+			return g.Subtitles[i].Name < g.Subtitles[j].Name
+		})
+	}
+
+	// Attach matching sidecar/NFO files to their work group when identifiable.
+	for _, o := range otherList {
+		if wk := matchGroupForFile(o); wk != "" {
+			groupsMap[wk].Others = append(groupsMap[wk].Others, o)
+		}
+	}
+
+	out := make([]WorkGroup, 0, len(order)+1)
+	for _, wk := range order {
+		out = append(out, *groupsMap[wk])
+	}
+	if len(unmatchedSubs) > 0 {
+		out = append(out, WorkGroup{
+			WorkKey:   "unmatched",
+			IsJAV:     false,
+			Videos:    []WorkFile{},
+			Subtitles: unmatchedSubs,
+		})
+	}
+	return out
+}
+
+func cleanGroupStem(name string) string {
+	cleaned := preprocess(name)
+	cleaned = stripPartMarkers(cleaned)
+	cleaned = strings.Trim(strings.ToLower(cleaned), " ._-")
+	if cleaned == "" {
+		stem, _ := stripKnownExt(name)
+		cleaned = strings.ToLower(strings.TrimSpace(stem))
+	}
+	return cleaned
+}
+
+func candidateWorkStems(name string) []string {
+	stem, ext := stripKnownExt(name)
+	normStem := norm.NFKC.String(stem)
+	if _, isSub := subtitleExts[ext]; isSub {
+		if idx := strings.LastIndex(normStem, "."); idx > 0 {
+			if normalizeLangTag(normStem[idx+1:]) != "" {
+				normStem = normStem[:idx]
+			}
+		} else if idx := strings.LastIndexAny(normStem, "_- "); idx > 0 {
+			if normalizeLangTag(normStem[idx+1:]) != "" {
+				normStem = normStem[:idx]
+			}
+		}
+	}
+	rawLower := strings.ToLower(strings.TrimSpace(normStem))
+	noPartRaw := strings.ToLower(strings.Trim(stripPartMarkers(normStem), " ._-"))
+	cleanPre := strings.ToLower(strings.Trim(stripPartMarkers(preprocess(name)), " ._-"))
+
+	seen := make(map[string]struct{}, 3)
+	var out []string
+	for _, cand := range []string{noPartRaw, cleanPre, rawLower} {
+		if cand == "" {
+			continue
+		}
+		if _, dup := seen[cand]; dup {
+			continue
+		}
+		seen[cand] = struct{}{}
+		out = append(out, cand)
+	}
+	return out
+}
+
+func stripPartMarkers(s string) string {
+	out := cdPartRe.ReplaceAllString(s, " ")
+	out = trailingABDCRe.ReplaceAllString(out, "-$1")
+	out = trailingADRe.ReplaceAllString(out, "")
+	return strings.TrimSpace(out)
+}
+
+func hasExplicitSubMarker(name string) bool {
+	cleaned := preprocess(name)
+	return chSubWordRe.MatchString(cleaned) || chSubCJKRe.MatchString(cleaned) || uncensoredChineseRe.MatchString(cleaned)
+}
+
+func isChineseSubtitleLang(langSuffix string) bool {
+	switch strings.ToLower(strings.TrimSpace(langSuffix)) {
+	case ".zh", ".chs", ".cht", ".cn":
+		return true
+	default:
+		return false
+	}
+}
+
+func mergeGroupParsed(dst *ParseResult, src ParseResult) {
+	if dst == nil {
+		return
+	}
+	if src.HasChineseSub {
+		dst.HasChineseSub = true
+	}
+	if src.IsUncensored {
+		dst.IsUncensored = true
+	}
+	if src.IsVR {
+		dst.IsVR = true
+	}
+	if src.IsHDR {
+		dst.IsHDR = true
+	}
+	if resolutionRank(src.ResolutionTag) > resolutionRank(dst.ResolutionTag) {
+		dst.ResolutionTag = src.ResolutionTag
+	}
+	if confRank(src.Confidence) > confRank(dst.Confidence) {
+		dst.Confidence = src.Confidence
+	}
+	if len(dst.QueryAliases) == 0 && len(src.QueryAliases) > 0 {
+		dst.QueryAliases = slices.Clone(src.QueryAliases)
+	}
+}
+
+func confRank(c string) int {
+	switch c {
+	case "high":
+		return 3
+	case "medium":
+		return 2
+	default:
+		return 1
+	}
 }
