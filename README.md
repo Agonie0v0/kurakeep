@@ -1,283 +1,208 @@
-# KuraKeep（蔵库）`v1.1.3`
+# KuraKeep（蔵库）
 
-KuraKeep 整理 115 网盘或 CloudDrive2 中的影片。连接云盘后，选择收件箱和存放目录，点击「预览整理」查看每个文件的去向。确认后再点「开始整理」。
+KuraKeep 是一款自托管的云盘影音整理工具，支持 **115 网盘直连** 和 **CloudDrive2**。下载完成后，KuraKeep 会识别分类、刮削影片资料、重命名文件，把作品移到云盘里对应的媒体库，并可通知 Emby 刷新。
+
+你可以先预览每个文件的去向，再开启定时整理。用 Article 向 115 提交离线任务时，还能根据板块和子分类指定目标库。遇到分类与文件名冲突的作品，可以在「待确认」里逐条核对。
+
+[快速部署](#快速部署) · [首次整理](#首次整理) · [Article 联动](#article-联动) · [自动入库](#自动入库) · [备份与更新](#备份与更新) · [常见问题](#常见问题) · [最新版本](https://github.com/Agonie0v0/kurakeep/releases/latest)
+
+![KuraKeep 工作台，展示整理入口、入库趋势、待确认和离线任务](docs/images/overview.png)
+
+*截图取自 KuraKeep v1.1.3，文件名和统计数据均为示例。*
+
+## 快速部署
+
+准备一台安装了 Docker 和 Docker Compose 的 NAS 或 Linux 主机。官方镜像支持 `linux/amd64` 和 `linux/arm64`。仓库的 Compose 文件会启动 KuraKeep 和用于日区刮削的 MetaTube。需要联动 Article、CloudDrive2 或 Emby 时，请另行部署相应服务。
+
+在空目录中运行下面的命令，或在 NAS 容器管理界面导入 [docker-compose.yml](docker-compose.yml)。
+
+```bash
+curl -fL -o docker-compose.yml https://raw.githubusercontent.com/Agonie0v0/kurakeep/main/docker-compose.yml
+```
+
+**启动前**，在 `docker-compose.yml` 中修改初始用户名 `KURAKEEP_USERNAME`（默认 `admin`），并为 `KURAKEEP_PASSWORD` 设置强密码（默认 `kurakeep`）。保存后在同一目录启动服务。
+
+```bash
+docker compose config --quiet
+docker compose pull
+docker compose up -d
+docker compose ps
+```
+
+打开 `http://<NAS_IP>:18218` 登录工作台。端口冲突时，修改 `18218:8080` 左侧的宿主机端口。
+
+| 服务 | 默认访问地址 | 宿主机持久化目录 |
+| --- | --- | --- |
+| KuraKeep | `http://<NAS_IP>:18218` | `./data` 保存设置、整理记录、待确认队列、备份和封面缓存 |
+| MetaTube | 同一 Compose 网络用 `http://metatube:8080` | `./metatube` 保存影片资料缓存 |
+
+局域网内的 Emby 或 Jellyfin 也能通过 MetaTube 插件使用 `http://<NAS_IP>:18219`。只有同一 Docker 网络内的服务调用 MetaTube 时，可以移除它的 `ports` 配置。
+
+## 首次整理
+
+### 连接云盘
+
+在工作台点「连接云盘」，或进入「系统设置 → 云盘与资料源」。选择一种连接方式，点击「测试连接」，成功后点「保存设置」。
+
+| 连接方式 | 需要填写 | 收件箱示例 | 存放目录示例 |
+| --- | --- | --- | --- |
+| CloudDrive2 | 容器能访问的 gRPC 地址和 Token | `/115open/待整理` | `/115open/媒体库/国产` |
+| 115 网盘 | 115 登录 Cookie | `/待整理` 或目录 CID | `/媒体库/国产` 或目录 CID |
+
+`/115open` 是示例挂载名。用「选择目录」核对实际路径。CloudDrive2 部署在 NAS 上时，服务器地址可填 `192.168.1.20:19798` 这样的局域网地址。桥接网络中的 `127.0.0.1` 指向 KuraKeep 容器自身。
+
+### 选择收件箱和存放目录
+
+**收件箱**放待整理的文件，**存放目录**接收整理后的作品。两个目录分开创建，避免相互嵌套。首次使用时，先取几部熟悉的影片放到独立的测试收件箱，每部作品单独放一个文件夹。
+
+| 你的文件来源 | 在哪里设置 |
+| --- | --- |
+| 所有下载都放在一个目录 | 「自动整理 → 整理规则」填写收件箱，为每个启用的分类选择存放目录，点「保存整理规则」 |
+| 下载时已经分好类 | 在「自动整理 → 整理规则」点分类旁的编辑按钮，填写「专属收件箱」和存放目录 |
+| Article 按板块和分类下载 | 在「Article 联动」设置专用收件箱。只接收 Article 下载时，普通收件箱可以留空 |
+| 只整理指定文件 | 在「手动整理 → 按目录整理」中选择目录、勾选文件，指定目标分类后点「模拟整理」 |
+
+默认启用日区和国产。日区按番号从 MetaTube 获取资料，配对分段视频和外挂字幕。国产按词表清洗标题。通过「添加分类」可以启用欧美、韩国、动漫预设，或自定义分类。欧美预设使用 ThePornDB（TPDB），需要在「系统设置 → 云盘与资料源 → 影片资料源」启用并填写 API Token。
+
+### 核对预览再入库
+
+等下载完成、文件稳定后，在工作台点击「预览整理」。KuraKeep 会读取云盘和所需的资料源，将预览结果写入本地整理记录，云盘文件保留在原处。
+
+![整理预览中显示将入库的目标路径、待确认原因、静置状态和将清理的文件](docs/images/preview.png)
+
+| 预览结果 | 接下来怎么做 |
+| --- | --- |
+| 将入库 | 核对目标目录、文件名、分段顺序和字幕配对 |
+| 待确认 | 查看冲突原因。正式整理后，在「待确认」修正分类、番号或标题，再重新匹配或应用标题 |
+| 等待文件稳定 | 等待静置期结束。默认从最近一次修改起算 10 分钟 |
+| 将清理 | 展开明细，逐项核对。普通收件箱中没有合格视频的目录及冗余文件可能被清理，默认最小视频大小为 50 MB |
+
+> [!IMPORTANT]
+> 工作台的「开始整理」会重新扫描所有已启用的收件箱，按执行时的文件和规则移动、重命名并清理文件。「自动整理仅预览」控制自动任务。手动点击「开始整理」并确认后会正式执行，执行前请核对「将清理」明细。
+
+在「自动整理 → 整理记录」可回看预览和文件变更。对支持撤销的批次，点击「撤销」可将已移动的文件移回原目录并恢复原名。已清理的文件请到云盘回收站查找。
 
 ## Article 联动
 
-从工作台或左侧导航打开「Article 联动」，手机点底栏「Article」。选择专用收件箱，复制保存模板到 Article 的 CloudDrive 下载器。点击「读取实际分类」查看网盘中的板块及分类，按需补充映射并试分。整理时会交叉核对目录、文件名和刮削结果，冲突的作品进入待确认。[配置步骤与分类示例](ARTICLE.md)
+Article 负责抓取和提交离线任务，KuraKeep 根据下载目录里的**板块、分类和文件名**判断作品去向。桌面端从工作台或左侧导航进入「Article 联动」，手机点底栏「Article」。也可以直接打开 `http://<NAS_IP>:18218/#/article`。
 
-## 云盘访问
+下面以 Article 0.2.41 为例。两端应指向同一 115 账号下的同一目录。已开启定时整理的用户，建议先打开「自动整理仅预览」，方便核对映射。
 
-- 工作台、待确认、整理记录和离线任务先读本地数据。打开云盘文件或手动整理后，点击读取按钮才会列出云盘目录。连接检查和离线同步也由按钮触发。
-- 预览会读取云盘并在本地记录结果。可以从「自动整理 → 整理记录」反复查看。开始整理会重新扫描，按执行时的文件和规则处理。
-- 对同一应用实例的 115 直连请求，前台和后台共用串行通道。常规请求间隔至少 1 秒，写请求之间至少 3 秒。遇到验证码、IP 异常或 HTTP 429，至少暂停 30 分钟，更长的 `Retry-After` 优先。暂停状态保存在进程内。
-- 115 上传遇到同名文件会保留原件。需要替换云端封面或 NFO 时，先把旧文件改名。
-- 已启用的整理计划、下载完成后整理和失效检查仍会按配置访问云盘。CloudDrive2 和 FFmpeg 的内部请求由各自的客户端控制。
+1. 在 115 创建专用目录 `/Article`，与其他收件箱和媒体库分开。在 KuraKeep 选择它作为专用收件箱，设置各分类的存放目录，点「保存联动」。
+2. 点击「复制模板」，粘贴到 Article「下载器设置 → CloudDrive → 保存目录」。确认挂载前缀与 CloudDrive2 中的实际路径一致，再到「规则管理」选用这条路径。
+3. 等 Article 投递一批作品后，点「读取实际分类」。搜索板块或子分类，点「填入映射」指定目标库。板块和分类都匹配的规则优先。
+4. 在「试分一条」里输入板块、分类和一个文件名，用当前草稿检查这条样例的去向。点「保存联动」后再点「预览整理」，核对所有已启用收件箱里的实际文件和刮削结果。
 
----
+| 设置位置 | 同一个 115 目录的写法 |
+| --- | --- |
+| Article 的 CloudDrive 保存模板 | `/115open/Article/{section}/{category}` |
+| KuraKeep 使用 CloudDrive2 | `/115open/Article` |
+| KuraKeep 直连 115 | `/Article` 或该目录的 CID |
 
-## 架构与处理流程
-
-```mermaid
-flowchart LR
-    Inbox["收件箱 (mixed_inbox / jav_inbox / cn_inbox)"] --> Filter["静置期检查 & 体积阈值筛选"]
-    Filter --> Route{"自动分流与番号识别"}
-
-    Route -->|"识别为日区番号 (或 jav_inbox)"| MetaTube["MetaTube Sidecar (http://metatube:8080)"]
-    MetaTube -->|"刮削成功"| JavOrg["按模板重命名 & 分片/字幕配对"]
-    JavOrg --> JavLib["归档至日区库 (jav_library)"]
-    MetaTube -->|"低置信度 / 刮削失败"| Review["待确认工作台 (review_queue)"]
-
-    Route -->|"识别为国产资源 (或 cn_inbox)"| Cleaner["三词表洗名 + 日期前置 (+ 可选 AI 顾问)"]
-    Cleaner --> CnLib["一资源一文件夹归档至国产库 (cn_library)"]
-
-    JavOrg --> Junk["垃圾文件移入 115 回收站 (受 Pacer 限速保护)"]
-    Cleaner --> Junk
-
-    Review -->|"人工修改番号 / 重刮 / 批准"| JavLib
-    JavLib --> MediaServer["CMS / Emby (共用 MetaTube 容器)"]
-    CnLib --> MediaServer
-```
-
-### 核心特性
-
-1. **混合目录自动分流（三路由模式）**
-   - 支持配置统一收件箱 `mixed_inbox`，自动识别日区番号与国产资源并分别投入 `jav_library` 与 `cn_library`。
-   - **嵌套目录安全保护**：自动跳过系统设置中已配置的收件箱与媒体库保留目录，防止将 `jav_inbox` 设为 `mixed_inbox` 子目录时被误扫描并误删同级文件。
-   - 同时支持独立 `jav_inbox` 与 `cn_inbox` 精准路由，满足单库或双库并行场景。
-2. **多 CD 分片与外挂字幕保护**
-   - 自动提取 `CD1/CD2`、`Part1/Part2`、`Disc1/Disc2` 与 `-A/-B/-C` 分片标记；通过目录多文件上下文消歧，避免将单独的 `-C`（中文字幕标记）误判为分片 3。
-   - 保护 `.srt` / `.ass` / `.ssa` / `.vtt` / `.sub` / `.idx` 外挂字幕，按主视频与语言后缀（`.zh` / `.chs` / `.cht` 等）配对重命名。
-3. **预演与待确认工作台（Review Workbench）**
-   - 支持扫描预览并将低置信度或刮削失败条目送入待确认队列。
-   - 支持在网页端直接修改番号、切换日区/国产分类、触发重新刮削、下拉切换不同 Provider 候选结果，以及单条/批量批准入库。
-4. **风控优先的限速与跨轮次退避（Pacer）**
-   - 默认开启 `dry_run`。定时整理默认关闭，开启前请核对是否仅预览。
-   - 仅扫描配置指定的收件箱目录；遵守下载静置期（默认 `10` 分钟内有修改跳过）；每次写操作随机停顿 `3~8` 秒；单轮严格限制 `max_ops_per_run=60` 与 `max_items_per_run=20`；接口异常立即触发急停（`StopRunError`）；所有删除均进入 115 回收站。
-   - 支持按需开启 **跨轮次风险退避**（`cross_run_backoff`，默认退避上限 `3.0` 倍、可配 `1.0–8.0` 倍），连续风控熔断时自动拉长下轮操作基线延时，健康完成后自动清零。
-5. **工作台**
-   - 工作台展示近 7 天或 14 天的入库趋势、容量明细、最近入库和待办提醒。点击「快捷操作 → 编辑」可选择 6 个常用入口。
-   - 桌面侧栏可收起，按 **5 组、14 个板块** 组织功能。按 `Ctrl+K`（macOS `⌘K`）打开全局命令面板。移动端底栏提供「概览 / 自动整理 / 手动整理 / 媒体库 / 更多」。
-   - 「系统设置 → 外观与主题」自动同步同一实例的主题、明暗模式、强调色、透明度、背景光效和界面密度。升级后，用选好外观的浏览器先登录，服务器会采用首份自定义设置。在线设备可实时接收更改。「跟随系统」按各设备的系统外观切换，封面隐私开关按浏览器保存。
-
-### 功能与默认设置
-
-| 能力领域 | Delivered Capabilities（18 项核心能力） | 默认安全策略 |
-| --- | --- | --- |
-| 智能洗名与学习 | ① 纯 Go 繁转简（`ToSimplified`）；② 规则回放验证（100/500 条）；③ 人工纠错学习候选（`learn_events` / `learn_candidates`）；④ 标题别名映射库（`title_aliases`）；⑤ 国产 `manual_title` 人工标题覆盖 | `normalize_simplified: true` 默认开启；其余学习/别名/覆盖均按需人工触发或采纳 |
-| 媒体识别与校验 | ⑥ 画质元信息解析 + `ffprobe` 探测（`quality_tier` / `file_size`）；⑦ 国产极简 `movie.nfo` 生成与投递；⑧ 3 帧零额外拉流 `dHash` 防假片标疑 | `generate_nfo: false`、`anti_fake_enabled: false`（需显式开启；标疑仅记录不阻塞） |
-| 拦截与存量治理 | ⑨ 来源黑名单 + `review`/`skip` 策略；⑩ 指纹查重与入库拦截（`keep_selected`/`keep_all`）；⑪ 国产存量库回洗（预览/冲突检测/`RenameLocalStrmDir`）；⑫ 游标死链巡检与风险早停 | `blocked_source_policy: "review"`；`duplicate_intercept: false`；`deadlink.enabled: false` |
-| 外部联动与退避 | ⑬ Emby 路径映射、延迟刷新与异步验收；⑭ `run_actions` 审计与有限回滚（不含云盘回收站恢复）；⑮ 跨轮次风险退避倍率（1.0–8.0x）；⑯ Telegram / Bark / Webhook 通知 + `TelegramPoller` NAT 友好长轮询 | `emby.enabled: false`；`cross_run_backoff: false`；`notify.enabled: false`；`telegram_polling_enabled: false` |
-| 灾备与配置迁移 | ⑰ SQLite `VACUUM INTO` 自动/手动备份与原子恢复（含保底快照、`WithMaintenanceLock` 与密钥热重载）；⑱ 词表 / 脱敏 / 含凭据完整 JSON 配置导出导入 | `backup.enabled: false`（默认保留 7 份、凌晨 3 点）；恢复/回滚/含凭据导出/全量导入均需二次确认 |
-
----
-
-## Docker Compose 一键部署
-
-### 1. 拉取仓库并准备配置
-
-```bash
-git clone https://github.com/Agonie0v0/kurakeep.git
-cd kurakeep
-```
-
-查看根目录 [docker-compose.yml](docker-compose.yml)，**强烈建议先修改 `KURAKEEP_USERNAME` 与 `KURAKEEP_PASSWORD`**（默认凭据为 `admin` / `kurakeep`）：
-
-```yaml
-services:
-  kurakeep:
-    image: ghcr.io/agonie0v0/kurakeep:latest
-    # 本地从源码构建可改为：build: .
-    container_name: kurakeep
-    restart: unless-stopped
-    depends_on:
-      - metatube
-    environment:
-      - KURAKEEP_DATA_DIR=/data
-      # 桥接模式下保持容器内默认 8080，只需修改下方 ports 左侧宿主机端口；仅 host 网络模式才需设置此项
-      # - KURAKEEP_PORT=8080
-      - KURAKEEP_USERNAME=admin
-      - KURAKEEP_PASSWORD=请改成你的强密码
-      - TZ=Asia/Shanghai
-    ports:
-      - "18218:8080"
-    volumes:
-      - ./data:/data
-      # 可选：挂载 docker.sock 以启用 Web 面板一键拉取镜像更新
-      # - /var/run/docker.sock:/var/run/docker.sock
-      # 可选：挂载本地国产 STRM 目录以零网盘写操作输出 poster.jpg / fanart.jpg
-      # - ./strm_cn:/strm_cn
-
-  metatube:
-    image: ghcr.io/metatube-community/metatube-server:latest
-    container_name: metatube
-    restart: unless-stopped
-    command:
-      - "-dsn"
-      - "/config/metatube.db"
-    environment:
-      - GIN_MODE=release
-      - TZ=Asia/Shanghai
-      - REQUEST_TIMEOUT=15s
-      # - HTTP_PROXY=http://192.168.1.10:7890
-      # - HTTPS_PROXY=http://192.168.1.10:7890
-      # - NO_PROXY=localhost,127.0.0.1,kurakeep,metatube
-    volumes:
-      - ./metatube:/config
-    ports:
-      - "18219:8080"
-```
-
-### 2. 启动容器
-
-默认直接拉取 GitHub Actions 自动构建的 GHCR 多架构镜像（支持 `linux/amd64` 与 `linux/arm64`）：
-
-```bash
-docker compose pull
-docker compose up -d
-```
-
-> 若你在本地修改了源码并希望基于本地代码构建，可将 [docker-compose.yml](docker-compose.yml) 中的 `image:` 替换为 `build: .` 后执行 `docker compose up -d --build`。
-
-启动后在浏览器访问 `http://<NAS_IP>:18218`，输入你设置的用户名与密码登录控制台（默认 `admin` / `kurakeep`）：
-
-1. 首次登录先在「系统设置 → 账号与更新」修改默认密码。
-2. 在「云盘与资料源」填写 CloudDrive2 的地址和令牌，或 115 的 Cookie。按需点击「测试连接」。
-3. 选择收件箱和各分类的存放目录，保存设置。使用 MetaTube 时可在「影片资料源」填写服务地址，Compose 默认使用 `http://metatube:8080`。
-4. 在工作台预览文件去向。需要逐个选择影片时，进入「手动整理」。
-
-### 3. Emby / Jellyfin 共用 `metatube-server` 容器
-
-本编排自带的 `metatube` 容器不仅服务于 KuraKeep，还可直接被 Emby / Jellyfin 的 **MetaTube 插件** 复用，共享同一份 `/config/metatube.db` 元数据缓存：
-
-- **场景 A：Emby 在宿主机或另一台设备 / 独立 Docker 网络中**
-  - 在 Emby 的 MetaTube 插件设置中，将 **MetaTube Server** 地址填为：`http://<NAS_IP>:18219`
-- **场景 B：Emby 与 KuraKeep 部署在同一 Docker Compose 网络中**
-  - 在 Emby 的 MetaTube 插件设置中，直接填写同网段内网地址：`http://metatube:8080`（此时可把 `docker-compose.yml` 中 `metatube` 的 `ports: ["18219:8080"]` 注释掉，避免额外暴露端口）。
-- **可选 Token 安全加固**：如果在 `metatube` 的 `command` 中启用了 `-token`，请在 KuraKeep「系统设置」的 MetaTube Token 以及 Emby MetaTube 插件中填入相同密钥。
-- **MetaTube 刮削超时 / 代理配置排查**：
-  - 若工作台出现 `context deadline exceeded` 超时报错，通常是因为容器直连海外数据源受阻或单个站点挂死。建议在 `docker-compose.yml` 的 `metatube.environment` 中配置 `HTTP_PROXY` / `HTTPS_PROXY` 指向局域网代理，并设置 `REQUEST_TIMEOUT=15s`。
-  - 修改后重启容器，在「系统设置」点击「探测 MetaTube」即可实测并发刮削样例番号 `SSIS-001` 的真实连通性与延迟。
-
-### 4. 自动构建与多架构镜像
-
-仓库内置 [.github/workflows/docker.yml](.github/workflows/docker.yml) 工作流：每次推送到 `main` 分支或创建 `v*` 标签时，会自动运行 Go / TypeScript 检查与全量单测，并构建发布 `linux/amd64` 与 `linux/arm64` 双架构镜像至：
+两个花括号变量只填在 Article 里。KuraKeep 将这两层目录下面的每个文件或文件夹视为一部作品。以「4K原版」下的「国产品牌」为例，映射到国产库后，默认清洗规则会去掉文件名中的画质标记。
 
 ```text
-ghcr.io/agonie0v0/kurakeep:latest
+下载后  /115open/Article/4K原版/国产品牌/城市漫步 1080p.mp4
+入库后  /115open/媒体库/国产/城市漫步/城市漫步.mp4
 ```
 
-> **提示**：首次通过 Actions 推送 GHCR 镜像包后，请在 GitHub 仓库右侧 **Packages -> kurakeep -> Package settings** 确认包可见性为 **Public**，这样任意 NAS 即可免登录直接 `docker pull`。
+![Article 联动页面展示专用收件箱、保存模板、实际分类、映射和试分结果](docs/images/article.png)
 
-本地手动多架构构建（可选）：
+「4K」「VR」「中文字幕」等板块可能包含多种来源。KuraKeep 会继续核对子分类和文件名。如果同一个「国产品牌」目录下出现 `SSIS-001.mp4`，目录分类与日区番号冲突，正式整理会把文件留在原处并将作品加入「待确认」。
+
+Article 扫描会跳过仍在下载的作品，保留没有合格视频的文件夹和未移动的附件。板块较多时，定时任务会分批轮询。清空专用收件箱路径并保存即可暂停联动，已有映射会保留。[完整配置与分类示例](ARTICLE.md)
+
+## 自动入库
+
+在「自动整理 → 整理计划」打开「定时整理」，保留「自动整理仅预览」，点击「保存整理计划」。核对一轮整理记录后，关闭「自动整理仅预览」并再次保存。计划对所有已配置的收件箱生效。同一批目录由一台实例执行定时整理即可。
+
+| 计划设置 | 初始值 | 用途 |
+| --- | --- | --- |
+| 定时整理 | 关闭 | 开启后默认每 30 分钟（1,800 秒）检查一次收件箱 |
+| 自动整理仅预览 | 开启 | 自动任务只生成预览记录 |
+| 修改后等待 | 10 分钟 | 给刚下载或仍在写入的文件留出时间 |
+| 每次最多整理 / 修改云盘 | 20 项 / 60 次 | 限制单轮处理量，默认操作间隔为 3–8 秒 |
+
+使用 Article 时，可将「检查收件箱间隔」设为 `600` 秒。「离线完成后自动整理」可保持关闭，定时扫描也能发现已从离线任务列表消失的作品。
+
+### 封面、NFO 与 Emby
+
+- **国产影片封面**　在「系统设置 → 封面与资料」选择保存位置。可优先使用包内图片，或通过 FFmpeg 读取视频片段生成 `poster.jpg` 和 `fanart.jpg`。需要 `movie.nfo` 时开启「保存影片信息（NFO）」。
+- **本地 STRM**　将已有的 STRM 目录挂载到容器，填写容器内可写路径。STRM 文件由现有的同步服务生成。选择「回传网盘」或「本地 + 网盘」会产生云盘写入。
+- **Emby**　在「系统设置 → 通知与 Emby」填写服务地址和 API Key，启用联动并添加目录对应关系。例如云盘路径 `/115open/媒体库` 对应 Emby 可见的 `/media/媒体库`。按同步耗时设置刷新延迟，在「媒体库维护 → Emby 同步」查看结果。
+
+## 日常使用
+
+| 需要做什么 | 入口 |
+| --- | --- |
+| 提交磁力、ED2K、HTTP 链接或种子文件 | 在「离线任务」提交，支持的任务类型取决于云盘。点「同步云端」刷新本地列表 |
+| 调整命名模板、词表或来源黑名单 | 「命名规则」编辑，「规则测试」试跑文件名或对比历史结果 |
+| 复用人工纠正过的标题 | 「学习与别名」查看学习建议、维护标题别名 |
+| 查重、批量重命名、检查失效文件 | 「媒体库维护」 |
+| 接收整理结果和异常通知 | 「系统设置 → 通知与 Emby」配置 Telegram、Bark 或 Webhook |
+| 跨设备同步主题和配色 | 「系统设置 → 外观与主题」自动同步同一实例的外观。封面隐私按浏览器保存，跟随系统时各设备自行切换深浅色 |
+
+## 备份与更新
+
+先在「检查与备份 → 备份与恢复」点「立即备份」，将 `./data/backups` 中的数据库快照复制到其他位置。数据库备份包含配置和整理历史，云盘影片需单独备份。分享配置时选择「导出配置（隐藏密钥）」。
+
+使用仓库默认的 `ghcr.io/agonie0v0/kurakeep:latest` 镜像时，在原 Compose 目录更新 KuraKeep。
 
 ```bash
-docker buildx build --platform linux/amd64,linux/arm64 -t kurakeep:latest .
+docker compose pull kurakeep
+docker compose up -d --no-deps kurakeep
 ```
 
-6. **Web 面板检查更新与平滑自更新**
-   - 顶栏提示可用更新。进入 **「系统设置 → 账号与更新」** 可检查 GitHub 仓库最新提交与 Release，查看近期更新摘要。
-   - 若在 `docker-compose.yml` 中挂载了 `/var/run/docker.sock:/var/run/docker.sock`，点击 **「立即更新并重启」** 后系统会实时推送镜像下载进度，拉取完成后通过新版镜像自举一次性临时容器完成无缝切换；若新容器启动异常还会自动回滚恢复旧容器，零额外常驻守护容器。
-7. **国产资源自动封面、极简 `movie.nfo` 与防假片校验**
-   - 国产入库时优先提取并校验包内自带合规图片（自动排除 `<20KB` 小图、二维码、发布页横幅和纯色废图）；若无合适图片，则对已归档视频通过 `ffmpeg` 进行 HTTP Range 远程多帧定位抽帧（按配置的百分比分段抓单帧，自动剔除黑屏并择优）并智能裁剪为 `2:3` `poster.jpg` 与 `16:9` `fanart.jpg`。
-   - 开启 **「国产自动生成极简 movie.nfo」** 与 **「抽帧零成本防假片校验」** 后，可同步投递 Emby/Jellyfin 兼容 UTF-8 XML 元数据，并复用已抽 3 帧计算 `dHash` 识别静止广告假片（仅标疑不阻塞入库）。
-   - **保存位置可在设置页灵活三选一**：仅写入本地挂载的 CMS/STRM 目录（`local_strm`，零 115 上传零风控）、直接上传回 115/CD2 同目录（`cloud`）、或两处双写（`both`）。
-   - **封面管理** 在工作台「最近入库」或「媒体库」中点击影片可查看详情，支持指定秒数重新抽帧、本地上传图片或通过图片 URL 替换封面。
+需要固定版本时，在 Compose 中使用对应的镜像标签，例如 `ghcr.io/agonie0v0/kurakeep:1.1.3`。升级至支持外观同步的版本时，先用已设好主题和配色的浏览器登录，服务器会采用首份自定义外观。[版本记录](https://github.com/Agonie0v0/kurakeep/releases)
 
----
+## 常见问题
 
-## 本地开发与测试（Windows PowerShell 7）
+**为什么预览按钮是灰色的？**
 
-### 环境要求
+确认已保存云盘连接、至少一个收件箱和一个已启用分类的存放目录。若使用分类专属收件箱，请给同一分类设置存放目录。Article 页面有未保存的更改时，先点「保存联动」。
 
-- **Go**: `1.24.5+`（若未加入全局 `PATH`，`dev.ps1` 会自动检测并临时注入 `C:\Go\bin` 且设置 `GOTOOLCHAIN=local`）
-- **Node.js**: `22+` / `npm 10+`
-- **PowerShell**: `PowerShell 7 (pwsh)`
+**为什么预览中有待确认项，队列里却找不到？**
 
-### 一键热重载启动
+预览只在「整理记录」里标记预计结果。正式整理遇到冲突时才会把作品加入队列。也可以在「手动整理 → 按目录整理」勾选作品，点「加入待确认」。
 
-在仓库根目录直接执行 [dev.ps1](dev.ps1)：
+**为什么 115 暂停访问？**
 
-```powershell
-./dev.ps1
-```
+同一实例的 115 直连请求串行执行，常规请求至少间隔 1 秒，写请求之间至少间隔 3 秒。遇到验证码、IP 异常或 HTTP 429 时，客户端至少暂停 30 分钟，更长的 `Retry-After` 优先。可在「运行日志」查看原因。
 
-脚本会自动完成以下工作：
-1. 自动补齐前端依赖（若缺少 `frontend/node_modules` 则自动运行 `npm install`）。
-2. 启动 Vite 开发服务器（监听 `:5173`，将 `/api` 请求自动代理至后端 `:8080`）。
-3. 编译并启动临时二进制 `bin/kurakeep-dev.exe`（监听 `:8080`，数据目录 `./data`，默认密码 `kurakeep` 或读取当前 `$env:KURAKEEP_PASSWORD`）。
-4. 轮询监听 `cmd/` 与 `internal/` 下所有 `.go` 文件（500ms 防抖），保存代码后自动重新编译并热重启后端。
-5. 按 `Ctrl+C` 自动清理并退出前后端全部进程。
+**日区资料匹配失败怎么办？**
 
-开发调试请在浏览器打开：`http://127.0.0.1:5173`。
+在「系统设置 → 云盘与资料源 → 影片资料源」点「测试 MetaTube」。使用仓库编排时检查地址是否为 `http://metatube:8080`。若设置了 MetaTube Token，两端需填写相同的值。超时时用 `docker compose logs --tail=100 metatube` 查看具体失败的资料源。
 
-### 常用校验与测试命令
+## 参考资料
 
-```powershell
-# 如 Go 不在默认 PATH，先执行（纯 Go，禁用 CGO）：
-$env:PATH = "C:\Go\bin;$env:PATH"; $env:GOTOOLCHAIN = "local"; $env:CGO_ENABLED = "0"
+<details>
+<summary>环境变量与旧版迁移</summary>
 
-# 运行全部 Go 静态检查与单元测试
+| 环境变量 | 默认值或用途 |
+| --- | --- |
+| `KURAKEEP_DATA_DIR` | 容器内为 `/data`，直接运行程序时为 `./data` |
+| `KURAKEEP_PORT` | 应用监听端口 `8080` |
+| `KURAKEEP_USERNAME`、`KURAKEEP_PASSWORD` | 初始登录凭据。在「系统设置 → 账号与更新」修改后，以数据库中的账号和密码为准 |
+| `KURAKEEP_DOCKER_SOCK` | Web 更新使用的 Docker Socket，默认 `/var/run/docker.sock`。启用前需挂载，容器会获得管理宿主机 Docker 的权限 |
+| `KURAKEEP_UPDATE_IMAGE` | Web 更新拉取的镜像，默认读取当前容器镜像 |
+| `TZ` | 仓库编排使用 `Asia/Shanghai` |
+
+从 Python 版 Rinse 迁移时，保留原来的 `./config/config.json` 作为参考，新建 `./data` 和 `./metatube`。登录后重新填写云盘凭据、收件箱和存放目录，先运行一次预览。
+
+</details>
+
+<details>
+<summary>本地开发与测试</summary>
+
+准备 Go 1.24.5 或更高版本和 Node.js 22。React 前端构建到 `web/dist`，由 Go 嵌入可执行文件。在仓库根目录运行以下命令。
+
+```bash
+npm ci --prefix frontend
+npm run build --prefix frontend
 go vet ./...
 go test -count=1 ./...
-
-# 前端 TypeScript 类型检查与生产构建（输出到 web/dist/）
-Push-Location frontend
-npx tsc --noEmit
-npm run build
-Pop-Location
 ```
 
----
+Windows 用户可在 PowerShell 7 中运行 `./dev.ps1`，访问 `http://127.0.0.1:5173`。Vite 会将 `/api` 请求转发至 `:8080`。[开发脚本](dev.ps1) · [持续集成](.github/workflows/docker.yml) · [工作台基准测试](internal/api/panel_bench_test.go) · [媒体库基准测试](internal/db/summary_bench_test.go)
 
-## 环境变量说明
-
-| 变量名 | 默认值 | 说明 |
-| --- | --- | --- |
-| `KURAKEEP_DATA_DIR` | Docker: `/data`<br>本地开发: `./data` | SQLite 数据库（`kurakeep.db`）存储目录，包含系统配置、词表、运行批次、入库历史、待确认队列、日志与会话密钥（向后兼容 `RINSE_DATA_DIR`）。 |
-| `KURAKEEP_PORT` | `8080` | Web 服务与 API 监听端口（向后兼容 `RINSE_PORT`）。 |
-| `KURAKEEP_USERNAME` | `admin` | 初始管理员登录用户名（首次启动数据库尚无自定义用户名记录时生效；校验不区分大小写，向后兼容 `RINSE_USERNAME` / `WEB_USERNAME`）。 |
-| `KURAKEEP_PASSWORD` | `kurakeep` | 初始管理员登录密码（首次启动数据库尚无密码记录时生效；部署务必修改；向后兼容 `RINSE_PASSWORD` / `WEB_PASSWORD`）。 |
-| `KURAKEEP_DOCKER_SOCK` | `/var/run/docker.sock` | Docker Engine Socket 路径覆盖，用于非标准 Docker Socket 宿主机开启 Web 在线更新。 |
-| `KURAKEEP_UPDATE_IMAGE` | 自动读取当前容器镜像 | 显式覆盖面板一键更新时拉取的目标镜像名与标签。 |
-| `TZ` | `Asia/Shanghai` | 容器与日志/统计按天聚合所使用的时区。 |
-
-> **安全提示** 登录后可在 **「系统设置 → 账号与更新」** 修改管理员用户名与密码。系统将用户名与密码哈希保存在 `kurakeep.db`。设置页以掩码显示敏感凭据，保存时留空密钥字段可保留原值。在 **「检查与备份 → 备份与恢复」** 导出配置时，默认全量 JSON 会自动脱敏密钥。
-
----
-
-## 从旧版 Rinse (v1 Python) 升级说明
-
-KuraKeep 使用 Go + React 全面重构了存储引擎、前端交互与日区处理能力，相比 v1 Python 版本有以下重要变化：
-
-1. **持久化卷路径与格式变更**
-   - **v1**：挂载 `./config:/config`（环境变量 `RINSE_CONFIG_DIR=/config`），使用 `config.json`、`history.jsonl`、`cleaner.log`。
-   - **KuraKeep**：改用挂载 `./data:/data`（环境变量 `KURAKEEP_DATA_DIR=/data`），全部状态统一存入单文件 SQLite（`/data/kurakeep.db`，启用 WAL 模式）。
-   - **升级建议**：新建 `./data` 与 `./metatube` 目录启动 KuraKeep，保留原 `./config/config.json` 作为参考，登录后在 Web 控制台重新填写凭据与目录路由，并先用默认 **干跑模式** 验证一轮。
-2. **密码与鉴权方式升级**
-   - 环境变量由 `WEB_USERNAME` / `RINSE_USERNAME` 与 `WEB_PASSWORD` / `RINSE_PASSWORD` 升级为 `KURAKEEP_USERNAME` 与 `KURAKEEP_PASSWORD`（**代码仍自动向后兼容旧变量**；从旧版数据库升级且无自定义用户名记录时默认使用环境变量或 `admin`）。
-   - 登录方式从 v1 的浏览器原生 HTTP Basic 弹窗升级为独立登录页 + 会话 Cookie，并支持在网页端直接修改密码。
-3. **新增 MetaTube Sidecar 容器**
-   - 默认通过 `docker-compose.yml` 同编排启动 `metatube-server` 供日区番号刮削；若只整理国产资源，可在「系统设置」关闭 MetaTube 或仅配置 `cn_inbox` -> `cn_library`。
-4. **目录路由映射调整**
-   - v1 的单组 `inbox` -> `library` 扩展为 `mixed_inbox` / `jav_inbox` / `cn_inbox` -> `jav_library` / `cn_library`；仅需国产洗名时，配置 `cn_inbox` + `cn_library`（或 `mixed_inbox` + `cn_library`）即可获得一致行为。
-
-## v1.1.0 本地性能基准
-
-测试环境为 Windows x64、i5-13600KF、Go 1.26.12，使用临时 SQLite 文件和合成数据。表中为三轮 `ns/op` 的中位数，单位为毫秒。`PostWrite` 每次计入一次写入和随后的读取，`Repeat` 连续读取同一份数据。
-
-| 操作 | 写入后读取（基线 → 新版） | 写入后提速 | 重复读取（基线 → 新版） |
-| --- | ---: | ---: | ---: |
-| 面板统计和角标，1 万条 | 165.58 → 4.66 | 35.5 倍 | 165.03 → 0.340 |
-| 概览统计，5 万条 | 115.78 → 5.44 | 21.3 倍 | 114.77 → 0.016 |
-| 媒体库第一页，5 万条取 24 条 | 33.86 → 1.93 | 17.5 倍 | 32.88 → 0.235 |
-| 媒体库摘要，5 万条 | 319.16 → 136.90 | 2.3 倍 | 318.16 → 0.096 |
-
-面板基准在同一版后端分别计时，每组接口并行调用。`lists` 对应旧版启动时获取状态、概览、配置、待确认、重复组、死链、Emby 和学习建议的 8 个请求。`panel` 计入 `/api/panel` 和 `/api/panel/connections`，v1.1.1 的工作台只读取本地连接检查记录。样本含 100 条死链和 1,000 条 Emby 待验收记录，写入时切换一条记录的画质。写入后两组响应的原始 JSON 总量分别为 700,659 和 8,322 字节。计时覆盖处理函数和 JSON 编码，外部探测关闭。实际首屏还受鉴权、离线任务、网络和浏览器渲染影响。云盘写入仍遵循限速与退避配置。[面板基准源码](internal/api/panel_bench_test.go)
-
-其余三项直接测量数据库方法，写入时切换一条记录的入库状态。复现基线时，将当前的 `internal/db/summary_bench_test.go` 复制到提交 `456a200` 的同一目录，在该版本根目录运行第二条命令。[数据库基准源码](internal/db/summary_bench_test.go)
-
-```powershell
-go test ./internal/api -run '^$' -bench '^BenchmarkPanelBootstrap$' -benchmem -count 3 -benchtime 1s
-go test ./internal/db -run '^$' -bench '^BenchmarkLibraryReads$' -benchmem -count 3 -benchtime 1s
-```
+</details>
