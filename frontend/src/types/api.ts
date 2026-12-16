@@ -881,6 +881,17 @@ export interface DeadlinkConfig {
   batch_limit: number;
 }
 
+export interface ArticleRule {
+  section: string;
+  category: string;
+  target: string;
+}
+
+export interface ArticleConfig {
+  inbox: string;
+  rules: ArticleRule[];
+}
+
 export interface PublicAppConfig {
   backend: BackendType;
   cd2_address: string;
@@ -889,6 +900,7 @@ export interface PublicAppConfig {
   cookies_115_set: boolean;
   cookies_115_masked: string;
   mixed_inbox: string;
+  article: ArticleConfig;
   jav_inbox: string;
   cn_inbox: string;
   jav_library: string;
@@ -913,6 +925,7 @@ export interface AppConfigPatch {
   cd2_token?: string;
   cookies_115?: string;
   mixed_inbox?: string;
+  article?: ArticleConfig;
   jav_inbox?: string;
   cn_inbox?: string;
   jav_library?: string;

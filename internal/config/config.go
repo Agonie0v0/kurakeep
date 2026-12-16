@@ -81,6 +81,7 @@ type AppConfig struct {
 	Cookies115 string `json:"cookies_115"`
 
 	MixedInbox string           `json:"mixed_inbox"`
+	Article    ArticleConfig    `json:"article"`
 	JavInbox   string           `json:"jav_inbox"`
 	CnInbox    string           `json:"cn_inbox"`
 	JavLibrary string           `json:"jav_library"`
@@ -242,6 +243,7 @@ type PublicAppConfig struct {
 	Cookies115Set    bool                 `json:"cookies_115_set"`
 	Cookies115Masked string               `json:"cookies_115_masked"`
 	MixedInbox       string               `json:"mixed_inbox"`
+	Article          ArticleConfig        `json:"article"`
 	JavInbox         string               `json:"jav_inbox"`
 	CnInbox          string               `json:"cn_inbox"`
 	JavLibrary       string               `json:"jav_library"`
@@ -336,6 +338,7 @@ type AppConfigPatch struct {
 	Cd2Token   *string              `json:"cd2_token"`
 	Cookies115 *string              `json:"cookies_115"`
 	MixedInbox *string              `json:"mixed_inbox"`
+	Article    *ArticleConfig       `json:"article"`
 	JavInbox   *string              `json:"jav_inbox"`
 	CnInbox    *string              `json:"cn_inbox"`
 	JavLibrary *string              `json:"jav_library"`
@@ -604,6 +607,7 @@ func DefaultConfig() AppConfig {
 	return AppConfig{
 		Backend:    BackendCD2,
 		Categories: DefaultCategories(),
+		Article:    ArticleConfig{Rules: []ArticleRule{}},
 		MetaTube: MetaTubeConfig{
 			Enabled:          true,
 			BaseURL:          "http://metatube:8080",
@@ -703,6 +707,7 @@ func MaskSecret(secret string) string {
 // Clone returns a deep copy of AppConfig with independent slice backing arrays.
 func (c AppConfig) Clone() AppConfig {
 	out := c
+	out.Article.Rules = slices.Clone(c.Article.Rules)
 	if c.MetaTube.ProviderPriority != nil {
 		out.MetaTube.ProviderPriority = slices.Clone(c.MetaTube.ProviderPriority)
 	}
@@ -759,6 +764,7 @@ func (c *AppConfig) Normalize() {
 	c.Cd2Token = normalizeSecretValue(c.Cd2Token)
 	c.Cookies115 = normalizeSecretValue(c.Cookies115)
 	c.MixedInbox = strings.TrimSpace(c.MixedInbox)
+	c.Article.normalize()
 	c.JavInbox = strings.TrimSpace(c.JavInbox)
 	c.CnInbox = strings.TrimSpace(c.CnInbox)
 	c.JavLibrary = strings.TrimSpace(c.JavLibrary)
@@ -981,7 +987,7 @@ func (c AppConfig) Configured() bool {
 		return false
 	}
 
-	mixedReady := strings.TrimSpace(c.MixedInbox) != ""
+	mixedReady := strings.TrimSpace(c.MixedInbox) != "" || strings.TrimSpace(c.Article.Inbox) != ""
 	hasLib := false
 	hasOwnRoute := false
 	for _, cat := range c.EnabledCategories() {
@@ -1083,6 +1089,7 @@ func (c AppConfig) ToPublic() PublicAppConfig {
 		Cookies115Set:    cloned.Cookies115 != "",
 		Cookies115Masked: MaskSecret(cloned.Cookies115),
 		MixedInbox:       cloned.MixedInbox,
+		Article:          cloned.Article,
 		JavInbox:         javInbox,
 		CnInbox:          cnInbox,
 		JavLibrary:       javLib,
@@ -1168,6 +1175,10 @@ func (c *AppConfig) ApplyUpdate(patch AppConfigPatch) {
 	applySecretPatch(&c.Cookies115, patch.Cookies115)
 	if patch.MixedInbox != nil {
 		c.MixedInbox = *patch.MixedInbox
+	}
+	if patch.Article != nil {
+		c.Article = *patch.Article
+		c.Article.Rules = slices.Clone(patch.Article.Rules)
 	}
 	if patch.Categories != nil {
 		c.Categories = cloneCategorySlice(*patch.Categories)

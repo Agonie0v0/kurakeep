@@ -81,7 +81,8 @@ export function extractInboxTargetsFromRoots(
 ): OfflineTargetOption[] {
   if (!roots || !Array.isArray(roots.items)) return [];
   return roots.items
-    .filter((r) => r.tag === 'inbox' || r.key.endsWith('_inbox'))
+    // Article scans works below two routing levels, never directly under its root.
+    .filter((r) => r.key !== 'article_inbox' && (r.tag === 'inbox' || r.key.endsWith('_inbox')))
     .map((r) => ({
       key: r.key,
       label: r.label,

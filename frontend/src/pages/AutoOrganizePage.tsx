@@ -61,6 +61,7 @@ import type {
 } from '../types/api';
 import { RunsRollbackTab } from './ops/RunsRollbackTab';
 import './settings/setup.css';
+import { articleConfigError } from './settings/ArticleSection';
 import {
   EngineCoreSection,
   EnginePolicySection,
@@ -171,17 +172,18 @@ function normalizeAppConfig(rawCfg: PublicAppConfig): PublicAppConfig {
   );
 }
 
-function serializeRoutes(cfg: PublicAppConfig): string {
+function editableRoutes(cfg: PublicAppConfig) {
   const cats = resolveFallbackCategories(cfg);
   const synced = applyCategoriesSync(cfg, cats);
-  return JSON.stringify({
+  return {
     mixed_inbox: synced.mixed_inbox,
+    article: synced.article,
     jav_inbox: synced.jav_inbox,
     cn_inbox: synced.cn_inbox,
     jav_library: synced.jav_library,
     cn_library: synced.cn_library,
     categories: cats,
-  });
+  };
 }
 
 export function AutoOrganizePage({
@@ -308,11 +310,10 @@ export function AutoOrganizePage({
     }
   }, [currentTab, autoFollowLogs, lastLogId, recentLiveLogs.length]);
 
-  const routesDirty = Boolean(
-    config &&
-      baselineConfig &&
-      serializeRoutes(config) !== serializeRoutes(baselineConfig),
-  );
+  const routeChanges = config && baselineConfig
+    ? changedFields(editableRoutes(baselineConfig), editableRoutes(config))
+    : {};
+  const routesDirty = Object.keys(routeChanges).length > 0;
 
   const engineChanges = config && baselineConfig ? changedFields(baselineConfig.engine, config.engine) : {};
   const scheduleDirty = Object.keys(engineChanges).length > 0;
@@ -434,6 +435,7 @@ export function AutoOrganizePage({
             {
               ...prev,
               mixed_inbox: baselineConfig.mixed_inbox,
+              article: baselineConfig.article,
             },
             baseCats,
           )
@@ -443,17 +445,16 @@ export function AutoOrganizePage({
 
   const handleSaveRoutes = async () => {
     if (!config || savingRoutes) return;
+    const articleError = articleConfigError(routeChanges.article);
+    if (articleError) {
+      toast.warning('请检查 Article 联动', articleError);
+      return;
+    }
     setSavingRoutes(true);
     try {
-      const categoriesPayload = resolveFallbackCategories(config);
-      const syncedConfig = applyCategoriesSync(config, categoriesPayload);
       const updated = await api.updateConfig({
-        mixed_inbox: syncedConfig.mixed_inbox.trim(),
-        jav_inbox: syncedConfig.jav_inbox,
-        cn_inbox: syncedConfig.cn_inbox,
-        jav_library: syncedConfig.jav_library,
-        cn_library: syncedConfig.cn_library,
-        categories: categoriesPayload,
+        ...routeChanges,
+        mixed_inbox: routeChanges.mixed_inbox?.trim(),
       });
       const savedNormalized = normalizeAppConfig(updated);
       const savedDraft = normalizeAppConfig(updated);
@@ -902,6 +903,16 @@ export function AutoOrganizePage({
               ) : savedConfig ? (
                 <>
                   <div className="ow-route-list" data-testid="auto-organize-routes-overview">
+                    {savedConfig.article?.inbox && (
+                      <div className="ow-route-row">
+                        <span className="ow-route-name">Article 联动</span>
+                        <div className="ow-route-flow">
+                          <span className="ow-route-path">{savedConfig.article.inbox}</span>
+                          <span className="ow-route-arrow" aria-hidden="true">→</span>
+                          <span>按板块和分类整理</span>
+                        </div>
+                      </div>
+                    )}
                     {savedEnabledCategories.length === 0 ? (
                       <div className="panel-body">
                         <EmptyState
@@ -913,7 +924,8 @@ export function AutoOrganizePage({
                     ) : (
                       savedEnabledCategories.map((cat) => {
                         const colorMeta = getCategoryColorMeta(cat.color);
-                        const sourceInbox = cat.inbox_dir || savedConfig.mixed_inbox || '未选收件箱';
+                        const sourceInbox = cat.inbox_dir || savedConfig.mixed_inbox ||
+                          (savedConfig.article?.inbox ? 'Article' : '未选收件箱');
                         return (
                           <div key={cat.id} className="ow-route-row">
                             <div className="ow-route-head">

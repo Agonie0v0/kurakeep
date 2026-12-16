@@ -166,6 +166,8 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/review/{id}/restore", s.handleRestoreReview)
 
 			priv.Post("/sandbox/test", s.handleTestSandbox)
+			priv.Post("/article/classify", s.handleClassifyArticle)
+			priv.Post("/article/directories", s.handleArticleDirectories)
 			priv.Post("/sandbox/replay", s.handleReplaySandbox)
 
 			priv.Get("/learn/candidates", s.handleListLearnCandidates)

@@ -762,57 +762,93 @@ func (c *Cd2Client) probeOfflineTarget(ctx context.Context, target cd2CloudTarge
 	return false, nil, nil, lastErr
 }
 
-func (c *Cd2Client) listAllOfflineFiles(ctx context.Context, cloudName, cloudAccountID, pathRef string) ([]cd2OfflineFile, *cd2OfflineStatus, error) {
-	const maxPages = 1
-	var allFiles []cd2OfflineFile
-	var statusOut *cd2OfflineStatus
-	seen := make(map[string]struct{})
-
-	for page := uint32(1); page <= maxPages; page++ {
-		if err := checkContextCanceled(ctx); err != nil {
-			return nil, nil, err
-		}
-		callCtx, cancel := c.offlineCallContext(ctx)
-		req := cd2OfflineFileListAllRequest{
-			CloudName:      cloudName,
-			CloudAccountID: cloudAccountID,
-			Page:           page,
-			Path:           cleanCD2Path(pathRef),
-		}
-		var resp cd2OfflineFileListAllResult
-		err := c.conn.Invoke(callCtx, cd2MethodListAllOfflineFiles, &req, &resp)
-		cancel()
-		if err != nil {
-			return nil, nil, err
-		}
-		if statusOut == nil && resp.Status != nil {
-			statusOut = resp.Status
-		}
-		if resp.PageNo > 0 && resp.PageNo < page {
-			break
-		}
-		newCount := 0
-		for _, f := range resp.OfflineFiles {
-			k := offlineFileWireDedupKey(f)
-			if _, ok := seen[k]; ok {
-				continue
-			}
-			seen[k] = struct{}{}
-			allFiles = append(allFiles, f)
-			newCount++
-		}
-		if newCount == 0 || resp.PageCount == 0 || page >= resp.PageCount {
-			break
-		}
-	}
-	return allFiles, statusOut, nil
+func (c *Cd2Client) offlinePage(ctx context.Context, req cd2OfflineFileListAllRequest) (cd2OfflineFileListAllResult, error) {
+	callCtx, cancel := c.offlineCallContext(ctx)
+	defer cancel()
+	var resp cd2OfflineFileListAllResult
+	err := c.conn.Invoke(callCtx, cd2MethodListAllOfflineFiles, &req, &resp)
+	return resp, err
 }
 
-func offlineFileWireDedupKey(f cd2OfflineFile) string {
-	if h := strings.ToLower(strings.TrimSpace(f.InfoHash)); h != "" {
-		return "h:" + h
+func (c *Cd2Client) listAllOfflineFiles(ctx context.Context, cloudName, cloudAccountID, pathRef string) ([]cd2OfflineFile, *cd2OfflineStatus, error) {
+	if err := checkContextCanceled(ctx); err != nil {
+		return nil, nil, err
 	}
-	return "u:" + strings.TrimSpace(f.URL) + "|" + strings.TrimSpace(f.Name)
+	resp, err := c.offlinePage(ctx, cd2OfflineFileListAllRequest{
+		CloudName: cloudName, CloudAccountID: cloudAccountID, Page: 1, Path: cleanCD2Path(pathRef),
+	})
+	return resp.OfflineFiles, resp.Status, err
+}
+
+// Match before account/root deduplication: one account may be mounted more
+// than once, and nested mounts can represent entirely different accounts.
+func cd2SnapshotTarget(apis []cd2CloudAPI, inbox string) cd2CloudTarget {
+	path := cleanCD2Path(inbox)
+	var target cd2CloudTarget
+	for _, api := range apis {
+		mount := cleanCD2Path(api.Path)
+		if mount == "/" || len(mount) <= len(target.Path) || (path != mount && !strings.HasPrefix(path, mount+"/")) {
+			continue
+		}
+		target = cd2CloudTarget{CloudName: strings.TrimSpace(api.Name), CloudAccountID: strings.TrimSpace(api.UserName), Path: mount}
+	}
+	if target.Path == "" {
+		target.Path = strings.TrimPrefix(cd2RootMountKey(path), "root:")
+	}
+	return target
+}
+
+func (c *Cd2Client) ListOfflineSnapshot(ctx context.Context, requiredPath string, otherPaths []string) (OfflineListResult, error) {
+	if c == nil || c.conn == nil || cleanCD2Path(requiredPath) == "/" {
+		return OfflineListResult{}, &StopRunError{Message: "CloudDrive2 离线任务查询需要有效的 Article 目录"}
+	}
+	apis, err := c.listCloudAPIs(ctx)
+	if err != nil && !isGRPCUnimplemented(err) {
+		return OfflineListResult{}, wrapCD2OfflineErr("GetAllCloudApis", err)
+	}
+	required := cd2SnapshotTarget(apis, requiredPath)
+	res, err := readOfflineSnapshot(ctx, c.BackendName(), func(page int) (offlinePage, error) {
+		if required.CloudName != "" {
+			resp, err := c.offlinePage(ctx, cd2OfflineFileListAllRequest{
+				CloudName: required.CloudName, CloudAccountID: required.CloudAccountID, Path: required.Path, Page: uint32(page),
+			})
+			if err == nil {
+				return offlinePage{index: int(resp.PageNo), pages: int(resp.PageCount), total: int(resp.TotalCount),
+					tasks: convertCD2OfflineFilesWithTarget(resp.OfflineFiles, required)}, nil
+			}
+			// Legacy servers only have an unpaged per-path RPC. Never use it
+			// to mask a failed second page or a failed account query.
+			if page != 1 || !isGRPCUnimplemented(err) {
+				return offlinePage{}, wrapCD2OfflineErr("ListAllOfflineFiles", err)
+			}
+		}
+		resp, err := c.listOfflineByPath(ctx, required.Path, true)
+		if err != nil {
+			return offlinePage{}, wrapCD2OfflineErr("ListOfflineFilesByPath", err)
+		}
+		return offlinePage{tasks: convertCD2OfflineFilesWithTarget(resp.OfflineFiles, required)}, nil
+	})
+	if err != nil {
+		return OfflineListResult{}, fmt.Errorf("%s: %w", required.Path, err)
+	}
+	// Other inboxes can be in this same batch. Keep their usual first page.
+	seen := map[string]bool{cd2QuotaAccountKey(required): true}
+	for _, path := range otherPaths {
+		target := cd2SnapshotTarget(apis, path)
+		key := cd2QuotaAccountKey(target)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		ok, files, _, err := c.probeOfflineTarget(ctx, target, c.forceOfflineRefresh.Load())
+		if isCD2GlobalFatalErr(err) {
+			return OfflineListResult{}, wrapCD2OfflineErr("ListOfflineFiles", err)
+		}
+		if ok {
+			res.Tasks = append(res.Tasks, convertCD2OfflineFilesWithTarget(files, target)...)
+		}
+	}
+	return res, nil
 }
 
 func (c *Cd2Client) resolveCloudAccountForPath(ctx context.Context, targetPath string) (string, string, error) {

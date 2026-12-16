@@ -104,7 +104,7 @@ interface RowMenuState {
 function deriveRootCategoryId(r: ExplorerRootItem): string {
   const explicit = (r.category_id ?? '').trim().toLowerCase();
   if (explicit) return explicit;
-  if (r.key === 'mixed_inbox') return 'mixed';
+  if (r.key === 'mixed_inbox' || r.key === 'article_inbox') return 'mixed';
   if (r.key.endsWith('_inbox')) return r.key.slice(0, -'_inbox'.length).toLowerCase();
   if (r.key.endsWith('_library')) return r.key.slice(0, -'_library'.length).toLowerCase();
   return '';
@@ -259,7 +259,7 @@ function resolveRouteMatch(
   if (bestRoot) {
     return {
       routeHint: deriveInboxRouteHint(bestRoot),
-      matchedInboxRef: bestRoot.ref,
+      matchedInboxRef: bestRoot.key === 'article_inbox' ? currentDir : bestRoot.ref,
     };
   }
   const activeRoot = rootItems.find((r) => r.key === activeKey);

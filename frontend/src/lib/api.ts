@@ -1,5 +1,7 @@
 import type {
   AppConfigPatch,
+  ArticleConfig,
+  ArticleRule,
   AuthMeResponse,
   BackendType,
   BackupItem,
@@ -75,6 +77,11 @@ import type {
   UpdateState,
   WordsConfig,
 } from '../types/api';
+
+export interface ArticleDirectory extends ArticleRule {
+  reason: string;
+  matched_rule_index?: number;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -748,6 +755,24 @@ export const api = {
   resetWords: () => request<WordsConfig>('/api/words/reset', { method: 'POST' }),
 
   // Tests & Dirs & Images & Presets
+  listArticleDirectories: (payload: { article: ArticleConfig; categories: CategoryConfig[] }, signal?: AbortSignal) =>
+    request<{ items: ArticleDirectory[] }>('/api/article/directories', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+    }, { timeoutMs: 120_000 }),
+  classifyArticle: (payload: {
+    section: string;
+    category: string;
+    name: string;
+    article: ArticleConfig;
+    categories: CategoryConfig[];
+  }, signal?: AbortSignal) =>
+    request<{ target: string; number: string; reason: string }>('/api/article/classify', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+    }),
   getCategoryPresets: () =>
     request<{ items: CategoryConfig[] }>('/api/categories/presets'),
   testStorage: (
