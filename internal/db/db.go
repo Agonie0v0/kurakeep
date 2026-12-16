@@ -517,6 +517,12 @@ CREATE INDEX IF NOT EXISTS idx_logs_run_id ON logs(run_id, id DESC);
 	if err := d.initV1Tables(ctx); err != nil {
 		return err
 	}
+	if err := d.initV2Tables(ctx); err != nil {
+		return err
+	}
+	if err := d.migrateV1ToV2(ctx); err != nil {
+		return err
+	}
 
 	if _, err := d.deduplicatePendingReviewItemsLocked(ctx, d.sqlDB); err != nil {
 		return fmt.Errorf("deduplicate pending review items: %w", err)

@@ -1,0 +1,620 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// ScrapeCacheEntry stores a cached scraper response keyed by (provider, query_key).
+type ScrapeCacheEntry struct {
+	ID          int64  `json:"id"`
+	Provider    string `json:"provider"`
+	QueryKey    string `json:"query_key"`
+	PayloadJSON string `json:"payload_json"`
+	Found       bool   `json:"found"`
+	ExpiresAt   int64  `json:"expires_at"`
+	CreatedAt   int64  `json:"created_at"`
+	UpdatedAt   int64  `json:"updated_at"`
+}
+
+// ScrapeJob tracks multi-step scraping & asset-delivery progress for a work.
+type ScrapeJob struct {
+	ID          int64  `json:"id"`
+	JobKey      string `json:"job_key"`
+	MediaItemID int64  `json:"media_item_id"`
+	SourceKey   string `json:"source_key"`
+	Number      string `json:"number"`
+	CategoryID  string `json:"category_id"`
+	Status      string `json:"status"` // pending | running | done | partial_assets | failed | needs_review
+	Step        string `json:"step"`
+	FailedStep  string `json:"failed_step"`
+	Attempts    int    `json:"attempts"`
+	MaxAttempts int    `json:"max_attempts"`
+	ErrorMsg    string `json:"error_msg"`
+	TracesJSON  string `json:"traces_json"`
+	ResultJSON  string `json:"result_json"`
+	CreatedAt   int64  `json:"created_at"`
+	UpdatedAt   int64  `json:"updated_at"`
+	FinishedAt  int64  `json:"finished_at"`
+}
+
+// OrganizePlanRecord stores a persisted organize preview/execution snapshot.
+type OrganizePlanRecord struct {
+	ID           int64  `json:"id"`
+	RunID        int64  `json:"run_id"`
+	SourceKey    string `json:"source_key"`
+	RootID       int64  `json:"root_id"`
+	CategoryID   string `json:"category_id"`
+	OrganizeMode string `json:"organize_mode"`
+	Status       string `json:"status"` // planned | approved | applied | skipped | failed
+	SourcePath   string `json:"source_path"`
+	TargetDir    string `json:"target_dir"`
+	PlanJSON     string `json:"plan_json"`
+	CreatedAt    int64  `json:"created_at"`
+	UpdatedAt    int64  `json:"updated_at"`
+}
+
+// --- scrape_cache ---
+
+// GetScrapeCache returns a non-expired cache entry for (provider, queryKey).
+func (d *DB) GetScrapeCache(ctx context.Context, provider, queryKey string) (*ScrapeCacheEntry, bool, error) {
+	prov := strings.ToUpper(strings.TrimSpace(provider))
+	qk := strings.TrimSpace(queryKey)
+	if prov == "" || qk == "" {
+		return nil, false, nil
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, false, err
+	}
+	defer d.connMu.RUnlock()
+
+	var (
+		e        ScrapeCacheEntry
+		foundInt int
+	)
+	err = sqlDB.QueryRowContext(
+		ctx,
+		`SELECT id, provider, query_key, payload_json, found, expires_at, created_at, updated_at
+		FROM scrape_cache WHERE provider = ? AND query_key = ?`,
+		prov, qk,
+	).Scan(&e.ID, &e.Provider, &e.QueryKey, &e.PayloadJSON, &foundInt, &e.ExpiresAt, &e.CreatedAt, &e.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("get scrape cache (%s, %s): %w", prov, qk, err)
+	}
+	if e.ExpiresAt > 0 && e.ExpiresAt <= time.Now().Unix() {
+		return nil, false, nil
+	}
+	e.Found = foundInt != 0
+	return &e, true, nil
+}
+
+// SetScrapeCache upserts a scrape cache entry with optional TTL expiration.
+func (d *DB) SetScrapeCache(ctx context.Context, provider, queryKey, payloadJSON string, found bool, ttl time.Duration) error {
+	prov := strings.ToUpper(strings.TrimSpace(provider))
+	qk := strings.TrimSpace(queryKey)
+	if prov == "" || qk == "" {
+		return errors.New("provider and query_key are required")
+	}
+	payload := strings.TrimSpace(payloadJSON)
+	if payload == "" {
+		payload = "{}"
+	}
+	now := time.Now().Unix()
+	var expiresAt int64
+	if ttl > 0 {
+		expiresAt = now + int64(ttl.Seconds())
+		if expiresAt == now {
+			expiresAt = now + 1
+		}
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	_, err = sqlDB.ExecContext(
+		ctx,
+		`INSERT INTO scrape_cache (provider, query_key, payload_json, found, expires_at, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(provider, query_key) DO UPDATE SET
+			payload_json = excluded.payload_json,
+			found = excluded.found,
+			expires_at = excluded.expires_at,
+			updated_at = excluded.updated_at`,
+		prov, qk, payload, boolToInt(found), expiresAt, now, now,
+	)
+	if err != nil {
+		return fmt.Errorf("set scrape cache (%s, %s): %w", prov, qk, err)
+	}
+	return nil
+}
+
+// DeleteScrapeCache removes a single scrape cache entry.
+func (d *DB) DeleteScrapeCache(ctx context.Context, provider, queryKey string) error {
+	prov := strings.ToUpper(strings.TrimSpace(provider))
+	qk := strings.TrimSpace(queryKey)
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	_, err = sqlDB.ExecContext(ctx, `DELETE FROM scrape_cache WHERE provider = ? AND query_key = ?`, prov, qk)
+	return err
+}
+
+// ClearScrapeCache clears cached entries for provider (or all providers when empty).
+func (d *DB) ClearScrapeCache(ctx context.Context, provider string) (int64, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return 0, err
+	}
+	defer d.connMu.RUnlock()
+
+	prov := strings.ToUpper(strings.TrimSpace(provider))
+	var res sql.Result
+	if prov == "" {
+		res, err = sqlDB.ExecContext(ctx, `DELETE FROM scrape_cache`)
+	} else {
+		res, err = sqlDB.ExecContext(ctx, `DELETE FROM scrape_cache WHERE provider = ?`, prov)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("clear scrape cache: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// PruneExpiredScrapeCache removes all expired entries from scrape_cache.
+func (d *DB) PruneExpiredScrapeCache(ctx context.Context) (int64, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return 0, err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(ctx, `DELETE FROM scrape_cache WHERE expires_at > 0 AND expires_at <= ?`, time.Now().Unix())
+	if err != nil {
+		return 0, fmt.Errorf("prune scrape cache: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// --- scrape_jobs ---
+
+// CreateScrapeJob persists a new ScrapeJob and populates ID and timestamps.
+func (d *DB) CreateScrapeJob(ctx context.Context, j *ScrapeJob) error {
+	if j == nil {
+		return errors.New("scrape job is nil")
+	}
+	if strings.TrimSpace(j.Status) == "" {
+		j.Status = "pending"
+	}
+	if j.MaxAttempts <= 0 {
+		j.MaxAttempts = 3
+	}
+	if strings.TrimSpace(j.TracesJSON) == "" || !json.Valid([]byte(j.TracesJSON)) {
+		j.TracesJSON = "[]"
+	}
+	if strings.TrimSpace(j.ResultJSON) == "" || !json.Valid([]byte(j.ResultJSON)) {
+		j.ResultJSON = "{}"
+	}
+	now := time.Now().Unix()
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	err = sqlDB.QueryRowContext(
+		ctx,
+		`INSERT INTO scrape_jobs (
+			job_key, media_item_id, source_key, number, category_id,
+			status, step, failed_step, attempts, max_attempts, error_msg,
+			traces_json, result_json, created_at, updated_at, finished_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id, created_at, updated_at`,
+		strings.TrimSpace(j.JobKey), j.MediaItemID, strings.TrimSpace(j.SourceKey),
+		strings.TrimSpace(j.Number), strings.ToLower(strings.TrimSpace(j.CategoryID)),
+		strings.ToLower(strings.TrimSpace(j.Status)), strings.TrimSpace(j.Step), strings.TrimSpace(j.FailedStep),
+		j.Attempts, j.MaxAttempts, j.ErrorMsg, j.TracesJSON, j.ResultJSON, now, now, j.FinishedAt,
+	).Scan(&j.ID, &j.CreatedAt, &j.UpdatedAt)
+	if err != nil {
+		return fmt.Errorf("create scrape job: %w", err)
+	}
+	return nil
+}
+
+// GetScrapeJob fetches a ScrapeJob by ID.
+func (d *DB) GetScrapeJob(ctx context.Context, id int64) (*ScrapeJob, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	row := sqlDB.QueryRowContext(
+		ctx,
+		`SELECT id, job_key, media_item_id, source_key, number, category_id,
+			status, step, failed_step, attempts, max_attempts, error_msg,
+			traces_json, result_json, created_at, updated_at, finished_at
+		FROM scrape_jobs WHERE id = ?`,
+		id,
+	)
+	j, err := scanScrapeJobRow(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, sql.ErrNoRows
+		}
+		return nil, fmt.Errorf("get scrape job %d: %w", id, err)
+	}
+	return &j, nil
+}
+
+// UpdateScrapeJobProgress updates status, current step, failed_step, error, traces, and result JSON.
+func (d *DB) UpdateScrapeJobProgress(ctx context.Context, id int64, status, step, failedStep, errMsg, tracesJSON, resultJSON string) error {
+	st := strings.ToLower(strings.TrimSpace(status))
+	now := time.Now().Unix()
+	var finishedAt int64
+	switch st {
+	case "done", "partial_assets", "failed", "needs_review":
+		finishedAt = now
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
+		ctx,
+		`UPDATE scrape_jobs SET
+			status = COALESCE(NULLIF(?, ''), status),
+			step = ?,
+			failed_step = ?,
+			error_msg = ?,
+			traces_json = CASE WHEN ? != '' THEN ? ELSE traces_json END,
+			result_json = CASE WHEN ? != '' THEN ? ELSE result_json END,
+			updated_at = ?,
+			finished_at = CASE WHEN ? > 0 THEN ? ELSE finished_at END
+		WHERE id = ?`,
+		st, strings.TrimSpace(step), strings.TrimSpace(failedStep), errMsg,
+		strings.TrimSpace(tracesJSON), strings.TrimSpace(tracesJSON),
+		strings.TrimSpace(resultJSON), strings.TrimSpace(resultJSON),
+		now, finishedAt, finishedAt, id,
+	)
+	if err != nil {
+		return fmt.Errorf("update scrape job %d: %w", id, err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// IncrementScrapeJobAttempt increments attempts by 1 and marks the job running.
+func (d *DB) IncrementScrapeJobAttempt(ctx context.Context, id int64) error {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
+		ctx,
+		`UPDATE scrape_jobs SET attempts = attempts + 1, status = 'running', updated_at = ? WHERE id = ?`,
+		time.Now().Unix(), id,
+	)
+	if err != nil {
+		return fmt.Errorf("increment scrape job attempt %d: %w", id, err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// ListScrapeJobs returns scrape jobs optionally filtered by status, ordered newest-first.
+func (d *DB) ListScrapeJobs(ctx context.Context, status string, limit int) ([]ScrapeJob, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var (
+		q    string
+		args []any
+	)
+	st := strings.ToLower(strings.TrimSpace(status))
+	if st == "" || st == "all" {
+		q = `SELECT id, job_key, media_item_id, source_key, number, category_id,
+			status, step, failed_step, attempts, max_attempts, error_msg,
+			traces_json, result_json, created_at, updated_at, finished_at
+		FROM scrape_jobs ORDER BY updated_at DESC, id DESC LIMIT ?`
+		args = []any{limit}
+	} else {
+		q = `SELECT id, job_key, media_item_id, source_key, number, category_id,
+			status, step, failed_step, attempts, max_attempts, error_msg,
+			traces_json, result_json, created_at, updated_at, finished_at
+		FROM scrape_jobs WHERE status = ? ORDER BY updated_at DESC, id DESC LIMIT ?`
+		args = []any{st, limit}
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	rows, err := sqlDB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list scrape jobs: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ScrapeJob, 0)
+	for rows.Next() {
+		j, err := scanScrapeJobRow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan scrape job: %w", err)
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+// ListRetryableScrapeJobs returns failed or partial_assets jobs whose attempts < max_attempts.
+func (d *DB) ListRetryableScrapeJobs(ctx context.Context, limit int) ([]ScrapeJob, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	rows, err := sqlDB.QueryContext(
+		ctx,
+		`SELECT id, job_key, media_item_id, source_key, number, category_id,
+			status, step, failed_step, attempts, max_attempts, error_msg,
+			traces_json, result_json, created_at, updated_at, finished_at
+		FROM scrape_jobs
+		WHERE status IN ('failed', 'partial_assets') AND attempts < max_attempts
+		ORDER BY updated_at ASC, id ASC LIMIT ?`,
+		limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list retryable scrape jobs: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ScrapeJob, 0)
+	for rows.Next() {
+		j, err := scanScrapeJobRow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan retryable scrape job: %w", err)
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+func scanScrapeJobRow(s rowScanner) (ScrapeJob, error) {
+	var j ScrapeJob
+	err := s.Scan(
+		&j.ID, &j.JobKey, &j.MediaItemID, &j.SourceKey, &j.Number, &j.CategoryID,
+		&j.Status, &j.Step, &j.FailedStep, &j.Attempts, &j.MaxAttempts, &j.ErrorMsg,
+		&j.TracesJSON, &j.ResultJSON, &j.CreatedAt, &j.UpdatedAt, &j.FinishedAt,
+	)
+	return j, err
+}
+
+// --- organize_plans ---
+
+// SaveOrganizePlan saves (or upserts by run_id+source_key when source_key is non-empty) an OrganizePlanRecord.
+func (d *DB) SaveOrganizePlan(ctx context.Context, p *OrganizePlanRecord) error {
+	if p == nil {
+		return errors.New("organize plan is nil")
+	}
+	p.SourceKey = strings.TrimSpace(p.SourceKey)
+	p.CategoryID = strings.ToLower(strings.TrimSpace(p.CategoryID))
+	p.OrganizeMode = strings.ToLower(strings.TrimSpace(p.OrganizeMode))
+	if p.OrganizeMode == "" {
+		p.OrganizeMode = "move"
+	}
+	p.Status = strings.ToLower(strings.TrimSpace(p.Status))
+	if p.Status == "" {
+		p.Status = "planned"
+	}
+	if strings.TrimSpace(p.PlanJSON) == "" || !json.Valid([]byte(p.PlanJSON)) {
+		p.PlanJSON = "{}"
+	}
+	now := time.Now().Unix()
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	if p.SourceKey != "" {
+		err = sqlDB.QueryRowContext(
+			ctx,
+			`INSERT INTO organize_plans (
+				run_id, source_key, root_id, category_id, organize_mode, status,
+				source_path, target_dir, plan_json, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(run_id, source_key) WHERE source_key != '' DO UPDATE SET
+				root_id = excluded.root_id,
+				category_id = excluded.category_id,
+				organize_mode = excluded.organize_mode,
+				status = excluded.status,
+				source_path = excluded.source_path,
+				target_dir = excluded.target_dir,
+				plan_json = excluded.plan_json,
+				updated_at = excluded.updated_at
+			RETURNING id, created_at, updated_at`,
+			p.RunID, p.SourceKey, p.RootID, p.CategoryID, p.OrganizeMode, p.Status,
+			strings.TrimSpace(p.SourcePath), strings.TrimSpace(p.TargetDir), p.PlanJSON, now, now,
+		).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt)
+	} else {
+		err = sqlDB.QueryRowContext(
+			ctx,
+			`INSERT INTO organize_plans (
+				run_id, source_key, root_id, category_id, organize_mode, status,
+				source_path, target_dir, plan_json, created_at, updated_at
+			) VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			RETURNING id, created_at, updated_at`,
+			p.RunID, p.RootID, p.CategoryID, p.OrganizeMode, p.Status,
+			strings.TrimSpace(p.SourcePath), strings.TrimSpace(p.TargetDir), p.PlanJSON, now, now,
+		).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt)
+	}
+	if err != nil {
+		return fmt.Errorf("save organize plan: %w", err)
+	}
+	return nil
+}
+
+// GetOrganizePlan fetches a persisted organize plan snapshot by ID.
+func (d *DB) GetOrganizePlan(ctx context.Context, id int64) (*OrganizePlanRecord, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	row := sqlDB.QueryRowContext(
+		ctx,
+		`SELECT id, run_id, source_key, root_id, category_id, organize_mode, status,
+			source_path, target_dir, plan_json, created_at, updated_at
+		FROM organize_plans WHERE id = ?`,
+		id,
+	)
+	var p OrganizePlanRecord
+	err = row.Scan(
+		&p.ID, &p.RunID, &p.SourceKey, &p.RootID, &p.CategoryID, &p.OrganizeMode,
+		&p.Status, &p.SourcePath, &p.TargetDir, &p.PlanJSON, &p.CreatedAt, &p.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, sql.ErrNoRows
+		}
+		return nil, fmt.Errorf("get organize plan %d: %w", id, err)
+	}
+	return &p, nil
+}
+
+// GetOrganizePlanByRunSource loads an organize plan snapshot by (run_id, source_key).
+func (d *DB) GetOrganizePlanByRunSource(ctx context.Context, runID int64, sourceKey string) (*OrganizePlanRecord, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	row := sqlDB.QueryRowContext(
+		ctx,
+		`SELECT id, run_id, source_key, root_id, category_id, organize_mode, status,
+			source_path, target_dir, plan_json, created_at, updated_at
+		FROM organize_plans WHERE run_id = ? AND source_key = ?`,
+		runID, strings.TrimSpace(sourceKey),
+	)
+	var p OrganizePlanRecord
+	err = row.Scan(
+		&p.ID, &p.RunID, &p.SourceKey, &p.RootID, &p.CategoryID, &p.OrganizeMode,
+		&p.Status, &p.SourcePath, &p.TargetDir, &p.PlanJSON, &p.CreatedAt, &p.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, sql.ErrNoRows
+		}
+		return nil, fmt.Errorf("get organize plan (%d, %q): %w", runID, sourceKey, err)
+	}
+	return &p, nil
+}
+
+// ListOrganizePlans lists organize plan snapshots filtered by optional runID (>0) and/or sourceKey.
+func (d *DB) ListOrganizePlans(ctx context.Context, runID int64, sourceKey string, limit int) ([]OrganizePlanRecord, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	clauses := make([]string, 0, 2)
+	args := make([]any, 0, 3)
+	if runID > 0 {
+		clauses = append(clauses, `run_id = ?`)
+		args = append(args, runID)
+	}
+	if sk := strings.TrimSpace(sourceKey); sk != "" {
+		clauses = append(clauses, `source_key = ?`)
+		args = append(args, sk)
+	}
+	q := `SELECT id, run_id, source_key, root_id, category_id, organize_mode, status,
+		source_path, target_dir, plan_json, created_at, updated_at
+	FROM organize_plans`
+	if len(clauses) > 0 {
+		q += ` WHERE ` + strings.Join(clauses, ` AND `)
+	}
+	q += ` ORDER BY id DESC LIMIT ?`
+	args = append(args, limit)
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	rows, err := sqlDB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list organize plans: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]OrganizePlanRecord, 0)
+	for rows.Next() {
+		var p OrganizePlanRecord
+		if err := rows.Scan(
+			&p.ID, &p.RunID, &p.SourceKey, &p.RootID, &p.CategoryID, &p.OrganizeMode,
+			&p.Status, &p.SourcePath, &p.TargetDir, &p.PlanJSON, &p.CreatedAt, &p.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan organize plan: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// UpdateOrganizePlanStatus updates the status of an organize plan snapshot.
+func (d *DB) UpdateOrganizePlanStatus(ctx context.Context, id int64, status string) error {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
+		ctx,
+		`UPDATE organize_plans SET status = ?, updated_at = ? WHERE id = ?`,
+		strings.ToLower(strings.TrimSpace(status)), time.Now().Unix(), id,
+	)
+	if err != nil {
+		return fmt.Errorf("update organize plan status %d: %w", id, err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}

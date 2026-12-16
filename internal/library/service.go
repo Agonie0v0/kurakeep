@@ -1,0 +1,311 @@
+// Package library implements the KuraKeep 2.0 "Pro Media Library" management service:
+// library roots, incremental scanning, item metadata / NFO editing, in-place rescrape,
+// reorganize, media probing, artwork and subtitle actions, asset backfill jobs and
+// playback stream resolution.
+//
+// Safety rules enforced throughout the package:
+//   - Removing a root (or an item) from the index never touches files unless deletion is
+//     explicitly requested AND confirmed.
+//   - A scan that cannot reach its root (offline mount, network error, revoked cookie)
+//     never wipes or marks the existing index; it only flags the root offline.
+//   - Every write into a media directory goes through storage.FileReplaceClient (backup,
+//     upload, verify, restore on failure) honoring the configured OverwritePolicy.
+package library
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"image"
+	"path"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/artwork"
+	"github.com/Agonie0v0/kurakeep/internal/config"
+	"github.com/Agonie0v0/kurakeep/internal/cover"
+	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/scraper"
+	"github.com/Agonie0v0/kurakeep/internal/storage"
+	"github.com/Agonie0v0/kurakeep/internal/subtitle"
+)
+
+var (
+	// ErrNotFound is returned when a root, item, file or job does not exist.
+	ErrNotFound = errors.New("library: not found")
+	// ErrConfirmRequired is returned when a destructive action lacks an explicit confirmation.
+	ErrConfirmRequired = errors.New("library: destructive action requires explicit confirmation")
+	// ErrInvalidArgument is returned for malformed requests.
+	ErrInvalidArgument = errors.New("library: invalid argument")
+	// ErrRootOffline is returned when the storage backing a root cannot be reached.
+	ErrRootOffline = errors.New("library: root is offline or unreachable")
+	// ErrUnsupported is returned when the storage backend lacks a required capability.
+	ErrUnsupported = errors.New("library: operation not supported by storage backend")
+	// ErrBusy is returned when a conflicting background task is already running.
+	ErrBusy = errors.New("library: another task is already running")
+)
+
+// ImageFetcher downloads and decodes a remote image (artwork.Downloader satisfies it).
+type ImageFetcher interface {
+	DownloadImage(ctx context.Context, rawURL string) (image.Image, []byte, error)
+}
+
+// TrailerFetcher downloads a trailer video (artwork.Downloader satisfies it).
+type TrailerFetcher interface {
+	DownloadTrailer(ctx context.Context, rawURL string, maxBytes int64) ([]byte, string, error)
+}
+
+// Prober probes media streams (cover.Service / cover.Capturer satisfy it).
+type Prober interface {
+	ProbeMediaInfo(ctx context.Context, src *storage.DownloadSource) (*cover.MediaProbeInfo, error)
+}
+
+// Options configures optional collaborators. Zero values get production defaults.
+type Options struct {
+	// DataDir is the KuraKeep data directory (artwork cache lives in DataDir/covers).
+	DataDir string
+	// LoadConfig loads the current AppConfig (default: db.LoadConfig).
+	LoadConfig func(ctx context.Context) (config.AppConfig, error)
+	// ScraperFactory builds the multi-source scraper (default: NewScraperEngine backed by scrape_cache).
+	ScraperFactory func(cfg config.AppConfig) (*scraper.Engine, error)
+	// Images downloads artwork (default: artwork.NewDownloader with SSRF protection).
+	Images ImageFetcher
+	// Trailers downloads trailers (default: artwork.NewDownloader).
+	Trailers TrailerFetcher
+	// Prober probes media info (default: the cover.Service passed to New).
+	Prober Prober
+	// SubtitleRegistry builds the online subtitle registry (default: from cfg.Subtitle).
+	SubtitleRegistry func(cfg config.AppConfig) *subtitle.Registry
+	// FFmpegPath is used by the playback command builder (default "ffmpeg").
+	FFmpegPath string
+	// Now overrides the clock (tests).
+	Now func() time.Time
+}
+
+// Service is the Pro Media Library service. It is safe for concurrent use.
+type Service struct {
+	db             *db.DB
+	cover          *cover.Service
+	storageFactory func(config.AppConfig) (storage.Client, error)
+	opts           Options
+
+	scanMu   sync.Mutex
+	scanning map[int64]bool
+
+	backfillMu   sync.Mutex
+	backfill     BackfillProgress
+	backfillStop context.CancelFunc
+}
+
+// New constructs the library service.
+func New(d *db.DB, coverSvc *cover.Service, storageFactory func(config.AppConfig) (storage.Client, error), opts Options) *Service {
+	if storageFactory == nil {
+		storageFactory = storage.NewClientFromConfig
+	}
+	if opts.LoadConfig == nil && d != nil {
+		opts.LoadConfig = d.LoadConfig
+	}
+	if opts.ScraperFactory == nil {
+		opts.ScraperFactory = func(cfg config.AppConfig) (*scraper.Engine, error) { return NewScraperEngine(cfg, d) }
+	}
+	if opts.Images == nil || opts.Trailers == nil {
+		dl := artwork.NewDownloader()
+		if opts.Images == nil {
+			opts.Images = dl
+		}
+		if opts.Trailers == nil {
+			opts.Trailers = dl
+		}
+	}
+	if opts.Prober == nil && coverSvc != nil {
+		opts.Prober = coverSvc
+	}
+	if opts.SubtitleRegistry == nil {
+		opts.SubtitleRegistry = DefaultSubtitleRegistry
+	}
+	if strings.TrimSpace(opts.FFmpegPath) == "" {
+		opts.FFmpegPath = "ffmpeg"
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	return &Service{
+		db:             d,
+		cover:          coverSvc,
+		storageFactory: storageFactory,
+		opts:           opts,
+		scanning:       map[int64]bool{},
+	}
+}
+
+func (s *Service) now() time.Time { return s.opts.Now() }
+
+func (s *Service) loadConfig(ctx context.Context) (config.AppConfig, error) {
+	if s.opts.LoadConfig == nil {
+		return config.DefaultConfig(), nil
+	}
+	return s.opts.LoadConfig(ctx)
+}
+
+// itemContext bundles everything needed to operate on one media item's directory.
+type itemContext struct {
+	cfg    config.AppConfig
+	item   *db.MediaItem
+	root   *db.LibraryRoot // nil for detached / legacy items
+	client storage.Client
+	relDir string // directory relative to the root (used for local_strm / metadata_dir delivery)
+}
+
+func (s *Service) getItem(ctx context.Context, id int64) (*db.MediaItem, error) {
+	if id <= 0 {
+		return nil, fmt.Errorf("%w: item id", ErrInvalidArgument)
+	}
+	it, err := s.db.GetMediaItem(ctx, id)
+	if err != nil {
+		if isNoRows(err) {
+			return nil, fmt.Errorf("%w: media item %d", ErrNotFound, id)
+		}
+		return nil, err
+	}
+	return it, nil
+}
+
+func (s *Service) getRoot(ctx context.Context, id int64) (*db.LibraryRoot, error) {
+	if id <= 0 {
+		return nil, fmt.Errorf("%w: root id", ErrInvalidArgument)
+	}
+	r, err := s.db.GetLibraryRoot(ctx, id)
+	if err != nil {
+		if isNoRows(err) {
+			return nil, fmt.Errorf("%w: library root %d", ErrNotFound, id)
+		}
+		return nil, err
+	}
+	return r, nil
+}
+
+// clientForRoot builds a storage client for root (or for the configured default backend when root is nil)
+// and returns the storage reference of the root directory.
+func (s *Service) clientForRoot(cfg config.AppConfig, root *db.LibraryRoot) (storage.Client, string, error) {
+	c := cfg
+	ref := ""
+	if root != nil {
+		c.Backend = root.Backend
+		ref = root.RootPath
+		if strings.EqualFold(root.Backend, config.BackendLocal) && strings.TrimSpace(c.LocalRoot) == "" {
+			c.LocalRoot = root.RootPath
+			ref = "/"
+		}
+	}
+	client, err := s.storageFactory(c)
+	if err != nil {
+		return nil, "", err
+	}
+	if client == nil {
+		return nil, "", fmt.Errorf("%w: storage client is nil", ErrRootOffline)
+	}
+	return client, ref, nil
+}
+
+func (s *Service) itemCtx(ctx context.Context, id int64) (*itemContext, error) {
+	cfg, err := s.loadConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	it, err := s.getItem(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	ic := &itemContext{cfg: cfg, item: it}
+	if it.RootID > 0 {
+		if r, rerr := s.db.GetLibraryRoot(ctx, it.RootID); rerr == nil {
+			ic.root = r
+		}
+	}
+	client, _, err := s.clientForRoot(cfg, ic.root)
+	if err != nil {
+		return nil, err
+	}
+	ic.client = client
+	ic.relDir = relativeDir(ic.root, it.TargetDir)
+	return ic, nil
+}
+
+// relativeDir returns target relative to the root path (or the leaf name when unrelated).
+func relativeDir(root *db.LibraryRoot, target string) string {
+	t := cleanSlash(target)
+	if root != nil {
+		rp := cleanSlash(root.RootPath)
+		if rp != "" && rp != "/" && strings.HasPrefix(strings.ToLower(t), strings.ToLower(rp)+"/") {
+			return strings.TrimPrefix(t[len(rp):], "/")
+		}
+	}
+	if t == "" || t == "/" {
+		return ""
+	}
+	return path.Base(t)
+}
+
+func cleanSlash(p string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(p), `\`, "/")
+	if s == "" {
+		return ""
+	}
+	c := path.Clean(s)
+	if c == "." {
+		return ""
+	}
+	return c
+}
+
+func joinSlash(base, name string) string {
+	b := strings.TrimRight(cleanSlash(base), "/")
+	n := strings.Trim(strings.ReplaceAll(name, `\`, "/"), "/")
+	if n == "" {
+		if b == "" {
+			return "/"
+		}
+		return b
+	}
+	if b == "" {
+		return "/" + n
+	}
+	return b + "/" + n
+}
+
+func isNoRows(err error) bool {
+	return errors.Is(err, sql.ErrNoRows)
+}
+
+func isFatal(err error) bool {
+	if err == nil {
+		return false
+	}
+	var stop *storage.StopRunError
+	return errors.As(err, &stop) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+func uniqueStrings(in []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, v := range in {
+		v = strings.TrimSpace(v)
+		if v == "" || seen[strings.ToLower(v)] {
+			continue
+		}
+		seen[strings.ToLower(v)] = true
+		out = append(out, v)
+	}
+	return out
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}

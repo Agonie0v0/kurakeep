@@ -1,0 +1,162 @@
+package providers
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
+)
+
+const avbaseSearchNext = `<html><head></head><body><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"works":[
+{"work_id":"ssis-002","prefix":"SSIS-002","title":"SSIS-002 Other","min_date":"2021-03-01T00:00:00Z","casts":[{"name":"Cast B"}],"products":[{"image_url":"https://img.example.com/b.jpg"}]},
+{"work_id":"ssis-001","prefix":"SSIS-001","title":"SSIS-001 Test Title","min_date":"2021-02-19","casts":[{"name":"Cast A"},{"name":"Cast C"}],"products":[{"image_url":"/img/a.jpg"}]}
+]}},"page":"/works"}</script></body></html>`
+
+const avbaseSearchHTMLOnly = `<html><body><div class="works">
+<a href="/works/abp-123"><img src="/t/abp.jpg" alt="ABP-123 Anchor Title"></a>
+<a href="/works/abp-123">dup</a><a href="/works/MGS%3A200GANA-2845">MGS item</a></div></body></html>`
+
+const avbaseDetailNext = `<html><body><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"work":{
+"work_id":"ssis-001","prefix":"SSIS-001","title":"SSIS-001 Test Title","min_date":"2021-02-19",
+"casts":[{"name":"Cast A"},{"name":"Cast C"}],"genres":[{"name":"Genre1"},{"name":"Genre2"}],
+"products":[
+{"id":"dmm:ssis00001","title":"SSIS-001 Product","source":"dmm","image_url":"https://img.example.com/ssis00001pl.jpg","thumbnail_url":"https://img.example.com/ssis00001ps.jpg",
+ "maker":{"name":"Maker M"},"label":{"name":"Label L"},"series":"Series X","volume":"120分","description":"Summary text",
+ "sample_image_urls":[{"s":"https://img.example.com/s1.jpg","l":"https://img.example.com/l1.jpg"},"https://img.example.com/l2.jpg"],
+ "iteminfo":{"genre":[{"name":"Genre2"},{"name":"Genre3"}]}}
+]}}}}</script></body></html>`
+
+func avbaseHandler(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.URL.Path == "/works" && r.URL.Query().Get("q") == "SSIS-001":
+		w.Write([]byte(avbaseSearchNext))
+	case r.URL.Path == "/works" && r.URL.Query().Get("q") == "ABP-123":
+		w.Write([]byte(avbaseSearchHTMLOnly))
+	case r.URL.Path == "/works":
+		w.Write([]byte(`<html><body><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"works":[]}}}</script></body></html>`))
+	case r.URL.Path == "/works/ssis-001":
+		w.Write([]byte(avbaseDetailNext))
+	case r.URL.Path == "/works/plain-001":
+		w.Write([]byte(`<html><head><meta property="og:title" content="PLAIN-001 Plain"><meta property="og:image" content="/p.jpg"></head><body><h1>PLAIN-001 Plain</h1></body></html>`))
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func TestAvbaseRegistered(t *testing.T) {
+	p, ok := New("avbase", Options{})
+	if !ok || p.Name() != "AVBASE" {
+		t.Fatal("not registered")
+	}
+	if _, ok := p.(URLProvider); !ok {
+		t.Fatal("URLProvider missing")
+	}
+}
+
+func TestAvbaseSearchNextData(t *testing.T) {
+	s := fanzaNewServer(t, avbaseHandler)
+	p := NewAvbase(Options{BaseURL: s.URL, UserAgent: "UA-AB", Cookie: "k=v"})
+	q := Query{Number: "SSIS-001", Identity: metadata.NumberIdentity{QueryAliases: metadata.ExtractQueryAliases("SSIS-001")}}
+	c, err := p.Search(context.Background(), q)
+	if err != nil || len(c) != 2 {
+		t.Fatalf("%v %v", c, err)
+	}
+	if c[0].ID != "ssis-001" || c[0].Number != "SSIS-001" || c[0].Title != "Test Title" || c[0].ReleaseDate != "2021-02-19" || strings.Join(c[0].Actors, ",") != "Cast A,Cast C" {
+		t.Fatalf("%+v", c[0])
+	}
+	if c[0].CoverURL != s.URL+"/img/a.jpg" || c[1].ReleaseDate != "2021-03-01" || c[1].CoverURL != "https://img.example.com/b.jpg" {
+		t.Fatalf("%+v %+v", c[0], c[1])
+	}
+	r := s.last()
+	if r.Header.Get("User-Agent") != "UA-AB" || r.Header.Get("Cookie") != "k=v" || r.URL.Query().Get("q") != "SSIS-001" {
+		t.Fatalf("%v", r)
+	}
+}
+
+func TestAvbaseSearchHTMLFallbackAndNoResult(t *testing.T) {
+	s := fanzaNewServer(t, avbaseHandler)
+	p := NewAvbase(Options{BaseURL: s.URL})
+	c, err := p.Search(context.Background(), Query{Number: "ABP-123"})
+	if err != nil || len(c) != 2 {
+		t.Fatalf("%v %v", c, err)
+	}
+	if c[0].ID != "abp-123" || c[0].Number != "ABP-123" || c[0].Title != "Anchor Title" || c[0].ThumbURL != s.URL+"/t/abp.jpg" {
+		t.Fatalf("%+v", c[0])
+	}
+	if c[1].ID != "MGS:200GANA-2845" {
+		t.Fatalf("%+v", c[1])
+	}
+	c, err = p.Search(context.Background(), Query{Number: "NOPE-999"})
+	if c != nil || err != nil {
+		t.Fatalf("%v %v", c, err)
+	}
+}
+
+func TestAvbaseGetMovie(t *testing.T) {
+	s := fanzaNewServer(t, avbaseHandler)
+	p := NewAvbase(Options{BaseURL: s.URL})
+	m, err := p.GetMovie(context.Background(), "ssis-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ID != "ssis-001" || m.Number != "SSIS-001" || m.Title != "Test Title" || m.OriginalTitle != "Test Title" || m.ReleaseDate != "2021-02-19" {
+		t.Fatalf("%+v", m)
+	}
+	if m.Maker != "Maker M" || m.Label != "Label L" || m.Series != "Series X" || m.Runtime != 120 || m.Summary != "Summary text" {
+		t.Fatalf("%+v", m)
+	}
+	if strings.Join(m.Actors, ",") != "Cast A,Cast C" || strings.Join(m.Genres, ",") != "Genre1,Genre2,Genre3" || len(m.Tags) != 3 {
+		t.Fatalf("%v %v", m.Actors, m.Genres)
+	}
+	if m.CoverURL != "https://img.example.com/ssis00001pl.jpg" || m.BigCoverURL != m.CoverURL || !strings.HasSuffix(m.ThumbURL, "ps.jpg") {
+		t.Fatalf("%+v", m)
+	}
+	if len(m.ExtraFanart) != 2 || m.ExtraFanart[0] != "https://img.example.com/l1.jpg" {
+		t.Fatalf("%v", m.ExtraFanart)
+	}
+	if m.SourceIDs["AVBASE"] != "ssis-001" || m.Provider != "AVBASE" || m.Homepage != s.URL+"/works/ssis-001" {
+		t.Fatalf("%+v", m)
+	}
+	// HTML fallback
+	m, err = p.GetMovie(context.Background(), "plain-001")
+	if err != nil || m.Title != "Plain" || m.Number != "PLAIN-001" || m.CoverURL != s.URL+"/p.jpg" {
+		t.Fatalf("%+v %v", m, err)
+	}
+}
+
+func TestAvbaseNotFoundBlocked(t *testing.T) {
+	s := fanzaNewServer(t, avbaseHandler)
+	p := NewAvbase(Options{BaseURL: s.URL})
+	if _, err := p.GetMovie(context.Background(), "zzz-000"); !errors.Is(err, metadata.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+	b := fanzaNewServer(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "rate", 429) })
+	pb := NewAvbase(Options{BaseURL: b.URL})
+	if _, err := pb.GetMovie(context.Background(), "ssis-001"); !IsBlocked(err) {
+		t.Fatalf("%v", err)
+	}
+	if _, err := pb.Search(context.Background(), Query{Number: "SSIS-001"}); !IsBlocked(err) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestAvbaseMatchURL(t *testing.T) {
+	p := NewAvbase(Options{})
+	for raw, want := range map[string]string{
+		"https://www.avbase.net/works/ssis-001":         "ssis-001",
+		"https://www.avbase.net/works/MGS%3A200GANA-28": "MGS:200GANA-28",
+		"https://avbase.net/works/abc-1?x=1":            "abc-1",
+	} {
+		if id, ok := p.MatchURL(raw); !ok || id != want {
+			t.Errorf("%s => %q %v", raw, id, ok)
+		}
+	}
+	for _, raw := range []string{"https://www.avbase.net/works", "https://www.avbase.net/talents/1", "https://example.com/works/abc"} {
+		if _, ok := p.MatchURL(raw); ok {
+			t.Errorf("%s matched", raw)
+		}
+	}
+}

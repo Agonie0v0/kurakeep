@@ -785,3 +785,14 @@ func isCD2AlreadyExists(errMsg string) bool {
 	}
 	return strings.Contains(trimmed, "已存在") || strings.Contains(trimmed, "已经存在")
 }
+
+var _ FileReplaceClient = (*Cd2Client)(nil)
+
+// ReplaceFile applies an OverwritePolicy to a generated file on CloudDrive2 using backup-then-upload with rollback
+// (see ReplaceFile in replace.go).
+func (c *Cd2Client) ReplaceFile(ctx context.Context, parentDirID, fileName string, data []byte, policy OverwritePolicy, pacer *Pacer) (ReplaceResult, error) {
+	if c == nil || c.conn == nil {
+		return ReplaceResult{}, &StopRunError{Message: "CloudDrive2 客户端未初始化"}
+	}
+	return ReplaceFile(ctx, c, c, parentDirID, fileName, data, policy, pacer)
+}

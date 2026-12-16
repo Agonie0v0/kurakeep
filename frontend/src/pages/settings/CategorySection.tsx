@@ -18,10 +18,11 @@ import {
 import type {
   CategoryColor,
   CategoryConfig,
+  OrganizeMode,
   PipelineType,
   ScraperType,
 } from '../../types/api';
-import { Block, Field, SelectInput, Switch, TextInput } from './fields';
+import { Block, Field, NumberUnit, SelectInput, Switch, TextInput } from './fields';
 
 export type PickDirHandler = (
   fieldPath: string,
@@ -51,6 +52,8 @@ interface CategoryFormState {
   color: CategoryColor;
   pipeline: PipelineType;
   scraper: ScraperType;
+  organize_mode: OrganizeMode;
+  scraperProvidersText: string;
   inbox_dir: string;
   library_dir: string;
   dir_template: string;
@@ -60,6 +63,12 @@ interface CategoryFormState {
   regex: string;
   coverMode: BoolOverride;
   nfoMode: BoolOverride;
+  watermarkOverride: BoolOverride;
+  extraFanartEnabled: BoolOverride;
+  trailerEnabled: BoolOverride;
+  subtitleEnabled: BoolOverride;
+  watchEnabled: boolean;
+  watchIntervalSec: number;
 }
 
 function toBoolOverride(val: boolean | undefined): BoolOverride {
@@ -93,6 +102,8 @@ function formFromCategory(
     color: cat.color || 'sky',
     pipeline: cat.pipeline || 'clean',
     scraper: cat.scraper || '',
+    organize_mode: (cat.organize_mode as OrganizeMode) || 'move',
+    scraperProvidersText: (cat.scraper_providers ?? []).join(', '),
     inbox_dir: cat.inbox_dir || '',
     library_dir: cat.library_dir || '',
     dir_template: cat.dir_template || '',
@@ -102,6 +113,12 @@ function formFromCategory(
     regex: cat.match_rules?.regex || '',
     coverMode: toBoolOverride(cat.cover_enabled),
     nfoMode: toBoolOverride(cat.nfo_enabled),
+    watermarkOverride: toBoolOverride(cat.watermark_override),
+    extraFanartEnabled: toBoolOverride(cat.extra_fanart_enabled),
+    trailerEnabled: toBoolOverride(cat.trailer_enabled),
+    subtitleEnabled: toBoolOverride(cat.subtitle_enabled),
+    watchEnabled: Boolean(cat.watch_enabled),
+    watchIntervalSec: cat.watch_interval_sec ?? 0,
   };
 }
 
@@ -116,6 +133,8 @@ function blankCustomForm(): CategoryFormState {
     color: 'indigo',
     pipeline: 'clean',
     scraper: '',
+    organize_mode: 'move',
+    scraperProvidersText: '',
     inbox_dir: '',
     library_dir: '',
     dir_template: '',
@@ -125,6 +144,12 @@ function blankCustomForm(): CategoryFormState {
     regex: '',
     coverMode: 'default',
     nfoMode: 'default',
+    watermarkOverride: 'default',
+    extraFanartEnabled: 'default',
+    trailerEnabled: 'default',
+    subtitleEnabled: 'default',
+    watchEnabled: false,
+    watchIntervalSec: 0,
   };
 }
 
@@ -215,8 +240,17 @@ export function CategorySection({
       .map((s) => s.trim())
       .filter(Boolean);
 
+    const scraperProviders = form.scraperProvidersText
+      .split(/[,，\n\s]+/)
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
+
     const coverEnabled = fromBoolOverride(form.coverMode);
     const nfoEnabled = fromBoolOverride(form.nfoMode);
+    const watermarkOverride = fromBoolOverride(form.watermarkOverride);
+    const extraFanartEnabled = fromBoolOverride(form.extraFanartEnabled);
+    const trailerEnabled = fromBoolOverride(form.trailerEnabled);
+    const subtitleEnabled = fromBoolOverride(form.subtitleEnabled);
 
     const savedCat: CategoryConfig = {
       id,
@@ -224,13 +258,21 @@ export function CategorySection({
       enabled: form.enabled,
       pipeline: form.pipeline,
       scraper: form.pipeline === 'scrape' ? form.scraper : '',
+      organize_mode: form.organize_mode,
       inbox_dir: form.inbox_dir.trim(),
       library_dir: libraryDir,
       dir_template: form.dir_template.trim(),
       file_template: form.file_template.trim(),
       color: form.color,
+      ...(scraperProviders.length > 0 ? { scraper_providers: scraperProviders } : {}),
       ...(coverEnabled !== undefined ? { cover_enabled: coverEnabled } : {}),
       ...(nfoEnabled !== undefined ? { nfo_enabled: nfoEnabled } : {}),
+      ...(watermarkOverride !== undefined ? { watermark_override: watermarkOverride } : {}),
+      ...(extraFanartEnabled !== undefined ? { extra_fanart_enabled: extraFanartEnabled } : {}),
+      ...(trailerEnabled !== undefined ? { trailer_enabled: trailerEnabled } : {}),
+      ...(subtitleEnabled !== undefined ? { subtitle_enabled: subtitleEnabled } : {}),
+      ...(form.watchEnabled ? { watch_enabled: true } : {}),
+      ...(form.watchIntervalSec > 0 ? { watch_interval_sec: form.watchIntervalSec } : {}),
       match_rules: {
         builtin: form.builtin,
         keywords,
@@ -250,7 +292,10 @@ export function CategorySection({
   };
 
   return (
-    <Block title={showTitle ? '存放目录' : undefined}>
+    <Block
+      title={showTitle ? '存放目录' : undefined}
+      hint="按下方顺序匹配分类。"
+    >
       <div className="cat-list" data-testid="category-list">
         {categories.map((cat, index) => {
           const colorMeta = getCategoryColorMeta(cat.color);
@@ -544,7 +589,7 @@ export function CategorySection({
                             pipeline: nextPipeline,
                             scraper:
                               nextPipeline === 'scrape'
-                                ? prev.scraper || 'metatube'
+                                ? prev.scraper || 'builtin'
                                 : '',
                           }
                         : prev,
@@ -574,11 +619,53 @@ export function CategorySection({
                     <option value="">无需获取资料</option>
                   ) : (
                     <>
-                      <option value="metatube">MetaTube</option>
+                      <option value="builtin">内置多源刮削</option>
                       <option value="tpdb">ThePornDB (TPDB)</option>
+                      <option value="stashdb">StashDB</option>
                     </>
                   )}
                 </SelectInput>
+              </Field>
+
+              <Field label="文件整理模式" htmlFor="cat-ed-org-mode">
+                <SelectInput
+                  id="cat-ed-org-mode"
+                  value={form.organize_mode}
+                  onChange={(e) =>
+                    setForm((prev) =>
+                      prev
+                        ? { ...prev, organize_mode: e.target.value as OrganizeMode }
+                        : prev,
+                    )
+                  }
+                >
+                  <option value="move">移动 (move)</option>
+                  <option value="copy">复制 (copy)</option>
+                  <option value="hardlink">硬链接 (hardlink)</option>
+                  <option value="symlink">软链接 (symlink)</option>
+                  <option value="inplace">原地整理 (inplace)</option>
+                  <option value="reorganize">按模板重整 (reorganize)</option>
+                </SelectInput>
+              </Field>
+
+              <Field
+                label="专属刮削源列表（可选）"
+                htmlFor="cat-ed-providers"
+                hint="留空跟随全局；例: FANZA, JAVDB, JAVBUS"
+              >
+                <TextInput
+                  id="cat-ed-providers"
+                  type="text"
+                  mono
+                  disabled={form.pipeline !== 'scrape'}
+                  value={form.scraperProvidersText}
+                  placeholder="留空使用全局优先级"
+                  onChange={(e) =>
+                    setForm((prev) =>
+                      prev ? { ...prev, scraperProvidersText: e.target.value } : prev,
+                    )
+                  }
+                />
               </Field>
             </div>
             <details className="setup-fold">
@@ -723,6 +810,105 @@ export function CategorySection({
                     <option value="true">生成 NFO</option>
                     <option value="false">禁用 NFO</option>
                   </SelectInput>
+                </Field>
+
+                <Field label="角标水印覆盖" htmlFor="cat-ed-watermark">
+                  <SelectInput
+                    id="cat-ed-watermark"
+                    value={form.watermarkOverride}
+                    onChange={(e) =>
+                      setForm((prev) =>
+                        prev
+                          ? { ...prev, watermarkOverride: e.target.value as BoolOverride }
+                          : prev,
+                      )
+                    }
+                  >
+                    <option value="default">跟随全局水印设置</option>
+                    <option value="true">强制启用水印</option>
+                    <option value="false">禁用角标水印</option>
+                  </SelectInput>
+                </Field>
+
+                <Field label="剧照（extrafanart）" htmlFor="cat-ed-extrafanart">
+                  <SelectInput
+                    id="cat-ed-extrafanart"
+                    value={form.extraFanartEnabled}
+                    onChange={(e) =>
+                      setForm((prev) =>
+                        prev
+                          ? { ...prev, extraFanartEnabled: e.target.value as BoolOverride }
+                          : prev,
+                      )
+                    }
+                  >
+                    <option value="default">跟随全局设置</option>
+                    <option value="true">下载剧照</option>
+                    <option value="false">不下载剧照</option>
+                  </SelectInput>
+                </Field>
+
+                <Field label="预告片（trailer）" htmlFor="cat-ed-trailer">
+                  <SelectInput
+                    id="cat-ed-trailer"
+                    value={form.trailerEnabled}
+                    onChange={(e) =>
+                      setForm((prev) =>
+                        prev
+                          ? { ...prev, trailerEnabled: e.target.value as BoolOverride }
+                          : prev,
+                      )
+                    }
+                  >
+                    <option value="default">跟随全局设置</option>
+                    <option value="true">下载预告片</option>
+                    <option value="false">不下载预告片</option>
+                  </SelectInput>
+                </Field>
+
+                <Field label="字幕补齐（subtitle）" htmlFor="cat-ed-subtitle">
+                  <SelectInput
+                    id="cat-ed-subtitle"
+                    value={form.subtitleEnabled}
+                    onChange={(e) =>
+                      setForm((prev) =>
+                        prev
+                          ? { ...prev, subtitleEnabled: e.target.value as BoolOverride }
+                          : prev,
+                      )
+                    }
+                  >
+                    <option value="default">跟随全局设置</option>
+                    <option value="true">启用字幕匹配</option>
+                    <option value="false">禁用字幕匹配</option>
+                  </SelectInput>
+                </Field>
+
+                <Field label="目录监听（Watch）" htmlFor="cat-ed-watch">
+                  <InlineRow gap="2">
+                    <Switch
+                      checked={form.watchEnabled}
+                      onChange={(next) =>
+                        setForm((prev) => (prev ? { ...prev, watchEnabled: next } : prev))
+                      }
+                      ariaLabel="启用分类目录监听"
+                    />
+                    <span className="t-meta">{form.watchEnabled ? '已启用' : '未启用'}</span>
+                  </InlineRow>
+                </Field>
+
+                <Field label="监听轮询间隔" htmlFor="cat-ed-watch-sec" hint="0 表示使用系统默认">
+                  <NumberUnit
+                    id="cat-ed-watch-sec"
+                    min={0}
+                    max={86400}
+                    fallback={0}
+                    value={form.watchIntervalSec}
+                    unit="秒"
+                    onChange={(v) =>
+                      setForm((prev) => (prev ? { ...prev, watchIntervalSec: v } : prev))
+                    }
+                  />
                 </Field>
               </div>
             </details>

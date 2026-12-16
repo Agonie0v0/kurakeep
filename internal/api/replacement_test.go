@@ -1,0 +1,139 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/engine"
+)
+
+func TestReplacementPreviewExecuteRecordsAndRestore(t *testing.T) {
+	localRoot := t.TempDir()
+	existingDir := filepath.Join(localRoot, "library", "SSIS-001")
+	incomingDir := filepath.Join(localRoot, "inbox", "SSIS-001-4K")
+	if err := os.MkdirAll(existingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(incomingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	oldVideo := filepath.Join(existingDir, "SSIS-001-1080p.mp4")
+	newVideo := filepath.Join(incomingDir, "SSIS-001-4K-C.mp4")
+	if err := os.WriteFile(oldVideo, []byte("old-1080p"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newVideo, []byte("new-4k-subtitled-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	eng := engine.New(database, engine.NewHub(), engine.WithOpDelayOverride(0, 0))
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	jar, _ := cookiejar.New(nil)
+	env := &testEnv{db: database, srv: srv, httpTS: ts, client: &http.Client{Jar: jar, Timeout: 5 * time.Second}}
+	env.login(t, "secret")
+	configureStorage(t, env, map[string]any{
+		"backend":     "local",
+		"local_root":  localRoot,
+		"mixed_inbox": "/inbox",
+		"jav_library": "/library",
+		"cn_library":  "/library",
+		"engine": map[string]any{
+			"op_delay_min_sec": 0,
+			"op_delay_max_sec": 0,
+		},
+		"replacement": map[string]any{
+			"enabled":         true,
+			"prefer_subtitle": true,
+			"recycle_dir":     ".kurakeep_recycle",
+		},
+	})
+
+	// 1. Mismatched number -> reject
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/replacement/preview", map[string]any{
+		"existing": map[string]any{
+			"number": "SSIS-001",
+			"dir":    "/library/SSIS-001",
+			"files":  []map[string]any{{"path": "/library/SSIS-001/SSIS-001-1080p.mp4", "size": 9, "quality": "1080p"}},
+		},
+		"incoming": map[string]any{
+			"number": "ABC-999",
+			"dir":    "/inbox/ABC-999",
+			"files":  []map[string]any{{"path": "/inbox/ABC-999/ABC-999.mp4", "size": 20, "quality": "4K"}},
+		},
+	})
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["decision"] != "reject" {
+		t.Fatalf("expected reject for mismatched number: status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 2. Valid upgrade preview (1080p -> 4K + subtitle) -> replace
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/replacement/preview", map[string]any{
+		"library_root": "/library",
+		"existing": map[string]any{
+			"number": "SSIS-001",
+			"dir":    "/library/SSIS-001",
+			"files":  []map[string]any{{"path": "/library/SSIS-001/SSIS-001-1080p.mp4", "size": 9, "quality": "1080p"}},
+		},
+		"incoming": map[string]any{
+			"number": "SSIS-001",
+			"dir":    "/inbox/SSIS-001-4K",
+			"files":  []map[string]any{{"path": "/inbox/SSIS-001-4K/SSIS-001-4K-C.mp4", "size": 24, "quality": "4K", "has_subtitle": true}},
+		},
+	})
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["decision"] != "replace" {
+		t.Fatalf("expected replace decision: status=%d body=%s", resp.StatusCode, raw)
+	}
+	plan := decodeMap(t, raw)
+
+	// 3. Execute replacement -> old moved to recycle (not deleted), new installed in /library/SSIS-001
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/replacement/execute", map[string]any{
+		"plan":          plan,
+		"media_item_id": 0,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("execute replacement status=%d body=%s", resp.StatusCode, raw)
+	}
+	execRes := decodeMap(t, raw)
+	recordID := int64(execRes["record_id"].(float64))
+
+	if _, err := os.Stat(filepath.Join(existingDir, "SSIS-001-4K-C.mp4")); err != nil {
+		t.Fatalf("expected incoming 4K video installed at target: %v", err)
+	}
+	if _, err := os.Stat(oldVideo); !os.IsNotExist(err) {
+		t.Fatalf("expected old video moved out of target dir")
+	}
+
+	// 4. List replacement records
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/replacement/records?status=replaced", nil)
+	if resp.StatusCode != http.StatusOK || len(decodeMap(t, raw)["items"].([]any)) != 1 {
+		t.Fatalf("list replacement records failed: status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 5. Restore replacement -> old video returns to original location
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/replacement/records/%d/restore", recordID), nil)
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["status"] != "restored" {
+		t.Fatalf("restore replacement status=%d body=%s", resp.StatusCode, raw)
+	}
+	if _, err := os.Stat(oldVideo); err != nil {
+		t.Fatalf("expected old video restored to %s: %v", oldVideo, err)
+	}
+}

@@ -4,8 +4,13 @@ export type ThemePresetId =
   | 'liquid-glass'
   | 'liquid-aurora'
   | 'liquid-dusk'
+  | 'sakura-mist'
   | 'pure-light'
+  | 'warm-parchment'
   | 'liquid-dark'
+  | 'midnight-emerald'
+  | 'velvet-crimson'
+  | 'obsidian-amber'
   // 旧版预设：仅用于读取历史本地存储，会被映射到合法预设（见 normalizePresetId）
   | 'obsidian';
 
@@ -85,6 +90,23 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     material: 'liquid-glass',
   },
   {
+    id: 'sakura-mist',
+    name: '樱雪浅雾',
+    subtitle: '液态玻璃 · 樱粉',
+    scheme: 'light',
+    preview: {
+      bg: '#fbe9f0',
+      surface: '#ffffff',
+      accent: '#d62865',
+      ink: '#2a1620',
+    },
+    previewBg:
+      'radial-gradient(circle at 20% 20%, oklch(0.89 0.09 350), transparent 60%), radial-gradient(circle at 85% 30%, oklch(0.92 0.06 15), transparent 60%), oklch(0.97 0.015 350)',
+    previewAccent: 'oklch(0.56 0.21 358)',
+    accentHex: '#d62865',
+    material: 'liquid-glass',
+  },
+  {
     id: 'pure-light',
     name: '纯净晨雾',
     subtitle: '清爽浅蓝 · 低干扰',
@@ -101,9 +123,25 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     accentHex: '#1d4ed8',
   },
   {
+    id: 'warm-parchment',
+    name: '暖砂纸韵',
+    subtitle: '暖调纸韵 · 琥珀',
+    scheme: 'light',
+    preview: {
+      bg: '#f1e8d8',
+      surface: '#fcf9f2',
+      accent: '#b45309',
+      ink: '#261f17',
+    },
+    previewBg:
+      'linear-gradient(135deg, oklch(0.95 0.025 82), oklch(0.9 0.04 74))',
+    previewAccent: 'oklch(0.55 0.16 55)',
+    accentHex: '#b45309',
+  },
+  {
     id: 'liquid-dark',
     name: '暗夜琉璃',
-    subtitle: '可选 · 深色玻璃',
+    subtitle: '深色玻璃 · 靛蓝',
     scheme: 'dark',
     preview: {
       bg: '#14172b',
@@ -117,16 +155,69 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     accentHex: '#60a5fa',
     material: 'liquid-glass',
   },
+  {
+    id: 'midnight-emerald',
+    name: '深夜翠影',
+    subtitle: '深色玻璃 · 翠影',
+    scheme: 'dark',
+    preview: {
+      bg: '#0b181b',
+      surface: '#15292e',
+      accent: '#2dd4bf',
+      ink: '#e6f7f4',
+    },
+    previewBg:
+      'radial-gradient(circle at 20% 20%, oklch(0.42 0.11 178), transparent 60%), radial-gradient(circle at 85% 30%, oklch(0.36 0.09 195), transparent 60%), oklch(0.16 0.025 192)',
+    previewAccent: 'oklch(0.76 0.14 176)',
+    accentHex: '#2dd4bf',
+    material: 'liquid-glass',
+  },
+  {
+    id: 'velvet-crimson',
+    name: '绯夜丝绒',
+    subtitle: '深色玻璃 · 绯红',
+    scheme: 'dark',
+    preview: {
+      bg: '#180f18',
+      surface: '#281a27',
+      accent: '#fb7185',
+      ink: '#faedf3',
+    },
+    previewBg:
+      'radial-gradient(circle at 20% 20%, oklch(0.38 0.14 352), transparent 60%), radial-gradient(circle at 85% 30%, oklch(0.32 0.12 320), transparent 60%), oklch(0.16 0.03 335)',
+    previewAccent: 'oklch(0.71 0.18 12)',
+    accentHex: '#fb7185',
+    material: 'liquid-glass',
+  },
+  {
+    id: 'obsidian-amber',
+    name: '黑曜琥珀',
+    subtitle: '沉稳纯色 · 琥珀金',
+    scheme: 'dark',
+    preview: {
+      bg: '#14120f',
+      surface: '#24201b',
+      accent: '#f59e0b',
+      ink: '#f7f2e9',
+    },
+    previewBg:
+      'linear-gradient(145deg, oklch(0.18 0.02 65), oklch(0.24 0.04 72))',
+    previewAccent: 'oklch(0.76 0.17 75)',
+    accentHex: '#f59e0b',
+  },
 ];
 
-const LIQUID_GLASS_PRESETS: ReadonlySet<string> = new Set([
+export const LIQUID_GLASS_PRESETS: ReadonlySet<string> = new Set([
   'liquid-glass',
   'liquid-aurora',
   'liquid-dusk',
+  'sakura-mist',
   'liquid-dark',
+  'midnight-emerald',
+  'velvet-crimson',
 ]);
 
-/** 三套浅色玻璃 + 暗夜琉璃共用玻璃材质（透明度滑块仅对它们生效） */
+/** 浅色与深色玻璃材质预设集合（透明度滑块仅对它们生效） */
 export function isLiquidGlassPreset(id: string): boolean {
   return LIQUID_GLASS_PRESETS.has(id);
 }

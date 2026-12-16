@@ -536,7 +536,7 @@ func TestV1API_RollbackBackupsConfigExportImportAndDiagnostics(t *testing.T) {
 		"cd2_token":   "secret-cd2-tok",
 		"cn_inbox":    "/inbox/cn",
 		"cn_library":  "/library/cn",
-		"metatube":    map[string]any{"enabled": false},
+		"scraper":     map[string]any{"enabled": false},
 		"engine":      map[string]any{"min_video_mb": 1},
 		"notify": map[string]any{
 			"enabled":         true,
@@ -573,7 +573,7 @@ func TestV1API_RollbackBackupsConfigExportImportAndDiagnostics(t *testing.T) {
 	resp, raw = env.doJSON(t, http.MethodPost, "/api/config/import", map[string]any{
 		"mode": "words_only",
 		"data": map[string]any{
-			"ad_words":            []string{"导入词"},
+			"ad_words":             []string{"导入词"},
 			"normalize_simplified": true,
 		},
 	})

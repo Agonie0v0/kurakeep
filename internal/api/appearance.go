@@ -27,12 +27,17 @@ type appearance struct {
 
 func (a appearance) valid() bool {
 	switch a.LightPreset {
-	case "liquid-glass", "liquid-aurora", "liquid-dusk", "pure-light":
+	case "liquid-glass", "liquid-aurora", "liquid-dusk", "sakura-mist", "pure-light", "warm-parchment":
+	default:
+		return false
+	}
+	switch a.DarkPreset {
+	case "liquid-dark", "midnight-emerald", "velvet-crimson", "obsidian-amber":
 	default:
 		return false
 	}
 	return (a.Mode == "light" || a.Mode == "dark" || a.Mode == "system") &&
-		a.DarkPreset == "liquid-dark" && (a.CustomAccent == "" || accentPattern.MatchString(a.CustomAccent)) &&
+		(a.CustomAccent == "" || accentPattern.MatchString(a.CustomAccent)) &&
 		(a.Density == "modern" || a.Density == "compact") && a.GlassOpacity >= 0.35 && a.GlassOpacity <= 0.95
 }
 

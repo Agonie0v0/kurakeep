@@ -267,40 +267,47 @@ func TestV3ExplorerFlow(t *testing.T) {
 	}
 }
 
-func TestV3MetaTubeSearchAndMovie(t *testing.T) {
+func TestV3ScraperSearchAndMovie(t *testing.T) {
 	env := setupTestEnv(t, "secret")
 	env.login(t, "secret")
 
-	if resp, _ := env.doJSON(t, http.MethodPost, "/api/metatube/search", map[string]any{"query": "   "}); resp.StatusCode != http.StatusBadRequest {
+	if resp, _ := env.doJSON(t, http.MethodPost, "/api/scraper/search", map[string]any{"query": "   "}); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("empty query status = %d, want 400", resp.StatusCode)
 	}
-	// MetaTube is enabled by default (pointing at an unreachable host), so disable it explicitly.
-	configureStorage(t, env, map[string]any{"metatube": map[string]any{"enabled": false}})
-	if resp, _ := env.doJSON(t, http.MethodPost, "/api/metatube/search", map[string]any{"query": "SSIS-001"}); resp.StatusCode != http.StatusBadRequest {
+	configureStorage(t, env, map[string]any{"scraper": map[string]any{"enabled": false}})
+	if resp, _ := env.doJSON(t, http.MethodPost, "/api/scraper/search", map[string]any{"query": "SSIS-001"}); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("disabled search status = %d, want 400", resp.StatusCode)
 	}
-	if resp, _ := env.doJSON(t, http.MethodGet, "/api/metatube/movie?provider=FANZA&id=ssis001", nil); resp.StatusCode != http.StatusBadRequest {
+	if resp, _ := env.doJSON(t, http.MethodGet, "/api/scraper/movie?provider=FANZA&id=ssis001", nil); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("disabled movie status = %d, want 400", resp.StatusCode)
 	}
 
-	configureStorage(t, env, map[string]any{"metatube": map[string]any{"enabled": true, "base_url": env.mtSrv.URL}})
+	configureStorage(t, env, map[string]any{"scraper": map[string]any{"enabled": true}})
 
-	resp, raw := env.doJSON(t, http.MethodPost, "/api/metatube/search", map[string]any{"query": "SSIS-001"})
+	resp, raw := env.doJSON(t, http.MethodGet, "/api/scraper/providers", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("providers status = %d, body=%s", resp.StatusCode, raw)
+	}
+	if provs, ok := decodeMap(t, raw)["providers"].([]any); !ok || len(provs) == 0 {
+		t.Fatalf("expected built-in providers list, got %s", raw)
+	}
+
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/scraper/search", map[string]any{"query": "SSIS-001"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("search status = %d, body=%s", resp.StatusCode, raw)
 	}
 	if items := decodeMap(t, raw)["items"].([]any); len(items) != 1 || items[0].(map[string]any)["provider"] != "FANZA" {
 		t.Fatalf("search items = %s", raw)
 	}
-	resp, raw = env.doJSON(t, http.MethodPost, "/api/metatube/search", map[string]any{"query": "NOPE-999", "fallback": false})
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/scraper/search", map[string]any{"query": "NOPE-999"})
 	if items, ok := decodeMap(t, raw)["items"].([]any); resp.StatusCode != http.StatusOK || !ok || len(items) != 0 {
 		t.Fatalf("empty search must return items [], got %d %s", resp.StatusCode, raw)
 	}
 
-	if resp, _ := env.doJSON(t, http.MethodGet, "/api/metatube/movie?provider=FANZA", nil); resp.StatusCode != http.StatusBadRequest {
+	if resp, _ := env.doJSON(t, http.MethodGet, "/api/scraper/movie?provider=FANZA", nil); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("movie missing id status = %d, want 400", resp.StatusCode)
 	}
-	resp, raw = env.doJSON(t, http.MethodGet, "/api/metatube/movie?provider=FANZA&id=ssis001", nil)
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/scraper/movie?provider=FANZA&id=ssis001", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("movie status = %d, body=%s", resp.StatusCode, raw)
 	}
@@ -310,8 +317,39 @@ func TestV3MetaTubeSearchAndMovie(t *testing.T) {
 	}
 	dir, _ := m["preview_dir"].(string)
 	file, _ := m["preview_file"].(string)
-	if !strings.Contains(dir, "SSIS-001") || !strings.Contains(dir, "三上悠亚") || !strings.HasPrefix(file, "SSIS-001") || !strings.HasSuffix(file, ".mp4") {
-		t.Fatalf("preview_dir=%q preview_file=%q", dir, file)
+	nfoPrev, _ := m["nfo_preview"].(string)
+	if !strings.Contains(dir, "SSIS-001") || !strings.Contains(dir, "三上悠亚") || !strings.HasPrefix(file, "SSIS-001") || !strings.HasSuffix(file, ".mp4") || !strings.Contains(nfoPrev, "<movie>") {
+		t.Fatalf("preview_dir=%q preview_file=%q nfo=%q", dir, file, nfoPrev)
+	}
+
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/scraper/url", map[string]any{"url": "https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=ssis001/"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("scraper/url status = %d, body=%s", resp.StatusCode, raw)
+	}
+	if decodeMap(t, raw)["movie"].(map[string]any)["number"] != "SSIS-001" {
+		t.Fatalf("scraper/url unexpected body: %s", raw)
+	}
+
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/scraper/plugins/test", map[string]any{
+		"mode": "validate",
+		"plugin": map[string]any{
+			"id":              "custom_json",
+			"name":            "Custom JSON",
+			"type":            "json_rule",
+			"allowed_domains": []string{"example.com"},
+			"search_url":      "https://example.com/search?q={{number}}",
+			"detail_url":      "https://example.com/movie/{{id}}",
+			"search_rules":    map[string]string{"id": "json:id", "title": "json:title"},
+			"rules":           map[string]string{"number": "json:number", "title": "json:title"},
+		},
+	})
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["valid"] != true {
+		t.Fatalf("plugins/test status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/scraper/cache/clear", nil)
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["ok"] != true {
+		t.Fatalf("cache/clear status=%d body=%s", resp.StatusCode, raw)
 	}
 }
 
@@ -322,21 +360,25 @@ func TestV3DiagnosticsCheck(t *testing.T) {
 	assertShape := func(raw []byte) map[string]any {
 		t.Helper()
 		m := decodeMap(t, raw)
-		for _, key := range []string{"storage", "metatube_service", "metatube_scrape", "ffmpeg", "ai", "scheduler"} {
+		for _, key := range []string{"storage", "scraper", "translator", "openapi", "ffmpeg", "ai", "scheduler"} {
 			if _, ok := m[key].(map[string]any); !ok {
 				t.Fatalf("missing object %q in %s", key, raw)
 			}
+		}
+		if _, ok := m["scraper_providers"].([]any); !ok {
+			t.Fatalf("missing scraper_providers array in %s", raw)
 		}
 		if m["checked_at"].(float64) <= 0 {
 			t.Fatalf("checked_at = %v", m["checked_at"])
 		}
 		for key, fields := range map[string][]string{
-			"storage":          {"ok", "backend", "latency_ms", "message"},
-			"metatube_service": {"ok", "providers_count", "latency_ms", "message"},
-			"metatube_scrape":  {"ok", "provider", "latency_ms", "message"},
-			"ffmpeg":           {"ok", "message"},
-			"ai":               {"enabled", "configured", "model", "message"},
-			"scheduler":        {"enabled", "next_run_at", "last_run_at"},
+			"storage":    {"ok", "backend", "latency_ms", "message"},
+			"scraper":    {"enabled", "ok", "providers_count", "latency_ms", "message"},
+			"translator": {"enabled", "configured", "provider", "target_lang", "message"},
+			"openapi":    {"enabled", "allow_organize_submit", "active_keys", "webhook_configured"},
+			"ffmpeg":     {"ok", "message"},
+			"ai":         {"enabled", "configured", "model", "message"},
+			"scheduler":  {"enabled", "next_run_at", "last_run_at"},
 		} {
 			obj := m[key].(map[string]any)
 			for _, f := range fields {
@@ -348,20 +390,19 @@ func TestV3DiagnosticsCheck(t *testing.T) {
 		return m
 	}
 
-	// Default config enables MetaTube against an unreachable host; disable it so the probe returns fast.
-	if resp, raw := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{"metatube": map[string]any{"enabled": false}}); resp.StatusCode != http.StatusOK {
-		t.Fatalf("disable metatube status = %d, body=%s", resp.StatusCode, raw)
+	if resp, raw := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{"scraper": map[string]any{"enabled": false}}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("disable scraper status = %d, body=%s", resp.StatusCode, raw)
 	}
 	resp, raw := env.doJSON(t, http.MethodPost, "/api/diagnostics/check", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("diagnostics (no config) status = %d, body=%s", resp.StatusCode, raw)
 	}
 	m := assertShape(raw)
-	if m["storage"].(map[string]any)["ok"] != false || m["metatube_service"].(map[string]any)["ok"] != false {
+	if m["storage"].(map[string]any)["ok"] != false || m["scraper"].(map[string]any)["ok"] != false {
 		t.Fatalf("unconfigured probes must report ok=false: %s", raw)
 	}
 
-	configureStorage(t, env, map[string]any{"metatube": map[string]any{"enabled": true, "base_url": env.mtSrv.URL}})
+	configureStorage(t, env, map[string]any{"scraper": map[string]any{"enabled": true}})
 	resp, raw = env.doJSON(t, http.MethodPost, "/api/diagnostics/check", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("diagnostics (configured) status = %d, body=%s", resp.StatusCode, raw)
@@ -370,8 +411,24 @@ func TestV3DiagnosticsCheck(t *testing.T) {
 	if m["storage"].(map[string]any)["ok"] != true {
 		t.Fatalf("storage probe should pass with mock: %s", raw)
 	}
-	svc := m["metatube_service"].(map[string]any)
-	if svc["ok"] != true || svc["providers_count"].(float64) != 1 {
-		t.Fatalf("metatube_service = %v", svc)
+	svc := m["scraper"].(map[string]any)
+	if svc["ok"] != true || svc["providers_count"].(float64) < 1 {
+		t.Fatalf("scraper = %v", svc)
+	}
+
+	// Sanitized diagnostics export must never leak plaintext secrets.
+	_, _ = env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
+		"cd2_token": "super-secret-cd2-999",
+		"translator": map[string]any{
+			"enabled": true,
+			"api_key": "super-secret-tr-999",
+		},
+	})
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/diagnostics/export", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("diagnostics/export status = %d, body=%s", resp.StatusCode, raw)
+	}
+	if strings.Contains(string(raw), "super-secret-") {
+		t.Fatalf("diagnostics/export leaked plaintext secrets: %s", raw)
 	}
 }

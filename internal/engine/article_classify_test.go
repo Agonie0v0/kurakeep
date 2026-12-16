@@ -97,7 +97,6 @@ func TestArticleSiteSectionsAndCrossChecks(t *testing.T) {
 	cfg.Article.Rules = append(cfg.Article.Rules, config.ArticleRule{Section: src.section, Category: src.category, Target: "anime"})
 	checkArticleClassification(t, cfg, src, "Demo.mp4", "", "anime")
 }
-
 func TestClassifyArticleRulePriority(t *testing.T) {
 	cfg := articleClassifierConfig()
 	src := articleSource{"專區 ＨＤ", "國產 探花"}
@@ -159,7 +158,7 @@ func TestClassifyArticleCustomLibrary(t *testing.T) {
 	cfg := articleClassifierConfig()
 	cfg.Categories = append(cfg.Categories, config.CategoryConfig{
 		ID: "special", Enabled: true, LibraryDir: "/library/special", Pipeline: config.PipelineScrape,
-		Scraper: config.ScraperMetaTube, MatchRules: config.CategoryMatchRule{Builtin: config.MatchBuiltinJav},
+		Scraper: config.ScraperBuiltin, MatchRules: config.CategoryMatchRule{Builtin: config.MatchBuiltinJav},
 	})
 	src := articleSource{"中字原創區", "专题"}
 	// A filename alone cannot choose between two libraries using the same builtin.

@@ -17,12 +17,15 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
-	"github.com/Agonie0v0/kurakeep/internal/metatube"
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
+	"github.com/Agonie0v0/kurakeep/internal/scraper"
+	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
@@ -38,13 +41,13 @@ type mockNode struct {
 }
 
 type mockStorage struct {
-	mu          sync.Mutex
-	backend     string // "cd2" or "115"
-	nodes       map[string]*mockNode
-	blobs       map[string][]byte
-	sources     map[string]*storage.DownloadSource
-	seq         int
-	connErr     error
+	mu                sync.Mutex
+	backend           string // "cd2" or "115"
+	nodes             map[string]*mockNode
+	blobs             map[string][]byte
+	sources           map[string]*storage.DownloadSource
+	seq               int
+	connErr           error
 	mkdirCalls        []string
 	renameCalls       []string
 	moveCalls         []string
@@ -430,100 +433,172 @@ func newTestDB(t *testing.T) *db.DB {
 	return database
 }
 
-func newMockMetaTubeServer(t *testing.T) *httptest.Server {
+type mockScraperProvider struct {
+	name   string
+	search func(ctx context.Context, q providers.Query) ([]metadata.SearchCandidate, error)
+	movie  func(ctx context.Context, id string) (*metadata.Movie, error)
+}
+
+func (p *mockScraperProvider) Name() string { return p.name }
+func (p *mockScraperProvider) Search(ctx context.Context, q providers.Query) ([]metadata.SearchCandidate, error) {
+	if p.search == nil {
+		return nil, nil
+	}
+	return p.search(ctx, q)
+}
+func (p *mockScraperProvider) GetMovie(ctx context.Context, id string) (*metadata.Movie, error) {
+	if p.movie == nil {
+		return nil, metadata.ErrNotFound
+	}
+	return p.movie(ctx, id)
+}
+
+func newMockTranslatorServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/v1/providers":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": metatube.ProvidersInfo{
-					MovieProviders: map[string]string{"FANZA": "1.0", "JAVDB": "1.0"},
-					ActorProviders: map[string]string{"GFRIENDS": "1.0"},
-				},
-			})
-		case "/v1/movies/search":
-			q := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("q")))
-			switch q {
-			case "SSIS-001":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"data": []metatube.MovieSearchResult{
-						{ID: "ssis001", Number: "SSIS-001", Title: "日本語タイトル", Provider: "FANZA", Score: 9.8},
-					},
-				})
-			case "HEYZO-3120":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"data": []metatube.MovieSearchResult{
-						{ID: "hz3120", Number: "HEYZO-3120", Title: "無修正作品", Provider: "HEYZO", Score: 9.5},
-					},
-				})
-			case "ABP-123":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"data": []metatube.MovieSearchResult{
-						{ID: "abp-fanza", Number: "ABP-123", Title: "ABP FANZA", Provider: "FANZA", Score: 9.0, Actors: []string{"桃乃木かな"}},
-						{ID: "abp-db", Number: "ABP-123", Title: "ABP JAVDB", Provider: "JAVDB", Score: 8.5, Actors: []string{"桃乃木香奈"}},
-					},
-				})
-			default:
-				_ = json.NewEncoder(w).Encode(map[string]any{"data": []metatube.MovieSearchResult{}})
-			}
-		case "/v1/movies/FANZA/ssis001":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": metatube.MovieInfo{
-					ID:          "ssis001",
-					Number:      "SSIS-001",
-					Title:       "日本語タイトル",
-					Provider:    "FANZA",
-					Actors:      []string{"三上悠亚"},
-					ReleaseDate: "2023-05-01T00:00:00Z",
-				},
-			})
-		case "/v1/movies/HEYZO/hz3120":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": metatube.MovieInfo{
-					ID:          "hz3120",
-					Number:      "HEYZO-3120",
-					Title:       "無修正作品",
-					Provider:    "HEYZO",
-					Actors:      []string{"无码女优"},
-					ReleaseDate: "2022-08-01",
-				},
-			})
-		case "/v1/movies/FANZA/abp-fanza":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": metatube.MovieInfo{
-					ID:       "abp-fanza",
-					Number:   "ABP-123",
-					Title:    "FANZA原版标题",
-					Provider: "FANZA",
-					Actors:   []string{"桃乃木かな"},
-				},
-			})
-		case "/v1/movies/JAVDB/abp-db":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": metatube.MovieInfo{
-					ID:       "abp-db",
-					Number:   "ABP-123",
-					Title:    "JAVDB切换标题",
-					Provider: "JAVDB",
-					Actors:   []string{"桃乃木香奈"},
-				},
-			})
-		case "/v1/translate":
-			q := r.URL.Query().Get("q")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": map[string]string{
-					"from":            "ja",
-					"to":              "zh-CN",
-					"translated_text": q + "-译",
-				},
-			})
-		default:
-			http.NotFound(w, r)
+		var req struct {
+			Text string `json:"text"`
 		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 200,
+			"data": req.Text + "-译",
+		})
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+func disabledBuiltinProviderMap(enable ...string) map[string]scraper.ProviderSettings {
+	out := make(map[string]scraper.ProviderSettings)
+	for _, name := range providers.Names() {
+		out[strings.ToUpper(name)] = scraper.ProviderSettings{Enabled: false}
+	}
+	for _, name := range enable {
+		out[strings.ToUpper(name)] = scraper.ProviderSettings{Enabled: true}
+	}
+	return out
+}
+
+func newMockScraperFactory(t *testing.T, trHits, searchHits *atomic.Int32) (func(config.AppConfig) (*scraper.Engine, error), string) {
+	t.Helper()
+	trSrv := newMockTranslatorServer(t)
+	factory := func(cfg config.AppConfig) (*scraper.Engine, error) {
+		sc := scraper.Config{
+			ProviderPriority: []string{"FANZA", "HEYZO", "JAVDB"},
+			MaxSources:       1,
+			FastWinGrace:     50 * time.Millisecond,
+			Providers:        disabledBuiltinProviderMap("FANZA", "HEYZO", "JAVDB"),
+			Translator:       buildTranslatorFromConfig(cfg),
+		}
+		eng, err := scraper.New(sc)
+		if err != nil {
+			return nil, err
+		}
+		eng.Register(&mockScraperProvider{
+			name: "FANZA",
+			search: func(ctx context.Context, q providers.Query) ([]metadata.SearchCandidate, error) {
+				if searchHits != nil {
+					searchHits.Add(1)
+				}
+				num := strings.ToUpper(strings.TrimSpace(firstNonEmpty(q.Identity.Canonical, q.Number)))
+				switch num {
+				case "SSIS-001":
+					return []metadata.SearchCandidate{
+						{ID: "ssis001", Number: "SSIS-001", Title: "日本語タイトル", Provider: "FANZA", Score: 9.8},
+					}, nil
+				case "ABP-123":
+					return []metadata.SearchCandidate{
+						{ID: "abp-fanza", Number: "ABP-123", Title: "ABP FANZA", Provider: "FANZA", Score: 9.0, Actors: []string{"桃乃木かな"}},
+					}, nil
+				default:
+					return nil, nil
+				}
+			},
+			movie: func(ctx context.Context, id string) (*metadata.Movie, error) {
+				switch id {
+				case "ssis001":
+					return &metadata.Movie{
+						ID:          "ssis001",
+						Number:      "SSIS-001",
+						Title:       "日本語タイトル",
+						Provider:    "FANZA",
+						Actors:      []string{"三上悠亚"},
+						ReleaseDate: "2023-05-01T00:00:00Z",
+					}, nil
+				case "abp-fanza":
+					return &metadata.Movie{
+						ID:       "abp-fanza",
+						Number:   "ABP-123",
+						Title:    "FANZA原版标题",
+						Provider: "FANZA",
+						Actors:   []string{"桃乃木かな"},
+					}, nil
+				default:
+					return nil, metadata.ErrNotFound
+				}
+			},
+		})
+		eng.Register(&mockScraperProvider{
+			name: "HEYZO",
+			search: func(ctx context.Context, q providers.Query) ([]metadata.SearchCandidate, error) {
+				if searchHits != nil {
+					searchHits.Add(1)
+				}
+				num := strings.ToUpper(strings.TrimSpace(firstNonEmpty(q.Identity.Canonical, q.Number)))
+				if num == "HEYZO-3120" {
+					return []metadata.SearchCandidate{
+						{ID: "hz3120", Number: "HEYZO-3120", Title: "無修正作品", Provider: "HEYZO", Score: 9.5},
+					}, nil
+				}
+				return nil, nil
+			},
+			movie: func(ctx context.Context, id string) (*metadata.Movie, error) {
+				if id == "hz3120" {
+					return &metadata.Movie{
+						ID:          "hz3120",
+						Number:      "HEYZO-3120",
+						Title:       "無修正作品",
+						Provider:    "HEYZO",
+						Actors:      []string{"无码女优"},
+						ReleaseDate: "2022-08-01",
+					}, nil
+				}
+				return nil, metadata.ErrNotFound
+			},
+		})
+		eng.Register(&mockScraperProvider{
+			name: "JAVDB",
+			search: func(ctx context.Context, q providers.Query) ([]metadata.SearchCandidate, error) {
+				if searchHits != nil {
+					searchHits.Add(1)
+				}
+				num := strings.ToUpper(strings.TrimSpace(firstNonEmpty(q.Identity.Canonical, q.Number)))
+				if num == "ABP-123" {
+					return []metadata.SearchCandidate{
+						{ID: "abp-db", Number: "ABP-123", Title: "ABP JAVDB", Provider: "JAVDB", Score: 8.5, Actors: []string{"桃乃木香奈"}},
+					}, nil
+				}
+				return nil, nil
+			},
+			movie: func(ctx context.Context, id string) (*metadata.Movie, error) {
+				if id == "abp-db" {
+					return &metadata.Movie{
+						ID:       "abp-db",
+						Number:   "ABP-123",
+						Title:    "JAVDB切换标题",
+						Provider: "JAVDB",
+						Actors:   []string{"桃乃木香奈"},
+					}, nil
+				}
+				return nil, metadata.ErrNotFound
+			},
+		})
+		_ = trHits
+		return eng, nil
+	}
+	return factory, trSrv.URL
 }
 
 func testNames(nodes []mockNode) []string {
@@ -545,7 +620,7 @@ func TestMixedInboxRoutingJavAndCnWithMultiPartsAndSubtitles(t *testing.T) {
 	for _, backend := range []string{config.BackendCD2, config.Backend115} {
 		t.Run(backend, func(t *testing.T) {
 			database := newTestDB(t)
-			mtSrv := newMockMetaTubeServer(t)
+			scraperFactory, trURL := newMockScraperFactory(t, nil, nil)
 			ms := newMockStorage(backend)
 
 			mixedID := ms.ensurePath("/downloads/mixed")
@@ -590,8 +665,12 @@ func TestMixedInboxRoutingJavAndCnWithMultiPartsAndSubtitles(t *testing.T) {
 			cfg.MixedInbox = "/downloads/mixed"
 			cfg.JavLibrary = "/media/jav"
 			cfg.CnLibrary = "/media/cn"
-			cfg.MetaTube.BaseURL = mtSrv.URL
-			cfg.MetaTube.TranslateTitle = true
+			cfg.Scraper.Enabled = true
+			cfg.Translator.Enabled = true
+			cfg.Translator.Provider = "deeplx"
+			cfg.Translator.BaseURL = trURL
+			cfg.Translator.TargetLang = "zh-CN"
+			cfg.Translator.TranslateTitle = true
 			cfg.Engine.DryRun = false
 			cfg.Engine.SettleMinutes = 10
 			cfg.Engine.MinVideoMB = 50
@@ -603,6 +682,7 @@ func TestMixedInboxRoutingJavAndCnWithMultiPartsAndSubtitles(t *testing.T) {
 				database,
 				NewHub(),
 				WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+				WithScraperFactory(scraperFactory),
 				WithNowFunc(func() time.Time { return now }),
 				WithOpDelayOverride(0, 0),
 			)
@@ -640,8 +720,8 @@ func TestMixedInboxRoutingJavAndCnWithMultiPartsAndSubtitles(t *testing.T) {
 				t.Fatalf("SSIS-001 target files = %v, want %v", ssisGot, ssisWant)
 			}
 
-			// Check HEYZO A/B/C disambiguation: no false -C suffix!
-			heyzoGot := testNames(ms.listChildrenByPath("/media/jav/无码女优/HEYZO-3120 無修正作品-译"))
+			// Check HEYZO A/B/C disambiguation: no false -C suffix! Pure Kanji title skips redundant translation.
+			heyzoGot := testNames(ms.listChildrenByPath("/media/jav/无码女优/HEYZO-3120 無修正作品"))
 			heyzoWant := []string{"HEYZO-3120-CD1.mp4", "HEYZO-3120-CD2.mp4", "HEYZO-3120-CD3.mp4"}
 			if !slices.Equal(heyzoGot, heyzoWant) {
 				t.Fatalf("HEYZO target files = %v, want %v", heyzoGot, heyzoWant)
@@ -676,7 +756,7 @@ func TestScrapeFailPoliciesAndReviewQueueProtection(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	settledMtime := now.Add(-30 * time.Minute).Unix()
 
-	mtSrv := newMockMetaTubeServer(t)
+	scraperFactory, _ := newMockScraperFactory(t, nil, nil)
 
 	// 1. Policy = review -> item goes to review_queue and source dir is NEVER deleted.
 	t.Run("policy_review", func(t *testing.T) {
@@ -694,8 +774,8 @@ func TestScrapeFailPoliciesAndReviewQueueProtection(t *testing.T) {
 		cfg.Cd2Token = "tok"
 		cfg.JavInbox = "/downloads/jav"
 		cfg.JavLibrary = "/media/jav"
-		cfg.MetaTube.BaseURL = mtSrv.URL
-		cfg.MetaTube.OnScrapeFail = config.OnScrapeFailReview
+		cfg.Scraper.Enabled = true
+		cfg.Scraper.OnScrapeFail = config.OnScrapeFailReview
 		cfg.Engine.DryRun = false
 		if err := database.SaveConfig(context.Background(), cfg); err != nil {
 			t.Fatalf("SaveConfig error = %v", err)
@@ -703,6 +783,7 @@ func TestScrapeFailPoliciesAndReviewQueueProtection(t *testing.T) {
 
 		eng := New(database, NewHub(),
 			WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+			WithScraperFactory(scraperFactory),
 			WithNowFunc(func() time.Time { return now }),
 			WithOpDelayOverride(0, 0),
 		)
@@ -729,7 +810,7 @@ func TestScrapeFailPoliciesAndReviewQueueProtection(t *testing.T) {
 		}
 	})
 
-	// 2. Policy = fallback_number -> uses number template without MetaTube metadata.
+	// 2. Policy = fallback_number -> uses number template without scraped metadata.
 	t.Run("policy_fallback_number", func(t *testing.T) {
 		database := newTestDB(t)
 		ms := newMockStorage(config.BackendCD2)
@@ -745,8 +826,8 @@ func TestScrapeFailPoliciesAndReviewQueueProtection(t *testing.T) {
 		cfg.Cd2Token = "tok"
 		cfg.JavInbox = "/downloads/jav"
 		cfg.JavLibrary = "/media/jav"
-		cfg.MetaTube.BaseURL = mtSrv.URL
-		cfg.MetaTube.OnScrapeFail = config.OnScrapeFailFallbackNumber
+		cfg.Scraper.Enabled = true
+		cfg.Scraper.OnScrapeFail = config.OnScrapeFailFallbackNumber
 		cfg.Engine.DryRun = false
 		if err := database.SaveConfig(context.Background(), cfg); err != nil {
 			t.Fatalf("SaveConfig error = %v", err)
@@ -754,6 +835,7 @@ func TestScrapeFailPoliciesAndReviewQueueProtection(t *testing.T) {
 
 		eng := New(database, NewHub(),
 			WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+			WithScraperFactory(scraperFactory),
 			WithNowFunc(func() time.Time { return now }),
 			WithOpDelayOverride(0, 0),
 		)
@@ -786,8 +868,8 @@ func TestScrapeFailPoliciesAndReviewQueueProtection(t *testing.T) {
 		cfg.Cd2Token = "tok"
 		cfg.JavInbox = "/downloads/jav"
 		cfg.JavLibrary = "/media/jav"
-		cfg.MetaTube.BaseURL = mtSrv.URL
-		cfg.MetaTube.OnScrapeFail = config.OnScrapeFailSkip
+		cfg.Scraper.Enabled = true
+		cfg.Scraper.OnScrapeFail = config.OnScrapeFailSkip
 		cfg.Engine.DryRun = false
 		if err := database.SaveConfig(context.Background(), cfg); err != nil {
 			t.Fatalf("SaveConfig error = %v", err)
@@ -795,6 +877,7 @@ func TestScrapeFailPoliciesAndReviewQueueProtection(t *testing.T) {
 
 		eng := New(database, NewHub(),
 			WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+			WithScraperFactory(scraperFactory),
 			WithNowFunc(func() time.Time { return now }),
 			WithOpDelayOverride(0, 0),
 		)
@@ -813,7 +896,7 @@ func TestWorkbenchScanRescrapeCandidateSwitchAndApprove(t *testing.T) {
 	settledMtime := now.Add(-30 * time.Minute).Unix()
 
 	database := newTestDB(t)
-	mtSrv := newMockMetaTubeServer(t)
+	scraperFactory, _ := newMockScraperFactory(t, nil, nil)
 	ms := newMockStorage(config.BackendCD2)
 
 	mixedID := ms.ensurePath("/downloads/mixed")
@@ -832,14 +915,16 @@ func TestWorkbenchScanRescrapeCandidateSwitchAndApprove(t *testing.T) {
 	cfg.MixedInbox = "/downloads/mixed"
 	cfg.JavLibrary = "/media/jav"
 	cfg.CnLibrary = "/media/cn"
-	cfg.MetaTube.BaseURL = mtSrv.URL
-	cfg.MetaTube.TranslateTitle = false
+	cfg.Scraper.Enabled = true
+	cfg.Translator.Enabled = false
+	cfg.Translator.TranslateTitle = false
 	if err := database.SaveConfig(context.Background(), cfg); err != nil {
 		t.Fatalf("SaveConfig error = %v", err)
 	}
 
 	eng := New(database, NewHub(),
 		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+		WithScraperFactory(scraperFactory),
 		WithNowFunc(func() time.Time { return now }),
 		WithOpDelayOverride(0, 0),
 	)
@@ -1050,7 +1135,7 @@ func TestCnAiAdvisorPickMainAndRefineTitle(t *testing.T) {
 	// Folder name is generic -> ChooseTitleSource picks selected main video name ("小美.mp4", < 4 chars -> RefineTitle!)
 	dir := ms.addDir(cnInbox, "新建文件夹", settledMtime)
 	ms.addFile(dir, "ad_promo_video.mp4", 100*1024*1024, settledMtime) // larger, index 0
-	ms.addFile(dir, "小美.mp4", 80*1024*1024, settledMtime)            // >= 70% of largest, index 1
+	ms.addFile(dir, "小美.mp4", 80*1024*1024, settledMtime)              // >= 70% of largest, index 1
 
 	cfg := config.DefaultConfig()
 	cfg.Backend = config.BackendCD2
@@ -1128,7 +1213,7 @@ func TestForcedInboxRoutesAndDryRunPreservation(t *testing.T) {
 	settledMtime := now.Add(-30 * time.Minute).Unix()
 
 	database := newTestDB(t)
-	mtSrv := newMockMetaTubeServer(t)
+	scraperFactory, _ := newMockScraperFactory(t, nil, nil)
 	ms := newMockStorage(config.BackendCD2)
 
 	javInbox := ms.ensurePath("/downloads/jav")
@@ -1152,7 +1237,7 @@ func TestForcedInboxRoutesAndDryRunPreservation(t *testing.T) {
 	cfg.CnInbox = "/downloads/cn"
 	cfg.JavLibrary = "/media/jav"
 	cfg.CnLibrary = "/media/cn"
-	cfg.MetaTube.BaseURL = mtSrv.URL
+	cfg.Scraper.Enabled = true
 	cfg.Engine.DryRun = true
 	if err := database.SaveConfig(context.Background(), cfg); err != nil {
 		t.Fatalf("SaveConfig error = %v", err)
@@ -1160,6 +1245,7 @@ func TestForcedInboxRoutesAndDryRunPreservation(t *testing.T) {
 
 	eng := New(database, NewHub(),
 		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+		WithScraperFactory(scraperFactory),
 		WithNowFunc(func() time.Time { return now }),
 		WithOpDelayOverride(0, 0),
 	)
@@ -1239,7 +1325,7 @@ func TestJavFolderWithNumericSerialParts(t *testing.T) {
 	settledMtime := now.Add(-30 * time.Minute).Unix()
 
 	database := newTestDB(t)
-	mtSrv := newMockMetaTubeServer(t)
+	scraperFactory, trURL := newMockScraperFactory(t, nil, nil)
 	ms := newMockStorage(config.BackendCD2)
 	mixedInbox := ms.ensurePath("/downloads/mixed")
 	ms.ensurePath("/media/jav")
@@ -1254,8 +1340,12 @@ func TestJavFolderWithNumericSerialParts(t *testing.T) {
 	cfg.Cd2Token = "tok"
 	cfg.MixedInbox = "/downloads/mixed"
 	cfg.JavLibrary = "/media/jav"
-	cfg.MetaTube.BaseURL = mtSrv.URL
-	cfg.MetaTube.TranslateTitle = true
+	cfg.Scraper.Enabled = true
+	cfg.Translator.Enabled = true
+	cfg.Translator.Provider = "deeplx"
+	cfg.Translator.BaseURL = trURL
+	cfg.Translator.TargetLang = "zh-CN"
+	cfg.Translator.TranslateTitle = true
 	cfg.Engine.DryRun = false
 	if err := database.SaveConfig(context.Background(), cfg); err != nil {
 		t.Fatalf("SaveConfig error = %v", err)
@@ -1263,6 +1353,7 @@ func TestJavFolderWithNumericSerialParts(t *testing.T) {
 
 	eng := New(database, NewHub(),
 		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+		WithScraperFactory(scraperFactory),
 		WithNowFunc(func() time.Time { return now }),
 		WithOpDelayOverride(0, 0),
 	)
@@ -1458,8 +1549,8 @@ func TestNestedInboxAndLibraryDirsAreSkipped(t *testing.T) {
 	cfg.MixedInbox = "/115open/kurakeep/download"
 	cfg.JavInbox = "/115open/kurakeep/download/日区"
 	cfg.JavLibrary = "/115open/kurakeep/日区"
-	cfg.MetaTube.Enabled = false
-	cfg.MetaTube.OnScrapeFail = config.OnScrapeFailFallbackNumber
+	cfg.Scraper.Enabled = false
+	cfg.Scraper.OnScrapeFail = config.OnScrapeFailFallbackNumber
 	cfg.Engine.DryRun = false
 	if err := database.SaveConfig(context.Background(), cfg); err != nil {
 		t.Fatalf("SaveConfig error = %v", err)

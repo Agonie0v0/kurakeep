@@ -1,0 +1,612 @@
+package scraper
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
+	"github.com/Agonie0v0/kurakeep/internal/scraper/merger"
+	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
+)
+
+type searchOutcome struct {
+	idx    int
+	name   string
+	cands  []metadata.SearchCandidate
+	err    error
+	dur    time.Duration
+	cached bool
+}
+
+func (e *Engine) mergerConfig(names []string, opts ScrapeOptions) merger.Config {
+	return merger.Config{
+		ProviderPriority: names,
+		FieldPriorities:  upperKeys(e.cfg.FieldPriorities),
+		ActorAliasMap:    e.cfg.ActorAliasMap,
+		TagAliasMap:      e.cfg.TagAliasMap,
+		TagBlacklist:     e.cfg.TagBlacklist,
+		LockedFields:     opts.LockedFields,
+		Translator:       e.cfg.Translator,
+	}
+}
+
+func upperKeys(m map[string][]string) map[string][]string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(m))
+	for k, v := range m {
+		out[strings.ToLower(k)] = v
+	}
+	return out
+}
+
+// searchAll queries providers in parallel. After the first valid hit it waits FastWinGrace for the
+// remaining providers (so a dead / geo-blocked source can never stall scraping) and then cancels them.
+func (e *Engine) searchAll(ctx context.Context, names []string, q providers.Query, cacheKey string, noCache bool, valid func([]metadata.SearchCandidate) bool) []searchOutcome {
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ch := make(chan searchOutcome, len(names))
+	for i, n := range names {
+		go func(i int, n string) {
+			start := time.Now()
+			st, err := e.state(n)
+			if err != nil {
+				ch <- searchOutcome{idx: i, name: n, err: err, dur: time.Since(start)}
+				return
+			}
+			c, cached, err := e.callSearch(sctx, st, q, cacheKey, noCache)
+			ch <- searchOutcome{idx: i, name: n, cands: c, err: err, dur: time.Since(start), cached: cached}
+		}(i, n)
+	}
+	out := make([]searchOutcome, 0, len(names))
+	var graceCh <-chan time.Time
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+loop:
+	for len(out) < len(names) {
+		select {
+		case r := <-ch:
+			out = append(out, r)
+			if r.err == nil && valid(r.cands) && timer == nil {
+				timer = time.NewTimer(e.cfg.FastWinGrace)
+				graceCh = timer.C
+			}
+		case <-graceCh:
+			break loop
+		case <-ctx.Done():
+			break loop
+		}
+	}
+	cancel()
+	for {
+		select {
+		case r := <-ch:
+			out = append(out, r)
+		default:
+			sort.Slice(out, func(i, j int) bool { return out[i].idx < out[j].idx })
+			// providers cut off by fast-win / cancel are reported as skipped
+			done := map[int]bool{}
+			for _, o := range out {
+				done[o.idx] = true
+			}
+			for i, n := range names {
+				if !done[i] {
+					out = append(out, searchOutcome{idx: i, name: n, err: errors.New("skipped: cancelled by fast-win")})
+				}
+			}
+			sort.Slice(out, func(i, j int) bool { return out[i].idx < out[j].idx })
+			return out
+		}
+	}
+}
+
+type pick struct {
+	idx       int
+	name      string
+	cand      metadata.SearchCandidate
+	tier      int
+	ambiguous []metadata.SearchCandidate
+}
+
+var punctRe = regexp.MustCompile(`[\s\p{P}\p{S}]+`)
+
+func sameWork(a, b metadata.SearchCandidate) bool {
+	if a.ID != "" && a.ID == b.ID {
+		return true
+	}
+	sim := merger.TitleSimilarity(a.Number, a.Title, b.Number, b.Title)
+	if sim >= 0.6 {
+		return true
+	}
+	return a.ReleaseDate != "" && a.ReleaseDate == b.ReleaseDate && sim >= 0.3
+}
+
+func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, text string, opts ScrapeOptions) (*metadata.ScrapeResult, error) {
+	structured := id.Canonical != "" && metadata.IsStructuredNumber(id.Canonical)
+	kind := ""
+	if structured {
+		kind = metadata.NumberKind(id.Canonical)
+	}
+	if !structured && strings.TrimSpace(text) == "" {
+		text = strings.TrimSpace(id.Original)
+	}
+	if !structured && text == "" && opts.Oshash == "" && opts.Phash == "" {
+		return nil, metadata.ErrNotFound
+	}
+	fp := opts.Oshash != "" || opts.Phash != ""
+	names := e.selectProviders(kind, &opts, fp)
+	res := &metadata.ScrapeResult{Identity: id}
+	if len(names) == 0 {
+		return nil, metadata.ErrNotFound
+	}
+
+	q := providers.Query{Number: id.Original, Identity: id, Text: text, Dir: opts.Dir, Oshash: opts.Oshash, Phash: opts.Phash}
+	if !structured {
+		q.Number = text
+	}
+	cacheKey := "search:" + strings.ToLower(firstNonEmpty(id.Canonical, text, opts.Oshash, opts.Phash))
+	if structured && opts.Dir != "" {
+		cacheKey += "|dir"
+	}
+
+	isValid := func(c metadata.SearchCandidate) bool {
+		if structured {
+			return tierOf(c, id) >= 2
+		}
+		return strings.TrimSpace(c.ID) != "" || strings.TrimSpace(c.Title) != ""
+	}
+	validAny := func(cs []metadata.SearchCandidate) bool {
+		for _, c := range cs {
+			if isValid(c) {
+				return true
+			}
+		}
+		return false
+	}
+
+	outcomes := e.searchAll(ctx, names, q, cacheKey, opts.NoCache, validAny)
+
+	var allCands []metadata.SearchCandidate
+	var errMsgs []string
+	success := 0
+	picks := make([]pick, 0, len(outcomes))
+	for _, o := range outcomes {
+		tr := metadata.ProviderTrace{Provider: o.name, Query: cacheKey[len("search:"):], OK: o.err == nil, LatencyMs: o.dur.Milliseconds(), CandidateCount: len(o.cands)}
+		if o.err != nil {
+			tr.Error = o.err.Error()
+			if !errors.Is(o.err, metadata.ErrNotFound) {
+				errMsgs = append(errMsgs, fmt.Sprintf("%s: %v", o.name, o.err))
+			} else {
+				tr.OK = true
+				success++
+			}
+			res.Traces = append(res.Traces, tr)
+			continue
+		}
+		success++
+		res.Traces = append(res.Traces, tr)
+		allCands = append(allCands, o.cands...)
+
+		var valid []metadata.SearchCandidate
+		for _, c := range o.cands {
+			if isValid(c) {
+				valid = append(valid, c)
+			}
+		}
+		if len(valid) == 0 {
+			continue
+		}
+		sort.SliceStable(valid, func(i, j int) bool {
+			if structured {
+				ti, tj := tierOf(valid[i], id), tierOf(valid[j], id)
+				if ti != tj {
+					return ti > tj
+				}
+			}
+			return valid[i].Score > valid[j].Score
+		})
+		p := pick{idx: o.idx, name: o.name, cand: valid[0]}
+		if structured {
+			p.tier = tierOf(valid[0], id)
+			for _, other := range valid[1:] {
+				if tierOf(other, id) == p.tier && !sameWork(valid[0], other) {
+					p.ambiguous = append(p.ambiguous, other)
+				}
+			}
+		}
+		picks = append(picks, p)
+	}
+	res.Candidates = e.rankCandidates(allCands, id, structured, names)
+
+	if len(picks) == 0 {
+		if success == 0 && len(errMsgs) > 0 {
+			if len(errMsgs) > 3 {
+				errMsgs = append(errMsgs[:3], fmt.Sprintf("...共 %d 个数据源异常", len(errMsgs)))
+			}
+			return res, fmt.Errorf("%w (%s)；若 NAS 无外网请为刮削配置代理 proxy_url", ErrAllProvidersFailed, strings.Join(errMsgs, "; "))
+		}
+		return res, metadata.ErrNotFound
+	}
+
+	// Ambiguity inside one provider: same number maps to several different works -> never auto pick.
+	for _, p := range picks {
+		if len(p.ambiguous) > 0 {
+			res.Conflict = true
+			res.ConflictReason = fmt.Sprintf("%s returned %d different works for number %s", p.name, len(p.ambiguous)+1, id.Canonical)
+			res.Movie = p.cand.ToMovie()
+			res.Warnings = append(res.Warnings, res.ConflictReason)
+			return res, nil
+		}
+	}
+
+	// Fetch details of the best candidate of up to MaxSources providers (priority order).
+	sort.SliceStable(picks, func(i, j int) bool { return picks[i].idx < picks[j].idx })
+	if len(picks) > e.cfg.MaxSources {
+		picks = picks[:e.cfg.MaxSources]
+	}
+	type detail struct {
+		src   merger.Source
+		trace metadata.ProviderTrace
+		warn  string
+		ok    bool
+	}
+	details := make([]detail, len(picks))
+	var wg sync.WaitGroup
+	for i, p := range picks {
+		wg.Add(1)
+		go func(i int, p pick) {
+			defer wg.Done()
+			start := time.Now()
+			d := detail{trace: metadata.ProviderTrace{Provider: p.name, Query: "detail:" + p.cand.ID}}
+			st, err := e.state(p.name)
+			var mv *metadata.Movie
+			if err == nil {
+				mv, err = e.callDetail(ctx, st, p.cand.ID, opts.NoCache)
+			}
+			d.trace.LatencyMs = time.Since(start).Milliseconds()
+			switch {
+			case err == nil && mv != nil:
+				d.trace.OK, d.trace.CandidateCount = true, 1
+				if mv.Number == "" {
+					mv.Number = p.cand.Number
+				}
+				d.src, d.ok = merger.Source{Provider: p.name, Movie: *mv}, true
+			case p.cand.Title != "":
+				d.trace.Error = err.Error()
+				fb := p.cand.ToMovie()
+				if fb.Provider == "" {
+					fb.Provider = p.name
+				}
+				d.src, d.ok = merger.Source{Provider: p.name, Movie: fb}, true
+				d.warn = fmt.Sprintf("%s detail fetch failed (%v); used search result", p.name, err)
+			default:
+				d.trace.Error = err.Error()
+				d.warn = fmt.Sprintf("%s detail fetch failed: %v", p.name, err)
+			}
+			details[i] = d
+		}(i, p)
+	}
+	wg.Wait()
+	var sources []merger.Source
+	for _, d := range details {
+		res.Traces = append(res.Traces, d.trace)
+		if d.warn != "" {
+			res.Warnings = append(res.Warnings, d.warn)
+		}
+		if d.ok {
+			sources = append(sources, d.src)
+		}
+	}
+	if len(sources) == 0 {
+		return res, fmt.Errorf("%w: all detail fetches failed", ErrAllProvidersFailed)
+	}
+
+	mid := metadata.NumberIdentity{}
+	if structured {
+		mid = id
+	}
+	mr := merger.Merge(ctx, e.mergerConfig(names, opts), merger.Input{Identity: mid, Sources: sources, Existing: opts.Existing})
+	res.Movie = mr.Movie
+	res.Conflict = mr.Conflict
+	res.ConflictReason = mr.ConflictReason
+	res.Warnings = metadata.UniqueStrings(append(res.Warnings, mr.Warnings...))
+	if mr.Conflict && mr.Movie.Number == "" && mr.Movie.Title == "" {
+		// nothing usable (e.g. every detail contradicted the requested number)
+		return res, metadata.ErrNotFound
+	}
+	return res, nil
+}
+
+// rankCandidates scores and orders candidates: number tier, provider priority, provider score.
+func (e *Engine) rankCandidates(in []metadata.SearchCandidate, id metadata.NumberIdentity, structured bool, names []string) []metadata.SearchCandidate {
+	out := make([]metadata.SearchCandidate, 0, len(in))
+	seen := map[string]bool{}
+	rank := map[string]int{}
+	for i, n := range names {
+		rank[strings.ToUpper(n)] = i
+	}
+	tiers := map[int]int{}
+	for _, c := range in {
+		k := strings.ToUpper(c.Provider) + "::" + c.ID
+		if c.ID != "" && seen[k] {
+			continue
+		}
+		seen[k] = true
+		t := 0
+		if structured {
+			t = tierOf(c, id)
+		}
+		c.Confidence = confidenceFor(t, structured)
+		tiers[len(out)] = t
+		out = append(out, c)
+	}
+	idx := make([]int, len(out))
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.SliceStable(idx, func(a, b int) bool {
+		ia, ib := idx[a], idx[b]
+		if tiers[ia] != tiers[ib] {
+			return tiers[ia] > tiers[ib]
+		}
+		ra, rb := rank[strings.ToUpper(out[ia].Provider)], rank[strings.ToUpper(out[ib].Provider)]
+		if ra != rb {
+			return ra < rb
+		}
+		return out[ia].Score > out[ib].Score
+	})
+	sorted := make([]metadata.SearchCandidate, len(out))
+	for i, j := range idx {
+		sorted[i] = out[j]
+	}
+	return sorted
+}
+
+// ---- public API ---------------------------------------------------------------------------------
+
+// ScrapeByNumber scrapes a work by catalogue number across all applicable providers and merges the
+// verified results. Conflicting or unverifiable results come back with Conflict=true (never auto-merged).
+// A clean miss returns metadata.ErrNotFound; total provider failure wraps ErrAllProvidersFailed.
+func (e *Engine) ScrapeByNumber(ctx context.Context, number string, opts *ScrapeOptions) (*metadata.ScrapeResult, error) {
+	number = strings.TrimSpace(number)
+	if number == "" {
+		return nil, metadata.ErrNotFound
+	}
+	id := metadata.ParseIdentity(number)
+	if id.Canonical == "" {
+		id = metadata.NewIdentity(number)
+	}
+	return e.scrapeCore(ctx, id, "", opts.get())
+}
+
+var noiseTokenRe = regexp.MustCompile(`(?i)\b(?:480p|720p|1080p|2160p|4k|8k|x26[45]|h\.?26[45]|hevc|aac|web-?dl|bluray|hdrip|webrip)\b`)
+
+// CleanFilenameText turns a media filename into a search phrase (extension, tech tokens, URLs removed).
+func CleanFilenameText(name string) string {
+	s := strings.TrimSpace(name)
+	if i := strings.LastIndex(s, "."); i > 0 && len(s)-i <= 6 {
+		s = s[:i]
+	}
+	s = regexp.MustCompile(`(?i)https?://\S+|www\.\S+`).ReplaceAllString(s, " ")
+	s = strings.NewReplacer("[", " ", "]", " ", "(", " ", ")", " ", "_", " ", ".", " ").Replace(s)
+	s = noiseTokenRe.ReplaceAllString(s, " ")
+	return strings.TrimSpace(regexp.MustCompile(`\s+`).ReplaceAllString(s, " "))
+}
+
+// ScrapeFilename extracts the number from a filename and scrapes it. When no catalogue number is found
+// it falls back to free-text providers (TPDB / StashDB / plugins) using the cleaned filename.
+func (e *Engine) ScrapeFilename(ctx context.Context, filename string, opts *ScrapeOptions) (*metadata.ScrapeResult, error) {
+	o := opts.get()
+	id := metadata.ParseIdentity(filename)
+	if id.Canonical != "" {
+		return e.scrapeCore(ctx, id, "", o)
+	}
+	text := CleanFilenameText(filename)
+	if text == "" && o.Oshash == "" && o.Phash == "" {
+		return nil, metadata.ErrNotFound
+	}
+	id = metadata.NumberIdentity{Original: text, HasChineseSub: false}
+	return e.scrapeCore(ctx, id, text, o)
+}
+
+// Search returns ranked candidates (all tiers) from every applicable provider plus per-provider traces.
+func (e *Engine) Search(ctx context.Context, query string, opts *ScrapeOptions) ([]metadata.SearchCandidate, []metadata.ProviderTrace, error) {
+	o := opts.get()
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil, nil, metadata.ErrNotFound
+	}
+	id := metadata.ParseIdentity(query)
+	if id.Canonical == "" {
+		id = metadata.NewIdentity(query)
+	}
+	structured := metadata.IsStructuredNumber(id.Canonical)
+	kind := ""
+	text := ""
+	if structured {
+		kind = metadata.NumberKind(id.Canonical)
+	} else {
+		text = query
+	}
+	names := e.selectProviders(kind, &o, o.Oshash != "" || o.Phash != "")
+	q := providers.Query{Number: firstNonEmpty(id.Original, query), Identity: id, Text: text, Dir: o.Dir, Oshash: o.Oshash, Phash: o.Phash}
+	cacheKey := "search:" + strings.ToLower(firstNonEmpty(id.Canonical, query))
+	outcomes := e.searchAll(ctx, names, q, cacheKey, o.NoCache, func(c []metadata.SearchCandidate) bool { return len(c) > 0 })
+	var all []metadata.SearchCandidate
+	var traces []metadata.ProviderTrace
+	var errMsgs []string
+	ok := 0
+	for _, oc := range outcomes {
+		tr := metadata.ProviderTrace{Provider: oc.name, Query: query, OK: oc.err == nil, LatencyMs: oc.dur.Milliseconds(), CandidateCount: len(oc.cands)}
+		if oc.err != nil {
+			tr.Error = oc.err.Error()
+			if errors.Is(oc.err, metadata.ErrNotFound) {
+				tr.OK = true
+				ok++
+			} else {
+				errMsgs = append(errMsgs, oc.name+": "+oc.err.Error())
+			}
+		} else {
+			ok++
+			all = append(all, oc.cands...)
+		}
+		traces = append(traces, tr)
+	}
+	if len(all) == 0 && ok == 0 && len(errMsgs) > 0 {
+		return nil, traces, fmt.Errorf("%w (%s)", ErrAllProvidersFailed, strings.Join(errMsgs, "; "))
+	}
+	return e.rankCandidates(all, id, structured, names), traces, nil
+}
+
+// GetMovie fetches one provider record by id (manual candidate switching) and passes it through the
+// merger so aliasing, blacklist, translation and locked fields apply consistently.
+func (e *Engine) GetMovie(ctx context.Context, provider, id string, opts *ScrapeOptions) (*metadata.Movie, error) {
+	o := opts.get()
+	st, err := e.state(provider)
+	if err != nil {
+		return nil, err
+	}
+	mv, err := e.callDetail(ctx, st, id, o.NoCache)
+	if err != nil {
+		return nil, err
+	}
+	mr := merger.Merge(ctx, e.mergerConfig([]string{st.name}, o), merger.Input{Sources: []merger.Source{{Provider: st.name, Movie: *mv}}, Existing: o.Existing})
+	out := mr.Movie
+	return &out, nil
+}
+
+// ScrapeURL scrapes a direct detail-page URL using the provider that recognises it.
+func (e *Engine) ScrapeURL(ctx context.Context, rawURL string, opts *ScrapeOptions) (*metadata.ScrapeResult, error) {
+	o := opts.get()
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return nil, ErrNoURLProvider
+	}
+	names := e.selectProviders("", &ScrapeOptions{Providers: o.Providers, Force: true}, false)
+	if len(o.Providers) == 0 {
+		names = e.selectProviders("standard", &o, false)
+		for _, n := range e.selectProviders("fc2", &o, false) {
+			names = append(names, n)
+		}
+		for _, n := range e.selectProviders("datecode", &o, false) {
+			names = append(names, n)
+		}
+		for _, n := range e.selectProviders("", &o, false) {
+			names = append(names, n)
+		}
+		names = metadata.UniqueStrings(names)
+	}
+	for _, n := range names {
+		st, err := e.state(n)
+		if err != nil {
+			continue
+		}
+		up, ok := st.prov.(providers.URLProvider)
+		if !ok {
+			continue
+		}
+		id, ok := up.MatchURL(rawURL)
+		if !ok {
+			continue
+		}
+		start := time.Now()
+		mv, err := e.callDetail(ctx, st, id, o.NoCache)
+		tr := metadata.ProviderTrace{Provider: st.name, Query: "url:" + rawURL, OK: err == nil, LatencyMs: time.Since(start).Milliseconds(), CandidateCount: 1}
+		if err != nil {
+			tr.Error, tr.CandidateCount = err.Error(), 0
+			return &metadata.ScrapeResult{Traces: []metadata.ProviderTrace{tr}}, err
+		}
+		mr := merger.Merge(ctx, e.mergerConfig([]string{st.name}, o), merger.Input{Sources: []merger.Source{{Provider: st.name, Movie: *mv}}, Existing: o.Existing})
+		id2 := metadata.ParseIdentity(mr.Movie.Number)
+		return &metadata.ScrapeResult{
+			Movie:          mr.Movie,
+			Candidates:     []metadata.SearchCandidate{mr.Movie.ToCandidate()},
+			Warnings:       mr.Warnings,
+			Traces:         []metadata.ProviderTrace{tr},
+			Conflict:       mr.Conflict,
+			ConflictReason: mr.ConflictReason,
+			Identity:       id2,
+		}, nil
+	}
+	return nil, ErrNoURLProvider
+}
+
+// ProviderTestResult is returned by TestProvider.
+type ProviderTestResult struct {
+	Provider   string `json:"provider"`
+	OK         bool   `json:"ok"`
+	Message    string `json:"message"`
+	LatencyMs  int64  `json:"latency_ms"`
+	Candidates int    `json:"candidates"`
+	SampleNum  string `json:"sample_number,omitempty"`
+	Title      string `json:"title,omitempty"`
+}
+
+var testSamples = map[string]string{
+	"FC2": "FC2-PPV-1234567", "HEYZO": "HEYZO-0123", "1PONDO": "010120_001", "CARIBBEANCOM": "010120-001",
+	"UNCENSORED": "010120_001", "TPDB": "Blacked Jane Doe", "STASHDB": "Blacked Jane Doe", "MGS": "200GANA-2845",
+}
+
+// TestProvider runs a live (or injected) probe of one provider: search for sample (or a default sample
+// number) and fetch the first candidate's detail. A clean "no result" still counts as reachable.
+func (e *Engine) TestProvider(ctx context.Context, name, sample string) ProviderTestResult {
+	up := strings.ToUpper(strings.TrimSpace(name))
+	res := ProviderTestResult{Provider: up}
+	if sample == "" {
+		sample = testSamples[up]
+	}
+	if sample == "" {
+		sample = "SSIS-001"
+	}
+	res.SampleNum = sample
+	st, err := e.state(up)
+	if err != nil {
+		res.Message = err.Error()
+		return res
+	}
+	pctx, cancel := context.WithTimeout(ctx, st.timeout)
+	defer cancel()
+	start := time.Now()
+	id := metadata.ParseIdentity(sample)
+	if id.Canonical == "" {
+		id = metadata.NewIdentity(sample)
+	}
+	q := providers.Query{Number: id.Original, Identity: id}
+	if !metadata.IsStructuredNumber(id.Canonical) {
+		q.Text = sample
+	}
+	cands, err := st.prov.Search(pctx, q)
+	res.LatencyMs = time.Since(start).Milliseconds()
+	if err != nil && !errors.Is(err, metadata.ErrNotFound) {
+		res.Message = redactProxy(err.Error(), e.cfg.ProxyURL)
+		return res
+	}
+	res.Candidates = len(cands)
+	if len(cands) == 0 {
+		res.OK = true
+		res.Message = "数据源可访问，但示例番号未返回结果"
+		return res
+	}
+	mv, derr := st.prov.GetMovie(pctx, cands[0].ID)
+	res.LatencyMs = time.Since(start).Milliseconds()
+	if derr != nil {
+		res.OK = true
+		res.Message = "搜索正常，详情获取失败: " + derr.Error()
+		res.Title = cands[0].Title
+		return res
+	}
+	res.OK, res.Title = true, mv.Title
+	res.Message = "数据源正常"
+	return res
+}

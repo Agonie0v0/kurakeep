@@ -1,3 +1,14 @@
+# KuraKeep 2.0 单容器编排配置
+# KuraKeep 2.0 已内置多源刮削引擎（FANZA / JavDB / JavBus / AVBASE / FC2 / MGS / 无码 / TPDB / StashDB / 本地 NFO）
+# 与 NFO / 海报 / 剧照生成管线，无需再部署独立的 metatube 容器或暴露 18219 端口。
+#
+# 【从 1.1.1 升级提示】
+# 1. 保留原有的 ./data:/data 持久化目录即可自动完成 SQLite v1 -> v2 数据库迁移。
+# 2. 升级后可停止并移除旧的 metatube 容器（例如：docker stop metatube && docker rm metatube），
+#    不再需要 ./metatube 目录或 18219 端口。
+# 3. 请在 Emby / Jellyfin 媒体库设置中停用依赖 18219 端口的 MetaTube 远程刮削插件，
+#    切换为优先读取本地 movie.nfo 与本地海报/背景图资产（poster.jpg / fanart.jpg）。
+
 services:
   kurakeep:
     # 默认使用 GitHub Actions 自动构建的多架构镜像（linux/amd64 & linux/arm64）
@@ -6,8 +17,6 @@ services:
     # build: .
     container_name: kurakeep
     restart: unless-stopped
-    depends_on:
-      - metatube
     environment:
       # 数据与 SQLite 数据库持久化目录（对应下方 ./data:/data 挂载）
       - KURAKEEP_DATA_DIR=/data
@@ -19,43 +28,20 @@ services:
       # 初次登录管理密码（务必在部署前修改为强密码；同时代码向后兼容 RINSE_PASSWORD / WEB_PASSWORD）
       - KURAKEEP_PASSWORD=kurakeep
       - TZ=Asia/Shanghai
+      # 【可选】若 NAS 位于国内网络且无透明旁路由代理，内置多源刮削访问外部站点时可在此配置代理
+      # （也可直接在 Web「系统设置 -> 刮削与翻译」中配置代理，无需重启容器）：
+      # - HTTP_PROXY=http://192.168.1.2:7890
+      # - HTTPS_PROXY=http://192.168.1.2:7890
+      # - NO_PROXY=localhost,127.0.0.1
     ports:
       # 宿主机访问端口使用冷门高位端口 18218，避免与 NAS 常见服务（8080/8081）冲突
       - "18218:8080"
     volumes:
-      # 持久化 kurakeep.db（配置、词表、运行记录、入库历史、待确认队列、日志与会话密钥）及封面缓存
+      # 持久化 kurakeep.db（配置、词表、刮削缓存、入库历史、待确认队列、日志与会话密钥）及封面/海报缓存
       - ./data:/data
       # 【可选】开启 Web 面板「检查更新并一键拉取镜像重启替换容器」（零额外常驻容器，失败自动回滚）
       # - /var/run/docker.sock:/var/run/docker.sock
-      # 【可选】如国产资源封面选择写入本地 CMS/STRM 目录（零网盘写风控），取消注释并填写你的国产 STRM 宿主机路径：
+      # 【可选】如需挂载本地媒体库或整理目录（用于本地文件刮削入库、NFO/海报写入或 Emby 本地扫描），取消注释并修改左侧宿主机路径：
+      # - ./media:/media
+      # 【可选】如国产资源或 STRM 封面/NFO 选择写入本地 CMS/STRM 目录（零网盘写风控），取消注释并填写你的宿主机路径：
       # - ./strm_cn:/strm_cn
-
-  metatube:
-    image: ghcr.io/metatube-community/metatube-server:latest
-    container_name: metatube
-    restart: unless-stopped
-    # 指定 SQLite DSN，将刮削缓存与元数据持久化到 /config/metatube.db
-    command:
-      - "-dsn"
-      - "/config/metatube.db"
-      # 如需开启接口鉴权，取消下方注释并在 KuraKeep 设置与 Emby 插件中填写一致的 Token：
-      # - "-token"
-      # - "请替换为你的Token"
-    environment:
-      - GIN_MODE=release
-      - TZ=Asia/Shanghai
-      # 单源外部站点抓取超时（建议 15s，避免单个失效源阻塞请求）
-      - REQUEST_TIMEOUT=15s
-      # 【重要】若 NAS 位于国内网络且无透明旁路由代理，MetaTube 访问 FANZA/JavBus/JavDB 会超时，
-      # 请取消下方两行注释并填入宿主机/局域网可用代理地址（需同时设置 HTTP_PROXY 和 HTTPS_PROXY）：
-      # - HTTP_PROXY=http://192.168.1.2:7890
-      # - HTTPS_PROXY=http://192.168.1.2:7890
-      # - NO_PROXY=localhost,127.0.0.1,kurakeep
-    volumes:
-      - ./metatube:/config
-    ports:
-      # KuraKeep 默认通过同网段内网地址 http://metatube:8080 调用刮削，无需走宿主机端口。
-      # 此 18219:8080 映射供宿主机或局域网内的 Emby / Jellyfin MetaTube 插件直接连接：
-      #   - Emby 与 KuraKeep 不在同一 Docker 网络时：Emby 插件填 http://<NAS_IP>:18219
-      #   - Emby 与本编排共用同一 Docker 网络时：Emby 插件直接填 http://metatube:8080（可注释掉此处 ports）
-      - "18219:8080"

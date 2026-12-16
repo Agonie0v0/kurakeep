@@ -291,8 +291,8 @@ export function ManualDirTab({
 
   const selectedStrategyLabel =
     routeStrategy === 'auto'
-      ? '自动识别'
-      : `归入「${getMeta(routeStrategy).name}」`;
+      ? '按规则自动识别'
+      : `强制归入「${getMeta(routeStrategy).name}」`;
 
   const handlePrepare = async () => {
     const targets = buildTargets();
@@ -304,12 +304,12 @@ export function ManualDirTab({
       setExecResult({ mode: 'prepare', data: { ...res, items: res.items ?? [], errors: res.errors ?? [] } });
       if (res.failed > 0) {
         toast.warning(
-          `已加入待确认：成功 ${res.prepared}，失败 ${res.failed}`,
+          `待确认预览完成：成功 ${res.prepared}，失败 ${res.failed}`,
           res.errors?.slice(0, 3).join('；'),
         );
       } else {
         toast.success(
-          `已加入待确认 ${res.prepared} 项`,
+          `已送入待确认 ${res.prepared} 项`,
           res.items?.[0]?.preview_target_dir || undefined,
         );
       }
@@ -317,7 +317,7 @@ export function ManualDirTab({
         await onPendingSync?.();
       }
     } catch (err) {
-      toast.error('加入待确认失败', err instanceof Error ? err.message : undefined);
+      toast.error('送入待确认失败', err instanceof Error ? err.message : undefined);
     } finally {
       actionPending.current = false;
       setBusyAction(null);
@@ -338,12 +338,12 @@ export function ManualDirTab({
       });
       if (res.failed > 0) {
         toast.warning(
-          `${dryRun ? '模拟整理' : '入库'}完成：成功 ${res.approved}，失败 ${res.failed}`,
+          `${dryRun ? '试运行' : '正式入库'}完成：成功 ${res.approved}，失败 ${res.failed}`,
           res.errors?.slice(0, 3).join('；'),
         );
       } else {
         toast.success(
-          dryRun ? `模拟整理通过 ${res.approved} 项` : `入库完成 ${res.approved} 项`,
+          dryRun ? `试运行通过 ${res.approved} 项` : `正式入库完成 ${res.approved} 项`,
           res.records?.[0]?.target_dir || undefined,
         );
       }
@@ -363,9 +363,9 @@ export function ManualDirTab({
         await onPendingSync?.();
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : dryRun ? '模拟整理失败' : '入库失败';
+      const msg = err instanceof Error ? err.message : dryRun ? '试运行失败' : '正式入库失败';
       if (!dryRun) setConfirmLiveError(msg);
-      toast.error(dryRun ? '模拟整理失败' : '入库失败', msg);
+      toast.error(dryRun ? '试运行失败' : '正式入库失败', msg);
     } finally {
       actionPending.current = false;
       setBusyAction(null);
@@ -471,7 +471,9 @@ export function ManualDirTab({
               placeholder={
                 effectiveBackend === '115'
                   ? '输入目录 ID 或路径'
-                  : '输入云盘目录路径，如 /downloads'
+                  : effectiveBackend === 'local'
+                    ? '输入本地挂载路径，如 /media/inbox'
+                    : '输入云盘目录路径，如 /downloads'
               }
               aria-label="当前目录路径"
               data-testid="manual-dir-path-input"
@@ -553,8 +555,8 @@ export function ManualDirTab({
               checked={scrapeEnabled}
               onChange={setScrapeEnabled}
               disabled={busyAction !== null}
-              ariaLabel="在线查找资料"
-              label="在线查找资料"
+              ariaLabel="在线刮削"
+              label="在线刮削"
             />
           </div>
 
@@ -622,7 +624,7 @@ export function ManualDirTab({
               onClick={() => void handlePrepare()}
             >
               <FolderSearch size={13} aria-hidden="true" />
-              加入待确认
+              预览
             </Button>
             <Button
               size="sm"
@@ -632,7 +634,7 @@ export function ManualDirTab({
               onClick={() => void handleOrganize(true)}
             >
               <TestTube2 size={13} aria-hidden="true" />
-              模拟整理
+              试运行
             </Button>
             <Button
               size="sm"
@@ -837,7 +839,7 @@ export function ManualDirTab({
                 {execResult.mode === 'prepare'
                   ? '预览结果'
                   : execResult.mode === 'dry'
-                    ? '模拟整理结果'
+                    ? '试运行结果'
                     : '整理结果'}
               </h3>
               {execResult.mode === 'prepare' ? (
@@ -1009,7 +1011,7 @@ export function ManualDirTab({
         busyLabel="正在入库…"
         busy={busyAction === 'live'}
         error={confirmLiveError}
-        description={`将按${selectedStrategyLabel}整理 ${selectedEntries.length} 项，移动并重命名文件，符合清理规则的文件会移入回收站。`}
+        description={`确定将选中的 ${selectedEntries.length} 项按「${selectedStrategyLabel}」（${scrapeEnabled ? '开启在线刮削' : '关闭在线刮削'}）正式整理入库吗？`}
         onCancel={() => {
           if (busyAction !== 'live') {
             setConfirmLiveOpen(false);

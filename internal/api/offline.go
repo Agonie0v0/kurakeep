@@ -158,6 +158,7 @@ func storageConfigFingerprint(cfg config.AppConfig) string {
 	writeField("cd2_addr", cfg.Cd2Address)
 	writeField("cd2_tok", cfg.Cd2Token)
 	writeField("115_ck", cfg.Cookies115)
+	writeField("local_root", cfg.LocalRoot)
 	return hex.EncodeToString(h.Sum(nil))
 }
 

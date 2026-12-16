@@ -1,6 +1,7 @@
 package jav
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
@@ -661,5 +662,171 @@ func TestTemplateRenderingAndSanitization(t *testing.T) {
 	fileDots := RenderFile("{number} {title}", metaDots, "mp4", cfgFull)
 	if fileDots != "SSIS-001 标题末尾句号.mp4" {
 		t.Errorf("RenderFile(dots) = %q, want %q", fileDots, "SSIS-001 标题末尾句号.mp4")
+	}
+}
+
+func TestV2ParseAliasesResolutionVRHDR(t *testing.T) {
+	cases := []struct {
+		name         string
+		raw          string
+		wantJAV      bool
+		wantNum      string
+		wantOrig     string
+		wantAliases  []string
+		wantRes      string
+		wantVR       bool
+		wantHDR      bool
+	}{
+		{
+			name:        "amateur 200GANA yields stripped alias",
+			raw:         "200GANA-1234 1080p.mp4",
+			wantJAV:     true,
+			wantNum:     "200GANA-1234",
+			wantOrig:    "200GANA-1234",
+			wantAliases: []string{"GANA-1234"},
+			wantRes:     "1080P",
+		},
+		{
+			name:        "two-digit code ABC-12 yields ABC-012 alias",
+			raw:         "ABC-12.mp4",
+			wantJAV:     true,
+			wantNum:     "ABC-12",
+			wantOrig:    "ABC-12",
+			wantAliases: []string{"ABC-012"},
+		},
+		{
+			name:        "five-digit zero-padded MIDV-00123 yields MIDV-123 alias",
+			raw:         "MIDV-00123.mp4",
+			wantJAV:     true,
+			wantNum:     "MIDV-00123",
+			wantOrig:    "MIDV-00123",
+			wantAliases: []string{"MIDV-123"},
+		},
+		{
+			name:        "FC2 yields FC2-digits and bare digits aliases",
+			raw:         "FC2-PPV-1234567 4K.mp4",
+			wantJAV:     true,
+			wantNum:     "FC2-PPV-1234567",
+			wantOrig:    "FC2-PPV-1234567",
+			wantAliases: []string{"FC2-1234567", "1234567"},
+			wantRes:     "4K",
+		},
+		{
+			name:    "8K VR HDR10 detection",
+			raw:     "SAVR-001_8K_VR_HDR10.mp4",
+			wantJAV: true,
+			wantNum: "SAVR-001",
+			wantOrig: "SAVR-001",
+			wantRes: "8K",
+			wantVR:  true,
+			wantHDR: true,
+		},
+		{
+			name:    "attached 4K60FPS resolution",
+			raw:     "489155.com@JUR-107_4K60FPS.mp4",
+			wantJAV: true,
+			wantNum: "JUR-107",
+			wantOrig: "JUR-107",
+			wantRes: "4K",
+		},
+		{
+			name:    "domain containing 4k should not trigger ResolutionTag",
+			raw:     "www.4k.tv@SSIS-001.mp4",
+			wantJAV: true,
+			wantNum: "SSIS-001",
+			wantOrig: "SSIS-001",
+			wantRes: "",
+		},
+		{
+			name:    "non-JAV keeps resolution and HDR flags",
+			raw:     "国产实录 2025-01-02 4K HDR.mp4",
+			wantJAV: false,
+			wantRes: "4K",
+			wantHDR: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ParseName(tc.raw)
+			if got.IsJAV != tc.wantJAV || got.Number != tc.wantNum || got.OriginalNumber != tc.wantOrig {
+				t.Fatalf("got (IsJAV=%v Num=%q Orig=%q), want (%v %q %q)",
+					got.IsJAV, got.Number, got.OriginalNumber, tc.wantJAV, tc.wantNum, tc.wantOrig)
+			}
+			for _, a := range tc.wantAliases {
+				if !slices.Contains(got.QueryAliases, a) {
+					t.Errorf("QueryAliases %v missing %q", got.QueryAliases, a)
+				}
+			}
+			if got.ResolutionTag != tc.wantRes || got.IsVR != tc.wantVR || got.IsHDR != tc.wantHDR {
+				t.Errorf("flags=(Res:%q VR:%v HDR:%v), want (Res:%q VR:%v HDR:%v)",
+					got.ResolutionTag, got.IsVR, got.IsHDR, tc.wantRes, tc.wantVR, tc.wantHDR)
+			}
+		})
+	}
+}
+
+func TestGroupFilesByWorkMultiWorkDirectory(t *testing.T) {
+	files := []string{
+		"/inbox/mixed/SSIS-001-CD2.mp4",
+		"/inbox/mixed/SSIS-001-CD1.mp4",
+		"/inbox/mixed/SSIS-001-CD1.chs.srt",
+		"/inbox/mixed/SSIS-001-CD2.chs.srt",
+		"/inbox/mixed/200GANA-1234.mp4",
+		"/inbox/mixed/GANA-1234.zh.srt",
+		"/inbox/mixed/ABP-123-A.mp4",
+		"/inbox/mixed/ABP-123-B.mp4",
+		"/inbox/mixed/ABP-123-C.mp4",
+		"/inbox/mixed/JUQ-500-C.mp4",
+		"/inbox/mixed/国产短片.mp4",
+		"/inbox/mixed/国产短片.cht.ass",
+		"/inbox/mixed/stray.srt",
+		"/inbox/mixed/readme.txt",
+	}
+
+	groups := GroupFilesByWork(files)
+	byKey := make(map[string]WorkGroup, len(groups))
+	for _, g := range groups {
+		byKey[g.WorkKey] = g
+	}
+
+	// Expect: jav:SSIS-001, jav:200GANA-1234, jav:ABP-123, jav:JUQ-500, stem:..., unmatched (stray.srt)
+	ssis, ok := byKey["jav:SSIS-001"]
+	if !ok || len(ssis.Videos) != 2 || len(ssis.Subtitles) != 2 || !ssis.Parsed.HasChineseSub {
+		t.Fatalf("unexpected SSIS-001 group: %+v", ssis)
+	}
+	if ssis.Videos[0].Part != 1 || ssis.Videos[1].Part != 2 || ssis.Subtitles[0].Part != 1 || ssis.Subtitles[1].Part != 2 {
+		t.Fatalf("SSIS-001 parts not ordered/matched: videos=%+v subs=%+v", ssis.Videos, ssis.Subtitles)
+	}
+
+	gana, ok := byKey["jav:200GANA-1234"]
+	if !ok || len(gana.Videos) != 1 || len(gana.Subtitles) != 1 || gana.Subtitles[0].Name != "GANA-1234.zh.srt" {
+		t.Fatalf("expected GANA-1234.zh.srt matched to 200GANA-1234 via alias, got %+v", gana)
+	}
+
+	abp, ok := byKey["jav:ABP-123"]
+	if !ok || len(abp.Videos) != 3 || abp.Videos[0].Part != 1 || abp.Videos[1].Part != 2 || abp.Videos[2].Part != 3 || abp.Parsed.HasChineseSub {
+		t.Fatalf("expected ABP-123 A/B/C disambiguated as parts 1,2,3 without false C sub: %+v", abp)
+	}
+
+	juq, ok := byKey["jav:JUQ-500"]
+	if !ok || len(juq.Videos) != 1 || juq.Videos[0].Part != 0 || !juq.Parsed.HasChineseSub || juq.Parsed.Suffix != "-C" {
+		t.Fatalf("expected standalone JUQ-500-C to stay Chinese sub without part: %+v", juq)
+	}
+
+	cn, ok := byKey["stem:国产短片"]
+	if !ok || len(cn.Videos) != 1 || len(cn.Subtitles) != 1 || cn.IsJAV {
+		t.Fatalf("expected stem-based non-JAV group with matched sub, got %+v", cn)
+	}
+
+	unmatched, ok := byKey["unmatched"]
+	if !ok || len(unmatched.Subtitles) != 1 || unmatched.Subtitles[0].Name != "stray.srt" {
+		t.Fatalf("expected stray.srt in unmatched group, got %+v", unmatched)
+	}
+
+	// Single-work directory attaches unnumbered subtitle automatically.
+	single := GroupFilesByWork([]string{"SSIS-999.mp4", "chinese.srt"})
+	if len(single) != 1 || len(single[0].Videos) != 1 || len(single[0].Subtitles) != 1 || !single[0].Parsed.HasChineseSub {
+		t.Fatalf("single-work unnumbered subtitle attachment failed: %+v", single)
 	}
 }

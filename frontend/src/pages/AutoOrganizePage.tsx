@@ -176,6 +176,7 @@ function editableRoutes(cfg: PublicAppConfig) {
   const synced = applyCategoriesSync(cfg, cats);
   return {
     mixed_inbox: synced.mixed_inbox,
+    article: synced.article,
     jav_inbox: synced.jav_inbox,
     cn_inbox: synced.cn_inbox,
     jav_library: synced.jav_library,
@@ -433,6 +434,7 @@ export function AutoOrganizePage({
             {
               ...prev,
               mixed_inbox: baselineConfig.mixed_inbox,
+              article: baselineConfig.article,
             },
             baseCats,
           )

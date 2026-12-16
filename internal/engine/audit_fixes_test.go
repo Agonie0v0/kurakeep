@@ -21,6 +21,9 @@ import (
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
+	"github.com/Agonie0v0/kurakeep/internal/scraper"
+	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
@@ -323,20 +326,31 @@ func TestAudit_RollbackPreExistingDirsNestedSourceAndRemappedID(t *testing.T) {
 	cd1Dir := ms.addDir(packDir, "CD1", 100)
 	ms.addFile(cd1Dir, "raw_disc1.mp4", 100*1024*1024, 100)
 
-	mtSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case strings.Contains(r.URL.Path, "/movies/search"):
-			_, _ = w.Write([]byte(`{"data":[{"id":"SSIS-001","number":"SSIS-001","provider":"javbus","title":"Title1"}]}`))
-		default:
-			_, _ = w.Write([]byte(`{"data":{"id":"SSIS-001","number":"SSIS-001","provider":"javbus","title":"Title1","actors":["三上悠亜"]}}`))
+	scraperFactory := func(c config.AppConfig) (*scraper.Engine, error) {
+		sc, err := scraper.New(scraper.Config{
+			ProviderPriority: []string{"JAVBUS"},
+			MaxSources:       1,
+			FastWinGrace:     50 * time.Millisecond,
+			Providers:        disabledBuiltinProviderMap("JAVBUS"),
+		})
+		if err != nil {
+			return nil, err
 		}
-	}))
-	t.Cleanup(mtSrv.Close)
+		sc.Register(&mockScraperProvider{
+			name: "JAVBUS",
+			search: func(context.Context, providers.Query) ([]metadata.SearchCandidate, error) {
+				return []metadata.SearchCandidate{{ID: "SSIS-001", Number: "SSIS-001", Provider: "JAVBUS", Title: "Title1", Score: 9.0}}, nil
+			},
+			movie: func(context.Context, string) (*metadata.Movie, error) {
+				return &metadata.Movie{ID: "SSIS-001", Number: "SSIS-001", Provider: "JAVBUS", Title: "Title1", Actors: []string{"三上悠亜"}}, nil
+			},
+		})
+		return sc, nil
+	}
 
 	saveEngineTestConfig(t, database, ms, func(c *config.AppConfig) {
-		c.MetaTube.Enabled = true
-		c.MetaTube.BaseURL = mtSrv.URL
+		c.Scraper.Enabled = true
+		c.Translator.Enabled = false
 		c.Jav.DirTemplate = "{actor}/{number}"
 		c.Jav.FileTemplate = "{number}"
 		for i := range c.Categories {
@@ -349,6 +363,7 @@ func TestAudit_RollbackPreExistingDirsNestedSourceAndRemappedID(t *testing.T) {
 
 	eng := New(database, NewHub(),
 		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+		WithScraperFactory(scraperFactory),
 		WithNowFunc(func() time.Time { return time.Unix(1700005000, 0) }),
 		WithOpDelayOverride(0, 0),
 	)

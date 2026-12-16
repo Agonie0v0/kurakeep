@@ -7,7 +7,7 @@ interface DiagnosticsContextValue {
   loading: boolean;
   error: string;
   refreshCached: () => Promise<void>;
-  runCheck: () => Promise<void>;
+  runCheck: (probeScraper?: boolean) => Promise<void>;
 }
 
 const DiagnosticsContext = createContext<DiagnosticsContextValue | null>(null);
@@ -35,14 +35,14 @@ export function DiagnosticsProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => { void refreshCached(); }, [refreshCached]);
 
-  const runCheck = useCallback(async () => {
+  const runCheck = useCallback(async (probeScraper = false) => {
     if (checking.current) return;
     checking.current = true;
     const request = ++revision.current;
     setLoading(true);
     setError('');
     try {
-      const result = await api.runDiagnostics();
+      const result = await api.runDiagnostics(true, probeScraper);
       if (request === revision.current) setDiagnostics(result);
     } catch (err) {
       if (request === revision.current) setError(err instanceof Error ? err.message : '检查失败');

@@ -55,7 +55,6 @@ func TestArticleDirectoriesDraft(t *testing.T) {
 		t.Fatalf("reading directories must not save the draft: %v", err)
 	}
 }
-
 func TestArticleClassificationDraftAndInboxSettings(t *testing.T) {
 	env := setupTestEnv(t, "article-test")
 	const endpoint = "/api/article/classify"

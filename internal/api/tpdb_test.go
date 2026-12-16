@@ -167,7 +167,7 @@ func TestDynamicCategoriesExplorerOfflineInboxAndConfigExportImport(t *testing.T
 			Name:       "日区",
 			Enabled:    true,
 			Pipeline:   config.PipelineScrape,
-			Scraper:    config.ScraperMetaTube,
+			Scraper:    config.ScraperBuiltin,
 			InboxDir:   "/inbox/jav",
 			LibraryDir: "/library/jav",
 			Color:      "sky",

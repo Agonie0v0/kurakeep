@@ -10,7 +10,7 @@ import (
 )
 
 func TestArticleScheduledIngestion(t *testing.T) {
-	mt := newMockMetaTubeServer(t)
+	scraperFactory, _ := newMockScraperFactory(t, nil, nil)
 	for _, backend := range []string{config.BackendCD2, config.Backend115} {
 		t.Run(backend, func(t *testing.T) {
 			ctx := t.Context()
@@ -32,9 +32,10 @@ func TestArticleScheduledIngestion(t *testing.T) {
 					{Section: "影像", Category: "甲组", Target: "cn"},
 					{Section: "影像", Category: "乙组", Target: "jav"},
 				}
-				c.MetaTube.BaseURL = mt.URL
-				c.MetaTube.TranslateTitle = false
-				c.MetaTube.OnScrapeFail = config.OnScrapeFailFallbackNumber
+				c.Scraper.Enabled = true
+				c.Translator.Enabled = false
+				c.Translator.TranslateTitle = false
+				c.Scraper.OnScrapeFail = config.OnScrapeFailFallbackNumber
 				c.Jav.DirTemplate = "{number} {title}"
 				c.Engine.DryRun = false
 				c.Engine.SettleMinutes = 10
@@ -42,6 +43,7 @@ func TestArticleScheduledIngestion(t *testing.T) {
 			})
 			eng := New(database, NewHub(),
 				WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+				WithScraperFactory(scraperFactory),
 				WithNowFunc(func() time.Time { return now }), WithOpDelayOverride(0, 0))
 
 			// The single-word filename needs the Article mapping to reach the clean pipeline.

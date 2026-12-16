@@ -14,7 +14,7 @@ import { useDiagnostics } from '../lib/diagnostics';
 import { formatBytes, formatShortTime, phaseLabel } from '../lib/format';
 import { isOfflineTaskActive, taskProgressPct } from '../lib/offline';
 import type {
-  CanonicalNavPage, NavPage, OfflineTask, PanelResponse, ReviewItem, SystemStatus,
+  BackfillSummary, CanonicalNavPage, NavPage, OfflineTask, PanelResponse, ReviewItem, ScrapeJob, SystemStatus,
 } from '../types/api';
 import { IngestTrend } from './overview/IngestTrend';
 import { useLibraryRequest } from './library/useLibraryRequest';
@@ -218,31 +218,116 @@ function CapacityDialog({ close }: { close: () => void }) {
 
 function Services({ panel, onNavigate }: { panel: PanelResponse; onNavigate: OverviewPageProps['onNavigate'] }) {
   const { diagnostics, runCheck, loading, error } = useDiagnostics();
+  const [backfill, setBackfill] = useState<BackfillSummary | null>(null);
+  const [jobs, setJobs] = useState<ScrapeJob[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void api.getBackfillSummary().then((sum) => {
+      if (active) setBackfill(sum);
+    }).catch(() => {});
+    void api.listScrapeJobs({ limit: 50 }).then((res) => {
+      if (active) setJobs(Array.isArray(res.items) ? res.items : []);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [panel]);
+
   const state = (ok?: boolean) => ok === undefined ? '未检查' : ok ? '正常' : '连接失败';
-  const rows: [LucideIcon, string, string, string][] = [
-    [Cloud, panel.backend === '115' ? '115 网盘' : 'CloudDrive2', panel.storage_configured ? state(diagnostics?.storage.ok) : '未设置', 'storage'],
-    [Clapperboard, 'MetaTube', panel.metatube_enabled ? state(diagnostics?.metatube_service.ok) : '未启用', 'storage'],
-    [Activity, 'Emby', panel.emby_enabled ? state(diagnostics?.emby?.ok) : '未启用', 'emby'],
+  const storageLabel =
+    panel.backend === '115'
+      ? '115 网盘'
+      : panel.backend === 'local'
+        ? '本地目录'
+        : 'CloudDrive2';
+  const scraperStatus = !panel.scraper_enabled
+    ? '未启用'
+    : diagnostics
+      ? diagnostics.scraper.ok
+        ? `正常（${diagnostics.scraper.providers_count} 源）`
+        : '连接失败'
+      : panel.providers_count > 0
+        ? `已就绪（${panel.providers_count} 源）`
+        : '未检查';
+  const scraperTone = !panel.scraper_enabled
+    ? ''
+    : diagnostics
+      ? (diagnostics.scraper.ok ? 'is-good' : 'is-bad')
+      : '';
+
+  const failedJobs = jobs.filter((j) => j.status === 'failed' || j.status === 'partial_assets').length;
+  const activeJobs = jobs.filter((j) => j.status === 'pending' || j.status === 'running').length;
+  const backfillStatus = backfill
+    ? `缺核心 ${backfill.items_missing_core} · 任务 ${jobs.length}${failedJobs > 0 ? `（${failedJobs} 异常）` : activeJobs > 0 ? `（${activeJobs} 运行中）` : ''}`
+    : '—';
+  const backfillTone = failedJobs > 0 ? 'is-bad' : backfill && backfill.items_missing_core === 0 && jobs.length > 0 ? 'is-good' : '';
+
+  const rows: [LucideIcon, string, string, string, NavPage, string | undefined][] = [
+    [
+      Cloud,
+      storageLabel,
+      panel.storage_configured ? state(diagnostics?.storage.ok) : '未设置',
+      panel.storage_configured
+        ? diagnostics?.storage.ok === true
+          ? 'is-good'
+          : diagnostics?.storage.ok === false
+            ? 'is-bad'
+            : ''
+        : '',
+      'settings',
+      'storage',
+    ],
+    [Clapperboard, '内置多源刮削', scraperStatus, scraperTone, 'settings', 'storage'],
+    [
+      Activity,
+      'Emby',
+      panel.emby_enabled ? state(diagnostics?.emby?.ok) : '未启用',
+      panel.emby_enabled
+        ? diagnostics?.emby?.ok === true
+          ? 'is-good'
+          : diagnostics?.emby?.ok === false
+            ? 'is-bad'
+            : ''
+        : '',
+      'settings',
+      'emby',
+    ],
+    [FileCheck2, '补齐与刮削任务', backfillStatus, backfillTone, 'library', undefined],
   ];
+
   return (
     <section className="desk-panel desk-services" data-testid="overview-connectivity-matrix">
-      <header><h2>服务连接</h2>
-        <button className="desk-link" disabled={loading} data-testid="overview-diagnose-btn" onClick={() => void runCheck()}>
+      <header><h2>服务连接与任务</h2>
+        <button className="desk-link" disabled={loading} data-testid="overview-diagnose-btn" onClick={() => void runCheck(false)}>
           <HeartPulse />{loading ? '检查中…' : '检查连接'}
         </button>
       </header>
       {error && <p role="alert">{error}</p>}
-      {rows.map(([Icon, name, value, tab]) => (
-        <button className="service-row" key={name} onClick={() => onNavigate('settings', tab)}>
+      {rows.map(([Icon, name, value, tone, page, tab]) => (
+        <button className="service-row" key={name} onClick={() => onNavigate(page, tab)}>
           <Icon />{name}
-          <span className={value === '正常' ? 'is-good' : value === '连接失败' ? 'is-bad' : ''}>
+          <span className={tone}>
             <i />{value}
           </span><ChevronRight />
         </button>
       ))}
-      {diagnostics && <button className="desk-link" onClick={() => onNavigate('health')}>
-        上次检查 {formatShortTime(diagnostics.checked_at)}<ArrowRight />
-      </button>}
+      <div className="u-flex u-between u-items-center u-gap-2 u-mt-2">
+        {diagnostics ? (
+          <button className="desk-link" onClick={() => onNavigate('health')}>
+            上次检查 {formatShortTime(diagnostics.checked_at)}<ArrowRight />
+          </button>
+        ) : (
+          <button className="desk-link" onClick={() => onNavigate('health')}>
+            系统体检<ArrowRight />
+          </button>
+        )}
+        <a
+          className="desk-link"
+          href={api.exportDiagnosticsUrl()}
+          download="kurakeep-diagnostics.json"
+        >
+          导出诊断
+        </a>
+      </div>
     </section>
   );
 }

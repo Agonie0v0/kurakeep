@@ -34,6 +34,7 @@ export type RouteFieldKey =
 const BACKEND_OPTIONS = [
   { value: 'cd2', label: 'CloudDrive2' },
   { value: '115', label: '115 网盘' },
+  { value: 'local', label: '本地存储' },
 ] as const satisfies readonly { value: BackendType; label: string }[];
 
 export function resolveFallbackCategories(cfg: PublicAppConfig): CategoryConfig[] {
@@ -68,9 +69,13 @@ export function applyCategoriesSync(
 }
 
 export function hasDriveAccess(config: PublicAppConfig): boolean {
-  return config.backend === '115'
-    ? config.cookies_115_set
-    : Boolean(config.cd2_address.trim() && config.cd2_token_set);
+  if (config.backend === '115') {
+    return config.cookies_115_set;
+  }
+  if (config.backend === 'local') {
+    return Boolean(config.local_root?.trim());
+  }
+  return Boolean(config.cd2_address.trim() && config.cd2_token_set);
 }
 
 export function hasOrganizingFolders(config: PublicAppConfig): boolean {
@@ -110,7 +115,7 @@ export function StorageSection({
     testSequence.current += 1;
     setTestingStorage(false);
     setStorageResult(null);
-  }, [config.backend, config.cd2_address, cd2TokenInput, cookies115Input]);
+  }, [config.backend, config.cd2_address, config.local_root, cd2TokenInput, cookies115Input]);
 
   const handleTestStorage = async () => {
     const request = ++testSequence.current;
@@ -122,9 +127,11 @@ export function StorageSection({
         cd2_address: string;
         cd2_token: string;
         cookies_115: string;
+        local_root: string;
       }> = {
         backend: config.backend,
         cd2_address: config.cd2_address.trim(),
+        local_root: config.local_root?.trim() ?? '',
       };
       if (cd2TokenInput.trim()) {
         override.cd2_token = cd2TokenInput.trim();
@@ -211,6 +218,25 @@ export function StorageSection({
                 />
               </Field>
             </>
+          ) : config.backend === 'local' ? (
+            <div className="field-span-2">
+              <Field
+                label="本地存储根目录（local_root）"
+                htmlFor="cfg-local-root"
+                hint="直接读写本机挂载目录，支持硬链接与软链接整理模式。"
+              >
+                <TextInput
+                  id="cfg-local-root"
+                  type="text"
+                  mono
+                  value={config.local_root ?? ''}
+                  onChange={(e) =>
+                    onChange({ ...config, local_root: e.target.value })
+                  }
+                  placeholder="/media 或 D:\Media"
+                />
+              </Field>
+            </div>
           ) : (
             <div className="field-span-2">
               <Field

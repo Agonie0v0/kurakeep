@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Agonie0v0/kurakeep/internal/metatube"
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
 )
 
 const (
@@ -33,7 +33,7 @@ const (
 	maxImageBytes = 20 << 20 // 20 MiB safety cap for proxied TPDB images
 )
 
-	// ErrUnauthorized indicates that TPDB rejected the configured API key (HTTP 401/403).
+// ErrUnauthorized indicates that TPDB rejected the configured API key (HTTP 401/403).
 var ErrUnauthorized = errors.New("TPDB API Key 无效或已过期")
 
 type allowedEndpointKey struct{}
@@ -302,7 +302,7 @@ func (c *Client) TestConnection(ctx context.Context) (*TestResult, error) {
 
 // SearchScenes searches TPDB scenes. When useParse is true, it queries ?parse=<query> first
 // and falls back to ?q=<query> if no results are returned.
-func (c *Client) SearchScenes(ctx context.Context, query string, useParse bool) ([]metatube.MovieSearchResult, error) {
+func (c *Client) SearchScenes(ctx context.Context, query string, useParse bool) ([]metadata.SearchCandidate, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return nil, nil
@@ -321,7 +321,7 @@ func (c *Client) SearchScenes(ctx context.Context, query string, useParse bool) 
 	return c.searchWithParam(ctx, "q", q)
 }
 
-func (c *Client) searchWithParam(ctx context.Context, paramKey, query string) ([]metatube.MovieSearchResult, error) {
+func (c *Client) searchWithParam(ctx context.Context, paramKey, query string) ([]metadata.SearchCandidate, error) {
 	params := url.Values{}
 	params.Set(paramKey, query)
 	endpoint := c.baseURL + "/scenes?" + params.Encode()
@@ -345,7 +345,7 @@ func (c *Client) searchWithParam(ctx context.Context, paramKey, query string) ([
 		return nil, nil
 	}
 
-	out := make([]metatube.MovieSearchResult, 0, len(scenes))
+	out := make([]metadata.SearchCandidate, 0, len(scenes))
 	for _, s := range scenes {
 		out = append(out, s.toSearchResult())
 	}
@@ -353,7 +353,7 @@ func (c *Client) searchWithParam(ctx context.Context, paramKey, query string) ([
 }
 
 // GetScene retrieves full metadata for a TPDB scene via GET /scenes/{id}.
-func (c *Client) GetScene(ctx context.Context, id string) (*metatube.MovieInfo, error) {
+func (c *Client) GetScene(ctx context.Context, id string) (*metadata.Movie, error) {
 	trimmedID := strings.TrimSpace(id)
 	if trimmedID == "" {
 		return nil, errors.New("TPDB 影片 ID 不能为空")
@@ -365,7 +365,7 @@ func (c *Client) GetScene(ctx context.Context, id string) (*metatube.MovieInfo, 
 		return nil, err
 	}
 	if status == http.StatusNotFound {
-		return nil, fmt.Errorf("tpdb scene %s: %w", trimmedID, metatube.ErrNotFound)
+		return nil, fmt.Errorf("tpdb scene %s: %w", trimmedID, metadata.ErrNotFound)
 	}
 	if status < 200 || status >= 300 {
 		return nil, c.formatHTTPError(status, body)
@@ -376,7 +376,7 @@ func (c *Client) GetScene(ctx context.Context, id string) (*metatube.MovieInfo, 
 		return nil, err
 	}
 	if scene.resolvedID() == "" && strings.TrimSpace(scene.Title) == "" {
-		return nil, fmt.Errorf("tpdb scene %s: %w", trimmedID, metatube.ErrNotFound)
+		return nil, fmt.Errorf("tpdb scene %s: %w", trimmedID, metadata.ErrNotFound)
 	}
 	info := scene.toMovieInfo(trimmedID)
 	return &info, nil
@@ -384,16 +384,16 @@ func (c *Client) GetScene(ctx context.Context, id string) (*metatube.MovieInfo, 
 
 // ScrapeFilename cleans a raw media filename, searches TPDB (with raw fallback),
 // and fetches full scene details for the top match (falling back to search metadata on detail failure).
-func (c *Client) ScrapeFilename(ctx context.Context, name string) (*metatube.ScrapeResult, error) {
+func (c *Client) ScrapeFilename(ctx context.Context, name string) (*metadata.ScrapeResult, error) {
 	raw := strings.TrimSpace(name)
 	if raw == "" {
-		return nil, metatube.ErrNotFound
+		return nil, metadata.ErrNotFound
 	}
 
 	cleaned := cleanFilename(raw)
 
 	var (
-		cands []metatube.MovieSearchResult
+		cands []metadata.SearchCandidate
 		err   error
 	)
 	if cleaned != "" {
@@ -414,11 +414,11 @@ func (c *Client) ScrapeFilename(ctx context.Context, name string) (*metatube.Scr
 		return nil, err
 	}
 	if len(cands) == 0 {
-		return nil, metatube.ErrNotFound
+		return nil, metadata.ErrNotFound
 	}
 
 	top := cands[0]
-	var movie metatube.MovieInfo
+	var movie metadata.Movie
 	if strings.TrimSpace(top.ID) != "" {
 		info, detailErr := c.GetScene(ctx, top.ID)
 		if detailErr == nil && info != nil {
@@ -433,7 +433,7 @@ func (c *Client) ScrapeFilename(ctx context.Context, name string) (*metatube.Scr
 		movie = movieInfoFromSearchResult(top)
 	}
 
-	return &metatube.ScrapeResult{
+	return &metadata.ScrapeResult{
 		Movie:      movie,
 		Candidates: cands,
 	}, nil
@@ -898,7 +898,7 @@ func decodeSingleScene(body []byte) (tpdbScene, error) {
 	if dataRaw, hasData := rawMap["data"]; hasData {
 		dataTrimmed := bytes.TrimSpace(dataRaw)
 		if bytes.Equal(dataTrimmed, []byte("null")) {
-			return tpdbScene{}, metatube.ErrNotFound
+			return tpdbScene{}, metadata.ErrNotFound
 		}
 		if len(dataTrimmed) > 0 {
 			var scene tpdbScene
@@ -972,14 +972,14 @@ func (s tpdbScene) resolvedRuntimeMinutes() int {
 	return mins
 }
 
-func (s tpdbScene) toSearchResult() metatube.MovieSearchResult {
+func (s tpdbScene) toSearchResult() metadata.SearchCandidate {
 	id := s.resolvedID()
 	cover, _, thumb, _ := s.resolvedImages()
 	var score float64
 	if s.Rating.ok {
 		score = s.Rating.val
 	}
-	return metatube.MovieSearchResult{
+	return metadata.SearchCandidate{
 		ID:          id,
 		Number:      s.resolvedNumber(id),
 		Title:       strings.TrimSpace(s.Title),
@@ -993,7 +993,7 @@ func (s tpdbScene) toSearchResult() metatube.MovieSearchResult {
 	}
 }
 
-func (s tpdbScene) toMovieInfo(requestedID string) metatube.MovieInfo {
+func (s tpdbScene) toMovieInfo(requestedID string) metadata.Movie {
 	id := firstNonEmpty(s.resolvedID(), requestedID)
 	siteName := s.resolvedSiteName()
 	cover, bigCover, thumb, bigThumb := s.resolvedImages()
@@ -1001,7 +1001,7 @@ func (s tpdbScene) toMovieInfo(requestedID string) metatube.MovieInfo {
 	if s.Rating.ok {
 		score = s.Rating.val
 	}
-	return metatube.MovieInfo{
+	return metadata.Movie{
 		ID:          id,
 		Number:      s.resolvedNumber(id),
 		Title:       strings.TrimSpace(s.Title),
@@ -1023,7 +1023,7 @@ func (s tpdbScene) toMovieInfo(requestedID string) metatube.MovieInfo {
 	}
 }
 
-func movieInfoFromSearchResult(r metatube.MovieSearchResult) metatube.MovieInfo {
+func movieInfoFromSearchResult(r metadata.SearchCandidate) metadata.Movie {
 	provider := strings.TrimSpace(r.Provider)
 	if provider == "" {
 		provider = ProviderName
@@ -1034,7 +1034,7 @@ func movieInfoFromSearchResult(r metatube.MovieSearchResult) metatube.MovieInfo 
 	}
 	cover := firstNonEmpty(r.CoverURL, r.ThumbURL)
 	thumb := firstNonEmpty(r.ThumbURL, r.CoverURL)
-	return metatube.MovieInfo{
+	return metadata.Movie{
 		ID:          strings.TrimSpace(r.ID),
 		Number:      strings.TrimSpace(r.Number),
 		Title:       strings.TrimSpace(r.Title),
@@ -1049,7 +1049,7 @@ func movieInfoFromSearchResult(r metatube.MovieSearchResult) metatube.MovieInfo 
 	}
 }
 
-func fillMovieDefaults(m *metatube.MovieInfo, fallback metatube.MovieSearchResult) {
+func fillMovieDefaults(m *metadata.Movie, fallback metadata.SearchCandidate) {
 	if m.Provider == "" {
 		m.Provider = ProviderName
 	}
@@ -1115,14 +1115,14 @@ var knownStripExts = map[string]struct{}{
 const cleanSep = `[\s._\-\[\]()【】（）{}「」『』@,/\\|+~～!！?？]`
 
 var (
-	fnURLRe         = regexp.MustCompile(`(?i)https?://[^\s\]\)】）}]+`)
-	fnDomainAtRe    = regexp.MustCompile(`(?i)(?:^|` + cleanSep + `)(?:https?://)?(?:www\.)?[a-z0-9][a-z0-9.\-]{0,40}\.[a-z]{2,10}\s*@`)
-	fnBracketURLRe  = regexp.MustCompile(`(?i)[\[\(【（][^\]\)】）]*(?:https?://|www\.|\.(?:com|net|org|cc|tv|la|io|xyz|vip|top|info|club|site|one|app|live|biz|pro|to|ws|pw|gg|fm|si|me|im|su|fun|icu|shop|work|link|online|space|moe))[^\]\)】）]*[\]\)】）]`)
-	fnWWWDomainRe   = regexp.MustCompile(`(?i)(?:^|` + cleanSep + `)www\.[a-z0-9][a-z0-9\-]*(?:\.[a-z0-9\-]+)+(?:/[^\s\]\)】）}]*)?(?:$|` + cleanSep + `)`)
-	fnTechTokenRe   = regexp.MustCompile(`(?i)(^|` + cleanSep + `)(?:480[pi]|720[pi]|1080[pi]|2160[pi]|4320[pi]|2k|4k|8k|60fps|30fps|120fps|[xh]\.?26[45]|hevc|avc|aac|ac3|dts|flac|fhd|uhd|hdr10?|dvdrip|bdrip|webrip|web-?dl|bluray|hdtv|hdrip|10bit|8bit|remux|mp4|mkv|avi|mov|wmv|flv|\d{3,4}x\d{3,4})($|` + cleanSep + `)`)
-	fnEmptyBrackRe  = regexp.MustCompile(`\[\s*\]|\(\s*\)|【\s*】|（\s*）`)
-	fnAnyBracketRe  = regexp.MustCompile(`[\[\]()【】（）]`)
-	fnMultiSpaceRe  = regexp.MustCompile(`\s+`)
+	fnURLRe        = regexp.MustCompile(`(?i)https?://[^\s\]\)】）}]+`)
+	fnDomainAtRe   = regexp.MustCompile(`(?i)(?:^|` + cleanSep + `)(?:https?://)?(?:www\.)?[a-z0-9][a-z0-9.\-]{0,40}\.[a-z]{2,10}\s*@`)
+	fnBracketURLRe = regexp.MustCompile(`(?i)[\[\(【（][^\]\)】）]*(?:https?://|www\.|\.(?:com|net|org|cc|tv|la|io|xyz|vip|top|info|club|site|one|app|live|biz|pro|to|ws|pw|gg|fm|si|me|im|su|fun|icu|shop|work|link|online|space|moe))[^\]\)】）]*[\]\)】）]`)
+	fnWWWDomainRe  = regexp.MustCompile(`(?i)(?:^|` + cleanSep + `)www\.[a-z0-9][a-z0-9\-]*(?:\.[a-z0-9\-]+)+(?:/[^\s\]\)】）}]*)?(?:$|` + cleanSep + `)`)
+	fnTechTokenRe  = regexp.MustCompile(`(?i)(^|` + cleanSep + `)(?:480[pi]|720[pi]|1080[pi]|2160[pi]|4320[pi]|2k|4k|8k|60fps|30fps|120fps|[xh]\.?26[45]|hevc|avc|aac|ac3|dts|flac|fhd|uhd|hdr10?|dvdrip|bdrip|webrip|web-?dl|bluray|hdtv|hdrip|10bit|8bit|remux|mp4|mkv|avi|mov|wmv|flv|\d{3,4}x\d{3,4})($|` + cleanSep + `)`)
+	fnEmptyBrackRe = regexp.MustCompile(`\[\s*\]|\(\s*\)|【\s*】|（\s*）`)
+	fnAnyBracketRe = regexp.MustCompile(`[\[\]()【】（）]`)
+	fnMultiSpaceRe = regexp.MustCompile(`\s+`)
 )
 
 func stripKnownExt(name string) string {

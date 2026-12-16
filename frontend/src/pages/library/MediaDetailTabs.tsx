@@ -1,0 +1,1316 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Crop,
+  Download,
+  ExternalLink,
+  FileCode2,
+  FolderSync,
+  Link2,
+  Play,
+  RefreshCw,
+  Save,
+  Search,
+  Sparkles,
+  Subtitles,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { useToast } from '../../components/Toast';
+import {
+  Badge,
+  Button,
+  Callout,
+  Cluster,
+  ConfirmDialog,
+  InlineRow,
+  Skeleton,
+  TableWrap,
+} from '../../components/ui';
+import { api, buildMediaArtworkUrl } from '../../lib/api';
+import { formatBytes } from '../../lib/format';
+import { usePrivacyMode } from '../../lib/theme';
+import type {
+  MediaAsset,
+  MediaDetail,
+  MediaProbeResult,
+  MediaReorganizeResult,
+  MediaRescrapeResult,
+  NFODocumentView,
+  ScraperProviderItem,
+  SubtitleFileView,
+  SubtitleSearchResult,
+} from '../../types/api';
+import { PosterCropModal } from './PosterCropModal';
+import { SubtitleEditorModal } from './SubtitleEditorModal';
+
+/* ==================== NFO 编辑器标签页 ==================== */
+
+export function NfoTabPanel({
+  itemId,
+  onDetailUpdated,
+}: {
+  itemId: number;
+  onDetailUpdated: (detail: MediaDetail) => void;
+}) {
+  const toast = useToast();
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [docInfo, setDocInfo] = useState<NFODocumentView['document']>(null);
+  const [xml, setXml] = useState('');
+
+  const loadNfo = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await api.getMediaItemNFO(itemId);
+      setXml(res.xml ?? '');
+      setDocInfo(res.document ?? null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '读取 NFO 失败');
+    } finally {
+      setLoading(false);
+    }
+  }, [itemId]);
+
+  useEffect(() => {
+    void loadNfo();
+  }, [loadNfo]);
+
+  const handleSave = async () => {
+    if (!xml.trim()) {
+      toast.warning('NFO XML 内容不能为空');
+      return;
+    }
+    setSaving(true);
+    try {
+      const updated = await api.updateMediaItemNFO(itemId, xml);
+      onDetailUpdated(updated);
+      toast.success('movie.nfo 已保存并同步元数据');
+      void loadNfo();
+    } catch (err) {
+      toast.error('保存 NFO 失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="u-grid u-gap-2">
+        <Skeleton size="row" />
+        <Skeleton size="tall" />
+      </div>
+    );
+  }
+
+  const docNum = typeof docInfo?.Num === 'string' ? docInfo.Num : '';
+  const docTitle = typeof docInfo?.Title === 'string' ? docInfo.Title : '';
+  const docLockData = Boolean(docInfo?.LockData);
+  const docExtraCount = Array.isArray(docInfo?.ExtraNodes) ? docInfo.ExtraNodes.length : 0;
+
+  return (
+    <div className="u-grid u-gap-3" data-testid="pro-nfo-tab">
+      {error ? (
+        <Callout tone="danger" title="读取 NFO 失败">
+          {error}
+        </Callout>
+      ) : null}
+
+      <InlineRow justify="between" wrap gap="2">
+        <InlineRow gap="2" wrap>
+          {docNum ? <span className="badge mono">{docNum}</span> : null}
+          {docTitle ? <span className="badge">{docTitle}</span> : null}
+          {docLockData ? <Badge variant="warn">LockData 已开启</Badge> : null}
+          {docExtraCount > 0 ? (
+            <span className="badge">保留 {docExtraCount} 个扩展节点</span>
+          ) : null}
+        </InlineRow>
+        <InlineRow gap="2">
+          <Button size="sm" onClick={() => void loadNfo()} disabled={saving}>
+            <RefreshCw size={13} aria-hidden="true" />
+            重新加载
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            loading={saving}
+            onClick={() => void handleSave()}
+            data-testid="pro-nfo-save-btn"
+          >
+            <Save size={13} aria-hidden="true" />
+            保存 NFO
+          </Button>
+        </InlineRow>
+      </InlineRow>
+
+      <textarea
+        className="pro-nfo-editor"
+        aria-label="movie.nfo XML 编辑器"
+        data-testid="pro-nfo-textarea"
+        value={xml}
+        onChange={(e) => setXml(e.target.value)}
+        spellCheck={false}
+      />
+    </div>
+  );
+}
+
+/* ==================== 图片管理标签页（含裁切 / 水印 / 上传 / 预告片） ==================== */
+
+const WATERMARK_BADGE_OPTIONS = ['4K', '8K', 'SUB', '中字', '无码', 'VR', 'HDR'] as const;
+const WATERMARK_POSITIONS = [
+  ['top-left', '左上角'],
+  ['top-right', '右上角'],
+  ['bottom-left', '左下角'],
+  ['bottom-right', '右下角'],
+] as const;
+const WATERMARK_STYLES = [
+  ['pill', '胶囊标签'],
+  ['ribbon', '斜角丝带'],
+  ['minimal', '极简文字'],
+] as const;
+
+export function ArtworkTabPanel({
+  detail,
+  artBust,
+  onArtworkMutated,
+  onPlayTrailer,
+}: {
+  detail: MediaDetail;
+  artBust: number;
+  onArtworkMutated: () => void;
+  onPlayTrailer?: () => void;
+}) {
+  const toast = useToast();
+  const [privacyMode] = usePrivacyMode();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const item = detail.item;
+
+  const [cropOpen, setCropOpen] = useState(false);
+  const [uploadKind, setUploadKind] = useState<string>('poster');
+  const [remoteUrl, setRemoteUrl] = useState('');
+  const [busy, setBusy] = useState<'upload' | 'url' | 'watermark' | null>(null);
+
+  const [wmBadges, setWmBadges] = useState<string[]>(() => {
+    const out: string[] = [];
+    if (item.quality_tier === '4K' || item.quality_tier === '8K') out.push(item.quality_tier);
+    if (item.has_subtitle) out.push('SUB');
+    if (item.is_uncensored) out.push('无码');
+    if (item.is_vr) out.push('VR');
+    return out.length > 0 ? out : ['4K'];
+  });
+  const [wmPos, setWmPos] = useState<string>('top-left');
+  const [wmStyle, setWmStyle] = useState<string>('pill');
+
+  const extrafanartAssets = detail.assets.filter(
+    (a: MediaAsset) => a.kind === 'extrafanart' && a.status === 'present',
+  );
+  const hasPosterAsset = detail.assets.some((a) => a.kind === 'poster' && a.status === 'present');
+  const hasFanartAsset = detail.assets.some((a) => a.kind === 'fanart' && a.status === 'present');
+  const hasTrailerAsset = detail.assets.some((a) => a.kind === 'trailer' && a.status === 'present');
+
+  const handleUploadFile = async (file: File | undefined) => {
+    if (!file) return;
+    setBusy('upload');
+    try {
+      await api.uploadMediaArtworkFile(item.id, uploadKind, file);
+      toast.success(`已上传并更新 ${uploadKind}`);
+      onArtworkMutated();
+    } catch (err) {
+      toast.error('上传图片失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusy(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleUploadUrl = async () => {
+    const u = remoteUrl.trim();
+    if (!u) {
+      toast.warning('请输入 http/https 图片链接');
+      return;
+    }
+    setBusy('url');
+    try {
+      await api.uploadMediaArtworkUrl(item.id, uploadKind, u);
+      setRemoteUrl('');
+      toast.success(`已通过链接更新 ${uploadKind}`);
+      onArtworkMutated();
+    } catch (err) {
+      toast.error('拉取远程图片失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleApplyWatermark = async () => {
+    setBusy('watermark');
+    try {
+      await api.watermarkMediaArtwork(item.id, {
+        badges: wmBadges,
+        position: wmPos,
+        style: wmStyle,
+      });
+      toast.success('角标水印已重新应用');
+      onArtworkMutated();
+    } catch (err) {
+      toast.error('应用水印失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const toggleBadge = (b: string) => {
+    setWmBadges((prev) =>
+      prev.includes(b) ? prev.filter((x) => x !== b) : [...prev, b],
+    );
+  };
+
+  const standardKinds = [
+    { kind: 'poster', label: '海报 (poster.jpg)', poster: true },
+    { kind: 'thumb', label: '缩略图 (thumb.jpg)', poster: false },
+    { kind: 'fanart', label: '剧照背景 (fanart.jpg)', poster: false },
+  ] as const;
+
+  return (
+    <div className="u-grid u-gap-4" data-testid="pro-artwork-tab">
+      <div className="pro-artwork-grid">
+        {standardKinds.map(({ kind, label, poster }) => {
+          const asset = detail.assets.find((a) => a.kind === kind);
+          const url = buildMediaArtworkUrl(item.id, kind, artBust);
+          return (
+            <div className="pro-artwork-card" key={kind}>
+              <div className="u-flex u-between u-items-center u-gap-1">
+                <span className="t-item">{label}</span>
+                {asset?.status === 'present' ? (
+                  <Badge variant="ok">已有</Badge>
+                ) : (
+                  <Badge variant="warn">{asset?.status || '待检查'}</Badge>
+                )}
+              </div>
+              <div className={`pro-artwork-preview${poster ? ' is-poster' : ''}`}>
+                {privacyMode ? (
+                  <span className="t-meta">隐私模式已隐藏</span>
+                ) : (
+                  <img
+                    src={url}
+                    alt={label}
+                    loading="lazy"
+                    onError={(e) => {
+                      e.currentTarget.style.display = 'none';
+                    }}
+                  />
+                )}
+              </div>
+              <div className="t-meta tnum">
+                {asset?.width && asset?.height ? `${asset.width}×${asset.height}` : '—'}
+                {asset?.size ? ` · ${formatBytes(asset.size)}` : ''}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* 操作：裁切 & 预告片 */}
+      <InlineRow gap="2" wrap>
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={!hasPosterAsset && !hasFanartAsset}
+          onClick={() => setCropOpen(true)}
+          data-testid="pro-open-crop-btn"
+        >
+          <Crop size={14} aria-hidden="true" />
+          手动裁切海报 (2:3)
+        </Button>
+        {hasTrailerAsset && onPlayTrailer ? (
+          <Button size="sm" onClick={onPlayTrailer}>
+            <Play size={14} aria-hidden="true" />
+            播放预告片
+          </Button>
+        ) : null}
+      </InlineRow>
+
+      {/* 重新应用水印 */}
+      <div className="pro-surface-box">
+        <div className="u-flex u-between u-items-center u-wrap u-gap-2">
+          <strong className="t-item">重新应用角标水印</strong>
+          <Button
+            size="sm"
+            variant="primary"
+            loading={busy === 'watermark'}
+            disabled={busy !== null || wmBadges.length === 0}
+            onClick={() => void handleApplyWatermark()}
+            data-testid="pro-apply-watermark-btn"
+          >
+            <Sparkles size={13} aria-hidden="true" />
+            应用水印到 Poster / Thumb
+          </Button>
+        </div>
+        <div className="pro-check-grid">
+          {WATERMARK_BADGE_OPTIONS.map((b) => (
+            <label className="pro-check-label" key={b}>
+              <input
+                type="checkbox"
+                checked={wmBadges.includes(b)}
+                onChange={() => toggleBadge(b)}
+              />
+              {b}
+            </label>
+          ))}
+        </div>
+        <InlineRow gap="2" wrap>
+          <select
+            className="input is-sm"
+            aria-label="水印位置"
+            value={wmPos}
+            onChange={(e) => setWmPos(e.target.value)}
+          >
+            {WATERMARK_POSITIONS.map(([val, lbl]) => (
+              <option key={val} value={val}>
+                位置：{lbl}
+              </option>
+            ))}
+          </select>
+          <select
+            className="input is-sm"
+            aria-label="水印样式"
+            value={wmStyle}
+            onChange={(e) => setWmStyle(e.target.value)}
+          >
+            {WATERMARK_STYLES.map(([val, lbl]) => (
+              <option key={val} value={val}>
+                样式：{lbl}
+              </option>
+            ))}
+          </select>
+        </InlineRow>
+      </div>
+
+      {/* 上传 / URL 替换 */}
+      <div className="pro-surface-box">
+        <strong className="t-item">上传本地图片或远程 URL 替换</strong>
+        <InlineRow gap="2" wrap>
+          <select
+            className="input is-sm"
+            aria-label="替换图片类型"
+            value={uploadKind}
+            onChange={(e) => setUploadKind(e.target.value)}
+          >
+            <option value="poster">Poster 海报</option>
+            <option value="thumb">Thumb 缩略图</option>
+            <option value="fanart">Fanart 剧照</option>
+            <option value="extrafanart">ExtraFanart 额外剧照</option>
+            <option value="trailer">Trailer 预告片</option>
+          </select>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={uploadKind === 'trailer' ? 'video/*' : 'image/*'}
+            hidden
+            onChange={(e) => void handleUploadFile(e.target.files?.[0])}
+          />
+          <Button
+            size="sm"
+            loading={busy === 'upload'}
+            disabled={busy !== null}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Upload size={13} aria-hidden="true" />
+            选择本地文件
+          </Button>
+        </InlineRow>
+        <InlineRow gap="2">
+          <input
+            type="url"
+            className="input is-sm mono u-flex-1"
+            placeholder="https://... 输入远程图片链接"
+            aria-label="远程图片链接"
+            value={remoteUrl}
+            onChange={(e) => setRemoteUrl(e.target.value)}
+          />
+          <Button
+            size="sm"
+            loading={busy === 'url'}
+            disabled={busy !== null || !remoteUrl.trim()}
+            onClick={() => void handleUploadUrl()}
+          >
+            <Link2 size={13} aria-hidden="true" />
+            URL 拉取替换
+          </Button>
+        </InlineRow>
+      </div>
+
+      {/* Extrafanart 画廊 */}
+      {extrafanartAssets.length > 0 ? (
+        <div className="u-grid u-gap-2">
+          <span className="t-label">额外剧照 ExtraFanart ({extrafanartAssets.length})</span>
+          <div className="pro-artwork-grid">
+            {extrafanartAssets.map((ex) => (
+              <div className="pro-artwork-card" key={ex.id}>
+                <div className="pro-artwork-preview">
+                  {privacyMode ? (
+                    <span className="t-meta">隐私模式</span>
+                  ) : (
+                    <img
+                      src={buildMediaArtworkUrl(item.id, `extrafanart/${ex.asset_key}`, artBust)}
+                      alt={ex.asset_key}
+                      loading="lazy"
+                    />
+                  )}
+                </div>
+                <span className="t-meta mono trunc" title={ex.asset_key}>
+                  {ex.asset_key}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      <PosterCropModal
+        open={cropOpen}
+        itemId={item.id}
+        title={item.title || item.number}
+        hasPoster={hasPosterAsset || Boolean(item.history_id)}
+        hasFanart={hasFanartAsset}
+        bust={artBust}
+        onClose={() => setCropOpen(false)}
+        onCropped={() => onArtworkMutated()}
+      />
+    </div>
+  );
+}
+
+/* ==================== 字幕管理标签页（列表 / 编辑 / 在线搜索与下载） ==================== */
+
+export function SubtitlesTabPanel({
+  detail,
+  onDetailRefresh,
+}: {
+  detail: MediaDetail;
+  onDetailRefresh: () => void;
+}) {
+  const toast = useToast();
+  const item = detail.item;
+
+  const [subs, setSubs] = useState<SubtitleFileView[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [editingSub, setEditingSub] = useState<SubtitleFileView | null>(null);
+
+  const [searchNum, setSearchNum] = useState(item.number || item.original_number || '');
+  const [searchTitle, setSearchTitle] = useState(item.original_title || item.title || '');
+  const [searchLangs, setSearchLangs] = useState('zh-Hans,zh-Hant,en');
+  const [searching, setSearching] = useState(false);
+  const [downloadingKey, setDownloadingKey] = useState<string>('');
+  const [results, setResults] = useState<SubtitleSearchResult[]>([]);
+  const [warnings, setWarnings] = useState<string[]>([]);
+
+  const loadSubs = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await api.listMediaSubtitles(item.id);
+      setSubs(res.items ?? []);
+    } catch (err) {
+      toast.error('读取字幕列表失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setLoading(false);
+    }
+  }, [item.id, toast]);
+
+  useEffect(() => {
+    setSearchNum(item.number || item.original_number || '');
+    setSearchTitle(item.original_title || item.title || '');
+    setResults([]);
+    setWarnings([]);
+    void loadSubs();
+  }, [item.id, item.number, item.original_number, item.original_title, item.title, loadSubs]);
+
+  const handleSearch = async () => {
+    setSearching(true);
+    setWarnings([]);
+    try {
+      const langs = searchLangs
+        .split(/[,，\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await api.searchMediaSubtitles(item.id, {
+        number: searchNum.trim(),
+        title: searchTitle.trim(),
+        langs,
+        year: item.year || undefined,
+      });
+      setResults(res.items ?? []);
+      setWarnings(res.warnings ?? []);
+      if ((res.items ?? []).length === 0) {
+        toast.info('未检索到匹配的在线字幕');
+      }
+    } catch (err) {
+      toast.error('搜索在线字幕失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleDownload = async (cand: SubtitleSearchResult) => {
+    const key = `${cand.Provider}:${cand.ID}`;
+    setDownloadingKey(key);
+    try {
+      await api.downloadMediaSubtitle(item.id, {
+        result: cand,
+        overwrite_policy: 'replace',
+      });
+      toast.success('字幕已下载并应用到媒体目录');
+      await loadSubs();
+      onDetailRefresh();
+    } catch (err) {
+      toast.error('下载字幕失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setDownloadingKey('');
+    }
+  };
+
+  return (
+    <div className="u-grid u-gap-4" data-testid="pro-subtitles-tab">
+      <div className="u-grid u-gap-2">
+        <InlineRow justify="between">
+          <strong className="t-item">已关联本地字幕 ({subs.length})</strong>
+          <Button size="sm" onClick={() => void loadSubs()} disabled={loading}>
+            <RefreshCw size={13} aria-hidden="true" />
+            刷新
+          </Button>
+        </InlineRow>
+
+        {loading ? (
+          <Skeleton size="row" />
+        ) : subs.length === 0 ? (
+          <div className="t-meta">当前目录暂未检测到本地字幕文件</div>
+        ) : (
+          <TableWrap>
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>文件名</th>
+                  <th>语言</th>
+                  <th>格式</th>
+                  <th>体积</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {subs.map((s) => (
+                  <tr key={s.id}>
+                    <td className="mono t-item" title={s.file_path}>
+                      {s.file_name}
+                    </td>
+                    <td>{s.lang || '—'}</td>
+                    <td className="mono">{s.format || '—'}</td>
+                    <td className="tnum">{s.size ? formatBytes(s.size) : '—'}</td>
+                    <td>
+                      <Button
+                        size="sm"
+                        onClick={() => setEditingSub(s)}
+                        data-testid={`pro-edit-sub-${s.id}`}
+                      >
+                        <Subtitles size={13} aria-hidden="true" />
+                        预览 / 编辑
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableWrap>
+        )}
+      </div>
+
+      {/* 在线字幕检索与下载 */}
+      <div className="pro-surface-box">
+        <strong className="t-item">在线字幕检索与下载</strong>
+        <div className="pro-field-grid">
+          <div className="pro-field-row">
+            <label className="t-label" htmlFor="sub-search-num">
+              番号
+            </label>
+            <input
+              id="sub-search-num"
+              className="input is-sm mono"
+              value={searchNum}
+              onChange={(e) => setSearchNum(e.target.value)}
+            />
+          </div>
+          <div className="pro-field-row">
+            <label className="t-label" htmlFor="sub-search-langs">
+              目标语言
+            </label>
+            <input
+              id="sub-search-langs"
+              className="input is-sm mono"
+              value={searchLangs}
+              onChange={(e) => setSearchLangs(e.target.value)}
+            />
+          </div>
+          <div className="pro-field-row is-span-2">
+            <label className="t-label" htmlFor="sub-search-title">
+              标题关键词
+            </label>
+            <InlineRow gap="2">
+              <input
+                id="sub-search-title"
+                className="input is-sm u-flex-1"
+                value={searchTitle}
+                onChange={(e) => setSearchTitle(e.target.value)}
+              />
+              <Button
+                size="sm"
+                variant="primary"
+                loading={searching}
+                onClick={() => void handleSearch()}
+                data-testid="pro-sub-search-btn"
+              >
+                <Search size={13} aria-hidden="true" />
+                搜索字幕
+              </Button>
+            </InlineRow>
+          </div>
+        </div>
+
+        {warnings.length > 0 ? (
+          <Callout tone="warn" title="检索提示">
+            {warnings.join('；')}
+          </Callout>
+        ) : null}
+
+        {results.length > 0 ? (
+          <TableWrap>
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>来源</th>
+                  <th>名称 / 文件名</th>
+                  <th>语言</th>
+                  <th>评分 / 下载</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {results.map((r) => {
+                  const key = `${r.Provider}:${r.ID}`;
+                  return (
+                    <tr key={key}>
+                      <td>
+                        <span className="badge mono">{r.Provider}</span>
+                      </td>
+                      <td>
+                        <div className="t-item">{r.Filename || r.Title}</div>
+                        {r.Title && r.Filename && r.Title !== r.Filename ? (
+                          <div className="t-meta">{r.Title}</div>
+                        ) : null}
+                      </td>
+                      <td>{r.Lang || '—'}</td>
+                      <td className="tnum">
+                        {r.Score ? r.Score.toFixed(1) : '—'} / {r.Downloads || 0}
+                      </td>
+                      <td>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          loading={downloadingKey === key}
+                          disabled={downloadingKey !== ''}
+                          onClick={() => void handleDownload(r)}
+                        >
+                          <Download size={13} aria-hidden="true" />
+                          下载应用
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </TableWrap>
+        ) : null}
+      </div>
+
+      <SubtitleEditorModal
+        open={editingSub !== null}
+        itemId={item.id}
+        subtitle={editingSub}
+        onClose={() => setEditingSub(null)}
+        onSaved={() => void loadSubs()}
+      />
+    </div>
+  );
+}
+
+/* ==================== 重刮 / 整理 / 画质探测 / 文件列表标签页 ==================== */
+
+const ORGANIZE_MODE_OPTIONS = [
+  ['move', '移动 (move)'],
+  ['copy', '复制 (copy)'],
+  ['hardlink', '硬链接 (hardlink)'],
+  ['symlink', '软链接 (symlink)'],
+  ['inplace', '原地重命名 (inplace)'],
+  ['reorganize', '重新整理 (reorganize)'],
+] as const;
+
+export function ActionsTabPanel({
+  detail,
+  onDetailUpdated,
+  onItemDeleted,
+}: {
+  detail: MediaDetail;
+  onDetailUpdated: (detail: MediaDetail) => void;
+  onItemDeleted: (id: number) => void;
+}) {
+  const toast = useToast();
+  const item = detail.item;
+
+  const [providers, setProviders] = useState<ScraperProviderItem[]>([]);
+  const [rescrapeNum, setRescrapeNum] = useState(item.number || item.original_number || '');
+  const [rescrapeUrl, setRescrapeUrl] = useState('');
+  const [selectedProviders, setSelectedProviders] = useState<string[]>([]);
+  const [forceProviders, setForceProviders] = useState(false);
+  const [overwritePolicy, setOverwritePolicy] = useState<'fill_missing' | 'overwrite'>('fill_missing');
+  const [downloadArt, setDownloadArt] = useState(true);
+  const [writeNfo, setWriteNfo] = useState(true);
+  const [noCache, setNoCache] = useState(false);
+  const [rescraping, setRescraping] = useState(false);
+  const [rescrapeOut, setRescrapeOut] = useState<MediaRescrapeResult | null>(null);
+
+  const [orgMode, setOrgMode] = useState<string>('reorganize');
+  const [orgRootDir, setOrgRootDir] = useState('');
+  const [orgDirTpl, setOrgDirTpl] = useState('');
+  const [orgFileTpl, setOrgFileTpl] = useState('');
+  const [reorganizing, setReorganizing] = useState(false);
+  const [reorgResult, setReorgResult] = useState<MediaReorganizeResult | null>(null);
+
+  const [probing, setProbing] = useState(false);
+  const [probeResult, setProbeResult] = useState<MediaProbeResult | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    setRescrapeNum(item.number || item.original_number || '');
+    setRescrapeUrl('');
+    setRescrapeOut(null);
+    setReorgResult(null);
+    setProbeResult(null);
+  }, [item.id, item.number, item.original_number]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .listScraperProviders()
+      .then((res) => {
+        if (!cancelled) setProviders(res.providers ?? []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const toggleProvider = (id: string) => {
+    setSelectedProviders((prev) =>
+      prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id],
+    );
+  };
+
+  const runRescrape = async (override?: { provider?: string; candidate_id?: string }) => {
+    setRescraping(true);
+    try {
+      const res = await api.rescrapeMediaItem(item.id, {
+        number: rescrapeNum.trim() || undefined,
+        url: rescrapeUrl.trim() || undefined,
+        provider: override?.provider,
+        candidate_id: override?.candidate_id,
+        providers: selectedProviders.length > 0 ? selectedProviders : undefined,
+        force_providers: forceProviders,
+        overwrite_policy: overwritePolicy,
+        download_artwork: downloadArt,
+        write_nfo: writeNfo,
+        no_cache: noCache,
+      });
+      setRescrapeOut(res);
+      if (res.item) onDetailUpdated(res.item);
+      if (res.conflict) {
+        toast.warning('存在多候选冲突', res.reason || '请在下方手动选择匹配条目');
+      } else {
+        toast.success('原地重刮完成');
+      }
+    } catch (err) {
+      toast.error('原地重刮失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setRescraping(false);
+    }
+  };
+
+  const runReorganize = async (dryRun: boolean) => {
+    setReorganizing(true);
+    try {
+      const res = await api.reorganizeMediaItem(item.id, {
+        mode: orgMode,
+        target_root_dir: orgRootDir.trim() || undefined,
+        dir_template: orgDirTpl.trim() || undefined,
+        file_template: orgFileTpl.trim() || undefined,
+        dry_run: dryRun,
+      });
+      setReorgResult(res);
+      toast.success(dryRun ? '已生成整理预览' : '文件重新整理完成');
+      if (!dryRun) {
+        const fresh = await api.getMediaItem(item.id);
+        onDetailUpdated(fresh);
+      }
+    } catch (err) {
+      toast.error('整理失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setReorganizing(false);
+    }
+  };
+
+  const runProbe = async () => {
+    setProbing(true);
+    try {
+      const res = await api.probeMediaItem(item.id);
+      setProbeResult(res);
+      if (res.probed) {
+        toast.success(`画质探测完成：${res.quality_tier || '未知'} (LTX: ${res.ltx_quality_tier})`);
+        const fresh = await api.getMediaItem(item.id);
+        onDetailUpdated(fresh);
+      } else {
+        toast.warning('画质探测未获取有效流信息', res.error);
+      }
+    } catch (err) {
+      toast.error('画质探测失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const handleDeleteIndex = async () => {
+    setDeleting(true);
+    try {
+      await api.deleteMediaItem(item.id);
+      toast.success('已从媒体库索引移除');
+      setConfirmDelete(false);
+      onItemDeleted(item.id);
+    } catch (err) {
+      toast.error('移除索引失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div className="u-grid u-gap-4" data-testid="pro-actions-tab">
+      {/* 原地重刮 */}
+      <div className="pro-surface-box">
+        <div className="u-flex u-between u-items-center u-wrap u-gap-2">
+          <strong className="t-item">原地重刮 (Rescrape · 尊重已锁定字段)</strong>
+          <Button
+            size="sm"
+            variant="primary"
+            loading={rescraping}
+            onClick={() => void runRescrape()}
+            data-testid="pro-rescrape-submit"
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            执行原地重刮
+          </Button>
+        </div>
+
+        <div className="pro-field-grid">
+          <div className="pro-field-row">
+            <label className="t-label" htmlFor="rescrape-num">
+              自定义番号
+            </label>
+            <input
+              id="rescrape-num"
+              className="input is-sm mono"
+              value={rescrapeNum}
+              onChange={(e) => setRescrapeNum(e.target.value)}
+            />
+          </div>
+          <div className="pro-field-row">
+            <label className="t-label" htmlFor="rescrape-policy">
+              资产覆盖策略
+            </label>
+            <select
+              id="rescrape-policy"
+              className="input is-sm"
+              value={overwritePolicy}
+              onChange={(e) => setOverwritePolicy(e.target.value as 'fill_missing' | 'overwrite')}
+            >
+              <option value="fill_missing">仅补齐缺失资产 (fill_missing)</option>
+              <option value="overwrite">覆盖已有资产 (overwrite)</option>
+            </select>
+          </div>
+          <div className="pro-field-row is-span-2">
+            <label className="t-label" htmlFor="rescrape-url">
+              指定详情页链接直刮（可选，填则优先按 URL 抓取）
+            </label>
+            <input
+              id="rescrape-url"
+              type="url"
+              className="input is-sm mono"
+              placeholder="https://..."
+              value={rescrapeUrl}
+              onChange={(e) => setRescrapeUrl(e.target.value)}
+            />
+          </div>
+        </div>
+
+        {providers.length > 0 ? (
+          <div className="u-grid u-gap-1">
+            <span className="t-label">限定刮削源（不选则使用全局配置）</span>
+            <div className="pro-check-grid">
+              {providers.map((p) => (
+                <label className="pro-check-label" key={p.id}>
+                  <input
+                    type="checkbox"
+                    checked={selectedProviders.includes(p.id)}
+                    onChange={() => toggleProvider(p.id)}
+                  />
+                  <span className="mono">{p.id}</span>
+                  {!p.enabled ? <span className="t-meta">(未启用)</span> : null}
+                </label>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        <div className="pro-check-grid">
+          <label className="pro-check-label">
+            <input
+              type="checkbox"
+              checked={downloadArt}
+              onChange={(e) => setDownloadArt(e.target.checked)}
+            />
+            下载并更新图片
+          </label>
+          <label className="pro-check-label">
+            <input
+              type="checkbox"
+              checked={writeNfo}
+              onChange={(e) => setWriteNfo(e.target.checked)}
+            />
+            生成/更新 movie.nfo
+          </label>
+          <label className="pro-check-label">
+            <input
+              type="checkbox"
+              checked={forceProviders}
+              onChange={(e) => setForceProviders(e.target.checked)}
+            />
+            强制包含未启用源
+          </label>
+          <label className="pro-check-label">
+            <input
+              type="checkbox"
+              checked={noCache}
+              onChange={(e) => setNoCache(e.target.checked)}
+            />
+            跳过缓存 (no_cache)
+          </label>
+        </div>
+
+        {rescrapeOut?.conflict && rescrapeOut.candidates && rescrapeOut.candidates.length > 0 ? (
+          <div className="u-grid u-gap-2">
+            <Callout tone="warn" icon={<AlertTriangle size={15} />} title="检测到多个候选结果">
+              {rescrapeOut.reason || '请选择最匹配的候选条目前继续：'}
+            </Callout>
+            <div className="u-grid u-gap-2">
+              {rescrapeOut.candidates.map((c) => (
+                <div
+                  key={`${c.provider}:${c.id}`}
+                  className="u-flex u-between u-items-center u-gap-2"
+                  style={{
+                    padding: '0.5rem 0.75rem',
+                    borderRadius: 'var(--r-ctl)',
+                    border: '1px solid var(--line)',
+                    background: 'var(--content-bg)',
+                  }}
+                >
+                  <div className="u-min-w-0">
+                    <div className="t-item trunc">
+                      [{c.provider}] {c.number} · {c.title}
+                    </div>
+                    <div className="t-meta">
+                      {c.release_date || '—'} · {(c.actors ?? []).join('、') || '未知演员'}
+                    </div>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={rescraping}
+                    onClick={() => void runRescrape({ provider: c.provider, candidate_id: c.id })}
+                  >
+                    使用此候选
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : rescrapeOut ? (
+          <div className="u-grid u-gap-1">
+            {rescrapeOut.delivered && rescrapeOut.delivered.length > 0 ? (
+              <Cluster gap="1">
+                <span className="t-meta">已投递：</span>
+                {rescrapeOut.delivered.map((d) => (
+                  <span key={d} className="badge b-ok mono">
+                    {d}
+                  </span>
+                ))}
+              </Cluster>
+            ) : null}
+            {rescrapeOut.warnings && rescrapeOut.warnings.length > 0 ? (
+              <div className="t-meta">告警：{rescrapeOut.warnings.join('；')}</div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      {/* 重新整理 */}
+      <div className="pro-surface-box">
+        <div className="u-flex u-between u-items-center u-wrap u-gap-2">
+          <strong className="t-item">重新整理文件与目录 (Reorganize)</strong>
+          <InlineRow gap="2">
+            <Button
+              size="sm"
+              loading={reorganizing}
+              onClick={() => void runReorganize(true)}
+            >
+              预览计划 (Dry-Run)
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={reorganizing}
+              onClick={() => void runReorganize(false)}
+              data-testid="pro-reorganize-submit"
+            >
+              <FolderSync size={13} aria-hidden="true" />
+              执行整理
+            </Button>
+          </InlineRow>
+        </div>
+
+        <div className="pro-field-grid">
+          <div className="pro-field-row">
+            <label className="t-label" htmlFor="reorg-mode">
+              整理模式
+            </label>
+            <select
+              id="reorg-mode"
+              className="input is-sm"
+              value={orgMode}
+              onChange={(e) => setOrgMode(e.target.value)}
+            >
+              {ORGANIZE_MODE_OPTIONS.map(([val, lbl]) => (
+                <option key={val} value={val}>
+                  {lbl}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="pro-field-row">
+            <label className="t-label" htmlFor="reorg-root">
+              目标根目录（留空则沿用当前 Root）
+            </label>
+            <input
+              id="reorg-root"
+              className="input is-sm mono"
+              placeholder={item.target_dir}
+              value={orgRootDir}
+              onChange={(e) => setOrgRootDir(e.target.value)}
+            />
+          </div>
+          <div className="pro-field-row">
+            <label className="t-label" htmlFor="reorg-dir-tpl">
+              目录模板覆盖（可选）
+            </label>
+            <input
+              id="reorg-dir-tpl"
+              className="input is-sm mono"
+              placeholder="{actor}/{number} {title}"
+              value={orgDirTpl}
+              onChange={(e) => setOrgDirTpl(e.target.value)}
+            />
+          </div>
+          <div className="pro-field-row">
+            <label className="t-label" htmlFor="reorg-file-tpl">
+              文件模板覆盖（可选）
+            </label>
+            <input
+              id="reorg-file-tpl"
+              className="input is-sm mono"
+              placeholder="{number}{suffix}"
+              value={orgFileTpl}
+              onChange={(e) => setOrgFileTpl(e.target.value)}
+            />
+          </div>
+        </div>
+
+        {reorgResult ? (
+          <div className="pro-trace-detail">
+            <div>
+              {reorgResult.dry_run ? '【预览】' : '【已执行】'}模式：{reorgResult.mode}
+            </div>
+            <div className="mono u-break-all">原目录：{reorgResult.old_dir}</div>
+            <div className="mono u-break-all">新目录：{reorgResult.new_dir}</div>
+            {reorgResult.operations && reorgResult.operations.length > 0 ? (
+              <div className="u-grid u-gap-1">
+                {reorgResult.operations.map((op, i) => (
+                  <div key={i} className="mono">
+                    • {op}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            {reorgResult.warnings && reorgResult.warnings.length > 0 ? (
+              <div className="t-meta">提示：{reorgResult.warnings.join('；')}</div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      {/* 画质探测 */}
+      <div className="pro-surface-box">
+        <div className="u-flex u-between u-items-center u-wrap u-gap-2">
+          <strong className="t-item">FFprobe 媒体流画质探测 (LTX 分级)</strong>
+          <Button
+            size="sm"
+            loading={probing}
+            onClick={() => void runProbe()}
+            data-testid="pro-probe-btn"
+          >
+            <FileCode2 size={13} aria-hidden="true" />
+            立即探测
+          </Button>
+        </div>
+        {probeResult ? (
+          <div className="pro-trace-detail">
+            <InlineRow gap="2" wrap>
+              <span className="badge b-accent">画质 {probeResult.quality_tier || '—'}</span>
+              <span className="badge b-ok">LTX {probeResult.ltx_quality_tier}</span>
+              {probeResult.resolution ? <span className="badge mono">{probeResult.resolution}</span> : null}
+              {probeResult.codec ? <span className="badge mono">{probeResult.codec}</span> : null}
+            </InlineRow>
+            {probeResult.evidence && probeResult.evidence.length > 0 ? (
+              <div className="mono">证据：{probeResult.evidence.join(' | ')}</div>
+            ) : null}
+            {probeResult.error ? <div className="t-meta">错误：{probeResult.error}</div> : null}
+          </div>
+        ) : null}
+      </div>
+
+      {/* 版本与文件清单 */}
+      {detail.versions.length > 0 ? (
+        <div className="u-grid u-gap-2">
+          <span className="t-label">版本记录 ({detail.versions.length})</span>
+          <TableWrap>
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>标签</th>
+                  <th>画质 / 分辨率</th>
+                  <th>编码</th>
+                  <th>大小</th>
+                </tr>
+              </thead>
+              <tbody>
+                {detail.versions.map((v) => (
+                  <tr key={v.id}>
+                    <td>
+                      <InlineRow gap="1">
+                        <span>{v.label || v.version_key}</span>
+                        {v.is_primary ? <Badge variant="brand">主版本</Badge> : null}
+                      </InlineRow>
+                    </td>
+                    <td className="mono">
+                      {[v.quality_tier, v.resolution].filter(Boolean).join(' · ') || '—'}
+                    </td>
+                    <td className="mono">{v.codec || '—'}</td>
+                    <td className="tnum">{v.total_size ? formatBytes(v.total_size) : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableWrap>
+        </div>
+      ) : null}
+
+      {detail.files.length > 0 ? (
+        <div className="u-grid u-gap-2">
+          <span className="t-label">索引文件 ({detail.files.length})</span>
+          <TableWrap>
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>类型</th>
+                  <th>文件名</th>
+                  <th>大小</th>
+                  <th>语言 / 分卷</th>
+                </tr>
+              </thead>
+              <tbody>
+                {detail.files.map((f) => (
+                  <tr key={f.id}>
+                    <td>
+                      <span className="badge mono">{f.kind}</span>
+                    </td>
+                    <td className="mono trunc" style={{ maxWidth: '18rem' }} title={f.file_path}>
+                      {f.file_name}
+                    </td>
+                    <td className="tnum">{f.size ? formatBytes(f.size) : '—'}</td>
+                    <td className="t-meta">
+                      {[f.lang, f.part > 0 ? `Part ${f.part}` : ''].filter(Boolean).join(' · ') || '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableWrap>
+        </div>
+      ) : null}
+
+      {/* 安全移除索引 */}
+      <InlineRow justify="between" className="u-pt-2">
+        <span className="t-meta mono u-break-all">
+          目录：{item.target_dir || '—'}
+          {item.homepage ? (
+            <>
+              {' · '}
+              <a href={item.homepage} target="_blank" rel="noopener noreferrer">
+                源站主页 <ExternalLink size={11} style={{ display: 'inline' }} />
+              </a>
+            </>
+          ) : null}
+        </span>
+        <Button
+          size="sm"
+          variant="danger"
+          onClick={() => setConfirmDelete(true)}
+          data-testid="pro-delete-item-btn"
+        >
+          <Trash2 size={13} aria-hidden="true" />
+          移除索引
+        </Button>
+      </InlineRow>
+
+      <ConfirmDialog
+        open={confirmDelete}
+        title="仅从媒体库索引移除？"
+        tone="warning"
+        description={`将从 KuraKeep 2.0 媒体库索引删除「${item.number || item.title}」，磁盘或云盘上的实际媒体文件不会被删除。`}
+        confirmLabel="确认移除索引"
+        busy={deleting}
+        onCancel={() => setConfirmDelete(false)}
+        onConfirm={() => void handleDeleteIndex()}
+      />
+    </div>
+  );
+}

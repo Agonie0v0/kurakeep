@@ -1,0 +1,593 @@
+import { Fragment, useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+} from 'lucide-react';
+import { useToast } from '../../components/Toast';
+import {
+  Badge,
+  Button,
+  EmptyState,
+  InlineRow,
+  ProgressBar,
+  Skeleton,
+  TableWrap,
+} from '../../components/ui';
+import { api } from '../../lib/api';
+import { useCategories } from '../../lib/categories';
+import { formatTimestamp } from '../../lib/format';
+import type {
+  BackfillProgress,
+  BackfillSummary,
+  MediaRoot,
+  OverwritePolicy,
+  ScrapeJob,
+} from '../../types/api';
+
+const ASSET_KINDS: ReadonlyArray<{ key: string; label: string }> = [
+  { key: 'nfo', label: '缺少 NFO' },
+  { key: 'poster', label: '缺少海报 (Poster)' },
+  { key: 'thumb', label: '缺少缩略图 (Thumb)' },
+  { key: 'fanart', label: '缺少剧照 (Fanart)' },
+  { key: 'extrafanart', label: '缺少额外剧照' },
+  { key: 'subtitle', label: '缺少字幕' },
+  { key: 'trailer', label: '缺少预告片' },
+];
+
+const JOB_STATUS_OPTIONS = [
+  ['', '全部作业状态'],
+  ['failed', '失败 (failed)'],
+  ['partial_assets', '部分缺失 (partial_assets)'],
+  ['needs_review', '待确认 (needs_review)'],
+  ['running', '执行中 (running)'],
+  ['done', '已完成 (done)'],
+] as const;
+
+function jobStatusBadge(status: string) {
+  switch (status) {
+    case 'done':
+      return <Badge variant="ok">完成</Badge>;
+    case 'partial_assets':
+      return <Badge variant="warn">部分资产缺失</Badge>;
+    case 'needs_review':
+      return <Badge variant="warn">待确认冲突</Badge>;
+    case 'failed':
+      return <Badge variant="danger">失败</Badge>;
+    case 'running':
+      return <Badge variant="brand">运行中</Badge>;
+    default:
+      return <Badge>{status}</Badge>;
+  }
+}
+
+function parseJobSteps(raw: string): {
+  steps: Record<string, string>;
+  errors: Record<string, string>;
+} | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw) as {
+      steps?: Record<string, string>;
+      errors?: Record<string, string>;
+    };
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      steps: parsed.steps ?? {},
+      errors: parsed.errors ?? {},
+    };
+  } catch {
+    return null;
+  }
+}
+
+export interface BackfillViewProps {
+  onOpenMissingKind?: (kind: string) => void;
+  onCountTextChange?: (text: string) => void;
+}
+
+export function BackfillView({
+  onOpenMissingKind,
+  onCountTextChange,
+}: BackfillViewProps) {
+  const toast = useToast();
+  const { categories } = useCategories();
+
+  const [roots, setRoots] = useState<MediaRoot[]>([]);
+  const [rootId, setRootId] = useState<number>(0);
+  const [categoryId, setCategoryId] = useState<string>('');
+  const [summary, setSummary] = useState<BackfillSummary | null>(null);
+  const [loadingSummary, setLoadingSummary] = useState(true);
+
+  const [selectedKinds, setSelectedKinds] = useState<string[]>([
+    'nfo',
+    'poster',
+    'thumb',
+    'fanart',
+  ]);
+  const [limit, setLimit] = useState<number>(200);
+  const [overwritePolicy, setOverwritePolicy] = useState<OverwritePolicy>('fill_missing');
+  const [launching, setLaunching] = useState(false);
+  const [progress, setProgress] = useState<BackfillProgress | null>(null);
+
+  const [jobs, setJobs] = useState<ScrapeJob[]>([]);
+  const [loadingJobs, setLoadingJobs] = useState(true);
+  const [jobStatusFilter, setJobStatusFilter] = useState<string>('');
+  const [retryingJobId, setRetryingJobId] = useState<number | null>(null);
+  const [expandedJobId, setExpandedJobId] = useState<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .listMediaRoots()
+      .then((res) => {
+        if (!cancelled) setRoots(res.items ?? []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const loadSummary = useCallback(async () => {
+    setLoadingSummary(true);
+    try {
+      const res = await api.getBackfillSummary({
+        root_id: rootId > 0 ? rootId : undefined,
+        category_id: categoryId || undefined,
+      });
+      setSummary(res);
+    } catch (err) {
+      toast.error('读取缺失资源统计失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setLoadingSummary(false);
+    }
+  }, [rootId, categoryId, toast]);
+
+  const loadJobs = useCallback(async () => {
+    setLoadingJobs(true);
+    try {
+      const res = await api.listScrapeJobs({
+        status: jobStatusFilter || undefined,
+        limit: 100,
+      });
+      setJobs(res.items ?? []);
+    } catch (err) {
+      toast.error('读取作业列表失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setLoadingJobs(false);
+    }
+  }, [jobStatusFilter, toast]);
+
+  const pollStatus = useCallback(async () => {
+    try {
+      const st = await api.getBackfillStatus();
+      setProgress(st);
+      return st;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSummary();
+  }, [loadSummary]);
+
+  useEffect(() => {
+    void loadJobs();
+  }, [loadJobs]);
+
+  useEffect(() => {
+    void pollStatus();
+  }, [pollStatus]);
+
+  useEffect(() => {
+    if (!onCountTextChange) return;
+    if (loadingSummary) onCountTextChange('统计中…');
+    else if (summary) onCountTextChange(`核心缺失 ${summary.items_missing_core} 部`);
+  }, [loadingSummary, summary, onCountTextChange]);
+
+  useEffect(() => {
+    if (!progress?.running) return;
+    const timer = window.setInterval(() => {
+      void pollStatus().then((st) => {
+        if (st && !st.running) {
+          void loadSummary();
+          void loadJobs();
+        }
+      });
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [progress?.running, pollStatus, loadSummary, loadJobs]);
+
+  const toggleKind = (k: string) => {
+    setSelectedKinds((prev) =>
+      prev.includes(k) ? prev.filter((item) => item !== k) : [...prev, k],
+    );
+  };
+
+  const handleRunBackfill = async () => {
+    if (selectedKinds.length === 0) {
+      toast.warning('请至少选择一种需要补齐的资源类型');
+      return;
+    }
+    setLaunching(true);
+    try {
+      const res = await api.runBackfill({
+        root_id: rootId > 0 ? rootId : undefined,
+        category_id: categoryId || undefined,
+        kinds: selectedKinds,
+        limit: limit > 0 ? limit : 200,
+        overwrite_policy: overwritePolicy,
+        async: true,
+      });
+      setProgress(res.progress);
+      toast.success('已启动资源补齐任务');
+    } catch (err) {
+      toast.error('启动补齐失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setLaunching(false);
+    }
+  };
+
+  const handleRetryJob = async (jobId: number) => {
+    setRetryingJobId(jobId);
+    try {
+      await api.retryScrapeJob(jobId);
+      toast.success(`作业 #${jobId} 失败步骤重试完成`);
+      await Promise.all([loadJobs(), loadSummary()]);
+    } catch (err) {
+      toast.error(`重试作业 #${jobId} 失败`, err instanceof Error ? err.message : undefined);
+    } finally {
+      setRetryingJobId(null);
+    }
+  };
+
+  const pct =
+    progress && progress.total > 0
+      ? Math.round((progress.done / progress.total) * 100)
+      : 0;
+
+  return (
+    <div data-testid="pro-backfill-view">
+      {/* 筛选与一键发起条 */}
+      <div className="emby-toolbar">
+        <InlineRow gap="2" wrap>
+          <select
+            className="input emby-filter-select"
+            aria-label="按索引目录过滤"
+            value={rootId}
+            onChange={(e) => setRootId(Number(e.target.value) || 0)}
+          >
+            <option value={0}>全部索引目录</option>
+            {roots.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            className="input emby-filter-select"
+            aria-label="按分类过滤"
+            value={categoryId}
+            onChange={(e) => setCategoryId(e.target.value)}
+          >
+            <option value="">全部分类</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+
+          <Button
+            size="sm"
+            onClick={() => {
+              void loadSummary();
+              void loadJobs();
+            }}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            刷新统计与作业
+          </Button>
+        </InlineRow>
+
+        <Button
+          size="sm"
+          variant="primary"
+          loading={launching}
+          disabled={Boolean(progress?.running)}
+          onClick={() => void handleRunBackfill()}
+          data-testid="pro-backfill-launch-btn"
+        >
+          <Play size={13} aria-hidden="true" />
+          一键补齐所选缺失资产
+        </Button>
+      </div>
+
+      {/* 缺失资源概览卡片 */}
+      <div className="library-filters u-grid u-gap-4">
+        {loadingSummary && !summary ? (
+          <div className="pro-missing-grid">
+            {Array.from({ length: 7 }, (_, i) => (
+              <Skeleton key={i} size="card" />
+            ))}
+          </div>
+        ) : summary ? (
+          <>
+            <InlineRow gap="2" wrap>
+              <Badge variant="brand">索引总计 {summary.total_items} 部</Badge>
+              <Badge variant={summary.items_missing_core > 0 ? 'warn' : 'ok'}>
+                {summary.items_missing_core > 0
+                  ? `核心资产缺失 ${summary.items_missing_core} 部`
+                  : '核心资产已完整'}
+              </Badge>
+              <span className="t-meta">点击下方卡片可勾选/取消需要补齐的类型</span>
+            </InlineRow>
+
+            <div className="pro-missing-grid" data-testid="pro-missing-cards">
+              {ASSET_KINDS.map(({ key, label }) => {
+                const cnt = summary.missing_by_kind[key] ?? 0;
+                const active = selectedKinds.includes(key);
+                return (
+                  <div
+                    key={key}
+                    role="button"
+                    tabIndex={0}
+                    className={`pro-missing-card${active ? ' is-active' : ''}`}
+                    data-testid={`pro-missing-card-${key}`}
+                    onClick={() => toggleKind(key)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggleKind(key);
+                      }
+                    }}
+                  >
+                    <div className="u-flex u-between u-items-center">
+                      <span className="t-meta">{label}</span>
+                      <input
+                        type="checkbox"
+                        checked={active}
+                        onChange={() => {}}
+                        aria-label={`选择补齐 ${label}`}
+                      />
+                    </div>
+                    <div className="pro-missing-count">{cnt}</div>
+                    {onOpenMissingKind && cnt > 0 ? (
+                      <button
+                        type="button"
+                        className="text-button t-meta"
+                        style={{ textAlign: 'left' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenMissingKind(key);
+                        }}
+                      >
+                        在媒体库筛选查看 →
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        ) : null}
+
+        {/* 补齐参数与实时进度 */}
+        <div className="pro-surface-box">
+          <InlineRow gap="3" wrap>
+            <InlineRow gap="1">
+              <label className="t-meta" htmlFor="backfill-limit">
+                单次上限
+              </label>
+              <input
+                id="backfill-limit"
+                type="number"
+                min={1}
+                max={2000}
+                className="input is-sm tnum"
+                style={{ width: '5.5rem' }}
+                value={limit}
+                onChange={(e) => setLimit(Number(e.target.value) || 200)}
+              />
+            </InlineRow>
+
+            <InlineRow gap="1">
+              <label className="t-meta" htmlFor="backfill-policy">
+                写入策略
+              </label>
+              <select
+                id="backfill-policy"
+                className="input is-sm"
+                value={overwritePolicy}
+                onChange={(e) => setOverwritePolicy(e.target.value as OverwritePolicy)}
+              >
+                <option value="fill_missing">仅补齐缺失 (fill_missing)</option>
+                <option value="overwrite">强制覆盖重刮 (overwrite)</option>
+              </select>
+            </InlineRow>
+          </InlineRow>
+
+          {progress && (progress.running || progress.total > 0) ? (
+            <div className="u-grid u-gap-2" data-testid="pro-backfill-progress">
+              <ProgressBar
+                value={pct}
+                tone={progress.failed > 0 ? 'warn' : 'ok'}
+                minVisible={progress.running}
+              />
+              <InlineRow gap="2" wrap className="t-meta tnum">
+                <Badge variant={progress.running ? 'brand' : 'neutral'}>
+                  <Sparkles size={11} aria-hidden="true" />
+                  {progress.running ? '补齐任务进行中' : '最近补齐完成'}
+                </Badge>
+                <span>
+                  {progress.done} / {progress.total}
+                </span>
+                <span>成功 {progress.succeeded}</span>
+                <span>部分完成 {progress.partial}</span>
+                <span>失败 {progress.failed}</span>
+                {progress.current ? <span>正在处理：{progress.current}</span> : null}
+              </InlineRow>
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      {/* scrape_jobs 作业队列 */}
+      <div className="panel-body">
+        <InlineRow justify="between" wrap gap="2">
+          <strong className="t-section">刮削与补齐作业队列 (scrape_jobs)</strong>
+          <select
+            className="input emby-filter-select"
+            aria-label="按作业状态筛选"
+            value={jobStatusFilter}
+            onChange={(e) => setJobStatusFilter(e.target.value)}
+          >
+            {JOB_STATUS_OPTIONS.map(([val, lbl]) => (
+              <option key={val || 'all'} value={val}>
+                {lbl}
+              </option>
+            ))}
+          </select>
+        </InlineRow>
+
+        {loadingJobs ? (
+          <Skeleton size="row" />
+        ) : jobs.length === 0 ? (
+          <EmptyState
+            icon={<CheckCircle2 size={20} />}
+            title="暂无补齐作业记录"
+            description="发起一次一键补齐或重刮后，可在此追踪每一步的状态与重试失败步骤。"
+            compact
+          />
+        ) : (
+          <TableWrap data-testid="pro-scrape-jobs-table">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>番号 / 键</th>
+                  <th>状态</th>
+                  <th>当前 / 失败步骤</th>
+                  <th>重试次数</th>
+                  <th>错误信息</th>
+                  <th>更新时间</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {jobs.map((j) => {
+                  const canRetry =
+                    j.status === 'failed' ||
+                    j.status === 'partial_assets' ||
+                    j.status === 'needs_review';
+                  const parsed = parseJobSteps(j.result_json);
+                  const isExpanded = expandedJobId === j.id;
+                  return (
+                    <Fragment key={j.id}>
+                      <tr>
+                        <td className="mono tnum">#{j.id}</td>
+                        <td>
+                          <div className="mono t-item">{j.number || '—'}</div>
+                          <div className="t-meta mono trunc" style={{ maxWidth: '12rem' }} title={j.source_key}>
+                            {j.source_key}
+                          </div>
+                        </td>
+                        <td>{jobStatusBadge(j.status)}</td>
+                        <td className="mono">
+                          {j.failed_step ? (
+                            <span className="badge b-danger">{j.failed_step}</span>
+                          ) : (
+                            j.step || '—'
+                          )}
+                        </td>
+                        <td className="tnum mono">
+                          {j.attempts} / {j.max_attempts}
+                        </td>
+                        <td className="t-meta" style={{ maxWidth: '16rem' }}>
+                          {j.error_msg ? (
+                            <span className="u-inline-flex u-items-center u-gap-1">
+                              <AlertTriangle size={12} aria-hidden="true" />
+                              <span className="trunc" title={j.error_msg}>
+                                {j.error_msg}
+                              </span>
+                            </span>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td className="t-meta mono tnum">{formatTimestamp(j.updated_at)}</td>
+                        <td>
+                          <InlineRow gap="1">
+                            {parsed ? (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() =>
+                                  setExpandedJobId((cur) => (cur === j.id ? null : j.id))
+                                }
+                              >
+                                {isExpanded ? '收起步骤' : '步骤明细'}
+                              </Button>
+                            ) : null}
+                            {canRetry ? (
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                loading={retryingJobId === j.id}
+                                disabled={retryingJobId !== null}
+                                onClick={() => void handleRetryJob(j.id)}
+                                data-testid={`pro-retry-job-${j.id}`}
+                              >
+                                <RotateCcw size={13} aria-hidden="true" />
+                                重试失败步骤
+                              </Button>
+                            ) : null}
+                          </InlineRow>
+                        </td>
+                      </tr>
+                      {isExpanded && parsed ? (
+                        <tr>
+                          <td colSpan={8}>
+                            <div className="pro-trace-detail">
+                              <InlineRow gap="2" wrap>
+                                {Object.entries(parsed.steps).map(([stepName, stepStatus]) => (
+                                  <Badge
+                                    key={stepName}
+                                    variant={
+                                      stepStatus === 'done'
+                                        ? 'ok'
+                                        : stepStatus === 'failed'
+                                          ? 'danger'
+                                          : 'neutral'
+                                    }
+                                  >
+                                    {stepName}: {stepStatus}
+                                  </Badge>
+                                ))}
+                              </InlineRow>
+                              {Object.entries(parsed.errors).map(([stepName, msg]) => (
+                                <div key={stepName} className="mono">
+                                  {stepName}: {msg}
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+                        </tr>
+                      ) : null}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </TableWrap>
+        )}
+      </div>
+    </div>
+  );
+}
