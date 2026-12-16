@@ -18,7 +18,9 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -204,9 +206,11 @@ func (s *Service) clientForRoot(cfg config.AppConfig, root *db.LibraryRoot) (sto
 	if root != nil {
 		c.Backend = root.Backend
 		ref = root.RootPath
-		if strings.EqualFold(root.Backend, config.BackendLocal) && strings.TrimSpace(c.LocalRoot) == "" {
-			c.LocalRoot = root.RootPath
-			ref = "/"
+		if strings.EqualFold(root.Backend, config.BackendLocal) {
+			if strings.TrimSpace(c.LocalRoot) == "" || isStandaloneLocalRootPath(c.LocalRoot, root.RootPath) {
+				c.LocalRoot = root.RootPath
+				ref = "/"
+			}
 		}
 	}
 	client, err := s.storageFactory(c)
@@ -217,6 +221,70 @@ func (s *Service) clientForRoot(cfg config.AppConfig, root *db.LibraryRoot) (sto
 		return nil, "", fmt.Errorf("%w: storage client is nil", ErrRootOffline)
 	}
 	return client, ref, nil
+}
+
+func isSameOrSubPath(candidate, parent string) bool {
+	c := strings.ToLower(strings.TrimRight(cleanSlash(candidate), "/"))
+	p := strings.ToLower(strings.TrimRight(cleanSlash(parent), "/"))
+	if c == "" || p == "" {
+		return false
+	}
+	if p == "/" {
+		return strings.HasPrefix(c, "/")
+	}
+	return c == p || strings.HasPrefix(c, p+"/")
+}
+
+func isStandaloneLocalRootPath(localRoot, rootPath string) bool {
+	rp := strings.TrimSpace(rootPath)
+	lr := strings.TrimSpace(localRoot)
+	if rp == "" || lr == "" {
+		return false
+	}
+	if isSameOrSubPath(rp, lr) {
+		return false
+	}
+	if filepath.VolumeName(rp) != "" {
+		return true
+	}
+	if !filepath.IsAbs(rp) {
+		return false
+	}
+	// On POSIX, "/Movies" is syntactically absolute; treat it as standalone only when it exists on host OS
+	// and is NOT a virtual subpath inside localRoot.
+	virtualCandidate := filepath.Join(lr, filepath.FromSlash(strings.TrimPrefix(cleanSlash(rp), "/")))
+	if st, err := os.Stat(virtualCandidate); err == nil && st.IsDir() {
+		return false
+	}
+	if st, err := os.Stat(rp); err == nil && st.IsDir() {
+		return true
+	}
+	return false
+}
+
+func (s *Service) storageScopeForRoot(cfg config.AppConfig, root *db.LibraryRoot, client storage.Client) string {
+	if ip, ok := client.(storage.InstanceIDProvider); ok && ip != nil {
+		if id := strings.TrimSpace(ip.StorageInstanceID()); id != "" {
+			return id
+		}
+	}
+	backend := ""
+	if root != nil {
+		backend = strings.ToLower(strings.TrimSpace(root.Backend))
+	} else if client != nil {
+		backend = strings.ToLower(strings.TrimSpace(client.BackendName()))
+	}
+	switch backend {
+	case config.BackendCD2:
+		if addr := strings.ToLower(strings.TrimSpace(cfg.Cd2Address)); addr != "" {
+			return "cd2:" + addr
+		}
+		return "cd2:default"
+	case config.Backend115:
+		return "115:default"
+	default:
+		return backend
+	}
 }
 
 func (s *Service) itemCtx(ctx context.Context, id int64) (*itemContext, error) {

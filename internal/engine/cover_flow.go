@@ -161,11 +161,16 @@ func (e *Engine) executeIngestWithCover(
 	}
 
 	execRes, err := e.executeStoragePlan(ctx, cfg, client, pacer, entry, targetLibID, plan, runID, reserved)
+	// recordActions must run only after all sidecars of this item were delivered so mkdir actions capture
+	// the exact generated_sidecars; every return path below records what was actually done.
+	recordActions := func(historyID int64) {
+		if e.db != nil && runID > 0 && !dryRun && len(execRes.Actions) > 0 {
+			e.recordRunActions(ctx, cfg, client, runID, historyID, execRes.Actions)
+		}
+	}
 	if err != nil {
 		e.updateOrganizePlanSnapshotStatus(ctx, planSnapshotID, "failed")
-		if e.db != nil && runID > 0 && !dryRun && len(execRes.Actions) > 0 {
-			e.recordRunActions(ctx, runID, 0, client.BackendName(), execRes.Actions)
-		}
+		recordActions(0)
 		return nil, err
 	}
 	e.updateOrganizePlanSnapshotStatus(ctx, planSnapshotID, "applied")
@@ -180,15 +185,15 @@ func (e *Engine) executeIngestWithCover(
 	if isScrape {
 		if e.db != nil {
 			if err := e.db.InsertHistory(context.Background(), hist); err != nil {
-				if runID > 0 && !dryRun && len(execRes.Actions) > 0 {
-					e.recordRunActions(ctx, runID, 0, client.BackendName(), execRes.Actions)
-				}
+				recordActions(0)
 				return nil, err
 			}
-			if runID > 0 && !dryRun && len(execRes.Actions) > 0 {
-				e.recordRunActions(ctx, runID, hist.ID, client.BackendName(), execRes.Actions)
+			if !dryRun {
+				e.enrichIngestedMediaIdentity(ctx, cfg, client, hist)
 			}
 		}
+		// Record after asset delivery (deferred so the fatal-error return path records too).
+		defer recordActions(hist.ID)
 		if !dryRun && e.coverSvc != nil {
 			cat, ok := cfg.CategoryByID(plan.MediaType)
 			if !ok {
@@ -329,14 +334,13 @@ func (e *Engine) executeIngestWithCover(
 
 	if e.db != nil {
 		if err := e.db.InsertHistory(context.Background(), hist); err != nil {
-			if runID > 0 && !dryRun && len(execRes.Actions) > 0 {
-				e.recordRunActions(ctx, runID, 0, client.BackendName(), execRes.Actions)
-			}
+			recordActions(0)
 			return nil, err
 		}
-		if runID > 0 && !dryRun && len(execRes.Actions) > 0 {
-			e.recordRunActions(ctx, runID, hist.ID, client.BackendName(), execRes.Actions)
+		if !dryRun {
+			e.enrichIngestedMediaIdentity(ctx, cfg, client, hist)
 		}
+		recordActions(hist.ID)
 	}
 
 	if coverEnabled && !dryRun && e.coverSvc != nil && len(posterJPEG) > 0 {

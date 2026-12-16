@@ -5,13 +5,9 @@ package replacement
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"path"
 	"slices"
 	"strings"
@@ -61,6 +57,31 @@ type Store interface {
 }
 
 var _ Store = (*db.DB)(nil)
+
+// MediaIndexStore is optionally implemented by the Store (*db.DB does) so Execute/Restore keep media_items and
+// media_files in sync with the files actually present in the library after the move.
+type MediaIndexStore interface {
+	GetMediaItem(ctx context.Context, id int64) (*db.MediaItem, error)
+	UpsertMediaItem(ctx context.Context, item *db.MediaItem) error
+	ListMediaFiles(ctx context.Context, mediaItemID int64) ([]db.MediaFile, error)
+	ReplaceMediaFilesForItem(ctx context.Context, mediaItemID int64, files []db.MediaFile) error
+}
+
+// AssetReferenceStore is optionally implemented by the Store to report assets referenced by other media items.
+type AssetReferenceStore interface {
+	CountMediaAssetReferences(ctx context.Context, localPath string, excludeMediaItemID int64) (int, error)
+}
+
+// DirSharingStore is optionally implemented by the Store to report other media items in the same directory.
+type DirSharingStore interface {
+	CountOtherMediaItemsInDir(ctx context.Context, excludeID int64, targetDir, targetDirID string) (int, error)
+}
+
+var (
+	_ MediaIndexStore     = (*db.DB)(nil)
+	_ AssetReferenceStore = (*db.DB)(nil)
+	_ DirSharingStore     = (*db.DB)(nil)
+)
 
 // Service previews, executes and restores replacements.
 type Service struct {
@@ -119,6 +140,8 @@ type PreviewRequest struct {
 	// LibraryRoot is the base directory for a relative RecycleDir. Defaults to the parent of Existing.Dir so the
 	// recycle bin stays on the same drive/cloud as the library.
 	LibraryRoot string `json:"library_root,omitempty"`
+	// MediaItemID is the media_items row of Existing (0 = unknown). Used to detect assets shared with other works.
+	MediaItemID int64 `json:"media_item_id,omitempty"`
 }
 
 // Score summarizes a version for comparison.
@@ -161,12 +184,36 @@ type Plan struct {
 	RecycleRoot string `json:"recycle_root"`
 	// StrmOriginal is the existing original video the STRM file points to (when link_strm_original applied).
 	StrmOriginal string `json:"strm_original,omitempty"`
+	// IdentityConfidence is IdentityContentHash, IdentityMetadata or IdentityNone (replace plans only).
+	IdentityConfidence string `json:"identity_confidence,omitempty"`
+	// RequireContentIdentity makes Execute refuse (with zero moves) unless every moved file is verified by a
+	// full-content SHA-256 hash. Set it for unattended (auto) execution.
+	RequireContentIdentity bool `json:"require_content_identity,omitempty"`
 }
 
-// ShouldAutoExecute reports whether the plan may be executed without user confirmation
-// (enabled + auto_replace + replace decision that was not forced).
+// ShouldAutoExecute reports whether the policy allows executing the plan without user confirmation
+// (enabled + auto_replace + replace decision that was not forced). It does NOT consider identity confidence;
+// unattended callers should use CanAutoExecute.
 func (s *Service) ShouldAutoExecute(plan *Plan) bool {
 	return plan != nil && s.cfg.Enabled && s.cfg.AutoReplace && plan.Decision == DecisionReplace && !plan.Forced
+}
+
+// HasContentIdentity reports whether every file the plan moves is identified by a full-content SHA-256 hash.
+func (p *Plan) HasContentIdentity() bool {
+	return p != nil && p.IdentityConfidence == IdentityContentHash
+}
+
+// CanAutoExecute is ShouldAutoExecute plus identity confidence: auto-replace only runs when every moved file
+// is verified by full-content SHA-256. Otherwise it returns false and a reason, and the caller should route the
+// plan to manual review (manual Execute keeps working with ID + size + mtime verification).
+func (s *Service) CanAutoExecute(plan *Plan) (bool, string) {
+	if !s.ShouldAutoExecute(plan) {
+		return false, ""
+	}
+	if !plan.HasContentIdentity() {
+		return false, "存储后端无法计算文件内容哈希，无法确认文件身份，自动洗版改为人工确认"
+	}
+	return true, ""
 }
 
 // Preview evaluates identity, completeness, STRM safety and quality policy and returns a plan.
@@ -241,6 +288,8 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (*Plan, error
 
 	plan.RecycleRoot = s.recycleRoot(existing, req.LibraryRoot)
 	plan.Steps = buildSteps(existing, incoming, assetIDs)
+	plan.Steps = s.protectSharedAssets(ctx, plan.Steps, existing, incoming, plan.Number, req.MediaItemID)
+	plan.IdentityConfidence = planIdentityConfidence(s.client != nil, plan.Steps)
 	return plan, nil
 }
 
@@ -291,6 +340,12 @@ func normalizeVersion(v Version) Version {
 		f.FileID = strings.TrimSpace(f.FileID)
 		if f.FileID == "" {
 			f.FileID = f.Path
+		}
+		// Only full-content hashes identify a file; work dedup keys such as "jav:ssis-001" stored in
+		// media_files.fingerprint (or legacy partial hashes) must never be compared as file content.
+		f.Fingerprint = strings.TrimSpace(f.Fingerprint)
+		if !storage.IsContentHash(f.Fingerprint) {
+			f.Fingerprint = ""
 		}
 		parsed := jav.ParseName(path.Base(f.Path))
 		f.Quality = normalizeQuality(f.Quality)
@@ -645,51 +700,6 @@ type fileIdentity struct {
 	Fingerprint string
 }
 
-const quickHashChunkBytes = 64 * 1024
-
-func computeQuickFingerprint(ctx context.Context, client storage.Client, fileID string, size int64) string {
-	acc, ok := client.(storage.FileAccessClient)
-	if !ok || acc == nil || strings.TrimSpace(fileID) == "" {
-		return ""
-	}
-	if src, err := acc.GetDownloadSource(ctx, fileID, storage.DownloadOptions{}); err == nil && src != nil && strings.TrimSpace(src.LocalPath) != "" {
-		f, oerr := os.Open(src.LocalPath)
-		if oerr == nil {
-			defer f.Close()
-			if st, serr := f.Stat(); serr == nil && !st.IsDir() {
-				actualSize := st.Size()
-				h := sha256.New()
-				_, _ = fmt.Fprintf(h, "%d:", actualSize)
-				buf := make([]byte, quickHashChunkBytes)
-				if n, rerr := io.ReadFull(f, buf); n > 0 && (rerr == nil || rerr == io.EOF || rerr == io.ErrUnexpectedEOF) {
-					_, _ = h.Write(buf[:n])
-				}
-				if actualSize > quickHashChunkBytes {
-					if _, seekErr := f.Seek(actualSize-quickHashChunkBytes, io.SeekStart); seekErr == nil {
-						if n, rerr := io.ReadFull(f, buf); n > 0 && (rerr == nil || rerr == io.EOF || rerr == io.ErrUnexpectedEOF) {
-							_, _ = h.Write(buf[:n])
-						}
-					}
-				}
-				return fmt.Sprintf("%d:%s", actualSize, hex.EncodeToString(h.Sum(nil)))
-			}
-		}
-	}
-	if size >= 0 && size <= 1<<20 {
-		if raw, err := acc.DownloadBytes(ctx, fileID, 1<<20, storage.DownloadOptions{}); err == nil {
-			h := sha256.New()
-			_, _ = fmt.Fprintf(h, "%d:", len(raw))
-			headLen := min(len(raw), quickHashChunkBytes)
-			_, _ = h.Write(raw[:headLen])
-			if len(raw) > quickHashChunkBytes {
-				_, _ = h.Write(raw[len(raw)-quickHashChunkBytes:])
-			}
-			return fmt.Sprintf("%d:%s", len(raw), hex.EncodeToString(h.Sum(nil)))
-		}
-	}
-	return ""
-}
-
 func (s *Service) lookupLiveEntry(ctx context.Context, dirCache map[string][]storage.Entry, filePath, fileID, versionDir string) (storage.Entry, bool) {
 	if s == nil || s.client == nil {
 		return storage.Entry{}, false
@@ -749,9 +759,9 @@ func (s *Service) populateVersionIdentities(ctx context.Context, v *Version, ass
 		}
 		f.Size = ent.Size
 		f.Mtime = ent.Mtime
-		if fp := computeQuickFingerprint(ctx, s.client, ent.ID, ent.Size); fp != "" {
-			f.Fingerprint = fp
-		}
+		// Live identity wins: a full-content hash when the backend can hash cheaply, otherwise none (the caller's
+		// value could not be verified by this backend anyway).
+		f.Fingerprint = contentHashOrEmpty(ctx, s.client, ent.ID)
 	}
 	for _, a := range v.Assets {
 		ent, ok := s.lookupLiveEntry(ctx, dirCache, a, v.assetID(a), v.Dir)
@@ -765,7 +775,7 @@ func (s *Service) populateVersionIdentities(ctx context.Context, v *Version, ass
 			ID:          ent.ID,
 			Size:        ent.Size,
 			Mtime:       ent.Mtime,
-			Fingerprint: computeQuickFingerprint(ctx, s.client, ent.ID, ent.Size),
+			Fingerprint: contentHashOrEmpty(ctx, s.client, ent.ID),
 		}
 	}
 }

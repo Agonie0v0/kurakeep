@@ -70,6 +70,7 @@ type RunAction struct {
 	NewName    string `json:"new_name"`
 	ParentID   string `json:"parent_id"`
 	Status     string `json:"status"`
+	MetaJSON   string `json:"meta_json,omitempty"`
 	CreatedAt  int64  `json:"created_at"`
 }
 
@@ -135,6 +136,7 @@ CREATE TABLE IF NOT EXISTS run_actions (
 	new_name TEXT NOT NULL DEFAULT '',
 	parent_id TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL DEFAULT 'done',
+	meta_json TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL DEFAULT 0
 );
 
@@ -142,6 +144,9 @@ CREATE INDEX IF NOT EXISTS idx_run_actions_run_seq ON run_actions(run_id, seq);
 `
 	if _, err := d.sqlDB.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("init v1 tables: %w", err)
+	}
+	if err := d.ensureColumn(ctx, "run_actions", "meta_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("migrate column run_actions.meta_json: %w", err)
 	}
 	return nil
 }
@@ -659,10 +664,10 @@ func (d *DB) InsertRunAction(ctx context.Context, act *RunAction) error {
 		ctx,
 		`INSERT INTO run_actions (
 			run_id, history_id, seq, action_type, backend,
-			src_id, dst_id, old_name, new_name, parent_id, status, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			src_id, dst_id, old_name, new_name, parent_id, status, meta_json, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		act.RunID, act.HistoryID, act.Seq, act.ActionType, act.Backend,
-		act.SrcID, act.DstID, act.OldName, act.NewName, act.ParentID, act.Status, act.CreatedAt,
+		act.SrcID, act.DstID, act.OldName, act.NewName, act.ParentID, act.Status, act.MetaJSON, act.CreatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("insert run action: %w", err)
@@ -686,7 +691,7 @@ func (d *DB) ListRunActions(ctx context.Context, runID int64) ([]RunAction, erro
 	rows, err := sqlDB.QueryContext(
 		ctx,
 		`SELECT id, run_id, history_id, seq, action_type, backend,
-			src_id, dst_id, old_name, new_name, parent_id, status, created_at
+			src_id, dst_id, old_name, new_name, parent_id, status, meta_json, created_at
 		 FROM run_actions WHERE run_id = ? ORDER BY seq ASC, id ASC`,
 		runID,
 	)
@@ -700,7 +705,7 @@ func (d *DB) ListRunActions(ctx context.Context, runID int64) ([]RunAction, erro
 		var a RunAction
 		if err := rows.Scan(
 			&a.ID, &a.RunID, &a.HistoryID, &a.Seq, &a.ActionType, &a.Backend,
-			&a.SrcID, &a.DstID, &a.OldName, &a.NewName, &a.ParentID, &a.Status, &a.CreatedAt,
+			&a.SrcID, &a.DstID, &a.OldName, &a.NewName, &a.ParentID, &a.Status, &a.MetaJSON, &a.CreatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan run action: %w", err)
 		}

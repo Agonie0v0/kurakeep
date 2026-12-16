@@ -269,3 +269,108 @@ func TestReplacementAPI_RejectsSwappedSourceAndSwappedRestoreTarget(t *testing.T
 		t.Fatalf("3rd file must not be moved away on failed restore, got %q", string(got))
 	}
 }
+
+
+// v2.0.2: API preview hydrated from a media item whose media_files.fingerprint holds a work dedup key; execute
+// syncs media_items/media_files to the installed version and API restore reverts them to the original files.
+func TestReplacementAPI_MediaItemSyncOnExecuteAndRestore(t *testing.T) {
+	localRoot := t.TempDir()
+	existingDir := filepath.Join(localRoot, "library", "SSIS-201")
+	incomingDir := filepath.Join(localRoot, "inbox", "SSIS-201-4K")
+	for _, d := range []string{existingDir, incomingDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldVideo := filepath.Join(existingDir, "SSIS-201.mp4")
+	if err := os.WriteFile(oldVideo, []byte("old-1080p"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(incomingDir, "SSIS-201-4K.mp4"), []byte("new-4k-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	eng := engine.New(database, engine.NewHub(), engine.WithOpDelayOverride(0, 0))
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	jar, _ := cookiejar.New(nil)
+	env := &testEnv{db: database, srv: srv, httpTS: ts, client: &http.Client{Jar: jar, Timeout: 5 * time.Second}}
+	env.login(t, "secret")
+	configureStorage(t, env, map[string]any{
+		"backend":     "local",
+		"local_root":  localRoot,
+		"mixed_inbox": "/inbox",
+		"jav_library": "/library",
+		"cn_library":  "/library",
+		"engine":      map[string]any{"op_delay_min_sec": 0, "op_delay_max_sec": 0},
+		"replacement": map[string]any{"enabled": true, "recycle_dir": ".kurakeep_recycle"},
+	})
+
+	ctx := t.Context()
+	mi := &db.MediaItem{Number: "SSIS-201", CategoryID: "jav", TargetDir: "/library/SSIS-201", QualityTier: "1080p", FileSize: 9, PrimaryFileID: "/library/SSIS-201/SSIS-201.mp4"}
+	if err := database.UpsertMediaItem(ctx, mi); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.UpsertMediaFile(ctx, &db.MediaFile{MediaItemID: mi.ID, Kind: "video", FileName: "SSIS-201.mp4", FilePath: "/library/SSIS-201/SSIS-201.mp4", StorageFileID: "/library/SSIS-201/SSIS-201.mp4", Size: 9, Fingerprint: "jav:ssis-201"}); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/replacement/preview", map[string]any{
+		"media_item_id": mi.ID,
+		"library_root":  "/library",
+		"incoming": map[string]any{
+			"number": "SSIS-201",
+			"dir":    "/inbox/SSIS-201-4K",
+			"files":  []map[string]any{{"path": "/inbox/SSIS-201-4K/SSIS-201-4K.mp4", "quality": "4K"}},
+		},
+	})
+	plan := decodeMap(t, raw)
+	if resp.StatusCode != http.StatusOK || plan["decision"] != "replace" || plan["identity_confidence"] != "content_sha256" {
+		t.Fatalf("preview status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/replacement/execute", map[string]any{"plan": plan, "media_item_id": mi.ID})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("execute status=%d body=%s", resp.StatusCode, raw)
+	}
+	execRes := decodeMap(t, raw)
+	if execRes["media_synced"] != true {
+		t.Fatalf("execute did not sync media index: %s", raw)
+	}
+	item, err := database.GetMediaItem(ctx, mi.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.QualityTier != "4K" || item.PrimaryFileID != "/library/SSIS-201/SSIS-201-4K.mp4" || item.FileSize != int64(len("new-4k-content")) {
+		t.Fatalf("media item after execute: tier=%q primary=%q size=%d", item.QualityTier, item.PrimaryFileID, item.FileSize)
+	}
+
+	recordID := int64(execRes["record_id"].(float64))
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/replacement/records/%d/restore", recordID), nil)
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["media_synced"] != true {
+		t.Fatalf("restore status=%d body=%s", resp.StatusCode, raw)
+	}
+	item, err = database.GetMediaItem(ctx, mi.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.QualityTier != "1080p" || item.PrimaryFileID != "/library/SSIS-201/SSIS-201.mp4" || item.FileSize != 9 {
+		t.Fatalf("media item after restore: tier=%q primary=%q size=%d", item.QualityTier, item.PrimaryFileID, item.FileSize)
+	}
+	files, err := database.ListMediaFiles(ctx, mi.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].FilePath != "/library/SSIS-201/SSIS-201.mp4" || files[0].Fingerprint == "jav:ssis-201" {
+		t.Fatalf("media files after restore = %+v", files)
+	}
+}

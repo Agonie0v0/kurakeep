@@ -13,6 +13,8 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/jav"
 )
 
+const v2HistoryBackfillDoneKVKey = "v2_history_backfill_done"
+
 const v2SchemaSQL = `
 CREATE TABLE IF NOT EXISTS library_roots (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -82,6 +84,7 @@ CREATE TABLE IF NOT EXISTS media_items (
 	emby_item_id TEXT NOT NULL DEFAULT '',
 	emby_status TEXT NOT NULL DEFAULT '',
 	link_status TEXT NOT NULL DEFAULT '',
+	storage_scope TEXT NOT NULL DEFAULT '',
 	ingested_at INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL DEFAULT 0,
 	updated_at INTEGER NOT NULL DEFAULT 0
@@ -121,6 +124,7 @@ CREATE TABLE IF NOT EXISTS media_files (
 	file_path TEXT NOT NULL DEFAULT '',
 	storage_file_id TEXT NOT NULL DEFAULT '',
 	size INTEGER NOT NULL DEFAULT 0,
+	mtime INTEGER NOT NULL DEFAULT 0,
 	part INTEGER NOT NULL DEFAULT 0,
 	lang TEXT NOT NULL DEFAULT '',
 	fingerprint TEXT NOT NULL DEFAULT '',
@@ -142,6 +146,8 @@ CREATE TABLE IF NOT EXISTS media_assets (
 	width INTEGER NOT NULL DEFAULT 0,
 	height INTEGER NOT NULL DEFAULT 0,
 	size INTEGER NOT NULL DEFAULT 0,
+	mtime INTEGER NOT NULL DEFAULT 0,
+	fingerprint TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL DEFAULT 'present',
 	provider TEXT NOT NULL DEFAULT '',
 	error_msg TEXT NOT NULL DEFAULT '',
@@ -266,6 +272,11 @@ CREATE TABLE IF NOT EXISTS api_keys (
 	updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_api_keys_enabled ON api_keys(enabled, revoked_at, id DESC);
+
+CREATE TABLE IF NOT EXISTS deleted_history_index (
+	history_id INTEGER PRIMARY KEY,
+	deleted_at INTEGER NOT NULL DEFAULT 0
+);
 `
 
 // initV2Tables creates all 12 KuraKeep 2.0 tables and their indexes.
@@ -273,6 +284,28 @@ CREATE INDEX IF NOT EXISTS idx_api_keys_enabled ON api_keys(enabled, revoked_at,
 func (d *DB) initV2Tables(ctx context.Context) error {
 	if _, err := d.sqlDB.ExecContext(ctx, v2SchemaSQL); err != nil {
 		return fmt.Errorf("init v2 tables: %w", err)
+	}
+	v2Migrations := []struct {
+		table  string
+		column string
+		def    string
+	}{
+		{"media_items", "storage_scope", "TEXT NOT NULL DEFAULT ''"},
+		{"media_files", "mtime", "INTEGER NOT NULL DEFAULT 0"},
+		{"media_assets", "mtime", "INTEGER NOT NULL DEFAULT 0"},
+		{"media_assets", "fingerprint", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, mig := range v2Migrations {
+		if err := d.ensureColumn(ctx, mig.table, mig.column, mig.def); err != nil {
+			return fmt.Errorf("migrate v2 column %s.%s: %w", mig.table, mig.column, err)
+		}
+	}
+	if _, err := d.sqlDB.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_media_items_storage_scope ON media_items(storage_scope, root_id);`); err != nil {
+		return fmt.Errorf("create index idx_media_items_storage_scope: %w", err)
+	}
+	// Purge legacy non-content work dedup keys (e.g. "jav:ssis-001", "cn:...", "stem:...") from media_files.fingerprint.
+	if _, err := d.sqlDB.ExecContext(ctx, `UPDATE media_files SET fingerprint = '' WHERE fingerprint LIKE 'jav:%' OR fingerprint LIKE 'cn:%' OR fingerprint LIKE 'stem:%'`); err != nil {
+		return fmt.Errorf("sanitize legacy media_files.fingerprint: %w", err)
 	}
 	return nil
 }
@@ -286,11 +319,17 @@ func (d *DB) migrateV1ToV2(ctx context.Context) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var backfillDone string
+	if err := tx.QueryRowContext(ctx, `SELECT v FROM kv WHERE k = ?`, v2HistoryBackfillDoneKVKey).Scan(&backfillDone); err == nil && strings.TrimSpace(backfillDone) != "" {
+		return tx.Commit()
+	}
+
 	rows, err := tx.QueryContext(
 		ctx,
 		`SELECT`+historySelectCols+`
 		FROM history
 		WHERE dry_run = 0 AND action IN ('ingested', 'replaced')
+		  AND id NOT IN (SELECT history_id FROM deleted_history_index)
 		ORDER BY id ASC`,
 	)
 	if err != nil {
@@ -335,15 +374,24 @@ func (d *DB) migrateV1ToV2(ctx context.Context) error {
 	}
 	rows.Close()
 
+	now := time.Now().Unix()
 	if len(pending) == 0 {
+		var hasIngested int
+		if qerr := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM history WHERE dry_run = 0 AND action IN ('ingested', 'replaced'))`).Scan(&hasIngested); qerr == nil && hasIngested != 0 {
+			if _, kerr := tx.ExecContext(ctx, `INSERT INTO kv (k, v, updated_at) VALUES (?, '1', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated_at = excluded.updated_at`, v2HistoryBackfillDoneKVKey, now); kerr != nil {
+				return fmt.Errorf("mark v2 history backfill done: %w", kerr)
+			}
+		}
 		return tx.Commit()
 	}
 
-	now := time.Now().Unix()
 	for _, h := range pending {
 		if err := syncHistoryItemToV2Tx(ctx, tx, h, now, false); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO kv (k, v, updated_at) VALUES (?, '1', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated_at = excluded.updated_at`, v2HistoryBackfillDoneKVKey, now); err != nil {
+		return fmt.Errorf("mark v2 history backfill done: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -769,7 +817,9 @@ func syncHistoryItemToV2Tx(ctx context.Context, tx *sql.Tx, h HistoryItem, now i
 		if idx == 0 && (kind == "video" || kind == "strm") {
 			storageID = strings.TrimSpace(h.PrimaryFileID)
 			fSize = h.FileSize
-			fp = strings.TrimSpace(h.Fingerprint)
+			if candFP := strings.TrimSpace(h.Fingerprint); isContentFingerprint(candFP) {
+				fp = candFP
+			}
 		}
 		// Adopt legacy "item:<id>:file:<name>" key if present.
 		var legacyFileID int64
@@ -899,6 +949,19 @@ func classifyMigratedFileKind(name string) string {
 	default:
 		return "video"
 	}
+}
+
+func isContentFingerprint(fp string) bool {
+	fp = strings.TrimSpace(fp)
+	if !strings.HasPrefix(fp, "sha256:") || len(fp) != len("sha256:")+64 {
+		return false
+	}
+	for _, ch := range fp[len("sha256:"):] {
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 func hasChineseSubMarker(suffix string, kept []string) bool {

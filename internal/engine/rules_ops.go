@@ -167,6 +167,7 @@ func (e *Engine) BlockReviewSource(ctx context.Context, reviewID int64, explicit
 	if err := e.db.UpdateReviewItemStatus(ctx, reviewID, "dismissed"); err != nil {
 		return "", nil, err
 	}
+	e.markOrganizePlansForSource(ctx, item.SourceKey, planStatusDismissed, -1)
 
 	if added {
 		e.logf("INFO", "review", 0, "已新增屏蔽来源 %q 并清理待确认项 #%d", src, reviewID)

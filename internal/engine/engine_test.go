@@ -632,8 +632,8 @@ func TestMixedInboxRoutingJavAndCnWithMultiPartsAndSubtitles(t *testing.T) {
 			settlingDir := ms.addDir(mixedID, "SSIS-001-settling", settlingMtime)
 			ms.addFile(settlingDir, "SSIS-001.mp4", 200*1024*1024, settlingMtime)
 
-			// 2. No qualifying video (< 50MB) -> delete & record deleted_no_video
-			noVidDir := ms.addDir(mixedID, "promo-only", settledMtime)
+			// 2. Classified CN entry with no qualifying video (< 50MB) in move mode -> delete & record deleted_no_video
+			noVidDir := ms.addDir(mixedID, "广告宣传片-无正片", settledMtime)
 			ms.addFile(noVidDir, "sample.mp4", 5*1024*1024, settledMtime)
 			ms.addFile(noVidDir, "readme.txt", 128, settledMtime)
 

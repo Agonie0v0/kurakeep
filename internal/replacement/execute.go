@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +16,10 @@ import (
 )
 
 var nowFunc = time.Now
+
+// ErrNoContentIdentity is returned by Execute (before any move) when Plan.RequireContentIdentity is set and a file
+// cannot be verified by a full-content SHA-256 hash.
+var ErrNoContentIdentity = errors.New("文件无法通过内容哈希确认身份，拒绝自动洗版")
 
 // MoveEntry records one completed storage move for recovery, rollback and restore.
 type MoveEntry struct {
@@ -44,6 +49,20 @@ type Manifest struct {
 	Warnings   []string    `json:"warnings,omitempty"`
 	Moves      []MoveEntry `json:"moves"`
 	KeptAssets []string    `json:"kept_assets,omitempty"`
+	// PreviousMedia snapshots media_items/media_files before the replacement so Restore can revert the index.
+	PreviousMedia *MediaSnapshot `json:"previous_media,omitempty"`
+}
+
+// InstalledFile is one incoming file present in the library after Execute (moved in or already in place).
+type InstalledFile struct {
+	Kind        string `json:"kind"` // video | asset
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	FileID      string `json:"file_id"`
+	Size        int64  `json:"size"`
+	Mtime       int64  `json:"mtime,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	Part        int    `json:"part"`
 }
 
 // Result is returned by Service.Execute.
@@ -53,6 +72,14 @@ type Result struct {
 	RecycleDir string                `json:"recycle_dir,omitempty"`
 	Moves      []MoveEntry           `json:"moves,omitempty"`
 	Record     *db.ReplacementRecord `json:"record,omitempty"`
+	// InstalledFiles lists every incoming file now in the library (videos first, ordered by part: CD1, CD2...).
+	InstalledFiles []InstalledFile `json:"installed_files,omitempty"`
+	// KeptFiles are the base names of ALL installed video files (for history KeptFiles).
+	KeptFiles []string `json:"kept_files,omitempty"`
+	// MediaSynced reports that media_items/media_files were updated to the installed files.
+	MediaSynced bool `json:"media_synced"`
+	// MediaSyncError is set when the file moves succeeded but the media index could not be updated.
+	MediaSyncError string `json:"media_sync_error,omitempty"`
 }
 
 // RestoreResult is returned by Service.Restore.
@@ -61,6 +88,10 @@ type RestoreResult struct {
 	RestoredMoves       []MoveEntry `json:"restored_moves"`
 	MovedAsideToRecycle []MoveEntry `json:"moved_aside_to_recycle,omitempty"`
 	Status              string      `json:"status"`
+	// MediaSynced reports that media_items/media_files were reverted to the restored files.
+	MediaSynced bool `json:"media_synced"`
+	// MediaSyncError is set when the restore moves succeeded but the media index could not be updated.
+	MediaSyncError string `json:"media_sync_error,omitempty"`
 }
 
 // Execute applies a replace Plan: moves old files and exclusive assets to RecycleDir/<ts>_<number>/...,
@@ -86,15 +117,18 @@ func (s *Service) Execute(ctx context.Context, plan *Plan, mediaItemID int64) (*
 		return nil, fmt.Errorf("replacement plan decision is %q, expected %q", plan.Decision, DecisionReplace)
 	}
 
-	var recycleSteps, installSteps []Step
+	// Re-check shared assets with the media item known now (plans may come from Preview without it, or from API).
+	steps := s.protectSharedAssets(ctx, slices.Clone(plan.Steps), plan.Existing, plan.Incoming, plan.Number, mediaItemID)
+	var recycleSteps, installSteps, keepSteps []Step
 	var keptAssets []string
-	for _, st := range plan.Steps {
+	for _, st := range steps {
 		switch st.Action {
 		case ActionRecycle:
 			recycleSteps = append(recycleSteps, st)
 		case ActionInstall:
 			installSteps = append(installSteps, st)
 		case ActionKeep:
+			keepSteps = append(keepSteps, st)
 			if st.Kind == KindAsset {
 				keptAssets = append(keptAssets, st.FromPath)
 			}
@@ -108,6 +142,20 @@ func (s *Service) Execute(ctx context.Context, plan *Plan, mediaItemID int64) (*
 	if err != nil {
 		return nil, err
 	}
+	if plan.RequireContentIdentity {
+		for i, id := range append(slices.Clone(verifiedRecycle), verifiedInstall...) {
+			if !storage.IsContentHash(id.Fingerprint) {
+				name := ""
+				if i < len(recycleSteps) {
+					name = recycleSteps[i].FromPath
+				} else {
+					name = installSteps[i-len(recycleSteps)].FromPath
+				}
+				return nil, fmt.Errorf("%w: %s", ErrNoContentIdentity, name)
+			}
+		}
+	}
+	snapshot := s.snapshotMedia(ctx, mediaItemID)
 
 	now := nowFunc().UTC()
 	recycleRoot := plan.RecycleRoot
@@ -153,6 +201,7 @@ func (s *Service) Execute(ctx context.Context, plan *Plan, mediaItemID int64) (*
 		performed = append(performed, mv)
 	}
 
+	var libraryDirID string
 	for i, st := range installSteps {
 		targetDir := cleanPath(st.ToDir)
 		if targetDir == "" {
@@ -161,6 +210,9 @@ func (s *Service) Execute(ctx context.Context, plan *Plan, mediaItemID int64) (*
 		targetDirID, derr := ensureDirPath(ctx, s.client, targetDir, s.Pacer)
 		if derr != nil {
 			return failWithRollback(fmt.Sprintf("准备目标目录失败 (%s)", targetDir), derr)
+		}
+		if pathKey(targetDir) == pathKey(plan.Existing.Dir) {
+			libraryDirID = targetDirID
 		}
 		idInfo := verifiedInstall[i]
 		mv, merr := s.moveFileWithIdentity(ctx, st.Kind, ActionInstall, st.FromPath, idInfo.ID, targetDir, targetDirID, idInfo)
@@ -178,16 +230,21 @@ func (s *Service) Execute(ctx context.Context, plan *Plan, mediaItemID int64) (*
 		TargetDir:  plan.Existing.Dir,
 		Reasons:    plan.Reasons,
 		Warnings:   plan.Warnings,
-		Moves:      performed,
-		KeptAssets: keptAssets,
+		Moves:         performed,
+		KeptAssets:    keptAssets,
+		PreviousMedia: snapshot,
 	}
 	manifestJSON, err := json.Marshal(manifest)
 	if err != nil {
 		return failWithRollback("序列化恢复清单失败", err)
 	}
 
+	installed := installedFiles(plan, performed, keepSteps)
 	oldPath, oldFileID := primaryOldVideo(plan.Existing)
 	newPath, newFileID := primaryNewVideo(plan.Incoming, performed)
+	if len(installed) > 0 && installed[0].Kind == KindVideo {
+		newPath, newFileID = installed[0].Path, installed[0].FileID
+	}
 	var expiresAt int64
 	if s.cfg.RetentionDays > 0 {
 		expiresAt = now.Add(time.Duration(s.cfg.RetentionDays) * 24 * time.Hour).Unix()
@@ -213,13 +270,26 @@ func (s *Service) Execute(ctx context.Context, plan *Plan, mediaItemID int64) (*
 		return failWithRollback("写入替换记录失败", err)
 	}
 
-	return &Result{
-		RecordID:   rec.ID,
-		Decision:   plan.Decision,
-		RecycleDir: runDir,
-		Moves:      performed,
-		Record:     rec,
-	}, nil
+	res := &Result{
+		RecordID:       rec.ID,
+		Decision:       plan.Decision,
+		RecycleDir:     runDir,
+		Moves:          performed,
+		Record:         rec,
+		InstalledFiles: installed,
+	}
+	for _, f := range installed {
+		if f.Kind == KindVideo {
+			res.KeptFiles = append(res.KeptFiles, f.Name)
+		}
+	}
+	// Files and record are consistent at this point; an index sync failure is reported, not rolled back.
+	synced, syncErr := s.syncMediaAfterExecute(ctx, mediaItemID, plan, snapshot, performed, installed, libraryDirID)
+	res.MediaSynced = synced
+	if syncErr != nil {
+		res.MediaSyncError = syncErr.Error()
+	}
+	return res, nil
 }
 
 // Restore parses the recovery manifest of recordID, moves any occupying installed files aside to the
@@ -331,12 +401,18 @@ func (s *Service) Restore(ctx context.Context, recordID int64) (*RestoreResult, 
 		return failWithRollback("更新替换记录状态失败", err)
 	}
 
-	return &RestoreResult{
+	out := &RestoreResult{
 		RecordID:            recordID,
 		RestoredMoves:       restoredMoves,
 		MovedAsideToRecycle: asideMoves,
 		Status:              StatusRestored,
-	}, nil
+	}
+	synced, syncErr := s.syncMediaAfterRestore(ctx, rec, &manifest, restoredMoves, asideMoves)
+	out.MediaSynced = synced
+	if syncErr != nil {
+		out.MediaSyncError = syncErr.Error()
+	}
+	return out, nil
 }
 
 // --- storage move & rollback helpers ---
@@ -593,13 +669,25 @@ func (s *Service) verifyLiveEntryIdentity(ctx context.Context, ent storage.Entry
 	if expMtime > 0 && ent.Mtime != expMtime {
 		return "", fmt.Errorf("文件修改时间与记录不一致 (%s): 期望=%d 当前=%d", label, expMtime, ent.Mtime)
 	}
-	liveFP := computeQuickFingerprint(ctx, s.client, ent.ID, ent.Size)
-	if expFP != "" {
-		if liveFP == "" || liveFP != expFP {
+	expFP = strings.TrimSpace(expFP)
+	switch {
+	case storage.IsContentHash(expFP):
+		liveFP, err := contentHash(ctx, s.client, ent.ID)
+		if err != nil {
+			return "", fmt.Errorf("无法校验文件内容哈希 (%s): %w", label, err)
+		}
+		if liveFP != expFP {
+			return "", fmt.Errorf("文件内容指纹与记录不一致 (%s)", label)
+		}
+		return liveFP, nil
+	case isLegacyQuickFingerprint(expFP):
+		// Manifest written before v2.0.2: verify with the legacy head/tail fingerprint it recorded.
+		if legacy := legacyQuickFingerprint(ctx, s.client, ent.ID, ent.Size); legacy == "" || legacy != expFP {
 			return "", fmt.Errorf("文件内容指纹与记录不一致 (%s)", label)
 		}
 	}
-	return liveFP, nil
+	// Anything else (empty, or a work dedup key such as "jav:ssis-001") is not a file identity and is ignored.
+	return contentHashOrEmpty(ctx, s.client, ent.ID), nil
 }
 
 func (s *Service) rollbackMoves(ctx context.Context, performed []MoveEntry) error {

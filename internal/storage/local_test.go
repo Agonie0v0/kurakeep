@@ -407,3 +407,67 @@ func TestCollectResourceOnLocalClient(t *testing.T) {
 		t.Fatalf("CollectResourceExcluding = (%v, %v)", skipped, err)
 	}
 }
+
+func TestLocalSafeDeleteAndInstanceID(t *testing.T) {
+	c, root := newTestLocal(t)
+	ctx := context.Background()
+	_ = os.MkdirAll(filepath.Join(root, "d", "sub"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, "d", "a.txt"), []byte("abc"), 0o644)
+
+	if err := c.DeleteFile(ctx, "/d/sub", nil, ""); !errors.Is(err, ErrIsDirectory) {
+		t.Fatalf("DeleteFile(dir) = %v, want ErrIsDirectory", err)
+	}
+	if err := c.DeleteEmptyDir(ctx, "/d/a.txt", nil, ""); !errors.Is(err, ErrNotDirectory) {
+		t.Fatalf("DeleteEmptyDir(file) = %v, want ErrNotDirectory", err)
+	}
+	// Non-empty dir is preserved (concurrent write survives).
+	if err := c.DeleteEmptyDir(ctx, "/d", nil, ""); err == nil {
+		t.Fatal("DeleteEmptyDir on non-empty dir must fail")
+	}
+	if _, err := os.Stat(filepath.Join(root, "d", "a.txt")); err != nil {
+		t.Fatalf("file inside non-empty dir must survive: %v", err)
+	}
+	if err := c.DeleteEmptyDir(ctx, "/", nil, ""); err == nil {
+		t.Fatal("root must never be deleted")
+	}
+	if err := c.DeleteFile(ctx, "/d/a.txt", nil, ""); err != nil {
+		t.Fatalf("DeleteFile: %v", err)
+	}
+	if err := c.DeleteEmptyDir(ctx, "/d/sub", nil, ""); err != nil {
+		t.Fatalf("DeleteEmptyDir(sub): %v", err)
+	}
+	if err := c.DeleteEmptyDir(ctx, "/d", nil, ""); err != nil {
+		t.Fatalf("DeleteEmptyDir(d): %v", err)
+	}
+	id := c.StorageInstanceID()
+	if !strings.HasPrefix(id, "local:") {
+		t.Fatalf("StorageInstanceID = %q", id)
+	}
+	c2, _ := newTestLocal(t)
+	if c2.StorageInstanceID() == id {
+		t.Fatal("different roots must have different instance IDs")
+	}
+}
+
+func TestComputeFileSHA256DetectsMiddleByteChange(t *testing.T) {
+	c, root := newTestLocal(t)
+	ctx := context.Background()
+	p := filepath.Join(root, "v.mp4")
+	data := bytes.Repeat([]byte("x"), 1<<20)
+	_ = os.WriteFile(p, data, 0o644)
+	st, _ := os.Stat(p)
+	h1, err := ComputeFileSHA256(ctx, c, "/v.mp4")
+	if err != nil || !IsContentHash(h1) {
+		t.Fatalf("ComputeFileSHA256 = (%q, %v)", h1, err)
+	}
+	data[len(data)/2] = 'y'
+	_ = os.WriteFile(p, data, 0o644)
+	_ = os.Chtimes(p, st.ModTime(), st.ModTime())
+	h2, err := ComputeFileSHA256(ctx, c, "/v.mp4")
+	if err != nil || h1 == h2 {
+		t.Fatalf("middle-byte mutation must change hash: %q vs %q (%v)", h1, h2, err)
+	}
+	if IsContentHash("jav:ssis-001") {
+		t.Fatal("dedup keys are not content hashes")
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path"
 	"slices"
 	"strconv"
@@ -228,16 +229,42 @@ func (s *Server) allowOpenAPIRequest(key *db.APIKey, cfg config.AppConfig) (bool
 	return b.allow(time.Now(), rpm)
 }
 
+func isNGiScrapeRoute(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	return strings.TrimRight(r.URL.Path, "/") == "/api/integrations/metadata/scrape"
+}
+
+func writeNGiError(w http.ResponseWriter, status int, code, msg string) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, status, map[string]string{
+		"code":    code,
+		"message": msg,
+	})
+}
+
+func writeRouteError(w http.ResponseWriter, r *http.Request, status int, ngiCode, msg string) {
+	if isNGiScrapeRoute(r) {
+		writeNGiError(w, status, ngiCode, msg)
+		return
+	}
+	writeError(w, status, msg)
+}
+
 func (s *Server) requireOpenAPIAuth(requiredScope string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if isNGiScrapeRoute(r) {
+				w.Header().Set("Cache-Control", "no-store")
+			}
 			cfg, err := s.db.LoadConfig(r.Context())
 			if err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
+				writeRouteError(w, r, http.StatusInternalServerError, "scrape_failed", err.Error())
 				return
 			}
 			if !cfg.OpenAPI.Enabled {
-				writeError(w, http.StatusForbidden, "Open API 未启用")
+				writeRouteError(w, r, http.StatusForbidden, "unauthorized", "Open API 未启用")
 				return
 			}
 
@@ -245,21 +272,21 @@ func (s *Server) requireOpenAPIAuth(requiredScope string) func(http.Handler) htt
 			key, err := s.db.AuthenticateAPIKey(r.Context(), token)
 			if err != nil {
 				if errors.Is(err, db.ErrAPIKeyUnauthorized) {
-					writeError(w, http.StatusUnauthorized, "无效或已过期的 API Key")
+					writeRouteError(w, r, http.StatusUnauthorized, "unauthorized", "无效或已过期的 API Key")
 					return
 				}
-				writeError(w, http.StatusInternalServerError, err.Error())
+				writeRouteError(w, r, http.StatusInternalServerError, "scrape_failed", err.Error())
 				return
 			}
 
 			if !hasAPIKeyScope(key.Scopes, requiredScope) {
-				writeError(w, http.StatusForbidden, "API Key 缺少所需权限 scope: "+requiredScope)
+				writeRouteError(w, r, http.StatusForbidden, "unauthorized", "API Key 缺少所需权限 scope: "+requiredScope)
 				return
 			}
 
 			if allowed, retryAfter := s.allowOpenAPIRequest(key, cfg); !allowed {
 				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-				writeError(w, http.StatusTooManyRequests, "请求频率超过限流阈值")
+				writeRouteError(w, r, http.StatusTooManyRequests, "busy", "请求频率超过限流阈值")
 				return
 			}
 
@@ -287,28 +314,263 @@ type integrationMetadataScrapeReq struct {
 	NoCache         bool     `json:"no_cache"`
 }
 
-type integrationImageSet struct {
-	Poster      string   `json:"poster,omitempty"`
-	HDPoster    string   `json:"hd_poster,omitempty"`
-	Thumb       string   `json:"thumb,omitempty"`
-	Cover       string   `json:"cover,omitempty"`
-	Fanart      string   `json:"fanart,omitempty"`
-	ExtraFanart []string `json:"extra_fanart,omitempty"`
+const (
+	ngiMaxScrapeReqBytes  = 64 << 10
+	ngiMaxImageDataStills = 12
+	ngiMaxImageDataBytes  = 20 << 20
+)
+
+type ngiTranslatedBy struct {
+	Title   *string `json:"title"`
+	Outline *string `json:"outline"`
+}
+
+type ngiMetadata struct {
+	Title          *string         `json:"title"`
+	OriginalTitle  *string         `json:"original_title"`
+	Outline        *string         `json:"outline"`
+	OriginalPlot   *string         `json:"original_plot"`
+	TranslatedBy   ngiTranslatedBy `json:"translated_by"`
+	Actors         []string        `json:"actors"`
+	OriginalActors []string        `json:"original_actors"`
+	Tags           []string        `json:"tags"`
+	Release        *string         `json:"release"`
+	Year           *string         `json:"year"`
+	Runtime        *string         `json:"runtime"`
+	Studio         *string         `json:"studio"`
+	Publisher      *string         `json:"publisher"`
+	Director       *string         `json:"director"`
+	Series         *string         `json:"series"`
+	Category       *string         `json:"category"`
+	Source         *string         `json:"source"`
+	Website        *string         `json:"website"`
+	Trailer        *string         `json:"trailer"`
+	JavdbID        *string         `json:"javdb_id"`
+	DmmCID         *string         `json:"dmm_cid"`
+	Rating         *float64        `json:"rating"`
+	Votes          *int            `json:"votes"`
+}
+
+type ngiImages struct {
+	Cover    *string  `json:"cover"`
+	Poster   *string  `json:"poster"`
+	HDPoster *string  `json:"hd_poster"`
+	Stills   []string `json:"stills"`
+}
+
+type ngiImageData struct {
+	Cover    *string   `json:"cover"`
+	Poster   *string   `json:"poster"`
+	HDPoster *string   `json:"hd_poster"`
+	Stills   []*string `json:"stills"`
+}
+
+func strPtrOrNil(s string) *string {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return nil
+	}
+	return &t
+}
+
+func nonNilStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if t := strings.TrimSpace(s); t != "" {
+			out = append(out, t)
+		}
+	}
+	if len(out) == 0 {
+		return []string{}
+	}
+	return out
+}
+
+func isValidNGiNumber(num string) bool {
+	if len(num) == 0 || len(num) > 128 {
+		return false
+	}
+	if strings.Contains(num, "..") {
+		return false
+	}
+	hasAlnum := false
+	for _, r := range num {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+		switch r {
+		case '/', '\\', '?', '#', '<', '>', '"':
+			return false
+		}
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			hasAlnum = true
+		}
+	}
+	return hasAlnum
+}
+
+func isValidHTTPURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	sc := strings.ToLower(u.Scheme)
+	return sc == "http" || sc == "https"
+}
+
+func lookupSourceID(mv metadata.Movie, names ...string) *string {
+	for _, want := range names {
+		for k, v := range mv.SourceIDs {
+			if strings.EqualFold(strings.TrimSpace(k), want) && strings.TrimSpace(v) != "" {
+				return strPtrOrNil(v)
+			}
+		}
+	}
+	for _, want := range names {
+		if strings.EqualFold(strings.TrimSpace(mv.Provider), want) && strings.TrimSpace(mv.ID) != "" {
+			return strPtrOrNil(mv.ID)
+		}
+	}
+	return nil
+}
+
+func extractYearStr(releaseDate string) *string {
+	s := strings.TrimSpace(releaseDate)
+	if len(s) < 4 {
+		return nil
+	}
+	y := s[:4]
+	for i := 0; i < 4; i++ {
+		if y[i] < '0' || y[i] > '9' {
+			return nil
+		}
+	}
+	return &y
+}
+
+func inferNGiCategory(id metadata.NumberIdentity, mv metadata.Movie) *string {
+	num := strings.ToUpper(firstNonEmptyStr(mv.Number, id.Canonical))
+	switch {
+	case id.IsUncensored || strings.EqualFold(mv.Provider, "UNCENSORED"):
+		return strPtrOrNil("uncensored")
+	case strings.HasPrefix(num, "FC2") || strings.EqualFold(mv.Provider, "FC2"):
+		return strPtrOrNil("fc2")
+	case strings.EqualFold(mv.Provider, "STASHDB") || strings.EqualFold(mv.Provider, "TPDB"):
+		return strPtrOrNil("europe")
+	case id.Confidence != "" || mv.Number != "":
+		return strPtrOrNil("censored")
+	default:
+		return nil
+	}
+}
+
+func buildNGiMetadata(mv metadata.Movie, id metadata.NumberIdentity, scrapeCfg config.AppConfig) ngiMetadata {
+	actors := nonNilStringSlice(mv.Actors)
+	origActors := []string{}
+	var titleTrace, summaryTrace *metadata.FieldTrace
+	for i := range mv.FieldTraces {
+		tr := &mv.FieldTraces[i]
+		switch tr.Field {
+		case "actors":
+			if strings.TrimSpace(tr.OriginalValue) != "" {
+				for _, part := range strings.Split(tr.OriginalValue, ",") {
+					if t := strings.TrimSpace(part); t != "" {
+						origActors = append(origActors, t)
+					}
+				}
+			}
+		case "title":
+			titleTrace = tr
+		case "summary":
+			summaryTrace = tr
+		}
+	}
+	if len(origActors) == 0 {
+		origActors = slices.Clone(actors)
+	}
+
+	var transBy ngiTranslatedBy
+	translatorLabel := firstNonEmptyStr(scrapeCfg.Translator.Provider, "translator")
+	if mv.TranslatedTitle != "" || (titleTrace != nil && titleTrace.TranslatedValue != "") {
+		if titleTrace != nil && strings.Contains(titleTrace.Reason, "translation supplied by source") {
+			transBy.Title = strPtrOrNil("source")
+		} else if scrapeCfg.Translator.Enabled {
+			transBy.Title = strPtrOrNil(translatorLabel)
+		}
+	}
+	if mv.TranslatedSummary != "" || (summaryTrace != nil && summaryTrace.TranslatedValue != "") {
+		if summaryTrace != nil && strings.Contains(summaryTrace.Reason, "translation supplied by source") {
+			transBy.Outline = strPtrOrNil("source")
+		} else if scrapeCfg.Translator.Enabled {
+			transBy.Outline = strPtrOrNil(translatorLabel)
+		}
+	}
+
+	tags := metadata.UniqueStrings(append(slices.Clone(mv.Genres), mv.Tags...))
+	if tags == nil {
+		tags = []string{}
+	}
+
+	var runtimePtr *string
+	if mv.Runtime > 0 {
+		rt := strconv.Itoa(mv.Runtime)
+		runtimePtr = &rt
+	}
+	var ratingPtr *float64
+	if mv.Score > 0 {
+		sc := mv.Score
+		ratingPtr = &sc
+	}
+
+	return ngiMetadata{
+		Title:          strPtrOrNil(firstNonEmptyStr(mv.TranslatedTitle, mv.Title, mv.OriginalTitle)),
+		OriginalTitle:  strPtrOrNil(firstNonEmptyStr(mv.OriginalTitle, mv.Title)),
+		Outline:        strPtrOrNil(firstNonEmptyStr(mv.TranslatedSummary, mv.Summary, mv.OriginalSummary)),
+		OriginalPlot:   strPtrOrNil(firstNonEmptyStr(mv.OriginalSummary, mv.Summary)),
+		TranslatedBy:   transBy,
+		Actors:         actors,
+		OriginalActors: origActors,
+		Tags:           tags,
+		Release:        strPtrOrNil(mv.ReleaseDate),
+		Year:           extractYearStr(mv.ReleaseDate),
+		Runtime:        runtimePtr,
+		Studio:         strPtrOrNil(mv.Maker),
+		Publisher:      strPtrOrNil(mv.Label),
+		Director:       strPtrOrNil(mv.Director),
+		Series:         strPtrOrNil(mv.Series),
+		Category:       inferNGiCategory(id, mv),
+		Source:         strPtrOrNil(mv.Provider),
+		Website:        strPtrOrNil(mv.Homepage),
+		Trailer:        strPtrOrNil(mv.TrailerURL),
+		JavdbID:        lookupSourceID(mv, "JAVDB"),
+		DmmCID:         lookupSourceID(mv, "FANZA", "DMM"),
+		Rating:         ratingPtr,
+		Votes:          nil,
+	}
 }
 
 func (s *Server) executeMetadataScrapeQueryOnly(
 	ctx context.Context,
 	cfg config.AppConfig,
 	req integrationMetadataScrapeReq,
-) (map[string]any, int, error) {
+) (map[string]any, int, string, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, http.StatusRequestTimeout, err
+		return nil, http.StatusRequestTimeout, "timeout", err
 	}
 	num := strings.TrimSpace(req.Number)
 	filename := strings.TrimSpace(req.Filename)
 	rawURL := strings.TrimSpace(req.URL)
 	if num == "" && filename == "" && rawURL == "" {
-		return nil, http.StatusBadRequest, errors.New("number、filename 或 url 至少提供一个")
+		return nil, http.StatusBadRequest, "invalid_request", errors.New("number、filename 或 url 至少提供一个")
+	}
+	if num != "" && !isValidNGiNumber(num) {
+		return nil, http.StatusBadRequest, "invalid_number", errors.New("number 格式无效")
+	}
+	if rawURL != "" && !isValidHTTPURL(rawURL) {
+		return nil, http.StatusBadRequest, "invalid_request", errors.New("url 必须为合法的 http/https 地址")
 	}
 
 	scrapeCfg := cfg.Clone()
@@ -318,7 +580,7 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 
 	eng, err := s.newScraperEngine(scrapeCfg)
 	if err != nil {
-		return nil, http.StatusBadRequest, err
+		return nil, http.StatusBadRequest, "invalid_request", err
 	}
 
 	opts := &scraper.ScrapeOptions{
@@ -336,13 +598,16 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 		res, err = eng.ScrapeFilename(ctx, filename, opts)
 	}
 	if ctx.Err() != nil {
-		return nil, http.StatusRequestTimeout, ctx.Err()
+		return nil, http.StatusRequestTimeout, "timeout", ctx.Err()
 	}
 	if err != nil {
-		if errors.Is(err, metadata.ErrNotFound) {
-			return nil, http.StatusNotFound, err
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return nil, http.StatusRequestTimeout, "timeout", err
 		}
-		return nil, http.StatusBadGateway, err
+		if errors.Is(err, metadata.ErrNotFound) {
+			return nil, http.StatusNotFound, "not_found", err
+		}
+		return nil, http.StatusBadGateway, "scrape_failed", err
 	}
 
 	mv := res.Movie
@@ -355,21 +620,21 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 		warnings = append(warnings, res.ConflictReason)
 	}
 
-	images := integrationImageSet{
-		Poster:      firstNonEmptyStr(mv.PosterURL, mv.ThumbURL),
-		HDPoster:    firstNonEmptyStr(mv.HDPosterURL, mv.PosterURL),
-		Thumb:       firstNonEmptyStr(mv.ThumbURL, mv.BigThumbURL),
-		Cover:       firstNonEmptyStr(mv.CoverURL, mv.BigCoverURL),
-		Fanart:      firstNonEmptyStr(mv.BigCoverURL, mv.CoverURL),
-		ExtraFanart: slices.Clone(mv.ExtraFanart),
+	stills := nonNilStringSlice(mv.ExtraFanart)
+	var hdPosterURL *string
+	if req.IncludeHDPoster {
+		hdPosterURL = strPtrOrNil(mv.HDPosterURL)
 	}
-	if req.IncludeHDPoster && images.HDPoster != "" {
-		images.Poster = images.HDPoster
+	images := ngiImages{
+		Cover:    strPtrOrNil(firstNonEmptyStr(mv.CoverURL, mv.BigCoverURL)),
+		Poster:   strPtrOrNil(firstNonEmptyStr(mv.PosterURL, mv.ThumbURL, mv.BigThumbURL)),
+		HDPoster: hdPosterURL,
+		Stills:   stills,
 	}
 
 	out := map[string]any{
 		"number":   firstNonEmptyStr(mv.Number, res.Identity.Canonical, num),
-		"metadata": mv,
+		"metadata": buildNGiMetadata(mv, res.Identity, scrapeCfg),
 		"images":   images,
 		"warnings": warnings,
 	}
@@ -378,16 +643,29 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 	}
 
 	if req.IncludeImages {
-		imageData := make(map[string]string)
-		fetchTarget := func(kind, imgURL string) {
-			if imgURL == "" || ctx.Err() != nil {
-				return
+		var usedBytes int64
+		fetchSlot := func(slot string, targetURL *string) *string {
+			if targetURL == nil || strings.TrimSpace(*targetURL) == "" {
+				return nil
 			}
-			b, ct, ferr := eng.FetchImage(ctx, imgURL)
+			if ctx.Err() != nil {
+				warnings = append(warnings, slot+": "+ctx.Err().Error())
+				return nil
+			}
+			if usedBytes >= ngiMaxImageDataBytes {
+				warnings = append(warnings, slot+": skipped after reaching 20 MiB image_data limit")
+				return nil
+			}
+			b, ct, ferr := eng.FetchImage(ctx, *targetURL)
 			if ferr != nil {
-				warnings = append(warnings, kind+": "+ferr.Error())
-				return
+				warnings = append(warnings, slot+": "+ferr.Error())
+				return nil
 			}
+			if usedBytes+int64(len(b)) > ngiMaxImageDataBytes {
+				warnings = append(warnings, slot+": exceeds 20 MiB image_data limit")
+				return nil
+			}
+			usedBytes += int64(len(b))
 			ct = strings.TrimSpace(ct)
 			if semi := strings.IndexByte(ct, ';'); semi >= 0 {
 				ct = strings.TrimSpace(ct[:semi])
@@ -395,39 +673,70 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 			if ct == "" {
 				ct = http.DetectContentType(b)
 			}
-			imageData[kind] = fmt.Sprintf("data:%s;base64,%s", ct, base64.StdEncoding.EncodeToString(b))
+			dataURL := fmt.Sprintf("data:%s;base64,%s", ct, base64.StdEncoding.EncodeToString(b))
+			return &dataURL
 		}
-		posterURL := images.Poster
-		if req.IncludeHDPoster && images.HDPoster != "" {
-			posterURL = images.HDPoster
+
+		stillLimit := min(len(stills), ngiMaxImageDataStills)
+		if len(stills) > ngiMaxImageDataStills {
+			warnings = append(warnings, fmt.Sprintf("stills truncated from %d to %d items", len(stills), ngiMaxImageDataStills))
 		}
-		fetchTarget("poster", posterURL)
-		if images.Cover != "" && images.Cover != posterURL {
-			fetchTarget("cover", images.Cover)
+		imgData := ngiImageData{
+			Cover:    fetchSlot("cover", images.Cover),
+			Poster:   fetchSlot("poster", images.Poster),
+			HDPoster: fetchSlot("hd_poster", images.HDPoster),
+			Stills:   make([]*string, stillLimit),
 		}
-		if len(imageData) > 0 {
-			out["image_data"] = imageData
+		for i := 0; i < stillLimit; i++ {
+			u := stills[i]
+			imgData.Stills[i] = fetchSlot(fmt.Sprintf("stills[%d]", i), &u)
 		}
+		out["image_data"] = imgData
 		out["warnings"] = warnings
 	}
 
-	return out, http.StatusOK, nil
+	return out, http.StatusOK, "", nil
 }
 
 func (s *Server) handleIntegrationMetadataScrape(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r == nil || r.Body == nil {
+		writeNGiError(w, http.StatusBadRequest, "invalid_request", "请求格式错误")
+		return
+	}
+	rawBody, rerr := io.ReadAll(io.LimitReader(r.Body, ngiMaxScrapeReqBytes+1))
+	if rerr != nil {
+		writeNGiError(w, http.StatusBadRequest, "invalid_request", "读取请求失败")
+		return
+	}
+	if len(rawBody) > ngiMaxScrapeReqBytes {
+		writeNGiError(w, http.StatusRequestEntityTooLarge, "too_large", "请求体超过大小限制")
+		return
+	}
 	var req integrationMetadataScrapeReq
-	if err := readJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "请求格式错误")
+	if err := json.Unmarshal(rawBody, &req); err != nil {
+		writeNGiError(w, http.StatusBadRequest, "invalid_request", "请求格式错误")
+		return
+	}
+	if cerr := r.Context().Err(); cerr != nil {
+		writeNGiError(w, http.StatusRequestTimeout, "timeout", cerr.Error())
 		return
 	}
 	cfg, err := s.db.LoadConfig(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || r.Context().Err() != nil {
+			writeNGiError(w, http.StatusRequestTimeout, "timeout", err.Error())
+			return
+		}
+		writeNGiError(w, http.StatusInternalServerError, "scrape_failed", err.Error())
 		return
 	}
-	payload, status, serr := s.executeMetadataScrapeQueryOnly(r.Context(), cfg, req)
+	payload, status, code, serr := s.executeMetadataScrapeQueryOnly(r.Context(), cfg, req)
 	if serr != nil {
-		writeError(w, status, serr.Error())
+		if code == "" {
+			code = "scrape_failed"
+		}
+		writeNGiError(w, status, code, serr.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, payload)
@@ -476,7 +785,7 @@ func (s *Server) handleIntegrationMetadataBatch(w http.ResponseWriter, r *http.R
 			Providers:       req.Providers,
 			NoCache:         req.NoCache,
 		}
-		payload, _, serr := s.executeMetadataScrapeQueryOnly(ctx, cfg, subReq)
+		payload, _, _, serr := s.executeMetadataScrapeQueryOnly(ctx, cfg, subReq)
 		if ctx.Err() != nil {
 			writeError(w, http.StatusRequestTimeout, "请求已取消")
 			return

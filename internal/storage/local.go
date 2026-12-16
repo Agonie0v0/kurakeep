@@ -42,7 +42,104 @@ var (
 	_ FileLinkClient    = (*LocalClient)(nil)
 	_ FileReplaceClient = (*LocalClient)(nil)
 	_ OSPathResolver    = (*LocalClient)(nil)
+	_ SafeDeleteClient  = (*LocalClient)(nil)
+	_ InstanceIDProvider = (*LocalClient)(nil)
 )
+
+// StorageInstanceID returns "local:" + the cleaned, slash-normalized real (symlink-resolved) root.
+func (c *LocalClient) StorageInstanceID() string {
+	if c == nil {
+		return ""
+	}
+	root := c.realRoot
+	if root == "" {
+		root = c.root
+	}
+	root = filepath.ToSlash(filepath.Clean(root))
+	if runtime.GOOS == "windows" {
+		root = strings.ToLower(root)
+	}
+	return "local:" + root
+}
+
+// DeleteFile removes exactly one non-directory entry (regular file or symlink itself). Directories are refused.
+func (c *LocalClient) DeleteFile(ctx context.Context, id string, pacer *Pacer, what string) error {
+	if err := checkContextCanceled(ctx); err != nil {
+		return err
+	}
+	rel, abs, err := c.resolve(id, false)
+	if err != nil {
+		return err
+	}
+	if rel == "/" {
+		return &StopRunError{Message: "拒绝删除本地根目录"}
+	}
+	st, err := os.Lstat(abs)
+	if err != nil {
+		return localOpErr("本地删除文件失败: "+rel, err)
+	}
+	if st.IsDir() {
+		return fmt.Errorf("本地删除文件失败 (%s): %w", rel, ErrIsDirectory)
+	}
+	label := strings.TrimSpace(what)
+	if label == "" {
+		label = "删除文件: " + path.Base(rel)
+	}
+	if err := pacer.Act(ctx, label); err != nil {
+		return err
+	}
+	if pacer != nil && pacer.DryRun {
+		return nil
+	}
+	// Re-check right before removal: never remove a directory that replaced the file meanwhile.
+	if st2, err := os.Lstat(abs); err != nil {
+		return localOpErr("本地删除文件失败: "+rel, err)
+	} else if st2.IsDir() {
+		return fmt.Errorf("本地删除文件失败 (%s): %w", rel, ErrIsDirectory)
+	}
+	if err := os.Remove(abs); err != nil {
+		return localOpErr("本地删除文件失败: "+rel, err)
+	}
+	return nil
+}
+
+// DeleteEmptyDir removes a directory only if it is empty, via a single atomic os.Remove (never RemoveAll).
+func (c *LocalClient) DeleteEmptyDir(ctx context.Context, id string, pacer *Pacer, what string) error {
+	if err := checkContextCanceled(ctx); err != nil {
+		return err
+	}
+	rel, abs, err := c.resolve(id, false)
+	if err != nil {
+		return err
+	}
+	if rel == "/" || filepath.Clean(abs) == filepath.Clean(c.root) || (c.realRoot != "" && filepath.Clean(abs) == filepath.Clean(c.realRoot)) {
+		return &StopRunError{Message: "拒绝删除本地根目录"}
+	}
+	st, err := os.Lstat(abs)
+	if err != nil {
+		return localOpErr("本地删除目录失败: "+rel, err)
+	}
+	if !st.IsDir() {
+		return fmt.Errorf("本地删除目录失败 (%s): %w", rel, ErrNotDirectory)
+	}
+	label := strings.TrimSpace(what)
+	if label == "" {
+		label = "删除空目录: " + path.Base(rel)
+	}
+	if err := pacer.Act(ctx, label); err != nil {
+		return err
+	}
+	if pacer != nil && pacer.DryRun {
+		return nil
+	}
+	if err := os.Remove(abs); err != nil {
+		if des, rerr := os.ReadDir(abs); rerr == nil && len(des) > 0 {
+			return fmt.Errorf("本地删除目录失败 (%s): %w", rel, ErrDirNotEmpty)
+		}
+		return localOpErr("本地删除目录失败: "+rel, err)
+	}
+	return nil
+}
 
 // NewLocalClient creates a client confined to root. The directory must already exist.
 func NewLocalClient(root string) (*LocalClient, error) {

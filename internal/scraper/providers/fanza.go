@@ -144,9 +144,6 @@ func (p *Fanza) Search(ctx context.Context, q Query) ([]metadata.SearchCandidate
 			}
 			continue
 		}
-		if cands := p.parseSearch(body); len(cands) > 0 {
-			return fanzaSort(cands, terms), nil
-		}
 		if err := checkHTMLBodyError(body, searchURL); err != nil {
 			if errors.Is(err, metadata.ErrNotFound) {
 				continue
@@ -154,6 +151,10 @@ func (p *Fanza) Search(ctx context.Context, q Query) ([]metadata.SearchCandidate
 			if firstErr == nil {
 				firstErr = err
 			}
+			continue
+		}
+		if cands := p.parseSearch(body); len(cands) > 0 {
+			return fanzaSort(cands, terms), nil
 		}
 	}
 	// direct cid probes
@@ -203,6 +204,9 @@ func (p *Fanza) parseSearch(body []byte) []metadata.SearchCandidate {
 		cid := m[1]
 		img := Find(a, Tag("img"))
 		title := FirstNonEmpty(Attr(img, "alt"), Text(Find(a, Class("txt"))), Text(a))
+		if LooksLikeErrorPage(title, "") != nil {
+			continue
+		}
 		seen[cid] = true
 		thumb := p.Abs(FirstNonEmpty(Attr(img, "data-src"), Attr(img, "src")))
 		out = append(out, metadata.SearchCandidate{

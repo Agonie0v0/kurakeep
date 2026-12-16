@@ -14,9 +14,13 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
 )
@@ -132,15 +136,27 @@ type TestResult struct {
 	SampleTitle string `json:"sample_title,omitempty"`
 }
 
+// Doer is the minimal HTTP client contract (satisfied by *http.Client and governed scraper clients).
+type Doer interface {
+	Do(req *http.Request) (*http.Response, error)
+}
+
 // Client communicates with ThePornDB REST API.
 type Client struct {
 	baseURL    string
 	apiKey     string
 	httpClient *http.Client
+	doer       Doer
 }
 
 // NewClient constructs a TPDB API client with default base URL and timeout fallbacks.
 func NewClient(baseURL, apiKey string, timeout time.Duration) *Client {
+	return NewClientWithDoer(baseURL, apiKey, timeout, nil)
+}
+
+// NewClientWithDoer constructs a TPDB API client using a custom HTTP Doer when non-nil
+// (for example the scraper engine's rate-limited govDoer).
+func NewClientWithDoer(baseURL, apiKey string, timeout time.Duration, doer Doer) *Client {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if base == "" {
 		base = DefaultBaseURL
@@ -148,13 +164,18 @@ func NewClient(baseURL, apiKey string, timeout time.Duration) *Client {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
+	hc := &http.Client{
+		Timeout:   timeout,
+		Transport: tpdbAPITransport,
+	}
+	if doer == nil {
+		doer = hc
+	}
 	return &Client{
-		baseURL: base,
-		apiKey:  strings.TrimSpace(apiKey),
-		httpClient: &http.Client{
-			Timeout:   timeout,
-			Transport: tpdbAPITransport,
-		},
+		baseURL:    base,
+		apiKey:     strings.TrimSpace(apiKey),
+		httpClient: hc,
+		doer:       doer,
 	}
 }
 
@@ -194,7 +215,7 @@ func (c *Client) doGet(ctx context.Context, rawURL string) (int, []byte, error) 
 	if err != nil {
 		return 0, nil, fmt.Errorf("构造 TPDB 请求失败: %s", c.sanitizeError(err))
 	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.doer.Do(req)
 	if err != nil {
 		return 0, nil, fmt.Errorf("请求 TPDB 失败: %s", c.sanitizeError(err))
 	}
@@ -417,7 +438,47 @@ func (c *Client) ScrapeFilename(ctx context.Context, name string) (*metadata.Scr
 		return nil, metadata.ErrNotFound
 	}
 
-	top := cands[0]
+	queryText := cleaned
+	if queryText == "" {
+		queryText = raw
+	}
+	ranked := rankTPDBCandidates(queryText, cands)
+	top := ranked[0]
+	topRel := top.Confidence
+
+	conflict := false
+	conflictReason := ""
+	if topRel < tpdbStrongRelevance {
+		conflict = true
+		conflictReason = fmt.Sprintf("TPDB match %q has weak or conflicting relevance (%.2f) for %q", top.Title, topRel, queryText)
+	} else {
+		ambiguous := 0
+		for _, other := range ranked[1:] {
+			if top.ID != "" && other.ID != "" && top.ID == other.ID {
+				continue
+			}
+			if !isDecisiveTPDBWinner(topRel, other.Confidence) {
+				ambiguous++
+			}
+		}
+		if ambiguous > 0 {
+			conflict = true
+			conflictReason = fmt.Sprintf("TPDB returned %d plausible works for %q", ambiguous+1, queryText)
+		}
+	}
+
+	if conflict {
+		movie := movieInfoFromSearchResult(top)
+		movie.Warnings = append(movie.Warnings, conflictReason)
+		return &metadata.ScrapeResult{
+			Movie:          movie,
+			Candidates:     ranked,
+			Warnings:       []string{conflictReason},
+			Conflict:       true,
+			ConflictReason: conflictReason,
+		}, nil
+	}
+
 	var movie metadata.Movie
 	if strings.TrimSpace(top.ID) != "" {
 		info, detailErr := c.GetScene(ctx, top.ID)
@@ -435,8 +496,422 @@ func (c *Client) ScrapeFilename(ctx context.Context, name string) (*metadata.Scr
 
 	return &metadata.ScrapeResult{
 		Movie:      movie,
-		Candidates: cands,
+		Candidates: ranked,
 	}, nil
+}
+
+const (
+	tpdbMinRelevance    = 0.25
+	tpdbStrongRelevance = 0.75
+)
+
+func rankTPDBCandidates(queryText string, in []metadata.SearchCandidate) []metadata.SearchCandidate {
+	out := make([]metadata.SearchCandidate, len(in))
+	for i, c := range in {
+		c.Confidence = tpdbFreeTextRelevance(queryText, c)
+		out[i] = c
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if math.Abs(out[i].Confidence-out[j].Confidence) > 1e-9 {
+			return out[i].Confidence > out[j].Confidence
+		}
+		if out[i].Score != out[j].Score {
+			return out[i].Score > out[j].Score
+		}
+		ti, tj := strings.ToLower(strings.TrimSpace(out[i].Title)), strings.ToLower(strings.TrimSpace(out[j].Title))
+		if ti != tj {
+			return ti < tj
+		}
+		if out[i].ReleaseDate != out[j].ReleaseDate {
+			return out[i].ReleaseDate > out[j].ReleaseDate
+		}
+		if out[i].Number != out[j].Number {
+			return out[i].Number < out[j].Number
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func isDecisiveTPDBWinner(topRel, otherRel float64) bool {
+	if topRel >= 0.98 && otherRel < 0.95 {
+		return true
+	}
+	return topRel >= tpdbStrongRelevance && (topRel-otherRel) >= 0.20
+}
+
+func tpdbNormFreeText(s string) string {
+	s = norm.NFKC.String(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	lastSpace := true
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			lastSpace = false
+		} else if !lastSpace {
+			b.WriteByte(' ')
+			lastSpace = true
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func tpdbUniqueTokens(normStr string) []string {
+	if normStr == "" {
+		return nil
+	}
+	fields := strings.Fields(normStr)
+	out := make([]string, 0, len(fields))
+	seen := make(map[string]struct{}, len(fields))
+	for _, f := range fields {
+		if _, ok := seen[f]; !ok {
+			seen[f] = struct{}{}
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func tpdbTokenOverlapStats(queryToks, candToks []string) (cov, jaccard float64, overlap int) {
+	if len(queryToks) == 0 || len(candToks) == 0 {
+		return 0, 0, 0
+	}
+	set := make(map[string]struct{}, len(candToks))
+	for _, t := range candToks {
+		set[t] = struct{}{}
+	}
+	for _, t := range queryToks {
+		if _, ok := set[t]; ok {
+			overlap++
+		}
+	}
+	if overlap == 0 {
+		return 0, 0, 0
+	}
+	cov = float64(overlap) / float64(len(queryToks))
+	union := len(queryToks) + len(candToks) - overlap
+	if union > 0 {
+		jaccard = float64(overlap) / float64(union)
+	}
+	return cov, jaccard, overlap
+}
+
+func tpdbContainsTokenPhrase(haystack, needle string) bool {
+	if haystack == "" || needle == "" {
+		return false
+	}
+	if haystack == needle {
+		return true
+	}
+	return strings.Contains(" "+haystack+" ", " "+needle+" ")
+}
+
+func tpdbBigramSimilarity(a, b string) float64 {
+	ra, rb := []rune(a), []rune(b)
+	if len(ra) == 0 || len(rb) == 0 {
+		return 0
+	}
+	if string(ra) == string(rb) {
+		return 1
+	}
+	bigrams := func(r []rune) map[string]int {
+		m := map[string]int{}
+		if len(r) == 1 {
+			m[string(r)]++
+			return m
+		}
+		for i := 0; i+1 < len(r); i++ {
+			m[string(r[i:i+2])]++
+		}
+		return m
+	}
+	ma, mb := bigrams(ra), bigrams(rb)
+	inter, total := 0, 0
+	for k, va := range ma {
+		total += va
+		if vb, ok := mb[k]; ok {
+			inter += min(va, vb)
+		}
+	}
+	for _, vb := range mb {
+		total += vb
+	}
+	if total == 0 {
+		return 0
+	}
+	return 2 * float64(inter) / float64(total)
+}
+
+type tpdbNumericID struct {
+	label string
+	num   string
+}
+
+var tpdbCJKPartRe = regexp.MustCompile(`第\s*0*(\d+)\s*[部集话話卷巻回期篇]`)
+var tpdbDateTripleRe = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])(?:19|20)?(\d{2})[-./\s]+(\d{1,2})[-./\s]+(\d{1,2})(?:$|[^\p{L}\p{N}])`)
+
+func tpdbCanonPartLabel(s string) string {
+	switch s {
+	case "part", "pt":
+		return "part"
+	case "vol", "volume":
+		return "vol"
+	case "ep", "episode":
+		return "ep"
+	default:
+		return ""
+	}
+}
+
+func tpdbTrimZeros(s string) string {
+	out := strings.TrimLeft(s, "0")
+	if out == "" {
+		return "0"
+	}
+	return out
+}
+
+func tpdbIsDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func tpdbExtractNumericIDs(raw string) []tpdbNumericID {
+	s := norm.NFKC.String(strings.ToLower(raw))
+	var toks []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			toks = append(toks, cur.String())
+			cur.Reset()
+		}
+	}
+	for _, r := range s {
+		switch {
+		case r == '#':
+			flush()
+			toks = append(toks, "#")
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			cur.WriteRune(r)
+		default:
+			flush()
+		}
+	}
+	flush()
+
+	var ids []tpdbNumericID
+	for i := 0; i < len(toks); i++ {
+		tok := toks[i]
+		if tok == "#" {
+			if i+1 < len(toks) && tpdbIsDigits(toks[i+1]) {
+				ids = append(ids, tpdbNumericID{label: "#", num: tpdbTrimZeros(toks[i+1])})
+				i++
+			}
+			continue
+		}
+		if tpdbIsDigits(tok) {
+			lbl := ""
+			if i > 0 {
+				lbl = tpdbCanonPartLabel(toks[i-1])
+			}
+			ids = append(ids, tpdbNumericID{label: lbl, num: tpdbTrimZeros(tok)})
+			continue
+		}
+		// Handle attached forms like "part1", "vol2", "ep10", "pt3".
+		splitIdx := -1
+		for k := 0; k < len(tok); k++ {
+			if tok[k] >= '0' && tok[k] <= '9' {
+				splitIdx = k
+				break
+			}
+			if tok[k] < 'a' || tok[k] > 'z' {
+				splitIdx = -1
+				break
+			}
+		}
+		if splitIdx > 0 && tpdbIsDigits(tok[splitIdx:]) {
+			if lbl := tpdbCanonPartLabel(tok[:splitIdx]); lbl != "" {
+				ids = append(ids, tpdbNumericID{label: lbl, num: tpdbTrimZeros(tok[splitIdx:])})
+			}
+		}
+	}
+	for _, m := range tpdbCJKPartRe.FindAllStringSubmatch(s, -1) {
+		ids = append(ids, tpdbNumericID{label: "part", num: tpdbTrimZeros(m[1])})
+	}
+	return ids
+}
+
+func tpdbNumericSetsEqual(a, b map[string]struct{}) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if _, ok := b[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func tpdbNumericIdentifiersConflict(queryText string, cand metadata.SearchCandidate) bool {
+	qIDs := tpdbExtractNumericIDs(queryText)
+	tIDs := tpdbExtractNumericIDs(cand.Title)
+	if len(qIDs) == 0 || len(tIDs) == 0 {
+		return false
+	}
+	qLabeled := map[string]struct{}{}
+	tLabeled := map[string]struct{}{}
+	qAll := map[string]struct{}{}
+	tAll := map[string]struct{}{}
+	for _, id := range qIDs {
+		qAll[id.num] = struct{}{}
+		if id.label != "" {
+			qLabeled[id.num] = struct{}{}
+		}
+	}
+	hasFourDigitTitle := false
+	for _, id := range tIDs {
+		tAll[id.num] = struct{}{}
+		if len(id.num) == 4 {
+			hasFourDigitTitle = true
+		}
+		if id.label != "" {
+			tLabeled[id.num] = struct{}{}
+		}
+	}
+	if len(qLabeled) > 0 && len(tLabeled) > 0 {
+		if !tpdbNumericSetsEqual(qLabeled, tLabeled) {
+			return true
+		}
+		for n := range tAll {
+			if _, ok := qAll[n]; !ok {
+				return true
+			}
+		}
+		return false
+	}
+	// If query contains a date triple (e.g. 24 03 15 or 2024 03 15) and title does not use a 4-digit year,
+	// avoid falsely colliding the date tokens against a trailing part number when other numbers exist.
+	if !hasFourDigitTitle {
+		qn := tpdbNormFreeText(queryText)
+		if m := tpdbDateTripleRe.FindStringSubmatch(qn); m != nil {
+			mo, _ := strconv.Atoi(m[2])
+			da, _ := strconv.Atoi(m[3])
+			if mo >= 1 && mo <= 12 && da >= 1 && da <= 31 {
+				dateParts := map[string]struct{}{
+					tpdbTrimZeros(m[1]): {},
+					tpdbTrimZeros(m[2]): {},
+					tpdbTrimZeros(m[3]): {},
+				}
+				if len(m[1]) == 4 {
+					dateParts[tpdbTrimZeros(m[1][2:])] = struct{}{}
+				}
+				filtered := map[string]struct{}{}
+				for _, id := range qIDs {
+					if id.label != "" {
+						filtered[id.num] = struct{}{}
+						continue
+					}
+					if _, isDate := dateParts[id.num]; !isDate {
+						filtered[id.num] = struct{}{}
+					}
+				}
+				if len(filtered) > 0 {
+					qAll = filtered
+				}
+			}
+		}
+	}
+	return !tpdbNumericSetsEqual(qAll, tAll)
+}
+
+func tpdbHasExplicitPartMarker(raw string) bool {
+	for _, id := range tpdbExtractNumericIDs(raw) {
+		if id.label != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func tpdbFreeTextRelevance(queryText string, cand metadata.SearchCandidate) float64 {
+	if strings.TrimSpace(queryText) == "" {
+		return 1.0
+	}
+	nq := tpdbNormFreeText(queryText)
+	if nq == "" {
+		return 1.0
+	}
+	nt := tpdbNormFreeText(cand.Title)
+	nn := tpdbNormFreeText(cand.Number)
+	if nt == "" && nn == "" {
+		return 0
+	}
+	numConflict := tpdbNumericIdentifiersConflict(queryText, cand)
+	if nt == nq && !numConflict {
+		return 1.0
+	}
+	if !numConflict && nn != "" && metadata.NormalizeAlnum(queryText) == metadata.NormalizeAlnum(cand.Number) {
+		return 0.95
+	}
+
+	qToks := tpdbUniqueTokens(nq)
+	tToks := tpdbUniqueTokens(nt)
+	tCov, tJac, _ := tpdbTokenOverlapStats(qToks, tToks)
+	compactQ := strings.ReplaceAll(nq, " ", "")
+	compactT := strings.ReplaceAll(nt, " ", "")
+	titleSim := tpdbBigramSimilarity(compactQ, compactT)
+
+	score := 0.0
+	switch {
+	case nt != "" && tpdbContainsTokenPhrase(nt, nq):
+		ratio := float64(len([]rune(nq))) / float64(max(1, len([]rune(nt))))
+		score = 0.70 + 0.25*ratio
+	case nt != "" && len([]rune(nt)) >= 3 && tpdbContainsTokenPhrase(nq, nt):
+		score = 0.45 + 0.40*tCov
+	default:
+		score = 0.55*tCov + 0.30*tJac
+		if len(qToks) <= 1 && len(tToks) <= 1 && titleSim > score {
+			score = titleSim
+		}
+	}
+
+	combined := tpdbNormFreeText(cand.Title + " " + cand.Number + " " + strings.Join(cand.Actors, " "))
+	cToks := tpdbUniqueTokens(combined)
+	cCov, cJac, cOverlap := tpdbTokenOverlapStats(qToks, cToks)
+	if cOverlap == 0 && titleSim < 0.35 {
+		return 0
+	}
+	if combScore := 0.50*cCov + 0.25*cJac; combScore > score {
+		if combScore > 0.78 {
+			combScore = 0.78
+		}
+		score = combScore
+	}
+	if numConflict {
+		if score > 0.45 {
+			score = 0.45
+		} else if score >= tpdbMinRelevance {
+			score = max(tpdbMinRelevance, score*0.75)
+		}
+	} else if tpdbHasExplicitPartMarker(queryText) && len(tpdbExtractNumericIDs(cand.Title)) == 0 &&
+		(nn == "" || metadata.NormalizeAlnum(queryText) != metadata.NormalizeAlnum(cand.Number)) {
+		if score > 0.65 {
+			score = 0.65
+		}
+	}
+	if score > 1.0 {
+		score = 1.0
+	}
+	return score
 }
 
 // FetchImage downloads an allowed TPDB cover/poster image after SSRF whitelist and DNS-rebinding IP validation.

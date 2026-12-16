@@ -103,13 +103,23 @@ func (s *Service) pollWatchedRoots(ctx context.Context) {
 		rootMu := s.rootSchedLock(r.ID)
 		rootMu.Lock()
 
+		fresh, ferr := s.db.GetLibraryRoot(ctx, r.ID)
+		if ferr != nil || fresh == nil || !fresh.WatchEnabled {
+			rootMu.Unlock()
+			continue
+		}
+		fInterval := int64(fresh.WatchIntervalSec)
+		if fInterval <= 0 {
+			fInterval = defaultWatchIntervalSec
+		}
+
 		nowUnix := s.now().Unix()
 		s.schedMu.Lock()
 		lastAttempt := s.schedLastAttempt[r.ID]
 		s.schedMu.Unlock()
 
-		effectiveLast := max(r.LastScannedAt, lastAttempt)
-		if effectiveLast > 0 && nowUnix-effectiveLast < intervalSec {
+		effectiveLast := max(fresh.LastScannedAt, lastAttempt)
+		if effectiveLast > 0 && nowUnix-effectiveLast < fInterval {
 			rootMu.Unlock()
 			continue
 		}
