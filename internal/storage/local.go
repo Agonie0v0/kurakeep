@@ -92,13 +92,18 @@ func (c *LocalClient) cleanRel(ref string) (string, error) {
 	if s == "" {
 		return "/", nil
 	}
-	if filepath.IsAbs(s) && (filepath.VolumeName(s) != "" || isUnderOS(c.root, s)) {
-		if rel, err := filepath.Rel(c.root, filepath.Clean(s)); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if filepath.IsAbs(s) {
+		cleanOS := filepath.Clean(s)
+		if isUnderOS(c.root, cleanOS) {
+			rel, err := filepath.Rel(c.root, cleanOS)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return "", fmt.Errorf("%w: %s", ErrPathEscapesRoot, ref)
+			}
 			s = filepath.ToSlash(rel)
 			if s == "." {
 				return "/", nil
 			}
-		} else {
+		} else if filepath.VolumeName(s) != "" || c.isOutsideOSAbsPath(cleanOS) {
 			return "", fmt.Errorf("%w: %s", ErrPathEscapesRoot, ref)
 		}
 	}
@@ -119,6 +124,35 @@ func (c *LocalClient) cleanRel(ref string) (string, error) {
 		return "/", nil
 	}
 	return cleaned, nil
+}
+
+// isOutsideOSAbsPath rejects host OS paths outside c.root on POSIX systems (where virtual
+// root-relative IDs like "/movies" also begin with "/") without blocking virtual IDs.
+func (c *LocalClient) isOutsideOSAbsPath(cleanOS string) bool {
+	if cleanOS == "/" || c.root == "/" {
+		return false
+	}
+	relPart := strings.TrimPrefix(cleanOS, string(filepath.Separator))
+	if _, err := os.Lstat(filepath.Join(c.root, relPart)); err == nil {
+		return false
+	}
+	if isUnderOS(cleanOS, c.root) || (c.realRoot != "" && isUnderOS(cleanOS, c.realRoot)) {
+		return true
+	}
+	for _, root := range []string{c.root, c.realRoot} {
+		if root == "" {
+			continue
+		}
+		if parent := filepath.Dir(root); parent != "/" && parent != root && isUnderOS(parent, cleanOS) {
+			return true
+		}
+	}
+	if strings.ContainsRune(relPart, filepath.Separator) {
+		if _, err := os.Lstat(cleanOS); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func isUnderOS(root, p string) bool {
