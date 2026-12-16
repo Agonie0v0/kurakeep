@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
+	"github.com/Agonie0v0/kurakeep/internal/scraper/ratelimit"
 )
 
 // ErrCoolingDown is returned (fast) while a provider's circuit breaker is open.
@@ -146,103 +146,13 @@ type sharedResp struct {
 	url    *url.URL
 }
 
-type rateLimiter struct {
-	mu       sync.Mutex
-	interval time.Duration
-	next     time.Time
-}
-
-type rateLimiterKey struct {
-	provider string
-	baseURL  string
-	rps      float64
-}
-
-var (
-	sharedLimitersMu sync.Mutex
-	sharedLimiters   = map[rateLimiterKey]*rateLimiter{}
-)
-
-func normalizeLimiterBaseURL(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return strings.TrimRight(trimmed, "/")
-	}
-	u.Scheme = strings.ToLower(u.Scheme)
-	u.Host = strings.ToLower(u.Host)
-	u.Path = strings.TrimRight(u.Path, "/")
-	return u.String()
-}
-
-func sharedRateLimiter(provider, baseURL string, rps float64) *rateLimiter {
-	if rps <= 0 || math.IsNaN(rps) || math.IsInf(rps, 0) {
-		return nil
-	}
-	key := rateLimiterKey{
-		provider: strings.ToUpper(strings.TrimSpace(provider)),
-		baseURL:  normalizeLimiterBaseURL(baseURL),
-		rps:      rps,
-	}
-	sharedLimitersMu.Lock()
-	defer sharedLimitersMu.Unlock()
-	if rl, ok := sharedLimiters[key]; ok {
-		return rl
-	}
-	rl := newRateLimiter(rps)
-	sharedLimiters[key] = rl
-	return rl
-}
-
-func newRateLimiter(rps float64) *rateLimiter {
-	if rps <= 0 || math.IsNaN(rps) || math.IsInf(rps, 0) {
-		return nil
-	}
-	iv := time.Duration(float64(time.Second) / rps)
-	if iv <= 0 {
-		iv = time.Nanosecond
-	}
-	return &rateLimiter{interval: iv}
-}
-
-func (r *rateLimiter) wait(ctx context.Context) error {
-	if r == nil {
-		return nil
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	r.mu.Lock()
-	now := time.Now()
-	if r.next.IsZero() || !now.Before(r.next) {
-		r.next = now.Add(r.interval)
-		r.mu.Unlock()
-		return nil
-	}
-	waitFor := r.next.Sub(now)
-	r.next = r.next.Add(r.interval)
-	r.mu.Unlock()
-
-	t := time.NewTimer(waitFor)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
 // govDoer is the providers.Doer handed to every provider: per-provider concurrency limiter,
 // per-provider rate limiter, singleflight de-duplication of identical GETs and proxy-aware transport.
 type govDoer struct {
 	name    string
 	client  *http.Client
 	lim     chan struct{}
-	rate    *rateLimiter
+	rate    *ratelimit.Limiter
 	flight  *flightGroup
 	timeout time.Duration
 }
@@ -256,7 +166,7 @@ func (g *govDoer) Do(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		defer g.release()
-		if err := g.rate.wait(ctx); err != nil {
+		if err := g.rate.Wait(ctx); err != nil {
 			return nil, err
 		}
 		return g.client.Do(req)
@@ -270,7 +180,7 @@ func (g *govDoer) Do(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		defer g.release()
-		if err := g.rate.wait(sctx); err != nil {
+		if err := g.rate.Wait(sctx); err != nil {
 			return nil, err
 		}
 		r2 := req.Clone(sctx)

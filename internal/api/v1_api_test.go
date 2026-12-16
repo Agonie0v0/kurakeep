@@ -392,10 +392,11 @@ func TestV1API_GovernanceDuplicatesRewashDeadlinksEmby(t *testing.T) {
 	env.ms.ensurePath("/inbox/cn")
 	libID := env.ms.ensurePath("/library/cn")
 	_, _ = env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
-		"backend":    "cd2",
-		"cn_inbox":   "/inbox/cn",
-		"cn_library": "/library/cn",
-		"words":      map[string]any{"ad_words": []string{"旧水印"}},
+		"backend":     "cd2",
+		"cd2_address": "127.0.0.1:19798",
+		"cn_inbox":    "/inbox/cn",
+		"cn_library":  "/library/cn",
+		"words":       map[string]any{"ad_words": []string{"旧水印"}},
 		"emby": map[string]any{
 			"enabled":       true,
 			"base_url":      embySrv.URL,
@@ -421,8 +422,19 @@ func TestV1API_GovernanceDuplicatesRewashDeadlinksEmby(t *testing.T) {
 		TargetDir: "/library/cn/测试剧情_dup", TargetDirID: d2, PrimaryFileID: f2,
 		KeptFiles: []string{"测试剧情.mp4"}, FileSize: 500, QualityTier: "720p", Fingerprint: "cn:测试剧情:",
 	}
-	_ = env.db.InsertHistory(context.Background(), h1)
-	_ = env.db.InsertHistory(context.Background(), h2)
+	for _, h := range []*db.HistoryItem{h1, h2} {
+		h.StorageScope = "cd2:127.0.0.1:19798"
+		if err := env.db.InsertHistory(t.Context(), h); err != nil {
+			t.Fatal(err)
+		}
+		meta, err := json.Marshal(map[string]any{"storage_instance_id": h.StorageScope, "identity_captured": true, "size": h.FileSize, "mtime": 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := env.db.InsertRunAction(t.Context(), &db.RunAction{RunID: h.RunID, HistoryID: h.ID, ActionType: "move", DstID: h.PrimaryFileID, Status: "applied", MetaJSON: string(meta)}); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// Duplicates scan, guard, resolve
 	resp, raw := env.doJSON(t, http.MethodPost, "/api/duplicates/scan", nil)

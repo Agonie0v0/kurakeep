@@ -206,13 +206,9 @@ func (e *Engine) FetchImage(ctx context.Context, rawURL string) ([]byte, string,
 	if int64(len(data)) > limit {
 		return nil, "", fmt.Errorf("scraper: image exceeds %d bytes", limit)
 	}
-	ct := strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0])
-	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
-		sniff := http.DetectContentType(data)
-		if !strings.HasPrefix(sniff, "image/") {
-			return nil, "", fmt.Errorf("scraper: response is not an image (%s)", firstNonEmpty(ct, sniff))
-		}
-		ct = sniff
+	ct := http.DetectContentType(data)
+	if !strings.HasPrefix(ct, "image/") {
+		return nil, "", fmt.Errorf("scraper: response is not an image (%s)", ct)
 	}
 	return data, ct, nil
 }

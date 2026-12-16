@@ -117,6 +117,9 @@ func (s *Server) handleOrganizeInbox(w http.ResponseWriter, r *http.Request) {
 		scrape = *req.Scrape
 	}
 
+	for i := range req.Items {
+		req.Items[i].RequirePreviewVersion = !dryRun
+	}
 	res, err := s.engine.OrganizeInboxItems(r.Context(), req.Items, dryRun, scrape)
 	if err != nil {
 		switch {

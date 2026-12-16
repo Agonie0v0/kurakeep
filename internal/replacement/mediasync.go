@@ -218,9 +218,6 @@ func (s *Service) syncMediaAfterExecute(ctx context.Context, mediaItemID int64, 
 			Fingerprint:   contentFingerprint(f.Fingerprint),
 		})
 	}
-	if err := ms.ReplaceMediaFilesForItem(ctx, mediaItemID, files); err != nil {
-		return false, err
-	}
 
 	var total int64
 	primary := ""
@@ -247,10 +244,7 @@ func (s *Service) syncMediaAfterExecute(ctx context.Context, mediaItemID int64, 
 	if libraryDirID != "" {
 		item.TargetDirID = libraryDirID
 	}
-	if err := ms.UpsertMediaItem(ctx, item); err != nil {
-		return false, err
-	}
-	return true, nil
+	return saveReplacementIndex(ctx, ms, item, files, performed, ActionInstall)
 }
 
 // syncMediaAfterRestore reverts media_items/media_files of the record's media item to the restored files.
@@ -337,9 +331,6 @@ func (s *Service) syncMediaAfterRestore(ctx context.Context, rec *db.Replacement
 			Fingerprint:   contentFingerprint(m.Fingerprint),
 		})
 	}
-	if err := ms.ReplaceMediaFilesForItem(ctx, mediaItemID, files); err != nil {
-		return false, err
-	}
 
 	total, primary := summarizeVideos(files)
 	if snap != nil {
@@ -366,7 +357,56 @@ func (s *Service) syncMediaAfterRestore(ctx context.Context, rec *db.Replacement
 	if primary != "" {
 		item.PrimaryFileID = primary
 	}
-	if err := ms.UpsertMediaItem(ctx, item); err != nil {
+	moves := append(slices.Clone(aside), restored...)
+	return saveReplacementIndex(ctx, ms, item, files, moves, "restore")
+}
+
+// The production index commits the work, media files and affected attachments
+// together. Only assets in the move manifest change. Shared references stay put.
+type replacementIndex interface {
+	ListMediaAssets(context.Context, int64) ([]db.MediaAsset, error)
+	SaveLibraryIndex(context.Context, *db.LibraryRoot, *db.MediaItem, []db.MediaFile, []db.MediaAsset) error
+}
+
+func saveReplacementIndex(ctx context.Context, ms MediaIndexStore, item *db.MediaItem, files []db.MediaFile, moves []MoveEntry, arriving string) (bool, error) {
+	index, ok := ms.(replacementIndex)
+	if !ok {
+		if err := ms.ReplaceMediaFilesForItem(ctx, item.ID, files); err != nil {
+			return false, err
+		}
+		if err := ms.UpsertMediaItem(ctx, item); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	assets, err := index.ListMediaAssets(ctx, item.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, move := range moves {
+		if move.Kind != KindAsset {
+			continue
+		}
+		added := move.Action == arriving
+		for i := range assets {
+			a := &assets[i]
+			if !added {
+				if cleanPath(a.LocalPath) == move.OrigPath || (a.CloudFileID != "" && a.CloudFileID == move.OrigFileID) {
+					a.Status = "missing"
+					a.CloudFileID = ""
+					a.ErrorMsg = "文件已移入洗版回收目录"
+				}
+				continue
+			}
+			if cleanPath(a.LocalPath) == move.DestPath {
+				a.Status = "present"
+				a.ErrorMsg = ""
+				a.CloudFileID = move.MovedID
+				a.Size, a.Mtime, a.Fingerprint = move.Size, move.Mtime, move.Fingerprint
+			}
+		}
+	}
+	if err := index.SaveLibraryIndex(ctx, nil, item, files, assets); err != nil {
 		return false, err
 	}
 	return true, nil

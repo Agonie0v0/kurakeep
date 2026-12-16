@@ -144,6 +144,11 @@ func TestRootDeleteAtomicDirPreservesConcurrentReportTxtAndSkipsUnsupportedSafeD
 
 	// Non-SafeDeleteClient backend MUST NOT call Client.Delete on directories.
 	d2, cov2, dataDir2, libRoot2 := setupTestEnv(t)
+	cfg2, _ := d2.LoadConfig(ctx)
+	cfg2.Cookies115 = "UID=1_a_2;CID=c;SEID=s"
+	if err := d2.SaveConfig(ctx, cfg2); err != nil {
+		t.Fatal(err)
+	}
 	itemDir2 := filepath.Join(libRoot2, "NoSafeDir")
 	_ = os.MkdirAll(itemDir2, 0o755)
 	_ = os.WriteFile(filepath.Join(itemDir2, "ABP-001.mp4"), []byte("video2"), 0o644)
@@ -573,6 +578,45 @@ func TestNFORetryPreservesEditedXMLAndMultiWorkSeparateStemNFO(t *testing.T) {
 		t.Fatalf("expected GetNFO to return edited DB XML when status=failed, got %q err=%v", view.XML, err)
 	}
 
+	// A pending edit must also survive a listing with its work entirely missing.
+	video := filepath.Join(singleDir, "SSIS-777.mp4")
+	if err := os.Rename(video, video+".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ScanRoot(ctx, root.ID); err != nil {
+		t.Fatal(err)
+	}
+	if detail, err := svc.GetItemDetail(ctx, byNum["SSIS-777"].ID); err != nil || !pendingNFO(detail.Assets) {
+		t.Fatalf("lost edit during partial listing: %+v %v", detail, err)
+	}
+	if err := os.Rename(video+".tmp", video); err != nil {
+		t.Fatal(err)
+	}
+	// Force a new directory scan, then exercise external directory renaming.
+	if err := os.WriteFile(filepath.Join(singleDir, "SSIS-777.zh.srt"), []byte("sub"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, rename := range []bool{false, true} {
+		if rename {
+			renamed := filepath.Join(libRoot, "Renamed")
+			if err := os.Rename(singleDir, renamed); err != nil {
+				t.Fatal(err)
+			}
+			singleDir = renamed
+		}
+		scan, err := svc.ScanRoot(ctx, root.ID)
+		if err != nil || len(scan.Errors) == 0 || !strings.Contains(scan.Errors[0], "NFO") || !strings.Contains(scan.Errors[0], "Old Disk Title") || !strings.Contains(scan.Errors[0], "New Edited Title") {
+			t.Fatalf("pending NFO status: %+v %v", scan, err)
+		}
+		detail, err := svc.GetItemDetail(ctx, byNum["SSIS-777"].ID)
+		if err != nil || detail.Item.Title != "New Edited Title" || !pendingNFO(detail.Assets) || detail.Item.TargetDir != filepath.ToSlash(singleDir) {
+			t.Fatalf("lost edit or item identity: %+v %v", detail, err)
+		}
+		view, err = svc.GetNFO(ctx, detail.Item.ID)
+		if err != nil || !strings.Contains(view.XML, "New Edited Title") {
+			t.Fatalf("pending NFO replaced: %v %v", view, err)
+		}
+	}
 	// Retry SaveNFO once writable -> writes edited XML to disk!
 	flaky.failReplace.Store(false)
 	retryRes, err := svc.SaveNFO(ctx, byNum["SSIS-777"].ID, view.XML)

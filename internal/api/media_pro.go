@@ -15,6 +15,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/Agonie0v0/kurakeep/internal/library"
+	"github.com/Agonie0v0/kurakeep/internal/storage"
 	"github.com/Agonie0v0/kurakeep/internal/subtitle"
 	"github.com/go-chi/chi/v5"
 )
@@ -32,7 +33,7 @@ func writeLibraryError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, library.ErrNotFound), errors.Is(err, sql.ErrNoRows):
 		writeError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, library.ErrBusy), errors.Is(err, engine.ErrMaintenanceBusy):
+	case errors.Is(err, library.ErrBusy), errors.Is(err, engine.ErrMaintenanceBusy), errors.Is(err, library.ErrIdentityConflict), errors.Is(err, storage.ErrAlreadyExists):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, library.ErrInvalidArgument), errors.Is(err, library.ErrConfirmRequired), errors.Is(err, library.ErrUnsupported):
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -124,7 +125,12 @@ func (s *Server) handleScanMediaRoot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	res, err := s.library.ScanRoot(r.Context(), id)
+	var req library.ScanOptions
+	if err := readOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	res, err := s.library.ScanRootWithOptions(r.Context(), id, req)
 	if err != nil {
 		if errors.Is(err, library.ErrRootOffline) && res != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{

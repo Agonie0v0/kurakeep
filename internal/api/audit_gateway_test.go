@@ -953,18 +953,17 @@ func TestGetHistoryByIDDryRunDefaultsDiagnosticsTPDBDashboardCacheAndUpdateLock(
 	}
 
 	// Omitting dry_run on /api/review/{id}/approve and /api/review/approve-batch must also default to DryRun=true!
-	rev2 := &db.ReviewItem{
-		SourceKey: "cd2:cn:" + d2, SourceDir: "/inbox/cn", SourceID: d2, SourceName: "默认演练单审片",
-		IsDir: true, FilesJSON: fmt.Sprintf(`[{"id":%q,"name":"b.mp4","size":104857600}]`, f2),
-		RouteHint: "cn", DetectedType: "cn", ManualTitle: "单审演练", Status: "pending",
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/inbox/prepare", map[string]any{
+		"items": []engine.InboxTargetItem{
+			{InboxRef: "/inbox/cn", SourceID: d2, SourceName: "默认演练单审片", IsDir: true, RouteHint: "cn"},
+			{InboxRef: "/inbox/cn", SourceID: d3, SourceName: "默认演练批审片", IsDir: true, RouteHint: "cn"},
+		},
+	})
+	var prep engine.InboxPrepareResult
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &prep) != nil || len(prep.Items) != 2 {
+		t.Fatalf("prepare review previews: %d body=%s", resp.StatusCode, raw)
 	}
-	rev3 := &db.ReviewItem{
-		SourceKey: "cd2:cn:" + d3, SourceDir: "/inbox/cn", SourceID: d3, SourceName: "默认演练批审片",
-		IsDir: true, FilesJSON: fmt.Sprintf(`[{"id":%q,"name":"c.mp4","size":104857600}]`, f3),
-		RouteHint: "cn", DetectedType: "cn", ManualTitle: "批审演练", Status: "pending",
-	}
-	_ = env.db.UpsertReviewItem(context.Background(), rev2)
-	_ = env.db.UpsertReviewItem(context.Background(), rev3)
+	rev2, rev3 := prep.Items[0], prep.Items[1]
 
 	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/review/%d/approve", rev2.ID), map[string]any{})
 	if resp.StatusCode != http.StatusOK {

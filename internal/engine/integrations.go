@@ -216,7 +216,10 @@ func (e *Engine) syncIntegrations(cfg config.AppConfig) {
 
 	opts := notifyOptionsFromConfig(cfg)
 	poller := notify.NewTelegramPoller(opts, cfg.Notify.TelegramAllowedChatIDs, notify.PollerCallbacks{
-		OnApprove: func(ctx context.Context, reviewID int64) (string, error) {
+		OnApprovePreview: func(ctx context.Context, reviewID, planID int64) (string, error) {
+			if planID <= 0 {
+				return "", ErrNoValidSnapshot
+			}
 			curCfg := cfg
 			if e.db != nil {
 				if loaded, lErr := e.db.LoadConfig(ctx); lErr == nil {
@@ -224,7 +227,7 @@ func (e *Engine) syncIntegrations(cfg config.AppConfig) {
 				}
 			}
 			dryRun := curCfg.Engine.DryRun
-			hist, err := e.ApproveReviewItem(ctx, reviewID, dryRun)
+			hist, err := e.ApproveReviewItemVersion(ctx, reviewID, dryRun, planID)
 			if err != nil {
 				return "", err
 			}
@@ -458,6 +461,7 @@ func formatTelegramReviewPromptText(item *db.ReviewItem) string {
 		lines = append(lines, fmt.Sprintf("番号: %s%s", num, item.JavSuffix))
 	}
 	if strings.TrimSpace(item.PreviewTargetDir) != "" {
+		lines = append(lines, fmt.Sprintf("整理模式: %s", item.OrganizeMode))
 		lines = append(lines, fmt.Sprintf("目标目录: %s", item.PreviewTargetDir))
 	}
 	if strings.TrimSpace(item.Reason) != "" {
@@ -481,6 +485,7 @@ func (e *Engine) maybeSendTelegramReviewPromptAsync(cfg config.AppConfig, item *
 		return
 	}
 	reviewID := item.ID
+	planID := item.PlanID
 	summaryText := formatTelegramReviewPromptText(item)
 
 	e.bgWG.Add(1)
@@ -488,7 +493,7 @@ func (e *Engine) maybeSendTelegramReviewPromptAsync(cfg config.AppConfig, item *
 		defer e.bgWG.Done()
 		ctx, cancel := context.WithTimeout(e.effectiveCtx(), 15*time.Second)
 		defer cancel()
-		if err := notifier.SendTelegramReviewPrompt(ctx, reviewID, summaryText); err != nil {
+		if err := notifier.SendTelegramReviewPreview(ctx, reviewID, planID, summaryText); err != nil {
 			e.logf("WARN", "notify", runID, "发送 Telegram 待确认交互通知失败 (#%d): %v", reviewID, err)
 		}
 	}()

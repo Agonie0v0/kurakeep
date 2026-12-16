@@ -40,15 +40,19 @@ type MoveEntry struct {
 
 // Manifest is serialized as JSON into db.ReplacementRecord.Reason for full recovery.
 type Manifest struct {
-	Version    int         `json:"version"`
-	Number     string      `json:"number"`
-	Summary    string      `json:"summary"`
-	RecycleDir string      `json:"recycle_dir"`
-	TargetDir  string      `json:"target_dir"`
-	Reasons    []string    `json:"reasons,omitempty"`
-	Warnings   []string    `json:"warnings,omitempty"`
-	Moves      []MoveEntry `json:"moves"`
-	KeptAssets []string    `json:"kept_assets,omitempty"`
+	StorageScope string      `json:"storage_scope"`
+	MediaItemID  int64       `json:"media_item_id"`
+	LibraryRoot  string      `json:"library_root,omitempty"`
+	RecycleRoot  string      `json:"recycle_root"`
+	Version      int         `json:"version"`
+	Number       string      `json:"number"`
+	Summary      string      `json:"summary"`
+	RecycleDir   string      `json:"recycle_dir"`
+	TargetDir    string      `json:"target_dir"`
+	Reasons      []string    `json:"reasons,omitempty"`
+	Warnings     []string    `json:"warnings,omitempty"`
+	Moves        []MoveEntry `json:"moves"`
+	KeptAssets   []string    `json:"kept_assets,omitempty"`
 	// PreviousMedia snapshots media_items/media_files before the replacement so Restore can revert the index.
 	PreviousMedia *MediaSnapshot `json:"previous_media,omitempty"`
 }
@@ -117,7 +121,10 @@ func (s *Service) Execute(ctx context.Context, plan *Plan, mediaItemID int64) (*
 		return nil, fmt.Errorf("replacement plan decision is %q, expected %q", plan.Decision, DecisionReplace)
 	}
 
-	// Re-check shared assets with the media item known now (plans may come from Preview without it, or from API).
+	if err := s.verifyPlanBinding(ctx, plan, mediaItemID); err != nil {
+		return nil, err
+	}
+	// Re-check sharing in case an additional work was indexed after preview.
 	steps := s.protectSharedAssets(ctx, slices.Clone(plan.Steps), plan.Existing, plan.Incoming, plan.Number, mediaItemID)
 	var recycleSteps, installSteps, keepSteps []Step
 	var keptAssets []string
@@ -159,9 +166,6 @@ func (s *Service) Execute(ctx context.Context, plan *Plan, mediaItemID int64) (*
 
 	now := nowFunc().UTC()
 	recycleRoot := plan.RecycleRoot
-	if recycleRoot == "" {
-		recycleRoot = s.recycleRoot(plan.Existing, "")
-	}
 	runDir, runDirID, err := s.createRunRecycleDir(ctx, recycleRoot, firstNonEmpty(plan.Number, plan.Existing.Number, "work"), now)
 	if err != nil {
 		return nil, fmt.Errorf("创建回收目录失败: %w", err)
@@ -223,13 +227,17 @@ func (s *Service) Execute(ctx context.Context, plan *Plan, mediaItemID int64) (*
 	}
 
 	manifest := Manifest{
-		Version:    1,
-		Number:     plan.Number,
-		Summary:    strings.Join(plan.Reasons, "; "),
-		RecycleDir: runDir,
-		TargetDir:  plan.Existing.Dir,
-		Reasons:    plan.Reasons,
-		Warnings:   plan.Warnings,
+		Version:       2,
+		StorageScope:  plan.StorageScope,
+		MediaItemID:   mediaItemID,
+		LibraryRoot:   plan.LibraryRoot,
+		RecycleRoot:   recycleRoot,
+		Number:        plan.Number,
+		Summary:       strings.Join(plan.Reasons, "; "),
+		RecycleDir:    runDir,
+		TargetDir:     plan.Existing.Dir,
+		Reasons:       plan.Reasons,
+		Warnings:      plan.Warnings,
 		Moves:         performed,
 		KeptAssets:    keptAssets,
 		PreviousMedia: snapshot,
@@ -322,6 +330,9 @@ func (s *Service) Restore(ctx context.Context, recordID int64) (*RestoreResult, 
 	var manifest Manifest
 	if err := json.Unmarshal([]byte(rec.Reason), &manifest); err != nil {
 		return nil, fmt.Errorf("解析替换记录 %d 的恢复清单失败: %w", recordID, err)
+	}
+	if err := s.verifyManifestBinding(ctx, &manifest, rec); err != nil {
+		return nil, err
 	}
 	if len(manifest.Moves) == 0 {
 		return nil, fmt.Errorf("替换记录 %d 的恢复清单为空", recordID)
@@ -428,7 +439,22 @@ func (s *Service) moveFileWithIdentity(ctx context.Context, kind, action, fromPa
 	if fileID == "" {
 		fileID = firstNonEmpty(idInfo.ID, fromPath)
 	}
-	if err := s.client.Move(ctx, fileID, destDirID, s.Pacer); err != nil {
+	if err := s.Pacer.Act(ctx, "洗版移动: "+name); err != nil {
+		return MoveEntry{}, err
+	}
+	if s.Pacer != nil && s.Pacer.DryRun {
+		return MoveEntry{}, errors.New("洗版预演不能执行移动")
+	}
+	if idInfo.ID != "" {
+		ent, ok := s.lookupLiveStepEntry(ctx, make(map[string][]storage.Entry), fromPath, fileID, path.Dir(fromPath))
+		if !ok || ent.ID != idInfo.ID {
+			return MoveEntry{}, fmt.Errorf("移动前目标已变化: %s", fromPath)
+		}
+		if _, err := s.verifyLiveEntryIdentity(ctx, ent, idInfo.Size, idInfo.Mtime, idInfo.Fingerprint, fromPath); err != nil {
+			return MoveEntry{}, err
+		}
+	}
+	if err := s.client.Move(ctx, fileID, destDirID, nil); err != nil {
 		return MoveEntry{}, err
 	}
 	destPath := joinStoragePath(destDirPath, name)
@@ -703,6 +729,15 @@ func (s *Service) rollbackMoves(ctx context.Context, performed []MoveEntry) erro
 		origDirID, err := ensureDirPath(rbCtx, s.client, m.OrigDir, nil)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("rollback dir %s: %w", m.OrigDir, err))
+			continue
+		}
+		live, ok := s.lookupLiveStepEntry(rbCtx, make(map[string][]storage.Entry), m.DestPath, m.MovedID, m.DestDir)
+		if !ok || live.ID != m.MovedID {
+			errs = append(errs, fmt.Errorf("补偿移动时文件已变更: %s", m.DestPath))
+			continue
+		}
+		if _, err := s.verifyLiveEntryIdentity(rbCtx, live, m.Size, m.Mtime, m.Fingerprint, m.DestPath); err != nil {
+			errs = append(errs, err)
 			continue
 		}
 		if err := s.client.Move(rbCtx, m.MovedID, origDirID, nil); err != nil {

@@ -77,15 +77,17 @@ type InboxChildrenResponse struct {
 
 // InboxTargetItem identifies a user-selected inbox entry for prepare, organize, or dismiss operations.
 type InboxTargetItem struct {
-	articleParent string
-	SourceID      string `json:"source_id"`
-	SourceName    string `json:"source_name"`
-	InboxRef      string `json:"inbox_ref"`
-	RouteHint     string `json:"route_hint"`
-	ForceRoute    bool   `json:"force_route,omitempty"`
-	IsDir         bool   `json:"is_dir"`
-	Size          int64  `json:"size"`
-	Mtime         int64  `json:"mtime"`
+	articleParent         string
+	SourceID              string `json:"source_id"`
+	PlanID                int64  `json:"plan_id,omitempty"`
+	RequirePreviewVersion bool   `json:"-"`
+	SourceName            string `json:"source_name"`
+	InboxRef              string `json:"inbox_ref"`
+	RouteHint             string `json:"route_hint"`
+	ForceRoute            bool   `json:"force_route,omitempty"`
+	IsDir                 bool   `json:"is_dir"`
+	Size                  int64  `json:"size"`
+	Mtime                 int64  `json:"mtime"`
 }
 
 // InboxPrepareResult summarizes selective preparation into review_queue.
@@ -100,6 +102,7 @@ type InboxPrepareResult struct {
 // InboxOrganizeResult summarizes selective organization execution.
 type InboxOrganizeResult struct {
 	OK       bool             `json:"ok"`
+	PlanIDs  map[string]int64 `json:"plan_ids,omitempty"`
 	Approved int              `json:"approved"`
 	Failed   int              `json:"failed"`
 	Records  []db.HistoryItem `json:"records"`
@@ -403,6 +406,11 @@ func (e *Engine) PrepareInboxItems(ctx context.Context, targets []InboxTargetIte
 		if err != nil {
 			return err
 		}
+		backend := effectiveBackendName(cfg, client)
+		held, err := e.db.PendingReviewSources(ctx, backend, true)
+		if err != nil {
+			return err
+		}
 
 		for _, target := range resolved {
 			displayName := targetDisplayName(target)
@@ -413,6 +421,11 @@ func (e *Engine) PrepareInboxItems(ctx context.Context, targets []InboxTargetIte
 				break
 			}
 
+			if held[normalizeSourceID(backend, target.SourceID)] != 0 {
+				res.Failed++
+				res.Errors = append(res.Errors, displayName+" 已有指定范围或洗版任务，请到工作台核对后处理")
+				continue
+			}
 			rev, _, err := e.prepareTargetReview(ctx, client, cfg, scraperEng, advisor, reserved, isCD2, target, liveScrape)
 			if err != nil {
 				res.Failed++
@@ -450,6 +463,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 
 	res := &InboxOrganizeResult{
 		OK:      true,
+		PlanIDs: make(map[string]int64),
 		Records: []db.HistoryItem{},
 		Errors:  []string{},
 	}
@@ -472,6 +486,10 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 	defer closeIfCloser(client)
 
 	targets, reserved, err := e.prepareInboxTargets(ctx, client, cfg, targets)
+	if err != nil {
+		return nil, err
+	}
+	held, err := e.db.PendingReviewSources(ctx, effectiveBackendName(cfg, client), true)
 	if err != nil {
 		return nil, err
 	}
@@ -498,11 +516,14 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 	tgPromptsSent := 0
 	hitRisk := false
 
-	upsertPendingIfLive := func(rev *db.ReviewItem, wasPending bool) error {
+	upsertPendingIfLive := func(rev *db.ReviewItem, wasPending bool, plan *resourcePlan, entry storage.Entry) error {
 		if dryRun || rev == nil {
 			return nil
 		}
 		if err := e.db.UpsertReviewItem(runCtx, rev); err != nil {
+			return err
+		}
+		if err := e.persistTargetReviewSnapshot(runCtx, cfg, client, rev, plan, entry); err != nil {
 			return err
 		}
 		if !wasPending && tgPromptsSent < maxTelegramReviewPrompts {
@@ -550,12 +571,25 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 			execErr error
 		)
 
+		latest, err := e.latestOrganizePlanForSource(runCtx, sourceKey)
+		if err != nil {
+			res.Failed++
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, err))
+			continue
+		}
 		usePrepared := isPreparedPendingReview(existing)
 		if usePrepared && target.ForceRoute && effectiveReviewMediaType(existing) != routeHint {
 			usePrepared = false
 		}
-
-		if usePrepared {
+		if held[sourceID] != 0 && (!usePrepared || existing.PlanID != held[sourceID]) {
+			execErr = ErrNoValidSnapshot
+		} else if target.RequirePreviewVersion && target.PlanID == 0 && latest != nil && latest.Status != planStatusApplied {
+			execErr = ErrNoValidSnapshot
+		} else if target.PlanID != 0 && (latest == nil || latest.ID != target.PlanID) {
+			execErr = ErrPlanStale
+		} else if existing != nil && existing.Status == "dismissed" {
+			execErr = ErrReviewDismissed
+		} else if usePrepared {
 			effType := effectiveReviewMediaType(existing)
 			if effType == "" {
 				res.Failed++
@@ -568,7 +602,16 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: 刮削失败，已转入待确认队列", displayName))
 				continue
 			}
-			hist, execErr = e.approveOneWithDeps(runCtx, existing.ID, dryRun, cfg, client, pacer, runID, reserved)
+			hist, execErr = e.approveOneWithDeps(runCtx, existing.ID, dryRun, cfg, client, pacer, runID, reserved, target.PlanID)
+			res.PlanIDs[target.SourceID] = existing.PlanID
+		} else if !dryRun && latest != nil && (target.PlanID != 0 || latest.Status != planStatusApplied) {
+			// A dry run of an unprepared selection has a version, but no review_queue row.
+			// Never re-plan it during approval, even with PreviewBeforeLive disabled.
+			if wasPending {
+				execErr = ErrNoValidSnapshot
+			} else {
+				hist, execErr = e.approveSnapshot(runCtx, latest, false, cfg, client, pacer, runID, reserved)
+			}
 		} else {
 			rev, plan, entry, err := e.planTargetReview(runCtx, client, cfg, scraperEng, advisor, reserved, isCD2, target, liveScrape, !dryRun)
 			if err != nil {
@@ -584,8 +627,8 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 				}
 				continue
 			}
-			if plan.NeedsReview || strings.TrimSpace(plan.MediaType) == "" {
-				if upErr := upsertPendingIfLive(rev, wasPending); upErr != nil {
+			if plan.NeedsReview || plan.Conflict || strings.TrimSpace(plan.MediaType) == "" {
+				if upErr := upsertPendingIfLive(rev, wasPending, plan, entry); upErr != nil {
 					res.Failed++
 					res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, upErr))
 					continue
@@ -611,7 +654,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 						continue
 					}
 					rev.Reason = blockReason
-					if upErr := upsertPendingIfLive(rev, wasPending); upErr != nil {
+					if upErr := upsertPendingIfLive(rev, wasPending, plan, entry); upErr != nil {
 						res.Failed++
 						res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, upErr))
 						continue
@@ -626,7 +669,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 			}
 
 			if shouldReviewOnScrapeFail(cfg, plan.MediaType, plan.Movie) {
-				if upErr := upsertPendingIfLive(rev, wasPending); upErr != nil {
+				if upErr := upsertPendingIfLive(rev, wasPending, plan, entry); upErr != nil {
 					res.Failed++
 					res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, upErr))
 					continue
@@ -646,7 +689,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 						dupTitle := firstNonEmpty(dupHits[0].JavTitle, dupHits[0].JavNumber, dupHits[0].OriginalName)
 						dupReason := "命中库内疑似重复: " + dupTitle
 						rev.Reason = dupReason
-						if upErr := upsertPendingIfLive(rev, wasPending); upErr != nil {
+						if upErr := upsertPendingIfLive(rev, wasPending, plan, entry); upErr != nil {
 							res.Failed++
 							res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, upErr))
 							continue
@@ -662,16 +705,20 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 			}
 
 			if dryRun {
-				// Simulate directly without creating ghost pending rows in review_queue.
 				hist, execErr = e.simulatePlannedTargetIngest(runCtx, cfg, client, pacer, entry, rev.SourceDir, plan, reserved)
-			} else {
-				if upErr := e.db.UpsertReviewItem(runCtx, rev); upErr != nil {
-					res.Failed++
-					res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, upErr))
-					continue
+				if execErr == nil {
+					execErr = e.persistTargetReviewSnapshot(runCtx, cfg, client, rev, plan, entry)
+					res.PlanIDs[target.SourceID] = rev.PlanID
 				}
-				e.persistTargetReviewSnapshot(runCtx, cfg, client, rev, plan, entry)
-				hist, execErr = e.approveOneWithDeps(runCtx, rev.ID, false, cfg, client, pacer, runID, reserved)
+			} else if upErr := upsertPendingIfLive(rev, wasPending, plan, entry); upErr != nil {
+				execErr = upErr
+			} else if cfg.Engine.PreviewBeforeLive {
+				execErr = errors.New("已生成整理预览，请到工作台确认后执行")
+				if rec != nil {
+					rec.ReviewCount++
+				}
+			} else {
+				hist, execErr = e.approveOneWithDeps(runCtx, rev.ID, false, cfg, client, pacer, runID, reserved, rev.PlanID)
 			}
 		}
 
@@ -743,7 +790,7 @@ func (e *Engine) simulatePlannedTargetIngest(
 	if err != nil {
 		return nil, err
 	}
-	return e.executeIngestWithCover(ctx, cfg, client, pacer, entry, libDirID, joinDisplayPath(sourceDir, entry.Name), entry.Name, plan, 0, true, "工作台预演确认", reserved)
+	return e.executeIngestWithCover(ctx, cfg, client, pacer, entry, libDirID, joinDisplayPath(sourceDir, entry.Name), entry.Name, plan, 0, true, "工作台预演确认", reserved, 0)
 }
 
 // DismissInboxItems marks selected inbox entries as dismissed in review_queue without touching cloud files.
@@ -845,20 +892,23 @@ func (e *Engine) prepareTargetReview(
 	if err := e.db.UpsertReviewItem(ctx, rev); err != nil {
 		return nil, plan, err
 	}
-	e.persistTargetReviewSnapshot(ctx, cfg, client, rev, plan, entry)
+	if err := e.persistTargetReviewSnapshot(ctx, cfg, client, rev, plan, entry); err != nil {
+		return nil, plan, err
+	}
 	return rev, plan, nil
 }
 
 // persistTargetReviewSnapshot stores a fresh planned snapshot for a selected-inbox review item (superseding old ones).
-func (e *Engine) persistTargetReviewSnapshot(ctx context.Context, cfg config.AppConfig, client storage.Client, rev *db.ReviewItem, plan *resourcePlan, entry storage.Entry) {
+func (e *Engine) persistTargetReviewSnapshot(ctx context.Context, cfg config.AppConfig, client storage.Client, rev *db.ReviewItem, plan *resourcePlan, entry storage.Entry) error {
 	if rev == nil || plan == nil {
-		return
+		return ErrNoValidSnapshot
 	}
 	var files []storage.Entry
 	if strings.TrimSpace(rev.FilesJSON) != "" {
 		_ = json.Unmarshal([]byte(rev.FilesJSON), &files)
 	}
 	in := planSnapshotInput{
+		Review:     rev,
 		Cfg:        cfg,
 		Backend:    effectiveBackendName(cfg, client),
 		SourceDir:  rev.SourceDir,
@@ -871,7 +921,11 @@ func (e *Engine) persistTargetReviewSnapshot(ctx context.Context, cfg config.App
 	if mt := strings.ToLower(strings.TrimSpace(rev.ManualType)); mt != "" {
 		in.ExplicitCategoryID = mt
 	}
-	e.persistReviewSnapshot(ctx, 0, rev.SourceKey, in)
+	rev.PlanID = e.persistReviewSnapshot(ctx, 0, rev.SourceKey, in)
+	if rev.PlanID == 0 {
+		return ErrNoValidSnapshot
+	}
+	return nil
 }
 
 func (e *Engine) planTargetReview(

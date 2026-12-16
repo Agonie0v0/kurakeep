@@ -443,7 +443,11 @@ func TestAudit_DuplicatesSharedDirEmptyIDsAndAutoResolve(t *testing.T) {
 		RunID: 2, Ts: 201, MediaType: "cn", Action: "ingested",
 		OriginalName: "无ID影片B", TargetDir: "/library/cn/无ID影片2", Fingerprint: "cn:emptyid",
 	}
-	for _, h := range []*db.HistoryItem{h1, h2, hSibling, hEmpty1, hEmpty2} {
+	for _, h := range []*db.HistoryItem{h1, h2, hSibling} {
+		h.FileSize *= 1024 * 1024
+		seedDuplicateHistory(t, database, ms, h)
+	}
+	for _, h := range []*db.HistoryItem{hEmpty1, hEmpty2} {
 		if err := database.InsertHistory(ctx, h); err != nil {
 			t.Fatalf("InsertHistory: %v", err)
 		}
@@ -484,6 +488,18 @@ func TestAudit_DuplicatesSharedDirEmptyIDsAndAutoResolve(t *testing.T) {
 	}
 	if !ms.exists(sharedActorDir) || !ms.exists(f1) || !ms.exists(fOther) {
 		t.Fatalf("shared directory and sibling files MUST survive duplicate cleanup")
+	}
+	itemID, err := database.MediaItemIDForHistory(ctx, h1.ID, h1.StorageScope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := database.GetMediaItem(ctx, itemID)
+	if err != nil || item.PrimaryFileID != f1 || item.QualityTier != "4K" {
+		t.Fatalf("retained item: %+v %v", item, err)
+	}
+	files, err := database.ListMediaFiles(ctx, itemID)
+	if err != nil || len(files) != 1 || files[0].StorageFileID != f1 {
+		t.Fatalf("retained files: %+v %v", files, err)
 	}
 
 	// 2. Resolving record with empty TargetDirID & PrimaryFileID must fail with error instead of fake-marking deleted_dup.

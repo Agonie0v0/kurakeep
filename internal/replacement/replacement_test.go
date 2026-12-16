@@ -537,8 +537,8 @@ func TestExecuteAndRestore_LocalClientAndRealDB(t *testing.T) {
 			Number: "abc-1",
 			Dir:    "/lib/ABC-001",
 			Files: []VideoFile{
-				{Path: "/lib/ABC-001/ABC-001-CD1.mp4", Size: 1000, Quality: "720p"},
-				{Path: "/lib/ABC-001/ABC-001-CD2.mp4", Size: 1000, Quality: "720p"},
+				{Path: "/lib/ABC-001/ABC-001-CD1.mp4", Quality: "720p"},
+				{Path: "/lib/ABC-001/ABC-001-CD2.mp4", Quality: "720p"},
 			},
 			Assets: []string{
 				"/lib/ABC-001/ABC-001-CD1.srt",
@@ -567,7 +567,7 @@ func TestExecuteAndRestore_LocalClientAndRealDB(t *testing.T) {
 		t.Fatalf("Decision = %q, reasons=%v", plan.Decision, plan.Reasons)
 	}
 
-	res, err := svc.Execute(ctx, plan, 42)
+	res, err := svc.Execute(ctx, plan, 0)
 	if err != nil {
 		t.Fatalf("Execute error = %v", err)
 	}
@@ -611,7 +611,7 @@ func TestExecuteAndRestore_LocalClientAndRealDB(t *testing.T) {
 	}
 
 	// Verify DB record and JSON manifest.
-	recs, err := svc.List(ctx, StatusReplaced, 42, 10)
+	recs, err := svc.List(ctx, StatusReplaced, 0, 10)
 	if err != nil || len(recs) != 1 {
 		t.Fatalf("List error=%v len=%d", err, len(recs))
 	}
@@ -679,7 +679,7 @@ func TestExecuteAndRestore_SameFilenameOccupancy(t *testing.T) {
 	plan, err := svc.Preview(ctx, PreviewRequest{
 		Existing: Version{
 			Number: "SSIS-001",
-			Files:  []VideoFile{{Path: "/lib/SSIS-001/SSIS-001.mp4", Size: 1000, Quality: "720p"}},
+			Files:  []VideoFile{{Path: "/lib/SSIS-001/SSIS-001.mp4", Size: int64(len("old-720p-bytes")), Quality: "720p"}},
 		},
 		Incoming: Version{
 			Number: "SSIS-001",
@@ -690,7 +690,7 @@ func TestExecuteAndRestore_SameFilenameOccupancy(t *testing.T) {
 		t.Fatalf("Preview failed: decision=%v err=%v", plan.Decision, err)
 	}
 
-	res, err := svc.Execute(ctx, plan, 1)
+	res, err := svc.Execute(ctx, plan, 0)
 	if err != nil {
 		t.Fatalf("Execute error = %v", err)
 	}
@@ -714,6 +714,10 @@ type failingMoveClient struct {
 	failOnMove int32
 	moves      atomic.Int32
 	err        error
+}
+
+func (c *failingMoveClient) StorageInstanceID() string {
+	return c.Client.(storage.InstanceIDProvider).StorageInstanceID()
 }
 
 func (c *failingMoveClient) Move(ctx context.Context, id, targetDirID string, pacer *storage.Pacer) error {
@@ -754,8 +758,8 @@ func TestExecute_InterruptionRollback(t *testing.T) {
 			Existing: Version{
 				Number: "ABC-001",
 				Files: []VideoFile{
-					{Path: "/lib/ABC-001/ABC-001-CD1.mp4", Size: 1000, Quality: "720p"},
-					{Path: "/lib/ABC-001/ABC-001-CD2.mp4", Size: 1000, Quality: "720p"},
+					{Path: "/lib/ABC-001/ABC-001-CD1.mp4", Quality: "720p"},
+					{Path: "/lib/ABC-001/ABC-001-CD2.mp4", Quality: "720p"},
 				},
 			},
 			Incoming: Version{
@@ -767,7 +771,7 @@ func TestExecute_InterruptionRollback(t *testing.T) {
 			t.Fatalf("Preview failed: %v %+v", err, plan)
 		}
 
-		if _, err := svc.Execute(ctx, plan, 7); err == nil {
+		if _, err := svc.Execute(ctx, plan, 0); err == nil {
 			t.Fatalf("expected Execute to fail on 3rd move")
 		}
 
@@ -803,7 +807,7 @@ func TestExecute_InterruptionRollback(t *testing.T) {
 		plan, err := svc.Preview(ctx, PreviewRequest{
 			Existing: Version{
 				Number: "DEF-002",
-				Files:  []VideoFile{{Path: "/lib/DEF-002/DEF-002.mp4", Size: 1000, Quality: "720p"}},
+				Files:  []VideoFile{{Path: "/lib/DEF-002/DEF-002.mp4", Quality: "720p"}},
 			},
 			Incoming: Version{
 				Number: "DEF-002",
@@ -813,7 +817,7 @@ func TestExecute_InterruptionRollback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := svc.Execute(ctx, plan, 8); err == nil {
+		if _, err := svc.Execute(ctx, plan, 0); err == nil {
 			t.Fatalf("expected Execute to fail when DB fails")
 		}
 		if !fileExists(root, "/lib/DEF-002/DEF-002.mp4") || !fileExists(root, "/inbox/DEF-002-4K.mp4") {
@@ -877,6 +881,7 @@ func (f *fake115Client) addFile(dirPath, name, id string) {
 	f.files[id] = &fake115File{id: id, name: name, parentID: dirID}
 }
 
+func (f *fake115Client) StorageInstanceID() string            { return "115:test" }
 func (f *fake115Client) BackendName() string                  { return config.Backend115 }
 func (f *fake115Client) TestConnection(context.Context) error { return nil }
 func (f *fake115Client) ResolveDir(_ context.Context, ref string) (string, error) {
@@ -970,7 +975,7 @@ func TestExecuteAndRestore_OpaqueIDBackend(t *testing.T) {
 		t.Fatalf("Preview failed: %v %+v", err, plan)
 	}
 
-	res, err := svc.Execute(ctx, plan, 99)
+	res, err := svc.Execute(ctx, plan, 0)
 	if err != nil {
 		t.Fatalf("Execute error = %v", err)
 	}
@@ -1027,7 +1032,7 @@ func TestExecuteAndRestore_IdentityVerificationRejectsSwaps(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if _, err := svc.Execute(ctx, plan, 10); err == nil {
+		if _, err := svc.Execute(ctx, plan, 0); err == nil {
 			t.Fatalf("expected Execute to reject modified incoming source file")
 		}
 		// Zero moves: old file and swapped incoming file remain in original places, no recycle dir created.
@@ -1065,7 +1070,7 @@ func TestExecuteAndRestore_IdentityVerificationRejectsSwaps(t *testing.T) {
 		if err != nil || plan.Decision != DecisionReplace {
 			t.Fatalf("Preview failed: %v %+v", err, plan)
 		}
-		res, err := svc.Execute(ctx, plan, 11)
+		res, err := svc.Execute(ctx, plan, 0)
 		if err != nil {
 			t.Fatalf("Execute failed: %v", err)
 		}
@@ -1112,7 +1117,7 @@ func TestExecuteAndRestore_IdentityVerificationRejectsSwaps(t *testing.T) {
 		if err != nil || plan.Decision != DecisionReplace {
 			t.Fatalf("Preview failed: %v %+v", err, plan)
 		}
-		res, err := svc.Execute(ctx, plan, 12)
+		res, err := svc.Execute(ctx, plan, 0)
 		if err != nil {
 			t.Fatalf("Execute failed: %v", err)
 		}
@@ -1132,7 +1137,6 @@ func TestExecuteAndRestore_IdentityVerificationRejectsSwaps(t *testing.T) {
 		}
 	})
 }
-
 
 // --- v2.0.2 hardening (Astra v2.0.1 review, Section 7) ---
 
@@ -1378,8 +1382,8 @@ func TestV202_SharedAssetsKept(t *testing.T) {
 		writeTestFile(t, root, "/lib/ABC-300/movie.nfo", "own-nfo")
 		writeTestFile(t, root, "/inbox/ABC-300-4K.mp4", "new")
 
-		a := &db.MediaItem{Number: "ABC-300", CategoryID: "jav", TargetDir: "/lib/ABC-300"}
-		b := &db.MediaItem{Number: "XYZ-999", CategoryID: "jav", TargetDir: "/lib/XYZ-999"}
+		a := &db.MediaItem{StorageScope: client.StorageInstanceID(), Number: "ABC-300", CategoryID: "jav", TargetDir: "/lib/ABC-300"}
+		b := &db.MediaItem{StorageScope: client.StorageInstanceID(), Number: "XYZ-999", CategoryID: "jav", TargetDir: "/lib/XYZ-999"}
 		for _, it := range []*db.MediaItem{a, b} {
 			if err := database.UpsertMediaItem(ctx, it); err != nil {
 				t.Fatal(err)
@@ -1428,8 +1432,8 @@ func TestV202_SharedAssetsKept(t *testing.T) {
 		writeTestFile(t, root, "/lib/ABC-302/ABC-302.mp4", "old")
 		writeTestFile(t, root, "/lib/ABC-302/fanart.jpg", "shared-fanart")
 		writeTestFile(t, root, "/inbox/ABC-302-4K.mp4", "new")
-		a := &db.MediaItem{Number: "ABC-302", CategoryID: "jav", TargetDir: "/lib/ABC-302"}
-		b := &db.MediaItem{Number: "XYZ-998", CategoryID: "jav", TargetDir: "/lib/XYZ-998"}
+		a := &db.MediaItem{StorageScope: client.StorageInstanceID(), Number: "ABC-302", CategoryID: "jav", TargetDir: "/lib/ABC-302"}
+		b := &db.MediaItem{StorageScope: client.StorageInstanceID(), Number: "XYZ-998", CategoryID: "jav", TargetDir: "/lib/XYZ-998"}
 		for _, it := range []*db.MediaItem{a, b} {
 			if err := database.UpsertMediaItem(ctx, it); err != nil {
 				t.Fatal(err)
@@ -1438,7 +1442,8 @@ func TestV202_SharedAssetsKept(t *testing.T) {
 		if err := database.UpsertMediaAsset(ctx, &db.MediaAsset{MediaItemID: b.ID, Kind: "fanart", LocalPath: "/lib/ABC-302/fanart.jpg", Status: "present"}); err != nil {
 			t.Fatal(err)
 		}
-		plan, err := svc.Preview(ctx, PreviewRequest{ // no MediaItemID (e.g. engine/API plan)
+		plan, err := svc.Preview(ctx, PreviewRequest{
+			MediaItemID: a.ID,
 			Existing: Version{Number: "ABC-302", Files: []VideoFile{{Path: "/lib/ABC-302/ABC-302.mp4", Quality: "720p"}},
 				Assets: []string{"/lib/ABC-302/fanart.jpg"}},
 			Incoming: Version{Number: "ABC-302", Files: []VideoFile{{Path: "/inbox/ABC-302-4K.mp4", Quality: "4k"}}},
@@ -1512,7 +1517,7 @@ func TestV202_MultiPartInstallSyncsDBAndRestoreReverts(t *testing.T) {
 	writeTestFile(t, root, "/inbox/ABC-500/ABC-500-CD1.mp4", bigContent('1', 4000))
 	writeTestFile(t, root, "/inbox/ABC-500/ABC-500-CD2.mp4", bigContent('2', 3000))
 
-	mi := &db.MediaItem{Number: "ABC-500", CategoryID: "jav", TargetDir: "/lib/ABC-500", TargetDirID: "/lib/ABC-500",
+	mi := &db.MediaItem{StorageScope: client.StorageInstanceID(), Number: "ABC-500", CategoryID: "jav", TargetDir: "/lib/ABC-500", TargetDirID: "/lib/ABC-500",
 		QualityTier: "720p", HasSubtitle: true, FileSize: int64(len(oldContent)), PrimaryFileID: "/lib/ABC-500/ABC-500.mp4"}
 	if err := database.UpsertMediaItem(ctx, mi); err != nil {
 		t.Fatal(err)

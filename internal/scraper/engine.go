@@ -13,10 +13,15 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/scraper/plugins"
 	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
+	"github.com/Agonie0v0/kurakeep/internal/scraper/ratelimit"
+	"github.com/Agonie0v0/kurakeep/internal/tpdb"
 )
 
 // ErrAllProvidersFailed is returned (wrapped) when every queried provider failed (as opposed to "not found").
 var ErrAllProvidersFailed = errors.New("scraper: all providers failed")
+
+// ErrNoProviders means the active sources cannot handle this query.
+var ErrNoProviders = errors.New("scraper: no applicable providers configured")
 
 // ErrNoURLProvider is returned by ScrapeURL when no provider recognises the URL.
 var ErrNoURLProvider = errors.New("scraper: no provider recognises this url")
@@ -34,6 +39,7 @@ type ScrapeOptions struct {
 	Oshash       string // StashDB fingerprints
 	Phash        string
 	NoCache      bool
+	OnlineOnly   bool // exclude local filesystem lookups for the number-only HTTP API
 }
 
 func (o *ScrapeOptions) get() ScrapeOptions {
@@ -182,9 +188,12 @@ func (e *Engine) optionsFor(name string) (providers.Options, error) {
 		headers[k] = v
 	}
 	up := strings.ToUpper(strings.TrimSpace(name))
+	if up == tpdb.ProviderName && strings.TrimSpace(s.BaseURL) == "" {
+		s.BaseURL = tpdb.DefaultBaseURL
+	}
 	return providers.Options{
 		BaseURL:   s.BaseURL,
-		HTTP:      &govDoer{name: up, client: client, lim: make(chan struct{}, conc), rate: sharedRateLimiter(up, s.BaseURL, s.RateLimitRPS), flight: &e.flight, timeout: timeout},
+		HTTP:      &govDoer{name: up, client: client, lim: make(chan struct{}, conc), rate: ratelimit.Shared(up, s.BaseURL, s.RateLimitRPS), flight: &e.flight, timeout: timeout},
 		UserAgent: firstNonEmpty(s.UserAgent, e.cfg.UserAgent),
 		Cookie:    firstNonEmpty(s.Cookie, e.cfg.Cookie),
 		Headers:   headers,
@@ -311,6 +320,11 @@ func (e *Engine) callSearch(ctx context.Context, st *pstate, q providers.Query, 
 	if !st.br.allow() {
 		return nil, false, fmt.Errorf("%w (%s, %s left)", ErrCoolingDown, st.name, st.br.remaining().Round(time.Second))
 	}
+	// A filename is not a content identity. Keep both fingerprint types distinct
+	// in the persistent cache and the in-flight request key, including empty slots.
+	if q.Oshash != "" || q.Phash != "" {
+		cacheKey = fmt.Sprintf("fingerprint:%q:%q:%q", cacheKey, q.Oshash, q.Phash)
+	}
 	storageKey := cacheKeyPrefix + cacheKey
 	if e.cacheEnabled(noCache, st.name) {
 		if raw, ok, cerr := e.cfg.Cache.Get(ctx, st.name, storageKey); cerr == nil && ok {
@@ -321,7 +335,7 @@ func (e *Engine) callSearch(ctx context.Context, st *pstate, q providers.Query, 
 			}
 		}
 	}
-	v, ferr, _ := e.opFlt.Do(st.name+"\x00s\x00"+cacheKey+"\x00"+q.Dir+q.Oshash+q.Phash, func() (any, error) {
+	v, ferr, _ := e.opFlt.Do(st.name+"\x00s\x00"+cacheKey+"\x00"+q.Dir, func() (any, error) {
 		octx, cancel := context.WithTimeout(context.WithoutCancel(ctx), st.timeout)
 		defer cancel()
 		return st.prov.Search(octx, q)

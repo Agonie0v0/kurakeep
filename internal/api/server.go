@@ -118,6 +118,7 @@ type Server struct {
 
 	openAPIRateMu  sync.Mutex
 	openAPIRate    map[int64]*openAPITokenBucket
+	metadataSlots  chan struct{}
 	openAPITasksMu sync.Mutex
 	openAPITasks   map[string]*openAPITask
 }
@@ -131,10 +132,11 @@ func NewServer(database *db.DB, eng *engine.Engine, opts ...ServerOption) (*Serv
 		return nil, errors.New("api: engine is nil")
 	}
 	s := &Server{
-		db:           database,
-		engine:       eng,
-		openAPIRate:  make(map[int64]*openAPITokenBucket),
-		openAPITasks: make(map[string]*openAPITask),
+		db:            database,
+		engine:        eng,
+		openAPIRate:   make(map[int64]*openAPITokenBucket),
+		metadataSlots: make(chan struct{}, 2),
+		openAPITasks:  make(map[string]*openAPITask),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -204,6 +206,7 @@ func (s *Server) buildRouter() chi.Router {
 
 		api.Route("/integrations", func(ext chi.Router) {
 			ext.With(s.requireOpenAPIAuth("metadata")).Post("/metadata/scrape", s.handleIntegrationMetadataScrape)
+			ext.With(s.requireOpenAPIAuth("metadata")).Post("/metadata/scrape/extended", s.handleIntegrationMetadataScrapeExtended)
 			ext.With(s.requireOpenAPIAuth("metadata")).Post("/metadata/batch", s.handleIntegrationMetadataBatch)
 			ext.With(s.requireOpenAPIAuth("metadata")).Get("/metadata/search", s.handleIntegrationMetadataSearch)
 			ext.With(s.requireOpenAPIAuth("organize")).Post("/organize/submit", s.handleIntegrationOrganizeSubmit)

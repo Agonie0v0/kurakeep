@@ -248,6 +248,15 @@ func TestSendTelegramReviewPrompt(t *testing.T) {
 	if err := n.SendTelegramReviewPrompt(context.Background(), 0, "invalid"); err == nil {
 		t.Fatal("expected error for reviewID=0")
 	}
+	if err := n.SendTelegramReviewPreview(t.Context(), 42, 123, "preview"); err != nil {
+		t.Fatal(err)
+	}
+	markup := body["reply_markup"].(map[string]any)
+	button := markup["inline_keyboard"].([]any)[0].([]any)[0].(map[string]any)
+	action, reviewID, planID, ok := parseReviewCallbackData(button["callback_data"].(string))
+	if !ok || action != "approve" || reviewID != 42 || planID != 123 {
+		t.Fatalf("incorrect preview binding: %v", button)
+	}
 }
 
 func TestNotifyRunCompletedSkipRulesAndErrorAlert(t *testing.T) {

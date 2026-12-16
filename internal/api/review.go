@@ -67,6 +67,7 @@ func (s *Server) handleRescrapeReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		PlanID       int64    `json:"plan_id"`
 		Number       string   `json:"number"`
 		Title        string   `json:"title"`
 		Type         string   `json:"type"`
@@ -82,6 +83,7 @@ func (s *Server) handleRescrapeReview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	updated, err := s.engine.RescrapeReviewItemDetailed(r.Context(), id, engine.ReviewRescrapeOptions{
+		PlanID:       req.PlanID,
 		Number:       req.Number,
 		MediaType:    req.Type,
 		Provider:     req.Provider,
@@ -144,6 +146,7 @@ func (s *Server) handleApproveReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		PlanID int64 `json:"plan_id"`
 		DryRun *bool `json:"dry_run"`
 	}
 	if err := readOptionalJSON(r, &req); err != nil {
@@ -156,12 +159,16 @@ func (s *Server) handleApproveReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rec, err := s.engine.ApproveReviewItem(r.Context(), id, dryRun)
+	if !dryRun && req.PlanID <= 0 {
+		writeError(w, http.StatusConflict, engine.ErrNoValidSnapshot.Error())
+		return
+	}
+	rec, err := s.engine.ApproveReviewItemVersion(r.Context(), id, dryRun, req.PlanID)
 	if err != nil {
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			writeError(w, http.StatusNotFound, "待确认条目不存在")
-		case errors.Is(err, engine.ErrAlreadyRunning), errors.Is(err, engine.ErrMaintenanceBusy):
+		case errors.Is(err, engine.ErrAlreadyRunning), errors.Is(err, engine.ErrMaintenanceBusy), errors.Is(err, engine.ErrPlanStale), errors.Is(err, engine.ErrNoValidSnapshot):
 			writeError(w, http.StatusConflict, err.Error())
 		case errors.Is(err, engine.ErrNotConfigured):
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -195,8 +202,9 @@ func (s *Server) handleDismissReview(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleApproveReviewBatch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		IDs    []int64 `json:"ids"`
-		DryRun *bool   `json:"dry_run"`
+		IDs     []int64         `json:"ids"`
+		PlanIDs map[int64]int64 `json:"plan_ids"`
+		DryRun  *bool           `json:"dry_run"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
@@ -212,7 +220,11 @@ func (s *Server) handleApproveReviewBatch(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	approved, failed, errs := s.engine.ApproveReviewBatch(r.Context(), req.IDs, dryRun)
+	if !dryRun && len(req.PlanIDs) == 0 {
+		writeError(w, http.StatusConflict, engine.ErrNoValidSnapshot.Error())
+		return
+	}
+	approved, failed, errs := s.engine.ApproveReviewBatchVersions(r.Context(), req.IDs, dryRun, req.PlanIDs)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       failed == 0,
 		"approved": approved,

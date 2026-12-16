@@ -244,14 +244,15 @@ func (d *Downloader) DownloadImage(ctx context.Context, rawURL string) (image.Im
 	if int64(len(data)) > limit {
 		return nil, nil, fmt.Errorf("image too large: exceeds %d bytes", limit)
 	}
-	img, err := decodeImage(data)
+	img, err := DecodeImage(data)
 	if err != nil {
 		return nil, nil, err
 	}
 	return img, data, nil
 }
 
-func decodeImage(data []byte) (image.Image, error) {
+// DecodeImage validates the content type and pixel budget before decoding image data.
+func DecodeImage(data []byte) (image.Image, error) {
 	head := data
 	if len(head) > 512 {
 		head = head[:512]

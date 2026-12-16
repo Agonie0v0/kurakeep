@@ -12,6 +12,7 @@ import (
 
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
+	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
 func TestReplacementPreviewExecuteRecordsAndRestore(t *testing.T) {
@@ -270,7 +271,6 @@ func TestReplacementAPI_RejectsSwappedSourceAndSwappedRestoreTarget(t *testing.T
 	}
 }
 
-
 // v2.0.2: API preview hydrated from a media item whose media_files.fingerprint holds a work dedup key; execute
 // syncs media_items/media_files to the installed version and API restore reverts them to the original files.
 func TestReplacementAPI_MediaItemSyncOnExecuteAndRestore(t *testing.T) {
@@ -316,7 +316,11 @@ func TestReplacementAPI_MediaItemSyncOnExecuteAndRestore(t *testing.T) {
 	})
 
 	ctx := t.Context()
-	mi := &db.MediaItem{Number: "SSIS-201", CategoryID: "jav", TargetDir: "/library/SSIS-201", QualityTier: "1080p", FileSize: 9, PrimaryFileID: "/library/SSIS-201/SSIS-201.mp4"}
+	lc, err := storage.NewLocalClient(localRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mi := &db.MediaItem{StorageScope: lc.StorageInstanceID(), Number: "SSIS-201", CategoryID: "jav", TargetDir: "/library/SSIS-201", QualityTier: "1080p", FileSize: 9, PrimaryFileID: "/library/SSIS-201/SSIS-201.mp4"}
 	if err := database.UpsertMediaItem(ctx, mi); err != nil {
 		t.Fatal(err)
 	}

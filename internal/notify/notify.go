@@ -431,6 +431,10 @@ func (n *Notifier) sendTelegram(ctx context.Context, text string) error {
 
 // SendTelegramReviewPrompt sends an interactive review message with inline approve/dismiss buttons.
 func (n *Notifier) SendTelegramReviewPrompt(ctx context.Context, reviewID int64, text string) error {
+	return n.SendTelegramReviewPreview(ctx, reviewID, 0, text)
+}
+
+func (n *Notifier) SendTelegramReviewPreview(ctx context.Context, reviewID, planID int64, text string) error {
 	if n == nil {
 		return errors.New("通知服务未初始化")
 	}
@@ -440,13 +444,17 @@ func (n *Notifier) SendTelegramReviewPrompt(ctx context.Context, reviewID int64,
 	if !n.opts.TelegramEnabled {
 		return errors.New("Telegram 通知渠道未启用")
 	}
+	approveData := fmt.Sprintf("kk:approve:%d", reviewID)
+	if planID > 0 {
+		approveData += fmt.Sprintf(":%d", planID)
+	}
 	payload := telegramSendMessageReq{
 		ChatID: n.opts.TelegramChatID,
 		Text:   strings.TrimSpace(text),
 		ReplyMarkup: &telegramInlineKeyboardMarkup{
 			InlineKeyboard: [][]telegramInlineKeyboardButton{
 				{
-					{Text: "批准入库", CallbackData: fmt.Sprintf("kk:approve:%d", reviewID)},
+					{Text: "批准入库", CallbackData: approveData},
 					{Text: "忽略", CallbackData: fmt.Sprintf("kk:dismiss:%d", reviewID)},
 				},
 			},

@@ -11,45 +11,8 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
-// storageInstanceID returns a stable identity of the storage namespace the client operates on.
-// local: "local:<real root>", cd2: "cd2:<host:port>", 115: "115:<uid>". Empty when unknown.
 func storageInstanceID(cfg config.AppConfig, client storage.Client) string {
-	if client != nil {
-		if p, ok := client.(storage.InstanceIDProvider); ok {
-			if id := strings.TrimSpace(p.StorageInstanceID()); id != "" {
-				return id
-			}
-		}
-	}
-	backend := strings.ToLower(strings.TrimSpace(cfg.Backend))
-	if backend == "" && client != nil {
-		backend = strings.ToLower(strings.TrimSpace(client.BackendName()))
-	}
-	switch backend {
-	case config.BackendLocal:
-		root := strings.TrimSpace(cfg.LocalRoot)
-		if root == "" {
-			return ""
-		}
-		return "local:" + strings.ReplaceAll(root, `\`, "/")
-	case config.Backend115:
-		cred, err := storage.Parse115Cookie(cfg.Cookies115)
-		if err != nil || cred == nil {
-			return ""
-		}
-		uid := cred.UID
-		if i := strings.IndexByte(uid, '_'); i > 0 {
-			uid = uid[:i]
-		}
-		return "115:" + uid
-	case config.BackendCD2, "":
-		target, _ := storage.NormalizeCd2Address(cfg.Cd2Address)
-		if target == "" {
-			return ""
-		}
-		return "cd2:" + strings.ToLower(target)
-	}
-	return backend + ":"
+	return storage.InstanceID(cfg, client)
 }
 
 // fileIdentity captures the live identity of a storage entry for later verification.

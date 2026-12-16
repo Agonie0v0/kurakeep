@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -613,8 +614,49 @@ func (s *Service) syncActorsFromItem(ctx context.Context, itemID int64, actorNam
 	_ = s.db.SetMediaActors(ctx, itemID, links)
 }
 
-func (s *Service) recordAsset(ctx context.Context, itemID int64, kind, key, sourceURL, localPath, cloudFileID, cacheFile, status, provider, errMsg string, w, h int, size int64) {
-	s.recordAssetWithMeta(ctx, itemID, kind, key, sourceURL, localPath, cloudFileID, cacheFile, status, provider, errMsg, w, h, size, 0, "")
+// Keep the bytes we delivered as the expected contents. An unrelated file can
+// appear at the same path before ListDir returns and must fail later checks.
+func targetDeliveryIdentity(ctx context.Context, ic *itemContext, delivered []string, rel string, data []byte) fileIdentity {
+	if ic.client == nil || ic.item.TargetDirID == "" || !slices.Contains(delivered, "cloud:"+rel) {
+		return fileIdentity{}
+	}
+	parent := ic.item.TargetDirID
+	parts := strings.Split(rel, "/")
+	for i, name := range parts {
+		entries, err := ic.client.ListDir(ctx, parent)
+		if err != nil {
+			return fileIdentity{}
+		}
+		idx := slices.IndexFunc(entries, func(e storage.Entry) bool { return e.Name == name })
+		if idx < 0 {
+			return fileIdentity{}
+		}
+		e := entries[idx]
+		if i == len(parts)-1 {
+			if e.IsDir || e.Size != int64(len(data)) {
+				return fileIdentity{}
+			}
+			return fileIdentity{name: e.Name, id: e.ID, size: e.Size, mtime: e.Mtime, fp: fmt.Sprintf("sha256:%x", sha256.Sum256(data))}
+		}
+		if !e.IsDir {
+			return fileIdentity{}
+		}
+		parent = e.ID
+	}
+	return fileIdentity{}
+}
+
+func (s *Service) recordArtworkDelivery(ctx context.Context, ic *itemContext, delivered []string, rel string, data []byte, kind, key, sourceURL, cacheFile, provider string, w, h int) {
+	status := "present"
+	if len(delivered) == 0 {
+		status = "failed"
+	}
+	target := targetDeliveryIdentity(ctx, ic, delivered, rel, data)
+	var localPath string
+	if slices.Contains(delivered, "cloud:"+rel) {
+		localPath = joinSlash(ic.item.TargetDir, rel)
+	}
+	s.recordAssetWithMeta(ctx, ic.item.ID, kind, key, sourceURL, localPath, target.id, cacheFile, status, provider, "", w, h, int64(len(data)), target.mtime, target.fp)
 }
 
 func (s *Service) recordAssetWithMeta(ctx context.Context, itemID int64, kind, key, sourceURL, localPath, cloudFileID, cacheFile, status, provider, errMsg string, w, h int, size, mtime int64, fingerprint string) {

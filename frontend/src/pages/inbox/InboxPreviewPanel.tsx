@@ -18,6 +18,7 @@ import { Badge, Button, Callout, Cluster, InlineRow, Skeleton, Stack } from '../
 import {
   formatRouteLabel,
   getCategoryMeta,
+  organizeModeLabel,
   useCategories,
 } from '../../lib/categories';
 import {
@@ -282,6 +283,8 @@ export function InboxPreviewPanel({
                   <span className="stitch-pill is-brand mono">{displayCode}</span>
                 ) : null}
                 <TypeBadge type={draft.type} />
+                {review.organize_mode && <Badge variant="brand">{organizeModeLabel(review.organize_mode)}</Badge>}
+                {review.plan_status === 'draft' && <Badge variant="warn">待核对</Badge>}
                 {norm.partBadges.map((p) => (
                   <Badge key={p} variant="brand">
                     {p}

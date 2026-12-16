@@ -931,10 +931,11 @@ func TestSandboxReviewHistoryExportDashboardSSEAndSPA(t *testing.T) {
 		t.Fatalf("expected 2 scanned items, got %s", raw)
 	}
 
-	var javItemID, cnItemID int64
+	var javItemID, cnItemID, initialPlanID int64
 	for _, it := range scanRes.Items {
 		if it.DetectedType == "jav" {
 			javItemID = it.ID
+			initialPlanID = it.PlanID
 		} else {
 			cnItemID = it.ID
 		}
@@ -948,7 +949,18 @@ func TestSandboxReviewHistoryExportDashboardSSEAndSPA(t *testing.T) {
 		t.Fatalf("rescrape status = %d, body=%s", resp.StatusCode, raw)
 	}
 
-	resp, _ = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/review/%d/approve", javItemID), map[string]any{"dry_run": false})
+	var revised db.ReviewItem
+	if err := json.Unmarshal(raw, &revised); err != nil || revised.PlanID == 0 || revised.PlanID == initialPlanID {
+		t.Fatalf("rescrape must return a new preview version: %s", raw)
+	}
+	approveURL := fmt.Sprintf("/api/review/%d/approve", javItemID)
+	for _, id := range []int64{0, initialPlanID} {
+		resp, raw = env.doJSON(t, http.MethodPost, approveURL, map[string]any{"dry_run": false, "plan_id": id})
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("old preview %d = %d, %s", id, resp.StatusCode, raw)
+		}
+	}
+	resp, _ = env.doJSON(t, http.MethodPost, approveURL, map[string]any{"dry_run": false, "plan_id": revised.PlanID})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("approve status = %d", resp.StatusCode)
 	}
@@ -1085,8 +1097,9 @@ func TestSandboxReviewHistoryExportDashboardSSEAndSPA(t *testing.T) {
 		t.Fatalf("expected 1 pending item before batch approve, got %d", len(batchScan.Items))
 	}
 	resp, batchRaw := env.doJSON(t, http.MethodPost, "/api/review/approve-batch", map[string]any{
-		"ids":     []int64{batchScan.Items[0].ID, 99999},
-		"dry_run": false,
+		"ids":      []int64{batchScan.Items[0].ID, 99999},
+		"plan_ids": map[int64]int64{batchScan.Items[0].ID: batchScan.Items[0].PlanID, 99999: 1},
+		"dry_run":  false,
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("approve-batch status = %d, body=%s", resp.StatusCode, batchRaw)
@@ -1398,6 +1411,11 @@ func TestInboxEndpointsAndLifecycle(t *testing.T) {
 	_ = json.Unmarshal(raw, &orgDry)
 	if !orgDry.OK || orgDry.Approved != 2 || len(orgDry.Records) != 2 {
 		t.Fatalf("unexpected dry organize result: %+v", orgDry)
+	}
+	ssisTarget.PlanID = orgDry.PlanIDs[ssisTarget.SourceID]
+	cnTarget.PlanID = orgDry.PlanIDs[cnTarget.SourceID]
+	if ssisTarget.PlanID == 0 || cnTarget.PlanID == 0 {
+		t.Fatalf("missing selection plan IDs: %v", orgDry.PlanIDs)
 	}
 
 	resp, raw = env.doJSON(t, http.MethodPost, "/api/inbox/organize", map[string]any{

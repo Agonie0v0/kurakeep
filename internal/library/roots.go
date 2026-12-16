@@ -49,24 +49,32 @@ type RemoveRootOptions struct {
 
 // ItemScanMeta tracks incremental scanning timestamps per indexed item.
 type ItemScanMeta struct {
-	FirstSeenAt   int64 `json:"first_seen_at"`
-	SourceMtime   int64 `json:"source_mtime"`
-	LastScannedAt int64 `json:"last_scanned_at"`
+	FirstSeenAt      int64  `json:"first_seen_at"`
+	SourceMtime      int64  `json:"source_mtime"`
+	LastScannedAt    int64  `json:"last_scanned_at"`
+	ListingSignature string `json:"listing_signature,omitempty"`
+}
+
+// ScanOptions binds a manual migration acknowledgement to the displayed root.
+type ScanOptions struct {
+	ConfirmStorageScope string `json:"confirm_storage_scope,omitempty"`
+	ConfirmRootPath     string `json:"confirm_root_path,omitempty"`
 }
 
 // ScanResult summarizes an incremental root scan run.
 type ScanResult struct {
-	RootID           int64    `json:"root_id"`
-	ScannedAt        int64    `json:"scanned_at"`
-	DiscoveredDirs   int      `json:"discovered_dirs"`
-	CreatedItems     int      `json:"created_items"`
-	UpdatedItems     int      `json:"updated_items"`
-	SkippedUnchanged int      `json:"skipped_unchanged"`
-	Offline          bool     `json:"offline"`
-	OfflineReason    string   `json:"offline_reason,omitempty"`
-	TotalItems       int      `json:"total_items"`
-	TotalBytes       int64    `json:"total_bytes"`
-	Errors           []string `json:"errors,omitempty"`
+	RootID           int64        `json:"root_id"`
+	ScannedAt        int64        `json:"scanned_at"`
+	DiscoveredDirs   int          `json:"discovered_dirs"`
+	CreatedItems     int          `json:"created_items"`
+	UpdatedItems     int          `json:"updated_items"`
+	SkippedUnchanged int          `json:"skipped_unchanged"`
+	Offline          bool         `json:"offline"`
+	OfflineReason    string       `json:"offline_reason,omitempty"`
+	TotalItems       int          `json:"total_items"`
+	TotalBytes       int64        `json:"total_bytes"`
+	Errors           []string     `json:"errors,omitempty"`
+	ClaimRequired    *ScanOptions `json:"claim_required,omitempty"`
 }
 
 // ListRoots returns configured library roots optionally filtered by categoryID and backend.
@@ -106,6 +114,9 @@ func (s *Service) AddRoot(ctx context.Context, in RootInput) (*db.LibraryRoot, e
 		WatchEnabled:     in.WatchEnabled,
 		WatchIntervalSec: in.WatchIntervalSec,
 	}
+	if cfg, err := s.loadConfig(ctx); err == nil {
+		r.StorageScope = s.storageScopeForRoot(cfg, r, nil)
+	}
 	if err := s.db.UpsertLibraryRoot(ctx, r); err != nil {
 		return nil, err
 	}
@@ -115,6 +126,12 @@ func (s *Service) AddRoot(ctx context.Context, in RootInput) (*db.LibraryRoot, e
 // UpdateRoot updates an existing library root's mutable settings (name, category, kind, mode, watch).
 // When RootPath, Backend, or RootKind changes, existing items are detached (root_id=0) and scan state is reset.
 func (s *Service) UpdateRoot(ctx context.Context, id int64, in RootInput) (*db.LibraryRoot, error) {
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	cancel, busy := s.scanning[id]
+	if busy && cancel == nil {
+		return nil, ErrBusy
+	}
 	cur, err := s.getRoot(ctx, id)
 	if err != nil {
 		return nil, err
@@ -154,18 +171,21 @@ func (s *Service) UpdateRoot(ctx context.Context, id int64, in RootInput) (*db.L
 		cur.TotalBytes = 0
 		cur.Status = "online"
 		cur.OfflineReason = ""
-		if derr := s.db.DetachRootMediaItems(ctx, cur.ID); derr != nil {
-			return nil, derr
+		cfg, err := s.loadConfig(ctx)
+		if err != nil {
+			return nil, err
 		}
+		cur.StorageScope = s.storageScopeForRoot(cfg, cur, nil)
 	}
-
-	s.schedMu.Lock()
-	delete(s.schedLastAttempt, id)
-	s.schedMu.Unlock()
-
 	if err := s.db.UpsertLibraryRoot(ctx, cur); err != nil {
 		return nil, err
 	}
+	if cancel != nil {
+		cancel()
+	}
+	s.schedMu.Lock()
+	delete(s.schedLastAttempt, id)
+	s.schedMu.Unlock()
 	return cur, nil
 }
 
@@ -180,11 +200,31 @@ func (s *Service) RemoveRoot(ctx context.Context, id int64, deleteFiles bool, co
 	})
 }
 
+// A destructive operation owns its root until its filesystem and database work finish.
+func (s *Service) reserveRoot(id int64, cancel context.CancelFunc) (func(), error) {
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	if _, busy := s.scanning[id]; busy {
+		return nil, fmt.Errorf("%w: root %d is busy", ErrBusy, id)
+	}
+	s.scanning[id] = cancel
+	return func() {
+		s.scanMu.Lock()
+		delete(s.scanning, id)
+		s.scanMu.Unlock()
+	}, nil
+}
+
 // RemoveRootWithOptions provides granular control over detaching vs deleting index items and underlying files.
 func (s *Service) RemoveRootWithOptions(ctx context.Context, id int64, opts RemoveRootOptions) error {
 	if opts.DeleteFiles && !opts.Confirm {
 		return ErrConfirmRequired
 	}
+	release, err := s.reserveRoot(id, nil)
+	if err != nil {
+		return err
+	}
+	defer release()
 	root, err := s.getRoot(ctx, id)
 	if err != nil {
 		return err
@@ -337,7 +377,7 @@ func relInsideRoot(rootPath, candidate string, matcher *recycleMatcher) (string,
 		if strings.EqualFold(cp, trimmedRoot) {
 			return "", false
 		}
-		if !strings.HasPrefix(strings.ToLower(cp), strings.ToLower(trimmedRoot)+"/") {
+		if !isSameOrSubPath(cp, trimmedRoot) {
 			return "", false
 		}
 		rel = cp[len(trimmedRoot)+1:]
@@ -379,6 +419,10 @@ func (s *Service) deleteRootTrackedFiles(ctx context.Context, cfg config.AppConf
 	client, rootRef, err := s.clientForRoot(cfg, root)
 	if err != nil {
 		return err
+	}
+	scope := s.storageScopeForRoot(cfg, root, client)
+	if scope == "" || db.NormalizeStorageScope(root.StorageScope) != scope {
+		return fmt.Errorf("%w: 媒体库 %s 存储实例不匹配或尚未验证，请核对配置并手动扫描", ErrIdentityConflict, root.RootPath)
 	}
 	rootDirID, err := client.ResolveDir(ctx, rootRef)
 	if err != nil {
@@ -425,7 +469,7 @@ func (s *Service) deleteRootTrackedFiles(ctx context.Context, cfg config.AppConf
 		if relDir == "." {
 			relDir = ""
 		}
-		key := strings.ToLower(relDir)
+		key := relDir
 		if c, ok := dirCache[key]; ok {
 			return c, !c.missing
 		}
@@ -441,7 +485,7 @@ func (s *Service) deleteRootTrackedFiles(ctx context.Context, cfg config.AppConf
 			if matcher.isExcludedDir(joinSlash(root.RootPath, nextRel), "") {
 				return cachedDir{missing: true}, false
 			}
-			nextKey := strings.ToLower(nextRel)
+			nextKey := nextRel
 			if c, ok := dirCache[nextKey]; ok {
 				if c.missing {
 					dirCache[key] = cachedDir{missing: true}
@@ -450,7 +494,7 @@ func (s *Service) deleteRootTrackedFiles(ctx context.Context, cfg config.AppConf
 				curRel = nextRel
 				continue
 			}
-			parentCached := dirCache[strings.ToLower(curRel)]
+			parentCached := dirCache[curRel]
 			var foundEntry *storage.Entry
 			for i := range parentCached.entries {
 				e := &parentCached.entries[i]
@@ -459,15 +503,7 @@ func (s *Service) deleteRootTrackedFiles(ctx context.Context, cfg config.AppConf
 					break
 				}
 			}
-			if foundEntry == nil {
-				for i := range parentCached.entries {
-					e := &parentCached.entries[i]
-					if e.IsDir && strings.EqualFold(e.Name, seg) {
-						foundEntry = e
-						break
-					}
-				}
-			}
+
 			if foundEntry == nil || matcher.isExcludedDir(joinSlash(root.RootPath, nextRel), foundEntry.ID) {
 				dirCache[nextKey] = cachedDir{missing: true}
 				dirCache[key] = cachedDir{missing: true}
@@ -512,11 +548,9 @@ func (s *Service) deleteRootTrackedFiles(ctx context.Context, cfg config.AppConf
 	}
 
 	type trackedDeleteTarget struct {
-		entry       storage.Entry
-		relPath     string
-		expectSize  int64
-		expectMtime int64
-		expectFP    string
+		parentID string
+		relPath  string
+		expected fileIdentity
 	}
 	targetsByID := map[string]*trackedDeleteTarget{}
 	var targetOrder []string
@@ -550,48 +584,34 @@ func (s *Service) deleteRootTrackedFiles(ctx context.Context, cfg config.AppConf
 				break
 			}
 		}
-		if matched == nil {
-			for i := range cd.entries {
-				e := &cd.entries[i]
-				if !e.IsDir && (strings.EqualFold(e.Name, base) || (hintID != "" && e.ID == hintID)) {
-					matched = e
-					break
-				}
-			}
-		}
+
 		if matched == nil || matched.IsDir || isRecyclePathID(matched.ID, matcher) {
 			return
 		}
 		if matcher.isExcludedFile(joinSlash(root.RootPath, relPath), matched.ID) {
 			return
 		}
-		if existing, ok := targetsByID[matched.ID]; ok {
-			if existing.expectSize == 0 && expSize > 0 {
-				existing.expectSize = expSize
-			}
-			if existing.expectMtime == 0 && expMtime > 0 {
-				existing.expectMtime = expMtime
-			}
-			if existing.expectFP == "" && expFP != "" {
-				existing.expectFP = expFP
+		expected := fileIdentity{name: base, id: hintID, size: expSize, mtime: expMtime, fp: expFP}
+		if old, ok := targetsByID[matched.ID]; ok {
+			if old.expected != expected {
+				old.expected = fileIdentity{}
 			}
 			return
 		}
-		targetsByID[matched.ID] = &trackedDeleteTarget{
-			entry:       *matched,
-			relPath:     relPath,
-			expectSize:  expSize,
-			expectMtime: expMtime,
-			expectFP:    expFP,
-		}
+		targetsByID[matched.ID] = &trackedDeleteTarget{parentID: cd.id, relPath: relPath, expected: expected}
 		targetOrder = append(targetOrder, matched.ID)
 	}
 
 	for _, it := range rootItems {
+		if db.NormalizeStorageScope(it.StorageScope) != scope {
+			return fmt.Errorf("%w: %s 存储实例与媒体库不匹配或尚未验证，请核对并手动扫描", ErrIdentityConflict, it.TargetDir)
+		}
 		if relDir, ok := relInsideRoot(root.RootPath, it.TargetDir, matcher); ok {
 			addCandidateDirAndAncestors(relDir)
 		}
-		if files, ferr := s.db.ListMediaFiles(ctx, it.ID); ferr == nil {
+		if files, ferr := s.db.ListMediaFiles(ctx, it.ID); ferr != nil {
+			return ferr
+		} else {
 			for _, f := range files {
 				fp := strings.TrimSpace(f.FilePath)
 				if fp == "" && strings.TrimSpace(f.FileName) != "" && strings.TrimSpace(it.TargetDir) != "" {
@@ -602,9 +622,11 @@ func (s *Service) deleteRootTrackedFiles(ctx context.Context, cfg config.AppConf
 				}
 			}
 		}
-		if assets, aerr := s.db.ListMediaAssets(ctx, it.ID); aerr == nil {
+		if assets, aerr := s.db.ListMediaAssets(ctx, it.ID); aerr != nil {
+			return aerr
+		} else {
 			for _, a := range assets {
-				if strings.TrimSpace(a.LocalPath) == "" {
+				if a.Status != "present" || strings.TrimSpace(a.LocalPath) == "" {
 					continue
 				}
 				if rel, ok := relInsideRoot(root.RootPath, a.LocalPath, matcher); ok {
@@ -624,57 +646,20 @@ func (s *Service) deleteRootTrackedFiles(ctx context.Context, cfg config.AppConf
 		}
 	}
 
-	var verifiedIDs []string
-	for _, id := range targetOrder {
-		t := targetsByID[id]
-		if t.entry.IsDir {
-			recordConflict(t.relPath, "live entry is a directory")
-			continue
-		}
-		if t.expectSize > 0 && t.entry.Size != t.expectSize {
-			recordConflict(t.relPath, fmt.Sprintf("size mismatch db=%d live=%d", t.expectSize, t.entry.Size))
-			continue
-		}
-		if t.expectMtime > 0 && t.entry.Mtime != t.expectMtime {
-			recordConflict(t.relPath, fmt.Sprintf("mtime mismatch db=%d live=%d", t.expectMtime, t.entry.Mtime))
-			continue
-		}
-		if t.expectFP != "" {
-			liveFP, herr := storage.ComputeFileSHA256(ctx, client, t.entry.ID)
-			if herr != nil {
-				if !errors.Is(herr, storage.ErrContentHashUnsupported) {
-					recordConflict(t.relPath, fmt.Sprintf("fingerprint check failed: %v", herr))
-					continue
-				}
-			} else if !strings.EqualFold(liveFP, t.expectFP) {
-				recordConflict(t.relPath, fmt.Sprintf("fingerprint mismatch db=%s live=%s", t.expectFP, liveFP))
-				continue
-			}
-		}
-		verifiedIDs = append(verifiedIDs, id)
-	}
-
 	pacer := storage.NewPacerFromConfig(cfg.Engine, false, nil)
 	safeDel, hasSafeDelete := client.(storage.SafeDeleteClient)
-	if len(verifiedIDs) > 0 {
-		if hasSafeDelete && safeDel != nil {
-			for _, id := range verifiedIDs {
-				t := targetsByID[id]
-				if derr := safeDel.DeleteFile(ctx, id, pacer, "删除媒体库已索引文件: "+t.relPath); derr != nil {
-					if errors.Is(derr, os.ErrNotExist) {
-						continue
-					}
-					if errors.Is(derr, storage.ErrIsDirectory) {
-						recordConflict(t.relPath, "became directory before delete")
-						continue
-					}
-					return derr
-				}
-			}
-		} else {
-			if err := client.Delete(ctx, verifiedIDs, pacer, "删除媒体库已索引文件: "+root.RootPath); err != nil {
-				return err
-			}
+	for _, id := range targetOrder {
+		t := targetsByID[id]
+		err := storage.DeleteFileChecked(ctx, client, id, pacer, "删除媒体库已索引文件: "+t.relPath, func() error {
+			_, err := t.expected.verify(ctx, client, t.parentID)
+			return err
+		})
+		if errors.Is(err, ErrIdentityConflict) || errors.Is(err, storage.ErrIsDirectory) || errors.Is(err, os.ErrNotExist) {
+			recordConflict(t.relPath, err.Error())
+			continue
+		}
+		if err != nil {
+			return err
 		}
 	}
 
@@ -749,23 +734,21 @@ type scannedDir struct {
 // ScanRoot performs an incremental scan of root id across 115 / CD2 / local backends.
 // If the root is offline or unreachable, it marks the root "offline" and NEVER wipes existing index records.
 func (s *Service) ScanRoot(ctx context.Context, id int64) (*ScanResult, error) {
+	return s.ScanRootWithOptions(ctx, id, ScanOptions{})
+}
+
+func (s *Service) ScanRootWithOptions(ctx context.Context, id int64, opts ScanOptions) (*ScanResult, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	release, err := s.reserveRoot(id, cancel)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	root, err := s.getRoot(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-
-	s.scanMu.Lock()
-	if s.scanning[id] {
-		s.scanMu.Unlock()
-		return nil, fmt.Errorf("%w: root %d scan already active", ErrBusy, id)
-	}
-	s.scanning[id] = true
-	s.scanMu.Unlock()
-	defer func() {
-		s.scanMu.Lock()
-		delete(s.scanning, id)
-		s.scanMu.Unlock()
-	}()
 
 	nowUnix := s.now().Unix()
 	res := &ScanResult{RootID: id, ScannedAt: nowUnix}
@@ -776,6 +759,11 @@ func (s *Service) ScanRoot(ctx context.Context, id int64) (*ScanResult, error) {
 	}
 
 	markOffline := func(cause error) (*ScanResult, error) {
+		s.scanMu.Lock()
+		defer s.scanMu.Unlock()
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
 		reason := cause.Error()
 		res.Offline = true
 		res.OfflineReason = reason
@@ -786,6 +774,33 @@ func (s *Service) ScanRoot(ctx context.Context, id int64) (*ScanResult, error) {
 	client, rootRef, err := s.clientForRoot(cfg, root)
 	if err != nil {
 		return markOffline(err)
+	}
+	storageScope := s.storageScopeForRoot(cfg, root, client)
+	if storageScope == "" || (root.StorageScope != "" && db.NormalizeStorageScope(root.StorageScope) != storageScope) {
+		return markOffline(errors.New("当前存储与媒体库绑定的实例不匹配，请核对配置"))
+	}
+	snapshot, err := s.db.RootScanSnapshot(ctx, id)
+	if err != nil {
+		return res, err
+	}
+	claim := ScanOptions{ConfirmStorageScope: storageScope, ConfirmRootPath: root.RootPath}
+	if opts != (ScanOptions{}) && opts != claim {
+		return res, fmt.Errorf("%w: 存储或路径已变更，请重新核对", ErrInvalidArgument)
+	}
+	needsClaim := root.StorageScope == "" && len(snapshot) > 0
+	for _, row := range snapshot {
+		if row.Scope != "" && db.NormalizeStorageScope(row.Scope) != storageScope {
+			return markOffline(fmt.Errorf("条目 %s 属于其他存储实例", row.TargetDir))
+		}
+		if row.WeakIdentity {
+			needsClaim = true
+		}
+	}
+	if needsClaim && opts != claim {
+		res.ClaimRequired = &claim
+		res.TotalItems = len(snapshot)
+		res.Errors = append(res.Errors, "旧索引缺少原始存储或文件身份，请核对原目录与文件后再确认扫描")
+		return res, nil
 	}
 	if err := client.TestConnection(ctx); err != nil {
 		return markOffline(err)
@@ -801,10 +816,14 @@ func (s *Service) ScanRoot(ctx context.Context, id int64) (*ScanResult, error) {
 		return markOffline(err)
 	}
 
+	if root.StorageScope == "" {
+		if err := s.db.BindLibraryRoot(ctx, root, storageScope); err != nil {
+			return res, err
+		}
+	}
 	var dirs []scannedDir
 	var walkErrs []string
 	matcher := newRecycleMatcher(ctx, s.db, cfg, root.RootPath)
-	storageScope := s.storageScopeForRoot(cfg, root, client)
 
 	var walk func(dirID, dirPath string, dirMtime int64, prelisted []storage.Entry, depth int) error
 	walk = func(dirID, dirPath string, dirMtime int64, prelisted []storage.Entry, depth int) error {
@@ -894,13 +913,17 @@ func (s *Service) ScanRoot(ctx context.Context, id int64) (*ScanResult, error) {
 	res.DiscoveredDirs = len(dirs)
 	res.Errors = walkErrs
 
+	renamed, err := s.renamedItems(ctx, client, storageScope, dirs, snapshot)
+	if err != nil {
+		return res, err
+	}
 	seenItemKeys := map[string]struct{}{}
 	hadDirErr := false
 	for _, d := range dirs {
 		if ctx.Err() != nil {
 			break
 		}
-		created, updated, skipped, keys, dirErr := s.indexScannedDir(ctx, cfg, root, client, storageScope, d, nowUnix)
+		created, updated, skipped, keys, dirErr := s.indexScannedDir(ctx, cfg, root, client, storageScope, d, nowUnix, snapshot, renamed, opts == claim, res)
 		for _, k := range keys {
 			if k != "" {
 				seenItemKeys[k] = struct{}{}
@@ -915,37 +938,17 @@ func (s *Service) ScanRoot(ctx context.Context, id int64) (*ScanResult, error) {
 		}
 	}
 
-	if len(walkErrs) == 0 && !hadDirErr && ctx.Err() == nil {
-		_, _ = s.db.PruneMissingRootItems(ctx, id, seenItemKeys)
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
+	if len(walkErrs) == 0 && !hadDirErr {
+		if _, err := s.db.PruneRootScan(ctx, id, seenItemKeys, snapshot); err != nil {
+			return res, err
+		}
 	}
 
-	// Recompute root totals from indexed items for this root.
-	var (
-		totalBytes int64
-		total      int
-		qerr       error
-	)
-	for page := 1; ; page++ {
-		items, cnt, err := s.db.QueryMediaItems(ctx, db.MediaFilter{RootID: id, Page: page, PageSize: 500})
-		if err != nil {
-			qerr = err
-			break
-		}
-		total = cnt
-		for _, it := range items {
-			totalBytes += it.FileSize
-		}
-		if len(items) == 0 || page*500 >= total {
-			break
-		}
-	}
-	if qerr == nil {
-		res.TotalItems = total
-		res.TotalBytes = totalBytes
-		_ = s.db.TouchLibraryRootScanned(ctx, id, nowUnix, total, totalBytes)
-	}
-	_ = s.db.UpdateLibraryRootStatus(ctx, id, "online", "")
-	return res, nil
+	res.TotalItems, res.TotalBytes, err = s.db.FinishRootScan(ctx, root, nowUnix)
+	return res, err
 }
 
 func (s *Service) indexScannedDir(
@@ -956,6 +959,7 @@ func (s *Service) indexScannedDir(
 	storageScope string,
 	d scannedDir,
 	nowUnix int64,
+	snapshot map[int64]db.RootScanItem, renamed map[string]int64, confirmed bool, res *ScanResult,
 ) (created, updated, skipped int, seenKeys []string, err error) {
 	var (
 		videos    []storage.Entry
@@ -965,7 +969,7 @@ func (s *Service) indexScannedDir(
 		posterEnt *storage.Entry
 		thumbEnt  *storage.Entry
 		fanartEnt *storage.Entry
-		trailer   *storage.Entry
+		trailers  []*storage.Entry
 		fileNames []string
 	)
 
@@ -988,7 +992,7 @@ func (s *Service) indexScannedDir(
 		case lower == "fanart.jpg" || lower == "fanart.jpeg" || lower == "fanart.png":
 			fanartEnt = f
 		case isTrailerName(f.Name):
-			trailer = f
+			trailers = append(trailers, f)
 		case isFeatureVideoName(f.Name):
 			videos = append(videos, *f)
 			fileNames = append(fileNames, f.Name)
@@ -1003,10 +1007,8 @@ func (s *Service) indexScannedDir(
 
 	groups := jav.GroupFilesByWork(fileNames)
 	multiWork := countVideoGroups(groups) > 1
-	_, supportsLocalHash := client.(storage.OSPathResolver)
-	if !supportsLocalHash {
-		supportsLocalHash = strings.EqualFold(client.BackendName(), config.BackendLocal)
-	}
+	supportsLocalHash := isLocalStorage(client)
+	signature := listingSignature(d)
 
 	// Fast lookup maps by file name.
 	videoByName := make(map[string]storage.Entry, len(videos))
@@ -1034,14 +1036,9 @@ func (s *Service) indexScannedDir(
 		itemKey := db.CanonicalMediaItemKeyForScope(storageScope, d.dirPath, g.WorkKey)
 		seenKeys = append(seenKeys, itemKey)
 
-		existing, getErr := s.db.GetMediaItemByKey(ctx, itemKey)
-		if getErr != nil && isNoRows(getErr) {
-			existing, getErr = s.db.FindMediaItemForScopeDirWork(ctx, root.ID, storageScope, d.dirPath, g.WorkKey, g.Number)
-			if getErr == nil && existing != nil && existing.ItemKey != itemKey {
-				if adoptErr := s.db.AdoptMediaItemKey(ctx, existing.ID, itemKey); adoptErr == nil {
-					existing.ItemKey = itemKey
-				}
-			}
+		existing, getErr := s.db.FindMediaItemForScopeDirWork(ctx, root.ID, storageScope, d.dirPath, g.WorkKey, g.Number)
+		if isNoRows(getErr) && renamed[itemKey] > 0 {
+			existing, getErr = s.db.GetMediaItem(ctx, renamed[itemKey])
 		}
 		if getErr != nil && !isNoRows(getErr) {
 			return created, updated, skipped, seenKeys, getErr
@@ -1055,7 +1052,53 @@ func (s *Service) indexScannedDir(
 			}
 		}
 
+		// Pick per-work NFO in multi-work dirs (<primary_video_stem>.nfo), or shared movie.nfo in single-work dirs.
+		var effectiveNFO *storage.Entry
+		if multiWork {
+			primaryName := g.Videos[0].Name
+			stem := strings.TrimSuffix(primaryName, path.Ext(primaryName))
+			if stem != "" {
+				if e, ok := nfoByName[strings.ToLower(stem+".nfo")]; ok {
+					cp := e
+					effectiveNFO = &cp
+				}
+			}
+		} else {
+			effectiveNFO = nfoEntry
+		}
+
+		var priorAssets []db.MediaAsset
+		var priorFiles []db.MediaFile
+		pending := false
 		if existing != nil {
+			if existing.RootID != 0 && existing.RootID != root.ID || existing.StorageScope != "" && db.NormalizeStorageScope(existing.StorageScope) != storageScope {
+				return created, updated, skipped, seenKeys, fmt.Errorf("%w: 作品 %d 属于其他媒体库", ErrIdentityConflict, existing.ID)
+			}
+			// Detached history rows are outside the root's opening snapshot.
+			if existing.RootID == 0 && existing.StorageScope == "" && !confirmed {
+				res.ClaimRequired = &ScanOptions{ConfirmStorageScope: storageScope, ConfirmRootPath: root.RootPath}
+				return created, updated, skipped, seenKeys, fmt.Errorf("旧条目 %d 缺少存储身份，请核对文件归属后再确认扫描", existing.ID)
+			}
+			if existing.RootID == root.ID {
+				old, ok := snapshot[existing.ID]
+				if !ok || old.Revision != existing.ScanRevision {
+					skipped++
+					continue
+				}
+			}
+			priorFiles, err = s.db.ListMediaFiles(ctx, existing.ID)
+			if err != nil {
+				return created, updated, skipped, seenKeys, err
+			}
+			priorAssets, err = s.db.ListMediaAssets(ctx, existing.ID)
+			if err != nil {
+				return created, updated, skipped, seenKeys, err
+			}
+			pending = existing.NFOXML != "" && pendingNFO(priorAssets)
+			if pending {
+				difference := pendingNFODifference(ctx, client, cfg, effectiveNFO, existing)
+				res.Errors = append(res.Errors, fmt.Sprintf("%s 有待同步的 NFO 编辑，%s。已保留库内编辑，请重试保存", d.dirPath, difference))
+			}
 			meta := s.loadItemScanMeta(ctx, existing.ID)
 			expectedKeys := make(map[string]struct{}, len(g.Videos)+len(subFiles))
 			for _, vf := range g.Videos {
@@ -1065,11 +1108,11 @@ func (s *Service) indexScannedDir(
 				expectedKeys[fmt.Sprintf("item:%d:sub:%s", existing.ID, strings.ToLower(sf.Name))] = struct{}{}
 			}
 			if existing.RootID == root.ID &&
-				strings.EqualFold(db.NormalizeStorageScope(existing.StorageScope), db.NormalizeStorageScope(storageScope)) &&
+				existing.ItemKey == itemKey && db.NormalizeStorageScope(existing.StorageScope) == storageScope && meta.ListingSignature == signature &&
 				d.dirMtime > 0 &&
 				meta.SourceMtime == d.dirMtime &&
 				existing.FileSize == sumWorkVideoBytes(g.Videos, videoByName) &&
-				s.itemFilesMatchKeysAndIdentity(ctx, existing.ID, expectedKeys, supportsLocalHash) {
+				itemFilesMatchKeysAndIdentity(priorFiles, expectedKeys, supportsLocalHash) {
 				meta.LastScannedAt = nowUnix
 				s.saveItemScanMeta(ctx, existing.ID, meta)
 				skipped++
@@ -1107,6 +1150,7 @@ func (s *Service) indexScannedDir(
 		item.TargetDir = d.dirPath
 		item.TargetDirID = d.dirID
 		item.StorageScope = storageScope
+		item.ItemKey = itemKey
 
 		// Quality hints from filenames if not already probed.
 		qNames := make([]string, 0, len(g.Videos)+1)
@@ -1130,24 +1174,19 @@ func (s *Service) indexScannedDir(
 		}
 		item.HasSubtitle = g.Parsed.HasChineseSub || len(subFiles) > 0
 
-		// Pick per-work NFO in multi-work dirs (<primary_video_stem>.nfo), or shared movie.nfo in single-work dirs.
-		var effectiveNFO *storage.Entry
-		if multiWork {
-			primaryName := g.Videos[0].Name
-			stem := strings.TrimSuffix(primaryName, path.Ext(primaryName))
-			if stem != "" {
-				if e, ok := nfoByName[strings.ToLower(stem+".nfo")]; ok {
-					cp := e
-					effectiveNFO = &cp
-				}
+		var trailer *storage.Entry
+		for _, candidate := range trailers {
+			if isOwnedItemSidecar(candidate.Name, item, nil) {
+				trailer = candidate
+				break
 			}
-		} else {
-			effectiveNFO = nfoEntry
+			if !multiWork || strings.EqualFold(strings.TrimSuffix(candidate.Name, path.Ext(candidate.Name)), "trailer") {
+				trailer = candidate
+			}
 		}
-
 		// Parse NFO if present (respecting user locks when updating an existing item).
 		var nfoParsed *nfo.Document
-		if effectiveNFO != nil {
+		if effectiveNFO != nil && !pending {
 			if acc, ok := client.(storage.FileAccessClient); ok && acc != nil {
 				if raw, rerr := acc.DownloadBytes(ctx, effectiveNFO.ID, maxScanNFOSize, downloadOptsFromConfig(cfg)); rerr == nil {
 					if doc, perr := nfo.Parse(raw); perr == nil {
@@ -1160,11 +1199,7 @@ func (s *Service) indexScannedDir(
 			}
 		}
 
-		if err := s.db.UpsertMediaItem(ctx, item); err != nil {
-			return created, updated, skipped, seenKeys, err
-		}
-
-		keepFileKeys := make(map[string]struct{}, len(g.Videos)+len(subFiles))
+		files := make([]db.MediaFile, 0, len(g.Videos)+len(subFiles))
 
 		// Sync media_files (videos + subtitles).
 		for idx, vf := range g.Videos {
@@ -1174,12 +1209,11 @@ func (s *Service) indexScannedDir(
 			if part == 0 && len(g.Videos) > 1 {
 				part = idx + 1
 			}
-			fk := fmt.Sprintf("item:%d:video:%s", item.ID, strings.ToLower(vf.Name))
-			keepFileKeys[fk] = struct{}{}
 			fp := s.computeFileFingerprint(ctx, client, ent, supportsLocalHash)
-			_ = s.db.UpsertMediaFile(ctx, &db.MediaFile{
-				MediaItemID:   item.ID,
-				FileKey:       fk,
+			if supportsLocalHash && !storage.IsContentHash(fp) {
+				return created, updated, skipped, seenKeys, fmt.Errorf("%s 无法计算整文件哈希", ent.Name)
+			}
+			files = append(files, db.MediaFile{
 				Kind:          videoFileKind(vf.Name),
 				FileName:      vf.Name,
 				FilePath:      joinSlash(d.dirPath, vf.Name),
@@ -1195,12 +1229,8 @@ func (s *Service) indexScannedDir(
 		for _, sf := range subFiles {
 			ent := subByName[sf.Name]
 			info := subtitle.ParseSubtitleFile(sf.Name)
-			fk := fmt.Sprintf("item:%d:sub:%s", item.ID, strings.ToLower(sf.Name))
-			keepFileKeys[fk] = struct{}{}
 			fp := s.computeFileFingerprint(ctx, client, ent, supportsLocalHash)
-			_ = s.db.UpsertMediaFile(ctx, &db.MediaFile{
-				MediaItemID:   item.ID,
-				FileKey:       fk,
+			files = append(files, db.MediaFile{
 				Kind:          "subtitle",
 				FileName:      sf.Name,
 				FilePath:      joinSlash(d.dirPath, sf.Name),
@@ -1211,21 +1241,13 @@ func (s *Service) indexScannedDir(
 				Lang:          info.Lang,
 				Fingerprint:   fp,
 			})
-			s.recordAssetWithMeta(ctx, item.ID, "subtitle", sf.Name, "", joinSlash(d.dirPath, sf.Name), ent.ID, "", "present", "", "", 0, 0, ent.Size, ent.Mtime, fp)
 		}
-
-		_ = s.db.PruneStaleMediaFiles(ctx, item.ID, keepFileKeys)
-
-		// Record discovered artwork / NFO / trailer assets (with live Size, Mtime, Fingerprint).
-		s.syncDiscoveredAsset(ctx, client, supportsLocalHash, item.ID, "nfo", "nfo", d.dirPath, effectiveNFO)
-		s.syncDiscoveredAsset(ctx, client, supportsLocalHash, item.ID, "poster", "poster", d.dirPath, posterEnt)
-		s.syncDiscoveredAsset(ctx, client, supportsLocalHash, item.ID, "thumb", "thumb", d.dirPath, thumbEnt)
-		s.syncDiscoveredAsset(ctx, client, supportsLocalHash, item.ID, "fanart", "fanart", d.dirPath, fanartEnt)
-		s.syncDiscoveredAsset(ctx, client, supportsLocalHash, item.ID, "trailer", "trailer", d.dirPath, trailer)
-		for _, xf := range d.extraArt {
-			xfCopy := xf
-			fp := s.computeFileFingerprint(ctx, client, xfCopy, supportsLocalHash)
-			s.recordAssetWithMeta(ctx, item.ID, "extrafanart", xf.Name, "", joinSlash(joinSlash(d.dirPath, "extrafanart"), xf.Name), xf.ID, "", "present", "", "", 0, 0, xf.Size, xf.Mtime, fp)
+		if err := checkIndexedVideos(priorFiles, files, existing != nil && existing.ID == renamed[itemKey]); err != nil {
+			return created, updated, skipped, seenKeys, err
+		}
+		assets := s.discoveredAssets(ctx, client, d, priorAssets, pending, files, effectiveNFO, posterEnt, thumbEnt, fanartEnt, trailer)
+		if err := s.db.SaveLibraryIndex(ctx, root, item, files, assets); err != nil {
+			return created, updated, skipped, seenKeys, err
 		}
 
 		if nfoParsed != nil && len(item.Actors) > 0 {
@@ -1239,6 +1261,7 @@ func (s *Service) indexScannedDir(
 			scanMeta.FirstSeenAt = nowUnix
 		}
 		scanMeta.SourceMtime = d.dirMtime
+		scanMeta.ListingSignature = signature
 		scanMeta.LastScannedAt = nowUnix
 		s.saveItemScanMeta(ctx, item.ID, scanMeta)
 
@@ -1262,38 +1285,19 @@ func (s *Service) computeFileFingerprint(ctx context.Context, client storage.Cli
 	return fp
 }
 
-func (s *Service) itemFilesMatchKeysAndIdentity(ctx context.Context, itemID int64, expectedKeys map[string]struct{}, requireHash bool) bool {
-	files, err := s.db.ListMediaFiles(ctx, itemID)
-	if err != nil || len(files) != len(expectedKeys) {
+func itemFilesMatchKeysAndIdentity(files []db.MediaFile, expectedKeys map[string]struct{}, requireHash bool) bool {
+	if len(files) != len(expectedKeys) {
 		return false
 	}
 	for _, f := range files {
 		if _, ok := expectedKeys[f.FileKey]; !ok {
 			return false
 		}
-		if requireHash && f.Size > 0 && f.Fingerprint == "" {
+		if f.StorageFileID == "" || f.Mtime <= 0 || (requireHash && !storage.IsContentHash(f.Fingerprint)) {
 			return false
 		}
 	}
 	return true
-}
-
-func (s *Service) syncDiscoveredAsset(ctx context.Context, client storage.Client, supportsLocalHash bool, itemID int64, kind, key, dirPath string, ent *storage.Entry) {
-	if ent != nil {
-		fp := s.computeFileFingerprint(ctx, client, *ent, supportsLocalHash)
-		s.recordAssetWithMeta(ctx, itemID, kind, key, "", joinSlash(dirPath, ent.Name), ent.ID, "", "present", "", "", 0, 0, ent.Size, ent.Mtime, fp)
-		return
-	}
-	// Do not overwrite an existing present/failed/partial/cached_only asset if already tracked.
-	existing, err := s.db.ListMediaAssets(ctx, itemID)
-	if err == nil {
-		for _, a := range existing {
-			if a.Kind == kind && a.AssetKey == key && a.Status != "" && a.Status != "missing" {
-				return
-			}
-		}
-	}
-	s.recordAssetWithMeta(ctx, itemID, kind, key, "", "", "", "", "missing", "", "", 0, 0, 0, 0, "")
 }
 
 func countVideoGroups(groups []jav.WorkGroup) int {

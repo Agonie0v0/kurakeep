@@ -36,6 +36,7 @@ type fileMovePlan struct {
 }
 
 type resourcePlan struct {
+	SourceHashes   map[string]string // Full file hashes from the approved snapshot, when present.
 	MediaType      string
 	RelDir         string
 	TargetDir      string
@@ -725,6 +726,11 @@ func buildScraperPlan(
 	return plan, nil
 }
 
+func newTPDBClient(cfg config.AppConfig) *tpdb.Client {
+	return tpdb.NewRateLimitedClient(cfg.TPDB.BaseURL, cfg.TPDB.APIKey,
+		time.Duration(cfg.TPDB.TimeoutSec)*time.Second, cfg.Scraper.Providers[tpdb.ProviderName].RateLimitRPS)
+}
+
 func buildTPDBPlan(
 	ctx context.Context,
 	entry storage.Entry,
@@ -772,7 +778,7 @@ func buildTPDBPlan(
 			}
 		}
 
-		client := tpdb.NewClient(cfg.TPDB.BaseURL, cfg.TPDB.APIKey, time.Duration(cfg.TPDB.TimeoutSec)*time.Second)
+		client := newTPDBClient(cfg)
 		res, err := client.ScrapeFilename(ctx, queryName)
 		if err != nil && ctx.Err() == nil && !explicitQuery && entry.IsDir && len(keptVideos) > 0 && keptVideos[0].entry.Name != "" && keptVideos[0].entry.Name != queryName {
 			if res2, err2 := client.ScrapeFilename(ctx, keptVideos[0].entry.Name); err2 == nil {
@@ -786,16 +792,17 @@ func buildTPDBPlan(
 			}
 			plan.ScrapeErr = err.Error()
 		} else if res != nil {
-			m := res.Movie
-			if cfg.Translator.Enabled {
-				applyTranslatorToMovie(ctx, buildTranslatorFromConfig(cfg), &m)
-			}
-			plan.Movie = &m
 			plan.Candidates = res.Candidates
 			if res.Conflict {
 				plan.Conflict = true
 				plan.NeedsReview = true
 				plan.Reason = firstNonEmpty(res.ConflictReason, "TPDB 候选存在冲突，请人工核对")
+			} else {
+				m := res.Movie
+				if cfg.Translator.Enabled {
+					applyTranslatorToMovie(ctx, buildTranslatorFromConfig(cfg), &m)
+				}
+				plan.Movie = &m
 			}
 		}
 	}

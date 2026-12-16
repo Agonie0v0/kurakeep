@@ -423,6 +423,9 @@ export interface ScrapeResultPayload {
 
 export interface ReviewItem {
   id: number;
+  plan_id: number;
+  organize_mode?: string;
+  plan_status?: string;
   source_key: string;
   source_dir: string;
   source_id: string;
@@ -454,6 +457,7 @@ export interface ReviewItem {
 }
 
 export interface InboxTargetItem {
+  plan_id?: number;
   source_id: string;
   source_name: string;
   inbox_ref: string;
@@ -525,6 +529,7 @@ export interface InboxPrepareResponse {
 }
 
 export interface InboxOrganizeResponse {
+  plan_ids?: Record<string, number>;
   ok: boolean;
   approved: number;
   failed: number;
@@ -1809,6 +1814,7 @@ export interface MediaRootInput {
 
 export interface MediaScanResult {
   root_id: number;
+  claim_required?: { confirm_storage_scope: string; confirm_root_path: string };
   scanned_at: number;
   discovered_dirs: number;
   created_items: number;
@@ -2351,6 +2357,10 @@ export interface ReplacementStep {
 }
 
 export interface ReplacementPlan {
+  storage_scope: string;
+  media_item_id: number;
+  target_dir: string;
+  library_root?: string;
   decision: 'replace' | 'keep' | 'reject' | string;
   reasons: string[];
   steps: ReplacementStep[];
@@ -2397,6 +2407,8 @@ export interface ReplacementMoveEntry {
 }
 
 export interface ReplacementExecuteResult {
+  media_synced: boolean;
+  media_sync_error?: string;
   record_id: number;
   decision: string;
   recycle_dir?: string;
@@ -2405,6 +2417,8 @@ export interface ReplacementExecuteResult {
 }
 
 export interface ReplacementRestoreResult {
+  media_synced: boolean;
+  media_sync_error?: string;
   record_id: number;
   restored_moves: ReplacementMoveEntry[];
   moved_aside_to_recycle?: ReplacementMoveEntry[];

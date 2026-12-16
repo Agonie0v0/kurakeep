@@ -9,6 +9,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -127,11 +129,25 @@ func doAPIKeyRequest(t *testing.T, client *http.Client, urlStr, method, apiKey s
 	return resp, raw
 }
 
+func sampleNGiJPEG(t *testing.T, width, height int) []byte {
+	t.Helper()
+	img := image.NewGray(image.Rect(0, 0, width, height))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i % width * 255 / width)
+	}
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
 func TestOpenAPIKeysAuthScopeRateLimitAndNGiProScrape(t *testing.T) {
 	localDir := t.TempDir()
+	posterJPEG := sampleNGiJPEG(t, 800, 1200)
 	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/jpeg")
-		_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
+		_, _ = w.Write(posterJPEG)
 	}))
 	t.Cleanup(imgSrv.Close)
 
@@ -334,7 +350,7 @@ func TestOpenAPIKeysAuthScopeRateLimitAndNGiProScrape(t *testing.T) {
 		t.Fatalf("expected RFC 2397 data URL in image_data[hd_poster], got %#v", imgData["hd_poster"])
 	}
 	decodedPoster, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(posterDataURL, "data:image/jpeg;base64,"))
-	if err != nil || !bytes.Equal(decodedPoster, []byte{0xFF, 0xD8, 0xFF, 0xD9}) {
+	if err != nil || !bytes.Equal(decodedPoster, posterJPEG) {
 		t.Fatalf("decoded data URL mismatch: bytes=%v err=%v", decodedPoster, err)
 	}
 	// Verify zero disk writes in localDir and zero media_items / history rows created.
@@ -843,13 +859,16 @@ func jsonMarshalInt(v int64) []byte {
 }
 
 type ngiFullMockProvider struct {
-	imgBase string
-	mode    atomic.Int32 // 0=normal rich, 1=sparse/minimal, 2=provider error, 3=timeout/slow
+	imgBase  string
+	mode     atomic.Int32 // 0=normal rich, 1=sparse/minimal, 2=provider error, 3=timeout/slow
+	searches atomic.Int32
+	details  atomic.Int32
 }
 
 func (p *ngiFullMockProvider) Name() string { return "FANZA" }
 
 func (p *ngiFullMockProvider) Search(ctx context.Context, q providers.Query) ([]metadata.SearchCandidate, error) {
+	p.searches.Add(1)
 	switch p.mode.Load() {
 	case 2:
 		return nil, errors.New("upstream 503 service unavailable")
@@ -860,6 +879,12 @@ func (p *ngiFullMockProvider) Search(ctx context.Context, q providers.Query) ([]
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
+	}
+	if q.Number == "MIX-001" {
+		return []metadata.SearchCandidate{
+			{ID: "a", Number: q.Number, Title: "Ocean voyage", Provider: "FANZA"},
+			{ID: "b", Number: q.Number, Title: "Mountain climbers", Provider: "FANZA"},
+		}, nil
 	}
 	if strings.EqualFold(q.Number, "RICH-001") {
 		return []metadata.SearchCandidate{{
@@ -882,12 +907,15 @@ func (p *ngiFullMockProvider) Search(ctx context.Context, q providers.Query) ([]
 }
 
 func (p *ngiFullMockProvider) GetMovie(_ context.Context, id string) (*metadata.Movie, error) {
+	p.details.Add(1)
 	if id == "sparse001" {
 		return &metadata.Movie{
 			ID:       "sparse001",
 			Number:   "SPARSE-001",
 			Title:    "Sparse Movie",
 			Provider: "FANZA",
+			ThumbURL: p.imgBase + "/thumb.jpg",
+			CoverURL: p.imgBase + "/invalid.jpg",
 		}, nil
 	}
 	stills := make([]string, 14)
@@ -927,25 +955,42 @@ func (p *ngiFullMockProvider) GetMovie(_ context.Context, id string) (*metadata.
 }
 
 func TestNGiScrapeContractStillsLimitsNullsAndErrorCodes(t *testing.T) {
-	bigChunk := bytes.Repeat([]byte{0xAB}, 3<<20) // 3 MiB per still -> 6 stills = 18 MiB, 7th+ exceeds 20 MiB cap!
-	tinyJPG := []byte{0xFF, 0xD8, 0xFF, 0xD9}
+	validJPEG := sampleNGiJPEG(t, 800, 1200)
+	bigChunk := make([]byte, 3<<20) // 3 MiB per still with a valid image payload
+	copy(bigChunk, validJPEG)
+	var hdHits atomic.Int32
+	var invalidHD atomic.Bool
 	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.URL.Path == "/invalid.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write([]byte("not an image"))
 		case strings.Contains(r.URL.Path, "fail-still"):
 			w.WriteHeader(http.StatusNotFound)
 		case strings.Contains(r.URL.Path, "big-still"):
 			w.Header().Set("Content-Type", "image/jpeg")
 			_, _ = w.Write(bigChunk)
 		default:
+			if r.URL.Path == "/hd.jpg" {
+				hdHits.Add(1)
+				if invalidHD.Load() {
+					w.Header().Set("Content-Type", "image/jpeg")
+					_, _ = w.Write(validJPEG[:64])
+					return
+				}
+			}
 			w.Header().Set("Content-Type", "image/jpeg")
-			_, _ = w.Write(tinyJPG)
+			_, _ = w.Write(validJPEG)
 		}
 	}))
 	t.Cleanup(imgSrv.Close)
 
 	prov := &ngiFullMockProvider{imgBase: imgSrv.URL}
+	cache := &scraper.MemoryCache{}
 	scraperFactory := func(cfg config.AppConfig) (*scraper.Engine, error) {
 		se, err := scraper.New(scraper.Config{
+			Cache:                  cache,
+			CacheTTL:               time.Hour,
 			TimeoutSec:             5,
 			ProviderPriority:       []string{"FANZA"},
 			AllowPrivateImageHosts: true,
@@ -1022,6 +1067,9 @@ func TestNGiScrapeContractStillsLimitsNullsAndErrorCodes(t *testing.T) {
 		t.Fatalf("expected aliased actors, got %+v", md["actors"])
 	}
 
+	if hd := md["hd_poster"].(map[string]any); hd["source"] != "FANZA" || hd["width"] != float64(800) || hd["height"] != float64(1200) || hdHits.Load() != 1 {
+		t.Fatalf("HD poster metadata %+v, downloads=%d", hd, hdHits.Load())
+	}
 	imgs := m["images"].(map[string]any)
 	if len(imgs["stills"].([]any)) != 14 {
 		t.Fatalf("expected 14 image URLs in images.stills, got %d", len(imgs["stills"].([]any)))
@@ -1041,12 +1089,19 @@ func TestNGiScrapeContractStillsLimitsNullsAndErrorCodes(t *testing.T) {
 	// 2. Sparse movie: missing scalars = null, slices = [], hd_poster = null
 	resp, raw = doAPIKeyRequest(t, extClient, ts.URL+"/api/integrations/metadata/scrape", http.MethodPost, key.PlaintextToken, false, map[string]any{
 		"number":            "SPARSE-001",
+		"include_images":    true,
 		"include_hd_poster": true,
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("sparse scrape status=%d body=%s", resp.StatusCode, raw)
 	}
-	sm := decodeMap(t, raw)["metadata"].(map[string]any)
+	sparse := decodeMap(t, raw)
+	sm := sparse["metadata"].(map[string]any)
+	si := sparse["images"].(map[string]any)
+	sd := sparse["image_data"].(map[string]any)
+	if _, ok := sm["hd_poster"]; ok || si["poster"] != nil || si["hd_poster"] != nil || sd["cover"] != nil || len(sparse["warnings"].([]any)) < 2 {
+		t.Fatalf("thumbnail, invalid image or missing HD poster mishandled: %s", raw)
+	}
 	if sm["outline"] != nil || sm["release"] != nil || sm["year"] != nil || sm["runtime"] != nil || sm["rating"] != nil || sm["votes"] != nil {
 		t.Fatalf("missing scalars must be null, got %+v", sm)
 	}
@@ -1063,7 +1118,74 @@ func TestNGiScrapeContractStillsLimitsNullsAndErrorCodes(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest || decodeMap(t, raw)["code"] != "invalid_number" {
 		t.Fatalf("expected 400 invalid_number, got %d %s", resp.StatusCode, raw)
 	}
-	hugePayload := strings.Repeat("a", 70<<10)
+	scrapeURL := ts.URL + "/api/integrations/metadata/scrape"
+	// An extended request may use the scraper cache. The public route must
+	// fetch fresh search and detail records even when both entries are cached.
+	beforeSearch, beforeDetails := prov.searches.Load(), prov.details.Load()
+	for _, suffix := range []string{"/extended", "/extended", ""} {
+		resp, raw = doAPIKeyRequest(t, extClient, scrapeURL+suffix, http.MethodPost, key.PlaintextToken, false, map[string]any{"number": "RICH-001"})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("cache query failed %d %s", resp.StatusCode, raw)
+		}
+	}
+	if prov.searches.Load()-beforeSearch != 2 || prov.details.Load()-beforeDetails != 2 {
+		t.Fatalf("unexpected upstream search/detail counts %d/%d", prov.searches.Load()-beforeSearch, prov.details.Load()-beforeDetails)
+	}
+	srv.metadataSlots <- struct{}{}
+	srv.metadataSlots <- struct{}{}
+	resp, raw = doAPIKeyRequest(t, extClient, scrapeURL, http.MethodPost, key.PlaintextToken, false, map[string]any{"number": "RICH-001"})
+	<-srv.metadataSlots
+	<-srv.metadataSlots
+	if resp.StatusCode != http.StatusTooManyRequests || decodeMap(t, raw)["code"] != "busy" {
+		t.Fatalf("query limit got %d %s", resp.StatusCode, raw)
+	}
+	invalidHD.Store(true)
+	resp, raw = doAPIKeyRequest(t, extClient, scrapeURL, http.MethodPost, key.PlaintextToken, false, map[string]any{"number": "RICH-001", "include_hd_poster": true})
+	invalid := decodeMap(t, raw)
+	if resp.StatusCode != 200 || invalid["images"].(map[string]any)["hd_poster"] != nil || invalid["metadata"].(map[string]any)["hd_poster"] != nil || len(invalid["warnings"].([]any)) == 0 || hdHits.Load() != 2 {
+		t.Fatalf("URL-only query accepted an invalid poster: %s", raw)
+	}
+	invalidHD.Store(false)
+	for _, tc := range []struct {
+		request map[string]any
+		status  int
+		code    string
+	}{
+		{map[string]any{"number": "SSIS"}, 400, "invalid_number"},
+		{map[string]any{"number": ".SSIS-001"}, 400, "invalid_number"},
+		{map[string]any{"number": "SSIS-001."}, 400, "invalid_number"},
+		{map[string]any{"number": "SSIS..001"}, 400, "invalid_number"},
+		{map[string]any{"number": "a!1"}, 400, "invalid_number"},
+		{map[string]any{"number": strings.Repeat("a", 80) + "1"}, 400, "invalid_number"},
+		{map[string]any{"number": "RICH-001", "filename": "clip.mp4"}, 400, "invalid_request"},
+		{map[string]any{"number": "RICH-001", "providers": []string{"FANZA"}}, 400, "invalid_request"},
+		{map[string]any{"number": "RICH-001", "unknown": true}, 400, "invalid_request"},
+		{map[string]any{"number": "RICH-001", "translate": nil}, 400, "invalid_request"},
+		{map[string]any{"number": "RICH-001", "translate": "false"}, 400, "invalid_request"},
+		{map[string]any{"number": "MIX-001"}, 502, "scrape_failed"},
+	} {
+		resp, raw = doAPIKeyRequest(t, extClient, scrapeURL, http.MethodPost, key.PlaintextToken, false, tc.request)
+		if resp.StatusCode != tc.status || decodeMap(t, raw)["code"] != tc.code {
+			t.Fatalf("request %v got %d %s", tc.request, resp.StatusCode, raw)
+		}
+	}
+	textReq, _ := http.NewRequest(http.MethodPost, scrapeURL, strings.NewReader("{}"))
+	textReq.Header.Set("Content-Type", "text/plain")
+	textReq.Header.Set("X-API-Key", key.PlaintextToken)
+	textResp, err := extClient.Do(textReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	textBody, _ := io.ReadAll(textResp.Body)
+	textResp.Body.Close()
+	if textResp.StatusCode != 415 || decodeMap(t, textBody)["code"] != "content_type" {
+		t.Fatalf("got %d %s", textResp.StatusCode, textBody)
+	}
+	resp, raw = doAPIKeyRequest(t, extClient, scrapeURL+"/extended", http.MethodPost, key.PlaintextToken, false, map[string]any{"filename": "RICH-001.mp4", "providers": []string{"FANZA"}, "no_cache": true})
+	if resp.StatusCode != 200 {
+		t.Fatalf("extended query failed %d %s", resp.StatusCode, raw)
+	}
+	hugePayload := strings.Repeat("a", 5<<10)
 	reqTooLarge, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/integrations/metadata/scrape", strings.NewReader(`{"number":"`+hugePayload+`"}`))
 	reqTooLarge.Header.Set("Content-Type", "application/json")
 	reqTooLarge.Header.Set("X-API-Key", key.PlaintextToken)
@@ -1088,14 +1210,19 @@ func TestNGiScrapeContractStillsLimitsNullsAndErrorCodes(t *testing.T) {
 	}
 
 	prov.mode.Store(3)
+	resp, raw = doAPIKeyRequest(t, extClient, scrapeURL, http.MethodPost, key.PlaintextToken, false, map[string]any{"number": "RICH-001"})
+	if resp.StatusCode != 504 || decodeMap(t, raw)["code"] != "timeout" {
+		t.Fatalf("source timeout got %d %s", resp.StatusCode, raw)
+	}
 	tctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer cancel()
 	reqTimeout, _ := http.NewRequestWithContext(tctx, http.MethodPost, ts.URL+"/api/integrations/metadata/scrape", strings.NewReader(`{"number":"RICH-001"}`))
 	reqTimeout.Header.Set("Content-Type", "application/json")
 	reqTimeout.Header.Set("X-API-Key", key.PlaintextToken)
-	// Also test server-side timeout via query/handler cancel by using a quick client timeout? Wait: server context cancels on client disconnect or Scraper.TimeoutSec;
-	// verify at least when client disconnects/cancels or when provider returns DeadlineExceeded!
-	_, _ = extClient.Do(reqTimeout)
+	if resp, err := extClient.Do(reqTimeout); err == nil {
+		resp.Body.Close()
+		t.Fatalf("request outlived the caller's deadline: %d", resp.StatusCode)
+	}
 	prov.mode.Store(0)
 	// Direct handler call with an already-canceled/timed-out context guarantees testing the HTTP 408 {"code":"timeout"} JSON!
 	reqSrvTimeout, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/integrations/metadata/scrape", strings.NewReader(`{"number":"RICH-001"}`))

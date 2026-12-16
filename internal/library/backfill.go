@@ -332,7 +332,7 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 					} else if len(del) == 0 {
 						stepErr = fmt.Errorf("%s", firstNonEmpty(strings.Join(warns, "; "), "poster delivery skipped"))
 					} else {
-						s.recordAsset(ctx, ic.item.ID, "poster", "poster", posterURL, joinSlash(ic.item.TargetDir, "poster.jpg"), "", cacheFile, "present", ic.item.Provider, "", opts.PosterWidth, opts.PosterHeight, int64(len(rendered.PosterJPEG)))
+						s.recordArtworkDelivery(ctx, ic, del, "poster.jpg", rendered.PosterJPEG, "poster", "poster", posterURL, cacheFile, ic.item.Provider, opts.PosterWidth, opts.PosterHeight)
 					}
 				}
 			}
@@ -351,7 +351,7 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 					} else if len(del) == 0 {
 						stepErr = fmt.Errorf("%s", firstNonEmpty(strings.Join(warns, "; "), "thumb delivery skipped"))
 					} else {
-						s.recordAsset(ctx, ic.item.ID, "thumb", "thumb", fanartURL, joinSlash(ic.item.TargetDir, "thumb.jpg"), "", "", "present", ic.item.Provider, "", opts.ThumbWidth, opts.ThumbHeight, int64(len(rendered.ThumbJPEG)))
+						s.recordArtworkDelivery(ctx, ic, del, "thumb.jpg", rendered.ThumbJPEG, "thumb", "thumb", fanartURL, "", ic.item.Provider, opts.ThumbWidth, opts.ThumbHeight)
 					}
 				}
 			}
@@ -370,7 +370,7 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 					} else if len(del) == 0 {
 						stepErr = fmt.Errorf("%s", firstNonEmpty(strings.Join(warns, "; "), "fanart delivery skipped"))
 					} else {
-						s.recordAsset(ctx, ic.item.ID, "fanart", "fanart", fanartURL, joinSlash(ic.item.TargetDir, "fanart.jpg"), "", "", "present", ic.item.Provider, "", opts.FanartWidth, opts.FanartHeight, int64(len(rendered.FanartJPEG)))
+						s.recordArtworkDelivery(ctx, ic, del, "fanart.jpg", rendered.FanartJPEG, "fanart", "fanart", fanartURL, "", ic.item.Provider, opts.FanartWidth, opts.FanartHeight)
 					}
 				}
 			}
@@ -384,12 +384,12 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 				}
 				for _, ex := range extras {
 					rel := "extrafanart/" + ex.Name
-					_, _, fErr := s.deliverFile(ctx, ic, art, rel, ex.Data, state.OverwritePolicy)
+					del, _, fErr := s.deliverFile(ctx, ic, art, rel, ex.Data, state.OverwritePolicy)
 					if fErr != nil {
 						stepErr = fErr
 						break
 					}
-					s.recordAsset(ctx, ic.item.ID, "extrafanart", ex.Name, ex.SourceURL, joinSlash(ic.item.TargetDir, rel), "", "", "present", ic.item.Provider, "", ex.Width, ex.Height, int64(len(ex.Data)))
+					s.recordArtworkDelivery(ctx, ic, del, rel, ex.Data, "extrafanart", ex.Name, ex.SourceURL, "", ic.item.Provider, ex.Width, ex.Height)
 				}
 			} else {
 				stepErr = fmt.Errorf("extrafanart downloader unavailable")
@@ -412,7 +412,7 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 					} else if len(del) == 0 {
 						stepErr = fmt.Errorf("%s", firstNonEmpty(strings.Join(warns, "; "), "trailer delivery skipped"))
 					} else {
-						s.recordAsset(ctx, ic.item.ID, "trailer", "trailer", mv.TrailerURL, joinSlash(ic.item.TargetDir, rel), "", "", "present", ic.item.Provider, "", 0, 0, int64(len(data)))
+						s.recordArtworkDelivery(ctx, ic, del, rel, data, "trailer", "trailer", mv.TrailerURL, "", ic.item.Provider, 0, 0)
 					}
 				}
 			}
@@ -451,7 +451,7 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 		if stepErr != nil {
 			state.Steps[kind] = "failed"
 			state.Errors[kind] = stepErr.Error()
-			s.recordAsset(ctx, ic.item.ID, kind, kind, "", "", "", "", "failed", ic.item.Provider, stepErr.Error(), 0, 0, 0)
+			s.recordAssetWithMeta(ctx, ic.item.ID, kind, kind, "", "", "", "", "failed", ic.item.Provider, stepErr.Error(), 0, 0, 0, 0, "")
 			if isFatal(stepErr) {
 				break
 			}

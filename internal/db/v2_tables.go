@@ -18,6 +18,7 @@ const v2HistoryBackfillDoneKVKey = "v2_history_backfill_done"
 const v2SchemaSQL = `
 CREATE TABLE IF NOT EXISTS library_roots (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	storage_scope TEXT NOT NULL DEFAULT '',
 	name TEXT NOT NULL DEFAULT '',
 	category_id TEXT NOT NULL DEFAULT '',
 	backend TEXT NOT NULL DEFAULT '',
@@ -40,6 +41,7 @@ CREATE INDEX IF NOT EXISTS idx_library_roots_status ON library_roots(status, las
 
 CREATE TABLE IF NOT EXISTS media_items (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	scan_revision INTEGER NOT NULL DEFAULT 0,
 	history_id INTEGER NOT NULL DEFAULT 0,
 	root_id INTEGER NOT NULL DEFAULT 0,
 	item_key TEXT UNIQUE NOT NULL,
@@ -230,7 +232,8 @@ CREATE TABLE IF NOT EXISTS organize_plans (
 	created_at INTEGER NOT NULL DEFAULT 0,
 	updated_at INTEGER NOT NULL DEFAULT 0
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_organize_plans_run_source ON organize_plans(run_id, source_key) WHERE source_key != '';
+DROP INDEX IF EXISTS idx_organize_plans_run_source;
+CREATE INDEX IF NOT EXISTS idx_organize_plans_source_id ON organize_plans(source_key, id DESC);
 CREATE INDEX IF NOT EXISTS idx_organize_plans_run ON organize_plans(run_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS replacement_records (
@@ -290,7 +293,9 @@ func (d *DB) initV2Tables(ctx context.Context) error {
 		column string
 		def    string
 	}{
+		{"library_roots", "storage_scope", "TEXT NOT NULL DEFAULT ''"},
 		{"media_items", "storage_scope", "TEXT NOT NULL DEFAULT ''"},
+		{"media_items", "scan_revision", "INTEGER NOT NULL DEFAULT 0"},
 		{"media_files", "mtime", "INTEGER NOT NULL DEFAULT 0"},
 		{"media_assets", "mtime", "INTEGER NOT NULL DEFAULT 0"},
 		{"media_assets", "fingerprint", "TEXT NOT NULL DEFAULT ''"},
@@ -300,8 +305,16 @@ func (d *DB) initV2Tables(ctx context.Context) error {
 			return fmt.Errorf("migrate v2 column %s.%s: %w", mig.table, mig.column, err)
 		}
 	}
+	if _, err := d.sqlDB.ExecContext(ctx, `CREATE TRIGGER IF NOT EXISTS media_items_scan_revision
+		AFTER UPDATE ON media_items WHEN NEW.scan_revision = OLD.scan_revision
+		BEGIN UPDATE media_items SET scan_revision=OLD.scan_revision+1 WHERE id=NEW.id; END;`); err != nil {
+		return fmt.Errorf("create scan revision trigger: %w", err)
+	}
 	if _, err := d.sqlDB.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_media_items_storage_scope ON media_items(storage_scope, root_id);`); err != nil {
 		return fmt.Errorf("create index idx_media_items_storage_scope: %w", err)
+	}
+	if err := d.migrateLibraryScopes(ctx); err != nil {
+		return fmt.Errorf("migrate library storage scopes: %w", err)
 	}
 	// Purge legacy non-content work dedup keys (e.g. "jav:ssis-001", "cn:...", "stem:...") from media_files.fingerprint.
 	if _, err := d.sqlDB.ExecContext(ctx, `UPDATE media_files SET fingerprint = '' WHERE fingerprint LIKE 'jav:%' OR fingerprint LIKE 'cn:%' OR fingerprint LIKE 'stem:%'`); err != nil {
@@ -437,17 +450,21 @@ func historyWorkKey(h HistoryItem) string {
 	return ""
 }
 
-func findOwningRootIDTx(ctx context.Context, tx *sql.Tx, normDir string) int64 {
+func findOwningRootIDTx(ctx context.Context, tx *sql.Tx, normDir, scope string) int64 {
 	if normDir == "" {
 		return 0
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, root_path FROM library_roots`)
+	rows, err := tx.QueryContext(ctx, `SELECT id, root_path FROM library_roots WHERE storage_scope = ?`, scope)
 	if err != nil {
 		return 0
 	}
 	defer rows.Close()
 
 	lowerDir := strings.ToLower(normDir)
+	caseSensitive := localCaseSensitive(scope)
+	if caseSensitive {
+		lowerDir = normDir
+	}
 	var bestID int64
 	bestLen := -1
 	for rows.Next() {
@@ -463,6 +480,9 @@ func findOwningRootIDTx(ctx context.Context, tx *sql.Tx, normDir string) int64 {
 			continue
 		}
 		lowerRoot := strings.ToLower(normRoot)
+		if caseSensitive {
+			lowerRoot = normRoot
+		}
 		matched := lowerDir == lowerRoot ||
 			(lowerRoot == "/" && strings.HasPrefix(lowerDir, "/")) ||
 			strings.HasPrefix(lowerDir, strings.TrimRight(lowerRoot, "/")+"/")
@@ -511,8 +531,8 @@ func findExistingMediaItemForHistoryTx(
 		var c migrationCandidate
 		err := tx.QueryRowContext(
 			ctx,
-			`SELECT id, history_id, root_id, item_key, number, original_number, title FROM media_items WHERE item_key = ?`,
-			canonicalKey,
+			`SELECT id, history_id, root_id, item_key, number, original_number, title FROM media_items WHERE item_key = ? AND storage_scope = ?`,
+			canonicalKey, h.StorageScope,
 		).Scan(&c.id, &c.historyID, &c.rootID, &c.itemKey, &c.number, &c.originalNumber, &c.title)
 		if err == nil {
 			return c, true, nil
@@ -533,14 +553,14 @@ func findExistingMediaItemForHistoryTx(
 	}
 	rows, err := tx.QueryContext(
 		ctx,
-		`SELECT id, history_id, root_id, item_key, number, original_number, title
+		`SELECT id, history_id, root_id, item_key, number, original_number, title, target_dir
 		FROM media_items
-		WHERE (
+		WHERE storage_scope = ? AND (
 			(LOWER(REPLACE(TRIM(target_dir), '\', '/')) = '/' AND ? = '/') OR
 			(LOWER(RTRIM(REPLACE(TRIM(target_dir), '\', '/'), '/')) = ?)
 		)
 		ORDER BY id ASC`,
-		lowerDir, trimmedDir,
+		h.StorageScope, lowerDir, trimmedDir,
 	)
 	if err != nil {
 		return migrationCandidate{}, false, fmt.Errorf("query media_items in target_dir %q: %w", normDir, err)
@@ -548,9 +568,13 @@ func findExistingMediaItemForHistoryTx(
 	var cands []migrationCandidate
 	for rows.Next() {
 		var c migrationCandidate
-		if scanErr := rows.Scan(&c.id, &c.historyID, &c.rootID, &c.itemKey, &c.number, &c.originalNumber, &c.title); scanErr != nil {
+		var directory string
+		if scanErr := rows.Scan(&c.id, &c.historyID, &c.rootID, &c.itemKey, &c.number, &c.originalNumber, &c.title, &directory); scanErr != nil {
 			rows.Close()
 			return migrationCandidate{}, false, scanErr
+		}
+		if localCaseSensitive(h.StorageScope) && normalizeMigrationPath(directory) != normDir {
+			continue
 		}
 		cands = append(cands, c)
 	}
@@ -617,14 +641,14 @@ func syncHistoryItemToV2Tx(ctx context.Context, tx *sql.Tx, h HistoryItem, now i
 
 	var canonicalKey string
 	if normDir != "" {
-		canonicalKey = CanonicalMediaItemKey(normDir, workKey)
+		canonicalKey = CanonicalMediaItemKeyForScope(h.StorageScope, normDir, workKey)
 	} else if h.ID > 0 {
 		canonicalKey = fmt.Sprintf("hist:%d", h.ID)
 	} else {
 		return nil
 	}
 
-	matchedRootID := findOwningRootIDTx(ctx, tx, normDir)
+	matchedRootID := findOwningRootIDTx(ctx, tx, normDir, h.StorageScope)
 	existing, found, err := findExistingMediaItemForHistoryTx(ctx, tx, h, normDir, workKey, canonicalKey)
 	if err != nil {
 		return err
@@ -736,15 +760,15 @@ func syncHistoryItemToV2Tx(ctx context.Context, tx *sql.Tx, h HistoryItem, now i
 				actors_json, user_rating, user_tags_json, suffix, quality_tier,
 				has_subtitle, is_uncensored, target_dir, target_dir_id, primary_file_id,
 				file_size, emby_item_id, emby_status, link_status,
-				ingested_at, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				ingested_at, created_at, updated_at, storage_scope
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			h.ID, matchedRootID, canonicalKey, catID, strings.TrimSpace(h.JavNumber), strings.TrimSpace(h.JavNumber),
 			title, title, title, strings.TrimSpace(h.JavProvider), strings.TrimSpace(h.JavID),
 			actorsJSON, h.UserRating, userTagsJSON, strings.TrimSpace(h.JavSuffix), strings.TrimSpace(h.QualityTier),
 			boolToInt(hasSub), boolToInt(isUncen), strings.TrimSpace(h.TargetDir), strings.TrimSpace(h.TargetDirID),
 			strings.TrimSpace(h.PrimaryFileID), h.FileSize, strings.TrimSpace(h.EmbyItemID),
 			strings.TrimSpace(h.EmbyStatus), strings.TrimSpace(h.LinkStatus),
-			ingestedAt, now, now,
+			ingestedAt, now, now, h.StorageScope,
 		)
 		if err != nil {
 			return fmt.Errorf("insert migrated media_item for history %d: %w", h.ID, err)

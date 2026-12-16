@@ -545,6 +545,14 @@ func TestArtworkCropWatermarkUploadAndReorganize(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(libRoot, "Momo", "IPX-777 Sample Movie", "IPX-777.mp4")); err != nil {
 		t.Fatalf("expected video moved to new path: %v", err)
 	}
+	for _, name := range []string{"poster.jpg", "thumb.jpg", "fanart.jpg"} {
+		if _, err := os.Stat(filepath.Join(libRoot, "Momo", "IPX-777 Sample Movie", name)); err != nil {
+			t.Fatalf("artwork not moved: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(workDir, name)); !os.IsNotExist(err) {
+			t.Fatalf("artwork left behind: %s (%v)", name, err)
+		}
+	}
 
 	// Unsupported mode check (e.g. hardlink on minimal 115-like backend)
 	svcMin := New(d, covSvc, func(c config.AppConfig) (storage.Client, error) {

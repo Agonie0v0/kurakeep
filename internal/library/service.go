@@ -21,6 +21,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -96,7 +97,7 @@ type Service struct {
 	opts           Options
 
 	scanMu   sync.Mutex
-	scanning map[int64]bool
+	scanning map[int64]context.CancelFunc // nil reserves a root for deletion or reorganization
 
 	backfillMu   sync.Mutex
 	backfill     BackfillProgress
@@ -146,7 +147,7 @@ func New(d *db.DB, coverSvc *cover.Service, storageFactory func(config.AppConfig
 		cover:            coverSvc,
 		storageFactory:   storageFactory,
 		opts:             opts,
-		scanning:         map[int64]bool{},
+		scanning:         map[int64]context.CancelFunc{},
 		schedLastAttempt: map[int64]int64{},
 		schedRootLocks:   map[int64]*sync.Mutex{},
 	}
@@ -198,10 +199,7 @@ func (s *Service) getRoot(ctx context.Context, id int64) (*db.LibraryRoot, error
 	return r, nil
 }
 
-// clientForRoot builds a storage client for root (or for the configured default backend when root is nil)
-// and returns the storage reference of the root directory.
-func (s *Service) clientForRoot(cfg config.AppConfig, root *db.LibraryRoot) (storage.Client, string, error) {
-	c := cfg
+func rootStorageConfig(c config.AppConfig, root *db.LibraryRoot) (config.AppConfig, string) {
 	ref := ""
 	if root != nil {
 		c.Backend = root.Backend
@@ -213,6 +211,12 @@ func (s *Service) clientForRoot(cfg config.AppConfig, root *db.LibraryRoot) (sto
 			}
 		}
 	}
+	return c, ref
+}
+
+// clientForRoot returns the client and the storage reference of the root directory.
+func (s *Service) clientForRoot(cfg config.AppConfig, root *db.LibraryRoot) (storage.Client, string, error) {
+	c, ref := rootStorageConfig(cfg, root)
 	client, err := s.storageFactory(c)
 	if err != nil {
 		return nil, "", err
@@ -224,8 +228,10 @@ func (s *Service) clientForRoot(cfg config.AppConfig, root *db.LibraryRoot) (sto
 }
 
 func isSameOrSubPath(candidate, parent string) bool {
-	c := strings.ToLower(strings.TrimRight(cleanSlash(candidate), "/"))
-	p := strings.ToLower(strings.TrimRight(cleanSlash(parent), "/"))
+	c, p := cleanSlash(candidate), cleanSlash(parent)
+	if runtime.GOOS == "windows" {
+		c, p = strings.ToLower(c), strings.ToLower(p)
+	}
 	if c == "" || p == "" {
 		return false
 	}
@@ -263,28 +269,13 @@ func isStandaloneLocalRootPath(localRoot, rootPath string) bool {
 }
 
 func (s *Service) storageScopeForRoot(cfg config.AppConfig, root *db.LibraryRoot, client storage.Client) string {
-	if ip, ok := client.(storage.InstanceIDProvider); ok && ip != nil {
-		if id := strings.TrimSpace(ip.StorageInstanceID()); id != "" {
-			return id
+	c, _ := rootStorageConfig(cfg, root)
+	if client == nil && c.Backend == config.BackendLocal && c.LocalRoot != "" {
+		if lc, err := storage.NewLocalClient(c.LocalRoot); err == nil {
+			client = lc
 		}
 	}
-	backend := ""
-	if root != nil {
-		backend = strings.ToLower(strings.TrimSpace(root.Backend))
-	} else if client != nil {
-		backend = strings.ToLower(strings.TrimSpace(client.BackendName()))
-	}
-	switch backend {
-	case config.BackendCD2:
-		if addr := strings.ToLower(strings.TrimSpace(cfg.Cd2Address)); addr != "" {
-			return "cd2:" + addr
-		}
-		return "cd2:default"
-	case config.Backend115:
-		return "115:default"
-	default:
-		return backend
-	}
+	return db.NormalizeStorageScope(storage.InstanceID(c, client))
 }
 
 func (s *Service) itemCtx(ctx context.Context, id int64) (*itemContext, error) {

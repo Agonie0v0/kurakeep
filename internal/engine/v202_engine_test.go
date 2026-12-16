@@ -582,7 +582,7 @@ func TestV202_RemoteAutoReplaceStopsWithoutCorruptingManualApproval(t *testing.T
 	// Manual confirmation MUST still succeed using verified size+mtime.
 	hist, err := eng.ApproveReviewItem(ctx, revs[0].ID, false)
 	if err != nil || hist == nil || hist.Action != "replaced" {
-		t.Fatalf("manual ApproveReviewItem(replacement) on CD2 = (%+v, %v)", hist, err)
+		t.Fatalf("manual ApproveReviewItem(replacement) on CD2 = (%+v, %v), plan # %d status %s reason %s", hist, err, revs[0].PlanID, revs[0].PlanStatus, revs[0].Reason)
 	}
 }
 
@@ -649,7 +649,7 @@ func TestV202_SnapshotsWorkbenchRescrapeDismissAndPreviewEnforcement(t *testing.
 		t.Fatalf("RescrapeReviewItem(ABP-123): %v", err)
 	}
 	plans, err := database.ListOrganizePlans(ctx, 0, rescraped.SourceKey, 10)
-	if err != nil || len(plans) != 1 || plans[0].Status != planStatusPlanned {
+	if err != nil || len(plans) != 2 || plans[0].Status != planStatusPlanned || plans[1].Status != planStatusSuperseded || plans[0].ID != rescraped.PlanID {
 		t.Fatalf("expected 1 planned snapshot after rescrape, got %+v (%v)", plans, err)
 	}
 	var snap organizePlanSnapshot
@@ -663,8 +663,21 @@ func TestV202_SnapshotsWorkbenchRescrapeDismissAndPreviewEnforcement(t *testing.
 		t.Fatalf("RescrapeReviewItem(SSIS-001): %v", err)
 	}
 	plans2, _ := database.ListOrganizePlans(ctx, 0, rescraped.SourceKey, 10)
-	if len(plans2) != 1 || plans2[0].Status != planStatusPlanned {
+	if len(plans2) != 3 || plans2[0].Status != planStatusPlanned || plans2[1].Status != planStatusSuperseded || plans2[0].ID == rescraped.PlanID || plans2[1].PlanJSON != plans[0].PlanJSON {
 		t.Fatalf("expected updated planned snapshot, got %+v", plans2)
+	}
+	if _, err := eng.ApproveOrganizePlan(ctx, rescraped.PlanID); !errors.Is(err, ErrPlanStale) {
+		t.Fatalf("old plan approved after rescrape: %v", err)
+	}
+	if _, err := eng.ApproveReviewItemVersion(ctx, rescraped.ID, false, rescraped.PlanID); !errors.Is(err, ErrPlanStale) {
+		t.Fatalf("stale workbench approval = %v", err)
+	}
+	if n, failed, _ := eng.ApproveReviewBatchVersions(ctx, []int64{rescraped.ID}, false, map[int64]int64{rescraped.ID: rescraped.PlanID}); n != 0 || failed != 1 {
+		t.Fatalf("stale batch approval = %d approved, %d failed", n, failed)
+	}
+	target := InboxTargetItem{SourceID: rescraped.SourceID, SourceName: rescraped.SourceName, InboxRef: rescraped.SourceDir, RouteHint: rescraped.RouteHint, IsDir: true, PlanID: rescraped.PlanID}
+	if result, err := eng.OrganizeInboxItems(ctx, []InboxTargetItem{target}, false, false); err != nil || result.Approved != 0 || result.Failed != 1 {
+		t.Fatalf("stale selection = %+v, %v", result, err)
 	}
 
 	// Middle-byte 1-byte mutation with preserved mtime -> ApproveReviewItem rejects with ErrPlanStale.
@@ -679,7 +692,13 @@ func TestV202_SnapshotsWorkbenchRescrapeDismissAndPreviewEnforcement(t *testing.
 		t.Fatalf("middle-byte mutation must fail with ErrPlanStale, got %v", err)
 	}
 
-	// Re-rescrape to capture current hash, then DismissReviewItem -> both ApproveReviewItem & ApproveOrganizePlan reject!
+	// A metadata edit must not adopt a new source. Explicitly rescan before rescraping.
+	if _, err := eng.RescrapeReviewItem(ctx, pending[0].ID, "SSIS-001", "jav", "", ""); !errors.Is(err, ErrPlanStale) {
+		t.Fatalf("changed source accepted by rescrape: %v", err)
+	}
+	if _, _, err := eng.ScanToWorkbench(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := eng.RescrapeReviewItem(ctx, pending[0].ID, "SSIS-001", "jav", "", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -778,7 +797,7 @@ func TestV202_TPDBConflictInplacePathsAndRescrapeLocalNFO(t *testing.T) {
 
 		database := newTestDB(t)
 		ms := newMockStorage(config.BackendCD2)
-	ms.strictMissingDirs = true
+		ms.strictMissingDirs = true
 		dl := ms.ensurePath("/dl")
 		ms.ensurePath("/media/western")
 		ms.addFile(dl, "Brazzers - Unmatched Title.mp4", 200<<20, oldTime.Unix())

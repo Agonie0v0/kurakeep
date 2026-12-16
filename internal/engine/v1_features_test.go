@@ -320,8 +320,10 @@ func TestV1_DuplicatesScanResolveAndIntercept(t *testing.T) {
 		TargetDir: "/library/cn/蜜桃影像 1080", TargetDirID: dir1080, PrimaryFileID: f1080,
 		FileSize: 500 * 1024 * 1024, QualityTier: "1080p", Fingerprint: "cn:蜜桃影像:",
 	}
-	_ = database.InsertHistory(context.Background(), h720)
-	_ = database.InsertHistory(context.Background(), h1080)
+	for _, h := range []*db.HistoryItem{h720, h1080} {
+		h.KeptFiles = []string{"蜜桃影像.mp4"}
+		seedDuplicateHistory(t, database, ms, h)
+	}
 
 	now := time.Unix(1700000000, 0)
 	eng := New(database, NewHub(),

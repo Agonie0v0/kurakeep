@@ -35,14 +35,14 @@ type OSPathResolver interface {
 }
 
 var (
-	_ Client            = (*LocalClient)(nil)
-	_ FileAccessClient  = (*LocalClient)(nil)
-	_ FileUploadClient  = (*LocalClient)(nil)
-	_ FileCopyClient    = (*LocalClient)(nil)
-	_ FileLinkClient    = (*LocalClient)(nil)
-	_ FileReplaceClient = (*LocalClient)(nil)
-	_ OSPathResolver    = (*LocalClient)(nil)
-	_ SafeDeleteClient  = (*LocalClient)(nil)
+	_ Client             = (*LocalClient)(nil)
+	_ FileAccessClient   = (*LocalClient)(nil)
+	_ FileUploadClient   = (*LocalClient)(nil)
+	_ FileCopyClient     = (*LocalClient)(nil)
+	_ FileLinkClient     = (*LocalClient)(nil)
+	_ FileReplaceClient  = (*LocalClient)(nil)
+	_ OSPathResolver     = (*LocalClient)(nil)
+	_ SafeDeleteClient   = (*LocalClient)(nil)
 	_ InstanceIDProvider = (*LocalClient)(nil)
 )
 
@@ -96,6 +96,8 @@ func (c *LocalClient) DeleteFile(ctx context.Context, id string, pacer *Pacer, w
 		return localOpErr("本地删除文件失败: "+rel, err)
 	} else if st2.IsDir() {
 		return fmt.Errorf("本地删除文件失败 (%s): %w", rel, ErrIsDirectory)
+	} else if !os.SameFile(st, st2) || st.Size() != st2.Size() || !st.ModTime().Equal(st2.ModTime()) {
+		return fmt.Errorf("文件 %s 在删除前已变化，已保留", rel)
 	}
 	if err := os.Remove(abs); err != nil {
 		return localOpErr("本地删除文件失败: "+rel, err)
@@ -131,6 +133,11 @@ func (c *LocalClient) DeleteEmptyDir(ctx context.Context, id string, pacer *Pace
 	}
 	if pacer != nil && pacer.DryRun {
 		return nil
+	}
+	if current, err := os.Lstat(abs); err != nil {
+		return localOpErr("本地删除目录失败: "+rel, err)
+	} else if !current.IsDir() || !os.SameFile(st, current) {
+		return fmt.Errorf("本地删除目录失败 (%s): %w", rel, ErrNotDirectory)
 	}
 	if err := os.Remove(abs); err != nil {
 		if des, rerr := os.ReadDir(abs); rerr == nil && len(des) > 0 {

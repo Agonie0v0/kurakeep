@@ -45,13 +45,14 @@ type ScrapeJob struct {
 
 // OrganizePlanRecord stores a persisted organize preview/execution snapshot.
 type OrganizePlanRecord struct {
+	ReviewID     int64  `json:"-"` // Set when appending a workbench revision.
 	ID           int64  `json:"id"`
 	RunID        int64  `json:"run_id"`
 	SourceKey    string `json:"source_key"`
 	RootID       int64  `json:"root_id"`
 	CategoryID   string `json:"category_id"`
 	OrganizeMode string `json:"organize_mode"`
-	Status       string `json:"status"` // planned | approved | applied | skipped | failed
+	Status       string `json:"status"` // draft | planned | superseded | stale | dismissed | executing | applied | failed
 	SourcePath   string `json:"source_path"`
 	TargetDir    string `json:"target_dir"`
 	PlanJSON     string `json:"plan_json"`
@@ -425,7 +426,7 @@ func scanScrapeJobRow(s rowScanner) (ScrapeJob, error) {
 
 // --- organize_plans ---
 
-// SaveOrganizePlan saves (or upserts by run_id+source_key when source_key is non-empty) an OrganizePlanRecord.
+// SaveOrganizePlan appends a version and retires previous unexecuted plans for this source.
 func (d *DB) SaveOrganizePlan(ctx context.Context, p *OrganizePlanRecord) error {
 	if p == nil {
 		return errors.New("organize plan is nil")
@@ -451,42 +452,78 @@ func (d *DB) SaveOrganizePlan(ctx context.Context, p *OrganizePlanRecord) error 
 	}
 	defer d.connMu.RUnlock()
 
-	if p.SourceKey != "" {
-		err = sqlDB.QueryRowContext(
-			ctx,
-			`INSERT INTO organize_plans (
-				run_id, source_key, root_id, category_id, organize_mode, status,
-				source_path, target_dir, plan_json, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(run_id, source_key) WHERE source_key != '' DO UPDATE SET
-				root_id = excluded.root_id,
-				category_id = excluded.category_id,
-				organize_mode = excluded.organize_mode,
-				status = excluded.status,
-				source_path = excluded.source_path,
-				target_dir = excluded.target_dir,
-				plan_json = excluded.plan_json,
-				updated_at = excluded.updated_at
-			RETURNING id, created_at, updated_at`,
-			p.RunID, p.SourceKey, p.RootID, p.CategoryID, p.OrganizeMode, p.Status,
-			strings.TrimSpace(p.SourcePath), strings.TrimSpace(p.TargetDir), p.PlanJSON, now, now,
-		).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt)
-	} else {
-		err = sqlDB.QueryRowContext(
-			ctx,
-			`INSERT INTO organize_plans (
-				run_id, source_key, root_id, category_id, organize_mode, status,
-				source_path, target_dir, plan_json, created_at, updated_at
-			) VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			RETURNING id, created_at, updated_at`,
-			p.RunID, p.RootID, p.CategoryID, p.OrganizeMode, p.Status,
-			strings.TrimSpace(p.SourcePath), strings.TrimSpace(p.TargetDir), p.PlanJSON, now, now,
-		).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt)
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
+	defer tx.Rollback()
+	// Each preview has a unique ID, including workbench revisions with run_id = 0.
+	// Retire the previous revision atomically so an old confirmation can never
+	// point at a newly generated plan.
+	if p.SourceKey != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE organize_plans SET status = 'superseded', updated_at = ?
+			WHERE source_key = ? AND status IN ('planned', 'draft')`, now, p.SourceKey); err != nil {
+			return fmt.Errorf("supersede organize plans: %w", err)
+		}
+	}
+	err = tx.QueryRowContext(ctx, `INSERT INTO organize_plans (
+		run_id, source_key, root_id, category_id, organize_mode, status,
+		source_path, target_dir, plan_json, created_at, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	RETURNING id, created_at, updated_at`,
+		p.RunID, p.SourceKey, p.RootID, p.CategoryID, p.OrganizeMode, p.Status,
+		strings.TrimSpace(p.SourcePath), strings.TrimSpace(p.TargetDir), p.PlanJSON, now, now,
+	).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("save organize plan: %w", err)
 	}
-	return nil
+	if p.ReviewID > 0 {
+		// Attaching the exact revision avoids aliasing a dry-run or background
+		// execution which happens to use the same source key.
+		res, err := tx.ExecContext(ctx, `UPDATE review_queue SET plan_id = ?
+			WHERE id = ? AND source_key = ? AND status = 'pending'`, p.ID, p.ReviewID, p.SourceKey)
+		if err != nil {
+			return fmt.Errorf("bind review plan: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("review #%d is no longer pending", p.ReviewID)
+		}
+	}
+	return tx.Commit()
+}
+
+// PendingReviewSources returns the physical sources reserved by scoped requests
+// or replacement reviews. A new inbox route can change the source key, so look
+// up the original source ID independently of the current route.
+func (d *DB) PendingReviewSources(ctx context.Context, backend string, includeAmbiguous bool) (map[string]int64, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+	rows, err := sqlDB.QueryContext(ctx, `SELECT q.source_id, q.plan_id FROM review_queue q
+		JOIN organize_plans p ON p.id = q.plan_id
+		WHERE q.status = 'pending' AND q.source_key LIKE ? AND p.status != 'applied'
+		AND (json_extract(p.plan_json, '$.explicit_mode') IS NOT NULL
+			OR json_extract(p.plan_json, '$.explicit_target_dir') IS NOT NULL
+			OR json_extract(p.plan_json, '$.explicit_category_id') IS NOT NULL
+			OR json_extract(p.plan_json, '$.task_kind') = 'replacement'
+			OR (? AND json_extract(p.plan_json, '$.task_kind') = 'replacement_pending_target'))`,
+		backend+":%", includeAmbiguous)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	reserved := make(map[string]int64)
+	for rows.Next() {
+		var source string
+		var planID int64
+		if err := rows.Scan(&source, &planID); err != nil {
+			return nil, err
+		}
+		reserved[source] = planID
+	}
+	return reserved, rows.Err()
 }
 
 // GetOrganizePlan fetches a persisted organize plan snapshot by ID.
@@ -530,7 +567,7 @@ func (d *DB) GetOrganizePlanByRunSource(ctx context.Context, runID int64, source
 		ctx,
 		`SELECT id, run_id, source_key, root_id, category_id, organize_mode, status,
 			source_path, target_dir, plan_json, created_at, updated_at
-		FROM organize_plans WHERE run_id = ? AND source_key = ?`,
+		FROM organize_plans WHERE run_id = ? AND source_key = ? ORDER BY id DESC LIMIT 1`,
 		runID, strings.TrimSpace(sourceKey),
 	)
 	var p OrganizePlanRecord
