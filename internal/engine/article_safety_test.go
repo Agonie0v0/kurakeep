@@ -217,7 +217,6 @@ func TestArticleApprovalRechecksCurrentSource(t *testing.T) {
 		})
 	}
 }
-
 func TestArticleUnfinishedDownloadsStayInPlace(t *testing.T) {
 	for _, scenario := range []string{"partial", "failed"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -251,7 +250,8 @@ func TestArticleMissingFirstPartNeedsReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.JavLibrary = ms.ensurePath("/library/jav")
-	cfg.MetaTube.BaseURL = newMockMetaTubeServer(t).URL // A matching movie must not override a missing part.
+	scraperFactory, _ := newMockScraperFactory(t, nil, nil)
+	eng.scraperFactory = scraperFactory // A matching movie must not override a missing part.
 	if err := eng.db.SaveConfig(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}

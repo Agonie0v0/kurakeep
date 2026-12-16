@@ -1,6 +1,6 @@
 # KuraKeep（蔵库）
 
-KuraKeep 是一款自托管的云盘影音整理工具，支持 **115 网盘直连** 和 **CloudDrive2**。下载完成后，KuraKeep 会识别分类、刮削影片资料、重命名文件，把作品移到云盘里对应的媒体库，并可通知 Emby 刷新。
+KuraKeep 是一款自托管的云盘影音刮削与媒体管理控制台，支持 **115 网盘直连**、**CloudDrive2** 和 **本地存储**。KuraKeep 2.0 内置自研多源刮削引擎、标题/简介翻译、高清海报裁剪与水印、完整 `movie.nfo`/剧照/预告片/字幕生成、智能洗版，以及独立 Pro 媒体库与演员管理系统——**单容器即可独立完成从离线下载、刮削整理到 Emby 同步的全部流程，无需部署 MetaTube 或 NGi**。
 
 你可以先预览每个文件的去向，再开启定时整理。用 Article 向 115 提交离线任务时，还能根据板块和子分类指定目标库。遇到分类与文件名冲突的作品，可以在「待确认」里逐条核对。
 
@@ -8,11 +8,11 @@ KuraKeep 是一款自托管的云盘影音整理工具，支持 **115 网盘直�
 
 ![KuraKeep 工作台，展示整理入口、入库趋势、待确认和离线任务](docs/images/overview.png)
 
-*截图取自 KuraKeep v1.1.3，文件名和统计数据均为示例。*
+*截图取自历史版本界面，2.0 已进一步扩展内置多源刮削、Pro 媒体管理与十套主题配色。*
 
 ## 快速部署
 
-准备一台安装了 Docker 和 Docker Compose 的 NAS 或 Linux 主机。官方镜像支持 `linux/amd64` 和 `linux/arm64`。仓库的 Compose 文件会启动 KuraKeep 和用于日区刮削的 MetaTube。需要联动 Article、CloudDrive2 或 Emby 时，请另行部署相应服务。
+准备一台安装了 Docker 和 Docker Compose 的 NAS 或 Linux 主机。官方镜像支持 `linux/amd64` 和 `linux/arm64`。仓库的 Compose 文件采用单容器架构直接启动 KuraKeep 2.0（已内置 FFmpeg 与多源刮削引擎）。需要联动 Article、CloudDrive2 或 Emby 时，请另行部署相应服务。
 
 在空目录中运行下面的命令，或在 NAS 容器管理界面导入 [docker-compose.yml](docker-compose.yml)。
 
@@ -33,10 +33,9 @@ docker compose ps
 
 | 服务 | 默认访问地址 | 宿主机持久化目录 |
 | --- | --- | --- |
-| KuraKeep | `http://<NAS_IP>:18218` | `./data` 保存设置、整理记录、待确认队列、备份和封面缓存 |
-| MetaTube | 同一 Compose 网络用 `http://metatube:8080` | `./metatube` 保存影片资料缓存 |
+| KuraKeep | `http://<NAS_IP>:18218` | `./data` 保存设置、媒体索引、整理记录、待确认队列、备份和封面缓存 |
 
-局域网内的 Emby 或 Jellyfin 也能通过 MetaTube 插件使用 `http://<NAS_IP>:18219`。只有同一 Docker 网络内的服务调用 MetaTube 时，可以移除它的 `ports` 配置。
+KuraKeep 2.0 会自动生成并更新兼容 Emby / Jellyfin / Kodi 的完整 `movie.nfo`、`poster.jpg`、`fanart.jpg`、`thumb.jpg` 与剧照，无需在 Emby 中再安装独立 MetaTube 插件。如有需要，也可开启内置开放 API（`POST /api/integrations/metadata/scrape`）供其他工具直接调用。
 
 ## 首次整理
 
@@ -62,7 +61,7 @@ docker compose ps
 | Article 按板块和分类下载 | 在「Article 联动」设置专用收件箱。只接收 Article 下载时，普通收件箱可以留空 |
 | 只整理指定文件 | 在「手动整理 → 按目录整理」中选择目录、勾选文件，指定目标分类后点「模拟整理」 |
 
-默认启用日区和国产。日区按番号从 MetaTube 获取资料，配对分段视频和外挂字幕。国产按词表清洗标题。通过「添加分类」可以启用欧美、韩国、动漫预设，或自定义分类。欧美预设使用 ThePornDB（TPDB），需要在「系统设置 → 云盘与资料源 → 影片资料源」启用并填写 API Token。
+默认启用日区和国产。日区按番号通过内置多源刮削引擎（FANZA、JAVDB、JAVBUS、AVBASE、FC2、MGS、无码站点及自定义插件）并发获取与字段级融合资料，配对分段视频和外挂/在线字幕并输出完整封面与 `movie.nfo`。国产按词表清洗标题。通过「添加分类」可以启用欧美、韩国、动漫预设，或自定义分类。欧美预设使用内置 ThePornDB / StashDB 数据源，可在「系统设置 → 云盘与资料源 → 刮削引擎、翻译与开放接口」启用并填写 API Token。
 
 ### 核对预览再入库
 
@@ -153,7 +152,7 @@ docker compose pull kurakeep
 docker compose up -d --no-deps kurakeep
 ```
 
-需要固定版本时，在 Compose 中使用对应的镜像标签，例如 `ghcr.io/agonie0v0/kurakeep:1.1.3`。升级至支持外观同步的版本时，先用已设好主题和配色的浏览器登录，服务器会采用首份自定义外观。[版本记录](https://github.com/Agonie0v0/kurakeep/releases)
+需要固定版本时，在 Compose 中使用对应的镜像标签，例如 `ghcr.io/agonie0v0/kurakeep:2.0.0`。从 v1.1.x 升级时，保留原 `./data` 即可自动迁移数据库并兼容导入原有配置；升级后可直接停用并移除旧的 `metatube` 容器。[版本记录](https://github.com/Agonie0v0/kurakeep/releases)
 
 ## 常见问题
 
@@ -171,7 +170,7 @@ docker compose up -d --no-deps kurakeep
 
 **日区资料匹配失败怎么办？**
 
-在「系统设置 → 云盘与资料源 → 影片资料源」点「测试 MetaTube」。使用仓库编排时检查地址是否为 `http://metatube:8080`。若设置了 MetaTube Token，两端需填写相同的值。超时时用 `docker compose logs --tail=100 metatube` 查看具体失败的资料源。
+在「系统设置 → 云盘与资料源 → 刮削引擎、翻译与开放接口」点击「全部探活测试」检查各站点连通性。若 NAS 无法直连海外站点，可在引擎配置中填写 HTTP/SOCKS5 代理或为部分需要验证的站点填入 Cookie，也可前往「规则测试 → 搜索资料」用单番号或详情页 URL 实测融合字段输出。
 
 ## 参考资料
 
@@ -187,7 +186,7 @@ docker compose up -d --no-deps kurakeep
 | `KURAKEEP_UPDATE_IMAGE` | Web 更新拉取的镜像，默认读取当前容器镜像 |
 | `TZ` | 仓库编排使用 `Asia/Shanghai` |
 
-从 Python 版 Rinse 迁移时，保留原来的 `./config/config.json` 作为参考，新建 `./data` 和 `./metatube`。登录后重新填写云盘凭据、收件箱和存放目录，先运行一次预览。
+从 Python 版 Rinse 或旧版 KuraKeep 迁移时，保留 `./data` 挂载，旧配置中的 MetaTube/站点顺序与分类开关会在启动时自动迁移至内置刮削引擎。首次全新部署建议使用独立的 `./data` 目录。
 
 </details>
 

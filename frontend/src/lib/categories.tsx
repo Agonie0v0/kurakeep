@@ -11,6 +11,7 @@ import { api } from './api';
 import type {
   CategoryColor,
   CategoryConfig,
+  OrganizeMode,
   PipelineType,
   ScraperType,
 } from '../types/api';
@@ -105,12 +106,13 @@ export const DEFAULT_CATEGORIES: CategoryConfig[] = [
     name: '日区',
     enabled: true,
     pipeline: 'scrape',
-    scraper: 'metatube',
+    scraper: 'builtin',
     inbox_dir: '',
     library_dir: '',
     dir_template: '',
     file_template: '',
     color: 'sky',
+    organize_mode: 'move',
     match_rules: {
       builtin: 'jav_number',
       keywords: [],
@@ -128,6 +130,7 @@ export const DEFAULT_CATEGORIES: CategoryConfig[] = [
     dir_template: '',
     file_template: '',
     color: 'rose',
+    organize_mode: 'move',
     match_rules: {
       builtin: 'chinese',
       keywords: [],
@@ -148,6 +151,7 @@ export const CATEGORY_PRESETS: CategoryConfig[] = [
     dir_template: '{studio}/{date} {title}',
     file_template: '{studio} - {date} - {title}',
     color: 'amber',
+    organize_mode: 'move',
     match_rules: {
       builtin: 'western',
       keywords: [],
@@ -165,6 +169,7 @@ export const CATEGORY_PRESETS: CategoryConfig[] = [
     dir_template: '',
     file_template: '',
     color: 'violet',
+    organize_mode: 'move',
     match_rules: {
       builtin: 'korean',
       keywords: ['BJ', 'Afreeca', 'PandaTV', '韩国'],
@@ -182,6 +187,7 @@ export const CATEGORY_PRESETS: CategoryConfig[] = [
     dir_template: '',
     file_template: '',
     color: 'emerald',
+    organize_mode: 'move',
     match_rules: {
       builtin: 'anime',
       keywords: ['里番', '动漫', 'Hentai', 'OVA'],
@@ -193,6 +199,9 @@ export const CATEGORY_PRESETS: CategoryConfig[] = [
 export function cloneCategory(cat: CategoryConfig): CategoryConfig {
   return {
     ...cat,
+    ...(Array.isArray(cat.scraper_providers)
+      ? { scraper_providers: [...cat.scraper_providers] }
+      : {}),
     match_rules: {
       builtin: cat.match_rules?.builtin ?? '',
       keywords: Array.isArray(cat.match_rules?.keywords)
@@ -303,12 +312,32 @@ export function pipelineLabel(pipeline: PipelineType | string): string {
 
 export function scraperLabel(scraper: ScraperType | string): string {
   switch (scraper) {
-    case 'metatube':
-      return 'MetaTube';
+    case 'builtin':
+      return '内置多源刮削';
     case 'tpdb':
-      return 'TPDB';
+      return 'ThePornDB';
+    case 'stashdb':
+      return 'StashDB';
     default:
       return '无';
+  }
+}
+
+export function organizeModeLabel(mode?: OrganizeMode | string): string {
+  switch (mode) {
+    case 'copy':
+      return '复制';
+    case 'hardlink':
+      return '硬链接';
+    case 'symlink':
+      return '软链接';
+    case 'inplace':
+      return '原地整理';
+    case 'reorganize':
+      return '按模板重整';
+    case 'move':
+    default:
+      return '移动';
   }
 }
 

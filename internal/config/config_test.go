@@ -14,15 +14,21 @@ func TestDefaultConfigAndWords(t *testing.T) {
 	if cfg.Backend != BackendCD2 {
 		t.Fatalf("expected backend %q, got %q", BackendCD2, cfg.Backend)
 	}
-	if !cfg.MetaTube.Enabled || cfg.MetaTube.BaseURL != "http://metatube:8080" || cfg.MetaTube.TimeoutSec != 45 {
-		t.Fatalf("unexpected MetaTube defaults: %+v", cfg.MetaTube)
+	if !cfg.Scraper.Enabled || cfg.Scraper.TimeoutSec != 30 || cfg.Scraper.OnScrapeFail != OnScrapeFailReview {
+		t.Fatalf("unexpected Scraper defaults: %+v", cfg.Scraper)
 	}
-	if !cfg.MetaTube.TranslateTitle || cfg.MetaTube.TranslateTarget != "zh-CN" || cfg.MetaTube.OnScrapeFail != OnScrapeFailReview {
-		t.Fatalf("unexpected MetaTube translation/fallback defaults: %+v", cfg.MetaTube)
+	if !cfg.Translator.TranslateTitle || cfg.Translator.TargetLang != "zh-CN" {
+		t.Fatalf("unexpected Translator defaults: %+v", cfg.Translator)
 	}
-	wantProviders := []string{"FANZA", "AVBASE", "JAVBUS", "JAV321", "MGS", "DUGA", "FC2", "HEYZO", "1PONDO", "CARIBBEANCOM"}
-	if !slices.Equal(cfg.MetaTube.ProviderPriority, wantProviders) {
-		t.Fatalf("unexpected provider priority: got %v, want %v", cfg.MetaTube.ProviderPriority, wantProviders)
+	if len(cfg.Scraper.ProviderPriority) == 0 || cfg.Scraper.ProviderPriority[0] != "FANZA" {
+		t.Fatalf("unexpected provider priority: %v", cfg.Scraper.ProviderPriority)
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal default config: %v", err)
+	}
+	if strings.Contains(string(raw), `"metatube"`) {
+		t.Fatalf("legacy metatube block must not be persisted: %s", raw)
 	}
 	if cfg.Jav.DirTemplate != "{actor}/{number} {title}" || cfg.Jav.FileTemplate != "{number}{suffix}{part}" {
 		t.Fatalf("unexpected Jav templates: %+v", cfg.Jav)
@@ -87,7 +93,7 @@ func TestMaskSecretAndToPublic(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Cd2Token = "cd2-super-secret-9876"
 	cfg.Cookies115 = "UID=abc; CID=xyz; SEID=9999"
-	cfg.MetaTube.Token = "mt-tok-5678"
+	cfg.Translator.APIKey = "tr-tok-5678"
 	cfg.Ai.APIKey = "sk-test-key-4321"
 
 	pub := cfg.ToPublic()
@@ -97,8 +103,8 @@ func TestMaskSecretAndToPublic(t *testing.T) {
 	if !pub.Cookies115Set || pub.Cookies115Masked != "••••••9999" {
 		t.Fatalf("unexpected 115 cookie mask: set=%v masked=%q", pub.Cookies115Set, pub.Cookies115Masked)
 	}
-	if !pub.MetaTube.TokenSet || pub.MetaTube.TokenMasked != "••••••5678" {
-		t.Fatalf("unexpected metatube mask: set=%v masked=%q", pub.MetaTube.TokenSet, pub.MetaTube.TokenMasked)
+	if !pub.Translator.APIKeySet || pub.Translator.APIKeyMasked != "••••••5678" {
+		t.Fatalf("unexpected translator mask: set=%v masked=%q", pub.Translator.APIKeySet, pub.Translator.APIKeyMasked)
 	}
 	if !pub.Ai.APIKeySet || pub.Ai.APIKeyMasked != "••••••4321" {
 		t.Fatalf("unexpected ai key mask: set=%v masked=%q", pub.Ai.APIKeySet, pub.Ai.APIKeyMasked)
@@ -109,7 +115,7 @@ func TestMaskSecretAndToPublic(t *testing.T) {
 		t.Fatalf("marshal public config: %v", err)
 	}
 	s := string(raw)
-	for _, secret := range []string{"cd2-super-secret-9876", "UID=abc; CID=xyz; SEID=9999", "mt-tok-5678", "sk-test-key-4321"} {
+	for _, secret := range []string{"cd2-super-secret-9876", "UID=abc; CID=xyz; SEID=9999", "tr-tok-5678", "sk-test-key-4321"} {
 		if strings.Contains(s, secret) {
 			t.Fatalf("plaintext secret %q leaked into public JSON: %s", secret, s)
 		}
@@ -119,23 +125,12 @@ func TestMaskSecretAndToPublic(t *testing.T) {
 func TestNormalize(t *testing.T) {
 	var cfg AppConfig
 	cfg.Backend = "INVALID"
-	cfg.MetaTube.BaseURL = " http://localhost:8080/ "
-	cfg.MetaTube.OnScrapeFail = "unknown"
 	cfg.Engine.OpDelayMinSec = 12
 	cfg.Engine.OpDelayMaxSec = 4
 	cfg.Normalize()
 
 	if cfg.Backend != BackendCD2 {
 		t.Fatalf("expected invalid backend normalized to cd2, got %q", cfg.Backend)
-	}
-	if cfg.MetaTube.BaseURL != "http://localhost:8080" {
-		t.Fatalf("expected trimmed metatube URL, got %q", cfg.MetaTube.BaseURL)
-	}
-	if cfg.MetaTube.TimeoutSec != 45 || cfg.MetaTube.TranslateTarget != "zh-CN" || cfg.MetaTube.OnScrapeFail != OnScrapeFailReview {
-		t.Fatalf("unexpected normalized MetaTube config: %+v", cfg.MetaTube)
-	}
-	if len(cfg.MetaTube.ProviderPriority) != 10 {
-		t.Fatalf("expected default provider priority restored, got %v", cfg.MetaTube.ProviderPriority)
 	}
 	if cfg.Jav.DirTemplate != "{actor}/{number} {title}" || cfg.Jav.FileTemplate != "{number}{suffix}{part}" || cfg.Jav.MaxActors != 3 || cfg.Jav.MaxTitleLen != 60 {
 		t.Fatalf("unexpected normalized Jav config: %+v", cfg.Jav)
@@ -154,7 +149,7 @@ func TestApplyUpdatePreservesSecretsAndPartialFields(t *testing.T) {
 	cfg.Cd2Address = "http://localhost:19798"
 	cfg.Cd2Token = "existing-cd2-token"
 	cfg.Cookies115 = "existing-115-cookie"
-	cfg.MetaTube.Token = "existing-mt-token"
+	cfg.Translator.APIKey = "existing-tr-token"
 	cfg.Ai.APIKey = "existing-ai-key"
 
 	patchJSON := `{
@@ -163,8 +158,10 @@ func TestApplyUpdatePreservesSecretsAndPartialFields(t *testing.T) {
 		"cookies_115": "   ",
 		"jav_inbox": "/inbox/jav",
 		"jav_library": "/media/jav",
-		"metatube": {
-			"token": "",
+		"translator": {
+			"api_key": ""
+		},
+		"scraper": {
 			"on_scrape_fail": "fallback_number"
 		},
 		"engine": {
@@ -191,11 +188,11 @@ func TestApplyUpdatePreservesSecretsAndPartialFields(t *testing.T) {
 	if cfg.Backend != Backend115 {
 		t.Fatalf("expected backend 115, got %q", cfg.Backend)
 	}
-	if cfg.Cd2Token != "existing-cd2-token" || cfg.Cookies115 != "existing-115-cookie" || cfg.MetaTube.Token != "existing-mt-token" || cfg.Ai.APIKey != "existing-ai-key" {
+	if cfg.Cd2Token != "existing-cd2-token" || cfg.Cookies115 != "existing-115-cookie" || cfg.Translator.APIKey != "existing-tr-token" || cfg.Ai.APIKey != "existing-ai-key" {
 		t.Fatalf("empty secret patch overwrote existing secret: %+v", cfg)
 	}
-	if cfg.MetaTube.OnScrapeFail != OnScrapeFailFallbackNumber || !cfg.MetaTube.Enabled || cfg.MetaTube.TimeoutSec != 45 {
-		t.Fatalf("unexpected MetaTube state after partial patch: %+v", cfg.MetaTube)
+	if cfg.Scraper.OnScrapeFail != OnScrapeFailFallbackNumber || !cfg.Scraper.Enabled || cfg.Scraper.TimeoutSec != 30 {
+		t.Fatalf("unexpected Scraper state after partial patch: %+v", cfg.Scraper)
 	}
 	if cfg.Engine.DryRun || cfg.Engine.MaxItemsPerRun != 10 || cfg.Engine.MaxOpsPerRun != 60 {
 		t.Fatalf("unexpected Engine state after partial patch: %+v", cfg.Engine)
@@ -421,7 +418,7 @@ func TestV1MaskingRedactionAndClone(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Cd2Token = "cd2-token-1111"
 	cfg.Cookies115 = "cookie-115-2222"
-	cfg.MetaTube.Token = "mt-token-3333"
+	cfg.Translator.APIKey = "mt-token-3333"
 	cfg.Ai.APIKey = "ai-key-4444"
 	cfg.Notify.TelegramBotToken = "tg-bot-token-5555"
 	cfg.Notify.TelegramChatID = "987654"
@@ -463,7 +460,7 @@ func TestV1MaskingRedactionAndClone(t *testing.T) {
 	}
 
 	redacted := cfg.RedactedCopy()
-	if redacted.Cd2Token != "" || redacted.Cookies115 != "" || redacted.MetaTube.Token != "" ||
+	if redacted.Cd2Token != "" || redacted.Cookies115 != "" || redacted.Translator.APIKey != "" ||
 		redacted.Ai.APIKey != "" || redacted.Notify.TelegramBotToken != "" || redacted.Notify.BarkKey != "" ||
 		redacted.Notify.WebhookSecret != "" || redacted.Emby.APIKey != "" {
 		t.Fatalf("RedactedCopy failed to clear all secrets: %+v", redacted)
@@ -589,7 +586,7 @@ func TestDynamicCategoriesPresetsTPDBAndBidirectionalSync(t *testing.T) {
 	if len(def.Categories) != 2 || def.Categories[0].ID != "jav" || def.Categories[1].ID != "cn" {
 		t.Fatalf("unexpected DefaultCategories: %+v", def.Categories)
 	}
-	if def.Categories[0].Pipeline != PipelineScrape || def.Categories[0].Scraper != ScraperMetaTube || def.Categories[0].Color != "sky" || def.Categories[0].MatchRules.Builtin != MatchBuiltinJav {
+	if def.Categories[0].Pipeline != PipelineScrape || def.Categories[0].Scraper != ScraperBuiltin || def.Categories[0].Color != "sky" || def.Categories[0].MatchRules.Builtin != MatchBuiltinJav {
 		t.Fatalf("unexpected default jav category: %+v", def.Categories[0])
 	}
 	if def.Categories[1].Pipeline != PipelineClean || def.Categories[1].Scraper != ScraperNone || def.Categories[1].Color != "rose" || def.Categories[1].MatchRules.Builtin != MatchBuiltinCn {
@@ -677,7 +674,7 @@ func TestDynamicCategoriesPresetsTPDBAndBidirectionalSync(t *testing.T) {
 	emptyStr := ""
 	cfg.ApplyUpdate(AppConfigPatch{
 		Categories: &[]CategoryConfig{
-			{ID: "jav", Name: "日区", Enabled: false, Pipeline: PipelineScrape, Scraper: ScraperMetaTube, InboxDir: "", LibraryDir: ""},
+			{ID: "jav", Name: "日区", Enabled: false, Pipeline: PipelineScrape, Scraper: legacyScraperMetaTube, InboxDir: "", LibraryDir: ""},
 			{ID: "western", Name: "欧美", Enabled: true, Pipeline: PipelineScrape, Scraper: ScraperTPDB, InboxDir: "/dl/western", LibraryDir: "/media/western"},
 		},
 		TPDB: &TPDBConfigPatch{APIKey: &emptyStr},
@@ -756,7 +753,7 @@ func TestSecretClearingSentinelAllNineSecretsAndAutoOrganizeOffline(t *testing.T
 
 	cfg.Cd2Token = "s-cd2"
 	cfg.Cookies115 = "s-115"
-	cfg.MetaTube.Token = "s-mt"
+	cfg.Translator.APIKey = "s-mt"
 	cfg.TPDB.APIKey = "s-tpdb"
 	cfg.Ai.APIKey = "s-ai"
 	cfg.Notify.TelegramBotToken = "s-tg"
@@ -768,7 +765,7 @@ func TestSecretClearingSentinelAllNineSecretsAndAutoOrganizeOffline(t *testing.T
 	emptyPatch := `{
 		"cd2_token": "",
 		"cookies_115": "  ",
-		"metatube": {"token": ""},
+		"translator": {"api_key": ""},
 		"tpdb": {"api_key": "   "},
 		"ai": {"api_key": ""},
 		"notify": {"telegram_bot_token": "", "bark_key": " ", "webhook_secret": ""},
@@ -780,7 +777,7 @@ func TestSecretClearingSentinelAllNineSecretsAndAutoOrganizeOffline(t *testing.T
 		t.Fatalf("unmarshal emptyPatch: %v", err)
 	}
 	cfg.ApplyUpdate(p1)
-	if cfg.Cd2Token != "s-cd2" || cfg.Cookies115 != "s-115" || cfg.MetaTube.Token != "s-mt" ||
+	if cfg.Cd2Token != "s-cd2" || cfg.Cookies115 != "s-115" || cfg.Translator.APIKey != "s-mt" ||
 		cfg.TPDB.APIKey != "s-tpdb" || cfg.Ai.APIKey != "s-ai" || cfg.Notify.TelegramBotToken != "s-tg" ||
 		cfg.Notify.BarkKey != "s-bark" || cfg.Notify.WebhookSecret != "s-wh" || cfg.Emby.APIKey != "s-emby" {
 		t.Fatalf("empty strings must preserve all 9 secrets: %+v", cfg)
@@ -793,7 +790,7 @@ func TestSecretClearingSentinelAllNineSecretsAndAutoOrganizeOffline(t *testing.T
 	clearPatch := `{
 		"cd2_token": "__CLEAR__",
 		"cookies_115": " __CLEAR__ ",
-		"metatube": {"token": "__CLEAR__"},
+		"translator": {"api_key": "__CLEAR__"},
 		"tpdb": {"api_key": "__CLEAR__"},
 		"ai": {"api_key": " __CLEAR__"},
 		"notify": {
@@ -809,13 +806,13 @@ func TestSecretClearingSentinelAllNineSecretsAndAutoOrganizeOffline(t *testing.T
 		t.Fatalf("unmarshal clearPatch: %v", err)
 	}
 	cfg.ApplyUpdate(p2)
-	if cfg.Cd2Token != "" || cfg.Cookies115 != "" || cfg.MetaTube.Token != "" ||
+	if cfg.Cd2Token != "" || cfg.Cookies115 != "" || cfg.Translator.APIKey != "" ||
 		cfg.TPDB.APIKey != "" || cfg.Ai.APIKey != "" || cfg.Notify.TelegramBotToken != "" ||
 		cfg.Notify.BarkKey != "" || cfg.Notify.WebhookSecret != "" || cfg.Emby.APIKey != "" {
 		t.Fatalf("__CLEAR__ failed to clear all 9 secrets: %+v", cfg)
 	}
 	pub := cfg.ToPublic()
-	if pub.Cd2TokenSet || pub.Cookies115Set || pub.MetaTube.TokenSet || pub.TPDB.APIKeySet ||
+	if pub.Cd2TokenSet || pub.Cookies115Set || pub.Translator.APIKeySet || pub.TPDB.APIKeySet ||
 		pub.Ai.APIKeySet || pub.Notify.TelegramBotTokenSet || pub.Notify.BarkKeySet ||
 		pub.Notify.WebhookSecretSet || pub.Emby.APIKeySet {
 		t.Fatalf("expected all *_set flags false after __CLEAR__: %+v", pub)
@@ -875,5 +872,240 @@ func TestZeroValueDisablementAndNegativeFallback(t *testing.T) {
 	if reloaded.Engine.SettleMinutes != 10 || reloaded.Engine.OpDelayMinSec != 3 || reloaded.Engine.OpDelayMaxSec != 8 ||
 		reloaded.Engine.MinVideoMB != 50 || reloaded.Emby.VerifyDelayMin != 5 {
 		t.Fatalf("negative values did not fall back to defaults: engine=%+v emby=%+v", reloaded.Engine, reloaded.Emby)
+	}
+}
+
+func TestV2ConfigLocalBackendArtworkSyncAndMigration(t *testing.T) {
+	// 1. BackendLocal + LocalRoot Configured() & Normalize()
+	cfg := DefaultConfig()
+	cfg.Backend = " LOCAL "
+	cfg.LocalRoot = "  /media/local_root  "
+	cfg.JavInbox = "/inbox/jav"
+	cfg.JavLibrary = "/library/jav"
+	cfg.Normalize()
+	if cfg.Backend != BackendLocal || cfg.LocalRoot != "/media/local_root" {
+		t.Fatalf("unexpected local backend normalize: backend=%q root=%q", cfg.Backend, cfg.LocalRoot)
+	}
+	if !cfg.Configured() {
+		t.Fatal("expected BackendLocal with LocalRoot and jav route to be Configured()")
+	}
+	cfg.LocalRoot = ""
+	if cfg.Configured() {
+		t.Fatal("expected BackendLocal without LocalRoot to be unconfigured")
+	}
+	if !cfg.Engine.ProtectUnknownFiles || cfg.Engine.PreviewBeforeLive {
+		t.Fatalf("unexpected v2 Engine defaults: %+v", cfg.Engine)
+	}
+
+	// 2. All 12 built-in providers present by default
+	expectedProviders := []string{
+		"FANZA", "JAVDB", "JAVBUS", "AVBASE", "FC2", "MGS",
+		"1PONDO", "CARIBBEANCOM", "HEYZO", "TPDB", "STASHDB", "LOCAL_NFO",
+	}
+	for _, id := range expectedProviders {
+		if _, ok := cfg.Scraper.Providers[id]; !ok {
+			t.Fatalf("missing default builtin provider %q", id)
+		}
+	}
+
+	// 3. Automatic migration from legacy MetaTube + AI + Cover JSON
+	legacyJSON := `{
+		"backend": "cd2",
+		"categories": [
+			{"id": "jav", "name": "日区", "enabled": true, "pipeline": "scrape", "scraper": "metatube", "library_dir": "/lib/jav"}
+		],
+		"metatube": {
+			"enabled": true,
+			"base_url": "http://legacy:8080",
+			"timeout_sec": 65,
+			"translate_title": true,
+			"translate_target": "zh-TW",
+			"provider_priority": ["JAVDB", "FANZA"],
+			"on_scrape_fail": "skip"
+		},
+		"ai": {
+			"enabled": true,
+			"base_url": "https://api.example.com/v1",
+			"api_key": "sk-legacy-ai",
+			"model": "gpt-4o-mini"
+		},
+		"tpdb": {
+			"enabled": true,
+			"api_key": "tpdb-legacy-key"
+		},
+		"cover": {
+			"enabled": false,
+			"mode": "both",
+			"local_strm_root": "/strm_legacy",
+			"generate_fanart": false,
+			"generate_nfo": true
+		}
+	}`
+	migrated := DefaultConfig()
+	if err := json.Unmarshal([]byte(legacyJSON), &migrated); err != nil {
+		t.Fatalf("unmarshal legacy JSON: %v", err)
+	}
+	migrated.Normalize()
+
+	if migrated.Categories[0].Scraper != ScraperBuiltin {
+		t.Fatalf("expected legacy metatube category scraper mapped to builtin, got %q", migrated.Categories[0].Scraper)
+	}
+	if migrated.Scraper.TimeoutSec != 65 || migrated.Scraper.OnScrapeFail != OnScrapeFailSkip {
+		t.Fatalf("legacy metatube settings not migrated to Scraper: %+v", migrated.Scraper)
+	}
+	if !slices.Equal(migrated.Scraper.ProviderPriority, []string{"JAVDB", "FANZA"}) {
+		t.Fatalf("legacy ProviderPriority not migrated: %v", migrated.Scraper.ProviderPriority)
+	}
+	if !migrated.Translator.Enabled || migrated.Translator.APIKey != "sk-legacy-ai" || migrated.Translator.TargetLang != "zh-TW" || migrated.Translator.Model != "gpt-4o-mini" {
+		t.Fatalf("legacy AI/MetaTube settings not migrated to Translator: %+v", migrated.Translator)
+	}
+	if !migrated.Scraper.Providers["TPDB"].Enabled || migrated.Scraper.Providers["TPDB"].APIKey != "tpdb-legacy-key" {
+		t.Fatalf("legacy TPDB settings not synced to Scraper.Providers[TPDB]: %+v", migrated.Scraper.Providers["TPDB"])
+	}
+	if migrated.Artwork.Enabled || migrated.Artwork.Mode != ArtworkModeBoth || migrated.Artwork.MetadataRoot != "/strm_legacy" || migrated.Artwork.DownloadFanart || !migrated.Artwork.GenerateNFO {
+		t.Fatalf("legacy Cover settings not synced to Artwork: %+v", migrated.Artwork)
+	}
+	// Re-persisting the migrated config must drop the legacy block, and reloading must be stable.
+	reRaw, err := json.Marshal(migrated)
+	if err != nil {
+		t.Fatalf("marshal migrated config: %v", err)
+	}
+	if strings.Contains(string(reRaw), `"metatube"`) || strings.Contains(string(reRaw), "http://legacy:8080") {
+		t.Fatalf("legacy metatube block must not be re-persisted: %s", reRaw)
+	}
+	var reloaded AppConfig
+	if err := json.Unmarshal(reRaw, &reloaded); err != nil {
+		t.Fatalf("unmarshal re-persisted config: %v", err)
+	}
+	reloaded.Normalize()
+	if reloaded.Scraper.TimeoutSec != 65 || reloaded.Translator.TargetLang != "zh-TW" || reloaded.Categories[0].Scraper != ScraperBuiltin {
+		t.Fatalf("reloaded migrated config drifted: scraper=%+v translator=%+v", reloaded.Scraper, reloaded.Translator)
+	}
+
+	// 4. Patching Artwork syncs back to Cover & explicit __CLEAR__ on Translator does not resurrect Ai key
+	metaMode := ArtworkModeMetadataDir
+	metaRoot := "/meta_dir"
+	nfoFalse := false
+	clearTok := ClearSecretSentinel
+	migrated.ApplyUpdate(AppConfigPatch{
+		Artwork: &ArtworkConfigPatch{
+			Mode:         &metaMode,
+			MetadataRoot: &metaRoot,
+			GenerateNFO:  &nfoFalse,
+		},
+		Translator: &TranslatorConfigPatch{
+			APIKey: &clearTok,
+		},
+	})
+	if migrated.Artwork.Mode != ArtworkModeMetadataDir || migrated.Cover.LocalStrmRoot != "/meta_dir" || migrated.Cover.GenerateNfo {
+		t.Fatalf("Artwork -> Cover sync failed: artwork=%+v cover=%+v", migrated.Artwork, migrated.Cover)
+	}
+	if migrated.Translator.APIKey != "" {
+		t.Fatalf("expected Translator.APIKey cleared cleanly, got %q", migrated.Translator.APIKey)
+	}
+}
+
+func TestV2SecretsMaskingRedactionPatchAndCategoryExtensions(t *testing.T) {
+	cfg := DefaultConfig()
+	p := cfg.Scraper.Providers["JAVDB"]
+	p.APIKey = "javdb-apikey-1111"
+	p.Token = "javdb-token-2222"
+	p.Cookie = "javdb-cookie-3333"
+	cfg.Scraper.Providers["JAVDB"] = p
+	cfg.Translator.APIKey = "trans-key-4444"
+	cfg.Subtitle.OpenSubtitlesAPIKey = "osub-key-5555"
+	cfg.OpenAPI.WebhookSecret = "openapi-wh-6666"
+
+	wm := true
+	sub := false
+	cfg.Categories[0].OrganizeMode = "hardlink"
+	cfg.Categories[0].ScraperProviders = []string{"fanza", "javdb"}
+	cfg.Categories[0].WatermarkOverride = &wm
+	cfg.Categories[0].SubtitleEnabled = &sub
+	cfg.Categories[0].WatchEnabled = true
+	cfg.Categories[0].WatchIntervalSec = 120
+	cfg.Normalize()
+
+	if cfg.Categories[0].OrganizeMode != OrganizeModeHardlink || !slices.Equal(cfg.Categories[0].ScraperProviders, []string{"FANZA", "JAVDB"}) {
+		t.Fatalf("unexpected normalized category extensions: %+v", cfg.Categories[0])
+	}
+
+	pub := cfg.ToPublic()
+	if !pub.Scraper.Providers["JAVDB"].APIKeySet || pub.Scraper.Providers["JAVDB"].APIKeyMasked != "••••••1111" ||
+		!pub.Scraper.Providers["JAVDB"].TokenSet || pub.Scraper.Providers["JAVDB"].TokenMasked != "••••••2222" ||
+		!pub.Scraper.Providers["JAVDB"].CookieSet || pub.Scraper.Providers["JAVDB"].CookieMasked != "••••••3333" {
+		t.Fatalf("unexpected public provider masking: %+v", pub.Scraper.Providers["JAVDB"])
+	}
+	if !pub.Translator.APIKeySet || pub.Translator.APIKeyMasked != "••••••4444" ||
+		!pub.Subtitle.OpenSubtitlesAPIKeySet || pub.Subtitle.OpenSubtitlesAPIKeyMasked != "••••••5555" ||
+		!pub.OpenAPI.WebhookSecretSet || pub.OpenAPI.WebhookSecretMasked != "••••••6666" {
+		t.Fatalf("unexpected v2 secret masking: trans=%+v sub=%+v openapi=%+v", pub.Translator, pub.Subtitle, pub.OpenAPI)
+	}
+
+	raw, err := json.Marshal(pub)
+	if err != nil {
+		t.Fatalf("marshal PublicAppConfig: %v", err)
+	}
+	for _, secret := range []string{
+		"javdb-apikey-1111", "javdb-token-2222", "javdb-cookie-3333",
+		"trans-key-4444", "osub-key-5555", "openapi-wh-6666",
+	} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("secret %q leaked into PublicAppConfig JSON", secret)
+		}
+	}
+
+	redacted := cfg.RedactedCopy()
+	if redacted.Scraper.Providers["JAVDB"].APIKey != "" ||
+		redacted.Scraper.Providers["JAVDB"].Token != "" ||
+		redacted.Scraper.Providers["JAVDB"].Cookie != "" ||
+		redacted.Translator.APIKey != "" ||
+		redacted.Subtitle.OpenSubtitlesAPIKey != "" ||
+		redacted.OpenAPI.WebhookSecret != "" {
+		t.Fatalf("RedactedCopy did not clear all v2 secrets")
+	}
+	// Mutating redacted category pointers/slices must not affect original cfg
+	*redacted.Categories[0].WatermarkOverride = false
+	redacted.Categories[0].ScraperProviders[0] = "MUTATED"
+	if !*cfg.Categories[0].WatermarkOverride || cfg.Categories[0].ScraperProviders[0] != "FANZA" {
+		t.Fatalf("RedactedCopy shared category slices/pointers with original")
+	}
+
+	// Empty secret patch preserves, __CLEAR__ clears
+	emptyPatch := `{
+		"scraper": {"providers": {"JAVDB": {"api_key": "", "token": " ", "cookie": ""}}},
+		"translator": {"api_key": ""},
+		"subtitle": {"opensubtitles_api_key": " "},
+		"openapi": {"webhook_secret": ""},
+		"replacement": {"enabled": true, "min_size_gain_pct": 15}
+	}`
+	var p1 AppConfigPatch
+	if err := json.Unmarshal([]byte(emptyPatch), &p1); err != nil {
+		t.Fatalf("unmarshal v2 emptyPatch: %v", err)
+	}
+	cfg.ApplyUpdate(p1)
+	if cfg.Scraper.Providers["JAVDB"].Cookie != "javdb-cookie-3333" || cfg.Translator.APIKey != "trans-key-4444" ||
+		cfg.Subtitle.OpenSubtitlesAPIKey != "osub-key-5555" || cfg.OpenAPI.WebhookSecret != "openapi-wh-6666" {
+		t.Fatalf("empty v2 secret patch overwrote secrets")
+	}
+	if !cfg.Replacement.Enabled || cfg.Replacement.MinSizeGainPct != 15 {
+		t.Fatalf("unexpected Replacement state: %+v", cfg.Replacement)
+	}
+
+	clearPatch := `{
+		"scraper": {"providers": {"JAVDB": {"api_key": "__CLEAR__", "token": "__CLEAR__", "cookie": "__CLEAR__"}}},
+		"translator": {"api_key": "__CLEAR__"},
+		"subtitle": {"opensubtitles_api_key": "__CLEAR__"},
+		"openapi": {"webhook_secret": "__CLEAR__"}
+	}`
+	var p2 AppConfigPatch
+	if err := json.Unmarshal([]byte(clearPatch), &p2); err != nil {
+		t.Fatalf("unmarshal v2 clearPatch: %v", err)
+	}
+	cfg.ApplyUpdate(p2)
+	if cfg.Scraper.Providers["JAVDB"].APIKey != "" || cfg.Scraper.Providers["JAVDB"].Token != "" ||
+		cfg.Scraper.Providers["JAVDB"].Cookie != "" || cfg.Translator.APIKey != "" ||
+		cfg.Subtitle.OpenSubtitlesAPIKey != "" || cfg.OpenAPI.WebhookSecret != "" {
+		t.Fatalf("__CLEAR__ failed to clear v2 secrets")
 	}
 }

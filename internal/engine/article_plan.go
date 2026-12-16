@@ -8,7 +8,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/cleaner"
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/jav"
-	"github.com/Agonie0v0/kurakeep/internal/metatube"
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 	"golang.org/x/text/unicode/norm"
 )
@@ -47,7 +47,7 @@ func articlePlanRisk(cat config.CategoryConfig, cfg config.AppConfig, files, vid
 		return "Article 仅找到后续分段，请核对首段是否已下载"
 	}
 	if len(videos) > 1 {
-		kept, _, _ := selectKeptVideosAndSubs(files, videos, cfg.Jav)
+		kept, _, _ := selectKeptVideosAndSubs(files, videos, cfg, cat)
 		if len(kept) != len(videos) {
 			return "Article 包含多部视频或重复分段，请拆分或选择只归档"
 		}
@@ -128,8 +128,8 @@ func checkArticlePlan(plan *resourcePlan, cat config.CategoryConfig, entryName s
 			}
 		case cat.Scraper == config.ScraperTPDB:
 			plan.Reason = articleTPDBRisk(plan, entryName, videos)
-		case !metatube.SameNumber(plan.Movie.Number, plan.Number):
-			plan.Reason = "Article 的 MetaTube 详情番号与文件番号不一致，请核对"
+		case !metadata.SameNumber(plan.Movie.Number, plan.Number):
+			plan.Reason = "Article 的刮削详情番号与文件番号不一致，请核对"
 		}
 	}
 	if plan.Reason != "" {

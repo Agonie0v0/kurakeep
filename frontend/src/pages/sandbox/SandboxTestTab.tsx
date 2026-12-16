@@ -240,7 +240,7 @@ function resolveStatusPill(
     if (r.confidence === 'low') {
       return { label: '待确认', tone: 'b-danger', title: '无法准确识别，整理时需确认' };
     }
-    if (catMeta.scraper === 'metatube') {
+    if (catMeta.scraper === 'builtin') {
       return r.number || r.jav_number
         ? { label: '已匹配', tone: 'b-ok', title: '已识别编号' }
         : { label: '待确认', tone: 'b-warn', title: '未识别编号' };
@@ -310,16 +310,21 @@ function SandboxResultsCard({
                 const isUncensored = Boolean(r.is_uncensored) || suffixUpper.includes('U');
                 const part = r.part || r.part_label || '';
                 const scrapedTitle = r.scraped_title || r.movie?.title || '';
+                const translatedTitle = r.translated_title || r.movie?.translated_title || '';
+                const originalTitle = r.original_title || r.movie?.original_title || '';
                 const cleanTitle = r.clean_title || r.title || '';
                 const actors = r.actors ?? r.movie?.actors ?? [];
                 const provider = r.provider || r.movie?.provider || '';
                 const finalPath =
                   r.target_path || [r.target_dir, r.target_file].filter(Boolean).join('/');
                 const errMsg = r.scrape_error || r.error || r.message;
-                const displayTitle = scrapedTitle || cleanTitle || r.target_file || '—';
+                const displayTitle =
+                  translatedTitle || scrapedTitle || cleanTitle || r.target_file || '—';
                 const statusPill = resolveStatusPill(r, catMeta, cleanTitle, errMsg);
                 const codeDisplay = num ? `${num}${r.suffix || ''}` : '—';
                 const subTitle = actors.length > 0 ? `${actors.join('、')} · ${r.input}` : r.input;
+                const fieldTraces = r.field_traces ?? r.movie?.field_traces ?? [];
+                const warnings = r.warnings ?? r.movie?.warnings ?? [];
 
                 return (
                   <tr key={`${r.input}-${idx}`}>
@@ -350,9 +355,45 @@ function SandboxResultsCard({
                         <span className="t-item stitch-trunc" title={displayTitle}>
                           {displayTitle}
                         </span>
+                        {originalTitle && originalTitle !== displayTitle ? (
+                          <span
+                            className="t-meta stitch-trunc"
+                            title={`原片名: ${originalTitle}`}
+                          >
+                            原名：{originalTitle}
+                          </span>
+                        ) : null}
                         <span className="mono stitch-sandbox-sub stitch-trunc" title={subTitle}>
                           {subTitle}
                         </span>
+                        {fieldTraces.length > 0 ? (
+                          <div className="stitch-sandbox-tags" title="字段来源溯源">
+                            {fieldTraces.slice(0, 6).map((ft) => (
+                              <span
+                                key={ft.field}
+                                className="chip mono"
+                                title={[
+                                  `${ft.field} ← ${ft.provider}`,
+                                  ft.original_value ? `原值: ${ft.original_value}` : '',
+                                  ft.translated_value ? `译文: ${ft.translated_value}` : '',
+                                  ft.reason ? `原因: ${ft.reason}` : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join('\n')}
+                              >
+                                {ft.field}:{ft.provider}
+                              </span>
+                            ))}
+                          </div>
+                        ) : null}
+                        {warnings.length > 0 ? (
+                          <span
+                            className="t-meta u-warn stitch-trunc"
+                            title={warnings.join('；')}
+                          >
+                            ⚠ {warnings.join('；')}
+                          </span>
+                        ) : null}
                       </div>
                     </td>
                     <td>

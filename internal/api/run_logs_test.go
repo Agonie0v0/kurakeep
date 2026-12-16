@@ -17,7 +17,7 @@ func TestQueryLogsRunIDFilterAndChronologicalOrder(t *testing.T) {
 	ctx := context.Background()
 	entries := []*db.LogEntry{
 		{Ts: 1000, Level: "INFO", Module: "engine", RunID: 101, Message: "run 101 start"},
-		{Ts: 1001, Level: "WARN", Module: "metatube", RunID: 101, Message: "run 101 scrape warn"},
+		{Ts: 1001, Level: "WARN", Module: "scraper", RunID: 101, Message: "run 101 scrape warn"},
 		{Ts: 1002, Level: "INFO", Module: "engine", RunID: 101, Message: "run 101 finish"},
 	}
 	for _, e := range entries {

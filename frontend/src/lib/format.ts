@@ -1,10 +1,12 @@
 import type {
+  FieldTrace,
   InboxEntry,
   InboxTargetItem,
-  MovieInfo,
-  MovieSearchResult,
+  Movie,
+  ProviderTrace,
   ReviewItem,
   ScrapeResultPayload,
+  SearchCandidate,
 } from '../types/api';
 
 export function isTruthyFlag(val: boolean | number | undefined | null): boolean {
@@ -23,7 +25,7 @@ export function formatDisplayVersion(raw?: string | null): string {
   if (injected) {
     return /^v/i.test(injected) ? `v${injected.slice(1)}` : `v${injected}`;
   }
-  return 'v1.0.2';
+  return 'v2.0.0';
 }
 
 export function formatTimestamp(ts: number | string | null | undefined): string {
@@ -111,8 +113,13 @@ export interface NormalizedReviewData {
   files: Array<{ name: string; size?: number; is_dir?: boolean }>;
   previewFiles: string[];
   deletedFiles: string[];
-  movie: MovieInfo | null;
-  candidates: MovieSearchResult[];
+  movie: Movie | null;
+  candidates: SearchCandidate[];
+  fieldTraces: FieldTrace[];
+  warnings: string[];
+  traces: ProviderTrace[];
+  conflict: boolean;
+  conflictReason: string;
   hasChineseSub: boolean;
   isUncensored: boolean;
   partBadges: string[];
@@ -145,7 +152,7 @@ export function normalizeReviewItem(item: ReviewItem): NormalizedReviewData {
     }
   }
 
-  let movie: MovieInfo | null = null;
+  let movie: Movie | null = null;
   if (scraped?.movie) {
     movie = scraped.movie;
   } else if (scraped && (scraped.title || scraped.id || scraped.number)) {
@@ -162,6 +169,15 @@ export function normalizeReviewItem(item: ReviewItem): NormalizedReviewData {
   }
 
   const candidates = Array.isArray(scraped?.candidates) ? scraped.candidates : [];
+  const fieldTraces = Array.isArray(movie?.field_traces) ? movie.field_traces : [];
+  const warnings = Array.isArray(scraped?.warnings)
+    ? scraped.warnings
+    : Array.isArray(movie?.warnings)
+      ? movie.warnings
+      : [];
+  const traces = Array.isArray(scraped?.traces) ? scraped.traces : [];
+  const conflict = Boolean(scraped?.conflict);
+  const conflictReason = scraped?.conflict_reason ?? '';
 
   const suffixUpper = (item.jav_suffix || '').toUpperCase();
   const hasChineseSub =
@@ -189,6 +205,11 @@ export function normalizeReviewItem(item: ReviewItem): NormalizedReviewData {
     deletedFiles,
     movie,
     candidates,
+    fieldTraces,
+    warnings,
+    traces,
+    conflict,
+    conflictReason,
     hasChineseSub,
     isUncensored,
     partBadges,

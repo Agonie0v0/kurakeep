@@ -1,11 +1,17 @@
 export type MediaType = string;
-export type BackendType = 'cd2' | '115';
+export type BackendType = 'cd2' | '115' | 'local';
 export type OnScrapeFailPolicy = 'review' | 'fallback_number' | 'skip';
 export type RouteMode = string;
-export type CoverMode = 'local_strm' | 'cloud' | 'both';
+export type CoverMode = 'local_strm' | 'cloud' | 'both' | 'metadata_dir';
+export type ArtworkMode = CoverMode;
+export type OverwritePolicy = 'fill_missing' | 'overwrite';
+export type OrganizeMode = 'move' | 'copy' | 'hardlink' | 'symlink' | 'inplace' | 'reorganize';
+export type TranslatorProvider = 'openai' | 'deepl' | 'deeplx' | 'google' | 'custom';
+export type WatermarkPosition = 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right';
+export type WatermarkStyle = 'pill' | 'ribbon' | 'minimal';
 
 export type PipelineType = 'scrape' | 'clean' | 'archive';
-export type ScraperType = '' | 'metatube' | 'tpdb';
+export type ScraperType = '' | 'builtin' | 'tpdb' | 'stashdb';
 export type CategoryColor =
   | 'sky'
   | 'rose'
@@ -42,6 +48,14 @@ export interface CategoryConfig {
   color: CategoryColor;
   cover_enabled?: boolean;
   nfo_enabled?: boolean;
+  organize_mode?: OrganizeMode | string;
+  scraper_providers?: string[];
+  watermark_override?: boolean;
+  extra_fanart_enabled?: boolean;
+  trailer_enabled?: boolean;
+  subtitle_enabled?: boolean;
+  watch_enabled?: boolean;
+  watch_interval_sec?: number;
   match_rules: CategoryMatchRule;
 }
 
@@ -89,7 +103,7 @@ export type CanonicalNavPage = NavSectionId;
 
 export type AutoOrganizeTabId = 'run' | 'routes' | 'schedule' | 'runs';
 export type InboxTabId = 'browse' | 'manual' | 'queue' | 'learn' | 'blacklist';
-export type GovernanceTabId = 'duplicates' | 'rewash' | 'deadlinks' | 'emby';
+export type GovernanceTabId = 'duplicates' | 'replacement' | 'rewash' | 'deadlinks' | 'emby';
 export type LabTabId = 'search' | 'sandbox' | 'words' | 'replay' | 'aliases';
 export type NamingTabId = 'words' | 'blacklist';
 export type LearningTabId = 'learn' | 'aliases';
@@ -172,7 +186,8 @@ export interface SystemStatus {
   last_error: string;
   backend: string;
   configured: boolean;
-  metatube_enabled: boolean;
+  scraper_enabled: boolean;
+  providers_count: number;
 }
 
 export interface HistoryItem {
@@ -236,14 +251,17 @@ export interface DashboardResponse {
   daily_14d: DailyStat[];
   recent: HistoryItem[];
   storage_ok: boolean;
-  metatube_ok: boolean;
+  scraper_ok: boolean;
+  scraper_enabled: boolean;
+  providers_count: number;
 }
 
-export interface PanelResponse extends Omit<DashboardResponse, 'storage_ok' | 'metatube_ok'> {
+export interface PanelResponse extends Omit<DashboardResponse, 'storage_ok' | 'scraper_ok'> {
   storage_configured: boolean;
   counts: { pending: number; duplicates: number; deadlinks: number; emby: number; learn: number };
   backend: string;
-  metatube_enabled: boolean;
+  scraper_enabled: boolean;
+  providers_count: number;
   emby_enabled: boolean;
   categories: CategoryConfig[];
   total_bytes: number;
@@ -280,7 +298,46 @@ export interface LogEntry {
   message: string;
 }
 
-export interface MovieSearchResult {
+export interface NumberIdentity {
+  original: string;
+  canonical: string;
+  query_aliases: string[];
+  product_id?: string;
+  part?: number;
+  has_chinese_sub?: boolean;
+  is_uncensored?: boolean;
+  resolution_tag?: string;
+  confidence?: string;
+}
+
+export interface FieldCandidate {
+  provider: string;
+  value: string;
+  score?: number;
+  reason?: string;
+}
+
+export interface FieldTrace {
+  field: string;
+  provider: string;
+  source_url?: string;
+  original_value?: string;
+  translated_value?: string;
+  locked?: boolean;
+  reason?: string;
+  candidates?: FieldCandidate[];
+}
+
+export interface ProviderTrace {
+  provider: string;
+  query: string;
+  ok: boolean;
+  latency_ms: number;
+  candidate_count: number;
+  error?: string;
+}
+
+export interface SearchCandidate {
   id: string;
   number: string;
   title: string;
@@ -291,9 +348,13 @@ export interface MovieSearchResult {
   score?: number;
   actors?: string[];
   release_date?: string;
+  poster_url?: string;
+  confidence?: number;
 }
 
-export interface MovieInfo {
+export type MovieSearchResult = SearchCandidate;
+
+export interface Movie {
   id: string;
   number: string;
   title: string;
@@ -313,11 +374,42 @@ export interface MovieInfo {
   score?: number;
   runtime?: number;
   release_date?: string;
+  original_number?: string;
+  original_title?: string;
+  translated_title?: string;
+  original_summary?: string;
+  translated_summary?: string;
+  tags?: string[];
+  poster_url?: string;
+  hd_poster_url?: string;
+  extra_fanart?: string[];
+  trailer_url?: string;
+  source_ids?: Record<string, string>;
+  field_traces?: FieldTrace[];
+  locked_fields?: string[];
+  warnings?: string[];
+}
+
+export type MovieInfo = Movie;
+
+export interface ScrapeResult {
+  movie: Movie;
+  candidates: SearchCandidate[];
+  warnings?: string[];
+  traces?: ProviderTrace[];
+  conflict: boolean;
+  conflict_reason?: string;
+  identity: NumberIdentity;
 }
 
 export interface ScrapeResultPayload {
-  movie?: MovieInfo | null;
-  candidates?: MovieSearchResult[];
+  movie?: Movie | null;
+  candidates?: SearchCandidate[];
+  warnings?: string[];
+  traces?: ProviderTrace[];
+  conflict?: boolean;
+  conflict_reason?: string;
+  identity?: NumberIdentity;
   // Some responses may serialize flat movie fields + candidates
   id?: string;
   number?: string;
@@ -460,6 +552,8 @@ export interface SandboxResultItem {
   clean_title?: string;
   title?: string;
   scraped_title?: string;
+  original_title?: string;
+  translated_title?: string;
   actors?: string[];
   provider?: string;
   movie_id?: string;
@@ -469,7 +563,11 @@ export interface SandboxResultItem {
   target_path?: string;
   message?: string;
   error?: string;
-  movie?: MovieInfo | null;
+  movie?: Movie | null;
+  field_traces?: FieldTrace[];
+  warnings?: string[];
+  provider_traces?: ProviderTrace[];
+  candidates?: SearchCandidate[];
 }
 
 export interface LibraryCountItem {
@@ -665,23 +763,136 @@ export interface ExplorerOpResponse {
   [key: string]: unknown;
 }
 
-export interface MetaTubeSearchPayload {
+export interface ScraperProviderItem {
+  id: string;
+  name: string;
+  kind: 'builtin' | 'custom_plugin' | string;
+  enabled: boolean;
+  base_url: string;
+  default_base_url?: string;
+  api_key_set: boolean;
+  token_set: boolean;
+  cookie_set: boolean;
+  timeout_sec: number;
+  rate_limit_rps: number;
+  plugin_type?: string;
+}
+
+export interface ScraperProvidersResponse {
+  enabled: boolean;
+  provider_priority: string[];
+  providers: ScraperProviderItem[];
+  custom_plugins: CustomPluginConfig[];
+  defaults: {
+    provider_priority: string[];
+    providers: Record<string, PublicProviderConfig>;
+  };
+}
+
+export interface ScraperProviderTestResult {
+  provider: string;
+  ok: boolean;
+  message: string;
+  latency_ms: number;
+  candidates: number;
+  sample_number?: string;
+  title?: string;
+}
+
+export interface ScraperTestResponse {
+  ok: boolean;
+  provider?: string;
+  tested?: number;
+  passed?: number;
+  message: string;
+  result?: ScraperProviderTestResult;
+  results: ScraperProviderTestResult[];
+}
+
+export interface ScraperSearchPayload {
   query: string;
   provider?: string;
-  fallback?: boolean;
+  providers?: string[];
+  force?: boolean;
+  no_cache?: boolean;
 }
 
-export interface MetaTubeSearchResponse {
-  items: MovieSearchResult[];
+export interface ScraperSearchResponse {
+  items: SearchCandidate[];
+  traces: ProviderTrace[];
 }
 
-export interface MetaTubeMovieResponse {
-  movie: MovieInfo;
+export interface ScraperMovieResponse {
+  movie: Movie;
   preview_dir: string;
   preview_file: string;
+  nfo_preview: string;
 }
 
-export interface DiagnosticsResult {
+export interface ScraperURLPayload {
+  url: string;
+  providers?: string[];
+  no_cache?: boolean;
+}
+
+export interface ScraperURLResponse {
+  result: ScrapeResult;
+  movie: Movie;
+  traces: ProviderTrace[];
+  warnings: string[];
+  preview_dir: string;
+  preview_file: string;
+  nfo_preview: string;
+}
+
+export interface ScraperPluginTestPayload {
+  plugin?: CustomPluginConfig | Record<string, unknown>;
+  sample?: string;
+  mode?: 'validate' | 'live';
+  id?: string;
+  name?: string;
+  type?: string;
+  kind?: string;
+  enabled?: boolean;
+  base_url?: string;
+  url_template?: string;
+  allowed_domains?: string[];
+  allow_private_hosts?: boolean;
+  search_url?: string;
+  detail_url?: string;
+  method?: string;
+  body?: string;
+  headers?: Record<string, string>;
+  rules?: Record<string, string>;
+  results_path?: string;
+  search_rules?: Record<string, string>;
+  script?: string;
+  timeout_sec?: number;
+  max_bytes?: number;
+  max_requests?: number;
+}
+
+export interface ScraperPluginTestResponse {
+  ok: boolean;
+  valid: boolean;
+  error?: string;
+  message: string;
+  latency_ms?: number;
+  candidates?: SearchCandidate[];
+  movie?: Movie | null;
+}
+
+export interface TranslatorTestResponse {
+  ok: boolean;
+  provider?: string;
+  target_lang?: string;
+  original?: string;
+  translated?: string;
+  latency_ms?: number;
+  message: string;
+}
+
+export interface DiagnosticsResponse {
   /** unix 秒 */
   checked_at: number;
   cached?: boolean;
@@ -689,17 +900,28 @@ export interface DiagnosticsResult {
   cache_ttl_sec?: number;
   expires_at?: number;
   storage: { ok: boolean; backend: string; latency_ms: number; message: string };
-  metatube_service: {
+  scraper: {
+    enabled: boolean;
     ok: boolean;
     providers_count: number;
+    enabled_sources: string[];
+    custom_plugins: number;
     latency_ms: number;
     message: string;
   };
-  metatube_scrape: {
-    ok: boolean;
+  scraper_providers: ScraperProviderTestResult[];
+  translator: {
+    enabled: boolean;
+    configured: boolean;
     provider: string;
-    latency_ms: number;
+    target_lang: string;
     message: string;
+  };
+  openapi: {
+    enabled: boolean;
+    allow_organize_submit: boolean;
+    active_keys: number;
+    webhook_configured: boolean;
   };
   ffmpeg: { ok: boolean; message: string };
   ai: { enabled: boolean; configured: boolean; model: string; message: string };
@@ -720,6 +942,8 @@ export interface DiagnosticsResult {
   };
 }
 
+export type DiagnosticsResult = DiagnosticsResponse;
+
 export interface HistoryQueryResponse {
   items: HistoryItem[];
   total: number;
@@ -727,16 +951,185 @@ export interface HistoryQueryResponse {
   page_size: number;
 }
 
-export interface PublicMetaTubeConfig {
+export interface PublicProviderConfig {
   enabled: boolean;
   base_url: string;
+  api_key_set: boolean;
+  api_key_masked: string;
   token_set: boolean;
   token_masked: string;
+  cookie_set: boolean;
+  cookie_masked: string;
   timeout_sec: number;
-  translate_title: boolean;
-  translate_target: string;
-  provider_priority: string[];
+  rate_limit_rps: number;
+  headers?: Record<string, string>;
+  extra?: Record<string, string>;
+}
+
+export interface ProviderConfigPatch {
+  enabled?: boolean;
+  base_url?: string;
+  api_key?: string;
+  token?: string;
+  cookie?: string;
+  timeout_sec?: number;
+  rate_limit_rps?: number;
+  headers?: Record<string, string>;
+  extra?: Record<string, string>;
+}
+
+export interface CustomPluginConfig {
+  id: string;
+  name: string;
+  enabled: boolean;
+  kind: 'json_rule' | 'script_rule' | string;
+  base_url: string;
+  url_template: string;
+  allowed_domains: string[];
+  timeout_sec: number;
+  max_bytes: number;
+  headers?: Record<string, string>;
+  rules?: Record<string, string>;
+  script?: string;
+}
+
+export interface PublicScraperConfig {
+  enabled: boolean;
+  timeout_sec: number;
+  proxy_url: string;
+  user_agent: string;
   on_scrape_fail: OnScrapeFailPolicy;
+  cache_ttl_hours: number;
+  max_concurrency: number;
+  cooldown_sec: number;
+  provider_priority: string[];
+  field_priorities: Record<string, string[]>;
+  providers: Record<string, PublicProviderConfig>;
+  custom_plugins: CustomPluginConfig[];
+  actor_alias_map: Record<string, string>;
+  tag_alias_map: Record<string, string>;
+  tag_blacklist: string[];
+}
+
+export interface ScraperConfigPatch {
+  enabled?: boolean;
+  timeout_sec?: number;
+  proxy_url?: string;
+  user_agent?: string;
+  on_scrape_fail?: OnScrapeFailPolicy;
+  cache_ttl_hours?: number;
+  max_concurrency?: number;
+  cooldown_sec?: number;
+  provider_priority?: string[];
+  field_priorities?: Record<string, string[]>;
+  providers?: Record<string, ProviderConfigPatch>;
+  custom_plugins?: CustomPluginConfig[];
+  actor_alias_map?: Record<string, string>;
+  tag_alias_map?: Record<string, string>;
+  tag_blacklist?: string[];
+}
+
+export interface PublicTranslatorConfig {
+  enabled: boolean;
+  provider: TranslatorProvider | string;
+  base_url: string;
+  api_key_set: boolean;
+  api_key_masked: string;
+  model: string;
+  target_lang: string;
+  translate_title: boolean;
+  translate_summary: boolean;
+  timeout_sec: number;
+  preserve_actors: boolean;
+  glossary: Record<string, string>;
+}
+
+export interface TranslatorConfigPatch {
+  enabled?: boolean;
+  provider?: TranslatorProvider | string;
+  base_url?: string;
+  api_key?: string;
+  model?: string;
+  target_lang?: string;
+  translate_title?: boolean;
+  translate_summary?: boolean;
+  timeout_sec?: number;
+  preserve_actors?: boolean;
+  glossary?: Record<string, string>;
+}
+
+export interface ArtworkConfig {
+  enabled: boolean;
+  mode: CoverMode;
+  metadata_root: string;
+  overwrite_policy: OverwritePolicy;
+  download_poster: boolean;
+  download_thumb: boolean;
+  download_fanart: boolean;
+  download_extrafanart: boolean;
+  max_extrafanart: number;
+  download_trailer: boolean;
+  prefer_hd_poster: boolean;
+  smart_face_crop: boolean;
+  generate_nfo: boolean;
+  watermark_enabled: boolean;
+  watermark_position: WatermarkPosition;
+  watermark_style: WatermarkStyle;
+  watermark_badges: string[];
+}
+
+export interface SubtitleConfig {
+  enabled: boolean;
+  match_local: boolean;
+  online_enabled: boolean;
+  online_providers: string[];
+  opensubtitles_api_key_set: boolean;
+  opensubtitles_api_key_masked: string;
+  preferred_langs: string[];
+  auto_backfill: boolean;
+}
+
+export type PublicSubtitleConfig = SubtitleConfig;
+
+export interface SubtitleConfigPatch {
+  enabled?: boolean;
+  match_local?: boolean;
+  online_enabled?: boolean;
+  online_providers?: string[];
+  opensubtitles_api_key?: string;
+  preferred_langs?: string[];
+  auto_backfill?: boolean;
+}
+
+export interface ReplacementConfig {
+  enabled: boolean;
+  auto_replace: boolean;
+  prefer_subtitle: boolean;
+  quality_order: string[];
+  min_size_gain_pct: number;
+  recycle_dir: string;
+  retention_days: number;
+  whitelist_numbers: string[];
+  link_strm_original: boolean;
+}
+
+export interface OpenAPIConfig {
+  enabled: boolean;
+  default_rate_limit_rpm: number;
+  allow_organize_submit: boolean;
+  webhook_url: string;
+  webhook_secret_set: boolean;
+  webhook_secret_masked: string;
+}
+
+export type PublicOpenAPIConfig = OpenAPIConfig;
+
+export interface OpenAPIConfigPatch {
+  enabled?: boolean;
+  default_rate_limit_rpm?: number;
+  allow_organize_submit?: boolean;
+  webhook_url?: string;
+  webhook_secret?: string;
 }
 
 export interface JavConfig {
@@ -768,6 +1161,8 @@ export interface EngineConfig {
   backoff_max_multiplier?: number;
   diagnostics_cache_min?: number;
   auto_organize_offline?: boolean;
+  preview_before_live?: boolean;
+  protect_unknown_files?: boolean;
 }
 
 export interface PublicAiConfig {
@@ -900,6 +1295,7 @@ export interface PublicAppConfig {
   cd2_token_masked: string;
   cookies_115_set: boolean;
   cookies_115_masked: string;
+  local_root: string;
   mixed_inbox: string;
   article: ArticleConfig;
   jav_inbox: string;
@@ -907,8 +1303,13 @@ export interface PublicAppConfig {
   jav_library: string;
   cn_library: string;
   categories?: CategoryConfig[];
-  metatube: PublicMetaTubeConfig;
   tpdb?: PublicTPDBConfig;
+  scraper: PublicScraperConfig;
+  translator: PublicTranslatorConfig;
+  artwork: ArtworkConfig;
+  subtitle: SubtitleConfig;
+  replacement: ReplacementConfig;
+  openapi: OpenAPIConfig;
   jav: JavConfig;
   engine: EngineConfig;
   ai: PublicAiConfig;
@@ -925,6 +1326,7 @@ export interface AppConfigPatch {
   cd2_address?: string;
   cd2_token?: string;
   cookies_115?: string;
+  local_root?: string;
   mixed_inbox?: string;
   article?: ArticleConfig;
   jav_inbox?: string;
@@ -932,17 +1334,13 @@ export interface AppConfigPatch {
   jav_library?: string;
   cn_library?: string;
   categories?: CategoryConfig[];
-  metatube?: {
-    enabled?: boolean;
-    base_url?: string;
-    token?: string;
-    timeout_sec?: number;
-    translate_title?: boolean;
-    translate_target?: string;
-    provider_priority?: string[];
-    on_scrape_fail?: OnScrapeFailPolicy;
-  };
   tpdb?: TPDBConfigPatch;
+  scraper?: ScraperConfigPatch;
+  translator?: TranslatorConfigPatch;
+  artwork?: Partial<ArtworkConfig>;
+  subtitle?: SubtitleConfigPatch;
+  replacement?: Partial<ReplacementConfig>;
+  openapi?: OpenAPIConfigPatch;
   jav?: Partial<JavConfig>;
   engine?: Partial<EngineConfig>;
   ai?: {
@@ -975,19 +1373,6 @@ export interface StorageTestResponse {
   backend: string;
   message: string;
   entries?: Array<{ id?: string; name: string; is_dir?: boolean; size?: number }>;
-}
-
-export interface MetaTubeTestResponse {
-  ok: boolean;
-  version?: string;
-  movie_providers?: Record<string, string> | string[];
-  actor_providers?: Record<string, string> | string[];
-  message: string;
-  scrape_ok?: boolean;
-  scrape_provider?: string;
-  scrape_title?: string;
-  scrape_latency_ms?: number;
-  scrape_message?: string;
 }
 
 export interface VersionBuildInfo {
@@ -1388,4 +1773,660 @@ export interface EmbyItemDetailResponse {
 export interface EmbyGenresResponse {
   configured: boolean;
   items: string[];
+}
+
+/* ==================== KuraKeep 2.0 Pro 媒体库、演员、洗版与 OpenAPI 类型 ==================== */
+
+export interface MediaRoot {
+  id: number;
+  name: string;
+  category_id: string;
+  backend: BackendType | string;
+  root_kind: 'library' | 'inbox' | 'mixed' | string;
+  root_path: string;
+  organize_mode: OrganizeMode | string;
+  status: 'online' | 'offline' | 'error' | string;
+  offline_reason: string;
+  watch_enabled: boolean;
+  watch_interval_sec: number;
+  last_scanned_at: number;
+  item_count: number;
+  total_bytes: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface MediaRootInput {
+  name?: string;
+  category_id: string;
+  backend?: BackendType | string;
+  root_kind?: 'library' | 'inbox' | 'mixed' | string;
+  root_path: string;
+  organize_mode?: OrganizeMode | string;
+  watch_enabled?: boolean;
+  watch_interval_sec?: number;
+}
+
+export interface MediaScanResult {
+  root_id: number;
+  scanned_at: number;
+  discovered_dirs: number;
+  created_items: number;
+  updated_items: number;
+  skipped_unchanged: number;
+  offline: boolean;
+  offline_reason?: string;
+  total_items: number;
+  total_bytes: number;
+  errors?: string[];
+}
+
+export interface ItemScanMeta {
+  first_seen_at: number;
+  source_mtime: number;
+  last_scanned_at: number;
+}
+
+export interface MediaItem {
+  id: number;
+  history_id: number;
+  root_id: number;
+  item_key: string;
+  category_id: string;
+  number: string;
+  original_number: string;
+  title: string;
+  original_title: string;
+  translated_title: string;
+  summary: string;
+  original_summary: string;
+  translated_summary: string;
+  provider: string;
+  provider_id: string;
+  homepage: string;
+  release_date: string;
+  year: number;
+  runtime: number;
+  director: string;
+  maker: string;
+  label: string;
+  series: string;
+  genres: string[];
+  tags: string[];
+  actors: string[];
+  user_rating: number;
+  user_tags: string[];
+  suffix: string;
+  quality_tier: string;
+  has_subtitle: boolean;
+  is_uncensored: boolean;
+  is_vr: boolean;
+  is_hdr: boolean;
+  target_dir: string;
+  target_dir_id: string;
+  primary_file_id: string;
+  file_size: number;
+  nfo_xml?: string;
+  nfo_updated_at: number;
+  locked_fields: string[];
+  field_traces_json: string;
+  emby_item_id: string;
+  emby_status: string;
+  link_status: string;
+  ingested_at: number;
+  created_at: number;
+  updated_at: number;
+  scan_meta?: ItemScanMeta;
+}
+
+export interface MediaVersion {
+  id: number;
+  media_item_id: number;
+  version_key: string;
+  label: string;
+  quality_tier: string;
+  resolution: string;
+  codec: string;
+  has_subtitle: boolean;
+  is_uncensored: boolean;
+  is_primary: boolean;
+  total_size: number;
+  target_dir: string;
+  fingerprint: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface MediaFile {
+  id: number;
+  media_item_id: number;
+  version_id: number;
+  file_key: string;
+  kind: 'video' | 'subtitle' | 'nfo' | 'strm' | 'other' | string;
+  file_name: string;
+  file_path: string;
+  storage_file_id: string;
+  size: number;
+  part: number;
+  lang: string;
+  fingerprint: string;
+  quality_json: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface MediaAsset {
+  id: number;
+  media_item_id: number;
+  kind: 'poster' | 'thumb' | 'fanart' | 'extrafanart' | 'trailer' | 'nfo' | 'subtitle' | string;
+  asset_key: string;
+  source_url: string;
+  local_path: string;
+  cloud_file_id: string;
+  cache_file: string;
+  width: number;
+  height: number;
+  size: number;
+  status: 'present' | 'missing' | 'failed' | string;
+  provider: string;
+  error_msg: string;
+  updated_at: number;
+}
+
+export interface MediaActorLink {
+  actor_id: number;
+  name: string;
+  role_name: string;
+  sort_order: number;
+}
+
+export interface MediaDetail {
+  item: MediaItem;
+  versions: MediaVersion[];
+  files: MediaFile[];
+  assets: MediaAsset[];
+  actors: MediaActorLink[];
+  field_traces?: FieldTrace[];
+  scan_meta: ItemScanMeta;
+}
+
+export interface MediaItemsQuery {
+  page?: number;
+  page_size?: number;
+  root_id?: number;
+  category_id?: string;
+  q?: string;
+  actor?: string;
+  tag?: string;
+  quality?: string;
+  missing_asset_kind?: string;
+  has_subtitle?: boolean;
+}
+
+export interface MediaItemsResponse {
+  items: MediaItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface MediaItemMetaUpdate {
+  number?: string;
+  title?: string;
+  original_title?: string;
+  translated_title?: string;
+  summary?: string;
+  original_summary?: string;
+  translated_summary?: string;
+  release_date?: string;
+  year?: number;
+  runtime?: number;
+  director?: string;
+  maker?: string;
+  label?: string;
+  series?: string;
+  genres?: string[];
+  tags?: string[];
+  actors?: string[];
+  user_rating?: number;
+  user_tags?: string[];
+  suffix?: string;
+  has_subtitle?: boolean;
+  is_uncensored?: boolean;
+  is_vr?: boolean;
+  is_hdr?: boolean;
+  locked_fields?: string[];
+  lock_fields?: string[];
+  unlock_fields?: string[];
+  lock_data?: boolean;
+  sync_nfo?: boolean;
+}
+
+export interface NFODocumentView {
+  item_id: number;
+  xml: string;
+  document: Record<string, unknown> | null;
+}
+
+export interface MediaRescrapeOptions {
+  number?: string;
+  url?: string;
+  provider?: string;
+  candidate_id?: string;
+  providers?: string[];
+  force_providers?: boolean;
+  overwrite_policy?: OverwritePolicy | string;
+  download_artwork?: boolean;
+  write_nfo?: boolean;
+  no_cache?: boolean;
+}
+
+export interface MediaRescrapeResult {
+  item: MediaDetail | null;
+  movie: Movie;
+  traces?: ProviderTrace[];
+  delivered?: string[];
+  warnings?: string[];
+  conflict?: boolean;
+  reason?: string;
+  candidates?: SearchCandidate[];
+}
+
+export interface MediaReorganizeOptions {
+  mode?: OrganizeMode | string;
+  target_root_dir?: string;
+  dir_template?: string;
+  file_template?: string;
+  dry_run?: boolean;
+}
+
+export interface MediaReorganizeResult {
+  item_id: number;
+  mode: string;
+  dry_run: boolean;
+  old_dir: string;
+  new_dir: string;
+  new_dir_id: string;
+  operations: string[];
+  warnings?: string[];
+}
+
+export interface MediaProbeInfo {
+  width?: number;
+  height?: number;
+  codec?: string;
+  bitrate?: number;
+  duration?: number;
+}
+
+export interface MediaProbeResult {
+  item_id: number;
+  probed: boolean;
+  probe?: MediaProbeInfo;
+  quality_tier: string;
+  ltx_quality_tier: string;
+  evidence?: string[];
+  resolution?: string;
+  codec?: string;
+  bitrate?: number;
+  duration?: number;
+  error?: string;
+}
+
+export interface ArtworkActionResult {
+  item_id: number;
+  delivered?: string[];
+  warnings?: string[];
+  cache_file?: string;
+}
+
+export interface SubtitleFileView {
+  id: number;
+  media_item_id: number;
+  file_name: string;
+  file_path: string;
+  storage_file_id: string;
+  size: number;
+  part: number;
+  lang: string;
+  format?: string;
+}
+
+export interface SubtitlePreview {
+  file: SubtitleFileView;
+  encoding: string;
+  format: string;
+  lines: string[];
+  total_lines: number;
+  truncated: boolean;
+  cues: number;
+  text: string;
+}
+
+export interface SubtitleSearchQuery {
+  number?: string;
+  title?: string;
+  langs?: string[];
+  part?: number;
+  year?: number;
+}
+
+export interface SubtitleSearchResult {
+  Provider: string;
+  ID: string;
+  Title: string;
+  Lang: string;
+  Filename: string;
+  DownloadURL: string;
+  Score: number;
+  Downloads: number;
+}
+
+export interface SubtitleDownloadOptions {
+  part?: number;
+  overwrite_policy?: OverwritePolicy | string;
+}
+
+export interface BackfillSummary {
+  total_items: number;
+  items_missing_core: number;
+  missing_by_kind: Record<string, number>;
+}
+
+export interface BackfillOptions {
+  root_id?: number;
+  category_id?: string;
+  item_ids?: number[];
+  kinds?: string[];
+  limit?: number;
+  overwrite_policy?: OverwritePolicy | string;
+}
+
+export interface BackfillProgress {
+  running: boolean;
+  total: number;
+  done: number;
+  succeeded: number;
+  partial: number;
+  failed: number;
+  current?: string;
+  started_at?: number;
+  finished_at?: number;
+}
+
+export interface BackfillRunResult {
+  progress: BackfillProgress;
+  jobs: ScrapeJob[];
+}
+
+export interface MediaBatchItemStatus {
+  item_id: number;
+  ok: boolean;
+  error?: string;
+}
+
+export interface MediaBatchResult {
+  total: number;
+  succeeded: number;
+  failed: number;
+  results: MediaBatchItemStatus[];
+}
+
+export interface ScrapeJob {
+  id: number;
+  job_key: string;
+  media_item_id: number;
+  source_key: string;
+  number: string;
+  category_id: string;
+  status: 'pending' | 'running' | 'done' | 'partial_assets' | 'failed' | 'needs_review' | string;
+  step: string;
+  failed_step: string;
+  attempts: number;
+  max_attempts: number;
+  error_msg: string;
+  traces_json: string;
+  result_json: string;
+  created_at: number;
+  updated_at: number;
+  finished_at: number;
+}
+
+export interface OrganizePlanRecord {
+  id: number;
+  run_id: number;
+  source_key: string;
+  root_id: number;
+  category_id: string;
+  organize_mode: OrganizeMode | string;
+  status: 'planned' | 'approved' | 'applied' | 'skipped' | 'failed' | string;
+  source_path: string;
+  target_dir: string;
+  plan_json: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ActorView {
+  id: number;
+  name: string;
+  normalized_name: string;
+  aliases: string[];
+  avatar_url: string;
+  avatar_cache: string;
+  bio: string;
+  emby_person_id: string;
+  emby_sync_status: string;
+  emby_synced_at: number;
+  media_count?: number;
+  created_at: number;
+  updated_at: number;
+  tmdb_id: string;
+  photos: string[];
+}
+
+export interface LinkedMovie {
+  id: number;
+  number: string;
+  title: string;
+  release_date?: string;
+  year?: number;
+}
+
+export interface ActorDetail extends ActorView {
+  movies: LinkedMovie[];
+}
+
+export interface ActorInput {
+  id?: number;
+  name: string;
+  aliases?: string[];
+  avatar_url?: string;
+  bio?: string;
+  tmdb_id?: string;
+  photos?: string[];
+}
+
+export interface ActorConflict {
+  key: string;
+  reason: string;
+  actors: ActorView[];
+}
+
+export interface MergePreview {
+  target_id: number;
+  source_ids: number[];
+  target_name: string;
+  merged_aliases: string[];
+  avatar_url: string;
+  avatar_cache: string;
+  bio: string;
+  tmdb_id: string;
+  photos: string[];
+  affected_movies: LinkedMovie[];
+  affected_count: number;
+}
+
+export interface ActorSyncResult {
+  media_scanned: number;
+  media_updated: number;
+  links_synced: number;
+  actors_total: number;
+}
+
+export interface EmbyBackfillOptions {
+  only_missing?: boolean;
+  limit?: number;
+  push_to_emby?: boolean;
+}
+
+export interface EmbySyncStatus {
+  running: boolean;
+  total: number;
+  done: number;
+  synced: number;
+  not_found: number;
+  failed: number;
+  errors: string[];
+  started_at: number;
+  finished_at: number;
+  current: string;
+}
+
+export interface ReplacementRecord {
+  id: number;
+  media_item_id: number;
+  number: string;
+  old_path: string;
+  old_file_id: string;
+  old_size: number;
+  old_quality: string;
+  new_path: string;
+  new_file_id: string;
+  new_size: number;
+  new_quality: string;
+  recycle_path: string;
+  reason: string;
+  status: 'replaced' | 'restored' | 'purged' | string;
+  expires_at: number;
+  restored_at: number;
+  created_at: number;
+}
+
+export interface ReplacementVideoFile {
+  path: string;
+  file_id?: string;
+  size: number;
+  quality?: string;
+  has_subtitle: boolean;
+  part: number;
+}
+
+export interface ReplacementVersion {
+  number: string;
+  product_id?: string;
+  dir: string;
+  files: ReplacementVideoFile[];
+  assets?: string[];
+  asset_ids?: Record<string, string>;
+  strm_path?: string;
+}
+
+export interface ReplacementScore {
+  quality: string;
+  rank: number;
+  has_subtitle: boolean;
+  size: number;
+  parts: number[];
+}
+
+export interface ReplacementStep {
+  action: 'recycle' | 'install' | 'keep' | string;
+  kind: 'video' | 'asset' | string;
+  name: string;
+  from_path: string;
+  file_id: string;
+  to_dir?: string;
+  note?: string;
+}
+
+export interface ReplacementPlan {
+  decision: 'replace' | 'keep' | 'reject' | string;
+  reasons: string[];
+  steps: ReplacementStep[];
+  warnings: string[];
+  existing: ReplacementVersion;
+  incoming: ReplacementVersion;
+  number: string;
+  forced: boolean;
+  existing_score: ReplacementScore;
+  incoming_score: ReplacementScore;
+  recycle_root: string;
+  strm_original?: string;
+}
+
+export interface ReplacementPreviewPayload {
+  media_item_id?: number;
+  existing?: ReplacementVersion;
+  incoming: ReplacementVersion;
+  force?: boolean;
+  strm_originals?: Record<string, string>;
+  library_root?: string;
+}
+
+export interface ReplacementExecutePayload {
+  plan?: ReplacementPlan;
+  media_item_id?: number;
+  existing?: ReplacementVersion;
+  incoming?: ReplacementVersion;
+  force?: boolean;
+  library_root?: string;
+}
+
+export interface ReplacementMoveEntry {
+  kind: string;
+  action: string;
+  name: string;
+  orig_path: string;
+  orig_dir: string;
+  orig_file_id: string;
+  dest_path: string;
+  dest_dir: string;
+  dest_dir_id?: string;
+  moved_id: string;
+}
+
+export interface ReplacementExecuteResult {
+  record_id: number;
+  decision: string;
+  recycle_dir?: string;
+  moves?: ReplacementMoveEntry[];
+  record?: ReplacementRecord;
+}
+
+export interface ReplacementRestoreResult {
+  record_id: number;
+  restored_moves: ReplacementMoveEntry[];
+  moved_aside_to_recycle?: ReplacementMoveEntry[];
+  status: string;
+}
+
+export interface APIKeyInfo {
+  id: number;
+  name: string;
+  token_prefix: string;
+  token_masked: string;
+  scopes: string[];
+  allowed_dirs: string[];
+  rate_limit_rpm: number;
+  enabled: boolean;
+  last_used_at: number;
+  expires_at: number;
+  revoked_at: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface CreatedAPIKey extends APIKeyInfo {
+  token: string;
 }

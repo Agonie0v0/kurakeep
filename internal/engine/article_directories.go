@@ -45,7 +45,7 @@ func (e *Engine) ListArticleDirectories(ctx context.Context, cfg config.AppConfi
 				item.Reason = "缺少存放目录"
 			case cat.Scraper == config.ScraperTPDB && (!cfg.TPDB.Enabled || cfg.TPDB.APIKey == ""):
 				item.Reason = "需要 TPDB 密钥"
-			case cat.Scraper == config.ScraperMetaTube:
+			case isJavScrapeCategory(cfg, cat.ID):
 				item.Reason = "需核对番号"
 			}
 		} else if item.Reason == "" {

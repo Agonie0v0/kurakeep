@@ -56,11 +56,14 @@ func TestSharedAppearance(t *testing.T) {
 	}
 	check(map[string]any{"changes": map[string]any{"mode": "dark"}}, 200)
 	check(map[string]any{"changes": map[string]any{"customAccent": "", "ambientGlow": true}}, 200)
+	check(map[string]any{"changes": map[string]any{"lightPreset": "sakura-mist", "darkPreset": "midnight-emerald"}}, 200)
+	check(map[string]any{"changes": map[string]any{"lightPreset": "warm-parchment", "darkPreset": "obsidian-amber"}}, 200)
 	a.Mode, a.CustomAccent, a.AmbientGlow = "dark", "", true
+	a.LightPreset, a.DarkPreset = "warm-parchment", "obsidian-amber"
 	for field, value := range map[string]any{"customAccent": "blue", "privacyMode": false, "glassOpacity": 1, "density": "full", "mode": "night", "darkPreset": "liquid-glass", "lightPreset": "liquid-dark"} {
 		check(map[string]any{"changes": map[string]any{field: value}}, 400)
 	}
-	if last := check(nil, 200); last.Appearance != a || last.Revision != 3 {
+	if last := check(nil, 200); last.Appearance != a || last.Revision != 5 {
 		t.Fatalf("saved profile: %+v", last)
 	}
 }

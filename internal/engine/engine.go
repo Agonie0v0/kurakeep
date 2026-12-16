@@ -15,15 +15,18 @@ import (
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/ai"
+	"github.com/Agonie0v0/kurakeep/internal/artwork"
 	"github.com/Agonie0v0/kurakeep/internal/cleaner"
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/cover"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/emby"
 	"github.com/Agonie0v0/kurakeep/internal/jav"
-	"github.com/Agonie0v0/kurakeep/internal/metatube"
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/notify"
+	"github.com/Agonie0v0/kurakeep/internal/scraper"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
+	"github.com/Agonie0v0/kurakeep/internal/subtitle"
 	"github.com/Agonie0v0/kurakeep/internal/tpdb"
 )
 
@@ -50,30 +53,49 @@ type SystemStatus struct {
 	LastError        string `json:"last_error"`
 	Backend          string `json:"backend"`
 	Configured       bool   `json:"configured"`
-	MetatubeEnabled  bool   `json:"metatube_enabled"`
+	ScraperEnabled   bool   `json:"scraper_enabled"`
+	ProvidersCount   int    `json:"providers_count"`
 }
 
 // SandboxResultItem mirrors frontend/src/types/api.ts SandboxResultItem.
 type SandboxResultItem struct {
-	Input         string              `json:"input"`
-	MediaType     string              `json:"media_type"`
-	Number        string              `json:"number,omitempty"`
-	Suffix        string              `json:"suffix,omitempty"`
-	Part          string              `json:"part,omitempty"`
-	HasChineseSub bool                `json:"has_chinese_sub,omitempty"`
-	IsUncensored  bool                `json:"is_uncensored,omitempty"`
-	Confidence    string              `json:"confidence,omitempty"`
-	CleanTitle    string              `json:"clean_title,omitempty"`
-	ScrapedTitle  string              `json:"scraped_title,omitempty"`
-	Actors        []string            `json:"actors,omitempty"`
-	Provider      string              `json:"provider,omitempty"`
-	MovieID       string              `json:"movie_id,omitempty"`
-	ScrapeError   string              `json:"scrape_error,omitempty"`
-	TargetDir     string              `json:"target_dir,omitempty"`
-	TargetFile    string              `json:"target_file,omitempty"`
-	TargetPath    string              `json:"target_path,omitempty"`
-	Message       string              `json:"message,omitempty"`
-	Movie         *metatube.MovieInfo `json:"movie,omitempty"`
+	Input           string                     `json:"input"`
+	MediaType       string                     `json:"media_type"`
+	Number          string                     `json:"number,omitempty"`
+	Suffix          string                     `json:"suffix,omitempty"`
+	Part            string                     `json:"part,omitempty"`
+	HasChineseSub   bool                       `json:"has_chinese_sub,omitempty"`
+	IsUncensored    bool                       `json:"is_uncensored,omitempty"`
+	Confidence      string                     `json:"confidence,omitempty"`
+	CleanTitle      string                     `json:"clean_title,omitempty"`
+	ScrapedTitle    string                     `json:"scraped_title,omitempty"`
+	OriginalTitle   string                     `json:"original_title,omitempty"`
+	TranslatedTitle string                     `json:"translated_title,omitempty"`
+	Actors          []string                   `json:"actors,omitempty"`
+	Provider        string                     `json:"provider,omitempty"`
+	MovieID         string                     `json:"movie_id,omitempty"`
+	ScrapeError     string                     `json:"scrape_error,omitempty"`
+	TargetDir       string                     `json:"target_dir,omitempty"`
+	TargetFile      string                     `json:"target_file,omitempty"`
+	TargetPath      string                     `json:"target_path,omitempty"`
+	Message         string                     `json:"message,omitempty"`
+	Movie           *metadata.Movie            `json:"movie,omitempty"`
+	FieldTraces     []metadata.FieldTrace      `json:"field_traces,omitempty"`
+	Warnings        []string                   `json:"warnings,omitempty"`
+	ProviderTraces  []metadata.ProviderTrace   `json:"provider_traces,omitempty"`
+	Candidates      []metadata.SearchCandidate `json:"candidates,omitempty"`
+}
+
+// ReviewRescrapeOptions configures review item re-scraping (number, URL, candidate, or field locking).
+type ReviewRescrapeOptions struct {
+	Number       string   `json:"number,omitempty"`
+	MediaType    string   `json:"media_type,omitempty"`
+	Provider     string   `json:"provider,omitempty"`
+	MovieID      string   `json:"movie_id,omitempty"`
+	ManualTitle  string   `json:"manual_title,omitempty"`
+	URL          string   `json:"url,omitempty"`
+	Providers    []string `json:"providers,omitempty"`
+	LockedFields []string `json:"locked_fields,omitempty"`
 }
 
 // Option customizes Engine dependencies for testing or embedding.
@@ -117,14 +139,17 @@ func WithCoverService(svc *cover.Service) Option {
 
 // Engine coordinates inbox scanning, classification, scraping, file organization, review workbench, and scheduling.
 type Engine struct {
-	db             *db.DB
-	hub            *Hub
-	coverSvc       *cover.Service
-	storageFactory func(config.AppConfig) (storage.Client, error)
-	nowFn          func() time.Time
-	delayOverride  bool
-	delayMin       time.Duration
-	delayMax       time.Duration
+	db                *db.DB
+	hub               *Hub
+	coverSvc          *cover.Service
+	storageFactory    func(config.AppConfig) (storage.Client, error)
+	scraperFactory    func(config.AppConfig) (*scraper.Engine, error)
+	artworkDownloader *artwork.Downloader
+	subtitleRegistry  *subtitle.Registry
+	nowFn             func() time.Time
+	delayOverride     bool
+	delayMin          time.Duration
+	delayMax          time.Duration
 
 	runMu   sync.Mutex
 	stateMu sync.RWMutex
@@ -321,7 +346,8 @@ func (e *Engine) StatusWithConfig(cfg config.AppConfig) SystemStatus {
 		LastError:        e.lastError,
 		Backend:          cfg.Backend,
 		Configured:       cfg.Configured(),
-		MetatubeEnabled:  cfg.MetaTube.Enabled,
+		ScraperEnabled:   cfg.Scraper.Enabled,
+		ProvidersCount:   countEnabledProviders(cfg),
 	}
 	if e.nextRunAt != nil {
 		v := *e.nextRunAt
@@ -562,7 +588,6 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 	}
 	defer closeIfCloser(client)
 
-	mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
 	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
 	aliases := e.loadTitleAliases(ctx)
 	var liveIngested []db.HistoryItem
@@ -574,6 +599,11 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 			e.logf("DEBUG", "pacer", rec.ID, "[%d/%d] %s", ops, maxOps, what)
 		}
 	})
+
+	scraperEng, err := e.NewScraperEngine(cfg)
+	if err != nil {
+		return e.abortRun(ctx, rec, pacer, advisor, dryRun, formatScraperInitError(err))
+	}
 
 	libDirIDs := make(map[string]string)
 	libDirErrs := make(map[string]error)
@@ -727,224 +757,253 @@ func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.A
 			}
 		}
 
-		if item.routeHint == "mixed" || strings.EqualFold(cfg.CategoryPipeline(item.routeHint), config.PipelineScrape) {
-			e.updateRunProgress("scraping", idx, len(workItems))
-		} else {
-			e.updateRunProgress("organizing", idx, len(workItems))
+		units, wasSplit := splitWorkUnitsIfMultiWork(item, files, cfg)
+		if wasSplit {
+			rec.EntriesTotal += len(units) - 1
 		}
+		splitAllHandled := true
 
-		plan, err := buildResourcePlan(ctx, item.entry, files, item.routeHint, cfg, mtClient, advisor, planOptions{
-			Article:        item.article,
-			LiveScrape:     true,
-			AllowAI:        true,
-			Aliases:        aliases,
-			TrackAliasHits: !dryRun,
-			IncrementHit: func(pattern string) {
-				if e.db != nil {
-					_ = e.db.IncrementAliasHits(context.Background(), pattern)
-				}
-			},
-			SourceParentID: item.inboxID,
-		})
-		if err != nil {
-			return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
-		}
-
-		if item.article != nil && plan.NoVideo {
-			rec.SkippedCount++
-			e.logf("INFO", "article", rec.ID, "无合格视频，保留原处: %s", joinDisplayPath(item.inboxRef, item.entry.Name))
-			e.updateRunProgress("scanning", idx+1, len(workItems))
-			continue
-		}
-
-		// Hold ambiguous mixed-inbox entries for manual category assignment in workbench.
-		if plan.NeedsReview {
-			enqueued, upErr := e.enqueueOrSimulateReview(ctx, rec, cfg, dryRun, backend, item, files, plan, plan.Reason, plan.MediaType, "转入待确认队列: "+plan.Reason, dismissedMap, &tgPromptsSent)
-			if upErr != nil {
-				return e.abortRun(ctx, rec, pacer, advisor, dryRun, upErr)
+		for _, unit := range units {
+			unitEntry := unit.entry
+			unitFiles := unit.files
+			unitItem := item
+			unitItem.entry = unitEntry
+			if unit.sourceParentID != "" {
+				unitItem.inboxID = unit.sourceParentID
 			}
-			if enqueued {
-				e.logf("WARN", "mixed", rec.ID, "%s，转入待确认队列: %s", plan.Reason, item.entry.Name)
-			}
-			e.updateRunProgress("scanning", idx+1, len(workItems))
-			continue
-		}
 
-		// Resolve and check target library dir for identified non-empty categories.
-		var targetLibID string
-		if strings.TrimSpace(plan.MediaType) != "" {
-			targetLibID, err = resolveCategoryLibID(plan.MediaType)
+			if item.routeHint == "mixed" || strings.EqualFold(cfg.CategoryPipeline(item.routeHint), config.PipelineScrape) {
+				e.updateRunProgress("scraping", idx, len(workItems))
+			} else {
+				e.updateRunProgress("organizing", idx, len(workItems))
+			}
+
+			plan, err := buildResourcePlan(ctx, unitEntry, unitFiles, item.routeHint, cfg, scraperEng, advisor, planOptions{
+				Article:        item.article,
+				LiveScrape:     true,
+				AllowAI:        true,
+				Aliases:        aliases,
+				TrackAliasHits: !dryRun,
+				IncrementHit: func(pattern string) {
+					if e.db != nil {
+						_ = e.db.IncrementAliasHits(context.Background(), pattern)
+					}
+				},
+				SourceParentID: unitItem.inboxID,
+			})
 			if err != nil {
 				return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
 			}
-			if targetLibID == "" {
+
+			if item.article != nil && plan.NoVideo {
 				rec.SkippedCount++
-				msg := fmt.Sprintf("目标库 (%s) 未配置，跳过", plan.MediaType)
-				_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
-					RunID:        rec.ID,
-					Ts:           e.nowFn().Unix(),
-					DryRun:       dryRun,
-					MediaType:    plan.MediaType,
-					Action:       "skipped",
-					OriginalName: item.entry.Name,
-					SourcePath:   joinDisplayPath(item.inboxRef, item.entry.Name),
-					JavNumber:    plan.Number,
-					JavSuffix:    plan.Suffix,
-					Message:      msg,
-				})
-				e.logf("INFO", "engine", rec.ID, "%s: %s", msg, item.entry.Name)
-				e.updateRunProgress("scanning", idx+1, len(workItems))
+				e.logf("INFO", "article", rec.ID, "无合格视频，保留原处: %s", joinDisplayPath(item.inboxRef, unitEntry.Name))
+				splitAllHandled = false
 				continue
 			}
-		}
 
-		// No qualifying video >= MinVideoMB -> safely delete source entry (protecting nested reserved dirs & newly arrived videos).
-		if plan.NoVideo {
-			e.updateRunProgress("cleaning", idx, len(workItems))
-			minVideoBytes := int64(cfg.Engine.MinVideoMB) * 1024 * 1024
-			deleteTargets := []string{item.entry.ID}
-			delNames := collectEntryNames(files, item.entry.Name)
-
-			if item.entry.IsDir {
-				if isReservedDirEntry(item.entry.ID, true, reserved, isCD2) {
-					rec.SkippedCount++
-					e.updateRunProgress("cleaning", idx+1, len(workItems))
-					continue
+			// Hold ambiguous mixed-inbox entries, conflicts, or protected-file conflicts for manual confirmation.
+			if plan.NeedsReview {
+				enqueued, upErr := e.enqueueOrSimulateReview(ctx, rec, cfg, dryRun, backend, unitItem, unitFiles, plan, plan.Reason, plan.MediaType, "转入待确认队列: "+plan.Reason, dismissedMap, &tgPromptsSent)
+				if upErr != nil {
+					return e.abortRun(ctx, rec, pacer, advisor, dryRun, upErr)
 				}
-				if !dryRun {
-					canDeleteRoot, hasNewQualifyingVideo, leafFileIDs, inspErr := inspectNoVideoSourceDir(ctx, client, item.entry.ID, reserved, isCD2, minVideoBytes)
-					if inspErr != nil {
-						return e.abortRun(ctx, rec, pacer, advisor, dryRun, inspErr)
-					}
-					if hasNewQualifyingVideo {
-						rec.SkippedCount++
-						e.logf("INFO", "engine", rec.ID, "检测到目录内新到达合格视频，跳过清理源目录: %s", item.entry.Name)
-						e.updateRunProgress("cleaning", idx+1, len(workItems))
-						continue
-					}
-					if !canDeleteRoot {
-						if len(leafFileIDs) == 0 {
-							rec.SkippedCount++
-							e.logf("INFO", "engine", rec.ID, "源目录包含受保护子目录且无待清理文件，跳过删除: %s", item.entry.Name)
-							e.updateRunProgress("cleaning", idx+1, len(workItems))
-							continue
-						}
-						deleteTargets = leafFileIDs
-					}
+				if enqueued {
+					e.logf("WARN", "mixed", rec.ID, "%s，转入待确认队列: %s", plan.Reason, unitEntry.Name)
 				}
+				splitAllHandled = false
+				continue
 			}
 
-			if err := client.Delete(ctx, deleteTargets, pacer, "删除无合格视频条目: "+item.entry.Name); err != nil {
-				return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
-			}
-			rec.DeletedCount += len(delNames)
-			_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
-				RunID:        rec.ID,
-				Ts:           e.nowFn().Unix(),
-				DryRun:       dryRun,
-				MediaType:    plan.MediaType,
-				Action:       "deleted_no_video",
-				OriginalName: item.entry.Name,
-				SourcePath:   joinDisplayPath(item.inboxRef, item.entry.Name),
-				DeletedFiles: delNames,
-				Message:      fmt.Sprintf("无 >= %dMB 的合格视频，已删除", cfg.Engine.MinVideoMB),
-			})
-			e.logf("INFO", "engine", rec.ID, "清理无合格视频条目: %s", item.entry.Name)
-			e.updateRunProgress("cleaning", idx+1, len(workItems))
-			continue
-		}
-
-		catCfg, catExists := cfg.CategoryByID(plan.MediaType)
-		if !catExists {
-			catCfg = synthesizeFallbackCategory(plan.MediaType, cfg)
-		}
-
-		// Handle blocked source policy on clean-pipeline categories before touching cloud storage.
-		if strings.EqualFold(catCfg.Pipeline, config.PipelineClean) {
-			if rule := cleaner.MatchBlockedSource([]string{item.entry.Name, item.inboxRef}, cfg.Words.BlockedSources); rule != "" {
-				blockReason := "命中屏蔽来源: " + rule
-				if cfg.Engine.BlockedSourcePolicy == config.BlockedPolicySkip {
+			// Resolve and check target library dir for identified non-empty categories.
+			var targetLibID string
+			if strings.TrimSpace(plan.MediaType) != "" {
+				targetLibID, err = resolveCategoryLibID(plan.MediaType)
+				if err != nil {
+					return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
+				}
+				if targetLibID == "" {
 					rec.SkippedCount++
+					msg := fmt.Sprintf("目标库 (%s) 未配置，跳过", plan.MediaType)
 					_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
 						RunID:        rec.ID,
 						Ts:           e.nowFn().Unix(),
 						DryRun:       dryRun,
 						MediaType:    plan.MediaType,
 						Action:       "skipped",
-						OriginalName: item.entry.Name,
-						SourcePath:   joinDisplayPath(item.inboxRef, item.entry.Name),
-						Message:      blockReason,
+						OriginalName: unitEntry.Name,
+						SourcePath:   joinDisplayPath(item.inboxRef, unitEntry.Name),
+						JavNumber:    plan.Number,
+						JavSuffix:    plan.Suffix,
+						Message:      msg,
 					})
-					e.logf("INFO", plan.MediaType, rec.ID, "%s，按策略跳过: %s", blockReason, item.entry.Name)
-				} else {
-					enqueued, upErr := e.enqueueOrSimulateReview(ctx, rec, cfg, dryRun, backend, item, files, plan, blockReason, plan.MediaType, blockReason, dismissedMap, &tgPromptsSent)
-					if upErr != nil {
-						return e.abortRun(ctx, rec, pacer, advisor, dryRun, upErr)
-					}
-					if enqueued {
-						e.logf("WARN", plan.MediaType, rec.ID, "%s，转入待确认队列: %s", blockReason, item.entry.Name)
-					}
-				}
-				e.updateRunProgress("scanning", idx+1, len(workItems))
-				continue
-			}
-		}
-
-		// Handle scrape unavailability/failure policy on scrape-pipeline categories (skip when TPDB is unconfigured and fell back to clean).
-		isTPDBCleanFallback := strings.EqualFold(catCfg.Scraper, config.ScraperTPDB) &&
-			(!cfg.TPDB.Enabled || strings.TrimSpace(cfg.TPDB.APIKey) == "")
-		if strings.EqualFold(catCfg.Pipeline, config.PipelineScrape) && !isTPDBCleanFallback && plan.Movie == nil {
-			handled, err := e.handleJavScrapeUnavailable(ctx, rec, cfg, dryRun, backend, item, files, plan, dismissedMap, &tgPromptsSent)
-			if err != nil {
-				return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
-			}
-			if handled {
-				e.updateRunProgress("scraping", idx+1, len(workItems))
-				continue
-			}
-		}
-
-		// Pre-ingest duplicate intercept when enabled.
-		if cfg.Engine.DuplicateIntercept {
-			if fp := computePlanFingerprint(item.entry.Name, plan); fp != "" {
-				if dupHits, dupErr := e.db.FindIngestedByFingerprint(ctx, fp); dupErr == nil && len(dupHits) > 0 {
-					dupTitle := strings.TrimSpace(dupHits[0].JavTitle)
-					if dupTitle == "" {
-						dupTitle = strings.TrimSpace(dupHits[0].JavNumber)
-					}
-					if dupTitle == "" {
-						dupTitle = dupHits[0].OriginalName
-					}
-					dupReason := "命中库内疑似重复: " + dupTitle
-					enqueued, upErr := e.enqueueOrSimulateReview(ctx, rec, cfg, dryRun, backend, item, files, plan, dupReason, plan.MediaType, dupReason, dismissedMap, &tgPromptsSent)
-					if upErr != nil {
-						return e.abortRun(ctx, rec, pacer, advisor, dryRun, upErr)
-					}
-					if enqueued {
-						e.logf("WARN", plan.MediaType, rec.ID, "%s，拦截并转入待确认队列: %s", dupReason, item.entry.Name)
-					}
-					e.updateRunProgress("organizing", idx+1, len(workItems))
+					e.logf("INFO", "engine", rec.ID, "%s: %s", msg, unitEntry.Name)
+					splitAllHandled = false
 					continue
 				}
 			}
+
+			// No qualifying video >= MinVideoMB -> safely delete source entry (protecting nested reserved dirs & newly arrived videos).
+			if plan.NoVideo {
+				e.updateRunProgress("cleaning", idx, len(workItems))
+				minVideoBytes := int64(cfg.Engine.MinVideoMB) * 1024 * 1024
+				deleteTargets := []string{unitEntry.ID}
+				delNames := collectEntryNames(unitFiles, unitEntry.Name)
+
+				if unitEntry.IsDir {
+					if isReservedDirEntry(unitEntry.ID, true, reserved, isCD2) {
+						rec.SkippedCount++
+						continue
+					}
+					if !dryRun {
+						canDeleteRoot, hasNewQualifyingVideo, leafFileIDs, inspErr := inspectNoVideoSourceDir(ctx, client, unitEntry.ID, reserved, isCD2, minVideoBytes)
+						if inspErr != nil {
+							return e.abortRun(ctx, rec, pacer, advisor, dryRun, inspErr)
+						}
+						if hasNewQualifyingVideo {
+							rec.SkippedCount++
+							e.logf("INFO", "engine", rec.ID, "检测到目录内新到达合格视频，跳过清理源目录: %s", unitEntry.Name)
+							continue
+						}
+						if !canDeleteRoot {
+							if len(leafFileIDs) == 0 {
+								rec.SkippedCount++
+								e.logf("INFO", "engine", rec.ID, "源目录包含受保护子目录且无待清理文件，跳过删除: %s", unitEntry.Name)
+								continue
+							}
+							deleteTargets = leafFileIDs
+						}
+					}
+				}
+
+				if err := client.Delete(ctx, deleteTargets, pacer, "删除无合格视频条目: "+unitEntry.Name); err != nil {
+					return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
+				}
+				rec.DeletedCount += len(delNames)
+				_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
+					RunID:        rec.ID,
+					Ts:           e.nowFn().Unix(),
+					DryRun:       dryRun,
+					MediaType:    plan.MediaType,
+					Action:       "deleted_no_video",
+					OriginalName: unitEntry.Name,
+					SourcePath:   joinDisplayPath(item.inboxRef, unitEntry.Name),
+					DeletedFiles: delNames,
+					Message:      fmt.Sprintf("无 >= %dMB 的合格视频，已删除", cfg.Engine.MinVideoMB),
+				})
+				e.logf("INFO", "engine", rec.ID, "清理无合格视频条目: %s", unitEntry.Name)
+				continue
+			}
+
+			catCfg, catExists := cfg.CategoryByID(plan.MediaType)
+			if !catExists {
+				catCfg = synthesizeFallbackCategory(plan.MediaType, cfg)
+			}
+
+			// Handle blocked source policy on clean-pipeline categories before touching cloud storage.
+			if strings.EqualFold(catCfg.Pipeline, config.PipelineClean) {
+				if rule := cleaner.MatchBlockedSource([]string{unitEntry.Name, item.inboxRef}, cfg.Words.BlockedSources); rule != "" {
+					blockReason := "命中屏蔽来源: " + rule
+					if cfg.Engine.BlockedSourcePolicy == config.BlockedPolicySkip {
+						rec.SkippedCount++
+						_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
+							RunID:        rec.ID,
+							Ts:           e.nowFn().Unix(),
+							DryRun:       dryRun,
+							MediaType:    plan.MediaType,
+							Action:       "skipped",
+							OriginalName: unitEntry.Name,
+							SourcePath:   joinDisplayPath(item.inboxRef, unitEntry.Name),
+							Message:      blockReason,
+						})
+						e.logf("INFO", plan.MediaType, rec.ID, "%s，按策略跳过: %s", blockReason, unitEntry.Name)
+					} else {
+						enqueued, upErr := e.enqueueOrSimulateReview(ctx, rec, cfg, dryRun, backend, unitItem, unitFiles, plan, blockReason, plan.MediaType, blockReason, dismissedMap, &tgPromptsSent)
+						if upErr != nil {
+							return e.abortRun(ctx, rec, pacer, advisor, dryRun, upErr)
+						}
+						if enqueued {
+							e.logf("WARN", plan.MediaType, rec.ID, "%s，转入待确认队列: %s", blockReason, unitEntry.Name)
+						}
+					}
+					splitAllHandled = false
+					continue
+				}
+			}
+
+			// Handle scrape unavailability/failure policy on scrape-pipeline categories (skip when TPDB is unconfigured and fell back to clean).
+			isTPDBCleanFallback := strings.EqualFold(catCfg.Scraper, config.ScraperTPDB) &&
+				(!cfg.TPDB.Enabled || strings.TrimSpace(cfg.TPDB.APIKey) == "")
+			if strings.EqualFold(catCfg.Pipeline, config.PipelineScrape) && !isTPDBCleanFallback && plan.Movie == nil {
+				handled, err := e.handleJavScrapeUnavailable(ctx, rec, cfg, dryRun, backend, unitItem, unitFiles, plan, dismissedMap, &tgPromptsSent)
+				if err != nil {
+					return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
+				}
+				if handled {
+					splitAllHandled = false
+					continue
+				}
+			}
+
+			// Pre-ingest duplicate intercept when enabled.
+			if cfg.Engine.DuplicateIntercept {
+				if fp := computePlanFingerprint(unitEntry.Name, plan); fp != "" {
+					if dupHits, dupErr := e.db.FindIngestedByFingerprint(ctx, fp); dupErr == nil && len(dupHits) > 0 {
+						dupTitle := firstNonEmpty(dupHits[0].JavTitle, dupHits[0].JavNumber, dupHits[0].OriginalName)
+						dupReason := "命中库内疑似重复: " + dupTitle
+						enqueued, upErr := e.enqueueOrSimulateReview(ctx, rec, cfg, dryRun, backend, unitItem, unitFiles, plan, dupReason, plan.MediaType, dupReason, dismissedMap, &tgPromptsSent)
+						if upErr != nil {
+							return e.abortRun(ctx, rec, pacer, advisor, dryRun, upErr)
+						}
+						if enqueued {
+							e.logf("WARN", plan.MediaType, rec.ID, "%s，拦截并转入待确认队列: %s", dupReason, unitEntry.Name)
+						}
+						splitAllHandled = false
+						continue
+					}
+				}
+			}
+
+			// If PreviewBeforeLive is enabled in live mode, persist preview snapshot + review item instead of moving immediately.
+			if cfg.Engine.PreviewBeforeLive && !dryRun && rec.Trigger != "review_approve" {
+				normID := normalizeSourceID(backend, unitEntry.ID)
+				effRoute := resolveEffectiveRoute(cfg, backend, normID, unitItem.routeHint)
+				sk := fmt.Sprintf("%s:%s:%s", backend, effRoute, normID)
+				srcPath := joinDisplayPath(item.inboxRef, unitEntry.Name)
+				e.saveOrganizePlanSnapshot(ctx, rec.ID, sk, plan.OrganizeMode, "planned", srcPath, plan, false)
+				previewReason := "已生成整理预览快照，等待确认执行"
+				if _, upErr := e.enqueueOrSimulateReview(ctx, rec, cfg, false, backend, unitItem, unitFiles, plan, previewReason, plan.MediaType, previewReason, dismissedMap, &tgPromptsSent); upErr != nil {
+					return e.abortRun(ctx, rec, pacer, advisor, dryRun, upErr)
+				}
+				splitAllHandled = false
+				continue
+			}
+
+			e.updateRunProgress("organizing", idx, len(workItems))
+			hist, execErr := e.executeIngestWithCover(ctx, cfg, client, pacer, unitEntry, targetLibID, joinDisplayPath(item.inboxRef, unitEntry.Name), unitEntry.Name, plan, rec.ID, dryRun, "", reserved)
+			if hist != nil && hist.Action == "ingested" {
+				if !dryRun {
+					liveIngested = append(liveIngested, *hist)
+				}
+				recordIngestedRunStats(rec, plan.MediaType, len(plan.Junk))
+			}
+			if execErr != nil {
+				if !dryRun && len(liveIngested) > 0 {
+					e.scheduleEmbyPostIngest(cfg, liveIngested)
+				}
+				return e.abortRun(ctx, rec, pacer, advisor, dryRun, execErr)
+			}
+
+			e.logf("INFO", plan.MediaType, rec.ID, "入库完成 [%s] %s -> %s (cover=%s)", plan.MediaType, unitEntry.Name, hist.TargetDir, hist.CoverSource)
 		}
 
-		e.updateRunProgress("organizing", idx, len(workItems))
-		hist, execErr := e.executeIngestWithCover(ctx, cfg, client, pacer, item.entry, targetLibID, joinDisplayPath(item.inboxRef, item.entry.Name), item.entry.Name, plan, rec.ID, dryRun, "", reserved)
-		if hist != nil && hist.Action == "ingested" {
-			if !dryRun {
-				liveIngested = append(liveIngested, *hist)
+		if wasSplit && splitAllHandled && !dryRun {
+			deletedJunk, cErr := e.cleanupSplitSourceParentDir(ctx, client, pacer, cfg, item.entry, reserved, isCD2)
+			if cErr != nil {
+				return e.abortRun(ctx, rec, pacer, advisor, dryRun, cErr)
 			}
-			recordIngestedRunStats(rec, plan.MediaType, len(plan.Junk))
+			rec.DeletedCount += deletedJunk
 		}
-		if execErr != nil {
-			if !dryRun && len(liveIngested) > 0 {
-				e.scheduleEmbyPostIngest(cfg, liveIngested)
-			}
-			return e.abortRun(ctx, rec, pacer, advisor, dryRun, execErr)
-		}
-
-		e.logf("INFO", plan.MediaType, rec.ID, "入库完成 [%s] %s -> %s (cover=%s)", plan.MediaType, item.entry.Name, hist.TargetDir, hist.CoverSource)
 		e.updateRunProgress("organizing", idx+1, len(workItems))
 	}
 
@@ -1099,11 +1158,11 @@ func (e *Engine) handleJavScrapeUnavailable(
 	if mediaType == "" {
 		mediaType = mediaTypeJAV
 	}
-	isMetaTube := isMetaTubeScrapeCategory(cfg, mediaType)
+	isJav := isJavScrapeCategory(cfg, mediaType)
 
-	policy := cfg.MetaTube.OnScrapeFail
-	if isMetaTube && plan.Number == "" && policy == config.OnScrapeFailFallbackNumber {
-		// Cannot fallback to number when no number was extracted at all.
+	policy := cfg.Scraper.OnScrapeFail
+	if plan.Conflict || (isJav && plan.Number == "" && policy == config.OnScrapeFailFallbackNumber) {
+		// Never auto-fallback on conflicting matches or missing number.
 		policy = config.OnScrapeFailReview
 	}
 
@@ -1165,24 +1224,68 @@ func (e *Engine) executeStoragePlan(
 	isCD2 := strings.EqualFold(backend, config.BackendCD2)
 	isDry := pacer != nil && pacer.DryRun
 
+	mode := strings.ToLower(strings.TrimSpace(plan.OrganizeMode))
+	if mode == "" {
+		mode = config.OrganizeModeMove
+	}
+
 	if len(reserved) == 0 && !isDry {
 		reserved = e.resolveReservedDirs(ctx, client, cfg)
 	}
-
-	targetDirID, createdActions, nextSeq, err := ensureTargetDirWithActions(ctx, client, libDirID, plan.RelDir, pacer, runID, backend, 1)
-	if err != nil {
-		res.Actions = append(res.Actions, createdActions...)
-		return res, err
-	}
-	res.TargetDirID = targetDirID
-	res.Actions = append(res.Actions, createdActions...)
-	seq := nextSeq
 
 	origParentID := strings.TrimSpace(plan.SourceParentID)
 	if entry.IsDir {
 		origParentID = entry.ID
 	} else if origParentID == "" && isCD2 && strings.HasPrefix(entry.ID, "/") {
 		origParentID = path.Dir(entry.ID)
+	}
+
+	var (
+		targetDirID string
+		seq         = 1
+	)
+	if mode == config.OrganizeModeInplace {
+		targetDirID = origParentID
+		if targetDirID == "" && len(plan.Moves) > 0 && isCD2 && strings.HasPrefix(plan.Moves[0].Source.ID, "/") {
+			targetDirID = path.Dir(plan.Moves[0].Source.ID)
+		}
+		if targetDirID == "" {
+			targetDirID = libDirID
+		}
+		res.TargetDirID = targetDirID
+	} else {
+		var createdActions []db.RunAction
+		var err error
+		targetDirID, createdActions, seq, err = ensureTargetDirWithActions(ctx, client, libDirID, plan.RelDir, pacer, runID, backend, 1)
+		if err != nil {
+			res.Actions = append(res.Actions, createdActions...)
+			return res, err
+		}
+		res.TargetDirID = targetDirID
+		res.Actions = append(res.Actions, createdActions...)
+	}
+
+	var copyClient storage.FileCopyClient
+	var linkClient storage.FileLinkClient
+	switch mode {
+	case config.OrganizeModeCopy:
+		cc, ok := client.(storage.FileCopyClient)
+		if !ok || cc == nil {
+			return res, fmt.Errorf("存储后端 %s 不支持复制整理模式 (copy)", backend)
+		}
+		copyClient = cc
+	case config.OrganizeModeHardlink:
+		lc, ok := client.(storage.FileLinkClient)
+		if !ok || lc == nil {
+			return res, fmt.Errorf("存储后端 %s 不支持硬链接整理模式 (hardlink)", backend)
+		}
+		linkClient = lc
+	case config.OrganizeModeSymlink:
+		lc, ok := client.(storage.FileLinkClient)
+		if !ok || lc == nil {
+			return res, fmt.Errorf("存储后端 %s 不支持软链接整理模式 (symlink)", backend)
+		}
+		linkClient = lc
 	}
 
 	var fileParents map[string]string
@@ -1201,56 +1304,109 @@ func (e *Engine) executeStoragePlan(
 			}
 		}
 
-		if m.Source.Name != m.TargetName {
-			preID := curID
-			if err := client.Rename(ctx, curID, m.TargetName, pacer); err != nil {
+		switch mode {
+		case config.OrganizeModeCopy:
+			dstID, err := copyClient.CopyFile(ctx, curID, targetDirID, m.TargetName, pacer)
+			if err != nil {
 				return res, err
-			}
-			if isCD2 && strings.HasPrefix(curID, "/") {
-				curID = joinCD2ChildPath(path.Dir(curID), m.TargetName)
 			}
 			res.Actions = append(res.Actions, db.RunAction{
 				RunID:      runID,
 				Seq:        seq,
-				ActionType: "rename",
+				ActionType: "copy",
 				Backend:    backend,
-				SrcID:      preID,
-				DstID:      curID,
+				SrcID:      curID,
+				DstID:      dstID,
 				OldName:    m.Source.Name,
 				NewName:    m.TargetName,
 				ParentID:   fileOrigParentID,
 				Status:     "applied",
 			})
 			seq++
-		}
-		preMoveID := curID
-		if err := client.Move(ctx, curID, targetDirID, pacer); err != nil {
-			return res, err
-		}
-		postMoveID := curID
-		if isCD2 && strings.HasPrefix(targetDirID, "/") {
-			postMoveID = joinCD2ChildPath(targetDirID, m.TargetName)
-		}
-		res.Actions = append(res.Actions, db.RunAction{
-			RunID:      runID,
-			Seq:        seq,
-			ActionType: "move",
-			Backend:    backend,
-			SrcID:      preMoveID,
-			DstID:      postMoveID,
-			OldName:    m.TargetName,
-			NewName:    plan.TargetDir,
-			ParentID:   fileOrigParentID,
-			Status:     "applied",
-		})
-		seq++
+			if i == 0 {
+				res.PrimaryFileID = dstID
+			}
 
-		if i == 0 {
-			res.PrimaryFileID = postMoveID
+		case config.OrganizeModeHardlink, config.OrganizeModeSymlink:
+			lmode := storage.LinkHard
+			if mode == config.OrganizeModeSymlink {
+				lmode = storage.LinkSoft
+			}
+			dstID, err := linkClient.LinkFile(ctx, curID, targetDirID, m.TargetName, lmode, pacer)
+			if err != nil {
+				return res, err
+			}
+			res.Actions = append(res.Actions, db.RunAction{
+				RunID:      runID,
+				Seq:        seq,
+				ActionType: mode,
+				Backend:    backend,
+				SrcID:      curID,
+				DstID:      dstID,
+				OldName:    m.Source.Name,
+				NewName:    m.TargetName,
+				ParentID:   fileOrigParentID,
+				Status:     "applied",
+			})
+			seq++
+			if i == 0 {
+				res.PrimaryFileID = dstID
+			}
+
+		default: // move, reorganize, inplace
+			if m.Source.Name != m.TargetName {
+				preID := curID
+				if err := client.Rename(ctx, curID, m.TargetName, pacer); err != nil {
+					return res, err
+				}
+				if isCD2 && strings.HasPrefix(curID, "/") {
+					curID = joinCD2ChildPath(path.Dir(curID), m.TargetName)
+				}
+				res.Actions = append(res.Actions, db.RunAction{
+					RunID:      runID,
+					Seq:        seq,
+					ActionType: "rename",
+					Backend:    backend,
+					SrcID:      preID,
+					DstID:      curID,
+					OldName:    m.Source.Name,
+					NewName:    m.TargetName,
+					ParentID:   fileOrigParentID,
+					Status:     "applied",
+				})
+				seq++
+			}
+			postMoveID := curID
+			if mode != config.OrganizeModeInplace && fileOrigParentID != targetDirID {
+				preMoveID := curID
+				if err := client.Move(ctx, curID, targetDirID, pacer); err != nil {
+					return res, err
+				}
+				if isCD2 && strings.HasPrefix(targetDirID, "/") {
+					postMoveID = joinCD2ChildPath(targetDirID, m.TargetName)
+				}
+				res.Actions = append(res.Actions, db.RunAction{
+					RunID:      runID,
+					Seq:        seq,
+					ActionType: "move",
+					Backend:    backend,
+					SrcID:      preMoveID,
+					DstID:      postMoveID,
+					OldName:    m.TargetName,
+					NewName:    plan.TargetDir,
+					ParentID:   fileOrigParentID,
+					Status:     "applied",
+				})
+				seq++
+			}
+			if i == 0 {
+				res.PrimaryFileID = postMoveID
+			}
 		}
 	}
 
-	if entry.IsDir {
+	cleanupSource := mode == config.OrganizeModeMove || mode == config.OrganizeModeReorganize || mode == config.OrganizeModeInplace
+	if entry.IsDir && cleanupSource {
 		e.updateRunProgress("cleaning", -1, -1)
 		if len(plan.Junk) > 0 {
 			junkIDs := make([]string, 0, len(plan.Junk))
@@ -1261,7 +1417,7 @@ func (e *Engine) executeStoragePlan(
 				return res, err
 			}
 		}
-		if !isReservedDirEntry(entry.ID, true, reserved, isCD2) {
+		if mode != config.OrganizeModeInplace && entry.ID != targetDirID && !isReservedDirEntry(entry.ID, true, reserved, isCD2) {
 			canDeleteSource := true
 			if !isDry {
 				var checkErr error
@@ -1281,8 +1437,8 @@ func (e *Engine) executeStoragePlan(
 	}
 
 	if runID > 0 {
-		e.logf("DEBUG", plan.MediaType, runID, "已执行云端归档: %s -> %s (%d 个保留文件, %d 个垃圾)",
-			entry.Name, plan.TargetDir, len(plan.Moves), len(plan.Junk))
+		e.logf("DEBUG", plan.MediaType, runID, "已执行云端归档 (mode=%s): %s -> %s (%d 个保留文件, %d 个垃圾)",
+			mode, entry.Name, plan.TargetDir, len(plan.Moves), len(plan.Junk))
 	}
 	return res, nil
 }
@@ -1754,7 +1910,10 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 		}
 		defer closeIfCloser(client)
 
-		mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
+		scraperEng, err := e.NewScraperEngine(cfg)
+		if err != nil {
+			return formatScraperInitError(err)
+		}
 		advisor := ai.NewAdvisorFromConfig(cfg.Ai)
 		aliases := e.loadTitleAliases(ctx)
 
@@ -1833,56 +1992,59 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 			if isDismissedMatchAt(dismissedMap, sourceKey, backend, normID, maxEntryMtime(item.entry, files)) {
 				continue
 			}
-			plan, err := buildResourcePlan(ctx, item.entry, files, effectiveRoute, cfg, mtClient, advisor, planOptions{
-				Article:    item.article,
-				LiveScrape: true,
-				AllowAI:    true,
-				Aliases:    aliases,
-			})
-			if err != nil {
-				return err
-			}
-			if plan.NoVideo {
-				continue
-			}
-			if !plan.NeedsReview && strings.TrimSpace(plan.MediaType) != "" {
-				cat, ok := cfg.CategoryByID(plan.MediaType)
-				if !ok {
-					cat = synthesizeFallbackCategory(plan.MediaType, cfg)
+			units, _ := splitWorkUnitsIfMultiWork(item, files, cfg)
+			for _, unit := range units {
+				plan, err := buildResourcePlan(ctx, unit.entry, unit.files, effectiveRoute, cfg, scraperEng, advisor, planOptions{
+					Article:    item.article,
+					LiveScrape: true,
+					AllowAI:    true,
+					Aliases:    aliases,
+				})
+				if err != nil {
+					return err
 				}
-				if strings.TrimSpace(categoryLibraryDirFallback(cfg, cat)) == "" {
+				if plan.NoVideo {
 					continue
 				}
-			}
-
-			reason := strings.TrimSpace(plan.ScrapeErr)
-			if !plan.NeedsReview && strings.EqualFold(cfg.CategoryPipeline(plan.MediaType), config.PipelineClean) {
-				if rule := cleaner.MatchBlockedSource([]string{item.entry.Name, item.inboxRef}, cfg.Words.BlockedSources); rule != "" {
-					if cfg.Engine.BlockedSourcePolicy == config.BlockedPolicySkip {
+				if !plan.NeedsReview && strings.TrimSpace(plan.MediaType) != "" {
+					cat, ok := cfg.CategoryByID(plan.MediaType)
+					if !ok {
+						cat = synthesizeFallbackCategory(plan.MediaType, cfg)
+					}
+					if strings.TrimSpace(categoryLibraryDirFallback(cfg, cat)) == "" {
 						continue
 					}
-					if reason == "" {
-						reason = "命中屏蔽来源: " + rule
+				}
+
+				reason := strings.TrimSpace(plan.ScrapeErr)
+				if !plan.NeedsReview && strings.EqualFold(cfg.CategoryPipeline(plan.MediaType), config.PipelineClean) {
+					if rule := cleaner.MatchBlockedSource([]string{unit.entry.Name, item.inboxRef}, cfg.Words.BlockedSources); rule != "" {
+						if cfg.Engine.BlockedSourcePolicy == config.BlockedPolicySkip {
+							continue
+						}
+						if reason == "" {
+							reason = "命中屏蔽来源: " + rule
+						}
 					}
 				}
+				if reason == "" {
+					reason = strings.TrimSpace(plan.Reason)
+				}
+				if reason == "" && isJavScrapeCategory(cfg, plan.MediaType) && plan.Parsed.Confidence == "low" {
+					reason = "低置信度番号，请人工复核"
+				}
+				rev := buildReviewItemFromPlan(backend, item.inboxRef, unit.entry, effectiveRoute, unit.files, plan, reason)
+				_, wasPending := existingPendingKeys[rev.SourceKey]
+				if err := e.db.UpsertReviewItem(ctx, rev); err != nil {
+					return err
+				}
+				existingPendingKeys[rev.SourceKey] = struct{}{}
+				if !wasPending && tgPromptsSent < maxTelegramReviewPrompts {
+					tgPromptsSent++
+					e.maybeSendTelegramReviewPromptAsync(cfg, rev, 0)
+				}
+				scanned++
 			}
-			if reason == "" {
-				reason = strings.TrimSpace(plan.Reason)
-			}
-			if reason == "" && isMetaTubeScrapeCategory(cfg, plan.MediaType) && plan.Parsed.Confidence == "low" {
-				reason = "低置信度番号，请人工复核"
-			}
-			rev := buildReviewItemFromPlan(backend, item.inboxRef, item.entry, effectiveRoute, files, plan, reason)
-			_, wasPending := existingPendingKeys[rev.SourceKey]
-			if err := e.db.UpsertReviewItem(ctx, rev); err != nil {
-				return err
-			}
-			existingPendingKeys[rev.SourceKey] = struct{}{}
-			if !wasPending && tgPromptsSent < maxTelegramReviewPrompts {
-				tgPromptsSent++
-				e.maybeSendTelegramReviewPromptAsync(cfg, rev, 0)
-			}
-			scanned++
 		}
 
 		pending, err = e.db.ListReviewItems(ctx, "pending")
@@ -1895,7 +2057,7 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 	return scanned, pending, lockErr
 }
 
-// RescrapeReviewItem updates a review item's number/type or switches its MetaTube candidate and recalculates preview paths.
+// RescrapeReviewItem updates a review item's number/type or switches its candidate and recalculates preview paths.
 func (e *Engine) RescrapeReviewItem(
 	ctx context.Context,
 	id int64,
@@ -1916,6 +2078,21 @@ func (e *Engine) RescrapeReviewItemWithOptions(
 	provider string,
 	movieID string,
 	manualTitle string,
+) (*db.ReviewItem, error) {
+	return e.RescrapeReviewItemDetailed(ctx, id, ReviewRescrapeOptions{
+		Number:      number,
+		MediaType:   mediaType,
+		Provider:    provider,
+		MovieID:     movieID,
+		ManualTitle: manualTitle,
+	})
+}
+
+// RescrapeReviewItemDetailed updates a review item via number, direct URL, candidate selection, or locked fields.
+func (e *Engine) RescrapeReviewItemDetailed(
+	ctx context.Context,
+	id int64,
+	opts ReviewRescrapeOptions,
 ) (*db.ReviewItem, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1942,16 +2119,17 @@ func (e *Engine) RescrapeReviewItemWithOptions(
 		files = []storage.Entry{entry}
 	}
 
-	number = strings.TrimSpace(number)
-	provider = strings.TrimSpace(provider)
-	movieID = strings.TrimSpace(movieID)
-	manualTitle = strings.TrimSpace(manualTitle)
+	number := strings.TrimSpace(opts.Number)
+	provider := strings.TrimSpace(opts.Provider)
+	movieID := strings.TrimSpace(opts.MovieID)
+	manualTitle := strings.TrimSpace(opts.ManualTitle)
+	scrapeURL := strings.TrimSpace(opts.URL)
 
-	targetType := strings.ToLower(strings.TrimSpace(mediaType))
+	targetType := strings.ToLower(strings.TrimSpace(opts.MediaType))
 	if targetType != "" {
 		cat, ok := cfg.CategoryByID(targetType)
 		if !ok {
-			return nil, fmt.Errorf("未知分类: %s", mediaType)
+			return nil, fmt.Errorf("未知分类: %s", opts.MediaType)
 		}
 		targetType = cat.ID
 	} else {
@@ -1959,7 +2137,7 @@ func (e *Engine) RescrapeReviewItemWithOptions(
 			targetType = m
 		} else if d := strings.ToLower(strings.TrimSpace(item.DetectedType)); d != "" {
 			targetType = d
-		} else if number != "" {
+		} else if number != "" || scrapeURL != "" {
 			targetType = mediaTypeJAV
 		} else if manualTitle != "" {
 			targetType = mediaTypeCN
@@ -1973,7 +2151,10 @@ func (e *Engine) RescrapeReviewItemWithOptions(
 		catCfg = synthesizeFallbackCategory(targetType, cfg)
 	}
 
-	mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
+	scraperEng, err := e.NewScraperEngine(cfg)
+	if err != nil {
+		return nil, formatScraperInitError(err)
+	}
 	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
 	aliases := e.loadTitleAliases(ctx)
 	effectiveRoute := resolveEffectiveRoute(cfg, effectiveBackendName(cfg, nil), item.SourceID, item.RouteHint)
@@ -1992,7 +2173,7 @@ func (e *Engine) RescrapeReviewItemWithOptions(
 	case !strings.EqualFold(catCfg.Pipeline, config.PipelineScrape):
 		var autoTitle string
 		if strings.EqualFold(catCfg.Pipeline, config.PipelineClean) && manualTitle != "" {
-			if autoPlan, aErr := buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, mtClient, advisor, planOptions{
+			if autoPlan, aErr := buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, scraperEng, advisor, planOptions{
 				OverrideType: targetType,
 				AllowAI:      false,
 				Aliases:      aliases,
@@ -2001,7 +2182,7 @@ func (e *Engine) RescrapeReviewItemWithOptions(
 			}
 		}
 
-		plan, err = buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, mtClient, advisor, planOptions{
+		plan, err = buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, scraperEng, advisor, planOptions{
 			OverrideType:  targetType,
 			OverrideTitle: manualTitle,
 			AllowAI:       true,
@@ -2026,9 +2207,13 @@ func (e *Engine) RescrapeReviewItemWithOptions(
 			DeletedFilesJSON: marshalEntryNames(plan.Junk),
 		}
 
-	case strings.EqualFold(catCfg.Scraper, config.ScraperTPDB) || strings.EqualFold(provider, tpdb.ProviderName):
-		_, existingCands := unmarshalScrapedPayload(item.ScrapedJSON)
-		var selectedMovie *metatube.MovieInfo
+	case (strings.EqualFold(catCfg.Scraper, config.ScraperTPDB) || strings.EqualFold(provider, tpdb.ProviderName)) && scrapeURL == "" && len(opts.Providers) == 0:
+		existingMovie, existingCands := unmarshalScrapedPayload(item.ScrapedJSON)
+		lockedFields := opts.LockedFields
+		if len(lockedFields) == 0 && existingMovie != nil {
+			lockedFields = existingMovie.LockedFields
+		}
+		var selectedMovie *metadata.Movie
 
 		tpdbReady := cfg.TPDB.Enabled && strings.TrimSpace(cfg.TPDB.APIKey) != ""
 		if strings.EqualFold(provider, tpdb.ProviderName) && movieID != "" {
@@ -2040,6 +2225,10 @@ func (e *Engine) RescrapeReviewItemWithOptions(
 			if scrapeErr != nil {
 				return nil, fmt.Errorf("切换 TPDB 候选失败 (%s): %w", movieID, scrapeErr)
 			}
+			if cfg.Translator.Enabled {
+				applyTranslatorToMovie(ctx, buildTranslatorFromConfig(cfg), info)
+			}
+			preserveLockedMovieFields(existingMovie, info, lockedFields)
 			selectedMovie = info
 		} else if tpdbReady {
 			query := firstNonEmpty(number, manualTitle, strings.TrimSpace(item.ManualNumber), strings.TrimSpace(item.DetectedNumber), strings.TrimSpace(item.ManualTitle), item.SourceName)
@@ -2050,17 +2239,22 @@ func (e *Engine) RescrapeReviewItemWithOptions(
 			}
 			if res != nil {
 				m := res.Movie
+				if cfg.Translator.Enabled {
+					applyTranslatorToMovie(ctx, buildTranslatorFromConfig(cfg), &m)
+				}
+				preserveLockedMovieFields(existingMovie, &m, lockedFields)
 				selectedMovie = &m
 				existingCands = res.Candidates
 			}
 		}
 
-		plan, err = buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, mtClient, advisor, planOptions{
+		plan, err = buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, scraperEng, advisor, planOptions{
 			OverrideType:   targetType,
 			OverrideNumber: number,
 			OverrideTitle:  manualTitle,
 			ExistingMovie:  selectedMovie,
 			ExistingCands:  existingCands,
+			LockedFields:   lockedFields,
 			LiveScrape:     false,
 			Aliases:        aliases,
 		})
@@ -2081,11 +2275,41 @@ func (e *Engine) RescrapeReviewItemWithOptions(
 		}
 
 	default:
-		_, existingCands := unmarshalScrapedPayload(item.ScrapedJSON)
-		var selectedMovie *metatube.MovieInfo
+		existingMovie, existingCands := unmarshalScrapedPayload(item.ScrapedJSON)
+		lockedFields := opts.LockedFields
+		if len(lockedFields) == 0 && existingMovie != nil {
+			lockedFields = existingMovie.LockedFields
+		}
+		var (
+			selectedMovie *metadata.Movie
+			conflictNote  string
+		)
 
-		if provider != "" && movieID != "" {
-			info, scrapeErr := mtClient.ScrapeSpecific(ctx, provider, movieID, cfg.MetaTube)
+		scOpts := &scraper.ScrapeOptions{
+			Providers:    opts.Providers,
+			Force:        len(opts.Providers) > 0,
+			Existing:     existingMovie,
+			LockedFields: lockedFields,
+		}
+		switch {
+		case scrapeURL != "":
+			scOpts.NoCache = true
+			res, scrapeErr := scraperEng.ScrapeURL(ctx, scrapeURL, scOpts)
+			if scrapeErr != nil {
+				return nil, fmt.Errorf("URL 刮削失败 (%s): %w", scrapeURL, scrapeErr)
+			}
+			m := res.Movie
+			selectedMovie = &m
+			existingCands = res.Candidates
+			if res.Conflict {
+				conflictNote = res.ConflictReason
+			}
+			if number == "" {
+				number = m.Number
+			}
+
+		case provider != "" && movieID != "":
+			info, scrapeErr := scraperEng.GetMovie(ctx, provider, movieID, scOpts)
 			if scrapeErr != nil {
 				return nil, fmt.Errorf("切换候选失败 (%s/%s): %w", provider, movieID, scrapeErr)
 			}
@@ -2093,7 +2317,8 @@ func (e *Engine) RescrapeReviewItemWithOptions(
 			if number == "" {
 				number = info.Number
 			}
-		} else {
+
+		default:
 			if number == "" {
 				number = strings.TrimSpace(item.ManualNumber)
 			}
@@ -2103,21 +2328,32 @@ func (e *Engine) RescrapeReviewItemWithOptions(
 			if number == "" {
 				return nil, errors.New("请输入有效的日区番号")
 			}
-			if cfg.MetaTube.Enabled {
-				res, scrapeErr := mtClient.ScrapeByNumber(ctx, number, cfg.MetaTube)
+			if cfg.Scraper.Enabled || len(opts.Providers) > 0 {
+				if len(scOpts.Providers) == 0 && len(catCfg.ScraperProviders) > 0 {
+					scOpts.Providers = catCfg.ScraperProviders
+				}
+				res, scrapeErr := scraperEng.ScrapeByNumber(ctx, number, scOpts)
 				if scrapeErr != nil {
 					return nil, fmt.Errorf("刮削番号 %s 失败: %w", number, scrapeErr)
 				}
-				selectedMovie = &res.Movie
+				m := res.Movie
+				selectedMovie = &m
 				existingCands = res.Candidates
+				if res.Conflict {
+					conflictNote = res.ConflictReason
+				}
 			}
 		}
+		if selectedMovie != nil && len(lockedFields) > 0 {
+			selectedMovie.LockedFields = metadata.UniqueStrings(lockedFields)
+		}
 
-		plan, err = buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, mtClient, advisor, planOptions{
+		plan, err = buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, scraperEng, advisor, planOptions{
 			OverrideType:   targetType,
 			OverrideNumber: number,
 			ExistingMovie:  selectedMovie,
 			ExistingCands:  existingCands,
+			LockedFields:   lockedFields,
 			LiveScrape:     false,
 			Aliases:        aliases,
 		})
@@ -2129,7 +2365,7 @@ func (e *Engine) RescrapeReviewItemWithOptions(
 			ManualType:       targetType,
 			ManualTitle:      "",
 			JavSuffix:        plan.Suffix,
-			Reason:           "",
+			Reason:           firstNonEmpty(conflictNote, strings.TrimSpace(plan.Reason)),
 			ScrapedJSON:      marshalScrapedPayload(plan.Movie, plan.Candidates),
 			PreviewTargetDir: plan.TargetDir,
 			PreviewFilesJSON: marshalMoveTargets(plan.Moves),
@@ -2444,11 +2680,14 @@ func (e *Engine) approveOneWithDeps(
 		sourceParentID, _ = client.ResolveDir(ctx, item.SourceDir)
 	}
 
-	mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
+	scraperEng, err := e.NewScraperEngine(cfg)
+	if err != nil {
+		return nil, formatScraperInitError(err)
+	}
 	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
 	aliases := e.loadTitleAliases(ctx)
 	effectiveRoute := resolveEffectiveRoute(cfg, effectiveBackendName(cfg, client), item.SourceID, item.RouteHint)
-	plan, err := buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, mtClient, advisor, planOptions{
+	plan, err := buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, scraperEng, advisor, planOptions{
 		OverrideType:   effectiveType,
 		OverrideNumber: effectiveNumber,
 		OverrideTitle:  strings.TrimSpace(item.ManualTitle),
@@ -2497,7 +2736,7 @@ func (e *Engine) approveOneWithDeps(
 			return nil, err
 		}
 		if strings.EqualFold(catCfg.Pipeline, config.PipelineClean) && strings.TrimSpace(item.ManualTitle) != "" {
-			if autoPlan, aErr := buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, mtClient, advisor, planOptions{
+			if autoPlan, aErr := buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, scraperEng, advisor, planOptions{
 				OverrideType: effectiveType,
 				AllowAI:      false,
 				Aliases:      aliases,
@@ -2540,7 +2779,7 @@ func splitSandboxInput(raw string) (dirPart string, baseName string) {
 	return strings.TrimSpace(normPath[:idx]), strings.TrimSpace(normPath[idx+1:])
 }
 
-// TestSandbox evaluates input filenames or "folder/file" paths offline or against MetaTube without touching cloud storage.
+// TestSandbox evaluates input filenames or "folder/file" paths offline or against the KuraKeep 2.0 scraper without touching storage.
 func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode string, liveScrape bool) ([]SandboxResultItem, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -2549,7 +2788,10 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 	if err != nil {
 		return nil, err
 	}
-	mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
+	scraperEng, err := e.NewScraperEngine(cfg)
+	if err != nil {
+		return nil, formatScraperInitError(err)
+	}
 	aliases := e.loadTitleAliases(ctx)
 	mode := strings.ToLower(strings.TrimSpace(routeMode))
 	if mode == "" {
@@ -2732,12 +2974,12 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 			resItem.TargetPath = joinDisplayPath(targetDir, targetFile)
 
 		case config.PipelineScrape:
-			if strings.EqualFold(cat.Scraper, config.ScraperTPDB) {
+			if strings.EqualFold(cat.Scraper, config.ScraperTPDB) && len(cat.ScraperProviders) == 0 {
 				if !tpdbReady {
 					runCleanSandbox("TPDB 未配置，已按清洗模式处理")
 					break
 				}
-				var movie *metatube.MovieInfo
+				var movie *metadata.Movie
 				if liveScrape && tpdbClient != nil {
 					q := ent.baseName
 					if ent.dirPart != "" && !cleaner.IsGenericDirName(ent.dirPart) {
@@ -2754,12 +2996,20 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 						resItem.ScrapeError = scrapeErr.Error()
 					} else if scrapeRes != nil {
 						m := scrapeRes.Movie
+						if cfg.Translator.Enabled {
+							applyTranslatorToMovie(ctx, buildTranslatorFromConfig(cfg), &m)
+						}
 						movie = &m
 						resItem.Movie = movie
 						resItem.ScrapedTitle = m.Title
+						resItem.OriginalTitle = m.OriginalTitle
+						resItem.TranslatedTitle = m.TranslatedTitle
 						resItem.Actors = m.Actors
 						resItem.Provider = m.Provider
 						resItem.MovieID = m.ID
+						resItem.FieldTraces = m.FieldTraces
+						resItem.Warnings = append([]string(nil), scrapeRes.Warnings...)
+						resItem.Candidates = scrapeRes.Candidates
 					}
 				}
 
@@ -2798,7 +3048,7 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 				break
 			}
 
-			// MetaTube / JAV sandbox path
+			// KuraKeep 2.0 multi-source scraper sandbox path
 			parsed := ent.parsed
 			partNum := parsed.Part
 			if cfg.Jav.KeepMultiParts {
@@ -2822,14 +3072,34 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 			resItem.IsUncensored = parsed.IsUncensored
 			resItem.Confidence = parsed.Confidence
 
-			var movie *metatube.MovieInfo
+			var movie *metadata.Movie
 			if liveScrape {
-				if !cfg.MetaTube.Enabled {
-					resItem.ScrapeError = "MetaTube 未启用"
-				} else if parsed.Number == "" {
+				if !cfg.Scraper.Enabled {
+					resItem.ScrapeError = "刮削引擎已禁用"
+				} else if parsed.Number == "" && !strings.EqualFold(cat.Scraper, config.ScraperStashDB) {
 					resItem.ScrapeError = "未识别到可用番号，跳过刮削"
 				} else {
-					scrapeRes, scrapeErr := mtClient.ScrapeByNumber(ctx, parsed.Number, cfg.MetaTube)
+					scOpts := scraper.ScrapeOptions{
+						Providers: cat.ScraperProviders,
+						Force:     len(cat.ScraperProviders) > 0 || strings.EqualFold(cat.Scraper, config.ScraperStashDB),
+					}
+					if strings.EqualFold(cat.Scraper, config.ScraperStashDB) && len(scOpts.Providers) == 0 {
+						scOpts.Providers = []string{"STASHDB"}
+					}
+					var (
+						scrapeRes *metadata.ScrapeResult
+						scrapeErr error
+					)
+					if parsed.Number != "" {
+						scrapeRes, scrapeErr = scraperEng.ScrapeByNumber(ctx, parsed.Number, &scOpts)
+					} else {
+						scrapeRes, scrapeErr = scraperEng.ScrapeFilename(ctx, ent.baseName, &scOpts)
+					}
+					if scrapeRes != nil {
+						resItem.ProviderTraces = scrapeRes.Traces
+						resItem.Candidates = scrapeRes.Candidates
+						resItem.Warnings = append([]string(nil), scrapeRes.Warnings...)
+					}
 					if scrapeErr != nil {
 						resItem.ScrapeError = scrapeErr.Error()
 					} else if scrapeRes != nil {
@@ -2837,9 +3107,18 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 						movie = &m
 						resItem.Movie = movie
 						resItem.ScrapedTitle = m.Title
+						resItem.OriginalTitle = m.OriginalTitle
+						resItem.TranslatedTitle = m.TranslatedTitle
 						resItem.Actors = m.Actors
 						resItem.Provider = m.Provider
 						resItem.MovieID = m.ID
+						resItem.FieldTraces = m.FieldTraces
+						if len(m.Warnings) > 0 {
+							resItem.Warnings = metadata.UniqueStrings(append(resItem.Warnings, m.Warnings...))
+						}
+						if scrapeRes.Conflict {
+							resItem.Message = firstNonEmpty(scrapeRes.ConflictReason, "多源刮削存在冲突，请核对")
+						}
 					}
 				}
 			}
@@ -3158,5 +3437,210 @@ func (e *Engine) isReviewDismissedEntry(ctx context.Context, sourceKey, backend,
 func closeIfCloser(v any) {
 	if c, ok := v.(io.Closer); ok && c != nil {
 		_ = c.Close()
+	}
+}
+
+type splitWorkUnit struct {
+	entry          storage.Entry
+	files          []storage.Entry
+	sourceParentID string
+}
+
+func splitWorkUnitsIfMultiWork(item inboxWorkItem, files []storage.Entry, cfg config.AppConfig) ([]splitWorkUnit, bool) {
+	defaultUnit := []splitWorkUnit{{
+		entry:          item.entry,
+		files:          files,
+		sourceParentID: item.inboxID,
+	}}
+	if item.article != nil || !item.entry.IsDir {
+		return defaultUnit, false
+	}
+	minBytes := int64(cfg.Engine.MinVideoMB) * 1024 * 1024
+	if minBytes < 0 {
+		minBytes = 0
+	}
+	// GroupFilesByWork uses path.Base, so use unique relative path prefix <id>/<name>.
+	pathToEntry := make(map[string]storage.Entry, len(files))
+	var paths []string
+	for _, f := range files {
+		if f.IsDir {
+			continue
+		}
+		isQualVid := cleaner.IsVideo(f.Name) && f.Size >= minBytes
+		isSub := jav.ParseSubtitle(f.Name).IsSub
+		if !isQualVid && !isSub {
+			continue
+		}
+		p := f.ID + "/" + f.Name
+		paths = append(paths, p)
+		pathToEntry[p] = f
+	}
+	if len(paths) < 2 {
+		return defaultUnit, false
+	}
+	groups := jav.GroupFilesByWork(paths)
+	javCount := 0
+	vidGroups := 0
+	for _, g := range groups {
+		if len(g.Videos) > 0 {
+			vidGroups++
+			if g.IsJAV {
+				javCount++
+			}
+		}
+	}
+	if vidGroups < 2 || (javCount < 2 && !(javCount >= 1 && item.routeHint == "mixed")) {
+		return defaultUnit, false
+	}
+
+	units := make([]splitWorkUnit, 0, vidGroups)
+	for _, g := range groups {
+		if len(g.Videos) == 0 {
+			continue
+		}
+		var uFiles []storage.Entry
+		var primary storage.Entry
+		var maxMtime int64
+		for i, vf := range g.Videos {
+			if ent, ok := pathToEntry[vf.Path]; ok {
+				uFiles = append(uFiles, ent)
+				if i == 0 {
+					primary = ent
+				}
+				if ent.Mtime > maxMtime {
+					maxMtime = ent.Mtime
+				}
+			}
+		}
+		for _, sf := range g.Subtitles {
+			if ent, ok := pathToEntry[sf.Path]; ok {
+				uFiles = append(uFiles, ent)
+			}
+		}
+		if len(uFiles) == 0 || primary.ID == "" {
+			continue
+		}
+		units = append(units, splitWorkUnit{
+			entry: storage.Entry{
+				ID:    primary.ID,
+				Name:  primary.Name,
+				IsDir: false,
+				Size:  primary.Size,
+				Mtime: maxMtime,
+			},
+			files:          uFiles,
+			sourceParentID: item.entry.ID,
+		})
+	}
+	if len(units) < 2 {
+		return defaultUnit, false
+	}
+	return units, true
+}
+
+func (e *Engine) cleanupSplitSourceParentDir(
+	ctx context.Context,
+	client storage.Client,
+	pacer *storage.Pacer,
+	cfg config.AppConfig,
+	dirEntry storage.Entry,
+	reserved map[string]struct{},
+	isCD2 bool,
+) (int, error) {
+	if !dirEntry.IsDir || isReservedDirEntry(dirEntry.ID, true, reserved, isCD2) {
+		return 0, nil
+	}
+	children, err := client.ListDir(ctx, dirEntry.ID)
+	if err != nil {
+		if isNotFoundError(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	minBytes := int64(cfg.Engine.MinVideoMB) * 1024 * 1024
+	if minBytes < 0 {
+		minBytes = 0
+	}
+	var (
+		junkIDs      []string
+		hasProtected bool
+	)
+	for _, ch := range children {
+		if ch.IsDir {
+			return 0, nil
+		}
+		if (cleaner.IsVideo(ch.Name) && ch.Size >= minBytes) || jav.ParseSubtitle(ch.Name).IsSub {
+			return 0, nil
+		}
+		if cfg.Engine.ProtectUnknownFiles && !isKnownJunkFile(ch, minBytes) {
+			hasProtected = true
+			continue
+		}
+		junkIDs = append(junkIDs, ch.ID)
+	}
+	deleted := 0
+	if len(junkIDs) > 0 {
+		if err := client.Delete(ctx, junkIDs, pacer, "清理已拆分目录残留垃圾文件: "+dirEntry.Name); err != nil {
+			return 0, err
+		}
+		deleted += len(junkIDs)
+	}
+	if !hasProtected {
+		if canDel, checkErr := canSafelyDeleteLiveSourceDir(ctx, client, dirEntry.ID, reserved, isCD2); checkErr != nil {
+			return deleted, checkErr
+		} else if canDel {
+			if err := client.Delete(ctx, []string{dirEntry.ID}, pacer, "清理已拆分空源目录: "+dirEntry.Name); err != nil {
+				return deleted, err
+			}
+		}
+	}
+	return deleted, nil
+}
+
+func preserveLockedMovieFields(existing, incoming *metadata.Movie, locked []string) {
+	if existing == nil || incoming == nil || len(locked) == 0 {
+		return
+	}
+	set := make(map[string]bool, len(locked))
+	for _, f := range locked {
+		set[strings.ToLower(strings.TrimSpace(f))] = true
+	}
+	if set["title"] && existing.Title != "" {
+		incoming.Title = existing.Title
+	}
+	if set["original_title"] && existing.OriginalTitle != "" {
+		incoming.OriginalTitle = existing.OriginalTitle
+	}
+	if set["summary"] || set["plot"] {
+		if existing.Summary != "" {
+			incoming.Summary = existing.Summary
+		}
+	}
+	if set["actors"] && len(existing.Actors) > 0 {
+		incoming.Actors = append([]string(nil), existing.Actors...)
+	}
+	if set["genres"] && len(existing.Genres) > 0 {
+		incoming.Genres = append([]string(nil), existing.Genres...)
+	}
+	if set["tags"] && len(existing.Tags) > 0 {
+		incoming.Tags = append([]string(nil), existing.Tags...)
+	}
+	if set["director"] && existing.Director != "" {
+		incoming.Director = existing.Director
+	}
+	if (set["maker"] || set["studio"]) && existing.Maker != "" {
+		incoming.Maker = existing.Maker
+	}
+	if set["label"] && existing.Label != "" {
+		incoming.Label = existing.Label
+	}
+	if set["series"] && existing.Series != "" {
+		incoming.Series = existing.Series
+	}
+	if (set["release_date"] || set["premiered"]) && existing.ReleaseDate != "" {
+		incoming.ReleaseDate = existing.ReleaseDate
+	}
+	if set["number"] && existing.Number != "" {
+		incoming.Number = existing.Number
 	}
 }

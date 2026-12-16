@@ -1,0 +1,942 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/actor"
+	"github.com/Agonie0v0/kurakeep/internal/config"
+	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/library"
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
+	"github.com/Agonie0v0/kurakeep/internal/scraper"
+	"github.com/go-chi/chi/v5"
+)
+
+type apiKeyCtxKey struct{}
+
+type openAPITokenBucket struct {
+	mu       sync.Mutex
+	tokens   float64
+	capacity float64
+	rate     float64 // tokens per second
+	last     time.Time
+}
+
+func (b *openAPITokenBucket) allow(now time.Time, rpm int) (bool, int) {
+	if rpm <= 0 {
+		rpm = 60
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	capVal := float64(rpm)
+	rateVal := capVal / 60.0
+	if b.last.IsZero() || b.capacity != capVal {
+		b.capacity = capVal
+		b.rate = rateVal
+		b.tokens = capVal
+		b.last = now
+	} else {
+		elapsed := now.Sub(b.last).Seconds()
+		if elapsed > 0 {
+			b.tokens = min(b.capacity, b.tokens+elapsed*b.rate)
+			b.last = now
+		}
+	}
+	if b.tokens >= 1.0 {
+		b.tokens -= 1.0
+		return true, 0
+	}
+	waitSec := int((1.0-b.tokens)/b.rate) + 1
+	if waitSec < 1 {
+		waitSec = 1
+	}
+	return false, waitSec
+}
+
+type openAPITask struct {
+	mu               sync.RWMutex
+	TaskID           string         `json:"task_id"`
+	KeyID            int64          `json:"key_id"`
+	Status           string         `json:"status"` // queued | running | succeeded | failed
+	SourceDir        string         `json:"source_dir"`
+	TargetDir        string         `json:"target_dir,omitempty"`
+	CategoryID       string         `json:"category_id,omitempty"`
+	Mode             string         `json:"mode,omitempty"`
+	DryRun           bool           `json:"dry_run"`
+	CreatedAt        int64          `json:"created_at"`
+	StartedAt        int64          `json:"started_at,omitempty"`
+	FinishedAt       int64          `json:"finished_at,omitempty"`
+	Result           map[string]any `json:"result,omitempty"`
+	Error            string         `json:"error,omitempty"`
+	WebhookDelivered bool           `json:"webhook_delivered,omitempty"`
+	WebhookError     string         `json:"webhook_error,omitempty"`
+}
+
+func (t *openAPITask) snapshot() map[string]any {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return map[string]any{
+		"task_id":           t.TaskID,
+		"key_id":            t.KeyID,
+		"status":            t.Status,
+		"source_dir":        t.SourceDir,
+		"target_dir":        t.TargetDir,
+		"category_id":       t.CategoryID,
+		"mode":              t.Mode,
+		"dry_run":           t.DryRun,
+		"created_at":        t.CreatedAt,
+		"started_at":        t.StartedAt,
+		"finished_at":       t.FinishedAt,
+		"result":            t.Result,
+		"error":             t.Error,
+		"webhook_delivered": t.WebhookDelivered,
+		"webhook_error":     t.WebhookError,
+	}
+}
+
+// --- Open API Key Management (Session Auth) ---
+
+func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
+	items, err := s.db.ListAPIKeys(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if items == nil {
+		items = []db.APIKey{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name         string   `json:"name"`
+		Scopes       []string `json:"scopes"`
+		AllowedDirs  []string `json:"allowed_dirs"`
+		RateLimitRPM int      `json:"rate_limit_rpm"`
+		ExpiresAt    int64    `json:"expires_at"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if strings.TrimSpace(req.Name) == "" {
+		writeError(w, http.StatusBadRequest, "API Key 名称不能为空")
+		return
+	}
+	cfg, err := s.db.LoadConfig(r.Context())
+	if err == nil && req.RateLimitRPM <= 0 {
+		req.RateLimitRPM = cfg.OpenAPI.DefaultRateLimitRPM
+	}
+	created, err := s.db.CreateAPIKey(r.Context(), req.Name, req.Scopes, req.AllowedDirs, req.RateLimitRPM, req.ExpiresAt)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, created)
+}
+
+func (s *Server) handleDeleteAPIKey(w http.ResponseWriter, r *http.Request) {
+	id, err := parsePathInt64(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	if mode == "revoke" {
+		err = s.db.RevokeAPIKey(r.Context(), id)
+	} else {
+		err = s.db.DeleteAPIKey(r.Context(), id)
+	}
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "API Key 不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.openAPIRateMu.Lock()
+	delete(s.openAPIRate, id)
+	s.openAPIRateMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// --- Open API Auth, Scope & Rate Limit Middleware ---
+
+func extractAPIKeyFromRequest(r *http.Request) string {
+	if k := strings.TrimSpace(r.Header.Get("X-API-Key")); k != "" {
+		return k
+	}
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+		return strings.TrimSpace(auth[7:])
+	}
+	return ""
+}
+
+func hasAPIKeyScope(scopes []string, required string) bool {
+	req := strings.ToLower(strings.TrimSpace(required))
+	if req == "" {
+		return true
+	}
+	for _, s := range scopes {
+		norm := strings.ToLower(strings.TrimSpace(s))
+		if norm == "*" || norm == "all" || norm == req || strings.HasPrefix(norm, req+":") {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) allowOpenAPIRequest(key *db.APIKey, cfg config.AppConfig) (bool, int) {
+	rpm := key.RateLimitRPM
+	if rpm <= 0 {
+		rpm = cfg.OpenAPI.DefaultRateLimitRPM
+	}
+	if rpm <= 0 {
+		rpm = 60
+	}
+	s.openAPIRateMu.Lock()
+	b, ok := s.openAPIRate[key.ID]
+	if !ok {
+		b = &openAPITokenBucket{}
+		s.openAPIRate[key.ID] = b
+	}
+	s.openAPIRateMu.Unlock()
+	return b.allow(time.Now(), rpm)
+}
+
+func (s *Server) requireOpenAPIAuth(requiredScope string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			cfg, err := s.db.LoadConfig(r.Context())
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			if !cfg.OpenAPI.Enabled {
+				writeError(w, http.StatusForbidden, "Open API 未启用")
+				return
+			}
+
+			token := extractAPIKeyFromRequest(r)
+			key, err := s.db.AuthenticateAPIKey(r.Context(), token)
+			if err != nil {
+				if errors.Is(err, db.ErrAPIKeyUnauthorized) {
+					writeError(w, http.StatusUnauthorized, "无效或已过期的 API Key")
+					return
+				}
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+
+			if !hasAPIKeyScope(key.Scopes, requiredScope) {
+				writeError(w, http.StatusForbidden, "API Key 缺少所需权限 scope: "+requiredScope)
+				return
+			}
+
+			if allowed, retryAfter := s.allowOpenAPIRequest(key, cfg); !allowed {
+				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+				writeError(w, http.StatusTooManyRequests, "请求频率超过限流阈值")
+				return
+			}
+
+			ctx := context.WithValue(r.Context(), apiKeyCtxKey{}, key)
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+func openAPIKeyFromCtx(ctx context.Context) *db.APIKey {
+	k, _ := ctx.Value(apiKeyCtxKey{}).(*db.APIKey)
+	return k
+}
+
+// --- Open API Endpoints ---
+
+type integrationMetadataScrapeReq struct {
+	Number          string   `json:"number"`
+	Filename        string   `json:"filename"`
+	URL             string   `json:"url"`
+	IncludeImages   bool     `json:"include_images"`
+	IncludeHDPoster bool     `json:"include_hd_poster"`
+	Translate       bool     `json:"translate"`
+	Providers       []string `json:"providers"`
+	NoCache         bool     `json:"no_cache"`
+}
+
+type integrationImageSet struct {
+	Poster      string   `json:"poster,omitempty"`
+	HDPoster    string   `json:"hd_poster,omitempty"`
+	Thumb       string   `json:"thumb,omitempty"`
+	Cover       string   `json:"cover,omitempty"`
+	Fanart      string   `json:"fanart,omitempty"`
+	ExtraFanart []string `json:"extra_fanart,omitempty"`
+}
+
+type integrationImageBlob struct {
+	ContentType string `json:"content_type"`
+	Base64      string `json:"base64"`
+	SourceURL   string `json:"source_url,omitempty"`
+}
+
+func (s *Server) executeMetadataScrapeQueryOnly(
+	ctx context.Context,
+	cfg config.AppConfig,
+	req integrationMetadataScrapeReq,
+) (map[string]any, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, http.StatusRequestTimeout, err
+	}
+	num := strings.TrimSpace(req.Number)
+	filename := strings.TrimSpace(req.Filename)
+	rawURL := strings.TrimSpace(req.URL)
+	if num == "" && filename == "" && rawURL == "" {
+		return nil, http.StatusBadRequest, errors.New("number、filename 或 url 至少提供一个")
+	}
+
+	scrapeCfg := cfg.Clone()
+	if !req.Translate {
+		scrapeCfg.Translator.Enabled = false
+	}
+
+	eng, err := s.newScraperEngine(scrapeCfg)
+	if err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+
+	opts := &scraper.ScrapeOptions{
+		Providers: req.Providers,
+		NoCache:   req.NoCache,
+	}
+
+	var res *metadata.ScrapeResult
+	switch {
+	case num != "":
+		res, err = eng.ScrapeByNumber(ctx, num, opts)
+	case rawURL != "":
+		res, err = eng.ScrapeURL(ctx, rawURL, opts)
+	default:
+		res, err = eng.ScrapeFilename(ctx, filename, opts)
+	}
+	if ctx.Err() != nil {
+		return nil, http.StatusRequestTimeout, ctx.Err()
+	}
+	if err != nil {
+		if errors.Is(err, metadata.ErrNotFound) {
+			return nil, http.StatusNotFound, err
+		}
+		return nil, http.StatusBadGateway, err
+	}
+
+	mv := res.Movie
+	normalizeMovieSlices(&mv)
+	warnings := slices.Clone(res.Warnings)
+	if warnings == nil {
+		warnings = []string{}
+	}
+	if res.Conflict && res.ConflictReason != "" {
+		warnings = append(warnings, res.ConflictReason)
+	}
+
+	var images integrationImageSet
+	if req.IncludeImages {
+		images = integrationImageSet{
+			Poster:      firstNonEmptyStr(mv.PosterURL, mv.ThumbURL),
+			Thumb:       firstNonEmptyStr(mv.ThumbURL, mv.BigThumbURL),
+			Cover:       firstNonEmptyStr(mv.CoverURL, mv.BigCoverURL),
+			Fanart:      firstNonEmptyStr(mv.BigCoverURL, mv.CoverURL),
+			ExtraFanart: slices.Clone(mv.ExtraFanart),
+		}
+		if req.IncludeHDPoster {
+			images.HDPoster = firstNonEmptyStr(mv.HDPosterURL, mv.PosterURL)
+			if images.HDPoster != "" {
+				images.Poster = images.HDPoster
+			}
+		}
+	}
+
+	out := map[string]any{
+		"number":   firstNonEmptyStr(mv.Number, res.Identity.Canonical, num),
+		"metadata": mv,
+		"images":   images,
+		"warnings": warnings,
+	}
+	if len(mv.FieldTraces) > 0 {
+		out["field_traces"] = mv.FieldTraces
+	}
+
+	if req.IncludeImages {
+		imageData := make(map[string]integrationImageBlob)
+		fetchTarget := func(kind, imgURL string) {
+			if imgURL == "" || ctx.Err() != nil {
+				return
+			}
+			b, ct, ferr := eng.FetchImage(ctx, imgURL)
+			if ferr != nil {
+				warnings = append(warnings, kind+": "+ferr.Error())
+				return
+			}
+			if ct == "" {
+				ct = http.DetectContentType(b)
+			}
+			imageData[kind] = integrationImageBlob{
+				ContentType: ct,
+				Base64:      base64.StdEncoding.EncodeToString(b),
+				SourceURL:   imgURL,
+			}
+		}
+		posterURL := images.Poster
+		if req.IncludeHDPoster && images.HDPoster != "" {
+			posterURL = images.HDPoster
+		}
+		fetchTarget("poster", posterURL)
+		if images.Cover != "" && images.Cover != posterURL {
+			fetchTarget("cover", images.Cover)
+		}
+		if len(imageData) > 0 {
+			out["image_data"] = imageData
+		}
+		out["warnings"] = warnings
+	}
+
+	return out, http.StatusOK, nil
+}
+
+func (s *Server) handleIntegrationMetadataScrape(w http.ResponseWriter, r *http.Request) {
+	var req integrationMetadataScrapeReq
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	cfg, err := s.db.LoadConfig(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	payload, status, serr := s.executeMetadataScrapeQueryOnly(r.Context(), cfg, req)
+	if serr != nil {
+		writeError(w, status, serr.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *Server) handleIntegrationMetadataBatch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Numbers         []string `json:"numbers"`
+		IncludeImages   bool     `json:"include_images"`
+		IncludeHDPoster bool     `json:"include_hd_poster"`
+		Translate       bool     `json:"translate"`
+		Providers       []string `json:"providers"`
+		NoCache         bool     `json:"no_cache"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if len(req.Numbers) == 0 {
+		writeError(w, http.StatusBadRequest, "numbers 不能为空")
+		return
+	}
+	if len(req.Numbers) > 50 {
+		writeError(w, http.StatusBadRequest, "单次批量刮削上限为 50 条")
+		return
+	}
+	cfg, err := s.db.LoadConfig(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	ctx := r.Context()
+	items := make([]map[string]any, 0, len(req.Numbers))
+	succeeded, failed := 0, 0
+	for _, num := range req.Numbers {
+		if ctx.Err() != nil {
+			writeError(w, http.StatusRequestTimeout, "请求已取消")
+			return
+		}
+		subReq := integrationMetadataScrapeReq{
+			Number:          num,
+			IncludeImages:   req.IncludeImages,
+			IncludeHDPoster: req.IncludeHDPoster,
+			Translate:       req.Translate,
+			Providers:       req.Providers,
+			NoCache:         req.NoCache,
+		}
+		payload, _, serr := s.executeMetadataScrapeQueryOnly(ctx, cfg, subReq)
+		if ctx.Err() != nil {
+			writeError(w, http.StatusRequestTimeout, "请求已取消")
+			return
+		}
+		if serr != nil {
+			failed++
+			items = append(items, map[string]any{
+				"number": num,
+				"ok":     false,
+				"error":  serr.Error(),
+			})
+			continue
+		}
+		succeeded++
+		payload["ok"] = true
+		items = append(items, payload)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":     items,
+		"total":     len(req.Numbers),
+		"succeeded": succeeded,
+		"failed":    failed,
+	})
+}
+
+func (s *Server) handleIntegrationMetadataSearch(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	query := strings.TrimSpace(q.Get("q"))
+	if query == "" {
+		query = strings.TrimSpace(q.Get("query"))
+	}
+	if query == "" {
+		writeError(w, http.StatusBadRequest, "查询关键词 q 不能为空")
+		return
+	}
+	cfg, err := s.db.LoadConfig(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	eng, err := s.newScraperEngine(cfg)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var opts scraper.ScrapeOptions
+	if prov := strings.TrimSpace(q.Get("provider")); prov != "" {
+		opts.Providers = []string{prov}
+		opts.Force = true
+	} else if rawProvs := strings.TrimSpace(q.Get("providers")); rawProvs != "" {
+		for _, p := range strings.Split(rawProvs, ",") {
+			if t := strings.TrimSpace(p); t != "" {
+				opts.Providers = append(opts.Providers, t)
+			}
+		}
+	}
+
+	cands, traces, err := eng.Search(r.Context(), query, &opts)
+	if err != nil && len(cands) == 0 {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if cands == nil {
+		cands = []metadata.SearchCandidate{}
+	}
+	if traces == nil {
+		traces = []metadata.ProviderTrace{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":  cands,
+		"traces": traces,
+	})
+}
+
+func normalizeSlashPathForAllowlist(raw string) (string, bool) {
+	s := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+	if s == "" {
+		return "", false
+	}
+	// Reject explicit parent-directory traversal segments before Clean hides them.
+	for _, seg := range strings.Split(s, "/") {
+		if seg == ".." {
+			return "", false
+		}
+	}
+	cleaned := path.Clean(s)
+	if cleaned == "." || strings.HasPrefix(cleaned, "..") {
+		return "", false
+	}
+	return cleaned, true
+}
+
+func isPathAllowedByDirs(target string, allowedDirs []string) bool {
+	if len(allowedDirs) == 0 {
+		return true
+	}
+	cleanTarget, ok := normalizeSlashPathForAllowlist(target)
+	if !ok {
+		return false
+	}
+	lowerTarget := strings.ToLower(cleanTarget)
+	for _, rawDir := range allowedDirs {
+		cleanDir, dirOK := normalizeSlashPathForAllowlist(rawDir)
+		if !dirOK {
+			continue
+		}
+		lowerDir := strings.ToLower(strings.TrimRight(cleanDir, "/"))
+		if lowerDir == "" {
+			if strings.HasPrefix(lowerTarget, "/") {
+				return true
+			}
+			continue
+		}
+		if lowerTarget == lowerDir || strings.HasPrefix(lowerTarget, lowerDir+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func generateOpenAPITaskID() string {
+	var b [12]byte
+	_, _ = rand.Read(b[:])
+	return "task_" + hex.EncodeToString(b[:])
+}
+
+func (s *Server) handleIntegrationOrganizeSubmit(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.db.LoadConfig(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !cfg.OpenAPI.AllowOrganizeSubmit {
+		writeError(w, http.StatusForbidden, "当前未开启外部整理提交 (allow_organize_submit)")
+		return
+	}
+
+	var req struct {
+		SourceDir   string `json:"source_dir"`
+		TargetDir   string `json:"target_dir"`
+		CategoryID  string `json:"category_id"`
+		Mode        string `json:"mode"`
+		DryRun      *bool  `json:"dry_run"`
+		CallbackURL string `json:"callback_url"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	srcDir := strings.TrimSpace(req.SourceDir)
+	if srcDir == "" {
+		writeError(w, http.StatusBadRequest, "source_dir 不能为空")
+		return
+	}
+	if _, ok := normalizeSlashPathForAllowlist(srcDir); !ok {
+		writeError(w, http.StatusBadRequest, "source_dir 路径非法")
+		return
+	}
+
+	key := openAPIKeyFromCtx(r.Context())
+	if key == nil {
+		writeError(w, http.StatusUnauthorized, "缺少 API Key 上下文")
+		return
+	}
+	if !isPathAllowedByDirs(srcDir, key.AllowedDirs) {
+		writeError(w, http.StatusForbidden, "source_dir 不在 API Key 允许目录范围内")
+		return
+	}
+	if tgtDir := strings.TrimSpace(req.TargetDir); tgtDir != "" {
+		if _, ok := normalizeSlashPathForAllowlist(tgtDir); !ok {
+			writeError(w, http.StatusBadRequest, "target_dir 路径非法")
+			return
+		}
+		if !isPathAllowedByDirs(tgtDir, key.AllowedDirs) {
+			writeError(w, http.StatusForbidden, "target_dir 不在 API Key 允许目录范围内")
+			return
+		}
+	}
+
+	taskID := generateOpenAPITaskID()
+	dryRun := cfg.Engine.DryRun
+	if req.DryRun != nil {
+		dryRun = *req.DryRun
+	}
+	task := &openAPITask{
+		TaskID:     taskID,
+		KeyID:      key.ID,
+		Status:     "queued",
+		SourceDir:  srcDir,
+		TargetDir:  strings.TrimSpace(req.TargetDir),
+		CategoryID: strings.TrimSpace(req.CategoryID),
+		Mode:       strings.TrimSpace(req.Mode),
+		DryRun:     dryRun,
+		CreatedAt:  time.Now().Unix(),
+	}
+	s.openAPITasksMu.Lock()
+	s.openAPITasks[taskID] = task
+	s.openAPITasksMu.Unlock()
+
+	callbackURL := strings.TrimSpace(req.CallbackURL)
+	if callbackURL == "" {
+		callbackURL = strings.TrimSpace(cfg.OpenAPI.WebhookURL)
+	}
+	webhookSecret := strings.TrimSpace(cfg.OpenAPI.WebhookSecret)
+
+	go s.runIntegrationOrganizeTask(task, dryRun, callbackURL, webhookSecret)
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"task_id": taskID,
+		"status":  "queued",
+	})
+}
+
+func (s *Server) runIntegrationOrganizeTask(task *openAPITask, dryRun bool, callbackURL, webhookSecret string) {
+	task.mu.Lock()
+	task.Status = "running"
+	task.StartedAt = time.Now().Unix()
+	task.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	rec, err := s.engine.RunOnce(ctx, &dryRun, "openapi:"+task.TaskID)
+
+	task.mu.Lock()
+	task.FinishedAt = time.Now().Unix()
+	if err != nil {
+		task.Status = "failed"
+		task.Error = err.Error()
+	} else {
+		task.Status = "succeeded"
+		if rec != nil {
+			task.Result = map[string]any{
+				"run_id":         rec.ID,
+				"status":         rec.Status,
+				"entries_total":  rec.EntriesTotal,
+				"ingested_count": rec.IngestedCount,
+				"review_count":   rec.ReviewCount,
+				"skipped_count":  rec.SkippedCount,
+			}
+		}
+	}
+	task.mu.Unlock()
+
+	if callbackURL != "" {
+		payload := task.snapshot()
+		payload["event"] = "organize.completed"
+		if derr := sendSignedOpenAPIWebhook(ctx, callbackURL, webhookSecret, payload); derr != nil {
+			task.mu.Lock()
+			task.WebhookError = derr.Error()
+			task.mu.Unlock()
+		} else {
+			task.mu.Lock()
+			task.WebhookDelivered = true
+			task.mu.Unlock()
+		}
+	}
+}
+
+func sendSignedOpenAPIWebhook(ctx context.Context, callbackURL, secret string, payload any) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, callbackURL, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-KuraKeep-Event", "organize.completed")
+	if secret != "" {
+		mac := hmac.New(sha256.New, []byte(secret))
+		_, _ = mac.Write(body)
+		req.Header.Set("X-KuraKeep-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	}
+	cli := &http.Client{Timeout: 10 * time.Second}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("webhook HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (s *Server) handleIntegrationGetTask(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "task id 不能为空")
+		return
+	}
+	s.openAPITasksMu.Lock()
+	task, ok := s.openAPITasks[id]
+	s.openAPITasksMu.Unlock()
+	if !ok {
+		writeError(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	writeJSON(w, http.StatusOK, task.snapshot())
+}
+
+func (s *Server) handleIntegrationActorsLookup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name  string   `json:"name"`
+		Names []string `json:"names"`
+		Query string   `json:"query"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	var targets []string
+	if strings.TrimSpace(req.Name) != "" {
+		targets = append(targets, strings.TrimSpace(req.Name))
+	}
+	for _, n := range req.Names {
+		if t := strings.TrimSpace(n); t != "" {
+			targets = append(targets, t)
+		}
+	}
+	if len(targets) == 0 && strings.TrimSpace(req.Query) != "" {
+		targets = append(targets, strings.TrimSpace(req.Query))
+	}
+	if len(targets) == 0 {
+		writeError(w, http.StatusBadRequest, "请提供 name、names 或 query")
+		return
+	}
+
+	seen := make(map[int64]bool)
+	results := make([]actor.ActorView, 0)
+	for _, q := range targets {
+		if r.Context().Err() != nil {
+			writeError(w, http.StatusRequestTimeout, "请求已取消")
+			return
+		}
+		found, err := s.actors.ListActors(r.Context(), actor.ListQuery{Query: q, Limit: 20})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		for _, av := range found {
+			if !seen[av.ID] {
+				seen[av.ID] = true
+				results = append(results, av)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": results})
+}
+
+// --- Emby Webhook ---
+
+func extractWebhookToken(r *http.Request) string {
+	for _, hdr := range []string{"X-Webhook-Secret", "X-Emby-Token"} {
+		if v := strings.TrimSpace(r.Header.Get(hdr)); v != "" {
+			return v
+		}
+	}
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+		return strings.TrimSpace(auth[7:])
+	}
+	q := r.URL.Query()
+	for _, k := range []string{"token", "secret"} {
+		if v := strings.TrimSpace(q.Get(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func constantTimeTokenEqual(a, b string) bool {
+	ha := sha256.Sum256([]byte(a))
+	hb := sha256.Sum256([]byte(b))
+	return subtle.ConstantTimeCompare(ha[:], hb[:]) == 1
+}
+
+func (s *Server) handleEmbyWebhook(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.db.LoadConfig(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	providedToken := extractWebhookToken(r)
+	expectedSecret := strings.TrimSpace(cfg.OpenAPI.WebhookSecret)
+	if expectedSecret != "" {
+		if providedToken == "" || !constantTimeTokenEqual(providedToken, expectedSecret) {
+			writeError(w, http.StatusUnauthorized, "Webhook 密钥验证失败")
+			return
+		}
+	} else if providedToken != "" && strings.TrimSpace(cfg.Emby.APIKey) != "" {
+		if !constantTimeTokenEqual(providedToken, strings.TrimSpace(cfg.Emby.APIKey)) {
+			writeError(w, http.StatusUnauthorized, "Webhook Token 验证失败")
+			return
+		}
+	}
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "读取 Webhook 请求体失败")
+		return
+	}
+	if len(body) > 1<<20 {
+		writeError(w, http.StatusRequestEntityTooLarge, "Webhook 内容超过 1MB 上限")
+		return
+	}
+
+	var parsed struct {
+		Event string `json:"Event"`
+	}
+	_ = json.Unmarshal(body, &parsed)
+
+	cli := s.embyClientForConfig(cfg)
+	var itemID string
+	if cli.Configured() {
+		itemID, err = cli.HandleWebhookItemAdded(r.Context(), body)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+	}
+
+	q := r.URL.Query()
+	actorsTriggered := false
+	backfillTriggered := false
+	if strings.EqualFold(strings.TrimSpace(parsed.Event), "library.new") {
+		if parseQueryBool(q.Get("sync_actors")) {
+			actorsTriggered = true
+			go func() {
+				_, _ = s.actors.SyncFromLibrary(context.Background())
+				_, _ = s.actors.StartEmbyBackfill(context.Background(), actor.EmbyBackfillOptions{OnlyMissing: true})
+			}()
+		}
+		if parseQueryBool(q.Get("backfill_missing")) {
+			backfillTriggered = true
+			go func() {
+				_, _ = s.library.RunBackfill(context.Background(), library.BackfillOptions{Limit: 20})
+			}()
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                 true,
+		"event":              parsed.Event,
+		"item_id":            itemID,
+		"actors_triggered":   actorsTriggered,
+		"backfill_triggered": backfillTriggered,
+	})
+}

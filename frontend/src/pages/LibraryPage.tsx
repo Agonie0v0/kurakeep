@@ -27,8 +27,10 @@ import {
   InlineRow,
   PageHeader,
   SearchInput,
+  SectionTabs,
   Skeleton,
   TableWrap,
+  type SectionTabItem,
 } from '../components/ui';
 import { ApiError, api, buildCnCoverUrl, resolveScrapeImageUrl } from '../lib/api';
 import { useCategories } from '../lib/categories';
@@ -42,10 +44,33 @@ import type { EmbySummaryState } from './library/EmbyBrowserView';
 import { LIBRARY_PAGE_SIZE, LibraryPager } from './library/LibraryPager';
 import { useLibraryRequest } from './library/useLibraryRequest';
 import '../styles/emby-library.css';
+import '../styles/pro-media.css';
 
-const EmbyBrowserView = lazy(() => import('./library/EmbyBrowserView').then((module) => ({
-  default: module.EmbyBrowserView,
-})));
+const MediaIndexView = lazy(() =>
+  import('./library/MediaIndexView').then((module) => ({
+    default: module.MediaIndexView,
+  })),
+);
+const ActorsManageView = lazy(() =>
+  import('./library/ActorsManageView').then((module) => ({
+    default: module.ActorsManageView,
+  })),
+);
+const BackfillView = lazy(() =>
+  import('./library/BackfillView').then((module) => ({
+    default: module.BackfillView,
+  })),
+);
+const LibraryRootsView = lazy(() =>
+  import('./library/LibraryRootsView').then((module) => ({
+    default: module.LibraryRootsView,
+  })),
+);
+const EmbyBrowserView = lazy(() =>
+  import('./library/EmbyBrowserView').then((module) => ({
+    default: module.EmbyBrowserView,
+  })),
+);
 
 export interface LibraryPageProps {
   initialActor?: string;
@@ -57,14 +82,18 @@ export interface LibraryPageProps {
   onNavigate?: (page: NavPage, subTab?: string) => void;
 }
 
-type DataSource = 'kurakeep' | 'emby';
+type TopLibraryMode = 'pro' | 'actors' | 'backfill' | 'roots' | 'kurakeep' | 'emby';
 type ViewMode = 'posters' | 'backdrops' | 'actors' | 'table';
 type SuffixFilter = '' | 'C' | 'U';
 type QualityFilter = '' | '4K' | '1080p' | '720p' | 'SD' | 'unknown';
 
-const SOURCE_OPTIONS: ReadonlyArray<{ value: DataSource; label: string }> = [
-  { value: 'kurakeep', label: 'KuraKeep 入库' },
-  { value: 'emby', label: 'Emby 实库' },
+const TOP_MODE_TABS: ReadonlyArray<SectionTabItem<TopLibraryMode>> = [
+  { id: 'pro', label: '媒体库 (Pro)' },
+  { id: 'actors', label: '演员管理' },
+  { id: 'backfill', label: '资源补齐' },
+  { id: 'roots', label: '索引目录' },
+  { id: 'kurakeep', label: '整理历史' },
+  { id: 'emby', label: 'Emby 实库' },
 ];
 
 const VIEW_OPTIONS: ReadonlyArray<{ value: ViewMode; label: string; icon: LucideIcon }> = [
@@ -232,13 +261,25 @@ export const LibraryPage = memo(function LibraryPage({
 }: LibraryPageProps) {
   const toast = useToast();
 
-  // 数据源与视图模式
-  const [source, setSource] = useState<DataSource>('kurakeep');
+  // 顶层 2.0 专业媒体库模式切换
+  const [topMode, setTopMode] = useState<TopLibraryMode>(
+    focusHistoryId ? 'kurakeep' : 'pro',
+  );
+  const [proActorFilter, setProActorFilter] = useState(initialActor);
+  const [proQueryFilter, setProQueryFilter] = useState(initialQuery.trim());
+  const [proMissingKindFilter, setProMissingKindFilter] = useState('');
+  const [proRefreshNonce, setProRefreshNonce] = useState(0);
+  const [proCountText, setProCountText] = useState('读取中…');
+  const [actorsCountText, setActorsCountText] = useState('');
+  const [backfillCountText, setBackfillCountText] = useState('');
+  const [rootsCountText, setRootsCountText] = useState('');
+
+  // 整理历史（KuraKeep 历史流水）与 Emby 视图模式
   const [view, setView] = useState<ViewMode>('posters');
   const [showFilters, setShowFilters] = useState(false);
   const [appliedQuery, setAppliedQuery] = useState(initialQuery.trim());
   const [actorQuery, setActorQuery] = useState('');
-  const isLocal = source === 'kurakeep';
+  const isLocal = topMode === 'kurakeep';
   const showingActors = isLocal && view === 'actors';
 
   // KuraKeep 入库筛选与数据
@@ -256,7 +297,7 @@ export const LibraryPage = memo(function LibraryPage({
   const [page, setPage] = useState(1);
   const [actorPage, setActorPage] = useState(1);
 
-  // Emby 实库协调状态（视图与接口由 EmbyBrowserView 独立管理）
+  // Emby 实库协调状态
   const [embyServerUrl, setEmbyServerUrl] = useState<string>('');
   const [embyActor, setEmbyActor] = useState('');
   const [embyRefreshNonce, setEmbyRefreshNonce] = useState(0);
@@ -268,7 +309,7 @@ export const LibraryPage = memo(function LibraryPage({
     serverUrl: '',
   });
 
-  // 详情抽屉 & 封面刷新
+  // 历史 / Emby 详情抽屉 & 封面刷新
   const { categories, getMeta } = useCategories();
   const [drawerItem, setDrawerItem] = useState<HistoryItem | null>(null);
   const [drawerEmbyItem, setDrawerEmbyItem] = useState<EmbyBrowseItem | null>(null);
@@ -280,6 +321,8 @@ export const LibraryPage = memo(function LibraryPage({
   useEffect(() => {
     setActor(initialActor);
     setAppliedQuery(initialQuery.trim());
+    setProActorFilter(initialActor);
+    setProQueryFilter(initialQuery.trim());
     setPage(1);
   }, [initialActor, initialQuery]);
 
@@ -293,7 +336,6 @@ export const LibraryPage = memo(function LibraryPage({
     }
   }, [showingActors]);
 
-  // 筛选与导出共享同一组参数。摘要含全库演员，只在打开对应视图时读取。
   const filters = useMemo(() => ({
     media_type: mediaType,
     action,
@@ -331,7 +373,6 @@ export const LibraryPage = memo(function LibraryPage({
     refreshSummary();
   }, [refreshItems, refreshSummary]);
 
-  // 筛选中的最后一条记录被修改后，回退到仍有记录的末页。
   useEffect(() => {
     if (!history.data || page <= 1) return;
     const last = Math.max(1, Math.ceil(total / LIBRARY_PAGE_SIZE));
@@ -341,6 +382,7 @@ export const LibraryPage = memo(function LibraryPage({
   // 深链：按 id 直接拉取单条记录并打开抽屉
   useEffect(() => {
     if (!focusHistoryId) return;
+    setTopMode('kurakeep');
     const controller = new AbortController();
     detailRequest.current = controller;
     queueMicrotask(async () => {
@@ -367,7 +409,6 @@ export const LibraryPage = memo(function LibraryPage({
       setCoverBusts((prev) => ({ ...prev, [updated.id]: Date.now() }));
       setDrawerItem((prev) => (prev?.id === updated.id ? updated : prev));
       refreshSummary();
-      // 评分、标签和验收状态可改变筛选结果，其他情况只需替换当前页中的一条记录。
       if (minRating || selectedTag || embyStatus || !history.data) {
         refreshItems();
       } else {
@@ -401,7 +442,7 @@ export const LibraryPage = memo(function LibraryPage({
   const handleSelectActor = useCallback(
     (actorName: string) => {
       setAppliedQuery('');
-      if (source === 'emby') {
+      if (topMode === 'emby') {
         setEmbyActor(actorName);
       } else {
         setActor(actorName);
@@ -409,7 +450,7 @@ export const LibraryPage = memo(function LibraryPage({
         setView('posters');
       }
     },
-    [source],
+    [topMode],
   );
 
   const advancedFilters = [
@@ -451,7 +492,6 @@ export const LibraryPage = memo(function LibraryPage({
     return `${api.exportHistoryUrl(format)}${extra ? `&${extra}` : ''}`;
   };
 
-  // 演员列表（支持搜索词过滤）
   const filteredActorStats = useMemo(() => {
     const actorStats = summary.data?.actor_stats ?? [];
     const q = actorQuery.toLowerCase();
@@ -476,7 +516,11 @@ export const LibraryPage = memo(function LibraryPage({
   const current = showingActors ? summary : history;
 
   function liveCountText() {
-    if (!isLocal) return embySummary.loading ? '读取中…' : embySummary.countText;
+    if (topMode === 'pro') return proCountText;
+    if (topMode === 'actors') return actorsCountText;
+    if (topMode === 'backfill') return backfillCountText;
+    if (topMode === 'roots') return rootsCountText;
+    if (topMode === 'emby') return embySummary.loading ? '读取中…' : embySummary.countText;
     if (current.loading) return '读取中…';
     if (current.error) return '读取失败';
     if (showingActors) return `${filteredActorStats.length} 位演员`;
@@ -491,8 +535,6 @@ export const LibraryPage = memo(function LibraryPage({
     }
     return `${total} 部`;
   }
-
-  /* ==================== 各视图渲染 ==================== */
 
   const kurakeepCorners = (item: HistoryItem) =>
     item.link_status === 'missing' || item.emby_status === 'missing' ? (
@@ -698,13 +740,12 @@ export const LibraryPage = memo(function LibraryPage({
     );
   };
 
-  /* ==================== 主体内容状态分流 ==================== */
-  let body: ReactNode = null;
+  let historyBody: ReactNode = null;
   if (isLocal) {
     if (current.loading) {
-      body = <SkeletonView view={view} />;
+      historyBody = <SkeletonView view={view} />;
     } else if (current.error) {
-      body = (
+      historyBody = (
         <EmptyState
           icon={<Clapperboard />}
           title={showingActors ? '读取演员信息失败' : '读取媒体库失败'}
@@ -713,9 +754,9 @@ export const LibraryPage = memo(function LibraryPage({
         />
       );
     } else if (showingActors) {
-      body = renderActorsView();
+      historyBody = renderActorsView();
     } else if (items.length === 0) {
-      body = hasKuraKeepFilters ? (
+      historyBody = hasKuraKeepFilters ? (
         <div className="panel-body">
           <EmptyState
             icon={<Clapperboard size={20} />}
@@ -741,19 +782,19 @@ export const LibraryPage = memo(function LibraryPage({
         </div>
       );
     } else if (view === 'posters') {
-      body = (
+      historyBody = (
         <div className="emby-poster-grid" data-testid="library-poster-grid">
           {items.map((it) => renderKuraKeepTile(it, 'poster'))}
         </div>
       );
     } else if (view === 'backdrops') {
-      body = (
+      historyBody = (
         <div className="emby-backdrop-grid" data-testid="library-backdrop-grid">
           {items.map((it) => renderKuraKeepTile(it, 'backdrop'))}
         </div>
       );
     } else {
-      body = renderTable();
+      historyBody = renderTable();
     }
   }
 
@@ -782,349 +823,413 @@ export const LibraryPage = memo(function LibraryPage({
                 ))}
               </div>
             ) : null}
-            <Button
-              onClick={isLocal ? refreshLocal : () => setEmbyRefreshNonce((n) => n + 1)}
-              disabled={isLocal ? current.loading : embySummary.loading}
-              aria-label={isLocal ? '刷新媒体库' : '刷新 Emby 实库'}
-            >
-              <RefreshCw className={(isLocal ? current.loading : embySummary.loading) ? 'kk-spin' : undefined} aria-hidden="true" />
-              {isLocal ? '刷新' : '同步 Emby'}
-            </Button>
+            {topMode === 'kurakeep' || topMode === 'emby' || topMode === 'pro' ? (
+              <Button
+                onClick={
+                  topMode === 'pro'
+                    ? () => setProRefreshNonce((n) => n + 1)
+                    : isLocal
+                      ? refreshLocal
+                      : () => setEmbyRefreshNonce((n) => n + 1)
+                }
+                disabled={
+                  topMode === 'pro'
+                    ? false
+                    : isLocal
+                      ? current.loading
+                      : embySummary.loading
+                }
+                aria-label={isLocal ? '刷新整理历史' : topMode === 'emby' ? '刷新 Emby 实库' : '刷新媒体库'}
+              >
+                <RefreshCw
+                  className={
+                    (isLocal ? current.loading : topMode === 'emby' ? embySummary.loading : false)
+                      ? 'kk-spin'
+                      : undefined
+                  }
+                  aria-hidden="true"
+                />
+                {topMode === 'emby' ? '同步 Emby' : '刷新'}
+              </Button>
+            ) : null}
           </>
         }
       />
 
-      <section className="panel emby-library-panel" tabIndex={-1} aria-label="浏览媒体库">
-        <div className="emby-toolbar">
-          <div className="library-source" role="group" aria-label="数据源" data-testid="lib-source-switch">
-            {SOURCE_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                aria-pressed={source === opt.value}
-                data-testid={`lib-source-${opt.value}`}
-                onClick={() => {
-                  detailRequest.current?.abort();
-                  setSource(opt.value);
-                }}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-          <LibrarySearch
-            key={showingActors ? 'actors' : source}
-            query={showingActors ? actorQuery : appliedQuery}
-            onSearch={handleSearch}
-            placeholder={
-              !isLocal ? '搜索 Emby 片名、原名' : showingActors ? '搜索演员、样例番号' : '搜索片名、番号、路径'
-            }
-          />
-          {isLocal ? (
-            <div className="seg library-modes" role="group" aria-label="视图模式" data-testid="lib-mode-switch">
-              {VIEW_OPTIONS.map(({ value, label, icon: Icon }) => (
-                <button
-                  key={value}
-                  type="button"
-                  className={view === value ? 'on' : undefined}
-                  aria-label={label}
-                  title={label}
-                  aria-pressed={view === value}
-                  data-testid={`lib-mode-${value}`}
-                  onClick={() => setView(value)}
-                >
-                  <Icon aria-hidden="true" />
-                  <span>{label}</span>
-                </button>
-              ))}
-            </div>
-          ) : null}
-        </div>
+      <SectionTabs
+        id="library-pro"
+        label="媒体库功能模块"
+        className="pro-top-tabs"
+        tabs={TOP_MODE_TABS}
+        active={topMode}
+        onChange={(next) => {
+          detailRequest.current?.abort();
+          setTopMode(next);
+        }}
+      />
 
-        {isLocal && !showingActors ? (
-          <div className="library-filters" data-testid="lib-subbar">
-            <div className="library-quick-filters">
-              <div className="library-category-line" role="group" aria-label="分类">
-                <Chip
-                  active={!mediaType}
-                  aria-label="全部分类"
-                  data-testid="filter-all"
-                  onClick={() => {
-                    setMediaType('');
-                    setPage(1);
-                  }}
-                >
-                  全部
-                </Chip>
-                {Array.from(categoryIds, getMeta).map((cat) => (
-                  <Chip
-                    key={cat.id}
-                    active={mediaType === cat.id}
-                    aria-label={`筛选${cat.name}`}
-                    data-testid={`filter-${cat.id}`}
-                    onClick={() => {
-                      setMediaType((prev) => (prev === cat.id ? '' : cat.id));
-                      setPage(1);
-                    }}
+      <section className="panel emby-library-panel" tabIndex={-1} aria-label="浏览媒体库">
+        {topMode === 'pro' ? (
+          <Suspense fallback={<SkeletonView view="posters" />}>
+            <MediaIndexView
+              initialActor={proActorFilter}
+              initialQuery={proQueryFilter}
+              initialMissingKind={proMissingKindFilter}
+              refreshNonce={refreshNonce + proRefreshNonce}
+              onGoRoots={() => setTopMode('roots')}
+              onGoBackfill={() => setTopMode('backfill')}
+              onCountTextChange={setProCountText}
+            />
+          </Suspense>
+        ) : topMode === 'actors' ? (
+          <Suspense fallback={<SkeletonView view="actors" />}>
+            <ActorsManageView
+              onSelectActorForLibrary={(actorName) => {
+                setProActorFilter(actorName);
+                setTopMode('pro');
+              }}
+              onCountTextChange={setActorsCountText}
+            />
+          </Suspense>
+        ) : topMode === 'backfill' ? (
+          <Suspense fallback={<SkeletonView view="table" />}>
+            <BackfillView
+              onOpenMissingKind={(kind) => {
+                setProMissingKindFilter(kind);
+                setTopMode('pro');
+              }}
+              onCountTextChange={setBackfillCountText}
+            />
+          </Suspense>
+        ) : topMode === 'roots' ? (
+          <Suspense fallback={<SkeletonView view="table" />}>
+            <LibraryRootsView
+              onCountTextChange={setRootsCountText}
+              onRootsChanged={() => setProRefreshNonce((n) => n + 1)}
+            />
+          </Suspense>
+        ) : topMode === 'emby' ? (
+          <>
+            <div className="emby-toolbar">
+              <strong className="t-item">Emby 实库直连浏览</strong>
+              <LibrarySearch
+                key="emby"
+                query={appliedQuery}
+                onSearch={handleSearch}
+                placeholder="搜索 Emby 片名、原名"
+              />
+            </div>
+            <Suspense fallback={<SkeletonView view="posters" />}>
+              <EmbyBrowserView
+                query={appliedQuery}
+                actorFilter={embyActor}
+                onActorFilterChange={setEmbyActor}
+                onClearQuery={() => setAppliedQuery('')}
+                onOpenDetail={openEmbyDrawer}
+                activeDetailId={drawerEmbyItem?.id ?? null}
+                onNavigate={onNavigate}
+                refreshNonce={embyRefreshNonce}
+                onSummaryChange={(next) => {
+                  setEmbySummary(next);
+                  if (next.serverUrl) setEmbyServerUrl(next.serverUrl);
+                }}
+              />
+            </Suspense>
+          </>
+        ) : (
+          <>
+            <div className="emby-toolbar">
+              <strong className="t-item">KuraKeep 整理历史记录</strong>
+              <LibrarySearch
+                key={showingActors ? 'actors' : 'kurakeep'}
+                query={showingActors ? actorQuery : appliedQuery}
+                onSearch={handleSearch}
+                placeholder={showingActors ? '搜索演员、样例番号' : '搜索片名、番号、路径'}
+              />
+              <div className="seg library-modes" role="group" aria-label="视图模式" data-testid="lib-mode-switch">
+                {VIEW_OPTIONS.map(({ value, label, icon: Icon }) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={view === value ? 'on' : undefined}
+                    aria-label={label}
+                    title={label}
+                    aria-pressed={view === value}
+                    data-testid={`lib-mode-${value}`}
+                    onClick={() => setView(value)}
                   >
-                    <span className="library-category-dot" style={{ background: cat.colorMeta.dot }} aria-hidden="true" />
-                    {cat.name}
-                  </Chip>
+                    <Icon aria-hidden="true" />
+                    <span>{label}</span>
+                  </button>
                 ))}
               </div>
-              <span className="emby-subbar-divider" aria-hidden="true" />
-              <div className="library-quick-group" role="group" aria-label="快捷筛选">
-                <Chip
-                  active={quality === '4K'}
-                  aria-label="筛选 4K"
-                  data-testid="filter-4k"
-                  onClick={() => {
-                    setQuality((v) => (v === '4K' ? '' : '4K'));
-                    setPage(1);
-                  }}
-                >
-                  4K
-                  {qualityCounts['4K'] ? (
-                    <span className="emby-chip-count">{qualityCounts['4K']}</span>
+            </div>
+
+            {!showingActors ? (
+              <div className="library-filters" data-testid="lib-subbar">
+                <div className="library-quick-filters">
+                  <div className="library-category-line" role="group" aria-label="分类">
+                    <Chip
+                      active={!mediaType}
+                      aria-label="全部分类"
+                      data-testid="filter-all"
+                      onClick={() => {
+                        setMediaType('');
+                        setPage(1);
+                      }}
+                    >
+                      全部
+                    </Chip>
+                    {Array.from(categoryIds, getMeta).map((cat) => (
+                      <Chip
+                        key={cat.id}
+                        active={mediaType === cat.id}
+                        aria-label={`筛选${cat.name}`}
+                        data-testid={`filter-${cat.id}`}
+                        onClick={() => {
+                          setMediaType((prev) => (prev === cat.id ? '' : cat.id));
+                          setPage(1);
+                        }}
+                      >
+                        <span className="library-category-dot" style={{ background: cat.colorMeta.dot }} aria-hidden="true" />
+                        {cat.name}
+                      </Chip>
+                    ))}
+                  </div>
+                  <span className="emby-subbar-divider" aria-hidden="true" />
+                  <div className="library-quick-group" role="group" aria-label="快捷筛选">
+                    <Chip
+                      active={quality === '4K'}
+                      aria-label="筛选 4K"
+                      data-testid="filter-4k"
+                      onClick={() => {
+                        setQuality((v) => (v === '4K' ? '' : '4K'));
+                        setPage(1);
+                      }}
+                    >
+                      4K
+                      {qualityCounts['4K'] ? (
+                        <span className="emby-chip-count">{qualityCounts['4K']}</span>
+                      ) : null}
+                    </Chip>
+                    <Chip
+                      active={suffix === 'C'}
+                      aria-label="筛选中字"
+                      data-testid="filter-csub"
+                      onClick={() => {
+                        setSuffix((v) => (v === 'C' ? '' : 'C'));
+                        setPage(1);
+                      }}
+                    >
+                      中字
+                    </Chip>
+                    <Chip
+                      active={minRating === 4}
+                      aria-label="筛选 4 星及以上"
+                      data-testid="filter-4star"
+                      onClick={() => {
+                        setMinRating((v) => (v === 4 ? 0 : 4));
+                        setPage(1);
+                      }}
+                    >
+                      <Star aria-hidden="true" />4+
+                    </Chip>
+                  </div>
+                  {actor ? (
+                    <button
+                      type="button"
+                      className="emby-actor-active-chip"
+                      aria-label={`清除演员筛选 ${actor}`}
+                      data-testid="active-actor-chip"
+                      onClick={() => {
+                        setActor('');
+                        setPage(1);
+                      }}
+                    >
+                      <span className="trunc">演员 · {actor}</span>
+                      <X size={12} aria-hidden="true" />
+                    </button>
                   ) : null}
-                </Chip>
-                <Chip
-                  active={suffix === 'C'}
-                  aria-label="筛选中字"
-                  data-testid="filter-csub"
-                  onClick={() => {
-                    setSuffix((v) => (v === 'C' ? '' : 'C'));
-                    setPage(1);
-                  }}
-                >
-                  中字
-                </Chip>
-                <Chip
-                  active={minRating === 4}
-                  aria-label="筛选 4 星及以上"
-                  data-testid="filter-4star"
-                  onClick={() => {
-                    setMinRating((v) => (v === 4 ? 0 : 4));
-                    setPage(1);
-                  }}
-                >
-                  <Star aria-hidden="true" />4+
-                </Chip>
-              </div>
-              {actor ? (
-                <button
-                  type="button"
-                  className="emby-actor-active-chip"
-                  aria-label={`清除演员筛选 ${actor}`}
-                  data-testid="active-actor-chip"
-                  onClick={() => {
-                    setActor('');
-                    setPage(1);
-                  }}
-                >
-                  <span className="trunc">演员 · {actor}</span>
-                  <X size={12} aria-hidden="true" />
-                </button>
-              ) : null}
-              <div className="library-filter-actions">
-                {hasKuraKeepFilters && (
-                  <Button variant="ghost" onClick={resetAllKuraKeepFilters}>重置</Button>
-                )}
-                <Button
-                  className="library-more"
-                  aria-expanded={showFilters}
-                  aria-controls="library-more-filters"
-                  title={advancedFilters.join('、') || '查看全部筛选条件'}
-                  onClick={() => setShowFilters((value) => !value)}
-                >
-                  <SlidersHorizontal aria-hidden="true" />
-                  {showFilters ? '收起' : '更多筛选'}
-                  {advancedFilters.length > 0 ? ` (${advancedFilters.length})` : ''}
-                </Button>
-              </div>
-            </div>
-            {!showFilters && advancedFilters.length > 0 && (
-              <button type="button" className="library-filter-summary" onClick={() => setShowFilters(true)}>
-                已选 · {advancedFilters.join('、')}
-              </button>
-            )}
-            <div id="library-more-filters" hidden={!showFilters}>
-              {showFilters && (
-                <>
-                  <div className="library-advanced-line">
-                    <Chip
-                      active={suffix === 'U'}
-                      aria-label="筛选无码"
-                      data-testid="filter-uncensored"
-                      onClick={() => {
-                        setSuffix((v) => (v === 'U' ? '' : 'U'));
-                        setPage(1);
-                      }}
-                    >
-                      无码
-                    </Chip>
-                    <Chip
-                      active={suspectOnly}
-                      aria-label="筛选疑似假片"
-                      data-testid="filter-suspect"
-                      onClick={() => {
-                        setSuspectOnly((v) => !v);
-                        setPage(1);
-                      }}
-                    >
-                      疑似假片
-                    </Chip>
-                    <Chip
-                      active={linkStatus === 'missing'}
-                      aria-label="仅看文件失效"
-                      data-testid="filter-deadlink"
-                      onClick={() => {
-                        setLinkStatus((v) => (v === 'missing' ? '' : 'missing'));
-                        setPage(1);
-                      }}
-                    >
-                      仅文件失效
-                    </Chip>
-                    <Chip
-                      active={embyStatus === 'pending'}
-                      aria-label="筛选 Emby 待同步"
-                      data-testid="filter-emby-pending"
-                      onClick={() => {
-                        setEmbyStatus((v) => (v === 'pending' ? '' : 'pending'));
-                        setPage(1);
-                      }}
-                    >
-                      Emby 待同步
-                    </Chip>
-                    <Chip
-                      active={embyStatus === 'missing'}
-                      aria-label="筛选 Emby 未匹配"
-                      data-testid="filter-emby-missing"
-                      onClick={() => {
-                        setEmbyStatus((v) => (v === 'missing' ? '' : 'missing'));
-                        setPage(1);
-                      }}
-                    >
-                      Emby 未匹配
-                    </Chip>
-                  </div>
-                  <div className="library-advanced-line">
-                    {summaryTags.length > 0 || selectedTag ? (
-                      <select
-                        className="input emby-filter-select"
-                        aria-label="按标签筛选"
-                        data-testid="filter-tag-select"
-                        value={selectedTag}
-                        onChange={(event) => {
-                          setSelectedTag(event.target.value);
-                          setPage(1);
-                        }}
-                      >
-                        <option value="">全部标签</option>
-                        {summaryTags.map((tag) => (
-                          <option key={tag.name} value={tag.name}>{tag.name} ({tag.count})</option>
-                        ))}
-                        {selectedTag && !summaryTags.some((tag) => tag.name === selectedTag) && (
-                          <option value={selectedTag}>{selectedTag}</option>
-                        )}
-                      </select>
-                    ) : null}
-                    {summaryProviders.length > 0 || provider ? (
-                      <select
-                        className="input emby-filter-select"
-                        aria-label="按资料源筛选"
-                        data-testid="filter-provider-select"
-                        value={provider}
-                        onChange={(e) => {
-                          setProvider(e.target.value);
-                          setPage(1);
-                        }}
-                      >
-                        <option value="">全部资料源</option>
-                        {summaryProviders.map((p) => (
-                          <option key={p.name} value={p.name}>
-                            {p.count ? `${p.name} (${p.count})` : p.name}
-                          </option>
-                        ))}
-                        {provider && !summaryProviders.some((p) => p.name === provider) ? (
-                          <option value={provider}>{provider}</option>
-                        ) : null}
-                      </select>
-                    ) : null}
-
-                    <select
-                      className="input emby-filter-select"
-                      aria-label="按画质筛选"
-                      data-testid="filter-quality-select"
-                      value={quality}
-                      onChange={(e) => {
-                        setQuality(e.target.value as QualityFilter);
-                        setPage(1);
-                      }}
-                    >
-                      {QUALITY_OPTIONS.map(([val, label]) => {
-                        const cnt = val ? qualityCounts[val] : undefined;
-                        return (
-                          <option key={val || 'all'} value={val}>
-                            {cnt ? `${label} (${cnt})` : label}
-                          </option>
-                        );
-                      })}
-                    </select>
-
-                    <select
-                      className="input emby-filter-select"
-                      aria-label="动作类型"
-                      data-testid="filter-action-select"
-                      value={action}
-                      onChange={(e) => {
-                        setAction(e.target.value);
-                        setPage(1);
-                      }}
-                    >
-                      {ACTION_OPTIONS.map(([val, label]) => (
-                        <option key={val || 'all'} value={val}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                    {summary.loading && <span className="t-meta" role="status">正在读取标签和资料源…</span>}
-                    {summary.error && (
-                      <Button size="sm" onClick={summary.reload}>重试读取标签和资料源</Button>
+                  <div className="library-filter-actions">
+                    {hasKuraKeepFilters && (
+                      <Button variant="ghost" onClick={resetAllKuraKeepFilters}>重置</Button>
                     )}
+                    <Button
+                      className="library-more"
+                      aria-expanded={showFilters}
+                      aria-controls="library-more-filters"
+                      title={advancedFilters.join('、') || '查看全部筛选条件'}
+                      onClick={() => setShowFilters((value) => !value)}
+                    >
+                      <SlidersHorizontal aria-hidden="true" />
+                      {showFilters ? '收起' : '更多筛选'}
+                      {advancedFilters.length > 0 ? ` (${advancedFilters.length})` : ''}
+                    </Button>
                   </div>
-                </>
-              )}
-            </div>
-          </div>
-        ) : null}
+                </div>
+                {!showFilters && advancedFilters.length > 0 && (
+                  <button type="button" className="library-filter-summary" onClick={() => setShowFilters(true)}>
+                    已选 · {advancedFilters.join('、')}
+                  </button>
+                )}
+                <div id="library-more-filters" hidden={!showFilters}>
+                  {showFilters && (
+                    <>
+                      <div className="library-advanced-line">
+                        <Chip
+                          active={suffix === 'U'}
+                          aria-label="筛选无码"
+                          data-testid="filter-uncensored"
+                          onClick={() => {
+                            setSuffix((v) => (v === 'U' ? '' : 'U'));
+                            setPage(1);
+                          }}
+                        >
+                          无码
+                        </Chip>
+                        <Chip
+                          active={suspectOnly}
+                          aria-label="筛选疑似假片"
+                          data-testid="filter-suspect"
+                          onClick={() => {
+                            setSuspectOnly((v) => !v);
+                            setPage(1);
+                          }}
+                        >
+                          疑似假片
+                        </Chip>
+                        <Chip
+                          active={linkStatus === 'missing'}
+                          aria-label="仅看文件失效"
+                          data-testid="filter-deadlink"
+                          onClick={() => {
+                            setLinkStatus((v) => (v === 'missing' ? '' : 'missing'));
+                            setPage(1);
+                          }}
+                        >
+                          仅文件失效
+                        </Chip>
+                        <Chip
+                          active={embyStatus === 'pending'}
+                          aria-label="筛选 Emby 待同步"
+                          data-testid="filter-emby-pending"
+                          onClick={() => {
+                            setEmbyStatus((v) => (v === 'pending' ? '' : 'pending'));
+                            setPage(1);
+                          }}
+                        >
+                          Emby 待同步
+                        </Chip>
+                        <Chip
+                          active={embyStatus === 'missing'}
+                          aria-label="筛选 Emby 未匹配"
+                          data-testid="filter-emby-missing"
+                          onClick={() => {
+                            setEmbyStatus((v) => (v === 'missing' ? '' : 'missing'));
+                            setPage(1);
+                          }}
+                        >
+                          Emby 未匹配
+                        </Chip>
+                      </div>
+                      <div className="library-advanced-line">
+                        {summaryTags.length > 0 || selectedTag ? (
+                          <select
+                            className="input emby-filter-select"
+                            aria-label="按标签筛选"
+                            data-testid="filter-tag-select"
+                            value={selectedTag}
+                            onChange={(event) => {
+                              setSelectedTag(event.target.value);
+                              setPage(1);
+                            }}
+                          >
+                            <option value="">全部标签</option>
+                            {summaryTags.map((tag) => (
+                              <option key={tag.name} value={tag.name}>{tag.name} ({tag.count})</option>
+                            ))}
+                            {selectedTag && !summaryTags.some((tag) => tag.name === selectedTag) && (
+                              <option value={selectedTag}>{selectedTag}</option>
+                            )}
+                          </select>
+                        ) : null}
+                        {summaryProviders.length > 0 || provider ? (
+                          <select
+                            className="input emby-filter-select"
+                            aria-label="按资料源筛选"
+                            data-testid="filter-provider-select"
+                            value={provider}
+                            onChange={(e) => {
+                              setProvider(e.target.value);
+                              setPage(1);
+                            }}
+                          >
+                            <option value="">全部资料源</option>
+                            {summaryProviders.map((p) => (
+                              <option key={p.name} value={p.name}>
+                                {p.count ? `${p.name} (${p.count})` : p.name}
+                              </option>
+                            ))}
+                            {provider && !summaryProviders.some((p) => p.name === provider) ? (
+                              <option value={provider}>{provider}</option>
+                            ) : null}
+                          </select>
+                        ) : null}
 
-        {isLocal ? (
-          <>
-            <div aria-busy={current.loading}>{body}</div>
+                        <select
+                          className="input emby-filter-select"
+                          aria-label="按画质筛选"
+                          data-testid="filter-quality-select"
+                          value={quality}
+                          onChange={(e) => {
+                            setQuality(e.target.value as QualityFilter);
+                            setPage(1);
+                          }}
+                        >
+                          {QUALITY_OPTIONS.map(([val, label]) => {
+                            const cnt = val ? qualityCounts[val] : undefined;
+                            return (
+                              <option key={val || 'all'} value={val}>
+                                {cnt ? `${label} (${cnt})` : label}
+                              </option>
+                            );
+                          })}
+                        </select>
+
+                        <select
+                          className="input emby-filter-select"
+                          aria-label="动作类型"
+                          data-testid="filter-action-select"
+                          value={action}
+                          onChange={(e) => {
+                            setAction(e.target.value);
+                            setPage(1);
+                          }}
+                        >
+                          {ACTION_OPTIONS.map(([val, label]) => (
+                            <option key={val || 'all'} value={val}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                        {summary.loading && <span className="t-meta" role="status">正在读取标签和资料源…</span>}
+                        {summary.error && (
+                          <Button size="sm" onClick={summary.reload}>重试读取标签和资料源</Button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+            ) : null}
+
+            <div aria-busy={current.loading}>{historyBody}</div>
             <LibraryPager
               page={showingActors ? currentActorPage : page}
               total={showingActors ? filteredActorStats.length : total}
               onChange={showingActors ? setActorPage : setPage}
             />
           </>
-        ) : (
-          <Suspense fallback={<SkeletonView view="posters" />}>
-            <EmbyBrowserView
-              query={appliedQuery}
-              actorFilter={embyActor}
-              onActorFilterChange={setEmbyActor}
-              onClearQuery={() => setAppliedQuery('')}
-              onOpenDetail={openEmbyDrawer}
-              activeDetailId={drawerEmbyItem?.id ?? null}
-              onNavigate={onNavigate}
-              refreshNonce={embyRefreshNonce}
-              onSummaryChange={(next) => {
-                setEmbySummary(next);
-                if (next.serverUrl) setEmbyServerUrl(next.serverUrl);
-              }}
-            />
-          </Suspense>
         )}
       </section>
 

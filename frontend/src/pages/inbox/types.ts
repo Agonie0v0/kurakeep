@@ -1,11 +1,13 @@
-import { getCategoryMeta } from '../../lib/categories';
+import { getCategoryMeta, type CategoryMeta } from '../../lib/categories';
 import { normalizeReviewItem } from '../../lib/format';
 import type {
   CategoryConfig,
+  FieldTrace,
   InboxChildItem,
   InboxEntry,
   InboxTabId,
   InboxTargetItem,
+  ProviderTrace,
   ReviewItem,
 } from '../../types/api';
 
@@ -21,6 +23,53 @@ export interface DraftEdit {
   title: string;
   type: string;
   suffix?: SuffixValue;
+  url?: string;
+  providers?: string[];
+  locked_fields?: string[];
+}
+
+export interface RescrapeOverride {
+  provider?: string;
+  movie_id?: string;
+  number?: string;
+  url?: string;
+  providers?: string[];
+  locked_fields?: string[];
+  title?: string;
+}
+
+export type ReviewFieldTrace = FieldTrace;
+export type ReviewProviderTrace = ProviderTrace;
+
+export const LOCKABLE_FIELD_OPTIONS: readonly { id: string; label: string }[] = [
+  { id: 'title', label: '片名' },
+  { id: 'original_title', label: '原标题' },
+  { id: 'actors', label: '演员' },
+  { id: 'poster', label: '海报' },
+  { id: 'cover', label: '封面' },
+  { id: 'summary', label: '简介' },
+  { id: 'genres', label: '类型' },
+  { id: 'tags', label: '标签' },
+  { id: 'score', label: '评分' },
+  { id: 'release_date', label: '发行日' },
+  { id: 'director', label: '导演' },
+  { id: 'maker', label: '片商' },
+  { id: 'series', label: '系列' },
+];
+
+const FIELD_LABEL_MAP: Record<string, string> = Object.fromEntries(
+  LOCKABLE_FIELD_OPTIONS.map((o) => [o.id, o.label]),
+);
+
+export function fieldTraceLabel(field: string): string {
+  const key = field.trim().toLowerCase();
+  return FIELD_LABEL_MAP[key] ?? field;
+}
+
+export function isNumberScrapeCategory(
+  catMeta: Pick<CategoryMeta, 'pipeline' | 'scraper'>,
+): boolean {
+  return catMeta.pipeline === 'scrape' && catMeta.scraper !== 'tpdb';
 }
 
 export interface ChildCacheEntry {
@@ -114,6 +163,7 @@ function defaultCnTitleFromReview(item: ReviewItem): string {
 
 export function getDefaultDraftForReview(item: ReviewItem): DraftEdit {
   const type = (item.manual_type || item.detected_type || '').trim().toLowerCase();
+  const extras = parseReviewScrapedExtras(item);
   return {
     number: (item.manual_number || item.detected_number || '').trim(),
     title:
@@ -122,6 +172,9 @@ export function getDefaultDraftForReview(item: ReviewItem): DraftEdit {
         : (item.manual_title || '').trim() || defaultCnTitleFromReview(item),
     type,
     suffix: normalizeSuffixChip(item.jav_suffix),
+    url: '',
+    providers: [],
+    locked_fields: extras.lockedFields,
   };
 }
 
@@ -142,19 +195,196 @@ export function hasPendingReviewEdits(
   const baseline = getDefaultDraftForReview(item);
   const catMeta = getCategoryMeta(categories, draft.type);
   const isUnclassified = !draft.type.trim();
-  const isMetatube =
-    !isUnclassified && catMeta.pipeline === 'scrape' && catMeta.scraper === 'metatube';
-  const draftSuffix = isMetatube ? (draft.suffix ?? baseline.suffix ?? '') : '';
-  const baseSuffix = isMetatube ? (baseline.suffix ?? '') : '';
+  const isNumberScrape = !isUnclassified && isNumberScrapeCategory(catMeta);
+  const draftSuffix = isNumberScrape ? (draft.suffix ?? baseline.suffix ?? '') : '';
+  const baseSuffix = isNumberScrape ? (baseline.suffix ?? '') : '';
 
   if (draft.type !== baseline.type) return true;
-  if (isMetatube) {
+  if ((draft.url ?? '').trim() !== '') return true;
+  if (isNumberScrape) {
     return (
       draft.number.trim() !== baseline.number.trim() ||
       draftSuffix !== baseSuffix
     );
   }
   return draft.title.trim() !== baseline.title.trim();
+}
+
+export interface ReviewScrapedExtras {
+  originalTitle: string;
+  translatedTitle: string;
+  originalSummary: string;
+  translatedSummary: string;
+  posterUrl: string;
+  hdPosterUrl: string;
+  summary: string;
+  tags: string[];
+  fieldTraces: ReviewFieldTrace[];
+  lockedFields: string[];
+  warnings: string[];
+  providerTraces: ReviewProviderTrace[];
+  hasConflict: boolean;
+}
+
+export function parseReviewScrapedExtras(item: ReviewItem): ReviewScrapedExtras {
+  let rawObj: Record<string, unknown> | null = null;
+  if (item.scraped && typeof item.scraped === 'object') {
+    rawObj = item.scraped as unknown as Record<string, unknown>;
+  } else if (typeof item.scraped_json === 'string' && item.scraped_json.trim() !== '') {
+    try {
+      const parsed = JSON.parse(item.scraped_json) as unknown;
+      if (parsed && typeof parsed === 'object') {
+        rawObj = parsed as Record<string, unknown>;
+      }
+    } catch {
+      rawObj = null;
+    }
+  }
+
+  const movieObj =
+    rawObj?.movie && typeof rawObj.movie === 'object'
+      ? (rawObj.movie as Record<string, unknown>)
+      : rawObj;
+
+  const str = (obj: Record<string, unknown> | null | undefined, key: string): string =>
+    typeof obj?.[key] === 'string' ? (obj[key] as string).trim() : '';
+
+  const strArr = (obj: Record<string, unknown> | null | undefined, key: string): string[] =>
+    Array.isArray(obj?.[key])
+      ? (obj[key] as unknown[]).filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+      : [];
+
+  const tracesRaw = Array.isArray(movieObj?.field_traces)
+    ? movieObj.field_traces
+    : Array.isArray(rawObj?.field_traces)
+      ? rawObj.field_traces
+      : [];
+  const fieldTraces: ReviewFieldTrace[] = tracesRaw.filter(
+    (t): t is ReviewFieldTrace => Boolean(t && typeof t === 'object' && 'field' in t),
+  );
+
+  const provRaw = Array.isArray(rawObj?.traces)
+    ? rawObj.traces
+    : Array.isArray(rawObj?.provider_traces)
+      ? rawObj.provider_traces
+      : [];
+  const providerTraces: ReviewProviderTrace[] = provRaw.filter(
+    (t): t is ReviewProviderTrace => Boolean(t && typeof t === 'object' && 'provider' in t),
+  );
+
+  const warnings = Array.from(
+    new Set([
+      ...strArr(rawObj, 'warnings'),
+      ...strArr(movieObj, 'warnings'),
+    ]),
+  );
+
+  const lockedFields = Array.from(
+    new Set([
+      ...strArr(movieObj, 'locked_fields'),
+      ...fieldTraces.filter((t) => t.locked).map((t) => t.field),
+    ]),
+  );
+
+  const reasonLower = (item.reason || '').toLowerCase();
+  const hasConflict =
+    rawObj?.conflict === true ||
+    reasonLower.includes('冲突') ||
+    reasonLower.includes('conflict');
+
+  return {
+    originalTitle: str(movieObj, 'original_title'),
+    translatedTitle: str(movieObj, 'translated_title'),
+    originalSummary: str(movieObj, 'original_summary'),
+    translatedSummary: str(movieObj, 'translated_summary'),
+    posterUrl: str(movieObj, 'poster_url'),
+    hdPosterUrl: str(movieObj, 'hd_poster_url'),
+    summary: str(movieObj, 'summary'),
+    tags: strArr(movieObj, 'tags'),
+    fieldTraces,
+    lockedFields,
+    warnings,
+    providerTraces,
+    hasConflict,
+  };
+}
+
+const VIDEO_EXTS = new Set([
+  '.mp4', '.mkv', '.avi', '.wmv', '.mov', '.m4v', '.flv', '.ts', '.m2ts', '.webm', '.iso', '.rmvb', '.strm',
+]);
+const SUBTITLE_EXTS = new Set([
+  '.srt', '.ass', '.ssa', '.vtt', '.sub', '.idx', '.sup', '.smi',
+]);
+
+function fileExtLower(name: string): string {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? name.slice(dot).toLowerCase() : '';
+}
+
+export interface CategorizedReviewFiles {
+  videos: string[];
+  subtitles: string[];
+  attachments: string[];
+  deleted: string[];
+  protectedFiles: Array<{ name: string; size?: number }>;
+}
+
+export function categorizeReviewFiles(item: ReviewItem): CategorizedReviewFiles {
+  const norm = normalizeReviewItem(item);
+  const targetFiles =
+    norm.previewFiles.length > 0 ? norm.previewFiles : norm.files.map((f) => f.name);
+
+  const videos: string[] = [];
+  const subtitles: string[] = [];
+  const attachments: string[] = [];
+  for (const name of targetFiles) {
+    const ext = fileExtLower(name);
+    if (VIDEO_EXTS.has(ext)) videos.push(name);
+    else if (SUBTITLE_EXTS.has(ext)) subtitles.push(name);
+    else attachments.push(name);
+  }
+
+  const deletedSet = new Set(norm.deletedFiles.map((n) => n.toLowerCase()));
+  const attachmentSet = new Set(attachments.map((n) => n.toLowerCase()));
+
+  // Source files in norm.files that are neither deleted junk nor matched kept videos/subtitles/attachments
+  const nonDeleted = norm.files.filter(
+    (f) => !f.is_dir && f.name && !deletedSet.has(f.name.toLowerCase()),
+  );
+  const srcVideos = nonDeleted
+    .filter((f) => VIDEO_EXTS.has(fileExtLower(f.name)))
+    .sort((a, b) => (b.size ?? 0) - (a.size ?? 0));
+  const srcSubs = nonDeleted
+    .filter((f) => SUBTITLE_EXTS.has(fileExtLower(f.name)))
+    .sort((a, b) => (b.size ?? 0) - (a.size ?? 0));
+
+  const keptSourceNames = new Set<string>();
+  const videoTake = norm.previewFiles.length > 0 ? videos.length : srcVideos.length;
+  for (let i = 0; i < Math.min(videoTake, srcVideos.length); i++) {
+    keptSourceNames.add(srcVideos[i]!.name.toLowerCase());
+  }
+  const subTake = norm.previewFiles.length > 0 ? subtitles.length : srcSubs.length;
+  for (let i = 0; i < Math.min(subTake, srcSubs.length); i++) {
+    keptSourceNames.add(srcSubs[i]!.name.toLowerCase());
+  }
+
+  const protectedFiles =
+    norm.previewFiles.length === 0
+      ? []
+      : nonDeleted
+          .filter((f) => {
+            const lower = f.name.toLowerCase();
+            return !keptSourceNames.has(lower) && !attachmentSet.has(lower);
+          })
+          .map((f) => ({ name: f.name, size: f.size }));
+
+  return {
+    videos,
+    subtitles,
+    attachments,
+    deleted: norm.deletedFiles,
+    protectedFiles,
+  };
 }
 
 export function getConfirmDescription(state: ConfirmActionState | null): string {

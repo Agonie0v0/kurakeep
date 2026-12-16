@@ -3,8 +3,9 @@ import type {
   DeadlinkConfig,
   EngineConfig,
   PublicAppConfig,
+  ReplacementConfig,
 } from '../../types/api';
-import { Block, Divider, Field, NumberUnit, SelectInput, SwitchRow } from './fields';
+import { Block, Divider, Field, NumberUnit, SelectInput, SwitchRow, TextInput } from './fields';
 
 export interface EngineSectionProps {
   config: PublicAppConfig;
@@ -15,6 +16,18 @@ const DEFAULT_DEADLINK: DeadlinkConfig = {
   enabled: false,
   interval_days: 7,
   batch_limit: 50,
+};
+
+export const DEFAULT_REPLACEMENT_CONFIG: ReplacementConfig = {
+  enabled: false,
+  auto_replace: false,
+  prefer_subtitle: true,
+  quality_order: ['8K', '4K', '2K', '1080P', '720P', 'SD'],
+  min_size_gain_pct: 20,
+  recycle_dir: '.kurakeep_recycle',
+  retention_days: 30,
+  whitelist_numbers: [],
+  link_strm_original: true,
 };
 
 function patchEngine(
@@ -34,11 +47,11 @@ export function EngineCoreSection({ config, onChange }: EngineSectionProps) {
       <Block title="自动整理">
         <div className="switch-grid-2">
           <SwitchRow
-            title="自动整理仅预览"
-            desc={config.engine.dry_run ? undefined : '自动整理会移动和清理文件。'}
+            title="默认只预览"
+            desc="开启后，按计划整理时不会移动文件。"
             checked={config.engine.dry_run}
             onChange={(v) => updateEngine({ dry_run: v })}
-            ariaLabel="自动整理仅预览"
+            ariaLabel="默认只预览"
           />
           <SwitchRow
             title="定时整理"
@@ -145,7 +158,7 @@ export function EngineCoreSection({ config, onChange }: EngineSectionProps) {
         </div>
           <div className="u-mt-3">
             <Field
-              label="保留连接检查结果"
+              label="保留体检结果"
               htmlFor="cfg-eng-diag-cache"
               hint="填 0 每次重新检查"
             >
@@ -188,6 +201,20 @@ export function EnginePolicySection({ config, onChange }: EngineSectionProps) {
           checked={Boolean(config.engine.cross_run_backoff)}
           onChange={(v) => updateEngine({ cross_run_backoff: v })}
           ariaLabel="云盘限速后放慢整理"
+        />
+        <SwitchRow
+          title="正式整理前先生成计划"
+          desc="生成 OrganizePlan 快照，便于审计与确认。"
+          checked={Boolean(config.engine.preview_before_live)}
+          onChange={(v) => updateEngine({ preview_before_live: v })}
+          ariaLabel="正式整理前先生成计划"
+        />
+        <SwitchRow
+          title="保护未知附件文件"
+          desc="避免清理目录中未识别的自定义文件。"
+          checked={config.engine.protect_unknown_files ?? true}
+          onChange={(v) => updateEngine({ protect_unknown_files: v })}
+          ariaLabel="保护未知附件文件"
         />
       </div>
 
@@ -270,12 +297,132 @@ export function EngineDeadlinkSection({ config, onChange }: EngineSectionProps) 
   );
 }
 
+export function EngineReplacementSection({ config, onChange }: EngineSectionProps) {
+  const rep: ReplacementConfig = {
+    ...DEFAULT_REPLACEMENT_CONFIG,
+    ...(config.replacement ?? {}),
+  };
+
+  const updateRep = (patch: Partial<ReplacementConfig>) => {
+    onChange({ ...config, replacement: { ...rep, ...patch } });
+  };
+
+  return (
+    <Block title="智能洗版策略" hint="高画质或带中字版本入库时，将旧版安全移入回收站并支持一键恢复。">
+      <div className="switch-grid-2">
+        <SwitchRow
+          title="启用智能洗版"
+          checked={rep.enabled}
+          onChange={(v) => updateRep({ enabled: v })}
+          ariaLabel="启用智能洗版"
+        />
+        <SwitchRow
+          title="符合规则自动替换"
+          desc="关闭时仅生成对比计划，需人工确认执行。"
+          checked={rep.auto_replace}
+          onChange={(v) => updateRep({ auto_replace: v })}
+          ariaLabel="符合规则自动替换"
+        />
+        <SwitchRow
+          title="中字优先"
+          desc="同分辨率或高权重场景下优先保留中字版本。"
+          checked={rep.prefer_subtitle}
+          onChange={(v) => updateRep({ prefer_subtitle: v })}
+          ariaLabel="中字优先"
+        />
+        <SwitchRow
+          title="STRM 关联原文件保护"
+          desc="防止替换 STRM 时误移底层源视频。"
+          checked={rep.link_strm_original}
+          onChange={(v) => updateRep({ link_strm_original: v })}
+          ariaLabel="STRM 关联原文件保护"
+        />
+      </div>
+
+      <div className="field-grid">
+        <Field label="画质优先级" htmlFor="cfg-rep-quality" hint="高到低，逗号分隔">
+          <TextInput
+            id="cfg-rep-quality"
+            type="text"
+            mono
+            value={(rep.quality_order ?? []).join(', ')}
+            onChange={(e) =>
+              updateRep({
+                quality_order: e.target.value
+                  .split(/[,，\s]+/)
+                  .map((s) => s.trim().toUpperCase())
+                  .filter(Boolean),
+              })
+            }
+            placeholder="8K, 4K, 2K, 1080P, 720P, SD"
+          />
+        </Field>
+
+        <Field label="同画质体积增益阈值" htmlFor="cfg-rep-gain">
+          <NumberUnit
+            id="cfg-rep-gain"
+            min={0}
+            max={500}
+            value={rep.min_size_gain_pct}
+            unit="%"
+            onChange={(v) => updateRep({ min_size_gain_pct: v })}
+          />
+        </Field>
+
+        <Field label="洗版回收站目录" htmlFor="cfg-rep-recycle">
+          <TextInput
+            id="cfg-rep-recycle"
+            type="text"
+            mono
+            value={rep.recycle_dir}
+            onChange={(e) => updateRep({ recycle_dir: e.target.value })}
+            placeholder=".kurakeep_recycle"
+          />
+        </Field>
+
+        <Field label="回收站保留天数" htmlFor="cfg-rep-days">
+          <NumberUnit
+            id="cfg-rep-days"
+            min={1}
+            max={365}
+            value={rep.retention_days}
+            unit="天"
+            onChange={(v) => updateRep({ retention_days: Math.max(1, v) })}
+          />
+        </Field>
+
+        <div className="field-span-2">
+          <Field label="免洗版白名单番号" htmlFor="cfg-rep-whitelist" hint="逗号分隔，命中后不自动替换">
+            <TextInput
+              id="cfg-rep-whitelist"
+              type="text"
+              mono
+              value={(rep.whitelist_numbers ?? []).join(', ')}
+              onChange={(e) =>
+                updateRep({
+                  whitelist_numbers: e.target.value
+                    .split(/[,，\s]+/)
+                    .map((s) => s.trim().toUpperCase())
+                    .filter(Boolean),
+                })
+              }
+              placeholder="SSIS-001, IPZZ-100"
+            />
+          </Field>
+        </div>
+      </div>
+    </Block>
+  );
+}
+
 export function EngineSection({ config, onChange }: EngineSectionProps) {
   return (
     <>
       <EngineCoreSection config={config} onChange={onChange} />
       <Divider />
       <EnginePolicySection config={config} onChange={onChange} />
+      <Divider />
+      <EngineReplacementSection config={config} onChange={onChange} />
       <Divider />
       <EngineDeadlinkSection config={config} onChange={onChange} />
     </>

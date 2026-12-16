@@ -5,22 +5,21 @@ import { usePointerReorder } from '../../hooks/usePointerReorder';
 
 export const DEFAULT_PROVIDERS: readonly string[] = [
   'FANZA',
-  'AVBASE',
+  'JAVDB',
   'JAVBUS',
-  'JAV321',
-  'MGS',
-  'DUGA',
+  'AVBASE',
   'FC2',
-  'HEYZO',
+  'MGS',
   '1PONDO',
   'CARIBBEANCOM',
+  'HEYZO',
+  'TPDB',
+  'STASHDB',
+  'LOCAL_NFO',
 ];
 
 const EXTRA_PRESET_PROVIDERS: readonly string[] = [
   'DMM',
-  'PACOPACOMAMA',
-  'TOKYO-HOT',
-  'GETCHU',
 ];
 
 const ALL_PRESETS: readonly string[] = Array.from(
@@ -30,11 +29,13 @@ const ALL_PRESETS: readonly string[] = Array.from(
 export interface ProviderPriorityListProps {
   providers: string[];
   onChange: (next: string[]) => void;
+  extraPresets?: readonly string[];
 }
 
 export function ProviderPriorityList({
   providers,
   onChange,
+  extraPresets = [],
 }: ProviderPriorityListProps) {
   const [newProviderInput, setNewProviderInput] = useState('');
 
@@ -60,7 +61,9 @@ export function ProviderPriorityList({
     onChange(providers.filter((p) => p !== name));
   };
 
-  const quickAddChips = ALL_PRESETS.filter((p) => !providers.includes(p));
+  const quickAddChips = Array.from(new Set([...ALL_PRESETS, ...extraPresets])).filter(
+    (p) => !providers.includes(p),
+  );
 
   return (
     <div className="stack-sm u-w-full">

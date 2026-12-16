@@ -657,3 +657,15 @@ func isAllDigits(s string) bool {
 func is115ExistError(err error) bool {
 	return errors.Is(err, eerrors.ErrExist) || strings.Contains(strings.ToLower(err.Error()), "already exist")
 }
+
+var _ FileReplaceClient = (*P115Client)(nil)
+
+// ReplaceFile applies an OverwritePolicy to a generated file. With "overwrite" the existing file is first renamed to
+// ".kk_bak_<ts>_<name>", the new one uploaded and verified, and the backup deleted; any failure restores the original
+// name so the previous file is never lost. UploadFile itself keeps create-only semantics.
+func (c *P115Client) ReplaceFile(ctx context.Context, parentDirID, fileName string, data []byte, policy OverwritePolicy, pacer *Pacer) (ReplaceResult, error) {
+	if c == nil || c.cred == nil {
+		return ReplaceResult{}, &StopRunError{Message: "115 客户端未初始化"}
+	}
+	return ReplaceFile(ctx, c, c, parentDirID, fileName, data, policy, pacer)
+}

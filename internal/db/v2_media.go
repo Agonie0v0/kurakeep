@@ -1,0 +1,1217 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// LibraryRoot describes a watched or indexed storage root (inbox or library) in KuraKeep 2.0.
+type LibraryRoot struct {
+	ID               int64  `json:"id"`
+	Name             string `json:"name"`
+	CategoryID       string `json:"category_id"`
+	Backend          string `json:"backend"`
+	RootKind         string `json:"root_kind"` // library | inbox | mixed
+	RootPath         string `json:"root_path"`
+	OrganizeMode     string `json:"organize_mode"`
+	Status           string `json:"status"` // online | offline | error
+	OfflineReason    string `json:"offline_reason"`
+	WatchEnabled     bool   `json:"watch_enabled"`
+	WatchIntervalSec int    `json:"watch_interval_sec"`
+	LastScannedAt    int64  `json:"last_scanned_at"`
+	ItemCount        int    `json:"item_count"`
+	TotalBytes       int64  `json:"total_bytes"`
+	CreatedAt        int64  `json:"created_at"`
+	UpdatedAt        int64  `json:"updated_at"`
+}
+
+// MediaItem represents a canonical indexed media entry in media_items.
+type MediaItem struct {
+	ID                int64    `json:"id"`
+	HistoryID         int64    `json:"history_id"`
+	RootID            int64    `json:"root_id"`
+	ItemKey           string   `json:"item_key"`
+	CategoryID        string   `json:"category_id"`
+	Number            string   `json:"number"`
+	OriginalNumber    string   `json:"original_number"`
+	Title             string   `json:"title"`
+	OriginalTitle     string   `json:"original_title"`
+	TranslatedTitle   string   `json:"translated_title"`
+	Summary           string   `json:"summary"`
+	OriginalSummary   string   `json:"original_summary"`
+	TranslatedSummary string   `json:"translated_summary"`
+	Provider          string   `json:"provider"`
+	ProviderID        string   `json:"provider_id"`
+	Homepage          string   `json:"homepage"`
+	ReleaseDate       string   `json:"release_date"`
+	Year              int      `json:"year"`
+	Runtime           int      `json:"runtime"`
+	Director          string   `json:"director"`
+	Maker             string   `json:"maker"`
+	Label             string   `json:"label"`
+	Series            string   `json:"series"`
+	Genres            []string `json:"genres"`
+	Tags              []string `json:"tags"`
+	Actors            []string `json:"actors"`
+	UserRating        int      `json:"user_rating"`
+	UserTags          []string `json:"user_tags"`
+	Suffix            string   `json:"suffix"`
+	QualityTier       string   `json:"quality_tier"`
+	HasSubtitle       bool     `json:"has_subtitle"`
+	IsUncensored      bool     `json:"is_uncensored"`
+	IsVR              bool     `json:"is_vr"`
+	IsHDR             bool     `json:"is_hdr"`
+	TargetDir         string   `json:"target_dir"`
+	TargetDirID       string   `json:"target_dir_id"`
+	PrimaryFileID     string   `json:"primary_file_id"`
+	FileSize          int64    `json:"file_size"`
+	NFOXML            string   `json:"nfo_xml,omitempty"`
+	NFOUpdatedAt      int64    `json:"nfo_updated_at"`
+	LockedFields      []string `json:"locked_fields"`
+	FieldTracesJSON   string   `json:"field_traces_json"`
+	EmbyItemID        string   `json:"emby_item_id"`
+	EmbyStatus        string   `json:"emby_status"`
+	LinkStatus        string   `json:"link_status"`
+	IngestedAt        int64    `json:"ingested_at"`
+	CreatedAt         int64    `json:"created_at"`
+	UpdatedAt         int64    `json:"updated_at"`
+}
+
+// MediaVersion represents a distinct quality/edition version of a MediaItem.
+type MediaVersion struct {
+	ID           int64  `json:"id"`
+	MediaItemID  int64  `json:"media_item_id"`
+	VersionKey   string `json:"version_key"`
+	Label        string `json:"label"`
+	QualityTier  string `json:"quality_tier"`
+	Resolution   string `json:"resolution"`
+	Codec        string `json:"codec"`
+	HasSubtitle  bool   `json:"has_subtitle"`
+	IsUncensored bool   `json:"is_uncensored"`
+	IsPrimary    bool   `json:"is_primary"`
+	TotalSize    int64  `json:"total_size"`
+	TargetDir    string `json:"target_dir"`
+	Fingerprint  string `json:"fingerprint"`
+	CreatedAt    int64  `json:"created_at"`
+	UpdatedAt    int64  `json:"updated_at"`
+}
+
+// MediaFile represents an individual video/subtitle/NFO file belonging to a MediaItem.
+type MediaFile struct {
+	ID            int64  `json:"id"`
+	MediaItemID   int64  `json:"media_item_id"`
+	VersionID     int64  `json:"version_id"`
+	FileKey       string `json:"file_key"`
+	Kind          string `json:"kind"` // video | subtitle | nfo | strm | other
+	FileName      string `json:"file_name"`
+	FilePath      string `json:"file_path"`
+	StorageFileID string `json:"storage_file_id"`
+	Size          int64  `json:"size"`
+	Part          int    `json:"part"`
+	Lang          string `json:"lang"`
+	Fingerprint   string `json:"fingerprint"`
+	QualityJSON   string `json:"quality_json"`
+	CreatedAt     int64  `json:"created_at"`
+	UpdatedAt     int64  `json:"updated_at"`
+}
+
+// MediaAsset tracks artwork/NFO/trailer/subtitle asset state for a MediaItem.
+type MediaAsset struct {
+	ID          int64  `json:"id"`
+	MediaItemID int64  `json:"media_item_id"`
+	Kind        string `json:"kind"` // poster | thumb | fanart | extrafanart | trailer | nfo | subtitle
+	AssetKey    string `json:"asset_key"`
+	SourceURL   string `json:"source_url"`
+	LocalPath   string `json:"local_path"`
+	CloudFileID string `json:"cloud_file_id"`
+	CacheFile   string `json:"cache_file"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	Size        int64  `json:"size"`
+	Status      string `json:"status"` // present | missing | failed
+	Provider    string `json:"provider"`
+	ErrorMsg    string `json:"error_msg"`
+	UpdatedAt   int64  `json:"updated_at"`
+}
+
+// MediaFilter filters and paginates media_items queries.
+type MediaFilter struct {
+	Page             int    `json:"page"`
+	PageSize         int    `json:"page_size"`
+	RootID           int64  `json:"root_id"`
+	CategoryID       string `json:"category_id"`
+	Query            string `json:"q"`
+	Actor            string `json:"actor"`
+	Tag              string `json:"tag"`
+	Quality          string `json:"quality"`
+	MissingAssetKind string `json:"missing_asset_kind"`
+	HasSubtitle      *bool  `json:"has_subtitle"`
+}
+
+// MissingAssetSummary aggregates counts of items missing each asset kind.
+type MissingAssetSummary struct {
+	TotalItems       int            `json:"total_items"`
+	ItemsMissingCore int            `json:"items_missing_core"`
+	MissingByKind    map[string]int `json:"missing_by_kind"`
+}
+
+const mediaItemSelectCols = `
+	m.id, m.history_id, m.root_id, m.item_key, m.category_id, m.number, m.original_number,
+	m.title, m.original_title, m.translated_title, m.summary, m.original_summary, m.translated_summary,
+	m.provider, m.provider_id, m.homepage, m.release_date, m.year, m.runtime,
+	m.director, m.maker, m.label, m.series, m.genres_json, m.tags_json, m.actors_json,
+	m.user_rating, m.user_tags_json, m.suffix, m.quality_tier, m.has_subtitle,
+	m.is_uncensored, m.is_vr, m.is_hdr, m.target_dir, m.target_dir_id, m.primary_file_id,
+	m.file_size, m.nfo_xml, m.nfo_updated_at, m.locked_fields_json, m.field_traces_json,
+	m.emby_item_id, m.emby_status, m.link_status, m.ingested_at, m.created_at, m.updated_at`
+
+// --- Library Roots ---
+
+// UpsertLibraryRoot creates or updates a library root keyed by (backend, root_kind, root_path).
+func (d *DB) UpsertLibraryRoot(ctx context.Context, r *LibraryRoot) error {
+	if r == nil {
+		return errors.New("library root is nil")
+	}
+	r.Backend = strings.ToLower(strings.TrimSpace(r.Backend))
+	if r.Backend == "" {
+		return errors.New("library root backend is required")
+	}
+	r.RootKind = strings.ToLower(strings.TrimSpace(r.RootKind))
+	if r.RootKind == "" {
+		r.RootKind = "library"
+	}
+	r.RootPath = normalizeMigrationPath(r.RootPath)
+	if r.RootPath == "" {
+		return errors.New("library root path is required")
+	}
+	r.CategoryID = strings.ToLower(strings.TrimSpace(r.CategoryID))
+	r.Name = strings.TrimSpace(r.Name)
+	if r.Name == "" {
+		r.Name = r.RootPath
+	}
+	r.OrganizeMode = strings.ToLower(strings.TrimSpace(r.OrganizeMode))
+	if r.OrganizeMode == "" {
+		r.OrganizeMode = "move"
+	}
+	r.Status = strings.ToLower(strings.TrimSpace(r.Status))
+	if r.Status == "" {
+		r.Status = "online"
+	}
+	if r.WatchIntervalSec < 0 {
+		r.WatchIntervalSec = 0
+	}
+	now := time.Now().Unix()
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	err = sqlDB.QueryRowContext(
+		ctx,
+		`INSERT INTO library_roots (
+			name, category_id, backend, root_kind, root_path, organize_mode, status, offline_reason,
+			watch_enabled, watch_interval_sec, last_scanned_at, item_count, total_bytes, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(backend, root_kind, root_path) DO UPDATE SET
+			name = excluded.name,
+			category_id = excluded.category_id,
+			organize_mode = excluded.organize_mode,
+			status = excluded.status,
+			offline_reason = excluded.offline_reason,
+			watch_enabled = excluded.watch_enabled,
+			watch_interval_sec = excluded.watch_interval_sec,
+			updated_at = excluded.updated_at
+		RETURNING id, created_at, updated_at`,
+		r.Name, r.CategoryID, r.Backend, r.RootKind, r.RootPath, r.OrganizeMode, r.Status,
+		strings.TrimSpace(r.OfflineReason), boolToInt(r.WatchEnabled), r.WatchIntervalSec,
+		r.LastScannedAt, r.ItemCount, r.TotalBytes, now, now,
+	).Scan(&r.ID, &r.CreatedAt, &r.UpdatedAt)
+	if err != nil {
+		return fmt.Errorf("upsert library root %q: %w", r.RootPath, err)
+	}
+	return nil
+}
+
+// GetLibraryRoot fetches a single library root by ID.
+func (d *DB) GetLibraryRoot(ctx context.Context, id int64) (*LibraryRoot, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	row := sqlDB.QueryRowContext(
+		ctx,
+		`SELECT id, name, category_id, backend, root_kind, root_path, organize_mode, status, offline_reason,
+			watch_enabled, watch_interval_sec, last_scanned_at, item_count, total_bytes, created_at, updated_at
+		FROM library_roots WHERE id = ?`,
+		id,
+	)
+	r, err := scanLibraryRootRow(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, sql.ErrNoRows
+		}
+		return nil, fmt.Errorf("get library root %d: %w", id, err)
+	}
+	return &r, nil
+}
+
+// ListLibraryRoots lists library roots optionally filtered by categoryID and backend.
+func (d *DB) ListLibraryRoots(ctx context.Context, categoryID, backend string) ([]LibraryRoot, error) {
+	clauses := make([]string, 0, 2)
+	args := make([]any, 0, 2)
+	if c := strings.ToLower(strings.TrimSpace(categoryID)); c != "" {
+		clauses = append(clauses, `category_id = ?`)
+		args = append(args, c)
+	}
+	if b := strings.ToLower(strings.TrimSpace(backend)); b != "" {
+		clauses = append(clauses, `backend = ?`)
+		args = append(args, b)
+	}
+	query := `SELECT id, name, category_id, backend, root_kind, root_path, organize_mode, status, offline_reason,
+		watch_enabled, watch_interval_sec, last_scanned_at, item_count, total_bytes, created_at, updated_at
+	FROM library_roots`
+	if len(clauses) > 0 {
+		query += ` WHERE ` + strings.Join(clauses, ` AND `)
+	}
+	query += ` ORDER BY id ASC`
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	rows, err := sqlDB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list library roots: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]LibraryRoot, 0)
+	for rows.Next() {
+		r, err := scanLibraryRootRow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan library root: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate library roots: %w", err)
+	}
+	return out, nil
+}
+
+// UpdateLibraryRootStatus updates the online/offline status and offline_reason of a library root.
+func (d *DB) UpdateLibraryRootStatus(ctx context.Context, id int64, status, offlineReason string) error {
+	status = strings.ToLower(strings.TrimSpace(status))
+	if status == "" {
+		status = "online"
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
+		ctx,
+		`UPDATE library_roots SET status = ?, offline_reason = ?, updated_at = ? WHERE id = ?`,
+		status, strings.TrimSpace(offlineReason), time.Now().Unix(), id,
+	)
+	if err != nil {
+		return fmt.Errorf("update library root status %d: %w", id, err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// TouchLibraryRootScanned updates last_scanned_at, item_count, and total_bytes for a root.
+func (d *DB) TouchLibraryRootScanned(ctx context.Context, id int64, scannedAt int64, itemCount int, totalBytes int64) error {
+	if scannedAt <= 0 {
+		scannedAt = time.Now().Unix()
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
+		ctx,
+		`UPDATE library_roots SET last_scanned_at = ?, item_count = ?, total_bytes = ?, updated_at = ? WHERE id = ?`,
+		scannedAt, itemCount, totalBytes, time.Now().Unix(), id,
+	)
+	if err != nil {
+		return fmt.Errorf("touch library root scanned %d: %w", id, err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// DeleteLibraryRoot removes a root; when deleteItems is false, associated media_items are detached (root_id = 0) instead of deleted.
+func (d *DB) DeleteLibraryRoot(ctx context.Context, id int64, deleteItems bool) error {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if deleteItems {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM media_items WHERE root_id = ?`, id); err != nil {
+			return fmt.Errorf("delete root media items %d: %w", id, err)
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `UPDATE media_items SET root_id = 0, updated_at = ? WHERE root_id = ?`, time.Now().Unix(), id); err != nil {
+			return fmt.Errorf("detach root media items %d: %w", id, err)
+		}
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM library_roots WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("delete library root %d: %w", id, err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return tx.Commit()
+}
+
+func scanLibraryRootRow(s rowScanner) (LibraryRoot, error) {
+	var (
+		r     LibraryRoot
+		watch int
+	)
+	err := s.Scan(
+		&r.ID, &r.Name, &r.CategoryID, &r.Backend, &r.RootKind, &r.RootPath,
+		&r.OrganizeMode, &r.Status, &r.OfflineReason, &watch, &r.WatchIntervalSec,
+		&r.LastScannedAt, &r.ItemCount, &r.TotalBytes, &r.CreatedAt, &r.UpdatedAt,
+	)
+	if err != nil {
+		return r, err
+	}
+	r.WatchEnabled = watch != 0
+	return r, nil
+}
+
+// --- Media Items, Versions, Files, Assets ---
+
+// UpsertMediaItem inserts or updates a MediaItem keyed by ItemKey.
+func (d *DB) UpsertMediaItem(ctx context.Context, item *MediaItem) error {
+	if item == nil {
+		return errors.New("media item is nil")
+	}
+	item.CategoryID = strings.ToLower(strings.TrimSpace(item.CategoryID))
+	item.ItemKey = strings.TrimSpace(item.ItemKey)
+	if item.ItemKey == "" {
+		if normDir := normalizeMigrationPath(item.TargetDir); normDir != "" {
+			item.ItemKey = fmt.Sprintf("dir:%s:%s", item.CategoryID, strings.ToLower(normDir))
+		} else if item.Number != "" {
+			item.ItemKey = fmt.Sprintf("num:%s:%s", item.CategoryID, strings.ToUpper(strings.TrimSpace(item.Number)))
+		} else {
+			return errors.New("media item_key is required")
+		}
+	}
+	now := time.Now().Unix()
+	if item.IngestedAt == 0 {
+		item.IngestedAt = now
+	}
+	genresJSON, _ := marshalStringSlice(normalizeUserTags(item.Genres))
+	tagsJSON, _ := marshalStringSlice(normalizeUserTags(item.Tags))
+	actorsJSON, _ := marshalStringSlice(normalizeUserTags(item.Actors))
+	userTagsJSON, _ := marshalStringSlice(normalizeUserTags(item.UserTags))
+	lockedJSON, _ := marshalStringSlice(normalizeUserTags(item.LockedFields))
+	tracesJSON := strings.TrimSpace(item.FieldTracesJSON)
+	if tracesJSON == "" || !json.Valid([]byte(tracesJSON)) {
+		tracesJSON = "{}"
+	}
+	nfoUpdated := item.NFOUpdatedAt
+	if strings.TrimSpace(item.NFOXML) != "" && nfoUpdated == 0 {
+		nfoUpdated = now
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	err = sqlDB.QueryRowContext(
+		ctx,
+		`INSERT INTO media_items (
+			history_id, root_id, item_key, category_id, number, original_number,
+			title, original_title, translated_title, summary, original_summary, translated_summary,
+			provider, provider_id, homepage, release_date, year, runtime,
+			director, maker, label, series, genres_json, tags_json, actors_json,
+			user_rating, user_tags_json, suffix, quality_tier, has_subtitle,
+			is_uncensored, is_vr, is_hdr, target_dir, target_dir_id, primary_file_id,
+			file_size, nfo_xml, nfo_updated_at, locked_fields_json, field_traces_json,
+			emby_item_id, emby_status, link_status, ingested_at, created_at, updated_at
+		) VALUES (
+			?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+		)
+		ON CONFLICT(item_key) DO UPDATE SET
+			history_id = CASE WHEN excluded.history_id > 0 THEN excluded.history_id ELSE media_items.history_id END,
+			root_id = excluded.root_id,
+			category_id = excluded.category_id,
+			number = excluded.number,
+			original_number = excluded.original_number,
+			title = excluded.title,
+			original_title = excluded.original_title,
+			translated_title = excluded.translated_title,
+			summary = excluded.summary,
+			original_summary = excluded.original_summary,
+			translated_summary = excluded.translated_summary,
+			provider = excluded.provider,
+			provider_id = excluded.provider_id,
+			homepage = excluded.homepage,
+			release_date = excluded.release_date,
+			year = excluded.year,
+			runtime = excluded.runtime,
+			director = excluded.director,
+			maker = excluded.maker,
+			label = excluded.label,
+			series = excluded.series,
+			genres_json = excluded.genres_json,
+			tags_json = excluded.tags_json,
+			actors_json = excluded.actors_json,
+			user_rating = excluded.user_rating,
+			user_tags_json = excluded.user_tags_json,
+			suffix = excluded.suffix,
+			quality_tier = excluded.quality_tier,
+			has_subtitle = excluded.has_subtitle,
+			is_uncensored = excluded.is_uncensored,
+			is_vr = excluded.is_vr,
+			is_hdr = excluded.is_hdr,
+			target_dir = excluded.target_dir,
+			target_dir_id = excluded.target_dir_id,
+			primary_file_id = excluded.primary_file_id,
+			file_size = excluded.file_size,
+			nfo_xml = CASE WHEN excluded.nfo_xml != '' THEN excluded.nfo_xml ELSE media_items.nfo_xml END,
+			nfo_updated_at = CASE WHEN excluded.nfo_xml != '' THEN excluded.nfo_updated_at ELSE media_items.nfo_updated_at END,
+			locked_fields_json = CASE WHEN excluded.locked_fields_json != '[]' THEN excluded.locked_fields_json ELSE media_items.locked_fields_json END,
+			field_traces_json = CASE WHEN excluded.field_traces_json != '{}' THEN excluded.field_traces_json ELSE media_items.field_traces_json END,
+			emby_item_id = excluded.emby_item_id,
+			emby_status = excluded.emby_status,
+			link_status = excluded.link_status,
+			ingested_at = excluded.ingested_at,
+			updated_at = excluded.updated_at
+		RETURNING id, created_at, updated_at`,
+		item.HistoryID, item.RootID, item.ItemKey, item.CategoryID, strings.TrimSpace(item.Number), strings.TrimSpace(item.OriginalNumber),
+		strings.TrimSpace(item.Title), strings.TrimSpace(item.OriginalTitle), strings.TrimSpace(item.TranslatedTitle),
+		strings.TrimSpace(item.Summary), strings.TrimSpace(item.OriginalSummary), strings.TrimSpace(item.TranslatedSummary),
+		strings.TrimSpace(item.Provider), strings.TrimSpace(item.ProviderID), strings.TrimSpace(item.Homepage),
+		strings.TrimSpace(item.ReleaseDate), item.Year, item.Runtime,
+		strings.TrimSpace(item.Director), strings.TrimSpace(item.Maker), strings.TrimSpace(item.Label), strings.TrimSpace(item.Series),
+		genresJSON, tagsJSON, actorsJSON, item.UserRating, userTagsJSON,
+		strings.TrimSpace(item.Suffix), strings.TrimSpace(item.QualityTier), boolToInt(item.HasSubtitle),
+		boolToInt(item.IsUncensored), boolToInt(item.IsVR), boolToInt(item.IsHDR),
+		strings.TrimSpace(item.TargetDir), strings.TrimSpace(item.TargetDirID), strings.TrimSpace(item.PrimaryFileID),
+		item.FileSize, item.NFOXML, nfoUpdated, lockedJSON, tracesJSON,
+		strings.TrimSpace(item.EmbyItemID), strings.TrimSpace(item.EmbyStatus), strings.TrimSpace(item.LinkStatus),
+		item.IngestedAt, now, now,
+	).Scan(&item.ID, &item.CreatedAt, &item.UpdatedAt)
+	if err != nil {
+		return fmt.Errorf("upsert media item %q: %w", item.ItemKey, err)
+	}
+	return nil
+}
+
+// GetMediaItem fetches a MediaItem by ID.
+func (d *DB) GetMediaItem(ctx context.Context, id int64) (*MediaItem, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	row := sqlDB.QueryRowContext(ctx, `SELECT`+mediaItemSelectCols+` FROM media_items m WHERE m.id = ?`, id)
+	item, err := scanMediaItemRow(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, sql.ErrNoRows
+		}
+		return nil, fmt.Errorf("get media item %d: %w", id, err)
+	}
+	return &item, nil
+}
+
+// GetMediaItemByKey fetches a MediaItem by its unique ItemKey.
+func (d *DB) GetMediaItemByKey(ctx context.Context, key string) (*MediaItem, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	row := sqlDB.QueryRowContext(ctx, `SELECT`+mediaItemSelectCols+` FROM media_items m WHERE m.item_key = ?`, strings.TrimSpace(key))
+	item, err := scanMediaItemRow(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, sql.ErrNoRows
+		}
+		return nil, fmt.Errorf("get media item by key %q: %w", key, err)
+	}
+	return &item, nil
+}
+
+// QueryMediaItems returns paginated MediaItems matching f and the total count.
+func (d *DB) QueryMediaItems(ctx context.Context, f MediaFilter) ([]MediaItem, int, error) {
+	page := f.Page
+	if page <= 0 {
+		page = 1
+	}
+	pageSize := f.PageSize
+	if pageSize <= 0 {
+		pageSize = defaultPageSize
+	}
+	if pageSize > maxHistoryPageSize {
+		pageSize = maxHistoryPageSize
+	}
+
+	whereSQL, args := buildMediaWhere(f)
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, 0, err
+	}
+	defer d.connMu.RUnlock()
+
+	tx, err := sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
+
+	var total int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM media_items m `+whereSQL, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count media_items: %w", err)
+	}
+	if total == 0 || page-1 > (total-1)/pageSize {
+		return []MediaItem{}, total, nil
+	}
+
+	offset := (page - 1) * pageSize
+	queryArgs := append(append([]any{}, args...), pageSize, offset)
+	rows, err := tx.QueryContext(
+		ctx,
+		`SELECT`+mediaItemSelectCols+` FROM media_items m `+whereSQL+` ORDER BY m.ingested_at DESC, m.id DESC LIMIT ? OFFSET ?`,
+		queryArgs...,
+	)
+	if err != nil {
+		return nil, 0, fmt.Errorf("query media_items: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]MediaItem, 0)
+	for rows.Next() {
+		it, err := scanMediaItemRow(rows)
+		if err != nil {
+			return nil, 0, fmt.Errorf("scan media_item: %w", err)
+		}
+		out = append(out, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterate media_items: %w", err)
+	}
+	return out, total, nil
+}
+
+func buildMediaWhere(f MediaFilter) (string, []any) {
+	clauses := make([]string, 0, 8)
+	args := make([]any, 0, 14)
+
+	if f.RootID > 0 {
+		clauses = append(clauses, `m.root_id = ?`)
+		args = append(args, f.RootID)
+	}
+	if cat := strings.ToLower(strings.TrimSpace(f.CategoryID)); cat != "" {
+		clauses = append(clauses, `m.category_id = ?`)
+		args = append(args, cat)
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		pat := "%" + escapeLike(q) + "%"
+		clauses = append(clauses, `(m.number LIKE ? ESCAPE '\' OR m.original_number LIKE ? ESCAPE '\' OR m.title LIKE ? ESCAPE '\' OR m.original_title LIKE ? ESCAPE '\' OR m.translated_title LIKE ? ESCAPE '\' OR m.target_dir LIKE ? ESCAPE '\')`)
+		args = append(args, pat, pat, pat, pat, pat, pat)
+	}
+	if actor := strings.TrimSpace(f.Actor); actor != "" {
+		norm := NormalizeActorName(actor)
+		clauses = append(clauses, `(
+			EXISTS (
+				SELECT 1 FROM media_actors ma
+				JOIN actors a ON a.id = ma.actor_id
+				WHERE ma.media_item_id = m.id
+				  AND (a.name = ? OR a.normalized_name = ? OR (json_valid(a.aliases_json) AND EXISTS (SELECT 1 FROM json_each(a.aliases_json) WHERE json_each.value = ?)))
+			) OR (json_valid(m.actors_json) AND EXISTS (SELECT 1 FROM json_each(m.actors_json) WHERE json_each.value = ?))
+		)`)
+		args = append(args, actor, norm, actor, actor)
+	}
+	if tag := strings.TrimSpace(f.Tag); tag != "" {
+		clauses = append(clauses, `(
+			(json_valid(m.tags_json) AND EXISTS (SELECT 1 FROM json_each(m.tags_json) WHERE json_each.value = ?)) OR
+			(json_valid(m.user_tags_json) AND EXISTS (SELECT 1 FROM json_each(m.user_tags_json) WHERE json_each.value = ?))
+		)`)
+		args = append(args, tag, tag)
+	}
+	if qual := strings.TrimSpace(f.Quality); qual != "" {
+		if strings.EqualFold(qual, "unknown") || strings.EqualFold(qual, "none") {
+			clauses = append(clauses, `m.quality_tier = ''`)
+		} else {
+			clauses = append(clauses, `m.quality_tier = ? COLLATE NOCASE`)
+			args = append(args, qual)
+		}
+	}
+	if missing := strings.ToLower(strings.TrimSpace(f.MissingAssetKind)); missing != "" {
+		if missing == "any" {
+			clauses = append(clauses, `(
+				EXISTS (SELECT 1 FROM media_assets ma WHERE ma.media_item_id = m.id AND ma.status = 'missing') OR
+				NOT EXISTS (SELECT 1 FROM media_assets ma WHERE ma.media_item_id = m.id AND ma.kind = 'poster' AND ma.status = 'present') OR
+				NOT EXISTS (SELECT 1 FROM media_assets ma WHERE ma.media_item_id = m.id AND ma.kind = 'nfo' AND ma.status = 'present')
+			)`)
+		} else {
+			clauses = append(clauses, `NOT EXISTS (SELECT 1 FROM media_assets ma WHERE ma.media_item_id = m.id AND LOWER(ma.kind) = ? AND ma.status = 'present')`)
+			args = append(args, missing)
+		}
+	}
+	if f.HasSubtitle != nil {
+		if *f.HasSubtitle {
+			clauses = append(clauses, `m.has_subtitle = 1`)
+		} else {
+			clauses = append(clauses, `m.has_subtitle = 0`)
+		}
+	}
+
+	if len(clauses) == 0 {
+		return "", args
+	}
+	return "WHERE " + strings.Join(clauses, " AND "), args
+}
+
+// UpdateMediaLockedFields updates locked_fields_json on a MediaItem.
+func (d *DB) UpdateMediaLockedFields(ctx context.Context, id int64, lockedFields []string) error {
+	payload, err := marshalStringSlice(normalizeUserTags(lockedFields))
+	if err != nil {
+		return err
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
+		ctx,
+		`UPDATE media_items SET locked_fields_json = ?, updated_at = ? WHERE id = ?`,
+		payload, time.Now().Unix(), id,
+	)
+	if err != nil {
+		return fmt.Errorf("update locked fields %d: %w", id, err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// UpdateMediaFieldTraces updates field_traces_json on a MediaItem.
+func (d *DB) UpdateMediaFieldTraces(ctx context.Context, id int64, tracesJSON string) error {
+	trimmed := strings.TrimSpace(tracesJSON)
+	if trimmed == "" {
+		trimmed = "{}"
+	}
+	if !json.Valid([]byte(trimmed)) {
+		return errors.New("field_traces_json must be valid JSON")
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
+		ctx,
+		`UPDATE media_items SET field_traces_json = ?, updated_at = ? WHERE id = ?`,
+		trimmed, time.Now().Unix(), id,
+	)
+	if err != nil {
+		return fmt.Errorf("update field traces %d: %w", id, err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// UpdateMediaNFOCache persists the latest generated or parsed movie.nfo XML on a MediaItem.
+func (d *DB) UpdateMediaNFOCache(ctx context.Context, id int64, nfoXML string) error {
+	now := time.Now().Unix()
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
+		ctx,
+		`UPDATE media_items SET nfo_xml = ?, nfo_updated_at = ?, updated_at = ? WHERE id = ?`,
+		nfoXML, now, now, id,
+	)
+	if err != nil {
+		return fmt.Errorf("update nfo cache %d: %w", id, err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// DetachMediaItemFromRoot unlinks a MediaItem from its LibraryRoot (root_id = 0) without deleting it.
+func (d *DB) DetachMediaItemFromRoot(ctx context.Context, id int64) error {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(ctx, `UPDATE media_items SET root_id = 0, updated_at = ? WHERE id = ?`, time.Now().Unix(), id)
+	if err != nil {
+		return fmt.Errorf("detach media item %d: %w", id, err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// DeleteMediaItem permanently deletes a MediaItem and cascades to versions, files, assets, and actor links.
+func (d *DB) DeleteMediaItem(ctx context.Context, id int64) error {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(ctx, `DELETE FROM media_items WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("delete media item %d: %w", id, err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// UpsertMediaVersion creates or updates a MediaVersion keyed by (media_item_id, version_key).
+func (d *DB) UpsertMediaVersion(ctx context.Context, v *MediaVersion) error {
+	if v == nil || v.MediaItemID <= 0 {
+		return errors.New("media version requires positive media_item_id")
+	}
+	v.VersionKey = strings.TrimSpace(v.VersionKey)
+	if v.VersionKey == "" {
+		v.VersionKey = "default"
+	}
+	now := time.Now().Unix()
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	err = sqlDB.QueryRowContext(
+		ctx,
+		`INSERT INTO media_versions (
+			media_item_id, version_key, label, quality_tier, resolution, codec,
+			has_subtitle, is_uncensored, is_primary, total_size, target_dir, fingerprint,
+			created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(media_item_id, version_key) DO UPDATE SET
+			label = excluded.label,
+			quality_tier = excluded.quality_tier,
+			resolution = excluded.resolution,
+			codec = excluded.codec,
+			has_subtitle = excluded.has_subtitle,
+			is_uncensored = excluded.is_uncensored,
+			is_primary = excluded.is_primary,
+			total_size = excluded.total_size,
+			target_dir = excluded.target_dir,
+			fingerprint = excluded.fingerprint,
+			updated_at = excluded.updated_at
+		RETURNING id, created_at, updated_at`,
+		v.MediaItemID, v.VersionKey, strings.TrimSpace(v.Label), strings.TrimSpace(v.QualityTier),
+		strings.TrimSpace(v.Resolution), strings.TrimSpace(v.Codec), boolToInt(v.HasSubtitle),
+		boolToInt(v.IsUncensored), boolToInt(v.IsPrimary), v.TotalSize,
+		strings.TrimSpace(v.TargetDir), strings.TrimSpace(v.Fingerprint), now, now,
+	).Scan(&v.ID, &v.CreatedAt, &v.UpdatedAt)
+	if err != nil {
+		return fmt.Errorf("upsert media version: %w", err)
+	}
+	return nil
+}
+
+// ListMediaVersions returns all versions attached to mediaItemID.
+func (d *DB) ListMediaVersions(ctx context.Context, mediaItemID int64) ([]MediaVersion, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	rows, err := sqlDB.QueryContext(
+		ctx,
+		`SELECT id, media_item_id, version_key, label, quality_tier, resolution, codec,
+			has_subtitle, is_uncensored, is_primary, total_size, target_dir, fingerprint,
+			created_at, updated_at
+		FROM media_versions WHERE media_item_id = ? ORDER BY is_primary DESC, id ASC`,
+		mediaItemID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list media versions: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]MediaVersion, 0)
+	for rows.Next() {
+		var (
+			v                                 MediaVersion
+			hasSubInt, isUncenInt, primaryInt int
+		)
+		if err := rows.Scan(
+			&v.ID, &v.MediaItemID, &v.VersionKey, &v.Label, &v.QualityTier, &v.Resolution, &v.Codec,
+			&hasSubInt, &isUncenInt, &primaryInt, &v.TotalSize, &v.TargetDir, &v.Fingerprint,
+			&v.CreatedAt, &v.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan media version: %w", err)
+		}
+		v.HasSubtitle = hasSubInt != 0
+		v.IsUncensored = isUncenInt != 0
+		v.IsPrimary = primaryInt != 0
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// UpsertMediaFile inserts or updates a MediaFile keyed by FileKey.
+func (d *DB) UpsertMediaFile(ctx context.Context, f *MediaFile) error {
+	if f == nil || f.MediaItemID <= 0 {
+		return errors.New("media file requires positive media_item_id")
+	}
+	f.FileKey = strings.TrimSpace(f.FileKey)
+	if f.FileKey == "" {
+		f.FileKey = fmt.Sprintf("item:%d:file:%s", f.MediaItemID, strings.ToLower(strings.TrimSpace(f.FileName)))
+	}
+	if strings.TrimSpace(f.Kind) == "" {
+		f.Kind = "video"
+	}
+	qJSON := strings.TrimSpace(f.QualityJSON)
+	if qJSON == "" || !json.Valid([]byte(qJSON)) {
+		qJSON = "{}"
+	}
+	now := time.Now().Unix()
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	err = sqlDB.QueryRowContext(
+		ctx,
+		`INSERT INTO media_files (
+			media_item_id, version_id, file_key, kind, file_name, file_path,
+			storage_file_id, size, part, lang, fingerprint, quality_json, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(file_key) DO UPDATE SET
+			media_item_id = excluded.media_item_id,
+			version_id = excluded.version_id,
+			kind = excluded.kind,
+			file_name = excluded.file_name,
+			file_path = excluded.file_path,
+			storage_file_id = excluded.storage_file_id,
+			size = excluded.size,
+			part = excluded.part,
+			lang = excluded.lang,
+			fingerprint = excluded.fingerprint,
+			quality_json = excluded.quality_json,
+			updated_at = excluded.updated_at
+		RETURNING id, created_at, updated_at`,
+		f.MediaItemID, f.VersionID, f.FileKey, strings.ToLower(strings.TrimSpace(f.Kind)),
+		strings.TrimSpace(f.FileName), strings.TrimSpace(f.FilePath), strings.TrimSpace(f.StorageFileID),
+		f.Size, f.Part, strings.TrimSpace(f.Lang), strings.TrimSpace(f.Fingerprint), qJSON, now, now,
+	).Scan(&f.ID, &f.CreatedAt, &f.UpdatedAt)
+	if err != nil {
+		return fmt.Errorf("upsert media file %q: %w", f.FileKey, err)
+	}
+	return nil
+}
+
+// ListMediaFiles returns all files attached to mediaItemID.
+func (d *DB) ListMediaFiles(ctx context.Context, mediaItemID int64) ([]MediaFile, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	rows, err := sqlDB.QueryContext(
+		ctx,
+		`SELECT id, media_item_id, version_id, file_key, kind, file_name, file_path,
+			storage_file_id, size, part, lang, fingerprint, quality_json, created_at, updated_at
+		FROM media_files WHERE media_item_id = ? ORDER BY kind ASC, part ASC, id ASC`,
+		mediaItemID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list media files: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]MediaFile, 0)
+	for rows.Next() {
+		var f MediaFile
+		if err := rows.Scan(
+			&f.ID, &f.MediaItemID, &f.VersionID, &f.FileKey, &f.Kind, &f.FileName, &f.FilePath,
+			&f.StorageFileID, &f.Size, &f.Part, &f.Lang, &f.Fingerprint, &f.QualityJSON,
+			&f.CreatedAt, &f.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan media file: %w", err)
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// UpsertMediaAsset creates or updates a MediaAsset keyed by (media_item_id, kind, asset_key).
+func (d *DB) UpsertMediaAsset(ctx context.Context, a *MediaAsset) error {
+	if a == nil || a.MediaItemID <= 0 {
+		return errors.New("media asset requires positive media_item_id")
+	}
+	a.Kind = strings.ToLower(strings.TrimSpace(a.Kind))
+	if a.Kind == "" {
+		return errors.New("media asset kind is required")
+	}
+	a.AssetKey = strings.TrimSpace(a.AssetKey)
+	if a.AssetKey == "" {
+		a.AssetKey = a.Kind
+	}
+	a.Status = strings.ToLower(strings.TrimSpace(a.Status))
+	if a.Status == "" {
+		a.Status = "present"
+	}
+	now := time.Now().Unix()
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	err = sqlDB.QueryRowContext(
+		ctx,
+		`INSERT INTO media_assets (
+			media_item_id, kind, asset_key, source_url, local_path, cloud_file_id,
+			cache_file, width, height, size, status, provider, error_msg, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(media_item_id, kind, asset_key) DO UPDATE SET
+			source_url = excluded.source_url,
+			local_path = excluded.local_path,
+			cloud_file_id = excluded.cloud_file_id,
+			cache_file = excluded.cache_file,
+			width = excluded.width,
+			height = excluded.height,
+			size = excluded.size,
+			status = excluded.status,
+			provider = excluded.provider,
+			error_msg = excluded.error_msg,
+			updated_at = excluded.updated_at
+		RETURNING id, updated_at`,
+		a.MediaItemID, a.Kind, a.AssetKey, strings.TrimSpace(a.SourceURL), strings.TrimSpace(a.LocalPath),
+		strings.TrimSpace(a.CloudFileID), strings.TrimSpace(a.CacheFile), a.Width, a.Height, a.Size,
+		a.Status, strings.TrimSpace(a.Provider), strings.TrimSpace(a.ErrorMsg), now,
+	).Scan(&a.ID, &a.UpdatedAt)
+	if err != nil {
+		return fmt.Errorf("upsert media asset: %w", err)
+	}
+	return nil
+}
+
+// ListMediaAssets returns all assets recorded for mediaItemID.
+func (d *DB) ListMediaAssets(ctx context.Context, mediaItemID int64) ([]MediaAsset, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	rows, err := sqlDB.QueryContext(
+		ctx,
+		`SELECT id, media_item_id, kind, asset_key, source_url, local_path, cloud_file_id,
+			cache_file, width, height, size, status, provider, error_msg, updated_at
+		FROM media_assets WHERE media_item_id = ? ORDER BY kind ASC, asset_key ASC, id ASC`,
+		mediaItemID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list media assets: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]MediaAsset, 0)
+	for rows.Next() {
+		var a MediaAsset
+		if err := rows.Scan(
+			&a.ID, &a.MediaItemID, &a.Kind, &a.AssetKey, &a.SourceURL, &a.LocalPath,
+			&a.CloudFileID, &a.CacheFile, &a.Width, &a.Height, &a.Size, &a.Status,
+			&a.Provider, &a.ErrorMsg, &a.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan media asset: %w", err)
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// GetMissingAssetsSummary returns counts of media items missing each standard asset kind for backfill dashboards.
+func (d *DB) GetMissingAssetsSummary(ctx context.Context, rootID int64, categoryID string) (MissingAssetSummary, error) {
+	kinds := []string{"poster", "thumb", "fanart", "extrafanart", "trailer", "nfo", "subtitle"}
+	sum := MissingAssetSummary{
+		MissingByKind: make(map[string]int, len(kinds)),
+	}
+	for _, k := range kinds {
+		sum.MissingByKind[k] = 0
+	}
+
+	clauses := make([]string, 0, 2)
+	args := make([]any, 0, 2)
+	if rootID > 0 {
+		clauses = append(clauses, `m.root_id = ?`)
+		args = append(args, rootID)
+	}
+	if c := strings.ToLower(strings.TrimSpace(categoryID)); c != "" {
+		clauses = append(clauses, `m.category_id = ?`)
+		args = append(args, c)
+	}
+	whereSQL := ""
+	if len(clauses) > 0 {
+		whereSQL = "WHERE " + strings.Join(clauses, " AND ")
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return sum, err
+	}
+	defer d.connMu.RUnlock()
+
+	tx, err := sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return sum, err
+	}
+	defer tx.Rollback()
+
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM media_items m `+whereSQL, args...).Scan(&sum.TotalItems); err != nil {
+		return sum, fmt.Errorf("count items for missing assets summary: %w", err)
+	}
+	if sum.TotalItems == 0 {
+		return sum, nil
+	}
+
+	// Count present items per kind in one query.
+	presentMap := make(map[string]int, len(kinds))
+	rows, err := tx.QueryContext(
+		ctx,
+		`SELECT LOWER(ma.kind), COUNT(DISTINCT m.id)
+		FROM media_items m
+		JOIN media_assets ma ON ma.media_item_id = m.id AND ma.status = 'present'
+		`+whereSQL+`
+		GROUP BY LOWER(ma.kind)`,
+		args...,
+	)
+	if err != nil {
+		return sum, fmt.Errorf("query present asset counts: %w", err)
+	}
+	for rows.Next() {
+		var kind string
+		var cnt int
+		if err := rows.Scan(&kind, &cnt); err != nil {
+			rows.Close()
+			return sum, err
+		}
+		presentMap[kind] = cnt
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return sum, err
+	}
+	rows.Close()
+
+	for _, k := range kinds {
+		missing := sum.TotalItems - presentMap[k]
+		if missing < 0 {
+			missing = 0
+		}
+		sum.MissingByKind[k] = missing
+	}
+
+	coreClause := `(
+		NOT EXISTS (SELECT 1 FROM media_assets ma WHERE ma.media_item_id = m.id AND ma.kind = 'poster' AND ma.status = 'present') OR
+		NOT EXISTS (SELECT 1 FROM media_assets ma WHERE ma.media_item_id = m.id AND ma.kind = 'fanart' AND ma.status = 'present') OR
+		NOT EXISTS (SELECT 1 FROM media_assets ma WHERE ma.media_item_id = m.id AND ma.kind = 'nfo' AND ma.status = 'present')
+	)`
+	coreWhere := "WHERE " + coreClause
+	if len(clauses) > 0 {
+		coreWhere = whereSQL + " AND " + coreClause
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM media_items m `+coreWhere, args...).Scan(&sum.ItemsMissingCore); err != nil {
+		return sum, fmt.Errorf("count core missing items: %w", err)
+	}
+	return sum, nil
+}
+
+func scanMediaItemRow(s rowScanner) (MediaItem, error) {
+	var (
+		it                                                MediaItem
+		genresJSON, tagsJSON, actorsJSON, userTagsJSON    string
+		lockedJSON                                        string
+		hasSubInt, isUncenInt, isVRInt, isHDRInt          int
+	)
+	err := s.Scan(
+		&it.ID, &it.HistoryID, &it.RootID, &it.ItemKey, &it.CategoryID, &it.Number, &it.OriginalNumber,
+		&it.Title, &it.OriginalTitle, &it.TranslatedTitle, &it.Summary, &it.OriginalSummary, &it.TranslatedSummary,
+		&it.Provider, &it.ProviderID, &it.Homepage, &it.ReleaseDate, &it.Year, &it.Runtime,
+		&it.Director, &it.Maker, &it.Label, &it.Series, &genresJSON, &tagsJSON, &actorsJSON,
+		&it.UserRating, &userTagsJSON, &it.Suffix, &it.QualityTier, &hasSubInt,
+		&isUncenInt, &isVRInt, &isHDRInt, &it.TargetDir, &it.TargetDirID, &it.PrimaryFileID,
+		&it.FileSize, &it.NFOXML, &it.NFOUpdatedAt, &lockedJSON, &it.FieldTracesJSON,
+		&it.EmbyItemID, &it.EmbyStatus, &it.LinkStatus, &it.IngestedAt, &it.CreatedAt, &it.UpdatedAt,
+	)
+	if err != nil {
+		return it, err
+	}
+	it.Genres = unmarshalStringSlice(genresJSON)
+	it.Tags = unmarshalStringSlice(tagsJSON)
+	it.Actors = unmarshalStringSlice(actorsJSON)
+	it.UserTags = unmarshalStringSlice(userTagsJSON)
+	it.LockedFields = unmarshalStringSlice(lockedJSON)
+	it.HasSubtitle = hasSubInt != 0
+	it.IsUncensored = isUncenInt != 0
+	it.IsVR = isVRInt != 0
+	it.IsHDR = isHDRInt != 0
+	return it, nil
+}

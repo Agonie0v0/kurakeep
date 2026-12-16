@@ -81,6 +81,7 @@ export function RewashTab() {
         .filter(isActionableRewash)
         .map((it) => it.history_id);
       setSelectedIds(new Set(defaultIds));
+
     } catch (err) {
       toast.error('批量重命名预览失败', getErrorMessage(err));
     } finally {

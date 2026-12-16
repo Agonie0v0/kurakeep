@@ -27,14 +27,20 @@ import {
   EmbyServerSection,
 } from './settings/EmbySection';
 import {
+  DEFAULT_REPLACEMENT_CONFIG,
   EngineCoreSection,
   EngineDeadlinkSection,
   EnginePolicySection,
+  EngineReplacementSection,
 } from './settings/EngineSection';
 import { Block, Divider } from './settings/fields';
 import {
+  DEFAULT_ARTWORK_CONFIG,
+  DEFAULT_SUBTITLE_CONFIG,
   MediaAiSection,
+  MediaArtworkSection,
   MediaCoverSection,
+  MediaSubtitleSection,
   parseCapturePercents,
 } from './settings/MediaSection';
 import {
@@ -44,7 +50,17 @@ import {
   NotifyTelegramSection,
   NotifyWebhookSection,
 } from './settings/NotifySection';
-import { DEFAULT_TPDB_CONFIG, ScrapeSection } from './settings/ScrapeSection';
+import { DEFAULT_OPENAPI_CONFIG } from './settings/OpenApiSection';
+import {
+  DEFAULT_SCRAPER_CONFIG,
+  DEFAULT_TPDB_CONFIG,
+  DEFAULT_TRANSLATOR_CONFIG,
+  EMPTY_PROVIDER_SECRET,
+  ScrapeSection,
+  buildScraperDraftPatch,
+  buildTranslatorDraftPatch,
+  type ProviderSecretInputs,
+} from './settings/ScrapeSection';
 import { SecuritySection } from './settings/SecuritySection';
 import {
   StorageSection,
@@ -61,7 +77,6 @@ export type SettingsSubRoute = SettingsTabId;
 /** 兼容旧版 SettingsTab 导出 */
 export type SettingsTab =
   | 'storage'
-  | 'metatube'
   | 'media'
   | 'engine'
   | 'notify'
@@ -111,7 +126,6 @@ function mapTabToSubRoute(tab?: SettingsTab): SettingsSubRoute {
     case 'system':
       return 'system';
     case 'storage':
-    case 'metatube':
     default:
       return 'storage';
   }
@@ -133,7 +147,6 @@ function mapTabToAnchor(tab?: SettingsTab | SettingsTabId): AnchorSectionId {
     case 'system':
       return 'sec-system';
     case 'storage':
-    case 'metatube':
     default:
       return 'sec-storage';
   }
@@ -165,8 +178,11 @@ export interface SettingsPageProps {
 interface SecretInputs {
   cd2Token: string;
   cookies115: string;
-  metatubeToken: string;
+  providerSecrets: Record<string, ProviderSecretInputs>;
   tpdbApiKey: string;
+  translatorApiKey: string;
+  opensubtitlesApiKey: string;
+  openapiWebhookSecret: string;
   aiApiKey: string;
   telegramBotToken: string;
   barkKey: string;
@@ -177,8 +193,11 @@ interface SecretInputs {
 const EMPTY_SECRETS: SecretInputs = {
   cd2Token: '',
   cookies115: '',
-  metatubeToken: '',
+  providerSecrets: {},
   tpdbApiKey: '',
+  translatorApiKey: '',
+  opensubtitlesApiKey: '',
+  openapiWebhookSecret: '',
   aiApiKey: '',
   telegramBotToken: '',
   barkKey: '',
@@ -222,24 +241,69 @@ function editableSettings(
     ...DEFAULT_TPDB_CONFIG,
     ...(config.tpdb ?? {}),
   };
+  const scraperCfg = {
+    ...DEFAULT_SCRAPER_CONFIG,
+    ...(config.scraper ?? {}),
+  };
+  const translatorCfg = {
+    ...DEFAULT_TRANSLATOR_CONFIG,
+    ...(config.translator ?? {}),
+  };
+  const artworkCfg = {
+    ...DEFAULT_ARTWORK_CONFIG,
+    ...(config.artwork ?? {}),
+  };
+  const subtitleCfg = {
+    ...DEFAULT_SUBTITLE_CONFIG,
+    ...(config.subtitle ?? {}),
+  };
+  const replacementCfg = {
+    ...DEFAULT_REPLACEMENT_CONFIG,
+    ...(config.replacement ?? {}),
+  };
+  const openapiCfg = {
+    ...DEFAULT_OPENAPI_CONFIG,
+    ...(config.openapi ?? {}),
+  };
+  const effectiveProviderSecrets: Record<string, ProviderSecretInputs> = {
+    ...secrets.providerSecrets,
+    ...(secrets.tpdbApiKey.trim()
+      ? {
+          TPDB: {
+            ...(secrets.providerSecrets.TPDB ?? EMPTY_PROVIDER_SECRET),
+            api_key: secrets.tpdbApiKey.trim(),
+          },
+        }
+      : {}),
+  };
 
   const patch: AppConfigPatch = {
     backend: config.backend,
     cd2_address: config.cd2_address,
+    local_root: config.local_root,
     mixed_inbox: config.mixed_inbox,
     jav_inbox: syncedConfig.jav_inbox,
     cn_inbox: syncedConfig.cn_inbox,
     jav_library: syncedConfig.jav_library,
     cn_library: syncedConfig.cn_library,
     categories: categoriesPayload,
-    metatube: {
-      enabled: config.metatube.enabled,
-      base_url: config.metatube.base_url,
-      timeout_sec: config.metatube.timeout_sec,
-      translate_title: config.metatube.translate_title,
-      translate_target: config.metatube.translate_target,
-      provider_priority: config.metatube.provider_priority,
-      on_scrape_fail: config.metatube.on_scrape_fail,
+    scraper: buildScraperDraftPatch(scraperCfg, effectiveProviderSecrets),
+    translator: buildTranslatorDraftPatch(translatorCfg, secrets.translatorApiKey),
+    artwork: artworkCfg,
+    subtitle: {
+      enabled: subtitleCfg.enabled,
+      match_local: subtitleCfg.match_local,
+      online_enabled: subtitleCfg.online_enabled,
+      online_providers: subtitleCfg.online_providers,
+      preferred_langs: subtitleCfg.preferred_langs,
+      auto_backfill: subtitleCfg.auto_backfill,
+    },
+    replacement: replacementCfg,
+    openapi: {
+      enabled: openapiCfg.enabled,
+      default_rate_limit_rpm: openapiCfg.default_rate_limit_rpm,
+      allow_organize_submit: openapiCfg.allow_organize_submit,
+      webhook_url: openapiCfg.webhook_url,
     },
     tpdb: {
       enabled: tpdbCfg.enabled,
@@ -286,11 +350,14 @@ function editableSettings(
 
   if (secrets.cd2Token.trim()) patch.cd2_token = secrets.cd2Token.trim();
   if (secrets.cookies115.trim()) patch.cookies_115 = secrets.cookies115.trim();
-  if (secrets.metatubeToken.trim() && patch.metatube) {
-    patch.metatube.token = secrets.metatubeToken.trim();
-  }
   if (secrets.tpdbApiKey.trim() && patch.tpdb) {
     patch.tpdb.api_key = secrets.tpdbApiKey.trim();
+  }
+  if (secrets.opensubtitlesApiKey.trim() && patch.subtitle) {
+    patch.subtitle.opensubtitles_api_key = secrets.opensubtitlesApiKey.trim();
+  }
+  if (secrets.openapiWebhookSecret.trim() && patch.openapi) {
+    patch.openapi.webhook_secret = secrets.openapiWebhookSecret.trim();
   }
   if (secrets.aiApiKey.trim() && patch.ai) {
     patch.ai.api_key = secrets.aiApiKey.trim();
@@ -312,7 +379,21 @@ function editableSettings(
 
 function changedSettings(before: AppConfigPatch, after: AppConfigPatch): AppConfigPatch {
   const patch = changedFields(before, after);
-  for (const section of ['metatube', 'tpdb', 'engine', 'ai', 'cover', 'notify', 'emby', 'deadlink'] as const) {
+  for (const section of [
+    'scraper',
+    'translator',
+    'artwork',
+    'subtitle',
+    'replacement',
+    'openapi',
+    'tpdb',
+    'engine',
+    'ai',
+    'cover',
+    'notify',
+    'emby',
+    'deadlink',
+  ] as const) {
     const updated = patch[section];
     if (updated) patch[section] = changedFields(before[section], updated);
   }
@@ -367,6 +448,7 @@ export function SettingsPage({
       const cfg: PublicAppConfig = applyCategoriesSync(
         {
           ...rawCfg,
+          local_root: rawCfg.local_root ?? '',
           engine: {
             ...rawCfg.engine,
             diagnostics_cache_min: rawCfg.engine?.diagnostics_cache_min ?? 30,
@@ -374,6 +456,34 @@ export function SettingsPage({
           tpdb: {
             ...DEFAULT_TPDB_CONFIG,
             ...(rawCfg.tpdb ?? {}),
+          },
+          scraper: {
+            ...DEFAULT_SCRAPER_CONFIG,
+            ...(rawCfg.scraper ?? {}),
+            providers: {
+              ...DEFAULT_SCRAPER_CONFIG.providers,
+              ...(rawCfg.scraper?.providers ?? {}),
+            },
+          },
+          translator: {
+            ...DEFAULT_TRANSLATOR_CONFIG,
+            ...(rawCfg.translator ?? {}),
+          },
+          artwork: {
+            ...DEFAULT_ARTWORK_CONFIG,
+            ...(rawCfg.artwork ?? {}),
+          },
+          subtitle: {
+            ...DEFAULT_SUBTITLE_CONFIG,
+            ...(rawCfg.subtitle ?? {}),
+          },
+          replacement: {
+            ...DEFAULT_REPLACEMENT_CONFIG,
+            ...(rawCfg.replacement ?? {}),
+          },
+          openapi: {
+            ...DEFAULT_OPENAPI_CONFIG,
+            ...(rawCfg.openapi ?? {}),
           },
         },
         normalizedCategories,
@@ -558,6 +668,8 @@ export function SettingsPage({
                           (config.backend !== baselineConfig.backend ||
                             config.cd2_address.trim() !==
                               baselineConfig.cd2_address.trim() ||
+                            (config.local_root ?? '').trim() !==
+                              (baselineConfig.local_root ?? '').trim() ||
                             secrets.cd2Token.trim() !== '' ||
                             secrets.cookies115.trim() !== ''),
                       );
@@ -591,19 +703,36 @@ export function SettingsPage({
                   />
                 </Panel>
                 <Panel>
-                  <details className="setup-fold">
-                    <summary>影片资料源</summary>
+                  <details className="setup-fold" open>
+                    <summary>刮削引擎、翻译与开放接口（KuraKeep 2.0）</summary>
                     <div className="stack">
                       <ScrapeSection
                         config={config}
-                        metatubeTokenInput={secrets.metatubeToken}
+                        providerSecrets={secrets.providerSecrets}
                         tpdbApiKeyInput={secrets.tpdbApiKey}
+                        translatorApiKeyInput={secrets.translatorApiKey}
+                        openapiWebhookSecretInput={secrets.openapiWebhookSecret}
                         onChange={setConfig}
-                        onTokenChange={(metatubeToken) =>
-                          setSecrets((s) => ({ ...s, metatubeToken }))
+                        onProviderSecretChange={(providerId, field, val) =>
+                          setSecrets((s) => ({
+                            ...s,
+                            providerSecrets: {
+                              ...s.providerSecrets,
+                              [providerId]: {
+                                ...(s.providerSecrets[providerId] ?? EMPTY_PROVIDER_SECRET),
+                                [field]: val,
+                              },
+                            },
+                          }))
                         }
                         onTpdbApiKeyChange={(tpdbApiKey) =>
                           setSecrets((s) => ({ ...s, tpdbApiKey }))
+                        }
+                        onTranslatorApiKeyChange={(translatorApiKey) =>
+                          setSecrets((s) => ({ ...s, translatorApiKey }))
+                        }
+                        onOpenapiWebhookSecretChange={(openapiWebhookSecret) =>
+                          setSecrets((s) => ({ ...s, openapiWebhookSecret }))
                         }
                       />
                     </div>
@@ -636,6 +765,9 @@ export function SettingsPage({
                     <EnginePolicySection config={config} onChange={setConfig} />
                   </Panel>
                   <Panel>
+                    <EngineReplacementSection config={config} onChange={setConfig} />
+                  </Panel>
+                  <Panel>
                     <EngineDeadlinkSection config={config} onChange={setConfig} />
                   </Panel>
                 </div>
@@ -657,24 +789,38 @@ export function SettingsPage({
             {config ? (
               <div className="settings-grid-2">
                 <Panel>
-                  <MediaCoverSection
+                  <MediaArtworkSection config={config} onChange={setConfig} />
+                  <Divider />
+                  <MediaSubtitleSection
                     config={config}
-                    capturePercentsText={capturePercentsText}
-                    ffmpegAvailable={Boolean(versionInfo?.ffmpeg_available)}
+                    opensubtitlesApiKeyInput={secrets.opensubtitlesApiKey}
                     onChange={setConfig}
-                    onCapturePercentsChange={setCapturePercentsText}
-                  />
-                </Panel>
-                <Panel>
-                  <MediaAiSection
-                    config={config}
-                    aiApiKeyInput={secrets.aiApiKey}
-                    onChange={setConfig}
-                    onAiApiKeyChange={(aiApiKey) =>
-                      setSecrets((s) => ({ ...s, aiApiKey }))
+                    onOpensubtitlesApiKeyChange={(opensubtitlesApiKey) =>
+                      setSecrets((s) => ({ ...s, opensubtitlesApiKey }))
                     }
                   />
                 </Panel>
+                <div className="settings-col">
+                  <Panel>
+                    <MediaCoverSection
+                      config={config}
+                      capturePercentsText={capturePercentsText}
+                      ffmpegAvailable={Boolean(versionInfo?.ffmpeg_available)}
+                      onChange={setConfig}
+                      onCapturePercentsChange={setCapturePercentsText}
+                    />
+                  </Panel>
+                  <Panel>
+                    <MediaAiSection
+                      config={config}
+                      aiApiKeyInput={secrets.aiApiKey}
+                      onChange={setConfig}
+                      onAiApiKeyChange={(aiApiKey) =>
+                        setSecrets((s) => ({ ...s, aiApiKey }))
+                      }
+                    />
+                  </Panel>
+                </div>
               </div>
             ) : (
               renderSectionPlaceholder()

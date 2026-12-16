@@ -5,6 +5,8 @@ import (
 	"encoding/xml"
 	"errors"
 	"strings"
+
+	"github.com/Agonie0v0/kurakeep/internal/nfo"
 )
 
 const nfoXMLHeader = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + "\n"
@@ -107,4 +109,29 @@ func sanitizeXMLText(s string) string {
 		}
 		return -1
 	}, s)
+}
+
+// RenderMovieNFO renders a full-featured nfo.Document (actors, genres, ratings, unknown nodes...) into
+// Emby/Jellyfin/Kodi movie.nfo bytes. RenderCNNFO remains the lightweight renderer for CN media.
+func RenderMovieNFO(doc *nfo.Document) ([]byte, error) {
+	if doc == nil {
+		return nil, errors.New("NFO 文档为空")
+	}
+	return nfo.Render(doc)
+}
+
+// MergeMovieNFO merges an existing movie.nfo (may be empty or unparsable, in which case incoming wins) with a freshly
+// scraped document: user-locked fields, <lockdata>, <dateadded> and unknown XML nodes of the existing file are
+// preserved. It returns the rendered XML bytes.
+func MergeMovieNFO(existingXML []byte, incoming *nfo.Document, lockedFields []string) ([]byte, error) {
+	if incoming == nil {
+		return nil, errors.New("NFO 文档为空")
+	}
+	var existing *nfo.Document
+	if len(bytes.TrimSpace(existingXML)) > 0 {
+		if doc, err := nfo.Parse(existingXML); err == nil {
+			existing = doc
+		}
+	}
+	return nfo.Render(nfo.MergeLocked(existing, incoming, lockedFields))
 }

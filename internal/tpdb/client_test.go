@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Agonie0v0/kurakeep/internal/metatube"
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
 )
 
 func TestNewClientDefaults(t *testing.T) {
@@ -395,8 +395,8 @@ func TestGetSceneCompatibleFormats(t *testing.T) {
 
 		c := NewClient(srv.URL, "key", 5*time.Second)
 		_, err := c.GetScene(context.Background(), "missing-id")
-		if !errors.Is(err, metatube.ErrNotFound) {
-			t.Fatalf("err = %v, want metatube.ErrNotFound", err)
+		if !errors.Is(err, metadata.ErrNotFound) {
+			t.Fatalf("err = %v, want metadata.ErrNotFound", err)
 		}
 	})
 }
@@ -510,8 +510,8 @@ func TestScrapeFilenameFlows(t *testing.T) {
 
 		c := NewClient(srv.URL, "key", 5*time.Second)
 		_, err := c.ScrapeFilename(context.Background(), "Unknown.Clip.1080p.mp4")
-		if !errors.Is(err, metatube.ErrNotFound) {
-			t.Fatalf("err = %v, want metatube.ErrNotFound", err)
+		if !errors.Is(err, metadata.ErrNotFound) {
+			t.Fatalf("err = %v, want metadata.ErrNotFound", err)
 		}
 	})
 }

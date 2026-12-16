@@ -133,13 +133,18 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
     id: 'governance',
     name: '媒体库维护',
     icon: ShieldCheck,
-    keywords: '库治理 查重 批量重命名 死链 emby governance',
+    keywords: '重复文件 智能洗版 库治理 查重 批量重命名 死链 emby governance replacement',
     defaultTab: 'duplicates',
     tabs: [
       {
         id: 'duplicates',
         label: '重复文件',
         keywords: '查重 重复文件 去重 指纹 duplicates',
+      },
+      {
+        id: 'replacement',
+        label: '智能洗版',
+        keywords: '洗版 升级 画质 回收 恢复 replacement',
       },
       {
         id: 'rewash',
@@ -162,13 +167,13 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
     id: 'explorer',
     name: '云盘文件',
     icon: FolderOpen,
-    keywords: '云盘浏览 文件浏览 目录 CD2 115 垃圾清理 explorer',
+    keywords: '云盘浏览 文件浏览 本地目录 目录 CD2 115 垃圾清理 explorer',
   },
   {
     id: 'sandbox',
     name: '规则测试',
     icon: FlaskConical,
-    keywords: '测试沙盒 刮削 metatube 沙盒 规则回放 sandbox lab',
+    keywords: '测试沙盒 刮削 builtin 内置多源 沙盒 规则回放 sandbox lab',
     defaultTab: 'sandbox',
     tabs: [
       {
@@ -179,7 +184,7 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
       {
         id: 'search',
         label: '搜索资料',
-        keywords: '番号直搜 刮削源 FANZA JAVBUS JAVDB TPDB search metatube',
+        keywords: '番号直搜 URL刮削 内置多源刮削 FANZA JAVBUS JAVDB AVBASE FC2 MGS TPDB STASHDB search builtin',
       },
       {
         id: 'replay',
@@ -255,7 +260,7 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
       {
         id: 'health',
         label: '连接检查',
-        keywords: '全链路体检 诊断 连通性 FFmpeg MetaTube 通知 Emby health',
+        keywords: '全链路体检 诊断 连通性 FFmpeg 内置多源刮削 翻译 开放接口 通知 Emby health',
       },
       {
         id: 'backup',
@@ -274,7 +279,7 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
       {
         id: 'storage',
         label: '云盘与资料源',
-        keywords: 'CD2 115 收件箱 路径 MetaTube TPDB 优先级',
+        keywords: 'CD2 115 本地目录 收件箱 路径 内置多源刮削 TPDB STASHDB 优先级 翻译 插件 OpenAPI',
       },
       {
         id: 'engine',
@@ -364,7 +369,7 @@ export interface ResolvedNavRoute {
 
 const AUTO_ORGANIZE_TABS = new Set<AutoOrganizeTabId>(['run', 'routes', 'schedule', 'runs']);
 const INBOX_TABS = new Set<InboxTabId>(['browse', 'manual']);
-const GOV_TABS = new Set<GovernanceTabId>(['duplicates', 'rewash', 'deadlinks', 'emby']);
+const GOV_TABS = new Set<GovernanceTabId>(['duplicates', 'replacement', 'rewash', 'deadlinks', 'emby']);
 const SANDBOX_TABS = new Set<LabTabId>(['search', 'sandbox', 'replay']);
 const NAMING_TABS = new Set<NamingTabId>(['words', 'blacklist']);
 const LEARNING_TABS = new Set<LearningTabId>(['learn', 'aliases']);
@@ -488,6 +493,8 @@ export function resolveNavRoute(
 
     case 'gov-duplicates':
       return { page: 'governance', tab: 'duplicates' };
+    case 'gov-replacement':
+      return { page: 'governance', tab: 'replacement' };
     case 'gov-rewash':
       return { page: 'governance', tab: 'rewash' };
     case 'gov-deadlinks':

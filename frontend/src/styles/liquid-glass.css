@@ -9,7 +9,10 @@
     [data-preset="liquid-glass"],
     [data-preset="liquid-aurora"],
     [data-preset="liquid-dusk"],
-    [data-preset="liquid-dark"]
+    [data-preset="sakura-mist"],
+    [data-preset="liquid-dark"],
+    [data-preset="midnight-emerald"],
+    [data-preset="velvet-crimson"]
   )
   :is(.rail, .topbar, .dock, .pop, .cmdk, .more-sheet) {
   backdrop-filter: var(--glass-blur);
@@ -20,7 +23,10 @@
     [data-preset="liquid-glass"],
     [data-preset="liquid-aurora"],
     [data-preset="liquid-dusk"],
-    [data-preset="liquid-dark"]
+    [data-preset="sakura-mist"],
+    [data-preset="liquid-dark"],
+    [data-preset="midnight-emerald"],
+    [data-preset="velvet-crimson"]
   )
   :is(.pop, .cmdk, .more-sheet) {
   border-color: var(--glass-border);
@@ -31,7 +37,10 @@
     [data-preset="liquid-glass"],
     [data-preset="liquid-aurora"],
     [data-preset="liquid-dusk"],
-    [data-preset="liquid-dark"]
+    [data-preset="sakura-mist"],
+    [data-preset="liquid-dark"],
+    [data-preset="midnight-emerald"],
+    [data-preset="velvet-crimson"]
   )
   .dock {
   border-top-color: var(--glass-border);
@@ -72,7 +81,10 @@
       [data-preset="liquid-glass"],
       [data-preset="liquid-aurora"],
       [data-preset="liquid-dusk"],
-      [data-preset="liquid-dark"]
+      [data-preset="sakura-mist"],
+      [data-preset="liquid-dark"],
+      [data-preset="midnight-emerald"],
+      [data-preset="velvet-crimson"]
     ) {
     --g: 0.95;
   }
@@ -83,7 +95,10 @@
       [data-preset="liquid-glass"],
       [data-preset="liquid-aurora"],
       [data-preset="liquid-dusk"],
-      [data-preset="liquid-dark"]
+      [data-preset="sakura-mist"],
+      [data-preset="liquid-dark"],
+      [data-preset="midnight-emerald"],
+      [data-preset="velvet-crimson"]
     ) {
     --g: 0.95;
     --glass-blur: none;

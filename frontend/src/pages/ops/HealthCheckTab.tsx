@@ -1,8 +1,16 @@
-import { RefreshCw, Stethoscope } from 'lucide-react';
-import { Callout, InlineRow, Panel } from '../../components/ui';
+import { useEffect, useState } from 'react';
+import { Download, Radar, RefreshCw, Stethoscope } from 'lucide-react';
+import { Callout, InlineRow, Panel, Stack } from '../../components/ui';
+import { api } from '../../lib/api';
 import { useDiagnostics } from '../../lib/diagnostics';
 import { formatShortTime } from '../../lib/format';
-import type { DiagnosticsResult, NavPage, SettingsTabId } from '../../types/api';
+import type {
+  BackfillSummary,
+  DiagnosticsResponse,
+  NavPage,
+  ScrapeJob,
+  SettingsTabId,
+} from '../../types/api';
 
 interface Probe {
   key: string;
@@ -19,12 +27,24 @@ const ms = (n: number | undefined) => (n && n > 0 ? `${n} ms` : '');
 const join = (...parts: Array<string | undefined>) =>
   parts.filter(Boolean).join(' · ');
 
-function buildProbes(d: DiagnosticsResult): Probe[] {
+function buildProbes(d: DiagnosticsResponse): Probe[] {
   const aiBadge = !d.ai.enabled
     ? { badge: '未启用', tone: '' }
     : d.ai.configured
       ? { badge: '就绪', tone: 'b-ok' }
       : { badge: '未配置', tone: 'b-warn' };
+
+  const scraperBadge = !d.scraper.enabled
+    ? { badge: '未启用', tone: '' }
+    : d.scraper.ok
+      ? { badge: '在线', tone: 'b-ok' }
+      : { badge: '异常', tone: 'b-danger' };
+
+  const translatorBadge = !d.translator.enabled
+    ? { badge: '未开启', tone: '' }
+    : d.translator.configured
+      ? { badge: '就绪', tone: 'b-ok' }
+      : { badge: '待配置', tone: 'b-warn' };
 
   const notifyProbe: Probe = d.notify
     ? {
@@ -110,41 +130,58 @@ function buildProbes(d: DiagnosticsResult): Probe[] {
       }
     : null;
 
+  const storageLabel =
+    d.storage.backend === 'local'
+      ? '本地存储'
+      : `云盘${d.storage.backend ? ` ${d.storage.backend.toUpperCase()}` : ''}`;
+
   return [
     {
       key: 'storage',
-      label: `云盘${d.storage.backend ? ` ${d.storage.backend.toUpperCase()}` : ''}`,
+      label: storageLabel,
       badge: d.storage.ok ? '在线' : '异常',
       tone: d.storage.ok ? 'b-ok' : 'b-danger',
       meta: join(ms(d.storage.latency_ms), d.storage.message),
       actionRoute: 'settings',
       actionTab: 'storage',
-      actionLabel: '云盘设置',
+      actionLabel: '存储设置',
     },
     {
-      key: 'mt-internal',
-      label: 'MetaTube 服务',
-      badge: d.metatube_service.ok ? '在线' : '异常',
-      tone: d.metatube_service.ok ? 'b-ok' : 'b-danger',
+      key: 'scraper',
+      label: '内置多源刮削',
+      ...scraperBadge,
       meta: join(
-        d.metatube_service.ok ? `${d.metatube_service.providers_count} 个影片源` : '',
-        ms(d.metatube_service.latency_ms),
-        d.metatube_service.message,
+        `${d.scraper.providers_count} 个已启用源`,
+        d.scraper.custom_plugins > 0 ? `${d.scraper.custom_plugins} 个插件` : '',
+        ms(d.scraper.latency_ms),
+        d.scraper.message,
       ),
       actionRoute: 'settings',
       actionTab: 'storage',
-      actionLabel: '资料源设置',
+      actionLabel: '刮削设置',
     },
     {
-      key: 'mt-external',
-      label: 'MetaTube 搜索',
-      badge: d.metatube_scrape.ok ? '在线' : '异常',
-      tone: d.metatube_scrape.ok ? 'b-ok' : 'b-danger',
+      key: 'translator',
+      label: '翻译引擎',
+      ...translatorBadge,
+      meta: join(d.translator.provider, d.translator.target_lang, d.translator.message),
+      actionRoute: 'settings',
+      actionTab: 'storage',
+      actionLabel: '翻译设置',
+    },
+    {
+      key: 'openapi',
+      label: 'Open API',
+      badge: d.openapi.enabled ? '已启用' : '未开启',
+      tone: d.openapi.enabled ? 'b-ok' : '',
       meta: join(
-        d.metatube_scrape.provider,
-        ms(d.metatube_scrape.latency_ms),
-        d.metatube_scrape.message,
+        `有效密钥 ${d.openapi.active_keys} 个`,
+        d.openapi.allow_organize_submit ? '允许触发整理' : '仅元数据查询',
+        d.openapi.webhook_configured ? '已配置回调' : '',
       ),
+      actionRoute: 'settings',
+      actionTab: 'storage',
+      actionLabel: 'Open API',
     },
     ...(tpdbProbe ? [tpdbProbe] : []),
     {
@@ -190,22 +227,65 @@ export interface HealthCheckTabProps {
 
 export function HealthCheckTab({ onNavigate }: HealthCheckTabProps) {
   const { diagnostics, loading, error, runCheck } = useDiagnostics();
+  const [backfill, setBackfill] = useState<BackfillSummary | null>(null);
+  const [jobs, setJobs] = useState<ScrapeJob[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void api.getBackfillSummary().then((sum) => {
+      if (active) setBackfill(sum);
+    }).catch(() => {});
+    void api.listScrapeJobs({ limit: 100 }).then((res) => {
+      if (active) setJobs(Array.isArray(res.items) ? res.items : []);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [diagnostics?.checked_at]);
+
+  const jobCounts = {
+    total: jobs.length,
+    running: jobs.filter((j) => j.status === 'running' || j.status === 'pending').length,
+    done: jobs.filter((j) => j.status === 'done').length,
+    partial: jobs.filter((j) => j.status === 'partial_assets').length,
+    failed: jobs.filter((j) => j.status === 'failed' || j.status === 'needs_review').length,
+  };
+
   return (
     <div className="stack" data-testid="ops-health-page">
       <div className="kk-bar">
         <span className="t-meta">
           {diagnostics ? `上次检查 ${formatShortTime(diagnostics.checked_at)}` : '暂无检查记录'}
         </span>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={loading}
-          onClick={() => void runCheck()}
-          data-testid="run-diagnostics"
-        >
-          {loading ? <RefreshCw size={14} className="kk-spin" /> : <Stethoscope size={14} />}
-          {loading ? '检查中…' : '检查连接'}
-        </button>
+        <InlineRow gap="2">
+          <a
+            href={api.exportDiagnosticsUrl()}
+            download="kurakeep-diagnostics.json"
+            className="btn"
+            data-testid="export-diagnostics"
+          >
+            <Download size={14} aria-hidden="true" />
+            导出脱敏诊断信息
+          </a>
+          <button
+            type="button"
+            className="btn"
+            disabled={loading}
+            onClick={() => void runCheck(true)}
+            data-testid="probe-all-scrapers"
+          >
+            <Radar size={14} aria-hidden="true" />
+            探活全部数据源
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={loading}
+            onClick={() => void runCheck(false)}
+            data-testid="run-diagnostics"
+          >
+            {loading ? <RefreshCw size={14} className="kk-spin" /> : <Stethoscope size={14} />}
+            {loading ? '检查中…' : '检查连接'}
+          </button>
+        </InlineRow>
       </div>
       {error && <Callout role="alert" tone="danger">{error}</Callout>}
       {diagnostics && (
@@ -228,6 +308,61 @@ export function HealthCheckTab({ onNavigate }: HealthCheckTabProps) {
               </div>
             ))}
           </div>
+        </Panel>
+      )}
+      {diagnostics?.scraper_providers && diagnostics.scraper_providers.length > 0 && (
+        <Panel title="内置刮削源连通性明细">
+          <div className="health-grid" data-testid="scraper-providers-health">
+            {diagnostics.scraper_providers.map((sp) => (
+              <div className="kv u-gap-1" key={sp.provider}>
+                <InlineRow justify="between" gap="2">
+                  <span className="t-item mono">{sp.provider}</span>
+                  <span className={`badge ${sp.ok ? 'b-ok' : 'b-danger'}`}>
+                    {sp.ok ? '正常' : '异常'}
+                  </span>
+                </InlineRow>
+                <span className="t-meta mono u-break-word">
+                  {join(ms(sp.latency_ms), sp.sample_number, sp.title || sp.message)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </Panel>
+      )}
+      {backfill && (
+        <Panel
+          title="媒体补齐与刮削任务统计"
+          actions={
+            onNavigate ? (
+              <button type="button" className="text-button" onClick={() => onNavigate('library')}>
+                前往媒体库 →
+              </button>
+            ) : undefined
+          }
+        >
+          <Stack gap="3">
+            <div className="health-grid" data-testid="health-backfill-stats">
+              <div className="kv u-gap-1">
+                <span className="t-label">索引媒体</span>
+                <span className="t-item mono">{backfill.total_items} 部（缺核心资源 {backfill.items_missing_core} 部）</span>
+              </div>
+              <div className="kv u-gap-1">
+                <span className="t-label">刮削 / 补齐任务</span>
+                <span className="t-item mono">
+                  共 {jobCounts.total} · 完成 {jobCounts.done} · 进行中 {jobCounts.running} · 部分 {jobCounts.partial} · 异常 {jobCounts.failed}
+                </span>
+              </div>
+            </div>
+            {Object.keys(backfill.missing_by_kind ?? {}).length > 0 && (
+              <InlineRow gap="2" wrap>
+                {Object.entries(backfill.missing_by_kind).map(([kind, count]) => (
+                  <span key={kind} className="badge mono">
+                    缺 {kind}: {count}
+                  </span>
+                ))}
+              </InlineRow>
+            )}
+          </Stack>
         </Panel>
       )}
     </div>

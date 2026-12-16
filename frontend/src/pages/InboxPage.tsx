@@ -41,14 +41,17 @@ import {
   getConfirmDescription,
   getDraftForReview,
   hasPendingReviewEdits,
+  isNumberScrapeCategory,
   normalizeSuffixChip,
   type ConfirmActionState,
   type DraftEdit,
   type InboxSubRoute,
   type InboxTab,
   type QueueStatusFilter,
+  type RescrapeOverride,
   type TypeFilter,
 } from './inbox/types';
+import type { ProviderOptionItem } from './inbox/InboxPreviewPanel';
 import { useInboxBrowse } from './inbox/useInboxBrowse';
 import { useReviewQueue } from './inbox/useReviewQueue';
 import { LearnTab } from './rules/LearnTab';
@@ -66,19 +69,19 @@ function getDefaultDraftForEntry(entry: InboxEntry): DraftEdit {
 function browseStatusBadge(entry: InboxEntry): { variant: BadgeVariant; text: string } {
   if (entry.review_status === 'dismissed') return { variant: 'neutral', text: '已忽略' };
   if (entry.review && entry.review_status === 'pending') return { variant: 'warn', text: '待确认' };
-  if (entry.review_status === 'approved') return { variant: 'ok', text: '已入库' };
-  return { variant: 'neutral', text: '未匹配' };
+  if (entry.review_status === 'approved') return { variant: 'ok', text: '已批准' };
+  return { variant: 'neutral', text: '未刮削' };
 }
 
 function reviewStatusBadge(item: ReviewItem): { variant: BadgeVariant; text: string } {
   if (item.status === 'pending') return { variant: 'warn', text: '待确认' };
-  if (item.status === 'approved') return { variant: 'ok', text: '已入库' };
+  if (item.status === 'approved') return { variant: 'ok', text: '已批准' };
   return { variant: 'neutral', text: '已忽略' };
 }
 
 const QUEUE_STATUS_OPTIONS: readonly { value: QueueStatusFilter; label: string }[] = [
   { value: 'pending', label: '待确认' },
-  { value: 'approved', label: '已入库' },
+  { value: 'approved', label: '已批准' },
   { value: 'dismissed', label: '已忽略' },
   { value: 'all', label: '全部状态' },
 ];
@@ -139,6 +142,7 @@ export function InboxPage({
   const [blockTarget, setBlockTarget] = useState<ReviewItem | null>(null);
   const [blockSourceInput, setBlockSourceInput] = useState('');
   const [blockBusy, setBlockBusy] = useState(false);
+  const [scraperProviders, setScraperProviders] = useState<ProviderOptionItem[]>([]);
   const reviewSyncSeq = useRef(0);
   const syncInboxRef = useRef<(byKey: Map<string, ReviewItem>) => void>(() => {});
   const inspectorRef = useRef<HTMLElement>(null);
@@ -155,6 +159,29 @@ export function InboxPage({
     if (activeTabProp) setLocalTab(activeTabProp);
     else if (subRoute) setLocalTab(subRoute);
   }, [activeTabProp, subRoute]);
+
+  useEffect(() => {
+    if (unconfigured) return;
+    let cancelled = false;
+    void api
+      .listScraperProviders()
+      .then((res) => {
+        if (cancelled || !Array.isArray(res?.providers)) return;
+        setScraperProviders(
+          res.providers.map((p) => ({
+            id: p.id,
+            name: p.name || p.id,
+            enabled: Boolean(p.enabled),
+          })),
+        );
+      })
+      .catch(() => {
+        // Fallback provider list inside InboxPreviewPanel remains available
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [unconfigured]);
 
   const handleTabChange = useCallback(
     (next: InboxTabId) => {
@@ -302,30 +329,40 @@ export function InboxPage({
   const buildRescrapePayload = (
     draft: DraftEdit,
     fallbackSuffix: string | undefined,
-    override?: { provider?: string; movie_id?: string; number?: string },
+    override?: RescrapeOverride,
   ) => {
     const catMeta = getMeta(draft.type);
     const isUnclassified = !draft.type.trim();
-    const isMetatube =
-      !isUnclassified && catMeta.pipeline === 'scrape' && catMeta.scraper === 'metatube';
+    const isNumberScrape = !isUnclassified && isNumberScrapeCategory(catMeta);
     const isCleanOrArchive = !isUnclassified && catMeta.pipeline !== 'scrape';
     const suffix = draft.suffix ?? normalizeSuffixChip(fallbackSuffix);
     const baseNum = (override?.number ?? draft.number)
       .trim()
       .replace(/-(?:UC|CU|U|C)$/i, '');
     const effectiveNum =
-      isMetatube && baseNum && suffix ? `${baseNum}${suffix}` : baseNum;
+      isNumberScrape && baseNum && suffix ? `${baseNum}${suffix}` : baseNum;
+    const manualTitle = (override?.title ?? draft.title).trim();
+    const scrapeUrl = (override?.url ?? draft.url ?? '').trim();
+    const providers = (override?.providers ?? draft.providers ?? [])
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const lockedFields = (override?.locked_fields ?? draft.locked_fields ?? [])
+      .map((f) => f.trim())
+      .filter(Boolean);
 
     return {
       catMeta,
-      isMetatube,
+      isNumberScrape,
       isCleanOrArchive,
       payload: {
         number: effectiveNum,
-        title: !isMetatube && draft.title.trim() ? draft.title.trim() : undefined,
+        title: manualTitle ? manualTitle : undefined,
         type: draft.type,
         provider: override?.provider,
         movie_id: override?.movie_id,
+        url: scrapeUrl || undefined,
+        providers: providers.length > 0 ? providers : undefined,
+        locked_fields: lockedFields.length > 0 ? lockedFields : undefined,
       },
     };
   };
@@ -345,7 +382,7 @@ export function InboxPage({
       const prep = await api.prepareInbox([toInboxTargetItem(entry)], false);
       const created = prep.items?.[0];
       if (!created) {
-        toast.warning('在线预览未生成条目', prep.errors?.slice(0, 3).join('；'));
+        toast.warning('刮削预览未生成条目', prep.errors?.slice(0, 3).join('；'));
         return;
       }
       const nextDraft: DraftEdit = {
@@ -368,10 +405,10 @@ export function InboxPage({
         delete next[entry.source_key];
         return next;
       });
-      toast.success('已完成在线预览', updated.preview_target_dir || updated.source_name);
+      toast.success('已完成刮削预览', updated.preview_target_dir || updated.source_name);
       await syncReviewsAndCount();
     } catch (err) {
-      toast.error('在线预览失败', err instanceof Error ? err.message : undefined);
+      toast.error('刮削预览失败', err instanceof Error ? err.message : undefined);
     } finally {
       browse.setEntryBusy(entry.source_key);
     }
@@ -379,7 +416,7 @@ export function InboxPage({
 
   const applyReviewRescrape = async (
     item: ReviewItem,
-    override?: { provider?: string; movie_id?: string; number?: string },
+    override?: RescrapeOverride,
     browseKey?: string,
     silentToast = false,
   ): Promise<ReviewItem> => {
@@ -402,11 +439,13 @@ export function InboxPage({
       });
       if (!silentToast) {
         toast.success(
-          override?.movie_id
-            ? '已切换影片资料'
-            : isCleanOrArchive
-              ? `已应用${catMeta.name}标题`
-              : '重新匹配完成',
+          payload.url
+            ? '已按指定链接重新刮削'
+            : override?.movie_id
+              ? '已切换刮削候选'
+              : isCleanOrArchive
+                ? `已应用${catMeta.name}标题`
+                : '重新刮削完成',
           updated.preview_target_dir || updated.source_name,
         );
       }
@@ -414,7 +453,7 @@ export function InboxPage({
     } catch (err) {
       if (!silentToast) {
         toast.error(
-          isCleanOrArchive ? '应用标题失败' : '重新匹配失败',
+          isCleanOrArchive ? '应用标题失败' : '重新刮削失败',
           err instanceof Error ? err.message : undefined,
         );
       }
@@ -427,7 +466,7 @@ export function InboxPage({
 
   const handleRescrapeReview = async (
     item: ReviewItem,
-    override?: { provider?: string; movie_id?: string; number?: string },
+    override?: RescrapeOverride,
     browseKey?: string,
   ) => {
     try {
@@ -456,7 +495,7 @@ export function InboxPage({
       try {
         const res = await api.approveReview(targetItem.id, dryRun);
         toast.success(
-          dryRun ? '模拟整理完成' : '已确认入库',
+          dryRun ? '试运行完成' : '已确认入库',
           res.record?.target_dir || targetItem.preview_target_dir || targetItem.source_name,
         );
         if (!dryRun) {
@@ -475,7 +514,7 @@ export function InboxPage({
     } catch (err) {
       if (!rethrow) {
         toast.error(
-          dryRun ? '模拟整理失败' : '入库失败',
+          dryRun ? '试运行失败' : '批准操作失败',
           err instanceof Error ? err.message : undefined,
         );
       } else {
@@ -522,7 +561,7 @@ export function InboxPage({
 
       const res = await api.approveReview(updated.id, dryRun);
       toast.success(
-        dryRun ? '模拟整理完成' : '已确认入库',
+        dryRun ? '试运行完成' : '已确认入库',
         res.record?.target_dir || updated.preview_target_dir || updated.source_name,
       );
       if (!dryRun) {
@@ -532,7 +571,7 @@ export function InboxPage({
     } catch (err) {
       if (!rethrow) {
         toast.error(
-          dryRun ? '模拟整理失败' : '入库失败',
+          dryRun ? '试运行失败' : '入库失败',
           err instanceof Error ? err.message : undefined,
         );
       } else {
@@ -870,6 +909,7 @@ export function InboxPage({
                 draft={getDraftForReview(drafts, item)}
                 busyAction={queue.reviewBusyMap[item.id] || (bulkBusy || rescanBusy ? 'pending' : undefined)}
                 engineRunning={engineRunning}
+                availableProviders={scraperProviders}
                 onDraftChange={(patch, fallback) => setDraft(item.id, patch, fallback)}
                 onRescrape={(override) => void handleRescrapeReview(item, override)}
                 onDryRun={() => void handleApproveReviewWithDraft(item, true)}
@@ -1057,6 +1097,7 @@ export function InboxPage({
         draft={getDraftForReview(drafts, entry.review)}
         busyAction={browse.entryBusyMap[entry.source_key] || queue.reviewBusyMap[entry.review.id] || (bulkBusy || rescanBusy ? 'pending' : undefined)}
         engineRunning={engineRunning}
+        availableProviders={scraperProviders}
         onDraftChange={(patch, fallback) => setDraft(entry.review!.id, patch, fallback)}
         onRescrape={(override) => void handleRescrapeReview(entry.review!, override, entry.source_key)}
         onDryRun={() =>
@@ -1160,8 +1201,8 @@ export function InboxPage({
             checked={browseScrapeEnabled}
             onChange={setBrowseScrapeEnabled}
             disabled={engineRunning || bulkBusy}
-            ariaLabel="在线查找资料"
-            label="在线查找资料"
+            ariaLabel="在线刮削"
+            label="在线刮削"
           />
           <Button
             size="sm"

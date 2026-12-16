@@ -80,13 +80,8 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
       <div className="appearance-preset-grid" role="group" aria-label="主题预设">
         {THEME_PRESETS.map((preset) => {
           const selected = activePreset === preset.id;
-          const isDark = preset.scheme === 'dark';
-          const chromeBg = isDark
-            ? 'oklch(0.24 0.025 262 / 0.85)'
-            : 'oklch(1 0 0 / 0.88)';
-          const cardInnerBg = isDark
-            ? 'oklch(0.3 0.035 262 / 0.72)'
-            : 'oklch(1 0 0 / 0.72)';
+          const chromeBg = `color-mix(in srgb, ${preset.preview.surface} 86%, transparent)`;
+          const cardInnerBg = `color-mix(in srgb, ${preset.preview.surface} 72%, transparent)`;
 
           return (
             <button
@@ -94,6 +89,7 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
               type="button"
               className="appearance-preset-card"
               aria-pressed={selected}
+              title={`${preset.name} · ${preset.subtitle}`}
               data-testid={`theme-${preset.id}`}
               onClick={() => selectPreset(preset.id)}
             >
@@ -225,8 +221,9 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
               aria-label="自定义强调色"
               value={
                 appearance.customAccent ||
+                activeMeta?.accentHex ||
                 activeMeta?.preview.accent ||
-                '#3b6fe4'
+                '#087d72'
               }
               onChange={(e) => setCustomAccent(e.target.value)}
             />

@@ -1,0 +1,690 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  FolderOpen,
+  FolderPlus,
+  HardDrive,
+  Pencil,
+  RefreshCw,
+  ScanSearch,
+  Trash2,
+  Unlink,
+} from 'lucide-react';
+import { DirPickerDialog } from '../../components/DirPickerDialog';
+import { useToast } from '../../components/Toast';
+import {
+  Badge,
+  Button,
+  Callout,
+  ConfirmDialog,
+  EmptyState,
+  InlineRow,
+  Modal,
+  Skeleton,
+  Toggle,
+} from '../../components/ui';
+import { api } from '../../lib/api';
+import { useCategories } from '../../lib/categories';
+import { formatBytes, formatTimestamp } from '../../lib/format';
+import type {
+  BackendType,
+  MediaRoot,
+  MediaScanResult,
+  OrganizeMode,
+} from '../../types/api';
+
+const BACKEND_OPTIONS: ReadonlyArray<{ value: BackendType; label: string }> = [
+  { value: '115', label: '115 网盘' },
+  { value: 'cd2', label: 'CloudDrive2 (cd2)' },
+  { value: 'local', label: '本地 / 挂载目录 (local)' },
+];
+
+const KIND_OPTIONS = [
+  ['library', '媒体库 (library)'],
+  ['inbox', '收件箱 (inbox)'],
+  ['mixed', '混合目录 (mixed)'],
+] as const;
+
+const MODE_OPTIONS: ReadonlyArray<{ value: OrganizeMode; label: string }> = [
+  { value: 'move', label: '移动 (move)' },
+  { value: 'copy', label: '复制 (copy)' },
+  { value: 'hardlink', label: '硬链接 (hardlink)' },
+  { value: 'symlink', label: '软链接 (symlink)' },
+  { value: 'inplace', label: '原地重命名 (inplace)' },
+  { value: 'reorganize', label: '重新整理 (reorganize)' },
+];
+
+function rootStatusBadge(status: string) {
+  switch (status) {
+    case 'online':
+      return <Badge variant="ok">在线</Badge>;
+    case 'offline':
+      return <Badge variant="danger">离线</Badge>;
+    case 'error':
+      return <Badge variant="warn">异常</Badge>;
+    default:
+      return <Badge>{status || '未知'}</Badge>;
+  }
+}
+
+export interface LibraryRootsViewProps {
+  onCountTextChange?: (text: string) => void;
+  onRootsChanged?: () => void;
+}
+
+export function LibraryRootsView({
+  onCountTextChange,
+  onRootsChanged,
+}: LibraryRootsViewProps) {
+  const toast = useToast();
+  const { categories, getMeta } = useCategories();
+
+  const [roots, setRoots] = useState<MediaRoot[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [scanningId, setScanningId] = useState<number | null>(null);
+  const [lastScanResult, setLastScanResult] = useState<MediaScanResult | null>(null);
+
+  // 新增 / 编辑弹窗
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingRoot, setEditingRoot] = useState<MediaRoot | null>(null);
+  const [name, setName] = useState('');
+  const [backend, setBackend] = useState<string>('115');
+  const [rootKind, setRootKind] = useState<string>('library');
+  const [categoryId, setCategoryId] = useState<string>('jav');
+  const [rootPath, setRootPath] = useState('');
+  const [organizeMode, setOrganizeMode] = useState<string>('move');
+  const [watchEnabled, setWatchEnabled] = useState(false);
+  const [watchIntervalSec, setWatchIntervalSec] = useState<number>(300);
+  const [saving, setSaving] = useState(false);
+  const [dirPickerOpen, setDirPickerOpen] = useState(false);
+
+  // 安全移除弹窗状态
+  const [removeIndexTarget, setRemoveIndexTarget] = useState<MediaRoot | null>(null);
+  const [deleteIndexItems, setDeleteIndexItems] = useState(true);
+  const [removingIndex, setRemovingIndex] = useState(false);
+
+  const [destroyTarget, setDestroyTarget] = useState<MediaRoot | null>(null);
+  const [destroyConfirmText, setDestroyConfirmText] = useState('');
+  const [destroying, setDestroying] = useState(false);
+
+  const loadRoots = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await api.listMediaRoots();
+      setRoots(res.items ?? []);
+    } catch (err) {
+      toast.error('读取索引目录失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setLoading(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    void loadRoots();
+  }, [loadRoots]);
+
+  useEffect(() => {
+    if (!onCountTextChange) return;
+    if (loading) onCountTextChange('读取中…');
+    else onCountTextChange(`${roots.length} 个索引目录`);
+  }, [loading, roots.length, onCountTextChange]);
+
+  const openAddModal = () => {
+    setEditingRoot(null);
+    setName('');
+    setBackend('local');
+    setRootKind('library');
+    setCategoryId(categories[0]?.id || 'jav');
+    setRootPath('');
+    setOrganizeMode('move');
+    setWatchEnabled(false);
+    setWatchIntervalSec(300);
+    setFormOpen(true);
+  };
+
+  const openEditModal = (r: MediaRoot) => {
+    setEditingRoot(r);
+    setName(r.name);
+    setBackend(r.backend);
+    setRootKind(r.root_kind);
+    setCategoryId(r.category_id || categories[0]?.id || 'jav');
+    setRootPath(r.root_path);
+    setOrganizeMode(r.organize_mode || 'move');
+    setWatchEnabled(Boolean(r.watch_enabled));
+    setWatchIntervalSec(r.watch_interval_sec || 300);
+    setFormOpen(true);
+  };
+
+  const handleSaveRoot = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!rootPath.trim()) {
+      toast.warning('请填写目录路径或 115 目录 ID');
+      return;
+    }
+    setSaving(true);
+    try {
+      const payload = {
+        name: name.trim() || rootPath.trim(),
+        category_id: categoryId,
+        backend,
+        root_kind: rootKind,
+        root_path: rootPath.trim(),
+        organize_mode: organizeMode,
+        watch_enabled: watchEnabled,
+        watch_interval_sec: watchIntervalSec,
+      };
+      if (editingRoot) {
+        await api.updateMediaRoot(editingRoot.id, payload);
+        toast.success(`已更新索引目录「${payload.name}」`);
+      } else {
+        await api.createMediaRoot(payload);
+        toast.success(`已添加索引目录「${payload.name}」`);
+      }
+      setFormOpen(false);
+      await loadRoots();
+      onRootsChanged?.();
+    } catch (err) {
+      toast.error('保存索引目录失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleScanRoot = async (r: MediaRoot) => {
+    setScanningId(r.id);
+    try {
+      const res = await api.scanMediaRoot(r.id);
+      setLastScanResult(res);
+      toast.success(
+        `扫描完成：${r.name}`,
+        `发现 ${res.discovered_dirs} 目录 · 新增 ${res.created_items} · 更新 ${res.updated_items} · 跳过 ${res.skipped_unchanged}`,
+      );
+      await loadRoots();
+      onRootsChanged?.();
+    } catch (err) {
+      toast.error(`扫描「${r.name}」失败`, err instanceof Error ? err.message : undefined);
+      await loadRoots();
+    } finally {
+      setScanningId(null);
+    }
+  };
+
+  const handleConfirmRemoveIndexOnly = async () => {
+    if (!removeIndexTarget) return;
+    setRemovingIndex(true);
+    try {
+      await api.deleteMediaRoot(removeIndexTarget.id, {
+        delete_files: false,
+        delete_index_items: deleteIndexItems,
+        confirm: false,
+      });
+      toast.success(
+        `已仅移除索引「${removeIndexTarget.name}」`,
+        '磁盘/云盘原始媒体文件未做任何修改',
+      );
+      setRemoveIndexTarget(null);
+      await loadRoots();
+      onRootsChanged?.();
+    } catch (err) {
+      toast.error('移除索引失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setRemovingIndex(false);
+    }
+  };
+
+  const handleConfirmDestroyFiles = async () => {
+    if (!destroyTarget) return;
+    setDestroying(true);
+    try {
+      await api.deleteMediaRoot(destroyTarget.id, {
+        delete_files: true,
+        delete_index_items: true,
+        confirm: true,
+      });
+      toast.success(`已删除索引与关联文件「${destroyTarget.name}」`);
+      setDestroyTarget(null);
+      setDestroyConfirmText('');
+      await loadRoots();
+      onRootsChanged?.();
+    } catch (err) {
+      toast.error('删除索引与文件失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setDestroying(false);
+    }
+  };
+
+  const destroyUnlocked =
+    destroyTarget !== null &&
+    (destroyConfirmText.trim() === destroyTarget.name.trim() ||
+      destroyConfirmText.trim().toUpperCase() === 'DELETE');
+
+  return (
+    <div data-testid="pro-roots-view">
+      {/* 顶部工具栏 */}
+      <div className="emby-toolbar">
+        <InlineRow gap="2" wrap>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={openAddModal}
+            data-testid="pro-roots-add-btn"
+          >
+            <FolderPlus size={14} aria-hidden="true" />
+            添加索引目录
+          </Button>
+          <Button size="sm" onClick={() => void loadRoots()} disabled={loading}>
+            <RefreshCw className={loading ? 'kk-spin' : undefined} size={13} aria-hidden="true" />
+            刷新列表
+          </Button>
+        </InlineRow>
+        <span className="t-meta">
+          支持 115 / CD2 / 本地目录增量扫描；离线目录不会清空已有索引。
+        </span>
+      </div>
+
+      {lastScanResult ? (
+        <div className="library-filters">
+          <Callout
+            tone={lastScanResult.offline ? 'danger' : 'ok'}
+            title={
+              lastScanResult.offline
+                ? `目录 #${lastScanResult.root_id} 当前离线`
+                : `目录 #${lastScanResult.root_id} 增量扫描完成`
+            }
+          >
+            {lastScanResult.offline ? (
+              <span>{lastScanResult.offline_reason || '存储不可达，已保留既有索引。'}</span>
+            ) : (
+              <span className="tnum">
+                发现目录 {lastScanResult.discovered_dirs} · 新增 {lastScanResult.created_items} · 更新{' '}
+                {lastScanResult.updated_items} · 跳过未变更 {lastScanResult.skipped_unchanged} · 当前索引共{' '}
+                {lastScanResult.total_items} 部 ({formatBytes(lastScanResult.total_bytes)})
+              </span>
+            )}
+          </Callout>
+        </div>
+      ) : null}
+
+      {loading ? (
+        <div className="pro-roots-grid">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="pro-root-card">
+              <Skeleton size="row-lg" />
+              <Skeleton size="row" />
+            </div>
+          ))}
+        </div>
+      ) : roots.length === 0 ? (
+        <div className="panel-body">
+          <EmptyState
+            icon={<HardDrive size={20} />}
+            title="尚未配置索引目录"
+            description="添加 115、CD2 或本地媒体目录后即可建立专业媒体库索引并支持增量扫描与资产补齐。"
+            actions={
+              <Button size="sm" variant="primary" onClick={openAddModal}>
+                <FolderPlus size={14} aria-hidden="true" />
+                添加索引目录
+              </Button>
+            }
+          />
+        </div>
+      ) : (
+        <div className="pro-roots-grid" data-testid="pro-roots-grid">
+          {roots.map((r) => {
+            const cat = getMeta(r.category_id);
+            const isScanning = scanningId === r.id;
+            return (
+              <div className="pro-root-card" key={r.id} data-testid={`pro-root-card-${r.id}`}>
+                <div className="u-flex u-between u-items-start u-gap-2">
+                  <div className="u-min-w-0">
+                    <div className="t-section trunc" title={r.name}>
+                      {r.name}
+                    </div>
+                    <div className="t-meta mono u-break-all">{r.root_path}</div>
+                  </div>
+                  {rootStatusBadge(r.status)}
+                </div>
+
+                <InlineRow gap="1" wrap>
+                  <Badge variant="brand">{r.backend.toUpperCase()}</Badge>
+                  <Badge>{r.root_kind}</Badge>
+                  {r.category_id ? <Badge>{cat.name}</Badge> : null}
+                  <Badge>{r.organize_mode || 'move'}</Badge>
+                  {r.watch_enabled ? (
+                    <Badge variant="ok">轮询 {r.watch_interval_sec}s</Badge>
+                  ) : null}
+                </InlineRow>
+
+                {r.status === 'offline' && r.offline_reason ? (
+                  <Callout tone="danger" icon={<AlertTriangle size={14} />}>
+                    {r.offline_reason}
+                  </Callout>
+                ) : null}
+
+                <div className="pro-root-meta-grid">
+                  <div>
+                    <span className="t-label">索引影片：</span>
+                    <strong className="tnum">{r.item_count} 部</strong>
+                  </div>
+                  <div>
+                    <span className="t-label">总体积：</span>
+                    <strong className="tnum">
+                      {r.total_bytes > 0 ? formatBytes(r.total_bytes) : '—'}
+                    </strong>
+                  </div>
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <span className="t-label">上次扫描：</span>
+                    <span className="mono tnum">
+                      {r.last_scanned_at > 0 ? formatTimestamp(r.last_scanned_at) : '尚未扫描'}
+                    </span>
+                  </div>
+                </div>
+
+                <InlineRow justify="between" wrap gap="2">
+                  <InlineRow gap="2">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      loading={isScanning}
+                      disabled={scanningId !== null}
+                      onClick={() => void handleScanRoot(r)}
+                      data-testid={`pro-root-scan-${r.id}`}
+                    >
+                      <ScanSearch size={13} aria-hidden="true" />
+                      增量扫描
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={() => openEditModal(r)}
+                      data-testid={`pro-root-edit-${r.id}`}
+                    >
+                      <Pencil size={13} aria-hidden="true" />
+                      编辑
+                    </Button>
+                  </InlineRow>
+
+                  <InlineRow gap="2">
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setDeleteIndexItems(true);
+                        setRemoveIndexTarget(r);
+                      }}
+                      data-testid={`pro-root-remove-index-${r.id}`}
+                    >
+                      <Unlink size={13} aria-hidden="true" />
+                      仅移除索引
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() => {
+                        setDestroyConfirmText('');
+                        setDestroyTarget(r);
+                      }}
+                      data-testid={`pro-root-delete-files-${r.id}`}
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                      删除索引与文件
+                    </Button>
+                  </InlineRow>
+                </InlineRow>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* 添加 / 编辑索引目录弹窗 */}
+      <Modal
+        open={formOpen}
+        onClose={saving ? undefined : () => setFormOpen(false)}
+        title={editingRoot ? `编辑索引目录 · ${editingRoot.name}` : '添加索引目录'}
+        className="pro-modal-medium"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setFormOpen(false)} disabled={saving}>
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              loading={saving}
+              onClick={(e) => void handleSaveRoot(e)}
+              data-testid="pro-root-save-btn"
+            >
+              <Check size={14} aria-hidden="true" />
+              保存
+            </Button>
+          </>
+        }
+      >
+        <form className="u-grid u-gap-3" onSubmit={(e) => void handleSaveRoot(e)}>
+          <div className="pro-field-grid">
+            <div className="pro-field-row">
+              <label className="t-label" htmlFor="root-name">
+                目录名称
+              </label>
+              <input
+                id="root-name"
+                className="input is-sm"
+                placeholder="例如：115 日区主库"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </div>
+
+            <div className="pro-field-row">
+              <label className="t-label" htmlFor="root-backend">
+                存储后端
+              </label>
+              <select
+                id="root-backend"
+                className="input is-sm"
+                value={backend}
+                onChange={(e) => setBackend(e.target.value)}
+              >
+                {BACKEND_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="pro-field-row">
+              <label className="t-label" htmlFor="root-kind">
+                目录用途
+              </label>
+              <select
+                id="root-kind"
+                className="input is-sm"
+                value={rootKind}
+                onChange={(e) => setRootKind(e.target.value)}
+              >
+                {KIND_OPTIONS.map(([val, lbl]) => (
+                  <option key={val} value={val}>
+                    {lbl}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="pro-field-row">
+              <label className="t-label" htmlFor="root-category">
+                关联分类
+              </label>
+              <select
+                id="root-category"
+                className="input is-sm"
+                value={categoryId}
+                onChange={(e) => setCategoryId(e.target.value)}
+              >
+                <option value="">通用 / 不限</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.id})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="pro-field-row is-span-2">
+              <label className="t-label" htmlFor="root-path">
+                目录路径 / 115 CID *
+              </label>
+              <InlineRow gap="2">
+                <input
+                  id="root-path"
+                  className="input is-sm mono u-flex-1"
+                  required
+                  placeholder={
+                    backend === 'local'
+                      ? '例如：/media/jav 或 D:\\Media\\JAV'
+                      : backend === '115'
+                        ? '输入 115 目录 CID 或 /路径'
+                        : '输入 CD2 路径，如 /115/JAV'
+                  }
+                  value={rootPath}
+                  onChange={(e) => setRootPath(e.target.value)}
+                />
+                {backend === '115' || backend === 'cd2' ? (
+                  <Button size="sm" onClick={() => setDirPickerOpen(true)}>
+                    <FolderOpen size={13} aria-hidden="true" />
+                    浏览选择
+                  </Button>
+                ) : null}
+              </InlineRow>
+            </div>
+
+            <div className="pro-field-row">
+              <label className="t-label" htmlFor="root-org-mode">
+                默认整理模式
+              </label>
+              <select
+                id="root-org-mode"
+                className="input is-sm"
+                value={organizeMode}
+                onChange={(e) => setOrganizeMode(e.target.value)}
+              >
+                {MODE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="pro-field-row">
+              <label className="t-label" htmlFor="root-watch-sec">
+                自动监控间隔（秒）
+              </label>
+              <input
+                id="root-watch-sec"
+                type="number"
+                min={30}
+                className="input is-sm tnum"
+                value={watchIntervalSec}
+                onChange={(e) => setWatchIntervalSec(Number(e.target.value) || 300)}
+              />
+            </div>
+
+            <div className="pro-field-row is-span-2">
+              <Toggle
+                checked={watchEnabled}
+                onChange={setWatchEnabled}
+                label="启用目录定时增量扫描"
+                description="按设定间隔自动检查新入库或变动目录"
+              />
+            </div>
+          </div>
+        </form>
+      </Modal>
+
+      <DirPickerDialog
+        open={dirPickerOpen}
+        backend={backend}
+        initialRef={rootPath}
+        onClose={() => setDirPickerOpen(false)}
+        onSelect={(ref) => setRootPath(ref)}
+      />
+
+      {/* 安全确认 1：仅移除索引（绝不触碰磁盘/云盘文件） */}
+      <ConfirmDialog
+        open={removeIndexTarget !== null}
+        title="仅移除索引（不删除任何媒体文件）？"
+        tone="warning"
+        description={`确定将「${removeIndexTarget?.name ?? ''}」从索引目录移除吗？磁盘或云盘上的原始文件将 100% 保留不受影响。`}
+        detail={
+          <label className="pro-check-label u-mt-2">
+            <input
+              type="checkbox"
+              checked={deleteIndexItems}
+              onChange={(e) => setDeleteIndexItems(e.target.checked)}
+            />
+            同时清理数据库内属于该目录的索引条目（仅清理数据库记录，不删除实际文件）
+          </label>
+        }
+        confirmLabel="确认仅移除索引"
+        busy={removingIndex}
+        onCancel={() => setRemoveIndexTarget(null)}
+        onConfirm={() => void handleConfirmRemoveIndexOnly()}
+      />
+
+      {/* 安全确认 2：危险操作 —— 删除索引与真实文件（必须二次输入确认） */}
+      <Modal
+        open={destroyTarget !== null}
+        onClose={destroying ? undefined : () => setDestroyTarget(null)}
+        title="高危操作：删除索引与底层文件"
+        className="confirm-dialog"
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              disabled={destroying}
+              onClick={() => setDestroyTarget(null)}
+            >
+              取消
+            </Button>
+            <Button
+              variant="danger"
+              loading={destroying}
+              disabled={!destroyUnlocked}
+              onClick={() => void handleConfirmDestroyFiles()}
+              data-testid="pro-root-confirm-destroy"
+            >
+              确认永久删除索引与文件
+            </Button>
+          </>
+        }
+      >
+        {destroyTarget ? (
+          <div className="u-grid u-gap-3">
+            <Callout
+              tone="danger"
+              icon={<AlertTriangle size={16} />}
+              title="警告：此操作将不可逆地删除真实文件！"
+            >
+              将清理路径 <code className="mono">{destroyTarget.root_path}</code>{' '}
+              下的真实媒体文件，并同步删除数据库索引记录。
+            </Callout>
+            <div className="u-grid u-gap-1">
+              <label className="t-meta" htmlFor="destroy-root-confirm">
+                请输入目录名称 <strong className="mono">{destroyTarget.name}</strong> 或输入{' '}
+                <strong className="mono">DELETE</strong> 以解锁确认按钮：
+              </label>
+              <input
+                id="destroy-root-confirm"
+                className="input is-sm mono"
+                value={destroyConfirmText}
+                onChange={(e) => setDestroyConfirmText(e.target.value)}
+                placeholder={destroyTarget.name}
+                data-testid="pro-root-destroy-input"
+              />
+            </div>
+          </div>
+        ) : null}
+      </Modal>
+    </div>
+  );
+}

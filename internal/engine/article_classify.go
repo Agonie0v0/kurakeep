@@ -8,7 +8,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/cleaner"
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/jav"
-	"github.com/Agonie0v0/kurakeep/internal/metatube"
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 	"golang.org/x/text/unicode/norm"
 )
@@ -120,7 +120,7 @@ func articleMultipleNumbers(names []string, best jav.ParseResult) bool {
 			if !parsed.IsJAV || parsed.RawMatch == "" {
 				break
 			}
-			if !metatube.SameNumber(parsed.Number, best.Number) {
+			if !metadata.SameNumber(parsed.Number, best.Number) {
 				return true
 			}
 			rest := strings.Replace(name, parsed.RawMatch, " ", 1)
@@ -219,7 +219,7 @@ func classifyArticle(src articleSource, entryName string, videos []storage.Entry
 		if result.CategoryID != "" {
 			cat, _ := cfg.CategoryByID(result.CategoryID)
 			if cat.ID == signal.id || cat.MatchRules.Builtin == signal.builtin ||
-				(signal.id == "jav" && isMetaTubeScrapeCategory(cfg, cat.ID)) {
+				(signal.id == "jav" && (isJavScrapeCategory(cfg, cat.ID) || (result.Confidence == "regex" && customRegexClaimsParsedJAV(cat, parsed)))) {
 				continue
 			}
 			return review(fmt.Sprintf("Article 文件名与其他分类证据冲突（%s / %s）", result.CategoryID, signal.id))
@@ -246,8 +246,19 @@ func classifyArticle(src articleSource, entryName string, videos []storage.Entry
 	if cat.LibraryDir == "" {
 		return review(fmt.Sprintf("Article 目标分类 %s 缺少存放目录", cat.Name))
 	}
-	if isMetaTubeScrapeCategory(cfg, cat.ID) && (!parsed.IsJAV || parsed.Number == "" || parsed.Confidence == "low") {
+	if isJavScrapeCategory(cfg, cat.ID) && (!parsed.IsJAV || parsed.Number == "" || parsed.Confidence == "low") {
 		return review("Article 未识别出可靠番号，请核对后刮削")
 	}
 	return result, ""
+}
+func customRegexClaimsParsedJAV(cat config.CategoryConfig, parsed jav.ParseResult) bool {
+	rawRe := strings.TrimSpace(cat.MatchRules.Regex)
+	if rawRe == "" || !parsed.IsJAV || strings.TrimSpace(parsed.RawMatch) == "" {
+		return false
+	}
+	re, err := regexp.Compile(rawRe)
+	if err != nil {
+		return false
+	}
+	return re.MatchString(parsed.RawMatch) || re.MatchString(norm.NFKC.String(parsed.RawMatch))
 }

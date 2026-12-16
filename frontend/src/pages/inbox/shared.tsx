@@ -35,11 +35,11 @@ export function TypeBadge({ type, labelOverride }: { type: string; labelOverride
 }
 
 export interface CoverArtProps {
-  /** 直接指定图片地址；缺省时由 provider + movieId 推导 MetaTube 图片 */
+  /** 直接指定图片地址；缺省时由 provider + movieId 通过统一刮削图片代理推导 */
   src?: string | null;
   provider?: string;
   movieId?: string;
-  kind?: 'primary' | 'thumb' | 'backdrop';
+  kind?: 'poster' | 'primary' | 'thumb' | 'cover' | 'backdrop' | 'fanart';
   /** 无图时渐变占位上显示的番号 / 标签 */
   code?: string;
   /** 决定渐变配色，缺省取 code */

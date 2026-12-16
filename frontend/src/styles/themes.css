@@ -1,10 +1,12 @@
-/* ==================== 2. themes.css：5 套 Stitch Liquid Studio 主题色板 ====================
-   职责边界：定义 5 套主题配色令牌（liquid-glass / liquid-aurora / liquid-dusk / pure-light / liquid-dark）。
+/* ==================== 2. themes.css：10 套 KuraKeep 2.0 内置主题色板（6 浅色 + 4 深色） ====================
+   职责边界：定义 10 套主题配色令牌：
+   - 浅色（6）：liquid-glass / liquid-aurora / liquid-dusk / sakura-mist / pure-light / warm-parchment
+   - 深色（4）：liquid-dark / midnight-emerald / velvet-crimson / obsidian-amber
    - 默认主预设 `liquid-glass` 采用湖面青绿与浅灰白工作区。
    - 内容区令牌（--surface-solid / --content-bg / --content-border / --content-shadow）：统一实底高可读。
    - 玻璃/浮层令牌（--rail-bg / --top-bg / --float / --dock-bg / --glass-blur / --glass-border）：服务于侧栏、顶栏、登录框与浮层。
    html[data-theme] = 明暗方案(light|dark)，html[data-preset] = 预设 id。
-   玻璃透明度由 theme.ts 写入 --lg-opacity（0.35~0.95，默认 0.56）驱动。 */
+   玻璃透明度由 theme-presets.ts 写入 --lg-opacity（0.35~0.95，默认 0.56）驱动。 */
 
 /* ==================== 基底 = 纯净晨雾（亦为首帧兜底） ==================== */
 :root,
@@ -67,11 +69,12 @@
   --toast-ink: #ffffff;
 }
 
-/* ==================== 三套浅色琉璃：内容实底 + 侧栏/顶栏/浮层玻璃材质 ==================== */
+/* ==================== 四套浅色琉璃：内容实底 + 侧栏/顶栏/浮层玻璃材质 ==================== */
 :root:is(
     [data-preset="liquid-glass"],
     [data-preset="liquid-aurora"],
-    [data-preset="liquid-dusk"]
+    [data-preset="liquid-dusk"],
+    [data-preset="sakura-mist"]
   ) {
   --g: var(--lg-opacity, 0.56);
 
@@ -112,7 +115,7 @@
   --lg-sheen: linear-gradient(transparent, transparent);
 }
 
-/* 默认主预设：液态琉璃 (Stitch KuraKeep Liquid Studio) */
+/* 默认主预设：青瓷 / 液态琉璃 (Stitch KuraKeep Liquid Studio) */
 :root[data-preset="liquid-glass"] {
   --bg-a: #f5f7f8;
   --bg-b: #eef4f3;
@@ -180,9 +183,115 @@
   --accent-line: rgba(234, 88, 12, 0.34);
 }
 
-/* ==================== 暗夜琉璃（深色实底内容 + 深色玻璃浮层） ==================== */
-:root[data-preset="liquid-dark"],
-:root[data-theme="dark"] {
+/* 樱雪浅雾（浅色樱粉玻璃） */
+:root[data-preset="sakura-mist"] {
+  --bg-a: #fdf7f9;
+  --bg-b: #f7eaf0;
+  --surface-solid: #ffffff;
+  --content-bg: var(--surface-solid);
+  --content-border: rgba(219, 175, 194, 0.46);
+  --content-shadow: 0 2px 8px rgba(74, 24, 46, 0.045);
+  --surface: var(--content-bg);
+  --surface-2: #fbf2f6;
+  --surface-3: #f5e6ed;
+  --line: rgba(214, 168, 188, 0.48);
+  --line-soft: rgba(214, 168, 188, 0.3);
+  --line-strong: rgba(198, 140, 165, 0.78);
+  --ink: #2a1620;
+  --ink-2: #593a49;
+  --muted: #7b5a69;
+  --accent: #d62865;
+  --accent-hover: #b51d53;
+  --accent-soft: #fce7ef;
+  --accent-ink: #7b1238;
+  --accent-line: rgba(214, 40, 101, 0.34);
+  --on-accent: #ffffff;
+  --body-spots:
+    radial-gradient(58rem 40rem at 8% 4%, rgba(244, 114, 182, 0.13), transparent 56%),
+    radial-gradient(52rem 36rem at 94% 10%, rgba(225, 29, 72, 0.08), transparent 54%),
+    radial-gradient(56rem 42rem at 68% 100%, rgba(251, 182, 206, 0.16), transparent 58%);
+  --body-base: linear-gradient(160deg, #fdf7f9 0%, #f7eaf0 100%);
+  --body-bg: var(--body-spots), var(--body-base);
+  --glass-border: rgba(255, 244, 248, 0.78);
+  --shadow-glass: inset 0 1px 0 rgba(255, 255, 255, 0.88),
+    0 12px 32px rgba(214, 40, 101, 0.09),
+    0 2px 8px rgba(42, 22, 32, 0.05);
+  --rail-bg: rgba(255, 250, 252, calc(0.58 + var(--g) * 0.38));
+  --top-bg: rgba(255, 249, 251, calc(0.44 + var(--g) * 0.5));
+  --float: rgba(255, 251, 253, calc(0.5 + var(--g) * 0.46));
+  --dock-bg: rgba(255, 249, 251, calc(0.54 + var(--g) * 0.42));
+  --nav-hover: #f6e8ef;
+  --row-hover: #fbf1f6;
+  --switch-off: #e2ced8;
+  --toast-bg: #2a1620;
+  --toast-ink: #fff9fb;
+  --scrim: rgba(38, 16, 26, 0.4);
+}
+
+/* 暖砂纸韵（暖调阅读纸感纯色主题） */
+:root[data-preset="warm-parchment"] {
+  color-scheme: light;
+  --bg-a: #f6f1e7;
+  --bg-b: #ede5d5;
+  --surface-solid: #fcf9f2;
+  --content-bg: var(--surface-solid);
+  --content-border: rgba(176, 156, 126, 0.44);
+  --content-shadow: 0 2px 8px rgba(45, 34, 20, 0.05);
+  --surface: var(--content-bg);
+  --surface-2: #f4ede0;
+  --surface-3: #ebe1cf;
+  --line: rgba(176, 156, 126, 0.48);
+  --line-soft: rgba(176, 156, 126, 0.3);
+  --line-strong: rgba(148, 125, 92, 0.72);
+  --ink: #261f17;
+  --ink-2: #4c4033;
+  --muted: #726352;
+  --accent: #b45309;
+  --accent-hover: #92400e;
+  --accent-soft: #f8e7ce;
+  --accent-ink: #6b2e07;
+  --accent-line: rgba(180, 83, 9, 0.35);
+  --on-accent: #ffffff;
+  --jav: #c2383a;
+  --jav-soft: rgba(194, 56, 58, 0.11);
+  --cn: #0f766e;
+  --cn-soft: rgba(15, 118, 110, 0.11);
+  --ok: #15803d;
+  --ok-soft: #dcfce7;
+  --warn: #b45309;
+  --warn-soft: #fef3c7;
+  --danger: #b91c1c;
+  --danger-soft: #fee2e2;
+  --shadow-sm: 0 2px 8px rgba(45, 34, 20, 0.045);
+  --shadow-panel: var(--content-shadow);
+  --shadow-glass: 0 18px 40px rgba(45, 34, 20, 0.12);
+  --body-spots:
+    radial-gradient(62rem 38rem at 12% 4%, rgba(194, 120, 40, 0.08), transparent 58%),
+    radial-gradient(50rem 34rem at 92% 10%, rgba(161, 98, 7, 0.07), transparent 56%);
+  --body-base: linear-gradient(180deg, var(--bg-a), var(--bg-b));
+  --body-bg: var(--body-spots), var(--body-base);
+  --glass-blur: none;
+  --glass-border: var(--content-border);
+  --rail-bg: rgba(252, 249, 242, 0.97);
+  --top-bg: rgba(250, 246, 237, 0.95);
+  --float: var(--surface-solid);
+  --dock-bg: rgba(252, 249, 242, 0.97);
+  --nav-hover: #ebe1cf;
+  --row-hover: #f4ede0;
+  --switch-off: #d5c8b3;
+  --toast-bg: #261f17;
+  --toast-ink: #fcf9f2;
+  --scrim: rgba(34, 26, 16, 0.4);
+}
+
+/* ==================== 深色主题共享基底 + 暗夜琉璃 ==================== */
+:root:is(
+    [data-preset="liquid-dark"],
+    [data-preset="midnight-emerald"],
+    [data-preset="velvet-crimson"],
+    [data-preset="obsidian-amber"],
+    [data-theme="dark"]
+  ) {
   color-scheme: dark;
   --g: var(--lg-opacity, 0.56);
   --body-spots:
@@ -249,6 +358,190 @@
   --lg-rim-top: rgba(255, 255, 255, 0.16);
   --lg-rim-bottom: rgba(255, 255, 255, 0.05);
   --lg-sheen: linear-gradient(transparent, transparent);
+}
+
+/* 深夜翠影（深邃青绿玻璃） */
+:root[data-preset="midnight-emerald"] {
+  --bg-a: #091316;
+  --bg-b: #0d1c20;
+  --body-spots:
+    radial-gradient(58rem 40rem at 8% 4%, rgba(16, 185, 129, 0.15), transparent 56%),
+    radial-gradient(52rem 36rem at 94% 10%, rgba(20, 184, 166, 0.13), transparent 54%),
+    radial-gradient(56rem 42rem at 68% 100%, rgba(56, 189, 248, 0.09), transparent 58%);
+  --body-base: linear-gradient(160deg, #091316 0%, #0d1c20 100%);
+  --body-bg: var(--body-spots), var(--body-base);
+  --surface-solid: #102024;
+  --content-bg: var(--surface-solid);
+  --content-border: rgba(94, 179, 166, 0.22);
+  --content-shadow: 0 2px 12px rgba(0, 0, 0, 0.34);
+  --surface: var(--content-bg);
+  --surface-2: #15292e;
+  --surface-3: #1a3238;
+  --line: rgba(94, 179, 166, 0.22);
+  --line-soft: rgba(94, 179, 166, 0.13);
+  --line-strong: rgba(94, 179, 166, 0.38);
+  --ink: #e6f7f4;
+  --ink-2: #b5d6d0;
+  --muted: #7ea8a2;
+  --accent: #2dd4bf;
+  --accent-hover: #14b8a6;
+  --accent-soft: rgba(20, 184, 166, 0.22);
+  --accent-ink: #99f6e4;
+  --accent-line: rgba(45, 212, 191, 0.42);
+  --on-accent: #042622;
+  --glass-blur: blur(22px) saturate(1.45);
+  --glass-border: rgba(94, 214, 194, 0.22);
+  --shadow-glass: inset 0 1px 0 rgba(180, 255, 240, 0.09),
+    0 16px 40px rgba(0, 0, 0, 0.46);
+  --rail-bg: rgba(12, 25, 29, calc(0.62 + var(--g) * 0.34));
+  --top-bg: rgba(16, 32, 36, calc(0.45 + var(--g) * 0.48));
+  --float: rgba(16, 32, 36, calc(0.52 + var(--g) * 0.44));
+  --dock-bg: rgba(12, 25, 29, calc(0.54 + var(--g) * 0.42));
+  --nav-hover: rgba(94, 179, 166, 0.14);
+  --row-hover: rgba(94, 179, 166, 0.09);
+  --switch-off: rgba(126, 168, 162, 0.28);
+  --scrim: rgba(4, 10, 12, 0.66);
+  --toast-bg: #e6f7f4;
+  --toast-ink: #0c1a1d;
+}
+
+/* 绯夜丝绒（深梅酒红玻璃） */
+:root[data-preset="velvet-crimson"] {
+  --bg-a: #140d14;
+  --bg-b: #1c111b;
+  --body-spots:
+    radial-gradient(58rem 40rem at 8% 4%, rgba(244, 63, 94, 0.16), transparent 56%),
+    radial-gradient(52rem 36rem at 94% 10%, rgba(190, 24, 93, 0.14), transparent 54%),
+    radial-gradient(56rem 42rem at 68% 100%, rgba(168, 85, 247, 0.1), transparent 58%);
+  --body-base: linear-gradient(160deg, #140d14 0%, #1c111b 100%);
+  --body-bg: var(--body-spots), var(--body-base);
+  --surface-solid: #1f141e;
+  --content-bg: var(--surface-solid);
+  --content-border: rgba(214, 136, 168, 0.22);
+  --content-shadow: 0 2px 12px rgba(0, 0, 0, 0.36);
+  --surface: var(--content-bg);
+  --surface-2: #281a27;
+  --surface-3: #322031;
+  --line: rgba(214, 136, 168, 0.22);
+  --line-soft: rgba(214, 136, 168, 0.13);
+  --line-strong: rgba(214, 136, 168, 0.38);
+  --ink: #faedf3;
+  --ink-2: #dec2cf;
+  --muted: #b28b9f;
+  --accent: #fb7185;
+  --accent-hover: #f43f5e;
+  --accent-soft: rgba(244, 63, 94, 0.22);
+  --accent-ink: #fecdd3;
+  --accent-line: rgba(251, 113, 133, 0.44);
+  --on-accent: #290611;
+  --glass-blur: blur(22px) saturate(1.45);
+  --glass-border: rgba(244, 160, 186, 0.22);
+  --shadow-glass: inset 0 1px 0 rgba(255, 220, 232, 0.08),
+    0 16px 40px rgba(0, 0, 0, 0.48);
+  --rail-bg: rgba(25, 16, 24, calc(0.62 + var(--g) * 0.34));
+  --top-bg: rgba(31, 20, 30, calc(0.45 + var(--g) * 0.48));
+  --float: rgba(31, 20, 30, calc(0.52 + var(--g) * 0.44));
+  --dock-bg: rgba(25, 16, 24, calc(0.54 + var(--g) * 0.42));
+  --nav-hover: rgba(244, 114, 182, 0.13);
+  --row-hover: rgba(244, 114, 182, 0.08);
+  --switch-off: rgba(178, 139, 159, 0.28);
+  --scrim: rgba(12, 6, 11, 0.66);
+  --toast-bg: #faedf3;
+  --toast-ink: #1f141e;
+}
+
+/* 黑曜琥珀（深邃炭黑纯色 + 琥珀金） */
+:root[data-preset="obsidian-amber"] {
+  --bg-a: #11100e;
+  --bg-b: #171411;
+  --body-spots:
+    radial-gradient(58rem 38rem at 10% 4%, rgba(245, 158, 11, 0.11), transparent 56%),
+    radial-gradient(50rem 34rem at 92% 12%, rgba(217, 119, 6, 0.09), transparent 54%);
+  --body-base: linear-gradient(180deg, #11100e 0%, #171411 100%);
+  --body-bg: var(--body-spots), var(--body-base);
+  --surface-solid: #1c1915;
+  --content-bg: var(--surface-solid);
+  --content-border: rgba(186, 159, 116, 0.22);
+  --content-shadow: 0 2px 10px rgba(0, 0, 0, 0.36);
+  --surface: var(--content-bg);
+  --surface-2: #24201b;
+  --surface-3: #2c2720;
+  --line: rgba(186, 159, 116, 0.22);
+  --line-soft: rgba(186, 159, 116, 0.13);
+  --line-strong: rgba(186, 159, 116, 0.38);
+  --ink: #f7f2e9;
+  --ink-2: #d6cbb8;
+  --muted: #a19582;
+  --accent: #f59e0b;
+  --accent-hover: #d97706;
+  --accent-soft: rgba(245, 158, 11, 0.2);
+  --accent-ink: #fde68a;
+  --accent-line: rgba(245, 158, 11, 0.44);
+  --on-accent: #1f1302;
+  --glass-blur: none;
+  --glass-border: var(--content-border);
+  --shadow-glass: 0 18px 44px rgba(0, 0, 0, 0.52);
+  --rail-bg: rgba(24, 21, 18, 0.96);
+  --top-bg: rgba(24, 21, 18, 0.94);
+  --float: var(--surface-solid);
+  --dock-bg: rgba(22, 19, 16, 0.96);
+  --nav-hover: rgba(245, 158, 11, 0.12);
+  --row-hover: rgba(245, 158, 11, 0.08);
+  --switch-off: rgba(161, 149, 130, 0.28);
+  --scrim: rgba(8, 7, 5, 0.68);
+  --toast-bg: #f7f2e9;
+  --toast-ink: #1c1915;
+}
+
+/* ==================== 新增玻璃预设的壳层/浮层模糊与降级规则 ==================== */
+:root:is(
+    [data-preset="sakura-mist"],
+    [data-preset="midnight-emerald"],
+    [data-preset="velvet-crimson"]
+  )
+  :is(.rail, .topbar, .dock, .pop, .cmdk, .more-sheet) {
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+}
+
+:root:is(
+    [data-preset="sakura-mist"],
+    [data-preset="midnight-emerald"],
+    [data-preset="velvet-crimson"]
+  )
+  :is(.pop, .cmdk, .more-sheet) {
+  border-color: var(--glass-border);
+  box-shadow: var(--shadow-glass);
+}
+
+:root:is(
+    [data-preset="sakura-mist"],
+    [data-preset="midnight-emerald"],
+    [data-preset="velvet-crimson"]
+  )
+  .dock {
+  border-top-color: var(--glass-border);
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root:is(
+      [data-preset="sakura-mist"],
+      [data-preset="midnight-emerald"],
+      [data-preset="velvet-crimson"]
+    ) {
+    --g: 0.95;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root:is(
+      [data-preset="sakura-mist"],
+      [data-preset="midnight-emerald"],
+      [data-preset="velvet-crimson"]
+    ) {
+    --g: 0.95;
+    --glass-blur: none;
+  }
 }
 
 /* 氛围光关闭：仅保留底色渐变（须置于各预设之后） */

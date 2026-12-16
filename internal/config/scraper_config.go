@@ -1,0 +1,1409 @@
+package config
+
+import (
+	"maps"
+	"slices"
+	"strings"
+)
+
+const (
+	// Organize modes for category output placement.
+	OrganizeModeMove       = "move"
+	OrganizeModeCopy       = "copy"
+	OrganizeModeHardlink   = "hardlink"
+	OrganizeModeSymlink    = "symlink"
+	OrganizeModeInplace    = "inplace"
+	OrganizeModeReorganize = "reorganize"
+
+	// Artwork delivery modes and overwrite policies.
+	ArtworkModeLocalStrm   = "local_strm"
+	ArtworkModeCloud       = "cloud"
+	ArtworkModeBoth        = "both"
+	ArtworkModeMetadataDir = "metadata_dir"
+
+	OverwriteFillMissing = "fill_missing"
+	OverwriteReplace     = "overwrite"
+
+	// Translator backends.
+	TranslatorOpenAI = "openai"
+	TranslatorDeepL  = "deepl"
+	TranslatorDeepLX = "deeplx"
+	TranslatorGoogle = "google"
+	TranslatorCustom = "custom"
+
+	// Watermark corners and styles.
+	WatermarkPosTopLeft     = "top_left"
+	WatermarkPosTopRight    = "top_right"
+	WatermarkPosBottomLeft  = "bottom_left"
+	WatermarkPosBottomRight = "bottom_right"
+
+	WatermarkStylePill    = "pill"
+	WatermarkStyleRibbon  = "ribbon"
+	WatermarkStyleMinimal = "minimal"
+)
+
+var defaultScraperProviderPriority = []string{
+	"FANZA", "JAVDB", "JAVBUS", "AVBASE", "FC2", "MGS",
+	"1PONDO", "CARIBBEANCOM", "HEYZO", "TPDB", "STASHDB", "LOCAL_NFO",
+}
+
+var defaultBuiltinProviderIDs = []string{
+	"FANZA", "JAVDB", "JAVBUS", "AVBASE", "FC2", "MGS",
+	"1PONDO", "CARIBBEANCOM", "HEYZO", "TPDB", "STASHDB", "LOCAL_NFO",
+}
+
+var defaultQualityOrder = []string{"8K", "4K", "2K", "1080P", "720P", "SD"}
+
+// ProviderConfig configures an individual metadata scraper provider.
+type ProviderConfig struct {
+	Enabled      bool              `json:"enabled"`
+	BaseURL      string            `json:"base_url"`
+	APIKey       string            `json:"api_key"`
+	Token        string            `json:"token"`
+	Cookie       string            `json:"cookie"`
+	TimeoutSec   int               `json:"timeout_sec"`
+	RateLimitRPS float64           `json:"rate_limit_rps"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	Extra        map[string]string `json:"extra,omitempty"`
+}
+
+// PublicProviderConfig is the API-safe view of ProviderConfig with secrets masked.
+type PublicProviderConfig struct {
+	Enabled      bool              `json:"enabled"`
+	BaseURL      string            `json:"base_url"`
+	APIKeySet    bool              `json:"api_key_set"`
+	APIKeyMasked string            `json:"api_key_masked"`
+	TokenSet     bool              `json:"token_set"`
+	TokenMasked  string            `json:"token_masked"`
+	CookieSet    bool              `json:"cookie_set"`
+	CookieMasked string            `json:"cookie_masked"`
+	TimeoutSec   int               `json:"timeout_sec"`
+	RateLimitRPS float64           `json:"rate_limit_rps"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	Extra        map[string]string `json:"extra,omitempty"`
+}
+
+// ProviderConfigPatch represents a partial update for a single provider entry.
+type ProviderConfigPatch struct {
+	Enabled      *bool              `json:"enabled"`
+	BaseURL      *string            `json:"base_url"`
+	APIKey       *string            `json:"api_key"`
+	Token        *string            `json:"token"`
+	Cookie       *string            `json:"cookie"`
+	TimeoutSec   *int               `json:"timeout_sec"`
+	RateLimitRPS *float64           `json:"rate_limit_rps"`
+	Headers      *map[string]string `json:"headers"`
+	Extra        *map[string]string `json:"extra"`
+}
+
+// CustomPluginConfig defines a sandboxed custom scraper plugin (json_rule or script_rule).
+type CustomPluginConfig struct {
+	ID             string            `json:"id"`
+	Name           string            `json:"name"`
+	Enabled        bool              `json:"enabled"`
+	Kind           string            `json:"kind"` // json_rule | script_rule
+	BaseURL        string            `json:"base_url"`
+	URLTemplate    string            `json:"url_template"`
+	AllowedDomains []string          `json:"allowed_domains"`
+	TimeoutSec     int               `json:"timeout_sec"`
+	MaxBytes       int64             `json:"max_bytes"`
+	Headers        map[string]string `json:"headers,omitempty"`
+	Rules          map[string]string `json:"rules,omitempty"`
+	Script         string            `json:"script,omitempty"`
+}
+
+// ScraperConfig configures KuraKeep 2.0's built-in multi-source scraping engine.
+type ScraperConfig struct {
+	Enabled          bool                      `json:"enabled"`
+	TimeoutSec       int                       `json:"timeout_sec"`
+	ProxyURL         string                    `json:"proxy_url"`
+	UserAgent        string                    `json:"user_agent"`
+	OnScrapeFail     string                    `json:"on_scrape_fail"`
+	CacheTTLHours    int                       `json:"cache_ttl_hours"`
+	MaxConcurrency   int                       `json:"max_concurrency"`
+	CooldownSec      int                       `json:"cooldown_sec"`
+	ProviderPriority []string                  `json:"provider_priority"`
+	FieldPriorities  map[string][]string       `json:"field_priorities"`
+	Providers        map[string]ProviderConfig `json:"providers"`
+	CustomPlugins    []CustomPluginConfig      `json:"custom_plugins"`
+	ActorAliasMap    map[string]string         `json:"actor_alias_map"`
+	TagAliasMap      map[string]string         `json:"tag_alias_map"`
+	TagBlacklist     []string                  `json:"tag_blacklist"`
+}
+
+// PublicScraperConfig is the API-safe view of ScraperConfig.
+type PublicScraperConfig struct {
+	Enabled          bool                            `json:"enabled"`
+	TimeoutSec       int                             `json:"timeout_sec"`
+	ProxyURL         string                          `json:"proxy_url"`
+	UserAgent        string                          `json:"user_agent"`
+	OnScrapeFail     string                          `json:"on_scrape_fail"`
+	CacheTTLHours    int                             `json:"cache_ttl_hours"`
+	MaxConcurrency   int                             `json:"max_concurrency"`
+	CooldownSec      int                             `json:"cooldown_sec"`
+	ProviderPriority []string                        `json:"provider_priority"`
+	FieldPriorities  map[string][]string             `json:"field_priorities"`
+	Providers        map[string]PublicProviderConfig `json:"providers"`
+	CustomPlugins    []CustomPluginConfig            `json:"custom_plugins"`
+	ActorAliasMap    map[string]string               `json:"actor_alias_map"`
+	TagAliasMap      map[string]string               `json:"tag_alias_map"`
+	TagBlacklist     []string                        `json:"tag_blacklist"`
+}
+
+// ScraperConfigPatch represents a partial update payload for ScraperConfig.
+type ScraperConfigPatch struct {
+	Enabled          *bool                           `json:"enabled"`
+	TimeoutSec       *int                            `json:"timeout_sec"`
+	ProxyURL         *string                         `json:"proxy_url"`
+	UserAgent        *string                         `json:"user_agent"`
+	OnScrapeFail     *string                         `json:"on_scrape_fail"`
+	CacheTTLHours    *int                            `json:"cache_ttl_hours"`
+	MaxConcurrency   *int                            `json:"max_concurrency"`
+	CooldownSec      *int                            `json:"cooldown_sec"`
+	ProviderPriority *[]string                       `json:"provider_priority"`
+	FieldPriorities  *map[string][]string            `json:"field_priorities"`
+	Providers        *map[string]ProviderConfigPatch `json:"providers"`
+	CustomPlugins    *[]CustomPluginConfig           `json:"custom_plugins"`
+	ActorAliasMap    *map[string]string              `json:"actor_alias_map"`
+	TagAliasMap      *map[string]string              `json:"tag_alias_map"`
+	TagBlacklist     *[]string                       `json:"tag_blacklist"`
+}
+
+// TranslatorConfig configures metadata title and summary translation.
+type TranslatorConfig struct {
+	Enabled          bool              `json:"enabled"`
+	Provider         string            `json:"provider"` // openai | deepl | deeplx | google | custom
+	BaseURL          string            `json:"base_url"`
+	APIKey           string            `json:"api_key"`
+	Model            string            `json:"model"`
+	TargetLang       string            `json:"target_lang"`
+	TranslateTitle   bool              `json:"translate_title"`
+	TranslateSummary bool              `json:"translate_summary"`
+	TimeoutSec       int               `json:"timeout_sec"`
+	PreserveActors   bool              `json:"preserve_actors"`
+	Glossary         map[string]string `json:"glossary"`
+}
+
+// PublicTranslatorConfig is the API-safe view of TranslatorConfig with APIKey masked.
+type PublicTranslatorConfig struct {
+	Enabled          bool              `json:"enabled"`
+	Provider         string            `json:"provider"`
+	BaseURL          string            `json:"base_url"`
+	APIKeySet        bool              `json:"api_key_set"`
+	APIKeyMasked     string            `json:"api_key_masked"`
+	Model            string            `json:"model"`
+	TargetLang       string            `json:"target_lang"`
+	TranslateTitle   bool              `json:"translate_title"`
+	TranslateSummary bool              `json:"translate_summary"`
+	TimeoutSec       int               `json:"timeout_sec"`
+	PreserveActors   bool              `json:"preserve_actors"`
+	Glossary         map[string]string `json:"glossary"`
+}
+
+// TranslatorConfigPatch represents a partial update payload for TranslatorConfig.
+type TranslatorConfigPatch struct {
+	Enabled          *bool              `json:"enabled"`
+	Provider         *string            `json:"provider"`
+	BaseURL          *string            `json:"base_url"`
+	APIKey           *string            `json:"api_key"`
+	Model            *string            `json:"model"`
+	TargetLang       *string            `json:"target_lang"`
+	TranslateTitle   *bool              `json:"translate_title"`
+	TranslateSummary *bool              `json:"translate_summary"`
+	TimeoutSec       *int               `json:"timeout_sec"`
+	PreserveActors   *bool              `json:"preserve_actors"`
+	Glossary         *map[string]string `json:"glossary"`
+}
+
+// ArtworkConfig configures poster/thumb/fanart/extrafanart/trailer/NFO and badge watermarks.
+type ArtworkConfig struct {
+	Enabled             bool     `json:"enabled"`
+	Mode                string   `json:"mode"` // local_strm | cloud | both | metadata_dir
+	MetadataRoot        string   `json:"metadata_root"`
+	OverwritePolicy     string   `json:"overwrite_policy"` // fill_missing | overwrite
+	DownloadPoster      bool     `json:"download_poster"`
+	DownloadThumb       bool     `json:"download_thumb"`
+	DownloadFanart      bool     `json:"download_fanart"`
+	DownloadExtrafanart bool     `json:"download_extrafanart"`
+	MaxExtrafanart      int      `json:"max_extrafanart"`
+	DownloadTrailer     bool     `json:"download_trailer"`
+	PreferHDPoster      bool     `json:"prefer_hd_poster"`
+	SmartFaceCrop       bool     `json:"smart_face_crop"`
+	GenerateNFO         bool     `json:"generate_nfo"`
+	WatermarkEnabled    bool     `json:"watermark_enabled"`
+	WatermarkPosition   string   `json:"watermark_position"`
+	WatermarkStyle      string   `json:"watermark_style"`
+	WatermarkBadges     []string `json:"watermark_badges"`
+}
+
+// PublicArtworkConfig aliases ArtworkConfig (no secret fields).
+type PublicArtworkConfig = ArtworkConfig
+
+// ArtworkConfigPatch represents a partial update payload for ArtworkConfig.
+type ArtworkConfigPatch struct {
+	Enabled             *bool     `json:"enabled"`
+	Mode                *string   `json:"mode"`
+	MetadataRoot        *string   `json:"metadata_root"`
+	OverwritePolicy     *string   `json:"overwrite_policy"`
+	DownloadPoster      *bool     `json:"download_poster"`
+	DownloadThumb       *bool     `json:"download_thumb"`
+	DownloadFanart      *bool     `json:"download_fanart"`
+	DownloadExtrafanart *bool     `json:"download_extrafanart"`
+	MaxExtrafanart      *int      `json:"max_extrafanart"`
+	DownloadTrailer     *bool     `json:"download_trailer"`
+	PreferHDPoster      *bool     `json:"prefer_hd_poster"`
+	SmartFaceCrop       *bool     `json:"smart_face_crop"`
+	GenerateNFO         *bool     `json:"generate_nfo"`
+	WatermarkEnabled    *bool     `json:"watermark_enabled"`
+	WatermarkPosition   *string   `json:"watermark_position"`
+	WatermarkStyle      *string   `json:"watermark_style"`
+	WatermarkBadges     *[]string `json:"watermark_badges"`
+}
+
+// SubtitleConfig configures local subtitle pairing and online subtitle backfill.
+type SubtitleConfig struct {
+	Enabled             bool     `json:"enabled"`
+	MatchLocal          bool     `json:"match_local"`
+	OnlineEnabled       bool     `json:"online_enabled"`
+	OnlineProviders     []string `json:"online_providers"`
+	OpenSubtitlesAPIKey string   `json:"opensubtitles_api_key"`
+	PreferredLangs      []string `json:"preferred_langs"`
+	AutoBackfill        bool     `json:"auto_backfill"`
+}
+
+// PublicSubtitleConfig is the API-safe view of SubtitleConfig with API key masked.
+type PublicSubtitleConfig struct {
+	Enabled                   bool     `json:"enabled"`
+	MatchLocal                bool     `json:"match_local"`
+	OnlineEnabled             bool     `json:"online_enabled"`
+	OnlineProviders           []string `json:"online_providers"`
+	OpenSubtitlesAPIKeySet    bool     `json:"opensubtitles_api_key_set"`
+	OpenSubtitlesAPIKeyMasked string   `json:"opensubtitles_api_key_masked"`
+	PreferredLangs            []string `json:"preferred_langs"`
+	AutoBackfill              bool     `json:"auto_backfill"`
+}
+
+// SubtitleConfigPatch represents a partial update payload for SubtitleConfig.
+type SubtitleConfigPatch struct {
+	Enabled             *bool     `json:"enabled"`
+	MatchLocal          *bool     `json:"match_local"`
+	OnlineEnabled       *bool     `json:"online_enabled"`
+	OnlineProviders     *[]string `json:"online_providers"`
+	OpenSubtitlesAPIKey *string   `json:"opensubtitles_api_key"`
+	PreferredLangs      *[]string `json:"preferred_langs"`
+	AutoBackfill        *bool     `json:"auto_backfill"`
+}
+
+// ReplacementConfig configures media upgrade/replacement and recycle retention rules.
+type ReplacementConfig struct {
+	Enabled          bool     `json:"enabled"`
+	AutoReplace      bool     `json:"auto_replace"`
+	PreferSubtitle   bool     `json:"prefer_subtitle"`
+	QualityOrder     []string `json:"quality_order"`
+	MinSizeGainPct   int      `json:"min_size_gain_pct"`
+	RecycleDir       string   `json:"recycle_dir"`
+	RetentionDays    int      `json:"retention_days"`
+	WhitelistNumbers []string `json:"whitelist_numbers"`
+	LinkStrmOriginal bool     `json:"link_strm_original"`
+}
+
+// PublicReplacementConfig aliases ReplacementConfig (no secret fields).
+type PublicReplacementConfig = ReplacementConfig
+
+// ReplacementConfigPatch represents a partial update payload for ReplacementConfig.
+type ReplacementConfigPatch struct {
+	Enabled          *bool     `json:"enabled"`
+	AutoReplace      *bool     `json:"auto_replace"`
+	PreferSubtitle   *bool     `json:"prefer_subtitle"`
+	QualityOrder     *[]string `json:"quality_order"`
+	MinSizeGainPct   *int      `json:"min_size_gain_pct"`
+	RecycleDir       *string   `json:"recycle_dir"`
+	RetentionDays    *int      `json:"retention_days"`
+	WhitelistNumbers *[]string `json:"whitelist_numbers"`
+	LinkStrmOriginal *bool     `json:"link_strm_original"`
+}
+
+// OpenAPIConfig configures external OpenAPI access, rate limiting, and webhook callbacks.
+type OpenAPIConfig struct {
+	Enabled             bool   `json:"enabled"`
+	DefaultRateLimitRPM int    `json:"default_rate_limit_rpm"`
+	AllowOrganizeSubmit bool   `json:"allow_organize_submit"`
+	WebhookURL          string `json:"webhook_url"`
+	WebhookSecret       string `json:"webhook_secret"`
+}
+
+// PublicOpenAPIConfig is the API-safe view of OpenAPIConfig with WebhookSecret masked.
+type PublicOpenAPIConfig struct {
+	Enabled             bool   `json:"enabled"`
+	DefaultRateLimitRPM int    `json:"default_rate_limit_rpm"`
+	AllowOrganizeSubmit bool   `json:"allow_organize_submit"`
+	WebhookURL          string `json:"webhook_url"`
+	WebhookSecretSet    bool   `json:"webhook_secret_set"`
+	WebhookSecretMasked string `json:"webhook_secret_masked"`
+}
+
+// OpenAPIConfigPatch represents a partial update payload for OpenAPIConfig.
+type OpenAPIConfigPatch struct {
+	Enabled             *bool   `json:"enabled"`
+	DefaultRateLimitRPM *int    `json:"default_rate_limit_rpm"`
+	AllowOrganizeSubmit *bool   `json:"allow_organize_submit"`
+	WebhookURL          *string `json:"webhook_url"`
+	WebhookSecret       *string `json:"webhook_secret"`
+}
+
+// DefaultBuiltinProviders returns default configs for all 12 built-in providers.
+func DefaultBuiltinProviders() map[string]ProviderConfig {
+	return map[string]ProviderConfig{
+		"FANZA":        {Enabled: true, BaseURL: "https://www.dmm.co.jp", TimeoutSec: 25},
+		"JAVDB":        {Enabled: true, BaseURL: "https://javdb.com", TimeoutSec: 25},
+		"JAVBUS":       {Enabled: true, BaseURL: "https://www.javbus.com", TimeoutSec: 25},
+		"AVBASE":       {Enabled: true, BaseURL: "https://www.avbase.net", TimeoutSec: 25},
+		"FC2":          {Enabled: true, BaseURL: "https://adult.contents.fc2.com", TimeoutSec: 25},
+		"MGS":          {Enabled: true, BaseURL: "https://www.mgstage.com", TimeoutSec: 25},
+		"1PONDO":       {Enabled: true, BaseURL: "https://www.1pondo.tv", TimeoutSec: 25},
+		"CARIBBEANCOM": {Enabled: true, BaseURL: "https://www.caribbeancom.com", TimeoutSec: 25},
+		"HEYZO":        {Enabled: true, BaseURL: "https://www.heyzo.com", TimeoutSec: 25},
+		"TPDB":         {Enabled: false, BaseURL: "https://api.theporndb.net", TimeoutSec: 30},
+		"STASHDB":      {Enabled: false, BaseURL: "https://stashdb.org/graphql", TimeoutSec: 30},
+		"LOCAL_NFO":    {Enabled: true, TimeoutSec: 5},
+	}
+}
+
+// DefaultScraperConfig returns the default KuraKeep 2.0 ScraperConfig.
+func DefaultScraperConfig() ScraperConfig {
+	return ScraperConfig{
+		Enabled:          true,
+		TimeoutSec:       30,
+		OnScrapeFail:     OnScrapeFailReview,
+		CacheTTLHours:    72,
+		MaxConcurrency:   4,
+		CooldownSec:      60,
+		ProviderPriority: slices.Clone(defaultScraperProviderPriority),
+		FieldPriorities:  map[string][]string{},
+		Providers:        DefaultBuiltinProviders(),
+		CustomPlugins:    []CustomPluginConfig{},
+		ActorAliasMap:    map[string]string{},
+		TagAliasMap:      map[string]string{},
+		TagBlacklist:     []string{},
+	}
+}
+
+// DefaultTranslatorConfig returns the default TranslatorConfig.
+func DefaultTranslatorConfig() TranslatorConfig {
+	return TranslatorConfig{
+		Enabled:          false,
+		Provider:         TranslatorOpenAI,
+		TargetLang:       "zh-CN",
+		TranslateTitle:   true,
+		TranslateSummary: false,
+		TimeoutSec:       20,
+		PreserveActors:   true,
+		Glossary:         map[string]string{},
+	}
+}
+
+// DefaultArtworkConfig returns the default ArtworkConfig.
+func DefaultArtworkConfig() ArtworkConfig {
+	return ArtworkConfig{
+		Enabled:             true,
+		Mode:                ArtworkModeLocalStrm,
+		OverwritePolicy:     OverwriteFillMissing,
+		DownloadPoster:      true,
+		DownloadThumb:       true,
+		DownloadFanart:      true,
+		DownloadExtrafanart: false,
+		MaxExtrafanart:      6,
+		DownloadTrailer:     false,
+		PreferHDPoster:      true,
+		SmartFaceCrop:       true,
+		GenerateNFO:         true,
+		WatermarkEnabled:    false,
+		WatermarkPosition:   WatermarkPosTopRight,
+		WatermarkStyle:      WatermarkStylePill,
+		WatermarkBadges:     []string{"4K", "HDR", "VR", "SUB", "UC"},
+	}
+}
+
+// DefaultSubtitleConfig returns the default SubtitleConfig.
+func DefaultSubtitleConfig() SubtitleConfig {
+	return SubtitleConfig{
+		Enabled:         true,
+		MatchLocal:      true,
+		OnlineEnabled:   false,
+		OnlineProviders: []string{"opensubtitles", "subtitlecat"},
+		PreferredLangs:  []string{"zh-Hans", "zh-Hant", "zh", "en"},
+		AutoBackfill:    false,
+	}
+}
+
+// DefaultReplacementConfig returns the default ReplacementConfig.
+func DefaultReplacementConfig() ReplacementConfig {
+	return ReplacementConfig{
+		Enabled:          false,
+		AutoReplace:      false,
+		PreferSubtitle:   true,
+		QualityOrder:     slices.Clone(defaultQualityOrder),
+		MinSizeGainPct:   20,
+		RecycleDir:       ".kurakeep_recycle",
+		RetentionDays:    30,
+		WhitelistNumbers: []string{},
+		LinkStrmOriginal: true,
+	}
+}
+
+// DefaultOpenAPIConfig returns the default OpenAPIConfig.
+func DefaultOpenAPIConfig() OpenAPIConfig {
+	return OpenAPIConfig{
+		Enabled:             false,
+		DefaultRateLimitRPM: 60,
+		AllowOrganizeSubmit: false,
+	}
+}
+
+func (p ProviderConfig) clone() ProviderConfig {
+	out := p
+	if p.Headers != nil {
+		out.Headers = maps.Clone(p.Headers)
+	}
+	if p.Extra != nil {
+		out.Extra = maps.Clone(p.Extra)
+	}
+	return out
+}
+
+func (s ScraperConfig) clone() ScraperConfig {
+	out := s
+	if s.ProviderPriority != nil {
+		out.ProviderPriority = slices.Clone(s.ProviderPriority)
+	}
+	if s.FieldPriorities != nil {
+		out.FieldPriorities = make(map[string][]string, len(s.FieldPriorities))
+		for k, v := range s.FieldPriorities {
+			out.FieldPriorities[k] = slices.Clone(v)
+		}
+	}
+	if s.Providers != nil {
+		out.Providers = make(map[string]ProviderConfig, len(s.Providers))
+		for k, v := range s.Providers {
+			out.Providers[k] = v.clone()
+		}
+	}
+	if s.CustomPlugins != nil {
+		out.CustomPlugins = make([]CustomPluginConfig, len(s.CustomPlugins))
+		for i, pl := range s.CustomPlugins {
+			cp := pl
+			cp.AllowedDomains = slices.Clone(pl.AllowedDomains)
+			if pl.Headers != nil {
+				cp.Headers = maps.Clone(pl.Headers)
+			}
+			if pl.Rules != nil {
+				cp.Rules = maps.Clone(pl.Rules)
+			}
+			out.CustomPlugins[i] = cp
+		}
+	}
+	if s.ActorAliasMap != nil {
+		out.ActorAliasMap = maps.Clone(s.ActorAliasMap)
+	}
+	if s.TagAliasMap != nil {
+		out.TagAliasMap = maps.Clone(s.TagAliasMap)
+	}
+	if s.TagBlacklist != nil {
+		out.TagBlacklist = slices.Clone(s.TagBlacklist)
+	}
+	return out
+}
+
+func (s *ScraperConfig) redact() {
+	for k, p := range s.Providers {
+		p.APIKey = ""
+		p.Token = ""
+		p.Cookie = ""
+		s.Providers[k] = p
+	}
+}
+
+func (s ScraperConfig) toPublic() PublicScraperConfig {
+	pubProviders := make(map[string]PublicProviderConfig, len(s.Providers))
+	for k, p := range s.Providers {
+		pubProviders[k] = PublicProviderConfig{
+			Enabled:      p.Enabled,
+			BaseURL:      p.BaseURL,
+			APIKeySet:    strings.TrimSpace(p.APIKey) != "",
+			APIKeyMasked: MaskSecret(p.APIKey),
+			TokenSet:     strings.TrimSpace(p.Token) != "",
+			TokenMasked:  MaskSecret(p.Token),
+			CookieSet:    strings.TrimSpace(p.Cookie) != "",
+			CookieMasked: MaskSecret(p.Cookie),
+			TimeoutSec:   p.TimeoutSec,
+			RateLimitRPS: p.RateLimitRPS,
+			Headers:      maps.Clone(p.Headers),
+			Extra:        maps.Clone(p.Extra),
+		}
+	}
+	return PublicScraperConfig{
+		Enabled:          s.Enabled,
+		TimeoutSec:       s.TimeoutSec,
+		ProxyURL:         s.ProxyURL,
+		UserAgent:        s.UserAgent,
+		OnScrapeFail:     s.OnScrapeFail,
+		CacheTTLHours:    s.CacheTTLHours,
+		MaxConcurrency:   s.MaxConcurrency,
+		CooldownSec:      s.CooldownSec,
+		ProviderPriority: nonNilStringSlice(s.ProviderPriority),
+		FieldPriorities:  nonNilStringSliceMap(s.FieldPriorities),
+		Providers:        pubProviders,
+		CustomPlugins:    nonNilCustomPlugins(s.CustomPlugins),
+		ActorAliasMap:    nonNilStringMap(s.ActorAliasMap),
+		TagAliasMap:      nonNilStringMap(s.TagAliasMap),
+		TagBlacklist:     nonNilStringSlice(s.TagBlacklist),
+	}
+}
+
+func (s *ScraperConfig) normalize() {
+	if s.TimeoutSec <= 0 {
+		s.TimeoutSec = 30
+	} else if s.TimeoutSec > 180 {
+		s.TimeoutSec = 180
+	}
+	s.ProxyURL = strings.TrimSpace(s.ProxyURL)
+	s.UserAgent = strings.TrimSpace(s.UserAgent)
+
+	s.OnScrapeFail = strings.ToLower(strings.TrimSpace(s.OnScrapeFail))
+	switch s.OnScrapeFail {
+	case OnScrapeFailReview, OnScrapeFailFallbackNumber, OnScrapeFailSkip:
+	default:
+		s.OnScrapeFail = OnScrapeFailReview
+	}
+
+	if s.CacheTTLHours < 0 {
+		s.CacheTTLHours = 72
+	} else if s.CacheTTLHours > 24*30 {
+		s.CacheTTLHours = 24 * 30
+	}
+	if s.MaxConcurrency <= 0 {
+		s.MaxConcurrency = 4
+	} else if s.MaxConcurrency > 32 {
+		s.MaxConcurrency = 32
+	}
+	if s.CooldownSec < 0 {
+		s.CooldownSec = 60
+	} else if s.CooldownSec > 3600 {
+		s.CooldownSec = 3600
+	}
+
+	s.ProviderPriority = cleanUpperStringSlice(s.ProviderPriority)
+	if len(s.ProviderPriority) == 0 {
+		s.ProviderPriority = slices.Clone(defaultScraperProviderPriority)
+	}
+
+	if s.FieldPriorities == nil {
+		s.FieldPriorities = map[string][]string{}
+	} else {
+		cleaned := make(map[string][]string, len(s.FieldPriorities))
+		for field, list := range s.FieldPriorities {
+			k := strings.ToLower(strings.TrimSpace(field))
+			if k == "" {
+				continue
+			}
+			cleaned[k] = cleanUpperStringSlice(list)
+		}
+		s.FieldPriorities = cleaned
+	}
+
+	defaults := DefaultBuiltinProviders()
+	normalizedProviders := make(map[string]ProviderConfig, len(defaults)+len(s.Providers))
+	for id, def := range defaults {
+		normalizedProviders[id] = def
+	}
+	for rawID, p := range s.Providers {
+		id := strings.ToUpper(strings.TrimSpace(rawID))
+		if id == "" {
+			continue
+		}
+		def := defaults[id]
+		p.BaseURL = strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+		if p.BaseURL == "" {
+			p.BaseURL = def.BaseURL
+		}
+		p.APIKey = normalizeSecretValue(p.APIKey)
+		p.Token = normalizeSecretValue(p.Token)
+		p.Cookie = normalizeSecretValue(p.Cookie)
+		if p.TimeoutSec <= 0 {
+			if def.TimeoutSec > 0 {
+				p.TimeoutSec = def.TimeoutSec
+			} else {
+				p.TimeoutSec = s.TimeoutSec
+			}
+		}
+		if p.RateLimitRPS < 0 {
+			p.RateLimitRPS = 0
+		}
+		p.Headers = cleanStringMap(p.Headers)
+		p.Extra = cleanStringMap(p.Extra)
+		normalizedProviders[id] = p
+	}
+	s.Providers = normalizedProviders
+
+	if s.CustomPlugins == nil {
+		s.CustomPlugins = []CustomPluginConfig{}
+	} else {
+		seen := make(map[string]struct{}, len(s.CustomPlugins))
+		plugins := make([]CustomPluginConfig, 0, len(s.CustomPlugins))
+		for _, pl := range s.CustomPlugins {
+			pl.ID = sanitizeCategoryID(pl.ID)
+			if pl.ID == "" {
+				continue
+			}
+			if _, dup := seen[pl.ID]; dup {
+				continue
+			}
+			seen[pl.ID] = struct{}{}
+			pl.Name = strings.TrimSpace(pl.Name)
+			if pl.Name == "" {
+				pl.Name = pl.ID
+			}
+			pl.Kind = strings.ToLower(strings.TrimSpace(pl.Kind))
+			if pl.Kind != "json_rule" && pl.Kind != "script_rule" {
+				pl.Kind = "json_rule"
+			}
+			pl.BaseURL = strings.TrimRight(strings.TrimSpace(pl.BaseURL), "/")
+			pl.URLTemplate = strings.TrimSpace(pl.URLTemplate)
+			pl.AllowedDomains = cleanStringSlice(pl.AllowedDomains)
+			if pl.AllowedDomains == nil {
+				pl.AllowedDomains = []string{}
+			}
+			if pl.TimeoutSec <= 0 {
+				pl.TimeoutSec = 15
+			}
+			if pl.MaxBytes <= 0 {
+				pl.MaxBytes = 2 << 20
+			}
+			pl.Headers = cleanStringMap(pl.Headers)
+			pl.Rules = cleanStringMap(pl.Rules)
+			plugins = append(plugins, pl)
+		}
+		s.CustomPlugins = plugins
+	}
+
+	s.ActorAliasMap = cleanStringMapNonNil(s.ActorAliasMap)
+	s.TagAliasMap = cleanStringMapNonNil(s.TagAliasMap)
+	if s.TagBlacklist == nil {
+		s.TagBlacklist = []string{}
+	} else {
+		s.TagBlacklist = cleanStringSlice(s.TagBlacklist)
+	}
+}
+
+func (s *ScraperConfig) applyPatch(p ScraperConfigPatch) {
+	if p.Enabled != nil {
+		s.Enabled = *p.Enabled
+	}
+	if p.TimeoutSec != nil {
+		s.TimeoutSec = *p.TimeoutSec
+	}
+	if p.ProxyURL != nil {
+		s.ProxyURL = *p.ProxyURL
+	}
+	if p.UserAgent != nil {
+		s.UserAgent = *p.UserAgent
+	}
+	if p.OnScrapeFail != nil {
+		s.OnScrapeFail = *p.OnScrapeFail
+	}
+	if p.CacheTTLHours != nil {
+		s.CacheTTLHours = *p.CacheTTLHours
+	}
+	if p.MaxConcurrency != nil {
+		s.MaxConcurrency = *p.MaxConcurrency
+	}
+	if p.CooldownSec != nil {
+		s.CooldownSec = *p.CooldownSec
+	}
+	if p.ProviderPriority != nil {
+		s.ProviderPriority = cleanUpperStringSlice(*p.ProviderPriority)
+	}
+	if p.FieldPriorities != nil {
+		s.FieldPriorities = *p.FieldPriorities
+	}
+	if p.Providers != nil {
+		if s.Providers == nil {
+			s.Providers = DefaultBuiltinProviders()
+		}
+		for rawID, pp := range *p.Providers {
+			id := strings.ToUpper(strings.TrimSpace(rawID))
+			if id == "" {
+				continue
+			}
+			cur := s.Providers[id]
+			if pp.Enabled != nil {
+				cur.Enabled = *pp.Enabled
+			}
+			if pp.BaseURL != nil {
+				cur.BaseURL = *pp.BaseURL
+			}
+			applySecretPatch(&cur.APIKey, pp.APIKey)
+			applySecretPatch(&cur.Token, pp.Token)
+			applySecretPatch(&cur.Cookie, pp.Cookie)
+			if pp.TimeoutSec != nil {
+				cur.TimeoutSec = *pp.TimeoutSec
+			}
+			if pp.RateLimitRPS != nil {
+				cur.RateLimitRPS = *pp.RateLimitRPS
+			}
+			if pp.Headers != nil {
+				cur.Headers = maps.Clone(*pp.Headers)
+			}
+			if pp.Extra != nil {
+				cur.Extra = maps.Clone(*pp.Extra)
+			}
+			s.Providers[id] = cur
+		}
+	}
+	if p.CustomPlugins != nil {
+		s.CustomPlugins = slices.Clone(*p.CustomPlugins)
+	}
+	if p.ActorAliasMap != nil {
+		s.ActorAliasMap = maps.Clone(*p.ActorAliasMap)
+	}
+	if p.TagAliasMap != nil {
+		s.TagAliasMap = maps.Clone(*p.TagAliasMap)
+	}
+	if p.TagBlacklist != nil {
+		s.TagBlacklist = cleanStringSlice(*p.TagBlacklist)
+	}
+}
+
+func (t TranslatorConfig) clone() TranslatorConfig {
+	out := t
+	if t.Glossary != nil {
+		out.Glossary = maps.Clone(t.Glossary)
+	}
+	return out
+}
+
+func (t TranslatorConfig) toPublic() PublicTranslatorConfig {
+	return PublicTranslatorConfig{
+		Enabled:          t.Enabled,
+		Provider:         t.Provider,
+		BaseURL:          t.BaseURL,
+		APIKeySet:        strings.TrimSpace(t.APIKey) != "",
+		APIKeyMasked:     MaskSecret(t.APIKey),
+		Model:            t.Model,
+		TargetLang:       t.TargetLang,
+		TranslateTitle:   t.TranslateTitle,
+		TranslateSummary: t.TranslateSummary,
+		TimeoutSec:       t.TimeoutSec,
+		PreserveActors:   t.PreserveActors,
+		Glossary:         nonNilStringMap(t.Glossary),
+	}
+}
+
+func (t *TranslatorConfig) normalize() {
+	t.Provider = strings.ToLower(strings.TrimSpace(t.Provider))
+	switch t.Provider {
+	case TranslatorOpenAI, TranslatorDeepL, TranslatorDeepLX, TranslatorGoogle, TranslatorCustom:
+	default:
+		t.Provider = TranslatorOpenAI
+	}
+	t.BaseURL = strings.TrimRight(strings.TrimSpace(t.BaseURL), "/")
+	t.APIKey = normalizeSecretValue(t.APIKey)
+	t.Model = strings.TrimSpace(t.Model)
+	t.TargetLang = strings.TrimSpace(t.TargetLang)
+	if t.TargetLang == "" {
+		t.TargetLang = "zh-CN"
+	}
+	if t.TimeoutSec <= 0 {
+		t.TimeoutSec = 20
+	} else if t.TimeoutSec > 180 {
+		t.TimeoutSec = 180
+	}
+	t.Glossary = cleanStringMapNonNil(t.Glossary)
+}
+
+func (t *TranslatorConfig) applyPatch(p TranslatorConfigPatch) {
+	if p.Enabled != nil {
+		t.Enabled = *p.Enabled
+	}
+	if p.Provider != nil {
+		t.Provider = *p.Provider
+	}
+	if p.BaseURL != nil {
+		t.BaseURL = *p.BaseURL
+	}
+	applySecretPatch(&t.APIKey, p.APIKey)
+	if p.Model != nil {
+		t.Model = *p.Model
+	}
+	if p.TargetLang != nil {
+		t.TargetLang = *p.TargetLang
+	}
+	if p.TranslateTitle != nil {
+		t.TranslateTitle = *p.TranslateTitle
+	}
+	if p.TranslateSummary != nil {
+		t.TranslateSummary = *p.TranslateSummary
+	}
+	if p.TimeoutSec != nil {
+		t.TimeoutSec = *p.TimeoutSec
+	}
+	if p.PreserveActors != nil {
+		t.PreserveActors = *p.PreserveActors
+	}
+	if p.Glossary != nil {
+		t.Glossary = maps.Clone(*p.Glossary)
+	}
+}
+
+func (a ArtworkConfig) clone() ArtworkConfig {
+	out := a
+	if a.WatermarkBadges != nil {
+		out.WatermarkBadges = slices.Clone(a.WatermarkBadges)
+	}
+	return out
+}
+
+func (a *ArtworkConfig) normalize() {
+	a.Mode = strings.ToLower(strings.TrimSpace(a.Mode))
+	switch a.Mode {
+	case ArtworkModeLocalStrm, ArtworkModeCloud, ArtworkModeBoth, ArtworkModeMetadataDir:
+	default:
+		a.Mode = ArtworkModeLocalStrm
+	}
+	a.MetadataRoot = strings.TrimSpace(a.MetadataRoot)
+	a.OverwritePolicy = strings.ToLower(strings.TrimSpace(a.OverwritePolicy))
+	switch a.OverwritePolicy {
+	case OverwriteFillMissing, OverwriteReplace:
+	default:
+		a.OverwritePolicy = OverwriteFillMissing
+	}
+	if a.MaxExtrafanart < 0 {
+		a.MaxExtrafanart = 6
+	} else if a.MaxExtrafanart > 30 {
+		a.MaxExtrafanart = 30
+	}
+	a.WatermarkPosition = strings.ToLower(strings.TrimSpace(a.WatermarkPosition))
+	switch a.WatermarkPosition {
+	case WatermarkPosTopLeft, WatermarkPosTopRight, WatermarkPosBottomLeft, WatermarkPosBottomRight:
+	default:
+		a.WatermarkPosition = WatermarkPosTopRight
+	}
+	a.WatermarkStyle = strings.ToLower(strings.TrimSpace(a.WatermarkStyle))
+	switch a.WatermarkStyle {
+	case WatermarkStylePill, WatermarkStyleRibbon, WatermarkStyleMinimal:
+	default:
+		a.WatermarkStyle = WatermarkStylePill
+	}
+	if a.WatermarkBadges == nil {
+		a.WatermarkBadges = []string{"4K", "HDR", "VR", "SUB", "UC"}
+	} else {
+		a.WatermarkBadges = cleanUpperStringSlice(a.WatermarkBadges)
+	}
+}
+
+func (a *ArtworkConfig) applyPatch(p ArtworkConfigPatch) {
+	if p.Enabled != nil {
+		a.Enabled = *p.Enabled
+	}
+	if p.Mode != nil {
+		a.Mode = *p.Mode
+	}
+	if p.MetadataRoot != nil {
+		a.MetadataRoot = *p.MetadataRoot
+	}
+	if p.OverwritePolicy != nil {
+		a.OverwritePolicy = *p.OverwritePolicy
+	}
+	if p.DownloadPoster != nil {
+		a.DownloadPoster = *p.DownloadPoster
+	}
+	if p.DownloadThumb != nil {
+		a.DownloadThumb = *p.DownloadThumb
+	}
+	if p.DownloadFanart != nil {
+		a.DownloadFanart = *p.DownloadFanart
+	}
+	if p.DownloadExtrafanart != nil {
+		a.DownloadExtrafanart = *p.DownloadExtrafanart
+	}
+	if p.MaxExtrafanart != nil {
+		a.MaxExtrafanart = *p.MaxExtrafanart
+	}
+	if p.DownloadTrailer != nil {
+		a.DownloadTrailer = *p.DownloadTrailer
+	}
+	if p.PreferHDPoster != nil {
+		a.PreferHDPoster = *p.PreferHDPoster
+	}
+	if p.SmartFaceCrop != nil {
+		a.SmartFaceCrop = *p.SmartFaceCrop
+	}
+	if p.GenerateNFO != nil {
+		a.GenerateNFO = *p.GenerateNFO
+	}
+	if p.WatermarkEnabled != nil {
+		a.WatermarkEnabled = *p.WatermarkEnabled
+	}
+	if p.WatermarkPosition != nil {
+		a.WatermarkPosition = *p.WatermarkPosition
+	}
+	if p.WatermarkStyle != nil {
+		a.WatermarkStyle = *p.WatermarkStyle
+	}
+	if p.WatermarkBadges != nil {
+		a.WatermarkBadges = cleanUpperStringSlice(*p.WatermarkBadges)
+	}
+}
+
+func (s SubtitleConfig) clone() SubtitleConfig {
+	out := s
+	if s.OnlineProviders != nil {
+		out.OnlineProviders = slices.Clone(s.OnlineProviders)
+	}
+	if s.PreferredLangs != nil {
+		out.PreferredLangs = slices.Clone(s.PreferredLangs)
+	}
+	return out
+}
+
+func (s SubtitleConfig) toPublic() PublicSubtitleConfig {
+	return PublicSubtitleConfig{
+		Enabled:                   s.Enabled,
+		MatchLocal:                s.MatchLocal,
+		OnlineEnabled:             s.OnlineEnabled,
+		OnlineProviders:           nonNilStringSlice(s.OnlineProviders),
+		OpenSubtitlesAPIKeySet:    strings.TrimSpace(s.OpenSubtitlesAPIKey) != "",
+		OpenSubtitlesAPIKeyMasked: MaskSecret(s.OpenSubtitlesAPIKey),
+		PreferredLangs:            nonNilStringSlice(s.PreferredLangs),
+		AutoBackfill:              s.AutoBackfill,
+	}
+}
+
+func (s *SubtitleConfig) normalize() {
+	s.OpenSubtitlesAPIKey = normalizeSecretValue(s.OpenSubtitlesAPIKey)
+	if s.OnlineProviders == nil {
+		s.OnlineProviders = []string{"opensubtitles", "subtitlecat"}
+	} else {
+		s.OnlineProviders = cleanLowerStringSlice(s.OnlineProviders)
+	}
+	if s.PreferredLangs == nil {
+		s.PreferredLangs = []string{"zh-Hans", "zh-Hant", "zh", "en"}
+	} else {
+		s.PreferredLangs = cleanStringSlice(s.PreferredLangs)
+	}
+}
+
+func (s *SubtitleConfig) applyPatch(p SubtitleConfigPatch) {
+	if p.Enabled != nil {
+		s.Enabled = *p.Enabled
+	}
+	if p.MatchLocal != nil {
+		s.MatchLocal = *p.MatchLocal
+	}
+	if p.OnlineEnabled != nil {
+		s.OnlineEnabled = *p.OnlineEnabled
+	}
+	if p.OnlineProviders != nil {
+		s.OnlineProviders = cleanLowerStringSlice(*p.OnlineProviders)
+	}
+	applySecretPatch(&s.OpenSubtitlesAPIKey, p.OpenSubtitlesAPIKey)
+	if p.PreferredLangs != nil {
+		s.PreferredLangs = cleanStringSlice(*p.PreferredLangs)
+	}
+	if p.AutoBackfill != nil {
+		s.AutoBackfill = *p.AutoBackfill
+	}
+}
+
+func (r ReplacementConfig) clone() ReplacementConfig {
+	out := r
+	if r.QualityOrder != nil {
+		out.QualityOrder = slices.Clone(r.QualityOrder)
+	}
+	if r.WhitelistNumbers != nil {
+		out.WhitelistNumbers = slices.Clone(r.WhitelistNumbers)
+	}
+	return out
+}
+
+func (r *ReplacementConfig) normalize() {
+	r.QualityOrder = cleanUpperStringSlice(r.QualityOrder)
+	if len(r.QualityOrder) == 0 {
+		r.QualityOrder = slices.Clone(defaultQualityOrder)
+	}
+	if r.MinSizeGainPct < 0 {
+		r.MinSizeGainPct = 0
+	} else if r.MinSizeGainPct > 500 {
+		r.MinSizeGainPct = 500
+	}
+	r.RecycleDir = strings.TrimSpace(r.RecycleDir)
+	if r.RecycleDir == "" {
+		r.RecycleDir = ".kurakeep_recycle"
+	}
+	if r.RetentionDays <= 0 {
+		r.RetentionDays = 30
+	} else if r.RetentionDays > 365 {
+		r.RetentionDays = 365
+	}
+	if r.WhitelistNumbers == nil {
+		r.WhitelistNumbers = []string{}
+	} else {
+		r.WhitelistNumbers = cleanUpperStringSlice(r.WhitelistNumbers)
+	}
+}
+
+func (r *ReplacementConfig) applyPatch(p ReplacementConfigPatch) {
+	if p.Enabled != nil {
+		r.Enabled = *p.Enabled
+	}
+	if p.AutoReplace != nil {
+		r.AutoReplace = *p.AutoReplace
+	}
+	if p.PreferSubtitle != nil {
+		r.PreferSubtitle = *p.PreferSubtitle
+	}
+	if p.QualityOrder != nil {
+		r.QualityOrder = cleanUpperStringSlice(*p.QualityOrder)
+	}
+	if p.MinSizeGainPct != nil {
+		r.MinSizeGainPct = *p.MinSizeGainPct
+	}
+	if p.RecycleDir != nil {
+		r.RecycleDir = *p.RecycleDir
+	}
+	if p.RetentionDays != nil {
+		r.RetentionDays = *p.RetentionDays
+	}
+	if p.WhitelistNumbers != nil {
+		r.WhitelistNumbers = cleanUpperStringSlice(*p.WhitelistNumbers)
+	}
+	if p.LinkStrmOriginal != nil {
+		r.LinkStrmOriginal = *p.LinkStrmOriginal
+	}
+}
+
+func (o OpenAPIConfig) toPublic() PublicOpenAPIConfig {
+	return PublicOpenAPIConfig{
+		Enabled:             o.Enabled,
+		DefaultRateLimitRPM: o.DefaultRateLimitRPM,
+		AllowOrganizeSubmit: o.AllowOrganizeSubmit,
+		WebhookURL:          o.WebhookURL,
+		WebhookSecretSet:    strings.TrimSpace(o.WebhookSecret) != "",
+		WebhookSecretMasked: MaskSecret(o.WebhookSecret),
+	}
+}
+
+func (o *OpenAPIConfig) normalize() {
+	if o.DefaultRateLimitRPM <= 0 {
+		o.DefaultRateLimitRPM = 60
+	} else if o.DefaultRateLimitRPM > 6000 {
+		o.DefaultRateLimitRPM = 6000
+	}
+	o.WebhookURL = strings.TrimSpace(o.WebhookURL)
+	o.WebhookSecret = normalizeSecretValue(o.WebhookSecret)
+}
+
+func (o *OpenAPIConfig) applyPatch(p OpenAPIConfigPatch) {
+	if p.Enabled != nil {
+		o.Enabled = *p.Enabled
+	}
+	if p.DefaultRateLimitRPM != nil {
+		o.DefaultRateLimitRPM = *p.DefaultRateLimitRPM
+	}
+	if p.AllowOrganizeSubmit != nil {
+		o.AllowOrganizeSubmit = *p.AllowOrganizeSubmit
+	}
+	if p.WebhookURL != nil {
+		o.WebhookURL = *p.WebhookURL
+	}
+	applySecretPatch(&o.WebhookSecret, p.WebhookSecret)
+}
+
+// migrateLegacyFromFlags populates 2.0 Scraper & Translator settings from a legacy v1.x
+// `"metatube"` block (legacy != nil only while decoding old JSON), AI and TPDB configs when the
+// 2.0 fields were not explicitly populated, and maps category.Scraper "metatube" -> "builtin".
+func (c *AppConfig) migrateLegacyFromFlags(
+	fromJSON bool, legacy *legacyMetaTubeImport, hasScraper, hasTranslator, hasTPDB, hasAi, hasCover, hasArtwork bool,
+) {
+	hasMetaTube := legacy != nil
+	// 1. Migrate legacy MetaTube -> Scraper (only from imported v1 JSON).
+	if fromJSON && hasMetaTube && !hasScraper {
+		c.Scraper.Enabled = legacy.Enabled
+		if legacy.TimeoutSec > 0 {
+			c.Scraper.TimeoutSec = legacy.TimeoutSec
+		}
+		if strings.TrimSpace(legacy.OnScrapeFail) != "" {
+			c.Scraper.OnScrapeFail = legacy.OnScrapeFail
+		}
+		if len(legacy.ProviderPriority) > 0 {
+			c.Scraper.ProviderPriority = cleanUpperStringSlice(legacy.ProviderPriority)
+		}
+	}
+
+	// 2. Migrate legacy MetaTube + AI -> Translator when translator config is absent/uninitialized.
+	shouldMigrateTranslator := (fromJSON && (hasMetaTube || hasAi) && !hasTranslator) ||
+		(!fromJSON && strings.TrimSpace(c.Translator.APIKey) == "" && strings.TrimSpace(c.Translator.BaseURL) == "")
+	if shouldMigrateTranslator {
+		translateTitle := c.Translator.TranslateTitle
+		if hasMetaTube {
+			translateTitle = legacy.TranslateTitle
+			c.Translator.TranslateTitle = legacy.TranslateTitle
+			if strings.TrimSpace(legacy.TranslateTarget) != "" {
+				c.Translator.TargetLang = legacy.TranslateTarget
+			}
+		}
+		if c.Ai.Enabled && strings.TrimSpace(c.Ai.APIKey) != "" {
+			c.Translator.Enabled = translateTitle
+			c.Translator.Provider = TranslatorOpenAI
+			c.Translator.BaseURL = c.Ai.BaseURL
+			c.Translator.APIKey = c.Ai.APIKey
+			c.Translator.Model = c.Ai.Model
+		}
+	}
+
+	// 3. Keep legacy TPDB config synced with Scraper.Providers["TPDB"].
+	if (fromJSON && hasTPDB && !hasScraper) || (!fromJSON && (c.TPDB.Enabled || strings.TrimSpace(c.TPDB.APIKey) != "")) {
+		if tpdb, ok := c.Scraper.Providers["TPDB"]; !ok || strings.TrimSpace(tpdb.APIKey) == "" || (fromJSON && hasTPDB) {
+			c.syncTPDBToScraperProvider()
+		}
+	} else if fromJSON && hasScraper && !hasTPDB {
+		c.syncScraperProviderToTPDB()
+	}
+
+	// 4. Sync Cover <-> Artwork when only one is supplied in JSON.
+	if fromJSON {
+		if hasCover && !hasArtwork {
+			c.syncArtworkFromCover()
+		} else if hasArtwork && !hasCover {
+			c.syncCoverFromArtwork()
+		}
+	} else {
+		if c.Artwork.MetadataRoot == "" && strings.TrimSpace(c.Cover.LocalStrmRoot) != "" {
+			c.Artwork.MetadataRoot = c.Cover.LocalStrmRoot
+		} else if c.Cover.LocalStrmRoot == "" && strings.TrimSpace(c.Artwork.MetadataRoot) != "" {
+			c.Cover.LocalStrmRoot = c.Artwork.MetadataRoot
+		}
+	}
+
+	// 5. Map legacy category.Scraper == "metatube" -> "builtin".
+	for i := range c.Categories {
+		if strings.EqualFold(strings.TrimSpace(c.Categories[i].Scraper), legacyScraperMetaTube) {
+			c.Categories[i].Scraper = ScraperBuiltin
+		}
+	}
+}
+
+func (c *AppConfig) syncTPDBToScraperProvider() {
+	if c.Scraper.Providers == nil {
+		c.Scraper.Providers = DefaultBuiltinProviders()
+	}
+	tpdb := c.Scraper.Providers["TPDB"]
+	tpdb.Enabled = c.TPDB.Enabled
+	if strings.TrimSpace(c.TPDB.BaseURL) != "" {
+		tpdb.BaseURL = c.TPDB.BaseURL
+	}
+	if strings.TrimSpace(c.TPDB.APIKey) != "" {
+		tpdb.APIKey = c.TPDB.APIKey
+	} else if strings.TrimSpace(c.TPDB.APIKey) == "" {
+		tpdb.APIKey = ""
+	}
+	if c.TPDB.TimeoutSec > 0 {
+		tpdb.TimeoutSec = c.TPDB.TimeoutSec
+	}
+	c.Scraper.Providers["TPDB"] = tpdb
+}
+
+func (c *AppConfig) syncScraperProviderToTPDB() {
+	tpdb, ok := c.Scraper.Providers["TPDB"]
+	if !ok {
+		return
+	}
+	c.TPDB.Enabled = tpdb.Enabled
+	if strings.TrimSpace(tpdb.BaseURL) != "" {
+		c.TPDB.BaseURL = tpdb.BaseURL
+	}
+	c.TPDB.APIKey = tpdb.APIKey
+	if tpdb.TimeoutSec > 0 {
+		c.TPDB.TimeoutSec = tpdb.TimeoutSec
+	}
+}
+
+func (c *AppConfig) syncArtworkFromCover() {
+	c.Artwork.Enabled = c.Cover.Enabled
+	if m := strings.ToLower(strings.TrimSpace(c.Cover.Mode)); m != "" {
+		c.Artwork.Mode = m
+	}
+	if strings.TrimSpace(c.Cover.LocalStrmRoot) != "" || c.Artwork.MetadataRoot == "" {
+		c.Artwork.MetadataRoot = c.Cover.LocalStrmRoot
+	}
+	c.Artwork.DownloadFanart = c.Cover.GenerateFanart
+	c.Artwork.GenerateNFO = c.Cover.GenerateNfo
+}
+
+func (c *AppConfig) syncCoverFromArtwork() {
+	c.Cover.Enabled = c.Artwork.Enabled
+	switch strings.ToLower(strings.TrimSpace(c.Artwork.Mode)) {
+	case CoverModeLocalStrm, CoverModeCloud, CoverModeBoth, CoverModeMetadataDir:
+		c.Cover.Mode = strings.ToLower(strings.TrimSpace(c.Artwork.Mode))
+	}
+	if strings.TrimSpace(c.Artwork.MetadataRoot) != "" || c.Cover.LocalStrmRoot == "" {
+		c.Cover.LocalStrmRoot = c.Artwork.MetadataRoot
+	}
+	c.Cover.GenerateFanart = c.Artwork.DownloadFanart
+	c.Cover.GenerateNfo = c.Artwork.GenerateNFO
+}
+
+func (c *AppConfig) syncPatchedCoverToArtwork(p CoverConfigPatch) {
+	if p.Enabled != nil {
+		c.Artwork.Enabled = c.Cover.Enabled
+	}
+	if p.Mode != nil {
+		c.Artwork.Mode = c.Cover.Mode
+	}
+	if p.LocalStrmRoot != nil {
+		c.Artwork.MetadataRoot = c.Cover.LocalStrmRoot
+	}
+	if p.GenerateFanart != nil {
+		c.Artwork.DownloadFanart = c.Cover.GenerateFanart
+	}
+	if p.GenerateNfo != nil {
+		c.Artwork.GenerateNFO = c.Cover.GenerateNfo
+	}
+}
+
+func (c *AppConfig) syncPatchedArtworkToCover(p ArtworkConfigPatch) {
+	if p.Enabled != nil {
+		c.Cover.Enabled = c.Artwork.Enabled
+	}
+	if p.Mode != nil {
+		switch strings.ToLower(strings.TrimSpace(c.Artwork.Mode)) {
+		case CoverModeLocalStrm, CoverModeCloud, CoverModeBoth, CoverModeMetadataDir:
+			c.Cover.Mode = strings.ToLower(strings.TrimSpace(c.Artwork.Mode))
+		}
+	}
+	if p.MetadataRoot != nil {
+		c.Cover.LocalStrmRoot = c.Artwork.MetadataRoot
+	}
+	if p.DownloadFanart != nil {
+		c.Cover.GenerateFanart = c.Artwork.DownloadFanart
+	}
+	if p.GenerateNFO != nil {
+		c.Cover.GenerateNfo = c.Artwork.GenerateNFO
+	}
+}
+
+func cleanUpperStringSlice(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		u := strings.ToUpper(strings.TrimSpace(s))
+		if u == "" {
+			continue
+		}
+		if _, dup := seen[u]; dup {
+			continue
+		}
+		seen[u] = struct{}{}
+		out = append(out, u)
+	}
+	return out
+}
+
+func cleanLowerStringSlice(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		l := strings.ToLower(strings.TrimSpace(s))
+		if l == "" {
+			continue
+		}
+		if _, dup := seen[l]; dup {
+			continue
+		}
+		seen[l] = struct{}{}
+		out = append(out, l)
+	}
+	return out
+}
+
+func cleanStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		kt := strings.TrimSpace(k)
+		vt := strings.TrimSpace(v)
+		if kt == "" || vt == "" {
+			continue
+		}
+		out[kt] = vt
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func cleanStringMapNonNil(in map[string]string) map[string]string {
+	cleaned := cleanStringMap(in)
+	if cleaned == nil {
+		return map[string]string{}
+	}
+	return cleaned
+}
+
+func nonNilStringSlice(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return slices.Clone(in)
+}
+
+func nonNilStringMap(in map[string]string) map[string]string {
+	if in == nil {
+		return map[string]string{}
+	}
+	return maps.Clone(in)
+}
+
+func nonNilStringSliceMap(in map[string][]string) map[string][]string {
+	if in == nil {
+		return map[string][]string{}
+	}
+	out := make(map[string][]string, len(in))
+	for k, v := range in {
+		out[k] = nonNilStringSlice(v)
+	}
+	return out
+}
+
+func nonNilCustomPlugins(in []CustomPluginConfig) []CustomPluginConfig {
+	if in == nil {
+		return []CustomPluginConfig{}
+	}
+	out := make([]CustomPluginConfig, len(in))
+	for i, pl := range in {
+		cp := pl
+		cp.AllowedDomains = nonNilStringSlice(pl.AllowedDomains)
+		cp.Headers = nonNilStringMap(pl.Headers)
+		cp.Rules = nonNilStringMap(pl.Rules)
+		out[i] = cp
+	}
+	return out
+}
+
+func normalizeOrganizeMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case OrganizeModeMove, OrganizeModeCopy, OrganizeModeHardlink, OrganizeModeSymlink, OrganizeModeInplace, OrganizeModeReorganize:
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return OrganizeModeMove
+	}
+}

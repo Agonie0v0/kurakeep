@@ -71,7 +71,7 @@ export interface HistoryDetailDrawerProps {
   onSelectActor?: (actor: string) => void;
 }
 
-/** 按优先级给出封面候选地址：刮削源走 MetaTube/TPDB 代理，本地/截帧走封面缓存，同步项兜底 Emby 代理。 */
+/** 按优先级给出封面候选地址：刮削源走统一图片代理，本地/截帧走封面缓存，同步项兜底 Emby 代理。 */
 export function coverSources(
   item: HistoryItem,
   variant: 'poster' | 'backdrop',
@@ -88,8 +88,8 @@ export function coverSources(
     });
     if (tpdbUrl) out.push(tpdbUrl);
   } else if (item.jav_provider && item.jav_id) {
-    const kinds: Array<'primary' | 'thumb'> =
-      variant === 'poster' ? ['primary', 'thumb'] : ['thumb', 'primary'];
+    const kinds: Array<'primary' | 'thumb' | 'backdrop'> =
+      variant === 'poster' ? ['primary', 'thumb'] : ['backdrop', 'thumb', 'primary'];
     for (const kind of kinds) {
       const url = resolveScrapeImageUrl({
         provider: item.jav_provider,

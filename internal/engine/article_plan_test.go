@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Agonie0v0/kurakeep/internal/metatube"
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
@@ -29,8 +29,8 @@ func TestArticleTPDBIdentityAndReleaseDate(t *testing.T) {
 			videos := []storage.Entry{{ID: "vid", Name: tc.video, Size: 100 << 20}}
 			plan, err := buildResourcePlan(t.Context(), entry, videos, "mixed", cfg, nil, nil, planOptions{
 				Article:       &articleSource{section: "欧美原创区", category: "欧美超清"},
-				ExistingMovie: &metatube.MovieInfo{ID: tc.detailID, Title: "Willow", ReleaseDate: tc.detailDate},
-				ExistingCands: []metatube.MovieSearchResult{{ID: tc.candidateID, ReleaseDate: tc.candidateDate}},
+				ExistingMovie: &metadata.Movie{ID: tc.detailID, Title: "Willow", ReleaseDate: tc.detailDate},
+				ExistingCands: []metadata.SearchCandidate{{ID: tc.candidateID, ReleaseDate: tc.candidateDate}},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -46,14 +46,14 @@ func TestArticleTPDBIdentityAndReleaseDate(t *testing.T) {
 	}
 }
 
-func TestArticleMetaTubeDetailNumber(t *testing.T) {
+func TestArticleScraperDetailNumber(t *testing.T) {
 	cfg := articleClassifierConfig()
 	file := storage.Entry{ID: "vid", Name: "SSIS-001.mp4", Size: 100 << 20}
 	for _, detail := range []string{"ssis1", "SSIS-010", ""} {
 		plan, err := buildResourcePlan(t.Context(), file, []storage.Entry{file}, "mixed", cfg, nil, nil, planOptions{
 			Article:       &articleSource{section: "日区", category: "高清有码"},
-			ExistingMovie: &metatube.MovieInfo{Number: detail},
-			ExistingCands: []metatube.MovieSearchResult{{Number: "SSIS-001"}},
+			ExistingMovie: &metadata.Movie{Number: detail},
+			ExistingCands: []metadata.SearchCandidate{{Number: "SSIS-001"}},
 		})
 		if err != nil {
 			t.Fatal(err)
