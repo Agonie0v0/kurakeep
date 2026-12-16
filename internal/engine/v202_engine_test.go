@@ -1018,17 +1018,31 @@ func TestV202_AmbiguousMultiHitAndDedupKeyNonInterference(t *testing.T) {
 	}
 
 	// Remove second item & store a non-content dedup key ("jav:ssis-001") in mi1's media_files.fingerprint:
-	// auto-replace must ignore the dedup key and execute cleanly using real SHA-256 content identity!
+	// per Issue 11, auto-replace must hold weak legacy dedup-key records for manual review without replacing,
+	// while a real SHA-256 content identity executes auto-replace cleanly.
 	if err := database.DeleteMediaItem(ctx, mi1.ID+1); err != nil {
 		t.Fatal(err)
 	}
 	mfs, _ := database.ListMediaFiles(ctx, mi1.ID)
+	origFP := mfs[0].Fingerprint
 	mfs[0].Fingerprint = "jav:ssis-001"
 	if err := database.ReplaceMediaFilesForItem(ctx, mi1.ID, mfs); err != nil {
 		t.Fatal(err)
 	}
 	rec2, err := eng.RunOnce(ctx, nil, "manual")
-	if err != nil || rec2.IngestedCount != 1 {
-		t.Fatalf("dedup key must not interfere with SHA-256 auto-replace: (%+v, %v)", rec2, err)
+	if err != nil || rec2.ReviewCount != 1 || rec2.IngestedCount != 0 {
+		t.Fatalf("weak dedup key must hold for manual review instead of auto-replacing: (%+v, %v)", rec2, err)
+	}
+	mfs[0].Fingerprint = origFP
+	if err := database.ReplaceMediaFilesForItem(ctx, mi1.ID, mfs); err != nil {
+		t.Fatal(err)
+	}
+	revs, _ := database.ListReviewItems(ctx, "pending")
+	if len(revs) == 1 {
+		_ = database.UpdateReviewItemStatus(ctx, revs[0].ID, "dismissed")
+	}
+	rec3, err := eng.RunOnce(ctx, nil, "manual")
+	if err != nil || rec3.IngestedCount != 1 {
+		t.Fatalf("real SHA-256 identity must execute auto-replace: (%+v, %v)", rec3, err)
 	}
 }

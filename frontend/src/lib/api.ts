@@ -147,6 +147,34 @@ export interface MediaDetailWithDelivery extends MediaDetail {
   nfo_delivery?: NFODeliveryResult;
 }
 
+export interface MediaRootDeletePreview {
+  root_id: number;
+  root_name: string;
+  backend: string;
+  confirm_storage_scope: string;
+  confirm_root_path: string;
+  confirm_manifest_version: string;
+  item_count: number;
+  tracked_file_count: number;
+  candidate_dir_count: number;
+  ops_needed: number;
+  max_ops_per_run: number;
+  exceeds_budget: boolean;
+}
+
+export interface MediaRootDeleteOptions {
+  delete_index_items?: boolean;
+  delete_files?: boolean;
+  confirm?: boolean;
+  confirm_storage_scope?: string;
+  confirm_root_path?: string;
+  confirm_manifest_version?: string;
+}
+
+export interface MediaReorganizeResultWithRoot extends MediaReorganizeResult {
+  new_root_id?: number;
+}
+
 export class ApiError extends Error {
   status: number;
   data?: unknown;
@@ -859,10 +887,9 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(input),
     }),
-  deleteMediaRoot: (
-    id: number,
-    opts?: { delete_index_items?: boolean; delete_files?: boolean; confirm?: boolean },
-  ) =>
+  prepareDeleteMediaRoot: (id: number) =>
+    request<MediaRootDeletePreview>(`/api/media/roots/${id}/delete-preview`),
+  deleteMediaRoot: (id: number, opts?: MediaRootDeleteOptions) =>
     request<{ ok: boolean }>(`/api/media/roots/${id}`, {
       method: 'DELETE',
       body: JSON.stringify(opts ?? {}),
@@ -908,7 +935,7 @@ export const api = {
       body: JSON.stringify(opts ?? {}),
     }),
   reorganizeMediaItem: (id: number, opts?: MediaReorganizeOptions) =>
-    request<MediaReorganizeResult>(`/api/media/items/${id}/reorganize`, {
+    request<MediaReorganizeResultWithRoot>(`/api/media/items/${id}/reorganize`, {
       method: 'POST',
       body: JSON.stringify(opts ?? {}),
     }),

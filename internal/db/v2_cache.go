@@ -492,6 +492,209 @@ func (d *DB) SaveOrganizePlan(ctx context.Context, p *OrganizePlanRecord) error 
 	return tx.Commit()
 }
 
+// PendingReviewReservation describes a pending review entry and all physical file IDs/paths it reserves.
+type PendingReviewReservation struct {
+	ReviewID       int64
+	PlanID         int64
+	SourceKey      string
+	SourceDir      string
+	SourceID       string
+	IsDir          bool
+	StorageScope   string
+	PlanSourcePath string
+	FileIDs        []string
+	FilePaths      []string
+	Explicit       bool
+}
+
+// ListPendingReviewReservations returns pending review reservations joined with non-applied organize plans.
+func (d *DB) ListPendingReviewReservations(ctx context.Context, backend string, includeAllPending bool) ([]PendingReviewReservation, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	b := strings.ToLower(strings.TrimSpace(backend))
+	query := `SELECT
+		q.id, q.plan_id, q.source_key, q.source_dir, q.source_id, q.is_dir, q.source_name, q.files_json,
+		COALESCE(p.source_path, ''), COALESCE(p.plan_json, '')
+	FROM review_queue q
+	LEFT JOIN organize_plans p ON p.id = q.plan_id
+	WHERE LOWER(TRIM(q.status)) = 'pending'
+	  AND (q.plan_id = 0 OR p.id IS NULL OR LOWER(TRIM(p.status)) != 'applied')`
+	var args []any
+	if b != "" {
+		query += ` AND LOWER(q.source_key) LIKE ? ESCAPE '\'`
+		args = append(args, escapeLike(b)+":%")
+	}
+	query += ` ORDER BY q.id ASC`
+
+	rows, err := sqlDB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list pending review reservations: %w", err)
+	}
+	defer rows.Close()
+
+	type reservationEntry struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	type reservationMove struct {
+		Source reservationEntry `json:"source"`
+	}
+	type reservationPlan struct {
+		SourceDir          string            `json:"source_dir"`
+		SourceName         string            `json:"source_name"`
+		Files              []reservationEntry `json:"files"`
+		Moves              []reservationMove  `json:"moves"`
+		Junk               []reservationEntry `json:"junk"`
+		ProtectedFiles     []reservationEntry `json:"protected_files"`
+		StorageInstanceID  string            `json:"storage_instance_id"`
+		ExplicitMode       string            `json:"explicit_mode"`
+		ExplicitTargetDir  string            `json:"explicit_target_dir"`
+		ExplicitCategoryID string            `json:"explicit_category_id"`
+		TaskKind           string            `json:"task_kind"`
+	}
+
+	joinPath := func(base, rel string) string {
+		b := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(base), `\`, "/"), "/")
+		r := strings.Trim(strings.ReplaceAll(strings.TrimSpace(rel), `\`, "/"), "/")
+		if b == "" {
+			return r
+		}
+		if r == "" {
+			return b
+		}
+		return b + "/" + r
+	}
+
+	out := make([]PendingReviewReservation, 0)
+	for rows.Next() {
+		var (
+			res                       PendingReviewReservation
+			isDirInt                  int
+			sourceName, filesJSON     string
+			planSourcePath, planJSON  string
+		)
+		if err := rows.Scan(
+			&res.ReviewID, &res.PlanID, &res.SourceKey, &res.SourceDir, &res.SourceID,
+			&isDirInt, &sourceName, &filesJSON, &planSourcePath, &planJSON,
+		); err != nil {
+			return nil, fmt.Errorf("scan pending review reservation: %w", err)
+		}
+		res.IsDir = isDirInt != 0
+
+		var snap reservationPlan
+		if strings.TrimSpace(planJSON) != "" && strings.TrimSpace(planJSON) != "{}" {
+			_ = json.Unmarshal([]byte(planJSON), &snap)
+		}
+		res.Explicit = strings.TrimSpace(snap.ExplicitMode) != "" ||
+			strings.TrimSpace(snap.ExplicitTargetDir) != "" ||
+			strings.TrimSpace(snap.ExplicitCategoryID) != "" ||
+			snap.TaskKind == "replacement" ||
+			snap.TaskKind == "replacement_pending_target"
+		if !includeAllPending && !res.Explicit {
+			continue
+		}
+
+		res.StorageScope = NormalizeStorageScope(snap.StorageInstanceID)
+		res.PlanSourcePath = strings.TrimSpace(planSourcePath)
+		if res.PlanSourcePath == "" {
+			srcDir := strings.TrimSpace(snap.SourceDir)
+			if srcDir == "" {
+				srcDir = strings.TrimSpace(res.SourceDir)
+			}
+			srcName := strings.TrimSpace(snap.SourceName)
+			if srcName == "" {
+				srcName = strings.TrimSpace(sourceName)
+			}
+			if srcDir != "" || srcName != "" {
+				res.PlanSourcePath = joinPath(srcDir, srcName)
+			}
+		}
+
+		var queuedFiles []reservationEntry
+		if strings.TrimSpace(filesJSON) != "" && strings.TrimSpace(filesJSON) != "[]" {
+			_ = json.Unmarshal([]byte(filesJSON), &queuedFiles)
+		}
+
+		seenIDs := make(map[string]struct{})
+		seenPaths := make(map[string]struct{})
+		addID := func(id string) {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				return
+			}
+			if _, ok := seenIDs[id]; !ok {
+				seenIDs[id] = struct{}{}
+				res.FileIDs = append(res.FileIDs, id)
+			}
+		}
+		addPath := func(p string) {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				return
+			}
+			if _, ok := seenPaths[p]; !ok {
+				seenPaths[p] = struct{}{}
+				res.FilePaths = append(res.FilePaths, p)
+			}
+		}
+
+		var baseDir string
+		if res.IsDir {
+			baseDir = res.PlanSourcePath
+			if baseDir == "" {
+				baseDir = joinPath(res.SourceDir, sourceName)
+			}
+		} else {
+			baseDir = strings.TrimSpace(snap.SourceDir)
+			if baseDir == "" {
+				baseDir = strings.TrimSpace(res.SourceDir)
+			}
+			if res.PlanSourcePath != "" {
+				addPath(res.PlanSourcePath)
+			}
+			if res.SourceID != "" {
+				addID(res.SourceID)
+				if strings.HasPrefix(strings.ReplaceAll(strings.TrimSpace(res.SourceID), `\`, "/"), "/") {
+					addPath(normalizeMigrationPath(res.SourceID))
+				}
+			}
+		}
+
+		collectEntry := func(e reservationEntry) {
+			addID(e.ID)
+			if idNorm := strings.ReplaceAll(strings.TrimSpace(e.ID), `\`, "/"); strings.HasPrefix(idNorm, "/") {
+				addPath(normalizeMigrationPath(idNorm))
+			}
+			if strings.TrimSpace(e.Name) != "" && baseDir != "" {
+				addPath(joinPath(baseDir, e.Name))
+			}
+		}
+
+		for _, e := range queuedFiles {
+			collectEntry(e)
+		}
+		for _, e := range snap.Files {
+			collectEntry(e)
+		}
+		for _, m := range snap.Moves {
+			collectEntry(m.Source)
+		}
+		for _, e := range snap.Junk {
+			collectEntry(e)
+		}
+		for _, e := range snap.ProtectedFiles {
+			collectEntry(e)
+		}
+
+		out = append(out, res)
+	}
+	return out, rows.Err()
+}
+
 // PendingReviewSources returns the physical sources reserved by scoped requests
 // or replacement reviews. A new inbox route can change the source key, so look
 // up the original source ID independently of the current route.

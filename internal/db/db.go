@@ -60,19 +60,116 @@ var (
 
 // DB wraps the SQLite database connection and provides domain persistence methods.
 type DB struct {
-	connMu   sync.RWMutex
-	backupMu sync.Mutex
-	sqlDB    *sql.DB
-	dataDir  string
-	path     string
-	maxLogs  int64
-	logCount atomic.Int64
-	pruneMu  sync.Mutex
+	connMu     sync.RWMutex
+	backupMu   sync.Mutex
+	leaseMu    sync.Mutex
+	sqlDB      *sql.DB
+	dataDir    string
+	path       string
+	maxLogs    int64
+	logCount   atomic.Int64
+	pruneMu    sync.Mutex
+	itemLeases map[int64]int
+	dirLeases  map[string]int
 
 	dashboard    summaryCache[DashboardStats]
 	library      summaryCache[LibrarySummary]
 	panelHistory summaryCache[panelHistoryStats]
 	ingested     summaryCache[int]
+}
+
+func normalizeMediaDirLeaseKey(scope, dir string) string {
+	cleanDir := normalizeMigrationPath(dir)
+	if strings.TrimSpace(dir) == "" || cleanDir == "" {
+		return ""
+	}
+	return NormalizeStorageScope(scope) + "::" + strings.ToLower(cleanDir)
+}
+
+// AcquireMediaItemLease acquires an in-process refcounted lease protecting itemID from scan pruning.
+func (d *DB) AcquireMediaItemLease(itemID int64) func() {
+	if d == nil || itemID <= 0 {
+		return func() {}
+	}
+	d.leaseMu.Lock()
+	if d.itemLeases == nil {
+		d.itemLeases = make(map[int64]int)
+	}
+	d.itemLeases[itemID]++
+	d.leaseMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			d.leaseMu.Lock()
+			defer d.leaseMu.Unlock()
+			if d.itemLeases == nil {
+				return
+			}
+			if n := d.itemLeases[itemID]; n <= 1 {
+				delete(d.itemLeases, itemID)
+			} else {
+				d.itemLeases[itemID] = n - 1
+			}
+		})
+	}
+}
+
+// AcquireMediaDirLease acquires an in-process refcounted lease protecting (scope, dir) from scan pruning.
+func (d *DB) AcquireMediaDirLease(scope, dir string) func() {
+	if d == nil || strings.TrimSpace(dir) == "" {
+		return func() {}
+	}
+	key := normalizeMediaDirLeaseKey(scope, dir)
+	if key == "" {
+		return func() {}
+	}
+	d.leaseMu.Lock()
+	if d.dirLeases == nil {
+		d.dirLeases = make(map[string]int)
+	}
+	d.dirLeases[key]++
+	d.leaseMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			d.leaseMu.Lock()
+			defer d.leaseMu.Unlock()
+			if d.dirLeases == nil {
+				return
+			}
+			if n := d.dirLeases[key]; n <= 1 {
+				delete(d.dirLeases, key)
+			} else {
+				d.dirLeases[key] = n - 1
+			}
+		})
+	}
+}
+
+// IsMediaItemLocked reports whether itemID currently holds at least one active in-process lease.
+func (d *DB) IsMediaItemLocked(itemID int64) bool {
+	if d == nil || itemID <= 0 {
+		return false
+	}
+	d.leaseMu.Lock()
+	defer d.leaseMu.Unlock()
+	return d.itemLeases[itemID] > 0
+}
+
+// IsMediaDirLocked reports whether (scope, dir) currently holds at least one active in-process lease.
+func (d *DB) IsMediaDirLocked(scope, dir string) bool {
+	if d == nil || strings.TrimSpace(dir) == "" {
+		return false
+	}
+	key := normalizeMediaDirLeaseKey(scope, dir)
+	if key == "" {
+		return false
+	}
+	d.leaseMu.Lock()
+	defer d.leaseMu.Unlock()
+	return d.dirLeases[key] > 0
 }
 
 // BackupInfo describes a persisted SQLite backup file in BackupDir.
@@ -2171,6 +2268,78 @@ func (d *DB) GetReviewItemBySourceKey(ctx context.Context, sourceKey string) (*R
 		return nil, fmt.Errorf("get review item by source_key %q: %w", sourceKey, err)
 	}
 	return &item, nil
+}
+
+// FindPendingReviewBySource locates an active pending/non-terminal review item matching sourceKey or same-backend sourceID.
+// Returns (nil, nil) when no matching pending review exists.
+func (d *DB) FindPendingReviewBySource(ctx context.Context, backend, sourceKey, sourceID string) (*ReviewItem, error) {
+	b := strings.ToLower(strings.TrimSpace(backend))
+	sk := strings.TrimSpace(sourceKey)
+	sid := strings.TrimSpace(sourceID)
+	keyBackend, _, keyID := parseReviewSourceKey(sk)
+	if b == "" {
+		b = keyBackend
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	if sk != "" {
+		row := sqlDB.QueryRowContext(
+			ctx,
+			`SELECT`+reviewSelectCols+` FROM review_queue WHERE source_key = ? AND `+nonTerminalReviewStatusesSQL,
+			sk,
+		)
+		item, scanErr := scanReviewRow(row)
+		if scanErr == nil {
+			return &item, nil
+		}
+		if !errors.Is(scanErr, sql.ErrNoRows) {
+			return nil, fmt.Errorf("find pending review by source_key %q: %w", sk, scanErr)
+		}
+	}
+
+	normID := normalizeDBSourceID(b, sid, keyID)
+	if b == "" || normID == "" {
+		return nil, nil
+	}
+
+	rows, err := sqlDB.QueryContext(
+		ctx,
+		`SELECT`+reviewSelectCols+` FROM review_queue WHERE `+nonTerminalReviewStatusesSQL+` AND LOWER(source_key) LIKE ? ESCAPE '\' ORDER BY updated_at DESC, id DESC`,
+		escapeLike(b)+":%",
+	)
+	if err != nil {
+		return nil, fmt.Errorf("find pending review by source %q: %w", normID, err)
+	}
+	defer rows.Close()
+
+	var matches []ReviewItem
+	for rows.Next() {
+		item, scanErr := scanReviewRow(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan pending review by source: %w", scanErr)
+		}
+		rowBackend, _, rowKeyID := parseReviewSourceKey(item.SourceKey)
+		rowNormID := normalizeDBSourceID(rowBackend, item.SourceID, rowKeyID)
+		if rowBackend == b && rowNormID == normID {
+			matches = append(matches, item)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate pending review by source: %w", err)
+	}
+	if len(matches) == 0 {
+		return nil, nil
+	}
+	sort.SliceStable(matches, func(i, j int) bool {
+		return reviewPriorityHigher(matches[i], matches[j])
+	})
+	winner := matches[0]
+	return &winner, nil
 }
 
 // ListReviewItems returns review items filtered by status (empty or "all" returns all items).

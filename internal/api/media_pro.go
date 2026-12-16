@@ -30,10 +30,30 @@ func parsePathInt64(r *http.Request, param string) (int64, error) {
 }
 
 func writeLibraryError(w http.ResponseWriter, err error) {
+	var partialErr *library.RemoveRootPartialError
+	if errors.As(err, &partialErr) {
+		status := http.StatusInternalServerError
+		if errors.Is(err, library.ErrOpsBudgetExceeded) || errors.Is(err, library.ErrIdentityConflict) || errors.Is(err, library.ErrStorageMismatch) {
+			status = http.StatusConflict
+		} else {
+			var stop *storage.StopRunError
+			if errors.As(err, &stop) {
+				status = http.StatusConflict
+			}
+		}
+		writeJSON(w, status, map[string]any{
+			"error":           err.Error(),
+			"deleted_files":   partialErr.Result.DeletedFiles,
+			"remaining_files": partialErr.Result.RemainingFiles,
+			"remaining_items": partialErr.Result.RemainingItems,
+			"root_removed":    partialErr.Result.RootRemoved,
+		})
+		return
+	}
 	switch {
 	case errors.Is(err, library.ErrNotFound), errors.Is(err, sql.ErrNoRows):
 		writeError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, library.ErrBusy), errors.Is(err, engine.ErrMaintenanceBusy), errors.Is(err, library.ErrIdentityConflict), errors.Is(err, storage.ErrAlreadyExists):
+	case errors.Is(err, library.ErrBusy), errors.Is(err, engine.ErrMaintenanceBusy), errors.Is(err, library.ErrIdentityConflict), errors.Is(err, library.ErrStorageMismatch), errors.Is(err, library.ErrConfirmStale), errors.Is(err, library.ErrOpsBudgetExceeded), errors.Is(err, storage.ErrAlreadyExists):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, library.ErrInvalidArgument), errors.Is(err, library.ErrConfirmRequired), errors.Is(err, library.ErrUnsupported):
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -90,6 +110,20 @@ func (s *Server) handleUpdateMediaRoot(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, root)
 }
 
+func (s *Server) handleDeleteMediaRootPreview(w http.ResponseWriter, r *http.Request) {
+	id, err := parsePathInt64(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	preview, err := s.library.PrepareRemoveRoot(r.Context(), id)
+	if err != nil {
+		writeLibraryError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, preview)
+}
+
 func (s *Server) handleDeleteMediaRoot(w http.ResponseWriter, r *http.Request) {
 	id, err := parsePathInt64(r, "id")
 	if err != nil {
@@ -110,6 +144,15 @@ func (s *Server) handleDeleteMediaRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	if parseQueryBool(q.Get("delete_index_items")) {
 		req.DeleteIndexItems = true
+	}
+	if v := strings.TrimSpace(q.Get("confirm_storage_scope")); v != "" {
+		req.ConfirmStorageScope = v
+	}
+	if v := strings.TrimSpace(q.Get("confirm_root_path")); v != "" {
+		req.ConfirmRootPath = v
+	}
+	if v := strings.TrimSpace(q.Get("confirm_manifest_version")); v != "" {
+		req.ConfirmManifestVersion = v
 	}
 
 	if err := s.library.RemoveRootWithOptions(r.Context(), id, req); err != nil {

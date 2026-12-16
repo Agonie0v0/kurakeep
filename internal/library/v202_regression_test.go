@@ -60,10 +60,7 @@ func TestRootDelete6BTo50BSwapAndMiddleBytePreserved(t *testing.T) {
 	_ = os.WriteFile(fileMid, mutatedMid, 0o644)
 	_ = os.Chtimes(fileMid, midInfo.ModTime(), midInfo.ModTime())
 
-	if err := svc.RemoveRootWithOptions(ctx, root.ID, RemoveRootOptions{
-		DeleteFiles: true,
-		Confirm:     true,
-	}); err != nil {
+	if err := removeRootConfirmed(t, ctx, svc, root.ID); err != nil {
 		t.Fatalf("RemoveRootWithOptions: %v", err)
 	}
 
@@ -128,10 +125,7 @@ func TestRootDeleteAtomicDirPreservesConcurrentReportTxtAndSkipsUnsupportedSafeD
 	if _, err := svc.ScanRoot(ctx, root.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.RemoveRootWithOptions(ctx, root.ID, RemoveRootOptions{
-		DeleteFiles: true,
-		Confirm:     true,
-	}); err != nil {
+	if err := removeRootConfirmed(t, ctx, svc, root.ID); err != nil {
 		t.Fatalf("RemoveRootWithOptions: %v", err)
 	}
 
@@ -163,7 +157,7 @@ func TestRootDeleteAtomicDirPreservesConcurrentReportTxtAndSkipsUnsupportedSafeD
 	if _, err := svc2.ScanRoot(ctx, root2.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc2.RemoveRootWithOptions(ctx, root2.ID, RemoveRootOptions{DeleteFiles: true, Confirm: true}); err != nil {
+	if err := removeRootConfirmed(t, ctx, svc2, root2.ID); err != nil {
 		t.Fatalf("RemoveRootWithOptions(minimalClient): %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(itemDir2, "ABP-001.mp4")); !os.IsNotExist(err) {
@@ -224,7 +218,7 @@ func TestCustomRecycleDirAndActiveRecyclePathsExcludedFromScanAndDelete(t *testi
 		LocalPath: activeRecycleFile, Status: "present",
 	})
 
-	if err := svc.RemoveRootWithOptions(ctx, root.ID, RemoveRootOptions{DeleteFiles: true, Confirm: true}); err != nil {
+	if err := removeRootConfirmed(t, ctx, svc, root.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(liveDir, "SSIS-001.mp4")); !os.IsNotExist(err) {

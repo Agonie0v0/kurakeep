@@ -63,10 +63,80 @@ func (e *Engine) fieldPriorityProviders() map[string]bool {
 	return out
 }
 
+type priorityTracker struct {
+	explicit map[string]bool
+	orders   [][]string
+}
+
+func (e *Engine) newPriorityTracker(names []string) priorityTracker {
+	global := make([]string, len(names))
+	inGlobal := make(map[string]bool, len(names))
+	for i, n := range names {
+		up := strings.ToUpper(strings.TrimSpace(n))
+		global[i] = up
+		if up != "" {
+			inGlobal[up] = true
+		}
+	}
+	pt := priorityTracker{
+		explicit: e.fieldPriorityProviders(),
+		orders:   make([][]string, 0, 1+len(e.cfg.FieldPriorities)),
+	}
+	pt.orders = append(pt.orders, global)
+	for _, list := range e.cfg.FieldPriorities {
+		if len(list) == 0 {
+			continue
+		}
+		ord := make([]string, 0, len(global))
+		seen := make(map[string]bool, len(global))
+		for _, raw := range list {
+			up := strings.ToUpper(strings.TrimSpace(raw))
+			if up != "" && inGlobal[up] && !seen[up] {
+				seen[up] = true
+				ord = append(ord, up)
+			}
+		}
+		for _, g := range global {
+			if g != "" && !seen[g] {
+				seen[g] = true
+				ord = append(ord, g)
+			}
+		}
+		pt.orders = append(pt.orders, ord)
+	}
+	return pt
+}
+
+func (pt priorityTracker) pending(done map[string]searchOutcome, valid func([]metadata.SearchCandidate) bool) (pendingExplicit, pendingHigher bool) {
+	for _, name := range pt.orders[0] {
+		if _, ok := done[name]; !ok && pt.explicit[name] {
+			pendingExplicit = true
+			break
+		}
+	}
+	for _, ord := range pt.orders {
+		worstValid := -1
+		for pos, name := range ord {
+			if oc, ok := done[name]; ok && oc.err == nil && valid(oc.cands) {
+				worstValid = pos
+			}
+		}
+		if worstValid <= 0 {
+			continue
+		}
+		for pos := 0; pos < worstValid; pos++ {
+			if _, ok := done[ord[pos]]; !ok {
+				pendingHigher = true
+				return pendingExplicit, pendingHigher
+			}
+		}
+	}
+	return pendingExplicit, pendingHigher
+}
+
 // searchAll queries providers in parallel. After the first valid hit it waits FastWinGrace for the
-// remaining providers (so a dead / geo-blocked source can never stall scraping) and then cancels them,
-// unless a configured field source is still running. Search previews cannot tell us which
-// fields will actually be present in the details, so keep all selected fallback sources.
+// remaining providers (so a dead / geo-blocked source can never stall scraping) and then cancels
+// lower-priority lagging sources while keeping higher-ranked global or field fallback sources open.
 func (e *Engine) searchAll(ctx context.Context, names []string, q providers.Query, cacheKey string, noCache bool, valid func([]metadata.SearchCandidate) bool) []searchOutcome {
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -84,40 +154,59 @@ func (e *Engine) searchAll(ctx context.Context, names []string, q providers.Quer
 		}(i, n)
 	}
 	out := make([]searchOutcome, 0, len(names))
-	priority := e.fieldPriorityProviders()
-	pendingPriority := 0
-	for _, name := range names {
-		if priority[strings.ToUpper(name)] {
-			pendingPriority++
-		}
-	}
+	pt := e.newPriorityTracker(names)
+	doneMap := make(map[string]searchOutcome, len(names))
 	var graceCh <-chan time.Time
 	var timer *time.Timer
 	graceExpired := false
+	var extraCh <-chan time.Time
+	var extraTimer *time.Timer
+	extraExpired := false
 	defer func() {
 		if timer != nil {
 			timer.Stop()
 		}
+		if extraTimer != nil {
+			extraTimer.Stop()
+		}
 	}()
+	shouldContinue := func() bool {
+		pendExp, pendHigh := pt.pending(doneMap, valid)
+		if pendExp {
+			return true
+		}
+		if pendHigh && !extraExpired {
+			if extraTimer == nil {
+				extraTimer = time.NewTimer(max(e.cfg.FastWinGrace, 750*time.Millisecond))
+				extraCh = extraTimer.C
+			}
+			return true
+		}
+		return false
+	}
 loop:
 	for len(out) < len(names) {
 		select {
 		case r := <-ch:
 			out = append(out, r)
-			if priority[strings.ToUpper(r.name)] {
-				pendingPriority--
-			}
+			doneMap[strings.ToUpper(strings.TrimSpace(r.name))] = r
 			if r.err == nil && valid(r.cands) && timer == nil {
 				timer = time.NewTimer(e.cfg.FastWinGrace)
 				graceCh = timer.C
 			}
-			if graceExpired && pendingPriority == 0 {
+			if graceExpired && !shouldContinue() {
 				break loop
 			}
 		case <-graceCh:
 			graceExpired = true
 			graceCh = nil
-			if pendingPriority == 0 {
+			if !shouldContinue() {
+				break loop
+			}
+		case <-extraCh:
+			extraExpired = true
+			extraCh = nil
+			if !shouldContinue() {
 				break loop
 			}
 		case <-ctx.Done():
@@ -208,7 +297,7 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 		if strings.TrimSpace(c.ID) == "" && strings.TrimSpace(c.Title) == "" {
 			return false
 		}
-		if !fp && strings.TrimSpace(text) != "" {
+		if !c.FingerprintMatched && strings.TrimSpace(text) != "" {
 			return merger.FreeTextRelevance(text, c) >= merger.MinFreeTextRelevance
 		}
 		return true
@@ -273,10 +362,15 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 				if ti != tj {
 					return ti > tj
 				}
-			} else if !fp && strings.TrimSpace(text) != "" {
-				ri, rj := merger.FreeTextRelevance(text, valid[i]), merger.FreeTextRelevance(text, valid[j])
-				if ri != rj {
-					return ri > rj
+			} else if strings.TrimSpace(text) != "" {
+				if valid[i].FingerprintMatched != valid[j].FingerprintMatched {
+					return valid[i].FingerprintMatched
+				}
+				if !valid[i].FingerprintMatched {
+					ri, rj := merger.FreeTextRelevance(text, valid[i]), merger.FreeTextRelevance(text, valid[j])
+					if ri != rj {
+						return ri > rj
+					}
 				}
 			}
 			if valid[i].Score != valid[j].Score {
@@ -300,7 +394,7 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 				}
 			}
 		} else {
-			if !fp && strings.TrimSpace(text) != "" {
+			if !valid[0].FingerprintMatched && strings.TrimSpace(text) != "" {
 				p.rel = merger.FreeTextRelevance(text, valid[0])
 			}
 			for _, other := range valid[1:] {
@@ -311,7 +405,7 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 				if !distinct {
 					continue
 				}
-				if fp {
+				if valid[0].FingerprintMatched {
 					p.ambiguous = append(p.ambiguous, other)
 					continue
 				}
@@ -323,7 +417,7 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 		}
 		picks = append(picks, p)
 	}
-	res.Candidates = e.rankCandidates(allCands, id, structured, names, text, fp)
+	res.Candidates = e.rankCandidates(allCands, id, structured, names, text)
 
 	if len(picks) == 0 {
 		if timedOut {
@@ -338,10 +432,10 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 		return res, metadata.ErrNotFound
 	}
 
-	if !structured && !fp && strings.TrimSpace(text) != "" {
+	if !structured && strings.TrimSpace(text) != "" {
 		var strong []pick
 		for _, p := range picks {
-			if p.rel >= merger.StrongFreeTextRelevance {
+			if p.cand.FingerprintMatched || p.rel >= merger.StrongFreeTextRelevance {
 				strong = append(strong, p)
 			}
 		}
@@ -365,14 +459,17 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 		}
 	}
 
-	if !structured && !fp && strings.TrimSpace(text) != "" {
+	if !structured && strings.TrimSpace(text) != "" {
 		sort.SliceStable(picks, func(i, j int) bool {
+			if picks[i].cand.FingerprintMatched != picks[j].cand.FingerprintMatched {
+				return picks[i].cand.FingerprintMatched
+			}
 			if picks[i].rel != picks[j].rel {
 				return picks[i].rel > picks[j].rel
 			}
 			return picks[i].idx < picks[j].idx
 		})
-		if picks[0].rel < merger.StrongFreeTextRelevance {
+		if !picks[0].cand.FingerprintMatched && picks[0].rel < merger.StrongFreeTextRelevance {
 			res.Conflict = true
 			res.ConflictReason = fmt.Sprintf("%s free-text match %q has weak relevance (%.2f) for %q", picks[0].name, picks[0].cand.Title, picks[0].rel, text)
 			res.Movie = picks[0].cand.ToMovie()
@@ -395,12 +492,13 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 		picks = kept
 	}
 	type detail struct {
-		index    int
-		src      merger.Source
-		trace    metadata.ProviderTrace
-		warn     string
-		ok       bool
-		timedOut bool
+		index     int
+		fpMatched bool
+		src       merger.Source
+		trace     metadata.ProviderTrace
+		warn      string
+		ok        bool
+		timedOut  bool
 	}
 	details := make([]detail, len(picks))
 	// Shared provider requests can outlive an individual caller's deadline.
@@ -409,7 +507,7 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 	for i, p := range picks {
 		go func(i int, p pick) {
 			start := time.Now()
-			d := detail{index: i, trace: metadata.ProviderTrace{Provider: p.name, Query: "detail:" + p.cand.ID}}
+			d := detail{index: i, fpMatched: p.cand.FingerprintMatched, trace: metadata.ProviderTrace{Provider: p.name, Query: "detail:" + p.cand.ID}}
 			st, err := e.state(p.name)
 			var mv *metadata.Movie
 			if err == nil {
@@ -463,7 +561,7 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 			res.Warnings = append(res.Warnings, d.warn)
 		}
 		if d.ok {
-			if !structured && !fp && merger.FreeTextRelevance(text, d.src.Movie.ToCandidate()) < merger.StrongFreeTextRelevance {
+			if !structured && !d.fpMatched && strings.TrimSpace(text) != "" && merger.FreeTextRelevance(text, d.src.Movie.ToCandidate()) < merger.StrongFreeTextRelevance {
 				res.Conflict = true
 				res.ConflictReason = fmt.Sprintf("%s detail %q does not match query %q", d.src.Provider, d.src.Movie.Title, text)
 				res.Warnings = append(res.Warnings, res.ConflictReason)
@@ -496,7 +594,7 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 }
 
 // rankCandidates scores and orders candidates: number tier (or free-text relevance), provider priority, provider score.
-func (e *Engine) rankCandidates(in []metadata.SearchCandidate, id metadata.NumberIdentity, structured bool, names []string, queryText string, fp bool) []metadata.SearchCandidate {
+func (e *Engine) rankCandidates(in []metadata.SearchCandidate, id metadata.NumberIdentity, structured bool, names []string, queryText string) []metadata.SearchCandidate {
 	out := make([]metadata.SearchCandidate, 0, len(in))
 	seen := map[string]bool{}
 	rank := map[string]int{}
@@ -505,7 +603,7 @@ func (e *Engine) rankCandidates(in []metadata.SearchCandidate, id metadata.Numbe
 	}
 	tiers := map[int]int{}
 	rels := map[int]float64{}
-	useRel := !structured && !fp && strings.TrimSpace(queryText) != ""
+	useRel := !structured && strings.TrimSpace(queryText) != ""
 	for _, c := range in {
 		k := strings.ToUpper(c.Provider) + "::" + c.ID
 		if c.ID != "" && seen[k] {
@@ -517,9 +615,14 @@ func (e *Engine) rankCandidates(in []metadata.SearchCandidate, id metadata.Numbe
 			t = tierOf(c, id)
 			c.Confidence = confidenceFor(t, true)
 		} else if useRel {
-			rel := merger.FreeTextRelevance(queryText, c)
-			c.Confidence = rel
-			rels[len(out)] = rel
+			if c.FingerprintMatched {
+				c.Confidence = 1.0
+				rels[len(out)] = 1.0
+			} else {
+				rel := merger.FreeTextRelevance(queryText, c)
+				c.Confidence = rel
+				rels[len(out)] = rel
+			}
 		} else {
 			c.Confidence = confidenceFor(0, false)
 		}
@@ -537,6 +640,9 @@ func (e *Engine) rankCandidates(in []metadata.SearchCandidate, id metadata.Numbe
 				return tiers[ia] > tiers[ib]
 			}
 		} else if useRel {
+			if out[ia].FingerprintMatched != out[ib].FingerprintMatched {
+				return out[ia].FingerprintMatched
+			}
 			if rels[ia] != rels[ib] {
 				return rels[ia] > rels[ib]
 			}
@@ -697,7 +803,7 @@ func (e *Engine) Search(ctx context.Context, query string, opts *ScrapeOptions) 
 	if len(all) == 0 && ok == 0 && len(errMsgs) > 0 {
 		return nil, traces, fmt.Errorf("%w (%s)", ErrAllProvidersFailed, strings.Join(errMsgs, "; "))
 	}
-	return e.rankCandidates(all, id, structured, names, firstNonEmpty(text, id.Original), o.Oshash != "" || o.Phash != ""), traces, nil
+	return e.rankCandidates(all, id, structured, names, firstNonEmpty(text, id.Original)), traces, nil
 }
 
 // GetMovie fetches one provider record by id (manual candidate switching) and passes it through the

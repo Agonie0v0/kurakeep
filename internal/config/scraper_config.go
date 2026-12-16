@@ -364,7 +364,7 @@ func DefaultBuiltinProviders() map[string]ProviderConfig {
 		"CARIBBEANCOM": {Enabled: true, BaseURL: "https://www.caribbeancom.com", TimeoutSec: 25},
 		"HEYZO":        {Enabled: true, BaseURL: "https://www.heyzo.com", TimeoutSec: 25},
 		"TPDB":         {Enabled: false, BaseURL: "https://api.theporndb.net", TimeoutSec: 30},
-		"STASHDB":      {Enabled: false, BaseURL: "https://stashdb.org/graphql", TimeoutSec: 30},
+		"STASHDB":      {Enabled: false, BaseURL: "https://stashdb.org", TimeoutSec: 30},
 		"LOCAL_NFO":    {Enabled: true, TimeoutSec: 5},
 	}
 }

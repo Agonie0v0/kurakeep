@@ -48,6 +48,12 @@ var (
 	ErrUnsupported = errors.New("library: operation not supported by storage backend")
 	// ErrBusy is returned when a conflicting background task is already running.
 	ErrBusy = errors.New("library: another task is already running")
+	// ErrConfirmStale is returned when destructive root removal confirmation metadata does not match live state.
+	ErrConfirmStale = errors.New("library: delete confirmation is stale or mismatched")
+	// ErrStorageMismatch is returned when an item, root, and active storage client belong to different storage instances.
+	ErrStorageMismatch = fmt.Errorf("%w: 存储实例不匹配", ErrIdentityConflict)
+	// ErrOpsBudgetExceeded is returned when an operation requires more storage ops than MaxOpsPerRun allows.
+	ErrOpsBudgetExceeded = errors.New("library: operation count exceeds max_ops_per_run budget")
 )
 
 // ImageFetcher downloads and decodes a remote image (artwork.Downloader satisfies it).
@@ -289,13 +295,35 @@ func (s *Service) itemCtx(ctx context.Context, id int64) (*itemContext, error) {
 	}
 	ic := &itemContext{cfg: cfg, item: it}
 	if it.RootID > 0 {
-		if r, rerr := s.db.GetLibraryRoot(ctx, it.RootID); rerr == nil {
-			ic.root = r
+		r, rerr := s.db.GetLibraryRoot(ctx, it.RootID)
+		if rerr != nil {
+			if isNoRows(rerr) {
+				return nil, fmt.Errorf("%w: 所属媒体库 %d 不存在或已移除", ErrStorageMismatch, it.RootID)
+			}
+			return nil, rerr
 		}
+		ic.root = r
 	}
 	client, _, err := s.clientForRoot(cfg, ic.root)
 	if err != nil {
 		return nil, err
+	}
+	clientScope := s.storageScopeForRoot(cfg, ic.root, client)
+	itemScope := db.NormalizeStorageScope(it.StorageScope)
+	if clientScope == "" {
+		return nil, fmt.Errorf("%w: 无法确认当前存储实例", ErrStorageMismatch)
+	}
+	if itemScope == "" {
+		return nil, fmt.Errorf("%w: 作品 %d 缺少存储实例标识，请先核对并扫描媒体库", ErrStorageMismatch, it.ID)
+	}
+	if itemScope != clientScope {
+		return nil, fmt.Errorf("%w: 作品存储实例 (%s) 与当前存储 (%s) 不一致", ErrStorageMismatch, itemScope, clientScope)
+	}
+	if ic.root != nil {
+		rootScope := db.NormalizeStorageScope(ic.root.StorageScope)
+		if rootScope == "" || rootScope != clientScope || rootScope != itemScope {
+			return nil, fmt.Errorf("%w: 媒体库存储实例 (%s) 与当前存储/作品 (%s) 不一致", ErrStorageMismatch, rootScope, clientScope)
+		}
 	}
 	ic.client = client
 	ic.relDir = relativeDir(ic.root, it.TargetDir)

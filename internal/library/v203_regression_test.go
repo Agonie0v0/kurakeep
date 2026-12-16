@@ -234,7 +234,7 @@ func TestV203DeleteChecksNextFileAfterFirstDelete(t *testing.T) {
 		}
 		swapped = putTestFile(t, root, other, "different replacement file")
 	}
-	if err := s.RemoveRoot(context.Background(), r.ID, true, true); err != nil {
+	if err := removeRootConfirmed(t, context.Background(), s, r.ID); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(swapped); err != nil || string(got) != "different replacement file" {

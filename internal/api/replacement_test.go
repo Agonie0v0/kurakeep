@@ -1,15 +1,18 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
@@ -376,5 +379,266 @@ func TestReplacementAPI_MediaItemSyncOnExecuteAndRestore(t *testing.T) {
 	}
 	if len(files) != 1 || files[0].FilePath != "/library/SSIS-201/SSIS-201.mp4" || files[0].Fingerprint == "jav:ssis-201" {
 		t.Fatalf("media files after restore = %+v", files)
+	}
+}
+
+func TestV204_ReplacementAPI_SameDirValidationNewArtworkAndSyncErrorPropagation(t *testing.T) {
+	localRoot := t.TempDir()
+	libDir := filepath.Join(localRoot, "library", "SSIS-204")
+	inDir := filepath.Join(localRoot, "inbox", "SSIS-204-4K")
+	for _, d := range []string{libDir, inDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldVideo := filepath.Join(libDir, "SSIS-204-720p.mp4")
+	sameDirNew := filepath.Join(libDir, "SSIS-204-4K.mp4")
+	inPoster := filepath.Join(inDir, "poster.jpg")
+	inNew := filepath.Join(inDir, "SSIS-204-4K.mp4")
+	if err := os.WriteFile(oldVideo, []byte("old-720p"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sameDirNew, []byte("same-dir-4k-v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inPoster, []byte("poster-payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inNew, []byte("other-dir-4k"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	eng := engine.New(database, engine.NewHub(), engine.WithOpDelayOverride(0, 0))
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	jar, _ := cookiejar.New(nil)
+	env := &testEnv{db: database, srv: srv, httpTS: ts, client: &http.Client{Jar: jar, Timeout: 5 * time.Second}}
+	env.login(t, "secret")
+	configureStorage(t, env, map[string]any{
+		"backend":     "local",
+		"local_root":  localRoot,
+		"mixed_inbox": "/inbox",
+		"jav_library": "/library",
+		"cn_library":  "/library",
+		"engine":      map[string]any{"op_delay_min_sec": 0, "op_delay_max_sec": 0},
+		"replacement": map[string]any{"enabled": true, "recycle_dir": ".kurakeep_recycle"},
+	})
+
+	ctx := t.Context()
+	lc, err := storage.NewLocalClient(localRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldFP, _ := storage.ComputeFileSHA256(ctx, lc, "/library/SSIS-204/SSIS-204-720p.mp4")
+	mi := &db.MediaItem{
+		StorageScope: lc.StorageInstanceID(), Number: "SSIS-204", CategoryID: "jav",
+		TargetDir: "/library/SSIS-204", QualityTier: "720p", FileSize: 8,
+		PrimaryFileID: "/library/SSIS-204/SSIS-204-720p.mp4",
+	}
+	if err := database.UpsertMediaItem(ctx, mi); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.UpsertMediaFile(ctx, &db.MediaFile{
+		MediaItemID: mi.ID, Kind: "video", FileName: "SSIS-204-720p.mp4",
+		FilePath: "/library/SSIS-204/SSIS-204-720p.mp4", StorageFileID: "/library/SSIS-204/SSIS-204-720p.mp4",
+		Size: 8, Fingerprint: oldFP,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Same-dir incoming altered after Preview -> Execute returns HTTP 400 and leaves 720p untouched.
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/replacement/preview", map[string]any{
+		"media_item_id": mi.ID,
+		"library_root":  "/library",
+		"incoming": map[string]any{
+			"number": "SSIS-204",
+			"dir":    "/library/SSIS-204",
+			"files":  []map[string]any{{"path": "/library/SSIS-204/SSIS-204-4K.mp4", "quality": "4K"}},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("same-dir preview status=%d body=%s", resp.StatusCode, raw)
+	}
+	sameDirPlan := decodeMap(t, raw)
+	if err := os.WriteFile(sameDirNew, []byte("same-dir-4k-v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/replacement/execute", map[string]any{"plan": sameDirPlan, "media_item_id": mi.ID})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected HTTP 400 for mutated same-dir incoming video, got %d body=%s", resp.StatusCode, raw)
+	}
+	if _, err := os.Stat(oldVideo); err != nil {
+		t.Fatalf("old 720p must not be recycled when same-dir incoming changed: %v", err)
+	}
+	// Remove sameDirNew before testing vanished same-dir incoming and inbox install.
+	if err := os.Remove(sameDirNew); err != nil {
+		t.Fatal(err)
+	}
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/replacement/execute", map[string]any{"plan": sameDirPlan, "media_item_id": mi.ID})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected HTTP 400 for vanished same-dir incoming video, got %d body=%s", resp.StatusCode, raw)
+	}
+	if _, err := os.Stat(oldVideo); err != nil {
+		t.Fatalf("old 720p must not be recycled when same-dir incoming vanished: %v", err)
+	}
+
+	// 2. Execute with new incoming poster.jpg -> media_assets records poster present.
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/replacement/preview", map[string]any{
+		"media_item_id": mi.ID,
+		"library_root":  "/library",
+		"incoming": map[string]any{
+			"number": "SSIS-204",
+			"dir":    "/inbox/SSIS-204-4K",
+			"files":  []map[string]any{{"path": "/inbox/SSIS-204-4K/SSIS-204-4K.mp4", "quality": "4K"}},
+			"assets": []string{"/inbox/SSIS-204-4K/poster.jpg"},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("artwork preview status=%d body=%s", resp.StatusCode, raw)
+	}
+	artPlan := decodeMap(t, raw)
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/replacement/execute", map[string]any{"plan": artPlan, "media_item_id": mi.ID})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("artwork execute status=%d body=%s", resp.StatusCode, raw)
+	}
+	execRes := decodeMap(t, raw)
+	recordID := int64(execRes["record_id"].(float64))
+	assets, err := database.ListMediaAssets(ctx, mi.ID)
+	if err != nil || len(assets) != 1 || assets[0].Kind != "poster" || assets[0].Status != "present" || assets[0].LocalPath != "/library/SSIS-204/poster.jpg" {
+		t.Fatalf("expected installed poster indexed in media_assets, got %+v err=%v", assets, err)
+	}
+
+	// 3. Restore succeeds and explicitly propagates media_synced=true.
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/replacement/records/%d/restore", recordID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("restore status=%d body=%s", resp.StatusCode, raw)
+	}
+	restRes := decodeMap(t, raw)
+	if restRes["media_synced"] != true {
+		t.Fatalf("expected media_synced=true on restore, got %s", raw)
+	}
+}
+
+type deleteItemOnMoveClient struct {
+	*storage.LocalClient
+	onMove func()
+}
+
+func (c *deleteItemOnMoveClient) Move(ctx context.Context, id, dir string, pacer *storage.Pacer) error {
+	if err := c.LocalClient.Move(ctx, id, dir, pacer); err != nil {
+		return err
+	}
+	if c.onMove != nil {
+		fn := c.onMove
+		c.onMove = nil
+		fn()
+	}
+	return nil
+}
+
+func TestV204_ReplacementAPI_PropagatesMediaSyncErrorWhenItemMissing(t *testing.T) {
+	localRoot := t.TempDir()
+	libDir := filepath.Join(localRoot, "library", "SSIS-205")
+	inDir := filepath.Join(localRoot, "inbox", "SSIS-205-4K")
+	for _, d := range []string{libDir, inDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(libDir, "SSIS-205-720p.mp4"), []byte("old-720p"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inDir, "SSIS-205-4K.mp4"), []byte("new-4k"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	ctx := t.Context()
+	lc, err := storage.NewLocalClient(localRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldFP, _ := storage.ComputeFileSHA256(ctx, lc, "/library/SSIS-205/SSIS-205-720p.mp4")
+	mi := &db.MediaItem{
+		StorageScope: lc.StorageInstanceID(), Number: "SSIS-205", CategoryID: "jav",
+		TargetDir: "/library/SSIS-205", QualityTier: "720p", FileSize: 8,
+		PrimaryFileID: "/library/SSIS-205/SSIS-205-720p.mp4",
+	}
+	if err := database.UpsertMediaItem(ctx, mi); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.UpsertMediaFile(ctx, &db.MediaFile{
+		MediaItemID: mi.ID, Kind: "video", FileName: "SSIS-205-720p.mp4",
+		FilePath: "/library/SSIS-205/SSIS-205-720p.mp4", StorageFileID: "/library/SSIS-205/SSIS-205-720p.mp4",
+		Size: 8, Fingerprint: oldFP,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	wrapped := &deleteItemOnMoveClient{
+		LocalClient: lc,
+		onMove: func() {
+			_ = database.DeleteMediaItem(ctx, mi.ID)
+		},
+	}
+	eng := engine.New(database, engine.NewHub(),
+		engine.WithOpDelayOverride(0, 0),
+		engine.WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return wrapped, nil }),
+	)
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	jar, _ := cookiejar.New(nil)
+	env := &testEnv{db: database, srv: srv, httpTS: ts, client: &http.Client{Jar: jar, Timeout: 5 * time.Second}}
+	env.login(t, "secret")
+	configureStorage(t, env, map[string]any{
+		"backend":     "local",
+		"local_root":  localRoot,
+		"mixed_inbox": "/inbox",
+		"jav_library": "/library",
+		"cn_library":  "/library",
+		"engine":      map[string]any{"op_delay_min_sec": 0, "op_delay_max_sec": 0},
+		"replacement": map[string]any{"enabled": true, "recycle_dir": ".kurakeep_recycle"},
+	})
+
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/replacement/preview", map[string]any{
+		"media_item_id": mi.ID,
+		"library_root":  "/library",
+		"incoming": map[string]any{
+			"number": "SSIS-205",
+			"dir":    "/inbox/SSIS-205-4K",
+			"files":  []map[string]any{{"path": "/inbox/SSIS-205-4K/SSIS-205-4K.mp4", "quality": "4K"}},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("preview status=%d body=%s", resp.StatusCode, raw)
+	}
+	plan := decodeMap(t, raw)
+
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/replacement/execute", map[string]any{"plan": plan, "media_item_id": mi.ID})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("execute status=%d body=%s", resp.StatusCode, raw)
+	}
+	execRes := decodeMap(t, raw)
+	syncErr, _ := execRes["media_sync_error"].(string)
+	if execRes["media_synced"] != false || strings.TrimSpace(syncErr) == "" {
+		t.Fatalf("expected media_synced=false with non-empty media_sync_error, got %s", raw)
 	}
 }

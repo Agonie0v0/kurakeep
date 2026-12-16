@@ -27,7 +27,7 @@ func listingSignature(d scannedDir) string {
 
 func pendingNFO(assets []db.MediaAsset) bool {
 	for _, a := range assets {
-		if a.Kind == "nfo" && (a.Status == "failed" || a.Status == "partial" || a.Status == "cached_only") {
+		if a.Kind == "nfo" && (a.Status == "pending_sync" || a.Status == "failed" || a.Status == "partial" || a.Status == "cached_only") {
 			return true
 		}
 	}
@@ -55,7 +55,7 @@ func pendingNFODifference(ctx context.Context, client storage.Client, cfg config
 	return "磁盘 XML 与库内编辑内容不同"
 }
 
-func (s *Service) discoveredAssets(ctx context.Context, client storage.Client, d scannedDir, prior []db.MediaAsset, pending bool, files []db.MediaFile, nfo, poster, thumb, fanart, trailer *storage.Entry) []db.MediaAsset {
+func (s *Service) discoveredAssets(ctx context.Context, client storage.Client, d scannedDir, prior []db.MediaAsset, preserveNFO bool, files []db.MediaFile, nfo, poster, thumb, fanart, trailer *storage.Entry) []db.MediaAsset {
 	var assets []db.MediaAsset
 	byKey := map[string]db.MediaAsset{}
 	for _, a := range prior {
@@ -65,7 +65,7 @@ func (s *Service) discoveredAssets(ctx context.Context, client storage.Client, d
 		lookup := kind + "/" + key
 		a := byKey[lookup]
 		delete(byKey, lookup)
-		if (kind == "nfo" && pending) || (ent == nil && a.Status != "present" && a.Status != "") {
+		if (kind == "nfo" && preserveNFO) || (ent == nil && a.Status != "present" && a.Status != "") {
 			return
 		}
 		a.Kind, a.AssetKey = kind, key
@@ -118,6 +118,9 @@ func (s *Service) renamedItems(ctx context.Context, client storage.Client, scope
 	var works []work
 	liveKeys := map[string]bool{}
 	for _, d := range dirs {
+		if s.db != nil && s.db.IsMediaDirLocked(scope, d.dirPath) {
+			continue
+		}
 		var names []string
 		entries := map[string]storage.Entry{}
 		for _, e := range d.files {
@@ -143,6 +146,9 @@ func (s *Service) renamedItems(ctx context.Context, client storage.Client, scope
 	sizes := map[int64]bool{}
 	for id, row := range prior {
 		oldKeys[row.Key] = true
+		if s.db != nil && (s.db.IsMediaItemLocked(id) || s.db.IsMediaDirLocked(scope, row.TargetDir) || (row.Scope != "" && s.db.IsMediaDirLocked(row.Scope, row.TargetDir))) {
+			continue
+		}
 		if liveKeys[row.Key] || row.WeakIdentity || row.Scope != scope {
 			continue
 		}

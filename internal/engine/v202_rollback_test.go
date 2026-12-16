@@ -321,8 +321,8 @@ func TestV202Rollback_MkdirKeepsUserNFOAndDeletesGeneratedSidecars(t *testing.T)
 	if err != nil {
 		t.Fatalf("RollbackRun err = %v", err)
 	}
-	if rb.Failed == 0 || rb.OK {
-		t.Fatalf("RollbackRun = %+v, want kept-dir error", rb)
+	if rb.Failed != 0 || rb.OK || len(rb.Errors) == 0 {
+		t.Fatalf("RollbackRun = %+v, want kept-dir notice without action failure", rb)
 	}
 	if _, err := os.Stat(env.srcFile); err != nil {
 		t.Fatalf("moved video must be restored to source: %v", err)
@@ -332,6 +332,12 @@ func TestV202Rollback_MkdirKeepsUserNFOAndDeletesGeneratedSidecars(t *testing.T)
 	}
 	if _, err := os.Stat(personal); err != nil {
 		t.Fatalf("user personal.nfo must be preserved: %v", err)
+	}
+	if h, err := env.database.GetHistory(ctx, env.history(t).ID); err != nil || h.Action != "rolled_back" {
+		t.Fatalf("history must be marked rolled_back when only non-empty dir kept, got (%+v, %v)", h, err)
+	}
+	if items, _, err := env.database.QueryMediaItems(ctx, db.MediaFilter{PageSize: 10}); err != nil || len(items) != 0 {
+		t.Fatalf("media_items must be cleaned when video rolled back, got (%+v, %v)", items, err)
 	}
 }
 

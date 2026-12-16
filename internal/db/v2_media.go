@@ -39,6 +39,7 @@ type LibraryRoot struct {
 type MediaItem struct {
 	ID                int64    `json:"id"`
 	ScanRevision      int64    `json:"-"`
+	Revision          int64    `json:"-"`
 	HistoryID         int64    `json:"history_id"`
 	RootID            int64    `json:"root_id"`
 	ItemKey           string   `json:"item_key"`
@@ -178,7 +179,7 @@ const mediaItemSelectCols = `
 	m.user_rating, m.user_tags_json, m.suffix, m.quality_tier, m.has_subtitle,
 	m.is_uncensored, m.is_vr, m.is_hdr, m.target_dir, m.target_dir_id, m.primary_file_id,
 	m.file_size, m.nfo_xml, m.nfo_updated_at, m.locked_fields_json, m.field_traces_json,
-	m.emby_item_id, m.emby_status, m.link_status, m.storage_scope, m.ingested_at, m.created_at, m.updated_at, m.scan_revision`
+	m.emby_item_id, m.emby_status, m.link_status, m.storage_scope, m.ingested_at, m.created_at, m.updated_at, m.scan_revision, m.revision`
 
 // --- Library Roots ---
 
@@ -683,6 +684,7 @@ func upsertMediaItem(ctx context.Context, sqlDB mediaWriter, item *MediaItem) er
 			file_size = excluded.file_size,
 			nfo_xml = CASE WHEN excluded.nfo_xml != '' THEN excluded.nfo_xml ELSE media_items.nfo_xml END,
 			nfo_updated_at = CASE WHEN excluded.nfo_xml != '' THEN excluded.nfo_updated_at ELSE media_items.nfo_updated_at END,
+			revision = CASE WHEN excluded.nfo_xml != '' AND excluded.nfo_xml != media_items.nfo_xml THEN media_items.revision + 1 ELSE media_items.revision END,
 			locked_fields_json = CASE WHEN excluded.locked_fields_json != '[]' THEN excluded.locked_fields_json ELSE media_items.locked_fields_json END,
 			field_traces_json = CASE WHEN excluded.field_traces_json != '{}' THEN excluded.field_traces_json ELSE media_items.field_traces_json END,
 			emby_item_id = excluded.emby_item_id,
@@ -1207,7 +1209,7 @@ func (d *DB) UpdateMediaNFOCache(ctx context.Context, id int64, nfoXML string) e
 
 	res, err := sqlDB.ExecContext(
 		ctx,
-		`UPDATE media_items SET nfo_xml = ?, nfo_updated_at = ?, updated_at = ? WHERE id = ?`,
+		`UPDATE media_items SET nfo_xml = ?, nfo_updated_at = ?, revision = revision + 1, updated_at = ? WHERE id = ?`,
 		nfoXML, now, now, id,
 	)
 	if err != nil {
@@ -1217,6 +1219,120 @@ func (d *DB) UpdateMediaNFOCache(ctx context.Context, id int64, nfoXML string) e
 		return sql.ErrNoRows
 	}
 	return nil
+}
+
+// BeginMediaNFOSave atomically updates media_items (including NFOXML, NFOUpdatedAt, incremented revision)
+// and upserts the item's nfo asset in status='pending_sync' within a single SQLite transaction.
+func (d *DB) BeginMediaNFOSave(ctx context.Context, item *MediaItem, xmlText, fingerprint string) (int64, error) {
+	if item == nil || item.ID <= 0 {
+		return 0, errors.New("media item id must be positive")
+	}
+	now := time.Now().Unix()
+	item.NFOXML = xmlText
+	item.NFOUpdatedAt = now
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return 0, err
+	}
+	defer d.connMu.RUnlock()
+
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if strings.TrimSpace(item.ItemKey) != "" {
+		if err := upsertMediaItem(ctx, tx, item); err != nil {
+			return 0, err
+		}
+	}
+	var newRev, newScanRev int64
+	err = tx.QueryRowContext(
+		ctx,
+		`UPDATE media_items
+		 SET nfo_xml = ?, nfo_updated_at = ?, revision = revision + 1, updated_at = ?
+		 WHERE id = ?
+		 RETURNING revision, scan_revision`,
+		xmlText, now, now, item.ID,
+	).Scan(&newRev, &newScanRev)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, sql.ErrNoRows
+		}
+		return 0, fmt.Errorf("begin media nfo save %d: %w", item.ID, err)
+	}
+	item.Revision = newRev
+	item.ScanRevision = newScanRev
+
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO media_assets (
+			media_item_id, kind, asset_key, source_url, local_path, cloud_file_id,
+			cache_file, width, height, size, mtime, fingerprint, status, provider, error_msg, updated_at
+		) VALUES (?, 'nfo', 'nfo', '', '', '', '', 0, 0, 0, 0, ?, 'pending_sync', ?, '', ?)
+		ON CONFLICT(media_item_id, kind, asset_key) DO UPDATE SET
+			fingerprint = excluded.fingerprint,
+			status = 'pending_sync',
+			provider = CASE WHEN excluded.provider != '' THEN excluded.provider ELSE media_assets.provider END,
+			error_msg = '',
+			updated_at = excluded.updated_at`,
+		item.ID, strings.TrimSpace(fingerprint), strings.TrimSpace(item.Provider), now,
+	); err != nil {
+		return 0, fmt.Errorf("mark nfo pending_sync %d: %w", item.ID, err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return newRev, nil
+}
+
+// CompleteMediaNFODelivery conditionally updates the item's nfo asset only if media_items.revision == expectedRevision.
+func (d *DB) CompleteMediaNFODelivery(ctx context.Context, itemID, expectedRevision int64, asset *MediaAsset) (bool, error) {
+	if itemID <= 0 {
+		return false, errors.New("media item id must be positive")
+	}
+	if asset == nil {
+		return false, errors.New("media asset is nil")
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return false, err
+	}
+	defer d.connMu.RUnlock()
+
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var curRev int64
+	if err := tx.QueryRowContext(ctx, `SELECT revision FROM media_items WHERE id = ?`, itemID).Scan(&curRev); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("check media item revision %d: %w", itemID, err)
+	}
+	if curRev != expectedRevision {
+		return false, nil
+	}
+
+	cp := *asset
+	cp.MediaItemID = itemID
+	cp.Kind = "nfo"
+	cp.AssetKey = "nfo"
+	if err := upsertMediaAsset(ctx, tx, &cp); err != nil {
+		return false, err
+	}
+	*asset = cp
+
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // DetachMediaItemFromRoot unlinks a MediaItem from its LibraryRoot (root_id = 0) without deleting it.
@@ -1336,10 +1452,10 @@ func (d *DB) PruneRootScan(ctx context.Context, rootID int64, seenItemKeys map[s
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	rows, err := tx.QueryContext(ctx, `SELECT id, history_id, item_key, scan_revision FROM media_items m
+	rows, err := tx.QueryContext(ctx, `SELECT id, history_id, item_key, scan_revision, storage_scope, target_dir FROM media_items m
   WHERE root_id = ? AND NOT (m.nfo_xml <> '' AND EXISTS (
    SELECT 1 FROM media_assets a WHERE a.media_item_id=m.id AND a.kind='nfo'
-    AND a.status IN ('failed', 'partial', 'cached_only')
+    AND a.status IN ('pending_sync', 'failed', 'partial', 'cached_only')
   ))`, rootID)
 	if err != nil {
 		return 0, fmt.Errorf("query root media items %d: %w", rootID, err)
@@ -1351,10 +1467,13 @@ func (d *DB) PruneRootScan(ctx context.Context, rootID int64, seenItemKeys map[s
 	var toDelete []staleItem
 	for rows.Next() {
 		var id, histID, revision int64
-		var key string
-		if scanErr := rows.Scan(&id, &histID, &key, &revision); scanErr != nil {
+		var key, storageScope, targetDir string
+		if scanErr := rows.Scan(&id, &histID, &key, &revision, &storageScope, &targetDir); scanErr != nil {
 			rows.Close()
 			return 0, fmt.Errorf("scan root media item %d: %w", rootID, scanErr)
+		}
+		if d.IsMediaItemLocked(id) || d.IsMediaDirLocked(storageScope, targetDir) {
+			continue
 		}
 		first, ok := snapshot[id]
 		if !ok || first.Key != key || first.Revision != revision {
@@ -1433,6 +1552,104 @@ func (d *DB) DeleteMediaItem(ctx context.Context, id int64) error {
 		return sql.ErrNoRows
 	}
 	return tx.Commit()
+}
+
+// ReconcileDeletedRootTracking removes DB rows (media_files, media_assets, and now-empty media_items)
+// for files already deleted from disk during a partial/interrupted root deletion, keeping untouched items
+// intact and updating library_roots item_count and total_bytes. Returns the remaining item count under rootID.
+func (d *DB) ReconcileDeletedRootTracking(ctx context.Context, rootID int64, deletedFileIDs, deletedAssetIDs []int64) (int, error) {
+	if rootID <= 0 || (len(deletedFileIDs) == 0 && len(deletedAssetIDs) == 0) {
+		return 0, nil
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return 0, err
+	}
+	defer d.connMu.RUnlock()
+
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	affectedItems := make(map[int64]struct{})
+	for _, fid := range deletedFileIDs {
+		if fid <= 0 {
+			continue
+		}
+		var itemID int64
+		var kind, fileName string
+		if qerr := tx.QueryRowContext(ctx, `SELECT media_item_id, kind, file_name FROM media_files WHERE id = ?`, fid).Scan(&itemID, &kind, &fileName); qerr == nil && itemID > 0 {
+			affectedItems[itemID] = struct{}{}
+			if strings.EqualFold(kind, "subtitle") && strings.TrimSpace(fileName) != "" {
+				_, _ = tx.ExecContext(ctx, `DELETE FROM media_assets WHERE media_item_id = ? AND kind = 'subtitle' AND LOWER(asset_key) = LOWER(?)`, itemID, strings.TrimSpace(fileName))
+			}
+		}
+		if _, derr := tx.ExecContext(ctx, `DELETE FROM media_files WHERE id = ?`, fid); derr != nil {
+			return 0, fmt.Errorf("delete reconciled media_file %d: %w", fid, derr)
+		}
+	}
+
+	for _, aid := range deletedAssetIDs {
+		if aid <= 0 {
+			continue
+		}
+		var itemID int64
+		if qerr := tx.QueryRowContext(ctx, `SELECT media_item_id FROM media_assets WHERE id = ?`, aid).Scan(&itemID); qerr == nil && itemID > 0 {
+			affectedItems[itemID] = struct{}{}
+		}
+		if _, derr := tx.ExecContext(ctx, `DELETE FROM media_assets WHERE id = ?`, aid); derr != nil {
+			return 0, fmt.Errorf("delete reconciled media_asset %d: %w", aid, derr)
+		}
+	}
+
+	now := time.Now().Unix()
+	for itemID := range affectedItems {
+		var remFiles, remPresentAssets int
+		var remBytes int64
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(CASE WHEN kind IN ('video', 'strm') THEN size ELSE 0 END), 0) FROM media_files WHERE media_item_id = ?`, itemID).Scan(&remFiles, &remBytes); err != nil {
+			return 0, err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM media_assets WHERE media_item_id = ? AND status = 'present'`, itemID).Scan(&remPresentAssets); err != nil {
+			return 0, err
+		}
+		if remFiles == 0 && remPresentAssets == 0 {
+			var historyID int64
+			if err := tx.QueryRowContext(ctx, `SELECT history_id FROM media_items WHERE id = ? AND root_id = ?`, itemID, rootID).Scan(&historyID); err == nil {
+				if historyID > 0 {
+					if _, ierr := tx.ExecContext(
+						ctx,
+						`INSERT INTO deleted_history_index (history_id, deleted_at) VALUES (?, ?)
+						 ON CONFLICT(history_id) DO UPDATE SET deleted_at = excluded.deleted_at`,
+						historyID, now,
+					); ierr != nil {
+						return 0, fmt.Errorf("record reconciled history %d: %w", historyID, ierr)
+					}
+				}
+				if _, derr := tx.ExecContext(ctx, `DELETE FROM media_items WHERE id = ? AND root_id = ?`, itemID, rootID); derr != nil {
+					return 0, fmt.Errorf("delete empty media_item %d: %w", itemID, derr)
+				}
+			}
+		} else {
+			if _, uerr := tx.ExecContext(ctx, `UPDATE media_items SET file_size = ?, updated_at = ? WHERE id = ? AND root_id = ?`, remBytes, now, itemID, rootID); uerr != nil {
+				return 0, fmt.Errorf("update remaining media_item size %d: %w", itemID, uerr)
+			}
+		}
+	}
+
+	var remainingCount int
+	var remainingBytes int64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(file_size), 0) FROM media_items WHERE root_id = ?`, rootID).Scan(&remainingCount, &remainingBytes); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE library_roots SET item_count = ?, total_bytes = ?, updated_at = ? WHERE id = ?`, remainingCount, remainingBytes, now, rootID); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return remainingCount, nil
 }
 
 // UpsertMediaVersion creates or updates a MediaVersion keyed by (media_item_id, version_key).
@@ -2067,7 +2284,7 @@ func scanMediaItemRow(s rowScanner) (MediaItem, error) {
 		&it.UserRating, &userTagsJSON, &it.Suffix, &it.QualityTier, &hasSubInt,
 		&isUncenInt, &isVRInt, &isHDRInt, &it.TargetDir, &it.TargetDirID, &it.PrimaryFileID,
 		&it.FileSize, &it.NFOXML, &it.NFOUpdatedAt, &lockedJSON, &it.FieldTracesJSON,
-		&it.EmbyItemID, &it.EmbyStatus, &it.LinkStatus, &it.StorageScope, &it.IngestedAt, &it.CreatedAt, &it.UpdatedAt, &it.ScanRevision,
+		&it.EmbyItemID, &it.EmbyStatus, &it.LinkStatus, &it.StorageScope, &it.IngestedAt, &it.CreatedAt, &it.UpdatedAt, &it.ScanRevision, &it.Revision,
 	)
 	if err != nil {
 		return it, err

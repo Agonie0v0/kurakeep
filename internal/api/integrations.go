@@ -532,6 +532,11 @@ func buildNGiMetadata(mv metadata.Movie, id metadata.NumberIdentity, scrapeCfg c
 		sc := mv.Score
 		ratingPtr = &sc
 	}
+	var votesPtr *int
+	if mv.Votes > 0 {
+		v := mv.Votes
+		votesPtr = &v
+	}
 
 	return ngiMetadata{
 		Title:          strPtrOrNil(firstNonEmptyStr(mv.TranslatedTitle, mv.Title, mv.OriginalTitle)),
@@ -556,7 +561,7 @@ func buildNGiMetadata(mv metadata.Movie, id metadata.NumberIdentity, scrapeCfg c
 		JavdbID:        lookupSourceID(mv, "JAVDB"),
 		DmmCID:         lookupSourceID(mv, "FANZA", "DMM"),
 		Rating:         ratingPtr,
-		Votes:          nil,
+		Votes:          votesPtr,
 	}
 }
 

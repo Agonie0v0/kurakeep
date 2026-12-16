@@ -899,6 +899,9 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 				if metaErr != nil {
 					return metaErr
 				}
+				if hasMeta && meta.UnconfirmedTarget {
+					return errors.New(firstNonEmpty(meta.UnconfirmedReason, fmt.Sprintf("目标位置 %s 在执行时发生冲突或未确认实际路径，拒绝自动回滚，请人工核对", firstNonEmpty(act.DstID, act.NewName))))
+				}
 				// Storage binding: never replay an action recorded on another storage root/account.
 				if !hasMeta || meta.StorageInstanceID == "" || !meta.IdentityCaptured || act.DstID == "" {
 					return fmt.Errorf("%s 缺少原始存储或对象身份，请人工核对", act.DstID)
@@ -1016,6 +1019,9 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 					} else if _, isRoot := libRoots[norm]; isRoot {
 						return errors.New("refusing to delete library root directory")
 					}
+					if err := verifySourceForCopyRollback(ctx, client, act, meta, isPathBased); err != nil {
+						return fmt.Errorf("拒绝删除 %s 目标副本 %s：%w", act.ActionType, targetID, err)
+					}
 					return rollbackDeleteFile(ctx, client, targetID, want, pacer, "回滚删除 "+act.ActionType+" 目标文件")
 
 				case "mkdir":
@@ -1031,7 +1037,13 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 					if want != nil {
 						return rollbackCreatedDir(ctx, client, dirID, meta, pacer)
 					}
-					return rollbackDeleteEmptyDir(ctx, client, dirID, pacer, "回滚删除新建目录")
+					if dErr := rollbackDeleteEmptyDir(ctx, client, dirID, pacer, "回滚删除新建目录"); dErr != nil {
+						if errors.Is(dErr, storage.ErrDirNotEmpty) {
+							return &rollbackDirKeptError{msg: fmt.Sprintf("目录 %s 仍含其他文件，已保留", dirID)}
+						}
+						return dErr
+					}
+					return nil
 
 				default:
 					return fmt.Errorf("unsupported rollback action_type: %s", act.ActionType)
@@ -1039,6 +1051,11 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 			}()
 
 			if opErr != nil {
+				if isRollbackDirKeptError(opErr) {
+					res.OK = false
+					res.Errors = append(res.Errors, fmt.Sprintf("action #%d (%s): %v", act.ID, act.ActionType, opErr))
+					continue
+				}
 				res.OK = false
 				res.Failed++
 				if act.HistoryID > 0 {
@@ -1404,12 +1421,69 @@ type runActionMeta struct {
 	IsDir             bool           `json:"is_dir"`
 	Size              int64          `json:"size"`
 	Mtime             int64          `json:"mtime"`
+	SrcMtime          int64          `json:"src_mtime,omitempty"`
 	Fingerprint       string         `json:"fingerprint,omitempty"`
 	OpaqueID          string         `json:"opaque_id,omitempty"`
 	RecordedCreation  bool           `json:"recorded_creation,omitempty"`
 	ArtifactScope     string         `json:"artifact_scope,omitempty"`
 	GeneratedSidecars []fileIdentity `json:"generated_sidecars,omitempty"`
 	GeneratedDirs     []string       `json:"generated_dirs,omitempty"`
+	UnconfirmedTarget bool           `json:"unconfirmed_target,omitempty"`
+	UnconfirmedReason string         `json:"unconfirmed_reason,omitempty"`
+}
+
+type rollbackDirKeptError struct {
+	msg string
+}
+
+func (e *rollbackDirKeptError) Error() string { return e.msg }
+func (e *rollbackDirKeptError) Is(target error) bool {
+	return target == storage.ErrDirNotEmpty
+}
+
+func isRollbackDirKeptError(err error) bool {
+	var kept *rollbackDirKeptError
+	return errors.As(err, &kept)
+}
+
+func verifySourceForCopyRollback(ctx context.Context, client storage.Client, act db.RunAction, meta runActionMeta, isPathBased bool) error {
+	srcID := strings.TrimSpace(act.SrcID)
+	if srcID == "" {
+		return errors.New("缺少源文件记录，无法确认源片仍存在")
+	}
+	if isPathBased {
+		if _, local := client.(storage.OSPathResolver); local && !storage.IsContentHash(meta.Fingerprint) {
+			return errors.New("源文件缺少内容哈希，无法确认内容一致")
+		}
+		wantSrc := fileIdentity{
+			Path:        srcID,
+			IsDir:       false,
+			Size:        meta.Size,
+			Mtime:       meta.SrcMtime,
+			Fingerprint: meta.Fingerprint,
+		}
+		if err := verifyFileIdentity(ctx, client, srcID, wantSrc); err != nil {
+			if errors.Is(err, errIdentityNotFound) {
+				return fmt.Errorf("源文件 %s 已不存在或已被清理，已保留目标副本", srcID)
+			}
+			return fmt.Errorf("源文件 %s 状态或内容已变化（%w），已保留目标副本", srcID, err)
+		}
+		return nil
+	}
+	parentID := strings.TrimSpace(act.ParentID)
+	if parentID == "" {
+		return fmt.Errorf("源文件 %s 缺少原目录记录，已保留目标副本", srcID)
+	}
+	entries, err := client.ListDir(ctx, parentID)
+	if err != nil {
+		return fmt.Errorf("无法检查源文件 %s 原目录: %w", srcID, err)
+	}
+	for _, ent := range entries {
+		if ent.ID == srcID && !ent.IsDir && (meta.Size <= 0 || ent.Size == meta.Size) {
+			return nil
+		}
+	}
+	return fmt.Errorf("源文件 %s 已不在原目录或大小已变化，已保留目标副本", srcID)
 }
 
 func (m runActionMeta) identity(p string) fileIdentity {
@@ -1449,6 +1523,11 @@ func buildRunActionMetas(ctx context.Context, cfg config.AppConfig, client stora
 			continue
 		}
 		m := runActionMeta{StorageInstanceID: instance}
+		if strings.TrimSpace(a.DstID) == "" {
+			raw, _ := json.Marshal(m)
+			out[i] = string(raw)
+			continue
+		}
 		if client != nil && client.BackendName() == config.Backend115 && a.DstID != "" {
 			m.OpaqueID = a.DstID
 			m.IdentityCaptured = true
@@ -1465,6 +1544,11 @@ func buildRunActionMetas(ctx context.Context, cfg config.AppConfig, client stora
 			if a.ActionType != "mkdir" {
 				if src := rollbackKey(a.SrcID); src != "" {
 					bySrc[src] = ident
+				}
+			}
+			if a.ActionType == "copy" || a.ActionType == "hardlink" || a.ActionType == "symlink" {
+				if srcIdent, srcOK := captureFileIdentity(ctx, client, a.SrcID); srcOK && !srcIdent.IsDir {
+					m.SrcMtime = srcIdent.Mtime
 				}
 			}
 		}
@@ -1603,10 +1687,11 @@ func rollbackCreatedDir(ctx context.Context, client storage.Client, dirID string
 		meta.GeneratedDirs = nil
 	}
 	prefix := rollbackKey(dirID) + "/"
-	var problems []string
+	var hardProblems []string
+	var keptNotices []string
 	for _, sc := range meta.GeneratedSidecars {
 		if !strings.HasPrefix(rollbackKey(sc.Path), prefix) {
-			problems = append(problems, fmt.Sprintf("侧车 %s 不在目录 %s 内，已忽略", sc.Path, dirID))
+			hardProblems = append(hardProblems, fmt.Sprintf("侧车 %s 不在目录 %s 内，已忽略", sc.Path, dirID))
 			continue
 		}
 		w := sc
@@ -1615,7 +1700,7 @@ func rollbackCreatedDir(ctx context.Context, client storage.Client, dirID string
 			if isStopRunError(dErr) {
 				return dErr
 			}
-			problems = append(problems, dErr.Error())
+			hardProblems = append(hardProblems, dErr.Error())
 		}
 	}
 	for _, d := range meta.GeneratedDirs {
@@ -1626,7 +1711,11 @@ func rollbackCreatedDir(ctx context.Context, client storage.Client, dirID string
 			if isStopRunError(dErr) {
 				return dErr
 			}
-			problems = append(problems, dErr.Error())
+			if errors.Is(dErr, storage.ErrDirNotEmpty) {
+				keptNotices = append(keptNotices, fmt.Sprintf("子目录 %s 仍含非本轮生成的文件，已保留", d))
+			} else {
+				hardProblems = append(hardProblems, dErr.Error())
+			}
 		}
 	}
 	if dErr := rollbackDeleteEmptyDir(ctx, client, dirID, pacer, "回滚删除新建目录"); dErr != nil {
@@ -1634,13 +1723,16 @@ func rollbackCreatedDir(ctx context.Context, client storage.Client, dirID string
 			return dErr
 		}
 		if errors.Is(dErr, storage.ErrDirNotEmpty) {
-			problems = append(problems, fmt.Sprintf("目录 %s 仍含非本轮生成的文件，已保留", dirID))
+			keptNotices = append(keptNotices, fmt.Sprintf("目录 %s 仍含非本轮生成的文件，已保留", dirID))
 		} else {
-			problems = append(problems, dErr.Error())
+			hardProblems = append(hardProblems, dErr.Error())
 		}
 	}
-	if len(problems) > 0 {
-		return errors.New(strings.Join(problems, "; "))
+	if len(hardProblems) > 0 {
+		return errors.New(strings.Join(append(hardProblems, keptNotices...), "; "))
+	}
+	if len(keptNotices) > 0 {
+		return &rollbackDirKeptError{msg: strings.Join(keptNotices, "; ")}
 	}
 	return nil
 }

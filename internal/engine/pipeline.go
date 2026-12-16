@@ -60,6 +60,7 @@ type resourcePlan struct {
 	FileSize       int64
 	Quality        cleaner.QualityInfo
 	SourceParentID string
+	FileParents    map[string]string
 	ProtectedFiles []storage.Entry
 	OrganizeMode   string
 	HasLocalSub    bool

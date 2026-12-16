@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
 )
@@ -49,6 +50,7 @@ var accessors = map[string]accessor{
 	"extra_fanart":  {l: func(m *metadata.Movie) *[]string { return &m.ExtraFanart }},
 	"runtime":       {i: func(m *metadata.Movie) *int { return &m.Runtime }},
 	"score":         {f: func(m *metadata.Movie) *float64 { return &m.Score }},
+	"votes":         {i: func(m *metadata.Movie) *int { return &m.Votes }},
 }
 
 // plainStringFields are merged with the simple "first non-empty by priority" rule.
@@ -104,17 +106,30 @@ func fieldString(name string, m *metadata.Movie) string {
 }
 
 type mergeState struct {
-	cfg      Config
-	in       Input
-	src      []Source
-	out      metadata.Movie
-	warnings []string
-	used     []string
-	locked   map[string]bool
+	cfg           Config
+	in            Input
+	src           []Source
+	out           metadata.Movie
+	warnings      []string
+	used          []string
+	locked        map[string]bool
+	transDeadline time.Time
 }
 
-func newMerge(cfg Config, in Input, src []Source) *mergeState {
+func newMerge(ctx context.Context, cfg Config, in Input, src []Source) *mergeState {
 	m := &mergeState{cfg: cfg, in: in, src: src, locked: map[string]bool{}}
+	if d, ok := ctx.Deadline(); ok {
+		rem := time.Until(d)
+		reserve := min(250*time.Millisecond, max(0, rem/4))
+		if rem > 60*time.Millisecond && reserve < 60*time.Millisecond {
+			reserve = 60 * time.Millisecond
+		}
+		if avail := rem - reserve; avail > 0 {
+			m.transDeadline = time.Now().Add(avail)
+		} else {
+			m.transDeadline = time.Now().Add(time.Millisecond)
+		}
+	}
 	for _, f := range cfg.LockedFields {
 		m.locked[strings.ToLower(strings.TrimSpace(f))] = true
 	}
@@ -226,6 +241,7 @@ func (m *mergeState) run(ctx context.Context) {
 	}
 	m.mergeInt("runtime")
 	m.mergeFloat("score")
+	m.mergeInt("votes")
 	m.mergeActors()
 	m.mergeTags()
 	m.mergeFanart()
@@ -350,7 +366,17 @@ func (m *mergeState) mergeFloat(field string) {
 }
 
 func (m *mergeState) translateCtx(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, m.cfg.TranslateTimeout)
+	timeout := m.cfg.TranslateTimeout
+	if !m.transDeadline.IsZero() {
+		rem := time.Until(m.transDeadline)
+		if rem <= 0 {
+			rem = time.Millisecond
+		}
+		if rem < timeout {
+			timeout = rem
+		}
+	}
+	return context.WithTimeout(ctx, timeout)
 }
 
 func (m *mergeState) mergeTitle(ctx context.Context) {

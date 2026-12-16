@@ -126,6 +126,10 @@ func (e *Engine) collectScopedSourceItems(
 	if err != nil {
 		return nil, reserved, err
 	}
+	artMatch, artErr := e.resolveArticleSubtree(ctx, client, cfg, req.SourceDir, sourceID, "")
+	if artErr != nil {
+		return nil, reserved, artErr
+	}
 	normSourceDirID := normalizeReservedID(sourceID, isCD2)
 	entries, err := client.ListDir(ctx, sourceID)
 	if err != nil {
@@ -138,9 +142,8 @@ func (e *Engine) collectScopedSourceItems(
 		routeHint = resolveEffectiveRoute(cfg, backend, normSourceID, "mixed")
 	}
 
-	items := make([]inboxWorkItem, 0, len(entries))
+	var filtered []storage.Entry
 	for _, entry := range entries {
-		normEntryID := normalizeSourceID(backend, entry.ID)
 		if entry.IsDir {
 			normChild := normalizeReservedID(entry.ID, isCD2)
 			if normChild != normSourceDirID && isReservedDirEntry(entry.ID, true, reserved, isCD2) {
@@ -151,13 +154,13 @@ func (e *Engine) collectScopedSourceItems(
 			}
 		}
 		entryCopy := entry
-		entryCopy.ID = normEntryID
-		items = append(items, inboxWorkItem{
-			entry:     entryCopy,
-			inboxRef:  req.SourceDir,
-			inboxID:   sourceID,
-			routeHint: routeHint,
-		})
+		entryCopy.ID = normalizeSourceID(backend, entry.ID)
+		filtered = append(filtered, entryCopy)
+	}
+	grouped := groupDirectoryEntries(filtered, cfg, backend, req.SourceDir, sourceID, routeHint, artMatch.article)
+	items := make([]inboxWorkItem, 0, len(grouped))
+	for _, gw := range grouped {
+		items = append(items, gw.item)
 	}
 	return items, reserved, nil
 }

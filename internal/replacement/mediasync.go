@@ -2,6 +2,7 @@ package replacement
 
 import (
 	"context"
+	"fmt"
 	"path"
 	"slices"
 	"strings"
@@ -161,7 +162,7 @@ func summarizeVideos(files []db.MediaFile) (int64, string) {
 }
 
 // syncMediaAfterExecute points media_items/media_files of mediaItemID at the installed files.
-// Returns (false, nil) when there is nothing to sync (no media item / store without index support).
+// Returns (false, nil) when there is nothing to sync (no media item ID / store without index support).
 func (s *Service) syncMediaAfterExecute(ctx context.Context, mediaItemID int64, plan *Plan, snap *MediaSnapshot, performed []MoveEntry, installed []InstalledFile, libraryDirID string) (bool, error) {
 	ms := s.mediaIndex()
 	if ms == nil || mediaItemID <= 0 {
@@ -170,9 +171,12 @@ func (s *Service) syncMediaAfterExecute(ctx context.Context, mediaItemID int64, 
 	item, err := ms.GetMediaItem(ctx, mediaItemID)
 	if err != nil {
 		if isNotFound(err) {
-			return false, nil
+			return false, fmt.Errorf("未找到媒体库条目 %d，无法同步索引: %w", mediaItemID, err)
 		}
 		return false, err
+	}
+	if item == nil {
+		return false, fmt.Errorf("未找到媒体库条目 %d，无法同步索引", mediaItemID)
 	}
 	var base []db.MediaFile
 	if snap != nil {
@@ -244,7 +248,28 @@ func (s *Service) syncMediaAfterExecute(ctx context.Context, mediaItemID int64, 
 	if libraryDirID != "" {
 		item.TargetDirID = libraryDirID
 	}
-	return saveReplacementIndex(ctx, ms, item, files, performed, ActionInstall)
+	moves := slices.Clone(performed)
+	seenInstalled := make(map[string]bool, len(performed))
+	for _, m := range performed {
+		if m.Action == ActionInstall && m.Kind == KindAsset {
+			seenInstalled[pathKey(m.DestPath)] = true
+		}
+	}
+	for _, f := range installed {
+		if f.Kind == KindAsset && !seenInstalled[pathKey(f.Path)] {
+			moves = append(moves, MoveEntry{
+				Kind:        KindAsset,
+				Action:      ActionInstall,
+				Name:        f.Name,
+				DestPath:    f.Path,
+				MovedID:     f.FileID,
+				Size:        f.Size,
+				Mtime:       f.Mtime,
+				Fingerprint: f.Fingerprint,
+			})
+		}
+	}
+	return saveReplacementIndex(ctx, ms, item, files, moves, ActionInstall)
 }
 
 // syncMediaAfterRestore reverts media_items/media_files of the record's media item to the restored files.
@@ -257,16 +282,23 @@ func (s *Service) syncMediaAfterRestore(ctx context.Context, rec *db.Replacement
 	item, err := ms.GetMediaItem(ctx, mediaItemID)
 	if err != nil {
 		if isNotFound(err) {
-			return false, nil
+			return false, fmt.Errorf("未找到媒体库条目 %d，无法同步恢复索引: %w", mediaItemID, err)
 		}
+		return false, err
+	}
+	if item == nil {
+		return false, fmt.Errorf("未找到媒体库条目 %d，无法同步恢复索引", mediaItemID)
+	}
+	currentFiles, err := ms.ListMediaFiles(ctx, mediaItemID)
+	if err != nil {
 		return false, err
 	}
 	snap := manifest.PreviousMedia
 	var base []db.MediaFile
 	if snap != nil {
 		base = slices.Clone(snap.Files)
-	} else if base, err = ms.ListMediaFiles(ctx, mediaItemID); err != nil {
-		return false, err
+	} else {
+		base = slices.Clone(currentFiles)
 	}
 
 	restoredPaths := map[string]bool{}
@@ -283,7 +315,7 @@ func (s *Service) syncMediaAfterRestore(ctx context.Context, rec *db.Replacement
 			}
 		}
 	}
-	files := make([]db.MediaFile, 0, len(base)+len(restored))
+	files := make([]db.MediaFile, 0, len(base)+len(restored)+len(currentFiles))
 	index := map[string]int{}
 	for _, f := range base {
 		if asidePaths[pathKey(f.FilePath)] || (f.StorageFileID != "" && asideIDs[f.StorageFileID]) {
@@ -332,10 +364,46 @@ func (s *Service) syncMediaAfterRestore(ctx context.Context, rec *db.Replacement
 		})
 	}
 
+	targetDir := firstNonEmpty(cleanPath(manifest.TargetDir), cleanPath(item.TargetDir))
+	dirCache := make(map[string][]storage.Entry)
+	if snap != nil {
+		// Preserve/re-probe untouched files (e.g. subtitles added after Execute) that remain on disk.
+		for _, cf := range currentFiles {
+			if asidePaths[pathKey(cf.FilePath)] || (cf.StorageFileID != "" && asideIDs[cf.StorageFileID]) {
+				continue
+			}
+			if _, seen := index[pathKey(cf.FilePath)]; seen {
+				continue
+			}
+			if s.client != nil {
+				ent, ok := s.lookupLiveStepEntry(ctx, dirCache, cf.FilePath, cf.StorageFileID, targetDir)
+				if !ok {
+					continue
+				}
+				cf.StorageFileID = ent.ID
+				cf.Size = ent.Size
+				cf.Mtime = ent.Mtime
+				if !storage.IsContentHash(cf.Fingerprint) {
+					cf.Fingerprint = contentHashOrEmpty(ctx, s.client, ent.ID)
+				}
+			} else {
+				cf.Fingerprint = contentFingerprint(cf.Fingerprint)
+			}
+			index[pathKey(cf.FilePath)] = len(files)
+			files = append(files, cf)
+		}
+	}
+	for _, f := range files {
+		if f.Kind == "subtitle" || ((f.Kind == "video" || f.Kind == "strm") && jav.ParseName(f.FileName).HasChineseSub) {
+			hasSub = true
+			break
+		}
+	}
+
 	total, primary := summarizeVideos(files)
 	if snap != nil {
 		item.QualityTier = snap.QualityTier
-		item.HasSubtitle = snap.HasSubtitle
+		item.HasSubtitle = snap.HasSubtitle || hasSub
 		item.TargetDir = firstNonEmpty(snap.TargetDir, item.TargetDir)
 		item.TargetDirID = firstNonEmpty(snap.TargetDirID, item.TargetDirID)
 		for _, f := range files {
@@ -368,7 +436,87 @@ type replacementIndex interface {
 	SaveLibraryIndex(context.Context, *db.LibraryRoot, *db.MediaItem, []db.MediaFile, []db.MediaAsset) error
 }
 
+func classifyAssetKindKey(destPath string) (kind, assetKey string) {
+	cleaned := cleanPath(destPath)
+	name := path.Base(cleaned)
+	if name == "" || name == "." || name == "/" {
+		return "", ""
+	}
+	lower := strings.ToLower(name)
+	ext := strings.ToLower(path.Ext(name))
+	if isSubtitleAsset(name) {
+		return "subtitle", name
+	}
+	if ext == ".nfo" {
+		return "nfo", "nfo"
+	}
+	if strings.EqualFold(path.Base(path.Dir(cleaned)), "extrafanart") {
+		return "extrafanart", name
+	}
+	switch lower {
+	case "poster.jpg", "poster.jpeg", "poster.png":
+		return "poster", "poster"
+	case "thumb.jpg", "thumb.jpeg", "thumb.png":
+		return "thumb", "thumb"
+	case "fanart.jpg", "fanart.jpeg", "fanart.png":
+		return "fanart", "fanart"
+	case "trailer.mp4", "trailer.mkv", "trailer.webm":
+		return "trailer", "trailer"
+	}
+	stem := strings.TrimSuffix(lower, ext)
+	switch {
+	case stem == "trailer" || strings.HasSuffix(stem, "-trailer") || strings.HasSuffix(stem, "_trailer"):
+		return "trailer", "trailer"
+	case strings.HasSuffix(stem, "-poster") || strings.HasSuffix(stem, "_poster"):
+		return "poster", "poster"
+	case strings.HasSuffix(stem, "-thumb") || strings.HasSuffix(stem, "_thumb"):
+		return "thumb", "thumb"
+	case strings.HasSuffix(stem, "-fanart") || strings.HasSuffix(stem, "_fanart"):
+		return "fanart", "fanart"
+	case strings.Contains(stem, "poster"):
+		return "poster", name
+	case strings.Contains(stem, "fanart"):
+		return "fanart", name
+	case strings.Contains(stem, "thumb"):
+		return "thumb", name
+	default:
+		return "extrafanart", name
+	}
+}
+
+func mediaFileKey(itemID int64, f db.MediaFile) string {
+	kind := "file"
+	switch f.Kind {
+	case "video", "strm":
+		kind = "video"
+	case "subtitle":
+		kind = "sub"
+	case "nfo":
+		kind = "nfo"
+	}
+	return fmt.Sprintf("item:%d:%s:%s", itemID, kind, strings.ToLower(f.FileName))
+}
+
+func dedupeMediaFiles(itemID int64, files []db.MediaFile) []db.MediaFile {
+	if len(files) <= 1 {
+		return files
+	}
+	out := make([]db.MediaFile, 0, len(files))
+	idx := make(map[string]int, len(files))
+	for _, f := range files {
+		k := mediaFileKey(itemID, f)
+		if pos, exists := idx[k]; exists {
+			out[pos] = f
+			continue
+		}
+		idx[k] = len(out)
+		out = append(out, f)
+	}
+	return out
+}
+
 func saveReplacementIndex(ctx context.Context, ms MediaIndexStore, item *db.MediaItem, files []db.MediaFile, moves []MoveEntry, arriving string) (bool, error) {
+	files = dedupeMediaFiles(item.ID, files)
 	index, ok := ms.(replacementIndex)
 	if !ok {
 		if err := ms.ReplaceMediaFilesForItem(ctx, item.ID, files); err != nil {
@@ -387,23 +535,91 @@ func saveReplacementIndex(ctx context.Context, ms MediaIndexStore, item *db.Medi
 		if move.Kind != KindAsset {
 			continue
 		}
-		added := move.Action == arriving
-		for i := range assets {
-			a := &assets[i]
-			if !added {
-				if cleanPath(a.LocalPath) == move.OrigPath || (a.CloudFileID != "" && a.CloudFileID == move.OrigFileID) {
+		if move.Action != arriving {
+			for i := range assets {
+				a := &assets[i]
+				if cleanPath(a.LocalPath) == cleanPath(move.OrigPath) || (a.CloudFileID != "" && a.CloudFileID == move.OrigFileID) {
 					a.Status = "missing"
 					a.CloudFileID = ""
 					a.ErrorMsg = "文件已移入洗版回收目录"
 				}
-				continue
 			}
-			if cleanPath(a.LocalPath) == move.DestPath {
-				a.Status = "present"
-				a.ErrorMsg = ""
-				a.CloudFileID = move.MovedID
-				a.Size, a.Mtime, a.Fingerprint = move.Size, move.Mtime, move.Fingerprint
+			continue
+		}
+		destPath := cleanPath(move.DestPath)
+		kind, assetKey := classifyAssetKindKey(destPath)
+		matchedIdx := -1
+		for i := range assets {
+			if cleanPath(assets[i].LocalPath) == destPath {
+				matchedIdx = i
+				break
 			}
+		}
+		if matchedIdx < 0 && kind != "" && assetKey != "" {
+			for i := range assets {
+				if strings.EqualFold(assets[i].Kind, kind) && strings.EqualFold(assets[i].AssetKey, assetKey) {
+					matchedIdx = i
+					break
+				}
+			}
+		}
+		cloudID := firstNonEmpty(move.MovedID, destPath)
+		fp := contentFingerprint(move.Fingerprint)
+		if matchedIdx >= 0 {
+			a := &assets[matchedIdx]
+			a.LocalPath = destPath
+			a.Status = "present"
+			a.ErrorMsg = ""
+			a.CloudFileID = cloudID
+			a.Size, a.Mtime, a.Fingerprint = move.Size, move.Mtime, fp
+		} else if kind != "" && assetKey != "" {
+			assets = append(assets, db.MediaAsset{
+				MediaItemID: item.ID,
+				Kind:        kind,
+				AssetKey:    assetKey,
+				LocalPath:   destPath,
+				CloudFileID: cloudID,
+				Size:        move.Size,
+				Mtime:       move.Mtime,
+				Fingerprint: fp,
+				Status:      "present",
+			})
+		}
+	}
+	// Ensure preserved/restored subtitle files also have a matching present subtitle asset row.
+	for _, f := range files {
+		if f.Kind != "subtitle" || strings.TrimSpace(f.FileName) == "" {
+			continue
+		}
+		found := false
+		for i := range assets {
+			if strings.EqualFold(assets[i].Kind, "subtitle") &&
+				(strings.EqualFold(assets[i].AssetKey, f.FileName) || cleanPath(assets[i].LocalPath) == cleanPath(f.FilePath)) {
+				assets[i].LocalPath = cleanPath(f.FilePath)
+				assets[i].CloudFileID = firstNonEmpty(f.StorageFileID, cleanPath(f.FilePath))
+				assets[i].Size = f.Size
+				assets[i].Mtime = f.Mtime
+				if fp := contentFingerprint(f.Fingerprint); fp != "" {
+					assets[i].Fingerprint = fp
+				}
+				assets[i].Status = "present"
+				assets[i].ErrorMsg = ""
+				found = true
+				break
+			}
+		}
+		if !found {
+			assets = append(assets, db.MediaAsset{
+				MediaItemID: item.ID,
+				Kind:        "subtitle",
+				AssetKey:    f.FileName,
+				LocalPath:   cleanPath(f.FilePath),
+				CloudFileID: firstNonEmpty(f.StorageFileID, cleanPath(f.FilePath)),
+				Size:        f.Size,
+				Mtime:       f.Mtime,
+				Fingerprint: contentFingerprint(f.Fingerprint),
+				Status:      "present",
+			})
 		}
 	}
 	if err := index.SaveLibraryIndex(ctx, nil, item, files, assets); err != nil {

@@ -98,6 +98,36 @@ type RestoreResult struct {
 	MediaSyncError string `json:"media_sync_error,omitempty"`
 }
 
+type mediaLeaseStore interface {
+	AcquireMediaItemLease(itemID int64) func()
+	AcquireMediaDirLease(scope, dir string) func()
+}
+
+func (s *Service) acquireMediaLeases(itemID int64, scope, targetDir string) func() {
+	if s == nil || s.store == nil {
+		return func() {}
+	}
+	ls, ok := s.store.(mediaLeaseStore)
+	if !ok || ls == nil {
+		return func() {}
+	}
+	var relItem, relDir func()
+	if itemID > 0 {
+		relItem = ls.AcquireMediaItemLease(itemID)
+	}
+	if strings.TrimSpace(targetDir) != "" {
+		relDir = ls.AcquireMediaDirLease(scope, targetDir)
+	}
+	return func() {
+		if relDir != nil {
+			relDir()
+		}
+		if relItem != nil {
+			relItem()
+		}
+	}
+}
+
 // Execute applies a replace Plan: moves old files and exclusive assets to RecycleDir/<ts>_<number>/...,
 // moves incoming files and non-shared assets into place, and persists a full recovery manifest.
 // On any mid-way failure (including DB persistence failure), all completed moves are rolled back.
@@ -124,6 +154,9 @@ func (s *Service) Execute(ctx context.Context, plan *Plan, mediaItemID int64) (*
 	if err := s.verifyPlanBinding(ctx, plan, mediaItemID); err != nil {
 		return nil, err
 	}
+	releaseLeases := s.acquireMediaLeases(mediaItemID, firstNonEmpty(plan.StorageScope, s.storageScope), firstNonEmpty(plan.TargetDir, plan.Existing.Dir))
+	defer releaseLeases()
+
 	// Re-check sharing in case an additional work was indexed after preview.
 	steps := s.protectSharedAssets(ctx, slices.Clone(plan.Steps), plan.Existing, plan.Incoming, plan.Number, mediaItemID)
 	var recycleSteps, installSteps, keepSteps []Step
@@ -145,20 +178,31 @@ func (s *Service) Execute(ctx context.Context, plan *Plan, mediaItemID int64) (*
 		return nil, errors.New("replacement plan has no file moves to execute")
 	}
 
-	verifiedRecycle, verifiedInstall, err := s.verifyExecuteSteps(ctx, plan, recycleSteps, installSteps)
+	verifiedRecycle, verifiedInstall, verifiedKeep, err := s.verifyExecuteSteps(ctx, plan, recycleSteps, installSteps, keepSteps)
 	if err != nil {
 		return nil, err
 	}
+	for idx, id := range verifiedKeep {
+		keepSteps[idx].FileID = id.ID
+		keepSteps[idx].Size = id.Size
+		keepSteps[idx].Mtime = id.Mtime
+		keepSteps[idx].Fingerprint = id.Fingerprint
+	}
 	if plan.RequireContentIdentity {
-		for i, id := range append(slices.Clone(verifiedRecycle), verifiedInstall...) {
+		for i, st := range recycleSteps {
+			id := verifiedRecycle[i]
+			if !storage.IsContentHash(st.Fingerprint) || !storage.IsContentHash(id.Fingerprint) || id.Fingerprint != st.Fingerprint {
+				return nil, fmt.Errorf("%w: %s", ErrNoContentIdentity, st.FromPath)
+			}
+		}
+		for i, st := range installSteps {
+			if !storage.IsContentHash(verifiedInstall[i].Fingerprint) {
+				return nil, fmt.Errorf("%w: %s", ErrNoContentIdentity, st.FromPath)
+			}
+		}
+		for idx, id := range verifiedKeep {
 			if !storage.IsContentHash(id.Fingerprint) {
-				name := ""
-				if i < len(recycleSteps) {
-					name = recycleSteps[i].FromPath
-				} else {
-					name = installSteps[i-len(recycleSteps)].FromPath
-				}
-				return nil, fmt.Errorf("%w: %s", ErrNoContentIdentity, name)
+				return nil, fmt.Errorf("%w: %s", ErrNoContentIdentity, keepSteps[idx].FromPath)
 			}
 		}
 	}
@@ -334,6 +378,8 @@ func (s *Service) Restore(ctx context.Context, recordID int64) (*RestoreResult, 
 	if err := s.verifyManifestBinding(ctx, &manifest, rec); err != nil {
 		return nil, err
 	}
+	releaseLeases := s.acquireMediaLeases(manifest.MediaItemID, firstNonEmpty(manifest.StorageScope, s.storageScope), manifest.TargetDir)
+	defer releaseLeases()
 	if len(manifest.Moves) == 0 {
 		return nil, fmt.Errorf("替换记录 %d 的恢复清单为空", recordID)
 	}
@@ -476,7 +522,7 @@ func (s *Service) moveFileWithIdentity(ctx context.Context, kind, action, fromPa
 	}, nil
 }
 
-func (s *Service) verifyExecuteSteps(ctx context.Context, plan *Plan, recycleSteps, installSteps []Step) ([]fileIdentity, []fileIdentity, error) {
+func (s *Service) verifyExecuteSteps(ctx context.Context, plan *Plan, recycleSteps, installSteps, keepSteps []Step) ([]fileIdentity, []fileIdentity, map[int]fileIdentity, error) {
 	expectedByKey := make(map[string]fileIdentity, len(plan.Existing.Files)+len(plan.Incoming.Files))
 	addExpected := func(f VideoFile) {
 		id := fileIdentity{
@@ -498,9 +544,21 @@ func (s *Service) verifyExecuteSteps(ctx context.Context, plan *Plan, recycleSte
 	for _, f := range plan.Incoming.Files {
 		addExpected(f)
 	}
+	var dbAssets map[string]AssetIdentity
+	if plan.MediaItemID > 0 {
+		var err error
+		dbAssets, err = s.loadIndexedAssetMeta(ctx, plan.MediaItemID)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	incomingVideoPaths := make(map[string]bool, len(plan.Incoming.Files))
+	for _, f := range plan.Incoming.Files {
+		incomingVideoPaths[pathKey(f.Path)] = true
+	}
 
 	dirCache := make(map[string][]storage.Entry)
-	verifyStep := func(st Step, versionDir string) (fileIdentity, error) {
+	verifyStep := func(st Step, versionDir string, isExistingAsset bool) (fileIdentity, error) {
 		ent, ok := s.lookupLiveStepEntry(ctx, dirCache, st.FromPath, st.FileID, versionDir)
 		if !ok {
 			return fileIdentity{}, fmt.Errorf("执行前校验失败，文件不存在或ID已失效: %s", st.FromPath)
@@ -527,6 +585,25 @@ func (s *Service) verifyExecuteSteps(ctx context.Context, plan *Plan, recycleSte
 				expFP = vf.Fingerprint
 			}
 		}
+		if isExistingAsset {
+			mergeAssetExpect := func(meta AssetIdentity) {
+				if expSize == 0 && meta.Size > 0 {
+					expSize = meta.Size
+				}
+				if expMtime == 0 && meta.Mtime != 0 {
+					expMtime = meta.Mtime
+				}
+				if !storage.IsContentHash(expFP) && storage.IsContentHash(meta.Fingerprint) {
+					expFP = meta.Fingerprint
+				}
+			}
+			if meta, ok := plan.Existing.assetMeta(st.FromPath); ok {
+				mergeAssetExpect(meta)
+			}
+			if meta, ok := dbAssets[pathKey(st.FromPath)]; ok {
+				mergeAssetExpect(meta)
+			}
+		}
 		liveFP, err := s.verifyLiveEntryIdentity(ctx, ent, expSize, expMtime, expFP, st.FromPath)
 		if err != nil {
 			return fileIdentity{}, err
@@ -541,21 +618,34 @@ func (s *Service) verifyExecuteSteps(ctx context.Context, plan *Plan, recycleSte
 
 	verifiedRecycle := make([]fileIdentity, len(recycleSteps))
 	for i, st := range recycleSteps {
-		idInfo, err := verifyStep(st, plan.Existing.Dir)
+		idInfo, err := verifyStep(st, plan.Existing.Dir, st.Kind == KindAsset)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		verifiedRecycle[i] = idInfo
 	}
 	verifiedInstall := make([]fileIdentity, len(installSteps))
 	for i, st := range installSteps {
-		idInfo, err := verifyStep(st, plan.Incoming.Dir)
+		idInfo, err := verifyStep(st, plan.Incoming.Dir, false)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		verifiedInstall[i] = idInfo
 	}
-	return verifiedRecycle, verifiedInstall, nil
+	verifiedKeep := make(map[int]fileIdentity)
+	for i, st := range keepSteps {
+		isIncomingVideo := st.Kind == KindVideo && incomingVideoPaths[pathKey(st.FromPath)]
+		isIncomingAsset := st.Kind == KindAsset && st.Note == "已位于目标目录"
+		if !isIncomingVideo && !isIncomingAsset {
+			continue
+		}
+		idInfo, err := verifyStep(st, firstNonEmpty(plan.Incoming.Dir, plan.Existing.Dir), false)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		verifiedKeep[i] = idInfo
+	}
+	return verifiedRecycle, verifiedInstall, verifiedKeep, nil
 }
 
 func (s *Service) lookupLiveStepEntry(ctx context.Context, dirCache map[string][]storage.Entry, filePath, fileID, versionDir string) (storage.Entry, bool) {

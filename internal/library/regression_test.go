@@ -83,10 +83,7 @@ func TestRemoveRootIndexedOnlyPreservesUnindexedAndRecycle(t *testing.T) {
 		Status:      "present",
 	})
 
-	if err := svc.RemoveRootWithOptions(ctx, root.ID, RemoveRootOptions{
-		DeleteFiles: true,
-		Confirm:     true,
-	}); err != nil {
+	if err := removeRootConfirmed(t, ctx, svc, root.ID); err != nil {
 		t.Fatalf("RemoveRootWithOptions: %v", err)
 	}
 

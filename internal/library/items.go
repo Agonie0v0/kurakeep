@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -150,6 +151,7 @@ type ReorganizeResult struct {
 	OldDir     string   `json:"old_dir"`
 	NewDir     string   `json:"new_dir"`
 	NewDirID   string   `json:"new_dir_id"`
+	NewRootID  int64    `json:"new_root_id,omitempty"`
 	Operations []string `json:"operations"`
 	Warnings   []string `json:"warnings,omitempty"`
 }
@@ -508,53 +510,220 @@ func (s *Service) nfoFileNameForItem(ctx context.Context, ic *itemContext) strin
 	return "movie.nfo"
 }
 
+func findNFOAsset(assets []db.MediaAsset) *db.MediaAsset {
+	var fallback *db.MediaAsset
+	for i := range assets {
+		if strings.EqualFold(assets[i].Kind, "nfo") {
+			if strings.EqualFold(assets[i].AssetKey, "nfo") {
+				return &assets[i]
+			}
+			if fallback == nil {
+				fallback = &assets[i]
+			}
+		}
+	}
+	return fallback
+}
+
+func altNFOPathForItem(cfg config.AppConfig, ic *itemContext, nfoFileName, mode string) string {
+	if ic == nil || ic.item == nil || ic.relDir == "" {
+		return ""
+	}
+	art := effectiveArtworkConfig(cfg, ic.item.CategoryID)
+	var root string
+	switch mode {
+	case config.ArtworkModeMetadataDir:
+		root = firstNonEmpty(art.MetadataRoot, cfg.Cover.LocalStrmRoot)
+	case config.ArtworkModeLocalStrm, config.ArtworkModeBoth:
+		root = cfg.Cover.LocalStrmRoot
+	}
+	if strings.TrimSpace(root) == "" {
+		return ""
+	}
+	dir, err := cover.ResolveLocalStrmDir(root, ic.relDir)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, nfoFileName)
+}
+
+func (s *Service) hasAuthoritativeAltNFO(cfg config.AppConfig, root *db.LibraryRoot, item *db.MediaItem, assets []db.MediaAsset) bool {
+	if item == nil {
+		return false
+	}
+	if nfoAsset := findNFOAsset(assets); nfoAsset != nil && nfoAsset.Status == "present" {
+		if nfoAsset.SourceURL == "local_strm" || nfoAsset.SourceURL == "metadata_dir" {
+			return true
+		}
+		if nfoAsset.LocalPath != "" && item.TargetDir != "" && !isSameOrSubPath(nfoAsset.LocalPath, item.TargetDir) {
+			return true
+		}
+	}
+	if strings.TrimSpace(item.NFOXML) != "" {
+		art := effectiveArtworkConfig(cfg, item.CategoryID)
+		ic := &itemContext{cfg: cfg, item: item, root: root, relDir: relativeDir(root, item.TargetDir)}
+		mode := artworkDeliveryMode(cfg, ic, art)
+		if mode == config.ArtworkModeLocalStrm || mode == config.ArtworkModeMetadataDir {
+			return true
+		}
+	}
+	return false
+}
+
+func verifyLocalOSFileIdentity(osPath string, expSize, expMtime int64, expFP string) error {
+	st, err := os.Stat(osPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: %s 已移动或缺失", ErrIdentityConflict, osPath)
+		}
+		return err
+	}
+	if st.IsDir() || st.Size() != expSize || (expMtime > 0 && st.ModTime().Unix() != expMtime) {
+		return fmt.Errorf("%w: %s 文件大小或修改时间已变化", ErrIdentityConflict, filepath.Base(osPath))
+	}
+	if storage.IsContentHash(expFP) {
+		raw, err := os.ReadFile(osPath)
+		if err != nil {
+			return err
+		}
+		actual := fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
+		if !strings.EqualFold(actual, expFP) {
+			return fmt.Errorf("%w: %s 内容已被外部修改", ErrIdentityConflict, filepath.Base(osPath))
+		}
+	}
+	return nil
+}
+
+func (s *Service) verifyNFOTargetBeforeOverwrite(ctx context.Context, ic *itemContext, nfoAsset *db.MediaAsset, nfoFileName, mode string) error {
+	if nfoAsset == nil || nfoAsset.Status != "present" {
+		return nil
+	}
+	if (mode == config.ArtworkModeCloud || mode == config.ArtworkModeBoth) &&
+		nfoAsset.CloudFileID != "" && ic.item.TargetDir != "" && isSameOrSubPath(nfoAsset.LocalPath, ic.item.TargetDir) {
+		expected := fileIdentity{
+			name:  path.Base(cleanSlash(nfoAsset.LocalPath)),
+			id:    nfoAsset.CloudFileID,
+			size:  nfoAsset.Size,
+			mtime: nfoAsset.Mtime,
+			fp:    nfoAsset.Fingerprint,
+		}
+		if _, err := expected.verify(ctx, ic.client, ic.item.TargetDirID); err != nil {
+			return err
+		}
+	}
+	if (mode == config.ArtworkModeLocalStrm || mode == config.ArtworkModeMetadataDir || mode == config.ArtworkModeBoth) &&
+		(nfoAsset.SourceURL == "local_strm" || nfoAsset.SourceURL == "metadata_dir") && nfoAsset.LocalPath != "" {
+		altPath := altNFOPathForItem(ic.cfg, ic, nfoFileName, mode)
+		if altPath != "" && strings.EqualFold(filepath.ToSlash(altPath), filepath.ToSlash(nfoAsset.LocalPath)) {
+			if err := verifyLocalOSFileIdentity(altPath, nfoAsset.Size, nfoAsset.Mtime, nfoAsset.Fingerprint); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Service) loadExistingNFOBytes(ctx context.Context, ic *itemContext) []byte {
 	if ic == nil || ic.item == nil {
 		return nil
 	}
-	// When the last NFO delivery failed, was partial, or is cached_only, prefer the DB XML
-	// over stale on-disk XML so retries write the user's latest edits.
-	if assets, err := s.db.ListMediaAssets(ctx, ic.item.ID); err == nil {
-		for _, a := range assets {
-			if strings.EqualFold(a.Kind, "nfo") {
-				st := strings.ToLower(strings.TrimSpace(a.Status))
-				if (st == "failed" || st == "partial" || st == "cached_only") && strings.TrimSpace(ic.item.NFOXML) != "" {
-					return []byte(ic.item.NFOXML)
-				}
-			}
+	assets, _ := s.db.ListMediaAssets(ctx, ic.item.ID)
+	nfoAsset := findNFOAsset(assets)
+	if nfoAsset != nil {
+		st := strings.ToLower(strings.TrimSpace(nfoAsset.Status))
+		if (st == "pending_sync" || st == "failed" || st == "partial" || st == "cached_only") && strings.TrimSpace(ic.item.NFOXML) != "" {
+			return []byte(ic.item.NFOXML)
 		}
 	}
 
 	nfoFileName := s.nfoFileNameForItem(ctx, ic)
+	art := effectiveArtworkConfig(ic.cfg, ic.item.CategoryID)
+	mode := artworkDeliveryMode(ic.cfg, ic, art)
 
-	// 1. Storage target directory NFO (<primary_video_stem>.nfo in multi-work dirs, movie.nfo in single-work dirs)
-	if ic.client != nil && ic.item.TargetDirID != "" {
-		if acc, ok := ic.client.(storage.FileAccessClient); ok && acc != nil {
-			if entries, err := ic.client.ListDir(ctx, ic.item.TargetDirID); err == nil {
-				for _, e := range entries {
-					if !e.IsDir && strings.EqualFold(e.Name, nfoFileName) {
-						if raw, derr := acc.DownloadBytes(ctx, e.ID, maxScanNFOSize, downloadOptsFromConfig(ic.cfg)); derr == nil && len(raw) > 0 {
-							return raw
-						}
-					}
-				}
-			}
-		}
-	}
-	// 2. Local STRM / metadata_dir NFO
-	for _, root := range []string{ic.cfg.Cover.LocalStrmRoot, ic.cfg.Artwork.MetadataRoot} {
+	readLocalAlt := func(root string) []byte {
 		if strings.TrimSpace(root) == "" || ic.relDir == "" {
-			continue
+			return nil
 		}
 		if dir, err := cover.ResolveLocalStrmDir(root, ic.relDir); err == nil {
 			if raw, rerr := os.ReadFile(filepath.Join(dir, nfoFileName)); rerr == nil && len(raw) > 0 {
 				return raw
 			}
 		}
+		return nil
 	}
-	// 3. DB cached XML
-	if strings.TrimSpace(ic.item.NFOXML) != "" {
-		return []byte(ic.item.NFOXML)
+	readCloudMedia := func() []byte {
+		if ic.client == nil || ic.item.TargetDirID == "" {
+			return nil
+		}
+		acc, ok := ic.client.(storage.FileAccessClient)
+		if !ok || acc == nil {
+			return nil
+		}
+		entries, err := ic.client.ListDir(ctx, ic.item.TargetDirID)
+		if err != nil {
+			return nil
+		}
+		for _, e := range entries {
+			if !e.IsDir && strings.EqualFold(e.Name, nfoFileName) {
+				if raw, derr := acc.DownloadBytes(ctx, e.ID, maxScanNFOSize, downloadOptsFromConfig(ic.cfg)); derr == nil && len(raw) > 0 {
+					return raw
+				}
+			}
+		}
+		return nil
+	}
+	readAuthoritativeAlt := func() []byte {
+		if nfoAsset == nil || nfoAsset.Status != "present" || nfoAsset.LocalPath == "" {
+			return nil
+		}
+		if nfoAsset.SourceURL == "local_strm" || nfoAsset.SourceURL == "metadata_dir" ||
+			(ic.item.TargetDir != "" && !isSameOrSubPath(nfoAsset.LocalPath, ic.item.TargetDir)) {
+			if raw, err := os.ReadFile(filepath.FromSlash(nfoAsset.LocalPath)); err == nil && len(raw) > 0 {
+				return raw
+			}
+		}
+		return nil
+	}
+	readDB := func() []byte {
+		if strings.TrimSpace(ic.item.NFOXML) != "" {
+			return []byte(ic.item.NFOXML)
+		}
+		return nil
+	}
+
+	switch mode {
+	case config.ArtworkModeMetadataDir:
+		metaRoot := firstNonEmpty(art.MetadataRoot, ic.cfg.Cover.LocalStrmRoot)
+		for _, b := range [][]byte{readLocalAlt(metaRoot), readAuthoritativeAlt(), readDB(), readCloudMedia()} {
+			if len(b) > 0 {
+				return b
+			}
+		}
+	case config.ArtworkModeLocalStrm:
+		for _, b := range [][]byte{readLocalAlt(ic.cfg.Cover.LocalStrmRoot), readAuthoritativeAlt(), readDB(), readCloudMedia()} {
+			if len(b) > 0 {
+				return b
+			}
+		}
+	case config.ArtworkModeBoth:
+		for _, b := range [][]byte{readLocalAlt(ic.cfg.Cover.LocalStrmRoot), readCloudMedia(), readAuthoritativeAlt(), readDB()} {
+			if len(b) > 0 {
+				return b
+			}
+		}
+	default:
+		if nfoAsset != nil && nfoAsset.Status == "present" && (nfoAsset.SourceURL == "local_strm" || nfoAsset.SourceURL == "metadata_dir") {
+			for _, b := range [][]byte{readAuthoritativeAlt(), readDB(), readCloudMedia()} {
+				if len(b) > 0 {
+					return b
+				}
+			}
+		}
+		for _, b := range [][]byte{readCloudMedia(), readLocalAlt(ic.cfg.Cover.LocalStrmRoot), readLocalAlt(ic.cfg.Artwork.MetadataRoot), readDB()} {
+			if len(b) > 0 {
+				return b
+			}
+		}
 	}
 	return nil
 }
@@ -575,12 +744,23 @@ func (s *Service) persistAndDeliverNFO(ctx context.Context, ic *itemContext, xml
 	if len(xmlBytes) == 0 {
 		return nil, nil
 	}
-	if err := s.db.UpdateMediaNFOCache(ctx, ic.item.ID, string(xmlBytes)); err != nil {
+	nfoFileName := s.nfoFileNameForItem(ctx, ic)
+	art := effectiveArtworkConfig(ic.cfg, ic.item.CategoryID)
+	mode := artworkDeliveryMode(ic.cfg, ic, art)
+	if storage.NormalizeOverwritePolicy(overwrite) == storage.OverwriteOverwrite {
+		assets, _ := s.db.ListMediaAssets(ctx, ic.item.ID)
+		if err := s.verifyNFOTargetBeforeOverwrite(ctx, ic, findNFOAsset(assets), nfoFileName, mode); err != nil {
+			return nil, err
+		}
+	}
+
+	fp := fmt.Sprintf("sha256:%x", sha256.Sum256(xmlBytes))
+	rev, err := s.db.BeginMediaNFOSave(ctx, ic.item, string(xmlBytes), fp)
+	if err != nil {
 		return nil, err
 	}
-	nfoFileName := s.nfoFileNameForItem(ctx, ic)
+
 	res := &NFODeliveryResult{SavedToDB: true}
-	art := effectiveArtworkConfig(ic.cfg, ic.item.CategoryID)
 	delivered, warnings, fatalErr := s.deliverFile(ctx, ic, art, nfoFileName, xmlBytes, overwrite)
 	res.WrittenTargets = slices.Clone(delivered)
 	res.Warnings = uniqueStrings(warnings)
@@ -590,7 +770,12 @@ func (s *Service) persistAndDeliverNFO(ctx context.Context, ic *itemContext, xml
 		}
 		res.Status = "failed"
 		res.Retryable = true
-		s.recordAssetWithMeta(ctx, ic.item.ID, "nfo", "nfo", "", "", "", "", "failed", ic.item.Provider, strings.Join(res.Warnings, "; "), 0, 0, 0, 0, "")
+		_, _ = s.db.CompleteMediaNFODelivery(context.WithoutCancel(ctx), ic.item.ID, rev, &db.MediaAsset{
+			Status:      "failed",
+			Provider:    ic.item.Provider,
+			ErrorMsg:    strings.Join(res.Warnings, "; "),
+			Fingerprint: fp,
+		})
 		return res, fatalErr
 	}
 	switch {
@@ -608,21 +793,68 @@ func (s *Service) persistAndDeliverNFO(ctx context.Context, ic *itemContext, xml
 		res.Retryable = true
 	}
 
-	target := targetDeliveryIdentity(ctx, ic, delivered, nfoFileName, xmlBytes)
-	var assetLocalPath string
-	if slices.Contains(delivered, "cloud:"+nfoFileName) {
-		assetLocalPath = joinSlash(ic.item.TargetDir, nfoFileName)
+	nfoAsset := &db.MediaAsset{
+		Provider:    ic.item.Provider,
+		Fingerprint: fp,
+	}
+	hasCloud := slices.Contains(delivered, "cloud:"+nfoFileName)
+	hasMeta := slices.Contains(delivered, "metadata:"+nfoFileName)
+	hasLocalStrm := slices.Contains(delivered, nfoFileName)
+
+	switch {
+	case hasCloud:
+		target := targetDeliveryIdentity(ctx, ic, delivered, nfoFileName, xmlBytes)
+		nfoAsset.LocalPath = joinSlash(ic.item.TargetDir, nfoFileName)
+		nfoAsset.CloudFileID = target.id
+		nfoAsset.Size = int64(len(xmlBytes))
+		nfoAsset.Mtime = target.mtime
+		nfoAsset.Fingerprint = firstNonEmpty(target.fp, fp)
+		if hasLocalStrm {
+			nfoAsset.SourceURL = "both"
+		} else {
+			nfoAsset.SourceURL = "cloud"
+		}
+	case hasMeta:
+		altPath := altNFOPathForItem(ic.cfg, ic, nfoFileName, config.ArtworkModeMetadataDir)
+		nfoAsset.LocalPath = filepath.ToSlash(altPath)
+		nfoAsset.SourceURL = "metadata_dir"
+		nfoAsset.Size = int64(len(xmlBytes))
+		if st, serr := os.Stat(altPath); serr == nil {
+			nfoAsset.Mtime = st.ModTime().Unix()
+		}
+	case hasLocalStrm:
+		altPath := altNFOPathForItem(ic.cfg, ic, nfoFileName, config.ArtworkModeLocalStrm)
+		nfoAsset.LocalPath = filepath.ToSlash(altPath)
+		nfoAsset.SourceURL = "local_strm"
+		nfoAsset.Size = int64(len(xmlBytes))
+		if st, serr := os.Stat(altPath); serr == nil {
+			nfoAsset.Mtime = st.ModTime().Unix()
+		}
 	}
 
 	switch res.Status {
 	case "synced":
-		s.recordAssetWithMeta(ctx, ic.item.ID, "nfo", "nfo", "", assetLocalPath, target.id, "", "present", ic.item.Provider, "", 0, 0, int64(len(xmlBytes)), target.mtime, target.fp)
+		nfoAsset.Status = "present"
 	case "partial":
-		s.recordAssetWithMeta(ctx, ic.item.ID, "nfo", "nfo", "", assetLocalPath, target.id, "", "partial", ic.item.Provider, strings.Join(res.Warnings, "; "), 0, 0, int64(len(xmlBytes)), target.mtime, target.fp)
+		nfoAsset.Status = "partial"
+		nfoAsset.ErrorMsg = strings.Join(res.Warnings, "; ")
 	case "failed":
-		s.recordAssetWithMeta(ctx, ic.item.ID, "nfo", "nfo", "", "", "", "", "failed", ic.item.Provider, strings.Join(res.Warnings, "; "), 0, 0, 0, 0, "")
+		nfoAsset.Status = "failed"
+		nfoAsset.ErrorMsg = strings.Join(res.Warnings, "; ")
+		nfoAsset.LocalPath = ""
+		nfoAsset.CloudFileID = ""
+		nfoAsset.Size = 0
+		nfoAsset.Mtime = 0
 	default:
-		s.recordAssetWithMeta(ctx, ic.item.ID, "nfo", "nfo", "", "", "", "", "cached_only", ic.item.Provider, "", 0, 0, 0, 0, "")
+		nfoAsset.Status = "cached_only"
+		nfoAsset.LocalPath = ""
+		nfoAsset.CloudFileID = ""
+		nfoAsset.Size = 0
+		nfoAsset.Mtime = 0
+	}
+
+	if ok, cerr := s.db.CompleteMediaNFODelivery(ctx, ic.item.ID, rev, nfoAsset); cerr == nil && !ok {
+		res.Warnings = append(res.Warnings, "NFO 在写入期间已被更新的编辑取代")
 	}
 	return res, nil
 }
@@ -664,15 +896,12 @@ func (s *Service) SaveNFO(ctx context.Context, itemID int64, xmlText string) (*I
 	applyNFODocToItem(ic.item, doc, false)
 	ic.item.NFOXML = xmlText
 	ic.item.NFOUpdatedAt = s.now().Unix()
-	if err := s.db.UpsertMediaItem(ctx, ic.item); err != nil {
+	nfoDelivery, err := s.persistAndDeliverNFO(ctx, ic, []byte(xmlText), string(storage.OverwriteOverwrite))
+	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || nfoDelivery == nil) {
 		return nil, err
 	}
 	if len(ic.item.Actors) > 0 {
 		s.syncActorsFromItem(ctx, ic.item.ID, ic.item.Actors)
-	}
-	nfoDelivery, err := s.persistAndDeliverNFO(ctx, ic, []byte(xmlText), string(storage.OverwriteOverwrite))
-	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || nfoDelivery == nil) {
-		return nil, err
 	}
 	detail, err := s.GetItemDetail(ctx, itemID)
 	if err != nil {
@@ -801,7 +1030,7 @@ func (s *Service) RescrapeItem(ctx context.Context, itemID int64, opts RescrapeO
 				}
 			}
 			if nerr != nil {
-				if isFatal(nerr) {
+				if isFatal(nerr) || errors.Is(nerr, ErrIdentityConflict) {
 					return nil, nerr
 				}
 				if delRes == nil {
@@ -1150,29 +1379,49 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 		if _, err := op.src.verify(ctx, ic.client, op.srcParent); err != nil {
 			return nil, err
 		}
-		out.Operations = append(out.Operations, fmt.Sprintf("%s %s -> %s", mode, op.src.name, op.dstName))
+		opVerb := mode
+		if op.copyOnly {
+			opVerb = config.OrganizeModeCopy
+		}
+		out.Operations = append(out.Operations, fmt.Sprintf("%s %s -> %s", opVerb, op.src.name, op.dstName))
 	}
+
+	targetRoot, err := s.resolveReorganizeTargetRoot(ctx, ic, mode, storageScope, baseRoot, newDirPath)
+	if err != nil {
+		return nil, err
+	}
+	if targetRoot != nil && targetRoot.ID != initial.RootID {
+		releaseTarget, rerr := s.reserveRoot(targetRoot.ID, nil)
+		if rerr != nil {
+			return nil, rerr
+		}
+		defer releaseTarget()
+	}
+
 	destDirRef, err := resolveWorkDestination(ctx, ic, mode, baseRoot, newRelDir, pacer)
 	if err != nil {
 		return nil, err
 	}
 	out.NewDirID = destDirRef
-	rootUsesVirtual := ic.root != nil &&
-		strings.EqualFold(ic.client.BackendName(), config.BackendLocal) &&
-		strings.TrimSpace(ic.cfg.LocalRoot) != "" &&
-		!isSameOrSubPath(cleanSlash(ic.root.RootPath), cleanSlash(ic.cfg.LocalRoot)) &&
-		!isStandaloneLocalRootPath(ic.cfg.LocalRoot, ic.root.RootPath)
 
 	storedTargetDir := newDirPath
 	if mode != config.OrganizeModeInplace && strings.EqualFold(ic.client.BackendName(), config.BackendLocal) && destDirRef != "" {
-		if rootUsesVirtual && strings.TrimSpace(opts.TargetRootDir) == "" {
+		effectiveRoot := targetRoot
+		if effectiveRoot == nil {
+			effectiveRoot = ic.root
+		}
+		targetUsesVirtual := effectiveRoot != nil &&
+			strings.TrimSpace(ic.cfg.LocalRoot) != "" &&
+			!isSameOrSubPath(cleanSlash(effectiveRoot.RootPath), cleanSlash(ic.cfg.LocalRoot)) &&
+			!isStandaloneLocalRootPath(ic.cfg.LocalRoot, effectiveRoot.RootPath)
+		if targetUsesVirtual {
 			storedTargetDir = cleanSlash(destDirRef)
 			out.NewDir = storedTargetDir
 		} else {
-			rootCfg, _ := rootStorageConfig(ic.cfg, ic.root)
+			rootCfg, _ := rootStorageConfig(ic.cfg, effectiveRoot)
 			localBase := strings.TrimSpace(rootCfg.LocalRoot)
-			if localBase == "" && ic.root != nil {
-				localBase = ic.root.RootPath
+			if localBase == "" && effectiveRoot != nil {
+				localBase = effectiveRoot.RootPath
 			}
 			if localBase != "" {
 				storedTargetDir = joinSlash(localBase, destDirRef)
@@ -1182,23 +1431,92 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 	if err := preflightWork(ctx, ic.client, work, mode, destDirRef, pacer); err != nil {
 		return nil, err
 	}
-	if !isMultiWorkDir && (mode == config.OrganizeModeMove || mode == config.OrganizeModeReorganize) && ic.relDir != "" && newRelDir != "" && ic.relDir != newRelDir {
-		local, err := s.planLocalArtifacts(ctx, ic, newRelDir, pacer, out)
+	targetRelDir := newRelDir
+	if targetRoot != nil {
+		if rel := relativeDir(targetRoot, storedTargetDir); rel != "" {
+			targetRelDir = rel
+		}
+	}
+	if !isMultiWorkDir && (mode == config.OrganizeModeMove || mode == config.OrganizeModeReorganize) && ic.relDir != "" && targetRelDir != "" && (ic.relDir != targetRelDir || (targetRoot != nil && targetRoot.ID != initial.RootID)) {
+		local, err := s.planLocalArtifacts(ctx, ic, targetRelDir, pacer, out)
 		if err != nil {
 			return nil, err
 		}
 		work = append(work, local...)
 	}
+	if targetRoot != nil {
+		out.NewRootID = targetRoot.ID
+	}
 	if opts.DryRun {
 		return out, nil
+	}
+	prevRootID := ic.item.RootID
+	if targetRoot != nil {
+		ic.root = targetRoot
+		ic.item.RootID = targetRoot.ID
+		ic.relDir = relativeDir(targetRoot, storedTargetDir)
 	}
 	ic.item.HasSubtitle = keptSubCount > 0 || jav.ParseName(ic.item.Number+ic.item.Suffix).HasChineseSub || strings.Contains(strings.ToUpper(ic.item.Suffix), "C")
 	ic.item.TargetDir = storedTargetDir
 	ic.item.TargetDirID = destDirRef
-	if err := s.applyWork(ctx, ic, work, assets, mode, pacer); err != nil {
+	if err := s.applyWork(ctx, prevRootID, ic, work, assets, mode, pacer); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+func (s *Service) resolveReorganizeTargetRoot(ctx context.Context, ic *itemContext, mode, storageScope, baseRoot, newDirPath string) (*db.LibraryRoot, error) {
+	if mode == config.OrganizeModeInplace || ic == nil || ic.client == nil {
+		return ic.root, nil
+	}
+	roots, err := s.db.ListLibraryRoots(ctx, "", ic.client.BackendName())
+	if err != nil {
+		return nil, err
+	}
+	candidates := []string{cleanSlash(newDirPath), cleanSlash(baseRoot)}
+	if strings.EqualFold(ic.client.BackendName(), config.BackendLocal) && strings.TrimSpace(ic.cfg.LocalRoot) != "" {
+		if base := cleanSlash(baseRoot); base != "" && !isSameOrSubPath(base, ic.cfg.LocalRoot) && !isStandaloneLocalRootPath(ic.cfg.LocalRoot, base) {
+			candidates = append(candidates, joinSlash(ic.cfg.LocalRoot, newDirPath), joinSlash(ic.cfg.LocalRoot, base))
+		}
+	}
+
+	var best *db.LibraryRoot
+	bestLen := -1
+	for i := range roots {
+		r := &roots[i]
+		rScope := db.NormalizeStorageScope(r.StorageScope)
+		if rScope == "" {
+			rScope = s.storageScopeForRoot(ic.cfg, r, ic.client)
+		}
+		matched := false
+		for _, c := range candidates {
+			if c != "" && isSameOrSubPath(c, r.RootPath) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		if rScope != storageScope {
+			if strings.TrimSpace(baseRoot) != "" && isSameOrSubPath(baseRoot, r.RootPath) {
+				return nil, fmt.Errorf("%w: 目标媒体库 %s 的存储实例 (%s) 与当前作品 (%s) 不一致", ErrStorageMismatch, r.RootPath, rScope, storageScope)
+			}
+			continue
+		}
+		rpLen := len(cleanSlash(r.RootPath))
+		if best == nil || rpLen > bestLen ||
+			(rpLen == bestLen && r.RootKind == "library" && best.RootKind != "library") ||
+			(rpLen == bestLen && r.RootKind == best.RootKind && r.ID == ic.item.RootID) {
+			cp := *r
+			best = &cp
+			bestLen = rpLen
+		}
+	}
+	if best != nil {
+		return best, nil
+	}
+	return ic.root, nil
 }
 
 func workKeyForReorganizedItem(item *db.MediaItem, files []db.MediaFile) string {

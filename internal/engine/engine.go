@@ -601,11 +601,12 @@ func (e *Engine) finishRunState(rec *db.RunRecord, errMsg string) {
 }
 
 type inboxWorkItem struct {
-	entry     storage.Entry
-	inboxRef  string
-	inboxID   string
-	routeHint string
-	article   *articleSource
+	entry        storage.Entry
+	inboxRef     string
+	inboxID      string
+	routeHint    string
+	article      *articleSource
+	groupedFiles []storage.Entry
 }
 
 func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.AppConfig, dryRun bool) error {
@@ -693,7 +694,7 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 		if dryRun {
 			cursor = &e.previewCursor
 		}
-		workItems, reserved, err = e.collectInboxBatch(ctx, client, cfg, cfg.Engine.MaxItemsPerRun, cursor, dismissedMap)
+		workItems, reserved, err = e.collectInboxBatchWithOptions(ctx, client, cfg, cfg.Engine.MaxItemsPerRun, cursor, dismissedMap, !cfg.Replacement.Enabled)
 		if err != nil {
 			return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
 		}
@@ -704,9 +705,9 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 
 	backend := effectiveBackendName(cfg, client)
 	isPathBased := isPathBasedBackend(client.BackendName())
-	var heldSources map[string]int64
+	var resMatcher *pendingReservationMatcher
 	if scope == nil {
-		heldSources, err = e.db.PendingReviewSources(ctx, backend, !cfg.Replacement.Enabled)
+		resMatcher, err = e.newPendingReservationMatcher(ctx, client, cfg, backend, false, !cfg.Replacement.Enabled)
 		if err != nil {
 			return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
 		}
@@ -740,11 +741,11 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 		}
 
 		e.updateRunProgress("scanning", idx, len(workItems))
-		if heldSources[item.entry.ID] != 0 {
+		if resMatcher != nil && resMatcher.isEntryFullyReserved(ctx, client, cfg, item.routeHint, item.article, item.inboxID, item.inboxRef, item.entry, reserved) {
 			rec.SkippedCount++
 			continue
 		}
-		if msg := offlineSnap.skipReason(backend, item); msg != "" {
+		if msg := offlineSnap.skipReasonForItem(backend, item); msg != "" {
 			rec.SkippedCount++
 			_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
 				RunID:        rec.ID,
@@ -761,7 +762,7 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 			continue
 		}
 
-		files, err := storage.CollectResourceExcluding(ctx, client, item.entry, storage.DefaultMaxCollectDepth, reserved)
+		files, fileParents, err := collectWorkItemFiles(ctx, client, item, reserved)
 		if err != nil {
 			if isStopRunError(err) || ctx.Err() != nil {
 				return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
@@ -824,12 +825,17 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 			}
 		}
 
-		units, wasSplit := splitWorkUnitsIfMultiWork(item, files, cfg)
+		var initialHashes map[string]string
+		if !dryRun {
+			initialHashes = captureInitialLocalCleanableHashes(ctx, client, cfg, files)
+		}
+
+		units, wasSplit := splitWorkUnitsIfMultiWork(item, files, fileParents, cfg)
 		var splitCleanup splitSourceCleanup
 		if wasSplit {
 			rec.EntriesTotal += len(units) - 1
 			if !dryRun {
-				splitCleanup = prepareSplitSourceCleanup(ctx, client, cfg, files)
+				splitCleanup = prepareSplitSourceCleanup(ctx, client, cfg, files, initialHashes)
 			}
 		}
 		splitAllHandled := true
@@ -837,7 +843,7 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 
 		for _, unit := range units {
 			unitEntry := unit.entry
-			if heldSources[unitEntry.ID] != 0 {
+			if resMatcher != nil && resMatcher.isUnitReserved(item.inboxRef, unit) {
 				splitAllHandled = false
 				rec.SkippedCount++
 				continue
@@ -877,6 +883,10 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 			if err != nil {
 				return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
 			}
+			if !dryRun && initialHashes != nil {
+				plan.SourceHashes = initialHashes
+			}
+			plan.FileParents = unitFileParents(unitFiles, fileParents, unitItem.inboxID)
 			reviewInput.applyOverrides(plan)
 			if !isDestructiveOrganizeMode(plan.OrganizeMode) {
 				splitAllDestructive = false
@@ -1051,6 +1061,7 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 				}
 				if !dryRun {
 					cleanup := prepareSourceCleanup(ctx, client, unitFiles)
+					cleanup.requireHashes(initialHashes)
 					if err := cleanup.execute(ctx, client, pacer, parent, reserved, unitEntry.IsDir, "删除无合格视频条目: "); err != nil {
 						return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
 					}
@@ -1299,6 +1310,7 @@ func (e *Engine) enqueueOrSimulateReview(
 		reviewInput.SourceDir = item.inboxRef
 		reviewInput.SourcePath = joinDisplayPath(item.inboxRef, item.entry.Name)
 		reviewInput.Entry, reviewInput.Files, reviewInput.Plan = item.entry, files, plan
+		reviewInput.FileParents = plan.FileParents
 		rev.PlanID = e.persistReviewSnapshot(ctx, rec.ID, rev.SourceKey, reviewInput)
 		if rev.PlanID == 0 {
 			return false, ErrNoValidSnapshot
@@ -1528,6 +1540,10 @@ func (e *Engine) executeStoragePlan(
 		transfer := newTransferIdentity(cfg, client, m.Source, plan.SourceHashes, isDry)
 		if isPathBased && strings.HasPrefix(curID, "/") {
 			fileOrigParentID = path.Dir(curID)
+		} else if plan.FileParents != nil {
+			if pID := strings.TrimSpace(firstNonEmpty(plan.FileParents[curID], plan.FileParents[normalizeSourceID(backend, curID)])); pID != "" {
+				fileOrigParentID = pID
+			}
 		} else if fileParents != nil {
 			if pID := strings.TrimSpace(fileParents[curID]); pID != "" {
 				fileOrigParentID = pID
@@ -1628,11 +1644,26 @@ func (e *Engine) executeStoragePlan(
 				if err != nil {
 					return res, err
 				}
-				if err := client.Move(ctx, curID, targetDirID, opPacer); err != nil {
+				var actualMoveDst string
+				if mpc, ok := client.(storage.FileMovePathClient); ok && mpc != nil {
+					actualMoveDst, err = mpc.MoveWithResult(ctx, curID, targetDirID, opPacer)
+				} else {
+					err = client.Move(ctx, curID, targetDirID, opPacer)
+				}
+				if err != nil {
 					return res, err
 				}
+				var moveMetaJSON string
 				if isPathBased && strings.HasPrefix(targetDirID, "/") {
-					postMoveID = joinBackendChildPath(targetDirID, m.TargetName)
+					expectedDst := joinBackendChildPath(targetDirID, m.TargetName)
+					confirmedDst, reason := verifyMovedDestination(ctx, client, actualMoveDst, expectedDst, m.Source)
+					postMoveID = confirmedDst
+					if confirmedDst == "" {
+						moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, reason)
+					}
+				}
+				if moveMetaJSON == "" && postMoveID != "" {
+					moveMetaJSON = transfer.metadata(ctx, postMoveID)
 				}
 				res.Actions = append(res.Actions, db.RunAction{
 					RunID:      runID,
@@ -1641,7 +1672,7 @@ func (e *Engine) executeStoragePlan(
 					Backend:    backend,
 					SrcID:      preMoveID,
 					DstID:      postMoveID,
-					MetaJSON:   transfer.metadata(ctx, postMoveID),
+					MetaJSON:   moveMetaJSON,
 					OldName:    m.TargetName,
 					NewName:    plan.TargetDir,
 					ParentID:   fileOrigParentID,
@@ -1950,6 +1981,10 @@ func (e *Engine) collectInboxWorkItemsWithReserved(ctx context.Context, client s
 }
 
 func (e *Engine) collectInboxBatch(ctx context.Context, client storage.Client, cfg config.AppConfig, maxItems int, cursor *articleScanCursor, dismissed map[string]int64) ([]inboxWorkItem, map[string]struct{}, error) {
+	return e.collectInboxBatchWithOptions(ctx, client, cfg, maxItems, cursor, dismissed, true)
+}
+
+func (e *Engine) collectInboxBatchWithOptions(ctx context.Context, client storage.Client, cfg config.AppConfig, maxItems int, cursor *articleScanCursor, dismissed map[string]int64, includeAmbiguous bool) ([]inboxWorkItem, map[string]struct{}, error) {
 	routes := configuredInboxRoutes(cfg, "all")
 	backend := effectiveBackendName(cfg, client)
 	isCD2 := isPathBasedBackend(client.BackendName())
@@ -1971,6 +2006,13 @@ func (e *Engine) collectInboxBatch(ctx context.Context, client storage.Client, c
 			if strings.HasPrefix(rev.SourceKey, backend+":") {
 				pending[normalizeSourceID(backend, rev.SourceID)] = struct{}{}
 			}
+		}
+	}
+	var resMatcher *pendingReservationMatcher
+	if e.db != nil {
+		resMatcher, err = e.newPendingReservationMatcher(ctx, client, cfg, backend, false, includeAmbiguous)
+		if err != nil {
+			return nil, reserved, err
 		}
 	}
 
@@ -2016,6 +2058,8 @@ func (e *Engine) collectInboxBatch(ctx context.Context, client storage.Client, c
 		if batch {
 			sortArticleEntries(entries)
 		}
+		eligible := make([]storage.Entry, 0, len(entries))
+		origIndexByID := make(map[string]int, len(entries))
 		for j, entry := range entries {
 			if batch && routeKey == cursor.route && cursor.after != "" && articleEntryKey(entry) <= cursor.after {
 				continue
@@ -2035,24 +2079,35 @@ func (e *Engine) collectInboxBatch(ctx context.Context, client storage.Client, c
 			if _, dup := seenEntries[normEntryID]; dup {
 				continue
 			}
-			seenEntries[normEntryID] = struct{}{}
 
 			entryCopy := entry
 			entryCopy.ID = normEntryID
 			effectiveRoute := resolveEffectiveRoute(cfg, backend, normEntryID, r.routeHint)
+			if resMatcher != nil && resMatcher.isEntryFullyReserved(ctx, client, cfg, effectiveRoute, r.article, inboxID, r.ref, entryCopy, reserved) {
+				continue
+			}
+			seenEntries[normEntryID] = struct{}{}
+			origIndexByID[normEntryID] = j
+			eligible = append(eligible, entryCopy)
+		}
 
-			items = append(items, inboxWorkItem{
-				entry:     entryCopy,
-				inboxRef:  r.ref,
-				inboxID:   inboxID,
-				routeHint: effectiveRoute,
-				article:   r.article,
-			})
+		grouped := groupDirectoryEntries(eligible, cfg, backend, r.ref, inboxID, r.routeHint, r.article)
+		highWaterIdx := -1
+		for _, gw := range grouped {
+			if origIdx, ok := origIndexByID[gw.item.entry.ID]; ok && origIdx > highWaterIdx {
+				highWaterIdx = origIdx
+			}
+			for _, gf := range gw.item.groupedFiles {
+				if origIdx, ok := origIndexByID[gf.ID]; ok && origIdx > highWaterIdx {
+					highWaterIdx = origIdx
+				}
+			}
+			items = append(items, gw.item)
 			if maxItems > 0 && len(items) >= maxItems {
 				if batch {
 					switch {
-					case j+1 < len(entries):
-						*cursor = articleScanCursor{section: cursor.section, route: routeKey, after: articleEntryKey(entry)}
+					case highWaterIdx+1 < len(entries):
+						*cursor = articleScanCursor{section: cursor.section, route: routeKey, after: articleEntryKey(entries[highWaterIdx])}
 					case i+1 < len(routes):
 						*cursor = articleScanCursor{section: cursor.section, route: routes[i+1].scanKey()}
 					default:
@@ -2119,7 +2174,7 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 		aliases := e.loadTitleAliases(ctx)
 
 		dismissedMap := e.loadDismissedUpdatedAtMap(ctx)
-		workItems, reserved, err := e.collectInboxBatch(ctx, client, cfg, cfg.Engine.MaxItemsPerRun, &e.workbenchCursor, dismissedMap)
+		workItems, reserved, err := e.collectInboxBatchWithOptions(ctx, client, cfg, cfg.Engine.MaxItemsPerRun, &e.workbenchCursor, dismissedMap, true)
 		if err != nil {
 			return err
 		}
@@ -2134,7 +2189,7 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 			}
 		}
 		existingPendingKeys := make(map[string]struct{})
-		heldSources, err := e.db.PendingReviewSources(ctx, backend, true)
+		resMatcher, err := e.newPendingReservationMatcher(ctx, client, cfg, backend, false, true)
 		if err != nil {
 			return err
 		}
@@ -2157,18 +2212,18 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 				return ctx.Err()
 			}
 			normID := normalizeSourceID(backend, item.entry.ID)
-			if heldSources[normID] != 0 {
+			if resMatcher != nil && resMatcher.isEntryFullyReserved(ctx, client, cfg, item.routeHint, item.article, item.inboxID, item.inboxRef, item.entry, reserved) {
 				continue
 			}
 			effectiveRoute := resolveEffectiveRoute(cfg, backend, normID, item.routeHint)
 			sourceKey := fmt.Sprintf("%s:%s:%s", backend, effectiveRoute, normID)
-			if _, held := existingPendingKeys[sourceKey]; item.article != nil && (held || offlineSnap.skipReason(backend, item) != "") {
+			if _, held := existingPendingKeys[sourceKey]; item.article != nil && (held || offlineSnap.skipReasonForItem(backend, item) != "") {
 				continue
 			}
 			if isDismissedMatchAt(dismissedMap, sourceKey, backend, normID, item.entry.Mtime) {
 				continue
 			}
-			files, err := storage.CollectResourceExcluding(ctx, client, item.entry, storage.DefaultMaxCollectDepth, reserved)
+			files, fileParents, err := collectWorkItemFiles(ctx, client, item, reserved)
 			if err != nil {
 				if isStopRunError(err) || ctx.Err() != nil {
 					return err
@@ -2200,22 +2255,77 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 			if isDismissedMatchAt(dismissedMap, sourceKey, backend, normID, maxEntryMtime(item.entry, files)) {
 				continue
 			}
-			units, _ := splitWorkUnitsIfMultiWork(item, files, cfg)
+			units, _ := splitWorkUnitsIfMultiWork(item, files, fileParents, cfg)
 			for _, unit := range units {
-				if heldSources[unit.entry.ID] != 0 {
+				if resMatcher != nil && resMatcher.isUnitReserved(item.inboxRef, unit) {
 					continue
 				}
 				parentID := firstNonEmpty(unit.sourceParentID, item.inboxID)
-				plan, err := buildResourcePlan(ctx, unit.entry, unit.files, effectiveRoute, cfg, scraperEng, advisor, planOptions{
+				unitNormID := normalizeSourceID(backend, unit.entry.ID)
+				unitEffectiveRoute := resolveEffectiveRoute(cfg, backend, unitNormID, effectiveRoute)
+				unitSourceKey := fmt.Sprintf("%s:%s:%s", backend, unitEffectiveRoute, unitNormID)
+				existingRev, findErr := e.db.FindPendingReviewBySource(ctx, backend, unitSourceKey, unitNormID)
+				if findErr != nil {
+					return findErr
+				}
+				planOpts := planOptions{
 					Article:        item.article,
 					LiveScrape:     true,
 					AllowAI:        true,
 					Aliases:        aliases,
 					SourceParentID: parentID,
 					SourceDirPath:  resolveSourceOSDir(client, unit.entry, parentID),
-				})
+				}
+				var manualConflictReason string
+				var preservedManualNum, preservedManualTitle, preservedManualType string
+				if existingRev != nil && item.article == nil {
+					preservedManualNum = strings.TrimSpace(existingRev.ManualNumber)
+					preservedManualTitle = strings.TrimSpace(existingRev.ManualTitle)
+					preservedManualType = strings.ToLower(strings.TrimSpace(existingRev.ManualType))
+					existingMovie, existingCands := unmarshalScrapedPayload(existingRev.ScrapedJSON)
+					if preservedManualType != "" {
+						cat, catOK := cfg.CategoryByID(preservedManualType)
+						if !catOK || !cat.Enabled {
+							manualConflictReason = fmt.Sprintf("手动指定分类 %q 不可用，请重新核对", preservedManualType)
+						} else if strings.TrimSpace(categoryLibraryDirFallback(cfg, cat)) == "" && !strings.EqualFold(strings.TrimSpace(cat.OrganizeMode), config.OrganizeModeInplace) {
+							manualConflictReason = fmt.Sprintf("手动指定分类 %q 缺少目标库目录，请重新核对", cat.Name)
+						} else {
+							planOpts.OverrideType = cat.ID
+						}
+					}
+					if preservedManualNum != "" {
+						planOpts.OverrideNumber = preservedManualNum
+						if existingMovie != nil && !metadata.SameNumber(existingMovie.Number, preservedManualNum) {
+							existingMovie = nil
+							existingCands = nil
+						}
+					}
+					if preservedManualTitle != "" {
+						planOpts.OverrideTitle = preservedManualTitle
+					}
+					if preservedManualNum != "" || preservedManualTitle != "" || preservedManualType != "" {
+						if existingMovie != nil {
+							planOpts.ExistingMovie = existingMovie
+							planOpts.LockedFields = existingMovie.LockedFields
+						}
+						if len(existingCands) > 0 {
+							planOpts.ExistingCands = existingCands
+						}
+					}
+				}
+				plan, err := buildResourcePlan(ctx, unit.entry, unit.files, effectiveRoute, cfg, scraperEng, advisor, planOpts)
 				if err != nil {
 					return err
+				}
+				plan.FileParents = unitFileParents(unit.files, fileParents, parentID)
+				if manualConflictReason != "" {
+					plan.Conflict = true
+					plan.NeedsReview = true
+					plan.Reason = manualConflictReason
+				} else if preservedManualNum != "" && plan.Movie != nil && !metadata.SameNumber(plan.Movie.Number, preservedManualNum) {
+					plan.Conflict = true
+					plan.NeedsReview = true
+					plan.Reason = fmt.Sprintf("手动指定番号 %s 与刮削详情番号 %s 不一致，请重新核对", preservedManualNum, plan.Movie.Number)
 				}
 				if plan.NoVideo {
 					continue
@@ -2248,20 +2358,32 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 					reason = "低置信度番号，请人工复核"
 				}
 				rev := buildReviewItemFromPlan(backend, item.inboxRef, unit.entry, effectiveRoute, unit.files, plan, reason)
+				if existingRev != nil {
+					if rev.ManualNumber == "" {
+						rev.ManualNumber = preservedManualNum
+					}
+					if rev.ManualType == "" {
+						rev.ManualType = preservedManualType
+					}
+					if rev.ManualTitle == "" {
+						rev.ManualTitle = preservedManualTitle
+					}
+				}
 				_, wasPending := existingPendingKeys[rev.SourceKey]
 				if err := e.db.UpsertReviewItem(ctx, rev); err != nil {
 					return err
 				}
 				rev.PlanID = e.persistReviewSnapshot(ctx, 0, rev.SourceKey, planSnapshotInput{
-					Review:     rev,
-					Cfg:        cfg,
-					Backend:    backend,
-					SourceDir:  item.inboxRef,
-					Entry:      unit.entry,
-					Files:      unit.files,
-					Plan:       plan,
-					SourcePath: joinDisplayPath(item.inboxRef, unit.entry.Name),
-					Client:     client,
+					Review:      rev,
+					Cfg:         cfg,
+					Backend:     backend,
+					SourceDir:   item.inboxRef,
+					Entry:       unit.entry,
+					Files:       unit.files,
+					Plan:        plan,
+					SourcePath:  joinDisplayPath(item.inboxRef, unit.entry.Name),
+					Client:      client,
+					FileParents: plan.FileParents,
 				})
 				if rev.PlanID == 0 {
 					return ErrNoValidSnapshot
@@ -2681,15 +2803,16 @@ func (e *Engine) RescrapeReviewItemDetailed(
 		return nil, ErrNoValidSnapshot
 	}
 	snapIn := planSnapshotInput{
-		Review:     item,
-		Cfg:        cfg,
-		Backend:    effectiveBackendName(cfg, client),
-		SourceDir:  item.SourceDir,
-		Entry:      entry,
-		Files:      files,
-		Plan:       plan,
-		SourcePath: joinDisplayPath(item.SourceDir, item.SourceName),
-		Client:     client,
+		Review:      item,
+		Cfg:         cfg,
+		Backend:     effectiveBackendName(cfg, client),
+		SourceDir:   item.SourceDir,
+		Entry:       entry,
+		Files:       files,
+		Plan:        plan,
+		SourcePath:  joinDisplayPath(item.SourceDir, item.SourceName),
+		Client:      client,
+		FileParents: prior.FileParents,
 	}
 	snapIn.applyScope(&ScopedOrganizeRequest{Mode: prior.ExplicitMode, TargetDir: prior.ExplicitTargetDir, CategoryID: prior.ExplicitCategoryID})
 	snapIn.applyOverrides(plan)
@@ -3746,7 +3869,7 @@ type splitWorkUnit struct {
 	sourceParentID string
 }
 
-func splitWorkUnitsIfMultiWork(item inboxWorkItem, files []storage.Entry, cfg config.AppConfig) ([]splitWorkUnit, bool) {
+func splitWorkUnitsIfMultiWork(item inboxWorkItem, files []storage.Entry, fileParents map[string]string, cfg config.AppConfig) ([]splitWorkUnit, bool) {
 	defaultUnit := []splitWorkUnit{{
 		entry:          item.entry,
 		files:          files,
@@ -3840,6 +3963,16 @@ func splitWorkUnitsIfMultiWork(item inboxWorkItem, files []storage.Entry, cfg co
 		if len(uFiles) == 0 || primary.ID == "" {
 			continue
 		}
+		unitParentID := ""
+		if fileParents != nil {
+			unitParentID = strings.TrimSpace(fileParents[primary.ID])
+		}
+		if unitParentID == "" && strings.HasPrefix(strings.TrimSpace(primary.ID), "/") {
+			unitParentID = path.Dir(strings.TrimSpace(primary.ID))
+		}
+		if unitParentID == "" {
+			unitParentID = item.entry.ID
+		}
 		units = append(units, splitWorkUnit{
 			entry: storage.Entry{
 				ID:    primary.ID,
@@ -3849,7 +3982,7 @@ func splitWorkUnitsIfMultiWork(item inboxWorkItem, files []storage.Entry, cfg co
 				Mtime: maxMtime,
 			},
 			files:          uFiles,
-			sourceParentID: item.entry.ID,
+			sourceParentID: unitParentID,
 		})
 	}
 	if len(units) < 2 {
@@ -3865,7 +3998,7 @@ type splitSourceCleanup struct {
 	hashes    map[string]string
 }
 
-func prepareSplitSourceCleanup(ctx context.Context, client storage.Client, cfg config.AppConfig, files []storage.Entry) splitSourceCleanup {
+func prepareSplitSourceCleanup(ctx context.Context, client storage.Client, cfg config.AppConfig, files []storage.Entry, initialHashes map[string]string) splitSourceCleanup {
 	minBytes := int64(max(0, cfg.Engine.MinVideoMB)) * 1024 * 1024
 	deletable := make(map[storage.Entry]bool)
 	var junk []storage.Entry
@@ -3878,7 +4011,9 @@ func prepareSplitSourceCleanup(ctx context.Context, client storage.Client, cfg c
 			junk = append(junk, f)
 		}
 	}
-	return splitSourceCleanup{deletable: deletable, hashes: prepareSourceCleanup(ctx, client, junk).hashes}
+	c := prepareSourceCleanup(ctx, client, junk)
+	c.requireHashes(initialHashes)
+	return splitSourceCleanup{deletable: deletable, hashes: c.hashes}
 }
 
 func (c splitSourceCleanup) execute(

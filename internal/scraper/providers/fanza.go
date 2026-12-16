@@ -339,32 +339,11 @@ func (p *Fanza) parseDetail(body []byte, cid string) (*metadata.Movie, error) {
 	}
 	for _, img := range FindAll(block, Tag("img")) {
 		src := FirstNonEmpty(Attr(img, "data-lazy"), Attr(img, "src"))
-		if sm := fanzaSampleRe.FindStringSubmatch(src); sm != nil && strings.HasPrefix(sm[2], cid) {
+		if sm := fanzaSampleRe.FindStringSubmatch(src); sm != nil && strings.EqualFold(sm[2], cid) {
 			samples = append(samples, p.Abs(sm[1]+sm[2]+"jp-"+sm[3]+".jpg"))
 		}
 	}
 	samples = metadata.UniqueStrings(samples)
-
-	// Require genuine product evidence so non-product HTTP 200 HTML never backfills cid into a fake movie.
-	evidenceFields := 0
-	if date != "" {
-		evidenceFields++
-	}
-	if len(actors) > 0 {
-		evidenceFields++
-	}
-	if len(genres) > 0 {
-		evidenceFields++
-	}
-	if maker != "" || label != "" || series != "" {
-		evidenceFields++
-	}
-	if runtime > 0 {
-		evidenceFields++
-	}
-	if rawNo == "" && evidenceFields < 2 && len(samples) == 0 {
-		return nil, fmt.Errorf("FANZA %s: no product evidence: %w", cid, metadata.ErrNotFound)
-	}
 
 	m := &metadata.Movie{
 		ID: cid, Number: number, OriginalNumber: FirstNonEmpty(rawNo, cid),
@@ -376,6 +355,10 @@ func (p *Fanza) parseDetail(body []byte, cid string) (*metadata.Movie, error) {
 		Summary: summary, OriginalSummary: summary,
 		SourceIDs:   map[string]string{p.Name(): cid},
 		ExtraFanart: samples,
+	}
+	// Require genuine product evidence so non-product HTTP 200 HTML never backfills cid into a fake movie.
+	if rawNo == "" && !HasFanzaProductEvidence(*m) {
+		return nil, fmt.Errorf("FANZA %s: no product evidence: %w", cid, metadata.ErrNotFound)
 	}
 	m.Title = StripTitleNumber(title, number)
 	m.OriginalTitle = m.Title
@@ -389,7 +372,6 @@ func (p *Fanza) parseDetail(body []byte, cid string) (*metadata.Movie, error) {
 	m.CoverURL = fanzaPics(cid, "pl")
 	m.BigCoverURL = m.CoverURL
 	m.BigThumbURL = m.CoverURL
-	m.PosterURL = m.ThumbURL
 	m.HDPosterURL = m.CoverURL
 	if sc := Text(Find(doc, Class("d-review__average"))); sc != "" {
 		m.Score = ParseScore(sc)
@@ -434,7 +416,71 @@ type fanzaAPIItem struct {
 	} `json:"iteminfo"`
 	Review struct {
 		Average any `json:"average"`
+		Count   any `json:"count"`
 	} `json:"review"`
+}
+
+// HasFanzaProductEvidence reports whether a FANZA Movie carries enough genuine
+// product fields (samples, trailer, or at least two distinct metadata attributes)
+// to rule out generic HTTP 200 HTML pages and weak legacy cache records.
+func HasFanzaProductEvidence(m metadata.Movie) bool {
+	if len(m.ExtraFanart) > 0 || strings.TrimSpace(m.TrailerURL) != "" {
+		return true
+	}
+	evidence := 0
+	if strings.TrimSpace(m.ReleaseDate) != "" {
+		evidence++
+	}
+	if len(m.Actors) > 0 {
+		evidence++
+	}
+	if len(m.Genres) > 0 || len(m.Tags) > 0 {
+		evidence++
+	}
+	if strings.TrimSpace(m.Maker) != "" || strings.TrimSpace(m.Label) != "" || strings.TrimSpace(m.Series) != "" {
+		evidence++
+	}
+	if m.Runtime > 0 {
+		evidence++
+	}
+	if strings.TrimSpace(m.Director) != "" {
+		evidence++
+	}
+	return evidence >= 2
+}
+
+func fanzaParseVotes(v any) int {
+	switch x := v.(type) {
+	case nil:
+		return 0
+	case float64:
+		if x > 0 {
+			return int(x)
+		}
+		return 0
+	case int:
+		if x > 0 {
+			return x
+		}
+		return 0
+	case json.Number:
+		if n, err := x.Int64(); err == nil && n > 0 {
+			return int(n)
+		}
+		if f, err := x.Float64(); err == nil && f > 0 {
+			return int(f)
+		}
+		return 0
+	default:
+		s := strings.ReplaceAll(strings.TrimSpace(fmt.Sprint(v)), ",", "")
+		if n, err := strconv.Atoi(s); err == nil && n > 0 {
+			return n
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil && f > 0 {
+			return int(f)
+		}
+		return 0
+	}
 }
 
 func (p *Fanza) apiItems(ctx context.Context, extra url.Values) ([]fanzaAPIItem, error) {
@@ -505,8 +551,8 @@ func (p *Fanza) apiMovie(it fanzaAPIItem) *metadata.Movie {
 		return ""
 	}
 	genres := fanzaNames(it.ItemInfo.Genre)
-	cover := FirstNonEmpty(it.ImageURL.Large, fanzaPics(it.ContentID, "pl"))
-	thumb := FirstNonEmpty(it.ImageURL.Small, it.ImageURL.List, fanzaPics(it.ContentID, "ps"))
+	cover := FirstNonEmpty(it.ImageURL.Large, it.ImageURL.List)
+	thumb := FirstNonEmpty(it.ImageURL.Small, it.ImageURL.List)
 	m := &metadata.Movie{
 		ID: it.ContentID, Number: number, OriginalNumber: FirstNonEmpty(it.ProductID, it.ContentID),
 		Title: StripTitleNumber(it.Title, number), Provider: p.Name(), Homepage: it.URL,
@@ -514,11 +560,12 @@ func (p *Fanza) apiMovie(it fanzaAPIItem) *metadata.Movie {
 		Maker: first(it.ItemInfo.Maker), Label: first(it.ItemInfo.Label), Series: first(it.ItemInfo.Series),
 		Genres: genres, Tags: append([]string(nil), genres...),
 		Score:       ParseScore(fmt.Sprint(fanzaNilToEmpty(it.Review.Average))),
+		Votes:       fanzaParseVotes(it.Review.Count),
 		Runtime:     ParseMinutes(fmt.Sprint(fanzaNilToEmpty(it.Volume))),
 		ReleaseDate: NormDate(it.Date),
 		ThumbURL:    thumb, CoverURL: cover, BigCoverURL: cover, BigThumbURL: cover,
-		PosterURL: thumb, HDPosterURL: cover,
-		SourceIDs: map[string]string{p.Name(): it.ContentID},
+		HDPosterURL: cover,
+		SourceIDs:   map[string]string{p.Name(): it.ContentID},
 	}
 	m.OriginalTitle = m.Title
 	if m.Homepage == "" {

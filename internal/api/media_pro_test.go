@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -455,9 +456,30 @@ func TestMediaProNFODeliveryStatusAndIndexedOnlyRootDelete(t *testing.T) {
 		t.Fatalf("expected synced nfo_delivery on retry, got %s", raw)
 	}
 
-	// Confirmed delete_files=true deletes indexed SSIS-888 files & empty Actors dir,
-	// while preserving personal/note.txt and .kurakeep_recycle/restore.txt!
+	// Stale/incomplete confirmation must fail with 409 Conflict and delete zero files.
 	resp, raw = env.doJSON(t, http.MethodDelete, fmt.Sprintf("/api/media/roots/%d?delete_files=true&confirm=true", root.ID), nil)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("missing preview confirmation status=%d, want 409 (%s)", resp.StatusCode, raw)
+	}
+	resp, raw = env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/media/roots/%d/delete-preview", root.ID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete-preview failed: %d %s", resp.StatusCode, raw)
+	}
+	var preview library.RemoveRootPreview
+	if err := json.Unmarshal(raw, &preview); err != nil || preview.ConfirmManifestVersion == "" {
+		t.Fatalf("invalid delete-preview response: %s err=%v", raw, err)
+	}
+
+	// Confirmed delete_files=true with matching preview metadata deletes indexed SSIS-888 files & empty Actors dir,
+	// while preserving personal/note.txt and .kurakeep_recycle/restore.txt!
+	resp, raw = env.doJSON(t, http.MethodDelete, fmt.Sprintf("/api/media/roots/%d", root.ID), map[string]any{
+		"delete_files":             true,
+		"delete_index_items":       true,
+		"confirm":                  true,
+		"confirm_storage_scope":    preview.ConfirmStorageScope,
+		"confirm_root_path":        preview.ConfirmRootPath,
+		"confirm_manifest_version": preview.ConfirmManifestVersion,
+	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("confirmed delete root failed: %d %s", resp.StatusCode, raw)
 	}
@@ -580,5 +602,281 @@ func TestMediaProRootEditAndNFOMultiWorkAndRetryPreservation(t *testing.T) {
 	}
 	if onDisk, _ := os.ReadFile(filepath.Join(multiDir, "SSIS-101.nfo")); !strings.Contains(string(onDisk), "Only SSIS-101") {
 		t.Fatalf("expected disk SSIS-101.nfo unchanged while cached_only, got %q", string(onDisk))
+	}
+}
+
+func TestMediaProV204DeletePreviewStaleBudgetAndQueryConfirm(t *testing.T) {
+	localRoot := t.TempDir()
+	for _, rel := range []string{
+		"Movies/SSIS-001/SSIS-001.mp4",
+		"Movies/SSIS-002/SSIS-002.mp4",
+		"Other/ABP-111/ABP-111.mp4",
+		"Other/ABP-112/ABP-112.mp4",
+	} {
+		full := filepath.Join(localRoot, rel)
+		_ = os.MkdirAll(filepath.Dir(full), 0o755)
+		_ = os.WriteFile(full, []byte("video"), 0o644)
+	}
+
+	dataDir := t.TempDir()
+	database, err := db.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	eng := engine.New(database, engine.NewHub(), engine.WithOpDelayOverride(0, 0))
+	libSvc := library.New(database, eng.CoverService(), storage.NewClientFromConfig, library.Options{DataDir: dataDir})
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"), WithLibraryService(libSvc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	env := &testEnv{db: database, srv: srv, httpTS: ts, client: newJarClient(t)}
+	env.login(t, "secret")
+	configureStorage(t, env, map[string]any{
+		"backend":    "local",
+		"local_root": localRoot,
+		"engine":     map[string]any{"op_delay_min_sec": 0, "op_delay_max_sec": 0},
+	})
+
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/media/roots", map[string]any{
+		"name": "Movies", "category_id": "jav", "backend": "local", "root_kind": "library", "root_path": "/Movies",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create root failed: %d %s", resp.StatusCode, raw)
+	}
+	rootID := int64(decodeMap(t, raw)["id"].(float64))
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/roots/%d/scan", rootID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("scan root failed: %d %s", resp.StatusCode, raw)
+	}
+
+	// Both /media/roots/{id}/delete-preview and /library/roots/{id}/delete-preview must return identical preview metadata.
+	resp, rawPreview1 := env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/media/roots/%d/delete-preview", rootID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("media delete-preview failed: %d %s", resp.StatusCode, rawPreview1)
+	}
+	resp, rawPreview2 := env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/library/roots/%d/delete-preview", rootID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("library alias delete-preview failed: %d %s", resp.StatusCode, rawPreview2)
+	}
+	prev1 := decodeMap(t, rawPreview1)
+	prev2 := decodeMap(t, rawPreview2)
+	if prev1["confirm_root_path"] != "/Movies" || prev1["confirm_manifest_version"] != prev2["confirm_manifest_version"] || int(prev1["ops_needed"].(float64)) != 4 || int(prev1["tracked_file_count"].(float64)) != 2 {
+		t.Fatalf("unexpected previews: %v / %v", prev1, prev2)
+	}
+
+	// Missing confirm fields -> HTTP 409, zero files deleted.
+	resp, raw = env.doJSON(t, http.MethodDelete, fmt.Sprintf("/api/media/roots/%d?delete_files=true&confirm=true", rootID), nil)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 on missing confirm metadata, got %d %s", resp.StatusCode, raw)
+	}
+	if _, statErr := os.Stat(filepath.Join(localRoot, "Movies", "SSIS-001", "SSIS-001.mp4")); statErr != nil {
+		t.Fatalf("SSIS-001.mp4 must not be deleted on 409: %v", statErr)
+	}
+
+	// Mutate root to /Other and scan; old preview for /Movies sent via query params must return 409!
+	resp, raw = env.doJSON(t, http.MethodPut, fmt.Sprintf("/api/media/roots/%d", rootID), map[string]any{
+		"name": "Other", "root_path": "/Other",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT root failed: %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/roots/%d/scan", rootID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("scan /Other failed: %d %s", resp.StatusCode, raw)
+	}
+	staleQ := fmt.Sprintf("/api/media/roots/%d?delete_files=true&delete_index_items=true&confirm=true&confirm_storage_scope=%s&confirm_root_path=%s&confirm_manifest_version=%s",
+		rootID,
+		url.QueryEscape(prev1["confirm_storage_scope"].(string)),
+		url.QueryEscape(prev1["confirm_root_path"].(string)),
+		url.QueryEscape(prev1["confirm_manifest_version"].(string)),
+	)
+	resp, raw = env.doJSON(t, http.MethodDelete, staleQ, nil)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 on stale confirm preview, got %d %s", resp.StatusCode, raw)
+	}
+	if _, statErr := os.Stat(filepath.Join(localRoot, "Other", "ABP-111", "ABP-111.mp4")); statErr != nil {
+		t.Fatalf("ABP-111.mp4 must not be deleted by stale preview: %v", statErr)
+	}
+
+	// Set MaxOpsPerRun=1 -> fresh preview shows exceeds_budget=true, DELETE returns 409 and deletes 0 files.
+	configureStorage(t, env, map[string]any{
+		"engine": map[string]any{"op_delay_min_sec": 0, "op_delay_max_sec": 0, "max_ops_per_run": 1},
+	})
+	resp, rawOtherPrev := env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/media/roots/%d/delete-preview", rootID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("fresh /Other delete-preview failed: %d %s", resp.StatusCode, rawOtherPrev)
+	}
+	otherPrev := decodeMap(t, rawOtherPrev)
+	if otherPrev["exceeds_budget"] != true || int(otherPrev["ops_needed"].(float64)) != 4 || int(otherPrev["max_ops_per_run"].(float64)) != 1 {
+		t.Fatalf("expected exceeds_budget=true preview, got %v", otherPrev)
+	}
+	resp, raw = env.doJSON(t, http.MethodDelete, fmt.Sprintf("/api/media/roots/%d", rootID), map[string]any{
+		"delete_files":             true,
+		"delete_index_items":       true,
+		"confirm":                  true,
+		"confirm_storage_scope":    otherPrev["confirm_storage_scope"],
+		"confirm_root_path":        otherPrev["confirm_root_path"],
+		"confirm_manifest_version": otherPrev["confirm_manifest_version"],
+	})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 on budget abort, got %d %s", resp.StatusCode, raw)
+	}
+	if _, statErr := os.Stat(filepath.Join(localRoot, "Other", "ABP-111", "ABP-111.mp4")); statErr != nil {
+		t.Fatalf("ABP-111.mp4 must survive budget abort: %v", statErr)
+	}
+
+	// Lift budget limit and confirm via query parameters -> HTTP 200 deletes tracked files and root.
+	configureStorage(t, env, map[string]any{
+		"engine": map[string]any{"op_delay_min_sec": 0, "op_delay_max_sec": 0, "max_ops_per_run": 60},
+	})
+	freshQ := fmt.Sprintf("/api/media/roots/%d?delete_files=true&delete_index_items=true&confirm=true&confirm_storage_scope=%s&confirm_root_path=%s&confirm_manifest_version=%s",
+		rootID,
+		url.QueryEscape(otherPrev["confirm_storage_scope"].(string)),
+		url.QueryEscape(otherPrev["confirm_root_path"].(string)),
+		url.QueryEscape(otherPrev["confirm_manifest_version"].(string)),
+	)
+	resp, raw = env.doJSON(t, http.MethodDelete, freshQ, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("fresh query-confirmed delete failed: %d %s", resp.StatusCode, raw)
+	}
+	if _, statErr := os.Stat(filepath.Join(localRoot, "Other", "ABP-111", "ABP-111.mp4")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected ABP-111.mp4 deleted, got %v", statErr)
+	}
+}
+
+func TestMediaProV204StorageMismatch409AndCrossRootReorganize(t *testing.T) {
+	rootA := t.TempDir()
+	rootB := t.TempDir()
+	for _, root := range []string{rootA, rootB} {
+		dir := filepath.Join(root, "Movies", "SSIS-001")
+		_ = os.MkdirAll(dir, 0o755)
+		_ = os.WriteFile(filepath.Join(dir, "SSIS-001.mp4"), []byte("video-"+filepath.Base(root)), 0o644)
+		_ = os.WriteFile(filepath.Join(dir, "SSIS-001.zh.srt"), []byte("1\n00:00:00,000 --> 00:00:01,000\nSub\n"), 0o644)
+	}
+	_ = os.WriteFile(filepath.Join(rootA, "Movies", "SSIS-001", "movie.nfo"), []byte("<movie><title>RootA</title><num>SSIS-001</num></movie>"), 0o644)
+	nfoBPath := filepath.Join(rootB, "Movies", "SSIS-001", "movie.nfo")
+	_ = os.WriteFile(nfoBPath, []byte("<movie><title>RootB</title><num>SSIS-001</num></movie>"), 0o644)
+	_ = os.MkdirAll(filepath.Join(rootA, "NewLibrary"), 0o755)
+
+	dataDir := t.TempDir()
+	database, err := db.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	eng := engine.New(database, engine.NewHub(), engine.WithOpDelayOverride(0, 0))
+	libSvc := library.New(database, eng.CoverService(), storage.NewClientFromConfig, library.Options{DataDir: dataDir})
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"), WithLibraryService(libSvc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	env := &testEnv{db: database, srv: srv, httpTS: ts, client: newJarClient(t)}
+	env.login(t, "secret")
+	configureStorage(t, env, map[string]any{
+		"backend":    "local",
+		"local_root": rootA,
+		"engine":     map[string]any{"op_delay_min_sec": 0, "op_delay_max_sec": 0},
+		"artwork":    map[string]any{"enabled": true, "mode": "cloud"},
+		"cover":      map[string]any{"mode": "cloud"},
+	})
+
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/media/roots", map[string]any{
+		"name": "Movies", "category_id": "jav", "backend": "local", "root_kind": "library", "root_path": "/Movies",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create root1 failed: %d %s", resp.StatusCode, raw)
+	}
+	root1ID := int64(decodeMap(t, raw)["id"].(float64))
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/roots/%d/scan", root1ID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("scan root1 failed: %d %s", resp.StatusCode, raw)
+	}
+
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/media/items?q=SSIS-001", nil)
+	items := decodeMap(t, raw)["items"].([]any)
+	itemID := int64(items[0].(map[string]any)["id"].(float64))
+
+	resp, raw = env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/media/items/%d/subtitles", itemID), nil)
+	subs := decodeMap(t, raw)["items"].([]any)
+	subID := int64(subs[0].(map[string]any)["id"].(float64))
+
+	// Save rating=9 before storage switch.
+	resp, raw = env.doJSON(t, http.MethodPatch, fmt.Sprintf("/api/media/items/%d", itemID), map[string]any{"user_rating": 9})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH rating failed: %d %s", resp.StatusCode, raw)
+	}
+
+	// Switch local_root to rootB -> all item read/write APIs must return 409 Conflict!
+	configureStorage(t, env, map[string]any{"local_root": rootB})
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodGet, fmt.Sprintf("/api/media/items/%d/nfo", itemID), nil},
+		{http.MethodPut, fmt.Sprintf("/api/media/items/%d/nfo", itemID), map[string]any{"xml": "<movie><title>Hack</title></movie>"}},
+		{http.MethodPatch, fmt.Sprintf("/api/media/items/%d", itemID), map[string]any{"title": "Hack"}},
+		{http.MethodGet, fmt.Sprintf("/api/media/items/%d/subtitles/%d", itemID, subID), nil},
+		{http.MethodPut, fmt.Sprintf("/api/media/items/%d/subtitles/%d", itemID, subID), map[string]any{"text": "1\n00:00:00,000 --> 00:00:01,000\nHack\n"}},
+		{http.MethodPost, fmt.Sprintf("/api/media/items/%d/reorganize", itemID), map[string]any{"mode": "move"}},
+		{http.MethodPost, fmt.Sprintf("/api/media/items/%d/probe", itemID), nil},
+		{http.MethodGet, fmt.Sprintf("/api/media/items/%d/stream", itemID), nil},
+	} {
+		r, b := env.doJSON(t, tc.method, tc.path, tc.body)
+		if r.StatusCode != http.StatusConflict {
+			t.Fatalf("%s %s expected 409 Conflict on storage mismatch, got %d %s", tc.method, tc.path, r.StatusCode, b)
+		}
+	}
+	if b, _ := os.ReadFile(nfoBPath); !strings.Contains(string(b), "RootB") {
+		t.Fatalf("rootB movie.nfo must remain untouched, got %q", string(b))
+	}
+
+	// Switch back to rootA, add /NewLibrary root, reorganize across roots, and rescan both roots.
+	configureStorage(t, env, map[string]any{"local_root": rootA})
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/media/roots", map[string]any{
+		"name": "NewLibrary", "category_id": "jav", "backend": "local", "root_kind": "library", "root_path": "/NewLibrary",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create root2 failed: %d %s", resp.StatusCode, raw)
+	}
+	root2ID := int64(decodeMap(t, raw)["id"].(float64))
+
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/items/%d/reorganize", itemID), map[string]any{
+		"mode":            "move",
+		"target_root_dir": "/NewLibrary",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("cross-root reorganize failed: %d %s", resp.StatusCode, raw)
+	}
+	orgRes := decodeMap(t, raw)
+	if int64(orgRes["new_root_id"].(float64)) != root2ID || !strings.HasPrefix(orgRes["new_dir"].(string), "/NewLibrary/") {
+		t.Fatalf("unexpected reorganize response: %v", orgRes)
+	}
+
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/roots/%d/scan", root1ID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("rescan root1 failed: %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/roots/%d/scan", root2ID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("rescan root2 failed: %d %s", resp.StatusCode, raw)
+	}
+
+	resp, raw = env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/media/items/%d", itemID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET item after cross-root rescan failed: %d %s", resp.StatusCode, raw)
+	}
+	itemObj := decodeMap(t, raw)["item"].(map[string]any)
+	if int64(itemObj["root_id"].(float64)) != root2ID || int(itemObj["user_rating"].(float64)) != 9 {
+		t.Fatalf("expected item preserved under root2 with rating=9, got %v", itemObj)
 	}
 }

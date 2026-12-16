@@ -153,6 +153,20 @@ type ArtifactMove struct {
 }
 
 func (d *DB) SaveLibraryIndexWithArtifacts(ctx context.Context, root *LibraryRoot, item *MediaItem, files []MediaFile, assets []MediaAsset, moves []ArtifactMove) error {
+	var prevRootID int64
+	if item != nil {
+		prevRootID = item.RootID
+	}
+	return d.saveLibraryIndexWithArtifacts(ctx, prevRootID, root, item, files, assets, moves)
+}
+
+// SaveLibraryIndexTransfer commits a reorganized work (potentially moving from prevRootID to root.ID)
+// atomically in one transaction while validating scan_revision and storage_scope.
+func (d *DB) SaveLibraryIndexTransfer(ctx context.Context, prevRootID int64, root *LibraryRoot, item *MediaItem, files []MediaFile, assets []MediaAsset, moves []ArtifactMove) error {
+	return d.saveLibraryIndexWithArtifacts(ctx, prevRootID, root, item, files, assets, moves)
+}
+
+func (d *DB) saveLibraryIndexWithArtifacts(ctx context.Context, prevRootID int64, root *LibraryRoot, item *MediaItem, files []MediaFile, assets []MediaAsset, moves []ArtifactMove) error {
 	conn, err := d.rlockDB()
 	if err != nil {
 		return err
@@ -174,7 +188,7 @@ func (d *DB) SaveLibraryIndexWithArtifacts(ctx context.Context, root *LibraryRoo
 		}
 	}
 	if item.ID > 0 {
-		res, err := tx.ExecContext(ctx, `UPDATE media_items SET item_key=? WHERE id=? AND scan_revision=? AND (root_id=0 OR root_id=?) AND (storage_scope='' OR storage_scope=?)`, item.ItemKey, item.ID, item.ScanRevision, item.RootID, item.StorageScope)
+		res, err := tx.ExecContext(ctx, `UPDATE media_items SET item_key=? WHERE id=? AND scan_revision=? AND (root_id=0 OR root_id=? OR root_id=?) AND (storage_scope='' OR storage_scope=?)`, item.ItemKey, item.ID, item.ScanRevision, item.RootID, prevRootID, item.StorageScope)
 		if err != nil {
 			return err
 		}

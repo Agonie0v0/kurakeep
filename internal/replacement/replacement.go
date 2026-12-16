@@ -72,6 +72,11 @@ type AssetReferenceStore interface {
 	CountMediaAssetReferences(ctx context.Context, localPath string, excludeMediaItemID int64) (int, error)
 }
 
+// mediaAssetsStore is optionally implemented by the Store to read indexed media assets.
+type mediaAssetsStore interface {
+	ListMediaAssets(ctx context.Context, mediaItemID int64) ([]db.MediaAsset, error)
+}
+
 // DirSharingStore is optionally implemented by the Store to report other media items in the same directory.
 type DirSharingStore interface {
 	CountOtherMediaItemsInDir(ctx context.Context, excludeID int64, targetDir, targetDirID string) (int, error)
@@ -123,6 +128,14 @@ type VideoFile struct {
 	Part int `json:"part"`
 }
 
+// AssetIdentity records the pre-stored file identity of an asset for verification.
+type AssetIdentity struct {
+	ID          string `json:"id,omitempty"`
+	Size        int64  `json:"size,omitempty"`
+	Mtime       int64  `json:"mtime,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+}
+
 // Version describes one version of a work (existing library copy or incoming candidate).
 type Version struct {
 	Number    string      `json:"number"`
@@ -133,7 +146,9 @@ type Version struct {
 	Assets []string `json:"assets,omitempty"`
 	// AssetIDs optionally maps asset path -> storage ID (needed for ID-based backends such as 115).
 	AssetIDs map[string]string `json:"asset_ids,omitempty"`
-	StrmPath string            `json:"strm_path,omitempty"`
+	// AssetMeta optionally carries pre-stored DB identity (size/mtime/sha256) keyed by asset path.
+	AssetMeta map[string]AssetIdentity `json:"asset_meta,omitempty"`
+	StrmPath  string                   `json:"strm_path,omitempty"`
 }
 
 // PreviewRequest asks for a replacement decision.
@@ -239,17 +254,22 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (*Plan, error
 	existing := normalizeVersion(req.Existing)
 	incoming := normalizeVersion(req.Incoming)
 	assetIDs := make(map[string]fileIdentity)
+	assetErrs := make(map[string]error)
 	var identityErr error
 	if s.client != nil {
 		identityErr = s.verifyTarget(ctx, req.MediaItemID, existing.Number, existing.Dir, s.storageScope)
+		var dbAssets map[string]AssetIdentity
+		if identityErr == nil && req.MediaItemID > 0 {
+			dbAssets, identityErr = s.loadIndexedAssetMeta(ctx, req.MediaItemID)
+		}
 		if identityErr == nil {
-			identityErr = s.populateVersionIdentities(ctx, &existing, assetIDs, true)
+			identityErr = s.populateVersionIdentities(ctx, &existing, assetIDs, assetErrs, dbAssets, true, req.MediaItemID)
 		}
 		if identityErr == nil {
 			identityErr = s.verifyIndexedFiles(ctx, req.MediaItemID, existing)
 		}
 		if identityErr == nil {
-			identityErr = s.populateVersionIdentities(ctx, &incoming, assetIDs, false)
+			identityErr = s.populateVersionIdentities(ctx, &incoming, assetIDs, nil, nil, false, 0)
 		}
 	}
 	plan := &Plan{
@@ -316,6 +336,13 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (*Plan, error
 	plan.RecycleRoot = s.recycleRoot(existing, req.LibraryRoot)
 	plan.Steps = buildSteps(existing, incoming, assetIDs)
 	plan.Steps = s.protectSharedAssets(ctx, plan.Steps, existing, incoming, plan.Number, req.MediaItemID)
+	for _, st := range plan.Steps {
+		if st.Action == ActionRecycle && st.Kind == KindAsset {
+			if aErr := assetErrs[pathKey(st.FromPath)]; aErr != nil {
+				return reject(aErr.Error())
+			}
+		}
+	}
 	plan.IdentityConfidence = planIdentityConfidence(s.client != nil, plan.Steps)
 	return plan, nil
 }
@@ -406,6 +433,24 @@ func normalizeVersion(v Version) Version {
 			out.AssetIDs[pathKey(k)] = strings.TrimSpace(id)
 		}
 	}
+	if len(v.AssetMeta) > 0 {
+		out.AssetMeta = make(map[string]AssetIdentity, len(v.AssetMeta))
+		for k, meta := range v.AssetMeta {
+			key := pathKey(k)
+			if key == "" {
+				continue
+			}
+			meta.ID = strings.TrimSpace(meta.ID)
+			meta.Fingerprint = strings.TrimSpace(meta.Fingerprint)
+			if !storage.IsContentHash(meta.Fingerprint) {
+				meta.Fingerprint = ""
+			}
+			out.AssetMeta[key] = meta
+			if meta.ID != "" && out.AssetIDs[key] == "" {
+				out.AssetIDs[key] = meta.ID
+			}
+		}
+	}
 	out.Dir = cleanPath(v.Dir)
 	if out.Dir == "" && len(out.Files) > 0 {
 		out.Dir = path.Dir(out.Files[0].Path)
@@ -418,6 +463,14 @@ func (v Version) assetID(p string) string {
 		return id
 	}
 	return p
+}
+
+func (v Version) assetMeta(p string) (AssetIdentity, bool) {
+	if len(v.AssetMeta) == 0 {
+		return AssetIdentity{}, false
+	}
+	m, ok := v.AssetMeta[pathKey(p)]
+	return m, ok
 }
 
 // normalizeQuality maps free-form resolution labels to the canonical upper-case tags used by QualityOrder.
@@ -592,6 +645,9 @@ func checkParts(existing, incoming Version) string {
 	}
 	if slices.Contains(inParts, 0) {
 		return "新版本同时包含完整文件与分段文件，无法确定替换关系"
+	}
+	if len(inParts) == 1 && inParts[0] > 0 {
+		return fmt.Sprintf("新版本仅包含单个分段 CD%d，无法确认分段完整性（现有分段 %v）", inParts[0], exParts)
 	}
 	for i, p := range inParts {
 		if p != i+1 {
@@ -770,7 +826,39 @@ func (s *Service) lookupLiveEntry(ctx context.Context, dirCache map[string][]sto
 	return findEntryStrict(entries, "", baseName)
 }
 
-func (s *Service) populateVersionIdentities(ctx context.Context, v *Version, assetOut map[string]fileIdentity, existing bool) error {
+func mergeAssetIdentity(dst *AssetIdentity, src AssetIdentity) error {
+	if src.ID != "" {
+		if dst.ID == "" {
+			dst.ID = src.ID
+		} else if dst.ID != src.ID {
+			return fmt.Errorf("附件存储 ID 与索引不一致: %s vs %s", dst.ID, src.ID)
+		}
+	}
+	if src.Size > 0 {
+		if dst.Size == 0 {
+			dst.Size = src.Size
+		} else if dst.Size != src.Size {
+			return fmt.Errorf("附件大小与索引不一致: %d vs %d", dst.Size, src.Size)
+		}
+	}
+	if src.Mtime != 0 {
+		if dst.Mtime == 0 {
+			dst.Mtime = src.Mtime
+		} else if dst.Mtime != src.Mtime {
+			return fmt.Errorf("附件修改时间与索引不一致: %d vs %d", dst.Mtime, src.Mtime)
+		}
+	}
+	if storage.IsContentHash(src.Fingerprint) {
+		if dst.Fingerprint == "" {
+			dst.Fingerprint = src.Fingerprint
+		} else if dst.Fingerprint != src.Fingerprint {
+			return fmt.Errorf("附件内容指纹与索引不一致")
+		}
+	}
+	return nil
+}
+
+func (s *Service) populateVersionIdentities(ctx context.Context, v *Version, assetOut map[string]fileIdentity, assetErrs map[string]error, dbAssets map[string]AssetIdentity, existing bool, mediaItemID int64) error {
 	dirCache := make(map[string][]storage.Entry)
 	for i := range v.Files {
 		f := &v.Files[i]
@@ -791,18 +879,55 @@ func (s *Service) populateVersionIdentities(ctx context.Context, v *Version, ass
 		f.FileID, f.Size, f.Mtime, f.Fingerprint = ent.ID, ent.Size, ent.Mtime, fp
 	}
 	for _, a := range v.Assets {
+		key := pathKey(a)
 		ent, ok := s.lookupLiveEntry(ctx, dirCache, a, v.assetID(a), v.Dir)
 		if !ok {
+			if existing && assetErrs != nil {
+				assetErrs[key] = fmt.Errorf("无法核对洗版附件 %s，文件不存在或 ID 已变更", a)
+			}
 			continue
 		}
-		if ent.ID != "" && v.AssetIDs[pathKey(a)] == "" {
-			v.AssetIDs[pathKey(a)] = ent.ID
+		if ent.ID != "" && v.AssetIDs[key] == "" {
+			v.AssetIDs[key] = ent.ID
 		}
-		assetOut[pathKey(a)] = fileIdentity{
+		if !existing {
+			assetOut[key] = fileIdentity{
+				ID:          ent.ID,
+				Size:        ent.Size,
+				Mtime:       ent.Mtime,
+				Fingerprint: contentHashOrEmpty(ctx, s.client, ent.ID),
+			}
+			continue
+		}
+		meta, hasMeta := v.assetMeta(a)
+		if dbMeta, hasDB := dbAssets[key]; hasDB {
+			if err := mergeAssetIdentity(&meta, dbMeta); err != nil {
+				if assetErrs != nil {
+					assetErrs[key] = fmt.Errorf("%s (%s)", err.Error(), a)
+				}
+				continue
+			}
+			hasMeta = true
+		}
+		liveFP, err := s.verifyLiveEntryIdentity(ctx, ent, meta.Size, meta.Mtime, meta.Fingerprint, a)
+		if err != nil {
+			if assetErrs != nil {
+				assetErrs[key] = err
+			}
+			continue
+		}
+		// For existing indexed assets without a pre-stored sha256 hash, never synthesize a strong
+		// content fingerprint from whatever file happens to sit on disk; auto-replace requires
+		// a pre-stored DB hash while manual execution still captures the verified hash at move time.
+		outFP := liveFP
+		if !storage.IsContentHash(meta.Fingerprint) && (mediaItemID > 0 || hasMeta) {
+			outFP = ""
+		}
+		assetOut[key] = fileIdentity{
 			ID:          ent.ID,
 			Size:        ent.Size,
 			Mtime:       ent.Mtime,
-			Fingerprint: contentHashOrEmpty(ctx, s.client, ent.ID),
+			Fingerprint: outFP,
 		}
 	}
 	return nil
