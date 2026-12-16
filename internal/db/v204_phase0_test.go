@@ -174,7 +174,7 @@ func TestV204ListPendingReviewReservationsAndFindBySource(t *testing.T) {
 	if len(explicitOnly) != 1 || explicitOnly[0].ReviewID != rev1.ID || !explicitOnly[0].Explicit {
 		t.Fatalf("unexpected explicit reservations: %+v", explicitOnly)
 	}
-	if explicitOnly[0].PlanSourcePath != "/inbox/jav/pack" || explicitOnly[0].StorageScope != "local:c:/data" {
+	if explicitOnly[0].PlanSourcePath != "/inbox/jav/pack" || explicitOnly[0].StorageScope != NormalizeStorageScope("local:C:/data") {
 		t.Fatalf("unexpected reservation metadata: %+v", explicitOnly[0])
 	}
 	if !slices.Contains(explicitOnly[0].FileIDs, "/inbox/jav/pack/SSIS-001.mp4") ||
