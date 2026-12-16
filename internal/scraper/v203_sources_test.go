@@ -60,7 +60,7 @@ func (s *fingerprintSource) Name() string { return "STASHDB" }
 func (s *fingerprintSource) Search(_ context.Context, q providers.Query) ([]metadata.SearchCandidate, error) {
 	s.searches.Add(1)
 	id := fmt.Sprintf("os=%s,ph=%s", q.Oshash, q.Phash)
-	return []metadata.SearchCandidate{{ID: id, Title: id}}, nil
+	return []metadata.SearchCandidate{{ID: id, Title: id, FingerprintMatched: true}}, nil
 }
 func (s *fingerprintSource) GetMovie(_ context.Context, id string) (*metadata.Movie, error) {
 	return &metadata.Movie{ID: id, Title: id}, nil

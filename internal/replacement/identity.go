@@ -103,13 +103,14 @@ func legacyQuickFingerprint(ctx context.Context, client storage.Client, fileID s
 	return ""
 }
 
-// planIdentityConfidence derives Plan.IdentityConfidence from the moving steps (recycle/install).
+// planIdentityConfidence derives Plan.IdentityConfidence from the moving steps (recycle/install)
+// as well as incoming videos already residing in the target directory (ActionKeep).
 func planIdentityConfidence(hasClient bool, steps []Step) string {
 	if !hasClient {
 		return IdentityNone
 	}
 	for _, st := range steps {
-		if st.Action != ActionRecycle && st.Action != ActionInstall {
+		if st.Action != ActionRecycle && st.Action != ActionInstall && !(st.Action == ActionKeep && st.Kind == KindVideo) {
 			continue
 		}
 		if !storage.IsContentHash(st.Fingerprint) {

@@ -82,7 +82,8 @@ type organizePlanSnapshot struct {
 	// v2 fields.
 	Version           int               `json:"version,omitempty"`
 	StorageInstanceID string            `json:"storage_instance_id,omitempty"`
-	FileHashes        map[string]string `json:"file_hashes,omitempty"` // normalized file ID -> "sha256:<hex>"
+	FileHashes        map[string]string `json:"file_hashes,omitempty"`  // normalized file ID -> "sha256:<hex>"
+	FileParents       map[string]string `json:"file_parents,omitempty"` // normalized file ID -> direct parent dir ID
 	// Explicit request overrides (OpenAPI scoped runs / manual choices) take precedence over category defaults.
 	ExplicitMode           string                    `json:"explicit_mode,omitempty"`
 	ExplicitTargetDir      string                    `json:"explicit_target_dir,omitempty"`
@@ -125,6 +126,7 @@ type planSnapshotInput struct {
 
 	// Client (optional) enables StorageInstanceID and full-content hashes of Files.
 	Client             storage.Client
+	FileParents        map[string]string
 	ExplicitMode       string
 	ExplicitTargetDir  string
 	ExplicitCategoryID string
@@ -285,14 +287,48 @@ func (e *Engine) saveOrganizePlanSnapshot(
 				if f.IsDir || strings.TrimSpace(f.ID) == "" {
 					continue
 				}
-				if h := contentHashIfCheap(ctx, in.Client, f.ID); h != "" {
+				normID := normalizeSourceID(snap.Backend, f.ID)
+				h := ""
+				if plan.SourceHashes != nil {
+					h = firstNonEmpty(plan.SourceHashes[f.ID], plan.SourceHashes[normID])
+				}
+				if !storage.IsContentHash(h) {
+					h = contentHashIfCheap(ctx, in.Client, f.ID)
+				}
+				if h != "" {
 					if snap.FileHashes == nil {
 						snap.FileHashes = make(map[string]string, len(files))
 					}
-					snap.FileHashes[normalizeSourceID(snap.Backend, f.ID)] = h
+					snap.FileHashes[normID] = h
 				}
 			}
 		}
+	}
+	if len(in.FileParents) > 0 || len(plan.FileParents) > 0 || isPathBasedBackend(in.Backend) {
+		var fp map[string]string
+		for _, f := range files {
+			if f.IsDir || strings.TrimSpace(f.ID) == "" {
+				continue
+			}
+			normID := normalizeSourceID(snap.Backend, f.ID)
+			pID := ""
+			if in.FileParents != nil {
+				pID = firstNonEmpty(in.FileParents[f.ID], in.FileParents[normID])
+			}
+			if pID == "" && plan.FileParents != nil {
+				pID = firstNonEmpty(plan.FileParents[f.ID], plan.FileParents[normID])
+			}
+			if pID == "" && isPathBasedBackend(snap.Backend) && strings.HasPrefix(normID, "/") {
+				pID = path.Dir(normID)
+			}
+			if pID != "" {
+				if fp == nil {
+					fp = make(map[string]string, len(files))
+				}
+				fp[normID] = pID
+			}
+		}
+		snap.FileParents = fp
 	}
 	if status == planStatusPlanned && !snap.hasSourceIdentity(in.Client) {
 		status = planStatusDraft
@@ -1160,23 +1196,25 @@ func (e *Engine) validateOrganizePlanSnapshot(
 		return &snap, nil
 	}
 
-	article, err := articleRef(cfg, snap.SourceDir)
+	artMatch, err := e.resolveArticleSubtree(ctx, client, cfg, snap.SourceDir, snap.SourceParentID, snap.SourceID)
 	if err != nil {
 		return nil, err
 	}
+	article := artMatch.article
 	// An ordinary approval can move just the listed episodes. Downloads and
 	// replacements require a complete, unchanged set of files.
-	allowArrivals := article == nil && snap.TaskKind == snapshotTaskOrganize
+	allowArrivals := !artMatch.inSubtree && article == nil && snap.TaskKind == snapshotTaskOrganize
 	if err := e.verifySnapshotSource(ctx, client, &snap, reserved, allowArrivals); err != nil {
 		if errors.Is(err, ErrPlanStale) {
 			return nil, markStale()
 		}
 		return nil, err
 	}
-	if article != nil {
+	if artMatch.inSubtree || article != nil {
 		snap.Junk = nil
 		entry := storage.Entry{ID: snap.SourceID, Name: snap.SourceName, IsDir: snap.IsDir}
-		item := inboxWorkItem{entry: entry, inboxRef: snap.SourceDir, inboxID: snap.SourceParentID, article: article}
+		inboxID := firstNonEmpty(snap.SourceParentID, artMatch.categoryID)
+		item := inboxWorkItem{entry: entry, inboxRef: snap.SourceDir, inboxID: inboxID, article: article}
 		if err := e.checkArticleDownload(ctx, client, cfg, item, snap.Files); err != nil {
 			return nil, err
 		}
@@ -1316,33 +1354,53 @@ func (e *Engine) verifySnapshotLiveFiles(
 		return len(expected) == 0, nil
 	}
 
-	parentID := strings.TrimSpace(snap.SourceParentID)
-	if parentID == "" && isPathBasedBackend(backend) && strings.HasPrefix(normSourceID, "/") {
-		parentID = path.Dir(normSourceID)
-	}
-	if parentID == "" && strings.TrimSpace(snap.SourceDir) != "" {
-		parentID, _ = client.ResolveDir(ctx, snap.SourceDir)
-	}
-	if parentID == "" {
-		return false, nil
+	byParent := make(map[string]map[string]storage.Entry)
+	isPathBased := isPathBasedBackend(backend)
+	var resolvedSourceDir string
+	for id, exp := range expected {
+		parentID := ""
+		if snap.FileParents != nil {
+			parentID = strings.TrimSpace(firstNonEmpty(snap.FileParents[id], snap.FileParents[exp.ID]))
+		}
+		if parentID == "" && isPathBased && strings.HasPrefix(id, "/") {
+			parentID = path.Dir(id)
+		}
+		if parentID == "" {
+			parentID = strings.TrimSpace(snap.SourceParentID)
+		}
+		if parentID == "" && strings.TrimSpace(snap.SourceDir) != "" {
+			if resolvedSourceDir == "" {
+				resolvedSourceDir, _ = client.ResolveDir(ctx, snap.SourceDir)
+			}
+			parentID = resolvedSourceDir
+		}
+		if parentID == "" {
+			return false, nil
+		}
+		if byParent[parentID] == nil {
+			byParent[parentID] = make(map[string]storage.Entry)
+		}
+		byParent[parentID][id] = exp
 	}
 	// Do not pass reserved dirs to CollectResourceExcluding on parentID: parentID is often an inbox dir
 	// (which is in reserved!). ListDir reads direct children without excluding the parent directory itself.
-	current, err := client.ListDir(ctx, parentID)
-	if err != nil {
-		if isNotFoundError(err) {
-			return false, nil
+	for parentID, parentExpected := range byParent {
+		current, err := client.ListDir(ctx, parentID)
+		if err != nil {
+			if isNotFoundError(err) {
+				return false, nil
+			}
+			return false, err
 		}
-		return false, err
-	}
-	liveByID := make(map[string]storage.Entry, len(current))
-	for _, cur := range current {
-		liveByID[normalizeSourceID(backend, cur.ID)] = cur
-	}
-	for id, exp := range expected {
-		cur, ok := liveByID[id]
-		if !ok || cur.Name != exp.Name || cur.IsDir != exp.IsDir || cur.Size != exp.Size || cur.Mtime != exp.Mtime {
-			return false, nil
+		liveByID := make(map[string]storage.Entry, len(current))
+		for _, cur := range current {
+			liveByID[normalizeSourceID(backend, cur.ID)] = cur
+		}
+		for id, exp := range parentExpected {
+			cur, ok := liveByID[id]
+			if !ok || cur.Name != exp.Name || cur.IsDir != exp.IsDir || cur.Size != exp.Size || cur.Mtime != exp.Mtime {
+				return false, nil
+			}
 		}
 	}
 	return true, nil
@@ -1389,6 +1447,7 @@ func buildResourcePlanFromSnapshot(snap *organizePlanSnapshot) *resourcePlan {
 		CleanTitle:     snap.CleanTitle,
 		Movie:          movieCopy,
 		SourceParentID: snap.SourceParentID,
+		FileParents:    snap.FileParents,
 		HasLocalSub:    hasSub,
 	}
 	if len(plan.Moves) > 0 {

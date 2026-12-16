@@ -224,6 +224,9 @@ func (s *Service) SaveSubtitleEdit(ctx context.Context, itemID, fileID int64, ne
 	if err != nil {
 		return nil, err
 	}
+	if _, err := indexedIdentity(*mf).verify(ctx, ic.client, ic.item.TargetDirID); err != nil {
+		return nil, err
+	}
 	var orig []byte
 	if acc, ok := ic.client.(storage.FileAccessClient); ok && acc != nil && mf.StorageFileID != "" {
 		orig, _ = acc.DownloadBytes(ctx, mf.StorageFileID, subtitle.MaxSubtitleBytes, downloadOptsFromConfig(ic.cfg))
@@ -355,6 +358,30 @@ func (s *Service) DownloadSubtitle(ctx context.Context, itemID int64, res subtit
 	policy := strings.TrimSpace(opts.OverwritePolicy)
 	if policy == "" {
 		policy = config.OverwriteReplace
+	}
+	if storage.NormalizeOverwritePolicy(policy) == storage.OverwriteOverwrite {
+		subKey := fmt.Sprintf("item:%d:sub:%s", itemID, strings.ToLower(fileName))
+		for _, f := range files {
+			if strings.EqualFold(f.Kind, "subtitle") && (strings.EqualFold(f.FileKey, subKey) || strings.EqualFold(f.FileName, fileName)) {
+				if ic.client != nil && ic.item.TargetDirID != "" {
+					if entries, lerr := ic.client.ListDir(ctx, ic.item.TargetDirID); lerr == nil {
+						existsOnDisk := false
+						for _, e := range entries {
+							if !e.IsDir && strings.EqualFold(e.Name, fileName) {
+								existsOnDisk = true
+								break
+							}
+						}
+						if existsOnDisk {
+							if _, verr := indexedIdentity(f).verify(ctx, ic.client, ic.item.TargetDirID); verr != nil {
+								return nil, verr
+							}
+						}
+					}
+				}
+				break
+			}
+		}
 	}
 	if err := s.writeSubtitleToTarget(ctx, ic, fileName, utf8Data, policy); err != nil {
 		return nil, err

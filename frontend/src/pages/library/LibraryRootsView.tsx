@@ -24,7 +24,7 @@ import {
   Skeleton,
   Toggle,
 } from '../../components/ui';
-import { api } from '../../lib/api';
+import { ApiError, api, type MediaRootDeletePreview } from '../../lib/api';
 import { useCategories } from '../../lib/categories';
 import { formatBytes, formatTimestamp } from '../../lib/format';
 import type {
@@ -111,6 +111,9 @@ export function LibraryRootsView({
   const [destroyTarget, setDestroyTarget] = useState<MediaRoot | null>(null);
   const [destroyConfirmText, setDestroyConfirmText] = useState('');
   const [destroying, setDestroying] = useState(false);
+  const [destroyPreview, setDestroyPreview] = useState<MediaRootDeletePreview | null>(null);
+  const [destroyPreviewLoading, setDestroyPreviewLoading] = useState(false);
+  const [destroyPreviewError, setDestroyPreviewError] = useState('');
 
   const loadRoots = useCallback(async () => {
     setLoading(true);
@@ -253,22 +256,52 @@ export function LibraryRootsView({
     }
   };
 
+  const loadDestroyPreview = useCallback(async (r: MediaRoot) => {
+    setDestroyPreview(null);
+    setDestroyPreviewError('');
+    setDestroyPreviewLoading(true);
+    try {
+      const preview = await api.prepareDeleteMediaRoot(r.id);
+      setDestroyPreview(preview);
+    } catch (err) {
+      setDestroyPreviewError(err instanceof Error ? err.message : '读取删除预览失败');
+    } finally {
+      setDestroyPreviewLoading(false);
+    }
+  }, []);
+
+  const openDestroyModal = (r: MediaRoot) => {
+    setDestroyConfirmText('');
+    setDestroyTarget(r);
+    void loadDestroyPreview(r);
+  };
+
   const handleConfirmDestroyFiles = async () => {
-    if (!destroyTarget) return;
+    if (!destroyTarget || !destroyPreview) return;
     setDestroying(true);
     try {
       await api.deleteMediaRoot(destroyTarget.id, {
         delete_files: true,
         delete_index_items: true,
         confirm: true,
+        confirm_storage_scope: destroyPreview.confirm_storage_scope,
+        confirm_root_path: destroyPreview.confirm_root_path,
+        confirm_manifest_version: destroyPreview.confirm_manifest_version,
       });
       toast.success(`已删除索引与关联文件「${destroyTarget.name}」`);
       setDestroyTarget(null);
       setDestroyConfirmText('');
+      setDestroyPreview(null);
       await loadRoots();
       onRootsChanged?.();
     } catch (err) {
-      toast.error('删除索引与文件失败', err instanceof Error ? err.message : undefined);
+      if (err instanceof ApiError && err.status === 409) {
+        toast.error('删除确认已过期或存在冲突', err.message);
+        void loadDestroyPreview(destroyTarget);
+        void loadRoots();
+      } else {
+        toast.error('删除索引与文件失败', err instanceof Error ? err.message : undefined);
+      }
     } finally {
       setDestroying(false);
     }
@@ -276,6 +309,9 @@ export function LibraryRootsView({
 
   const destroyUnlocked =
     destroyTarget !== null &&
+    destroyPreview !== null &&
+    !destroyPreviewLoading &&
+    !destroyPreview.exceeds_budget &&
     (destroyConfirmText.trim() === destroyTarget.name.trim() ||
       destroyConfirmText.trim().toUpperCase() === 'DELETE');
 
@@ -442,10 +478,7 @@ export function LibraryRootsView({
                     <Button
                       size="sm"
                       variant="danger"
-                      onClick={() => {
-                        setDestroyConfirmText('');
-                        setDestroyTarget(r);
-                      }}
+                      onClick={() => openDestroyModal(r)}
                       data-testid={`pro-root-delete-files-${r.id}`}
                     >
                       <Trash2 size={13} aria-hidden="true" />
@@ -717,6 +750,47 @@ export function LibraryRootsView({
               下由 KuraKeep 索引追踪且内容未变更的媒体文件与关联资产（NFO、海报、字幕等），并安全清理因此变空的子目录与数据库索引记录；未纳入索引的文件、内容已修改的文件以及回收站目录（含{' '}
               <code className="mono">.kurakeep_recycle</code> 与自定义回收目录）将被保留。
             </Callout>
+            {destroyPreviewLoading ? (
+              <Skeleton size="row-lg" />
+            ) : destroyPreviewError ? (
+              <Callout tone="danger" title="无法获取删除清单预览">
+                <div className="u-grid u-gap-2">
+                  <span>{destroyPreviewError}</span>
+                  <div>
+                    <Button size="sm" onClick={() => void loadDestroyPreview(destroyTarget)}>
+                      重新获取预览
+                    </Button>
+                  </div>
+                </div>
+              </Callout>
+            ) : destroyPreview ? (
+              <div className="pro-trace-detail u-grid u-gap-1">
+                <div>
+                  <span className="t-label">存储实例：</span>
+                  <span className="mono u-break-all">{destroyPreview.confirm_storage_scope}</span>
+                </div>
+                <div>
+                  <span className="t-label">确认路径：</span>
+                  <span className="mono u-break-all">{destroyPreview.confirm_root_path}</span>
+                </div>
+                <div>
+                  <span className="t-label">清单版本：</span>
+                  <span className="mono u-break-all">{destroyPreview.confirm_manifest_version}</span>
+                </div>
+                <div className="tnum">
+                  <span className="t-label">预计操作：</span>
+                  {destroyPreview.item_count} 条索引 · {destroyPreview.tracked_file_count} 个已追踪文件 ·{' '}
+                  {destroyPreview.candidate_dir_count} 个候选空目录（共 {destroyPreview.ops_needed} 次操作
+                  {destroyPreview.max_ops_per_run > 0 ? ` / 上限 ${destroyPreview.max_ops_per_run}` : ''}）
+                </div>
+                {destroyPreview.exceeds_budget ? (
+                  <Callout tone="warn" title="操作次数超出单次上限">
+                    本次删除需要 {destroyPreview.ops_needed} 次操作，超出单次操作上限 {destroyPreview.max_ops_per_run}
+                    ，请先在设置中调高上限或先拆批清理部分条目后再重试。
+                  </Callout>
+                ) : null}
+              </div>
+            ) : null}
             <div className="u-grid u-gap-1">
               <label className="t-meta" htmlFor="destroy-root-confirm">
                 请输入目录名称 <strong className="mono">{destroyTarget.name}</strong> 或输入{' '}

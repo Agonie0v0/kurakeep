@@ -45,6 +45,12 @@ type Client interface {
 	Delete(ctx context.Context, ids []string, pacer *Pacer, what string) error
 }
 
+// FileMovePathClient is an optional capability for backends whose Move reports the actual destination
+// path/ID (e.g. CloudDrive2 ResultFilePaths on server-side conflict rename).
+type FileMovePathClient interface {
+	MoveWithResult(ctx context.Context, id, targetDirID string, pacer *Pacer) (string, error)
+}
+
 // DownloadOptions configures how remote download URLs or local FUSE paths are resolved.
 type DownloadOptions struct {
 	Cd2HttpBaseURL   string
@@ -496,20 +502,27 @@ func CollectResource(ctx context.Context, c Client, entry Entry, maxDepth int) (
 // skipping any directory whose normalized path/ID is in excludedDirs.
 // When maxDepth <= 0, DefaultMaxCollectDepth (6) is used.
 func CollectResourceExcluding(ctx context.Context, c Client, entry Entry, maxDepth int, excludedDirs map[string]struct{}) ([]Entry, error) {
+	files, _, err := CollectResourceExcludingWithParents(ctx, c, entry, maxDepth, excludedDirs)
+	return files, err
+}
+
+// CollectResourceExcludingWithParents behaves like CollectResourceExcluding and also returns a map from
+// each collected file ID to its direct parent directory ID.
+func CollectResourceExcludingWithParents(ctx context.Context, c Client, entry Entry, maxDepth int, excludedDirs map[string]struct{}) ([]Entry, map[string]string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, &StopRunError{Message: "收集资源已取消", Err: err}
+		return nil, nil, &StopRunError{Message: "收集资源已取消", Err: err}
 	}
 	if maxDepth <= 0 {
 		maxDepth = DefaultMaxCollectDepth
 	}
 	if !entry.IsDir {
-		return []Entry{entry}, nil
+		return []Entry{entry}, nil, nil
 	}
 	if c == nil {
-		return nil, &StopRunError{Message: "storage client is nil"}
+		return nil, nil, &StopRunError{Message: "storage client is nil"}
 	}
 
 	// CD2 and the local backend both use slash-separated path IDs.
@@ -535,10 +548,11 @@ func CollectResourceExcluding(ctx context.Context, c Client, entry Entry, maxDep
 		return skip
 	}
 	if isExcluded(entry.ID) {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	var files []Entry
+	parents := make(map[string]string)
 	var walk func(dirID string, depth int) error
 	walk = func(dirID string, depth int) error {
 		if err := ctx.Err(); err != nil {
@@ -562,14 +576,15 @@ func CollectResourceExcluding(ctx context.Context, c Client, entry Entry, maxDep
 				continue
 			}
 			files = append(files, child)
+			parents[child.ID] = dirID
 		}
 		return nil
 	}
 
 	if err := walk(entry.ID, 0); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return files, nil
+	return files, parents, nil
 }
 
 func normalizeExcludeDirID(id string, isCD2 bool) string {

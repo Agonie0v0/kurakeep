@@ -40,6 +40,7 @@ func (t *transferIdentity) before(ctx context.Context, id string, pacer *storage
 		return nil, fmt.Errorf("%w，%s前源文件身份已变化或无法核对: %s", ErrPlanStale, operation, id)
 	}
 	t.meta.Fingerprint = live.Fingerprint
+	t.meta.SrcMtime = live.Mtime
 	t.meta.Mtime = live.Mtime
 	t.meta.IdentityCaptured = true
 	return nil, nil

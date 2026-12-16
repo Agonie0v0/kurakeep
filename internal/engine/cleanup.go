@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
@@ -33,7 +34,11 @@ func (c sourceCleanup) requireHashes(approved map[string]string) {
 		return
 	}
 	for _, f := range c.files {
-		c.hashes[f.ID] = approved[f.ID]
+		h, ok := approved[f.ID]
+		if !ok {
+			h = approved[strings.TrimSpace(f.ID)]
+		}
+		c.hashes[f.ID] = h
 	}
 }
 

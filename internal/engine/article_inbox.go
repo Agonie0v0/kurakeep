@@ -214,6 +214,144 @@ func articleRef(cfg config.AppConfig, ref string) (*articleSource, error) {
 	return &articleSource{section: parts[0], category: parts[1]}, nil
 }
 
+type articleSubtreeMatch struct {
+	article    *articleSource
+	categoryID string
+	inSubtree  bool
+}
+
+// resolveArticleSubtree unifies Article detection across display path prefixes,
+// ancestor directory resolution (handling 115 CIDs vs display paths), and Article leaf IDs.
+func (e *Engine) resolveArticleSubtree(
+	ctx context.Context,
+	client storage.Client,
+	cfg config.AppConfig,
+	sourceDirRef string,
+	sourceParentID string,
+	sourceID string,
+) (articleSubtreeMatch, error) {
+	if strings.TrimSpace(cfg.Article.Inbox) == "" {
+		return articleSubtreeMatch{}, nil
+	}
+	if src, err := articleRef(cfg, sourceDirRef); err != nil {
+		root := normalizeDisplaySlash(cfg.Article.Inbox)
+		ref := normalizeDisplaySlash(sourceDirRef)
+		if root != "" && strings.HasPrefix(ref, root+"/") {
+			parts := strings.Split(strings.TrimPrefix(ref, root+"/"), "/")
+			if len(parts) > 2 && articleSegment(parts[0]) && articleSegment(parts[1]) {
+				var catID string
+				if client != nil {
+					catID, _ = client.ResolveDir(ctx, joinDisplayPath(root, parts[0]+"/"+parts[1]))
+				}
+				return articleSubtreeMatch{
+					article:    &articleSource{section: parts[0], category: parts[1]},
+					categoryID: catID,
+					inSubtree:  true,
+				}, nil
+			}
+		}
+		return articleSubtreeMatch{inSubtree: true}, err
+	} else if src != nil {
+		var catID string
+		if client != nil && strings.TrimSpace(sourceParentID) == "" {
+			catID, _ = resolveSourceParent(ctx, client, cfg, sourceDirRef)
+		}
+		return articleSubtreeMatch{article: src, categoryID: catID, inSubtree: true}, nil
+	}
+
+	if client == nil {
+		return articleSubtreeMatch{}, nil
+	}
+	isCD2 := isPathBasedBackend(client.BackendName())
+	norm := func(id string) string { return normalizeReservedID(id, isCD2) }
+
+	articleRootID, rootErr := client.ResolveDir(ctx, cfg.Article.Inbox)
+	if rootErr != nil {
+		if isStopRunError(rootErr) {
+			return articleSubtreeMatch{}, rootErr
+		}
+		return articleSubtreeMatch{}, nil
+	}
+	normRootID := norm(articleRootID)
+
+	ref := normalizeDisplaySlash(sourceDirRef)
+	if strings.HasPrefix(ref, "/") && ref != "/" {
+		if id, rErr := client.ResolveDir(ctx, ref); rErr == nil {
+			if norm(id) == normRootID {
+				return articleSubtreeMatch{inSubtree: true}, errors.New("请在 Article 板块和分类目录下选择单个作品")
+			}
+		} else if isStopRunError(rErr) {
+			return articleSubtreeMatch{}, rErr
+		}
+		segs := strings.Split(strings.TrimPrefix(ref, "/"), "/")
+		for i := len(segs) - 1; i >= 1; i-- {
+			anc := "/" + strings.Join(segs[:i], "/")
+			ancID, aErr := client.ResolveDir(ctx, anc)
+			if aErr != nil {
+				if isStopRunError(aErr) {
+					return articleSubtreeMatch{}, aErr
+				}
+				continue
+			}
+			if norm(ancID) == normRootID {
+				rem := segs[i:]
+				if len(rem) < 2 || !articleSegment(rem[0]) || !articleSegment(rem[1]) {
+					return articleSubtreeMatch{inSubtree: true}, errors.New("请在 Article 板块和分类目录下选择单个作品")
+				}
+				catID, _ := client.ResolveDir(ctx, anc+"/"+rem[0]+"/"+rem[1])
+				return articleSubtreeMatch{
+					article:    &articleSource{section: rem[0], category: rem[1]},
+					categoryID: catID,
+					inSubtree:  true,
+				}, nil
+			}
+		}
+		if isCD2 {
+			// For path-based backends, a display path outside articleRootID cannot be inside Article
+			// unless sourceParentID/sourceID points directly inside normRootID.
+			pNorm := norm(sourceParentID)
+			sNorm := norm(sourceID)
+			if (pNorm == "" || (pNorm != normRootID && !strings.HasPrefix(pNorm, normRootID+"/"))) &&
+				(sNorm == "" || (sNorm != normRootID && !strings.HasPrefix(sNorm, normRootID+"/"))) {
+				return articleSubtreeMatch{}, nil
+			}
+		}
+	}
+
+	reserved := make(map[string]struct{})
+	routes, rErr := articleInboxRoutes(ctx, client, cfg, reserved)
+	if rErr != nil {
+		if isStopRunError(rErr) {
+			return articleSubtreeMatch{}, rErr
+		}
+		return articleSubtreeMatch{}, nil
+	}
+	candidates := make([]string, 0, 3)
+	for _, raw := range []string{sourceParentID, sourceDirRef, sourceID} {
+		if t := strings.TrimSpace(raw); t != "" {
+			candidates = append(candidates, norm(t))
+		}
+	}
+	for _, r := range routes {
+		rid := norm(r.id)
+		rref := normalizeDisplaySlash(r.ref)
+		for _, c := range candidates {
+			if c == rid || c == rref || (isCD2 && rid != "/" && strings.HasPrefix(c, rid+"/")) {
+				return articleSubtreeMatch{article: r.article, categoryID: r.id, inSubtree: true}, nil
+			}
+		}
+	}
+	for _, c := range candidates {
+		if c == normRootID {
+			return articleSubtreeMatch{inSubtree: true}, errors.New("请在 Article 板块和分类目录下选择单个作品")
+		}
+		if _, isRes := reserved[c]; isRes {
+			return articleSubtreeMatch{inSubtree: true}, errors.New("请在 Article 板块和分类目录下选择单个作品")
+		}
+	}
+	return articleSubtreeMatch{}, nil
+}
+
 // Re-read the parent as 115 IDs can survive a move, and a CD2 path can now
 // point to a different file. Single-file collection otherwise trusts the UI.
 func readArticleEntry(ctx context.Context, client storage.Client, parentID string, expected storage.Entry) (storage.Entry, error) {

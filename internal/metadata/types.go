@@ -87,6 +87,7 @@ type Movie struct {
 	Series      string   `json:"series"`
 	Genres      []string `json:"genres"`
 	Score       float64  `json:"score"`
+	Votes       int      `json:"votes,omitempty"`
 	Runtime     int      `json:"runtime"`
 	ReleaseDate string   `json:"release_date"`
 
@@ -117,10 +118,12 @@ type SearchCandidate struct {
 	ThumbURL    string   `json:"thumb_url"`
 	CoverURL    string   `json:"cover_url"`
 	Score       float64  `json:"score"`
+	Votes       int      `json:"votes,omitempty"`
 	Actors      []string `json:"actors"`
 	ReleaseDate string   `json:"release_date"`
-	PosterURL   string   `json:"poster_url,omitempty"`
-	Confidence  float64  `json:"confidence,omitempty"`
+	PosterURL          string   `json:"poster_url,omitempty"`
+	Confidence         float64  `json:"confidence,omitempty"`
+	FingerprintMatched bool     `json:"fingerprint_matched,omitempty"`
 }
 
 // ScrapeResult holds the selected Movie plus ranked candidates and diagnostics.

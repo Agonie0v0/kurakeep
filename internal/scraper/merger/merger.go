@@ -117,7 +117,7 @@ func Merge(ctx context.Context, cfg Config, in Input) Result {
 	}
 
 	// 3. merge fields
-	m := newMerge(cfg, in, sources)
+	m := newMerge(ctx, cfg, in, sources)
 	m.run(ctx)
 	res.Movie = m.out
 	res.Warnings = append(res.Warnings, m.warnings...)

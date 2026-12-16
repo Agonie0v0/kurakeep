@@ -101,6 +101,12 @@ func canonPartLabel(s string) string {
 		return "vol"
 	case "ep", "episode":
 		return "ep"
+	case "scene":
+		return "scene"
+	case "disc", "disk":
+		return "disc"
+	case "season":
+		return "season"
 	default:
 		return ""
 	}
@@ -154,7 +160,13 @@ func extractNumericIDs(raw string) []numericID {
 		tok := toks[i]
 		if tok == "#" {
 			if i+1 < len(toks) && isASCIIDigits(toks[i+1]) {
-				ids = append(ids, numericID{label: "#", num: trimLeadingZeros(toks[i+1])})
+				lbl := "#"
+				if i > 0 {
+					if mapped := canonPartLabel(toks[i-1]); mapped != "" {
+						lbl = mapped
+					}
+				}
+				ids = append(ids, numericID{label: lbl, num: trimLeadingZeros(toks[i+1])})
 				i++
 			}
 			continue

@@ -131,6 +131,36 @@ func (m minimalClient) Delete(ctx context.Context, ids []string, pa *storage.Pac
 	return m.inner.Delete(ctx, ids, pa, w)
 }
 
+type minimalLocalClient struct {
+	inner *storage.LocalClient
+}
+
+func (m minimalLocalClient) BackendName() string { return config.BackendLocal }
+func (m minimalLocalClient) StorageInstanceID() string {
+	return m.inner.StorageInstanceID()
+}
+func (m minimalLocalClient) TestConnection(ctx context.Context) error {
+	return m.inner.TestConnection(ctx)
+}
+func (m minimalLocalClient) ResolveDir(ctx context.Context, r string) (string, error) {
+	return m.inner.ResolveDir(ctx, r)
+}
+func (m minimalLocalClient) ListDir(ctx context.Context, id string) ([]storage.Entry, error) {
+	return m.inner.ListDir(ctx, id)
+}
+func (m minimalLocalClient) Mkdir(ctx context.Context, p, n string, pa *storage.Pacer) (string, error) {
+	return m.inner.Mkdir(ctx, p, n, pa)
+}
+func (m minimalLocalClient) Rename(ctx context.Context, id, nn string, pa *storage.Pacer) error {
+	return m.inner.Rename(ctx, id, nn, pa)
+}
+func (m minimalLocalClient) Move(ctx context.Context, id, td string, pa *storage.Pacer) error {
+	return m.inner.Move(ctx, id, td, pa)
+}
+func (m minimalLocalClient) Delete(ctx context.Context, ids []string, pa *storage.Pacer, w string) error {
+	return m.inner.Delete(ctx, ids, pa, w)
+}
+
 func setupTestEnv(t *testing.T) (*db.DB, *cover.Service, string, string) {
 	t.Helper()
 	dataDir := t.TempDir()
@@ -155,6 +185,22 @@ func setupTestEnv(t *testing.T) (*db.DB, *cover.Service, string, string) {
 		t.Fatalf("SaveConfig: %v", err)
 	}
 	return d, cover.NewService(dataDir), dataDir, libRoot
+}
+
+func removeRootConfirmed(t *testing.T, ctx context.Context, svc *Service, rootID int64) error {
+	t.Helper()
+	prev, err := svc.PrepareRemoveRoot(ctx, rootID)
+	if err != nil {
+		return err
+	}
+	return svc.RemoveRootWithOptions(ctx, rootID, RemoveRootOptions{
+		DeleteIndexItems:       true,
+		DeleteFiles:            true,
+		Confirm:                true,
+		ConfirmStorageScope:    prev.ConfirmStorageScope,
+		ConfirmRootPath:        prev.ConfirmRootPath,
+		ConfirmManifestVersion: prev.ConfirmManifestVersion,
+	})
 }
 
 func TestRootsIncrementalScanAndOfflineProtection(t *testing.T) {
@@ -287,7 +333,7 @@ func TestRootsIncrementalScanAndOfflineProtection(t *testing.T) {
 	if _, err := svc.ScanRoot(ctx, root2.ID); err != nil {
 		t.Fatalf("ScanRoot(root2): %v", err)
 	}
-	if err := svc.RemoveRoot(ctx, root2.ID, true, true); err != nil {
+	if err := removeRootConfirmed(t, ctx, svc, root2.ID); err != nil {
 		t.Fatalf("RemoveRoot(deleteFiles=true, confirm=true): %v", err)
 	}
 	if _, statErr := os.Stat(workDir); !os.IsNotExist(statErr) {
@@ -554,10 +600,10 @@ func TestArtworkCropWatermarkUploadAndReorganize(t *testing.T) {
 		}
 	}
 
-	// Unsupported mode check (e.g. hardlink on minimal 115-like backend)
+	// Unsupported mode check (e.g. hardlink on a client without FileLinkClient)
 	svcMin := New(d, covSvc, func(c config.AppConfig) (storage.Client, error) {
 		lc, _ := storage.NewLocalClient(libRoot)
-		return minimalClient{inner: lc}, nil
+		return minimalLocalClient{inner: lc}, nil
 	}, Options{DataDir: dataDir})
 	if _, err := svcMin.ReorganizeItem(ctx, itemID, ReorganizeOptions{Mode: config.OrganizeModeHardlink}); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("expected ErrUnsupported for hardlink on non-link backend, got %v", err)

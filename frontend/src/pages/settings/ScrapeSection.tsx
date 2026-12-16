@@ -94,7 +94,7 @@ export const DEFAULT_BUILTIN_PROVIDERS: Record<string, PublicProviderConfig> = {
   CARIBBEANCOM: DEFAULT_PROVIDER_ENTRY('https://www.caribbeancom.com', true, 25),
   HEYZO: DEFAULT_PROVIDER_ENTRY('https://www.heyzo.com', true, 25),
   TPDB: DEFAULT_PROVIDER_ENTRY('https://api.theporndb.net', false, 30),
-  STASHDB: DEFAULT_PROVIDER_ENTRY('https://stashdb.org/graphql', false, 30),
+  STASHDB: DEFAULT_PROVIDER_ENTRY('https://stashdb.org', false, 30),
   LOCAL_NFO: DEFAULT_PROVIDER_ENTRY('', true, 5),
 };
 

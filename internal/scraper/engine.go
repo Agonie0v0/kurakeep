@@ -274,32 +274,6 @@ func validCachedCandidates(cands []metadata.SearchCandidate) bool {
 	return true
 }
 
-func hasFanzaProductEvidence(m metadata.Movie) bool {
-	evidence := 0
-	if strings.TrimSpace(m.ReleaseDate) != "" {
-		evidence++
-	}
-	if len(m.Actors) > 0 {
-		evidence++
-	}
-	if len(m.Genres) > 0 || len(m.Tags) > 0 {
-		evidence++
-	}
-	if strings.TrimSpace(m.Maker) != "" || strings.TrimSpace(m.Label) != "" || strings.TrimSpace(m.Series) != "" {
-		evidence++
-	}
-	if m.Runtime > 0 {
-		evidence++
-	}
-	if strings.TrimSpace(m.Director) != "" {
-		evidence++
-	}
-	if len(m.ExtraFanart) > 0 || strings.TrimSpace(m.TrailerURL) != "" {
-		evidence++
-	}
-	return evidence >= 1
-}
-
 func validCachedMovie(provider string, m metadata.Movie) bool {
 	if strings.TrimSpace(m.Title) == "" {
 		return false
@@ -311,7 +285,7 @@ func validCachedMovie(provider string, m metadata.Movie) bool {
 		return false
 	}
 	if strings.EqualFold(provider, "FANZA") || strings.EqualFold(m.Provider, "FANZA") {
-		return hasFanzaProductEvidence(m)
+		return providers.HasFanzaProductEvidence(m)
 	}
 	return true
 }

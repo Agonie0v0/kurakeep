@@ -10,6 +10,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/Agonie0v0/kurakeep/internal/replacement"
+	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
 func (s *Server) handleListReplacementRecords(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +49,49 @@ func (s *Server) hydrateExistingVersionFromMediaItem(r *http.Request, mediaItemI
 	if existing.Dir == "" {
 		existing.Dir = detail.Item.TargetDir
 	}
+	addAsset := func(p, id string, size, mtime int64, fp string) {
+		if strings.TrimSpace(p) == "" {
+			return
+		}
+		if !storage.IsContentHash(fp) {
+			fp = ""
+		}
+		if existing.AssetIDs == nil {
+			existing.AssetIDs = make(map[string]string)
+		}
+		if existing.AssetMeta == nil {
+			existing.AssetMeta = make(map[string]replacement.AssetIdentity)
+		}
+		key := p
+		found := false
+		for _, a := range existing.Assets {
+			if strings.EqualFold(a, p) {
+				key = a
+				found = true
+				break
+			}
+		}
+		if !found {
+			existing.Assets = append(existing.Assets, p)
+		}
+		if id != "" && existing.AssetIDs[key] == "" {
+			existing.AssetIDs[key] = id
+		}
+		meta := existing.AssetMeta[key]
+		if meta.ID == "" && id != "" {
+			meta.ID = id
+		}
+		if meta.Size == 0 && size > 0 {
+			meta.Size = size
+		}
+		if meta.Mtime == 0 && mtime != 0 {
+			meta.Mtime = mtime
+		}
+		if meta.Fingerprint == "" && fp != "" {
+			meta.Fingerprint = fp
+		}
+		existing.AssetMeta[key] = meta
+	}
 	for _, f := range detail.Files {
 		switch f.Kind {
 		case "video", "strm":
@@ -62,24 +106,12 @@ func (s *Server) hydrateExistingVersionFromMediaItem(r *http.Request, mediaItemI
 				Part:        f.Part,
 			})
 		case "subtitle", "nfo":
-			existing.Assets = append(existing.Assets, f.FilePath)
-			if existing.AssetIDs == nil {
-				existing.AssetIDs = make(map[string]string)
-			}
-			if f.StorageFileID != "" {
-				existing.AssetIDs[f.FilePath] = f.StorageFileID
-			}
+			addAsset(f.FilePath, f.StorageFileID, f.Size, f.Mtime, f.Fingerprint)
 		}
 	}
 	for _, a := range detail.Assets {
 		if a.Status == "present" && a.LocalPath != "" {
-			existing.Assets = append(existing.Assets, a.LocalPath)
-			if a.CloudFileID != "" {
-				if existing.AssetIDs == nil {
-					existing.AssetIDs = make(map[string]string)
-				}
-				existing.AssetIDs[a.LocalPath] = a.CloudFileID
-			}
+			addAsset(a.LocalPath, a.CloudFileID, a.Size, a.Mtime, a.Fingerprint)
 		}
 	}
 	return nil

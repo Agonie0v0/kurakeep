@@ -407,7 +407,7 @@ func (e *Engine) PrepareInboxItems(ctx context.Context, targets []InboxTargetIte
 			return err
 		}
 		backend := effectiveBackendName(cfg, client)
-		held, err := e.db.PendingReviewSources(ctx, backend, true)
+		resMatcher, err := e.newPendingReservationMatcher(ctx, client, cfg, backend, false, true)
 		if err != nil {
 			return err
 		}
@@ -421,7 +421,7 @@ func (e *Engine) PrepareInboxItems(ctx context.Context, targets []InboxTargetIte
 				break
 			}
 
-			if held[normalizeSourceID(backend, target.SourceID)] != 0 {
+			if resMatcher != nil && resMatcher.isDirectlyReserved(normalizeSourceID(backend, target.SourceID), joinDisplayPath(target.InboxRef, target.SourceName), target.IsDir) {
 				res.Failed++
 				res.Errors = append(res.Errors, displayName+" 已有指定范围或洗版任务，请到工作台核对后处理")
 				continue
@@ -908,15 +908,16 @@ func (e *Engine) persistTargetReviewSnapshot(ctx context.Context, cfg config.App
 		_ = json.Unmarshal([]byte(rev.FilesJSON), &files)
 	}
 	in := planSnapshotInput{
-		Review:     rev,
-		Cfg:        cfg,
-		Backend:    effectiveBackendName(cfg, client),
-		SourceDir:  rev.SourceDir,
-		Entry:      entry,
-		Files:      files,
-		Plan:       plan,
-		SourcePath: joinDisplayPath(rev.SourceDir, entry.Name),
-		Client:     client,
+		Review:      rev,
+		Cfg:         cfg,
+		Backend:     effectiveBackendName(cfg, client),
+		SourceDir:   rev.SourceDir,
+		Entry:       entry,
+		Files:       files,
+		Plan:        plan,
+		SourcePath:  joinDisplayPath(rev.SourceDir, entry.Name),
+		Client:      client,
+		FileParents: plan.FileParents,
 	}
 	if mt := strings.ToLower(strings.TrimSpace(rev.ManualType)); mt != "" {
 		in.ExplicitCategoryID = mt
@@ -951,10 +952,11 @@ func (e *Engine) planTargetReview(
 
 	routeHint := resolveTargetEffectiveRouteForTarget(ctx, client, cfg, target)
 	sourceDir := strings.TrimSpace(target.InboxRef)
-	article, err := articleRef(cfg, sourceDir)
+	artMatch, err := e.resolveArticleSubtree(ctx, client, cfg, sourceDir, target.articleParent, sourceID)
 	if err != nil {
 		return nil, nil, storage.Entry{}, err
 	}
+	article := artMatch.article
 	if routeHint != "mixed" {
 		if catInbox := strings.TrimSpace(cfg.CategoryInboxDir(routeHint)); catInbox != "" {
 			normSrcDir := normalizeSourceID(backend, sourceDir)
@@ -1026,13 +1028,15 @@ func (e *Engine) planTargetReview(
 		}
 	}
 
-	files, err := storage.CollectResourceExcluding(ctx, client, entry, storage.DefaultMaxCollectDepth, reserved)
+	files, fileParents, err := storage.CollectResourceExcludingWithParents(ctx, client, entry, storage.DefaultMaxCollectDepth, reserved)
 	if err != nil {
 		return nil, nil, entry, err
 	}
-	articleOrigin := article != nil
+	initialHashes := captureInitialLocalCleanableHashes(ctx, client, cfg, files)
+	articleOrigin := artMatch.inSubtree || article != nil
 	if articleOrigin {
-		item := inboxWorkItem{entry: entry, inboxRef: sourceDir, inboxID: sourceParentID, article: article}
+		inboxID := firstNonEmpty(sourceParentID, artMatch.categoryID)
+		item := inboxWorkItem{entry: entry, inboxRef: sourceDir, inboxID: inboxID, article: article}
 		if err := e.checkArticleDownload(ctx, client, cfg, item, files); err != nil {
 			return nil, nil, entry, err
 		}
@@ -1058,6 +1062,12 @@ func (e *Engine) planTargetReview(
 	})
 	if err != nil {
 		return nil, nil, entry, err
+	}
+	if initialHashes != nil {
+		plan.SourceHashes = initialHashes
+	}
+	if len(fileParents) > 0 {
+		plan.FileParents = fileParents
 	}
 	if plan.NoVideo {
 		return nil, plan, entry, errors.New("未找到大于最小体积的视频文件")

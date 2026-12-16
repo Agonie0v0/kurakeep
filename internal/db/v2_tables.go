@@ -42,6 +42,7 @@ CREATE INDEX IF NOT EXISTS idx_library_roots_status ON library_roots(status, las
 CREATE TABLE IF NOT EXISTS media_items (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	scan_revision INTEGER NOT NULL DEFAULT 0,
+	revision INTEGER NOT NULL DEFAULT 0,
 	history_id INTEGER NOT NULL DEFAULT 0,
 	root_id INTEGER NOT NULL DEFAULT 0,
 	item_key TEXT UNIQUE NOT NULL,
@@ -296,6 +297,7 @@ func (d *DB) initV2Tables(ctx context.Context) error {
 		{"library_roots", "storage_scope", "TEXT NOT NULL DEFAULT ''"},
 		{"media_items", "storage_scope", "TEXT NOT NULL DEFAULT ''"},
 		{"media_items", "scan_revision", "INTEGER NOT NULL DEFAULT 0"},
+		{"media_items", "revision", "INTEGER NOT NULL DEFAULT 0"},
 		{"media_files", "mtime", "INTEGER NOT NULL DEFAULT 0"},
 		{"media_assets", "mtime", "INTEGER NOT NULL DEFAULT 0"},
 		{"media_assets", "fingerprint", "TEXT NOT NULL DEFAULT ''"},

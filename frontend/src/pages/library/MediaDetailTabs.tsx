@@ -27,15 +27,20 @@ import {
   Skeleton,
   TableWrap,
 } from '../../components/ui';
-import { api, buildMediaArtworkUrl, type NFODeliveryResult } from '../../lib/api';
+import {
+  api,
+  buildMediaArtworkUrl,
+  type MediaReorganizeResultWithRoot,
+  type NFODeliveryResult,
+} from '../../lib/api';
 import { formatBytes } from '../../lib/format';
 import { usePrivacyMode } from '../../lib/theme';
 import type {
   MediaAsset,
   MediaDetail,
   MediaProbeResult,
-  MediaReorganizeResult,
   MediaRescrapeResult,
+  MediaRoot,
   NFODocumentView,
   ScraperProviderItem,
   SubtitleFileView,
@@ -850,7 +855,8 @@ export function ActionsTabPanel({
   const [orgDirTpl, setOrgDirTpl] = useState('');
   const [orgFileTpl, setOrgFileTpl] = useState('');
   const [reorganizing, setReorganizing] = useState(false);
-  const [reorgResult, setReorgResult] = useState<MediaReorganizeResult | null>(null);
+  const [reorgResult, setReorgResult] = useState<MediaReorganizeResultWithRoot | null>(null);
+  const [roots, setRoots] = useState<MediaRoot[]>([]);
 
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<MediaProbeResult | null>(null);
@@ -871,6 +877,12 @@ export function ActionsTabPanel({
       .listScraperProviders()
       .then((res) => {
         if (!cancelled) setProviders(res.providers ?? []);
+      })
+      .catch(() => {});
+    void api
+      .listMediaRoots()
+      .then((res) => {
+        if (!cancelled) setRoots(res.items ?? []);
       })
       .catch(() => {});
     return () => {
@@ -928,6 +940,9 @@ export function ActionsTabPanel({
       if (!dryRun) {
         const fresh = await api.getMediaItem(item.id);
         onDetailUpdated(fresh);
+        if (res.new_root_id && res.new_root_id !== item.root_id) {
+          setOrgRootDir('');
+        }
       }
     } catch (err) {
       toast.error('整理失败', err instanceof Error ? err.message : undefined);
@@ -1187,11 +1202,21 @@ export function ActionsTabPanel({
             </label>
             <input
               id="reorg-root"
+              list="reorg-roots-list"
               className="input is-sm mono"
               placeholder={item.target_dir}
               value={orgRootDir}
               onChange={(e) => setOrgRootDir(e.target.value)}
             />
+            {roots.length > 0 ? (
+              <datalist id="reorg-roots-list">
+                {roots.map((r) => (
+                  <option key={r.id} value={r.root_path}>
+                    {r.name} (#{r.id})
+                  </option>
+                ))}
+              </datalist>
+            ) : null}
           </div>
           <div className="pro-field-row">
             <label className="t-label" htmlFor="reorg-dir-tpl">
@@ -1225,7 +1250,10 @@ export function ActionsTabPanel({
               {reorgResult.dry_run ? '【预览】' : '【已执行】'}模式：{reorgResult.mode}
             </div>
             <div className="mono u-break-all">原目录：{reorgResult.old_dir}</div>
-            <div className="mono u-break-all">新目录：{reorgResult.new_dir}</div>
+            <div className="mono u-break-all">
+              新目录：{reorgResult.new_dir}
+              {reorgResult.new_root_id ? ` (Root #${reorgResult.new_root_id})` : ''}
+            </div>
             {reorgResult.operations && reorgResult.operations.length > 0 ? (
               <div className="u-grid u-gap-1">
                 {reorgResult.operations.map((op, i) => (
@@ -1346,6 +1374,15 @@ export function ActionsTabPanel({
       <InlineRow justify="between" className="u-pt-2">
         <span className="t-meta mono u-break-all">
           目录：{item.target_dir || '—'}
+          {item.root_id > 0 ? (
+            <>
+              {' · '}
+              {(() => {
+                const curRoot = roots.find((r) => r.id === item.root_id);
+                return curRoot ? `媒体库：${curRoot.name} (#${curRoot.id})` : `媒体库 #${item.root_id}`;
+              })()}
+            </>
+          ) : null}
           {item.homepage ? (
             <>
               {' · '}

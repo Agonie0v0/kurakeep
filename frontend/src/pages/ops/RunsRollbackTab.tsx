@@ -24,7 +24,15 @@ import { useCategories } from '../../lib/categories';
 import { formatDuration, formatShortTime, phaseLabel } from '../../lib/format';
 import type { RunActionRecord, RunRecord, SystemStatus } from '../../types/api';
 
-const ACTION_NAMES: Record<string, string> = { move: '移动', rename: '重命名', mkdir: '新建目录' };
+const ACTION_NAMES: Record<string, string> = {
+  move: '移动',
+  rename: '重命名',
+  copy: '复制',
+  hardlink: '硬链接',
+  symlink: '软链接',
+  mkdir: '新建目录',
+  artifact: '生成附件',
+};
 const ACTION_STATES: Record<string, string> = { applied: '已完成', reverted: '已撤销' };
 
 const RUN_STATUS_META: Record<string, [string, string]> = {
@@ -144,7 +152,9 @@ export function RunsRollbackTab({
       const res = await api.rollbackRun(rollbackTarget.id);
       if (res.failed > 0 || res.errors?.length > 0) {
         toast.warning(
-          `批次 #${rollbackTarget.id} 撤销部分完成：还原 ${res.reverted}，失败 ${res.failed}`,
+          res.failed > 0
+            ? `批次 #${rollbackTarget.id} 撤销部分完成：还原 ${res.reverted}，失败 ${res.failed}`
+            : `批次 #${rollbackTarget.id} 文件已还原，已保留非空目录`,
           res.errors?.slice(0, 2).join('；') || res.note,
         );
       } else {
@@ -416,7 +426,7 @@ export function RunsRollbackTab({
         confirmLabel="确认撤销"
         busyLabel="正在撤销…"
         busy={rollingBack}
-        description="将文件移回原目录并恢复原名。已清理的文件仍保留在回收站中。"
+        description="将按记录逆序撤销文件变更：移动或重命名的文件将移回原目录并恢复原名；复制、硬链接与软链接仅在原文件仍存在且校验一致时删除目标副本（原文件缺失或已变化时保留最后一份文件）。洗版回收的文件仍保留在回收站中，非空目录内的个人文件会保留。"
         onCancel={() => {
           if (!rollingBack) setRollbackTarget(null);
         }}

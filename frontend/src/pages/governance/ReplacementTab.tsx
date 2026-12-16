@@ -644,8 +644,11 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
         media_item_id: existingMode === 'library' ? selectedMediaId : 0,
       });
       setConfirmExecuteOpen(false);
-      if (res.media_sync_error) {
-        toast.warning('洗版完成，媒体库索引同步失败', res.media_sync_error);
+      if (res.media_synced === false || Boolean(res.media_sync_error)) {
+        toast.warning(
+          '洗版完成，媒体库索引同步失败',
+          res.media_sync_error || '媒体库索引未同步，请在媒体库中核对或重新扫描',
+        );
       } else toast.success(
         '洗版执行完成',
         res.recycle_dir
@@ -667,8 +670,11 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
     try {
       const res = await api.restoreReplacement(restoreTarget.id);
       setRestoreTarget(null);
-      if (res.media_sync_error) {
-        toast.warning('旧版已恢复，媒体库索引同步失败', res.media_sync_error);
+      if (res.media_synced === false || Boolean(res.media_sync_error)) {
+        toast.warning(
+          '旧版已恢复，媒体库索引同步失败',
+          res.media_sync_error || '媒体库索引未同步，请在媒体库中核对或重新扫描',
+        );
       } else toast.success(
         '已一键恢复旧版',
         `恢复文件 ${res.restored_moves?.length ?? 0} 项${

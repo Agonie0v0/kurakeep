@@ -46,12 +46,109 @@ func (s *Service) verifyPlanBinding(ctx context.Context, plan *Plan, itemID int6
 	if err := s.verifyIndexedFiles(ctx, itemID, plan.Existing); err != nil {
 		return err
 	}
+	if err := s.verifyIndexedAssets(ctx, itemID, plan.Existing, plan.Steps); err != nil {
+		return err
+	}
 	for _, step := range plan.Steps {
 		if step.Action == ActionInstall && step.ToDir != plan.TargetDir {
 			return errors.New("洗版步骤与预览的目标目录不一致")
 		}
 		if step.Action == ActionRecycle && step.Kind == KindVideo && path.Dir(step.FromPath) != plan.TargetDir {
 			return errors.New("洗版回收视频位于预览目标之外")
+		}
+		if step.Action == ActionKeep && step.Kind == KindVideo && pathKey(path.Dir(step.FromPath)) != pathKey(plan.TargetDir) {
+			return errors.New("洗版同目录视频与预览目标不一致")
+		}
+	}
+	return nil
+}
+
+// loadIndexedAssetMeta loads pre-stored asset identities from media_files (subtitle/nfo)
+// and media_assets (present rows) keyed by normalized pathKey.
+func (s *Service) loadIndexedAssetMeta(ctx context.Context, id int64) (map[string]AssetIdentity, error) {
+	ms := s.mediaIndex()
+	if ms == nil || id <= 0 {
+		return nil, nil
+	}
+	out := make(map[string]AssetIdentity)
+	add := func(p, storageID string, size, mtime int64, fp string) error {
+		cleaned := cleanPath(p)
+		if cleaned == "" {
+			return nil
+		}
+		key := pathKey(cleaned)
+		src := AssetIdentity{
+			ID:          strings.TrimSpace(storageID),
+			Size:        size,
+			Mtime:       mtime,
+			Fingerprint: contentFingerprint(fp),
+		}
+		cur := out[key]
+		if err := mergeAssetIdentity(&cur, src); err != nil {
+			return fmt.Errorf("%s (%s)", err.Error(), cleaned)
+		}
+		out[key] = cur
+		return nil
+	}
+	files, err := ms.ListMediaFiles(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range files {
+		if row.Kind != "subtitle" && row.Kind != "nfo" {
+			continue
+		}
+		if err := add(row.FilePath, row.StorageFileID, row.Size, row.Mtime, row.Fingerprint); err != nil {
+			return nil, err
+		}
+	}
+	if as, ok := s.store.(mediaAssetsStore); ok {
+		assets, aErr := as.ListMediaAssets(ctx, id)
+		if aErr != nil {
+			return nil, aErr
+		}
+		for _, a := range assets {
+			if !strings.EqualFold(strings.TrimSpace(a.Status), "present") || cleanPath(a.LocalPath) == "" {
+				continue
+			}
+			if err := add(a.LocalPath, a.CloudFileID, a.Size, a.Mtime, a.Fingerprint); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) verifyIndexedAssets(ctx context.Context, id int64, existing Version, steps []Step) error {
+	if id <= 0 || s.mediaIndex() == nil {
+		return nil
+	}
+	dbAssets, err := s.loadIndexedAssetMeta(ctx, id)
+	if err != nil {
+		return err
+	}
+	checkMeta := func(st Step, meta AssetIdentity) error {
+		if (meta.ID != "" && st.FileID != "" && meta.ID != st.FileID) ||
+			(meta.Size > 0 && st.Size > 0 && meta.Size != st.Size) ||
+			(meta.Mtime != 0 && st.Mtime != 0 && meta.Mtime != st.Mtime) ||
+			(storage.IsContentHash(meta.Fingerprint) && meta.Fingerprint != st.Fingerprint) {
+			return fmt.Errorf("旧版附件与索引不一致，请核对 %s", st.FromPath)
+		}
+		return nil
+	}
+	for _, st := range steps {
+		if st.Action != ActionRecycle || st.Kind != KindAsset {
+			continue
+		}
+		if exMeta, ok := existing.assetMeta(st.FromPath); ok {
+			if err := checkMeta(st, exMeta); err != nil {
+				return err
+			}
+		}
+		if dbMeta, ok := dbAssets[pathKey(st.FromPath)]; ok {
+			if err := checkMeta(st, dbMeta); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

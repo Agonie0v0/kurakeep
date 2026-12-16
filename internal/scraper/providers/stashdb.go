@@ -50,9 +50,27 @@ func init() {
 // StashDB queries the StashDB GraphQL API.
 type StashDB struct{ *Base }
 
+// normalizeStashBase trims trailing slashes and an optional trailing /graphql
+// segment so both root URLs and /graphql endpoints work without duplication.
+func normalizeStashBase(raw string) string {
+	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if strings.HasSuffix(strings.ToLower(u), "/graphql") {
+		u = strings.TrimRight(u[:len(u)-len("/graphql")], "/")
+	}
+	return u
+}
+
 // NewStashDB builds the StashDB provider.
 func NewStashDB(opts Options) *StashDB {
+	opts.BaseURL = normalizeStashBase(opts.BaseURL)
 	return &StashDB{Base: NewBase(stashName, stashDefaultRoot, opts)}
+}
+
+func (p *StashDB) graphqlURL() string {
+	if base := normalizeStashBase(p.Root); base != "" {
+		return base + "/graphql"
+	}
+	return p.URL("/graphql")
 }
 
 type stashScene struct {
@@ -113,7 +131,7 @@ func (p *StashDB) stashGraphQL(ctx context.Context, query string, vars map[strin
 	if err != nil {
 		return err
 	}
-	resp, err := p.Fetch(ctx, http.MethodPost, p.URL("/graphql"), payload, map[string]string{
+	resp, err := p.Fetch(ctx, http.MethodPost, p.graphqlURL(), payload, map[string]string{
 		"Content-Type": "application/json",
 		"Accept":       "application/json",
 		"ApiKey":       strings.TrimSpace(p.Opts.APIKey),
@@ -155,11 +173,13 @@ func (p *StashDB) Search(ctx context.Context, q Query) ([]metadata.SearchCandida
 	}
 	var scenes []stashScene
 	var err error
+	fpMatched := false
 	if fps := stashFingerprints(q); len(fps) > 0 {
 		scenes, err = p.byFingerprint(ctx, fps)
 		if err != nil {
 			return nil, err
 		}
+		fpMatched = len(scenes) > 0
 	}
 	if len(scenes) == 0 {
 		text := strings.TrimSpace(q.Text)
@@ -183,7 +203,9 @@ func (p *StashDB) Search(ctx context.Context, q Query) ([]metadata.SearchCandida
 			continue
 		}
 		seen[s.ID] = true
-		out = append(out, p.stashMovie(s).ToCandidate())
+		cand := p.stashMovie(s).ToCandidate()
+		cand.FingerprintMatched = fpMatched
+		out = append(out, cand)
 	}
 	return out, nil
 }

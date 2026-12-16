@@ -22,10 +22,26 @@ type workTransfer struct {
 	src                fileIdentity
 	dstParent, dstName string
 	extra              bool
+	copyOnly           bool
 	file               *db.MediaFile
 	asset              *db.MediaAsset
 	local              *storage.LocalClient
 	actionID           int64
+}
+
+func isSharedArtworkAsset(kind, name string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "poster", "thumb", "fanart":
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(name))
+	switch lower {
+	case "poster.jpg", "poster.jpeg", "poster.png",
+		"thumb.jpg", "thumb.jpeg", "thumb.png",
+		"fanart.jpg", "fanart.jpeg", "fanart.png":
+		return true
+	}
+	return false
 }
 
 func (s *Service) planSidecars(ctx context.Context, ic *itemContext, entries []storage.Entry, assets []db.MediaAsset, multiWork bool, stems map[string]bool) ([]workTransfer, []string, error) {
@@ -43,11 +59,19 @@ func (s *Service) planSidecars(ctx context.Context, ic *itemContext, entries []s
 		if a.Kind == "subtitle" || a.Status != "present" {
 			continue
 		}
+		if a.Kind == "nfo" && (a.SourceURL == "local_strm" || a.SourceURL == "metadata_dir") {
+			continue
+		}
 		extra := a.Kind == "extrafanart"
 		name := path.Base(cleanSlash(a.LocalPath))
 		owned := isOwnedItemSidecar(name, ic.item, stems)
+		copyShared := false
 		if multiWork && (!owned || extra) {
-			continue
+			if !extra && isSharedArtworkAsset(a.Kind, name) {
+				copyShared = true
+			} else {
+				continue
+			}
 		}
 		if !extra && !owned && !isSidecarAssetName(name) {
 			continue
@@ -55,7 +79,17 @@ func (s *Service) planSidecars(ctx context.Context, ic *itemContext, entries []s
 		if refs, err := s.db.CountMediaAssetReferences(ctx, a.LocalPath, ic.item.ID); err != nil {
 			return nil, nil, err
 		} else if refs > 0 {
-			continue
+			if !extra && isSharedArtworkAsset(a.Kind, name) {
+				copyShared = true
+			} else {
+				continue
+			}
+		}
+		if copyShared {
+			if _, canCopy := ic.client.(storage.FileCopyClient); !canCopy {
+				warnings = append(warnings, fmt.Sprintf("共享图片 %s 在当前存储不支持复制，已保留在原目录", name))
+				continue
+			}
 		}
 		parent := ic.item.TargetDirID
 		if extra {
@@ -65,7 +99,7 @@ func (s *Service) planSidecars(ctx context.Context, ic *itemContext, entries []s
 			warnings = append(warnings, fmt.Sprintf("附件 %s 缺少原始身份，已保留在原处，请重新扫描", name))
 			continue
 		}
-		plans = append(plans, workTransfer{srcParent: parent, src: fileIdentity{name, a.CloudFileID, a.Size, a.Mtime, a.Fingerprint}, dstName: name, asset: a, extra: extra})
+		plans = append(plans, workTransfer{srcParent: parent, src: fileIdentity{name, a.CloudFileID, a.Size, a.Mtime, a.Fingerprint}, dstName: name, asset: a, extra: extra, copyOnly: copyShared})
 	}
 	return plans, warnings, nil
 }
@@ -136,7 +170,7 @@ func preflightWork(ctx context.Context, client storage.Client, work []workTransf
 		exceptID := ""
 		if op.dstParent == op.srcParent {
 			exceptID = op.src.id
-		} else if isMoveMode(mode) && !strings.EqualFold(op.src.name, op.dstName) {
+		} else if isMoveMode(mode) && !op.copyOnly && !strings.EqualFold(op.src.name, op.dstName) {
 			names = append(names, op.src.name)
 		}
 		for _, name := range names {
@@ -164,10 +198,43 @@ func relocatedID(id, parent, name string) string {
 	return id
 }
 
+func verifyCreatedCopyIdentity(ctx context.Context, client storage.Client, parent string, f *fileIdentity) error {
+	entries, err := client.ListDir(ctx, parent)
+	if err != nil {
+		return err
+	}
+	for _, live := range entries {
+		if live.IsDir || live.Name != f.name || live.ID != f.id {
+			continue
+		}
+		if live.Size != f.size {
+			return fmt.Errorf("%w: %s size mismatch", ErrIdentityConflict, f.name)
+		}
+		if isLocalStorage(client) || f.fp != "" {
+			if !storage.IsContentHash(f.fp) {
+				return fmt.Errorf("%w: %s 缺少整文件哈希", ErrIdentityConflict, f.name)
+			}
+			actual, err := storage.ComputeFileSHA256(ctx, client, live.ID)
+			if err != nil {
+				return fmt.Errorf("%w: %s fingerprint check failed: %v", ErrIdentityConflict, f.name, err)
+			}
+			if !strings.EqualFold(actual, f.fp) {
+				return fmt.Errorf("%w: %s fingerprint mismatch", ErrIdentityConflict, f.name)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("%w: %s 已移动或缺失", ErrIdentityConflict, f.name)
+}
+
 func (op workTransfer) apply(ctx context.Context, client storage.Client, mode string, pacer *storage.Pacer, undo *[]undoTransfer) (fileIdentity, error) {
 	current := op.src
 	if op.srcParent == op.dstParent && current.name == op.dstName {
 		return current, nil
+	}
+	effectiveMode := mode
+	if op.copyOnly {
+		effectiveMode = config.OrganizeModeCopy
 	}
 	spendAndVerify := func(parent, name string) error {
 		if err := pacer.Act(ctx, "重整文件 "+current.name); err != nil {
@@ -183,17 +250,17 @@ func (op workTransfer) apply(ctx context.Context, client storage.Client, mode st
 		_, err := current.verify(ctx, client, parent)
 		return err
 	}
-	if !isMoveMode(mode) {
+	if !isMoveMode(effectiveMode) {
 		if err := spendAndVerify(op.srcParent, op.dstName); err != nil {
 			return current, err
 		}
 		var id string
 		var err error
-		if mode == config.OrganizeModeCopy {
+		if effectiveMode == config.OrganizeModeCopy {
 			id, err = client.(storage.FileCopyClient).CopyFile(ctx, current.id, op.dstParent, op.dstName, nil)
 		} else {
 			link := storage.LinkHard
-			if mode == config.OrganizeModeSymlink {
+			if effectiveMode == config.OrganizeModeSymlink {
 				link = storage.LinkSoft
 			}
 			id, err = client.(storage.FileLinkClient).LinkFile(ctx, current.id, op.dstParent, op.dstName, link, nil)
@@ -201,6 +268,26 @@ func (op workTransfer) apply(ctx context.Context, client storage.Client, mode st
 		if err != nil {
 			return current, err
 		}
+		if strings.TrimSpace(id) == "" {
+			return current, fmt.Errorf("创建副本 %s 失败: 返回空文件 ID", op.dstName)
+		}
+		created := &fileIdentity{
+			name: op.dstName,
+			id:   id,
+			size: current.size,
+			fp:   current.fp,
+		}
+		// Register copy/link cleanup BEFORE ListDir readback so transient ListDir failures
+		// roll back the newly created copy cleanly without stranding duplicates.
+		*undo = append(*undo, func(ctx context.Context) error {
+			return storage.DeleteFileChecked(ctx, client, created.id, nil, "撤销重整副本", func() error {
+				if created.mtime > 0 {
+					_, err := created.verify(ctx, client, op.dstParent)
+					return err
+				}
+				return verifyCreatedCopyIdentity(ctx, client, op.dstParent, created)
+			})
+		})
 		current.id, current.name = id, op.dstName
 		// A copy or symlink can have its own modification time. Its bytes must match.
 		entries, err := client.ListDir(ctx, op.dstParent)
@@ -210,15 +297,10 @@ func (op workTransfer) apply(ctx context.Context, client storage.Client, mode st
 		for _, e := range entries {
 			if e.ID == id && !e.IsDir {
 				current.mtime = e.Mtime
+				created.mtime = e.Mtime
 				break
 			}
 		}
-		*undo = append(*undo, func(ctx context.Context) error {
-			return storage.DeleteFileChecked(ctx, client, current.id, nil, "撤销重整副本", func() error {
-				_, err := current.verify(ctx, client, op.dstParent)
-				return err
-			})
-		})
 		return current, nil
 	}
 	if op.srcParent != op.dstParent {
@@ -262,7 +344,7 @@ func (op workTransfer) apply(ctx context.Context, client storage.Client, mode st
 	return current, nil
 }
 
-func (s *Service) applyWork(ctx context.Context, ic *itemContext, work []workTransfer, assets []db.MediaAsset, mode string, pacer *storage.Pacer) (err error) {
+func (s *Service) applyWork(ctx context.Context, prevRootID int64, ic *itemContext, work []workTransfer, assets []db.MediaAsset, mode string, pacer *storage.Pacer) (err error) {
 	var undo []undoTransfer
 	defer func() {
 		if err == nil {
@@ -325,7 +407,7 @@ func (s *Service) applyWork(ctx context.Context, ic *itemContext, work []workTra
 		}
 	}
 	ic.item.ItemKey = db.CanonicalMediaItemKeyForScope(ic.item.StorageScope, ic.item.TargetDir, workKeyForReorganizedItem(ic.item, files))
-	return s.db.SaveLibraryIndexWithArtifacts(ctx, ic.root, ic.item, files, append(assets, subtitles...), moves)
+	return s.db.SaveLibraryIndexTransfer(ctx, prevRootID, ic.root, ic.item, files, append(assets, subtitles...), moves)
 }
 
 // A configured STRM directory may contain user-owned files. Only relocate

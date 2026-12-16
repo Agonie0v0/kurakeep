@@ -110,9 +110,10 @@ func (e *Engine) assetSharedWithOtherWork(ctx context.Context, mi *db.MediaItem,
 
 func (e *Engine) buildExistingReplacementVersion(ctx context.Context, mi *db.MediaItem, plan *resourcePlan) (replacement.Version, error) {
 	existing := replacement.Version{
-		Number:   firstNonEmpty(mi.Number, plan.Number),
-		Dir:      mi.TargetDir,
-		AssetIDs: make(map[string]string),
+		Number:    firstNonEmpty(mi.Number, plan.Number),
+		Dir:       mi.TargetDir,
+		AssetIDs:  make(map[string]string),
+		AssetMeta: make(map[string]replacement.AssetIdentity),
 	}
 	mediaFiles, err := e.db.ListMediaFiles(ctx, mi.ID)
 	if err != nil {
@@ -126,19 +127,42 @@ func (e *Engine) buildExistingReplacementVersion(ctx context.Context, mi *db.Med
 	if n, cErr := e.db.CountOtherMediaItemsInDir(ctx, mi.ID, mi.TargetDir, mi.TargetDirID); cErr != nil || n > 0 {
 		dirShared = true
 	}
-	addAsset := func(p, id string) {
+	addAsset := func(p, id string, size, mtime int64, fp string) {
 		if strings.TrimSpace(p) == "" || e.assetSharedWithOtherWork(ctx, mi, p, dirShared) {
 			return
 		}
+		if !storage.IsContentHash(fp) {
+			fp = ""
+		}
+		key := p
+		found := false
 		for _, a := range existing.Assets {
 			if strings.EqualFold(a, p) {
-				return
+				key = a
+				found = true
+				break
 			}
 		}
-		existing.Assets = append(existing.Assets, p)
-		if id != "" {
-			existing.AssetIDs[p] = id
+		if !found {
+			existing.Assets = append(existing.Assets, p)
 		}
+		if id != "" && existing.AssetIDs[key] == "" {
+			existing.AssetIDs[key] = id
+		}
+		meta := existing.AssetMeta[key]
+		if meta.ID == "" && id != "" {
+			meta.ID = id
+		}
+		if meta.Size == 0 && size > 0 {
+			meta.Size = size
+		}
+		if meta.Mtime == 0 && mtime != 0 {
+			meta.Mtime = mtime
+		}
+		if meta.Fingerprint == "" && fp != "" {
+			meta.Fingerprint = fp
+		}
+		existing.AssetMeta[key] = meta
 	}
 	for _, f := range mediaFiles {
 		switch f.Kind {
@@ -161,12 +185,12 @@ func (e *Engine) buildExistingReplacementVersion(ctx context.Context, mi *db.Med
 				existing.StrmPath = f.FilePath
 			}
 		case "subtitle", "nfo":
-			addAsset(f.FilePath, f.StorageFileID)
+			addAsset(f.FilePath, f.StorageFileID, f.Size, f.Mtime, f.Fingerprint)
 		}
 	}
 	for _, a := range mediaAssets {
 		if a.Status == "present" && a.LocalPath != "" {
-			addAsset(a.LocalPath, a.CloudFileID)
+			addAsset(a.LocalPath, a.CloudFileID, a.Size, a.Mtime, a.Fingerprint)
 		}
 	}
 	return existing, nil
@@ -453,9 +477,15 @@ func (e *Engine) tryAutoReplaceOnIngest(
 	if len(existing.Files) == 0 {
 		return block("旧版索引缺少目标文件，请重扫媒体库")
 	}
-	for _, f := range existing.Files {
-		if client.BackendName() == config.BackendLocal && !storage.IsContentHash(f.Fingerprint) && (f.Mtime == 0 || f.Size <= 0) {
-			return block("旧版索引缺少文件身份，请核对后重扫媒体库")
+	if client.BackendName() == config.BackendLocal {
+		for _, f := range existing.Files {
+			if cfg.Replacement.AutoReplace {
+				if !storage.IsContentHash(f.Fingerprint) {
+					return block("旧版索引缺少文件内容哈希，请核对后重扫媒体库")
+				}
+			} else if !storage.IsContentHash(f.Fingerprint) && (f.Mtime == 0 || f.Size <= 0) {
+				return block("旧版索引缺少文件身份，请核对后重扫媒体库")
+			}
 		}
 	}
 	incoming := buildIncomingReplacementVersion(unitItem, plan, mi, isPathBased)
@@ -484,6 +514,9 @@ func (e *Engine) tryAutoReplaceOnIngest(
 		cleanup := prepareSourceCleanup(ctx, client, plan.Junk)
 		replRes, execErr := replSvc.Execute(ctx, replPlan, mi.ID)
 		if execErr != nil {
+			if errors.Is(execErr, replacement.ErrNoContentIdentity) {
+				return block(execErr.Error())
+			}
 			return true, false, execErr
 		}
 		junkDeleted := 0
@@ -507,6 +540,9 @@ func (e *Engine) tryAutoReplaceOnIngest(
 	}
 
 	if replPlan.Decision == replacement.DecisionReplace {
+		if cfg.Replacement.AutoReplace && !autoOK && client.BackendName() == config.BackendLocal {
+			return block(firstNonEmpty(autoWhy, "存在缺少内容哈希的本地文件，无法自动洗版，请人工核对"))
+		}
 		reason := "匹配库内已索引作品，等待确认洗版: " + strings.Join(replPlan.Reasons, "; ")
 		if autoWhy != "" && replSvc.ShouldAutoExecute(replPlan) {
 			reason += "（" + autoWhy + "）"

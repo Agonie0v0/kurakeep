@@ -323,20 +323,27 @@ func (c *Cd2Client) Rename(ctx context.Context, id, newName string, pacer *Pacer
 
 // Move moves a file or directory into targetDirID using Rename conflict policy.
 func (c *Cd2Client) Move(ctx context.Context, id, targetDirID string, pacer *Pacer) error {
+	_, err := c.MoveWithResult(ctx, id, targetDirID, pacer)
+	return err
+}
+
+// MoveWithResult moves a file or directory into targetDirID using Rename conflict policy and returns
+// the actual destination path reported in ResultFilePaths when provided by CloudDrive2.
+func (c *Cd2Client) MoveWithResult(ctx context.Context, id, targetDirID string, pacer *Pacer) (string, error) {
 	if err := checkContextCanceled(ctx); err != nil {
-		return err
+		return "", err
 	}
 	if c == nil || c.conn == nil {
-		return &StopRunError{Message: "CloudDrive2 客户端未初始化"}
+		return "", &StopRunError{Message: "CloudDrive2 客户端未初始化"}
 	}
 	srcPath := cleanCD2Path(id)
 	destPath := cleanCD2Path(targetDirID)
 
 	if err := pacer.Act(ctx, "移动: "+path.Base(srcPath)+" -> "+destPath); err != nil {
-		return err
+		return "", err
 	}
 	if pacer != nil && pacer.DryRun {
-		return nil
+		return "", nil
 	}
 
 	callCtx, cancel := c.callContext(ctx)
@@ -349,17 +356,27 @@ func (c *Cd2Client) Move(ctx context.Context, id, targetDirID string, pacer *Pac
 	}
 	var resp fileOperationResult
 	if err := c.conn.Invoke(callCtx, cd2MethodMoveFile, &req, &resp); err != nil {
-		return wrapCloudOpError("CD2 移动失败: "+srcPath, err)
+		return "", wrapCloudOpError("CD2 移动失败: "+srcPath, err)
 	}
 	if !resp.Success {
 		if isCloudNotFoundMessage(resp.ErrorMessage) {
-			return wrapNotFoundError(fmt.Sprintf("CD2 移动失败 (%s -> %s): %s", srcPath, destPath, resp.ErrorMessage), nil)
+			return "", wrapNotFoundError(fmt.Sprintf("CD2 移动失败 (%s -> %s): %s", srcPath, destPath, resp.ErrorMessage), nil)
 		}
-		return &StopRunError{
+		return "", &StopRunError{
 			Message: fmt.Sprintf("CD2 移动失败 (%s -> %s): %s", srcPath, destPath, resp.ErrorMessage),
 		}
 	}
-	return nil
+	for _, raw := range resp.ResultFilePaths {
+		p := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+		if p == "" {
+			continue
+		}
+		if strings.HasPrefix(p, "/") {
+			return cleanCD2Path(p), nil
+		}
+		return joinCD2Path(destPath, p), nil
+	}
+	return "", nil
 }
 
 // Delete removes one or more paths on CloudDrive2.
@@ -787,6 +804,7 @@ func isCD2AlreadyExists(errMsg string) bool {
 }
 
 var _ FileReplaceClient = (*Cd2Client)(nil)
+var _ FileMovePathClient = (*Cd2Client)(nil)
 
 // ReplaceFile applies an OverwritePolicy to a generated file on CloudDrive2 using backup-then-upload with rollback
 // (see ReplaceFile in replace.go).

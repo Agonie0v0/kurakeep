@@ -326,6 +326,8 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Get("/media/roots", s.handleListMediaRoots)
 			priv.Post("/media/roots", s.handleCreateMediaRoot)
 			priv.Put("/media/roots/{id}", s.handleUpdateMediaRoot)
+			priv.Get("/media/roots/{id}/delete-preview", s.handleDeleteMediaRootPreview)
+			priv.Get("/library/roots/{id}/delete-preview", s.handleDeleteMediaRootPreview)
 			priv.Delete("/media/roots/{id}", s.handleDeleteMediaRoot)
 			priv.Post("/media/roots/{id}/scan", s.handleScanMediaRoot)
 
