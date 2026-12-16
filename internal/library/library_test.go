@@ -279,10 +279,13 @@ func TestRootsIncrementalScanAndOfflineProtection(t *testing.T) {
 		t.Fatalf("expected detached item with root_id=0, got %+v err=%v", detached, err)
 	}
 
-	// 5. Re-add root & test confirmed RemoveRoot(deleteFiles=true, confirm=true) deletes root content.
+	// 5. Re-add root, scan it, & test confirmed RemoveRoot(deleteFiles=true, confirm=true) deletes indexed content.
 	root2, err := svc.AddRoot(ctx, RootInput{Name: "TempLib", CategoryID: "jav", Backend: config.BackendLocal, RootPath: libRoot})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := svc.ScanRoot(ctx, root2.ID); err != nil {
+		t.Fatalf("ScanRoot(root2): %v", err)
 	}
 	if err := svc.RemoveRoot(ctx, root2.ID, true, true); err != nil {
 		t.Fatalf("RemoveRoot(deleteFiles=true, confirm=true): %v", err)

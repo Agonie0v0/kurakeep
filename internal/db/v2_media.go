@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/jav"
 )
 
 // LibraryRoot describes a watched or indexed storage root (inbox or library) in KuraKeep 2.0.
@@ -413,6 +415,57 @@ func scanLibraryRootRow(s rowScanner) (LibraryRoot, error) {
 
 // --- Media Items, Versions, Files, Assets ---
 
+// CanonicalMediaItemKey builds the unified canonical media_items.item_key from
+// targetDir and workKey ("work:<normDir>::<lowerWorkKey>"), independent of 1-work vs N-work counts.
+func CanonicalMediaItemKey(targetDir, workKey string) string {
+	normDir := strings.ToLower(normalizeMigrationPath(targetDir))
+	normWork := strings.ToLower(strings.TrimSpace(workKey))
+	if normDir == "" && normWork == "" {
+		return ""
+	}
+	if normDir == "" {
+		return "work:::" + normWork
+	}
+	if normWork == "" {
+		return "work:" + normDir
+	}
+	return "work:" + normDir + "::" + normWork
+}
+
+// WorkKeyFromMediaItem derives a canonical workKey (jav:<NUMBER> or stem:<stem>) from a MediaItem.
+func WorkKeyFromMediaItem(it *MediaItem) string {
+	if it == nil {
+		return ""
+	}
+	if num := strings.TrimSpace(it.Number); num != "" {
+		return "jav:" + strings.ToUpper(num)
+	}
+	if orig := strings.TrimSpace(it.OriginalNumber); orig != "" {
+		return "jav:" + strings.ToUpper(orig)
+	}
+	if title := strings.TrimSpace(it.Title); title != "" {
+		groups := jav.GroupFilesByWork([]string{title + ".mp4"})
+		for _, g := range groups {
+			if len(g.Videos) > 0 && g.WorkKey != "" {
+				return g.WorkKey
+			}
+		}
+		return "stem:" + strings.ToLower(title)
+	}
+	return ""
+}
+
+func isLegacyDirItemKey(k string) bool {
+	lk := strings.ToLower(strings.TrimSpace(k))
+	if strings.HasPrefix(lk, "dir:") {
+		return true
+	}
+	if strings.HasPrefix(lk, "root:") && strings.Contains(lk, ":dir:") {
+		return !strings.Contains(lk, ":jav:") && !strings.Contains(lk, ":stem:")
+	}
+	return false
+}
+
 // UpsertMediaItem inserts or updates a MediaItem keyed by ItemKey.
 func (d *DB) UpsertMediaItem(ctx context.Context, item *MediaItem) error {
 	if item == nil {
@@ -422,7 +475,7 @@ func (d *DB) UpsertMediaItem(ctx context.Context, item *MediaItem) error {
 	item.ItemKey = strings.TrimSpace(item.ItemKey)
 	if item.ItemKey == "" {
 		if normDir := normalizeMigrationPath(item.TargetDir); normDir != "" {
-			item.ItemKey = fmt.Sprintf("dir:%s:%s", item.CategoryID, strings.ToLower(normDir))
+			item.ItemKey = CanonicalMediaItemKey(normDir, WorkKeyFromMediaItem(item))
 		} else if item.Number != "" {
 			item.ItemKey = fmt.Sprintf("num:%s:%s", item.CategoryID, strings.ToUpper(strings.TrimSpace(item.Number)))
 		} else {
@@ -572,6 +625,217 @@ func (d *DB) GetMediaItemByKey(ctx context.Context, key string) (*MediaItem, err
 		return nil, fmt.Errorf("get media item by key %q: %w", key, err)
 	}
 	return &item, nil
+}
+
+// AdoptMediaItemKey updates a MediaItem's item_key in-place when migrating legacy keys to canonical keys.
+func (d *DB) AdoptMediaItemKey(ctx context.Context, id int64, newItemKey string) error {
+	newItemKey = strings.TrimSpace(newItemKey)
+	if id <= 0 || newItemKey == "" {
+		return errors.New("valid media item id and new item_key are required")
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	var ownerID int64
+	err = sqlDB.QueryRowContext(ctx, `SELECT id FROM media_items WHERE item_key = ?`, newItemKey).Scan(&ownerID)
+	if err == nil {
+		if ownerID == id {
+			return nil
+		}
+		return fmt.Errorf("item_key %q already owned by media item %d", newItemKey, ownerID)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check item_key %q: %w", newItemKey, err)
+	}
+	res, err := sqlDB.ExecContext(
+		ctx,
+		`UPDATE media_items SET item_key = ?, updated_at = ? WHERE id = ?`,
+		newItemKey, time.Now().Unix(), id,
+	)
+	if err != nil {
+		return fmt.Errorf("adopt media item key %d -> %q: %w", id, newItemKey, err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// FindMediaItemForDirWork locates an existing MediaItem for (targetDir, workKey/number),
+// matching canonical keys as well as legacy root:<id>:dir:... and dir:<cat>:... keys.
+func (d *DB) FindMediaItemForDirWork(ctx context.Context, rootID int64, targetDir, workKey, number string) (*MediaItem, error) {
+	canonicalKey := CanonicalMediaItemKey(targetDir, workKey)
+	if canonicalKey != "" {
+		it, err := d.GetMediaItemByKey(ctx, canonicalKey)
+		if err == nil {
+			return it, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+
+	normDir := normalizeMigrationPath(targetDir)
+	if normDir == "" {
+		return nil, sql.ErrNoRows
+	}
+	lowerDir := strings.ToLower(normDir)
+	trimmedDir := strings.TrimRight(lowerDir, "/")
+	if trimmedDir == "" {
+		trimmedDir = "/"
+	}
+	lowerWork := strings.ToLower(strings.TrimSpace(workKey))
+	legacyMultiKey := ""
+	if rootID > 0 && lowerWork != "" {
+		legacyMultiKey = fmt.Sprintf("root:%d:dir:%s:%s", rootID, lowerDir, lowerWork)
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	rows, err := sqlDB.QueryContext(
+		ctx,
+		`SELECT`+mediaItemSelectCols+` FROM media_items m
+		WHERE (
+			(LOWER(REPLACE(TRIM(m.target_dir), '\', '/')) = '/' AND ? = '/') OR
+			(LOWER(RTRIM(REPLACE(TRIM(m.target_dir), '\', '/'), '/')) = ?) OR
+			m.item_key = ?
+		)
+		ORDER BY m.id ASC`,
+		lowerDir, trimmedDir, legacyMultiKey,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("find media item for dir work: %w", err)
+	}
+
+	candidates := make([]MediaItem, 0, 4)
+	for rows.Next() {
+		it, scanErr := scanMediaItemRow(rows)
+		if scanErr != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan candidate media item: %w", scanErr)
+		}
+		candidates = append(candidates, it)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	if len(candidates) == 0 {
+		return nil, sql.ErrNoRows
+	}
+
+	wkNum := strings.TrimSpace(number)
+	if wkNum == "" && strings.HasPrefix(lowerWork, "jav:") {
+		wkNum = strings.TrimSpace(workKey[4:])
+	}
+
+	for i := range candidates {
+		c := &candidates[i]
+		if legacyMultiKey != "" && strings.EqualFold(c.ItemKey, legacyMultiKey) {
+			return c, nil
+		}
+		if lowerWork != "" && (strings.HasSuffix(strings.ToLower(c.ItemKey), "::"+lowerWork) || strings.HasSuffix(strings.ToLower(c.ItemKey), ":"+lowerWork)) {
+			return c, nil
+		}
+		if wkNum != "" && (strings.EqualFold(strings.TrimSpace(c.Number), wkNum) || strings.EqualFold(strings.TrimSpace(c.OriginalNumber), wkNum)) {
+			return c, nil
+		}
+	}
+
+	// Fallback for legacy single-dir keys whose number was empty or derived from filenames.
+	for i := range candidates {
+		c := &candidates[i]
+		if !isLegacyDirItemKey(c.ItemKey) {
+			continue
+		}
+		if fRows, ferr := sqlDB.QueryContext(ctx, `SELECT file_name FROM media_files WHERE media_item_id = ? AND kind IN ('video', 'strm', 'file')`, c.ID); ferr == nil {
+			var fnames []string
+			for fRows.Next() {
+				var fn string
+				if fRows.Scan(&fn) == nil && strings.TrimSpace(fn) != "" {
+					fnames = append(fnames, fn)
+				}
+			}
+			fRows.Close()
+			if len(fnames) > 0 {
+				for _, g := range jav.GroupFilesByWork(fnames) {
+					if len(g.Videos) > 0 && strings.EqualFold(g.WorkKey, workKey) {
+						return c, nil
+					}
+				}
+				continue
+			}
+		}
+		if wkNum == "" && strings.TrimSpace(c.Number) == "" {
+			if derived := WorkKeyFromMediaItem(c); derived != "" && strings.EqualFold(derived, workKey) {
+				return c, nil
+			}
+		}
+	}
+	return nil, sql.ErrNoRows
+}
+
+// CountOtherMediaItemsInDir returns how many other media_items (id != excludeID) share targetDir or targetDirID.
+func (d *DB) CountOtherMediaItemsInDir(ctx context.Context, excludeID int64, targetDir, targetDirID string) (int, error) {
+	normDir := strings.ToLower(normalizeMigrationPath(targetDir))
+	trimmedDir := strings.TrimRight(normDir, "/")
+	if trimmedDir == "" && normDir == "/" {
+		trimmedDir = "/"
+	}
+	dirID := strings.TrimSpace(targetDirID)
+	if trimmedDir == "" && dirID == "" {
+		return 0, nil
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return 0, err
+	}
+	defer d.connMu.RUnlock()
+
+	var cnt int
+	switch {
+	case trimmedDir != "" && dirID != "":
+		err = sqlDB.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM media_items
+			WHERE id != ? AND (
+				(LOWER(REPLACE(TRIM(target_dir), '\', '/')) = '/' AND ? = '/') OR
+				LOWER(RTRIM(REPLACE(TRIM(target_dir), '\', '/'), '/')) = ? OR
+				target_dir_id = ?
+			)`,
+			excludeID, normDir, trimmedDir, dirID,
+		).Scan(&cnt)
+	case trimmedDir != "":
+		err = sqlDB.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM media_items
+			WHERE id != ? AND (
+				(LOWER(REPLACE(TRIM(target_dir), '\', '/')) = '/' AND ? = '/') OR
+				LOWER(RTRIM(REPLACE(TRIM(target_dir), '\', '/'), '/')) = ?
+			)`,
+			excludeID, normDir, trimmedDir,
+		).Scan(&cnt)
+	default:
+		err = sqlDB.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM media_items WHERE id != ? AND target_dir_id = ?`,
+			excludeID, dirID,
+		).Scan(&cnt)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("count other media items in dir: %w", err)
+	}
+	return cnt, nil
 }
 
 // QueryMediaItems returns paginated MediaItems matching f and the total count.
@@ -933,6 +1197,26 @@ func (d *DB) UpsertMediaFile(ctx context.Context, f *MediaFile) error {
 		return err
 	}
 	defer d.connMu.RUnlock()
+
+	// Adopt an existing file row for the same (media_item_id, file_name) whose legacy file_key differs
+	// (e.g. "item:<id>:file:<name>" from v1 migration vs "item:<id>:video:<name>" from ScanRoot).
+	if cleanName := strings.TrimSpace(f.FileName); cleanName != "" {
+		var existingID int64
+		var existingKey string
+		findErr := sqlDB.QueryRowContext(
+			ctx,
+			`SELECT id, file_key FROM media_files WHERE media_item_id = ? AND LOWER(file_name) = LOWER(?) LIMIT 1`,
+			f.MediaItemID, cleanName,
+		).Scan(&existingID, &existingKey)
+		if findErr == nil && existingID > 0 && existingKey != f.FileKey {
+			var conflictID int64
+			if cerr := sqlDB.QueryRowContext(ctx, `SELECT id FROM media_files WHERE file_key = ?`, f.FileKey).Scan(&conflictID); cerr == sql.ErrNoRows {
+				if _, uerr := sqlDB.ExecContext(ctx, `UPDATE media_files SET file_key = ? WHERE id = ?`, f.FileKey, existingID); uerr != nil {
+					return fmt.Errorf("adopt media file key %q -> %q: %w", existingKey, f.FileKey, uerr)
+				}
+			}
+		}
+	}
 
 	err = sqlDB.QueryRowContext(
 		ctx,

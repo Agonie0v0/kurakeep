@@ -133,7 +133,8 @@ func (p *Fanza) Search(ctx context.Context, q Query) ([]metadata.SearchCandidate
 	}
 	var firstErr error
 	for _, t := range terms {
-		body, err := p.Get(ctx, p.URL("/search/=/searchstr="+url.PathEscape(t)+"/"), p.headers())
+		searchURL := p.URL("/search/=/searchstr=" + url.PathEscape(t) + "/")
+		body, err := p.Get(ctx, searchURL, p.headers())
 		if err != nil {
 			if errors.Is(err, metadata.ErrNotFound) {
 				continue
@@ -145,6 +146,14 @@ func (p *Fanza) Search(ctx context.Context, q Query) ([]metadata.SearchCandidate
 		}
 		if cands := p.parseSearch(body); len(cands) > 0 {
 			return fanzaSort(cands, terms), nil
+		}
+		if err := checkHTMLBodyError(body, searchURL); err != nil {
+			if errors.Is(err, metadata.ErrNotFound) {
+				continue
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
 	// direct cid probes
@@ -249,7 +258,13 @@ func (p *Fanza) parseDetail(body []byte, cid string) (*metadata.Movie, error) {
 	if err != nil {
 		return nil, err
 	}
-	title := FirstNonEmpty(Text(Find(doc, Tag("h1"), ID("title"))), Text(Find(doc, Tag("h1"))), Meta(doc, "og:title"))
+	pageURL := fanzaDetailURL(p.Root, cid)
+	h1IDTitle := Text(Find(doc, Tag("h1"), ID("title")))
+	h1Title := Text(Find(doc, Tag("h1")))
+	if err := checkHTMLDocError(doc, pageURL, h1IDTitle, h1Title); err != nil {
+		return nil, err
+	}
+	title := FirstNonEmpty(h1IDTitle, h1Title, Meta(doc, "og:title"))
 	if title == "" {
 		return nil, fmt.Errorf("FANZA %s: %w", cid, metadata.ErrNotFound)
 	}
@@ -284,7 +299,7 @@ func (p *Fanza) parseDetail(body []byte, cid string) (*metadata.Movie, error) {
 			}
 		}
 		if len(out) == 0 {
-			if t := Text(n); t != "" && t != "----" && t != "---" {
+			if t := Text(n); t != "" && t != "----" && t != "---" && t != "-" {
 				out = SplitNames(t)
 			}
 		}
@@ -297,20 +312,67 @@ func (p *Fanza) parseDetail(body []byte, cid string) (*metadata.Movie, error) {
 		}
 		return v[0]
 	}
-	rawNo := Text(get("品番"))
+	rawNo := strings.TrimSpace(Text(get("品番")))
+	if rawNo == "-" || rawNo == "---" || rawNo == "----" {
+		rawNo = ""
+	}
 	number := fanzaCidToNumber(FirstNonEmpty(rawNo, cid))
 	genres := names(get("ジャンル"))
 	summary := FirstNonEmpty(Text(Find(doc, Tag("div"), Class("lh4"))), Text(Find(doc, Tag("p"), Class("mg-b20"))), Meta(doc, "og:description"), Meta(doc, "description"))
 	date := NormDate(Text(get("配信開始日", "商品発売日", "発売日")))
+	actors := names(get("出演者"))
+	maker := one(get("メーカー"))
+	label := one(get("レーベル"))
+	series := one(get("シリーズ"))
+	runtime := ParseMinutes(Text(get("収録時間")))
+
+	// sample images
+	var samples []string
+	sampleBlock := Find(doc, ID("sample-image-block"))
+	block := sampleBlock
+	if block == nil {
+		block = doc
+	}
+	for _, img := range FindAll(block, Tag("img")) {
+		src := FirstNonEmpty(Attr(img, "data-lazy"), Attr(img, "src"))
+		if sm := fanzaSampleRe.FindStringSubmatch(src); sm != nil && strings.HasPrefix(sm[2], cid) {
+			samples = append(samples, p.Abs(sm[1]+sm[2]+"jp-"+sm[3]+".jpg"))
+		}
+	}
+	samples = metadata.UniqueStrings(samples)
+
+	// Require genuine product evidence so non-product HTTP 200 HTML never backfills cid into a fake movie.
+	evidenceFields := 0
+	if date != "" {
+		evidenceFields++
+	}
+	if len(actors) > 0 {
+		evidenceFields++
+	}
+	if len(genres) > 0 {
+		evidenceFields++
+	}
+	if maker != "" || label != "" || series != "" {
+		evidenceFields++
+	}
+	if runtime > 0 {
+		evidenceFields++
+	}
+	hasProductStructure := len(rows) > 0 || sampleBlock != nil || len(samples) > 0
+	if rawNo == "" && evidenceFields < 2 && !(strings.TrimSpace(h1IDTitle) != "" && hasProductStructure) {
+		return nil, fmt.Errorf("FANZA %s: no product evidence: %w", cid, metadata.ErrNotFound)
+	}
+
 	m := &metadata.Movie{
 		ID: cid, Number: number, OriginalNumber: FirstNonEmpty(rawNo, cid),
-		Provider: p.Name(), Homepage: fanzaDetailURL(p.Root, cid),
-		Director: one(get("監督")), Actors: names(get("出演者")),
-		Maker: one(get("メーカー")), Label: one(get("レーベル")), Series: one(get("シリーズ")),
+		Provider: p.Name(), Homepage: pageURL,
+		Director: one(get("監督")), Actors: actors,
+		Maker: maker, Label: label, Series: series,
 		Genres: genres, Tags: append([]string(nil), genres...),
-		Runtime: ParseMinutes(Text(get("収録時間"))), ReleaseDate: date,
+		Runtime: runtime, ReleaseDate: date,
 		Summary: summary, OriginalSummary: summary,
-		SourceIDs: map[string]string{p.Name(): cid},
+		SourceIDs:   map[string]string{p.Name(): cid},
+		ExtraFanart: samples,
 	}
 	m.Title = StripTitleNumber(title, number)
 	m.OriginalTitle = m.Title
@@ -329,19 +391,6 @@ func (p *Fanza) parseDetail(body []byte, cid string) (*metadata.Movie, error) {
 	if sc := Text(Find(doc, Class("d-review__average"))); sc != "" {
 		m.Score = ParseScore(sc)
 	}
-	// sample images
-	var samples []string
-	block := Find(doc, ID("sample-image-block"))
-	if block == nil {
-		block = doc
-	}
-	for _, img := range FindAll(block, Tag("img")) {
-		src := FirstNonEmpty(Attr(img, "data-lazy"), Attr(img, "src"))
-		if sm := fanzaSampleRe.FindStringSubmatch(src); sm != nil && strings.HasPrefix(sm[2], cid) {
-			samples = append(samples, p.Abs(sm[1]+sm[2]+"jp-"+sm[3]+".jpg"))
-		}
-	}
-	m.ExtraFanart = metadata.UniqueStrings(samples)
 	return m, nil
 }
 

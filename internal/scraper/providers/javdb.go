@@ -67,6 +67,11 @@ func javdbCheck(resp *Response, body []byte) error {
 	if strings.Contains(lower, "<title>just a moment") || strings.Contains(lower, "<title>attention required") {
 		return &HTTPError{Status: 403, URL: resp.URL, Snippet: "JAVDB Cloudflare challenge"}
 	}
+	if doc, err := ParseHTML(body); err == nil {
+		if err := checkHTMLDocError(doc, resp.URL, Text(Find(doc, Tag("h2"), Class("title")))); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

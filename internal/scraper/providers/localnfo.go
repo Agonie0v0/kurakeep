@@ -211,6 +211,9 @@ func nfoFilesIn(dir string, terms []string) []string {
 
 // Search finds nfo files next to the media file (q.Dir) and in the configured roots.
 func (p *LocalNFO) Search(ctx context.Context, q Query) ([]metadata.SearchCandidate, error) {
+	if strings.TrimSpace(q.Dir) == "" && len(p.roots) == 0 {
+		return nil, ErrProviderSkipped
+	}
 	terms := q.Terms()
 	var out []metadata.SearchCandidate
 	seen := map[string]bool{}

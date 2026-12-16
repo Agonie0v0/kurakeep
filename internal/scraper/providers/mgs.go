@@ -102,6 +102,9 @@ func (p *Mgs) fetchDetailPage(ctx context.Context, code string) (*Response, erro
 	if strings.Contains(resp.URL, "age_check") || strings.Contains(resp.URL, "/agecheck") {
 		return nil, &HTTPError{Status: 403, URL: resp.URL, Snippet: "MGS age check wall"}
 	}
+	if err := checkHTMLBodyError(resp.Body, resp.URL); err != nil {
+		return nil, err
+	}
 	return resp, nil
 }
 
@@ -131,6 +134,9 @@ func (p *Mgs) Search(ctx context.Context, q Query) ([]metadata.SearchCandidate, 
 		}
 		m, err := p.parseDetail(ctx, resp.Body, code, false)
 		if err != nil {
+			if e := note(err); e != nil {
+				return nil, e
+			}
 			continue
 		}
 		return []metadata.SearchCandidate{m.ToCandidate()}, nil
@@ -139,7 +145,8 @@ func (p *Mgs) Search(ctx context.Context, q Query) ([]metadata.SearchCandidate, 
 		if i >= 3 {
 			break
 		}
-		body, err := p.Get(ctx, p.QueryURL("/search/cSearch.php", url.Values{"search_word": {t}, "type": {"top"}}), p.headers())
+		searchURL := p.QueryURL("/search/cSearch.php", url.Values{"search_word": {t}, "type": {"top"}})
+		body, err := p.Get(ctx, searchURL, p.headers())
 		if err != nil {
 			if e := note(err); e != nil {
 				return nil, e
@@ -148,6 +155,11 @@ func (p *Mgs) Search(ctx context.Context, q Query) ([]metadata.SearchCandidate, 
 		}
 		if c := p.parseSearch(body); len(c) > 0 {
 			return c, nil
+		}
+		if err := checkHTMLBodyError(body, searchURL); err != nil {
+			if e := note(err); e != nil {
+				return nil, e
+			}
 		}
 	}
 	return nil, firstErr
@@ -211,7 +223,11 @@ func (p *Mgs) parseDetail(ctx context.Context, body []byte, code string, withTra
 	if err != nil {
 		return nil, err
 	}
-	title := Text(Find(doc, Tag("h1"), Class("tag")))
+	h1Tag := Text(Find(doc, Tag("h1"), Class("tag")))
+	if err := checkHTMLDocError(doc, mgsDetailURL(p.Root, code), h1Tag); err != nil {
+		return nil, err
+	}
+	title := h1Tag
 	if title == "" {
 		return nil, fmt.Errorf("MGS %s: %w", code, metadata.ErrNotFound)
 	}

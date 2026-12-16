@@ -24,6 +24,7 @@ type fakeEmbyClient struct {
 	mu             sync.Mutex
 	personsByName  map[string]*emby.Person
 	personsByID    map[string]emby.Person
+	itemPeople     map[string][]emby.PersonRef
 	findErrByName  map[string]error
 	imagesByID     map[string][]byte
 	fetchImgErr    map[string]error
@@ -38,6 +39,7 @@ func newFakeEmbyClient() *fakeEmbyClient {
 		configured:     true,
 		personsByName:  make(map[string]*emby.Person),
 		personsByID:    make(map[string]emby.Person),
+		itemPeople:     make(map[string][]emby.PersonRef),
 		findErrByName:  make(map[string]error),
 		imagesByID:     make(map[string][]byte),
 		fetchImgErr:    make(map[string]error),
@@ -81,6 +83,18 @@ func (f *fakeEmbyClient) GetPerson(ctx context.Context, personID string) (emby.P
 		return emby.Person{}, emby.ErrPersonNotFound
 	}
 	return p, nil
+}
+
+func (f *fakeEmbyClient) GetItemPeople(ctx context.Context, itemID string) ([]emby.PersonRef, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	people := f.itemPeople[itemID]
+	out := make([]emby.PersonRef, len(people))
+	copy(out, people)
+	return out, nil
 }
 
 func (f *fakeEmbyClient) FetchImageWithWidth(ctx context.Context, itemID, _ string, _ int) ([]byte, string, error) {
@@ -551,5 +565,78 @@ func TestEmbyBackfillConcurrencyAndCancel(t *testing.T) {
 	}
 	if _, err := defSvc.SyncFromLibrary(ctx); !errors.Is(err, ErrDBNotInitialized) {
 		t.Fatalf("expected ErrDBNotInitialized for nil DB, got %v", err)
+	}
+}
+
+func TestEmbyTargetedBackfillPushesBioAndAvatarEvenWhenOnlyMissing(t *testing.T) {
+	fake := newFakeEmbyClient()
+	svc, database, _ := openTestService(t, fake)
+	ctx := context.Background()
+
+	// Local actor already marked "synced" locally with bio, TMDB ID, and cached avatar,
+	// while Emby's Person record currently lacks overview and primary image!
+	targetActor, err := svc.UpsertActor(ctx, ActorInput{
+		Name:   "三上悠亚",
+		Bio:    "Local Bio To Push",
+		TMDBID: "9001",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localJPEG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 4, 5, 6}
+	if err := svc.writeActorAvatar(targetActor.ID, localJPEG); err != nil {
+		t.Fatal(err)
+	}
+	targetDB, _ := database.GetActor(ctx, targetActor.ID)
+	targetDB.AvatarCache = svc.actorAvatarRelPath(targetActor.ID)
+	targetDB.EmbyPersonID = "ep-yua"
+	targetDB.EmbySyncStatus = "synced"
+	if err := database.UpsertActor(ctx, targetDB); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unrelated actor in DB must NOT be touched when targeting EmbyItemID="item-99".
+	if _, err := svc.UpsertActor(ctx, ActorInput{Name: "UnrelatedActor", Bio: "Should Not Push"}); err != nil {
+		t.Fatal(err)
+	}
+	fake.personsByName["UnrelatedActor"] = &emby.Person{ID: "ep-other", Name: "UnrelatedActor"}
+
+	fake.personsByID["ep-yua"] = emby.Person{
+		ID:              "ep-yua",
+		Name:            "三上悠亚",
+		Overview:        "",
+		HasPrimaryImage: false,
+	}
+	fake.itemPeople["item-99"] = []emby.PersonRef{
+		{ID: "ep-yua", Name: "三上悠亚", Type: "Actor"},
+	}
+
+	st, err := svc.StartEmbyBackfill(ctx, EmbyBackfillOptions{
+		EmbyItemID:  "item-99",
+		OnlyMissing: true,
+		PushToEmby:  true,
+	})
+	if err != nil {
+		t.Fatalf("StartEmbyBackfill(EmbyItemID): %v", err)
+	}
+	if st.Total != 1 {
+		t.Fatalf("expected targeted backfill total=1, got %+v", st)
+	}
+	if err := svc.WaitEmbyBackfill(ctx); err != nil {
+		t.Fatalf("WaitEmbyBackfill: %v", err)
+	}
+
+	done := svc.GetEmbySyncStatus()
+	if done.Synced != 1 || done.Failed != 0 {
+		t.Fatalf("expected synced=1 failed=0, got %+v", done)
+	}
+	if upd, ok := fake.updatedMeta["ep-yua"]; !ok || upd.Overview == nil || *upd.Overview != "Local Bio To Push" || upd.ProviderIDs["Tmdb"] != "9001" {
+		t.Fatalf("expected bio & TMDB ID pushed back to Emby even with OnlyMissing=true, got %+v", fake.updatedMeta["ep-yua"])
+	}
+	if img := fake.uploadedImages["ep-yua"]; !slices.Equal(img, localJPEG) {
+		t.Fatalf("expected avatar pushed back to Emby, got %v", img)
+	}
+	if _, touched := fake.updatedMeta["ep-other"]; touched {
+		t.Fatalf("unrelated actor should not have been targeted: %+v", fake.updatedMeta)
 	}
 }

@@ -473,3 +473,34 @@ func (c *Client) HandleWebhookItemAdded(ctx context.Context, payload []byte) (st
 	}
 	return itemID, nil
 }
+
+// GetItemPeople fetches the cast/crew People list for an Emby item via /Items?Ids=<itemID>&Fields=People.
+func (c *Client) GetItemPeople(ctx context.Context, itemID string) ([]PersonRef, error) {
+	id := strings.TrimSpace(itemID)
+	if !validItemIDRegex.MatchString(id) {
+		return nil, fmt.Errorf("%w: 非法的条目 ID", ErrInvalidImageParam)
+	}
+	if err := c.checkReady(); err != nil {
+		return nil, err
+	}
+	params := url.Values{}
+	params.Set("Ids", id)
+	params.Set("Fields", "People")
+	body, err := c.doGetJSON(ctx, c.opts.BaseURL+"/Items?"+params.Encode())
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Items []struct {
+			ID     string             `json:"Id"`
+			People []embyBrowsePerson `json:"People"`
+		} `json:"Items"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		return nil, errors.New("解析 Emby 条目演员列表失败")
+	}
+	if len(env.Items) == 0 {
+		return nil, nil
+	}
+	return extractPeopleRefs(env.Items[0].People), nil
+}

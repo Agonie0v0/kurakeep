@@ -234,6 +234,10 @@ func TestMigrateV111IdempotentAndBackupRestore(t *testing.T) {
 	if err != nil || total != 1 || len(items) != 1 || items[0].Number != "SSIS-001" || !items[0].HasSubtitle || items[0].QualityTier != "4K" {
 		t.Fatalf("QueryMediaItems(Actor=三上悠亚) = (%+v, total=%d, err=%v)", items, total, err)
 	}
+	wantKey := CanonicalMediaItemKey("/lib/jav/三上悠亚/SSIS-001 三上精选", "jav:SSIS-001")
+	if items[0].ItemKey != wantKey {
+		t.Fatalf("expected canonical ItemKey %q, got %q", wantKey, items[0].ItemKey)
+	}
 	files, err := database.ListMediaFiles(ctx, items[0].ID)
 	if err != nil || len(files) != 2 || files[0].Kind != "subtitle" && files[1].Kind != "subtitle" {
 		t.Fatalf("ListMediaFiles mismatch: %+v err=%v", files, err)

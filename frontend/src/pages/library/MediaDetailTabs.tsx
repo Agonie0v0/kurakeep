@@ -27,7 +27,7 @@ import {
   Skeleton,
   TableWrap,
 } from '../../components/ui';
-import { api, buildMediaArtworkUrl } from '../../lib/api';
+import { api, buildMediaArtworkUrl, type NFODeliveryResult } from '../../lib/api';
 import { formatBytes } from '../../lib/format';
 import { usePrivacyMode } from '../../lib/theme';
 import type {
@@ -59,6 +59,7 @@ export function NfoTabPanel({
   const [error, setError] = useState('');
   const [docInfo, setDocInfo] = useState<NFODocumentView['document']>(null);
   const [xml, setXml] = useState('');
+  const [delivery, setDelivery] = useState<NFODeliveryResult | null>(null);
 
   const loadNfo = useCallback(async () => {
     setLoading(true);
@@ -75,6 +76,7 @@ export function NfoTabPanel({
   }, [itemId]);
 
   useEffect(() => {
+    setDelivery(null);
     void loadNfo();
   }, [loadNfo]);
 
@@ -87,7 +89,27 @@ export function NfoTabPanel({
     try {
       const updated = await api.updateMediaItemNFO(itemId, xml);
       onDetailUpdated(updated);
-      toast.success('movie.nfo 已保存并同步元数据');
+      const del = updated.nfo_delivery ?? null;
+      setDelivery(del);
+      const status = del?.status;
+      if (!status || status === 'synced') {
+        toast.success('movie.nfo 已保存并同步元数据');
+      } else if (status === 'failed') {
+        toast.error(
+          'NFO 已保存到数据库，但写入磁盘失败',
+          del?.warnings?.join('；') || undefined,
+        );
+      } else if (status === 'partial') {
+        toast.warning(
+          'NFO 已保存到数据库，部分目标写入存在警告',
+          del?.warnings?.join('；') || undefined,
+        );
+      } else {
+        toast.warning(
+          'NFO 仅保存在数据库缓存中（未配置写入目标）',
+          del?.warnings?.join('；') || undefined,
+        );
+      }
       void loadNfo();
     } catch (err) {
       toast.error('保存 NFO 失败', err instanceof Error ? err.message : undefined);
@@ -115,6 +137,49 @@ export function NfoTabPanel({
       {error ? (
         <Callout tone="danger" title="读取 NFO 失败">
           {error}
+        </Callout>
+      ) : null}
+
+      {delivery && delivery.status !== 'synced' ? (
+        <Callout
+          tone={delivery.status === 'failed' ? 'danger' : 'warn'}
+          icon={<AlertTriangle size={16} />}
+          title={
+            delivery.status === 'failed'
+              ? 'NFO 已保存到数据库，但写入磁盘失败'
+              : delivery.status === 'partial'
+                ? 'NFO 已保存到数据库，部分目标写入存在警告'
+                : 'NFO 仅保存在数据库缓存中（未写入磁盘）'
+          }
+          data-testid="pro-nfo-delivery-callout"
+          actions={
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={saving}
+              onClick={() => void handleSave()}
+              data-testid="pro-nfo-retry-btn"
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              重试写入磁盘
+            </Button>
+          }
+        >
+          <div className="u-grid u-gap-1 t-meta">
+            <div>
+              状态：<code className="mono">{delivery.status}</code>
+              {delivery.written_targets && delivery.written_targets.length > 0
+                ? ` · 已写入：${delivery.written_targets.join(', ')}`
+                : ' · 已写入 0 个目标'}
+            </div>
+            {delivery.warnings && delivery.warnings.length > 0 ? (
+              <ul className="u-m-0 u-pl-4">
+                {delivery.warnings.map((w, idx) => (
+                  <li key={idx}>{w}</li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
         </Callout>
       ) : null}
 

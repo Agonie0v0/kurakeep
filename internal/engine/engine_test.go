@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Agonie0v0/kurakeep/internal/ai"
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
@@ -674,6 +675,7 @@ func TestMixedInboxRoutingJavAndCnWithMultiPartsAndSubtitles(t *testing.T) {
 			cfg.Engine.DryRun = false
 			cfg.Engine.SettleMinutes = 10
 			cfg.Engine.MinVideoMB = 50
+			cfg.Engine.ProtectUnknownFiles = false
 			if err := database.SaveConfig(context.Background(), cfg); err != nil {
 				t.Fatalf("SaveConfig error = %v", err)
 			}
@@ -1164,12 +1166,21 @@ func TestCnAiAdvisorPickMainAndRefineTitle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunOnce error = %v", err)
 	}
-	if rec.CnCount != 1 || rec.AiCalls != 2 || rec.AiFailures != 0 {
-		t.Fatalf("unexpected AI run stats: %+v", rec)
+	if rec.CnCount != 2 || rec.AiCalls != 1 || rec.AiFailures != 0 {
+		t.Fatalf("unexpected multi-work split AI run stats: %+v", rec)
 	}
 	got := testNames(ms.listChildrenByPath("/media/cn/2025-02-14 酒店高清完整版"))
 	if !slices.Equal(got, []string{"2025-02-14 酒店高清完整版.mp4"}) {
 		t.Fatalf("AI refined target files = %v", got)
+	}
+	// Verify PickMainIndex selects the AI-picked main video and never marks extra qualifying video as junk.
+	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
+	plan, pErr := buildResourcePlan(context.Background(), storage.Entry{ID: dir, Name: "新建文件夹", IsDir: true}, []storage.Entry{
+		{ID: dir + "/ad_promo_video.mp4", Name: "ad_promo_video.mp4", Size: 100 * 1024 * 1024, Mtime: settledMtime},
+		{ID: dir + "/小美.mp4", Name: "小美.mp4", Size: 80 * 1024 * 1024, Mtime: settledMtime},
+	}, "cn", cfg, nil, advisor, planOptions{AllowAI: true})
+	if pErr != nil || !plan.AiUsed || !plan.NeedsReview || len(plan.Junk) != 0 || len(plan.ProtectedFiles) != 1 {
+		t.Fatalf("expected AI PickMainIndex with extra video protected (never junk), got %+v err=%v", plan, pErr)
 	}
 }
 
@@ -1288,6 +1299,7 @@ func TestCnFolderKeywordWithSerialSubfiles(t *testing.T) {
 	cfg.CnLibrary = "/media/cn"
 	cfg.Engine.DryRun = false
 	cfg.Engine.MinVideoMB = 50
+	cfg.Engine.ProtectUnknownFiles = false
 	if err := database.SaveConfig(context.Background(), cfg); err != nil {
 		t.Fatalf("SaveConfig error = %v", err)
 	}

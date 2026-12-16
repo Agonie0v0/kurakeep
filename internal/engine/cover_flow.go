@@ -149,8 +149,15 @@ func (e *Engine) executeIngestWithCover(
 
 	var planSnapshotID int64
 	if !dryRun && e.db != nil {
-		sourceKey := fmt.Sprintf("%s:%s:%s", effectiveBackendName(cfg, client), plan.MediaType, normalizeSourceID(effectiveBackendName(cfg, client), entry.ID))
-		planSnapshotID = e.saveOrganizePlanSnapshot(ctx, runID, sourceKey, plan.OrganizeMode, "planned", sourcePath, plan, false)
+		backend := effectiveBackendName(cfg, client)
+		sourceKey := fmt.Sprintf("%s:%s:%s", backend, plan.MediaType, normalizeSourceID(backend, entry.ID))
+		planSnapshotID = e.saveOrganizePlanSnapshot(ctx, runID, sourceKey, "planned", planSnapshotInput{
+			Cfg:        cfg,
+			Backend:    backend,
+			Entry:      entry,
+			Plan:       plan,
+			SourcePath: sourcePath,
+		}, false)
 	}
 
 	execRes, err := e.executeStoragePlan(ctx, cfg, client, pacer, entry, targetLibID, plan, runID, reserved)

@@ -854,34 +854,68 @@ func (d *DB) InsertHistory(ctx context.Context, item *HistoryItem) error {
 	}
 	defer d.connMu.RUnlock()
 
-	res, err := sqlDB.ExecContext(
-		ctx,
-		`INSERT INTO history (
-			run_id, ts, dry_run, media_type, action, original_name, source_path,
-			jav_number, jav_provider, jav_id, jav_title, jav_actors, jav_cover_url,
-			jav_suffix, target_dir, kept_files, deleted_files, ai_used, message,
-			cover_file, cover_source, target_dir_id, primary_file_id,
-			file_size, quality_tier, quality_json, fingerprint, suspect_reason,
-			last_checked_at, link_status, emby_status,
-			user_rating, user_tags, emby_item_id
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		item.RunID, item.Ts, boolToInt(item.DryRun), item.MediaType, item.Action,
-		item.OriginalName, item.SourcePath, item.JavNumber, item.JavProvider,
-		item.JavID, item.JavTitle, actorsJSON, item.JavCoverURL, item.JavSuffix,
-		item.TargetDir, keptJSON, deletedJSON, boolToInt(item.AiUsed), item.Message,
-		item.CoverFile, item.CoverSource, item.TargetDirID, item.PrimaryFileID,
-		item.FileSize, item.QualityTier, item.QualityJSON, item.Fingerprint, item.SuspectReason,
-		item.LastCheckedAt, item.LinkStatus, item.EmbyStatus,
-		item.UserRating, userTagsJSON, strings.TrimSpace(item.EmbyItemID),
-	)
-	if err != nil {
-		return fmt.Errorf("insert history: %w", err)
+	act := strings.ToLower(strings.TrimSpace(item.Action))
+	shouldSyncV2 := !item.DryRun && (act == "ingested" || act == "replaced")
+	execHistoryInsert := func(exec interface {
+		ExecContext(context.Context, string, ...any) (sql.Result, error)
+	}) (int64, error) {
+		res, execErr := exec.ExecContext(
+			ctx,
+			`INSERT INTO history (
+				run_id, ts, dry_run, media_type, action, original_name, source_path,
+				jav_number, jav_provider, jav_id, jav_title, jav_actors, jav_cover_url,
+				jav_suffix, target_dir, kept_files, deleted_files, ai_used, message,
+				cover_file, cover_source, target_dir_id, primary_file_id,
+				file_size, quality_tier, quality_json, fingerprint, suspect_reason,
+				last_checked_at, link_status, emby_status,
+				user_rating, user_tags, emby_item_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			item.RunID, item.Ts, boolToInt(item.DryRun), item.MediaType, item.Action,
+			item.OriginalName, item.SourcePath, item.JavNumber, item.JavProvider,
+			item.JavID, item.JavTitle, actorsJSON, item.JavCoverURL, item.JavSuffix,
+			item.TargetDir, keptJSON, deletedJSON, boolToInt(item.AiUsed), item.Message,
+			item.CoverFile, item.CoverSource, item.TargetDirID, item.PrimaryFileID,
+			item.FileSize, item.QualityTier, item.QualityJSON, item.Fingerprint, item.SuspectReason,
+			item.LastCheckedAt, item.LinkStatus, item.EmbyStatus,
+			item.UserRating, userTagsJSON, strings.TrimSpace(item.EmbyItemID),
+		)
+		if execErr != nil {
+			return 0, fmt.Errorf("insert history: %w", execErr)
+		}
+		id, idErr := res.LastInsertId()
+		if idErr != nil {
+			return 0, fmt.Errorf("history last insert id: %w", idErr)
+		}
+		return id, nil
 	}
-	id, err := res.LastInsertId()
+
+	if !shouldSyncV2 {
+		id, err := execHistoryInsert(sqlDB)
+		if err != nil {
+			return err
+		}
+		item.ID = id
+		return nil
+	}
+
+	tx, err := sqlDB.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("history last insert id: %w", err)
+		return fmt.Errorf("begin insert history tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	id, err := execHistoryInsert(tx)
+	if err != nil {
+		return err
 	}
 	item.ID = id
+
+	if err := syncHistoryItemToV2Tx(ctx, tx, *item, time.Now().Unix(), true); err != nil {
+		return fmt.Errorf("sync history %d to v2 media: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit insert history tx: %w", err)
+	}
 	return nil
 }
 

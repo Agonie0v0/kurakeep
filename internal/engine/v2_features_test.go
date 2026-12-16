@@ -470,6 +470,7 @@ func TestV2MultiWorkSplittingAndUnknownFileProtection(t *testing.T) {
 	ms.addFile(pack, "SSIS-001.zh.srt", 2048, settledMtime)
 	ms.addFile(pack, "HEYZO-3120.mp4", 300<<20, settledMtime)
 	ms.addFile(pack, "readme.txt", 128, settledMtime)
+	ms.addFile(pack, "promo.url", 128, settledMtime)
 	protectedZip := ms.addFile(pack, "bonus.zip", 1024*1024, settledMtime)
 
 	// Case 2: Single work in jav_inbox with an unmatched stray qualifying video -> ProtectUnknownFiles triggers review without splitting or deleting.
@@ -507,11 +508,11 @@ func TestV2MultiWorkSplittingAndUnknownFileProtection(t *testing.T) {
 	if rec.JavCount != 2 || rec.ReviewCount != 1 {
 		t.Fatalf("expected JavCount=2 ReviewCount=1, got %+v", rec)
 	}
-	if !ms.exists(protectedZip) || !ms.exists(strayVid) {
-		t.Fatalf("unknown non-junk bonus.zip and stray_unmatched.mp4 must be protected and never deleted")
+	if !ms.exists(protectedZip) || !ms.exists(strayVid) || !ms.exists("/dl/合集包_SSIS-001_HEYZO-3120/readme.txt") {
+		t.Fatalf("unknown non-junk bonus.zip, readme.txt and stray_unmatched.mp4 must be protected and never deleted")
 	}
-	if ms.exists("/dl/合集包_SSIS-001_HEYZO-3120/readme.txt") {
-		t.Fatalf("known junk readme.txt should be cleaned")
+	if ms.exists("/dl/合集包_SSIS-001_HEYZO-3120/promo.url") {
+		t.Fatalf("known junk promo.url should be cleaned")
 	}
 	if got := testNames(ms.listChildrenByPath("/media/jav/三上悠亚/SSIS-001 日本語タイトル")); len(got) != 2 {
 		t.Fatalf("expected SSIS-001 split video + sub in target dir, got %v", got)

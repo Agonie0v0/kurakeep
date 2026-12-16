@@ -36,6 +36,7 @@ type EmbyClient interface {
 	Configured() bool
 	FindPersonByName(ctx context.Context, name string) (*emby.Person, error)
 	GetPerson(ctx context.Context, personID string) (emby.Person, error)
+	GetItemPeople(ctx context.Context, itemID string) ([]emby.PersonRef, error)
 	FetchImageWithWidth(ctx context.Context, itemID, kind string, maxWidth int) ([]byte, string, error)
 	UpdatePersonMetadata(ctx context.Context, personID string, upd emby.PersonMetadataUpdate) error
 	UploadPersonImage(ctx context.Context, personID, imageType string, data []byte, contentType string) error

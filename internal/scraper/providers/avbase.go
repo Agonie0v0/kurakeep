@@ -143,7 +143,8 @@ func (p *Avbase) MatchURL(raw string) (string, bool) {
 func (p *Avbase) Search(ctx context.Context, q Query) ([]metadata.SearchCandidate, error) {
 	terms := q.Terms()
 	for _, t := range terms {
-		body, err := p.Get(ctx, p.QueryURL("/works", url.Values{"q": {t}}), nil)
+		searchURL := p.QueryURL("/works", url.Values{"q": {t}})
+		body, err := p.Get(ctx, searchURL, nil)
 		if err != nil {
 			if errors.Is(err, metadata.ErrNotFound) {
 				continue
@@ -152,6 +153,12 @@ func (p *Avbase) Search(ctx context.Context, q Query) ([]metadata.SearchCandidat
 		}
 		cands := p.parseSearch(body)
 		if len(cands) == 0 {
+			if err := checkHTMLBodyError(body, searchURL); err != nil {
+				if errors.Is(err, metadata.ErrNotFound) {
+					continue
+				}
+				return nil, err
+			}
 			continue
 		}
 		sort.SliceStable(cands, func(i, j int) bool {
@@ -253,6 +260,9 @@ func (p *Avbase) GetMovie(ctx context.Context, id string) (*metadata.Movie, erro
 	// HTML fallback
 	doc, err := ParseHTML(body)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkHTMLDocError(doc, home); err != nil {
 		return nil, err
 	}
 	title := FirstNonEmpty(Text(Find(doc, Tag("h1"))), Meta(doc, "og:title"))

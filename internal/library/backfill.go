@@ -424,7 +424,12 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 			if merr != nil {
 				stepErr = merr
 			} else {
-				stepErr = s.persistAndDeliverNFO(ctx, ic, xmlBytes, state.OverwritePolicy)
+				delRes, nerr := s.persistAndDeliverNFO(ctx, ic, xmlBytes, state.OverwritePolicy)
+				if nerr != nil {
+					stepErr = nerr
+				} else if delRes != nil && len(delRes.WrittenTargets) == 0 {
+					stepErr = fmt.Errorf("%s", firstNonEmpty(strings.Join(delRes.Warnings, "; "), "movie.nfo delivery skipped"))
+				}
 			}
 		case "subtitle":
 			cands, _, serr := s.SearchOnlineSubtitles(ctx, ic.item.ID, SubtitleSearchQuery{

@@ -585,7 +585,7 @@ func TestAudit_SourceDirSafety115NestedLibraryAndNewArrivedEpisode(t *testing.T)
 		containerDir := ms.addDir(inboxID, "嵌套容器目录", 100)
 		nestedCnLib := ms.addDir(containerDir, "国产目标库", 100)
 		existingMovie := ms.addFile(nestedCnLib, "库内珍藏.mp4", 80*1024*1024, 100)
-		smallTxt := ms.addFile(containerDir, "readme.txt", 128, 100)
+		smallTxt := ms.addFile(containerDir, "promo.url", 128, 100)
 
 		saveEngineTestConfig(t, database, ms, func(c *config.AppConfig) {
 			c.CnLibrary = nestedCnLib
@@ -607,7 +607,7 @@ func TestAudit_SourceDirSafety115NestedLibraryAndNewArrivedEpisode(t *testing.T)
 			t.Fatalf("115 RunOnce err = %v", err)
 		}
 		if ms.exists(smallTxt) {
-			t.Fatalf("expected non-reserved junk leaf readme.txt cleaned")
+			t.Fatalf("expected non-reserved junk leaf promo.url cleaned")
 		}
 		if !ms.exists(containerDir) || !ms.exists(nestedCnLib) || !ms.exists(existingMovie) {
 			t.Fatalf("115 nested library and its parent container MUST NOT be deleted!")

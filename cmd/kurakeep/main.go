@@ -68,6 +68,8 @@ func run(args []string) error {
 		DataDir:        dataDir,
 		ScraperFactory: eng.NewScraperEngine,
 	})
+	libSvc.StartScheduler(appCtx)
+	defer libSvc.StopScheduler()
 	actorSvc := actor.NewDefault(database, dataDir)
 
 	apiServer, err := api.NewServer(

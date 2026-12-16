@@ -350,11 +350,69 @@ func TestUploadPersonImageAndWebhookAndRefresh(t *testing.T) {
 	for _, callErr := range []error{
 		func() error { _, e := cClosed.ListPersons(context.Background(), PersonQuery{}); return e }(),
 		func() error { _, e := cClosed.FindPersonByName(context.Background(), "abc"); return e }(),
+		func() error { _, e := cClosed.GetItemPeople(context.Background(), "m-1"); return e }(),
 		cClosed.UploadPersonImage(context.Background(), "p-1", "Primary", rawImg, "image/png"),
 		cClosed.TriggerRefreshByID(context.Background(), "p-1", false, false),
 	} {
 		if callErr == nil || strings.Contains(callErr.Error(), secretKey) {
 			t.Fatalf("expected sanitized network error without key, got %v", callErr)
 		}
+	}
+}
+
+func TestGetItemPeople(t *testing.T) {
+	const apiKey = "emby-item-people-key"
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Emby-Token") != apiKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/Items" {
+			gotQuery = r.URL.RawQuery
+			switch r.URL.Query().Get("Ids") {
+			case "item-1":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Items": []map[string]any{
+						{
+							"Id": "item-1",
+							"People": []map[string]any{
+								{"Id": "p-1", "Name": "三上悠亚", "Type": "Actor", "Role": "Lead"},
+								{"Id": "p-2", "Name": "Director X", "Type": "Director"},
+							},
+						},
+					},
+				})
+			case "empty-1":
+				_ = json.NewEncoder(w).Encode(map[string]any{"Items": []any{}})
+			default:
+				http.NotFound(w, r)
+			}
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+
+	if _, err := c.GetItemPeople(context.Background(), "../bad"); !errors.Is(err, ErrInvalidImageParam) {
+		t.Fatalf("expected ErrInvalidImageParam for bad id, got %v", err)
+	}
+
+	people, err := c.GetItemPeople(context.Background(), "item-1")
+	if err != nil {
+		t.Fatalf("GetItemPeople error: %v", err)
+	}
+	if !strings.Contains(gotQuery, "Ids=item-1") || !strings.Contains(gotQuery, "Fields=People") {
+		t.Fatalf("unexpected query %q", gotQuery)
+	}
+	if len(people) != 2 || people[0].ID != "p-1" || people[0].Name != "三上悠亚" || people[0].Role != "Lead" || people[1].Type != "Director" {
+		t.Fatalf("unexpected people: %+v", people)
+	}
+
+	empty, err := c.GetItemPeople(context.Background(), "empty-1")
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("expected empty people slice for missing item, got (%+v, %v)", empty, err)
 	}
 }

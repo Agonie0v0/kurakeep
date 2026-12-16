@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/jav"
 )
 
 const v2SchemaSQL = `
@@ -288,7 +290,7 @@ func (d *DB) migrateV1ToV2(ctx context.Context) error {
 		ctx,
 		`SELECT`+historySelectCols+`
 		FROM history
-		WHERE dry_run = 0 AND action = 'ingested'
+		WHERE dry_run = 0 AND action IN ('ingested', 'replaced')
 		ORDER BY id ASC`,
 	)
 	if err != nil {
@@ -339,105 +341,473 @@ func (d *DB) migrateV1ToV2(ctx context.Context) error {
 
 	now := time.Now().Unix()
 	for _, h := range pending {
-		var existingID int64
-		err := tx.QueryRowContext(ctx, `SELECT id FROM media_items WHERE history_id = ?`, h.ID).Scan(&existingID)
-		if err != nil && err != sql.ErrNoRows {
-			return fmt.Errorf("check migrated history_id %d: %w", h.ID, err)
+		if err := syncHistoryItemToV2Tx(ctx, tx, h, now, false); err != nil {
+			return err
 		}
-		if existingID > 0 {
-			continue
-		}
+	}
 
-		catID := strings.ToLower(strings.TrimSpace(h.MediaType))
-		if catID == "" {
-			catID = "other"
-		}
-		normDir := normalizeMigrationPath(h.TargetDir)
-		var itemKey string
-		if normDir != "" {
-			itemKey = fmt.Sprintf("dir:%s:%s", catID, strings.ToLower(normDir))
-		} else {
-			itemKey = fmt.Sprintf("hist:%d", h.ID)
-		}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit v1->v2 migration tx: %w", err)
+	}
+	return nil
+}
 
-		// Also check if another history row already populated the same normalized target_dir key.
-		err = tx.QueryRowContext(ctx, `SELECT id FROM media_items WHERE item_key = ?`, itemKey).Scan(&existingID)
-		if err != nil && err != sql.ErrNoRows {
-			return fmt.Errorf("check migrated item_key %q: %w", itemKey, err)
-		}
-
-		title := strings.TrimSpace(h.JavTitle)
-		if title == "" {
-			title = strings.TrimSpace(h.OriginalName)
-		}
-		hasSub := hasChineseSubMarker(h.JavSuffix, h.KeptFiles)
-		isUncen := strings.Contains(strings.ToUpper(h.JavSuffix), "U")
-		actorsJSON, _ := marshalStringSlice(h.JavActors)
-		userTagsJSON, _ := marshalStringSlice(h.UserTags)
-		ingestedAt := h.Ts
-		if ingestedAt == 0 {
-			ingestedAt = now
-		}
-
-		var mediaItemID int64
-		if existingID > 0 {
-			mediaItemID = existingID
-		} else {
-			res, err := tx.ExecContext(
-				ctx,
-				`INSERT INTO media_items (
-					history_id, root_id, item_key, category_id, number, original_number,
-					title, original_title, translated_title, provider, provider_id,
-					actors_json, user_rating, user_tags_json, suffix, quality_tier,
-					has_subtitle, is_uncensored, target_dir, target_dir_id, primary_file_id,
-					file_size, emby_item_id, emby_status, link_status,
-					ingested_at, created_at, updated_at
-				) VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				h.ID, itemKey, catID, strings.TrimSpace(h.JavNumber), strings.TrimSpace(h.JavNumber),
-				title, title, title, strings.TrimSpace(h.JavProvider), strings.TrimSpace(h.JavID),
-				actorsJSON, h.UserRating, userTagsJSON, strings.TrimSpace(h.JavSuffix), strings.TrimSpace(h.QualityTier),
-				boolToInt(hasSub), boolToInt(isUncen), strings.TrimSpace(h.TargetDir), strings.TrimSpace(h.TargetDirID),
-				strings.TrimSpace(h.PrimaryFileID), h.FileSize, strings.TrimSpace(h.EmbyItemID),
-				strings.TrimSpace(h.EmbyStatus), strings.TrimSpace(h.LinkStatus),
-				ingestedAt, now, now,
-			)
-			if err != nil {
-				return fmt.Errorf("insert migrated media_item for history %d: %w", h.ID, err)
-			}
-			mediaItemID, err = res.LastInsertId()
-			if err != nil {
-				return fmt.Errorf("media_item last insert id for history %d: %w", h.ID, err)
-			}
-		}
-
-		// Seed media_files idempotently from kept_files.
-		kept := h.KeptFiles
-		if len(kept) == 0 && strings.TrimSpace(h.OriginalName) != "" {
-			kept = []string{strings.TrimSpace(h.OriginalName)}
-		}
-		qualityJSON := strings.TrimSpace(h.QualityJSON)
-		if qualityJSON == "" || !json.Valid([]byte(qualityJSON)) {
-			qualityJSON = "{}"
-		}
-		for idx, fileName := range kept {
-			cleanName := strings.TrimSpace(fileName)
-			if cleanName == "" {
+func historyWorkKey(h HistoryItem) string {
+	num := strings.TrimSpace(h.JavNumber)
+	if len(h.KeptFiles) > 0 {
+		groups := jav.GroupFilesByWork(h.KeptFiles)
+		for _, g := range groups {
+			if len(g.Videos) == 0 {
 				continue
 			}
-			filePath := cleanName
-			if normDir != "" {
-				filePath = path.Clean(normDir + "/" + strings.TrimLeft(strings.ReplaceAll(cleanName, `\`, "/"), "/"))
+			if g.IsJAV {
+				return g.WorkKey
 			}
-			fileKey := fmt.Sprintf("item:%d:file:%s", mediaItemID, strings.ToLower(cleanName))
-			kind := classifyMigratedFileKind(cleanName)
-			storageID := ""
-			var fSize int64
-			fp := ""
-			if idx == 0 && kind == "video" {
-				storageID = strings.TrimSpace(h.PrimaryFileID)
-				fSize = h.FileSize
-				fp = strings.TrimSpace(h.Fingerprint)
+			if num != "" {
+				return "jav:" + strings.ToUpper(num)
 			}
+			return g.WorkKey
+		}
+	}
+	if num != "" {
+		return "jav:" + strings.ToUpper(num)
+	}
+	if orig := strings.TrimSpace(h.OriginalName); orig != "" {
+		for _, cand := range []string{orig, orig + ".mp4"} {
+			groups := jav.GroupFilesByWork([]string{cand})
+			for _, g := range groups {
+				if len(g.Videos) > 0 && g.WorkKey != "" {
+					return g.WorkKey
+				}
+			}
+		}
+		return "stem:" + strings.ToLower(orig)
+	}
+	if title := strings.TrimSpace(h.JavTitle); title != "" {
+		return "stem:" + strings.ToLower(title)
+	}
+	return ""
+}
+
+func findOwningRootIDTx(ctx context.Context, tx *sql.Tx, normDir string) int64 {
+	if normDir == "" {
+		return 0
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id, root_path FROM library_roots`)
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+
+	lowerDir := strings.ToLower(normDir)
+	var bestID int64
+	bestLen := -1
+	for rows.Next() {
+		var (
+			id       int64
+			rootPath string
+		)
+		if rows.Scan(&id, &rootPath) != nil {
+			continue
+		}
+		normRoot := normalizeMigrationPath(rootPath)
+		if normRoot == "" {
+			continue
+		}
+		lowerRoot := strings.ToLower(normRoot)
+		matched := lowerDir == lowerRoot ||
+			(lowerRoot == "/" && strings.HasPrefix(lowerDir, "/")) ||
+			strings.HasPrefix(lowerDir, strings.TrimRight(lowerRoot, "/")+"/")
+		if matched && len(lowerRoot) > bestLen {
+			bestLen = len(lowerRoot)
+			bestID = id
+		}
+	}
+	return bestID
+}
+
+type migrationCandidate struct {
+	id             int64
+	historyID      int64
+	rootID         int64
+	itemKey        string
+	number         string
+	originalNumber string
+	title          string
+}
+
+func findExistingMediaItemForHistoryTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	h HistoryItem,
+	normDir string,
+	workKey string,
+	canonicalKey string,
+) (migrationCandidate, bool, error) {
+	if h.ID > 0 {
+		var c migrationCandidate
+		err := tx.QueryRowContext(
+			ctx,
+			`SELECT id, history_id, root_id, item_key, number, original_number, title FROM media_items WHERE history_id = ?`,
+			h.ID,
+		).Scan(&c.id, &c.historyID, &c.rootID, &c.itemKey, &c.number, &c.originalNumber, &c.title)
+		if err == nil {
+			return c, true, nil
+		}
+		if err != sql.ErrNoRows {
+			return c, false, fmt.Errorf("check migrated history_id %d: %w", h.ID, err)
+		}
+	}
+
+	if canonicalKey != "" {
+		var c migrationCandidate
+		err := tx.QueryRowContext(
+			ctx,
+			`SELECT id, history_id, root_id, item_key, number, original_number, title FROM media_items WHERE item_key = ?`,
+			canonicalKey,
+		).Scan(&c.id, &c.historyID, &c.rootID, &c.itemKey, &c.number, &c.originalNumber, &c.title)
+		if err == nil {
+			return c, true, nil
+		}
+		if err != sql.ErrNoRows {
+			return c, false, fmt.Errorf("check migrated item_key %q: %w", canonicalKey, err)
+		}
+	}
+
+	if normDir == "" {
+		return migrationCandidate{}, false, nil
+	}
+
+	lowerDir := strings.ToLower(normDir)
+	trimmedDir := strings.TrimRight(lowerDir, "/")
+	if trimmedDir == "" {
+		trimmedDir = "/"
+	}
+	rows, err := tx.QueryContext(
+		ctx,
+		`SELECT id, history_id, root_id, item_key, number, original_number, title
+		FROM media_items
+		WHERE (
+			(LOWER(REPLACE(TRIM(target_dir), '\', '/')) = '/' AND ? = '/') OR
+			(LOWER(RTRIM(REPLACE(TRIM(target_dir), '\', '/'), '/')) = ?)
+		)
+		ORDER BY id ASC`,
+		lowerDir, trimmedDir,
+	)
+	if err != nil {
+		return migrationCandidate{}, false, fmt.Errorf("query media_items in target_dir %q: %w", normDir, err)
+	}
+	var cands []migrationCandidate
+	for rows.Next() {
+		var c migrationCandidate
+		if scanErr := rows.Scan(&c.id, &c.historyID, &c.rootID, &c.itemKey, &c.number, &c.originalNumber, &c.title); scanErr != nil {
+			rows.Close()
+			return migrationCandidate{}, false, scanErr
+		}
+		cands = append(cands, c)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return migrationCandidate{}, false, err
+	}
+	rows.Close()
+
+	lowerWork := strings.ToLower(strings.TrimSpace(workKey))
+	wkNum := strings.TrimSpace(h.JavNumber)
+	if wkNum == "" && strings.HasPrefix(lowerWork, "jav:") {
+		wkNum = strings.TrimSpace(workKey[4:])
+	}
+
+	for _, c := range cands {
+		if lowerWork != "" && (strings.HasSuffix(strings.ToLower(c.itemKey), "::"+lowerWork) || strings.HasSuffix(strings.ToLower(c.itemKey), ":"+lowerWork)) {
+			return c, true, nil
+		}
+		if wkNum != "" && (strings.EqualFold(strings.TrimSpace(c.number), wkNum) || strings.EqualFold(strings.TrimSpace(c.originalNumber), wkNum)) {
+			return c, true, nil
+		}
+	}
+
+	for _, c := range cands {
+		if !isLegacyDirItemKey(c.itemKey) {
+			continue
+		}
+		fRows, ferr := tx.QueryContext(ctx, `SELECT file_name FROM media_files WHERE media_item_id = ? AND kind IN ('video', 'strm', 'file')`, c.id)
+		if ferr == nil {
+			var fnames []string
+			for fRows.Next() {
+				var fn string
+				if fRows.Scan(&fn) == nil && strings.TrimSpace(fn) != "" {
+					fnames = append(fnames, fn)
+				}
+			}
+			fRows.Close()
+			if len(fnames) > 0 {
+				for _, g := range jav.GroupFilesByWork(fnames) {
+					if len(g.Videos) > 0 && strings.EqualFold(g.WorkKey, workKey) {
+						return c, true, nil
+					}
+				}
+				continue
+			}
+		}
+		if wkNum == "" && strings.TrimSpace(c.number) == "" {
+			if derived := WorkKeyFromMediaItem(&MediaItem{Number: c.number, OriginalNumber: c.originalNumber, Title: c.title}); derived != "" && strings.EqualFold(derived, workKey) {
+				return c, true, nil
+			}
+		}
+	}
+	return migrationCandidate{}, false, nil
+}
+
+func syncHistoryItemToV2Tx(ctx context.Context, tx *sql.Tx, h HistoryItem, now int64, overwriteExisting bool) error {
+	catID := strings.ToLower(strings.TrimSpace(h.MediaType))
+	if catID == "" {
+		catID = "other"
+	}
+	normDir := normalizeMigrationPath(h.TargetDir)
+	workKey := historyWorkKey(h)
+
+	var canonicalKey string
+	if normDir != "" {
+		canonicalKey = CanonicalMediaItemKey(normDir, workKey)
+	} else if h.ID > 0 {
+		canonicalKey = fmt.Sprintf("hist:%d", h.ID)
+	} else {
+		return nil
+	}
+
+	matchedRootID := findOwningRootIDTx(ctx, tx, normDir)
+	existing, found, err := findExistingMediaItemForHistoryTx(ctx, tx, h, normDir, workKey, canonicalKey)
+	if err != nil {
+		return err
+	}
+
+	title := strings.TrimSpace(h.JavTitle)
+	if title == "" {
+		title = strings.TrimSpace(h.OriginalName)
+	}
+	hasSub := hasChineseSubMarker(h.JavSuffix, h.KeptFiles)
+	isUncen := strings.Contains(strings.ToUpper(h.JavSuffix), "U")
+	actorsJSON, _ := marshalStringSlice(h.JavActors)
+	userTagsJSON, _ := marshalStringSlice(h.UserTags)
+	ingestedAt := h.Ts
+	if ingestedAt == 0 {
+		ingestedAt = now
+	}
+
+	var mediaItemID int64
+	if found {
+		mediaItemID = existing.id
+		if canonicalKey != "" && existing.itemKey != canonicalKey && isLegacyDirItemKey(existing.itemKey) {
+			var conflictID int64
+			if cerr := tx.QueryRowContext(ctx, `SELECT id FROM media_items WHERE item_key = ?`, canonicalKey).Scan(&conflictID); cerr == sql.ErrNoRows {
+				if _, uerr := tx.ExecContext(ctx, `UPDATE media_items SET item_key = ?, updated_at = ? WHERE id = ?`, canonicalKey, now, mediaItemID); uerr != nil {
+					return fmt.Errorf("adopt canonical key %q on media_item %d: %w", canonicalKey, mediaItemID, uerr)
+				}
+			}
+		}
+		if overwriteExisting {
+			targetRootID := matchedRootID
+			if targetRootID == 0 {
+				targetRootID = existing.rootID
+			}
+			if _, err := tx.ExecContext(
+				ctx,
+				`UPDATE media_items SET
+					history_id = CASE WHEN ? > 0 THEN ? ELSE history_id END,
+					root_id = CASE WHEN ? > 0 THEN ? ELSE root_id END,
+					category_id = CASE WHEN ? != '' THEN ? ELSE category_id END,
+					number = CASE WHEN ? != '' THEN ? ELSE number END,
+					original_number = CASE WHEN original_number = '' AND ? != '' THEN ? ELSE original_number END,
+					title = CASE WHEN ? != '' THEN ? ELSE title END,
+					original_title = CASE WHEN original_title = '' AND ? != '' THEN ? ELSE original_title END,
+					translated_title = CASE WHEN ? != '' THEN ? ELSE translated_title END,
+					provider = CASE WHEN ? != '' THEN ? ELSE provider END,
+					provider_id = CASE WHEN ? != '' THEN ? ELSE provider_id END,
+					actors_json = CASE WHEN ? != '[]' THEN ? ELSE actors_json END,
+					user_rating = CASE WHEN ? > 0 THEN ? ELSE user_rating END,
+					user_tags_json = CASE WHEN ? != '[]' THEN ? ELSE user_tags_json END,
+					suffix = CASE WHEN ? != '' THEN ? ELSE suffix END,
+					quality_tier = CASE WHEN ? != '' THEN ? ELSE quality_tier END,
+					has_subtitle = CASE WHEN ? != 0 THEN 1 ELSE has_subtitle END,
+					is_uncensored = CASE WHEN ? != 0 THEN 1 ELSE is_uncensored END,
+					target_dir = CASE WHEN ? != '' THEN ? ELSE target_dir END,
+					target_dir_id = CASE WHEN ? != '' THEN ? ELSE target_dir_id END,
+					primary_file_id = CASE WHEN ? != '' THEN ? ELSE primary_file_id END,
+					file_size = CASE WHEN ? > 0 THEN ? ELSE file_size END,
+					emby_item_id = CASE WHEN ? != '' THEN ? ELSE emby_item_id END,
+					emby_status = CASE WHEN ? != '' THEN ? ELSE emby_status END,
+					link_status = CASE WHEN ? != '' THEN ? ELSE link_status END,
+					ingested_at = CASE WHEN ? > 0 THEN ? ELSE ingested_at END,
+					updated_at = ?
+				WHERE id = ?`,
+				h.ID, h.ID,
+				targetRootID, targetRootID,
+				catID, catID,
+				strings.TrimSpace(h.JavNumber), strings.TrimSpace(h.JavNumber),
+				strings.TrimSpace(h.JavNumber), strings.TrimSpace(h.JavNumber),
+				title, title,
+				title, title,
+				title, title,
+				strings.TrimSpace(h.JavProvider), strings.TrimSpace(h.JavProvider),
+				strings.TrimSpace(h.JavID), strings.TrimSpace(h.JavID),
+				actorsJSON, actorsJSON,
+				h.UserRating, h.UserRating,
+				userTagsJSON, userTagsJSON,
+				strings.TrimSpace(h.JavSuffix), strings.TrimSpace(h.JavSuffix),
+				strings.TrimSpace(h.QualityTier), strings.TrimSpace(h.QualityTier),
+				boolToInt(hasSub),
+				boolToInt(isUncen),
+				strings.TrimSpace(h.TargetDir), strings.TrimSpace(h.TargetDir),
+				strings.TrimSpace(h.TargetDirID), strings.TrimSpace(h.TargetDirID),
+				strings.TrimSpace(h.PrimaryFileID), strings.TrimSpace(h.PrimaryFileID),
+				h.FileSize, h.FileSize,
+				strings.TrimSpace(h.EmbyItemID), strings.TrimSpace(h.EmbyItemID),
+				strings.TrimSpace(h.EmbyStatus), strings.TrimSpace(h.EmbyStatus),
+				strings.TrimSpace(h.LinkStatus), strings.TrimSpace(h.LinkStatus),
+				ingestedAt, ingestedAt,
+				now,
+				mediaItemID,
+			); err != nil {
+				return fmt.Errorf("update media_item %d from history %d: %w", mediaItemID, h.ID, err)
+			}
+		} else {
+			if existing.historyID == 0 && h.ID > 0 {
+				_, _ = tx.ExecContext(ctx, `UPDATE media_items SET history_id = ?, updated_at = ? WHERE id = ? AND history_id = 0`, h.ID, now, mediaItemID)
+			}
+			if existing.rootID == 0 && matchedRootID > 0 {
+				_, _ = tx.ExecContext(ctx, `UPDATE media_items SET root_id = ?, updated_at = ? WHERE id = ? AND root_id = 0`, matchedRootID, now, mediaItemID)
+			}
+		}
+	} else {
+		res, err := tx.ExecContext(
+			ctx,
+			`INSERT INTO media_items (
+				history_id, root_id, item_key, category_id, number, original_number,
+				title, original_title, translated_title, provider, provider_id,
+				actors_json, user_rating, user_tags_json, suffix, quality_tier,
+				has_subtitle, is_uncensored, target_dir, target_dir_id, primary_file_id,
+				file_size, emby_item_id, emby_status, link_status,
+				ingested_at, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			h.ID, matchedRootID, canonicalKey, catID, strings.TrimSpace(h.JavNumber), strings.TrimSpace(h.JavNumber),
+			title, title, title, strings.TrimSpace(h.JavProvider), strings.TrimSpace(h.JavID),
+			actorsJSON, h.UserRating, userTagsJSON, strings.TrimSpace(h.JavSuffix), strings.TrimSpace(h.QualityTier),
+			boolToInt(hasSub), boolToInt(isUncen), strings.TrimSpace(h.TargetDir), strings.TrimSpace(h.TargetDirID),
+			strings.TrimSpace(h.PrimaryFileID), h.FileSize, strings.TrimSpace(h.EmbyItemID),
+			strings.TrimSpace(h.EmbyStatus), strings.TrimSpace(h.LinkStatus),
+			ingestedAt, now, now,
+		)
+		if err != nil {
+			return fmt.Errorf("insert migrated media_item for history %d: %w", h.ID, err)
+		}
+		mediaItemID, err = res.LastInsertId()
+		if err != nil {
+			return fmt.Errorf("media_item last insert id for history %d: %w", h.ID, err)
+		}
+	}
+
+	// Seed/sync media_files idempotently from kept_files.
+	kept := h.KeptFiles
+	if len(kept) == 0 && strings.TrimSpace(h.OriginalName) != "" {
+		kept = []string{strings.TrimSpace(h.OriginalName)}
+	}
+	qualityJSON := strings.TrimSpace(h.QualityJSON)
+	if qualityJSON == "" || !json.Valid([]byte(qualityJSON)) {
+		qualityJSON = "{}"
+	}
+	if overwriteExisting && strings.EqualFold(h.Action, "replaced") && len(kept) > 0 {
+		keptLower := make(map[string]bool, len(kept))
+		for _, k := range kept {
+			if cn := strings.TrimSpace(k); cn != "" {
+				keptLower[strings.ToLower(cn)] = true
+			}
+		}
+		if fRows, ferr := tx.QueryContext(ctx, `SELECT id, file_name FROM media_files WHERE media_item_id = ? AND kind IN ('video', 'strm')`, mediaItemID); ferr == nil {
+			var staleIDs []int64
+			for fRows.Next() {
+				var fid int64
+				var fn string
+				if fRows.Scan(&fid, &fn) == nil && !keptLower[strings.ToLower(strings.TrimSpace(fn))] {
+					staleIDs = append(staleIDs, fid)
+				}
+			}
+			fRows.Close()
+			for _, sid := range staleIDs {
+				_, _ = tx.ExecContext(ctx, `DELETE FROM media_files WHERE id = ?`, sid)
+			}
+		}
+	}
+
+	for idx, fileName := range kept {
+		cleanName := strings.TrimSpace(fileName)
+		if cleanName == "" {
+			continue
+		}
+		kind := classifyMigratedFileKind(cleanName)
+		if kind == "other" {
+			continue
+		}
+		filePath := cleanName
+		if normDir != "" {
+			filePath = path.Clean(normDir + "/" + strings.TrimLeft(strings.ReplaceAll(cleanName, `\`, "/"), "/"))
+		}
+		var fileKey string
+		switch kind {
+		case "video", "strm":
+			fileKey = fmt.Sprintf("item:%d:video:%s", mediaItemID, strings.ToLower(cleanName))
+		case "subtitle":
+			fileKey = fmt.Sprintf("item:%d:sub:%s", mediaItemID, strings.ToLower(cleanName))
+		case "nfo":
+			fileKey = fmt.Sprintf("item:%d:nfo:%s", mediaItemID, strings.ToLower(cleanName))
+		default:
+			fileKey = fmt.Sprintf("item:%d:file:%s", mediaItemID, strings.ToLower(cleanName))
+		}
+		storageID := ""
+		var fSize int64
+		fp := ""
+		if idx == 0 && (kind == "video" || kind == "strm") {
+			storageID = strings.TrimSpace(h.PrimaryFileID)
+			fSize = h.FileSize
+			fp = strings.TrimSpace(h.Fingerprint)
+		}
+		// Adopt legacy "item:<id>:file:<name>" key if present.
+		var legacyFileID int64
+		var legacyFileKey string
+		if ferr := tx.QueryRowContext(
+			ctx,
+			`SELECT id, file_key FROM media_files WHERE media_item_id = ? AND LOWER(file_name) = LOWER(?) LIMIT 1`,
+			mediaItemID, cleanName,
+		).Scan(&legacyFileID, &legacyFileKey); ferr == nil && legacyFileID > 0 && legacyFileKey != fileKey {
+			var conflictID int64
+			if cerr := tx.QueryRowContext(ctx, `SELECT id FROM media_files WHERE file_key = ?`, fileKey).Scan(&conflictID); cerr == sql.ErrNoRows {
+				_, _ = tx.ExecContext(ctx, `UPDATE media_files SET file_key = ? WHERE id = ?`, fileKey, legacyFileID)
+			}
+		}
+
+		if overwriteExisting {
+			if _, err := tx.ExecContext(
+				ctx,
+				`INSERT INTO media_files (
+					media_item_id, version_id, file_key, kind, file_name, file_path,
+					storage_file_id, size, part, lang, fingerprint, quality_json, created_at, updated_at
+				) VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)
+				ON CONFLICT(file_key) DO UPDATE SET
+					kind = excluded.kind,
+					file_name = excluded.file_name,
+					file_path = excluded.file_path,
+					storage_file_id = CASE WHEN excluded.storage_file_id != '' THEN excluded.storage_file_id ELSE media_files.storage_file_id END,
+					size = CASE WHEN excluded.size > 0 THEN excluded.size ELSE media_files.size END,
+					part = excluded.part,
+					fingerprint = CASE WHEN excluded.fingerprint != '' THEN excluded.fingerprint ELSE media_files.fingerprint END,
+					quality_json = CASE WHEN excluded.quality_json != '{}' THEN excluded.quality_json ELSE media_files.quality_json END,
+					updated_at = excluded.updated_at`,
+				mediaItemID, fileKey, kind, cleanName, filePath,
+				storageID, fSize, idx+1, fp, qualityJSON, now, now,
+			); err != nil {
+				return fmt.Errorf("upsert media_file (%d, %q): %w", mediaItemID, cleanName, err)
+			}
+		} else {
 			if _, err := tx.ExecContext(
 				ctx,
 				`INSERT OR IGNORE INTO media_files (
@@ -450,58 +820,54 @@ func (d *DB) migrateV1ToV2(ctx context.Context) error {
 				return fmt.Errorf("insert migrated media_file (%d, %q): %w", mediaItemID, cleanName, err)
 			}
 		}
+	}
 
-		// Seed poster asset if v1 captured or stored a cover.
-		if strings.TrimSpace(h.CoverFile) != "" || strings.TrimSpace(h.JavCoverURL) != "" {
-			if _, err := tx.ExecContext(
-				ctx,
-				`INSERT OR IGNORE INTO media_assets (
-					media_item_id, kind, asset_key, source_url, cache_file, status, provider, updated_at
-				) VALUES (?, 'poster', 'poster', ?, ?, 'present', ?, ?)`,
-				mediaItemID, strings.TrimSpace(h.JavCoverURL), strings.TrimSpace(h.CoverFile),
-				strings.TrimSpace(h.JavProvider), now,
-			); err != nil {
-				return fmt.Errorf("insert migrated poster asset (%d): %w", mediaItemID, err)
-			}
-		}
-
-		// Seed actors & media_actors idempotently.
-		for orderIdx, rawActor := range h.JavActors {
-			actorName := strings.TrimSpace(rawActor)
-			normActor := NormalizeActorName(actorName)
-			if normActor == "" {
-				continue
-			}
-			if _, err := tx.ExecContext(
-				ctx,
-				`INSERT INTO actors (name, normalized_name, aliases_json, created_at, updated_at)
-				 VALUES (?, ?, '[]', ?, ?)
-				 ON CONFLICT(normalized_name) DO NOTHING`,
-				actorName, normActor, now, now,
-			); err != nil {
-				return fmt.Errorf("insert migrated actor %q: %w", actorName, err)
-			}
-			var actorID int64
-			if err := tx.QueryRowContext(
-				ctx,
-				`SELECT id FROM actors WHERE normalized_name = ?`,
-				normActor,
-			).Scan(&actorID); err != nil {
-				return fmt.Errorf("lookup migrated actor %q: %w", actorName, err)
-			}
-			if _, err := tx.ExecContext(
-				ctx,
-				`INSERT OR IGNORE INTO media_actors (media_item_id, actor_id, role_name, sort_order)
-				 VALUES (?, ?, '', ?)`,
-				mediaItemID, actorID, orderIdx,
-			); err != nil {
-				return fmt.Errorf("link migrated media_actor (%d, %d): %w", mediaItemID, actorID, err)
-			}
+	// Seed poster asset if v1 captured or stored a cover.
+	if strings.TrimSpace(h.CoverFile) != "" || strings.TrimSpace(h.JavCoverURL) != "" {
+		if _, err := tx.ExecContext(
+			ctx,
+			`INSERT OR IGNORE INTO media_assets (
+				media_item_id, kind, asset_key, source_url, cache_file, status, provider, updated_at
+			) VALUES (?, 'poster', 'poster', ?, ?, 'present', ?, ?)`,
+			mediaItemID, strings.TrimSpace(h.JavCoverURL), strings.TrimSpace(h.CoverFile),
+			strings.TrimSpace(h.JavProvider), now,
+		); err != nil {
+			return fmt.Errorf("insert migrated poster asset (%d): %w", mediaItemID, err)
 		}
 	}
 
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit v1->v2 migration tx: %w", err)
+	// Seed actors & media_actors idempotently.
+	for orderIdx, rawActor := range h.JavActors {
+		actorName := strings.TrimSpace(rawActor)
+		normActor := NormalizeActorName(actorName)
+		if normActor == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(
+			ctx,
+			`INSERT INTO actors (name, normalized_name, aliases_json, created_at, updated_at)
+			 VALUES (?, ?, '[]', ?, ?)
+			 ON CONFLICT(normalized_name) DO NOTHING`,
+			actorName, normActor, now, now,
+		); err != nil {
+			return fmt.Errorf("insert migrated actor %q: %w", actorName, err)
+		}
+		var actorID int64
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT id FROM actors WHERE normalized_name = ?`,
+			normActor,
+		).Scan(&actorID); err != nil {
+			return fmt.Errorf("lookup migrated actor %q: %w", actorName, err)
+		}
+		if _, err := tx.ExecContext(
+			ctx,
+			`INSERT OR IGNORE INTO media_actors (media_item_id, actor_id, role_name, sort_order)
+			 VALUES (?, ?, '', ?)`,
+			mediaItemID, actorID, orderIdx,
+		); err != nil {
+			return fmt.Errorf("link migrated media_actor (%d, %d): %w", mediaItemID, actorID, err)
+		}
 	}
 	return nil
 }
@@ -528,6 +894,8 @@ func classifyMigratedFileKind(name string) string {
 		return "nfo"
 	case ".strm":
 		return "strm"
+	case ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif":
+		return "other"
 	default:
 		return "video"
 	}

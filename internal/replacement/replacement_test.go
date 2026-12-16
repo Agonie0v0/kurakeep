@@ -991,3 +991,144 @@ func TestExecuteAndRestore_OpaqueIDBackend(t *testing.T) {
 		t.Fatalf("new file 2002 not moved aside to recycle")
 	}
 }
+
+func TestExecuteAndRestore_IdentityVerificationRejectsSwaps(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Source swapped/modified after Preview -> Execute aborts with zero moves.
+	t.Run("execute_rejects_source_swap", func(t *testing.T) {
+		root := t.TempDir()
+		client, err := storage.NewLocalClient(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		database := openTempDB(t)
+		svc := New(client, database, testCfg())
+
+		writeTestFile(t, root, "/lib/SSIS-001/SSIS-001.mp4", "old-720p-bytes")
+		inPath := writeTestFile(t, root, "/inbox/SSIS-001/SSIS-001-4K.mp4", "new-4k-bytes-A")
+
+		plan, err := svc.Preview(ctx, PreviewRequest{
+			Existing: Version{
+				Number: "SSIS-001",
+				Files:  []VideoFile{{Path: "/lib/SSIS-001/SSIS-001.mp4", Quality: "720p"}},
+			},
+			Incoming: Version{
+				Number: "SSIS-001",
+				Files:  []VideoFile{{Path: "/inbox/SSIS-001/SSIS-001-4K.mp4", Quality: "4k"}},
+			},
+		})
+		if err != nil || plan.Decision != DecisionReplace {
+			t.Fatalf("Preview failed: %v %+v", err, plan)
+		}
+
+		// Swap incoming content with exact same byte length (different content) after Preview.
+		if err := os.WriteFile(inPath, []byte("new-4k-bytes-B"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := svc.Execute(ctx, plan, 10); err == nil {
+			t.Fatalf("expected Execute to reject modified incoming source file")
+		}
+		// Zero moves: old file and swapped incoming file remain in original places, no recycle dir created.
+		if !fileExists(root, "/lib/SSIS-001/SSIS-001.mp4") || !fileExists(root, "/inbox/SSIS-001/SSIS-001-4K.mp4") {
+			t.Fatalf("expected zero moves when Execute rejects swapped source")
+		}
+		if _, err := os.Stat(filepath.Join(root, "lib", ".kurakeep_recycle")); !os.IsNotExist(err) {
+			t.Fatalf("expected no recycle dir created when pre-flight verification fails")
+		}
+	})
+
+	// 2. Installed target swapped with a 3rd file after Execute -> Restore rejects without touching 3rd file or recycle.
+	t.Run("restore_rejects_third_file_swap_local", func(t *testing.T) {
+		root := t.TempDir()
+		client, err := storage.NewLocalClient(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		database := openTempDB(t)
+		svc := New(client, database, testCfg())
+
+		writeTestFile(t, root, "/lib/SSIS-002/SSIS-002.mp4", "old-720p-orig")
+		writeTestFile(t, root, "/inbox/SSIS-002/SSIS-002-4K.mp4", "new-4k-orig")
+
+		plan, err := svc.Preview(ctx, PreviewRequest{
+			Existing: Version{
+				Number: "SSIS-002",
+				Files:  []VideoFile{{Path: "/lib/SSIS-002/SSIS-002.mp4", Quality: "720p"}},
+			},
+			Incoming: Version{
+				Number: "SSIS-002",
+				Files:  []VideoFile{{Path: "/inbox/SSIS-002/SSIS-002-4K.mp4", Quality: "4k"}},
+			},
+		})
+		if err != nil || plan.Decision != DecisionReplace {
+			t.Fatalf("Preview failed: %v %+v", err, plan)
+		}
+		res, err := svc.Execute(ctx, plan, 11)
+		if err != nil {
+			t.Fatalf("Execute failed: %v", err)
+		}
+
+		// Replace installed file in library with a 3rd file of the same filename & byte length.
+		thirdPath := filepath.Join(root, "lib", "SSIS-002", "SSIS-002-4K.mp4")
+		if err := os.WriteFile(thirdPath, []byte("third-file!"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := svc.Restore(ctx, res.RecordID); err == nil {
+			t.Fatalf("expected Restore to reject swapped 3rd file at installed target")
+		}
+		if got := readTestFile(t, root, "/lib/SSIS-002/SSIS-002-4K.mp4"); got != "third-file!" {
+			t.Fatalf("3rd file must remain untouched, got %q", got)
+		}
+		if fileExists(root, res.RecycleDir+"/restored_aside/SSIS-002-4K.mp4") {
+			t.Fatalf("3rd file must NEVER be moved into restored_aside")
+		}
+		if !fileExists(root, res.RecycleDir+"/SSIS-002.mp4") {
+			t.Fatalf("recycled original file must remain safely in recycle bin")
+		}
+	})
+
+	// 3. Opaque-ID backend: replacing file with same name & new ID must NEVER trigger name-only fallback in Restore.
+	t.Run("restore_rejects_opaque_id_name_only_swap", func(t *testing.T) {
+		c := newFake115Client()
+		c.addFile("/lib/SSIS-010", "SSIS-010-720p.mp4", "1001")
+		c.addFile("/inbox/SSIS-010", "SSIS-010-4K.mp4", "2002")
+
+		database := openTempDB(t)
+		svc := New(c, database, testCfg())
+
+		plan, err := svc.Preview(ctx, PreviewRequest{
+			Existing: Version{
+				Number: "SSIS-010",
+				Files:  []VideoFile{{Path: "/lib/SSIS-010/SSIS-010-720p.mp4", FileID: "1001", Size: 1000, Quality: "720p"}},
+			},
+			Incoming: Version{
+				Number: "SSIS-010",
+				Files:  []VideoFile{{Path: "/inbox/SSIS-010/SSIS-010-4K.mp4", FileID: "2002", Size: 4000, Quality: "4k"}},
+			},
+		})
+		if err != nil || plan.Decision != DecisionReplace {
+			t.Fatalf("Preview failed: %v %+v", err, plan)
+		}
+		res, err := svc.Execute(ctx, plan, 12)
+		if err != nil {
+			t.Fatalf("Execute failed: %v", err)
+		}
+
+		// Delete 2002 and put an unrelated 3rd file 3003 with the exact same name in /lib/SSIS-010.
+		delete(c.files, "2002")
+		c.addFile("/lib/SSIS-010", "SSIS-010-4K.mp4", "3003")
+
+		if _, err := svc.Restore(ctx, res.RecordID); err == nil {
+			t.Fatalf("expected Restore to reject opaque-ID mismatch instead of falling back to name match")
+		}
+		if c.files["3003"].parentID != c.dirs["/lib/SSIS-010"] {
+			t.Fatalf("3rd file 3003 must not be moved out of library")
+		}
+		if c.files["1001"].parentID != c.dirs[res.RecycleDir] {
+			t.Fatalf("recycled 1001 must remain in recycle bin")
+		}
+	})
+}

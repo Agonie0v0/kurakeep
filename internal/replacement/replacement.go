@@ -5,9 +5,13 @@ package replacement
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path"
 	"slices"
 	"strings"
@@ -78,9 +82,11 @@ func (s *Service) Config() config.ReplacementConfig { return s.cfg }
 
 // VideoFile is one video file of a version.
 type VideoFile struct {
-	Path   string `json:"path"`              // storage path ("/lib/ABC-123/ABC-123.mp4")
-	FileID string `json:"file_id,omitempty"` // storage ID; defaults to Path (path-ID backends)
-	Size   int64  `json:"size"`
+	Path        string `json:"path"`              // storage path ("/lib/ABC-123/ABC-123.mp4")
+	FileID      string `json:"file_id,omitempty"` // storage ID; defaults to Path (path-ID backends)
+	Size        int64  `json:"size"`
+	Mtime       int64  `json:"mtime,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 	// Quality is e.g. 8k, 4k, 2k, 1080p, 720p, sd, unknown. Empty => inferred from the file name.
 	Quality string `json:"quality,omitempty"`
 	// HasSubtitle marks hard/embedded Chinese subtitles. Also inferred (OR) from the file name (-C, 中字...).
@@ -126,13 +132,16 @@ type Score struct {
 
 // Step is one planned file operation.
 type Step struct {
-	Action   string `json:"action"` // recycle | install | keep
-	Kind     string `json:"kind"`   // video | asset
-	Name     string `json:"name"`
-	FromPath string `json:"from_path"`
-	FileID   string `json:"file_id"`
-	ToDir    string `json:"to_dir,omitempty"` // target directory path for install; for recycle filled at Execute
-	Note     string `json:"note,omitempty"`
+	Action      string `json:"action"` // recycle | install | keep
+	Kind        string `json:"kind"`   // video | asset
+	Name        string `json:"name"`
+	FromPath    string `json:"from_path"`
+	FileID      string `json:"file_id"`
+	Size        int64  `json:"size,omitempty"`
+	Mtime       int64  `json:"mtime,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	ToDir       string `json:"to_dir,omitempty"` // target directory path for install; for recycle filled at Execute
+	Note        string `json:"note,omitempty"`
 }
 
 // Plan is the result of Preview.
@@ -171,6 +180,11 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (*Plan, error
 	}
 	existing := normalizeVersion(req.Existing)
 	incoming := normalizeVersion(req.Incoming)
+	assetIDs := make(map[string]fileIdentity)
+	if s.client != nil {
+		s.populateVersionIdentities(ctx, &existing, assetIDs)
+		s.populateVersionIdentities(ctx, &incoming, assetIDs)
+	}
 	plan := &Plan{
 		Existing:      existing,
 		Incoming:      incoming,
@@ -226,7 +240,7 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (*Plan, error
 	}
 
 	plan.RecycleRoot = s.recycleRoot(existing, req.LibraryRoot)
-	plan.Steps = buildSteps(existing, incoming)
+	plan.Steps = buildSteps(existing, incoming, assetIDs)
 	return plan, nil
 }
 
@@ -624,7 +638,147 @@ func (s *Service) recycleRoot(existing Version, libraryRoot string) string {
 	return path.Join(base, dir)
 }
 
-func buildSteps(existing, incoming Version) []Step {
+type fileIdentity struct {
+	ID          string
+	Size        int64
+	Mtime       int64
+	Fingerprint string
+}
+
+const quickHashChunkBytes = 64 * 1024
+
+func computeQuickFingerprint(ctx context.Context, client storage.Client, fileID string, size int64) string {
+	acc, ok := client.(storage.FileAccessClient)
+	if !ok || acc == nil || strings.TrimSpace(fileID) == "" {
+		return ""
+	}
+	if src, err := acc.GetDownloadSource(ctx, fileID, storage.DownloadOptions{}); err == nil && src != nil && strings.TrimSpace(src.LocalPath) != "" {
+		f, oerr := os.Open(src.LocalPath)
+		if oerr == nil {
+			defer f.Close()
+			if st, serr := f.Stat(); serr == nil && !st.IsDir() {
+				actualSize := st.Size()
+				h := sha256.New()
+				_, _ = fmt.Fprintf(h, "%d:", actualSize)
+				buf := make([]byte, quickHashChunkBytes)
+				if n, rerr := io.ReadFull(f, buf); n > 0 && (rerr == nil || rerr == io.EOF || rerr == io.ErrUnexpectedEOF) {
+					_, _ = h.Write(buf[:n])
+				}
+				if actualSize > quickHashChunkBytes {
+					if _, seekErr := f.Seek(actualSize-quickHashChunkBytes, io.SeekStart); seekErr == nil {
+						if n, rerr := io.ReadFull(f, buf); n > 0 && (rerr == nil || rerr == io.EOF || rerr == io.ErrUnexpectedEOF) {
+							_, _ = h.Write(buf[:n])
+						}
+					}
+				}
+				return fmt.Sprintf("%d:%s", actualSize, hex.EncodeToString(h.Sum(nil)))
+			}
+		}
+	}
+	if size >= 0 && size <= 1<<20 {
+		if raw, err := acc.DownloadBytes(ctx, fileID, 1<<20, storage.DownloadOptions{}); err == nil {
+			h := sha256.New()
+			_, _ = fmt.Fprintf(h, "%d:", len(raw))
+			headLen := min(len(raw), quickHashChunkBytes)
+			_, _ = h.Write(raw[:headLen])
+			if len(raw) > quickHashChunkBytes {
+				_, _ = h.Write(raw[len(raw)-quickHashChunkBytes:])
+			}
+			return fmt.Sprintf("%d:%s", len(raw), hex.EncodeToString(h.Sum(nil)))
+		}
+	}
+	return ""
+}
+
+func (s *Service) lookupLiveEntry(ctx context.Context, dirCache map[string][]storage.Entry, filePath, fileID, versionDir string) (storage.Entry, bool) {
+	if s == nil || s.client == nil {
+		return storage.Entry{}, false
+	}
+	parentDir := cleanPath(path.Dir(filePath))
+	if parentDir == "" {
+		parentDir = cleanPath(versionDir)
+	}
+	if parentDir == "" {
+		return storage.Entry{}, false
+	}
+	entries, ok := dirCache[parentDir]
+	if !ok {
+		dirID, err := s.client.ResolveDir(ctx, parentDir)
+		if err != nil {
+			dirCache[parentDir] = nil
+			return storage.Entry{}, false
+		}
+		listed, lerr := s.client.ListDir(ctx, dirID)
+		if lerr != nil {
+			dirCache[parentDir] = nil
+			return storage.Entry{}, false
+		}
+		entries = listed
+		dirCache[parentDir] = entries
+	}
+	if len(entries) == 0 {
+		return storage.Entry{}, false
+	}
+	baseName := path.Base(filePath)
+	isPathBackend := isPathBasedClient(s.client)
+	if !isPathBackend && fileID != "" && fileID != filePath {
+		return findEntryStrict(entries, fileID, "")
+	}
+	if ent, found := findEntryStrict(entries, fileID, ""); found {
+		return ent, true
+	}
+	if ent, found := findEntryStrict(entries, filePath, ""); found {
+		return ent, true
+	}
+	return findEntryStrict(entries, "", baseName)
+}
+
+func (s *Service) populateVersionIdentities(ctx context.Context, v *Version, assetOut map[string]fileIdentity) {
+	if s == nil || s.client == nil || v == nil {
+		return
+	}
+	dirCache := make(map[string][]storage.Entry)
+	for i := range v.Files {
+		f := &v.Files[i]
+		ent, ok := s.lookupLiveEntry(ctx, dirCache, f.Path, f.FileID, v.Dir)
+		if !ok {
+			continue
+		}
+		if ent.ID != "" && (f.FileID == "" || f.FileID == f.Path) {
+			f.FileID = ent.ID
+		}
+		f.Size = ent.Size
+		f.Mtime = ent.Mtime
+		if fp := computeQuickFingerprint(ctx, s.client, ent.ID, ent.Size); fp != "" {
+			f.Fingerprint = fp
+		}
+	}
+	for _, a := range v.Assets {
+		ent, ok := s.lookupLiveEntry(ctx, dirCache, a, v.assetID(a), v.Dir)
+		if !ok {
+			continue
+		}
+		if ent.ID != "" && v.AssetIDs[pathKey(a)] == "" {
+			v.AssetIDs[pathKey(a)] = ent.ID
+		}
+		assetOut[pathKey(a)] = fileIdentity{
+			ID:          ent.ID,
+			Size:        ent.Size,
+			Mtime:       ent.Mtime,
+			Fingerprint: computeQuickFingerprint(ctx, s.client, ent.ID, ent.Size),
+		}
+	}
+}
+
+func isPathBasedClient(c storage.Client) bool {
+	if c == nil {
+		return false
+	}
+	b := c.BackendName()
+	return strings.EqualFold(b, config.BackendLocal) || strings.EqualFold(b, config.BackendCD2)
+}
+
+func buildSteps(existing, incoming Version, assetIDs map[string]fileIdentity) []Step {
 	steps := make([]Step, 0, len(existing.Files)+len(existing.Assets)+len(incoming.Files)+len(incoming.Assets))
 	incomingAssets := map[string]bool{}
 	for _, a := range incoming.Assets {
@@ -635,30 +789,80 @@ func buildSteps(existing, incoming Version) []Step {
 		existingAssets[pathKey(a)] = true
 	}
 	for _, f := range existing.Files {
-		steps = append(steps, Step{Action: ActionRecycle, Kind: KindVideo, Name: path.Base(f.Path), FromPath: f.Path, FileID: f.FileID})
+		steps = append(steps, Step{
+			Action:      ActionRecycle,
+			Kind:        KindVideo,
+			Name:        path.Base(f.Path),
+			FromPath:    f.Path,
+			FileID:      f.FileID,
+			Size:        f.Size,
+			Mtime:       f.Mtime,
+			Fingerprint: f.Fingerprint,
+		})
 	}
 	for _, a := range existing.Assets {
+		id := assetIDs[pathKey(a)]
 		if incomingAssets[pathKey(a)] {
-			steps = append(steps, Step{Action: ActionKeep, Kind: KindAsset, Name: path.Base(a), FromPath: a, FileID: existing.assetID(a), Note: "新旧版本共用，保留"})
+			steps = append(steps, Step{
+				Action:      ActionKeep,
+				Kind:        KindAsset,
+				Name:        path.Base(a),
+				FromPath:    a,
+				FileID:      existing.assetID(a),
+				Size:        id.Size,
+				Mtime:       id.Mtime,
+				Fingerprint: id.Fingerprint,
+				Note:        "新旧版本共用，保留",
+			})
 			continue
 		}
-		steps = append(steps, Step{Action: ActionRecycle, Kind: KindAsset, Name: path.Base(a), FromPath: a, FileID: existing.assetID(a)})
+		steps = append(steps, Step{
+			Action:      ActionRecycle,
+			Kind:        KindAsset,
+			Name:        path.Base(a),
+			FromPath:    a,
+			FileID:      existing.assetID(a),
+			Size:        id.Size,
+			Mtime:       id.Mtime,
+			Fingerprint: id.Fingerprint,
+		})
 	}
-	install := func(kind, p, id string) {
+	install := func(kind, p, fileID string, size, mtime int64, fp string) {
 		if pathKey(path.Dir(p)) == pathKey(existing.Dir) {
-			steps = append(steps, Step{Action: ActionKeep, Kind: kind, Name: path.Base(p), FromPath: p, FileID: id, Note: "已位于目标目录"})
+			steps = append(steps, Step{
+				Action:      ActionKeep,
+				Kind:        kind,
+				Name:        path.Base(p),
+				FromPath:    p,
+				FileID:      fileID,
+				Size:        size,
+				Mtime:       mtime,
+				Fingerprint: fp,
+				Note:        "已位于目标目录",
+			})
 			return
 		}
-		steps = append(steps, Step{Action: ActionInstall, Kind: kind, Name: path.Base(p), FromPath: p, FileID: id, ToDir: existing.Dir})
+		steps = append(steps, Step{
+			Action:      ActionInstall,
+			Kind:        kind,
+			Name:        path.Base(p),
+			FromPath:    p,
+			FileID:      fileID,
+			Size:        size,
+			Mtime:       mtime,
+			Fingerprint: fp,
+			ToDir:       existing.Dir,
+		})
 	}
 	for _, f := range incoming.Files {
-		install(KindVideo, f.Path, f.FileID)
+		install(KindVideo, f.Path, f.FileID, f.Size, f.Mtime, f.Fingerprint)
 	}
 	for _, a := range incoming.Assets {
 		if existingAssets[pathKey(a)] {
 			continue // shared, already listed as keep
 		}
-		install(KindAsset, a, incoming.assetID(a))
+		id := assetIDs[pathKey(a)]
+		install(KindAsset, a, incoming.assetID(a), id.Size, id.Mtime, id.Fingerprint)
 	}
 	return steps
 }

@@ -71,6 +71,11 @@ func javbusCheck(resp *Response) error {
 	if strings.Contains(head, "driver-verify") && strings.Contains(head, "age") {
 		return &HTTPError{Status: 403, URL: resp.URL, Snippet: "JAVBUS age verification wall"}
 	}
+	if doc, err := ParseHTML(resp.Body); err == nil {
+		if err := checkHTMLDocError(doc, resp.URL, Text(Find(doc, Tag("h3")))); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

@@ -183,7 +183,7 @@ func (e *Engine) optionsFor(name string) (providers.Options, error) {
 	}
 	return providers.Options{
 		BaseURL:   s.BaseURL,
-		HTTP:      &govDoer{name: strings.ToUpper(name), client: client, lim: make(chan struct{}, conc), flight: &e.flight, timeout: timeout},
+		HTTP:      &govDoer{name: strings.ToUpper(name), client: client, lim: make(chan struct{}, conc), rate: newRateLimiter(s.RateLimitRPS), flight: &e.flight, timeout: timeout},
 		UserAgent: firstNonEmpty(s.UserAgent, e.cfg.UserAgent),
 		Cookie:    firstNonEmpty(s.Cookie, e.cfg.Cookie),
 		Headers:   headers,

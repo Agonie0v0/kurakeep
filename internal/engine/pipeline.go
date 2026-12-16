@@ -86,6 +86,7 @@ type planOptions struct {
 	TrackAliasHits bool
 	IncrementHit   func(pattern string)
 	SourceParentID string
+	SourceDirPath  string
 }
 
 type keptVideo struct {
@@ -144,6 +145,20 @@ func buildResourcePlan(
 		plan.Number = clf.ParsedJAV.Number
 		plan.Suffix = jav.BuildSuffix(clf.ParsedJAV, cfg.Jav)
 		plan.MediaType = clf.CategoryID
+		modeCatID := firstNonEmpty(clf.CategoryID, strings.TrimSpace(opts.OverrideType))
+		if modeCatID == "" && routeHint != "" && routeHint != "mixed" {
+			modeCatID = routeHint
+		}
+		if modeCatID != "" {
+			cat, ok := cfg.CategoryByID(modeCatID)
+			if !ok {
+				cat = synthesizeFallbackCategory(modeCatID, cfg)
+			}
+			plan.OrganizeMode = strings.ToLower(strings.TrimSpace(cat.OrganizeMode))
+		}
+		if plan.OrganizeMode == "" {
+			plan.OrganizeMode = config.OrganizeModeMove
+		}
 		return plan, nil
 	}
 
@@ -379,12 +394,9 @@ func selectKeptVideosAndSubs(
 	return keptVideos, keptVideoIDs, subs
 }
 
-func isKnownJunkFile(f storage.Entry, minBytes int64) bool {
+func isKnownJunkFile(f storage.Entry, _ int64) bool {
 	if f.IsDir {
 		return false
-	}
-	if cleaner.IsVideo(f.Name) {
-		return f.Size < minBytes
 	}
 	base := strings.ToLower(strings.TrimSpace(f.Name))
 	switch base {
@@ -394,13 +406,26 @@ func isKnownJunkFile(f storage.Entry, minBytes int64) bool {
 	switch filepathExtLower(f.Name) {
 	case ".url", ".html", ".htm", ".mht", ".torrent", ".lnk":
 		return true
-	case ".txt":
-		return f.Size <= 1<<20
-	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp":
-		return f.Size <= 10<<20
 	default:
 		return false
 	}
+}
+
+func isAlwaysProtectedFile(name string) bool {
+	ext := filepathExtLower(name)
+	switch ext {
+	case ".strm", ".nfo", ".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".iso", ".cab":
+		return true
+	}
+	if jav.ParseSubtitle(name).IsSub || subtitle.ParseSubtitleFile(name).IsSubtitle {
+		return true
+	}
+	return false
+}
+
+func isDestructiveOrganizeMode(mode string) bool {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	return m == "" || m == config.OrganizeModeMove || m == config.OrganizeModeReorganize
 }
 
 func classifyNonKeptFiles(
@@ -612,6 +637,7 @@ func buildScraperPlan(
 		scOpts := scraper.ScrapeOptions{
 			Providers:    effectiveScraperProviders(cat, opts),
 			Force:        strings.EqualFold(cat.Scraper, config.ScraperStashDB) || len(opts.Providers) > 0,
+			Dir:          opts.SourceDirPath,
 			Existing:     opts.ExistingMovie,
 			LockedFields: opts.LockedFields,
 		}
@@ -952,6 +978,61 @@ func buildCleanPlan(
 		}
 	}
 
+	videoNames := make([]string, len(qualifyingVideos))
+	for i, v := range qualifyingVideos {
+		videoNames[i] = v.Name
+	}
+	partMap := jav.DetectFolderParts(videoNames)
+	if cfg.Jav.KeepMultiParts && len(partMap) >= 2 {
+		keptVideos, keptVideoIDs, subs := selectKeptVideosAndSubs(files, qualifyingVideos, cfg, cat)
+		if len(keptVideos) >= 2 {
+			titleSrc := entry.Name
+			if entry.IsDir && len(keptVideos) > 0 {
+				titleSrc = cleaner.ChooseTitleSource(entry.Name, keptVideos[0].entry.Name)
+			} else if !entry.IsDir {
+				titleSrc = stripTrailingPartTag(entry.Name)
+			}
+			cleanTitle := manualOverride
+			if cleanTitle == "" {
+				cleanTitle = cleanCNTitleWithAliases(titleSrc, maxLen, cfg.Words, opts.Aliases, opts.TrackAliasHits, opts.IncrementHit)
+				cleanTitle = sanitizeCNTitle(cleanTitle, maxLen)
+				if cleanTitle == "" {
+					cleanTitle = "未命名视频"
+				}
+			}
+			plan.CleanTitle = cleanTitle
+			plan.RelDir = cleanTitle
+			plan.TargetDir = joinDisplayPath(libDir, plan.RelDir)
+
+			usedTargetNames := make(map[string]struct{}, len(keptVideos)+len(subs))
+			videoStemsByPart := make(map[int]string, len(keptVideos))
+			firstVideoStem := ""
+			for i, kv := range keptVideos {
+				ext := filepathExtLower(kv.entry.Name)
+				partTag := jav.FormatPart(kv.part, cfg.Jav)
+				targetName := deduplicateFileName(cleanTitle+partTag+ext, usedTargetNames)
+				usedTargetNames[strings.ToLower(targetName)] = struct{}{}
+				stem := strings.TrimSuffix(targetName, ext)
+				if i == 0 {
+					firstVideoStem = stem
+				}
+				if kv.part > 0 {
+					videoStemsByPart[kv.part] = stem
+				}
+				plan.Moves = append(plan.Moves, fileMovePlan{
+					Source:     kv.entry,
+					TargetName: targetName,
+				})
+			}
+			minBytes := int64(cfg.Engine.MinVideoMB) * 1024 * 1024
+			if minBytes < 0 {
+				minBytes = 0
+			}
+			appendSubtitlesAndCollectJunk(plan, entry.Name, files, keptVideoIDs, len(keptVideos), subs, usedTargetNames, firstVideoStem, videoStemsByPart, minBytes, cfg.Engine.ProtectUnknownFiles, opts.Article != nil)
+			return plan, nil
+		}
+	}
+
 	mainIdx := 0
 	if allowAI && len(qualifyingVideos) >= 2 && advisor != nil && advisor.Enabled() {
 		// v1 rule: invoke AI when the second largest video is >= 70% of the largest.
@@ -1019,7 +1100,7 @@ func buildCleanPlan(
 	if minBytes < 0 {
 		minBytes = 0
 	}
-	classifyNonKeptFiles(plan, files, map[string]struct{}{mainVideo.ID: {}}, minBytes, cfg.Engine.ProtectUnknownFiles, opts.Article != nil, true)
+	classifyNonKeptFiles(plan, files, map[string]struct{}{mainVideo.ID: {}}, minBytes, cfg.Engine.ProtectUnknownFiles, opts.Article != nil, false)
 	return plan, nil
 }
 
@@ -1119,6 +1200,18 @@ func buildArchivePlan(
 		plan.Quality = cleaner.ParseQualityFromNames(plan.Moves[0].Source.Name, entry.Name)
 	}
 	return plan, nil
+}
+
+var trailingPartTagRe = regexp.MustCompile(`(?i)[\s._-]*(?:cd\s*\d+|disc\s*\d+|part\s*\d+)$`)
+
+func stripTrailingPartTag(name string) string {
+	ext := filepathExtLower(name)
+	stem := strings.TrimSuffix(name, ext)
+	stripped := strings.TrimSpace(trailingPartTagRe.ReplaceAllString(stem, ""))
+	if stripped == "" {
+		return name
+	}
+	return stripped + ext
 }
 
 var (

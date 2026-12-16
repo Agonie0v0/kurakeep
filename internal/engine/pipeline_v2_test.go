@@ -402,8 +402,11 @@ func TestArchivePipelineAndOptionalCover(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunOnce error = %v", err)
 	}
-	if rec.EntriesTotal != 1 || rec.DeletedCount < 3 {
+	if rec.EntriesTotal != 1 || rec.DeletedCount < 2 {
 		t.Fatalf("unexpected archive run summary: %+v", rec)
+	}
+	if !ms.exists("/dl/rawpack/[98T.la][最新地址] Raw Clip Pack/readme.txt") || !ms.exists("/dl/rawpack/[98T.la][最新地址] Raw Clip Pack/poster.jpg") {
+		t.Fatalf("expected readme.txt and poster.jpg preserved when ProtectUnknownFiles=true")
 	}
 
 	wantDir := "/media/rawpack/Raw Clip Pack"

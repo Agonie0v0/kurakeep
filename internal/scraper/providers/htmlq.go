@@ -2,6 +2,7 @@ package providers
 
 import (
 	"bytes"
+	"errors"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -291,4 +292,50 @@ func StripTitleNumber(title, number string) string {
 		return strings.TrimSpace(strings.TrimLeft(t[len(n):], " -:：　"))
 	}
 	return t
+}
+
+func checkHTMLDocError(doc *html.Node, pageURL string, extraTitles ...string) error {
+	if doc == nil {
+		return nil
+	}
+	bodyText := Text(Find(doc, Tag("body")))
+	if bodyText == "" {
+		bodyText = Text(doc)
+	}
+	titles := make([]string, 0, len(extraTitles)+3)
+	titles = append(titles, extraTitles...)
+	titles = append(titles, Text(Find(doc, Tag("title"))), Text(Find(doc, Tag("h1"))), Meta(doc, "og:title"))
+	checked := false
+	for _, t := range titles {
+		t = CleanText(t)
+		if t == "" {
+			continue
+		}
+		checked = true
+		if err := LooksLikeErrorPage(t, bodyText); err != nil {
+			var he *HTTPError
+			if errors.As(err, &he) && he.URL == "" {
+				he.URL = pageURL
+			}
+			return err
+		}
+	}
+	if !checked {
+		if err := LooksLikeErrorPage("", bodyText); err != nil {
+			var he *HTTPError
+			if errors.As(err, &he) && he.URL == "" {
+				he.URL = pageURL
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func checkHTMLBodyError(body []byte, pageURL string, extraTitles ...string) error {
+	doc, err := ParseHTML(body)
+	if err != nil {
+		return nil
+	}
+	return checkHTMLDocError(doc, pageURL, extraTitles...)
 }

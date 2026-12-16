@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/Agonie0v0/kurakeep/internal/cleaner"
@@ -166,31 +167,307 @@ func (s *Service) RemoveRootWithOptions(ctx context.Context, id int64, opts Remo
 		if err != nil {
 			return err
 		}
-		client, rootRef, err := s.clientForRoot(cfg, root)
-		if err != nil {
+		if err := s.deleteRootTrackedFiles(ctx, cfg, root); err != nil {
 			return err
-		}
-		dirID, err := client.ResolveDir(ctx, rootRef)
-		if err != nil {
-			return err
-		}
-		children, err := client.ListDir(ctx, dirID)
-		if err != nil {
-			return err
-		}
-		ids := make([]string, 0, len(children))
-		for _, ch := range children {
-			ids = append(ids, ch.ID)
-		}
-		if len(ids) > 0 {
-			pacer := storage.NewPacerFromConfig(cfg.Engine, false, nil)
-			if err := client.Delete(ctx, ids, pacer, "删除媒体库根目录内容: "+root.RootPath); err != nil {
-				return err
-			}
 		}
 		opts.DeleteIndexItems = true
 	}
 	return s.db.DeleteLibraryRoot(ctx, id, opts.DeleteIndexItems)
+}
+
+func relInsideRoot(rootPath, candidate string) (string, bool) {
+	rp := cleanSlash(rootPath)
+	cp := cleanSlash(candidate)
+	if rp == "" || cp == "" {
+		return "", false
+	}
+	for _, seg := range strings.Split(cp, "/") {
+		if seg == ".." {
+			return "", false
+		}
+	}
+	var rel string
+	if rp == "/" {
+		if !strings.HasPrefix(cp, "/") || cp == "/" {
+			return "", false
+		}
+		rel = strings.TrimPrefix(cp, "/")
+	} else {
+		trimmedRoot := strings.TrimRight(rp, "/")
+		if strings.EqualFold(cp, trimmedRoot) {
+			return "", false
+		}
+		if !strings.HasPrefix(strings.ToLower(cp), strings.ToLower(trimmedRoot)+"/") {
+			return "", false
+		}
+		rel = cp[len(trimmedRoot)+1:]
+	}
+	rel = strings.Trim(rel, "/")
+	if rel == "" {
+		return "", false
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == "" || seg == "." || seg == ".." || isRecycleSegment(seg) {
+			return "", false
+		}
+	}
+	return rel, true
+}
+
+func isRecycleSegment(seg string) bool {
+	s := strings.ToLower(strings.TrimSpace(seg))
+	return s == ".kurakeep_recycle"
+}
+
+func isRecyclePathID(id string) bool {
+	s := strings.ReplaceAll(strings.TrimSpace(id), `\`, "/")
+	for _, seg := range strings.Split(s, "/") {
+		if isRecycleSegment(seg) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) deleteRootTrackedFiles(ctx context.Context, cfg config.AppConfig, root *db.LibraryRoot) error {
+	client, rootRef, err := s.clientForRoot(cfg, root)
+	if err != nil {
+		return err
+	}
+	rootDirID, err := client.ResolveDir(ctx, rootRef)
+	if err != nil {
+		return err
+	}
+	rootEntries, err := client.ListDir(ctx, rootDirID)
+	if err != nil {
+		return err
+	}
+
+	// Collect all indexed media_items belonging to root.ID across pages.
+	var rootItems []db.MediaItem
+	for page := 1; ; page++ {
+		batch, total, qerr := s.db.QueryMediaItems(ctx, db.MediaFilter{
+			RootID:   root.ID,
+			Page:     page,
+			PageSize: 500,
+		})
+		if qerr != nil {
+			return qerr
+		}
+		rootItems = append(rootItems, batch...)
+		if len(batch) == 0 || len(rootItems) >= total {
+			break
+		}
+	}
+	if len(rootItems) == 0 {
+		return nil
+	}
+
+	type cachedDir struct {
+		id      string
+		entries []storage.Entry
+		missing bool
+	}
+	dirCache := map[string]cachedDir{
+		"": {id: rootDirID, entries: rootEntries},
+	}
+
+	resolveRelDir := func(relDir string) (cachedDir, bool) {
+		relDir = strings.Trim(cleanSlash(relDir), "/")
+		if relDir == "." {
+			relDir = ""
+		}
+		key := strings.ToLower(relDir)
+		if c, ok := dirCache[key]; ok {
+			return c, !c.missing
+		}
+		curRel := ""
+		for _, seg := range strings.Split(relDir, "/") {
+			if seg == "" || seg == "." || seg == ".." || isRecycleSegment(seg) {
+				return cachedDir{missing: true}, false
+			}
+			nextRel := seg
+			if curRel != "" {
+				nextRel = curRel + "/" + seg
+			}
+			nextKey := strings.ToLower(nextRel)
+			if c, ok := dirCache[nextKey]; ok {
+				if c.missing {
+					dirCache[key] = cachedDir{missing: true}
+					return cachedDir{missing: true}, false
+				}
+				curRel = nextRel
+				continue
+			}
+			parentCached := dirCache[strings.ToLower(curRel)]
+			var foundEntry *storage.Entry
+			for i := range parentCached.entries {
+				e := &parentCached.entries[i]
+				if e.IsDir && e.Name == seg {
+					foundEntry = e
+					break
+				}
+			}
+			if foundEntry == nil {
+				for i := range parentCached.entries {
+					e := &parentCached.entries[i]
+					if e.IsDir && strings.EqualFold(e.Name, seg) {
+						foundEntry = e
+						break
+					}
+				}
+			}
+			if foundEntry == nil {
+				dirCache[nextKey] = cachedDir{missing: true}
+				dirCache[key] = cachedDir{missing: true}
+				return cachedDir{missing: true}, false
+			}
+			ents, lerr := client.ListDir(ctx, foundEntry.ID)
+			if lerr != nil {
+				dirCache[nextKey] = cachedDir{missing: true}
+				dirCache[key] = cachedDir{missing: true}
+				return cachedDir{missing: true}, false
+			}
+			cd := cachedDir{id: foundEntry.ID, entries: ents}
+			dirCache[nextKey] = cd
+			curRel = nextRel
+		}
+		c := dirCache[key]
+		return c, !c.missing
+	}
+
+	candidateDirs := map[string]struct{}{}
+	addCandidateDirAndAncestors := func(relDir string) {
+		relDir = strings.Trim(cleanSlash(relDir), "/")
+		if relDir == "" || relDir == "." {
+			return
+		}
+		parts := strings.Split(relDir, "/")
+		cur := ""
+		for _, seg := range parts {
+			if seg == "" || seg == "." || seg == ".." || isRecycleSegment(seg) {
+				return
+			}
+			if cur == "" {
+				cur = seg
+			} else {
+				cur += "/" + seg
+			}
+			candidateDirs[cur] = struct{}{}
+		}
+	}
+
+	seenFileIDs := map[string]bool{}
+	var fileIDsToDelete []string
+	collectTrackedFile := func(relPath, hintID string) {
+		if hintID != "" && isRecyclePathID(hintID) {
+			return
+		}
+		relDir := path.Dir(relPath)
+		if relDir == "." {
+			relDir = ""
+		}
+		base := path.Base(relPath)
+		if base == "" || base == "." || isRecycleSegment(base) {
+			return
+		}
+		addCandidateDirAndAncestors(relDir)
+
+		cd, ok := resolveRelDir(relDir)
+		if !ok {
+			return
+		}
+		var matched *storage.Entry
+		for i := range cd.entries {
+			e := &cd.entries[i]
+			if !e.IsDir && e.Name == base {
+				matched = e
+				break
+			}
+		}
+		if matched == nil {
+			for i := range cd.entries {
+				e := &cd.entries[i]
+				if !e.IsDir && (strings.EqualFold(e.Name, base) || (hintID != "" && e.ID == hintID)) {
+					matched = e
+					break
+				}
+			}
+		}
+		if matched == nil || matched.IsDir || isRecyclePathID(matched.ID) {
+			return
+		}
+		if !seenFileIDs[matched.ID] {
+			seenFileIDs[matched.ID] = true
+			fileIDsToDelete = append(fileIDsToDelete, matched.ID)
+		}
+	}
+
+	for _, it := range rootItems {
+		if relDir, ok := relInsideRoot(root.RootPath, it.TargetDir); ok {
+			addCandidateDirAndAncestors(relDir)
+		}
+		if files, ferr := s.db.ListMediaFiles(ctx, it.ID); ferr == nil {
+			for _, f := range files {
+				fp := strings.TrimSpace(f.FilePath)
+				if fp == "" && strings.TrimSpace(f.FileName) != "" && strings.TrimSpace(it.TargetDir) != "" {
+					fp = joinSlash(it.TargetDir, f.FileName)
+				}
+				if rel, ok := relInsideRoot(root.RootPath, fp); ok {
+					collectTrackedFile(rel, f.StorageFileID)
+				}
+			}
+		}
+		if assets, aerr := s.db.ListMediaAssets(ctx, it.ID); aerr == nil {
+			for _, a := range assets {
+				if strings.TrimSpace(a.LocalPath) == "" {
+					continue
+				}
+				if rel, ok := relInsideRoot(root.RootPath, a.LocalPath); ok {
+					collectTrackedFile(rel, a.CloudFileID)
+				}
+			}
+		}
+	}
+
+	pacer := storage.NewPacerFromConfig(cfg.Engine, false, nil)
+	if len(fileIDsToDelete) > 0 {
+		if err := client.Delete(ctx, fileIDsToDelete, pacer, "删除媒体库已索引文件: "+root.RootPath); err != nil {
+			return err
+		}
+	}
+
+	// Delete parent/item subdirs deepest-first strictly under root.RootPath ONLY when ListDir confirms 0 entries remaining.
+	sortedDirs := make([]string, 0, len(candidateDirs))
+	for d := range candidateDirs {
+		sortedDirs = append(sortedDirs, d)
+	}
+	sort.Slice(sortedDirs, func(i, j int) bool {
+		di := strings.Count(sortedDirs[i], "/")
+		dj := strings.Count(sortedDirs[j], "/")
+		if di != dj {
+			return di > dj
+		}
+		return sortedDirs[i] > sortedDirs[j]
+	})
+
+	for _, relDir := range sortedDirs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		cd, ok := resolveRelDir(relDir)
+		if !ok || cd.id == "" || cd.id == rootDirID || isRecyclePathID(cd.id) {
+			continue
+		}
+		remaining, lerr := client.ListDir(ctx, cd.id)
+		if lerr != nil || len(remaining) != 0 {
+			continue
+		}
+		if derr := client.Delete(ctx, []string{cd.id}, pacer, "清理媒体库空目录: "+relDir); derr != nil {
+			return derr
+		}
+	}
+	return nil
 }
 
 func (s *Service) loadItemScanMeta(ctx context.Context, itemID int64) ItemScanMeta {
@@ -377,12 +654,26 @@ func (s *Service) ScanRoot(ctx context.Context, id int64) (*ScanResult, error) {
 	}
 
 	// Recompute root totals from indexed items for this root.
-	items, total, qerr := s.db.QueryMediaItems(ctx, db.MediaFilter{RootID: id, Page: 1, PageSize: 500})
-	if qerr == nil {
-		var totalBytes int64
+	var (
+		totalBytes int64
+		total      int
+		qerr       error
+	)
+	for page := 1; ; page++ {
+		items, cnt, err := s.db.QueryMediaItems(ctx, db.MediaFilter{RootID: id, Page: page, PageSize: 500})
+		if err != nil {
+			qerr = err
+			break
+		}
+		total = cnt
 		for _, it := range items {
 			totalBytes += it.FileSize
 		}
+		if len(items) == 0 || page*500 >= total {
+			break
+		}
+	}
+	if qerr == nil {
 		res.TotalItems = total
 		res.TotalBytes = totalBytes
 		_ = s.db.TouchLibraryRootScanned(ctx, id, nowUnix, total, totalBytes)
@@ -465,19 +756,24 @@ func (s *Service) indexScannedDir(
 			}
 		}
 
-		itemKey := fmt.Sprintf("root:%d:dir:%s", root.ID, strings.ToLower(d.dirPath))
-		if multiWork {
-			itemKey += ":" + strings.ToLower(g.WorkKey)
-		}
+		itemKey := db.CanonicalMediaItemKey(d.dirPath, g.WorkKey)
 
 		existing, getErr := s.db.GetMediaItemByKey(ctx, itemKey)
+		if getErr != nil && isNoRows(getErr) {
+			existing, getErr = s.db.FindMediaItemForDirWork(ctx, root.ID, d.dirPath, g.WorkKey, g.Number)
+			if getErr == nil && existing != nil && existing.ItemKey != itemKey {
+				if adoptErr := s.db.AdoptMediaItemKey(ctx, existing.ID, itemKey); adoptErr == nil {
+					existing.ItemKey = itemKey
+				}
+			}
+		}
 		if getErr != nil && !isNoRows(getErr) {
 			return created, updated, skipped, getErr
 		}
 
 		if existing != nil {
 			meta := s.loadItemScanMeta(ctx, existing.ID)
-			if d.dirMtime > 0 && meta.SourceMtime == d.dirMtime && existing.FileSize == sumWorkVideoBytes(g.Videos, videoByName) {
+			if existing.RootID == root.ID && d.dirMtime > 0 && meta.SourceMtime == d.dirMtime && existing.FileSize == sumWorkVideoBytes(g.Videos, videoByName) {
 				meta.LastScannedAt = nowUnix
 				s.saveItemScanMeta(ctx, existing.ID, meta)
 				skipped++
@@ -534,7 +830,7 @@ func (s *Service) indexScannedDir(
 				item.QualityTier = q.Tier
 			}
 		}
-		if g.Parsed.HasChineseSub || len(g.Subtitles) > 0 || len(subs) > 0 {
+		if g.Parsed.HasChineseSub || len(g.Subtitles) > 0 || (!multiWork && len(subs) > 0) {
 			item.HasSubtitle = true
 		}
 

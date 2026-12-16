@@ -224,3 +224,81 @@ func TestSimilarity(t *testing.T) {
 		t.Fatal("lockable fields")
 	}
 }
+
+func TestMergeIndependentOriginalTitleAndAliases(t *testing.T) {
+	srcs := []Source{
+		src("FANZA", metadata.Movie{
+			ID: "ssis00001", Number: "SSIS-001", Title: "FANZA Title", OriginalTitle: "FANZA Orig",
+			Summary: "FANZA Summary", Genres: []string{"FanzaGenre"}, ReleaseDate: "2024-01-01",
+			Homepage: "https://fanza/1",
+		}),
+		src("JAVBUS", metadata.Movie{
+			ID: "SSIS-001", Number: "SSIS-001", Title: "JAVBUS Title", OriginalTitle: "JAVBUS Orig",
+			Summary: "JAVBUS Summary", Genres: []string{"JavbusGenre"}, ReleaseDate: "2024-01-01",
+			Homepage: "https://javbus/1",
+		}),
+		src("JAVDB", metadata.Movie{
+			ID: "jdb1", Number: "SSIS-001", Title: "JAVDB Title", OriginalTitle: "JAVDB Orig",
+			Summary: "JAVDB Summary", Genres: []string{"JavdbGenre1", "JavdbGenre2"}, ReleaseDate: "2024-01-01",
+			Homepage: "https://javdb/1",
+		}),
+		src("AVBASE", metadata.Movie{
+			ID: "av1", Number: "SSIS-001", Title: "AVBASE Title", OriginalTitle: "AVBASE Orig",
+			Summary: "AVBASE Summary", Genres: []string{"AvbaseGenre"}, ReleaseDate: "2024-01-01",
+			Homepage: "https://avbase/1",
+		}),
+	}
+	cfg := Config{
+		ProviderPriority: []string{"FANZA", "JAVDB", "JAVBUS", "AVBASE"},
+		FieldPriorities: map[string][]string{
+			"original_title": {"JAVBUS"},
+			"genres":         {"JAVDB"},
+			"plot":           {"AVBASE"},
+		},
+		Translator: &fakeTr{enabled: true},
+	}
+	res := Merge(context.Background(), cfg, Input{Identity: metadata.NewIdentity("SSIS-001"), Sources: srcs})
+	if res.Conflict {
+		t.Fatalf("unexpected conflict: %s", res.ConflictReason)
+	}
+	m := res.Movie
+	if m.Title != "ZH:FANZA Orig" || m.TranslatedTitle != "ZH:FANZA Orig" {
+		t.Fatalf("title should follow FANZA: %+v", m)
+	}
+	if m.OriginalTitle != "JAVBUS Orig" {
+		t.Fatalf("original_title = %q, want JAVBUS Orig", m.OriginalTitle)
+	}
+	if m.Summary != "ZHS:AVBASE Summary" || m.OriginalSummary != "AVBASE Summary" {
+		t.Fatalf("summary/plot alias ignored: %q / %q", m.Summary, m.OriginalSummary)
+	}
+	if len(m.Genres) < 2 || m.Genres[0] != "JavdbGenre1" || m.Genres[1] != "JavdbGenre2" {
+		t.Fatalf("JAVDB genres should lead order: %v", m.Genres)
+	}
+	traces := map[string]metadata.FieldTrace{}
+	for _, tr := range m.FieldTraces {
+		traces[tr.Field] = tr
+	}
+	if traces["original_title"].Provider != "JAVBUS" || traces["original_title"].OriginalValue != "JAVBUS Orig" {
+		t.Fatalf("original_title trace = %+v", traces["original_title"])
+	}
+	if traces["genres"].Provider != "JAVDB" {
+		t.Fatalf("genres trace = %+v", traces["genres"])
+	}
+	if traces["summary"].Provider != "AVBASE" {
+		t.Fatalf("summary trace = %+v", traces["summary"])
+	}
+
+	// Locked original_title is preserved independently from unlocked title.
+	lockedRes := Merge(context.Background(), Config{
+		ProviderPriority: []string{"FANZA", "JAVBUS"},
+		FieldPriorities:  map[string][]string{"original_title": {"JAVBUS"}},
+		LockedFields:     []string{"original_title"},
+	}, Input{
+		Identity: metadata.NewIdentity("SSIS-001"),
+		Sources:  srcs[:2],
+		Existing: &metadata.Movie{Title: "Old Title", OriginalTitle: "Locked Original"},
+	})
+	if lockedRes.Movie.OriginalTitle != "Locked Original" || lockedRes.Movie.Title != "FANZA Title" {
+		t.Fatalf("locked original_title failed: %+v", lockedRes.Movie)
+	}
+}
