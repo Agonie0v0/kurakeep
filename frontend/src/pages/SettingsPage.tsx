@@ -775,7 +775,6 @@ export function SettingsPage({
                     liveUpdateState={liveUpdateState}
                     checking={checkingUpdate}
                     onCheck={onCheckUpdate}
-                    onRefreshVersion={onRefreshAll}
                   />
                 </Block>
               </Panel>

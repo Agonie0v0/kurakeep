@@ -28,7 +28,6 @@ export interface UpdateSettingsProps {
   liveUpdateState: UpdateState | null;
   checking: boolean;
   onCheck: (force: boolean) => Promise<void>;
-  onRefreshVersion: () => Promise<void>;
 }
 
 const SAFE_PROTOCOLS = new Set(['http:', 'https:']);
@@ -83,7 +82,6 @@ export function UpdateSettings({
   liveUpdateState,
   checking,
   onCheck,
-  onRefreshVersion,
 }: UpdateSettingsProps) {
   const toast = useToast();
   const [confirmMode, setConfirmMode] = useState<'update' | 'force_pull' | null>(
@@ -102,10 +100,6 @@ export function UpdateSettings({
   const copyTimerRef = useRef<number | undefined>(undefined);
   const baselineCommitRef = useRef('');
   const sawDowntimeRef = useRef(false);
-  const onCheckRef = useRef(onCheck);
-  onCheckRef.current = onCheck;
-  const onRefreshRef = useRef(onRefreshVersion);
-  onRefreshRef.current = onRefreshVersion;
 
   const effectiveState =
     liveUpdateState ?? localUpdateState ?? versionInfo?.state ?? null;
@@ -151,11 +145,8 @@ export function UpdateSettings({
     if (statusKind === 'restarting') {
       baselineCommitRef.current = cur?.commit || baselineCommitRef.current;
       setHealthPhase('waiting_restart');
-    } else if (statusKind === 'succeeded' && localUpdateState) {
-      void onRefreshRef.current();
-      void onCheckRef.current(true);
     }
-  }, [statusKind, healthPhase, cur?.commit, localUpdateState]);
+  }, [statusKind, healthPhase, cur?.commit]);
 
   useEffect(() => {
     if (healthPhase !== 'waiting_restart') return;
@@ -329,10 +320,7 @@ export function UpdateSettings({
               variant={updateCheck?.update_available ? 'secondary' : 'primary'}
               loading={checking}
               disabled={updatingNow}
-              onClick={() => {
-                void onRefreshVersion();
-                void onCheck(true);
-              }}
+              onClick={() => void onCheck(true)}
             >
               <RefreshCw
                 size={13}
