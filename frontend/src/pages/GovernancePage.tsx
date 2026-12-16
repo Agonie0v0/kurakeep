@@ -4,8 +4,10 @@ import type { GovernanceTabId, NavPage } from '../types/api';
 import { DeadlinksTab } from './governance/DeadlinksTab';
 import { DuplicatesTab } from './governance/DuplicatesTab';
 import { EmbyTab } from './governance/EmbyTab';
+import { ReplacementTab } from './governance/ReplacementTab';
 import { RewashTab } from './governance/RewashTab';
 import '../styles/stitch-media-sandbox.css';
+import '../styles/stitch-ingest.css';
 
 export type GovernanceSubRoute = GovernanceTabId;
 
@@ -52,21 +54,25 @@ export function GovernancePage({
 
   return (
     <div className="stack" data-testid="governance-page">
-      <PageHeader title="库治理" />
+      <PageHeader title="媒体库维护" />
       <SectionTabs<GovernanceTabId>
         id="governance"
-        label="库治理标签"
+        label="媒体库维护标签"
         active={currentTab}
         onChange={handleTabChange}
         tabs={[
-          { id: 'duplicates', label: '重复检测', badge: counts?.dupCount },
+          { id: 'duplicates', label: '重复文件', badge: counts?.dupCount },
+          { id: 'replacement', label: '智能洗版' },
           { id: 'rewash', label: '批量重命名' },
-          { id: 'deadlinks', label: '死链巡检', badge: counts?.deadlinkCount },
-          { id: 'emby', label: 'Emby 入库验收', badge: counts?.embyPendingCount },
+          { id: 'deadlinks', label: '失效文件', badge: counts?.deadlinkCount },
+          { id: 'emby', label: 'Emby 同步', badge: counts?.embyPendingCount },
         ]}
       />
       {currentTab === 'duplicates' ? (
         <DuplicatesTab onCountChange={(dupCount) => onCountsChange?.({ dupCount })} />
+      ) : null}
+      {currentTab === 'replacement' ? (
+        <ReplacementTab onNavigate={onNavigate} />
       ) : null}
       {currentTab === 'rewash' ? <RewashTab /> : null}
       {currentTab === 'deadlinks' ? (

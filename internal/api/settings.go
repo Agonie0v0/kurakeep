@@ -1,22 +1,18 @@
 package api
 
 import (
-	"container/list"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
-	"github.com/Agonie0v0/kurakeep/internal/metatube"
 	"github.com/Agonie0v0/kurakeep/internal/notify"
+	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
 const secretClearSentinel = "__CLEAR__"
@@ -56,11 +52,39 @@ func applySecretClearSentinels(cfg *config.AppConfig, patch config.AppConfigPatc
 	if isClear(patch.Cookies115) {
 		cfg.Cookies115 = ""
 	}
-	if patch.MetaTube != nil && isClear(patch.MetaTube.Token) {
-		cfg.MetaTube.Token = ""
-	}
 	if patch.TPDB != nil && isClear(patch.TPDB.APIKey) {
 		cfg.TPDB.APIKey = ""
+	}
+	if patch.Scraper != nil && patch.Scraper.Providers != nil {
+		for rawID, pp := range *patch.Scraper.Providers {
+			id := strings.ToUpper(strings.TrimSpace(rawID))
+			if id == "" {
+				continue
+			}
+			cur, ok := cfg.Scraper.Providers[id]
+			if !ok {
+				continue
+			}
+			if isClear(pp.APIKey) {
+				cur.APIKey = ""
+			}
+			if isClear(pp.Token) {
+				cur.Token = ""
+			}
+			if isClear(pp.Cookie) {
+				cur.Cookie = ""
+			}
+			cfg.Scraper.Providers[id] = cur
+		}
+	}
+	if patch.Translator != nil && isClear(patch.Translator.APIKey) {
+		cfg.Translator.APIKey = ""
+	}
+	if patch.Subtitle != nil && isClear(patch.Subtitle.OpenSubtitlesAPIKey) {
+		cfg.Subtitle.OpenSubtitlesAPIKey = ""
+	}
+	if patch.OpenAPI != nil && isClear(patch.OpenAPI.WebhookSecret) {
+		cfg.OpenAPI.WebhookSecret = ""
 	}
 	if patch.Ai != nil && isClear(patch.Ai.APIKey) {
 		cfg.Ai.APIKey = ""
@@ -245,14 +269,18 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg.ApplyUpdate(patch)
 	applySecretClearSentinels(&cfg, patch)
+	if err := cfg.ValidateArticle(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err := s.db.SaveConfig(r.Context(), cfg); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	s.invalidateOfflineCache()
 	s.invalidateDiagnosticsCache()
-	if patch.MetaTube != nil {
-		s.invalidateMetaTubeImageCache()
+	if patch.Scraper != nil || patch.Translator != nil || patch.TPDB != nil {
+		s.invalidateScraperImageCache()
 	}
 	s.engine.NotifyConfigChanged()
 	writeJSON(w, http.StatusOK, toAPIPublicConfig(cfg))
@@ -330,6 +358,7 @@ type storageTestOverride struct {
 	Cd2Address *string `json:"cd2_address"`
 	Cd2Token   *string `json:"cd2_token"`
 	Cookies115 *string `json:"cookies_115"`
+	LocalRoot  *string `json:"local_root"`
 }
 
 func applyStorageTestOverride(base config.AppConfig, ov storageTestOverride) config.AppConfig {
@@ -339,6 +368,9 @@ func applyStorageTestOverride(base config.AppConfig, ov storageTestOverride) con
 	}
 	if ov.Cd2Address != nil && strings.TrimSpace(*ov.Cd2Address) != "" {
 		out.Cd2Address = strings.TrimSpace(*ov.Cd2Address)
+	}
+	if ov.LocalRoot != nil && strings.TrimSpace(*ov.LocalRoot) != "" {
+		out.LocalRoot = strings.TrimSpace(*ov.LocalRoot)
 	}
 	out.Cd2Token = resolveSecretOverride(ov.Cd2Token, out.Cd2Token)
 	out.Cookies115 = resolveSecretOverride(ov.Cookies115, out.Cookies115)
@@ -374,7 +406,15 @@ func (s *Server) handleTestStorage(w http.ResponseWriter, r *http.Request) {
 		defer closer.Close()
 	}
 
-	if err := client.TestConnection(ctx); err != nil {
+	// CD2 and local verify connection by listing the root. Reuse that result.
+	// A 115 credential check should not enumerate the user's entire drive.
+	var entries []storage.Entry
+	if strings.EqualFold(client.BackendName(), config.BackendCD2) || strings.EqualFold(client.BackendName(), config.BackendLocal) {
+		entries, err = client.ListDir(ctx, "/")
+	} else {
+		err = client.TestConnection(ctx)
+	}
+	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      false,
 			"backend": client.BackendName(),
@@ -383,22 +423,15 @@ func (s *Server) handleTestStorage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rootRef := "/"
-	if strings.EqualFold(client.BackendName(), config.Backend115) {
-		rootRef = "0"
-	}
-	var previewEntries []map[string]any
-	if entries, listErr := client.ListDir(ctx, rootRef); listErr == nil {
-		limit := min(len(entries), 10)
-		previewEntries = make([]map[string]any, 0, limit)
-		for _, e := range entries[:limit] {
-			previewEntries = append(previewEntries, map[string]any{
-				"id":     e.ID,
-				"name":   e.Name,
-				"is_dir": e.IsDir,
-				"size":   e.Size,
-			})
-		}
+	limit := min(len(entries), 10)
+	previewEntries := make([]map[string]any, 0, limit)
+	for _, e := range entries[:limit] {
+		previewEntries = append(previewEntries, map[string]any{
+			"id":     e.ID,
+			"name":   e.Name,
+			"is_dir": e.IsDir,
+			"size":   e.Size,
+		})
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -406,79 +439,6 @@ func (s *Server) handleTestStorage(w http.ResponseWriter, r *http.Request) {
 		"backend": client.BackendName(),
 		"message": fmt.Sprintf("%s 后端连接正常", strings.ToUpper(client.BackendName())),
 		"entries": previewEntries,
-	})
-}
-
-func (s *Server) handleTestMetaTube(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Enabled          *bool     `json:"enabled"`
-		BaseURL          *string   `json:"base_url"`
-		Token            *string   `json:"token"`
-		TimeoutSec       *int      `json:"timeout_sec"`
-		ProviderPriority *[]string `json:"provider_priority"`
-	}
-	if err := readOptionalJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "请求格式错误")
-		return
-	}
-
-	ctx := r.Context()
-	cfg, err := s.db.LoadConfig(ctx)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	mtCfg := cfg.Clone().MetaTube
-	if req.Enabled != nil {
-		mtCfg.Enabled = *req.Enabled
-	}
-	if req.BaseURL != nil && strings.TrimSpace(*req.BaseURL) != "" {
-		mtCfg.BaseURL = strings.TrimRight(strings.TrimSpace(*req.BaseURL), "/")
-	}
-	mtCfg.Token = resolveSecretOverride(req.Token, mtCfg.Token)
-	if req.TimeoutSec != nil && *req.TimeoutSec > 0 {
-		mtCfg.TimeoutSec = *req.TimeoutSec
-	}
-	if req.ProviderPriority != nil {
-		prios := make([]string, 0, len(*req.ProviderPriority))
-		for _, p := range *req.ProviderPriority {
-			if trimmed := strings.TrimSpace(p); trimmed != "" {
-				prios = append(prios, trimmed)
-			}
-		}
-		mtCfg.ProviderPriority = prios
-	}
-
-	mt := metatube.NewClientFromConfig(mtCfg)
-	info, err := mt.TestConnection(ctx)
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":      false,
-			"message": err.Error(),
-		})
-		return
-	}
-
-	prov, title, latencyMs, scrapeErr := mt.ProbeLiveScrape(ctx, mtCfg, "SSIS-001")
-	scrapeOK := scrapeErr == nil
-	scrapeMsg := ""
-	if scrapeOK {
-		scrapeMsg = fmt.Sprintf("外网实测刮削 SSIS-001 成功（%s · %dms · %s）", prov, latencyMs, title)
-	} else {
-		scrapeMsg = fmt.Sprintf("内网服务在线，但外网实测刮削 SSIS-001 失败 (%dms): %v。若 NAS 无透明代理，请检查 metatube 容器是否已配置 HTTP_PROXY / HTTPS_PROXY。", latencyMs, scrapeErr)
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                true,
-		"movie_providers":   info.MovieProviders,
-		"actor_providers":   info.ActorProviders,
-		"message":           fmt.Sprintf("服务在线（影片源 %d 个）", len(info.MovieProviders)),
-		"scrape_ok":         scrapeOK,
-		"scrape_provider":   prov,
-		"scrape_title":      title,
-		"scrape_latency_ms": latencyMs,
-		"scrape_message":    scrapeMsg,
 	})
 }
 
@@ -552,244 +512,6 @@ func (s *Server) handleListDirs(w http.ResponseWriter, r *http.Request) {
 		"current": resolved,
 		"items":   items,
 	})
-}
-
-var (
-	metaTubeImageTimeout  = 15 * time.Second
-	metaTubeImageCooldown = 15 * time.Second
-)
-
-const (
-	metaTubeImgCacheMaxItems   = 128
-	metaTubeImgCacheMaxBytes   = 32 << 20 // 32 MiB
-	metaTubeImgCacheMaxItemCap = 8 << 20  // 8 MiB per single cached entry
-)
-
-type metaTubeImgCacheEntry struct {
-	key         string
-	data        []byte
-	contentType string
-}
-
-type metaTubeImgFlight struct {
-	done        chan struct{}
-	data        []byte
-	contentType string
-	err         error
-}
-
-func isMetaTubeImageNetworkErr(parentCtx, callCtx context.Context, err error) bool {
-	if err == nil {
-		return false
-	}
-	if parentCtx != nil && parentCtx.Err() != nil {
-		return false
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		(callCtx != nil && errors.Is(callCtx.Err(), context.DeadlineExceeded)) {
-		return false
-	}
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		return false
-	}
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) {
-		return true
-	}
-	var opErr *net.OpError
-	if errors.As(err, &opErr) && strings.EqualFold(opErr.Op, "dial") && !opErr.Timeout() {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "connection refused") ||
-		strings.Contains(msg, "no such host") ||
-		strings.Contains(msg, "actively refused")
-}
-
-func (s *Server) isMetaTubeImageDown(baseURL string, now time.Time) bool {
-	s.metaTubeImgMu.Lock()
-	defer s.metaTubeImgMu.Unlock()
-	return s.metaTubeImgDownURL == baseURL && now.Before(s.metaTubeImgDownUntil)
-}
-
-func (s *Server) invalidateMetaTubeImageCache() {
-	s.metaTubeImgMu.Lock()
-	s.metaTubeImgEpoch++
-	s.metaTubeImgCache = nil
-	s.metaTubeImgLRU = nil
-	s.metaTubeImgBytes = 0
-	s.metaTubeImgMu.Unlock()
-}
-
-func (s *Server) lookupMetaTubeImageCacheLocked(key string) ([]byte, string, bool) {
-	if s.metaTubeImgCache == nil || s.metaTubeImgLRU == nil {
-		return nil, "", false
-	}
-	elem, ok := s.metaTubeImgCache[key]
-	if !ok {
-		return nil, "", false
-	}
-	s.metaTubeImgLRU.MoveToFront(elem)
-	ent := elem.Value.(*metaTubeImgCacheEntry)
-	return ent.data, ent.contentType, true
-}
-
-func (s *Server) storeMetaTubeImageCacheLocked(key string, data []byte, ct string) {
-	if len(data) == 0 || len(data) > metaTubeImgCacheMaxItemCap {
-		return
-	}
-	if s.metaTubeImgCache == nil {
-		s.metaTubeImgCache = make(map[string]*list.Element)
-	}
-	if s.metaTubeImgLRU == nil {
-		s.metaTubeImgLRU = list.New()
-	}
-	if elem, ok := s.metaTubeImgCache[key]; ok {
-		ent := elem.Value.(*metaTubeImgCacheEntry)
-		s.metaTubeImgBytes -= int64(len(ent.data))
-		ent.data = data
-		ent.contentType = ct
-		s.metaTubeImgBytes += int64(len(data))
-		s.metaTubeImgLRU.MoveToFront(elem)
-	} else {
-		elem := s.metaTubeImgLRU.PushFront(&metaTubeImgCacheEntry{
-			key:         key,
-			data:        data,
-			contentType: ct,
-		})
-		s.metaTubeImgCache[key] = elem
-		s.metaTubeImgBytes += int64(len(data))
-	}
-
-	for (len(s.metaTubeImgCache) > metaTubeImgCacheMaxItems || s.metaTubeImgBytes > metaTubeImgCacheMaxBytes) && s.metaTubeImgLRU.Len() > 0 {
-		back := s.metaTubeImgLRU.Back()
-		if back == nil {
-			break
-		}
-		ent := back.Value.(*metaTubeImgCacheEntry)
-		s.metaTubeImgLRU.Remove(back)
-		delete(s.metaTubeImgCache, ent.key)
-		s.metaTubeImgBytes -= int64(len(ent.data))
-	}
-}
-
-func writeMetaTubeImageOK(w http.ResponseWriter, data []byte, ct string) {
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "private, max-age=86400")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
-}
-
-func (s *Server) handleMetaTubeImage(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	kind := strings.ToLower(strings.TrimSpace(q.Get("kind")))
-	switch kind {
-	case "primary", "thumb", "backdrop":
-	default:
-		writeError(w, http.StatusBadRequest, "invalid image kind")
-		return
-	}
-
-	provider := strings.TrimSpace(q.Get("provider"))
-	id := strings.TrimSpace(q.Get("id"))
-	if provider == "" || id == "" {
-		writeError(w, http.StatusBadRequest, "provider and id are required")
-		return
-	}
-
-	cfg, err := s.db.LoadConfig(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	baseURL := strings.TrimRight(strings.TrimSpace(cfg.MetaTube.BaseURL), "/")
-	if !cfg.MetaTube.Enabled || baseURL == "" {
-		writeError(w, http.StatusBadRequest, "MetaTube 未启用或未配置服务地址")
-		return
-	}
-
-	cacheKey := baseURL + "\x00" + kind + "\x00" + provider + "\x00" + id
-	now := time.Now()
-
-	s.metaTubeImgMu.Lock()
-	if data, ct, hit := s.lookupMetaTubeImageCacheLocked(cacheKey); hit {
-		s.metaTubeImgMu.Unlock()
-		writeMetaTubeImageOK(w, data, ct)
-		return
-	}
-	if s.metaTubeImgDownURL == baseURL && now.Before(s.metaTubeImgDownUntil) {
-		s.metaTubeImgMu.Unlock()
-		writeError(w, http.StatusBadGateway, "MetaTube 服务暂不可达（冷却中）")
-		return
-	}
-	if flight, ok := s.metaTubeImgFlights[cacheKey]; ok {
-		s.metaTubeImgMu.Unlock()
-		select {
-		case <-flight.done:
-			if flight.err != nil {
-				writeError(w, http.StatusBadGateway, flight.err.Error())
-				return
-			}
-			writeMetaTubeImageOK(w, flight.data, flight.contentType)
-		case <-r.Context().Done():
-			writeError(w, http.StatusGatewayTimeout, "拉取 MetaTube 图片超时或已取消")
-		}
-		return
-	}
-
-	startEpoch := s.metaTubeImgEpoch
-	flight := &metaTubeImgFlight{done: make(chan struct{})}
-	if s.metaTubeImgFlights == nil {
-		s.metaTubeImgFlights = make(map[string]*metaTubeImgFlight)
-	}
-	s.metaTubeImgFlights[cacheKey] = flight
-	s.metaTubeImgMu.Unlock()
-
-	go func() {
-		imgCtx, cancel := context.WithTimeout(context.Background(), metaTubeImageTimeout)
-		defer cancel()
-
-		mt := metatube.NewClientFromConfig(cfg.MetaTube)
-		data, ct, fetchErr := mt.FetchImage(imgCtx, kind, provider, id)
-		if fetchErr == nil && strings.TrimSpace(ct) == "" {
-			ct = http.DetectContentType(data)
-		}
-
-		s.metaTubeImgMu.Lock()
-		if cur, ok := s.metaTubeImgFlights[cacheKey]; ok && cur == flight {
-			delete(s.metaTubeImgFlights, cacheKey)
-		}
-		if fetchErr == nil {
-			if s.metaTubeImgDownURL == baseURL {
-				s.metaTubeImgDownURL = ""
-				s.metaTubeImgDownUntil = time.Time{}
-			}
-			if s.metaTubeImgEpoch == startEpoch {
-				s.storeMetaTubeImageCacheLocked(cacheKey, data, ct)
-			}
-		} else if isMetaTubeImageNetworkErr(nil, imgCtx, fetchErr) {
-			s.metaTubeImgDownURL = baseURL
-			s.metaTubeImgDownUntil = time.Now().Add(metaTubeImageCooldown)
-		}
-		flight.data = data
-		flight.contentType = ct
-		flight.err = fetchErr
-		close(flight.done)
-		s.metaTubeImgMu.Unlock()
-	}()
-
-	select {
-	case <-flight.done:
-		if flight.err != nil {
-			writeError(w, http.StatusBadGateway, flight.err.Error())
-			return
-		}
-		writeMetaTubeImageOK(w, flight.data, flight.contentType)
-	case <-r.Context().Done():
-		writeError(w, http.StatusGatewayTimeout, "拉取 MetaTube 图片超时或已取消")
-	}
 }
 
 func hasNotifyPatchFields(p apiNotifyConfigPatch) bool {
@@ -985,6 +707,13 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "完整配置解析失败: "+err.Error())
 			return
 		}
+		// Keep the incoming secret-clear sentinels intact until mergeImportedSecret.
+		preview := fullIncoming.Clone()
+		preview.Normalize()
+		if err := preview.ValidateArticle(); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 
 	s.configMu.Lock()
@@ -1013,8 +742,19 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 		} else {
 			fullIncoming.Cd2Token = mergeImportedSecret(fullIncoming.Cd2Token, curCfg.Cd2Token)
 			fullIncoming.Cookies115 = mergeImportedSecret(fullIncoming.Cookies115, curCfg.Cookies115)
-			fullIncoming.MetaTube.Token = mergeImportedSecret(fullIncoming.MetaTube.Token, curCfg.MetaTube.Token)
 			fullIncoming.TPDB.APIKey = mergeImportedSecret(fullIncoming.TPDB.APIKey, curCfg.TPDB.APIKey)
+			fullIncoming.Translator.APIKey = mergeImportedSecret(fullIncoming.Translator.APIKey, curCfg.Translator.APIKey)
+			fullIncoming.Subtitle.OpenSubtitlesAPIKey = mergeImportedSecret(fullIncoming.Subtitle.OpenSubtitlesAPIKey, curCfg.Subtitle.OpenSubtitlesAPIKey)
+			fullIncoming.OpenAPI.WebhookSecret = mergeImportedSecret(fullIncoming.OpenAPI.WebhookSecret, curCfg.OpenAPI.WebhookSecret)
+			for rawID, p := range fullIncoming.Scraper.Providers {
+				id := strings.ToUpper(strings.TrimSpace(rawID))
+				if curP, ok := curCfg.Scraper.Providers[id]; ok {
+					p.APIKey = mergeImportedSecret(p.APIKey, curP.APIKey)
+					p.Token = mergeImportedSecret(p.Token, curP.Token)
+					p.Cookie = mergeImportedSecret(p.Cookie, curP.Cookie)
+					fullIncoming.Scraper.Providers[rawID] = p
+				}
+			}
 			fullIncoming.Ai.APIKey = mergeImportedSecret(fullIncoming.Ai.APIKey, curCfg.Ai.APIKey)
 			fullIncoming.Notify.TelegramBotToken = mergeImportedSecret(fullIncoming.Notify.TelegramBotToken, curCfg.Notify.TelegramBotToken)
 			fullIncoming.Notify.BarkKey = mergeImportedSecret(fullIncoming.Notify.BarkKey, curCfg.Notify.BarkKey)
@@ -1029,7 +769,7 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		s.invalidateOfflineCache()
 		s.invalidateDiagnosticsCache()
-		s.invalidateMetaTubeImageCache()
+		s.invalidateScraperImageCache()
 		s.engine.NotifyConfigChanged()
 		return nil
 	})

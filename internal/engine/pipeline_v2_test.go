@@ -118,7 +118,7 @@ func TestRunOnceWesternTPDBLiveAndRescrapeApprove(t *testing.T) {
 	cfg.JavLibrary = "/media/jav"
 	cfg.CnLibrary = "/media/cn"
 	cfg.Categories = append(config.DefaultCategories(), western)
-	cfg.MetaTube.Enabled = false
+	cfg.Scraper.Enabled = false
 	cfg.TPDB = config.TPDBConfig{
 		Enabled:    true,
 		BaseURL:    tpdbSrv.URL,
@@ -585,7 +585,7 @@ func TestNestedDynamicCategoryInboxes115AndCD2Deduplication(t *testing.T) {
 	cfgCD2.CnInbox = "/dl/cn"
 	cfgCD2.CnLibrary = "/media/cn"
 	cfgCD2.Categories = append(config.DefaultCategories(), wCD2, krPreset)
-	cfgCD2.MetaTube.Enabled = false
+	cfgCD2.Scraper.Enabled = false
 	if err := dbCD2.SaveConfig(context.Background(), cfgCD2); err != nil {
 		t.Fatalf("SaveConfig(CD2) error = %v", err)
 	}
@@ -642,7 +642,7 @@ func TestSandboxDynamicMultiCategoryAndTPDB(t *testing.T) {
 	}
 
 	cfg.Categories = append(config.DefaultCategories(), archive, w, kr, anime)
-	cfg.MetaTube.Enabled = false
+	cfg.Scraper.Enabled = false
 	cfg.TPDB = config.TPDBConfig{
 		Enabled:    true,
 		BaseURL:    tpdbSrv.URL,

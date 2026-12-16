@@ -43,7 +43,7 @@ export function EmbyTab({ onNavigate, onCountChange }: EmbyTabProps) {
       setStatusData({ ...res, items });
       onCountChangeRef.current?.((res.pending ?? 0) + (res.missing ?? 0));
     } catch (err) {
-      toast.error('获取 Emby 验收状态失败', getErrorMessage(err));
+      toast.error('读取 Emby 同步状态失败', getErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -62,12 +62,12 @@ export function EmbyTab({ onNavigate, onCountChange }: EmbyTabProps) {
         refresh: opts.refresh,
       });
       toast.success(
-        opts.refresh ? '已触发定点刷新并复核' : 'Emby 可见性复核完成',
+        opts.refresh ? '已刷新 Emby 目录' : '已检查 Emby 同步状态',
         `检查 ${res.checked} 条：已同步 ${res.synced} · 未匹配 ${res.missing}`,
       );
       await loadStatus();
     } catch (err) {
-      toast.error('Emby 验收失败', getErrorMessage(err));
+      toast.error('检查 Emby 失败', getErrorMessage(err));
     } finally {
       setVerifying(null);
     }
@@ -88,13 +88,12 @@ export function EmbyTab({ onNavigate, onCountChange }: EmbyTabProps) {
         <Panel>
           <EmptyState
             icon={<Tv size={20} />}
-            title="尚未配置 Emby 联动"
-            description="在「设置 → Emby 联动」填写 Emby 服务地址、API Key 与路径前缀映射后，即可在此定点刷新并验收影片可见性。"
+            title="尚未连接 Emby"
             actions={
               onNavigate ? (
                 <Button size="sm" variant="primary" onClick={() => onNavigate('settings', 'emby')}>
                   <SettingsIcon size={14} aria-hidden="true" />
-                  前往配置 Emby 联动
+                  设置 Emby
                 </Button>
               ) : undefined
             }
@@ -115,7 +114,7 @@ export function EmbyTab({ onNavigate, onCountChange }: EmbyTabProps) {
             onClick={() => void handleVerify({ refresh: false })}
           >
             <RefreshCw size={14} aria-hidden="true" />
-            立即复核可见性
+            检查同步状态
           </Button>
           <Button
             variant="primary"
@@ -124,7 +123,7 @@ export function EmbyTab({ onNavigate, onCountChange }: EmbyTabProps) {
             onClick={() => void handleVerify({ refresh: true })}
           >
             <Tv size={14} aria-hidden="true" />
-            复核并定点刷新
+            刷新并检查
           </Button>
         </div>
       </div>
@@ -136,32 +135,28 @@ export function EmbyTab({ onNavigate, onCountChange }: EmbyTabProps) {
               key: 'synced',
               label: 'Emby 已同步',
               value: <span className="u-ok">{statusData.synced}</span>,
-              foot: <span className="t-meta">已在媒体库检索可见</span>,
             },
             {
               key: 'pending',
               label: '等待同步',
               value: <span className="u-warn">{statusData.pending}</span>,
-              foot: <span className="t-meta">等待 STRM 生成或延迟验收</span>,
             },
             {
               key: 'missing',
               label: '尚未匹配',
               value: <span className="u-danger">{statusData.missing}</span>,
-              foot: <span className="t-meta">可尝试定点刷新目录</span>,
             },
           ]}
         />
       </Panel>
 
-      <Panel title="待验收与异常条目" flush>
+      <Panel title="待同步与未匹配" flush>
         {statusData.items.length === 0 ? (
           <div className="panel-body">
             <EmptyState
               compact
               icon={<CheckCircle2 size={20} />}
-              title="所有近期入库资源均已在 Emby 可见"
-              description="暂无未匹配或待同步条目。"
+              title="暂无待同步或未匹配的影片"
             />
           </div>
         ) : (
@@ -213,7 +208,7 @@ export function EmbyTab({ onNavigate, onCountChange }: EmbyTabProps) {
                             void handleVerify({ historyIds: [item.id], refresh: true })
                           }
                         >
-                          定点刷新
+                          刷新目录
                         </Button>
                       </td>
                     </tr>

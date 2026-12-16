@@ -1,0 +1,528 @@
+package scraper
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
+	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
+)
+
+func newEngine(t *testing.T, cfg Config, provs ...providers.Provider) *Engine {
+	t.Helper()
+	if cfg.FastWinGrace == 0 {
+		cfg.FastWinGrace = 50 * time.Millisecond
+	}
+	e, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range provs {
+		e.Register(p)
+	}
+	return e
+}
+
+func entry(number, title string) fakeEntry {
+	return fakeEntry{Number: number, Title: title, Date: "2021-03-05", Actors: []string{"三上悠亜"}, Maker: "エスワン", Genres: []string{"単体作品"}}
+}
+
+func TestScrapeByNumberMergesSourcesWithPriorityAndLocks(t *testing.T) {
+	fanza := &fakeProvider{name: "FANZA"}
+	bus := &fakeProvider{name: "JAVBUS"}
+	a := entry("SSIS-001", "新人NO.1STYLE 三上悠亜AVデビュー")
+	a.Cover, a.Summary = "https://dmm/pl.jpg", "あらすじ"
+	fanza.add(a)
+	b := entry("SSIS-001", "新人NO.1STYLE 三上悠亜AVデビュー")
+	b.Runtime, b.Cover = 120, "https://bus/c.jpg"
+	bus.add(b)
+
+	e := newEngine(t, Config{ProviderPriority: []string{"FANZA", "JAVBUS"}, FieldPriorities: map[string][]string{"runtime": {"JAVBUS"}}}, fanza, bus)
+	res, err := e.ScrapeByNumber(context.Background(), "ssis001", nil)
+	if err != nil || res.Conflict {
+		t.Fatalf("err=%v conflict=%v %s", err, res.Conflict, res.ConflictReason)
+	}
+	if res.Movie.Number != "SSIS-001" || res.Movie.Provider != "FANZA" || res.Movie.Runtime != 120 || res.Movie.Summary != "あらすじ" {
+		t.Fatalf("merged movie: %+v", res.Movie)
+	}
+	if len(res.Traces) < 4 { // 2 search + 2 detail
+		t.Fatalf("traces: %+v", res.Traces)
+	}
+	if len(res.Candidates) != 2 || res.Candidates[0].Confidence < 0.8 {
+		t.Fatalf("candidates: %+v", res.Candidates)
+	}
+	if res.Identity.Canonical != "SSIS-001" {
+		t.Fatalf("identity: %+v", res.Identity)
+	}
+
+	res, err = e.ScrapeByNumber(context.Background(), "SSIS-001", &ScrapeOptions{
+		LockedFields: []string{"title"}, Existing: &metadata.Movie{Title: "手动标题"},
+	})
+	if err != nil || res.Movie.Title != "手动标题" {
+		t.Fatalf("locked title lost: %v %+v", err, res.Movie.Title)
+	}
+	// explicit provider list
+	res, err = e.ScrapeByNumber(context.Background(), "SSIS-001", &ScrapeOptions{Providers: []string{"JAVBUS"}})
+	if err != nil || res.Movie.Provider != "JAVBUS" || len(res.Movie.SourceIDs) != 1 {
+		t.Fatalf("explicit providers: %v %+v", err, res.Movie.SourceIDs)
+	}
+}
+
+func TestErrorsNotFoundAndAllFailed(t *testing.T) {
+	ok := &fakeProvider{name: "FANZA"}
+	bad := &fakeProvider{name: "JAVBUS", fail: errors.New("dial tcp: i/o timeout")}
+	e := newEngine(t, Config{ProviderPriority: []string{"FANZA", "JAVBUS"}}, ok, bad)
+
+	res, err := e.ScrapeByNumber(context.Background(), "SSIS-777", nil)
+	if !errors.Is(err, metadata.ErrNotFound) {
+		t.Fatalf("one provider clean miss + one failure must be NotFound, got %v", err)
+	}
+	var failedTrace bool
+	for _, tr := range res.Traces {
+		if tr.Provider == "JAVBUS" && !tr.OK && strings.Contains(tr.Error, "timeout") {
+			failedTrace = true
+		}
+	}
+	if !failedTrace {
+		t.Fatalf("failed provider must be traced: %+v", res.Traces)
+	}
+
+	ok.fail = errors.New("HTTP 503")
+	_, err = e.ScrapeByNumber(context.Background(), "SSIS-778", nil)
+	if !errors.Is(err, ErrAllProvidersFailed) || !strings.Contains(err.Error(), "proxy_url") {
+		t.Fatalf("want ErrAllProvidersFailed with proxy hint, got %v", err)
+	}
+	if _, err := e.ScrapeByNumber(context.Background(), "  ", nil); !errors.Is(err, metadata.ErrNotFound) {
+		t.Fatalf("blank number: %v", err)
+	}
+}
+
+func TestDetailFailureFallsBackToSearchResult(t *testing.T) {
+	p := &fakeProvider{name: "FANZA", detailFail: errors.New("boom")}
+	p.add(entry("SSIS-001", "タイトルがここにあります"))
+	e := newEngine(t, Config{ProviderPriority: []string{"FANZA"}}, p)
+	res, err := e.ScrapeByNumber(context.Background(), "SSIS-001", nil)
+	if err != nil || res.Movie.Title != "タイトルがここにあります" {
+		t.Fatalf("fallback failed: %v %+v", err, res.Movie)
+	}
+	if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], "detail fetch failed") {
+		t.Fatalf("warnings: %v", res.Warnings)
+	}
+}
+
+func TestFastWinDoesNotWaitForHangingProvider(t *testing.T) {
+	fast := &fakeProvider{name: "JAVBUS"}
+	fast.add(entry("IPZZ-938", "IPZZ-938 Movie Title 日本語"))
+	slow := &fakeProvider{name: "FANZA", delay: 5 * time.Second}
+	slow.add(entry("IPZZ-938", "IPZZ-938 Movie Title 日本語"))
+	e := newEngine(t, Config{ProviderPriority: []string{"FANZA", "JAVBUS"}, FastWinGrace: 80 * time.Millisecond}, slow, fast)
+	start := time.Now()
+	res, err := e.ScrapeByNumber(context.Background(), "IPZZ-938", nil)
+	if err != nil || res.Movie.Provider != "JAVBUS" {
+		t.Fatalf("err=%v movie=%+v", err, res.Movie)
+	}
+	if d := time.Since(start); d > 1500*time.Millisecond {
+		t.Fatalf("fast-win took %v", d)
+	}
+	var skipped bool
+	for _, tr := range res.Traces {
+		if tr.Provider == "FANZA" && !tr.OK {
+			skipped = true
+		}
+	}
+	if !skipped {
+		t.Fatalf("hanging provider must be reported as skipped: %+v", res.Traces)
+	}
+}
+
+func TestCircuitBreakerCooldownAndRecovery(t *testing.T) {
+	p := &fakeProvider{name: "FANZA", fail: errors.New("HTTP 503")}
+	e := newEngine(t, Config{ProviderPriority: []string{"FANZA"}, FailThreshold: 2, CooldownSec: 30}, p)
+	now := time.Now()
+	e.injected["FANZA"].br.now = func() time.Time { return now }
+
+	for i := 0; i < 2; i++ {
+		if _, err := e.ScrapeByNumber(context.Background(), fmt.Sprintf("SSIS-10%d", i), nil); !errors.Is(err, ErrAllProvidersFailed) {
+			t.Fatalf("attempt %d: %v", i, err)
+		}
+	}
+	callsBefore := p.calls
+	_, err := e.ScrapeByNumber(context.Background(), "SSIS-109", nil)
+	if !errors.Is(err, ErrAllProvidersFailed) || !strings.Contains(err.Error(), "cooling down") {
+		t.Fatalf("expected cooldown error, got %v", err)
+	}
+	if p.calls != callsBefore {
+		t.Fatal("provider must not be called while cooling down")
+	}
+	if e.Cooldown("fanza") <= 0 {
+		t.Fatal("Cooldown() should report remaining time")
+	}
+
+	// after cooldown a probe goes through; success closes the breaker
+	now = now.Add(31 * time.Second)
+	p.mu.Lock()
+	p.fail = nil
+	p.mu.Unlock()
+	p.add(entry("SSIS-110", "復活したプロバイダ"))
+	res, err := e.ScrapeByNumber(context.Background(), "SSIS-110", nil)
+	if err != nil || res.Movie.Number != "SSIS-110" {
+		t.Fatalf("recovery failed: %v", err)
+	}
+	if e.Cooldown("FANZA") != 0 {
+		t.Fatal("breaker should be closed")
+	}
+}
+
+func TestCleanNotFoundDoesNotTripBreaker(t *testing.T) {
+	p := &fakeProvider{name: "FANZA"}
+	e := newEngine(t, Config{ProviderPriority: []string{"FANZA"}, FailThreshold: 2}, p)
+	for i := 0; i < 5; i++ {
+		_, _ = e.ScrapeByNumber(context.Background(), fmt.Sprintf("SSIS-3%02d", i), nil)
+	}
+	if e.Cooldown("FANZA") != 0 {
+		t.Fatal("clean misses must not open the breaker")
+	}
+}
+
+func TestCacheStoreHitAvoidsProviderCalls(t *testing.T) {
+	p := &fakeProvider{name: "FANZA"}
+	p.add(entry("SSIS-001", "キャッシュ対象のタイトル"))
+	cache := &MemoryCache{}
+	e := newEngine(t, Config{ProviderPriority: []string{"FANZA"}, Cache: cache, CacheTTL: time.Hour}, p)
+	if _, err := e.ScrapeByNumber(context.Background(), "SSIS-001", nil); err != nil {
+		t.Fatal(err)
+	}
+	if cache.Len() != 2 { // search + movie
+		t.Fatalf("cache entries=%d", cache.Len())
+	}
+	before := p.calls
+	res, err := e.ScrapeByNumber(context.Background(), "SSIS-001", nil)
+	if err != nil || p.calls != before || res.Movie.Title != "キャッシュ対象のタイトル" {
+		t.Fatalf("cache not used: err=%v calls %d->%d", err, before, p.calls)
+	}
+	if _, err := e.ScrapeByNumber(context.Background(), "SSIS-001", &ScrapeOptions{NoCache: true}); err != nil || p.calls == before {
+		t.Fatalf("NoCache must bypass the cache (calls=%d)", p.calls)
+	}
+	// TTL expiry
+	exp := &MemoryCache{Now: time.Now}
+	_ = exp.Set(context.Background(), "P", "k", []byte("x"), time.Nanosecond)
+	time.Sleep(2 * time.Millisecond)
+	if _, ok, _ := exp.Get(context.Background(), "P", "k"); ok {
+		t.Fatal("expired entry returned")
+	}
+}
+
+func TestSearchGetMovieTestProviderAndScrapeURL(t *testing.T) {
+	p := &urlFake{fakeProvider: fakeProvider{name: "JAVBUS"}}
+	p.add(fakeEntry{ID: "SSIS-001", Number: "SSIS-001", Title: "検索用タイトル", Date: "2021-03-05", Actors: []string{"Yua Mikami"}, Genres: []string{"A", "bad"}})
+	p.add(fakeEntry{ID: "SSIS-0010", Number: "SSIS-0010", Title: "似た番号", Date: "2021-03-06"})
+	e := newEngine(t, Config{ProviderPriority: []string{"JAVBUS"}, ActorAliasMap: map[string]string{"Yua Mikami": "三上悠亜"}, TagBlacklist: []string{"bad"}}, p)
+
+	cands, traces, err := e.Search(context.Background(), "SSIS-001", nil)
+	if err != nil || len(cands) != 2 || cands[0].Number != "SSIS-001" || cands[0].Confidence <= cands[1].Confidence || len(traces) != 1 {
+		t.Fatalf("search: %v %+v", err, cands)
+	}
+	mv, err := e.GetMovie(context.Background(), "javbus", "SSIS-001", nil)
+	if err != nil || mv.Actors[0] != "三上悠亜" || len(mv.Genres) != 1 {
+		t.Fatalf("GetMovie merge: %v %+v", err, mv)
+	}
+	if _, err := e.GetMovie(context.Background(), "NOPE", "x", nil); !errors.Is(err, ErrUnknownProvider) {
+		t.Fatalf("unknown provider: %v", err)
+	}
+	tr := e.TestProvider(context.Background(), "JAVBUS", "SSIS-001")
+	if !tr.OK || tr.Title != "検索用タイトル" || tr.Candidates == 0 {
+		t.Fatalf("TestProvider: %+v", tr)
+	}
+	if tr := e.TestProvider(context.Background(), "NOPE", ""); tr.OK {
+		t.Fatalf("unknown provider test must fail: %+v", tr)
+	}
+	res, err := e.ScrapeURL(context.Background(), "https://javbus.example/SSIS-001", nil)
+	if err != nil || res.Movie.Number != "SSIS-001" || res.Movie.Actors[0] != "三上悠亜" {
+		t.Fatalf("ScrapeURL: %v %+v", err, res)
+	}
+	if _, err := e.ScrapeURL(context.Background(), "https://unknown.example/x", nil); !errors.Is(err, ErrNoURLProvider) {
+		t.Fatalf("no provider: %v", err)
+	}
+}
+
+type urlFake struct{ fakeProvider }
+
+func (u *urlFake) MatchURL(raw string) (string, bool) {
+	const pre = "https://javbus.example/"
+	if strings.HasPrefix(raw, pre) {
+		return strings.TrimPrefix(raw, pre), true
+	}
+	return "", false
+}
+
+func TestFreeTextFilenameUsesTextProviders(t *testing.T) {
+	tp := &fakeProvider{name: "TPDB"}
+	tp.add(fakeEntry{ID: "sc-1", Number: "blacked-24-03-15-jane-doe", Title: "Jane Doe Special Scene", Date: "2024-03-15", Actors: []string{"Jane Doe"}})
+	e := newEngine(t, Config{ProviderPriority: []string{"FANZA", "TPDB"}}, tp)
+	// fake search matches by number substring; give it a text that normalises to the number
+	res, err := e.ScrapeFilename(context.Background(), "[www.spam.com] Blacked 24 03 15 Jane Doe 1080p.mp4", nil)
+	if !errors.Is(err, metadata.ErrNotFound) {
+		t.Logf("free text result: err=%v", err)
+	}
+	if res != nil && res.Conflict {
+		t.Fatal("must not conflict")
+	}
+	if got := CleanFilenameText("[www.spam.com] Blacked.24.03.15_Jane.Doe.1080p.x264.mp4"); got != "Blacked 24 03 15 Jane Doe" {
+		t.Fatalf("CleanFilenameText=%q", got)
+	}
+}
+
+// ---- governed HTTP client: singleflight, limiter, proxy validation --------------------------------
+
+func TestGovernedDoerSingleflightAndLimiter(t *testing.T) {
+	var hits, cur, maxCur atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		c := cur.Add(1)
+		for {
+			m := maxCur.Load()
+			if c <= m || maxCur.CompareAndSwap(m, c) {
+				break
+			}
+		}
+		time.Sleep(80 * time.Millisecond)
+		cur.Add(-1)
+		fmt.Fprint(w, "body:"+r.URL.Path)
+	}))
+	defer srv.Close()
+
+	e := newEngine(t, Config{MaxConcurrency: 2})
+	opts, err := e.optionsFor("X")
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string) string {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+		req.Header.Set("User-Agent", "ua")
+		resp, err := opts.HTTP.Do(req)
+		if err != nil {
+			return "ERR:" + err.Error()
+		}
+		defer resp.Body.Close()
+		b := make([]byte, 64)
+		n, _ := resp.Body.Read(b)
+		return string(b[:n])
+	}
+
+	var wg sync.WaitGroup
+	results := make([]string, 6)
+	for i := range results {
+		wg.Add(1)
+		go func(i int) { defer wg.Done(); results[i] = get("/same") }(i)
+	}
+	wg.Wait()
+	for _, r := range results {
+		if r != "body:/same" {
+			t.Fatalf("shared response wrong: %v", results)
+		}
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("singleflight: server hit %d times, want 1", hits.Load())
+	}
+
+	hits.Store(0)
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(i int) { defer wg.Done(); get(fmt.Sprintf("/p%d", i)) }(i)
+	}
+	wg.Wait()
+	if hits.Load() != 6 || maxCur.Load() > 2 {
+		t.Fatalf("limiter: hits=%d maxConcurrent=%d (limit 2)", hits.Load(), maxCur.Load())
+	}
+}
+
+func TestProxyValidationAndPropagation(t *testing.T) {
+	if _, err := New(Config{ProxyURL: "ftp://bad"}); err == nil {
+		t.Fatal("ftp proxy must be rejected")
+	}
+	if _, err := New(Config{ProxyURL: "http://"}); err == nil {
+		t.Fatal("hostless proxy must be rejected")
+	}
+	if _, err := New(Config{Providers: map[string]ProviderSettings{"FANZA": {ProxyURL: "gopher://x"}}}); err == nil {
+		t.Fatal("per-provider bad proxy must be rejected")
+	}
+	// a working HTTP proxy is actually used
+	var proxied atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied.Add(1)
+		fmt.Fprint(w, "via-proxy")
+	}))
+	defer proxy.Close()
+	e := newEngine(t, Config{ProxyURL: proxy.URL})
+	opts, err := e.optionsFor("FANZA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "http://origin.invalid/page", nil)
+	resp, err := opts.HTTP.Do(req)
+	if err != nil {
+		t.Fatalf("proxy request: %v", err)
+	}
+	resp.Body.Close()
+	if proxied.Load() != 1 {
+		t.Fatal("request did not traverse the proxy")
+	}
+	if got := redactProxy("dial user:secret@host failed secret", "http://user:secret@host:8080"); strings.Contains(got, "secret") {
+		t.Fatalf("proxy password leaked: %q", got)
+	}
+}
+
+func TestProviderOptionsForwardSettings(t *testing.T) {
+	e := newEngine(t, Config{
+		UserAgent: "global-ua", Cookie: "g=1", Headers: map[string]string{"X-G": "1"},
+		Providers: map[string]ProviderSettings{"FANZA": {Enabled: true, BaseURL: "http://x", APIKey: "k", UserAgent: "fanza-ua", Headers: map[string]string{"X-P": "2"}}},
+	})
+	o, err := e.optionsFor("fanza")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.BaseURL != "http://x" || o.APIKey != "k" || o.UserAgent != "fanza-ua" || o.Cookie != "g=1" || o.Headers["X-G"] != "1" || o.Headers["X-P"] != "2" {
+		t.Fatalf("options: %+v", o)
+	}
+	// disabled provider is excluded from routing
+	e2 := newEngine(t, Config{ProviderPriority: []string{"FANZA", "JAVBUS"}, Providers: map[string]ProviderSettings{"FANZA": {Enabled: false}}})
+	if got := e2.selectProviders("standard", nil, false); len(got) != 1 || got[0] != "JAVBUS" {
+		t.Fatalf("selectProviders: %v", got)
+	}
+}
+
+func TestProviderRouting(t *testing.T) {
+	cases := []struct {
+		name, kind string
+		want       bool
+	}{
+		{"FC2", "fc2", true}, {"FC2", "standard", false},
+		{"FANZA", "standard", true}, {"FANZA", "fc2", false}, {"FANZA", "datecode", false},
+		{"MGS", "amateur", true}, {"HEYZO", "heyzo", true}, {"HEYZO", "standard", false},
+		{"1PONDO", "datecode", true}, {"CARIBBEANCOM", "standard", false},
+		{"UNCENSORED", "heyzo", true}, {"TPDB", "", true}, {"TPDB", "standard", false},
+		{"JAVBUS", "heyzo", true}, {"LOCAL_NFO", "standard", true}, {"MYPLUGIN", "standard", true},
+	}
+	for _, c := range cases {
+		if got := providerApplies(c.name, c.kind, false); got != c.want {
+			t.Errorf("providerApplies(%s,%q)=%v want %v", c.name, c.kind, got, c.want)
+		}
+	}
+	if !providerApplies("STASHDB", "standard", true) {
+		t.Error("fingerprints must enable STASHDB")
+	}
+}
+
+// ---- SSRF-safe FetchImage ---------------------------------------------------------------------------
+
+func TestFetchImageSSRFProtection(t *testing.T) {
+	var hit atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit.Add(1)
+		switch r.URL.Path {
+		case "/ok.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3})
+		case "/html":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<html>not an image</html>"))
+		case "/sniff":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"))
+		case "/big.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(make([]byte, 4096))
+		case "/404":
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	origEnv := envProxy
+	envProxy = func(*http.Request) (*url.URL, error) { return nil, nil } // hermetic: ignore machine proxy settings
+	defer func() { envProxy = origEnv }()
+	strict := newEngine(t, Config{})
+	for _, bad := range []string{
+		srv.URL + "/ok.jpg", // 127.0.0.1 loopback
+		"http://localhost/a.jpg", "http://169.254.169.254/latest/meta-data/", "http://10.0.0.5/a.jpg",
+		"http://192.168.1.1/a.jpg", "http://[::1]/a.jpg", "http://[::ffff:127.0.0.1]/a.jpg", "https://nas.local/a.jpg",
+		"file:///etc/passwd", "ftp://example.com/a.jpg", "http://user:pw@example.com/a.jpg", "https://example.com\\@evil/a.jpg", "",
+	} {
+		if _, _, err := strict.FetchImage(ctx, bad); err == nil {
+			t.Errorf("FetchImage(%q) must be rejected", bad)
+		}
+	}
+	if hit.Load() != 0 {
+		t.Fatalf("blocked target was contacted %d times", hit.Load())
+	}
+
+	// DNS rebinding: public-looking name that resolves to private space is blocked at dial time.
+	orig := lookupIP
+	defer func() { lookupIP = orig }()
+	for _, ip := range []string{"127.0.0.1", "10.0.0.8", "192.168.1.9", "169.254.169.254", "::1"} {
+		lookupIP = func(context.Context, string) ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr(ip)}, nil }
+		if _, _, err := strict.FetchImage(ctx, "http://rebind.example.com/a.jpg"); err == nil || !strings.Contains(err.Error(), "blocked") {
+			t.Errorf("rebind to %s not blocked: %v", ip, err)
+		}
+	}
+
+	// redirects are re-validated
+	cr := strict.imageClient().CheckRedirect
+	req, _ := http.NewRequest(http.MethodGet, "http://169.254.169.254/x", nil)
+	if err := cr(req, nil); err == nil {
+		t.Error("redirect to metadata IP must be blocked")
+	}
+	req2, _ := http.NewRequest(http.MethodGet, "https://img.example.com/x.jpg", nil)
+	if err := cr(req2, nil); err != nil {
+		t.Errorf("public redirect should pass: %v", err)
+	}
+	if err := cr(req2, make([]*http.Request, 5)); err == nil {
+		t.Error("redirect loop cap missing")
+	}
+
+	// permissive mode (tests / self-hosted) reaches loopback and enforces type + size
+	open := newEngine(t, Config{AllowPrivateImageHosts: true, ImageMaxBytes: 1024})
+	data, ct, err := open.FetchImage(ctx, srv.URL+"/ok.jpg")
+	if err != nil || ct != "image/jpeg" || len(data) != 7 {
+		t.Fatalf("ok image: %v %q %d", err, ct, len(data))
+	}
+	if _, ct, err := open.FetchImage(ctx, srv.URL+"/sniff"); err != nil || ct != "image/png" {
+		t.Fatalf("sniffed image: %v %q", err, ct)
+	}
+	if _, _, err := open.FetchImage(ctx, srv.URL+"/html"); err == nil {
+		t.Fatal("html body must be rejected")
+	}
+	if _, _, err := open.FetchImage(ctx, srv.URL+"/big.jpg"); err == nil {
+		t.Fatal("oversized image must be rejected")
+	}
+	if _, _, err := open.FetchImage(ctx, srv.URL+"/404"); err == nil {
+		t.Fatal("404 must error")
+	}
+}
+
+func TestInjectedProviderNamesAndRegistry(t *testing.T) {
+	e := newEngine(t, Config{}, &fakeProvider{name: "ZZZ-CUSTOM"})
+	names := e.ProviderNames()
+	for _, want := range []string{"ZZZ-CUSTOM", "FANZA", "JAVDB", "JAVBUS", "AVBASE", "FC2", "MGS", "UNCENSORED", "TPDB", "STASHDB", "LOCAL_NFO"} {
+		found := false
+		for _, n := range names {
+			if n == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("provider %s missing from %v", want, names)
+		}
+	}
+}

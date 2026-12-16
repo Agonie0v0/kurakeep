@@ -33,7 +33,7 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
 
   const [data, setData] = useState<DeadlinksListResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [batchLimit, setBatchLimit] = useState(50);
+  const [batchLimit, setBatchLimit] = useState(20);
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState<DeadlinksScanResponse | null>(null);
   const [cleanTarget, setCleanTarget] = useState<HistoryItem | null>(null);
@@ -47,7 +47,7 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
       setData({ ...res, items });
       onCountChangeRef.current?.(items.length);
     } catch (err) {
-      toast.error('加载死链列表失败', getErrorMessage(err));
+      toast.error('读取失效记录失败', getErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -63,13 +63,13 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
       const res = await api.scanDeadlinks(batchLimit);
       setScanResult(res);
       if (res.stopped_early) {
-        toast.warning('巡检已提前安全停止', res.message || `已巡检 ${res.checked} 条`);
+        toast.warning('已停止检查', res.message || `已检查 ${res.checked} 条`);
       } else {
-        toast.success('本批死链巡检完成', `检查 ${res.checked} 条，发现死链 ${res.missing} 条`);
+        toast.success('检查完成', `检查 ${res.checked} 条，发现失效文件 ${res.missing} 条`);
       }
       await loadDeadlinks();
     } catch (err) {
-      toast.error('死链巡检失败', getErrorMessage(err));
+      toast.error('云盘检查失败', getErrorMessage(err));
     } finally {
       setScanning(false);
     }
@@ -80,7 +80,7 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
     setCleaning(true);
     try {
       await api.cleanDeadlink(cleanTarget.id);
-      toast.success('已清理死链记录', cleanTarget.jav_title || cleanTarget.original_name);
+      toast.success('已清理失效记录', cleanTarget.jav_title || cleanTarget.original_name);
       setCleanTarget(null);
       await loadDeadlinks();
     } catch (err) {
@@ -101,11 +101,11 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
   return (
     <div className="stack" data-testid="gov-deadlinks-page">
       <div className="kk-bar">
-        <span className="t-meta tnum">{items.length} 条死链</span>
+        <span className="t-meta tnum">{items.length} 条失效记录</span>
         <div className="kk-bar-group">
           <select
             className="input"
-            aria-label="单批巡检上限"
+            aria-label="单批检查上限"
             value={batchLimit}
             onChange={(e) => setBatchLimit(Number(e.target.value))}
           >
@@ -116,26 +116,26 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
           </select>
           <Button variant="primary" loading={scanning} onClick={() => void handleScan()}>
             <RefreshCw size={14} aria-hidden="true" />
-            手动巡检一批
+            检查云盘
           </Button>
         </div>
       </div>
 
-      <Panel title="死链巡检进度与清单">
+      <Panel title="检查进度">
         <div className="kv u-gap-2">
           <InlineRow justify="between" wrap gap="2">
             <span className="t-item tnum">
-              巡检进度：{checkedCount} / {totalIngested} 条（{pct}%）
+              检查进度：{checkedCount} / {totalIngested} 条（{pct}%）
             </span>
           </InlineRow>
-          <ProgressBar value={pct} minVisible={totalIngested > 0} ariaLabel="巡检进度" />
+          <ProgressBar value={pct} minVisible={totalIngested > 0} ariaLabel="检查进度" />
         </div>
 
         {scanResult ? (
           <div className={`notice-bar ${scanResult.stopped_early ? '' : 'is-info'}`}>
             <span className="u-inline-flex u-items-center u-gap-1">
               {scanResult.stopped_early ? <AlertTriangle size={14} aria-hidden="true" /> : null}
-              最近巡检：已检查 {scanResult.checked} 条 · 发现失效 {scanResult.missing} 条
+              最近检查：已检查 {scanResult.checked} 条 · 发现失效 {scanResult.missing} 条
               {scanResult.message ? ` · ${scanResult.message}` : ''}
             </span>
           </div>
@@ -147,8 +147,7 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
           <EmptyState
             compact
             icon={<Link2Off size={20} />}
-            title="当前没有失效死链记录"
-            description="已检查的入库记录在云端均有效。可在「系统设置 → 风控与调度」开启定时巡检。"
+            title="暂无失效记录"
           />
         ) : (
           <TableWrap>
@@ -203,12 +202,12 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
 
       <ConfirmDialog
         open={cleanTarget !== null}
-        title="确认清理死链记录"
+        title="确认清理失效记录"
         tone="danger"
         confirmLabel="确认清理"
         busyLabel="正在清理…"
         busy={cleaning}
-        description={`确定清理失效记录「${cleanTarget?.jav_title || cleanTarget?.original_name || ''}」及其关联死链状态吗？`}
+        description={`确定清理失效记录「${cleanTarget?.jav_title || cleanTarget?.original_name || ''}」吗？`}
         onCancel={() => {
           if (!cleaning) setCleanTarget(null);
         }}

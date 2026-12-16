@@ -22,7 +22,7 @@ func BenchmarkPanelBootstrap(b *testing.B) {
 	}
 	defer database.Close()
 	cfg := config.DefaultConfig()
-	cfg.MetaTube.Enabled = false
+	cfg.Scraper.Enabled = false
 	if err := database.SaveConfig(b.Context(), cfg); err != nil {
 		b.Fatal(err)
 	}

@@ -142,6 +142,7 @@ type HistoryItem struct {
 
 // HistoryFilter filters and paginates history queries.
 type HistoryFilter struct {
+	RunID     int64  `json:"run_id,omitempty"`
 	Page      int    `json:"page"`
 	PageSize  int    `json:"page_size"`
 	MediaType string `json:"media_type"`
@@ -418,6 +419,7 @@ CREATE TABLE IF NOT EXISTS history (
 );
 
 CREATE INDEX IF NOT EXISTS idx_history_ts ON history(ts DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_history_run_ts ON history(run_id, ts DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_history_stats ON history(dry_run, action, media_type, ts);
 
 CREATE TABLE IF NOT EXISTS review_queue (
@@ -513,6 +515,12 @@ CREATE INDEX IF NOT EXISTS idx_logs_run_id ON logs(run_id, id DESC);
 	}
 
 	if err := d.initV1Tables(ctx); err != nil {
+		return err
+	}
+	if err := d.initV2Tables(ctx); err != nil {
+		return err
+	}
+	if err := d.migrateV1ToV2(ctx); err != nil {
 		return err
 	}
 
@@ -2404,6 +2412,10 @@ func buildHistoryWhere(f HistoryFilter) (string, []any) {
 	clauses := make([]string, 0, 8)
 	args := make([]any, 0, 11)
 
+	if f.RunID != 0 {
+		clauses = append(clauses, `run_id = ?`)
+		args = append(args, f.RunID)
+	}
 	if mt := strings.TrimSpace(f.MediaType); mt != "" {
 		clauses = append(clauses, `media_type = ?`)
 		args = append(args, mt)

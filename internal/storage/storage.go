@@ -68,6 +68,76 @@ type FileUploadClient interface {
 	UploadFile(ctx context.Context, parentDirID, fileName string, data []byte, pacer *Pacer) (string, error)
 }
 
+// OverwritePolicy controls how generated artifacts (poster/NFO/subtitles...) treat an already existing target file.
+type OverwritePolicy string
+
+const (
+	// OverwriteFailIfExists refuses to touch an existing file and reports ErrAlreadyExists.
+	OverwriteFailIfExists OverwritePolicy = "fail_if_exists"
+	// OverwriteFillMissing keeps an existing file untouched and only creates missing ones.
+	OverwriteFillMissing OverwritePolicy = "fill_missing"
+	// OverwriteOverwrite replaces an existing file safely (backup first, restore on failure).
+	OverwriteOverwrite OverwritePolicy = "overwrite"
+)
+
+// NormalizeOverwritePolicy maps free-form/legacy values to a known policy (default fail_if_exists).
+func NormalizeOverwritePolicy(raw string) OverwritePolicy {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(OverwriteFillMissing), "fill", "skip", "skip_existing":
+		return OverwriteFillMissing
+	case string(OverwriteOverwrite), "replace", "force":
+		return OverwriteOverwrite
+	default:
+		return OverwriteFailIfExists
+	}
+}
+
+// ErrAlreadyExists is returned (wrapped) when a target already exists and the policy forbids replacing it.
+var ErrAlreadyExists = errors.New("target already exists")
+
+// Replace actions reported in ReplaceResult.Action.
+const (
+	ReplaceActionCreated  = "created"
+	ReplaceActionSkipped  = "skipped_existing"
+	ReplaceActionReplaced = "replaced"
+	ReplaceActionDryRun   = "dry_run"
+)
+
+// ReplaceResult describes the outcome of FileReplaceClient.ReplaceFile.
+type ReplaceResult struct {
+	// ID is the ID of the file that exists at the destination afterwards (new upload or untouched existing file).
+	ID string `json:"id"`
+	// Action is one of the ReplaceAction* constants.
+	Action string `json:"action"`
+	// Warnings holds non-fatal problems (e.g. the backup could not be deleted after a successful replace).
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// FileCopyClient is an optional storage capability for copying a single file into another directory.
+// newName may be empty to keep the source name. Existing targets are never overwritten.
+type FileCopyClient interface {
+	CopyFile(ctx context.Context, srcID, targetDirID, newName string, pacer *Pacer) (string, error)
+}
+
+// LinkMode selects hardlink or symlink creation in FileLinkClient.LinkFile.
+type LinkMode string
+
+const (
+	LinkHard LinkMode = "hardlink"
+	LinkSoft LinkMode = "symlink"
+)
+
+// FileLinkClient is an optional storage capability for linking a file into another directory without copying data.
+// Hardlinks fail with ErrCrossDevice when source and target are on different filesystems.
+type FileLinkClient interface {
+	LinkFile(ctx context.Context, srcID, targetDirID, newName string, mode LinkMode, pacer *Pacer) (string, error)
+}
+
+// FileReplaceClient is an optional storage capability for policy-driven, rollback-safe file replacement.
+type FileReplaceClient interface {
+	ReplaceFile(ctx context.Context, parentDirID, fileName string, data []byte, policy OverwritePolicy, pacer *Pacer) (ReplaceResult, error)
+}
+
 // StopRunError signals a fatal storage/rate-limit/cancellation error that must abort the current run.
 type StopRunError struct {
 	Message string
@@ -329,7 +399,8 @@ func CollectResourceExcluding(ctx context.Context, c Client, entry Entry, maxDep
 		return nil, &StopRunError{Message: "storage client is nil"}
 	}
 
-	isCD2 := strings.EqualFold(c.BackendName(), config.BackendCD2)
+	// CD2 and the local backend both use slash-separated path IDs.
+	isCD2 := strings.EqualFold(c.BackendName(), config.BackendCD2) || strings.EqualFold(c.BackendName(), backendLocalName)
 	var normExcluded map[string]struct{}
 	if len(excludedDirs) > 0 {
 		normExcluded = make(map[string]struct{}, len(excludedDirs))
@@ -457,11 +528,37 @@ func EnsureDir(ctx context.Context, c Client, parentID, relPath string, pacer *P
 	return curID, nil
 }
 
+// NewClientFactory scopes one active 115 session to an engine. A credential
+// change always creates a separate cookie jar. A shared gate also covers
+// concurrent requests that are still finishing on the previous session.
+func NewClientFactory() func(config.AppConfig) (Client, error) {
+	var mu sync.Mutex
+	var current *P115Client
+	gate := newP115Gate()
+	return func(cfg config.AppConfig) (Client, error) {
+		if !strings.EqualFold(strings.TrimSpace(cfg.Backend), config.Backend115) {
+			return NewClientFromConfig(cfg)
+		}
+		cred, err := Parse115Cookie(cfg.Cookies115)
+		if err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if current == nil || *current.cred != *cred {
+			current = newP115Client(cred, gate)
+		}
+		return current, nil
+	}
+}
+
 // NewClientFromConfig constructs the configured storage Client implementation.
 func NewClientFromConfig(cfg config.AppConfig) (Client, error) {
 	switch strings.ToLower(strings.TrimSpace(cfg.Backend)) {
 	case config.Backend115:
 		return NewP115Client(cfg.Cookies115)
+	case config.BackendLocal:
+		return NewLocalClient(cfg.LocalRoot)
 	case config.BackendCD2, "":
 		return NewCd2Client(cfg.Cd2Address, cfg.Cd2Token)
 	default:

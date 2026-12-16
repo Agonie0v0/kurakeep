@@ -1,0 +1,361 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/config"
+	"github.com/Agonie0v0/kurakeep/internal/cover"
+	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/engine"
+	"github.com/Agonie0v0/kurakeep/internal/library"
+	"github.com/Agonie0v0/kurakeep/internal/scraper"
+	"github.com/Agonie0v0/kurakeep/internal/storage"
+	"github.com/Agonie0v0/kurakeep/internal/subtitle"
+)
+
+type mockMediaProber struct{}
+
+func (mockMediaProber) ProbeMediaInfo(_ context.Context, _ *storage.DownloadSource) (*cover.MediaProbeInfo, error) {
+	return &cover.MediaProbeInfo{
+		Width:    3840,
+		Height:   2160,
+		Codec:    "hevc",
+		Bitrate:  15_000_000,
+		Duration: 3600,
+	}, nil
+}
+
+type mockSubtitleOnlineProvider struct{}
+
+func (mockSubtitleOnlineProvider) Name() string { return "mocksub" }
+func (mockSubtitleOnlineProvider) Search(_ context.Context, q subtitle.Query) ([]subtitle.Result, error) {
+	return []subtitle.Result{{
+		Provider:    "mocksub",
+		ID:          "sub1",
+		Title:       q.Number + " Chinese",
+		Lang:        "zh-Hans",
+		Filename:    q.Number + ".zh.srt",
+		DownloadURL: "https://example.com/sub1.srt",
+		Score:       9.9,
+	}}, nil
+}
+func (mockSubtitleOnlineProvider) Download(_ context.Context, _ subtitle.Result) ([]byte, string, error) {
+	return []byte("1\n00:00:01,000 --> 00:00:03,000\n中文字幕测试\n"), "SSIS-001.zh.srt", nil
+}
+
+func makeTestJPEGBytes(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.Set(x, y, color.RGBA{R: 120, G: 80, B: 200, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestProMediaLibraryEndToEnd(t *testing.T) {
+	localRoot := t.TempDir()
+	workDir := filepath.Join(localRoot, "SSIS-001")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	videoData := []byte("0123456789ABCDEFGHIJ")
+	if err := os.WriteFile(filepath.Join(workDir, "SSIS-001.mp4"), videoData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "SSIS-001.zh.srt"), []byte("1\n00:00:01,000 --> 00:00:02,000\n你好\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "movie.nfo"), []byte(`<?xml version="1.0" encoding="UTF-8"?><movie><title>Old Title</title><num>SSIS-001</num><custom_tag>keep-me</custom_tag></movie>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dataDir := t.TempDir()
+	database, err := db.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	prov := &apiMockScraperProvider{name: "FANZA"}
+	scraperFactory := func(cfg config.AppConfig) (*scraper.Engine, error) {
+		se, err := scraper.New(scraper.Config{TimeoutSec: 5, ProviderPriority: []string{"FANZA"}})
+		if err != nil {
+			return nil, err
+		}
+		se.Register(prov)
+		return se, nil
+	}
+	subReg := func(config.AppConfig) *subtitle.Registry {
+		reg := subtitle.NewRegistry()
+		reg.Register(mockSubtitleOnlineProvider{})
+		return reg
+	}
+
+	eng := engine.New(database, engine.NewHub(),
+		engine.WithScraperFactory(scraperFactory),
+		engine.WithOpDelayOverride(0, 0),
+	)
+	libSvc := library.New(database, eng.CoverService(), storage.NewClientFromConfig, library.Options{
+		DataDir:          dataDir,
+		ScraperFactory:   scraperFactory,
+		Prober:           mockMediaProber{},
+		SubtitleRegistry: subReg,
+	})
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"), WithLibraryService(libSvc), WithScraperFactory(scraperFactory))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	jar, _ := cookiejar.New(nil)
+	env := &testEnv{db: database, srv: srv, httpTS: ts, client: &http.Client{Jar: jar, Timeout: 5 * time.Second}}
+	env.login(t, "secret")
+
+	configureStorage(t, env, map[string]any{
+		"backend":    "local",
+		"local_root": localRoot,
+		"engine": map[string]any{
+			"op_delay_min_sec": 0,
+			"op_delay_max_sec": 0,
+		},
+		"artwork": map[string]any{
+			"enabled": true,
+			"mode":    "cloud",
+		},
+	})
+
+	// 1. Roots CRUD & Scan
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/media/roots", map[string]any{
+		"name":        "Local JAV",
+		"category_id": "jav",
+		"backend":     "local",
+		"root_kind":   "library",
+		"root_path":   localRoot,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create root status=%d body=%s", resp.StatusCode, raw)
+	}
+	var root db.LibraryRoot
+	_ = json.Unmarshal(raw, &root)
+
+	resp, raw = env.doJSON(t, http.MethodPut, fmt.Sprintf("/api/media/roots/%d", root.ID), map[string]any{
+		"name": "Local JAV Updated",
+	})
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["name"] != "Local JAV Updated" {
+		t.Fatalf("update root status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/roots/%d/scan", root.ID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("scan root status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 2. List & Get Media Item
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/media/items?q=SSIS-001", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list items status=%d body=%s", resp.StatusCode, raw)
+	}
+	listMap := decodeMap(t, raw)
+	itemsArr := listMap["items"].([]any)
+	if len(itemsArr) != 1 {
+		t.Fatalf("expected 1 media item, got %s", raw)
+	}
+	itemID := int64(itemsArr[0].(map[string]any)["id"].(float64))
+
+	// 3. Patch metadata + Lock field + Rescrape preserving locked title & unknown NFO tag
+	resp, raw = env.doJSON(t, http.MethodPatch, fmt.Sprintf("/api/media/items/%d", itemID), map[string]any{
+		"title":       "Locked Custom Title",
+		"lock_fields": []string{"title"},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("patch item status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	resp, raw = env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/media/items/%d/nfo", itemID), nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "keep-me") {
+		t.Fatalf("get nfo status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/items/%d/rescrape", itemID), map[string]any{
+		"number":           "SSIS-001",
+		"download_artwork": false,
+		"write_nfo":        true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("rescrape item status=%d body=%s", resp.StatusCode, raw)
+	}
+	detail := decodeMap(t, raw)["item"].(map[string]any)["item"].(map[string]any)
+	if detail["title"] != "Locked Custom Title" {
+		t.Fatalf("locked title was overwritten on rescrape: %v", detail["title"])
+	}
+
+	// 4. Probe + Batch Probe + Batch Rescrape
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/items/%d/probe", itemID), nil)
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["quality_tier"] != "4K" {
+		t.Fatalf("probe item status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/media/batch/probe", map[string]any{"item_ids": []int64{itemID}})
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["succeeded"].(float64) != 1 {
+		t.Fatalf("batch probe status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 5. Artwork upload, get, crop, watermark
+	jpgBytes := makeTestJPEGBytes(t, 800, 600)
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	_ = mw.WriteField("kind", "poster")
+	fw, _ := mw.CreateFormFile("file", "poster.jpg")
+	_, _ = fw.Write(jpgBytes)
+	_ = mw.Close()
+	upReq, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("%s/api/media/items/%d/artwork/upload", ts.URL, itemID), &mpBuf)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upResp, err := env.client.Do(upReq)
+	if err != nil || upResp.StatusCode != http.StatusOK {
+		t.Fatalf("artwork upload failed: err=%v resp=%v", err, upResp)
+	}
+	upResp.Body.Close()
+
+	resp, gotPoster := env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/media/items/%d/artwork/poster", itemID), nil)
+	if resp.StatusCode != http.StatusOK || len(gotPoster) == 0 {
+		t.Fatalf("get artwork/poster status=%d", resp.StatusCode)
+	}
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/items/%d/artwork/crop", itemID), map[string]any{
+		"x": 10, "y": 10, "w": 300, "h": 450,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("artwork crop status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/items/%d/artwork/watermark", itemID), map[string]any{
+		"badges": []string{"4K", "SUB"},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("artwork watermark status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 6. Subtitles list, preview, edit, online search, download
+	resp, raw = env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/media/items/%d/subtitles", itemID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list subtitles status=%d body=%s", resp.StatusCode, raw)
+	}
+	subs := decodeMap(t, raw)["items"].([]any)
+	if len(subs) == 0 {
+		t.Fatalf("expected at least 1 subtitle: %s", raw)
+	}
+	subID := int64(subs[0].(map[string]any)["id"].(float64))
+
+	resp, raw = env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/media/items/%d/subtitles/%d", itemID, subID), nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "你好") {
+		t.Fatalf("get subtitle preview status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = env.doJSON(t, http.MethodPut, fmt.Sprintf("/api/media/items/%d/subtitles/%d", itemID, subID), map[string]any{
+		"text": "1\n00:00:01,000 --> 00:00:02,000\n已编辑字幕\n",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update subtitle status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/items/%d/subtitles/search", itemID), map[string]any{
+		"number": "SSIS-001",
+	})
+	if resp.StatusCode != http.StatusOK || len(decodeMap(t, raw)["items"].([]any)) != 1 {
+		t.Fatalf("search online subtitles status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/items/%d/subtitles/download", itemID), map[string]any{
+		"provider": "mocksub",
+		"id":       "sub1",
+		"lang":     "zh-Hans",
+		"filename": "SSIS-001.zh.srt",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("download subtitle status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 7. Stream HTTP Range request
+	streamReq, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/api/media/items/%d/stream", ts.URL, itemID), nil)
+	streamReq.Header.Set("Range", "bytes=0-9")
+	streamResp, err := env.client.Do(streamReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamBytes, _ := io.ReadAll(streamResp.Body)
+	streamResp.Body.Close()
+	if streamResp.StatusCode != http.StatusPartialContent || string(streamBytes) != "0123456789" {
+		t.Fatalf("stream range status=%d body=%q", streamResp.StatusCode, string(streamBytes))
+	}
+
+	// 8. Reorganize dry-run + Backfill + Scrape Jobs + Organize Plans
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/items/%d/reorganize", itemID), map[string]any{
+		"mode":    "inplace",
+		"dry_run": true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reorganize dry_run status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/media/backfill/summary", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("backfill summary status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/media/backfill/run", map[string]any{
+		"item_ids": []int64{itemID},
+		"kinds":    []string{"nfo"},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("backfill run status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/media/backfill/status", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("backfill status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/scrape/jobs", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list scrape jobs status=%d body=%s", resp.StatusCode, raw)
+	}
+	jobsArr := decodeMap(t, raw)["items"].([]any)
+	if len(jobsArr) > 0 {
+		jid := int64(jobsArr[0].(map[string]any)["id"].(float64))
+		resp, _ = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/scrape/jobs/%d/retry", jid), nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("retry scrape job status=%d", resp.StatusCode)
+		}
+	}
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/organize/plans", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list organize plans status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 9. Root deletion safety: delete_files without confirm -> 400; without delete_files -> 200 preserving disk files
+	resp, _ = env.doJSON(t, http.MethodDelete, fmt.Sprintf("/api/media/roots/%d?delete_files=true", root.ID), nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("delete root without confirm status=%d, want 400", resp.StatusCode)
+	}
+	resp, _ = env.doJSON(t, http.MethodDelete, fmt.Sprintf("/api/media/roots/%d", root.ID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete root index-only status=%d", resp.StatusCode)
+	}
+	if _, statErr := os.Stat(filepath.Join(workDir, "SSIS-001.mp4")); statErr != nil {
+		t.Fatalf("index-only root deletion touched media file on disk: %v", statErr)
+	}
+}

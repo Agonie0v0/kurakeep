@@ -5,19 +5,19 @@ import { toInboxTargetItem } from '../../lib/format';
 import type { InboxEntry, InboxTargetItem, ReviewItem } from '../../types/api';
 
 interface UseInboxActionsOptions {
-  fetchInbox: (isManualRefresh: boolean) => Promise<void>;
+  invalidateInbox: () => void;
+  removeOrganized: (sourceIds: Set<string>) => void;
   syncReviewsAndCount: () => Promise<void>;
   mergePreparedReviews: (revMap: Map<string, ReviewItem>) => void;
   removeDismissedSelection: (keys: Set<string>) => void;
-  clearSelectedKeys: () => void;
 }
 
 export function useInboxActions({
-  fetchInbox,
+  invalidateInbox,
+  removeOrganized,
   syncReviewsAndCount,
   mergePreparedReviews,
   removeDismissedSelection,
-  clearSelectedKeys,
 }: UseInboxActionsOptions) {
   const toast = useToast();
   const [entryBusyMap, setEntryBusyMap] = useState<Record<string, string>>({});
@@ -102,8 +102,8 @@ export function useInboxActions({
         );
       }
       if (!dryRun && res.approved > 0) {
-        clearSelectedKeys();
-        await fetchInbox(true);
+        if (res.approved === targets.length) removeOrganized(new Set(targets.map((target) => target.source_id)));
+        else invalidateInbox();
       }
       await syncReviewsAndCount();
     } catch (err) {
@@ -158,7 +158,7 @@ export function useInboxActions({
   return {
     entryBusyMap,
     browseBatchBusy,
-    browseBusyGlobal: browseBatchBusy !== null,
+    browseBusyGlobal: browseBatchBusy !== null || Object.keys(entryBusyMap).length > 0,
     setEntryBusy,
     handlePrepareEntries,
     executeOrganizeTargets,

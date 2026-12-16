@@ -64,7 +64,14 @@ export function RewashTab() {
     [actionableItems, selectedIds],
   );
 
+  const changeDirectory = (dir: string) => {
+    setDirRef(dir);
+    setPreview(null);
+    setExecResult(null);
+  };
+
   const handlePreview = async () => {
+    setPreview(null);
     setPreviewing(true);
     setExecResult(null);
     try {
@@ -74,10 +81,7 @@ export function RewashTab() {
         .filter(isActionableRewash)
         .map((it) => it.history_id);
       setSelectedIds(new Set(defaultIds));
-      toast.success(
-        '试运行预览完成',
-        `扫描 ${res.total} 项，将重命名 ${res.will_rename} 项，冲突跳过 ${res.conflicts} 项`,
-      );
+
     } catch (err) {
       toast.error('批量重命名预览失败', getErrorMessage(err));
     } finally {
@@ -108,7 +112,7 @@ export function RewashTab() {
       } else {
         toast.success('批量重命名完成', `成功重命名 ${res.renamed} 项`);
       }
-      await handlePreview();
+      setPreview(null);
     } catch (err) {
       toast.error('执行批量重命名失败', getErrorMessage(err));
     } finally {
@@ -131,26 +135,15 @@ export function RewashTab() {
 
   return (
     <div className="stack" data-testid="gov-rewash-page">
-      <div className="kk-bar">
-        <span className="t-meta">按最新命名规则与别名重新命名已入库目录</span>
-        <Button
-          variant="primary"
-          disabled={selectedItems.length === 0 || executing}
-          onClick={() => setConfirmOpen(true)}
-        >
-          <Play size={14} aria-hidden="true" />
-          执行已确认项 ({selectedItems.length})
-        </Button>
-      </div>
-
-      <Panel title="目标目录与试运行预览">
+      <Panel title="目标目录">
         <Cluster gap="2">
           <input
             type="text"
             className="input mono u-flex-wrap-item"
             value={dirRef}
-            onChange={(e) => setDirRef(e.target.value)}
-            placeholder="留空默认扫描首条已启用的媒体库，或填写目录路径 / ID"
+            disabled={previewing || executing}
+            onChange={(e) => changeDirectory(e.target.value)}
+            placeholder="目录路径或 ID"
             aria-label="目标目录"
           />
           {(() => {
@@ -173,13 +166,13 @@ export function RewashTab() {
                       : null,
                   ].filter((x): x is { key: string; label: string; dir: string } => Boolean(x));
             return quickLibs.map((lib) => (
-              <Button key={lib.key} size="sm" onClick={() => setDirRef(lib.dir)}>
+              <Button key={lib.key} size="sm" disabled={previewing || executing} onClick={() => changeDirectory(lib.dir)}>
                 {lib.label}
               </Button>
             ));
           })()}
           {config ? (
-            <Button size="sm" onClick={() => setPickerOpen(true)}>
+            <Button size="sm" disabled={previewing || executing} onClick={() => setPickerOpen(true)}>
               <FolderOpen size={14} aria-hidden="true" />
               选择目录
             </Button>
@@ -187,17 +180,18 @@ export function RewashTab() {
           <Button
             variant="primary"
             loading={previewing}
+            disabled={executing || !dirRef.trim()}
             onClick={() => void handlePreview()}
           >
             <Sparkles size={14} aria-hidden="true" />
-            试运行预览
+            预览重命名
           </Button>
         </Cluster>
 
         {execResult ? (
           <div className={`notice-bar ${execResult.errors?.length ? '' : 'is-ok'}`}>
             <span>
-              上次执行结果：成功重命名 {execResult.renamed} 项 · 跳过 {execResult.skipped} 项
+              已重命名 {execResult.renamed} 项 · 跳过 {execResult.skipped} 项
               {execResult.errors?.length ? ` · 失败 ${execResult.errors.length} 项` : ''}
             </span>
           </div>
@@ -207,8 +201,12 @@ export function RewashTab() {
           <>
             <Cluster gap="2">
               <span className="badge mono">{preview.dir_ref || '默认库'}</span>
-              <span className="badge">扫描 {preview.total} 项</span>
-              <span className="badge b-accent">将重命名 {preview.will_rename} 项</span>
+              <span className="badge">共 {preview.total} 项</span>
+              {actionableItems.length > 0 && (
+                <Button variant="primary" disabled={selectedItems.length === 0 || executing} onClick={() => setConfirmOpen(true)}>
+                  <Play size={14} />重命名所选 ({selectedItems.length})
+                </Button>
+              )}
               {preview.conflicts > 0 ? (
                 <span className="badge b-warn">冲突跳过 {preview.conflicts} 项</span>
               ) : null}
@@ -218,8 +216,7 @@ export function RewashTab() {
               <EmptyState
                 compact
                 icon={<CheckCircle2 size={20} />}
-                title="目录命名均已符合最新规则"
-                description="没有需要重命名的目录。"
+                title="无需重命名"
               />
             ) : (
               <TableWrap>
@@ -300,14 +297,7 @@ export function RewashTab() {
               </TableWrap>
             )}
           </>
-        ) : (
-          <EmptyState
-            compact
-            icon={<Sparkles size={20} />}
-            title="点击「试运行预览」开始对比"
-            description="仅做只读计算并自动跳过重名冲突，确认后再执行云端重命名与 STRM 同步。"
-          />
-        )}
+        ) : null}
       </Panel>
 
       {config ? (
@@ -317,7 +307,7 @@ export function RewashTab() {
           initialRef={dirRef}
           backend={config.backend}
           onClose={() => setPickerOpen(false)}
-          onSelect={(ref) => setDirRef(ref)}
+          onSelect={changeDirectory}
         />
       ) : null}
 
@@ -328,7 +318,7 @@ export function RewashTab() {
         confirmLabel={`确认重命名 (${selectedItems.length})`}
         busyLabel="正在重命名…"
         busy={executing}
-        description={`将对选中的 ${selectedItems.length} 个目录执行云端重命名（走限速器），并同步更新历史记录与本地 STRM 目录。冲突条目已自动排除。`}
+        description={`将重命名云盘中选中的 ${selectedItems.length} 个目录，同步更新入库记录和本地 STRM 目录。`}
         onCancel={() => {
           if (!executing) setConfirmOpen(false);
         }}

@@ -1,0 +1,667 @@
+// Package replacement implements the quality / subtitle upgrade engine: it decides whether an incoming
+// version of a work should replace the existing library version, executes the replacement by moving the old
+// version into a recycle directory (never deleting), records a recovery manifest and can restore it later.
+package replacement
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/Agonie0v0/kurakeep/internal/config"
+	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/jav"
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
+	"github.com/Agonie0v0/kurakeep/internal/storage"
+)
+
+// Decisions reported in Plan.Decision.
+const (
+	DecisionReplace = "replace"
+	DecisionKeep    = "keep"
+	DecisionReject  = "reject"
+)
+
+// Step actions reported in Step.Action.
+const (
+	ActionRecycle = "recycle" // existing item moved into the recycle directory
+	ActionInstall = "install" // incoming item moved into the library directory
+	ActionKeep    = "keep"    // item left untouched (shared asset / already in place)
+)
+
+// Step kinds reported in Step.Kind.
+const (
+	KindVideo = "video"
+	KindAsset = "asset"
+)
+
+// Record statuses (mirrors db.ReplacementRecord.Status).
+const (
+	StatusReplaced = "replaced"
+	StatusRestored = "restored"
+)
+
+// defaultQualityOrder is used when config.ReplacementConfig.QualityOrder is empty (highest first).
+var defaultQualityOrder = []string{"8K", "4K", "2K", "1080P", "720P", "SD"}
+
+// Store is the persistence subset used by Service. *db.DB satisfies it.
+type Store interface {
+	InsertReplacementRecord(ctx context.Context, rec *db.ReplacementRecord) error
+	GetReplacementRecord(ctx context.Context, id int64) (*db.ReplacementRecord, error)
+	ListReplacementRecords(ctx context.Context, status string, mediaItemID int64, limit int) ([]db.ReplacementRecord, error)
+	MarkReplacementRestored(ctx context.Context, id int64) error
+}
+
+var _ Store = (*db.DB)(nil)
+
+// Service previews, executes and restores replacements.
+type Service struct {
+	client storage.Client
+	store  Store
+	cfg    config.ReplacementConfig
+
+	// Pacer optionally rate-limits forward moves (rollback moves are never paced or capped).
+	Pacer *storage.Pacer
+}
+
+// New constructs a Service.
+func New(client storage.Client, store Store, cfg config.ReplacementConfig) *Service {
+	return &Service{client: client, store: store, cfg: cfg}
+}
+
+// Config returns the replacement configuration the service was built with.
+func (s *Service) Config() config.ReplacementConfig { return s.cfg }
+
+// VideoFile is one video file of a version.
+type VideoFile struct {
+	Path   string `json:"path"`              // storage path ("/lib/ABC-123/ABC-123.mp4")
+	FileID string `json:"file_id,omitempty"` // storage ID; defaults to Path (path-ID backends)
+	Size   int64  `json:"size"`
+	// Quality is e.g. 8k, 4k, 2k, 1080p, 720p, sd, unknown. Empty => inferred from the file name.
+	Quality string `json:"quality,omitempty"`
+	// HasSubtitle marks hard/embedded Chinese subtitles. Also inferred (OR) from the file name (-C, 中字...).
+	HasSubtitle bool `json:"has_subtitle"`
+	// Part is the 1-based part number of a multi-part work, 0 for a single full file. 0 => inferred from name.
+	Part int `json:"part"`
+}
+
+// Version describes one version of a work (existing library copy or incoming candidate).
+type Version struct {
+	Number    string      `json:"number"`
+	ProductID string      `json:"product_id,omitempty"`
+	Dir       string      `json:"dir"` // storage path of the directory; defaults to the first file's directory
+	Files     []VideoFile `json:"files"`
+	// Assets are nfo/poster/fanart/subtitle paths belonging to the version (usually in Dir).
+	Assets []string `json:"assets,omitempty"`
+	// AssetIDs optionally maps asset path -> storage ID (needed for ID-based backends such as 115).
+	AssetIDs map[string]string `json:"asset_ids,omitempty"`
+	StrmPath string            `json:"strm_path,omitempty"`
+}
+
+// PreviewRequest asks for a replacement decision.
+type PreviewRequest struct {
+	Existing Version `json:"existing"`
+	Incoming Version `json:"incoming"`
+	// Force overrides the comparison (quality/subtitle/size/whitelist) but never identity, parts or STRM checks.
+	Force bool `json:"force"`
+	// StrmOriginals optionally maps strm path -> original video path (used by link_strm_original).
+	StrmOriginals map[string]string `json:"strm_originals,omitempty"`
+	// LibraryRoot is the base directory for a relative RecycleDir. Defaults to the parent of Existing.Dir so the
+	// recycle bin stays on the same drive/cloud as the library.
+	LibraryRoot string `json:"library_root,omitempty"`
+}
+
+// Score summarizes a version for comparison.
+type Score struct {
+	Quality     string `json:"quality"` // normalized (e.g. 4K), empty when unknown
+	Rank        int    `json:"rank"`    // higher is better, 0 = unknown
+	HasSubtitle bool   `json:"has_subtitle"`
+	Size        int64  `json:"size"`  // total size of the best file per part
+	Parts       []int  `json:"parts"` // distinct part numbers (0 = single full file)
+}
+
+// Step is one planned file operation.
+type Step struct {
+	Action   string `json:"action"` // recycle | install | keep
+	Kind     string `json:"kind"`   // video | asset
+	Name     string `json:"name"`
+	FromPath string `json:"from_path"`
+	FileID   string `json:"file_id"`
+	ToDir    string `json:"to_dir,omitempty"` // target directory path for install; for recycle filled at Execute
+	Note     string `json:"note,omitempty"`
+}
+
+// Plan is the result of Preview.
+type Plan struct {
+	Decision string   `json:"decision"` // replace | keep | reject
+	Reasons  []string `json:"reasons"`
+	Steps    []Step   `json:"steps"`
+	Warnings []string `json:"warnings"`
+	Existing Version  `json:"existing"`
+	Incoming Version  `json:"incoming"`
+
+	Number        string `json:"number"` // canonical number
+	Forced        bool   `json:"forced"` // Force changed a keep into replace
+	ExistingScore Score  `json:"existing_score"`
+	IncomingScore Score  `json:"incoming_score"`
+	// RecycleRoot is the recycle base directory; Execute creates RecycleRoot/<timestamp>_<number>/ under it.
+	RecycleRoot string `json:"recycle_root"`
+	// StrmOriginal is the existing original video the STRM file points to (when link_strm_original applied).
+	StrmOriginal string `json:"strm_original,omitempty"`
+}
+
+// ShouldAutoExecute reports whether the plan may be executed without user confirmation
+// (enabled + auto_replace + replace decision that was not forced).
+func (s *Service) ShouldAutoExecute(plan *Plan) bool {
+	return plan != nil && s.cfg.Enabled && s.cfg.AutoReplace && plan.Decision == DecisionReplace && !plan.Forced
+}
+
+// Preview evaluates identity, completeness, STRM safety and quality policy and returns a plan.
+// Validation failures are reported as a reject decision, not as an error.
+func (s *Service) Preview(ctx context.Context, req PreviewRequest) (*Plan, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if s == nil {
+		return nil, errors.New("replacement service is nil")
+	}
+	existing := normalizeVersion(req.Existing)
+	incoming := normalizeVersion(req.Incoming)
+	plan := &Plan{
+		Existing:      existing,
+		Incoming:      incoming,
+		Reasons:       []string{},
+		Steps:         []Step{},
+		Warnings:      []string{},
+		Number:        metadata.CanonicalNumber(firstNonEmpty(existing.Number, incoming.Number)),
+		ExistingScore: s.score(existing),
+		IncomingScore: s.score(incoming),
+	}
+	reject := func(reason string) (*Plan, error) {
+		plan.Decision = DecisionReject
+		plan.Reasons = append(plan.Reasons, reason)
+		plan.Steps = []Step{}
+		return plan, nil
+	}
+
+	if reason := checkIdentity(existing, incoming); reason != "" {
+		return reject(reason)
+	}
+	if reason := checkParts(existing, incoming); reason != "" {
+		return reject(reason)
+	}
+	if s.cfg.LinkStrmOriginal && existing.StrmPath != "" {
+		orig, reason := checkStrm(existing, req.StrmOriginals)
+		if reason != "" {
+			return reject(reason)
+		}
+		plan.StrmOriginal = orig
+		plan.Warnings = append(plan.Warnings, fmt.Sprintf("STRM %s 指向的原始文件将被替换，请在替换后重新生成 STRM", existing.StrmPath))
+	}
+
+	decision, reasons := s.compare(plan.ExistingScore, plan.IncomingScore)
+	plan.Reasons = append(plan.Reasons, reasons...)
+	if decision == DecisionReplace && s.isWhitelisted(existing.Number, incoming.Number) {
+		decision = DecisionKeep
+		plan.Reasons = append(plan.Reasons, fmt.Sprintf("番号 %s 在白名单中，不自动替换", plan.Number))
+	}
+	if decision == DecisionKeep && req.Force {
+		decision = DecisionReplace
+		plan.Forced = true
+		plan.Warnings = append(plan.Warnings, "已强制替换：忽略质量/字幕/体积/白名单比较结果")
+	}
+	if decision == DecisionReplace && plan.IncomingScore.Rank < plan.ExistingScore.Rank {
+		plan.Warnings = append(plan.Warnings, "新版本画质低于现有版本")
+	}
+	if decision == DecisionReplace && plan.ExistingScore.HasSubtitle && !plan.IncomingScore.HasSubtitle {
+		plan.Warnings = append(plan.Warnings, "现有版本带字幕，新版本无字幕，替换后将失去字幕")
+	}
+	plan.Decision = decision
+	if decision != DecisionReplace {
+		return plan, nil
+	}
+
+	plan.RecycleRoot = s.recycleRoot(existing, req.LibraryRoot)
+	plan.Steps = buildSteps(existing, incoming)
+	return plan, nil
+}
+
+// List returns replacement records (status "", "all", "replaced", "restored", ...).
+func (s *Service) List(ctx context.Context, status string, mediaItemID int64, limit int) ([]db.ReplacementRecord, error) {
+	if s == nil || s.store == nil {
+		return nil, errors.New("replacement store is not configured")
+	}
+	return s.store.ListReplacementRecords(ctx, status, mediaItemID, limit)
+}
+
+// --- normalization & scoring ---
+
+func cleanPath(p string) string {
+	s := strings.TrimSpace(strings.ReplaceAll(p, `\`, "/"))
+	if s == "" {
+		return ""
+	}
+	c := path.Clean(s)
+	if c == "." {
+		return ""
+	}
+	return c
+}
+
+func pathKey(p string) string { return strings.ToLower(cleanPath(p)) }
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func normalizeVersion(v Version) Version {
+	out := v
+	out.Number = strings.TrimSpace(v.Number)
+	out.ProductID = strings.TrimSpace(v.ProductID)
+	out.StrmPath = cleanPath(v.StrmPath)
+	out.Files = make([]VideoFile, 0, len(v.Files))
+	for _, f := range v.Files {
+		f.Path = cleanPath(f.Path)
+		if f.Path == "" {
+			continue
+		}
+		f.FileID = strings.TrimSpace(f.FileID)
+		if f.FileID == "" {
+			f.FileID = f.Path
+		}
+		parsed := jav.ParseName(path.Base(f.Path))
+		f.Quality = normalizeQuality(f.Quality)
+		if f.Quality == "" {
+			f.Quality = normalizeQuality(parsed.ResolutionTag)
+		}
+		if parsed.HasChineseSub {
+			f.HasSubtitle = true
+		}
+		if f.Part <= 0 && parsed.IsJAV && parsed.Part > 0 {
+			f.Part = parsed.Part
+		}
+		if f.Part < 0 {
+			f.Part = 0
+		}
+		out.Files = append(out.Files, f)
+	}
+	out.Assets = make([]string, 0, len(v.Assets))
+	seen := map[string]bool{}
+	for _, a := range v.Assets {
+		a = cleanPath(a)
+		if a == "" || seen[pathKey(a)] {
+			continue
+		}
+		seen[pathKey(a)] = true
+		out.Assets = append(out.Assets, a)
+	}
+	out.AssetIDs = make(map[string]string, len(v.AssetIDs))
+	for k, id := range v.AssetIDs {
+		if strings.TrimSpace(id) != "" {
+			out.AssetIDs[pathKey(k)] = strings.TrimSpace(id)
+		}
+	}
+	out.Dir = cleanPath(v.Dir)
+	if out.Dir == "" && len(out.Files) > 0 {
+		out.Dir = path.Dir(out.Files[0].Path)
+	}
+	return out
+}
+
+func (v Version) assetID(p string) string {
+	if id := v.AssetIDs[pathKey(p)]; id != "" {
+		return id
+	}
+	return p
+}
+
+// normalizeQuality maps free-form resolution labels to the canonical upper-case tags used by QualityOrder.
+func normalizeQuality(q string) string {
+	s := strings.ToUpper(strings.TrimSpace(q))
+	switch s {
+	case "", "UNKNOWN", "UNK", "N/A":
+		return ""
+	case "8K", "4320P", "4320I":
+		return "8K"
+	case "4K", "2160P", "2160I", "UHD":
+		return "4K"
+	case "2K", "1440P", "1440I", "QHD":
+		return "2K"
+	case "1080P", "1080I", "FHD", "1080":
+		return "1080P"
+	case "720P", "720I", "HD", "720":
+		return "720P"
+	case "SD", "480P", "480I", "576P", "540P", "360P", "480":
+		return "SD"
+	}
+	return s
+}
+
+func (s *Service) qualityRank(q string) int {
+	order := s.cfg.QualityOrder
+	if len(order) == 0 {
+		order = defaultQualityOrder
+	}
+	q = normalizeQuality(q)
+	if q == "" {
+		return 0
+	}
+	for i, o := range order {
+		if normalizeQuality(o) == q {
+			return len(order) - i
+		}
+	}
+	return 0
+}
+
+var subtitleExts = []string{".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".sup", ".smi"}
+
+func isSubtitleAsset(p string) bool {
+	return slices.Contains(subtitleExts, strings.ToLower(path.Ext(p)))
+}
+
+// score takes the best file per part; the version quality is the worst of those (a version is only as good as
+// its weakest part).
+func (s *Service) score(v Version) Score {
+	best := map[int]VideoFile{}
+	for _, f := range v.Files {
+		cur, ok := best[f.Part]
+		if !ok || s.betterFile(f, cur) {
+			best[f.Part] = f
+		}
+	}
+	sc := Score{Parts: []int{}}
+	first := true
+	for part, f := range best {
+		sc.Parts = append(sc.Parts, part)
+		sc.Size += f.Size
+		r := s.qualityRank(f.Quality)
+		if first || r < sc.Rank {
+			sc.Rank, sc.Quality = r, f.Quality
+			first = false
+		}
+		if f.HasSubtitle {
+			sc.HasSubtitle = true
+		}
+	}
+	slices.Sort(sc.Parts)
+	for _, a := range v.Assets {
+		if isSubtitleAsset(a) {
+			sc.HasSubtitle = true
+		}
+	}
+	if sc.Rank == 0 {
+		sc.Quality = ""
+	}
+	return sc
+}
+
+func (s *Service) betterFile(a, b VideoFile) bool {
+	ra, rb := s.qualityRank(a.Quality), s.qualityRank(b.Quality)
+	if ra != rb {
+		return ra > rb
+	}
+	if a.HasSubtitle != b.HasSubtitle {
+		return a.HasSubtitle
+	}
+	return a.Size > b.Size
+}
+
+// --- validation ---
+
+func sameProductID(a, b string) bool {
+	return metadata.CanonicalAlnum(a) == metadata.CanonicalAlnum(b)
+}
+
+func checkIdentity(existing, incoming Version) string {
+	hasExNum := existing.Number != ""
+	hasInNum := incoming.Number != ""
+	hasExPID := existing.ProductID != ""
+	hasInPID := incoming.ProductID != ""
+
+	if hasExNum && hasInNum {
+		if !metadata.SameNumber(existing.Number, incoming.Number) &&
+			metadata.CanonicalNumber(existing.Number) != metadata.CanonicalNumber(incoming.Number) {
+			return fmt.Sprintf("作品身份不一致：现有 %s，新版本 %s", existing.Number, incoming.Number)
+		}
+	}
+	if hasExPID && hasInPID && !sameProductID(existing.ProductID, incoming.ProductID) {
+		return fmt.Sprintf("产品 ID 不一致：现有 %s，新版本 %s", existing.ProductID, incoming.ProductID)
+	}
+	switch {
+	case hasExNum && hasInNum:
+		// already verified above
+	case hasExPID && hasInPID:
+		// already verified above
+	case hasExNum && hasInPID && !hasInNum:
+		if !sameProductID(metadata.ProductID(existing.Number), incoming.ProductID) {
+			return fmt.Sprintf("作品身份不一致：现有 %s，新版本产品 ID %s", existing.Number, incoming.ProductID)
+		}
+	case hasInNum && hasExPID && !hasExNum:
+		if !sameProductID(existing.ProductID, metadata.ProductID(incoming.Number)) {
+			return fmt.Sprintf("作品身份不一致：现有产品 ID %s，新版本 %s", existing.ProductID, incoming.Number)
+		}
+	default:
+		return "番号或产品 ID 缺失，无法确认是同一作品"
+	}
+	if len(existing.Files) == 0 {
+		return "现有版本没有视频文件"
+	}
+	if len(incoming.Files) == 0 {
+		return "新版本没有视频文件"
+	}
+	existingKeys := map[string]bool{}
+	for _, f := range existing.Files {
+		existingKeys[pathKey(f.Path)] = true
+	}
+	for _, f := range incoming.Files {
+		if existingKeys[pathKey(f.Path)] {
+			return "新版本文件与现有版本是同一文件: " + f.Path
+		}
+		if incoming.Number != "" {
+			parsed := jav.ParseName(path.Base(f.Path))
+			if parsed.IsJAV && parsed.Number != "" && !metadata.SameNumber(parsed.Number, incoming.Number) {
+				return fmt.Sprintf("新版本文件 %s 识别为 %s，与番号 %s 不符", path.Base(f.Path), parsed.Number, incoming.Number)
+			}
+		}
+	}
+	return ""
+}
+
+func distinctParts(files []VideoFile) []int {
+	var parts []int
+	for _, f := range files {
+		if !slices.Contains(parts, f.Part) {
+			parts = append(parts, f.Part)
+		}
+	}
+	slices.Sort(parts)
+	return parts
+}
+
+func checkParts(existing, incoming Version) string {
+	inParts := distinctParts(incoming.Files)
+	exParts := distinctParts(existing.Files)
+	if len(inParts) == 1 && inParts[0] == 0 {
+		return "" // a single full file replaces any existing layout
+	}
+	if slices.Contains(inParts, 0) {
+		return "新版本同时包含完整文件与分段文件，无法确定替换关系"
+	}
+	for i, p := range inParts {
+		if p != i+1 {
+			return fmt.Sprintf("新版本分段不连续（现有分段 %v，新版本分段 %v）", exParts, inParts)
+		}
+	}
+	for _, p := range exParts {
+		if p != 0 && !slices.Contains(inParts, p) {
+			return fmt.Sprintf("新版本分段不完整：缺少 CD%d（现有分段 %v，新版本分段 %v）", p, exParts, inParts)
+		}
+	}
+	return ""
+}
+
+func checkStrm(existing Version, originals map[string]string) (string, string) {
+	var target string
+	for k, v := range originals {
+		if pathKey(k) == pathKey(existing.StrmPath) {
+			if target != "" && pathKey(target) != pathKey(v) {
+				return "", fmt.Sprintf("STRM %s 存在多个原始文件映射，拒绝替换", existing.StrmPath)
+			}
+			target = cleanPath(v)
+		}
+	}
+	if target == "" {
+		return "", fmt.Sprintf("STRM %s 缺少原始文件映射，拒绝替换", existing.StrmPath)
+	}
+	var matches []string
+	for _, f := range existing.Files {
+		if pathKey(f.Path) == pathKey(target) {
+			matches = append(matches, f.Path)
+		}
+	}
+	if len(matches) == 0 && !strings.Contains(target, "/") {
+		for _, f := range existing.Files {
+			if strings.EqualFold(path.Base(f.Path), target) {
+				matches = append(matches, f.Path)
+			}
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return "", fmt.Sprintf("STRM %s 指向的原始文件 %s 不属于现有版本，拒绝替换", existing.StrmPath, target)
+	case 1:
+		return matches[0], ""
+	default:
+		return "", fmt.Sprintf("STRM %s 的原始文件映射不唯一（匹配 %d 个文件），拒绝替换", existing.StrmPath, len(matches))
+	}
+}
+
+func (s *Service) isWhitelisted(numbers ...string) bool {
+	for _, w := range s.cfg.WhitelistNumbers {
+		for _, n := range numbers {
+			if n != "" && strings.TrimSpace(w) != "" && metadata.SameNumber(n, w) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// compare applies prefer_subtitle, quality_order and min_size_gain_pct.
+func (s *Service) compare(ex, in Score) (string, []string) {
+	if s.cfg.PreferSubtitle && in.HasSubtitle != ex.HasSubtitle {
+		if in.HasSubtitle && in.Rank >= ex.Rank {
+			return DecisionReplace, []string{fmt.Sprintf("新版本带字幕且画质不低于现有版本（%s >= %s）", qLabel(in), qLabel(ex))}
+		}
+		if ex.HasSubtitle && ex.Rank >= in.Rank {
+			return DecisionKeep, []string{fmt.Sprintf("现有版本带字幕且画质不低于新版本（%s >= %s）", qLabel(ex), qLabel(in))}
+		}
+	}
+	if in.Rank > ex.Rank {
+		return DecisionReplace, []string{fmt.Sprintf("新版本画质更高（%s > %s）", qLabel(in), qLabel(ex))}
+	}
+	if in.Rank < ex.Rank {
+		return DecisionKeep, []string{fmt.Sprintf("新版本画质较低（%s < %s）", qLabel(in), qLabel(ex))}
+	}
+	pct := s.cfg.MinSizeGainPct
+	if pct < 0 {
+		pct = 0
+	}
+	if ex.Size > 0 && in.Size > ex.Size && (in.Size-ex.Size)*100 >= int64(pct)*ex.Size {
+		return DecisionReplace, []string{fmt.Sprintf("同画质（%s），新版本体积增加 %.1f%%（阈值 %d%%）", qLabel(in), gainPct(ex.Size, in.Size), pct)}
+	}
+	return DecisionKeep, []string{fmt.Sprintf("同画质（%s），体积增益 %.1f%% 未达阈值 %d%%", qLabel(in), gainPct(ex.Size, in.Size), pct)}
+}
+
+func qLabel(sc Score) string {
+	if sc.Quality == "" {
+		return "未知"
+	}
+	return sc.Quality
+}
+
+func gainPct(oldSize, newSize int64) float64 {
+	if oldSize <= 0 {
+		return 0
+	}
+	return float64(newSize-oldSize) * 100 / float64(oldSize)
+}
+
+// --- planning ---
+
+func isAbsStoragePath(p string) bool {
+	if strings.HasPrefix(p, "/") {
+		return true
+	}
+	return len(p) >= 2 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':'
+}
+
+func (s *Service) recycleRoot(existing Version, libraryRoot string) string {
+	dir := cleanPath(s.cfg.RecycleDir)
+	if dir == "" {
+		dir = ".kurakeep_recycle"
+	}
+	if isAbsStoragePath(dir) {
+		return dir
+	}
+	base := cleanPath(libraryRoot)
+	if base == "" {
+		base = path.Dir(firstNonEmpty(existing.Dir, "/"))
+	}
+	if !isAbsStoragePath(base) {
+		base = "/" + base
+	}
+	return path.Join(base, dir)
+}
+
+func buildSteps(existing, incoming Version) []Step {
+	steps := make([]Step, 0, len(existing.Files)+len(existing.Assets)+len(incoming.Files)+len(incoming.Assets))
+	incomingAssets := map[string]bool{}
+	for _, a := range incoming.Assets {
+		incomingAssets[pathKey(a)] = true
+	}
+	existingAssets := map[string]bool{}
+	for _, a := range existing.Assets {
+		existingAssets[pathKey(a)] = true
+	}
+	for _, f := range existing.Files {
+		steps = append(steps, Step{Action: ActionRecycle, Kind: KindVideo, Name: path.Base(f.Path), FromPath: f.Path, FileID: f.FileID})
+	}
+	for _, a := range existing.Assets {
+		if incomingAssets[pathKey(a)] {
+			steps = append(steps, Step{Action: ActionKeep, Kind: KindAsset, Name: path.Base(a), FromPath: a, FileID: existing.assetID(a), Note: "新旧版本共用，保留"})
+			continue
+		}
+		steps = append(steps, Step{Action: ActionRecycle, Kind: KindAsset, Name: path.Base(a), FromPath: a, FileID: existing.assetID(a)})
+	}
+	install := func(kind, p, id string) {
+		if pathKey(path.Dir(p)) == pathKey(existing.Dir) {
+			steps = append(steps, Step{Action: ActionKeep, Kind: kind, Name: path.Base(p), FromPath: p, FileID: id, Note: "已位于目标目录"})
+			return
+		}
+		steps = append(steps, Step{Action: ActionInstall, Kind: kind, Name: path.Base(p), FromPath: p, FileID: id, ToDir: existing.Dir})
+	}
+	for _, f := range incoming.Files {
+		install(KindVideo, f.Path, f.FileID)
+	}
+	for _, a := range incoming.Assets {
+		if existingAssets[pathKey(a)] {
+			continue // shared, already listed as keep
+		}
+		install(KindAsset, a, incoming.assetID(a))
+	}
+	return steps
+}
+
+// isNotFound reports a missing record.
+func isNotFound(err error) bool { return errors.Is(err, sql.ErrNoRows) }

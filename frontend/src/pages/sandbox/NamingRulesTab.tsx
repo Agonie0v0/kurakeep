@@ -27,9 +27,9 @@ import { NumberUnit } from '../settings/fields';
 import '../../styles/stitch-media-sandbox.css';
 
 const TEMPLATE_TOKENS = [
-  ['{actor}', '主演员'],
-  ['{actors}', '全演员'],
-  ['{number}', '番号'],
+  ['{actor}', '主演'],
+  ['{actors}', '全部演员'],
+  ['{number}', '编号'],
   ['{title}', '标题'],
   ['{year}', '年份'],
   ['{date}', '日期'],
@@ -41,9 +41,9 @@ const TEMPLATE_TOKENS = [
 ] as const;
 
 const PRESET_TEMPLATES = [
-  ['演员分层', '{actor}/{number} {title}', '{number}{suffix}{part}'],
-  ['年份片商', '{year}/{studio}/{number} {title}', '{number}{suffix}{part}'],
-  ['独立番号', '{number}/{number} {title}', '{number}{suffix}{part}'],
+  ['按演员', '{actor}/{number} {title}', '{number}{suffix}{part}'],
+  ['按年份和片商', '{year}/{studio}/{number} {title}', '{number}{suffix}{part}'],
+  ['按编号', '{number}/{number} {title}', '{number}{suffix}{part}'],
 ] as const;
 
 const PARAM_FIELDS = [
@@ -60,7 +60,7 @@ const PARAM_FIELDS = [
   {
     kind: 'number',
     key: 'max_title_len',
-    label: '片名截断长度',
+    label: '片名长度上限',
     id: 'jav-max-title',
     min: 10,
     max: 200,
@@ -70,13 +70,13 @@ const PARAM_FIELDS = [
   {
     kind: 'text',
     key: 'multi_actor_label',
-    label: '多人合演占位',
+    label: '多人合演时显示',
     id: 'jav-multi-actor',
   },
   {
     kind: 'text',
     key: 'unknown_actor_label',
-    label: '无演员兜底',
+    label: '演员未知时显示',
     id: 'jav-unknown-actor',
   },
 ] as const;
@@ -91,9 +91,9 @@ const TOGGLE_FIELDS = [
 type WordArrayKey = 'ad_words' | 'tech_tokens' | 'bracket_hints';
 
 const WORD_LISTS: ReadonlyArray<{ key: WordArrayKey; title: string }> = [
-  { key: 'ad_words', title: '广告引流词' },
-  { key: 'tech_tokens', title: '技术规格词' },
-  { key: 'bracket_hints', title: '括号丢弃词' },
+  { key: 'ad_words', title: '广告词' },
+  { key: 'tech_tokens', title: '画质与编码词' },
+  { key: 'bracket_hints', title: '括号内关键词' },
 ];
 
 interface NamingPreviewCases {
@@ -127,7 +127,7 @@ function renderPreview(
   jav: JavConfig,
   opts: { hasChinese: boolean; isUncensored: boolean; hasPart: boolean },
 ): string {
-  const title = '完全主观视角绝美演绎 4K高码珍藏版'.slice(
+  const title = '海边的夏天与那一场午后的雨'.slice(
     0,
     Math.max(10, jav.max_title_len || 60),
   );
@@ -136,15 +136,15 @@ function renderPreview(
   const suffix = wantU && wantC ? '-UC' : wantU ? '-U' : wantC ? '-C' : '';
   const part = opts.hasPart && jav.keep_multi_parts ? '-CD1' : '';
   const map: Record<string, string> = {
-    '{actor}': '三上悠亚',
-    '{actors}': '三上悠亚',
-    '{number}': 'SSIS-816',
+    '{actor}': '林夏',
+    '{actors}': '林夏',
+    '{number}': 'ABC-123',
     '{title}': title,
     '{year}': '2023',
     '{date}': '2023-08-22',
-    '{studio}': 'S1',
-    '{maker}': 'S1 NO.1 STYLE',
-    '{series}': '极上画质',
+    '{studio}': '光影',
+    '{maker}': '光影制作',
+    '{series}': '四季',
     '{suffix}': suffix,
     '{part}': part,
   };
@@ -181,24 +181,14 @@ function useNamingRules(
     async (discardDraft = false) => {
       setLoading(true);
       try {
-        const [cfg, w] = await Promise.all([api.getConfig(), api.getWords()]);
+        const cfg = await api.getConfig();
         setJav(cfg.jav);
-        const merged: WordsConfig = {
-          ad_words: w.ad_words ?? [],
-          bracket_hints: w.bracket_hints ?? [],
-          tech_tokens: w.tech_tokens ?? [],
-          normalize_simplified:
-            w.normalize_simplified ?? cfg.words?.normalize_simplified ?? false,
-          blocked_sources: w.blocked_sources ?? cfg.words?.blocked_sources ?? [],
-        };
-        if (!discardDraft && draftWordsRef.current) {
-          setWordsState(draftWordsRef.current);
-        } else {
-          setWordsState(merged);
-          if (discardDraft) {
-            onWordsDraftChange?.(null);
-          }
-        }
+        const draft = discardDraft ? null : draftWordsRef.current;
+        setWordsState({
+          ...(draft ?? cfg.words),
+          blocked_sources: cfg.words.blocked_sources ?? [],
+        });
+        if (discardDraft) onWordsDraftChange?.(null);
       } catch (err) {
         toast.error('加载规则失败', err instanceof Error ? err.message : undefined);
       } finally {
@@ -248,14 +238,19 @@ function useNamingRules(
     if (!jav || !words) return;
     setSaving(true);
     try {
-      const [updatedCfg, updatedWords] = await Promise.all([
-        api.updateConfig({ jav }),
-        api.updateWords(words),
-      ]);
+      const updatedCfg = await api.updateConfig({
+        jav,
+        words: {
+          ad_words: words.ad_words,
+          tech_tokens: words.tech_tokens,
+          bracket_hints: words.bracket_hints,
+          normalize_simplified: words.normalize_simplified,
+        },
+      });
       setJav(updatedCfg.jav);
-      setWordsState(updatedWords);
+      setWordsState(updatedCfg.words);
       onWordsDraftChange?.(null);
-      toast.success('命名模板与词库已保存');
+      toast.success('命名规则已保存');
     } catch (err) {
       toast.error('保存失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -270,7 +265,7 @@ function useNamingRules(
       setWordsState(resetRes);
       onWordsDraftChange?.(null);
       setConfirmResetOpen(false);
-      toast.success('已恢复默认词库');
+      toast.success('已恢复默认词表');
     } catch (err) {
       toast.error('恢复失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -508,7 +503,7 @@ function WordsLibraryPanel({
   const blockedSources = words.blocked_sources ?? [];
   return (
     <Panel
-      title="国产去广告词库"
+      title="国产标题去除词表"
       actions={
         <button type="button" className="btn btn-sm" disabled={busy} onClick={onOpenReset}>
           <RotateCcw size={13} aria-hidden="true" />
@@ -517,16 +512,13 @@ function WordsLibraryPanel({
       }
     >
       <div className="set-row u-pt-0">
-        <div className="u-min-w-0">
-          <div className="t-item">繁→简规范化</div>
-          <div className="t-meta">清洗前将繁体转为简体</div>
-        </div>
+        <div className="t-item">繁体转简体</div>
         <button
           type="button"
           className="switch"
           role="switch"
           aria-checked={Boolean(words.normalize_simplified)}
-          aria-label="繁转简前置规范化"
+          aria-label="繁体转简体"
           onClick={() =>
             onChangeWords({
               ...words,
@@ -549,33 +541,17 @@ function WordsLibraryPanel({
         ))}
       </div>
 
-      <div className="kv u-gap-2">
-        <div className="opt-row">
-          <span className="t-label">来源黑名单预览 ({blockedSources.length})</span>
-          {onNavigate ? (
-            <button
-              type="button"
-              className="text-button"
-              onClick={() => onNavigate('inbox', 'blacklist')}
-            >
-              管理来源黑名单 →
-            </button>
-          ) : null}
-        </div>
-        {blockedSources.length === 0 ? (
-          <span className="t-meta">暂无屏蔽来源</span>
-        ) : (
-          <Cluster gap="2">
-            {blockedSources.slice(0, 12).map((src) => (
-              <span key={src} className="badge b-danger mono">
-                {src}
-              </span>
-            ))}
-            {blockedSources.length > 12 ? (
-              <span className="badge">+{blockedSources.length - 12}</span>
-            ) : null}
-          </Cluster>
-        )}
+      <div className="opt-row">
+        <span className="t-label">来源黑名单 ({blockedSources.length})</span>
+        {onNavigate ? (
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => onNavigate('naming', 'blacklist')}
+          >
+            管理黑名单
+          </button>
+        ) : null}
       </div>
     </Panel>
   );
@@ -610,8 +586,8 @@ export function NamingRulesTab({
       <div
         className="field-grid u-items-start"
         role="tabpanel"
-        id="sandbox-rules-panel-rules"
-        aria-labelledby="sandbox-rules-tab-rules"
+        id="naming-panel-words"
+        aria-labelledby="naming-tab-words"
         data-testid="rules-split"
       >
         <NamingTemplatePanel
@@ -640,7 +616,7 @@ export function NamingRulesTab({
       >
         {onNavigate ? (
           <Button variant="secondary" onClick={() => onNavigate('sandbox', 'replay')}>
-            保存前回放验证 →
+            历史对比
           </Button>
         ) : null}
         <Button variant="secondary" disabled={rules.saving} onClick={() => void rules.loadRulesAndWords(true)}>
@@ -655,8 +631,8 @@ export function NamingRulesTab({
 
       <ConfirmDialog
         open={rules.confirmResetOpen}
-        title="恢复默认国产三词库"
-        description="确定将广告引流词、技术规格词与括号丢弃词重置为默认值？"
+        title="恢复默认词表？"
+        description="自定义词表、繁体转简体设置和来源黑名单会立即恢复为默认值。"
         tone="warning"
         confirmLabel="恢复默认"
         busyLabel="正在恢复…"
@@ -707,7 +683,7 @@ function WordListEditor({
               addWords();
             }
           }}
-          placeholder="输入词条，逗号分隔..."
+          placeholder="输入词条，用逗号分隔"
           aria-label={title}
           className="input u-flex-1"
         />

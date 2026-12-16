@@ -67,18 +67,30 @@ func (s *Server) handleRescrapeReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Number   string `json:"number"`
-		Title    string `json:"title"`
-		Type     string `json:"type"`
-		Provider string `json:"provider"`
-		MovieID  string `json:"movie_id"`
+		Number       string   `json:"number"`
+		Title        string   `json:"title"`
+		Type         string   `json:"type"`
+		Provider     string   `json:"provider"`
+		MovieID      string   `json:"movie_id"`
+		URL          string   `json:"url"`
+		Providers    []string `json:"providers"`
+		LockedFields []string `json:"locked_fields"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
 
-	updated, err := s.engine.RescrapeReviewItemWithOptions(r.Context(), id, req.Number, req.Type, req.Provider, req.MovieID, req.Title)
+	updated, err := s.engine.RescrapeReviewItemDetailed(r.Context(), id, engine.ReviewRescrapeOptions{
+		Number:       req.Number,
+		MediaType:    req.Type,
+		Provider:     req.Provider,
+		MovieID:      req.MovieID,
+		ManualTitle:  req.Title,
+		URL:          req.URL,
+		Providers:    req.Providers,
+		LockedFields: req.LockedFields,
+	})
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "待确认条目不存在")

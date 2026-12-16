@@ -5,11 +5,16 @@ import { formatRouteLabel, useCategories } from '../../lib/categories';
 import { formatBytes, isTruthyFlag, normalizeReviewItem } from '../../lib/format';
 import type { ReviewItem } from '../../types/api';
 import { compactSuffixBadge } from './InboxPreviewPanel';
-import { computeReviewConfidence, type QueueStatusFilter } from './types';
+import {
+  categorizeReviewFiles,
+  computeReviewConfidence,
+  isNumberScrapeCategory,
+  parseReviewScrapedExtras,
+  type QueueStatusFilter,
+} from './types';
 
 export interface ReviewQueueListProps {
   loading: boolean;
-  scanning: boolean;
   items: ReviewItem[];
   selectableIds: number[];
   queueStatus: QueueStatusFilter;
@@ -21,10 +26,8 @@ export interface ReviewQueueListProps {
   selectAllRef: RefObject<HTMLInputElement | null>;
   reviewBusyMap: Record<number, string>;
   batchBusy: boolean;
-  engineRunning: boolean;
   onSelectReview: (id: number, reveal?: boolean) => void;
   onSwitchToBrowse: () => void;
-  onScanAll: () => void;
   onClearQuery: () => void;
   onResetFilters?: () => void;
   onToggleSelectAll: () => void;
@@ -38,7 +41,6 @@ export interface ReviewQueueListProps {
 export function ReviewQueueList(props: ReviewQueueListProps) {
   const {
     loading,
-    scanning,
     items,
     selectableIds,
     queueStatus,
@@ -52,7 +54,6 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
     batchBusy,
     onSelectReview,
     onSwitchToBrowse,
-    onScanAll,
     onClearQuery,
     onResetFilters,
     onToggleSelectAll,
@@ -85,16 +86,13 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
             query || typeFiltered
               ? '未找到匹配项目'
               : queueStatus === 'pending'
-                ? '待确认队列为空'
+                ? '暂无待确认项目'
                 : '暂无记录'
           }
           actions={
             <>
               <Button size="sm" variant="primary" onClick={onSwitchToBrowse}>
                 查看收件箱
-              </Button>
-              <Button size="sm" loading={scanning} onClick={onScanAll}>
-                重新扫描
               </Button>
               {query || typeFiltered ? (
                 <Button size="sm" variant="ghost" onClick={onResetFilters ?? onClearQuery}>
@@ -134,17 +132,20 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
 
       {items.map((item) => {
         const norm = normalizeReviewItem(item);
+        const extras = parseReviewScrapedExtras(item);
+        const filesMeta = categorizeReviewFiles(item);
         const meta = getMeta(norm.effectiveType);
-        const isMetatube = meta.pipeline === 'scrape' && meta.scraper === 'metatube';
+        const isNumberScrape = isNumberScrapeCategory(meta);
         const rowBusy = reviewBusyMap[item.id];
         const isPending = item.status === 'pending';
         const isDismissed = item.status === 'dismissed';
         const isDir = isTruthyFlag(item.is_dir);
-        const suffix = isMetatube ? compactSuffixBadge(item.jav_suffix) : null;
+        const suffix = isNumberScrape ? compactSuffixBadge(item.jav_suffix) : null;
         const size = norm.files.reduce((sum, f) => sum + (f.size ?? 0), 0);
         const conf = computeReviewConfidence(item);
         const isSelected = item.id === activeId;
         const busy = Boolean(rowBusy) || batchBusy;
+        const matchedTitle = norm.movie?.title?.trim() || '';
 
         return (
           <div
@@ -179,7 +180,26 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
                   <div className="stitch-review-card-title" title={item.source_name}>
                     {item.source_name}
                   </div>
-                  {norm.effectiveNumber || suffix || norm.partBadges.length > 0 ? (
+                  {matchedTitle ? (
+                    <div
+                      className="t-meta trunc"
+                      title={
+                        extras.originalTitle && extras.originalTitle !== matchedTitle
+                          ? `${matchedTitle}（原题：${extras.originalTitle}）`
+                          : matchedTitle
+                      }
+                    >
+                      {matchedTitle}
+                    </div>
+                  ) : null}
+                  {norm.effectiveNumber ||
+                  suffix ||
+                  norm.partBadges.length > 0 ||
+                  norm.movie?.provider ||
+                  extras.hasConflict ||
+                  extras.warnings.length > 0 ||
+                  extras.lockedFields.length > 0 ||
+                  filesMeta.protectedFiles.length > 0 ? (
                     <div className="u-flex u-items-center u-gap-1 u-wrap">
                       {norm.effectiveNumber ? (
                         <span className="badge mono">{norm.effectiveNumber}</span>
@@ -189,11 +209,28 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
                           <span title={suffix.title}>{suffix.text}</span>
                         </Badge>
                       ) : null}
+                      {norm.movie?.provider ? (
+                        <Badge variant="brand" className="mono">
+                          {norm.movie.provider}
+                        </Badge>
+                      ) : null}
                       {norm.partBadges.map((p) => (
                         <Badge key={p} variant="brand">
                           {p}
                         </Badge>
                       ))}
+                      {extras.hasConflict ? (
+                        <Badge variant="danger">候选冲突</Badge>
+                      ) : null}
+                      {extras.warnings.length > 0 ? (
+                        <Badge variant="warn">告警 {extras.warnings.length}</Badge>
+                      ) : null}
+                      {extras.lockedFields.length > 0 ? (
+                        <Badge variant="neutral">锁定 {extras.lockedFields.length}</Badge>
+                      ) : null}
+                      {filesMeta.protectedFiles.length > 0 ? (
+                        <Badge variant="warn">受保护文件 {filesMeta.protectedFiles.length}</Badge>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>

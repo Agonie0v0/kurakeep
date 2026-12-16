@@ -6,7 +6,11 @@ import { formatBytes, normalizeReviewItem } from '../../lib/format';
 import type { InboxEntry } from '../../types/api';
 import { compactSuffixBadge } from './InboxPreviewPanel';
 import { TypeBadge } from './shared';
-import type { ChildCacheEntry } from './types';
+import {
+  isNumberScrapeCategory,
+  parseReviewScrapedExtras,
+  type ChildCacheEntry,
+} from './types';
 
 export interface InboxBrowseRowProps {
   entry: InboxEntry;
@@ -57,11 +61,12 @@ export function InboxBrowseRow({
   const isRowBusy = Boolean(rowBusy) || batchBusy;
   const type = entryMediaType(entry);
   const catMeta = getMeta(type);
-  const isMetatube = catMeta.pipeline === 'scrape' && catMeta.scraper === 'metatube';
+  const isNumberScrape = isNumberScrapeCategory(catMeta);
   const norm = entry.review ? normalizeReviewItem(entry.review) : null;
+  const extras = entry.review ? parseReviewScrapedExtras(entry.review) : null;
   const number = (norm?.effectiveNumber || entry.guess_number || '').trim();
   const showNumber = (catMeta.pipeline === 'scrape' || type === '') && Boolean(number);
-  const suffix = isMetatube
+  const suffix = isNumberScrape
     ? compactSuffixBadge(entry.review?.jav_suffix || entry.guess_suffix)
     : null;
   const why = entry.settling
@@ -116,6 +121,11 @@ export function InboxBrowseRow({
                   <span title={suffix.title}>{suffix.text}</span>
                 </Badge>
               ) : null}
+              {extras?.hasConflict ? (
+                <Badge variant="danger">候选冲突</Badge>
+              ) : extras && extras.warnings.length > 0 ? (
+                <Badge variant="warn">告警 {extras.warnings.length}</Badge>
+              ) : null}
               <span className="t-item trunc" title={entry.source_name}>
                 {entry.source_name}
               </span>
@@ -156,7 +166,7 @@ export function InboxBrowseRow({
                 disabled={isRowBusy || engineRunning}
                 onClick={() => onLiveOrganizeOne(entry)}
               >
-                入库
+                开始整理
               </Button>
               <Button
                 size="sm"

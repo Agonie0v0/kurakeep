@@ -1,6 +1,6 @@
 /* ==================== stitch-ingest.css ====================
-   Stitch Liquid Studio 样式层：离线任务工作台、收件箱与待确认双栏审核台
-   全部配色引用 themes.css / tokens.css 的 OKLCH 语义令牌，原生适配 5 套主题预设与紧凑密度。
+   Stitch Liquid Studio 样式层：离线任务工作台、收件箱、待确认双栏审核台与洗版中心
+   全部配色引用 themes.css / tokens.css 的 OKLCH 语义令牌，原生适配多套主题预设与紧凑密度。
    约束：内容区实底、无嵌套阴影重卡、纯色平滑边框、字号 >= 0.75rem (12px)。 */
 
 /* ---- 通用语义胶囊与状态点 ---- */
@@ -439,8 +439,8 @@
   flex-shrink: 0;
 }
 
-/* MetaTube 预览卡 */
-.stitch-metatube-card {
+/* 多源刮削预览卡 */
+.stitch-scrape-card {
   display: flex;
   gap: var(--sp-4);
   padding: var(--sp-4);
@@ -450,7 +450,7 @@
   min-width: 0;
 }
 
-.stitch-metatube-poster {
+.stitch-scrape-poster {
   width: 5.75rem;
   aspect-ratio: 2 / 3;
   border-radius: var(--r-ctl);
@@ -460,8 +460,8 @@
   flex-shrink: 0;
 }
 
-.stitch-metatube-poster .art,
-.stitch-metatube-poster .art-banner {
+.stitch-scrape-poster .art,
+.stitch-scrape-poster .art-banner {
   width: 100%;
   height: 100%;
   aspect-ratio: 2 / 3;
@@ -470,7 +470,7 @@
   padding: 0.4375rem;
 }
 
-.stitch-metatube-info {
+.stitch-scrape-info {
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
@@ -479,13 +479,141 @@
   gap: var(--sp-3);
 }
 
-.stitch-metatube-meta-grid {
+.stitch-scrape-meta-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--sp-3);
   padding-top: var(--sp-2);
   border-top: 1px solid var(--line-soft);
   font-size: 0.75rem;
+}
+
+/* 高级重刮控制（URL / 数据源勾选 / 锁定字段） */
+.stitch-rescrape-advanced {
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.stitch-provider-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.stitch-provider-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0.625rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-solid);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease), background 140ms var(--ease), color 140ms var(--ease);
+}
+
+.stitch-provider-chip:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.stitch-provider-chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.stitch-lock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--line);
+  background: var(--surface-solid);
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease), background 140ms var(--ease), color 140ms var(--ease);
+}
+
+.stitch-lock-btn:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.stitch-lock-btn[aria-pressed="true"] {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+/* FieldTraces 来源溯源 */
+.stitch-trace-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr));
+  gap: var(--sp-2);
+}
+
+.stitch-trace-card {
+  padding: 0.5625rem 0.75rem;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.stitch-trace-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.stitch-file-buckets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12.5rem, 1fr));
+  gap: var(--sp-2);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--line-soft);
+}
+
+.stitch-file-bucket {
+  display: grid;
+  gap: 0.25rem;
+  align-content: start;
+  min-width: 0;
+  font-size: 0.75rem;
+}
+
+.stitch-file-list {
+  display: grid;
+  gap: 0.125rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stitch-file-list li {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 3 列覆盖表单 + 后缀标记 */
@@ -612,6 +740,56 @@
   font-weight: 550;
 }
 
+/* ---- 智能洗版工作台 ---- */
+.gov-replace-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+  min-width: 0;
+}
+
+.gov-replace-col {
+  padding: var(--sp-4);
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  display: grid;
+  gap: var(--sp-3);
+  align-content: start;
+  min-width: 0;
+}
+
+.gov-replace-file-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6.5rem 5.5rem auto auto;
+  gap: var(--sp-2);
+  align-items: center;
+}
+
+.gov-replace-score-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3);
+}
+
+.gov-replace-steps {
+  display: grid;
+  gap: 0.375rem;
+}
+
+.gov-replace-step-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  font-size: 0.75rem;
+}
+
 /* ---- 响应式降级 ---- */
 @media (max-width: 1200px) {
   .stitch-split-review {
@@ -625,16 +803,21 @@
 
 @media (max-width: 900px) {
   .stitch-review-form-3,
-  .stitch-review-form-2 {
+  .stitch-review-form-2,
+  .gov-replace-grid,
+  .gov-replace-score-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .gov-replace-file-row {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
 @media (max-width: 640px) {
-  .stitch-metatube-meta-grid {
+  .stitch-scrape-meta-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .stitch-metatube-card {
+  .stitch-scrape-card {
     flex-direction: column;
   }
 }

@@ -7,12 +7,17 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sync"
-	"time"
 
+	"github.com/Agonie0v0/kurakeep/internal/actor"
+	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/emby"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
+	"github.com/Agonie0v0/kurakeep/internal/library"
+	"github.com/Agonie0v0/kurakeep/internal/scraper"
 	"github.com/Agonie0v0/kurakeep/internal/updater"
 	"github.com/Agonie0v0/kurakeep/web"
 	"github.com/go-chi/chi/v5"
@@ -45,39 +50,75 @@ func WithUpdater(mgr *updater.Manager) ServerOption {
 	}
 }
 
+// WithLibraryService overrides the Pro Media Library service.
+func WithLibraryService(svc *library.Service) ServerOption {
+	return func(s *Server) {
+		if svc != nil {
+			s.library = svc
+		}
+	}
+}
+
+// WithActorService overrides the Pro Actor management service.
+func WithActorService(svc *actor.Service) ServerOption {
+	return func(s *Server) {
+		if svc != nil {
+			s.actors = svc
+		}
+	}
+}
+
+// WithScraperFactory overrides how the API layer builds *scraper.Engine (primarily for tests).
+func WithScraperFactory(fn func(config.AppConfig) (*scraper.Engine, error)) ServerOption {
+	return func(s *Server) {
+		if fn != nil {
+			s.scraperFactory = fn
+		}
+	}
+}
+
 // Server exposes the REST/SSE HTTP API and embedded SPA static assets.
 type Server struct {
-	db                   *db.DB
-	engine               *engine.Engine
-	updater              *updater.Manager
-	auth                 *AuthManager
-	router               chi.Router
-	initialUsername      string
-	initialPassword      string
-	configMu             sync.Mutex
-	metaTubeImgMu        sync.Mutex
-	metaTubeImgDownURL   string
-	metaTubeImgDownUntil time.Time
-	metaTubeImgEpoch     uint64
-	metaTubeImgCache     map[string]*list.Element
-	metaTubeImgLRU       *list.List
-	metaTubeImgBytes     int64
-	metaTubeImgFlights   map[string]*metaTubeImgFlight
-	diagMu               sync.Mutex
-	diagCache            *diagnosticsCacheEntry
-	dashProbeCache       *dashboardProbeCacheEntry
-	diagFlight           *diagnosticsFlight
-	diagEpoch            uint64
-	offlineCacheMu       sync.Mutex
-	offlineCache         map[string]offlineListCacheEntry
-	offlineFlights       map[string]*offlineListFlight
-	offlineEpoch         uint64
-	offlineTrackMu       sync.Mutex
-	explorerSpaceMu      sync.Mutex
-	explorerSpace        map[string]explorerSpaceCacheEntry
-	embyClientMu         sync.Mutex
-	embyClientKey        string
-	embyClient           *emby.Client
+	db              *db.DB
+	engine          *engine.Engine
+	library         *library.Service
+	actors          *actor.Service
+	updater         *updater.Manager
+	auth            *AuthManager
+	router          chi.Router
+	initialUsername string
+	initialPassword string
+	scraperFactory  func(config.AppConfig) (*scraper.Engine, error)
+	configMu        sync.Mutex
+
+	scraperImgMu      sync.Mutex
+	scraperImgEpoch   uint64
+	scraperImgCache   map[string]*list.Element
+	scraperImgLRU     *list.List
+	scraperImgBytes   int64
+	scraperImgFlights map[string]*scraperImgFlight
+
+	diagMu         sync.Mutex
+	diagCache      *diagnosticsCacheEntry
+	dashProbeCache *dashboardProbeCacheEntry
+	diagFlight     *diagnosticsFlight
+	diagEpoch      uint64
+
+	offlineCacheMu  sync.Mutex
+	offlineCache    map[string]offlineListCacheEntry
+	offlineFlights  map[string]*offlineListFlight
+	offlineEpoch    uint64
+	offlineTrackMu  sync.Mutex
+	explorerSpaceMu sync.Mutex
+	explorerSpace   map[string]explorerSpaceCacheEntry
+	embyClientMu    sync.Mutex
+	embyClientKey   string
+	embyClient      *emby.Client
+
+	openAPIRateMu  sync.Mutex
+	openAPIRate    map[int64]*openAPITokenBucket
+	openAPITasksMu sync.Mutex
+	openAPITasks   map[string]*openAPITask
 }
 
 // NewServer constructs and wires the HTTP router with auth middleware, API endpoints, and embedded SPA assets.
@@ -89,13 +130,31 @@ func NewServer(database *db.DB, eng *engine.Engine, opts ...ServerOption) (*Serv
 		return nil, errors.New("api: engine is nil")
 	}
 	s := &Server{
-		db:     database,
-		engine: eng,
+		db:           database,
+		engine:       eng,
+		openAPIRate:  make(map[int64]*openAPITokenBucket),
+		openAPITasks: make(map[string]*openAPITask),
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
 		}
+	}
+
+	dataDir := "./data"
+	if p := database.Path(); p != "" && p != ":memory:" {
+		dataDir = filepath.Dir(p)
+	} else {
+		dataDir = filepath.Join(os.TempDir(), "kurakeep-data")
+	}
+	if s.library == nil {
+		s.library = library.New(database, eng.CoverService(), eng.NewStorageClient, library.Options{
+			DataDir:        dataDir,
+			ScraperFactory: s.newScraperEngine,
+		})
+	}
+	if s.actors == nil {
+		s.actors = actor.NewDefault(database, dataDir)
 	}
 
 	am, err := NewAuthManagerWithUsername(database, s.initialUsername, s.initialPassword)
@@ -122,6 +181,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.router.ServeHTTP(w, r)
 }
 
+func (s *Server) newScraperEngine(cfg config.AppConfig) (*scraper.Engine, error) {
+	if s.scraperFactory != nil {
+		return s.scraperFactory(cfg)
+	}
+	return s.engine.NewScraperEngine(cfg)
+}
+
 func (s *Server) buildRouter() chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
@@ -133,6 +199,16 @@ func (s *Server) buildRouter() chi.Router {
 		api.Get("/auth/me", s.handleAuthMe)
 		api.Post("/auth/login", s.handleLogin)
 		api.Post("/auth/logout", s.handleLogout)
+		api.Post("/webhooks/emby", s.handleEmbyWebhook)
+
+		api.Route("/integrations", func(ext chi.Router) {
+			ext.With(s.requireOpenAPIAuth("metadata")).Post("/metadata/scrape", s.handleIntegrationMetadataScrape)
+			ext.With(s.requireOpenAPIAuth("metadata")).Post("/metadata/batch", s.handleIntegrationMetadataBatch)
+			ext.With(s.requireOpenAPIAuth("metadata")).Get("/metadata/search", s.handleIntegrationMetadataSearch)
+			ext.With(s.requireOpenAPIAuth("organize")).Post("/organize/submit", s.handleIntegrationOrganizeSubmit)
+			ext.With(s.requireOpenAPIAuth("")).Get("/tasks/{id}", s.handleIntegrationGetTask)
+			ext.With(s.requireOpenAPIAuth("actors")).Post("/actors/lookup", s.handleIntegrationActorsLookup)
+		})
 
 		api.Group(func(priv chi.Router) {
 			priv.Use(s.auth.RequireAuth)
@@ -166,6 +242,7 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/review/{id}/restore", s.handleRestoreReview)
 
 			priv.Post("/sandbox/test", s.handleTestSandbox)
+			priv.Post("/article/classify", s.handleClassifyArticle)
 			priv.Post("/sandbox/replay", s.handleReplaySandbox)
 
 			priv.Get("/learn/candidates", s.handleListLearnCandidates)
@@ -219,15 +296,88 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/words/reset", s.handleResetWords)
 
 			priv.Post("/test/storage", s.handleTestStorage)
-			priv.Post("/test/metatube", s.handleTestMetaTube)
 			priv.Post("/test/tpdb", s.handleTestTPDB)
 			priv.Get("/dirs", s.handleListDirs)
 			priv.Post("/dirs", s.handleListDirs)
-			priv.Get("/metatube/image", s.handleMetaTubeImage)
 			priv.Get("/tpdb/image", s.handleTPDBImage)
 			priv.Get("/categories/presets", s.handleCategoryPresets)
 
+			// Built-in Scraper & Translator (KuraKeep 2.0)
+			priv.Get("/scraper/providers", s.handleListScraperProviders)
+			priv.Post("/scraper/test", s.handleTestScraper)
+			priv.Post("/scraper/search", s.handleScraperSearch)
+			priv.Get("/scraper/movie", s.handleScraperMovie)
+			priv.Post("/scraper/url", s.handleScraperURL)
+			priv.Get("/scraper/image", s.handleScraperImage)
+			priv.Post("/scraper/plugins/test", s.handleTestScraperPlugin)
+			priv.Post("/scraper/cache/clear", s.handleClearScraperCache)
+			priv.Post("/translator/test", s.handleTestTranslator)
+
 			priv.Get("/library/summary", s.handleLibrarySummary)
+
+			// Pro Media Library, Jobs & Organize Plans
+			priv.Get("/media/roots", s.handleListMediaRoots)
+			priv.Post("/media/roots", s.handleCreateMediaRoot)
+			priv.Put("/media/roots/{id}", s.handleUpdateMediaRoot)
+			priv.Delete("/media/roots/{id}", s.handleDeleteMediaRoot)
+			priv.Post("/media/roots/{id}/scan", s.handleScanMediaRoot)
+
+			priv.Get("/media/items", s.handleListMediaItems)
+			priv.Get("/media/items/{id}", s.handleGetMediaItem)
+			priv.Patch("/media/items/{id}", s.handleUpdateMediaItem)
+			priv.Delete("/media/items/{id}", s.handleDeleteMediaItem)
+			priv.Get("/media/items/{id}/nfo", s.handleGetMediaItemNFO)
+			priv.Put("/media/items/{id}/nfo", s.handleUpdateMediaItemNFO)
+			priv.Post("/media/items/{id}/rescrape", s.handleRescrapeMediaItem)
+			priv.Post("/media/items/{id}/reorganize", s.handleReorganizeMediaItem)
+			priv.Post("/media/items/{id}/probe", s.handleProbeMediaItem)
+			priv.Post("/media/items/{id}/artwork/crop", s.handleCropMediaArtwork)
+			priv.Post("/media/items/{id}/artwork/watermark", s.handleWatermarkMediaArtwork)
+			priv.Post("/media/items/{id}/artwork/upload", s.handleUploadMediaArtwork)
+			priv.Get("/media/items/{id}/artwork/{kind}", s.handleGetMediaArtwork)
+			priv.Get("/media/items/{id}/subtitles", s.handleListMediaSubtitles)
+			priv.Get("/media/items/{id}/subtitles/{assetId}", s.handleGetMediaSubtitle)
+			priv.Put("/media/items/{id}/subtitles/{assetId}", s.handleUpdateMediaSubtitle)
+			priv.Post("/media/items/{id}/subtitles/search", s.handleSearchMediaSubtitles)
+			priv.Post("/media/items/{id}/subtitles/download", s.handleDownloadMediaSubtitle)
+			priv.Get("/media/items/{id}/stream", s.handleStreamMediaItem)
+
+			priv.Get("/media/backfill/summary", s.handleBackfillSummary)
+			priv.Post("/media/backfill/run", s.handleBackfillRun)
+			priv.Get("/media/backfill/status", s.handleBackfillStatus)
+			priv.Post("/media/batch/rescrape", s.handleBatchRescrape)
+			priv.Post("/media/batch/probe", s.handleBatchProbe)
+
+			priv.Get("/scrape/jobs", s.handleListScrapeJobs)
+			priv.Post("/scrape/jobs/{id}/retry", s.handleRetryScrapeJob)
+			priv.Get("/organize/plans", s.handleListOrganizePlans)
+			priv.Post("/organize/plans/{id}/approve", s.handleApproveOrganizePlan)
+
+			// Pro Actors
+			priv.Post("/actors/sync", s.handleSyncActors)
+			priv.Get("/actors/conflicts", s.handleListActorConflicts)
+			priv.Post("/actors/merge/preview", s.handlePreviewActorMerge)
+			priv.Post("/actors/merge", s.handleMergeActors)
+			priv.Post("/actors/emby-sync", s.handleStartActorEmbySync)
+			priv.Get("/actors/emby-sync/status", s.handleGetActorEmbySyncStatus)
+			priv.Post("/actors/emby-sync/cancel", s.handleCancelActorEmbySync)
+			priv.Get("/actors", s.handleListActors)
+			priv.Post("/actors", s.handleUpsertActor)
+			priv.Get("/actors/{id}", s.handleGetActor)
+			priv.Patch("/actors/{id}", s.handlePatchActor)
+			priv.Delete("/actors/{id}", s.handleDeleteActor)
+			priv.Get("/actors/{id}/avatar", s.handleGetActorAvatar)
+
+			// Intelligent Replacement
+			priv.Get("/replacement/records", s.handleListReplacementRecords)
+			priv.Post("/replacement/preview", s.handlePreviewReplacement)
+			priv.Post("/replacement/execute", s.handleExecuteReplacement)
+			priv.Post("/replacement/records/{id}/restore", s.handleRestoreReplacement)
+
+			// Open API Key Management
+			priv.Get("/open-api/keys", s.handleListAPIKeys)
+			priv.Post("/open-api/keys", s.handleCreateAPIKey)
+			priv.Delete("/open-api/keys/{id}", s.handleDeleteAPIKey)
 
 			priv.Get("/explorer/roots", s.handleExplorerRoots)
 			priv.Get("/explorer/list", s.handleExplorerList)
@@ -243,11 +393,9 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/explorer/share-link", s.handleExplorerShareLink)
 			priv.Post("/explorer/sync", s.handleExplorerSync)
 
-			priv.Post("/metatube/search", s.handleMetaTubeSearch)
-			priv.Get("/metatube/movie", s.handleMetaTubeMovie)
-
 			priv.Get("/diagnostics", s.handleGetDiagnostics)
 			priv.Post("/diagnostics/check", s.handleDiagnosticsCheck)
+			priv.Get("/diagnostics/export", s.handleExportDiagnostics)
 
 			priv.Get("/system/version", s.handleSystemVersion)
 			priv.Get("/system/update/check", s.handleCheckUpdate)

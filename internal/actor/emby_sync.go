@@ -1,0 +1,426 @@
+package actor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/config"
+	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/emby"
+)
+
+const (
+	maxSyncErrorsRecorded = 50
+	defaultAvatarMaxWidth = 800
+)
+
+var (
+	// ErrBackfillRunning is returned when StartEmbyBackfill is called while another backfill is active.
+	ErrBackfillRunning = errors.New("Emby 演员回填任务正在运行中")
+	// ErrEmbyNotConfigured is returned when Emby integration is disabled or missing BaseURL/APIKey.
+	ErrEmbyNotConfigured = errors.New("Emby 未配置或未启用")
+)
+
+// EmbyBackfillOptions controls which actors are synced and whether local metadata/avatars are pushed back.
+type EmbyBackfillOptions struct {
+	OnlyMissing bool `json:"only_missing"`
+	Limit       int  `json:"limit"`
+	PushToEmby  bool `json:"push_to_emby"`
+}
+
+// EmbySyncStatus captures progress and diagnostics of the Emby actor backfill worker.
+type EmbySyncStatus struct {
+	Running    bool     `json:"running"`
+	Total      int      `json:"total"`
+	Done       int      `json:"done"`
+	Synced     int      `json:"synced"`
+	NotFound   int      `json:"not_found"`
+	Failed     int      `json:"failed"`
+	Errors     []string `json:"errors"`
+	StartedAt  int64    `json:"started_at"`
+	FinishedAt int64    `json:"finished_at"`
+	Current    string   `json:"current"`
+}
+
+// StartEmbyBackfill starts an asynchronous queue synchronizing actors with Emby.
+// Only one backfill job may run at a time (returns ErrBackfillRunning otherwise).
+func (s *Service) StartEmbyBackfill(ctx context.Context, opts EmbyBackfillOptions) (EmbySyncStatus, error) {
+	if err := s.ensureDB(); err != nil {
+		return EmbySyncStatus{}, err
+	}
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	doneCh := make(chan struct{})
+
+	s.syncMu.Lock()
+	if s.syncStatus.Running {
+		snap := s.copySyncStatusLocked()
+		s.syncMu.Unlock()
+		cancel()
+		return snap, ErrBackfillRunning
+	}
+	s.syncStatus = EmbySyncStatus{
+		Running:   true,
+		Errors:    []string{},
+		StartedAt: time.Now().Unix(),
+	}
+	s.syncCancel = cancel
+	s.syncDoneCh = doneCh
+	s.syncMu.Unlock()
+
+	failSetup := func(err error) (EmbySyncStatus, error) {
+		cancel()
+		s.syncMu.Lock()
+		s.syncStatus.Running = false
+		s.syncStatus.FinishedAt = time.Now().Unix()
+		s.syncStatus.Current = ""
+		s.syncCancel = nil
+		s.syncDoneCh = nil
+		snap := s.copySyncStatusLocked()
+		s.syncMu.Unlock()
+		close(doneCh)
+		return snap, err
+	}
+
+	var cfg config.AppConfig
+	if s.loadConfig != nil {
+		loaded, err := s.loadConfig(ctx)
+		if err != nil {
+			return failSetup(err)
+		}
+		cfg = loaded
+	}
+
+	var embyClient EmbyClient
+	if s.embyFactory != nil {
+		embyClient = s.embyFactory(cfg)
+	}
+	if embyClient == nil || !embyClient.Configured() {
+		return failSetup(ErrEmbyNotConfigured)
+	}
+
+	actors, err := s.db.ListActors(ctx, "", "", 0, 0)
+	if err != nil {
+		return failSetup(err)
+	}
+
+	queue := make([]db.Actor, 0, len(actors))
+	for _, a := range actors {
+		if opts.OnlyMissing && s.isActorEmbyComplete(a) {
+			continue
+		}
+		queue = append(queue, a)
+	}
+	if opts.Limit > 0 && len(queue) > opts.Limit {
+		queue = queue[:opts.Limit]
+	}
+
+	if len(queue) == 0 {
+		return failSetup(nil)
+	}
+
+	s.syncMu.Lock()
+	if runCtx.Err() != nil {
+		s.syncMu.Unlock()
+		return failSetup(runCtx.Err())
+	}
+	s.syncStatus.Total = len(queue)
+	snap := s.copySyncStatusLocked()
+	s.syncMu.Unlock()
+
+	go s.runEmbyBackfill(runCtx, cancel, doneCh, embyClient, queue, opts.PushToEmby)
+	return snap, nil
+}
+
+// GetEmbySyncStatus returns a race-free snapshot of the current or last backfill run.
+func (s *Service) GetEmbySyncStatus() EmbySyncStatus {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	return s.copySyncStatusLocked()
+}
+
+// CancelEmbyBackfill cancels an active backfill job if one is running.
+func (s *Service) CancelEmbyBackfill() {
+	s.syncMu.Lock()
+	cancel := s.syncCancel
+	s.syncMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// WaitEmbyBackfill blocks until the active backfill finishes or ctx is canceled.
+func (s *Service) WaitEmbyBackfill(ctx context.Context) error {
+	s.syncMu.Lock()
+	doneCh := s.syncDoneCh
+	s.syncMu.Unlock()
+	if doneCh == nil {
+		return nil
+	}
+	select {
+	case <-doneCh:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Service) copySyncStatusLocked() EmbySyncStatus {
+	out := s.syncStatus
+	if s.syncStatus.Errors == nil {
+		out.Errors = []string{}
+	} else {
+		out.Errors = append([]string(nil), s.syncStatus.Errors...)
+	}
+	return out
+}
+
+func (s *Service) runEmbyBackfill(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	doneCh chan struct{},
+	client EmbyClient,
+	queue []db.Actor,
+	pushToEmby bool,
+) {
+	defer func() {
+		cancel()
+		s.syncMu.Lock()
+		s.syncStatus.Running = false
+		s.syncStatus.Current = ""
+		s.syncStatus.FinishedAt = time.Now().Unix()
+		s.syncCancel = nil
+		s.syncDoneCh = nil
+		s.syncMu.Unlock()
+		close(doneCh)
+	}()
+
+	for _, a := range queue {
+		if ctx.Err() != nil {
+			return
+		}
+		s.syncMu.Lock()
+		s.syncStatus.Current = a.Name
+		s.syncMu.Unlock()
+
+		outcome, errMsg := s.syncSingleActorWithEmby(ctx, client, a, pushToEmby)
+		if ctx.Err() != nil && outcome == syncOutcomeCanceled {
+			return
+		}
+
+		s.syncMu.Lock()
+		s.syncStatus.Done++
+		switch outcome {
+		case syncOutcomeSynced:
+			s.syncStatus.Synced++
+		case syncOutcomeNotFound:
+			s.syncStatus.NotFound++
+		case syncOutcomeFailed:
+			s.syncStatus.Failed++
+			if errMsg != "" && len(s.syncStatus.Errors) < maxSyncErrorsRecorded {
+				s.syncStatus.Errors = append(s.syncStatus.Errors, errMsg)
+			}
+		}
+		s.syncMu.Unlock()
+	}
+}
+
+type syncOutcome int
+
+const (
+	syncOutcomeSynced syncOutcome = iota
+	syncOutcomeNotFound
+	syncOutcomeFailed
+	syncOutcomeCanceled
+)
+
+func (s *Service) syncSingleActorWithEmby(ctx context.Context, client EmbyClient, a db.Actor, pushToEmby bool) (syncOutcome, string) {
+	person, err := s.lookupEmbyPerson(ctx, client, a)
+	if err != nil {
+		if ctx.Err() != nil {
+			return syncOutcomeCanceled, ""
+		}
+		_ = s.db.UpdateActorEmbySync(context.Background(), a.ID, a.EmbyPersonID, "failed")
+		return syncOutcomeFailed, fmt.Sprintf("%s: %v", a.Name, err)
+	}
+	if person == nil {
+		_ = s.db.UpdateActorEmbySync(ctx, a.ID, "", "not_found")
+		return syncOutcomeNotFound, ""
+	}
+
+	hadLocalBio := strings.TrimSpace(a.Bio) != ""
+	hadLocalAvatar := s.hasLocalAvatar(a.ID, a.AvatarCache)
+	extra, _ := s.getActorExtra(ctx, a.ID)
+
+	var (
+		actorUpdated bool
+		extraUpdated bool
+	)
+
+	if !hadLocalBio && strings.TrimSpace(person.Overview) != "" {
+		a.Bio = strings.TrimSpace(person.Overview)
+		actorUpdated = true
+	}
+	if extra.TMDBID == "" {
+		if tmdb := findTMDBProviderID(person.ProviderIDs); tmdb != "" {
+			extra.TMDBID = tmdb
+			extraUpdated = true
+		}
+	}
+
+	var firstErr error
+	if !hadLocalAvatar {
+		imgData, _, imgErr := client.FetchImageWithWidth(ctx, person.ID, "Primary", defaultAvatarMaxWidth)
+		if imgErr == nil && len(imgData) > 0 {
+			if saveErr := s.writeActorAvatar(a.ID, imgData); saveErr != nil {
+				firstErr = saveErr
+			} else {
+				a.AvatarCache = s.actorAvatarRelPath(a.ID)
+				actorUpdated = true
+			}
+		} else if imgErr != nil && !errors.Is(imgErr, emby.ErrImageNotFound) {
+			if ctx.Err() != nil {
+				return syncOutcomeCanceled, ""
+			}
+			firstErr = imgErr
+		}
+	}
+
+	if actorUpdated {
+		if err := s.db.UpsertActor(ctx, &a); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if extraUpdated {
+		if err := s.saveActorExtra(ctx, a.ID, extra); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	if pushToEmby && firstErr == nil {
+		if err := s.pushActorToEmby(ctx, client, a, extra, *person, hadLocalBio, hadLocalAvatar); err != nil {
+			if ctx.Err() != nil {
+				return syncOutcomeCanceled, ""
+			}
+			firstErr = err
+		}
+	}
+
+	if firstErr != nil {
+		_ = s.db.UpdateActorEmbySync(context.Background(), a.ID, person.ID, "failed")
+		return syncOutcomeFailed, fmt.Sprintf("%s: %v", a.Name, firstErr)
+	}
+	if err := s.db.UpdateActorEmbySync(ctx, a.ID, person.ID, "synced"); err != nil {
+		if ctx.Err() != nil {
+			return syncOutcomeCanceled, ""
+		}
+		return syncOutcomeFailed, fmt.Sprintf("%s: %v", a.Name, err)
+	}
+	return syncOutcomeSynced, ""
+}
+
+func (s *Service) lookupEmbyPerson(ctx context.Context, client EmbyClient, a db.Actor) (*emby.Person, error) {
+	if pid := strings.TrimSpace(a.EmbyPersonID); pid != "" {
+		p, err := client.GetPerson(ctx, pid)
+		if err == nil && strings.TrimSpace(p.ID) != "" {
+			return &p, nil
+		}
+		if err != nil && !errors.Is(err, emby.ErrPersonNotFound) {
+			return nil, err
+		}
+	}
+	return client.FindPersonByName(ctx, a.Name)
+}
+
+func (s *Service) pushActorToEmby(
+	ctx context.Context,
+	client EmbyClient,
+	a db.Actor,
+	extra ActorExtra,
+	person emby.Person,
+	hadLocalBio bool,
+	hadLocalAvatar bool,
+) error {
+	var (
+		upd          emby.PersonMetadataUpdate
+		needMetaPush bool
+	)
+	localBio := strings.TrimSpace(a.Bio)
+	if hadLocalBio && localBio != strings.TrimSpace(person.Overview) {
+		upd.Overview = &localBio
+		needMetaPush = true
+	}
+	if extra.TMDBID != "" && strings.TrimSpace(findTMDBProviderID(person.ProviderIDs)) != extra.TMDBID {
+		upd.ProviderIDs = map[string]string{"Tmdb": extra.TMDBID}
+		needMetaPush = true
+	}
+	if needMetaPush {
+		if err := client.UpdatePersonMetadata(ctx, person.ID, upd); err != nil {
+			return err
+		}
+	}
+
+	if hadLocalAvatar && !person.HasPrimaryImage {
+		imgPath := s.actorAvatarAbsPath(a.ID, a.AvatarCache)
+		data, err := os.ReadFile(imgPath)
+		if err != nil {
+			return fmt.Errorf("读取本地头像失败: %w", err)
+		}
+		if len(data) > 0 {
+			ct := http.DetectContentType(data)
+			if !strings.HasPrefix(strings.ToLower(ct), "image/") {
+				ct = "image/jpeg"
+			}
+			if err := client.UploadPersonImage(ctx, person.ID, "Primary", data, ct); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) isActorEmbyComplete(a db.Actor) bool {
+	return strings.TrimSpace(a.EmbyPersonID) != "" &&
+		strings.EqualFold(strings.TrimSpace(a.EmbySyncStatus), "synced") &&
+		strings.TrimSpace(a.Bio) != "" &&
+		s.hasLocalAvatar(a.ID, a.AvatarCache)
+}
+
+func (s *Service) hasLocalAvatar(actorID int64, avatarCache string) bool {
+	if strings.TrimSpace(avatarCache) == "" {
+		return false
+	}
+	info, err := os.Stat(s.actorAvatarAbsPath(actorID, avatarCache))
+	return err == nil && !info.IsDir() && info.Size() > 0
+}
+
+func (s *Service) writeActorAvatar(actorID int64, data []byte) error {
+	dst := filepath.Join(s.dataDir, "actors", fmt.Sprintf("%d.jpg", actorID))
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return fmt.Errorf("创建演员头像目录失败: %w", err)
+	}
+	if err := os.WriteFile(dst, data, 0o644); err != nil {
+		return fmt.Errorf("写入演员头像缓存失败: %w", err)
+	}
+	return nil
+}
+
+// ResolveAvatarPath returns the filesystem path for an actor's cached portrait.
+func (s *Service) ResolveAvatarPath(actorID int64, avatarCache string) string {
+	return s.actorAvatarAbsPath(actorID, avatarCache)
+}
+
+func findTMDBProviderID(providerIDs map[string]string) string {
+	for k, v := range providerIDs {
+		if strings.EqualFold(strings.TrimSpace(k), "tmdb") {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}

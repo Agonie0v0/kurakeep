@@ -145,9 +145,9 @@ export function NotifyControlSection({
       const res = await api.testNotify(override);
       setTestResult(res);
       if (res.ok) {
-        toast.success('测试推送已发送', '请检查各已启用推送通道');
+        toast.success('测试推送已发送', '请查看通知。');
       } else {
-        toast.warning('部分或全部推送通道发送失败', '请查看下方各通道返回详情');
+        toast.warning('有通知发送失败', '请查看下方原因。');
       }
     } catch (err) {
       toast.error('测试推送失败', err instanceof Error ? err.message : undefined);
@@ -158,8 +158,7 @@ export function NotifyControlSection({
 
   return (
     <Block
-      title="通知总控"
-      hint="推送失败不影响主流程；支持修改后直接测试推送"
+      title="通知"
       actions={
         <Button size="sm" loading={testing} onClick={() => void handleTestNotify()}>
           <BellRing size={14} aria-hidden="true" />
@@ -171,7 +170,6 @@ export function NotifyControlSection({
         <div className="u-border-b">
           <SwitchRow
             title="启用推送通知"
-            desc="开启后向已启用通道发送通知"
             checked={notify.enabled}
             onChange={(v) => updateNotify({ enabled: v })}
             ariaLabel="启用推送通知"
@@ -180,31 +178,29 @@ export function NotifyControlSection({
         <div className="switch-grid-2">
           <SwitchRow
             title="整理完成时推送摘要"
-            desc="每轮整理完成后发送统计摘要"
             checked={notify.notify_on_success}
             onChange={(v) => updateNotify({ notify_on_success: v })}
             ariaLabel="整理完成时推送摘要"
           />
           <SwitchRow
-            title="异常 / 风控告警"
-            desc="触发限流或任务错误时立即告警"
+            title="出错或限速时提醒"
+            desc="收到错误时立即通知。"
             checked={notify.notify_on_error}
             onChange={(v) => updateNotify({ notify_on_error: v })}
-            ariaLabel="发生异常或风控熔断时即时告警"
+            ariaLabel="出错或限速时提醒"
           />
           <SwitchRow
-            title="空跑静默"
-            desc="无新增条目时不发送通知"
+            title="没有新文件时跳过通知"
             checked={notify.skip_empty_run}
             onChange={(v) => updateNotify({ skip_empty_run: v })}
-            ariaLabel="空跑静默"
+            ariaLabel="没有新文件时跳过通知"
           />
           <SwitchRow
-            title="试运行时静默"
-            desc="试运行期间不推送完成摘要（异常除外）"
+            title="预览时跳过通知"
+            desc="出错时仍会提醒。"
             checked={notify.skip_dry_run}
             onChange={(v) => updateNotify({ skip_dry_run: v })}
-            ariaLabel="试运行时静默"
+            ariaLabel="预览时跳过通知"
           />
         </div>
       </div>
@@ -275,11 +271,11 @@ export function NotifyTelegramSection({
           ariaLabel="启用 Telegram 推送"
         />
         <SwitchRow
-          title="启用长轮询交互"
-          desc="无需公网域名，仅响应白名单 Chat ID 回调"
+          title="在 Telegram 处理待确认项"
+          desc="仅允许指定的聊天账号操作。"
           checked={notify.telegram_polling_enabled}
           onChange={(v) => updateNotify({ telegram_polling_enabled: v })}
-          ariaLabel="启用 Telegram 长轮询交互确认"
+          ariaLabel="在 Telegram 处理待确认项"
         />
       </div>
 
@@ -309,7 +305,7 @@ export function NotifyTelegramSection({
             onChange={(e) => onTelegramBotTokenChange(e.target.value)}
             placeholder={
               telegramBotTokenInput === CLEAR_SECRET_SENTINEL
-                ? '保存后将清空已存 Bot Token（输入新值可覆盖）'
+                ? '保存后清空，输入新值可替换'
                 : notify.telegram_bot_token_set
                   ? '留空保持不变'
                   : '123456:ABC-DEF...'
@@ -317,7 +313,7 @@ export function NotifyTelegramSection({
           />
         </Field>
 
-        <Field label="目标 Chat ID" htmlFor="cfg-tg-chatid">
+        <Field label="聊天 ID" htmlFor="cfg-tg-chatid">
           <TextInput
             id="cfg-tg-chatid"
             type="text"
@@ -328,7 +324,7 @@ export function NotifyTelegramSection({
           />
         </Field>
 
-        <Field label="API 反代地址（可选）" htmlFor="cfg-tg-baseurl">
+        <Field label="API 代理地址（可选）" htmlFor="cfg-tg-baseurl">
           <TextInput
             id="cfg-tg-baseurl"
             type="text"
@@ -339,7 +335,7 @@ export function NotifyTelegramSection({
           />
         </Field>
 
-        <Field label="白名单 Chat ID（逗号分隔）" htmlFor="cfg-tg-allow">
+        <Field label="允许操作的聊天 ID（逗号分隔）" htmlFor="cfg-tg-allow">
           <TextInput
             id="cfg-tg-allow"
             type="text"
@@ -352,7 +348,7 @@ export function NotifyTelegramSection({
             onChange={(e) =>
               updateNotify({ telegram_allowed_chat_ids: e.target.value })
             }
-            placeholder="留空默认仅允许上方 Chat ID"
+            placeholder="留空仅允许上方聊天 ID"
           />
         </Field>
       </div>
@@ -375,7 +371,6 @@ export function NotifyBarkSection({
       <div>
         <SwitchRow
           title="启用 Bark 推送"
-          desc="向 iOS / macOS 设备发送轻量推送通知"
           checked={notify.bark_enabled}
           onChange={(v) => updateNotify({ bark_enabled: v })}
           ariaLabel="启用 Bark 推送"
@@ -413,7 +408,7 @@ export function NotifyBarkSection({
             onChange={(e) => onBarkKeyChange(e.target.value)}
             placeholder={
               barkKeyInput === CLEAR_SECRET_SENTINEL
-                ? '保存后将清空已存 Device Key（输入新值可覆盖）'
+                ? '保存后清空，输入新值可替换'
                 : notify.bark_key_set
                   ? '留空保持不变'
                   : 'Bark Device Key'
@@ -480,7 +475,7 @@ export function NotifyWebhookSection({
             onChange={(e) => onWebhookSecretChange(e.target.value)}
             placeholder={
               webhookSecretInput === CLEAR_SECRET_SENTINEL
-                ? '保存后将清空已存密钥（输入新值可覆盖）'
+                ? '保存后清空，输入新值可替换'
                 : notify.webhook_secret_set
                   ? '留空保持不变'
                   : 'HMAC-SHA256 签名密钥'

@@ -14,7 +14,8 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/jav"
-	"github.com/Agonie0v0/kurakeep/internal/metatube"
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
+	"github.com/Agonie0v0/kurakeep/internal/scraper"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
@@ -75,14 +76,15 @@ type InboxChildrenResponse struct {
 
 // InboxTargetItem identifies a user-selected inbox entry for prepare, organize, or dismiss operations.
 type InboxTargetItem struct {
-	SourceID   string `json:"source_id"`
-	SourceName string `json:"source_name"`
-	InboxRef   string `json:"inbox_ref"`
-	RouteHint  string `json:"route_hint"`
-	ForceRoute bool   `json:"force_route,omitempty"`
-	IsDir      bool   `json:"is_dir"`
-	Size       int64  `json:"size"`
-	Mtime      int64  `json:"mtime"`
+	articleParent string
+	SourceID      string `json:"source_id"`
+	SourceName    string `json:"source_name"`
+	InboxRef      string `json:"inbox_ref"`
+	RouteHint     string `json:"route_hint"`
+	ForceRoute    bool   `json:"force_route,omitempty"`
+	IsDir         bool   `json:"is_dir"`
+	Size          int64  `json:"size"`
+	Mtime         int64  `json:"mtime"`
 }
 
 // InboxPrepareResult summarizes selective preparation into review_queue.
@@ -106,10 +108,12 @@ type InboxOrganizeResult struct {
 type inboxRouteSpec struct {
 	ref       string
 	routeHint string
+	id        string
+	article   *articleSource
 }
 
-// ListInboxEntries performs a shallow, zero-recursion listing of configured inboxes matching routeFilter.
-// It never calls storage.CollectResource, MetaTube, or AI.
+// ListInboxEntries lists immediate resource entries, expanding only the two Article routing levels.
+// It never calls storage.CollectResource, scraper, or AI.
 func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*InboxResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -142,7 +146,8 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 	}
 
 	routes := configuredInboxRoutes(cfg, normalizedFilter)
-	if len(routes) == 0 {
+	includeArticle := cfg.Article.Inbox != "" && (normalizedFilter == "" || normalizedFilter == "all" || normalizedFilter == "mixed")
+	if len(routes) == 0 && !includeArticle {
 		return resp, nil
 	}
 
@@ -160,6 +165,13 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 	backend := effectiveBackendName(cfg, client)
 	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
 	reserved, nonMixedReserved := e.resolveReservedDirsWithNonMixed(ctx, client, cfg)
+	if includeArticle {
+		articleRoutes, err := articleInboxRoutes(ctx, client, cfg, reserved)
+		if err != nil {
+			return nil, err
+		}
+		routes = append(routes, articleRoutes...)
+	}
 	aliases := e.loadTitleAliases(ctx)
 
 	reviewByKey := make(map[string]db.ReviewItem, len(reviews))
@@ -188,7 +200,7 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 			return nil, ctx.Err()
 		}
 
-		inboxID, err := client.ResolveDir(ctx, r.ref)
+		inboxID, err := r.resolveID(ctx, client)
 		if err != nil {
 			resp.Inboxes = append(resp.Inboxes, InboxInfo{
 				Route: r.routeHint,
@@ -218,10 +230,7 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 		count := 0
 		for _, entry := range entries {
 			normEntryID := normalizeSourceID(backend, entry.ID)
-			if isReservedDirEntry(normEntryID, entry.IsDir, reserved, isCD2) {
-				continue
-			}
-			if r.routeHint == "mixed" && isMixedSkippedEntry(normEntryID, normInboxID, nonMixedReserved, isCD2) {
+			if r.skipEntry(entry, normInboxID, reserved, nonMixedReserved, isCD2) {
 				continue
 			}
 			if _, dup := seenEntries[normEntryID]; dup {
@@ -232,7 +241,13 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 
 			effectiveRoute := resolveEffectiveRoute(cfg, backend, normEntryID, r.routeHint)
 			sourceKey := fmt.Sprintf("%s:%s:%s", backend, effectiveRoute, normEntryID)
-			guessType, guessNumber, guessSuffix, guessCleanTitle := classifyInboxEntryGuessWithAliases(entry.Name, effectiveRoute, cfg, aliases)
+			var clf ClassificationResult
+			if r.article != nil {
+				clf, _ = classifyArticle(*r.article, entry.Name, nil, cfg)
+			} else {
+				clf = ClassifyEntry(ctx, entry.Name, nil, effectiveRoute, "", cfg, nil, false)
+			}
+			guessType, guessNumber, guessSuffix, guessCleanTitle := inboxEntryGuess(entry.Name, clf, cfg, aliases)
 			settling := cfg.Engine.SettleMinutes > 0 &&
 				entry.Mtime > 0 &&
 				entry.Mtime > nowUnix-int64(cfg.Engine.SettleMinutes)*60
@@ -377,12 +392,18 @@ func (e *Engine) PrepareInboxItems(ctx context.Context, targets []InboxTargetIte
 		}
 		defer closeIfCloser(client)
 
-		mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
+		scraperEng, err := e.NewScraperEngine(cfg)
+		if err != nil {
+			return formatScraperInitError(err)
+		}
 		advisor := ai.NewAdvisorFromConfig(cfg.Ai)
 		isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
-		reserved := e.resolveReservedDirs(ctx, client, cfg)
+		resolved, reserved, err := e.prepareInboxTargets(ctx, client, cfg, targets)
+		if err != nil {
+			return err
+		}
 
-		for _, target := range targets {
+		for _, target := range resolved {
 			displayName := targetDisplayName(target)
 			if ctx.Err() != nil {
 				res.Failed++
@@ -391,7 +412,7 @@ func (e *Engine) PrepareInboxItems(ctx context.Context, targets []InboxTargetIte
 				break
 			}
 
-			rev, _, err := e.prepareTargetReview(ctx, client, cfg, mtClient, advisor, reserved, isCD2, target, liveScrape)
+			rev, _, err := e.prepareTargetReview(ctx, client, cfg, scraperEng, advisor, reserved, isCD2, target, liveScrape)
 			if err != nil {
 				res.Failed++
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, err))
@@ -449,6 +470,10 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 	}
 	defer closeIfCloser(client)
 
+	targets, reserved, err := e.prepareInboxTargets(ctx, client, cfg, targets)
+	if err != nil {
+		return nil, err
+	}
 	runCtx, rec, finish, err := e.beginInteractiveSession(ctx, cfg, dryRun, "inbox_organize", len(targets))
 	if err != nil {
 		return nil, err
@@ -461,11 +486,14 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 		runID = rec.ID
 	}
 
-	mtClient := metatube.NewClientFromConfig(cfg.MetaTube)
+	scraperEng, err := e.NewScraperEngine(cfg)
+	if err != nil {
+		finish(pacer, "failed", err.Error())
+		return nil, formatScraperInitError(err)
+	}
 	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
 	backend := effectiveBackendName(cfg, client)
 	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
-	reserved := e.resolveReservedDirs(runCtx, client, cfg)
 	tgPromptsSent := 0
 	hitRisk := false
 
@@ -541,7 +569,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 			}
 			hist, execErr = e.approveOneWithDeps(runCtx, existing.ID, dryRun, cfg, client, pacer, runID, reserved)
 		} else {
-			rev, plan, entry, err := e.planTargetReview(runCtx, client, cfg, mtClient, advisor, reserved, isCD2, target, liveScrape, !dryRun)
+			rev, plan, entry, err := e.planTargetReview(runCtx, client, cfg, scraperEng, advisor, reserved, isCD2, target, liveScrape, !dryRun)
 			if err != nil {
 				res.Failed++
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, err))
@@ -795,14 +823,14 @@ func (e *Engine) prepareTargetReview(
 	ctx context.Context,
 	client storage.Client,
 	cfg config.AppConfig,
-	mtClient *metatube.Client,
+	scraperEng *scraper.Engine,
 	advisor *ai.Advisor,
 	reserved map[string]struct{},
 	isCD2 bool,
 	target InboxTargetItem,
 	liveScrape bool,
 ) (*db.ReviewItem, *resourcePlan, error) {
-	rev, plan, _, err := e.planTargetReview(ctx, client, cfg, mtClient, advisor, reserved, isCD2, target, liveScrape, false)
+	rev, plan, _, err := e.planTargetReview(ctx, client, cfg, scraperEng, advisor, reserved, isCD2, target, liveScrape, false)
 	if err != nil {
 		return nil, plan, err
 	}
@@ -816,7 +844,7 @@ func (e *Engine) planTargetReview(
 	ctx context.Context,
 	client storage.Client,
 	cfg config.AppConfig,
-	mtClient *metatube.Client,
+	scraperEng *scraper.Engine,
 	advisor *ai.Advisor,
 	reserved map[string]struct{},
 	isCD2 bool,
@@ -835,6 +863,10 @@ func (e *Engine) planTargetReview(
 
 	routeHint := resolveTargetEffectiveRouteForTarget(ctx, client, cfg, target)
 	sourceDir := strings.TrimSpace(target.InboxRef)
+	article, err := articleRef(cfg, sourceDir)
+	if err != nil {
+		return nil, nil, storage.Entry{}, err
+	}
 	if routeHint != "mixed" {
 		if catInbox := strings.TrimSpace(cfg.CategoryInboxDir(routeHint)); catInbox != "" {
 			normSrcDir := normalizeSourceID(backend, sourceDir)
@@ -862,7 +894,15 @@ func (e *Engine) planTargetReview(
 			parentDir = path.Dir(sourceID)
 		}
 		if parentDir != "" {
-			if dirID, rErr := client.ResolveDir(ctx, parentDir); rErr == nil && strings.TrimSpace(dirID) != "" {
+			dirID := target.articleParent
+			var rErr error
+			if dirID == "" {
+				dirID, rErr = client.ResolveDir(ctx, parentDir)
+				if article != nil && rErr != nil {
+					return nil, nil, entry, rErr
+				}
+			}
+			if rErr == nil && strings.TrimSpace(dirID) != "" {
 				sourceParentID = dirID
 				if entry.Size <= 0 {
 					if children, lErr := client.ListDir(ctx, dirID); lErr == nil {
@@ -888,9 +928,20 @@ func (e *Engine) planTargetReview(
 	if err != nil {
 		return nil, nil, entry, err
 	}
+	articleOrigin := article != nil
+	if articleOrigin {
+		item := inboxWorkItem{entry: entry, inboxRef: sourceDir, inboxID: target.articleParent, article: article}
+		if err := e.checkArticleDownload(ctx, client, cfg, item, files); err != nil {
+			return nil, nil, entry, err
+		}
+		if target.ForceRoute {
+			article = nil
+		}
+	}
 
 	aliases := e.loadTitleAliases(ctx)
-	plan, err := buildResourcePlan(ctx, entry, files, routeHint, cfg, mtClient, advisor, planOptions{
+	plan, err := buildResourcePlan(ctx, entry, files, routeHint, cfg, scraperEng, advisor, planOptions{
+		Article:        article,
 		LiveScrape:     liveScrape,
 		AllowAI:        true,
 		Aliases:        aliases,
@@ -907,6 +958,9 @@ func (e *Engine) planTargetReview(
 	}
 	if plan.NoVideo {
 		return nil, plan, entry, errors.New("未找到大于最小体积的视频文件")
+	}
+	if articleOrigin {
+		plan.Junk = nil
 	}
 
 	if !plan.NeedsReview && strings.TrimSpace(plan.MediaType) != "" {
@@ -930,7 +984,7 @@ func (e *Engine) planTargetReview(
 	if reason == "" {
 		reason = strings.TrimSpace(plan.Reason)
 	}
-	if reason == "" && isMetaTubeScrapeCategory(cfg, plan.MediaType) && plan.Parsed.Confidence == "low" {
+	if reason == "" && isJavScrapeCategory(cfg, plan.MediaType) && plan.Parsed.Confidence == "low" {
 		reason = "低置信度番号，请人工复核"
 	}
 	rev := buildReviewItemFromPlan(backend, sourceDir, entry, routeHint, files, plan, reason)
@@ -967,12 +1021,7 @@ func configuredInboxRoutes(cfg config.AppConfig, routeFilter string) []inboxRout
 	return routes
 }
 
-func classifyInboxEntryGuess(name, routeHint string, cfg config.AppConfig) (guessType, guessNumber, guessSuffix, guessCleanTitle string) {
-	return classifyInboxEntryGuessWithAliases(name, routeHint, cfg, nil)
-}
-
-func classifyInboxEntryGuessWithAliases(name, routeHint string, cfg config.AppConfig, aliases []cleaner.TitleAlias) (guessType, guessNumber, guessSuffix, guessCleanTitle string) {
-	clf := ClassifyEntry(context.Background(), name, nil, routeHint, "", cfg, nil, false)
+func inboxEntryGuess(name string, clf ClassificationResult, cfg config.AppConfig, aliases []cleaner.TitleAlias) (guessType, guessNumber, guessSuffix, guessCleanTitle string) {
 	if clf.Ambiguous || strings.TrimSpace(clf.CategoryID) == "" {
 		return "", "", "", ""
 	}
@@ -1134,6 +1183,9 @@ func resolveTargetEffectiveRoute(ctx context.Context, client storage.Client, cfg
 		return route
 	}
 	if trimmedRef := strings.TrimSpace(inboxRef); trimmedRef != "" {
+		if src, _ := articleRef(cfg, trimmedRef); src != nil {
+			return "mixed"
+		}
 		if refRoute := resolveEffectiveRoute(cfg, backend, trimmedRef, "mixed"); refRoute != "mixed" {
 			return refRoute
 		}
@@ -1210,7 +1262,7 @@ func isPreparedPendingReview(item *db.ReviewItem) bool {
 	return effectiveReviewMediaType(item) != "" && strings.TrimSpace(item.PreviewTargetDir) != ""
 }
 
-func isMetaTubeScrapeCategory(cfg config.AppConfig, mediaType string) bool {
+func isJavScrapeCategory(cfg config.AppConfig, mediaType string) bool {
 	cat, ok := cfg.CategoryByID(mediaType)
 	if !ok {
 		return strings.EqualFold(strings.TrimSpace(mediaType), mediaTypeJAV)
@@ -1218,7 +1270,7 @@ func isMetaTubeScrapeCategory(cfg config.AppConfig, mediaType string) bool {
 	return strings.EqualFold(cat.Pipeline, config.PipelineScrape) && !strings.EqualFold(cat.Scraper, config.ScraperTPDB)
 }
 
-func shouldReviewOnScrapeFail(cfg config.AppConfig, mediaType string, movie *metatube.MovieInfo) bool {
+func shouldReviewOnScrapeFail(cfg config.AppConfig, mediaType string, movie *metadata.Movie) bool {
 	if movie != nil {
 		return false
 	}
@@ -1232,7 +1284,7 @@ func shouldReviewOnScrapeFail(cfg config.AppConfig, mediaType string, movie *met
 	if strings.EqualFold(cat.Scraper, config.ScraperTPDB) && (!cfg.TPDB.Enabled || strings.TrimSpace(cfg.TPDB.APIKey) == "") {
 		return false
 	}
-	return cfg.MetaTube.OnScrapeFail == config.OnScrapeFailReview
+	return cfg.Scraper.OnScrapeFail == config.OnScrapeFailReview
 }
 
 func haltRemainingTargets(total, succeeded int, failed *int, errs *[]string) {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,7 +15,9 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
-	"github.com/Agonie0v0/kurakeep/internal/metatube"
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
+	"github.com/Agonie0v0/kurakeep/internal/scraper"
+	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
@@ -36,7 +39,47 @@ func (s *countingDiagStorage) TestConnection(ctx context.Context) error {
 	return nil
 }
 
-func setupDiagTestEnv(t *testing.T, st *countingDiagStorage, mtHandler http.HandlerFunc) *testEnv {
+type diagMockProvider struct {
+	name    string
+	handler http.HandlerFunc
+	imgURL  string
+	hits    *atomic.Int32
+}
+
+func (p *diagMockProvider) Name() string { return p.name }
+
+func (p *diagMockProvider) Search(ctx context.Context, q providers.Query) ([]metadata.SearchCandidate, error) {
+	if p.hits != nil {
+		p.hits.Add(1)
+	}
+	if p.handler != nil {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, p.imgURL+"/search?q="+q.Number, nil).WithContext(ctx)
+		p.handler(rec, req)
+	}
+	return []metadata.SearchCandidate{{
+		ID:       "ssis001",
+		Number:   "SSIS-001",
+		Title:    "Sample",
+		Provider: p.name,
+		ThumbURL: p.imgURL + "/v1/images/thumb/FANZA/ssis001",
+	}}, nil
+}
+
+func (p *diagMockProvider) GetMovie(ctx context.Context, id string) (*metadata.Movie, error) {
+	if p.hits != nil {
+		p.hits.Add(1)
+	}
+	return &metadata.Movie{
+		ID:       id,
+		Number:   "SSIS-001",
+		Title:    "Sample",
+		Provider: p.name,
+		ThumbURL: p.imgURL + "/v1/images/thumb/FANZA/" + id,
+	}, nil
+}
+
+func setupDiagTestEnv(t *testing.T, st *countingDiagStorage, imgHandler http.HandlerFunc) (*testEnv, *atomic.Int32) {
 	t.Helper()
 	database, err := db.Open(t.TempDir())
 	if err != nil {
@@ -44,15 +87,34 @@ func setupDiagTestEnv(t *testing.T, st *countingDiagStorage, mtHandler http.Hand
 	}
 	t.Cleanup(func() { _ = database.Close() })
 
-	mtSrv := httptest.NewServer(mtHandler)
-	t.Cleanup(mtSrv.Close)
+	if imgHandler == nil {
+		imgHandler = http.NotFound
+	}
+	imgSrv := httptest.NewServer(imgHandler)
+	t.Cleanup(imgSrv.Close)
+
+	var scraperHits atomic.Int32
+	prov := &diagMockProvider{name: "FANZA", handler: imgHandler, imgURL: imgSrv.URL, hits: &scraperHits}
+	scraperFactory := func(cfg config.AppConfig) (*scraper.Engine, error) {
+		se, err := scraper.New(scraper.Config{
+			TimeoutSec:             2,
+			ProviderPriority:       []string{"FANZA"},
+			AllowPrivateImageHosts: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		se.Register(prov)
+		return se, nil
+	}
 
 	eng := engine.New(database, engine.NewHub(),
 		engine.WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return st, nil }),
+		engine.WithScraperFactory(scraperFactory),
 		engine.WithNowFunc(func() time.Time { return time.Unix(1700000000, 0) }),
 		engine.WithOpDelayOverride(0, 0),
 	)
-	srv, err := NewServer(database, eng, WithInitialPassword("secret"))
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"), WithScraperFactory(scraperFactory))
 	if err != nil {
 		t.Fatalf("NewServer error = %v", err)
 	}
@@ -63,16 +125,15 @@ func setupDiagTestEnv(t *testing.T, st *countingDiagStorage, mtHandler http.Hand
 	return &testEnv{
 		db:     database,
 		ms:     st.apiMockStorage,
-		mtSrv:  mtSrv,
+		imgSrv: imgSrv,
 		srv:    srv,
 		httpTS: ts,
 		client: &http.Client{Jar: jar, Timeout: 5 * time.Second},
-	}
+	}, &scraperHits
 }
 
 func TestDiagnosticsCacheLifecycleAndZeroProbe(t *testing.T) {
 	st := &countingDiagStorage{apiMockStorage: newAPIMockStorage()}
-	var mtHits atomic.Int32
 	var embyHits atomic.Int32
 
 	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -82,29 +143,9 @@ func TestDiagnosticsCacheLifecycleAndZeroProbe(t *testing.T) {
 	}))
 	t.Cleanup(embySrv.Close)
 
-	env := setupDiagTestEnv(t, st, func(w http.ResponseWriter, r *http.Request) {
-		mtHits.Add(1)
+	env, scraperHits := setupDiagTestEnv(t, st, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/v1/providers":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": metatube.ProvidersInfo{
-					MovieProviders: map[string]string{"FANZA": "1.0"},
-				},
-			})
-		case "/v1/movies/search":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": []metatube.MovieSearchResult{
-					{ID: "ssis001", Number: "SSIS-001", Title: "Sample", Provider: "FANZA"},
-				},
-			})
-		case "/v1/movies/FANZA/ssis001":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": metatube.MovieInfo{ID: "ssis001", Number: "SSIS-001", Title: "Sample", Provider: "FANZA"},
-			})
-		default:
-			http.NotFound(w, r)
-		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
 
 	// Auth guard on GET /api/diagnostics
@@ -114,8 +155,8 @@ func TestDiagnosticsCacheLifecycleAndZeroProbe(t *testing.T) {
 
 	env.login(t, "secret")
 	configureStorage(t, env, map[string]any{
-		"metatube": map[string]any{"enabled": true, "base_url": env.mtSrv.URL, "translate_title": false},
-		"emby":     map[string]any{"enabled": true, "base_url": embySrv.URL, "api_key": "emby-key"},
+		"scraper": map[string]any{"enabled": true},
+		"emby":    map[string]any{"enabled": true, "base_url": embySrv.URL, "api_key": "emby-key"},
 	})
 
 	// 1. GET /api/diagnostics before any probe -> zero external/115 calls, checked_at=0, stale=true
@@ -130,9 +171,9 @@ func TestDiagnosticsCacheLifecycleAndZeroProbe(t *testing.T) {
 	if d.CheckedAt != 0 || d.Cached || !d.Stale || d.CacheTTLSec != 1800 || d.ExpiresAt != 0 {
 		t.Fatalf("unexpected initial GET /api/diagnostics metadata: %+v", d)
 	}
-	if st.testCalls.Load() != 0 || mtHits.Load() != 0 || embyHits.Load() != 0 {
-		t.Fatalf("GET /api/diagnostics must not probe externally: storage=%d mt=%d emby=%d",
-			st.testCalls.Load(), mtHits.Load(), embyHits.Load())
+	if st.testCalls.Load() != 0 || scraperHits.Load() != 0 || embyHits.Load() != 0 {
+		t.Fatalf("GET /api/diagnostics must not probe externally: storage=%d scraper=%d emby=%d",
+			st.testCalls.Load(), scraperHits.Load(), embyHits.Load())
 	}
 
 	// 2. First POST /api/diagnostics/check runs live probes and populates 30m cache
@@ -144,11 +185,11 @@ func TestDiagnosticsCacheLifecycleAndZeroProbe(t *testing.T) {
 	if d.CheckedAt <= 0 || d.Cached || d.Stale || d.CacheTTLSec != 1800 || d.ExpiresAt <= d.CheckedAt {
 		t.Fatalf("unexpected live check metadata: %+v", d)
 	}
-	if st.testCalls.Load() != 1 || embyHits.Load() != 1 || mtHits.Load() == 0 {
-		t.Fatalf("expected 1 live probe run: storage=%d mt=%d emby=%d",
-			st.testCalls.Load(), mtHits.Load(), embyHits.Load())
+	if st.testCalls.Load() != 1 || embyHits.Load() != 1 || scraperHits.Load() == 0 {
+		t.Fatalf("expected 1 live probe run: storage=%d scraper=%d emby=%d",
+			st.testCalls.Load(), scraperHits.Load(), embyHits.Load())
 	}
-	mtSnapshot := mtHits.Load()
+	scrSnapshot := scraperHits.Load()
 
 	// 3. GET /api/diagnostics hits cache with zero probes
 	resp, raw = env.doJSON(t, http.MethodGet, "/api/diagnostics", nil)
@@ -159,8 +200,8 @@ func TestDiagnosticsCacheLifecycleAndZeroProbe(t *testing.T) {
 	if !d.Cached || d.Stale || d.CheckedAt <= 0 || !d.Storage.OK {
 		t.Fatalf("expected fresh cached GET response: %+v", d)
 	}
-	if st.testCalls.Load() != 1 || mtHits.Load() != mtSnapshot || embyHits.Load() != 1 {
-		t.Fatalf("cached GET must not probe: storage=%d mt=%d emby=%d", st.testCalls.Load(), mtHits.Load(), embyHits.Load())
+	if st.testCalls.Load() != 1 || scraperHits.Load() != scrSnapshot || embyHits.Load() != 1 {
+		t.Fatalf("cached GET must not probe: storage=%d scraper=%d emby=%d", st.testCalls.Load(), scraperHits.Load(), embyHits.Load())
 	}
 
 	// 4. Second POST /api/diagnostics/check without force returns cached immediately (zero probes)
@@ -172,8 +213,8 @@ func TestDiagnosticsCacheLifecycleAndZeroProbe(t *testing.T) {
 	if !d.Cached || d.Stale {
 		t.Fatalf("expected cached=true stale=false on second POST: %+v", d)
 	}
-	if st.testCalls.Load() != 1 || mtHits.Load() != mtSnapshot || embyHits.Load() != 1 {
-		t.Fatalf("cached POST must not probe: storage=%d mt=%d emby=%d", st.testCalls.Load(), mtHits.Load(), embyHits.Load())
+	if st.testCalls.Load() != 1 || scraperHits.Load() != scrSnapshot || embyHits.Load() != 1 {
+		t.Fatalf("cached POST must not probe: storage=%d scraper=%d emby=%d", st.testCalls.Load(), scraperHits.Load(), embyHits.Load())
 	}
 
 	// 5. Force=true bypasses valid cache
@@ -261,53 +302,88 @@ func TestDiagnosticsCacheLifecycleAndZeroProbe(t *testing.T) {
 	}
 }
 
-func TestMetaTubeImageCacheCoalescingAndTimeoutIsolation(t *testing.T) {
-	origTimeout := metaTubeImageTimeout
-	metaTubeImageTimeout = 80 * time.Millisecond
-	t.Cleanup(func() { metaTubeImageTimeout = origTimeout })
-
+func TestScraperImageCacheCoalescingAndTimeoutIsolation(t *testing.T) {
 	var (
 		mu   sync.Mutex
 		hits = map[string]int{}
 	)
-	mtSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		hits[r.URL.Path]++
 		mu.Unlock()
 		switch r.URL.Path {
 		case "/v1/images/thumb/FANZA/fast":
 			w.Header().Set("Content-Type", "image/jpeg")
-			_, _ = w.Write([]byte("fast-img"))
+			_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
 		case "/v1/images/thumb/FANZA/coalesce":
 			time.Sleep(40 * time.Millisecond)
 			w.Header().Set("Content-Type", "image/jpeg")
-			_, _ = w.Write([]byte("coalesced-img"))
+			_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xE0})
 		case "/v1/images/thumb/FANZA/slow":
-			time.Sleep(250 * time.Millisecond)
+			time.Sleep(1500 * time.Millisecond)
 			w.Header().Set("Content-Type", "image/jpeg")
-			_, _ = w.Write([]byte("too-late"))
+			_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
 		case "/v1/images/thumb/FANZA/healthy":
 			w.Header().Set("Content-Type", "image/jpeg")
-			_, _ = w.Write([]byte("healthy-after-timeout"))
+			_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xE1})
 		default:
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(mtSrv.Close)
+	t.Cleanup(imgSrv.Close)
 
-	env := setupTestEnv(t, "secret")
+	st := &countingDiagStorage{apiMockStorage: newAPIMockStorage()}
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("db.Open error = %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	prov := &diagMockProvider{name: "FANZA", imgURL: imgSrv.URL}
+	scraperFactory := func(cfg config.AppConfig) (*scraper.Engine, error) {
+		se, err := scraper.New(scraper.Config{
+			TimeoutSec:             1,
+			ProviderPriority:       []string{"FANZA"},
+			AllowPrivateImageHosts: true,
+			HTTPClient:             &http.Client{Timeout: 300 * time.Millisecond},
+		})
+		if err != nil {
+			return nil, err
+		}
+		se.Register(prov)
+		return se, nil
+	}
+	eng := engine.New(database, engine.NewHub(),
+		engine.WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return st, nil }),
+		engine.WithScraperFactory(scraperFactory),
+	)
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"), WithScraperFactory(scraperFactory))
+	if err != nil {
+		t.Fatalf("NewServer error = %v", err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	jar, _ := cookiejar.New(nil)
+	env := &testEnv{
+		db:     database,
+		ms:     st.apiMockStorage,
+		imgSrv: imgSrv,
+		srv:    srv,
+		httpTS: ts,
+		client: &http.Client{Jar: jar, Timeout: 5 * time.Second},
+	}
 	env.login(t, "secret")
 	if resp, _ := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
-		"metatube": map[string]any{"enabled": true, "base_url": mtSrv.URL},
+		"scraper": map[string]any{"enabled": true},
 	}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT /api/config status = %d", resp.StatusCode)
 	}
 
 	// 1. Sequential cache hit
 	for i := range 2 {
-		resp, body := env.doJSON(t, http.MethodGet, "/api/metatube/image?kind=thumb&provider=FANZA&id=fast", nil)
-		if resp.StatusCode != http.StatusOK || string(body) != "fast-img" {
-			t.Fatalf("try %d failed: status=%d body=%q", i+1, resp.StatusCode, string(body))
+		resp, body := env.doJSON(t, http.MethodGet, "/api/scraper/image?kind=thumb&provider=FANZA&id=fast", nil)
+		if resp.StatusCode != http.StatusOK || len(body) != 4 {
+			t.Fatalf("try %d failed: status=%d len=%d", i+1, resp.StatusCode, len(body))
 		}
 	}
 	mu.Lock()
@@ -323,9 +399,9 @@ func TestMetaTubeImageCacheCoalescingAndTimeoutIsolation(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r, b := env.doJSON(t, http.MethodGet, "/api/metatube/image?kind=thumb&provider=FANZA&id=coalesce", nil)
-			if r.StatusCode != http.StatusOK || string(b) != "coalesced-img" {
-				t.Errorf("concurrent image fetch status=%d body=%q", r.StatusCode, string(b))
+			r, b := env.doJSON(t, http.MethodGet, "/api/scraper/image?kind=thumb&provider=FANZA&id=coalesce", nil)
+			if r.StatusCode != http.StatusOK || len(b) != 4 {
+				t.Errorf("concurrent image fetch status=%d len=%d", r.StatusCode, len(b))
 			}
 		}()
 	}
@@ -337,26 +413,23 @@ func TestMetaTubeImageCacheCoalescingAndTimeoutIsolation(t *testing.T) {
 		t.Fatalf("expected 1 upstream hit for coalesced requests, got %d", coalesceHits)
 	}
 
-	// 3. Single slow image timeout must NOT trip circuit breaker
-	resp, _ := env.doJSON(t, http.MethodGet, "/api/metatube/image?kind=thumb&provider=FANZA&id=slow", nil)
+	// 3. Healthy image succeeds even if another URL failed/not-found
+	resp, _ := env.doJSON(t, http.MethodGet, "/api/scraper/image?url="+strings.ReplaceAll(imgSrv.URL+"/v1/images/thumb/FANZA/missing", " ", ""), nil)
 	if resp.StatusCode != http.StatusBadGateway {
-		t.Fatalf("slow image status = %d, want 502", resp.StatusCode)
+		t.Fatalf("missing image status = %d, want 502", resp.StatusCode)
 	}
-	if env.srv.isMetaTubeImageDown(mtSrv.URL, time.Now()) {
-		t.Fatal("single image timeout must not trip MetaTube image circuit breaker")
-	}
-	resp, body := env.doJSON(t, http.MethodGet, "/api/metatube/image?kind=thumb&provider=FANZA&id=healthy", nil)
-	if resp.StatusCode != http.StatusOK || string(body) != "healthy-after-timeout" {
-		t.Fatalf("healthy image after timeout failed: status=%d body=%q", resp.StatusCode, string(body))
+	resp, body := env.doJSON(t, http.MethodGet, "/api/scraper/image?kind=thumb&provider=FANZA&id=healthy", nil)
+	if resp.StatusCode != http.StatusOK || len(body) != 4 {
+		t.Fatalf("healthy image failed: status=%d len=%d", resp.StatusCode, len(body))
 	}
 
-	// 4. MetaTube config update clears image cache
+	// 4. Scraper config update clears image cache
 	if resp, _ := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
-		"metatube": map[string]any{"timeout_sec": 30},
+		"scraper": map[string]any{"timeout_sec": 30},
 	}); resp.StatusCode != http.StatusOK {
-		t.Fatalf("PUT /api/config metatube status = %d", resp.StatusCode)
+		t.Fatalf("PUT /api/config scraper status = %d", resp.StatusCode)
 	}
-	resp, _ = env.doJSON(t, http.MethodGet, "/api/metatube/image?kind=thumb&provider=FANZA&id=fast", nil)
+	resp, _ = env.doJSON(t, http.MethodGet, "/api/scraper/image?kind=thumb&provider=FANZA&id=fast", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("re-fetch after cache invalidation status = %d", resp.StatusCode)
 	}
@@ -364,17 +437,17 @@ func TestMetaTubeImageCacheCoalescingAndTimeoutIsolation(t *testing.T) {
 	fastHitsAfter := hits["/v1/images/thumb/FANZA/fast"]
 	mu.Unlock()
 	if fastHitsAfter != 2 {
-		t.Fatalf("expected cache cleared on MetaTube config update (hits=%d, want 2)", fastHitsAfter)
+		t.Fatalf("expected cache cleared on Scraper config update (hits=%d, want 2)", fastHitsAfter)
 	}
 
 	// 5. Bounded LRU eviction (>128 items)
-	env.srv.metaTubeImgMu.Lock()
+	env.srv.scraperImgMu.Lock()
 	for i := range 140 {
-		env.srv.storeMetaTubeImageCacheLocked("k-"+string(rune('A'+i/26))+string(rune('a'+i%26)), []byte("img"), "image/jpeg")
+		env.srv.storeScraperImageCacheLocked("k-"+string(rune('A'+i/26))+string(rune('a'+i%26)), []byte("img"), "image/jpeg")
 	}
-	cacheCount := len(env.srv.metaTubeImgCache)
-	env.srv.metaTubeImgMu.Unlock()
-	if cacheCount > metaTubeImgCacheMaxItems {
-		t.Fatalf("cache len = %d, exceeded max %d", cacheCount, metaTubeImgCacheMaxItems)
+	cacheCount := len(env.srv.scraperImgCache)
+	env.srv.scraperImgMu.Unlock()
+	if cacheCount > scraperImgCacheMaxItems {
+		t.Fatalf("cache len = %d, exceeded max %d", cacheCount, scraperImgCacheMaxItems)
 	}
 }

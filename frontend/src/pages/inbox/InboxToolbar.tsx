@@ -153,7 +153,7 @@ export function InboxToolbar({
         inputClassName="u-w-full"
         value={query}
         onChange={onQueryChange}
-        placeholder={activeTab === 'browse' ? '搜索名称、番号或洗名…' : '搜索文件名、番号或片名…'}
+        placeholder="搜索文件名、番号或片名…"
         aria-label={activeTab === 'browse' ? '搜索收件箱条目' : '搜索待确认队列'}
       />
     </FilterBar>

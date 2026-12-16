@@ -1,5 +1,20 @@
-import { Ban, CheckCircle2, FolderOpen, RotateCw, Trash2 } from 'lucide-react';
-import { Badge, Button, Cluster, InlineRow, Skeleton, Stack } from '../../components/ui';
+import { useState } from 'react';
+import {
+  AlertTriangle,
+  Ban,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  FolderOpen,
+  Link2,
+  Lock,
+  RotateCw,
+  ShieldAlert,
+  Trash2,
+  Unlock,
+} from 'lucide-react';
+import { Badge, Button, Callout, Cluster, InlineRow, Skeleton, Stack } from '../../components/ui';
 import {
   formatRouteLabel,
   getCategoryMeta,
@@ -13,13 +28,40 @@ import {
 import type { CategoryConfig, InboxEntry, ReviewItem } from '../../types/api';
 import { CoverArt, TypeBadge } from './shared';
 import {
+  categorizeReviewFiles,
   computeReviewConfidence,
+  fieldTraceLabel,
   hasPendingReviewEdits,
+  isNumberScrapeCategory,
+  LOCKABLE_FIELD_OPTIONS,
   normalizeSuffixChip,
+  parseReviewScrapedExtras,
   type ChildCacheEntry,
   type DraftEdit,
+  type RescrapeOverride,
   type SuffixValue,
 } from './types';
+
+export interface ProviderOptionItem {
+  id: string;
+  name: string;
+  enabled: boolean;
+}
+
+const FALLBACK_PROVIDERS: readonly ProviderOptionItem[] = [
+  { id: 'FANZA', name: 'FANZA', enabled: true },
+  { id: 'JAVDB', name: 'JAVDB', enabled: true },
+  { id: 'JAVBUS', name: 'JAVBUS', enabled: true },
+  { id: 'AVBASE', name: 'AVBASE', enabled: true },
+  { id: 'FC2', name: 'FC2', enabled: true },
+  { id: 'MGS', name: 'MGS', enabled: true },
+  { id: '1PONDO', name: '1PONDO', enabled: true },
+  { id: 'CARIBBEANCOM', name: 'CARIBBEANCOM', enabled: true },
+  { id: 'HEYZO', name: 'HEYZO', enabled: true },
+  { id: 'TPDB', name: 'TPDB', enabled: true },
+  { id: 'STASHDB', name: 'STASHDB', enabled: true },
+  { id: 'LOCAL_NFO', name: 'LOCAL_NFO', enabled: true },
+];
 
 export function compactSuffixBadge(
   suffix: string | undefined | null,
@@ -57,9 +99,8 @@ function computePreviewTargetPath(
   const baseFile = primaryFile || review.source_name;
   const catMeta = getCategoryMeta(categories, draft.type);
   const isUnclassified = !draft.type.trim();
-  const isScrape = !isUnclassified && catMeta.pipeline === 'scrape';
-  const isMetatube = isScrape && catMeta.scraper === 'metatube';
-  const draftSuffix = isMetatube ? draft.suffix ?? savedSuffix : '';
+  const isNumberScrape = !isUnclassified && isNumberScrapeCategory(catMeta);
+  const draftSuffix = isNumberScrape ? draft.suffix ?? savedSuffix : '';
   const draftNum = draft.number.trim();
   const dirty = hasPendingReviewEdits(review, draft, categories);
 
@@ -68,7 +109,7 @@ function computePreviewTargetPath(
       const folder = draft.title.trim() || review.source_name.replace(/\.[^.]+$/, '');
       return { targetPath: `/待分类/${folder}/${baseFile}`, dirty };
     }
-    if (isMetatube) {
+    if (isNumberScrape) {
       const codeWithSuf = `${draftNum || '未识别'}${draftSuffix}`;
       return { targetPath: `/${catMeta.name}/${codeWithSuf}/${codeWithSuf}.mp4`, dirty };
     }
@@ -78,7 +119,7 @@ function computePreviewTargetPath(
 
   let dirDisplay = baseDir.replace(/\/+$/, '');
   let fileDisplay = baseFile;
-  if (isMetatube && savedNumber) {
+  if (isNumberScrape && savedNumber) {
     const oldToken = `${savedNumber}${savedSuffix}`;
     const newToken = `${draftNum || savedNumber}${draftSuffix}`;
     if (oldToken && newToken !== oldToken) {
@@ -98,8 +139,9 @@ export interface InboxPreviewPanelProps {
   busyAction?: string;
   engineRunning: boolean;
   mode?: 'review' | 'browse';
+  availableProviders?: readonly ProviderOptionItem[];
   onDraftChange: (patch: Partial<DraftEdit>, fallback: DraftEdit) => void;
-  onRescrape: (override?: { provider?: string; movie_id?: string; number?: string }) => void;
+  onRescrape: (override?: RescrapeOverride) => void;
   onDryRun: () => void;
   onLiveOrganize: () => void;
   onDismiss: () => void;
@@ -107,13 +149,14 @@ export interface InboxPreviewPanelProps {
   onRestore?: () => void;
 }
 
-/** 详情面板：MetaTube 预览卡 / 候选切换 / 3 列覆盖表单 + 后缀标记 / 整理路径 Diff / 底部动作 */
+/** 详情面板：多源刮削预览卡 / 候选切换 / FieldTraces 溯源与锁定 / 高级重刮 / 整理路径 Diff / 底部动作 */
 export function InboxPreviewPanel({
   review,
   draft,
   busyAction,
   engineRunning,
   mode = 'browse',
+  availableProviders,
   onDraftChange,
   onRescrape,
   onDryRun,
@@ -123,7 +166,13 @@ export function InboxPreviewPanel({
   onRestore,
 }: InboxPreviewPanelProps) {
   const { categories, getMeta } = useCategories();
+  const [showAdvancedRescrape, setShowAdvancedRescrape] = useState(false);
+  const [showTraces, setShowTraces] = useState(true);
+  const [showFileDetails, setShowFileDetails] = useState(false);
+
   const norm = normalizeReviewItem(review);
+  const extras = parseReviewScrapedExtras(review);
+  const filesMeta = categorizeReviewFiles(review);
   const currentKey =
     norm.movie?.provider && norm.movie?.id ? `${norm.movie.provider}::${norm.movie.id}` : '';
   const savedSuffix = normalizeSuffixChip(review.jav_suffix);
@@ -133,7 +182,7 @@ export function InboxPreviewPanel({
   const catMeta = getMeta(draft.type);
   const isUnclassified = !draft.type.trim();
   const isScrape = !isUnclassified && catMeta.pipeline === 'scrape';
-  const isMetatube = isScrape && catMeta.scraper === 'metatube';
+  const isNumberScrape = isScrape && isNumberScrapeCategory(catMeta);
   const isTpdb = isScrape && catMeta.scraper === 'tpdb';
   const isCleanOrArchive = !isUnclassified && !isScrape;
   const movie = norm.movie;
@@ -144,6 +193,11 @@ export function InboxPreviewPanel({
   const targetFiles =
     norm.previewFiles.length > 0 ? norm.previewFiles : norm.files.map((f) => f.name);
   const conf = computeReviewConfidence(review);
+
+  const selectedProviders = draft.providers ?? [];
+  const lockedFields = draft.locked_fields ?? extras.lockedFields;
+  const providerList =
+    availableProviders && availableProviders.length > 0 ? availableProviders : FALLBACK_PROVIDERS;
 
   const oldPath = review.source_dir
     ? `${review.source_dir.replace(/\/+$/, '')}/${review.source_name}`
@@ -157,34 +211,59 @@ export function InboxPreviewPanel({
     categories,
   );
 
-  const displayCode = isMetatube
+  const displayCode = isNumberScrape
     ? `${draft.number.trim() || norm.effectiveNumber || '待识别'}${activeSuffix}`
     : isTpdb
       ? (movie?.number || studio || '').trim()
       : '';
   const displayTitle = isScrape
-    ? movie?.title || draft.title.trim() || (isTpdb ? '未匹配 TPDB 场景' : '未匹配 MetaTube 片名')
+    ? movie?.title || draft.title.trim() || (isTpdb ? '未匹配 TPDB 场景' : '未匹配多源刮削片名')
     : draft.title.trim() || movie?.title || review.manual_title || review.source_name;
   const candidateLabel =
     isTpdb || movie?.provider?.toUpperCase() === 'TPDB'
       ? 'TPDB 候选源（点击切换）'
-      : isMetatube
-        ? 'MetaTube 候选源（点击切换）'
-        : '刮削候选源（点击切换）';
+      : isScrape
+        ? '多源刮削候选（点击切换）'
+        : '其他匹配';
+
+  const previewPosterSrc =
+    extras.hdPosterUrl ||
+    extras.posterUrl ||
+    movie?.cover_url ||
+    movie?.thumb_url ||
+    undefined;
+
+  const toggleProvider = (providerId: string) => {
+    const upper = providerId.toUpperCase();
+    const cur = new Set(selectedProviders.map((p) => p.toUpperCase()));
+    if (cur.has(upper)) cur.delete(upper);
+    else cur.add(upper);
+    onDraftChange({ providers: Array.from(cur) }, draft);
+  };
+
+  const toggleLockedField = (fieldId: string) => {
+    const key = fieldId.trim().toLowerCase();
+    const cur = new Set(lockedFields.map((f) => f.trim().toLowerCase()));
+    if (cur.has(key)) cur.delete(key);
+    else cur.add(key);
+    onDraftChange({ locked_fields: Array.from(cur) }, draft);
+  };
+
+  const lockedSet = new Set(lockedFields.map((f) => f.trim().toLowerCase()));
 
   const bodyContent = (
     <>
       {/* 1. Scrape / Media Preview Card */}
-      <div className="stitch-metatube-card">
-        <div className="stitch-metatube-poster">
+      <div className="stitch-scrape-card">
+        <div className="stitch-scrape-poster">
           <CoverArt
             variant="banner"
-            src={movie?.cover_url || undefined}
+            src={previewPosterSrc}
             provider={hasScrapeInfo ? movie?.provider : undefined}
             movieId={hasScrapeInfo ? movie?.id : undefined}
             kind="primary"
             code={
-              isMetatube
+              isNumberScrape
                 ? norm.effectiveNumber || catMeta.name
                 : isTpdb
                   ? movie?.number || catMeta.name
@@ -195,10 +274,10 @@ export function InboxPreviewPanel({
           />
         </div>
 
-        <div className="stitch-metatube-info">
+        <div className="stitch-scrape-info">
           <div className="u-grid u-gap-1">
             <div className="u-flex u-items-center u-justify-between u-gap-2 u-wrap">
-              <div className="u-flex u-items-center u-gap-2">
+              <div className="u-flex u-items-center u-gap-2 u-wrap">
                 {displayCode ? (
                   <span className="stitch-pill is-brand mono">{displayCode}</span>
                 ) : null}
@@ -208,6 +287,11 @@ export function InboxPreviewPanel({
                     {p}
                   </Badge>
                 ))}
+                {movie?.score && movie.score > 0 ? (
+                  <Badge variant="ok" className="tnum">
+                    ★ {Number(movie.score).toFixed(1)}
+                  </Badge>
+                ) : null}
               </div>
               {hasScrapeInfo ? (
                 <span className="t-meta">
@@ -220,17 +304,22 @@ export function InboxPreviewPanel({
             <div className="t-section u-break-word" title={displayTitle}>
               {displayTitle}
             </div>
+            {extras.originalTitle && extras.originalTitle !== displayTitle ? (
+              <div className="t-meta u-break-word" title={extras.originalTitle}>
+                原标题：{extras.originalTitle}
+              </div>
+            ) : null}
             <div className="t-meta mono trunc" title={review.source_name}>
               {review.source_name}
             </div>
           </div>
 
           {hasScrapeInfo ? (
-            <div className="stitch-metatube-meta-grid">
+            <div className="stitch-scrape-meta-grid">
               <div>
                 <div className="t-label">演员</div>
                 <div className="t-item trunc" title={actors.join('、')}>
-                  {actors.length > 0 ? actors.slice(0, 3).join('、') : '—'}
+                  {actors.length > 0 ? actors.slice(0, 4).join('、') : '—'}
                 </div>
               </div>
               <div>
@@ -244,19 +333,67 @@ export function InboxPreviewPanel({
         </div>
       </div>
 
+      {/* 冲突与告警提示 */}
       {review.reason ? (
-        <div className="u-flex u-items-center u-gap-2">
-          <Badge variant="warn">{review.reason}</Badge>
-        </div>
+        extras.hasConflict ? (
+          <Callout tone="danger" title="候选冲突 / 需人工确认">
+            <span>{review.reason}</span>
+          </Callout>
+        ) : (
+          <div className="u-flex u-items-center u-gap-2 u-wrap">
+            <Badge variant="warn">{review.reason}</Badge>
+          </div>
+        )
       ) : null}
 
-      {/* 2. Candidate Selector */}
+      {extras.warnings.length > 0 ? (
+        <Callout tone="warn" title={`刮削告警 (${extras.warnings.length})`}>
+          <ul className="u-m-0 u-grid u-gap-1" style={{ paddingLeft: '1rem' }}>
+            {extras.warnings.map((w, i) => (
+              <li key={`${i}-${w}`} className="u-break-word">
+                {w}
+              </li>
+            ))}
+          </ul>
+        </Callout>
+      ) : null}
+
+      {/* 简介与标签预览（译文 vs 原文） */}
+      {extras.summary || extras.tags.length > 0 || (movie?.genres?.length ?? 0) > 0 ? (
+        <Stack gap="2">
+          {extras.summary ? (
+            <div className="t-meta u-break-word">
+              {extras.summary.length > 180
+                ? `${extras.summary.slice(0, 180)}…`
+                : extras.summary}
+              {extras.originalSummary && extras.originalSummary !== extras.summary ? (
+                <div className="u-muted u-mt-1" title={extras.originalSummary}>
+                  原文：{extras.originalSummary.length > 120 ? `${extras.originalSummary.slice(0, 120)}…` : extras.originalSummary}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          {extras.tags.length > 0 || (movie?.genres?.length ?? 0) > 0 ? (
+            <Cluster gap="1">
+              {Array.from(new Set([...(movie?.genres ?? []), ...extras.tags]))
+                .slice(0, 8)
+                .map((tag) => (
+                  <span key={tag} className="badge">
+                    {tag}
+                  </span>
+                ))}
+            </Cluster>
+          ) : null}
+        </Stack>
+      ) : null}
+
+      {/* 2. Multi-source Candidate Selector */}
       {norm.candidates.length > 0 ? (
         <Stack gap="2">
           <span className="t-label">{candidateLabel}</span>
           <div
             role="group"
-            aria-label="MetaTube 匹配候选"
+            aria-label="多源刮削匹配候选"
             className="u-grid-auto u-gap-2"
           >
             {norm.candidates.map((cand) => {
@@ -300,9 +437,109 @@ export function InboxPreviewPanel({
         </Stack>
       ) : null}
 
-      {/* 3. Dynamic Override Form */}
+      {/* 3. FieldTraces 多源字段溯源与锁定 */}
+      {extras.fieldTraces.length > 0 ? (
+        <Stack gap="2">
+          <div className="u-flex u-items-center u-justify-between u-gap-2">
+            <button
+              type="button"
+              className="stitch-link-btn"
+              onClick={() => setShowTraces((v) => !v)}
+            >
+              {showTraces ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              字段来源溯源 ({extras.fieldTraces.length})
+              {lockedFields.length > 0 ? ` · 已锁定 ${lockedFields.length}` : ''}
+            </button>
+            {extras.providerTraces.length > 0 ? (
+              <span className="t-meta tnum">
+                数据源响应 {extras.providerTraces.filter((t) => t.ok).length}/
+                {extras.providerTraces.length}
+              </span>
+            ) : null}
+          </div>
+
+          {showTraces ? (
+            <div className="stitch-trace-grid" data-testid="review-field-traces">
+              {extras.fieldTraces.map((trace) => {
+                const isLocked = lockedSet.has(trace.field.trim().toLowerCase());
+                const hasDiffTrans =
+                  Boolean(trace.original_value) &&
+                  Boolean(trace.translated_value) &&
+                  trace.original_value !== trace.translated_value;
+                return (
+                  <div key={trace.field} className="stitch-trace-card">
+                    <div className="stitch-trace-head">
+                      <span className="u-inline-flex u-items-center u-gap-1 u-min-w-0">
+                        <strong className="t-label">{fieldTraceLabel(trace.field)}</strong>
+                        {trace.provider ? (
+                          <span className="badge b-accent mono">{trace.provider}</span>
+                        ) : null}
+                        {trace.source_url && /^https?:\/\//i.test(trace.source_url) ? (
+                          <a
+                            href={trace.source_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="t-meta"
+                            title={trace.source_url}
+                            aria-label={`查看 ${fieldTraceLabel(trace.field)} 来源页面`}
+                          >
+                            <ExternalLink size={12} aria-hidden="true" />
+                          </a>
+                        ) : null}
+                      </span>
+                      <button
+                        type="button"
+                        className="stitch-lock-btn"
+                        aria-pressed={isLocked}
+                        disabled={isBusy}
+                        title={isLocked ? '点击解锁该字段，下次重刮将覆盖' : '点击锁定该字段，下次重刮保持不变'}
+                        onClick={() => toggleLockedField(trace.field)}
+                      >
+                        {isLocked ? <Lock size={11} /> : <Unlock size={11} />}
+                        {isLocked ? '已锁定' : '锁定'}
+                      </button>
+                    </div>
+
+                    {hasDiffTrans ? (
+                      <div className="t-meta u-grid u-gap-1">
+                        <span className="trunc" title={trace.translated_value}>
+                          译：{trace.translated_value}
+                        </span>
+                        <span className="trunc u-muted" title={trace.original_value}>
+                          原：{trace.original_value}
+                        </span>
+                      </div>
+                    ) : trace.original_value || trace.translated_value ? (
+                      <div
+                        className="t-meta trunc"
+                        title={trace.translated_value || trace.original_value}
+                      >
+                        {trace.translated_value || trace.original_value}
+                      </div>
+                    ) : null}
+
+                    {trace.reason ? (
+                      <div className="t-meta u-muted trunc" title={trace.reason}>
+                        {trace.reason}
+                      </div>
+                    ) : null}
+
+                    {trace.candidates && trace.candidates.length > 1 ? (
+                      <div className="t-meta u-muted trunc" title={trace.candidates.map((c) => `${c.provider}: ${c.value}`).join('\n')}>
+                        多源候选：{trace.candidates.map((c) => c.provider).join(' / ')}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </Stack>
+      ) : null}
+
+      {/* 4. Dynamic Override Form + 高级重刮控制（URL / 数据源勾选 / 手动标题 / 字段锁定） */}
       <div className="u-grid u-gap-3">
-        <div className={isMetatube ? 'stitch-review-form-3' : 'stitch-review-form-2'}>
+        <div className={isNumberScrape ? 'stitch-review-form-3' : 'stitch-review-form-2'}>
           <label className="kk-field">
             <span className="t-label">目标类型</span>
             <select
@@ -310,7 +547,19 @@ export function InboxPreviewPanel({
               value={draft.type}
               disabled={isBusy}
               aria-label="目标类型"
-              onChange={(e) => onDraftChange({ type: e.target.value }, draft)}
+              onChange={(e) => {
+                const nextType = e.target.value;
+                const nextMeta = getMeta(nextType);
+                const autoFallbackTitle = review.source_name.replace(/\.[^.]+$/, '').trim();
+                const shouldClearAutoTitle =
+                  isNumberScrapeCategory(nextMeta) &&
+                  !review.manual_title?.trim() &&
+                  draft.title.trim() === autoFallbackTitle;
+                onDraftChange(
+                  shouldClearAutoTitle ? { type: nextType, title: '' } : { type: nextType },
+                  draft,
+                );
+              }}
             >
               <option value="">待分类（未指定）</option>
               {categories.map((cat) => (
@@ -325,7 +574,7 @@ export function InboxPreviewPanel({
             </select>
           </label>
 
-          {isMetatube ? (
+          {isNumberScrape ? (
             <>
               <label className="kk-field">
                 <span className="t-label">番号</span>
@@ -381,7 +630,7 @@ export function InboxPreviewPanel({
                       ? `输入${catMeta.name}整理标题…`
                       : '先选择目标类型，或输入标题关键词…'
                 }
-                aria-label={isTpdb ? 'TPDB 搜索标题' : '片名微调'}
+                aria-label={isTpdb ? 'TPDB 搜索标题' : '手动标题'}
                 onChange={(e) => onDraftChange({ title: e.target.value }, draft)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !isBusy) onRescrape();
@@ -399,14 +648,151 @@ export function InboxPreviewPanel({
               className="input"
               value={movie?.title || ''}
               readOnly
-              placeholder={isTpdb ? '等待 TPDB 场景匹配结果' : '等待 MetaTube 刮削片名'}
+              placeholder={isTpdb ? '等待 TPDB 场景匹配结果' : '等待多源刮削片名'}
               aria-label="片名预览"
             />
           </label>
         ) : null}
+
+        {/* 高级重刮控制栏：指定详情页链接 (url)、数据源勾选 (providers)、手动标题、锁定字段 */}
+        {isPending ? (
+          <div>
+            <button
+              type="button"
+              className="stitch-link-btn"
+              data-testid="review-advanced-toggle"
+              onClick={() => setShowAdvancedRescrape((v) => !v)}
+            >
+              {showAdvancedRescrape ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              精准重刮选项（指定详情页链接 / 勾选数据源 / 字段锁定）
+              {selectedProviders.length > 0 ? ` · ${selectedProviders.length} 源` : ''}
+              {lockedFields.length > 0 ? ` · ${lockedFields.length} 锁` : ''}
+            </button>
+
+            {showAdvancedRescrape ? (
+              <div className="stitch-rescrape-advanced u-mt-2" data-testid="review-rescrape-advanced">
+                <label className="kk-field">
+                  <span className="t-label u-inline-flex u-items-center u-gap-1">
+                    <Link2 size={12} aria-hidden="true" />
+                    指定详情页链接（可选，留空按番号/关键词刮削）
+                  </span>
+                  <div className="u-flex u-items-center u-gap-2">
+                    <input
+                      type="url"
+                      className="input mono u-flex-1"
+                      value={draft.url ?? ''}
+                      disabled={isBusy}
+                      placeholder="https://www.javbus.com/... 或 https://www.dmm.co.jp/..."
+                      aria-label="指定详情页链接"
+                      onChange={(e) => onDraftChange({ url: e.target.value }, draft)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !isBusy) onRescrape();
+                      }}
+                    />
+                    {(draft.url ?? '').trim() ? (
+                      <Button
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() => onRescrape({ url: (draft.url ?? '').trim() })}
+                      >
+                        按链接刮削
+                      </Button>
+                    ) : null}
+                  </div>
+                </label>
+
+                {isNumberScrape ? (
+                  <label className="kk-field">
+                    <span className="t-label">手动标题覆盖（可选）</span>
+                    <input
+                      type="text"
+                      className="input"
+                      value={draft.title}
+                      disabled={isBusy}
+                      placeholder="留空则使用刮削片名"
+                      aria-label="手动标题覆盖"
+                      onChange={(e) => onDraftChange({ title: e.target.value }, draft)}
+                    />
+                  </label>
+                ) : null}
+
+                <div className="kk-field">
+                  <div className="u-flex u-items-center u-justify-between u-gap-2">
+                    <span className="t-label">数据源勾选（留空使用全局优先级）</span>
+                    {selectedProviders.length > 0 ? (
+                      <button
+                        type="button"
+                        className="stitch-link-btn"
+                        disabled={isBusy}
+                        onClick={() => onDraftChange({ providers: [] }, draft)}
+                      >
+                        清空重选
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="stitch-provider-chips" role="group" aria-label="勾选刮削数据源">
+                    {providerList.map((prov) => {
+                      const pressed = selectedProviders.some(
+                        (p) => p.toUpperCase() === prov.id.toUpperCase(),
+                      );
+                      return (
+                        <button
+                          key={prov.id}
+                          type="button"
+                          className="stitch-provider-chip"
+                          aria-pressed={pressed}
+                          disabled={isBusy}
+                          title={prov.enabled ? `${prov.name}（已启用）` : `${prov.name}（全局未启用，勾选可强制本次使用）`}
+                          onClick={() => toggleProvider(prov.id)}
+                        >
+                          {prov.name}
+                          {!prov.enabled ? <span className="u-muted">*</span> : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="kk-field">
+                  <div className="u-flex u-items-center u-justify-between u-gap-2">
+                    <span className="t-label">锁定字段（重刮时保留现有值不被覆盖）</span>
+                    {lockedFields.length > 0 ? (
+                      <button
+                        type="button"
+                        className="stitch-link-btn"
+                        disabled={isBusy}
+                        onClick={() => onDraftChange({ locked_fields: [] }, draft)}
+                      >
+                        全部解锁
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="stitch-provider-chips" role="group" aria-label="锁定元数据字段">
+                    {LOCKABLE_FIELD_OPTIONS.map((f) => {
+                      const pressed = lockedSet.has(f.id);
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          className="stitch-lock-btn"
+                          aria-pressed={pressed}
+                          disabled={isBusy}
+                          onClick={() => toggleLockedField(f.id)}
+                        >
+                          {pressed ? <Lock size={11} /> : <Unlock size={11} />}
+                          {f.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
-      {/* 4. Before / After Move Path Diff */}
+      {/* 5. Before / After Move Path Diff + 文件保留/保护/清理明细 */}
       <div className="stitch-diff-box" data-testid="review-path-diff">
         <div className="u-flex u-items-center u-justify-between u-gap-2">
           <span className="t-label">整理路径预览</span>
@@ -426,23 +812,107 @@ export function InboxPreviewPanel({
         </div>
 
         <div className="stitch-diff-summary">
-          <span className="u-inline-flex u-items-center u-gap-1 u-accent" title={targetFiles.join('\n')}>
-            <CheckCircle2 size={14} aria-hidden="true" />
-            保留文件 {targetFiles.length} 项
-            {totalSize > 0 ? ` (${formatBytes(totalSize)})` : ''}
-          </span>
-          {norm.deletedFiles.length > 0 ? (
-            <span
-              className="u-inline-flex u-items-center u-gap-1 u-danger"
-              title={norm.deletedFiles.join('\n')}
-            >
-              <Trash2 size={14} aria-hidden="true" />
-              清理广告/冗余 ({norm.deletedFiles.length} 项)
+          <span
+            className="u-inline-flex u-items-center u-gap-2 u-wrap"
+            title={targetFiles.join('\n')}
+          >
+            <span className="u-inline-flex u-items-center u-gap-1 u-accent">
+              <CheckCircle2 size={14} aria-hidden="true" />
+              保留 {filesMeta.videos.length} 视频
+              {filesMeta.subtitles.length > 0 ? ` · ${filesMeta.subtitles.length} 字幕` : ''}
+              {filesMeta.attachments.length > 0 ? ` · ${filesMeta.attachments.length} 附件` : ''}
+              {totalSize > 0 ? ` (${formatBytes(totalSize)})` : ''}
             </span>
-          ) : (
-            <span className="t-meta">无冗余文件</span>
-          )}
+            {filesMeta.protectedFiles.length > 0 ? (
+              <span
+                className="u-inline-flex u-items-center u-gap-1 u-warn"
+                title={filesMeta.protectedFiles.map((f) => f.name).join('\n')}
+              >
+                <ShieldAlert size={14} aria-hidden="true" />
+                受保护文件 {filesMeta.protectedFiles.length} 项
+              </span>
+            ) : null}
+          </span>
+
+          <span className="u-inline-flex u-items-center u-gap-2">
+            {norm.deletedFiles.length > 0 ? (
+              <span
+                className="u-inline-flex u-items-center u-gap-1 u-danger"
+                title={norm.deletedFiles.join('\n')}
+              >
+                <Trash2 size={14} aria-hidden="true" />
+                清理冗余 {norm.deletedFiles.length} 项
+              </span>
+            ) : (
+              <span className="t-meta">无冗余文件</span>
+            )}
+            <button
+              type="button"
+              className="stitch-link-btn"
+              onClick={() => setShowFileDetails((v) => !v)}
+            >
+              {showFileDetails ? '收起明细' : '文件明细'}
+            </button>
+          </span>
         </div>
+
+        {showFileDetails || filesMeta.protectedFiles.length > 0 ? (
+          <div className="stitch-file-buckets" data-testid="review-file-buckets">
+            <div className="stitch-file-bucket">
+              <span className="t-label u-accent">
+                保留视频 / 字幕 / 附件 ({targetFiles.length})
+              </span>
+              <ul className="stitch-file-list">
+                {filesMeta.videos.map((f) => (
+                  <li key={`v-${f}`} title={f}>
+                    [视频] {f}
+                  </li>
+                ))}
+                {filesMeta.subtitles.map((f) => (
+                  <li key={`s-${f}`} title={f}>
+                    [字幕] {f}
+                  </li>
+                ))}
+                {filesMeta.attachments.map((f) => (
+                  <li key={`a-${f}`} title={f}>
+                    [附件] {f}
+                  </li>
+                ))}
+                {targetFiles.length === 0 ? <li className="u-muted">—</li> : null}
+              </ul>
+            </div>
+
+            {filesMeta.protectedFiles.length > 0 ? (
+              <div className="stitch-file-bucket">
+                <span className="t-label u-warn">
+                  受保护未知文件 ({filesMeta.protectedFiles.length})
+                </span>
+                <ul className="stitch-file-list">
+                  {filesMeta.protectedFiles.map((f) => (
+                    <li key={`p-${f.name}`} title={`${f.name}${f.size ? ` (${formatBytes(f.size)})` : ''}`}>
+                      [保护] {f.name}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            {filesMeta.deleted.length > 0 ? (
+              <div className="stitch-file-bucket">
+                <span className="t-label u-danger">
+                  待清理广告/冗余 ({filesMeta.deleted.length})
+                </span>
+                <ul className="stitch-file-list">
+                  {filesMeta.deleted.map((f) => (
+                    <li key={`d-${f}`} title={f}>
+                      [清理] {f}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </>
   );
@@ -502,7 +972,7 @@ export function InboxPreviewPanel({
               data-testid="review-confirm-btn"
               onClick={onLiveOrganize}
             >
-              确认入库
+              开始整理
             </Button>
           </>
         ) : review.status === 'dismissed' && onRestore ? (
@@ -573,11 +1043,11 @@ export function InboxUnscrapedInspector({
   const catMeta = getMeta(draft.type);
   const isUnclassified = !draft.type.trim();
   const isScrape = !isUnclassified && catMeta.pipeline === 'scrape';
-  const isMetatube = isScrape && catMeta.scraper === 'metatube';
+  const isNumberScrape = isScrape && isNumberScrapeCategory(catMeta);
   const isTpdb = isScrape && catMeta.scraper === 'tpdb';
   const isDismissed = entry.review_status === 'dismissed';
-  const guessSuffix = isMetatube ? compactSuffixBadge(entry.guess_suffix) : null;
-  const code = entry.guess_number || (isMetatube ? '待识别' : catMeta.name);
+  const guessSuffix = isNumberScrape ? compactSuffixBadge(entry.guess_suffix) : null;
+  const code = entry.guess_number || (isNumberScrape ? '待识别' : catMeta.name);
 
   return (
     <div className="panel-body">
@@ -604,7 +1074,12 @@ export function InboxUnscrapedInspector({
                 <span title={guessSuffix.title}>{guessSuffix.text}</span>
               </Badge>
             ) : null}
-            {entry.settling ? <Badge variant="warn">静置中</Badge> : null}
+            {entry.settling ? (
+              <Badge variant="warn">
+                <AlertTriangle size={11} aria-hidden="true" />
+                静置中
+              </Badge>
+            ) : null}
           </div>
         ) : null}
         <div className="t-item u-break-word">
@@ -641,9 +1116,9 @@ export function InboxUnscrapedInspector({
 
         <label className="kk-field">
           <span className="t-label">
-            {isMetatube ? '番号' : isTpdb ? '标题 / 搜索关键词' : '整理标题'}
+            {isNumberScrape ? '番号' : isTpdb ? '标题 / 搜索关键词' : '整理标题'}
           </span>
-          {isMetatube ? (
+          {isNumberScrape ? (
             <input
               className="input mono"
               type="text"
@@ -686,7 +1161,7 @@ export function InboxUnscrapedInspector({
               disabled={isBusy}
               onClick={onPrepare}
             >
-              刮削预览
+              预览
             </Button>
           </div>
         ) : null}
@@ -769,7 +1244,7 @@ export function InboxUnscrapedInspector({
               disabled={isBusy || engineRunning}
               onClick={onLiveOrganize}
             >
-              确认入库
+              开始整理
             </Button>
           </>
         )}

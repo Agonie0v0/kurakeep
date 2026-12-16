@@ -23,14 +23,13 @@ const MODE_OPTIONS = [
 ] as const satisfies readonly { value: ThemeMode; label: string }[];
 
 const DENSITY_OPTIONS = [
-  { value: 'modern', label: '现代' },
+  { value: 'modern', label: '标准' },
   { value: 'compact', label: '紧凑' },
 ] as const satisfies readonly { value: UIDensity; label: string }[];
 
 export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
   const {
     appearance,
-    resolvedScheme,
     activePreset,
     setMode,
     selectPreset,
@@ -48,8 +47,6 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
       (GLASS_OPACITY_MAX - GLASS_OPACITY_MIN)) *
     100;
   const activeMeta = THEME_PRESETS.find((p) => p.id === activePreset);
-  const targetLiquidPreset =
-    resolvedScheme === 'dark' ? 'liquid-dark' : 'liquid-glass';
   const customAccent = appearance.customAccent.toLowerCase();
   const isPresetAccent = ACCENT_SWATCHES.some(
     (sw) => sw.color.toLowerCase() === customAccent,
@@ -73,13 +70,8 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
       <div className="appearance-preset-grid" role="group" aria-label="主题预设">
         {THEME_PRESETS.map((preset) => {
           const selected = activePreset === preset.id;
-          const isDark = preset.scheme === 'dark';
-          const chromeBg = isDark
-            ? 'oklch(0.24 0.025 262 / 0.85)'
-            : 'oklch(1 0 0 / 0.88)';
-          const cardInnerBg = isDark
-            ? 'oklch(0.3 0.035 262 / 0.72)'
-            : 'oklch(1 0 0 / 0.72)';
+          const chromeBg = `color-mix(in srgb, ${preset.preview.surface} 86%, transparent)`;
+          const cardInnerBg = `color-mix(in srgb, ${preset.preview.surface} 72%, transparent)`;
 
           return (
             <button
@@ -87,6 +79,7 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
               type="button"
               className="appearance-preset-card"
               aria-pressed={selected}
+              title={`${preset.name} · ${preset.subtitle}`}
               data-testid={`theme-${preset.id}`}
               onClick={() => selectPreset(preset.id)}
             >
@@ -131,7 +124,7 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
       <div className="appearance-control-bar">
         <div className="appearance-opacity-ctl">
           <label className="appearance-ctl-label" htmlFor="appearance-glass-opacity">
-            玻璃透明度
+            界面透明度
           </label>
           <input
             id="appearance-glass-opacity"
@@ -140,22 +133,14 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
             min={Math.round(GLASS_OPACITY_MIN * 100)}
             max={Math.round(GLASS_OPACITY_MAX * 100)}
             step={1}
-            aria-label="玻璃透明度调节"
+            aria-label="界面透明度"
             value={opacityPct}
             disabled={!isLiquid}
             style={{ '--range-pct': `${sliderPct.toFixed(1)}%` } as CSSProperties}
             onChange={(e) => setGlassOpacity(Number(e.target.value) / 100)}
           />
           <span className="appearance-opacity-val">{opacityPct}%</span>
-          {!isLiquid ? (
-            <button
-              type="button"
-              className="chip"
-              onClick={() => selectPreset(targetLiquidPreset)}
-            >
-              切换琉璃生效
-            </button>
-          ) : null}
+          {!isLiquid && <span className="t-meta">此主题使用纯色背景</span>}
         </div>
 
         <span className="appearance-ctl-sep" aria-hidden="true" />
@@ -173,13 +158,13 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
         <span className="appearance-ctl-sep" aria-hidden="true" />
 
         <div className="appearance-ctl-group">
-          <span className="appearance-ctl-label">环境光斑</span>
+          <span className="appearance-ctl-label">背景光效</span>
           <button
             type="button"
             role="switch"
             className="switch"
             aria-checked={appearance.ambientGlow}
-            aria-label="环境光斑"
+            aria-label="背景光效"
             onClick={() => setAmbientGlow(!appearance.ambientGlow)}
           >
             <i />
@@ -226,8 +211,9 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
               aria-label="自定义强调色"
               value={
                 appearance.customAccent ||
+                activeMeta?.accentHex ||
                 activeMeta?.preview.accent ||
-                '#3b6fe4'
+                '#087d72'
               }
               onChange={(e) => setCustomAccent(e.target.value)}
             />

@@ -11,37 +11,40 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
-	"github.com/Agonie0v0/kurakeep/internal/metatube"
 )
 
 type dashboardProbeCacheEntry struct {
 	fingerprint string
 	storageOK   bool
-	metatubeOK  bool
+	scraperOK   bool
 	expiresAt   int64
 }
 
 type dashboardResponse struct {
-	Status     engine.SystemStatus `json:"status"`
-	Totals     db.Totals           `json:"totals"`
-	Daily14d   []db.DailyStat      `json:"daily_14d"`
-	Recent     []db.HistoryItem    `json:"recent"`
-	StorageOK  bool                `json:"storage_ok"`
-	MetaTubeOK bool                `json:"metatube_ok"`
+	Status         engine.SystemStatus `json:"status"`
+	Totals         db.Totals           `json:"totals"`
+	Daily14d       []db.DailyStat      `json:"daily_14d"`
+	Recent         []db.HistoryItem    `json:"recent"`
+	StorageOK      bool                `json:"storage_ok"`
+	ScraperOK      bool                `json:"scraper_ok"`
+	ScraperEnabled bool                `json:"scraper_enabled"`
+	ProvidersCount int                 `json:"providers_count"`
 }
 
 type panelResponse struct {
 	db.PanelStats
-	Status          engine.SystemStatus     `json:"status"`
-	Backend         string                  `json:"backend"`
-	MetaTubeEnabled bool                    `json:"metatube_enabled"`
-	EmbyEnabled     bool                    `json:"emby_enabled"`
-	Categories      []config.CategoryConfig `json:"categories"`
+	Status            engine.SystemStatus     `json:"status"`
+	Backend           string                  `json:"backend"`
+	StorageConfigured bool                    `json:"storage_configured"`
+	ScraperEnabled    bool                    `json:"scraper_enabled"`
+	ProvidersCount    int                     `json:"providers_count"`
+	EmbyEnabled       bool                    `json:"emby_enabled"`
+	Categories        []config.CategoryConfig `json:"categories"`
 }
 
 type panelConnections struct {
-	StorageOK  bool `json:"storage_ok"`
-	MetaTubeOK bool `json:"metatube_ok"`
+	StorageOK bool `json:"storage_ok"`
+	ScraperOK bool `json:"scraper_ok"`
 }
 
 func (s *Server) handleGetStatus(w http.ResponseWriter, _ *http.Request) {
@@ -57,13 +60,16 @@ func (s *Server) handleGetPanel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "读取面板统计失败，请刷新重试")
 		return
 	}
+	st := s.engine.StatusWithConfig(cfg)
 	writeJSON(w, http.StatusOK, panelResponse{
-		PanelStats:      stats,
-		Status:          s.engine.StatusWithConfig(cfg),
-		Backend:         cfg.Backend,
-		MetaTubeEnabled: cfg.MetaTube.Enabled,
-		EmbyEnabled:     cfg.Emby.Enabled,
-		Categories:      cfg.Categories,
+		PanelStats:        stats,
+		Status:            st,
+		Backend:           cfg.Backend,
+		StorageConfigured: hasStorageCreds(cfg),
+		ScraperEnabled:    cfg.Scraper.Enabled,
+		ProvidersCount:    st.ProvidersCount,
+		EmbyEnabled:       cfg.Emby.Enabled,
+		Categories:        cfg.Categories,
 	})
 }
 
@@ -108,13 +114,34 @@ func (s *Server) handleGetDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, dashboardResponse{
-		Status:     status,
-		Totals:     stats.Totals,
-		Daily14d:   stats.Daily14d,
-		Recent:     recent,
-		StorageOK:  connections.StorageOK,
-		MetaTubeOK: connections.MetaTubeOK,
+		Status:         status,
+		Totals:         stats.Totals,
+		Daily14d:       stats.Daily14d,
+		Recent:         recent,
+		StorageOK:      connections.StorageOK,
+		ScraperOK:      connections.ScraperOK,
+		ScraperEnabled: status.ScraperEnabled,
+		ProvidersCount: status.ProvidersCount,
 	})
+}
+
+func countEnabledScraperProviders(cfg config.AppConfig) int {
+	seen := make(map[string]bool)
+	provs := cfg.Scraper.Providers
+	if len(provs) == 0 {
+		provs = config.DefaultBuiltinProviders()
+	}
+	for id, p := range provs {
+		if p.Enabled {
+			seen[strings.ToUpper(strings.TrimSpace(id))] = true
+		}
+	}
+	for _, cp := range cfg.Scraper.CustomPlugins {
+		if cp.Enabled {
+			seen[strings.ToUpper(strings.TrimSpace(cp.ID))] = true
+		}
+	}
+	return len(seen)
 }
 
 func (s *Server) dashboardConnections(ctx context.Context) (panelConnections, error) {
@@ -124,9 +151,9 @@ func (s *Server) dashboardConnections(ctx context.Context) (panelConnections, er
 	}
 
 	var (
-		storageOK  bool
-		metatubeOK bool
-		cacheHit   bool
+		storageOK bool
+		scraperOK bool
+		cacheHit  bool
 	)
 	ttlSec := diagnosticsTTLSec(cfg)
 	fp := diagnosticsConfigFingerprint(cfg)
@@ -135,22 +162,24 @@ func (s *Server) dashboardConnections(ctx context.Context) (panelConnections, er
 	s.diagMu.Lock()
 	if ttlSec > 0 && s.diagCache != nil && s.diagCache.fingerprint == fp && nowUnix < s.diagCache.expiresAt {
 		storageOK = s.diagCache.resp.Storage.OK
-		metatubeOK = s.diagCache.resp.MetaTubeService.OK
+		scraperOK = s.diagCache.resp.Scraper.OK
 		cacheHit = true
 	} else if ttlSec > 0 && s.dashProbeCache != nil && s.dashProbeCache.fingerprint == fp && nowUnix < s.dashProbeCache.expiresAt {
 		storageOK = s.dashProbeCache.storageOK
-		metatubeOK = s.dashProbeCache.metatubeOK
+		scraperOK = s.dashProbeCache.scraperOK
 		cacheHit = true
 	}
 	startEpoch := s.diagEpoch
 	s.diagMu.Unlock()
 
+	// Never issue external scrape requests on dashboard page loads. Built-in scraper readiness
+	// reflects local engine configuration; live provider probing runs via POST /api/diagnostics/check.
 	if !cacheHit {
-		var wg sync.WaitGroup
-		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
-
-		if hasStorageCreds(cfg) {
+		scraperOK = cfg.Scraper.Enabled && countEnabledScraperProviders(cfg) > 0
+		if cfg.Backend != config.Backend115 && hasStorageCreds(cfg) {
+			var wg sync.WaitGroup
+			probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -165,20 +194,8 @@ func (s *Server) dashboardConnections(ctx context.Context) (panelConnections, er
 					storageOK = true
 				}
 			}()
+			wg.Wait()
 		}
-
-		if cfg.MetaTube.Enabled && strings.TrimSpace(cfg.MetaTube.BaseURL) != "" {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				mt := metatube.NewClientFromConfig(cfg.MetaTube)
-				if _, testErr := mt.TestConnection(probeCtx); testErr == nil {
-					metatubeOK = true
-				}
-			}()
-		}
-
-		wg.Wait()
 
 		if ttlSec > 0 && ctx.Err() == nil {
 			checkedAt := time.Now().Unix()
@@ -187,7 +204,7 @@ func (s *Server) dashboardConnections(ctx context.Context) (panelConnections, er
 				s.dashProbeCache = &dashboardProbeCacheEntry{
 					fingerprint: fp,
 					storageOK:   storageOK,
-					metatubeOK:  metatubeOK,
+					scraperOK:   scraperOK,
 					expiresAt:   checkedAt + int64(ttlSec),
 				}
 			}
@@ -195,13 +212,15 @@ func (s *Server) dashboardConnections(ctx context.Context) (panelConnections, er
 		}
 	}
 
-	return panelConnections{StorageOK: storageOK, MetaTubeOK: metatubeOK}, nil
+	return panelConnections{StorageOK: storageOK, ScraperOK: scraperOK}, nil
 }
 
 func hasStorageCreds(cfg config.AppConfig) bool {
 	switch strings.ToLower(strings.TrimSpace(cfg.Backend)) {
 	case config.Backend115:
 		return strings.TrimSpace(cfg.Cookies115) != ""
+	case config.BackendLocal:
+		return strings.TrimSpace(cfg.LocalRoot) != ""
 	case config.BackendCD2, "":
 		return strings.TrimSpace(cfg.Cd2Address) != "" && strings.TrimSpace(cfg.Cd2Token) != ""
 	default:

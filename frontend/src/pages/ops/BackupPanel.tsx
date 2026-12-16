@@ -90,7 +90,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
           keep_count: Math.min(60, Math.max(1, Math.floor(keepCount))),
         },
       });
-      toast.success('自动备份策略已保存');
+      toast.success('自动备份已保存');
       await loadBackups();
     } catch (err) {
       toast.error('保存备份策略失败', err instanceof Error ? err.message : undefined);
@@ -103,7 +103,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
     setCreating(true);
     try {
       const res = await api.createBackup();
-      toast.success('一致性快照已创建', res.item?.name);
+      toast.success('备份已创建', res.item?.name);
       await loadBackups();
     } catch (err) {
       toast.error('创建备份失败', err instanceof Error ? err.message : undefined);
@@ -120,7 +120,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
       toast.success(
         '数据库已安全恢复',
         res.pre_restore_backup
-          ? `已留存保底备份：${res.pre_restore_backup}`
+          ? `已自动备份：${res.pre_restore_backup}`
           : res.message,
       );
       setRestoreTarget(null);
@@ -186,7 +186,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
     try {
       const res = await api.importConfig(importMode, importData);
       toast.success(
-        importMode === 'words_only' ? '词表已导入生效' : '全量配置已导入生效',
+        importMode === 'words_only' ? '词表已导入生效' : '全部配置已导入生效',
         res.pre_import_backup ? `已自动留存备份：${res.pre_import_backup}` : undefined,
       );
       setConfirmImport(false);
@@ -207,30 +207,30 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
     <div className="stack" data-testid="ops-backup-page">
       {!embedded ? (
         <PageHeader
-          title="备份与配置迁移"
+          title="备份与恢复"
           meta={data?.backup_dir ? `备份目录：${data.backup_dir}` : undefined}
           actions={
             <Button variant="primary" loading={creating} onClick={() => void handleCreateBackup()}>
               <HardDriveDownload size={14} aria-hidden="true" />
-              立即创建备份
+              立即备份
             </Button>
           }
         />
       ) : (
         <div className="kk-bar">
           <span className="t-meta mono">
-            {data?.backup_dir ? `备份目录：${data.backup_dir}` : '数据库快照与配置迁移'}
+            {data?.backup_dir ? `备份目录：${data.backup_dir}` : ''}
           </span>
           <Button variant="primary" loading={creating} onClick={() => void handleCreateBackup()}>
             <HardDriveDownload size={14} aria-hidden="true" />
-            立即创建备份
+            立即备份
           </Button>
         </div>
       )}
 
-      {/* 自动备份策略 */}
+      {/* 自动备份 */}
       <Panel
-        title="SQLite 一致性自动备份策略"
+        title="自动备份"
         actions={
           <Button size="sm" variant="primary" loading={savingPolicy} onClick={() => void handleSavePolicy()}>
             <Save size={13} aria-hidden="true" />
@@ -240,15 +240,14 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
       >
         <div className="set-row u-pt-0">
           <div className="u-min-w-0">
-            <div className="t-item">启用每日定时一致性备份</div>
-            <div className="t-meta">通过 VACUUM INTO 创建一致性快照，按保留份数自动轮换</div>
+            <div className="t-item">每天备份</div>
           </div>
           <button
             type="button"
             role="switch"
             className="switch"
             aria-checked={autoEnabled}
-            aria-label="启用每日定时一致性备份"
+            aria-label="每天备份"
             onClick={() => setAutoEnabled((v) => !v)}
           >
             <i />
@@ -257,7 +256,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
 
         <div className="field-grid">
           <label className="stack-sm u-gap-1" htmlFor="backup-policy-hour">
-            <span className="t-label">每日执行时间（0–23 点）</span>
+            <span className="t-label">备份时间</span>
             <NumberUnit
               id="backup-policy-hour"
               min={0}
@@ -269,7 +268,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
             />
           </label>
           <label className="stack-sm u-gap-1" htmlFor="backup-policy-keep">
-            <span className="t-label">最多保留份数</span>
+            <span className="t-label">保留份数</span>
             <NumberUnit
               id="backup-policy-keep"
               min={1}
@@ -285,7 +284,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
 
       {/* 快照列表 */}
       <Panel
-        title="本地数据库快照"
+        title="数据库备份"
         badge={<span className="badge tnum">{items.length} 份</span>}
         flush
       >
@@ -299,8 +298,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
             <EmptyState
               compact
               icon={<Archive size={20} />}
-              title="暂无本地备份快照"
-              description="点击右上角「立即创建备份」，可在升级或批量操作前留存当前数据库的一致性副本。"
+              title="暂无备份"
             />
           </div>
         ) : (
@@ -347,12 +345,11 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
       </Panel>
 
       {/* JSON 配置迁移 */}
-      <Panel title="配置与词表 JSON 迁移">
+      <Panel title="配置和词表">
         <div className="kv u-gap-3">
           <div className="opt-row">
             <div>
               <div className="t-item">导出 JSON</div>
-              <div className="t-meta">默认自动脱敏全部 Token、Cookie 与 API Key；也可仅导出三词表与黑名单用于分享</div>
             </div>
             <div className="row-act u-wrap">
               <a
@@ -369,7 +366,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
                 download="kurakeep-config-redacted.json"
               >
                 <Download size={13} aria-hidden="true" />
-                导出脱敏配置
+                导出配置（隐藏密钥）
               </a>
               <Button
                 size="sm"
@@ -377,7 +374,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
                 onClick={() => setConfirmSecretExport(true)}
               >
                 <ShieldAlert size={13} aria-hidden="true" />
-                导出含凭据配置
+                导出配置（含密钥）
               </Button>
             </div>
           </div>
@@ -387,7 +384,6 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
           <div className="opt-row">
             <div>
               <div className="t-item">导入 JSON</div>
-              <div className="t-meta">导入前系统会自动创建一份 pre-import 保底备份，支持随时回退</div>
             </div>
             <Segmented<'words_only' | 'full'>
               ariaLabel="配置导入模式"
@@ -395,7 +391,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
               onChange={setImportMode}
               options={[
                 { value: 'words_only', label: '仅导入词表' },
-                { value: 'full', label: '导入全量配置' },
+                { value: 'full', label: '导入全部配置' },
               ]}
             />
           </div>
@@ -420,7 +416,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
                   variant="primary"
                   onClick={() => setConfirmImport(true)}
                 >
-                  确认导入 ({importMode === 'words_only' ? '仅词表' : '全量配置'})
+                  确认导入 ({importMode === 'words_only' ? '仅词表' : '全部配置'})
                 </Button>
               </>
             ) : (
@@ -437,14 +433,14 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
 
       <ConfirmDialog
         open={restoreTarget !== null}
-        title="确认从快照恢复数据库"
+        title="恢复数据库？"
         tone="danger"
         confirmLabel="确认安全恢复"
         busyLabel="正在恢复数据库…"
         busy={restoring}
         description={
           restoreTarget
-            ? `将从「${restoreTarget.name}」恢复数据库。系统会先暂停整理引擎、校验快照完整性，并自动保留当前库为 pre-restore 备份后再原子替换。`
+            ? `将从「${restoreTarget.name}」恢复数据库。恢复前会暂停整理并备份当前数据。`
             : ''
         }
         onCancel={() => {
@@ -460,7 +456,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
         confirmLabel="确认删除"
         busyLabel="正在删除…"
         busy={deleting}
-        description={`确定永久删除本地备份快照「${deleteTarget?.name ?? ''}」吗？`}
+        description={`确定永久删除备份文件「${deleteTarget?.name ?? ''}」吗？`}
         onCancel={() => {
           if (!deleting) setDeleteTarget(null);
         }}
@@ -469,15 +465,15 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
 
       <ConfirmDialog
         open={confirmSecretExport}
-        title="确认导出含明文凭据的配置"
+        title="导出含密钥的配置？"
         tone="warning"
-        confirmLabel="我了解风险，继续下载"
+        confirmLabel="继续下载"
         description={
           <span className="u-inline-flex u-items-start u-gap-2">
             <span className="kk-callout-icon" aria-hidden="true">
               <AlertTriangle size={16} />
             </span>
-            <span>导出的 JSON 将包含 CD2 Token、115 Cookie、MetaTube Token、Telegram Bot Token、Emby API Key 等明文敏感凭据，仅用于私密迁移，切勿分享给他人。</span>
+            <span>文件含明文登录凭据和 API 密钥。请妥善保管，切勿分享。</span>
           </span>
         }
         onCancel={() => setConfirmSecretExport(false)}
@@ -493,8 +489,8 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
         busy={importing}
         description={
           importMode === 'words_only'
-            ? `将从「${importFileName}」导入三词表与来源黑名单（不会改动存储与凭据），导入前自动创建 pre-import 备份。`
-            : `将从「${importFileName}」导入全量配置（脱敏字段保持原值），导入前自动创建 pre-import 备份。`
+            ? `将从「${importFileName}」导入词表与来源黑名单（不会改动存储与凭据），导入前会自动备份。`
+            : `将从「${importFileName}」导入全部配置（脱敏字段保持原值），导入前会自动备份。`
         }
         onCancel={() => {
           if (!importing) setConfirmImport(false);
