@@ -61,7 +61,6 @@ import type {
 } from '../types/api';
 import { RunsRollbackTab } from './ops/RunsRollbackTab';
 import './settings/setup.css';
-import { articleConfigError } from './settings/ArticleSection';
 import {
   EngineCoreSection,
   EnginePolicySection,
@@ -177,7 +176,6 @@ function editableRoutes(cfg: PublicAppConfig) {
   const synced = applyCategoriesSync(cfg, cats);
   return {
     mixed_inbox: synced.mixed_inbox,
-    article: synced.article,
     jav_inbox: synced.jav_inbox,
     cn_inbox: synced.cn_inbox,
     jav_library: synced.jav_library,
@@ -435,7 +433,6 @@ export function AutoOrganizePage({
             {
               ...prev,
               mixed_inbox: baselineConfig.mixed_inbox,
-              article: baselineConfig.article,
             },
             baseCats,
           )
@@ -445,11 +442,6 @@ export function AutoOrganizePage({
 
   const handleSaveRoutes = async () => {
     if (!config || savingRoutes) return;
-    const articleError = articleConfigError(routeChanges.article);
-    if (articleError) {
-      toast.warning('请检查 Article 联动', articleError);
-      return;
-    }
     setSavingRoutes(true);
     try {
       const updated = await api.updateConfig({
@@ -1100,7 +1092,11 @@ export function AutoOrganizePage({
                   <Button size="sm" onClick={() => onNavigate('settings', 'storage')}>连接云盘</Button>
                 </div>
               )}
-              <OrganizingFolders config={config} onChange={setConfig} onPickDir={handlePickDir} />
+              <OrganizingFolders config={config} onChange={setConfig} onPickDir={handlePickDir}
+                onArticle={() => {
+                  if (needsSave) toast.warning('请先保存或撤销整理更改');
+                  else onNavigate('article');
+                }} />
               {!routesDirty && hasDriveAccess(config) && hasOrganizingFolders(config) && (
                 <div className="setup-next">
                   <Button onClick={() => onTabChange('run')}>返回整理</Button>

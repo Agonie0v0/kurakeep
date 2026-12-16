@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useAppearanceSync } from './useAppearanceSync';
 import {
   ACCENT_SWATCHES,
   APPEARANCE_STORAGE_KEY,
@@ -70,11 +71,12 @@ if (typeof document !== 'undefined') {
   applyAppearanceToDOM(loadInitialAppearance(), getSystemDarkMatches());
 }
 
-export function useAppearance() {
+export function useAppearance(authenticated: boolean) {
   const [appearance, setAppearance] = useState<AppearanceState>(
     loadInitialAppearance,
   );
   const [systemDark, setSystemDark] = useState<boolean>(getSystemDarkMatches);
+  const { edit, receiveProfile, syncStatus, resetAppearance } = useAppearanceSync(authenticated, appearance, setAppearance);
 
   useEffect(() => {
     if (typeof globalThis.matchMedia !== 'function') return;
@@ -92,6 +94,7 @@ export function useAppearance() {
       globalThis.localStorage?.setItem(
         APPEARANCE_STORAGE_KEY,
         JSON.stringify({
+          version: 2,
           lightPreset: appearance.lightPreset,
           darkPreset: appearance.darkPreset,
           customAccent: appearance.customAccent,
@@ -115,8 +118,15 @@ export function useAppearance() {
       );
     };
     window.addEventListener(PRIVACY_CHANGE_EVENT, onPrivacyEvent);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== APPEARANCE_STORAGE_KEY) return;
+      const privacyMode = readPrivacyModePreference();
+      setAppearance(prev => prev.privacyMode === privacyMode ? prev : { ...prev, privacyMode });
+    };
+    window.addEventListener('storage', onStorage);
     return () => {
       window.removeEventListener(PRIVACY_CHANGE_EVENT, onPrivacyEvent);
+      window.removeEventListener('storage', onStorage);
     };
   }, []);
 
@@ -126,51 +136,39 @@ export function useAppearance() {
   );
 
   const setMode = useCallback((mode: ThemeMode) => {
-    setAppearance((prev) => ({ ...prev, mode }));
-  }, []);
+    edit({ mode });
+  }, [edit]);
 
   const selectPreset = useCallback((presetId: ThemePresetId) => {
     const preset = THEME_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
-    setAppearance((prev) => ({
-      ...prev,
-      mode: preset.scheme,
-      lightPreset: preset.scheme === 'light' ? presetId : prev.lightPreset,
-      darkPreset: preset.scheme === 'dark' ? presetId : prev.darkPreset,
-    }));
-  }, []);
+    edit(preset.scheme === 'light' ? { mode: 'light', lightPreset: presetId } : { mode: 'dark', darkPreset: presetId });
+  }, [edit]);
 
   const bindSchemePreset = useCallback(
     (scheme: 'light' | 'dark', presetId: ThemePresetId) => {
-      setAppearance((prev) => ({
-        ...prev,
-        lightPreset: scheme === 'light' ? presetId : prev.lightPreset,
-        darkPreset: scheme === 'dark' ? presetId : prev.darkPreset,
-      }));
+      edit(scheme === 'light' ? { lightPreset: presetId } : { darkPreset: presetId });
     },
-    [],
+    [edit],
   );
 
   const setCustomAccent = useCallback((color: string) => {
     const clean = color.trim();
-    setAppearance((prev) => ({
-      ...prev,
-      customAccent: HEX_ACCENT_COLOR.test(clean) ? clean : '',
-    }));
-  }, []);
+    edit({ customAccent: HEX_ACCENT_COLOR.test(clean) ? clean : '' }, true);
+  }, [edit]);
 
   const setAmbientGlow = useCallback((ambientGlow: boolean) => {
-    setAppearance((prev) => ({ ...prev, ambientGlow }));
-  }, []);
+    edit({ ambientGlow });
+  }, [edit]);
 
   const setDensity = useCallback((density: UIDensity) => {
-    setAppearance((prev) => ({ ...prev, density }));
-  }, []);
+    edit({ density });
+  }, [edit]);
 
   const setGlassOpacity = useCallback((value: number) => {
     const glassOpacity = sanitizeGlassOpacity(value, DEFAULT_GLASS_OPACITY);
-    setAppearance((prev) => ({ ...prev, glassOpacity }));
-  }, []);
+    edit({ glassOpacity }, true);
+  }, [edit]);
 
   const setPrivacyMode = useCallback((privacyMode: boolean) => {
     setAppearance((prev) =>
@@ -179,13 +177,10 @@ export function useAppearance() {
     writePrivacyModePreference(privacyMode);
   }, []);
 
-  const resetAppearance = useCallback(() => {
-    setAppearance({ ...DEFAULT_APPEARANCE });
-    writePrivacyModePreference(DEFAULT_APPEARANCE.privacyMode);
-  }, []);
-
   return {
     appearance,
+    receiveProfile,
+    syncStatus,
     resolvedScheme,
     activePreset,
     setMode,

@@ -3,7 +3,7 @@ import {
   Activity, ArrowRight, ArrowUpRight, ChevronRight,
   Clapperboard, Cloud, Download, FileCheck2, FolderOpen, HardDrive,
   HeartPulse, Library, ListChecks, Pencil, Play, Plus, RefreshCw,
-  ScanEye, Square, Timer,
+  ScanEye, Square, Timer, Workflow,
   type LucideIcon,
 } from 'lucide-react';
 import { Button, Callout, Modal, ProgressBar, Skeleton } from '../components/ui';
@@ -90,6 +90,9 @@ function EngineBanner({ status, panel, onPreview, onConfirmRun, onCancelRun, onN
             ) : (
               <Button variant="primary" onClick={() => onNavigate('settings', 'storage')}><Cloud />连接云盘</Button>
             )}
+            <Button data-testid="overview-article" onClick={() => onNavigate('article')}>
+              <Workflow />Article 联动
+            </Button>
           </div>
         </div>
       </section>
@@ -122,6 +125,7 @@ const shortcuts: Shortcut[] = [
   { name: '备份与恢复', icon: HardDrive, page: 'health', tab: 'backup' },
   { name: '整理计划', icon: Timer, page: 'auto-organize', tab: 'schedule' },
   pageShortcut('settings'),
+  pageShortcut('article'),
 ];
 
 const shortcutKey = 'kurakeep.shortcuts.v1';

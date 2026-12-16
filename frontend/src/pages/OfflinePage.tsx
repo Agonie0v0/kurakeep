@@ -8,6 +8,7 @@ import {
   RefreshCw,
   RotateCw,
   Trash2,
+  Workflow,
   XCircle,
 } from 'lucide-react';
 import {
@@ -311,6 +312,7 @@ export function OfflinePage({
       <section className="stitch-card stitch-card-pad" aria-label="新建离线任务">
         <div className="stitch-card-head">
           <h2 className="stitch-card-title">新建离线任务</h2>
+          <Button size="sm" onClick={() => onNavigate('article')}><Workflow />Article 联动</Button>
         </div>
         <OfflineComposer
           targets={targets}

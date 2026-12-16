@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Copy, FolderOpen, FolderSearch, Plus, Trash2 } from 'lucide-react';
+import { ArrowRight, Cloud, Copy, FlaskConical, FolderOpen, FolderSearch, Inbox, Plus, Route, Trash2 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import { Button, InlineRow, SearchInput } from '../../components/ui';
 import { api, type ArticleDirectory } from '../../lib/api';
 import type { ArticleConfig, ArticleRule, BackendType, CategoryConfig } from '../../types/api';
 import type { PickDirHandler } from './CategorySection';
-import { Block, Field, SelectInput, TextInput } from './fields';
+import { Field, SelectInput, TextInput } from './fields';
 
 interface ArticleSectionProps {
   article: ArticleConfig;
@@ -13,6 +13,8 @@ interface ArticleSectionProps {
   categories: CategoryConfig[];
   onChange: (article: ArticleConfig) => void;
   onPickDir: PickDirHandler;
+  hasDrive: boolean;
+  onConnect: () => void;
 }
 
 const exampleRoot = '/115open/Article';
@@ -34,8 +36,9 @@ export function articleConfigError(article?: ArticleConfig): string {
   return invalid < 0 ? '' : `第 ${invalid + 1} 条映射需要填写板块或分类，并选择目标。`;
 }
 
-export function ArticleSection({ article, backend, categories, onChange, onPickDir }: ArticleSectionProps) {
+export function ArticleSection({ article, backend, categories, onChange, onPickDir, hasDrive, onConnect }: ArticleSectionProps) {
   const toast = useToast();
+  const [query, setQuery] = useState('');
   const templateRef = useRef<HTMLElement>(null);
   const inbox = article?.inbox ?? '';
   const rules = article?.rules ?? [];
@@ -62,77 +65,82 @@ export function ArticleSection({ article, backend, categories, onChange, onPickD
     toast.success('已复制 Article 保存目录');
   }
 
-  return (
-    <details className="setup-fold article-settings">
-      <summary>
-        Article 联动{' '}
-        <span className={error ? 't-label u-warn' : 't-label'}>
-          {error ? '请检查设置' : inbox.trim() ? '已选择目录' : '未启用'}
-        </span>
-      </summary>
-      <div className="stack-sm">
-        <Field
-          label="Article 专用收件箱"
-          htmlFor="cfg-article-inbox"
-          hint="选择板块和分类的上级目录，与其他收件箱、存放目录分开。清空后关闭联动并保留映射。"
-        >
-          <InlineRow className="u-min-w-0">
-            <TextInput
-              id="cfg-article-inbox"
-              mono
-              value={inbox}
-              placeholder={direct115 ? '115 目录 CID 或 /Article' : exampleRoot}
-              onChange={(event) => setInbox(event.target.value)}
-            />
-            <Button
-              size="sm"
-              aria-label="选择 Article 专用收件箱"
-              onClick={() => onPickDir('article.inbox', 'Article 专用收件箱', {
-                initialRef: inbox,
-                onSelected: setInbox,
-              })}
-            >
-              <FolderOpen size={14} aria-hidden="true" />
-              选择目录
-            </Button>
-          </InlineRow>
-        </Field>
+  const search = query.trim().toLowerCase();
+  const matches = rules.map((rule, index) => ({ rule, index })).filter(({ rule }) => {
+    const target = targets.find(cat => cat.id === rule.target)?.name || '待确认';
+    return [rule.section, rule.category, target].some(value => value.toLowerCase().includes(search));
+  });
 
-        <Field
-          label="Article 0.2.41 · 下载器设置 → CloudDrive → 保存目录"
-          hint={
-            <>
-              {direct115 && '此处为示例。请将前缀换成 Article 所用 CloudDrive2 中该目录的实际挂载路径，保留两个变量。'}
-              在 Article「规则管理」选择对应的保存路径。先预览，再到「整理计划」关闭「自动整理仅预览」并开启「定时整理」。
-            </>
-          }
-        >
+  function appendRule(next: ArticleRule) {
+    setQuery('');
+    setRules([...rules, next]);
+    const field = next.section ? 'target' : 'section';
+    requestAnimationFrame(() => {
+      const input = document.getElementById('article-rule-' + rules.length + '-' + field);
+      input?.focus({ preventScroll: true });
+      input?.scrollIntoView({ block: 'center' });
+    });
+  }
+
+  return (
+    <>
+      <section className="article-folders" id="article-folders" tabIndex={-1} aria-label="连接下载目录">
+        <div className="article-source">
+          <div className="article-heading">
+            <h2><Inbox />专用收件箱</h2>
+            <button type="button" className="article-connect" onClick={onConnect}>
+              <Cloud />{hasDrive ? direct115 ? '115 直连' : 'CloudDrive2' : '连接云盘'}<ArrowRight />
+            </button>
+          </div>
+          <div className="article-path">
+            <TextInput id="cfg-article-inbox" aria-label="Article 专用收件箱" mono value={inbox}
+              placeholder={direct115 ? '115 目录 CID 或 /Article' : exampleRoot}
+              onChange={event => setInbox(event.target.value)} />
+            <Button aria-label="选择 Article 专用收件箱" onClick={() => onPickDir('article.inbox', 'Article 专用收件箱', {
+              initialRef: inbox, onSelected: setInbox,
+            })}><FolderOpen />选择目录</Button>
+          </div>
+          <p>选择板块和分类的上级目录。清空并保存可暂停联动，保留映射。</p>
+        </div>
+        <div className="article-destination">
+          <div className="article-heading">
+            <h2>Article 保存模板</h2>
+            <Button size="sm" onClick={() => void copyTemplate()}><Copy />复制模板</Button>
+          </div>
           <div className="article-template">
-            <code className="mono" ref={templateRef}>{templateRoot}<span className="u-accent">{folderPattern}</span></code>
-            <Button size="sm" onClick={() => void copyTemplate()}>
-              <Copy size={14} aria-hidden="true" />
-              复制模板
+            <code className="mono" ref={templateRef}>{templateRoot}<span>{folderPattern}</span></code>
+          </div>
+          <p>{direct115 ? '用 CloudDrive 的实际挂载路径替换示例前缀，并保留两个变量。' : '粘贴到「下载器设置 → CloudDrive → 保存目录」，再在规则管理中选用。'}</p>
+        </div>
+      </section>
+      <div className="article-workspace">
+        <section className="article-panel article-mapping" id="article-mapping" aria-label="分类映射" tabIndex={-1}>
+          <div className="article-heading">
+            <h2><Route />分类映射{rules.length > 0 && <span className="t-meta">{rules.length} 条</span>}</h2>
+            <Button size="sm" onClick={() => appendRule({ section: '', category: '', target: 'review' })}>
+              <Plus />添加映射
             </Button>
           </div>
-        </Field>
-
-        <Block
-          title="分类映射"
-          hint="默认按板块和分类精确识别。自定义映射至少填一项，两项都匹配的映射优先。目录与番号等明确标识冲突时转入待确认。"
-          actions={
-            <Button size="sm" onClick={() => setRules([...rules, { section: '', category: '', target: 'review' }])}>
-              <Plus size={14} aria-hidden="true" />
-              添加映射
-            </Button>
-          }
-        >
+          <p>优先匹配板块和分类都相符的规则。文件名、番号或刮削结果有冲突时转入待确认。</p>
           <ArticleDirectories
             key={backend + ':' + root}
             article={article}
             categories={categories}
-            onChange={onChange}
+            onAdd={appendRule}
           />
-          {rules.map((rule, index) => {
+          {error && <span className="t-meta u-danger" role="alert">{error}</span>}
+          {rules.length === 0 && (
+            <div className="article-defaults">
+              <strong>当前使用内置分类规则</strong>
+              <p>国产原创 → 国产，亚洲有码原创 → 日区。4K、VR 和字幕板块会结合子分类和文件名判断。</p>
+            </div>
+          )}
+          {(rules.length > 3 || query) && (
+            <SearchInput size="sm" value={query} onChange={setQuery} inputClassName="u-w-full"
+              placeholder="搜索已添加的映射" aria-label="搜索已添加的映射" />
+          )}
+          {rules.length > 0 && !matches.length && <span className="t-meta">没有匹配的映射。</span>}
+          {matches.map(({ rule, index }) => {
             const id = 'article-rule-' + index;
             const missing = rule.target !== 'review' && !targets.some((cat) => cat.id === rule.target);
             return (
@@ -181,11 +189,10 @@ export function ArticleSection({ article, backend, categories, onChange, onPickD
               </div>
             );
           })}
-        </Block>
-        {error && <span className="t-meta u-danger" role="alert">{error}</span>}
+        </section>
         <ArticleTrial article={article} categories={categories} />
       </div>
-    </details>
+    </>
   );
 }
 
@@ -193,7 +200,7 @@ function articleKey({ section, category }: ArticleRule) {
   return JSON.stringify([section, category].map((text) => text.normalize('NFKC').replace(/\s+/g, '').toLowerCase()));
 }
 
-function ArticleDirectories({ article, categories, onChange }: Pick<ArticleSectionProps, 'article' | 'categories' | 'onChange'>) {
+function ArticleDirectories({ article, categories, onAdd }: Pick<ArticleSectionProps, 'article' | 'categories'> & { onAdd: (rule: ArticleRule) => void }) {
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -263,6 +270,7 @@ function ArticleDirectories({ article, categories, onChange }: Pick<ArticleSecti
           <FolderSearch size={14} aria-hidden="true" />
           {busy ? '正在读取…' : '读取实际分类'}
         </Button>
+        {!snapshot && !busy && <span className="t-meta">{article?.inbox.trim() ? '从收件箱读取板块和分类' : '先填写专用收件箱'}</span>}
         {busy && (
           <Button size="sm" variant="ghost" onClick={() => pending.current?.abort()}>取消读取</Button>
         )}
@@ -306,10 +314,7 @@ function ArticleDirectories({ article, categories, onChange }: Pick<ArticleSecti
                     size="sm"
                     disabled={!!existing}
                     aria-label={(existing ? '已映射 ' : '填入映射 ') + item.section + ' / ' + item.category}
-                    onClick={() => onChange({
-                      ...article,
-                      rules: [...rules, { section: item.section, category: item.category, target: cat?.enabled ? cat.id : 'review' }],
-                    })}
+                    onClick={() => onAdd({ section: item.section, category: item.category, target: cat?.enabled ? cat.id : 'review' })}
                   >
                     {existing ? '已映射' : '填入映射'}
                   </Button>
@@ -358,10 +363,16 @@ function ArticleTrial({ article, categories }: Pick<ArticleSectionProps, 'articl
 
   const target = categories.find((cat) => cat.id === result?.target)?.name || result?.target;
   return (
-    <details className="setup-fold">
-      <summary>试分一条 <span className="t-label">本地试分，包含未保存的映射</span></summary>
+    <section className="article-panel article-trial" id="article-trial" aria-label="试分一条" tabIndex={-1}>
+      <div className="article-heading">
+        <h2><FlaskConical />试分一条</h2>
+        <Button size="sm" variant="ghost" onClick={() => setSample({ section: '4K原版', category: '国产品牌', name: '城市漫步.mp4' })}>
+          填入示例
+        </Button>
+      </div>
+      <p>按当前草稿判断分类，试分时文件留在原处。</p>
       <form className="stack-sm" onSubmit={classify}>
-        <div className="article-rule">
+        <div className="article-sample">
           <Field label="板块" htmlFor="article-trial-section">
             <TextInput
               id="article-trial-section"
@@ -392,13 +403,13 @@ function ArticleTrial({ article, categories }: Pick<ArticleSectionProps, 'articl
           </Field>
         </div>
         {result && (
-          <InlineRow wrap role="status" className="t-meta u-break-word">
+          <InlineRow wrap role="status" className="article-result u-break-word">
             <strong className={target ? 'u-ok' : 'u-warn'}>{target || '待确认'}</strong>
             {result.number && <span className="mono">{result.number}</span>}
             <span>{result.reason}</span>
           </InlineRow>
         )}
       </form>
-    </details>
+    </section>
   );
 }

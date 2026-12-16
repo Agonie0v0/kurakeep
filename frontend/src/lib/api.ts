@@ -1,3 +1,4 @@
+import type { AppearanceProfile, SharedAppearance } from './theme-presets';
 import type {
   AppConfigPatch,
   ArticleConfig,
@@ -741,6 +742,14 @@ export const api = {
 
   // Config & Words
   getConfig: () => request<PublicAppConfig>('/api/config'),
+  getAppearance: (signal: AbortSignal) =>
+    request<AppearanceProfile>('/api/appearance', { signal, cache: 'no-store' }, { timeoutMs: 10000 }),
+  updateAppearance: (initial: SharedAppearance | undefined, changes: Partial<SharedAppearance>) =>
+    request<AppearanceProfile>('/api/appearance', {
+      method: 'PATCH',
+      body: JSON.stringify({ initial, changes }),
+      keepalive: true,
+    }, { timeoutMs: 10000 }),
   updateConfig: (patch: AppConfigPatch) =>
     request<PublicAppConfig>('/api/config', {
       method: 'PUT',

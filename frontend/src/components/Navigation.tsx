@@ -15,6 +15,7 @@ import {
   Sparkles,
   Tags,
   Terminal,
+  Workflow,
   X,
   Zap,
   type LucideIcon,
@@ -49,7 +50,6 @@ export interface NavSectionDef {
   tabs?: readonly NavTabDef[];
 }
 
-/** 5 大一级目录 × 14 个二级板块 */
 export const NAV_SECTIONS: readonly NavSectionDef[] = [
   {
     id: 'overview',
@@ -85,6 +85,12 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
         keywords: '批次 运行记录 审计 回滚 runs rollback',
       },
     ],
+  },
+  {
+    id: 'article',
+    name: 'Article 联动',
+    icon: Workflow,
+    keywords: 'article 联动 板块 分类 映射 试分 下载 115 CloudDrive2 收件箱 保存目录 模板',
   },
   {
     id: 'offline',
@@ -324,7 +330,7 @@ export const NAV_GROUPS: readonly NavGroupDef[] = [
   {
     id: 'ingest',
     label: '资源整理',
-    sectionIds: ['auto-organize', 'inbox', 'review', 'offline'],
+    sectionIds: ['auto-organize', 'article', 'inbox', 'review', 'offline'],
   },
   {
     id: 'assets',
@@ -420,7 +426,7 @@ function normalizeSectionTab(
   }
 }
 
-/** 将任意规范/旧版 NavPage (+ 可选 tab) 解析为 5 组 14 板块 + 子页签 */
+/** 将规范和旧版链接解析为当前板块及子页签。 */
 export function resolveNavRoute(
   page: NavPage | string,
   subTab?: string,
@@ -734,9 +740,6 @@ export function Navigation({
   );
 
   if (variant === 'dock') {
-    const inMainDock =
-      active === 'overview' || active === 'auto-organize' || active === 'inbox' || active === 'library';
-
     const dockItems: ReadonlyArray<{
       key: CanonicalNavPage;
       label: string;
@@ -758,6 +761,12 @@ export function Navigation({
         isActive: active === 'auto-organize' && !moreOpen,
       },
       {
+        key: 'article',
+        label: 'Article',
+        icon: Workflow,
+        isActive: active === 'article' && !moreOpen,
+      },
+      {
         key: 'inbox',
         label: '手动整理',
         icon: Inbox,
@@ -771,6 +780,7 @@ export function Navigation({
       },
     ];
 
+    const inMainDock = dockItems.some(item => item.key === active);
     const moreBadgeCount =
       pendingCount + offlineActiveCount + govAlertCount + learnCount;
 
@@ -782,6 +792,7 @@ export function Navigation({
               key={key}
               type="button"
               data-testid={`dock-${key}`}
+              aria-label={key === 'article' ? SECTION_META.article.name : undefined}
               className={`dock-item${isActive ? ' active' : ''}`}
               aria-current={isActive ? 'page' : undefined}
               onClick={() => {

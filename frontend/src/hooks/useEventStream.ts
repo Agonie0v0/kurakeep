@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { AppearanceProfile } from '../lib/theme-presets';
 import type { LogEntry, SystemStatus, UpdateState } from '../types/api';
 
 interface UseEventStreamOptions {
@@ -7,14 +8,17 @@ interface UseEventStreamOptions {
   onStatus?: (status: SystemStatus) => void;
   onLog?: (logs: LogEntry[]) => void;
   onUpdate?: (state: UpdateState) => void;
+  onAppearance?: (profile?: AppearanceProfile) => void;
 }
 
-export function useEventStream({ enabled, onStatus, onLog, onUpdate, syncStatus }: UseEventStreamOptions) {
+export function useEventStream({ enabled, onStatus, onLog, onUpdate, onAppearance, syncStatus }: UseEventStreamOptions) {
   const [connected, setConnected] = useState(false);
 
   const onStatusRef = useRef(onStatus);
   const onLogRef = useRef(onLog);
   const onUpdateRef = useRef(onUpdate);
+  const onAppearanceRef = useRef(onAppearance);
+  onAppearanceRef.current = onAppearance;
   onStatusRef.current = onStatus;
   onLogRef.current = onLog;
   onUpdateRef.current = onUpdate;
@@ -49,7 +53,15 @@ export function useEventStream({ enabled, onStatus, onLog, onUpdate, syncStatus 
         if (cancelled) return;
         retryMs = 1500;
         setConnected(true);
+        onAppearanceRef.current?.();
       };
+
+      es.addEventListener('appearance', (ev) => {
+        if (cancelled) return;
+        try {
+          onAppearanceRef.current?.(JSON.parse((ev as MessageEvent).data) as AppearanceProfile);
+        } catch { /* Refresh the snapshot on reconnect. */ }
+      });
 
       es.addEventListener('status', (ev) => {
         if (cancelled) return;

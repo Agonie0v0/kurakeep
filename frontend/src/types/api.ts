@@ -71,6 +71,7 @@ export type BlockedSourcePolicy = 'review' | 'skip';
 export type NavSectionId =
   | 'overview'
   | 'auto-organize'
+  | 'article'
   | 'offline'
   | 'inbox'
   | 'review'

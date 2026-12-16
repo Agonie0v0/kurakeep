@@ -21,7 +21,6 @@ import type {
   UpdateState,
 } from '../types/api';
 import { AppearanceSection } from './settings/AppearanceSection';
-import { articleConfigError } from './settings/ArticleSection';
 import {
   DEFAULT_EMBY_CONFIG,
   EmbyMappingsSection,
@@ -228,7 +227,6 @@ function editableSettings(
     backend: config.backend,
     cd2_address: config.cd2_address,
     mixed_inbox: config.mixed_inbox,
-    article: config.article,
     jav_inbox: syncedConfig.jav_inbox,
     cn_inbox: syncedConfig.cn_inbox,
     jav_library: syncedConfig.jav_library,
@@ -438,11 +436,6 @@ export function SettingsPage({
       editableSettings(baselineConfig, baselinePercents),
       editableSettings(config, capturePercentsText, secrets),
     );
-    const articleError = articleConfigError(patch.article);
-    if (articleError) {
-      toast.warning('请检查 Article 联动', articleError);
-      return;
-    }
     if (Object.keys(patch).length === 0) {
       handleDiscard();
       return;
@@ -546,7 +539,11 @@ export function SettingsPage({
                 <Panel>
                   <StorageSection
                     config={config}
-                      cd2TokenInput={secrets.cd2Token}
+                    cd2TokenInput={secrets.cd2Token}
+                    onArticle={() => {
+                      if (isDirty) toast.warning('请先保存或撤销设置更改');
+                      else onNavigate?.('article');
+                    }}
                     cookies115Input={secrets.cookies115}
                     onChange={setConfig}
                     onCd2TokenChange={(cd2Token) =>
