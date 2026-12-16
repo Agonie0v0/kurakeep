@@ -143,7 +143,8 @@
 }
 @media (max-width: 900px) {
   :root { --top-h: 3.7rem; }
-  .dock { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .dock { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .dock-item { font-size: clamp(.6875rem, 3.15vw, .75rem); }
   .topbar { padding: 0 .95rem; gap: .5rem; }
   .topbar-crumb { display: flex; flex: none; }
   .topbar-crumb-group, .topbar-crumb-sep, .rail-toggle, .topbar-update, .topbar-user-name,

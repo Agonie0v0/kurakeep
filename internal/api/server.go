@@ -55,6 +55,7 @@ type Server struct {
 	initialUsername      string
 	initialPassword      string
 	configMu             sync.Mutex
+	appearanceMu         sync.Mutex
 	metaTubeImgMu        sync.Mutex
 	metaTubeImgDownURL   string
 	metaTubeImgDownUntil time.Time
@@ -216,6 +217,8 @@ func (s *Server) buildRouter() chi.Router {
 
 			priv.Get("/config", s.handleGetConfig)
 			priv.Put("/config", s.handleUpdateConfig)
+			priv.Get("/appearance", s.handleGetAppearance)
+			priv.Patch("/appearance", s.handlePatchAppearance)
 			priv.Get("/words", s.handleGetWords)
 			priv.Put("/words", s.handleUpdateWords)
 			priv.Post("/words/reset", s.handleResetWords)

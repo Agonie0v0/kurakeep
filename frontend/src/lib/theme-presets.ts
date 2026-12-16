@@ -189,6 +189,13 @@ export interface AppearanceState {
   privacyMode: boolean;
 }
 
+export type SharedAppearance = Omit<AppearanceState, 'privacyMode'>;
+
+export interface AppearanceProfile {
+  revision: number;
+  appearance: SharedAppearance;
+}
+
 export const DEFAULT_APPEARANCE: AppearanceState = {
   mode: 'light',
   lightPreset: 'liquid-glass',
@@ -257,7 +264,7 @@ export function loadInitialAppearance(): AppearanceState {
         raw.density === 'compact' ? 'compact' : 'modern';
       // 旧版默认透明度 0.7 视为未自定义，迁移到新默认值
       const glassOpacity =
-        raw.glassOpacity === 0.7
+        raw.glassOpacity === 0.7 && !raw.version
           ? DEFAULT_APPEARANCE.glassOpacity
           : sanitizeGlassOpacity(
               raw.glassOpacity,

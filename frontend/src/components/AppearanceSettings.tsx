@@ -38,6 +38,8 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
     setDensity,
     setGlassOpacity,
     resetAppearance,
+    syncStatus,
+    receiveProfile,
   } = controller;
 
   const isLiquid = isLiquidGlassPreset(activePreset);
@@ -65,6 +67,14 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
             恢复默认
           </Button>
         </div>
+      </div>
+
+      <div className="t-meta" role="status" data-testid="appearance-sync">
+        {syncStatus === 'error' ? <>
+          <span className="u-warn">外观同步失败，已暂存到本机。</span>{' '}
+          <Button size="sm" onClick={() => receiveProfile()}>重试同步</Button>
+        </> : syncStatus === 'synced' ? '已与服务器同步' : '正在同步外观…'}
+        {' '}登录同一台服务器的设备共享外观。跟随系统时，各设备自行切换深浅色。封面隐私按设备设置。
       </div>
 
       <div className="appearance-preset-grid" role="group" aria-label="主题预设">

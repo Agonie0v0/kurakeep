@@ -36,6 +36,7 @@ export interface CategorySectionProps {
   categories: CategoryConfig[];
   onChange: (next: CategoryConfig[]) => void;
   onPickDir: PickDirHandler;
+  showTitle?: boolean;
 }
 
 type BoolOverride = 'default' | 'true' | 'false';
@@ -131,6 +132,7 @@ export function CategorySection({
   categories,
   onChange,
   onPickDir,
+  showTitle = true,
 }: CategorySectionProps) {
   const { presets } = useCategories();
   const availablePresets = presets.length > 0 ? presets : CATEGORY_PRESETS;
@@ -248,7 +250,7 @@ export function CategorySection({
   };
 
   return (
-    <Block title="存放目录">
+    <Block title={showTitle ? '存放目录' : undefined}>
       <div className="cat-list" data-testid="category-list">
         {categories.map((cat, index) => {
           const colorMeta = getCategoryColorMeta(cat.color);

@@ -41,6 +41,7 @@ import type {
   WordsConfig,
 } from './types/api';
 
+const ArticlePage = lazy(() => import('./pages/ArticlePage'));
 const AutoOrganizePage = lazy(() => import('./pages/AutoOrganizePage').then(m => ({ default: m.AutoOrganizePage })));
 const ExplorerPage = lazy(() => import('./pages/ExplorerPage').then(m => ({ default: m.ExplorerPage })));
 const GovernancePage = lazy(() => import('./pages/GovernancePage').then(m => ({ default: m.GovernancePage })));
@@ -95,10 +96,9 @@ interface InboxContext {
 
 function AppContent() {
   const toast = useToast();
-  const appearance = useAppearance();
-
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
+  const appearance = useAppearance(authenticated);
   const [defaultPassword, setDefaultPassword] = useState(false);
   const [defaultCredentials, setDefaultCredentials] = useState(false);
   const [username, setUsername] = useState('');
@@ -140,6 +140,13 @@ function AppContent() {
   const ctxNonceRef = useRef(0);
   const lastStatus = useRef<SystemStatus | null>(null);
   const activePage = useRef(route.page);
+  const articleDirty = useRef(false);
+  const canLeaveArticle = useCallback((next: ResolvedNavRoute) => {
+    if (next.page === 'article' || !articleDirty.current) return true;
+    if (!window.confirm('Article 联动有未保存的更改。放弃更改并离开？')) return false;
+    articleDirty.current = false;
+    return true;
+  }, []);
   const sessionRevision = useRef(0);
   const panelRequest = useRef<AbortController | null>(null);
   const offlineRequest = useRef(0);
@@ -147,6 +154,7 @@ function AppContent() {
 
   const navigate = useCallback((rawPage: NavPage, rawSubTab?: string) => {
     const next = resolveNavRoute(rawPage, rawSubTab);
+    if (!canLeaveArticle(next)) return;
     setRoute(next);
     if (next.page === 'settings' && next.tab) {
       setSettingsScrollNonce((n) => n + 1);
@@ -157,7 +165,7 @@ function AppContent() {
     if (window.location.hash !== targetHash) {
       window.location.hash = targetHash;
     }
-  }, []);
+  }, [canLeaveArticle]);
 
   const openLibrary = useCallback(
     (opts: { actor?: string; focusId?: number; query?: string }) => {
@@ -181,11 +189,13 @@ function AppContent() {
 
   useEffect(() => {
     const onHashChange = () => {
-      setRoute(parseHashRoute());
+      const next = parseHashRoute();
+      if (canLeaveArticle(next)) setRoute(next);
+      else window.history.replaceState(null, '', formatNavHash('article'));
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
+  }, [canLeaveArticle]);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
@@ -378,6 +388,7 @@ function AppContent() {
     syncStatus,
     onLog: handleLogEvent,
     onUpdate: handleUpdateEvent,
+    onAppearance: appearance.receiveProfile,
   });
 
   const handleTriggerRun = useCallback(
@@ -595,6 +606,16 @@ function AppContent() {
           onCancelRun={handleCancelRun}
           onNavigate={navigate}
           onRefreshAll={refreshRuntimeData}
+        />
+      ) : null}
+
+      {route.page === 'article' ? (
+        <ArticlePage
+          onNavigate={navigate}
+          onRefreshAll={refreshRuntimeData}
+          onPreview={() => handleTriggerRun(true)}
+          running={Boolean(status?.running)}
+          dirtyRef={articleDirty}
         />
       ) : null}
 

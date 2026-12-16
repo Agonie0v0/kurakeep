@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FolderOpen, TestTube2 } from 'lucide-react';
+import { ChevronRight, FolderOpen, TestTube2, Workflow } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import { Button, InlineRow, Segmented } from '../../components/ui';
 import { api } from '../../lib/api';
@@ -10,7 +10,6 @@ import type {
   PublicAppConfig,
   StorageTestResponse,
 } from '../../types/api';
-import { ArticleSection } from './ArticleSection';
 import { CategorySection, type PickDirHandler } from './CategorySection';
 import {
   Block,
@@ -89,6 +88,7 @@ export interface StorageSectionProps {
   onCd2TokenChange: (val: string) => void;
   onCookies115Change: (val: string) => void;
   onPickDir: PickDirHandler;
+  onArticle: () => void;
 }
 
 export function StorageSection({
@@ -99,6 +99,7 @@ export function StorageSection({
   onCd2TokenChange,
   onCookies115Change,
   onPickDir,
+  onArticle,
 }: StorageSectionProps) {
   const toast = useToast();
   const [testingStorage, setTestingStorage] = useState(false);
@@ -261,12 +262,12 @@ export function StorageSection({
 
       <Divider />
 
-      <OrganizingFolders config={config} onChange={onChange} onPickDir={onPickDir} />
+      <OrganizingFolders config={config} onChange={onChange} onPickDir={onPickDir} onArticle={onArticle} />
     </>
   );
 }
 
-export function OrganizingFolders({ config, onChange, onPickDir }: Pick<StorageSectionProps, 'config' | 'onChange' | 'onPickDir'>) {
+export function OrganizingFolders({ config, onChange, onPickDir, onArticle }: Pick<StorageSectionProps, 'config' | 'onChange' | 'onPickDir' | 'onArticle'>) {
   const categories = resolveFallbackCategories(config);
   return (
     <>
@@ -309,13 +310,12 @@ export function OrganizingFolders({ config, onChange, onPickDir }: Pick<StorageS
         </div>
       </Block>
 
-      <ArticleSection
-        article={config.article}
-        backend={config.backend}
-        categories={categories}
-        onChange={(article) => onChange({ ...config, article })}
-        onPickDir={onPickDir}
-      />
+      <button type="button" className="article-link" onClick={onArticle}>
+        <Workflow size={19} aria-hidden="true" />
+        <strong>Article 联动</strong>
+        <span>{config.article?.inbox || '设置专用收件箱和分类映射'}</span>
+        <ChevronRight size={16} aria-hidden="true" />
+      </button>
 
       <CategorySection
         categories={categories}
