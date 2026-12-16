@@ -148,6 +148,7 @@ function AppContent() {
     return true;
   }, []);
   const sessionRevision = useRef(0);
+  const updateRequest = useRef(0);
   const panelRequest = useRef<AbortController | null>(null);
   const offlineRequest = useRef(0);
   const statusRevision = useRef(0);
@@ -285,16 +286,25 @@ function AppContent() {
   }, [applyAuthMe, refreshOverview]);
 
   const handleCheckUpdate = useCallback(async (force: boolean) => {
+    const request = ++updateRequest.current;
     setCheckingUpdate(true);
-    try {
-      await Promise.allSettled([
-        api.getVersion().then(setVersionInfo),
-        api.checkUpdate(force).then(setUpdateCheck),
-      ]);
-    } finally {
-      setCheckingUpdate(false);
+    const [, check] = await Promise.allSettled([
+      api.getVersion().then((info) => {
+        if (request === updateRequest.current) setVersionInfo(info);
+      }),
+      api.checkUpdate(force),
+    ]);
+    if (request !== updateRequest.current) return;
+    setCheckingUpdate(false);
+    if (check.status === 'fulfilled') {
+      setUpdateCheck(check.value);
+    } else {
+      setUpdateCheck(null);
+      if (force) {
+        toast.error('检查更新失败', check.reason instanceof Error ? check.reason.message : '请稍后重试');
+      }
     }
-  }, []);
+  }, [toast]);
 
   const refreshAuthAndBootstrap = useCallback(async () => {
     setCheckingAuth(true);
@@ -333,6 +343,11 @@ function AppContent() {
   useEffect(() => {
     if (authenticated) return;
     sessionRevision.current++;
+    updateRequest.current++;
+    setCheckingUpdate(false);
+    setUpdateCheck(null);
+    setVersionInfo(null);
+    setLiveUpdateState(null);
     panelRequest.current?.abort();
     offlineRequest.current++;
     statusRevision.current++;
@@ -380,7 +395,9 @@ function AppContent() {
 
   const handleUpdateEvent = useCallback((state: UpdateState) => {
     setLiveUpdateState(state);
-  }, []);
+    // A pull can finish without restarting the server or reloading this tab.
+    if (state.status === 'succeeded') void handleCheckUpdate(false);
+  }, [handleCheckUpdate]);
 
   const { connected: sseConnected } = useEventStream({
     enabled: authenticated,
