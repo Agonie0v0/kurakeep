@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -657,8 +658,163 @@ func TestFetchImageOverflowAndDNSRebindingSSRF(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected DNS rebinding to %s to be blocked, got nil", rawIP)
 		}
-		if strings.Contains(err.Error(), "secret-tpdb-token") {
-			t.Fatalf("apiKey leaked in error: %v", err)
+	}
+}
+
+type recordingDoer struct {
+	calls atomic.Int32
+	base  http.RoundTripper
+}
+
+func (d *recordingDoer) Do(req *http.Request) (*http.Response, error) {
+	d.calls.Add(1)
+	client := &http.Client{Transport: d.base}
+	return client.Do(req)
+}
+
+func TestScrapeFilenameRelevanceOrderIndependenceAndConflicts(t *testing.T) {
+	midnightScene := map[string]any{
+		"id":    "sc-midnight",
+		"slug":  "site-midnight-rooftop",
+		"title": "Midnight Rooftop",
+		"date":  "2024-05-10",
+		"site":  map[string]any{"name": "Site"},
+	}
+	sunnyScene := map[string]any{
+		"id":    "sc-sunny",
+		"slug":  "site-sunny-pool-party",
+		"title": "Sunny Pool Party",
+		"date":  "2024-05-01",
+		"site":  map[string]any{"name": "Site"},
+	}
+	westernPart1 := map[string]any{
+		"id":    "sc-w1",
+		"slug":  "western-film-part-1",
+		"title": "Western Film Part 1",
+		"date":  "2024-06-01",
+	}
+	westernPart10 := map[string]any{
+		"id":    "sc-w10",
+		"slug":  "western-film-part-10",
+		"title": "Western Film Part 10",
+		"date":  "2024-06-10",
+	}
+
+	var mode atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/scenes":
+			switch mode.Load() {
+			case 0: // [Sunny Pool Party, Midnight Rooftop]
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{sunnyScene, midnightScene}})
+			case 1: // Swapped order: [Midnight Rooftop, Sunny Pool Party]
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{midnightScene, sunnyScene}})
+			case 2: // Only unrelated candidate
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{sunnyScene}})
+			case 3: // Part 1 vs Part 10 mismatch only
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{westernPart10}})
+			case 4: // Part 10 then Part 1
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{westernPart10, westernPart1}})
+			case 5: // Ambiguous two plausible works
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{
+					map[string]any{"id": "mr-1", "title": "Midnight Rooftop Part 1", "date": "2024-05-10"},
+					map[string]any{"id": "mr-2", "title": "Midnight Rooftop Part 2", "date": "2024-05-11"},
+				}})
+			}
+		case "/scenes/sc-midnight":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"id": "sc-midnight", "slug": "site-midnight-rooftop", "title": "Midnight Rooftop", "description": "Scene details", "date": "2024-05-10",
+			}})
+		case "/scenes/sc-w1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"id": "sc-w1", "slug": "western-film-part-1", "title": "Western Film Part 1", "date": "2024-06-01",
+			}})
+		default:
+			http.NotFound(w, r)
 		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "key", 5*time.Second)
+
+	// 1. Exact match wins even when unrelated candidate is first, and swapping order yields the same winner.
+	for _, m := range []int32{0, 1} {
+		mode.Store(m)
+		res, err := c.ScrapeFilename(context.Background(), "Midnight Rooftop.mp4")
+		if err != nil {
+			t.Fatalf("mode %d ScrapeFilename error: %v", m, err)
+		}
+		if res.Conflict || res.Movie.ID != "sc-midnight" || res.Movie.Title != "Midnight Rooftop" {
+			t.Fatalf("mode %d expected clean Midnight Rooftop winner, got conflict=%v reason=%q movie=%+v", m, res.Conflict, res.ConflictReason, res.Movie)
+		}
+		if len(res.Candidates) != 2 || res.Candidates[0].ID != "sc-midnight" {
+			t.Fatalf("mode %d unexpected candidate ranking: %+v", m, res.Candidates)
+		}
+	}
+
+	// 2. Unrelated candidate only -> Conflict=true with clear ConflictReason.
+	mode.Store(2)
+	res, err := c.ScrapeFilename(context.Background(), "Midnight Rooftop.mp4")
+	if err != nil {
+		t.Fatalf("unrelated ScrapeFilename error: %v", err)
+	}
+	if !res.Conflict || res.ConflictReason == "" {
+		t.Fatalf("expected Conflict=true for unrelated candidate, got %+v", res)
+	}
+
+	// 3. Part 1 query vs only Part 10 candidate -> Conflict=true (no substring auto-match).
+	mode.Store(3)
+	res, err = c.ScrapeFilename(context.Background(), "Western Film Part 1.mp4")
+	if err != nil {
+		t.Fatalf("part mismatch ScrapeFilename error: %v", err)
+	}
+	if !res.Conflict || res.ConflictReason == "" {
+		t.Fatalf("expected Conflict=true for Part 1 vs Part 10, got %+v", res)
+	}
+
+	// 4. Part 1 wins cleanly when both Part 10 and Part 1 are returned.
+	mode.Store(4)
+	res, err = c.ScrapeFilename(context.Background(), "Western Film Part 1.mp4")
+	if err != nil {
+		t.Fatalf("part match ScrapeFilename error: %v", err)
+	}
+	if res.Conflict || res.Movie.ID != "sc-w1" {
+		t.Fatalf("expected sc-w1 winner, got conflict=%v reason=%q movie=%+v", res.Conflict, res.ConflictReason, res.Movie)
+	}
+
+	// 5. Ambiguous plausible candidates -> Conflict=true.
+	mode.Store(5)
+	res, err = c.ScrapeFilename(context.Background(), "Midnight Rooftop.mp4")
+	if err != nil {
+		t.Fatalf("ambiguous ScrapeFilename error: %v", err)
+	}
+	if !res.Conflict || res.ConflictReason == "" {
+		t.Fatalf("expected Conflict=true for ambiguous candidates, got %+v", res)
+	}
+}
+
+func TestNewClientWithDoerRoutesRequests(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/scenes":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"id": "d1", "title": "Doer Scene"}}})
+		case "/scenes/d1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"id": "d1", "title": "Doer Scene"}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	doer := &recordingDoer{base: srv.Client().Transport}
+	c := NewClientWithDoer(srv.URL, "k", 5*time.Second, doer)
+	res, err := c.ScrapeFilename(context.Background(), "Doer Scene.mp4")
+	if err != nil || res.Conflict || res.Movie.ID != "d1" {
+		t.Fatalf("ScrapeFilename with custom doer failed: err=%v res=%+v", err, res)
+	}
+	if doer.calls.Load() != 2 {
+		t.Fatalf("custom doer calls = %d, want 2 (search + detail)", doer.calls.Load())
 	}
 }

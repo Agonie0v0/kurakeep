@@ -181,9 +181,10 @@ func (e *Engine) optionsFor(name string) (providers.Options, error) {
 	for k, v := range s.Headers {
 		headers[k] = v
 	}
+	up := strings.ToUpper(strings.TrimSpace(name))
 	return providers.Options{
 		BaseURL:   s.BaseURL,
-		HTTP:      &govDoer{name: strings.ToUpper(name), client: client, lim: make(chan struct{}, conc), rate: newRateLimiter(s.RateLimitRPS), flight: &e.flight, timeout: timeout},
+		HTTP:      &govDoer{name: up, client: client, lim: make(chan struct{}, conc), rate: sharedRateLimiter(up, s.BaseURL, s.RateLimitRPS), flight: &e.flight, timeout: timeout},
 		UserAgent: firstNonEmpty(s.UserAgent, e.cfg.UserAgent),
 		Cookie:    firstNonEmpty(s.Cookie, e.cfg.Cookie),
 		Headers:   headers,
@@ -247,14 +248,74 @@ func (e *Engine) cacheEnabled(noCache bool, name string) bool {
 	return e.cfg.Cache != nil && e.cfg.CacheTTL > 0 && !noCache && name != "LOCAL_NFO"
 }
 
+const cacheKeyPrefix = "v202:"
+
+func validCachedCandidates(cands []metadata.SearchCandidate) bool {
+	if len(cands) == 0 {
+		return false
+	}
+	for _, c := range cands {
+		if strings.TrimSpace(c.ID) == "" && strings.TrimSpace(c.Title) == "" {
+			return false
+		}
+		if providers.LooksLikeErrorPage(c.Title, "") != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func hasFanzaProductEvidence(m metadata.Movie) bool {
+	evidence := 0
+	if strings.TrimSpace(m.ReleaseDate) != "" {
+		evidence++
+	}
+	if len(m.Actors) > 0 {
+		evidence++
+	}
+	if len(m.Genres) > 0 || len(m.Tags) > 0 {
+		evidence++
+	}
+	if strings.TrimSpace(m.Maker) != "" || strings.TrimSpace(m.Label) != "" || strings.TrimSpace(m.Series) != "" {
+		evidence++
+	}
+	if m.Runtime > 0 {
+		evidence++
+	}
+	if strings.TrimSpace(m.Director) != "" {
+		evidence++
+	}
+	if len(m.ExtraFanart) > 0 || strings.TrimSpace(m.TrailerURL) != "" {
+		evidence++
+	}
+	return evidence >= 1
+}
+
+func validCachedMovie(provider string, m metadata.Movie) bool {
+	if strings.TrimSpace(m.Title) == "" {
+		return false
+	}
+	if providers.LooksLikeErrorPage(m.Title, m.Summary) != nil {
+		return false
+	}
+	if providers.LooksLikeErrorPage(m.OriginalTitle, m.OriginalSummary) != nil {
+		return false
+	}
+	if strings.EqualFold(provider, "FANZA") || strings.EqualFold(m.Provider, "FANZA") {
+		return hasFanzaProductEvidence(m)
+	}
+	return true
+}
+
 func (e *Engine) callSearch(ctx context.Context, st *pstate, q providers.Query, cacheKey string, noCache bool) (cands []metadata.SearchCandidate, cached bool, err error) {
 	if !st.br.allow() {
 		return nil, false, fmt.Errorf("%w (%s, %s left)", ErrCoolingDown, st.name, st.br.remaining().Round(time.Second))
 	}
+	storageKey := cacheKeyPrefix + cacheKey
 	if e.cacheEnabled(noCache, st.name) {
-		if raw, ok, cerr := e.cfg.Cache.Get(ctx, st.name, cacheKey); cerr == nil && ok {
+		if raw, ok, cerr := e.cfg.Cache.Get(ctx, st.name, storageKey); cerr == nil && ok {
 			var c []metadata.SearchCandidate
-			if json.Unmarshal(raw, &c) == nil {
+			if json.Unmarshal(raw, &c) == nil && validCachedCandidates(c) {
 				st.br.success()
 				return c, true, nil
 			}
@@ -276,9 +337,9 @@ func (e *Engine) callSearch(ctx context.Context, st *pstate, q providers.Query, 
 	st.br.success()
 	cands, _ = v.([]metadata.SearchCandidate)
 	cands = normaliseCandidates(cands, st.name)
-	if len(cands) > 0 && e.cacheEnabled(noCache, st.name) {
+	if len(cands) > 0 && e.cacheEnabled(noCache, st.name) && validCachedCandidates(cands) {
 		if raw, merr := json.Marshal(cands); merr == nil {
-			_ = e.cfg.Cache.Set(ctx, st.name, cacheKey, raw, e.cfg.CacheTTL)
+			_ = e.cfg.Cache.Set(ctx, st.name, storageKey, raw, e.cfg.CacheTTL)
 		}
 	}
 	return cands, false, nil
@@ -288,11 +349,11 @@ func (e *Engine) callDetail(ctx context.Context, st *pstate, id string, noCache 
 	if !st.br.allow() {
 		return nil, fmt.Errorf("%w (%s, %s left)", ErrCoolingDown, st.name, st.br.remaining().Round(time.Second))
 	}
-	key := "movie:" + id
+	key := cacheKeyPrefix + "movie:" + id
 	if e.cacheEnabled(noCache, st.name) {
 		if raw, ok, cerr := e.cfg.Cache.Get(ctx, st.name, key); cerr == nil && ok {
 			var m metadata.Movie
-			if json.Unmarshal(raw, &m) == nil && m.Title != "" {
+			if json.Unmarshal(raw, &m) == nil && validCachedMovie(st.name, m) {
 				st.br.success()
 				return &m, nil
 			}
@@ -323,7 +384,7 @@ func (e *Engine) callDetail(ctx context.Context, st *pstate, id string, noCache 
 	if cp.ID == "" {
 		cp.ID = id
 	}
-	if e.cacheEnabled(noCache, st.name) {
+	if e.cacheEnabled(noCache, st.name) && validCachedMovie(st.name, cp) {
 		if raw, merr := json.Marshal(cp); merr == nil {
 			_ = e.cfg.Cache.Set(ctx, st.name, key, raw, e.cfg.CacheTTL)
 		}

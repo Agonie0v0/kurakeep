@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -962,6 +963,7 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 		historyHasFailure := make(map[int64]bool)
 		historyTouched := make(map[int64]bool)
 		remappedID := make(map[string]string)
+		curInstance := storageInstanceID(cfg, client)
 
 		for i := len(actions) - 1; i >= 0; i-- {
 			act := actions[i]
@@ -975,57 +977,82 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 				historyTouched[act.HistoryID] = true
 			}
 
-			var opErr error
-			switch act.ActionType {
-			case "rename":
-				targetID := strings.TrimSpace(act.DstID)
-				if targetID == "" {
-					targetID = strings.TrimSpace(act.SrcID)
+			meta, hasMeta, metaErr := parseRunActionMeta(act.MetaJSON)
+			var want *fileIdentity
+			if hasMeta && meta.IdentityCaptured {
+				w := meta.identity(act.DstID)
+				want = &w
+			}
+
+			opErr := func() error {
+				if metaErr != nil {
+					return metaErr
 				}
-				if mapped, ok := remappedID[targetID]; ok {
-					targetID = mapped
+				// Storage binding: never replay an action recorded on another storage root/account.
+				if hasMeta && meta.StorageInstanceID != "" && meta.StorageInstanceID != curInstance {
+					return fmt.Errorf("动作记录于存储实例 %q，当前存储实例为 %q，拒绝跨存储回滚", meta.StorageInstanceID, curInstance)
 				}
-				if targetID == "" || strings.TrimSpace(act.OldName) == "" {
-					opErr = errors.New("missing rename rollback metadata")
-				} else {
-					opErr = client.Rename(ctx, targetID, act.OldName, pacer)
-					if opErr == nil && isPathBased && strings.HasPrefix(targetID, "/") {
+				switch act.ActionType {
+				case "rename":
+					targetID := strings.TrimSpace(act.DstID)
+					if targetID == "" {
+						targetID = strings.TrimSpace(act.SrcID)
+					}
+					if mapped, ok := remappedID[targetID]; ok {
+						targetID = mapped
+					}
+					if targetID == "" || strings.TrimSpace(act.OldName) == "" {
+						return errors.New("missing rename rollback metadata")
+					}
+					if want != nil {
+						if err := verifyFileIdentity(ctx, client, targetID, *want); err != nil {
+							return fmt.Errorf("重命名回滚前身份校验失败: %w", err)
+						}
+					}
+					if err := client.Rename(ctx, targetID, act.OldName, pacer); err != nil {
+						return err
+					}
+					if isPathBased && strings.HasPrefix(targetID, "/") {
 						revertedPath := joinBackendChildPath(pathDirDisplay(targetID), act.OldName)
 						remappedID[targetID] = revertedPath
 						if src := strings.TrimSpace(act.SrcID); src != "" {
 							remappedID[src] = revertedPath
 						}
 					}
-				}
+					return nil
 
-			case "move":
-				fileID := strings.TrimSpace(act.DstID)
-				if fileID == "" {
-					fileID = strings.TrimSpace(act.SrcID)
-				}
-				if mapped, ok := remappedID[fileID]; ok {
-					fileID = mapped
-				}
-				restoreParent := strings.TrimSpace(act.ParentID)
-				if restoreParent == "" {
-					restoreParent = fallbackInboxID
-				}
-				if fileID == "" || restoreParent == "" {
-					opErr = errors.New("missing move rollback metadata")
-				} else {
+				case "move":
+					fileID := strings.TrimSpace(act.DstID)
+					if fileID == "" {
+						fileID = strings.TrimSpace(act.SrcID)
+					}
+					if mapped, ok := remappedID[fileID]; ok {
+						fileID = mapped
+					}
+					restoreParent := strings.TrimSpace(act.ParentID)
+					if restoreParent == "" {
+						restoreParent = fallbackInboxID
+					}
+					if fileID == "" || restoreParent == "" {
+						return errors.New("missing move rollback metadata")
+					}
+					if want != nil {
+						if err := verifyFileIdentity(ctx, client, fileID, *want); err != nil {
+							return fmt.Errorf("移动回滚前身份校验失败: %w", err)
+						}
+					}
 					if isPathBased && strings.HasPrefix(restoreParent, "/") {
 						restoreParent = normalizeReservedID(restoreParent, true)
-						if mkErr := ensureCD2DirExistsForRollback(ctx, client, restoreParent, pacer); mkErr != nil {
-							opErr = mkErr
+						if err := ensureCD2DirExistsForRollback(ctx, client, restoreParent, pacer); err != nil {
+							return err
 						}
 					} else if _, lErr := client.ListDir(ctx, restoreParent); lErr != nil && fallbackInboxID != "" {
 						restoreParent = fallbackInboxID
 					}
-
-					if opErr == nil {
-						opErr = client.Move(ctx, fileID, restoreParent, pacer)
+					if err := client.Move(ctx, fileID, restoreParent, pacer); err != nil {
+						return err
 					}
-					if opErr == nil && isPathBased && strings.HasPrefix(restoreParent, "/") {
+					if isPathBased && strings.HasPrefix(restoreParent, "/") {
 						baseName := pathBaseDisplay(fileID)
 						if baseName == "" {
 							baseName = strings.TrimSpace(act.OldName)
@@ -1038,68 +1065,44 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 							remappedID[fileID] = restoredPath
 						}
 					}
-				}
+					return nil
 
-			case "copy", "hardlink", "symlink":
-				targetID := strings.TrimSpace(act.DstID)
-				if targetID == "" {
-					opErr = fmt.Errorf("missing %s rollback metadata", act.ActionType)
-				} else if norm := normalizeReservedID(targetID, isPathBased); norm == "/" {
-					opErr = errors.New("refusing to delete root directory")
-				} else if _, isRoot := libRoots[norm]; isRoot {
-					opErr = errors.New("refusing to delete library root directory")
-				} else {
-					opErr = client.Delete(ctx, []string{targetID}, pacer, "回滚删除 "+act.ActionType+" 目标文件")
-					if isNotFoundError(opErr) {
-						opErr = nil
+				case "copy", "hardlink", "symlink":
+					targetID := strings.TrimSpace(act.DstID)
+					if targetID == "" {
+						return fmt.Errorf("missing %s rollback metadata", act.ActionType)
 					}
-				}
-
-			case "mkdir":
-				dirID := strings.TrimSpace(act.DstID)
-				if dirID == "" {
-					opErr = errors.New("missing mkdir rollback metadata")
-				} else if _, isRoot := libRoots[normalizeReservedID(dirID, isPathBased)]; isRoot {
-					opErr = errors.New("refusing to delete library root directory")
-				} else {
-					if actErr := pacer.Act(ctx, "rollback_list_dir:"+dirID); actErr != nil {
-						opErr = actErr
-					} else {
-						entries, listErr := client.ListDir(ctx, dirID)
-						if listErr != nil {
-							if isNotFoundError(listErr) {
-								opErr = nil
-							} else {
-								opErr = listErr
-							}
-						} else {
-							hasNonArtifact := false
-							var sidecarIDs []string
-							for _, ent := range entries {
-								if ent.IsDir || !isGeneratedSidecarFile(ent.Name) {
-									hasNonArtifact = true
-									break
-								}
-								sidecarIDs = append(sidecarIDs, ent.ID)
-							}
-							if hasNonArtifact {
-								opErr = fmt.Errorf("目录 %s 仍含非侧车文件，跳过删除", dirID)
-							} else {
-								if len(sidecarIDs) > 0 {
-									_ = client.Delete(ctx, sidecarIDs, pacer, "回滚清理侧车文件")
-								}
-								opErr = client.Delete(ctx, []string{dirID}, pacer, "回滚删除新建目录")
-								if isNotFoundError(opErr) {
-									opErr = nil
-								}
-							}
-						}
+					if norm := normalizeReservedID(targetID, isPathBased); norm == "/" {
+						return errors.New("refusing to delete root directory")
+					} else if _, isRoot := libRoots[norm]; isRoot {
+						return errors.New("refusing to delete library root directory")
 					}
-				}
+					return rollbackDeleteFile(ctx, client, targetID, want, pacer, "回滚删除 "+act.ActionType+" 目标文件")
 
-			default:
-				opErr = fmt.Errorf("unsupported rollback action_type: %s", act.ActionType)
-			}
+				case "mkdir":
+					dirID := strings.TrimSpace(act.DstID)
+					if dirID == "" {
+						return errors.New("missing mkdir rollback metadata")
+					}
+					if norm := normalizeReservedID(dirID, isPathBased); norm == "/" {
+						return errors.New("refusing to delete root directory")
+					} else if _, isRoot := libRoots[norm]; isRoot {
+						return errors.New("refusing to delete library root directory")
+					}
+					if want != nil {
+						return rollbackCreatedDir(ctx, client, dirID, meta, pacer)
+					}
+					// Legacy action without identity: never delete contents, only an already-empty directory.
+					err := rollbackDeleteEmptyDir(ctx, client, dirID, pacer, "回滚删除新建目录")
+					if errors.Is(err, storage.ErrDirNotEmpty) {
+						return fmt.Errorf("目录 %s 非空且无本轮生成文件记录，已保留", dirID)
+					}
+					return err
+
+				default:
+					return fmt.Errorf("unsupported rollback action_type: %s", act.ActionType)
+				}
+			}()
 
 			if opErr != nil {
 				res.OK = false
@@ -1126,7 +1129,14 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 			if h, hErr := e.db.GetHistory(ctx, histID); hErr == nil && h != nil && cfg.Cover.LocalStrmRoot != "" {
 				removeLocalStrmForHistory(cfg, *h)
 			}
-			_ = e.db.UpdateHistoryAction(ctx, histID, "rolled_back", "已执行运行回滚")
+			if uErr := e.db.UpdateHistoryAction(ctx, histID, "rolled_back", "已执行运行回滚"); uErr != nil {
+				res.Errors = append(res.Errors, fmt.Sprintf("history #%d 标记回滚失败: %v", histID, uErr))
+				continue
+			}
+			if dErr := e.db.DeleteMediaItemsByHistoryID(ctx, histID); dErr != nil {
+				res.OK = false
+				res.Errors = append(res.Errors, fmt.Sprintf("history #%d 清理媒体库索引失败: %v", histID, dErr))
+			}
 		}
 		return nil
 	})
@@ -1418,10 +1428,17 @@ func (e *Engine) deliverCNMetadataNFO(
 	return fatalErr
 }
 
-func (e *Engine) recordRunActions(ctx context.Context, runID, historyID int64, backend string, actions []db.RunAction) {
+// recordRunActions persists actions with a storage-bound identity snapshot (MetaJSON). It must be called after
+// all sidecars (cover/NFO/artwork) of the run have been delivered so mkdir actions capture generated_sidecars.
+func (e *Engine) recordRunActions(ctx context.Context, cfg config.AppConfig, client storage.Client, runID, historyID int64, actions []db.RunAction) {
 	if e.db == nil || runID <= 0 || len(actions) == 0 {
 		return
 	}
+	backend := ""
+	if client != nil {
+		backend = client.BackendName()
+	}
+	metas := buildRunActionMetas(ctx, cfg, client, actions)
 	for i := range actions {
 		act := actions[i]
 		act.RunID = runID
@@ -1432,6 +1449,240 @@ func (e *Engine) recordRunActions(ctx context.Context, runID, historyID int64, b
 		if act.Status == "" {
 			act.Status = "applied"
 		}
+		if strings.TrimSpace(act.MetaJSON) == "" {
+			act.MetaJSON = metas[i]
+		}
 		_ = e.db.InsertRunAction(context.Background(), &act)
 	}
+}
+
+// runActionMeta is persisted in db.RunAction.MetaJSON and binds an action to its storage instance and the
+// live identity of DstID right after the run, so rollback can refuse anything that changed meanwhile.
+type runActionMeta struct {
+	StorageInstanceID string         `json:"storage_instance_id"`
+	IdentityCaptured  bool           `json:"identity_captured"`
+	IsDir             bool           `json:"is_dir"`
+	Size              int64          `json:"size"`
+	Mtime             int64          `json:"mtime"`
+	Fingerprint       string         `json:"fingerprint,omitempty"`
+	GeneratedSidecars []fileIdentity `json:"generated_sidecars,omitempty"`
+	GeneratedDirs     []string       `json:"generated_dirs,omitempty"`
+}
+
+func (m runActionMeta) identity(p string) fileIdentity {
+	return fileIdentity{Path: p, IsDir: m.IsDir, Size: m.Size, Mtime: m.Mtime, Fingerprint: m.Fingerprint}
+}
+
+// parseRunActionMeta returns hasMeta=false for legacy actions; corrupt meta is an error (never silently legacy).
+func parseRunActionMeta(raw string) (runActionMeta, bool, error) {
+	var m runActionMeta
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return m, false, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return runActionMeta{}, false, fmt.Errorf("回滚元数据损坏，拒绝回滚: %w", err)
+	}
+	return m, true, nil
+}
+
+// rollbackKey normalizes path-like IDs for comparison; opaque IDs are returned trimmed.
+func rollbackKey(id string) string {
+	id = strings.TrimSpace(id)
+	if strings.HasPrefix(id, "/") {
+		return normalizeReservedID(id, true)
+	}
+	return id
+}
+
+const maxGeneratedSidecarDepth = 3
+
+func buildRunActionMetas(ctx context.Context, cfg config.AppConfig, client storage.Client, actions []db.RunAction) []string {
+	instance := storageInstanceID(cfg, client)
+	actionDsts := make(map[string]bool)
+	mkdirDsts := make(map[string]bool)
+	for _, a := range actions {
+		key := rollbackKey(a.DstID)
+		if key == "" {
+			continue
+		}
+		if a.ActionType == "mkdir" {
+			mkdirDsts[key] = true
+		} else {
+			actionDsts[key] = true
+		}
+	}
+
+	out := make([]string, len(actions))
+	bySrc := make(map[string]fileIdentity)
+	// Reverse order: a rename whose result was moved afterwards inherits the move's identity (same file).
+	for i := len(actions) - 1; i >= 0; i-- {
+		a := actions[i]
+		m := runActionMeta{StorageInstanceID: instance}
+		ident, ok := captureFileIdentity(ctx, client, a.DstID)
+		if !ok && a.ActionType != "mkdir" {
+			ident, ok = bySrc[rollbackKey(a.DstID)]
+		}
+		if ok {
+			m.IdentityCaptured = true
+			m.IsDir, m.Size, m.Mtime, m.Fingerprint = ident.IsDir, ident.Size, ident.Mtime, ident.Fingerprint
+			if a.ActionType != "mkdir" {
+				if src := rollbackKey(a.SrcID); src != "" {
+					bySrc[src] = ident
+				}
+			}
+		}
+		if a.ActionType == "mkdir" && ok && ident.IsDir {
+			m.GeneratedSidecars, m.GeneratedDirs = collectGeneratedSidecars(ctx, client, rollbackKey(a.DstID), actionDsts, mkdirDsts, 1)
+		}
+		raw, _ := json.Marshal(m)
+		out[i] = string(raw)
+	}
+	return out
+}
+
+// collectGeneratedSidecars lists files created by this run inside a directory this run created: every file that
+// is not itself the target of another recorded action (posters, NFO, extrafanart, subtitles...). Subdirectories
+// not created by a recorded mkdir are returned deepest-first in dirs.
+func collectGeneratedSidecars(ctx context.Context, client storage.Client, dir string, actionDsts, mkdirDsts map[string]bool, depth int) (files []fileIdentity, dirs []string) {
+	entries, err := client.ListDir(ctx, dir)
+	if err != nil {
+		return nil, nil
+	}
+	for _, ent := range entries {
+		p := rollbackKey(ent.ID)
+		if !strings.HasPrefix(p, "/") {
+			p = rollbackKey(joinBackendChildPath(dir, ent.Name))
+		}
+		if ent.IsDir {
+			if mkdirDsts[p] || depth >= maxGeneratedSidecarDepth {
+				continue
+			}
+			subFiles, subDirs := collectGeneratedSidecars(ctx, client, p, actionDsts, mkdirDsts, depth+1)
+			files = append(files, subFiles...)
+			dirs = append(dirs, subDirs...)
+			dirs = append(dirs, p)
+			continue
+		}
+		if actionDsts[p] {
+			continue
+		}
+		files = append(files, fileIdentity{Path: p, Size: ent.Size, Mtime: ent.Mtime, Fingerprint: contentHashIfCheap(ctx, client, p)})
+	}
+	return files, dirs
+}
+
+// rollbackDeleteFile deletes exactly one non-directory entry. With a recorded identity the live entry must match
+// it first; without one only a type-checked SafeDeleteClient.DeleteFile is allowed. Already-absent targets succeed.
+func rollbackDeleteFile(ctx context.Context, client storage.Client, id string, want *fileIdentity, pacer *storage.Pacer, what string) error {
+	sd, safe := client.(storage.SafeDeleteClient)
+	if want == nil {
+		if !safe || sd == nil {
+			return fmt.Errorf("目标 %s 缺少身份记录且存储后端 %s 不支持安全删除，拒绝删除", id, client.BackendName())
+		}
+		if err := sd.DeleteFile(ctx, id, pacer, what); err != nil && !isNotFoundError(err) {
+			return err
+		}
+		return nil
+	}
+	if want.IsDir {
+		return fmt.Errorf("目标 %s 记录为目录，拒绝按文件删除", id)
+	}
+	if err := verifyFileIdentity(ctx, client, id, *want); err != nil {
+		if errors.Is(err, errIdentityNotFound) {
+			return nil
+		}
+		return err
+	}
+	var err error
+	if safe && sd != nil {
+		err = sd.DeleteFile(ctx, id, pacer, what)
+	} else {
+		err = client.Delete(ctx, []string{id}, pacer, what)
+	}
+	if err != nil && !isNotFoundError(err) {
+		return err
+	}
+	return nil
+}
+
+// rollbackDeleteEmptyDir removes a directory only when it is empty (never recursive). Absent dirs succeed;
+// non-empty dirs return an error wrapping storage.ErrDirNotEmpty.
+func rollbackDeleteEmptyDir(ctx context.Context, client storage.Client, id string, pacer *storage.Pacer, what string) error {
+	var err error
+	if sd, ok := client.(storage.SafeDeleteClient); ok && sd != nil {
+		err = sd.DeleteEmptyDir(ctx, id, pacer, what)
+	} else {
+		entries, lErr := client.ListDir(ctx, id)
+		if lErr != nil {
+			if isNotFoundError(lErr) {
+				return nil
+			}
+			return lErr
+		}
+		if len(entries) > 0 {
+			return fmt.Errorf("目录 %s: %w", id, storage.ErrDirNotEmpty)
+		}
+		err = client.Delete(ctx, []string{id}, pacer, what)
+	}
+	if err != nil && !isNotFoundError(err) {
+		return err
+	}
+	return nil
+}
+
+// rollbackCreatedDir undoes a recorded mkdir: deletes only the sidecars this run generated (identity-verified),
+// then removes generated subdirectories and the directory itself only if empty. Anything else is preserved.
+func rollbackCreatedDir(ctx context.Context, client storage.Client, dirID string, meta runActionMeta, pacer *storage.Pacer) error {
+	ent, err := statEntry(ctx, client, dirID)
+	if errors.Is(err, errIdentityNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !ent.IsDir {
+		return fmt.Errorf("目录 %s 已被替换为文件，拒绝删除", dirID)
+	}
+	prefix := rollbackKey(dirID) + "/"
+	var problems []string
+	for _, sc := range meta.GeneratedSidecars {
+		if !strings.HasPrefix(rollbackKey(sc.Path), prefix) {
+			problems = append(problems, fmt.Sprintf("侧车 %s 不在目录 %s 内，已忽略", sc.Path, dirID))
+			continue
+		}
+		w := sc
+		w.IsDir = false
+		if dErr := rollbackDeleteFile(ctx, client, sc.Path, &w, pacer, "回滚清理生成侧车: "+pathBaseDisplay(sc.Path)); dErr != nil {
+			if isStopRunError(dErr) {
+				return dErr
+			}
+			problems = append(problems, dErr.Error())
+		}
+	}
+	for _, d := range meta.GeneratedDirs {
+		if !strings.HasPrefix(rollbackKey(d), prefix) {
+			continue
+		}
+		if dErr := rollbackDeleteEmptyDir(ctx, client, d, pacer, "回滚删除生成子目录"); dErr != nil {
+			if isStopRunError(dErr) {
+				return dErr
+			}
+			problems = append(problems, dErr.Error())
+		}
+	}
+	if dErr := rollbackDeleteEmptyDir(ctx, client, dirID, pacer, "回滚删除新建目录"); dErr != nil {
+		if isStopRunError(dErr) {
+			return dErr
+		}
+		if errors.Is(dErr, storage.ErrDirNotEmpty) {
+			problems = append(problems, fmt.Sprintf("目录 %s 仍含非本轮生成的文件，已保留", dirID))
+		} else {
+			problems = append(problems, dErr.Error())
+		}
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
 }

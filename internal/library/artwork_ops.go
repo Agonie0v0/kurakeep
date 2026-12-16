@@ -62,6 +62,11 @@ func (s *Service) GetArtworkBytes(ctx context.Context, itemID int64, kind string
 
 	// 2. Check local_strm / metadata_dir directories.
 	candidates := candidateFilenamesForKind(normKind)
+	if normKind == "nfo" {
+		if nfoName := s.nfoFileNameForItem(ctx, ic); nfoName != "" && !strings.EqualFold(nfoName, "movie.nfo") {
+			candidates = []string{nfoName}
+		}
+	}
 	for _, root := range []string{ic.cfg.Cover.LocalStrmRoot, ic.cfg.Artwork.MetadataRoot} {
 		if strings.TrimSpace(root) == "" || ic.relDir == "" {
 			continue

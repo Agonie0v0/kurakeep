@@ -614,6 +614,10 @@ func (s *Service) syncActorsFromItem(ctx context.Context, itemID int64, actorNam
 }
 
 func (s *Service) recordAsset(ctx context.Context, itemID int64, kind, key, sourceURL, localPath, cloudFileID, cacheFile, status, provider, errMsg string, w, h int, size int64) {
+	s.recordAssetWithMeta(ctx, itemID, kind, key, sourceURL, localPath, cloudFileID, cacheFile, status, provider, errMsg, w, h, size, 0, "")
+}
+
+func (s *Service) recordAssetWithMeta(ctx context.Context, itemID int64, kind, key, sourceURL, localPath, cloudFileID, cacheFile, status, provider, errMsg string, w, h int, size, mtime int64, fingerprint string) {
 	if s.db == nil || itemID <= 0 {
 		return
 	}
@@ -628,6 +632,8 @@ func (s *Service) recordAsset(ctx context.Context, itemID int64, kind, key, sour
 		Width:       w,
 		Height:      h,
 		Size:        size,
+		Mtime:       mtime,
+		Fingerprint: fingerprint,
 		Status:      status,
 		Provider:    provider,
 		ErrorMsg:    errMsg,

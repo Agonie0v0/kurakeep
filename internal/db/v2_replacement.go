@@ -230,3 +230,36 @@ func scanReplacementRow(s rowScanner) (ReplacementRecord, error) {
 	)
 	return r, err
 }
+
+// ListActiveRecyclePaths returns distinct non-empty recycle_path values for replacement records that have not been purged.
+func (d *DB) ListActiveRecyclePaths(ctx context.Context) ([]string, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	rows, err := sqlDB.QueryContext(
+		ctx,
+		`SELECT DISTINCT TRIM(recycle_path)
+		 FROM replacement_records
+		 WHERE LOWER(TRIM(status)) != 'purged' AND TRIM(recycle_path) != ''
+		 ORDER BY TRIM(recycle_path) ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list active recycle paths: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]string, 0)
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, fmt.Errorf("scan active recycle path: %w", err)
+		}
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out, rows.Err()
+}

@@ -178,7 +178,7 @@ func (s *Service) StartEmbyBackfill(ctx context.Context, opts EmbyBackfillOption
 		return failSetup(err)
 	}
 
-	targeted := len(targetNormSet) > 0 || len(targetPersonIDs) > 0
+	targeted := strings.TrimSpace(opts.EmbyItemID) != "" || len(opts.ActorNames) > 0
 	if len(opts.ActorNames) > 0 {
 		presentNorm := make(map[string]bool, len(actors)*2)
 		for _, a := range actors {

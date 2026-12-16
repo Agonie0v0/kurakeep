@@ -3,7 +3,9 @@ package library
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -111,11 +113,16 @@ func (s *Service) AddRoot(ctx context.Context, in RootInput) (*db.LibraryRoot, e
 }
 
 // UpdateRoot updates an existing library root's mutable settings (name, category, kind, mode, watch).
+// When RootPath, Backend, or RootKind changes, existing items are detached (root_id=0) and scan state is reset.
 func (s *Service) UpdateRoot(ctx context.Context, id int64, in RootInput) (*db.LibraryRoot, error) {
 	cur, err := s.getRoot(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	oldBackend := cur.Backend
+	oldKind := cur.RootKind
+	oldPath := cleanSlash(cur.RootPath)
+
 	if strings.TrimSpace(in.Name) != "" {
 		cur.Name = strings.TrimSpace(in.Name)
 	}
@@ -136,6 +143,26 @@ func (s *Service) UpdateRoot(ctx context.Context, id int64, in RootInput) (*db.L
 	}
 	cur.WatchEnabled = in.WatchEnabled
 	cur.WatchIntervalSec = in.WatchIntervalSec
+
+	newPath := cleanSlash(cur.RootPath)
+	pathOrBackendChanged := !strings.EqualFold(oldBackend, cur.Backend) ||
+		!strings.EqualFold(oldKind, cur.RootKind) ||
+		oldPath != newPath
+	if pathOrBackendChanged {
+		cur.LastScannedAt = 0
+		cur.ItemCount = 0
+		cur.TotalBytes = 0
+		cur.Status = "online"
+		cur.OfflineReason = ""
+		if derr := s.db.DetachRootMediaItems(ctx, cur.ID); derr != nil {
+			return nil, derr
+		}
+	}
+
+	s.schedMu.Lock()
+	delete(s.schedLastAttempt, id)
+	s.schedMu.Unlock()
+
 	if err := s.db.UpsertLibraryRoot(ctx, cur); err != nil {
 		return nil, err
 	}
@@ -175,7 +202,120 @@ func (s *Service) RemoveRootWithOptions(ctx context.Context, id int64, opts Remo
 	return s.db.DeleteLibraryRoot(ctx, id, opts.DeleteIndexItems)
 }
 
-func relInsideRoot(rootPath, candidate string) (string, bool) {
+type recycleMatcher struct {
+	segExcludes map[string]bool
+	absExcludes []string
+	activePaths []string
+}
+
+func newRecycleMatcher(ctx context.Context, d *db.DB, cfg config.AppConfig, rootPath string) *recycleMatcher {
+	m := &recycleMatcher{
+		segExcludes: map[string]bool{".kurakeep_recycle": true},
+	}
+	rec := cleanSlash(cfg.Replacement.RecycleDir)
+	if rec != "" {
+		if !strings.Contains(rec, "/") && filepath.VolumeName(rec) == "" {
+			m.segExcludes[strings.ToLower(rec)] = true
+		} else {
+			trimmed := strings.ToLower(strings.TrimRight(rec, "/"))
+			if trimmed != "" {
+				m.absExcludes = append(m.absExcludes, trimmed)
+			}
+			if rootPath != "" && !strings.HasPrefix(rec, "/") && filepath.VolumeName(rec) == "" {
+				joined := strings.ToLower(strings.TrimRight(joinSlash(rootPath, rec), "/"))
+				if joined != "" {
+					m.absExcludes = append(m.absExcludes, joined)
+				}
+			}
+		}
+	}
+	if d != nil {
+		if paths, err := d.ListActiveRecyclePaths(ctx); err == nil {
+			for _, ap := range paths {
+				nap := strings.ToLower(strings.TrimRight(cleanSlash(ap), "/"))
+				if nap != "" {
+					m.activePaths = append(m.activePaths, nap)
+				}
+			}
+		}
+	}
+	return m
+}
+
+func (m *recycleMatcher) hasExcludedSegment(rawPath string) bool {
+	if m == nil {
+		return false
+	}
+	s := strings.ReplaceAll(strings.TrimSpace(rawPath), `\`, "/")
+	for _, seg := range strings.Split(s, "/") {
+		ls := strings.ToLower(strings.TrimSpace(seg))
+		if ls == "" {
+			continue
+		}
+		if m.segExcludes[ls] {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *recycleMatcher) matchesPrefixOrExact(candidate string, list []string) bool {
+	nc := strings.ToLower(strings.TrimRight(cleanSlash(candidate), "/"))
+	if nc == "" {
+		return false
+	}
+	for _, item := range list {
+		if item == "" {
+			continue
+		}
+		if nc == item || strings.HasPrefix(nc, item+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *recycleMatcher) isExcludedDir(dirPath, dirID string) bool {
+	if m == nil {
+		return false
+	}
+	for _, cand := range []string{dirPath, dirID} {
+		if cand == "" {
+			continue
+		}
+		s := strings.ReplaceAll(strings.TrimSpace(cand), `\`, "/")
+		for _, seg := range strings.Split(s, "/") {
+			ls := strings.ToLower(strings.TrimSpace(seg))
+			if ls != "" && (strings.HasPrefix(ls, ".kk_") || m.segExcludes[ls]) {
+				return true
+			}
+		}
+		if m.matchesPrefixOrExact(cand, m.absExcludes) || m.matchesPrefixOrExact(cand, m.activePaths) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *recycleMatcher) isExcludedFile(filePath, fileID string) bool {
+	if m == nil {
+		return false
+	}
+	for _, cand := range []string{filePath, fileID} {
+		if cand == "" {
+			continue
+		}
+		if m.hasExcludedSegment(cand) {
+			return true
+		}
+		if m.matchesPrefixOrExact(cand, m.absExcludes) || m.matchesPrefixOrExact(cand, m.activePaths) {
+			return true
+		}
+	}
+	return false
+}
+
+func relInsideRoot(rootPath, candidate string, matcher *recycleMatcher) (string, bool) {
 	rp := cleanSlash(rootPath)
 	cp := cleanSlash(candidate)
 	if rp == "" || cp == "" {
@@ -211,6 +351,9 @@ func relInsideRoot(rootPath, candidate string) (string, bool) {
 			return "", false
 		}
 	}
+	if matcher != nil && (matcher.isExcludedFile(cp, "") || matcher.isExcludedFile(rel, "")) {
+		return "", false
+	}
 	return rel, true
 }
 
@@ -219,12 +362,15 @@ func isRecycleSegment(seg string) bool {
 	return s == ".kurakeep_recycle"
 }
 
-func isRecyclePathID(id string) bool {
+func isRecyclePathID(id string, matcher *recycleMatcher) bool {
 	s := strings.ReplaceAll(strings.TrimSpace(id), `\`, "/")
 	for _, seg := range strings.Split(s, "/") {
 		if isRecycleSegment(seg) {
 			return true
 		}
+	}
+	if matcher != nil && matcher.isExcludedFile(id, id) {
+		return true
 	}
 	return false
 }
@@ -263,6 +409,8 @@ func (s *Service) deleteRootTrackedFiles(ctx context.Context, cfg config.AppConf
 		return nil
 	}
 
+	matcher := newRecycleMatcher(ctx, s.db, cfg, root.RootPath)
+
 	type cachedDir struct {
 		id      string
 		entries []storage.Entry
@@ -289,6 +437,9 @@ func (s *Service) deleteRootTrackedFiles(ctx context.Context, cfg config.AppConf
 			nextRel := seg
 			if curRel != "" {
 				nextRel = curRel + "/" + seg
+			}
+			if matcher.isExcludedDir(joinSlash(root.RootPath, nextRel), "") {
+				return cachedDir{missing: true}, false
 			}
 			nextKey := strings.ToLower(nextRel)
 			if c, ok := dirCache[nextKey]; ok {
@@ -317,7 +468,7 @@ func (s *Service) deleteRootTrackedFiles(ctx context.Context, cfg config.AppConf
 					}
 				}
 			}
-			if foundEntry == nil {
+			if foundEntry == nil || matcher.isExcludedDir(joinSlash(root.RootPath, nextRel), foundEntry.ID) {
 				dirCache[nextKey] = cachedDir{missing: true}
 				dirCache[key] = cachedDir{missing: true}
 				return cachedDir{missing: true}, false
@@ -353,14 +504,28 @@ func (s *Service) deleteRootTrackedFiles(ctx context.Context, cfg config.AppConf
 			} else {
 				cur += "/" + seg
 			}
+			if matcher.isExcludedDir(joinSlash(root.RootPath, cur), "") {
+				return
+			}
 			candidateDirs[cur] = struct{}{}
 		}
 	}
 
-	seenFileIDs := map[string]bool{}
-	var fileIDsToDelete []string
-	collectTrackedFile := func(relPath, hintID string) {
-		if hintID != "" && isRecyclePathID(hintID) {
+	type trackedDeleteTarget struct {
+		entry       storage.Entry
+		relPath     string
+		expectSize  int64
+		expectMtime int64
+		expectFP    string
+	}
+	targetsByID := map[string]*trackedDeleteTarget{}
+	var targetOrder []string
+
+	collectTrackedFile := func(relPath, hintID string, expSize, expMtime int64, expFP string) {
+		if hintID != "" && isRecyclePathID(hintID, matcher) {
+			return
+		}
+		if matcher.isExcludedFile(joinSlash(root.RootPath, relPath), hintID) {
 			return
 		}
 		relDir := path.Dir(relPath)
@@ -394,17 +559,36 @@ func (s *Service) deleteRootTrackedFiles(ctx context.Context, cfg config.AppConf
 				}
 			}
 		}
-		if matched == nil || matched.IsDir || isRecyclePathID(matched.ID) {
+		if matched == nil || matched.IsDir || isRecyclePathID(matched.ID, matcher) {
 			return
 		}
-		if !seenFileIDs[matched.ID] {
-			seenFileIDs[matched.ID] = true
-			fileIDsToDelete = append(fileIDsToDelete, matched.ID)
+		if matcher.isExcludedFile(joinSlash(root.RootPath, relPath), matched.ID) {
+			return
 		}
+		if existing, ok := targetsByID[matched.ID]; ok {
+			if existing.expectSize == 0 && expSize > 0 {
+				existing.expectSize = expSize
+			}
+			if existing.expectMtime == 0 && expMtime > 0 {
+				existing.expectMtime = expMtime
+			}
+			if existing.expectFP == "" && expFP != "" {
+				existing.expectFP = expFP
+			}
+			return
+		}
+		targetsByID[matched.ID] = &trackedDeleteTarget{
+			entry:       *matched,
+			relPath:     relPath,
+			expectSize:  expSize,
+			expectMtime: expMtime,
+			expectFP:    expFP,
+		}
+		targetOrder = append(targetOrder, matched.ID)
 	}
 
 	for _, it := range rootItems {
-		if relDir, ok := relInsideRoot(root.RootPath, it.TargetDir); ok {
+		if relDir, ok := relInsideRoot(root.RootPath, it.TargetDir, matcher); ok {
 			addCandidateDirAndAncestors(relDir)
 		}
 		if files, ferr := s.db.ListMediaFiles(ctx, it.ID); ferr == nil {
@@ -413,8 +597,8 @@ func (s *Service) deleteRootTrackedFiles(ctx context.Context, cfg config.AppConf
 				if fp == "" && strings.TrimSpace(f.FileName) != "" && strings.TrimSpace(it.TargetDir) != "" {
 					fp = joinSlash(it.TargetDir, f.FileName)
 				}
-				if rel, ok := relInsideRoot(root.RootPath, fp); ok {
-					collectTrackedFile(rel, f.StorageFileID)
+				if rel, ok := relInsideRoot(root.RootPath, fp, matcher); ok {
+					collectTrackedFile(rel, f.StorageFileID, f.Size, f.Mtime, strings.TrimSpace(f.Fingerprint))
 				}
 			}
 		}
@@ -423,21 +607,83 @@ func (s *Service) deleteRootTrackedFiles(ctx context.Context, cfg config.AppConf
 				if strings.TrimSpace(a.LocalPath) == "" {
 					continue
 				}
-				if rel, ok := relInsideRoot(root.RootPath, a.LocalPath); ok {
-					collectTrackedFile(rel, a.CloudFileID)
+				if rel, ok := relInsideRoot(root.RootPath, a.LocalPath, matcher); ok {
+					collectTrackedFile(rel, a.CloudFileID, a.Size, a.Mtime, strings.TrimSpace(a.Fingerprint))
 				}
 			}
 		}
 	}
 
-	pacer := storage.NewPacerFromConfig(cfg.Engine, false, nil)
-	if len(fileIDsToDelete) > 0 {
-		if err := client.Delete(ctx, fileIDsToDelete, pacer, "删除媒体库已索引文件: "+root.RootPath); err != nil {
-			return err
+	recordConflict := func(relPath, reason string) {
+		if s.db != nil {
+			_ = s.db.InsertLog(ctx, &db.LogEntry{
+				Level:   "WARN",
+				Module:  "library",
+				Message: fmt.Sprintf("root delete conflict: preserved %s (%s)", relPath, reason),
+			})
 		}
 	}
 
-	// Delete parent/item subdirs deepest-first strictly under root.RootPath ONLY when ListDir confirms 0 entries remaining.
+	var verifiedIDs []string
+	for _, id := range targetOrder {
+		t := targetsByID[id]
+		if t.entry.IsDir {
+			recordConflict(t.relPath, "live entry is a directory")
+			continue
+		}
+		if t.expectSize > 0 && t.entry.Size != t.expectSize {
+			recordConflict(t.relPath, fmt.Sprintf("size mismatch db=%d live=%d", t.expectSize, t.entry.Size))
+			continue
+		}
+		if t.expectMtime > 0 && t.entry.Mtime != t.expectMtime {
+			recordConflict(t.relPath, fmt.Sprintf("mtime mismatch db=%d live=%d", t.expectMtime, t.entry.Mtime))
+			continue
+		}
+		if t.expectFP != "" {
+			liveFP, herr := storage.ComputeFileSHA256(ctx, client, t.entry.ID)
+			if herr != nil {
+				if !errors.Is(herr, storage.ErrContentHashUnsupported) {
+					recordConflict(t.relPath, fmt.Sprintf("fingerprint check failed: %v", herr))
+					continue
+				}
+			} else if !strings.EqualFold(liveFP, t.expectFP) {
+				recordConflict(t.relPath, fmt.Sprintf("fingerprint mismatch db=%s live=%s", t.expectFP, liveFP))
+				continue
+			}
+		}
+		verifiedIDs = append(verifiedIDs, id)
+	}
+
+	pacer := storage.NewPacerFromConfig(cfg.Engine, false, nil)
+	safeDel, hasSafeDelete := client.(storage.SafeDeleteClient)
+	if len(verifiedIDs) > 0 {
+		if hasSafeDelete && safeDel != nil {
+			for _, id := range verifiedIDs {
+				t := targetsByID[id]
+				if derr := safeDel.DeleteFile(ctx, id, pacer, "删除媒体库已索引文件: "+t.relPath); derr != nil {
+					if errors.Is(derr, os.ErrNotExist) {
+						continue
+					}
+					if errors.Is(derr, storage.ErrIsDirectory) {
+						recordConflict(t.relPath, "became directory before delete")
+						continue
+					}
+					return derr
+				}
+			}
+		} else {
+			if err := client.Delete(ctx, verifiedIDs, pacer, "删除媒体库已索引文件: "+root.RootPath); err != nil {
+				return err
+			}
+		}
+	}
+
+	// Remove empty subdirectories deepest-first strictly via SafeDeleteClient.DeleteEmptyDir (atomic os.Remove).
+	// If the backend does not support SafeDeleteClient, skip directory removal completely.
+	if !hasSafeDelete || safeDel == nil {
+		return nil
+	}
+
 	sortedDirs := make([]string, 0, len(candidateDirs))
 	for d := range candidateDirs {
 		sortedDirs = append(sortedDirs, d)
@@ -456,14 +702,13 @@ func (s *Service) deleteRootTrackedFiles(ctx context.Context, cfg config.AppConf
 			return ctx.Err()
 		}
 		cd, ok := resolveRelDir(relDir)
-		if !ok || cd.id == "" || cd.id == rootDirID || isRecyclePathID(cd.id) {
+		if !ok || cd.id == "" || cd.id == rootDirID || isRecyclePathID(cd.id, matcher) {
 			continue
 		}
-		remaining, lerr := client.ListDir(ctx, cd.id)
-		if lerr != nil || len(remaining) != 0 {
-			continue
-		}
-		if derr := client.Delete(ctx, []string{cd.id}, pacer, "清理媒体库空目录: "+relDir); derr != nil {
+		if derr := safeDel.DeleteEmptyDir(ctx, cd.id, pacer, "清理媒体库空目录: "+relDir); derr != nil {
+			if errors.Is(derr, storage.ErrDirNotEmpty) || errors.Is(derr, os.ErrNotExist) || errors.Is(derr, storage.ErrNotDirectory) {
+				continue
+			}
 			return derr
 		}
 	}
@@ -558,6 +803,8 @@ func (s *Service) ScanRoot(ctx context.Context, id int64) (*ScanResult, error) {
 
 	var dirs []scannedDir
 	var walkErrs []string
+	matcher := newRecycleMatcher(ctx, s.db, cfg, root.RootPath)
+	storageScope := s.storageScopeForRoot(cfg, root, client)
 
 	var walk func(dirID, dirPath string, dirMtime int64, prelisted []storage.Entry, depth int) error
 	walk = func(dirID, dirPath string, dirMtime int64, prelisted []storage.Entry, depth int) error {
@@ -565,6 +812,9 @@ func (s *Service) ScanRoot(ctx context.Context, id int64) (*ScanResult, error) {
 			return ctx.Err()
 		}
 		if depth > maxScanDepth {
+			return nil
+		}
+		if depth > 0 && matcher.isExcludedDir(dirPath, dirID) {
 			return nil
 		}
 		entries := prelisted
@@ -591,13 +841,17 @@ func (s *Service) ScanRoot(ctx context.Context, id int64) (*ScanResult, error) {
 			if e.Mtime > maxMtime {
 				maxMtime = e.Mtime
 			}
+			childPath := joinSlash(dirPath, e.Name)
 			if e.IsDir {
+				if matcher.isExcludedDir(childPath, e.ID) {
+					continue
+				}
 				lowerName := strings.ToLower(strings.TrimSpace(e.Name))
 				if lowerName == "extrafanart" {
 					extraDir = e.ID
 					if ex, xerr := client.ListDir(ctx, e.ID); xerr == nil {
 						for _, xf := range ex {
-							if !xf.IsDir && isImageName(xf.Name) {
+							if !xf.IsDir && isImageName(xf.Name) && !matcher.isExcludedFile(joinSlash(childPath, xf.Name), xf.ID) {
 								extraArt = append(extraArt, xf)
 								if xf.Mtime > maxMtime {
 									maxMtime = xf.Mtime
@@ -607,12 +861,12 @@ func (s *Service) ScanRoot(ctx context.Context, id int64) (*ScanResult, error) {
 					}
 					continue
 				}
-				if strings.HasPrefix(lowerName, ".kk_") || lowerName == ".kurakeep_recycle" {
-					continue
-				}
-				if err := walk(e.ID, joinSlash(dirPath, e.Name), e.Mtime, nil, depth+1); err != nil {
+				if err := walk(e.ID, childPath, e.Mtime, nil, depth+1); err != nil {
 					return err
 				}
+				continue
+			}
+			if matcher.isExcludedFile(childPath, e.ID) {
 				continue
 			}
 			files = append(files, e)
@@ -640,17 +894,29 @@ func (s *Service) ScanRoot(ctx context.Context, id int64) (*ScanResult, error) {
 	res.DiscoveredDirs = len(dirs)
 	res.Errors = walkErrs
 
+	seenItemKeys := map[string]struct{}{}
+	hadDirErr := false
 	for _, d := range dirs {
 		if ctx.Err() != nil {
 			break
 		}
-		created, updated, skipped, dirErr := s.indexScannedDir(ctx, cfg, root, client, d, nowUnix)
+		created, updated, skipped, keys, dirErr := s.indexScannedDir(ctx, cfg, root, client, storageScope, d, nowUnix)
+		for _, k := range keys {
+			if k != "" {
+				seenItemKeys[k] = struct{}{}
+			}
+		}
 		res.CreatedItems += created
 		res.UpdatedItems += updated
 		res.SkippedUnchanged += skipped
 		if dirErr != nil {
+			hadDirErr = true
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", d.dirPath, dirErr))
 		}
+	}
+
+	if len(walkErrs) == 0 && !hadDirErr && ctx.Err() == nil {
+		_, _ = s.db.PruneMissingRootItems(ctx, id, seenItemKeys)
 	}
 
 	// Recompute root totals from indexed items for this root.
@@ -687,12 +953,14 @@ func (s *Service) indexScannedDir(
 	cfg config.AppConfig,
 	root *db.LibraryRoot,
 	client storage.Client,
+	storageScope string,
 	d scannedDir,
 	nowUnix int64,
-) (created, updated, skipped int, err error) {
+) (created, updated, skipped int, seenKeys []string, err error) {
 	var (
 		videos    []storage.Entry
 		subs      []storage.Entry
+		nfoByName = map[string]storage.Entry{}
 		nfoEntry  *storage.Entry
 		posterEnt *storage.Entry
 		thumbEnt  *storage.Entry
@@ -708,8 +976,11 @@ func (s *Service) indexScannedDir(
 		}
 		lower := strings.ToLower(strings.TrimSpace(f.Name))
 		switch {
-		case lower == "movie.nfo" || (nfoEntry == nil && strings.HasSuffix(lower, ".nfo")):
-			nfoEntry = f
+		case strings.HasSuffix(lower, ".nfo"):
+			nfoByName[lower] = *f
+			if lower == "movie.nfo" || nfoEntry == nil {
+				nfoEntry = f
+			}
 		case lower == "poster.jpg" || lower == "poster.jpeg" || lower == "poster.png":
 			posterEnt = f
 		case lower == "thumb.jpg" || lower == "thumb.jpeg" || lower == "thumb.png":
@@ -727,11 +998,15 @@ func (s *Service) indexScannedDir(
 		}
 	}
 	if len(videos) == 0 {
-		return 0, 0, 0, nil
+		return 0, 0, 0, nil, nil
 	}
 
 	groups := jav.GroupFilesByWork(fileNames)
 	multiWork := countVideoGroups(groups) > 1
+	_, supportsLocalHash := client.(storage.OSPathResolver)
+	if !supportsLocalHash {
+		supportsLocalHash = strings.EqualFold(client.BackendName(), config.BackendLocal)
+	}
 
 	// Fast lookup maps by file name.
 	videoByName := make(map[string]storage.Entry, len(videos))
@@ -756,11 +1031,12 @@ func (s *Service) indexScannedDir(
 			}
 		}
 
-		itemKey := db.CanonicalMediaItemKey(d.dirPath, g.WorkKey)
+		itemKey := db.CanonicalMediaItemKeyForScope(storageScope, d.dirPath, g.WorkKey)
+		seenKeys = append(seenKeys, itemKey)
 
 		existing, getErr := s.db.GetMediaItemByKey(ctx, itemKey)
 		if getErr != nil && isNoRows(getErr) {
-			existing, getErr = s.db.FindMediaItemForDirWork(ctx, root.ID, d.dirPath, g.WorkKey, g.Number)
+			existing, getErr = s.db.FindMediaItemForScopeDirWork(ctx, root.ID, storageScope, d.dirPath, g.WorkKey, g.Number)
 			if getErr == nil && existing != nil && existing.ItemKey != itemKey {
 				if adoptErr := s.db.AdoptMediaItemKey(ctx, existing.ID, itemKey); adoptErr == nil {
 					existing.ItemKey = itemKey
@@ -768,12 +1044,32 @@ func (s *Service) indexScannedDir(
 			}
 		}
 		if getErr != nil && !isNoRows(getErr) {
-			return created, updated, skipped, getErr
+			return created, updated, skipped, seenKeys, getErr
+		}
+
+		subFiles := slices.Clone(g.Subtitles)
+		if !multiWork && len(subFiles) == 0 && len(subs) > 0 {
+			for _, se := range subs {
+				info := subtitle.ParseSubtitleFile(se.Name)
+				subFiles = append(subFiles, jav.WorkFile{Name: se.Name, Kind: "subtitle", Part: info.Part})
+			}
 		}
 
 		if existing != nil {
 			meta := s.loadItemScanMeta(ctx, existing.ID)
-			if existing.RootID == root.ID && d.dirMtime > 0 && meta.SourceMtime == d.dirMtime && existing.FileSize == sumWorkVideoBytes(g.Videos, videoByName) {
+			expectedKeys := make(map[string]struct{}, len(g.Videos)+len(subFiles))
+			for _, vf := range g.Videos {
+				expectedKeys[fmt.Sprintf("item:%d:video:%s", existing.ID, strings.ToLower(vf.Name))] = struct{}{}
+			}
+			for _, sf := range subFiles {
+				expectedKeys[fmt.Sprintf("item:%d:sub:%s", existing.ID, strings.ToLower(sf.Name))] = struct{}{}
+			}
+			if existing.RootID == root.ID &&
+				strings.EqualFold(db.NormalizeStorageScope(existing.StorageScope), db.NormalizeStorageScope(storageScope)) &&
+				d.dirMtime > 0 &&
+				meta.SourceMtime == d.dirMtime &&
+				existing.FileSize == sumWorkVideoBytes(g.Videos, videoByName) &&
+				s.itemFilesMatchKeysAndIdentity(ctx, existing.ID, expectedKeys, supportsLocalHash) {
 				meta.LastScannedAt = nowUnix
 				s.saveItemScanMeta(ctx, existing.ID, meta)
 				skipped++
@@ -803,12 +1099,14 @@ func (s *Service) indexScannedDir(
 				IsHDR:          g.Parsed.IsHDR,
 				TargetDir:      d.dirPath,
 				TargetDirID:    d.dirID,
+				StorageScope:   storageScope,
 				IngestedAt:     nowUnix,
 			}
 		}
 		item.RootID = root.ID
 		item.TargetDir = d.dirPath
 		item.TargetDirID = d.dirID
+		item.StorageScope = storageScope
 
 		// Quality hints from filenames if not already probed.
 		qNames := make([]string, 0, len(g.Videos)+1)
@@ -830,15 +1128,28 @@ func (s *Service) indexScannedDir(
 				item.QualityTier = q.Tier
 			}
 		}
-		if g.Parsed.HasChineseSub || len(g.Subtitles) > 0 || (!multiWork && len(subs) > 0) {
-			item.HasSubtitle = true
+		item.HasSubtitle = g.Parsed.HasChineseSub || len(subFiles) > 0
+
+		// Pick per-work NFO in multi-work dirs (<primary_video_stem>.nfo), or shared movie.nfo in single-work dirs.
+		var effectiveNFO *storage.Entry
+		if multiWork {
+			primaryName := g.Videos[0].Name
+			stem := strings.TrimSuffix(primaryName, path.Ext(primaryName))
+			if stem != "" {
+				if e, ok := nfoByName[strings.ToLower(stem+".nfo")]; ok {
+					cp := e
+					effectiveNFO = &cp
+				}
+			}
+		} else {
+			effectiveNFO = nfoEntry
 		}
 
-		// Parse movie.nfo if present (respecting user locks when updating an existing item).
+		// Parse NFO if present (respecting user locks when updating an existing item).
 		var nfoParsed *nfo.Document
-		if nfoEntry != nil && !multiWork {
+		if effectiveNFO != nil {
 			if acc, ok := client.(storage.FileAccessClient); ok && acc != nil {
-				if raw, rerr := acc.DownloadBytes(ctx, nfoEntry.ID, maxScanNFOSize, downloadOptsFromConfig(cfg)); rerr == nil {
+				if raw, rerr := acc.DownloadBytes(ctx, effectiveNFO.ID, maxScanNFOSize, downloadOptsFromConfig(cfg)); rerr == nil {
 					if doc, perr := nfo.Parse(raw); perr == nil {
 						nfoParsed = doc
 						item.NFOXML = string(raw)
@@ -850,8 +1161,10 @@ func (s *Service) indexScannedDir(
 		}
 
 		if err := s.db.UpsertMediaItem(ctx, item); err != nil {
-			return created, updated, skipped, err
+			return created, updated, skipped, seenKeys, err
 		}
+
+		keepFileKeys := make(map[string]struct{}, len(g.Videos)+len(subFiles))
 
 		// Sync media_files (videos + subtitles).
 		for idx, vf := range g.Videos {
@@ -861,51 +1174,58 @@ func (s *Service) indexScannedDir(
 			if part == 0 && len(g.Videos) > 1 {
 				part = idx + 1
 			}
+			fk := fmt.Sprintf("item:%d:video:%s", item.ID, strings.ToLower(vf.Name))
+			keepFileKeys[fk] = struct{}{}
+			fp := s.computeFileFingerprint(ctx, client, ent, supportsLocalHash)
 			_ = s.db.UpsertMediaFile(ctx, &db.MediaFile{
 				MediaItemID:   item.ID,
-				FileKey:       fmt.Sprintf("item:%d:video:%s", item.ID, strings.ToLower(vf.Name)),
+				FileKey:       fk,
 				Kind:          videoFileKind(vf.Name),
 				FileName:      vf.Name,
 				FilePath:      joinSlash(d.dirPath, vf.Name),
 				StorageFileID: ent.ID,
 				Size:          ent.Size,
+				Mtime:         ent.Mtime,
 				Part:          part,
+				Fingerprint:   fp,
 				QualityJSON:   cleaner.MarshalQualityJSON(q),
 			})
 		}
 
-		subFiles := g.Subtitles
-		if !multiWork && len(subFiles) == 0 && len(subs) > 0 {
-			for _, se := range subs {
-				info := subtitle.ParseSubtitleFile(se.Name)
-				subFiles = append(subFiles, jav.WorkFile{Name: se.Name, Kind: "subtitle", Part: info.Part})
-			}
-		}
 		for _, sf := range subFiles {
 			ent := subByName[sf.Name]
 			info := subtitle.ParseSubtitleFile(sf.Name)
+			fk := fmt.Sprintf("item:%d:sub:%s", item.ID, strings.ToLower(sf.Name))
+			keepFileKeys[fk] = struct{}{}
+			fp := s.computeFileFingerprint(ctx, client, ent, supportsLocalHash)
 			_ = s.db.UpsertMediaFile(ctx, &db.MediaFile{
 				MediaItemID:   item.ID,
-				FileKey:       fmt.Sprintf("item:%d:sub:%s", item.ID, strings.ToLower(sf.Name)),
+				FileKey:       fk,
 				Kind:          "subtitle",
 				FileName:      sf.Name,
 				FilePath:      joinSlash(d.dirPath, sf.Name),
 				StorageFileID: ent.ID,
 				Size:          ent.Size,
+				Mtime:         ent.Mtime,
 				Part:          info.Part,
 				Lang:          info.Lang,
+				Fingerprint:   fp,
 			})
-			s.recordAsset(ctx, item.ID, "subtitle", sf.Name, "", joinSlash(d.dirPath, sf.Name), ent.ID, "", "present", "", "", 0, 0, ent.Size)
+			s.recordAssetWithMeta(ctx, item.ID, "subtitle", sf.Name, "", joinSlash(d.dirPath, sf.Name), ent.ID, "", "present", "", "", 0, 0, ent.Size, ent.Mtime, fp)
 		}
 
-		// Record discovered artwork / NFO / trailer assets.
-		s.syncDiscoveredAsset(ctx, item.ID, "nfo", "nfo", d.dirPath, nfoEntry)
-		s.syncDiscoveredAsset(ctx, item.ID, "poster", "poster", d.dirPath, posterEnt)
-		s.syncDiscoveredAsset(ctx, item.ID, "thumb", "thumb", d.dirPath, thumbEnt)
-		s.syncDiscoveredAsset(ctx, item.ID, "fanart", "fanart", d.dirPath, fanartEnt)
-		s.syncDiscoveredAsset(ctx, item.ID, "trailer", "trailer", d.dirPath, trailer)
+		_ = s.db.PruneStaleMediaFiles(ctx, item.ID, keepFileKeys)
+
+		// Record discovered artwork / NFO / trailer assets (with live Size, Mtime, Fingerprint).
+		s.syncDiscoveredAsset(ctx, client, supportsLocalHash, item.ID, "nfo", "nfo", d.dirPath, effectiveNFO)
+		s.syncDiscoveredAsset(ctx, client, supportsLocalHash, item.ID, "poster", "poster", d.dirPath, posterEnt)
+		s.syncDiscoveredAsset(ctx, client, supportsLocalHash, item.ID, "thumb", "thumb", d.dirPath, thumbEnt)
+		s.syncDiscoveredAsset(ctx, client, supportsLocalHash, item.ID, "fanart", "fanart", d.dirPath, fanartEnt)
+		s.syncDiscoveredAsset(ctx, client, supportsLocalHash, item.ID, "trailer", "trailer", d.dirPath, trailer)
 		for _, xf := range d.extraArt {
-			s.recordAsset(ctx, item.ID, "extrafanart", xf.Name, "", joinSlash(joinSlash(d.dirPath, "extrafanart"), xf.Name), xf.ID, "", "present", "", "", 0, 0, xf.Size)
+			xfCopy := xf
+			fp := s.computeFileFingerprint(ctx, client, xfCopy, supportsLocalHash)
+			s.recordAssetWithMeta(ctx, item.ID, "extrafanart", xf.Name, "", joinSlash(joinSlash(d.dirPath, "extrafanart"), xf.Name), xf.ID, "", "present", "", "", 0, 0, xf.Size, xf.Mtime, fp)
 		}
 
 		if nfoParsed != nil && len(item.Actors) > 0 {
@@ -928,24 +1248,52 @@ func (s *Service) indexScannedDir(
 			updated++
 		}
 	}
-	return created, updated, skipped, nil
+	return created, updated, skipped, seenKeys, nil
 }
 
-func (s *Service) syncDiscoveredAsset(ctx context.Context, itemID int64, kind, key, dirPath string, ent *storage.Entry) {
+func (s *Service) computeFileFingerprint(ctx context.Context, client storage.Client, ent storage.Entry, supportsLocalHash bool) string {
+	if !supportsLocalHash || client == nil || ent.ID == "" || ent.IsDir {
+		return ""
+	}
+	fp, err := storage.ComputeFileSHA256(ctx, client, ent.ID)
+	if err != nil {
+		return ""
+	}
+	return fp
+}
+
+func (s *Service) itemFilesMatchKeysAndIdentity(ctx context.Context, itemID int64, expectedKeys map[string]struct{}, requireHash bool) bool {
+	files, err := s.db.ListMediaFiles(ctx, itemID)
+	if err != nil || len(files) != len(expectedKeys) {
+		return false
+	}
+	for _, f := range files {
+		if _, ok := expectedKeys[f.FileKey]; !ok {
+			return false
+		}
+		if requireHash && f.Size > 0 && f.Fingerprint == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) syncDiscoveredAsset(ctx context.Context, client storage.Client, supportsLocalHash bool, itemID int64, kind, key, dirPath string, ent *storage.Entry) {
 	if ent != nil {
-		s.recordAsset(ctx, itemID, kind, key, "", joinSlash(dirPath, ent.Name), ent.ID, "", "present", "", "", 0, 0, ent.Size)
+		fp := s.computeFileFingerprint(ctx, client, *ent, supportsLocalHash)
+		s.recordAssetWithMeta(ctx, itemID, kind, key, "", joinSlash(dirPath, ent.Name), ent.ID, "", "present", "", "", 0, 0, ent.Size, ent.Mtime, fp)
 		return
 	}
-	// Do not overwrite an existing present local_strm/metadata_dir asset if already cached.
+	// Do not overwrite an existing present/failed/partial/cached_only asset if already tracked.
 	existing, err := s.db.ListMediaAssets(ctx, itemID)
 	if err == nil {
 		for _, a := range existing {
-			if a.Kind == kind && a.AssetKey == key && a.Status == "present" {
+			if a.Kind == kind && a.AssetKey == key && a.Status != "" && a.Status != "missing" {
 				return
 			}
 		}
 	}
-	s.recordAsset(ctx, itemID, kind, key, "", "", "", "", "missing", "", "", 0, 0, 0)
+	s.recordAssetWithMeta(ctx, itemID, kind, key, "", "", "", "", "missing", "", "", 0, 0, 0, 0, "")
 }
 
 func countVideoGroups(groups []jav.WorkGroup) int {

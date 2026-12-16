@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -669,6 +670,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 					res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, upErr))
 					continue
 				}
+				e.persistTargetReviewSnapshot(runCtx, cfg, client, rev, plan, entry)
 				hist, execErr = e.approveOneWithDeps(runCtx, rev.ID, false, cfg, client, pacer, runID, reserved)
 			}
 		}
@@ -776,12 +778,14 @@ func (e *Engine) DismissInboxItems(ctx context.Context, targets []InboxTargetIte
 			if err := e.db.UpdateReviewItemStatus(ctx, existing.ID, "dismissed"); err != nil {
 				return dismissed, err
 			}
+			e.markOrganizePlansForSource(ctx, existing.SourceKey, planStatusDismissed, -1)
 			dismissed++
 			continue
 		}
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return dismissed, err
 		}
+		e.markOrganizePlansForSource(ctx, sourceKey, planStatusDismissed, -1)
 
 		item := &db.ReviewItem{
 			SourceKey:  sourceKey,
@@ -816,7 +820,11 @@ func (e *Engine) RestoreReviewItem(ctx context.Context, id int64) error {
 	if strings.EqualFold(strings.TrimSpace(item.Status), "approved") {
 		return ErrReviewAlreadyApproved
 	}
-	return e.db.UpdateReviewItemStatus(ctx, id, "pending")
+	if err := e.db.UpdateReviewItemStatus(ctx, id, "pending"); err != nil {
+		return err
+	}
+	e.reopenDismissedPlansForSource(ctx, item.SourceKey)
+	return nil
 }
 
 func (e *Engine) prepareTargetReview(
@@ -830,14 +838,40 @@ func (e *Engine) prepareTargetReview(
 	target InboxTargetItem,
 	liveScrape bool,
 ) (*db.ReviewItem, *resourcePlan, error) {
-	rev, plan, _, err := e.planTargetReview(ctx, client, cfg, scraperEng, advisor, reserved, isCD2, target, liveScrape, false)
+	rev, plan, entry, err := e.planTargetReview(ctx, client, cfg, scraperEng, advisor, reserved, isCD2, target, liveScrape, false)
 	if err != nil {
 		return nil, plan, err
 	}
 	if err := e.db.UpsertReviewItem(ctx, rev); err != nil {
 		return nil, plan, err
 	}
+	e.persistTargetReviewSnapshot(ctx, cfg, client, rev, plan, entry)
 	return rev, plan, nil
+}
+
+// persistTargetReviewSnapshot stores a fresh planned snapshot for a selected-inbox review item (superseding old ones).
+func (e *Engine) persistTargetReviewSnapshot(ctx context.Context, cfg config.AppConfig, client storage.Client, rev *db.ReviewItem, plan *resourcePlan, entry storage.Entry) {
+	if rev == nil || plan == nil {
+		return
+	}
+	var files []storage.Entry
+	if strings.TrimSpace(rev.FilesJSON) != "" {
+		_ = json.Unmarshal([]byte(rev.FilesJSON), &files)
+	}
+	in := planSnapshotInput{
+		Cfg:        cfg,
+		Backend:    effectiveBackendName(cfg, client),
+		SourceDir:  rev.SourceDir,
+		Entry:      entry,
+		Files:      files,
+		Plan:       plan,
+		SourcePath: joinDisplayPath(rev.SourceDir, entry.Name),
+		Client:     client,
+	}
+	if mt := strings.ToLower(strings.TrimSpace(rev.ManualType)); mt != "" {
+		in.ExplicitCategoryID = mt
+	}
+	e.persistReviewSnapshot(ctx, 0, rev.SourceKey, in)
 }
 
 func (e *Engine) planTargetReview(
@@ -916,11 +950,13 @@ func (e *Engine) planTargetReview(
 			}
 			if rErr == nil && strings.TrimSpace(dirID) != "" {
 				sourceParentID = dirID
-				if entry.Size <= 0 {
+				if entry.Size <= 0 || entry.Mtime == 0 || entry.Name == "" {
 					if children, lErr := client.ListDir(ctx, dirID); lErr == nil {
 						for _, child := range children {
 							if !child.IsDir && normalizeSourceID(backend, child.ID) == sourceID {
-								entry.Size = child.Size
+								if entry.Size <= 0 {
+									entry.Size = child.Size
+								}
 								if entry.Mtime == 0 {
 									entry.Mtime = child.Mtime
 								}
@@ -976,7 +1012,7 @@ func (e *Engine) planTargetReview(
 		plan.Junk = nil
 	}
 
-	if !plan.NeedsReview && strings.TrimSpace(plan.MediaType) != "" {
+	if !plan.NeedsReview && strings.TrimSpace(plan.MediaType) != "" && plan.OrganizeMode != config.OrganizeModeInplace {
 		cat, ok := cfg.CategoryByID(plan.MediaType)
 		if !ok {
 			cat = synthesizeFallbackCategory(plan.MediaType, cfg)

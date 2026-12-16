@@ -148,12 +148,17 @@ export function LibraryRootsView({
     setName(r.name);
     setBackend(r.backend);
     setRootKind(r.root_kind);
-    setCategoryId(r.category_id || categories[0]?.id || 'jav');
+    setCategoryId(r.category_id ?? '');
     setRootPath(r.root_path);
     setOrganizeMode(r.organize_mode || 'move');
     setWatchEnabled(Boolean(r.watch_enabled));
     setWatchIntervalSec(r.watch_interval_sec || 300);
     setFormOpen(true);
+  };
+
+  const closeFormModal = () => {
+    setFormOpen(false);
+    setEditingRoot(null);
   };
 
   const handleSaveRoot = async (e: FormEvent) => {
@@ -176,12 +181,15 @@ export function LibraryRootsView({
       };
       if (editingRoot) {
         await api.updateMediaRoot(editingRoot.id, payload);
+        if (lastScanResult?.root_id === editingRoot.id && (rootPath.trim() !== editingRoot.root_path || backend !== editingRoot.backend)) {
+          setLastScanResult(null);
+        }
         toast.success(`已更新索引目录「${payload.name}」`);
       } else {
         await api.createMediaRoot(payload);
         toast.success(`已添加索引目录「${payload.name}」`);
       }
-      setFormOpen(false);
+      closeFormModal();
       await loadRoots();
       onRootsChanged?.();
     } catch (err) {
@@ -439,12 +447,12 @@ export function LibraryRootsView({
       {/* 添加 / 编辑索引目录弹窗 */}
       <Modal
         open={formOpen}
-        onClose={saving ? undefined : () => setFormOpen(false)}
+        onClose={saving ? undefined : closeFormModal}
         title={editingRoot ? `编辑索引目录 · ${editingRoot.name}` : '添加索引目录'}
         className="pro-modal-medium"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setFormOpen(false)} disabled={saving}>
+            <Button variant="secondary" onClick={closeFormModal} disabled={saving}>
               取消
             </Button>
             <Button
@@ -598,6 +606,12 @@ export function LibraryRootsView({
               />
             </div>
           </div>
+          {editingRoot &&
+          (rootPath.trim() !== editingRoot.root_path || backend !== editingRoot.backend) ? (
+            <Callout tone="warn" icon={<AlertTriangle size={15} />} title="路径或存储后端已变更">
+              保存后将重置该目录的扫描状态、解绑原路径下的旧索引归属，并立即停止轮询原路径。
+            </Callout>
+          ) : null}
         </form>
       </Modal>
 
@@ -666,8 +680,8 @@ export function LibraryRootsView({
               title="警告：此操作将不可逆地删除已索引媒体文件与追踪资产！"
             >
               将仅删除路径 <code className="mono">{destroyTarget.root_path}</code>{' '}
-              下由 KuraKeep 索引追踪的媒体文件与关联资产（NFO、海报、字幕等），并清理因此变空的子目录与数据库索引记录；未纳入索引的普通文件及{' '}
-              <code className="mono">.kurakeep_recycle</code> 回收站目录将被保留。
+              下由 KuraKeep 索引追踪且内容未变更的媒体文件与关联资产（NFO、海报、字幕等），并安全清理因此变空的子目录与数据库索引记录；未纳入索引的文件、内容已修改的文件以及回收站目录（含{' '}
+              <code className="mono">.kurakeep_recycle</code> 与自定义回收目录）将被保留。
             </Callout>
             <div className="u-grid u-gap-1">
               <label className="t-meta" htmlFor="destroy-root-confirm">

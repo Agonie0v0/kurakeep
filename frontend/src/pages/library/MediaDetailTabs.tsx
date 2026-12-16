@@ -94,6 +94,7 @@ export function NfoTabPanel({
       const status = del?.status;
       if (!status || status === 'synced') {
         toast.success('movie.nfo 已保存并同步元数据');
+        void loadNfo();
       } else if (status === 'failed') {
         toast.error(
           'NFO 已保存到数据库，但写入磁盘失败',
@@ -110,7 +111,6 @@ export function NfoTabPanel({
           del?.warnings?.join('；') || undefined,
         );
       }
-      void loadNfo();
     } catch (err) {
       toast.error('保存 NFO 失败', err instanceof Error ? err.message : undefined);
     } finally {

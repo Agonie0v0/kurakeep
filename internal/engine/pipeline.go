@@ -62,6 +62,9 @@ type resourcePlan struct {
 	ProtectedFiles []storage.Entry
 	OrganizeMode   string
 	HasLocalSub    bool
+	// InplaceDir / InplaceSourceIsDir are set by executeStoragePlan for inplace mode (real source location).
+	InplaceDir         string
+	InplaceSourceIsDir bool
 }
 
 type scrapedPayload struct {
@@ -155,10 +158,11 @@ func buildResourcePlan(
 				cat = synthesizeFallbackCategory(modeCatID, cfg)
 			}
 			plan.OrganizeMode = strings.ToLower(strings.TrimSpace(cat.OrganizeMode))
+			if plan.OrganizeMode == "" {
+				plan.OrganizeMode = config.OrganizeModeMove
+			}
 		}
-		if plan.OrganizeMode == "" {
-			plan.OrganizeMode = config.OrganizeModeMove
-		}
+		// Unclassified entries (modeCatID == "") keep OrganizeMode empty: never default to a destructive mode.
 		return plan, nil
 	}
 
@@ -788,6 +792,11 @@ func buildTPDBPlan(
 			}
 			plan.Movie = &m
 			plan.Candidates = res.Candidates
+			if res.Conflict {
+				plan.Conflict = true
+				plan.NeedsReview = true
+				plan.Reason = firstNonEmpty(res.ConflictReason, "TPDB 候选存在冲突，请人工核对")
+			}
 		}
 	}
 

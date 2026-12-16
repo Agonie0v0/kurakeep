@@ -55,7 +55,8 @@ func (s *Server) hydrateExistingVersionFromMediaItem(r *http.Request, mediaItemI
 				Path:        f.FilePath,
 				FileID:      f.StorageFileID,
 				Size:        f.Size,
-				Fingerprint: f.Fingerprint,
+				Mtime:       f.Mtime,
+				Fingerprint: f.Fingerprint, // non-"sha256:" values (work dedup keys) are ignored by Preview
 				Quality:     detail.Item.QualityTier,
 				HasSubtitle: detail.Item.HasSubtitle,
 				Part:        f.Part,
@@ -99,6 +100,9 @@ func (s *Server) handlePreviewReplacement(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	// The outer media_item_id shadows the embedded field during JSON decoding; forward it so Preview can detect
+	// assets shared with other works.
+	req.PreviewRequest.MediaItemID = req.MediaItemID
 	plan, err := s.engine.PreviewReplacement(r.Context(), req.PreviewRequest)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -143,6 +147,7 @@ func (s *Server) handleExecuteReplacement(w http.ResponseWriter, r *http.Request
 			Incoming:    *req.Incoming,
 			Force:       req.Force,
 			LibraryRoot: req.LibraryRoot,
+			MediaItemID: req.MediaItemID,
 		})
 		if perr != nil {
 			writeError(w, http.StatusBadRequest, perr.Error())

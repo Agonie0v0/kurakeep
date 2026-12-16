@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -136,6 +138,117 @@ type FileLinkClient interface {
 // FileReplaceClient is an optional storage capability for policy-driven, rollback-safe file replacement.
 type FileReplaceClient interface {
 	ReplaceFile(ctx context.Context, parentDirID, fileName string, data []byte, policy OverwritePolicy, pacer *Pacer) (ReplaceResult, error)
+}
+
+// SafeDeleteClient is an optional storage capability for non-recursive, type-checked deletion.
+// DeleteFile removes exactly one non-directory entry; DeleteEmptyDir removes a directory only when it
+// is empty at the moment of removal (atomic, never recursive), so concurrent writes are never lost.
+type SafeDeleteClient interface {
+	DeleteFile(ctx context.Context, id string, pacer *Pacer, what string) error
+	DeleteEmptyDir(ctx context.Context, id string, pacer *Pacer, what string) error
+}
+
+// InstanceIDProvider is optionally implemented by storage clients that can report a stable identity
+// for the storage namespace they operate on (e.g. "local:/abs/real/root").
+type InstanceIDProvider interface {
+	StorageInstanceID() string
+}
+
+// ErrNotDirectory / ErrIsDirectory / ErrDirNotEmpty are returned (wrapped) by SafeDeleteClient implementations.
+var (
+	ErrNotDirectory = errors.New("目标不是目录")
+	ErrIsDirectory  = errors.New("目标是目录")
+	ErrDirNotEmpty  = errors.New("目录非空")
+)
+
+// ErrContentHashUnsupported is returned by ComputeFileSHA256 when the backend cannot provide file content.
+var ErrContentHashUnsupported = errors.New("存储后端不支持读取文件内容以计算哈希")
+
+// ContentHashPrefix is the prefix of full-file content fingerprints produced by ComputeFileSHA256.
+const ContentHashPrefix = "sha256:"
+
+// IsContentHash reports whether fp is a full-content fingerprint ("sha256:<64 hex>").
+func IsContentHash(fp string) bool {
+	fp = strings.TrimSpace(fp)
+	return strings.HasPrefix(fp, ContentHashPrefix) && len(fp) == len(ContentHashPrefix)+64
+}
+
+// ComputeFileSHA256 returns the full-file content hash ("sha256:<hex>") of fileID. Local paths (OSPathResolver)
+// are hashed via os.Open; otherwise FileAccessClient download sources are streamed. Directories are rejected.
+func ComputeFileSHA256(ctx context.Context, client Client, fileID string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if client == nil {
+		return "", &StopRunError{Message: "storage client is nil"}
+	}
+	if strings.TrimSpace(fileID) == "" {
+		return "", errors.New("文件 ID 为空")
+	}
+	if r, ok := client.(OSPathResolver); ok {
+		if p, ok := r.ResolveOSPath(fileID); ok {
+			return hashLocalFile(ctx, p)
+		}
+	}
+	fa, ok := client.(FileAccessClient)
+	if !ok {
+		return "", ErrContentHashUnsupported
+	}
+	src, err := fa.GetDownloadSource(ctx, fileID, DownloadOptions{})
+	if err != nil {
+		return "", err
+	}
+	if src == nil {
+		return "", ErrContentHashUnsupported
+	}
+	if strings.TrimSpace(src.LocalPath) != "" {
+		return hashLocalFile(ctx, src.LocalPath)
+	}
+	if strings.TrimSpace(src.URL) == "" {
+		return "", ErrContentHashUnsupported
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.URL, nil)
+	if err != nil {
+		return "", err
+	}
+	for k, v := range src.Headers {
+		if strings.TrimSpace(k) != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, &ctxReader{ctx: ctx, r: resp.Body}); err != nil {
+		return "", err
+	}
+	return ContentHashPrefix + hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func hashLocalFile(ctx context.Context, p string) (string, error) {
+	st, err := os.Stat(p)
+	if err != nil {
+		return "", err
+	}
+	if st.IsDir() {
+		return "", fmt.Errorf("%w: %s", ErrIsDirectory, p)
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, &ctxReader{ctx: ctx, r: f}); err != nil {
+		return "", err
+	}
+	return ContentHashPrefix + hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // StopRunError signals a fatal storage/rate-limit/cancellation error that must abort the current run.

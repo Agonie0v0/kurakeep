@@ -471,3 +471,114 @@ func TestMediaProNFODeliveryStatusAndIndexedOnlyRootDelete(t *testing.T) {
 		t.Fatalf(".kurakeep_recycle/restore.txt must be preserved: %v", err)
 	}
 }
+
+func TestMediaProRootEditAndNFOMultiWorkAndRetryPreservation(t *testing.T) {
+	localRoot := t.TempDir()
+	moviesDir := filepath.Join(localRoot, "Movies")
+	secondDir := filepath.Join(localRoot, "Second")
+	multiDir := filepath.Join(secondDir, "SharedPair")
+	_ = os.MkdirAll(filepath.Join(moviesDir, "M1"), 0o755)
+	_ = os.MkdirAll(multiDir, 0o755)
+	_ = os.WriteFile(filepath.Join(moviesDir, "M1", "SSIS-001.mp4"), []byte("m1"), 0o644)
+	_ = os.WriteFile(filepath.Join(multiDir, "SSIS-101.mp4"), []byte("v1"), 0o644)
+	_ = os.WriteFile(filepath.Join(multiDir, "ABP-202.mp4"), []byte("v2"), 0o644)
+	_ = os.WriteFile(filepath.Join(multiDir, "movie.nfo"), []byte(`<movie><title>Shared</title></movie>`), 0o644)
+
+	dataDir := t.TempDir()
+	database, err := db.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	eng := engine.New(database, engine.NewHub(), engine.WithOpDelayOverride(0, 0))
+	libSvc := library.New(database, eng.CoverService(), storage.NewClientFromConfig, library.Options{DataDir: dataDir})
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"), WithLibraryService(libSvc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	env := &testEnv{db: database, srv: srv, httpTS: ts, client: newJarClient(t)}
+	env.login(t, "secret")
+	configureStorage(t, env, map[string]any{
+		"backend":    "local",
+		"local_root": localRoot,
+		"engine":     map[string]any{"op_delay_min_sec": 0, "op_delay_max_sec": 0},
+		"artwork":    map[string]any{"enabled": true, "mode": "cloud"},
+		"cover":      map[string]any{"mode": "cloud"},
+	})
+
+	// 1. Create root at /Movies, scan, then PUT edit to /Second -> same ID, 1 root, stale items detached
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/media/roots", map[string]any{
+		"name":        "MovRoot",
+		"category_id": "jav",
+		"backend":     "local",
+		"root_kind":   "library",
+		"root_path":   "/Movies",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create root: %d %s", resp.StatusCode, raw)
+	}
+	var root db.LibraryRoot
+	_ = json.Unmarshal(raw, &root)
+	resp, _ = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/roots/%d/scan", root.ID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("scan /Movies: %d", resp.StatusCode)
+	}
+
+	resp, raw = env.doJSON(t, http.MethodPut, fmt.Sprintf("/api/media/roots/%d", root.ID), map[string]any{
+		"root_path": "/Second",
+	})
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["root_path"] != "/Second" || decodeMap(t, raw)["id"] != float64(root.ID) {
+		t.Fatalf("PUT edit root failed: %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/media/roots", nil)
+	if len(decodeMap(t, raw)["items"].([]any)) != 1 {
+		t.Fatalf("expected single root row after path edit, got %s", raw)
+	}
+
+	// 2. Scan /Second -> 2 works in SharedPair; editing SSIS-101 NFO writes SSIS-101.nfo without overwriting movie.nfo
+	resp, _ = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/roots/%d/scan", root.ID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("scan /Second: %d", resp.StatusCode)
+	}
+	resp, raw = env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/media/items?root_id=%d&q=SSIS-101", root.ID), nil)
+	itemID := int64(decodeMap(t, raw)["items"].([]any)[0].(map[string]any)["id"].(float64))
+
+	resp, raw = env.doJSON(t, http.MethodPut, fmt.Sprintf("/api/media/items/%d/nfo", itemID), map[string]any{
+		"xml": `<?xml version="1.0" encoding="UTF-8"?><movie><title>Only SSIS-101</title><num>SSIS-101</num></movie>`,
+	})
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["nfo_delivery"].(map[string]any)["status"] != "synced" {
+		t.Fatalf("PUT multi-work NFO failed: %d %s", resp.StatusCode, raw)
+	}
+	if b, err := os.ReadFile(filepath.Join(multiDir, "SSIS-101.nfo")); err != nil || !strings.Contains(string(b), "Only SSIS-101") {
+		t.Fatalf("expected SSIS-101.nfo written, got %q err=%v", string(b), err)
+	}
+	if shared, _ := os.ReadFile(filepath.Join(multiDir, "movie.nfo")); string(shared) != `<movie><title>Shared</title></movie>` {
+		t.Fatalf("shared movie.nfo was mutated: %q", string(shared))
+	}
+
+	// 3. When NFO delivery fails (mode="metadata_dir" with empty metadata_root -> status="failed", retryable=true), GET /nfo returns edited DB XML instead of old disk XML!
+	resp, raw = env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
+		"artwork": map[string]any{"enabled": true, "mode": "metadata_dir", "metadata_root": ""},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/config metadata_dir failed: %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = env.doJSON(t, http.MethodPut, fmt.Sprintf("/api/media/items/%d/nfo", itemID), map[string]any{
+		"xml": `<?xml version="1.0" encoding="UTF-8"?><movie><title>Pending Retry XML</title><num>SSIS-101</num></movie>`,
+	})
+	nd, _ := decodeMap(t, raw)["nfo_delivery"].(map[string]any)
+	if resp.StatusCode != http.StatusOK || nd["status"] != "failed" || nd["retryable"] != true {
+		t.Fatalf("expected retryable failed NFO delivery: %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/media/items/%d/nfo", itemID), nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "Pending Retry XML") {
+		t.Fatalf("expected GET /nfo to return pending edited XML, got %s", raw)
+	}
+	if onDisk, _ := os.ReadFile(filepath.Join(multiDir, "SSIS-101.nfo")); !strings.Contains(string(onDisk), "Only SSIS-101") {
+		t.Fatalf("expected disk SSIS-101.nfo unchanged while cached_only, got %q", string(onDisk))
+	}
+}

@@ -105,7 +105,7 @@ func TestRunOnceWesternTPDBLiveAndRescrapeApprove(t *testing.T) {
 	ms.ensurePath("/media/cn")
 	ms.ensurePath("/media/western")
 
-	ms.addFile(mixedInbox, "Brazzers - Hot Scene.mp4", 400*1024*1024, settledMtime)
+	ms.addFile(mixedInbox, "Brazzers - Sunny Pool Party.mp4", 400*1024*1024, settledMtime)
 
 	western := presetByID(t, "western")
 	western.LibraryDir = "/media/western"
@@ -659,7 +659,7 @@ func TestSandboxDynamicMultiCategoryAndTPDB(t *testing.T) {
 	eng := New(database, NewHub())
 	results, err := eng.TestSandbox(context.Background(), []string{
 		"SSIS-001.mp4",
-		"Brazzers - Hot Scene.mp4",
+		"Brazzers - Sunny Pool Party.mp4",
 		"[AfreecaTV] 김지현.mp4",
 		"[BunnyWalker] Episode 01.mp4",
 		"RAWARCHIVE/[最新地址] Clip [独家发布].mp4",

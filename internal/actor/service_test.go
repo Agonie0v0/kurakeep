@@ -640,3 +640,46 @@ func TestEmbyTargetedBackfillPushesBioAndAvatarEvenWhenOnlyMissing(t *testing.T)
 		t.Fatalf("unrelated actor should not have been targeted: %+v", fake.updatedMeta)
 	}
 }
+
+func TestEmbyTargetedBackfillEmptyPeopleZeroPushes(t *testing.T) {
+	fake := newFakeEmbyClient()
+	svc, database, _ := openTestService(t, fake)
+	ctx := context.Background()
+
+	// Seed an existing local actor with bio & avatar so an untargeted backfill WOULD push it.
+	a, err := svc.UpsertActor(ctx, ActorInput{
+		Name:   "ExistingActor",
+		Bio:    "Must Not Be Pushed",
+		TMDBID: "1234",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localJPEG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3}
+	if err := svc.writeActorAvatar(a.ID, localJPEG); err != nil {
+		t.Fatal(err)
+	}
+	adb, _ := database.GetActor(ctx, a.ID)
+	adb.AvatarCache = svc.actorAvatarRelPath(a.ID)
+	_ = database.UpsertActor(ctx, adb)
+	fake.personsByName["ExistingActor"] = &emby.Person{ID: "ep-existing", Name: "ExistingActor"}
+
+	// Emby returns 0 people for item-empty -> MUST NOT fall back to full-DB push!
+	fake.itemPeople["item-empty"] = []emby.PersonRef{}
+
+	st, err := svc.StartEmbyBackfill(ctx, EmbyBackfillOptions{
+		EmbyItemID:  "item-empty",
+		OnlyMissing: true,
+		PushToEmby:  true,
+	})
+	if err != nil {
+		t.Fatalf("StartEmbyBackfill(empty item): %v", err)
+	}
+	if err := svc.WaitEmbyBackfill(ctx); err != nil {
+		t.Fatalf("WaitEmbyBackfill: %v", err)
+	}
+	if st.Total != 0 || len(fake.updatedMeta) != 0 || len(fake.uploadedImages) != 0 {
+		t.Fatalf("expected 0 pushes when Emby returns 0 people, got status=%+v updated=%+v uploaded=%d",
+			st, fake.updatedMeta, len(fake.uploadedImages))
+	}
+}

@@ -152,6 +152,51 @@ type rateLimiter struct {
 	next     time.Time
 }
 
+type rateLimiterKey struct {
+	provider string
+	baseURL  string
+	rps      float64
+}
+
+var (
+	sharedLimitersMu sync.Mutex
+	sharedLimiters   = map[rateLimiterKey]*rateLimiter{}
+)
+
+func normalizeLimiterBaseURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return strings.TrimRight(trimmed, "/")
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Host)
+	u.Path = strings.TrimRight(u.Path, "/")
+	return u.String()
+}
+
+func sharedRateLimiter(provider, baseURL string, rps float64) *rateLimiter {
+	if rps <= 0 || math.IsNaN(rps) || math.IsInf(rps, 0) {
+		return nil
+	}
+	key := rateLimiterKey{
+		provider: strings.ToUpper(strings.TrimSpace(provider)),
+		baseURL:  normalizeLimiterBaseURL(baseURL),
+		rps:      rps,
+	}
+	sharedLimitersMu.Lock()
+	defer sharedLimitersMu.Unlock()
+	if rl, ok := sharedLimiters[key]; ok {
+		return rl
+	}
+	rl := newRateLimiter(rps)
+	sharedLimiters[key] = rl
+	return rl
+}
+
 func newRateLimiter(rps float64) *rateLimiter {
 	if rps <= 0 || math.IsNaN(rps) || math.IsInf(rps, 0) {
 		return nil

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
@@ -140,5 +141,30 @@ func TestTPDBRegistered(t *testing.T) {
 		FetchImage(ctx context.Context, url string) ([]byte, string, error)
 	}); !ok {
 		t.Fatal("FetchImage not exposed")
+	}
+}
+
+type stubDoer struct {
+	calls atomic.Int32
+	base  *http.Client
+}
+
+func (d *stubDoer) Do(req *http.Request) (*http.Response, error) {
+	d.calls.Add(1)
+	return d.base.Do(req)
+}
+
+func TestTPDBUsesOptionsHTTPDoer(t *testing.T) {
+	srv := tpdbTestServer(t, nil)
+	doer := &stubDoer{base: srv.Client()}
+	p := NewTPDB(Options{BaseURL: srv.URL, APIKey: "k", HTTP: doer})
+	if _, err := p.Search(context.Background(), Query{Text: "site test"}); err != nil {
+		t.Fatalf("Search failed: %v", err)
+	}
+	if _, err := p.GetMovie(context.Background(), "abc-123"); err != nil {
+		t.Fatalf("GetMovie failed: %v", err)
+	}
+	if doer.calls.Load() != 2 {
+		t.Fatalf("TPDB bypassed opts.HTTP doer: calls=%d, want 2", doer.calls.Load())
 	}
 }

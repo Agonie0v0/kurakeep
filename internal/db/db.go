@@ -910,8 +910,17 @@ func (d *DB) InsertHistory(ctx context.Context, item *HistoryItem) error {
 	}
 	item.ID = id
 
-	if err := syncHistoryItemToV2Tx(ctx, tx, *item, time.Now().Unix(), true); err != nil {
+	nowUnix := time.Now().Unix()
+	if err := syncHistoryItemToV2Tx(ctx, tx, *item, nowUnix, true); err != nil {
 		return fmt.Errorf("sync history %d to v2 media: %w", id, err)
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO kv (k, v, updated_at) VALUES (?, '1', ?)
+		 ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated_at = excluded.updated_at`,
+		v2HistoryBackfillDoneKVKey, nowUnix,
+	); err != nil {
+		return fmt.Errorf("mark v2 history backfill done: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit insert history tx: %w", err)

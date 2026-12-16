@@ -35,7 +35,11 @@ func NewTPDB(opts Options) *TPDB {
 			timeout = time.Duration(n) * time.Second
 		}
 	}
-	return &TPDB{opts: opts, client: tpdb.NewClient(opts.BaseURL, opts.APIKey, timeout)}
+	var doer tpdb.Doer
+	if opts.HTTP != nil {
+		doer = opts.HTTP
+	}
+	return &TPDB{opts: opts, client: tpdb.NewClientWithDoer(opts.BaseURL, opts.APIKey, timeout, doer)}
 }
 
 // Name implements Provider.

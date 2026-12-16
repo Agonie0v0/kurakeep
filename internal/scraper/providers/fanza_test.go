@@ -275,3 +275,40 @@ func TestFanzaAPI(t *testing.T) {
 		t.Fatalf("want not found %v", err)
 	}
 }
+
+func TestFanzaSearchRejectsErrorPageWithLinkAndErrorTitledCandidates(t *testing.T) {
+	// 1. Search page with error heading + same-number link must fail (not extract candidate).
+	srvErrPage := fanzaNewServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<html><head><title>Service unavailable</title></head><body><h1>Service unavailable</h1><a href="/digital/videoa/-/detail/=/cid=ssis00001/">SSIS-001 Real Title</a></body></html>`))
+	})
+	p1 := NewFanza(Options{BaseURL: srvErrPage.URL})
+	if c, err := p1.Search(context.Background(), Query{Number: "SSIS-001"}); !IsBlocked(err) || len(c) != 0 {
+		t.Fatalf("expected blocked error and 0 candidates on HTTP 200 error page with link, got c=%+v err=%v", c, err)
+	}
+
+	// 2. Search page with error-titled link text is flagged by checkHTMLBodyError as blocked (0 candidates).
+	srvErrLinkText := fanzaNewServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/search/") {
+			_, _ = w.Write([]byte(`<html><body><ul><li><a href="/digital/videoa/-/detail/=/cid=ssis00001/">Service unavailable</a></li></ul></body></html>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<html><body><h1>指定されたページが見つかりません</h1></body></html>`))
+	})
+	p2 := NewFanza(Options{BaseURL: srvErrLinkText.URL})
+	if c, err := p2.Search(context.Background(), Query{Number: "SSIS-001"}); !IsBlocked(err) || len(c) != 0 {
+		t.Fatalf("expected blocked error and 0 candidates, got c=%+v err=%v", c, err)
+	}
+
+	// 3. Search page with error-titled img alt attribute is discarded in parseSearch.
+	srvErrAlt := fanzaNewServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/search/") {
+			_, _ = w.Write([]byte(`<html><body><ul><li><a href="/digital/videoa/-/detail/=/cid=ssis00001/"><img alt="Service unavailable"></a></li></ul></body></html>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<html><body><h1>指定されたページが見つかりません</h1></body></html>`))
+	})
+	p3 := NewFanza(Options{BaseURL: srvErrAlt.URL})
+	if c, err := p3.Search(context.Background(), Query{Number: "SSIS-001"}); err != nil || len(c) != 0 {
+		t.Fatalf("expected error-titled candidate to be discarded, got c=%+v err=%v", c, err)
+	}
+}

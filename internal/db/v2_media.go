@@ -79,6 +79,7 @@ type MediaItem struct {
 	EmbyItemID        string   `json:"emby_item_id"`
 	EmbyStatus        string   `json:"emby_status"`
 	LinkStatus        string   `json:"link_status"`
+	StorageScope      string   `json:"storage_scope"`
 	IngestedAt        int64    `json:"ingested_at"`
 	CreatedAt         int64    `json:"created_at"`
 	UpdatedAt         int64    `json:"updated_at"`
@@ -114,6 +115,7 @@ type MediaFile struct {
 	FilePath      string `json:"file_path"`
 	StorageFileID string `json:"storage_file_id"`
 	Size          int64  `json:"size"`
+	Mtime         int64  `json:"mtime"`
 	Part          int    `json:"part"`
 	Lang          string `json:"lang"`
 	Fingerprint   string `json:"fingerprint"`
@@ -135,6 +137,8 @@ type MediaAsset struct {
 	Width       int    `json:"width"`
 	Height      int    `json:"height"`
 	Size        int64  `json:"size"`
+	Mtime       int64  `json:"mtime"`
+	Fingerprint string `json:"fingerprint"`
 	Status      string `json:"status"` // present | missing | failed
 	Provider    string `json:"provider"`
 	ErrorMsg    string `json:"error_msg"`
@@ -170,7 +174,7 @@ const mediaItemSelectCols = `
 	m.user_rating, m.user_tags_json, m.suffix, m.quality_tier, m.has_subtitle,
 	m.is_uncensored, m.is_vr, m.is_hdr, m.target_dir, m.target_dir_id, m.primary_file_id,
 	m.file_size, m.nfo_xml, m.nfo_updated_at, m.locked_fields_json, m.field_traces_json,
-	m.emby_item_id, m.emby_status, m.link_status, m.ingested_at, m.created_at, m.updated_at`
+	m.emby_item_id, m.emby_status, m.link_status, m.storage_scope, m.ingested_at, m.created_at, m.updated_at`
 
 // --- Library Roots ---
 
@@ -214,6 +218,39 @@ func (d *DB) UpsertLibraryRoot(ctx context.Context, r *LibraryRoot) error {
 		return err
 	}
 	defer d.connMu.RUnlock()
+
+	if r.ID > 0 {
+		err = sqlDB.QueryRowContext(
+			ctx,
+			`UPDATE library_roots SET
+				name = ?,
+				category_id = ?,
+				backend = ?,
+				root_kind = ?,
+				root_path = ?,
+				organize_mode = ?,
+				status = ?,
+				offline_reason = ?,
+				watch_enabled = ?,
+				watch_interval_sec = ?,
+				last_scanned_at = ?,
+				item_count = ?,
+				total_bytes = ?,
+				updated_at = ?
+			WHERE id = ?
+			RETURNING id, created_at, updated_at`,
+			r.Name, r.CategoryID, r.Backend, r.RootKind, r.RootPath, r.OrganizeMode, r.Status,
+			strings.TrimSpace(r.OfflineReason), boolToInt(r.WatchEnabled), r.WatchIntervalSec,
+			r.LastScannedAt, r.ItemCount, r.TotalBytes, now, r.ID,
+		).Scan(&r.ID, &r.CreatedAt, &r.UpdatedAt)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return sql.ErrNoRows
+			}
+			return fmt.Errorf("update library root %d (%q): %w", r.ID, r.RootPath, err)
+		}
+		return nil
+	}
 
 	err = sqlDB.QueryRowContext(
 		ctx,
@@ -378,6 +415,15 @@ func (d *DB) DeleteLibraryRoot(ctx context.Context, id int64, deleteItems bool) 
 	defer func() { _ = tx.Rollback() }()
 
 	if deleteItems {
+		if _, err := tx.ExecContext(
+			ctx,
+			`INSERT INTO deleted_history_index (history_id, deleted_at)
+			 SELECT history_id, ? FROM media_items WHERE root_id = ? AND history_id > 0
+			 ON CONFLICT(history_id) DO UPDATE SET deleted_at = excluded.deleted_at`,
+			time.Now().Unix(), id,
+		); err != nil {
+			return fmt.Errorf("record deleted root history ids %d: %w", id, err)
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM media_items WHERE root_id = ?`, id); err != nil {
 			return fmt.Errorf("delete root media items %d: %w", id, err)
 		}
@@ -432,6 +478,30 @@ func CanonicalMediaItemKey(targetDir, workKey string) string {
 	return "work:" + normDir + "::" + normWork
 }
 
+// NormalizeStorageScope normalizes a storage instance scope identifier for comparison and key scoping.
+func NormalizeStorageScope(scope string) string {
+	s := strings.TrimSpace(scope)
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, `\`, "/")
+	return strings.ToLower(s)
+}
+
+// CanonicalMediaItemKeyForScope builds a storage-scoped canonical media_items.item_key.
+// When scope is empty, it returns the unscoped CanonicalMediaItemKey for backwards compatibility.
+func CanonicalMediaItemKeyForScope(scope, targetDir, workKey string) string {
+	base := CanonicalMediaItemKey(targetDir, workKey)
+	if base == "" {
+		return ""
+	}
+	normScope := NormalizeStorageScope(scope)
+	if normScope == "" {
+		return base
+	}
+	return "scope:" + normScope + "::" + base
+}
+
 // WorkKeyFromMediaItem derives a canonical workKey (jav:<NUMBER> or stem:<stem>) from a MediaItem.
 func WorkKeyFromMediaItem(it *MediaItem) string {
 	if it == nil {
@@ -472,12 +542,17 @@ func (d *DB) UpsertMediaItem(ctx context.Context, item *MediaItem) error {
 		return errors.New("media item is nil")
 	}
 	item.CategoryID = strings.ToLower(strings.TrimSpace(item.CategoryID))
+	item.StorageScope = strings.TrimSpace(item.StorageScope)
 	item.ItemKey = strings.TrimSpace(item.ItemKey)
 	if item.ItemKey == "" {
 		if normDir := normalizeMigrationPath(item.TargetDir); normDir != "" {
-			item.ItemKey = CanonicalMediaItemKey(normDir, WorkKeyFromMediaItem(item))
+			item.ItemKey = CanonicalMediaItemKeyForScope(item.StorageScope, normDir, WorkKeyFromMediaItem(item))
 		} else if item.Number != "" {
-			item.ItemKey = fmt.Sprintf("num:%s:%s", item.CategoryID, strings.ToUpper(strings.TrimSpace(item.Number)))
+			if normScope := NormalizeStorageScope(item.StorageScope); normScope != "" {
+				item.ItemKey = fmt.Sprintf("scope:%s::num:%s:%s", normScope, item.CategoryID, strings.ToUpper(strings.TrimSpace(item.Number)))
+			} else {
+				item.ItemKey = fmt.Sprintf("num:%s:%s", item.CategoryID, strings.ToUpper(strings.TrimSpace(item.Number)))
+			}
 		} else {
 			return errors.New("media item_key is required")
 		}
@@ -516,11 +591,11 @@ func (d *DB) UpsertMediaItem(ctx context.Context, item *MediaItem) error {
 			user_rating, user_tags_json, suffix, quality_tier, has_subtitle,
 			is_uncensored, is_vr, is_hdr, target_dir, target_dir_id, primary_file_id,
 			file_size, nfo_xml, nfo_updated_at, locked_fields_json, field_traces_json,
-			emby_item_id, emby_status, link_status, ingested_at, created_at, updated_at
+			emby_item_id, emby_status, link_status, storage_scope, ingested_at, created_at, updated_at
 		) VALUES (
 			?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+			?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 		)
 		ON CONFLICT(item_key) DO UPDATE SET
 			history_id = CASE WHEN excluded.history_id > 0 THEN excluded.history_id ELSE media_items.history_id END,
@@ -566,6 +641,7 @@ func (d *DB) UpsertMediaItem(ctx context.Context, item *MediaItem) error {
 			emby_item_id = excluded.emby_item_id,
 			emby_status = excluded.emby_status,
 			link_status = excluded.link_status,
+			storage_scope = CASE WHEN excluded.storage_scope != '' THEN excluded.storage_scope ELSE media_items.storage_scope END,
 			ingested_at = excluded.ingested_at,
 			updated_at = excluded.updated_at
 		RETURNING id, created_at, updated_at`,
@@ -581,7 +657,7 @@ func (d *DB) UpsertMediaItem(ctx context.Context, item *MediaItem) error {
 		strings.TrimSpace(item.TargetDir), strings.TrimSpace(item.TargetDirID), strings.TrimSpace(item.PrimaryFileID),
 		item.FileSize, item.NFOXML, nfoUpdated, lockedJSON, tracesJSON,
 		strings.TrimSpace(item.EmbyItemID), strings.TrimSpace(item.EmbyStatus), strings.TrimSpace(item.LinkStatus),
-		item.IngestedAt, now, now,
+		item.StorageScope, item.IngestedAt, now, now,
 	).Scan(&item.ID, &item.CreatedAt, &item.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("upsert media item %q: %w", item.ItemKey, err)
@@ -667,14 +743,35 @@ func (d *DB) AdoptMediaItemKey(ctx context.Context, id int64, newItemKey string)
 // FindMediaItemForDirWork locates an existing MediaItem for (targetDir, workKey/number),
 // matching canonical keys as well as legacy root:<id>:dir:... and dir:<cat>:... keys.
 func (d *DB) FindMediaItemForDirWork(ctx context.Context, rootID int64, targetDir, workKey, number string) (*MediaItem, error) {
-	canonicalKey := CanonicalMediaItemKey(targetDir, workKey)
-	if canonicalKey != "" {
-		it, err := d.GetMediaItemByKey(ctx, canonicalKey)
+	return d.FindMediaItemForScopeDirWork(ctx, rootID, "", targetDir, workKey, number)
+}
+
+// FindMediaItemForScopeDirWork locates an existing MediaItem within storageScope (or unscoped legacy rows)
+// for (targetDir, workKey/number), never crossing into a different non-empty storage_scope or root_id.
+func (d *DB) FindMediaItemForScopeDirWork(ctx context.Context, rootID int64, storageScope, targetDir, workKey, number string) (*MediaItem, error) {
+	normScope := NormalizeStorageScope(storageScope)
+	scopedKey := CanonicalMediaItemKeyForScope(normScope, targetDir, workKey)
+	if scopedKey != "" {
+		it, err := d.GetMediaItemByKey(ctx, scopedKey)
 		if err == nil {
 			return it, nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
+		}
+	}
+	if normScope != "" {
+		unscopedKey := CanonicalMediaItemKey(targetDir, workKey)
+		if unscopedKey != "" && unscopedKey != scopedKey {
+			it, err := d.GetMediaItemByKey(ctx, unscopedKey)
+			if err == nil {
+				itScope := NormalizeStorageScope(it.StorageScope)
+				if (itScope == "" || itScope == normScope) && (rootID == 0 || it.RootID == 0 || it.RootID == rootID) {
+					return it, nil
+				}
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
 		}
 	}
 
@@ -699,17 +796,24 @@ func (d *DB) FindMediaItemForDirWork(ctx context.Context, rootID int64, targetDi
 	}
 	defer d.connMu.RUnlock()
 
-	rows, err := sqlDB.QueryContext(
-		ctx,
-		`SELECT`+mediaItemSelectCols+` FROM media_items m
+	query := `SELECT` + mediaItemSelectCols + ` FROM media_items m
 		WHERE (
 			(LOWER(REPLACE(TRIM(m.target_dir), '\', '/')) = '/' AND ? = '/') OR
 			(LOWER(RTRIM(REPLACE(TRIM(m.target_dir), '\', '/'), '/')) = ?) OR
 			m.item_key = ?
-		)
-		ORDER BY m.id ASC`,
-		lowerDir, trimmedDir, legacyMultiKey,
-	)
+		)`
+	args := []any{lowerDir, trimmedDir, legacyMultiKey}
+	if normScope != "" {
+		query += ` AND (m.storage_scope = '' OR LOWER(REPLACE(TRIM(m.storage_scope), '\', '/')) = ?)`
+		args = append(args, normScope)
+	}
+	if rootID > 0 {
+		query += ` AND (m.root_id = 0 OR m.root_id = ?)`
+		args = append(args, rootID)
+	}
+	query += ` ORDER BY m.id ASC`
+
+	rows, err := sqlDB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("find media item for dir work: %w", err)
 	}
@@ -802,9 +906,22 @@ func (d *DB) CountOtherMediaItemsInDir(ctx context.Context, excludeID int64, tar
 	}
 	defer d.connMu.RUnlock()
 
+	var excludeScope string
+	if excludeID > 0 {
+		_ = sqlDB.QueryRowContext(ctx, `SELECT storage_scope FROM media_items WHERE id = ?`, excludeID).Scan(&excludeScope)
+		excludeScope = NormalizeStorageScope(excludeScope)
+	}
+	scopeClause := ""
+	var scopeArgs []any
+	if excludeScope != "" {
+		scopeClause = ` AND (storage_scope = '' OR LOWER(REPLACE(TRIM(storage_scope), '\', '/')) = ?)`
+		scopeArgs = []any{excludeScope}
+	}
+
 	var cnt int
 	switch {
 	case trimmedDir != "" && dirID != "":
+		qArgs := append([]any{excludeID, normDir, trimmedDir, dirID}, scopeArgs...)
 		err = sqlDB.QueryRowContext(
 			ctx,
 			`SELECT COUNT(*) FROM media_items
@@ -812,24 +929,26 @@ func (d *DB) CountOtherMediaItemsInDir(ctx context.Context, excludeID int64, tar
 				(LOWER(REPLACE(TRIM(target_dir), '\', '/')) = '/' AND ? = '/') OR
 				LOWER(RTRIM(REPLACE(TRIM(target_dir), '\', '/'), '/')) = ? OR
 				target_dir_id = ?
-			)`,
-			excludeID, normDir, trimmedDir, dirID,
+			)`+scopeClause,
+			qArgs...,
 		).Scan(&cnt)
 	case trimmedDir != "":
+		qArgs := append([]any{excludeID, normDir, trimmedDir}, scopeArgs...)
 		err = sqlDB.QueryRowContext(
 			ctx,
 			`SELECT COUNT(*) FROM media_items
 			WHERE id != ? AND (
 				(LOWER(REPLACE(TRIM(target_dir), '\', '/')) = '/' AND ? = '/') OR
 				LOWER(RTRIM(REPLACE(TRIM(target_dir), '\', '/'), '/')) = ?
-			)`,
-			excludeID, normDir, trimmedDir,
+			)`+scopeClause,
+			qArgs...,
 		).Scan(&cnt)
 	default:
+		qArgs := append([]any{excludeID, dirID}, scopeArgs...)
 		err = sqlDB.QueryRowContext(
 			ctx,
-			`SELECT COUNT(*) FROM media_items WHERE id != ? AND target_dir_id = ?`,
-			excludeID, dirID,
+			`SELECT COUNT(*) FROM media_items WHERE id != ? AND target_dir_id = ?`+scopeClause,
+			qArgs...,
 		).Scan(&cnt)
 	}
 	if err != nil {
@@ -1066,7 +1185,147 @@ func (d *DB) DetachMediaItemFromRoot(ctx context.Context, id int64) error {
 	return nil
 }
 
-// DeleteMediaItem permanently deletes a MediaItem and cascades to versions, files, assets, and actor links.
+// DetachRootMediaItems unlinks all MediaItems belonging to rootID (setting root_id = 0) without deleting them.
+func (d *DB) DetachRootMediaItems(ctx context.Context, rootID int64) error {
+	if rootID <= 0 {
+		return nil
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	if _, err := sqlDB.ExecContext(ctx, `UPDATE media_items SET root_id = 0, updated_at = ? WHERE root_id = ?`, time.Now().Unix(), rootID); err != nil {
+		return fmt.Errorf("detach root %d media items: %w", rootID, err)
+	}
+	return nil
+}
+
+// RecordHistoryDeletedFromIndex marks historyID as intentionally removed from media_items
+// so subsequent DB reopen/v2 backfill passes never resurrect it.
+func (d *DB) RecordHistoryDeletedFromIndex(ctx context.Context, historyID int64) error {
+	if historyID <= 0 {
+		return nil
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	_, err = sqlDB.ExecContext(
+		ctx,
+		`INSERT INTO deleted_history_index (history_id, deleted_at) VALUES (?, ?)
+		 ON CONFLICT(history_id) DO UPDATE SET deleted_at = excluded.deleted_at`,
+		historyID, time.Now().Unix(),
+	)
+	if err != nil {
+		return fmt.Errorf("record deleted history index %d: %w", historyID, err)
+	}
+	return nil
+}
+
+// DeleteMediaItemsByHistoryID removes any media_items linked to historyID and marks historyID
+// deleted from the index so it cannot resurrect on DB reopen.
+func (d *DB) DeleteMediaItemsByHistoryID(ctx context.Context, historyID int64) error {
+	if historyID <= 0 {
+		return nil
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO deleted_history_index (history_id, deleted_at) VALUES (?, ?)
+		 ON CONFLICT(history_id) DO UPDATE SET deleted_at = excluded.deleted_at`,
+		historyID, time.Now().Unix(),
+	); err != nil {
+		return fmt.Errorf("record deleted history %d: %w", historyID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM media_items WHERE history_id = ?`, historyID); err != nil {
+		return fmt.Errorf("delete media items by history %d: %w", historyID, err)
+	}
+	return tx.Commit()
+}
+
+// PruneMissingRootItems deletes media_items under rootID whose item_key is absent from seenItemKeys,
+// recording any linked history_id so removed items do not resurrect on DB reopen.
+func (d *DB) PruneMissingRootItems(ctx context.Context, rootID int64, seenItemKeys map[string]struct{}) (int, error) {
+	if rootID <= 0 {
+		return 0, nil
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return 0, err
+	}
+	defer d.connMu.RUnlock()
+
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `SELECT id, history_id, item_key FROM media_items WHERE root_id = ?`, rootID)
+	if err != nil {
+		return 0, fmt.Errorf("query root media items %d: %w", rootID, err)
+	}
+	type staleItem struct {
+		id        int64
+		historyID int64
+	}
+	var toDelete []staleItem
+	for rows.Next() {
+		var id, histID int64
+		var key string
+		if scanErr := rows.Scan(&id, &histID, &key); scanErr != nil {
+			rows.Close()
+			return 0, fmt.Errorf("scan root media item %d: %w", rootID, scanErr)
+		}
+		if _, ok := seenItemKeys[key]; !ok {
+			toDelete = append(toDelete, staleItem{id: id, historyID: histID})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+
+	now := time.Now().Unix()
+	for _, st := range toDelete {
+		if st.historyID > 0 {
+			if _, err := tx.ExecContext(
+				ctx,
+				`INSERT INTO deleted_history_index (history_id, deleted_at) VALUES (?, ?)
+				 ON CONFLICT(history_id) DO UPDATE SET deleted_at = excluded.deleted_at`,
+				st.historyID, now,
+			); err != nil {
+				return 0, fmt.Errorf("record pruned history %d: %w", st.historyID, err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM media_items WHERE id = ?`, st.id); err != nil {
+			return 0, fmt.Errorf("delete missing root item %d: %w", st.id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(toDelete), nil
+}
+
+// DeleteMediaItem permanently deletes a MediaItem and cascades to versions, files, assets, and actor links,
+// recording its history_id so it never resurrects on DB reopen.
 func (d *DB) DeleteMediaItem(ctx context.Context, id int64) error {
 	sqlDB, err := d.rlockDB()
 	if err != nil {
@@ -1074,14 +1333,38 @@ func (d *DB) DeleteMediaItem(ctx context.Context, id int64) error {
 	}
 	defer d.connMu.RUnlock()
 
-	res, err := sqlDB.ExecContext(ctx, `DELETE FROM media_items WHERE id = ?`, id)
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var historyID int64
+	if err := tx.QueryRowContext(ctx, `SELECT history_id FROM media_items WHERE id = ?`, id).Scan(&historyID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return sql.ErrNoRows
+		}
+		return fmt.Errorf("lookup media item history %d: %w", id, err)
+	}
+	if historyID > 0 {
+		if _, err := tx.ExecContext(
+			ctx,
+			`INSERT INTO deleted_history_index (history_id, deleted_at) VALUES (?, ?)
+			 ON CONFLICT(history_id) DO UPDATE SET deleted_at = excluded.deleted_at`,
+			historyID, time.Now().Unix(),
+		); err != nil {
+			return fmt.Errorf("record deleted history %d: %w", historyID, err)
+		}
+	}
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM media_items WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete media item %d: %w", id, err)
 	}
 	if n, err := res.RowsAffected(); err == nil && n == 0 {
 		return sql.ErrNoRows
 	}
-	return nil
+	return tx.Commit()
 }
 
 // UpsertMediaVersion creates or updates a MediaVersion keyed by (media_item_id, version_key).
@@ -1222,8 +1505,8 @@ func (d *DB) UpsertMediaFile(ctx context.Context, f *MediaFile) error {
 		ctx,
 		`INSERT INTO media_files (
 			media_item_id, version_id, file_key, kind, file_name, file_path,
-			storage_file_id, size, part, lang, fingerprint, quality_json, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			storage_file_id, size, mtime, part, lang, fingerprint, quality_json, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(file_key) DO UPDATE SET
 			media_item_id = excluded.media_item_id,
 			version_id = excluded.version_id,
@@ -1232,6 +1515,7 @@ func (d *DB) UpsertMediaFile(ctx context.Context, f *MediaFile) error {
 			file_path = excluded.file_path,
 			storage_file_id = excluded.storage_file_id,
 			size = excluded.size,
+			mtime = excluded.mtime,
 			part = excluded.part,
 			lang = excluded.lang,
 			fingerprint = excluded.fingerprint,
@@ -1240,12 +1524,175 @@ func (d *DB) UpsertMediaFile(ctx context.Context, f *MediaFile) error {
 		RETURNING id, created_at, updated_at`,
 		f.MediaItemID, f.VersionID, f.FileKey, strings.ToLower(strings.TrimSpace(f.Kind)),
 		strings.TrimSpace(f.FileName), strings.TrimSpace(f.FilePath), strings.TrimSpace(f.StorageFileID),
-		f.Size, f.Part, strings.TrimSpace(f.Lang), strings.TrimSpace(f.Fingerprint), qJSON, now, now,
+		f.Size, f.Mtime, f.Part, strings.TrimSpace(f.Lang), strings.TrimSpace(f.Fingerprint), qJSON, now, now,
 	).Scan(&f.ID, &f.CreatedAt, &f.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("upsert media file %q: %w", f.FileKey, err)
 	}
 	return nil
+}
+
+// ReplaceMediaFilesForItem atomically replaces all media_files attached to mediaItemID.
+func (d *DB) ReplaceMediaFilesForItem(ctx context.Context, mediaItemID int64, files []MediaFile) error {
+	if mediaItemID <= 0 {
+		return errors.New("media_item_id must be positive")
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM media_files WHERE media_item_id = ?`, mediaItemID); err != nil {
+		return fmt.Errorf("clear media files for item %d: %w", mediaItemID, err)
+	}
+
+	now := time.Now().Unix()
+	for i := range files {
+		f := &files[i]
+		f.MediaItemID = mediaItemID
+		kind := strings.ToLower(strings.TrimSpace(f.Kind))
+		if kind == "" {
+			kind = "video"
+		}
+		f.Kind = kind
+		f.FileKey = strings.TrimSpace(f.FileKey)
+		if f.FileKey == "" {
+			keyKind := kind
+			switch kind {
+			case "strm":
+				keyKind = "video"
+			case "subtitle":
+				keyKind = "sub"
+			}
+			f.FileKey = fmt.Sprintf("item:%d:%s:%s", mediaItemID, keyKind, strings.ToLower(strings.TrimSpace(f.FileName)))
+		}
+		qJSON := strings.TrimSpace(f.QualityJSON)
+		if qJSON == "" || !json.Valid([]byte(qJSON)) {
+			qJSON = "{}"
+		}
+		if err := tx.QueryRowContext(
+			ctx,
+			`INSERT INTO media_files (
+				media_item_id, version_id, file_key, kind, file_name, file_path,
+				storage_file_id, size, mtime, part, lang, fingerprint, quality_json, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(file_key) DO UPDATE SET
+				media_item_id = excluded.media_item_id,
+				version_id = excluded.version_id,
+				kind = excluded.kind,
+				file_name = excluded.file_name,
+				file_path = excluded.file_path,
+				storage_file_id = excluded.storage_file_id,
+				size = excluded.size,
+				mtime = excluded.mtime,
+				part = excluded.part,
+				lang = excluded.lang,
+				fingerprint = excluded.fingerprint,
+				quality_json = excluded.quality_json,
+				updated_at = excluded.updated_at
+			RETURNING id, created_at, updated_at`,
+			f.MediaItemID, f.VersionID, f.FileKey, f.Kind,
+			strings.TrimSpace(f.FileName), strings.TrimSpace(f.FilePath), strings.TrimSpace(f.StorageFileID),
+			f.Size, f.Mtime, f.Part, strings.TrimSpace(f.Lang), strings.TrimSpace(f.Fingerprint), qJSON, now, now,
+		).Scan(&f.ID, &f.CreatedAt, &f.UpdatedAt); err != nil {
+			return fmt.Errorf("insert replacement media file %q: %w", f.FileKey, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// PruneStaleMediaFiles deletes media_files (and orphaned subtitle media_assets) on mediaItemID whose file_key is not in keepFileKeys.
+func (d *DB) PruneStaleMediaFiles(ctx context.Context, mediaItemID int64, keepFileKeys map[string]struct{}) error {
+	if mediaItemID <= 0 {
+		return nil
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `SELECT id, file_key, kind, file_name FROM media_files WHERE media_item_id = ?`, mediaItemID)
+	if err != nil {
+		return fmt.Errorf("list media files for prune (%d): %w", mediaItemID, err)
+	}
+	var staleIDs []int64
+	keptSubNames := map[string]struct{}{}
+	for rows.Next() {
+		var (
+			id        int64
+			fk, k, fn string
+		)
+		if scanErr := rows.Scan(&id, &fk, &k, &fn); scanErr != nil {
+			rows.Close()
+			return scanErr
+		}
+		if _, ok := keepFileKeys[fk]; !ok {
+			staleIDs = append(staleIDs, id)
+		} else if strings.EqualFold(k, "subtitle") && strings.TrimSpace(fn) != "" {
+			keptSubNames[strings.ToLower(strings.TrimSpace(fn))] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	for _, sid := range staleIDs {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM media_files WHERE id = ?`, sid); err != nil {
+			return fmt.Errorf("delete stale media file %d: %w", sid, err)
+		}
+	}
+
+	aRows, err := tx.QueryContext(ctx, `SELECT id, asset_key FROM media_assets WHERE media_item_id = ? AND kind = 'subtitle'`, mediaItemID)
+	if err != nil {
+		return fmt.Errorf("list subtitle assets for prune (%d): %w", mediaItemID, err)
+	}
+	var staleAssetIDs []int64
+	for aRows.Next() {
+		var id int64
+		var ak string
+		if scanErr := aRows.Scan(&id, &ak); scanErr != nil {
+			aRows.Close()
+			return scanErr
+		}
+		normKey := strings.ToLower(strings.TrimSpace(ak))
+		if normKey == "" || normKey == "subtitle" {
+			continue
+		}
+		subFileKey := fmt.Sprintf("item:%d:sub:%s", mediaItemID, normKey)
+		_, keptByFileKey := keepFileKeys[subFileKey]
+		_, keptByName := keptSubNames[normKey]
+		if !keptByFileKey && !keptByName {
+			staleAssetIDs = append(staleAssetIDs, id)
+		}
+	}
+	if err := aRows.Err(); err != nil {
+		aRows.Close()
+		return err
+	}
+	aRows.Close()
+
+	for _, aid := range staleAssetIDs {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM media_assets WHERE id = ?`, aid); err != nil {
+			return fmt.Errorf("delete stale subtitle asset %d: %w", aid, err)
+		}
+	}
+	return tx.Commit()
 }
 
 // ListMediaFiles returns all files attached to mediaItemID.
@@ -1259,7 +1706,7 @@ func (d *DB) ListMediaFiles(ctx context.Context, mediaItemID int64) ([]MediaFile
 	rows, err := sqlDB.QueryContext(
 		ctx,
 		`SELECT id, media_item_id, version_id, file_key, kind, file_name, file_path,
-			storage_file_id, size, part, lang, fingerprint, quality_json, created_at, updated_at
+			storage_file_id, size, mtime, part, lang, fingerprint, quality_json, created_at, updated_at
 		FROM media_files WHERE media_item_id = ? ORDER BY kind ASC, part ASC, id ASC`,
 		mediaItemID,
 	)
@@ -1273,7 +1720,7 @@ func (d *DB) ListMediaFiles(ctx context.Context, mediaItemID int64) ([]MediaFile
 		var f MediaFile
 		if err := rows.Scan(
 			&f.ID, &f.MediaItemID, &f.VersionID, &f.FileKey, &f.Kind, &f.FileName, &f.FilePath,
-			&f.StorageFileID, &f.Size, &f.Part, &f.Lang, &f.Fingerprint, &f.QualityJSON,
+			&f.StorageFileID, &f.Size, &f.Mtime, &f.Part, &f.Lang, &f.Fingerprint, &f.QualityJSON,
 			&f.CreatedAt, &f.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan media file: %w", err)
@@ -1312,8 +1759,8 @@ func (d *DB) UpsertMediaAsset(ctx context.Context, a *MediaAsset) error {
 		ctx,
 		`INSERT INTO media_assets (
 			media_item_id, kind, asset_key, source_url, local_path, cloud_file_id,
-			cache_file, width, height, size, status, provider, error_msg, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			cache_file, width, height, size, mtime, fingerprint, status, provider, error_msg, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(media_item_id, kind, asset_key) DO UPDATE SET
 			source_url = excluded.source_url,
 			local_path = excluded.local_path,
@@ -1322,6 +1769,8 @@ func (d *DB) UpsertMediaAsset(ctx context.Context, a *MediaAsset) error {
 			width = excluded.width,
 			height = excluded.height,
 			size = excluded.size,
+			mtime = excluded.mtime,
+			fingerprint = excluded.fingerprint,
 			status = excluded.status,
 			provider = excluded.provider,
 			error_msg = excluded.error_msg,
@@ -1329,7 +1778,7 @@ func (d *DB) UpsertMediaAsset(ctx context.Context, a *MediaAsset) error {
 		RETURNING id, updated_at`,
 		a.MediaItemID, a.Kind, a.AssetKey, strings.TrimSpace(a.SourceURL), strings.TrimSpace(a.LocalPath),
 		strings.TrimSpace(a.CloudFileID), strings.TrimSpace(a.CacheFile), a.Width, a.Height, a.Size,
-		a.Status, strings.TrimSpace(a.Provider), strings.TrimSpace(a.ErrorMsg), now,
+		a.Mtime, strings.TrimSpace(a.Fingerprint), a.Status, strings.TrimSpace(a.Provider), strings.TrimSpace(a.ErrorMsg), now,
 	).Scan(&a.ID, &a.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("upsert media asset: %w", err)
@@ -1348,7 +1797,7 @@ func (d *DB) ListMediaAssets(ctx context.Context, mediaItemID int64) ([]MediaAss
 	rows, err := sqlDB.QueryContext(
 		ctx,
 		`SELECT id, media_item_id, kind, asset_key, source_url, local_path, cloud_file_id,
-			cache_file, width, height, size, status, provider, error_msg, updated_at
+			cache_file, width, height, size, mtime, fingerprint, status, provider, error_msg, updated_at
 		FROM media_assets WHERE media_item_id = ? ORDER BY kind ASC, asset_key ASC, id ASC`,
 		mediaItemID,
 	)
@@ -1362,7 +1811,7 @@ func (d *DB) ListMediaAssets(ctx context.Context, mediaItemID int64) ([]MediaAss
 		var a MediaAsset
 		if err := rows.Scan(
 			&a.ID, &a.MediaItemID, &a.Kind, &a.AssetKey, &a.SourceURL, &a.LocalPath,
-			&a.CloudFileID, &a.CacheFile, &a.Width, &a.Height, &a.Size, &a.Status,
+			&a.CloudFileID, &a.CacheFile, &a.Width, &a.Height, &a.Size, &a.Mtime, &a.Fingerprint, &a.Status,
 			&a.Provider, &a.ErrorMsg, &a.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan media asset: %w", err)
@@ -1370,6 +1819,60 @@ func (d *DB) ListMediaAssets(ctx context.Context, mediaItemID int64) ([]MediaAss
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// CountMediaAssetReferences returns how many other media_items (id != excludeMediaItemID) reference localPath
+// via media_assets or media_files within a compatible storage_scope.
+func (d *DB) CountMediaAssetReferences(ctx context.Context, localPath string, excludeMediaItemID int64) (int, error) {
+	normPath := strings.ToLower(normalizeMigrationPath(localPath))
+	if normPath == "" {
+		return 0, nil
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return 0, err
+	}
+	defer d.connMu.RUnlock()
+
+	var excludeScope string
+	if excludeMediaItemID > 0 {
+		_ = sqlDB.QueryRowContext(ctx, `SELECT storage_scope FROM media_items WHERE id = ?`, excludeMediaItemID).Scan(&excludeScope)
+		excludeScope = NormalizeStorageScope(excludeScope)
+	}
+	scopeJoin := ""
+	var args []any
+	if excludeScope != "" {
+		scopeJoin = ` AND (m.storage_scope = '' OR LOWER(REPLACE(TRIM(m.storage_scope), '\', '/')) = ?)`
+		args = []any{excludeMediaItemID, normPath, normPath, excludeScope, excludeMediaItemID, normPath, excludeScope}
+	} else {
+		args = []any{excludeMediaItemID, normPath, normPath, excludeMediaItemID, normPath}
+	}
+
+	var cnt int
+	err = sqlDB.QueryRowContext(
+		ctx,
+		`SELECT COUNT(DISTINCT media_item_id) FROM (
+			SELECT ma.media_item_id AS media_item_id
+			FROM media_assets ma
+			JOIN media_items m ON m.id = ma.media_item_id
+			WHERE ma.media_item_id != ? AND ma.status != 'missing'
+			  AND (
+				LOWER(REPLACE(TRIM(ma.local_path), '\', '/')) = ? OR
+				(ma.cloud_file_id != '' AND LOWER(REPLACE(TRIM(ma.cloud_file_id), '\', '/')) = ?)
+			  )`+scopeJoin+`
+			UNION
+			SELECT mf.media_item_id AS media_item_id
+			FROM media_files mf
+			JOIN media_items m ON m.id = mf.media_item_id
+			WHERE mf.media_item_id != ?
+			  AND LOWER(REPLACE(TRIM(mf.file_path), '\', '/')) = ?`+scopeJoin+`
+		)`,
+		args...,
+	).Scan(&cnt)
+	if err != nil {
+		return 0, fmt.Errorf("count media asset references %q: %w", localPath, err)
+	}
+	return cnt, nil
 }
 
 // GetMissingAssetsSummary returns counts of media items missing each standard asset kind for backfill dashboards.
@@ -1483,7 +1986,7 @@ func scanMediaItemRow(s rowScanner) (MediaItem, error) {
 		&it.UserRating, &userTagsJSON, &it.Suffix, &it.QualityTier, &hasSubInt,
 		&isUncenInt, &isVRInt, &isHDRInt, &it.TargetDir, &it.TargetDirID, &it.PrimaryFileID,
 		&it.FileSize, &it.NFOXML, &it.NFOUpdatedAt, &lockedJSON, &it.FieldTracesJSON,
-		&it.EmbyItemID, &it.EmbyStatus, &it.LinkStatus, &it.IngestedAt, &it.CreatedAt, &it.UpdatedAt,
+		&it.EmbyItemID, &it.EmbyStatus, &it.LinkStatus, &it.StorageScope, &it.IngestedAt, &it.CreatedAt, &it.UpdatedAt,
 	)
 	if err != nil {
 		return it, err
