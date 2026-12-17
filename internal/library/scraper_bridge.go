@@ -46,7 +46,7 @@ func (c dbCacheStore) Set(ctx context.Context, provider, key string, payload []b
 	return c.db.SetScrapeCache(ctx, provider, key, string(payload), true, ttl)
 }
 
-// NewScraperEngine builds a *scraper.Engine from 2.0 AppConfig (Scraper + Translator + TPDB) and DB scrape_cache.
+// NewScraperEngine builds a *scraper.Engine from AppConfig and the database scrape cache.
 func NewScraperEngine(cfg config.AppConfig, d *db.DB) (*scraper.Engine, error) {
 	return NewScraperEngineWithHTTP(cfg, d, nil)
 }

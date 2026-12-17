@@ -186,7 +186,7 @@ function AppContent() {
         opts.tab ??
         (opts.focusId && !opts.actor && !opts.query && !opts.missingKind
           ? 'history'
-          : 'pro');
+          : 'posters');
       navigate('library', targetTab);
       ctxNonceRef.current += 1;
       setLibraryCtx({
@@ -693,7 +693,7 @@ function AppContent() {
       {route.page === 'library' ? (
         <LibraryPage
           key={`library-${libraryCtx?.nonce ?? 0}`}
-          activeTab={(route.tab as LibraryTabId) ?? 'pro'}
+          activeTab={(route.tab as LibraryTabId) ?? 'posters'}
           onTabChange={(tab) => navigate('library', tab)}
           initialActor={libraryCtx?.actor}
           initialQuery={libraryCtx?.query}
@@ -707,7 +707,7 @@ function AppContent() {
       {route.page === 'actors' ? (
         <ActorsPage
           onSelectActorForLibrary={(actorName) =>
-            openLibrary({ tab: 'pro', actor: actorName })
+            openLibrary({ tab: 'posters', actor: actorName })
           }
           onNavigate={navigate}
         />
@@ -720,7 +720,7 @@ function AppContent() {
           counts={{ dupCount, deadlinkCount, embyPendingCount }}
           onNavigate={navigate}
           onOpenLibraryMissing={(kind) =>
-            openLibrary({ tab: 'pro', missingKind: kind })
+            openLibrary({ tab: 'posters', missingKind: kind })
           }
           onCountsChange={(counts) => {
             if (counts.dupCount !== undefined) setDupCount(counts.dupCount);

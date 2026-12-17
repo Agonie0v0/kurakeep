@@ -129,7 +129,7 @@ func doAPIKeyRequest(t *testing.T, client *http.Client, urlStr, method, apiKey s
 	return resp, raw
 }
 
-func sampleNGiJPEG(t *testing.T, width, height int) []byte {
+func sampleMetadataJPEG(t *testing.T, width, height int) []byte {
 	t.Helper()
 	img := image.NewGray(image.Rect(0, 0, width, height))
 	for i := range img.Pix {
@@ -142,9 +142,9 @@ func sampleNGiJPEG(t *testing.T, width, height int) []byte {
 	return b.Bytes()
 }
 
-func TestOpenAPIKeysAuthScopeRateLimitAndNGiProScrape(t *testing.T) {
+func TestOpenAPIKeysAuthScopeRateLimitAndMetadataScrape(t *testing.T) {
 	localDir := t.TempDir()
-	posterJPEG := sampleNGiJPEG(t, 800, 1200)
+	posterJPEG := sampleMetadataJPEG(t, 800, 1200)
 	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/jpeg")
 		_, _ = w.Write(posterJPEG)
@@ -239,7 +239,7 @@ func TestOpenAPIKeysAuthScopeRateLimitAndNGiProScrape(t *testing.T) {
 
 	// Create API keys via session-authenticated endpoints.
 	resp, raw = env.doJSON(t, http.MethodPost, "/api/open-api/keys", map[string]any{
-		"name":           "ngi-metadata-key",
+		"name":           "metadata-key",
 		"scopes":         []string{"metadata"},
 		"rate_limit_rpm": 3,
 	})
@@ -258,7 +258,7 @@ func TestOpenAPIKeysAuthScopeRateLimitAndNGiProScrape(t *testing.T) {
 
 	extClient := &http.Client{Timeout: 30 * time.Second}
 
-	// Disabled OpenAPI -> 403 with NGi error JSON + Cache-Control: no-store
+	// Disabled OpenAPI -> 403 with a JSON error response + Cache-Control: no-store
 	resp, raw = doAPIKeyRequest(t, extClient, ts.URL+"/api/integrations/metadata/scrape", http.MethodPost, metaKey.PlaintextToken, false, map[string]any{
 		"number": "SSIS-001",
 	})
@@ -269,7 +269,7 @@ func TestOpenAPIKeysAuthScopeRateLimitAndNGiProScrape(t *testing.T) {
 	// Enable OpenAPI.
 	configureStorage(t, env, map[string]any{"openapi": map[string]any{"enabled": true}})
 
-	// Invalid/missing token -> 401 with NGi error JSON
+	// Invalid/missing token -> 401 with a JSON error response
 	resp, raw = doAPIKeyRequest(t, extClient, ts.URL+"/api/integrations/metadata/scrape", http.MethodPost, "kk_invalid", true, map[string]any{
 		"number": "SSIS-001",
 	})
@@ -292,7 +292,7 @@ func TestOpenAPIKeysAuthScopeRateLimitAndNGiProScrape(t *testing.T) {
 	}
 
 	// Token-bucket RPM = 3: 1st, 2nd & 3rd succeed, 4th returns 429!
-	// 1st call: minimal NGi payload {"number":"SSIS-001"} -> omitted translate preserves cfg.Translator.Enabled=true & NGi fields populated
+	// 1st call: minimal request {"number":"SSIS-001"} -> omitted translate preserves cfg.Translator.Enabled=true and populates the metadata fields
 	resp, raw = doAPIKeyRequest(t, extClient, ts.URL+"/api/integrations/metadata/scrape", http.MethodPost, metaKey.PlaintextToken, false, map[string]any{
 		"number": "SSIS-001",
 	})
@@ -306,7 +306,7 @@ func TestOpenAPIKeysAuthScopeRateLimitAndNGiProScrape(t *testing.T) {
 	}
 	minImgs, ok := mMin["images"].(map[string]any)
 	if !ok || minImgs["poster"] == nil || minImgs["cover"] == nil || minImgs["hd_poster"] != nil {
-		t.Fatalf("expected NGi images with poster+cover and hd_poster=null when not requested, got %v", mMin["images"])
+		t.Fatalf("expected images with poster+cover and hd_poster=null when not requested, got %v", mMin["images"])
 	}
 	if stillsSlice, ok := minImgs["stills"].([]any); !ok || len(stillsSlice) != 0 {
 		t.Fatalf("expected non-null empty stills slice, got %#v", minImgs["stills"])
@@ -315,7 +315,7 @@ func TestOpenAPIKeysAuthScopeRateLimitAndNGiProScrape(t *testing.T) {
 		t.Fatalf("expected no image_data when include_images omitted: %s", raw)
 	}
 
-	// 2nd call: NGi Pro metadata scrape with translate=true, include_images=true, include_hd_poster=true -> RFC 2397 Data URLs
+	// 2nd call: metadata scrape with translate=true, include_images=true, include_hd_poster=true -> RFC 2397 Data URLs
 	resp, raw = doAPIKeyRequest(t, extClient, ts.URL+"/api/integrations/metadata/scrape", http.MethodPost, metaKey.PlaintextToken, false, map[string]any{
 		"number":            "SSIS-001",
 		"include_images":    true,
@@ -382,7 +382,7 @@ func TestOpenAPIKeysAuthScopeRateLimitAndNGiProScrape(t *testing.T) {
 		t.Fatalf("expected no image_data when include_images=false: %s", raw)
 	}
 
-	// 4th immediate call exceeds RPM=3 -> 429 Too Many Requests with Retry-After and NGi code="busy"
+	// 4th immediate call exceeds RPM=3 -> 429 Too Many Requests with Retry-After and code="busy"
 	resp, raw = doAPIKeyRequest(t, extClient, ts.URL+"/api/integrations/metadata/scrape", http.MethodPost, metaKey.PlaintextToken, false, map[string]any{
 		"number": "SSIS-001",
 	})
@@ -858,16 +858,16 @@ func jsonMarshalInt(v int64) []byte {
 	return b
 }
 
-type ngiFullMockProvider struct {
+type metadataMockProvider struct {
 	imgBase  string
 	mode     atomic.Int32 // 0=normal rich, 1=sparse/minimal, 2=provider error, 3=timeout/slow
 	searches atomic.Int32
 	details  atomic.Int32
 }
 
-func (p *ngiFullMockProvider) Name() string { return "FANZA" }
+func (p *metadataMockProvider) Name() string { return "FANZA" }
 
-func (p *ngiFullMockProvider) Search(ctx context.Context, q providers.Query) ([]metadata.SearchCandidate, error) {
+func (p *metadataMockProvider) Search(ctx context.Context, q providers.Query) ([]metadata.SearchCandidate, error) {
 	p.searches.Add(1)
 	switch p.mode.Load() {
 	case 2:
@@ -906,7 +906,7 @@ func (p *ngiFullMockProvider) Search(ctx context.Context, q providers.Query) ([]
 	return nil, nil
 }
 
-func (p *ngiFullMockProvider) GetMovie(_ context.Context, id string) (*metadata.Movie, error) {
+func (p *metadataMockProvider) GetMovie(_ context.Context, id string) (*metadata.Movie, error) {
 	p.details.Add(1)
 	if id == "sparse001" {
 		return &metadata.Movie{
@@ -954,8 +954,8 @@ func (p *ngiFullMockProvider) GetMovie(_ context.Context, id string) (*metadata.
 	}, nil
 }
 
-func TestNGiScrapeContractStillsLimitsNullsAndErrorCodes(t *testing.T) {
-	validJPEG := sampleNGiJPEG(t, 800, 1200)
+func TestMetadataScrapeContractStillsLimitsNullsAndErrorCodes(t *testing.T) {
+	validJPEG := sampleMetadataJPEG(t, 800, 1200)
 	bigChunk := make([]byte, 3<<20) // 3 MiB per still with a valid image payload
 	copy(bigChunk, validJPEG)
 	var hdHits atomic.Int32
@@ -985,7 +985,7 @@ func TestNGiScrapeContractStillsLimitsNullsAndErrorCodes(t *testing.T) {
 	}))
 	t.Cleanup(imgSrv.Close)
 
-	prov := &ngiFullMockProvider{imgBase: imgSrv.URL}
+	prov := &metadataMockProvider{imgBase: imgSrv.URL}
 	cache := &scraper.MemoryCache{}
 	scraperFactory := func(cfg config.AppConfig) (*scraper.Engine, error) {
 		se, err := scraper.New(scraper.Config{
@@ -1024,7 +1024,7 @@ func TestNGiScrapeContractStillsLimitsNullsAndErrorCodes(t *testing.T) {
 	})
 
 	resp, raw := env.doJSON(t, http.MethodPost, "/api/open-api/keys", map[string]any{
-		"name":           "ngi-contract",
+		"name":           "metadata-contract",
 		"scopes":         []string{"metadata"},
 		"rate_limit_rpm": 100,
 	})
@@ -1035,7 +1035,7 @@ func TestNGiScrapeContractStillsLimitsNullsAndErrorCodes(t *testing.T) {
 	_ = json.Unmarshal(raw, &key)
 	extClient := &http.Client{Timeout: 30 * time.Second}
 
-	// 1. Rich NGi contract with 14 stills: image_data.stills capped at 12, failed slot & >20MiB slots are null + warnings!
+	// 1. Of 14 stills, return at most 12. Failed and over-budget slots are null with warnings.
 	resp, raw = doAPIKeyRequest(t, extClient, ts.URL+"/api/integrations/metadata/scrape", http.MethodPost, key.PlaintextToken, false, map[string]any{
 		"number":            "RICH-001",
 		"include_images":    true,
@@ -1054,11 +1054,11 @@ func TestNGiScrapeContractStillsLimitsNullsAndErrorCodes(t *testing.T) {
 	}
 	for _, k := range expectedMetaKeys {
 		if _, exists := md[k]; !exists {
-			t.Fatalf("missing required NGi metadata field %q in %s", k, raw)
+			t.Fatalf("missing required metadata field %q in %s", k, raw)
 		}
 	}
 	if md["year"] != "2024" || md["runtime"] != "120" || md["javdb_id"] != "javdb_999" || md["dmm_cid"] != "rich001" || md["rating"] != 8.5 || md["votes"] != nil {
-		t.Fatalf("unexpected NGi metadata scalar values: %+v", md)
+		t.Fatalf("unexpected metadata scalar values: %+v", md)
 	}
 	if origActors := md["original_actors"].([]any); len(origActors) != 2 || origActors[0] != "RawActorA" {
 		t.Fatalf("expected original_actors preserved before alias map, got %+v", md["original_actors"])

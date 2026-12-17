@@ -18,6 +18,7 @@
 
 .ow-page .article-page.is-embedded .article-head.is-embedded {
   position: static;
+  justify-content: flex-end;
   padding: 0 0 var(--sp-2);
   background: transparent;
   box-shadow: none;

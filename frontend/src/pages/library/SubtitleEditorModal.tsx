@@ -73,7 +73,7 @@ export function SubtitleEditorModal({
       open={open}
       onClose={saving ? undefined : onClose}
       title={`字幕预览与编辑 · ${subtitle?.file_name || ''}`}
-      className="pro-modal-wide"
+      className="media-modal-wide"
       heading={
         <InlineRow gap="2" className="u-min-w-0">
           <FileText size={17} className="u-accent" aria-hidden="true" />
@@ -90,7 +90,7 @@ export function SubtitleEditorModal({
             loading={saving}
             disabled={loading || Boolean(error)}
             onClick={() => void handleSave()}
-            data-testid="pro-subtitle-save-btn"
+            data-testid="media-subtitle-save-btn"
           >
             <Save size={14} aria-hidden="true" />
             保存字幕 (UTF-8)
@@ -122,9 +122,9 @@ export function SubtitleEditorModal({
           ) : null}
 
           <textarea
-            className="pro-subtitle-editor"
+            className="media-subtitle-editor"
             aria-label="字幕内容编辑器"
-            data-testid="pro-subtitle-textarea"
+            data-testid="media-subtitle-textarea"
             value={text}
             onChange={(e) => setText(e.target.value)}
             spellCheck={false}

@@ -1,4 +1,4 @@
-// Package library implements the KuraKeep 2.0 "Pro Media Library" management service:
+// Package library implements the media library management service:
 // library roots, incremental scanning, item metadata / NFO editing, in-place rescrape,
 // reorganize, media probing, artwork and subtitle actions, asset backfill jobs and
 // playback stream resolution.
@@ -95,7 +95,7 @@ type Options struct {
 	Now func() time.Time
 }
 
-// Service is the Pro Media Library service. It is safe for concurrent use.
+// Service is the media library service. It is safe for concurrent use.
 type Service struct {
 	db             *db.DB
 	cover          *cover.Service

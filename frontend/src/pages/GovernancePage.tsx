@@ -7,7 +7,7 @@ import { DuplicatesTab } from './governance/DuplicatesTab';
 import { EmbyTab } from './governance/EmbyTab';
 import { ReplacementTab } from './governance/ReplacementTab';
 import { RewashTab } from './governance/RewashTab';
-import '../styles/pro-media.css';
+import '../styles/media-library.css';
 import '../styles/stitch-media-sandbox.css';
 import '../styles/stitch-ingest.css';
 
@@ -63,10 +63,7 @@ export function GovernancePage({
 
   return (
     <div className="stack" data-testid="governance-page">
-      <PageHeader
-        title="补齐与洗版"
-        meta="Pro 资源补齐、智能洗版与媒体库维护闭环"
-      />
+      <PageHeader title="补齐与洗版" />
       <SectionTabs<MaintenanceTabId>
         id="maintenance"
         label="补齐与洗版标签"
@@ -90,7 +87,7 @@ export function GovernancePage({
           <BackfillView
             onOpenMissingKind={(kind) => {
               if (onOpenLibraryMissing) onOpenLibraryMissing(kind);
-              else onNavigate?.('library', 'pro');
+              else onNavigate?.('library', 'posters');
             }}
           />
         </section>

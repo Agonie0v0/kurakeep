@@ -233,7 +233,7 @@ func (s *Server) allowOpenAPIRequest(key *db.APIKey, cfg config.AppConfig) (bool
 	return b.allow(time.Now(), rpm)
 }
 
-func isNGiScrapeRoute(r *http.Request) bool {
+func isMetadataScrapeRoute(r *http.Request) bool {
 	if r == nil || r.URL == nil {
 		return false
 	}
@@ -241,7 +241,7 @@ func isNGiScrapeRoute(r *http.Request) bool {
 	return p == "/api/integrations/metadata/scrape" || p == "/api/integrations/metadata/scrape/extended"
 }
 
-func writeNGiError(w http.ResponseWriter, status int, code, msg string) {
+func writeMetadataError(w http.ResponseWriter, status int, code, msg string) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, status, map[string]string{
 		"code":    code,
@@ -249,9 +249,9 @@ func writeNGiError(w http.ResponseWriter, status int, code, msg string) {
 	})
 }
 
-func writeRouteError(w http.ResponseWriter, r *http.Request, status int, ngiCode, msg string) {
-	if isNGiScrapeRoute(r) {
-		writeNGiError(w, status, ngiCode, msg)
+func writeRouteError(w http.ResponseWriter, r *http.Request, status int, code, msg string) {
+	if isMetadataScrapeRoute(r) {
+		writeMetadataError(w, status, code, msg)
 		return
 	}
 	writeError(w, status, msg)
@@ -260,7 +260,7 @@ func writeRouteError(w http.ResponseWriter, r *http.Request, status int, ngiCode
 func (s *Server) requireOpenAPIAuth(requiredScope string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if isNGiScrapeRoute(r) {
+			if isMetadataScrapeRoute(r) {
 				w.Header().Set("Cache-Control", "no-store")
 			}
 			cfg, err := s.db.LoadConfig(r.Context())
@@ -321,58 +321,58 @@ type integrationMetadataScrapeReq struct {
 }
 
 const (
-	ngiMaxScrapeReqBytes      = 4 << 10
+	defaultMaxScrapeReqBytes  = 4 << 10
 	extendedMaxScrapeReqBytes = 64 << 10
-	ngiMaxImageDataStills     = 12
-	ngiMaxImageDataBytes      = 20 << 20
+	maxImageDataStills        = 12
+	maxImageDataBytes         = 20 << 20
 )
 
-type ngiTranslatedBy struct {
+type scrapeTranslatedBy struct {
 	Title   *string `json:"title"`
 	Outline *string `json:"outline"`
 }
 
-type ngiMetadata struct {
-	Title          *string         `json:"title"`
-	OriginalTitle  *string         `json:"original_title"`
-	Outline        *string         `json:"outline"`
-	OriginalPlot   *string         `json:"original_plot"`
-	TranslatedBy   ngiTranslatedBy `json:"translated_by"`
-	Actors         []string        `json:"actors"`
-	OriginalActors []string        `json:"original_actors"`
-	Tags           []string        `json:"tags"`
-	Release        *string         `json:"release"`
-	Year           *string         `json:"year"`
-	Runtime        *string         `json:"runtime"`
-	Studio         *string         `json:"studio"`
-	Publisher      *string         `json:"publisher"`
-	Director       *string         `json:"director"`
-	Series         *string         `json:"series"`
-	Category       *string         `json:"category"`
-	Source         *string         `json:"source"`
-	Website        *string         `json:"website"`
-	Trailer        *string         `json:"trailer"`
-	JavdbID        *string         `json:"javdb_id"`
-	DmmCID         *string         `json:"dmm_cid"`
-	Rating         *float64        `json:"rating"`
-	Votes          *int            `json:"votes"`
-	HDPoster       *ngiHDPoster    `json:"hd_poster,omitempty"`
+type scrapeMetadata struct {
+	Title          *string            `json:"title"`
+	OriginalTitle  *string            `json:"original_title"`
+	Outline        *string            `json:"outline"`
+	OriginalPlot   *string            `json:"original_plot"`
+	TranslatedBy   scrapeTranslatedBy `json:"translated_by"`
+	Actors         []string           `json:"actors"`
+	OriginalActors []string           `json:"original_actors"`
+	Tags           []string           `json:"tags"`
+	Release        *string            `json:"release"`
+	Year           *string            `json:"year"`
+	Runtime        *string            `json:"runtime"`
+	Studio         *string            `json:"studio"`
+	Publisher      *string            `json:"publisher"`
+	Director       *string            `json:"director"`
+	Series         *string            `json:"series"`
+	Category       *string            `json:"category"`
+	Source         *string            `json:"source"`
+	Website        *string            `json:"website"`
+	Trailer        *string            `json:"trailer"`
+	JavdbID        *string            `json:"javdb_id"`
+	DmmCID         *string            `json:"dmm_cid"`
+	Rating         *float64           `json:"rating"`
+	Votes          *int               `json:"votes"`
+	HDPoster       *scrapeHDPoster    `json:"hd_poster,omitempty"`
 }
 
-type ngiHDPoster struct {
+type scrapeHDPoster struct {
 	Source string `json:"source"`
 	Width  int    `json:"width"`
 	Height int    `json:"height"`
 }
 
-type ngiImages struct {
+type scrapeImages struct {
 	Cover    *string  `json:"cover"`
 	Poster   *string  `json:"poster"`
 	HDPoster *string  `json:"hd_poster"`
 	Stills   []string `json:"stills"`
 }
 
-type ngiImageData struct {
+type scrapeImageData struct {
 	Cover    *string   `json:"cover"`
 	Poster   *string   `json:"poster"`
 	HDPoster *string   `json:"hd_poster"`
@@ -403,7 +403,7 @@ func nonNilStringSlice(in []string) []string {
 	return out
 }
 
-func isValidNGiNumber(num string) bool {
+func isValidScrapeNumber(num string) bool {
 	if len(num) == 0 || len(num) > 80 || strings.HasPrefix(num, ".") || strings.HasSuffix(num, ".") || strings.Contains(num, "..") {
 		return false
 	}
@@ -459,7 +459,7 @@ func extractYearStr(releaseDate string) *string {
 	return &y
 }
 
-func inferNGiCategory(id metadata.NumberIdentity, mv metadata.Movie) *string {
+func inferMetadataCategory(id metadata.NumberIdentity, mv metadata.Movie) *string {
 	num := strings.ToUpper(firstNonEmptyStr(mv.Number, id.Canonical))
 	switch {
 	case id.IsUncensored || strings.EqualFold(mv.Provider, "UNCENSORED"):
@@ -475,7 +475,7 @@ func inferNGiCategory(id metadata.NumberIdentity, mv metadata.Movie) *string {
 	}
 }
 
-func buildNGiMetadata(mv metadata.Movie, id metadata.NumberIdentity, scrapeCfg config.AppConfig) ngiMetadata {
+func buildScrapeMetadata(mv metadata.Movie, id metadata.NumberIdentity, scrapeCfg config.AppConfig) scrapeMetadata {
 	actors := nonNilStringSlice(mv.Actors)
 	origActors := []string{}
 	var titleTrace, summaryTrace *metadata.FieldTrace
@@ -500,7 +500,7 @@ func buildNGiMetadata(mv metadata.Movie, id metadata.NumberIdentity, scrapeCfg c
 		origActors = slices.Clone(actors)
 	}
 
-	var transBy ngiTranslatedBy
+	var transBy scrapeTranslatedBy
 	translatorLabel := firstNonEmptyStr(scrapeCfg.Translator.Provider, "translator")
 	if mv.TranslatedTitle != "" || (titleTrace != nil && titleTrace.TranslatedValue != "") {
 		if titleTrace != nil && strings.Contains(titleTrace.Reason, "translation supplied by source") {
@@ -538,7 +538,7 @@ func buildNGiMetadata(mv metadata.Movie, id metadata.NumberIdentity, scrapeCfg c
 		votesPtr = &v
 	}
 
-	return ngiMetadata{
+	return scrapeMetadata{
 		Title:          strPtrOrNil(firstNonEmptyStr(mv.TranslatedTitle, mv.Title, mv.OriginalTitle)),
 		OriginalTitle:  strPtrOrNil(firstNonEmptyStr(mv.OriginalTitle, mv.Title)),
 		Outline:        strPtrOrNil(firstNonEmptyStr(mv.TranslatedSummary, mv.Summary, mv.OriginalSummary)),
@@ -554,7 +554,7 @@ func buildNGiMetadata(mv metadata.Movie, id metadata.NumberIdentity, scrapeCfg c
 		Publisher:      strPtrOrNil(mv.Label),
 		Director:       strPtrOrNil(mv.Director),
 		Series:         strPtrOrNil(mv.Series),
-		Category:       inferNGiCategory(id, mv),
+		Category:       inferMetadataCategory(id, mv),
 		Source:         strPtrOrNil(mv.Provider),
 		Website:        strPtrOrNil(mv.Homepage),
 		Trailer:        strPtrOrNil(mv.TrailerURL),
@@ -579,7 +579,7 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 	if num == "" && filename == "" && rawURL == "" {
 		return nil, http.StatusBadRequest, "invalid_request", errors.New("number、filename 或 url 至少提供一个")
 	}
-	if num != "" && !isValidNGiNumber(num) {
+	if num != "" && !isValidScrapeNumber(num) {
 		return nil, http.StatusBadRequest, "invalid_number", errors.New("number 格式无效")
 	}
 	if rawURL != "" && !isValidHTTPURL(rawURL) {
@@ -642,9 +642,9 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 	if warnings == nil {
 		warnings = []string{}
 	}
-	meta := buildNGiMetadata(mv, res.Identity, scrapeCfg)
+	meta := buildScrapeMetadata(mv, res.Identity, scrapeCfg)
 	stills := nonNilStringSlice(mv.ExtraFanart)
-	images := ngiImages{
+	images := scrapeImages{
 		Cover:  strPtrOrNil(firstNonEmptyStr(mv.CoverURL, mv.BigCoverURL)),
 		Poster: strPtrOrNil(mv.PosterURL),
 		Stills: stills,
@@ -676,7 +676,7 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 			if targetURL == nil || strings.TrimSpace(*targetURL) == "" {
 				return nil
 			}
-			if usedBytes >= ngiMaxImageDataBytes {
+			if usedBytes >= maxImageDataBytes {
 				warnings = append(warnings, slot+": skipped after reaching 20 MiB image_data limit")
 				return nil
 			}
@@ -688,7 +688,7 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 				}
 				var ferr error
 				b, _, ferr = eng.FetchImage(ctx, *targetURL)
-				if ferr == nil && usedBytes+int64(len(b)) <= ngiMaxImageDataBytes {
+				if ferr == nil && usedBytes+int64(len(b)) <= maxImageDataBytes {
 					_, ferr = artwork.DecodeImage(b)
 				}
 				if ferr != nil {
@@ -696,7 +696,7 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 					return nil
 				}
 			}
-			if usedBytes+int64(len(b)) > ngiMaxImageDataBytes {
+			if usedBytes+int64(len(b)) > maxImageDataBytes {
 				warnings = append(warnings, slot+": exceeds 20 MiB image_data limit")
 				return nil
 			}
@@ -706,11 +706,11 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 			return &dataURL
 		}
 
-		stillLimit := min(len(stills), ngiMaxImageDataStills)
-		if len(stills) > ngiMaxImageDataStills {
-			warnings = append(warnings, fmt.Sprintf("stills truncated from %d to %d items", len(stills), ngiMaxImageDataStills))
+		stillLimit := min(len(stills), maxImageDataStills)
+		if len(stills) > maxImageDataStills {
+			warnings = append(warnings, fmt.Sprintf("stills truncated from %d to %d items", len(stills), maxImageDataStills))
 		}
-		imgData := ngiImageData{
+		imgData := scrapeImageData{
 			Cover:    fetchSlot("cover", images.Cover),
 			Poster:   fetchSlot("poster", images.Poster),
 			HDPoster: fetchSlot("hd_poster", images.HDPoster),
@@ -728,7 +728,7 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 }
 
 // Validate the full image even for URL-only requests. Reuse these exact bytes for embedding.
-func verifiedHDPoster(ctx context.Context, eng *scraper.Engine, mv metadata.Movie) ([]byte, *ngiHDPoster, error) {
+func verifiedHDPoster(ctx context.Context, eng *scraper.Engine, mv metadata.Movie) ([]byte, *scrapeHDPoster, error) {
 	if strings.TrimSpace(mv.HDPosterURL) == "" {
 		return nil, nil, errors.New("来源未提供高清海报")
 	}
@@ -755,7 +755,7 @@ func verifiedHDPoster(ctx context.Context, eng *scraper.Engine, mv metadata.Movi
 			break
 		}
 	}
-	return data, &ngiHDPoster{Source: source, Width: w, Height: h}, nil
+	return data, &scrapeHDPoster{Source: source, Width: w, Height: h}, nil
 }
 
 // The public number-only route has an exact, case-sensitive schema. The extended
@@ -798,34 +798,34 @@ func (s *Server) handleIntegrationMetadataScrapeExtended(w http.ResponseWriter, 
 func (s *Server) handleMetadataQuery(w http.ResponseWriter, r *http.Request, extended bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r == nil || r.Body == nil {
-		writeNGiError(w, http.StatusBadRequest, "invalid_request", "请求格式错误")
+		writeMetadataError(w, http.StatusBadRequest, "invalid_request", "请求格式错误")
 		return
 	}
 	if cerr := r.Context().Err(); cerr != nil {
-		writeNGiError(w, http.StatusRequestTimeout, "timeout", cerr.Error())
+		writeMetadataError(w, http.StatusRequestTimeout, "timeout", cerr.Error())
 		return
 	}
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
-		writeNGiError(w, http.StatusUnsupportedMediaType, "content_type", "需要 application/json 请求")
+		writeMetadataError(w, http.StatusUnsupportedMediaType, "content_type", "需要 application/json 请求")
 		return
 	}
-	limit := int64(ngiMaxScrapeReqBytes)
+	limit := int64(defaultMaxScrapeReqBytes)
 	if extended {
 		limit = extendedMaxScrapeReqBytes
 	}
 	rawBody, rerr := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if rerr != nil {
-		writeNGiError(w, http.StatusBadRequest, "invalid_request", "读取请求失败")
+		writeMetadataError(w, http.StatusBadRequest, "invalid_request", "读取请求失败")
 		return
 	}
 	if int64(len(rawBody)) > limit {
-		writeNGiError(w, http.StatusRequestEntityTooLarge, "too_large", "请求体超过大小限制")
+		writeMetadataError(w, http.StatusRequestEntityTooLarge, "too_large", "请求体超过大小限制")
 		return
 	}
 	var req integrationMetadataScrapeReq
 	if err := decodeMetadataRequest(rawBody, extended, &req); err != nil {
-		writeNGiError(w, http.StatusBadRequest, "invalid_request", "请求格式错误，请核对参数名称与类型。扩展参数请用 /api/integrations/metadata/scrape/extended")
+		writeMetadataError(w, http.StatusBadRequest, "invalid_request", "请求格式错误，请核对参数名称与类型。扩展参数请用 /api/integrations/metadata/scrape/extended")
 		return
 	}
 	select {
@@ -833,16 +833,16 @@ func (s *Server) handleMetadataQuery(w http.ResponseWriter, r *http.Request, ext
 		defer func() { <-s.metadataSlots }()
 	default:
 		w.Header().Set("Retry-After", "1")
-		writeNGiError(w, http.StatusTooManyRequests, "busy", "已有两项查询正在处理，请稍后重试")
+		writeMetadataError(w, http.StatusTooManyRequests, "busy", "已有两项查询正在处理，请稍后重试")
 		return
 	}
 	cfg, err := s.db.LoadConfig(r.Context())
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || r.Context().Err() != nil {
-			writeNGiError(w, http.StatusRequestTimeout, "timeout", err.Error())
+			writeMetadataError(w, http.StatusRequestTimeout, "timeout", err.Error())
 			return
 		}
-		writeNGiError(w, http.StatusInternalServerError, "scrape_failed", err.Error())
+		writeMetadataError(w, http.StatusInternalServerError, "scrape_failed", err.Error())
 		return
 	}
 	timeout := min(600, max(1, cfg.Scraper.TimeoutSec))
@@ -853,16 +853,16 @@ func (s *Server) handleMetadataQuery(w http.ResponseWriter, r *http.Request, ext
 		if code == "" {
 			code = "scrape_failed"
 		}
-		writeNGiError(w, status, code, serr.Error())
+		writeMetadataError(w, status, code, serr.Error())
 		return
 	}
 	current, err := s.db.LoadConfig(r.Context())
 	if err != nil {
-		writeNGiError(w, http.StatusInternalServerError, "scrape_failed", err.Error())
+		writeMetadataError(w, http.StatusInternalServerError, "scrape_failed", err.Error())
 		return
 	}
 	if !reflect.DeepEqual(current, cfg) {
-		writeNGiError(w, http.StatusConflict, "config_changed", "刮削期间配置发生变化，请重试")
+		writeMetadataError(w, http.StatusConflict, "config_changed", "刮削期间配置发生变化，请重试")
 		return
 	}
 	writeJSON(w, http.StatusOK, payload)

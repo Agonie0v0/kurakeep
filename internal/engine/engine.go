@@ -3180,7 +3180,7 @@ func splitSandboxInput(raw string) (dirPart string, baseName string) {
 	return strings.TrimSpace(normPath[:idx]), strings.TrimSpace(normPath[idx+1:])
 }
 
-// TestSandbox evaluates input filenames or "folder/file" paths offline or against the KuraKeep 2.0 scraper without touching storage.
+// TestSandbox evaluates input filenames or "folder/file" paths offline or against the scraper without touching storage.
 func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode string, liveScrape bool) ([]SandboxResultItem, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -3453,7 +3453,7 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 				break
 			}
 
-			// KuraKeep 2.0 multi-source scraper sandbox path
+			// Multi-source scraper sandbox path
 			parsed := ent.parsed
 			partNum := parsed.Part
 			if cfg.Jav.KeepMultiParts {

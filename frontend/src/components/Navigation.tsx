@@ -57,13 +57,13 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
     name: '刮削中心',
     icon: Radar,
     keywords:
-      '刮削中心 内置多源刮削 融合 番号直搜 URL刮削 翻译 封面 水印 NFO OpenAPI FANZA JAVDB JAVBUS AVBASE FC2 MGS TPDB STASHDB scraper metatube',
+      '刮削中心 内置多源刮削 融合 番号直搜 URL刮削 翻译 封面 水印 NFO OpenAPI FANZA JAVDB JAVBUS AVBASE FC2 MGS TPDB STASHDB scraper',
     defaultTab: 'sources',
     tabs: [
       {
         id: 'sources',
-        label: '多源引擎与融合',
-        keywords: '数据源 12源 融合 优先级 插件 FANZA JAVDB JAVBUS AVBASE FC2 MGS TPDB STASHDB sources',
+        label: '数据源与优先级',
+        keywords: '数据源 融合 优先级 插件 FANZA JAVDB JAVBUS AVBASE FC2 MGS TPDB STASHDB sources',
       },
       {
         id: 'search',
@@ -83,7 +83,7 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
       {
         id: 'openapi',
         label: '对外 API',
-        keywords: 'OpenAPI 开放接口 API Key 密钥 限流 NGi Pro openapi',
+        keywords: 'OpenAPI 开放接口 API Key 密钥 限流 openapi',
       },
     ],
   },
@@ -143,13 +143,13 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
     id: 'library',
     name: '媒体库',
     icon: Clapperboard,
-    keywords: '媒体库 Pro 海报墙 剧照 4K 索引目录 Emby 入库记录 library history',
-    defaultTab: 'pro',
+    keywords: '媒体库 海报墙 剧照 4K 索引目录 Emby 入库记录 library history',
+    defaultTab: 'posters',
     tabs: [
       {
-        id: 'pro',
-        label: 'Pro 海报墙',
-        keywords: '媒体库 海报墙 剧照 4K pro library',
+        id: 'posters',
+        label: '海报墙',
+        keywords: '媒体库 海报墙 剧照 4K library',
       },
       {
         id: 'roots',
@@ -319,7 +319,7 @@ export const VALID_SECTIONS = new Set<CanonicalNavPage>(
 );
 
 export interface NavGroupDef {
-  id: 'workbench' | 'ingest' | 'pro-media' | 'system';
+  id: 'workbench' | 'ingest' | 'media' | 'system';
   label: string;
   sectionIds: readonly CanonicalNavPage[];
 }
@@ -336,8 +336,8 @@ export const NAV_GROUPS: readonly NavGroupDef[] = [
     sectionIds: ['scraper', 'organize', 'review', 'offline'],
   },
   {
-    id: 'pro-media',
-    label: 'Pro 媒体库',
+    id: 'media',
+    label: '媒体管理',
     sectionIds: ['library', 'actors', 'maintenance', 'explorer'],
   },
   {
@@ -362,7 +362,7 @@ export interface ResolvedNavRoute {
 
 const SCRAPER_TABS = new Set<ScraperTabId>(['search', 'sources', 'translate', 'media', 'openapi']);
 const ORGANIZE_TABS = new Set<OrganizeTabId>(['run', 'inbox', 'routes', 'schedule', 'article', 'runs']);
-const LIBRARY_TABS = new Set<LibraryTabId>(['pro', 'roots', 'emby', 'history']);
+const LIBRARY_TABS = new Set<LibraryTabId>(['posters', 'roots', 'emby', 'history']);
 const MAINTENANCE_TABS = new Set<MaintenanceTabId>(['backfill', 'replacement', 'cleanup', 'rewash', 'emby']);
 const RULES_TABS = new Set<RulesTabId>(['sandbox', 'words', 'learning', 'blacklist', 'replay']);
 const OPS_TABS = new Set<OpsTabId>(['logs', 'runs', 'health', 'backup']);
@@ -455,7 +455,7 @@ export function resolveNavRoute(
       }
       return {
         page: 'library',
-        tab: LIBRARY_TABS.has(tab as LibraryTabId) ? (tab as LibraryTabId) : 'pro',
+        tab: LIBRARY_TABS.has(tab as LibraryTabId) ? (tab as LibraryTabId) : 'posters',
       };
     case 'history':
       return { page: 'library', tab: 'history' };

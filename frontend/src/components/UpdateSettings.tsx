@@ -286,7 +286,7 @@ export function UpdateSettings({
   ) : updateCheck?.update_available ? (
     <Badge variant="coral-solid">发现新版本</Badge>
   ) : updateCheck?.is_dev ? (
-    <Badge variant="neutral">开发模式</Badge>
+    <Badge variant="neutral">当前版本</Badge>
   ) : updateCheck ? (
     <Badge variant="ok">已是最新</Badge>
   ) : (

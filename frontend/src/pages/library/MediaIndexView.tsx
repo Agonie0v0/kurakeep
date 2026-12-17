@@ -32,9 +32,9 @@ import { LibraryPager } from './LibraryPager';
 import { MediaDetailDrawer, mediaItemCoverSources } from './MediaDetailDrawer';
 import { useLibraryRequest } from './useLibraryRequest';
 
-type ProViewMode = 'posters' | 'backdrops' | 'list';
+type MediaViewMode = 'posters' | 'backdrops' | 'list';
 
-const VIEW_MODES: ReadonlyArray<{ value: ProViewMode; label: string; icon: typeof List }> = [
+const VIEW_MODES: ReadonlyArray<{ value: MediaViewMode; label: string; icon: typeof List }> = [
   { value: 'posters', label: '海报墙', icon: GalleryVerticalEnd },
   { value: 'backdrops', label: '横版封面墙', icon: Image },
   { value: 'list', label: '列表模式', icon: List },
@@ -69,7 +69,7 @@ const SUBTITLE_OPTIONS = [
   ['false', '无中文字幕'],
 ] as const;
 
-function ProSearchBox({
+function MediaSearchBox({
   query,
   onSearch,
 }: {
@@ -89,8 +89,8 @@ function ProSearchBox({
   return (
     <SearchInput
       placeholder="搜索番号、译名、原名、路径"
-      aria-label="搜索 Pro 媒体库"
-      data-testid="pro-lib-search"
+      aria-label="搜索媒体库"
+      data-testid="media-search"
       value={input}
       onChange={setInput}
       onCompositionStart={() => setComposing(true)}
@@ -128,7 +128,7 @@ export function MediaIndexView({
   const toast = useToast();
   const { categories, getMeta } = useCategories();
 
-  const [view, setView] = useState<ProViewMode>('posters');
+  const [view, setView] = useState<MediaViewMode>('posters');
   const [showFilters, setShowFilters] = useState(false);
   const [roots, setRoots] = useState<MediaRoot[]>([]);
 
@@ -402,14 +402,14 @@ export function MediaIndexView({
     return (
       <div
         key={item.id}
-        className={`pro-tile-wrap${isChecked ? ' is-checked' : ''}`}
+        className={`media-tile-wrap${isChecked ? ' is-checked' : ''}`}
       >
         <button
           type="button"
-          className={`pro-select-toggle${isChecked ? ' is-checked' : ''}`}
+          className={`media-select-toggle${isChecked ? ' is-checked' : ''}`}
           aria-pressed={isChecked}
           aria-label={isChecked ? `取消选择 ${title}` : `选择 ${title}`}
-          data-testid={`pro-select-${item.id}`}
+          data-testid={`media-select-${item.id}`}
           onClick={(e) => {
             e.stopPropagation();
             toggleSelectId(item.id);
@@ -421,8 +421,8 @@ export function MediaIndexView({
         <MediaTile
           variant={variant}
           selected={activeItemId === item.id}
-          testId={`pro-${variant}-card-${item.id}`}
-          ariaLabel={`打开 ${title} 专业详情`}
+          testId={`media-${variant}-card-${item.id}`}
+          ariaLabel={`查看《${title}》详情`}
           onOpen={() => setActiveItemId(item.id)}
           cover={
             <ArtCoverSources
@@ -457,14 +457,14 @@ export function MediaIndexView({
   };
 
   return (
-    <div data-testid="pro-media-index">
+    <div data-testid="media-index">
       {/* 工具栏 */}
       <div className="emby-toolbar">
         <InlineRow gap="2" wrap>
           <select
             className="input emby-filter-select"
             aria-label="按索引目录筛选"
-            data-testid="pro-filter-root"
+            data-testid="media-filter-root"
             value={rootId}
             onChange={(e) => {
               setRootId(Number(e.target.value) || 0);
@@ -493,7 +493,7 @@ export function MediaIndexView({
           </Button>
         </InlineRow>
 
-        <ProSearchBox
+        <MediaSearchBox
           query={appliedQuery}
           onSearch={(q) => {
             setAppliedQuery(q);
@@ -508,7 +508,7 @@ export function MediaIndexView({
               type="button"
               className={view === value ? 'on' : undefined}
               aria-pressed={view === value}
-              data-testid={`pro-view-${value}`}
+              data-testid={`media-view-${value}`}
               onClick={() => setView(value)}
             >
               <Icon aria-hidden="true" />
@@ -628,7 +628,7 @@ export function MediaIndexView({
             <select
               className="input emby-filter-select"
               aria-label="按缺失资产筛选"
-              data-testid="pro-filter-missing"
+              data-testid="media-filter-missing"
               value={missingKind}
               onChange={(e) => {
                 setMissingKind(e.target.value);
@@ -645,7 +645,7 @@ export function MediaIndexView({
             <select
               className="input emby-filter-select"
               aria-label="按画质分层筛选"
-              data-testid="pro-filter-quality"
+              data-testid="media-filter-quality"
               value={quality}
               onChange={(e) => {
                 setQuality(e.target.value);
@@ -662,7 +662,7 @@ export function MediaIndexView({
             <select
               className="input emby-filter-select"
               aria-label="按字幕标记筛选"
-              data-testid="pro-filter-subtitle"
+              data-testid="media-filter-subtitle"
               value={subtitleFlag}
               onChange={(e) => {
                 setSubtitleFlag(e.target.value as '' | 'true' | 'false');
@@ -708,8 +708,8 @@ export function MediaIndexView({
 
       {/* 跨页多选批量操作条 */}
       {selectedIds.size > 0 ? (
-        <div className="pro-batch-bar" data-testid="pro-batch-bar">
-          <div className="pro-batch-info">
+        <div className="media-batch-bar" data-testid="media-batch-bar">
+          <div className="media-batch-info">
             <span>已跨页选中 {selectedIds.size} 部影片</span>
             <Button
               size="sm"
@@ -720,13 +720,13 @@ export function MediaIndexView({
               清空已选
             </Button>
           </div>
-          <div className="pro-batch-actions">
+          <div className="media-batch-actions">
             <Button
               size="sm"
               loading={batchBusy === 'rescrape'}
               disabled={batchBusy !== null}
               onClick={() => void handleBatchRescrape()}
-              data-testid="pro-batch-rescrape"
+              data-testid="media-batch-rescrape"
             >
               <RefreshCw size={13} aria-hidden="true" />
               批量原地重刮
@@ -736,7 +736,7 @@ export function MediaIndexView({
               loading={batchBusy === 'probe'}
               disabled={batchBusy !== null}
               onClick={() => void handleBatchProbe()}
-              data-testid="pro-batch-probe"
+              data-testid="media-batch-probe"
             >
               <Cpu size={13} aria-hidden="true" />
               批量探测画质
@@ -747,7 +747,7 @@ export function MediaIndexView({
               loading={batchBusy === 'backfill'}
               disabled={batchBusy !== null}
               onClick={() => void handleBatchBackfill()}
-              data-testid="pro-batch-backfill"
+              data-testid="media-batch-backfill"
             >
               <Sparkles size={13} aria-hidden="true" />
               一键补齐选中项
@@ -782,7 +782,7 @@ export function MediaIndexView({
       ) : req.error ? (
         <EmptyState
           icon={<Clapperboard />}
-          title="读取 Pro 媒体库失败"
+          title="读取媒体库失败"
           description={req.error}
           actions={<Button onClick={reload}>重试</Button>}
         />
@@ -810,15 +810,15 @@ export function MediaIndexView({
           />
         </div>
       ) : view === 'posters' ? (
-        <div className="emby-poster-grid" data-testid="pro-poster-grid">
+        <div className="emby-poster-grid" data-testid="media-poster-grid">
           {visibleItems.map((it) => renderTile(it, 'poster'))}
         </div>
       ) : view === 'backdrops' ? (
-        <div className="emby-backdrop-grid" data-testid="pro-backdrop-grid">
+        <div className="emby-backdrop-grid" data-testid="media-backdrop-grid">
           {visibleItems.map((it) => renderTile(it, 'backdrop'))}
         </div>
       ) : (
-        <TableWrap data-testid="pro-table-view">
+        <TableWrap data-testid="media-table-view">
           <table className="tbl emby-table">
             <thead>
               <tr>

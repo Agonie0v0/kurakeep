@@ -129,7 +129,7 @@ func mapCustomPlugins(in []config.CustomPluginConfig) []plugins.Config {
 	return out
 }
 
-// NewScraperEngine builds a KuraKeep 2.0 *scraper.Engine from AppConfig, wired with
+// NewScraperEngine builds a *scraper.Engine from AppConfig, wired with
 // the SQLite scrape_cache and translator.Translator.
 func (e *Engine) NewScraperEngine(cfg config.AppConfig) (*scraper.Engine, error) {
 	if e != nil && e.scraperFactory != nil {

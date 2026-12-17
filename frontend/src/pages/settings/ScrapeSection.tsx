@@ -579,10 +579,8 @@ export function ScrapeSection({
     <Stack gap="4" data-testid="scrape-settings-section" data-scrape-mode={mode}>
       {showSources ? (
         <>
-          {/* 1. Built-in Multi-Source Scraper Engine */}
           <Block
-            title="内置多源刮削引擎"
-            hint="完全内置于 KuraKeep 2.0，无需任何外部刮削容器即可并发检索与字段合并。"
+            title="多源刮削"
             actions={
               <InlineRow gap="2" wrap>
                 <Button
@@ -607,11 +605,11 @@ export function ScrapeSection({
             }
           >
         <SwitchRow
-          title="启用内置多源刮削引擎"
+          title="启用多源刮削"
           desc="关闭后只使用文件名中的编号与标题进行整理。"
           checked={scraper.enabled}
           onChange={(v) => updateScraper({ enabled: v })}
-          ariaLabel="启用内置多源刮削引擎"
+          ariaLabel="启用多源刮削"
         />
 
         <div className="field-grid">
@@ -740,10 +738,7 @@ export function ScrapeSection({
       <Divider />
 
       {/* 2. Per-Provider Config + Individual Test */}
-      <Block
-        title={`内置数据源矩阵（已启用 ${enabledProviderCount} / ${providerOrder.length}）`}
-        hint="独立控制 12+ 内置刮削源开关、单源超时、限速、镜像地址与认证凭据，并支持按源即时联通测试。"
-      >
+      <Block title={`数据源（已启用 ${enabledProviderCount} / ${providerOrder.length}）`}>
         <div className="scraper-providers-grid" data-testid="scraper-providers-list">
           {providerOrder.map((id) => {
             const p = scraper.providers[id] ?? DEFAULT_PROVIDER_ENTRY();
@@ -941,7 +936,7 @@ export function ScrapeSection({
       {/* 3. Global Priority + Field-Level Priority Matrix */}
       <Block
         title="全局数据源优先级"
-        hint="拖动或键盘方向键调整多源检索及默认字段合并优先级。"
+        hint="拖动或使用方向键调整顺序。"
         actions={
           <Button
             size="sm"
@@ -963,8 +958,8 @@ export function ScrapeSection({
       <Divider />
 
       <Block
-        title="字段级来源融合矩阵"
-        hint="按字段单独指定合并优先级（逗号分隔，例如 FANZA, JAVDB）；留空则沿用全局数据源顺序。"
+        title="字段优先级"
+        hint="用逗号分隔数据源，例如 FANZA, JAVDB。留空时沿用全局顺序。"
       >
         <div className="field-grid" data-testid="field-priorities-matrix">
           {FIELD_PRIORITY_ROWS.map((row) => {
@@ -1020,10 +1015,10 @@ export function ScrapeSection({
 
       {showTranslate ? (
         <>
-          {/* 4. Independent Translator Engine */}
+          {/* 4. Translator settings */}
           <Block
-            title="独立翻译引擎（Translator）"
-        hint="合并元数据后自动将标题与简介翻译为目标语言，并保留原始文本供 NFO 与 UI 对比展示。"
+            title="翻译设置"
+            hint="翻译标题和简介时保留原文。"
         actions={
           <Button
             size="sm"
@@ -1038,10 +1033,10 @@ export function ScrapeSection({
       >
         <div className="switch-grid-2">
           <SwitchRow
-            title="启用翻译引擎"
+            title="启用翻译"
             checked={translator.enabled}
             onChange={(v) => updateTranslator({ enabled: v })}
-            ariaLabel="启用翻译引擎"
+            ariaLabel="启用翻译"
           />
           <SwitchRow
             title="翻译影片标题"
@@ -1057,7 +1052,6 @@ export function ScrapeSection({
           />
           <SwitchRow
             title="保护演员姓名"
-            desc="避免翻译过程中误改女优/演员译名。"
             checked={translator.preserve_actors}
             onChange={(v) => updateTranslator({ preserve_actors: v })}
             ariaLabel="保护演员姓名"
@@ -1065,7 +1059,7 @@ export function ScrapeSection({
         </div>
 
         <div className="field-grid">
-          <Field label="翻译服务后端" htmlFor="cfg-tr-provider">
+          <Field label="翻译服务" htmlFor="cfg-tr-provider">
             <SelectInput
               id="cfg-tr-provider"
               value={translator.provider}
@@ -1198,15 +1192,11 @@ export function ScrapeSection({
       <Divider />
 
       {/* 5. Actor Alias & Tag Mapping/Blacklist */}
-      <Block
-        title="演员别名映射与标签清洗过滤"
-        hint="合并阶段自动归一化多源演员译名与同义标签，并剔除广告/无效标签。"
-      >
+      <Block title="演员别名与标签">
         <div className="field-grid">
           <KeyValueMapEditor
             id="cfg-scr-actor-alias"
-            label="演员别名映射（原名=规范名）"
-            hint="刮削合并时自动统一同一演员的日文/英文/别名。"
+            label="演员别名（每行 原名=规范名）"
             placeholder={'三上悠亜=三上悠亚\nYua Mikami=三上悠亚'}
             value={scraper.actor_alias_map}
             rows={4}
@@ -1215,8 +1205,7 @@ export function ScrapeSection({
 
           <KeyValueMapEditor
             id="cfg-scr-tag-alias"
-            label="标签同义词映射（原标签=规范标签）"
-            hint="将多源不同表述的标签统一归一。"
+            label="标签同义词（每行 原标签=规范标签）"
             placeholder={'単体作品=单体作品\nハイビジョン=高清'}
             value={scraper.tag_alias_map}
             rows={4}
@@ -1225,9 +1214,8 @@ export function ScrapeSection({
 
           <div className="field-span-2">
             <Field
-              label="标签黑名单过滤（逗号或换行分隔）"
+              label="过滤标签（逗号或换行分隔）"
               htmlFor="cfg-scr-tag-blacklist"
-              hint="匹配到的无意义/广告标签会在合并阶段自动剔除。"
             >
               <TextArea
                 id="cfg-scr-tag-blacklist"
@@ -1255,8 +1243,8 @@ export function ScrapeSection({
       {showPlugins ? (
         /* 6. Custom JSON / Script Plugin Editor + Tester */
         <Block
-          title={`自定义刮削插件编辑器（${scraper.custom_plugins.length} 个）`}
-          hint="通过域名白名单与沙盒超时限制安全运行自定义 JSON 提取规则或 DSL 脚本。"
+          title={`自定义刮削插件（${scraper.custom_plugins.length} 个）`}
+          hint="插件只能访问白名单内的域名，超时后会停止运行。"
           actions={
             <Button size="sm" onClick={handleAddPlugin} data-testid="add-plugin-btn">
               <Plus size={14} aria-hidden="true" />

@@ -1,7 +1,6 @@
-// Package metadata defines the shared KuraKeep 2.0 movie metadata model and
+// Package metadata defines the shared movie metadata model and
 // the number normalization / matching helpers used by the scraper engine.
-// It replaces the types formerly defined in internal/metatube and is
-// intentionally free of any dependency on internal/config or internal/db.
+// It has no dependencies on internal/config or internal/db.
 package metadata
 
 import (
@@ -68,7 +67,7 @@ type ProviderTrace struct {
 }
 
 // Movie is the full scraped metadata record. The first block of JSON tags is
-// compatible with the legacy metatube.MovieInfo payload.
+// compatible with older movie metadata payloads.
 type Movie struct {
 	ID          string   `json:"id"`
 	Number      string   `json:"number"`
@@ -91,7 +90,7 @@ type Movie struct {
 	Runtime     int      `json:"runtime"`
 	ReleaseDate string   `json:"release_date"`
 
-	// KuraKeep 2.0 extensions.
+	// Extended metadata fields.
 	OriginalNumber    string            `json:"original_number,omitempty"`
 	OriginalTitle     string            `json:"original_title,omitempty"`
 	TranslatedTitle   string            `json:"translated_title,omitempty"`

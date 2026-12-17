@@ -60,7 +60,7 @@ function ActorAvatar({
         : actor.avatar_url || null;
 
   return (
-    <div className={`pro-actor-avatar-sm art-${artIndexFor(actor.name)}`}>
+    <div className={`media-actor-avatar-sm art-${artIndexFor(actor.name)}`}>
       {src ? (
         <img
           src={src}
@@ -411,7 +411,7 @@ export function ActorsManageView({
       : 0;
 
   return (
-    <div data-testid="pro-actors-view">
+    <div data-testid="media-actors-view">
       {/* 顶部工具栏 */}
       <div className="emby-toolbar">
         <InlineRow gap="2" wrap>
@@ -420,7 +420,7 @@ export function ActorsManageView({
             variant="primary"
             loading={syncingLib}
             onClick={() => void handleSyncFromLibrary()}
-            data-testid="pro-actors-sync-btn"
+            data-testid="media-actors-sync-btn"
           >
             <RefreshCw size={13} aria-hidden="true" />
             从媒体库同步演员
@@ -429,12 +429,12 @@ export function ActorsManageView({
             size="sm"
             loading={scanningConflicts}
             onClick={() => void handleScanConflicts()}
-            data-testid="pro-actors-conflicts-btn"
+            data-testid="media-actors-conflicts-btn"
           >
             <Search size={13} aria-hidden="true" />
             冲突与别名扫描
           </Button>
-          <Button size="sm" onClick={openCreateModal} data-testid="pro-actors-add-btn">
+          <Button size="sm" onClick={openCreateModal} data-testid="media-actors-add-btn">
             <Plus size={13} aria-hidden="true" />
             新增演员
           </Button>
@@ -445,7 +445,7 @@ export function ActorsManageView({
               onClick={() =>
                 void handlePreviewMerge(selectedArray[0]!, selectedArray.slice(1))
               }
-              data-testid="pro-actors-merge-selected-btn"
+              data-testid="media-actors-merge-selected-btn"
             >
               <GitMerge size={13} aria-hidden="true" />
               合并选中 ({selectedArray.length})
@@ -456,7 +456,7 @@ export function ActorsManageView({
         <SearchInput
           placeholder="搜索演员姓名或别名"
           aria-label="搜索演员"
-          data-testid="pro-actors-search"
+          data-testid="media-actors-search"
           value={queryInput}
           onChange={setQueryInput}
           onClear={() => {
@@ -483,7 +483,7 @@ export function ActorsManageView({
         <div className="u-flex u-between u-items-center u-wrap u-gap-2">
           <InlineRow gap="3" wrap>
             <strong className="t-item">Emby 演员头像与简介自动回填</strong>
-            <label className="pro-check-label">
+            <label className="media-check-label">
               <input
                 type="checkbox"
                 checked={embyOnlyMissing}
@@ -491,7 +491,7 @@ export function ActorsManageView({
               />
               仅回填缺失项
             </label>
-            <label className="pro-check-label">
+            <label className="media-check-label">
               <input
                 type="checkbox"
                 checked={embyPush}
@@ -507,7 +507,7 @@ export function ActorsManageView({
                 size="sm"
                 variant="danger"
                 onClick={() => void handleCancelEmbySync()}
-                data-testid="pro-actors-emby-cancel"
+                data-testid="media-actors-emby-cancel"
               >
                 <X size={13} aria-hidden="true" />
                 取消队列
@@ -518,7 +518,7 @@ export function ActorsManageView({
                 variant="primary"
                 loading={startingEmby}
                 onClick={() => void handleStartEmbySync()}
-                data-testid="pro-actors-emby-sync-btn"
+                data-testid="media-actors-emby-sync-btn"
               >
                 <Sparkles size={13} aria-hidden="true" />
                 启动 Emby 自动回填
@@ -528,7 +528,7 @@ export function ActorsManageView({
         </div>
 
         {embyStatus && (embyStatus.running || embyStatus.total > 0) ? (
-          <div className="u-grid u-gap-2 u-mt-3" data-testid="pro-actors-emby-status">
+          <div className="u-grid u-gap-2 u-mt-3" data-testid="media-actors-emby-status">
             <ProgressBar
               value={embyPct}
               tone={embyStatus.failed > 0 ? 'warn' : 'ok'}
@@ -555,7 +555,7 @@ export function ActorsManageView({
 
       {/* 冲突扫描结果 */}
       {showConflicts ? (
-        <div className="library-filters" data-testid="pro-actors-conflicts-panel">
+        <div className="library-filters" data-testid="media-actors-conflicts-panel">
           <div className="u-flex u-between u-items-center u-mb-2">
             <strong className="t-item">
               演员重名 / 别名冲突扫描 ({conflicts.length})
@@ -571,7 +571,7 @@ export function ActorsManageView({
               {conflicts.map((c) => {
                 const targetId = conflictTargets[c.key] ?? c.actors[0]?.id ?? 0;
                 return (
-                  <div className="pro-surface-box" key={c.key}>
+                  <div className="media-surface-box" key={c.key}>
                     <div className="u-flex u-between u-items-center u-wrap u-gap-2">
                       <InlineRow gap="2" wrap>
                         <Badge variant="warn">
@@ -598,7 +598,7 @@ export function ActorsManageView({
                       {c.actors.map((a) => (
                         <label
                           key={a.id}
-                          className="pro-check-label"
+                          className="media-check-label"
                           style={{
                             padding: '0.375rem 0.625rem',
                             borderRadius: 'var(--r-ctl)',
@@ -629,9 +629,9 @@ export function ActorsManageView({
 
       {/* 演员墙 */}
       {loading ? (
-        <div className="pro-actor-grid">
+        <div className="media-actor-grid">
           {Array.from({ length: 8 }, (_, i) => (
-            <div key={i} className="pro-actor-card">
+            <div key={i} className="media-actor-card">
               <Skeleton size="row-lg" />
               <Skeleton size="xs" width="70" />
             </div>
@@ -651,17 +651,17 @@ export function ActorsManageView({
           />
         </div>
       ) : (
-        <div className="pro-actor-grid" data-testid="pro-actor-grid">
+        <div className="media-actor-grid" data-testid="media-actor-grid">
           {actors.map((actor) => {
             const checked = selectedIds.has(actor.id);
             return (
               <div
                 key={actor.id}
-                className={`pro-actor-card${checked ? ' is-selected' : ''}`}
-                data-testid={`pro-actor-card-${actor.id}`}
+                className={`media-actor-card${checked ? ' is-selected' : ''}`}
+                data-testid={`media-actor-card-${actor.id}`}
               >
                 <div className="u-flex u-between u-items-start u-gap-2">
-                  <div className="pro-actor-card-top">
+                  <div className="media-actor-card-top">
                     <ActorAvatar actor={actor} bust={avatarBust} />
                     <div className="u-min-w-0">
                       <div className="t-item trunc" title={actor.name}>
@@ -726,7 +726,7 @@ export function ActorsManageView({
                   <Button
                     size="sm"
                     onClick={() => void openEditModal(actor)}
-                    data-testid={`pro-actor-edit-${actor.id}`}
+                    data-testid={`media-actor-edit-${actor.id}`}
                   >
                     <Pencil size={13} aria-hidden="true" />
                     编辑详情
@@ -743,7 +743,7 @@ export function ActorsManageView({
         open={editorOpen}
         onClose={savingActor ? undefined : () => setEditorOpen(false)}
         title={editingId ? `编辑演员 · ${formName}` : '新增演员'}
-        className="pro-modal-medium"
+        className="media-modal-medium"
         footer={
           <>
             {editingId ? (
@@ -765,7 +765,7 @@ export function ActorsManageView({
               variant="primary"
               loading={savingActor}
               onClick={(e) => void handleSaveActor(e)}
-              data-testid="pro-actor-save-btn"
+              data-testid="media-actor-save-btn"
             >
               <Check size={14} aria-hidden="true" />
               保存
@@ -774,8 +774,8 @@ export function ActorsManageView({
         }
       >
         <form className="u-grid u-gap-3" onSubmit={(e) => void handleSaveActor(e)}>
-          <div className="pro-field-grid">
-            <div className="pro-field-row">
+          <div className="media-field-grid">
+            <div className="media-field-row">
               <label className="t-label" htmlFor="actor-name">
                 演员主名称 *
               </label>
@@ -787,7 +787,7 @@ export function ActorsManageView({
                 onChange={(e) => setFormName(e.target.value)}
               />
             </div>
-            <div className="pro-field-row">
+            <div className="media-field-row">
               <label className="t-label" htmlFor="actor-tmdb">
                 TMDB Person ID
               </label>
@@ -798,7 +798,7 @@ export function ActorsManageView({
                 onChange={(e) => setFormTmdbId(e.target.value)}
               />
             </div>
-            <div className="pro-field-row is-span-2">
+            <div className="media-field-row is-span-2">
               <label className="t-label" htmlFor="actor-aliases">
                 别名列表（逗号或换行分隔）
               </label>
@@ -810,7 +810,7 @@ export function ActorsManageView({
                 onChange={(e) => setFormAliases(e.target.value)}
               />
             </div>
-            <div className="pro-field-row is-span-2">
+            <div className="media-field-row is-span-2">
               <label className="t-label" htmlFor="actor-avatar-url">
                 头像链接 (Avatar URL)
               </label>
@@ -822,24 +822,24 @@ export function ActorsManageView({
                 onChange={(e) => setFormAvatarUrl(e.target.value)}
               />
             </div>
-            <div className="pro-field-row is-span-2">
+            <div className="media-field-row is-span-2">
               <label className="t-label" htmlFor="actor-bio">
                 个人简介 (Bio)
               </label>
               <textarea
                 id="actor-bio"
-                className="pro-textarea"
+                className="media-textarea"
                 value={formBio}
                 onChange={(e) => setFormBio(e.target.value)}
               />
             </div>
-            <div className="pro-field-row is-span-2">
+            <div className="media-field-row is-span-2">
               <label className="t-label" htmlFor="actor-photos">
                 写真图片链接（每行一条）
               </label>
               <textarea
                 id="actor-photos"
-                className="pro-textarea mono"
+                className="media-textarea mono"
                 value={formPhotos}
                 onChange={(e) => setFormPhotos(e.target.value)}
               />
@@ -847,7 +847,7 @@ export function ActorsManageView({
           </div>
 
           {editingDetail && editingDetail.movies.length > 0 ? (
-            <div className="pro-surface-box">
+            <div className="media-surface-box">
               <span className="t-label">关联作品 ({editingDetail.movies.length})</span>
               <Cluster gap="1">
                 {editingDetail.movies.map((m) => (
@@ -866,7 +866,7 @@ export function ActorsManageView({
         open={mergePreview !== null}
         onClose={merging ? undefined : () => setMergePreview(null)}
         title="确认合并演员记录"
-        className="pro-modal-medium"
+        className="media-modal-medium"
         footer={
           <>
             <Button variant="secondary" onClick={() => setMergePreview(null)} disabled={merging}>
@@ -876,7 +876,7 @@ export function ActorsManageView({
               variant="primary"
               loading={merging}
               onClick={() => void handleConfirmMerge()}
-              data-testid="pro-actor-merge-confirm"
+              data-testid="media-actor-merge-confirm"
             >
               <GitMerge size={14} aria-hidden="true" />
               确认合并 ({mergePreview?.source_ids.length ?? 0} → 1)
@@ -890,7 +890,7 @@ export function ActorsManageView({
               将把 {mergePreview.source_ids.length} 条重复记录合并至目标演员，原记录名称自动归入别名，所有关联影片的演员链接同步迁移。
             </Callout>
 
-            <div className="pro-surface-box">
+            <div className="media-surface-box">
               <div>
                 <span className="t-label">合并后别名：</span>
                 <span className="t-item">

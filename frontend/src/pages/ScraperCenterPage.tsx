@@ -329,10 +329,6 @@ export function ScraperCenterPage({
   const enabledProvidersCount = config
     ? Object.values(config.scraper?.providers ?? {}).filter((p) => p.enabled).length
     : 0;
-  const totalProvidersCount = config
-    ? Object.keys(config.scraper?.providers ?? DEFAULT_BUILTIN_PROVIDERS).length
-    : Object.keys(DEFAULT_BUILTIN_PROVIDERS).length;
-  const engineEnabled = Boolean(config?.scraper?.enabled);
   const translatorEnabled = Boolean(config?.translator?.enabled);
   const openApiEnabled = Boolean(config?.openapi?.enabled);
 
@@ -370,28 +366,10 @@ export function ScraperCenterPage({
     >
       <PageHeader
         title="刮削中心"
-        meta="KuraKeep 2.0 独立多源刮削引擎 · 字段级融合 · AI 翻译 · NFO 与海报水印 · Pro 开放 API"
         actions={
           <InlineRow gap="2" wrap>
-            {config ? (
-              <>
-                <Badge variant={engineEnabled ? 'ok' : 'warn'}>
-                  {engineEnabled
-                    ? `多源引擎已启用 (${enabledProvidersCount}/${totalProvidersCount})`
-                    : '多源引擎已停用'}
-                </Badge>
-                {translatorEnabled ? (
-                  <Badge variant="brand">翻译已开</Badge>
-                ) : null}
-                {openApiEnabled ? (
-                  <Badge variant="ok">OpenAPI 已开</Badge>
-                ) : null}
-              </>
-            ) : null}
-            {versionInfo?.current?.version ? (
-              <Badge variant="neutral" className="mono">
-                {versionInfo.current.version}
-              </Badge>
+            {config && !config.scraper.enabled ? (
+              <Badge variant="warn">多源刮削已停用</Badge>
             ) : null}
             <Button
               size="sm"
@@ -412,7 +390,7 @@ export function ScraperCenterPage({
         active={activeTab}
         onChange={onTabChange}
         tabs={[
-          { id: 'sources', label: '多源引擎与融合', badge: enabledProvidersCount },
+          { id: 'sources', label: '数据源与优先级', badge: enabledProvidersCount },
           { id: 'search', label: '番号直搜' },
           { id: 'translate', label: '翻译与映射', dot: translatorEnabled, dotTone: 'ok' },
           { id: 'media', label: '输出与水印' },

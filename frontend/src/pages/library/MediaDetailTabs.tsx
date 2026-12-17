@@ -138,7 +138,7 @@ export function NfoTabPanel({
   const docExtraCount = Array.isArray(docInfo?.ExtraNodes) ? docInfo.ExtraNodes.length : 0;
 
   return (
-    <div className="u-grid u-gap-3" data-testid="pro-nfo-tab">
+    <div className="u-grid u-gap-3" data-testid="media-nfo-tab">
       {error ? (
         <Callout tone="danger" title="读取 NFO 失败">
           {error}
@@ -156,14 +156,14 @@ export function NfoTabPanel({
                 ? 'NFO 已保存到数据库，部分目标写入存在警告'
                 : 'NFO 仅保存在数据库缓存中（未写入磁盘）'
           }
-          data-testid="pro-nfo-delivery-callout"
+          data-testid="media-nfo-delivery-callout"
           actions={
             <Button
               size="sm"
               variant="secondary"
               loading={saving}
               onClick={() => void handleSave()}
-              data-testid="pro-nfo-retry-btn"
+              data-testid="media-nfo-retry-btn"
             >
               <RefreshCw size={13} aria-hidden="true" />
               重试写入磁盘
@@ -207,7 +207,7 @@ export function NfoTabPanel({
             variant="primary"
             loading={saving}
             onClick={() => void handleSave()}
-            data-testid="pro-nfo-save-btn"
+            data-testid="media-nfo-save-btn"
           >
             <Save size={13} aria-hidden="true" />
             保存 NFO
@@ -216,9 +216,9 @@ export function NfoTabPanel({
       </InlineRow>
 
       <textarea
-        className="pro-nfo-editor"
+        className="media-nfo-editor"
         aria-label="movie.nfo XML 编辑器"
-        data-testid="pro-nfo-textarea"
+        data-testid="media-nfo-textarea"
         value={xml}
         onChange={(e) => setXml(e.target.value)}
         spellCheck={false}
@@ -345,13 +345,13 @@ export function ArtworkTabPanel({
   ] as const;
 
   return (
-    <div className="u-grid u-gap-4" data-testid="pro-artwork-tab">
-      <div className="pro-artwork-grid">
+    <div className="u-grid u-gap-4" data-testid="media-artwork-tab">
+      <div className="media-artwork-grid">
         {standardKinds.map(({ kind, label, poster }) => {
           const asset = detail.assets.find((a) => a.kind === kind);
           const url = buildMediaArtworkUrl(item.id, kind, artBust);
           return (
-            <div className="pro-artwork-card" key={kind}>
+            <div className="media-artwork-card" key={kind}>
               <div className="u-flex u-between u-items-center u-gap-1">
                 <span className="t-item">{label}</span>
                 {asset?.status === 'present' ? (
@@ -360,7 +360,7 @@ export function ArtworkTabPanel({
                   <Badge variant="warn">{asset?.status || '待检查'}</Badge>
                 )}
               </div>
-              <div className={`pro-artwork-preview${poster ? ' is-poster' : ''}`}>
+              <div className={`media-artwork-preview${poster ? ' is-poster' : ''}`}>
                 {privacyMode ? (
                   <span className="t-meta">隐私模式已隐藏</span>
                 ) : (
@@ -390,7 +390,7 @@ export function ArtworkTabPanel({
           variant="primary"
           disabled={!hasPosterAsset && !hasFanartAsset}
           onClick={() => setCropOpen(true)}
-          data-testid="pro-open-crop-btn"
+          data-testid="media-open-crop-btn"
         >
           <Crop size={14} aria-hidden="true" />
           手动裁切海报 (2:3)
@@ -404,7 +404,7 @@ export function ArtworkTabPanel({
       </InlineRow>
 
       {/* 重新应用水印 */}
-      <div className="pro-surface-box">
+      <div className="media-surface-box">
         <div className="u-flex u-between u-items-center u-wrap u-gap-2">
           <strong className="t-item">重新应用角标水印</strong>
           <Button
@@ -413,15 +413,15 @@ export function ArtworkTabPanel({
             loading={busy === 'watermark'}
             disabled={busy !== null || wmBadges.length === 0}
             onClick={() => void handleApplyWatermark()}
-            data-testid="pro-apply-watermark-btn"
+            data-testid="media-apply-watermark-btn"
           >
             <Sparkles size={13} aria-hidden="true" />
             应用水印到 Poster / Thumb
           </Button>
         </div>
-        <div className="pro-check-grid">
+        <div className="media-check-grid">
           {WATERMARK_BADGE_OPTIONS.map((b) => (
-            <label className="pro-check-label" key={b}>
+            <label className="media-check-label" key={b}>
               <input
                 type="checkbox"
                 checked={wmBadges.includes(b)}
@@ -460,7 +460,7 @@ export function ArtworkTabPanel({
       </div>
 
       {/* 上传 / URL 替换 */}
-      <div className="pro-surface-box">
+      <div className="media-surface-box">
         <strong className="t-item">上传本地图片或远程 URL 替换</strong>
         <InlineRow gap="2" wrap>
           <select
@@ -517,10 +517,10 @@ export function ArtworkTabPanel({
       {extrafanartAssets.length > 0 ? (
         <div className="u-grid u-gap-2">
           <span className="t-label">额外剧照 ExtraFanart ({extrafanartAssets.length})</span>
-          <div className="pro-artwork-grid">
+          <div className="media-artwork-grid">
             {extrafanartAssets.map((ex) => (
-              <div className="pro-artwork-card" key={ex.id}>
-                <div className="pro-artwork-preview">
+              <div className="media-artwork-card" key={ex.id}>
+                <div className="media-artwork-preview">
                   {privacyMode ? (
                     <span className="t-meta">隐私模式</span>
                   ) : (
@@ -643,7 +643,7 @@ export function SubtitlesTabPanel({
   };
 
   return (
-    <div className="u-grid u-gap-4" data-testid="pro-subtitles-tab">
+    <div className="u-grid u-gap-4" data-testid="media-subtitles-tab">
       <div className="u-grid u-gap-2">
         <InlineRow justify="between">
           <strong className="t-item">已关联本地字幕 ({subs.length})</strong>
@@ -682,7 +682,7 @@ export function SubtitlesTabPanel({
                       <Button
                         size="sm"
                         onClick={() => setEditingSub(s)}
-                        data-testid={`pro-edit-sub-${s.id}`}
+                        data-testid={`media-edit-sub-${s.id}`}
                       >
                         <Subtitles size={13} aria-hidden="true" />
                         预览 / 编辑
@@ -697,10 +697,10 @@ export function SubtitlesTabPanel({
       </div>
 
       {/* 在线字幕检索与下载 */}
-      <div className="pro-surface-box">
+      <div className="media-surface-box">
         <strong className="t-item">在线字幕检索与下载</strong>
-        <div className="pro-field-grid">
-          <div className="pro-field-row">
+        <div className="media-field-grid">
+          <div className="media-field-row">
             <label className="t-label" htmlFor="sub-search-num">
               番号
             </label>
@@ -711,7 +711,7 @@ export function SubtitlesTabPanel({
               onChange={(e) => setSearchNum(e.target.value)}
             />
           </div>
-          <div className="pro-field-row">
+          <div className="media-field-row">
             <label className="t-label" htmlFor="sub-search-langs">
               目标语言
             </label>
@@ -722,7 +722,7 @@ export function SubtitlesTabPanel({
               onChange={(e) => setSearchLangs(e.target.value)}
             />
           </div>
-          <div className="pro-field-row is-span-2">
+          <div className="media-field-row is-span-2">
             <label className="t-label" htmlFor="sub-search-title">
               标题关键词
             </label>
@@ -738,7 +738,7 @@ export function SubtitlesTabPanel({
                 variant="primary"
                 loading={searching}
                 onClick={() => void handleSearch()}
-                data-testid="pro-sub-search-btn"
+                data-testid="media-sub-search-btn"
               >
                 <Search size={13} aria-hidden="true" />
                 搜索字幕
@@ -985,9 +985,9 @@ export function ActionsTabPanel({
   };
 
   return (
-    <div className="u-grid u-gap-4" data-testid="pro-actions-tab">
+    <div className="u-grid u-gap-4" data-testid="media-actions-tab">
       {/* 原地重刮 */}
-      <div className="pro-surface-box">
+      <div className="media-surface-box">
         <div className="u-flex u-between u-items-center u-wrap u-gap-2">
           <strong className="t-item">原地重刮 (Rescrape · 尊重已锁定字段)</strong>
           <Button
@@ -995,15 +995,15 @@ export function ActionsTabPanel({
             variant="primary"
             loading={rescraping}
             onClick={() => void runRescrape()}
-            data-testid="pro-rescrape-submit"
+            data-testid="media-rescrape-submit"
           >
             <RefreshCw size={13} aria-hidden="true" />
             执行原地重刮
           </Button>
         </div>
 
-        <div className="pro-field-grid">
-          <div className="pro-field-row">
+        <div className="media-field-grid">
+          <div className="media-field-row">
             <label className="t-label" htmlFor="rescrape-num">
               自定义番号
             </label>
@@ -1014,7 +1014,7 @@ export function ActionsTabPanel({
               onChange={(e) => setRescrapeNum(e.target.value)}
             />
           </div>
-          <div className="pro-field-row">
+          <div className="media-field-row">
             <label className="t-label" htmlFor="rescrape-policy">
               资产覆盖策略
             </label>
@@ -1028,7 +1028,7 @@ export function ActionsTabPanel({
               <option value="overwrite">覆盖已有资产 (overwrite)</option>
             </select>
           </div>
-          <div className="pro-field-row is-span-2">
+          <div className="media-field-row is-span-2">
             <label className="t-label" htmlFor="rescrape-url">
               指定详情页链接直刮（可选，填则优先按 URL 抓取）
             </label>
@@ -1046,9 +1046,9 @@ export function ActionsTabPanel({
         {providers.length > 0 ? (
           <div className="u-grid u-gap-1">
             <span className="t-label">限定刮削源（不选则使用全局配置）</span>
-            <div className="pro-check-grid">
+            <div className="media-check-grid">
               {providers.map((p) => (
-                <label className="pro-check-label" key={p.id}>
+                <label className="media-check-label" key={p.id}>
                   <input
                     type="checkbox"
                     checked={selectedProviders.includes(p.id)}
@@ -1062,8 +1062,8 @@ export function ActionsTabPanel({
           </div>
         ) : null}
 
-        <div className="pro-check-grid">
-          <label className="pro-check-label">
+        <div className="media-check-grid">
+          <label className="media-check-label">
             <input
               type="checkbox"
               checked={downloadArt}
@@ -1071,7 +1071,7 @@ export function ActionsTabPanel({
             />
             下载并更新图片
           </label>
-          <label className="pro-check-label">
+          <label className="media-check-label">
             <input
               type="checkbox"
               checked={writeNfo}
@@ -1079,7 +1079,7 @@ export function ActionsTabPanel({
             />
             生成/更新 movie.nfo
           </label>
-          <label className="pro-check-label">
+          <label className="media-check-label">
             <input
               type="checkbox"
               checked={forceProviders}
@@ -1087,7 +1087,7 @@ export function ActionsTabPanel({
             />
             强制包含未启用源
           </label>
-          <label className="pro-check-label">
+          <label className="media-check-label">
             <input
               type="checkbox"
               checked={noCache}
@@ -1154,7 +1154,7 @@ export function ActionsTabPanel({
       </div>
 
       {/* 重新整理 */}
-      <div className="pro-surface-box">
+      <div className="media-surface-box">
         <div className="u-flex u-between u-items-center u-wrap u-gap-2">
           <strong className="t-item">重新整理文件与目录 (Reorganize)</strong>
           <InlineRow gap="2">
@@ -1170,7 +1170,7 @@ export function ActionsTabPanel({
               variant="primary"
               loading={reorganizing}
               onClick={() => void runReorganize(false)}
-              data-testid="pro-reorganize-submit"
+              data-testid="media-reorganize-submit"
             >
               <FolderSync size={13} aria-hidden="true" />
               执行整理
@@ -1178,8 +1178,8 @@ export function ActionsTabPanel({
           </InlineRow>
         </div>
 
-        <div className="pro-field-grid">
-          <div className="pro-field-row">
+        <div className="media-field-grid">
+          <div className="media-field-row">
             <label className="t-label" htmlFor="reorg-mode">
               整理模式
             </label>
@@ -1196,7 +1196,7 @@ export function ActionsTabPanel({
               ))}
             </select>
           </div>
-          <div className="pro-field-row">
+          <div className="media-field-row">
             <label className="t-label" htmlFor="reorg-root">
               目标根目录（留空则沿用当前 Root）
             </label>
@@ -1218,7 +1218,7 @@ export function ActionsTabPanel({
               </datalist>
             ) : null}
           </div>
-          <div className="pro-field-row">
+          <div className="media-field-row">
             <label className="t-label" htmlFor="reorg-dir-tpl">
               目录模板覆盖（可选）
             </label>
@@ -1230,7 +1230,7 @@ export function ActionsTabPanel({
               onChange={(e) => setOrgDirTpl(e.target.value)}
             />
           </div>
-          <div className="pro-field-row">
+          <div className="media-field-row">
             <label className="t-label" htmlFor="reorg-file-tpl">
               文件模板覆盖（可选）
             </label>
@@ -1245,7 +1245,7 @@ export function ActionsTabPanel({
         </div>
 
         {reorgResult ? (
-          <div className="pro-trace-detail">
+          <div className="media-trace-detail">
             <div>
               {reorgResult.dry_run ? '【预览】' : '【已执行】'}模式：{reorgResult.mode}
             </div>
@@ -1271,21 +1271,21 @@ export function ActionsTabPanel({
       </div>
 
       {/* 画质探测 */}
-      <div className="pro-surface-box">
+      <div className="media-surface-box">
         <div className="u-flex u-between u-items-center u-wrap u-gap-2">
           <strong className="t-item">FFprobe 媒体流画质探测 (LTX 分级)</strong>
           <Button
             size="sm"
             loading={probing}
             onClick={() => void runProbe()}
-            data-testid="pro-probe-btn"
+            data-testid="media-probe-btn"
           >
             <FileCode2 size={13} aria-hidden="true" />
             立即探测
           </Button>
         </div>
         {probeResult ? (
-          <div className="pro-trace-detail">
+          <div className="media-trace-detail">
             <InlineRow gap="2" wrap>
               <span className="badge b-accent">画质 {probeResult.quality_tier || '—'}</span>
               <span className="badge b-ok">LTX {probeResult.ltx_quality_tier}</span>
@@ -1396,7 +1396,7 @@ export function ActionsTabPanel({
           size="sm"
           variant="danger"
           onClick={() => setConfirmDelete(true)}
-          data-testid="pro-delete-item-btn"
+          data-testid="media-delete-item-btn"
         >
           <Trash2 size={13} aria-hidden="true" />
           移除索引
@@ -1407,7 +1407,7 @@ export function ActionsTabPanel({
         open={confirmDelete}
         title="仅从媒体库索引移除？"
         tone="warning"
-        description={`将从 KuraKeep 2.0 媒体库索引删除「${item.number || item.title}」，磁盘或云盘上的实际媒体文件不会被删除。`}
+        description={`将从媒体库索引中移除「${item.number || item.title}」，保留磁盘或云盘上的媒体文件。`}
         confirmLabel="确认移除索引"
         busy={deleting}
         onCancel={() => setConfirmDelete(false)}

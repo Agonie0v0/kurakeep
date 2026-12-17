@@ -100,7 +100,7 @@ export type CanonicalNavPage = NavSectionId;
 
 export type ScraperTabId = 'search' | 'sources' | 'translate' | 'media' | 'openapi';
 export type OrganizeTabId = 'run' | 'inbox' | 'routes' | 'schedule' | 'article' | 'runs';
-export type LibraryTabId = 'pro' | 'roots' | 'emby' | 'history';
+export type LibraryTabId = 'posters' | 'roots' | 'emby' | 'history';
 export type MaintenanceTabId = 'backfill' | 'replacement' | 'cleanup' | 'rewash' | 'emby';
 export type RulesTabId = 'sandbox' | 'words' | 'learning' | 'blacklist' | 'replay';
 export type OpsTabId = 'logs' | 'runs' | 'health' | 'backup';
@@ -1799,7 +1799,7 @@ export interface EmbyGenresResponse {
   items: string[];
 }
 
-/* ==================== KuraKeep 2.0 Pro 媒体库、演员、洗版与 OpenAPI 类型 ==================== */
+/* ==================== 媒体库、演员、洗版与 OpenAPI 类型 ==================== */
 
 export interface MediaRoot {
   id: number;
