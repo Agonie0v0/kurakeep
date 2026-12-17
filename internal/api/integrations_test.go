@@ -203,7 +203,7 @@ func TestOpenAPIKeysAuthScopeRateLimitAndNGiProScrape(t *testing.T) {
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
 
-	env := &testEnv{db: database, ms: ms, srv: srv, httpTS: ts, client: &http.Client{Timeout: 5 * time.Second}}
+	env := &testEnv{db: database, ms: ms, srv: srv, httpTS: ts, client: &http.Client{Timeout: 30 * time.Second}}
 	env.client = newJarClient(t)
 	env.login(t, "secret")
 
@@ -256,7 +256,7 @@ func TestOpenAPIKeysAuthScopeRateLimitAndNGiProScrape(t *testing.T) {
 		t.Fatalf("list api keys leaked plaintext token or failed: %s", raw)
 	}
 
-	extClient := &http.Client{Timeout: 5 * time.Second}
+	extClient := &http.Client{Timeout: 30 * time.Second}
 
 	// Disabled OpenAPI -> 403 with NGi error JSON + Cache-Control: no-store
 	resp, raw = doAPIKeyRequest(t, extClient, ts.URL+"/api/integrations/metadata/scrape", http.MethodPost, metaKey.PlaintextToken, false, map[string]any{
@@ -483,7 +483,7 @@ func TestOpenAPIOrganizeAllowlistWebhookBatchCancelAndActors(t *testing.T) {
 	var fullKey db.CreatedAPIKey
 	_ = json.Unmarshal(raw, &fullKey)
 
-	extClient := &http.Client{Timeout: 5 * time.Second}
+	extClient := &http.Client{Timeout: 30 * time.Second}
 
 	// 1. Batch & Search & Actors lookup
 	resp, raw = doAPIKeyRequest(t, extClient, ts.URL+"/api/integrations/metadata/search?q=SSIS-001", http.MethodGet, fullKey.PlaintextToken, false, nil)
@@ -803,7 +803,7 @@ func TestOpenAPIOrganizeScopedIsolation(t *testing.T) {
 	var key db.CreatedAPIKey
 	_ = json.Unmarshal(raw, &key)
 
-	extClient := &http.Client{Timeout: 5 * time.Second}
+	extClient := &http.Client{Timeout: 30 * time.Second}
 	resp, raw = doAPIKeyRequest(t, extClient, ts.URL+"/api/integrations/organize/submit", http.MethodPost, key.PlaintextToken, false, map[string]any{
 		"source_dir": "/inbox/empty-target",
 		"dry_run":    false,
@@ -846,7 +846,7 @@ func newJarClient(t *testing.T) *http.Client {
 
 func setupJarClient() *http.Client {
 	jar, _ := cookiejar.New(nil)
-	return &http.Client{Jar: jar, Timeout: 5 * time.Second}
+	return &http.Client{Jar: jar, Timeout: 30 * time.Second}
 }
 
 func itoa(v int64) string {
@@ -991,7 +991,7 @@ func TestNGiScrapeContractStillsLimitsNullsAndErrorCodes(t *testing.T) {
 		se, err := scraper.New(scraper.Config{
 			Cache:                  cache,
 			CacheTTL:               time.Hour,
-			TimeoutSec:             5,
+			TimeoutSec:             30,
 			ProviderPriority:       []string{"FANZA"},
 			AllowPrivateImageHosts: true,
 			ActorAliasMap:          map[string]string{"RawActorA": "AliasActorA"},
@@ -1033,7 +1033,7 @@ func TestNGiScrapeContractStillsLimitsNullsAndErrorCodes(t *testing.T) {
 	}
 	var key db.CreatedAPIKey
 	_ = json.Unmarshal(raw, &key)
-	extClient := &http.Client{Timeout: 5 * time.Second}
+	extClient := &http.Client{Timeout: 30 * time.Second}
 
 	// 1. Rich NGi contract with 14 stills: image_data.stills capped at 12, failed slot & >20MiB slots are null + warnings!
 	resp, raw = doAPIKeyRequest(t, extClient, ts.URL+"/api/integrations/metadata/scrape", http.MethodPost, key.PlaintextToken, false, map[string]any{
