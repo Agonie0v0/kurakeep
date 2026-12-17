@@ -1,50 +1,40 @@
 ﻿<#
 .SYNOPSIS
-    递增并同步 KuraKeep 版本号（遵循十进制逢 9 进 1 规则：1.0.1 -> 1.0.9 -> 1.1.0）。
+    递增并同步 KuraKeep 版本号（遵循十进制逢 9 进 1 规则：1.0.9 -> 1.1.0）。
 .PARAMETER Set
-    手动指定目标版本号（例如 1.0.2 或 1.1.0），不传则按当前 VERSION 自动递增。
+    手动指定目标版本号，默认按当前 VERSION 自动递增。
+.PARAMETER LatestTag
+    CI 传入最新稳定标签。若 VERSION 更高则沿用预设版本，否则从标签递增。
 .PARAMETER DryRun
     仅预览计算结果，不写入任何文件。
+.PARAMETER PassThru
+    仅输出 X.Y.Z，便于工作流读取。
 #>
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Auto')]
 param(
+    [Parameter(ParameterSetName = 'Manual', Position = 0)]
     [string]$Set,
-    [switch]$DryRun
+    [Parameter(ParameterSetName = 'Auto')]
+    [string]$LatestTag,
+    [switch]$DryRun,
+    [switch]$PassThru
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$versionFile = Join-Path $repoRoot 'VERSION'
-$goVersionFile = Join-Path $repoRoot 'internal\version\version.go'
-$dockerfile = Join-Path $repoRoot 'Dockerfile'
-$pkgJsonFile = Join-Path $repoRoot 'frontend\package.json'
 
-function Read-CurrentVersion {
-    if (Test-Path $versionFile) {
-        $raw = (Get-Content -Raw -Path $versionFile).Trim().TrimStart('v', 'V')
-        if ($raw -match '^\d+\.\d+\.\d+$') {
-            return $raw
-        }
+function Read-Version([string]$value, [string]$source) {
+    if ($value.Trim() -notmatch '^v?([0-9]+\.[0-9]+\.[0-9]+)$') {
+        throw "$source 版本号无效，需要 X.Y.Z"
     }
-    if (Test-Path $pkgJsonFile) {
-        $pkg = Get-Content -Raw -Path $pkgJsonFile | ConvertFrom-Json
-        $raw = ([string]$pkg.version).Trim().TrimStart('v', 'V')
-        if ($raw -match '^\d+\.\d+\.\d+$') {
-            return $raw
-        }
-    }
-    throw '无法解析当前版本号，请检查根目录 VERSION 或 frontend/package.json。'
+    return [version]$Matches[1]
 }
 
-function Get-NextRolloverVersion([string]$current) {
-    if ($current -notmatch '^(\d+)\.(\d+)\.(\d+)$') {
-        throw "非法版本号格式: $current（需要 X.Y.Z）"
-    }
-    $major = [int]$Matches[1]
-    $minor = [int]$Matches[2]
-    $patch = [int]$Matches[3]
+function Get-NextRolloverVersion([version]$current) {
+    $major = $current.Major
+    $minor = $current.Minor
+    $patch = $current.Build
 
     if ($patch -lt 9) {
         $patch++
@@ -59,37 +49,54 @@ function Get-NextRolloverVersion([string]$current) {
     return "$major.$minor.$patch"
 }
 
-$currentVer = Read-CurrentVersion
-if (-not [string]::IsNullOrWhiteSpace($Set)) {
-    $cleanSet = $Set.Trim().TrimStart('v', 'V')
-    if ($cleanSet -notmatch '^\d+\.\d+\.\d+$') {
-        throw "参数 -Set 格式无效: $Set（需要 X.Y.Z）"
-    }
-    $nextVer = $cleanSet
+$currentVer = Read-Version ([IO.File]::ReadAllText((Join-Path $repoRoot 'VERSION'))) 'VERSION'
+if ($PSBoundParameters.ContainsKey('Set')) {
+    $nextVer = (Read-Version $Set '-Set').ToString()
+} elseif ($PSBoundParameters.ContainsKey('LatestTag')) {
+    $latest = Read-Version $LatestTag '-LatestTag'
+    $nextVer = if ($currentVer -gt $latest) { $currentVer.ToString() } else { Get-NextRolloverVersion $latest }
 } else {
     $nextVer = Get-NextRolloverVersion $currentVer
 }
 
-if ($DryRun) {
-    Write-Output "[DryRun] $currentVer -> $nextVer (v$nextVer)"
-    exit 0
+function Replace-VersionLine([string]$text, [regex]$pattern, [string]$field) {
+    if ($pattern.Matches($text).Count -ne 1) {
+        throw "$field 必须恰好匹配一处版本号"
+    }
+    return $pattern.Replace($text, '${1}v' + $nextVer)
 }
 
-$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+# 先校验所有字段，避免某个文件格式变动后只更新了一部分版本号。
+$updates = [ordered]@{ 'VERSION' = "$nextVer`n" }
+$goFile = 'internal/version/version.go'
+$go = [IO.File]::ReadAllText((Join-Path $repoRoot $goFile))
+$go = Replace-VersionLine $go '(?m)^([ \t]*Version\s*=\s*")v?\d+\.\d+\.\d+(?=")' "$goFile Version"
+$updates[$goFile] = Replace-VersionLine $go '(?m)^([ \t]*ver\s*=\s*")v?\d+\.\d+\.\d+(?=")' "$goFile ver"
+$docker = [IO.File]::ReadAllText((Join-Path $repoRoot 'Dockerfile'))
+$updates['Dockerfile'] = Replace-VersionLine $docker '(?m)^(ARG\s+VERSION=)v?\d+\.\d+\.\d+(?=\s*$)' 'Dockerfile ARG VERSION'
 
-[System.IO.File]::WriteAllText($versionFile, "$nextVer`n", $utf8NoBom)
+foreach ($file in 'frontend/package.json', 'frontend/package-lock.json') {
+    $pkg = Get-Content -Raw -LiteralPath (Join-Path $repoRoot $file) | ConvertFrom-Json -AsHashtable
+    $null = Read-Version $pkg['version'] $file
+    $pkg['version'] = $nextVer
+    if ($file -eq 'frontend/package-lock.json') {
+        $root = $pkg['packages']['']
+        $null = Read-Version $root['version'] "$file packages['']"
+        $root['version'] = $nextVer
+    }
+    $updates[$file] = (ConvertTo-Json -InputObject $pkg -Depth 100) + [Environment]::NewLine
+}
 
-$goContent = [System.IO.File]::ReadAllText($goVersionFile, $utf8NoBom)
-$goUpdated = [regex]::Replace($goContent, '(Version\s*=\s*")v?\d+\.\d+\.\d+(")', "`${1}v$nextVer`$2")
-$goUpdated = [regex]::Replace($goUpdated, '(ver\s*=\s*")v?\d+\.\d+\.\d+(")', "`${1}v$nextVer`$2")
-[System.IO.File]::WriteAllText($goVersionFile, $goUpdated, $utf8NoBom)
+if (-not $DryRun) {
+    foreach ($file in $updates.Keys) {
+        [IO.File]::WriteAllText((Join-Path $repoRoot $file), $updates[$file])
+    }
+}
 
-$dockerContent = [System.IO.File]::ReadAllText($dockerfile, $utf8NoBom)
-$dockerUpdated = [regex]::Replace($dockerContent, '(ARG\s+VERSION=)v?\d+\.\d+\.\d+', "`${1}v$nextVer")
-[System.IO.File]::WriteAllText($dockerfile, $dockerUpdated, $utf8NoBom)
-
-$pkgContent = [System.IO.File]::ReadAllText($pkgJsonFile, $utf8NoBom)
-$pkgUpdated = [regex]::Replace($pkgContent, '("version"\s*:\s*")v?\d+\.\d+\.\d+(")', "`${1}$nextVer`$2", [System.Text.RegularExpressions.RegexOptions]::None)
-[System.IO.File]::WriteAllText($pkgJsonFile, $pkgUpdated, $utf8NoBom)
-
-Write-Output "已同步版本号：$currentVer -> $nextVer (v$nextVer)"
+if ($PassThru) {
+    Write-Output $nextVer
+} elseif ($DryRun) {
+    Write-Output "[DryRun] $currentVer -> $nextVer (v$nextVer)"
+} else {
+    Write-Output "已同步版本号：$currentVer -> $nextVer (v$nextVer)"
+}

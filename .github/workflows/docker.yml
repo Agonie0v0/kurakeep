@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - main
-    tags:
-      - "v*"
   pull_request:
     branches:
       - main
@@ -13,7 +11,8 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+  queue: max
 
 jobs:
   test:
@@ -24,131 +23,168 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version: "1.24"
           cache: true
-
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-
       - name: Frontend typecheck & build
         working-directory: frontend
         run: |
           npm ci --no-audit --no-fund
           npx tsc --noEmit
           npm run build
-
+      - name: Version script regression tests
+        if: ${{ github.event_name != 'pull_request' }}
+        shell: pwsh
+        run: ./scripts/test-bump-version.ps1
       - name: Go vet & test
         timeout-minutes: 10
         run: |
           set -o pipefail
-          echo "==> go vet ./..."
           go vet ./...
-          echo "==> go test -race -count=1 -timeout 4m ./..."
           timeout -k 15s 6m go test -race -count=1 -timeout 4m ./...
 
-  docker:
+  release:
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     needs: test
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     permissions:
       contents: write
       packages: write
     steps:
-      - name: Checkout
+      - name: Checkout source
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
-
       - name: Log in to GitHub Container Registry
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Compute build metadata
-        id: build_meta
+      - name: Prepare release commit
+        id: release
         shell: bash
+        env:
+          SOURCE_SHA: ${{ github.sha }}
         run: |
-          if [[ "${{ github.ref_type }}" == "tag" ]]; then
-            VER="${{ github.ref_name }}"
-          elif [[ -f VERSION ]]; then
-            RAW=$(tr -d ' \t\r\n' < VERSION)
-            RAW="${RAW#v}"
-            RAW="${RAW#V}"
-            VER="v${RAW}"
+          set -Eeuo pipefail
+          git fetch origin main --tags --force
+          remote_sha=$(git rev-parse origin/main)
+          git checkout --detach "$SOURCE_SHA"
+          if [[ "$remote_sha" != "$SOURCE_SHA" ]]; then
+            subject=$(git show -s --format=%s "$remote_sha")
+            parent=$(git show -s --format=%P "$remote_sha" | awk '{print $1}')
+            if [[ "$parent" == "$SOURCE_SHA" && "$subject" =~ ^chore\\(release\\):\\ (v[0-9]+\\.[0-9]+\\.[0-9]+)\\ \[skip\\ ci\]$ ]]; then
+              tag="${BASH_REMATCH[1]}"
+              version="${tag#v}"
+              git checkout --detach "$remote_sha"
+              echo "skip=false" >> "$GITHUB_OUTPUT"
+              echo "tag=$tag" >> "$GITHUB_OUTPUT"
+              echo "version=$version" >> "$GITHUB_OUTPUT"
+              echo "minor=$(echo "$version" | cut -d. -f1-2)" >> "$GITHUB_OUTPUT"
+              echo "release_sha=$remote_sha" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "A newer main commit is already ahead of this run."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          latest=$(git tag --list 'v[0-9]*' --sort=-version:refname | head -n1 || true)
+          [[ -n "$latest" ]] || latest=v0.0.0
+          existing_tag=$(git tag --points-at "$SOURCE_SHA" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)
+          if [[ -n "$existing_tag" ]]; then
+            tag="$existing_tag"
+            version="${tag#v}"
           else
-            VER=$(git describe --tags --abbrev=0 2>/dev/null || echo v1.0.2)
+            version=$(pwsh -NoLogo -NoProfile -File ./scripts/bump-version.ps1 -LatestTag "$latest" -PassThru)
+            tag="v$version"
           fi
-          if [[ -z "$VER" || "$VER" == "v" ]]; then
-            VER="v1.0.2"
+          npm ci --no-audit --no-fund
+          npm run build --prefix frontend
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add VERSION Dockerfile internal/version/version.go frontend/package.json frontend/package-lock.json web/dist
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): $tag [skip ci]"
+            if ! git push origin HEAD:main; then
+              echo "main advanced while this release was preparing."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
-          SEMVER="${VER#v}"
-          IFS='.' read -r MAJOR MINOR _ <<< "$SEMVER"
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
-          echo "semver=$SEMVER" >> "$GITHUB_OUTPUT"
-          echo "minor=${MAJOR}.${MINOR}" >> "$GITHUB_OUTPUT"
-          echo "commit=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          release_sha=$(git rev-parse HEAD)
+          remote_tag=$(git ls-remote origin "refs/tags/$tag^{}" | awk '{print $1}')
+          if [[ -z "$remote_tag" ]]; then remote_tag=$(git ls-remote origin "refs/tags/$tag" | awk '{print $1}'); fi
+          if [[ -n "$remote_tag" && "$remote_tag" != "$release_sha" ]]; then
+            echo "$tag already points to $remote_tag, expected $release_sha" >&2
+            exit 1
+          fi
+          if [[ -z "$remote_tag" ]]; then
+            git tag -a "$tag" "$release_sha" -m "KuraKeep $tag"
+            git push origin "refs/tags/$tag"
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "minor=$(echo "$version" | cut -d. -f1-2)" >> "$GITHUB_OUTPUT"
+          echo "release_sha=$release_sha" >> "$GITHUB_OUTPUT"
           echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
-
       - name: Extract Docker metadata
+        if: steps.release.outputs.skip != 'true'
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=ref,event=branch
-            type=ref,event=pr
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=${{ steps.build_meta.outputs.semver }},enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-            type=raw,value=${{ steps.build_meta.outputs.minor }},enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-            type=sha,prefix=sha-
-            type=raw,value=latest,enable={{is_default_branch}}
-
+            type=raw,value=${{ steps.release.outputs.version }}
+            type=raw,value=${{ steps.release.outputs.minor }}
+            type=raw,value=latest
+          labels: |
+            org.opencontainers.image.revision=${{ steps.release.outputs.release_sha }}
+            org.opencontainers.image.version=${{ steps.release.outputs.tag }}
       - name: Build and push multi-arch Docker image
+        if: steps.release.outputs.skip != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            VERSION=${{ steps.build_meta.outputs.version }}
-            COMMIT=${{ steps.build_meta.outputs.commit }}
-            BUILD_TIME=${{ steps.build_meta.outputs.build_time }}
+            VERSION=${{ steps.release.outputs.tag }}
+            COMMIT=${{ steps.release.outputs.release_sha }}
+            BUILD_TIME=${{ github.run_id }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
-      - name: Create GitHub Release for new version
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Create GitHub Release
+        if: steps.release.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
-          TAG="${{ steps.build_meta.outputs.version }}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists, skipping."
-            exit 0
-          fi
-          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-            gh release create "$TAG" --title "KuraKeep $TAG" --generate-notes
+          set -Eeuo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "$RELEASE_TAG release already exists."
           else
-            gh release create "$TAG" --target "${{ github.sha }}" --title "KuraKeep $TAG" --generate-notes
+            gh release create "$RELEASE_TAG" --verify-tag --title "KuraKeep $RELEASE_TAG" --generate-notes --latest
           fi
