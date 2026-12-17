@@ -584,6 +584,11 @@ func (e *Engine) newPacer(cfg config.EngineConfig, dryRun bool, onOp func(ops, m
 
 func (e *Engine) finishRunState(rec *db.RunRecord, errMsg string) {
 	nowUnix := e.nowFn().Unix()
+	rec.FinishedAt = nowUnix
+	// Persist the terminal state before publishing the in-memory idle state.
+	// Callers use Running=false as the signal that the run record is readable.
+	_ = e.db.UpdateRun(context.Background(), rec)
+
 	e.stateMu.Lock()
 	e.running = false
 	e.phase = "idle"
@@ -594,9 +599,6 @@ func (e *Engine) finishRunState(rec *db.RunRecord, errMsg string) {
 		e.lastError = errMsg
 	}
 	e.stateMu.Unlock()
-
-	rec.FinishedAt = nowUnix
-	_ = e.db.UpdateRun(context.Background(), rec)
 	e.hub.PublishStatus(e.Status())
 }
 
