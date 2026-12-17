@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type RefObject,
 } from 'react';
 import {
   ArrowDown,
@@ -55,14 +56,18 @@ import type {
   CategoryConfig,
   LogEntry,
   NavPage,
+  OrganizeTabId,
   PublicAppConfig,
   RunRecord,
   SystemStatus,
 } from '../types/api';
+import ArticlePage from './ArticlePage';
+import { InboxPage } from './InboxPage';
 import { RunsRollbackTab } from './ops/RunsRollbackTab';
 import './settings/setup.css';
 import {
   EngineCoreSection,
+  EngineDeadlinkSection,
   EnginePolicySection,
 } from './settings/EngineSection';
 import {
@@ -74,11 +79,11 @@ import {
   type PickDirHandler,
 } from './settings/StorageSection';
 
-export type AutoOrganizeTabId = 'run' | 'routes' | 'schedule' | 'runs';
+export type AutoOrganizeTabId = OrganizeTabId;
 
 export interface AutoOrganizePageProps {
-  activeTab: AutoOrganizeTabId;
-  onTabChange: (tab: AutoOrganizeTabId) => void;
+  activeTab: OrganizeTabId;
+  onTabChange: (tab: OrganizeTabId) => void;
   status: SystemStatus | null;
   liveLogs: LogEntry[];
   sseConnected: boolean;
@@ -86,6 +91,11 @@ export interface AutoOrganizePageProps {
   onCancelRun: () => Promise<void>;
   onNavigate: (page: NavPage, subTab?: string) => void;
   onRefreshAll: () => Promise<void>;
+  counts?: { pendingCount?: number; learnCount?: number };
+  onPendingCountChange?: (count: number) => void;
+  onLearnCountChange?: (count: number) => void;
+  refreshNonce?: number;
+  articleDirtyRef?: RefObject<boolean>;
 }
 
 const RUN_STATUS_META: Record<string, [string, string]> = {
@@ -166,6 +176,11 @@ function normalizeAppConfig(rawCfg: PublicAppConfig): PublicAppConfig {
         ...rawCfg.engine,
         diagnostics_cache_min: rawCfg.engine?.diagnostics_cache_min ?? 30,
       },
+      deadlink: {
+        enabled: Boolean(rawCfg.deadlink?.enabled),
+        interval_days: rawCfg.deadlink?.interval_days ?? 7,
+        batch_limit: rawCfg.deadlink?.batch_limit ?? 50,
+      },
     },
     normalizedCategories,
   );
@@ -195,12 +210,21 @@ export function AutoOrganizePage({
   onCancelRun,
   onNavigate,
   onRefreshAll,
+  counts,
+  onPendingCountChange,
+  onLearnCountChange,
+  refreshNonce = 0,
+  articleDirtyRef,
 }: AutoOrganizePageProps) {
   const toast = useToast();
   const { setCategories: syncGlobalCategories } = useCategories();
 
-  const currentTab: AutoOrganizeTabId =
-    activeTab === 'routes' || activeTab === 'schedule' || activeTab === 'runs'
+  const currentTab: OrganizeTabId =
+    activeTab === 'inbox' ||
+    activeTab === 'routes' ||
+    activeTab === 'schedule' ||
+    activeTab === 'article' ||
+    activeTab === 'runs'
       ? activeTab
       : 'run';
 
@@ -315,7 +339,15 @@ export function AutoOrganizePage({
   const routesDirty = Object.keys(routeChanges).length > 0;
 
   const engineChanges = config && baselineConfig ? changedFields(baselineConfig.engine, config.engine) : {};
-  const scheduleDirty = Object.keys(engineChanges).length > 0;
+  const deadlinkChanges =
+    config && baselineConfig
+      ? changedFields(
+          baselineConfig.deadlink ?? { enabled: false, interval_days: 7, batch_limit: 50 },
+          config.deadlink ?? { enabled: false, interval_days: 7, batch_limit: 50 },
+        )
+      : {};
+  const scheduleDirty =
+    Object.keys(engineChanges).length > 0 || Object.keys(deadlinkChanges).length > 0;
   const startsSchedule = Boolean(engineChanges.scheduler_enabled ||
     (config?.engine.scheduler_enabled && engineChanges.dry_run === false));
 
@@ -461,6 +493,9 @@ export function AutoOrganizePage({
           ? {
               ...savedDraft,
               engine: { ...savedDraft.engine, ...engineChanges },
+              deadlink: savedDraft.deadlink
+                ? { ...savedDraft.deadlink, ...deadlinkChanges }
+                : prev.deadlink,
             }
           : savedDraft,
       );
@@ -481,6 +516,7 @@ export function AutoOrganizePage({
         ? {
             ...prev,
             engine: { ...baselineConfig.engine },
+            deadlink: baselineConfig.deadlink ? { ...baselineConfig.deadlink } : prev.deadlink,
           }
         : normalizeAppConfig(baselineConfig),
     );
@@ -496,7 +532,8 @@ export function AutoOrganizePage({
     setSavingSchedule(true);
     try {
       const updated = await api.updateConfig({
-        engine: engineChanges,
+        ...(Object.keys(engineChanges).length > 0 ? { engine: engineChanges } : {}),
+        ...(Object.keys(deadlinkChanges).length > 0 ? { deadlink: deadlinkChanges } : {}),
       });
       const savedNormalized = normalizeAppConfig(updated);
       const savedDraft = normalizeAppConfig(updated);
@@ -506,6 +543,7 @@ export function AutoOrganizePage({
           ? {
               ...prev,
               engine: savedDraft.engine,
+              deadlink: savedDraft.deadlink,
             }
           : savedDraft,
       );
@@ -593,36 +631,46 @@ export function AutoOrganizePage({
       data-testid="auto-organize-page"
     >
       <PageHeader
-        title="自动整理"
+        title="整理中心"
       />
 
-      <SectionTabs<AutoOrganizeTabId>
-        id="auto-organize"
-        label="自动整理"
+      <SectionTabs<OrganizeTabId>
+        id="organize"
+        label="整理中心"
         active={currentTab}
         onChange={onTabChange}
         tabs={[
           {
             id: 'run',
-            label: '整理',
+            label: '自动执行',
             dot: isRunning || hasError,
             dotTone: isRunning ? 'ok' : 'danger',
           },
           {
+            id: 'inbox',
+            label: '手动整理',
+            badge: counts?.pendingCount,
+            warn: (counts?.pendingCount ?? 0) > 0,
+          },
+          {
             id: 'routes',
-            label: '整理规则',
+            label: '分类路由',
             dot: routesDirty,
             dotTone: 'warn',
           },
           {
             id: 'schedule',
-            label: '整理计划',
+            label: '定时计划',
             dot: scheduleDirty,
             dotTone: 'warn',
           },
           {
+            id: 'article',
+            label: 'Article 联动',
+          },
+          {
             id: 'runs',
-            label: '整理记录',
+            label: '运行记录',
           },
         ]}
       />
@@ -753,7 +801,7 @@ export function AutoOrganizePage({
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => onNavigate('logs', 'logs')}
+                  onClick={() => onNavigate('ops', 'logs')}
                 >
                   运行日志
                   <ArrowRight size={13} aria-hidden="true" />
@@ -1084,6 +1132,22 @@ export function AutoOrganizePage({
         </div>
       ) : null}
 
+      {currentTab === 'inbox' ? (
+        <div className="stack" data-testid="organize-inbox-tab">
+          <InboxPage
+            embedded
+            counts={counts}
+            onNavigate={onNavigate}
+            onPendingCountChange={onPendingCountChange}
+            onLearnCountChange={onLearnCountChange}
+            status={status}
+            liveLogs={liveLogs}
+            sseConnected={sseConnected}
+            refreshNonce={refreshNonce}
+          />
+        </div>
+      ) : null}
+
       {currentTab === 'routes' ? (
         <div className="ow-routes-stack" data-testid="auto-organize-routes-tab">
           {config ? (
@@ -1097,7 +1161,7 @@ export function AutoOrganizePage({
               <OrganizingFolders config={config} onChange={setConfig} onPickDir={handlePickDir}
                 onArticle={() => {
                   if (needsSave) toast.warning('请先保存或撤销整理更改');
-                  else onNavigate('article');
+                  else onTabChange('article');
                 }} />
               {!routesDirty && hasDriveAccess(config) && hasOrganizingFolders(config) && (
                 <div className="setup-next">
@@ -1117,17 +1181,35 @@ export function AutoOrganizePage({
           data-testid="auto-organize-schedule-tab"
         >
           {config ? (
-            <div className="settings-grid-2 ow-schedule-grid">
+            <>
+              <div className="settings-grid-2 ow-schedule-grid">
+                <Panel>
+                  <EngineCoreSection config={config} onChange={setConfig} />
+                </Panel>
+                <Panel>
+                  <EnginePolicySection config={config} onChange={setConfig} />
+                </Panel>
+              </div>
               <Panel>
-                <EngineCoreSection config={config} onChange={setConfig} />
+                <EngineDeadlinkSection config={config} onChange={setConfig} />
               </Panel>
-              <Panel>
-                <EnginePolicySection config={config} onChange={setConfig} />
-              </Panel>
-            </div>
+            </>
           ) : (
             renderConfigStateFallback()
           )}
+        </div>
+      ) : null}
+
+      {currentTab === 'article' ? (
+        <div className="stack" data-testid="organize-article-tab">
+          <ArticlePage
+            embedded
+            onNavigate={onNavigate}
+            onRefreshAll={onRefreshAll}
+            onPreview={() => onTriggerRun(true)}
+            running={isRunning}
+            dirtyRef={articleDirtyRef}
+          />
         </div>
       ) : null}
 
@@ -1137,7 +1219,7 @@ export function AutoOrganizePage({
           isRunning={isRunning}
           onCancelRun={onCancelRun}
           onTriggerRun={onTriggerRun}
-          onOpenRunLogs={() => onNavigate('logs', 'logs')}
+          onOpenRunLogs={() => onNavigate('ops', 'logs')}
           onRefreshAll={onRefreshAll}
         />
       ) : null}

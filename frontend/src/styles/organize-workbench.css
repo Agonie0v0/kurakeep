@@ -16,6 +16,14 @@
   padding-bottom: 4.75rem;
 }
 
+.ow-page .article-page.is-embedded .article-head.is-embedded {
+  position: static;
+  padding: 0 0 var(--sp-2);
+  background: transparent;
+  box-shadow: none;
+  border-bottom: 1px solid var(--line-soft);
+}
+
 :root[data-density="compact"] .ow-page {
   gap: var(--sp-3);
 }

@@ -84,22 +84,34 @@ export type BlockedSourcePolicy = 'review' | 'skip';
 
 export type NavSectionId =
   | 'overview'
-  | 'auto-organize'
-  | 'article'
-  | 'offline'
-  | 'inbox'
+  | 'scraper'
+  | 'organize'
   | 'review'
+  | 'offline'
   | 'library'
-  | 'governance'
+  | 'actors'
+  | 'maintenance'
   | 'explorer'
-  | 'sandbox'
-  | 'naming'
-  | 'learning'
-  | 'logs'
-  | 'health'
+  | 'rules'
+  | 'ops'
   | 'settings';
 
 export type CanonicalNavPage = NavSectionId;
+
+export type ScraperTabId = 'search' | 'sources' | 'translate' | 'media' | 'openapi';
+export type OrganizeTabId = 'run' | 'inbox' | 'routes' | 'schedule' | 'article' | 'runs';
+export type LibraryTabId = 'pro' | 'roots' | 'emby' | 'history';
+export type MaintenanceTabId = 'backfill' | 'replacement' | 'cleanup' | 'rewash' | 'emby';
+export type RulesTabId = 'sandbox' | 'words' | 'learning' | 'blacklist' | 'replay';
+export type OpsTabId = 'logs' | 'runs' | 'health' | 'backup';
+export type SettingsTabId =
+  | 'storage'
+  | 'notify'
+  | 'appearance'
+  | 'system'
+  | 'engine'
+  | 'media'
+  | 'emby';
 
 export type AutoOrganizeTabId = 'run' | 'routes' | 'schedule' | 'runs';
 export type InboxTabId = 'browse' | 'manual' | 'queue' | 'learn' | 'blacklist';
@@ -107,48 +119,55 @@ export type GovernanceTabId = 'duplicates' | 'replacement' | 'rewash' | 'deadlin
 export type LabTabId = 'search' | 'sandbox' | 'words' | 'replay' | 'aliases';
 export type NamingTabId = 'words' | 'blacklist';
 export type LearningTabId = 'learn' | 'aliases';
-export type OpsTabId = 'logs' | 'runs' | 'health' | 'backup';
 export type HealthTabId = 'health' | 'backup';
-export type SettingsTabId =
-  | 'appearance'
-  | 'storage'
-  | 'engine'
-  | 'media'
-  | 'notify'
-  | 'emby'
-  | 'system';
 
 export type NavSubTab =
+  | ScraperTabId
+  | OrganizeTabId
+  | LibraryTabId
+  | MaintenanceTabId
+  | RulesTabId
+  | OpsTabId
+  | SettingsTabId
   | AutoOrganizeTabId
   | InboxTabId
   | GovernanceTabId
   | LabTabId
   | NamingTabId
   | LearningTabId
-  | OpsTabId
-  | HealthTabId
-  | SettingsTabId;
+  | HealthTabId;
 
 export type LegacyNavPage =
+  | 'auto-organize'
+  | 'article'
+  | 'inbox'
+  | 'manual'
+  | 'upload'
+  | 'history'
+  | 'scrape'
+  | 'metatube'
+  | 'governance'
+  | 'sandbox'
+  | 'naming'
+  | 'learning'
+  | 'logs'
+  | 'health'
   | 'lab'
-  | 'ops'
   | 'inbox-browse'
   | 'inbox-queue'
   | 'inbox-blacklist'
   | 'workbench'
-  | 'history'
   | 'gov-duplicates'
+  | 'gov-replacement'
   | 'gov-rewash'
   | 'gov-deadlinks'
   | 'gov-emby'
-  | 'rules'
   | 'rules-words'
   | 'rules-replay'
   | 'rules-learn'
   | 'rules-aliases'
   | 'lab-search'
   | 'lab-sandbox'
-  | 'metatube'
   | 'ops-logs'
   | 'ops-runs'
   | 'ops-health'

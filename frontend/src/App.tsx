@@ -19,20 +19,19 @@ import { useAppearance } from './lib/theme';
 import { LoginPage } from './pages/LoginPage';
 import type {
   AuthMeResponse,
-  AutoOrganizeTabId,
   CategoryConfig,
-  GovernanceTabId,
-  HealthTabId,
   HistoryItem,
-  LabTabId,
-  LearningTabId,
+  LibraryTabId,
   LogEntry,
-  NamingTabId,
+  MaintenanceTabId,
   NavPage,
   OfflineTask,
   OpsTabId,
+  OrganizeTabId,
   PanelResponse,
   ReviewItem,
+  RulesTabId,
+  ScraperTabId,
   SettingsTabId,
   SystemStatus,
   SystemVersionInfo,
@@ -41,19 +40,17 @@ import type {
   WordsConfig,
 } from './types/api';
 
-const ArticlePage = lazy(() => import('./pages/ArticlePage'));
+const ActorsPage = lazy(() => import('./pages/ActorsPage'));
 const AutoOrganizePage = lazy(() => import('./pages/AutoOrganizePage').then(m => ({ default: m.AutoOrganizePage })));
 const ExplorerPage = lazy(() => import('./pages/ExplorerPage').then(m => ({ default: m.ExplorerPage })));
 const GovernancePage = lazy(() => import('./pages/GovernancePage').then(m => ({ default: m.GovernancePage })));
-const HealthBackupPage = lazy(() => import('./pages/HealthBackupPage').then(m => ({ default: m.HealthBackupPage })));
 const InboxPage = lazy(() => import('./pages/InboxPage').then(m => ({ default: m.InboxPage })));
-const LearningAliasesPage = lazy(() => import('./pages/LearningAliasesPage').then(m => ({ default: m.LearningAliasesPage })));
 const LibraryPage = lazy(() => import('./pages/LibraryPage').then(m => ({ default: m.LibraryPage })));
 const LogsPage = lazy(() => import('./pages/LogsPage').then(m => ({ default: m.LogsPage })));
-const NamingRulesPage = lazy(() => import('./pages/NamingRulesPage').then(m => ({ default: m.NamingRulesPage })));
 const OfflinePage = lazy(() => import('./pages/OfflinePage').then(m => ({ default: m.OfflinePage })));
 const OverviewPage = lazy(() => import('./pages/OverviewPage').then(m => ({ default: m.OverviewPage })));
-const ScraperLabPage = lazy(() => import('./pages/ScraperLabPage').then(m => ({ default: m.ScraperLabPage })));
+const RulesHubPage = lazy(() => import('./pages/RulesHubPage').then(m => ({ default: m.RulesHubPage })));
+const ScraperCenterPage = lazy(() => import('./pages/ScraperCenterPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
 
 const OfflineAddModal = lazy(() => import('./components/OfflineAddModal').then(m => ({ default: m.OfflineAddModal })));
@@ -85,6 +82,7 @@ function parseHashRoute(): ResolvedNavRoute {
 interface LibraryContext {
   actor?: string;
   query?: string;
+  missingKind?: string;
   focusId?: number;
   nonce: number;
 }
@@ -140,9 +138,15 @@ function AppContent() {
   const ctxNonceRef = useRef(0);
   const lastStatus = useRef<SystemStatus | null>(null);
   const activePage = useRef(route.page);
+  const currentRouteRef = useRef(route);
+  currentRouteRef.current = route;
   const articleDirty = useRef(false);
   const canLeaveArticle = useCallback((next: ResolvedNavRoute) => {
-    if (next.page === 'article' || !articleDirty.current) return true;
+    const cur = currentRouteRef.current;
+    if (!(cur.page === 'organize' && cur.tab === 'article') || !articleDirty.current) {
+      return true;
+    }
+    if (next.page === 'organize' && next.tab === 'article') return true;
     if (!window.confirm('Article 联动有未保存的更改。放弃更改并离开？')) return false;
     articleDirty.current = false;
     return true;
@@ -161,7 +165,9 @@ function AppContent() {
       setSettingsScrollNonce((n) => n + 1);
     }
     if (next.page === 'library') setLibraryCtx(null);
-    if (next.page === 'inbox' || next.page === 'review') setInboxCtx(null);
+    if ((next.page === 'organize' && next.tab === 'inbox') || next.page === 'review') {
+      setInboxCtx(null);
+    }
     const targetHash = formatNavHash(next.page, next.tab);
     if (window.location.hash !== targetHash) {
       window.location.hash = targetHash;
@@ -169,10 +175,27 @@ function AppContent() {
   }, [canLeaveArticle]);
 
   const openLibrary = useCallback(
-    (opts: { actor?: string; focusId?: number; query?: string }) => {
-      navigate('library');
+    (opts: {
+      actor?: string;
+      focusId?: number;
+      query?: string;
+      missingKind?: string;
+      tab?: LibraryTabId;
+    }) => {
+      const targetTab: LibraryTabId =
+        opts.tab ??
+        (opts.focusId && !opts.actor && !opts.query && !opts.missingKind
+          ? 'history'
+          : 'pro');
+      navigate('library', targetTab);
       ctxNonceRef.current += 1;
-      setLibraryCtx({ ...opts, nonce: ctxNonceRef.current });
+      setLibraryCtx({
+        actor: opts.actor,
+        focusId: opts.focusId,
+        query: opts.query,
+        missingKind: opts.missingKind,
+        nonce: ctxNonceRef.current,
+      });
     },
     [navigate],
   );
@@ -192,7 +215,7 @@ function AppContent() {
     const onHashChange = () => {
       const next = parseHashRoute();
       if (canLeaveArticle(next)) setRoute(next);
-      else window.history.replaceState(null, '', formatNavHash('article'));
+      else window.history.replaceState(null, '', formatNavHash('organize', 'article'));
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
@@ -612,10 +635,20 @@ function AppContent() {
         />
       ) : null}
 
-      {route.page === 'auto-organize' ? (
+      {route.page === 'scraper' ? (
+        <ScraperCenterPage
+          activeTab={(route.tab as ScraperTabId) ?? 'sources'}
+          onTabChange={(tab) => navigate('scraper', tab)}
+          versionInfo={versionInfo}
+          onNavigate={navigate}
+          onRefreshAll={refreshRuntimeData}
+        />
+      ) : null}
+
+      {route.page === 'organize' ? (
         <AutoOrganizePage
-          activeTab={(route.tab as AutoOrganizeTabId) ?? 'run'}
-          onTabChange={(tab) => navigate('auto-organize', tab)}
+          activeTab={(route.tab as OrganizeTabId) ?? 'run'}
+          onTabChange={(tab) => navigate('organize', tab)}
           status={status}
           liveLogs={liveLogs}
           sseConnected={sseConnected}
@@ -623,16 +656,11 @@ function AppContent() {
           onCancelRun={handleCancelRun}
           onNavigate={navigate}
           onRefreshAll={refreshRuntimeData}
-        />
-      ) : null}
-
-      {route.page === 'article' ? (
-        <ArticlePage
-          onNavigate={navigate}
-          onRefreshAll={refreshRuntimeData}
-          onPreview={() => handleTriggerRun(true)}
-          running={Boolean(status?.running)}
-          dirtyRef={articleDirty}
+          counts={{ pendingCount, learnCount }}
+          onPendingCountChange={setPendingCount}
+          onLearnCountChange={setLearnCount}
+          refreshNonce={inboxRefreshNonce}
+          articleDirtyRef={articleDirty}
         />
       ) : null}
 
@@ -642,23 +670,6 @@ function AppContent() {
           onConfirmRun={() => setConfirmRun(true)}
           onOfflineCountChange={setOfflineActiveCount}
           refreshNonce={offlineRefreshNonce}
-        />
-      ) : null}
-
-      {route.page === 'inbox' ? (
-        <InboxPage
-          key={`inbox-${inboxCtx?.nonce ?? 0}`}
-          activeTab={route.tab === 'manual' ? 'manual' : 'browse'}
-          onTabChange={(tab) => navigate('inbox', tab)}
-          counts={{ pendingCount, learnCount }}
-          onNavigate={navigate}
-          onPendingCountChange={setPendingCount}
-          onLearnCountChange={setLearnCount}
-          status={status}
-          liveLogs={liveLogs}
-          sseConnected={sseConnected}
-          focusReviewId={inboxCtx?.reviewId}
-          refreshNonce={inboxRefreshNonce}
         />
       ) : null}
 
@@ -682,20 +693,35 @@ function AppContent() {
       {route.page === 'library' ? (
         <LibraryPage
           key={`library-${libraryCtx?.nonce ?? 0}`}
+          activeTab={(route.tab as LibraryTabId) ?? 'pro'}
+          onTabChange={(tab) => navigate('library', tab)}
           initialActor={libraryCtx?.actor}
           initialQuery={libraryCtx?.query}
+          initialMissingKind={libraryCtx?.missingKind}
           refreshNonce={inboxRefreshNonce}
           focusHistoryId={libraryCtx?.focusId}
           onNavigate={navigate}
         />
       ) : null}
 
-      {route.page === 'governance' ? (
+      {route.page === 'actors' ? (
+        <ActorsPage
+          onSelectActorForLibrary={(actorName) =>
+            openLibrary({ tab: 'pro', actor: actorName })
+          }
+          onNavigate={navigate}
+        />
+      ) : null}
+
+      {route.page === 'maintenance' ? (
         <GovernancePage
-          activeTab={(route.tab as GovernanceTabId) ?? 'duplicates'}
-          onTabChange={(tab) => navigate('governance', tab)}
+          activeTab={(route.tab as MaintenanceTabId) ?? 'backfill'}
+          onTabChange={(tab) => navigate('maintenance', tab)}
           counts={{ dupCount, deadlinkCount, embyPendingCount }}
           onNavigate={navigate}
+          onOpenLibraryMissing={(kind) =>
+            openLibrary({ tab: 'pro', missingKind: kind })
+          }
           onCountsChange={(counts) => {
             if (counts.dupCount !== undefined) setDupCount(counts.dupCount);
             if (counts.deadlinkCount !== undefined) setDeadlinkCount(counts.deadlinkCount);
@@ -703,6 +729,7 @@ function AppContent() {
               setEmbyPendingCount(counts.embyPendingCount);
             }
           }}
+          onRefreshAll={refreshRuntimeData}
         />
       ) : null}
 
@@ -716,41 +743,22 @@ function AppContent() {
         />
       ) : null}
 
-      {route.page === 'sandbox' ? (
-        <ScraperLabPage
-          activeTab={(route.tab as LabTabId) ?? 'sandbox'}
-          initialTab="sandbox"
+      {route.page === 'rules' ? (
+        <RulesHubPage
+          activeTab={(route.tab as RulesTabId) ?? 'sandbox'}
+          onTabChange={(tab) => navigate('rules', tab)}
           draftWords={draftWords}
           onWordsDraftChange={setDraftWords}
-          onTabChange={(tab) => navigate('sandbox', tab)}
-          onNavigate={navigate}
-        />
-      ) : null}
-
-      {route.page === 'naming' ? (
-        <NamingRulesPage
-          activeTab={(route.tab as NamingTabId) ?? 'words'}
-          draftWords={draftWords}
-          onWordsDraftChange={setDraftWords}
-          onTabChange={(tab) => navigate('naming', tab)}
-          onNavigate={navigate}
-        />
-      ) : null}
-
-      {route.page === 'learning' ? (
-        <LearningAliasesPage
-          activeTab={(route.tab as LearningTabId) ?? 'learn'}
-          onTabChange={(tab) => navigate('learning', tab)}
           counts={{ learnCount }}
           onLearnCountChange={setLearnCount}
           onNavigate={navigate}
         />
       ) : null}
 
-      {route.page === 'logs' ? (
+      {route.page === 'ops' ? (
         <LogsPage
           activeTab={(route.tab as OpsTabId) ?? 'logs'}
-          onTabChange={(tab) => navigate('logs', tab)}
+          onTabChange={(tab) => navigate('ops', tab)}
           counts={{
             hasError: Boolean(status?.last_error),
             isRunning: Boolean(status?.running),
@@ -760,18 +768,6 @@ function AppContent() {
           sseConnected={sseConnected}
           onCancelRun={handleCancelRun}
           onTriggerRun={handleTriggerRun}
-          onNavigate={navigate}
-          onRefreshAll={refreshRuntimeData}
-        />
-      ) : null}
-
-      {route.page === 'health' ? (
-        <HealthBackupPage
-          activeTab={(route.tab as HealthTabId) ?? 'health'}
-          onTabChange={(tab) => navigate('health', tab)}
-          counts={{
-            hasError: Boolean(status?.last_error),
-          }}
           onNavigate={navigate}
           onRefreshAll={refreshRuntimeData}
         />

@@ -264,7 +264,7 @@ export function AppShell({
           isRunning={isRunning}
         />
 
-        <button className="rail-foot" data-testid="rail-telemetry" onClick={() => onNavigate('health')} title="查看系统体检">
+        <button className="rail-foot" data-testid="rail-telemetry" onClick={() => onNavigate('ops', 'health')} title="查看系统体检">
           <span className={`dot ${sseConnected ? 'ok' : 'warn'}`} />
           <span>{sseConnected ? '实时更新' : '定时更新'}</span>
           <span className="brand-ver">{versionText}</span>
@@ -435,7 +435,7 @@ export function AppShell({
                     role="menuitem"
                     onClick={() => {
                       setUserMenuOpen(false);
-                      onNavigate('health');
+                      onNavigate('ops', 'health');
                     }}
                   >
                     <HeartPulse size={15} aria-hidden="true" />

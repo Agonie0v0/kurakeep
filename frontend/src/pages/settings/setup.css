@@ -88,3 +88,41 @@
     justify-content: space-between;
   }
 }
+
+/* ---- 刮削中心（ScraperCenterPage）与多源直出网格 ---- */
+.scraper-center-page {
+  width: 100%;
+  min-width: 0;
+}
+
+.scraper-center-page.is-dirty {
+  padding-bottom: 4.75rem;
+}
+
+.scraper-providers-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.scraper-provider-card {
+  display: grid;
+  gap: 0.5rem;
+  align-content: start;
+  padding: 0.875rem 1rem;
+  border-radius: var(--r-ctl);
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  min-width: 0;
+}
+
+.scraper-provider-card.is-enabled {
+  border-color: var(--line);
+}
+
+@media (max-width: 960px) {
+  .scraper-providers-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

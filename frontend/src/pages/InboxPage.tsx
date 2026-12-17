@@ -87,6 +87,8 @@ const QUEUE_STATUS_OPTIONS: readonly { value: QueueStatusFilter; label: string }
 ];
 
 export interface InboxPageProps {
+  embedded?: boolean;
+  activeSubTab?: InboxTabId;
   activeTab?: InboxTabId;
   subRoute?: InboxSubRoute;
   onTabChange?: (tab: InboxTabId) => void;
@@ -107,6 +109,8 @@ export interface InboxPageProps {
 }
 
 export function InboxPage({
+  embedded = false,
+  activeSubTab,
   activeTab: activeTabProp,
   subRoute,
   onTabChange,
@@ -122,9 +126,9 @@ export function InboxPage({
   const { categories, getMeta } = useCategories();
   const isWide = useMediaQuery('(min-width: 1200px)');
   const [localTab, setLocalTab] = useState<InboxTabId>(() =>
-    activeTabProp ?? subRoute ?? (focusReviewId ? 'queue' : 'browse'),
+    activeSubTab ?? activeTabProp ?? subRoute ?? (focusReviewId ? 'queue' : 'browse'),
   );
-  const resolvedTab: InboxTabId = activeTabProp ?? subRoute ?? localTab;
+  const resolvedTab: InboxTabId = activeSubTab ?? activeTabProp ?? subRoute ?? localTab;
   const activeTab: InboxTab = resolvedTab === 'queue' ? 'queue' : 'browse';
 
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
@@ -156,9 +160,10 @@ export function InboxPage({
   }, [focusReviewId]);
 
   useEffect(() => {
-    if (activeTabProp) setLocalTab(activeTabProp);
+    if (activeSubTab) setLocalTab(activeSubTab);
+    else if (activeTabProp) setLocalTab(activeTabProp);
     else if (subRoute) setLocalTab(subRoute);
-  }, [activeTabProp, subRoute]);
+  }, [activeSubTab, activeTabProp, subRoute]);
 
   useEffect(() => {
     if (unconfigured) return;
@@ -187,9 +192,9 @@ export function InboxPage({
     (next: InboxTabId) => {
       setLocalTab(next);
       if (onTabChange) onTabChange(next);
-      else onNavigate?.('inbox', next);
+      else if (!embedded) onNavigate?.('inbox', next);
     },
-    [onNavigate, onTabChange],
+    [embedded, onNavigate, onTabChange],
   );
 
   const publishPendingCount = useCallback(
@@ -710,7 +715,7 @@ export function InboxPage({
   if (resolvedTab === 'learn') {
     return (
       <>
-        <PageHeader title="学习与别名" />
+        {!embedded ? <PageHeader title="学习与别名" /> : null}
         {sectionTabsEl}
         <LearnTab onCountChange={handleLearnCountChange} />
       </>
@@ -720,7 +725,7 @@ export function InboxPage({
   if (resolvedTab === 'blacklist') {
     return (
       <>
-        <PageHeader title="来源黑名单" />
+        {!embedded ? <PageHeader title="来源黑名单" /> : null}
         {sectionTabsEl}
         <BlacklistView embedded />
       </>
@@ -731,7 +736,7 @@ export function InboxPage({
   if (unconfigured || (browse.inboxData && !browse.inboxData.configured)) {
     return (
       <>
-        <PageHeader title={activeTab === 'queue' ? '待确认' : '手动整理'} />
+        {!embedded ? <PageHeader title={activeTab === 'queue' ? '待确认' : '手动整理'} /> : null}
         <section className="panel" data-testid="inbox-onboarding">
           <div className="panel-body u-grid u-justify-items-center u-center-text u-p-5">
             <HardDrive size={28} aria-hidden="true" className="u-accent" />
@@ -795,6 +800,46 @@ export function InboxPage({
   const visibleCount =
     activeTab === 'browse' ? browse.filteredBrowseItems.length : queue.filteredQueueItems.length;
 
+  const embeddedModeBar = embedded ? (
+    <div className="ow-toolbar" role="region" aria-label="手动整理模式">
+      <div className="ow-toolbar-group">
+        <Segmented<InboxTabId>
+          ariaLabel="手动整理模式"
+          value={resolvedTab === 'manual' ? 'manual' : resolvedTab === 'queue' ? 'queue' : 'browse'}
+          onChange={handleTabChange}
+          options={[
+            { value: 'browse', label: '云盘浏览' },
+            { value: 'manual', label: '手动指定目录' },
+            {
+              value: 'queue',
+              label: effectivePendingCount > 0 ? `刮削排队 (${effectivePendingCount})` : '刮削排队',
+            },
+          ]}
+        />
+        {resolvedTab === 'browse' && browse.inboxData ? (
+          <span className="t-meta tnum">{visibleCount} 项</span>
+        ) : null}
+      </div>
+      {resolvedTab === 'browse' && browse.inboxData ? (
+        <div className="ow-toolbar-group">
+          <Button data-testid="inbox-refresh" size="sm" loading={rescanBusy} disabled={bulkBusy} onClick={handleRescan}>
+            <RefreshCw size={14} aria-hidden="true" />
+            刷新收件箱
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            loading={browse.browseBatchBusy === 'live'}
+            disabled={bulkCount === 0 || engineRunning || rescanBusy || bulkBusy}
+            onClick={handleBulkApprove}
+          >
+            开始整理{bulkCount > 0 ? ` ${bulkCount}` : ''}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  ) : null;
+
   // ---------- 待确认专用 38% : 62% Master-Detail 工作台 (Stitch Screen 4) ----------
   if (activeTab === 'queue') {
     const item = activeReviewItem;
@@ -806,7 +851,14 @@ export function InboxPage({
 
     return (
       <div className="stitch-view">
-        <h1 className="sr-only">待确认</h1>
+        {embedded ? (
+          <>
+            <h2 className="sr-only">刮削排队</h2>
+            {embeddedModeBar}
+          </>
+        ) : (
+          <h1 className="sr-only">待确认</h1>
+        )}
 
         <div className="stitch-review-topbar">
           <div className="stitch-review-topbar-left">
@@ -1021,17 +1073,19 @@ export function InboxPage({
   if (resolvedTab === 'manual') {
     return (
       <>
-        <PageHeader
-          title="手动整理"
-          actions={
-            effectivePendingCount > 0 ? (
-              <Button size="sm" onClick={() => onNavigate?.('review')}>
-                待确认 ({effectivePendingCount})
-              </Button>
-            ) : undefined
-          }
-        />
-        {manualWorkspaceTabsEl}
+        {!embedded ? (
+          <PageHeader
+            title="手动整理"
+            actions={
+              effectivePendingCount > 0 ? (
+                <Button size="sm" onClick={() => onNavigate?.('review')}>
+                  待确认 ({effectivePendingCount})
+                </Button>
+              ) : undefined
+            }
+          />
+        ) : null}
+        {embedded ? embeddedModeBar : manualWorkspaceTabsEl}
         <ManualDirTab
           backend={status?.backend || browse.inboxData?.backend}
           engineRunning={engineRunning}
@@ -1046,15 +1100,17 @@ export function InboxPage({
   if (!browse.inboxData) {
     return (
       <>
-        <PageHeader
-          title="手动整理"
-          actions={effectivePendingCount > 0 ? (
-            <Button size="sm" onClick={() => onNavigate?.('review')}>
-              待确认 ({effectivePendingCount})
-            </Button>
-          ) : undefined}
-        />
-        {manualWorkspaceTabsEl}
+        {!embedded ? (
+          <PageHeader
+            title="手动整理"
+            actions={effectivePendingCount > 0 ? (
+              <Button size="sm" onClick={() => onNavigate?.('review')}>
+                待确认 ({effectivePendingCount})
+              </Button>
+            ) : undefined}
+          />
+        ) : null}
+        {embedded ? embeddedModeBar : manualWorkspaceTabsEl}
         <section className="panel" data-testid="inbox-page" aria-busy={rescanBusy}>
           <EmptyState
             icon={<Inbox size={22} />}
@@ -1176,28 +1232,30 @@ export function InboxPage({
 
   return (
     <>
-      <PageHeader
-        title="手动整理"
-        meta={`${visibleCount} 项`}
-        actions={
-          <>
-            <Button data-testid="inbox-refresh" loading={rescanBusy} disabled={bulkBusy} onClick={handleRescan}>
-              <RefreshCw size={14} aria-hidden="true" />
-              刷新收件箱
-            </Button>
-            <Button
-              variant="primary"
-              loading={browse.browseBatchBusy === 'live'}
-              disabled={bulkCount === 0 || engineRunning || rescanBusy || bulkBusy}
-              onClick={handleBulkApprove}
-            >
-              开始整理{bulkCount > 0 ? ` ${bulkCount}` : ''}
-            </Button>
-          </>
-        }
-      />
+      {!embedded ? (
+        <PageHeader
+          title="手动整理"
+          meta={`${visibleCount} 项`}
+          actions={
+            <>
+              <Button data-testid="inbox-refresh" loading={rescanBusy} disabled={bulkBusy} onClick={handleRescan}>
+                <RefreshCw size={14} aria-hidden="true" />
+                刷新收件箱
+              </Button>
+              <Button
+                variant="primary"
+                loading={browse.browseBatchBusy === 'live'}
+                disabled={bulkCount === 0 || engineRunning || rescanBusy || bulkBusy}
+                onClick={handleBulkApprove}
+              >
+                开始整理{bulkCount > 0 ? ` ${bulkCount}` : ''}
+              </Button>
+            </>
+          }
+        />
+      ) : null}
 
-      {manualWorkspaceTabsEl}
+      {embedded ? embeddedModeBar : manualWorkspaceTabsEl}
 
       <section className="stitch-card stitch-card-pad" aria-label="本次执行选项">
         <div className="u-flex u-items-center u-between u-gap-3 u-wrap">
@@ -1211,7 +1269,7 @@ export function InboxPage({
           <Button
             size="sm"
             data-testid="inbox-goto-routes"
-            onClick={() => onNavigate?.('auto-organize', 'routes')}
+            onClick={() => onNavigate?.('organize', 'routes')}
           >
             <SlidersHorizontal size={13} aria-hidden="true" />
             分类设置

@@ -38,6 +38,7 @@ import { actionLabel, formatBytes, isTruthyFlag, safeParseJsonArray } from '../l
 import type {
   EmbyBrowseItem,
   HistoryItem,
+  LibraryTabId,
   NavPage,
 } from '../types/api';
 import type { EmbySummaryState } from './library/EmbyBrowserView';
@@ -49,16 +50,6 @@ import '../styles/pro-media.css';
 const MediaIndexView = lazy(() =>
   import('./library/MediaIndexView').then((module) => ({
     default: module.MediaIndexView,
-  })),
-);
-const ActorsManageView = lazy(() =>
-  import('./library/ActorsManageView').then((module) => ({
-    default: module.ActorsManageView,
-  })),
-);
-const BackfillView = lazy(() =>
-  import('./library/BackfillView').then((module) => ({
-    default: module.BackfillView,
   })),
 );
 const LibraryRootsView = lazy(() =>
@@ -73,27 +64,27 @@ const EmbyBrowserView = lazy(() =>
 );
 
 export interface LibraryPageProps {
+  activeTab?: LibraryTabId;
+  onTabChange?: (tab: LibraryTabId) => void;
   initialActor?: string;
   initialQuery?: string;
+  initialMissingKind?: string;
   refreshNonce?: number;
   /** 存在时自动拉取该条入库记录并打开详情抽屉 */
   focusHistoryId?: number;
-  /** 可选：用于空态跳转「前往待整理」或「前往 Emby 设置」 */
+  /** 可选：用于空态跳转「前往整理中心」或「前往 Emby 设置」 */
   onNavigate?: (page: NavPage, subTab?: string) => void;
 }
 
-type TopLibraryMode = 'pro' | 'actors' | 'backfill' | 'roots' | 'kurakeep' | 'emby';
 type ViewMode = 'posters' | 'backdrops' | 'actors' | 'table';
 type SuffixFilter = '' | 'C' | 'U';
 type QualityFilter = '' | '4K' | '1080p' | '720p' | 'SD' | 'unknown';
 
-const TOP_MODE_TABS: ReadonlyArray<SectionTabItem<TopLibraryMode>> = [
-  { id: 'pro', label: '媒体库 (Pro)' },
-  { id: 'actors', label: '演员管理' },
-  { id: 'backfill', label: '资源补齐' },
+const LIBRARY_TABS: ReadonlyArray<SectionTabItem<LibraryTabId>> = [
+  { id: 'pro', label: 'Pro 海报墙' },
   { id: 'roots', label: '索引目录' },
-  { id: 'kurakeep', label: '整理历史' },
-  { id: 'emby', label: 'Emby 实库' },
+  { id: 'emby', label: 'Emby 媒体库' },
+  { id: 'history', label: '入库记录' },
 ];
 
 const VIEW_OPTIONS: ReadonlyArray<{ value: ViewMode; label: string; icon: LucideIcon }> = [
@@ -253,33 +244,50 @@ function SkeletonView({ view }: { view: ViewMode }) {
 }
 
 export const LibraryPage = memo(function LibraryPage({
+  activeTab,
+  onTabChange,
   initialActor = '',
   initialQuery = '',
+  initialMissingKind = '',
   refreshNonce = 0,
   focusHistoryId,
   onNavigate,
 }: LibraryPageProps) {
   const toast = useToast();
 
-  // 顶层 2.0 专业媒体库模式切换
-  const [topMode, setTopMode] = useState<TopLibraryMode>(
-    focusHistoryId ? 'kurakeep' : 'pro',
+  // 顶层 2.0 专业媒体库标签切换（支持 URL 深度同步）
+  const [localTab, setLocalTab] = useState<LibraryTabId>(
+    activeTab ?? (focusHistoryId ? 'history' : 'pro'),
   );
+  const currentTab: LibraryTabId = activeTab ?? localTab;
+
+  useEffect(() => {
+    if (activeTab) setLocalTab(activeTab);
+  }, [activeTab]);
+
+  const handleTabChange = useCallback(
+    (next: LibraryTabId) => {
+      detailRequest.current?.abort();
+      setLocalTab(next);
+      if (onTabChange) onTabChange(next);
+      else onNavigate?.('library', next);
+    },
+    [onNavigate, onTabChange],
+  );
+
   const [proActorFilter, setProActorFilter] = useState(initialActor);
   const [proQueryFilter, setProQueryFilter] = useState(initialQuery.trim());
-  const [proMissingKindFilter, setProMissingKindFilter] = useState('');
+  const [proMissingKindFilter, setProMissingKindFilter] = useState(initialMissingKind);
   const [proRefreshNonce, setProRefreshNonce] = useState(0);
   const [proCountText, setProCountText] = useState('读取中…');
-  const [actorsCountText, setActorsCountText] = useState('');
-  const [backfillCountText, setBackfillCountText] = useState('');
   const [rootsCountText, setRootsCountText] = useState('');
 
-  // 整理历史（KuraKeep 历史流水）与 Emby 视图模式
+  // 入库记录与 Emby 视图模式
   const [view, setView] = useState<ViewMode>('posters');
   const [showFilters, setShowFilters] = useState(false);
   const [appliedQuery, setAppliedQuery] = useState(initialQuery.trim());
   const [actorQuery, setActorQuery] = useState('');
-  const isLocal = topMode === 'kurakeep';
+  const isLocal = currentTab === 'history';
   const showingActors = isLocal && view === 'actors';
 
   // KuraKeep 入库筛选与数据
@@ -323,8 +331,9 @@ export const LibraryPage = memo(function LibraryPage({
     setAppliedQuery(initialQuery.trim());
     setProActorFilter(initialActor);
     setProQueryFilter(initialQuery.trim());
+    setProMissingKindFilter(initialMissingKind);
     setPage(1);
-  }, [initialActor, initialQuery]);
+  }, [initialActor, initialQuery, initialMissingKind]);
 
   const handleSearch = useCallback((value: string) => {
     if (showingActors) {
@@ -382,7 +391,10 @@ export const LibraryPage = memo(function LibraryPage({
   // 深链：按 id 直接拉取单条记录并打开抽屉
   useEffect(() => {
     if (!focusHistoryId) return;
-    setTopMode('kurakeep');
+    setLocalTab('history');
+    if (activeTab && activeTab !== 'history') {
+      onTabChange?.('history');
+    }
     const controller = new AbortController();
     detailRequest.current = controller;
     queueMicrotask(async () => {
@@ -402,7 +414,7 @@ export const LibraryPage = memo(function LibraryPage({
       }
     });
     return () => controller.abort();
-  }, [focusHistoryId, toast]);
+  }, [focusHistoryId, toast, activeTab, onTabChange]);
 
   const handleItemUpdated = useCallback(
     (updated: HistoryItem) => {
@@ -442,7 +454,7 @@ export const LibraryPage = memo(function LibraryPage({
   const handleSelectActor = useCallback(
     (actorName: string) => {
       setAppliedQuery('');
-      if (topMode === 'emby') {
+      if (currentTab === 'emby') {
         setEmbyActor(actorName);
       } else {
         setActor(actorName);
@@ -450,7 +462,7 @@ export const LibraryPage = memo(function LibraryPage({
         setView('posters');
       }
     },
-    [topMode],
+    [currentTab],
   );
 
   const advancedFilters = [
@@ -516,11 +528,9 @@ export const LibraryPage = memo(function LibraryPage({
   const current = showingActors ? summary : history;
 
   function liveCountText() {
-    if (topMode === 'pro') return proCountText;
-    if (topMode === 'actors') return actorsCountText;
-    if (topMode === 'backfill') return backfillCountText;
-    if (topMode === 'roots') return rootsCountText;
-    if (topMode === 'emby') return embySummary.loading ? '读取中…' : embySummary.countText;
+    if (currentTab === 'pro') return proCountText;
+    if (currentTab === 'roots') return rootsCountText;
+    if (currentTab === 'emby') return embySummary.loading ? '读取中…' : embySummary.countText;
     if (current.loading) return '读取中…';
     if (current.error) return '读取失败';
     if (showingActors) return `${filteredActorStats.length} 位演员`;
@@ -775,7 +785,7 @@ export const LibraryPage = memo(function LibraryPage({
             title="暂无影片"
             actions={
               onNavigate ? (
-                <Button size="sm" variant="primary" onClick={() => onNavigate('inbox', 'browse')}>手动整理</Button>
+                <Button size="sm" variant="primary" onClick={() => onNavigate('organize', 'inbox')}>手动整理</Button>
               ) : undefined
             }
           />
@@ -806,6 +816,17 @@ export const LibraryPage = memo(function LibraryPage({
         meta={<span aria-live="polite" className="tnum" data-testid="lib-source-count">{liveCountText()}</span>}
         actions={
           <>
+            {onNavigate ? (
+              <>
+                <Button size="sm" variant="ghost" onClick={() => onNavigate('actors')}>
+                  <Users size={14} aria-hidden="true" />
+                  演员管理
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => onNavigate('maintenance', 'backfill')}>
+                  缺失补齐
+                </Button>
+              </>
+            ) : null}
             {isLocal ? (
               <div className="library-export" role="group" aria-label="导出影片记录">
                 <Download aria-hidden="true" />
@@ -823,92 +844,69 @@ export const LibraryPage = memo(function LibraryPage({
                 ))}
               </div>
             ) : null}
-            {topMode === 'kurakeep' || topMode === 'emby' || topMode === 'pro' ? (
+            {currentTab === 'history' || currentTab === 'emby' || currentTab === 'pro' ? (
               <Button
                 onClick={
-                  topMode === 'pro'
+                  currentTab === 'pro'
                     ? () => setProRefreshNonce((n) => n + 1)
                     : isLocal
                       ? refreshLocal
                       : () => setEmbyRefreshNonce((n) => n + 1)
                 }
                 disabled={
-                  topMode === 'pro'
+                  currentTab === 'pro'
                     ? false
                     : isLocal
                       ? current.loading
                       : embySummary.loading
                 }
-                aria-label={isLocal ? '刷新整理历史' : topMode === 'emby' ? '刷新 Emby 实库' : '刷新媒体库'}
+                aria-label={isLocal ? '刷新入库记录' : currentTab === 'emby' ? '刷新 Emby 媒体库' : '刷新媒体库'}
               >
                 <RefreshCw
                   className={
-                    (isLocal ? current.loading : topMode === 'emby' ? embySummary.loading : false)
+                    (isLocal ? current.loading : currentTab === 'emby' ? embySummary.loading : false)
                       ? 'kk-spin'
                       : undefined
                   }
                   aria-hidden="true"
                 />
-                {topMode === 'emby' ? '同步 Emby' : '刷新'}
+                {currentTab === 'emby' ? '同步 Emby' : '刷新'}
               </Button>
             ) : null}
           </>
         }
       />
 
-      <SectionTabs
-        id="library-pro"
+      <SectionTabs<LibraryTabId>
+        id="library"
         label="媒体库功能模块"
         className="pro-top-tabs"
-        tabs={TOP_MODE_TABS}
-        active={topMode}
-        onChange={(next) => {
-          detailRequest.current?.abort();
-          setTopMode(next);
-        }}
+        tabs={LIBRARY_TABS}
+        active={currentTab}
+        onChange={handleTabChange}
       />
 
       <section className="panel emby-library-panel" tabIndex={-1} aria-label="浏览媒体库">
-        {topMode === 'pro' ? (
+        {currentTab === 'pro' ? (
           <Suspense fallback={<SkeletonView view="posters" />}>
             <MediaIndexView
               initialActor={proActorFilter}
               initialQuery={proQueryFilter}
               initialMissingKind={proMissingKindFilter}
               refreshNonce={refreshNonce + proRefreshNonce}
-              onGoRoots={() => setTopMode('roots')}
-              onGoBackfill={() => setTopMode('backfill')}
+              onGoRoots={() => handleTabChange('roots')}
+              onGoBackfill={() => onNavigate?.('maintenance', 'backfill')}
               onCountTextChange={setProCountText}
             />
           </Suspense>
-        ) : topMode === 'actors' ? (
-          <Suspense fallback={<SkeletonView view="actors" />}>
-            <ActorsManageView
-              onSelectActorForLibrary={(actorName) => {
-                setProActorFilter(actorName);
-                setTopMode('pro');
-              }}
-              onCountTextChange={setActorsCountText}
-            />
-          </Suspense>
-        ) : topMode === 'backfill' ? (
-          <Suspense fallback={<SkeletonView view="table" />}>
-            <BackfillView
-              onOpenMissingKind={(kind) => {
-                setProMissingKindFilter(kind);
-                setTopMode('pro');
-              }}
-              onCountTextChange={setBackfillCountText}
-            />
-          </Suspense>
-        ) : topMode === 'roots' ? (
+        ) : currentTab === 'roots' ? (
           <Suspense fallback={<SkeletonView view="table" />}>
             <LibraryRootsView
               onCountTextChange={setRootsCountText}
               onRootsChanged={() => setProRefreshNonce((n) => n + 1)}
             />
           </Suspense>
-        ) : topMode === 'emby' ? (
+        ) : currentTab === 'emby' ? (
           <>
             <div className="emby-toolbar">
               <strong className="t-item">Emby 实库直连浏览</strong>

@@ -312,7 +312,7 @@ export function OfflinePage({
       <section className="stitch-card stitch-card-pad" aria-label="新建离线任务">
         <div className="stitch-card-head">
           <h2 className="stitch-card-title">新建离线任务</h2>
-          <Button size="sm" onClick={() => onNavigate('article')}><Workflow />Article 联动</Button>
+          <Button size="sm" variant="ghost" onClick={() => onNavigate('organize', 'article')}><Workflow />整理中心 · Article</Button>
         </div>
         <OfflineComposer
           targets={targets}
@@ -552,7 +552,7 @@ export function OfflinePage({
                                   size="sm"
                                   variant="ghost"
                                   data-testid="offline-inbox-btn"
-                                  onClick={() => onNavigate('inbox', 'browse')}
+                                  onClick={() => onNavigate('organize', 'inbox')}
                                 >
                                   <FolderInput size={13} aria-hidden="true" />
                                   收件箱

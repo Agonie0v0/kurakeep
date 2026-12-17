@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Badge, PageHeader, SectionTabs } from '../components/ui';
+import { useDiagnostics } from '../lib/diagnostics';
 import '../styles/settings-anchor.css';
 import type { LogEntry, NavPage, OpsTabId, SystemStatus } from '../types/api';
 import { BackupPanel } from './ops/BackupPanel';
@@ -42,6 +43,7 @@ export function LogsPage({
   onRefreshAll,
   initialTab = 'live',
 }: LogsPageProps) {
+  const { diagnostics } = useDiagnostics();
   const [localRoute, setLocalRoute] = useState<OpsSubRoute>(
     () => activeTab ?? subRoute ?? (initialTab === 'runs' ? 'runs' : 'logs'),
   );
@@ -61,6 +63,14 @@ export function LogsPage({
 
   const isRunning = Boolean(counts?.isRunning ?? status?.running);
   const hasError = Boolean(counts?.hasError ?? status?.last_error);
+  const hasDiagIssue = Boolean(
+    diagnostics &&
+      diagnostics.checked_at > 0 &&
+      (!diagnostics.storage.ok ||
+        !diagnostics.ffmpeg.ok ||
+        (diagnostics.emby?.enabled && diagnostics.emby.configured && !diagnostics.emby.ok) ||
+        (diagnostics.tpdb?.enabled && diagnostics.tpdb.configured && !diagnostics.tpdb.ok)),
+  );
 
   const headerMeta = (
     <span className="u-inline-flex u-items-center u-gap-2">
@@ -77,15 +87,22 @@ export function LogsPage({
 
   return (
     <div className="stack" data-testid="ops-page">
-      <PageHeader title="运行日志" meta={headerMeta} />
+      <PageHeader title="运维与日志" meta={headerMeta} />
       <SectionTabs<OpsTabId>
         id="ops"
-        label="运行日志标签"
+        label="运维与日志标签"
         active={activeRoute}
         onChange={handleTabChange}
         tabs={[
           { id: 'logs', label: '实时日志' },
-          { id: 'runs', label: '整理记录', dot: isRunning, dotTone: 'ok' },
+          { id: 'runs', label: '运行记录', dot: isRunning, dotTone: 'ok' },
+          {
+            id: 'health',
+            label: '系统体检',
+            dot: Boolean(hasError || hasDiagIssue),
+            dotTone: 'danger',
+          },
+          { id: 'backup', label: '备份与恢复' },
         ]}
       />
       {activeRoute === 'logs' ? (
@@ -117,3 +134,5 @@ export function LogsPage({
     </div>
   );
 }
+
+export default LogsPage;

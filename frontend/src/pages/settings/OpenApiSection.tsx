@@ -159,8 +159,8 @@ export function OpenApiSection({
   return (
     <Stack gap="4" data-testid="openapi-settings-section">
       <Block
-        title="Open API 与 Webhook 联动"
-        hint="供 NGi Pro 等外部服务通过 X-API-Key 查询元数据或提交异步整理任务。"
+        title="Pro 开放刮削 API 与 Webhook 联动"
+        hint="面向 NGi Pro 等外部系统的开放刮削与整理接口，支持通过 X-API-Key 调用多源元数据刮削或提交异步整理任务。"
       >
         <div className="switch-grid-2">
           <SwitchRow
@@ -398,27 +398,30 @@ export function OpenApiSection({
         )}
       </Block>
 
-      <details className="setup-fold">
-        <summary>集成调用示例（POST /api/integrations/metadata/scrape）</summary>
-        <Stack gap="2" className="u-mt-2">
-          <InlineRow justify="between" gap="2">
-            <span className="t-meta">仅查询并合并多源元数据，不移动文件（可选附带 Base64 封面）。</span>
-            <Button
-              size="sm"
-              onClick={() => copyText(METADATA_SCRAPE_EXAMPLE, '调用示例')}
-            >
-              <Copy size={13} aria-hidden="true" />
-              复制 curl
-            </Button>
-          </InlineRow>
-          <pre className="mono t-meta" style={{ whiteSpace: 'pre-wrap', overflow: 'auto' }}>
+      <Divider />
+
+      <Block
+        title="Pro 开放刮削 API 联调示例（POST /api/integrations/metadata/scrape）"
+        hint="仅查询并合并多源元数据，不移动文件（可选附带 Base64 封面与高清海报）。"
+        actions={
+          <Button
+            size="sm"
+            onClick={() => copyText(METADATA_SCRAPE_EXAMPLE, '调用示例')}
+          >
+            <Copy size={13} aria-hidden="true" />
+            复制 curl
+          </Button>
+        }
+      >
+        <Stack gap="2">
+          <pre className="mono t-meta" style={{ whiteSpace: 'pre-wrap', overflow: 'auto', margin: 0 }}>
             {METADATA_SCRAPE_EXAMPLE}
           </pre>
           <span className="t-meta">
             番号查询每次重新获取资料，仅接受示例中的四个字段，请求体上限 4 KiB。使用 filename、url、providers 或 no_cache 时，请改用 /api/integrations/metadata/scrape/extended。
           </span>
         </Stack>
-      </details>
+      </Block>
     </Stack>
   );
 }

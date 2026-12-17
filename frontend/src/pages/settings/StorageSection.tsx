@@ -338,8 +338,8 @@ export function OrganizingFolders({ config, onChange, onPickDir, onArticle }: Pi
 
       <button type="button" className="article-link" onClick={onArticle}>
         <Workflow size={19} aria-hidden="true" />
-        <strong>Article 联动</strong>
-        <span>{config.article?.inbox || '设置专用收件箱和分类映射'}</span>
+        <strong>Article 联动（整理中心）</strong>
+        <span>{config.article?.inbox || '前往整理中心设置专用收件箱与分类映射'}</span>
         <ChevronRight size={16} aria-hidden="true" />
       </button>
 

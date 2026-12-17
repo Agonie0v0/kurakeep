@@ -1,8 +1,10 @@
-import { Segmented } from '../../components/ui';
+import { FolderRoot, RefreshCw, Sparkles } from 'lucide-react';
+import { Button, InlineRow, Segmented } from '../../components/ui';
 import type {
   ArtworkConfig,
   CoverConfig,
   CoverMode,
+  NavPage,
   OverwritePolicy,
   PublicAiConfig,
   PublicAppConfig,
@@ -91,6 +93,7 @@ export interface MediaCoverSectionProps {
 export interface MediaArtworkSectionProps {
   config: PublicAppConfig;
   onChange: (next: PublicAppConfig) => void;
+  onNavigate?: (page: NavPage, subTab?: string) => void;
 }
 
 export interface MediaSubtitleSectionProps {
@@ -110,11 +113,14 @@ export interface MediaAiSectionProps {
 export interface MediaSectionProps
   extends MediaCoverSectionProps,
     MediaSubtitleSectionProps,
-    MediaAiSectionProps {}
+    MediaAiSectionProps {
+  onNavigate?: (page: NavPage, subTab?: string) => void;
+}
 
 export function MediaArtworkSection({
   config,
   onChange,
+  onNavigate,
 }: MediaArtworkSectionProps) {
   const artwork: ArtworkConfig = {
     ...DEFAULT_ARTWORK_CONFIG,
@@ -303,6 +309,33 @@ export function MediaArtworkSection({
           </Field>
         </div>
       </div>
+
+      {onNavigate ? (
+        <div className="kv u-gap-2 u-mt-2" data-testid="media-pro-shortcuts">
+          <InlineRow justify="between" gap="2" wrap>
+            <div>
+              <div className="t-item">Pro 媒体索引与洗版联动</div>
+              <div className="t-meta">
+                海报、NFO 与角标水印生成后，可在媒体库索引目录与维护中心执行批量补齐或智能洗版。
+              </div>
+            </div>
+            <InlineRow gap="2" wrap>
+              <Button size="xs" variant="secondary" onClick={() => onNavigate('library', 'roots')}>
+                <FolderRoot size={13} aria-hidden="true" />
+                索引根目录
+              </Button>
+              <Button size="xs" variant="secondary" onClick={() => onNavigate('maintenance', 'backfill')}>
+                <Sparkles size={13} aria-hidden="true" />
+                缺失补齐
+              </Button>
+              <Button size="xs" variant="secondary" onClick={() => onNavigate('maintenance', 'replacement')}>
+                <RefreshCw size={13} aria-hidden="true" />
+                智能洗版
+              </Button>
+            </InlineRow>
+          </InlineRow>
+        </div>
+      ) : null}
     </Block>
   );
 }
@@ -666,10 +699,11 @@ export function MediaSection({
   onCapturePercentsChange,
   onOpensubtitlesApiKeyChange,
   onAiApiKeyChange,
+  onNavigate,
 }: MediaSectionProps) {
   return (
     <>
-      <MediaArtworkSection config={config} onChange={onChange} />
+      <MediaArtworkSection config={config} onChange={onChange} onNavigate={onNavigate} />
       <Divider />
       <MediaSubtitleSection
         config={config}
