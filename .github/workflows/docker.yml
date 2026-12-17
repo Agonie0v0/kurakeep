@@ -93,7 +93,8 @@ jobs:
           if [[ "$remote_sha" != "$SOURCE_SHA" ]]; then
             subject=$(git show -s --format=%s "$remote_sha")
             parent=$(git show -s --format=%P "$remote_sha" | awk '{print $1}')
-            if [[ "$parent" == "$SOURCE_SHA" && "$subject" =~ ^chore\\(release\\):\\ (v[0-9]+\\.[0-9]+\\.[0-9]+)\\ \[skip\\ ci\]$ ]]; then
+            release_subject_re='^chore\(release\): (v[0-9]+\.[0-9]+\.[0-9]+) \[skip ci\]$'
+            if [[ "$parent" == "$SOURCE_SHA" && "$subject" =~ $release_subject_re ]]; then
               tag="${BASH_REMATCH[1]}"
               version="${tag#v}"
               git checkout --detach "$remote_sha"
