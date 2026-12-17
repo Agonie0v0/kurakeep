@@ -103,11 +103,16 @@ jobs:
               echo "version=$version" >> "$GITHUB_OUTPUT"
               echo "minor=$(echo "$version" | cut -d. -f1-2)" >> "$GITHUB_OUTPUT"
               echo "release_sha=$remote_sha" >> "$GITHUB_OUTPUT"
+              echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            echo "A newer main commit is already ahead of this run."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            exit 0
+            if git merge-base --is-ancestor "$parent" "$SOURCE_SHA" && [[ "$subject" =~ $release_subject_re ]]; then
+              git merge --no-commit -s ours "$remote_sha"
+            else
+              echo "A newer main commit is already ahead of this run."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
           latest=$(git tag --list 'v[0-9]*' --sort=-version:refname | head -n1 || true)
           [[ -n "$latest" ]] || latest=v0.0.0
