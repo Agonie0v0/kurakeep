@@ -1,31 +1,36 @@
 import { useEffect, useState } from 'react';
-import { PageHeader, SectionTabs } from '../components/ui';
-import type { GovernanceTabId, NavPage } from '../types/api';
+import { PageHeader, SectionTabs, Segmented } from '../components/ui';
+import type { MaintenanceTabId, NavPage } from '../types/api';
+import { BackfillView } from './library/BackfillView';
 import { DeadlinksTab } from './governance/DeadlinksTab';
 import { DuplicatesTab } from './governance/DuplicatesTab';
 import { EmbyTab } from './governance/EmbyTab';
 import { ReplacementTab } from './governance/ReplacementTab';
 import { RewashTab } from './governance/RewashTab';
+import '../styles/pro-media.css';
 import '../styles/stitch-media-sandbox.css';
 import '../styles/stitch-ingest.css';
 
-export type GovernanceSubRoute = GovernanceTabId;
+export type GovernanceSubRoute = MaintenanceTabId;
+type CleanupSubTab = 'duplicates' | 'deadlinks';
 
 export interface GovernancePageProps {
-  activeTab?: GovernanceTabId;
+  activeTab?: MaintenanceTabId;
   subRoute?: GovernanceSubRoute;
-  onTabChange?: (tab: GovernanceTabId) => void;
+  onTabChange?: (tab: MaintenanceTabId) => void;
   counts?: {
     dupCount?: number;
     deadlinkCount?: number;
     embyPendingCount?: number;
   };
   onNavigate?: (page: NavPage, subTab?: string) => void;
+  onOpenLibraryMissing?: (kind: string) => void;
   onCountsChange?: (counts: {
     dupCount?: number;
     deadlinkCount?: number;
     embyPendingCount?: number;
   }) => void;
+  onRefreshAll?: () => Promise<void>;
 }
 
 export function GovernancePage({
@@ -34,52 +39,112 @@ export function GovernancePage({
   onTabChange,
   counts,
   onNavigate,
+  onOpenLibraryMissing,
   onCountsChange,
 }: GovernancePageProps) {
-  const [localTab, setLocalTab] = useState<GovernanceTabId>(
-    activeTab ?? subRoute ?? 'duplicates',
+  const [localTab, setLocalTab] = useState<MaintenanceTabId>(
+    activeTab ?? subRoute ?? 'backfill',
   );
-  const currentTab: GovernanceTabId = activeTab ?? subRoute ?? localTab;
+  const [cleanupTab, setCleanupTab] = useState<CleanupSubTab>('duplicates');
+  const currentTab: MaintenanceTabId = activeTab ?? subRoute ?? localTab;
 
   useEffect(() => {
     if (activeTab) setLocalTab(activeTab);
     else if (subRoute) setLocalTab(subRoute);
   }, [activeTab, subRoute]);
 
-  const handleTabChange = (next: GovernanceTabId) => {
+  const handleTabChange = (next: MaintenanceTabId) => {
     setLocalTab(next);
     if (onTabChange) onTabChange(next);
-    else onNavigate?.('governance', next);
+    else onNavigate?.('maintenance', next);
   };
+
+  const cleanupBadge = (counts?.dupCount ?? 0) + (counts?.deadlinkCount ?? 0);
 
   return (
     <div className="stack" data-testid="governance-page">
-      <PageHeader title="媒体库维护" />
-      <SectionTabs<GovernanceTabId>
-        id="governance"
-        label="媒体库维护标签"
+      <PageHeader
+        title="补齐与洗版"
+        meta="Pro 资源补齐、智能洗版与媒体库维护闭环"
+      />
+      <SectionTabs<MaintenanceTabId>
+        id="maintenance"
+        label="补齐与洗版标签"
         active={currentTab}
         onChange={handleTabChange}
         tabs={[
-          { id: 'duplicates', label: '重复文件', badge: counts?.dupCount },
+          { id: 'backfill', label: '缺失补齐' },
           { id: 'replacement', label: '智能洗版' },
-          { id: 'rewash', label: '批量重命名' },
-          { id: 'deadlinks', label: '失效文件', badge: counts?.deadlinkCount },
+          {
+            id: 'cleanup',
+            label: '重复与死链',
+            badge: cleanupBadge > 0 ? cleanupBadge : undefined,
+          },
+          { id: 'rewash', label: '二次洗版' },
           { id: 'emby', label: 'Emby 同步', badge: counts?.embyPendingCount },
         ]}
       />
-      {currentTab === 'duplicates' ? (
-        <DuplicatesTab onCountChange={(dupCount) => onCountsChange?.({ dupCount })} />
+
+      {currentTab === 'backfill' ? (
+        <section className="panel emby-library-panel" aria-label="缺失补齐">
+          <BackfillView
+            onOpenMissingKind={(kind) => {
+              if (onOpenLibraryMissing) onOpenLibraryMissing(kind);
+              else onNavigate?.('library', 'pro');
+            }}
+          />
+        </section>
       ) : null}
+
       {currentTab === 'replacement' ? (
         <ReplacementTab onNavigate={onNavigate} />
       ) : null}
-      {currentTab === 'rewash' ? <RewashTab /> : null}
-      {currentTab === 'deadlinks' ? (
-        <DeadlinksTab
-          onCountChange={(deadlinkCount) => onCountsChange?.({ deadlinkCount })}
-        />
+
+      {currentTab === 'cleanup' ? (
+        <div className="stack" data-testid="maintenance-cleanup-tab">
+          <div className="u-flex u-items-center u-justify-between u-gap-2 u-wrap">
+            <Segmented<CleanupSubTab>
+              ariaLabel="重复与死链子功能"
+              value={cleanupTab}
+              onChange={setCleanupTab}
+              options={[
+                {
+                  value: 'duplicates',
+                  label: (
+                    <span className="u-inline-flex u-items-center u-gap-1">
+                      重复影片
+                      {(counts?.dupCount ?? 0) > 0 ? (
+                        <span className="badge b-warn tnum">{counts?.dupCount}</span>
+                      ) : null}
+                    </span>
+                  ),
+                },
+                {
+                  value: 'deadlinks',
+                  label: (
+                    <span className="u-inline-flex u-items-center u-gap-1">
+                      死链清理
+                      {(counts?.deadlinkCount ?? 0) > 0 ? (
+                        <span className="badge b-warn tnum">{counts?.deadlinkCount}</span>
+                      ) : null}
+                    </span>
+                  ),
+                },
+              ]}
+            />
+          </div>
+          {cleanupTab === 'duplicates' ? (
+            <DuplicatesTab onCountChange={(dupCount) => onCountsChange?.({ dupCount })} />
+          ) : (
+            <DeadlinksTab
+              onCountChange={(deadlinkCount) => onCountsChange?.({ deadlinkCount })}
+            />
+          )}
+        </div>
       ) : null}
+
+      {currentTab === 'rewash' ? <RewashTab /> : null}
+
       {currentTab === 'emby' ? (
         <EmbyTab
           onNavigate={onNavigate}

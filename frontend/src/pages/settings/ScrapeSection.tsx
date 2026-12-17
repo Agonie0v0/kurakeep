@@ -43,8 +43,9 @@ import {
   TextArea,
   TextInput,
 } from './fields';
-import { OpenApiSection } from './OpenApiSection';
 import { DEFAULT_PROVIDERS, ProviderPriorityList } from './ProviderPriorityList';
+
+export type ScrapeSectionMode = 'full' | 'sources' | 'translate' | 'plugins';
 
 export interface ProviderSecretInputs {
   api_key: string;
@@ -293,11 +294,12 @@ export function buildTranslatorDraftPatch(
 }
 
 export interface ScrapeSectionProps {
+  mode?: ScrapeSectionMode;
   config: PublicAppConfig;
   providerSecrets: Record<string, ProviderSecretInputs>;
   tpdbApiKeyInput: string;
   translatorApiKeyInput: string;
-  openapiWebhookSecretInput: string;
+  openapiWebhookSecretInput?: string;
   onChange: (next: PublicAppConfig) => void;
   onProviderSecretChange: (
     providerId: string,
@@ -306,20 +308,19 @@ export interface ScrapeSectionProps {
   ) => void;
   onTpdbApiKeyChange: (val: string) => void;
   onTranslatorApiKeyChange: (val: string) => void;
-  onOpenapiWebhookSecretChange: (val: string) => void;
+  onOpenapiWebhookSecretChange?: (val: string) => void;
 }
 
 export function ScrapeSection({
+  mode = 'full',
   config,
   providerSecrets,
   tpdbApiKeyInput,
   translatorApiKeyInput,
-  openapiWebhookSecretInput,
   onChange,
   onProviderSecretChange,
   onTpdbApiKeyChange,
   onTranslatorApiKeyChange,
-  onOpenapiWebhookSecretChange,
 }: ScrapeSectionProps) {
   const toast = useToast();
 
@@ -567,35 +568,44 @@ export function ScrapeSection({
     .map((p) => p.id.trim().toUpperCase())
     .filter(Boolean);
 
+  const showSources = mode === 'full' || mode === 'sources';
+  const showTranslate = mode === 'full' || mode === 'translate';
+  const showPlugins = mode === 'full' || mode === 'sources' || mode === 'plugins';
+  const enabledProviderCount = providerOrder.filter(
+    (id) => (scraper.providers[id] ?? DEFAULT_PROVIDER_ENTRY()).enabled,
+  ).length;
+
   return (
-    <Stack gap="4" data-testid="scrape-settings-section">
-      {/* 1. Built-in Multi-Source Scraper Engine */}
-      <Block
-        title="内置多源刮削引擎"
-        hint="完全内置于 KuraKeep 2.0，无需任何外部刮削容器即可并发检索与字段合并。"
-        actions={
-          <InlineRow gap="2" wrap>
-            <Button
-              size="sm"
-              variant="ghost"
-              loading={clearingCache}
-              onClick={() => void handleClearCache()}
-            >
-              <Eraser size={14} aria-hidden="true" />
-              清空缓存
-            </Button>
-            <Button
-              size="sm"
-              loading={testingBatch}
-              data-testid="scraper-test-all-btn"
-              onClick={() => void handleTestAll()}
-            >
-              <TestTube2 size={14} aria-hidden="true" />
-              测试已启用源
-            </Button>
-          </InlineRow>
-        }
-      >
+    <Stack gap="4" data-testid="scrape-settings-section" data-scrape-mode={mode}>
+      {showSources ? (
+        <>
+          {/* 1. Built-in Multi-Source Scraper Engine */}
+          <Block
+            title="内置多源刮削引擎"
+            hint="完全内置于 KuraKeep 2.0，无需任何外部刮削容器即可并发检索与字段合并。"
+            actions={
+              <InlineRow gap="2" wrap>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  loading={clearingCache}
+                  onClick={() => void handleClearCache()}
+                >
+                  <Eraser size={14} aria-hidden="true" />
+                  清空缓存
+                </Button>
+                <Button
+                  size="sm"
+                  loading={testingBatch}
+                  data-testid="scraper-test-all-btn"
+                  onClick={() => void handleTestAll()}
+                >
+                  <TestTube2 size={14} aria-hidden="true" />
+                  测试已启用源
+                </Button>
+              </InlineRow>
+            }
+          >
         <SwitchRow
           title="启用内置多源刮削引擎"
           desc="关闭后只使用文件名中的编号与标题进行整理。"
@@ -730,9 +740,11 @@ export function ScrapeSection({
       <Divider />
 
       {/* 2. Per-Provider Config + Individual Test */}
-      <details className="setup-fold" open>
-        <summary>内置数据源配置与单源测试（{providerOrder.length} 个）</summary>
-        <Stack gap="2" data-testid="scraper-providers-list">
+      <Block
+        title={`内置数据源矩阵（已启用 ${enabledProviderCount} / ${providerOrder.length}）`}
+        hint="独立控制 12+ 内置刮削源开关、单源超时、限速、镜像地址与认证凭据，并支持按源即时联通测试。"
+      >
+        <div className="scraper-providers-grid" data-testid="scraper-providers-list">
           {providerOrder.map((id) => {
             const p = scraper.providers[id] ?? DEFAULT_PROVIDER_ENTRY();
             const meta = PROVIDER_META[id];
@@ -746,9 +758,14 @@ export function ScrapeSection({
               if (isTPDB) onTpdbApiKeyChange(val);
               onProviderSecretChange(id, 'api_key', val);
             };
+            const hasAuthConfigured = Boolean(apiKeySet || p.token_set || p.cookie_set);
 
             return (
-              <div key={id} className="kv u-gap-2" data-testid={`provider-card-${id}`}>
+              <div
+                key={id}
+                className={`scraper-provider-card${p.enabled ? ' is-enabled' : ''}`}
+                data-testid={`provider-card-${id}`}
+              >
                 <InlineRow justify="between" gap="2" wrap>
                   <InlineRow gap="2" wrap>
                     <Switch
@@ -756,15 +773,15 @@ export function ScrapeSection({
                       onChange={(next) => updateProvider(id, { enabled: next })}
                       ariaLabel={`启用 ${id}`}
                     />
-                    <span className="t-item mono">{id}</span>
-                    {meta ? <span className="t-meta">{meta.desc}</span> : null}
+                    <span className="t-item mono u-fw-semibold">{id}</span>
+                    {hasAuthConfigured ? <Badge variant="ok">已配凭据</Badge> : null}
                   </InlineRow>
                   <InlineRow gap="2">
                     {testRes ? (
                       <Badge variant={testRes.ok ? 'ok' : 'danger'}>
                         {testRes.ok
-                          ? `正常 ${testRes.latency_ms}ms${testRes.title ? ` · ${testRes.title.slice(0, 20)}` : ''}`
-                          : `失败: ${testRes.message}`}
+                          ? `正常 ${testRes.latency_ms}ms`
+                          : `失败: ${testRes.message.slice(0, 18)}`}
                       </Badge>
                     ) : null}
                     <Button
@@ -779,8 +796,20 @@ export function ScrapeSection({
                   </InlineRow>
                 </InlineRow>
 
+                {meta ? <span className="t-meta">{meta.desc}</span> : null}
+
+                {testRes?.ok && testRes.title ? (
+                  <span className="t-meta trunc" title={testRes.title}>
+                    实测命中：{testRes.title}
+                  </span>
+                ) : null}
+
                 <details className="setup-fold">
-                  <summary className="t-meta">参数与认证设置</summary>
+                  <summary className="t-meta">
+                    参数{meta?.supportsAuth ? '与认证' : ''}设置
+                    {id !== 'LOCAL_NFO' && p.base_url ? ` · ${p.base_url}` : ''}
+                    {` · ${p.timeout_sec}s`}
+                  </summary>
                   <div className="field-grid u-mt-2">
                     {id !== 'LOCAL_NFO' ? (
                       <Field label="镜像 / 服务地址" htmlFor={`cfg-prov-${id}-url`}>
@@ -904,97 +933,96 @@ export function ScrapeSection({
               </div>
             );
           })}
-        </Stack>
-      </details>
+        </div>
+      </Block>
 
       <Divider />
 
       {/* 3. Global Priority + Field-Level Priority Matrix */}
-      <details className="setup-fold">
-        <summary>数据源优先级与字段级来源优先级矩阵</summary>
-        <Stack gap="4">
-          <Block
-            title="全局数据源顺序"
-            hint="拖动或键盘方向键调整多源检索及默认字段合并优先级。"
-            actions={
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => updateScraper({ provider_priority: [...DEFAULT_PROVIDERS] })}
-              >
-                <RotateCcw size={14} aria-hidden="true" />
-                恢复默认
-              </Button>
-            }
+      <Block
+        title="全局数据源优先级"
+        hint="拖动或键盘方向键调整多源检索及默认字段合并优先级。"
+        actions={
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => updateScraper({ provider_priority: [...DEFAULT_PROVIDERS] })}
           >
-            <ProviderPriorityList
-              providers={scraper.provider_priority}
-              extraPresets={customPluginIDs}
-              onChange={(next) => updateScraper({ provider_priority: next })}
-            />
-          </Block>
-
-          <Divider />
-
-          <Block
-            title="字段级来源优先级矩阵"
-            hint="按字段单独指定优先级（逗号分隔，例如 FANZA, JAVDB）；留空则沿用全局数据源顺序。"
-          >
-            <div className="field-grid" data-testid="field-priorities-matrix">
-              {FIELD_PRIORITY_ROWS.map((row) => {
-                const curList = scraper.field_priorities?.[row.field] ?? [];
-                return (
-                  <Field
-                    key={row.field}
-                    label={row.label}
-                    htmlFor={`cfg-fp-${row.field}`}
-                    hint={row.hint}
-                    extra={
-                      curList.length > 0 ? (
-                        <button
-                          type="button"
-                          className="text-button"
-                          onClick={() => {
-                            const next = { ...scraper.field_priorities };
-                            delete next[row.field];
-                            updateScraper({ field_priorities: next });
-                          }}
-                        >
-                          重置跟随全局
-                        </button>
-                      ) : undefined
-                    }
-                  >
-                    <TextInput
-                      id={`cfg-fp-${row.field}`}
-                      type="text"
-                      mono
-                      value={curList.join(', ')}
-                      placeholder="跟随全局顺序"
-                      onChange={(e) => {
-                        const list = e.target.value
-                          .split(/[,，\s]+/)
-                          .map((s) => s.trim().toUpperCase())
-                          .filter(Boolean);
-                        const next = { ...scraper.field_priorities };
-                        if (list.length === 0) delete next[row.field];
-                        else next[row.field] = list;
-                        updateScraper({ field_priorities: next });
-                      }}
-                    />
-                  </Field>
-                );
-              })}
-            </div>
-          </Block>
-        </Stack>
-      </details>
+            <RotateCcw size={14} aria-hidden="true" />
+            恢复默认
+          </Button>
+        }
+      >
+        <ProviderPriorityList
+          providers={scraper.provider_priority}
+          extraPresets={customPluginIDs}
+          onChange={(next) => updateScraper({ provider_priority: next })}
+        />
+      </Block>
 
       <Divider />
 
-      {/* 4. Independent Translator Engine */}
       <Block
-        title="独立翻译引擎（Translator）"
+        title="字段级来源融合矩阵"
+        hint="按字段单独指定合并优先级（逗号分隔，例如 FANZA, JAVDB）；留空则沿用全局数据源顺序。"
+      >
+        <div className="field-grid" data-testid="field-priorities-matrix">
+          {FIELD_PRIORITY_ROWS.map((row) => {
+            const curList = scraper.field_priorities?.[row.field] ?? [];
+            return (
+              <Field
+                key={row.field}
+                label={row.label}
+                htmlFor={`cfg-fp-${row.field}`}
+                hint={row.hint}
+                extra={
+                  curList.length > 0 ? (
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => {
+                        const next = { ...scraper.field_priorities };
+                        delete next[row.field];
+                        updateScraper({ field_priorities: next });
+                      }}
+                    >
+                      重置跟随全局
+                    </button>
+                  ) : undefined
+                }
+              >
+                <TextInput
+                  id={`cfg-fp-${row.field}`}
+                  type="text"
+                  mono
+                  value={curList.join(', ')}
+                  placeholder="跟随全局顺序"
+                  onChange={(e) => {
+                    const list = e.target.value
+                      .split(/[,，\s]+/)
+                      .map((s) => s.trim().toUpperCase())
+                      .filter(Boolean);
+                    const next = { ...scraper.field_priorities };
+                    if (list.length === 0) delete next[row.field];
+                    else next[row.field] = list;
+                    updateScraper({ field_priorities: next });
+                  }}
+                />
+              </Field>
+            );
+          })}
+        </div>
+      </Block>
+        </>
+      ) : null}
+
+      {showSources && showTranslate ? <Divider /> : null}
+
+      {showTranslate ? (
+        <>
+          {/* 4. Independent Translator Engine */}
+          <Block
+            title="独立翻译引擎（Translator）"
         hint="合并元数据后自动将标题与简介翻译为目标语言，并保留原始文本供 NFO 与 UI 对比展示。"
         actions={
           <Button
@@ -1170,8 +1198,10 @@ export function ScrapeSection({
       <Divider />
 
       {/* 5. Actor Alias & Tag Mapping/Blacklist */}
-      <details className="setup-fold">
-        <summary>演员别名映射与标签清洗过滤</summary>
+      <Block
+        title="演员别名映射与标签清洗过滤"
+        hint="合并阶段自动归一化多源演员译名与同义标签，并剔除广告/无效标签。"
+      >
         <div className="field-grid">
           <KeyValueMapEditor
             id="cfg-scr-actor-alias"
@@ -1216,23 +1246,25 @@ export function ScrapeSection({
             </Field>
           </div>
         </div>
-      </details>
+      </Block>
+        </>
+      ) : null}
 
-      <Divider />
+      {(showSources || showTranslate) && showPlugins ? <Divider /> : null}
 
-      {/* 6. Custom JSON / Script Plugin Editor + Tester */}
-      <details className="setup-fold">
-        <summary>自定义刮削插件编辑器（JSON 规则 / 脚本插件）</summary>
-        <Stack gap="3" data-testid="custom-plugins-editor">
-          <InlineRow justify="between" gap="2">
-            <span className="t-meta">
-              通过域名白名单与沙盒超时限制安全运行自定义 JSON 提取规则或 DSL 脚本。
-            </span>
+      {showPlugins ? (
+        /* 6. Custom JSON / Script Plugin Editor + Tester */
+        <Block
+          title={`自定义刮削插件编辑器（${scraper.custom_plugins.length} 个）`}
+          hint="通过域名白名单与沙盒超时限制安全运行自定义 JSON 提取规则或 DSL 脚本。"
+          actions={
             <Button size="sm" onClick={handleAddPlugin} data-testid="add-plugin-btn">
               <Plus size={14} aria-hidden="true" />
               添加插件
             </Button>
-          </InlineRow>
+          }
+        >
+          <Stack gap="3" data-testid="custom-plugins-editor">
 
           {scraper.custom_plugins.length === 0 ? (
             <span className="t-meta">暂无自定义插件</span>
@@ -1434,21 +1466,11 @@ export function ScrapeSection({
               );
             })
           )}
-        </Stack>
-      </details>
+          </Stack>
+        </Block>
+      ) : null}
 
-      <Divider />
-
-      {/* 7. Open API Key Management */}
-      <details className="setup-fold">
-        <summary>外部开放接口与 API Key 管理（Open API）</summary>
-        <OpenApiSection
-          config={config}
-          webhookSecretInput={openapiWebhookSecretInput}
-          onChange={onChange}
-          onWebhookSecretChange={onOpenapiWebhookSecretChange}
-        />
-      </details>
+      {/* Open API 已升级为刮削中心独立标签页（#scraper?tab=openapi），此处不再嵌套渲染 OpenApiSection */}
     </Stack>
   );
 }

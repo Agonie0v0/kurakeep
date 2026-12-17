@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { RotateCcw, Save } from 'lucide-react';
+import { ArrowRight, Radar, RotateCcw, Save, ShieldCheck, Zap } from 'lucide-react';
 import { DirPickerDialog } from '../components/DirPickerDialog';
 import { useToast } from '../components/Toast';
 import { UpdateSettings } from '../components/UpdateSettings';
-import { Badge, Button, PageHeader, Panel, Skeleton } from '../components/ui';
+import { Button, InlineRow, PageHeader, Panel, Skeleton } from '../components/ui';
 import { changedFields } from '../lib/changedFields';
 import { api } from '../lib/api';
 import { useCategories } from '../lib/categories';
@@ -26,23 +26,7 @@ import {
   EmbyMappingsSection,
   EmbyServerSection,
 } from './settings/EmbySection';
-import {
-  DEFAULT_REPLACEMENT_CONFIG,
-  EngineCoreSection,
-  EngineDeadlinkSection,
-  EnginePolicySection,
-  EngineReplacementSection,
-} from './settings/EngineSection';
 import { Block, Divider } from './settings/fields';
-import {
-  DEFAULT_ARTWORK_CONFIG,
-  DEFAULT_SUBTITLE_CONFIG,
-  MediaAiSection,
-  MediaArtworkSection,
-  MediaCoverSection,
-  MediaSubtitleSection,
-  parseCapturePercents,
-} from './settings/MediaSection';
 import {
   DEFAULT_NOTIFY_CONFIG,
   NotifyBarkSection,
@@ -50,17 +34,6 @@ import {
   NotifyTelegramSection,
   NotifyWebhookSection,
 } from './settings/NotifySection';
-import { DEFAULT_OPENAPI_CONFIG } from './settings/OpenApiSection';
-import {
-  DEFAULT_SCRAPER_CONFIG,
-  DEFAULT_TPDB_CONFIG,
-  DEFAULT_TRANSLATOR_CONFIG,
-  EMPTY_PROVIDER_SECRET,
-  ScrapeSection,
-  buildScraperDraftPatch,
-  buildTranslatorDraftPatch,
-  type ProviderSecretInputs,
-} from './settings/ScrapeSection';
 import { SecuritySection } from './settings/SecuritySection';
 import {
   StorageSection,
@@ -87,11 +60,9 @@ export type SettingsTab =
   | 'system';
 
 type AnchorSectionId =
-  | 'sec-appearance'
   | 'sec-storage'
-  | 'sec-engine'
-  | 'sec-media'
   | 'sec-emby'
+  | 'sec-appearance'
   | 'sec-system';
 
 interface AnchorNavItem {
@@ -101,31 +72,26 @@ interface AnchorNavItem {
 }
 
 const ANCHOR_ITEMS: readonly AnchorNavItem[] = [
-  { id: 'sec-storage', label: '云盘与资料源', tab: 'storage' },
-  { id: 'sec-engine', label: '整理计划', tab: 'engine' },
-  { id: 'sec-media', label: '封面与资料', tab: 'media' },
-  { id: 'sec-emby', label: '通知与 Emby', tab: 'emby' },
-  { id: 'sec-system', label: '账号与更新', tab: 'system' },
-  { id: 'sec-appearance', label: '外观与主题', tab: 'appearance' },
+  { id: 'sec-storage', label: '云盘与分类', tab: 'storage' },
+  { id: 'sec-emby', label: '通知与 Emby', tab: 'notify' },
+  { id: 'sec-appearance', label: '主题与外观', tab: 'appearance' },
+  { id: 'sec-system', label: '账号与版本', tab: 'system' },
 ];
 
 function mapTabToSubRoute(tab?: SettingsTab): SettingsSubRoute {
   switch (tab) {
     case 'appearance':
       return 'appearance';
-    case 'engine':
-      return 'engine';
-    case 'media':
-      return 'media';
     case 'notify':
-      return 'notify';
     case 'emby':
-      return 'emby';
+      return 'notify';
     case 'security':
     case 'update':
     case 'system':
       return 'system';
     case 'storage':
+    case 'engine':
+    case 'media':
     default:
       return 'storage';
   }
@@ -135,10 +101,6 @@ function mapTabToAnchor(tab?: SettingsTab | SettingsTabId): AnchorSectionId {
   switch (tab) {
     case 'appearance':
       return 'sec-appearance';
-    case 'engine':
-      return 'sec-engine';
-    case 'media':
-      return 'sec-media';
     case 'notify':
     case 'emby':
       return 'sec-emby';
@@ -147,6 +109,8 @@ function mapTabToAnchor(tab?: SettingsTab | SettingsTabId): AnchorSectionId {
     case 'system':
       return 'sec-system';
     case 'storage':
+    case 'engine':
+    case 'media':
     default:
       return 'sec-storage';
   }
@@ -178,12 +142,6 @@ export interface SettingsPageProps {
 interface SecretInputs {
   cd2Token: string;
   cookies115: string;
-  providerSecrets: Record<string, ProviderSecretInputs>;
-  tpdbApiKey: string;
-  translatorApiKey: string;
-  opensubtitlesApiKey: string;
-  openapiWebhookSecret: string;
-  aiApiKey: string;
   telegramBotToken: string;
   barkKey: string;
   webhookSecret: string;
@@ -193,29 +151,18 @@ interface SecretInputs {
 const EMPTY_SECRETS: SecretInputs = {
   cd2Token: '',
   cookies115: '',
-  providerSecrets: {},
-  tpdbApiKey: '',
-  translatorApiKey: '',
-  opensubtitlesApiKey: '',
-  openapiWebhookSecret: '',
-  aiApiKey: '',
   telegramBotToken: '',
   barkKey: '',
   webhookSecret: '',
   embyApiKey: '',
 };
 
-function serializeSnapshot(
-  cfg: PublicAppConfig,
-  secrets: SecretInputs,
-  capturePercentsRaw: string,
-): string {
-  return JSON.stringify({ cfg, secrets, capturePercentsRaw });
-}
-
+/**
+ * 仅提取 SettingsPage 自身编辑的存储、分类、通知与 Emby 字段，
+ * 绝不回传 scraper / translator / openapi / media / replacement / engine 字段。
+ */
 function editableSettings(
   config: PublicAppConfig,
-  capturePercentsText: string,
   secrets: SecretInputs = EMPTY_SECRETS,
 ): AppConfigPatch {
   const notifyCfg = {
@@ -237,45 +184,6 @@ function editableSettings(
 
   const categoriesPayload = resolveFallbackCategories(config);
   const syncedConfig = applyCategoriesSync(config, categoriesPayload);
-  const tpdbCfg = {
-    ...DEFAULT_TPDB_CONFIG,
-    ...(config.tpdb ?? {}),
-  };
-  const scraperCfg = {
-    ...DEFAULT_SCRAPER_CONFIG,
-    ...(config.scraper ?? {}),
-  };
-  const translatorCfg = {
-    ...DEFAULT_TRANSLATOR_CONFIG,
-    ...(config.translator ?? {}),
-  };
-  const artworkCfg = {
-    ...DEFAULT_ARTWORK_CONFIG,
-    ...(config.artwork ?? {}),
-  };
-  const subtitleCfg = {
-    ...DEFAULT_SUBTITLE_CONFIG,
-    ...(config.subtitle ?? {}),
-  };
-  const replacementCfg = {
-    ...DEFAULT_REPLACEMENT_CONFIG,
-    ...(config.replacement ?? {}),
-  };
-  const openapiCfg = {
-    ...DEFAULT_OPENAPI_CONFIG,
-    ...(config.openapi ?? {}),
-  };
-  const effectiveProviderSecrets: Record<string, ProviderSecretInputs> = {
-    ...secrets.providerSecrets,
-    ...(secrets.tpdbApiKey.trim()
-      ? {
-          TPDB: {
-            ...(secrets.providerSecrets.TPDB ?? EMPTY_PROVIDER_SECRET),
-            api_key: secrets.tpdbApiKey.trim(),
-          },
-        }
-      : {}),
-  };
 
   const patch: AppConfigPatch = {
     backend: config.backend,
@@ -287,40 +195,6 @@ function editableSettings(
     jav_library: syncedConfig.jav_library,
     cn_library: syncedConfig.cn_library,
     categories: categoriesPayload,
-    scraper: buildScraperDraftPatch(scraperCfg, effectiveProviderSecrets),
-    translator: buildTranslatorDraftPatch(translatorCfg, secrets.translatorApiKey),
-    artwork: artworkCfg,
-    subtitle: {
-      enabled: subtitleCfg.enabled,
-      match_local: subtitleCfg.match_local,
-      online_enabled: subtitleCfg.online_enabled,
-      online_providers: subtitleCfg.online_providers,
-      preferred_langs: subtitleCfg.preferred_langs,
-      auto_backfill: subtitleCfg.auto_backfill,
-    },
-    replacement: replacementCfg,
-    openapi: {
-      enabled: openapiCfg.enabled,
-      default_rate_limit_rpm: openapiCfg.default_rate_limit_rpm,
-      allow_organize_submit: openapiCfg.allow_organize_submit,
-      webhook_url: openapiCfg.webhook_url,
-    },
-    tpdb: {
-      enabled: tpdbCfg.enabled,
-      base_url: tpdbCfg.base_url.trim(),
-      timeout_sec: tpdbCfg.timeout_sec,
-    },
-    engine: config.engine,
-    ai: {
-      enabled: config.ai.enabled,
-      base_url: config.ai.base_url,
-      model: config.ai.model,
-      assist_jav_number: config.ai.assist_jav_number,
-    },
-    cover: {
-      ...config.cover,
-      capture_percents: parseCapturePercents(capturePercentsText),
-    },
     notify: {
       enabled: notifyCfg.enabled,
       notify_on_success: notifyCfg.notify_on_success,
@@ -345,23 +219,10 @@ function editableSettings(
       refresh_delay_sec: embyCfg.refresh_delay_sec,
       verify_delay_min: embyCfg.verify_delay_min,
     },
-    ...(config.deadlink ? { deadlink: config.deadlink } : {}),
   };
 
   if (secrets.cd2Token.trim()) patch.cd2_token = secrets.cd2Token.trim();
   if (secrets.cookies115.trim()) patch.cookies_115 = secrets.cookies115.trim();
-  if (secrets.tpdbApiKey.trim() && patch.tpdb) {
-    patch.tpdb.api_key = secrets.tpdbApiKey.trim();
-  }
-  if (secrets.opensubtitlesApiKey.trim() && patch.subtitle) {
-    patch.subtitle.opensubtitles_api_key = secrets.opensubtitlesApiKey.trim();
-  }
-  if (secrets.openapiWebhookSecret.trim() && patch.openapi) {
-    patch.openapi.webhook_secret = secrets.openapiWebhookSecret.trim();
-  }
-  if (secrets.aiApiKey.trim() && patch.ai) {
-    patch.ai.api_key = secrets.aiApiKey.trim();
-  }
   if (secrets.telegramBotToken.trim() && patch.notify) {
     patch.notify.telegram_bot_token = secrets.telegramBotToken.trim();
   }
@@ -377,23 +238,19 @@ function editableSettings(
   return patch;
 }
 
+function serializeEditableSnapshot(
+  cfg: PublicAppConfig,
+  secrets: SecretInputs,
+): string {
+  return JSON.stringify({
+    patch: editableSettings(cfg, secrets),
+    secrets,
+  });
+}
+
 function changedSettings(before: AppConfigPatch, after: AppConfigPatch): AppConfigPatch {
   const patch = changedFields(before, after);
-  for (const section of [
-    'scraper',
-    'translator',
-    'artwork',
-    'subtitle',
-    'replacement',
-    'openapi',
-    'tpdb',
-    'engine',
-    'ai',
-    'cover',
-    'notify',
-    'emby',
-    'deadlink',
-  ] as const) {
+  for (const section of ['notify', 'emby'] as const) {
     const updated = patch[section];
     if (updated) patch[section] = changedFields(before[section], updated);
   }
@@ -429,12 +286,10 @@ export function SettingsPage({
   const [baselineConfig, setBaselineConfig] = useState<PublicAppConfig | null>(
     null,
   );
-  const [baselinePercents, setBaselinePercents] = useState('15, 30, 50');
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [saving, setSaving] = useState(false);
 
   const [secrets, setSecrets] = useState<SecretInputs>(EMPTY_SECRETS);
-  const [capturePercentsText, setCapturePercentsText] = useState('15, 30, 50');
 
   const [pickerTarget, setPickerTarget] = useState<{
     initialRef: string;
@@ -449,52 +304,11 @@ export function SettingsPage({
         {
           ...rawCfg,
           local_root: rawCfg.local_root ?? '',
-          engine: {
-            ...rawCfg.engine,
-            diagnostics_cache_min: rawCfg.engine?.diagnostics_cache_min ?? 30,
-          },
-          tpdb: {
-            ...DEFAULT_TPDB_CONFIG,
-            ...(rawCfg.tpdb ?? {}),
-          },
-          scraper: {
-            ...DEFAULT_SCRAPER_CONFIG,
-            ...(rawCfg.scraper ?? {}),
-            providers: {
-              ...DEFAULT_SCRAPER_CONFIG.providers,
-              ...(rawCfg.scraper?.providers ?? {}),
-            },
-          },
-          translator: {
-            ...DEFAULT_TRANSLATOR_CONFIG,
-            ...(rawCfg.translator ?? {}),
-          },
-          artwork: {
-            ...DEFAULT_ARTWORK_CONFIG,
-            ...(rawCfg.artwork ?? {}),
-          },
-          subtitle: {
-            ...DEFAULT_SUBTITLE_CONFIG,
-            ...(rawCfg.subtitle ?? {}),
-          },
-          replacement: {
-            ...DEFAULT_REPLACEMENT_CONFIG,
-            ...(rawCfg.replacement ?? {}),
-          },
-          openapi: {
-            ...DEFAULT_OPENAPI_CONFIG,
-            ...(rawCfg.openapi ?? {}),
-          },
         },
         normalizedCategories,
       );
-      const percents = cfg.cover?.capture_percents?.length
-        ? cfg.cover.capture_percents.join(', ')
-        : '15, 30, 50';
       setConfig(cfg);
       setBaselineConfig(cfg);
-      setBaselinePercents(percents);
-      setCapturePercentsText(percents);
       setSecrets(EMPTY_SECRETS);
       syncGlobalCategories(normalizedCategories);
     },
@@ -543,8 +357,8 @@ export function SettingsPage({
   const handleSaveConfig = async () => {
     if (!config || !baselineConfig || saving) return;
     const patch = changedSettings(
-      editableSettings(baselineConfig, baselinePercents),
-      editableSettings(config, capturePercentsText, secrets),
+      editableSettings(baselineConfig),
+      editableSettings(config, secrets),
     );
     if (Object.keys(patch).length === 0) {
       handleDiscard();
@@ -565,10 +379,9 @@ export function SettingsPage({
   const isDirty = Boolean(
     config &&
       baselineConfig &&
-      serializeSnapshot(config, secrets, capturePercentsText) !==
-        serializeSnapshot(baselineConfig, EMPTY_SECRETS, baselinePercents),
+      serializeEditableSnapshot(config, secrets) !==
+        serializeEditableSnapshot(baselineConfig, EMPTY_SECRETS),
   );
-
 
   const showSystemDot = Boolean(
     counts?.hasUpdate ||
@@ -610,7 +423,10 @@ export function SettingsPage({
       className={`settings-anchor-page${isDirty ? ' is-dirty' : ''}`}
       data-testid="settings-page"
     >
-      <PageHeader title="系统设置" />
+      <PageHeader
+        title="系统设置"
+        meta="云盘连接与分类目录、通知与 Emby、外观主题与账号安全"
+      />
 
       <div className="settings-layout">
         <nav className="settings-anchor-nav" aria-label="设置分区">
@@ -641,7 +457,7 @@ export function SettingsPage({
           <section
             id="sec-storage"
             className="settings-section-anchor"
-            aria-label="云盘与资料源"
+            aria-label="云盘与分类"
             hidden={activeAnchor !== 'sec-storage'}
           >
             {config ? (
@@ -652,7 +468,7 @@ export function SettingsPage({
                     cd2TokenInput={secrets.cd2Token}
                     onArticle={() => {
                       if (isDirty) toast.warning('请先保存或撤销设置更改');
-                      else onNavigate?.('article');
+                      else onNavigate?.('organize', 'article');
                     }}
                     cookies115Input={secrets.cookies115}
                     onChange={setConfig}
@@ -702,126 +518,65 @@ export function SettingsPage({
                     }) satisfies PickDirHandler}
                   />
                 </Panel>
-                <Panel>
-                  <details className="setup-fold" open>
-                    <summary>刮削引擎、翻译与开放接口（KuraKeep 2.0）</summary>
-                    <div className="stack">
-                      <ScrapeSection
-                        config={config}
-                        providerSecrets={secrets.providerSecrets}
-                        tpdbApiKeyInput={secrets.tpdbApiKey}
-                        translatorApiKeyInput={secrets.translatorApiKey}
-                        openapiWebhookSecretInput={secrets.openapiWebhookSecret}
-                        onChange={setConfig}
-                        onProviderSecretChange={(providerId, field, val) =>
-                          setSecrets((s) => ({
-                            ...s,
-                            providerSecrets: {
-                              ...s.providerSecrets,
-                              [providerId]: {
-                                ...(s.providerSecrets[providerId] ?? EMPTY_PROVIDER_SECRET),
-                                [field]: val,
-                              },
-                            },
-                          }))
-                        }
-                        onTpdbApiKeyChange={(tpdbApiKey) =>
-                          setSecrets((s) => ({ ...s, tpdbApiKey }))
-                        }
-                        onTranslatorApiKeyChange={(translatorApiKey) =>
-                          setSecrets((s) => ({ ...s, translatorApiKey }))
-                        }
-                        onOpenapiWebhookSecretChange={(openapiWebhookSecret) =>
-                          setSecrets((s) => ({ ...s, openapiWebhookSecret }))
-                        }
-                      />
-                    </div>
-                  </details>
-                </Panel>
+
+                {onNavigate ? (
+                  <div className="settings-grid-2" data-testid="settings-pro-links">
+                    <Panel title="刮削与媒体输出">
+                      <p className="t-meta u-m-0">
+                        多源刮削优先级、字段级融合、AI 翻译、封面/NFO/水印与 OpenAPI 已独立为「刮削中心」。
+                      </p>
+                      <InlineRow gap="2" wrap>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() => onNavigate('scraper', 'sources')}
+                        >
+                          <Radar size={14} aria-hidden="true" />
+                          前往刮削中心
+                          <ArrowRight size={13} aria-hidden="true" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          onClick={() => onNavigate('scraper', 'media')}
+                        >
+                          输出与水印
+                        </Button>
+                      </InlineRow>
+                    </Panel>
+                    <Panel title="整理计划与洗版策略">
+                      <p className="t-meta u-m-0">
+                        定时调度与风控已并入「整理中心」，智能洗版策略与缺失补齐请前往「补齐与洗版」。
+                      </p>
+                      <InlineRow gap="2" wrap>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() => onNavigate('maintenance', 'replacement')}
+                        >
+                          <ShieldCheck size={14} aria-hidden="true" />
+                          补齐与洗版
+                          <ArrowRight size={13} aria-hidden="true" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          onClick={() => onNavigate('organize', 'schedule')}
+                        >
+                          <Zap size={14} aria-hidden="true" />
+                          整理计划
+                        </Button>
+                      </InlineRow>
+                    </Panel>
+                  </div>
+                ) : null}
+
                 {onNavigate && hasDriveAccess(config) && hasOrganizingFolders(config) && !isDirty && (
                   <div className="setup-next">
-                    <Button variant="primary" onClick={() => onNavigate('auto-organize', 'run')}>前往自动整理</Button>
+                    <Button variant="primary" onClick={() => onNavigate('organize', 'run')}>
+                      前往整理中心
+                    </Button>
                   </div>
                 )}
               </>
-            ) : (
-              renderSectionPlaceholder()
-            )}
-          </section>
-
-          <section
-            id="sec-engine"
-            className="settings-section-anchor"
-            aria-label="整理计划"
-            hidden={activeAnchor !== 'sec-engine'}
-          >
-            {config ? (
-              <div className="settings-grid-2">
-                <Panel>
-                  <EngineCoreSection config={config} onChange={setConfig} />
-                </Panel>
-                <div className="settings-col">
-                  <Panel>
-                    <EnginePolicySection config={config} onChange={setConfig} />
-                  </Panel>
-                  <Panel>
-                    <EngineReplacementSection config={config} onChange={setConfig} />
-                  </Panel>
-                  <Panel>
-                    <EngineDeadlinkSection config={config} onChange={setConfig} />
-                  </Panel>
-                </div>
-              </div>
-            ) : (
-              renderSectionPlaceholder()
-            )}
-          </section>
-
-          <section
-            id="sec-media"
-            className="settings-section-anchor"
-            aria-label="封面与资料"
-            hidden={activeAnchor !== 'sec-media'}
-          >
-            {versionInfo && !versionInfo.ffmpeg_available && (
-              <Badge variant="warn">未检测到 FFmpeg，无法从视频提取封面</Badge>
-            )}
-            {config ? (
-              <div className="settings-grid-2">
-                <Panel>
-                  <MediaArtworkSection config={config} onChange={setConfig} />
-                  <Divider />
-                  <MediaSubtitleSection
-                    config={config}
-                    opensubtitlesApiKeyInput={secrets.opensubtitlesApiKey}
-                    onChange={setConfig}
-                    onOpensubtitlesApiKeyChange={(opensubtitlesApiKey) =>
-                      setSecrets((s) => ({ ...s, opensubtitlesApiKey }))
-                    }
-                  />
-                </Panel>
-                <div className="settings-col">
-                  <Panel>
-                    <MediaCoverSection
-                      config={config}
-                      capturePercentsText={capturePercentsText}
-                      ffmpegAvailable={Boolean(versionInfo?.ffmpeg_available)}
-                      onChange={setConfig}
-                      onCapturePercentsChange={setCapturePercentsText}
-                    />
-                  </Panel>
-                  <Panel>
-                    <MediaAiSection
-                      config={config}
-                      aiApiKeyInput={secrets.aiApiKey}
-                      onChange={setConfig}
-                      onAiApiKeyChange={(aiApiKey) =>
-                        setSecrets((s) => ({ ...s, aiApiKey }))
-                      }
-                    />
-                  </Panel>
-                </div>
-              </div>
             ) : (
               renderSectionPlaceholder()
             )}
@@ -899,9 +654,20 @@ export function SettingsPage({
           </section>
 
           <section
+            id="sec-appearance"
+            hidden={activeAnchor !== 'sec-appearance'}
+            className="settings-section-anchor"
+            aria-label="主题与外观"
+          >
+            <Panel>
+              <AppearanceSection controller={appearance} />
+            </Panel>
+          </section>
+
+          <section
             id="sec-system"
             className="settings-section-anchor"
-            aria-label="账号与更新"
+            aria-label="账号与版本"
             hidden={activeAnchor !== 'sec-system'}
           >
             <div className="settings-grid-2">
@@ -925,16 +691,6 @@ export function SettingsPage({
                 </Block>
               </Panel>
             </div>
-          </section>
-          <section
-            id="sec-appearance"
-            hidden={activeAnchor !== 'sec-appearance'}
-            className="settings-section-anchor"
-            aria-label="外观与主题"
-          >
-            <Panel>
-              <AppearanceSection controller={appearance} />
-            </Panel>
           </section>
         </div>
       </div>

@@ -8,8 +8,8 @@ import type {
   BackfillSummary,
   DiagnosticsResponse,
   NavPage,
+  NavSubTab,
   ScrapeJob,
-  SettingsTabId,
 } from '../../types/api';
 
 interface Probe {
@@ -19,7 +19,7 @@ interface Probe {
   tone: string;
   meta: string;
   actionRoute?: NavPage;
-  actionTab?: SettingsTabId;
+  actionTab?: NavSubTab | string;
   actionLabel?: string;
 }
 
@@ -91,7 +91,7 @@ function buildProbes(d: DiagnosticsResponse): Probe[] {
               : 'b-danger',
         meta: d.emby.message || '',
         actionRoute: 'settings',
-        actionTab: 'emby',
+        actionTab: 'notify',
         actionLabel: 'Emby 设置',
       }
     : {
@@ -101,7 +101,7 @@ function buildProbes(d: DiagnosticsResponse): Probe[] {
         tone: '',
         meta: '',
         actionRoute: 'settings',
-        actionTab: 'emby',
+        actionTab: 'notify',
         actionLabel: 'Emby 设置',
       };
 
@@ -124,8 +124,8 @@ function buildProbes(d: DiagnosticsResponse): Probe[] {
               ? 'b-ok'
               : 'b-danger',
         meta: join(ms(d.tpdb.latency_ms), d.tpdb.message || '欧美影片资料'),
-        actionRoute: 'settings',
-        actionTab: 'storage',
+        actionRoute: 'scraper',
+        actionTab: 'sources',
         actionLabel: '资料源设置',
       }
     : null;
@@ -156,8 +156,8 @@ function buildProbes(d: DiagnosticsResponse): Probe[] {
         ms(d.scraper.latency_ms),
         d.scraper.message,
       ),
-      actionRoute: 'settings',
-      actionTab: 'storage',
+      actionRoute: 'scraper',
+      actionTab: 'sources',
       actionLabel: '刮削设置',
     },
     {
@@ -165,8 +165,8 @@ function buildProbes(d: DiagnosticsResponse): Probe[] {
       label: '翻译引擎',
       ...translatorBadge,
       meta: join(d.translator.provider, d.translator.target_lang, d.translator.message),
-      actionRoute: 'settings',
-      actionTab: 'storage',
+      actionRoute: 'scraper',
+      actionTab: 'translate',
       actionLabel: '翻译设置',
     },
     {
@@ -179,8 +179,8 @@ function buildProbes(d: DiagnosticsResponse): Probe[] {
         d.openapi.allow_organize_submit ? '允许触发整理' : '仅元数据查询',
         d.openapi.webhook_configured ? '已配置回调' : '',
       ),
-      actionRoute: 'settings',
-      actionTab: 'storage',
+      actionRoute: 'scraper',
+      actionTab: 'openapi',
       actionLabel: 'Open API',
     },
     ...(tpdbProbe ? [tpdbProbe] : []),
@@ -190,7 +190,7 @@ function buildProbes(d: DiagnosticsResponse): Probe[] {
       badge: d.ffmpeg.ok ? '就绪' : '不可用',
       tone: d.ffmpeg.ok ? 'b-ok' : 'b-danger',
       meta: d.ffmpeg.message,
-      actionRoute: 'settings',
+      actionRoute: 'scraper',
       actionTab: 'media',
       actionLabel: '封面设置',
     },
@@ -199,7 +199,7 @@ function buildProbes(d: DiagnosticsResponse): Probe[] {
       label: 'AI 助手',
       ...aiBadge,
       meta: join(d.ai.model, d.ai.message),
-      actionRoute: 'settings',
+      actionRoute: 'scraper',
       actionTab: 'media',
       actionLabel: 'AI 设置',
     },
@@ -214,8 +214,8 @@ function buildProbes(d: DiagnosticsResponse): Probe[] {
         d.scheduler.last_run_at ? `上次 ${formatShortTime(d.scheduler.last_run_at)}` : '',
         d.scheduler.next_run_at ? `下次 ${formatShortTime(d.scheduler.next_run_at)}` : '',
       ),
-      actionRoute: 'settings',
-      actionTab: 'engine',
+      actionRoute: 'organize',
+      actionTab: 'schedule',
       actionLabel: '整理计划',
     },
   ];

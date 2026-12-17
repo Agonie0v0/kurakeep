@@ -168,7 +168,15 @@ function FieldTracesBlock({ traces }: { traces: FieldTrace[] }) {
   );
 }
 
-function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: string) => void }) {
+export interface ScraperSearchLabProps {
+  onNavigate?: (page: NavPage, subTab?: string) => void;
+  embedded?: boolean;
+}
+
+export function ScraperSearchLab({
+  onNavigate,
+  embedded = false,
+}: ScraperSearchLabProps) {
   const toast = useToast();
   const [searchMode, setSearchMode] = useState<'query' | 'url'>('query');
   const [query, setQuery] = useState('');
@@ -312,11 +320,11 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
   return (
     <div
       className="stitch-lab-split"
-      role="tabpanel"
-      aria-labelledby="lab-tab-search"
+      role={embedded ? undefined : 'tabpanel'}
+      aria-labelledby={embedded ? undefined : 'lab-tab-search'}
       data-testid="lab-search"
     >
-      <Panel title="多源刮削实验室" className="stitch-lab-panel">
+      <Panel title="番号 / URL 多源直搜" className="stitch-lab-panel">
         <Stack gap="2">
           <InlineRow justify="between" gap="2" wrap>
             <Segmented
@@ -428,12 +436,12 @@ function SearchTab({ onNavigate }: { onNavigate?: (page: NavPage, subTab?: strin
                   type="button"
                   className="btn btn-sm"
                   onClick={() => {
-                    if (onNavigate) onNavigate('settings', 'storage');
-                    else window.location.hash = '#/settings?tab=storage';
+                    if (onNavigate) onNavigate('scraper', 'sources');
+                    else window.location.hash = '#/scraper?tab=sources';
                   }}
                 >
                   <Settings2 size={13} aria-hidden="true" />
-                  前往设置
+                  前往多源配置
                 </button>
               ) : (
                 <button
@@ -682,7 +690,7 @@ export function ScraperLabPage({
         ]}
       />
       {currentTab === 'sandbox' ? <SandboxTestTab /> : null}
-      {currentTab === 'search' ? <SearchTab onNavigate={onNavigate} /> : null}
+      {currentTab === 'search' ? <ScraperSearchLab onNavigate={onNavigate} /> : null}
       {currentTab === 'replay' ? (
         <ReplayTab draftWords={draftWords} onNavigate={onNavigate} />
       ) : null}

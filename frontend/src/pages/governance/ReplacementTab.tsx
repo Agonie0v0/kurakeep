@@ -10,7 +10,9 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Save,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -40,12 +42,14 @@ import type {
   MediaDetail,
   MediaItem,
   NavPage,
+  ReplacementConfig,
   ReplacementMoveEntry,
   ReplacementPlan,
   ReplacementRecord,
   ReplacementVersion,
   ReplacementVideoFile,
 } from '../../types/api';
+import { DEFAULT_REPLACEMENT_CONFIG } from '../settings/EngineSection';
 import { getErrorMessage } from './shared';
 
 export interface ReplacementTabProps {
@@ -464,6 +468,59 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
   const [restoring, setRestoring] = useState(false);
   const recordsReqSeq = useRef(0);
 
+  // 内联洗版与画质策略配置
+  const [policyOpen, setPolicyOpen] = useState(false);
+  const [policyLoading, setPolicyLoading] = useState(false);
+  const [policyError, setPolicyError] = useState('');
+  const [policySaving, setPolicySaving] = useState(false);
+  const [policyBaseline, setPolicyBaseline] = useState<ReplacementConfig | null>(null);
+  const [policyDraft, setPolicyDraft] = useState<ReplacementConfig | null>(null);
+
+  const loadPolicy = useCallback(async () => {
+    setPolicyLoading(true);
+    setPolicyError('');
+    try {
+      const cfg = await api.getConfig();
+      const merged: ReplacementConfig = {
+        ...DEFAULT_REPLACEMENT_CONFIG,
+        ...(cfg.replacement ?? {}),
+      };
+      setPolicyBaseline(merged);
+      setPolicyDraft(merged);
+    } catch (err) {
+      const msg = getErrorMessage(err) ?? '读取洗版策略失败';
+      setPolicyError(msg);
+      toast.error('读取洗版策略失败', msg);
+    } finally {
+      setPolicyLoading(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    if (policyOpen && !policyBaseline && !policyLoading && !policyError) {
+      void loadPolicy();
+    }
+  }, [policyOpen, policyBaseline, policyLoading, policyError, loadPolicy]);
+
+  const handleSavePolicy = async () => {
+    if (!policyDraft || policySaving) return;
+    setPolicySaving(true);
+    try {
+      const updated = await api.updateConfig({ replacement: policyDraft });
+      const merged: ReplacementConfig = {
+        ...DEFAULT_REPLACEMENT_CONFIG,
+        ...(updated.replacement ?? policyDraft),
+      };
+      setPolicyBaseline(merged);
+      setPolicyDraft(merged);
+      toast.success('洗版与画质策略已保存');
+    } catch (err) {
+      toast.error('保存洗版策略失败', getErrorMessage(err));
+    } finally {
+      setPolicySaving(false);
+    }
+  };
+
   const searchMediaItems = useCallback(
     async (qText = mediaQuery) => {
       setMediaSearching(true);
@@ -805,13 +862,198 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
       <Panel
         title="洗版对比预览"
         actions={
-          onNavigate ? (
-            <Button size="sm" variant="ghost" onClick={() => onNavigate('settings', 'engine')}>
-              洗版策略设置
+          <Cluster gap="2">
+            {onNavigate ? (
+              <Button size="sm" variant="ghost" onClick={() => onNavigate('scraper', 'media')}>
+                输出与命名规则
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant={policyOpen ? 'primary' : 'ghost'}
+              aria-expanded={policyOpen}
+              data-testid="replacement-policy-toggle"
+              onClick={() => setPolicyOpen((v) => !v)}
+            >
+              <SlidersHorizontal size={13} aria-hidden="true" />
+              洗版与画质策略
+              {policyOpen ? (
+                <ChevronUp size={13} aria-hidden="true" />
+              ) : (
+                <ChevronDown size={13} aria-hidden="true" />
+              )}
             </Button>
-          ) : undefined
+          </Cluster>
         }
       >
+        {policyOpen ? (
+          <div className="pro-surface-box u-mb-3" data-testid="replacement-policy-drawer">
+            <InlineRow justify="between" wrap gap="2">
+              <Stack gap="0">
+                <strong className="t-section">洗版与画质策略</strong>
+                <span className="t-meta">高画质或带中字版本入库时，将旧版安全移入回收站并支持一键恢复。</span>
+              </Stack>
+              <Cluster gap="2">
+                {policyBaseline && policyDraft ? (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={policySaving}
+                      onClick={() => setPolicyDraft(policyBaseline)}
+                    >
+                      重置
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      loading={policySaving}
+                      data-testid="replacement-policy-save"
+                      onClick={() => void handleSavePolicy()}
+                    >
+                      <Save size={13} aria-hidden="true" />
+                      保存策略
+                    </Button>
+                  </>
+                ) : null}
+              </Cluster>
+            </InlineRow>
+
+            {policyError ? (
+              <Callout
+                tone="danger"
+                role="alert"
+                actions={
+                  <Button size="sm" onClick={() => void loadPolicy()}>
+                    重试
+                  </Button>
+                }
+              >
+                {policyError}
+              </Callout>
+            ) : policyLoading || !policyDraft ? (
+              <Stack gap="2">
+                <Skeleton size="row" width="full" />
+                <Skeleton size="row" width="80" />
+              </Stack>
+            ) : (
+              <Stack gap="3">
+                <div className="switch-grid-2">
+                  <Toggle
+                    checked={policyDraft.enabled}
+                    onChange={(v) => setPolicyDraft({ ...policyDraft, enabled: v })}
+                    label="启用智能洗版"
+                    ariaLabel="启用智能洗版"
+                  />
+                  <Toggle
+                    checked={policyDraft.auto_replace}
+                    onChange={(v) => setPolicyDraft({ ...policyDraft, auto_replace: v })}
+                    label="符合规则自动替换"
+                    description="关闭时仅生成对比计划，需人工确认执行"
+                    ariaLabel="符合规则自动替换"
+                  />
+                  <Toggle
+                    checked={policyDraft.prefer_subtitle}
+                    onChange={(v) => setPolicyDraft({ ...policyDraft, prefer_subtitle: v })}
+                    label="中字优先"
+                    description="同分辨率或高权重场景下优先保留中字版本"
+                    ariaLabel="中字优先"
+                  />
+                  <Toggle
+                    checked={policyDraft.link_strm_original}
+                    onChange={(v) => setPolicyDraft({ ...policyDraft, link_strm_original: v })}
+                    label="STRM 关联原文件保护"
+                    description="防止替换 STRM 时误移底层源视频"
+                    ariaLabel="STRM 关联原文件保护"
+                  />
+                </div>
+
+                <div className="stitch-review-form-2">
+                  <label className="kk-field">
+                    <span className="t-label">画质优先级（高到低，逗号分隔）</span>
+                    <input
+                      type="text"
+                      className="input is-sm mono"
+                      value={(policyDraft.quality_order ?? []).join(', ')}
+                      placeholder="8K, 4K, 2K, 1080P, 720P, SD"
+                      onChange={(e) =>
+                        setPolicyDraft({
+                          ...policyDraft,
+                          quality_order: e.target.value
+                            .split(/[,，\s]+/)
+                            .map((s) => s.trim().toUpperCase())
+                            .filter(Boolean),
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="kk-field">
+                    <span className="t-label">同画质体积增益阈值 (%)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={500}
+                      className="input is-sm mono tnum"
+                      value={policyDraft.min_size_gain_pct}
+                      onChange={(e) =>
+                        setPolicyDraft({
+                          ...policyDraft,
+                          min_size_gain_pct: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="kk-field">
+                    <span className="t-label">洗版回收站目录</span>
+                    <input
+                      type="text"
+                      className="input is-sm mono"
+                      value={policyDraft.recycle_dir}
+                      placeholder=".kurakeep_recycle"
+                      onChange={(e) => setPolicyDraft({ ...policyDraft, recycle_dir: e.target.value })}
+                    />
+                  </label>
+                  <label className="kk-field">
+                    <span className="t-label">回收站保留天数</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      className="input is-sm mono tnum"
+                      value={policyDraft.retention_days}
+                      onChange={(e) =>
+                        setPolicyDraft({
+                          ...policyDraft,
+                          retention_days: Math.max(1, Number(e.target.value) || 1),
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+
+                <label className="kk-field">
+                  <span className="t-label">免洗版白名单番号（逗号分隔，命中后不自动替换）</span>
+                  <input
+                    type="text"
+                    className="input is-sm mono"
+                    value={(policyDraft.whitelist_numbers ?? []).join(', ')}
+                    placeholder="SSIS-001, IPZZ-100"
+                    onChange={(e) =>
+                      setPolicyDraft({
+                        ...policyDraft,
+                        whitelist_numbers: e.target.value
+                          .split(/[,，\s]+/)
+                          .map((s) => s.trim().toUpperCase())
+                          .filter(Boolean),
+                      })
+                    }
+                  />
+                </label>
+              </Stack>
+            )}
+          </div>
+        ) : null}
+
         <div className="gov-replace-grid">
           {/* 现有库内版本 */}
           <div className="gov-replace-col">

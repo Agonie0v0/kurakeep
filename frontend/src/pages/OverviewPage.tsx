@@ -1,9 +1,9 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import {
   Activity, ArrowRight, ArrowUpRight, ChevronRight,
-  Clapperboard, Cloud, Download, FileCheck2, FolderOpen, HardDrive,
-  HeartPulse, Library, ListChecks, Pencil, Play, Plus, RefreshCw,
-  ScanEye, Square, Timer, Workflow,
+  Clapperboard, Cloud, Download, FileCheck2, FlaskConical, FolderOpen, HardDrive,
+  HeartPulse, Inbox, Library, ListChecks, Pencil, Play, Plus, Radar, RefreshCw,
+  ScanEye, ShieldCheck, Sparkles, Square, Tags, Timer, Workflow,
   type LucideIcon,
 } from 'lucide-react';
 import { Button, Callout, Modal, ProgressBar, Skeleton } from '../components/ui';
@@ -61,7 +61,7 @@ function EngineBanner({ status, panel, onPreview, onConfirmRun, onCancelRun, onN
               {status.processed} / {status.total || '—'}
             </div>
           ) : configured && (showNext || last_run_at) ? (
-            <button className="organize-status" onClick={() => onNavigate('auto-organize', showNext ? 'schedule' : 'runs')}>
+            <button className="organize-status" onClick={() => onNavigate('organize', showNext ? 'schedule' : 'runs')}>
               {showNext ? '下次整理 ' + formatShortTime(next_run_at) : '上次整理 ' + formatShortTime(last_run_at)}
               <ChevronRight />
             </button>
@@ -69,7 +69,7 @@ function EngineBanner({ status, panel, onPreview, onConfirmRun, onCancelRun, onN
           <div className="organize-actions">
             {running ? (
               <>
-                <Button variant="primary" onClick={() => onNavigate('auto-organize', 'run')}>查看进度<ArrowRight /></Button>
+                <Button variant="primary" onClick={() => onNavigate('organize', 'run')}>查看进度<ArrowRight /></Button>
                 <Button variant="danger" data-testid="overview-cancel-run" loading={busy} onClick={() => void run(onCancelRun)}>
                   <Square />停止
                 </Button>
@@ -84,20 +84,20 @@ function EngineBanner({ status, panel, onPreview, onConfirmRun, onCancelRun, onN
                 </Button>
               </>
             ) : hasDrive ? (
-              <Button variant="primary" data-testid="overview-goto-auto-organize" onClick={() => onNavigate('auto-organize', 'routes')}>
+              <Button variant="primary" data-testid="overview-goto-auto-organize" onClick={() => onNavigate('organize', 'routes')}>
                 <FolderOpen />设置整理目录
               </Button>
             ) : (
               <Button variant="primary" onClick={() => onNavigate('settings', 'storage')}><Cloud />连接云盘</Button>
             )}
-            <Button data-testid="overview-article" onClick={() => onNavigate('article')}>
-              <Workflow />Article 联动
+            <Button data-testid="overview-goto-scraper" onClick={() => onNavigate('scraper', 'sources')}>
+              <Radar />刮削中心
             </Button>
           </div>
         </div>
       </section>
       {status.last_error && (
-        <Callout role="alert" tone="danger" actions={<Button size="sm" onClick={() => onNavigate('logs')}>查看日志</Button>}>
+        <Callout role="alert" tone="danger" actions={<Button size="sm" onClick={() => onNavigate('ops', 'logs')}>查看日志</Button>}>
           {status.last_error}
         </Callout>
       )}
@@ -111,22 +111,27 @@ function pageShortcut(page: CanonicalNavPage): Shortcut {
   return { name, icon, page };
 }
 
-// Browser preferences use array indices. Append new entries without reordering.
+// Browser preferences use array indices (0..12 preserved). Append new entries without reordering.
 const shortcuts: Shortcut[] = [
-  pageShortcut('inbox'),
+  { name: '手动整理', icon: Inbox, page: 'organize', tab: 'inbox' },
   { name: '新建下载', icon: Download, page: 'new' },
   pageShortcut('explorer'),
-  pageShortcut('governance'),
-  pageShortcut('naming'),
-  pageShortcut('sandbox'),
-  pageShortcut('auto-organize'),
-  pageShortcut('learning'),
-  pageShortcut('logs'),
-  { name: '备份与恢复', icon: HardDrive, page: 'health', tab: 'backup' },
-  { name: '整理计划', icon: Timer, page: 'auto-organize', tab: 'schedule' },
+  { name: '智能洗版', icon: ShieldCheck, page: 'maintenance', tab: 'replacement' },
+  { name: '识别词与命名', icon: Tags, page: 'rules', tab: 'words' },
+  { name: '编号测试', icon: FlaskConical, page: 'rules', tab: 'sandbox' },
+  pageShortcut('organize'),
+  { name: '别名学习', icon: Sparkles, page: 'rules', tab: 'learning' },
+  pageShortcut('ops'),
+  { name: '备份与恢复', icon: HardDrive, page: 'ops', tab: 'backup' },
+  { name: '整理计划', icon: Timer, page: 'organize', tab: 'schedule' },
   pageShortcut('settings'),
-  pageShortcut('article'),
+  { name: 'Article 联动', icon: Workflow, page: 'organize', tab: 'article' },
+  pageShortcut('scraper'),
+  pageShortcut('actors'),
+  pageShortcut('maintenance'),
 ];
+
+const DEFAULT_SHORTCUTS = [13, 0, 14, 15, 1, 2];
 
 const shortcutKey = 'kurakeep.shortcuts.v1';
 function loadShortcuts() {
@@ -135,7 +140,7 @@ function loadShortcuts() {
     if (Array.isArray(saved) && saved.length === 6 && new Set(saved).size === 6 &&
         saved.every(id => Number.isInteger(id) && shortcuts[id])) return saved as number[];
   } catch { /* Use the default order if storage is unavailable. */ }
-  return [0, 1, 2, 3, 4, 5];
+  return DEFAULT_SHORTCUTS;
 }
 
 function Shortcuts({ onNavigate, onNewOffline }: Pick<OverviewPageProps, 'onNavigate' | 'onNewOffline'>) {
@@ -156,7 +161,7 @@ function Shortcuts({ onNavigate, onNewOffline }: Pick<OverviewPageProps, 'onNavi
         {chosen.map(id => {
           const { name, icon: Icon, page, tab } = shortcuts[id]!;
           return <button key={id} onClick={() => page === 'new' ? onNewOffline() : onNavigate(page, tab)}
-            data-testid={page === 'inbox' ? 'overview-goto-manual-inbox' : undefined}>
+            data-testid={page === 'organize' && tab === 'inbox' ? 'overview-goto-manual-inbox' : undefined}>
             <span className={`tool-icon tint-${id % 6}`}><Icon /></span>{name}
           </button>;
         })}
@@ -168,7 +173,7 @@ function Shortcuts({ onNavigate, onNewOffline }: Pick<OverviewPageProps, 'onNavi
           <div className="tool-choices">
             {shortcuts.map(({ name, icon: Icon }, id) => {
               const picked = draft.includes(id);
-              return <button key={name} aria-pressed={picked} disabled={!picked && draft.length >= 6}
+              return <button key={id} aria-pressed={picked} disabled={!picked && draft.length >= 6}
                 onClick={() => setDraft(picked ? draft.filter(value => value !== id) : [...draft, id])}>
                 <Icon />{name}{picked && <span>{draft.indexOf(id) + 1}</span>}
               </button>;
@@ -276,7 +281,7 @@ function Services({ panel, onNavigate }: { panel: PanelResponse; onNavigate: Ove
       'settings',
       'storage',
     ],
-    [Clapperboard, '内置多源刮削', scraperStatus, scraperTone, 'settings', 'storage'],
+    [Clapperboard, '内置多源刮削', scraperStatus, scraperTone, 'scraper', 'sources'],
     [
       Activity,
       'Emby',
@@ -289,9 +294,9 @@ function Services({ panel, onNavigate }: { panel: PanelResponse; onNavigate: Ove
             : ''
         : '',
       'settings',
-      'emby',
+      'notify',
     ],
-    [FileCheck2, '补齐与刮削任务', backfillStatus, backfillTone, 'library', undefined],
+    [FileCheck2, '补齐与刮削任务', backfillStatus, backfillTone, 'maintenance', 'backfill'],
   ];
 
   return (
@@ -312,11 +317,11 @@ function Services({ panel, onNavigate }: { panel: PanelResponse; onNavigate: Ove
       ))}
       <div className="u-flex u-between u-items-center u-gap-2 u-mt-2">
         {diagnostics ? (
-          <button className="desk-link" onClick={() => onNavigate('health')}>
+          <button className="desk-link" onClick={() => onNavigate('ops', 'health')}>
             上次检查 {formatShortTime(diagnostics.checked_at)}<ArrowRight />
           </button>
         ) : (
-          <button className="desk-link" onClick={() => onNavigate('health')}>
+          <button className="desk-link" onClick={() => onNavigate('ops', 'health')}>
             系统体检<ArrowRight />
           </button>
         )}
@@ -348,8 +353,8 @@ function Queue({ panel, offlineTasks, onOpenReview, onNavigate }: Pick<OverviewP
   if (!panel) return null;
   const { pending, duplicates, deadlinks, emby, learn } = panel.counts;
   const alerts: [string, number, NavPage, string][] = [
-    ['重复文件', duplicates, 'governance', 'duplicates'], ['失效文件', deadlinks, 'governance', 'deadlinks'],
-    ['Emby 待同步', panel.emby_enabled ? emby : 0, 'governance', 'emby'], ['学习建议', learn, 'learning', 'learn'],
+    ['重复文件', duplicates, 'maintenance', 'cleanup'], ['失效文件', deadlinks, 'maintenance', 'cleanup'],
+    ['Emby 待同步', panel.emby_enabled ? emby : 0, 'maintenance', 'emby'], ['学习建议', learn, 'rules', 'learning'],
   ];
   const tasks = offlineTasks?.filter(isOfflineTaskActive).slice(0, 3) ?? [];
   if (!pending && !tasks.length && !alerts.some(([, count]) => count > 0)) return null;
@@ -358,7 +363,7 @@ function Queue({ panel, offlineTasks, onOpenReview, onNavigate }: Pick<OverviewP
       <header><h2>任务与提醒</h2>
         <div className="queue-links">
           {alerts.map(([name, count, page, tab]) => count > 0 && (
-            <button key={tab} onClick={() => onNavigate(page, tab)}>{name} {number.format(count)}<ChevronRight /></button>
+            <button key={name} onClick={() => onNavigate(page, tab)}>{name} {number.format(count)}<ChevronRight /></button>
           ))}
         </div>
       </header>
@@ -434,7 +439,7 @@ export function OverviewPage(props: OverviewPageProps) {
             ) : <div className="recent-empty">
               <Clapperboard />
               <strong>还没有入库记录</strong>
-              <button className="desk-link" onClick={() => onNavigate('inbox')}><Plus />手动整理</button>
+              <button className="desk-link" onClick={() => onNavigate('organize', 'inbox')}><Plus />手动整理</button>
             </div>}
           </section>
           <Services panel={panel} onNavigate={onNavigate} />

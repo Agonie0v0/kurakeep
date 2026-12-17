@@ -15,11 +15,12 @@ import './settings/setup.css';
 import '../styles/article.css';
 
 interface ArticlePageProps {
+  embedded?: boolean;
   onNavigate: (page: NavPage, tab?: string) => void;
   onRefreshAll: () => Promise<void>;
   onPreview: () => Promise<void>;
   running: boolean;
-  dirtyRef: RefObject<boolean>;
+  dirtyRef?: RefObject<boolean>;
 }
 
 function editable(config: PublicAppConfig) {
@@ -36,7 +37,7 @@ const sections = [
   ['article-library', '存放目录'],
 ] as const;
 
-export default function ArticlePage({ onNavigate, onRefreshAll, onPreview, running, dirtyRef }: ArticlePageProps) {
+export default function ArticlePage({ embedded = false, onNavigate, onRefreshAll, onPreview, running, dirtyRef }: ArticlePageProps) {
   const toast = useToast();
   const { setCategories } = useCategories();
   const [config, setConfig] = useState<PublicAppConfig>();
@@ -64,7 +65,7 @@ export default function ArticlePage({ onNavigate, onRefreshAll, onPreview, runni
   const dirty = Object.keys(patch).length > 0;
   useEffect(() => {
     if (!dirty) return;
-    dirtyRef.current = true;
+    if (dirtyRef) dirtyRef.current = true;
     const warn = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = true;
@@ -72,7 +73,7 @@ export default function ArticlePage({ onNavigate, onRefreshAll, onPreview, runni
     window.addEventListener('beforeunload', warn);
     return () => {
       window.removeEventListener('beforeunload', warn);
-      dirtyRef.current = false;
+      if (dirtyRef) dirtyRef.current = false;
     };
   }, [dirty, dirtyRef]);
 
@@ -116,9 +117,9 @@ export default function ArticlePage({ onNavigate, onRefreshAll, onPreview, runni
   }
 
   return (
-    <div className="article-page" data-testid="article-page">
-      <header className="article-head">
-        <h1>Article 联动</h1>
+    <div className={`article-page${embedded ? ' is-embedded' : ''}`} data-testid="article-page">
+      <header className={`article-head${embedded ? ' is-embedded' : ''}`}>
+        {!embedded ? <h1>Article 联动</h1> : <span className="t-meta">论坛 Article 分类联动规则与收件箱映射</span>}
         <div className="article-actions">
           {dirty ? (
             <Button size="sm" variant="ghost" disabled={saving} onClick={() => setDraft(editable(config))}>
@@ -163,7 +164,7 @@ export default function ArticlePage({ onNavigate, onRefreshAll, onPreview, runni
       </fieldset>
       <div className="article-plan">
         <span><Clock3 />{plan}</span>
-        <button onClick={() => onNavigate('auto-organize', 'schedule')}>整理计划<ArrowUpRight /></button>
+        <button onClick={() => onNavigate('organize', 'schedule')}>整理计划<ArrowUpRight /></button>
         <button onClick={() => onNavigate('review')}>待确认<ArrowUpRight /></button>
       </div>
       <DirPickerDialog open={Boolean(picker)} title={picker ? '选择' + picker.label : '选择目录'}
