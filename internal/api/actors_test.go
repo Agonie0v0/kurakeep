@@ -14,7 +14,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/db"
 )
 
-func TestProActorsCRUDConflictsMergeAvatarAndEmbySync(t *testing.T) {
+func TestActorsCRUDConflictsMergeAvatarAndEmbySync(t *testing.T) {
 	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {

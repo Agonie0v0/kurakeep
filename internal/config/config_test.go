@@ -28,7 +28,7 @@ func TestDefaultConfigAndWords(t *testing.T) {
 		t.Fatalf("marshal default config: %v", err)
 	}
 	if strings.Contains(string(raw), `"metatube"`) {
-		t.Fatalf("legacy metatube block must not be persisted: %s", raw)
+		t.Fatalf("unexpected legacy scraper block in default config: %s", raw)
 	}
 	if cfg.Jav.DirTemplate != "{actor}/{number} {title}" || cfg.Jav.FileTemplate != "{number}{suffix}{part}" {
 		t.Fatalf("unexpected Jav templates: %+v", cfg.Jav)
@@ -674,7 +674,7 @@ func TestDynamicCategoriesPresetsTPDBAndBidirectionalSync(t *testing.T) {
 	emptyStr := ""
 	cfg.ApplyUpdate(AppConfigPatch{
 		Categories: &[]CategoryConfig{
-			{ID: "jav", Name: "日区", Enabled: false, Pipeline: PipelineScrape, Scraper: legacyScraperMetaTube, InboxDir: "", LibraryDir: ""},
+			{ID: "jav", Name: "日区", Enabled: false, Pipeline: PipelineScrape, Scraper: legacyScraperConfigKey, InboxDir: "", LibraryDir: ""},
 			{ID: "western", Name: "欧美", Enabled: true, Pipeline: PipelineScrape, Scraper: ScraperTPDB, InboxDir: "/dl/western", LibraryDir: "/media/western"},
 		},
 		TPDB: &TPDBConfigPatch{APIKey: &emptyStr},
@@ -908,7 +908,7 @@ func TestV2ConfigLocalBackendArtworkSyncAndMigration(t *testing.T) {
 		}
 	}
 
-	// 3. Automatic migration from legacy MetaTube + AI + Cover JSON
+	// 3. Migrate v1 scraper, AI, TPDB, and cover settings from JSON.
 	legacyJSON := `{
 		"backend": "cd2",
 		"categories": [
@@ -948,16 +948,16 @@ func TestV2ConfigLocalBackendArtworkSyncAndMigration(t *testing.T) {
 	migrated.Normalize()
 
 	if migrated.Categories[0].Scraper != ScraperBuiltin {
-		t.Fatalf("expected legacy metatube category scraper mapped to builtin, got %q", migrated.Categories[0].Scraper)
+		t.Fatalf("expected legacy category scraper to map to builtin, got %q", migrated.Categories[0].Scraper)
 	}
 	if migrated.Scraper.TimeoutSec != 65 || migrated.Scraper.OnScrapeFail != OnScrapeFailSkip {
-		t.Fatalf("legacy metatube settings not migrated to Scraper: %+v", migrated.Scraper)
+		t.Fatalf("legacy scraper settings not migrated to Scraper: %+v", migrated.Scraper)
 	}
 	if !slices.Equal(migrated.Scraper.ProviderPriority, []string{"JAVDB", "FANZA"}) {
 		t.Fatalf("legacy ProviderPriority not migrated: %v", migrated.Scraper.ProviderPriority)
 	}
 	if !migrated.Translator.Enabled || migrated.Translator.APIKey != "sk-legacy-ai" || migrated.Translator.TargetLang != "zh-TW" || migrated.Translator.Model != "gpt-4o-mini" {
-		t.Fatalf("legacy AI/MetaTube settings not migrated to Translator: %+v", migrated.Translator)
+		t.Fatalf("legacy AI and scraper settings not migrated to Translator: %+v", migrated.Translator)
 	}
 	if !migrated.Scraper.Providers["TPDB"].Enabled || migrated.Scraper.Providers["TPDB"].APIKey != "tpdb-legacy-key" {
 		t.Fatalf("legacy TPDB settings not synced to Scraper.Providers[TPDB]: %+v", migrated.Scraper.Providers["TPDB"])
@@ -971,7 +971,7 @@ func TestV2ConfigLocalBackendArtworkSyncAndMigration(t *testing.T) {
 		t.Fatalf("marshal migrated config: %v", err)
 	}
 	if strings.Contains(string(reRaw), `"metatube"`) || strings.Contains(string(reRaw), "http://legacy:8080") {
-		t.Fatalf("legacy metatube block must not be re-persisted: %s", reRaw)
+		t.Fatalf("unexpected legacy scraper data in migrated config: %s", reRaw)
 	}
 	var reloaded AppConfig
 	if err := json.Unmarshal(reRaw, &reloaded); err != nil {

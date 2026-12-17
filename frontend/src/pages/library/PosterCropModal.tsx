@@ -206,7 +206,7 @@ export function PosterCropModal({
       open={open}
       onClose={saving ? undefined : onClose}
       title={`手动裁切海报 · ${title}`}
-      className="pro-modal-wide"
+      className="media-modal-wide"
       heading={
         <InlineRow gap="2" className="u-min-w-0">
           <Crop size={17} className="u-accent" aria-hidden="true" />
@@ -223,7 +223,7 @@ export function PosterCropModal({
             loading={saving}
             disabled={natSize.w <= 0}
             onClick={() => void handleSubmit()}
-            data-testid="pro-crop-submit"
+            data-testid="media-crop-submit"
           >
             应用裁切并生成 Poster / Thumb
           </Button>
@@ -267,7 +267,7 @@ export function PosterCropModal({
             </Button>
           </InlineRow>
 
-          <label className="pro-check-label">
+          <label className="media-check-label">
             <input
               type="checkbox"
               checked={lockRatio}
@@ -278,7 +278,7 @@ export function PosterCropModal({
         </InlineRow>
 
         <div className="u-flex u-justify-center">
-          <div className="pro-crop-stage">
+          <div className="media-crop-stage">
             {srcUrl ? (
               <img
                 ref={imgRef}
@@ -290,7 +290,7 @@ export function PosterCropModal({
             ) : null}
             {natSize.w > 0 ? (
               <div
-                className="pro-crop-box"
+                className="media-crop-box"
                 style={{
                   left: `${crop.x * scaleX}px`,
                   top: `${crop.y * scaleY}px`,
@@ -303,7 +303,7 @@ export function PosterCropModal({
                 onPointerCancel={endDrag}
               >
                 <div
-                  className="pro-crop-handle"
+                  className="media-crop-handle"
                   aria-label="调整裁切大小"
                   onPointerDown={(e) => startDrag('resize', e)}
                   onPointerMove={moveDrag}

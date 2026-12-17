@@ -1,13 +1,6 @@
-# KuraKeep 2.0 单容器编排配置
-# KuraKeep 2.0 已内置多源刮削引擎（FANZA / JavDB / JavBus / AVBASE / FC2 / MGS / 无码 / TPDB / StashDB / 本地 NFO）
-# 与 NFO / 海报 / 剧照生成管线，无需再部署独立的 metatube 容器或暴露 18219 端口。
-#
-# 【从 1.1.1 升级提示】
-# 1. 保留原有的 ./data:/data 持久化目录即可自动完成 SQLite v1 -> v2 数据库迁移。
-# 2. 升级后可停止并移除旧的 metatube 容器（例如：docker stop metatube && docker rm metatube），
-#    不再需要 ./metatube 目录或 18219 端口。
-# 3. 请在 Emby / Jellyfin 媒体库设置中停用依赖 18219 端口的 MetaTube 远程刮削插件，
-#    切换为优先读取本地 movie.nfo 与本地海报/背景图资产（poster.jpg / fanart.jpg）。
+# KuraKeep 单容器编排配置
+# 内置多源刮削、NFO、海报与剧照生成管线。
+# 保留 ./data:/data 持久化目录即可完成数据库和配置迁移。
 
 services:
   kurakeep:

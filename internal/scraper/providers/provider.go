@@ -1,4 +1,4 @@
-// Package providers contains the Provider interface of the KuraKeep 2.0 scraper
+// Package providers contains the Provider interface of the scraper
 // engine, shared HTTP/HTML helpers, a registry, and the built-in providers
 // (FANZA, JAVDB, JAVBUS, AVBASE, FC2, MGS, UNCENSORED, TPDB, STASHDB, LOCAL_NFO).
 //

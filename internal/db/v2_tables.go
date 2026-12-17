@@ -283,7 +283,7 @@ CREATE TABLE IF NOT EXISTS deleted_history_index (
 );
 `
 
-// initV2Tables creates all 12 KuraKeep 2.0 tables and their indexes.
+// initV2Tables creates the version 2 tables and their indexes.
 // Caller must own initialization (Open or connMu.Lock in ReplaceFromFile).
 func (d *DB) initV2Tables(ctx context.Context) error {
 	if _, err := d.sqlDB.ExecContext(ctx, v2SchemaSQL); err != nil {

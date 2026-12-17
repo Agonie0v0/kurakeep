@@ -887,7 +887,7 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
         }
       >
         {policyOpen ? (
-          <div className="pro-surface-box u-mb-3" data-testid="replacement-policy-drawer">
+          <div className="media-surface-box u-mb-3" data-testid="replacement-policy-drawer">
             <InlineRow justify="between" wrap gap="2">
               <Stack gap="0">
                 <strong className="t-section">洗版与画质策略</strong>

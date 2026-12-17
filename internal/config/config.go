@@ -33,8 +33,8 @@ const (
 	ScraperTPDB    = "tpdb"
 	ScraperStashDB = "stashdb"
 
-	// legacyScraperMetaTube is the v1.x category scraper id; it is migrated to ScraperBuiltin on load.
-	legacyScraperMetaTube = "metatube"
+	// v1 used the same key for the scraper settings block and the category scraper ID.
+	legacyScraperConfigKey = "metatube"
 
 	MatchBuiltinNone    = ""
 	MatchBuiltinJav     = "jav_number"
@@ -124,9 +124,9 @@ type AppConfig struct {
 	jsonMigrated bool
 }
 
-// legacyMetaTubeImport is the v1.x `"metatube": {...}` config block. It is only read while
-// decoding old DB/backup/import JSON and migrated into Scraper/Translator; it is never persisted.
-type legacyMetaTubeImport struct {
+// legacyScraperImport holds v1 scraper settings while decoding stored or imported JSON.
+// Migration copies the relevant fields into Scraper and Translator.
+type legacyScraperImport struct {
 	Enabled          bool     `json:"enabled"`
 	BaseURL          string   `json:"base_url"`
 	Token            string   `json:"token"`
@@ -772,7 +772,7 @@ func (c AppConfig) RedactedCopy() AppConfig {
 	return out
 }
 
-// UnmarshalJSON decodes AppConfig and migrates legacy v1 MetaTube/AI/Cover settings when 2.0 fields are absent.
+// UnmarshalJSON decodes AppConfig and migrates legacy v1 scraper, AI, and cover settings.
 func (c *AppConfig) UnmarshalJSON(data []byte) error {
 	type rawAppConfig AppConfig
 	if err := json.Unmarshal(data, (*rawAppConfig)(c)); err != nil {
@@ -784,10 +784,10 @@ func (c *AppConfig) UnmarshalJSON(data []byte) error {
 			raw, ok := keys[k]
 			return ok && len(raw) > 0 && string(raw) != "null"
 		}
-		var legacy *legacyMetaTubeImport
-		if has("metatube") {
-			legacy = &legacyMetaTubeImport{}
-			if err := json.Unmarshal(keys["metatube"], legacy); err != nil {
+		var legacy *legacyScraperImport
+		if has(legacyScraperConfigKey) {
+			legacy = &legacyScraperImport{}
+			if err := json.Unmarshal(keys[legacyScraperConfigKey], legacy); err != nil {
 				legacy = nil
 			}
 		}
@@ -1739,7 +1739,7 @@ func normalizeCategoryScraper(raw, pipeline, id string) string {
 		return ScraperNone
 	}
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case legacyScraperMetaTube, ScraperBuiltin:
+	case legacyScraperConfigKey, ScraperBuiltin:
 		return ScraperBuiltin
 	case ScraperTPDB:
 		return ScraperTPDB

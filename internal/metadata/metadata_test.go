@@ -204,7 +204,7 @@ func TestMovieJSONCompat(t *testing.T) {
 	for _, k := range []string{"original_number", "original_title", "translated_title", "original_summary", "translated_summary",
 		"tags", "poster_url", "hd_poster_url", "extra_fanart", "trailer_url", "source_ids", "field_traces", "locked_fields", "warnings"} {
 		if !strings.Contains(s, `"`+k+`"`) {
-			t.Errorf("2.0 key %q missing", k)
+			t.Errorf("extended metadata key %q missing", k)
 		}
 	}
 	// Legacy payload decodes cleanly.

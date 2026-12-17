@@ -252,7 +252,7 @@ export function BackfillView({
       : 0;
 
   return (
-    <div data-testid="pro-backfill-view">
+    <div data-testid="media-backfill-view">
       {/* 筛选与一键发起条 */}
       <div className="emby-toolbar">
         <InlineRow gap="2" wrap>
@@ -302,7 +302,7 @@ export function BackfillView({
           loading={launching}
           disabled={Boolean(progress?.running)}
           onClick={() => void handleRunBackfill()}
-          data-testid="pro-backfill-launch-btn"
+          data-testid="media-backfill-launch-btn"
         >
           <Play size={13} aria-hidden="true" />
           一键补齐所选缺失资产
@@ -312,7 +312,7 @@ export function BackfillView({
       {/* 缺失资源概览卡片 */}
       <div className="library-filters u-grid u-gap-4">
         {loadingSummary && !summary ? (
-          <div className="pro-missing-grid">
+          <div className="media-missing-grid">
             {Array.from({ length: 7 }, (_, i) => (
               <Skeleton key={i} size="card" />
             ))}
@@ -329,7 +329,7 @@ export function BackfillView({
               <span className="t-meta">点击下方卡片可勾选/取消需要补齐的类型</span>
             </InlineRow>
 
-            <div className="pro-missing-grid" data-testid="pro-missing-cards">
+            <div className="media-missing-grid" data-testid="media-missing-cards">
               {ASSET_KINDS.map(({ key, label }) => {
                 const cnt = summary.missing_by_kind[key] ?? 0;
                 const active = selectedKinds.includes(key);
@@ -338,8 +338,8 @@ export function BackfillView({
                     key={key}
                     role="button"
                     tabIndex={0}
-                    className={`pro-missing-card${active ? ' is-active' : ''}`}
-                    data-testid={`pro-missing-card-${key}`}
+                    className={`media-missing-card${active ? ' is-active' : ''}`}
+                    data-testid={`media-missing-card-${key}`}
                     onClick={() => toggleKind(key)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -357,7 +357,7 @@ export function BackfillView({
                         aria-label={`选择补齐 ${label}`}
                       />
                     </div>
-                    <div className="pro-missing-count">{cnt}</div>
+                    <div className="media-missing-count">{cnt}</div>
                     {onOpenMissingKind && cnt > 0 ? (
                       <button
                         type="button"
@@ -379,7 +379,7 @@ export function BackfillView({
         ) : null}
 
         {/* 补齐参数与实时进度 */}
-        <div className="pro-surface-box">
+        <div className="media-surface-box">
           <InlineRow gap="3" wrap>
             <InlineRow gap="1">
               <label className="t-meta" htmlFor="backfill-limit">
@@ -414,7 +414,7 @@ export function BackfillView({
           </InlineRow>
 
           {progress && (progress.running || progress.total > 0) ? (
-            <div className="u-grid u-gap-2" data-testid="pro-backfill-progress">
+            <div className="u-grid u-gap-2" data-testid="media-backfill-progress">
               <ProgressBar
                 value={pct}
                 tone={progress.failed > 0 ? 'warn' : 'ok'}
@@ -466,7 +466,7 @@ export function BackfillView({
             compact
           />
         ) : (
-          <TableWrap data-testid="pro-scrape-jobs-table">
+          <TableWrap data-testid="media-scrape-jobs-table">
             <table className="tbl">
               <thead>
                 <tr>
@@ -542,7 +542,7 @@ export function BackfillView({
                                 loading={retryingJobId === j.id}
                                 disabled={retryingJobId !== null}
                                 onClick={() => void handleRetryJob(j.id)}
-                                data-testid={`pro-retry-job-${j.id}`}
+                                data-testid={`media-retry-job-${j.id}`}
                               >
                                 <RotateCcw size={13} aria-hidden="true" />
                                 重试失败步骤
@@ -554,7 +554,7 @@ export function BackfillView({
                       {isExpanded && parsed ? (
                         <tr>
                           <td colSpan={8}>
-                            <div className="pro-trace-detail">
+                            <div className="media-trace-detail">
                               <InlineRow gap="2" wrap>
                                 {Object.entries(parsed.steps).map(([stepName, stepStatus]) => (
                                   <Badge

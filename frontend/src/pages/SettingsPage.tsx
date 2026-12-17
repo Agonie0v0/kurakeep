@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowRight, Radar, RotateCcw, Save, ShieldCheck, Zap } from 'lucide-react';
+import { RotateCcw, Save } from 'lucide-react';
 import { DirPickerDialog } from '../components/DirPickerDialog';
 import { useToast } from '../components/Toast';
 import { UpdateSettings } from '../components/UpdateSettings';
@@ -423,10 +423,7 @@ export function SettingsPage({
       className={`settings-anchor-page${isDirty ? ' is-dirty' : ''}`}
       data-testid="settings-page"
     >
-      <PageHeader
-        title="系统设置"
-        meta="云盘连接与分类目录、通知与 Emby、外观主题与账号安全"
-      />
+      <PageHeader title="系统设置" />
 
       <div className="settings-layout">
         <nav className="settings-anchor-nav" aria-label="设置分区">
@@ -520,53 +517,20 @@ export function SettingsPage({
                 </Panel>
 
                 {onNavigate ? (
-                  <div className="settings-grid-2" data-testid="settings-pro-links">
-                    <Panel title="刮削与媒体输出">
-                      <p className="t-meta u-m-0">
-                        多源刮削优先级、字段级融合、AI 翻译、封面/NFO/水印与 OpenAPI 已独立为「刮削中心」。
-                      </p>
-                      <InlineRow gap="2" wrap>
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          onClick={() => onNavigate('scraper', 'sources')}
-                        >
-                          <Radar size={14} aria-hidden="true" />
-                          前往刮削中心
-                          <ArrowRight size={13} aria-hidden="true" />
-                        </Button>
-                        <Button
-                          size="sm"
-                          onClick={() => onNavigate('scraper', 'media')}
-                        >
-                          输出与水印
-                        </Button>
-                      </InlineRow>
-                    </Panel>
-                    <Panel title="整理计划与洗版策略">
-                      <p className="t-meta u-m-0">
-                        定时调度与风控已并入「整理中心」，智能洗版策略与缺失补齐请前往「补齐与洗版」。
-                      </p>
-                      <InlineRow gap="2" wrap>
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          onClick={() => onNavigate('maintenance', 'replacement')}
-                        >
-                          <ShieldCheck size={14} aria-hidden="true" />
-                          补齐与洗版
-                          <ArrowRight size={13} aria-hidden="true" />
-                        </Button>
-                        <Button
-                          size="sm"
-                          onClick={() => onNavigate('organize', 'schedule')}
-                        >
-                          <Zap size={14} aria-hidden="true" />
-                          整理计划
-                        </Button>
-                      </InlineRow>
-                    </Panel>
-                  </div>
+                  <InlineRow gap="2" wrap data-testid="settings-shortcuts">
+                    <Button size="sm" onClick={() => onNavigate('scraper', 'sources')}>
+                      刮削中心
+                    </Button>
+                    <Button size="sm" onClick={() => onNavigate('scraper', 'media')}>
+                      输出与水印
+                    </Button>
+                    <Button size="sm" onClick={() => onNavigate('maintenance', 'replacement')}>
+                      智能洗版
+                    </Button>
+                    <Button size="sm" onClick={() => onNavigate('organize', 'schedule')}>
+                      定时计划
+                    </Button>
+                  </InlineRow>
                 ) : null}
 
                 {onNavigate && hasDriveAccess(config) && hasOrganizingFolders(config) && !isDirty && (

@@ -9,7 +9,7 @@ import (
 
 // providerApplies reports whether a provider is worth querying for a number of the given kind
 // ("fc2","heyzo","datecode","tokyohot","amateur","standard" or "" for free text).
-// It replaces the old MetaTube "boost / skipSpecialty" routing: studio-specific sources never see
+// It uses provider-specific routing so studio-specific sources never see
 // numbers that cannot exist there, which avoids wasted slow queries and false positives.
 func providerApplies(name, kind string, fingerprints bool) bool {
 	switch strings.ToUpper(name) {

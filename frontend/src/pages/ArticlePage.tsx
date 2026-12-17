@@ -119,7 +119,7 @@ export default function ArticlePage({ embedded = false, onNavigate, onRefreshAll
   return (
     <div className={`article-page${embedded ? ' is-embedded' : ''}`} data-testid="article-page">
       <header className={`article-head${embedded ? ' is-embedded' : ''}`}>
-        {!embedded ? <h1>Article 联动</h1> : <span className="t-meta">论坛 Article 分类联动规则与收件箱映射</span>}
+        {!embedded ? <h1>Article 联动</h1> : null}
         <div className="article-actions">
           {dirty ? (
             <Button size="sm" variant="ghost" disabled={saving} onClick={() => setDraft(editable(config))}>

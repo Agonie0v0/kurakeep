@@ -45,7 +45,7 @@ import type { EmbySummaryState } from './library/EmbyBrowserView';
 import { LIBRARY_PAGE_SIZE, LibraryPager } from './library/LibraryPager';
 import { useLibraryRequest } from './library/useLibraryRequest';
 import '../styles/emby-library.css';
-import '../styles/pro-media.css';
+import '../styles/media-library.css';
 
 const MediaIndexView = lazy(() =>
   import('./library/MediaIndexView').then((module) => ({
@@ -81,7 +81,7 @@ type SuffixFilter = '' | 'C' | 'U';
 type QualityFilter = '' | '4K' | '1080p' | '720p' | 'SD' | 'unknown';
 
 const LIBRARY_TABS: ReadonlyArray<SectionTabItem<LibraryTabId>> = [
-  { id: 'pro', label: 'Pro 海报墙' },
+  { id: 'posters', label: '海报墙' },
   { id: 'roots', label: '索引目录' },
   { id: 'emby', label: 'Emby 媒体库' },
   { id: 'history', label: '入库记录' },
@@ -255,9 +255,9 @@ export const LibraryPage = memo(function LibraryPage({
 }: LibraryPageProps) {
   const toast = useToast();
 
-  // 顶层 2.0 专业媒体库标签切换（支持 URL 深度同步）
+  // 媒体库标签切换（支持 URL 深度同步）
   const [localTab, setLocalTab] = useState<LibraryTabId>(
-    activeTab ?? (focusHistoryId ? 'history' : 'pro'),
+    activeTab ?? (focusHistoryId ? 'history' : 'posters'),
   );
   const currentTab: LibraryTabId = activeTab ?? localTab;
 
@@ -275,11 +275,11 @@ export const LibraryPage = memo(function LibraryPage({
     [onNavigate, onTabChange],
   );
 
-  const [proActorFilter, setProActorFilter] = useState(initialActor);
-  const [proQueryFilter, setProQueryFilter] = useState(initialQuery.trim());
-  const [proMissingKindFilter, setProMissingKindFilter] = useState(initialMissingKind);
-  const [proRefreshNonce, setProRefreshNonce] = useState(0);
-  const [proCountText, setProCountText] = useState('读取中…');
+  const [indexActorFilter, setIndexActorFilter] = useState(initialActor);
+  const [indexQueryFilter, setIndexQueryFilter] = useState(initialQuery.trim());
+  const [indexMissingKindFilter, setIndexMissingKindFilter] = useState(initialMissingKind);
+  const [indexRefreshNonce, setIndexRefreshNonce] = useState(0);
+  const [indexCountText, setIndexCountText] = useState('读取中…');
   const [rootsCountText, setRootsCountText] = useState('');
 
   // 入库记录与 Emby 视图模式
@@ -329,9 +329,9 @@ export const LibraryPage = memo(function LibraryPage({
   useEffect(() => {
     setActor(initialActor);
     setAppliedQuery(initialQuery.trim());
-    setProActorFilter(initialActor);
-    setProQueryFilter(initialQuery.trim());
-    setProMissingKindFilter(initialMissingKind);
+    setIndexActorFilter(initialActor);
+    setIndexQueryFilter(initialQuery.trim());
+    setIndexMissingKindFilter(initialMissingKind);
     setPage(1);
   }, [initialActor, initialQuery, initialMissingKind]);
 
@@ -528,7 +528,7 @@ export const LibraryPage = memo(function LibraryPage({
   const current = showingActors ? summary : history;
 
   function liveCountText() {
-    if (currentTab === 'pro') return proCountText;
+    if (currentTab === 'posters') return indexCountText;
     if (currentTab === 'roots') return rootsCountText;
     if (currentTab === 'emby') return embySummary.loading ? '读取中…' : embySummary.countText;
     if (current.loading) return '读取中…';
@@ -844,17 +844,17 @@ export const LibraryPage = memo(function LibraryPage({
                 ))}
               </div>
             ) : null}
-            {currentTab === 'history' || currentTab === 'emby' || currentTab === 'pro' ? (
+            {currentTab === 'history' || currentTab === 'emby' || currentTab === 'posters' ? (
               <Button
                 onClick={
-                  currentTab === 'pro'
-                    ? () => setProRefreshNonce((n) => n + 1)
+                  currentTab === 'posters'
+                    ? () => setIndexRefreshNonce((n) => n + 1)
                     : isLocal
                       ? refreshLocal
                       : () => setEmbyRefreshNonce((n) => n + 1)
                 }
                 disabled={
-                  currentTab === 'pro'
+                  currentTab === 'posters'
                     ? false
                     : isLocal
                       ? current.loading
@@ -880,30 +880,30 @@ export const LibraryPage = memo(function LibraryPage({
       <SectionTabs<LibraryTabId>
         id="library"
         label="媒体库功能模块"
-        className="pro-top-tabs"
+        className="media-top-tabs"
         tabs={LIBRARY_TABS}
         active={currentTab}
         onChange={handleTabChange}
       />
 
       <section className="panel emby-library-panel" tabIndex={-1} aria-label="浏览媒体库">
-        {currentTab === 'pro' ? (
+        {currentTab === 'posters' ? (
           <Suspense fallback={<SkeletonView view="posters" />}>
             <MediaIndexView
-              initialActor={proActorFilter}
-              initialQuery={proQueryFilter}
-              initialMissingKind={proMissingKindFilter}
-              refreshNonce={refreshNonce + proRefreshNonce}
+              initialActor={indexActorFilter}
+              initialQuery={indexQueryFilter}
+              initialMissingKind={indexMissingKindFilter}
+              refreshNonce={refreshNonce + indexRefreshNonce}
               onGoRoots={() => handleTabChange('roots')}
               onGoBackfill={() => onNavigate?.('maintenance', 'backfill')}
-              onCountTextChange={setProCountText}
+              onCountTextChange={setIndexCountText}
             />
           </Suspense>
         ) : currentTab === 'roots' ? (
           <Suspense fallback={<SkeletonView view="table" />}>
             <LibraryRootsView
               onCountTextChange={setRootsCountText}
-              onRootsChanged={() => setProRefreshNonce((n) => n + 1)}
+              onRootsChanged={() => setIndexRefreshNonce((n) => n + 1)}
             />
           </Suspense>
         ) : currentTab === 'emby' ? (

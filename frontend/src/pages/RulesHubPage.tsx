@@ -86,10 +86,7 @@ export function RulesHubPage({
 
   return (
     <div className="stack" data-testid="rules-hub-page">
-      <PageHeader
-        title="规则与测试"
-        meta="文件名解析沙盒、命名模板与去噪词表、学习建议与别名映射、来源黑名单及历史队列回放"
-      />
+      <PageHeader title="规则与测试" />
       <SectionTabs<RulesTabId>
         id="rules"
         label="规则与测试"

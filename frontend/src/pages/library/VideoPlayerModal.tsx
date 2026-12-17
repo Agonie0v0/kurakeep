@@ -55,7 +55,7 @@ export function VideoPlayerModal({
       open={open}
       onClose={onClose}
       title={`在线播放 · ${title}`}
-      className="pro-modal-wide"
+      className="media-modal-wide"
       heading={
         <InlineRow gap="2" className="u-min-w-0">
           <Film size={17} className="u-accent" aria-hidden="true" />
@@ -101,11 +101,11 @@ export function VideoPlayerModal({
 
           {transcode ? (
             <InlineRow gap="2">
-              <label className="t-meta" htmlFor="pro-player-seek">
+              <label className="t-meta" htmlFor="media-player-seek">
                 起始秒数
               </label>
               <input
-                id="pro-player-seek"
+                id="media-player-seek"
                 type="number"
                 min={0}
                 step={10}
@@ -157,8 +157,8 @@ export function VideoPlayerModal({
             controls
             autoPlay
             playsInline
-            className="pro-video-box"
-            data-testid="pro-video-player"
+            className="media-video-box"
+            data-testid="media-video-player"
             onError={() => {
               setStreamError(
                 transcode

@@ -56,7 +56,7 @@ import { VideoPlayerModal } from './VideoPlayerModal';
 
 type DetailTab = 'meta' | 'nfo' | 'artwork' | 'subtitles' | 'actions';
 
-/** 为 Pro Media 条目生成封面候选地址列表（本地艺术图 -> 历史封面 -> Emby 封面） */
+/** 为媒体条目生成封面候选地址列表（本地艺术图 -> 历史封面 -> Emby 封面） */
 export function mediaItemCoverSources(
   item: MediaItem,
   variant: 'poster' | 'backdrop',
@@ -125,8 +125,8 @@ function FieldLabelWithLockAndTrace({
 
   return (
     <div className="u-grid u-gap-1">
-      <div className="pro-field-head">
-        <div className="pro-field-head-left">
+      <div className="media-field-head">
+        <div className="media-field-head-left">
           {htmlFor ? (
             <label className="t-label" htmlFor={htmlFor}>
               {label}
@@ -137,7 +137,7 @@ function FieldLabelWithLockAndTrace({
           {trace?.provider ? (
             <button
               type="button"
-              className="pro-trace-pill"
+              className="media-trace-pill"
               title={trace.reason || `数据来源: ${trace.provider}`}
               onClick={() => setExpanded((v) => !v)}
             >
@@ -148,10 +148,10 @@ function FieldLabelWithLockAndTrace({
         </div>
         <button
           type="button"
-          className={`pro-lock-btn${isLocked ? ' is-locked' : ''}`}
+          className={`media-lock-btn${isLocked ? ' is-locked' : ''}`}
           aria-pressed={isLocked}
           aria-label={isLocked ? `解锁 ${label}` : `锁定 ${label}`}
-          data-testid={`pro-lock-${lockKey}`}
+          data-testid={`media-lock-${lockKey}`}
           onClick={() => onToggleLock(lockKey)}
         >
           {isLocked ? <Lock size={11} aria-hidden="true" /> : <Unlock size={11} aria-hidden="true" />}
@@ -160,7 +160,7 @@ function FieldLabelWithLockAndTrace({
       </div>
 
       {expanded && trace ? (
-        <div className="pro-trace-detail">
+        <div className="media-trace-detail">
           <div>
             来源：<strong className="mono">{trace.provider}</strong>
             {trace.reason ? ` (${trace.reason})` : ''}
@@ -496,8 +496,8 @@ export function MediaDetailDrawer({
       aria-label={heroTitle}
     >
       <aside
-        className="drawer pro-detail-drawer"
-        data-testid="pro-media-detail-drawer"
+        className="drawer media-detail-drawer"
+        data-testid="media-detail-drawer"
         onClick={(e) => e.stopPropagation()}
       >
         <button
@@ -505,20 +505,20 @@ export function MediaDetailDrawer({
           className="emby-drawer-close"
           onClick={onClose}
           aria-label="关闭详情"
-          data-testid="pro-drawer-close-btn"
+          data-testid="media-drawer-close-btn"
         >
           <X size={18} aria-hidden="true" />
         </button>
 
         <div className="emby-drawer-scroll">
           {loading && !detail ? (
-            <div className="pro-drawer-panel">
+            <div className="media-drawer-panel">
               <Skeleton size="hero" />
               <Skeleton size="row" />
               <Skeleton size="tall" />
             </div>
           ) : error && !detail ? (
-            <div className="pro-drawer-panel">
+            <div className="media-drawer-panel">
               <Callout
                 tone="danger"
                 icon={<AlertTriangle size={16} />}
@@ -540,7 +540,7 @@ export function MediaDetailDrawer({
                   sources={mediaItemCoverSources(item, 'backdrop', artBust)}
                   alt={heroTitle}
                   seed={item.number || String(item.id)}
-                  code={item.number || catMeta?.name || 'PRO'}
+                  code={item.number || catMeta?.name || '影片'}
                   variant="backdrop"
                   codeSize="xl"
                 />
@@ -553,7 +553,7 @@ export function MediaDetailDrawer({
                     sources={mediaItemCoverSources(item, 'poster', artBust)}
                     alt={heroTitle}
                     seed={item.number || String(item.id)}
-                    code={item.number || catMeta?.name || 'PRO'}
+                    code={item.number || catMeta?.name || '影片'}
                     variant="poster"
                     codeSize="sm"
                   />
@@ -600,7 +600,7 @@ export function MediaDetailDrawer({
                         setPlayerKind('feature');
                         setPlayerOpen(true);
                       }}
-                      data-testid="pro-play-feature-btn"
+                      data-testid="media-play-feature-btn"
                     >
                       <Play size={14} aria-hidden="true" />
                       播放正片
@@ -612,7 +612,7 @@ export function MediaDetailDrawer({
                           setPlayerKind('trailer');
                           setPlayerOpen(true);
                         }}
-                        data-testid="pro-play-trailer-btn"
+                        data-testid="media-play-trailer-btn"
                       >
                         <Play size={14} aria-hidden="true" />
                         预告片
@@ -652,9 +652,9 @@ export function MediaDetailDrawer({
               </div>
 
               {/* 抽屉内标签页 */}
-              <div className="pro-drawer-tabs">
+              <div className="media-drawer-tabs">
                 <SectionTabs
-                  id="pro-detail"
+                  id="media-detail"
                   label="媒体详情面板"
                   active={activeTab}
                   onChange={setActiveTab}
@@ -668,9 +668,9 @@ export function MediaDetailDrawer({
                 />
               </div>
 
-              <div className="pro-drawer-panel">
+              <div className="media-drawer-panel">
                 {activeTab === 'meta' ? (
-                  <div className="u-grid u-gap-4" data-testid="pro-meta-tab">
+                  <div className="u-grid u-gap-4" data-testid="media-meta-tab">
                     {/* 个人评分 & 自定义标签 */}
                     <div className="emby-meta-section">
                       <div className="emby-meta-col">
@@ -768,8 +768,8 @@ export function MediaDetailDrawer({
 
                     {/* 主表单：字段锁 + FieldTraces 溯源 */}
                     <form className="u-grid u-gap-3" onSubmit={(e) => void handleSaveMeta(e)}>
-                      <div className="pro-field-grid">
-                        <div className="pro-field-row">
+                      <div className="media-field-grid">
+                        <div className="media-field-row">
                           <FieldLabelWithLockAndTrace
                             label="番号"
                             htmlFor="meta-number"
@@ -786,7 +786,7 @@ export function MediaDetailDrawer({
                           />
                         </div>
 
-                        <div className="pro-field-row">
+                        <div className="media-field-row">
                           <FieldLabelWithLockAndTrace
                             label="发行日期"
                             htmlFor="meta-release"
@@ -804,7 +804,7 @@ export function MediaDetailDrawer({
                           />
                         </div>
 
-                        <div className="pro-field-row is-span-2">
+                        <div className="media-field-row is-span-2">
                           <FieldLabelWithLockAndTrace
                             label="译名 / 主标题"
                             htmlFor="meta-title"
@@ -818,11 +818,11 @@ export function MediaDetailDrawer({
                             className="input is-sm"
                             value={title}
                             onChange={(e) => setTitle(e.target.value)}
-                            data-testid="pro-meta-title-input"
+                            data-testid="media-meta-title-input"
                           />
                         </div>
 
-                        <div className="pro-field-row is-span-2">
+                        <div className="media-field-row is-span-2">
                           <FieldLabelWithLockAndTrace
                             label="原始标题 (Original Title)"
                             htmlFor="meta-orig-title"
@@ -839,7 +839,7 @@ export function MediaDetailDrawer({
                           />
                         </div>
 
-                        <div className="pro-field-row is-span-2">
+                        <div className="media-field-row is-span-2">
                           <FieldLabelWithLockAndTrace
                             label="剧情简介（译文 / 主简介）"
                             htmlFor="meta-summary"
@@ -850,25 +850,25 @@ export function MediaDetailDrawer({
                           />
                           <textarea
                             id="meta-summary"
-                            className="pro-textarea"
+                            className="media-textarea"
                             value={summary}
                             onChange={(e) => setSummary(e.target.value)}
                           />
                         </div>
 
-                        <div className="pro-field-row is-span-2">
+                        <div className="media-field-row is-span-2">
                           <label className="t-label" htmlFor="meta-orig-summary">
                             原始简介 (Original Summary)
                           </label>
                           <textarea
                             id="meta-orig-summary"
-                            className="pro-textarea"
+                            className="media-textarea"
                             value={originalSummary}
                             onChange={(e) => setOriginalSummary(e.target.value)}
                           />
                         </div>
 
-                        <div className="pro-field-row">
+                        <div className="media-field-row">
                           <FieldLabelWithLockAndTrace
                             label="年份"
                             htmlFor="meta-year"
@@ -886,7 +886,7 @@ export function MediaDetailDrawer({
                           />
                         </div>
 
-                        <div className="pro-field-row">
+                        <div className="media-field-row">
                           <FieldLabelWithLockAndTrace
                             label="时长（分钟）"
                             htmlFor="meta-runtime"
@@ -904,7 +904,7 @@ export function MediaDetailDrawer({
                           />
                         </div>
 
-                        <div className="pro-field-row">
+                        <div className="media-field-row">
                           <FieldLabelWithLockAndTrace
                             label="导演"
                             htmlFor="meta-director"
@@ -921,7 +921,7 @@ export function MediaDetailDrawer({
                           />
                         </div>
 
-                        <div className="pro-field-row">
+                        <div className="media-field-row">
                           <FieldLabelWithLockAndTrace
                             label="片商 / 制作商"
                             htmlFor="meta-maker"
@@ -938,7 +938,7 @@ export function MediaDetailDrawer({
                           />
                         </div>
 
-                        <div className="pro-field-row">
+                        <div className="media-field-row">
                           <FieldLabelWithLockAndTrace
                             label="厂牌 (Label)"
                             htmlFor="meta-label"
@@ -955,7 +955,7 @@ export function MediaDetailDrawer({
                           />
                         </div>
 
-                        <div className="pro-field-row">
+                        <div className="media-field-row">
                           <FieldLabelWithLockAndTrace
                             label="系列 (Series)"
                             htmlFor="meta-series"
@@ -972,7 +972,7 @@ export function MediaDetailDrawer({
                           />
                         </div>
 
-                        <div className="pro-field-row is-span-2">
+                        <div className="media-field-row is-span-2">
                           <FieldLabelWithLockAndTrace
                             label="演员（逗号分隔）"
                             htmlFor="meta-actors"
@@ -989,7 +989,7 @@ export function MediaDetailDrawer({
                           />
                         </div>
 
-                        <div className="pro-field-row">
+                        <div className="media-field-row">
                           <FieldLabelWithLockAndTrace
                             label="类型 / Genres（逗号分隔）"
                             htmlFor="meta-genres"
@@ -1006,7 +1006,7 @@ export function MediaDetailDrawer({
                           />
                         </div>
 
-                        <div className="pro-field-row">
+                        <div className="media-field-row">
                           <FieldLabelWithLockAndTrace
                             label="刮削标签 / Tags（逗号分隔）"
                             htmlFor="meta-tags"
@@ -1025,9 +1025,9 @@ export function MediaDetailDrawer({
                       </div>
 
                       {/* 媒体属性标记 */}
-                      <div className="pro-surface-box">
-                        <div className="pro-check-grid">
-                          <label className="pro-check-label">
+                      <div className="media-surface-box">
+                        <div className="media-check-grid">
+                          <label className="media-check-label">
                             <input
                               type="checkbox"
                               checked={hasSubtitle}
@@ -1035,7 +1035,7 @@ export function MediaDetailDrawer({
                             />
                             包含中文字幕
                           </label>
-                          <label className="pro-check-label">
+                          <label className="media-check-label">
                             <input
                               type="checkbox"
                               checked={isUncensored}
@@ -1043,7 +1043,7 @@ export function MediaDetailDrawer({
                             />
                             无码版本
                           </label>
-                          <label className="pro-check-label">
+                          <label className="media-check-label">
                             <input
                               type="checkbox"
                               checked={isVR}
@@ -1051,7 +1051,7 @@ export function MediaDetailDrawer({
                             />
                             VR
                           </label>
-                          <label className="pro-check-label">
+                          <label className="media-check-label">
                             <input
                               type="checkbox"
                               checked={isHDR}
@@ -1059,7 +1059,7 @@ export function MediaDetailDrawer({
                             />
                             HDR
                           </label>
-                          <label className="pro-check-label">
+                          <label className="media-check-label">
                             <input
                               type="checkbox"
                               checked={lockData}
@@ -1096,7 +1096,7 @@ export function MediaDetailDrawer({
                           type="submit"
                           variant="primary"
                           loading={savingMeta}
-                          data-testid="pro-meta-save-btn"
+                          data-testid="media-meta-save-btn"
                         >
                           <Save size={14} aria-hidden="true" />
                           保存元数据并同步 NFO

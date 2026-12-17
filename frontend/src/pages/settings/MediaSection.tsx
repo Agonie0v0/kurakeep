@@ -143,10 +143,7 @@ export function MediaArtworkSection({
   };
 
   return (
-    <Block
-      title="2.0 刮削资源与水印（Artwork & NFO）"
-      hint="控制刮削影片的海报、缩略图、背景图、剧照、预告片、movie.nfo 与角标水印。"
-    >
+    <Block title="图片、NFO 与水印">
       <div className="switch-grid-2">
         <SwitchRow
           title="启用资源下载与交付"
@@ -311,30 +308,20 @@ export function MediaArtworkSection({
       </div>
 
       {onNavigate ? (
-        <div className="kv u-gap-2 u-mt-2" data-testid="media-pro-shortcuts">
-          <InlineRow justify="between" gap="2" wrap>
-            <div>
-              <div className="t-item">Pro 媒体索引与洗版联动</div>
-              <div className="t-meta">
-                海报、NFO 与角标水印生成后，可在媒体库索引目录与维护中心执行批量补齐或智能洗版。
-              </div>
-            </div>
-            <InlineRow gap="2" wrap>
-              <Button size="xs" variant="secondary" onClick={() => onNavigate('library', 'roots')}>
-                <FolderRoot size={13} aria-hidden="true" />
-                索引根目录
-              </Button>
-              <Button size="xs" variant="secondary" onClick={() => onNavigate('maintenance', 'backfill')}>
-                <Sparkles size={13} aria-hidden="true" />
-                缺失补齐
-              </Button>
-              <Button size="xs" variant="secondary" onClick={() => onNavigate('maintenance', 'replacement')}>
-                <RefreshCw size={13} aria-hidden="true" />
-                智能洗版
-              </Button>
-            </InlineRow>
-          </InlineRow>
-        </div>
+        <InlineRow gap="2" wrap className="u-mt-2" data-testid="media-shortcuts">
+          <Button size="xs" variant="secondary" onClick={() => onNavigate('library', 'roots')}>
+            <FolderRoot size={13} aria-hidden="true" />
+            索引目录
+          </Button>
+          <Button size="xs" variant="secondary" onClick={() => onNavigate('maintenance', 'backfill')}>
+            <Sparkles size={13} aria-hidden="true" />
+            缺失补齐
+          </Button>
+          <Button size="xs" variant="secondary" onClick={() => onNavigate('maintenance', 'replacement')}>
+            <RefreshCw size={13} aria-hidden="true" />
+            智能洗版
+          </Button>
+        </InlineRow>
       ) : null}
     </Block>
   );
@@ -367,7 +354,7 @@ export function MediaSubtitleSection({
   };
 
   return (
-    <Block title="字幕管理与在线补齐（Subtitles）">
+    <Block title="字幕管理与在线补齐">
       <div className="switch-grid-2">
         <SwitchRow
           title="启用字幕管理"

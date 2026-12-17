@@ -1,4 +1,4 @@
-// Package scraper is the self-contained KuraKeep 2.0 multi-source scraping engine.
+// Package scraper is the self-contained multi-source scraping engine.
 //
 // It is decoupled from internal/config and internal/db: callers pass a plain Config
 // and (optionally) a CacheStore backed by the scrape_cache table.

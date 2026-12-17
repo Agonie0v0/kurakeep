@@ -50,7 +50,7 @@ func WithUpdater(mgr *updater.Manager) ServerOption {
 	}
 }
 
-// WithLibraryService overrides the Pro Media Library service.
+// WithLibraryService overrides the media library service.
 func WithLibraryService(svc *library.Service) ServerOption {
 	return func(s *Server) {
 		if svc != nil {
@@ -59,7 +59,7 @@ func WithLibraryService(svc *library.Service) ServerOption {
 	}
 }
 
-// WithActorService overrides the Pro Actor management service.
+// WithActorService overrides the actor management service.
 func WithActorService(svc *actor.Service) ServerOption {
 	return func(s *Server) {
 		if svc != nil {
@@ -309,7 +309,7 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Get("/tpdb/image", s.handleTPDBImage)
 			priv.Get("/categories/presets", s.handleCategoryPresets)
 
-			// Built-in Scraper & Translator (KuraKeep 2.0)
+			// Built-in scraper and translator
 			priv.Get("/scraper/providers", s.handleListScraperProviders)
 			priv.Post("/scraper/test", s.handleTestScraper)
 			priv.Post("/scraper/search", s.handleScraperSearch)
@@ -322,7 +322,7 @@ func (s *Server) buildRouter() chi.Router {
 
 			priv.Get("/library/summary", s.handleLibrarySummary)
 
-			// Pro Media Library, Jobs & Organize Plans
+			// Media library, jobs, and organize plans
 			priv.Get("/media/roots", s.handleListMediaRoots)
 			priv.Post("/media/roots", s.handleCreateMediaRoot)
 			priv.Put("/media/roots/{id}", s.handleUpdateMediaRoot)
@@ -362,7 +362,7 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Get("/organize/plans", s.handleListOrganizePlans)
 			priv.Post("/organize/plans/{id}/approve", s.handleApproveOrganizePlan)
 
-			// Pro Actors
+			// Actor management
 			priv.Post("/actors/sync", s.handleSyncActors)
 			priv.Get("/actors/conflicts", s.handleListActorConflicts)
 			priv.Post("/actors/merge/preview", s.handlePreviewActorMerge)

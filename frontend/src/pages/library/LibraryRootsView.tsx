@@ -316,7 +316,7 @@ export function LibraryRootsView({
       destroyConfirmText.trim().toUpperCase() === 'DELETE');
 
   return (
-    <div data-testid="pro-roots-view">
+    <div data-testid="media-roots-view">
       {/* 顶部工具栏 */}
       <div className="emby-toolbar">
         <InlineRow gap="2" wrap>
@@ -324,7 +324,7 @@ export function LibraryRootsView({
             size="sm"
             variant="primary"
             onClick={openAddModal}
-            data-testid="pro-roots-add-btn"
+            data-testid="media-roots-add-btn"
           >
             <FolderPlus size={14} aria-hidden="true" />
             添加索引目录
@@ -366,9 +366,9 @@ export function LibraryRootsView({
       ) : null}
 
       {loading ? (
-        <div className="pro-roots-grid">
+        <div className="media-roots-grid">
           {[0, 1, 2].map((i) => (
-            <div key={i} className="pro-root-card">
+            <div key={i} className="media-root-card">
               <Skeleton size="row-lg" />
               <Skeleton size="row" />
             </div>
@@ -379,7 +379,7 @@ export function LibraryRootsView({
           <EmptyState
             icon={<HardDrive size={20} />}
             title="尚未配置索引目录"
-            description="添加 115、CD2 或本地媒体目录后即可建立专业媒体库索引并支持增量扫描与资产补齐。"
+            description="添加 115、CloudDrive2 或本地目录，然后扫描影片。"
             actions={
               <Button size="sm" variant="primary" onClick={openAddModal}>
                 <FolderPlus size={14} aria-hidden="true" />
@@ -389,12 +389,12 @@ export function LibraryRootsView({
           />
         </div>
       ) : (
-        <div className="pro-roots-grid" data-testid="pro-roots-grid">
+        <div className="media-roots-grid" data-testid="media-roots-grid">
           {roots.map((r) => {
             const cat = getMeta(r.category_id);
             const isScanning = scanningId === r.id;
             return (
-              <div className="pro-root-card" key={r.id} data-testid={`pro-root-card-${r.id}`}>
+              <div className="media-root-card" key={r.id} data-testid={`media-root-card-${r.id}`}>
                 <div className="u-flex u-between u-items-start u-gap-2">
                   <div className="u-min-w-0">
                     <div className="t-section trunc" title={r.name}>
@@ -421,7 +421,7 @@ export function LibraryRootsView({
                   </Callout>
                 ) : null}
 
-                <div className="pro-root-meta-grid">
+                <div className="media-root-meta-grid">
                   <div>
                     <span className="t-label">索引影片：</span>
                     <strong className="tnum">{r.item_count} 部</strong>
@@ -448,7 +448,7 @@ export function LibraryRootsView({
                       loading={isScanning}
                       disabled={scanningId !== null}
                       onClick={() => void handleScanRoot(r)}
-                      data-testid={`pro-root-scan-${r.id}`}
+                      data-testid={`media-root-scan-${r.id}`}
                     >
                       <ScanSearch size={13} aria-hidden="true" />
                       增量扫描
@@ -456,7 +456,7 @@ export function LibraryRootsView({
                     <Button
                       size="sm"
                       onClick={() => openEditModal(r)}
-                      data-testid={`pro-root-edit-${r.id}`}
+                      data-testid={`media-root-edit-${r.id}`}
                     >
                       <Pencil size={13} aria-hidden="true" />
                       编辑
@@ -470,7 +470,7 @@ export function LibraryRootsView({
                         setDeleteIndexItems(true);
                         setRemoveIndexTarget(r);
                       }}
-                      data-testid={`pro-root-remove-index-${r.id}`}
+                      data-testid={`media-root-remove-index-${r.id}`}
                     >
                       <Unlink size={13} aria-hidden="true" />
                       仅移除索引
@@ -479,7 +479,7 @@ export function LibraryRootsView({
                       size="sm"
                       variant="danger"
                       onClick={() => openDestroyModal(r)}
-                      data-testid={`pro-root-delete-files-${r.id}`}
+                      data-testid={`media-root-delete-files-${r.id}`}
                     >
                       <Trash2 size={13} aria-hidden="true" />
                       删除索引与文件
@@ -497,7 +497,7 @@ export function LibraryRootsView({
         open={formOpen}
         onClose={saving ? undefined : closeFormModal}
         title={editingRoot ? `编辑索引目录 · ${editingRoot.name}` : '添加索引目录'}
-        className="pro-modal-medium"
+        className="media-modal-medium"
         footer={
           <>
             <Button variant="secondary" onClick={closeFormModal} disabled={saving}>
@@ -507,7 +507,7 @@ export function LibraryRootsView({
               variant="primary"
               loading={saving}
               onClick={(e) => void handleSaveRoot(e)}
-              data-testid="pro-root-save-btn"
+              data-testid="media-root-save-btn"
             >
               <Check size={14} aria-hidden="true" />
               保存
@@ -516,8 +516,8 @@ export function LibraryRootsView({
         }
       >
         <form className="u-grid u-gap-3" onSubmit={(e) => void handleSaveRoot(e)}>
-          <div className="pro-field-grid">
-            <div className="pro-field-row">
+          <div className="media-field-grid">
+            <div className="media-field-row">
               <label className="t-label" htmlFor="root-name">
                 目录名称
               </label>
@@ -530,7 +530,7 @@ export function LibraryRootsView({
               />
             </div>
 
-            <div className="pro-field-row">
+            <div className="media-field-row">
               <label className="t-label" htmlFor="root-backend">
                 存储后端
               </label>
@@ -548,7 +548,7 @@ export function LibraryRootsView({
               </select>
             </div>
 
-            <div className="pro-field-row">
+            <div className="media-field-row">
               <label className="t-label" htmlFor="root-kind">
                 目录用途
               </label>
@@ -566,7 +566,7 @@ export function LibraryRootsView({
               </select>
             </div>
 
-            <div className="pro-field-row">
+            <div className="media-field-row">
               <label className="t-label" htmlFor="root-category">
                 关联分类
               </label>
@@ -585,7 +585,7 @@ export function LibraryRootsView({
               </select>
             </div>
 
-            <div className="pro-field-row is-span-2">
+            <div className="media-field-row is-span-2">
               <label className="t-label" htmlFor="root-path">
                 目录路径 / 115 CID *
               </label>
@@ -613,7 +613,7 @@ export function LibraryRootsView({
               </InlineRow>
             </div>
 
-            <div className="pro-field-row">
+            <div className="media-field-row">
               <label className="t-label" htmlFor="root-org-mode">
                 默认整理模式
               </label>
@@ -631,7 +631,7 @@ export function LibraryRootsView({
               </select>
             </div>
 
-            <div className="pro-field-row">
+            <div className="media-field-row">
               <label className="t-label" htmlFor="root-watch-sec">
                 自动监控间隔（秒）
               </label>
@@ -645,7 +645,7 @@ export function LibraryRootsView({
               />
             </div>
 
-            <div className="pro-field-row is-span-2">
+            <div className="media-field-row is-span-2">
               <Toggle
                 checked={watchEnabled}
                 onChange={setWatchEnabled}
@@ -697,7 +697,7 @@ export function LibraryRootsView({
         tone="warning"
         description={`确定将「${removeIndexTarget?.name ?? ''}」从索引目录移除吗？磁盘或云盘上的原始文件将 100% 保留不受影响。`}
         detail={
-          <label className="pro-check-label u-mt-2">
+          <label className="media-check-label u-mt-2">
             <input
               type="checkbox"
               checked={deleteIndexItems}
@@ -732,7 +732,7 @@ export function LibraryRootsView({
               loading={destroying}
               disabled={!destroyUnlocked}
               onClick={() => void handleConfirmDestroyFiles()}
-              data-testid="pro-root-confirm-destroy"
+              data-testid="media-root-confirm-destroy"
             >
               确认永久删除索引与已索引文件
             </Button>
@@ -764,7 +764,7 @@ export function LibraryRootsView({
                 </div>
               </Callout>
             ) : destroyPreview ? (
-              <div className="pro-trace-detail u-grid u-gap-1">
+              <div className="media-trace-detail u-grid u-gap-1">
                 <div>
                   <span className="t-label">存储实例：</span>
                   <span className="mono u-break-all">{destroyPreview.confirm_storage_scope}</span>
@@ -802,7 +802,7 @@ export function LibraryRootsView({
                 value={destroyConfirmText}
                 onChange={(e) => setDestroyConfirmText(e.target.value)}
                 placeholder={destroyTarget.name}
-                data-testid="pro-root-destroy-input"
+                data-testid="media-root-destroy-input"
               />
             </div>
           </div>

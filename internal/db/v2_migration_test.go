@@ -212,7 +212,7 @@ func TestMigrateV111IdempotentAndBackupRestore(t *testing.T) {
 		t.Fatalf("v1.1.1 config not migrated cleanly: cat=%+v scraper=%+v", cfg.Categories[0], cfg.Scraper)
 	}
 	if !cfg.Translator.Enabled || cfg.Translator.APIKey != "sk-v1" {
-		t.Fatalf("v1.1.1 AI/MetaTube not migrated to Translator: %+v", cfg.Translator)
+		t.Fatalf("v1.1.1 AI and scraper settings not migrated to Translator: %+v", cfg.Translator)
 	}
 
 	assertCounts := func(label string) {

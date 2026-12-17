@@ -159,8 +159,8 @@ export function OpenApiSection({
   return (
     <Stack gap="4" data-testid="openapi-settings-section">
       <Block
-        title="Pro 开放刮削 API 与 Webhook 联动"
-        hint="面向 NGi Pro 等外部系统的开放刮削与整理接口，支持通过 X-API-Key 调用多源元数据刮削或提交异步整理任务。"
+        title="API 与 Webhook"
+        hint="在请求头 X-API-Key 中传入密钥，即可按授权范围查询资料或提交整理任务。"
       >
         <div className="switch-grid-2">
           <SwitchRow
@@ -278,7 +278,7 @@ export function OpenApiSection({
               type="text"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              placeholder="例如：NGi Pro"
+              placeholder="例如：媒体服务"
             />
           </Field>
 
@@ -401,7 +401,7 @@ export function OpenApiSection({
       <Divider />
 
       <Block
-        title="Pro 开放刮削 API 联调示例（POST /api/integrations/metadata/scrape）"
+        title="番号查询示例"
         hint="仅查询并合并多源元数据，不移动文件（可选附带 Base64 封面与高清海报）。"
         actions={
           <Button

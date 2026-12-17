@@ -14,7 +14,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
-// LibraryRoot describes a watched or indexed storage root (inbox or library) in KuraKeep 2.0.
+// LibraryRoot describes a watched or indexed storage root (inbox or library).
 type LibraryRoot struct {
 	ID               int64  `json:"id"`
 	Name             string `json:"name"`

@@ -112,7 +112,7 @@ type CustomPluginConfig struct {
 	Script         string            `json:"script,omitempty"`
 }
 
-// ScraperConfig configures KuraKeep 2.0's built-in multi-source scraping engine.
+// ScraperConfig configures the built-in multi-source scraping engine.
 type ScraperConfig struct {
 	Enabled          bool                      `json:"enabled"`
 	TimeoutSec       int                       `json:"timeout_sec"`
@@ -369,7 +369,7 @@ func DefaultBuiltinProviders() map[string]ProviderConfig {
 	}
 }
 
-// DefaultScraperConfig returns the default KuraKeep 2.0 ScraperConfig.
+// DefaultScraperConfig returns the default scraper configuration.
 func DefaultScraperConfig() ScraperConfig {
 	return ScraperConfig{
 		Enabled:          true,
@@ -1119,15 +1119,14 @@ func (o *OpenAPIConfig) applyPatch(p OpenAPIConfigPatch) {
 	applySecretPatch(&o.WebhookSecret, p.WebhookSecret)
 }
 
-// migrateLegacyFromFlags populates 2.0 Scraper & Translator settings from a legacy v1.x
-// `"metatube"` block (legacy != nil only while decoding old JSON), AI and TPDB configs when the
-// 2.0 fields were not explicitly populated, and maps category.Scraper "metatube" -> "builtin".
+// migrateLegacyFromFlags fills missing settings from v1 config blocks and maps
+// the legacy category scraper ID to ScraperBuiltin.
 func (c *AppConfig) migrateLegacyFromFlags(
-	fromJSON bool, legacy *legacyMetaTubeImport, hasScraper, hasTranslator, hasTPDB, hasAi, hasCover, hasArtwork bool,
+	fromJSON bool, legacy *legacyScraperImport, hasScraper, hasTranslator, hasTPDB, hasAi, hasCover, hasArtwork bool,
 ) {
-	hasMetaTube := legacy != nil
-	// 1. Migrate legacy MetaTube -> Scraper (only from imported v1 JSON).
-	if fromJSON && hasMetaTube && !hasScraper {
+	hasLegacyScraper := legacy != nil
+	// 1. Migrate legacy scraper settings (only from imported v1 JSON).
+	if fromJSON && hasLegacyScraper && !hasScraper {
 		c.Scraper.Enabled = legacy.Enabled
 		if legacy.TimeoutSec > 0 {
 			c.Scraper.TimeoutSec = legacy.TimeoutSec
@@ -1140,12 +1139,12 @@ func (c *AppConfig) migrateLegacyFromFlags(
 		}
 	}
 
-	// 2. Migrate legacy MetaTube + AI -> Translator when translator config is absent/uninitialized.
-	shouldMigrateTranslator := (fromJSON && (hasMetaTube || hasAi) && !hasTranslator) ||
+	// 2. Migrate legacy scraper and AI settings to Translator when needed.
+	shouldMigrateTranslator := (fromJSON && (hasLegacyScraper || hasAi) && !hasTranslator) ||
 		(!fromJSON && strings.TrimSpace(c.Translator.APIKey) == "" && strings.TrimSpace(c.Translator.BaseURL) == "")
 	if shouldMigrateTranslator {
 		translateTitle := c.Translator.TranslateTitle
-		if hasMetaTube {
+		if hasLegacyScraper {
 			translateTitle = legacy.TranslateTitle
 			c.Translator.TranslateTitle = legacy.TranslateTitle
 			if strings.TrimSpace(legacy.TranslateTarget) != "" {
@@ -1185,9 +1184,9 @@ func (c *AppConfig) migrateLegacyFromFlags(
 		}
 	}
 
-	// 5. Map legacy category.Scraper == "metatube" -> "builtin".
+	// 5. Map legacy category scraper values to "builtin".
 	for i := range c.Categories {
-		if strings.EqualFold(strings.TrimSpace(c.Categories[i].Scraper), legacyScraperMetaTube) {
+		if strings.EqualFold(strings.TrimSpace(c.Categories[i].Scraper), legacyScraperConfigKey) {
 			c.Categories[i].Scraper = ScraperBuiltin
 		}
 	}

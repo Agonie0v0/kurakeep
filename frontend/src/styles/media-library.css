@@ -1,0 +1,486 @@
+/* ==================== media-library.css：媒体库样式 ====================
+   完全基于 tokens.css / themes.css 语义令牌构建，兼容全部 10 套浅/深色主题。 */
+
+.media-top-tabs {
+  margin-bottom: var(--sp-4);
+}
+
+/* ---- 多选卡片包裹与悬浮勾选框 ---- */
+.media-tile-wrap {
+  position: relative;
+  min-width: 0;
+  display: grid;
+}
+
+.media-tile-wrap.is-checked .emby-poster-frame,
+.media-tile-wrap.is-checked .emby-backdrop-frame {
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.media-select-toggle {
+  position: absolute;
+  top: 0.5rem;
+  left: 0.5rem;
+  z-index: 4;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 0.4375rem;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid oklch(1 0 0 / 0.85);
+  background: oklch(0.14 0.02 260 / 0.62);
+  color: #ffffff;
+  opacity: 0;
+  transition: opacity 140ms var(--ease), background 140ms var(--ease), border-color 140ms var(--ease);
+}
+
+.media-tile-wrap:hover .media-select-toggle,
+.media-tile-wrap:focus-within .media-select-toggle,
+.media-select-toggle.is-checked {
+  opacity: 1;
+}
+
+.media-select-toggle.is-checked {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+/* ---- 跨页批量操作条 ---- */
+.media-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-3);
+  padding: 0.6875rem 1.25rem;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--accent-line);
+  color: var(--ink);
+}
+
+.media-batch-info {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  font-size: var(--fs-meta);
+  font-weight: 600;
+}
+
+.media-batch-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+/* ---- 宽幅详情抽屉 ---- */
+.drawer.media-detail-drawer {
+  position: relative;
+  width: min(780px, 100%);
+  max-width: 100vw;
+  padding: 0;
+}
+
+.media-drawer-tabs {
+  padding-inline: 1.5rem;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--content-bg);
+}
+
+.media-drawer-panel {
+  padding: 1.25rem 1.5rem 2rem;
+  display: grid;
+  gap: 1.125rem;
+  min-width: 0;
+}
+
+/* ---- 字段编辑器 + 锁定按钮 + FieldTrace 溯源 ---- */
+.media-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.875rem 1rem;
+}
+
+.media-field-row {
+  display: grid;
+  gap: 0.375rem;
+  min-width: 0;
+  align-content: start;
+}
+
+.media-field-row.is-span-2 {
+  grid-column: 1 / -1;
+}
+
+.media-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.media-field-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.media-lock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 1.5rem;
+  padding: 0 0.4375rem;
+  border-radius: 0.375rem;
+  border: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 550;
+  transition: background 120ms var(--ease), color 120ms var(--ease), border-color 120ms var(--ease);
+}
+
+.media-lock-btn:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.media-lock-btn.is-locked {
+  background: var(--warn-soft);
+  border-color: var(--warn-soft-border);
+  color: var(--warn);
+  font-weight: 650;
+}
+
+.media-trace-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.0625rem 0.4375rem;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--ink-2);
+  font-size: 0.75rem;
+  font-family: var(--mono);
+}
+
+.media-trace-detail {
+  padding: 0.5rem 0.625rem;
+  border-radius: var(--r-ctl);
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  font-size: 0.75rem;
+  color: var(--ink-2);
+  display: grid;
+  gap: 0.25rem;
+}
+
+.media-textarea {
+  width: 100%;
+  min-height: 5.5rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--content-border);
+  background: var(--content-bg);
+  color: var(--ink);
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.media-textarea:focus {
+  border-color: var(--accent);
+}
+
+.media-nfo-editor {
+  width: 100%;
+  min-height: 24rem;
+  padding: 0.75rem 0.875rem;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--content-border);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  resize: vertical;
+  tab-size: 2;
+}
+
+/* ---- 图片画廊 & 手动裁切 ---- */
+.media-artwork-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  gap: 1rem;
+}
+
+.media-artwork-card {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border-radius: var(--r-panel);
+  border: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  align-content: start;
+}
+
+.media-artwork-preview {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: var(--r-ctl);
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  background: var(--content-bg);
+  display: grid;
+  place-items: center;
+}
+
+.media-artwork-preview.is-poster {
+  aspect-ratio: 2 / 3;
+}
+
+.media-artwork-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.media-crop-stage {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  max-height: 62dvh;
+  user-select: none;
+  touch-action: none;
+  overflow: hidden;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.media-crop-stage img {
+  display: block;
+  max-width: 100%;
+  max-height: 60dvh;
+  width: auto;
+  height: auto;
+  pointer-events: none;
+}
+
+.media-crop-box {
+  position: absolute;
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 0 9999px oklch(0.1 0.02 260 / 0.55);
+  cursor: move;
+}
+
+.media-crop-handle {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid #ffffff;
+  cursor: nwse-resize;
+}
+
+.media-modal-wide {
+  width: min(56rem, 100%);
+  max-height: 92dvh;
+  overflow-y: auto;
+}
+
+.media-modal-medium {
+  width: min(44rem, 100%);
+  max-height: 92dvh;
+  overflow-y: auto;
+}
+
+.media-video-box {
+  width: 100%;
+  max-height: 66dvh;
+  border-radius: var(--r-ctl);
+  background: #000000;
+}
+
+.media-subtitle-editor {
+  width: 100%;
+  min-height: 22rem;
+  padding: 0.75rem;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--content-border);
+  background: var(--surface-2);
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+/* ---- 演员管理目录与卡片 ---- */
+.media-actor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15.5rem, 1fr));
+  gap: 1rem;
+  padding: 1.25rem;
+}
+
+.media-actor-card {
+  position: relative;
+  display: grid;
+  gap: 0.625rem;
+  padding: 1rem;
+  border-radius: var(--r-panel);
+  border: 1px solid var(--line-soft);
+  background: var(--content-bg);
+  align-content: start;
+  transition: border-color 140ms var(--ease), background 140ms var(--ease);
+}
+
+.media-actor-card.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.media-actor-card-top {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.media-actor-avatar-sm {
+  position: relative;
+  width: 3.5rem;
+  height: 3.5rem;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 2px solid var(--accent-soft);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  color: #ffffff;
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+
+.media-actor-avatar-sm img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* ---- 资源补齐缺失统计卡 ---- */
+.media-missing-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
+  gap: 0.75rem;
+}
+
+.media-missing-card {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.875rem 1rem;
+  border-radius: var(--r-panel);
+  border: 1px solid var(--line-soft);
+  background: var(--content-bg);
+  text-align: left;
+  transition: border-color 140ms var(--ease), background 140ms var(--ease);
+}
+
+.media-missing-card:hover {
+  border-color: var(--accent-line);
+  background: var(--surface-2);
+}
+
+.media-missing-card.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.media-missing-count {
+  font-size: 1.5rem;
+  line-height: 1.15;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- 索引目录卡片 ---- */
+.media-roots-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(21rem, 1fr));
+  gap: 1rem;
+  padding: 1.25rem;
+}
+
+.media-root-card {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1rem 1.125rem;
+  border-radius: var(--r-panel);
+  border: 1px solid var(--line-soft);
+  background: var(--content-bg);
+  align-content: start;
+}
+
+.media-root-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem 0.75rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--r-ctl);
+  background: var(--surface-2);
+  font-size: var(--fs-meta);
+}
+
+/* ---- 通用小区块 ---- */
+.media-surface-box {
+  padding: 0.875rem 1rem;
+  border-radius: var(--r-panel);
+  border: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  display: grid;
+  gap: 0.75rem;
+}
+
+.media-check-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.875rem;
+}
+
+.media-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+
+@media (max-width: 700px) {
+  .media-field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .media-drawer-panel {
+    padding: 1rem 1.125rem 1.5rem;
+  }
+
+  .media-drawer-tabs {
+    padding-inline: 1.125rem;
+  }
+
+  .media-roots-grid {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 1rem;
+  }
+}

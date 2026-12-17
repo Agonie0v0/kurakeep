@@ -3,7 +3,7 @@ import { Clapperboard } from 'lucide-react';
 import { Button, PageHeader, Skeleton } from '../components/ui';
 import type { NavPage } from '../types/api';
 import '../styles/emby-library.css';
-import '../styles/pro-media.css';
+import '../styles/media-library.css';
 
 const ActorsManageView = lazy(() =>
   import('./library/ActorsManageView').then((module) => ({
@@ -40,21 +40,16 @@ export function ActorsPage({
     <div className="stack" data-testid="actors-page">
       <PageHeader
         title="演员管理"
-        meta={
-          <span className="tnum">
-            NGi Pro 演员档案 · 重名合并 · 别名映射 · 缺失头像补齐 · Emby 同步
-            {countText ? ` · ${countText}` : ''}
-          </span>
-        }
+        meta={countText && <span className="tnum">{countText}</span>}
         actions={
           onNavigate ? (
             <Button
               size="sm"
               variant="ghost"
-              onClick={() => onNavigate('library', 'pro')}
+              onClick={() => onNavigate('library', 'posters')}
             >
               <Clapperboard size={14} aria-hidden="true" />
-              Pro 媒体库
+              媒体库
             </Button>
           ) : undefined
         }

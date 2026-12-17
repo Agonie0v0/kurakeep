@@ -814,7 +814,7 @@ export const api = {
       body: JSON.stringify({ ref }),
     }),
 
-  // Built-in Multi-Source Scraper & Translator (KuraKeep 2.0)
+  // Built-in multi-source scraper and translator
   listScraperProviders: () =>
     request<ScraperProvidersResponse>('/api/scraper/providers'),
   testScraper: (
@@ -869,7 +869,7 @@ export const api = {
       body: JSON.stringify(payload ?? {}),
     }),
 
-  // Pro Media Library (KuraKeep 2.0)
+  // Media library
   listMediaRoots: (params?: { category_id?: string; backend?: string }) => {
     const sp = new URLSearchParams();
     if (params?.category_id) sp.set('category_id', params.category_id);
@@ -1060,7 +1060,7 @@ export const api = {
       method: 'POST',
     }),
 
-  // Pro Actors (KuraKeep 2.0)
+  // Actor management
   syncActors: () => request<ActorSyncResult>('/api/actors/sync', { method: 'POST' }),
   listActors: (params?: { q?: string; sync_status?: string; limit?: number; offset?: number }) => {
     const sp = new URLSearchParams();
@@ -1106,7 +1106,7 @@ export const api = {
       method: 'POST',
     }),
 
-  // Intelligent Replacement (KuraKeep 2.0)
+  // Replacement management
   listReplacementRecords: (params?: {
     status?: string;
     media_item_id?: number;

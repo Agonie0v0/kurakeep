@@ -14,7 +14,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/engine"
 )
 
-func TestV204NGiFanzaVotesImagesAndTimeouts(t *testing.T) {
+func TestV204FanzaVotesImagesAndTimeouts(t *testing.T) {
 	for _, tc := range []struct {
 		name              string
 		omitImages        bool
@@ -151,7 +151,7 @@ func TestV204NGiFanzaVotesImagesAndTimeouts(t *testing.T) {
 			ts := httptest.NewServer(srv)
 			defer ts.Close()
 
-			key, err := database.CreateAPIKey(t.Context(), "v204-ngi", []string{"metadata"}, nil, 80, 0)
+			key, err := database.CreateAPIKey(t.Context(), "v204-metadata", []string{"metadata"}, nil, 80, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
