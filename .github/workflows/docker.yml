@@ -119,7 +119,7 @@ jobs:
             version=$(pwsh -NoLogo -NoProfile -File ./scripts/bump-version.ps1 -LatestTag "$latest" -PassThru)
             tag="v$version"
           fi
-          npm ci --no-audit --no-fund
+          npm ci --prefix frontend --no-audit --no-fund
           npm run build --prefix frontend
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
