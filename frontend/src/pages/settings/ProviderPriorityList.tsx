@@ -4,15 +4,15 @@ import { Badge, Button } from '../../components/ui';
 import { usePointerReorder } from '../../hooks/usePointerReorder';
 
 export const DEFAULT_PROVIDERS: readonly string[] = [
-  'FANZA',
   'JAVDB',
   'JAVBUS',
   'AVBASE',
   'FC2',
-  'MGS',
   '1PONDO',
   'CARIBBEANCOM',
   'HEYZO',
+  'FANZA',
+  'MGS',
   'TPDB',
   'STASHDB',
   'LOCAL_NFO',

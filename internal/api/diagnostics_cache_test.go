@@ -155,8 +155,13 @@ func TestDiagnosticsCacheLifecycleAndZeroProbe(t *testing.T) {
 
 	env.login(t, "secret")
 	configureStorage(t, env, map[string]any{
-		"scraper": map[string]any{"enabled": true},
-		"emby":    map[string]any{"enabled": true, "base_url": embySrv.URL, "api_key": "emby-key"},
+		"scraper": map[string]any{
+			"enabled": true,
+			"providers": map[string]any{
+				"FANZA": map[string]any{"enabled": true},
+			},
+		},
+		"emby": map[string]any{"enabled": true, "base_url": embySrv.URL, "api_key": "emby-key"},
 	})
 
 	// 1. GET /api/diagnostics before any probe -> zero external/115 calls, checked_at=0, stale=true

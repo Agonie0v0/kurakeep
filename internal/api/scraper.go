@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
+	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/jav"
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/nfo"
@@ -246,6 +248,55 @@ func testProvidersBatch(ctx context.Context, eng *scraper.Engine, names []string
 	return results
 }
 
+func (s *Server) recordScraperLog(level, format string, args ...any) {
+	if s == nil || s.db == nil {
+		return
+	}
+	entry := &db.LogEntry{
+		Ts:      time.Now().Unix(),
+		Level:   level,
+		Module:  "scraper",
+		Message: fmt.Sprintf(format, args...),
+	}
+	if err := s.db.InsertLog(context.Background(), entry); err == nil {
+		if s.engine != nil && s.engine.Hub() != nil {
+			s.engine.Hub().PublishLog(*entry)
+		}
+	}
+}
+
+func redactScraperProxyURL(msg, proxyRaw string) string {
+	proxy := strings.TrimSpace(proxyRaw)
+	if proxy == "" || msg == "" {
+		return msg
+	}
+	if u, err := url.Parse(proxy); err == nil && u.User != nil {
+		msg = strings.ReplaceAll(msg, u.String(), u.Redacted())
+		msg = strings.ReplaceAll(msg, u.User.String()+"@", "***@")
+		if pw, ok := u.User.Password(); ok && pw != "" {
+			msg = strings.ReplaceAll(msg, pw, "***")
+			msg = strings.ReplaceAll(msg, url.QueryEscape(pw), "***")
+		}
+		return msg
+	}
+	if sep := strings.Index(proxy, "://"); sep >= 0 {
+		rest := proxy[sep+3:]
+		if at := strings.IndexByte(rest, '@'); at >= 0 {
+			slash := strings.IndexByte(rest, '/')
+			if slash < 0 || at < slash {
+				redacted := proxy[:sep+3] + "***@" + rest[at+1:]
+				msg = strings.ReplaceAll(msg, proxy, redacted)
+				userinfo := rest[:at]
+				msg = strings.ReplaceAll(msg, userinfo+"@", "***@")
+				if _, pw, ok := strings.Cut(userinfo, ":"); ok && pw != "" {
+					msg = strings.ReplaceAll(msg, pw, "***")
+				}
+			}
+		}
+	}
+	return msg
+}
+
 func (s *Server) handleTestScraper(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Provider   string                                 `json:"provider"`
@@ -292,9 +343,11 @@ func (s *Server) handleTestScraper(w http.ResponseWriter, r *http.Request) {
 
 	eng, err := s.newScraperEngine(testCfg)
 	if err != nil {
+		safeErr := redactScraperProxyURL(err.Error(), testCfg.Scraper.ProxyURL)
+		s.recordScraperLog("ERROR", "刮削引擎初始化失败: %s", safeErr)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      false,
-			"message": err.Error(),
+			"message": safeErr,
 			"results": []scraper.ProviderTestResult{},
 		})
 		return
@@ -302,6 +355,12 @@ func (s *Server) handleTestScraper(w http.ResponseWriter, r *http.Request) {
 
 	if prov := strings.TrimSpace(req.Provider); prov != "" {
 		res := eng.TestProvider(ctx, prov, strings.TrimSpace(req.Sample))
+		safeMsg := redactScraperProxyURL(res.Message, testCfg.Scraper.ProxyURL)
+		if res.OK {
+			s.recordScraperLog("INFO", "数据源测试成功 [%s] (sample=%s, %dms): %s", res.Provider, res.SampleNum, res.LatencyMs, safeMsg)
+		} else {
+			s.recordScraperLog("WARN", "数据源测试失败 [%s] (sample=%s, %dms): %s", res.Provider, res.SampleNum, res.LatencyMs, safeMsg)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":       res.OK,
 			"provider": res.Provider,
@@ -314,6 +373,7 @@ func (s *Server) handleTestScraper(w http.ResponseWriter, r *http.Request) {
 
 	enabled, _ := enabledScraperSources(testCfg)
 	if len(enabled) == 0 {
+		s.recordScraperLog("WARN", "数据源批量测试跳过: 没有已启用的刮削数据源")
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      false,
 			"message": "没有已启用的刮削数据源",
@@ -327,8 +387,22 @@ func (s *Server) handleTestScraper(w http.ResponseWriter, r *http.Request) {
 	for _, res := range results {
 		if res.OK {
 			passed++
+		} else {
+			safeMsg := redactScraperProxyURL(res.Message, testCfg.Scraper.ProxyURL)
+			s.recordScraperLog("WARN", "数据源测试失败 [%s] (sample=%s, %dms): %s", res.Provider, res.SampleNum, res.LatencyMs, safeMsg)
 		}
 	}
+	sumLevel := "INFO"
+	if passed == 0 {
+		sumLevel = "ERROR"
+	} else if passed < len(results) {
+		sumLevel = "WARN"
+	}
+	sampleText := strings.TrimSpace(req.Sample)
+	if sampleText == "" {
+		sampleText = "default"
+	}
+	s.recordScraperLog(sumLevel, "数据源批量测试完成 (sample=%s): 成功 %d/%d", sampleText, passed, len(results))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      passed > 0,
 		"tested":  len(results),
@@ -383,7 +457,13 @@ func (s *Server) handleScraperSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	items, traces, err := eng.Search(r.Context(), query, opts)
+	for _, tr := range traces {
+		if strings.TrimSpace(tr.Error) != "" {
+			s.recordScraperLog("WARN", "番号直搜源失败 [%s] (query=%s, %dms): %s", tr.Provider, query, tr.LatencyMs, redactScraperProxyURL(tr.Error, cfg.Scraper.ProxyURL))
+		}
+	}
 	if err != nil && len(items) == 0 {
+		s.recordScraperLog("WARN", "番号直搜失败 (query=%s): %s", query, redactScraperProxyURL(err.Error(), cfg.Scraper.ProxyURL))
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -486,6 +566,7 @@ func (s *Server) handleScraperURL(w http.ResponseWriter, r *http.Request) {
 		NoCache:   req.NoCache,
 	})
 	if err != nil {
+		s.recordScraperLog("WARN", "URL 刮削失败 (url=%s): %s", rawURL, redactScraperProxyURL(err.Error(), cfg.Scraper.ProxyURL))
 		if errors.Is(err, scraper.ErrNoURLProvider) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -958,6 +1039,7 @@ func (s *Server) handleTestTranslator(w http.ResponseWriter, r *http.Request) {
 	}
 	latency := time.Since(start).Milliseconds()
 	if err != nil {
+		s.recordScraperLog("WARN", "翻译测试失败 [%s] (%dms): %s", tc.Provider, latency, redactScraperProxyURL(err.Error(), testCfg.Scraper.ProxyURL))
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":         false,
 			"provider":   tc.Provider,

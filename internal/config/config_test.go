@@ -20,8 +20,18 @@ func TestDefaultConfigAndWords(t *testing.T) {
 	if !cfg.Translator.TranslateTitle || cfg.Translator.TargetLang != "zh-CN" {
 		t.Fatalf("unexpected Translator defaults: %+v", cfg.Translator)
 	}
-	if len(cfg.Scraper.ProviderPriority) == 0 || cfg.Scraper.ProviderPriority[0] != "FANZA" {
+	if len(cfg.Scraper.ProviderPriority) == 0 || cfg.Scraper.ProviderPriority[0] != "JAVDB" {
 		t.Fatalf("unexpected provider priority: %v", cfg.Scraper.ProviderPriority)
+	}
+	for _, id := range []string{"JAVDB", "JAVBUS", "AVBASE", "FC2", "1PONDO", "CARIBBEANCOM", "HEYZO", "LOCAL_NFO"} {
+		if !cfg.Scraper.Providers[id].Enabled {
+			t.Fatalf("expected region-free provider %q enabled by default", id)
+		}
+	}
+	for _, id := range []string{"FANZA", "MGS", "TPDB", "STASHDB"} {
+		if cfg.Scraper.Providers[id].Enabled {
+			t.Fatalf("expected provider %q disabled by default", id)
+		}
 	}
 	raw, err := json.Marshal(cfg)
 	if err != nil {

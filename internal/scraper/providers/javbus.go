@@ -28,12 +28,34 @@ var (
 	javbusReserve = map[string]bool{"search": true, "uncensored": true, "star": true, "genre": true, "studio": true, "label": true, "director": true, "series": true, "actresses": true, "forum": true, "doc": true, "page": true}
 )
 
+var javbusDefaultCookies = []struct {
+	key  string
+	pair string
+}{
+	{key: "existmag", pair: "existmag=all"},
+	{key: "age", pair: "age=verified"},
+	{key: "dv", pair: "dv=1"},
+}
+
 func (p *Javbus) headers() map[string]string {
-	c := "existmag=all"
-	if p.Opts.Cookie != "" {
-		c += "; " + p.Opts.Cookie
+	parts := make([]string, 0, 4)
+	seen := make(map[string]bool)
+	for _, seg := range strings.Split(p.Opts.Cookie, ";") {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		parts = append(parts, seg)
+		if k, _, ok := strings.Cut(seg, "="); ok {
+			seen[strings.ToLower(strings.TrimSpace(k))] = true
+		}
 	}
-	return map[string]string{"Cookie": c}
+	for _, def := range javbusDefaultCookies {
+		if !seen[def.key] {
+			parts = append(parts, def.pair)
+		}
+	}
+	return map[string]string{"Cookie": strings.Join(parts, "; ")}
 }
 
 // javbusIDFromPath extracts the detail id ("SSIS-001") from a URL path, or "".

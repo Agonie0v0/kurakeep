@@ -46,13 +46,15 @@ const (
 )
 
 var defaultScraperProviderPriority = []string{
-	"FANZA", "JAVDB", "JAVBUS", "AVBASE", "FC2", "MGS",
-	"1PONDO", "CARIBBEANCOM", "HEYZO", "TPDB", "STASHDB", "LOCAL_NFO",
+	"JAVDB", "JAVBUS", "AVBASE", "FC2",
+	"1PONDO", "CARIBBEANCOM", "HEYZO",
+	"FANZA", "MGS", "TPDB", "STASHDB", "LOCAL_NFO",
 }
 
 var defaultBuiltinProviderIDs = []string{
-	"FANZA", "JAVDB", "JAVBUS", "AVBASE", "FC2", "MGS",
-	"1PONDO", "CARIBBEANCOM", "HEYZO", "TPDB", "STASHDB", "LOCAL_NFO",
+	"JAVDB", "JAVBUS", "AVBASE", "FC2",
+	"1PONDO", "CARIBBEANCOM", "HEYZO",
+	"FANZA", "MGS", "TPDB", "STASHDB", "LOCAL_NFO",
 }
 
 var defaultQualityOrder = []string{"8K", "4K", "2K", "1080P", "720P", "SD"}
@@ -360,15 +362,15 @@ type OpenAPIConfigPatch struct {
 // DefaultBuiltinProviders returns default configs for all 12 built-in providers.
 func DefaultBuiltinProviders() map[string]ProviderConfig {
 	return map[string]ProviderConfig{
-		"FANZA":        {Enabled: true, BaseURL: "https://www.dmm.co.jp", TimeoutSec: 25},
 		"JAVDB":        {Enabled: true, BaseURL: "https://javdb.com", TimeoutSec: 25},
 		"JAVBUS":       {Enabled: true, BaseURL: "https://www.javbus.com", TimeoutSec: 25},
 		"AVBASE":       {Enabled: true, BaseURL: "https://www.avbase.net", TimeoutSec: 25},
 		"FC2":          {Enabled: true, BaseURL: "https://adult.contents.fc2.com", TimeoutSec: 25},
-		"MGS":          {Enabled: true, BaseURL: "https://www.mgstage.com", TimeoutSec: 25},
 		"1PONDO":       {Enabled: true, BaseURL: "https://www.1pondo.tv", TimeoutSec: 25},
 		"CARIBBEANCOM": {Enabled: true, BaseURL: "https://www.caribbeancom.com", TimeoutSec: 25},
 		"HEYZO":        {Enabled: true, BaseURL: "https://www.heyzo.com", TimeoutSec: 25},
+		"FANZA":        {Enabled: false, BaseURL: "https://www.dmm.co.jp", TimeoutSec: 25},
+		"MGS":          {Enabled: false, BaseURL: "https://www.mgstage.com", TimeoutSec: 25},
 		"TPDB":         {Enabled: false, BaseURL: "https://api.theporndb.net", TimeoutSec: 30},
 		"STASHDB":      {Enabled: false, BaseURL: "https://stashdb.org", TimeoutSec: 30},
 		"LOCAL_NFO":    {Enabled: true, TimeoutSec: 5},

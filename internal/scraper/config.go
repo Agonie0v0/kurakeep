@@ -82,8 +82,9 @@ type Config struct {
 
 // DefaultProviderPriority is used when Config.ProviderPriority is empty.
 var DefaultProviderPriority = []string{
-	"LOCAL_NFO", "FANZA", "MGS", "JAVBUS", "JAVDB", "AVBASE", "FC2",
-	"UNCENSORED", "1PONDO", "CARIBBEANCOM", "HEYZO", "TPDB", "STASHDB",
+	"LOCAL_NFO", "JAVDB", "JAVBUS", "AVBASE", "FC2",
+	"UNCENSORED", "1PONDO", "CARIBBEANCOM", "HEYZO",
+	"FANZA", "MGS", "TPDB", "STASHDB",
 }
 
 func (c Config) withDefaults() Config {

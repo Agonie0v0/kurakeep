@@ -1,0 +1,155 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/config"
+	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
+	"github.com/Agonie0v0/kurakeep/internal/scraper"
+	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
+)
+
+type failingMockScraperProvider struct {
+	name string
+	err  error
+}
+
+func (p *failingMockScraperProvider) Name() string { return p.name }
+
+func (p *failingMockScraperProvider) Search(_ context.Context, _ providers.Query) ([]metadata.SearchCandidate, error) {
+	return nil, p.err
+}
+
+func (p *failingMockScraperProvider) GetMovie(_ context.Context, _ string) (*metadata.Movie, error) {
+	return nil, p.err
+}
+
+func TestScraperTestWritesLogsAndPublishesSSE(t *testing.T) {
+	env := setupTestEnvWithOptions(
+		t,
+		WithInitialPassword("secret"),
+		WithScraperFactory(func(cfg config.AppConfig) (*scraper.Engine, error) {
+			if strings.Contains(cfg.Scraper.ProxyURL, "badscheme://") {
+				return scraper.New(scraper.Config{ProxyURL: cfg.Scraper.ProxyURL})
+			}
+			se, err := scraper.New(scraper.Config{
+				TimeoutSec:             5,
+				ProviderPriority:       []string{"JAVDB", "JAVBUS"},
+				AllowPrivateImageHosts: true,
+			})
+			if err != nil {
+				return nil, err
+			}
+			se.Register(&apiMockScraperProvider{name: "JAVDB", imgBase: "http://127.0.0.1"})
+			se.Register(&failingMockScraperProvider{
+				name: "JAVBUS",
+				err:  errors.New("HTTP 403 https://www.javbus.com/doc/driver-verify: JAVBUS age verification wall"),
+			})
+			return se, nil
+		}),
+	)
+	env.login(t, "secret")
+
+	ch, unsub := env.srv.engine.Hub().Subscribe()
+	defer unsub()
+
+	// 1. Single provider failure writes WARN log and publishes SSE log event.
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/scraper/test", map[string]any{
+		"provider": "JAVBUS",
+		"sample":   "SSIS-816",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("single scraper test status = %d, body=%s", resp.StatusCode, raw)
+	}
+
+	var sawSingleWarnSSE bool
+	deadline := time.After(2 * time.Second)
+	for !sawSingleWarnSSE {
+		select {
+		case ev := <-ch:
+			if ev.Type != "log" {
+				continue
+			}
+			var entry db.LogEntry
+			if err := json.Unmarshal(ev.Data, &entry); err == nil &&
+				entry.Module == "scraper" &&
+				entry.Level == "WARN" &&
+				strings.Contains(entry.Message, "JAVBUS age verification wall") {
+				sawSingleWarnSSE = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for SSE log event on single scraper test failure")
+		}
+	}
+
+	// 2. Batch test writes failure log for failing provider plus partial summary WARN log.
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/scraper/test", map[string]any{
+		"sample": "SSIS-001",
+		"providers": map[string]any{
+			"JAVDB":        map[string]any{"enabled": true},
+			"JAVBUS":       map[string]any{"enabled": true},
+			"AVBASE":       map[string]any{"enabled": false},
+			"FC2":          map[string]any{"enabled": false},
+			"1PONDO":       map[string]any{"enabled": false},
+			"CARIBBEANCOM": map[string]any{"enabled": false},
+			"HEYZO":        map[string]any{"enabled": false},
+			"LOCAL_NFO":    map[string]any{"enabled": false},
+			"FANZA":        map[string]any{"enabled": false},
+			"MGS":          map[string]any{"enabled": false},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("batch scraper test status = %d, body=%s", resp.StatusCode, raw)
+	}
+
+	// 3. Invalid proxy URL with credentials must redact password before logging.
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/scraper/test", map[string]any{
+		"provider":  "JAVDB",
+		"proxy_url": "badscheme://myuser:supersecretpwd@127.0.0.1:7890",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("invalid proxy test status = %d, body=%s", resp.StatusCode, raw)
+	}
+
+	// Verify persisted logs via /api/logs.
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/logs?limit=50", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/logs status = %d, body=%s", resp.StatusCode, raw)
+	}
+	var logsPayload struct {
+		Items []db.LogEntry `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &logsPayload); err != nil {
+		t.Fatalf("unmarshal logs: %v", err)
+	}
+
+	var foundSingleWarn, foundBatchSummary, foundRedactedInitErr bool
+	for _, item := range logsPayload.Items {
+		if item.Module != "scraper" {
+			continue
+		}
+		if strings.Contains(item.Message, "supersecretpwd") {
+			t.Fatalf("proxy password leaked into log entry: %q", item.Message)
+		}
+		if item.Level == "WARN" && strings.Contains(item.Message, "数据源测试失败 [JAVBUS]") && strings.Contains(item.Message, "JAVBUS age verification wall") {
+			foundSingleWarn = true
+		}
+		if item.Level == "WARN" && strings.Contains(item.Message, "数据源批量测试完成 (sample=SSIS-001): 成功 1/2") {
+			foundBatchSummary = true
+		}
+		if item.Level == "ERROR" && strings.Contains(item.Message, "刮削引擎初始化失败:") {
+			foundRedactedInitErr = true
+		}
+	}
+	if !foundSingleWarn || !foundBatchSummary || !foundRedactedInitErr {
+		t.Fatalf("missing expected scraper logs: single=%v batch=%v initErr=%v items=%+v",
+			foundSingleWarn, foundBatchSummary, foundRedactedInitErr, logsPayload.Items)
+	}
+}
