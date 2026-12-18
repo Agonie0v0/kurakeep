@@ -102,12 +102,12 @@ func (c *Capturer) ProbeDuration(ctx context.Context, src *storage.DownloadSourc
 	if src.Duration > 0 {
 		return src.Duration, nil
 	}
-	if !c.Available() {
-		return 0, errors.New("系统未安装 ffmpeg/ffprobe")
-	}
 	target, isLocal, tErr := safeMediaInputTarget(src)
 	if tErr != nil {
 		return 0, tErr
+	}
+	if !c.Available() {
+		return 0, errors.New("系统未安装 ffmpeg/ffprobe")
 	}
 
 	timeout := c.ProbeTimeout
@@ -138,12 +138,12 @@ func (c *Capturer) CaptureAt(ctx context.Context, src *storage.DownloadSource, s
 	if src == nil {
 		return nil, errors.New("视频源为空")
 	}
-	if !c.Available() {
-		return nil, errors.New("系统未安装 ffmpeg，无法抽帧")
-	}
 	target, isLocal, tErr := safeMediaInputTarget(src)
 	if tErr != nil {
 		return nil, tErr
+	}
+	if !c.Available() {
+		return nil, errors.New("系统未安装 ffmpeg，无法抽帧")
 	}
 	if sec < 0 {
 		sec = 0
@@ -207,12 +207,12 @@ func (c *Capturer) ProbeMediaInfo(ctx context.Context, src *storage.DownloadSour
 	if src == nil {
 		return nil, errors.New("视频源为空")
 	}
-	if !c.ffprobeAvailable() {
-		return nil, errors.New("系统未安装 ffmpeg/ffprobe")
-	}
 	target, isLocal, tErr := safeMediaInputTarget(src)
 	if tErr != nil {
 		return nil, tErr
+	}
+	if !c.ffprobeAvailable() {
+		return nil, errors.New("系统未安装 ffmpeg/ffprobe")
 	}
 
 	timeout := c.ProbeTimeout
