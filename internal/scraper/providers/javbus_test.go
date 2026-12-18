@@ -93,8 +93,26 @@ func TestJavbusSearch(t *testing.T) {
 		t.Fatalf("cover %s", c[0].CoverURL)
 	}
 	r := s.last()
-	if r.Header.Get("User-Agent") != "UA-JB" || !strings.Contains(r.Header.Get("Cookie"), "bus=1") || !strings.Contains(r.Header.Get("Cookie"), "existmag=all") {
+	cookie := r.Header.Get("Cookie")
+	if r.Header.Get("User-Agent") != "UA-JB" || !strings.Contains(cookie, "bus=1") || !strings.Contains(cookie, "existmag=all") || !strings.Contains(cookie, "age=verified") || !strings.Contains(cookie, "dv=1") {
 		t.Fatalf("headers %v", r.Header)
+	}
+}
+
+func TestJavbusCustomCookieOverridesWithoutDuplicateKeys(t *testing.T) {
+	s := javbusServer(t)
+	p := NewJavbus(Options{BaseURL: s.URL, Cookie: "age=custom; bus=1; mypage=0"})
+	if _, err := p.Search(context.Background(), Query{Number: "SSIS-001"}); err != nil {
+		t.Fatalf("search failed: %v", err)
+	}
+	cookie := s.last().Header.Get("Cookie")
+	if !strings.Contains(cookie, "age=custom") || strings.Contains(cookie, "age=verified") {
+		t.Fatalf("expected user age=custom override without age=verified, got %q", cookie)
+	}
+	for _, want := range []string{"bus=1", "mypage=0", "existmag=all", "dv=1"} {
+		if !strings.Contains(cookie, want) {
+			t.Fatalf("expected %q in cookie %q", want, cookie)
+		}
 	}
 }
 
@@ -136,7 +154,7 @@ func TestJavbusGetMovie(t *testing.T) {
 	if m.SourceIDs["JAVBUS"] != "SSIS-001" || m.Homepage != s.URL+"/SSIS-001" {
 		t.Fatalf("%+v", m)
 	}
-	if r := s.last(); !strings.Contains(r.Header.Get("Cookie"), "existmag=all") {
+	if r := s.last(); !strings.Contains(r.Header.Get("Cookie"), "existmag=all") || !strings.Contains(r.Header.Get("Cookie"), "age=verified") || !strings.Contains(r.Header.Get("Cookie"), "dv=1") {
 		t.Fatalf("cookie %v", r.Header)
 	}
 }
