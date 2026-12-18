@@ -38,7 +38,7 @@ docker compose ps
 在「刮削中心 → 输出与水印」设置 `movie.nfo`、`poster.jpg`、`fanart.jpg`、`thumb.jpg` 和剧照的输出选项。Emby、Jellyfin 和 Kodi 可以读取这些文件。
 
 > [!TIP]
-> 第一次使用需要从零手把手指引？请参阅 **[详细部署与配置操作手册](docs/DEPLOY_AND_GUIDE.md)**，内含多场景 Docker 挂载模板（云盘 / STRM / 本地硬链接）、NAS 图形界面避坑、代理与刮削源配置、试跑与撤回、Emby/Telegram 联动以及高频故障排查。
+> 第一次使用需要从零手把手指引？请参阅 **[详细部署与配置操作手册](docs/DEPLOY_AND_GUIDE.md)**，内含多场景 Docker 挂载模板（云盘 / STRM / 本地硬链接）、NAS 图形界面避坑、115 扫码登录、原生 STRM 与 302 直链播放、代理与刮削源配置、试跑与撤回、Emby/Telegram 联动以及高频故障排查。
 
 ## 首次整理
 
@@ -49,7 +49,7 @@ docker compose ps
 | 连接方式 | 需要填写 | 收件箱示例 | 存放目录示例 |
 | --- | --- | --- | --- |
 | CloudDrive2 | 容器能访问的 gRPC 地址和 Token | `/115open/待整理` | `/115open/媒体库/国产` |
-| 115 网盘 | 115 登录 Cookie | `/待整理` 或目录 CID | `/媒体库/国产` 或目录 CID |
+| 115 网盘 | 「扫码登录获取 Cookie」（支持 TV/小程序/App/Web 7 端）或手动填写 Cookie | `/待整理` 或目录 CID | `/媒体库/国产` 或目录 CID |
 
 `/115open` 是示例挂载名。用「选择目录」核对实际路径。CloudDrive2 部署在 NAS 上时，服务器地址可填 `192.168.1.20:19798` 这样的局域网地址。桥接网络中的 `127.0.0.1` 指向 KuraKeep 容器自身。
 
@@ -130,17 +130,18 @@ Article 扫描会跳过仍在下载的作品，保留没有合格视频的文件
 ### 封面、NFO 与 Emby
 
 - **国产影片封面**　在「刮削中心 → 输出与水印」选择保存位置。可优先使用包内图片，或通过 FFmpeg 读取视频片段生成 `poster.jpg` 和 `fanart.jpg`。需要 `movie.nfo` 时开启「保存影片信息（NFO）」。
-- **本地 STRM**　将已有的 STRM 目录挂载到容器，填写容器内可写路径。STRM 文件由现有的同步服务生成。选择「回传网盘」或「本地 + 网盘」会产生云盘写入。
+- **本地 STRM**　在「刮削中心 → 输出与水印」底部可开启内置 **原生 STRM 生成与 302 播放**，将云盘影片镜像为本地 `.strm` 并提供 HMAC 签名 302 直链或代理播放，在「补齐与洗版 → STRM 同步」一键批量生成与同步（也兼容外部 STRM 同步服务）。选择「回传网盘」或「本地 + 网盘」会产生云盘写入。
 - **Emby**　在「系统设置 → 通知与 Emby」填写服务地址和 API Key，启用联动并添加目录对应关系。例如云盘路径 `/115open/媒体库` 对应 Emby 可见的 `/media/媒体库`。按同步耗时设置刷新延迟，在「补齐与洗版 → Emby 同步」查看结果。
 
 ### 开放 API
 
-进入「刮削中心 → 对外 API」，打开「启用 Open API」并点击「保存配置」。在「API Key 管理」填写名称，勾选 `metadata` 权限，点击「生成 API Key」并保存密钥。以下两个查询接口都使用 `POST`，请求头需包含 `X-API-Key` 和 `Content-Type: application/json`。
+进入「刮削中心 → 对外 API」，打开「启用 Open API」并点击「保存配置」。在「API Key 管理」填写名称，按需勾选 `metadata`、`actors`、`organize`、`strm` 或 `*` 权限，点击「生成 API Key」并保存密钥。以下接口请求头需包含 `X-API-Key` 和 `Content-Type: application/json`。
 
 | 路径 | 请求与缓存 |
 | --- | --- |
 | `/api/integrations/metadata/scrape` | 番号查询，每次重新查询在线来源。请求体上限 4 KiB，必填 `number`，可选布尔字段 `include_images`、`include_hd_poster`、`translate`。其他字段会返回 HTTP 400。 |
 | `/api/integrations/metadata/scrape/extended` | 使用 `filename`、`url`、`providers` 或 `no_cache` 的旧调用方请改用此路径。请求体上限 64 KiB，默认沿用刮削缓存设置，`no_cache: true` 可跳过缓存。 |
+| `/api/integrations/strm/webhook` | 供外部下载或网盘监听服务触发增量生成 `.strm`（需要 `strm` 或 `organize` 权限，支持 `file` / `batch_files` / `directory_scan`）。 |
 
 最小请求为 `{"number":"SSIS-816"}`。请求高清海报时，系统会校验已配置来源提供的图片内容和尺寸。缺图时 `images.hd_poster` 为 `null`，原因见 `warnings`。
 
@@ -152,6 +153,7 @@ Article 扫描会跳过仍在下载的作品，保留没有合格视频的文件
 | 调整命名模板、词表或来源黑名单 | 在「规则与测试」的「识别词与命名」或「黑名单」中编辑，用「编号测试」试跑文件名，用「队列回放」对比历史结果 |
 | 复用人工纠正过的标题 | 「规则与测试 → 别名学习」查看学习建议、维护标题别名 |
 | 查重、批量重命名、检查失效文件 | 「补齐与洗版」中的「重复与死链」和「二次洗版」 |
+| 批量生成 / 增量同步 STRM、清理孤儿 `.strm` | 「补齐与洗版 → STRM 同步」（短链 `#/strm`） |
 | 接收整理结果和异常通知 | 「系统设置 → 通知与 Emby」配置 Telegram、Bark 或 Webhook |
 | 跨设备同步主题和配色 | 「系统设置 → 主题与外观」自动同步同一实例的外观。封面隐私按浏览器保存，跟随系统时各设备自行切换深浅色 |
 
