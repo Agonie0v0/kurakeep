@@ -34,6 +34,7 @@ func (e *Engine) mergerConfig(names []string, opts ScrapeOptions) merger.Config 
 		TagBlacklist:     e.cfg.TagBlacklist,
 		LockedFields:     opts.LockedFields,
 		Translator:       e.cfg.Translator,
+		TranslateTimeout: e.cfg.TranslateTimeout,
 	}
 }
 

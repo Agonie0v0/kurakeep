@@ -1085,7 +1085,9 @@ export function InboxUnscrapedInspector({
             {entry.settling ? (
               <Badge variant="warn">
                 <AlertTriangle size={11} aria-hidden="true" />
-                静置中
+                <span title="自动整理会等待静置期结束；手动预览与整理可直接操作">
+                  静置中 · 手动可操作
+                </span>
               </Badge>
             ) : null}
           </div>

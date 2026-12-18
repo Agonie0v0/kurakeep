@@ -70,7 +70,7 @@ export function InboxBrowseRow({
     ? compactSuffixBadge(entry.review?.jav_suffix || entry.guess_suffix)
     : null;
   const why = entry.settling
-    ? '静置中，稍后再整理'
+    ? '静置中（自动跳过，手动可操作）'
     : isDismissed
       ? '已忽略'
       : entry.review?.reason ||
@@ -87,7 +87,7 @@ export function InboxBrowseRow({
     <Fragment>
       <div
         data-testid="inbox-row"
-        className={`row u-pointer${isActive ? ' sel' : ''}${isDismissed || entry.settling ? ' u-dim' : ''}`}
+        className={`row u-pointer${isActive ? ' sel' : ''}${isDismissed ? ' u-dim' : ''}`}
         onClick={() => onSelectRow(entry.source_key)}
       >
         <div className="row-lead u-flex-1 u-gap-2">

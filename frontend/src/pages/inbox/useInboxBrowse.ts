@@ -46,6 +46,26 @@ export function useInboxBrowse(
     resetChildren();
   }, [resetChildren]);
 
+  const loadCachedInbox = useCallback(async () => {
+    if (readingRef.current) return;
+    const seq = ++fetchSeqRef.current;
+    try {
+      const res = await api.listInbox({ cacheOnly: true });
+      if (seq !== fetchSeqRef.current) return;
+      if (res.cached || res.refreshed_at > 0) {
+        setInboxData(res);
+        setBrowseError('');
+        setSelectedKeys((prev) => {
+          if (prev.size === 0) return prev;
+          const valid = new Set(res.items.map((it) => it.source_key));
+          return new Set(Array.from(prev).filter((k) => valid.has(k)));
+        });
+      }
+    } catch {
+      /* 静默忽略缓存读取失败，用户仍可手动点击读取收件箱 */
+    }
+  }, []);
+
   const fetchInbox = useCallback(
     async (isManualRefresh: boolean) => {
       if (readingRef.current) return;
@@ -56,7 +76,7 @@ export function useInboxBrowse(
       if (isManualRefresh) setInboxRefreshing(true);
       else setBrowseLoading(true);
       try {
-        const res = await api.listInbox();
+        const res = await api.listInbox({ refresh: true });
         if (seq !== fetchSeqRef.current) return;
         setInboxData(res);
         setSelectedKeys((prev) => {
@@ -279,7 +299,7 @@ export function useInboxBrowse(
     childrenPending.current.add(dirId);
     setChildrenCache((prev) => ({ ...prev, [dirId]: { loading: true, items: existing?.items ?? [], error: '' } }));
     try {
-      const res = await api.listInboxChildren(dirId);
+      const res = await api.listInboxChildren(dirId, force);
       if (seq !== fetchSeqRef.current) return;
       setChildrenCache((prev) => ({
         ...prev,
@@ -309,7 +329,7 @@ export function useInboxBrowse(
     showDismissed, setShowDismissed, selectedKeys, setSelectedKeys,
     expandedDirs, childrenCache, expandedPreviews, browseSelectAllRef,
     dismissedBrowseCount, routeSummary, filteredBrowseItems,
-    selectedBrowseEntries, allBrowseSelected, fetchInbox,
+    selectedBrowseEntries, allBrowseSelected, loadCachedInbox, fetchInbox,
     syncInboxWithReviews, applyReviewUpdateToInbox, toggleBrowseSelectAll,
     toggleBrowseSelect, togglePreviewExpand, loadFolderChildren, toggleDirExpand,
     ...actions,

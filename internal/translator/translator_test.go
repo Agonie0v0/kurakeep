@@ -147,6 +147,38 @@ func TestOpenAIUserPromptFallbackAndThinkStrip(t *testing.T) {
 	}
 }
 
+func TestOpenAIModerationRefusalDetectedAndNormalTitleAllowed(t *testing.T) {
+	var replyContent string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]string{"content": replyContent}}},
+		})
+	}))
+	defer srv.Close()
+
+	refusals := []string{
+		"抱歉，系统检测到您当前输入的信息存在敏感内容，我无法响应您的请求，请检查后重新输入。",
+		"「新人女優デビュー作品」についてのご質問ですが、性的な内容を含む作品の詳細な紹介や推薦はお受けできません。",
+		"I'm sorry, I cannot translate explicit sexual content as it violates our usage policy.",
+	}
+	for i, refusal := range refusals {
+		replyContent = refusal
+		tr := newOpenAI(srv, nil)
+		_, err := tr.TranslateTitle(bg, "百戦錬磨のナンパ師 SEX隠し撮り", nil)
+		if err == nil || !strings.Contains(err.Error(), "内容审查拒答") {
+			t.Fatalf("case %d: expected moderation refusal error, got err=%v", i, err)
+		}
+	}
+
+	// Normal titles containing words like "敏感" or "抱歉" must NOT trigger false positive.
+	replyContent = "敏感体质的少女 抱歉让你久等了"
+	tr := newOpenAI(srv, nil)
+	got, err := tr.TranslateTitle(bg, "敏感体質の少女 お待たせしてごめんね", nil)
+	if err != nil || got != replyContent {
+		t.Fatalf("normal title wrongly rejected: got=%q err=%v", got, err)
+	}
+}
+
 func TestOpenAIHTTPErrorNoKeyLeak(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid key sk-secret rate limited", 429)

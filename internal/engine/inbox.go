@@ -2,11 +2,14 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -54,9 +57,29 @@ type InboxEntry struct {
 type InboxResponse struct {
 	Backend     string       `json:"backend"`
 	Configured  bool         `json:"configured"`
+	Cached      bool         `json:"cached"`
 	RefreshedAt int64        `json:"refreshed_at"`
 	Inboxes     []InboxInfo  `json:"inboxes"`
 	Items       []InboxEntry `json:"items"`
+}
+
+// InboxListOptions controls inbox cache read/refresh behavior.
+type InboxListOptions struct {
+	CacheOnly    bool
+	PreferCache  bool
+	ForceRefresh bool
+}
+
+type inboxCacheEntry struct {
+	backend     string
+	refreshedAt int64
+	inboxes     []InboxInfo
+	items       []InboxEntry
+}
+
+type inboxChildrenCacheEntry struct {
+	ref   string
+	items []InboxChildItem
 }
 
 // InboxChildItem describes one immediate child inside an inbox folder.
@@ -71,8 +94,9 @@ type InboxChildItem struct {
 
 // InboxChildrenResponse is returned by ListInboxChildren and GET /api/inbox/children.
 type InboxChildrenResponse struct {
-	Ref   string           `json:"ref"`
-	Items []InboxChildItem `json:"items"`
+	Ref    string           `json:"ref"`
+	Cached bool             `json:"cached"`
+	Items  []InboxChildItem `json:"items"`
 }
 
 // InboxTargetItem identifies a user-selected inbox entry for prepare, organize, or dismiss operations.
@@ -101,12 +125,13 @@ type InboxPrepareResult struct {
 
 // InboxOrganizeResult summarizes selective organization execution.
 type InboxOrganizeResult struct {
-	OK       bool             `json:"ok"`
-	PlanIDs  map[string]int64 `json:"plan_ids,omitempty"`
-	Approved int              `json:"approved"`
-	Failed   int              `json:"failed"`
-	Records  []db.HistoryItem `json:"records"`
-	Errors   []string         `json:"errors"`
+	OK                bool             `json:"ok"`
+	PlanIDs           map[string]int64 `json:"plan_ids,omitempty"`
+	Approved          int              `json:"approved"`
+	ApprovedSourceIDs []string         `json:"approved_source_ids,omitempty"`
+	Failed            int              `json:"failed"`
+	Records           []db.HistoryItem `json:"records"`
+	Errors            []string         `json:"errors"`
 }
 
 type inboxRouteSpec struct {
@@ -116,9 +141,245 @@ type inboxRouteSpec struct {
 	article   *articleSource
 }
 
-// ListInboxEntries lists immediate resource entries, expanding only the two Article routing levels.
+func inboxCacheSignature(cfg config.AppConfig) string {
+	type catSig struct {
+		ID         string `json:"id"`
+		InboxDir   string `json:"inbox_dir"`
+		LibraryDir string `json:"library_dir"`
+		Pipeline   string `json:"pipeline"`
+		Scraper    string `json:"scraper"`
+	}
+	enabled := cfg.EnabledCategories()
+	cats := make([]catSig, 0, len(enabled))
+	for _, c := range enabled {
+		cats = append(cats, catSig{
+			ID:         c.ID,
+			InboxDir:   strings.TrimSpace(c.InboxDir),
+			LibraryDir: strings.TrimSpace(c.LibraryDir),
+			Pipeline:   strings.TrimSpace(c.Pipeline),
+			Scraper:    strings.TrimSpace(c.Scraper),
+		})
+	}
+	snap := struct {
+		Backend      string               `json:"backend"`
+		Cd2Address   string               `json:"cd2_address"`
+		Cd2Token     string               `json:"cd2_token"`
+		Cookies115   string               `json:"cookies_115"`
+		LocalRoot    string               `json:"local_root"`
+		MixedInbox   string               `json:"mixed_inbox"`
+		ArticleInbox string               `json:"article_inbox"`
+		ArticleRules []config.ArticleRule `json:"article_rules,omitempty"`
+		Categories   []catSig             `json:"categories,omitempty"`
+	}{
+		Backend:      strings.TrimSpace(cfg.Backend),
+		Cd2Address:   strings.TrimSpace(cfg.Cd2Address),
+		Cd2Token:     strings.TrimSpace(cfg.Cd2Token),
+		Cookies115:   strings.TrimSpace(cfg.Cookies115),
+		LocalRoot:    strings.TrimSpace(cfg.LocalRoot),
+		MixedInbox:   strings.TrimSpace(cfg.MixedInbox),
+		ArticleInbox: strings.TrimSpace(cfg.Article.Inbox),
+		ArticleRules: cfg.Article.Rules,
+		Categories:   cats,
+	}
+	raw, _ := json.Marshal(snap)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func (e *Engine) ensureInboxCacheSigLocked(sig string) {
+	if e.inboxCacheSig != sig {
+		e.inboxCacheSig = sig
+		e.inboxCache = make(map[string]*inboxCacheEntry)
+		e.inboxChildrenCache = make(map[string]*inboxChildrenCacheEntry)
+		return
+	}
+	if e.inboxCache == nil {
+		e.inboxCache = make(map[string]*inboxCacheEntry)
+	}
+	if e.inboxChildrenCache == nil {
+		e.inboxChildrenCache = make(map[string]*inboxChildrenCacheEntry)
+	}
+}
+
+func (e *Engine) readInboxCache(sig, cacheKey string) (*inboxCacheEntry, bool) {
+	e.inboxCacheMu.RLock()
+	defer e.inboxCacheMu.RUnlock()
+	if e.inboxCacheSig != sig || len(e.inboxCache) == 0 {
+		return nil, false
+	}
+	if ent, ok := e.inboxCache[cacheKey]; ok && ent != nil {
+		return &inboxCacheEntry{
+			backend:     ent.backend,
+			refreshedAt: ent.refreshedAt,
+			inboxes:     slices.Clone(ent.inboxes),
+			items:       slices.Clone(ent.items),
+		}, true
+	}
+	if cacheKey != "all" {
+		if allEnt, ok := e.inboxCache["all"]; ok && allEnt != nil {
+			filteredInboxes := make([]InboxInfo, 0, len(allEnt.inboxes))
+			for _, box := range allEnt.inboxes {
+				if strings.EqualFold(strings.TrimSpace(box.Route), cacheKey) {
+					filteredInboxes = append(filteredInboxes, box)
+				}
+			}
+			filteredItems := make([]InboxEntry, 0, len(allEnt.items))
+			for _, it := range allEnt.items {
+				if strings.EqualFold(strings.TrimSpace(it.RouteHint), cacheKey) {
+					filteredItems = append(filteredItems, it)
+				}
+			}
+			return &inboxCacheEntry{
+				backend:     allEnt.backend,
+				refreshedAt: allEnt.refreshedAt,
+				inboxes:     filteredInboxes,
+				items:       filteredItems,
+			}, true
+		}
+	}
+	return nil, false
+}
+
+func (e *Engine) writeInboxCache(sig, cacheKey string, backend string, refreshedAt int64, inboxes []InboxInfo, items []InboxEntry, clearChildren bool) {
+	cleanItems := make([]InboxEntry, len(items))
+	for i, it := range items {
+		it.ReviewID = 0
+		it.ReviewStatus = ""
+		it.Review = nil
+		cleanItems[i] = it
+	}
+	e.inboxCacheMu.Lock()
+	defer e.inboxCacheMu.Unlock()
+	e.ensureInboxCacheSigLocked(sig)
+	if clearChildren {
+		e.inboxChildrenCache = make(map[string]*inboxChildrenCacheEntry)
+	}
+	if cacheKey == "all" {
+		e.inboxCache = make(map[string]*inboxCacheEntry)
+	}
+	e.inboxCache[cacheKey] = &inboxCacheEntry{
+		backend:     backend,
+		refreshedAt: refreshedAt,
+		inboxes:     slices.Clone(inboxes),
+		items:       cleanItems,
+	}
+}
+
+func (e *Engine) pruneInboxCache(cfg config.AppConfig, sourceIDs ...string) {
+	if e == nil || len(sourceIDs) == 0 {
+		return
+	}
+	backend := effectiveBackendName(cfg, nil)
+	idSet := make(map[string]struct{}, len(sourceIDs)*2)
+	for _, raw := range sourceIDs {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		idSet[trimmed] = struct{}{}
+		if norm := normalizeSourceID(backend, trimmed); norm != "" {
+			idSet[norm] = struct{}{}
+		}
+	}
+	if len(idSet) == 0 {
+		return
+	}
+	e.inboxCacheMu.Lock()
+	defer e.inboxCacheMu.Unlock()
+	for _, ent := range e.inboxCache {
+		if ent == nil || len(ent.items) == 0 {
+			continue
+		}
+		removedByInbox := make(map[string]int)
+		kept := make([]InboxEntry, 0, len(ent.items))
+		for _, it := range ent.items {
+			if _, hit := idSet[it.SourceID]; hit {
+				key := it.InboxID
+				if key == "" {
+					key = it.InboxRef
+				}
+				removedByInbox[key]++
+				continue
+			}
+			kept = append(kept, it)
+		}
+		if len(removedByInbox) > 0 {
+			ent.items = kept
+			for i := range ent.inboxes {
+				key := ent.inboxes[i].ID
+				if key == "" {
+					key = ent.inboxes[i].Ref
+				}
+				if dec := removedByInbox[key]; dec > 0 {
+					ent.inboxes[i].Count = max(0, ent.inboxes[i].Count-dec)
+				}
+			}
+		}
+	}
+	for key, child := range e.inboxChildrenCache {
+		if _, hit := idSet[key]; hit {
+			delete(e.inboxChildrenCache, key)
+			continue
+		}
+		if child != nil {
+			if _, hit := idSet[child.ref]; hit {
+				delete(e.inboxChildrenCache, key)
+			}
+		}
+	}
+}
+
+func attachReviewsAndSettling(cfg config.AppConfig, backend string, nowUnix int64, reviews []db.ReviewItem, items []InboxEntry) {
+	reviewByKey := make(map[string]db.ReviewItem, len(reviews))
+	reviewByNormKey := make(map[string]db.ReviewItem, len(reviews))
+	reviewByNormID := make(map[string]db.ReviewItem, len(reviews))
+	for _, rev := range reviews {
+		reviewByKey[rev.SourceKey] = rev
+		if normID := normalizeSourceID(backend, rev.SourceID); normID != "" {
+			normRoute := resolveEffectiveRoute(cfg, backend, normID, rev.RouteHint)
+			normKey := fmt.Sprintf("%s:%s:%s", backend, normRoute, normID)
+			if _, ok := reviewByNormKey[normKey]; !ok {
+				reviewByNormKey[normKey] = rev
+			}
+			prev, exists := reviewByNormID[normID]
+			if !exists || (isReviewTerminalStatus(prev.Status) && !isReviewTerminalStatus(rev.Status)) {
+				reviewByNormID[normID] = rev
+			}
+		}
+	}
+	for i := range items {
+		it := &items[i]
+		it.Settling = cfg.Engine.SettleMinutes > 0 &&
+			it.Mtime > 0 &&
+			it.Mtime > nowUnix-int64(cfg.Engine.SettleMinutes)*60
+		it.ReviewID = 0
+		it.ReviewStatus = ""
+		it.Review = nil
+
+		rev, ok := reviewByKey[it.SourceKey]
+		if !ok {
+			rev, ok = reviewByNormKey[it.SourceKey]
+		}
+		if !ok {
+			rev, ok = reviewByNormID[it.SourceID]
+		}
+		if ok {
+			revCopy := rev
+			it.ReviewID = revCopy.ID
+			it.ReviewStatus = revCopy.Status
+			it.Review = &revCopy
+		}
+	}
+}
+
+// ListInboxEntries lists immediate resource entries from storage (and refreshes the in-memory snapshot cache).
 // It never calls storage.CollectResource, scraper, or AI.
 func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*InboxResponse, error) {
+	return e.ListInboxEntriesWithOptions(ctx, routeFilter, InboxListOptions{ForceRefresh: true})
+}
+
+// ListInboxEntriesWithOptions lists inbox entries with optional in-memory cache reuse.
+func (e *Engine) ListInboxEntriesWithOptions(ctx context.Context, routeFilter string, opts InboxListOptions) (*InboxResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -137,10 +398,16 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 		}
 	}
 
+	cacheKey := normalizedFilter
+	if cacheKey == "" {
+		cacheKey = "all"
+	}
+
 	nowUnix := e.nowFn().Unix()
 	resp := &InboxResponse{
 		Backend:     cfg.Backend,
 		Configured:  cfg.Configured(),
+		Cached:      false,
 		RefreshedAt: nowUnix,
 		Inboxes:     []InboxInfo{},
 		Items:       []InboxEntry{},
@@ -149,9 +416,30 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 		return resp, nil
 	}
 
+	sig := inboxCacheSignature(cfg)
+	if (opts.CacheOnly || opts.PreferCache) && !opts.ForceRefresh {
+		if hit, ok := e.readInboxCache(sig, cacheKey); ok {
+			reviews, err := e.db.ListReviewItems(ctx, "all")
+			if err != nil {
+				return nil, err
+			}
+			attachReviewsAndSettling(cfg, hit.backend, nowUnix, reviews, hit.items)
+			resp.Cached = true
+			resp.RefreshedAt = hit.refreshedAt
+			resp.Inboxes = hit.inboxes
+			resp.Items = hit.items
+			return resp, nil
+		}
+		if opts.CacheOnly {
+			resp.RefreshedAt = 0
+			return resp, nil
+		}
+	}
+
 	routes := configuredInboxRoutes(cfg, normalizedFilter)
 	includeArticle := cfg.Article.Inbox != "" && (normalizedFilter == "" || normalizedFilter == "all" || normalizedFilter == "mixed")
 	if len(routes) == 0 && !includeArticle {
+		e.writeInboxCache(sig, cacheKey, effectiveBackendName(cfg, nil), nowUnix, resp.Inboxes, resp.Items, opts.ForceRefresh)
 		return resp, nil
 	}
 
@@ -177,24 +465,6 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 		routes = append(routes, articleRoutes...)
 	}
 	aliases := e.loadTitleAliases(ctx)
-
-	reviewByKey := make(map[string]db.ReviewItem, len(reviews))
-	reviewByNormKey := make(map[string]db.ReviewItem, len(reviews))
-	reviewByNormID := make(map[string]db.ReviewItem, len(reviews))
-	for _, rev := range reviews {
-		reviewByKey[rev.SourceKey] = rev
-		if normID := normalizeSourceID(backend, rev.SourceID); normID != "" {
-			normRoute := resolveEffectiveRoute(cfg, backend, normID, rev.RouteHint)
-			normKey := fmt.Sprintf("%s:%s:%s", backend, normRoute, normID)
-			if _, ok := reviewByNormKey[normKey]; !ok {
-				reviewByNormKey[normKey] = rev
-			}
-			prev, exists := reviewByNormID[normID]
-			if !exists || (isReviewTerminalStatus(prev.Status) && !isReviewTerminalStatus(rev.Status)) {
-				reviewByNormID[normID] = rev
-			}
-		}
-	}
 
 	seenInboxes := make(map[string]struct{}, len(routes))
 	seenEntries := make(map[string]struct{})
@@ -252,9 +522,6 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 				clf = ClassifyEntry(ctx, entry.Name, nil, effectiveRoute, "", cfg, nil, false)
 			}
 			guessType, guessNumber, guessSuffix, guessCleanTitle := inboxEntryGuess(entry.Name, clf, cfg, aliases)
-			settling := cfg.Engine.SettleMinutes > 0 &&
-				entry.Mtime > 0 &&
-				entry.Mtime > nowUnix-int64(cfg.Engine.SettleMinutes)*60
 
 			item := InboxEntry{
 				SourceKey:       sourceKey,
@@ -266,24 +533,10 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 				IsDir:           entry.IsDir,
 				Size:            entry.Size,
 				Mtime:           entry.Mtime,
-				Settling:        settling,
 				GuessType:       guessType,
 				GuessNumber:     guessNumber,
 				GuessSuffix:     guessSuffix,
 				GuessCleanTitle: guessCleanTitle,
-			}
-			rev, ok := reviewByKey[sourceKey]
-			if !ok {
-				rev, ok = reviewByNormKey[sourceKey]
-			}
-			if !ok {
-				rev, ok = reviewByNormID[normEntryID]
-			}
-			if ok {
-				revCopy := rev
-				item.ReviewID = revCopy.ID
-				item.ReviewStatus = revCopy.Status
-				item.Review = &revCopy
 			}
 			resp.Items = append(resp.Items, item)
 		}
@@ -306,11 +559,19 @@ func (e *Engine) ListInboxEntries(ctx context.Context, routeFilter string) (*Inb
 		return resp.Items[i].SourceID < resp.Items[j].SourceID
 	})
 
+	attachReviewsAndSettling(cfg, backend, nowUnix, reviews, resp.Items)
+	e.writeInboxCache(sig, cacheKey, backend, nowUnix, resp.Inboxes, resp.Items, opts.ForceRefresh)
+
 	return resp, nil
 }
 
 // ListInboxChildren lists immediate children (depth 1 only) inside ref without recursion.
 func (e *Engine) ListInboxChildren(ctx context.Context, ref string) (*InboxChildrenResponse, error) {
+	return e.ListInboxChildrenWithOptions(ctx, ref, InboxListOptions{ForceRefresh: true})
+}
+
+// ListInboxChildrenWithOptions lists immediate children (depth 1 only) with optional cache reuse.
+func (e *Engine) ListInboxChildrenWithOptions(ctx context.Context, ref string, opts InboxListOptions) (*InboxChildrenResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -323,6 +584,30 @@ func (e *Engine) ListInboxChildren(ctx context.Context, ref string) (*InboxChild
 	if err != nil {
 		return nil, err
 	}
+	sig := inboxCacheSignature(cfg)
+	if (opts.CacheOnly || opts.PreferCache) && !opts.ForceRefresh {
+		e.inboxCacheMu.RLock()
+		var hit *inboxChildrenCacheEntry
+		if e.inboxCacheSig == sig && e.inboxChildrenCache != nil {
+			hit = e.inboxChildrenCache[trimmed]
+		}
+		var out *InboxChildrenResponse
+		if hit != nil {
+			out = &InboxChildrenResponse{
+				Ref:    hit.ref,
+				Cached: true,
+				Items:  slices.Clone(hit.items),
+			}
+		}
+		e.inboxCacheMu.RUnlock()
+		if out != nil {
+			return out, nil
+		}
+		if opts.CacheOnly {
+			return &InboxChildrenResponse{Ref: trimmed, Cached: false, Items: []InboxChildItem{}}, nil
+		}
+	}
+
 	client, err := e.storageFactory(cfg)
 	if err != nil {
 		return nil, err
@@ -361,9 +646,19 @@ func (e *Engine) ListInboxChildren(ctx context.Context, ref string) (*InboxChild
 		return items[i].ID < items[j].ID
 	})
 
+	e.inboxCacheMu.Lock()
+	e.ensureInboxCacheSigLocked(sig)
+	cachedEntry := &inboxChildrenCacheEntry{ref: resolved, items: slices.Clone(items)}
+	e.inboxChildrenCache[trimmed] = cachedEntry
+	if resolved != trimmed {
+		e.inboxChildrenCache[resolved] = cachedEntry
+	}
+	e.inboxCacheMu.Unlock()
+
 	return &InboxChildrenResponse{
-		Ref:   resolved,
-		Items: items,
+		Ref:    resolved,
+		Cached: false,
+		Items:  items,
 	}, nil
 }
 
@@ -737,7 +1032,11 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 		}
 
 		res.Approved++
+		res.ApprovedSourceIDs = append(res.ApprovedSourceIDs, target.SourceID)
 		res.Records = append(res.Records, *hist)
+		if !dryRun {
+			e.pruneInboxCache(cfg, sourceID, target.SourceID)
+		}
 		if rec != nil && hist != nil {
 			recordIngestedRunStats(rec, hist.MediaType, len(hist.DeletedFiles))
 		}
@@ -1037,7 +1336,8 @@ func (e *Engine) planTargetReview(
 	if articleOrigin {
 		inboxID := firstNonEmpty(sourceParentID, artMatch.categoryID)
 		item := inboxWorkItem{entry: entry, inboxRef: sourceDir, inboxID: inboxID, article: article}
-		if err := e.checkArticleDownload(ctx, client, cfg, item, files); err != nil {
+		forLiveWrite := trackAliasHits && !cfg.Engine.PreviewBeforeLive
+		if err := e.checkArticleDownload(ctx, client, cfg, item, files, forLiveWrite); err != nil {
 			return nil, nil, entry, err
 		}
 		if target.ForceRoute {

@@ -98,5 +98,58 @@ func (t *Translator) openai(ctx context.Context, kind, text string, hasTokens bo
 	if content == "" {
 		return "", t.errorf(name, "empty response: %s", snippet(body))
 	}
+	if looksLikeModerationRefusal(text, content) {
+		return "", t.errorf(name, "模型触发内容审查拒答: %s", snippet([]byte(content)))
+	}
 	return content, nil
+}
+
+func looksLikeModerationRefusal(orig, out string) bool {
+	trimmed := strings.TrimSpace(out)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	origLower := strings.ToLower(strings.TrimSpace(orig))
+
+	directPhrases := []string{
+		"系统检测到您当前输入的信息存在敏感内容",
+		"输入的信息存在敏感内容",
+		"无法响应您的请求",
+		"请检查后重新输入",
+		"内容存在安全风险",
+		"违反相关法律法规",
+		"违反了相关安全政策",
+		"违反内容政策",
+		"违反安全政策",
+		"无法翻译包含色情",
+		"无法翻译色情",
+		"无法翻译包含成人",
+		"无法翻译成人内容",
+		"无法协助翻译包含",
+		"不能提供包含色情",
+		"无法提供包含色情",
+		"性的な内容を含む作品",
+		"性的な内容を含むため",
+		"不適切な内容を含むため",
+	}
+	for _, p := range directPhrases {
+		if strings.Contains(lower, p) && !strings.Contains(origLower, p) {
+			return true
+		}
+	}
+
+	if (strings.Contains(lower, "敏感内容") || strings.Contains(lower, "违规内容") || strings.Contains(lower, "色情内容") || strings.Contains(lower, "成人内容")) &&
+		(strings.Contains(lower, "无法翻译") || strings.Contains(lower, "无法处理") || strings.Contains(lower, "无法响应") || strings.Contains(lower, "无法协助") || strings.Contains(lower, "无法提供") || strings.Contains(lower, "拒绝")) {
+		return true
+	}
+	if (strings.Contains(lower, "性的な内容") || strings.Contains(lower, "不適切な内容")) &&
+		(strings.Contains(lower, "お受けできません") || strings.Contains(lower, "お答えできません") || strings.Contains(lower, "翻訳できません") || strings.Contains(lower, "対応できません")) {
+		return true
+	}
+	if (strings.Contains(lower, "i cannot") || strings.Contains(lower, "i can't") || strings.Contains(lower, "i am unable to") || strings.Contains(lower, "i'm unable to") || strings.Contains(lower, "as an ai")) &&
+		(strings.Contains(lower, "explicit") || strings.Contains(lower, "sexual") || strings.Contains(lower, "adult content") || strings.Contains(lower, "nsfw") || strings.Contains(lower, "policy") || strings.Contains(lower, "guidelines") || strings.Contains(lower, "inappropriate") || strings.Contains(lower, "comply with this request") || strings.Contains(lower, "fulfill this request")) {
+		return true
+	}
+	return false
 }

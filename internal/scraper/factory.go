@@ -211,6 +211,9 @@ func BuildEngineFromConfig(cfg config.AppConfig, extra ...Option) (*Engine, erro
 		TagAliasMap:      maps.Clone(sc.TagAliasMap),
 		TagBlacklist:     slices.Clone(sc.TagBlacklist),
 	}
+	if cfg.Translator.TimeoutSec > 0 {
+		sCfg.TranslateTimeout = time.Duration(cfg.Translator.TimeoutSec) * time.Second
+	}
 	for _, opt := range extra {
 		if opt != nil {
 			opt(&sCfg)

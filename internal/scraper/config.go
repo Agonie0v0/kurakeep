@@ -69,8 +69,9 @@ type Config struct {
 	TagAliasMap   map[string]string
 	TagBlacklist  []string
 
-	Translator merger.Translator // optional
-	Cache      CacheStore        // optional
+	Translator       merger.Translator // optional
+	TranslateTimeout time.Duration     // per translation call timeout inside merger (0 = merger default)
+	Cache            CacheStore        // optional
 
 	// HTTPClient overrides the base client used for all providers (tests).
 	HTTPClient *http.Client

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
@@ -297,5 +298,87 @@ func TestArticleManual115RoutingLevels(t *testing.T) {
 	}
 	if got := testNames(ms.listChildrenByPath("/library/cn/Willow")); !ms.exists(section) || !ms.exists(leaf) || !slices.Equal(got, []string{"Willow.mp4"}) {
 		t.Fatalf("expected both routing directories and the organized file, got %v", got)
+	}
+}
+
+func TestArticleManualOverridesSettlePeriodWhileSchedulerRespectsIt(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1733630000, 0)
+	settlingMtime := now.Add(-2 * time.Minute).Unix()
+
+	ms := newMockOfflineUploadStorage(config.Backend115)
+	root := ms.ensurePath("/Article")
+	section := ms.addDir(root, "影像", settlingMtime)
+	leaf := ms.addDir(section, "甲组", settlingMtime)
+	ms.ensurePath("/library/cn")
+	database := newTestDB(t)
+	saveEngineTestConfig(t, database, ms.mockStorage, func(c *config.AppConfig) {
+		c.CnInbox, c.JavInbox, c.JavLibrary = "", "", ""
+		c.Article.Inbox = root
+		c.Article.Rules = []config.ArticleRule{{Section: "影像", Category: "甲组", Target: "cn"}}
+		c.Engine.DryRun = false
+		c.Engine.SettleMinutes = 10
+		c.Engine.MaxItemsPerRun = 10
+	})
+	eng := New(database, NewHub(),
+		WithOpDelayOverride(0, 0),
+		WithNowFunc(func() time.Time { return now }),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+	)
+
+	// 1. Freshly completed Article folder still inside 10-minute settle period.
+	freshDir := ms.addDir(leaf, "Willow", settlingMtime)
+	ms.addFile(freshDir, "Willow.mp4", 20<<20, settlingMtime)
+
+	// Automated scheduled run must still respect settle period and skip it.
+	schedRun, err := eng.RunOnce(ctx, nil, "scheduler")
+	if err != nil || schedRun.IngestedCount != 0 || schedRun.SkippedCount != 1 {
+		t.Fatalf("scheduler should skip settling Article item: run=%+v err=%v", schedRun, err)
+	}
+
+	// Manual preview (PrepareInboxItems) must succeed immediately despite settle period.
+	target := InboxTargetItem{
+		SourceID:   freshDir,
+		SourceName: "Willow",
+		InboxRef:   root + "/影像/甲组",
+		RouteHint:  "mixed",
+		IsDir:      true,
+		Mtime:      settlingMtime,
+	}
+	prep, err := eng.PrepareInboxItems(ctx, []InboxTargetItem{target}, false)
+	if err != nil || !prep.OK || prep.Prepared != 1 || len(prep.Items) != 1 {
+		t.Fatalf("manual preview should override settle period: res=%+v err=%v", prep, err)
+	}
+
+	// Manual live organize must also succeed immediately despite settle period.
+	target.PlanID = prep.Items[0].PlanID
+	org, err := eng.OrganizeInboxItems(ctx, []InboxTargetItem{target}, false, false)
+	if err != nil || !org.OK || org.Approved != 1 {
+		t.Fatalf("manual organize should override settle period: res=%+v err=%v", org, err)
+	}
+	if got := testNames(ms.listChildrenByPath("/library/cn/Willow")); !slices.Equal(got, []string{"Willow.mp4"}) {
+		t.Fatalf("expected Willow.mp4 organized immediately, got %v", got)
+	}
+
+	// 2. Folder containing an active .part temp file: read-only preview allowed, live write still blocked.
+	partDir := ms.addDir(leaf, "River", settlingMtime)
+	ms.addFile(partDir, "River.mp4", 20<<20, settlingMtime)
+	ms.addFile(partDir, "River.mp4.part", 1024, settlingMtime)
+	partTarget := InboxTargetItem{
+		SourceID:   partDir,
+		SourceName: "River",
+		InboxRef:   root + "/影像/甲组",
+		RouteHint:  "mixed",
+		IsDir:      true,
+		Mtime:      settlingMtime,
+	}
+	prepPart, err := eng.PrepareInboxItems(ctx, []InboxTargetItem{partTarget}, false)
+	if err != nil || !prepPart.OK || prepPart.Prepared != 1 {
+		t.Fatalf("read-only preview should inspect folder with .part file: res=%+v err=%v", prepPart, err)
+	}
+	partTarget.PlanID = prepPart.Items[0].PlanID
+	orgPart, err := eng.OrganizeInboxItems(ctx, []InboxTargetItem{partTarget}, false, false)
+	if err != nil || orgPart.OK || orgPart.Approved != 0 || len(orgPart.Errors) == 0 || !strings.Contains(orgPart.Errors[0], "临时文件") {
+		t.Fatalf("manual live write must still block folder with .part temp file: res=%+v err=%v", orgPart, err)
 	}
 }

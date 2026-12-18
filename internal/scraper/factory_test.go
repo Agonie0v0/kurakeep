@@ -228,3 +228,20 @@ func TestSharedEngineAndTranslatorCachingAndCloseIdle(t *testing.T) {
 		t.Fatalf("changing ProxyURL must rebuild SharedTranslatorForConfig")
 	}
 }
+
+func TestBuildEngineFromConfigPropagatesTranslateTimeout(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Translator.Enabled = true
+	cfg.Translator.TimeoutSec = 45
+	eng, err := BuildEngineFromConfig(cfg)
+	if err != nil {
+		t.Fatalf("BuildEngineFromConfig: %v", err)
+	}
+	if eng.cfg.TranslateTimeout != 45*time.Second {
+		t.Fatalf("eng.cfg.TranslateTimeout = %v, want 45s", eng.cfg.TranslateTimeout)
+	}
+	mc := eng.mergerConfig([]string{"JAVDB"}, ScrapeOptions{})
+	if mc.TranslateTimeout != 45*time.Second {
+		t.Fatalf("mergerConfig.TranslateTimeout = %v, want 45s", mc.TranslateTimeout)
+	}
+}
