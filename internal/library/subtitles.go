@@ -69,10 +69,14 @@ func DefaultSubtitleRegistry(cfg config.AppConfig) *subtitle.Registry {
 		switch strings.ToLower(strings.TrimSpace(p)) {
 		case "opensubtitles":
 			if strings.TrimSpace(sc.OpenSubtitlesAPIKey) != "" {
-				reg.Register(subtitle.NewOpenSubtitlesProvider(sc.OpenSubtitlesAPIKey, ""))
+				op := subtitle.NewOpenSubtitlesProvider(sc.OpenSubtitlesAPIKey, "")
+				op.ProxyURL = cfg.Scraper.ProxyURL
+				reg.Register(op)
 			}
 		case "subtitlecat":
-			reg.Register(subtitle.NewSubtitleCatProvider(""))
+			sp := subtitle.NewSubtitleCatProvider("")
+			sp.ProxyURL = cfg.Scraper.ProxyURL
+			reg.Register(sp)
 		}
 	}
 	return reg
@@ -84,6 +88,7 @@ func (s *Service) ListSubtitles(ctx context.Context, itemID int64) ([]SubtitleFi
 	if err != nil {
 		return nil, err
 	}
+	defer ic.close()
 	files, err := s.db.ListMediaFiles(ctx, itemID)
 	if err != nil {
 		return nil, err
@@ -172,6 +177,7 @@ func (s *Service) ReadSubtitlePreview(ctx context.Context, itemID, fileID int64,
 	if err != nil {
 		return nil, err
 	}
+	defer ic.close()
 	mf, err := s.findSubtitleFile(ctx, ic, fileID)
 	if err != nil {
 		return nil, err
@@ -220,6 +226,7 @@ func (s *Service) SaveSubtitleEdit(ctx context.Context, itemID, fileID int64, ne
 	if err != nil {
 		return nil, err
 	}
+	defer ic.close()
 	mf, err := s.findSubtitleFile(ctx, ic, fileID)
 	if err != nil {
 		return nil, err
@@ -275,6 +282,7 @@ func (s *Service) SearchOnlineSubtitles(ctx context.Context, itemID int64, q Sub
 	if err != nil {
 		return nil, nil, err
 	}
+	defer ic.close()
 	reg := s.opts.SubtitleRegistry(ic.cfg)
 	if reg == nil {
 		return []subtitle.Result{}, nil, nil
@@ -316,6 +324,7 @@ func (s *Service) DownloadSubtitle(ctx context.Context, itemID int64, res subtit
 	if err != nil {
 		return nil, err
 	}
+	defer ic.close()
 	reg := s.opts.SubtitleRegistry(ic.cfg)
 	if reg == nil {
 		return nil, fmt.Errorf("%w: subtitle registry unavailable", ErrUnsupported)

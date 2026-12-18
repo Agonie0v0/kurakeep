@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"syscall"
@@ -58,14 +59,38 @@ func isLocalName(host string) bool {
 	return false
 }
 
-func isPrivateIP(ip net.IP) bool {
-	if ip4 := ip.To4(); ip4 != nil {
-		if ip4[0] == 0 || ip4[0] >= 240 || (ip4[0] == 100 && ip4[1]&0xC0 == 64) {
+// lookupIP resolves a host for proxy DNS preflight / custom dial checks (replaceable in tests).
+var lookupIP = func(ctx context.Context, host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+func isPrivateAddr(a netip.Addr) bool {
+	if !a.IsValid() || a.Zone() != "" {
+		return true
+	}
+	a = a.Unmap()
+	if a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() ||
+		a.IsInterfaceLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
+		return true
+	}
+	if a.Is4() {
+		b := a.As4()
+		if b[0] == 0 || b[0] >= 240 || (b[0] == 100 && b[1]&0xC0 == 64) {
 			return true
 		}
 	}
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
+	return false
+}
+
+func isPrivateIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	a, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	return isPrivateAddr(a)
 }
 
 func newAllowlist(domains []string, allowPrivate bool) (*allowlist, error) {
@@ -102,6 +127,19 @@ func newAllowlist(domains []string, allowPrivate bool) (*allowlist, error) {
 		a.domains = append(a.domains, d)
 	}
 	return a, nil
+}
+
+func (a *allowlist) isLiteralMatch(host string) bool {
+	if a == nil {
+		return false
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, d := range a.domains {
+		if host == d {
+			return true
+		}
+	}
+	return false
 }
 
 // check validates a URL against the sandbox policy. Messages never contain the query string.
@@ -153,59 +191,278 @@ func redirectPolicy(a *allowlist) func(*http.Request, []*http.Request) error {
 	}
 }
 
-func defaultClient(allowPrivate bool) *http.Client {
-	d := &net.Dialer{Timeout: 10 * time.Second}
-	if !allowPrivate {
-		d.Control = func(_, address string, _ syscall.RawConn) error {
-			host, _, err := net.SplitHostPort(address)
-			if err != nil {
-				return err
-			}
-			if ip := net.ParseIP(host); ip != nil && isPrivateIP(ip) {
-				return fmt.Errorf("%w: host resolves to a private address", ErrNotAllowed)
-			}
-			return nil
+func validateProxy(raw string) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid proxy url: %w", err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, fmt.Errorf("unsupported proxy scheme %q (use http, https, socks5)", u.Scheme)
+	}
+	if u.Hostname() == "" {
+		return nil, errors.New("proxy url has no host")
+	}
+	return u, nil
+}
+
+func safeDialControl(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	a, err := netip.ParseAddr(strings.TrimSuffix(host, "."))
+	if err != nil || isPrivateAddr(a) {
+		return fmt.Errorf("%w: host resolves to a private address", ErrNotAllowed)
+	}
+	return nil
+}
+
+func checkTargetPreflight(ctx context.Context, al *allowlist, u *url.URL) error {
+	if u == nil {
+		return notAllowed("empty URL")
+	}
+	if al != nil {
+		if err := al.check(u); err != nil {
+			return err
 		}
 	}
-	tr := &http.Transport{
-		DialContext:         d.DialContext,
-		TLSHandshakeTimeout: 10 * time.Second,
-		MaxIdleConnsPerHost: 2,
-		IdleConnTimeout:     30 * time.Second,
-		ForceAttemptHTTP2:   true,
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return notAllowed("empty host")
 	}
-	return &http.Client{Transport: tr}
+	if al != nil && al.allowPrivate && al.isLiteralMatch(host) {
+		return nil
+	}
+	if a, err := netip.ParseAddr(host); err == nil {
+		if isPrivateAddr(a) {
+			return notAllowed("private/local host %q", host)
+		}
+		return nil
+	}
+	if isLocalName(host) {
+		return notAllowed("private/local host %q", host)
+	}
+	ips, err := lookupIP(ctx, host)
+	if err != nil {
+		return notAllowed("dns lookup failed for %q: %v", host, err)
+	}
+	if len(ips) == 0 {
+		return notAllowed("host %q resolved to no addresses", host)
+	}
+	for _, ip := range ips {
+		if isPrivateAddr(ip) {
+			return notAllowed("host %q resolves to private address %s", host, ip.Unmap())
+		}
+	}
+	return nil
+}
+
+func guardedDialContext(al *allowlist, base func(context.Context, string, string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		host = strings.ToLower(strings.TrimSuffix(host, "."))
+		if al != nil && al.allowPrivate && al.isLiteralMatch(host) {
+			return base(ctx, network, address)
+		}
+		if a, perr := netip.ParseAddr(host); perr == nil {
+			if isPrivateAddr(a) {
+				return nil, fmt.Errorf("%w: host resolves to a private address", ErrNotAllowed)
+			}
+		} else {
+			if isLocalName(host) {
+				return nil, fmt.Errorf("%w: local host %q", ErrNotAllowed, host)
+			}
+			ips, lerr := lookupIP(ctx, host)
+			if lerr != nil {
+				return nil, lerr
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("%w: host %q resolved to no addresses", ErrNotAllowed, host)
+			}
+			for _, ip := range ips {
+				if isPrivateAddr(ip) {
+					return nil, fmt.Errorf("%w: host %q resolves to private address %s", ErrNotAllowed, host, ip.Unmap())
+				}
+			}
+		}
+		return base(ctx, network, address)
+	}
+}
+
+type sandboxRT struct {
+	al      *allowlist
+	proxyFn func(*http.Request) (*url.URL, error)
+	proxied http.RoundTripper
+	direct  http.RoundTripper
+	custom  http.RoundTripper
+}
+
+func (rt *sandboxRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := rt.al.check(req.URL); err != nil {
+		return nil, err
+	}
+	if rt.custom != nil {
+		if err := checkTargetPreflight(req.Context(), rt.al, req.URL); err != nil {
+			return nil, err
+		}
+		return rt.custom.RoundTrip(req)
+	}
+	if rt.proxyFn != nil {
+		pu, err := rt.proxyFn(req)
+		if err != nil {
+			return nil, err
+		}
+		if pu != nil {
+			if err := checkTargetPreflight(req.Context(), rt.al, req.URL); err != nil {
+				return nil, err
+			}
+			return rt.proxied.RoundTrip(req)
+		}
+	}
+	return rt.direct.RoundTrip(req)
+}
+
+func (rt *sandboxRT) CloseIdleConnections() {
+	for _, sub := range []http.RoundTripper{rt.proxied, rt.direct, rt.custom} {
+		if c, ok := sub.(interface{ CloseIdleConnections() }); ok {
+			c.CloseIdleConnections()
+		}
+	}
+}
+
+func cloneProtectedDirectTransport(al *allowlist, base *http.Transport) *http.Transport {
+	var tr *http.Transport
+	if base != nil {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{
+			TLSHandshakeTimeout: 10 * time.Second,
+			MaxIdleConnsPerHost: 2,
+			IdleConnTimeout:     30 * time.Second,
+			ForceAttemptHTTP2:   true,
+		}
+	}
+	tr.Proxy = nil
+	if tr.DialContext != nil {
+		tr.DialContext = guardedDialContext(al, tr.DialContext)
+	} else if tr.Dial != nil {
+		origDial := tr.Dial
+		tr.Dial = nil
+		tr.DialContext = guardedDialContext(al, func(_ context.Context, network, addr string) (net.Conn, error) {
+			return origDial(network, addr)
+		})
+	} else if al != nil && al.allowPrivate {
+		tr.DialContext = guardedDialContext(al, (&net.Dialer{Timeout: 10 * time.Second}).DialContext)
+	} else {
+		tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: safeDialControl}).DialContext
+	}
+	if tr.DialTLSContext != nil {
+		tr.DialTLSContext = guardedDialContext(al, tr.DialTLSContext)
+	} else if tr.DialTLS != nil {
+		origTLS := tr.DialTLS
+		tr.DialTLS = nil
+		tr.DialTLSContext = guardedDialContext(al, func(_ context.Context, network, addr string) (net.Conn, error) {
+			return origTLS(network, addr)
+		})
+	}
+	return tr
+}
+
+func controlledTransport(al *allowlist, base http.RoundTripper, proxyRaw string) http.RoundTripper {
+	pu, _ := validateProxy(proxyRaw)
+	if base == nil {
+		direct := cloneProtectedDirectTransport(al, nil)
+		if pu == nil {
+			return direct
+		}
+		proxied := cloneProtectedDirectTransport(al, nil)
+		proxied.DialContext = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+		proxied.Proxy = http.ProxyURL(pu)
+		return &sandboxRT{al: al, proxyFn: proxied.Proxy, proxied: proxied, direct: direct}
+	}
+	if tr, ok := base.(*http.Transport); ok && tr != nil {
+		direct := cloneProtectedDirectTransport(al, tr)
+		proxyFn := tr.Proxy
+		if pu != nil {
+			proxyFn = http.ProxyURL(pu)
+		}
+		if proxyFn == nil {
+			return direct
+		}
+		proxied := tr.Clone()
+		proxied.Proxy = proxyFn
+		return &sandboxRT{al: al, proxyFn: proxyFn, proxied: proxied, direct: direct}
+	}
+	return &sandboxRT{al: al, custom: base}
+}
+
+func defaultClient(al *allowlist, proxyRaw string) *http.Client {
+	return &http.Client{Transport: controlledTransport(al, nil, proxyRaw)}
 }
 
 // ---- sandbox / session ------------------------------------------------------
 
+type secretPair struct {
+	target string
+	repl   string
+}
+
 type sandbox struct {
-	al       *allowlist
-	doer     providers.Doer
-	timeout  time.Duration
-	total    time.Duration
-	maxBytes int64
-	maxReq   int
-	method   string
-	headers  map[string]string
-	ua       string
-	secrets  []string
+	al        *allowlist
+	doer      providers.Doer
+	gov       providers.RequestGate
+	closeIdle func()
+	timeout   time.Duration
+	total     time.Duration
+	maxBytes  int64
+	maxReq    int
+	method    string
+	headers   map[string]string
+	ua        string
+	secrets   []secretPair
 }
 
 func newSandbox(c *compiled, opts providers.Options, vars map[string]string) *sandbox {
-	sb := &sandbox{al: c.al, timeout: c.timeout, maxBytes: c.maxBytes, maxReq: c.maxReq, method: c.method}
-	sb.total = min(2*c.timeout, MaxTimeoutSec*time.Second)
+	sb := &sandbox{
+		al:       c.al,
+		gov:      opts.Governor,
+		timeout:  c.timeout,
+		total:    min(2*c.timeout, MaxTimeoutSec*time.Second),
+		maxBytes: c.maxBytes,
+		maxReq:   c.maxReq,
+		method:   c.method,
+	}
 	switch d := opts.HTTP.(type) {
 	case nil:
-		cl := defaultClient(c.al.allowPrivate)
+		cl := defaultClient(c.al, opts.ProxyURL)
 		cl.CheckRedirect = redirectPolicy(c.al)
 		sb.doer = cl
+		sb.closeIdle = cl.CloseIdleConnections
 	case *http.Client:
 		cp := *d // never mutate a client shared with the engine
 		cp.CheckRedirect = redirectPolicy(c.al)
+		cp.Transport = controlledTransport(c.al, d.Transport, opts.ProxyURL)
 		sb.doer = &cp
+		sb.closeIdle = cp.CloseIdleConnections
 	default:
 		sb.doer = d // final URL is re-checked after the call
+	}
+	if pu, err := validateProxy(opts.ProxyURL); err == nil && pu != nil && pu.User != nil {
+		sb.addReplacement(pu.String(), pu.Redacted())
+		sb.addReplacement(pu.User.String()+"@", "***@")
+		if pw, ok := pu.User.Password(); ok && pw != "" {
+			sb.addReplacement(pw, "***")
+			sb.addReplacement(url.QueryEscape(pw), "***")
+		}
 	}
 	sb.ua = opts.UserAgent
 	if sb.ua == "" {
@@ -230,15 +487,30 @@ func newSandbox(c *compiled, opts providers.Options, vars map[string]string) *sa
 	return sb
 }
 
+func (sb *sandbox) CloseIdleConnections() {
+	if sb != nil && sb.closeIdle != nil {
+		sb.closeIdle()
+	}
+}
+
+func (sb *sandbox) addReplacement(target, repl string) {
+	if target != "" {
+		sb.secrets = append(sb.secrets, secretPair{target: target, repl: repl})
+	}
+}
+
 func (sb *sandbox) addSecret(s string) {
 	if len(s) >= 3 {
-		sb.secrets = append(sb.secrets, s)
+		sb.addReplacement(s, "***")
+		if esc := url.QueryEscape(s); esc != "" && esc != s {
+			sb.addReplacement(esc, "***")
+		}
 	}
 }
 
 func (sb *sandbox) scrub(s string) string {
 	for _, sec := range sb.secrets {
-		s = strings.ReplaceAll(s, sec, "***")
+		s = strings.ReplaceAll(s, sec.target, sec.repl)
 	}
 	return s
 }
@@ -316,6 +588,13 @@ func (se *session) do(method, rawURL, body string) (*response, error) {
 	}
 	if body != "" && req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if sb.gov != nil {
+		rel, gerr := sb.gov.Acquire(rctx)
+		if gerr != nil {
+			return nil, se.fail(method, rawURL, gerr)
+		}
+		defer rel()
 	}
 	resp, err := sb.doer.Do(req)
 	if err != nil {

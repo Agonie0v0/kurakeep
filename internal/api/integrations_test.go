@@ -9,12 +9,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1232,5 +1235,404 @@ func TestMetadataScrapeContractStillsLimitsNullsAndErrorCodes(t *testing.T) {
 	srv.handleIntegrationMetadataScrape(rec, reqSrvTimeout.WithContext(tctx2))
 	if rec.Code != http.StatusRequestTimeout || decodeMap(t, rec.Body.Bytes())["code"] != "timeout" {
 		t.Fatalf("expected 408 timeout JSON, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestEmbyWebhookFailClosedAndSingleFlightLocks(t *testing.T) {
+	var refreshed atomic.Int32
+	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/Refresh") {
+			refreshed.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(embySrv.Close)
+
+	env := setupTestEnv(t, "secret")
+	env.login(t, "secret")
+
+	// 1. Neither WebhookSecret nor Emby.APIKey configured -> MUST reject with 401 (even if token query param is supplied).
+	for _, path := range []string{"/api/webhooks/emby", "/api/webhooks/emby?token=anything"} {
+		resp, _ := env.doJSON(t, http.MethodPost, path, map[string]any{"Event": "library.new"})
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s with unconfigured secrets status = %d, want 401", path, resp.StatusCode)
+		}
+	}
+
+	// 2. Only Emby.APIKey configured -> empty or wrong token MUST reject with 401; valid Emby.APIKey succeeds.
+	configureStorage(t, env, map[string]any{
+		"emby": map[string]any{
+			"enabled":  true,
+			"base_url": embySrv.URL,
+			"api_key":  "emby-only-key",
+		},
+		"openapi": map[string]any{
+			"webhook_secret": "__CLEAR__",
+		},
+	})
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/api/webhooks/emby", http.StatusUnauthorized},
+		{"/api/webhooks/emby?token=wrong", http.StatusUnauthorized},
+		{"/api/webhooks/emby?token=emby-only-key", http.StatusOK},
+	} {
+		resp, _ := env.doJSON(t, http.MethodPost, tc.path, map[string]any{
+			"Event": "library.new",
+			"Item":  map[string]any{"Id": "item-1"},
+		})
+		if resp.StatusCode != tc.want {
+			t.Fatalf("%s with Emby.APIKey status = %d, want %d", tc.path, resp.StatusCode, tc.want)
+		}
+	}
+
+	// 3. When WebhookSecret is configured, Emby.APIKey token must NOT pass.
+	configureStorage(t, env, map[string]any{
+		"openapi": map[string]any{"webhook_secret": "strict-hook-secret"},
+	})
+	resp, _ := env.doJSON(t, http.MethodPost, "/api/webhooks/emby?token=emby-only-key", map[string]any{"Event": "library.new"})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("Emby.APIKey passed despite WebhookSecret set: status=%d", resp.StatusCode)
+	}
+
+	// 4. Single-flight debounce locks prevent concurrent sync_actors / backfill_missing goroutine storms.
+	env.srv.embyWebhookSyncRunning.Store(true)
+	env.srv.embyWebhookBackfillRunning.Store(true)
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/webhooks/emby?token=strict-hook-secret&sync_actors=true&backfill_missing=true", map[string]any{
+		"Event": "library.new",
+		"Item":  map[string]any{"Id": "item-2"},
+	})
+	env.srv.embyWebhookSyncRunning.Store(false)
+	env.srv.embyWebhookBackfillRunning.Store(false)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("webhook with active locks status = %d body=%s", resp.StatusCode, raw)
+	}
+	res := decodeMap(t, raw)
+	if res["actors_triggered"] != false || res["backfill_triggered"] != false {
+		t.Fatalf("expected active single-flight locks to suppress duplicate triggers, got %s", raw)
+	}
+
+	// Once flags reset, triggers work again.
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/webhooks/emby?token=strict-hook-secret&backfill_missing=true", map[string]any{
+		"Event": "library.new",
+		"Item":  map[string]any{"Id": "item-3"},
+	})
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["backfill_triggered"] != true {
+		t.Fatalf("expected backfill_triggered=true after lock release, got %d %s", resp.StatusCode, raw)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && env.srv.embyWebhookBackfillRunning.Load() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if env.srv.embyWebhookBackfillRunning.Load() {
+		t.Fatal("embyWebhookBackfillRunning did not reset after completion")
+	}
+}
+
+func TestOpenAPITaskIDOREvictionCallbackSSRFSignatureAndBatchCaps(t *testing.T) {
+	validJPEG := sampleMetadataJPEG(t, 800, 1200)
+	bigChunk := make([]byte, 3<<20)
+	copy(bigChunk, validJPEG)
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		if strings.Contains(r.URL.Path, "big") {
+			_, _ = w.Write(bigChunk)
+			return
+		}
+		_, _ = w.Write(validJPEG)
+	}))
+	t.Cleanup(imgSrv.Close)
+
+	prov := &metadataMockProvider{imgBase: imgSrv.URL}
+	scraperFactory := func(cfg config.AppConfig) (*scraper.Engine, error) {
+		se, err := scraper.New(scraper.Config{
+			TimeoutSec:             10,
+			ProviderPriority:       []string{"FANZA"},
+			AllowPrivateImageHosts: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		se.Register(prov)
+		return se, nil
+	}
+
+	var (
+		customMu  sync.Mutex
+		customSig string
+		customHit atomic.Int32
+	)
+	publicHookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect-ssrf" {
+			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+			return
+		}
+		if r.URL.Path == "/redirect-rebind" {
+			http.Redirect(w, r, "http://rebind.internal.example/steal", http.StatusFound)
+			return
+		}
+		customMu.Lock()
+		customSig = r.Header.Get("X-KuraKeep-Signature")
+		customMu.Unlock()
+		customHit.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(publicHookSrv.Close)
+
+	origLookup := openAPIWebhookLookupNetIP
+	origDial := openAPIWebhookDialTarget
+	t.Cleanup(func() {
+		openAPIWebhookLookupNetIP = origLookup
+		openAPIWebhookDialTarget = origDial
+	})
+	publicAddr := publicHookSrv.Listener.Addr().String()
+	openAPIWebhookLookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "hooks.public.example":
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		case "rebind.internal.example":
+			return []netip.Addr{netip.MustParseAddr("10.0.0.9")}, nil
+		case "cgnat.internal.example":
+			return []netip.Addr{netip.MustParseAddr("100.64.1.2")}, nil
+		default:
+			return nil, errors.New("unexpected lookup host " + host)
+		}
+	}
+	openAPIWebhookDialTarget = func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, _, _ := net.SplitHostPort(address)
+		if host != "93.184.216.34" {
+			return nil, errors.New("unexpected non-public dial target " + address)
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, network, publicAddr)
+	}
+
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	ms := newAPIMockStorage()
+	ms.ensurePath("/inbox/a")
+	ms.ensurePath("/library/jav")
+	eng := engine.New(database, engine.NewHub(),
+		engine.WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+		engine.WithScraperFactory(scraperFactory),
+		engine.WithOpDelayOverride(0, 0),
+	)
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"), WithScraperFactory(scraperFactory))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	env := &testEnv{db: database, ms: ms, srv: srv, httpTS: ts, client: newJarClient(t)}
+	env.login(t, "secret")
+	configureStorage(t, env, map[string]any{
+		"backend":     "cd2",
+		"cd2_address": "127.0.0.1:19798",
+		"cd2_token":   "tok",
+		"mixed_inbox": "/inbox/a",
+		"jav_library": "/library/jav",
+		"openapi": map[string]any{
+			"enabled":                true,
+			"default_rate_limit_rpm": 200,
+			"allow_organize_submit":  true,
+			"webhook_url":            "http://hooks.public.example/trusted",
+			"webhook_secret":         "super-secret-hmac",
+		},
+	})
+
+	createKey := func(name string, scopes []string) db.CreatedAPIKey {
+		resp, raw := env.doJSON(t, http.MethodPost, "/api/open-api/keys", map[string]any{
+			"name":           name,
+			"scopes":         scopes,
+			"rate_limit_rpm": 200,
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("create key %s failed: %d %s", name, resp.StatusCode, raw)
+		}
+		var out db.CreatedAPIKey
+		_ = json.Unmarshal(raw, &out)
+		return out
+	}
+	keyMeta := createKey("meta-only", []string{"metadata"})
+	keyOrgA := createKey("org-a", []string{"organize"})
+	keyOrgB := createKey("org-b", []string{"organize"})
+	extClient := &http.Client{Timeout: 30 * time.Second}
+
+	// 1. Direct sendSignedOpenAPIWebhook SSRF checks: loopback, private, link-local, 0.0.0.0/8, CGNAT, multicast, DNS rebinding, redirects.
+	for _, bad := range []string{
+		"file:///etc/passwd",
+		"http://127.0.0.1:6379/steal",
+		"http://localhost:8080/steal",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://10.0.0.1/hook",
+		"http://100.64.0.1/hook",
+		"http://0.1.2.3/hook",
+		"http://224.0.0.1/hook",
+		"http://rebind.internal.example/hook",
+		"http://cgnat.internal.example/hook",
+		"http://hooks.public.example/redirect-ssrf",
+		"http://hooks.public.example/redirect-rebind",
+	} {
+		if err := sendSignedOpenAPIWebhook(context.Background(), bad, "sec", map[string]any{"ok": true}); err == nil {
+			t.Fatalf("sendSignedOpenAPIWebhook(%q) succeeded, want SSRF rejection", bad)
+		}
+	}
+
+	// 2. Custom callback_url SSRF inside organize/submit records sanitized WebhookError (no internal port/IP echo) and omits signature.
+	resp, raw := doAPIKeyRequest(t, extClient, ts.URL+"/api/integrations/organize/submit", http.MethodPost, keyOrgA.PlaintextToken, false, map[string]any{
+		"source_dir":   "/inbox/a",
+		"dry_run":      true,
+		"callback_url": "http://127.0.0.1:6379/internal-probe",
+	})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("organize/submit status = %d body=%s", resp.StatusCode, raw)
+	}
+	ssrfTaskID := decodeMap(t, raw)["task_id"].(string)
+
+	// Scope check: metadata-only key gets 403 on GET /api/integrations/tasks/{id}.
+	if resp, _ = doAPIKeyRequest(t, extClient, ts.URL+"/api/integrations/tasks/"+ssrfTaskID, http.MethodGet, keyMeta.PlaintextToken, false, nil); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("metadata key accessing /tasks/{id} status = %d, want 403", resp.StatusCode)
+	}
+	// IDOR check: keyOrgB gets 404 on keyOrgA's task.
+	if resp, _ = doAPIKeyRequest(t, extClient, ts.URL+"/api/integrations/tasks/"+ssrfTaskID, http.MethodGet, keyOrgB.PlaintextToken, false, nil); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("keyOrgB accessing keyOrgA task status = %d, want 404", resp.StatusCode)
+	}
+
+	var taskSnap map[string]any
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, raw = doAPIKeyRequest(t, extClient, ts.URL+"/api/integrations/tasks/"+ssrfTaskID, http.MethodGet, keyOrgA.PlaintextToken, false, nil)
+		if resp.StatusCode == http.StatusOK {
+			taskSnap = decodeMap(t, raw)
+			if taskSnap["status"] == "succeeded" && taskSnap["webhook_error"] != nil {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	whErr, _ := taskSnap["webhook_error"].(string)
+	if whErr == "" || strings.Contains(whErr, "127.0.0.1") || strings.Contains(whErr, "6379") || strings.Contains(whErr, "refused") {
+		t.Fatalf("expected sanitized non-empty webhook_error without IP/port details, got %q", whErr)
+	}
+
+	// 3. Custom public callback_url != cfg.OpenAPI.WebhookURL MUST NOT receive X-KuraKeep-Signature!
+	resp, raw = doAPIKeyRequest(t, extClient, ts.URL+"/api/integrations/organize/submit", http.MethodPost, keyOrgA.PlaintextToken, false, map[string]any{
+		"source_dir":   "/inbox/a",
+		"dry_run":      true,
+		"callback_url": "http://hooks.public.example/custom-untrusted",
+	})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("custom public callback organize/submit status = %d body=%s", resp.StatusCode, raw)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && customHit.Load() == 0 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if customHit.Load() == 0 {
+		t.Fatal("custom public webhook was not delivered")
+	}
+	customMu.Lock()
+	gotCustomSig := customSig
+	customMu.Unlock()
+	if gotCustomSig != "" {
+		t.Fatalf("custom callback_url leaked X-KuraKeep-Signature=%q, want empty", gotCustomSig)
+	}
+
+	// 4. OpenAPI task TTL (24h) and max 500 eviction checks.
+	srv.openAPITasksMu.Lock()
+	srv.openAPITasks["task_expired"] = &openAPITask{
+		TaskID:    "task_expired",
+		KeyID:     keyOrgA.ID,
+		Status:    "succeeded",
+		CreatedAt: time.Now().Add(-25 * time.Hour).Unix(),
+	}
+	for i := range maxOpenAPITasks + 10 {
+		id := fmt.Sprintf("task_cap_%d", i)
+		srv.openAPITasks[id] = &openAPITask{
+			TaskID:    id,
+			KeyID:     keyOrgA.ID,
+			Status:    "succeeded",
+			CreatedAt: time.Now().Add(time.Duration(i) * time.Millisecond).Unix(),
+		}
+	}
+	srv.pruneOpenAPITasksLocked(time.Now(), maxOpenAPITasks)
+	taskCount := len(srv.openAPITasks)
+	_, expiredStill := srv.openAPITasks["task_expired"]
+	srv.openAPITasksMu.Unlock()
+	if expiredStill {
+		t.Fatal("expected 25h-old task to be pruned by TTL")
+	}
+	if taskCount > maxOpenAPITasks {
+		t.Fatalf("openAPITasks count = %d, exceeded max %d", taskCount, maxOpenAPITasks)
+	}
+
+	// 5. POST /api/integrations/metadata/batch enforces s.metadataSlots (429 when busy) and 20 MiB global batch image_data cap.
+	srv.metadataSlots <- struct{}{}
+	srv.metadataSlots <- struct{}{}
+	resp, _ = doAPIKeyRequest(t, extClient, ts.URL+"/api/integrations/metadata/batch", http.MethodPost, keyMeta.PlaintextToken, false, map[string]any{
+		"numbers": []string{"RICH-001"},
+	})
+	<-srv.metadataSlots
+	<-srv.metadataSlots
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("busy batch status = %d retry=%q, want 429 with Retry-After", resp.StatusCode, resp.Header.Get("Retry-After"))
+	}
+
+	// RICH-001 uses big stills (12 * 3 MiB > 20 MiB), so a 2-item batch must cap cumulative image_data at <= 20 MiB globally!
+	resp, raw = doAPIKeyRequest(t, extClient, ts.URL+"/api/integrations/metadata/batch", http.MethodPost, keyMeta.PlaintextToken, false, map[string]any{
+		"numbers":        []string{"RICH-001", "RICH-001"},
+		"include_images": true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("batch scrape status = %d body=%s", resp.StatusCode, raw)
+	}
+	var batchResp struct {
+		Items []struct {
+			ImageData *struct {
+				Cover    *string   `json:"cover"`
+				Poster   *string   `json:"poster"`
+				HDPoster *string   `json:"hd_poster"`
+				Stills   []*string `json:"stills"`
+			} `json:"image_data"`
+			Warnings []string `json:"warnings"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &batchResp); err != nil || len(batchResp.Items) != 2 {
+		t.Fatalf("unmarshal batch response err=%v body=%s", err, raw)
+	}
+	var totalDecodedBytes int
+	for _, it := range batchResp.Items {
+		if it.ImageData == nil {
+			continue
+		}
+		var slots []*string
+		slots = append(slots, it.ImageData.Cover, it.ImageData.Poster, it.ImageData.HDPoster)
+		slots = append(slots, it.ImageData.Stills...)
+		for _, s := range slots {
+			if s == nil {
+				continue
+			}
+			_, b64, ok := strings.Cut(*s, ",")
+			if ok {
+				decoded, decErr := base64.StdEncoding.DecodeString(b64)
+				if decErr == nil {
+					totalDecodedBytes += len(decoded)
+				}
+			}
+		}
+	}
+	if totalDecodedBytes > maxImageDataBytes {
+		t.Fatalf("batch cumulative image_data = %d bytes, exceeded 20 MiB cap (%d)", totalDecodedBytes, maxImageDataBytes)
+	}
+	if batchResp.Items[1].ImageData != nil && batchResp.Items[1].ImageData.Cover != nil {
+		t.Fatalf("expected 2nd batch item to be skipped after 1st item exhausted 20 MiB cap")
 	}
 }

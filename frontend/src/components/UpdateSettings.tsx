@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatDisplayVersion, formatShortTime, formatTimestamp } from '../lib/format';
+import { safeExternalHref } from '../lib/url';
 import type {
   SystemVersionInfo,
   UpdateCheckResponse,
@@ -28,18 +29,6 @@ export interface UpdateSettingsProps {
   liveUpdateState: UpdateState | null;
   checking: boolean;
   onCheck: (force: boolean) => Promise<void>;
-}
-
-const SAFE_PROTOCOLS = new Set(['http:', 'https:']);
-
-function safeExternalHref(raw?: string | null): string | null {
-  if (!raw) return null;
-  try {
-    const parsed = new URL(raw.trim());
-    return SAFE_PROTOCOLS.has(parsed.protocol) ? parsed.href : null;
-  } catch {
-    return null;
-  }
 }
 
 function resolveRepoHref(raw?: string | null): string {

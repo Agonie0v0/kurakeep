@@ -238,6 +238,12 @@ func (s *Service) syncMediaAfterExecute(ctx context.Context, mediaItemID int64, 
 		item.QualityTier = q
 	}
 	item.HasSubtitle = plan.IncomingScore.HasSubtitle
+	for _, f := range files {
+		if f.Kind == "subtitle" {
+			item.HasSubtitle = true
+			break
+		}
+	}
 	item.FileSize = total
 	if primary != "" {
 		item.PrimaryFileID = primary
@@ -365,6 +371,7 @@ func (s *Service) syncMediaAfterRestore(ctx context.Context, rec *db.Replacement
 	}
 
 	targetDir := firstNonEmpty(cleanPath(manifest.TargetDir), cleanPath(item.TargetDir))
+	targetDirID := firstNonEmpty(manifest.TargetDirID, item.TargetDirID)
 	dirCache := make(map[string][]storage.Entry)
 	if snap != nil {
 		// Preserve/re-probe untouched files (e.g. subtitles added after Execute) that remain on disk.
@@ -376,7 +383,7 @@ func (s *Service) syncMediaAfterRestore(ctx context.Context, rec *db.Replacement
 				continue
 			}
 			if s.client != nil {
-				ent, ok := s.lookupLiveStepEntry(ctx, dirCache, cf.FilePath, cf.StorageFileID, targetDir)
+				ent, ok := s.lookupLiveStepEntry(ctx, dirCache, cf.FilePath, cf.StorageFileID, targetDirID, targetDir, targetDirID)
 				if !ok {
 					continue
 				}

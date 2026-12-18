@@ -37,6 +37,13 @@ func New(cfg Config, opts providers.Options) (providers.Provider, error) {
 
 func (p *provider) Name() string { return p.name }
 
+// CloseIdleConnections releases idle HTTP connections held by the sandbox client.
+func (p *provider) CloseIdleConnections() {
+	if p != nil && p.box != nil {
+		p.box.CloseIdleConnections()
+	}
+}
+
 // MatchURL implements providers.URLProvider using the detail_url template.
 func (p *provider) MatchURL(raw string) (string, bool) {
 	if p.c.detailRe == nil {

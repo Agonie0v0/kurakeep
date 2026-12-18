@@ -12,6 +12,7 @@ import (
 
 const (
 	maxListLen     = 5000
+	maxFieldValues = 500
 	maxValueLen    = 4 << 20
 	maxMemBudget   = 64 << 20
 	maxCandidates  = 50
@@ -102,9 +103,37 @@ func (in *interp) exec(s *stmt) error {
 		case sLet:
 			in.vars[s.name] = v
 		case sSet:
-			in.fields[s.name] = toStrList(v)
+			vals := toStrList(v)
+			if len(vals) > maxFieldValues {
+				return in.wrap(s.line, fmt.Errorf("field %q value limit exceeded (max %d)", s.name, maxFieldValues))
+			}
+			added := 0
+			for _, item := range vals {
+				if len(item) > maxValueLen {
+					return in.wrap(s.line, fmt.Errorf("value too large (max %d bytes)", maxValueLen))
+				}
+				if len(item) > maxMemBudget-in.mem-added {
+					return in.wrap(s.line, errors.New("script memory budget exceeded"))
+				}
+				added += len(item)
+			}
+			in.mem += added
+			in.fields[s.name] = vals
 		case sAdd:
-			in.fields[s.name] = append(in.fields[s.name], toStrList(v)...)
+			vals := toStrList(v)
+			cur := in.fields[s.name]
+			if len(cur)+len(vals) > maxFieldValues {
+				return in.wrap(s.line, fmt.Errorf("field %q value limit exceeded (max %d)", s.name, maxFieldValues))
+			}
+			added := 0
+			for _, item := range vals {
+				if len(item) > maxMemBudget-in.mem-added {
+					return in.wrap(s.line, errors.New("script memory budget exceeded"))
+				}
+				added += len(item)
+			}
+			in.mem += added
+			in.fields[s.name] = append(cur, vals...)
 		}
 	case sIf:
 		c, err := in.eval(s.e)
@@ -274,14 +303,21 @@ func jsonValue(r any) any {
 	return &jsonNode{r}
 }
 
+func (in *interp) reserve(n int) error {
+	if n < 0 || n > maxValueLen {
+		return fmt.Errorf("value too large (max %d bytes)", maxValueLen)
+	}
+	if n > maxMemBudget-in.mem {
+		return errors.New("script memory budget exceeded")
+	}
+	in.mem += n
+	return nil
+}
+
 // budget accounts for script-produced strings.
 func (in *interp) budget(s string) (string, error) {
-	if len(s) > maxValueLen {
-		return "", fmt.Errorf("value too large (max %d bytes)", maxValueLen)
-	}
-	in.mem += len(s)
-	if in.mem > maxMemBudget {
-		return "", errors.New("script memory budget exceeded")
+	if err := in.reserve(len(s)); err != nil {
+		return "", err
 	}
 	return s, nil
 }
@@ -393,7 +429,14 @@ func (in *interp) evalBin(x *binExpr) (any, error) {
 				return fl + fr, nil
 			}
 		}
-		return in.budget(toStr(l) + toStr(r))
+		ls, rs := toStr(l), toStr(r)
+		if len(ls) > maxValueLen || len(rs) > maxValueLen-len(ls) {
+			return nil, fmt.Errorf("value too large (max %d bytes)", maxValueLen)
+		}
+		if err := in.reserve(len(ls) + len(rs)); err != nil {
+			return nil, err
+		}
+		return ls + rs, nil
 	case "==":
 		return compareValues(l, r) == 0, nil
 	case "!=":
@@ -480,29 +523,77 @@ func (in *interp) call(name string, a []any) (any, error) {
 	case "upper":
 		return strings.ToUpper(s(0)), nil
 	case "replace":
-		if s(1) == "" {
-			return s(0), nil
+		src, old, nw := s(0), s(1), s(2)
+		if old == "" {
+			return src, nil
 		}
-		return in.budget(strings.ReplaceAll(s(0), s(1), s(2)))
+		cnt := strings.Count(src, old)
+		if cnt == 0 {
+			return src, nil
+		}
+		baseLen := len(src) - cnt*len(old)
+		outLen := baseLen
+		if len(nw) > 0 {
+			if cnt > (maxValueLen-baseLen)/len(nw) {
+				return nil, fmt.Errorf("value too large (max %d bytes)", maxValueLen)
+			}
+			outLen += cnt * len(nw)
+		}
+		if err := in.reserve(outLen); err != nil {
+			return nil, err
+		}
+		return strings.ReplaceAll(src, old, nw), nil
 	case "split":
-		var parts []string
-		if s(0) != "" {
-			parts = strings.Split(s(0), s(1))
+		src, sep := s(0), s(1)
+		if src == "" {
+			return []any{}, nil
+		}
+		parts := strings.SplitN(src, sep, maxListLen+1)
+		if len(parts) > maxListLen {
+			parts = parts[:maxListLen]
+		}
+		totalLen := 0
+		for _, p := range parts {
+			if len(p) > maxValueLen {
+				return nil, fmt.Errorf("value too large (max %d bytes)", maxValueLen)
+			}
+			totalLen += len(p)
+		}
+		if err := in.reserve(totalLen); err != nil {
+			return nil, err
 		}
 		out := make([]any, 0, len(parts))
 		for _, p := range parts {
-			if len(out) >= maxListLen {
-				break
-			}
 			out = append(out, p)
 		}
 		return out, nil
 	case "join":
-		parts := make([]string, 0)
-		for _, e := range toList(a[0]) {
-			parts = append(parts, toStr(e))
+		sep := s(1)
+		rawList := toList(a[0])
+		if len(rawList) == 0 {
+			return "", nil
 		}
-		return in.budget(strings.Join(parts, s(1)))
+		parts := make([]string, 0, min(len(rawList), maxListLen))
+		totalLen := 0
+		sepLen := len(sep)
+		for i, e := range rawList {
+			if i > 0 {
+				if sepLen > maxValueLen-totalLen {
+					return nil, fmt.Errorf("value too large (max %d bytes)", maxValueLen)
+				}
+				totalLen += sepLen
+			}
+			ps := toStr(e)
+			if len(ps) > maxValueLen-totalLen {
+				return nil, fmt.Errorf("value too large (max %d bytes)", maxValueLen)
+			}
+			totalLen += len(ps)
+			parts = append(parts, ps)
+		}
+		if err := in.reserve(totalLen); err != nil {
+			return nil, err
+		}
+		return strings.Join(parts, sep), nil
 	case "contains":
 		if l, ok := a[0].([]any); ok {
 			for _, e := range l {
@@ -523,7 +614,11 @@ func (in *interp) call(name string, a []any) (any, error) {
 		}
 		return a[1], nil
 	case "urlescape":
-		return url.QueryEscape(s(0)), nil
+		src := s(0)
+		if err := in.reserve(escapedQueryLen(src)); err != nil {
+			return nil, err
+		}
+		return url.QueryEscape(src), nil
 	case "number":
 		if f, ok := toFloat(a[0]); ok {
 			return f, nil
@@ -571,4 +666,18 @@ func absURL(base, ref string) string {
 		return ""
 	}
 	return r.String()
+}
+
+func escapedQueryLen(s string) int {
+	n := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' || c == ' ':
+			n++
+		default:
+			n += 3
+		}
+	}
+	return n
 }

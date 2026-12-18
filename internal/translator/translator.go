@@ -297,11 +297,32 @@ func (t *Translator) callProvider(ctx context.Context, kind, text string, hasTok
 	return "", fmt.Errorf("translator: unknown provider %q", t.opts.Provider)
 }
 
-// scrub 去除错误信息中的 API Key。
+// scrub 去除错误信息中的 API Key、代理密码及敏感自定义请求头。
 func (t *Translator) scrub(s string) string {
 	if k := t.opts.APIKey; k != "" {
 		s = strings.ReplaceAll(s, k, "***")
 		s = strings.ReplaceAll(s, url.QueryEscape(k), "***")
+	}
+	if p := strings.TrimSpace(t.opts.ProxyURL); p != "" {
+		if pu, err := url.Parse(p); err == nil && pu.User != nil {
+			s = strings.ReplaceAll(s, pu.String(), pu.Redacted())
+			s = strings.ReplaceAll(s, pu.User.String()+"@", "***@")
+			if pw, ok := pu.User.Password(); ok && pw != "" {
+				s = strings.ReplaceAll(s, pw, "***")
+				s = strings.ReplaceAll(s, url.QueryEscape(pw), "***")
+			}
+		}
+	}
+	for k, v := range t.opts.CustomHeaders {
+		if v == "" {
+			continue
+		}
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if strings.Contains(lk, "authorization") || strings.Contains(lk, "api-key") ||
+			strings.Contains(lk, "apikey") || strings.Contains(lk, "token") ||
+			strings.Contains(lk, "cookie") || strings.Contains(lk, "secret") {
+			s = strings.ReplaceAll(s, v, "***")
+		}
 	}
 	return s
 }

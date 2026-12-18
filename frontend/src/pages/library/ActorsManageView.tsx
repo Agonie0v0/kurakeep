@@ -126,6 +126,8 @@ export function ActorsManageView({
   const [scanningConflicts, setScanningConflicts] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const [conflictTargets, setConflictTargets] = useState<Record<string, number>>({});
+  const [mergeCandidates, setMergeCandidates] = useState<ActorView[]>([]);
+  const [mergePreviewLoading, setMergePreviewLoading] = useState(false);
   const [mergePreview, setMergePreview] = useState<MergePreview | null>(null);
   const [merging, setMerging] = useState(false);
 
@@ -239,18 +241,33 @@ export function ActorsManageView({
     }
   };
 
-  const handlePreviewMerge = async (targetId: number, sourceIds: number[]) => {
-    const cleanSources = sourceIds.filter((id) => id !== targetId);
+  const handlePreviewMerge = async (
+    targetId: number,
+    candidateActors: ActorView[],
+  ) => {
+    const cleanSources = candidateActors
+      .map((a) => a.id)
+      .filter((id) => id !== targetId);
     if (cleanSources.length === 0) {
       toast.warning('至少需要 1 个待合并来源演员');
       return;
     }
+    setMergeCandidates(candidateActors);
+    setMergePreviewLoading(true);
     try {
       const prev = await api.previewActorMerge(targetId, cleanSources);
       setMergePreview(prev);
     } catch (err) {
       toast.error('生成合并预览失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setMergePreviewLoading(false);
     }
+  };
+
+  const closeMergeModal = () => {
+    if (merging) return;
+    setMergePreview(null);
+    setMergeCandidates([]);
   };
 
   const handleConfirmMerge = async () => {
@@ -260,6 +277,7 @@ export function ActorsManageView({
       await api.mergeActors(mergePreview.target_id, mergePreview.source_ids);
       toast.success(`已将 ${mergePreview.source_ids.length} 位演员合并入「${mergePreview.target_name}」`);
       setMergePreview(null);
+      setMergeCandidates([]);
       setSelectedIds(new Set());
       setAvatarBust(Date.now());
       await loadActors();
@@ -442,9 +460,14 @@ export function ActorsManageView({
             <Button
               size="sm"
               variant="coral"
-              onClick={() =>
-                void handlePreviewMerge(selectedArray[0]!, selectedArray.slice(1))
-              }
+              onClick={() => {
+                const candidateActors = selectedArray
+                  .map((id) => actors.find((a) => a.id === id))
+                  .filter((a): a is ActorView => Boolean(a));
+                if (candidateActors.length >= 2) {
+                  void handlePreviewMerge(candidateActors[0]!.id, candidateActors);
+                }
+              }}
               data-testid="media-actors-merge-selected-btn"
             >
               <GitMerge size={13} aria-hidden="true" />
@@ -569,7 +592,10 @@ export function ActorsManageView({
           ) : (
             <div className="u-grid u-gap-2">
               {conflicts.map((c) => {
-                const targetId = conflictTargets[c.key] ?? c.actors[0]?.id ?? 0;
+                const selectedTargetId = conflictTargets[c.key];
+                const targetId = c.actors.some((a) => a.id === selectedTargetId)
+                  ? selectedTargetId!
+                  : c.actors[0]?.id ?? 0;
                 return (
                   <div className="media-surface-box" key={c.key}>
                     <div className="u-flex u-between u-items-center u-wrap u-gap-2">
@@ -584,10 +610,7 @@ export function ActorsManageView({
                         size="sm"
                         variant="primary"
                         onClick={() =>
-                          void handlePreviewMerge(
-                            targetId,
-                            c.actors.map((a) => a.id),
-                          )
+                          void handlePreviewMerge(targetId, c.actors)
                         }
                       >
                         <GitMerge size={13} aria-hidden="true" />
@@ -864,17 +887,18 @@ export function ActorsManageView({
       {/* 合并差异预览确认弹窗 */}
       <Modal
         open={mergePreview !== null}
-        onClose={merging ? undefined : () => setMergePreview(null)}
+        onClose={merging ? undefined : closeMergeModal}
         title="确认合并演员记录"
         className="media-modal-medium"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setMergePreview(null)} disabled={merging}>
+            <Button variant="secondary" onClick={closeMergeModal} disabled={merging}>
               取消
             </Button>
             <Button
               variant="primary"
               loading={merging}
+              disabled={mergePreviewLoading}
               onClick={() => void handleConfirmMerge()}
               data-testid="media-actor-merge-confirm"
             >
@@ -886,6 +910,42 @@ export function ActorsManageView({
       >
         {mergePreview ? (
           <div className="u-grid u-gap-3">
+            {mergeCandidates.length >= 2 ? (
+              <div className="u-grid u-gap-2" data-testid="media-actor-merge-target-picker">
+                <span className="t-label">选择保留为主演员的记录（其余将并入别名）：</span>
+                <InlineRow gap="2" wrap>
+                  {mergeCandidates.map((cand) => {
+                    const selectedTarget = mergePreview.target_id === cand.id;
+                    return (
+                      <label
+                        key={cand.id}
+                        className="media-check-label"
+                        style={{
+                          padding: '0.375rem 0.625rem',
+                          borderRadius: 'var(--r-ctl)',
+                          border: selectedTarget
+                            ? '1px solid var(--accent)'
+                            : '1px solid var(--line)',
+                          background: 'var(--content-bg)',
+                        }}
+                      >
+                        <input
+                          type="radio"
+                          name="merge-modal-target"
+                          checked={selectedTarget}
+                          disabled={merging || mergePreviewLoading}
+                          data-testid={`media-actor-merge-target-${cand.id}`}
+                          onChange={() => void handlePreviewMerge(cand.id, mergeCandidates)}
+                        />
+                        <span className="t-item">{cand.name}</span>
+                        <span className="t-meta tnum">({cand.media_count ?? 0} 部)</span>
+                      </label>
+                    );
+                  })}
+                </InlineRow>
+              </div>
+            ) : null}
+
             <Callout tone="info" title={`保留目标演员：${mergePreview.target_name}`}>
               将把 {mergePreview.source_ids.length} 条重复记录合并至目标演员，原记录名称自动归入别名，所有关联影片的演员链接同步迁移。
             </Callout>

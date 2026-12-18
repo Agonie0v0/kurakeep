@@ -115,11 +115,14 @@ func (s *Service) Config() config.ReplacementConfig { return s.cfg }
 
 // VideoFile is one video file of a version.
 type VideoFile struct {
-	Path        string `json:"path"`              // storage path ("/lib/ABC-123/ABC-123.mp4")
-	FileID      string `json:"file_id,omitempty"` // storage ID; defaults to Path (path-ID backends)
-	Size        int64  `json:"size"`
-	Mtime       int64  `json:"mtime,omitempty"`
-	Fingerprint string `json:"fingerprint,omitempty"`
+	Path          string `json:"path"`                    // storage path ("/lib/ABC-123/ABC-123.mp4")
+	FileID        string `json:"file_id,omitempty"`       // storage ID; defaults to Path (path-ID backends)
+	StorageFileID string `json:"storage_file_id,omitempty"` // explicit storage file ID (mirrors FileID)
+	ParentDirID   string `json:"parent_dir_id,omitempty"` // direct parent directory ID
+	TargetName    string `json:"target_name,omitempty"`   // target filename after install rename
+	Size          int64  `json:"size"`
+	Mtime         int64  `json:"mtime,omitempty"`
+	Fingerprint   string `json:"fingerprint,omitempty"`
 	// Quality is e.g. 8k, 4k, 2k, 1080p, 720p, sd, unknown. Empty => inferred from the file name.
 	Quality string `json:"quality,omitempty"`
 	// HasSubtitle marks hard/embedded Chinese subtitles. Also inferred (OR) from the file name (-C, 中字...).
@@ -138,14 +141,20 @@ type AssetIdentity struct {
 
 // Version describes one version of a work (existing library copy or incoming candidate).
 type Version struct {
-	Number    string      `json:"number"`
-	ProductID string      `json:"product_id,omitempty"`
-	Dir       string      `json:"dir"` // storage path of the directory; defaults to the first file's directory
-	Files     []VideoFile `json:"files"`
+	Number        string      `json:"number"`
+	ProductID     string      `json:"product_id,omitempty"`
+	Dir           string      `json:"dir"`                       // storage path of the directory; defaults to the first file's directory
+	DirID         string      `json:"dir_id,omitempty"`          // storage directory ID (important for 115 CIDs)
+	LibraryRootID string      `json:"library_root_id,omitempty"` // owning library root directory ID
+	Files         []VideoFile `json:"files"`
 	// Assets are nfo/poster/fanart/subtitle paths belonging to the version (usually in Dir).
 	Assets []string `json:"assets,omitempty"`
 	// AssetIDs optionally maps asset path -> storage ID (needed for ID-based backends such as 115).
 	AssetIDs map[string]string `json:"asset_ids,omitempty"`
+	// AssetParentDirIDs optionally maps asset path -> direct parent directory ID (e.g. extrafanart subdir on 115).
+	AssetParentDirIDs map[string]string `json:"asset_parent_dir_ids,omitempty"`
+	// AssetTargetNames optionally maps incoming asset path -> target base filename after install.
+	AssetTargetNames map[string]string `json:"asset_target_names,omitempty"`
 	// AssetMeta optionally carries pre-stored DB identity (size/mtime/sha256) keyed by asset path.
 	AssetMeta map[string]AssetIdentity `json:"asset_meta,omitempty"`
 	StrmPath  string                   `json:"strm_path,omitempty"`
@@ -162,6 +171,8 @@ type PreviewRequest struct {
 	// LibraryRoot is the base directory for a relative RecycleDir. Defaults to the parent of Existing.Dir so the
 	// recycle bin stays on the same drive/cloud as the library.
 	LibraryRoot string `json:"library_root,omitempty"`
+	// LibraryRootID is the storage directory ID of LibraryRoot (essential on 115 CID roots).
+	LibraryRootID string `json:"library_root_id,omitempty"`
 	// MediaItemID is the media_items row of Existing (0 = unknown). Used to detect assets shared with other works.
 	MediaItemID int64 `json:"media_item_id,omitempty"`
 }
@@ -177,43 +188,50 @@ type Score struct {
 
 // Step is one planned file operation.
 type Step struct {
-	Action      string `json:"action"` // recycle | install | keep
-	Kind        string `json:"kind"`   // video | asset
-	Name        string `json:"name"`
-	FromPath    string `json:"from_path"`
-	FileID      string `json:"file_id"`
-	Size        int64  `json:"size,omitempty"`
-	Mtime       int64  `json:"mtime,omitempty"`
-	Fingerprint string `json:"fingerprint,omitempty"`
-	ToDir       string `json:"to_dir,omitempty"` // target directory path for install; for recycle filled at Execute
-	Note        string `json:"note,omitempty"`
+	Action        string `json:"action"` // recycle | install | keep
+	Kind          string `json:"kind"`   // video | asset
+	Name          string `json:"name"`
+	TargetName    string `json:"target_name,omitempty"` // desired base name in target dir after install
+	FromPath      string `json:"from_path"`
+	FileID        string `json:"file_id"`
+	StorageFileID string `json:"storage_file_id,omitempty"`
+	ParentDirID   string `json:"parent_dir_id,omitempty"`
+	Size          int64  `json:"size,omitempty"`
+	Mtime         int64  `json:"mtime,omitempty"`
+	Fingerprint   string `json:"fingerprint,omitempty"`
+	ToDir         string `json:"to_dir,omitempty"`    // target directory path for install; for recycle filled at Execute
+	ToDirID       string `json:"to_dir_id,omitempty"` // target directory ID for install
+	Note          string `json:"note,omitempty"`
 }
 
 // Plan is the result of Preview.
 type Plan struct {
-	StorageScope string   `json:"storage_scope"`
-	MediaItemID  int64    `json:"media_item_id"`
-	TargetDir    string   `json:"target_dir"`
-	LibraryRoot  string   `json:"library_root,omitempty"`
-	Decision     string   `json:"decision"` // replace | keep | reject
-	Reasons      []string `json:"reasons"`
-	Steps        []Step   `json:"steps"`
-	Warnings     []string `json:"warnings"`
-	Existing     Version  `json:"existing"`
-	Incoming     Version  `json:"incoming"`
+	StorageScope  string   `json:"storage_scope"`
+	MediaItemID   int64    `json:"media_item_id"`
+	TargetDir     string   `json:"target_dir"`
+	TargetDirID   string   `json:"target_dir_id,omitempty"`
+	LibraryRoot   string   `json:"library_root,omitempty"`
+	LibraryRootID string   `json:"library_root_id,omitempty"`
+	Decision      string   `json:"decision"` // replace | keep | reject
+	Reasons       []string `json:"reasons"`
+	Steps         []Step   `json:"steps"`
+	Warnings      []string `json:"warnings"`
+	Existing      Version  `json:"existing"`
+	Incoming      Version  `json:"incoming"`
 
 	Number        string `json:"number"` // canonical number
 	Forced        bool   `json:"forced"` // Force changed a keep into replace
 	ExistingScore Score  `json:"existing_score"`
 	IncomingScore Score  `json:"incoming_score"`
 	// RecycleRoot is the recycle base directory; Execute creates RecycleRoot/<timestamp>_<number>/ under it.
-	RecycleRoot string `json:"recycle_root"`
+	RecycleRoot   string `json:"recycle_root"`
+	RecycleRootID string `json:"recycle_root_id,omitempty"`
 	// StrmOriginal is the existing original video the STRM file points to (when link_strm_original applied).
 	StrmOriginal string `json:"strm_original,omitempty"`
-	// IdentityConfidence is IdentityContentHash, IdentityMetadata or IdentityNone (replace plans only).
+	// IdentityConfidence is IdentityContentHash, IdentityRemoteLocked, IdentityMetadata or IdentityNone (replace plans only).
 	IdentityConfidence string `json:"identity_confidence,omitempty"`
-	// RequireContentIdentity makes Execute refuse (with zero moves) unless every moved file is verified by a
-	// full-content SHA-256 hash. Set it for unattended (auto) execution.
+	// RequireContentIdentity makes Execute refuse (with zero moves) unless every moved file passes identity locking
+	// (full-content SHA-256 on local backends; StorageFileID+Size+Mtime or hash on remote backends). Set it for unattended execution.
 	RequireContentIdentity bool `json:"require_content_identity,omitempty"`
 }
 
@@ -229,17 +247,23 @@ func (p *Plan) HasContentIdentity() bool {
 	return p != nil && p.IdentityConfidence == IdentityContentHash
 }
 
-// CanAutoExecute is ShouldAutoExecute plus identity confidence: auto-replace only runs when every moved file
-// is verified by full-content SHA-256. Otherwise it returns false and a reason, and the caller should route the
-// plan to manual review (manual Execute keeps working with ID + size + mtime verification).
+// CanAutoExecute is ShouldAutoExecute plus identity confidence:
+// local OSPathResolver backends require full-content SHA-256; remote backends (115/CD2) support remote
+// StorageFileID + Size + Mtime (+ optional digest) locking.
 func (s *Service) CanAutoExecute(plan *Plan) (bool, string) {
 	if !s.ShouldAutoExecute(plan) {
 		return false, ""
 	}
-	if !plan.HasContentIdentity() {
-		return false, "存储后端无法计算文件内容哈希，无法确认文件身份，自动洗版改为人工确认"
+	if plan.HasContentIdentity() {
+		return true, ""
 	}
-	return true, ""
+	if !isOSPathResolverClient(s.client) && plan.IdentityConfidence == IdentityRemoteLocked {
+		return true, ""
+	}
+	if !isOSPathResolverClient(s.client) {
+		return false, "远端文件缺少完整的 FileID/大小/修改时间锁定，无法确认文件身份，自动洗版改为人工确认"
+	}
+	return false, "存储后端无法计算文件内容哈希，无法确认文件身份，自动洗版改为人工确认"
 }
 
 // Preview evaluates identity, completeness, STRM safety and quality policy and returns a plan.
@@ -272,11 +296,17 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (*Plan, error
 			identityErr = s.populateVersionIdentities(ctx, &incoming, assetIDs, nil, nil, false, 0)
 		}
 	}
+	libRootID := strings.TrimSpace(firstNonEmpty(req.LibraryRootID, existing.LibraryRootID))
+	if libRootID == "" && !isPathBasedClient(s.client) && isAllDigits(cleanPath(req.LibraryRoot)) {
+		libRootID = cleanPath(req.LibraryRoot)
+	}
 	plan := &Plan{
 		StorageScope:  s.storageScope,
 		MediaItemID:   req.MediaItemID,
 		TargetDir:     existing.Dir,
+		TargetDirID:   existing.DirID,
 		LibraryRoot:   cleanPath(req.LibraryRoot),
+		LibraryRootID: libRootID,
 		Existing:      existing,
 		Incoming:      incoming,
 		Reasons:       []string{},
@@ -333,7 +363,7 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (*Plan, error
 		return plan, nil
 	}
 
-	plan.RecycleRoot = s.recycleRoot(existing, req.LibraryRoot)
+	plan.RecycleRoot, plan.RecycleRootID = s.resolveRecycleRoot(existing, req.LibraryRoot, plan.LibraryRootID)
 	plan.Steps = buildSteps(existing, incoming, assetIDs)
 	plan.Steps = s.protectSharedAssets(ctx, plan.Steps, existing, incoming, plan.Number, req.MediaItemID)
 	for _, st := range plan.Steps {
@@ -343,7 +373,7 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (*Plan, error
 			}
 		}
 	}
-	plan.IdentityConfidence = planIdentityConfidence(s.client != nil, plan.Steps)
+	plan.IdentityConfidence = planIdentityConfidence(s.client, plan.Steps)
 	return plan, nil
 }
 
@@ -384,6 +414,8 @@ func normalizeVersion(v Version) Version {
 	out := v
 	out.Number = strings.TrimSpace(v.Number)
 	out.ProductID = strings.TrimSpace(v.ProductID)
+	out.DirID = strings.TrimSpace(v.DirID)
+	out.LibraryRootID = strings.TrimSpace(v.LibraryRootID)
 	out.StrmPath = cleanPath(v.StrmPath)
 	out.Files = make([]VideoFile, 0, len(v.Files))
 	for _, f := range v.Files {
@@ -391,14 +423,16 @@ func normalizeVersion(v Version) Version {
 		if f.Path == "" {
 			continue
 		}
-		f.FileID = strings.TrimSpace(f.FileID)
+		f.FileID = strings.TrimSpace(firstNonEmpty(f.FileID, f.StorageFileID))
 		if f.FileID == "" {
 			f.FileID = f.Path
 		}
-		// Only full-content hashes identify a file; work dedup keys such as "jav:ssis-001" stored in
-		// media_files.fingerprint (or legacy partial hashes) must never be compared as file content.
+		f.StorageFileID = strings.TrimSpace(firstNonEmpty(f.StorageFileID, f.FileID))
+		f.ParentDirID = strings.TrimSpace(f.ParentDirID)
+		f.TargetName = strings.TrimSpace(f.TargetName)
+		// Only full-content hashes (or verified remote digests) identify file content; dedup keys like "jav:..." are cleared.
 		f.Fingerprint = strings.TrimSpace(f.Fingerprint)
-		if !storage.IsContentHash(f.Fingerprint) {
+		if !storage.IsContentHash(f.Fingerprint) && !isRemoteDigest(f.Fingerprint) {
 			f.Fingerprint = ""
 		}
 		parsed := jav.ParseName(path.Base(f.Path))
@@ -433,6 +467,18 @@ func normalizeVersion(v Version) Version {
 			out.AssetIDs[pathKey(k)] = strings.TrimSpace(id)
 		}
 	}
+	out.AssetParentDirIDs = make(map[string]string, len(v.AssetParentDirIDs))
+	for k, pid := range v.AssetParentDirIDs {
+		if strings.TrimSpace(pid) != "" {
+			out.AssetParentDirIDs[pathKey(k)] = strings.TrimSpace(pid)
+		}
+	}
+	out.AssetTargetNames = make(map[string]string, len(v.AssetTargetNames))
+	for k, tn := range v.AssetTargetNames {
+		if strings.TrimSpace(tn) != "" {
+			out.AssetTargetNames[pathKey(k)] = strings.TrimSpace(tn)
+		}
+	}
 	if len(v.AssetMeta) > 0 {
 		out.AssetMeta = make(map[string]AssetIdentity, len(v.AssetMeta))
 		for k, meta := range v.AssetMeta {
@@ -442,7 +488,7 @@ func normalizeVersion(v Version) Version {
 			}
 			meta.ID = strings.TrimSpace(meta.ID)
 			meta.Fingerprint = strings.TrimSpace(meta.Fingerprint)
-			if !storage.IsContentHash(meta.Fingerprint) {
+			if !storage.IsContentHash(meta.Fingerprint) && !isRemoteDigest(meta.Fingerprint) {
 				meta.Fingerprint = ""
 			}
 			out.AssetMeta[key] = meta
@@ -453,7 +499,15 @@ func normalizeVersion(v Version) Version {
 	}
 	out.Dir = cleanPath(v.Dir)
 	if out.Dir == "" && len(out.Files) > 0 {
-		out.Dir = path.Dir(out.Files[0].Path)
+		if d := path.Dir(out.Files[0].Path); d != "." {
+			out.Dir = d
+		}
+	}
+	if out.Dir == "" && out.DirID != "" {
+		out.Dir = out.DirID
+	}
+	if out.DirID == "" && isAllDigits(out.Dir) {
+		out.DirID = out.Dir
 	}
 	return out
 }
@@ -463,6 +517,17 @@ func (v Version) assetID(p string) string {
 		return id
 	}
 	return p
+}
+
+func (v Version) assetParentDirID(p string) string {
+	if pid := v.AssetParentDirIDs[pathKey(p)]; pid != "" {
+		return pid
+	}
+	return ""
+}
+
+func (v Version) assetTargetName(p string) string {
+	return v.AssetTargetNames[pathKey(p)]
 }
 
 func (v Version) assetMeta(p string) (AssetIdentity, bool) {
@@ -759,21 +824,65 @@ func isAbsStoragePath(p string) bool {
 }
 
 func (s *Service) recycleRoot(existing Version, libraryRoot string) string {
+	root, _ := s.resolveRecycleRoot(existing, libraryRoot, existing.LibraryRootID)
+	return root
+}
+
+func (s *Service) resolveRecycleRoot(existing Version, libraryRoot, libraryRootID string) (string, string) {
 	dir := cleanPath(s.cfg.RecycleDir)
 	if dir == "" {
 		dir = ".kurakeep_recycle"
 	}
 	if isAbsStoragePath(dir) {
-		return dir
+		return dir, ""
+	}
+	if !isPathBasedClient(s.client) && isAllDigits(dir) {
+		return dir, dir
 	}
 	base := cleanPath(libraryRoot)
+	rootID := strings.TrimSpace(firstNonEmpty(libraryRootID, existing.LibraryRootID))
 	if base == "" {
-		base = path.Dir(firstNonEmpty(existing.Dir, "/"))
+		exDir := cleanPath(existing.Dir)
+		if !isPathBasedClient(s.client) && (isAllDigits(exDir) || (!strings.Contains(exDir, "/") && existing.DirID != "")) {
+			base = firstNonEmpty(exDir, existing.DirID)
+			if rootID == "" && isAllDigits(existing.DirID) {
+				rootID = existing.DirID
+			}
+		} else {
+			base = path.Dir(firstNonEmpty(exDir, "/"))
+		}
+	}
+	if isAllDigits(base) && !isPathBasedClient(s.client) {
+		return strings.TrimRight(base, "/") + "/" + strings.TrimLeft(dir, "/"), ""
 	}
 	if !isAbsStoragePath(base) {
 		base = "/" + base
 	}
-	return path.Join(base, dir)
+	return path.Join(base, dir), ""
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func relChildPath(base, target string) (string, bool) {
+	b := strings.TrimRight(cleanPath(base), "/")
+	t := strings.TrimRight(cleanPath(target), "/")
+	if b == "" || t == "" || strings.EqualFold(b, t) {
+		return "", false
+	}
+	if strings.HasPrefix(strings.ToLower(t), strings.ToLower(b)+"/") {
+		return strings.Trim(t[len(b)+1:], "/"), true
+	}
+	return "", false
 }
 
 type fileIdentity struct {
@@ -783,47 +892,136 @@ type fileIdentity struct {
 	Fingerprint string
 }
 
-func (s *Service) lookupLiveEntry(ctx context.Context, dirCache map[string][]storage.Entry, filePath, fileID, versionDir string) (storage.Entry, bool) {
+func (s *Service) lookupLiveEntry(ctx context.Context, dirCache map[string][]storage.Entry, filePath, fileID, parentDirID, versionDir, versionDirID string) (storage.Entry, bool) {
 	if s == nil || s.client == nil {
-		return storage.Entry{}, false
-	}
-	parentDir := cleanPath(path.Dir(filePath))
-	if parentDir == "" {
-		parentDir = cleanPath(versionDir)
-	}
-	if parentDir == "" {
-		return storage.Entry{}, false
-	}
-	entries, ok := dirCache[parentDir]
-	if !ok {
-		dirID, err := s.client.ResolveDir(ctx, parentDir)
-		if err != nil {
-			dirCache[parentDir] = nil
-			return storage.Entry{}, false
-		}
-		listed, lerr := s.client.ListDir(ctx, dirID)
-		if lerr != nil {
-			dirCache[parentDir] = nil
-			return storage.Entry{}, false
-		}
-		entries = listed
-		dirCache[parentDir] = entries
-	}
-	if len(entries) == 0 {
 		return storage.Entry{}, false
 	}
 	baseName := path.Base(filePath)
 	isPathBackend := isPathBasedClient(s.client)
-	if !isPathBackend && fileID != "" && fileID != filePath {
-		return findEntryStrict(entries, fileID, "")
+	matchFrom := func(entries []storage.Entry) (storage.Entry, bool) {
+		if len(entries) == 0 {
+			return storage.Entry{}, false
+		}
+		if !isPathBackend && fileID != "" && fileID != filePath {
+			if ent, found := findEntryStrict(entries, fileID, ""); found {
+				return ent, true
+			}
+			return findEntryStrict(entries, "", baseName)
+		}
+		if ent, found := findEntryStrict(entries, fileID, ""); found {
+			return ent, true
+		}
+		if ent, found := findEntryStrict(entries, filePath, ""); found {
+			return ent, true
+		}
+		return findEntryStrict(entries, "", baseName)
 	}
-	if ent, found := findEntryStrict(entries, fileID, ""); found {
-		return ent, true
+	listByID := func(dirID string) ([]storage.Entry, bool) {
+		if strings.TrimSpace(dirID) == "" {
+			return nil, false
+		}
+		cacheKey := "id:" + dirID
+		if cached, ok := dirCache[cacheKey]; ok {
+			return cached, len(cached) > 0
+		}
+		listed, err := s.client.ListDir(ctx, dirID)
+		if err != nil {
+			dirCache[cacheKey] = nil
+			return nil, false
+		}
+		dirCache[cacheKey] = listed
+		return listed, len(listed) > 0
 	}
-	if ent, found := findEntryStrict(entries, filePath, ""); found {
-		return ent, true
+
+	if parentDirID != "" {
+		if entries, ok := listByID(parentDirID); ok {
+			if ent, found := matchFrom(entries); found {
+				return ent, true
+			}
+		}
 	}
-	return findEntryStrict(entries, "", baseName)
+
+	parentDir := cleanPath(path.Dir(filePath))
+	if parentDir == "." || parentDir == "" {
+		parentDir = cleanPath(versionDir)
+	}
+	if !isPathBackend && versionDirID != "" {
+		if rel, ok := relChildPath(versionDir, parentDir); ok {
+			if childID, rerr := resolveRelativeChildDirID(ctx, s.client, versionDirID, rel); rerr == nil && childID != "" {
+				if entries, ok := listByID(childID); ok {
+					if ent, found := matchFrom(entries); found {
+						return ent, true
+					}
+				}
+			}
+		} else if parentDir == "" || cleanPath(parentDir) == cleanPath(versionDir) {
+			if entries, ok := listByID(versionDirID); ok {
+				if ent, found := matchFrom(entries); found {
+					return ent, true
+				}
+			}
+		}
+	}
+	if parentDir != "" {
+		entries, ok := dirCache[parentDir]
+		if !ok {
+			dirID, err := s.client.ResolveDir(ctx, parentDir)
+			if err != nil && versionDirID != "" && (cleanPath(parentDir) == cleanPath(versionDir) || parentDir == ".") {
+				dirID, err = versionDirID, nil
+			}
+			if err != nil {
+				dirCache[parentDir] = nil
+			} else {
+				listed, lerr := s.client.ListDir(ctx, dirID)
+				if lerr != nil {
+					dirCache[parentDir] = nil
+				} else {
+					entries = listed
+					dirCache[parentDir] = entries
+				}
+			}
+		}
+		if ent, found := matchFrom(entries); found {
+			return ent, true
+		}
+	}
+	if !isPathBackend && fileID != "" {
+		if sc, ok := s.client.(remoteStatClient); ok {
+			if ent, _, _, err := sc.StatObject(ctx, fileID); err == nil && !ent.IsDir && ent.ID != "" {
+				return ent, true
+			}
+		}
+	}
+	return storage.Entry{}, false
+}
+
+func resolveRelativeChildDirID(ctx context.Context, client storage.Client, baseDirID, rel string) (string, error) {
+	cur := strings.TrimSpace(baseDirID)
+	if cur == "" {
+		return "", errors.New("base dir id is empty")
+	}
+	for _, seg := range strings.Split(strings.Trim(rel, "/"), "/") {
+		seg = strings.TrimSpace(seg)
+		if seg == "" || seg == "." {
+			continue
+		}
+		entries, err := client.ListDir(ctx, cur)
+		if err != nil {
+			return "", err
+		}
+		next := ""
+		for _, e := range entries {
+			if e.IsDir && strings.EqualFold(e.Name, seg) {
+				next = e.ID
+				break
+			}
+		}
+		if next == "" {
+			return "", fmt.Errorf("dir segment %s not found under %s", seg, cur)
+		}
+		cur = next
+	}
+	return cur, nil
 }
 
 func mergeAssetIdentity(dst *AssetIdentity, src AssetIdentity) error {
@@ -862,7 +1060,7 @@ func (s *Service) populateVersionIdentities(ctx context.Context, v *Version, ass
 	dirCache := make(map[string][]storage.Entry)
 	for i := range v.Files {
 		f := &v.Files[i]
-		ent, ok := s.lookupLiveEntry(ctx, dirCache, f.Path, f.FileID, v.Dir)
+		ent, ok := s.lookupLiveEntry(ctx, dirCache, f.Path, f.FileID, f.ParentDirID, v.Dir, v.DirID)
 		if !ok {
 			return fmt.Errorf("无法核对洗版文件 %s，文件不存在或 ID 已变更", f.Path)
 		}
@@ -876,11 +1074,18 @@ func (s *Service) populateVersionIdentities(ctx context.Context, v *Version, ass
 		if err != nil {
 			return err
 		}
-		f.FileID, f.Size, f.Mtime, f.Fingerprint = ent.ID, ent.Size, ent.Mtime, fp
+		f.FileID, f.StorageFileID, f.Size, f.Mtime, f.Fingerprint = ent.ID, ent.ID, ent.Size, ent.Mtime, fp
+		if f.ParentDirID == "" && !isPathBasedClient(s.client) && ent.ID != "" {
+			if sc, ok := s.client.(remoteStatClient); ok {
+				if _, pid, _, serr := sc.StatObject(ctx, ent.ID); serr == nil && pid != "" {
+					f.ParentDirID = pid
+				}
+			}
+		}
 	}
 	for _, a := range v.Assets {
 		key := pathKey(a)
-		ent, ok := s.lookupLiveEntry(ctx, dirCache, a, v.assetID(a), v.Dir)
+		ent, ok := s.lookupLiveEntry(ctx, dirCache, a, v.assetID(a), v.assetParentDirID(a), v.Dir, v.DirID)
 		if !ok {
 			if existing && assetErrs != nil {
 				assetErrs[key] = fmt.Errorf("无法核对洗版附件 %s，文件不存在或 ID 已变更", a)
@@ -941,91 +1146,168 @@ func isPathBasedClient(c storage.Client) bool {
 	return strings.EqualFold(b, config.BackendLocal) || strings.EqualFold(b, config.BackendCD2)
 }
 
+// compatibleAssetSlot reports whether an existing metadata/artwork/trailer asset is natively compatible
+// across video quality upgrades and returns its logical slot for replacement matching.
+// Subtitles and non-standard sidecars return ("", false) so replaced-version subtitles are still recycled.
+func compatibleAssetSlot(assetPath string) (string, bool) {
+	cleaned := cleanPath(assetPath)
+	base := path.Base(cleaned)
+	if base == "" || base == "." || base == "/" {
+		return "", false
+	}
+	if isSubtitleAsset(base) {
+		return "", false
+	}
+	lower := strings.ToLower(base)
+	ext := strings.ToLower(path.Ext(base))
+	if lower == "movie.nfo" {
+		return "nfo", true
+	}
+	if strings.EqualFold(path.Base(path.Dir(cleaned)), "extrafanart") {
+		return "extrafanart:" + lower, true
+	}
+	switch lower {
+	case "poster.jpg", "poster.jpeg", "poster.png", "poster.webp":
+		return "poster", true
+	case "thumb.jpg", "thumb.jpeg", "thumb.png", "thumb.webp":
+		return "thumb", true
+	case "fanart.jpg", "fanart.jpeg", "fanart.png", "fanart.webp":
+		return "fanart", true
+	}
+	stem := strings.TrimSuffix(lower, ext)
+	if stem == "trailer" || strings.HasSuffix(stem, "-trailer") || strings.HasSuffix(stem, "_trailer") {
+		return "trailer", true
+	}
+	return "", false
+}
+
 func buildSteps(existing, incoming Version, assetIDs map[string]fileIdentity) []Step {
 	steps := make([]Step, 0, len(existing.Files)+len(existing.Assets)+len(incoming.Files)+len(incoming.Assets))
 	incomingAssets := map[string]bool{}
-	for _, a := range incoming.Assets {
-		incomingAssets[pathKey(a)] = true
-	}
+	incomingCompatSlots := map[string]bool{}
 	existingAssets := map[string]bool{}
 	for _, a := range existing.Assets {
 		existingAssets[pathKey(a)] = true
 	}
+	for _, a := range incoming.Assets {
+		incomingAssets[pathKey(a)] = true
+		if !existingAssets[pathKey(a)] {
+			if slot, ok := compatibleAssetSlot(a); ok {
+				incomingCompatSlots[slot] = true
+			}
+		}
+	}
 	for _, f := range existing.Files {
+		parentID := firstNonEmpty(f.ParentDirID, existing.DirID)
 		steps = append(steps, Step{
-			Action:      ActionRecycle,
-			Kind:        KindVideo,
-			Name:        path.Base(f.Path),
-			FromPath:    f.Path,
-			FileID:      f.FileID,
-			Size:        f.Size,
-			Mtime:       f.Mtime,
-			Fingerprint: f.Fingerprint,
+			Action:        ActionRecycle,
+			Kind:          KindVideo,
+			Name:          path.Base(f.Path),
+			FromPath:      f.Path,
+			FileID:        f.FileID,
+			StorageFileID: firstNonEmpty(f.StorageFileID, f.FileID),
+			ParentDirID:   parentID,
+			Size:          f.Size,
+			Mtime:         f.Mtime,
+			Fingerprint:   f.Fingerprint,
 		})
 	}
 	for _, a := range existing.Assets {
 		id := assetIDs[pathKey(a)]
+		parentID := firstNonEmpty(existing.assetParentDirID(a), existing.DirID)
+		fileID := existing.assetID(a)
 		if incomingAssets[pathKey(a)] {
 			steps = append(steps, Step{
-				Action:      ActionKeep,
-				Kind:        KindAsset,
-				Name:        path.Base(a),
-				FromPath:    a,
-				FileID:      existing.assetID(a),
-				Size:        id.Size,
-				Mtime:       id.Mtime,
-				Fingerprint: id.Fingerprint,
-				Note:        "新旧版本共用，保留",
+				Action:        ActionKeep,
+				Kind:          KindAsset,
+				Name:          path.Base(a),
+				FromPath:      a,
+				FileID:        fileID,
+				StorageFileID: fileID,
+				ParentDirID:   parentID,
+				Size:          id.Size,
+				Mtime:         id.Mtime,
+				Fingerprint:   id.Fingerprint,
+				Note:          "新旧版本共用，保留",
+			})
+			continue
+		}
+		if slot, ok := compatibleAssetSlot(a); ok && !incomingCompatSlots[slot] {
+			steps = append(steps, Step{
+				Action:        ActionKeep,
+				Kind:          KindAsset,
+				Name:          path.Base(a),
+				FromPath:      a,
+				FileID:        fileID,
+				StorageFileID: fileID,
+				ParentDirID:   parentID,
+				Size:          id.Size,
+				Mtime:         id.Mtime,
+				Fingerprint:   id.Fingerprint,
+				Note:          "现有兼容元数据和艺术图保留",
 			})
 			continue
 		}
 		steps = append(steps, Step{
-			Action:      ActionRecycle,
-			Kind:        KindAsset,
-			Name:        path.Base(a),
-			FromPath:    a,
-			FileID:      existing.assetID(a),
-			Size:        id.Size,
-			Mtime:       id.Mtime,
-			Fingerprint: id.Fingerprint,
+			Action:        ActionRecycle,
+			Kind:          KindAsset,
+			Name:          path.Base(a),
+			FromPath:      a,
+			FileID:        fileID,
+			StorageFileID: fileID,
+			ParentDirID:   parentID,
+			Size:          id.Size,
+			Mtime:         id.Mtime,
+			Fingerprint:   id.Fingerprint,
 		})
 	}
-	install := func(kind, p, fileID string, size, mtime int64, fp string) {
-		if pathKey(path.Dir(p)) == pathKey(existing.Dir) {
+	install := func(kind, p, fileID, parentDirID, targetName string, size, mtime int64, fp string) {
+		sameDir := pathKey(path.Dir(p)) == pathKey(existing.Dir)
+		if !sameDir && parentDirID != "" && existing.DirID != "" && parentDirID == existing.DirID {
+			sameDir = true
+		}
+		if sameDir && (targetName == "" || targetName == path.Base(p)) {
 			steps = append(steps, Step{
-				Action:      ActionKeep,
-				Kind:        kind,
-				Name:        path.Base(p),
-				FromPath:    p,
-				FileID:      fileID,
-				Size:        size,
-				Mtime:       mtime,
-				Fingerprint: fp,
-				Note:        "已位于目标目录",
+				Action:        ActionKeep,
+				Kind:          kind,
+				Name:          path.Base(p),
+				TargetName:    targetName,
+				FromPath:      p,
+				FileID:        fileID,
+				StorageFileID: fileID,
+				ParentDirID:   parentDirID,
+				Size:          size,
+				Mtime:         mtime,
+				Fingerprint:   fp,
+				Note:          "已位于目标目录",
 			})
 			return
 		}
 		steps = append(steps, Step{
-			Action:      ActionInstall,
-			Kind:        kind,
-			Name:        path.Base(p),
-			FromPath:    p,
-			FileID:      fileID,
-			Size:        size,
-			Mtime:       mtime,
-			Fingerprint: fp,
-			ToDir:       existing.Dir,
+			Action:        ActionInstall,
+			Kind:          kind,
+			Name:          path.Base(p),
+			TargetName:    targetName,
+			FromPath:      p,
+			FileID:        fileID,
+			StorageFileID: fileID,
+			ParentDirID:   parentDirID,
+			Size:          size,
+			Mtime:         mtime,
+			Fingerprint:   fp,
+			ToDir:         existing.Dir,
+			ToDirID:       existing.DirID,
 		})
 	}
 	for _, f := range incoming.Files {
-		install(KindVideo, f.Path, f.FileID, f.Size, f.Mtime, f.Fingerprint)
+		install(KindVideo, f.Path, f.FileID, firstNonEmpty(f.ParentDirID, incoming.DirID), f.TargetName, f.Size, f.Mtime, f.Fingerprint)
 	}
 	for _, a := range incoming.Assets {
 		if existingAssets[pathKey(a)] {
 			continue // shared, already listed as keep
 		}
 		id := assetIDs[pathKey(a)]
-		install(KindAsset, a, incoming.assetID(a), id.Size, id.Mtime, id.Fingerprint)
+		install(KindAsset, a, incoming.assetID(a), firstNonEmpty(incoming.assetParentDirID(a), incoming.DirID), incoming.assetTargetName(a), id.Size, id.Mtime, id.Fingerprint)
 	}
 	return steps
 }

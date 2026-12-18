@@ -20,6 +20,7 @@ import { LoginPage } from './pages/LoginPage';
 import type {
   AuthMeResponse,
   CategoryConfig,
+  DirtyGuardChecker,
   HistoryItem,
   LibraryTabId,
   LogEntry,
@@ -29,6 +30,7 @@ import type {
   OpsTabId,
   OrganizeTabId,
   PanelResponse,
+  RegisterDirtyGuard,
   ReviewItem,
   RulesTabId,
   ScraperTabId,
@@ -75,14 +77,58 @@ function parseHashRoute(): ResolvedNavRoute {
   const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
   const [rawPath = '', rawQuery = ''] = rawHash.split('?');
   const pathPart = rawPath.split('/')[0]?.trim().toLowerCase() || '';
-  const queryTab = new URLSearchParams(rawQuery).get('tab')?.trim() || undefined;
-  return resolveNavRoute(pathPart, queryTab);
+  const params = new URLSearchParams(rawQuery);
+  const queryTab = params.get('tab')?.trim() || undefined;
+  const base = resolveNavRoute(pathPart, queryTab);
+  const queryCleanup = params.get('cleanup')?.trim().toLowerCase();
+  if (
+    base.page === 'maintenance' &&
+    base.tab === 'cleanup' &&
+    queryCleanup === 'deadlinks'
+  ) {
+    base.cleanupTab = 'deadlinks';
+  }
+  const rawRun = Number.parseInt(params.get('run')?.trim() || '', 10);
+  if (
+    base.page === 'ops' &&
+    base.tab === 'logs' &&
+    Number.isInteger(rawRun) &&
+    rawRun > 0
+  ) {
+    base.runId = rawRun;
+  }
+  return base;
+}
+
+const GUARD_LABELS: Record<string, string> = {
+  settings: '系统设置',
+  scraper: '刮削中心',
+  organize: '整理中心',
+  'organize:article': 'Article 联动',
+  'rules:words': '识别词与命名规则',
+  'rules:replay': '识别词与命名规则',
+  'maintenance:replacement': '智能洗版策略',
+  'ops:backup': '数据库备份设置',
+};
+
+function guardBlocksTransition(key: string, next: ResolvedNavRoute): boolean {
+  const [guardPage, guardTab] = key.split(':');
+  if (!guardPage) return true;
+  if (key === 'rules:words' || key === 'rules:replay') {
+    return !(next.page === 'rules' && (next.tab === 'words' || next.tab === 'replay'));
+  }
+  if (guardTab) {
+    return !(next.page === guardPage && next.tab === guardTab);
+  }
+  return next.page !== guardPage;
 }
 
 interface LibraryContext {
   actor?: string;
   query?: string;
   missingKind?: string;
+  rootId?: number;
+  categoryId?: string;
   focusId?: number;
   nonce: number;
 }
@@ -102,6 +148,7 @@ function AppContent() {
   const [username, setUsername] = useState('');
 
   const [route, setRoute] = useState<ResolvedNavRoute>(() => parseHashRoute());
+  const [routeNonce, setRouteNonce] = useState(0);
   const [settingsScrollNonce, setSettingsScrollNonce] = useState(0);
   const [libraryCtx, setLibraryCtx] = useState<LibraryContext | null>(null);
   const [inboxCtx, setInboxCtx] = useState<InboxContext | null>(null);
@@ -140,16 +187,47 @@ function AppContent() {
   const activePage = useRef(route.page);
   const currentRouteRef = useRef(route);
   currentRouteRef.current = route;
-  const articleDirty = useRef(false);
-  const canLeaveArticle = useCallback((next: ResolvedNavRoute) => {
-    const cur = currentRouteRef.current;
-    if (!(cur.page === 'organize' && cur.tab === 'article') || !articleDirty.current) {
-      return true;
+  const dirtyGuardsRef = useRef(new Map<string, DirtyGuardChecker>());
+  const registerDirtyGuard = useCallback<RegisterDirtyGuard>((key, checker) => {
+    dirtyGuardsRef.current.set(key, checker);
+    return () => {
+      dirtyGuardsRef.current.delete(key);
+    };
+  }, []);
+
+  const confirmLeaveDirty = useCallback((next: ResolvedNavRoute): boolean => {
+    const dirtyLabels: string[] = [];
+    let leavingRulesDraft = false;
+    for (const [key, checker] of dirtyGuardsRef.current.entries()) {
+      if (guardBlocksTransition(key, next) && checker()) {
+        dirtyLabels.push(GUARD_LABELS[key] ?? '当前页面');
+        if (key === 'rules:words' || key === 'rules:replay') {
+          leavingRulesDraft = true;
+        }
+      }
     }
-    if (next.page === 'organize' && next.tab === 'article') return true;
-    if (!window.confirm('Article 联动有未保存的更改。放弃更改并离开？')) return false;
-    articleDirty.current = false;
-    return true;
+    if (dirtyLabels.length === 0) return true;
+    const confirmed = window.confirm(
+      `${Array.from(new Set(dirtyLabels)).join('、')}有未保存的更改。放弃更改并离开？`,
+    );
+    if (confirmed && leavingRulesDraft) {
+      setDraftWords(null);
+    }
+    return confirmed;
+  }, []);
+
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      for (const checker of dirtyGuardsRef.current.values()) {
+        if (checker()) {
+          event.preventDefault();
+          event.returnValue = true;
+          return;
+        }
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, []);
   const sessionRevision = useRef(0);
   const updateRequest = useRef(0);
@@ -157,10 +235,11 @@ function AppContent() {
   const offlineRequest = useRef(0);
   const statusRevision = useRef(0);
 
-  const navigate = useCallback((rawPage: NavPage, rawSubTab?: string) => {
+  const navigate = useCallback((rawPage: NavPage, rawSubTab?: string): boolean => {
     const next = resolveNavRoute(rawPage, rawSubTab);
-    if (!canLeaveArticle(next)) return;
+    if (!confirmLeaveDirty(next)) return false;
     setRoute(next);
+    setRouteNonce((n) => n + 1);
     if (next.page === 'settings' && next.tab) {
       setSettingsScrollNonce((n) => n + 1);
     }
@@ -168,11 +247,12 @@ function AppContent() {
     if ((next.page === 'organize' && next.tab === 'inbox') || next.page === 'review') {
       setInboxCtx(null);
     }
-    const targetHash = formatNavHash(next.page, next.tab);
+    const targetHash = formatNavHash(next.page, next.tab, next);
     if (window.location.hash !== targetHash) {
       window.location.hash = targetHash;
     }
-  }, [canLeaveArticle]);
+    return true;
+  }, [confirmLeaveDirty]);
 
   const openLibrary = useCallback(
     (opts: {
@@ -180,20 +260,29 @@ function AppContent() {
       focusId?: number;
       query?: string;
       missingKind?: string;
+      rootId?: number;
+      categoryId?: string;
       tab?: LibraryTabId;
     }) => {
       const targetTab: LibraryTabId =
         opts.tab ??
-        (opts.focusId && !opts.actor && !opts.query && !opts.missingKind
+        (opts.focusId &&
+        !opts.actor &&
+        !opts.query &&
+        !opts.missingKind &&
+        opts.rootId === undefined &&
+        !opts.categoryId
           ? 'history'
           : 'posters');
-      navigate('library', targetTab);
+      if (!navigate('library', targetTab)) return;
       ctxNonceRef.current += 1;
       setLibraryCtx({
         actor: opts.actor,
         focusId: opts.focusId,
         query: opts.query,
         missingKind: opts.missingKind,
+        rootId: opts.rootId,
+        categoryId: opts.categoryId,
         nonce: ctxNonceRef.current,
       });
     },
@@ -202,7 +291,7 @@ function AppContent() {
 
   const openInbox = useCallback(
     (reviewId?: number) => {
-      navigate('review');
+      if (!navigate('review')) return;
       if (reviewId !== undefined) {
         ctxNonceRef.current += 1;
         setInboxCtx({ reviewId, nonce: ctxNonceRef.current });
@@ -214,12 +303,23 @@ function AppContent() {
   useEffect(() => {
     const onHashChange = () => {
       const next = parseHashRoute();
-      if (canLeaveArticle(next)) setRoute(next);
-      else window.history.replaceState(null, '', formatNavHash('organize', 'article'));
+      const cur = currentRouteRef.current;
+      if (confirmLeaveDirty(next)) {
+        setRoute(next);
+        setRouteNonce((n) => n + 1);
+        setLibraryCtx(null);
+        setInboxCtx(null);
+      } else {
+        window.history.replaceState(
+          null,
+          '',
+          formatNavHash(cur.page, cur.tab, cur),
+        );
+      }
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, [canLeaveArticle]);
+  }, [confirmLeaveDirty]);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
@@ -642,6 +742,7 @@ function AppContent() {
           versionInfo={versionInfo}
           onNavigate={navigate}
           onRefreshAll={refreshRuntimeData}
+          registerDirtyGuard={registerDirtyGuard}
         />
       ) : null}
 
@@ -660,7 +761,7 @@ function AppContent() {
           onPendingCountChange={setPendingCount}
           onLearnCountChange={setLearnCount}
           refreshNonce={inboxRefreshNonce}
-          articleDirtyRef={articleDirty}
+          registerDirtyGuard={registerDirtyGuard}
         />
       ) : null}
 
@@ -698,6 +799,8 @@ function AppContent() {
           initialActor={libraryCtx?.actor}
           initialQuery={libraryCtx?.query}
           initialMissingKind={libraryCtx?.missingKind}
+          initialRootId={libraryCtx?.rootId}
+          initialCategoryId={libraryCtx?.categoryId}
           refreshNonce={inboxRefreshNonce}
           focusHistoryId={libraryCtx?.focusId}
           onNavigate={navigate}
@@ -716,12 +819,19 @@ function AppContent() {
       {route.page === 'maintenance' ? (
         <GovernancePage
           activeTab={(route.tab as MaintenanceTabId) ?? 'backfill'}
+          initialCleanupTab={route.cleanupTab}
           onTabChange={(tab) => navigate('maintenance', tab)}
           counts={{ dupCount, deadlinkCount, embyPendingCount }}
           onNavigate={navigate}
-          onOpenLibraryMissing={(kind) =>
-            openLibrary({ tab: 'posters', missingKind: kind })
+          onOpenLibraryMissing={(kind, scope) =>
+            openLibrary({
+              tab: 'posters',
+              missingKind: kind,
+              rootId: scope?.rootId,
+              categoryId: scope?.categoryId,
+            })
           }
+          registerDirtyGuard={registerDirtyGuard}
           onCountsChange={(counts) => {
             if (counts.dupCount !== undefined) setDupCount(counts.dupCount);
             if (counts.deadlinkCount !== undefined) setDeadlinkCount(counts.deadlinkCount);
@@ -746,18 +856,22 @@ function AppContent() {
       {route.page === 'rules' ? (
         <RulesHubPage
           activeTab={(route.tab as RulesTabId) ?? 'sandbox'}
+          initialLearningView={route.rulesSubView}
           onTabChange={(tab) => navigate('rules', tab)}
           draftWords={draftWords}
           onWordsDraftChange={setDraftWords}
           counts={{ learnCount }}
           onLearnCountChange={setLearnCount}
           onNavigate={navigate}
+          registerDirtyGuard={registerDirtyGuard}
         />
       ) : null}
 
       {route.page === 'ops' ? (
         <LogsPage
           activeTab={(route.tab as OpsTabId) ?? 'logs'}
+          initialRunId={route.runId}
+          runIdNonce={routeNonce}
           onTabChange={(tab) => navigate('ops', tab)}
           counts={{
             hasError: Boolean(status?.last_error),
@@ -770,6 +884,7 @@ function AppContent() {
           onTriggerRun={handleTriggerRun}
           onNavigate={navigate}
           onRefreshAll={refreshRuntimeData}
+          registerDirtyGuard={registerDirtyGuard}
         />
       ) : null}
 
@@ -790,6 +905,7 @@ function AppContent() {
           onCheckUpdate={handleCheckUpdate}
           onRefreshAll={refreshRuntimeData}
           onNavigate={navigate}
+          registerDirtyGuard={registerDirtyGuard}
           username={username}
           defaultPassword={defaultPassword}
           defaultCredentials={defaultCredentials}

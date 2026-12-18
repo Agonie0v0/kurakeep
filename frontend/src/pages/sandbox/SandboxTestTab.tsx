@@ -427,8 +427,8 @@ export function SandboxTestTab() {
     <div
       className="stitch-sandbox-split"
       role="tabpanel"
-      id="lab-panel-sandbox"
-      aria-labelledby="lab-tab-sandbox"
+      id="rules-panel-sandbox"
+      aria-labelledby="rules-tab-sandbox"
       data-testid="sandbox-split"
     >
       <SandboxInputCard

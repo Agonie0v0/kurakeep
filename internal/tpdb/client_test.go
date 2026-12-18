@@ -568,11 +568,12 @@ func TestIsAllowedImageURL(t *testing.T) {
 }
 
 func TestFetchImageAndRedirectSSRF(t *testing.T) {
+	validJPEG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/ok.jpg":
 			w.Header().Set("Content-Type", "image/jpeg")
-			_, _ = w.Write([]byte("fake-jpeg-bytes"))
+			_, _ = w.Write(validJPEG)
 		case "/redirect-evil":
 			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
 		default:
@@ -587,8 +588,8 @@ func TestFetchImageAndRedirectSSRF(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FetchImage failed: %v", err)
 	}
-	if string(data) != "fake-jpeg-bytes" || ct != "image/jpeg" {
-		t.Fatalf("got (%q, %q)", string(data), ct)
+	if string(data) != string(validJPEG) || ct != "image/jpeg" {
+		t.Fatalf("got (%x, %q)", data, ct)
 	}
 
 	if _, _, err := c.FetchImage(context.Background(), "http://169.254.169.254/latest"); err == nil {
@@ -647,9 +648,17 @@ func TestFetchImageOverflowAndDNSRebindingSSRF(t *testing.T) {
 		"172.16.5.4",
 		"192.168.1.20",
 		"169.254.169.254",
+		"0.0.0.0",
+		"0.1.2.3",
+		"100.64.0.1",
+		"100.100.100.200",
+		"100.127.255.254",
 	}
 	for _, rawIP := range blockedIPs {
 		ip := netip.MustParseAddr(rawIP)
+		if !isBlockedImageIP(ip) {
+			t.Fatalf("expected isBlockedImageIP(%s) = true", rawIP)
+		}
 		lookupNetIP = func(ctx context.Context, host string) ([]netip.Addr, error) {
 			return []netip.Addr{ip}, nil
 		}
@@ -657,6 +666,70 @@ func TestFetchImageOverflowAndDNSRebindingSSRF(t *testing.T) {
 		_, _, err := cRebind.FetchImage(context.Background(), "https://rebind-mirror.example.com/poster.jpg")
 		if err == nil {
 			t.Fatalf("expected DNS rebinding to %s to be blocked, got nil", rawIP)
+		}
+	}
+}
+
+func TestFetchImageMIMETypeValidation(t *testing.T) {
+	validJPEG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01}
+	validPNG := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', 0, 0, 0, 13}
+	validGIF := []byte("GIF89a\x01\x00\x01\x00\x80\x00\x00")
+	validBMP := []byte{'B', 'M', 30, 0, 0, 0, 0, 0, 0, 0, 26, 0, 0, 0}
+	validWEBP := []byte{'R', 'I', 'F', 'F', 24, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' '}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/html":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte("<html><script>alert(1)</script></html>"))
+		case "/xhtml":
+			w.Header().Set("Content-Type", "application/xhtml+xml")
+			_, _ = w.Write([]byte("<html xmlns='http://www.w3.org/1999/xhtml'><script>alert(1)</script></html>"))
+		case "/svg":
+			w.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = w.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`))
+		case "/spoof-svg-header":
+			w.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = w.Write(validJPEG)
+		case "/spoof-jpeg-header":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write([]byte("<html><script>alert(1)</script></html>"))
+		case "/ok.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(validPNG)
+		case "/ok.gif":
+			w.Header().Set("Content-Type", "image/gif")
+			_, _ = w.Write(validGIF)
+		case "/ok.bmp":
+			w.Header().Set("Content-Type", "image/bmp")
+			_, _ = w.Write(validBMP)
+		case "/ok.webp":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(validWEBP)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "key", 5*time.Second)
+	for _, bad := range []string{"/html", "/xhtml", "/svg", "/spoof-svg-header", "/spoof-jpeg-header"} {
+		if _, _, err := c.FetchImage(context.Background(), srv.URL+bad); !errors.Is(err, ErrUnsupportedImageType) {
+			t.Fatalf("FetchImage(%s) err = %v, want ErrUnsupportedImageType", bad, err)
+		}
+	}
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"/ok.png", "image/png"},
+		{"/ok.gif", "image/gif"},
+		{"/ok.bmp", "image/bmp"},
+		{"/ok.webp", "image/webp"},
+	} {
+		_, ct, err := c.FetchImage(context.Background(), srv.URL+tc.path)
+		if err != nil || ct != tc.want {
+			t.Fatalf("FetchImage(%s) = (%q, %v), want %q", tc.path, ct, err, tc.want)
 		}
 	}
 }

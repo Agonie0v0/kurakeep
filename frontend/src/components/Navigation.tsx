@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type {
   CanonicalNavPage,
+  CleanupTabId,
   LibraryTabId,
   MaintenanceTabId,
   NavPage,
@@ -358,6 +359,9 @@ export function getSectionGroupLabel(page: CanonicalNavPage): string {
 export interface ResolvedNavRoute {
   page: CanonicalNavPage;
   tab?: NavSubTab;
+  cleanupTab?: CleanupTabId;
+  rulesSubView?: 'learn' | 'aliases';
+  runId?: number;
 }
 
 const SCRAPER_TABS = new Set<ScraperTabId>(['search', 'sources', 'translate', 'media', 'openapi']);
@@ -380,7 +384,14 @@ function normalizeMaintenanceTab(
   tab: string,
   fallback: MaintenanceTabId,
 ): MaintenanceTabId {
-  if (tab === 'duplicates' || tab === 'deadlinks') return 'cleanup';
+  if (
+    tab === 'duplicates' ||
+    tab === 'deadlinks' ||
+    tab === 'cleanup:duplicates' ||
+    tab === 'cleanup:deadlinks'
+  ) {
+    return 'cleanup';
+  }
   return MAINTENANCE_TABS.has(tab as MaintenanceTabId)
     ? (tab as MaintenanceTabId)
     : fallback;
@@ -403,7 +414,17 @@ export function resolveNavRoute(
   subTab?: string,
 ): ResolvedNavRoute {
   const clean = (page || '').trim().toLowerCase();
-  const tab = (subTab || '').trim().toLowerCase();
+  const rawSub = (subTab || '').trim();
+  let tabPart = rawSub;
+  let runId: number | undefined;
+  const querySplit = rawSub.split(/[?&]/);
+  if (querySplit.length > 1) {
+    tabPart = querySplit[0] ?? '';
+    const sp = new URLSearchParams(querySplit.slice(1).join('&'));
+    const rawRun = Number.parseInt(sp.get('run') || '', 10);
+    if (Number.isInteger(rawRun) && rawRun > 0) runId = rawRun;
+  }
+  const tab = tabPart.trim().toLowerCase();
 
   switch (clean) {
     case '':
@@ -428,7 +449,9 @@ export function resolveNavRoute(
     case 'inbox':
       if (tab === 'queue') return { page: 'review' };
       if (tab === 'blacklist') return { page: 'rules', tab: 'blacklist' };
-      if (tab === 'learn') return { page: 'rules', tab: 'learning' };
+      if (tab === 'learn') {
+        return { page: 'rules', tab: 'learning', rulesSubView: 'learn' };
+      }
       return { page: 'organize', tab: 'inbox' };
     case 'manual':
     case 'manual-organize':
@@ -463,13 +486,42 @@ export function resolveNavRoute(
     case 'actors':
       return { page: 'actors' };
 
-    case 'maintenance':
-      return { page: 'maintenance', tab: normalizeMaintenanceTab(tab, 'backfill') };
-    case 'governance':
-      return { page: 'maintenance', tab: normalizeMaintenanceTab(tab, 'replacement') };
+    case 'maintenance': {
+      const resolvedTab = normalizeMaintenanceTab(tab, 'backfill');
+      if (
+        resolvedTab === 'cleanup' &&
+        (tab === 'deadlinks' || tab === 'cleanup:deadlinks')
+      ) {
+        return { page: 'maintenance', tab: 'cleanup', cleanupTab: 'deadlinks' };
+      }
+      if (
+        resolvedTab === 'cleanup' &&
+        (tab === 'duplicates' || tab === 'cleanup:duplicates')
+      ) {
+        return { page: 'maintenance', tab: 'cleanup', cleanupTab: 'duplicates' };
+      }
+      return { page: 'maintenance', tab: resolvedTab };
+    }
+    case 'governance': {
+      const resolvedTab = normalizeMaintenanceTab(tab, 'replacement');
+      if (
+        resolvedTab === 'cleanup' &&
+        (tab === 'deadlinks' || tab === 'cleanup:deadlinks')
+      ) {
+        return { page: 'maintenance', tab: 'cleanup', cleanupTab: 'deadlinks' };
+      }
+      if (
+        resolvedTab === 'cleanup' &&
+        (tab === 'duplicates' || tab === 'cleanup:duplicates')
+      ) {
+        return { page: 'maintenance', tab: 'cleanup', cleanupTab: 'duplicates' };
+      }
+      return { page: 'maintenance', tab: resolvedTab };
+    }
     case 'gov-duplicates':
+      return { page: 'maintenance', tab: 'cleanup', cleanupTab: 'duplicates' };
     case 'gov-deadlinks':
-      return { page: 'maintenance', tab: 'cleanup' };
+      return { page: 'maintenance', tab: 'cleanup', cleanupTab: 'deadlinks' };
     case 'gov-replacement':
       return { page: 'maintenance', tab: 'replacement' };
     case 'gov-rewash':
@@ -480,12 +532,23 @@ export function resolveNavRoute(
     case 'explorer':
       return { page: 'explorer' };
 
-    case 'rules':
-      return { page: 'rules', tab: normalizeRulesTab(tab) };
+    case 'rules': {
+      const resolvedTab = normalizeRulesTab(tab);
+      if (tab === 'aliases') {
+        return { page: 'rules', tab: 'learning', rulesSubView: 'aliases' };
+      }
+      if (tab === 'learn') {
+        return { page: 'rules', tab: 'learning', rulesSubView: 'learn' };
+      }
+      return { page: 'rules', tab: resolvedTab };
+    }
     case 'sandbox':
     case 'lab':
       if (tab === 'search') return { page: 'scraper', tab: 'search' };
       if (tab === 'replay') return { page: 'rules', tab: 'replay' };
+      if (tab === 'aliases') {
+        return { page: 'rules', tab: 'learning', rulesSubView: 'aliases' };
+      }
       return { page: 'rules', tab: normalizeRulesTab(tab) };
     case 'lab-sandbox':
       return { page: 'rules', tab: 'sandbox' };
@@ -499,13 +562,20 @@ export function resolveNavRoute(
       return { page: 'rules', tab: 'replay' };
     case 'learning':
     case 'rules-learn':
+      return { page: 'rules', tab: 'learning', rulesSubView: 'learn' };
     case 'rules-aliases':
-      return { page: 'rules', tab: 'learning' };
+      return { page: 'rules', tab: 'learning', rulesSubView: 'aliases' };
 
     case 'ops':
     case 'logs':
-    case 'activity':
-      return { page: 'ops', tab: normalizeOpsTab(tab, 'logs') };
+    case 'activity': {
+      const resolvedTab = normalizeOpsTab(tab, 'logs');
+      return {
+        page: 'ops',
+        tab: resolvedTab,
+        ...(resolvedTab === 'logs' && runId ? { runId } : {}),
+      };
+    }
     case 'health':
       return { page: 'ops', tab: tab === 'backup' ? 'backup' : 'health' };
     case 'ops-logs':
@@ -572,9 +642,31 @@ export function toCanonicalRoute(
 export function formatNavHash(
   page: NavPage | string,
   subTab?: NavSubTab | string,
+  extra?: Pick<ResolvedNavRoute, 'cleanupTab' | 'rulesSubView' | 'runId'>,
 ): string {
   const resolved = resolveNavRoute(page, subTab);
   const sec = SECTION_META[resolved.page];
+  const cleanupTab = extra?.cleanupTab ?? resolved.cleanupTab;
+  const rulesSubView = extra?.rulesSubView ?? resolved.rulesSubView;
+  const runId = extra?.runId ?? resolved.runId;
+
+  if (
+    resolved.page === 'maintenance' &&
+    resolved.tab === 'cleanup' &&
+    cleanupTab === 'deadlinks'
+  ) {
+    return '#/maintenance?tab=cleanup&cleanup=deadlinks';
+  }
+  if (
+    resolved.page === 'rules' &&
+    resolved.tab === 'learning' &&
+    rulesSubView === 'aliases'
+  ) {
+    return '#/rules?tab=aliases';
+  }
+  if (resolved.page === 'ops' && resolved.tab === 'logs' && runId) {
+    return `#/ops?tab=logs&run=${runId}`;
+  }
   // 设置页签对应长页面中的分区，默认的存储区也需要明确保留在链接中。
   if (
     !sec?.tabs ||
@@ -750,6 +842,7 @@ export function Navigation({
       isActive: boolean;
       badge?: number;
       warn?: boolean;
+      liveDot?: boolean;
     }> = [
       {
         key: 'overview',
@@ -762,6 +855,9 @@ export function Navigation({
         label: '整理',
         icon: Zap,
         isActive: active === 'organize' && !moreOpen,
+        badge: pendingCount,
+        warn: pendingCount > 0,
+        liveDot: isRunning,
       },
       {
         key: 'library',
@@ -778,13 +874,14 @@ export function Navigation({
     ];
 
     const inMainDock = dockItems.some((item) => item.key === active);
-    const moreBadgeCount =
-      pendingCount + offlineActiveCount + govAlertCount + learnCount;
+    const moreBadgeCount = govAlertCount;
+    const hasMoreDot =
+      offlineActiveCount > 0 || learnCount > 0 || hasOpsError || showSettingsDot;
 
     return (
       <>
         <nav className="dock" aria-label="移动端主导航">
-          {dockItems.map(({ key, label, icon: Icon, isActive, badge, warn }) => (
+          {dockItems.map(({ key, label, icon: Icon, isActive, badge, warn, liveDot }) => (
             <button
               key={key}
               type="button"
@@ -803,6 +900,8 @@ export function Navigation({
                 <span className={`nav-badge${warn ? ' is-warn' : ''}`}>
                   {formatBadge(badge)}
                 </span>
+              ) : liveDot ? (
+                <span className="nav-dot is-live" aria-label="任务运行中" />
               ) : null}
             </button>
           ))}
@@ -817,7 +916,7 @@ export function Navigation({
             <span>更多</span>
             {moreBadgeCount > 0 ? (
               <span className="nav-badge">{formatBadge(moreBadgeCount)}</span>
-            ) : hasOpsError || showSettingsDot ? (
+            ) : hasMoreDot ? (
               <span
                 className={`nav-dot${hasOpsError ? ' is-danger' : ''}`}
                 aria-label="有提醒"

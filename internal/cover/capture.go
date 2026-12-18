@@ -105,9 +105,9 @@ func (c *Capturer) ProbeDuration(ctx context.Context, src *storage.DownloadSourc
 	if !c.Available() {
 		return 0, errors.New("系统未安装 ffmpeg/ffprobe")
 	}
-	target := sourceTarget(src)
-	if target == "" {
-		return 0, errors.New("缺少视频文件路径或直链")
+	target, isLocal, tErr := safeMediaInputTarget(src)
+	if tErr != nil {
+		return 0, tErr
 	}
 
 	timeout := c.ProbeTimeout
@@ -117,20 +117,7 @@ func (c *Capturer) ProbeDuration(ctx context.Context, src *storage.DownloadSourc
 	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	var args []string
-	args = append(args, "-v", "error")
-	if src.LocalPath == "" {
-		args = append(args, buildHTTPHeaderArgs(src.Headers)...)
-	}
-	args = append(args,
-		"-show_entries", "format=duration",
-		"-of", "default=noprint_wrappers=1:nokey=1",
-	)
-	if strings.TrimSpace(src.LocalPath) != "" {
-		args = append(args, "--", target)
-	} else {
-		args = append(args, target)
-	}
+	args := buildProbeDurationArgs(target, isLocal, src.Headers)
 
 	cmd := exec.CommandContext(pctx, c.ffprobeBin(), args...)
 	cmd.WaitDelay = cmdWaitDelay
@@ -154,9 +141,9 @@ func (c *Capturer) CaptureAt(ctx context.Context, src *storage.DownloadSource, s
 	if !c.Available() {
 		return nil, errors.New("系统未安装 ffmpeg，无法抽帧")
 	}
-	target := sourceTarget(src)
-	if target == "" {
-		return nil, errors.New("缺少视频文件路径或直链")
+	target, isLocal, tErr := safeMediaInputTarget(src)
+	if tErr != nil {
+		return nil, tErr
 	}
 	if sec < 0 {
 		sec = 0
@@ -169,20 +156,7 @@ func (c *Capturer) CaptureAt(ctx context.Context, src *storage.DownloadSource, s
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	var args []string
-	args = append(args, "-hide_banner", "-loglevel", "error")
-	if src.LocalPath == "" {
-		args = append(args, buildHTTPHeaderArgs(src.Headers)...)
-	}
-	args = append(args,
-		"-ss", fmt.Sprintf("%.3f", sec),
-		"-i", target,
-		"-frames:v", "1",
-		"-q:v", "2",
-		"-f", "image2pipe",
-		"-vcodec", "mjpeg",
-		"pipe:1",
-	)
+	args := buildCaptureAtArgs(target, isLocal, src.Headers, sec)
 
 	cmd := exec.CommandContext(cctx, c.ffmpegBin(), args...)
 	cmd.WaitDelay = cmdWaitDelay
@@ -236,9 +210,9 @@ func (c *Capturer) ProbeMediaInfo(ctx context.Context, src *storage.DownloadSour
 	if !c.ffprobeAvailable() {
 		return nil, errors.New("系统未安装 ffmpeg/ffprobe")
 	}
-	target := sourceTarget(src)
-	if target == "" {
-		return nil, errors.New("缺少视频文件路径或直链")
+	target, isLocal, tErr := safeMediaInputTarget(src)
+	if tErr != nil {
+		return nil, tErr
 	}
 
 	timeout := c.ProbeTimeout
@@ -248,21 +222,7 @@ func (c *Capturer) ProbeMediaInfo(ctx context.Context, src *storage.DownloadSour
 	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	var args []string
-	args = append(args, "-v", "error")
-	if src.LocalPath == "" {
-		args = append(args, buildHTTPHeaderArgs(src.Headers)...)
-	}
-	args = append(args,
-		"-select_streams", "v:0",
-		"-show_entries", "stream=width,height,codec_name:format=duration,bit_rate",
-		"-of", "json",
-	)
-	if strings.TrimSpace(src.LocalPath) != "" {
-		args = append(args, "--", target)
-	} else {
-		args = append(args, target)
-	}
+	args := buildProbeMediaInfoArgs(target, isLocal, src.Headers)
 
 	cmd := exec.CommandContext(pctx, c.ffprobeBin(), args...)
 	cmd.WaitDelay = cmdWaitDelay
@@ -528,14 +488,92 @@ func (c *Capturer) ffprobeBin() string {
 	return "ffprobe"
 }
 
-func sourceTarget(src *storage.DownloadSource) string {
+func safeMediaInputTarget(src *storage.DownloadSource) (string, bool, error) {
 	if src == nil {
-		return ""
+		return "", false, errors.New("视频源为空")
 	}
-	if strings.TrimSpace(src.LocalPath) != "" {
-		return strings.TrimSpace(src.LocalPath)
+	if localPath := strings.TrimSpace(src.LocalPath); localPath != "" {
+		clean := filepath.Clean(localPath)
+		// Prevent filenames starting with "-" from being parsed as FFmpeg/FFprobe flags.
+		if strings.HasPrefix(clean, "-") {
+			clean = "." + string(filepath.Separator) + clean
+		}
+		return clean, true, nil
 	}
-	return strings.TrimSpace(src.URL)
+	rawURL := strings.TrimSpace(src.URL)
+	if rawURL == "" {
+		return "", false, errors.New("缺少视频文件路径或直链")
+	}
+	lower := strings.ToLower(rawURL)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return "", false, errors.New("不安全的视频直链协议，仅支持 http/https")
+	}
+	return rawURL, false, nil
+}
+
+func mediaProtocolWhitelist(isLocal, allowPipe bool) string {
+	if isLocal {
+		if allowPipe {
+			return "file,pipe"
+		}
+		return "file"
+	}
+	if allowPipe {
+		return "http,https,tcp,tls,crypto,pipe"
+	}
+	return "http,https,tcp,tls,crypto"
+}
+
+func buildProbeDurationArgs(target string, isLocal bool, headers map[string]string) []string {
+	args := []string{"-v", "error", "-protocol_whitelist", mediaProtocolWhitelist(isLocal, false)}
+	if !isLocal {
+		args = append(args, buildHTTPHeaderArgs(headers)...)
+	}
+	args = append(args,
+		"-show_entries", "format=duration",
+		"-of", "default=noprint_wrappers=1:nokey=1",
+	)
+	if isLocal {
+		args = append(args, "--", target)
+	} else {
+		args = append(args, target)
+	}
+	return args
+}
+
+func buildCaptureAtArgs(target string, isLocal bool, headers map[string]string, sec float64) []string {
+	args := []string{"-hide_banner", "-loglevel", "error", "-protocol_whitelist", mediaProtocolWhitelist(isLocal, true)}
+	if !isLocal {
+		args = append(args, buildHTTPHeaderArgs(headers)...)
+	}
+	args = append(args,
+		"-ss", fmt.Sprintf("%.3f", sec),
+		"-i", target,
+		"-frames:v", "1",
+		"-q:v", "2",
+		"-f", "image2pipe",
+		"-vcodec", "mjpeg",
+		"pipe:1",
+	)
+	return args
+}
+
+func buildProbeMediaInfoArgs(target string, isLocal bool, headers map[string]string) []string {
+	args := []string{"-v", "error", "-protocol_whitelist", mediaProtocolWhitelist(isLocal, false)}
+	if !isLocal {
+		args = append(args, buildHTTPHeaderArgs(headers)...)
+	}
+	args = append(args,
+		"-select_streams", "v:0",
+		"-show_entries", "stream=width,height,codec_name:format=duration,bit_rate",
+		"-of", "json",
+	)
+	if isLocal {
+		args = append(args, "--", target)
+	} else {
+		args = append(args, target)
+	}
+	return args
 }
 
 func sanitizeHTTPHeaderPart(s string) string {

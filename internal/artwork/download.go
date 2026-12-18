@@ -30,6 +30,8 @@ const (
 	maxRedirects   = 5
 )
 
+var lookupArtworkIP = net.DefaultResolver.LookupIPAddr
+
 // Downloader 带 SSRF 防护的下载器。字段可在 NewDownloader 之后修改（需在并发使用之前）。
 type Downloader struct {
 	Client          *http.Client
@@ -40,6 +42,10 @@ type Downloader struct {
 	// AllowHosts 中的 host 或 host:port 绕过内网地址拦截。带端口的条目仅匹配该确切 host:port，
 	// 不带端口的条目匹配该 host 的任意端口。主要用于测试。
 	AllowHosts []string
+
+	hasProxy bool
+	proxyURL string
+	proxyErr error
 }
 
 // ExtraImage 是一张已重新编码为 JPEG 的额外剧照。
@@ -70,6 +76,98 @@ func NewDownloader() *Downloader {
 	return d
 }
 
+func validateArtworkProxy(raw string) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid proxy url: %w", err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, fmt.Errorf("unsupported proxy scheme %q", u.Scheme)
+	}
+	if u.Hostname() == "" {
+		return nil, errors.New("proxy url has no host")
+	}
+	return u, nil
+}
+
+func redactArtworkProxyErr(msg, proxyURL string) string {
+	if proxyURL == "" {
+		return msg
+	}
+	if pu, err := url.Parse(proxyURL); err == nil && pu.User != nil {
+		msg = strings.ReplaceAll(msg, pu.String(), pu.Redacted())
+		msg = strings.ReplaceAll(msg, pu.User.String()+"@", "***@")
+		if pw, ok := pu.User.Password(); ok && pw != "" {
+			msg = strings.ReplaceAll(msg, pw, "***")
+			msg = strings.ReplaceAll(msg, url.QueryEscape(pw), "***")
+		}
+	}
+	return msg
+}
+
+// NewDownloaderWithProxy 创建支持显式代理的艺术图/预告片下载器。
+// proxyURL 为空时退回默认无代理安全下载器；通过代理发送请求时仍在请求和重定向前执行目标主机及 DNS SSRF 校验。
+func NewDownloaderWithProxy(proxyURL string) *Downloader {
+	trimmed := strings.TrimSpace(proxyURL)
+	if trimmed == "" {
+		return NewDownloader()
+	}
+	d := &Downloader{
+		MaxImageBytes:   20 << 20,
+		MaxTrailerBytes: 200 << 20,
+		Timeout:         30 * time.Second,
+		TrailerTimeout:  120 * time.Second,
+		hasProxy:        true,
+		proxyURL:        trimmed,
+	}
+	pu, err := validateArtworkProxy(trimmed)
+	if err != nil {
+		d.proxyErr = err
+		return d
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	d.Client = &http.Client{Transport: &http.Transport{
+		Proxy:                 http.ProxyURL(pu),
+		DialContext:           dialer.DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		MaxIdleConns:          10,
+		IdleConnTimeout:       30 * time.Second,
+	}}
+	return d
+}
+
+var sharedDownloaderCache = struct {
+	mu      sync.Mutex
+	entries map[string]*Downloader
+}{
+	entries: make(map[string]*Downloader),
+}
+
+// SharedDownloaderForProxy 返回按 proxyURL 缓存复用的只读 Downloader（避免每请求重建连接池）。
+func SharedDownloaderForProxy(proxyURL string) *Downloader {
+	key := strings.TrimSpace(proxyURL)
+	sharedDownloaderCache.mu.Lock()
+	defer sharedDownloaderCache.mu.Unlock()
+	if d, ok := sharedDownloaderCache.entries[key]; ok {
+		return d
+	}
+	d := NewDownloaderWithProxy(key)
+	if d.proxyErr == nil {
+		if len(sharedDownloaderCache.entries) >= 16 {
+			clear(sharedDownloaderCache.entries)
+		}
+		sharedDownloaderCache.entries[key] = d
+	}
+	return d
+}
+
 func (d *Downloader) allowed(host, port string) bool {
 	host = strings.ToLower(host)
 	for _, e := range d.AllowHosts {
@@ -96,9 +194,8 @@ var blockedPrefixes = func() []netip.Prefix {
 	return out
 }()
 
-func blockedIP(ip net.IP) bool {
-	a, ok := netip.AddrFromSlice(ip)
-	if !ok {
+func blockedAddr(a netip.Addr) bool {
+	if !a.IsValid() || a.Zone() != "" {
 		return true
 	}
 	a = a.Unmap()
@@ -114,6 +211,25 @@ func blockedIP(ip net.IP) bool {
 	return false
 }
 
+func blockedIP(ip net.IP) bool {
+	a, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	return blockedAddr(a)
+}
+
+func isLocalArtworkHost(lh string) bool {
+	lh = strings.ToLower(strings.TrimSuffix(lh, "."))
+	if lh == "" || !strings.Contains(lh, ".") {
+		return true
+	}
+	return lh == "localhost" || strings.HasSuffix(lh, ".localhost") ||
+		strings.HasSuffix(lh, ".local") || strings.HasSuffix(lh, ".internal") ||
+		strings.HasSuffix(lh, ".localdomain") || strings.HasSuffix(lh, ".lan") ||
+		strings.HasSuffix(lh, ".home.arpa")
+}
+
 // safeDial 先解析 DNS，校验所有结果 IP，再直接拨号到已校验的 IP（防 DNS rebinding）。
 func (d *Downloader) safeDial(nd *net.Dialer) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -124,16 +240,28 @@ func (d *Downloader) safeDial(nd *net.Dialer) func(ctx context.Context, network,
 		if d.allowed(host, port) {
 			return nd.DialContext(ctx, network, addr)
 		}
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		hostTrim := strings.ToLower(strings.TrimSuffix(host, "."))
+		if a, perr := netip.ParseAddr(hostTrim); perr == nil {
+			if blockedAddr(a) {
+				return nil, fmt.Errorf("ssrf: address %s is blocked", host)
+			}
+			return nd.DialContext(ctx, network, net.JoinHostPort(a.Unmap().String(), port))
+		}
+		if isLocalArtworkHost(hostTrim) {
+			return nil, fmt.Errorf("ssrf: host %q is not allowed", host)
+		}
+		ips, err := lookupArtworkIP(ctx, hostTrim)
 		if err != nil {
 			return nil, err
 		}
-		var lastErr error = fmt.Errorf("no addresses for %s", host)
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("no addresses for %s", hostTrim)
+		}
+		var lastErr error
 		for _, ia := range ips {
 			if blockedIP(ia.IP) {
-				lastErr = fmt.Errorf("ssrf: %s resolves to blocked address %s", host, ia.IP)
 				// 任一解析结果为内网即整体拒绝
-				return nil, lastErr
+				return nil, fmt.Errorf("ssrf: %s resolves to blocked address %s", hostTrim, ia.IP)
 			}
 		}
 		for _, ia := range ips {
@@ -147,8 +275,8 @@ func (d *Downloader) safeDial(nd *net.Dialer) func(ctx context.Context, network,
 	}
 }
 
-// checkURL 校验 URL：仅 http/https，无 userinfo，非 localhost，非内网字面量 IP（AllowHosts 例外）。
-func (d *Downloader) checkURL(u *url.URL) error {
+// checkURL 校验 URL：仅 http/https，无 userinfo，非本地域名，非内网字面量/带 zone IP；经代理请求时额外执行 fail-closed DNS 解析校验（AllowHosts 例外）。
+func (d *Downloader) checkURL(ctx context.Context, u *url.URL) error {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return fmt.Errorf("unsupported scheme %q", u.Scheme)
 	}
@@ -167,24 +295,45 @@ func (d *Downloader) checkURL(u *url.URL) error {
 		return nil
 	}
 	lh := strings.ToLower(strings.TrimSuffix(host, "."))
-	if lh == "localhost" || strings.HasSuffix(lh, ".localhost") {
+	if a, perr := netip.ParseAddr(lh); perr == nil {
+		if blockedAddr(a) {
+			return fmt.Errorf("ssrf: address %s is blocked", host)
+		}
+		return nil
+	}
+	if isLocalArtworkHost(lh) {
 		return fmt.Errorf("ssrf: host %q is not allowed", host)
 	}
-	if ip := net.ParseIP(host); ip != nil && blockedIP(ip) {
-		return fmt.Errorf("ssrf: address %s is blocked", host)
+	if d.hasProxy {
+		ips, err := lookupArtworkIP(ctx, lh)
+		if err != nil {
+			return fmt.Errorf("ssrf: dns lookup failed for %s: %w", host, err)
+		}
+		if len(ips) == 0 {
+			return fmt.Errorf("ssrf: %s resolved to no address", host)
+		}
+		for _, ia := range ips {
+			if blockedIP(ia.IP) {
+				return fmt.Errorf("ssrf: %s resolves to blocked address %s", host, ia.IP)
+			}
+		}
 	}
 	return nil
 }
 
 func (d *Downloader) get(ctx context.Context, rawURL string, timeout time.Duration) (*http.Response, context.CancelFunc, error) {
+	if d.proxyErr != nil {
+		return nil, nil, d.proxyErr
+	}
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := d.checkURL(u); err != nil {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	if err := d.checkURL(ctx, u); err != nil {
+		cancel()
 		return nil, nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		cancel()
@@ -200,12 +349,12 @@ func (d *Downloader) get(ctx context.Context, rawURL string, timeout time.Durati
 		if len(via) > maxRedirects {
 			return fmt.Errorf("stopped after %d redirects", maxRedirects)
 		}
-		return d.checkURL(r.URL)
+		return d.checkURL(r.Context(), r.URL)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
 		cancel()
-		return nil, nil, err
+		return nil, nil, errors.New(redactArtworkProxyErr(err.Error(), d.proxyURL))
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()

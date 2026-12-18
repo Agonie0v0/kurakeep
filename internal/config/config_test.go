@@ -1109,3 +1109,225 @@ func TestV2SecretsMaskingRedactionPatchAndCategoryExtensions(t *testing.T) {
 		t.Fatalf("__CLEAR__ failed to clear v2 secrets")
 	}
 }
+
+func TestRedactionProxyHeadersExtraAndDualSectionSync(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Scraper.ProxyURL = "http://proxyuser:proxypass99@127.0.0.1:7890"
+	cfg.Notify.ProxyURL = "socks5://notifyuser:notifypass88@127.0.0.1:1080"
+	p := cfg.Scraper.Providers["JAVDB"]
+	p.Headers = map[string]string{
+		"Authorization":       "Bearer header-secret-1234",
+		"Cookie":              "session=cookie-secret-5678",
+		"Proxy-Authorization": "Basic cHJveHk6c2VjcmV0",
+		"X-Custom-Token":      "tok-9999",
+		"User-Agent":          "KuraKeepTest/1.0",
+	}
+	p.Extra = map[string]string{
+		"api_base":   "https://mirror.example.com",
+		"api_secret": "extra-secret-abcd",
+		"api_key":    "extra-key-efgh",
+		"auth_token": "extra-token-ijkl",
+	}
+	cfg.Scraper.Providers["JAVDB"] = p
+	cfg.Scraper.CustomPlugins = []CustomPluginConfig{{
+		ID:      "custom1",
+		Name:    "Custom One",
+		Enabled: true,
+		Kind:    "json_rule",
+		BaseURL: "https://plugin.example.com",
+		Headers: map[string]string{
+			"Authorization": "Bearer plug-auth-1111",
+			"X-API-Key":     "plug-key-2222",
+			"Accept":        "application/json",
+		},
+	}}
+
+	redacted := cfg.RedactedCopy()
+	if strings.Contains(redacted.Scraper.ProxyURL, "proxypass99") || strings.Contains(redacted.Scraper.ProxyURL, "proxyuser") {
+		t.Fatalf("RedactedCopy leaked Scraper.ProxyURL credentials: %q", redacted.Scraper.ProxyURL)
+	}
+	if redacted.Scraper.ProxyURL != "http://127.0.0.1:7890" {
+		t.Fatalf("RedactedCopy unexpected Scraper.ProxyURL = %q", redacted.Scraper.ProxyURL)
+	}
+	if strings.Contains(redacted.Notify.ProxyURL, "notifypass88") || strings.Contains(redacted.Notify.ProxyURL, "notifyuser") {
+		t.Fatalf("RedactedCopy leaked Notify.ProxyURL credentials: %q", redacted.Notify.ProxyURL)
+	}
+	for _, secret := range []string{"header-secret-1234", "cookie-secret-5678", "cHJveHk6c2VjcmV0", "tok-9999", "extra-secret-abcd", "extra-key-efgh", "extra-token-ijkl", "plug-auth-1111", "plug-key-2222"} {
+		b, _ := json.Marshal(redacted)
+		if strings.Contains(string(b), secret) {
+			t.Fatalf("RedactedCopy leaked secret %q in %s", secret, string(b))
+		}
+	}
+	if redacted.Scraper.Providers["JAVDB"].Headers["User-Agent"] != "KuraKeepTest/1.0" ||
+		redacted.Scraper.Providers["JAVDB"].Extra["api_base"] != "https://mirror.example.com" ||
+		redacted.Scraper.CustomPlugins[0].Headers["Accept"] != "application/json" {
+		t.Fatalf("RedactedCopy cleared non-secret headers/extra: %+v %+v", redacted.Scraper.Providers["JAVDB"], redacted.Scraper.CustomPlugins[0])
+	}
+
+	pub := cfg.ToPublic()
+	if strings.Contains(pub.Scraper.ProxyURL, "proxypass99") || !strings.Contains(pub.Scraper.ProxyURL, "127.0.0.1:7890") {
+		t.Fatalf("ToPublic Scraper.ProxyURL invalid: %q", pub.Scraper.ProxyURL)
+	}
+	if strings.Contains(pub.Notify.ProxyURL, "notifypass88") || !strings.Contains(pub.Notify.ProxyURL, "127.0.0.1:1080") {
+		t.Fatalf("ToPublic Notify.ProxyURL invalid: %q", pub.Notify.ProxyURL)
+	}
+	for _, secret := range []string{"proxypass99", "notifypass88", "header-secret-1234", "cookie-secret-5678", "cHJveHk6c2VjcmV0", "tok-9999", "extra-secret-abcd", "extra-key-efgh", "extra-token-ijkl", "plug-auth-1111", "plug-key-2222"} {
+		b, _ := json.Marshal(pub)
+		if strings.Contains(string(b), secret) {
+			t.Fatalf("ToPublic leaked secret %q in %s", secret, string(b))
+		}
+	}
+	if pub.Scraper.Providers["JAVDB"].Headers["User-Agent"] != "KuraKeepTest/1.0" ||
+		pub.Scraper.Providers["JAVDB"].Extra["api_base"] != "https://mirror.example.com" {
+		t.Fatalf("ToPublic lost non-secret headers/extra")
+	}
+
+	// Saving masked values returned by ToPublic must preserve original proxy passwords & sensitive headers/extra.
+	pubJavdb := pub.Scraper.Providers["JAVDB"]
+	roundTrip := cfg.Clone()
+	roundTrip.ApplyUpdate(AppConfigPatch{
+		Scraper: &ScraperConfigPatch{
+			ProxyURL:      &pub.Scraper.ProxyURL,
+			CustomPlugins: &pub.Scraper.CustomPlugins,
+			Providers: &map[string]ProviderConfigPatch{
+				"JAVDB": {
+					Headers: &pubJavdb.Headers,
+					Extra:   &pubJavdb.Extra,
+				},
+			},
+		},
+		Notify: &NotifyConfigPatch{
+			ProxyURL: &pub.Notify.ProxyURL,
+		},
+	})
+	if roundTrip.Scraper.ProxyURL != cfg.Scraper.ProxyURL || roundTrip.Notify.ProxyURL != cfg.Notify.ProxyURL {
+		t.Fatalf("masked proxy round-trip clobbered credentials: scraper=%q notify=%q", roundTrip.Scraper.ProxyURL, roundTrip.Notify.ProxyURL)
+	}
+	if roundTrip.Scraper.Providers["JAVDB"].Headers["Authorization"] != "Bearer header-secret-1234" ||
+		roundTrip.Scraper.Providers["JAVDB"].Extra["api_secret"] != "extra-secret-abcd" ||
+		roundTrip.Scraper.CustomPlugins[0].Headers["Authorization"] != "Bearer plug-auth-1111" {
+		t.Fatalf("masked headers/extra round-trip clobbered secrets: %+v %+v", roundTrip.Scraper.Providers["JAVDB"], roundTrip.Scraper.CustomPlugins[0])
+	}
+
+	// Dual-section patch: Artwork wins over Cover, Scraper wins over TPDB (no split divergence).
+	syncCfg := DefaultConfig()
+	coverEnabled := false
+	coverMode := CoverModeLocalStrm
+	coverRoot := "/old/cover"
+	coverFanart := false
+	coverNfo := false
+
+	artEnabled := true
+	artMode := ArtworkModeCloud
+	artRoot := "/new/artwork"
+	artFanart := true
+	artNfo := true
+
+	tpdbEnabled := false
+	tpdbBase := "https://old.tpdb.example"
+	tpdbKey := "old-tpdb-key"
+	tpdbTimeout := 10
+
+	scrTPDBEnabled := true
+	scrTPDBBase := "https://new.tpdb.example"
+	scrTPDBKey := "new-scraper-tpdb-key"
+	scrTPDBTimeout := 45
+
+	syncCfg.ApplyUpdate(AppConfigPatch{
+		Cover: &CoverConfigPatch{
+			Enabled:        &coverEnabled,
+			Mode:           &coverMode,
+			LocalStrmRoot:  &coverRoot,
+			GenerateFanart: &coverFanart,
+			GenerateNfo:    &coverNfo,
+		},
+		Artwork: &ArtworkConfigPatch{
+			Enabled:        &artEnabled,
+			Mode:           &artMode,
+			MetadataRoot:   &artRoot,
+			DownloadFanart: &artFanart,
+			GenerateNFO:    &artNfo,
+		},
+		TPDB: &TPDBConfigPatch{
+			Enabled:    &tpdbEnabled,
+			BaseURL:    &tpdbBase,
+			APIKey:     &tpdbKey,
+			TimeoutSec: &tpdbTimeout,
+		},
+		Scraper: &ScraperConfigPatch{
+			Providers: &map[string]ProviderConfigPatch{
+				"TPDB": {
+					Enabled:    &scrTPDBEnabled,
+					BaseURL:    &scrTPDBBase,
+					APIKey:     &scrTPDBKey,
+					TimeoutSec: &scrTPDBTimeout,
+				},
+			},
+		},
+	})
+	if !syncCfg.Cover.Enabled || syncCfg.Cover.Mode != CoverModeCloud || syncCfg.Cover.LocalStrmRoot != "/new/artwork" || !syncCfg.Cover.GenerateFanart || !syncCfg.Cover.GenerateNfo {
+		t.Fatalf("Artwork did not win over Cover in dual patch: cover=%+v artwork=%+v", syncCfg.Cover, syncCfg.Artwork)
+	}
+	if !syncCfg.TPDB.Enabled || syncCfg.TPDB.BaseURL != "https://new.tpdb.example" || syncCfg.TPDB.APIKey != "new-scraper-tpdb-key" || syncCfg.TPDB.TimeoutSec != 45 {
+		t.Fatalf("Scraper.Providers[TPDB] did not win over TPDB in dual patch: tpdb=%+v scr=%+v", syncCfg.TPDB, syncCfg.Scraper.Providers["TPDB"])
+	}
+}
+
+func TestApplyUpdateDisjointDualSectionSync(t *testing.T) {
+	cfg := DefaultConfig()
+	bTrue := true
+	bFalse := false
+	localRoot := "/disjoint/strm"
+	tpdbBase := "https://disjoint.tpdb.example"
+	tpdbTimeout := 55
+	tpdbKey := "tpdb-disjoint-secret"
+
+	cfg.ApplyUpdate(AppConfigPatch{
+		Cover: &CoverConfigPatch{
+			GenerateFanart: &bFalse,
+			LocalStrmRoot:  &localRoot,
+		},
+		Artwork: &ArtworkConfigPatch{
+			DownloadTrailer: &bTrue,
+			GenerateNFO:     &bTrue,
+		},
+		TPDB: &TPDBConfigPatch{
+			BaseURL:    &tpdbBase,
+			TimeoutSec: &tpdbTimeout,
+		},
+		Scraper: &ScraperConfigPatch{
+			Providers: &map[string]ProviderConfigPatch{
+				"TPDB": {
+					Enabled: &bTrue,
+					APIKey:  &tpdbKey,
+				},
+			},
+		},
+	})
+
+	// Disjoint fields from both Cover and Artwork must persist and mirror accurately.
+	if cfg.Cover.GenerateFanart || cfg.Artwork.DownloadFanart {
+		t.Fatalf("expected Cover.GenerateFanart=false synced to Artwork.DownloadFanart=false, got cover=%v artwork=%v", cfg.Cover.GenerateFanart, cfg.Artwork.DownloadFanart)
+	}
+	if cfg.Cover.LocalStrmRoot != localRoot || cfg.Artwork.MetadataRoot != localRoot {
+		t.Fatalf("expected LocalStrmRoot synced with Artwork.MetadataRoot=%q, got cover=%q artwork=%q", localRoot, cfg.Cover.LocalStrmRoot, cfg.Artwork.MetadataRoot)
+	}
+	if !cfg.Artwork.DownloadTrailer || !cfg.Artwork.GenerateNFO || !cfg.Cover.GenerateNfo {
+		t.Fatalf("expected Artwork.DownloadTrailer & GenerateNFO synced to Cover.GenerateNfo=true, got trailer=%v nfo=%v/%v", cfg.Artwork.DownloadTrailer, cfg.Artwork.GenerateNFO, cfg.Cover.GenerateNfo)
+	}
+
+	// Disjoint fields from both TPDB and Scraper.Providers["TPDB"] must persist and mirror accurately.
+	scrTPDB := cfg.Scraper.Providers["TPDB"]
+	if !cfg.TPDB.Enabled || !scrTPDB.Enabled {
+		t.Fatalf("expected TPDB enabled across both structs, got tpdb=%v scr=%v", cfg.TPDB.Enabled, scrTPDB.Enabled)
+	}
+	if cfg.TPDB.BaseURL != tpdbBase || scrTPDB.BaseURL != tpdbBase {
+		t.Fatalf("expected BaseURL=%q synced across both structs, got tpdb=%q scr=%q", tpdbBase, cfg.TPDB.BaseURL, scrTPDB.BaseURL)
+	}
+	if cfg.TPDB.TimeoutSec != tpdbTimeout || scrTPDB.TimeoutSec != tpdbTimeout {
+		t.Fatalf("expected TimeoutSec=%d synced across both structs, got tpdb=%d scr=%d", tpdbTimeout, cfg.TPDB.TimeoutSec, scrTPDB.TimeoutSec)
+	}
+	if cfg.TPDB.APIKey != tpdbKey || scrTPDB.APIKey != tpdbKey {
+		t.Fatalf("expected APIKey synced across both structs, got tpdb=%q scr=%q", cfg.TPDB.APIKey, scrTPDB.APIKey)
+	}
+}

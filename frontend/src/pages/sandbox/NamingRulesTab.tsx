@@ -22,7 +22,8 @@ import {
 import { useToast } from '../../components/Toast';
 import { Button, Cluster, ConfirmDialog, InlineRow, Panel, Skeleton } from '../../components/ui';
 import { api } from '../../lib/api';
-import type { JavConfig, NavPage, WordsConfig } from '../../types/api';
+import { notifyConfigUpdated, onConfigUpdated } from '../../lib/configSync';
+import type { JavConfig, NavPage, RegisterDirtyGuard, WordsConfig } from '../../types/api';
 import { NumberUnit } from '../settings/fields';
 import '../../styles/stitch-media-sandbox.css';
 
@@ -106,6 +107,7 @@ interface NamingPreviewCases {
 
 interface NamingRulesController {
   loading: boolean;
+  isDirty: boolean;
   jav: JavConfig | null;
   setJav: (next: JavConfig) => void;
   words: WordsConfig | null;
@@ -154,20 +156,51 @@ function renderPreview(
 }
 
 
+type EditableWordsFields = Pick<
+  WordsConfig,
+  'ad_words' | 'tech_tokens' | 'bracket_hints' | 'normalize_simplified'
+>;
+
+function pickEditableWords(
+  words: WordsConfig | null | undefined,
+): EditableWordsFields | null {
+  if (!words) return null;
+  return {
+    ad_words: words.ad_words ?? [],
+    tech_tokens: words.tech_tokens ?? [],
+    bracket_hints: words.bracket_hints ?? [],
+    normalize_simplified: words.normalize_simplified,
+  };
+}
+
 function useNamingRules(
   draftWords?: WordsConfig | null,
   onWordsDraftChange?: (words: WordsConfig | null) => void,
+  registerDirtyGuard?: RegisterDirtyGuard,
 ): NamingRulesController {
   const toast = useToast();
   const [loading, setLoading] = useState(true);
   const [jav, setJav] = useState<JavConfig | null>(null);
+  const [baselineJav, setBaselineJav] = useState<JavConfig | null>(null);
   const [words, setWordsState] = useState<WordsConfig | null>(draftWords ?? null);
+  const [baselineWords, setBaselineWords] = useState<EditableWordsFields | null>(null);
   const [activeField, setActiveField] = useState<'dir' | 'file'>('dir');
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const draftWordsRef = useRef(draftWords);
   draftWordsRef.current = draftWords;
+
+  const isDirty = useMemo(() => {
+    if (!jav || !words || !baselineJav || !baselineWords) return false;
+    if (JSON.stringify(jav) !== JSON.stringify(baselineJav)) return true;
+    return JSON.stringify(pickEditableWords(words)) !== JSON.stringify(baselineWords);
+  }, [baselineJav, baselineWords, jav, words]);
+
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+  const savingRef = useRef(saving);
+  savingRef.current = saving;
 
   const setWords = useCallback(
     (next: WordsConfig) => {
@@ -183,11 +216,13 @@ function useNamingRules(
       try {
         const cfg = await api.getConfig();
         setJav(cfg.jav);
+        setBaselineJav(cfg.jav);
         const draft = discardDraft ? null : draftWordsRef.current;
         setWordsState({
           ...(draft ?? cfg.words),
           blocked_sources: cfg.words.blocked_sources ?? [],
         });
+        setBaselineWords(pickEditableWords(cfg.words));
         if (discardDraft) onWordsDraftChange?.(null);
       } catch (err) {
         toast.error('加载规则失败', err instanceof Error ? err.message : undefined);
@@ -200,6 +235,19 @@ function useNamingRules(
 
   useEffect(() => {
     void loadRulesAndWords();
+  }, [loadRulesAndWords]);
+
+  useEffect(() => {
+    return registerDirtyGuard?.('rules:words', () => isDirtyRef.current);
+  }, [registerDirtyGuard]);
+
+  useEffect(() => {
+    return onConfigUpdated((source) => {
+      if (source === 'naming-rules') return;
+      if (!isDirtyRef.current && !savingRef.current) {
+        void loadRulesAndWords(true);
+      }
+    });
   }, [loadRulesAndWords]);
 
   const previewCases = useMemo<NamingPreviewCases | null>(() => {
@@ -248,8 +296,11 @@ function useNamingRules(
         },
       });
       setJav(updatedCfg.jav);
+      setBaselineJav(updatedCfg.jav);
       setWordsState(updatedCfg.words);
+      setBaselineWords(pickEditableWords(updatedCfg.words));
       onWordsDraftChange?.(null);
+      notifyConfigUpdated('naming-rules');
       toast.success('命名规则已保存');
     } catch (err) {
       toast.error('保存失败', err instanceof Error ? err.message : undefined);
@@ -263,8 +314,10 @@ function useNamingRules(
     try {
       const resetRes = await api.resetWords();
       setWordsState(resetRes);
+      setBaselineWords(pickEditableWords(resetRes));
       onWordsDraftChange?.(null);
       setConfirmResetOpen(false);
+      notifyConfigUpdated('naming-rules');
       toast.success('已恢复默认词表');
     } catch (err) {
       toast.error('恢复失败', err instanceof Error ? err.message : undefined);
@@ -275,6 +328,7 @@ function useNamingRules(
 
   return {
     loading,
+    isDirty,
     jav,
     setJav,
     words,
@@ -547,7 +601,7 @@ function WordsLibraryPanel({
           <button
             type="button"
             className="text-button"
-            onClick={() => onNavigate('naming', 'blacklist')}
+            onClick={() => onNavigate('rules', 'blacklist')}
           >
             管理黑名单
           </button>
@@ -561,14 +615,16 @@ export interface NamingRulesTabProps {
   draftWords?: WordsConfig | null;
   onWordsDraftChange?: (words: WordsConfig | null) => void;
   onNavigate?: (page: NavPage, subTab?: string) => void;
+  registerDirtyGuard?: RegisterDirtyGuard;
 }
 
 export function NamingRulesTab({
   draftWords,
   onWordsDraftChange,
   onNavigate,
+  registerDirtyGuard,
 }: NamingRulesTabProps = {}) {
-  const rules = useNamingRules(draftWords, onWordsDraftChange);
+  const rules = useNamingRules(draftWords, onWordsDraftChange, registerDirtyGuard);
 
   if (rules.loading || !rules.jav || !rules.words) {
     return (
@@ -586,8 +642,8 @@ export function NamingRulesTab({
       <div
         className="field-grid u-items-start"
         role="tabpanel"
-        id="naming-panel-words"
-        aria-labelledby="naming-tab-words"
+        id="rules-panel-words"
+        aria-labelledby="rules-tab-words"
         data-testid="rules-split"
       >
         <NamingTemplatePanel
@@ -615,7 +671,7 @@ export function NamingRulesTab({
         data-testid="rules-save-bar"
       >
         {onNavigate ? (
-          <Button variant="secondary" onClick={() => onNavigate('sandbox', 'replay')}>
+          <Button variant="secondary" onClick={() => onNavigate('rules', 'replay')}>
             历史对比
           </Button>
         ) : null}

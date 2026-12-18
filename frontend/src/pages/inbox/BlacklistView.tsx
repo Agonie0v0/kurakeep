@@ -3,6 +3,7 @@ import { Ban, Plus, ShieldAlert, X } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import { Button, Callout, Cluster, EmptyState, InlineRow, PageHeader, Panel, Skeleton } from '../../components/ui';
 import { api } from '../../lib/api';
+import { notifyConfigUpdated, onConfigUpdated } from '../../lib/configSync';
 import type { BlockedSourcePolicy, PublicAppConfig } from '../../types/api';
 
 export interface BlacklistViewProps {
@@ -31,6 +32,14 @@ export function BlacklistView({ embedded = false }: BlacklistViewProps = {}) {
     void loadConfig();
   }, [loadConfig]);
 
+  useEffect(() => {
+    return onConfigUpdated((source) => {
+      if (source !== 'blacklist' && !saving) {
+        void loadConfig();
+      }
+    });
+  }, [loadConfig, saving]);
+
   const blockedSources = config?.words?.blocked_sources ?? [];
   const policy: BlockedSourcePolicy =
     config?.engine?.blocked_source_policy === 'skip' ? 'skip' : 'review';
@@ -41,11 +50,11 @@ export function BlacklistView({ embedded = false }: BlacklistViewProps = {}) {
     try {
       const updated = await api.updateConfig({
         words: {
-          ...config.words,
           blocked_sources: next,
         },
       });
       setConfig(updated);
+      notifyConfigUpdated('blacklist');
       toast.success(successMsg);
     } catch (err) {
       toast.error('保存来源黑名单失败', err instanceof Error ? err.message : undefined);
@@ -84,11 +93,11 @@ export function BlacklistView({ embedded = false }: BlacklistViewProps = {}) {
     try {
       const updated = await api.updateConfig({
         engine: {
-          ...config.engine,
           blocked_source_policy: nextPolicy,
         },
       });
       setConfig(updated);
+      notifyConfigUpdated('blacklist');
       toast.success(
         `命中策略已更新为：${nextPolicy === 'skip' ? '直接跳过不入库' : '转入待确认队列'}`,
       );

@@ -371,7 +371,7 @@ func TestV202_PendingReplacementApprovalOverridesAndSharedAssets(t *testing.T) {
 	if _, err := os.Stat(v202OSPath(root, oldPaths[0])); !os.IsNotExist(err) {
 		t.Fatalf("old 720p should be recycled, still at %s", oldPaths[0])
 	}
-	if _, err := os.Stat(v202OSPath(root, "/selected/三上悠亚/SSIS-001 日本語タイトル/SSIS-001.4k.mp4")); err != nil {
+	if _, err := os.Stat(v202OSPath(root, "/selected/三上悠亚/SSIS-001 日本語タイトル/SSIS-001.mp4")); err != nil {
 		t.Fatalf("installed 4K missing: %v", err)
 	}
 }
@@ -471,7 +471,7 @@ func TestV202_MultiPartReplaceDBSyncMiddleByteMutationAndRestore(t *testing.T) {
 	}
 
 	// Mutate 1 middle byte of installed CD1 preserving exact size + mtime -> Restore MUST reject!
-	instCD1 := v202OSPath(root, "/library/jav/三上悠亚/SSIS-001 日本語タイトル/SSIS-001-CD1-4K.mp4")
+	instCD1 := v202OSPath(root, "/library/jav/三上悠亚/SSIS-001 日本語タイトル/SSIS-001-CD1.mp4")
 	st1, _ := os.Stat(instCD1)
 	mut := append([]byte(nil), cd1Bytes...)
 	mut[len(mut)/2] ^= 0xff
@@ -571,16 +571,64 @@ func TestV202_RemoteAutoReplaceStopsWithoutCorruptingManualApproval(t *testing.T
 		WithNowFunc(func() time.Time { return now }),
 		WithOpDelayOverride(0, 0),
 	)
+	// Subcase A: Remote backend WITH complete StorageFileID + Size + Mtime succeeds automatically.
 	rec, err := eng.RunOnce(ctx, nil, "manual")
-	if err != nil || rec.ReviewCount != 1 || rec.IngestedCount != 0 {
-		t.Fatalf("CD2 AutoReplace without content hash must hold in review, got (%+v, %v)", rec, err)
+	if err != nil || rec.ReviewCount != 0 || rec.IngestedCount != 1 {
+		t.Fatalf("CD2 AutoReplace with StorageFileID+Size+Mtime should auto-execute, got (%+v, %v)", rec, err)
 	}
-	revs, _ := database.ListReviewItems(ctx, "pending")
+
+	// Subcase B: Incomplete remote identity (Mtime == 0) MUST hold in review and still allow manual approval.
+	database2 := newTestDB(t)
+	ms2 := newMockStorage(config.BackendCD2)
+	ms2.strictMissingDirs = true
+	inbox2 := ms2.ensurePath("/inbox/jav")
+	libDir2 := ms2.ensurePath("/library/jav/三上悠亚/SSIS-001 日本語タイトル")
+	oldID2 := ms2.addFile(libDir2, "SSIS-001-720p.mp4", 300<<20, 0) // Mtime=0 -> incomplete remote lock
+	inDir2 := ms2.addDir(inbox2, "SSIS-001-4K", 0)
+	ms2.addFile(inDir2, "SSIS-001.4k.mp4", 900<<20, 0)
+	mi2 := &db.MediaItem{
+		ItemKey:       db.CanonicalMediaItemKeyForScope("cd2:127.0.0.1:19798", libDir2, "jav:ssis-001"),
+		CategoryID:    "jav",
+		Number:        "SSIS-001",
+		Title:         "SSIS-001",
+		QualityTier:   "720P",
+		TargetDir:     libDir2,
+		TargetDirID:   libDir2,
+		PrimaryFileID: oldID2,
+		FileSize:      300 << 20,
+		StorageScope:  "cd2:127.0.0.1:19798",
+	}
+	if err := database2.UpsertMediaItem(ctx, mi2); err != nil {
+		t.Fatal(err)
+	}
+	if err := database2.ReplaceMediaFilesForItem(ctx, mi2.ID, []db.MediaFile{{
+		Kind:          "video",
+		FileName:      "SSIS-001-720p.mp4",
+		FilePath:      oldID2,
+		StorageFileID: oldID2,
+		Size:          300 << 20,
+		Mtime:         0,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := database2.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	eng2 := New(database2, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms2, nil }),
+		WithScraperFactory(scraperFactory),
+		WithNowFunc(func() time.Time { return now }),
+		WithOpDelayOverride(0, 0),
+	)
+	rec2, err := eng2.RunOnce(ctx, nil, "manual")
+	if err != nil || rec2.ReviewCount != 1 || rec2.IngestedCount != 0 {
+		t.Fatalf("CD2 AutoReplace with missing Mtime must hold in review, got (%+v, %v)", rec2, err)
+	}
+	revs, _ := database2.ListReviewItems(ctx, "pending")
 	if len(revs) != 1 {
 		t.Fatalf("expected 1 pending review, got %d", len(revs))
 	}
-	// Manual confirmation MUST still succeed using verified size+mtime.
-	hist, err := eng.ApproveReviewItem(ctx, revs[0].ID, false)
+	hist, err := eng2.ApproveReviewItem(ctx, revs[0].ID, false)
 	if err != nil || hist == nil || hist.Action != "replaced" {
 		t.Fatalf("manual ApproveReviewItem(replacement) on CD2 = (%+v, %v), plan # %d status %s reason %s", hist, err, revs[0].PlanID, revs[0].PlanStatus, revs[0].Reason)
 	}

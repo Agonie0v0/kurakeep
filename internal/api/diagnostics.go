@@ -23,15 +23,17 @@ import (
 const diagnosticsTimeout = 8 * time.Second
 
 type diagnosticsCacheEntry struct {
-	fingerprint string
-	resp        diagnosticsResponse
-	expiresAt   int64
+	fingerprint  string
+	probeScraper bool
+	resp         diagnosticsResponse
+	expiresAt    int64
 }
 
 type diagnosticsFlight struct {
-	fingerprint string
-	done        chan struct{}
-	resp        diagnosticsResponse
+	fingerprint  string
+	probeScraper bool
+	done         chan struct{}
+	resp         diagnosticsResponse
 }
 
 type diagStorage struct {
@@ -500,10 +502,11 @@ func (s *Server) handleDiagnosticsCheck(w http.ResponseWriter, r *http.Request) 
 
 	ttlSec := diagnosticsTTLSec(cfg)
 	fp := diagnosticsConfigFingerprint(cfg)
+	flightKey := fp + "|" + strconv.FormatBool(probeScraper)
 	nowUnix := time.Now().Unix()
 
 	s.diagMu.Lock()
-	if !force && ttlSec > 0 && s.diagCache != nil && s.diagCache.fingerprint == fp && nowUnix < s.diagCache.expiresAt {
+	if !force && ttlSec > 0 && s.diagCache != nil && s.diagCache.fingerprint == fp && nowUnix < s.diagCache.expiresAt && (!probeScraper || s.diagCache.probeScraper) {
 		res := cloneDiagnosticsResponse(s.diagCache.resp)
 		expiresAt := s.diagCache.expiresAt
 		s.diagMu.Unlock()
@@ -515,9 +518,8 @@ func (s *Server) handleDiagnosticsCheck(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, res)
 		return
 	}
-	// Force bypasses a previous result, but joins an identical check in progress.
-	if s.diagFlight != nil && s.diagFlight.fingerprint == fp {
-		flight := s.diagFlight
+	// Force bypasses a previous result, but joins an identical check (including probeScraper) in progress.
+	if flight := s.diagFlights[flightKey]; flight != nil {
 		s.diagMu.Unlock()
 		select {
 		case <-flight.done:
@@ -530,30 +532,47 @@ func (s *Server) handleDiagnosticsCheck(w http.ResponseWriter, r *http.Request) 
 
 	startEpoch := s.diagEpoch
 	flight := &diagnosticsFlight{
-		fingerprint: fp,
-		done:        make(chan struct{}),
+		fingerprint:  fp,
+		probeScraper: probeScraper,
+		done:         make(chan struct{}),
 	}
-	s.diagFlight = flight
+	if s.diagFlights == nil {
+		s.diagFlights = make(map[string]*diagnosticsFlight)
+	}
+	s.diagFlights[flightKey] = flight
 	s.diagMu.Unlock()
 
-	res := s.executeAndStoreDiagnostics(r.Context(), cfg, fp, ttlSec, startEpoch, probeScraper)
-	flight.resp = cloneDiagnosticsResponse(res)
+	go func() {
+		defer func() {
+			s.diagMu.Lock()
+			if cur, ok := s.diagFlights[flightKey]; ok && cur == flight {
+				delete(s.diagFlights, flightKey)
+			}
+			close(flight.done)
+			s.diagMu.Unlock()
+		}()
+		res := s.executeAndStoreDiagnostics(cfg, fp, ttlSec, startEpoch, probeScraper)
+		flight.resp = cloneDiagnosticsResponse(res)
+	}()
 
-	s.diagMu.Lock()
-	if s.diagFlight == flight {
-		s.diagFlight = nil
+	select {
+	case <-flight.done:
+		writeJSON(w, http.StatusOK, cloneDiagnosticsResponse(flight.resp))
+	case <-r.Context().Done():
+		writeError(w, http.StatusGatewayTimeout, "诊断检测超时或已取消")
 	}
-	close(flight.done)
-	s.diagMu.Unlock()
-
-	writeJSON(w, http.StatusOK, res)
 }
 
-func (s *Server) executeAndStoreDiagnostics(parent context.Context, cfg config.AppConfig, fp string, ttlSec int, startEpoch uint64, probeScraper bool) diagnosticsResponse {
-	ctx, cancel := context.WithTimeout(parent, diagnosticsTimeout)
+func (s *Server) executeAndStoreDiagnostics(cfg config.AppConfig, fp string, ttlSec int, startEpoch uint64, probeScraper bool) diagnosticsResponse {
+	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), diagnosticsTimeout)
+	stopWatch := func() bool { return false }
+	if s.shutdownCtx != nil {
+		stopWatch = context.AfterFunc(s.shutdownCtx, cancel)
+	}
+	defer stopWatch()
 	defer cancel()
 
-	res := s.runLiveDiagnostics(ctx, cfg, probeScraper)
+	res := s.runLiveDiagnostics(probeCtx, cfg, probeScraper)
 	checkedAt := time.Now().Unix()
 	expiresAt := checkedAt
 	if ttlSec > 0 {
@@ -565,12 +584,14 @@ func (s *Server) executeAndStoreDiagnostics(parent context.Context, cfg config.A
 	res.CacheTTLSec = ttlSec
 	res.ExpiresAt = expiresAt
 
+	shutdownCanceled := s.shutdownCtx != nil && s.shutdownCtx.Err() != nil
 	s.diagMu.Lock()
-	if s.diagEpoch == startEpoch && parent.Err() == nil {
+	if s.diagEpoch == startEpoch && !shutdownCanceled {
 		s.diagCache = &diagnosticsCacheEntry{
-			fingerprint: fp,
-			resp:        cloneDiagnosticsResponse(res),
-			expiresAt:   expiresAt,
+			fingerprint:  fp,
+			probeScraper: probeScraper,
+			resp:         cloneDiagnosticsResponse(res),
+			expiresAt:    expiresAt,
 		}
 		s.dashProbeCache = nil
 	}

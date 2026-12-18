@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { FileText, Save } from 'lucide-react';
+import { AlertTriangle, FileText, Save } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import { Button, Callout, InlineRow, Modal, Skeleton } from '../../components/ui';
 import { api } from '../../lib/api';
@@ -39,7 +39,11 @@ export function SubtitleEditorModal({
       .then((res) => {
         if (cancelled) return;
         setPreview(res);
-        setText(res.text ?? '');
+        setText(
+          res.truncated && Array.isArray(res.lines) && res.lines.length > 0
+            ? res.lines.join('\n')
+            : (res.text ?? (Array.isArray(res.lines) ? res.lines.join('\n') : '')),
+        );
       })
       .catch((err) => {
         if (cancelled) return;
@@ -53,8 +57,10 @@ export function SubtitleEditorModal({
     };
   }, [open, itemId, subtitle]);
 
+  const isTruncated = Boolean(preview?.truncated);
+
   const handleSave = async () => {
-    if (!subtitle) return;
+    if (!subtitle || preview?.truncated) return;
     setSaving(true);
     try {
       const updated = await api.updateMediaSubtitle(itemId, subtitle.id, text);
@@ -88,7 +94,7 @@ export function SubtitleEditorModal({
           <Button
             variant="primary"
             loading={saving}
-            disabled={loading || Boolean(error)}
+            disabled={loading || Boolean(error) || isTruncated}
             onClick={() => void handleSave()}
             data-testid="media-subtitle-save-btn"
           >
@@ -109,6 +115,17 @@ export function SubtitleEditorModal({
         </Callout>
       ) : (
         <div className="u-grid u-gap-3">
+          {isTruncated ? (
+            <Callout
+              tone="danger"
+              icon={<AlertTriangle size={16} />}
+              title="字幕超过 3000 行，仅支持截断预览（已禁止全量保存）"
+              data-testid="media-subtitle-truncated-callout"
+            >
+              该字幕共 {preview?.total_lines ?? '3000+'} 行，当前仅预览前 3000 行内容。为防止保存截断内容覆盖并销毁原始字幕文件，已禁用保存按钮。
+            </Callout>
+          ) : null}
+
           {preview ? (
             <InlineRow gap="2" wrap>
               <span className="badge mono">编码 {preview.encoding || 'UTF-8'}</span>
@@ -126,6 +143,7 @@ export function SubtitleEditorModal({
             aria-label="字幕内容编辑器"
             data-testid="media-subtitle-textarea"
             value={text}
+            readOnly={isTruncated}
             onChange={(e) => setText(e.target.value)}
             spellCheck={false}
           />

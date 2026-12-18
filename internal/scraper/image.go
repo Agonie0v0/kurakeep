@@ -29,17 +29,59 @@ func isAlwaysBlockedIP(a netip.Addr) bool {
 }
 
 func isBlockedIP(a netip.Addr) bool {
-	if isAlwaysBlockedIP(a) {
+	if isAlwaysBlockedIP(a) || a.Zone() != "" {
 		return true
 	}
 	a = a.Unmap()
-	return a.IsLoopback() || a.IsPrivate()
+	if a.IsLoopback() || a.IsPrivate() {
+		return true
+	}
+	if a.Is4() {
+		b := a.As4()
+		if b[0] == 0 || b[0] >= 240 || (b[0] == 100 && b[1]&0xC0 == 64) {
+			return true
+		}
+	}
+	return false
+}
+
+func preflightImageURL(ctx context.Context, u *url.URL) error {
+	if u == nil {
+		return errors.New("scraper: invalid image url")
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if a, err := netip.ParseAddr(host); err == nil {
+		if isBlockedIP(a) {
+			return fmt.Errorf("scraper: blocked image address %s", a.Unmap())
+		}
+		return nil
+	}
+	if isLocalHostName(host) {
+		return fmt.Errorf("scraper: blocked image host %s", host)
+	}
+	ips, err := lookupIP(ctx, host)
+	if err != nil {
+		return fmt.Errorf("scraper: dns lookup failed for %s: %w", host, err)
+	}
+	if len(ips) == 0 {
+		return fmt.Errorf("scraper: %s resolved to no address", host)
+	}
+	for _, ip := range ips {
+		if isBlockedIP(ip) {
+			return fmt.Errorf("scraper: %s resolves to blocked address %s", host, ip.Unmap())
+		}
+	}
+	return nil
 }
 
 func isLocalHostName(h string) bool {
 	h = strings.ToLower(strings.TrimSuffix(h, "."))
-	return h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") ||
-		strings.HasSuffix(h, ".internal") || strings.HasSuffix(h, ".localdomain")
+	if h == "" || !strings.Contains(h, ".") {
+		return true
+	}
+	return h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") ||
+		strings.HasSuffix(h, ".internal") || strings.HasSuffix(h, ".localdomain") ||
+		strings.HasSuffix(h, ".lan") || strings.HasSuffix(h, ".home.arpa")
 }
 
 // checkImageURL validates scheme / host shape of a prospective image URL.
@@ -118,14 +160,26 @@ var envProxy = http.ProxyFromEnvironment
 // imageRT routes a request through the proxy transport when a proxy applies (explicit config or
 // environment); direct connections use a dial-time SSRF guard. A LAN proxy therefore keeps working.
 type imageRT struct {
-	proxyFn func(*http.Request) (*url.URL, error)
-	proxied http.RoundTripper
-	direct  http.RoundTripper
+	allowPrivate bool
+	proxyFn      func(*http.Request) (*url.URL, error)
+	proxied      http.RoundTripper
+	direct       http.RoundTripper
 }
 
 func (r *imageRT) RoundTrip(req *http.Request) (*http.Response, error) {
-	if u, err := r.proxyFn(req); err == nil && u != nil {
-		return r.proxied.RoundTrip(req)
+	if r.proxyFn != nil {
+		u, err := r.proxyFn(req)
+		if err != nil {
+			return nil, err
+		}
+		if u != nil {
+			if !r.allowPrivate {
+				if err := preflightImageURL(req.Context(), req.URL); err != nil {
+					return nil, err
+				}
+			}
+			return r.proxied.RoundTrip(req)
+		}
 	}
 	return r.direct.RoundTrip(req)
 }
@@ -152,7 +206,7 @@ func (e *Engine) imageClient() *http.Client {
 		if pu, _ := validateProxy(e.cfg.ProxyURL); pu != nil {
 			proxyFn = http.ProxyURL(pu)
 		}
-		tr = &imageRT{proxyFn: proxyFn, proxied: proxied, direct: direct}
+		tr = &imageRT{allowPrivate: e.cfg.AllowPrivateImageHosts, proxyFn: proxyFn, proxied: proxied, direct: direct}
 	}
 	return &http.Client{
 		Timeout:   timeout,
@@ -189,7 +243,13 @@ func (e *Engine) FetchImage(ctx context.Context, rawURL string) ([]byte, string,
 	req.Header.Set("Accept", "image/*,*/*;q=0.5")
 	resp, err := e.imageClient().Do(req)
 	if err != nil {
-		return nil, "", fmt.Errorf("scraper: fetch image: %s", redactProxy(err.Error(), e.cfg.ProxyURL))
+		proxyForRedact := e.cfg.ProxyURL
+		if strings.TrimSpace(proxyForRedact) == "" {
+			if pu, perr := envProxy(req); perr == nil && pu != nil {
+				proxyForRedact = pu.String()
+			}
+		}
+		return nil, "", fmt.Errorf("scraper: fetch image: %s", redactProxy(err.Error(), proxyForRedact))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

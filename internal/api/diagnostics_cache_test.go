@@ -300,6 +300,55 @@ func TestDiagnosticsCacheLifecycleAndZeroProbe(t *testing.T) {
 	if delta := st.testCalls.Load() - beforeFlight; delta != 1 {
 		t.Fatalf("concurrent diagnostics checks triggered %d storage probes, want 1", delta)
 	}
+
+	// 10. Single-flight isolates probe_scraper=false vs probe_scraper=true, and first caller cancellation does not abort waiters.
+	st.testDelay = 120 * time.Millisecond
+	if resp, _ := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
+		"engine": map[string]any{"diagnostics_cache_min": 30},
+	}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/config reset cache status = %d", resp.StatusCode)
+	}
+
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	cancelReq, _ := http.NewRequestWithContext(cancelCtx, http.MethodPost, env.httpTS.URL+"/api/diagnostics/check", strings.NewReader(`{"probe_scraper":false}`))
+	cancelReq.Header.Set("Content-Type", "application/json")
+
+	var wgIsolate sync.WaitGroup
+	var followerCode atomic.Int32
+	var probeTrueCode atomic.Int32
+	var probeTrueCount atomic.Int32
+
+	wgIsolate.Add(3)
+	go func() {
+		defer wgIsolate.Done()
+		if r, err := env.client.Do(cancelReq); err == nil {
+			r.Body.Close()
+		}
+	}()
+	time.Sleep(5 * time.Millisecond)
+	go func() {
+		defer wgIsolate.Done()
+		r, _ := env.doJSON(t, http.MethodPost, "/api/diagnostics/check", map[string]any{"probe_scraper": false})
+		followerCode.Store(int32(r.StatusCode))
+	}()
+	go func() {
+		defer wgIsolate.Done()
+		r, raw := env.doJSON(t, http.MethodPost, "/api/diagnostics/check", map[string]any{"probe_scraper": true})
+		probeTrueCode.Store(int32(r.StatusCode))
+		var respObj diagnosticsResponse
+		if json.Unmarshal(raw, &respObj) == nil {
+			probeTrueCount.Store(int32(len(respObj.ScraperProviders)))
+		}
+	}()
+	wgIsolate.Wait()
+
+	if followerCode.Load() != http.StatusOK {
+		t.Fatalf("concurrent waiter after first-caller cancel got %d, want 200", followerCode.Load())
+	}
+	if probeTrueCode.Load() != http.StatusOK || probeTrueCount.Load() == 0 {
+		t.Fatalf("concurrent probe_scraper=true failed to run isolated flight: code=%d providers=%d", probeTrueCode.Load(), probeTrueCount.Load())
+	}
 }
 
 func TestScraperImageCacheCoalescingAndTimeoutIsolation(t *testing.T) {

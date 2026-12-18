@@ -10,6 +10,7 @@ import (
 
 	"github.com/Agonie0v0/kurakeep/internal/actor"
 	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/tpdb"
 )
 
 func writeActorError(w http.ResponseWriter, err error) {
@@ -184,11 +185,9 @@ func (s *Server) handleGetActorAvatar(w http.ResponseWriter, r *http.Request) {
 
 	if avatarPath := s.actors.ResolveAvatarPath(detail.ID, detail.AvatarCache); avatarPath != "" {
 		if data, rerr := os.ReadFile(avatarPath); rerr == nil && len(data) > 0 {
-			w.Header().Set("Content-Type", http.DetectContentType(data))
-			w.Header().Set("Cache-Control", "private, max-age=3600")
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(data)
+			if !writeSafeImageResponse(w, data, "private, max-age=3600") {
+				writeError(w, http.StatusUnsupportedMediaType, "不支持的头像图片格式")
+			}
 			return
 		}
 	}
@@ -196,11 +195,13 @@ func (s *Server) handleGetActorAvatar(w http.ResponseWriter, r *http.Request) {
 	if avatarURL := strings.TrimSpace(detail.AvatarURL); avatarURL != "" {
 		data, ferr := fetchRemoteImage(r.Context(), avatarURL)
 		if ferr == nil && len(data) > 0 {
-			w.Header().Set("Content-Type", http.DetectContentType(data))
-			w.Header().Set("Cache-Control", "private, max-age=3600")
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(data)
+			if !writeSafeImageResponse(w, data, "private, max-age=3600") {
+				writeError(w, http.StatusUnsupportedMediaType, "不支持的头像图片格式")
+			}
+			return
+		}
+		if errors.Is(ferr, tpdb.ErrUnsupportedImageType) {
+			writeError(w, http.StatusUnsupportedMediaType, "不支持的头像图片格式")
 			return
 		}
 	}

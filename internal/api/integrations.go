@@ -15,7 +15,9 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"reflect"
@@ -23,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/actor"
@@ -570,6 +573,15 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 	cfg config.AppConfig,
 	req integrationMetadataScrapeReq,
 ) (map[string]any, int, string, error) {
+	return s.executeMetadataScrapeQueryOnlyWithBudget(ctx, cfg, req, nil)
+}
+
+func (s *Server) executeMetadataScrapeQueryOnlyWithBudget(
+	ctx context.Context,
+	cfg config.AppConfig,
+	req integrationMetadataScrapeReq,
+	sharedImageBytes *int64,
+) (map[string]any, int, string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, http.StatusRequestTimeout, "timeout", err
 	}
@@ -671,12 +683,16 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 	}
 
 	if req.IncludeImages {
-		var usedBytes int64
+		usedBytes := sharedImageBytes
+		if usedBytes == nil {
+			var localUsed int64
+			usedBytes = &localUsed
+		}
 		fetchSlot := func(slot string, targetURL *string) *string {
 			if targetURL == nil || strings.TrimSpace(*targetURL) == "" {
 				return nil
 			}
-			if usedBytes >= maxImageDataBytes {
+			if *usedBytes >= maxImageDataBytes {
 				warnings = append(warnings, slot+": skipped after reaching 20 MiB image_data limit")
 				return nil
 			}
@@ -688,7 +704,7 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 				}
 				var ferr error
 				b, _, ferr = eng.FetchImage(ctx, *targetURL)
-				if ferr == nil && usedBytes+int64(len(b)) <= maxImageDataBytes {
+				if ferr == nil && *usedBytes+int64(len(b)) <= maxImageDataBytes {
 					_, ferr = artwork.DecodeImage(b)
 				}
 				if ferr != nil {
@@ -696,11 +712,12 @@ func (s *Server) executeMetadataScrapeQueryOnly(
 					return nil
 				}
 			}
-			if usedBytes+int64(len(b)) > maxImageDataBytes {
+			if *usedBytes+int64(len(b)) > maxImageDataBytes {
+				*usedBytes = maxImageDataBytes
 				warnings = append(warnings, slot+": exceeds 20 MiB image_data limit")
 				return nil
 			}
-			usedBytes += int64(len(b))
+			*usedBytes += int64(len(b))
 			ct := http.DetectContentType(b)
 			dataURL := fmt.Sprintf("data:%s;base64,%s", ct, base64.StdEncoding.EncodeToString(b))
 			return &dataURL
@@ -889,6 +906,14 @@ func (s *Server) handleIntegrationMetadataBatch(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusBadRequest, "单次批量刮削上限为 50 条")
 		return
 	}
+	select {
+	case s.metadataSlots <- struct{}{}:
+		defer func() { <-s.metadataSlots }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		writeError(w, http.StatusTooManyRequests, "已有两项查询正在处理，请稍后重试")
+		return
+	}
 	cfg, err := s.db.LoadConfig(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -898,6 +923,7 @@ func (s *Server) handleIntegrationMetadataBatch(w http.ResponseWriter, r *http.R
 	ctx := r.Context()
 	items := make([]map[string]any, 0, len(req.Numbers))
 	succeeded, failed := 0, 0
+	var batchImageBytes int64
 	for _, num := range req.Numbers {
 		if ctx.Err() != nil {
 			writeError(w, http.StatusRequestTimeout, "请求已取消")
@@ -911,7 +937,7 @@ func (s *Server) handleIntegrationMetadataBatch(w http.ResponseWriter, r *http.R
 			Providers:       req.Providers,
 			NoCache:         req.NoCache,
 		}
-		payload, _, _, serr := s.executeMetadataScrapeQueryOnly(ctx, cfg, subReq)
+		payload, _, _, serr := s.executeMetadataScrapeQueryOnlyWithBudget(ctx, cfg, subReq, &batchImageBytes)
 		if ctx.Err() != nil {
 			writeError(w, http.StatusRequestTimeout, "请求已取消")
 			return
@@ -948,6 +974,14 @@ func (s *Server) handleIntegrationMetadataSearch(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusBadRequest, "查询关键词 q 不能为空")
 		return
 	}
+	select {
+	case s.metadataSlots <- struct{}{}:
+		defer func() { <-s.metadataSlots }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		writeError(w, http.StatusTooManyRequests, "已有两项查询正在处理，请稍后重试")
+		return
+	}
 	cfg, err := s.db.LoadConfig(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -959,7 +993,7 @@ func (s *Server) handleIntegrationMetadataSearch(w http.ResponseWriter, r *http.
 		return
 	}
 
-	var opts scraper.ScrapeOptions
+	opts := scraper.ScrapeOptions{OnlineOnly: true}
 	if prov := strings.TrimSpace(q.Get("provider")); prov != "" {
 		opts.Providers = []string{prov}
 		opts.Force = true
@@ -1040,6 +1074,55 @@ func generateOpenAPITaskID() string {
 	return "task_" + hex.EncodeToString(b[:])
 }
 
+const (
+	openAPITaskTTL  = 24 * time.Hour
+	maxOpenAPITasks = 500
+)
+
+func (s *Server) pruneOpenAPITasksLocked(now time.Time, maxKeep int) {
+	if len(s.openAPITasks) == 0 {
+		return
+	}
+	ttlSec := int64(openAPITaskTTL.Seconds())
+	nowUnix := now.Unix()
+	for id, t := range s.openAPITasks {
+		if t == nil {
+			delete(s.openAPITasks, id)
+			continue
+		}
+		t.mu.RLock()
+		refTs := max(t.CreatedAt, t.FinishedAt)
+		t.mu.RUnlock()
+		if nowUnix-refTs >= ttlSec {
+			delete(s.openAPITasks, id)
+		}
+	}
+	for len(s.openAPITasks) > maxKeep {
+		var (
+			victimID       string
+			victimFinished bool
+			victimCreated  int64
+		)
+		for id, t := range s.openAPITasks {
+			t.mu.RLock()
+			finished := t.Status == "succeeded" || t.Status == "failed"
+			created := t.CreatedAt
+			t.mu.RUnlock()
+			if victimID == "" ||
+				(finished && !victimFinished) ||
+				(finished == victimFinished && created < victimCreated) {
+				victimID = id
+				victimFinished = finished
+				victimCreated = created
+			}
+		}
+		if victimID == "" {
+			break
+		}
+		delete(s.openAPITasks, victimID)
+	}
+}
+
 func (s *Server) handleIntegrationOrganizeSubmit(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.db.LoadConfig(r.Context())
 	if err != nil {
@@ -1093,6 +1176,7 @@ func (s *Server) handleIntegrationOrganizeSubmit(w http.ResponseWriter, r *http.
 		}
 	}
 
+	now := time.Now()
 	taskID := generateOpenAPITaskID()
 	dryRun := cfg.Engine.DryRun
 	if req.DryRun != nil {
@@ -1107,19 +1191,31 @@ func (s *Server) handleIntegrationOrganizeSubmit(w http.ResponseWriter, r *http.
 		CategoryID: strings.TrimSpace(req.CategoryID),
 		Mode:       strings.TrimSpace(req.Mode),
 		DryRun:     dryRun,
-		CreatedAt:  time.Now().Unix(),
+		CreatedAt:  now.Unix(),
 	}
 	s.openAPITasksMu.Lock()
+	if s.openAPITasks == nil {
+		s.openAPITasks = make(map[string]*openAPITask)
+	}
+	s.pruneOpenAPITasksLocked(now, maxOpenAPITasks-1)
 	s.openAPITasks[taskID] = task
 	s.openAPITasksMu.Unlock()
 
-	callbackURL := strings.TrimSpace(req.CallbackURL)
-	if callbackURL == "" {
-		callbackURL = strings.TrimSpace(cfg.OpenAPI.WebhookURL)
-	}
+	configuredWebhookURL := strings.TrimSpace(cfg.OpenAPI.WebhookURL)
+	customCallbackURL := strings.TrimSpace(req.CallbackURL)
+	callbackURL := configuredWebhookURL
 	webhookSecret := strings.TrimSpace(cfg.OpenAPI.WebhookSecret)
+	trustedConfigured := callbackURL != ""
+	if customCallbackURL != "" {
+		callbackURL = customCallbackURL
+		if configuredWebhookURL == "" || customCallbackURL != configuredWebhookURL {
+			// Never leak global WebhookSecret HMAC signature to caller-supplied callback URLs.
+			webhookSecret = ""
+			trustedConfigured = false
+		}
+	}
 
-	go s.runIntegrationOrganizeTask(task, dryRun, callbackURL, webhookSecret)
+	go s.runIntegrationOrganizeTask(task, dryRun, callbackURL, webhookSecret, trustedConfigured)
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"task_id": taskID,
@@ -1127,7 +1223,7 @@ func (s *Server) handleIntegrationOrganizeSubmit(w http.ResponseWriter, r *http.
 	})
 }
 
-func (s *Server) runIntegrationOrganizeTask(task *openAPITask, dryRun bool, callbackURL, webhookSecret string) {
+func (s *Server) runIntegrationOrganizeTask(task *openAPITask, dryRun bool, callbackURL, webhookSecret string, trustedConfigured bool) {
 	task.mu.Lock()
 	task.Status = "running"
 	task.StartedAt = time.Now().Unix()
@@ -1168,9 +1264,15 @@ func (s *Server) runIntegrationOrganizeTask(task *openAPITask, dryRun bool, call
 	if callbackURL != "" {
 		payload := task.snapshot()
 		payload["event"] = "organize.completed"
-		if derr := sendSignedOpenAPIWebhook(ctx, callbackURL, webhookSecret, payload); derr != nil {
+		whCtx := ctx
+		if trustedConfigured {
+			if allowed, ok := parseAllowedOpenAPIWebhookEndpoint(callbackURL); ok {
+				whCtx = context.WithValue(ctx, allowedWebhookEndpointKey{}, allowed)
+			}
+		}
+		if derr := sendSignedOpenAPIWebhook(whCtx, callbackURL, webhookSecret, payload); derr != nil {
 			task.mu.Lock()
-			task.WebhookError = derr.Error()
+			task.WebhookError = sanitizeOpenAPIWebhookError(derr)
 			task.mu.Unlock()
 		} else {
 			task.mu.Lock()
@@ -1180,14 +1282,146 @@ func (s *Server) runIntegrationOrganizeTask(task *openAPITask, dryRun bool, call
 	}
 }
 
+type allowedWebhookEndpointKey struct{}
+
+type allowedWebhookEndpoint struct {
+	addr netip.Addr
+	port string
+}
+
+var (
+	errWebhookInvalidURL = errors.New("webhook 地址无效或协议不受支持")
+	errWebhookBlocked    = errors.New("webhook 目标地址不被允许")
+	errWebhookRedirect   = errors.New("webhook 重定向被拒绝")
+
+	openAPIWebhookLookupNetIP func(ctx context.Context, host string) ([]netip.Addr, error)
+	openAPIWebhookDialTarget  func(ctx context.Context, network, address string) (net.Conn, error)
+)
+
+type webhookHTTPError struct {
+	statusCode int
+}
+
+func (e webhookHTTPError) Error() string {
+	return fmt.Sprintf("webhook HTTP %d", e.statusCode)
+}
+
+func parseAllowedOpenAPIWebhookEndpoint(raw string) (allowedWebhookEndpoint, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u == nil || u.Opaque != "" || u.User != nil {
+		return allowedWebhookEndpoint{}, false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return allowedWebhookEndpoint{}, false
+	}
+	addr, err := netip.ParseAddr(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), "."))
+	if err != nil {
+		return allowedWebhookEndpoint{}, false
+	}
+	unmapped := addr.Unmap()
+	if isAlwaysBlockedWebhookIP(unmapped) {
+		return allowedWebhookEndpoint{}, false
+	}
+	port := u.Port()
+	if port == "" {
+		if scheme == "http" {
+			port = "80"
+		} else {
+			port = "443"
+		}
+	}
+	return allowedWebhookEndpoint{addr: unmapped, port: port}, true
+}
+
+func isAlwaysBlockedWebhookIP(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	ip := addr.Unmap()
+	if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+		return true
+	}
+	return ip.Is4() && (zeroNetPrefix.Contains(ip) || cgnatPrefix.Contains(ip))
+}
+
+func validateOpenAPIWebhookURL(u *url.URL, allowed allowedWebhookEndpoint, hasAllowed bool) error {
+	if u == nil || u.Opaque != "" || u.User != nil {
+		return errWebhookInvalidURL
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return errWebhookInvalidURL
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if host == "" {
+		return errWebhookInvalidURL
+	}
+	if host == "localhost" ||
+		strings.HasSuffix(host, ".localhost") ||
+		strings.HasSuffix(host, ".local") ||
+		strings.HasSuffix(host, ".internal") ||
+		strings.HasSuffix(host, ".localdomain") {
+		return errWebhookBlocked
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		unmapped := ip.Unmap()
+		if isAlwaysBlockedWebhookIP(unmapped) {
+			return errWebhookBlocked
+		}
+		if isBlockedRemoteImageIP(unmapped) {
+			port := u.Port()
+			if port == "" {
+				if scheme == "http" {
+					port = "80"
+				} else {
+					port = "443"
+				}
+			}
+			if !(hasAllowed && allowed.addr.IsValid() && unmapped == allowed.addr && port == allowed.port) {
+				return errWebhookBlocked
+			}
+		}
+	}
+	return nil
+}
+
+func sanitizeOpenAPIWebhookError(err error) string {
+	if err == nil {
+		return ""
+	}
+	switch {
+	case errors.Is(err, errWebhookBlocked):
+		return errWebhookBlocked.Error()
+	case errors.Is(err, errWebhookRedirect):
+		return errWebhookRedirect.Error()
+	case errors.Is(err, errWebhookInvalidURL):
+		return errWebhookInvalidURL.Error()
+	}
+	var httpErr webhookHTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.Error()
+	}
+	return "webhook 请求失败或连接超时"
+}
+
 func sendSignedOpenAPIWebhook(ctx context.Context, callbackURL, secret string, payload any) error {
+	parsed, err := url.Parse(strings.TrimSpace(callbackURL))
+	if err != nil {
+		return errWebhookInvalidURL
+	}
+	allowed, hasAllowed := ctx.Value(allowedWebhookEndpointKey{}).(allowedWebhookEndpoint)
+	if err := validateOpenAPIWebhookURL(parsed, allowed, hasAllowed); err != nil {
+		return err
+	}
+
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, callbackURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, parsed.String(), bytes.NewReader(body))
 	if err != nil {
-		return err
+		return errWebhookInvalidURL
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-KuraKeep-Event", "organize.completed")
@@ -1196,14 +1430,105 @@ func sendSignedOpenAPIWebhook(ctx context.Context, callbackURL, secret string, p
 		_, _ = mac.Write(body)
 		req.Header.Set("X-KuraKeep-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	}
-	cli := &http.Client{Timeout: 10 * time.Second}
+
+	redirected := false
+	checkDialTarget := func(targetAddr string) error {
+		host, port, sErr := net.SplitHostPort(targetAddr)
+		if sErr != nil {
+			return errWebhookBlocked
+		}
+		ip, pErr := netip.ParseAddr(host)
+		if pErr != nil {
+			return errWebhookBlocked
+		}
+		unmapped := ip.Unmap()
+		if isAlwaysBlockedWebhookIP(unmapped) {
+			return errWebhookBlocked
+		}
+		if isBlockedRemoteImageIP(unmapped) {
+			if redirected || !(hasAllowed && allowed.addr.IsValid() && unmapped == allowed.addr && port == allowed.port) {
+				return errWebhookBlocked
+			}
+		}
+		return nil
+	}
+	transport := &http.Transport{
+		Proxy:             nil,
+		DisableKeepAlives: true,
+		DialContext: func(dctx context.Context, network, address string) (net.Conn, error) {
+			if openAPIWebhookLookupNetIP != nil || openAPIWebhookDialTarget != nil {
+				host, port, sErr := net.SplitHostPort(address)
+				if sErr != nil {
+					return nil, errWebhookBlocked
+				}
+				cleanHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+				var ips []netip.Addr
+				if lit, pErr := netip.ParseAddr(cleanHost); pErr == nil {
+					ips = []netip.Addr{lit}
+				} else if openAPIWebhookLookupNetIP != nil {
+					ips, sErr = openAPIWebhookLookupNetIP(dctx, cleanHost)
+					if sErr != nil {
+						return nil, sErr
+					}
+				} else {
+					ips, sErr = net.DefaultResolver.LookupNetIP(dctx, "ip", cleanHost)
+					if sErr != nil {
+						return nil, sErr
+					}
+				}
+				if len(ips) == 0 {
+					return nil, errWebhookBlocked
+				}
+				for _, ip := range ips {
+					if err := checkDialTarget(net.JoinHostPort(ip.Unmap().String(), port)); err != nil {
+						return nil, err
+					}
+				}
+				dialFn := openAPIWebhookDialTarget
+				if dialFn == nil {
+					d := &net.Dialer{Timeout: 5 * time.Second}
+					dialFn = d.DialContext
+				}
+				var lastErr error
+				for _, ip := range ips {
+					conn, dErr := dialFn(dctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+					if dErr == nil {
+						return conn, nil
+					}
+					lastErr = dErr
+				}
+				return nil, lastErr
+			}
+			dialer := &net.Dialer{
+				Timeout: 5 * time.Second,
+				Control: func(_ string, targetAddr string, _ syscall.RawConn) error {
+					return checkDialTarget(targetAddr)
+				},
+			}
+			return dialer.DialContext(dctx, network, address)
+		},
+	}
+	cli := &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			redirected = true
+			if len(via) >= 5 {
+				return errWebhookRedirect
+			}
+			if verr := validateOpenAPIWebhookURL(r.URL, allowedWebhookEndpoint{}, false); verr != nil {
+				return errWebhookRedirect
+			}
+			return nil
+		},
+	}
 	resp, err := cli.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("webhook HTTP %d", resp.StatusCode)
+		return webhookHTTPError{statusCode: resp.StatusCode}
 	}
 	return nil
 }
@@ -1214,10 +1539,16 @@ func (s *Server) handleIntegrationGetTask(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "task id 不能为空")
 		return
 	}
+	callerKey := openAPIKeyFromCtx(r.Context())
+	if callerKey == nil {
+		writeError(w, http.StatusUnauthorized, "缺少 API Key 上下文")
+		return
+	}
 	s.openAPITasksMu.Lock()
+	s.pruneOpenAPITasksLocked(time.Now(), maxOpenAPITasks)
 	task, ok := s.openAPITasks[id]
 	s.openAPITasksMu.Unlock()
-	if !ok {
+	if !ok || task == nil || task.KeyID != callerKey.ID {
 		writeError(w, http.StatusNotFound, "任务不存在")
 		return
 	}
@@ -1248,6 +1579,10 @@ func (s *Server) handleIntegrationActorsLookup(w http.ResponseWriter, r *http.Re
 	}
 	if len(targets) == 0 {
 		writeError(w, http.StatusBadRequest, "请提供 name、names 或 query")
+		return
+	}
+	if len(targets) > 50 {
+		writeError(w, http.StatusBadRequest, "单次演员查询上限为 50 个")
 		return
 	}
 
@@ -1308,16 +1643,21 @@ func (s *Server) handleEmbyWebhook(w http.ResponseWriter, r *http.Request) {
 
 	providedToken := extractWebhookToken(r)
 	expectedSecret := strings.TrimSpace(cfg.OpenAPI.WebhookSecret)
-	if expectedSecret != "" {
+	embyKey := strings.TrimSpace(cfg.Emby.APIKey)
+	switch {
+	case expectedSecret != "":
 		if providedToken == "" || !constantTimeTokenEqual(providedToken, expectedSecret) {
 			writeError(w, http.StatusUnauthorized, "Webhook 密钥验证失败")
 			return
 		}
-	} else if providedToken != "" && strings.TrimSpace(cfg.Emby.APIKey) != "" {
-		if !constantTimeTokenEqual(providedToken, strings.TrimSpace(cfg.Emby.APIKey)) {
+	case embyKey != "":
+		if providedToken == "" || !constantTimeTokenEqual(providedToken, embyKey) {
 			writeError(w, http.StatusUnauthorized, "Webhook Token 验证失败")
 			return
 		}
+	default:
+		writeError(w, http.StatusUnauthorized, "Webhook 未配置验证密钥")
+		return
 	}
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
@@ -1350,22 +1690,28 @@ func (s *Server) handleEmbyWebhook(w http.ResponseWriter, r *http.Request) {
 	backfillTriggered := false
 	if strings.EqualFold(strings.TrimSpace(parsed.Event), "library.new") {
 		if parseQueryBool(q.Get("sync_actors")) {
-			actorsTriggered = true
-			webhookItemID := itemID
-			go func() {
-				_, _ = s.actors.SyncFromLibrary(context.Background())
-				_, _ = s.actors.StartEmbyBackfill(context.Background(), actor.EmbyBackfillOptions{
-					EmbyItemID:  webhookItemID,
-					OnlyMissing: true,
-					PushToEmby:  true,
-				})
-			}()
+			if s.embyWebhookSyncRunning.CompareAndSwap(false, true) {
+				actorsTriggered = true
+				webhookItemID := itemID
+				go func() {
+					defer s.embyWebhookSyncRunning.Store(false)
+					_, _ = s.actors.SyncFromLibrary(context.Background())
+					_, _ = s.actors.StartEmbyBackfill(context.Background(), actor.EmbyBackfillOptions{
+						EmbyItemID:  webhookItemID,
+						OnlyMissing: true,
+						PushToEmby:  true,
+					})
+				}()
+			}
 		}
 		if parseQueryBool(q.Get("backfill_missing")) {
-			backfillTriggered = true
-			go func() {
-				_, _ = s.library.RunBackfill(context.Background(), library.BackfillOptions{Limit: 20})
-			}()
+			if s.embyWebhookBackfillRunning.CompareAndSwap(false, true) {
+				backfillTriggered = true
+				go func() {
+					defer s.embyWebhookBackfillRunning.Store(false)
+					_, _ = s.library.RunBackfill(context.Background(), library.BackfillOptions{Limit: 20})
+				}()
+			}
 		}
 	}
 

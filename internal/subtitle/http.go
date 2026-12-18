@@ -9,11 +9,14 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/net/http/httpproxy"
 )
 
 const (
@@ -47,15 +50,46 @@ func baseHostPort(base string) string {
 }
 
 func isBlockedIP(ip net.IP) bool {
-	if ip4 := ip.To4(); ip4 != nil && (ip4[0] == 0 || (ip4[0] == 100 && ip4[1]&0xC0 == 64)) {
-		return true // 0.0.0.0/8, CGNAT 100.64.0.0/10
+	if ip == nil {
+		return true
 	}
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsMulticast() || ip.IsUnspecified()
+	a, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	return isBlockedAddr(a)
+}
+
+func isBlockedAddr(a netip.Addr) bool {
+	if !a.IsValid() || a.Zone() != "" {
+		return true
+	}
+	a = a.Unmap()
+	if a.Is4() {
+		b := a.As4()
+		if b[0] == 0 || b[0] >= 240 || (b[0] == 100 && b[1]&0xC0 == 64) {
+			return true // 0.0.0.0/8, CGNAT 100.64.0.0/10, reserved 240.0.0.0/4
+		}
+	}
+	return a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() ||
+		a.IsMulticast() || a.IsUnspecified()
+}
+
+var lookupSubtitleIP = net.DefaultResolver.LookupIPAddr
+
+func isLocalSubtitleHost(h string) bool {
+	h = strings.ToLower(strings.TrimSuffix(h, "."))
+	if h == "" || !strings.Contains(h, ".") {
+		return true
+	}
+	return h == "localhost" || strings.HasSuffix(h, ".localhost") ||
+		strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") ||
+		strings.HasSuffix(h, ".localdomain") || strings.HasSuffix(h, ".lan") ||
+		strings.HasSuffix(h, ".home.arpa")
 }
 
 // checkURL 校验 URL：仅 http/https；除非 host:port 与 allowed 完全一致，否则拒绝
-// localhost / 私网 / 回环 / 链路本地 IP 字面量。
+// localhost / 私网 / 回环 / 链路本地 / 带 zone 的 IP / 单标签内网主机名。
 func checkURL(raw, allowed string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
@@ -64,20 +98,138 @@ func checkURL(raw, allowed string) (*url.URL, error) {
 	if allowed != "" && hostPortOf(u) == allowed {
 		return u, nil
 	}
-	h := strings.ToLower(u.Hostname())
-	if h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") {
-		return nil, fmt.Errorf("%w: %s", ErrBlockedHost, h)
+	h := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if addr, perr := netip.ParseAddr(h); perr == nil {
+		if isBlockedAddr(addr) {
+			return nil, fmt.Errorf("%w: %s", ErrBlockedHost, h)
+		}
+		return u, nil
 	}
-	if ip := net.ParseIP(h); ip != nil && isBlockedIP(ip) {
+	if isLocalSubtitleHost(h) {
 		return nil, fmt.Errorf("%w: %s", ErrBlockedHost, h)
 	}
 	return u, nil
 }
 
+func checkURLWithDNS(ctx context.Context, raw, allowed string) (*url.URL, error) {
+	u, err := checkURL(raw, allowed)
+	if err != nil {
+		return nil, err
+	}
+	if allowed != "" && hostPortOf(u) == allowed {
+		return u, nil
+	}
+	h := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if _, perr := netip.ParseAddr(h); perr != nil {
+		ips, lerr := lookupSubtitleIP(ctx, h)
+		if lerr != nil {
+			return nil, fmt.Errorf("%w: dns lookup failed for %s: %v", ErrBlockedHost, h, lerr)
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("%w: %s resolved to no address", ErrBlockedHost, h)
+		}
+		for _, ia := range ips {
+			if isBlockedIP(ia.IP) {
+				return nil, fmt.Errorf("%w: %s -> %s", ErrBlockedHost, h, ia.IP)
+			}
+		}
+	}
+	return u, nil
+}
+
+func validateSubtitleProxy(raw string) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("subtitle: invalid proxy url: %w", err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, fmt.Errorf("subtitle: unsupported proxy scheme %q", u.Scheme)
+	}
+	if u.Hostname() == "" {
+		return nil, errors.New("subtitle: proxy url has no host")
+	}
+	return u, nil
+}
+
+func redactProxyURLString(msg string, pu *url.URL) string {
+	if pu == nil || pu.User == nil {
+		return msg
+	}
+	msg = strings.ReplaceAll(msg, pu.String(), pu.Redacted())
+	msg = strings.ReplaceAll(msg, pu.User.String()+"@", "***@")
+	if pw, ok := pu.User.Password(); ok && pw != "" {
+		msg = strings.ReplaceAll(msg, pw, "***")
+		msg = strings.ReplaceAll(msg, url.QueryEscape(pw), "***")
+	}
+	return msg
+}
+
+func subtitleEnvProxyFunc() func(*http.Request) (*url.URL, error) {
+	fn := httpproxy.FromEnvironment().ProxyFunc()
+	return func(req *http.Request) (*url.URL, error) {
+		if req == nil || req.URL == nil {
+			return nil, nil
+		}
+		return fn(req.URL)
+	}
+}
+
+func redactSubtitleProxyErr(msg, proxyURL string, reqURL *url.URL) string {
+	if proxyURL != "" {
+		if pu, err := url.Parse(proxyURL); err == nil {
+			msg = redactProxyURLString(msg, pu)
+		}
+	} else if reqURL != nil {
+		if req, err := http.NewRequest(http.MethodGet, reqURL.String(), nil); err == nil {
+			if pu, err := subtitleEnvProxyFunc()(req); err == nil && pu != nil {
+				msg = redactProxyURLString(msg, pu)
+			}
+		}
+	}
+	return msg
+}
+
+type subtitleProxyGuardRT struct {
+	base    http.RoundTripper
+	proxyFn func(*http.Request) (*url.URL, error)
+	allowed string
+}
+
+func (rt *subtitleProxyGuardRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	if rt.proxyFn != nil {
+		pu, err := rt.proxyFn(req)
+		if err != nil {
+			return nil, err
+		}
+		if pu != nil {
+			if _, err := checkURLWithDNS(req.Context(), req.URL.String(), rt.allowed); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return rt.base.RoundTrip(req)
+}
+
+func (rt *subtitleProxyGuardRT) CloseIdleConnections() {
+	if c, ok := rt.base.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
+}
+
 // safeHTTPClient 返回带 SSRF 防护的客户端：DialContext 在解析后的 IP 上拒绝
-// 回环/私网/链路本地地址，除非 host:port 与 baseURL（或环境代理）一致。
-// 重定向同样经过 checkURL，最多 5 次。
+// 回环/私网/链路本地地址，除非 host:port 与 baseURL（或环境代理）一致；走代理（显式或环境变量）时在发送前及重定向时强制执行 fail-closed DNS 校验。
 func safeHTTPClient(baseURL string, timeout time.Duration) *http.Client {
+	c, _ := safeHTTPClientWithProxy(baseURL, "", timeout)
+	return c
+}
+
+func safeHTTPClientWithProxy(baseURL, proxyURL string, timeout time.Duration) (*http.Client, error) {
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
@@ -86,34 +238,57 @@ func safeHTTPClient(baseURL string, timeout time.Duration) *http.Client {
 	if allowed != "" {
 		trusted[allowed] = true
 	}
-	for _, s := range []string{"http://example.com", "https://example.com"} {
-		if req, err := http.NewRequest(http.MethodGet, s, nil); err == nil {
-			if pu, _ := http.ProxyFromEnvironment(req); pu != nil {
-				trusted[hostPortOf(pu)] = true
+	envProxy := subtitleEnvProxyFunc()
+	proxyFn := envProxy
+	if strings.TrimSpace(proxyURL) != "" {
+		pu, err := validateSubtitleProxy(proxyURL)
+		if err != nil {
+			return nil, err
+		}
+		if pu != nil {
+			proxyFn = http.ProxyURL(pu)
+			trusted[hostPortOf(pu)] = true
+		}
+	} else {
+		for _, s := range []string{"http://example.com", "https://example.com"} {
+			if req, err := http.NewRequest(http.MethodGet, s, nil); err == nil {
+				if pu, _ := envProxy(req); pu != nil {
+					trusted[hostPortOf(pu)] = true
+				}
 			}
 		}
 	}
 	d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		Proxy: proxyFn,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, err
 			}
-			if trusted[net.JoinHostPort(strings.ToLower(host), port)] {
+			hostTrim := strings.ToLower(strings.TrimSuffix(host, "."))
+			if trusted[net.JoinHostPort(hostTrim, port)] {
 				return d.DialContext(ctx, network, addr)
 			}
-			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if addrIP, perr := netip.ParseAddr(hostTrim); perr == nil {
+				if isBlockedAddr(addrIP) {
+					return nil, fmt.Errorf("%w: %s", ErrBlockedHost, hostTrim)
+				}
+				return d.DialContext(ctx, network, net.JoinHostPort(addrIP.Unmap().String(), port))
+			}
+			if isLocalSubtitleHost(hostTrim) {
+				return nil, fmt.Errorf("%w: %s", ErrBlockedHost, hostTrim)
+			}
+			ips, err := lookupSubtitleIP(ctx, hostTrim)
 			if err != nil {
 				return nil, err
 			}
 			if len(ips) == 0 {
-				return nil, fmt.Errorf("subtitle: no address for %s", host)
+				return nil, fmt.Errorf("subtitle: no address for %s", hostTrim)
 			}
 			for _, ip := range ips {
 				if isBlockedIP(ip.IP) {
-					return nil, fmt.Errorf("%w: %s -> %s", ErrBlockedHost, host, ip.IP)
+					return nil, fmt.Errorf("%w: %s -> %s", ErrBlockedHost, hostTrim, ip.IP)
 				}
 			}
 			var lastErr error
@@ -132,28 +307,41 @@ func safeHTTPClient(baseURL string, timeout time.Duration) *http.Client {
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: timeout,
 	}
+	guardedRT := &subtitleProxyGuardRT{
+		base:    tr,
+		proxyFn: proxyFn,
+		allowed: allowed,
+	}
 	return &http.Client{
-		Transport: tr,
+		Transport: guardedRT,
 		Timeout:   timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("subtitle: too many redirects")
 			}
+			if pu, perr := proxyFn(req); perr != nil {
+				return perr
+			} else if pu != nil {
+				_, err := checkURLWithDNS(req.Context(), req.URL.String(), allowed)
+				return err
+			}
 			_, err := checkURL(req.URL.String(), allowed)
 			return err
 		},
-	}
+	}, nil
 }
 
 // httpConfig 为各 Provider 共用的网络配置。
 type httpConfig struct {
 	Client   *http.Client  // 注入的客户端；nil 时使用 safeHTTPClient
 	BaseURL  string        // 站点/API 基地址
+	ProxyURL string        // 可选代理地址（http/https/socks5）
 	MaxBytes int64         // 单次响应最大字节数，默认 MaxSubtitleBytes
 	Timeout  time.Duration // 单次请求超时，默认 15s
 
-	mu   sync.Mutex
-	safe *http.Client
+	mu        sync.Mutex
+	safe      *http.Client
+	safeProxy string
 }
 
 func (c *httpConfig) timeout() time.Duration {
@@ -170,16 +358,22 @@ func (c *httpConfig) maxBytes() int64 {
 	return MaxSubtitleBytes
 }
 
-func (c *httpConfig) client() *http.Client {
+func (c *httpConfig) client() (*http.Client, error) {
 	if c.Client != nil {
-		return c.Client
+		return c.Client, nil
 	}
+	proxy := strings.TrimSpace(c.ProxyURL)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.safe == nil {
-		c.safe = safeHTTPClient(c.BaseURL, c.timeout())
+	if c.safe == nil || c.safeProxy != proxy {
+		cl, err := safeHTTPClientWithProxy(c.BaseURL, proxy, c.timeout())
+		if err != nil {
+			return nil, err
+		}
+		c.safe = cl
+		c.safeProxy = proxy
 	}
-	return c.safe
+	return c.safe, nil
 }
 
 // resolve 将相对链接解析到 base 之上，并做 SSRF 校验。
@@ -202,14 +396,34 @@ func (c *httpConfig) resolve(base, ref string) (string, error) {
 	return ru.String(), nil
 }
 
+type redactedSentinelErr struct {
+	msg    string
+	target error
+}
+
+func (e redactedSentinelErr) Error() string { return e.msg }
+func (e redactedSentinelErr) Unwrap() error { return e.target }
+
 // do 发起请求并返回受限大小的响应体。
 func (c *httpConfig) do(ctx context.Context, method, rawURL string, body []byte, headers map[string]string) ([]byte, http.Header, error) {
-	u, err := checkURL(rawURL, baseHostPort(c.BaseURL))
+	ctx, cancel := context.WithTimeout(ctx, c.timeout())
+	defer cancel()
+	var (
+		u   *url.URL
+		err error
+	)
+	if strings.TrimSpace(c.ProxyURL) != "" {
+		u, err = checkURLWithDNS(ctx, rawURL, baseHostPort(c.BaseURL))
+	} else {
+		u, err = checkURL(rawURL, baseHostPort(c.BaseURL))
+	}
 	if err != nil {
 		return nil, nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.timeout())
-	defer cancel()
+	cl, err := c.client()
+	if err != nil {
+		return nil, nil, err
+	}
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -222,9 +436,13 @@ func (c *httpConfig) do(ctx context.Context, method, rawURL string, body []byte,
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := c.client().Do(req)
+	resp, err := cl.Do(req)
 	if err != nil {
-		return nil, nil, err
+		msg := redactSubtitleProxyErr(err.Error(), c.ProxyURL, u)
+		if errors.Is(err, ErrBlockedHost) {
+			return nil, nil, redactedSentinelErr{msg: msg, target: ErrBlockedHost}
+		}
+		return nil, nil, errors.New(msg)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {

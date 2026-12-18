@@ -26,6 +26,7 @@ import {
   formatShortTime,
   normalizeReviewItem,
 } from '../../lib/format';
+import { safeExternalHref } from '../../lib/url';
 import type { CategoryConfig, InboxEntry, ReviewItem } from '../../types/api';
 import { CoverArt, TypeBadge } from './shared';
 import {
@@ -277,7 +278,7 @@ export function InboxPreviewPanel({
 
         <div className="stitch-scrape-info">
           <div className="u-grid u-gap-1">
-            <div className="u-flex u-items-center u-justify-between u-gap-2 u-wrap">
+            <div className="u-flex u-items-center u-between u-gap-2 u-wrap">
               <div className="u-flex u-items-center u-gap-2 u-wrap">
                 {displayCode ? (
                   <span className="stitch-pill is-brand mono">{displayCode}</span>
@@ -443,7 +444,7 @@ export function InboxPreviewPanel({
       {/* 3. FieldTraces 多源字段溯源与锁定 */}
       {extras.fieldTraces.length > 0 ? (
         <Stack gap="2">
-          <div className="u-flex u-items-center u-justify-between u-gap-2">
+          <div className="u-flex u-items-center u-between u-gap-2">
             <button
               type="button"
               className="stitch-link-btn"
@@ -477,18 +478,22 @@ export function InboxPreviewPanel({
                         {trace.provider ? (
                           <span className="badge b-accent mono">{trace.provider}</span>
                         ) : null}
-                        {trace.source_url && /^https?:\/\//i.test(trace.source_url) ? (
-                          <a
-                            href={trace.source_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="t-meta"
-                            title={trace.source_url}
-                            aria-label={`查看 ${fieldTraceLabel(trace.field)} 来源页面`}
-                          >
-                            <ExternalLink size={12} aria-hidden="true" />
-                          </a>
-                        ) : null}
+                        {(() => {
+                          const sourceHref = safeExternalHref(trace.source_url);
+                          if (!sourceHref) return null;
+                          return (
+                            <a
+                              href={sourceHref}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="t-meta"
+                              title={sourceHref}
+                              aria-label={`查看 ${fieldTraceLabel(trace.field)} 来源页面`}
+                            >
+                              <ExternalLink size={12} aria-hidden="true" />
+                            </a>
+                          );
+                        })()}
                       </span>
                       <button
                         type="button"
@@ -720,7 +725,7 @@ export function InboxPreviewPanel({
                 ) : null}
 
                 <div className="kk-field">
-                  <div className="u-flex u-items-center u-justify-between u-gap-2">
+                  <div className="u-flex u-items-center u-between u-gap-2">
                     <span className="t-label">数据源勾选（留空使用全局优先级）</span>
                     {selectedProviders.length > 0 ? (
                       <button
@@ -757,7 +762,7 @@ export function InboxPreviewPanel({
                 </div>
 
                 <div className="kk-field">
-                  <div className="u-flex u-items-center u-justify-between u-gap-2">
+                  <div className="u-flex u-items-center u-between u-gap-2">
                     <span className="t-label">锁定字段（重刮时保留现有值不被覆盖）</span>
                     {lockedFields.length > 0 ? (
                       <button
@@ -797,7 +802,7 @@ export function InboxPreviewPanel({
 
       {/* 5. Before / After Move Path Diff + 文件保留/保护/清理明细 */}
       <div className="stitch-diff-box" data-testid="review-path-diff">
-        <div className="u-flex u-items-center u-justify-between u-gap-2">
+        <div className="u-flex u-items-center u-between u-gap-2">
           <span className="t-label">整理路径预览</span>
           {dirty ? <span className="stitch-pill is-warn">修改待重刮更新</span> : null}
         </div>

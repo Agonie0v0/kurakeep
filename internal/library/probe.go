@@ -33,6 +33,7 @@ func (s *Service) ProbeItem(ctx context.Context, itemID int64) (*ProbeResult, er
 	if err != nil {
 		return nil, err
 	}
+	defer ic.close()
 	if s.opts.Prober == nil {
 		return &ProbeResult{
 			ItemID:         itemID,

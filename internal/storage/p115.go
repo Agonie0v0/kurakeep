@@ -215,16 +215,7 @@ func (c *P115Client) ListDir(ctx context.Context, dirID string) ([]Entry, error)
 			if isDir {
 				id = f.CategoryId
 			}
-			stamp := f.UpdatedTime
-			if stamp == "" {
-				stamp = f.ModifiedTime
-			}
-			mtime, err := strconv.ParseInt(stamp, 10, 64)
-			if err != nil {
-				if ts, err := time.ParseInLocation("2006-01-02 15:04", stamp, time.FixedZone("CST", 8*60*60)); err == nil {
-					mtime = ts.Unix()
-				}
-			}
+			mtime := parse115Stamp(f.UpdatedTime, f.ModifiedTime)
 			entries = append(entries, Entry{ID: id, Name: f.Name, IsDir: isDir, Size: f.Size.Int64(), Mtime: mtime})
 		}
 		if len(entries) >= spec.Result.Count {
@@ -566,8 +557,11 @@ func (c *P115Client) UploadFile(ctx context.Context, parentDirID, fileName strin
 		return "", &StopRunError{Message: "上传文件名不能为空"}
 	}
 	size := int64(len(data))
-	if size == 0 || size > llapi.UploadMaxSizeSample {
-		return "", &StopRunError{Message: "115 上传文件大小无效"}
+	if size == 0 {
+		return "", errors.New("115 上传文件大小无效: 文件为空")
+	}
+	if size > llapi.UploadMaxSizeSample {
+		return "", fmt.Errorf("115 小文件直传超出单文件上限 (%d > %d): %s", size, llapi.UploadMaxSizeSample, fileName)
 	}
 
 	if err := pacer.Act(ctx, "上传文件: "+fileName); err != nil {
@@ -659,6 +653,199 @@ func is115ExistError(err error) bool {
 }
 
 var _ FileReplaceClient = (*P115Client)(nil)
+var _ SafeDeleteClient = (*P115Client)(nil)
+
+func parse115Stamp(updated, modified string) int64 {
+	stamp := strings.TrimSpace(updated)
+	if stamp == "" {
+		stamp = strings.TrimSpace(modified)
+	}
+	if stamp == "" {
+		return 0
+	}
+	if mtime, err := strconv.ParseInt(stamp, 10, 64); err == nil {
+		return mtime
+	}
+	if ts, err := time.ParseInLocation("2006-01-02 15:04", stamp, time.FixedZone("CST", 8*60*60)); err == nil {
+		return ts.Unix()
+	}
+	return 0
+}
+
+// StatObject fetches live entry metadata, parent directory ID, and optional hash (e.g. "sha1:...") for a 115 object.
+func (c *P115Client) StatObject(ctx context.Context, id string) (Entry, string, string, error) {
+	if err := checkContextCanceled(ctx); err != nil {
+		return Entry{}, "", "", err
+	}
+	if c == nil || c.cred == nil {
+		return Entry{}, "", "", &StopRunError{Message: "115 客户端未初始化"}
+	}
+	targetID := strings.TrimSpace(id)
+	if targetID == "" {
+		return Entry{}, "", "", wrapNotFoundError("115 目标 ID 不能为空", eerrors.ErrNotExist)
+	}
+	if !isAllDigits(targetID) {
+		resolved, err := c.ResolveDir(ctx, targetID)
+		if err != nil {
+			return Entry{}, "", "", err
+		}
+		targetID = resolved
+	}
+	spec := (&llapi.FileGetSpec{}).Init(targetID)
+	err := c.exec(ctx, func() error {
+		return c.agent.LowlevelClient().CallApi(spec, c.http.ctx)
+	})
+	if err != nil {
+		return Entry{}, "", "", wrapCloudOpError("获取 115 对象属性失败: "+targetID, err)
+	}
+	if len(spec.Result) == 0 || spec.Result[0] == nil {
+		return Entry{}, "", "", wrapNotFoundError("115 目标不存在: "+targetID, eerrors.ErrNotExist)
+	}
+	f := spec.Result[0]
+	isDir := f.FileId == ""
+	entryID, parentID := f.FileId, f.CategoryId
+	if isDir {
+		entryID = f.CategoryId
+		parentID = f.ParentId
+	}
+	if entryID == "" {
+		entryID = targetID
+	}
+	var hash string
+	if sha1Hex := strings.ToLower(strings.TrimSpace(f.Sha1)); sha1Hex != "" {
+		hash = "sha1:" + sha1Hex
+	}
+	return Entry{
+		ID:    entryID,
+		Name:  f.Name,
+		IsDir: isDir,
+		Size:  f.Size.Int64(),
+		Mtime: parse115Stamp(f.UpdatedTime, f.ModifiedTime),
+	}, parentID, hash, nil
+}
+
+// DeleteFile removes exactly one non-directory file on 115 after verifying its object type.
+func (c *P115Client) DeleteFile(ctx context.Context, id string, pacer *Pacer, what string) error {
+	if err := checkContextCanceled(ctx); err != nil {
+		return err
+	}
+	if c == nil || c.cred == nil {
+		return &StopRunError{Message: "115 客户端未初始化"}
+	}
+	targetID := strings.TrimSpace(id)
+	if targetID == "" || targetID == "/" || targetID == "0" {
+		return &StopRunError{Message: "拒绝删除 115 根目录或空目标"}
+	}
+	ent, _, _, err := c.StatObject(ctx, targetID)
+	if err != nil {
+		return err
+	}
+	if ent.ID == "0" {
+		return &StopRunError{Message: "拒绝删除 115 根目录"}
+	}
+	if ent.IsDir {
+		return fmt.Errorf("115 删除文件失败 (%s): %w", ent.ID, ErrIsDirectory)
+	}
+	label := strings.TrimSpace(what)
+	if label == "" {
+		label = "删除文件: " + targetID
+		if ent.Name != "" {
+			label = "删除文件: " + ent.Name
+		}
+	}
+	if err := pacer.Act(ctx, label); err != nil {
+		return err
+	}
+	if pacer != nil && pacer.DryRun {
+		return nil
+	}
+	if pacer != nil && (pacer.DelayMin > 0 || pacer.DelayMax > 0) {
+		current, _, _, cerr := c.StatObject(ctx, ent.ID)
+		if cerr != nil {
+			return cerr
+		}
+		if current.IsDir {
+			return fmt.Errorf("115 删除文件失败 (%s): %w", ent.ID, ErrIsDirectory)
+		}
+	}
+	err = c.exec(ctx, func() error {
+		return c.agent.FileDelete([]string{ent.ID})
+	})
+	if err != nil {
+		return wrapCloudOpError("115 删除文件失败", err)
+	}
+	return nil
+}
+
+// DeleteEmptyDir removes a 115 directory only after verifying it exists, is not the root CID, and is empty.
+func (c *P115Client) DeleteEmptyDir(ctx context.Context, id string, pacer *Pacer, what string) error {
+	if err := checkContextCanceled(ctx); err != nil {
+		return err
+	}
+	if c == nil || c.cred == nil {
+		return &StopRunError{Message: "115 客户端未初始化"}
+	}
+	targetID := strings.TrimSpace(id)
+	if targetID == "" || targetID == "/" || targetID == "0" {
+		return &StopRunError{Message: "拒绝删除 115 根目录"}
+	}
+	if !isAllDigits(targetID) {
+		resolved, err := c.ResolveDir(ctx, targetID)
+		if err != nil {
+			return err
+		}
+		targetID = resolved
+	}
+	if targetID == "" || targetID == "0" {
+		return &StopRunError{Message: "拒绝删除 115 根目录"}
+	}
+	ent, _, _, err := c.StatObject(ctx, targetID)
+	if err != nil {
+		return err
+	}
+	if ent.ID == "0" {
+		return &StopRunError{Message: "拒绝删除 115 根目录"}
+	}
+	if !ent.IsDir {
+		return fmt.Errorf("115 删除目录失败 (%s): %w", targetID, ErrNotDirectory)
+	}
+	entries, err := c.ListDir(ctx, ent.ID)
+	if err != nil {
+		return err
+	}
+	if len(entries) > 0 {
+		return fmt.Errorf("115 删除目录失败 (%s): %w", ent.ID, ErrDirNotEmpty)
+	}
+	label := strings.TrimSpace(what)
+	if label == "" {
+		label = "删除空目录: " + ent.ID
+		if ent.Name != "" {
+			label = "删除空目录: " + ent.Name
+		}
+	}
+	if err := pacer.Act(ctx, label); err != nil {
+		return err
+	}
+	if pacer != nil && pacer.DryRun {
+		return nil
+	}
+	if pacer != nil && (pacer.DelayMin > 0 || pacer.DelayMax > 0) {
+		entries, err = c.ListDir(ctx, ent.ID)
+		if err != nil {
+			return err
+		}
+		if len(entries) > 0 {
+			return fmt.Errorf("115 删除目录失败 (%s): %w", ent.ID, ErrDirNotEmpty)
+		}
+	}
+	err = c.exec(ctx, func() error {
+		return c.agent.FileDelete([]string{ent.ID})
+	})
+	if err != nil {
+		return wrapCloudOpError("115 删除目录失败", err)
+	}
+	return nil
+}
 
 // ReplaceFile applies an OverwritePolicy to a generated file. With "overwrite" the existing file is first renamed to
 // ".kk_bak_<ts>_<name>", the new one uploaded and verified, and the backup deleted; any failure restores the original

@@ -18,16 +18,61 @@ const (
 	// IdentityContentHash: every file the plan moves has a full-content "sha256:" fingerprint, so Execute/Restore
 	// detect any content change (including a 1-byte middle mutation with preserved size and mtime).
 	IdentityContentHash = "content_sha256"
-	// IdentityMetadata: at least one moved file can only be verified by storage ID + size + mtime (backend cannot
-	// hash cheaply). Fine for user-confirmed replacements, not sufficient for unattended auto-replace.
+	// IdentityRemoteLocked: remote backend (115/CD2) where every moved file is locked by StorageFileID + Size + Mtime
+	// (plus optional remote digest when exposed by the backend). Sufficient for legitimate auto-replacement.
+	IdentityRemoteLocked = "remote_id_size_mtime"
+	// IdentityMetadata: at least one moved file lacks a full lock (e.g. missing Mtime/Size/FileID on remote, or
+	// missing SHA-256 on local OSPathResolver). Fine for manual review, not sufficient for unattended auto-replace.
 	IdentityMetadata = "size_mtime"
 	// IdentityNone: no storage client was available at Preview time; nothing was verified live.
 	IdentityNone = "none"
 )
 
+type remoteStatClient interface {
+	StatObject(ctx context.Context, id string) (storage.Entry, string, string, error)
+}
+
+func isOSPathResolverClient(c storage.Client) bool {
+	_, ok := c.(storage.OSPathResolver)
+	return ok
+}
+
+func isHexString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+func isRemoteDigest(fp string) bool {
+	fp = strings.TrimSpace(fp)
+	if storage.IsContentHash(fp) {
+		return true
+	}
+	if strings.HasPrefix(fp, "sha1:") && len(fp) == len("sha1:")+40 {
+		return isHexString(fp[len("sha1:"):])
+	}
+	if strings.HasPrefix(fp, "md5:") && len(fp) == len("md5:")+32 {
+		return isHexString(fp[len("md5:"):])
+	}
+	return false
+}
+
+func remoteDigest(ctx context.Context, client storage.Client, fileID string) string {
+	if sc, ok := client.(remoteStatClient); ok && strings.TrimSpace(fileID) != "" {
+		if _, _, hash, err := sc.StatObject(ctx, fileID); err == nil && isRemoteDigest(hash) {
+			return strings.ToLower(strings.TrimSpace(hash))
+		}
+	}
+	return ""
+}
+
 // contentHash returns the full-file "sha256:<hex>" content hash of fileID. Only local-filesystem-backed clients
-// (storage.OSPathResolver) are hashed: remote backends would require downloading the whole video, so they report
-// storage.ErrContentHashUnsupported and callers fall back to ID + size + mtime identity.
+// (storage.OSPathResolver) compute SHA-256 directly; remote backends expose available digests via StatObject or
+// use StorageFileID + Size + Mtime identity locking.
 func contentHash(ctx context.Context, client storage.Client, fileID string) (string, error) {
 	if client == nil || strings.TrimSpace(fileID) == "" {
 		return "", storage.ErrContentHashUnsupported
@@ -105,17 +150,30 @@ func legacyQuickFingerprint(ctx context.Context, client storage.Client, fileID s
 
 // planIdentityConfidence derives Plan.IdentityConfidence from the moving steps (recycle/install)
 // as well as incoming videos already residing in the target directory (ActionKeep).
-func planIdentityConfidence(hasClient bool, steps []Step) string {
-	if !hasClient {
+func planIdentityConfidence(client storage.Client, steps []Step) string {
+	if client == nil {
 		return IdentityNone
 	}
+	_, isLocal := client.(storage.OSPathResolver)
+	allSHA256 := true
+	allRemoteLocked := true
 	for _, st := range steps {
 		if st.Action != ActionRecycle && st.Action != ActionInstall && !(st.Action == ActionKeep && st.Kind == KindVideo) {
 			continue
 		}
 		if !storage.IsContentHash(st.Fingerprint) {
-			return IdentityMetadata
+			allSHA256 = false
+		}
+		id := strings.TrimSpace(firstNonEmpty(st.StorageFileID, st.FileID))
+		if id == "" || st.Size <= 0 || st.Mtime <= 0 {
+			allRemoteLocked = false
 		}
 	}
-	return IdentityContentHash
+	if allSHA256 {
+		return IdentityContentHash
+	}
+	if !isLocal && allRemoteLocked {
+		return IdentityRemoteLocked
+	}
+	return IdentityMetadata
 }

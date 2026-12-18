@@ -3,11 +3,14 @@ package library
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
+	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,6 +25,8 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
+const maxArtworkReadBytes int64 = 50 << 20
+
 // ArtworkActionResult reports the files updated and cached by an artwork mutation.
 type ArtworkActionResult struct {
 	ItemID    int64    `json:"item_id"`
@@ -30,16 +35,29 @@ type ArtworkActionResult struct {
 	CacheFile string   `json:"cache_file,omitempty"`
 }
 
-// GetArtworkBytes retrieves image/trailer bytes for kind ("poster", "thumb", "fanart", "extrafanart", "trailer", "nfo").
+// GetArtworkBytes retrieves image/trailer bytes for kind ("poster", "thumb", "fanart", "extrafanart/<name>", "trailer", "nfo").
 func (s *Service) GetArtworkBytes(ctx context.Context, itemID int64, kind string) ([]byte, string, error) {
+	if strings.ContainsRune(kind, '\x00') {
+		return nil, "", fmt.Errorf("%w: invalid artwork kind", ErrInvalidArgument)
+	}
+	trimmedKind := strings.TrimSpace(kind)
+	if trimmedKind == "" {
+		trimmedKind = "poster"
+	}
+	normKind, extraBase, err := normalizeArtworkKind(trimmedKind)
+	if err != nil {
+		return nil, "", err
+	}
+	candidates, err := candidateFilenamesForKind(normKind)
+	if err != nil {
+		return nil, "", err
+	}
+
 	ic, err := s.itemCtx(ctx, itemID)
 	if err != nil {
 		return nil, "", err
 	}
-	normKind := strings.ToLower(strings.TrimSpace(kind))
-	if normKind == "" {
-		normKind = "poster"
-	}
+	defer ic.close()
 
 	// 1. Check WebUI cache for poster / fanart.
 	if s.cover != nil {
@@ -60,53 +78,106 @@ func (s *Service) GetArtworkBytes(ctx context.Context, itemID int64, kind string
 		}
 	}
 
-	// 2. Check local_strm / metadata_dir directories.
-	candidates := candidateFilenamesForKind(normKind)
+	// 2. Check local_strm / metadata_dir directories with strict symlink containment and size limits.
 	if normKind == "nfo" {
 		if nfoName := s.nfoFileNameForItem(ctx, ic); nfoName != "" && !strings.EqualFold(nfoName, "movie.nfo") {
 			candidates = []string{nfoName}
 		}
 	}
-	for _, root := range []string{ic.cfg.Cover.LocalStrmRoot, ic.cfg.Artwork.MetadataRoot} {
-		if strings.TrimSpace(root) == "" || ic.relDir == "" {
+	artCfg := effectiveArtworkConfig(ic.cfg, ic.item.CategoryID)
+	localRoots := uniqueStrings([]string{ic.cfg.Cover.LocalStrmRoot, ic.cfg.Artwork.MetadataRoot, artCfg.MetadataRoot})
+	for _, root := range localRoots {
+		if ic.relDir == "" {
 			continue
 		}
 		if dir, derr := cover.ResolveLocalStrmDir(root, ic.relDir); derr == nil {
 			for _, name := range candidates {
-				if data, rerr := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name))); rerr == nil && len(data) > 0 {
+				candPath := filepath.Join(dir, filepath.FromSlash(name))
+				data, rerr := readContainedFile(root, candPath, maxArtworkReadBytes)
+				if rerr == nil && len(data) > 0 {
 					return data, detectContentType(data, name), nil
+				}
+				if errors.Is(rerr, ErrInvalidArgument) {
+					return nil, "", rerr
 				}
 			}
 		}
 	}
 
 	// 3. Check recorded media_assets & storage directory.
+	allowedAssetRoots := append([]string(nil), localRoots...)
+	if isLocalStorage(ic.client) {
+		if ic.item.TargetDir != "" {
+			allowedAssetRoots = append(allowedAssetRoots, filepath.FromSlash(ic.item.TargetDir))
+		}
+		if ic.root != nil && ic.root.RootPath != "" {
+			allowedAssetRoots = append(allowedAssetRoots, filepath.FromSlash(ic.root.RootPath))
+		}
+		if ic.cfg.LocalRoot != "" {
+			allowedAssetRoots = append(allowedAssetRoots, filepath.FromSlash(ic.cfg.LocalRoot))
+		}
+	}
 	assets, _ := s.db.ListMediaAssets(ctx, itemID)
-	if acc, ok := ic.client.(storage.FileAccessClient); ok && acc != nil {
-		dlOpts := downloadOptsFromConfig(ic.cfg)
-		for _, a := range assets {
-			if strings.EqualFold(a.Kind, normKind) && a.Status == "present" {
-				if a.CloudFileID != "" {
-					if data, derr := acc.DownloadBytes(ctx, a.CloudFileID, 50<<20, dlOpts); derr == nil && len(data) > 0 {
-						return data, detectContentType(data, a.AssetKey), nil
-					}
-				}
-				if a.LocalPath != "" {
-					if data, rerr := os.ReadFile(a.LocalPath); rerr == nil && len(data) > 0 {
-						return data, detectContentType(data, a.AssetKey), nil
-					}
-				}
+	acc, hasAcc := ic.client.(storage.FileAccessClient)
+	dlOpts := downloadOptsFromConfig(ic.cfg)
+	for _, a := range assets {
+		matched := false
+		if extraBase != "" {
+			matched = strings.EqualFold(a.Kind, "extrafanart") && strings.EqualFold(a.AssetKey, extraBase)
+		} else {
+			matched = strings.EqualFold(a.Kind, normKind)
+		}
+		if !matched || a.Status != "present" {
+			continue
+		}
+		if a.CloudFileID != "" && hasAcc && acc != nil {
+			if data, derr := acc.DownloadBytes(ctx, a.CloudFileID, maxArtworkReadBytes, dlOpts); derr == nil && len(data) > 0 {
+				return data, detectContentType(data, a.AssetKey), nil
 			}
 		}
-		if ic.item.TargetDirID != "" {
-			if entries, lerr := ic.client.ListDir(ctx, ic.item.TargetDirID); lerr == nil {
+		if a.LocalPath != "" {
+			localCand := filepath.FromSlash(a.LocalPath)
+			var sizeErr error
+			for _, root := range allowedAssetRoots {
+				data, rerr := readContainedFile(root, localCand, maxArtworkReadBytes)
+				if rerr == nil && len(data) > 0 {
+					return data, detectContentType(data, a.AssetKey), nil
+				}
+				if errors.Is(rerr, ErrInvalidArgument) && sizeErr == nil {
+					sizeErr = rerr
+				}
+			}
+			if sizeErr != nil {
+				return nil, "", sizeErr
+			}
+		}
+	}
+
+	if hasAcc && acc != nil && ic.item.TargetDirID != "" {
+		if entries, lerr := ic.client.ListDir(ctx, ic.item.TargetDirID); lerr == nil {
+			if extraBase != "" {
+				for _, e := range entries {
+					if !e.IsDir || !strings.EqualFold(e.Name, "extrafanart") {
+						continue
+					}
+					if subEntries, serr := ic.client.ListDir(ctx, e.ID); serr == nil {
+						for _, se := range subEntries {
+							if !se.IsDir && strings.EqualFold(se.Name, extraBase) {
+								if data, derr := acc.DownloadBytes(ctx, se.ID, maxArtworkReadBytes, dlOpts); derr == nil && len(data) > 0 {
+									return data, detectContentType(data, se.Name), nil
+								}
+							}
+						}
+					}
+				}
+			} else {
 				for _, e := range entries {
 					if e.IsDir {
 						continue
 					}
 					for _, cand := range candidates {
 						if strings.EqualFold(e.Name, cand) {
-							if data, derr := acc.DownloadBytes(ctx, e.ID, 50<<20, dlOpts); derr == nil && len(data) > 0 {
+							if data, derr := acc.DownloadBytes(ctx, e.ID, maxArtworkReadBytes, dlOpts); derr == nil && len(data) > 0 {
 								return data, detectContentType(data, e.Name), nil
 							}
 						}
@@ -119,72 +190,245 @@ func (s *Service) GetArtworkBytes(ctx context.Context, itemID int64, kind string
 	return nil, "", fmt.Errorf("%w: artwork %q for item %d", ErrNotFound, normKind, itemID)
 }
 
-func candidateFilenamesForKind(kind string) []string {
-	switch kind {
+func isCleanArtworkBaseName(base string) bool {
+	if base == "" || base == "." || base == ".." || strings.TrimSpace(base) != base {
+		return false
+	}
+	if strings.ContainsAny(base, `/\:*?"<>|`+"\x00") || strings.Contains(base, "..") {
+		return false
+	}
+	if filepath.Base(base) != base || path.Base(base) != base {
+		return false
+	}
+	for _, r := range base {
+		if r < 0x20 {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeArtworkKind(kind string) (string, string, error) {
+	if strings.ContainsRune(kind, '\x00') {
+		return "", "", fmt.Errorf("%w: invalid artwork kind", ErrInvalidArgument)
+	}
+	trimmed := strings.TrimSpace(kind)
+	if trimmed == "" || strings.Contains(trimmed, `\`) || strings.Contains(trimmed, "..") {
+		return "", "", fmt.Errorf("%w: invalid artwork kind %q", ErrInvalidArgument, kind)
+	}
+	for _, r := range trimmed {
+		if r < 0x20 {
+			return "", "", fmt.Errorf("%w: invalid artwork kind %q", ErrInvalidArgument, kind)
+		}
+	}
+	lower := strings.ToLower(trimmed)
+	switch lower {
+	case "poster", "thumb", "fanart", "trailer", "nfo":
+		return lower, "", nil
+	}
+	if strings.HasPrefix(lower, "extrafanart/") {
+		base := trimmed[len("extrafanart/"):]
+		if !isCleanArtworkBaseName(base) {
+			return "", "", fmt.Errorf("%w: invalid extrafanart filename %q", ErrInvalidArgument, kind)
+		}
+		return "extrafanart/" + base, base, nil
+	}
+	return "", "", fmt.Errorf("%w: unsupported artwork kind %q", ErrInvalidArgument, kind)
+}
+
+func candidateFilenamesForKind(kind string) ([]string, error) {
+	normKind, extraBase, err := normalizeArtworkKind(kind)
+	if err != nil {
+		return nil, err
+	}
+	switch normKind {
 	case "poster":
-		return []string{"poster.jpg", "poster.jpeg", "poster.png"}
+		return []string{"poster.jpg", "poster.jpeg", "poster.png"}, nil
 	case "thumb":
-		return []string{"thumb.jpg", "thumb.jpeg", "thumb.png"}
+		return []string{"thumb.jpg", "thumb.jpeg", "thumb.png"}, nil
 	case "fanart":
-		return []string{"fanart.jpg", "fanart.jpeg", "fanart.png"}
+		return []string{"fanart.jpg", "fanart.jpeg", "fanart.png"}, nil
 	case "trailer":
-		return []string{"trailer.mp4", "trailer.mkv", "trailer.webm"}
+		return []string{"trailer.mp4", "trailer.mkv", "trailer.webm"}, nil
 	case "nfo":
-		return []string{"movie.nfo"}
+		return []string{"movie.nfo"}, nil
 	default:
-		return []string{kind}
+		if extraBase != "" {
+			return []string{"extrafanart/" + extraBase}, nil
+		}
+		return nil, fmt.Errorf("%w: unsupported artwork kind %q", ErrInvalidArgument, kind)
 	}
 }
 
+func readContainedFile(rootDir, candidatePath string, maxBytes int64) ([]byte, error) {
+	if strings.TrimSpace(rootDir) == "" || strings.TrimSpace(candidatePath) == "" {
+		return nil, os.ErrNotExist
+	}
+	realRoot, err := filepath.EvalSymlinks(rootDir)
+	if err != nil {
+		return nil, err
+	}
+	realTarget, err := filepath.EvalSymlinks(candidatePath)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(realRoot, realTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return nil, fmt.Errorf("%w: artwork path escapes allowed directory", ErrInvalidArgument)
+	}
+	f, err := os.Open(realTarget)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if st.IsDir() {
+		return nil, os.ErrNotExist
+	}
+	if maxBytes > 0 && st.Size() > maxBytes {
+		return nil, fmt.Errorf("%w: artwork exceeds %d bytes", ErrInvalidArgument, maxBytes)
+	}
+	var reader io.Reader = f
+	if maxBytes > 0 {
+		reader = io.LimitReader(f, maxBytes+1)
+	}
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, err
+	}
+	if maxBytes > 0 && int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("%w: artwork exceeds %d bytes", ErrInvalidArgument, maxBytes)
+	}
+	return data, nil
+}
+
+func isSVGPayload(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	head := data
+	if len(head) > 2048 {
+		head = head[:2048]
+	}
+	s := strings.TrimPrefix(string(head), "\xef\xbb\xbf")
+	s = strings.ToLower(strings.TrimSpace(s))
+	if strings.HasPrefix(s, "<svg") {
+		return true
+	}
+	svgIdx := strings.Index(s, "<svg")
+	if svgIdx < 0 {
+		return false
+	}
+	movieIdx := strings.Index(s, "<movie")
+	return movieIdx < 0 || svgIdx < movieIdx
+}
+
 func detectContentType(data []byte, name string) string {
-	lower := strings.ToLower(name)
-	switch {
-	case strings.HasSuffix(lower, ".nfo"), strings.HasSuffix(lower, ".xml"):
-		return "application/xml; charset=utf-8"
-	case strings.HasSuffix(lower, ".mp4"):
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, dangerousExt := range []string{".html", ".htm", ".xhtml", ".svg", ".svgz", ".js", ".mjs", ".css"} {
+		if strings.HasSuffix(lower, dangerousExt) {
+			return "application/octet-stream"
+		}
+	}
+
+	sniffed := ""
+	if len(data) > 0 {
+		sniffed = strings.ToLower(strings.TrimSpace(strings.Split(http.DetectContentType(data), ";")[0]))
+	}
+	if sniffed == "text/html" || isSVGPayload(data) {
+		return "application/octet-stream"
+	}
+
+	switch sniffed {
+	case "image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp":
+		return sniffed
+	case "video/mp4", "video/webm":
+		return sniffed
+	}
+
+	switch sniffTrailerExt(data) {
+	case ".mp4":
 		return "video/mp4"
-	case strings.HasSuffix(lower, ".webm"):
+	case ".webm":
 		return "video/webm"
-	case strings.HasSuffix(lower, ".mkv"):
+	case ".mkv":
 		return "video/x-matroska"
 	}
-	if len(data) > 0 {
-		return http.DetectContentType(data)
+
+	if strings.HasSuffix(lower, ".nfo") || strings.HasSuffix(lower, ".xml") {
+		return "application/xml"
 	}
 	return "application/octet-stream"
 }
 
 // ManualCropPoster crops poster artwork at (x, y, w, h), re-renders poster.jpg + thumb.jpg + cache,
 // and delivers safely via FileReplaceClient with overwrite policy.
-func (s *Service) ManualCropPoster(ctx context.Context, itemID int64, x, y, w, h int) (*ArtworkActionResult, error) {
+// When optional source is "fanart" or "poster", cropping strictly uses that artwork source without falling back.
+func (s *Service) ManualCropPoster(ctx context.Context, itemID int64, x, y, w, h int, source ...string) (*ArtworkActionResult, error) {
+	if len(source) > 1 {
+		return nil, fmt.Errorf("%w: unexpected crop source arguments", ErrInvalidArgument)
+	}
+	srcKind := ""
+	if len(source) == 1 {
+		srcKind = strings.ToLower(strings.TrimSpace(source[0]))
+	}
+	switch srcKind {
+	case "", "fanart", "poster":
+	default:
+		return nil, fmt.Errorf("%w: unsupported crop source %q", ErrInvalidArgument, srcKind)
+	}
+	if x < 0 || y < 0 || w <= 0 || h <= 0 {
+		return nil, fmt.Errorf("%w: invalid crop coordinates (%d,%d,%d,%d)", ErrInvalidArgument, x, y, w, h)
+	}
+
 	ic, err := s.itemCtx(ctx, itemID)
 	if err != nil {
 		return nil, err
 	}
-
-	var (
-		posterBytes []byte
-		fanartBytes []byte
-	)
-	if b, _, perr := s.GetArtworkBytes(ctx, itemID, "poster"); perr == nil {
-		posterBytes = b
-	}
-	if b, _, ferr := s.GetArtworkBytes(ctx, itemID, "fanart"); ferr == nil {
-		fanartBytes = b
-	}
+	defer ic.close()
 
 	var (
 		posterImg image.Image
 		fanartImg image.Image
+		srcImg    image.Image
 	)
-	if len(posterBytes) > 0 {
-		posterImg, _ = decodeArtworkImage(posterBytes)
-	}
-	if len(fanartBytes) > 0 {
-		fanartImg, _ = decodeArtworkImage(fanartBytes)
+	switch srcKind {
+	case "fanart":
+		b, _, ferr := s.GetArtworkBytes(ctx, itemID, "fanart")
+		if ferr != nil {
+			return nil, ferr
+		}
+		fanartImg, err = decodeArtworkImage(b)
+		if err != nil {
+			return nil, err
+		}
+		srcImg = fanartImg
+	case "poster":
+		b, _, perr := s.GetArtworkBytes(ctx, itemID, "poster")
+		if perr != nil {
+			return nil, perr
+		}
+		posterImg, err = decodeArtworkImage(b)
+		if err != nil {
+			return nil, err
+		}
+		srcImg = posterImg
+		if fb, _, ferr := s.GetArtworkBytes(ctx, itemID, "fanart"); ferr == nil {
+			fanartImg, _ = decodeArtworkImage(fb)
+		}
+	default:
+		if b, _, perr := s.GetArtworkBytes(ctx, itemID, "poster"); perr == nil {
+			posterImg, _ = decodeArtworkImage(b)
+		}
+		if b, _, ferr := s.GetArtworkBytes(ctx, itemID, "fanart"); ferr == nil {
+			fanartImg, _ = decodeArtworkImage(b)
+		}
+		srcImg = chooseCropSource(posterImg, fanartImg, x, y, w, h)
 	}
 
-	srcImg := chooseCropSource(posterImg, fanartImg, x, y, w, h)
 	if srcImg == nil {
 		return nil, fmt.Errorf("%w: no source artwork available for crop", ErrNotFound)
 	}
@@ -269,6 +513,7 @@ func (s *Service) ApplyWatermarks(ctx context.Context, itemID int64, badges []st
 	if err != nil {
 		return nil, err
 	}
+	defer ic.close()
 	art := effectiveArtworkConfig(ic.cfg, ic.item.CategoryID)
 	if len(badges) == 0 {
 		badges = badgesForItem(ic.item, art.WatermarkBadges)
@@ -339,6 +584,7 @@ func (s *Service) UploadArtwork(ctx context.Context, itemID int64, kind string, 
 	if err != nil {
 		return nil, err
 	}
+	defer ic.close()
 	normKind := strings.ToLower(strings.TrimSpace(kind))
 	art := effectiveArtworkConfig(ic.cfg, ic.item.CategoryID)
 	out := &ArtworkActionResult{ItemID: itemID}

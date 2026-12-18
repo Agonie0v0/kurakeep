@@ -56,19 +56,27 @@ type Doer interface {
 	Do(req *http.Request) (*http.Response, error)
 }
 
+// RequestGate optionally paces/limits outgoing HTTP requests inside a sandboxed provider.
+type RequestGate interface {
+	Acquire(ctx context.Context) (release func(), err error)
+}
+
 // Options configures a provider instance. Every provider honours BaseURL and HTTP so that
 // tests can point it at an httptest.Server serving fixtures.
 type Options struct {
-	BaseURL   string            // overrides the provider default site root
-	HTTP      Doer              // nil -> http.Client with 20s timeout
-	UserAgent string            // overrides DefaultUserAgent
-	Cookie    string            // raw Cookie header
-	Headers   map[string]string // extra static headers
-	APIKey    string            // API key / token (DMM api_id, TPDB, StashDB, ...)
-	APISecret string            // secondary secret (e.g. DMM affiliate_id)
-	Language  string            // preferred language hint (ja, zh, en)
-	MaxBytes  int64             // response cap; <=0 -> DefaultMaxBytes
-	Extra     map[string]string // provider specific knobs
+	BaseURL    string            // overrides the provider default site root
+	HTTP       Doer              // nil -> http.Client with 20s timeout
+	Governor   RequestGate       // optional concurrency/rate-limit gate inherited from engine
+	ProxyURL   string            // optional http/https/socks5 proxy URL
+	TimeoutSec int               // optional per-request timeout hint
+	UserAgent  string            // overrides DefaultUserAgent
+	Cookie     string            // raw Cookie header
+	Headers    map[string]string // extra static headers
+	APIKey     string            // API key / token (DMM api_id, TPDB, StashDB, ...)
+	APISecret  string            // secondary secret (e.g. DMM affiliate_id)
+	Language   string            // preferred language hint (ja, zh, en)
+	MaxBytes   int64             // response cap; <=0 -> DefaultMaxBytes
+	Extra      map[string]string // provider specific knobs
 }
 
 // Provider is one scraping source.
@@ -262,6 +270,39 @@ func (b *Base) URL(pathOrURL string) string {
 // Abs resolves ref (possibly relative or protocol-relative) against the site root.
 func (b *Base) Abs(ref string) string { return AbsURL(b.Root, ref) }
 
+func redactRequestURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return "<url>"
+	}
+	return u.Scheme + "://" + u.Host + u.Path
+}
+
+func (b *Base) scrubSecretString(s string) string {
+	if s == "" {
+		return s
+	}
+	for _, secret := range []string{b.Opts.APIKey, b.Opts.APISecret, b.Opts.Cookie} {
+		if len(secret) >= 3 {
+			s = strings.ReplaceAll(s, secret, "***")
+			if esc := url.QueryEscape(secret); esc != "" && esc != secret {
+				s = strings.ReplaceAll(s, esc, "***")
+			}
+		}
+	}
+	if p := strings.TrimSpace(b.Opts.ProxyURL); p != "" {
+		if pu, err := url.Parse(p); err == nil && pu.User != nil {
+			s = strings.ReplaceAll(s, pu.String(), pu.Redacted())
+			s = strings.ReplaceAll(s, pu.User.String()+"@", "***@")
+			if pw, ok := pu.User.Password(); ok && pw != "" {
+				s = strings.ReplaceAll(s, pw, "***")
+				s = strings.ReplaceAll(s, url.QueryEscape(pw), "***")
+			}
+		}
+	}
+	return s
+}
+
 // Fetch performs a request with provider defaults (UA, cookie, headers) applied.
 func (b *Base) Fetch(ctx context.Context, method, rawURL string, body []byte, headers map[string]string) (*Response, error) {
 	var rd io.Reader
@@ -270,7 +311,7 @@ func (b *Base) Fetch(ctx context.Context, method, rawURL string, body []byte, he
 	}
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, rd)
 	if err != nil {
-		return nil, err
+		return nil, errors.New(b.scrubSecretString(err.Error()))
 	}
 	ua := b.Opts.UserAgent
 	if ua == "" {
@@ -288,9 +329,14 @@ func (b *Base) Fetch(ctx context.Context, method, rawURL string, body []byte, he
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
+	safeRawURL := b.scrubSecretString(redactRequestURL(rawURL))
 	resp, err := b.Opts.HTTP.Do(req)
 	if err != nil {
-		return nil, err
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			return nil, fmt.Errorf("%s %s: %s", b.ProviderName, safeRawURL, b.scrubSecretString(ue.Err.Error()))
+		}
+		return nil, errors.New(b.scrubSecretString(err.Error()))
 	}
 	defer resp.Body.Close()
 	limit := b.Opts.MaxBytes
@@ -307,14 +353,14 @@ func (b *Base) Fetch(ctx context.Context, method, rawURL string, body []byte, he
 	}
 	out := &Response{Status: resp.StatusCode, URL: final, Header: resp.Header, Body: data}
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
-		return out, fmt.Errorf("%s %s: %w", b.ProviderName, rawURL, metadata.ErrNotFound)
+		return out, fmt.Errorf("%s %s: %w", b.ProviderName, safeRawURL, metadata.ErrNotFound)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		snip := strings.TrimSpace(string(data))
 		if len(snip) > 160 {
 			snip = snip[:160]
 		}
-		return out, &HTTPError{Status: resp.StatusCode, URL: rawURL, Snippet: snip}
+		return out, &HTTPError{Status: resp.StatusCode, URL: safeRawURL, Snippet: b.scrubSecretString(snip)}
 	}
 	return out, nil
 }

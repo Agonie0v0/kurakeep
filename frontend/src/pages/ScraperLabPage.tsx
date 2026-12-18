@@ -5,48 +5,23 @@ import {
   ArtCover,
   Cluster,
   InlineRow,
-  PageHeader,
   Panel,
-  SectionTabs,
   Segmented,
   Stack,
 } from '../components/ui';
 import { ApiError, api, resolveScrapeImageUrl } from '../lib/api';
 import { usePrivacyMode } from '../lib/theme';
+import { safeExternalHref } from '../lib/url';
 import type {
   FieldTrace,
-  LabTabId,
   Movie,
   NavPage,
   ProviderTrace,
   ScraperMovieResponse,
   ScraperProviderItem,
   SearchCandidate,
-  WordsConfig,
 } from '../types/api';
-import { AliasesTab } from './rules/AliasesTab';
-import { ReplayTab } from './rules/ReplayTab';
-import { NamingRulesTab } from './sandbox/NamingRulesTab';
-import { SandboxTestTab } from './sandbox/SandboxTestTab';
 import '../styles/stitch-media-sandbox.css';
-
-export type ScraperLabSubRoute = LabTabId;
-export type ScraperLabTab = LabTabId | 'rules';
-
-export interface ScraperLabPageProps {
-  activeTab?: LabTabId;
-  subRoute?: ScraperLabSubRoute;
-  initialTab?: ScraperLabTab;
-  draftWords?: WordsConfig | null;
-  onWordsDraftChange?: (words: WordsConfig | null) => void;
-  onTabChange?: (tab: LabTabId) => void;
-  onNavigate?: (page: NavPage, subTab?: string) => void;
-}
-
-function normalizeLabTab(tab?: ScraperLabTab): LabTabId {
-  if (tab === 'rules') return 'words';
-  return tab ?? 'sandbox';
-}
 
 const QUICK_CODES = ['SSIS-816', 'IPZZ-526', 'JUR-107', '200GANA-2890'] as const;
 
@@ -317,11 +292,14 @@ export function ScraperSearchLab({
   const originalSummary = movie?.original_summary || '';
   const allWarnings = Array.from(new Set([...(warnings ?? []), ...(movie?.warnings ?? [])]));
 
+  const homepageHref = safeExternalHref(movie?.homepage);
+
   return (
     <div
       className="stitch-lab-split"
-      role={embedded ? undefined : 'tabpanel'}
-      aria-labelledby={embedded ? undefined : 'lab-tab-search'}
+      role={embedded ? 'tabpanel' : undefined}
+      id={embedded ? 'scraper-panel-search' : undefined}
+      aria-labelledby={embedded ? 'scraper-tab-search' : undefined}
       data-testid="lab-search"
     >
       <Panel title="番号 / URL 多源直搜" className="stitch-lab-panel">
@@ -590,16 +568,16 @@ export function ScraperSearchLab({
                     {previewPath || '—'}
                   </span>
                 </div>
-                {movie.homepage ? (
+                {homepageHref ? (
                   <div className="kv">
                     <span className="t-label">来源主页</span>
                     <a
-                      href={movie.homepage}
+                      href={homepageHref}
                       target="_blank"
                       rel="noreferrer"
                       className="text-button mono u-break-word"
                     >
-                      <Globe size={12} aria-hidden="true" /> {movie.homepage}
+                      <Globe size={12} aria-hidden="true" /> {homepageHref}
                     </a>
                   </div>
                 ) : null}
@@ -646,66 +624,3 @@ export function ScraperSearchLab({
     </div>
   );
 }
-
-export function ScraperLabPage({
-  activeTab,
-  subRoute,
-  initialTab = 'sandbox',
-  draftWords: externalDraftWords,
-  onWordsDraftChange,
-  onTabChange,
-  onNavigate,
-}: ScraperLabPageProps) {
-  const [localTab, setLocalTab] = useState<LabTabId>(() =>
-    normalizeLabTab(activeTab ?? subRoute ?? initialTab),
-  );
-  const [localDraftWords, setLocalDraftWords] = useState<WordsConfig | null>(null);
-  const draftWords =
-    externalDraftWords !== undefined ? externalDraftWords : localDraftWords;
-  const handleWordsDraftChange = onWordsDraftChange ?? setLocalDraftWords;
-  const currentTab: LabTabId = normalizeLabTab(activeTab ?? subRoute ?? localTab);
-
-  useEffect(() => {
-    setLocalTab(normalizeLabTab(activeTab ?? subRoute ?? initialTab));
-  }, [activeTab, subRoute, initialTab]);
-
-  const handleChangeTab = (next: LabTabId) => {
-    setLocalTab(next);
-    if (onTabChange) onTabChange(next);
-    else onNavigate?.('sandbox', next);
-  };
-
-  return (
-    <div className="stack" data-testid="sandbox-page">
-      <PageHeader title="规则测试" />
-      <SectionTabs<LabTabId>
-        id="lab"
-        label="规则测试"
-        active={currentTab}
-        onChange={handleChangeTab}
-        tabs={[
-          { id: 'sandbox', label: '测试文件名' },
-          { id: 'search', label: '搜索资料' },
-          { id: 'replay', label: '历史对比' },
-        ]}
-      />
-      {currentTab === 'sandbox' ? <SandboxTestTab /> : null}
-      {currentTab === 'search' ? <ScraperSearchLab onNavigate={onNavigate} /> : null}
-      {currentTab === 'replay' ? (
-        <ReplayTab draftWords={draftWords} onNavigate={onNavigate} />
-      ) : null}
-      {currentTab === 'words' ? (
-        <div className="stack" data-testid="rules-words-page">
-          <NamingRulesTab
-            draftWords={draftWords}
-            onWordsDraftChange={handleWordsDraftChange}
-            onNavigate={onNavigate}
-          />
-        </div>
-      ) : null}
-      {currentTab === 'aliases' ? <AliasesTab /> : null}
-    </div>
-  );
-}
-
-export default ScraperLabPage;

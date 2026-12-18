@@ -1,14 +1,15 @@
-import { useEffect, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { ArrowUpRight, Clock3, FolderOutput, RotateCcw, Save, ScanEye } from 'lucide-react';
 import { DirPickerDialog } from '../components/DirPickerDialog';
 import { useToast } from '../components/Toast';
-import { Button, Callout, Skeleton } from '../components/ui';
+import { Badge, Button, Callout, Skeleton } from '../components/ui';
 import { api } from '../lib/api';
-import { useCategories } from '../lib/categories';
+import { getCategoryColorMeta, useCategories } from '../lib/categories';
 import { changedFields } from '../lib/changedFields';
-import type { NavPage, PublicAppConfig } from '../types/api';
+import { notifyConfigUpdated, onConfigUpdated } from '../lib/configSync';
+import type { NavPage, PublicAppConfig, RegisterDirtyGuard } from '../types/api';
 import { ArticleSection, articleConfigError } from './settings/ArticleSection';
-import { CategorySection, type PickDirHandler } from './settings/CategorySection';
+import type { PickDirHandler } from './settings/CategorySection';
 import { hasDriveAccess, resolveFallbackCategories } from './settings/StorageSection';
 import '../styles/settings-anchor.css';
 import './settings/setup.css';
@@ -21,12 +22,12 @@ interface ArticlePageProps {
   onPreview: () => Promise<void>;
   running: boolean;
   dirtyRef?: RefObject<boolean>;
+  registerDirtyGuard?: RegisterDirtyGuard;
 }
 
 function editable(config: PublicAppConfig) {
   return {
     article: config.article ?? { inbox: '', rules: [] },
-    categories: resolveFallbackCategories(config),
   };
 }
 
@@ -37,7 +38,15 @@ const sections = [
   ['article-library', '存放目录'],
 ] as const;
 
-export default function ArticlePage({ embedded = false, onNavigate, onRefreshAll, onPreview, running, dirtyRef }: ArticlePageProps) {
+export default function ArticlePage({
+  embedded = false,
+  onNavigate,
+  onRefreshAll,
+  onPreview,
+  running,
+  dirtyRef,
+  registerDirtyGuard,
+}: ArticlePageProps) {
   const toast = useToast();
   const { setCategories } = useCategories();
   const [config, setConfig] = useState<PublicAppConfig>();
@@ -63,19 +72,29 @@ export default function ArticlePage({ embedded = false, onNavigate, onRefreshAll
 
   const patch = config && draft ? changedFields(editable(config), draft) : {};
   const dirty = Object.keys(patch).length > 0;
+  const localDirtyRef = useRef(dirty);
+  localDirtyRef.current = dirty;
+  const savingRef = useRef(saving);
+  savingRef.current = saving;
+
   useEffect(() => {
-    if (!dirty) return;
-    if (dirtyRef) dirtyRef.current = true;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = true;
-    };
-    window.addEventListener('beforeunload', warn);
+    if (dirtyRef) dirtyRef.current = dirty;
     return () => {
-      window.removeEventListener('beforeunload', warn);
       if (dirtyRef) dirtyRef.current = false;
     };
   }, [dirty, dirtyRef]);
+
+  useEffect(() => {
+    if (!registerDirtyGuard) return;
+    return registerDirtyGuard('organize:article', () => localDirtyRef.current);
+  }, [registerDirtyGuard]);
+
+  useEffect(() => {
+    return onConfigUpdated((source) => {
+      if (source === 'article' || localDirtyRef.current || savingRef.current) return;
+      setAttempt((n) => n + 1);
+    });
+  }, []);
 
   if (loadError) return (
     <Callout tone="danger" role="alert" actions={<Button onClick={() => setAttempt(n => n + 1)}>重新读取</Button>}>
@@ -84,7 +103,8 @@ export default function ArticlePage({ embedded = false, onNavigate, onRefreshAll
   );
   if (!config || !draft) return <div role="status" aria-label="读取联动设置"><Skeleton size="heading" /><Skeleton size="row" /></div>;
 
-  const { article, categories } = draft;
+  const { article } = draft;
+  const categories = resolveFallbackCategories(config);
   const error = articleConfigError(article);
   const drive = hasDriveAccess(config);
   const libraries = categories.filter(cat => cat.enabled && cat.library_dir.trim());
@@ -93,7 +113,7 @@ export default function ArticlePage({ embedded = false, onNavigate, onRefreshAll
   const plan = !scheduler_enabled ? '定时整理已关闭' : dry_run ? '定时整理仅预览' : '定时整理已开启';
   const pick: PickDirHandler = (_, label, options) => {
     if (!drive) {
-      toast.warning('请先连接云盘', '在系统设置中保存 115 或 CloudDrive2 连接后即可选择目录。');
+      toast.warning('请先连接存储', '在系统设置中保存存储连接配置后即可选择目录。');
       return;
     }
     if (options?.onSelected) setPicker({ label, initial: options.initialRef ?? '', select: options.onSelected });
@@ -107,6 +127,7 @@ export default function ArticlePage({ embedded = false, onNavigate, onRefreshAll
       setConfig(next);
       setDraft(editable(next));
       setCategories(resolveFallbackCategories(next));
+      notifyConfigUpdated('article');
       toast.success('Article 联动已保存');
       void onRefreshAll();
     } catch (err) {
@@ -155,16 +176,50 @@ export default function ArticlePage({ embedded = false, onNavigate, onRefreshAll
         />
         <section className="article-panel article-library" id="article-library" tabIndex={-1} aria-label="分类存放目录">
           <div className="article-heading">
-            <h2><FolderOutput />存放目录</h2>
-            <span className="t-meta">{libraries.length} 个分类已指定目录 · 与自动整理共用</span>
+            <h2><FolderOutput />分类存放目录汇总</h2>
+            <div className="u-flex u-items-center u-gap-2 u-wrap">
+              <span className="t-meta">{libraries.length} 个分类已指定目录 · 与分类路由共用</span>
+              <Button size="sm" onClick={() => onNavigate('organize', 'routes')}>
+                前往分类路由编辑
+              </Button>
+            </div>
           </div>
-          <CategorySection categories={categories} onChange={next => setDraft({ ...draft, categories: next })}
-            onPickDir={pick} showTitle={false} />
+          <div className="cat-list" data-testid="article-categories-summary">
+            {categories.map((cat) => {
+              const colorMeta = getCategoryColorMeta(cat.color);
+              return (
+                <div
+                  key={cat.id}
+                  className="cat-row"
+                  data-disabled={!cat.enabled ? 'true' : undefined}
+                >
+                  <div className="cat-row-main">
+                    <span
+                      className="cat-color-dot"
+                      style={{ backgroundColor: colorMeta.dot }}
+                      aria-hidden="true"
+                    />
+                    <div className="cat-row-copy">
+                      <div className="cat-row-title">
+                        <span className="cat-row-name">{cat.name}</span>
+                        <Badge variant={cat.enabled ? 'ok' : 'neutral'}>
+                          {cat.enabled ? '已启用' : '已停用'}
+                        </Badge>
+                      </div>
+                      <span className="t-meta mono u-break-word">
+                        存放目录：{cat.library_dir || '未选存放目录'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </section>
       </fieldset>
       <div className="article-plan">
         <span><Clock3 />{plan}</span>
-        <button onClick={() => onNavigate('organize', 'schedule')}>整理计划<ArrowUpRight /></button>
+        <button onClick={() => onNavigate('organize', 'schedule')}>定时计划<ArrowUpRight /></button>
         <button onClick={() => onNavigate('review')}>待确认<ArrowUpRight /></button>
       </div>
       <DirPickerDialog open={Boolean(picker)} title={picker ? '选择' + picker.label : '选择目录'}

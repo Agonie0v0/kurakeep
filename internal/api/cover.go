@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/Agonie0v0/kurakeep/internal/cover"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
+	"github.com/Agonie0v0/kurakeep/internal/tpdb"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -46,10 +48,26 @@ func (s *Server) handleGetHistoryCover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "no-cache")
+	if !writeSafeImageResponse(w, data, "no-cache") {
+		writeError(w, http.StatusUnsupportedMediaType, "不支持的封面图片格式")
+		return
+	}
+}
+
+func writeSafeImageResponse(w http.ResponseWriter, data []byte, cacheControl string) bool {
+	ct, ok := tpdb.SafeRasterImageMIME(http.DetectContentType(data))
+	if !ok {
+		return false
+	}
+	w.Header().Set("Content-Type", ct)
+	if cacheControl != "" {
+		w.Header().Set("Cache-Control", cacheControl)
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+	return true
 }
 
 func (s *Server) handleCaptureHistoryCover(w http.ResponseWriter, r *http.Request) {
@@ -307,12 +325,27 @@ func fetchRemoteImage(ctx context.Context, rawURL string) ([]byte, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
+	if rawCT := strings.TrimSpace(resp.Header.Get("Content-Type")); rawCT != "" {
+		mediaType, _, parseErr := mime.ParseMediaType(rawCT)
+		if parseErr != nil {
+			return nil, fmt.Errorf("%w: %s", tpdb.ErrUnsupportedImageType, rawCT)
+		}
+		lowerMT := strings.ToLower(strings.TrimSpace(mediaType))
+		if lowerMT != "application/octet-stream" && lowerMT != "binary/octet-stream" {
+			if _, ok := tpdb.SafeRasterImageMIME(lowerMT); !ok {
+				return nil, fmt.Errorf("%w: %s", tpdb.ErrUnsupportedImageType, lowerMT)
+			}
+		}
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, cover.MaxCoverBytes+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(data) > cover.MaxCoverBytes {
 		return nil, errors.New("图片体积超过 15MB 上限")
+	}
+	if _, ok := tpdb.SafeRasterImageMIME(http.DetectContentType(data)); !ok {
+		return nil, fmt.Errorf("%w: %s", tpdb.ErrUnsupportedImageType, http.DetectContentType(data))
 	}
 	return data, nil
 }

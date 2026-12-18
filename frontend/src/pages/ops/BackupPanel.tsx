@@ -23,16 +23,18 @@ import {
   Skeleton,
 } from '../../components/ui';
 import { api } from '../../lib/api';
+import { notifyConfigUpdated } from '../../lib/configSync';
 import { formatBytes, formatTimestamp } from '../../lib/format';
-import type { BackupItem, BackupsListResponse } from '../../types/api';
+import type { BackupItem, BackupsListResponse, RegisterDirtyGuard } from '../../types/api';
 import { NumberUnit } from '../settings/fields';
 
 export interface BackupPanelProps {
   embedded?: boolean;
   onRefreshAll?: () => Promise<void>;
+  registerDirtyGuard?: RegisterDirtyGuard;
 }
 
-export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps) {
+export function BackupPanel({ embedded = false, onRefreshAll, registerDirtyGuard }: BackupPanelProps) {
   const toast = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -57,6 +59,19 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
   const [importError, setImportError] = useState('');
   const [confirmImport, setConfirmImport] = useState(false);
   const [importing, setImporting] = useState(false);
+  const baselinePolicyRef = useRef<{ enabled: boolean; hour: number; keep_count: number } | null>(null);
+  const policyDirty = Boolean(
+    baselinePolicyRef.current &&
+      (autoEnabled !== baselinePolicyRef.current.enabled ||
+        backupHour !== baselinePolicyRef.current.hour ||
+        keepCount !== baselinePolicyRef.current.keep_count),
+  );
+  const policyDirtyRef = useRef(policyDirty);
+  policyDirtyRef.current = policyDirty;
+
+  useEffect(() => {
+    return registerDirtyGuard?.('ops:backup', () => policyDirtyRef.current);
+  }, [registerDirtyGuard]);
 
   const loadBackups = useCallback(async () => {
     setLoading(true);
@@ -66,9 +81,17 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
         ...res,
         items: Array.isArray(res.items) ? res.items : [],
       });
-      setAutoEnabled(Boolean(res.enabled));
-      setBackupHour(Number.isFinite(res.hour) ? res.hour : 3);
-      setKeepCount(Number.isFinite(res.keep_count) && res.keep_count > 0 ? res.keep_count : 7);
+      const nextEnabled = Boolean(res.enabled);
+      const nextHour = Number.isFinite(res.hour) ? res.hour : 3;
+      const nextKeep = Number.isFinite(res.keep_count) && res.keep_count > 0 ? res.keep_count : 7;
+      setAutoEnabled(nextEnabled);
+      setBackupHour(nextHour);
+      setKeepCount(nextKeep);
+      baselinePolicyRef.current = {
+        enabled: nextEnabled,
+        hour: nextHour,
+        keep_count: nextKeep,
+      };
     } catch (err) {
       toast.error('加载备份列表失败', err instanceof Error ? err.message : undefined);
     } finally {
@@ -82,14 +105,17 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
 
   const handleSavePolicy = async () => {
     setSavingPolicy(true);
+    const nextPolicy = {
+      enabled: autoEnabled,
+      hour: Math.min(23, Math.max(0, Math.floor(backupHour))),
+      keep_count: Math.min(60, Math.max(1, Math.floor(keepCount))),
+    };
     try {
       await api.updateConfig({
-        backup: {
-          enabled: autoEnabled,
-          hour: Math.min(23, Math.max(0, Math.floor(backupHour))),
-          keep_count: Math.min(60, Math.max(1, Math.floor(keepCount))),
-        },
+        backup: nextPolicy,
       });
+      baselinePolicyRef.current = nextPolicy;
+      notifyConfigUpdated('backup');
       toast.success('自动备份已保存');
       await loadBackups();
     } catch (err) {
@@ -124,6 +150,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
           : res.message,
       );
       setRestoreTarget(null);
+      notifyConfigUpdated('backup');
       await loadBackups();
       await onRefreshAll?.();
     } catch (err) {
@@ -192,6 +219,7 @@ export function BackupPanel({ embedded = false, onRefreshAll }: BackupPanelProps
       setConfirmImport(false);
       setImportData(null);
       setImportFileName('');
+      notifyConfigUpdated('backup');
       await loadBackups();
       await onRefreshAll?.();
     } catch (err) {

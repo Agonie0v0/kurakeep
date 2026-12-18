@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Badge, PageHeader, SectionTabs } from '../components/ui';
 import { useDiagnostics } from '../lib/diagnostics';
 import '../styles/settings-anchor.css';
-import type { LogEntry, NavPage, OpsTabId, SystemStatus } from '../types/api';
+import type { LogEntry, NavPage, OpsTabId, RegisterDirtyGuard, SystemStatus } from '../types/api';
 import { BackupPanel } from './ops/BackupPanel';
 import { HealthCheckTab } from './ops/HealthCheckTab';
 import { LiveLogsTab } from './ops/LiveLogsTab';
@@ -14,6 +14,8 @@ export type OpsSubRoute = OpsTabId;
 export interface LogsPageProps {
   activeTab?: OpsTabId;
   subRoute?: OpsSubRoute;
+  initialRunId?: number;
+  runIdNonce?: number;
   onTabChange?: (tab: OpsTabId) => void;
   counts?: {
     hasError?: boolean;
@@ -26,12 +28,15 @@ export interface LogsPageProps {
   onTriggerRun?: (dryRun: boolean) => Promise<void>;
   onNavigate?: (page: NavPage, subTab?: string) => void;
   onRefreshAll?: () => Promise<void>;
+  registerDirtyGuard?: RegisterDirtyGuard;
   initialTab?: LogsTab;
 }
 
 export function LogsPage({
   activeTab,
   subRoute,
+  initialRunId,
+  runIdNonce = 0,
   onTabChange,
   counts,
   liveLogs,
@@ -41,19 +46,28 @@ export function LogsPage({
   onTriggerRun,
   onNavigate,
   onRefreshAll,
+  registerDirtyGuard,
   initialTab = 'live',
 }: LogsPageProps) {
   const { diagnostics } = useDiagnostics();
   const [localRoute, setLocalRoute] = useState<OpsSubRoute>(
     () => activeTab ?? subRoute ?? (initialTab === 'runs' ? 'runs' : 'logs'),
   );
-  const [runFilter, setRunFilter] = useState<number | null>(null);
+  const [runFilter, setRunFilter] = useState<number | null>(
+    () => (initialRunId && initialRunId > 0 ? initialRunId : null),
+  );
   const activeRoute: OpsSubRoute = activeTab ?? subRoute ?? localRoute;
 
   useEffect(() => {
     if (activeTab) setLocalRoute(activeTab);
     else if (subRoute) setLocalRoute(subRoute);
   }, [activeTab, subRoute]);
+
+  useEffect(() => {
+    if (initialRunId && initialRunId > 0) {
+      setRunFilter(initialRunId);
+    }
+  }, [initialRunId, runIdNonce]);
 
   const handleTabChange = (next: OpsTabId) => {
     setLocalRoute(next);
@@ -68,6 +82,7 @@ export function LogsPage({
       diagnostics.checked_at > 0 &&
       (!diagnostics.storage.ok ||
         !diagnostics.ffmpeg.ok ||
+        (diagnostics.scraper?.enabled && !diagnostics.scraper.ok) ||
         (diagnostics.emby?.enabled && diagnostics.emby.configured && !diagnostics.emby.ok) ||
         (diagnostics.tpdb?.enabled && diagnostics.tpdb.configured && !diagnostics.tpdb.ok)),
   );
@@ -129,7 +144,7 @@ export function LogsPage({
         <HealthCheckTab onNavigate={onNavigate} />
       ) : null}
       {activeRoute === 'backup' ? (
-        <BackupPanel embedded onRefreshAll={onRefreshAll} />
+        <BackupPanel embedded onRefreshAll={onRefreshAll} registerDirtyGuard={registerDirtyGuard} />
       ) : null}
     </div>
   );

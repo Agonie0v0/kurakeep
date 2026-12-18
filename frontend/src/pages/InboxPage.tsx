@@ -685,8 +685,8 @@ export function InboxPage({
       active={resolvedTab}
       onChange={handleTabChange}
       tabs={[
-        { id: 'browse', label: '收件箱' },
-        { id: 'manual', label: '按目录整理' },
+        { id: 'browse', label: '收件箱清单' },
+        { id: 'manual', label: '手动指定目录' },
         {
           id: 'queue',
           label: '待确认',
@@ -706,8 +706,8 @@ export function InboxPage({
       active={resolvedTab === 'manual' ? 'manual' : 'browse'}
       onChange={handleTabChange}
       tabs={[
-        { id: 'browse', label: '收件箱' },
-        { id: 'manual', label: '按目录整理' },
+        { id: 'browse', label: '收件箱清单' },
+        { id: 'manual', label: '手动指定目录' },
       ]}
     />
   );
@@ -805,19 +805,25 @@ export function InboxPage({
       <div className="ow-toolbar-group">
         <Segmented<InboxTabId>
           ariaLabel="手动整理模式"
-          value={resolvedTab === 'manual' ? 'manual' : resolvedTab === 'queue' ? 'queue' : 'browse'}
+          value={resolvedTab === 'manual' ? 'manual' : 'browse'}
           onChange={handleTabChange}
           options={[
-            { value: 'browse', label: '云盘浏览' },
+            { value: 'browse', label: '收件箱清单' },
             { value: 'manual', label: '手动指定目录' },
-            {
-              value: 'queue',
-              label: effectivePendingCount > 0 ? `刮削排队 (${effectivePendingCount})` : '刮削排队',
-            },
           ]}
         />
         {resolvedTab === 'browse' && browse.inboxData ? (
           <span className="t-meta tnum">{visibleCount} 项</span>
+        ) : null}
+        {onNavigate ? (
+          <Button
+            size="sm"
+            variant={effectivePendingCount > 0 ? 'secondary' : 'ghost'}
+            data-testid="inbox-goto-review"
+            onClick={() => onNavigate('review')}
+          >
+            待确认{effectivePendingCount > 0 ? ` (${effectivePendingCount})` : ''}
+          </Button>
         ) : null}
       </div>
       {resolvedTab === 'browse' && browse.inboxData ? (
@@ -853,11 +859,14 @@ export function InboxPage({
       <div className="stitch-view">
         {embedded ? (
           <>
-            <h2 className="sr-only">刮削排队</h2>
+            <h2 className="sr-only">待确认</h2>
             {embeddedModeBar}
           </>
         ) : (
-          <h1 className="sr-only">待确认</h1>
+          <PageHeader
+            title="待确认"
+            meta={effectivePendingCount > 0 ? `${effectivePendingCount} 条待核对` : undefined}
+          />
         )}
 
         <div className="stitch-review-topbar">
@@ -1272,7 +1281,7 @@ export function InboxPage({
             onClick={() => onNavigate?.('organize', 'routes')}
           >
             <SlidersHorizontal size={13} aria-hidden="true" />
-            分类设置
+            分类路由
           </Button>
         </div>
       </section>

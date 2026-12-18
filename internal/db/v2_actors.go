@@ -91,6 +91,146 @@ func cleanActorAliases(primaryName string, in []string) []string {
 	return out
 }
 
+func syncActorAliasesExec(ctx context.Context, exec mediaWriter, actorID int64, primaryName string, aliases []string) error {
+	if actorID <= 0 {
+		return nil
+	}
+	if _, err := exec.ExecContext(ctx, `DELETE FROM actor_aliases WHERE actor_id = ?`, actorID); err != nil {
+		return fmt.Errorf("clear actor aliases %d: %w", actorID, err)
+	}
+	for _, alias := range cleanActorAliases(primaryName, aliases) {
+		normAlias := NormalizeActorName(alias)
+		if normAlias == "" {
+			continue
+		}
+		if _, err := exec.ExecContext(
+			ctx,
+			`INSERT OR IGNORE INTO actor_aliases (normalized_alias, actor_id) VALUES (?, ?)`,
+			normAlias, actorID,
+		); err != nil {
+			return fmt.Errorf("insert actor alias %q for %d: %w", alias, actorID, err)
+		}
+	}
+	return nil
+}
+
+func (d *DB) backfillActorAliases(ctx context.Context) error {
+	rows, err := d.sqlDB.QueryContext(ctx, `SELECT id, name, aliases_json FROM actors WHERE aliases_json NOT IN ('', '[]')`)
+	if err != nil {
+		return err
+	}
+	type rowData struct {
+		id      int64
+		name    string
+		aliases []string
+	}
+	var items []rowData
+	for rows.Next() {
+		var id int64
+		var name, raw string
+		if serr := rows.Scan(&id, &name, &raw); serr != nil {
+			rows.Close()
+			return serr
+		}
+		items = append(items, rowData{id: id, name: name, aliases: unmarshalStringSlice(raw)})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, it := range items {
+		if err := syncActorAliasesExec(ctx, d.sqlDB, it.id, it.name, it.aliases); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func resolveOrCreateActorTx(ctx context.Context, tx *sql.Tx, rawName string, now int64) (int64, string, error) {
+	actorName := strings.TrimSpace(rawName)
+	norm := NormalizeActorName(actorName)
+	if norm == "" {
+		return 0, "", nil
+	}
+
+	var id int64
+	var canonical string
+	err := tx.QueryRowContext(ctx, `SELECT id, name FROM actors WHERE normalized_name = ?`, norm).Scan(&id, &canonical)
+	if err == nil {
+		return id, canonical, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, "", fmt.Errorf("lookup actor %q: %w", actorName, err)
+	}
+
+	err = tx.QueryRowContext(
+		ctx,
+		`SELECT a.id, a.name
+		 FROM actor_aliases aa
+		 JOIN actors a ON a.id = aa.actor_id
+		 WHERE aa.normalized_alias = ?
+		 ORDER BY a.id ASC
+		 LIMIT 1`,
+		norm,
+	).Scan(&id, &canonical)
+	if err == nil {
+		return id, canonical, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, "", fmt.Errorf("lookup actor alias %q: %w", actorName, err)
+	}
+
+	// Fallback for actors whose aliases_json was populated outside UpsertActor/MergeActors.
+	rows, qerr := tx.QueryContext(ctx, `SELECT id, name, aliases_json FROM actors WHERE aliases_json NOT IN ('', '[]') ORDER BY id ASC`)
+	if qerr != nil {
+		return 0, "", fmt.Errorf("scan actor aliases %q: %w", actorName, qerr)
+	}
+	var matchedID int64
+	var matchedName string
+	for rows.Next() {
+		var candID int64
+		var candName, rawAliases string
+		if serr := rows.Scan(&candID, &candName, &rawAliases); serr != nil {
+			rows.Close()
+			return 0, "", serr
+		}
+		for _, alias := range unmarshalStringSlice(rawAliases) {
+			if NormalizeActorName(alias) == norm {
+				matchedID = candID
+				matchedName = candName
+				break
+			}
+		}
+		if matchedID > 0 {
+			break
+		}
+	}
+	if rerr := rows.Err(); rerr != nil {
+		rows.Close()
+		return 0, "", rerr
+	}
+	rows.Close()
+	if matchedID > 0 {
+		_, _ = tx.ExecContext(ctx, `INSERT OR IGNORE INTO actor_aliases (normalized_alias, actor_id) VALUES (?, ?)`, norm, matchedID)
+		return matchedID, matchedName, nil
+	}
+
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO actors (name, normalized_name, aliases_json, created_at, updated_at)
+		 VALUES (?, ?, '[]', ?, ?)
+		 ON CONFLICT(normalized_name) DO NOTHING`,
+		actorName, norm, now, now,
+	); err != nil {
+		return 0, "", fmt.Errorf("ensure actor %q: %w", actorName, err)
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT id, name FROM actors WHERE normalized_name = ?`, norm).Scan(&id, &canonical); err != nil {
+		return 0, "", fmt.Errorf("reload actor %q: %w", actorName, err)
+	}
+	return id, canonical, nil
+}
+
 // UpsertActor creates or updates an Actor keyed by NormalizedName.
 func (d *DB) UpsertActor(ctx context.Context, a *Actor) error {
 	if a == nil {
@@ -114,7 +254,13 @@ func (d *DB) UpsertActor(ctx context.Context, a *Actor) error {
 	}
 	defer d.connMu.RUnlock()
 
-	err = sqlDB.QueryRowContext(
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	err = tx.QueryRowContext(
 		ctx,
 		`INSERT INTO actors (
 			name, normalized_name, aliases_json, avatar_url, avatar_cache, bio,
@@ -139,7 +285,10 @@ func (d *DB) UpsertActor(ctx context.Context, a *Actor) error {
 		return fmt.Errorf("upsert actor %q: %w", a.Name, err)
 	}
 	a.Aliases = unmarshalStringSlice(aliasesJSON)
-	return nil
+	if err := syncActorAliasesExec(ctx, tx, a.ID, a.Name, a.Aliases); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // GetActor fetches a single Actor by ID including its linked media count.
@@ -328,21 +477,10 @@ func (d *DB) SetMediaActors(ctx context.Context, mediaItemID int64, links []Medi
 		actorID := ln.ActorID
 		actorName := strings.TrimSpace(ln.Name)
 		if actorID <= 0 && actorName != "" {
-			norm := NormalizeActorName(actorName)
-			if norm == "" {
-				continue
-			}
-			if _, err := tx.ExecContext(
-				ctx,
-				`INSERT INTO actors (name, normalized_name, aliases_json, created_at, updated_at)
-				 VALUES (?, ?, '[]', ?, ?)
-				 ON CONFLICT(normalized_name) DO NOTHING`,
-				actorName, norm, now, now,
-			); err != nil {
-				return fmt.Errorf("ensure actor %q: %w", actorName, err)
-			}
-			if err := tx.QueryRowContext(ctx, `SELECT id, name FROM actors WHERE normalized_name = ?`, norm).Scan(&actorID, &actorName); err != nil {
-				return err
+			var rerr error
+			actorID, actorName, rerr = resolveOrCreateActorTx(ctx, tx, actorName, now)
+			if rerr != nil {
+				return rerr
 			}
 		} else if actorID > 0 && actorName == "" {
 			_ = tx.QueryRowContext(ctx, `SELECT name FROM actors WHERE id = ?`, actorID).Scan(&actorName)
@@ -603,35 +741,14 @@ func (d *DB) MergeActors(ctx context.Context, targetID int64, sourceIDs []int64)
 	); err != nil {
 		return fmt.Errorf("update target actor %d aliases: %w", targetID, err)
 	}
+	if err := syncActorAliasesExec(ctx, tx, targetID, targetName, finalAliases); err != nil {
+		return err
+	}
 
 	// Rebuild actors_json on every affected media_item from media_actors so JSON stays accurate.
 	for mediaID := range affectedMedia {
-		nameRows, err := tx.QueryContext(
-			ctx,
-			`SELECT a.name FROM media_actors ma JOIN actors a ON a.id = ma.actor_id WHERE ma.media_item_id = ? ORDER BY ma.sort_order ASC, a.id ASC`,
-			mediaID,
-		)
-		if err != nil {
+		if err := rebuildMediaItemActorsJSONTx(ctx, tx, mediaID, now); err != nil {
 			return err
-		}
-		var names []string
-		for nameRows.Next() {
-			var n string
-			if scanErr := nameRows.Scan(&n); scanErr != nil {
-				nameRows.Close()
-				return scanErr
-			}
-			names = append(names, n)
-		}
-		if err := nameRows.Err(); err != nil {
-			nameRows.Close()
-			return err
-		}
-		nameRows.Close()
-
-		aj, _ := marshalStringSlice(names)
-		if _, err := tx.ExecContext(ctx, `UPDATE media_items SET actors_json = ?, updated_at = ? WHERE id = ?`, aj, now, mediaID); err != nil {
-			return fmt.Errorf("sync media_items.actors_json %d: %w", mediaID, err)
 		}
 	}
 
@@ -639,6 +756,88 @@ func (d *DB) MergeActors(ctx context.Context, targetID int64, sourceIDs []int64)
 		return fmt.Errorf("commit merge actors tx: %w", err)
 	}
 	return nil
+}
+
+func rebuildMediaItemActorsJSONTx(ctx context.Context, tx *sql.Tx, mediaID, now int64) error {
+	nameRows, err := tx.QueryContext(
+		ctx,
+		`SELECT a.name FROM media_actors ma JOIN actors a ON a.id = ma.actor_id WHERE ma.media_item_id = ? ORDER BY ma.sort_order ASC, a.id ASC`,
+		mediaID,
+	)
+	if err != nil {
+		return err
+	}
+	var names []string
+	for nameRows.Next() {
+		var n string
+		if scanErr := nameRows.Scan(&n); scanErr != nil {
+			nameRows.Close()
+			return scanErr
+		}
+		names = append(names, n)
+	}
+	if err := nameRows.Err(); err != nil {
+		nameRows.Close()
+		return err
+	}
+	nameRows.Close()
+
+	aj, _ := marshalStringSlice(names)
+	if _, err := tx.ExecContext(ctx, `UPDATE media_items SET actors_json = ?, updated_at = ? WHERE id = ?`, aj, now, mediaID); err != nil {
+		return fmt.Errorf("sync media_items.actors_json %d: %w", mediaID, err)
+	}
+	return nil
+}
+
+// SyncMediaActorsJSONForActor rebuilds media_items.actors_json for all media items linked to actorID
+// and returns the affected media item IDs.
+func (d *DB) SyncMediaActorsJSONForActor(ctx context.Context, actorID int64) ([]int64, error) {
+	if actorID <= 0 {
+		return nil, nil
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT media_item_id FROM media_actors WHERE actor_id = ? ORDER BY media_item_id ASC`, actorID)
+	if err != nil {
+		return nil, fmt.Errorf("list media items for actor %d: %w", actorID, err)
+	}
+	var mediaIDs []int64
+	for rows.Next() {
+		var id int64
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			rows.Close()
+			return nil, scanErr
+		}
+		if id > 0 {
+			mediaIDs = append(mediaIDs, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	now := time.Now().Unix()
+	for _, mediaID := range mediaIDs {
+		if err := rebuildMediaItemActorsJSONTx(ctx, tx, mediaID, now); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return mediaIDs, nil
 }
 
 func scanActorRow(s rowScanner) (Actor, error) {

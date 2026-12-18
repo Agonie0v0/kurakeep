@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -86,20 +87,19 @@ func (s *Server) handleTPDBImage(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	client := tpdb.NewClient(cfg.TPDB.BaseURL, cfg.TPDB.APIKey, tpdbImageTimeout)
-	data, ct, err := client.FetchImage(imgCtx, rawURL)
+	data, _, err := client.FetchImage(imgCtx, rawURL)
 	if err != nil {
+		if errors.Is(err, tpdb.ErrUnsupportedImageType) {
+			writeError(w, http.StatusUnsupportedMediaType, err.Error())
+			return
+		}
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	if strings.TrimSpace(ct) == "" {
-		ct = http.DetectContentType(data)
+	if !writeSafeImageResponse(w, data, "private, max-age=3600") {
+		writeError(w, http.StatusUnsupportedMediaType, "不支持的非栅格图片格式")
+		return
 	}
-
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "private, max-age=3600")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
 }
 
 func (s *Server) handleCategoryPresets(w http.ResponseWriter, _ *http.Request) {

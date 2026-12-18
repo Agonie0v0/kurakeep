@@ -134,3 +134,26 @@ func TestFontRendersBadgeNames(t *testing.T) {
 		}
 	}
 }
+
+func TestWatermarkHyphenPosAndChineseBadges(t *testing.T) {
+	const W, H = 600, 900
+	src := solid(W, H, color.RGBA{128, 128, 128, 255})
+	ref := solid(W, H, color.RGBA{128, 128, 128, 255})
+
+	// Hyphenated position matches underscore position
+	dash := ApplyWatermarks(src, []string{"4K"}, "top-right", "pill")
+	under := ApplyWatermarks(src, []string{"4K"}, "top_right", "pill")
+	if regionChanged(dash, under, dash.Bounds()) != 0 {
+		t.Fatal("top-right should render identically to top_right")
+	}
+
+	// Chinese badge names map to SUB / UC / LEAK and draw pixels
+	zh := ApplyWatermarks(src, []string{"中字", "无码", "破解"}, "bottom-right", "pill")
+	ascii := ApplyWatermarks(src, []string{"SUB", "UC", "LEAK"}, "bottom_right", "pill")
+	if regionChanged(zh, ref, image.Rect(W-250, H-300, W, H)) < 100 {
+		t.Fatal("expected Chinese badge aliases to render visible watermark pixels")
+	}
+	if regionChanged(zh, ascii, zh.Bounds()) != 0 {
+		t.Fatal("Chinese badge aliases should render identically to SUB/UC/LEAK")
+	}
+}

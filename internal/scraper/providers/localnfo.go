@@ -13,15 +13,17 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"golang.org/x/net/html/charset"
 )
 
 const (
-	nfoProviderName  = "LOCAL_NFO"
-	nfoMaxFileBytes  = 2 << 20
-	nfoMaxCandidates = 20
+	nfoProviderName    = "LOCAL_NFO"
+	nfoMaxFileBytes    = 2 << 20
+	nfoMaxCandidates   = 20
+	nfoMaxSearchDirCap = 2048
 )
 
 var nfoTokenSplitRe = regexp.MustCompile(`[\s\[\]()【】（）{}「」『』,，]+`)
@@ -32,14 +34,16 @@ func init() {
 
 // LocalNFO reads Kodi/Emby style .nfo files from disk. It performs no network access.
 type LocalNFO struct {
-	opts  Options
-	roots []string
+	opts      Options
+	roots     []string
+	mu        sync.RWMutex
+	searchDir map[string]bool // verified NFO file paths discovered via Search(q.Dir)
 }
 
 // NewLocalNFO builds the offline provider. Options.Extra["roots"] is an
 // os.PathListSeparator separated list of library roots whose sub directories are scanned.
 func NewLocalNFO(opts Options) *LocalNFO {
-	p := &LocalNFO{opts: opts}
+	p := &LocalNFO{opts: opts, searchDir: map[string]bool{}}
 	for _, r := range filepath.SplitList(strings.TrimSpace(opts.Extra["roots"])) {
 		if r = strings.TrimSpace(r); r != "" {
 			p.roots = append(p.roots, r)
@@ -217,9 +221,9 @@ func (p *LocalNFO) Search(ctx context.Context, q Query) ([]metadata.SearchCandid
 	terms := q.Terms()
 	var out []metadata.SearchCandidate
 	seen := map[string]bool{}
-	consider := func(path string, trustDir bool) {
+	consider := func(baseDir, path string, trustDir bool) {
 		abs, err := filepath.Abs(path)
-		if err != nil {
+		if err != nil || !isWithinResolvedDir(baseDir, abs) {
 			return
 		}
 		key := strings.ToLower(abs)
@@ -236,6 +240,16 @@ func (p *LocalNFO) Search(ctx context.Context, q Query) ([]metadata.SearchCandid
 			}
 		}
 		seen[key] = true
+		if trustDir {
+			if evalPath, err := evalAbsPath(abs); err == nil {
+				p.mu.Lock()
+				if len(p.searchDir) >= nfoMaxSearchDirCap {
+					clear(p.searchDir)
+				}
+				p.searchDir[strings.ToLower(evalPath)] = true
+				p.mu.Unlock()
+			}
+		}
 		m := nfoMovie(n, abs)
 		out = append(out, m.ToCandidate())
 	}
@@ -245,7 +259,7 @@ func (p *LocalNFO) Search(ctx context.Context, q Query) ([]metadata.SearchCandid
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			consider(f, true)
+			consider(dir, f, true)
 		}
 	}
 	if len(terms) > 0 {
@@ -262,7 +276,7 @@ func (p *LocalNFO) Search(ctx context.Context, q Query) ([]metadata.SearchCandid
 					continue
 				}
 				for _, f := range nfoFilesIn(filepath.Join(root, e.Name()), terms) {
-					consider(f, false)
+					consider(root, f, false)
 				}
 			}
 		}
@@ -273,20 +287,88 @@ func (p *LocalNFO) Search(ctx context.Context, q Query) ([]metadata.SearchCandid
 	return out, nil
 }
 
+func evalAbsPath(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	eval, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(eval)
+}
+
+func isWithinCleanBase(absBase, absTarget string) bool {
+	rel, err := filepath.Rel(absBase, absTarget)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func isWithinResolvedDir(baseDir, targetPath string) bool {
+	evalBase, err := evalAbsPath(baseDir)
+	if err != nil {
+		return false
+	}
+	evalTarget, err := evalAbsPath(targetPath)
+	if err != nil {
+		return false
+	}
+	return isWithinCleanBase(evalBase, evalTarget)
+}
+
 // GetMovie reads the nfo at path id.
 func (p *LocalNFO) GetMovie(ctx context.Context, id string) (*metadata.Movie, error) {
 	id = strings.TrimSpace(id)
 	if id == "" || !strings.EqualFold(filepath.Ext(id), ".nfo") {
 		return nil, fmt.Errorf("LOCAL_NFO: invalid nfo path %q: %w", id, metadata.ErrNotFound)
 	}
+	p.mu.RLock()
+	hasSearch := len(p.searchDir) > 0
+	p.mu.RUnlock()
+	if len(p.roots) == 0 && !hasSearch {
+		return nil, fmt.Errorf("LOCAL_NFO: roots not configured for path %q: %w", id, metadata.ErrNotFound)
+	}
 	abs, err := filepath.Abs(id)
 	if err != nil {
 		return nil, err
 	}
-	n, err := nfoReadFile(abs)
+	evalTarget, err := evalAbsPath(abs)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("LOCAL_NFO %s: %w", abs, metadata.ErrNotFound)
+		}
+		return nil, err
+	}
+
+	allowed := false
+	for _, root := range p.roots {
+		if isWithinResolvedDir(root, evalTarget) {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		p.mu.RLock()
+		allowed = p.searchDir[strings.ToLower(evalTarget)]
+		p.mu.RUnlock()
+	}
+	if !allowed {
+		if len(p.roots) == 0 {
+			return nil, fmt.Errorf("LOCAL_NFO: roots not configured for path %q: %w", id, metadata.ErrNotFound)
+		}
+		return nil, fmt.Errorf("LOCAL_NFO: path %q is outside configured roots: %w", id, metadata.ErrNotFound)
+	}
+
+	n, err := nfoReadFile(evalTarget)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("LOCAL_NFO %s: %w", evalTarget, metadata.ErrNotFound)
 		}
 		return nil, err
 	}
@@ -302,10 +384,42 @@ func nfoResolve(dir, ref string) string {
 		return ""
 	}
 	l := strings.ToLower(ref)
-	if strings.HasPrefix(l, "http://") || strings.HasPrefix(l, "https://") || filepath.IsAbs(ref) {
+	if strings.HasPrefix(l, "http://") || strings.HasPrefix(l, "https://") {
 		return ref
 	}
-	return filepath.Join(dir, filepath.FromSlash(ref))
+	if strings.Contains(ref, "://") || strings.HasPrefix(l, "file:") || strings.HasPrefix(l, "javascript:") || strings.HasPrefix(l, "data:") {
+		return ""
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	nativeRef := filepath.FromSlash(ref)
+	var joined string
+	switch {
+	case filepath.IsAbs(nativeRef):
+		joined = filepath.Clean(nativeRef)
+	case strings.HasPrefix(ref, "/") || strings.HasPrefix(ref, "\\"):
+		if absRef, err := filepath.Abs(nativeRef); err == nil {
+			joined = filepath.Clean(absRef)
+		} else {
+			return ""
+		}
+	default:
+		joined = filepath.Clean(filepath.Join(absDir, nativeRef))
+	}
+	rel, err := filepath.Rel(absDir, joined)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return ""
+	}
+	if evalDir, err := evalAbsPath(absDir); err == nil {
+		if evalTarget, err := evalAbsPath(joined); err == nil {
+			if !isWithinCleanBase(evalDir, evalTarget) {
+				return ""
+			}
+		}
+	}
+	return joined
 }
 
 func nfoLocalImage(dir string, names ...string) string {

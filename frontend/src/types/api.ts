@@ -116,10 +116,14 @@ export type SettingsTabId =
 export type AutoOrganizeTabId = 'run' | 'routes' | 'schedule' | 'runs';
 export type InboxTabId = 'browse' | 'manual' | 'queue' | 'learn' | 'blacklist';
 export type GovernanceTabId = 'duplicates' | 'replacement' | 'rewash' | 'deadlinks' | 'emby';
+export type CleanupTabId = 'duplicates' | 'deadlinks';
 export type LabTabId = 'search' | 'sandbox' | 'words' | 'replay' | 'aliases';
 export type NamingTabId = 'words' | 'blacklist';
 export type LearningTabId = 'learn' | 'aliases';
 export type HealthTabId = 'health' | 'backup';
+
+export type DirtyGuardChecker = () => boolean;
+export type RegisterDirtyGuard = (key: string, checker: DirtyGuardChecker) => () => void;
 
 export type NavSubTab =
   | ScraperTabId
@@ -1986,6 +1990,7 @@ export interface MediaItemsQuery {
   quality?: string;
   missing_asset_kind?: string;
   has_subtitle?: boolean;
+  min_rating?: number;
 }
 
 export interface MediaItemsResponse {
@@ -2098,6 +2103,16 @@ export interface MediaProbeResult {
   error?: string;
 }
 
+export type ArtworkCropSource = 'fanart' | 'poster';
+
+export interface MediaArtworkCropPayload {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  source?: ArtworkCropSource;
+}
+
 export interface ArtworkActionResult {
   item_id: number;
   delivered?: string[];
@@ -2183,6 +2198,14 @@ export interface BackfillRunResult {
   progress: BackfillProgress;
   jobs: ScrapeJob[];
 }
+
+export interface BackfillAsyncAccepted {
+  ok: boolean;
+  accepted: boolean;
+  progress: BackfillProgress;
+}
+
+export type BackfillRunResponse = BackfillRunResult | BackfillAsyncAccepted;
 
 export interface MediaBatchItemStatus {
   item_id: number;

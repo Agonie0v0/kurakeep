@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   CheckCircle2,
   ChevronDown,
@@ -16,6 +17,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import { TagListInput } from '../../components/TagListInput';
 import { useToast } from '../../components/Toast';
 import {
   Badge,
@@ -35,6 +37,7 @@ import {
   Toggle,
 } from '../../components/ui';
 import { api } from '../../lib/api';
+import { notifyConfigUpdated, onConfigUpdated } from '../../lib/configSync';
 import { formatBytes, formatShortTime, formatTimestamp } from '../../lib/format';
 import type {
   ExplorerEntry,
@@ -42,6 +45,7 @@ import type {
   MediaDetail,
   MediaItem,
   NavPage,
+  RegisterDirtyGuard,
   ReplacementConfig,
   ReplacementMoveEntry,
   ReplacementPlan,
@@ -54,6 +58,7 @@ import { getErrorMessage } from './shared';
 
 export interface ReplacementTabProps {
   onNavigate?: (page: NavPage, subTab?: string) => void;
+  registerDirtyGuard?: RegisterDirtyGuard;
 }
 
 type RecordStatusFilter = 'all' | 'replaced' | 'restored' | 'purged';
@@ -203,6 +208,27 @@ interface StorageVersionPickerProps {
   onPick: (version: Partial<ReplacementVersion>) => void;
 }
 
+function computeParentDirRef(ref: string): string {
+  const clean = ref.trim();
+  if (!clean || clean === '/') return '';
+  const winDrive = clean.match(/^([a-zA-Z]:)[\\/](.*)$/);
+  if (winDrive) {
+    const drive = winDrive[1]!;
+    const rest = winDrive[2]!.replace(/[\\/]+$/, '');
+    if (!rest) return '';
+    const parts = rest.split(/[\\/]+/).filter(Boolean);
+    parts.pop();
+    return parts.length > 0 ? `${drive}/${parts.join('/')}` : `${drive}/`;
+  }
+  if (clean.startsWith('/')) {
+    const parts = clean.split('/').filter(Boolean);
+    if (parts.length === 0) return '';
+    parts.pop();
+    return parts.length > 0 ? `/${parts.join('/')}` : '/';
+  }
+  return '';
+}
+
 function StorageVersionPickerModal({
   open,
   title,
@@ -211,13 +237,15 @@ function StorageVersionPickerModal({
 }: StorageVersionPickerProps) {
   const [roots, setRoots] = useState<ExplorerRootItem[]>([]);
   const [currentRef, setCurrentRef] = useState('');
+  const [parentRef, setParentRef] = useState('');
+  const [historyStack, setHistoryStack] = useState<string[]>([]);
   const [pathInput, setPathInput] = useState('');
   const [items, setItems] = useState<ExplorerEntry[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const loadDir = useCallback(async (ref: string) => {
+  const loadDir = useCallback(async (ref: string, nextStack?: string[]) => {
     const clean = ref.trim();
     if (!clean) return;
     setLoading(true);
@@ -227,6 +255,10 @@ function StorageVersionPickerModal({
       const res = await api.listExplorer(clean, false);
       const resolved = res.current || res.ref || clean;
       setCurrentRef(resolved);
+      setParentRef(res.parent_ref || res.parent || '');
+      if (nextStack !== undefined) {
+        setHistoryStack(nextStack);
+      }
       setPathInput(resolved);
       setItems(Array.isArray(res.items) ? res.items : []);
     } catch (err) {
@@ -239,6 +271,8 @@ function StorageVersionPickerModal({
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
+    setSelectedIds(new Set());
+    setError('');
     void api
       .getExplorerRoots()
       .then((res) => {
@@ -246,7 +280,7 @@ function StorageVersionPickerModal({
         const configured = (res.items ?? []).filter((r) => r.configured && r.ref);
         setRoots(configured);
         if (configured[0]?.ref && !currentRef) {
-          void loadDir(configured[0].ref);
+          void loadDir(configured[0].ref, []);
         }
       })
       .catch(() => {});
@@ -256,6 +290,27 @@ function StorageVersionPickerModal({
   }, [open, currentRef, loadDir]);
 
   if (!open) return null;
+
+  const fallbackParent = computeParentDirRef(currentRef);
+  const canGoUp =
+    historyStack.length > 0 ||
+    (Boolean(parentRef) && parentRef !== currentRef) ||
+    (Boolean(fallbackParent) && fallbackParent !== currentRef);
+
+  const handleGoUp = () => {
+    if (historyStack.length > 0) {
+      const prev = historyStack[historyStack.length - 1]!;
+      void loadDir(prev, historyStack.slice(0, -1));
+      return;
+    }
+    if (parentRef && parentRef !== currentRef) {
+      void loadDir(parentRef, []);
+      return;
+    }
+    if (fallbackParent && fallbackParent !== currentRef) {
+      void loadDir(fallbackParent, []);
+    }
+  };
 
   const filesInDir = items.filter((it) => !it.is_dir);
   const selectedFiles = filesInDir.filter((it) => selectedIds.has(it.id));
@@ -337,7 +392,7 @@ function StorageVersionPickerModal({
                 key={r.key}
                 type="button"
                 className={`chip${currentRef === r.ref ? ' on' : ''}`}
-                onClick={() => void loadDir(r.ref)}
+                onClick={() => void loadDir(r.ref, [])}
               >
                 {r.label}
               </button>
@@ -346,6 +401,16 @@ function StorageVersionPickerModal({
         ) : null}
 
         <div className="u-flex u-items-center u-gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={!canGoUp || loading}
+            onClick={handleGoUp}
+            data-testid="replacement-picker-up"
+          >
+            <ArrowLeft size={13} aria-hidden="true" />
+            返回上一级
+          </Button>
           <input
             type="text"
             className="input is-sm mono u-flex-1"
@@ -353,10 +418,10 @@ function StorageVersionPickerModal({
             placeholder="输入目录路径或 ID"
             onChange={(e) => setPathInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') void loadDir(pathInput);
+              if (e.key === 'Enter') void loadDir(pathInput, []);
             }}
           />
-          <Button size="sm" loading={loading} onClick={() => void loadDir(pathInput)}>
+          <Button size="sm" loading={loading} onClick={() => void loadDir(pathInput, [])}>
             打开
           </Button>
         </div>
@@ -378,7 +443,12 @@ function StorageVersionPickerModal({
                   key={entry.id || entry.name}
                   type="button"
                   className="row u-w-full"
-                  onClick={() => void loadDir(entry.full_path || entry.id)}
+                  onClick={() =>
+                    void loadDir(
+                      entry.full_path || entry.id,
+                      currentRef ? [...historyStack, currentRef] : historyStack,
+                    )
+                  }
                 >
                   <span className="row-lead u-gap-2 u-min-w-0">
                     <FolderOpen size={14} className="u-accent" aria-hidden="true" />
@@ -419,7 +489,7 @@ function StorageVersionPickerModal({
   );
 }
 
-export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
+export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTabProps) {
   const toast = useToast();
 
   // Existing version state
@@ -475,6 +545,46 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
   const [policySaving, setPolicySaving] = useState(false);
   const [policyBaseline, setPolicyBaseline] = useState<ReplacementConfig | null>(null);
   const [policyDraft, setPolicyDraft] = useState<ReplacementConfig | null>(null);
+  const [gainPctInput, setGainPctInput] = useState('');
+  const [retentionDaysInput, setRetentionDaysInput] = useState('');
+
+  const syncPolicyNumbers = useCallback((cfg: ReplacementConfig) => {
+    setGainPctInput(String(cfg.min_size_gain_pct));
+    setRetentionDaysInput(String(cfg.retention_days));
+  }, []);
+
+  const parseGainPct = (raw: string, fallback: number): number => {
+    const trimmed = raw.trim();
+    if (!trimmed) return fallback;
+    const n = Number(trimmed);
+    if (!Number.isFinite(n) || n < 0) return fallback;
+    return Math.min(500, Math.max(0, Math.round(n)));
+  };
+
+  const parseRetentionDays = (raw: string, fallback: number): number => {
+    const trimmed = raw.trim();
+    if (!trimmed) return fallback;
+    const n = Number(trimmed);
+    if (!Number.isFinite(n) || n < 1) return fallback;
+    return Math.min(365, Math.max(1, Math.round(n)));
+  };
+
+  const effectivePolicyDraft = useMemo<ReplacementConfig | null>(() => {
+    if (!policyDraft) return null;
+    return {
+      ...policyDraft,
+      min_size_gain_pct: parseGainPct(gainPctInput, policyDraft.min_size_gain_pct),
+      retention_days: parseRetentionDays(retentionDaysInput, policyDraft.retention_days),
+    };
+  }, [policyDraft, gainPctInput, retentionDaysInput]);
+
+  const policyDirty = Boolean(
+    policyBaseline &&
+      effectivePolicyDraft &&
+      JSON.stringify(policyBaseline) !== JSON.stringify(effectivePolicyDraft),
+  );
+  const policyDirtyRef = useRef(false);
+  policyDirtyRef.current = policyDirty;
 
   const loadPolicy = useCallback(async () => {
     setPolicyLoading(true);
@@ -487,6 +597,7 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
       };
       setPolicyBaseline(merged);
       setPolicyDraft(merged);
+      syncPolicyNumbers(merged);
     } catch (err) {
       const msg = getErrorMessage(err) ?? '读取洗版策略失败';
       setPolicyError(msg);
@@ -494,7 +605,7 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
     } finally {
       setPolicyLoading(false);
     }
-  }, [toast]);
+  }, [syncPolicyNumbers, toast]);
 
   useEffect(() => {
     if (policyOpen && !policyBaseline && !policyLoading && !policyError) {
@@ -502,17 +613,43 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
     }
   }, [policyOpen, policyBaseline, policyLoading, policyError, loadPolicy]);
 
+  useEffect(() => {
+    return onConfigUpdated((source) => {
+      if (source === 'replacement-policy') return;
+      if (!policyDirtyRef.current && (policyOpen || policyBaseline !== null)) {
+        void loadPolicy();
+      }
+    });
+  }, [loadPolicy, policyOpen, policyBaseline]);
+
+  useEffect(() => {
+    if (!registerDirtyGuard) return;
+    return registerDirtyGuard('maintenance:replacement', () => policyDirtyRef.current);
+  }, [registerDirtyGuard]);
+
+  useEffect(() => {
+    if (registerDirtyGuard || !policyDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [registerDirtyGuard, policyDirty]);
+
   const handleSavePolicy = async () => {
-    if (!policyDraft || policySaving) return;
+    if (!effectivePolicyDraft || policySaving) return;
     setPolicySaving(true);
     try {
-      const updated = await api.updateConfig({ replacement: policyDraft });
+      const updated = await api.updateConfig({ replacement: effectivePolicyDraft });
       const merged: ReplacementConfig = {
         ...DEFAULT_REPLACEMENT_CONFIG,
-        ...(updated.replacement ?? policyDraft),
+        ...(updated.replacement ?? effectivePolicyDraft),
       };
       setPolicyBaseline(merged);
       setPolicyDraft(merged);
+      syncPolicyNumbers(merged);
+      notifyConfigUpdated('replacement-policy');
       toast.success('洗版与画质策略已保存');
     } catch (err) {
       toast.error('保存洗版策略失败', getErrorMessage(err));
@@ -775,7 +912,7 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
     placeholderPrefix: string,
   ) => (
     <Stack gap="2">
-      <div className="u-flex u-items-center u-justify-between u-gap-2">
+      <div className="u-flex u-items-center u-between u-gap-2">
         <span className="t-label">视频文件列表</span>
         <Button
           size="xs"
@@ -864,7 +1001,7 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
         actions={
           <Cluster gap="2">
             {onNavigate ? (
-              <Button size="sm" variant="ghost" onClick={() => onNavigate('scraper', 'media')}>
+              <Button size="sm" variant="ghost" onClick={() => onNavigate('rules', 'words')}>
                 输出与命名规则
               </Button>
             ) : null}
@@ -877,6 +1014,7 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
             >
               <SlidersHorizontal size={13} aria-hidden="true" />
               洗版与画质策略
+              {policyDirty ? <Badge variant="warn">未保存</Badge> : null}
               {policyOpen ? (
                 <ChevronUp size={13} aria-hidden="true" />
               ) : (
@@ -899,8 +1037,11 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
                     <Button
                       size="sm"
                       variant="ghost"
-                      disabled={policySaving}
-                      onClick={() => setPolicyDraft(policyBaseline)}
+                      disabled={policySaving || !policyDirty}
+                      onClick={() => {
+                        setPolicyDraft(policyBaseline);
+                        syncPolicyNumbers(policyBaseline);
+                      }}
                     >
                       重置
                     </Button>
@@ -908,6 +1049,7 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
                       size="sm"
                       variant="primary"
                       loading={policySaving}
+                      disabled={!policyDirty}
                       data-testid="replacement-policy-save"
                       onClick={() => void handleSavePolicy()}
                     >
@@ -969,24 +1111,25 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
                 </div>
 
                 <div className="stitch-review-form-2">
-                  <label className="kk-field">
-                    <span className="t-label">画质优先级（高到低，逗号分隔）</span>
-                    <input
-                      type="text"
-                      className="input is-sm mono"
-                      value={(policyDraft.quality_order ?? []).join(', ')}
+                  <div className="kk-field">
+                    <label className="t-label" htmlFor="replacement-quality-order">
+                      画质优先级（高到低，逗号分隔）
+                    </label>
+                    <TagListInput
+                      id="replacement-quality-order"
+                      className="is-sm"
+                      mono
+                      uppercase
+                      value={policyDraft.quality_order ?? []}
                       placeholder="8K, 4K, 2K, 1080P, 720P, SD"
-                      onChange={(e) =>
+                      onChange={(next) =>
                         setPolicyDraft({
                           ...policyDraft,
-                          quality_order: e.target.value
-                            .split(/[,，\s]+/)
-                            .map((s) => s.trim().toUpperCase())
-                            .filter(Boolean),
+                          quality_order: next,
                         })
                       }
                     />
-                  </label>
+                  </div>
                   <label className="kk-field">
                     <span className="t-label">同画质体积增益阈值 (%)</span>
                     <input
@@ -994,13 +1137,13 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
                       min={0}
                       max={500}
                       className="input is-sm mono tnum"
-                      value={policyDraft.min_size_gain_pct}
-                      onChange={(e) =>
-                        setPolicyDraft({
-                          ...policyDraft,
-                          min_size_gain_pct: Math.max(0, Number(e.target.value) || 0),
-                        })
-                      }
+                      value={gainPctInput}
+                      onChange={(e) => setGainPctInput(e.target.value)}
+                      onBlur={() => {
+                        const nextVal = parseGainPct(gainPctInput, policyDraft.min_size_gain_pct);
+                        setGainPctInput(String(nextVal));
+                        setPolicyDraft({ ...policyDraft, min_size_gain_pct: nextVal });
+                      }}
                     />
                   </label>
                   <label className="kk-field">
@@ -1020,35 +1163,39 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
                       min={1}
                       max={365}
                       className="input is-sm mono tnum"
-                      value={policyDraft.retention_days}
-                      onChange={(e) =>
-                        setPolicyDraft({
-                          ...policyDraft,
-                          retention_days: Math.max(1, Number(e.target.value) || 1),
-                        })
-                      }
+                      value={retentionDaysInput}
+                      onChange={(e) => setRetentionDaysInput(e.target.value)}
+                      onBlur={() => {
+                        const nextVal = parseRetentionDays(
+                          retentionDaysInput,
+                          policyDraft.retention_days,
+                        );
+                        setRetentionDaysInput(String(nextVal));
+                        setPolicyDraft({ ...policyDraft, retention_days: nextVal });
+                      }}
                     />
                   </label>
                 </div>
 
-                <label className="kk-field">
-                  <span className="t-label">免洗版白名单番号（逗号分隔，命中后不自动替换）</span>
-                  <input
-                    type="text"
-                    className="input is-sm mono"
-                    value={(policyDraft.whitelist_numbers ?? []).join(', ')}
+                <div className="kk-field">
+                  <label className="t-label" htmlFor="replacement-whitelist-numbers">
+                    免洗版白名单番号（逗号分隔，命中后不自动替换）
+                  </label>
+                  <TagListInput
+                    id="replacement-whitelist-numbers"
+                    className="is-sm"
+                    mono
+                    uppercase
+                    value={policyDraft.whitelist_numbers ?? []}
                     placeholder="SSIS-001, IPZZ-100"
-                    onChange={(e) =>
+                    onChange={(next) =>
                       setPolicyDraft({
                         ...policyDraft,
-                        whitelist_numbers: e.target.value
-                          .split(/[,，\s]+/)
-                          .map((s) => s.trim().toUpperCase())
-                          .filter(Boolean),
+                        whitelist_numbers: next,
                       })
                     }
                   />
-                </label>
+                </div>
               </Stack>
             )}
           </div>
@@ -1057,7 +1204,7 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
         <div className="gov-replace-grid">
           {/* 现有库内版本 */}
           <div className="gov-replace-col">
-            <div className="u-flex u-items-center u-justify-between u-gap-2 u-wrap">
+            <div className="u-flex u-items-center u-between u-gap-2 u-wrap">
               <strong className="t-section">现有版本（库内旧版）</strong>
               <Segmented<ExistingSourceMode>
                 ariaLabel="现有版本来源"
@@ -1082,6 +1229,16 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
                     inputClassName="u-w-full"
                     value={mediaQuery}
                     onChange={setMediaQuery}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        void searchMediaItems(mediaQuery);
+                      }
+                    }}
+                    onClear={() => {
+                      setMediaQuery('');
+                      void searchMediaItems('');
+                    }}
                     placeholder="搜索媒体库番号或标题…"
                     aria-label="搜索媒体库现有版本"
                   />
@@ -1225,7 +1382,7 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
 
           {/* 待替换新版 */}
           <div className="gov-replace-col">
-            <div className="u-flex u-items-center u-justify-between u-gap-2 u-wrap">
+            <div className="u-flex u-items-center u-between u-gap-2 u-wrap">
               <strong className="t-section">新版本（待洗版候选）</strong>
               <Button size="sm" onClick={() => setPickerTarget('incoming')}>
                 <FolderOpen size={13} aria-hidden="true" />
@@ -1293,7 +1450,7 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
           </div>
         </div>
 
-        <InlineRow justify="between" wrap gap="3" className="u-pt-2">
+        <InlineRow justify="between" wrap gap="3" className="u-pt-3">
           <Toggle
             checked={forceReplace}
             onChange={(v) => {
@@ -1373,7 +1530,7 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
 
                   <div className="gov-replace-score-grid">
                     <div className="kv u-gap-2">
-                      <div className="u-flex u-items-center u-justify-between">
+                      <div className="u-flex u-items-center u-between">
                         <span className="t-label">现有版本评分</span>
                         <Badge variant={plan.existing_score.has_subtitle ? 'ok' : 'neutral'}>
                           {plan.existing_score.has_subtitle ? '带字幕' : '无字幕'}
@@ -1396,7 +1553,7 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
                     </div>
 
                     <div className="kv u-gap-2">
-                      <div className="u-flex u-items-center u-justify-between">
+                      <div className="u-flex u-items-center u-between">
                         <span className="t-label">新版本评分</span>
                         <Badge variant={plan.incoming_score.has_subtitle ? 'ok' : 'neutral'}>
                           {plan.incoming_score.has_subtitle ? '带字幕' : '无字幕'}
@@ -1587,7 +1744,7 @@ export function ReplacementTab({ onNavigate }: ReplacementTabProps) {
                     </div>
                   </div>
 
-                  <div className="u-flex u-items-center u-justify-between u-gap-2 u-wrap">
+                  <div className="u-flex u-items-center u-between u-gap-2 u-wrap">
                     <span className="t-meta mono u-break-all">
                       回收目录：{rec.recycle_path || manifest?.recycle_dir || '—'}
                     </span>

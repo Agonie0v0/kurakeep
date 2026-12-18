@@ -47,22 +47,22 @@
 
 .primary.danger, .danger, .kk-btn-danger {
   background: var(--danger);
-  color: #ffffff;
+  color: var(--on-danger);
   border: 1px solid transparent;
 }
 .primary.danger:hover:not(:disabled), .danger:hover:not(:disabled), .kk-btn-danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--danger) 88%, #000000);
-  color: #ffffff;
+  color: var(--on-danger);
 }
 
 .kk-btn-coral {
   background: var(--coral);
-  color: #ffffff;
+  color: var(--on-coral);
   border: 1px solid transparent;
 }
 .kk-btn-coral:hover:not(:disabled) {
   background: var(--coral-solid-hover);
-  color: #ffffff;
+  color: var(--on-coral);
 }
 
 .kk-btn-ghost {
@@ -130,25 +130,25 @@
 }
 .kk-badge--brand-solid { --_bg: var(--accent); --_fg: var(--on-accent); --_bd: transparent; }
 .kk-badge--coral { --_bg: var(--coral-soft); --_fg: var(--coral); --_bd: var(--coral-soft-border); }
-.kk-badge--coral-solid { --_bg: var(--coral); --_fg: #ffffff; --_bd: transparent; }
+.kk-badge--coral-solid { --_bg: var(--coral); --_fg: var(--on-coral); --_bd: transparent; }
 .kk-badge--ok {
   --_bg: var(--emerald-bg);
   --_fg: var(--emerald);
   --_bd: color-mix(in srgb, var(--emerald) 26%, var(--line-soft));
 }
-.kk-badge--ok-solid { --_bg: var(--emerald); --_fg: #ffffff; --_bd: transparent; }
+.kk-badge--ok-solid { --_bg: var(--emerald); --_fg: var(--on-ok); --_bd: transparent; }
 .kk-badge--warn {
   --_bg: var(--amber-soft);
   --_fg: var(--amber);
   --_bd: color-mix(in srgb, var(--amber) 30%, var(--line-soft));
 }
-.kk-badge--warn-solid { --_bg: var(--amber); --_fg: #ffffff; --_bd: transparent; }
+.kk-badge--warn-solid { --_bg: var(--amber); --_fg: var(--on-warn); --_bd: transparent; }
 .kk-badge--danger {
   --_bg: var(--danger-soft);
   --_fg: var(--danger);
   --_bd: color-mix(in srgb, var(--danger) 30%, var(--line-soft));
 }
-.kk-badge--danger-solid { --_bg: var(--danger); --_fg: #ffffff; --_bd: transparent; }
+.kk-badge--danger-solid { --_bg: var(--danger); --_fg: var(--on-danger); --_bd: transparent; }
 
 /* ==================== 2. 卡片与 Apple Settings 分组行 ==================== */
 .kk-card, .kk-section, .settings-section, .kk-group {
@@ -1983,7 +1983,7 @@ button.bento-tile:hover,
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(14.5rem, 1fr));
   gap: 0.625rem;
   width: 100%;
 }
@@ -3254,8 +3254,37 @@ button.card:hover, a.card:hover { transform: translateY(-2px); border-color: var
 .sandbox-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(24rem, 1fr)); gap: 0.75rem; padding: 1.25rem; }
 .sandbox-item { padding: 0.75rem 0.875rem; border-radius: var(--r-ctl); background: var(--surface-2); display: grid; gap: 0.25rem; min-width: 0; }
 .settings { max-width: 90rem; width: 100%; margin: 0; display: grid; grid-template-columns: 14rem minmax(0, 1fr); gap: 1.5rem; align-items: start; }
-.field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.875rem 1rem; align-items: start; }
+.field-grid > * { min-width: 0; }
+.field-grid .opt-row { width: 100%; }
 .field-span-2 { grid-column: 1 / -1; }
+.switch-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.25rem 1.25rem;
+}
+.switch-grid-2 > :is(.set-row, .opt-row) {
+  padding: 0.625rem 0;
+  gap: 0.75rem;
+  border-bottom: 1px solid var(--line-soft);
+  min-width: 0;
+}
+.switch-grid-2 > :nth-last-child(1),
+.switch-grid-2 > :nth-child(odd):nth-last-child(2) {
+  border-bottom: 0;
+}
+@media (max-width: 640px) {
+  .switch-grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .switch-grid-2 > :nth-child(odd):nth-last-child(2) {
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .switch-grid-2 > :last-child {
+    border-bottom: 0;
+  }
+}
 .set-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.875rem 0; border-bottom: 1px solid var(--line-soft); }
 .set-row:last-child { border-bottom: 0; }
 
@@ -3335,15 +3364,15 @@ button.card:hover, a.card:hover { transform: translateY(-2px); border-color: var
 
 /* ---- v3 补充：按钮 / 徽标变体 ---- */
 .btn-pill { border-radius: 999px; }
-.btn-coral { background: var(--jav); border-color: var(--jav); color: #fff; font-weight: 650; }
-.btn-coral:hover:not(:disabled) { background: var(--coral-solid-hover); border-color: var(--coral-solid-hover); color: #fff; }
-.btn-danger-solid { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 650; }
-.btn-danger-solid:hover:not(:disabled) { background: color-mix(in oklch, var(--danger) 88%, black); border-color: transparent; color: #fff; }
+.btn-coral { background: var(--jav); border-color: var(--jav); color: var(--on-coral); font-weight: 650; }
+.btn-coral:hover:not(:disabled) { background: var(--coral-solid-hover); border-color: var(--coral-solid-hover); color: var(--on-coral); }
+.btn-danger-solid { background: var(--danger); border-color: var(--danger); color: var(--on-danger); font-weight: 650; }
+.btn-danger-solid:hover:not(:disabled) { background: color-mix(in oklch, var(--danger) 88%, black); border-color: transparent; color: var(--on-danger); }
 .b-solid.b-accent { background: var(--accent); color: var(--on-accent); }
-.b-solid.b-jav { background: var(--jav); color: #fff; }
-.b-solid.b-ok { background: var(--ok); color: #fff; }
-.b-solid.b-warn { background: var(--warn); color: #fff; }
-.b-solid.b-danger { background: var(--danger); color: #fff; }
+.b-solid.b-jav { background: var(--jav); color: var(--on-coral); }
+.b-solid.b-ok { background: var(--ok); color: var(--on-ok); }
+.b-solid.b-warn { background: var(--warn); color: var(--on-warn); }
+.b-solid.b-danger { background: var(--danger); color: var(--on-danger); }
 .b-violet { background: var(--violet-soft); color: var(--violet); }
 .kbd-hint { display: inline-flex; align-items: center; gap: 0.375rem; font-size: 0.75rem; color: var(--muted); }
 
@@ -3761,10 +3790,225 @@ img.thumb {
   background: var(--surface-2);
 }
 
+/* ---- 跨 Chunk 共享的媒体库 / 补齐工作台工具栏与筛选区 ---- */
+.emby-library-panel {
+  scroll-margin-top: calc(var(--top-h) + 1rem);
+  container-type: inline-size;
+}
+.emby-library-panel .kk-empty {
+  border: none;
+  background: transparent;
+  padding-block: 4.5rem;
+}
+.emby-library-panel .kk-empty-icon {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border: none;
+}
+.emby-library-panel .kk-empty-icon svg {
+  width: 1.375rem;
+  height: 1.375rem;
+}
+.emby-library-panel .seg {
+  background: var(--surface-2);
+}
+.emby-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  padding-inline: 1.25rem;
+  min-height: 4.25rem;
+  border-bottom: 1px solid var(--line-soft);
+}
+.library-source {
+  display: flex;
+  gap: var(--sp-5);
+  align-self: stretch;
+}
+.library-source button {
+  position: relative;
+  font-weight: 600;
+  color: var(--muted);
+}
+.library-source button:hover,
+.library-source button[aria-pressed="true"] {
+  color: var(--accent);
+}
+.library-source button[aria-pressed="true"]::after {
+  content: "";
+  background: currentColor;
+  height: 2px;
+  position: absolute;
+  inset: auto 0 -1px;
+}
+.emby-toolbar .kk-search-field {
+  flex: 1 1 12rem;
+  max-width: 20rem;
+  margin-left: auto;
+  min-width: 0;
+}
+.emby-toolbar .kk-search-input {
+  width: 100%;
+  box-shadow: none;
+  font-size: 0.8125rem;
+  background: var(--surface-2);
+  border-color: transparent;
+}
+.emby-toolbar .kk-search-input:focus {
+  background: var(--content-bg);
+  border-color: var(--accent);
+}
+.library-modes button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: var(--sp-1);
+  padding-inline: 0.625rem;
+}
+.library-modes button.on {
+  color: var(--accent);
+}
+.library-modes svg,
+.library-export svg,
+.library-filters .chip svg {
+  width: 0.9375rem;
+  height: 0.9375rem;
+}
+.library-filters {
+  padding: 0.8125rem 1.25rem;
+  border-bottom: 1px solid var(--line-soft);
+}
+.library-quick-filters,
+.library-category-line,
+.library-quick-group,
+.library-advanced-line,
+.library-filter-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.library-filters .chip {
+  padding-inline: var(--sp-3);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-ctl);
+  height: 2rem;
+}
+.library-filters .chip.on,
+.library-more[aria-expanded="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border-color: transparent;
+  font-weight: 600;
+}
+.library-category-dot {
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.library-filter-actions {
+  margin-left: auto;
+  gap: 0;
+}
+.library-filter-actions .btn {
+  height: 2rem;
+  font-size: var(--fs-meta);
+  padding-inline: 0.625rem;
+}
+.library-filter-summary {
+  color: var(--accent);
+  font-size: var(--fs-meta);
+  margin-top: var(--sp-2);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.library-advanced-line {
+  margin-top: var(--sp-3);
+}
+.library-advanced-line select {
+  max-width: 100%;
+  box-shadow: none;
+}
+.input.emby-filter-select {
+  height: 2rem;
+  max-width: 100%;
+  padding-block: 0;
+  font-size: var(--fs-meta);
+}
+@container (max-width: 48rem) {
+  .emby-toolbar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0.75rem 1rem;
+    padding-block: 0.75rem;
+  }
+  .library-source { gap: 1rem; }
+  .emby-toolbar .kk-search-field { width: 100%; }
+  .library-modes { grid-column: 1 / -1; justify-self: stretch; }
+  .library-modes button { flex-grow: 1; }
+  .library-filters { padding-inline: var(--sp-4); }
+  .library-quick-filters .emby-subbar-divider { display: none; }
+  .library-category-line {
+    width: 100%;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    scrollbar-width: none;
+    padding: var(--sp-1);
+    margin: -0.25rem;
+  }
+  .library-category-line .chip { flex-shrink: 0; }
+  .library-advanced-line select { flex: 1 1 8rem; }
+}
+@container (max-width: 31rem) {
+  .emby-toolbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.75rem 0.25rem;
+  }
+  .library-source { gap: var(--sp-3); min-height: 2rem; }
+  .library-source button { font-size: 0.8125rem; }
+  .emby-toolbar .kk-search-field { grid-column: 1 / -1; max-width: none; }
+  .library-modes { grid-row: 1; grid-column: 2; }
+  .library-modes button span { display: none; }
+  .emby-toolbar .kk-search-input,
+  .emby-subbar .emby-filter-select,
+  .emby-library-panel .seg button,
+  .library-filters .btn,
+  .library-filters .chip {
+    min-height: 2.25rem;
+  }
+  .library-filters .chip,
+  .library-filters .btn,
+  .emby-library-panel .seg button {
+    padding-inline: var(--sp-2);
+  }
+  .library-filters .chip,
+  .library-quick-group,
+  .library-category-line {
+    gap: 0.3125rem;
+  }
+  .library-quick-filters { column-gap: var(--sp-1); }
+}
+@container (max-width: 21rem) {
+  .library-source { gap: var(--sp-2); }
+  .emby-library-panel .library-modes button { padding-inline: var(--sp-1); }
+}
+@container (max-width: 18.5rem) {
+  .library-modes { grid-row: auto; grid-column: 1 / -1; }
+  .library-modes button span { display: inline; }
+  .library-modes button svg { display: none; }
+}
+@media (max-width: 900px) {
+  .emby-toolbar { padding-inline: 1rem; }
+}
+
 /* ---- Flex 与对齐工具类 ---- */
 .u-flex { display: flex; }
 .u-inline-flex { display: inline-flex; }
-.u-between { justify-content: space-between; }
+.u-between, .u-justify-between { justify-content: space-between; }
 .u-center { align-items: center; justify-content: center; }
 .u-wrap { flex-wrap: wrap; }
 .u-col { flex-direction: column; }
@@ -3817,8 +4061,10 @@ img.thumb {
 .u-p-4 { padding: var(--sp-4); }
 .u-p-5 { padding: var(--sp-5); }
 .u-pt-0 { padding-top: 0; }
+.u-pt-2 { padding-top: var(--sp-2); }
 .u-pt-3 { padding-top: var(--sp-3); }
 .u-pt-4 { padding-top: var(--sp-4); }
+.u-pl-4 { padding-left: var(--sp-4); }
 .u-py-2 { padding-block: var(--sp-2); }
 .u-px-4 { padding-inline: var(--sp-4); }
 .u-px-5 { padding-inline: var(--sp-5); }

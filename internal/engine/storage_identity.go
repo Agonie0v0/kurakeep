@@ -26,10 +26,33 @@ type fileIdentity struct {
 
 var errIdentityNotFound = errors.New("entry not found")
 
-// statEntry looks up a path-based entry by listing its parent directory. Returns errIdentityNotFound when absent.
+type objectStatClient interface {
+	StatObject(ctx context.Context, id string) (storage.Entry, string, string, error)
+}
+
+// statEntry looks up an entry via parent listing (path-based backends) or StatObject (opaque ID backends like 115).
+// Returns errIdentityNotFound when absent.
 func statEntry(ctx context.Context, client storage.Client, id string) (storage.Entry, error) {
 	if client == nil {
 		return storage.Entry{}, errors.New("storage client is nil")
+	}
+	trimmed := strings.TrimSpace(id)
+	if !isPathBasedBackend(client.BackendName()) && !strings.HasPrefix(trimmed, "/") {
+		if trimmed == "" || trimmed == "0" || trimmed == "/" {
+			return storage.Entry{}, fmt.Errorf("invalid entry id: %q", id)
+		}
+		sc, ok := client.(objectStatClient)
+		if !ok {
+			return storage.Entry{}, errors.New("非路径后端未实现对象状态查询，无法验证身份")
+		}
+		ent, _, _, err := sc.StatObject(ctx, trimmed)
+		if err != nil {
+			if isNotFoundError(err) {
+				return storage.Entry{}, errIdentityNotFound
+			}
+			return storage.Entry{}, err
+		}
+		return ent, nil
 	}
 	norm := normalizeReservedID(id, true)
 	if norm == "" || norm == "/" {
@@ -105,12 +128,14 @@ func verifyFileIdentity(ctx context.Context, client storage.Client, id string, w
 		return fmt.Errorf("目标 %s 修改时间已变化，拒绝操作", id)
 	}
 	if storage.IsContentHash(want.Fingerprint) {
-		got, hErr := storage.ComputeFileSHA256(ctx, client, id)
-		if hErr != nil {
-			return fmt.Errorf("目标 %s 无法校验内容哈希: %w", id, hErr)
-		}
-		if got != want.Fingerprint {
-			return fmt.Errorf("目标 %s 内容哈希已变化，拒绝操作", id)
+		if _, isLocal := client.(storage.OSPathResolver); isLocal {
+			got, hErr := storage.ComputeFileSHA256(ctx, client, id)
+			if hErr != nil {
+				return fmt.Errorf("目标 %s 无法校验内容哈希: %w", id, hErr)
+			}
+			if got != want.Fingerprint {
+				return fmt.Errorf("目标 %s 内容哈希已变化，拒绝操作", id)
+			}
 		}
 	}
 	return nil

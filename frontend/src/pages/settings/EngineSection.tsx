@@ -1,3 +1,4 @@
+import { TagListInput } from '../../components/TagListInput';
 import type {
   BlockedSourcePolicy,
   DeadlinkConfig,
@@ -341,19 +342,13 @@ export function EngineReplacementSection({ config, onChange }: EngineSectionProp
 
       <div className="field-grid">
         <Field label="画质优先级" htmlFor="cfg-rep-quality" hint="高到低，逗号分隔">
-          <TextInput
+          <TagListInput
             id="cfg-rep-quality"
-            type="text"
             mono
-            value={(rep.quality_order ?? []).join(', ')}
-            onChange={(e) =>
-              updateRep({
-                quality_order: e.target.value
-                  .split(/[,，\s]+/)
-                  .map((s) => s.trim().toUpperCase())
-                  .filter(Boolean),
-              })
-            }
+            uppercase
+            separator={/[,，\s]+/}
+            value={rep.quality_order ?? []}
+            onChange={(quality_order) => updateRep({ quality_order })}
             placeholder="8K, 4K, 2K, 1080P, 720P, SD"
           />
         </Field>
@@ -393,19 +388,13 @@ export function EngineReplacementSection({ config, onChange }: EngineSectionProp
 
         <div className="field-span-2">
           <Field label="免洗版白名单番号" htmlFor="cfg-rep-whitelist" hint="逗号分隔，命中后不自动替换">
-            <TextInput
+            <TagListInput
               id="cfg-rep-whitelist"
-              type="text"
               mono
-              value={(rep.whitelist_numbers ?? []).join(', ')}
-              onChange={(e) =>
-                updateRep({
-                  whitelist_numbers: e.target.value
-                    .split(/[,，\s]+/)
-                    .map((s) => s.trim().toUpperCase())
-                    .filter(Boolean),
-                })
-              }
+              uppercase
+              separator={/[,，\s]+/}
+              value={rep.whitelist_numbers ?? []}
+              onChange={(whitelist_numbers) => updateRep({ whitelist_numbers })}
               placeholder="SSIS-001, IPZZ-100"
             />
           </Field>

@@ -15,6 +15,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/emby"
+	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
 const (
@@ -45,10 +46,11 @@ type EmbyClient interface {
 // Service manages canonical actors, media-actor links, duplicate conflict resolution,
 // extra metadata (TMDB ID, photos), and Emby person synchronization.
 type Service struct {
-	db          *db.DB
-	loadConfig  func(context.Context) (config.AppConfig, error)
-	embyFactory func(config.AppConfig) EmbyClient
-	dataDir     string
+	db             *db.DB
+	loadConfig     func(context.Context) (config.AppConfig, error)
+	embyFactory    func(config.AppConfig) EmbyClient
+	storageFactory func(config.AppConfig) (storage.Client, error)
+	dataDir        string
 
 	syncMu     sync.Mutex
 	syncStatus EmbySyncStatus
@@ -68,11 +70,12 @@ func New(
 		dir = "./data"
 	}
 	return &Service{
-		db:          d,
-		loadConfig:  loadConfig,
-		embyFactory: embyFactory,
-		dataDir:     dir,
-		syncStatus:  EmbySyncStatus{Errors: []string{}},
+		db:             d,
+		loadConfig:     loadConfig,
+		embyFactory:    embyFactory,
+		storageFactory: storage.NewClientFromConfig,
+		dataDir:        dir,
+		syncStatus:     EmbySyncStatus{Errors: []string{}},
 	}
 }
 
@@ -138,8 +141,10 @@ type ActorExtra struct {
 // ActorView combines a db.Actor record with its KV-backed extra metadata.
 type ActorView struct {
 	db.Actor
-	TMDBID string   `json:"tmdb_id"`
-	Photos []string `json:"photos"`
+	TMDBID      string   `json:"tmdb_id"`
+	Photos      []string `json:"photos"`
+	NFOSynced   int      `json:"nfo_synced,omitempty"`
+	NFOWarnings []string `json:"nfo_warnings,omitempty"`
 }
 
 // LinkedMovie summarizes one movie associated with an actor.
@@ -170,6 +175,8 @@ type MergePreview struct {
 	Photos         []string      `json:"photos"`
 	AffectedMovies []LinkedMovie `json:"affected_movies"`
 	AffectedCount  int           `json:"affected_count"`
+	NFOSynced      int           `json:"nfo_synced,omitempty"`
+	NFOWarnings    []string      `json:"nfo_warnings,omitempty"`
 }
 
 func (s *Service) ensureDB() error {
@@ -314,11 +321,15 @@ func (s *Service) UpsertActor(ctx context.Context, in ActorInput) (*ActorView, e
 	}
 
 	var existing *db.Actor
+	var existingMovies []LinkedMovie
 	if in.ID > 0 {
 		var err error
 		existing, err = s.db.GetActor(ctx, in.ID)
 		if err != nil {
 			return nil, err
+		}
+		if existing.Name != name {
+			existingMovies, _ = s.listMoviesForActor(ctx, *existing)
 		}
 	}
 
@@ -329,20 +340,25 @@ func (s *Service) UpsertActor(ctx context.Context, in ActorInput) (*ActorView, e
 		Bio:       strings.TrimSpace(in.Bio),
 	}
 	if existing != nil && db.NormalizeActorName(existing.Name) != db.NormalizeActorName(name) {
-		// Preserve existing sync/cache fields when renaming to a new normalized_name row,
-		// then fold the old record into the new one via MergeActors.
-		a.AvatarCache = existing.AvatarCache
-		a.EmbyPersonID = existing.EmbyPersonID
-		a.EmbySyncStatus = existing.EmbySyncStatus
-		a.EmbySyncedAt = existing.EmbySyncedAt
-		if a.AvatarURL == "" {
-			a.AvatarURL = existing.AvatarURL
-		}
-		if a.Bio == "" {
-			a.Bio = existing.Bio
-		}
-		if len(a.Aliases) == 0 {
-			a.Aliases = existing.Aliases
+		target, targetErr := s.db.GetActorByName(ctx, name)
+		if targetErr == nil && target != nil && target.ID != existing.ID {
+			// Renaming into an already-existing actor: preserve target's existing metadata unless in explicitly supplies edits.
+		} else {
+			// Preserve existing sync/cache fields when renaming to a new normalized_name row,
+			// then fold the old record into the new one via MergeActors.
+			a.AvatarCache = existing.AvatarCache
+			a.EmbyPersonID = existing.EmbyPersonID
+			a.EmbySyncStatus = existing.EmbySyncStatus
+			a.EmbySyncedAt = existing.EmbySyncedAt
+			if a.AvatarURL == "" {
+				a.AvatarURL = existing.AvatarURL
+			}
+			if a.Bio == "" {
+				a.Bio = existing.Bio
+			}
+			if len(a.Aliases) == 0 {
+				a.Aliases = existing.Aliases
+			}
 		}
 	}
 
@@ -350,7 +366,11 @@ func (s *Service) UpsertActor(ctx context.Context, in ActorInput) (*ActorView, e
 		return nil, err
 	}
 
-	var prevExtra ActorExtra
+	var (
+		prevExtra   ActorExtra
+		nfoSynced   int
+		nfoWarnings []string
+	)
 	if existing != nil && existing.ID != a.ID {
 		oldExtra, err := s.getActorExtra(ctx, existing.ID)
 		if err != nil {
@@ -361,6 +381,21 @@ func (s *Service) UpsertActor(ctx context.Context, in ActorInput) (*ActorView, e
 		}
 		_ = s.deleteActorExtra(ctx, existing.ID)
 		prevExtra = oldExtra
+
+		affectedIDs := make([]int64, 0, len(existingMovies))
+		for _, mv := range existingMovies {
+			affectedIDs = append(affectedIDs, mv.ID)
+		}
+		if len(affectedIDs) > 0 {
+			nfoSynced, nfoWarnings = s.syncMoviesNFOAfterActorChange(ctx, affectedIDs)
+		}
+	} else if existing != nil && existing.ID == a.ID && existing.Name != name {
+		affectedIDs, serr := s.db.SyncMediaActorsJSONForActor(ctx, a.ID)
+		if serr != nil {
+			nfoWarnings = append(nfoWarnings, fmt.Sprintf("同步影片演员名单失败: %v", serr))
+		} else if len(affectedIDs) > 0 {
+			nfoSynced, nfoWarnings = s.syncMoviesNFOAfterActorChange(ctx, affectedIDs)
+		}
 	}
 
 	curExtra, err := s.getActorExtra(ctx, a.ID)
@@ -385,6 +420,8 @@ func (s *Service) UpsertActor(ctx context.Context, in ActorInput) (*ActorView, e
 		return nil, err
 	}
 	view := buildActorView(*fresh, mergedExtra)
+	view.NFOSynced = nfoSynced
+	view.NFOWarnings = nfoWarnings
 	return &view, nil
 }
 
@@ -561,6 +598,13 @@ func (s *Service) MergeActors(ctx context.Context, targetID int64, sourceIDs []i
 	}
 	for _, srcID := range preview.SourceIDs {
 		_ = s.deleteActorExtra(ctx, srcID)
+	}
+	if len(preview.AffectedMovies) > 0 {
+		affectedIDs := make([]int64, 0, len(preview.AffectedMovies))
+		for _, mv := range preview.AffectedMovies {
+			affectedIDs = append(affectedIDs, mv.ID)
+		}
+		preview.NFOSynced, preview.NFOWarnings = s.syncMoviesNFOAfterActorChange(ctx, affectedIDs)
 	}
 	return preview, nil
 }

@@ -35,6 +35,7 @@ import {
 } from '../../lib/api';
 import { formatBytes } from '../../lib/format';
 import { usePrivacyMode } from '../../lib/theme';
+import { safeExternalHref } from '../../lib/url';
 import type {
   MediaAsset,
   MediaDetail,
@@ -45,6 +46,8 @@ import type {
   ScraperProviderItem,
   SubtitleFileView,
   SubtitleSearchResult,
+  WatermarkPosition,
+  WatermarkStyle,
 } from '../../types/api';
 import { PosterCropModal } from './PosterCropModal';
 import { SubtitleEditorModal } from './SubtitleEditorModal';
@@ -178,7 +181,7 @@ export function NfoTabPanel({
                 : ' · 已写入 0 个目标'}
             </div>
             {delivery.warnings && delivery.warnings.length > 0 ? (
-              <ul className="u-m-0 u-pl-4">
+              <ul className="u-m-0" style={{ paddingLeft: '1rem' }}>
                 {delivery.warnings.map((w, idx) => (
                   <li key={idx}>{w}</li>
                 ))}
@@ -229,29 +232,38 @@ export function NfoTabPanel({
 
 /* ==================== 图片管理标签页（含裁切 / 水印 / 上传 / 预告片） ==================== */
 
-const WATERMARK_BADGE_OPTIONS = ['4K', '8K', 'SUB', '中字', '无码', 'VR', 'HDR'] as const;
-const WATERMARK_POSITIONS = [
-  ['top-left', '左上角'],
-  ['top-right', '右上角'],
-  ['bottom-left', '左下角'],
-  ['bottom-right', '右下角'],
-] as const;
-const WATERMARK_STYLES = [
+const WATERMARK_BADGE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: '4K', label: '4K' },
+  { value: '8K', label: '8K' },
+  { value: 'SUB', label: 'SUB · 中字' },
+  { value: 'UC', label: 'UC · 无码' },
+  { value: 'VR', label: 'VR' },
+  { value: 'HDR', label: 'HDR' },
+];
+const WATERMARK_POSITIONS: ReadonlyArray<readonly [WatermarkPosition, string]> = [
+  ['top_left', '左上角'],
+  ['top_right', '右上角'],
+  ['bottom_left', '左下角'],
+  ['bottom_right', '右下角'],
+];
+const WATERMARK_STYLES: ReadonlyArray<readonly [WatermarkStyle, string]> = [
   ['pill', '胶囊标签'],
   ['ribbon', '斜角丝带'],
   ['minimal', '极简文字'],
-] as const;
+];
 
 export function ArtworkTabPanel({
   detail,
   artBust,
   onArtworkMutated,
   onPlayTrailer,
+  onCropOpenChange,
 }: {
   detail: MediaDetail;
   artBust: number;
   onArtworkMutated: () => void;
   onPlayTrailer?: () => void;
+  onCropOpenChange?: (open: boolean) => void;
 }) {
   const toast = useToast();
   const [privacyMode] = usePrivacyMode();
@@ -263,16 +275,27 @@ export function ArtworkTabPanel({
   const [remoteUrl, setRemoteUrl] = useState('');
   const [busy, setBusy] = useState<'upload' | 'url' | 'watermark' | null>(null);
 
+  useEffect(() => {
+    onCropOpenChange?.(cropOpen);
+  }, [cropOpen, onCropOpenChange]);
+
+  useEffect(() => {
+    return () => {
+      onCropOpenChange?.(false);
+    };
+  }, [onCropOpenChange]);
+
   const [wmBadges, setWmBadges] = useState<string[]>(() => {
     const out: string[] = [];
     if (item.quality_tier === '4K' || item.quality_tier === '8K') out.push(item.quality_tier);
     if (item.has_subtitle) out.push('SUB');
-    if (item.is_uncensored) out.push('无码');
+    if (item.is_uncensored) out.push('UC');
     if (item.is_vr) out.push('VR');
+    if (item.is_hdr) out.push('HDR');
     return out.length > 0 ? out : ['4K'];
   });
-  const [wmPos, setWmPos] = useState<string>('top-left');
-  const [wmStyle, setWmStyle] = useState<string>('pill');
+  const [wmPos, setWmPos] = useState<WatermarkPosition>('top_left');
+  const [wmStyle, setWmStyle] = useState<WatermarkStyle>('pill');
 
   const extrafanartAssets = detail.assets.filter(
     (a: MediaAsset) => a.kind === 'extrafanart' && a.status === 'present',
@@ -421,13 +444,13 @@ export function ArtworkTabPanel({
         </div>
         <div className="media-check-grid">
           {WATERMARK_BADGE_OPTIONS.map((b) => (
-            <label className="media-check-label" key={b}>
+            <label className="media-check-label" key={b.value}>
               <input
                 type="checkbox"
-                checked={wmBadges.includes(b)}
-                onChange={() => toggleBadge(b)}
+                checked={wmBadges.includes(b.value)}
+                onChange={() => toggleBadge(b.value)}
               />
-              {b}
+              {b.label}
             </label>
           ))}
         </div>
@@ -436,7 +459,7 @@ export function ArtworkTabPanel({
             className="input is-sm"
             aria-label="水印位置"
             value={wmPos}
-            onChange={(e) => setWmPos(e.target.value)}
+            onChange={(e) => setWmPos(e.target.value as WatermarkPosition)}
           >
             {WATERMARK_POSITIONS.map(([val, lbl]) => (
               <option key={val} value={val}>
@@ -448,7 +471,7 @@ export function ArtworkTabPanel({
             className="input is-sm"
             aria-label="水印样式"
             value={wmStyle}
-            onChange={(e) => setWmStyle(e.target.value)}
+            onChange={(e) => setWmStyle(e.target.value as WatermarkStyle)}
           >
             {WATERMARK_STYLES.map(([val, lbl]) => (
               <option key={val} value={val}>
@@ -559,9 +582,11 @@ export function ArtworkTabPanel({
 export function SubtitlesTabPanel({
   detail,
   onDetailRefresh,
+  onSubtitleEditorOpenChange,
 }: {
   detail: MediaDetail;
   onDetailRefresh: () => void;
+  onSubtitleEditorOpenChange?: (open: boolean) => void;
 }) {
   const toast = useToast();
   const item = detail.item;
@@ -569,6 +594,16 @@ export function SubtitlesTabPanel({
   const [subs, setSubs] = useState<SubtitleFileView[]>([]);
   const [loading, setLoading] = useState(true);
   const [editingSub, setEditingSub] = useState<SubtitleFileView | null>(null);
+
+  useEffect(() => {
+    onSubtitleEditorOpenChange?.(editingSub !== null);
+  }, [editingSub, onSubtitleEditorOpenChange]);
+
+  useEffect(() => {
+    return () => {
+      onSubtitleEditorOpenChange?.(false);
+    };
+  }, [onSubtitleEditorOpenChange]);
 
   const [searchNum, setSearchNum] = useState(item.number || item.original_number || '');
   const [searchTitle, setSearchTitle] = useState(item.original_title || item.title || '');
@@ -830,10 +865,12 @@ export function ActionsTabPanel({
   detail,
   onDetailUpdated,
   onItemDeleted,
+  onConfirmDeleteOpenChange,
 }: {
   detail: MediaDetail;
   onDetailUpdated: (detail: MediaDetail) => void;
   onItemDeleted: (id: number) => void;
+  onConfirmDeleteOpenChange?: (open: boolean) => void;
 }) {
   const toast = useToast();
   const item = detail.item;
@@ -862,6 +899,16 @@ export function ActionsTabPanel({
   const [probeResult, setProbeResult] = useState<MediaProbeResult | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    onConfirmDeleteOpenChange?.(confirmDelete);
+  }, [confirmDelete, onConfirmDeleteOpenChange]);
+
+  useEffect(() => {
+    return () => {
+      onConfirmDeleteOpenChange?.(false);
+    };
+  }, [onConfirmDeleteOpenChange]);
 
   useEffect(() => {
     setRescrapeNum(item.number || item.original_number || '');
@@ -1371,7 +1418,7 @@ export function ActionsTabPanel({
       ) : null}
 
       {/* 安全移除索引 */}
-      <InlineRow justify="between" className="u-pt-2">
+      <InlineRow justify="between" className="u-pt-3">
         <span className="t-meta mono u-break-all">
           目录：{item.target_dir || '—'}
           {item.root_id > 0 ? (
@@ -1383,14 +1430,17 @@ export function ActionsTabPanel({
               })()}
             </>
           ) : null}
-          {item.homepage ? (
-            <>
-              {' · '}
-              <a href={item.homepage} target="_blank" rel="noopener noreferrer">
-                源站主页 <ExternalLink size={11} style={{ display: 'inline' }} />
-              </a>
-            </>
-          ) : null}
+          {(() => {
+            const safeHomepage = safeExternalHref(item.homepage);
+            return safeHomepage ? (
+              <>
+                {' · '}
+                <a href={safeHomepage} target="_blank" rel="noopener noreferrer">
+                  源站主页 <ExternalLink size={11} style={{ display: 'inline' }} />
+                </a>
+              </>
+            ) : null;
+          })()}
         </span>
         <Button
           size="sm"

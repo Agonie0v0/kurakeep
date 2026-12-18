@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { GripVertical, Plus, X } from 'lucide-react';
-import { Button } from '../../components/ui';
+import { Badge, Button } from '../../components/ui';
 import { usePointerReorder } from '../../hooks/usePointerReorder';
 
 export const DEFAULT_PROVIDERS: readonly string[] = [
@@ -30,12 +30,14 @@ export interface ProviderPriorityListProps {
   providers: string[];
   onChange: (next: string[]) => void;
   extraPresets?: readonly string[];
+  enabledMap?: Record<string, boolean>;
 }
 
 export function ProviderPriorityList({
   providers,
   onChange,
   extraPresets = [],
+  enabledMap,
 }: ProviderPriorityListProps) {
   const [newProviderInput, setNewProviderInput] = useState('');
 
@@ -112,6 +114,11 @@ export function ProviderPriorityList({
             <span className="provider-card-name kk-mono kk-truncate">
               {provider}
             </span>
+            {enabledMap && Object.prototype.hasOwnProperty.call(enabledMap, provider.toUpperCase()) ? (
+              <Badge variant={enabledMap[provider.toUpperCase()] ? 'ok' : 'neutral'}>
+                {enabledMap[provider.toUpperCase()] ? '已启用' : '停用'}
+              </Badge>
+            ) : null}
             <button
               type="button"
               className="provider-card-remove"

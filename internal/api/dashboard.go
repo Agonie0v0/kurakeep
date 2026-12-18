@@ -151,15 +151,21 @@ func (s *Server) dashboardConnections(ctx context.Context) (panelConnections, er
 	}
 
 	var (
-		storageOK bool
-		scraperOK bool
-		cacheHit  bool
+		storageOK          bool
+		scraperOK          bool
+		cacheHit           bool
+		hasPriorDiag       bool
+		priorDiagStorageOK bool
 	)
 	ttlSec := diagnosticsTTLSec(cfg)
 	fp := diagnosticsConfigFingerprint(cfg)
 	nowUnix := time.Now().Unix()
 
 	s.diagMu.Lock()
+	if s.diagCache != nil && s.diagCache.fingerprint == fp {
+		hasPriorDiag = true
+		priorDiagStorageOK = s.diagCache.resp.Storage.OK
+	}
 	if ttlSec > 0 && s.diagCache != nil && s.diagCache.fingerprint == fp && nowUnix < s.diagCache.expiresAt {
 		storageOK = s.diagCache.resp.Storage.OK
 		scraperOK = s.diagCache.resp.Scraper.OK
@@ -176,39 +182,50 @@ func (s *Server) dashboardConnections(ctx context.Context) (panelConnections, er
 	// reflects local engine configuration; live provider probing runs via POST /api/diagnostics/check.
 	if !cacheHit {
 		scraperOK = cfg.Scraper.Enabled && countEnabledScraperProviders(cfg) > 0
-		if cfg.Backend != config.Backend115 && hasStorageCreds(cfg) {
-			var wg sync.WaitGroup
-			probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			defer cancel()
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				client, clientErr := s.engine.NewStorageClient(cfg)
-				if clientErr != nil {
-					return
-				}
-				if closer, ok := client.(io.Closer); ok {
-					defer closer.Close()
-				}
-				if testErr := client.TestConnection(probeCtx); testErr == nil {
-					storageOK = true
-				}
-			}()
-			wg.Wait()
-		}
-
-		if ttlSec > 0 && ctx.Err() == nil {
-			checkedAt := time.Now().Unix()
-			s.diagMu.Lock()
-			if s.diagEpoch == startEpoch {
-				s.dashProbeCache = &dashboardProbeCacheEntry{
-					fingerprint: fp,
-					storageOK:   storageOK,
-					scraperOK:   scraperOK,
-					expiresAt:   checkedAt + int64(ttlSec),
-				}
+		if cfg.Backend == config.Backend115 {
+			// Skip live 115 online probing on passive dashboard loads and avoid writing a fake
+			// storageOK=false into the 30-minute probe cache; reflect explicit diagnostic state
+			// when available or configured credentials otherwise.
+			if hasPriorDiag {
+				storageOK = priorDiagStorageOK
+			} else {
+				storageOK = hasStorageCreds(cfg)
 			}
-			s.diagMu.Unlock()
+		} else {
+			if hasStorageCreds(cfg) {
+				var wg sync.WaitGroup
+				probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				defer cancel()
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					client, clientErr := s.engine.NewStorageClient(cfg)
+					if clientErr != nil {
+						return
+					}
+					if closer, ok := client.(io.Closer); ok {
+						defer closer.Close()
+					}
+					if testErr := client.TestConnection(probeCtx); testErr == nil {
+						storageOK = true
+					}
+				}()
+				wg.Wait()
+			}
+
+			if ttlSec > 0 && ctx.Err() == nil {
+				checkedAt := time.Now().Unix()
+				s.diagMu.Lock()
+				if s.diagEpoch == startEpoch {
+					s.dashProbeCache = &dashboardProbeCacheEntry{
+						fingerprint: fp,
+						storageOK:   storageOK,
+						scraperOK:   scraperOK,
+						expiresAt:   checkedAt + int64(ttlSec),
+					}
+				}
+				s.diagMu.Unlock()
+			}
 		}
 	}
 

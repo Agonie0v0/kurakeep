@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -329,5 +330,107 @@ func TestRegistry(t *testing.T) {
 	}
 	if _, _, err := reg.Fetch(context.Background(), "html", Result{}); !errors.Is(err, ErrHTMLContent) {
 		t.Errorf("fetch html: %v", err)
+	}
+}
+
+func TestSubtitleProxyAndSSRF(t *testing.T) {
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		if strings.Contains(r.URL.Path, "redirect-private") {
+			http.Redirect(w, r, "http://127.0.0.1/secret.srt", http.StatusFound)
+			return
+		}
+		_, _ = io.WriteString(w, sampleSRT)
+	}))
+	defer proxySrv.Close()
+
+	origLookup := lookupSubtitleIP
+	t.Cleanup(func() { lookupSubtitleIP = origLookup })
+	lookupSubtitleIP = func(_ context.Context, host string) ([]net.IPAddr, error) {
+		switch host {
+		case "subs.public.example":
+			return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+		case "rebind.public.example":
+			return []net.IPAddr{{IP: net.ParseIP("10.0.0.8")}}, nil
+		default:
+			return nil, fmt.Errorf("unknown host %s", host)
+		}
+	}
+
+	p := NewCustomProvider("proxy-sub", "http://subs.public.example/sub/{number}.srt")
+	p.ProxyURL = proxySrv.URL
+	data, _, err := p.Download(context.Background(), Result{DownloadURL: "http://subs.public.example/sub/ABC-123.srt"})
+	if err != nil || !strings.Contains(string(data), "你好，世界") || proxyHits.Load() != 1 {
+		t.Fatalf("proxied subtitle download failed: err=%v hits=%d data=%q", err, proxyHits.Load(), string(data))
+	}
+
+	for _, bad := range []string{
+		"http://127.0.0.1/a.srt",
+		"http://localhost/a.srt",
+		"http://svc.internal/a.srt",
+		"http://rebind.public.example/a.srt",
+		"http://subs.public.example/redirect-private",
+	} {
+		if _, _, err := p.Download(context.Background(), Result{DownloadURL: bad}); err == nil {
+			t.Errorf("proxied subtitle SSRF target %q should be blocked", bad)
+		}
+	}
+
+	p.ProxyURL = "ftp://127.0.0.1:21"
+	if _, _, err := p.Download(context.Background(), Result{DownloadURL: "http://subs.public.example/sub/ABC-123.srt"}); err == nil {
+		t.Fatal("invalid proxy scheme must fail closed")
+	}
+}
+
+func TestSubtitleEnvProxyDNSGuard(t *testing.T) {
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		_, _ = io.WriteString(w, sampleSRT)
+	}))
+	defer proxySrv.Close()
+
+	t.Setenv("HTTP_PROXY", proxySrv.URL)
+	t.Setenv("HTTPS_PROXY", proxySrv.URL)
+	t.Setenv("NO_PROXY", "")
+
+	var lookupCalls atomic.Int32
+	origLookup := lookupSubtitleIP
+	t.Cleanup(func() { lookupSubtitleIP = origLookup })
+	lookupSubtitleIP = func(_ context.Context, host string) ([]net.IPAddr, error) {
+		lookupCalls.Add(1)
+		switch host {
+		case "rebind.public.example":
+			return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
+		case "unknown.public.example":
+			return nil, errors.New("dns down")
+		case "good.public.example":
+			return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+		default:
+			return nil, fmt.Errorf("unexpected lookup host %q", host)
+		}
+	}
+
+	p := NewCustomProvider("env-sub", "")
+	if _, _, err := p.Download(context.Background(), Result{DownloadURL: "http://rebind.public.example/sub/ABC-123.srt"}); !errors.Is(err, ErrBlockedHost) {
+		t.Fatalf("expected ErrBlockedHost for private-resolving host under env proxy, got %v", err)
+	}
+	if _, _, err := p.Download(context.Background(), Result{DownloadURL: "http://unknown.public.example/sub/ABC-123.srt"}); err == nil {
+		t.Fatal("expected DNS error under env proxy to fail closed")
+	}
+	if lookupCalls.Load() < 2 {
+		t.Fatalf("expected fail-closed DNS preflight checks to run, got %d calls", lookupCalls.Load())
+	}
+	if proxyHits.Load() != 0 {
+		t.Fatalf("env proxy must never be contacted for blocked/unresolvable hosts, got %d hits", proxyHits.Load())
+	}
+
+	data, _, err := p.Download(context.Background(), Result{DownloadURL: "http://good.public.example/sub/ABC-123.srt"})
+	if err != nil || string(data) != sampleSRT {
+		t.Fatalf("expected good host through env proxy to succeed, got err=%v data=%q", err, data)
+	}
+	if proxyHits.Load() != 1 {
+		t.Fatalf("expected env proxy HTTP_PROXY to actually serve public host once, got %d hits", proxyHits.Load())
 	}
 }

@@ -17,7 +17,7 @@ import {
   Skeleton,
   TableWrap,
 } from '../../components/ui';
-import { api } from '../../lib/api';
+import { ApiError, api } from '../../lib/api';
 import { useCategories } from '../../lib/categories';
 import { formatTimestamp } from '../../lib/format';
 import type {
@@ -85,7 +85,10 @@ function parseJobSteps(raw: string): {
 }
 
 export interface BackfillViewProps {
-  onOpenMissingKind?: (kind: string) => void;
+  onOpenMissingKind?: (
+    kind: string,
+    scope?: { rootId?: number; categoryId?: string },
+  ) => void;
   onCountTextChange?: (text: string) => void;
 }
 
@@ -108,7 +111,7 @@ export function BackfillView({
     'thumb',
     'fanart',
   ]);
-  const [limit, setLimit] = useState<number>(200);
+  const [limitInput, setLimitInput] = useState<string>('200');
   const [overwritePolicy, setOverwritePolicy] = useState<OverwritePolicy>('fill_missing');
   const [launching, setLaunching] = useState(false);
   const [progress, setProgress] = useState<BackfillProgress | null>(null);
@@ -209,25 +212,52 @@ export function BackfillView({
     );
   };
 
+  const normalizeBackfillLimit = (raw: string): number => {
+    const trimmed = raw.trim();
+    if (!trimmed) return 200;
+    const n = Number(trimmed);
+    if (!Number.isFinite(n) || n <= 0) return 200;
+    return Math.min(2000, Math.max(1, Math.round(n)));
+  };
+
   const handleRunBackfill = async () => {
     if (selectedKinds.length === 0) {
       toast.warning('请至少选择一种需要补齐的资源类型');
       return;
     }
+    const resolvedLimit = normalizeBackfillLimit(limitInput);
+    setLimitInput(String(resolvedLimit));
     setLaunching(true);
     try {
-      const res = await api.runBackfill({
+      const res = await api.startBackfillRun({
         root_id: rootId > 0 ? rootId : undefined,
         category_id: categoryId || undefined,
         kinds: selectedKinds,
-        limit: limit > 0 ? limit : 200,
+        limit: resolvedLimit,
         overwrite_policy: overwritePolicy,
-        async: true,
       });
-      setProgress(res.progress);
+      setProgress(
+        res.progress.running ? res.progress : { ...res.progress, running: true },
+      );
       toast.success('已启动资源补齐任务');
     } catch (err) {
-      toast.error('启动补齐失败', err instanceof Error ? err.message : undefined);
+      if (err instanceof ApiError && err.status === 409) {
+        toast.info('补齐任务正在运行', '已自动切换展示当前任务进度');
+        const st = await pollStatus();
+        if (!st?.running) {
+          setProgress((prev) => ({
+            running: true,
+            total: prev?.total ?? 0,
+            done: prev?.done ?? 0,
+            succeeded: prev?.succeeded ?? 0,
+            partial: prev?.partial ?? 0,
+            failed: prev?.failed ?? 0,
+            ...prev,
+          }));
+        }
+      } else {
+        toast.error('启动补齐失败', err instanceof Error ? err.message : undefined);
+      }
     } finally {
       setLaunching(false);
     }
@@ -365,7 +395,10 @@ export function BackfillView({
                         style={{ textAlign: 'left' }}
                         onClick={(e) => {
                           e.stopPropagation();
-                          onOpenMissingKind(key);
+                          onOpenMissingKind(key, {
+                            rootId: rootId > 0 ? rootId : undefined,
+                            categoryId: categoryId || undefined,
+                          });
                         }}
                       >
                         在媒体库筛选查看 →
@@ -392,8 +425,9 @@ export function BackfillView({
                 max={2000}
                 className="input is-sm tnum"
                 style={{ width: '5.5rem' }}
-                value={limit}
-                onChange={(e) => setLimit(Number(e.target.value) || 200)}
+                value={limitInput}
+                onChange={(e) => setLimitInput(e.target.value)}
+                onBlur={() => setLimitInput(String(normalizeBackfillLimit(limitInput)))}
               />
             </InlineRow>
 

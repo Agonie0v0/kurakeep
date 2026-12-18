@@ -45,6 +45,41 @@ func replacementAllowedForMode(mode string) bool {
 	return m == "" || m == config.OrganizeModeMove || m == config.OrganizeModeReorganize
 }
 
+func isAllDigitsString(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Engine) isMediaItemUnderLib(ctx context.Context, libRef string, item db.MediaItem) bool {
+	ref := strings.TrimSpace(libRef)
+	if ref == "" {
+		return false
+	}
+	if isDisplayPathUnder(ref, item.TargetDir) {
+		return true
+	}
+	if dirID := strings.TrimSpace(item.TargetDirID); dirID != "" && dirID == ref {
+		return true
+	}
+	if item.RootID > 0 && e != nil && e.db != nil {
+		if root, err := e.db.GetLibraryRoot(ctx, item.RootID); err == nil && root != nil {
+			rp := strings.TrimSpace(root.RootPath)
+			if rp != "" && (strings.EqualFold(rp, ref) || isDisplayPathUnder(ref, rp)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // findMatchingMediaItemForReplacement returns the single indexed media item matching plan that lives on the
 // same storage scope, in the same category, inside the effective target library root libRef.
 // ambiguous=true when more than one item qualifies.
@@ -70,7 +105,7 @@ func (e *Engine) findMatchingMediaItemForReplacement(ctx context.Context, plan *
 	}
 	var matchID int64
 	for _, item := range candidates {
-		if !isDisplayPathUnder(libRef, item.TargetDir) {
+		if !e.isMediaItemUnderLib(ctx, libRef, item) {
 			continue
 		}
 		if matchID != 0 {
@@ -109,11 +144,23 @@ func (e *Engine) assetSharedWithOtherWork(ctx context.Context, mi *db.MediaItem,
 }
 
 func (e *Engine) buildExistingReplacementVersion(ctx context.Context, mi *db.MediaItem, plan *resourcePlan) (replacement.Version, error) {
+	targetDirID := strings.TrimSpace(mi.TargetDirID)
+	var libraryRootID string
+	if mi.RootID > 0 && e != nil && e.db != nil {
+		if root, err := e.db.GetLibraryRoot(ctx, mi.RootID); err == nil && root != nil {
+			if rp := strings.TrimSpace(root.RootPath); isAllDigitsString(rp) {
+				libraryRootID = rp
+			}
+		}
+	}
 	existing := replacement.Version{
-		Number:    firstNonEmpty(mi.Number, plan.Number),
-		Dir:       mi.TargetDir,
-		AssetIDs:  make(map[string]string),
-		AssetMeta: make(map[string]replacement.AssetIdentity),
+		Number:            firstNonEmpty(mi.Number, plan.Number),
+		Dir:               mi.TargetDir,
+		DirID:             targetDirID,
+		LibraryRootID:     libraryRootID,
+		AssetIDs:          make(map[string]string),
+		AssetParentDirIDs: make(map[string]string),
+		AssetMeta:         make(map[string]replacement.AssetIdentity),
 	}
 	mediaFiles, err := e.db.ListMediaFiles(ctx, mi.ID)
 	if err != nil {
@@ -127,6 +174,7 @@ func (e *Engine) buildExistingReplacementVersion(ctx context.Context, mi *db.Med
 	if n, cErr := e.db.CountOtherMediaItemsInDir(ctx, mi.ID, mi.TargetDir, mi.TargetDirID); cErr != nil || n > 0 {
 		dirShared = true
 	}
+	normTargetDir := normalizeDisplaySlash(mi.TargetDir)
 	addAsset := func(p, id string, size, mtime int64, fp string) {
 		if strings.TrimSpace(p) == "" || e.assetSharedWithOtherWork(ctx, mi, p, dirShared) {
 			return
@@ -148,6 +196,11 @@ func (e *Engine) buildExistingReplacementVersion(ctx context.Context, mi *db.Med
 		}
 		if id != "" && existing.AssetIDs[key] == "" {
 			existing.AssetIDs[key] = id
+		}
+		if targetDirID != "" && existing.AssetParentDirIDs[key] == "" {
+			if normTargetDir != "" && normalizeDisplaySlash(path.Dir(normalizeDisplaySlash(p))) == normTargetDir {
+				existing.AssetParentDirIDs[key] = targetDirID
+			}
 		}
 		meta := existing.AssetMeta[key]
 		if meta.ID == "" && id != "" {
@@ -172,14 +225,16 @@ func (e *Engine) buildExistingReplacementVersion(ctx context.Context, mi *db.Med
 				fp = f.Fingerprint
 			}
 			existing.Files = append(existing.Files, replacement.VideoFile{
-				Path:        f.FilePath,
-				FileID:      f.StorageFileID,
-				Size:        f.Size,
-				Mtime:       f.Mtime,
-				Fingerprint: fp,
-				Quality:     mi.QualityTier,
-				HasSubtitle: mi.HasSubtitle,
-				Part:        f.Part,
+				Path:          f.FilePath,
+				FileID:        f.StorageFileID,
+				StorageFileID: f.StorageFileID,
+				ParentDirID:   targetDirID,
+				Size:          f.Size,
+				Mtime:         f.Mtime,
+				Fingerprint:   fp,
+				Quality:       mi.QualityTier,
+				HasSubtitle:   mi.HasSubtitle,
+				Part:          f.Part,
 			})
 			if f.Kind == "strm" && existing.StrmPath == "" {
 				existing.StrmPath = f.FilePath
@@ -196,10 +251,12 @@ func (e *Engine) buildExistingReplacementVersion(ctx context.Context, mi *db.Med
 	return existing, nil
 }
 
-func buildIncomingReplacementVersion(unitItem inboxWorkItem, plan *resourcePlan, mi *db.MediaItem, isPathBased bool) replacement.Version {
+func buildIncomingReplacementVersion(unitItem inboxWorkItem, plan *resourcePlan, mi *db.MediaItem, backend string, isPathBased bool) replacement.Version {
 	unitEntry := unitItem.entry
 	incomingDir := ""
+	incomingDirID := strings.TrimSpace(unitItem.inboxID)
 	if unitEntry.IsDir {
+		incomingDirID = strings.TrimSpace(unitEntry.ID)
 		if isPathBased && strings.HasPrefix(unitEntry.ID, "/") {
 			incomingDir = unitEntry.ID
 		} else {
@@ -207,9 +264,12 @@ func buildIncomingReplacementVersion(unitItem inboxWorkItem, plan *resourcePlan,
 		}
 	}
 	incoming := replacement.Version{
-		Number:   firstNonEmpty(plan.Number, mi.Number),
-		Dir:      incomingDir,
-		AssetIDs: make(map[string]string),
+		Number:            firstNonEmpty(plan.Number, mi.Number),
+		Dir:               incomingDir,
+		DirID:             incomingDirID,
+		AssetIDs:          make(map[string]string),
+		AssetParentDirIDs: make(map[string]string),
+		AssetTargetNames:  make(map[string]string),
 	}
 	for _, m := range plan.Moves {
 		fp := m.Source.ID
@@ -217,22 +277,34 @@ func buildIncomingReplacementVersion(unitItem inboxWorkItem, plan *resourcePlan,
 			baseDir := firstNonEmpty(incomingDir, unitItem.inboxRef)
 			fp = joinDisplayPath(baseDir, m.Source.Name)
 		}
+		normID := normalizeSourceID(backend, m.Source.ID)
+		parentID := strings.TrimSpace(firstNonEmpty(plan.FileParents[m.Source.ID], plan.FileParents[normID], incomingDirID))
+		targetName := strings.TrimSpace(m.TargetName)
 		if cleaner.IsVideo(m.Source.Name) {
 			vp := jav.ParseName(m.Source.Name)
 			qTier := firstNonEmpty(cleaner.ParseQualityFromNames(m.Source.Name, unitEntry.Name).Tier, plan.Quality.Tier)
 			hasSub := plan.Parsed.HasChineseSub || plan.HasLocalSub || vp.HasChineseSub
 			incoming.Files = append(incoming.Files, replacement.VideoFile{
-				Path:        fp,
-				FileID:      m.Source.ID,
-				Size:        m.Source.Size,
-				Mtime:       m.Source.Mtime,
-				Quality:     qTier,
-				HasSubtitle: hasSub,
-				Part:        vp.Part,
+				Path:          fp,
+				FileID:        m.Source.ID,
+				StorageFileID: m.Source.ID,
+				ParentDirID:   parentID,
+				TargetName:    targetName,
+				Size:          m.Source.Size,
+				Mtime:         m.Source.Mtime,
+				Quality:       qTier,
+				HasSubtitle:   hasSub,
+				Part:          vp.Part,
 			})
 		} else if jav.ParseSubtitle(m.Source.Name).IsSub || subtitle.ParseSubtitleFile(m.Source.Name).IsSubtitle {
 			incoming.Assets = append(incoming.Assets, fp)
 			incoming.AssetIDs[fp] = m.Source.ID
+			if parentID != "" {
+				incoming.AssetParentDirIDs[fp] = parentID
+			}
+			if targetName != "" {
+				incoming.AssetTargetNames[fp] = targetName
+			}
 		}
 	}
 	return incoming
@@ -389,34 +461,70 @@ func (e *Engine) enrichIngestedMediaIdentity(ctx context.Context, cfg config.App
 			verified[act.DstID] = meta.identity(act.DstID)
 		}
 	}
+	var (
+		dirEntries []storage.Entry
+		dirListed  bool
+	)
+	_, supportsLocalHash := client.(storage.OSPathResolver)
 	for i := range files {
 		f := files[i]
-		if f.Kind != "video" && f.Kind != "strm" {
+		switch f.Kind {
+		case "video", "strm", "subtitle", "nfo":
+		default:
 			continue
 		}
 		ref := firstNonEmpty(f.StorageFileID, f.FilePath)
-		if ref == "" {
-			continue
-		}
-		ident, ok := verified[ref]
-		if !ok {
-			ident, ok = captureFileIdentity(ctx, client, ref)
-		}
-		if !ok {
-			continue
+		ident, ok := fileIdentity{}, false
+		if ref != "" {
+			ident, ok = verified[ref]
+			if !ok {
+				ident, ok = captureFileIdentity(ctx, client, ref)
+			}
 		}
 		changed := false
-		if ident.Size > 0 && f.Size == 0 {
-			f.Size = ident.Size
-			changed = true
-		}
-		if ident.Mtime != 0 && f.Mtime != ident.Mtime {
-			f.Mtime = ident.Mtime
-			changed = true
-		}
-		if storage.IsContentHash(ident.Fingerprint) && f.Fingerprint != ident.Fingerprint {
-			f.Fingerprint = ident.Fingerprint
-			changed = true
+		if !ok && strings.TrimSpace(hist.TargetDirID) != "" {
+			if !dirListed {
+				if entries, lErr := client.ListDir(ctx, hist.TargetDirID); lErr == nil {
+					dirEntries = entries
+				}
+				dirListed = true
+			}
+			for _, ent := range dirEntries {
+				if !ent.IsDir && strings.EqualFold(ent.Name, f.FileName) {
+					if ent.ID != "" && f.StorageFileID != ent.ID {
+						f.StorageFileID = ent.ID
+						changed = true
+					}
+					if ent.Size > 0 && f.Size == 0 {
+						f.Size = ent.Size
+						changed = true
+					}
+					if ent.Mtime != 0 && f.Mtime != ent.Mtime {
+						f.Mtime = ent.Mtime
+						changed = true
+					}
+					if supportsLocalHash && !storage.IsContentHash(f.Fingerprint) {
+						if li, lOK := captureFileIdentity(ctx, client, firstNonEmpty(ent.ID, f.FilePath)); lOK && storage.IsContentHash(li.Fingerprint) {
+							f.Fingerprint = li.Fingerprint
+							changed = true
+						}
+					}
+					break
+				}
+			}
+		} else if ok {
+			if ident.Size > 0 && f.Size == 0 {
+				f.Size = ident.Size
+				changed = true
+			}
+			if ident.Mtime != 0 && f.Mtime != ident.Mtime {
+				f.Mtime = ident.Mtime
+				changed = true
+			}
+			if storage.IsContentHash(ident.Fingerprint) && f.Fingerprint != ident.Fingerprint {
+				f.Fingerprint = ident.Fingerprint
+				changed = true
+			}
 		}
 		if changed {
 			_ = e.db.UpsertMediaFile(ctx, &f)
@@ -488,18 +596,30 @@ func (e *Engine) tryAutoReplaceOnIngest(
 			}
 		}
 	}
-	incoming := buildIncomingReplacementVersion(unitItem, plan, mi, isPathBased)
+	incoming := buildIncomingReplacementVersion(unitItem, plan, mi, backend, isPathBased)
 	if len(incoming.Files) == 0 {
 		return false, false, nil
+	}
+
+	libRootID := strings.TrimSpace(existing.LibraryRootID)
+	if !isPathBased {
+		if isAllDigitsString(strings.TrimSpace(libRef)) {
+			libRootID = strings.TrimSpace(libRef)
+		} else if libRootID == "" && client != nil && strings.TrimSpace(libRef) != "" {
+			if id, rerr := client.ResolveDir(ctx, libRef); rerr == nil {
+				libRootID = strings.TrimSpace(id)
+			}
+		}
 	}
 
 	replSvc := e.NewReplacementService(client, cfg.Replacement).WithStorageConfig(cfg)
 	replSvc.Pacer = pacer
 	replPlan, pErr := replSvc.Preview(ctx, replacement.PreviewRequest{
-		Existing:    existing,
-		Incoming:    incoming,
-		LibraryRoot: libRef,
-		MediaItemID: mi.ID,
+		Existing:      existing,
+		Incoming:      incoming,
+		LibraryRoot:   libRef,
+		LibraryRootID: libRootID,
+		MediaItemID:   mi.ID,
 	})
 	if pErr != nil {
 		return false, false, pErr
@@ -526,7 +646,7 @@ func (e *Engine) tryAutoReplaceOnIngest(
 			}
 			junkDeleted = len(plan.Junk)
 		}
-		e.insertReplacementHistory(ctx, replacementHistoryInput{
+		hist := e.insertReplacementHistory(ctx, replacementHistoryInput{
 			RunID:        rec.ID,
 			MediaType:    plan.MediaType,
 			OriginalName: unitEntry.Name,
@@ -534,6 +654,9 @@ func (e *Engine) tryAutoReplaceOnIngest(
 			Number:       plan.Number,
 			Suffix:       plan.Suffix,
 		}, mi, replRes)
+		if !dryRun && hist != nil && hist.ID > 0 {
+			e.scheduleEmbyPostIngest(cfg, []db.HistoryItem{*hist})
+		}
 		recordIngestedRunStats(rec, plan.MediaType, junkDeleted)
 		e.logf("INFO", plan.MediaType, rec.ID, "自动洗版完成 [%s] %s -> %s", plan.MediaType, unitEntry.Name, existing.Dir)
 		return true, true, nil
@@ -603,7 +726,7 @@ func (e *Engine) executeReplacementSnapshot(
 	if err != nil || mi == nil {
 		return nil, errors.Join(ErrPlanStale, err)
 	}
-	if lib := firstNonEmpty(snap.ExplicitTargetDir, snap.LibDir); lib != "" && !isDisplayPathUnder(lib, mi.TargetDir) {
+	if lib := firstNonEmpty(snap.ExplicitTargetDir, snap.LibDir); lib != "" && !e.isMediaItemUnderLib(ctx, lib, *mi) {
 		return nil, fmt.Errorf("洗版目标 %s 不在目标库 %s 内，拒绝执行", mi.TargetDir, lib)
 	}
 	sourcePath := ""

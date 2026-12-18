@@ -472,7 +472,7 @@ func TestAuthSessionSecretRotationAndLoginRateLimit(t *testing.T) {
 		t.Fatalf("Browser B old session token must be invalidated after password change, got %d", respB.StatusCode)
 	}
 
-	// Brute-force login rate limiting: 5 failures within 5 minutes -> 6th attempt returns 429.
+	// Untrusted proxy check: without KURAKEEP_TRUSTED_PROXIES, X-Forwarded-For & X-Forwarded-Proto are ignored.
 	loginAsIP := func(ip, password string) (*http.Response, []byte) {
 		b, _ := json.Marshal(map[string]string{"username": "admin", "password": password})
 		req, _ := http.NewRequest(http.MethodPost, env.httpTS.URL+"/api/auth/login", bytes.NewReader(b))
@@ -487,6 +487,42 @@ func TestAuthSessionSecretRotationAndLoginRateLimit(t *testing.T) {
 		return res, body
 	}
 
+	t.Setenv("KURAKEEP_TRUSTED_PROXIES", "")
+	for i := 1; i <= 5; i++ {
+		res, _ := loginAsIP(fmt.Sprintf("198.51.100.%d", 100+i), "wrong-pass")
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("untrusted XFF attempt %d status=%d, want 401", i, res.StatusCode)
+		}
+	}
+	// Rotating spoofed X-Forwarded-For still locks real RemoteAddr (127.0.0.1) without KURAKEEP_TRUSTED_PROXIES!
+	if res, _ := loginAsIP("198.51.100.199", "rotated99"); res.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("untrusted XFF bypass succeeded: status=%d, want 429", res.StatusCode)
+	}
+	curNow.Add(int64(61 * time.Second))
+	if res, _ := loginAsIP("198.51.100.200", "rotated99"); res.StatusCode != http.StatusOK {
+		t.Fatalf("real IP did not recover after lockout: status=%d", res.StatusCode)
+	}
+
+	// Enable trusted proxy parsing and verify right-to-left stripping + X-Forwarded-Proto gating.
+	t.Setenv("KURAKEEP_TRUSTED_PROXIES", "127.0.0.1/32,10.0.0.0/8")
+	spoofReq, _ := http.NewRequest(http.MethodPost, env.httpTS.URL+"/api/auth/login", nil)
+	spoofReq.RemoteAddr = "127.0.0.1:12345"
+	spoofReq.Header.Set("X-Forwarded-For", "192.0.2.99, 203.0.113.42, 10.0.0.7")
+	spoofReq.Header.Set("X-Forwarded-Proto", "https")
+	if got := clientIPFromRequest(spoofReq); got != "203.0.113.42" {
+		t.Fatalf("right-to-left XFF extraction = %q, want 203.0.113.42", got)
+	}
+	if !isHTTPSRequest(spoofReq) {
+		t.Fatal("expected isHTTPSRequest=true from trusted proxy")
+	}
+	untrustedProtoReq, _ := http.NewRequest(http.MethodGet, "http://example.com/", nil)
+	untrustedProtoReq.RemoteAddr = "203.0.113.42:12345"
+	untrustedProtoReq.Header.Set("X-Forwarded-Proto", "https")
+	if isHTTPSRequest(untrustedProtoReq) {
+		t.Fatal("expected isHTTPSRequest=false from untrusted RemoteAddr")
+	}
+
+	// Brute-force login rate limiting with trusted proxy: 5 failures within 5 minutes -> 6th attempt returns 429.
 	for i := 1; i <= 5; i++ {
 		res, _ := loginAsIP("198.51.100.10", "wrong-pass")
 		if res.StatusCode != http.StatusUnauthorized {
@@ -519,6 +555,109 @@ func TestAuthSessionSecretRotationAndLoginRateLimit(t *testing.T) {
 	curNow.Add(int64(61 * time.Second))
 	if r, _ := loginAsIP("198.51.100.10", "rotated99"); r.StatusCode != http.StatusOK {
 		t.Fatalf("locked IP should recover after 1m lockout expires, got %d", r.StatusCode)
+	}
+
+	// Account-level lockout across rotating distinct IPs.
+	for i := 1; i <= loginAccountMaxFailures; i++ {
+		ip := fmt.Sprintf("198.51.101.%d", i)
+		if r, _ := loginAsIP(ip, "wrong-pass"); r.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("account spray %d status=%d", i, r.StatusCode)
+		}
+	}
+	if r, _ := loginAsIP("198.51.101.250", "rotated99"); r.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected account-level 429 lockout from fresh IP, got %d", r.StatusCode)
+	}
+	curNow.Add(int64(61 * time.Second))
+
+	// Session revocation on logout: replaying an issued cookie after POST /api/auth/logout MUST fail with 401.
+	revJar, _ := cookiejar.New(nil)
+	revClient := &http.Client{Jar: revJar, Timeout: 5 * time.Second}
+	loginResp, loginRaw := doTestRequest(t, revClient, http.MethodPost, env.httpTS.URL+"/api/auth/login", map[string]string{
+		"username": "admin",
+		"password": "rotated99",
+	})
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("revocation login failed: %d %s", loginResp.StatusCode, loginRaw)
+	}
+	var sessionCookie *http.Cookie
+	for _, c := range loginResp.Cookies() {
+		if c.Name == sessionCookieName {
+			sessionCookie = c
+			break
+		}
+	}
+	if sessionCookie == nil || sessionCookie.Value == "" {
+		t.Fatal("missing session cookie on login")
+	}
+	if resp, _ := doTestRequest(t, revClient, http.MethodPost, env.httpTS.URL+"/api/auth/logout", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("logout failed: %d", resp.StatusCode)
+	}
+	replayReq, _ := http.NewRequest(http.MethodGet, env.httpTS.URL+"/api/status", nil)
+	replayReq.AddCookie(sessionCookie)
+	replayResp, err := http.DefaultClient.Do(replayReq)
+	if err != nil {
+		t.Fatalf("replay request err=%v", err)
+	}
+	replayResp.Body.Close()
+	if replayResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("replayed revoked session token got %d, want 401", replayResp.StatusCode)
+	}
+
+	// Security response headers and CSRF protections on cookie-authenticated write routes.
+	secResp, _ := env.doJSON(t, http.MethodGet, "/api/status", nil)
+	if secResp.Header.Get("X-Content-Type-Options") != "nosniff" ||
+		secResp.Header.Get("X-Frame-Options") != "DENY" ||
+		secResp.Header.Get("Referrer-Policy") != "no-referrer" ||
+		!strings.Contains(secResp.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatalf("missing security headers: %+v", secResp.Header)
+	}
+
+	// Cross-origin Origin, Sec-Fetch-Site, and text/plain / form-urlencoded disguise must be rejected.
+	csrfCases := []struct {
+		name        string
+		origin      string
+		secFetch    string
+		contentType string
+		wantStatus  int
+	}{
+		{"cross origin", "https://evil.example", "", "application/json", http.StatusForbidden},
+		{"null origin", "null", "", "application/json", http.StatusForbidden},
+		{"sec-fetch cross-site", "", "cross-site", "application/json", http.StatusForbidden},
+		{"sec-fetch same-site", "", "same-site", "application/json", http.StatusForbidden},
+		{"text/plain disguise", "", "same-origin", "text/plain", http.StatusUnsupportedMediaType},
+		{"form-urlencoded disguise", "", "same-origin", "application/x-www-form-urlencoded", http.StatusUnsupportedMediaType},
+	}
+	for _, tc := range csrfCases {
+		req, _ := http.NewRequest(http.MethodPut, env.httpTS.URL+"/api/words", strings.NewReader(`{}`))
+		if tc.origin != "" {
+			req.Header.Set("Origin", tc.origin)
+		}
+		if tc.secFetch != "" {
+			req.Header.Set("Sec-Fetch-Site", tc.secFetch)
+		}
+		if tc.contentType != "" {
+			req.Header.Set("Content-Type", tc.contentType)
+		}
+		resp, err := env.client.Do(req)
+		if err != nil {
+			t.Fatalf("%s request err=%v", tc.name, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tc.wantStatus {
+			t.Fatalf("CSRF case %q got %d, want %d", tc.name, resp.StatusCode, tc.wantStatus)
+		}
+	}
+	// Same-origin Origin + Sec-Fetch-Site=same-origin + JSON succeeds.
+	sameOriginReq, _ := http.NewRequest(http.MethodPost, env.httpTS.URL+"/api/words/reset", nil)
+	sameOriginReq.Header.Set("Origin", env.httpTS.URL)
+	sameOriginReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	sameOriginResp, err := env.client.Do(sameOriginReq)
+	if err != nil {
+		t.Fatalf("same-origin request err=%v", err)
+	}
+	sameOriginResp.Body.Close()
+	if sameOriginResp.StatusCode != http.StatusOK {
+		t.Fatalf("same-origin write request got %d, want 200", sameOriginResp.StatusCode)
 	}
 
 	// Bounded map size check under 1200 distinct IPs.

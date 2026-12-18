@@ -524,6 +524,7 @@ func (s *Service) buildRootDeletePlan(ctx context.Context, cfg config.AppConfig,
 	if err != nil {
 		return nil, err
 	}
+	defer closeStorageClient(client)
 	liveScope := s.storageScopeForRoot(cfg, root, client)
 	boundScope := db.NormalizeStorageScope(root.StorageScope)
 	if liveScope == "" {
@@ -1025,6 +1026,7 @@ func (s *Service) ScanRootWithOptions(ctx context.Context, id int64, opts ScanOp
 	if err != nil {
 		return markOffline(err)
 	}
+	defer closeStorageClient(client)
 	storageScope := s.storageScopeForRoot(cfg, root, client)
 	if storageScope == "" || (root.StorageScope != "" && db.NormalizeStorageScope(root.StorageScope) != storageScope) {
 		return markOffline(errors.New("当前存储与媒体库绑定的实例不匹配，请核对配置"))

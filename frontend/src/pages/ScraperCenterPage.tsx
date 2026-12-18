@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, RotateCcw, Save } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import {
   Badge,
   Button,
+  Callout,
+  ConfirmDialog,
   InlineRow,
   PageHeader,
   Panel,
@@ -13,11 +15,13 @@ import {
 } from '../components/ui';
 import { api } from '../lib/api';
 import { changedFields } from '../lib/changedFields';
+import { notifyConfigUpdated, onConfigUpdated } from '../lib/configSync';
 import { useDiagnostics } from '../lib/diagnostics';
 import type {
   AppConfigPatch,
   NavPage,
   PublicAppConfig,
+  RegisterDirtyGuard,
   ScraperTabId,
   SystemVersionInfo,
 } from '../types/api';
@@ -52,6 +56,7 @@ export interface ScraperCenterPageProps {
   versionInfo?: SystemVersionInfo | null;
   onNavigate: (page: NavPage, subTab?: string) => void;
   onRefreshAll: () => Promise<void>;
+  registerDirtyGuard?: RegisterDirtyGuard;
 }
 
 interface ScraperSecrets {
@@ -246,6 +251,7 @@ export function ScraperCenterPage({
   versionInfo,
   onNavigate,
   onRefreshAll,
+  registerDirtyGuard,
 }: ScraperCenterPageProps) {
   const toast = useToast();
   const { refreshCached: refreshDiagnosticsCache } = useDiagnostics();
@@ -257,6 +263,7 @@ export function ScraperCenterPage({
   const [secrets, setSecrets] = useState<ScraperSecrets>(EMPTY_SCRAPER_SECRETS);
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [confirmRefreshOpen, setConfirmRefreshOpen] = useState(false);
 
   const applyConfigSnapshot = useCallback((rawCfg: PublicAppConfig) => {
     const normalized = normalizeScraperConfig(rawCfg);
@@ -306,6 +313,7 @@ export function ScraperCenterPage({
     setSaving(true);
     try {
       applyConfigSnapshot(await api.updateConfig(patch));
+      notifyConfigUpdated('scraper-center');
       await Promise.allSettled([onRefreshAll(), refreshDiagnosticsCache()]);
       toast.success('刮削中心配置已保存');
     } catch (err) {
@@ -324,6 +332,23 @@ export function ScraperCenterPage({
       serializeCenterState(config, capturePercentsText, secrets) !==
         serializeCenterState(baselineConfig, baselinePercents, EMPTY_SCRAPER_SECRETS),
   );
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+  const savingRef = useRef(saving);
+  savingRef.current = saving;
+
+  useEffect(() => {
+    if (!registerDirtyGuard) return;
+    return registerDirtyGuard('scraper', () => isDirtyRef.current);
+  }, [registerDirtyGuard]);
+
+  useEffect(() => {
+    return onConfigUpdated((source) => {
+      if (source === 'scraper-center' || isDirtyRef.current || savingRef.current) return;
+      void loadConfig();
+    });
+  }, [loadConfig]);
+
   const showDirtyBar = isDirty && activeTab !== 'search';
 
   const enabledProvidersCount = config
@@ -375,7 +400,10 @@ export function ScraperCenterPage({
               size="sm"
               variant="ghost"
               loading={loadingConfig}
-              onClick={() => void loadConfig()}
+              onClick={() => {
+                if (isDirty) setConfirmRefreshOpen(true);
+                else void loadConfig();
+              }}
             >
               <RefreshCw size={14} aria-hidden="true" />
               刷新
@@ -399,7 +427,37 @@ export function ScraperCenterPage({
       />
 
       {activeTab === 'search' ? (
-        <ScraperSearchLab embedded onNavigate={onNavigate} />
+        <Stack gap="3">
+          {isDirty ? (
+            <Callout
+              tone="warn"
+              title="刮削中心存在未保存配置"
+              actions={
+                <InlineRow gap="2">
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    disabled={saving}
+                    onClick={handleDiscard}
+                  >
+                    撤销更改
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="primary"
+                    loading={saving}
+                    onClick={() => void handleSave()}
+                  >
+                    保存配置
+                  </Button>
+                </InlineRow>
+              }
+            >
+              测试将使用已保存配置（可直接点击保存使当前修改生效）。
+            </Callout>
+          ) : null}
+          <ScraperSearchLab embedded onNavigate={onNavigate} />
+        </Stack>
       ) : null}
 
       {activeTab === 'sources' ? (
@@ -566,6 +624,19 @@ export function ScraperCenterPage({
           </div>
         </div>
       ) : null}
+
+      <ConfirmDialog
+        open={confirmRefreshOpen}
+        title="放弃未保存的更改并刷新？"
+        tone="warning"
+        confirmLabel="放弃并刷新"
+        description="刷新配置将从服务端重新读取并覆盖当前未保存的草稿。"
+        onCancel={() => setConfirmRefreshOpen(false)}
+        onConfirm={() => {
+          setConfirmRefreshOpen(false);
+          void loadConfig();
+        }}
+      />
     </div>
   );
 }

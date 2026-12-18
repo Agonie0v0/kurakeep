@@ -79,12 +79,12 @@ func (s *Service) protectSharedAssets(ctx context.Context, steps []Step, existin
 // directory (DB), or a live video file that does not belong to this work.
 func (s *Service) isMultiWorkDir(ctx context.Context, existing, incoming Version, number string, mediaItemID int64) bool {
 	dir := cleanPath(existing.Dir)
-	if dir == "" {
+	if dir == "" && existing.DirID == "" {
 		return false
 	}
 	if mediaItemID > 0 && s.store != nil {
 		if ds, ok := s.store.(DirSharingStore); ok {
-			n, err := ds.CountOtherMediaItemsInDir(ctx, mediaItemID, dir, "")
+			n, err := ds.CountOtherMediaItemsInDir(ctx, mediaItemID, dir, existing.DirID)
 			if err != nil || n > 0 {
 				return true // unknown => conservative
 			}
@@ -93,9 +93,13 @@ func (s *Service) isMultiWorkDir(ctx context.Context, existing, incoming Version
 	if s.client == nil {
 		return false
 	}
-	dirID, err := s.client.ResolveDir(ctx, dir)
-	if err != nil {
-		return false
+	dirID := strings.TrimSpace(existing.DirID)
+	if dirID == "" {
+		var err error
+		dirID, err = s.client.ResolveDir(ctx, dir)
+		if err != nil {
+			return false
+		}
 	}
 	entries, err := s.client.ListDir(ctx, dirID)
 	if err != nil {

@@ -111,7 +111,12 @@ func (b *breaker) failure() {
 	}
 }
 
-// remaining returns the cooldown time left (0 when closed).
+// cancelProbe releases half-open probing ownership without altering failure counts or cooldown.
+func (b *breaker) cancelProbe() {
+	b.mu.Lock()
+	b.probing = false
+	b.mu.Unlock()
+}
 func (b *breaker) remaining() time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -155,9 +160,28 @@ type govDoer struct {
 	rate    *ratelimit.Limiter
 	flight  *flightGroup
 	timeout time.Duration
+	proxy   string
 }
 
-var _ providers.Doer = (*govDoer)(nil)
+var (
+	_ providers.Doer        = (*govDoer)(nil)
+	_ providers.RequestGate = (*govDoer)(nil)
+)
+
+// Acquire reserves a concurrency slot and rate-limit token from the governor.
+func (g *govDoer) Acquire(ctx context.Context) (func(), error) {
+	if g == nil {
+		return func() {}, nil
+	}
+	if err := g.acquire(ctx); err != nil {
+		return nil, err
+	}
+	if err := g.rate.Wait(ctx); err != nil {
+		g.release()
+		return nil, err
+	}
+	return g.release, nil
+}
 
 func (g *govDoer) Do(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
@@ -169,7 +193,11 @@ func (g *govDoer) Do(req *http.Request) (*http.Response, error) {
 		if err := g.rate.Wait(ctx); err != nil {
 			return nil, err
 		}
-		return g.client.Do(req)
+		resp, err := g.client.Do(req)
+		if err != nil {
+			return nil, errors.New(redactProxy(err.Error(), g.proxy))
+		}
+		return resp, nil
 	}
 	key := g.name + "\x00" + flightKey(req)
 	v, err, _ := g.flight.Do(key, func() (any, error) {
@@ -186,7 +214,7 @@ func (g *govDoer) Do(req *http.Request) (*http.Response, error) {
 		r2 := req.Clone(sctx)
 		resp, err := g.client.Do(r2)
 		if err != nil {
-			return nil, err
+			return nil, errors.New(redactProxy(err.Error(), g.proxy))
 		}
 		defer resp.Body.Close()
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxSharedBody))
@@ -289,8 +317,11 @@ func redactProxy(s, proxy string) string {
 		return s
 	}
 	if u, err := url.Parse(proxy); err == nil && u.User != nil {
+		s = strings.ReplaceAll(s, u.String(), u.Redacted())
+		s = strings.ReplaceAll(s, u.User.String()+"@", "***@")
 		if pw, ok := u.User.Password(); ok && pw != "" {
 			s = strings.ReplaceAll(s, pw, "***")
+			s = strings.ReplaceAll(s, url.QueryEscape(pw), "***")
 		}
 	}
 	return s

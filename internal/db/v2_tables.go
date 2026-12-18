@@ -210,6 +210,13 @@ CREATE TABLE IF NOT EXISTS actors (
 );
 CREATE INDEX IF NOT EXISTS idx_actors_sync ON actors(emby_sync_status, updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS actor_aliases (
+	normalized_alias TEXT NOT NULL,
+	actor_id INTEGER NOT NULL REFERENCES actors(id) ON DELETE CASCADE,
+	PRIMARY KEY(normalized_alias, actor_id)
+);
+CREATE INDEX IF NOT EXISTS idx_actor_aliases_actor ON actor_aliases(actor_id);
+
 CREATE TABLE IF NOT EXISTS media_actors (
 	media_item_id INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
 	actor_id INTEGER NOT NULL REFERENCES actors(id) ON DELETE CASCADE,
@@ -321,6 +328,9 @@ func (d *DB) initV2Tables(ctx context.Context) error {
 	// Purge legacy non-content work dedup keys (e.g. "jav:ssis-001", "cn:...", "stem:...") from media_files.fingerprint.
 	if _, err := d.sqlDB.ExecContext(ctx, `UPDATE media_files SET fingerprint = '' WHERE fingerprint LIKE 'jav:%' OR fingerprint LIKE 'cn:%' OR fingerprint LIKE 'stem:%'`); err != nil {
 		return fmt.Errorf("sanitize legacy media_files.fingerprint: %w", err)
+	}
+	if err := d.backfillActorAliases(ctx); err != nil {
+		return fmt.Errorf("backfill actor aliases: %w", err)
 	}
 	return nil
 }
@@ -912,37 +922,43 @@ func syncHistoryItemToV2Tx(ctx context.Context, tx *sql.Tx, h HistoryItem, now i
 		}
 	}
 
-	// Seed actors & media_actors idempotently.
-	for orderIdx, rawActor := range h.JavActors {
-		actorName := strings.TrimSpace(rawActor)
-		normActor := NormalizeActorName(actorName)
-		if normActor == "" {
+	// Seed actors & media_actors idempotently (matching primary name or normalized aliases).
+	resolvedActors := make([]string, 0, len(h.JavActors))
+	seenActorID := make(map[int64]struct{}, len(h.JavActors))
+	for _, rawActor := range h.JavActors {
+		actorID, canonicalName, aerr := resolveOrCreateActorTx(ctx, tx, rawActor, now)
+		if aerr != nil {
+			return fmt.Errorf("resolve migrated actor %q: %w", rawActor, aerr)
+		}
+		if actorID <= 0 {
 			continue
 		}
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO actors (name, normalized_name, aliases_json, created_at, updated_at)
-			 VALUES (?, ?, '[]', ?, ?)
-			 ON CONFLICT(normalized_name) DO NOTHING`,
-			actorName, normActor, now, now,
-		); err != nil {
-			return fmt.Errorf("insert migrated actor %q: %w", actorName, err)
+		if _, dup := seenActorID[actorID]; dup {
+			continue
 		}
-		var actorID int64
-		if err := tx.QueryRowContext(
-			ctx,
-			`SELECT id FROM actors WHERE normalized_name = ?`,
-			normActor,
-		).Scan(&actorID); err != nil {
-			return fmt.Errorf("lookup migrated actor %q: %w", actorName, err)
-		}
+		seenActorID[actorID] = struct{}{}
 		if _, err := tx.ExecContext(
 			ctx,
 			`INSERT OR IGNORE INTO media_actors (media_item_id, actor_id, role_name, sort_order)
 			 VALUES (?, ?, '', ?)`,
-			mediaItemID, actorID, orderIdx,
+			mediaItemID, actorID, len(resolvedActors),
 		); err != nil {
 			return fmt.Errorf("link migrated media_actor (%d, %d): %w", mediaItemID, actorID, err)
+		}
+		if canonicalName != "" {
+			resolvedActors = append(resolvedActors, canonicalName)
+		}
+	}
+	if len(resolvedActors) > 0 {
+		resolvedJSON, _ := marshalStringSlice(resolvedActors)
+		if resolvedJSON != actorsJSON {
+			if _, err := tx.ExecContext(
+				ctx,
+				`UPDATE media_items SET actors_json = ?, updated_at = ? WHERE id = ? AND (actors_json = ? OR actors_json = '[]')`,
+				resolvedJSON, now, mediaItemID, actorsJSON,
+			); err != nil {
+				return fmt.Errorf("sync resolved actors_json (%d): %w", mediaItemID, err)
+			}
 		}
 	}
 	return nil

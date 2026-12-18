@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -38,6 +39,29 @@ const (
 
 // ErrUnauthorized indicates that TPDB rejected the configured API key (HTTP 401/403).
 var ErrUnauthorized = errors.New("TPDB API Key 无效或已过期")
+
+// ErrUnsupportedImageType indicates that an upstream image payload or Content-Type is not an allowed safe raster image.
+var ErrUnsupportedImageType = errors.New("不支持的非栅格图片类型")
+
+var (
+	zeroNetPrefix = netip.MustParsePrefix("0.0.0.0/8")
+	cgnatPrefix   = netip.MustParsePrefix("100.64.0.0/10")
+)
+
+// SafeRasterImageMIME normalizes ct and reports whether it belongs to the safe raster image allowlist.
+func SafeRasterImageMIME(ct string) (string, bool) {
+	mediaType, _, err := mime.ParseMediaType(strings.TrimSpace(ct))
+	if err != nil {
+		return "", false
+	}
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	switch mediaType {
+	case "image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp":
+		return mediaType, true
+	default:
+		return "", false
+	}
+}
 
 type allowedEndpointKey struct{}
 
@@ -604,6 +628,18 @@ func (c *Client) FetchImage(ctx context.Context, rawURL string) ([]byte, string,
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, "", fmt.Errorf("TPDB 图片 HTTP %d", resp.StatusCode)
 	}
+	if rawCT := strings.TrimSpace(resp.Header.Get("Content-Type")); rawCT != "" {
+		mediaType, _, parseErr := mime.ParseMediaType(rawCT)
+		if parseErr != nil {
+			return nil, "", fmt.Errorf("%w: %s", ErrUnsupportedImageType, rawCT)
+		}
+		lowerMT := strings.ToLower(strings.TrimSpace(mediaType))
+		if lowerMT != "application/octet-stream" && lowerMT != "binary/octet-stream" {
+			if _, ok := SafeRasterImageMIME(lowerMT); !ok {
+				return nil, "", fmt.Errorf("%w: %s", ErrUnsupportedImageType, lowerMT)
+			}
+		}
+	}
 	if resp.ContentLength > maxImageBytes {
 		return nil, "", fmt.Errorf("TPDB 图片体积超过上限 (%d bytes)", maxImageBytes)
 	}
@@ -615,11 +651,11 @@ func (c *Client) FetchImage(ctx context.Context, rawURL string) ([]byte, string,
 	if int64(len(data)) > maxImageBytes {
 		return nil, "", fmt.Errorf("TPDB 图片体积超过上限 (%d bytes)", maxImageBytes)
 	}
-	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
-	if ct == "" {
-		ct = http.DetectContentType(data)
+	sniffed, ok := SafeRasterImageMIME(http.DetectContentType(data))
+	if !ok {
+		return nil, "", fmt.Errorf("%w: %s", ErrUnsupportedImageType, http.DetectContentType(data))
 	}
-	return data, ct, nil
+	return data, sniffed, nil
 }
 
 func parseConfiguredLiteralEndpoint(configuredBaseURL string) (allowedLiteralEndpoint, bool) {
@@ -755,7 +791,8 @@ func isAlwaysBlockedIP(addr netip.Addr) bool {
 	return unmapped.IsLinkLocalUnicast() ||
 		unmapped.IsLinkLocalMulticast() ||
 		unmapped.IsMulticast() ||
-		unmapped.IsUnspecified()
+		unmapped.IsUnspecified() ||
+		(unmapped.Is4() && (zeroNetPrefix.Contains(unmapped) || cgnatPrefix.Contains(unmapped)))
 }
 
 func isBlockedImageIP(addr netip.Addr) bool {

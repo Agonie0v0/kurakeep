@@ -65,6 +65,12 @@ func TestTPDBAndCategoryPresetsEndpoints(t *testing.T) {
 		case "/poster.jpg":
 			w.Header().Set("Content-Type", "image/jpeg")
 			_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
+		case "/evil.svg":
+			w.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = w.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`))
+		case "/evil.html":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><script>alert(1)</script></html>`))
 		case "/redirect-ssrf":
 			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
 		default:
@@ -132,6 +138,16 @@ func TestTPDBAndCategoryPresetsEndpoints(t *testing.T) {
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "image/jpeg" {
 		t.Fatalf("Content-Type = %q, want image/jpeg", ct)
+	}
+	if csp := resp.Header.Get("Content-Security-Policy"); csp != "default-src 'none'; sandbox" {
+		t.Fatalf("tpdb image CSP = %q, want default-src 'none'; sandbox", csp)
+	}
+
+	for _, badPath := range []string{"/evil.svg", "/evil.html"} {
+		resp, _ = env.doJSON(t, http.MethodGet, "/api/tpdb/image?url="+tpdbSrv.URL+badPath, nil)
+		if resp.StatusCode != http.StatusUnsupportedMediaType {
+			t.Fatalf("non-raster %s status = %d, want 415", badPath, resp.StatusCode)
+		}
 	}
 
 	resp, _ = env.doJSON(t, http.MethodGet, "/api/tpdb/image?url="+tpdbSrv.URL+"/redirect-ssrf", nil)

@@ -458,6 +458,57 @@ func TestMergeThenRender(t *testing.T) {
 	}
 }
 
+func TestIsLockedAndMergeLockedAliases(t *testing.T) {
+	cases := []struct {
+		locked []string
+		query  string
+		want   bool
+	}{
+		{[]string{"summary"}, "plot", true},
+		{[]string{"plot"}, "summary", true},
+		{[]string{"original_title"}, "originaltitle", true},
+		{[]string{"release_date"}, "premiered", true},
+		{[]string{"release_date"}, "releasedate", true},
+		{[]string{"series"}, "set", true},
+		{[]string{"number"}, "num", true},
+		{[]string{"studio"}, "maker", true},
+		{[]string{"score"}, "rating", true},
+		{[]string{"year"}, "year", true},
+		{[]string{"runtime"}, "runtime", true},
+	}
+	for _, tc := range cases {
+		if got := IsLocked(tc.locked, tc.query); got != tc.want {
+			t.Errorf("IsLocked(%v, %q) = %v, want %v", tc.locked, tc.query, got, tc.want)
+		}
+	}
+
+	ex := fullDoc()
+	ex.LockData = false
+	in := &Document{
+		Title:         "Incoming Title",
+		OriginalTitle: "Incoming Orig",
+		Plot:          "Incoming Plot",
+		Premiered:     "2026-01-01",
+		ReleaseDate:   "2026-01-01",
+		Year:          "2026",
+		Runtime:       999,
+		Num:           "NEW-999",
+		Set:           "Incoming Set",
+		Studio:        "Incoming Studio",
+		Maker:         "Incoming Maker",
+	}
+	merged := MergeLocked(ex, in, []string{"summary", "original_title", "release_date", "series", "number", "year", "runtime"})
+	eq(t, merged.Plot, ex.Plot)
+	eq(t, merged.OriginalTitle, ex.OriginalTitle)
+	eq(t, merged.Premiered, ex.Premiered)
+	eq(t, merged.ReleaseDate, ex.ReleaseDate)
+	eq(t, merged.Set, ex.Set)
+	eq(t, merged.Num, ex.Num)
+	eq(t, merged.Year, ex.Year)
+	eq(t, merged.Runtime, ex.Runtime)
+	eq(t, merged.Title, "Incoming Title")
+}
+
 func eq(t *testing.T, got, want any) {
 	t.Helper()
 	if !reflect.DeepEqual(got, want) {

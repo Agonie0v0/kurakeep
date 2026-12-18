@@ -76,7 +76,7 @@ func (o Options) Normalize() Options {
 	seen := map[string]bool{}
 	var badges []string
 	for _, b := range o.Badges {
-		b = strings.ToUpper(strings.TrimSpace(b))
+		b = NormalizeBadge(b)
 		if b == "" || seen[b] {
 			continue
 		}
@@ -87,8 +87,23 @@ func (o Options) Normalize() Options {
 	return o
 }
 
+// NormalizeBadge 将常见中文徽章或空白变体规范为点阵字体支持的 ASCII 徽章名。
+func NormalizeBadge(b string) string {
+	trimmed := strings.TrimSpace(b)
+	switch trimmed {
+	case "中字", "中文字幕", "字幕":
+		return "SUB"
+	case "无码", "無碼":
+		return "UC"
+	case "破解", "流出":
+		return "LEAK"
+	}
+	return strings.ToUpper(trimmed)
+}
+
 func normalizePosition(p string) string {
-	switch p = strings.ToLower(strings.TrimSpace(p)); p {
+	p = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(p)), "-", "_")
+	switch p {
 	case PosTopLeft, PosTopRight, PosBottomLeft, PosBottomRight:
 		return p
 	}

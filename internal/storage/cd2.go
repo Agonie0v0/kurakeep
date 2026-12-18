@@ -805,6 +805,135 @@ func isCD2AlreadyExists(errMsg string) bool {
 
 var _ FileReplaceClient = (*Cd2Client)(nil)
 var _ FileMovePathClient = (*Cd2Client)(nil)
+var _ SafeDeleteClient = (*Cd2Client)(nil)
+
+// StatObject fetches live entry metadata, parent directory path, and optional hash (e.g. "sha256:..."/"sha1:...") for a CD2 path.
+func (c *Cd2Client) StatObject(ctx context.Context, id string) (Entry, string, string, error) {
+	if err := checkContextCanceled(ctx); err != nil {
+		return Entry{}, "", "", err
+	}
+	if c == nil || c.conn == nil {
+		return Entry{}, "", "", &StopRunError{Message: "CloudDrive2 客户端未初始化"}
+	}
+	target := cleanCD2Path(id)
+	info, err := c.FindFileInfo(ctx, target)
+	if err != nil {
+		return Entry{}, "", "", err
+	}
+	var hash string
+	for _, alg := range []string{"sha256", "sha1", "md5"} {
+		if v := strings.ToLower(strings.TrimSpace(info.Hashes[alg])); v != "" {
+			hash = alg + ":" + v
+			break
+		}
+	}
+	name := info.Name
+	if name == "" && target != "/" {
+		name = path.Base(target)
+	}
+	return Entry{
+		ID:    target,
+		Name:  name,
+		IsDir: info.IsDir,
+		Size:  info.Size,
+		Mtime: info.ModTime,
+	}, path.Dir(target), hash, nil
+}
+
+// DeleteFile removes exactly one non-directory file on CloudDrive2 after confirming its object type.
+func (c *Cd2Client) DeleteFile(ctx context.Context, id string, pacer *Pacer, what string) error {
+	if err := checkContextCanceled(ctx); err != nil {
+		return err
+	}
+	if c == nil || c.conn == nil {
+		return &StopRunError{Message: "CloudDrive2 客户端未初始化"}
+	}
+	target := cleanCD2Path(id)
+	if target == "" || target == "/" {
+		return &StopRunError{Message: "拒绝删除 CloudDrive2 根目录"}
+	}
+	info, err := c.FindFileInfo(ctx, target)
+	if err != nil {
+		return err
+	}
+	if info.IsRoot || info.IsCloudRoot {
+		return &StopRunError{Message: fmt.Sprintf("拒绝删除 CloudDrive2 根目录或云盘挂载点: %s", target)}
+	}
+	if info.IsDir {
+		return fmt.Errorf("CD2 删除文件失败 (%s): %w", target, ErrIsDirectory)
+	}
+	label := strings.TrimSpace(what)
+	if label == "" {
+		label = "删除文件: " + path.Base(target)
+	}
+	if err := pacer.Act(ctx, label); err != nil {
+		return err
+	}
+	if pacer != nil && pacer.DryRun {
+		return nil
+	}
+	if pacer != nil && (pacer.DelayMin > 0 || pacer.DelayMax > 0) {
+		current, cerr := c.FindFileInfo(ctx, target)
+		if cerr != nil {
+			return cerr
+		}
+		if current.IsDir {
+			return fmt.Errorf("CD2 删除文件失败 (%s): %w", target, ErrIsDirectory)
+		}
+	}
+	return c.Delete(ctx, []string{target}, nil, label)
+}
+
+// DeleteEmptyDir removes a CloudDrive2 directory only after verifying it is not root/cloud-root and ListDir confirms it is empty.
+func (c *Cd2Client) DeleteEmptyDir(ctx context.Context, id string, pacer *Pacer, what string) error {
+	if err := checkContextCanceled(ctx); err != nil {
+		return err
+	}
+	if c == nil || c.conn == nil {
+		return &StopRunError{Message: "CloudDrive2 客户端未初始化"}
+	}
+	target := cleanCD2Path(id)
+	if target == "" || target == "/" {
+		return &StopRunError{Message: "拒绝删除 CloudDrive2 根目录"}
+	}
+	info, err := c.FindFileInfo(ctx, target)
+	if err != nil {
+		return err
+	}
+	if info.IsRoot || info.IsCloudRoot {
+		return &StopRunError{Message: fmt.Sprintf("拒绝删除 CloudDrive2 根目录或云盘挂载点: %s", target)}
+	}
+	if !info.IsDir {
+		return fmt.Errorf("CD2 删除目录失败 (%s): %w", target, ErrNotDirectory)
+	}
+	entries, err := c.ListDir(ctx, target)
+	if err != nil {
+		return err
+	}
+	if len(entries) > 0 {
+		return fmt.Errorf("CD2 删除目录失败 (%s): %w", target, ErrDirNotEmpty)
+	}
+	label := strings.TrimSpace(what)
+	if label == "" {
+		label = "删除空目录: " + path.Base(target)
+	}
+	if err := pacer.Act(ctx, label); err != nil {
+		return err
+	}
+	if pacer != nil && pacer.DryRun {
+		return nil
+	}
+	if pacer != nil && (pacer.DelayMin > 0 || pacer.DelayMax > 0) {
+		entries, err = c.ListDir(ctx, target)
+		if err != nil {
+			return err
+		}
+		if len(entries) > 0 {
+			return fmt.Errorf("CD2 删除目录失败 (%s): %w", target, ErrDirNotEmpty)
+		}
+	}
+	return c.Delete(ctx, []string{target}, nil, label)
+}
 
 // ReplaceFile applies an OverwritePolicy to a generated file on CloudDrive2 using backup-then-upload with rollback
 // (see ReplaceFile in replace.go).

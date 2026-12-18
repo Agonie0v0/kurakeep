@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { PageHeader, SectionTabs, Segmented } from '../components/ui';
-import { resolveNavRoute } from '../components/Navigation';
-import type { NavPage, RulesTabId, WordsConfig } from '../types/api';
+import { formatNavHash, resolveNavRoute } from '../components/Navigation';
+import type { NavPage, RegisterDirtyGuard, RulesTabId, WordsConfig } from '../types/api';
 import { BlacklistView } from './inbox/BlacklistView';
 import { AliasesTab } from './rules/AliasesTab';
 import { LearnTab } from './rules/LearnTab';
@@ -19,6 +19,8 @@ export interface RulesHubPageProps {
   };
   onLearnCountChange?: (count: number) => void;
   onNavigate?: (page: NavPage, subTab?: string) => void;
+  initialLearningView?: LearningSubView;
+  registerDirtyGuard?: RegisterDirtyGuard;
 }
 
 type LearningSubView = 'learn' | 'aliases';
@@ -31,13 +33,17 @@ export function RulesHubPage({
   counts,
   onLearnCountChange,
   onNavigate,
+  initialLearningView,
+  registerDirtyGuard,
 }: RulesHubPageProps) {
   const [localTab, setLocalTab] = useState<RulesTabId>(activeTab ?? 'sandbox');
   const [localDraftWords, setLocalDraftWords] = useState<WordsConfig | null>(null);
   const [localLearnCount, setLocalLearnCount] = useState<number>(
     counts?.learnCount ?? 0,
   );
-  const [learningView, setLearningView] = useState<LearningSubView>('learn');
+  const [learningView, setLearningView] = useState<LearningSubView>(
+    initialLearningView ?? 'learn',
+  );
 
   const currentTab: RulesTabId = activeTab ?? localTab;
   const draftWords =
@@ -45,17 +51,44 @@ export function RulesHubPage({
   const handleWordsDraftChange = onWordsDraftChange ?? setLocalDraftWords;
   const learnCount = counts?.learnCount ?? localLearnCount;
 
+  const hasReplayDraftRef = useRef(false);
+  hasReplayDraftRef.current = currentTab === 'replay' && draftWords !== null;
+  useEffect(() => {
+    return registerDirtyGuard?.('rules:replay', () => hasReplayDraftRef.current);
+  }, [registerDirtyGuard]);
+
   useEffect(() => {
     if (activeTab) setLocalTab(activeTab);
   }, [activeTab]);
 
+  useEffect(() => {
+    if (initialLearningView) setLearningView(initialLearningView);
+  }, [initialLearningView]);
+
   const handleTabChange = useCallback(
     (next: RulesTabId) => {
+      if (onTabChange) {
+        onTabChange(next);
+        return;
+      }
       setLocalTab(next);
-      if (onTabChange) onTabChange(next);
-      else onNavigate?.('rules', next);
+      onNavigate?.('rules', next);
     },
     [onNavigate, onTabChange],
+  );
+
+  const handleLearningViewChange = useCallback(
+    (nextView: LearningSubView) => {
+      setLearningView(nextView);
+      if (onNavigate) {
+        onNavigate('rules', nextView);
+        return;
+      }
+      if (typeof window !== 'undefined') {
+        window.history.replaceState(null, '', formatNavHash('rules', nextView));
+      }
+    },
+    [onNavigate],
   );
 
   const handleLearnCountChange = useCallback(
@@ -73,8 +106,16 @@ export function RulesHubPage({
         const nextTab = (resolved.tab as RulesTabId) ?? 'sandbox';
         if (nextTab === 'learning' && subTab?.toLowerCase() === 'aliases') {
           setLearningView('aliases');
+          if (onNavigate) {
+            onNavigate('rules', 'aliases');
+            return;
+          }
         } else if (nextTab === 'learning' && subTab?.toLowerCase() === 'learn') {
           setLearningView('learn');
+          if (onNavigate) {
+            onNavigate('rules', 'learn');
+            return;
+          }
         }
         handleTabChange(nextTab);
         return;
@@ -109,17 +150,24 @@ export function RulesHubPage({
             draftWords={draftWords}
             onWordsDraftChange={handleWordsDraftChange}
             onNavigate={handleInnerNavigate}
+            registerDirtyGuard={registerDirtyGuard}
           />
         </div>
       ) : null}
 
       {currentTab === 'learning' ? (
-        <div className="stack" data-testid="learning-page">
+        <div
+          className="stack"
+          role="tabpanel"
+          id="rules-panel-learning"
+          aria-labelledby="rules-tab-learning"
+          data-testid="learning-page"
+        >
           <div className="u-flex u-items-center u-between u-gap-2 u-wrap">
             <Segmented<LearningSubView>
               ariaLabel="别名学习视图"
               value={learningView}
-              onChange={setLearningView}
+              onChange={handleLearningViewChange}
               options={[
                 {
                   value: 'learn',

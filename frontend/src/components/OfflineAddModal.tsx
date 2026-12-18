@@ -8,6 +8,7 @@ import {
 } from 'react';
 import { FileUp, FolderOpen, FolderSearch, Upload, X } from 'lucide-react';
 import { ApiError, api } from '../lib/api';
+import { notifyConfigUpdated } from '../lib/configSync';
 import { formatBytes } from '../lib/format';
 import '../styles/stitch-ingest.css';
 import type {
@@ -255,6 +256,9 @@ export function OfflineComposer({
     setSavingAutoOrganize(true);
     void api
       .updateConfig({ engine: { auto_organize_offline: next } })
+      .then(() => {
+        notifyConfigUpdated('offline-modal');
+      })
       .catch((err) => {
         setLocalAutoOrganize(prev);
         writeOfflineAutoOrganize(prev);
@@ -450,7 +454,20 @@ export function OfflineComposer({
           请先连接云盘
         </Callout>
       ) : !loadingTargets && !supported ? (
-        <Callout tone="info">当前云盘不支持离线下载</Callout>
+        <Callout
+          tone="info"
+          actions={
+            backend === 'local' && onNavigate ? (
+              <Button size="sm" onClick={() => onNavigate('settings', 'storage')}>
+                存储设置
+              </Button>
+            ) : undefined
+          }
+        >
+          {backend === 'local'
+            ? '本地存储不支持 115 / 云盘离线下载，请在系统设置切换为 115 或 CloudDrive2。'
+            : '当前云盘不支持离线下载'}
+        </Callout>
       ) : null}
 
       <textarea
@@ -609,10 +626,9 @@ export function OfflineComposer({
             <Toggle
               checked={autoOrganize}
               disabled={blocked || submitting || savingAutoOrganize}
-              ariaLabel="完成后自动整理"
+              label="完成后自动整理"
               onChange={handleToggleAutoOrganize}
             />
-            <span>完成后自动整理</span>
           </div>
         </div>
 
@@ -692,15 +708,18 @@ export function OfflineAddModal({
       }
       if (rootsRes.status === 'fulfilled') {
         const roots = rootsRes.value;
+        const resolvedBackend = roots.backend ? String(roots.backend) : backendProp ?? '';
         setTargets(extractInboxTargetsFromRoots(roots));
-        setConfigured(roots.items.some((r) => r.configured));
-        setSupported(true);
-        setBackend(roots.backend ? String(roots.backend) : backendProp ?? '');
+        setConfigured(roots.items.some((r) => r.configured) || resolvedBackend === 'local');
+        setSupported(resolvedBackend !== 'local');
+        setBackend(resolvedBackend);
       } else {
+        const fallbackBackend =
+          (cfgRes.status === 'fulfilled' ? cfgRes.value.backend : '') || backendProp || '';
         setTargets([]);
         setConfigured(true);
-        setSupported(true);
-        setBackend(backendProp ?? '');
+        setSupported(fallbackBackend !== 'local');
+        setBackend(fallbackBackend);
       }
       setLoadingTargets(false);
     })();

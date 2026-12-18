@@ -526,3 +526,210 @@ func TestInjectedProviderNamesAndRegistry(t *testing.T) {
 		}
 	}
 }
+
+type nilMovieFake struct {
+	fakeProvider
+	searchEntered chan struct{}
+	searchRelease chan struct{}
+}
+
+func (f *nilMovieFake) Search(ctx context.Context, q providers.Query) ([]metadata.SearchCandidate, error) {
+	f.mu.Lock()
+	entered, release := f.searchEntered, f.searchRelease
+	f.mu.Unlock()
+	if entered != nil {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+	}
+	if release != nil {
+		<-release
+	}
+	return f.fakeProvider.Search(ctx, q)
+}
+
+func (f *nilMovieFake) GetMovie(ctx context.Context, id string) (*metadata.Movie, error) {
+	if id == "nil-movie" {
+		return nil, nil
+	}
+	return f.fakeProvider.GetMovie(ctx, id)
+}
+
+func TestCircuitBreakerHalfOpenReleasedOnCancelAndNilMovie(t *testing.T) {
+	p := &nilMovieFake{fakeProvider: fakeProvider{name: "FANZA", fail: errors.New("HTTP 503")}}
+	e := newEngine(t, Config{ProviderPriority: []string{"FANZA"}, FailThreshold: 2, CooldownSec: 30}, p)
+	now := time.Now()
+	e.injected["FANZA"].br.now = func() time.Time { return now }
+
+	// 1. Open breaker, advance past cooldown, cancel half-open Search probe while in-flight.
+	for i := 0; i < 2; i++ {
+		if _, _, err := e.Search(context.Background(), fmt.Sprintf("SSIS-20%d", i), nil); err == nil {
+			t.Fatalf("expected failure opening breaker on attempt %d", i)
+		}
+	}
+	if e.Cooldown("FANZA") <= 0 {
+		t.Fatal("expected breaker cooldown > 0 after threshold failures")
+	}
+
+	now = now.Add(31 * time.Second)
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	p.mu.Lock()
+	p.searchEntered = entered
+	p.searchRelease = release
+	p.fail = errors.New("HTTP 503")
+	p.mu.Unlock()
+
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-entered
+		cancel()
+	}()
+	if _, _, err := e.Search(cancelCtx, "SSIS-200", nil); err == nil {
+		t.Fatal("expected canceled probe Search to return error")
+	}
+
+	// Unblock in-flight probe so callSearch finishes with ctx.Err()!=nil and runs cancelProbe().
+	p.mu.Lock()
+	p.searchEntered = nil
+	p.searchRelease = nil
+	p.mu.Unlock()
+	close(release)
+
+	br := e.injected["FANZA"].br
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		br.mu.Lock()
+		stillProbing := br.probing
+		br.mu.Unlock()
+		if !stillProbing {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("half-open breaker probing flag remained stuck after probe finished under canceled ctx")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	// Next Search immediately after canceled probe unwinds must NOT fail with cooling down / probing stuck.
+	p.mu.Lock()
+	p.fail = nil
+	p.mu.Unlock()
+	p.add(entry("SSIS-200", "HalfOpen Probe Recovered"))
+	cands, _, err := e.Search(context.Background(), "SSIS-200", nil)
+	if err != nil || len(cands) == 0 {
+		t.Fatalf("expected Search after canceled half-open probe to succeed, got cands=%d err=%v", len(cands), err)
+	}
+	if e.Cooldown("FANZA") != 0 {
+		t.Fatalf("expected breaker closed after successful probe, got cooldown=%v", e.Cooldown("FANZA"))
+	}
+
+	// 2. Open breaker again, then trigger half-open GetMovie returning (nil, nil) -> must close breaker and not leak probing.
+	p.mu.Lock()
+	p.fail = errors.New("HTTP 503")
+	p.mu.Unlock()
+	for i := 0; i < 2; i++ {
+		if _, _, err := e.Search(context.Background(), "SSIS-200", nil); err == nil {
+			t.Fatal("expected failure re-opening breaker")
+		}
+	}
+	if e.Cooldown("FANZA") <= 0 {
+		t.Fatal("expected breaker re-opened")
+	}
+
+	now = now.Add(31 * time.Second)
+	p.mu.Lock()
+	p.fail = nil
+	p.detailFail = nil
+	p.mu.Unlock()
+
+	if _, err := e.GetMovie(context.Background(), "FANZA", "nil-movie", nil); !errors.Is(err, metadata.ErrNotFound) {
+		t.Fatalf("expected metadata.ErrNotFound on nil movie return, got %v", err)
+	}
+	if e.Cooldown("FANZA") != 0 {
+		t.Fatalf("expected breaker closed after clean nil GetMovie probe, got cooldown=%v", e.Cooldown("FANZA"))
+	}
+	mv, err := e.GetMovie(context.Background(), "FANZA", "ssis200", nil)
+	if err != nil || mv == nil || mv.Number != "SSIS-200" {
+		t.Fatalf("expected subsequent GetMovie to proceed without ErrCoolingDown, got mv=%+v err=%v", mv, err)
+	}
+}
+
+func TestScraperRedactsSecretsAndProxyCredentials(t *testing.T) {
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream error", http.StatusInternalServerError)
+	}))
+	defer apiSrv.Close()
+
+	badProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_, _ = conn.Write([]byte("NOT_HTTP\r\n\r\n"))
+				_ = conn.Close()
+				return
+			}
+		}
+		http.Error(w, "bad proxy", http.StatusBadGateway)
+	}))
+	defer badProxy.Close()
+
+	proxyURL, err := url.Parse(badProxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyWithCreds := fmt.Sprintf("http://proxyuser:proxypass99@%s", proxyURL.Host)
+
+	fanza := providers.NewFanza(providers.Options{
+		APIKey:    "secret-api-id-999",
+		APISecret: "secret-aff-id-888",
+		ProxyURL:  proxyWithCreds,
+		Extra:     map[string]string{"api_base": apiSrv.URL},
+	})
+	if _, err := fanza.Search(context.Background(), providers.Query{Number: "SSIS-001"}); err == nil {
+		t.Fatal("expected Fanza.Search against failing server to error")
+	} else {
+		msg := err.Error()
+		for _, secret := range []string{"secret-api-id-999", "secret-aff-id-888", "proxyuser", "proxypass99"} {
+			if strings.Contains(msg, secret) {
+				t.Fatalf("Fanza.Search leaked secret %q in error: %s", secret, msg)
+			}
+		}
+	}
+
+	// Direct HTTPError path with APIKey/APISecret in query string must also redact secrets.
+	fanzaDirect := providers.NewFanza(providers.Options{
+		APIKey:    "secret-api-id-999",
+		APISecret: "secret-aff-id-888",
+		Extra:     map[string]string{"api_base": apiSrv.URL},
+	})
+	if _, err := fanzaDirect.Search(context.Background(), providers.Query{Number: "SSIS-001"}); err == nil {
+		t.Fatal("expected Fanza direct 500 error")
+	} else {
+		msg := err.Error()
+		for _, secret := range []string{"secret-api-id-999", "secret-aff-id-888"} {
+			if strings.Contains(msg, secret) {
+				t.Fatalf("Fanza HTTP error leaked %q in %s", secret, msg)
+			}
+		}
+	}
+
+	// govDoer error scrubbing must redact proxy credentials.
+	e := newEngine(t, Config{ProxyURL: proxyWithCreds})
+	opts, err := e.optionsFor("FANZA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "http://origin.example.com/item?api_id=abc", nil)
+	if _, err := opts.HTTP.Do(req); err == nil {
+		t.Fatal("expected govDoer request through broken proxy to fail")
+	} else {
+		msg := err.Error()
+		for _, secret := range []string{"proxyuser", "proxypass99"} {
+			if strings.Contains(msg, secret) {
+				t.Fatalf("govDoer leaked %q in error: %s", secret, msg)
+			}
+		}
+	}
+}
