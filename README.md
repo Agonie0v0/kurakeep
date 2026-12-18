@@ -4,7 +4,7 @@ KuraKeep 是自托管的影音整理与媒体管理工具，支持 **115 网盘�
 
 你可以先预览每个文件的去向，再开启定时整理。用 Article 向 115 提交离线任务时，还能根据板块和子分类指定目标库。遇到分类与文件名冲突的作品，可以在「待确认」里逐条核对。
 
-[快速部署](#快速部署) · [首次整理](#首次整理) · [Article 联动](#article-联动) · [自动入库](#自动入库) · [备份与更新](#备份与更新) · [常见问题](#常见问题) · [最新版本](https://github.com/Agonie0v0/kurakeep/releases/latest)
+[详细操作手册](docs/DEPLOY_AND_GUIDE.md) · [快速部署](#快速部署) · [首次整理](#首次整理) · [Article 联动](#article-联动) · [自动入库](#自动入库) · [备份与更新](#备份与更新) · [常见问题](#常见问题) · [最新版本](https://github.com/Agonie0v0/kurakeep/releases/latest)
 
 ![KuraKeep 工作台，展示整理入口、入库趋势、待确认和离线任务](docs/images/overview.png)
 
@@ -36,6 +36,9 @@ docker compose ps
 | KuraKeep | `http://<NAS_IP>:18218` | `./data` 保存设置、媒体索引、整理记录、待确认队列、备份和封面缓存 |
 
 在「刮削中心 → 输出与水印」设置 `movie.nfo`、`poster.jpg`、`fanart.jpg`、`thumb.jpg` 和剧照的输出选项。Emby、Jellyfin 和 Kodi 可以读取这些文件。
+
+> [!TIP]
+> 第一次使用需要从零手把手指引？请参阅 **[详细部署与配置操作手册](docs/DEPLOY_AND_GUIDE.md)**，内含多场景 Docker 挂载模板（云盘 / STRM / 本地硬链接）、NAS 图形界面避坑、代理与刮削源配置、试跑与撤回、Emby/Telegram 联动以及高频故障排查。
 
 ## 首次整理
 
