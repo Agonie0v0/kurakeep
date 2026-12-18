@@ -40,6 +40,7 @@ import {
 } from '../../lib/api';
 import { useCategories } from '../../lib/categories';
 import { formatBytes } from '../../lib/format';
+import { safeExternalHref } from '../../lib/url';
 import type {
   FieldTrace,
   MediaDetail,
@@ -248,6 +249,11 @@ export function MediaDetailDrawer({
 
   const [playerOpen, setPlayerOpen] = useState(false);
   const [playerKind, setPlayerKind] = useState<'feature' | 'trailer'>('feature');
+  const [cropOpen, setCropOpen] = useState(false);
+  const [subtitleEditorOpen, setSubtitleEditorOpen] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const hasChildModalOpen =
+    playerOpen || cropOpen || subtitleEditorOpen || deleteConfirmOpen;
 
   const syncFormFromDetail = useCallback((d: MediaDetail) => {
     const it = d.item;
@@ -301,6 +307,9 @@ export function MediaDetailDrawer({
     }
     setActiveTab('meta');
     setPlayerOpen(false);
+    setCropOpen(false);
+    setSubtitleEditorOpen(false);
+    setDeleteConfirmOpen(false);
     setTagInput('');
     setLockData(false);
     const ctrl = new AbortController();
@@ -311,11 +320,11 @@ export function MediaDetailDrawer({
   useEffect(() => {
     if (!itemId) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !playerOpen) onClose();
+      if (e.key === 'Escape' && !hasChildModalOpen) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [itemId, playerOpen, onClose]);
+  }, [itemId, hasChildModalOpen, onClose]);
 
   const parsedTraces = useMemo<FieldTrace[]>(() => {
     if (detail?.field_traces && detail.field_traces.length > 0) {
@@ -490,7 +499,9 @@ export function MediaDetailDrawer({
   return createPortal(
     <div
       className="overlay"
-      onClick={onClose}
+      onClick={() => {
+        if (!hasChildModalOpen) onClose();
+      }}
       role="dialog"
       aria-modal="true"
       aria-label={heroTitle}
@@ -636,17 +647,20 @@ export function MediaDetailDrawer({
                       <FileCode2 size={13} aria-hidden="true" />
                       探测画质
                     </Button>
-                    {item.homepage ? (
-                      <a
-                        href={item.homepage}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="btn btn-sm btn-ghost"
-                      >
-                        <ExternalLink size={13} aria-hidden="true" />
-                        源站
-                      </a>
-                    ) : null}
+                    {(() => {
+                      const safeHomepage = safeExternalHref(item.homepage);
+                      return safeHomepage ? (
+                        <a
+                          href={safeHomepage}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn btn-sm btn-ghost"
+                        >
+                          <ExternalLink size={13} aria-hidden="true" />
+                          源站
+                        </a>
+                      ) : null;
+                    })()}
                   </div>
                 </div>
               </div>
@@ -1125,6 +1139,7 @@ export function MediaDetailDrawer({
                       setPlayerKind('trailer');
                       setPlayerOpen(true);
                     }}
+                    onCropOpenChange={setCropOpen}
                   />
                 ) : null}
 
@@ -1132,6 +1147,7 @@ export function MediaDetailDrawer({
                   <SubtitlesTabPanel
                     detail={detail}
                     onDetailRefresh={() => void loadDetail(item.id)}
+                    onSubtitleEditorOpenChange={setSubtitleEditorOpen}
                   />
                 ) : null}
 
@@ -1143,6 +1159,7 @@ export function MediaDetailDrawer({
                       onItemDeleted?.(deletedId);
                       onClose();
                     }}
+                    onConfirmDeleteOpenChange={setDeleteConfirmOpen}
                   />
                 ) : null}
               </div>

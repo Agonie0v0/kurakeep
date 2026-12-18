@@ -29,16 +29,16 @@ func TestV204_PreStoredAssetIdentityBlocksSwappedAndWeakAssets(t *testing.T) {
 
 		const oldVid = "/lib/V204-011/V204-011-720p.mp4"
 		const newVid = "/inbox/V204-011-4K.mp4"
-		const nfoPath = "/lib/V204-011/movie.nfo"
+		const oldSubPath = "/lib/V204-011/V204-011-720p.srt"
 		stamp := time.Unix(1735000000, 0)
 
 		writeTestFile(t, root, oldVid, "old-720p-video")
 		writeTestFile(t, root, newVid, "new-4k-video")
-		nfoOS := writeTestFile(t, root, nfoPath, "<movie><title>orig</title></movie>")
-		_ = os.Chtimes(nfoOS, stamp, stamp)
-		nfoInfo, _ := os.Stat(nfoOS)
+		subOS := writeTestFile(t, root, oldSubPath, "1\n00:00:01,000 --> 00:00:02,000\norig")
+		_ = os.Chtimes(subOS, stamp, stamp)
+		subInfo, _ := os.Stat(subOS)
 		vidFP, _ := storage.ComputeFileSHA256(ctx, c, oldVid)
-		nfoFP, _ := storage.ComputeFileSHA256(ctx, c, nfoPath)
+		subFP, _ := storage.ComputeFileSHA256(ctx, c, oldSubPath)
 
 		item := &db.MediaItem{
 			StorageScope:  c.StorageInstanceID(),
@@ -59,18 +59,18 @@ func TestV204_PreStoredAssetIdentityBlocksSwappedAndWeakAssets(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := d.UpsertMediaAsset(ctx, &db.MediaAsset{
-			MediaItemID: item.ID, Kind: "nfo", AssetKey: "nfo", LocalPath: nfoPath,
-			CloudFileID: nfoPath, Size: nfoInfo.Size(), Mtime: nfoInfo.ModTime().Unix(),
-			Fingerprint: nfoFP, Status: "present",
+			MediaItemID: item.ID, Kind: "subtitle", AssetKey: "V204-011-720p.srt", LocalPath: oldSubPath,
+			CloudFileID: oldSubPath, Size: subInfo.Size(), Mtime: subInfo.ModTime().Unix(),
+			Fingerprint: subFP, Status: "present",
 		}); err != nil {
 			t.Fatal(err)
 		}
 
-		// Swap movie.nfo on disk preserving exact byte length and mtime.
-		if err := os.WriteFile(nfoOS, []byte("<movie><title>swap</title></movie>"), 0o644); err != nil {
+		// Swap exclusive subtitle on disk preserving exact byte length and mtime.
+		if err := os.WriteFile(subOS, []byte("1\n00:00:01,000 --> 00:00:02,000\nswap"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chtimes(nfoOS, stamp, stamp); err != nil {
+		if err := os.Chtimes(subOS, stamp, stamp); err != nil {
 			t.Fatal(err)
 		}
 
@@ -79,9 +79,9 @@ func TestV204_PreStoredAssetIdentityBlocksSwappedAndWeakAssets(t *testing.T) {
 			Existing: Version{
 				Number: item.Number,
 				Files:  []VideoFile{{Path: oldVid, Quality: "720p", Fingerprint: vidFP}},
-				Assets: []string{nfoPath},
+				Assets: []string{oldSubPath},
 				AssetMeta: map[string]AssetIdentity{
-					nfoPath: {ID: nfoPath, Size: nfoInfo.Size(), Mtime: nfoInfo.ModTime().Unix(), Fingerprint: nfoFP},
+					oldSubPath: {ID: oldSubPath, Size: subInfo.Size(), Mtime: subInfo.ModTime().Unix(), Fingerprint: subFP},
 				},
 			},
 			Incoming: Version{
@@ -108,12 +108,12 @@ func TestV204_PreStoredAssetIdentityBlocksSwappedAndWeakAssets(t *testing.T) {
 
 		const oldVid = "/lib/V204-012/V204-012-720p.mp4"
 		const newVid = "/inbox/V204-012-4K.mp4"
-		const posterPath = "/lib/V204-012/poster.jpg"
+		const subPath = "/lib/V204-012/V204-012-720p.srt"
 
 		writeTestFile(t, root, oldVid, "old-720p-video")
 		writeTestFile(t, root, newVid, "new-4k-video")
-		pOS := writeTestFile(t, root, posterPath, "poster-bytes")
-		pInfo, _ := os.Stat(pOS)
+		sOS := writeTestFile(t, root, subPath, "subtitle-bytes")
+		sInfo, _ := os.Stat(sOS)
 		vidFP, _ := storage.ComputeFileSHA256(ctx, c, oldVid)
 
 		item := &db.MediaItem{
@@ -135,8 +135,8 @@ func TestV204_PreStoredAssetIdentityBlocksSwappedAndWeakAssets(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := d.UpsertMediaAsset(ctx, &db.MediaAsset{
-			MediaItemID: item.ID, Kind: "poster", AssetKey: "poster", LocalPath: posterPath,
-			CloudFileID: posterPath, Size: pInfo.Size(), Mtime: pInfo.ModTime().Unix(),
+			MediaItemID: item.ID, Kind: "subtitle", AssetKey: "V204-012-720p.srt", LocalPath: subPath,
+			CloudFileID: subPath, Size: sInfo.Size(), Mtime: sInfo.ModTime().Unix(),
 			Fingerprint: "", Status: "present",
 		}); err != nil {
 			t.Fatal(err)
@@ -147,7 +147,7 @@ func TestV204_PreStoredAssetIdentityBlocksSwappedAndWeakAssets(t *testing.T) {
 			Existing: Version{
 				Number: item.Number,
 				Files:  []VideoFile{{Path: oldVid, Quality: "720p", Fingerprint: vidFP}},
-				Assets: []string{posterPath},
+				Assets: []string{subPath},
 			},
 			Incoming: Version{
 				Number: item.Number,
@@ -167,7 +167,7 @@ func TestV204_PreStoredAssetIdentityBlocksSwappedAndWeakAssets(t *testing.T) {
 		if _, err := svc.Execute(ctx, plan, item.ID); !errors.Is(err, ErrNoContentIdentity) {
 			t.Fatalf("Execute with RequireContentIdentity expected ErrNoContentIdentity, got %v", err)
 		}
-		if !fileExists(root, oldVid) || !fileExists(root, posterPath) {
+		if !fileExists(root, oldVid) || !fileExists(root, subPath) {
 			t.Fatalf("files must remain untouched after ErrNoContentIdentity")
 		}
 	})

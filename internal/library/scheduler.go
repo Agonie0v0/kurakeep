@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 )
@@ -80,10 +81,94 @@ func (s *Service) rootSchedLock(rootID int64) *sync.Mutex {
 	return mu
 }
 
+func (s *Service) syncCategoryWatchedRoots(ctx context.Context) {
+	if s.db == nil || ctx.Err() != nil {
+		return
+	}
+	cfg, err := s.loadConfig(ctx)
+	if err != nil {
+		return
+	}
+	backend := strings.ToLower(strings.TrimSpace(cfg.Backend))
+	if backend == "" {
+		return
+	}
+	existing, err := s.db.ListLibraryRoots(ctx, "", backend)
+	if err != nil {
+		return
+	}
+	for _, cat := range cfg.Categories {
+		if ctx.Err() != nil {
+			return
+		}
+		if !cat.Enabled || !cat.WatchEnabled {
+			continue
+		}
+		libDir := strings.TrimSpace(cat.LibraryDir)
+		if libDir == "" {
+			libDir = strings.TrimSpace(cfg.CategoryLibraryDir(cat.ID))
+		}
+		if libDir == "" {
+			continue
+		}
+		interval := cat.WatchIntervalSec
+		if interval <= 0 {
+			interval = defaultWatchIntervalSec
+		}
+		cleanTarget := cleanSlash(libDir)
+		matchedIdx := -1
+		for i, r := range existing {
+			rk := strings.ToLower(strings.TrimSpace(r.RootKind))
+			if rk != "" && rk != "library" {
+				continue
+			}
+			if cleanSlash(r.RootPath) == cleanTarget {
+				matchedIdx = i
+				break
+			}
+		}
+		if matchedIdx < 0 {
+			name := strings.TrimSpace(cat.Name)
+			if name == "" {
+				name = cat.ID
+			}
+			if created, aErr := s.AddRoot(ctx, RootInput{
+				Name:             name,
+				CategoryID:       cat.ID,
+				Backend:          backend,
+				RootKind:         "library",
+				RootPath:         libDir,
+				OrganizeMode:     cat.OrganizeMode,
+				WatchEnabled:     true,
+				WatchIntervalSec: interval,
+			}); aErr == nil && created != nil {
+				existing = append(existing, *created)
+			}
+			continue
+		}
+		cur := existing[matchedIdx]
+		needUpdate := !cur.WatchEnabled || (cat.WatchIntervalSec > 0 && cur.WatchIntervalSec != cat.WatchIntervalSec)
+		if !needUpdate {
+			continue
+		}
+		_, _ = s.UpdateRoot(ctx, cur.ID, RootInput{
+			Name:             cur.Name,
+			CategoryID:       cur.CategoryID,
+			Backend:          cur.Backend,
+			RootKind:         cur.RootKind,
+			RootPath:         cur.RootPath,
+			OrganizeMode:     cur.OrganizeMode,
+			WatchEnabled:     true,
+			WatchIntervalSec: interval,
+		})
+	}
+}
+
 func (s *Service) pollWatchedRoots(ctx context.Context) {
 	if s.db == nil || ctx.Err() != nil {
 		return
 	}
+	s.syncCategoryWatchedRoots(ctx)
 	roots, err := s.db.ListLibraryRoots(ctx, "", "")
 	if err != nil {
 		return

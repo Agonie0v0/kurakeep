@@ -39,6 +39,7 @@ import {
   Navigation,
   SECTION_META,
   getSectionGroupLabel,
+  getSectionTabLabel,
 } from './Navigation';
 
 export interface AppShellProps {
@@ -152,6 +153,7 @@ export function AppShell({
 
   const sectionMeta = SECTION_META[currentPage] ?? SECTION_META.overview;
   const groupLabel = getSectionGroupLabel(currentPage);
+  const subTabLabel = getSectionTabLabel(currentPage, currentSubTab);
   const versionText = formatDisplayVersion(versionInfo?.current?.version);
   const items = useMemo<CommandItem[]>(() => {
     if (!paletteOpen) return [];
@@ -217,11 +219,21 @@ export function AppShell({
 
   const breadcrumbContent = (
     <>
-      {currentPage !== 'overview' && <>
-        <span className="topbar-crumb-group">{groupLabel}</span>
-        <ChevronRight className="topbar-crumb-sep" aria-hidden="true" />
-      </>}
-      <span className="topbar-crumb-cur">{sectionMeta.name}</span>
+      {currentPage !== 'overview' && (
+        <>
+          <span className="topbar-crumb-group">{groupLabel}</span>
+          <ChevronRight className="topbar-crumb-sep" aria-hidden="true" />
+        </>
+      )}
+      <span className={subTabLabel ? 'topbar-crumb-group' : 'topbar-crumb-cur'}>
+        {sectionMeta.name}
+      </span>
+      {subTabLabel ? (
+        <>
+          <ChevronRight className="topbar-crumb-sep" aria-hidden="true" />
+          <span className="topbar-crumb-cur">{subTabLabel}</span>
+        </>
+      ) : null}
     </>
   );
 

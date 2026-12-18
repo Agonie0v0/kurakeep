@@ -900,7 +900,7 @@ func TestAstraA5_AutoReplaceWiredIntoNormalIngest(t *testing.T) {
 	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
 		t.Fatalf("expected old 720p moved to recycle")
 	}
-	if _, err := os.Stat(filepath.Join(libMovieDir, "SSIS-001-4K-C.mp4")); err != nil {
+	if _, err := os.Stat(filepath.Join(libMovieDir, "SSIS-001-C.mp4")); err != nil {
 		t.Fatalf("expected upgraded 4K-C installed in %s: %v", libMovieDir, err)
 	}
 

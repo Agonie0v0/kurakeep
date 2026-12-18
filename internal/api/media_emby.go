@@ -293,13 +293,12 @@ func (s *Server) handleGetEmbyItemImage(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var (
-		data        []byte
-		contentType string
+		data []byte
 	)
 	if maxWidth > 0 {
-		data, contentType, err = cli.FetchImageWithWidth(r.Context(), itemID, kind, maxWidth)
+		data, _, err = cli.FetchImageWithWidth(r.Context(), itemID, kind, maxWidth)
 	} else {
-		data, contentType, err = cli.FetchImage(r.Context(), itemID, kind)
+		data, _, err = cli.FetchImage(r.Context(), itemID, kind)
 	}
 	if err != nil {
 		switch {
@@ -313,9 +312,8 @@ func (s *Server) handleGetEmbyItemImage(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", "private, max-age=3600")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	if !writeSafeImageResponse(w, data, "private, max-age=3600") {
+		writeError(w, http.StatusUnsupportedMediaType, "不支持的非栅格图片格式")
+		return
+	}
 }

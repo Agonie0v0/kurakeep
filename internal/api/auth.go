@@ -32,11 +32,14 @@ const (
 	kvSessionSecret   = "session_secret"
 	sessionTTL        = 7 * 24 * time.Hour
 
-	loginMaxFailures     = 5
-	loginFailureWindow   = 5 * time.Minute
-	loginLockoutDuration = 1 * time.Minute
-	loginMaxTrackedIPs   = 1024
-	errTooManyLoginTries = "登录尝试过于频繁，请稍后再试"
+	loginMaxFailures        = 5
+	loginAccountMaxFailures = 15
+	loginGlobalMaxFailures  = 50
+	loginFailureWindow      = 5 * time.Minute
+	loginLockoutDuration    = 1 * time.Minute
+	loginMaxTrackedIPs      = 1024
+	maxRevokedTokens        = 4096
+	errTooManyLoginTries    = "登录尝试过于频繁，请稍后再试"
 )
 
 var errInvalidOldPassword = errors.New("当前密码错误")
@@ -49,14 +52,18 @@ type loginAttemptEntry struct {
 
 // AuthManager handles username/password verification, credential updates, login rate limiting, and HMAC-signed session cookies.
 type AuthManager struct {
-	db            *db.DB
-	envUsername   string
-	envPassword   string
-	mu            sync.RWMutex
-	secret        []byte
-	nowFn         func() time.Time
-	loginMu       sync.Mutex
-	loginAttempts map[string]*loginAttemptEntry
+	db              *db.DB
+	envUsername     string
+	envPassword     string
+	mu              sync.RWMutex
+	secret          []byte
+	nowFn           func() time.Time
+	loginMu         sync.Mutex
+	loginAttempts   map[string]*loginAttemptEntry
+	accountAttempts map[string]*loginAttemptEntry
+	globalAttempts  loginAttemptEntry
+	revokedMu       sync.Mutex
+	revokedTokens   map[string]int64
 }
 
 func (a *AuthManager) now() time.Time {
@@ -250,8 +257,8 @@ func (a *AuthManager) UpdateCredentials(ctx context.Context, oldPassword, newPas
 
 	var hashedPwd string
 	if newPassword != "" {
-		if trimmedPwd == "" || len(newPassword) < 4 {
-			return errors.New("新密码长度至少 4 位")
+		if trimmedPwd == "" || utf8.RuneCountInString(newPassword) < 8 {
+			return errors.New("新密码长度至少 8 位")
 		}
 		hashed, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
 		if err != nil {
@@ -307,19 +314,19 @@ func (a *AuthManager) signToken(expiresAt int64) (string, error) {
 	return payload + "." + sig, nil
 }
 
-func (a *AuthManager) verifyToken(token string) bool {
+func (a *AuthManager) parseAndVerifyToken(token string) (int64, bool) {
 	parts := strings.Split(strings.TrimSpace(token), ".")
 	if len(parts) != 3 {
-		return false
+		return 0, false
 	}
 	expUnix, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil || a.now().Unix() > expUnix {
-		return false
+		return 0, false
 	}
 	payload := parts[0] + "." + parts[1]
 	sigBytes, err := hex.DecodeString(parts[2])
 	if err != nil {
-		return false
+		return 0, false
 	}
 
 	a.mu.RLock()
@@ -329,7 +336,74 @@ func (a *AuthManager) verifyToken(token string) bool {
 	mac := hmac.New(sha256.New, secret)
 	_, _ = mac.Write([]byte(payload))
 	expected := mac.Sum(nil)
-	return hmac.Equal(sigBytes, expected)
+	if !hmac.Equal(sigBytes, expected) {
+		return 0, false
+	}
+	return expUnix, true
+}
+
+func tokenRevocationKey(token string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(token)))
+	return hex.EncodeToString(sum[:])
+}
+
+func (a *AuthManager) pruneRevokedLocked(nowUnix int64) {
+	for k, exp := range a.revokedTokens {
+		if exp < nowUnix {
+			delete(a.revokedTokens, k)
+		}
+	}
+}
+
+func (a *AuthManager) revokeToken(token string) {
+	expUnix, ok := a.parseAndVerifyToken(token)
+	if !ok {
+		return
+	}
+	key := tokenRevocationKey(token)
+	nowUnix := a.now().Unix()
+
+	a.revokedMu.Lock()
+	defer a.revokedMu.Unlock()
+	if a.revokedTokens == nil {
+		a.revokedTokens = make(map[string]int64)
+	}
+	a.pruneRevokedLocked(nowUnix)
+	if len(a.revokedTokens) >= maxRevokedTokens {
+		var oldestKey string
+		var oldestExp int64
+		for k, exp := range a.revokedTokens {
+			if oldestKey == "" || exp < oldestExp {
+				oldestKey = k
+				oldestExp = exp
+			}
+		}
+		if oldestKey != "" {
+			delete(a.revokedTokens, oldestKey)
+		}
+	}
+	a.revokedTokens[key] = expUnix
+}
+
+func (a *AuthManager) isTokenRevoked(token string) bool {
+	key := tokenRevocationKey(token)
+	nowUnix := a.now().Unix()
+
+	a.revokedMu.Lock()
+	defer a.revokedMu.Unlock()
+	if len(a.revokedTokens) == 0 {
+		return false
+	}
+	a.pruneRevokedLocked(nowUnix)
+	exp, exists := a.revokedTokens[key]
+	return exists && exp >= nowUnix
+}
+
+func (a *AuthManager) verifyToken(token string) bool {
+	if _, ok := a.parseAndVerifyToken(token); !ok {
+		return false
+	}
+	return !a.isTokenRevoked(token)
 }
 
 // IsAuthenticated checks whether the HTTP request carries a valid signed session cookie.
@@ -373,6 +447,67 @@ func (a *AuthManager) clearSessionCookie(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+func parseTrustedProxyCIDRs() []netip.Prefix {
+	raw := strings.TrimSpace(os.Getenv("KURAKEEP_TRUSTED_PROXIES"))
+	if raw == "" {
+		return nil
+	}
+	var out []netip.Prefix
+	for _, part := range strings.Split(raw, ",") {
+		item := strings.TrimSpace(part)
+		if item == "" {
+			continue
+		}
+		if p, err := netip.ParsePrefix(item); err == nil {
+			if p.Addr().Is4In6() {
+				unmapped := p.Addr().Unmap()
+				bits := p.Bits() - 96
+				if bits >= 0 && bits <= 32 {
+					p = netip.PrefixFrom(unmapped, bits)
+				}
+			}
+			out = append(out, p)
+			continue
+		}
+		if addr, err := netip.ParseAddr(item); err == nil {
+			unmapped := addr.Unmap()
+			out = append(out, netip.PrefixFrom(unmapped, unmapped.BitLen()))
+		}
+	}
+	return out
+}
+
+func isTrustedProxyAddr(addr netip.Addr, trusted []netip.Prefix) bool {
+	if !addr.IsValid() || len(trusted) == 0 {
+		return false
+	}
+	unmapped := addr.Unmap()
+	for _, p := range trusted {
+		if p.Contains(unmapped) {
+			return true
+		}
+	}
+	return false
+}
+
+func remoteAddrFromRequest(r *http.Request) (netip.Addr, string) {
+	if r == nil {
+		return netip.Addr{}, "unknown"
+	}
+	remoteHost := strings.TrimSpace(r.RemoteAddr)
+	if h, _, err := net.SplitHostPort(remoteHost); err == nil {
+		remoteHost = strings.TrimSpace(h)
+	}
+	if remoteHost == "" {
+		return netip.Addr{}, "unknown"
+	}
+	if addr, err := netip.ParseAddr(remoteHost); err == nil {
+		unmapped := addr.Unmap()
+		return unmapped, unmapped.String()
+	}
+	return netip.Addr{}, remoteHost
+}
+
 func isHTTPSRequest(r *http.Request) bool {
 	if r == nil {
 		return false
@@ -380,7 +515,11 @@ func isHTTPSRequest(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	remoteIP, _ := remoteAddrFromRequest(r)
+	if isTrustedProxyAddr(remoteIP, parseTrustedProxyCIDRs()) {
+		return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+	}
+	return false
 }
 
 // RequireAuth protects API routes, responding 401 {"error":"unauthorized"} when unauthenticated.
@@ -396,47 +535,63 @@ func (a *AuthManager) RequireAuth(next http.Handler) http.Handler {
 
 func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	authed := s.auth.IsAuthenticated(r)
-	resp := map[string]any{
-		"authenticated":       authed,
+	if !s.auth.IsAuthenticated(r) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"authenticated": false,
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authenticated":       true,
+		"username":            s.auth.CurrentUsername(ctx),
 		"default_password":    s.auth.IsDefaultPassword(ctx),
 		"default_credentials": s.auth.IsDefaultCredentials(ctx),
-	}
-	if authed {
-		resp["username"] = s.auth.CurrentUsername(ctx)
-	}
-	writeJSON(w, http.StatusOK, resp)
+	})
 }
 
 func clientIPFromRequest(r *http.Request) string {
-	if r == nil {
-		return "unknown"
+	remoteIP, fallback := remoteAddrFromRequest(r)
+	if !remoteIP.IsValid() {
+		return fallback
 	}
-	remoteHost := strings.TrimSpace(r.RemoteAddr)
-	if h, _, err := net.SplitHostPort(remoteHost); err == nil {
-		remoteHost = h
+	trusted := parseTrustedProxyCIDRs()
+	if !isTrustedProxyAddr(remoteIP, trusted) {
+		return remoteIP.String()
 	}
-	if remoteHost == "" {
-		remoteHost = "unknown"
-	}
-	if remoteAddr, err := netip.ParseAddr(remoteHost); err == nil {
-		unmapped := remoteAddr.Unmap()
-		if unmapped.IsLoopback() || unmapped.IsPrivate() {
-			if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-				first, _, _ := strings.Cut(xff, ",")
-				if candidate, pErr := netip.ParseAddr(strings.TrimSpace(first)); pErr == nil {
-					return candidate.Unmap().String()
-				}
-			}
-			if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-				if candidate, pErr := netip.ParseAddr(xri); pErr == nil {
-					return candidate.Unmap().String()
+
+	// Walk X-Forwarded-For right-to-left, stripping trusted proxy hops until the first untrusted client IP.
+	if xffValues := r.Header.Values("X-Forwarded-For"); len(xffValues) > 0 {
+		var hops []string
+		for _, hdr := range xffValues {
+			for _, part := range strings.Split(hdr, ",") {
+				if p := strings.TrimSpace(part); p != "" {
+					hops = append(hops, p)
 				}
 			}
 		}
-		return unmapped.String()
+		var lastTrusted netip.Addr
+		for i := len(hops) - 1; i >= 0; i-- {
+			cand, err := netip.ParseAddr(hops[i])
+			if err != nil {
+				break
+			}
+			unmapped := cand.Unmap()
+			if !isTrustedProxyAddr(unmapped, trusted) {
+				return unmapped.String()
+			}
+			lastTrusted = unmapped
+		}
+		if lastTrusted.IsValid() {
+			return lastTrusted.String()
+		}
 	}
-	return remoteHost
+
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		if cand, err := netip.ParseAddr(xri); err == nil {
+			return cand.Unmap().String()
+		}
+	}
+	return remoteIP.String()
 }
 
 func pruneFailureWindow(failures []time.Time, now time.Time) []time.Time {
@@ -449,50 +604,39 @@ func pruneFailureWindow(failures []time.Time, now time.Time) []time.Time {
 	return kept
 }
 
-func (a *AuthManager) checkLoginAllowed(ip string) (bool, time.Duration) {
-	a.loginMu.Lock()
-	defer a.loginMu.Unlock()
-
-	if len(a.loginAttempts) == 0 {
+func checkAttemptEntryAllowed(attempts map[string]*loginAttemptEntry, key string, now time.Time) (bool, time.Duration) {
+	if len(attempts) == 0 || key == "" {
 		return true, 0
 	}
-	entry, ok := a.loginAttempts[ip]
+	entry, ok := attempts[key]
 	if !ok || entry == nil {
 		return true, 0
 	}
-	now := a.now()
 	if now.Before(entry.lockedUntil) {
 		return false, entry.lockedUntil.Sub(now)
 	}
 	entry.failures = pruneFailureWindow(entry.failures, now)
 	if len(entry.failures) == 0 {
-		delete(a.loginAttempts, ip)
+		delete(attempts, key)
 	}
 	return true, 0
 }
 
-func (a *AuthManager) recordLoginFailure(ip string) bool {
-	a.loginMu.Lock()
-	defer a.loginMu.Unlock()
-
-	now := a.now()
-	if a.loginAttempts == nil {
-		a.loginAttempts = make(map[string]*loginAttemptEntry)
-	}
-	entry, exists := a.loginAttempts[ip]
+func recordAttemptEntryFailure(attempts map[string]*loginAttemptEntry, key string, maxFailures int, now time.Time) bool {
+	entry, exists := attempts[key]
 	if !exists {
-		if len(a.loginAttempts) >= loginMaxTrackedIPs {
+		if len(attempts) >= loginMaxTrackedIPs {
 			var oldestKey string
 			var oldestTime time.Time
-			for k, v := range a.loginAttempts {
+			for k, v := range attempts {
 				if v == nil {
-					delete(a.loginAttempts, k)
+					delete(attempts, k)
 					continue
 				}
 				if !now.Before(v.lockedUntil) {
 					v.failures = pruneFailureWindow(v.failures, now)
 					if len(v.failures) == 0 {
-						delete(a.loginAttempts, k)
+						delete(attempts, k)
 						continue
 					}
 				}
@@ -501,26 +645,91 @@ func (a *AuthManager) recordLoginFailure(ip string) bool {
 					oldestTime = v.lastSeen
 				}
 			}
-			if len(a.loginAttempts) >= loginMaxTrackedIPs && oldestKey != "" {
-				delete(a.loginAttempts, oldestKey)
+			if len(attempts) >= loginMaxTrackedIPs && oldestKey != "" {
+				delete(attempts, oldestKey)
 			}
 		}
 		entry = &loginAttemptEntry{}
-		a.loginAttempts[ip] = entry
+		attempts[key] = entry
 	}
 	entry.failures = pruneFailureWindow(entry.failures, now)
 	entry.failures = append(entry.failures, now)
 	entry.lastSeen = now
-	if len(entry.failures) >= loginMaxFailures {
+	if len(entry.failures) >= maxFailures {
 		entry.lockedUntil = now.Add(loginLockoutDuration)
 		return true
 	}
 	return false
 }
 
+func (a *AuthManager) checkLoginAllowed(ip string) (bool, time.Duration) {
+	return a.checkLoginAllowedFor(ip, "")
+}
+
+func (a *AuthManager) checkLoginAllowedFor(ip, username string) (bool, time.Duration) {
+	a.loginMu.Lock()
+	defer a.loginMu.Unlock()
+
+	now := a.now()
+	if now.Before(a.globalAttempts.lockedUntil) {
+		return false, a.globalAttempts.lockedUntil.Sub(now)
+	}
+	a.globalAttempts.failures = pruneFailureWindow(a.globalAttempts.failures, now)
+
+	if ok, rem := checkAttemptEntryAllowed(a.loginAttempts, ip, now); !ok {
+		return false, rem
+	}
+	acctKey := strings.ToLower(strings.TrimSpace(username))
+	if acctKey != "" {
+		if ok, rem := checkAttemptEntryAllowed(a.accountAttempts, acctKey, now); !ok {
+			return false, rem
+		}
+	}
+	return true, 0
+}
+
+func (a *AuthManager) recordLoginFailure(ip string) bool {
+	return a.recordLoginFailureFor(ip, "")
+}
+
+func (a *AuthManager) recordLoginFailureFor(ip, username string) bool {
+	a.loginMu.Lock()
+	defer a.loginMu.Unlock()
+
+	now := a.now()
+	if a.loginAttempts == nil {
+		a.loginAttempts = make(map[string]*loginAttemptEntry)
+	}
+	if a.accountAttempts == nil {
+		a.accountAttempts = make(map[string]*loginAttemptEntry)
+	}
+
+	locked := recordAttemptEntryFailure(a.loginAttempts, ip, loginMaxFailures, now)
+	if acctKey := strings.ToLower(strings.TrimSpace(username)); acctKey != "" {
+		if recordAttemptEntryFailure(a.accountAttempts, acctKey, loginAccountMaxFailures, now) {
+			locked = true
+		}
+	}
+	a.globalAttempts.failures = pruneFailureWindow(a.globalAttempts.failures, now)
+	a.globalAttempts.failures = append(a.globalAttempts.failures, now)
+	a.globalAttempts.lastSeen = now
+	if len(a.globalAttempts.failures) >= loginGlobalMaxFailures {
+		a.globalAttempts.lockedUntil = now.Add(loginLockoutDuration)
+		locked = true
+	}
+	return locked
+}
+
 func (a *AuthManager) clearLoginFailures(ip string) {
+	a.clearLoginFailuresFor(ip, "")
+}
+
+func (a *AuthManager) clearLoginFailuresFor(ip, username string) {
 	a.loginMu.Lock()
 	delete(a.loginAttempts, ip)
+	if acctKey := strings.ToLower(strings.TrimSpace(username)); acctKey != "" {
+		delete(a.accountAttempts, acctKey)
+	}
 	a.loginMu.Unlock()
 }
 
@@ -541,17 +750,23 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
+	if allowed, retryAfter := s.auth.checkLoginAllowedFor(clientIP, req.Username); !allowed {
+		secs := max(1, int(math.Ceil(retryAfter.Seconds())))
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		writeError(w, http.StatusTooManyRequests, errTooManyLoginTries)
+		return
+	}
 	if strings.TrimSpace(req.Username) == "" || req.Password == "" {
 		writeError(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
 	ctx := r.Context()
 	if !s.auth.VerifyCredentials(ctx, req.Username, req.Password) {
-		s.auth.recordLoginFailure(clientIP)
+		s.auth.recordLoginFailureFor(clientIP, req.Username)
 		writeError(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
-	s.auth.clearLoginFailures(clientIP)
+	s.auth.clearLoginFailuresFor(clientIP, req.Username)
 	if err := s.auth.setSessionCookie(w, r); err != nil {
 		writeError(w, http.StatusInternalServerError, "创建会话失败")
 		return
@@ -563,6 +778,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if cookie, err := r.Cookie(sessionCookieName); err == nil && cookie != nil {
+		s.auth.revokeToken(cookie.Value)
+	}
 	s.auth.clearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

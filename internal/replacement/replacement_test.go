@@ -1381,6 +1381,8 @@ func TestV202_SharedAssetsKept(t *testing.T) {
 		writeTestFile(t, root, "/lib/ABC-300/poster.jpg", "shared-poster")
 		writeTestFile(t, root, "/lib/ABC-300/movie.nfo", "own-nfo")
 		writeTestFile(t, root, "/inbox/ABC-300-4K.mp4", "new")
+		writeTestFile(t, root, "/inbox/poster.jpg", "incoming-poster")
+		writeTestFile(t, root, "/inbox/movie.nfo", "incoming-nfo")
 
 		a := &db.MediaItem{StorageScope: client.StorageInstanceID(), Number: "ABC-300", CategoryID: "jav", TargetDir: "/lib/ABC-300"}
 		b := &db.MediaItem{StorageScope: client.StorageInstanceID(), Number: "XYZ-999", CategoryID: "jav", TargetDir: "/lib/XYZ-999"}
@@ -1397,14 +1399,17 @@ func TestV202_SharedAssetsKept(t *testing.T) {
 			MediaItemID: a.ID,
 			Existing: Version{Number: "ABC-300", Files: []VideoFile{{Path: "/lib/ABC-300/ABC-300.mp4", Quality: "720p"}},
 				Assets: []string{"/lib/ABC-300/poster.jpg", "/lib/ABC-300/movie.nfo"}},
-			Incoming: Version{Number: "ABC-300", Files: []VideoFile{{Path: "/inbox/ABC-300-4K.mp4", Quality: "4k"}}},
+			Incoming: Version{Number: "ABC-300", Files: []VideoFile{{Path: "/inbox/ABC-300-4K.mp4", Quality: "4k"}},
+				Assets: []string{"/inbox/poster.jpg", "/inbox/movie.nfo"}},
 		})
 		if err != nil || plan.Decision != DecisionReplace {
 			t.Fatalf("Preview failed: %v %+v", err, plan)
 		}
 		actions := map[string]string{}
 		for _, st := range plan.Steps {
-			actions[st.Name] = st.Action
+			if st.FromPath == "/lib/ABC-300/poster.jpg" || st.FromPath == "/lib/ABC-300/movie.nfo" {
+				actions[st.Name] = st.Action
+			}
 		}
 		if actions["poster.jpg"] != ActionKeep || actions["movie.nfo"] != ActionRecycle {
 			t.Fatalf("step actions = %v, want poster keep / nfo recycle", actions)

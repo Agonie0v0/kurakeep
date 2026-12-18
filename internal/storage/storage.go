@@ -330,6 +330,12 @@ func isCloudNotFoundMessage(msg string) bool {
 		strings.Contains(trimmed, "找不到")
 }
 
+// IsNotFoundError reports whether err represents a genuine missing file or directory
+// on local or remote storage backends (excluding network/timeout/permission errors).
+func IsNotFoundError(err error) bool {
+	return isCloudNotFoundError(err)
+}
+
 func isCloudNotFoundError(err error) bool {
 	if err == nil {
 		return false

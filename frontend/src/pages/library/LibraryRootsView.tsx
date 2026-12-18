@@ -26,6 +26,7 @@ import {
 } from '../../components/ui';
 import { ApiError, api, type MediaRootDeletePreview } from '../../lib/api';
 import { useCategories } from '../../lib/categories';
+import { onConfigUpdated } from '../../lib/configSync';
 import { formatBytes, formatTimestamp } from '../../lib/format';
 import type {
   BackendType,
@@ -90,6 +91,7 @@ export function LibraryRootsView({
   } | null>(null);
 
   // 新增 / 编辑弹窗
+  const [activeBackend, setActiveBackend] = useState<string>('');
   const [formOpen, setFormOpen] = useState(false);
   const [editingRoot, setEditingRoot] = useState<MediaRoot | null>(null);
   const [name, setName] = useState('');
@@ -99,7 +101,7 @@ export function LibraryRootsView({
   const [rootPath, setRootPath] = useState('');
   const [organizeMode, setOrganizeMode] = useState<string>('move');
   const [watchEnabled, setWatchEnabled] = useState(false);
-  const [watchIntervalSec, setWatchIntervalSec] = useState<number>(300);
+  const [watchIntervalInput, setWatchIntervalInput] = useState<string>('300');
   const [saving, setSaving] = useState(false);
   const [dirPickerOpen, setDirPickerOpen] = useState(false);
 
@@ -132,21 +134,62 @@ export function LibraryRootsView({
   }, [loadRoots]);
 
   useEffect(() => {
+    let cancelled = false;
+    const syncActiveBackend = () => {
+      void api
+        .getStatus()
+        .then((st) => {
+          if (!cancelled && st.backend) {
+            setActiveBackend(st.backend);
+          }
+        })
+        .catch(() => {});
+    };
+    syncActiveBackend();
+    const unsubscribe = onConfigUpdated(() => {
+      syncActiveBackend();
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
     if (!onCountTextChange) return;
     if (loading) onCountTextChange('读取中…');
     else onCountTextChange(`${roots.length} 个索引目录`);
   }, [loading, roots.length, onCountTextChange]);
 
+  const parseWatchIntervalSec = (raw: string): number => {
+    const trimmed = raw.trim();
+    if (!trimmed) return 300;
+    const n = Number(trimmed);
+    if (!Number.isFinite(n) || n <= 0) return 300;
+    return Math.max(30, Math.round(n));
+  };
+
+  const resolveDefaultBackend = (): string => {
+    if (activeBackend === '115' || activeBackend === 'cd2' || activeBackend === 'local') {
+      return activeBackend;
+    }
+    const existing = roots[0]?.backend;
+    if (existing === '115' || existing === 'cd2' || existing === 'local') {
+      return existing;
+    }
+    return '115';
+  };
+
   const openAddModal = () => {
     setEditingRoot(null);
     setName('');
-    setBackend('local');
+    setBackend(resolveDefaultBackend());
     setRootKind('library');
     setCategoryId(categories[0]?.id || 'jav');
     setRootPath('');
     setOrganizeMode('move');
     setWatchEnabled(false);
-    setWatchIntervalSec(300);
+    setWatchIntervalInput('300');
     setFormOpen(true);
   };
 
@@ -159,7 +202,7 @@ export function LibraryRootsView({
     setRootPath(r.root_path);
     setOrganizeMode(r.organize_mode || 'move');
     setWatchEnabled(Boolean(r.watch_enabled));
-    setWatchIntervalSec(r.watch_interval_sec || 300);
+    setWatchIntervalInput(String(r.watch_interval_sec || 300));
     setFormOpen(true);
   };
 
@@ -174,6 +217,8 @@ export function LibraryRootsView({
       toast.warning('请填写目录路径或 115 目录 ID');
       return;
     }
+    const resolvedInterval = parseWatchIntervalSec(watchIntervalInput);
+    setWatchIntervalInput(String(resolvedInterval));
     setSaving(true);
     try {
       const payload = {
@@ -184,7 +229,7 @@ export function LibraryRootsView({
         root_path: rootPath.trim(),
         organize_mode: organizeMode,
         watch_enabled: watchEnabled,
-        watch_interval_sec: watchIntervalSec,
+        watch_interval_sec: resolvedInterval,
       };
       if (editingRoot) {
         await api.updateMediaRoot(editingRoot.id, payload);
@@ -604,7 +649,7 @@ export function LibraryRootsView({
                   value={rootPath}
                   onChange={(e) => setRootPath(e.target.value)}
                 />
-                {backend === '115' || backend === 'cd2' ? (
+                {backend === '115' || backend === 'cd2' || backend === 'local' ? (
                   <Button size="sm" onClick={() => setDirPickerOpen(true)}>
                     <FolderOpen size={13} aria-hidden="true" />
                     浏览选择
@@ -640,8 +685,9 @@ export function LibraryRootsView({
                 type="number"
                 min={30}
                 className="input is-sm tnum"
-                value={watchIntervalSec}
-                onChange={(e) => setWatchIntervalSec(Number(e.target.value) || 300)}
+                value={watchIntervalInput}
+                onChange={(e) => setWatchIntervalInput(e.target.value)}
+                onBlur={() => setWatchIntervalInput(String(parseWatchIntervalSec(watchIntervalInput)))}
               />
             </div>
 
@@ -665,6 +711,13 @@ export function LibraryRootsView({
 
       <DirPickerDialog
         open={dirPickerOpen}
+        title={
+          backend === 'local'
+            ? '选择本地目录'
+            : backend === '115'
+              ? '选择 115 目录'
+              : '选择云盘目录'
+        }
         backend={backend}
         initialRef={rootPath}
         onClose={() => setDirPickerOpen(false)}

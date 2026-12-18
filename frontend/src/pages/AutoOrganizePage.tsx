@@ -4,7 +4,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type RefObject,
 } from 'react';
 import {
   ArrowDown,
@@ -39,6 +38,7 @@ import {
 } from '../components/ui';
 import { changedFields } from '../lib/changedFields';
 import { api } from '../lib/api';
+import { notifyConfigUpdated, onConfigUpdated } from '../lib/configSync';
 import {
   cloneCategories,
   getCategoryColorMeta,
@@ -58,6 +58,7 @@ import type {
   NavPage,
   OrganizeTabId,
   PublicAppConfig,
+  RegisterDirtyGuard,
   RunRecord,
   SystemStatus,
 } from '../types/api';
@@ -95,7 +96,7 @@ export interface AutoOrganizePageProps {
   onPendingCountChange?: (count: number) => void;
   onLearnCountChange?: (count: number) => void;
   refreshNonce?: number;
-  articleDirtyRef?: RefObject<boolean>;
+  registerDirtyGuard?: RegisterDirtyGuard;
 }
 
 const RUN_STATUS_META: Record<string, [string, string]> = {
@@ -214,7 +215,7 @@ export function AutoOrganizePage({
   onPendingCountChange,
   onLearnCountChange,
   refreshNonce = 0,
-  articleDirtyRef,
+  registerDirtyGuard,
 }: AutoOrganizePageProps) {
   const toast = useToast();
   const { setCategories: syncGlobalCategories } = useCategories();
@@ -355,6 +356,38 @@ export function AutoOrganizePage({
     (currentTab === 'routes' && routesDirty) ||
     (currentTab === 'schedule' && scheduleDirty);
 
+  const routesDirtyRef = useRef(routesDirty);
+  routesDirtyRef.current = routesDirty;
+  const scheduleDirtyRef = useRef(scheduleDirty);
+  scheduleDirtyRef.current = scheduleDirty;
+  const savingRoutesRef = useRef(savingRoutes);
+  savingRoutesRef.current = savingRoutes;
+  const savingScheduleRef = useRef(savingSchedule);
+  savingScheduleRef.current = savingSchedule;
+
+  useEffect(() => {
+    if (!registerDirtyGuard) return;
+    return registerDirtyGuard(
+      'organize',
+      () => routesDirtyRef.current || scheduleDirtyRef.current,
+    );
+  }, [registerDirtyGuard]);
+
+  useEffect(() => {
+    return onConfigUpdated((source) => {
+      if (
+        source === 'auto-organize' ||
+        routesDirtyRef.current ||
+        scheduleDirtyRef.current ||
+        savingRoutesRef.current ||
+        savingScheduleRef.current
+      ) {
+        return;
+      }
+      void loadConfig();
+    });
+  }, [loadConfig]);
+
   const isRunning = Boolean(status?.running);
   const hasError = Boolean(status?.last_error);
 
@@ -405,6 +438,7 @@ export function AutoOrganizePage({
         };
       });
       toast.success(next ? '已开启定时整理' : '已关闭定时整理');
+      notifyConfigUpdated('auto-organize');
       await onRefreshAll();
     } catch (err) {
       toast.error('切换定时整理失败', errMsg(err));
@@ -500,10 +534,11 @@ export function AutoOrganizePage({
           : savedDraft,
       );
       syncGlobalCategories(savedCategories);
+      notifyConfigUpdated('auto-organize');
       await onRefreshAll();
-      toast.success('整理规则已保存');
+      toast.success('分类路由已保存');
     } catch (err) {
-      toast.error('保存整理规则失败', errMsg(err));
+      toast.error('保存分类路由失败', errMsg(err));
     } finally {
       setSavingRoutes(false);
     }
@@ -525,7 +560,7 @@ export function AutoOrganizePage({
   const handleSaveSchedule = async () => {
     if (!config || savingSchedule) return;
     if (routesDirty && startsSchedule) {
-      toast.warning('请先保存整理规则');
+      toast.warning('请先保存分类路由');
       onTabChange('routes');
       return;
     }
@@ -547,10 +582,11 @@ export function AutoOrganizePage({
             }
           : savedDraft,
       );
+      notifyConfigUpdated('auto-organize');
       await onRefreshAll();
-      toast.success('整理计划已保存');
+      toast.success('定时计划已保存');
     } catch (err) {
-      toast.error('保存整理计划失败', errMsg(err));
+      toast.error('保存定时计划失败', errMsg(err));
     } finally {
       setSavingSchedule(false);
     }
@@ -707,7 +743,7 @@ export function AutoOrganizePage({
                   <Button variant="primary" onClick={() => onNavigate('settings', 'storage')}>连接云盘</Button>
                 ) : needsFolders || needsSave ? (
                   <Button variant="primary" onClick={() => onTabChange(routesDirty || needsFolders ? 'routes' : 'schedule')}>
-                    {routesDirty || needsFolders ? '整理规则' : '整理计划'}
+                    {routesDirty || needsFolders ? '分类路由' : '定时计划'}
                   </Button>
                 ) : (
                   <>
@@ -1208,7 +1244,7 @@ export function AutoOrganizePage({
             onRefreshAll={onRefreshAll}
             onPreview={() => onTriggerRun(true)}
             running={isRunning}
-            dirtyRef={articleDirtyRef}
+            registerDirtyGuard={registerDirtyGuard}
           />
         </div>
       ) : null}
@@ -1219,14 +1255,14 @@ export function AutoOrganizePage({
           isRunning={isRunning}
           onCancelRun={onCancelRun}
           onTriggerRun={onTriggerRun}
-          onOpenRunLogs={() => onNavigate('ops', 'logs')}
+          onOpenRunLogs={(runId) => onNavigate('ops', `logs&run=${runId}`)}
           onRefreshAll={onRefreshAll}
         />
       ) : null}
 
       {currentTab === 'routes' && routesDirty ? (
-        <div className="kk-dirty-bar" role="region" aria-label="未保存的整理规则更改">
-          <span className="kk-dirty-bar-text">整理规则有未保存更改</span>
+        <div className="kk-dirty-bar" role="region" aria-label="未保存的分类路由更改">
+          <span className="kk-dirty-bar-text">分类路由有未保存更改</span>
           <div className="kk-dirty-bar-actions">
             <Button
               size="sm"
@@ -1245,15 +1281,15 @@ export function AutoOrganizePage({
               onClick={() => void handleSaveRoutes()}
             >
               <Save size={14} aria-hidden="true" />
-              保存整理规则
+              保存分类路由
             </Button>
           </div>
         </div>
       ) : null}
 
       {currentTab === 'schedule' && scheduleDirty ? (
-        <div className="kk-dirty-bar" role="region" aria-label="未保存的整理计划更改">
-          <span className="kk-dirty-bar-text">整理计划有未保存更改</span>
+        <div className="kk-dirty-bar" role="region" aria-label="未保存的定时计划更改">
+          <span className="kk-dirty-bar-text">定时计划有未保存更改</span>
           <div className="kk-dirty-bar-actions">
             <Button
               size="sm"
@@ -1272,7 +1308,7 @@ export function AutoOrganizePage({
               onClick={() => void handleSaveSchedule()}
             >
               <Save size={14} aria-hidden="true" />
-              保存整理计划
+              保存定时计划
             </Button>
           </div>
         </div>

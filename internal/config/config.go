@@ -765,6 +765,7 @@ func (c AppConfig) RedactedCopy() AppConfig {
 	out.Subtitle.OpenSubtitlesAPIKey = ""
 	out.OpenAPI.WebhookSecret = ""
 	out.Ai.APIKey = ""
+	out.Notify.ProxyURL = stripProxyURLCredentials(out.Notify.ProxyURL)
 	out.Notify.TelegramBotToken = ""
 	out.Notify.BarkKey = ""
 	out.Notify.WebhookSecret = ""
@@ -1175,7 +1176,7 @@ func (c AppConfig) ToPublic() PublicAppConfig {
 			NotifyOnError:          cloned.Notify.NotifyOnError,
 			SkipEmptyRun:           cloned.Notify.SkipEmptyRun,
 			SkipDryRun:             cloned.Notify.SkipDryRun,
-			ProxyURL:               cloned.Notify.ProxyURL,
+			ProxyURL:               maskProxyURLPassword(cloned.Notify.ProxyURL),
 			TelegramEnabled:        cloned.Notify.TelegramEnabled,
 			TelegramBotTokenSet:    strings.TrimSpace(cloned.Notify.TelegramBotToken) != "",
 			TelegramBotTokenMasked: MaskSecret(cloned.Notify.TelegramBotToken),
@@ -1297,20 +1298,65 @@ func (c *AppConfig) ApplyUpdate(patch AppConfigPatch) {
 		c.applyDeadLinkPatch(*patch.DeadLink)
 	}
 
-	if patch.TPDB != nil && patch.Scraper == nil {
-		c.syncTPDBToScraperProvider()
-	} else if patch.Scraper != nil && patch.TPDB == nil && patch.Scraper.Providers != nil {
-		for k := range *patch.Scraper.Providers {
+	scraperPatchedTPDB := false
+	var scraperTPDBPatch ProviderConfigPatch
+	if patch.Scraper != nil && patch.Scraper.Providers != nil {
+		for k, pp := range *patch.Scraper.Providers {
 			if strings.EqualFold(strings.TrimSpace(k), "TPDB") {
-				c.syncScraperProviderToTPDB()
+				scraperPatchedTPDB = true
+				scraperTPDBPatch = pp
 				break
 			}
 		}
 	}
-	if patch.Cover != nil && patch.Artwork == nil {
+	switch {
+	case scraperPatchedTPDB && patch.TPDB != nil:
+		filteredTPDB := *patch.TPDB
+		if scraperTPDBPatch.Enabled != nil {
+			filteredTPDB.Enabled = nil
+		}
+		if scraperTPDBPatch.BaseURL != nil {
+			filteredTPDB.BaseURL = nil
+		}
+		if scraperTPDBPatch.APIKey != nil && strings.TrimSpace(*scraperTPDBPatch.APIKey) != "" {
+			filteredTPDB.APIKey = nil
+		}
+		if scraperTPDBPatch.TimeoutSec != nil {
+			filteredTPDB.TimeoutSec = nil
+		}
+		c.syncPatchedTPDBToScraperProvider(filteredTPDB)
+		c.syncPatchedScraperProviderToTPDB(scraperTPDBPatch)
+	case scraperPatchedTPDB:
+		c.syncScraperProviderToTPDB()
+	case patch.TPDB != nil:
+		c.syncTPDBToScraperProvider()
+	}
+
+	if patch.Artwork != nil {
+		if patch.Cover != nil {
+			filteredCover := *patch.Cover
+			if patch.Artwork.Enabled != nil {
+				filteredCover.Enabled = nil
+			}
+			if patch.Artwork.Mode != nil {
+				filteredCover.Mode = nil
+			}
+			if patch.Artwork.MetadataRoot != nil {
+				filteredCover.LocalStrmRoot = nil
+			}
+			if patch.Artwork.DownloadFanart != nil {
+				filteredCover.GenerateFanart = nil
+			}
+			if patch.Artwork.GenerateNFO != nil {
+				filteredCover.GenerateNfo = nil
+			}
+			c.syncPatchedCoverToArtwork(filteredCover)
+			c.syncPatchedArtworkToCover(*patch.Artwork)
+		} else {
+			c.syncPatchedArtworkToCover(*patch.Artwork)
+		}
+	} else if patch.Cover != nil {
 		c.syncPatchedCoverToArtwork(*patch.Cover)
-	} else if patch.Artwork != nil && patch.Cover == nil {
-		c.syncPatchedArtworkToCover(*patch.Artwork)
 	}
 
 	c.normalize(false)
@@ -1514,9 +1560,7 @@ func (c *AppConfig) applyNotifyPatch(p NotifyConfigPatch) {
 	if p.SkipDryRun != nil {
 		c.Notify.SkipDryRun = *p.SkipDryRun
 	}
-	if p.ProxyURL != nil {
-		c.Notify.ProxyURL = *p.ProxyURL
-	}
+	applyProxyURLPatch(&c.Notify.ProxyURL, p.ProxyURL)
 	if p.TelegramEnabled != nil {
 		c.Notify.TelegramEnabled = *p.TelegramEnabled
 	}

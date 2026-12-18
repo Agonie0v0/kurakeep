@@ -151,7 +151,7 @@ func TestLocalNFOLocalImageProbe(t *testing.T) {
 	nfoWrite(t, filepath.Join(dir, "movie.nfo"), `<movie><title>T</title><num>SSIS-001</num></movie>`, false)
 	nfoWrite(t, filepath.Join(dir, "poster.jpg"), "x", false)
 	nfoWrite(t, filepath.Join(dir, "fanart.png"), "x", false)
-	m, err := NewLocalNFO(Options{}).GetMovie(context.Background(), filepath.Join(dir, "movie.nfo"))
+	m, err := NewLocalNFO(Options{Extra: map[string]string{"roots": dir}}).GetMovie(context.Background(), filepath.Join(dir, "movie.nfo"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,15 +161,16 @@ func TestLocalNFOLocalImageProbe(t *testing.T) {
 }
 
 func TestLocalNFONotFoundAndInvalid(t *testing.T) {
-	p := NewLocalNFO(Options{})
-	missing := filepath.Join(t.TempDir(), "nope.nfo")
+	dir := t.TempDir()
+	p := NewLocalNFO(Options{Extra: map[string]string{"roots": dir}})
+	missing := filepath.Join(dir, "nope.nfo")
 	if _, err := p.GetMovie(context.Background(), missing); !errors.Is(err, metadata.ErrNotFound) {
 		t.Fatalf("want ErrNotFound, got %v", err)
 	}
-	if _, err := p.GetMovie(context.Background(), filepath.Join(t.TempDir(), "x.txt")); !errors.Is(err, metadata.ErrNotFound) {
+	if _, err := p.GetMovie(context.Background(), filepath.Join(dir, "x.txt")); !errors.Is(err, metadata.ErrNotFound) {
 		t.Fatalf("non-nfo path must be rejected, got %v", err)
 	}
-	bad := filepath.Join(t.TempDir(), "bad.nfo")
+	bad := filepath.Join(dir, "bad.nfo")
 	nfoWrite(t, bad, "not xml at all", false)
 	if _, err := p.GetMovie(context.Background(), bad); err == nil {
 		t.Fatal("expected parse error")
@@ -179,9 +180,70 @@ func TestLocalNFONotFoundAndInvalid(t *testing.T) {
 func TestLocalNFOHTMLEntitiesTolerated(t *testing.T) {
 	dir := t.TempDir()
 	nfoWrite(t, filepath.Join(dir, "movie.nfo"), `<movie><title>A&nbsp;B &amp; C</title><num>SSIS-001</num></movie>`, false)
-	m, err := NewLocalNFO(Options{}).GetMovie(context.Background(), filepath.Join(dir, "movie.nfo"))
+	m, err := NewLocalNFO(Options{Extra: map[string]string{"roots": dir}}).GetMovie(context.Background(), filepath.Join(dir, "movie.nfo"))
 	if err != nil || !strings.Contains(m.Title, "B & C") {
 		t.Fatalf("got %+v %v", m, err)
+	}
+}
+
+func TestLocalNFOBoundaryAndEscapePrevention(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	outsideNFO := filepath.Join(outside, "secret.nfo")
+	nfoWrite(t, outsideNFO, `<movie><title>Secret</title><num>SEC-001</num></movie>`, false)
+
+	// 1. Direct GetMovie without configured roots must be rejected even if the NFO exists.
+	noRoots := NewLocalNFO(Options{})
+	if _, err := noRoots.GetMovie(context.Background(), outsideNFO); err == nil {
+		t.Fatal("expected GetMovie without roots to reject direct NFO read")
+	}
+
+	// 2. GetMovie with roots must reject paths outside roots (direct or via .. traversal).
+	withRoots := NewLocalNFO(Options{Extra: map[string]string{"roots": root}})
+	if _, err := withRoots.GetMovie(context.Background(), outsideNFO); err == nil {
+		t.Fatal("expected GetMovie outside roots to fail")
+	}
+	traversal := filepath.Join(root, "..", filepath.Base(outside), "secret.nfo")
+	if _, err := withRoots.GetMovie(context.Background(), traversal); err == nil {
+		t.Fatal("expected traversal path outside roots to fail")
+	}
+
+	// 3. Symlink inside root escaping outside root must be rejected via EvalSymlinks (best-effort on OS privilege).
+	linkPath := filepath.Join(root, "escape.nfo")
+	if err := os.Symlink(outsideNFO, linkPath); err == nil {
+		if _, err := withRoots.GetMovie(context.Background(), linkPath); err == nil {
+			t.Fatal("expected symlink escaping root to be rejected")
+		}
+	}
+
+	// 4. nfoResolve must block escaping the NFO directory for local attachments while keeping safe relative/http URLs.
+	subDir := filepath.Join(root, "SSIS-001")
+	nfoPath := filepath.Join(subDir, "movie.nfo")
+	nfoWrite(t, nfoPath, `<?xml version="1.0"?>
+<movie>
+  <title>Boundary Test</title>
+  <num>SSIS-001</num>
+  <thumb aspect="poster">../outside.jpg</thumb>
+  <thumb>../../etc/passwd</thumb>
+  <trailer>file:///etc/passwd</trailer>
+  <fanart>
+    <thumb>/abs/other.jpg</thumb>
+    <thumb>sub/good.jpg</thumb>
+    <thumb>https://img.example/remote.jpg</thumb>
+  </fanart>
+</movie>`, false)
+	mv, err := withRoots.GetMovie(context.Background(), nfoPath)
+	if err != nil {
+		t.Fatalf("GetMovie valid path error = %v", err)
+	}
+	if mv.PosterURL != "" {
+		t.Fatalf("escaping poster ref should be blocked, got %q", mv.PosterURL)
+	}
+	if mv.TrailerURL != "" {
+		t.Fatalf("file:// trailer should be blocked, got %q", mv.TrailerURL)
+	}
+	if len(mv.ExtraFanart) != 2 || mv.ExtraFanart[0] != filepath.Join(subDir, "sub", "good.jpg") || mv.ExtraFanart[1] != "https://img.example/remote.jpg" {
+		t.Fatalf("unexpected ExtraFanart after boundary filtering: %#v", mv.ExtraFanart)
 	}
 }
 

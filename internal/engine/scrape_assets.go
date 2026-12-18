@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -13,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Agonie0v0/kurakeep/internal/artwork"
@@ -197,11 +199,11 @@ func computePlanRulesHash(cfg config.AppConfig, categoryID, explicitMode, explic
 	return hex.EncodeToString(sum[:])
 }
 
-func (e *Engine) effectiveArtworkDownloader() *artwork.Downloader {
+func (e *Engine) effectiveArtworkDownloader(cfg config.AppConfig) *artwork.Downloader {
 	if e != nil && e.artworkDownloader != nil {
 		return e.artworkDownloader
 	}
-	return artwork.NewDownloader()
+	return artwork.SharedDownloaderForProxy(cfg.Scraper.ProxyURL)
 }
 
 func (e *Engine) saveOrganizePlanSnapshot(
@@ -778,13 +780,16 @@ func (e *Engine) executeScrapeAssetDelivery(
 	}
 	artEnabled, nfoEnabled, watermarkEnabled, extraEnabled, trailerEnabled, onlineSubEnabled := scrapeCategoryArtworkFlags(cfg, cat)
 	localStrmRoot, metadataRoot, mode, overwrite := effectiveArtifactRoots(cfg)
-	dl := e.effectiveArtworkDownloader()
+	dl := e.effectiveArtworkDownloader(cfg)
 
 	var (
 		failedStep string
 		errMsgs    []string
 		posterJPEG []byte
 		fanartJPEG []byte
+		nfoBytes   []byte
+		syncedArts []ingestedArtifactRecord
+		posterIdx  = -1
 	)
 	recordFailure := func(step string, err error) {
 		if err == nil {
@@ -858,10 +863,20 @@ func (e *Engine) executeScrapeAssetDelivery(
 					}
 				}
 				targetSubName := stem + langSuffix + ext
-				if _, ok, fErr := deliverFile("subtitle", targetSubName, rawSub); fErr != nil {
+				if d, ok, fErr := deliverFile("subtitle", targetSubName, rawSub); fErr != nil {
 					fatalErr = fErr
 				} else if ok {
 					st.CompletedSteps["subtitle"] = true
+					if len(d) > 0 {
+						syncedArts = append(syncedArts, ingestedArtifactRecord{
+							Kind:      "subtitle",
+							AssetKey:  path.Base(targetSubName),
+							RelPath:   targetSubName,
+							Provider:  res[0].Provider,
+							Delivered: d,
+							Data:      rawSub,
+						})
+					}
 				}
 			}
 		} else {
@@ -896,6 +911,16 @@ func (e *Engine) executeScrapeAssetDelivery(
 					d, ok, fErr := deliverFile("artwork", "poster.jpg", rendered.PosterJPEG)
 					if len(d) > 0 {
 						st.HasPoster = true
+						posterIdx = len(syncedArts)
+						syncedArts = append(syncedArts, ingestedArtifactRecord{
+							Kind:      "poster",
+							AssetKey:  "poster",
+							RelPath:   "poster.jpg",
+							SourceURL: firstNonEmpty(st.Movie.HDPosterURL, st.Movie.PosterURL, st.Movie.BigCoverURL, st.Movie.CoverURL, st.Movie.BigThumbURL, st.Movie.ThumbURL),
+							Provider:  st.Movie.Provider,
+							Delivered: d,
+							Data:      rendered.PosterJPEG,
+						})
 					}
 					if fErr != nil {
 						fatalErr = fErr
@@ -910,6 +935,15 @@ func (e *Engine) executeScrapeAssetDelivery(
 					d, ok, fErr := deliverFile("artwork", "thumb.jpg", rendered.ThumbJPEG)
 					if len(d) > 0 {
 						st.HasThumb = true
+						syncedArts = append(syncedArts, ingestedArtifactRecord{
+							Kind:      "thumb",
+							AssetKey:  "thumb",
+							RelPath:   "thumb.jpg",
+							SourceURL: firstNonEmpty(st.Movie.BigThumbURL, st.Movie.ThumbURL, st.Movie.BigCoverURL, st.Movie.CoverURL),
+							Provider:  st.Movie.Provider,
+							Delivered: d,
+							Data:      rendered.ThumbJPEG,
+						})
 					}
 					if fErr != nil {
 						fatalErr = fErr
@@ -924,6 +958,15 @@ func (e *Engine) executeScrapeAssetDelivery(
 					d, ok, fErr := deliverFile("artwork", "fanart.jpg", rendered.FanartJPEG)
 					if len(d) > 0 {
 						st.HasFanart = true
+						syncedArts = append(syncedArts, ingestedArtifactRecord{
+							Kind:      "fanart",
+							AssetKey:  "fanart",
+							RelPath:   "fanart.jpg",
+							SourceURL: firstNonEmpty(st.Movie.BigCoverURL, st.Movie.CoverURL, st.Movie.BigThumbURL, st.Movie.ThumbURL, st.Movie.PosterURL),
+							Provider:  st.Movie.Provider,
+							Delivered: d,
+							Data:      rendered.FanartJPEG,
+						})
 					}
 					if fErr != nil {
 						fatalErr = fErr
@@ -955,8 +998,22 @@ func (e *Engine) executeScrapeAssetDelivery(
 		for _, ex := range extras {
 			rel := path.Join("extrafanart", ex.Name)
 			d, ok, fErr := deliverFile("extrafanart", rel, ex.Data)
-			if len(d) > 0 && !slices.Contains(st.ExtraFanarts, rel) {
-				st.ExtraFanarts = append(st.ExtraFanarts, rel)
+			if len(d) > 0 {
+				if !slices.Contains(st.ExtraFanarts, rel) {
+					st.ExtraFanarts = append(st.ExtraFanarts, rel)
+				}
+				prov := ""
+				if st.Movie != nil {
+					prov = st.Movie.Provider
+				}
+				syncedArts = append(syncedArts, ingestedArtifactRecord{
+					Kind:      "extrafanart",
+					AssetKey:  path.Base(rel),
+					RelPath:   rel,
+					Provider:  prov,
+					Delivered: d,
+					Data:      ex.Data,
+				})
 			}
 			if fErr != nil {
 				fatalErr = fErr
@@ -982,6 +1039,15 @@ func (e *Engine) executeScrapeAssetDelivery(
 			d, ok, fErr := deliverFile("trailer", trName, trData)
 			if len(d) > 0 {
 				st.TrailerFile = trName
+				syncedArts = append(syncedArts, ingestedArtifactRecord{
+					Kind:      "trailer",
+					AssetKey:  "trailer",
+					RelPath:   trName,
+					SourceURL: strings.TrimSpace(st.Movie.TrailerURL),
+					Provider:  st.Movie.Provider,
+					Delivered: d,
+					Data:      trData,
+				})
 			}
 			if fErr != nil {
 				fatalErr = fErr
@@ -1000,11 +1066,26 @@ func (e *Engine) executeScrapeAssetDelivery(
 		if st.Movie != nil {
 			locked = st.Movie.LockedFields
 		}
-		nfoBytes, nErr := cover.MergeMovieNFO(existingXML, doc, locked)
+		var nErr error
+		nfoBytes, nErr = cover.MergeMovieNFO(existingXML, doc, locked)
 		if nErr != nil {
 			recordFailure("nfo", nErr)
 		} else {
-			_, ok, fErr := deliverFile("nfo", "movie.nfo", nfoBytes)
+			d, ok, fErr := deliverFile("nfo", "movie.nfo", nfoBytes)
+			if len(d) > 0 {
+				prov := ""
+				if st.Movie != nil {
+					prov = st.Movie.Provider
+				}
+				syncedArts = append(syncedArts, ingestedArtifactRecord{
+					Kind:      "nfo",
+					AssetKey:  "nfo",
+					RelPath:   "movie.nfo",
+					Provider:  prov,
+					Delivered: d,
+					Data:      nfoBytes,
+				})
+			}
 			if fErr != nil {
 				fatalErr = fErr
 			} else if ok {
@@ -1026,6 +1107,10 @@ func (e *Engine) executeScrapeAssetDelivery(
 	if e.db != nil && hist.ID > 0 {
 		_ = e.db.UpdateHistoryKeptFiles(context.Background(), hist.ID, hist.KeptFiles)
 	}
+	if posterIdx >= 0 && hist.CoverFile != "" {
+		syncedArts[posterIdx].CacheFile = hist.CoverFile
+	}
+	e.syncIngestedMediaCatalog(ctx, cfg, client, hist, st.RelDir, st.Movie, string(nfoBytes), hasSub, localStrmRoot, metadataRoot, syncedArts)
 
 	if job != nil && e.db != nil && job.ID > 0 {
 		st.HistoryID = hist.ID
@@ -1037,6 +1122,345 @@ func (e *Engine) executeScrapeAssetDelivery(
 		}
 	}
 	return fatalErr
+}
+
+type ingestedArtifactRecord struct {
+	Kind      string
+	AssetKey  string
+	RelPath   string
+	SourceURL string
+	CacheFile string
+	Provider  string
+	Delivered []string
+	Data      []byte
+}
+
+func filterDeliveredTokens(delivered []string, rel string) []string {
+	if len(delivered) == 0 || rel == "" {
+		return nil
+	}
+	out := make([]string, 0, len(delivered))
+	for _, token := range delivered {
+		if token == rel || token == "cloud:"+rel || token == "metadata:"+rel {
+			out = append(out, token)
+		}
+	}
+	return out
+}
+
+func (e *Engine) syncIngestedMediaCatalog(
+	ctx context.Context,
+	cfg config.AppConfig,
+	client storage.Client,
+	hist *db.HistoryItem,
+	relDir string,
+	movie *metadata.Movie,
+	nfoXML string,
+	hasSub bool,
+	localStrmRoot string,
+	metadataRoot string,
+	arts []ingestedArtifactRecord,
+) {
+	if e == nil || e.db == nil || hist == nil || hist.DryRun || hist.ID <= 0 {
+		return
+	}
+	scope := firstNonEmpty(hist.StorageScope, storageInstanceID(cfg, client))
+	itemID, err := e.db.MediaItemIDForHistory(ctx, hist.ID, scope)
+	if err != nil || itemID <= 0 {
+		return
+	}
+	mi, err := e.db.GetMediaItem(ctx, itemID)
+	if err != nil || mi == nil {
+		return
+	}
+	lockedSet := metadata.NormalizeLockedFields(mi.LockedFields)
+	isLocked := func(field string, curEmpty bool) bool {
+		if curEmpty {
+			return false
+		}
+		return lockedSet[metadata.NormalizeLockedField(field)]
+	}
+
+	if movie != nil {
+		if v := strings.TrimSpace(movie.Number); v != "" && !isLocked("number", mi.Number == "") {
+			mi.Number = v
+		}
+		if v := strings.TrimSpace(movie.OriginalNumber); v != "" && mi.OriginalNumber == "" {
+			mi.OriginalNumber = v
+		}
+		if v := strings.TrimSpace(movie.Title); v != "" && !isLocked("title", mi.Title == "") {
+			mi.Title = v
+		}
+		if v := strings.TrimSpace(movie.OriginalTitle); v != "" && !isLocked("original_title", mi.OriginalTitle == "") {
+			mi.OriginalTitle = v
+		}
+		if v := strings.TrimSpace(movie.TranslatedTitle); v != "" && !isLocked("translated_title", mi.TranslatedTitle == "") {
+			mi.TranslatedTitle = v
+		}
+		if v := strings.TrimSpace(movie.Summary); v != "" && !isLocked("summary", mi.Summary == "") {
+			mi.Summary = v
+		}
+		if v := strings.TrimSpace(movie.OriginalSummary); v != "" && !isLocked("original_summary", mi.OriginalSummary == "") {
+			mi.OriginalSummary = v
+		}
+		if v := strings.TrimSpace(movie.TranslatedSummary); v != "" && !isLocked("translated_summary", mi.TranslatedSummary == "") {
+			mi.TranslatedSummary = v
+		}
+		if v := strings.TrimSpace(movie.Provider); v != "" {
+			mi.Provider = v
+		}
+		if v := strings.TrimSpace(movie.ID); v != "" {
+			mi.ProviderID = v
+		}
+		if v := strings.TrimSpace(movie.Homepage); v != "" && !isLocked("homepage", mi.Homepage == "") {
+			mi.Homepage = v
+		}
+		if v := strings.TrimSpace(movie.ReleaseDate); v != "" && !isLocked("release_date", mi.ReleaseDate == "") {
+			mi.ReleaseDate = v
+		}
+		if !isLocked("year", mi.Year == 0) && len(mi.ReleaseDate) >= 4 {
+			if y, yErr := strconv.Atoi(mi.ReleaseDate[:4]); yErr == nil && y > 0 {
+				mi.Year = y
+			}
+		}
+		if movie.Runtime > 0 && !isLocked("runtime", mi.Runtime == 0) {
+			mi.Runtime = movie.Runtime
+		}
+		if v := strings.TrimSpace(movie.Director); v != "" && !isLocked("director", mi.Director == "") {
+			mi.Director = v
+		}
+		if v := strings.TrimSpace(movie.Maker); v != "" && !isLocked("maker", mi.Maker == "") {
+			mi.Maker = v
+		}
+		if v := strings.TrimSpace(movie.Label); v != "" && !isLocked("label", mi.Label == "") {
+			mi.Label = v
+		}
+		if v := strings.TrimSpace(movie.Series); v != "" && !isLocked("series", mi.Series == "") {
+			mi.Series = v
+		}
+		if len(movie.Genres) > 0 && !isLocked("genres", len(mi.Genres) == 0) {
+			mi.Genres = metadata.UniqueStrings(movie.Genres)
+		}
+		if len(movie.Tags) > 0 && !isLocked("tags", len(mi.Tags) == 0) {
+			mi.Tags = metadata.UniqueStrings(movie.Tags)
+		}
+		if len(movie.Actors) > 0 && !isLocked("actors", len(mi.Actors) == 0) {
+			mi.Actors = metadata.UniqueStrings(movie.Actors)
+		}
+		if len(movie.FieldTraces) > 0 {
+			if raw, jErr := json.Marshal(movie.FieldTraces); jErr == nil {
+				mi.FieldTracesJSON = string(raw)
+			}
+		}
+	}
+	if strings.TrimSpace(nfoXML) != "" {
+		mi.NFOXML = nfoXML
+		mi.NFOUpdatedAt = e.nowFn().Unix()
+	}
+	if hasSub {
+		mi.HasSubtitle = true
+	}
+	_ = e.db.UpsertMediaItem(ctx, mi)
+
+	if len(mi.Actors) > 0 {
+		links := make([]db.MediaActorLink, 0, len(mi.Actors))
+		for i, name := range mi.Actors {
+			if trimmed := strings.TrimSpace(name); trimmed != "" {
+				links = append(links, db.MediaActorLink{Name: trimmed, SortOrder: i + 1})
+			}
+		}
+		if len(links) > 0 {
+			_ = e.db.SetMediaActors(ctx, mi.ID, links)
+		}
+	}
+
+	var (
+		rootEntriesLoaded bool
+		rootEntries       []storage.Entry
+		extraLoaded       bool
+		extraEntries      []storage.Entry
+	)
+	findLiveCloudEntry := func(relPath string) (storage.Entry, bool) {
+		if client == nil || strings.TrimSpace(hist.TargetDirID) == "" {
+			return storage.Entry{}, false
+		}
+		if !rootEntriesLoaded {
+			if list, lErr := client.ListDir(ctx, hist.TargetDirID); lErr == nil {
+				rootEntries = list
+			}
+			rootEntriesLoaded = true
+		}
+		cleanRel := strings.TrimLeft(strings.ReplaceAll(relPath, `\`, "/"), "/")
+		if strings.HasPrefix(strings.ToLower(cleanRel), "extrafanart/") {
+			if !extraLoaded {
+				for _, e := range rootEntries {
+					if e.IsDir && strings.EqualFold(e.Name, "extrafanart") {
+						if list, lErr := client.ListDir(ctx, e.ID); lErr == nil {
+							extraEntries = list
+						}
+						break
+					}
+				}
+				extraLoaded = true
+			}
+			base := path.Base(cleanRel)
+			for _, e := range extraEntries {
+				if !e.IsDir && e.Name == base {
+					return e, true
+				}
+			}
+			return storage.Entry{}, false
+		}
+		base := path.Base(cleanRel)
+		for _, e := range rootEntries {
+			if !e.IsDir && e.Name == base {
+				return e, true
+			}
+		}
+		return storage.Entry{}, false
+	}
+
+	_, supportsLocalHash := client.(storage.OSPathResolver)
+	backend := effectiveBackendName(cfg, client)
+	syncedSubKeys := make(map[string]bool)
+
+	for _, art := range arts {
+		if len(art.Delivered) == 0 || art.Kind == "" || art.RelPath == "" {
+			continue
+		}
+		key := art.AssetKey
+		if key == "" {
+			key = art.Kind
+		}
+		var (
+			w, h      int
+			localPath string
+			cloudID   string
+			srcURL    = strings.TrimSpace(art.SourceURL)
+			size      = int64(len(art.Data))
+			mtime     int64
+			fp        string
+			isCloud   = slices.Contains(art.Delivered, "cloud:"+art.RelPath)
+		)
+		switch art.Kind {
+		case "poster", "thumb", "fanart", "extrafanart":
+			if len(art.Data) > 0 {
+				if ic, _, dErr := image.DecodeConfig(bytes.NewReader(art.Data)); dErr == nil {
+					w, h = ic.Width, ic.Height
+				}
+			}
+		}
+		if len(art.Data) > 0 && supportsLocalHash {
+			sum := sha256.Sum256(art.Data)
+			fp = "sha256:" + hex.EncodeToString(sum[:])
+		}
+		switch {
+		case isCloud:
+			localPath = joinDisplayPath(mi.TargetDir, art.RelPath)
+			if liveEnt, ok := findLiveCloudEntry(art.RelPath); ok {
+				cloudID = liveEnt.ID
+				if liveEnt.Size > 0 {
+					size = liveEnt.Size
+				}
+				mtime = liveEnt.Mtime
+			} else if isPathBasedBackend(backend) {
+				cloudID = localPath
+			}
+		case slices.Contains(art.Delivered, "metadata:"+art.RelPath) && strings.TrimSpace(metadataRoot) != "":
+			osPath := filepath.Join(metadataRoot, filepath.FromSlash(relDir), filepath.FromSlash(art.RelPath))
+			localPath = filepath.ToSlash(osPath)
+			if stInfo, sErr := os.Stat(osPath); sErr == nil {
+				if stInfo.Size() > 0 {
+					size = stInfo.Size()
+				}
+				mtime = stInfo.ModTime().Unix()
+			}
+			if len(art.Data) > 0 {
+				sum := sha256.Sum256(art.Data)
+				fp = "sha256:" + hex.EncodeToString(sum[:])
+			}
+			if art.Kind == "nfo" || srcURL == "" {
+				srcURL = "metadata_dir"
+			}
+		case slices.Contains(art.Delivered, art.RelPath) && strings.TrimSpace(localStrmRoot) != "":
+			osPath := filepath.Join(localStrmRoot, filepath.FromSlash(relDir), filepath.FromSlash(art.RelPath))
+			localPath = filepath.ToSlash(osPath)
+			if stInfo, sErr := os.Stat(osPath); sErr == nil {
+				if stInfo.Size() > 0 {
+					size = stInfo.Size()
+				}
+				mtime = stInfo.ModTime().Unix()
+			}
+			if len(art.Data) > 0 {
+				sum := sha256.Sum256(art.Data)
+				fp = "sha256:" + hex.EncodeToString(sum[:])
+			}
+			if art.Kind == "nfo" || srcURL == "" {
+				srcURL = "local_strm"
+			}
+		default:
+			continue
+		}
+
+		_ = e.db.UpsertMediaAsset(ctx, &db.MediaAsset{
+			MediaItemID: mi.ID,
+			Kind:        art.Kind,
+			AssetKey:    key,
+			SourceURL:   srcURL,
+			LocalPath:   localPath,
+			CloudFileID: cloudID,
+			CacheFile:   art.CacheFile,
+			Width:       w,
+			Height:      h,
+			Size:        size,
+			Mtime:       mtime,
+			Fingerprint: fp,
+			Status:      "present",
+			Provider:    art.Provider,
+		})
+		if art.Kind == "subtitle" {
+			syncedSubKeys[strings.ToLower(key)] = true
+		}
+
+		if isCloud && (art.Kind == "subtitle" || art.Kind == "nfo") {
+			baseName := path.Base(art.RelPath)
+			fileKey := fmt.Sprintf("item:%d:%s:%s", mi.ID, art.Kind, strings.ToLower(baseName))
+			if art.Kind == "subtitle" {
+				fileKey = fmt.Sprintf("item:%d:sub:%s", mi.ID, strings.ToLower(baseName))
+			}
+			_ = e.db.UpsertMediaFile(ctx, &db.MediaFile{
+				MediaItemID:   mi.ID,
+				FileKey:       fileKey,
+				Kind:          art.Kind,
+				FileName:      baseName,
+				FilePath:      localPath,
+				StorageFileID: cloudID,
+				Size:          size,
+				Mtime:         mtime,
+				Fingerprint:   fp,
+			})
+		}
+	}
+
+	// Ensure local subtitles moved alongside the video also have present media_assets rows.
+	if files, fErr := e.db.ListMediaFiles(ctx, mi.ID); fErr == nil {
+		for _, f := range files {
+			if f.Kind != "subtitle" || f.FileName == "" || syncedSubKeys[strings.ToLower(f.FileName)] {
+				continue
+			}
+			_ = e.db.UpsertMediaAsset(ctx, &db.MediaAsset{
+				MediaItemID: mi.ID,
+				Kind:        "subtitle",
+				AssetKey:    f.FileName,
+				LocalPath:   f.FilePath,
+				CloudFileID: f.StorageFileID,
+				Size:        f.Size,
+				Mtime:       f.Mtime,
+				Fingerprint: f.Fingerprint,
+				Status:      "present",
+			})
+		}
+	}
 }
 
 // RetryScrapeJob retries only the failed/incomplete asset steps of a partial_assets or failed scrape job.
@@ -1549,6 +1973,9 @@ func (e *Engine) ApproveOrganizePlan(ctx context.Context, planID int64) (*db.His
 	e.updateOrganizePlanSnapshotStatus(ctx, planID, "applied")
 	if review, rErr := e.db.GetReviewItemBySourceKey(ctx, planRec.SourceKey); rErr == nil && review != nil {
 		_ = e.db.UpdateReviewItemStatus(ctx, review.ID, "approved")
+	}
+	if hist != nil && hist.Action == "replaced" {
+		e.scheduleEmbyPostIngest(cfg, []db.HistoryItem{*hist})
 	}
 	return hist, nil
 }

@@ -2888,7 +2888,9 @@ func (d *DB) BackupFilePath(name string) (string, error) {
 }
 
 // CreateBackup creates a consistent point-in-time SQLite snapshot using VACUUM INTO
-// followed by an atomic rename into BackupDir.
+// followed by an atomic rename into BackupDir. When WAL mode is active, it opens
+// a dedicated short-lived connection for VACUUM INTO so the primary single-connection
+// pool stays unblocked for concurrent HTTP and scheduler reads/writes.
 func (d *DB) CreateBackup(ctx context.Context, tag string) (BackupInfo, error) {
 	var info BackupInfo
 	dir := d.BackupDir()
@@ -2904,6 +2906,19 @@ func (d *DB) CreateBackup(ctx context.Context, tag string) (BackupInfo, error) {
 		return info, err
 	}
 	defer d.connMu.RUnlock()
+
+	var journalMode string
+	_ = sqlDB.QueryRowContext(ctx, `PRAGMA journal_mode;`).Scan(&journalMode)
+	if strings.EqualFold(strings.TrimSpace(journalMode), "wal") && d.path != "" && d.path != ":memory:" {
+		backupConn, openErr := openSingleConnSQLite(d.path)
+		if openErr != nil {
+			return info, fmt.Errorf("打开独立备份连接失败: %w", openErr)
+		}
+		defer func() {
+			_ = backupConn.Close()
+		}()
+		return d.createBackupWithConn(ctx, backupConn, dir, tag)
+	}
 
 	return d.createBackupWithConn(ctx, sqlDB, dir, tag)
 }

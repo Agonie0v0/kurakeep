@@ -16,7 +16,7 @@
 .login-content { padding: clamp(2rem, 5vw, 4.6rem) clamp(2rem, 4.2vw, 4rem); }
 .login-dialog::after {
   content: '';
-  background: #d7eee7 url('./film-reel.webp') 91% center / cover no-repeat;
+  background: color-mix(in oklch, var(--accent) 12%, var(--content-bg)) url('./film-reel.webp') 91% center / cover no-repeat;
 }
 :root[data-theme='dark'] .login-dialog::after { filter: brightness(.72); }
 .login-brand-mark svg, .brand-mark svg { width: 1.45rem; height: 1.45rem; }
@@ -42,7 +42,7 @@
 .preview-entry summary { cursor: pointer; }
 .brand-name { font-size: 1.4rem; font-weight: 780; letter-spacing: -.045em; }
 .brand-mark { width: 2.15rem; height: 2.15rem; box-shadow: none; border-radius: .65rem; }
-.btn-primary { background: var(--accent); box-shadow: 0 2px 3px #172e3210; }
+.btn-primary { background: var(--accent); box-shadow: 0 2px 3px color-mix(in oklch, var(--accent) 12%, transparent); }
 .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
 .rail-head { padding-inline: 1.45rem; border: 0; }
 .rail .nav { gap: clamp(.55rem, 1.3vh, 1.25rem); padding: .7rem .9rem 1rem; }
@@ -143,7 +143,6 @@
 }
 @media (max-width: 900px) {
   :root { --top-h: 3.7rem; }
-  .dock { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .dock-item { font-size: clamp(.6875rem, 3.15vw, .75rem); }
   .topbar { padding: 0 .95rem; gap: .5rem; }
   .topbar-crumb { display: flex; flex: none; }

@@ -423,7 +423,7 @@
   height: 1.375rem;
   border-radius: 50%;
   background: var(--ok);
-  color: #ffffff;
+  color: var(--on-ok, #ffffff);
   border: 1.5px solid oklch(1 0 0 / 0.85);
   box-shadow: 0 2px 6px oklch(0 0 0 / 0.3);
   display: grid;

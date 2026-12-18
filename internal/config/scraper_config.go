@@ -2,9 +2,12 @@ package config
 
 import (
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 )
+
+const maskedProxyPasswordSentinel = "******"
 
 const (
 	// Organize modes for category output placement.
@@ -515,11 +518,17 @@ func (s ScraperConfig) clone() ScraperConfig {
 }
 
 func (s *ScraperConfig) redact() {
+	s.ProxyURL = stripProxyURLCredentials(s.ProxyURL)
 	for k, p := range s.Providers {
 		p.APIKey = ""
 		p.Token = ""
 		p.Cookie = ""
+		p.Headers = redactSensitiveMap(p.Headers)
+		p.Extra = redactSensitiveMap(p.Extra)
 		s.Providers[k] = p
+	}
+	for i := range s.CustomPlugins {
+		s.CustomPlugins[i].Headers = redactSensitiveMap(s.CustomPlugins[i].Headers)
 	}
 }
 
@@ -537,14 +546,18 @@ func (s ScraperConfig) toPublic() PublicScraperConfig {
 			CookieMasked: MaskSecret(p.Cookie),
 			TimeoutSec:   p.TimeoutSec,
 			RateLimitRPS: p.RateLimitRPS,
-			Headers:      maps.Clone(p.Headers),
-			Extra:        maps.Clone(p.Extra),
+			Headers:      maskSensitiveMap(p.Headers),
+			Extra:        maskSensitiveMap(p.Extra),
 		}
+	}
+	pubPlugins := nonNilCustomPlugins(s.CustomPlugins)
+	for i := range pubPlugins {
+		pubPlugins[i].Headers = maskSensitiveMap(pubPlugins[i].Headers)
 	}
 	return PublicScraperConfig{
 		Enabled:          s.Enabled,
 		TimeoutSec:       s.TimeoutSec,
-		ProxyURL:         s.ProxyURL,
+		ProxyURL:         maskProxyURLPassword(s.ProxyURL),
 		UserAgent:        s.UserAgent,
 		OnScrapeFail:     s.OnScrapeFail,
 		CacheTTLHours:    s.CacheTTLHours,
@@ -553,7 +566,7 @@ func (s ScraperConfig) toPublic() PublicScraperConfig {
 		ProviderPriority: nonNilStringSlice(s.ProviderPriority),
 		FieldPriorities:  nonNilStringSliceMap(s.FieldPriorities),
 		Providers:        pubProviders,
-		CustomPlugins:    nonNilCustomPlugins(s.CustomPlugins),
+		CustomPlugins:    pubPlugins,
 		ActorAliasMap:    nonNilStringMap(s.ActorAliasMap),
 		TagAliasMap:      nonNilStringMap(s.TagAliasMap),
 		TagBlacklist:     nonNilStringSlice(s.TagBlacklist),
@@ -702,9 +715,7 @@ func (s *ScraperConfig) applyPatch(p ScraperConfigPatch) {
 	if p.TimeoutSec != nil {
 		s.TimeoutSec = *p.TimeoutSec
 	}
-	if p.ProxyURL != nil {
-		s.ProxyURL = *p.ProxyURL
-	}
+	applyProxyURLPatch(&s.ProxyURL, p.ProxyURL)
 	if p.UserAgent != nil {
 		s.UserAgent = *p.UserAgent
 	}
@@ -752,16 +763,31 @@ func (s *ScraperConfig) applyPatch(p ScraperConfigPatch) {
 				cur.RateLimitRPS = *pp.RateLimitRPS
 			}
 			if pp.Headers != nil {
-				cur.Headers = maps.Clone(*pp.Headers)
+				cur.Headers = mergeSensitiveMapPatch(*pp.Headers, cur.Headers)
 			}
 			if pp.Extra != nil {
-				cur.Extra = maps.Clone(*pp.Extra)
+				cur.Extra = mergeSensitiveMapPatch(*pp.Extra, cur.Extra)
 			}
 			s.Providers[id] = cur
 		}
 	}
 	if p.CustomPlugins != nil {
-		s.CustomPlugins = slices.Clone(*p.CustomPlugins)
+		prevByID := make(map[string]CustomPluginConfig, len(s.CustomPlugins))
+		for _, prev := range s.CustomPlugins {
+			if id := sanitizeCategoryID(prev.ID); id != "" {
+				prevByID[id] = prev
+			}
+		}
+		cloned := slices.Clone(*p.CustomPlugins)
+		for i := range cloned {
+			id := sanitizeCategoryID(cloned[i].ID)
+			if prev, ok := prevByID[id]; ok {
+				cloned[i].Headers = mergeSensitiveMapPatch(cloned[i].Headers, prev.Headers)
+			} else {
+				cloned[i].Headers = mergeSensitiveMapPatch(cloned[i].Headers, nil)
+			}
+		}
+		s.CustomPlugins = cloned
 	}
 	if p.ActorAliasMap != nil {
 		s.ActorAliasMap = maps.Clone(*p.ActorAliasMap)
@@ -1227,6 +1253,45 @@ func (c *AppConfig) syncScraperProviderToTPDB() {
 	}
 }
 
+func (c *AppConfig) syncPatchedTPDBToScraperProvider(p TPDBConfigPatch) {
+	if c.Scraper.Providers == nil {
+		c.Scraper.Providers = DefaultBuiltinProviders()
+	}
+	tpdb := c.Scraper.Providers["TPDB"]
+	if p.Enabled != nil {
+		tpdb.Enabled = c.TPDB.Enabled
+	}
+	if p.BaseURL != nil && strings.TrimSpace(c.TPDB.BaseURL) != "" {
+		tpdb.BaseURL = c.TPDB.BaseURL
+	}
+	if p.APIKey != nil && strings.TrimSpace(*p.APIKey) != "" {
+		tpdb.APIKey = c.TPDB.APIKey
+	}
+	if p.TimeoutSec != nil && c.TPDB.TimeoutSec > 0 {
+		tpdb.TimeoutSec = c.TPDB.TimeoutSec
+	}
+	c.Scraper.Providers["TPDB"] = tpdb
+}
+
+func (c *AppConfig) syncPatchedScraperProviderToTPDB(pp ProviderConfigPatch) {
+	tpdb, ok := c.Scraper.Providers["TPDB"]
+	if !ok {
+		return
+	}
+	if pp.Enabled != nil {
+		c.TPDB.Enabled = tpdb.Enabled
+	}
+	if pp.BaseURL != nil && strings.TrimSpace(tpdb.BaseURL) != "" {
+		c.TPDB.BaseURL = tpdb.BaseURL
+	}
+	if pp.APIKey != nil && strings.TrimSpace(*pp.APIKey) != "" {
+		c.TPDB.APIKey = tpdb.APIKey
+	}
+	if pp.TimeoutSec != nil && tpdb.TimeoutSec > 0 {
+		c.TPDB.TimeoutSec = tpdb.TimeoutSec
+	}
+}
+
 func (c *AppConfig) syncArtworkFromCover() {
 	c.Artwork.Enabled = c.Cover.Enabled
 	if m := strings.ToLower(strings.TrimSpace(c.Cover.Mode)); m != "" {
@@ -1405,4 +1470,209 @@ func normalizeOrganizeMode(raw string) string {
 	default:
 		return OrganizeModeMove
 	}
+}
+
+func stripProxyURLCredentials(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if u, err := url.Parse(trimmed); err == nil {
+		if u.User != nil {
+			u.User = nil
+			return u.String()
+		}
+		return trimmed
+	}
+	if sep := strings.Index(trimmed, "://"); sep >= 0 {
+		rest := trimmed[sep+3:]
+		if at := strings.IndexByte(rest, '@'); at >= 0 {
+			slash := strings.IndexByte(rest, '/')
+			if slash < 0 || at < slash {
+				return trimmed[:sep+3] + rest[at+1:]
+			}
+		}
+	}
+	return trimmed
+}
+
+func maskProxyURLPassword(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if u, err := url.Parse(trimmed); err == nil {
+		if u.User != nil {
+			if _, hasPwd := u.User.Password(); hasPwd {
+				u.User = url.UserPassword(u.User.Username(), maskedProxyPasswordSentinel)
+			} else if u.User.Username() != "" {
+				u.User = url.User(maskedProxyPasswordSentinel)
+			}
+			return u.String()
+		}
+		return trimmed
+	}
+	if sep := strings.Index(trimmed, "://"); sep >= 0 {
+		rest := trimmed[sep+3:]
+		if at := strings.IndexByte(rest, '@'); at >= 0 {
+			slash := strings.IndexByte(rest, '/')
+			if slash < 0 || at < slash {
+				return trimmed[:sep+3] + maskedProxyPasswordSentinel + "@" + rest[at+1:]
+			}
+		}
+	}
+	return trimmed
+}
+
+func isMaskedProxyMatch(incoming, current string) bool {
+	inU, err1 := url.Parse(strings.TrimSpace(incoming))
+	curU, err2 := url.Parse(strings.TrimSpace(current))
+	if err1 != nil || err2 != nil || curU.User == nil || inU.User == nil {
+		return false
+	}
+	if !strings.EqualFold(inU.Scheme, curU.Scheme) || !strings.EqualFold(inU.Host, curU.Host) || inU.Path != curU.Path {
+		return false
+	}
+	if pwd, hasPwd := inU.User.Password(); hasPwd {
+		return pwd == maskedProxyPasswordSentinel && inU.User.Username() == curU.User.Username()
+	}
+	_, curHasPwd := curU.User.Password()
+	return !curHasPwd && inU.User.Username() == maskedProxyPasswordSentinel
+}
+
+func applyProxyURLPatch(dst *string, src *string) {
+	if dst == nil || src == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(*src)
+	if trimmed == "" || trimmed == ClearSecretSentinel {
+		*dst = ""
+		return
+	}
+	if isMaskedProxyMatch(trimmed, *dst) {
+		return
+	}
+	*dst = trimmed
+}
+
+// MergeImportedProxyURL merges an imported proxy URL against the currently persisted one,
+// preserving existing userinfo when the import comes from a redacted/public export of the same endpoint.
+func MergeImportedProxyURL(incoming, current string) string {
+	trimmed := strings.TrimSpace(incoming)
+	if trimmed == ClearSecretSentinel {
+		return ""
+	}
+	if trimmed == "" {
+		return ""
+	}
+	if isMaskedProxyMatch(trimmed, current) {
+		return current
+	}
+	inU, err1 := url.Parse(trimmed)
+	curU, err2 := url.Parse(strings.TrimSpace(current))
+	if err1 == nil && err2 == nil && inU.User == nil && curU.User != nil &&
+		strings.EqualFold(inU.Scheme, curU.Scheme) &&
+		strings.EqualFold(inU.Host, curU.Host) &&
+		inU.Path == curU.Path {
+		return current
+	}
+	return trimmed
+}
+
+func isSensitiveHeaderOrExtraKey(k string) bool {
+	lower := strings.ToLower(strings.TrimSpace(k))
+	if lower == "" {
+		return false
+	}
+	switch lower {
+	case "authorization", "cookie", "set-cookie", "proxy-authorization", "x-api-key":
+		return true
+	}
+	return strings.Contains(lower, "token") ||
+		strings.Contains(lower, "key") ||
+		strings.Contains(lower, "secret") ||
+		strings.Contains(lower, "password") ||
+		strings.Contains(lower, "cookie")
+}
+
+func redactSensitiveMap(in map[string]string) map[string]string {
+	if in == nil {
+		return nil
+	}
+	out := maps.Clone(in)
+	for k := range out {
+		if isSensitiveHeaderOrExtraKey(k) {
+			out[k] = ""
+		}
+	}
+	return out
+}
+
+func maskSensitiveMap(in map[string]string) map[string]string {
+	if in == nil {
+		return nil
+	}
+	out := maps.Clone(in)
+	for k, v := range out {
+		if isSensitiveHeaderOrExtraKey(k) && strings.TrimSpace(v) != "" {
+			out[k] = MaskSecret(v)
+		}
+	}
+	return out
+}
+
+func findMapValueCaseInsensitive(m map[string]string, target string) (string, bool) {
+	if v, ok := m[target]; ok {
+		return v, true
+	}
+	for k, v := range m {
+		if strings.EqualFold(strings.TrimSpace(k), strings.TrimSpace(target)) {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func mergeSensitiveMapPatch(incoming, current map[string]string) map[string]string {
+	if incoming == nil {
+		return nil
+	}
+	out := maps.Clone(incoming)
+	for k, v := range out {
+		if !isSensitiveHeaderOrExtraKey(k) {
+			continue
+		}
+		trimmed := strings.TrimSpace(v)
+		if trimmed == ClearSecretSentinel {
+			delete(out, k)
+			continue
+		}
+		if curVal, ok := findMapValueCaseInsensitive(current, k); ok && trimmed != "" && trimmed == MaskSecret(curVal) {
+			out[k] = curVal
+		}
+	}
+	return out
+}
+
+// MergeImportedSensitiveMap preserves existing sensitive map values when an imported config
+// contains empty or masked placeholders from RedactedCopy/ToPublic, and clears "__CLEAR__".
+func MergeImportedSensitiveMap(incoming, current map[string]string) map[string]string {
+	if incoming == nil {
+		return nil
+	}
+	out := maps.Clone(incoming)
+	for k, v := range out {
+		if !isSensitiveHeaderOrExtraKey(k) {
+			continue
+		}
+		trimmed := strings.TrimSpace(v)
+		if trimmed == ClearSecretSentinel {
+			delete(out, k)
+			continue
+		}
+		if curVal, ok := findMapValueCaseInsensitive(current, k); ok && (trimmed == "" || trimmed == MaskSecret(curVal)) {
+			out[k] = curVal
+		}
+	}
+	return out
 }

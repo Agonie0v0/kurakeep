@@ -2,14 +2,20 @@ package api
 
 import (
 	"container/list"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
+	"mime"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Agonie0v0/kurakeep/internal/actor"
 	"github.com/Agonie0v0/kurakeep/internal/config"
@@ -77,6 +83,15 @@ func WithScraperFactory(fn func(config.AppConfig) (*scraper.Engine, error)) Serv
 	}
 }
 
+// WithShutdownContext attaches a parent lifecycle context whose cancellation aborts background API probes.
+func WithShutdownContext(ctx context.Context) ServerOption {
+	return func(s *Server) {
+		if ctx != nil {
+			s.shutdownCtx = ctx
+		}
+	}
+}
+
 // Server exposes the REST/SSE HTTP API and embedded SPA static assets.
 type Server struct {
 	db              *db.DB
@@ -102,8 +117,10 @@ type Server struct {
 	diagMu         sync.Mutex
 	diagCache      *diagnosticsCacheEntry
 	dashProbeCache *dashboardProbeCacheEntry
-	diagFlight     *diagnosticsFlight
+	diagFlights    map[string]*diagnosticsFlight
 	diagEpoch      uint64
+	shutdownCtx    context.Context
+	shutdownCancel context.CancelFunc
 
 	offlineCacheMu  sync.Mutex
 	offlineCache    map[string]offlineListCacheEntry
@@ -115,6 +132,9 @@ type Server struct {
 	embyClientMu    sync.Mutex
 	embyClientKey   string
 	embyClient      *emby.Client
+
+	embyWebhookSyncRunning     atomic.Bool
+	embyWebhookBackfillRunning atomic.Bool
 
 	openAPIRateMu  sync.Mutex
 	openAPIRate    map[int64]*openAPITokenBucket
@@ -134,6 +154,7 @@ func NewServer(database *db.DB, eng *engine.Engine, opts ...ServerOption) (*Serv
 	s := &Server{
 		db:            database,
 		engine:        eng,
+		diagFlights:   make(map[string]*diagnosticsFlight),
 		openAPIRate:   make(map[int64]*openAPITokenBucket),
 		metadataSlots: make(chan struct{}, 2),
 		openAPITasks:  make(map[string]*openAPITask),
@@ -143,6 +164,11 @@ func NewServer(database *db.DB, eng *engine.Engine, opts ...ServerOption) (*Serv
 			opt(s)
 		}
 	}
+	baseCtx := s.shutdownCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	s.shutdownCtx, s.shutdownCancel = context.WithCancel(baseCtx)
 
 	dataDir := "./data"
 	if p := database.Path(); p != "" && p != ":memory:" {
@@ -179,9 +205,107 @@ func NewServer(database *db.DB, eng *engine.Engine, opts ...ServerOption) (*Serv
 	return s, nil
 }
 
+// Close cancels Server-owned background probe signals.
+func (s *Server) Close() {
+	if s != nil && s.shutdownCancel != nil {
+		s.shutdownCancel()
+	}
+}
+
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.router.ServeHTTP(w, r)
+}
+
+const defaultAppCSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https: http:; media-src 'self' blob: data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+
+func securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", defaultAppCSP)
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isMultipartUploadPath(p string) bool {
+	switch p {
+	case "/api/explorer/upload", "/api/offline/tasks":
+		return true
+	}
+	if strings.HasPrefix(p, "/api/history/") && strings.HasSuffix(p, "/cover/upload") {
+		return true
+	}
+	if strings.HasPrefix(p, "/api/media/items/") && strings.HasSuffix(p, "/artwork/upload") {
+		return true
+	}
+	return false
+}
+
+func csrfProtectionMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		default:
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		p := strings.TrimRight(path.Clean("/"+r.URL.Path), "/")
+		if strings.HasPrefix(p, "/api/integrations/") || p == "/api/webhooks/emby" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if extractAPIKeyFromRequest(r) != "" {
+			if _, err := r.Cookie(sessionCookieName); err != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+
+		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+			if strings.EqualFold(origin, "null") {
+				writeError(w, http.StatusForbidden, "CSRF 校验失败：非法请求来源")
+				return
+			}
+			u, err := url.Parse(origin)
+			if err != nil || u == nil {
+				writeError(w, http.StatusForbidden, "CSRF 校验失败：请求来源格式无效")
+				return
+			}
+			scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+			if (scheme != "http" && scheme != "https") || u.Host == "" || r.Host == "" || !strings.EqualFold(u.Host, r.Host) {
+				writeError(w, http.StatusForbidden, "CSRF 校验失败：请求来源不匹配")
+				return
+			}
+		}
+
+		if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
+			if sfs != "same-origin" && sfs != "none" {
+				writeError(w, http.StatusForbidden, "CSRF 校验失败：禁止跨站写请求")
+				return
+			}
+		}
+
+		if rawCT := strings.TrimSpace(r.Header.Get("Content-Type")); rawCT != "" {
+			mediaType, _, err := mime.ParseMediaType(rawCT)
+			if err != nil {
+				writeError(w, http.StatusUnsupportedMediaType, "不支持的 Content-Type")
+				return
+			}
+			mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+			switch {
+			case mediaType == "application/json" || strings.HasSuffix(mediaType, "+json"):
+			case mediaType == "multipart/form-data" && isMultipartUploadPath(p):
+			default:
+				writeError(w, http.StatusUnsupportedMediaType, "写接口仅接受 application/json 请求")
+				return
+			}
+		}
+
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) newScraperEngine(cfg config.AppConfig) (*scraper.Engine, error) {
@@ -194,8 +318,10 @@ func (s *Server) newScraperEngine(cfg config.AppConfig) (*scraper.Engine, error)
 func (s *Server) buildRouter() chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
+	r.Use(securityHeadersMiddleware)
 
 	r.Route("/api", func(api chi.Router) {
+		api.Use(csrfProtectionMiddleware)
 		api.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		})
@@ -210,7 +336,7 @@ func (s *Server) buildRouter() chi.Router {
 			ext.With(s.requireOpenAPIAuth("metadata")).Post("/metadata/batch", s.handleIntegrationMetadataBatch)
 			ext.With(s.requireOpenAPIAuth("metadata")).Get("/metadata/search", s.handleIntegrationMetadataSearch)
 			ext.With(s.requireOpenAPIAuth("organize")).Post("/organize/submit", s.handleIntegrationOrganizeSubmit)
-			ext.With(s.requireOpenAPIAuth("")).Get("/tasks/{id}", s.handleIntegrationGetTask)
+			ext.With(s.requireOpenAPIAuth("organize")).Get("/tasks/{id}", s.handleIntegrationGetTask)
 			ext.With(s.requireOpenAPIAuth("actors")).Post("/actors/lookup", s.handleIntegrationActorsLookup)
 		})
 

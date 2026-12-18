@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -212,6 +213,15 @@ func (s *Server) handleListMediaItems(w http.ResponseWriter, r *http.Request) {
 		b := parseQueryBool(raw)
 		hasSub = &b
 	}
+	var minRating float64
+	if raw := strings.TrimSpace(q.Get("min_rating")); raw != "" {
+		v, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			writeError(w, http.StatusBadRequest, "min_rating 参数无效")
+			return
+		}
+		minRating = v
+	}
 
 	items, total, err := s.library.ListItems(r.Context(), db.MediaFilter{
 		Page:             page,
@@ -223,6 +233,7 @@ func (s *Server) handleListMediaItems(w http.ResponseWriter, r *http.Request) {
 		Tag:              strings.TrimSpace(q.Get("tag")),
 		Quality:          strings.TrimSpace(q.Get("quality")),
 		MissingAssetKind: strings.TrimSpace(q.Get("missing_asset_kind")),
+		MinRating:        minRating,
 		HasSubtitle:      hasSub,
 	})
 	if err != nil {
@@ -380,16 +391,26 @@ func (s *Server) handleCropMediaArtwork(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req struct {
-		X int `json:"x"`
-		Y int `json:"y"`
-		W int `json:"w"`
-		H int `json:"h"`
+		X      int    `json:"x"`
+		Y      int    `json:"y"`
+		W      int    `json:"w"`
+		H      int    `json:"h"`
+		Source string `json:"source"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	res, err := s.library.ManualCropPoster(r.Context(), id, req.X, req.Y, req.W, req.H)
+	src := strings.ToLower(strings.TrimSpace(req.Source))
+	if src != "" && src != "fanart" && src != "poster" {
+		writeError(w, http.StatusBadRequest, "不支持的裁切来源参数")
+		return
+	}
+	if req.X < 0 || req.Y < 0 || req.W <= 0 || req.H <= 0 {
+		writeError(w, http.StatusBadRequest, "裁切坐标或尺寸无效")
+		return
+	}
+	res, err := s.library.ManualCropPoster(r.Context(), id, req.X, req.Y, req.W, req.H, src)
 	if err != nil {
 		writeLibraryError(w, err)
 		return
@@ -497,14 +518,23 @@ func (s *Server) handleGetMediaArtwork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	kind := strings.TrimSpace(chi.URLParam(r, "kind"))
+	kind, err := url.PathUnescape(chi.URLParam(r, "kind"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "资源类型参数无效")
+		return
+	}
+	kind = strings.TrimSpace(kind)
 	data, ct, err := s.library.GetArtworkBytes(r.Context(), id, kind)
 	if err != nil {
 		writeLibraryError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", ct)
+	if ct == "application/octet-stream" {
+		w.Header().Set("Content-Disposition", "attachment")
+	}
 	w.Header().Set("Cache-Control", "private, max-age=300")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
@@ -796,13 +826,15 @@ func (s *Server) handleBackfillRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Async {
-		go func(opts library.BackfillOptions) {
-			_, _ = s.library.RunBackfill(context.Background(), opts)
-		}(req.BackfillOptions)
+		progress, err := s.library.StartBackfillAsync(context.Background(), req.BackfillOptions)
+		if err != nil {
+			writeLibraryError(w, err)
+			return
+		}
 		writeJSON(w, http.StatusAccepted, map[string]any{
 			"ok":       true,
 			"accepted": true,
-			"progress": s.library.GetBackfillProgress(),
+			"progress": progress,
 		})
 		return
 	}

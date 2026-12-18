@@ -252,11 +252,14 @@ func (e *Engine) executeIngestWithCover(
 
 	chosenImg := bundledImg
 	var (
-		posterJPEG    []byte
-		fanartJPEG    []byte
-		hasPoster     bool
-		hasFanart     bool
-		coverFatalErr error
+		posterJPEG     []byte
+		fanartJPEG     []byte
+		coverDelivered []string
+		nfoDelivered   []string
+		nfoBytes       []byte
+		hasPoster      bool
+		hasFanart      bool
+		coverFatalErr  error
 	)
 
 	if (coverEnabled || nfoEnabled) && !dryRun && e.coverSvc != nil {
@@ -310,6 +313,7 @@ func (e *Engine) executeIngestWithCover(
 				e.logf("WARN", "cover", runID, "封面渲染失败 (%s): %v", plan.RelDir, renderErr)
 			} else {
 				delivered, warnings, deliverErr := e.coverSvc.DeliverWithError(ctx, cfg.Cover, plan.RelDir, execRes.TargetDirID, posterJPEG, fanartJPEG, client, pacer)
+				coverDelivered = delivered
 				for _, w := range warnings {
 					e.logf("WARN", "cover", runID, "%s: %s", plan.RelDir, w)
 				}
@@ -331,7 +335,7 @@ func (e *Engine) executeIngestWithCover(
 		}
 
 		if nfoEnabled && coverFatalErr == nil {
-			coverFatalErr = e.deliverCNMetadataNFO(ctx, runID, cfg, hist, originalName, plan.CleanTitle, plan.RelDir, execRes.TargetDirID, hasPoster, hasFanart, client, pacer)
+			nfoDelivered, nfoBytes, coverFatalErr = e.deliverCNMetadataNFODetailed(ctx, runID, cfg, hist, originalName, plan.CleanTitle, plan.RelDir, execRes.TargetDirID, hasPoster, hasFanart, client, pacer)
 		}
 	}
 
@@ -359,6 +363,41 @@ func (e *Engine) executeIngestWithCover(
 				}
 			}
 		}
+	}
+
+	if !dryRun && hist.ID > 0 {
+		var cnArts []ingestedArtifactRecord
+		if pTok := filterDeliveredTokens(coverDelivered, "poster.jpg"); len(pTok) > 0 {
+			cnArts = append(cnArts, ingestedArtifactRecord{
+				Kind:      "poster",
+				AssetKey:  "poster",
+				RelPath:   "poster.jpg",
+				CacheFile: hist.CoverFile,
+				Provider:  coverSource,
+				Delivered: pTok,
+				Data:      posterJPEG,
+			})
+		}
+		if fTok := filterDeliveredTokens(coverDelivered, "fanart.jpg"); len(fTok) > 0 {
+			cnArts = append(cnArts, ingestedArtifactRecord{
+				Kind:      "fanart",
+				AssetKey:  "fanart",
+				RelPath:   "fanart.jpg",
+				Provider:  coverSource,
+				Delivered: fTok,
+				Data:      fanartJPEG,
+			})
+		}
+		if nTok := filterDeliveredTokens(nfoDelivered, "movie.nfo"); len(nTok) > 0 {
+			cnArts = append(cnArts, ingestedArtifactRecord{
+				Kind:      "nfo",
+				AssetKey:  "nfo",
+				RelPath:   "movie.nfo",
+				Delivered: nTok,
+				Data:      nfoBytes,
+			})
+		}
+		e.syncIngestedMediaCatalog(ctx, cfg, client, hist, plan.RelDir, nil, string(nfoBytes), plan.HasLocalSub, cfg.Cover.LocalStrmRoot, "", cnArts)
 	}
 
 	if coverFatalErr != nil {

@@ -366,7 +366,8 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
   const currentRef = stack.length > 0 ? stack[stack.length - 1]!.ref : null;
   const activeRoot: ExplorerRootItem | undefined = roots?.items.find((r) => r.key === activeKey);
   const backendName = data?.backend ?? roots?.backend ?? 'cd2';
-  const isPathBackend = backendName === 'cd2';
+  const isPathBackend = backendName === 'cd2' || backendName === 'local';
+  const canMoveAcrossClouds = backendName === 'cd2';
   const resolvedCurrent = data?.current || data?.ref || currentRef || '';
   const resolvedParent = data?.parent ?? data?.parent_ref ?? '';
 
@@ -835,7 +836,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
           refs,
           dest_ref: destRef,
           conflict_policy: transferDraft.policy,
-          ...(isPathBackend
+          ...(canMoveAcrossClouds
             ? { move_across_clouds: transferDraft.moveAcrossClouds }
             : {}),
         });
@@ -1946,7 +1947,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
               </div>
             </div>
 
-            {transferDraft.mode === 'move' && isPathBackend ? (
+            {transferDraft.mode === 'move' && canMoveAcrossClouds ? (
               <label className="kk-check-label">
                 <input
                   type="checkbox"

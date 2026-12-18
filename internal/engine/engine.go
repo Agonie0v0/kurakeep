@@ -217,9 +217,10 @@ type Engine struct {
 	offlineMu           sync.Mutex
 	offlineActiveSeen   map[string]struct{}
 
-	lastBackupErrAt   time.Time
-	lastDeadlinkErrAt time.Time
-	lastOfflineErrAt  time.Time
+	lastBackupErrAt    time.Time
+	lastDeadlinkErrAt  time.Time
+	lastOfflineErrAt   time.Time
+	lastReplPurgeErrAt time.Time
 
 	integMu      sync.Mutex
 	notifier     *notify.Notifier
@@ -291,7 +292,7 @@ func (e *Engine) Start(ctx context.Context) {
 	e.schedCancel = cancel
 	e.stateMu.Unlock()
 
-	e.schedWG.Add(5)
+	e.schedWG.Add(6)
 	go func() {
 		defer e.schedWG.Done()
 		e.hub.RunHeartbeat(bgCtx, defaultPingInterval)
@@ -311,6 +312,10 @@ func (e *Engine) Start(ctx context.Context) {
 	go func() {
 		defer e.schedWG.Done()
 		e.offlineWatchLoop(bgCtx)
+	}()
+	go func() {
+		defer e.schedWG.Done()
+		e.replacementPurgeLoop(bgCtx)
 	}()
 	if e.db != nil {
 		if cfg, err := e.db.LoadConfig(bgCtx); err == nil {
@@ -2638,7 +2643,7 @@ func (e *Engine) RescrapeReviewItemDetailed(
 				return nil, fmt.Errorf("切换 TPDB 候选失败 (%s): %w", movieID, scrapeErr)
 			}
 			if cfg.Translator.Enabled {
-				applyTranslatorToMovie(ctx, buildTranslatorFromConfig(cfg), info)
+				applyTranslatorToMovieRespectingLocks(ctx, buildTranslatorFromConfig(cfg), info, existingMovie, lockedFields)
 			}
 			preserveLockedMovieFields(existingMovie, info, lockedFields)
 			selectedMovie = info
@@ -2655,7 +2660,7 @@ func (e *Engine) RescrapeReviewItemDetailed(
 			} else if res != nil {
 				m := res.Movie
 				if cfg.Translator.Enabled {
-					applyTranslatorToMovie(ctx, buildTranslatorFromConfig(cfg), &m)
+					applyTranslatorToMovieRespectingLocks(ctx, buildTranslatorFromConfig(cfg), &m, existingMovie, lockedFields)
 				}
 				preserveLockedMovieFields(existingMovie, &m, lockedFields)
 				selectedMovie = &m
@@ -3142,7 +3147,7 @@ func (e *Engine) approveSnapshot(ctx context.Context, latest *db.OrganizePlanRec
 	}
 	if !dryRun {
 		e.updateOrganizePlanSnapshotStatus(ctx, latest.ID, planStatusApplied)
-		if hist != nil && hist.Action == "ingested" {
+		if hist != nil && (hist.Action == "ingested" || hist.Action == "replaced") {
 			e.scheduleEmbyPostIngest(cfg, []db.HistoryItem{*hist})
 		}
 	}
@@ -4054,22 +4059,38 @@ func (c splitSourceCleanup) execute(
 }
 
 func preserveLockedMovieFields(existing, incoming *metadata.Movie, locked []string) {
-	if existing == nil || incoming == nil || len(locked) == 0 {
+	if existing == nil || incoming == nil {
 		return
 	}
-	set := make(map[string]bool, len(locked))
-	for _, f := range locked {
-		set[strings.ToLower(strings.TrimSpace(f))] = true
+	combined := append([]string(nil), locked...)
+	combined = append(combined, existing.LockedFields...)
+	if len(combined) == 0 {
+		return
 	}
-	if set["title"] && existing.Title != "" {
-		incoming.Title = existing.Title
+	set := metadata.NormalizeLockedFields(combined)
+	if len(set) == 0 {
+		return
+	}
+	if set["title"] {
+		if existing.Title != "" {
+			incoming.Title = existing.Title
+		}
+		if existing.TranslatedTitle != "" {
+			incoming.TranslatedTitle = existing.TranslatedTitle
+		}
 	}
 	if set["original_title"] && existing.OriginalTitle != "" {
 		incoming.OriginalTitle = existing.OriginalTitle
 	}
-	if set["summary"] || set["plot"] {
+	if set["summary"] {
 		if existing.Summary != "" {
 			incoming.Summary = existing.Summary
+		}
+		if existing.OriginalSummary != "" {
+			incoming.OriginalSummary = existing.OriginalSummary
+		}
+		if existing.TranslatedSummary != "" {
+			incoming.TranslatedSummary = existing.TranslatedSummary
 		}
 	}
 	if set["actors"] && len(existing.Actors) > 0 {
@@ -4084,7 +4105,7 @@ func preserveLockedMovieFields(existing, incoming *metadata.Movie, locked []stri
 	if set["director"] && existing.Director != "" {
 		incoming.Director = existing.Director
 	}
-	if (set["maker"] || set["studio"]) && existing.Maker != "" {
+	if set["maker"] && existing.Maker != "" {
 		incoming.Maker = existing.Maker
 	}
 	if set["label"] && existing.Label != "" {
@@ -4093,10 +4114,77 @@ func preserveLockedMovieFields(existing, incoming *metadata.Movie, locked []stri
 	if set["series"] && existing.Series != "" {
 		incoming.Series = existing.Series
 	}
-	if (set["release_date"] || set["premiered"]) && existing.ReleaseDate != "" {
+	if set["release_date"] && existing.ReleaseDate != "" {
 		incoming.ReleaseDate = existing.ReleaseDate
+	} else if set["year"] {
+		if y := yearPrefix4(existing.ReleaseDate); y != "" {
+			if len(strings.TrimSpace(incoming.ReleaseDate)) >= 4 {
+				incoming.ReleaseDate = y + strings.TrimSpace(incoming.ReleaseDate)[4:]
+			} else {
+				incoming.ReleaseDate = y
+			}
+		}
 	}
 	if set["number"] && existing.Number != "" {
 		incoming.Number = existing.Number
+		if existing.OriginalNumber != "" {
+			incoming.OriginalNumber = existing.OriginalNumber
+		}
 	}
+	if set["runtime"] && existing.Runtime > 0 {
+		incoming.Runtime = existing.Runtime
+	}
+	if set["score"] && existing.Score > 0 {
+		incoming.Score = existing.Score
+	}
+	if set["votes"] && existing.Votes > 0 {
+		incoming.Votes = existing.Votes
+	}
+	if set["homepage"] && existing.Homepage != "" {
+		incoming.Homepage = existing.Homepage
+	}
+	if set["trailer"] && existing.TrailerURL != "" {
+		incoming.TrailerURL = existing.TrailerURL
+	}
+	if set["cover"] {
+		if existing.CoverURL != "" {
+			incoming.CoverURL = existing.CoverURL
+		}
+		if existing.BigCoverURL != "" {
+			incoming.BigCoverURL = existing.BigCoverURL
+		}
+	}
+	if set["poster"] {
+		if existing.PosterURL != "" {
+			incoming.PosterURL = existing.PosterURL
+		}
+		if existing.HDPosterURL != "" {
+			incoming.HDPosterURL = existing.HDPosterURL
+		}
+	}
+	if set["thumb"] {
+		if existing.ThumbURL != "" {
+			incoming.ThumbURL = existing.ThumbURL
+		}
+		if existing.BigThumbURL != "" {
+			incoming.BigThumbURL = existing.BigThumbURL
+		}
+	}
+	if set["extra_fanart"] && len(existing.ExtraFanart) > 0 {
+		incoming.ExtraFanart = append([]string(nil), existing.ExtraFanart...)
+	}
+}
+
+func yearPrefix4(releaseDate string) string {
+	s := strings.TrimSpace(releaseDate)
+	if len(s) < 4 {
+		return ""
+	}
+	y := s[:4]
+	for i := 0; i < 4; i++ {
+		if y[i] < '0' || y[i] > '9' {
+			return ""
+		}
+	}
+	return y
 }

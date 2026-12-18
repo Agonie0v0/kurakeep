@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -619,5 +622,258 @@ func TestRuleParsing(t *testing.T) {
 	rs, _ := newRuleSet(map[string]string{"title": "tpl:{{maker}}", "maker": "tpl:{{title}}"}, movieFields)
 	if _, err := rs.eval(&evalCtx{raw: "{}"}); err == nil {
 		t.Error("cycle not detected")
+	}
+}
+
+type testGate struct{ hits atomic.Int32 }
+
+func (g *testGate) Acquire(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	g.hits.Add(1)
+	return func() {}, nil
+}
+
+func TestSandboxSSRFIsolationAndProxyPreflight(t *testing.T) {
+	// 1. Passing an external *http.Client must NOT bypass private IP blocking when AllowPrivateHosts is false.
+	var hits atomic.Int32
+	privSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"title":"leak"}`))
+	}))
+	defer privSrv.Close()
+
+	origLookup := lookupIP
+	t.Cleanup(func() { lookupIP = origLookup })
+	lookupIP = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}
+
+	u, _ := url.Parse(privSrv.URL)
+	// Point custom DialContext directly to privSrv while target URL pretends to be public domain resolving to 127.0.0.1.
+	unsafeClient := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, u.Host)
+			},
+		},
+	}
+	cfg := Config{
+		ID: "ext", Type: TypeJSONRule,
+		AllowedDomains: []string{"rebind.example.com"},
+		DetailURL:      "http://rebind.example.com/d/{{id}}",
+		Rules:          map[string]string{"title": "json:title"},
+	}
+	p, err := New(cfg, providers.Options{HTTP: unsafeClient})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := p.GetMovie(context.Background(), "1"); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("expected ErrNotAllowed for wrapped *http.Client DNS rebinding, got %v", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("private server was contacted %d times", hits.Load())
+	}
+
+	// 2. Proxy mode runs local DNS preflight before sending request to proxy (blocking 127.0.0.1/100.64.0.1/0.0.0.0).
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"title":"proxied-ok"}`))
+	}))
+	defer proxySrv.Close()
+
+	gate := &testGate{}
+	pProxy, err := New(cfg, providers.Options{ProxyURL: proxySrv.URL, Governor: gate})
+	if err != nil {
+		t.Fatalf("New with proxy: %v", err)
+	}
+	for _, blockedIP := range []string{"127.0.0.1", "10.0.0.5", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1"} {
+		lookupIP = func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr(blockedIP)}, nil
+		}
+		if _, err := pProxy.GetMovie(context.Background(), "1"); !errors.Is(err, ErrNotAllowed) {
+			t.Fatalf("proxy SSRF to %s expected ErrNotAllowed, got %v", blockedIP, err)
+		}
+	}
+	if proxyHits.Load() != 0 {
+		t.Fatalf("proxy received blocked requests (%d)", proxyHits.Load())
+	}
+
+	// 3. Public IP resolution passes proxy preflight and invokes Governor gate.
+	lookupIP = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	mv, err := pProxy.GetMovie(context.Background(), "1")
+	if err != nil || mv.Title != "proxied-ok" {
+		t.Fatalf("proxied public fetch failed: %v (%+v)", err, mv)
+	}
+	if gate.hits.Load() == 0 {
+		t.Fatal("expected Governor gate to be called")
+	}
+
+	// 4. Invalid proxy scheme must be rejected.
+	if _, err := New(cfg, providers.Options{ProxyURL: "ftp://127.0.0.1:21"}); err == nil {
+		t.Fatal("expected invalid proxy scheme to fail")
+	}
+}
+
+func TestScriptOOMPrevention(t *testing.T) {
+	srv := testServer(t)
+
+	// 1. replace() amplification beyond maxValueLen must fail before allocating.
+	src10k := strings.Repeat("a", 10000)
+	repl1k := strings.Repeat("b", 1000)
+	scriptReplace := fmt.Sprintf("let s = %q\nlet out = replace(s, \"a\", %q)\nset title = out\n", src10k, repl1k)
+	p := scriptProv(t, srv, scriptReplace, nil)
+	if _, err := p.GetMovie(context.Background(), "1"); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("replace OOM guard failed: %v", err)
+	}
+
+	// 2. join() with large separator beyond maxValueLen must fail before allocating.
+	sep10k := strings.Repeat("x", 10000)
+	items600 := strings.Repeat("a,", 600)
+	scriptJoin := fmt.Sprintf("let parts = split(%q, \",\")\nlet out = join(parts, %q)\nset title = out\n", items600, sep10k)
+	p = scriptProv(t, srv, scriptJoin, nil)
+	if _, err := p.GetMovie(context.Background(), "1"); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("join OOM guard failed: %v", err)
+	}
+
+	// 3. sAdd enforces single-field element cap (maxFieldValues=500) and total byte budget.
+	// Using split of 600 items added to actors in a single statement.
+	scriptAddCount := fmt.Sprintf("let parts = split(%q, \",\")\nadd actors = parts\n", items600)
+	p = scriptProv(t, srv, scriptAddCount, nil)
+	if _, err := p.GetMovie(context.Background(), "1"); err == nil || !strings.Contains(err.Error(), "value limit") {
+		t.Fatalf("sAdd count cap failed: %v", err)
+	}
+
+	// Repeated sAdd accumulating > maxMemBudget (64 MiB) across elements below per-value 4 MiB cap.
+	// Grow a 1 MiB string via 16 doublings (~2 MiB total budget), then add 70 times inside a loop.
+	scriptAddMem := "let chunk = \"0123456789abcdef\"\n" +
+		strings.Repeat("let chunk = chunk + chunk\n", 16) +
+		fmt.Sprintf("let xs = split(%q, \",\")\nforeach x in xs {\n  add extra_fanart = chunk\n}\nset title = \"ok\"\n",
+			strings.Repeat("1,", 70))
+	p = scriptProv(t, srv, scriptAddMem, nil)
+	if _, err := p.GetMovie(context.Background(), "1"); err == nil || !strings.Contains(err.Error(), "budget") {
+		t.Fatalf("sAdd memory budget guard failed: %v", err)
+	}
+}
+
+func TestScriptBudgetSplitURLEscapeSSetAndProxySSRF(t *testing.T) {
+	srv := testServer(t)
+
+	// 1. urlescape() reserves expanded size against maxMemBudget before allocating.
+	scriptEsc := "let chunk = \"<<<<<<<<\"\n" +
+		strings.Repeat("let chunk = chunk + chunk\n", 17) +
+		fmt.Sprintf("let xs = split(%q, \",\")\nforeach x in xs {\n  let u = urlescape(chunk)\n}\nset title = \"ok\"\n",
+			strings.Repeat("1,", 25))
+	p := scriptProv(t, srv, scriptEsc, nil)
+	if _, err := p.GetMovie(context.Background(), "1"); err == nil || !strings.Contains(err.Error(), "budget") {
+		t.Fatalf("urlescape memory budget guard failed: %v", err)
+	}
+
+	// 2. split() caps list length at maxListLen (5000) and reserves against maxMemBudget.
+	scriptSplitMem := "let half = \"0123456789abcdef\"\n" +
+		strings.Repeat("let half = half + half\n", 15) +
+		"let row = half + \",\" + half\n" +
+		fmt.Sprintf("let xs = split(%q, \",\")\nforeach x in xs {\n  let parts = split(row, \",\")\n}\nset title = \"ok\"\n",
+			strings.Repeat("1,", 70))
+	p = scriptProv(t, srv, scriptSplitMem, nil)
+	if _, err := p.GetMovie(context.Background(), "1"); err == nil || !strings.Contains(err.Error(), "budget") {
+		t.Fatalf("split memory budget guard failed: %v", err)
+	}
+
+	// 3. sSet enforces maxFieldValues (500) and memory budget.
+	items600 := strings.Repeat("a,", 600)
+	scriptSetCap := fmt.Sprintf("let parts = split(%q, \",\")\nset actors = parts\n", items600)
+	p = scriptProv(t, srv, scriptSetCap, nil)
+	if _, err := p.GetMovie(context.Background(), "1"); err == nil || !strings.Contains(err.Error(), "value limit") {
+		t.Fatalf("sSet maxFieldValues cap failed: %v", err)
+	}
+	scriptSetBudget := "let chunk = \"0123456789abcdef\"\n" +
+		strings.Repeat("let chunk = chunk + chunk\n", 16) +
+		fmt.Sprintf("let xs = split(%q, \",\")\nforeach x in xs {\n  set title = chunk\n}\n",
+			strings.Repeat("1,", 70))
+	p = scriptProv(t, srv, scriptSetBudget, nil)
+	if _, err := p.GetMovie(context.Background(), "1"); err == nil || !strings.Contains(err.Error(), "budget") {
+		t.Fatalf("sSet memory budget guard failed: %v", err)
+	}
+
+	// 4. Proxy DNS lookup error must fail closed without contacting proxy.
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		http.Error(w, "proxy should not be hit", http.StatusBadGateway)
+	}))
+	defer proxySrv.Close()
+
+	var lookupCalls atomic.Int32
+	origLookup := lookupIP
+	t.Cleanup(func() { lookupIP = origLookup })
+	lookupIP = func(_ context.Context, host string) ([]netip.Addr, error) {
+		lookupCalls.Add(1)
+		switch host {
+		case "api.public.example":
+			return nil, errors.New("dns lookup failed")
+		case "sub.example.com":
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		default:
+			return nil, fmt.Errorf("unexpected host %q", host)
+		}
+	}
+
+	provDNSFail, err := New(Config{
+		ID:             "proxy-dns-err",
+		Name:           "proxy-dns-err",
+		Type:           TypeJSONRule,
+		Enabled:        true,
+		AllowedDomains: []string{"api.public.example"},
+		SearchURL:      "https://api.public.example/s?q={{number}}",
+		DetailURL:      "https://api.public.example/d/{{id}}",
+		ResultsPath:    "items",
+		SearchRules:    map[string]string{"id": "json:id"},
+		Rules:          map[string]string{"title": "json:title"},
+	}, providers.Options{ProxyURL: proxySrv.URL})
+	if err != nil {
+		t.Fatalf("New proxy-dns-err: %v", err)
+	}
+	if _, err := provDNSFail.Search(context.Background(), providers.Query{Number: "ABC-123"}); err == nil {
+		t.Fatal("expected proxy DNS error to fail closed")
+	}
+	if lookupCalls.Load() < 1 || proxyHits.Load() != 0 {
+		t.Fatalf("proxy DNS fail-closed check failed: lookupCalls=%d proxyHits=%d", lookupCalls.Load(), proxyHits.Load())
+	}
+
+	// 5. allowPrivate: true must NOT allow a non-literal subdomain resolving to a private IP.
+	var privHits atomic.Int32
+	privSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		privHits.Add(1)
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	defer privSrv.Close()
+
+	provSubPriv, err := New(Config{
+		ID:                "sub-priv",
+		Name:              "sub-priv",
+		Type:              TypeJSONRule,
+		Enabled:           true,
+		AllowedDomains:    []string{"example.com"},
+		AllowPrivateHosts: true,
+		SearchURL:         "http://sub.example.com/s?q={{number}}",
+		DetailURL:         "http://sub.example.com/d/{{id}}",
+		ResultsPath:       "items",
+		SearchRules:       map[string]string{"id": "json:id"},
+		Rules:             map[string]string{"title": "json:title"},
+	}, providers.Options{ProxyURL: privSrv.URL})
+	if err != nil {
+		t.Fatalf("New sub-priv: %v", err)
+	}
+	if _, err := provSubPriv.Search(context.Background(), providers.Query{Number: "ABC-123"}); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("expected ErrNotAllowed for non-literal subdomain resolving to 127.0.0.1, got %v", err)
+	}
+	if privHits.Load() != 0 {
+		t.Fatalf("private server must not be reached via non-literal subdomain, got %d hits", privHits.Load())
 	}
 }

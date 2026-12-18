@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -293,4 +294,56 @@ func TestBlockedIP(t *testing.T) {
 	}
 	_ = color.White
 	_ = image.Pt
+}
+
+func TestNewDownloaderWithProxyAndSSRF(t *testing.T) {
+	imgBytes := pngBytes(t, 40, 40)
+	var sawProxyHit atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawProxyHit.Add(1)
+		if strings.Contains(r.URL.Path, "redirect-private") {
+			http.Redirect(w, r, "http://10.0.0.1/secret.png", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(imgBytes)
+	}))
+	defer proxySrv.Close()
+
+	origLookup := lookupArtworkIP
+	t.Cleanup(func() { lookupArtworkIP = origLookup })
+	lookupArtworkIP = func(_ context.Context, host string) ([]net.IPAddr, error) {
+		switch host {
+		case "cdn.public.example":
+			return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+		case "rebind.public.example":
+			return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
+		default:
+			return nil, fmt.Errorf("unknown host %s", host)
+		}
+	}
+
+	dl := NewDownloaderWithProxy(proxySrv.URL)
+	img, raw, err := dl.DownloadImage(context.Background(), "http://cdn.public.example/poster.png")
+	if err != nil || img == nil || len(raw) == 0 || sawProxyHit.Load() != 1 {
+		t.Fatalf("proxied public download failed: err=%v hits=%d", err, sawProxyHit.Load())
+	}
+
+	for _, bad := range []string{
+		"http://127.0.0.1/a.png",
+		"http://localhost/a.png",
+		"http://svc.internal/a.png",
+		"http://10.0.0.5/a.png",
+		"http://rebind.public.example/a.png",
+		"http://cdn.public.example/redirect-private",
+	} {
+		if _, _, err := dl.DownloadImage(context.Background(), bad); err == nil {
+			t.Errorf("proxied SSRF target %q should be rejected", bad)
+		}
+	}
+
+	badProxyDL := NewDownloaderWithProxy("ftp://127.0.0.1:21")
+	if _, _, err := badProxyDL.DownloadImage(context.Background(), "http://cdn.public.example/poster.png"); err == nil {
+		t.Fatal("invalid proxy scheme must fail closed")
+	}
 }

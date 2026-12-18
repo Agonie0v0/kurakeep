@@ -390,17 +390,19 @@ func TestAuthMiddlewareLoginLogoutAndPasswordChange(t *testing.T) {
 		}
 	}
 
-	// 2. /api/auth/me works unauthenticated, hides username, & shows default_password/default_credentials=true
+	// 2. /api/auth/me works unauthenticated, returning only {"authenticated": false} without leaking credential hints
 	resp, raw := env.doJSON(t, http.MethodGet, "/api/auth/me", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("auth/me status = %d", resp.StatusCode)
 	}
 	me := decodeAuthMap(t, raw)
-	if me["authenticated"] != false || me["default_password"] != true || me["default_credentials"] != true {
-		t.Fatalf("unexpected initial auth/me: %s", raw)
+	if me["authenticated"] != false || len(me) != 1 {
+		t.Fatalf("unexpected initial auth/me (must only return authenticated=false): %s", raw)
 	}
-	if _, leaked := me["username"]; leaked {
-		t.Fatalf("unauthenticated /api/auth/me leaked username: %s", raw)
+	for _, forbiddenKey := range []string{"username", "default_password", "default_credentials"} {
+		if _, leaked := me[forbiddenKey]; leaked {
+			t.Fatalf("unauthenticated /api/auth/me leaked %q: %s", forbiddenKey, raw)
+		}
 	}
 
 	// 3. Missing username, wrong username, or wrong password returns 401
@@ -545,11 +547,11 @@ func TestAuthUsernameUpdateFlowsAndValidation(t *testing.T) {
 		t.Fatalf("unexpected username-only update response: %s", raw)
 	}
 
-	// Logout and verify /api/auth/me does NOT leak custom username "kurator"
+	// Logout and verify /api/auth/me returns only {"authenticated": false} and old cookie is revoked
 	_, _ = env.doJSON(t, http.MethodPost, "/api/auth/logout", nil)
 	_, raw = env.doJSON(t, http.MethodGet, "/api/auth/me", nil)
 	me := decodeAuthMap(t, raw)
-	if me["authenticated"] != false || me["default_password"] != true || me["default_credentials"] != false {
+	if me["authenticated"] != false || len(me) != 1 {
 		t.Fatalf("unexpected unauth auth/me after username update: %s", raw)
 	}
 	if _, leaked := me["username"]; leaked || strings.Contains(string(raw), "kurator") {
@@ -579,6 +581,7 @@ func TestAuthUsernameUpdateFlowsAndValidation(t *testing.T) {
 		{"old_password": "kurakeep", "username": "bad\nuser"},
 		{"old_password": "kurakeep", "username": "   ", "new_password": "validpass1"},
 		{"old_password": "kurakeep", "username": "validname", "new_password": "123"},
+		{"old_password": "kurakeep", "username": "validname", "new_password": "1234567"},
 		{"old_password": "wrongpwd", "username": "validname", "new_password": "validpass1"},
 	}
 	for _, tc := range badUpdates {
@@ -1164,6 +1167,9 @@ func TestSandboxReviewHistoryExportDashboardSSEAndSPA(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/jpeg" || len(covBytes) < 100 {
 		t.Fatalf("GET /api/cover/%d unexpected: status=%d ct=%q len=%d", cnID, resp.StatusCode, resp.Header.Get("Content-Type"), len(covBytes))
 	}
+	if csp := resp.Header.Get("Content-Security-Policy"); csp != "default-src 'none'; sandbox" {
+		t.Fatalf("GET /api/cover/%d CSP = %q, want default-src 'none'; sandbox", cnID, csp)
+	}
 }
 
 func TestInboxEndpointsAndLifecycle(t *testing.T) {
@@ -1515,5 +1521,49 @@ func TestScraperImageSSRFAndFastFail(t *testing.T) {
 	resp, imgBytes := env.doJSON(t, http.MethodGet, imgPath, nil)
 	if resp.StatusCode != http.StatusOK || !bytes.Equal(imgBytes, []byte{0xFF, 0xD8, 0xFF, 0xD9}) {
 		t.Fatalf("healthy scraper image status=%d len=%d", resp.StatusCode, len(imgBytes))
+	}
+}
+
+func TestUpdateConfigCategoriesSyncsLibraryRootWatchSettings(t *testing.T) {
+	env := setupTestEnv(t, "secret")
+	env.login(t, "secret")
+
+	root := &db.LibraryRoot{
+		Name:             "日区库",
+		CategoryID:       "jav",
+		Backend:          config.BackendLocal,
+		RootKind:         "library",
+		RootPath:         "/library/jav",
+		WatchEnabled:     false,
+		WatchIntervalSec: 0,
+	}
+	if err := env.db.UpsertLibraryRoot(context.Background(), root); err != nil {
+		t.Fatalf("UpsertLibraryRoot: %v", err)
+	}
+
+	resp, raw := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
+		"categories": []map[string]any{
+			{
+				"id":                 "jav",
+				"name":               "日区",
+				"enabled":            true,
+				"pipeline":           "scrape",
+				"scraper":            "builtin",
+				"library_dir":        "/library/jav",
+				"watch_enabled":      true,
+				"watch_interval_sec": 180,
+			},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/config categories status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	updated, err := env.db.GetLibraryRoot(context.Background(), root.ID)
+	if err != nil {
+		t.Fatalf("GetLibraryRoot: %v", err)
+	}
+	if !updated.WatchEnabled || updated.WatchIntervalSec != 180 {
+		t.Fatalf("expected library_root watch synced to (true, 180), got (%v, %d)", updated.WatchEnabled, updated.WatchIntervalSec)
 	}
 }

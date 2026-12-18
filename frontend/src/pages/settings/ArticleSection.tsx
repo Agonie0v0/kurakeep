@@ -44,8 +44,16 @@ export function ArticleSection({ article, backend, categories, onChange, onPickD
   const rules = article?.rules ?? [];
   const root = articleRoot(inbox);
   const direct115 = backend === '115';
+  const localStorageMode = backend === 'local';
+  const backendLabel = direct115
+    ? '115 直连'
+    : localStorageMode
+      ? '本地目录'
+      : 'CloudDrive2';
+  const fallbackExampleRoot = localStorageMode ? '/Article' : exampleRoot;
   const error = articleConfigError(article);
-  const templateRoot = direct115 || !root || /[{}]/.test(root) ? exampleRoot : root;
+  const templateRoot =
+    direct115 || !root || /[{}]/.test(root) ? fallbackExampleRoot : root;
   const targets = categories.filter((cat) => cat.enabled && cat.id !== 'review');
   const setInbox = (value: string) => onChange({ inbox: value, rules });
   const setRules = (next: ArticleRule[]) => onChange({ inbox, rules: next });
@@ -89,12 +97,12 @@ export function ArticleSection({ article, backend, categories, onChange, onPickD
           <div className="article-heading">
             <h2><Inbox />专用收件箱</h2>
             <button type="button" className="article-connect" onClick={onConnect}>
-              <Cloud />{hasDrive ? direct115 ? '115 直连' : 'CloudDrive2' : '连接云盘'}<ArrowRight />
+              <Cloud />{hasDrive ? backendLabel : '连接云盘'}<ArrowRight />
             </button>
           </div>
           <div className="article-path">
             <TextInput id="cfg-article-inbox" aria-label="Article 专用收件箱" mono value={inbox}
-              placeholder={direct115 ? '115 目录 CID 或 /Article' : exampleRoot}
+              placeholder={direct115 ? '115 目录 CID 或 /Article' : fallbackExampleRoot}
               onChange={event => setInbox(event.target.value)} />
             <Button aria-label="选择 Article 专用收件箱" onClick={() => onPickDir('article.inbox', 'Article 专用收件箱', {
               initialRef: inbox, onSelected: setInbox,
@@ -110,7 +118,13 @@ export function ArticleSection({ article, backend, categories, onChange, onPickD
           <div className="article-template">
             <code className="mono" ref={templateRef}>{templateRoot}<span>{folderPattern}</span></code>
           </div>
-          <p>{direct115 ? '用 CloudDrive 的实际挂载路径替换示例前缀，并保留两个变量。' : '粘贴到「下载器设置 → CloudDrive → 保存目录」，再在规则管理中选用。'}</p>
+          <p>
+            {localStorageMode
+              ? '使用本地根目录下的保存路径模板，并保留两个变量。'
+              : direct115
+                ? '用 CloudDrive 的实际挂载路径替换示例前缀，并保留两个变量。'
+                : '粘贴到「下载器设置 → CloudDrive → 保存目录」，再在规则管理中选用。'}
+          </p>
         </div>
       </section>
       <div className="article-workspace">

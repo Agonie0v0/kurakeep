@@ -23,36 +23,42 @@ var ErrNoContentIdentity = errors.New("文件无法通过内容哈希确认身�
 
 // MoveEntry records one completed storage move for recovery, rollback and restore.
 type MoveEntry struct {
-	Kind        string `json:"kind"`                  // video | asset
-	Action      string `json:"action"`                // recycle | install | restore_aside | restore
-	Name        string `json:"name"`                  // file name
-	OrigPath    string `json:"orig_path"`             // path before move
-	OrigDir     string `json:"orig_dir"`              // parent directory before move
-	OrigFileID  string `json:"orig_file_id"`          // file ID before move
-	DestPath    string `json:"dest_path"`             // path after move
-	DestDir     string `json:"dest_dir"`              // destination directory path
-	DestDirID   string `json:"dest_dir_id,omitempty"` // destination directory ID
-	MovedID     string `json:"moved_id"`              // file ID after move
-	Size        int64  `json:"size,omitempty"`
-	Mtime       int64  `json:"mtime,omitempty"`
-	Fingerprint string `json:"fingerprint,omitempty"`
+	Kind            string `json:"kind"`                          // video | asset
+	Action          string `json:"action"`                        // recycle | install | restore_aside | restore
+	Name            string `json:"name"`                          // final file name at destination
+	OrigName        string `json:"orig_name,omitempty"`           // pre-rename file name if renamed on install
+	OrigPath        string `json:"orig_path"`                     // path before move
+	OrigDir         string `json:"orig_dir"`                      // parent directory before move
+	OrigParentDirID string `json:"orig_parent_dir_id,omitempty"`  // parent directory ID before move
+	OrigFileID      string `json:"orig_file_id"`                  // file ID before move
+	DestPath        string `json:"dest_path"`                     // path after move
+	DestDir         string `json:"dest_dir"`                      // destination directory path
+	DestDirID       string `json:"dest_dir_id,omitempty"`         // destination directory ID
+	MovedID         string `json:"moved_id"`                      // file ID after move
+	Size            int64  `json:"size,omitempty"`
+	Mtime           int64  `json:"mtime,omitempty"`
+	Fingerprint     string `json:"fingerprint,omitempty"`
 }
 
 // Manifest is serialized as JSON into db.ReplacementRecord.Reason for full recovery.
 type Manifest struct {
-	StorageScope string      `json:"storage_scope"`
-	MediaItemID  int64       `json:"media_item_id"`
-	LibraryRoot  string      `json:"library_root,omitempty"`
-	RecycleRoot  string      `json:"recycle_root"`
-	Version      int         `json:"version"`
-	Number       string      `json:"number"`
-	Summary      string      `json:"summary"`
-	RecycleDir   string      `json:"recycle_dir"`
-	TargetDir    string      `json:"target_dir"`
-	Reasons      []string    `json:"reasons,omitempty"`
-	Warnings     []string    `json:"warnings,omitempty"`
-	Moves        []MoveEntry `json:"moves"`
-	KeptAssets   []string    `json:"kept_assets,omitempty"`
+	StorageScope  string      `json:"storage_scope"`
+	MediaItemID   int64       `json:"media_item_id"`
+	LibraryRoot   string      `json:"library_root,omitempty"`
+	LibraryRootID string      `json:"library_root_id,omitempty"`
+	RecycleRoot   string      `json:"recycle_root"`
+	RecycleRootID string      `json:"recycle_root_id,omitempty"`
+	RecycleDirID  string      `json:"recycle_dir_id,omitempty"`
+	Version       int         `json:"version"`
+	Number        string      `json:"number"`
+	Summary       string      `json:"summary"`
+	RecycleDir    string      `json:"recycle_dir"`
+	TargetDir     string      `json:"target_dir"`
+	TargetDirID   string      `json:"target_dir_id,omitempty"`
+	Reasons       []string    `json:"reasons,omitempty"`
+	Warnings      []string    `json:"warnings,omitempty"`
+	Moves         []MoveEntry `json:"moves"`
+	KeptAssets    []string    `json:"kept_assets,omitempty"`
 	// PreviousMedia snapshots media_items/media_files before the replacement so Restore can revert the index.
 	PreviousMedia *MediaSnapshot `json:"previous_media,omitempty"`
 }
@@ -184,25 +190,47 @@ func (s *Service) Execute(ctx context.Context, plan *Plan, mediaItemID int64) (*
 	}
 	for idx, id := range verifiedKeep {
 		keepSteps[idx].FileID = id.ID
+		keepSteps[idx].StorageFileID = id.ID
 		keepSteps[idx].Size = id.Size
 		keepSteps[idx].Mtime = id.Mtime
 		keepSteps[idx].Fingerprint = id.Fingerprint
 	}
 	if plan.RequireContentIdentity {
+		isLocal := isOSPathResolverClient(s.client)
+		checkRemoteStep := func(st Step, id fileIdentity, requirePlannedMatch bool) error {
+			if storage.IsContentHash(st.Fingerprint) && storage.IsContentHash(id.Fingerprint) && id.Fingerprint == st.Fingerprint {
+				return nil
+			}
+			if isLocal {
+				return fmt.Errorf("%w: %s", ErrNoContentIdentity, st.FromPath)
+			}
+			if id.ID == "" || id.Size <= 0 || id.Mtime <= 0 {
+				return fmt.Errorf("%w: %s", ErrNoContentIdentity, st.FromPath)
+			}
+			if requirePlannedMatch {
+				expID := firstNonEmpty(st.StorageFileID, st.FileID)
+				if (expID != "" && id.ID != expID) || st.Size <= 0 || st.Mtime <= 0 || id.Size != st.Size || id.Mtime != st.Mtime {
+					return fmt.Errorf("%w: %s", ErrNoContentIdentity, st.FromPath)
+				}
+			}
+			if isRemoteDigest(st.Fingerprint) && id.Fingerprint != "" && id.Fingerprint != st.Fingerprint {
+				return fmt.Errorf("%w: %s", ErrNoContentIdentity, st.FromPath)
+			}
+			return nil
+		}
 		for i, st := range recycleSteps {
-			id := verifiedRecycle[i]
-			if !storage.IsContentHash(st.Fingerprint) || !storage.IsContentHash(id.Fingerprint) || id.Fingerprint != st.Fingerprint {
-				return nil, fmt.Errorf("%w: %s", ErrNoContentIdentity, st.FromPath)
+			if err := checkRemoteStep(st, verifiedRecycle[i], true); err != nil {
+				return nil, err
 			}
 		}
 		for i, st := range installSteps {
-			if !storage.IsContentHash(verifiedInstall[i].Fingerprint) {
-				return nil, fmt.Errorf("%w: %s", ErrNoContentIdentity, st.FromPath)
+			if err := checkRemoteStep(st, verifiedInstall[i], false); err != nil {
+				return nil, err
 			}
 		}
 		for idx, id := range verifiedKeep {
-			if !storage.IsContentHash(id.Fingerprint) {
-				return nil, fmt.Errorf("%w: %s", ErrNoContentIdentity, keepSteps[idx].FromPath)
+			if err := checkRemoteStep(keepSteps[idx], id, true); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -210,7 +238,7 @@ func (s *Service) Execute(ctx context.Context, plan *Plan, mediaItemID int64) (*
 
 	now := nowFunc().UTC()
 	recycleRoot := plan.RecycleRoot
-	runDir, runDirID, err := s.createRunRecycleDir(ctx, recycleRoot, firstNonEmpty(plan.Number, plan.Existing.Number, "work"), now)
+	runDir, runDirID, recycleRootID, err := s.createRunRecycleDirWithPlan(ctx, plan, firstNonEmpty(plan.Number, plan.Existing.Number, "work"), now)
 	if err != nil {
 		return nil, fmt.Errorf("创建回收目录失败: %w", err)
 	}
@@ -232,9 +260,14 @@ func (s *Service) Execute(ctx context.Context, plan *Plan, mediaItemID int64) (*
 		nameKey := strings.ToLower(st.Name)
 		if usedRecycleNames[nameKey] {
 			dupSeq++
-			destDir = joinStoragePath(runDir, fmt.Sprintf("dup_%d", dupSeq))
+			dupName := fmt.Sprintf("dup_%d", dupSeq)
+			destDir = joinStoragePath(runDir, dupName)
 			var derr error
-			destDirID, derr = ensureDirPath(ctx, s.client, destDir, s.Pacer)
+			if !isPathBasedClient(s.client) && runDirID != "" {
+				destDirID, derr = storage.EnsureDir(ctx, s.client, runDirID, dupName, s.Pacer)
+			} else {
+				destDirID, derr = ensureDirPath(ctx, s.client, destDir, s.Pacer)
+			}
 			if derr != nil {
 				return failWithRollback("创建去重回收子目录失败", derr)
 			}
@@ -242,32 +275,86 @@ func (s *Service) Execute(ctx context.Context, plan *Plan, mediaItemID int64) (*
 		usedRecycleNames[nameKey] = true
 
 		idInfo := verifiedRecycle[i]
-		mv, merr := s.moveFileWithIdentity(ctx, st.Kind, ActionRecycle, st.FromPath, idInfo.ID, destDir, destDirID, idInfo)
+		origParent := firstNonEmpty(st.ParentDirID, plan.Existing.DirID)
+		mv, merr := s.moveFileWithIdentity(ctx, st.Kind, ActionRecycle, st.FromPath, firstNonEmpty(st.StorageFileID, idInfo.ID), origParent, destDir, destDirID, idInfo)
 		if merr != nil {
 			return failWithRollback(fmt.Sprintf("回收旧文件失败 (%s)", st.Name), merr)
 		}
 		performed = append(performed, mv)
 	}
 
-	var libraryDirID string
+	libraryDirID := plan.TargetDirID
+	if libraryDirID == "" {
+		libraryDirID = plan.Existing.DirID
+	}
 	for i, st := range installSteps {
 		targetDir := cleanPath(st.ToDir)
 		if targetDir == "" {
 			targetDir = plan.Existing.Dir
 		}
-		targetDirID, derr := ensureDirPath(ctx, s.client, targetDir, s.Pacer)
-		if derr != nil {
-			return failWithRollback(fmt.Sprintf("准备目标目录失败 (%s)", targetDir), derr)
+		targetDirID := ""
+		if pathKey(targetDir) == pathKey(plan.Existing.Dir) {
+			targetDirID = firstNonEmpty(st.ToDirID, libraryDirID)
+		}
+		if targetDirID != "" {
+			if _, lerr := s.client.ListDir(ctx, targetDirID); lerr != nil {
+				targetDirID = ""
+			}
+		}
+		if targetDirID == "" {
+			var derr error
+			targetDirID, derr = ensureDirPath(ctx, s.client, targetDir, s.Pacer)
+			if derr != nil {
+				return failWithRollback(fmt.Sprintf("准备目标目录失败 (%s)", targetDir), derr)
+			}
 		}
 		if pathKey(targetDir) == pathKey(plan.Existing.Dir) {
 			libraryDirID = targetDirID
 		}
 		idInfo := verifiedInstall[i]
-		mv, merr := s.moveFileWithIdentity(ctx, st.Kind, ActionInstall, st.FromPath, idInfo.ID, targetDir, targetDirID, idInfo)
-		if merr != nil {
-			return failWithRollback(fmt.Sprintf("移入新文件失败 (%s)", st.Name), merr)
+		origParent := firstNonEmpty(st.ParentDirID, plan.Incoming.DirID)
+		sameDirOnlyRename := strings.TrimSpace(st.TargetName) != "" &&
+			((origParent != "" && origParent == targetDirID) || pathKey(path.Dir(st.FromPath)) == pathKey(targetDir))
+		var mv MoveEntry
+		var merr error
+		if sameDirOnlyRename {
+			srcID := firstNonEmpty(st.StorageFileID, idInfo.ID, st.FromPath)
+			mv = MoveEntry{
+				Kind:            st.Kind,
+				Action:          ActionInstall,
+				Name:            path.Base(cleanPath(st.FromPath)),
+				OrigPath:        cleanPath(st.FromPath),
+				OrigDir:         targetDir,
+				OrigParentDirID: origParent,
+				OrigFileID:      srcID,
+				DestPath:        cleanPath(st.FromPath),
+				DestDir:         targetDir,
+				DestDirID:       targetDirID,
+				MovedID:         srcID,
+				Size:            idInfo.Size,
+				Mtime:           idInfo.Mtime,
+				Fingerprint:     idInfo.Fingerprint,
+			}
+		} else {
+			mv, merr = s.moveFileWithIdentity(ctx, st.Kind, ActionInstall, st.FromPath, firstNonEmpty(st.StorageFileID, idInfo.ID), origParent, targetDir, targetDirID, idInfo)
+			if merr != nil {
+				return failWithRollback(fmt.Sprintf("移入新文件失败 (%s)", st.Name), merr)
+			}
 		}
 		performed = append(performed, mv)
+		if targetName := strings.TrimSpace(st.TargetName); targetName != "" && targetName != mv.Name {
+			if err := s.Pacer.Act(ctx, "洗版重命名: "+targetName); err != nil {
+				return failWithRollback(fmt.Sprintf("重命名新文件失败 (%s -> %s)", mv.Name, targetName), err)
+			}
+			if rerr := s.client.Rename(ctx, mv.MovedID, targetName, nil); rerr != nil {
+				return failWithRollback(fmt.Sprintf("重命名新文件失败 (%s -> %s)", mv.Name, targetName), rerr)
+			}
+			last := &performed[len(performed)-1]
+			last.OrigName = last.Name
+			last.Name = targetName
+			last.DestPath = joinStoragePath(last.DestDir, targetName)
+			last.MovedID = movedFileID(s.client, last.MovedID, last.DestPath)
+		}
 	}
 
 	manifest := Manifest{
@@ -275,11 +362,15 @@ func (s *Service) Execute(ctx context.Context, plan *Plan, mediaItemID int64) (*
 		StorageScope:  plan.StorageScope,
 		MediaItemID:   mediaItemID,
 		LibraryRoot:   plan.LibraryRoot,
+		LibraryRootID: plan.LibraryRootID,
 		RecycleRoot:   recycleRoot,
+		RecycleRootID: recycleRootID,
+		RecycleDirID:  runDirID,
 		Number:        plan.Number,
 		Summary:       strings.Join(plan.Reasons, "; "),
 		RecycleDir:    runDir,
 		TargetDir:     plan.Existing.Dir,
+		TargetDirID:   libraryDirID,
 		Reasons:       plan.Reasons,
 		Warnings:      plan.Warnings,
 		Moves:         performed,
@@ -420,18 +511,26 @@ func (s *Service) Restore(ctx context.Context, recordID int64) (*RestoreResult, 
 	// Move verified installed new-version files aside to recycle first so they don't occupy the target paths.
 	for i, m := range installMoves {
 		idInfo := verifiedInstallEntries[i]
+		asideSub := "restored_aside"
 		targetAsideDir := asideBase
 		if usedAsideNames[strings.ToLower(m.Name)] {
 			asideIdx++
-			targetAsideDir = joinStoragePath(recycleBase, fmt.Sprintf("restored_aside_%d", asideIdx))
+			asideSub = fmt.Sprintf("restored_aside_%d", asideIdx)
+			targetAsideDir = joinStoragePath(recycleBase, asideSub)
 		}
-		targetAsideDirID, serr := ensureFreeAsideDir(ctx, s.client, targetAsideDir, m.Name, s.Pacer)
+		var targetAsideDirID string
+		var serr error
+		if !isPathBasedClient(s.client) && manifest.RecycleDirID != "" {
+			targetAsideDirID, targetAsideDir, serr = ensureFreeAsideSubDir(ctx, s.client, manifest.RecycleDirID, recycleBase, asideSub, m.Name, s.Pacer)
+		} else {
+			targetAsideDirID, targetAsideDir, serr = ensureFreeAsideDir(ctx, s.client, targetAsideDir, m.Name, s.Pacer)
+		}
 		if serr != nil {
 			return failWithRollback("创建恢复暂存目录失败", serr)
 		}
 		usedAsideNames[strings.ToLower(m.Name)] = true
 
-		mv, merr := s.moveFileWithIdentity(ctx, m.Kind, "restore_aside", m.DestPath, idInfo.ID, targetAsideDir, targetAsideDirID, idInfo)
+		mv, merr := s.moveFileWithIdentity(ctx, m.Kind, "restore_aside", m.DestPath, idInfo.ID, firstNonEmpty(m.DestDirID, manifest.TargetDirID), targetAsideDir, targetAsideDirID, idInfo)
 		if merr != nil {
 			return failWithRollback(fmt.Sprintf("移开新版本文件失败 (%s)", m.Name), merr)
 		}
@@ -441,12 +540,21 @@ func (s *Service) Restore(ctx context.Context, recordID int64) (*RestoreResult, 
 
 	var restoredMoves []MoveEntry
 	for i, m := range recycleMoves {
-		origDirID, derr := ensureDirPath(ctx, s.client, m.OrigDir, s.Pacer)
-		if derr != nil {
-			return failWithRollback(fmt.Sprintf("准备恢复目标目录失败 (%s)", m.OrigDir), derr)
+		origDirID := strings.TrimSpace(m.OrigParentDirID)
+		if origDirID != "" {
+			if _, lerr := s.client.ListDir(ctx, origDirID); lerr != nil {
+				origDirID = ""
+			}
+		}
+		if origDirID == "" {
+			var derr error
+			origDirID, derr = ensureDirPath(ctx, s.client, m.OrigDir, s.Pacer)
+			if derr != nil {
+				return failWithRollback(fmt.Sprintf("准备恢复目标目录失败 (%s)", m.OrigDir), derr)
+			}
 		}
 		idInfo := verifiedRecycleEntries[i]
-		mv, merr := s.moveFileWithIdentity(ctx, m.Kind, "restore", m.DestPath, idInfo.ID, m.OrigDir, origDirID, idInfo)
+		mv, merr := s.moveFileWithIdentity(ctx, m.Kind, "restore", m.DestPath, idInfo.ID, m.DestDirID, m.OrigDir, origDirID, idInfo)
 		if merr != nil {
 			return failWithRollback(fmt.Sprintf("恢复原文件失败 (%s)", m.Name), merr)
 		}
@@ -474,11 +582,7 @@ func (s *Service) Restore(ctx context.Context, recordID int64) (*RestoreResult, 
 
 // --- storage move & rollback helpers ---
 
-func (s *Service) moveFile(ctx context.Context, kind, action, fromPath, fileID, destDirPath, destDirID string) (MoveEntry, error) {
-	return s.moveFileWithIdentity(ctx, kind, action, fromPath, fileID, destDirPath, destDirID, fileIdentity{})
-}
-
-func (s *Service) moveFileWithIdentity(ctx context.Context, kind, action, fromPath, fileID, destDirPath, destDirID string, idInfo fileIdentity) (MoveEntry, error) {
+func (s *Service) moveFileWithIdentity(ctx context.Context, kind, action, fromPath, fileID, origParentDirID, destDirPath, destDirID string, idInfo fileIdentity) (MoveEntry, error) {
 	fromPath = cleanPath(fromPath)
 	destDirPath = cleanPath(destDirPath)
 	name := path.Base(fromPath)
@@ -492,7 +596,7 @@ func (s *Service) moveFileWithIdentity(ctx context.Context, kind, action, fromPa
 		return MoveEntry{}, errors.New("洗版预演不能执行移动")
 	}
 	if idInfo.ID != "" {
-		ent, ok := s.lookupLiveStepEntry(ctx, make(map[string][]storage.Entry), fromPath, fileID, path.Dir(fromPath))
+		ent, ok := s.lookupLiveStepEntry(ctx, make(map[string][]storage.Entry), fromPath, fileID, origParentDirID, path.Dir(fromPath), "")
 		if !ok || ent.ID != idInfo.ID {
 			return MoveEntry{}, fmt.Errorf("移动前目标已变化: %s", fromPath)
 		}
@@ -505,20 +609,25 @@ func (s *Service) moveFileWithIdentity(ctx context.Context, kind, action, fromPa
 	}
 	destPath := joinStoragePath(destDirPath, name)
 	movedID := movedFileID(s.client, fileID, destPath)
+	origDir := path.Dir(fromPath)
+	if origDir == "." {
+		origDir = ""
+	}
 	return MoveEntry{
-		Kind:        kind,
-		Action:      action,
-		Name:        name,
-		OrigPath:    fromPath,
-		OrigDir:     path.Dir(fromPath),
-		OrigFileID:  fileID,
-		DestPath:    destPath,
-		DestDir:     destDirPath,
-		DestDirID:   destDirID,
-		MovedID:     movedID,
-		Size:        idInfo.Size,
-		Mtime:       idInfo.Mtime,
-		Fingerprint: idInfo.Fingerprint,
+		Kind:            kind,
+		Action:          action,
+		Name:            name,
+		OrigPath:        fromPath,
+		OrigDir:         origDir,
+		OrigParentDirID: origParentDirID,
+		OrigFileID:      fileID,
+		DestPath:        destPath,
+		DestDir:         destDirPath,
+		DestDirID:       destDirID,
+		MovedID:         movedID,
+		Size:            idInfo.Size,
+		Mtime:           idInfo.Mtime,
+		Fingerprint:     idInfo.Fingerprint,
 	}, nil
 }
 
@@ -558,8 +667,8 @@ func (s *Service) verifyExecuteSteps(ctx context.Context, plan *Plan, recycleSte
 	}
 
 	dirCache := make(map[string][]storage.Entry)
-	verifyStep := func(st Step, versionDir string, isExistingAsset bool) (fileIdentity, error) {
-		ent, ok := s.lookupLiveStepEntry(ctx, dirCache, st.FromPath, st.FileID, versionDir)
+	verifyStep := func(st Step, versionDir, versionDirID string, isExistingAsset bool) (fileIdentity, error) {
+		ent, ok := s.lookupLiveStepEntry(ctx, dirCache, st.FromPath, firstNonEmpty(st.StorageFileID, st.FileID), st.ParentDirID, versionDir, versionDirID)
 		if !ok {
 			return fileIdentity{}, fmt.Errorf("执行前校验失败，文件不存在或ID已失效: %s", st.FromPath)
 		}
@@ -618,7 +727,7 @@ func (s *Service) verifyExecuteSteps(ctx context.Context, plan *Plan, recycleSte
 
 	verifiedRecycle := make([]fileIdentity, len(recycleSteps))
 	for i, st := range recycleSteps {
-		idInfo, err := verifyStep(st, plan.Existing.Dir, st.Kind == KindAsset)
+		idInfo, err := verifyStep(st, plan.Existing.Dir, plan.Existing.DirID, st.Kind == KindAsset)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -626,7 +735,7 @@ func (s *Service) verifyExecuteSteps(ctx context.Context, plan *Plan, recycleSte
 	}
 	verifiedInstall := make([]fileIdentity, len(installSteps))
 	for i, st := range installSteps {
-		idInfo, err := verifyStep(st, plan.Incoming.Dir, false)
+		idInfo, err := verifyStep(st, plan.Incoming.Dir, plan.Incoming.DirID, false)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -639,7 +748,7 @@ func (s *Service) verifyExecuteSteps(ctx context.Context, plan *Plan, recycleSte
 		if !isIncomingVideo && !isIncomingAsset {
 			continue
 		}
-		idInfo, err := verifyStep(st, firstNonEmpty(plan.Incoming.Dir, plan.Existing.Dir), false)
+		idInfo, err := verifyStep(st, firstNonEmpty(plan.Incoming.Dir, plan.Existing.Dir), firstNonEmpty(plan.Incoming.DirID, plan.Existing.DirID), false)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -648,42 +757,8 @@ func (s *Service) verifyExecuteSteps(ctx context.Context, plan *Plan, recycleSte
 	return verifiedRecycle, verifiedInstall, verifiedKeep, nil
 }
 
-func (s *Service) lookupLiveStepEntry(ctx context.Context, dirCache map[string][]storage.Entry, filePath, fileID, versionDir string) (storage.Entry, bool) {
-	parentDir := cleanPath(path.Dir(filePath))
-	if parentDir == "" {
-		parentDir = cleanPath(versionDir)
-	}
-	if parentDir == "" {
-		return storage.Entry{}, false
-	}
-	entries, ok := dirCache[parentDir]
-	if !ok {
-		dirID, err := s.client.ResolveDir(ctx, parentDir)
-		if err != nil {
-			dirCache[parentDir] = nil
-			return storage.Entry{}, false
-		}
-		listed, lerr := s.client.ListDir(ctx, dirID)
-		if lerr != nil {
-			dirCache[parentDir] = nil
-			return storage.Entry{}, false
-		}
-		entries = listed
-		dirCache[parentDir] = entries
-	}
-	if len(entries) == 0 {
-		return storage.Entry{}, false
-	}
-	if fileID != "" {
-		if ent, found := findEntryStrict(entries, fileID, ""); found {
-			return ent, true
-		}
-		if isPathBasedClient(s.client) {
-			return findEntryStrict(entries, filePath, "")
-		}
-		return storage.Entry{}, false
-	}
-	return findEntryStrict(entries, "", path.Base(filePath))
+func (s *Service) lookupLiveStepEntry(ctx context.Context, dirCache map[string][]storage.Entry, filePath, fileID, parentDirID, versionDir, versionDirID string) (storage.Entry, bool) {
+	return s.lookupLiveEntry(ctx, dirCache, filePath, fileID, parentDirID, versionDir, versionDirID)
 }
 
 func (s *Service) verifyRestoreEntries(ctx context.Context, installMoves, recycleMoves []MoveEntry) ([]fileIdentity, []fileIdentity, error) {
@@ -801,9 +876,16 @@ func (s *Service) verifyLiveEntryIdentity(ctx context.Context, ent storage.Entry
 		if legacy := legacyQuickFingerprint(ctx, s.client, ent.ID, ent.Size); legacy == "" || legacy != expFP {
 			return "", fmt.Errorf("文件内容指纹与记录不一致 (%s)", label)
 		}
+	case isRemoteDigest(expFP):
+		if got := remoteDigest(ctx, s.client, ent.ID); got != "" && got != strings.ToLower(strings.TrimSpace(expFP)) {
+			return "", fmt.Errorf("远端文件内容摘要与记录不一致 (%s)", label)
+		}
 	}
-	// Anything else (empty, or a work dedup key such as "jav:ssis-001") is not a file identity and is ignored.
-	return contentHashOrEmpty(ctx, s.client, ent.ID), nil
+	// On local OSPathResolver backends return SHA-256; on remote backends return optional backend digest if exposed.
+	if fp := contentHashOrEmpty(ctx, s.client, ent.ID); fp != "" {
+		return fp, nil
+	}
+	return remoteDigest(ctx, s.client, ent.ID), nil
 }
 
 func (s *Service) rollbackMoves(ctx context.Context, performed []MoveEntry) error {
@@ -816,12 +898,21 @@ func (s *Service) rollbackMoves(ctx context.Context, performed []MoveEntry) erro
 	var errs []error
 	for i := len(performed) - 1; i >= 0; i-- {
 		m := performed[i]
-		origDirID, err := ensureDirPath(rbCtx, s.client, m.OrigDir, nil)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("rollback dir %s: %w", m.OrigDir, err))
-			continue
+		origDirID := strings.TrimSpace(m.OrigParentDirID)
+		if origDirID != "" {
+			if _, lerr := s.client.ListDir(rbCtx, origDirID); lerr != nil {
+				origDirID = ""
+			}
 		}
-		live, ok := s.lookupLiveStepEntry(rbCtx, make(map[string][]storage.Entry), m.DestPath, m.MovedID, m.DestDir)
+		if origDirID == "" {
+			var err error
+			origDirID, err = ensureDirPath(rbCtx, s.client, m.OrigDir, nil)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("rollback dir %s: %w", m.OrigDir, err))
+				continue
+			}
+		}
+		live, ok := s.lookupLiveStepEntry(rbCtx, make(map[string][]storage.Entry), m.DestPath, m.MovedID, m.DestDirID, m.DestDir, m.DestDirID)
 		if !ok || live.ID != m.MovedID {
 			errs = append(errs, fmt.Errorf("补偿移动时文件已变更: %s", m.DestPath))
 			continue
@@ -830,18 +921,106 @@ func (s *Service) rollbackMoves(ctx context.Context, performed []MoveEntry) erro
 			errs = append(errs, err)
 			continue
 		}
-		if err := s.client.Move(rbCtx, m.MovedID, origDirID, nil); err != nil {
-			errs = append(errs, fmt.Errorf("rollback move %s -> %s: %w", m.MovedID, m.OrigDir, err))
+		targetMoveID := m.MovedID
+		if m.OrigParentDirID == "" || m.OrigParentDirID != m.DestDirID {
+			if err := s.client.Move(rbCtx, targetMoveID, origDirID, nil); err != nil {
+				errs = append(errs, fmt.Errorf("rollback move %s -> %s: %w", targetMoveID, m.OrigDir, err))
+				continue
+			}
+		}
+		if m.OrigName != "" && m.OrigName != m.Name {
+			movedBackID := movedFileID(s.client, targetMoveID, joinStoragePath(m.OrigDir, m.Name))
+			if err := s.client.Rename(rbCtx, movedBackID, m.OrigName, nil); err != nil {
+				errs = append(errs, fmt.Errorf("rollback rename %s -> %s: %w", movedBackID, m.OrigName, err))
+			}
 		}
 	}
 	return errors.Join(errs...)
 }
 
 func (s *Service) createRunRecycleDir(ctx context.Context, recycleRoot, number string, now time.Time) (dirPath, dirID string, err error) {
+	dirPath, dirID, _, err = s.createRunRecycleDirWithPlan(ctx, nil, number, now, recycleRoot)
+	return dirPath, dirID, err
+}
+
+func (s *Service) createRunRecycleDirWithPlan(ctx context.Context, plan *Plan, number string, now time.Time, overrideRoot ...string) (dirPath, dirID, recycleRootID string, err error) {
+	recycleRoot := ""
+	if len(overrideRoot) > 0 {
+		recycleRoot = overrideRoot[0]
+	}
+	if plan != nil && recycleRoot == "" {
+		recycleRoot = plan.RecycleRoot
+	}
 	base := fmt.Sprintf("%s_%s", now.Format("20060102T150405Z"), sanitizeDirName(number))
+
+	// For non-path backends (e.g. 115 numeric CIDs), avoid path.Dir/EnsureDir on "/<cid>/.kurakeep_recycle"
+	// and create directly via EnsureDir under LibraryRootID / RecycleRootID.
+	if !isPathBasedClient(s.client) && plan != nil {
+		baseRootID := strings.TrimSpace(firstNonEmpty(plan.RecycleRootID, plan.LibraryRootID, plan.Existing.LibraryRootID))
+		if baseRootID == "" && isAllDigits(cleanPath(plan.LibraryRoot)) {
+			baseRootID = cleanPath(plan.LibraryRoot)
+		}
+		if baseRootID != "" {
+			if plan.RecycleRootID != "" {
+				recycleRootID = plan.RecycleRootID
+			} else {
+				relDir := cleanPath(s.cfg.RecycleDir)
+				if relDir == "" {
+					relDir = ".kurakeep_recycle"
+				}
+				if strings.HasPrefix(relDir, "/") || isAllDigits(relDir) {
+					rID, rErr := ensureDirPath(ctx, s.client, relDir, s.Pacer)
+					if rErr != nil {
+						return "", "", "", rErr
+					}
+					recycleRootID = rID
+				} else {
+					rID, rErr := storage.EnsureDir(ctx, s.client, baseRootID, relDir, s.Pacer)
+					if rErr != nil {
+						return "", "", "", rErr
+					}
+					recycleRootID = rID
+				}
+			}
+			existing, lerr := s.client.ListDir(ctx, recycleRootID)
+			if lerr != nil {
+				return "", "", "", lerr
+			}
+			usedNames := make(map[string]bool, len(existing))
+			for _, e := range existing {
+				if e.IsDir {
+					usedNames[strings.ToLower(e.Name)] = true
+				}
+			}
+			rootDisplay := cleanPath(recycleRoot)
+			if rootDisplay == "" {
+				rootDisplay = recycleRootID
+			}
+			for i := 0; i < 100; i++ {
+				name := base
+				if i > 0 {
+					name = fmt.Sprintf("%s_%d", base, i)
+				}
+				if usedNames[strings.ToLower(name)] {
+					continue
+				}
+				id, merr := s.client.Mkdir(ctx, recycleRootID, name, s.Pacer)
+				if merr != nil {
+					return "", "", "", merr
+				}
+				return joinStoragePath(rootDisplay, name), id, recycleRootID, nil
+			}
+			return "", "", "", fmt.Errorf("无法在 %s 下生成唯一回收目录", recycleRoot)
+		}
+	}
+
 	rootNorm, err := normalizeStorageDirPath(ctx, s.client, recycleRoot)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
+	}
+	rRootID, err := ensureDirPath(ctx, s.client, rootNorm, s.Pacer)
+	if err != nil {
+		return "", "", "", err
 	}
 	for i := 0; i < 100; i++ {
 		name := base
@@ -851,17 +1030,17 @@ func (s *Service) createRunRecycleDir(ctx context.Context, recycleRoot, number s
 		cand := joinStoragePath(rootNorm, name)
 		exists, eerr := dirOrPathExists(ctx, s.client, cand)
 		if eerr != nil {
-			return "", "", eerr
+			return "", "", "", eerr
 		}
 		if !exists {
 			id, merr := ensureDirPath(ctx, s.client, cand, s.Pacer)
 			if merr != nil {
-				return "", "", merr
+				return "", "", "", merr
 			}
-			return cand, id, nil
+			return cand, id, rRootID, nil
 		}
 	}
-	return "", "", fmt.Errorf("无法在 %s 下生成唯一回收目录", recycleRoot)
+	return "", "", "", fmt.Errorf("无法在 %s 下生成唯一回收目录", recycleRoot)
 }
 
 func sanitizeDirName(s string) string {
@@ -981,7 +1160,29 @@ func ensureDirPath(ctx context.Context, c storage.Client, dirPath string, pacer 
 	return storage.EnsureDir(ctx, c, ancestorID, strings.Join(missing, "/"), pacer)
 }
 
-func ensureFreeAsideDir(ctx context.Context, c storage.Client, baseAsideDir, fileName string, pacer *storage.Pacer) (string, error) {
+func ensureFreeAsideSubDir(ctx context.Context, c storage.Client, recycleDirID, recycleBase, subPrefix, fileName string, pacer *storage.Pacer) (string, string, error) {
+	for i := 0; i < 50; i++ {
+		name := subPrefix
+		if i > 0 {
+			name = fmt.Sprintf("%s_%d", subPrefix, i)
+		}
+		id, err := storage.EnsureDir(ctx, c, recycleDirID, name, pacer)
+		if err != nil {
+			return "", "", err
+		}
+		actualDir := joinStoragePath(recycleBase, name)
+		entries, lerr := c.ListDir(ctx, id)
+		if lerr != nil {
+			return id, actualDir, nil
+		}
+		if _, collision := findEntryStrict(entries, "", fileName); !collision {
+			return id, actualDir, nil
+		}
+	}
+	return "", "", fmt.Errorf("无法为 %s 找到空闲的恢复暂存目录", fileName)
+}
+
+func ensureFreeAsideDir(ctx context.Context, c storage.Client, baseAsideDir, fileName string, pacer *storage.Pacer) (string, string, error) {
 	for i := 0; i < 50; i++ {
 		cand := baseAsideDir
 		if i > 0 {
@@ -989,17 +1190,17 @@ func ensureFreeAsideDir(ctx context.Context, c storage.Client, baseAsideDir, fil
 		}
 		id, err := ensureDirPath(ctx, c, cand, pacer)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		entries, lerr := c.ListDir(ctx, id)
 		if lerr != nil {
-			return id, nil
+			return id, cand, nil
 		}
 		if _, collision := findEntryStrict(entries, "", fileName); !collision {
-			return id, nil
+			return id, cand, nil
 		}
 	}
-	return "", fmt.Errorf("无法为 %s 找到空闲的恢复暂存目录", fileName)
+	return "", "", fmt.Errorf("无法为 %s 找到空闲的恢复暂存目录", fileName)
 }
 
 func findEntryStrict(entries []storage.Entry, id, name string) (storage.Entry, bool) {

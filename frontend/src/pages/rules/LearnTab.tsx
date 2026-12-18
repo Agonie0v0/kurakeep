@@ -10,6 +10,7 @@ import {
   Skeleton,
 } from '../../components/ui';
 import { api } from '../../lib/api';
+import { notifyConfigUpdated } from '../../lib/configSync';
 import { formatShortTime } from '../../lib/format';
 import type { LearnCandidate } from '../../types/api';
 
@@ -73,6 +74,7 @@ export function LearnTab({ onCountChange }: LearnTabProps) {
     try {
       if (action === 'accept') {
         await api.acceptLearnCandidate(item.id);
+        notifyConfigUpdated('learn');
         toast.success(
           '已加入词表',
           `${item.token} → ${TARGET_LIST_LABEL[item.target_list] ?? item.target_list}`,

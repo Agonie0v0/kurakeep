@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronRight, FolderOpen, TestTube2, Workflow } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Button, InlineRow, Segmented } from '../../components/ui';
+import { Badge, Button, InlineRow, Segmented } from '../../components/ui';
 import { api } from '../../lib/api';
-import { DEFAULT_CATEGORIES, cloneCategories } from '../../lib/categories';
+import { DEFAULT_CATEGORIES, cloneCategories, getCategoryColorMeta } from '../../lib/categories';
 import type {
   BackendType,
   CategoryConfig,
@@ -92,8 +92,9 @@ export interface StorageSectionProps {
   onChange: (next: PublicAppConfig) => void;
   onCd2TokenChange: (val: string) => void;
   onCookies115Change: (val: string) => void;
-  onPickDir: PickDirHandler;
+  onPickDir?: PickDirHandler;
   onArticle: () => void;
+  onOpenRoutes?: () => void;
 }
 
 export function StorageSection({
@@ -103,8 +104,8 @@ export function StorageSection({
   onChange,
   onCd2TokenChange,
   onCookies115Change,
-  onPickDir,
   onArticle,
+  onOpenRoutes,
 }: StorageSectionProps) {
   const toast = useToast();
   const [testingStorage, setTestingStorage] = useState(false);
@@ -288,12 +289,97 @@ export function StorageSection({
 
       <Divider />
 
-      <OrganizingFolders config={config} onChange={onChange} onPickDir={onPickDir} onArticle={onArticle} />
+      <CategoryRoutesSummary
+        config={config}
+        onOpenRoutes={onOpenRoutes ?? onArticle}
+        onArticle={onArticle}
+      />
     </>
   );
 }
 
-export function OrganizingFolders({ config, onChange, onPickDir, onArticle }: Pick<StorageSectionProps, 'config' | 'onChange' | 'onPickDir' | 'onArticle'>) {
+function CategoryRoutesSummary({
+  config,
+  onOpenRoutes,
+  onArticle,
+}: {
+  config: PublicAppConfig;
+  onOpenRoutes: () => void;
+  onArticle: () => void;
+}) {
+  const categories = resolveFallbackCategories(config);
+  const enabledCount = categories.filter((c) => c.enabled).length;
+
+  return (
+    <Block
+      title="分类路由"
+      hint="收件箱与分类存放目录统一在「整理中心 → 分类路由」配置与编辑。"
+      actions={
+        <InlineRow gap="2">
+          <Button size="sm" onClick={onArticle}>
+            <Workflow size={14} aria-hidden="true" />
+            Article 联动
+          </Button>
+          <Button size="sm" variant="primary" onClick={onOpenRoutes}>
+            前往分类路由
+            <ChevronRight size={14} aria-hidden="true" />
+          </Button>
+        </InlineRow>
+      }
+    >
+      <div className="kv u-gap-2" data-testid="settings-routes-summary">
+        <InlineRow justify="between" gap="2" wrap>
+          <span className="t-meta">
+            共用收件箱：<code className="mono">{config.mixed_inbox || '未配置'}</code>
+          </span>
+          <span className="t-meta">
+            已启用分类：<strong className="u-ink tnum">{enabledCount}</strong> / {categories.length}
+          </span>
+        </InlineRow>
+        <div className="cat-list">
+          {categories.map((cat) => {
+            const colorMeta = getCategoryColorMeta(cat.color);
+            return (
+              <div
+                key={cat.id}
+                className="cat-row"
+                data-disabled={!cat.enabled ? 'true' : undefined}
+              >
+                <div className="cat-row-main">
+                  <span
+                    className="cat-color-dot"
+                    style={{ backgroundColor: colorMeta.dot }}
+                    aria-hidden="true"
+                  />
+                  <div className="cat-row-copy">
+                    <div className="cat-row-title">
+                      <span className="cat-row-name">{cat.name}</span>
+                      <Badge variant={cat.enabled ? 'ok' : 'neutral'}>
+                        {cat.enabled ? '已启用' : '已停用'}
+                      </Badge>
+                    </div>
+                    <span className="t-meta mono u-break-word">
+                      存放目录：{cat.library_dir || '未选存放目录'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </Block>
+  );
+}
+
+export function OrganizingFolders({
+  config,
+  onChange,
+  onPickDir,
+  onArticle,
+}: Pick<StorageSectionProps, 'config' | 'onChange' | 'onArticle'> & {
+  onPickDir: PickDirHandler;
+}) {
   const categories = resolveFallbackCategories(config);
   return (
     <>

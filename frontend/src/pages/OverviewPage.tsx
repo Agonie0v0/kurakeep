@@ -38,7 +38,19 @@ export interface OverviewPageProps {
 }
 
 const number = new Intl.NumberFormat('zh-CN');
-function EngineBanner({ status, panel, onPreview, onConfirmRun, onCancelRun, onNavigate }: OverviewPageProps) {
+function EngineBanner({
+  status,
+  panel,
+  onPreview,
+  onConfirmRun,
+  onCancelRun,
+  onNavigate,
+  onRefreshWorkbench,
+  refreshingWorkbench,
+}: OverviewPageProps & {
+  onRefreshWorkbench: () => void;
+  refreshingWorkbench: boolean;
+}) {
   const [busy, setBusy] = useState(false);
   const run = async (action: () => Promise<void>) => {
     if (busy) return;
@@ -93,6 +105,16 @@ function EngineBanner({ status, panel, onPreview, onConfirmRun, onCancelRun, onN
             <Button data-testid="overview-goto-scraper" onClick={() => onNavigate('scraper', 'sources')}>
               <Radar />刮削中心
             </Button>
+            <Button
+              data-testid="overview-refresh-btn"
+              disabled={refreshingWorkbench}
+              loading={refreshingWorkbench}
+              onClick={onRefreshWorkbench}
+              aria-label="刷新工作台"
+              title="刷新工作台"
+            >
+              <RefreshCw />刷新工作台
+            </Button>
           </div>
         </div>
       </section>
@@ -123,7 +145,7 @@ const shortcuts: Shortcut[] = [
   { name: '别名学习', icon: Sparkles, page: 'rules', tab: 'learning' },
   pageShortcut('ops'),
   { name: '备份与恢复', icon: HardDrive, page: 'ops', tab: 'backup' },
-  { name: '整理计划', icon: Timer, page: 'organize', tab: 'schedule' },
+  { name: '定时计划', icon: Timer, page: 'organize', tab: 'schedule' },
   pageShortcut('settings'),
   { name: 'Article 联动', icon: Workflow, page: 'organize', tab: 'article' },
   pageShortcut('scraper'),
@@ -309,9 +331,9 @@ function Services({ panel, onNavigate }: { panel: PanelResponse; onNavigate: Ove
       {error && <p role="alert">{error}</p>}
       {rows.map(([Icon, name, value, tone, page, tab]) => (
         <button className="service-row" key={name} onClick={() => onNavigate(page, tab)}>
-          <Icon />{name}
-          <span className={tone}>
-            <i />{value}
+          <Icon /><span className="service-name">{name}</span>
+          <span className={`service-state${tone ? ` ${tone}` : ''}`} title={value}>
+            <i /><span className="trunc">{value}</span>
           </span><ChevronRight />
         </button>
       ))}
@@ -353,7 +375,7 @@ function Queue({ panel, offlineTasks, onOpenReview, onNavigate }: Pick<OverviewP
   if (!panel) return null;
   const { pending, duplicates, deadlinks, emby, learn } = panel.counts;
   const alerts: [string, number, NavPage, string][] = [
-    ['重复文件', duplicates, 'maintenance', 'cleanup'], ['失效文件', deadlinks, 'maintenance', 'cleanup'],
+    ['重复文件', duplicates, 'maintenance', 'cleanup'], ['失效文件', deadlinks, 'maintenance', 'cleanup:deadlinks'],
     ['Emby 待同步', panel.emby_enabled ? emby : 0, 'maintenance', 'emby'], ['学习建议', learn, 'rules', 'learning'],
   ];
   const tasks = offlineTasks?.filter(isOfflineTaskActive).slice(0, 3) ?? [];
@@ -402,7 +424,11 @@ export function OverviewPage(props: OverviewPageProps) {
   const total = panel?.totals.total_ingested ?? 0;
   return (
     <div className="desk">
-      <EngineBanner {...props} />
+      <EngineBanner
+        {...props}
+        onRefreshWorkbench={() => void refresh()}
+        refreshingWorkbench={refreshing}
+      />
       {error && <Callout tone="danger" role="alert" actions={refreshButton}>
         {panel ? '刷新失败，显示上次数据。' : '概览暂时不可用。'}{error}
       </Callout>}
@@ -425,7 +451,7 @@ export function OverviewPage(props: OverviewPageProps) {
         <Queue {...props} />
         <div className="desk-grid">
           <section className="desk-panel desk-recent">
-            <header><div className="recent-heading"><h2>最近入库</h2>{!error && refreshButton}</div><button className="desk-link" onClick={() => onNavigate('library')}>媒体库<ArrowRight /></button></header>
+            <header><div className="recent-heading"><h2>最近入库</h2></div><button className="desk-link" onClick={() => onNavigate('library')}>媒体库<ArrowRight /></button></header>
             {panel.recent?.length ? (
               <div className="recent-strip" data-testid="overview-poster-wall">
                 {panel.recent.map(item => (

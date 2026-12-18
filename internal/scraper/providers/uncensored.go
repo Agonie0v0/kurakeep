@@ -213,36 +213,44 @@ func (p *Uncensored) GetMovie(ctx context.Context, id string) (*metadata.Movie, 
 	return nil, lastErr
 }
 
+func hostMatchesDomain(host, domain string) bool {
+	return host == domain || strings.HasSuffix(host, "."+domain)
+}
+
 // MatchURL implements URLProvider.
 func (p *Uncensored) MatchURL(raw string) (string, bool) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
 		return "", false
 	}
-	h := strings.ToLower(u.Host)
+	h := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	var site, id string
 	switch {
-	case strings.HasSuffix(h, "1pondo.tv"):
+	case hostMatchesDomain(h, "1pondo.tv"):
 		if m := uncMovieURLRe.FindStringSubmatch(u.Path); m != nil {
-			return uncSitePondo + ":" + strings.ReplaceAll(m[1], "-", "_"), true
+			site, id = uncSitePondo, uncSitePondo+":"+strings.ReplaceAll(m[1], "-", "_")
 		}
-	case strings.HasSuffix(h, "10musume.com"):
+	case hostMatchesDomain(h, "10musume.com"):
 		if m := uncMovieURLRe.FindStringSubmatch(u.Path); m != nil {
-			return uncSite10Mu + ":" + strings.ReplaceAll(m[1], "-", "_"), true
+			site, id = uncSite10Mu, uncSite10Mu+":"+strings.ReplaceAll(m[1], "-", "_")
 		}
-	case strings.HasSuffix(h, "pacopacomama.com"):
+	case hostMatchesDomain(h, "pacopacomama.com"):
 		if m := uncMovieURLRe.FindStringSubmatch(u.Path); m != nil {
-			return uncSitePaco + ":" + strings.ReplaceAll(m[1], "-", "_"), true
+			site, id = uncSitePaco, uncSitePaco+":"+strings.ReplaceAll(m[1], "-", "_")
 		}
-	case strings.HasSuffix(h, "caribbeancom.com"):
+	case hostMatchesDomain(h, "caribbeancom.com"):
 		if m := uncCaribURLRe.FindStringSubmatch(u.Path); m != nil {
-			return uncSiteCarib + ":" + strings.ReplaceAll(m[1], "_", "-"), true
+			site, id = uncSiteCarib, uncSiteCarib+":"+strings.ReplaceAll(m[1], "_", "-")
 		}
-	case strings.HasSuffix(h, "heyzo.com"):
+	case hostMatchesDomain(h, "heyzo.com"):
 		if m := uncHeyzoURLRe.FindStringSubmatch(u.Path); m != nil {
-			return uncSiteHeyzo + ":" + uncCode(uncSiteHeyzo, m[1], ""), true
+			site, id = uncSiteHeyzo, uncSiteHeyzo+":"+uncCode(uncSiteHeyzo, m[1], "")
 		}
 	}
-	return "", false
+	if site == "" || (p.site != "" && p.site != site) {
+		return "", false
+	}
+	return id, true
 }
 
 func (p *Uncensored) fetch(ctx context.Context, site, code string) (*metadata.Movie, error) {

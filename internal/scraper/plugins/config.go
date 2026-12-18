@@ -136,10 +136,15 @@ func compile(cfg Config, opts providers.Options) (*compiled, error) {
 	switch {
 	case cfg.TimeoutSec < 0 || cfg.TimeoutSec > MaxTimeoutSec:
 		return fail("timeout_sec must be within 1..%d", MaxTimeoutSec)
-	case cfg.TimeoutSec == 0:
-		c.timeout = DefaultTimeoutSec * time.Second
-	default:
+	case cfg.TimeoutSec > 0:
 		c.timeout = time.Duration(cfg.TimeoutSec) * time.Second
+	case opts.TimeoutSec > 0:
+		c.timeout = time.Duration(min(opts.TimeoutSec, MaxTimeoutSec)) * time.Second
+	default:
+		c.timeout = DefaultTimeoutSec * time.Second
+	}
+	if _, err := validateProxy(opts.ProxyURL); err != nil {
+		return fail("%v", err)
 	}
 	switch {
 	case cfg.MaxBytes < 0 || cfg.MaxBytes > MaxBytesLimit:

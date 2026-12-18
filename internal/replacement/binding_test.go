@@ -105,26 +105,37 @@ func TestV203ReplacementSyncsExclusiveAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	var paths []string
-	for kind, name := range map[string]string{"nfo": "movie.nfo", "poster": "poster.jpg"} {
+	for kind, name := range map[string]string{"nfo": "movie.nfo", "poster": "poster.jpg", "subtitle": "ABC-203.srt"} {
 		file := item.TargetDir + "/" + name
 		writeTestFile(t, root, file, "old "+kind)
 		paths = append(paths, file)
-		if err := database.UpsertMediaAsset(ctx, &db.MediaAsset{MediaItemID: item.ID, Kind: kind, LocalPath: file, CloudFileID: file, Status: "present"}); err != nil {
+		if err := database.UpsertMediaAsset(ctx, &db.MediaAsset{MediaItemID: item.ID, Kind: kind, AssetKey: name, LocalPath: file, CloudFileID: file, Status: "present"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	check := func(status string) {
+	check := func(afterExecute bool) {
 		t.Helper()
 		assets, err := database.ListMediaAssets(ctx, item.ID)
-		if err != nil || len(assets) != 2 {
+		if err != nil || len(assets) != 3 {
 			t.Fatalf("assets: %+v %v", assets, err)
 		}
 		for _, asset := range assets {
-			if asset.Status != status || fileExists(root, asset.LocalPath) != (status == "present") {
-				t.Fatalf("stale asset: %+v", asset)
+			if asset.Kind == "subtitle" {
+				wantStatus := "present"
+				if afterExecute {
+					wantStatus = "missing"
+				}
+				if asset.Status != wantStatus || fileExists(root, asset.LocalPath) != (!afterExecute) {
+					t.Fatalf("stale exclusive subtitle asset: %+v (want %s)", asset, wantStatus)
+				}
+				if !afterExecute && (asset.CloudFileID != asset.LocalPath || !storage.IsContentHash(asset.Fingerprint)) {
+					t.Fatalf("missing restored subtitle identity: %+v", asset)
+				}
+				continue
 			}
-			if status == "present" && (asset.CloudFileID != asset.LocalPath || !storage.IsContentHash(asset.Fingerprint)) {
-				t.Fatalf("missing identity: %+v", asset)
+			// Compatible movie.nfo and poster.jpg remain present and untouched in library across video upgrade!
+			if asset.Status != "present" || !fileExists(root, asset.LocalPath) {
+				t.Fatalf("compatible asset must remain present in library: %+v", asset)
 			}
 		}
 	}
@@ -139,10 +150,10 @@ func TestV203ReplacementSyncsExclusiveAssets(t *testing.T) {
 	if err != nil || !result.MediaSynced {
 		t.Fatalf("execute: %+v %v", result, err)
 	}
-	check("missing")
+	check(true)
 	restored, err := svc.Restore(ctx, result.RecordID)
 	if err != nil || !restored.MediaSynced {
 		t.Fatalf("restore: %+v %v", restored, err)
 	}
-	check("present")
+	check(false)
 }

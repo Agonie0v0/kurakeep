@@ -16,7 +16,7 @@ func (d *DB) ReplacementCandidates(ctx context.Context, category, number, provid
 	}
 	defer d.connMu.RUnlock()
 	backend, _, _ := strings.Cut(scope, ":")
-	rows, err := conn.QueryContext(ctx, `SELECT id,number,provider_id,storage_scope,target_dir FROM media_items
+	rows, err := conn.QueryContext(ctx, `SELECT id,root_id,number,provider_id,storage_scope,target_dir,target_dir_id FROM media_items
 		WHERE (?='' OR category_id=? COLLATE NOCASE) AND (storage_scope IN ('',?,?) OR ?='')`,
 		category, category, scope, backend+":default", scope)
 	if err != nil {
@@ -26,7 +26,7 @@ func (d *DB) ReplacementCandidates(ctx context.Context, category, number, provid
 	var hits []MediaItem
 	for rows.Next() {
 		var it MediaItem
-		if err := rows.Scan(&it.ID, &it.Number, &it.ProviderID, &it.StorageScope, &it.TargetDir); err != nil {
+		if err := rows.Scan(&it.ID, &it.RootID, &it.Number, &it.ProviderID, &it.StorageScope, &it.TargetDir, &it.TargetDirID); err != nil {
 			return nil, err
 		}
 		if number != "" {

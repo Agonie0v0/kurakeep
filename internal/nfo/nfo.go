@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
 )
 
 // Rating 对应 <ratings><rating name= max= default=><value/><votes/></rating></ratings>。
@@ -658,14 +660,14 @@ var FieldNames = []string{
 	"trailer", "dateadded",
 }
 
-// IsLocked 判断 name 是否在 lockedFields 中（忽略大小写与首尾空白）。
+// IsLocked 判断 name 是否在 lockedFields 中（忽略大小写、首尾空白及字段别名）。
 func IsLocked(lockedFields []string, name string) bool {
-	name = strings.ToLower(strings.TrimSpace(name))
-	if name == "" {
+	canon := metadata.NormalizeLockedField(name)
+	if canon == "" {
 		return false
 	}
 	for _, f := range lockedFields {
-		if strings.ToLower(strings.TrimSpace(f)) == name {
+		if metadata.NormalizeLockedField(f) == canon {
 			return true
 		}
 	}

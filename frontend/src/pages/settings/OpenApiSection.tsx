@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Copy, KeyRound, Plus, RefreshCw, ShieldOff, Trash2 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Callout, InlineRow, Stack } from '../../components/ui';
+import { Badge, Button, Callout, ConfirmDialog, InlineRow, Stack } from '../../components/ui';
 import { api } from '../../lib/api';
 import { formatShortTime } from '../../lib/format';
 import type {
@@ -38,7 +38,8 @@ const SCOPE_OPTIONS = [
   { id: '*', label: '*（全部权限）' },
 ] as const;
 
-const METADATA_SCRAPE_EXAMPLE = `curl -X POST http://localhost:8080/api/integrations/metadata/scrape \\
+function buildMetadataScrapeExample(origin: string): string {
+  return `curl -X POST ${origin}/api/integrations/metadata/scrape \\
   -H "X-API-Key: kk_your_api_key" \\
   -H "Content-Type: application/json" \\
   -d '{
@@ -47,6 +48,7 @@ const METADATA_SCRAPE_EXAMPLE = `curl -X POST http://localhost:8080/api/integrat
     "include_hd_poster": true,
     "translate": true
   }'`;
+}
 
 export interface OpenApiSectionProps {
   config: PublicAppConfig;
@@ -75,6 +77,18 @@ export function OpenApiSection({
   const [newAllowedDirsText, setNewAllowedDirsText] = useState('');
   const [newRPM, setNewRPM] = useState(60);
   const [createdKey, setCreatedKey] = useState<CreatedAPIKey | null>(null);
+  const [pendingKeyAction, setPendingKeyAction] = useState<{
+    id: number;
+    name: string;
+    mode: 'revoke' | 'delete';
+  } | null>(null);
+  const [keyActionBusy, setKeyActionBusy] = useState(false);
+
+  const apiOrigin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'http://localhost:8080';
+  const metadataScrapeExample = buildMetadataScrapeExample(apiOrigin);
 
   const updateOpenAPI = (patch: Partial<OpenAPIConfig>) => {
     onChange({
@@ -139,13 +153,20 @@ export function OpenApiSection({
     }
   };
 
-  const handleDeleteKey = async (id: number, mode: 'revoke' | 'delete') => {
+  const handleConfirmKeyAction = async () => {
+    if (!pendingKeyAction || keyActionBusy) return;
+    setKeyActionBusy(true);
     try {
-      await api.deleteAPIKey(id, mode);
-      toast.success(mode === 'revoke' ? '已吊销 API Key' : '已删除 API Key');
+      await api.deleteAPIKey(pendingKeyAction.id, pendingKeyAction.mode);
+      toast.success(
+        pendingKeyAction.mode === 'revoke' ? '已吊销 API Key' : '已删除 API Key',
+      );
+      setPendingKeyAction(null);
       await loadKeys();
     } catch (err) {
       toast.error('操作失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setKeyActionBusy(false);
     }
   };
 
@@ -370,7 +391,9 @@ export function OpenApiSection({
                         <Button
                           size="xs"
                           variant="ghost"
-                          onClick={() => void handleDeleteKey(k.id, 'revoke')}
+                          onClick={() =>
+                            setPendingKeyAction({ id: k.id, name: k.name, mode: 'revoke' })
+                          }
                         >
                           <ShieldOff size={13} aria-hidden="true" />
                           吊销
@@ -379,7 +402,9 @@ export function OpenApiSection({
                       <Button
                         size="xs"
                         variant="ghost"
-                        onClick={() => void handleDeleteKey(k.id, 'delete')}
+                        onClick={() =>
+                          setPendingKeyAction({ id: k.id, name: k.name, mode: 'delete' })
+                        }
                       >
                         <Trash2 size={13} aria-hidden="true" />
                         删除
@@ -406,7 +431,7 @@ export function OpenApiSection({
         actions={
           <Button
             size="sm"
-            onClick={() => copyText(METADATA_SCRAPE_EXAMPLE, '调用示例')}
+            onClick={() => copyText(metadataScrapeExample, '调用示例')}
           >
             <Copy size={13} aria-hidden="true" />
             复制 curl
@@ -415,13 +440,35 @@ export function OpenApiSection({
       >
         <Stack gap="2">
           <pre className="mono t-meta" style={{ whiteSpace: 'pre-wrap', overflow: 'auto', margin: 0 }}>
-            {METADATA_SCRAPE_EXAMPLE}
+            {metadataScrapeExample}
           </pre>
           <span className="t-meta">
             番号查询每次重新获取资料，仅接受示例中的四个字段，请求体上限 4 KiB。使用 filename、url、providers 或 no_cache 时，请改用 /api/integrations/metadata/scrape/extended。
           </span>
         </Stack>
       </Block>
+
+      <ConfirmDialog
+        open={pendingKeyAction !== null}
+        title={
+          pendingKeyAction?.mode === 'revoke'
+            ? `吊销 API Key「${pendingKeyAction.name}」？`
+            : `删除 API Key「${pendingKeyAction?.name ?? ''}」？`
+        }
+        tone="danger"
+        confirmLabel={pendingKeyAction?.mode === 'revoke' ? '确认吊销' : '确认删除'}
+        busyLabel="处理中…"
+        busy={keyActionBusy}
+        description={
+          pendingKeyAction?.mode === 'revoke'
+            ? '吊销后使用该密钥的外部请求将立即被拒绝（401），此操作不可恢复。'
+            : '删除后该 API Key 记录将被永久移除，使用该密钥的外部集成将失效。'
+        }
+        onCancel={() => {
+          if (!keyActionBusy) setPendingKeyAction(null);
+        }}
+        onConfirm={() => void handleConfirmKeyAction()}
+      />
     </Stack>
   );
 }

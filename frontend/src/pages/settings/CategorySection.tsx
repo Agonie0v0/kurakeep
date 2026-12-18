@@ -7,7 +7,7 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
-import { Button, InlineRow, Modal } from '../../components/ui';
+import { Button, ConfirmDialog, InlineRow, Modal } from '../../components/ui';
 import {
   CATEGORY_COLOR_OPTIONS,
   CATEGORY_PRESETS,
@@ -163,6 +163,7 @@ export function CategorySection({
   const availablePresets = presets.length > 0 ? presets : CATEGORY_PRESETS;
   const [form, setForm] = useState<CategoryFormState | null>(null);
   const [formError, setFormError] = useState('');
+  const [pendingDeleteIndex, setPendingDeleteIndex] = useState<number | null>(null);
 
   const existingIds = new Set(categories.map((c) => c.id.toLowerCase()));
 
@@ -389,7 +390,7 @@ export function CategorySection({
                   disabled={categories.length <= 1}
                   aria-label={`删除 ${cat.name}`}
                   title={categories.length <= 1 ? '至少保留一个分类' : '删除'}
-                  onClick={() => handleDelete(index)}
+                  onClick={() => setPendingDeleteIndex(index)}
                 >
                   <Trash2 size={14} aria-hidden="true" />
                 </Button>
@@ -921,6 +922,25 @@ export function CategorySection({
           </div>
         ) : null}
       </Modal>
+
+      <ConfirmDialog
+        open={pendingDeleteIndex !== null}
+        title={
+          pendingDeleteIndex !== null && categories[pendingDeleteIndex]
+            ? `删除分类「${categories[pendingDeleteIndex].name}」？`
+            : '删除分类'
+        }
+        tone="danger"
+        confirmLabel="确认删除"
+        description="删除该分类路由后，需点击底部「保存分类路由」才会正式生效。"
+        onCancel={() => setPendingDeleteIndex(null)}
+        onConfirm={() => {
+          if (pendingDeleteIndex !== null) {
+            handleDelete(pendingDeleteIndex);
+          }
+          setPendingDeleteIndex(null);
+        }}
+      />
     </Block>
   );
 }

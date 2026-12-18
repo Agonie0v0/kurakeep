@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -267,6 +268,7 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	prevCats := cfg.EffectiveCategories()
 	cfg.ApplyUpdate(patch)
 	applySecretClearSentinels(&cfg, patch)
 	if err := cfg.ValidateArticle(); err != nil {
@@ -277,6 +279,9 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if patch.Categories != nil {
+		s.syncCategoryWatchToLibraryRoots(r.Context(), prevCats, cfg.EffectiveCategories())
+	}
 	s.invalidateOfflineCache()
 	s.invalidateDiagnosticsCache()
 	if patch.Scraper != nil || patch.Translator != nil || patch.TPDB != nil {
@@ -284,6 +289,47 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	s.engine.NotifyConfigChanged()
 	writeJSON(w, http.StatusOK, toAPIPublicConfig(cfg))
+}
+
+func (s *Server) syncCategoryWatchToLibraryRoots(ctx context.Context, prevCats, newCats []config.CategoryConfig) {
+	roots, err := s.db.ListLibraryRoots(ctx, "", "")
+	if err != nil || len(roots) == 0 {
+		return
+	}
+	prevByID := make(map[string]config.CategoryConfig, len(prevCats))
+	for _, c := range prevCats {
+		prevByID[strings.ToLower(strings.TrimSpace(c.ID))] = c
+	}
+	newByID := make(map[string]config.CategoryConfig, len(newCats))
+	for _, c := range newCats {
+		newByID[strings.ToLower(strings.TrimSpace(c.ID))] = c
+	}
+	for _, r := range roots {
+		if r.RootKind != "" && r.RootKind != "library" {
+			continue
+		}
+		catID := strings.ToLower(strings.TrimSpace(r.CategoryID))
+		cat, ok := newByID[catID]
+		prevCat, hadPrev := prevByID[catID]
+		if !ok {
+			if hadPrev && prevCat.Enabled && prevCat.WatchEnabled && r.WatchEnabled {
+				r.WatchEnabled = false
+				_ = s.db.UpsertLibraryRoot(ctx, &r)
+			}
+			continue
+		}
+		catChanged := !hadPrev || prevCat.Enabled != cat.Enabled || prevCat.WatchEnabled != cat.WatchEnabled || prevCat.WatchIntervalSec != cat.WatchIntervalSec
+		if !catChanged {
+			continue
+		}
+		desiredWatch := cat.Enabled && cat.WatchEnabled
+		if r.WatchEnabled == desiredWatch && r.WatchIntervalSec == cat.WatchIntervalSec {
+			continue
+		}
+		r.WatchEnabled = desiredWatch
+		r.WatchIntervalSec = cat.WatchIntervalSec
+		_ = s.db.UpsertLibraryRoot(ctx, &r)
+	}
 }
 
 func (s *Server) handleGetWords(w http.ResponseWriter, r *http.Request) {
@@ -655,6 +701,8 @@ func (s *Server) handleExportConfig(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
@@ -746,13 +794,29 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 			fullIncoming.Translator.APIKey = mergeImportedSecret(fullIncoming.Translator.APIKey, curCfg.Translator.APIKey)
 			fullIncoming.Subtitle.OpenSubtitlesAPIKey = mergeImportedSecret(fullIncoming.Subtitle.OpenSubtitlesAPIKey, curCfg.Subtitle.OpenSubtitlesAPIKey)
 			fullIncoming.OpenAPI.WebhookSecret = mergeImportedSecret(fullIncoming.OpenAPI.WebhookSecret, curCfg.OpenAPI.WebhookSecret)
+			fullIncoming.Scraper.ProxyURL = config.MergeImportedProxyURL(fullIncoming.Scraper.ProxyURL, curCfg.Scraper.ProxyURL)
+			fullIncoming.Notify.ProxyURL = config.MergeImportedProxyURL(fullIncoming.Notify.ProxyURL, curCfg.Notify.ProxyURL)
 			for rawID, p := range fullIncoming.Scraper.Providers {
 				id := strings.ToUpper(strings.TrimSpace(rawID))
 				if curP, ok := curCfg.Scraper.Providers[id]; ok {
 					p.APIKey = mergeImportedSecret(p.APIKey, curP.APIKey)
 					p.Token = mergeImportedSecret(p.Token, curP.Token)
 					p.Cookie = mergeImportedSecret(p.Cookie, curP.Cookie)
+					p.Headers = config.MergeImportedSensitiveMap(p.Headers, curP.Headers)
+					p.Extra = config.MergeImportedSensitiveMap(p.Extra, curP.Extra)
 					fullIncoming.Scraper.Providers[rawID] = p
+				}
+			}
+			prevPlugins := make(map[string]config.CustomPluginConfig, len(curCfg.Scraper.CustomPlugins))
+			for _, pl := range curCfg.Scraper.CustomPlugins {
+				if id := strings.ToLower(strings.TrimSpace(pl.ID)); id != "" {
+					prevPlugins[id] = pl
+				}
+			}
+			for i := range fullIncoming.Scraper.CustomPlugins {
+				id := strings.ToLower(strings.TrimSpace(fullIncoming.Scraper.CustomPlugins[i].ID))
+				if prevPL, ok := prevPlugins[id]; ok {
+					fullIncoming.Scraper.CustomPlugins[i].Headers = config.MergeImportedSensitiveMap(fullIncoming.Scraper.CustomPlugins[i].Headers, prevPL.Headers)
 				}
 			}
 			fullIncoming.Ai.APIKey = mergeImportedSecret(fullIncoming.Ai.APIKey, curCfg.Ai.APIKey)
@@ -766,6 +830,9 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 
 		if err := s.db.SaveConfig(r.Context(), savedCfg); err != nil {
 			return err
+		}
+		if mode == "full" {
+			s.syncCategoryWatchToLibraryRoots(r.Context(), curCfg.EffectiveCategories(), savedCfg.EffectiveCategories())
 		}
 		s.invalidateOfflineCache()
 		s.invalidateDiagnosticsCache()

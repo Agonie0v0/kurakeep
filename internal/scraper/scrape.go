@@ -63,9 +63,15 @@ func (e *Engine) fieldPriorityProviders() map[string]bool {
 	return out
 }
 
-type priorityTracker struct {
+type fieldPriorityOrder struct {
+	field    string
 	explicit map[string]bool
-	orders   [][]string
+	ord      []string
+}
+
+type priorityTracker struct {
+	global      []string
+	fieldOrders []fieldPriorityOrder
 }
 
 func (e *Engine) newPriorityTracker(names []string) priorityTracker {
@@ -79,22 +85,26 @@ func (e *Engine) newPriorityTracker(names []string) priorityTracker {
 		}
 	}
 	pt := priorityTracker{
-		explicit: e.fieldPriorityProviders(),
-		orders:   make([][]string, 0, 1+len(e.cfg.FieldPriorities)),
+		global:      global,
+		fieldOrders: make([]fieldPriorityOrder, 0, len(e.cfg.FieldPriorities)),
 	}
-	pt.orders = append(pt.orders, global)
-	for _, list := range e.cfg.FieldPriorities {
+	for field, list := range e.cfg.FieldPriorities {
 		if len(list) == 0 {
 			continue
 		}
 		ord := make([]string, 0, len(global))
 		seen := make(map[string]bool, len(global))
+		exp := make(map[string]bool, len(list))
 		for _, raw := range list {
 			up := strings.ToUpper(strings.TrimSpace(raw))
 			if up != "" && inGlobal[up] && !seen[up] {
 				seen[up] = true
+				exp[up] = true
 				ord = append(ord, up)
 			}
+		}
+		if len(exp) == 0 {
+			continue
 		}
 		for _, g := range global {
 			if g != "" && !seen[g] {
@@ -102,36 +112,133 @@ func (e *Engine) newPriorityTracker(names []string) priorityTracker {
 				ord = append(ord, g)
 			}
 		}
-		pt.orders = append(pt.orders, ord)
+		pt.fieldOrders = append(pt.fieldOrders, fieldPriorityOrder{
+			field:    metadata.NormalizeLockedField(field),
+			explicit: exp,
+			ord:      ord,
+		})
 	}
 	return pt
 }
 
-func (pt priorityTracker) pending(done map[string]searchOutcome, valid func([]metadata.SearchCandidate) bool) (pendingExplicit, pendingHigher bool) {
-	for _, name := range pt.orders[0] {
-		if _, ok := done[name]; !ok && pt.explicit[name] {
-			pendingExplicit = true
+func isCandidateObservableField(normField string) bool {
+	switch normField {
+	case "title", "release_date", "actors", "score", "votes", "homepage", "cover", "thumb", "poster":
+		return true
+	}
+	return false
+}
+
+func isAuthoritativeCandidateField(normField string) bool {
+	switch normField {
+	case "title", "release_date", "actors", "score", "votes", "homepage":
+		return true
+	}
+	return false
+}
+
+func candidateHasField(cands []metadata.SearchCandidate, normField string) bool {
+	for _, c := range cands {
+		switch normField {
+		case "title":
+			if strings.TrimSpace(c.Title) != "" {
+				return true
+			}
+		case "release_date":
+			if strings.TrimSpace(c.ReleaseDate) != "" {
+				return true
+			}
+		case "actors":
+			if len(c.Actors) > 0 {
+				return true
+			}
+		case "score":
+			if c.Score > 0 {
+				return true
+			}
+		case "votes":
+			if c.Votes > 0 {
+				return true
+			}
+		case "homepage":
+			if strings.TrimSpace(c.Homepage) != "" {
+				return true
+			}
+		case "cover":
+			if strings.TrimSpace(c.CoverURL) != "" {
+				return true
+			}
+		case "thumb":
+			if strings.TrimSpace(c.ThumbURL) != "" {
+				return true
+			}
+		case "poster":
+			if strings.TrimSpace(c.PosterURL) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (pt priorityTracker) pending(done map[string]searchOutcome, valid func([]metadata.SearchCandidate) bool) (pendingMissing, pendingHigher bool) {
+	// 1. Global priority order: wait if a higher-priority source than any settled hit is still pending.
+	worstGlobal := -1
+	for pos, name := range pt.global {
+		if oc, ok := done[name]; ok && oc.err == nil && valid(oc.cands) {
+			worstGlobal = pos
+		}
+	}
+	for pos := 0; pos < worstGlobal; pos++ {
+		if _, ok := done[pt.global[pos]]; !ok {
+			pendingHigher = true
 			break
 		}
 	}
-	for _, ord := range pt.orders {
-		worstValid := -1
-		for pos, name := range ord {
-			if oc, ok := done[name]; ok && oc.err == nil && valid(oc.cands) {
-				worstValid = pos
+
+	// 2. Per-field expert orders: wait only if (a) a currently missing observable field has a pending expert
+	//    or (b) an expert strictly higher than a settled source for that field is still pending.
+	for _, fo := range pt.fieldOrders {
+		observable := isCandidateObservableField(fo.field)
+		authoritative := isAuthoritativeCandidateField(fo.field)
+		anyHasVal := false
+		bestWithValPos := -1
+		worstValidPos := -1
+		for pos, name := range fo.ord {
+			oc, ok := done[name]
+			if !ok || oc.err != nil || !valid(oc.cands) {
+				continue
+			}
+			worstValidPos = pos
+			if observable && candidateHasField(oc.cands, fo.field) {
+				anyHasVal = true
+				if bestWithValPos < 0 {
+					bestWithValPos = pos
+				}
 			}
 		}
-		if worstValid <= 0 {
-			continue
+		if observable && !anyHasVal {
+			for expName := range fo.explicit {
+				if _, ok := done[expName]; !ok {
+					pendingMissing = true
+					break
+				}
+			}
 		}
-		for pos := 0; pos < worstValid; pos++ {
-			if _, ok := done[ord[pos]]; !ok {
-				pendingHigher = true
-				return pendingExplicit, pendingHigher
+		limitPos := worstValidPos
+		if authoritative && bestWithValPos >= 0 && bestWithValPos < limitPos {
+			limitPos = bestWithValPos
+		}
+		if limitPos > 0 {
+			for pos := 0; pos < limitPos; pos++ {
+				if _, ok := done[fo.ord[pos]]; !ok && fo.explicit[fo.ord[pos]] {
+					pendingHigher = true
+					break
+				}
 			}
 		}
 	}
-	return pendingExplicit, pendingHigher
+	return pendingMissing, pendingHigher
 }
 
 // searchAll queries providers in parallel. After the first valid hit it waits FastWinGrace for the
@@ -171,18 +278,18 @@ func (e *Engine) searchAll(ctx context.Context, names []string, q providers.Quer
 		}
 	}()
 	shouldContinue := func() bool {
-		pendExp, pendHigh := pt.pending(doneMap, valid)
-		if pendExp {
-			return true
+		pendMissing, pendHigh := pt.pending(doneMap, valid)
+		if !pendMissing && !pendHigh {
+			return false
 		}
-		if pendHigh && !extraExpired {
-			if extraTimer == nil {
-				extraTimer = time.NewTimer(max(e.cfg.FastWinGrace, 750*time.Millisecond))
-				extraCh = extraTimer.C
-			}
-			return true
+		if extraExpired {
+			return false
 		}
-		return false
+		if extraTimer == nil {
+			extraTimer = time.NewTimer(max(e.cfg.FastWinGrace, 750*time.Millisecond))
+			extraCh = extraTimer.C
+		}
+		return true
 	}
 loop:
 	for len(out) < len(names) {
@@ -830,20 +937,37 @@ func (e *Engine) ScrapeURL(ctx context.Context, rawURL string, opts *ScrapeOptio
 	if rawURL == "" {
 		return nil, ErrNoURLProvider
 	}
-	names := e.selectProviders("", &ScrapeOptions{Providers: o.Providers, Force: true}, false)
+	names := e.selectProviders("", &ScrapeOptions{Providers: o.Providers, Force: true, OnlineOnly: o.OnlineOnly, Dir: o.Dir}, false)
 	if len(o.Providers) == 0 {
-		names = e.selectProviders("standard", &o, false)
-		for _, n := range e.selectProviders("fc2", &o, false) {
-			names = append(names, n)
+		names = nil
+		for _, kind := range []string{"standard", "fc2", "heyzo", "datecode", "tokyohot", "amateur", ""} {
+			names = append(names, e.selectProviders(kind, &o, false)...)
 		}
-		for _, n := range e.selectProviders("datecode", &o, false) {
-			names = append(names, n)
-		}
-		for _, n := range e.selectProviders("", &o, false) {
-			names = append(names, n)
+		for _, n := range providers.Names() {
+			up := strings.ToUpper(strings.TrimSpace(n))
+			if up == "" || !e.isProviderEnabled(up) {
+				continue
+			}
+			if up == "LOCAL_NFO" {
+				if o.OnlineOnly {
+					continue
+				}
+				s, _ := e.cfg.settings(up)
+				if strings.TrimSpace(o.Dir) == "" && !hasLocalNFORoots(s) {
+					continue
+				}
+			}
+			if up == "UNCENSORED" {
+				if _, explicitUncCfg := e.cfg.settings(up); !explicitUncCfg && e.uncensoredSubsiteConfiguredForURL(rawURL) {
+					continue
+				}
+			}
+			names = append(names, up)
 		}
 		names = metadata.UniqueStrings(names)
 	}
+	var traces []metadata.ProviderTrace
+	var lastErr error
 	for _, n := range names {
 		st, err := e.state(n)
 		if err != nil {
@@ -862,21 +986,45 @@ func (e *Engine) ScrapeURL(ctx context.Context, rawURL string, opts *ScrapeOptio
 		tr := metadata.ProviderTrace{Provider: st.name, Query: "url:" + rawURL, OK: err == nil, LatencyMs: time.Since(start).Milliseconds(), CandidateCount: 1}
 		if err != nil {
 			tr.Error, tr.CandidateCount = err.Error(), 0
-			return &metadata.ScrapeResult{Traces: []metadata.ProviderTrace{tr}}, err
+			traces = append(traces, tr)
+			lastErr = err
+			continue
 		}
+		traces = append(traces, tr)
 		mr := merger.Merge(ctx, e.mergerConfig([]string{st.name}, o), merger.Input{Sources: []merger.Source{{Provider: st.name, Movie: *mv}}, Existing: o.Existing})
 		id2 := metadata.ParseIdentity(mr.Movie.Number)
 		return &metadata.ScrapeResult{
 			Movie:          mr.Movie,
 			Candidates:     []metadata.SearchCandidate{mr.Movie.ToCandidate()},
 			Warnings:       mr.Warnings,
-			Traces:         []metadata.ProviderTrace{tr},
+			Traces:         traces,
 			Conflict:       mr.Conflict,
 			ConflictReason: mr.ConflictReason,
 			Identity:       id2,
 		}, nil
 	}
+	if len(traces) > 0 {
+		return &metadata.ScrapeResult{Traces: traces}, lastErr
+	}
 	return nil, ErrNoURLProvider
+}
+
+func (e *Engine) uncensoredSubsiteConfiguredForURL(rawURL string) bool {
+	for _, sub := range []string{"1PONDO", "CARIBBEANCOM", "HEYZO", "10MUSUME", "PACOPACOMAMA"} {
+		if _, configured := e.cfg.settings(sub); !configured {
+			continue
+		}
+		p, ok := providers.New(sub, providers.Options{})
+		if !ok {
+			continue
+		}
+		if up, ok := p.(providers.URLProvider); ok {
+			if _, matched := up.MatchURL(rawURL); matched {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ProviderTestResult is returned by TestProvider.

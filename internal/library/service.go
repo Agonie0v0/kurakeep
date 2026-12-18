@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -101,6 +102,8 @@ type Service struct {
 	cover          *cover.Service
 	storageFactory func(config.AppConfig) (storage.Client, error)
 	opts           Options
+	customImages   bool
+	customTrailers bool
 
 	scanMu   sync.Mutex
 	scanning map[int64]context.CancelFunc // nil reserves a root for deletion or reorganization
@@ -127,6 +130,8 @@ func New(d *db.DB, coverSvc *cover.Service, storageFactory func(config.AppConfig
 	if opts.ScraperFactory == nil {
 		opts.ScraperFactory = func(cfg config.AppConfig) (*scraper.Engine, error) { return NewScraperEngine(cfg, d) }
 	}
+	customImages := opts.Images != nil
+	customTrailers := opts.Trailers != nil
 	if opts.Images == nil || opts.Trailers == nil {
 		dl := artwork.NewDownloader()
 		if opts.Images == nil {
@@ -153,10 +158,36 @@ func New(d *db.DB, coverSvc *cover.Service, storageFactory func(config.AppConfig
 		cover:            coverSvc,
 		storageFactory:   storageFactory,
 		opts:             opts,
+		customImages:     customImages,
+		customTrailers:   customTrailers,
 		scanning:         map[int64]context.CancelFunc{},
 		schedLastAttempt: map[int64]int64{},
 		schedRootLocks:   map[int64]*sync.Mutex{},
 	}
+}
+
+func (s *Service) effectiveImageFetcher(cfg config.AppConfig) ImageFetcher {
+	if s.customImages && s.opts.Images != nil {
+		return s.opts.Images
+	}
+	return artwork.SharedDownloaderForProxy(cfg.Scraper.ProxyURL)
+}
+
+func (s *Service) effectiveTrailerFetcher(cfg config.AppConfig) TrailerFetcher {
+	if s.customTrailers && s.opts.Trailers != nil {
+		return s.opts.Trailers
+	}
+	return artwork.SharedDownloaderForProxy(cfg.Scraper.ProxyURL)
+}
+
+func (s *Service) effectiveArtworkDownloader(cfg config.AppConfig) *artwork.Downloader {
+	if s.customImages {
+		if dl, ok := s.opts.Images.(*artwork.Downloader); ok && dl != nil {
+			return dl
+		}
+		return nil
+	}
+	return artwork.SharedDownloaderForProxy(cfg.Scraper.ProxyURL)
 }
 
 func (s *Service) now() time.Time { return s.opts.Now() }
@@ -175,6 +206,20 @@ type itemContext struct {
 	root   *db.LibraryRoot // nil for detached / legacy items
 	client storage.Client
 	relDir string // directory relative to the root (used for local_strm / metadata_dir delivery)
+}
+
+func closeStorageClient(c storage.Client) {
+	if cl, ok := c.(io.Closer); ok && cl != nil {
+		_ = cl.Close()
+	}
+}
+
+func (ic *itemContext) close() {
+	if ic == nil {
+		return
+	}
+	closeStorageClient(ic.client)
+	ic.client = nil
 }
 
 func (s *Service) getItem(ctx context.Context, id int64) (*db.MediaItem, error) {
@@ -311,17 +356,21 @@ func (s *Service) itemCtx(ctx context.Context, id int64) (*itemContext, error) {
 	clientScope := s.storageScopeForRoot(cfg, ic.root, client)
 	itemScope := db.NormalizeStorageScope(it.StorageScope)
 	if clientScope == "" {
+		closeStorageClient(client)
 		return nil, fmt.Errorf("%w: 无法确认当前存储实例", ErrStorageMismatch)
 	}
 	if itemScope == "" {
+		closeStorageClient(client)
 		return nil, fmt.Errorf("%w: 作品 %d 缺少存储实例标识，请先核对并扫描媒体库", ErrStorageMismatch, it.ID)
 	}
 	if itemScope != clientScope {
+		closeStorageClient(client)
 		return nil, fmt.Errorf("%w: 作品存储实例 (%s) 与当前存储 (%s) 不一致", ErrStorageMismatch, itemScope, clientScope)
 	}
 	if ic.root != nil {
 		rootScope := db.NormalizeStorageScope(ic.root.StorageScope)
 		if rootScope == "" || rootScope != clientScope || rootScope != itemScope {
+			closeStorageClient(client)
 			return nil, fmt.Errorf("%w: 媒体库存储实例 (%s) 与当前存储/作品 (%s) 不一致", ErrStorageMismatch, rootScope, clientScope)
 		}
 	}

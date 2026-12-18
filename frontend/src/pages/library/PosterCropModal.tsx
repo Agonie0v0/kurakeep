@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { Crop } from 'lucide-react';
+import { AlertTriangle, Crop } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Button, InlineRow, Modal, Segmented } from '../../components/ui';
+import { Button, Callout, InlineRow, Modal, Segmented } from '../../components/ui';
 import { api, buildMediaArtworkUrl } from '../../lib/api';
 import type { ArtworkActionResult } from '../../types/api';
 
@@ -23,6 +23,8 @@ interface CropRect {
   h: number;
 }
 
+type CropKey = keyof CropRect;
+type CropDraft = Record<CropKey, string>;
 type DragMode = 'move' | 'resize' | null;
 
 export function PosterCropModal({
@@ -42,9 +44,21 @@ export function PosterCropModal({
   );
   const [natSize, setNatSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [dispSize, setDispSize] = useState<{ w: number; h: number }>({ w: 1, h: 1 });
+  const [imgError, setImgError] = useState(false);
   const [lockRatio, setLockRatio] = useState(true);
   const [crop, setCrop] = useState<CropRect>({ x: 0, y: 0, w: 400, h: 600 });
+  const [draft, setDraft] = useState<CropDraft>({ x: '0', y: '0', w: '400', h: '600' });
   const [saving, setSaving] = useState(false);
+
+  const syncCrop = (next: CropRect) => {
+    setCrop(next);
+    setDraft({
+      x: String(next.x),
+      y: String(next.y),
+      w: String(next.w),
+      h: String(next.h),
+    });
+  };
 
   const dragRef = useRef<{
     mode: DragMode;
@@ -57,6 +71,7 @@ export function PosterCropModal({
     if (!open) return;
     setSourceKind(hasFanart ? 'fanart' : 'poster');
     setNatSize({ w: 0, h: 0 });
+    setImgError(false);
   }, [open, itemId, hasFanart]);
 
   const applyPreset = (preset: 'right' | 'center' | 'left', nw: number, nh: number) => {
@@ -74,7 +89,7 @@ export function PosterCropModal({
         : preset === 'left'
           ? 0
           : Math.max(0, Math.round((nw - w) / 2));
-    setCrop({ x, y, w, h });
+    syncCrop({ x, y, w, h });
   };
 
   const clampRect = (next: CropRect, nw: number, nh: number): CropRect => {
@@ -87,9 +102,53 @@ export function PosterCropModal({
     return { x, y, w, h };
   };
 
+  const computeCommittedRect = (
+    nextDraft: CropDraft,
+    changedKey?: CropKey,
+  ): CropRect => {
+    const parseCoord = (raw: string, fallback: number): number => {
+      const t = raw.trim();
+      if (!t) return fallback;
+      const n = Number(t);
+      return Number.isFinite(n) ? Math.round(n) : fallback;
+    };
+    let next: CropRect = {
+      x: parseCoord(nextDraft.x, crop.x),
+      y: parseCoord(nextDraft.y, crop.y),
+      w: parseCoord(nextDraft.w, crop.w),
+      h: parseCoord(nextDraft.h, crop.h),
+    };
+    if (lockRatio && natSize.w > 0 && natSize.h > 0) {
+      if (changedKey === 'w') {
+        let w = Math.max(32, Math.min(natSize.w, next.w));
+        let h = Math.round((w * 3) / 2);
+        if (h > natSize.h) {
+          h = natSize.h;
+          w = Math.max(32, Math.round((h * 2) / 3));
+        }
+        next = { ...next, w, h };
+      } else if (changedKey === 'h') {
+        let h = Math.max(32, Math.min(natSize.h, next.h));
+        let w = Math.max(32, Math.round((h * 2) / 3));
+        if (w > natSize.w) {
+          w = natSize.w;
+          h = Math.max(32, Math.round((w * 3) / 2));
+        }
+        next = { ...next, w, h };
+      }
+    }
+    return clampRect(next, natSize.w, natSize.h);
+  };
+
+  const commitDraftKey = (key: CropKey) => {
+    if (natSize.w <= 0 || natSize.h <= 0) return;
+    syncCrop(computeCommittedRect(draft, key));
+  };
+
   const handleImageLoad = () => {
     const img = imgRef.current;
     if (!img) return;
+    setImgError(false);
     const nw = img.naturalWidth;
     const nh = img.naturalHeight;
     const rect = img.getBoundingClientRect();
@@ -140,7 +199,7 @@ export function PosterCropModal({
     const dx = Math.round((e.clientX - st.startX) / scaleX);
     const dy = Math.round((e.clientY - st.startY) / scaleY);
     if (st.mode === 'move') {
-      setCrop(
+      syncCrop(
         clampRect(
           {
             ...st.orig,
@@ -162,7 +221,7 @@ export function PosterCropModal({
         nextH = natSize.h - st.orig.y;
         if (lockRatio) nextW = Math.round((nextH * 2) / 3);
       }
-      setCrop(
+      syncCrop(
         clampRect(
           {
             x: st.orig.x,
@@ -182,13 +241,24 @@ export function PosterCropModal({
   };
 
   const handleSubmit = async () => {
-    if (crop.w <= 0 || crop.h <= 0) {
+    const changedKey: CropKey | undefined =
+      draft.w.trim() !== String(crop.w)
+        ? 'w'
+        : draft.h.trim() !== String(crop.h)
+          ? 'h'
+          : undefined;
+    const finalCrop = computeCommittedRect(draft, changedKey);
+    syncCrop(finalCrop);
+    if (finalCrop.w <= 0 || finalCrop.h <= 0) {
       toast.warning('请先设置有效的裁切区域');
       return;
     }
     setSaving(true);
     try {
-      const res = await api.cropMediaArtwork(itemId, crop);
+      const res = await api.cropMediaArtwork(itemId, {
+        ...finalCrop,
+        source: sourceKind,
+      });
       toast.success('海报裁切已保存');
       onCropped(res);
       onClose();
@@ -237,7 +307,12 @@ export function PosterCropModal({
               <Segmented
                 ariaLabel="裁切原图"
                 value={sourceKind}
-                onChange={(k) => setSourceKind(k)}
+                onChange={(k) => {
+                  if (k === sourceKind) return;
+                  setSourceKind(k);
+                  setNatSize({ w: 0, h: 0 });
+                  setImgError(false);
+                }}
                 options={[
                   { value: 'fanart', label: '使用 Fanart 裁切' },
                   { value: 'poster', label: '使用 Poster 裁切' },
@@ -277,14 +352,30 @@ export function PosterCropModal({
           </label>
         </InlineRow>
 
+        {imgError ? (
+          <Callout
+            tone="danger"
+            icon={<AlertTriangle size={15} />}
+            title="预览图加载失败"
+            data-testid="media-crop-error"
+          >
+            无法加载当前选择的 {sourceKind === 'fanart' ? 'Fanart 剧照' : 'Poster 海报'} 原图，请检查图片是否存在或切换裁切来源。
+          </Callout>
+        ) : null}
+
         <div className="u-flex u-justify-center">
           <div className="media-crop-stage">
-            {srcUrl ? (
+            {srcUrl && !imgError ? (
               <img
+                key={srcUrl}
                 ref={imgRef}
                 src={srcUrl}
                 alt={title}
                 onLoad={handleImageLoad}
+                onError={() => {
+                  setNatSize({ w: 0, h: 0 });
+                  setImgError(true);
+                }}
                 draggable={false}
               />
             ) : null}
@@ -317,7 +408,12 @@ export function PosterCropModal({
 
         <InlineRow gap="3" wrap>
           <span className="t-meta tnum">
-            原图尺寸：{natSize.w > 0 ? `${natSize.w} × ${natSize.h}` : '加载中…'}
+            原图尺寸：
+            {imgError
+              ? '加载失败'
+              : natSize.w > 0
+                ? `${natSize.w} × ${natSize.h}`
+                : '加载中…'}
           </span>
           {(
             [
@@ -337,10 +433,17 @@ export function PosterCropModal({
                 min={0}
                 className="input is-sm tnum"
                 style={{ width: '4.75rem' }}
-                value={crop[key]}
+                value={draft[key]}
                 onChange={(e) => {
-                  const v = Number(e.target.value) || 0;
-                  setCrop((prev) => clampRect({ ...prev, [key]: v }, natSize.w, natSize.h));
+                  const val = e.target.value;
+                  setDraft((prev) => ({ ...prev, [key]: val }));
+                }}
+                onBlur={() => commitDraftKey(key)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitDraftKey(key);
+                  }
                 }}
               />
             </InlineRow>

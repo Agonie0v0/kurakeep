@@ -18,9 +18,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/nfo"
 	"github.com/Agonie0v0/kurakeep/internal/scraper"
-	"github.com/Agonie0v0/kurakeep/internal/scraper/plugins"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
-	"github.com/Agonie0v0/kurakeep/internal/translator"
 )
 
 // dbCacheStore adapts *db.DB's scrape_cache table to scraper.CacheStore.
@@ -46,104 +44,21 @@ func (c dbCacheStore) Set(ctx context.Context, provider, key string, payload []b
 	return c.db.SetScrapeCache(ctx, provider, key, string(payload), true, ttl)
 }
 
-// NewScraperEngine builds a *scraper.Engine from AppConfig and the database scrape cache.
+// NewScraperEngine builds or reuses a cached *scraper.Engine from AppConfig and the database scrape cache.
 func NewScraperEngine(cfg config.AppConfig, d *db.DB) (*scraper.Engine, error) {
 	return NewScraperEngineWithHTTP(cfg, d, nil)
 }
 
 // NewScraperEngineWithHTTP builds a *scraper.Engine with an optional http.Client override (tests).
 func NewScraperEngineWithHTTP(cfg config.AppConfig, d *db.DB, httpClient *http.Client) (*scraper.Engine, error) {
-	sc := cfg.Scraper
-	providers := make(map[string]scraper.ProviderSettings, len(sc.Providers)+1)
-	for rawName, p := range sc.Providers {
-		name := strings.ToUpper(strings.TrimSpace(rawName))
-		if name == "" {
-			continue
-		}
-		providers[name] = scraper.ProviderSettings{
-			Enabled:        p.Enabled,
-			BaseURL:        p.BaseURL,
-			APIKey:         p.APIKey,
-			APISecret:      p.Token,
-			Cookie:         p.Cookie,
-			Headers:        p.Headers,
-			TimeoutSec:     p.TimeoutSec,
-			MaxConcurrency: sc.MaxConcurrency,
-			CooldownSec:    sc.CooldownSec,
-			Extra:          p.Extra,
-		}
-	}
-	if _, hasTPDB := providers["TPDB"]; !hasTPDB && (cfg.TPDB.Enabled || strings.TrimSpace(cfg.TPDB.APIKey) != "") {
-		providers["TPDB"] = scraper.ProviderSettings{
-			Enabled:    cfg.TPDB.Enabled,
-			BaseURL:    cfg.TPDB.BaseURL,
-			APIKey:     cfg.TPDB.APIKey,
-			TimeoutSec: cfg.TPDB.TimeoutSec,
-		}
-	}
-
-	customPlugins := make([]plugins.Config, 0, len(sc.CustomPlugins))
-	for _, pl := range sc.CustomPlugins {
-		if !pl.Enabled {
-			continue
-		}
-		customPlugins = append(customPlugins, plugins.Config{
-			ID:             pl.ID,
-			Name:           pl.Name,
-			Type:           pl.Kind,
-			Enabled:        pl.Enabled,
-			AllowedDomains: slices.Clone(pl.AllowedDomains),
-			SearchURL:      pl.URLTemplate,
-			Headers:        pl.Headers,
-			Rules:          pl.Rules,
-			Script:         pl.Script,
-			TimeoutSec:     pl.TimeoutSec,
-			MaxBytes:       pl.MaxBytes,
-		})
-	}
-
-	var tr *translator.Translator
-	if cfg.Translator.Enabled {
-		tr = translator.New(translator.Options{
-			Enabled:          cfg.Translator.Enabled,
-			Provider:         cfg.Translator.Provider,
-			BaseURL:          cfg.Translator.BaseURL,
-			APIKey:           cfg.Translator.APIKey,
-			Model:            cfg.Translator.Model,
-			TargetLang:       cfg.Translator.TargetLang,
-			TranslateTitle:   cfg.Translator.TranslateTitle,
-			TranslateSummary: cfg.Translator.TranslateSummary,
-			TimeoutSec:       cfg.Translator.TimeoutSec,
-			ProxyURL:         sc.ProxyURL,
-			PreserveActors:   cfg.Translator.PreserveActors,
-			Glossary:         cfg.Translator.Glossary,
-			HTTPClient:       httpClient,
-		})
-	}
-
-	var cache scraper.CacheStore
-	if d != nil && sc.CacheTTLHours > 0 {
+	var cache scraper.Cache
+	if d != nil && cfg.Scraper.CacheTTLHours > 0 {
 		cache = dbCacheStore{db: d}
 	}
-
-	return scraper.New(scraper.Config{
-		TimeoutSec:       sc.TimeoutSec,
-		ProxyURL:         sc.ProxyURL,
-		UserAgent:        sc.UserAgent,
-		CacheTTL:         time.Duration(sc.CacheTTLHours) * time.Hour,
-		MaxConcurrency:   sc.MaxConcurrency,
-		CooldownSec:      sc.CooldownSec,
-		ProviderPriority: slices.Clone(sc.ProviderPriority),
-		FieldPriorities:  sc.FieldPriorities,
-		Providers:        providers,
-		CustomPlugins:    customPlugins,
-		ActorAliasMap:    sc.ActorAliasMap,
-		TagAliasMap:      sc.TagAliasMap,
-		TagBlacklist:     sc.TagBlacklist,
-		Translator:       tr,
-		Cache:            cache,
-		HTTPClient:       httpClient,
-	})
+	if httpClient == nil {
+		return scraper.SharedEngineForConfig(cfg, cache)
+	}
+	return scraper.BuildEngineFromConfig(cfg, scraper.WithCache(cache), scraper.WithHTTPClient(httpClient))
 }
 
 func itemToMetadataMovie(it *db.MediaItem) *metadata.Movie {
@@ -379,7 +294,7 @@ func applyMovieToItemRespectingLocks(it *db.MediaItem, mv *metadata.Movie) {
 	if !locked("id") && strings.TrimSpace(mv.ID) != "" {
 		it.ProviderID = strings.TrimSpace(mv.ID)
 	}
-	if strings.TrimSpace(mv.Homepage) != "" {
+	if !locked("homepage") && strings.TrimSpace(mv.Homepage) != "" {
 		it.Homepage = strings.TrimSpace(mv.Homepage)
 	}
 	if !locked("title") {
@@ -564,8 +479,9 @@ func cacheKeyID(itemID int64) int64 {
 	return 1_000_000_000 + itemID
 }
 
-func (s *Service) fetchRemoteArtworkImages(ctx context.Context, mv *metadata.Movie, preferHD bool) (posterImg, fanartImg image.Image, posterURL, fanartURL string, warnings []string) {
-	if mv == nil || s.opts.Images == nil {
+func (s *Service) fetchRemoteArtworkImages(ctx context.Context, cfg config.AppConfig, mv *metadata.Movie, preferHD bool) (posterImg, fanartImg image.Image, posterURL, fanartURL string, warnings []string) {
+	fetcher := s.effectiveImageFetcher(cfg)
+	if mv == nil || fetcher == nil {
 		return nil, nil, "", "", nil
 	}
 	var posterCands []string
@@ -575,7 +491,7 @@ func (s *Service) fetchRemoteArtworkImages(ctx context.Context, mv *metadata.Mov
 		posterCands = uniqueStrings([]string{mv.PosterURL, mv.HDPosterURL, mv.CoverURL, mv.BigCoverURL, mv.ThumbURL, mv.BigThumbURL})
 	}
 	for _, u := range posterCands {
-		img, _, err := s.opts.Images.DownloadImage(ctx, u)
+		img, _, err := fetcher.DownloadImage(ctx, u)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("download poster %s: %v", u, err))
 			continue
@@ -591,7 +507,7 @@ func (s *Service) fetchRemoteArtworkImages(ctx context.Context, mv *metadata.Mov
 			fanartURL = u
 			break
 		}
-		img, _, err := s.opts.Images.DownloadImage(ctx, u)
+		img, _, err := fetcher.DownloadImage(ctx, u)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("download fanart %s: %v", u, err))
 			continue

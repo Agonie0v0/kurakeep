@@ -83,6 +83,7 @@ type DeadlinksScanResult struct {
 type RunRollbackResult struct {
 	OK       bool     `json:"ok"`
 	Reverted int      `json:"reverted"`
+	Skipped  int      `json:"skipped"`
 	Failed   int      `json:"failed"`
 	Errors   []string `json:"errors"`
 	Note     string   `json:"note"`
@@ -292,7 +293,7 @@ func (e *Engine) ResolveDuplicateGroup(ctx context.Context, groupID int64, actio
 			deleted++
 			dir := version.item.TargetDirID
 			if dir != "" && dir != "/" && dir != "0" && !isReservedDirEntry(dir, true, reserved, isPathBasedBackend(client.BackendName())) {
-				if err := rollbackDeleteEmptyDir(ctx, client, dir, pacer, "清理重复版本空目录"); err != nil && !errors.Is(err, storage.ErrDirNotEmpty) {
+				if err := rollbackDeleteEmptyDir(ctx, client, dir, pacer, "清理重复版本空目录"); err != nil && !errors.Is(err, storage.ErrDirNotEmpty) && !errors.Is(err, errRollbackDirSkipped) {
 					errs = append(errs, fmt.Sprintf("#%d 已保留源目录：%v", version.item.ID, err))
 					return nil
 				}
@@ -881,7 +882,7 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if strings.EqualFold(act.Status, "reverted") {
+			if strings.EqualFold(act.Status, "reverted") || strings.EqualFold(act.Status, "skipped") {
 				continue
 			}
 			if act.HistoryID > 0 {
@@ -980,7 +981,10 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 						if err := ensureCD2DirExistsForRollback(ctx, client, restoreParent, pacer); err != nil {
 							return err
 						}
-					} else if _, lErr := client.ListDir(ctx, restoreParent); lErr != nil && fallbackInboxID != "" {
+					} else if _, lErr := client.ListDir(ctx, restoreParent); lErr != nil {
+						if !storage.IsNotFoundError(lErr) || fallbackInboxID == "" {
+							return lErr
+						}
 						restoreParent = fallbackInboxID
 					}
 					if err := pacer.Act(ctx, "回滚移动: "+fileID); err != nil {
@@ -1051,6 +1055,12 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 			}()
 
 			if opErr != nil {
+				if errors.Is(opErr, errRollbackDirSkipped) {
+					res.Skipped++
+					res.Errors = append(res.Errors, fmt.Sprintf("action #%d (%s): %v", act.ID, act.ActionType, opErr))
+					_ = e.db.UpdateRunActionStatus(ctx, act.ID, "skipped")
+					continue
+				}
 				if isRollbackDirKeptError(opErr) {
 					res.OK = false
 					res.Errors = append(res.Errors, fmt.Sprintf("action #%d (%s): %v", act.ID, act.ActionType, opErr))
@@ -1071,6 +1081,9 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 
 			res.Reverted++
 			_ = e.db.UpdateRunActionStatus(ctx, act.ID, "reverted")
+		}
+		if res.Skipped > 0 {
+			res.Note = fmt.Sprintf("%s；%d 项空目录清理因当前存储无法安全验证空目录而跳过", res.Note, res.Skipped)
 		}
 
 		for histID := range historyTouched {
@@ -1343,8 +1356,26 @@ func (e *Engine) deliverCNMetadataNFO(
 	client storage.Client,
 	pacer *storage.Pacer,
 ) error {
+	_, _, err := e.deliverCNMetadataNFODetailed(ctx, runID, cfg, hist, originalName, cleanTitle, relDir, targetDirID, hasPoster, hasFanart, client, pacer)
+	return err
+}
+
+func (e *Engine) deliverCNMetadataNFODetailed(
+	ctx context.Context,
+	runID int64,
+	cfg config.AppConfig,
+	hist *db.HistoryItem,
+	originalName string,
+	cleanTitle string,
+	relDir string,
+	targetDirID string,
+	hasPoster bool,
+	hasFanart bool,
+	client storage.Client,
+	pacer *storage.Pacer,
+) ([]string, []byte, error) {
 	if e.coverSvc == nil || hist == nil {
-		return nil
+		return nil, nil, nil
 	}
 	premiered, _ := cleaner.ExtractDate(originalName)
 	nfoBytes, err := cover.RenderCNNFO(cover.CNMovieNFO{
@@ -1357,7 +1388,7 @@ func (e *Engine) deliverCNMetadataNFO(
 	})
 	if err != nil {
 		e.logf("WARN", "nfo", runID, "生成国产 movie.nfo 失败 (%s): %v", relDir, err)
-		return nil
+		return nil, nil, nil
 	}
 	delivered, warns, fatalErr := e.coverSvc.DeliverNFOWithError(ctx, cfg.Cover, relDir, targetDirID, nfoBytes, client, pacer)
 	for _, w := range warns {
@@ -1375,7 +1406,7 @@ func (e *Engine) deliverCNMetadataNFO(
 			hist.KeptFiles = append(hist.KeptFiles, "movie.nfo")
 		}
 	}
-	return fatalErr
+	return delivered, nfoBytes, fatalErr
 }
 
 // recordRunActions persists actions with a storage-bound identity snapshot (MetaJSON). It must be called after
@@ -1392,6 +1423,9 @@ func (e *Engine) recordRunActions(ctx context.Context, cfg config.AppConfig, cli
 	byDir, separate := groupCreatedArtifacts(actions, created)
 	for _, artifact := range separate {
 		m := runActionMeta{StorageInstanceID: storageInstanceID(cfg, client), ArtifactScope: artifact.LocalScope, IdentityCaptured: true, Size: artifact.Size, Fingerprint: artifact.Fingerprint, RecordedCreation: true}
+		if artifact.LocalScope == "" && !strings.HasPrefix(strings.TrimSpace(artifact.ID), "/") {
+			m.OpaqueID = strings.TrimSpace(artifact.ID)
+		}
 		raw, _ := json.Marshal(m)
 		actions = append(actions, db.RunAction{Seq: len(actions) + 1, ActionType: "artifact", DstID: artifact.ID, MetaJSON: string(raw)})
 	}
@@ -1574,21 +1608,27 @@ func groupCreatedArtifacts(actions []db.RunAction, created []cover.Artifact) (ma
 	}
 	var separate []cover.Artifact
 	for _, a := range created {
-		if !strings.HasPrefix(a.ID, "/") || !storage.IsContentHash(a.Fingerprint) {
+		id := strings.TrimSpace(a.ID)
+		if id == "" || !storage.IsContentHash(a.Fingerprint) {
 			continue
 		}
-		parent := path.Dir(a.ID)
-		for parent != "/" && a.LocalScope == "" {
+		if !strings.HasPrefix(id, "/") || a.LocalScope != "" {
+			a.ID = id
+			separate = append(separate, a)
+			continue
+		}
+		parent := path.Dir(id)
+		for parent != "/" {
 			if _, ok := byDir[parent]; ok {
 				break
 			}
 			parent = path.Dir(parent)
 		}
-		if parent == "/" || a.LocalScope != "" {
+		if parent == "/" {
 			separate = append(separate, a)
 			continue
 		}
-		byDir[parent] = append(byDir[parent], fileIdentity{Path: a.ID, Size: a.Size, Fingerprint: a.Fingerprint})
+		byDir[parent] = append(byDir[parent], fileIdentity{Path: id, Size: a.Size, Fingerprint: a.Fingerprint})
 	}
 	return byDir, separate
 }
@@ -1607,10 +1647,13 @@ func artifactParents(root string, files []fileIdentity) []string {
 }
 
 func rollbackArtifact(ctx context.Context, cfg config.AppConfig, client storage.Client, meta runActionMeta, id string, pacer *storage.Pacer) error {
-	if !meta.RecordedCreation || !storage.IsContentHash(meta.Fingerprint) || !strings.HasPrefix(id, "/") || path.Clean(id) != id {
+	if !meta.RecordedCreation || !storage.IsContentHash(meta.Fingerprint) {
 		return errors.New("附件缺少创建凭据，已保留")
 	}
 	if meta.ArtifactScope != "" {
+		if !strings.HasPrefix(id, "/") || path.Clean(id) != id {
+			return errors.New("附件缺少创建凭据，已保留")
+		}
 		var local *storage.LocalClient
 		for _, root := range []string{cfg.Cover.LocalStrmRoot, cfg.Artwork.MetadataRoot} {
 			if root == "" {
@@ -1626,13 +1669,26 @@ func rollbackArtifact(ctx context.Context, cfg config.AppConfig, client storage.
 			return fmt.Errorf("附件 %s 原存储根已变更，请人工核对", id)
 		}
 		client = local
+	} else if client == nil || isPathBasedBackend(client.BackendName()) {
+		if !strings.HasPrefix(id, "/") || path.Clean(id) != id {
+			return errors.New("附件缺少创建凭据，已保留")
+		}
+	} else {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" || trimmed == "/" || trimmed == "0" || strings.Contains(trimmed, "/") || strings.Contains(trimmed, "..") {
+			return errors.New("附件缺少创建凭据，已保留")
+		}
+		if meta.OpaqueID != "" && meta.OpaqueID != trimmed {
+			return errors.New("附件对象 ID 与创建记录不一致，已保留")
+		}
+		id = trimmed
 	}
 	want := meta.identity(id)
 	if err := rollbackDeleteFile(ctx, client, id, &want, pacer, "回滚清理生成附件"); err != nil {
 		return err
 	}
 	if parent := path.Dir(id); meta.ArtifactScope != "" && parent != "/" {
-		if err := rollbackDeleteEmptyDir(ctx, client, parent, pacer, "回滚清理空附件目录"); err != nil && !errors.Is(err, storage.ErrDirNotEmpty) {
+		if err := rollbackDeleteEmptyDir(ctx, client, parent, pacer, "回滚清理空附件目录"); err != nil && !errors.Is(err, storage.ErrDirNotEmpty) && !errors.Is(err, errRollbackDirSkipped) {
 			return err
 		}
 	}
@@ -1653,15 +1709,17 @@ func rollbackDeleteFile(ctx context.Context, client storage.Client, id string, w
 	return err
 }
 
+var errRollbackDirSkipped = errors.New("当前存储后端不支持安全删空目录，已跳过清理")
+
 // rollbackDeleteEmptyDir removes a directory only when it is empty (never recursive). Absent dirs succeed;
-// non-empty dirs return an error wrapping storage.ErrDirNotEmpty.
+// non-empty dirs return an error wrapping storage.ErrDirNotEmpty; backends without SafeDeleteClient return
+// errRollbackDirSkipped so callers never report a false "reverted" status.
 func rollbackDeleteEmptyDir(ctx context.Context, client storage.Client, id string, pacer *storage.Pacer, what string) error {
-	var err error
-	if sd, ok := client.(storage.SafeDeleteClient); ok && sd != nil {
-		err = sd.DeleteEmptyDir(ctx, id, pacer, what)
-	} else {
-		return nil // Backend has no atomic empty-directory removal.
+	sd, ok := client.(storage.SafeDeleteClient)
+	if !ok || sd == nil {
+		return errRollbackDirSkipped
 	}
+	err := sd.DeleteEmptyDir(ctx, id, pacer, what)
 	if err != nil && !isNotFoundError(err) {
 		return err
 	}
@@ -1703,6 +1761,7 @@ func rollbackCreatedDir(ctx context.Context, client storage.Client, dirID string
 			hardProblems = append(hardProblems, dErr.Error())
 		}
 	}
+	var skippedDir bool
 	for _, d := range meta.GeneratedDirs {
 		if !strings.HasPrefix(rollbackKey(d), prefix) {
 			continue
@@ -1713,6 +1772,8 @@ func rollbackCreatedDir(ctx context.Context, client storage.Client, dirID string
 			}
 			if errors.Is(dErr, storage.ErrDirNotEmpty) {
 				keptNotices = append(keptNotices, fmt.Sprintf("子目录 %s 仍含非本轮生成的文件，已保留", d))
+			} else if errors.Is(dErr, errRollbackDirSkipped) {
+				skippedDir = true
 			} else {
 				hardProblems = append(hardProblems, dErr.Error())
 			}
@@ -1724,6 +1785,8 @@ func rollbackCreatedDir(ctx context.Context, client storage.Client, dirID string
 		}
 		if errors.Is(dErr, storage.ErrDirNotEmpty) {
 			keptNotices = append(keptNotices, fmt.Sprintf("目录 %s 仍含非本轮生成的文件，已保留", dirID))
+		} else if errors.Is(dErr, errRollbackDirSkipped) {
+			skippedDir = true
 		} else {
 			hardProblems = append(hardProblems, dErr.Error())
 		}
@@ -1733,6 +1796,9 @@ func rollbackCreatedDir(ctx context.Context, client storage.Client, dirID string
 	}
 	if len(keptNotices) > 0 {
 		return &rollbackDirKeptError{msg: strings.Join(keptNotices, "; ")}
+	}
+	if skippedDir {
+		return fmt.Errorf("%w: %s", errRollbackDirSkipped, dirID)
 	}
 	return nil
 }

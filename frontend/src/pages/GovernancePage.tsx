@@ -1,6 +1,13 @@
 import { useEffect, useState } from 'react';
 import { PageHeader, SectionTabs, Segmented } from '../components/ui';
-import type { MaintenanceTabId, NavPage } from '../types/api';
+import { formatNavHash } from '../components/Navigation';
+import type {
+  CleanupTabId,
+  GovernanceTabId,
+  MaintenanceTabId,
+  NavPage,
+  RegisterDirtyGuard,
+} from '../types/api';
 import { BackfillView } from './library/BackfillView';
 import { DeadlinksTab } from './governance/DeadlinksTab';
 import { DuplicatesTab } from './governance/DuplicatesTab';
@@ -11,20 +18,26 @@ import '../styles/media-library.css';
 import '../styles/stitch-media-sandbox.css';
 import '../styles/stitch-ingest.css';
 
-export type GovernanceSubRoute = MaintenanceTabId;
-type CleanupSubTab = 'duplicates' | 'deadlinks';
+export type GovernanceSubRoute = MaintenanceTabId | GovernanceTabId;
+type CleanupSubTab = CleanupTabId;
 
 export interface GovernancePageProps {
-  activeTab?: MaintenanceTabId;
+  activeTab?: MaintenanceTabId | GovernanceTabId;
   subRoute?: GovernanceSubRoute;
+  initialCleanupTab?: CleanupSubTab;
+  subTab?: string;
   onTabChange?: (tab: MaintenanceTabId) => void;
+  registerDirtyGuard?: RegisterDirtyGuard;
   counts?: {
     dupCount?: number;
     deadlinkCount?: number;
     embyPendingCount?: number;
   };
   onNavigate?: (page: NavPage, subTab?: string) => void;
-  onOpenLibraryMissing?: (kind: string) => void;
+  onOpenLibraryMissing?: (
+    kind: string,
+    scope?: { rootId?: number; categoryId?: string },
+  ) => void;
   onCountsChange?: (counts: {
     dupCount?: number;
     deadlinkCount?: number;
@@ -33,30 +46,100 @@ export interface GovernancePageProps {
   onRefreshAll?: () => Promise<void>;
 }
 
+function resolveMaintenanceTab(
+  tab?: MaintenanceTabId | GovernanceTabId,
+): MaintenanceTabId | undefined {
+  if (!tab) return undefined;
+  if (tab === 'duplicates' || tab === 'deadlinks') return 'cleanup';
+  return tab;
+}
+
+function resolveCleanupSubTab(
+  activeTab?: MaintenanceTabId | GovernanceTabId,
+  subRoute?: GovernanceSubRoute,
+  initialCleanupTab?: CleanupSubTab,
+  subTab?: string,
+): CleanupSubTab | undefined {
+  if (initialCleanupTab === 'duplicates' || initialCleanupTab === 'deadlinks') {
+    return initialCleanupTab;
+  }
+  const cleanSub = (subTab || '').trim().toLowerCase();
+  if (cleanSub === 'deadlinks' || cleanSub === 'duplicates') {
+    return cleanSub;
+  }
+  if (activeTab === 'deadlinks' || subRoute === 'deadlinks') return 'deadlinks';
+  if (activeTab === 'duplicates' || subRoute === 'duplicates') return 'duplicates';
+  if (typeof window !== 'undefined') {
+    const hash = window.location.hash.toLowerCase();
+    if (hash.includes('deadlinks')) return 'deadlinks';
+  }
+  return undefined;
+}
+
 export function GovernancePage({
   activeTab,
   subRoute,
+  initialCleanupTab,
+  subTab,
   onTabChange,
+  registerDirtyGuard,
   counts,
   onNavigate,
   onOpenLibraryMissing,
   onCountsChange,
 }: GovernancePageProps) {
   const [localTab, setLocalTab] = useState<MaintenanceTabId>(
-    activeTab ?? subRoute ?? 'backfill',
+    () => resolveMaintenanceTab(activeTab ?? subRoute) ?? 'backfill',
   );
-  const [cleanupTab, setCleanupTab] = useState<CleanupSubTab>('duplicates');
-  const currentTab: MaintenanceTabId = activeTab ?? subRoute ?? localTab;
+  const [cleanupTab, setCleanupTab] = useState<CleanupSubTab>(
+    () =>
+      resolveCleanupSubTab(activeTab, subRoute, initialCleanupTab, subTab) ??
+      'duplicates',
+  );
+  const currentTab: MaintenanceTabId =
+    resolveMaintenanceTab(activeTab ?? subRoute) ?? localTab;
 
   useEffect(() => {
-    if (activeTab) setLocalTab(activeTab);
-    else if (subRoute) setLocalTab(subRoute);
-  }, [activeTab, subRoute]);
+    const mapped = resolveMaintenanceTab(activeTab ?? subRoute);
+    if (mapped) setLocalTab(mapped);
+    const nextCleanup = resolveCleanupSubTab(
+      activeTab,
+      subRoute,
+      initialCleanupTab,
+      subTab,
+    );
+    if (nextCleanup) setCleanupTab(nextCleanup);
+  }, [activeTab, subRoute, initialCleanupTab, subTab]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const hash = window.location.hash.toLowerCase();
+      if (hash.includes('deadlinks')) {
+        setCleanupTab('deadlinks');
+      } else if (hash.includes('duplicates')) {
+        setCleanupTab('duplicates');
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   const handleTabChange = (next: MaintenanceTabId) => {
     setLocalTab(next);
     if (onTabChange) onTabChange(next);
     else onNavigate?.('maintenance', next);
+  };
+
+  const handleCleanupTabChange = (nextCleanup: CleanupSubTab) => {
+    setCleanupTab(nextCleanup);
+    const subArg = nextCleanup === 'deadlinks' ? 'deadlinks' : 'cleanup:duplicates';
+    if (onNavigate) {
+      onNavigate('maintenance', subArg);
+      return;
+    }
+    if (typeof window !== 'undefined') {
+      window.history.replaceState(null, '', formatNavHash('maintenance', subArg));
+    }
   };
 
   const cleanupBadge = (counts?.dupCount ?? 0) + (counts?.deadlinkCount ?? 0);
@@ -85,8 +168,8 @@ export function GovernancePage({
       {currentTab === 'backfill' ? (
         <section className="panel emby-library-panel" aria-label="缺失补齐">
           <BackfillView
-            onOpenMissingKind={(kind) => {
-              if (onOpenLibraryMissing) onOpenLibraryMissing(kind);
+            onOpenMissingKind={(kind, scope) => {
+              if (onOpenLibraryMissing) onOpenLibraryMissing(kind, scope);
               else onNavigate?.('library', 'posters');
             }}
           />
@@ -94,16 +177,19 @@ export function GovernancePage({
       ) : null}
 
       {currentTab === 'replacement' ? (
-        <ReplacementTab onNavigate={onNavigate} />
+        <ReplacementTab
+          onNavigate={onNavigate}
+          registerDirtyGuard={registerDirtyGuard}
+        />
       ) : null}
 
       {currentTab === 'cleanup' ? (
         <div className="stack" data-testid="maintenance-cleanup-tab">
-          <div className="u-flex u-items-center u-justify-between u-gap-2 u-wrap">
+          <div className="u-flex u-items-center u-between u-gap-2 u-wrap">
             <Segmented<CleanupSubTab>
               ariaLabel="重复与死链子功能"
               value={cleanupTab}
-              onChange={setCleanupTab}
+              onChange={handleCleanupTabChange}
               options={[
                 {
                   value: 'duplicates',

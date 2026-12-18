@@ -96,6 +96,44 @@ func (e *Engine) Register(p providers.Provider) {
 // Config returns a copy of the effective configuration.
 func (e *Engine) Config() Config { return e.cfg }
 
+// CloseIdleConnections closes idle HTTP connections held by the engine's transports.
+func (e *Engine) CloseIdleConnections() {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	trs := make([]*http.Transport, 0, len(e.trs))
+	for _, tr := range e.trs {
+		if tr != nil {
+			trs = append(trs, tr)
+		}
+	}
+	states := make([]*pstate, 0, len(e.states)+len(e.injected))
+	for _, st := range e.states {
+		if st != nil {
+			states = append(states, st)
+		}
+	}
+	for _, st := range e.injected {
+		if st != nil {
+			states = append(states, st)
+		}
+	}
+	e.mu.Unlock()
+
+	for _, tr := range trs {
+		tr.CloseIdleConnections()
+	}
+	if e.cfg.HTTPClient != nil {
+		e.cfg.HTTPClient.CloseIdleConnections()
+	}
+	for _, st := range states {
+		if c, ok := st.prov.(interface{ CloseIdleConnections() }); ok {
+			c.CloseIdleConnections()
+		}
+	}
+}
+
 // ProviderNames lists every provider the engine can instantiate (built-ins, plugins, injected).
 func (e *Engine) ProviderNames() []string {
 	set := map[string]bool{}
@@ -193,7 +231,8 @@ func (e *Engine) optionsFor(name string) (providers.Options, error) {
 	}
 	return providers.Options{
 		BaseURL:   s.BaseURL,
-		HTTP:      &govDoer{name: up, client: client, lim: make(chan struct{}, conc), rate: ratelimit.Shared(up, s.BaseURL, s.RateLimitRPS), flight: &e.flight, timeout: timeout},
+		HTTP:      &govDoer{name: up, client: client, lim: make(chan struct{}, conc), rate: ratelimit.Shared(up, s.BaseURL, s.RateLimitRPS), flight: &e.flight, timeout: timeout, proxy: proxy},
+		ProxyURL:  proxy,
 		UserAgent: firstNonEmpty(s.UserAgent, e.cfg.UserAgent),
 		Cookie:    firstNonEmpty(s.Cookie, e.cfg.Cookie),
 		Headers:   headers,
@@ -225,7 +264,16 @@ func (e *Engine) state(name string) (*pstate, error) {
 	var prov providers.Provider
 	for _, pc := range e.cfg.CustomPlugins {
 		if strings.EqualFold(pc.ID, up) {
-			p, perr := plugins.New(pc, opts)
+			popts := opts
+			s, _ := e.cfg.settings(up)
+			popts.Governor, _ = opts.HTTP.(providers.RequestGate)
+			popts.ProxyURL = firstNonEmpty(s.ProxyURL, e.cfg.ProxyURL)
+			popts.TimeoutSec = int(e.timeoutFor(up).Seconds())
+			popts.HTTP = nil
+			if e.cfg.HTTPClient != nil && s.ProxyURL == "" {
+				popts.HTTP = e.cfg.HTTPClient
+			}
+			p, perr := plugins.New(pc, popts)
 			if perr != nil {
 				return nil, fmt.Errorf("plugin %s: %w", up, perr)
 			}
@@ -294,6 +342,12 @@ func (e *Engine) callSearch(ctx context.Context, st *pstate, q providers.Query, 
 	if !st.br.allow() {
 		return nil, false, fmt.Errorf("%w (%s, %s left)", ErrCoolingDown, st.name, st.br.remaining().Round(time.Second))
 	}
+	settled := false
+	defer func() {
+		if !settled {
+			st.br.cancelProbe()
+		}
+	}()
 	// A filename is not a content identity. Keep both fingerprint types distinct
 	// in the persistent cache and the in-flight request key, including empty slots.
 	if q.Oshash != "" || q.Phash != "" {
@@ -305,6 +359,7 @@ func (e *Engine) callSearch(ctx context.Context, st *pstate, q providers.Query, 
 			var c []metadata.SearchCandidate
 			if json.Unmarshal(raw, &c) == nil && validCachedCandidates(c) {
 				st.br.success()
+				settled = true
 				return c, true, nil
 			}
 		}
@@ -317,12 +372,15 @@ func (e *Engine) callSearch(ctx context.Context, st *pstate, q providers.Query, 
 	if ferr != nil {
 		if countsAsFailure(ctx, ferr) {
 			st.br.failure()
+			settled = true
 		} else if ctx.Err() == nil {
 			st.br.success() // clean "not found" still proves the provider is alive
+			settled = true
 		}
 		return nil, false, ferr
 	}
 	st.br.success()
+	settled = true
 	cands, _ = v.([]metadata.SearchCandidate)
 	cands = normaliseCandidates(cands, st.name)
 	if len(cands) > 0 && e.cacheEnabled(noCache, st.name) && validCachedCandidates(cands) {
@@ -337,12 +395,19 @@ func (e *Engine) callDetail(ctx context.Context, st *pstate, id string, noCache 
 	if !st.br.allow() {
 		return nil, fmt.Errorf("%w (%s, %s left)", ErrCoolingDown, st.name, st.br.remaining().Round(time.Second))
 	}
+	settled := false
+	defer func() {
+		if !settled {
+			st.br.cancelProbe()
+		}
+	}()
 	key := cacheKeyPrefix + "movie:" + id
 	if e.cacheEnabled(noCache, st.name) {
 		if raw, ok, cerr := e.cfg.Cache.Get(ctx, st.name, key); cerr == nil && ok {
 			var m metadata.Movie
 			if json.Unmarshal(raw, &m) == nil && validCachedMovie(st.name, m) {
 				st.br.success()
+				settled = true
 				return &m, nil
 			}
 		}
@@ -355,16 +420,21 @@ func (e *Engine) callDetail(ctx context.Context, st *pstate, id string, noCache 
 	if ferr != nil {
 		if countsAsFailure(ctx, ferr) {
 			st.br.failure()
+			settled = true
 		} else if ctx.Err() == nil {
 			st.br.success()
+			settled = true
 		}
 		return nil, ferr
 	}
 	mv, _ := v.(*metadata.Movie)
 	if mv == nil {
+		st.br.success()
+		settled = true
 		return nil, fmt.Errorf("%s: %w", st.name, metadata.ErrNotFound)
 	}
 	st.br.success()
+	settled = true
 	cp := *mv
 	if cp.Provider == "" {
 		cp.Provider = st.name

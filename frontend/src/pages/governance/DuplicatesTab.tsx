@@ -251,12 +251,18 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
                               aria-label={`保留记录 #${rec.id}`}
                             />
                           ) : null}
-                          {isRec ? (
+                          {isPending ? (
+                            isKept ? (
+                              <span className={`badge ${isRec ? 'b-ok' : 'b-accent'}`}>
+                                {isRec ? '推荐保留' : '已选保留'}
+                              </span>
+                            ) : (
+                              <span className="badge b-danger">
+                                {isRec ? '待删除（原推荐）' : '待删除'}
+                              </span>
+                            )
+                          ) : isRec ? (
                             <span className="badge b-ok">推荐保留</span>
-                          ) : isPending ? (
-                            <span className={`badge ${isKept ? 'b-accent' : 'b-danger'}`}>
-                              {isKept ? '已选保留' : '待移入回收站'}
-                            </span>
                           ) : (
                             <span className="badge">#{rec.id}</span>
                           )}

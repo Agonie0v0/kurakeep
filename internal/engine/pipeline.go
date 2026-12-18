@@ -1451,13 +1451,26 @@ func joinCD2ChildPath(parent, name string) string {
 }
 
 func applyTranslatorToMovie(ctx context.Context, tr *translator.Translator, m *metadata.Movie) {
+	applyTranslatorToMovieRespectingLocks(ctx, tr, m, nil, nil)
+}
+
+func applyTranslatorToMovieRespectingLocks(ctx context.Context, tr *translator.Translator, m, existing *metadata.Movie, locked []string) {
 	if tr == nil || !tr.Enabled() || m == nil {
 		return
 	}
+	var lockSet map[string]bool
+	if existing != nil {
+		combined := append([]string(nil), locked...)
+		combined = append(combined, existing.LockedFields...)
+		lockSet = metadata.NormalizeLockedFields(combined)
+	}
+	titleLocked := lockSet["title"] && existing != nil && (existing.Title != "" || existing.TranslatedTitle != "")
+	summaryLocked := lockSet["summary"] && existing != nil && (existing.Summary != "" || existing.OriginalSummary != "" || existing.TranslatedSummary != "")
+
 	if m.Title != "" && m.OriginalTitle == "" {
 		m.OriginalTitle = m.Title
 	}
-	if m.Title != "" {
+	if !titleLocked && m.Title != "" {
 		if tt, err := tr.TranslateTitle(ctx, m.Title, m.Actors); err == nil && strings.TrimSpace(tt) != "" && tt != m.Title {
 			m.TranslatedTitle = tt
 			m.Title = tt
@@ -1466,7 +1479,7 @@ func applyTranslatorToMovie(ctx context.Context, tr *translator.Translator, m *m
 	if m.Summary != "" && m.OriginalSummary == "" {
 		m.OriginalSummary = m.Summary
 	}
-	if m.Summary != "" {
+	if !summaryLocked && m.Summary != "" {
 		if ts, err := tr.TranslateSummary(ctx, m.Summary, m.Actors); err == nil && strings.TrimSpace(ts) != "" && ts != m.Summary {
 			m.TranslatedSummary = ts
 			m.Summary = ts

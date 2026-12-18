@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
+	llapi "github.com/deadblue/elevengo/lowlevel/api"
 	eerrors "github.com/deadblue/elevengo/lowlevel/errors"
 	"github.com/deadblue/elevengo/option"
 	"google.golang.org/grpc/codes"
@@ -352,5 +353,83 @@ func TestCD2OfflineLimitStopsFallback(t *testing.T) {
 		if !errors.As(err, &stop) || calls != 1 || fallbacks != 0 {
 			t.Fatalf("probes after rate limit: %d/%d %v", calls, fallbacks, err)
 		}
+	}
+}
+
+func TestP115UploadOversizeReturnsRegularErrorAndSafeDeleteChecksEmpty(t *testing.T) {
+	var deleted []string
+	c := mockP115(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/app/uploadinfo":
+			return p115Reply(200, mock115Auth), nil
+		case "/files/get_info":
+			switch r.URL.Query().Get("file_id") {
+			case "101":
+				return p115Reply(200, `{"state":true,"data":[{"fid":"","cid":"101","pid":"777","n":"empty-dir","te":"1700000000"}]}`), nil
+			case "102":
+				return p115Reply(200, `{"state":true,"data":[{"fid":"","cid":"102","pid":"777","n":"non-empty-dir","te":"1700000000"}]}`), nil
+			case "201":
+				return p115Reply(200, `{"state":true,"data":[{"fid":"201","cid":"102","n":"movie.mp4","s":"1024","te":"1700000100","sha":"AABBCC"}]}`), nil
+			default:
+				return p115Reply(200, `{"state":false,"errno":20008,"error":"not found"}`), nil
+			}
+		case "/files":
+			switch r.URL.Query().Get("cid") {
+			case "101":
+				return p115Reply(200, `{"state":true,"count":0,"data":[]}`), nil
+			case "102":
+				return p115Reply(200, `{"state":true,"count":1,"data":[{"fid":"201","n":"movie.mp4","s":1024}]}`), nil
+			}
+			return p115Reply(200, `{"state":true,"count":0,"data":[]}`), nil
+		case "/rb/delete":
+			raw, _ := io.ReadAll(r.Body)
+			deleted = append(deleted, string(raw))
+			return p115Reply(200, `{"state":true}`), nil
+		}
+		return p115Reply(404, `{"state":false}`), nil
+	})
+	ctx := t.Context()
+
+	// Oversized upload must return a normal error (never *StopRunError) so callers can continue batch runs.
+	oversize := make([]byte, llapi.UploadMaxSizeSample+1)
+	_, err := c.UploadFile(ctx, "101", "trailer.mp4", oversize, nil)
+	var stop *StopRunError
+	if err == nil || errors.As(err, &stop) {
+		t.Fatalf("oversize upload returned wrong error type %T: %v", err, err)
+	}
+
+	// Empty upload size also returns normal error.
+	_, err = c.UploadFile(ctx, "101", "empty.nfo", nil, nil)
+	if err == nil || errors.As(err, &stop) {
+		t.Fatalf("empty upload returned wrong error type %T: %v", err, err)
+	}
+
+	// StatObject captures SHA1 & parentID.
+	ent, parentID, hash, err := c.StatObject(ctx, "201")
+	if err != nil || ent.ID != "201" || parentID != "102" || hash != "sha1:aabbcc" || ent.Mtime != 1700000100 {
+		t.Fatalf("StatObject(201) = (%+v, %q, %q, %v)", ent, parentID, hash, err)
+	}
+
+	// DeleteEmptyDir protects root, files, and non-empty directories.
+	if err := c.DeleteEmptyDir(ctx, "0", nil, ""); !errors.As(err, &stop) {
+		t.Fatalf("DeleteEmptyDir(0) = %v, want *StopRunError", err)
+	}
+	if err := c.DeleteEmptyDir(ctx, "201", nil, ""); !errors.Is(err, ErrNotDirectory) {
+		t.Fatalf("DeleteEmptyDir(file) = %v, want ErrNotDirectory", err)
+	}
+	if err := c.DeleteEmptyDir(ctx, "102", nil, ""); !errors.Is(err, ErrDirNotEmpty) {
+		t.Fatalf("DeleteEmptyDir(non-empty) = %v, want ErrDirNotEmpty", err)
+	}
+	if err := c.DeleteEmptyDir(ctx, "101", nil, ""); err != nil {
+		t.Fatalf("DeleteEmptyDir(empty) failed: %v", err)
+	}
+	if err := c.DeleteFile(ctx, "102", nil, ""); !errors.Is(err, ErrIsDirectory) {
+		t.Fatalf("DeleteFile(dir) = %v, want ErrIsDirectory", err)
+	}
+	if err := c.DeleteFile(ctx, "201", nil, ""); err != nil {
+		t.Fatalf("DeleteFile(file) failed: %v", err)
+	}
+	if len(deleted) != 2 {
+		t.Fatalf("expected 2 delete calls, got %d (%v)", len(deleted), deleted)
 	}
 }

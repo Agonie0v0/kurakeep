@@ -20,6 +20,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/scraper"
 	"github.com/Agonie0v0/kurakeep/internal/scraper/plugins"
 	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
+	"github.com/Agonie0v0/kurakeep/internal/tpdb"
 	"github.com/Agonie0v0/kurakeep/internal/translator"
 )
 
@@ -104,12 +105,10 @@ func (s *Server) storeScraperImageCacheLocked(key string, data []byte, ct string
 	}
 }
 
-func writeScraperImageOK(w http.ResponseWriter, data []byte, ct string) {
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "private, max-age=86400")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+func writeScraperImageOK(w http.ResponseWriter, data []byte, _ string) {
+	if !writeSafeImageResponse(w, data, "private, max-age=86400") {
+		writeError(w, http.StatusUnsupportedMediaType, "不支持的非栅格图片格式")
+	}
 }
 
 type scraperProviderItem struct {
@@ -605,8 +604,14 @@ func (s *Server) handleScraperImage(w http.ResponseWriter, r *http.Request) {
 			}
 			if fetchErr == nil {
 				data, ct, fetchErr = eng.FetchImage(imgCtx, targetURL)
-				if fetchErr == nil && strings.TrimSpace(ct) == "" {
-					ct = http.DetectContentType(data)
+				if fetchErr == nil {
+					if safeCT, ok := tpdb.SafeRasterImageMIME(http.DetectContentType(data)); !ok {
+						fetchErr = fmt.Errorf("scraper: response is not an image (%s)", http.DetectContentType(data))
+						data = nil
+						ct = ""
+					} else {
+						ct = safeCT
+					}
 				}
 			}
 		}
@@ -727,7 +732,7 @@ func (r pluginTestRequest) toPluginConfig() plugins.Config {
 		Type:              typ,
 		Enabled:           r.Enabled,
 		AllowedDomains:    slices.Clone(r.AllowedDomains),
-		AllowPrivateHosts: r.AllowPrivateHosts,
+		AllowPrivateHosts: false, // 禁止通过测试接口显式关闭内网 SSRF 隔离
 		SearchURL:         searchURL,
 		DetailURL:         detailURL,
 		Method:            r.Method,
@@ -783,7 +788,15 @@ func (s *Server) handleTestScraperPlugin(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	prov, err := plugins.New(pc, providers.Options{})
+	var provOpts providers.Options
+	if cfg, cfgErr := s.db.LoadConfig(r.Context()); cfgErr == nil {
+		provOpts = providers.Options{
+			ProxyURL:   cfg.Scraper.ProxyURL,
+			UserAgent:  cfg.Scraper.UserAgent,
+			TimeoutSec: cfg.Scraper.TimeoutSec,
+		}
+	}
+	prov, err := plugins.New(pc, provOpts)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      false,
@@ -792,6 +805,9 @@ func (s *Server) handleTestScraperPlugin(w http.ResponseWriter, r *http.Request)
 			"message": err.Error(),
 		})
 		return
+	}
+	if closer, ok := prov.(interface{ CloseIdleConnections() }); ok {
+		defer closer.CloseIdleConnections()
 	}
 
 	start := time.Now()

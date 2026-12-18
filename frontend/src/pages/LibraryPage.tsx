@@ -2,23 +2,13 @@ import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState
 import {
   Clapperboard,
   Download,
-  GalleryVerticalEnd,
-  Image,
-  List,
   RefreshCw,
   SlidersHorizontal,
   Star,
   Users,
   X,
-  type LucideIcon,
 } from 'lucide-react';
-import {
-  ActorPortrait,
-  HistoryDetailDrawer,
-  MediaCover,
-  MediaTile,
-  yearFromMedia,
-} from '../components/HistoryDetailDrawer';
+import { HistoryDetailDrawer } from '../components/HistoryDetailDrawer';
 import { useToast } from '../components/Toast';
 import {
   Button,
@@ -32,9 +22,9 @@ import {
   TableWrap,
   type SectionTabItem,
 } from '../components/ui';
-import { ApiError, api, buildCnCoverUrl, resolveScrapeImageUrl } from '../lib/api';
+import { ApiError, api } from '../lib/api';
 import { useCategories } from '../lib/categories';
-import { actionLabel, formatBytes, isTruthyFlag, safeParseJsonArray } from '../lib/format';
+import { actionLabel, formatBytes, formatTimestamp, isTruthyFlag, safeParseJsonArray } from '../lib/format';
 import type {
   EmbyBrowseItem,
   HistoryItem,
@@ -69,6 +59,8 @@ export interface LibraryPageProps {
   initialActor?: string;
   initialQuery?: string;
   initialMissingKind?: string;
+  initialRootId?: number;
+  initialCategoryId?: string;
   refreshNonce?: number;
   /** 存在时自动拉取该条入库记录并打开详情抽屉 */
   focusHistoryId?: number;
@@ -76,7 +68,6 @@ export interface LibraryPageProps {
   onNavigate?: (page: NavPage, subTab?: string) => void;
 }
 
-type ViewMode = 'posters' | 'backdrops' | 'actors' | 'table';
 type SuffixFilter = '' | 'C' | 'U';
 type QualityFilter = '' | '4K' | '1080p' | '720p' | 'SD' | 'unknown';
 
@@ -84,14 +75,7 @@ const LIBRARY_TABS: ReadonlyArray<SectionTabItem<LibraryTabId>> = [
   { id: 'posters', label: '海报墙' },
   { id: 'roots', label: '索引目录' },
   { id: 'emby', label: 'Emby 媒体库' },
-  { id: 'history', label: '入库记录' },
-];
-
-const VIEW_OPTIONS: ReadonlyArray<{ value: ViewMode; label: string; icon: LucideIcon }> = [
-  { value: 'posters', label: '海报', icon: GalleryVerticalEnd },
-  { value: 'backdrops', label: '剧照', icon: Image },
-  { value: 'actors', label: '演员', icon: Users },
-  { value: 'table', label: '表格', icon: List },
+  { id: 'history', label: '入库台账' },
 ];
 
 const QUALITY_OPTIONS = [
@@ -150,60 +134,7 @@ const ACTION_OPTIONS = [
   ['error', '异常'],
 ] as const;
 
-function ActorTile({
-  name,
-  count,
-  totalSize,
-  avgRating,
-  imageUrl,
-  ariaLabel,
-  onSelect,
-}: {
-  name: string;
-  count: number;
-  totalSize: number;
-  avgRating: number;
-  imageUrl: string | null;
-  ariaLabel: string;
-  onSelect: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="button"
-      tabIndex={0}
-      className="emby-actor-card"
-      aria-label={ariaLabel}
-      data-testid={`actor-card-${name}`}
-      onClick={onSelect}
-    >
-      <ActorPortrait name={name} imageUrl={imageUrl} />
-      <span className="emby-actor-name" title={name}>
-        {name}
-      </span>
-      <div className="emby-actor-stats tnum">
-        <span>{count} 部</span>
-        <span>{formatBytes(totalSize)}</span>
-        {avgRating > 0 ? (
-          <span className="emby-actor-rating">
-            <Star size={11} fill="currentColor" aria-hidden="true" />
-            {avgRating.toFixed(1)}
-          </span>
-        ) : null}
-      </div>
-    </button>
-  );
-}
-
-function embyStatusBadge(status?: string) {
-  if (!status) return null;
-  if (status === 'synced') return <span className="badge b-ok">Emby 已同步</span>;
-  if (status === 'missing') return <span className="badge b-danger">Emby 未匹配</span>;
-  if (status === 'pending') return <span className="badge b-warn">Emby 待同步</span>;
-  return <span className="badge">{status}</span>;
-}
-
-function SkeletonView({ view }: { view: ViewMode }) {
+function SkeletonView({ view }: { view: 'posters' | 'table' }) {
   if (view === 'table') {
     return (
       <div className="panel-body" data-testid="library-loading">
@@ -213,28 +144,11 @@ function SkeletonView({ view }: { view: ViewMode }) {
       </div>
     );
   }
-  if (view === 'actors') {
-    return (
-      <div className="emby-actor-grid" data-testid="library-loading">
-        {Array.from({ length: 8 }, (_, i) => (
-          <div key={i} className="emby-skeleton-actor">
-            <Skeleton className="emby-skeleton-circle" />
-            <Skeleton size="sm" width="70" />
-            <Skeleton size="xs" width="55" />
-          </div>
-        ))}
-      </div>
-    );
-  }
-  const poster = view === 'posters';
   return (
-    <div
-      className={poster ? 'emby-poster-grid' : 'emby-backdrop-grid'}
-      data-testid="library-loading"
-    >
-      {Array.from({ length: poster ? 8 : 6 }, (_, i) => (
+    <div className="emby-poster-grid" data-testid="library-loading">
+      {Array.from({ length: 8 }, (_, i) => (
         <div key={i} className="emby-skeleton-card">
-          <Skeleton className={poster ? 'emby-skeleton-poster' : 'emby-skeleton-backdrop'} />
+          <Skeleton className="emby-skeleton-poster" />
           <Skeleton size="sm" width="88" />
           <Skeleton size="xs" width="55" />
         </div>
@@ -249,10 +163,20 @@ export const LibraryPage = memo(function LibraryPage({
   initialActor = '',
   initialQuery = '',
   initialMissingKind = '',
+  initialRootId,
+  initialCategoryId,
   refreshNonce = 0,
   focusHistoryId,
   onNavigate,
 }: LibraryPageProps) {
+function embyStatusBadge(status?: string) {
+  if (!status) return null;
+  if (status === 'synced') return <span className="badge b-ok">Emby 已同步</span>;
+  if (status === 'missing') return <span className="badge b-danger">Emby 未匹配</span>;
+  if (status === 'pending') return <span className="badge b-warn">Emby 待同步</span>;
+  return <span className="badge">{status}</span>;
+}
+
   const toast = useToast();
 
   // 媒体库标签切换（支持 URL 深度同步）
@@ -278,17 +202,17 @@ export const LibraryPage = memo(function LibraryPage({
   const [indexActorFilter, setIndexActorFilter] = useState(initialActor);
   const [indexQueryFilter, setIndexQueryFilter] = useState(initialQuery.trim());
   const [indexMissingKindFilter, setIndexMissingKindFilter] = useState(initialMissingKind);
+  const [indexRootIdFilter, setIndexRootIdFilter] = useState<number | undefined>(initialRootId);
+  const [indexCategoryIdFilter, setIndexCategoryIdFilter] = useState<string | undefined>(initialCategoryId);
   const [indexRefreshNonce, setIndexRefreshNonce] = useState(0);
   const [indexCountText, setIndexCountText] = useState('读取中…');
+  const [postersEmptyNoFilter, setPostersEmptyNoFilter] = useState(false);
   const [rootsCountText, setRootsCountText] = useState('');
 
-  // 入库记录与 Emby 视图模式
-  const [view, setView] = useState<ViewMode>('posters');
+  // 入库台账筛选与搜索
   const [showFilters, setShowFilters] = useState(false);
   const [appliedQuery, setAppliedQuery] = useState(initialQuery.trim());
-  const [actorQuery, setActorQuery] = useState('');
   const isLocal = currentTab === 'history';
-  const showingActors = isLocal && view === 'actors';
 
   // KuraKeep 入库筛选与数据
   const [mediaType, setMediaType] = useState('');
@@ -303,7 +227,6 @@ export const LibraryPage = memo(function LibraryPage({
   const [action, setAction] = useState<string>('ingested');
   const [actor, setActor] = useState(initialActor);
   const [page, setPage] = useState(1);
-  const [actorPage, setActorPage] = useState(1);
 
   // Emby 实库协调状态
   const [embyServerUrl, setEmbyServerUrl] = useState<string>('');
@@ -317,11 +240,10 @@ export const LibraryPage = memo(function LibraryPage({
     serverUrl: '',
   });
 
-  // 历史 / Emby 详情抽屉 & 封面刷新
+  // 历史 / Emby 详情抽屉
   const { categories, getMeta } = useCategories();
   const [drawerItem, setDrawerItem] = useState<HistoryItem | null>(null);
   const [drawerEmbyItem, setDrawerEmbyItem] = useState<EmbyBrowseItem | null>(null);
-  const [coverBusts, setCoverBusts] = useState<Record<number, number>>({});
 
   const detailRequest = useRef<AbortController | null>(null);
 
@@ -332,18 +254,15 @@ export const LibraryPage = memo(function LibraryPage({
     setIndexActorFilter(initialActor);
     setIndexQueryFilter(initialQuery.trim());
     setIndexMissingKindFilter(initialMissingKind);
+    setIndexRootIdFilter(initialRootId);
+    setIndexCategoryIdFilter(initialCategoryId);
     setPage(1);
-  }, [initialActor, initialQuery, initialMissingKind]);
+  }, [initialActor, initialQuery, initialMissingKind, initialRootId, initialCategoryId]);
 
   const handleSearch = useCallback((value: string) => {
-    if (showingActors) {
-      setActorPage(1);
-      setActorQuery(value);
-    } else {
-      setPage(1);
-      setAppliedQuery(value);
-    }
-  }, [showingActors]);
+    setPage(1);
+    setAppliedQuery(value);
+  }, []);
 
   const filters = useMemo(() => ({
     media_type: mediaType,
@@ -368,8 +287,11 @@ export const LibraryPage = memo(function LibraryPage({
     (signal: AbortSignal) => api.getLibrarySummary(signal),
     [refreshNonce],
   );
-  const history = useLibraryRequest(loadItems, isLocal && !showingActors);
-  const summary = useLibraryRequest(loadSummary, isLocal && !drawerItem && (showingActors || showFilters));
+  const history = useLibraryRequest(loadItems, isLocal);
+  const summary = useLibraryRequest(
+    loadSummary,
+    (isLocal && !drawerItem && showFilters) || (currentTab === 'posters' && postersEmptyNoFilter),
+  );
   const items = history.data?.items ?? [];
   const total = history.data?.total ?? 0;
   const qualityCounts = summary.data?.quality_counts ?? {};
@@ -418,7 +340,6 @@ export const LibraryPage = memo(function LibraryPage({
 
   const handleItemUpdated = useCallback(
     (updated: HistoryItem) => {
-      setCoverBusts((prev) => ({ ...prev, [updated.id]: Date.now() }));
       setDrawerItem((prev) => (prev?.id === updated.id ? updated : prev));
       refreshSummary();
       if (minRating || selectedTag || embyStatus || !history.data) {
@@ -459,7 +380,6 @@ export const LibraryPage = memo(function LibraryPage({
       } else {
         setActor(actorName);
         setPage(1);
-        setView('posters');
       }
     },
     [currentTab],
@@ -504,20 +424,6 @@ export const LibraryPage = memo(function LibraryPage({
     return `${api.exportHistoryUrl(format)}${extra ? `&${extra}` : ''}`;
   };
 
-  const filteredActorStats = useMemo(() => {
-    const actorStats = summary.data?.actor_stats ?? [];
-    const q = actorQuery.toLowerCase();
-    if (!q) return actorStats;
-    return actorStats.filter(
-      (a) =>
-        a.name.toLowerCase().includes(q) ||
-        a.sample_codes.some((c) => c.toLowerCase().includes(q)),
-    );
-  }, [summary.data, actorQuery]);
-  const lastActorPage = Math.max(1, Math.ceil(filteredActorStats.length / LIBRARY_PAGE_SIZE));
-  const currentActorPage = Math.min(actorPage, lastActorPage);
-  const actorOffset = (currentActorPage - 1) * LIBRARY_PAGE_SIZE;
-
   const categoryIds = new Set(categories.filter((cat) => cat.enabled).map((cat) => cat.id));
   if (mediaType) categoryIds.add(mediaType);
   for (const item of items) {
@@ -525,15 +431,12 @@ export const LibraryPage = memo(function LibraryPage({
     if (id) categoryIds.add(id);
   }
 
-  const current = showingActors ? summary : history;
-
   function liveCountText() {
     if (currentTab === 'posters') return indexCountText;
     if (currentTab === 'roots') return rootsCountText;
     if (currentTab === 'emby') return embySummary.loading ? '读取中…' : embySummary.countText;
-    if (current.loading) return '读取中…';
-    if (current.error) return '读取失败';
-    if (showingActors) return `${filteredActorStats.length} 位演员`;
+    if (history.loading) return '读取中…';
+    if (history.error) return '读取失败';
     if (action !== 'ingested') return `${total} 条记录`;
     const ingestedTotal = summary.data?.totals.total_ingested;
     if (
@@ -541,108 +444,10 @@ export const LibraryPage = memo(function LibraryPage({
       hasKuraKeepFilters &&
       total !== ingestedTotal
     ) {
-      return `${total} / ${ingestedTotal} 部`;
+      return `${total} / ${ingestedTotal} 条`;
     }
-    return `${total} 部`;
+    return `${total} 条记录`;
   }
-
-  const kurakeepCorners = (item: HistoryItem) =>
-    item.link_status === 'missing' || item.emby_status === 'missing' ? (
-      <div className="emby-corner-marks">
-        {item.link_status === 'missing' ? (
-          <span className="emby-corner-dot is-danger" title="文件失效" aria-label="文件失效" />
-        ) : null}
-        {item.emby_status === 'missing' ? (
-          <span
-            className="emby-corner-dot is-warn"
-            title="Emby 未匹配"
-            aria-label="Emby 未匹配"
-          />
-        ) : null}
-      </div>
-    ) : null;
-
-  const renderKuraKeepTile = (item: HistoryItem, tileVariant: 'poster' | 'backdrop') => {
-    const title = item.jav_title || item.original_name;
-    const code = item.jav_number ? `${item.jav_number}${item.jav_suffix || ''}` : '';
-    const spec = item.quality_tier || (item.file_size ? formatBytes(item.file_size) : '');
-    const catMeta = getMeta(item.media_type);
-    const subLine =
-      tileVariant === 'poster'
-        ? [code || catMeta.name, yearFromMedia(item.ts), spec]
-            .filter(Boolean)
-            .join(' · ') || '—'
-        : [
-            safeParseJsonArray<string>(item.jav_actors).slice(0, 2).join('、'),
-            code,
-            item.file_size ? formatBytes(item.file_size) : '',
-          ]
-            .filter(Boolean)
-            .join(' · ') || '—';
-
-    return (
-      <MediaTile
-        key={item.id}
-        variant={tileVariant}
-        selected={drawerItem?.id === item.id}
-        testId={tileVariant === 'poster' ? `poster-card-${item.id}` : `backdrop-card-${item.id}`}
-        ariaLabel={`查看 ${title} ${tileVariant === 'poster' ? '详情' : '剧照与详情'}`}
-        onOpen={() => openHistoryDrawer(item)}
-        cover={
-          <MediaCover
-            item={item}
-            variant={tileVariant}
-            bust={coverBusts[item.id]}
-            codeSize={tileVariant === 'poster' ? 'sm' : 'md'}
-          />
-        }
-        cornerMarks={kurakeepCorners(item)}
-        rating={item.user_rating ?? 0}
-        title={title}
-        subLine={subLine}
-      />
-    );
-  };
-
-  const renderActorsView = () => {
-    if (filteredActorStats.length === 0) {
-      return (
-        <EmptyState
-          icon={<Users size={20} />}
-          title="暂无演员统计"
-          actions={actorQuery && <Button onClick={() => handleSearch('')}>清空搜索</Button>}
-        />
-      );
-    }
-    return (
-      <div className="emby-actor-grid" data-testid="library-actor-grid">
-        {filteredActorStats.slice(actorOffset, actorOffset + LIBRARY_PAGE_SIZE).map((stat) => {
-          const imgUrl =
-            stat.cover_provider && stat.cover_movie_id
-              ? resolveScrapeImageUrl({
-                  provider: stat.cover_provider,
-                  movieId: stat.cover_movie_id,
-                  kind: 'primary',
-                }) || (stat.cover_history_id ? buildCnCoverUrl(stat.cover_history_id) : null)
-              : stat.cover_history_id
-                ? buildCnCoverUrl(stat.cover_history_id)
-                : null;
-          return (
-            <ActorTile
-              key={stat.name}
-              name={stat.name}
-              count={stat.count}
-              totalSize={stat.total_size}
-              avgRating={stat.avg_rating}
-              imageUrl={imgUrl}
-              ariaLabel={`筛选演员 ${stat.name}（${stat.count} 部）`}
-              onSelect={() => handleSelectActor(stat.name)}
-            />
-          );
-        })}
-      </div>
-    );
-  };
 
   const renderTable = () => {
     return (
@@ -653,8 +458,9 @@ export const LibraryPage = memo(function LibraryPage({
               <th>番号 / 片名</th>
               <th>演员</th>
               <th>规格 / 体积</th>
-              <th>Emby 状态</th>
+              <th>状态</th>
               <th>评分</th>
+              <th>入库时间</th>
               <th>路径</th>
             </tr>
           </thead>
@@ -735,6 +541,9 @@ export const LibraryPage = memo(function LibraryPage({
                       <span className="t-meta">—</span>
                     )}
                   </td>
+                  <td className="mono t-meta tnum u-nowrap">
+                    {formatTimestamp(item.ts)}
+                  </td>
                   <td
                     className="mono t-meta trunc u-max-w-cell-sm"
                     title={item.target_dir || item.source_path}
@@ -752,25 +561,23 @@ export const LibraryPage = memo(function LibraryPage({
 
   let historyBody: ReactNode = null;
   if (isLocal) {
-    if (current.loading) {
-      historyBody = <SkeletonView view={view} />;
-    } else if (current.error) {
+    if (history.loading) {
+      historyBody = <SkeletonView view="table" />;
+    } else if (history.error) {
       historyBody = (
         <EmptyState
           icon={<Clapperboard />}
-          title={showingActors ? '读取演员信息失败' : '读取媒体库失败'}
-          description={current.error}
-          actions={<Button onClick={current.reload}>重试</Button>}
+          title="读取入库台账失败"
+          description={history.error}
+          actions={<Button onClick={history.reload}>重试</Button>}
         />
       );
-    } else if (showingActors) {
-      historyBody = renderActorsView();
     } else if (items.length === 0) {
       historyBody = hasKuraKeepFilters ? (
         <div className="panel-body">
           <EmptyState
             icon={<Clapperboard size={20} />}
-            title="没有符合筛选条件的影片"
+            title="没有符合筛选条件的入库记录"
             actions={
               <Button size="sm" onClick={resetAllKuraKeepFilters}>
                 重置筛选
@@ -782,25 +589,13 @@ export const LibraryPage = memo(function LibraryPage({
         <div className="panel-body">
           <EmptyState
             icon={<Clapperboard size={20} />}
-            title="暂无影片"
+            title="暂无入库记录"
             actions={
               onNavigate ? (
                 <Button size="sm" variant="primary" onClick={() => onNavigate('organize', 'inbox')}>手动整理</Button>
               ) : undefined
             }
           />
-        </div>
-      );
-    } else if (view === 'posters') {
-      historyBody = (
-        <div className="emby-poster-grid" data-testid="library-poster-grid">
-          {items.map((it) => renderKuraKeepTile(it, 'poster'))}
-        </div>
-      );
-    } else if (view === 'backdrops') {
-      historyBody = (
-        <div className="emby-backdrop-grid" data-testid="library-backdrop-grid">
-          {items.map((it) => renderKuraKeepTile(it, 'backdrop'))}
         </div>
       );
     } else {
@@ -844,27 +639,19 @@ export const LibraryPage = memo(function LibraryPage({
                 ))}
               </div>
             ) : null}
-            {currentTab === 'history' || currentTab === 'emby' || currentTab === 'posters' ? (
+            {currentTab === 'history' || currentTab === 'emby' ? (
               <Button
                 onClick={
-                  currentTab === 'posters'
-                    ? () => setIndexRefreshNonce((n) => n + 1)
-                    : isLocal
-                      ? refreshLocal
-                      : () => setEmbyRefreshNonce((n) => n + 1)
+                  isLocal
+                    ? refreshLocal
+                    : () => setEmbyRefreshNonce((n) => n + 1)
                 }
-                disabled={
-                  currentTab === 'posters'
-                    ? false
-                    : isLocal
-                      ? current.loading
-                      : embySummary.loading
-                }
-                aria-label={isLocal ? '刷新入库记录' : currentTab === 'emby' ? '刷新 Emby 媒体库' : '刷新媒体库'}
+                disabled={isLocal ? history.loading : embySummary.loading}
+                aria-label={isLocal ? '刷新入库台账' : '刷新 Emby 媒体库'}
               >
                 <RefreshCw
                   className={
-                    (isLocal ? current.loading : currentTab === 'emby' ? embySummary.loading : false)
+                    (isLocal ? history.loading : embySummary.loading)
                       ? 'kk-spin'
                       : undefined
                   }
@@ -893,10 +680,15 @@ export const LibraryPage = memo(function LibraryPage({
               initialActor={indexActorFilter}
               initialQuery={indexQueryFilter}
               initialMissingKind={indexMissingKindFilter}
+              initialRootId={indexRootIdFilter}
+              initialCategoryId={indexCategoryIdFilter}
+              legacyHistoryCount={summary.data?.totals.total_ingested ?? 0}
               refreshNonce={refreshNonce + indexRefreshNonce}
               onGoRoots={() => handleTabChange('roots')}
               onGoBackfill={() => onNavigate?.('maintenance', 'backfill')}
+              onGoHistory={() => handleTabChange('history')}
               onCountTextChange={setIndexCountText}
+              onEmptyStateChange={setPostersEmptyNoFilter}
             />
           </Suspense>
         ) : currentTab === 'roots' ? (
@@ -937,34 +729,16 @@ export const LibraryPage = memo(function LibraryPage({
         ) : (
           <>
             <div className="emby-toolbar">
-              <strong className="t-item">KuraKeep 整理历史记录</strong>
+              <strong className="t-item">入库台账（整理流水记录）</strong>
               <LibrarySearch
-                key={showingActors ? 'actors' : 'kurakeep'}
-                query={showingActors ? actorQuery : appliedQuery}
+                key="kurakeep-ledger"
+                query={appliedQuery}
                 onSearch={handleSearch}
-                placeholder={showingActors ? '搜索演员、样例番号' : '搜索片名、番号、路径'}
+                placeholder="搜索片名、番号、路径"
               />
-              <div className="seg library-modes" role="group" aria-label="视图模式" data-testid="lib-mode-switch">
-                {VIEW_OPTIONS.map(({ value, label, icon: Icon }) => (
-                  <button
-                    key={value}
-                    type="button"
-                    className={view === value ? 'on' : undefined}
-                    aria-label={label}
-                    title={label}
-                    aria-pressed={view === value}
-                    data-testid={`lib-mode-${value}`}
-                    onClick={() => setView(value)}
-                  >
-                    <Icon aria-hidden="true" />
-                    <span>{label}</span>
-                  </button>
-                ))}
-              </div>
             </div>
 
-            {!showingActors ? (
-              <div className="library-filters" data-testid="lib-subbar">
+            <div className="library-filters" data-testid="lib-subbar">
                 <div className="library-quick-filters">
                   <div className="library-category-line" role="group" aria-label="分类">
                     <Chip
@@ -1219,13 +993,12 @@ export const LibraryPage = memo(function LibraryPage({
                   )}
                 </div>
               </div>
-            ) : null}
 
-            <div aria-busy={current.loading}>{historyBody}</div>
+            <div aria-busy={history.loading}>{historyBody}</div>
             <LibraryPager
-              page={showingActors ? currentActorPage : page}
-              total={showingActors ? filteredActorStats.length : total}
-              onChange={showingActors ? setActorPage : setPage}
+              page={page}
+              total={total}
+              onChange={setPage}
             />
           </>
         )}

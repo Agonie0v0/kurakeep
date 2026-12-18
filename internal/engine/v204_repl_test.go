@@ -36,7 +36,7 @@ func TestV204_AutoReplaceRequiresStrongVideoAndAssetContentHashes(t *testing.T) 
 			}
 			var sidecars []string
 			if scenario == "asset_missing_hash" || scenario == "asset_swapped_on_disk" {
-				sidecars = []string{"movie.nfo"}
+				sidecars = []string{"SSIS-001-720p.srt"}
 			}
 			mi, files := seedLocalLibraryMovie(
 				t, eng.db, cfg.LocalRoot, lc,
@@ -61,8 +61,8 @@ func TestV204_AutoReplaceRequiresStrongVideoAndAssetContentHashes(t *testing.T) 
 				}
 			case "asset_swapped_on_disk":
 				assets, _ := eng.db.ListMediaAssets(ctx, mi.ID)
-				nfoOS := v202OSPath(cfg.LocalRoot, assets[0].LocalPath)
-				info, _ := os.Stat(nfoOS)
+				subOS := v202OSPath(cfg.LocalRoot, assets[0].LocalPath)
+				info, _ := os.Stat(subOS)
 				fp, _ := storage.ComputeFileSHA256(ctx, lc, assets[0].LocalPath)
 				assets[0].Size = info.Size()
 				assets[0].Mtime = info.ModTime().Unix()
@@ -70,13 +70,13 @@ func TestV204_AutoReplaceRequiresStrongVideoAndAssetContentHashes(t *testing.T) 
 				if err := eng.db.UpsertMediaAsset(ctx, &assets[0]); err != nil {
 					t.Fatal(err)
 				}
-				// Swap movie.nfo preserving exact size & mtime.
-				orig, _ := os.ReadFile(nfoOS)
+				// Swap exclusive subtitle preserving exact size & mtime.
+				orig, _ := os.ReadFile(subOS)
 				orig[len(orig)/2] ^= 1
-				if err := os.WriteFile(nfoOS, orig, 0o644); err != nil {
+				if err := os.WriteFile(subOS, orig, 0o644); err != nil {
 					t.Fatal(err)
 				}
-				_ = os.Chtimes(nfoOS, info.ModTime(), info.ModTime())
+				_ = os.Chtimes(subOS, info.ModTime(), info.ModTime())
 			}
 
 			rec, err := eng.RunOnce(ctx, nil, "manual")

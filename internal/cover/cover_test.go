@@ -848,3 +848,51 @@ func TestCaptureAtOverflowNoPipeDeadlock(t *testing.T) {
 		t.Fatalf("CaptureAt overflow took %v (pipe deadlock not prevented)", elapsed)
 	}
 }
+
+func TestCapturerTargetSchemeWhitelistAndLeadingDashProtection(t *testing.T) {
+	for _, badURL := range []string{
+		"file:///etc/passwd",
+		"concat:/etc/passwd|/etc/hosts",
+		"subfile,,start,0,end,100,,:/etc/passwd",
+		"ftp://example.com/a.mp4",
+		"javascript:alert(1)",
+	} {
+		if _, _, err := safeMediaInputTarget(&storage.DownloadSource{URL: badURL}); err == nil {
+			t.Fatalf("expected unsafe URL scheme %q to be rejected", badURL)
+		}
+		cap := &Capturer{FFmpegPath: "ffmpeg", FFprobePath: "ffprobe"}
+		if _, err := cap.CaptureAt(context.Background(), &storage.DownloadSource{URL: badURL}, 1.0); err == nil || !strings.Contains(err.Error(), "协议") {
+			t.Fatalf("CaptureAt(%q) err = %v, want unsafe scheme rejection", badURL, err)
+		}
+		if _, err := cap.ProbeDuration(context.Background(), &storage.DownloadSource{URL: badURL}); err == nil || !strings.Contains(err.Error(), "协议") {
+			t.Fatalf("ProbeDuration(%q) err = %v, want unsafe scheme rejection", badURL, err)
+		}
+		if _, err := cap.ProbeMediaInfo(context.Background(), &storage.DownloadSource{URL: badURL}); err == nil || !strings.Contains(err.Error(), "协议") {
+			t.Fatalf("ProbeMediaInfo(%q) err = %v, want unsafe scheme rejection", badURL, err)
+		}
+	}
+
+	for _, goodURL := range []string{"http://cdn.example/video.mp4", "HTTPS://cdn.example/video.mp4"} {
+		target, isLocal, err := safeMediaInputTarget(&storage.DownloadSource{URL: goodURL})
+		if err != nil || isLocal || target != goodURL {
+			t.Fatalf("safeMediaInputTarget(%q) = (%q, %v, %v)", goodURL, target, isLocal, err)
+		}
+	}
+
+	target, isLocal, err := safeMediaInputTarget(&storage.DownloadSource{LocalPath: "-evil.mp4"})
+	wantPrefix := "." + string(filepath.Separator) + "-evil.mp4"
+	if err != nil || !isLocal || target != wantPrefix {
+		t.Fatalf("safeMediaInputTarget(-evil.mp4) = (%q, %v, %v), want %q", target, isLocal, err, wantPrefix)
+	}
+	args := buildCaptureAtArgs(target, isLocal, nil, 1.5)
+	foundInput := false
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-i" && args[i+1] == wantPrefix {
+			foundInput = true
+			break
+		}
+	}
+	if !foundInput {
+		t.Fatalf("expected -i %q in capture args: %v", wantPrefix, args)
+	}
+}

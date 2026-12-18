@@ -152,16 +152,18 @@ type MediaAsset struct {
 
 // MediaFilter filters and paginates media_items queries.
 type MediaFilter struct {
-	Page             int    `json:"page"`
-	PageSize         int    `json:"page_size"`
-	RootID           int64  `json:"root_id"`
-	CategoryID       string `json:"category_id"`
-	Query            string `json:"q"`
-	Actor            string `json:"actor"`
-	Tag              string `json:"tag"`
-	Quality          string `json:"quality"`
-	MissingAssetKind string `json:"missing_asset_kind"`
-	HasSubtitle      *bool  `json:"has_subtitle"`
+	Page              int      `json:"page"`
+	PageSize          int      `json:"page_size"`
+	RootID            int64    `json:"root_id"`
+	CategoryID        string   `json:"category_id"`
+	Query             string   `json:"q"`
+	Actor             string   `json:"actor"`
+	Tag               string   `json:"tag"`
+	Quality           string   `json:"quality"`
+	MissingAssetKind  string   `json:"missing_asset_kind"`
+	MissingAssetKinds []string `json:"missing_asset_kinds"`
+	MinRating         float64  `json:"min_rating"`
+	HasSubtitle       *bool    `json:"has_subtitle"`
 }
 
 // MissingAssetSummary aggregates counts of items missing each asset kind.
@@ -1129,6 +1131,37 @@ func buildMediaWhere(f MediaFilter) (string, []any) {
 			args = append(args, missing)
 		}
 	}
+	if len(f.MissingAssetKinds) > 0 {
+		seenKinds := make(map[string]struct{}, len(f.MissingAssetKinds))
+		orParts := make([]string, 0, len(f.MissingAssetKinds))
+		for _, raw := range f.MissingAssetKinds {
+			k := strings.ToLower(strings.TrimSpace(raw))
+			if k == "" {
+				continue
+			}
+			if _, dup := seenKinds[k]; dup {
+				continue
+			}
+			seenKinds[k] = struct{}{}
+			if k == "any" {
+				orParts = append(orParts, `(
+					EXISTS (SELECT 1 FROM media_assets ma WHERE ma.media_item_id = m.id AND ma.status = 'missing') OR
+					NOT EXISTS (SELECT 1 FROM media_assets ma WHERE ma.media_item_id = m.id AND ma.kind = 'poster' AND ma.status = 'present') OR
+					NOT EXISTS (SELECT 1 FROM media_assets ma WHERE ma.media_item_id = m.id AND ma.kind = 'nfo' AND ma.status = 'present')
+				)`)
+			} else {
+				orParts = append(orParts, `NOT EXISTS (SELECT 1 FROM media_assets ma WHERE ma.media_item_id = m.id AND LOWER(ma.kind) = ? AND ma.status = 'present')`)
+				args = append(args, k)
+			}
+		}
+		if len(orParts) > 0 {
+			clauses = append(clauses, `(`+strings.Join(orParts, ` OR `)+`)`)
+		}
+	}
+	if f.MinRating > 0 {
+		clauses = append(clauses, `m.user_rating >= ?`)
+		args = append(args, f.MinRating)
+	}
 	if f.HasSubtitle != nil {
 		if *f.HasSubtitle {
 			clauses = append(clauses, `m.has_subtitle = 1`)
@@ -1953,7 +1986,7 @@ func pruneStaleMediaFiles(ctx context.Context, tx *sql.Tx, mediaItemID int64, ke
 		}
 	}
 
-	aRows, err := tx.QueryContext(ctx, `SELECT id, asset_key FROM media_assets WHERE media_item_id = ? AND kind = 'subtitle'`, mediaItemID)
+	aRows, err := tx.QueryContext(ctx, `SELECT id, asset_key FROM media_assets WHERE media_item_id = ? AND kind = 'subtitle' AND status != 'missing'`, mediaItemID)
 	if err != nil {
 		return fmt.Errorf("list subtitle assets for prune (%d): %w", mediaItemID, err)
 	}

@@ -131,11 +131,15 @@ func newMerge(ctx context.Context, cfg Config, in Input, src []Source) *mergeSta
 		}
 	}
 	for _, f := range cfg.LockedFields {
-		m.locked[strings.ToLower(strings.TrimSpace(f))] = true
+		if canon := metadata.NormalizeLockedField(f); canon != "" {
+			m.locked[canon] = true
+		}
 	}
 	if in.Existing != nil {
 		for _, f := range in.Existing.LockedFields {
-			m.locked[strings.ToLower(strings.TrimSpace(f))] = true
+			if canon := metadata.NormalizeLockedField(f); canon != "" {
+				m.locked[canon] = true
+			}
 		}
 	}
 	return m
@@ -173,7 +177,8 @@ func (m *mergeState) trace(t metadata.FieldTrace) { m.out.FieldTraces = append(m
 
 // applyLock returns true when the field is locked and an existing value was kept.
 func (m *mergeState) applyLock(field string) bool {
-	if !m.locked[field] {
+	canon := metadata.NormalizeLockedField(field)
+	if !m.locked[canon] && !m.locked[field] {
 		return false
 	}
 	if m.in.Existing == nil {
@@ -217,27 +222,55 @@ func (m *mergeState) run(ctx context.Context) {
 	}
 
 	// number
-	m.out.Number = top.Movie.Number
-	m.out.OriginalNumber = top.Movie.OriginalNumber
-	reason := "top-priority source number"
-	if m.in.Identity.Canonical != "" {
-		m.out.Number = m.in.Identity.Canonical
-		m.out.OriginalNumber = m.in.Identity.Original
-		reason = "canonical form of parsed number; verified against " + top.Provider
-	} else if m.out.OriginalNumber == "" {
-		m.out.OriginalNumber = top.Movie.Number
+	if m.locked["number"] && m.in.Existing != nil && strings.TrimSpace(m.in.Existing.Number) != "" {
+		m.out.Number = strings.TrimSpace(m.in.Existing.Number)
+		m.out.OriginalNumber = firstNonEmpty(m.in.Existing.OriginalNumber, m.out.Number)
+		m.trace(metadata.FieldTrace{
+			Field:         "number",
+			Provider:      m.in.Existing.Provider,
+			OriginalValue: m.out.Number,
+			Locked:        true,
+			Reason:        "locked by user; existing value preserved",
+		})
+	} else {
+		m.out.Number = top.Movie.Number
+		m.out.OriginalNumber = top.Movie.OriginalNumber
+		reason := "top-priority source number"
+		if m.in.Identity.Canonical != "" {
+			m.out.Number = m.in.Identity.Canonical
+			m.out.OriginalNumber = m.in.Identity.Original
+			reason = "canonical form of parsed number; verified against " + top.Provider
+		} else if m.out.OriginalNumber == "" {
+			m.out.OriginalNumber = top.Movie.Number
+		}
+		var numCands []metadata.FieldCandidate
+		for _, s := range m.src {
+			numCands = append(numCands, metadata.FieldCandidate{Provider: s.Provider, Value: s.Movie.Number, Score: float64(metadata.BestTier(s.Movie.Number, m.in.Identity))})
+		}
+		m.trace(metadata.FieldTrace{Field: "number", Provider: top.Provider, SourceURL: top.Movie.Homepage, OriginalValue: m.in.Identity.Original, Reason: reason, Candidates: numCands})
 	}
-	var numCands []metadata.FieldCandidate
-	for _, s := range m.src {
-		numCands = append(numCands, metadata.FieldCandidate{Provider: s.Provider, Value: s.Movie.Number, Score: float64(metadata.BestTier(s.Movie.Number, m.in.Identity))})
-	}
-	m.trace(metadata.FieldTrace{Field: "number", Provider: top.Provider, SourceURL: top.Movie.Homepage, OriginalValue: m.in.Identity.Original, Reason: reason, Candidates: numCands})
 
 	m.mergeTitle(ctx)
 	m.mergeOriginalTitle()
 	m.mergeSummary(ctx)
 	for _, f := range plainStringFields {
 		m.mergeString(f)
+	}
+	if !m.locked["release_date"] && m.locked["year"] && m.in.Existing != nil {
+		if existingYear := yearPrefix4(m.in.Existing.ReleaseDate); existingYear != "" {
+			if len(strings.TrimSpace(m.out.ReleaseDate)) >= 4 {
+				m.out.ReleaseDate = existingYear + strings.TrimSpace(m.out.ReleaseDate)[4:]
+			} else {
+				m.out.ReleaseDate = existingYear
+			}
+			m.trace(metadata.FieldTrace{
+				Field:         "year",
+				Provider:      m.in.Existing.Provider,
+				OriginalValue: existingYear,
+				Locked:        true,
+				Reason:        "locked by user; existing year preserved",
+			})
+		}
 	}
 	m.mergeInt("runtime")
 	m.mergeFloat("score")
@@ -269,6 +302,20 @@ func (m *mergeState) run(ctx context.Context) {
 	m.out.LockedFields = locked
 	m.out.Warnings = metadata.UniqueStrings(m.warnings)
 	_ = cfg
+}
+
+func yearPrefix4(releaseDate string) string {
+	s := strings.TrimSpace(releaseDate)
+	if len(s) < 4 {
+		return ""
+	}
+	y := s[:4]
+	for i := 0; i < 4; i++ {
+		if y[i] < '0' || y[i] > '9' {
+			return ""
+		}
+	}
+	return y
 }
 
 func firstNonEmpty(v ...string) string {
@@ -383,6 +430,9 @@ func (m *mergeState) mergeTitle(ctx context.Context) {
 	if m.applyLock("title") {
 		if m.in.Existing != nil {
 			m.out.TranslatedTitle = m.in.Existing.TranslatedTitle
+			if strings.TrimSpace(m.out.Title) == "" && strings.TrimSpace(m.out.TranslatedTitle) != "" {
+				m.out.Title = m.out.TranslatedTitle
+			}
 		}
 		return
 	}
@@ -462,6 +512,9 @@ func (m *mergeState) mergeSummary(ctx context.Context) {
 		if m.in.Existing != nil {
 			m.out.OriginalSummary = firstNonEmpty(m.in.Existing.OriginalSummary, m.in.Existing.Summary)
 			m.out.TranslatedSummary = m.in.Existing.TranslatedSummary
+			if strings.TrimSpace(m.out.Summary) == "" && strings.TrimSpace(m.out.TranslatedSummary) != "" {
+				m.out.Summary = m.out.TranslatedSummary
+			}
 		}
 		return
 	}

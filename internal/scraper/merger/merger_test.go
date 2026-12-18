@@ -11,10 +11,11 @@ import (
 )
 
 type fakeTr struct {
-	enabled bool
-	err     error
-	calls   int
-	actors  [][]string
+	enabled      bool
+	err          error
+	calls        int
+	summaryCalls int
+	actors       [][]string
 }
 
 func (f *fakeTr) Enabled() bool { return f.enabled }
@@ -28,6 +29,7 @@ func (f *fakeTr) TranslateTitle(_ context.Context, text string, actors []string)
 }
 func (f *fakeTr) TranslateSummary(_ context.Context, text string, actors []string) (string, error) {
 	f.calls++
+	f.summaryCalls++
 	if f.err != nil {
 		return "", f.err
 	}
@@ -300,5 +302,47 @@ func TestMergeIndependentOriginalTitleAndAliases(t *testing.T) {
 	})
 	if lockedRes.Movie.OriginalTitle != "Locked Original" || lockedRes.Movie.Title != "FANZA Title" {
 		t.Fatalf("locked original_title failed: %+v", lockedRes.Movie)
+	}
+}
+
+func TestMergeLockedFieldAliases(t *testing.T) {
+	tr := &fakeTr{enabled: true}
+	existing := &metadata.Movie{
+		Number:        "OLD-001",
+		OriginalTitle: "Locked Orig Title",
+		Summary:       "Locked Plot",
+		ReleaseDate:   "2019-06-15",
+		Series:        "Locked Set",
+		Maker:         "Locked Studio",
+		Runtime:       95,
+		PosterURL:     "https://old.example.com/poster.jpg",
+	}
+	res := Merge(context.Background(), Config{
+		Translator:   tr,
+		LockedFields: []string{"plot", "originaltitle", "premiered", "set", "studio", "num", "runtime", "poster"},
+	}, Input{
+		Identity: metadata.NewIdentity("SSIS-001"),
+		Sources:  baseSources(),
+		Existing: existing,
+	})
+	m := res.Movie
+	if m.Number != "OLD-001" || m.OriginalTitle != "Locked Orig Title" || m.Summary != "Locked Plot" ||
+		m.ReleaseDate != "2019-06-15" || m.Series != "Locked Set" || m.Maker != "Locked Studio" ||
+		m.Runtime != 95 || m.PosterURL != "https://old.example.com/poster.jpg" {
+		t.Fatalf("locked field aliases were not preserved: %+v", m)
+	}
+	if tr.summaryCalls > 0 {
+		t.Fatalf("locked plot must not trigger TranslateSummary, summaryCalls=%d", tr.summaryCalls)
+	}
+	// When only year is locked (not release_date), preserve existing 4-digit year prefix.
+	resYear := Merge(context.Background(), Config{
+		LockedFields: []string{"year"},
+	}, Input{
+		Identity: metadata.NewIdentity("SSIS-001"),
+		Sources:  baseSources(),
+		Existing: &metadata.Movie{ReleaseDate: "2018-01-02"},
+	})
+	if !strings.HasPrefix(resYear.Movie.ReleaseDate, "2018-") {
+		t.Fatalf("locked year failed: release_date=%q", resYear.Movie.ReleaseDate)
 	}
 }

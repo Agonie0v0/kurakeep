@@ -31,6 +31,7 @@ import {
   Callout,
   ConfirmDialog,
   EmptyState,
+  PageHeader,
   ProgressBar,
   type BadgeVariant,
 } from '../components/ui';
@@ -307,7 +308,7 @@ export function OfflinePage({
 
   return (
     <div className="stitch-view">
-      <h1 className="sr-only">离线任务</h1>
+      <PageHeader title="离线下载" />
 
       <section className="stitch-card stitch-card-pad" aria-label="新建离线任务">
         <div className="stitch-card-head">
@@ -331,6 +332,7 @@ export function OfflinePage({
         />
       </section>
 
+      {(effectiveConfigured && effectiveSupported) || tasks.length > 0 || Boolean(loadError) ? (
       <section className="stitch-card" aria-label="离线任务队列">
         <div className="stitch-card-head-lined" data-testid="offline-queue-toolbar">
           <div className="u-flex u-items-center u-gap-3 u-wrap">
@@ -593,6 +595,7 @@ export function OfflinePage({
           )}
         </div>
       </section>
+      ) : null}
 
       <ConfirmDialog
         open={deleteTarget !== null}

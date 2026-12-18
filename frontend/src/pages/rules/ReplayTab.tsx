@@ -85,13 +85,13 @@ export function ReplayTab({ draftWords = null, onNavigate }: ReplayTabProps) {
   );
 
   return (
-    <div className="stack" role="tabpanel" aria-labelledby="lab-tab-replay" data-testid="rules-replay-page">
+    <div className="stack" role="tabpanel" id="rules-panel-replay" aria-labelledby="rules-tab-replay" data-testid="rules-replay-page">
       <Panel
         title="标题变化"
         badge={draftWords ? <span className="badge b-accent">未保存的词表</span> : undefined}
         actions={
           onNavigate ? (
-            <Button size="sm" variant="ghost" onClick={() => onNavigate('naming', 'words')}>
+            <Button size="sm" variant="ghost" onClick={() => onNavigate('rules', 'words')}>
               编辑词表
             </Button>
           ) : undefined

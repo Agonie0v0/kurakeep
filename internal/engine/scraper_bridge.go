@@ -12,8 +12,6 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/replacement"
 	"github.com/Agonie0v0/kurakeep/internal/scraper"
-	"github.com/Agonie0v0/kurakeep/internal/scraper/merger"
-	"github.com/Agonie0v0/kurakeep/internal/scraper/plugins"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 	"github.com/Agonie0v0/kurakeep/internal/subtitle"
 	"github.com/Agonie0v0/kurakeep/internal/translator"
@@ -69,147 +67,20 @@ func (c dbScrapeCache) Set(ctx context.Context, provider, key string, payload []
 }
 
 func buildTranslatorFromConfig(cfg config.AppConfig) *translator.Translator {
-	tc := cfg.Translator
-	if !tc.Enabled {
-		return nil
-	}
-	return translator.New(translator.Options{
-		Enabled:          tc.Enabled,
-		Provider:         tc.Provider,
-		BaseURL:          tc.BaseURL,
-		APIKey:           tc.APIKey,
-		Model:            tc.Model,
-		TargetLang:       tc.TargetLang,
-		TranslateTitle:   tc.TranslateTitle,
-		TranslateSummary: tc.TranslateSummary,
-		TimeoutSec:       tc.TimeoutSec,
-		ProxyURL:         cfg.Scraper.ProxyURL,
-		PreserveActors:   tc.PreserveActors,
-		Glossary:         tc.Glossary,
-	})
+	return scraper.SharedTranslatorForConfig(cfg)
 }
 
-func mapCustomPlugins(in []config.CustomPluginConfig) []plugins.Config {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]plugins.Config, 0, len(in))
-	for _, pc := range in {
-		searchURL := strings.TrimSpace(pc.URLTemplate)
-		if searchURL != "" && pc.BaseURL != "" && !strings.HasPrefix(searchURL, "http://") && !strings.HasPrefix(searchURL, "https://") {
-			searchURL = strings.TrimRight(strings.TrimSpace(pc.BaseURL), "/") + "/" + strings.TrimLeft(searchURL, "/")
-		}
-		detailURL := ""
-		resultsPath := ""
-		if pc.Rules != nil {
-			if u := strings.TrimSpace(pc.Rules["search_url"]); u != "" {
-				searchURL = u
-			}
-			if u := strings.TrimSpace(pc.Rules["detail_url"]); u != "" {
-				detailURL = u
-			}
-			resultsPath = strings.TrimSpace(pc.Rules["results_path"])
-		}
-		out = append(out, plugins.Config{
-			ID:             pc.ID,
-			Name:           pc.Name,
-			Type:           pc.Kind,
-			Enabled:        pc.Enabled,
-			AllowedDomains: append([]string(nil), pc.AllowedDomains...),
-			SearchURL:      searchURL,
-			DetailURL:      detailURL,
-			Headers:        pc.Headers,
-			Rules:          pc.Rules,
-			ResultsPath:    resultsPath,
-			Script:         pc.Script,
-			TimeoutSec:     pc.TimeoutSec,
-			MaxBytes:       pc.MaxBytes,
-		})
-	}
-	return out
-}
-
-// NewScraperEngine builds a *scraper.Engine from AppConfig, wired with
-// the SQLite scrape_cache and translator.Translator.
+// NewScraperEngine returns a shared cached *scraper.Engine from AppConfig, wired with
+// the SQLite scrape_cache and cached translator.Translator.
 func (e *Engine) NewScraperEngine(cfg config.AppConfig) (*scraper.Engine, error) {
 	if e != nil && e.scraperFactory != nil {
 		return e.scraperFactory(cfg)
 	}
-	sc := cfg.Scraper
-	provs := make(map[string]scraper.ProviderSettings, len(sc.Providers)+1)
-	for k, p := range sc.Providers {
-		up := strings.ToUpper(strings.TrimSpace(k))
-		if up == "" {
-			continue
-		}
-		apiSecret := strings.TrimSpace(p.Token)
-		if p.Extra != nil {
-			if s := strings.TrimSpace(p.Extra["api_secret"]); s != "" {
-				apiSecret = s
-			}
-		}
-		apiKey := strings.TrimSpace(p.APIKey)
-		if apiKey == "" && up != "FANZA" {
-			apiKey = strings.TrimSpace(p.Token)
-		}
-		provs[up] = scraper.ProviderSettings{
-			Enabled:      p.Enabled,
-			BaseURL:      p.BaseURL,
-			APIKey:       apiKey,
-			APISecret:    apiSecret,
-			UserAgent:    sc.UserAgent,
-			Cookie:       p.Cookie,
-			TimeoutSec:   p.TimeoutSec,
-			RateLimitRPS: p.RateLimitRPS,
-			Headers:      p.Headers,
-			Extra:        p.Extra,
-		}
-	}
-	// Keep TPDB provider synced even if caller mutated cfg.TPDB without re-normalizing.
-	if cfg.TPDB.Enabled || strings.TrimSpace(cfg.TPDB.APIKey) != "" {
-		tp := provs["TPDB"]
-		if !tp.Enabled && cfg.TPDB.Enabled {
-			tp.Enabled = true
-		}
-		if strings.TrimSpace(cfg.TPDB.BaseURL) != "" && (tp.BaseURL == "" || tp.BaseURL == "https://api.theporndb.net") {
-			tp.BaseURL = cfg.TPDB.BaseURL
-		}
-		if strings.TrimSpace(cfg.TPDB.APIKey) != "" && tp.APIKey == "" {
-			tp.APIKey = cfg.TPDB.APIKey
-		}
-		if cfg.TPDB.TimeoutSec > 0 && tp.TimeoutSec <= 0 {
-			tp.TimeoutSec = cfg.TPDB.TimeoutSec
-		}
-		provs["TPDB"] = tp
-	}
-
 	var cache scraper.CacheStore
-	if e != nil && e.db != nil {
+	if e != nil && e.db != nil && cfg.Scraper.CacheTTLHours > 0 {
 		cache = dbScrapeCache{db: e.db}
 	}
-	tr := buildTranslatorFromConfig(cfg)
-	var trIface merger.Translator
-	if tr != nil {
-		trIface = tr
-	}
-
-	return scraper.New(scraper.Config{
-		TimeoutSec:       sc.TimeoutSec,
-		ProxyURL:         sc.ProxyURL,
-		UserAgent:        sc.UserAgent,
-		CacheTTL:         time.Duration(sc.CacheTTLHours) * time.Hour,
-		MaxConcurrency:   sc.MaxConcurrency,
-		CooldownSec:      sc.CooldownSec,
-		ProviderPriority: sc.ProviderPriority,
-		FieldPriorities:  sc.FieldPriorities,
-		Providers:        provs,
-		CustomPlugins:    mapCustomPlugins(sc.CustomPlugins),
-		ActorAliasMap:    sc.ActorAliasMap,
-		TagAliasMap:      sc.TagAliasMap,
-		TagBlacklist:     sc.TagBlacklist,
-		Translator:       trIface,
-		Cache:            cache,
-	})
+	return scraper.SharedEngineForConfig(cfg, cache)
 }
 
 func countEnabledProviders(cfg config.AppConfig) int {
@@ -243,9 +114,13 @@ func (e *Engine) buildSubtitleRegistry(cfg config.AppConfig) *subtitle.Registry 
 	for _, p := range provs {
 		switch strings.ToLower(strings.TrimSpace(p)) {
 		case "opensubtitles":
-			reg.Register(subtitle.NewOpenSubtitlesProvider(cfg.Subtitle.OpenSubtitlesAPIKey, ""))
+			op := subtitle.NewOpenSubtitlesProvider(cfg.Subtitle.OpenSubtitlesAPIKey, "")
+			op.ProxyURL = cfg.Scraper.ProxyURL
+			reg.Register(op)
 		case "subtitlecat":
-			reg.Register(subtitle.NewSubtitleCatProvider(""))
+			sc := subtitle.NewSubtitleCatProvider("")
+			sc.ProxyURL = cfg.Scraper.ProxyURL
+			reg.Register(sc)
 		}
 	}
 	return reg
@@ -291,7 +166,11 @@ func (e *Engine) ExecuteReplacement(ctx context.Context, plan *replacement.Plan,
 	if e.db == nil {
 		return nil, errors.New("database is nil")
 	}
-	var out *replacement.Result
+	var (
+		out         *replacement.Result
+		refreshCfg  config.AppConfig
+		refreshPath string
+	)
 	err := e.WithMaintenanceLock(func() error {
 		cfg, err := e.db.LoadConfig(ctx)
 		if err != nil {
@@ -313,8 +192,20 @@ func (e *Engine) ExecuteReplacement(ctx context.Context, plan *replacement.Plan,
 			return execErr
 		}
 		out = res
+		refreshCfg = cfg
+		if mediaItemID > 0 {
+			if mi, gErr := e.db.GetMediaItem(ctx, mediaItemID); gErr == nil && mi != nil && strings.TrimSpace(mi.TargetDir) != "" {
+				refreshPath = strings.TrimSpace(mi.TargetDir)
+			}
+		}
+		if refreshPath == "" && plan != nil {
+			refreshPath = strings.TrimSpace(plan.TargetDir)
+		}
 		return nil
 	})
+	if err == nil && refreshPath != "" {
+		e.scheduleEmbyPathRefresh(refreshCfg, []string{refreshPath})
+	}
 	return out, err
 }
 
@@ -346,6 +237,41 @@ func (e *Engine) RestoreReplacement(ctx context.Context, recordID int64) (*repla
 		res, restErr := svc.Restore(ctx, recordID)
 		if restErr != nil {
 			return restErr
+		}
+		out = res
+		return nil
+	})
+	return out, err
+}
+
+// PurgeExpiredReplacements removes expired recycle directories for replaced records under retention policy.
+func (e *Engine) PurgeExpiredReplacements(ctx context.Context, limit int) (*replacement.PurgeResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if e.db == nil {
+		return nil, errors.New("database is nil")
+	}
+	var out *replacement.PurgeResult
+	err := e.WithMaintenanceLock(func() error {
+		cfg, err := e.db.LoadConfig(ctx)
+		if err != nil {
+			return err
+		}
+		if !cfg.Configured() {
+			return ErrNotConfigured
+		}
+		client, err := e.storageFactory(cfg)
+		if err != nil {
+			return err
+		}
+		defer closeIfCloser(client)
+
+		svc := e.NewReplacementService(client, cfg.Replacement).WithStorageConfig(cfg)
+		svc.Pacer = e.newPacerWithBackoff(ctx, cfg, false, nil)
+		res, pErr := svc.PurgeExpired(ctx, limit)
+		if pErr != nil {
+			return pErr
 		}
 		out = res
 		return nil

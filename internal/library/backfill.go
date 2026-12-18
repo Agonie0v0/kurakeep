@@ -74,6 +74,9 @@ func (s *Service) ListJobs(ctx context.Context, status string, limit int) ([]db.
 // RunBackfill discovers items missing requested assets, creates scrape_jobs, records per-step
 // results, and executes backfill synchronously. Use RetryJob(ctx, jobID) to retry failed steps only.
 func (s *Service) RunBackfill(ctx context.Context, opts BackfillOptions) (*BackfillRunResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	s.backfillMu.Lock()
 	if s.backfill.Running {
 		s.backfillMu.Unlock()
@@ -83,6 +86,33 @@ func (s *Service) RunBackfill(ctx context.Context, opts BackfillOptions) (*Backf
 	s.backfillStop = cancel
 	s.backfill = BackfillProgress{Running: true, StartedAt: s.now().Unix()}
 	s.backfillMu.Unlock()
+	return s.runBackfillLockedState(bctx, cancel, opts)
+}
+
+// StartBackfillAsync validates that no backfill is running under backfillMu, marks Running=true
+// synchronously, and launches the backfill job in a background goroutine.
+func (s *Service) StartBackfillAsync(ctx context.Context, opts BackfillOptions) (BackfillProgress, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.backfillMu.Lock()
+	if s.backfill.Running {
+		s.backfillMu.Unlock()
+		return BackfillProgress{}, fmt.Errorf("%w: backfill already running", ErrBusy)
+	}
+	bctx, cancel := context.WithCancel(ctx)
+	progress := BackfillProgress{Running: true, StartedAt: s.now().Unix()}
+	s.backfillStop = cancel
+	s.backfill = progress
+	s.backfillMu.Unlock()
+
+	go func() {
+		_, _ = s.runBackfillLockedState(bctx, cancel, opts)
+	}()
+	return progress, nil
+}
+
+func (s *Service) runBackfillLockedState(bctx context.Context, cancel context.CancelFunc, opts BackfillOptions) (*BackfillRunResult, error) {
 	defer func() {
 		cancel()
 		s.backfillMu.Lock()
@@ -233,8 +263,10 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 		s.persistJobState(ctx, job.ID, "failed", "scrape", "scrape", err.Error(), "", state)
 		return
 	}
+	defer ic.close()
 
 	var traces []metadata.ProviderTrace
+	didScrape := false
 	if state.Steps["scrape"] != "done" {
 		if needsMetadataScrape(ic.item, state) {
 			eng, eerr := s.opts.ScraperFactory(ic.cfg)
@@ -268,6 +300,7 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 				return
 			}
 			if sr != nil {
+				didScrape = true
 				cp := sr.Movie
 				state.Movie = &cp
 				applyMovieToItemRespectingLocks(ic.item, &cp)
@@ -276,14 +309,13 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 					s.syncActorsFromItem(ctx, ic.item.ID, ic.item.Actors)
 				}
 			}
-		} else if state.Movie == nil {
-			state.Movie = itemToMetadataMovie(ic.item)
 		}
 		state.Steps["scrape"] = "done"
 		delete(state.Errors, "scrape")
 	}
 
 	mv := state.Movie
+	hasScrapedMovie := didScrape || mv != nil
 	if mv == nil {
 		mv = itemToMetadataMovie(ic.item)
 	}
@@ -302,10 +334,25 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 			return
 		}
 		imgFetched = true
-		posterImg, fanartImg, posterURL, fanartURL, _ = s.fetchRemoteArtworkImages(ctx, mv, art.PreferHDPoster)
+		posterImg, fanartImg, posterURL, fanartURL, _ = s.fetchRemoteArtworkImages(ctx, ic.cfg, mv, art.PreferHDPoster)
 	}
 
+	// Execute non-NFO asset steps first so newly backfilled poster/thumb/fanart/trailer
+	// are accurately recorded when rendering movie.nfo in the same run.
+	orderedKinds := make([]string, 0, len(state.Kinds))
+	hasNFO := false
 	for _, kind := range state.Kinds {
+		if kind == "nfo" {
+			hasNFO = true
+			continue
+		}
+		orderedKinds = append(orderedKinds, kind)
+	}
+	if hasNFO {
+		orderedKinds = append(orderedKinds, "nfo")
+	}
+
+	for _, kind := range orderedKinds {
 		if state.Steps[kind] == "done" {
 			continue
 		}
@@ -377,7 +424,7 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 		case "extrafanart":
 			if len(mv.ExtraFanart) == 0 {
 				stepErr = fmt.Errorf("no extrafanart URLs available")
-			} else if dl, ok := s.opts.Images.(*artwork.Downloader); ok && dl != nil {
+			} else if dl := s.effectiveArtworkDownloader(ic.cfg); dl != nil {
 				extras, errs := dl.DownloadExtraFanart(ctx, mv.ExtraFanart, max(1, art.MaxExtrafanart), 400, 200)
 				if len(extras) == 0 && len(errs) > 0 {
 					stepErr = errs[0]
@@ -395,10 +442,11 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 				stepErr = fmt.Errorf("extrafanart downloader unavailable")
 			}
 		case "trailer":
-			if strings.TrimSpace(mv.TrailerURL) == "" || s.opts.Trailers == nil {
+			trailerFetcher := s.effectiveTrailerFetcher(ic.cfg)
+			if strings.TrimSpace(mv.TrailerURL) == "" || trailerFetcher == nil {
 				stepErr = fmt.Errorf("no trailer URL available")
 			} else {
-				data, ext, derr := s.opts.Trailers.DownloadTrailer(ctx, mv.TrailerURL, 0)
+				data, ext, derr := trailerFetcher.DownloadTrailer(ctx, mv.TrailerURL, 0)
 				if derr != nil {
 					stepErr = derr
 				} else {
@@ -417,7 +465,37 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 				}
 			}
 		case "nfo":
-			incomingDoc := movieToNFODoc(mv, state.Steps["poster"] == "done", state.Steps["thumb"] == "done", state.Steps["fanart"] == "done", state.Steps["trailer"] == "done")
+			existingAssets, _ := s.db.ListMediaAssets(ctx, ic.item.ID)
+			hasKind := func(k string) bool {
+				if state.Steps[k] == "done" {
+					return true
+				}
+				for _, a := range existingAssets {
+					if strings.EqualFold(a.Kind, k) && strings.EqualFold(a.Status, "present") {
+						return true
+					}
+				}
+				return false
+			}
+			var incomingDoc *nfo.Document
+			if hasScrapedMovie {
+				incomingDoc = movieToNFODoc(mv, hasKind("poster"), hasKind("thumb"), hasKind("fanart"), hasKind("trailer"))
+			} else {
+				incomingDoc = itemToNFODoc(ic.item)
+				if hasKind("poster") {
+					incomingDoc.Poster = "poster.jpg"
+					incomingDoc.Thumb = "poster.jpg"
+				}
+				if hasKind("thumb") {
+					incomingDoc.Thumb = "thumb.jpg"
+				}
+				if hasKind("fanart") {
+					incomingDoc.Fanart = []string{"fanart.jpg"}
+				}
+				if hasKind("trailer") {
+					incomingDoc.Trailer = "trailer.mp4"
+				}
+			}
 			existingDoc := s.loadExistingNFODoc(ctx, ic)
 			merged := nfo.MergeLocked(existingDoc, incomingDoc, ic.item.LockedFields)
 			xmlBytes, merr := nfo.Render(merged)
@@ -451,7 +529,19 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 		if stepErr != nil {
 			state.Steps[kind] = "failed"
 			state.Errors[kind] = stepErr.Error()
-			s.recordAssetWithMeta(ctx, ic.item.ID, kind, kind, "", "", "", "", "failed", ic.item.Provider, stepErr.Error(), 0, 0, 0, 0, "")
+			if kind != "nfo" {
+				existingAssets, _ := s.db.ListMediaAssets(ctx, ic.item.ID)
+				alreadyPresent := false
+				for _, a := range existingAssets {
+					if strings.EqualFold(a.Kind, kind) && strings.EqualFold(a.Status, "present") {
+						alreadyPresent = true
+						break
+					}
+				}
+				if !alreadyPresent {
+					s.recordAssetWithMeta(ctx, ic.item.ID, kind, kind, "", "", "", "", "failed", ic.item.Provider, stepErr.Error(), 0, 0, 0, 0, "")
+				}
+			}
 			if isFatal(stepErr) {
 				break
 			}
@@ -550,20 +640,31 @@ func (s *Service) selectBackfillItems(ctx context.Context, opts BackfillOptions,
 	if limit <= 0 {
 		limit = 200
 	}
-	items, _, err := s.db.QueryMediaItems(ctx, db.MediaFilter{
-		RootID:     opts.RootID,
-		CategoryID: opts.CategoryID,
-		Page:       1,
-		PageSize:   limit,
-	})
-	if err != nil {
-		return nil, err
-	}
-	var filtered []db.MediaItem
-	for _, it := range items {
-		if len(s.missingKindsForItem(ctx, it.ID, kinds)) > 0 {
-			filtered = append(filtered, it)
+	pageSize := min(limit, 500)
+	filtered := make([]db.MediaItem, 0, pageSize)
+	page := 1
+	for len(filtered) < limit {
+		items, total, err := s.db.QueryMediaItems(ctx, db.MediaFilter{
+			RootID:            opts.RootID,
+			CategoryID:        opts.CategoryID,
+			MissingAssetKinds: kinds,
+			Page:              page,
+			PageSize:          pageSize,
+		})
+		if err != nil {
+			return nil, err
 		}
+		if len(items) == 0 {
+			break
+		}
+		filtered = append(filtered, items...)
+		if page*pageSize >= total || len(items) < pageSize {
+			break
+		}
+		page++
+	}
+	if len(filtered) > limit {
+		filtered = filtered[:limit]
 	}
 	return filtered, nil
 }

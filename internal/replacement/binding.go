@@ -30,14 +30,16 @@ func (s *Service) verifyTarget(ctx context.Context, itemID int64, number, target
 	if err != nil {
 		return fmt.Errorf("读取洗版目标 %d 失败: %w", itemID, err)
 	}
-	if item.StorageScope != scope || cleanPath(item.TargetDir) != target || (item.Number != "" && !metadata.SameNumber(item.Number, number)) {
+	itemTarget := cleanPath(firstNonEmpty(item.TargetDir, item.TargetDirID))
+	if item.StorageScope != scope || (itemTarget != target && item.TargetDirID != target) || (item.Number != "" && !metadata.SameNumber(item.Number, number)) {
 		return errors.New("洗版作品的存储、目录或番号已变更，请重新核对")
 	}
 	return nil
 }
 
 func (s *Service) verifyPlanBinding(ctx context.Context, plan *Plan, itemID int64) error {
-	if plan.MediaItemID != itemID || plan.TargetDir == "" || plan.TargetDir != plan.Existing.Dir || plan.RecycleRoot != s.recycleRoot(plan.Existing, plan.LibraryRoot) {
+	expectedRecycleRoot, _ := s.resolveRecycleRoot(plan.Existing, plan.LibraryRoot, plan.LibraryRootID)
+	if plan.MediaItemID != itemID || plan.TargetDir == "" || plan.TargetDir != plan.Existing.Dir || plan.RecycleRoot != expectedRecycleRoot {
 		return errors.New("洗版计划的作品、目标或回收目录已变更，请重新预览")
 	}
 	if err := s.verifyTarget(ctx, itemID, plan.Number, plan.TargetDir, plan.StorageScope); err != nil {
@@ -53,10 +55,14 @@ func (s *Service) verifyPlanBinding(ctx context.Context, plan *Plan, itemID int6
 		if step.Action == ActionInstall && step.ToDir != plan.TargetDir {
 			return errors.New("洗版步骤与预览的目标目录不一致")
 		}
-		if step.Action == ActionRecycle && step.Kind == KindVideo && path.Dir(step.FromPath) != plan.TargetDir {
+		sameDir := path.Dir(step.FromPath) == plan.TargetDir ||
+			(step.ParentDirID != "" && plan.TargetDirID != "" && step.ParentDirID == plan.TargetDirID)
+		if step.Action == ActionRecycle && step.Kind == KindVideo && !sameDir {
 			return errors.New("洗版回收视频位于预览目标之外")
 		}
-		if step.Action == ActionKeep && step.Kind == KindVideo && pathKey(path.Dir(step.FromPath)) != pathKey(plan.TargetDir) {
+		sameDirCI := pathKey(path.Dir(step.FromPath)) == pathKey(plan.TargetDir) ||
+			(step.ParentDirID != "" && plan.TargetDirID != "" && step.ParentDirID == plan.TargetDirID)
+		if step.Action == ActionKeep && step.Kind == KindVideo && !sameDirCI {
 			return errors.New("洗版同目录视频与预览目标不一致")
 		}
 	}
@@ -180,7 +186,8 @@ func (s *Service) verifyIndexedFiles(ctx context.Context, id int64, existing Ver
 }
 
 func (s *Service) verifyManifestBinding(ctx context.Context, m *Manifest, rec *db.ReplacementRecord) error {
-	if m.Version != 2 || rec.MediaItemID != m.MediaItemID || m.Number != rec.Number || m.TargetDir == "" || m.RecycleDir != rec.RecyclePath || path.Dir(m.RecycleDir) != m.RecycleRoot || m.RecycleRoot != s.recycleRoot(Version{Dir: m.TargetDir}, m.LibraryRoot) {
+	expectedRoot, _ := s.resolveRecycleRoot(Version{Dir: m.TargetDir, DirID: m.TargetDirID, LibraryRootID: m.LibraryRootID}, m.LibraryRoot, m.LibraryRootID)
+	if m.Version != 2 || rec.MediaItemID != m.MediaItemID || m.Number != rec.Number || m.TargetDir == "" || m.RecycleDir != rec.RecyclePath || path.Dir(m.RecycleDir) != m.RecycleRoot || m.RecycleRoot != expectedRoot {
 		return errors.New("恢复清单缺少原始身份或回收目录已变更，请人工核对")
 	}
 	if err := s.verifyTarget(ctx, m.MediaItemID, m.Number, m.TargetDir, m.StorageScope); err != nil {

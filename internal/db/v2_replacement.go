@@ -181,6 +181,47 @@ func (d *DB) MarkReplacementPurged(ctx context.Context, id int64) error {
 	return nil
 }
 
+// ListExpiredReplacementsAfter returns active 'replaced' records with expires_at <= nowUnix strictly after (afterExpiresAt, afterID).
+func (d *DB) ListExpiredReplacementsAfter(ctx context.Context, nowUnix, afterExpiresAt, afterID int64, limit int) ([]ReplacementRecord, error) {
+	if nowUnix <= 0 {
+		nowUnix = time.Now().Unix()
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	rows, err := sqlDB.QueryContext(
+		ctx,
+		`SELECT id, media_item_id, number, old_path, old_file_id, old_size, old_quality,
+			new_path, new_file_id, new_size, new_quality, recycle_path, reason,
+			status, expires_at, restored_at, created_at
+		FROM replacement_records
+		WHERE status = 'replaced' AND expires_at > 0 AND expires_at <= ?
+			AND (expires_at > ? OR (expires_at = ? AND id > ?))
+		ORDER BY expires_at ASC, id ASC LIMIT ?`,
+		nowUnix, afterExpiresAt, afterExpiresAt, afterID, limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list expired replacements after: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ReplacementRecord, 0)
+	for rows.Next() {
+		rec, err := scanReplacementRow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan expired replacement: %w", err)
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
 // ListExpiredReplacements returns active 'replaced' records whose expires_at <= nowUnix.
 func (d *DB) ListExpiredReplacements(ctx context.Context, nowUnix int64, limit int) ([]ReplacementRecord, error) {
 	if nowUnix <= 0 {

@@ -12,6 +12,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/emby"
 	"github.com/Agonie0v0/kurakeep/internal/notify"
+	"github.com/Agonie0v0/kurakeep/internal/replacement"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
@@ -19,6 +20,7 @@ const (
 	kvAutoBackupLastDate = "auto_backup_last_date"
 	kvDeadLinkLastScan   = "deadlink_last_scan_at"
 	kvRiskBackoffStreak  = "risk_backoff_streak"
+	kvReplPurgeLastAt    = "repl_purge_last_at"
 
 	bgErrorCooldown          = 30 * time.Minute
 	maxTelegramReviewPrompts = 10
@@ -440,6 +442,84 @@ func (e *Engine) maybeRunScheduledDeadlinkScan(ctx context.Context) {
 	e.logf("INFO", "deadlink", 0, "定时死链巡检完成: 检查 %d 条，发现缺失 %d 条", res.Checked, res.Missing)
 }
 
+func (e *Engine) replacementPurgeLoop(ctx context.Context) {
+	ticker := time.NewTicker(15 * time.Minute)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			e.maybeRunReplacementPurge(ctx)
+		}
+	}
+}
+
+func (e *Engine) maybeRunReplacementPurge(ctx context.Context) {
+	if e.db == nil || ctx.Err() != nil {
+		return
+	}
+	cfg, err := e.db.LoadConfig(ctx)
+	if err != nil || !cfg.Configured() || cfg.Replacement.RetentionDays <= 0 || e.IsRunning() {
+		return
+	}
+	now := e.nowFn()
+	e.stateMu.RLock()
+	lastErrAt := e.lastReplPurgeErrAt
+	e.stateMu.RUnlock()
+	if !lastErrAt.IsZero() && now.Sub(lastErrAt) < bgErrorCooldown {
+		return
+	}
+	if rawLast, found, err := e.db.GetKV(ctx, kvReplPurgeLastAt); err == nil && found && strings.TrimSpace(rawLast) != "" {
+		if sec, parseErr := strconv.ParseInt(strings.TrimSpace(rawLast), 10, 64); parseErr == nil && sec > 0 {
+			if now.Sub(time.Unix(sec, 0)) < time.Hour {
+				return
+			}
+		}
+	}
+
+	expired, err := e.db.ListExpiredReplacements(ctx, now.Unix(), 1)
+	if err != nil {
+		return
+	}
+	if len(expired) == 0 {
+		_ = e.db.SetKV(ctx, kvReplPurgeLastAt, strconv.FormatInt(now.Unix(), 10))
+		return
+	}
+
+	var res *replacement.PurgeResult
+	lockErr := e.WithMaintenanceLock(func() error {
+		client, cErr := e.storageFactory(cfg)
+		if cErr != nil {
+			return cErr
+		}
+		defer closeIfCloser(client)
+
+		svc := e.NewReplacementService(client, cfg.Replacement).WithStorageConfig(cfg)
+		svc.Pacer = e.newPacerWithBackoff(ctx, cfg, false, nil)
+		r, pErr := svc.PurgeExpired(ctx, 50)
+		res = r
+		return pErr
+	})
+	if lockErr != nil {
+		if !errors.Is(lockErr, ErrMaintenanceBusy) {
+			e.stateMu.Lock()
+			e.lastReplPurgeErrAt = now
+			e.stateMu.Unlock()
+			e.logf("WARN", "replacement", 0, "自动清理过期洗版回收站失败: %v", lockErr)
+		}
+		return
+	}
+	e.stateMu.Lock()
+	e.lastReplPurgeErrAt = time.Time{}
+	e.stateMu.Unlock()
+	_ = e.db.SetKV(ctx, kvReplPurgeLastAt, strconv.FormatInt(now.Unix(), 10))
+	if res != nil && (res.Purged > 0 || len(res.Errors) > 0) {
+		e.logf("INFO", "replacement", 0, "过期洗版回收站清理完成: 检查 %d 条，已清理 %d 条，跳过 %d 条，错误 %d 条", res.Checked, res.Purged, res.Skipped, len(res.Errors))
+	}
+}
+
 func telegramReviewPromptConfigured(cfg config.AppConfig) bool {
 	if !cfg.Notify.TelegramEnabled {
 		return false
@@ -819,6 +899,44 @@ func (e *Engine) scheduleEmbyPostIngest(cfg config.AppConfig, items []db.History
 				}
 			}
 			_ = e.db.UpdateHistoryEmbyStatus(vCtx, item.ID, status)
+		}
+	}()
+}
+
+func (e *Engine) scheduleEmbyPathRefresh(cfg config.AppConfig, paths []string) {
+	cli := e.currentEmbyClient(cfg)
+	if !cli.Configured() || len(paths) == 0 {
+		return
+	}
+	cleanPaths := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			cleanPaths = append(cleanPaths, trimmed)
+		}
+	}
+	if len(cleanPaths) == 0 {
+		return
+	}
+	refreshDelay := time.Duration(max(0, cfg.Emby.RefreshDelaySec)) * time.Second
+	e.bgWG.Add(1)
+	go func() {
+		defer e.bgWG.Done()
+		ctx := e.effectiveCtx()
+		if refreshDelay > 0 {
+			timer := time.NewTimer(refreshDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+		rCtx, rCancel := context.WithTimeout(ctx, 20*time.Second)
+		defer rCancel()
+		if err := cli.RefreshPaths(rCtx, cleanPaths); err != nil {
+			e.logf("WARN", "emby", 0, "洗版后通知 Emby 刷新路径失败: %v", err)
+		} else {
+			e.logf("INFO", "emby", 0, "洗版后已通知 Emby 刷新 %d 个路径", len(cleanPaths))
 		}
 	}()
 }

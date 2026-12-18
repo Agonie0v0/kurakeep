@@ -28,7 +28,7 @@ var neutralGray = color.RGBA{110, 110, 110, 255}
 func parseBadges(names []string) []badge {
 	var out []badge
 	for _, n := range names {
-		n = strings.ToUpper(strings.TrimSpace(n))
+		n = NormalizeBadge(n)
 		t := sanitizeText(n)
 		if len(t) == 0 {
 			continue

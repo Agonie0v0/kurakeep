@@ -24,7 +24,7 @@ import {
   Skeleton,
   TableWrap,
 } from '../../components/ui';
-import { api } from '../../lib/api';
+import { ApiError, api } from '../../lib/api';
 import { useCategories } from '../../lib/categories';
 import { formatBytes } from '../../lib/format';
 import type { MediaItem, MediaRoot } from '../../types/api';
@@ -51,6 +51,10 @@ const MISSING_KIND_OPTIONS = [
   ['trailer', '缺 Trailer'],
   ['subtitle', '缺字幕'],
 ] as const;
+
+const MISSING_KIND_LABEL: Record<string, string> = Object.fromEntries(
+  MISSING_KIND_OPTIONS.filter(([k]) => Boolean(k)),
+);
 
 const QUALITY_OPTIONS = [
   ['', '全部画质 / LTX'],
@@ -110,20 +114,30 @@ export interface MediaIndexViewProps {
   initialActor?: string;
   initialQuery?: string;
   initialMissingKind?: string;
+  initialRootId?: number;
+  initialCategoryId?: string;
+  legacyHistoryCount?: number;
   refreshNonce?: number;
   onGoRoots?: () => void;
   onGoBackfill?: () => void;
+  onGoHistory?: () => void;
   onCountTextChange?: (text: string) => void;
+  onEmptyStateChange?: (isEmptyNoFilter: boolean) => void;
 }
 
 export function MediaIndexView({
   initialActor = '',
   initialQuery = '',
   initialMissingKind = '',
+  initialRootId,
+  initialCategoryId,
+  legacyHistoryCount = 0,
   refreshNonce = 0,
   onGoRoots,
   onGoBackfill,
+  onGoHistory,
   onCountTextChange,
+  onEmptyStateChange,
 }: MediaIndexViewProps) {
   const toast = useToast();
   const { categories, getMeta } = useCategories();
@@ -133,8 +147,8 @@ export function MediaIndexView({
   const [roots, setRoots] = useState<MediaRoot[]>([]);
 
   // 筛选条件
-  const [rootId, setRootId] = useState<number>(0);
-  const [categoryId, setCategoryId] = useState<string>('');
+  const [rootId, setRootId] = useState<number>(initialRootId && initialRootId > 0 ? initialRootId : 0);
+  const [categoryId, setCategoryId] = useState<string>(initialCategoryId ?? '');
   const [missingKind, setMissingKind] = useState<string>(initialMissingKind);
   const [quality, setQuality] = useState<string>('');
   const [subtitleFlag, setSubtitleFlag] = useState<'' | 'true' | 'false'>('');
@@ -176,6 +190,20 @@ export function MediaIndexView({
   }, [initialMissingKind]);
 
   useEffect(() => {
+    if (initialRootId !== undefined) {
+      setRootId(initialRootId > 0 ? initialRootId : 0);
+      setPage(1);
+    }
+  }, [initialRootId]);
+
+  useEffect(() => {
+    if (initialCategoryId !== undefined) {
+      setCategoryId(initialCategoryId);
+      setPage(1);
+    }
+  }, [initialCategoryId]);
+
+  useEffect(() => {
     let cancelled = false;
     void api
       .listMediaRoots()
@@ -203,6 +231,7 @@ export function MediaIndexView({
           missing_asset_kind: missingKind || undefined,
           has_subtitle:
             subtitleFlag === '' ? undefined : subtitleFlag === 'true',
+          min_rating: minRating > 0 ? minRating : undefined,
         },
         signal,
       ),
@@ -216,36 +245,37 @@ export function MediaIndexView({
       quality,
       missingKind,
       subtitleFlag,
+      minRating,
       refreshNonce,
     ],
   );
 
   const req = useLibraryRequest(loadItems, true);
-  const rawItems = req.data?.items ?? [];
+  const items = req.data?.items ?? [];
   const total = req.data?.total ?? 0;
   const { reload, update } = req;
 
-  const visibleItems = useMemo(() => {
-    if (minRating <= 0) return rawItems;
-    return rawItems.filter((it) => (it.user_rating ?? 0) >= minRating);
-  }, [rawItems, minRating]);
+  useEffect(() => {
+    if (!req.data || page <= 1) return;
+    const last = Math.max(1, Math.ceil(total / 24));
+    if (page > last) setPage(last);
+  }, [req.data, page, total]);
 
   useEffect(() => {
     if (!onCountTextChange) return;
     if (req.loading) onCountTextChange('读取中…');
     else if (req.error) onCountTextChange('读取失败');
-    else if (minRating > 0) onCountTextChange(`${visibleItems.length} / ${total} 部`);
     else onCountTextChange(`${total} 部`);
-  }, [req.loading, req.error, total, visibleItems.length, minRating, onCountTextChange]);
+  }, [req.loading, req.error, total, onCountTextChange]);
 
   const categoryIds = useMemo(() => {
     const set = new Set(categories.filter((c) => c.enabled).map((c) => c.id));
     if (categoryId) set.add(categoryId);
-    for (const it of rawItems) {
+    for (const it of items) {
       if (it.category_id) set.add(it.category_id.toLowerCase());
     }
     return Array.from(set);
-  }, [categories, categoryId, rawItems]);
+  }, [categories, categoryId, items]);
 
   const hasFilters = Boolean(
     rootId > 0 ||
@@ -258,6 +288,11 @@ export function MediaIndexView({
       minRating > 0 ||
       appliedQuery,
   );
+
+  const isEmptyNoFilter = !req.loading && !req.error && total === 0 && !hasFilters;
+  useEffect(() => {
+    onEmptyStateChange?.(isEmptyNoFilter);
+  }, [isEmptyNoFilter, onEmptyStateChange]);
 
   const resetFilters = () => {
     setRootId(0);
@@ -282,7 +317,7 @@ export function MediaIndexView({
     });
   };
 
-  const pageIds = useMemo(() => visibleItems.map((it) => it.id), [visibleItems]);
+  const pageIds = useMemo(() => items.map((it) => it.id), [items]);
   const allPageSelected =
     pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id));
 
@@ -345,19 +380,23 @@ export function MediaIndexView({
     if (ids.length === 0) return;
     setBatchBusy('backfill');
     try {
-      await api.runBackfill({
+      await api.startBackfillRun({
         item_ids: ids,
         kinds: ['nfo', 'poster', 'thumb', 'fanart', 'extrafanart', 'trailer', 'subtitle'],
         overwrite_policy: 'fill_missing',
-        async: true,
       });
       toast.success(
         `已为 ${ids.length} 部选中影片启动补齐任务`,
-        '可在「资源补齐」标签查看实时进度与作业详情',
+        '可在「补齐与洗版 → 缺失补齐」查看实时进度与作业详情',
       );
       onGoBackfill?.();
     } catch (err) {
-      toast.error('启动一键补齐失败', err instanceof Error ? err.message : undefined);
+      if (err instanceof ApiError && err.status === 409) {
+        toast.info('补齐任务正在运行', '请在「补齐与洗版 → 缺失补齐」查看当前任务进度');
+        onGoBackfill?.();
+      } else {
+        toast.error('启动一键补齐失败', err instanceof Error ? err.message : undefined);
+      }
     } finally {
       setBatchBusy(null);
     }
@@ -479,7 +518,7 @@ export function MediaIndexView({
             ))}
           </select>
 
-          <Button size="sm" onClick={toggleSelectPage} disabled={visibleItems.length === 0}>
+          <Button size="sm" onClick={toggleSelectPage} disabled={items.length === 0}>
             {allPageSelected ? '取消全选本页' : '全选本页'}
           </Button>
           <Button
@@ -576,7 +615,11 @@ export function MediaIndexView({
             </Chip>
             <Chip
               active={minRating === 4}
-              onClick={() => setMinRating((v) => (v === 4 ? 0 : 4))}
+              data-testid="media-filter-4star"
+              onClick={() => {
+                setMinRating((v) => (v === 4 ? 0 : 4));
+                setPage(1);
+              }}
             >
               <Star size={13} aria-hidden="true" />
               4+ 星
@@ -591,20 +634,6 @@ export function MediaIndexView({
               缺核心资产
             </Chip>
           </div>
-
-          {actor ? (
-            <button
-              type="button"
-              className="emby-actor-active-chip"
-              onClick={() => {
-                setActor('');
-                setPage(1);
-              }}
-            >
-              <span className="trunc">演员 · {actor}</span>
-              <X size={12} aria-hidden="true" />
-            </button>
-          ) : null}
 
           <div className="library-filter-actions">
             {hasFilters ? (
@@ -622,6 +651,132 @@ export function MediaIndexView({
             </Button>
           </div>
         </div>
+
+        {(() => {
+          const activeChips: Array<{ key: string; label: string; onClear: () => void }> = [];
+          if (rootId > 0) {
+            const matchedRoot = roots.find((r) => r.id === rootId);
+            activeChips.push({
+              key: 'rootId',
+              label: `目录 · ${matchedRoot?.name || `#${rootId}`}`,
+              onClear: () => {
+                setRootId(0);
+                setPage(1);
+              },
+            });
+          }
+          if (missingKind) {
+            activeChips.push({
+              key: 'missingKind',
+              label: `缺失 · ${MISSING_KIND_LABEL[missingKind] || missingKind}`,
+              onClear: () => {
+                setMissingKind('');
+                setPage(1);
+              },
+            });
+          }
+          if (minRating > 0) {
+            activeChips.push({
+              key: 'minRating',
+              label: `评分 · ${minRating}+ 星`,
+              onClear: () => {
+                setMinRating(0);
+                setPage(1);
+              },
+            });
+          }
+          if (categoryId) {
+            activeChips.push({
+              key: 'categoryId',
+              label: `分类 · ${getMeta(categoryId).name}`,
+              onClear: () => {
+                setCategoryId('');
+                setPage(1);
+              },
+            });
+          }
+          if (quality) {
+            activeChips.push({
+              key: 'quality',
+              label: `画质 · ${quality}`,
+              onClear: () => {
+                setQuality('');
+                setPage(1);
+              },
+            });
+          }
+          if (subtitleFlag) {
+            activeChips.push({
+              key: 'subtitle',
+              label: `字幕 · ${subtitleFlag === 'true' ? '含中字' : '无中字'}`,
+              onClear: () => {
+                setSubtitleFlag('');
+                setPage(1);
+              },
+            });
+          }
+          if (actor) {
+            activeChips.push({
+              key: 'actor',
+              label: `演员 · ${actor}`,
+              onClear: () => {
+                setActor('');
+                setPage(1);
+              },
+            });
+          }
+          if (appliedTag) {
+            activeChips.push({
+              key: 'tag',
+              label: `标签 · #${appliedTag}`,
+              onClear: () => {
+                setTagInput('');
+                setAppliedTag('');
+                setPage(1);
+              },
+            });
+          }
+          if (appliedQuery) {
+            activeChips.push({
+              key: 'query',
+              label: `搜索 · ${appliedQuery}`,
+              onClear: () => {
+                setAppliedQuery('');
+                setPage(1);
+              },
+            });
+          }
+          if (activeChips.length === 0) return null;
+          return (
+            <div
+              className="u-flex u-wrap u-items-center u-gap-2"
+              data-testid="media-active-filters"
+            >
+              <span className="t-meta">当前筛选：</span>
+              {activeChips.map((chip) => (
+                <button
+                  key={chip.key}
+                  type="button"
+                  className="emby-actor-active-chip"
+                  aria-label={`清除${chip.label}`}
+                  data-testid={`media-active-chip-${chip.key}`}
+                  onClick={chip.onClear}
+                >
+                  <span className="trunc">{chip.label}</span>
+                  <X size={12} aria-hidden="true" />
+                </button>
+              ))}
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={resetFilters}
+                data-testid="media-clear-all-filters"
+              >
+                清除全部筛选
+              </Button>
+            </div>
+          );
+        })()}
 
         {showFilters ? (
           <div className="library-advanced-line">
@@ -786,36 +941,58 @@ export function MediaIndexView({
           description={req.error}
           actions={<Button onClick={reload}>重试</Button>}
         />
-      ) : visibleItems.length === 0 ? (
+      ) : items.length === 0 ? (
         <div className="panel-body">
           <EmptyState
             icon={<Clapperboard size={20} />}
             title={hasFilters ? '没有符合筛选条件的媒体条目' : '媒体库索引暂无内容'}
             description={
               hasFilters
-                ? undefined
-                : '请先前往「索引目录」添加本地或云盘目录并执行增量扫描。'
+                ? '当前筛选条件未匹配到影片，可调整或清除上方筛选条件。'
+                : legacyHistoryCount > 0
+                  ? `检测到已有 ${legacyHistoryCount} 条历史入库记录，尚未扫描建入 Pro 媒体库索引。`
+                  : '请先前往「索引目录」添加本地或云盘目录并执行增量扫描。'
             }
             actions={
               hasFilters ? (
                 <Button size="sm" onClick={resetFilters}>
                   重置筛选
                 </Button>
-              ) : onGoRoots ? (
-                <Button size="sm" variant="primary" onClick={onGoRoots}>
-                  前往索引目录
-                </Button>
-              ) : undefined
+              ) : (
+                <InlineRow gap="2" wrap justify="center">
+                  {onGoRoots ? (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={onGoRoots}
+                      data-testid={
+                        legacyHistoryCount > 0
+                          ? 'media-empty-legacy-guide'
+                          : 'media-empty-goto-roots'
+                      }
+                    >
+                      {legacyHistoryCount > 0
+                        ? `已有 ${legacyHistoryCount} 条入库记录，前往索引目录扫描建库`
+                        : '前往索引目录'}
+                    </Button>
+                  ) : null}
+                  {legacyHistoryCount > 0 && onGoHistory ? (
+                    <Button size="sm" onClick={onGoHistory}>
+                      查看入库台账
+                    </Button>
+                  ) : null}
+                </InlineRow>
+              )
             }
           />
         </div>
       ) : view === 'posters' ? (
         <div className="emby-poster-grid" data-testid="media-poster-grid">
-          {visibleItems.map((it) => renderTile(it, 'poster'))}
+          {items.map((it) => renderTile(it, 'poster'))}
         </div>
       ) : view === 'backdrops' ? (
         <div className="emby-backdrop-grid" data-testid="media-backdrop-grid">
-          {visibleItems.map((it) => renderTile(it, 'backdrop'))}
+          {items.map((it) => renderTile(it, 'backdrop'))}
         </div>
       ) : (
         <TableWrap data-testid="media-table-view">
@@ -839,7 +1016,7 @@ export function MediaIndexView({
               </tr>
             </thead>
             <tbody>
-              {visibleItems.map((it) => {
+              {items.map((it) => {
                 const displayTitle =
                   it.translated_title || it.title || it.original_title || it.number;
                 const checked = selectedIds.has(it.id);

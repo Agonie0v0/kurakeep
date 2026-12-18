@@ -44,7 +44,7 @@ export function DirPickerDialog({
       setLoading(true);
       setError('');
       try {
-        const data = await api.listDirs(ref);
+        const data = await api.listDirs(ref, backend ? { backend } : undefined);
         if (seq !== reqSeqRef.current) return;
         const resolved = data.current || ref || rootRef;
         if (stackUpdater) {
@@ -65,7 +65,7 @@ export function DirPickerDialog({
         }
       }
     },
-    [rootRef],
+    [backend, rootRef],
   );
 
   useEffect(() => {

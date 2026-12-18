@@ -80,6 +80,15 @@ func Test115PanelReadsOnlyCachedConnections(t *testing.T) {
 		if path == "/api/panel" && decodeMap(t, raw)["storage_configured"] != true {
 			t.Fatal("panel did not recognize configured 115 credentials")
 		}
+		if (path == "/api/panel/connections" || path == "/api/dashboard") && decodeMap(t, raw)["storage_ok"] != true {
+			t.Fatalf("%s falsely reported configured 115 storage offline: %s", path, raw)
+		}
+	}
+	env.srv.diagMu.Lock()
+	hasDashProbeCache := env.srv.dashProbeCache != nil
+	env.srv.diagMu.Unlock()
+	if hasDashProbeCache {
+		t.Fatal("expected Backend115 passive load not to populate dashProbeCache")
 	}
 	resp, _ := env.doJSON(t, http.MethodPost, "/api/diagnostics/check", nil)
 	if resp.StatusCode != http.StatusOK || st.testCalls.Load() != 1 {

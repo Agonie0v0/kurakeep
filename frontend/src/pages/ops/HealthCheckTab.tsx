@@ -216,7 +216,7 @@ function buildProbes(d: DiagnosticsResponse): Probe[] {
       ),
       actionRoute: 'organize',
       actionTab: 'schedule',
-      actionLabel: '整理计划',
+      actionLabel: '定时计划',
     },
   ];
 }

@@ -40,6 +40,7 @@ import {
   safeParseJsonArray,
 } from '../lib/format';
 import { usePrivacyMode } from '../lib/theme';
+import { safeExternalHref } from '../lib/url';
 import type {
   EmbyAncestorNode,
   EmbyBrowseItem,
@@ -648,8 +649,9 @@ export function HistoryDetailContent({
 
   const targetEmbyId = isHistory ? item.emby_item_id?.trim() || '' : activeEmby?.id || '';
   const hasEmbyId = Boolean(targetEmbyId);
-  const embyOpenUrl =
+  const rawEmbyOpenUrl =
     (!isHistory && activeEmby?.web_url) || buildEmbyWebUrl(targetEmbyId, resolvedServerUrl);
+  const embyOpenUrl = safeExternalHref(rawEmbyOpenUrl);
 
   const handleCapture = async () => {
     if (!item) return;

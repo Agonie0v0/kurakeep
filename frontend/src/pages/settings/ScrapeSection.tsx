@@ -9,6 +9,7 @@ import {
   TestTube2,
   Trash2,
 } from 'lucide-react';
+import { TagListInput } from '../../components/TagListInput';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, InlineRow, Stack } from '../../components/ui';
 import { api } from '../../lib/api';
@@ -361,8 +362,17 @@ export function ScrapeSection({
   const [translatorResult, setTranslatorResult] = useState<TranslatorTestResponse | null>(null);
 
   const [pluginTestSamples, setPluginTestSamples] = useState<Record<string, string>>({});
-  const [testingPluginId, setTestingPluginId] = useState<string | null>(null);
+  const [testingPluginKey, setTestingPluginKey] = useState<string | null>(null);
   const [pluginResults, setPluginResults] = useState<Record<string, ScraperPluginTestResponse>>({});
+  const pluginKeySeqRef = useRef(0);
+  const pluginKeysRef = useRef<string[]>([]);
+
+  while (pluginKeysRef.current.length < scraper.custom_plugins.length) {
+    pluginKeysRef.current.push(`plugin-${++pluginKeySeqRef.current}`);
+  }
+  if (pluginKeysRef.current.length > scraper.custom_plugins.length) {
+    pluginKeysRef.current.length = scraper.custom_plugins.length;
+  }
 
   const updateScraper = (patch: Partial<PublicScraperConfig>) => {
     onChange({
@@ -521,6 +531,10 @@ export function ScrapeSection({
       },
       script: '',
     };
+    pluginKeysRef.current = [
+      ...pluginKeysRef.current.slice(0, scraper.custom_plugins.length),
+      `plugin-${++pluginKeySeqRef.current}`,
+    ];
     updateScraper({ custom_plugins: [...scraper.custom_plugins, nextPlugin] });
   };
 
@@ -533,27 +547,47 @@ export function ScrapeSection({
   };
 
   const removePlugin = (index: number) => {
+    const removedKey = pluginKeysRef.current[index];
+    pluginKeysRef.current = pluginKeysRef.current.filter((_, i) => i !== index);
+    if (removedKey) {
+      setPluginTestSamples((prev) => {
+        if (!(removedKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[removedKey];
+        return next;
+      });
+      setPluginResults((prev) => {
+        if (!(removedKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[removedKey];
+        return next;
+      });
+    }
     updateScraper({
       custom_plugins: scraper.custom_plugins.filter((_, i) => i !== index),
     });
   };
 
-  const handleTestPlugin = async (pl: CustomPluginConfig, mode: 'validate' | 'live') => {
-    setTestingPluginId(pl.id || pl.name);
+  const handleTestPlugin = async (
+    pl: CustomPluginConfig,
+    pluginKey: string,
+    mode: 'validate' | 'live',
+  ) => {
+    setTestingPluginKey(pluginKey);
     try {
-      const sample = (pluginTestSamples[pl.id] ?? 'SSIS-816').trim();
+      const sample = (pluginTestSamples[pluginKey] ?? 'SSIS-816').trim();
       const res = await api.testScraperPlugin({
         plugin: pl,
         mode,
         sample: mode === 'live' ? sample || 'SSIS-816' : undefined,
       });
-      setPluginResults((prev) => ({ ...prev, [pl.id]: res }));
+      setPluginResults((prev) => ({ ...prev, [pluginKey]: res }));
       if (res.ok) toast.success(`${pl.name || pl.id} ${mode === 'validate' ? '校验通过' : '实测成功'}`, res.message);
       else toast.error(`${pl.name || pl.id} 测试未通过`, res.message || res.error);
     } catch (err) {
       toast.error('插件测试失败', err instanceof Error ? err.message : undefined);
     } finally {
-      setTestingPluginId(null);
+      setTestingPluginKey(null);
     }
   };
 
@@ -567,6 +601,19 @@ export function ScrapeSection({
   const customPluginIDs = scraper.custom_plugins
     .map((p) => p.id.trim().toUpperCase())
     .filter(Boolean);
+
+  const providerEnabledMap: Record<string, boolean> = {};
+  for (const [id, entry] of Object.entries(scraper.providers ?? {})) {
+    providerEnabledMap[id.toUpperCase()] = Boolean(entry.enabled);
+  }
+  for (const pl of scraper.custom_plugins ?? []) {
+    const pid = pl.id.trim().toUpperCase();
+    if (pid) providerEnabledMap[pid] = Boolean(pl.enabled);
+  }
+
+  const fieldPriorityOverrideCount = Object.values(
+    scraper.field_priorities ?? {},
+  ).filter((list) => Array.isArray(list) && list.length > 0).length;
 
   const showSources = mode === 'full' || mode === 'sources';
   const showTranslate = mode === 'full' || mode === 'translate';
@@ -951,63 +998,69 @@ export function ScrapeSection({
         <ProviderPriorityList
           providers={scraper.provider_priority}
           extraPresets={customPluginIDs}
+          enabledMap={providerEnabledMap}
           onChange={(next) => updateScraper({ provider_priority: next })}
         />
       </Block>
 
       <Divider />
 
-      <Block
-        title="字段优先级"
-        hint="用逗号分隔数据源，例如 FANZA, JAVDB。留空时沿用全局顺序。"
-      >
-        <div className="field-grid" data-testid="field-priorities-matrix">
-          {FIELD_PRIORITY_ROWS.map((row) => {
-            const curList = scraper.field_priorities?.[row.field] ?? [];
-            return (
-              <Field
-                key={row.field}
-                label={row.label}
-                htmlFor={`cfg-fp-${row.field}`}
-                hint={row.hint}
-                extra={
-                  curList.length > 0 ? (
-                    <button
-                      type="button"
-                      className="text-button"
-                      onClick={() => {
-                        const next = { ...scraper.field_priorities };
-                        delete next[row.field];
-                        updateScraper({ field_priorities: next });
-                      }}
-                    >
-                      重置跟随全局
-                    </button>
-                  ) : undefined
-                }
-              >
-                <TextInput
-                  id={`cfg-fp-${row.field}`}
-                  type="text"
-                  mono
-                  value={curList.join(', ')}
-                  placeholder="跟随全局顺序"
-                  onChange={(e) => {
-                    const list = e.target.value
-                      .split(/[,，\s]+/)
-                      .map((s) => s.trim().toUpperCase())
-                      .filter(Boolean);
-                    const next = { ...scraper.field_priorities };
-                    if (list.length === 0) delete next[row.field];
-                    else next[row.field] = list;
-                    updateScraper({ field_priorities: next });
-                  }}
-                />
-              </Field>
-            );
-          })}
+      <details className="setup-fold">
+        <summary>
+          高级 · 字段融合优先级矩阵
+          {fieldPriorityOverrideCount > 0
+            ? `（已自定义 ${fieldPriorityOverrideCount} 项）`
+            : '（全部跟随全局）'}
+        </summary>
+        <div className="stack-sm u-mt-2">
+          <span className="t-meta">
+            用逗号分隔数据源，例如 FANZA, JAVDB。留空时沿用全局顺序。
+          </span>
+          <div className="field-grid" data-testid="field-priorities-matrix">
+            {FIELD_PRIORITY_ROWS.map((row) => {
+              const curList = scraper.field_priorities?.[row.field] ?? [];
+              return (
+                <Field
+                  key={row.field}
+                  label={row.label}
+                  htmlFor={`cfg-fp-${row.field}`}
+                  hint={row.hint}
+                  extra={
+                    curList.length > 0 ? (
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => {
+                          const next = { ...scraper.field_priorities };
+                          delete next[row.field];
+                          updateScraper({ field_priorities: next });
+                        }}
+                      >
+                        重置跟随全局
+                      </button>
+                    ) : undefined
+                  }
+                >
+                  <TagListInput
+                    id={`cfg-fp-${row.field}`}
+                    mono
+                    uppercase
+                    separator={/[,，\s]+/}
+                    value={curList}
+                    placeholder="跟随全局顺序"
+                    onChange={(list) => {
+                      const next = { ...scraper.field_priorities };
+                      if (list.length === 0) delete next[row.field];
+                      else next[row.field] = list;
+                      updateScraper({ field_priorities: next });
+                    }}
+                  />
+                </Field>
+              );
+            })}
+          </div>
         </div>
-      </Block>
+      </details>
         </>
       ) : null}
 
@@ -1217,18 +1270,12 @@ export function ScrapeSection({
               label="过滤标签（逗号或换行分隔）"
               htmlFor="cfg-scr-tag-blacklist"
             >
-              <TextArea
+              <TagListInput
                 id="cfg-scr-tag-blacklist"
+                multiline
                 rows={2}
-                value={(scraper.tag_blacklist ?? []).join(', ')}
-                onChange={(e) =>
-                  updateScraper({
-                    tag_blacklist: e.target.value
-                      .split(/[,，\n]+/)
-                      .map((s) => s.trim())
-                      .filter(Boolean),
-                  })
-                }
+                value={scraper.tag_blacklist ?? []}
+                onChange={(tag_blacklist) => updateScraper({ tag_blacklist })}
                 placeholder="例如：サンプル動画, 限定セール, DMM獨家"
               />
             </Field>
@@ -1242,26 +1289,32 @@ export function ScrapeSection({
 
       {showPlugins ? (
         /* 6. Custom JSON / Script Plugin Editor + Tester */
-        <Block
-          title={`自定义刮削插件（${scraper.custom_plugins.length} 个）`}
-          hint="插件只能访问白名单内的域名，超时后会停止运行。"
-          actions={
-            <Button size="sm" onClick={handleAddPlugin} data-testid="add-plugin-btn">
-              <Plus size={14} aria-hidden="true" />
-              添加插件
-            </Button>
-          }
-        >
-          <Stack gap="3" data-testid="custom-plugins-editor">
+        <details className="setup-fold">
+          <summary>
+            高级 · 自定义刮削插件（{scraper.custom_plugins.length} 个）
+          </summary>
+          <div className="u-mt-2">
+            <Block
+              title={`自定义刮削插件（${scraper.custom_plugins.length} 个）`}
+              hint="插件只能访问白名单内的域名，超时后会停止运行。"
+              actions={
+                <Button size="sm" onClick={handleAddPlugin} data-testid="add-plugin-btn">
+                  <Plus size={14} aria-hidden="true" />
+                  添加插件
+                </Button>
+              }
+            >
+              <Stack gap="3" data-testid="custom-plugins-editor">
 
           {scraper.custom_plugins.length === 0 ? (
             <span className="t-meta">暂无自定义插件</span>
           ) : (
             scraper.custom_plugins.map((pl, idx) => {
-              const pRes = pluginResults[pl.id];
-              const testing = testingPluginId === (pl.id || pl.name);
+              const pluginKey = pluginKeysRef.current[idx] ?? `plugin-idx-${idx}`;
+              const pRes = pluginResults[pluginKey];
+              const testing = testingPluginKey === pluginKey;
               return (
-                <div key={`${pl.id}-${idx}`} className="kv u-gap-2" data-testid={`plugin-card-${pl.id}`}>
+                <div key={pluginKey} className="kv u-gap-2" data-testid={`plugin-card-${pl.id}`}>
                   <InlineRow justify="between" gap="2" wrap>
                     <InlineRow gap="2">
                       <Switch
@@ -1277,7 +1330,7 @@ export function ScrapeSection({
                       <Button
                         size="xs"
                         loading={testing}
-                        onClick={() => void handleTestPlugin(pl, 'validate')}
+                        onClick={() => void handleTestPlugin(pl, pluginKey, 'validate')}
                       >
                         <CheckCircle2 size={13} aria-hidden="true" />
                         校验规则
@@ -1285,7 +1338,7 @@ export function ScrapeSection({
                       <Button
                         size="xs"
                         loading={testing}
-                        onClick={() => void handleTestPlugin(pl, 'live')}
+                        onClick={() => void handleTestPlugin(pl, pluginKey, 'live')}
                       >
                         <TestTube2 size={13} aria-hidden="true" />
                         实测抓取
@@ -1333,18 +1386,13 @@ export function ScrapeSection({
                     </Field>
 
                     <Field label="允许域名白名单（逗号分隔）" htmlFor={`pl-domains-${idx}`}>
-                      <TextInput
+                      <TagListInput
                         id={`pl-domains-${idx}`}
-                        type="text"
                         mono
-                        value={(pl.allowed_domains ?? []).join(', ')}
-                        onChange={(e) =>
-                          updatePlugin(idx, {
-                            allowed_domains: e.target.value
-                              .split(/[,，\s]+/)
-                              .map((s) => s.trim())
-                              .filter(Boolean),
-                          })
+                        separator={/[,，\s]+/}
+                        value={pl.allowed_domains ?? []}
+                        onChange={(allowed_domains) =>
+                          updatePlugin(idx, { allowed_domains })
                         }
                         placeholder="api.example.com"
                       />
@@ -1389,11 +1437,11 @@ export function ScrapeSection({
                         id={`pl-sample-${idx}`}
                         type="text"
                         mono
-                        value={pluginTestSamples[pl.id] ?? 'SSIS-816'}
+                        value={pluginTestSamples[pluginKey] ?? 'SSIS-816'}
                         onChange={(e) =>
                           setPluginTestSamples((prev) => ({
                             ...prev,
-                            [pl.id]: e.target.value,
+                            [pluginKey]: e.target.value,
                           }))
                         }
                       />
@@ -1456,6 +1504,8 @@ export function ScrapeSection({
           )}
           </Stack>
         </Block>
+          </div>
+        </details>
       ) : null}
 
       {/* Open API 已升级为刮削中心独立标签页（#scraper?tab=openapi），此处不再嵌套渲染 OpenApiSection */}

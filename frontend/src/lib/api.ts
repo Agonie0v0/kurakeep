@@ -11,9 +11,10 @@ import type {
   ArticleRule,
   ArtworkActionResult,
   AuthMeResponse,
+  BackfillAsyncAccepted,
   BackfillOptions,
   BackfillProgress,
-  BackfillRunResult,
+  BackfillRunResponse,
   BackfillSummary,
   BackendType,
   BackupItem,
@@ -63,6 +64,7 @@ import type {
   LearnCandidate,
   LibrarySummary,
   LogEntry,
+  MediaArtworkCropPayload,
   MediaBatchResult,
   MediaDetail,
   MediaItemMetaUpdate,
@@ -911,6 +913,9 @@ export const api = {
     if (params.quality) sp.set('quality', params.quality);
     if (params.missing_asset_kind) sp.set('missing_asset_kind', params.missing_asset_kind);
     if (params.has_subtitle !== undefined) sp.set('has_subtitle', params.has_subtitle ? 'true' : 'false');
+    if (params.min_rating !== undefined && params.min_rating > 0) {
+      sp.set('min_rating', String(params.min_rating));
+    }
     return request<MediaItemsResponse>(`/api/media/items?${sp.toString()}`, { signal });
   },
   getMediaItem: (id: number, signal?: AbortSignal) =>
@@ -943,7 +948,7 @@ export const api = {
     request<MediaProbeResult>(`/api/media/items/${id}/probe`, {
       method: 'POST',
     }),
-  cropMediaArtwork: (id: number, crop: { x: number; y: number; w: number; h: number }) =>
+  cropMediaArtwork: (id: number, crop: MediaArtworkCropPayload) =>
     request<ArtworkActionResult>(`/api/media/items/${id}/artwork/crop`, {
       method: 'POST',
       body: JSON.stringify(crop),
@@ -1018,11 +1023,19 @@ export const api = {
     );
   },
   runBackfill: (opts?: BackfillOptions & { async?: boolean }) =>
-    request<BackfillRunResult | { ok: boolean; accepted: boolean; progress: BackfillProgress }>(
+    request<BackfillRunResponse>(
       '/api/media/backfill/run',
       {
         method: 'POST',
         body: JSON.stringify(opts ?? {}),
+      },
+    ),
+  startBackfillRun: (opts?: BackfillOptions) =>
+    request<BackfillAsyncAccepted>(
+      '/api/media/backfill/run',
+      {
+        method: 'POST',
+        body: JSON.stringify({ ...(opts ?? {}), async: true }),
       },
     ),
   getBackfillStatus: () => request<BackfillProgress>('/api/media/backfill/status'),
@@ -1228,8 +1241,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(override ?? {}),
     }),
-  listDirs: (ref = '') =>
-    request<DirListResponse>(`/api/dirs?ref=${encodeURIComponent(ref)}`),
+  listDirs: (ref = '', override?: { backend?: string }) =>
+    override?.backend
+      ? request<DirListResponse>('/api/dirs', {
+          method: 'POST',
+          body: JSON.stringify({ ref, backend: override.backend }),
+        })
+      : request<DirListResponse>(`/api/dirs?ref=${encodeURIComponent(ref)}`),
 
   // System Version & Self-Update
   getVersion: () => request<SystemVersionInfo>('/api/system/version'),

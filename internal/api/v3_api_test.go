@@ -4,10 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/engine"
+	"github.com/Agonie0v0/kurakeep/internal/scraper"
 )
 
 func decodeMap(t *testing.T, raw []byte) map[string]any {
@@ -430,5 +437,279 @@ func TestV3DiagnosticsCheck(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "super-secret-") {
 		t.Fatalf("diagnostics/export leaked plaintext secrets: %s", raw)
+	}
+}
+
+func TestScraperPluginTestSSRFAndImageCSP(t *testing.T) {
+	env := setupTestEnv(t, "secret")
+	env.login(t, "secret")
+
+	// 1. Both flat and nested plugin payloads must ignore allow_private_hosts=true and reject private hosts.
+	for _, payload := range []map[string]any{
+		{
+			"mode":                "validate",
+			"id":                  "local_probe",
+			"name":                "Local Probe",
+			"type":                "json_rule",
+			"allowed_domains":     []string{"127.0.0.1"},
+			"allow_private_hosts": true,
+			"search_url":          "http://127.0.0.1:8080/s?q={{number}}",
+			"detail_url":          "http://127.0.0.1:8080/d/{{id}}",
+			"search_rules":        map[string]string{"id": "json:id"},
+			"rules":               map[string]string{"title": "json:title"},
+		},
+		{
+			"mode":   "live",
+			"sample": "SSIS-001",
+			"plugin": map[string]any{
+				"id":                  "nested_probe",
+				"name":                "Nested Probe",
+				"type":                "json_rule",
+				"allowed_domains":     []string{"localhost"},
+				"allow_private_hosts": true,
+				"search_url":          "http://localhost:8080/s?q={{number}}",
+				"detail_url":          "http://localhost:8080/d/{{id}}",
+				"search_rules":        map[string]string{"id": "json:id"},
+				"rules":               map[string]string{"title": "json:title"},
+			},
+		},
+	} {
+		resp, raw := env.doJSON(t, http.MethodPost, "/api/scraper/plugins/test", payload)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("plugins/test status=%d body=%s", resp.StatusCode, raw)
+		}
+		res := decodeMap(t, raw)
+		if res["valid"] != false || res["ok"] != false {
+			t.Fatalf("expected private host plugin test to be rejected, got %s", raw)
+		}
+	}
+
+	// 2. Live plugin test inherits global scraper proxy_url & user_agent.
+	var sawProxy atomic.Bool
+	var sawUA atomic.Value
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawProxy.Store(true)
+		sawUA.Store(r.Header.Get("User-Agent"))
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "/s") {
+			_, _ = w.Write([]byte(`{"items":[{"id":"m1","title":"Proxy Title"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"number":"SSIS-001","title":"Proxy Movie"}`))
+	}))
+	t.Cleanup(proxySrv.Close)
+
+	configureStorage(t, env, map[string]any{
+		"scraper": map[string]any{
+			"enabled":    true,
+			"proxy_url":  proxySrv.URL,
+			"user_agent": "KuraKeep-PluginTest-UA/2.0",
+		},
+	})
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/scraper/plugins/test", map[string]any{
+		"mode":   "live",
+		"sample": "SSIS-001",
+		"plugin": map[string]any{
+			"id":              "proxy_json",
+			"name":            "Proxy JSON",
+			"type":            "json_rule",
+			"allowed_domains": []string{"93.184.216.34"},
+			"search_url":      "http://93.184.216.34/s?q={{number}}",
+			"detail_url":      "http://93.184.216.34/d/{{id}}",
+			"results_path":    "items",
+			"search_rules":    map[string]string{"id": "json:id", "title": "json:title"},
+			"rules":           map[string]string{"number": "json:number", "title": "json:title"},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("live plugin test status=%d body=%s", resp.StatusCode, raw)
+	}
+	liveRes := decodeMap(t, raw)
+	if liveRes["ok"] != true || !sawProxy.Load() || sawUA.Load() != "KuraKeep-PluginTest-UA/2.0" {
+		t.Fatalf("expected plugin test to use global proxy & UA: res=%s proxy=%v ua=%v", raw, sawProxy.Load(), sawUA.Load())
+	}
+
+	// 3. /api/scraper/image sets CSP sandbox and rejects non-raster images (e.g., SVG / ICO).
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
+		case "/evil.svg":
+			w.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = w.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`))
+		case "/icon.ico":
+			w.Header().Set("Content-Type", "image/x-icon")
+			_, _ = w.Write([]byte{0x00, 0x00, 0x01, 0x00, 0x01, 0x00})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(imgSrv.Close)
+
+	allowPrivateScraperFactory := func(cfg config.AppConfig) (*scraper.Engine, error) {
+		return scraper.New(scraper.Config{
+			TimeoutSec:             5,
+			AllowPrivateImageHosts: true,
+		})
+	}
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	eng := engine.New(database, engine.NewHub(), engine.WithScraperFactory(allowPrivateScraperFactory))
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"), WithScraperFactory(allowPrivateScraperFactory))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	imgEnv := &testEnv{
+		db:     database,
+		srv:    srv,
+		httpTS: ts,
+		client: newJarClient(t),
+	}
+	imgEnv.login(t, "secret")
+	configureStorage(t, imgEnv, map[string]any{"scraper": map[string]any{"enabled": true}})
+
+	okResp, _ := imgEnv.doJSON(t, http.MethodGet, "/api/scraper/image?url="+url.QueryEscape(imgSrv.URL+"/ok.jpg"), nil)
+	if okResp.StatusCode != http.StatusOK ||
+		okResp.Header.Get("Content-Security-Policy") != "default-src 'none'; sandbox" ||
+		okResp.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("unexpected ok image headers: status=%d csp=%q xcto=%q",
+			okResp.StatusCode, okResp.Header.Get("Content-Security-Policy"), okResp.Header.Get("X-Content-Type-Options"))
+	}
+	for _, bad := range []string{"/evil.svg", "/icon.ico"} {
+		badResp, _ := imgEnv.doJSON(t, http.MethodGet, "/api/scraper/image?url="+url.QueryEscape(imgSrv.URL+bad), nil)
+		if badResp.StatusCode == http.StatusOK || badResp.StatusCode < 400 {
+			t.Fatalf("expected non-raster image %s to be rejected, got status=%d", bad, badResp.StatusCode)
+		}
+	}
+	_ = time.Second
+}
+
+func TestEmbyImageProxyCSPAndSVGRejection(t *testing.T) {
+	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Items/emby-svg/Images/Primary":
+			w.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = w.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`))
+		case "/Items/emby-jpg/Images/Primary":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer embySrv.Close()
+
+	env := setupTestEnv(t, "secret")
+	env.login(t, "secret")
+
+	if resp, raw := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
+		"emby": map[string]any{
+			"enabled":  true,
+			"base_url": embySrv.URL,
+			"api_key":  "emby-secret",
+		},
+	}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/config emby status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	if resp, raw := env.doJSON(t, http.MethodGet, "/api/emby/items/emby-svg/image/Primary", nil); resp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 UnsupportedMediaType for Emby SVG image, got %d body=%s", resp.StatusCode, raw)
+	}
+
+	imgResp, imgBody := env.doJSON(t, http.MethodGet, "/api/emby/items/emby-jpg/image/Primary", nil)
+	if imgResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for valid Emby JPEG image, got %d body=%s", imgResp.StatusCode, imgBody)
+	}
+	if imgResp.Header.Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("unexpected Content-Type = %q", imgResp.Header.Get("Content-Type"))
+	}
+	if imgResp.Header.Get("Content-Security-Policy") != "default-src 'none'; sandbox" {
+		t.Fatalf("missing sandbox CSP on Emby image proxy: %q", imgResp.Header.Get("Content-Security-Policy"))
+	}
+	if imgResp.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("missing nosniff header on Emby image proxy: %q", imgResp.Header.Get("X-Content-Type-Options"))
+	}
+}
+
+func TestCategoryWatchSyncPreservesManualRootsAndDisablesRemovedOrDisabledCategories(t *testing.T) {
+	env := setupTestEnv(t, "secret")
+	env.login(t, "secret")
+
+	ctx := context.Background()
+	javRoot := &db.LibraryRoot{
+		Name: "JAV Cat", CategoryID: "jav", Backend: config.BackendLocal,
+		RootKind: "library", RootPath: "/lib/jav", WatchEnabled: false,
+	}
+	customRoot := &db.LibraryRoot{
+		Name: "Custom Cat", CategoryID: "custom_cat", Backend: config.BackendLocal,
+		RootKind: "library", RootPath: "/lib/custom", WatchEnabled: false,
+	}
+	manualRoot := &db.LibraryRoot{
+		Name: "Manual Only", CategoryID: "manual_only", Backend: config.BackendLocal,
+		RootKind: "library", RootPath: "/lib/manual", WatchEnabled: true, WatchIntervalSec: 120,
+	}
+	for _, r := range []*db.LibraryRoot{javRoot, customRoot, manualRoot} {
+		if err := env.db.UpsertLibraryRoot(ctx, r); err != nil {
+			t.Fatalf("UpsertLibraryRoot(%s): %v", r.Name, err)
+		}
+	}
+
+	// Step 1: enable watch on jav & custom_cat; manualRoot must stay watched.
+	resp, raw := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
+		"categories": []map[string]any{
+			{"id": "jav", "name": "日区", "enabled": true, "pipeline": "scrape", "scraper": "builtin", "library_dir": "/lib/jav", "watch_enabled": true, "watch_interval_sec": 300},
+			{"id": "cn", "name": "国产", "enabled": true, "pipeline": "direct", "scraper": "none", "library_dir": "/lib/cn", "watch_enabled": false, "watch_interval_sec": 600},
+			{"id": "custom_cat", "name": "自定义", "enabled": true, "pipeline": "scrape", "scraper": "builtin", "library_dir": "/lib/custom", "watch_enabled": true, "watch_interval_sec": 450},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("step 1 PUT /api/config status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// Step 2: edit unrelated category (cn only), leaving jav & custom_cat untouched -> manualRoot and watched categories stay watched.
+	resp, raw = env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
+		"categories": []map[string]any{
+			{"id": "jav", "name": "日区", "enabled": true, "pipeline": "scrape", "scraper": "builtin", "library_dir": "/lib/jav", "watch_enabled": true, "watch_interval_sec": 300},
+			{"id": "cn", "name": "国产更新", "enabled": true, "pipeline": "direct", "scraper": "none", "inbox_dir": "/inbox/cn2", "library_dir": "/lib/cn", "watch_enabled": false, "watch_interval_sec": 600},
+			{"id": "custom_cat", "name": "自定义", "enabled": true, "pipeline": "scrape", "scraper": "builtin", "library_dir": "/lib/custom", "watch_enabled": true, "watch_interval_sec": 450},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("step 2 PUT /api/config status=%d body=%s", resp.StatusCode, raw)
+	}
+	gotManual, _ := env.db.GetLibraryRoot(ctx, manualRoot.ID)
+	gotJav, _ := env.db.GetLibraryRoot(ctx, javRoot.ID)
+	gotCustom, _ := env.db.GetLibraryRoot(ctx, customRoot.ID)
+	if !gotManual.WatchEnabled || !gotJav.WatchEnabled || !gotCustom.WatchEnabled {
+		t.Fatalf("unrelated category edit altered watch states: manual=%v jav=%v custom=%v", gotManual.WatchEnabled, gotJav.WatchEnabled, gotCustom.WatchEnabled)
+	}
+
+	// Step 3: disable jav and remove custom_cat -> both category roots disabled, manualRoot preserved.
+	resp, raw = env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
+		"categories": []map[string]any{
+			{"id": "jav", "name": "日区", "enabled": false, "pipeline": "scrape", "scraper": "builtin", "library_dir": "/lib/jav", "watch_enabled": true, "watch_interval_sec": 300},
+			{"id": "cn", "name": "国产更新", "enabled": true, "pipeline": "direct", "scraper": "none", "inbox_dir": "/inbox/cn2", "library_dir": "/lib/cn", "watch_enabled": false, "watch_interval_sec": 600},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("step 3 PUT /api/config status=%d body=%s", resp.StatusCode, raw)
+	}
+	gotManual, _ = env.db.GetLibraryRoot(ctx, manualRoot.ID)
+	gotJav, _ = env.db.GetLibraryRoot(ctx, javRoot.ID)
+	gotCustom, _ = env.db.GetLibraryRoot(ctx, customRoot.ID)
+	if !gotManual.WatchEnabled {
+		t.Fatalf("manual root WatchEnabled should remain true, got false")
+	}
+	if gotJav.WatchEnabled {
+		t.Fatalf("disabled category root should have WatchEnabled=false")
+	}
+	if gotCustom.WatchEnabled {
+		t.Fatalf("removed watched category root should have WatchEnabled=false")
 	}
 }

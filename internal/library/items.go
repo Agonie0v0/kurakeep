@@ -216,6 +216,7 @@ func (s *Service) UpdateItemMeta(ctx context.Context, itemID int64, upd ItemMeta
 	if err != nil {
 		return nil, err
 	}
+	defer ic.close()
 	it := ic.item
 
 	if upd.Number != nil {
@@ -397,16 +398,16 @@ func (s *Service) writeUpdatedNFOFromItem(ctx context.Context, ic *itemContext, 
 }
 
 func editedInUpdate(field string, upd ItemMetaUpdate) bool {
-	switch strings.ToLower(strings.TrimSpace(field)) {
-	case "num":
+	switch metadata.NormalizeLockedField(field) {
+	case "number":
 		return upd.Number != nil
 	case "title":
 		return upd.Title != nil || upd.TranslatedTitle != nil
-	case "originaltitle":
+	case "original_title":
 		return upd.OriginalTitle != nil
-	case "plot", "outline":
+	case "summary", "outline":
 		return upd.Summary != nil || upd.TranslatedSummary != nil || upd.OriginalSummary != nil
-	case "premiered", "releasedate":
+	case "release_date":
 		return upd.ReleaseDate != nil
 	case "year":
 		return upd.Year != nil || upd.ReleaseDate != nil
@@ -414,11 +415,11 @@ func editedInUpdate(field string, upd ItemMetaUpdate) bool {
 		return upd.Runtime != nil
 	case "director":
 		return upd.Director != nil
-	case "maker", "studio":
+	case "maker":
 		return upd.Maker != nil
 	case "label":
 		return upd.Label != nil
-	case "set":
+	case "series":
 		return upd.Series != nil
 	case "genres":
 		return upd.Genres != nil
@@ -432,14 +433,15 @@ func editedInUpdate(field string, upd ItemMetaUpdate) bool {
 }
 
 func normalizeFieldNames(in []string) []string {
-	seen := map[string]bool{}
+	seenCanon := map[string]bool{}
 	out := make([]string, 0, len(in))
 	for _, f := range in {
 		lf := strings.ToLower(strings.TrimSpace(f))
-		if lf == "" || seen[lf] {
+		canon := metadata.NormalizeLockedField(f)
+		if lf == "" || canon == "" || seenCanon[canon] {
 			continue
 		}
-		seen[lf] = true
+		seenCanon[canon] = true
 		out = append(out, lf)
 	}
 	return out
@@ -448,31 +450,35 @@ func normalizeFieldNames(in []string) []string {
 func applyLockToggles(cur, lock, unlock []string) []string {
 	set := map[string]bool{}
 	for _, f := range cur {
-		if lf := strings.ToLower(strings.TrimSpace(f)); lf != "" {
-			set[lf] = true
+		if canon := metadata.NormalizeLockedField(f); canon != "" {
+			set[canon] = true
 		}
 	}
 	for _, f := range lock {
-		if lf := strings.ToLower(strings.TrimSpace(f)); lf != "" {
-			set[lf] = true
+		if canon := metadata.NormalizeLockedField(f); canon != "" {
+			set[canon] = true
 		}
 	}
 	for _, f := range unlock {
-		delete(set, strings.ToLower(strings.TrimSpace(f)))
+		if canon := metadata.NormalizeLockedField(f); canon != "" {
+			delete(set, canon)
+		}
 	}
 	out := make([]string, 0, len(set))
 	for _, f := range cur {
 		lf := strings.ToLower(strings.TrimSpace(f))
-		if set[lf] {
+		canon := metadata.NormalizeLockedField(f)
+		if canon != "" && set[canon] {
 			out = append(out, lf)
-			delete(set, lf)
+			delete(set, canon)
 		}
 	}
 	for _, f := range lock {
 		lf := strings.ToLower(strings.TrimSpace(f))
-		if set[lf] {
+		canon := metadata.NormalizeLockedField(f)
+		if canon != "" && set[canon] {
 			out = append(out, lf)
-			delete(set, lf)
+			delete(set, canon)
 		}
 	}
 	return out
@@ -865,6 +871,7 @@ func (s *Service) GetNFO(ctx context.Context, itemID int64) (*NFODocumentView, e
 	if err != nil {
 		return nil, err
 	}
+	defer ic.close()
 	raw := s.loadExistingNFOBytes(ctx, ic)
 	if len(raw) > 0 {
 		doc, err := nfo.Parse(raw)
@@ -893,6 +900,7 @@ func (s *Service) SaveNFO(ctx context.Context, itemID int64, xmlText string) (*I
 	if err != nil {
 		return nil, err
 	}
+	defer ic.close()
 	applyNFODocToItem(ic.item, doc, false)
 	ic.item.NFOXML = xmlText
 	ic.item.NFOUpdatedAt = s.now().Unix()
@@ -917,6 +925,7 @@ func (s *Service) RescrapeItem(ctx context.Context, itemID int64, opts RescrapeO
 	if err != nil {
 		return nil, err
 	}
+	defer ic.close()
 	eng, err := s.opts.ScraperFactory(ic.cfg)
 	if err != nil {
 		return nil, err
@@ -1056,7 +1065,7 @@ func (s *Service) deliverItemArtworkFromMovie(
 	mv *metadata.Movie,
 	policy string,
 ) (delivered []string, warnings []string, fatalErr error) {
-	posterImg, fanartImg, posterURL, fanartURL, dlWarns := s.fetchRemoteArtworkImages(ctx, mv, art.PreferHDPoster)
+	posterImg, fanartImg, posterURL, fanartURL, dlWarns := s.fetchRemoteArtworkImages(ctx, ic.cfg, mv, art.PreferHDPoster)
 	warnings = append(warnings, dlWarns...)
 
 	if posterImg != nil || fanartImg != nil {
@@ -1102,7 +1111,7 @@ func (s *Service) deliverItemArtworkFromMovie(
 	}
 
 	if art.DownloadExtrafanart && len(mv.ExtraFanart) > 0 && art.MaxExtrafanart > 0 {
-		if dl, ok := s.opts.Images.(*artwork.Downloader); ok && dl != nil {
+		if dl := s.effectiveArtworkDownloader(ic.cfg); dl != nil {
 			extras, errs := dl.DownloadExtraFanart(ctx, mv.ExtraFanart, art.MaxExtrafanart, 400, 200)
 			for _, e := range errs {
 				warnings = append(warnings, e.Error())
@@ -1120,8 +1129,8 @@ func (s *Service) deliverItemArtworkFromMovie(
 		}
 	}
 
-	if art.DownloadTrailer && strings.TrimSpace(mv.TrailerURL) != "" && s.opts.Trailers != nil {
-		data, ext, err := s.opts.Trailers.DownloadTrailer(ctx, mv.TrailerURL, 0)
+	if trailerFetcher := s.effectiveTrailerFetcher(ic.cfg); art.DownloadTrailer && strings.TrimSpace(mv.TrailerURL) != "" && trailerFetcher != nil {
+		data, ext, err := trailerFetcher.DownloadTrailer(ctx, mv.TrailerURL, 0)
 		if err != nil {
 			warnings = append(warnings, "download trailer: "+err.Error())
 			s.recordAssetWithMeta(ctx, ic.item.ID, "trailer", "trailer", mv.TrailerURL, "", "", "", "failed", ic.item.Provider, err.Error(), 0, 0, 0, 0, "")
@@ -1183,6 +1192,7 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 	if err != nil {
 		return nil, err
 	}
+	defer ic.close()
 	mode := strings.ToLower(strings.TrimSpace(opts.Mode))
 	if mode == "" {
 		if ic.root != nil && ic.root.OrganizeMode != "" {

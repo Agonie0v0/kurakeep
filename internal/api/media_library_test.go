@@ -25,7 +25,9 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/Agonie0v0/kurakeep/internal/library"
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/scraper"
+	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 	"github.com/Agonie0v0/kurakeep/internal/subtitle"
 )
@@ -879,4 +881,251 @@ func TestMediaV204StorageMismatch409AndCrossRootReorganize(t *testing.T) {
 	if int64(itemObj["root_id"].(float64)) != root2ID || int(itemObj["user_rating"].(float64)) != 9 {
 		t.Fatalf("expected item preserved under root2 with rating=9, got %v", itemObj)
 	}
+}
+
+type apiBlockingScraperProvider struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (p *apiBlockingScraperProvider) Name() string { return "FANZA" }
+func (p *apiBlockingScraperProvider) Search(_ context.Context, q providers.Query) ([]metadata.SearchCandidate, error) {
+	num := q.Number
+	if num == "" {
+		num = q.Identity.Canonical
+	}
+	return []metadata.SearchCandidate{{ID: num, Number: num, Title: "Blocked " + num, Provider: "FANZA", Score: 100}}, nil
+}
+func (p *apiBlockingScraperProvider) GetMovie(ctx context.Context, id string) (*metadata.Movie, error) {
+	select {
+	case <-p.started:
+	default:
+		close(p.started)
+	}
+	select {
+	case <-p.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return &metadata.Movie{ID: id, Number: id, Title: "Movie " + id, Provider: "FANZA"}, nil
+}
+
+func TestMediaLibraryV207SecurityCropFilterAndBackfillAsync(t *testing.T) {
+	ctx := context.Background()
+	localRoot := t.TempDir()
+	strmRoot := t.TempDir()
+	for _, num := range []string{"SSIS-001", "SSIS-002", "SSIS-003"} {
+		dir := filepath.Join(localRoot, num)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, num+".mp4"), []byte("video"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	extraDir := filepath.Join(strmRoot, "SSIS-001", "extrafanart")
+	if err := os.MkdirAll(extraDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extraDir, "evil.html"), []byte("<html><script>alert(1)</script></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extraDir, "extrafanart-1.jpg"), makeTestJPEGBytes(t, 120, 80), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dataDir := t.TempDir()
+	database, err := db.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	blockingProv := &apiBlockingScraperProvider{started: started, release: release}
+	scraperFactory := func(cfg config.AppConfig) (*scraper.Engine, error) {
+		se, err := scraper.New(scraper.Config{TimeoutSec: 5, ProviderPriority: []string{"FANZA"}})
+		if err != nil {
+			return nil, err
+		}
+		se.Register(blockingProv)
+		return se, nil
+	}
+
+	eng := engine.New(database, engine.NewHub(),
+		engine.WithScraperFactory(scraperFactory),
+		engine.WithOpDelayOverride(0, 0),
+	)
+	libSvc := library.New(database, eng.CoverService(), storage.NewClientFromConfig, library.Options{
+		DataDir:        dataDir,
+		ScraperFactory: scraperFactory,
+	})
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"), WithLibraryService(libSvc), WithScraperFactory(scraperFactory))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	jar, _ := cookiejar.New(nil)
+	env := &testEnv{db: database, srv: srv, httpTS: ts, client: &http.Client{Jar: jar, Timeout: 5 * time.Second}}
+	env.login(t, "secret")
+
+	configureStorage(t, env, map[string]any{
+		"backend":    "local",
+		"local_root": localRoot,
+		"engine":     map[string]any{"op_delay_min_sec": 0, "op_delay_max_sec": 0},
+		"cover":      map[string]any{"mode": "local_strm", "local_strm_root": strmRoot},
+		"artwork":    map[string]any{"enabled": true, "mode": "cloud"},
+	})
+
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/media/roots", map[string]any{
+		"name": "Lib", "category_id": "jav", "backend": "local", "root_kind": "library", "root_path": localRoot,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create root: %d %s", resp.StatusCode, raw)
+	}
+	rootID := int64(decodeMap(t, raw)["id"].(float64))
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/roots/%d/scan", rootID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("scan root: %d %s", resp.StatusCode, raw)
+	}
+
+	items, _, err := database.QueryMediaItems(ctx, db.MediaFilter{RootID: rootID, Page: 1, PageSize: 10})
+	if err != nil || len(items) != 3 {
+		t.Fatalf("QueryMediaItems: len=%d err=%v", len(items), err)
+	}
+	byNum := map[string]int64{}
+	for _, it := range items {
+		byNum[it.Number] = it.ID
+	}
+	id1 := byNum["SSIS-001"]
+
+	// Set ratings: SSIS-001 -> 3, SSIS-002 -> 4, SSIS-003 -> 5
+	for num, rating := range map[string]int{"SSIS-001": 3, "SSIS-002": 4, "SSIS-003": 5} {
+		resp, raw = env.doJSON(t, http.MethodPatch, fmt.Sprintf("/api/media/items/%d", byNum[num]), map[string]any{"user_rating": rating})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("patch rating %s: %d %s", num, resp.StatusCode, raw)
+		}
+	}
+
+	// 1. min_rating=4 SQL pagination
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/media/items?min_rating=4&page=1&page_size=1", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list min_rating: %d %s", resp.StatusCode, raw)
+	}
+	m1 := decodeMap(t, raw)
+	if int(m1["total"].(float64)) != 2 || len(m1["items"].([]any)) != 1 {
+		t.Fatalf("expected total=2 len=1 for min_rating=4 page 1, got %s", raw)
+	}
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/media/items?min_rating=4&page=2&page_size=1", nil)
+	if resp.StatusCode != http.StatusOK || len(decodeMap(t, raw)["items"].([]any)) != 1 {
+		t.Fatalf("expected 1 item on min_rating=4 page 2, got %d %s", resp.StatusCode, raw)
+	}
+	resp, _ = env.doJSON(t, http.MethodGet, "/api/media/items?min_rating=bad", nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid min_rating, got %d", resp.StatusCode)
+	}
+
+	// 2. Artwork security headers, XSS attachment & traversal rejection
+	resp, _ = env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/media/items/%d/artwork/..%%2F..%%2Fsecret", id1), nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for traversal artwork kind, got %d", resp.StatusCode)
+	}
+	resp, _ = env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/media/items/%d/artwork/extrafanart%%2Fevil.html", id1), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with safe octet-stream for extrafanart/evil.html, got %d", resp.StatusCode)
+	}
+	if resp.Header.Get("Content-Type") != "application/octet-stream" ||
+		resp.Header.Get("Content-Disposition") != "attachment" ||
+		resp.Header.Get("X-Content-Type-Options") != "nosniff" ||
+		resp.Header.Get("Content-Security-Policy") != "default-src 'none'; sandbox" {
+		t.Fatalf("unexpected security headers for html payload: %+v", resp.Header)
+	}
+	resp, _ = env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/media/items/%d/artwork/extrafanart%%2Fextrafanart-1.jpg", id1), nil)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/jpeg" ||
+		resp.Header.Get("Content-Security-Policy") != "default-src 'none'; sandbox" ||
+		resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("unexpected headers for valid extrafanart jpeg: status=%d hdr=%+v", resp.StatusCode, resp.Header)
+	}
+
+	// 3. Crop artwork with explicit source="fanart"
+	makeSolidJPEG := func(w, h int, c color.RGBA) []byte {
+		img := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				img.Set(x, y, c)
+			}
+		}
+		var b bytes.Buffer
+		_ = jpeg.Encode(&b, img, &jpeg.Options{Quality: 90})
+		return b.Bytes()
+	}
+	if _, err := libSvc.UploadArtwork(ctx, id1, "poster", makeSolidJPEG(600, 900, color.RGBA{R: 230, G: 10, B: 10, A: 255})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := libSvc.UploadArtwork(ctx, id1, "fanart", makeSolidJPEG(1200, 800, color.RGBA{R: 10, G: 20, B: 230, A: 255})); err != nil {
+		t.Fatal(err)
+	}
+	resp, raw = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/items/%d/artwork/crop", id1), map[string]any{
+		"x": 50, "y": 50, "w": 300, "h": 450, "source": "fanart",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("crop source=fanart: %d %s", resp.StatusCode, raw)
+	}
+	resp, gotCropped := env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/media/items/%d/artwork/poster", id1), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get cropped poster: %d", resp.StatusCode)
+	}
+	decImg, err := jpeg.Decode(bytes.NewReader(gotCropped))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rC, _, bC, _ := decImg.At(decImg.Bounds().Dx()/2, decImg.Bounds().Dy()/2).RGBA()
+	if bC>>8 < 180 || rC>>8 > 80 {
+		t.Fatalf("expected blue cropped poster from fanart, got R=%d B=%d", rC>>8, bC>>8)
+	}
+	resp, _ = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/items/%d/artwork/crop", id1), map[string]any{
+		"x": 0, "y": 0, "w": 100, "h": 100, "source": "invalid",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid crop source, got %d", resp.StatusCode)
+	}
+
+	// 4. Async backfill returns 202 with progress.running == true, and concurrent call returns 409 Conflict
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/media/backfill/run", map[string]any{
+		"async":    true,
+		"item_ids": []int64{id1},
+		"kinds":    []string{"thumb"},
+	})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("async backfill expected 202, got %d %s", resp.StatusCode, raw)
+	}
+	progMap := decodeMap(t, raw)["progress"].(map[string]any)
+	if running, ok := progMap["running"].(bool); !ok || !running {
+		t.Fatalf("expected progress.running=true synchronously on 202, got %s", raw)
+	}
+	resp2, raw2 := env.doJSON(t, http.MethodPost, "/api/media/backfill/run", map[string]any{
+		"async":    true,
+		"item_ids": []int64{id1},
+		"kinds":    []string{"thumb"},
+	})
+	if resp2.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict on concurrent async backfill, got %d %s", resp2.StatusCode, raw2)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for async backfill")
+	}
+	close(release)
 }

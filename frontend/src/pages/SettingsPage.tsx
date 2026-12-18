@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { RotateCcw, Save } from 'lucide-react';
-import { DirPickerDialog } from '../components/DirPickerDialog';
 import { useToast } from '../components/Toast';
 import { UpdateSettings } from '../components/UpdateSettings';
-import { Button, InlineRow, PageHeader, Panel, Skeleton } from '../components/ui';
+import { Button, InlineRow, PageHeader, Panel, SectionTabs, Skeleton } from '../components/ui';
 import { changedFields } from '../lib/changedFields';
 import { api } from '../lib/api';
 import { useCategories } from '../lib/categories';
+import { notifyConfigUpdated, onConfigUpdated } from '../lib/configSync';
 import { useDiagnostics } from '../lib/diagnostics';
 import type { AppearanceController } from '../lib/theme';
 import '../styles/settings-anchor.css';
@@ -15,6 +15,7 @@ import type {
   AppConfigPatch,
   NavPage,
   PublicAppConfig,
+  RegisterDirtyGuard,
   SettingsTabId,
   SystemVersionInfo,
   UpdateCheckResponse,
@@ -39,10 +40,7 @@ import {
   StorageSection,
   hasDriveAccess,
   hasOrganizingFolders,
-  applyCategoriesSync,
   resolveFallbackCategories,
-  type PickDirHandler,
-  type RouteFieldKey,
 } from './settings/StorageSection';
 
 export type SettingsSubRoute = SettingsTabId;
@@ -58,25 +56,6 @@ export type SettingsTab =
   | 'appearance'
   | 'update'
   | 'system';
-
-type AnchorSectionId =
-  | 'sec-storage'
-  | 'sec-emby'
-  | 'sec-appearance'
-  | 'sec-system';
-
-interface AnchorNavItem {
-  id: AnchorSectionId;
-  label: string;
-  tab: SettingsTabId;
-}
-
-const ANCHOR_ITEMS: readonly AnchorNavItem[] = [
-  { id: 'sec-storage', label: '云盘与分类', tab: 'storage' },
-  { id: 'sec-emby', label: '通知与 Emby', tab: 'notify' },
-  { id: 'sec-appearance', label: '主题与外观', tab: 'appearance' },
-  { id: 'sec-system', label: '账号与版本', tab: 'system' },
-];
 
 function mapTabToSubRoute(tab?: SettingsTab): SettingsSubRoute {
   switch (tab) {
@@ -94,25 +73,6 @@ function mapTabToSubRoute(tab?: SettingsTab): SettingsSubRoute {
     case 'media':
     default:
       return 'storage';
-  }
-}
-
-function mapTabToAnchor(tab?: SettingsTab | SettingsTabId): AnchorSectionId {
-  switch (tab) {
-    case 'appearance':
-      return 'sec-appearance';
-    case 'notify':
-    case 'emby':
-      return 'sec-emby';
-    case 'security':
-    case 'update':
-    case 'system':
-      return 'sec-system';
-    case 'storage':
-    case 'engine':
-    case 'media':
-    default:
-      return 'sec-storage';
   }
 }
 
@@ -134,6 +94,7 @@ export interface SettingsPageProps {
   onCheckUpdate: (force: boolean) => Promise<void>;
   onRefreshAll: () => Promise<void>;
   onNavigate?: (page: NavPage, subTab?: string) => void;
+  registerDirtyGuard?: RegisterDirtyGuard;
   username?: string;
   defaultPassword?: boolean;
   defaultCredentials?: boolean;
@@ -158,10 +119,24 @@ const EMPTY_SECRETS: SecretInputs = {
 };
 
 /**
- * 仅提取 SettingsPage 自身编辑的存储、分类、通知与 Emby 字段，
- * 绝不回传 scraper / translator / openapi / media / replacement / engine 字段。
+ * 仅提取 SettingsPage 自身编辑的存储连接、通知与 Emby 字段，
+ * 绝不回传 categories / routes / scraper / translator / openapi / media / replacement / engine 字段。
  */
-function editableSettings(
+function editableStorageSettings(
+  config: PublicAppConfig,
+  secrets: SecretInputs = EMPTY_SECRETS,
+): AppConfigPatch {
+  const patch: AppConfigPatch = {
+    backend: config.backend,
+    cd2_address: config.cd2_address,
+    local_root: config.local_root ?? '',
+  };
+  if (secrets.cd2Token.trim()) patch.cd2_token = secrets.cd2Token.trim();
+  if (secrets.cookies115.trim()) patch.cookies_115 = secrets.cookies115.trim();
+  return patch;
+}
+
+function editableNotifyEmbySettings(
   config: PublicAppConfig,
   secrets: SecretInputs = EMPTY_SECRETS,
 ): AppConfigPatch {
@@ -182,19 +157,7 @@ function editableSettings(
       : [],
   };
 
-  const categoriesPayload = resolveFallbackCategories(config);
-  const syncedConfig = applyCategoriesSync(config, categoriesPayload);
-
   const patch: AppConfigPatch = {
-    backend: config.backend,
-    cd2_address: config.cd2_address,
-    local_root: config.local_root,
-    mixed_inbox: config.mixed_inbox,
-    jav_inbox: syncedConfig.jav_inbox,
-    cn_inbox: syncedConfig.cn_inbox,
-    jav_library: syncedConfig.jav_library,
-    cn_library: syncedConfig.cn_library,
-    categories: categoriesPayload,
     notify: {
       enabled: notifyCfg.enabled,
       notify_on_success: notifyCfg.notify_on_success,
@@ -221,8 +184,6 @@ function editableSettings(
     },
   };
 
-  if (secrets.cd2Token.trim()) patch.cd2_token = secrets.cd2Token.trim();
-  if (secrets.cookies115.trim()) patch.cookies_115 = secrets.cookies115.trim();
   if (secrets.telegramBotToken.trim() && patch.notify) {
     patch.notify.telegram_bot_token = secrets.telegramBotToken.trim();
   }
@@ -238,13 +199,37 @@ function editableSettings(
   return patch;
 }
 
-function serializeEditableSnapshot(
+function editableSettings(
+  config: PublicAppConfig,
+  secrets: SecretInputs = EMPTY_SECRETS,
+): AppConfigPatch {
+  return {
+    ...editableStorageSettings(config, secrets),
+    ...editableNotifyEmbySettings(config, secrets),
+  };
+}
+
+function serializeStorageSnapshot(
   cfg: PublicAppConfig,
   secrets: SecretInputs,
 ): string {
   return JSON.stringify({
-    patch: editableSettings(cfg, secrets),
-    secrets,
+    patch: editableStorageSettings(cfg, secrets),
+    cd2Token: secrets.cd2Token,
+    cookies115: secrets.cookies115,
+  });
+}
+
+function serializeNotifyEmbySnapshot(
+  cfg: PublicAppConfig,
+  secrets: SecretInputs,
+): string {
+  return JSON.stringify({
+    patch: editableNotifyEmbySettings(cfg, secrets),
+    telegramBotToken: secrets.telegramBotToken,
+    barkKey: secrets.barkKey,
+    webhookSecret: secrets.webhookSecret,
+    embyApiKey: secrets.embyApiKey,
   });
 }
 
@@ -272,6 +257,7 @@ export function SettingsPage({
   onCheckUpdate,
   onRefreshAll,
   onNavigate,
+  registerDirtyGuard,
   username,
   defaultPassword = false,
   defaultCredentials = false,
@@ -279,8 +265,7 @@ export function SettingsPage({
   const toast = useToast();
   const { setCategories: syncGlobalCategories } = useCategories();
   const { refreshCached: refreshDiagnosticsCache } = useDiagnostics();
-  const routeTab = activeTab ?? subRoute ?? mapTabToSubRoute(initialTab);
-  const activeAnchor = mapTabToAnchor(routeTab);
+  const routeTab: SettingsTabId = activeTab ?? subRoute ?? mapTabToSubRoute(initialTab);
 
   const [config, setConfig] = useState<PublicAppConfig | null>(null);
   const [baselineConfig, setBaselineConfig] = useState<PublicAppConfig | null>(
@@ -291,22 +276,14 @@ export function SettingsPage({
 
   const [secrets, setSecrets] = useState<SecretInputs>(EMPTY_SECRETS);
 
-  const [pickerTarget, setPickerTarget] = useState<{
-    initialRef: string;
-    label: string;
-    onSelect: (ref: string) => void;
-  } | null>(null);
-
   const applyConfigSnapshot = useCallback(
     (rawCfg: PublicAppConfig) => {
       const normalizedCategories = resolveFallbackCategories(rawCfg);
-      const cfg: PublicAppConfig = applyCategoriesSync(
-        {
-          ...rawCfg,
-          local_root: rawCfg.local_root ?? '',
-        },
-        normalizedCategories,
-      );
+      const cfg: PublicAppConfig = {
+        ...rawCfg,
+        local_root: rawCfg.local_root ?? '',
+        categories: normalizedCategories,
+      };
       setConfig(cfg);
       setBaselineConfig(cfg);
       setSecrets(EMPTY_SECRETS);
@@ -334,19 +311,14 @@ export function SettingsPage({
   }, [loadConfig]);
 
   useEffect(() => {
-    window.scrollTo({ top: 0 });
-    const button = document.querySelector<HTMLElement>('.settings-anchor-btn[aria-current="true"]');
-    if (button && button.parentElement) {
-      const nav = button.parentElement;
-      if (nav.scrollWidth > nav.clientWidth) {
-        nav.scrollLeft = button.offsetLeft - (nav.clientWidth - button.clientWidth) / 2;
-      }
+    if (anchorScrollNonce > 0) {
+      window.scrollTo({ top: 0 });
     }
   }, [routeTab, anchorScrollNonce]);
 
-  const handleAnchorClick = (item: AnchorNavItem) => {
-    if (onTabChange) onTabChange(item.tab);
-    else onNavigate?.('settings', item.tab);
+  const handleTabChange = (next: SettingsTabId) => {
+    if (onTabChange) onTabChange(next);
+    else onNavigate?.('settings', next);
   };
 
   const handleDiscard = () => {
@@ -367,6 +339,7 @@ export function SettingsPage({
     setSaving(true);
     try {
       applyConfigSnapshot(await api.updateConfig(patch));
+      notifyConfigUpdated('settings');
       await Promise.allSettled([onRefreshAll(), refreshDiagnosticsCache()]);
       toast.success('设置已保存');
     } catch (err) {
@@ -376,12 +349,36 @@ export function SettingsPage({
     }
   };
 
-  const isDirty = Boolean(
+  const storageDirty = Boolean(
     config &&
       baselineConfig &&
-      serializeEditableSnapshot(config, secrets) !==
-        serializeEditableSnapshot(baselineConfig, EMPTY_SECRETS),
+      serializeStorageSnapshot(config, secrets) !==
+        serializeStorageSnapshot(baselineConfig, EMPTY_SECRETS),
   );
+  const notifyDirty = Boolean(
+    config &&
+      baselineConfig &&
+      serializeNotifyEmbySnapshot(config, secrets) !==
+        serializeNotifyEmbySnapshot(baselineConfig, EMPTY_SECRETS),
+  );
+  const isDirty = storageDirty || notifyDirty;
+
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+  const savingRef = useRef(saving);
+  savingRef.current = saving;
+
+  useEffect(() => {
+    if (!registerDirtyGuard) return;
+    return registerDirtyGuard('settings', () => isDirtyRef.current);
+  }, [registerDirtyGuard]);
+
+  useEffect(() => {
+    return onConfigUpdated((source) => {
+      if (source === 'settings' || isDirtyRef.current || savingRef.current) return;
+      void loadConfig();
+    });
+  }, [loadConfig]);
 
   const showSystemDot = Boolean(
     counts?.hasUpdate ||
@@ -390,6 +387,25 @@ export function SettingsPage({
       defaultCredentials ||
       defaultPassword,
   );
+
+  const dirtySources = [
+    storageDirty ? '存储' : '',
+    notifyDirty ? '集成' : '',
+  ].filter(Boolean);
+  const dirtyText =
+    routeTab === 'appearance' || routeTab === 'system'
+      ? `${dirtySources.join(' / ')}设置中有未保存更改`
+      : dirtySources.length > 1
+        ? `${dirtySources.join(' / ')}设置中有未保存更改`
+        : '有未保存更改';
+  const jumpTargetTab: SettingsTabId | null =
+    routeTab === 'appearance' || routeTab === 'system'
+      ? storageDirty
+        ? 'storage'
+        : notifyDirty
+          ? 'notify'
+          : null
+      : null;
 
   const renderSectionPlaceholder = () => {
     if (loadingConfig) {
@@ -420,249 +436,231 @@ export function SettingsPage({
 
   return (
     <div
-      className={`settings-anchor-page${isDirty ? ' is-dirty' : ''}`}
+      className={`stack settings-single${isDirty ? ' is-dirty' : ''}`}
       data-testid="settings-page"
     >
       <PageHeader title="系统设置" />
 
-      <div className="settings-layout">
-        <nav className="settings-anchor-nav" aria-label="设置分区">
-          {ANCHOR_ITEMS.map((item) => {
-            const isCurrent = activeAnchor === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className="settings-anchor-btn"
-                data-anchor={item.id}
-                aria-current={isCurrent ? 'true' : undefined}
-                onClick={() => handleAnchorClick(item)}
-              >
-                <span>{item.label}</span>
-                {item.id === 'sec-system' && showSystemDot ? (
-                  <span
-                    className="settings-anchor-dot"
-                    aria-label="有新版本或需更改默认密码"
-                  />
-                ) : null}
-              </button>
-            );
-          })}
-        </nav>
+      <SectionTabs<SettingsTabId>
+        id="settings"
+        label="系统设置分区"
+        active={routeTab}
+        onChange={handleTabChange}
+        tabs={[
+          {
+            id: 'storage',
+            label: '云盘与分类',
+            dot: storageDirty,
+            dotTone: 'warn',
+          },
+          {
+            id: 'notify',
+            label: '通知与 Emby',
+            dot: notifyDirty,
+            dotTone: 'warn',
+          },
+          { id: 'appearance', label: '主题与外观' },
+          {
+            id: 'system',
+            label: '账号与版本',
+            dot: showSystemDot,
+            dotTone: 'warn',
+          },
+        ]}
+      />
 
-        <div className="settings-main-stack">
-          <section
-            id="sec-storage"
-            className="settings-section-anchor"
-            aria-label="云盘与分类"
-            hidden={activeAnchor !== 'sec-storage'}
-          >
-            {config ? (
-              <>
-                <Panel>
-                  <StorageSection
-                    config={config}
-                    cd2TokenInput={secrets.cd2Token}
-                    onArticle={() => {
-                      if (isDirty) toast.warning('请先保存或撤销设置更改');
-                      else onNavigate?.('organize', 'article');
-                    }}
-                    cookies115Input={secrets.cookies115}
-                    onChange={setConfig}
-                    onCd2TokenChange={(cd2Token) =>
-                      setSecrets((s) => ({ ...s, cd2Token }))
-                    }
-                    onCookies115Change={(cookies115) =>
-                      setSecrets((s) => ({ ...s, cookies115 }))
-                    }
-                    onPickDir={((fieldPath, label, options) => {
-                      const hasUnsavedStorageCreds = Boolean(
-                        baselineConfig &&
-                          (config.backend !== baselineConfig.backend ||
-                            config.cd2_address.trim() !==
-                              baselineConfig.cd2_address.trim() ||
-                            (config.local_root ?? '').trim() !==
-                              (baselineConfig.local_root ?? '').trim() ||
-                            secrets.cd2Token.trim() !== '' ||
-                            secrets.cookies115.trim() !== ''),
-                      );
-                      if (!hasUnsavedStorageCreds && !hasDriveAccess(config)) {
-                        toast.warning('请先连接云盘');
-                        return;
-                      }
-                      if (hasUnsavedStorageCreds) {
-                        toast.warning(
-                          '请先保存云盘设置',
-                          '保存后即可选择目录。',
-                        );
-                        return;
-                      }
-                      const initialRef =
-                        options?.initialRef ??
-                        (fieldPath in config
-                          ? String(config[fieldPath as RouteFieldKey] ?? '')
-                          : '');
-                      const onSelect =
-                        options?.onSelected ??
-                        ((ref: string) => {
-                          if (fieldPath in config) {
-                            setConfig((prev) =>
-                              prev ? { ...prev, [fieldPath as RouteFieldKey]: ref } : prev,
-                            );
-                          }
-                        });
-                      setPickerTarget({ initialRef, label, onSelect });
-                    }) satisfies PickDirHandler}
-                  />
-                </Panel>
-
-                {onNavigate ? (
-                  <InlineRow gap="2" wrap data-testid="settings-shortcuts">
-                    <Button size="sm" onClick={() => onNavigate('scraper', 'sources')}>
-                      刮削中心
-                    </Button>
-                    <Button size="sm" onClick={() => onNavigate('scraper', 'media')}>
-                      输出与水印
-                    </Button>
-                    <Button size="sm" onClick={() => onNavigate('maintenance', 'replacement')}>
-                      智能洗版
-                    </Button>
-                    <Button size="sm" onClick={() => onNavigate('organize', 'schedule')}>
-                      定时计划
-                    </Button>
-                  </InlineRow>
-                ) : null}
-
-                {onNavigate && hasDriveAccess(config) && hasOrganizingFolders(config) && !isDirty && (
-                  <div className="setup-next">
-                    <Button variant="primary" onClick={() => onNavigate('organize', 'run')}>
-                      前往整理中心
-                    </Button>
-                  </div>
-                )}
-              </>
-            ) : (
-              renderSectionPlaceholder()
-            )}
-          </section>
-
-          <section
-            id="sec-emby"
-            className="settings-section-anchor"
-            aria-label="通知与 Emby"
-            hidden={activeAnchor !== 'sec-emby'}
-          >
-            {config ? (
-              <>
-                <div className="settings-grid-2">
-                  <Panel>
-                    <EmbyServerSection
-                      config={config}
-                      embyApiKeyInput={secrets.embyApiKey}
-                      onChange={setConfig}
-                      onEmbyApiKeyChange={(embyApiKey) =>
-                        setSecrets((s) => ({ ...s, embyApiKey }))
-                      }
-                    />
-                    <Divider />
-                    <details className="setup-fold">
-                      <summary>Emby 目录对应关系</summary>
-                      <EmbyMappingsSection config={config} onChange={setConfig} />
-                    </details>
-                  </Panel>
-                  <Panel>
-                    <NotifyControlSection
-                      config={config}
-                      telegramBotTokenInput={secrets.telegramBotToken}
-                      barkKeyInput={secrets.barkKey}
-                      webhookSecretInput={secrets.webhookSecret}
-                      onChange={setConfig}
-                    />
-                  </Panel>
-                </div>
-                <div className="settings-grid-2">
-                  <Panel>
-                    <NotifyTelegramSection
-                      config={config}
-                      telegramBotTokenInput={secrets.telegramBotToken}
-                      onChange={setConfig}
-                      onTelegramBotTokenChange={(telegramBotToken) =>
-                        setSecrets((s) => ({ ...s, telegramBotToken }))
-                      }
-                    />
-                  </Panel>
-                  <Panel>
-                    <NotifyBarkSection
-                      config={config}
-                      barkKeyInput={secrets.barkKey}
-                      onChange={setConfig}
-                      onBarkKeyChange={(barkKey) =>
-                        setSecrets((s) => ({ ...s, barkKey }))
-                      }
-                    />
-                    <Divider />
-                    <NotifyWebhookSection
-                      config={config}
-                      webhookSecretInput={secrets.webhookSecret}
-                      onChange={setConfig}
-                      onWebhookSecretChange={(webhookSecret) =>
-                        setSecrets((s) => ({ ...s, webhookSecret }))
-                      }
-                    />
-                  </Panel>
-                </div>
-              </>
-            ) : (
-              renderSectionPlaceholder()
-            )}
-          </section>
-
-          <section
-            id="sec-appearance"
-            hidden={activeAnchor !== 'sec-appearance'}
-            className="settings-section-anchor"
-            aria-label="主题与外观"
-          >
-            <Panel>
-              <AppearanceSection controller={appearance} />
-            </Panel>
-          </section>
-
-          <section
-            id="sec-system"
-            className="settings-section-anchor"
-            aria-label="账号与版本"
-            hidden={activeAnchor !== 'sec-system'}
-          >
-            <div className="settings-grid-2">
+      {routeTab === 'storage' ? (
+        <section
+          id="settings-panel-storage"
+          role="tabpanel"
+          aria-labelledby="settings-tab-storage"
+          className="stack"
+        >
+          {config ? (
+            <>
               <Panel>
-                <SecuritySection
-                  username={username}
-                  defaultPassword={defaultPassword}
-                  defaultCredentials={defaultCredentials}
-                  onRefreshAll={onRefreshAll}
+                <StorageSection
+                  config={config}
+                  cd2TokenInput={secrets.cd2Token}
+                  onArticle={() => {
+                    if (isDirty) toast.warning('请先保存或撤销设置更改');
+                    else onNavigate?.('organize', 'article');
+                  }}
+                  onOpenRoutes={() => {
+                    if (isDirty) toast.warning('请先保存或撤销设置更改');
+                    else onNavigate?.('organize', 'routes');
+                  }}
+                  cookies115Input={secrets.cookies115}
+                  onChange={setConfig}
+                  onCd2TokenChange={(cd2Token) =>
+                    setSecrets((s) => ({ ...s, cd2Token }))
+                  }
+                  onCookies115Change={(cookies115) =>
+                    setSecrets((s) => ({ ...s, cookies115 }))
+                  }
                 />
               </Panel>
-              <Panel>
-                <Block title="版本与更新">
-                  <UpdateSettings
-                    versionInfo={versionInfo}
-                    updateCheck={updateCheck}
-                    liveUpdateState={liveUpdateState}
-                    checking={checkingUpdate}
-                    onCheck={onCheckUpdate}
+
+              {onNavigate ? (
+                <InlineRow gap="2" wrap data-testid="settings-shortcuts">
+                  <Button size="sm" onClick={() => onNavigate('scraper', 'sources')}>
+                    刮削中心
+                  </Button>
+                  <Button size="sm" onClick={() => onNavigate('scraper', 'media')}>
+                    输出与水印
+                  </Button>
+                  <Button size="sm" onClick={() => onNavigate('maintenance', 'replacement')}>
+                    智能洗版
+                  </Button>
+                  <Button size="sm" onClick={() => onNavigate('organize', 'schedule')}>
+                    定时计划
+                  </Button>
+                </InlineRow>
+              ) : null}
+
+              {onNavigate && hasDriveAccess(config) && hasOrganizingFolders(config) && !isDirty && (
+                <div className="setup-next">
+                  <Button variant="primary" onClick={() => onNavigate('organize', 'run')}>
+                    前往整理中心
+                  </Button>
+                </div>
+              )}
+            </>
+          ) : (
+            renderSectionPlaceholder()
+          )}
+        </section>
+      ) : null}
+
+      {routeTab === 'notify' ? (
+        <section
+          id="settings-panel-notify"
+          role="tabpanel"
+          aria-labelledby="settings-tab-notify"
+          className="stack"
+        >
+          {config ? (
+            <>
+              <div className="settings-grid-2">
+                <Panel>
+                  <EmbyServerSection
+                    config={config}
+                    embyApiKeyInput={secrets.embyApiKey}
+                    onChange={setConfig}
+                    onEmbyApiKeyChange={(embyApiKey) =>
+                      setSecrets((s) => ({ ...s, embyApiKey }))
+                    }
                   />
-                </Block>
-              </Panel>
-            </div>
-          </section>
-        </div>
-      </div>
+                  <Divider />
+                  <details className="setup-fold">
+                    <summary>Emby 目录对应关系</summary>
+                    <EmbyMappingsSection config={config} onChange={setConfig} />
+                  </details>
+                </Panel>
+                <Panel>
+                  <NotifyControlSection
+                    config={config}
+                    telegramBotTokenInput={secrets.telegramBotToken}
+                    barkKeyInput={secrets.barkKey}
+                    webhookSecretInput={secrets.webhookSecret}
+                    onChange={setConfig}
+                  />
+                </Panel>
+              </div>
+              <div className="settings-grid-2">
+                <Panel>
+                  <NotifyTelegramSection
+                    config={config}
+                    telegramBotTokenInput={secrets.telegramBotToken}
+                    onChange={setConfig}
+                    onTelegramBotTokenChange={(telegramBotToken) =>
+                      setSecrets((s) => ({ ...s, telegramBotToken }))
+                    }
+                  />
+                </Panel>
+                <Panel>
+                  <NotifyBarkSection
+                    config={config}
+                    barkKeyInput={secrets.barkKey}
+                    onChange={setConfig}
+                    onBarkKeyChange={(barkKey) =>
+                      setSecrets((s) => ({ ...s, barkKey }))
+                    }
+                  />
+                  <Divider />
+                  <NotifyWebhookSection
+                    config={config}
+                    webhookSecretInput={secrets.webhookSecret}
+                    onChange={setConfig}
+                    onWebhookSecretChange={(webhookSecret) =>
+                      setSecrets((s) => ({ ...s, webhookSecret }))
+                    }
+                  />
+                </Panel>
+              </div>
+            </>
+          ) : (
+            renderSectionPlaceholder()
+          )}
+        </section>
+      ) : null}
+
+      {routeTab === 'appearance' ? (
+        <section
+          id="settings-panel-appearance"
+          role="tabpanel"
+          aria-labelledby="settings-tab-appearance"
+        >
+          <Panel>
+            <AppearanceSection controller={appearance} />
+          </Panel>
+        </section>
+      ) : null}
+
+      {routeTab === 'system' ? (
+        <section
+          id="settings-panel-system"
+          role="tabpanel"
+          aria-labelledby="settings-tab-system"
+        >
+          <div className="settings-grid-2">
+            <Panel>
+              <SecuritySection
+                username={username}
+                defaultPassword={defaultPassword}
+                defaultCredentials={defaultCredentials}
+                onRefreshAll={onRefreshAll}
+              />
+            </Panel>
+            <Panel>
+              <Block title="版本与更新">
+                <UpdateSettings
+                  versionInfo={versionInfo}
+                  updateCheck={updateCheck}
+                  liveUpdateState={liveUpdateState}
+                  checking={checkingUpdate}
+                  onCheck={onCheckUpdate}
+                />
+              </Block>
+            </Panel>
+          </div>
+        </section>
+      ) : null}
 
       {isDirty ? (
         <div className="kk-dirty-bar" role="region" aria-label="未保存更改">
-          <span className="kk-dirty-bar-text">有未保存更改</span>
+          <span className="kk-dirty-bar-text">{dirtyText}</span>
           <div className="kk-dirty-bar-actions">
+            {jumpTargetTab ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={saving}
+                onClick={() => handleTabChange(jumpTargetTab)}
+              >
+                查看更改项
+              </Button>
+            ) : null}
             <Button
               size="sm"
               variant="secondary"
@@ -684,21 +682,6 @@ export function SettingsPage({
             </Button>
           </div>
         </div>
-      ) : null}
-
-      {config ? (
-        <DirPickerDialog
-          open={pickerTarget !== null}
-          title={pickerTarget ? `选择${pickerTarget.label}` : '选择目录'}
-          initialRef={pickerTarget ? pickerTarget.initialRef : ''}
-          backend={config.backend}
-          onClose={() => setPickerTarget(null)}
-          onSelect={(ref) => {
-            if (!pickerTarget) return;
-            pickerTarget.onSelect(ref);
-            setPickerTarget(null);
-          }}
-        />
       ) : null}
     </div>
   );

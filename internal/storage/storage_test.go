@@ -1226,3 +1226,59 @@ func TestP115AutoResolveExplorerMoverAndContextCancellation(t *testing.T) {
 		t.Fatalf("context cancellation took too long: %v", elapsed)
 	}
 }
+
+func TestCd2SafeDeleteClientChecksEmptyAndRoots(t *testing.T) {
+	srv := &mockCD2Server{
+		expectedAuth: "tok",
+		findFiles: map[string]cd2File{
+			"/":                {Name: "", FullPathName: "/", IsDirectory: true, IsRoot: true},
+			"/115":             {Name: "115", FullPathName: "/115", IsDirectory: true, IsCloudRoot: true},
+			"/115/empty":       {Name: "empty", FullPathName: "/115/empty", IsDirectory: true},
+			"/115/nonempty":    {Name: "nonempty", FullPathName: "/115/nonempty", IsDirectory: true},
+			"/115/nonempty/a":  {Name: "a", FullPathName: "/115/nonempty/a", IsDirectory: false, Size: 42},
+		},
+		subFiles: map[string][][]cd2File{
+			"/115/empty":    {},
+			"/115/nonempty": {{{Name: "a", FullPathName: "/115/nonempty/a", IsDirectory: false, Size: 42}}},
+		},
+	}
+	addr := startMockCD2Server(t, srv)
+	client, err := NewCd2Client(addr, "tok")
+	if err != nil {
+		t.Fatalf("NewCd2Client: %v", err)
+	}
+	defer client.Close()
+
+	var _ SafeDeleteClient = client
+	ctx := t.Context()
+	pacer := NewPacer(0, 0, 10, false, nil)
+	var stop *StopRunError
+
+	if err := client.DeleteEmptyDir(ctx, "/", pacer, ""); !errors.As(err, &stop) {
+		t.Fatalf("DeleteEmptyDir(/) = %v, want *StopRunError", err)
+	}
+	if err := client.DeleteEmptyDir(ctx, "/115", pacer, ""); !errors.As(err, &stop) {
+		t.Fatalf("DeleteEmptyDir(cloud root) = %v, want *StopRunError", err)
+	}
+	if err := client.DeleteEmptyDir(ctx, "/115/nonempty/a", pacer, ""); !errors.Is(err, ErrNotDirectory) {
+		t.Fatalf("DeleteEmptyDir(file) = %v, want ErrNotDirectory", err)
+	}
+	if err := client.DeleteEmptyDir(ctx, "/115/nonempty", pacer, ""); !errors.Is(err, ErrDirNotEmpty) {
+		t.Fatalf("DeleteEmptyDir(nonempty) = %v, want ErrDirNotEmpty", err)
+	}
+	if err := client.DeleteEmptyDir(ctx, "/115/empty", pacer, ""); err != nil {
+		t.Fatalf("DeleteEmptyDir(empty) error = %v", err)
+	}
+	if err := client.DeleteFile(ctx, "/115/empty", pacer, ""); !errors.Is(err, ErrIsDirectory) {
+		t.Fatalf("DeleteFile(dir) = %v, want ErrIsDirectory", err)
+	}
+	if err := client.DeleteFile(ctx, "/115/nonempty/a", pacer, ""); err != nil {
+		t.Fatalf("DeleteFile(file) error = %v", err)
+	}
+	srv.mu.Lock()
+	deleted := append([]multiFileRequest(nil), srv.deleted...)
+	srv.mu.Unlock()
+	if len(deleted) != 2 || deleted[0].Paths[0] != "/115/empty" || deleted[1].Paths[0] != "/115/nonempty/a" {
+		t.Fatalf("unexpected deleted requests: %+v", deleted)
+	}
+}

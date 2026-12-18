@@ -32,6 +32,7 @@ func (s *Service) ResolveStream(ctx context.Context, itemID int64, assetKind str
 	if err != nil {
 		return nil, err
 	}
+	defer ic.close()
 	acc, ok := ic.client.(storage.FileAccessClient)
 	if !ok || acc == nil {
 		return nil, fmt.Errorf("%w: backend %s does not support streaming", ErrUnsupported, ic.client.BackendName())

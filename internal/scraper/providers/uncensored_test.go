@@ -259,5 +259,46 @@ func TestUncensoredMatchURL(t *testing.T) {
 	if _, ok := p.MatchURL("https://example.com/movies/010120_001/"); ok {
 		t.Fatal("foreign host must not match")
 	}
+	if _, ok := p.MatchURL("https://evil1pondo.tv/movies/010120_001/"); ok {
+		t.Fatal("lookalike domain must not match")
+	}
+	// Site-pinned providers must only match their own host.
+	pondoRaw, _ := New("1PONDO", Options{})
+	pondo, ok := pondoRaw.(URLProvider)
+	if !ok {
+		t.Fatal("1PONDO does not implement URLProvider")
+	}
+	if id, ok := pondo.MatchURL("https://www.1pondo.tv/movies/010120_001/"); !ok || id != "1pondo:010120_001" {
+		t.Fatalf("1PONDO should match 1pondo.tv, got %q %v", id, ok)
+	}
+	for _, other := range []string{
+		"https://www.caribbeancom.com/moviepages/020220-002/index.html",
+		"https://www.heyzo.com/moviepages/0123/index.html",
+		"https://www.10musume.com/movies/010120_01/",
+		"https://www.pacopacomama.com/movies/010120_001/",
+	} {
+		if id, ok := pondo.MatchURL(other); ok {
+			t.Fatalf("1PONDO must not steal %s (got %q)", other, id)
+		}
+	}
+	caribRaw, _ := New("CARIBBEANCOM", Options{})
+	carib, ok := caribRaw.(URLProvider)
+	if !ok {
+		t.Fatal("CARIBBEANCOM does not implement URLProvider")
+	}
+	if _, ok := carib.MatchURL("https://www.1pondo.tv/movies/010120_001/"); ok {
+		t.Fatal("CARIBBEANCOM must not match 1pondo.tv")
+	}
+	heyzoRaw, _ := New("HEYZO", Options{})
+	heyzo, ok := heyzoRaw.(URLProvider)
+	if !ok {
+		t.Fatal("HEYZO does not implement URLProvider")
+	}
+	if id, ok := heyzo.MatchURL("https://www.heyzo.com/moviepages/0123/index.html"); !ok || id != "heyzo:0123" {
+		t.Fatalf("HEYZO should match heyzo.com, got %q %v", id, ok)
+	}
+	if _, ok := heyzo.MatchURL("https://www.caribbeancom.com/moviepages/020220-002/index.html"); ok {
+		t.Fatal("HEYZO must not match caribbeancom.com")
+	}
 	var _ URLProvider = p
 }

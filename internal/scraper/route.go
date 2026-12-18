@@ -44,6 +44,18 @@ func hasLocalNFORoots(s ProviderSettings) bool {
 	return false
 }
 
+func (e *Engine) isProviderEnabled(up string) bool {
+	if s, ok := e.cfg.settings(up); ok {
+		return s.Enabled
+	}
+	for _, pc := range e.cfg.CustomPlugins {
+		if strings.EqualFold(pc.ID, up) {
+			return pc.Enabled
+		}
+	}
+	return true
+}
+
 // selectProviders returns the ordered, de-duplicated, enabled, applicable provider list.
 func (e *Engine) selectProviders(kind string, opts *ScrapeOptions, fingerprints bool) []string {
 	var base []string
@@ -74,7 +86,7 @@ func (e *Engine) selectProviders(kind string, opts *ScrapeOptions, fingerprints 
 		if up == "LOCAL_NFO" && opts != nil && opts.OnlineOnly {
 			continue
 		}
-		if s, ok := e.cfg.settings(up); ok && !s.Enabled {
+		if !e.isProviderEnabled(up) {
 			continue
 		}
 		if !providerApplies(up, kind, fingerprints) && !(explicit && opts.Force) {

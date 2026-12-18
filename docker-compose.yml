@@ -18,7 +18,8 @@ services:
       # 初次登录管理员用户名（默认 admin；同时代码向后兼容 RINSE_USERNAME / WEB_USERNAME）
       # 注意：登录后在 Web「系统设置」中修改过用户名或密码后，将以数据库内的凭据为准
       - KURAKEEP_USERNAME=admin
-      # 初次登录管理密码（务必在部署前修改为强密码；同时代码向后兼容 RINSE_PASSWORD / WEB_PASSWORD）
+      # 初次登录管理密码（安全警告：kurakeep 仅为示例默认口令，部署前务必改为 8 位以上高强度随机密码！
+      # 若已在 Web「系统设置」修改过密码，建议删去此环境变量避免明文凭据残留；同时向后兼容 RINSE_PASSWORD / WEB_PASSWORD）
       - KURAKEEP_PASSWORD=kurakeep
       - TZ=Asia/Shanghai
       # 【可选】若 NAS 位于国内网络且无透明旁路由代理，内置多源刮削访问外部站点时可在此配置代理
@@ -32,7 +33,9 @@ services:
     volumes:
       # 持久化 kurakeep.db（配置、词表、刮削缓存、入库历史、待确认队列、日志与会话密钥）及封面/海报缓存
       - ./data:/data
-      # 【可选】开启 Web 面板「检查更新并一键拉取镜像重启替换容器」（零额外常驻容器，失败自动回滚）
+      # 【可选 / 高危权限警告】仅当确需使用 Web 面板「检查更新并一键拉取镜像重启替换容器」时再取消注释：
+      # 挂载 /var/run/docker.sock 等同于赋予容器近乎宿主机 root 的 Docker 守护进程控制权，
+      # 切勿将面板直接暴露于公网，并务必配合高强度密码及反向代理访问控制（建议仅在可信内网按需启用）。
       # - /var/run/docker.sock:/var/run/docker.sock
       # 【可选】如需挂载本地媒体库或整理目录（用于本地文件刮削入库、NFO/海报写入或 Emby 本地扫描），取消注释并修改左侧宿主机路径：
       # - ./media:/media

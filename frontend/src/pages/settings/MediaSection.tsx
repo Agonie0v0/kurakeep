@@ -1,4 +1,5 @@
 import { FolderRoot, RefreshCw, Sparkles } from 'lucide-react';
+import { TagListInput } from '../../components/TagListInput';
 import { Button, InlineRow, Segmented } from '../../components/ui';
 import type {
   ArtworkConfig,
@@ -41,7 +42,7 @@ export const DEFAULT_ARTWORK_CONFIG: ArtworkConfig = {
   watermark_enabled: false,
   watermark_position: 'top_right',
   watermark_style: 'pill',
-  watermark_badges: ['4K', 'HDR', 'VR', 'SUB', 'UC'],
+  watermark_badges: ['8K', '4K', 'HDR', 'VR', 'SUB', 'UC'],
 };
 
 export const DEFAULT_SUBTITLE_CONFIG: SubtitleConfig = {
@@ -76,7 +77,7 @@ const COVER_MODE_OPTIONS = [
   { value: 'metadata_dir', label: '元数据目录' },
 ] as const satisfies readonly { value: CoverMode; label: string }[];
 
-const WATERMARK_BADGE_PRESETS = ['4K', 'HDR', 'VR', 'SUB', 'UC'] as const;
+const WATERMARK_BADGE_PRESETS = ['8K', '4K', 'HDR', 'VR', 'SUB', 'UC'] as const;
 const SUBTITLE_PROVIDER_PRESETS = [
   { id: 'opensubtitles', label: 'OpenSubtitles' },
   { id: 'subtitlecat', label: 'SubtitleCat' },
@@ -406,19 +407,12 @@ export function MediaSubtitleSection({
           label="首选字幕语言（逗号分隔）"
           htmlFor="cfg-sub-langs"
         >
-          <TextInput
+          <TagListInput
             id="cfg-sub-langs"
-            type="text"
             mono
-            value={(sub.preferred_langs ?? []).join(', ')}
-            onChange={(e) =>
-              updateSub({
-                preferred_langs: e.target.value
-                  .split(/[,，\s]+/)
-                  .map((s) => s.trim())
-                  .filter(Boolean),
-              })
-            }
+            separator={/[,，\s]+/}
+            value={sub.preferred_langs ?? []}
+            onChange={(preferred_langs) => updateSub({ preferred_langs })}
             placeholder="zh-Hans, zh-Hant, zh, en"
           />
         </Field>
@@ -475,7 +469,10 @@ export function MediaCoverSection({
   };
 
   return (
-    <Block title="国产影片封面与资料">
+    <Block
+      title="无刮削源 / 国产视频自动截帧"
+      hint="仅用于无刮削源/国产视频自动截帧；已刮削的日区/欧美影片请在左侧「图片、NFO 与水印」配置。"
+    >
       <div className="switch-grid-2">
         <SwitchRow
           title="自动生成封面"
