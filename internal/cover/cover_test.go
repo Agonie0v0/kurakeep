@@ -860,7 +860,7 @@ func TestCapturerTargetSchemeWhitelistAndLeadingDashProtection(t *testing.T) {
 		if _, _, err := safeMediaInputTarget(&storage.DownloadSource{URL: badURL}); err == nil {
 			t.Fatalf("expected unsafe URL scheme %q to be rejected", badURL)
 		}
-		cap := &Capturer{FFmpegPath: "ffmpeg", FFprobePath: "ffprobe"}
+		cap := &Capturer{FFmpegPath: "nonexistent-ffmpeg-bin", FFprobePath: "nonexistent-ffprobe-bin"}
 		if _, err := cap.CaptureAt(context.Background(), &storage.DownloadSource{URL: badURL}, 1.0); err == nil || !strings.Contains(err.Error(), "协议") {
 			t.Fatalf("CaptureAt(%q) err = %v, want unsafe scheme rejection", badURL, err)
 		}
