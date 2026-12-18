@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 const maskedProxyPasswordSentinel = "******"
@@ -220,25 +221,46 @@ type TranslatorConfigPatch struct {
 	Glossary         *map[string]string `json:"glossary"`
 }
 
+// CustomWatermarkRule defines a user-configurable keyword-triggered poster watermark badge.
+type CustomWatermarkRule struct {
+	Label    string   `json:"label"`
+	Keywords []string `json:"keywords"`
+	Color    string   `json:"color,omitempty"`
+	Enabled  bool     `json:"enabled"`
+}
+
+// DefaultCustomWatermarkRules returns editable built-in custom watermark rules (e.g. LTX).
+func DefaultCustomWatermarkRules() []CustomWatermarkRule {
+	return []CustomWatermarkRule{
+		{
+			Label:    "LTX",
+			Keywords: []string{"LTX"},
+			Color:    "#10B981",
+			Enabled:  true,
+		},
+	}
+}
+
 // ArtworkConfig configures poster/thumb/fanart/extrafanart/trailer/NFO and badge watermarks.
 type ArtworkConfig struct {
-	Enabled             bool     `json:"enabled"`
-	Mode                string   `json:"mode"` // local_strm | cloud | both | metadata_dir
-	MetadataRoot        string   `json:"metadata_root"`
-	OverwritePolicy     string   `json:"overwrite_policy"` // fill_missing | overwrite
-	DownloadPoster      bool     `json:"download_poster"`
-	DownloadThumb       bool     `json:"download_thumb"`
-	DownloadFanart      bool     `json:"download_fanart"`
-	DownloadExtrafanart bool     `json:"download_extrafanart"`
-	MaxExtrafanart      int      `json:"max_extrafanart"`
-	DownloadTrailer     bool     `json:"download_trailer"`
-	PreferHDPoster      bool     `json:"prefer_hd_poster"`
-	SmartFaceCrop       bool     `json:"smart_face_crop"`
-	GenerateNFO         bool     `json:"generate_nfo"`
-	WatermarkEnabled    bool     `json:"watermark_enabled"`
-	WatermarkPosition   string   `json:"watermark_position"`
-	WatermarkStyle      string   `json:"watermark_style"`
-	WatermarkBadges     []string `json:"watermark_badges"`
+	Enabled              bool                  `json:"enabled"`
+	Mode                 string                `json:"mode"` // local_strm | cloud | both | metadata_dir
+	MetadataRoot         string                `json:"metadata_root"`
+	OverwritePolicy      string                `json:"overwrite_policy"` // fill_missing | overwrite
+	DownloadPoster       bool                  `json:"download_poster"`
+	DownloadThumb        bool                  `json:"download_thumb"`
+	DownloadFanart       bool                  `json:"download_fanart"`
+	DownloadExtrafanart  bool                  `json:"download_extrafanart"`
+	MaxExtrafanart       int                   `json:"max_extrafanart"`
+	DownloadTrailer      bool                  `json:"download_trailer"`
+	PreferHDPoster       bool                  `json:"prefer_hd_poster"`
+	SmartFaceCrop        bool                  `json:"smart_face_crop"`
+	GenerateNFO          bool                  `json:"generate_nfo"`
+	WatermarkEnabled     bool                  `json:"watermark_enabled"`
+	WatermarkPosition    string                `json:"watermark_position"`
+	WatermarkStyle       string                `json:"watermark_style"`
+	WatermarkBadges      []string              `json:"watermark_badges"`
+	WatermarkCustomRules []CustomWatermarkRule `json:"watermark_custom_rules"`
 }
 
 // PublicArtworkConfig aliases ArtworkConfig (no secret fields).
@@ -246,23 +268,24 @@ type PublicArtworkConfig = ArtworkConfig
 
 // ArtworkConfigPatch represents a partial update payload for ArtworkConfig.
 type ArtworkConfigPatch struct {
-	Enabled             *bool     `json:"enabled"`
-	Mode                *string   `json:"mode"`
-	MetadataRoot        *string   `json:"metadata_root"`
-	OverwritePolicy     *string   `json:"overwrite_policy"`
-	DownloadPoster      *bool     `json:"download_poster"`
-	DownloadThumb       *bool     `json:"download_thumb"`
-	DownloadFanart      *bool     `json:"download_fanart"`
-	DownloadExtrafanart *bool     `json:"download_extrafanart"`
-	MaxExtrafanart      *int      `json:"max_extrafanart"`
-	DownloadTrailer     *bool     `json:"download_trailer"`
-	PreferHDPoster      *bool     `json:"prefer_hd_poster"`
-	SmartFaceCrop       *bool     `json:"smart_face_crop"`
-	GenerateNFO         *bool     `json:"generate_nfo"`
-	WatermarkEnabled    *bool     `json:"watermark_enabled"`
-	WatermarkPosition   *string   `json:"watermark_position"`
-	WatermarkStyle      *string   `json:"watermark_style"`
-	WatermarkBadges     *[]string `json:"watermark_badges"`
+	Enabled              *bool                  `json:"enabled"`
+	Mode                 *string                `json:"mode"`
+	MetadataRoot         *string                `json:"metadata_root"`
+	OverwritePolicy      *string                `json:"overwrite_policy"`
+	DownloadPoster       *bool                  `json:"download_poster"`
+	DownloadThumb        *bool                  `json:"download_thumb"`
+	DownloadFanart       *bool                  `json:"download_fanart"`
+	DownloadExtrafanart  *bool                  `json:"download_extrafanart"`
+	MaxExtrafanart       *int                   `json:"max_extrafanart"`
+	DownloadTrailer      *bool                  `json:"download_trailer"`
+	PreferHDPoster       *bool                  `json:"prefer_hd_poster"`
+	SmartFaceCrop        *bool                  `json:"smart_face_crop"`
+	GenerateNFO          *bool                  `json:"generate_nfo"`
+	WatermarkEnabled     *bool                  `json:"watermark_enabled"`
+	WatermarkPosition    *string                `json:"watermark_position"`
+	WatermarkStyle       *string                `json:"watermark_style"`
+	WatermarkBadges      *[]string              `json:"watermark_badges"`
+	WatermarkCustomRules *[]CustomWatermarkRule `json:"watermark_custom_rules"`
 }
 
 // SubtitleConfig configures local subtitle pairing and online subtitle backfill.
@@ -425,10 +448,11 @@ func DefaultArtworkConfig() ArtworkConfig {
 		PreferHDPoster:      true,
 		SmartFaceCrop:       true,
 		GenerateNFO:         true,
-		WatermarkEnabled:    false,
-		WatermarkPosition:   WatermarkPosTopRight,
-		WatermarkStyle:      WatermarkStylePill,
-		WatermarkBadges:     []string{"4K", "HDR", "VR", "SUB", "UC"},
+		WatermarkEnabled:     false,
+		WatermarkPosition:    WatermarkPosTopRight,
+		WatermarkStyle:       WatermarkStylePill,
+		WatermarkBadges:      []string{"4K", "HDR", "VR", "SUB", "UC"},
+		WatermarkCustomRules: DefaultCustomWatermarkRules(),
 	}
 }
 
@@ -891,6 +915,199 @@ func (a ArtworkConfig) clone() ArtworkConfig {
 	if a.WatermarkBadges != nil {
 		out.WatermarkBadges = slices.Clone(a.WatermarkBadges)
 	}
+	if a.WatermarkCustomRules != nil {
+		out.WatermarkCustomRules = make([]CustomWatermarkRule, len(a.WatermarkCustomRules))
+		for i, r := range a.WatermarkCustomRules {
+			r.Keywords = slices.Clone(r.Keywords)
+			out.WatermarkCustomRules[i] = r
+		}
+	}
+	return out
+}
+
+func sanitizeWatermarkLabel(raw string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(raw) {
+		if r >= 'a' && r <= 'z' {
+			r -= 'a' - 'A'
+		}
+		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '+' || r == '-' || r == '.' || r == ' ' {
+			b.WriteRune(r)
+		}
+	}
+	label := strings.TrimSpace(b.String())
+	if len(label) > 12 {
+		label = strings.TrimSpace(label[:12])
+	}
+	return label
+}
+
+func normalizeHexColor(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if !strings.HasPrefix(s, "#") {
+		s = "#" + s
+	}
+	hexPart := s[1:]
+	if len(hexPart) == 3 {
+		hexPart = string([]byte{hexPart[0], hexPart[0], hexPart[1], hexPart[1], hexPart[2], hexPart[2]})
+	}
+	if len(hexPart) != 6 {
+		return ""
+	}
+	for i := 0; i < 6; i++ {
+		c := hexPart[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return ""
+		}
+	}
+	return "#" + strings.ToUpper(hexPart)
+}
+
+func normalizeCustomWatermarkRules(in []CustomWatermarkRule) []CustomWatermarkRule {
+	out := make([]CustomWatermarkRule, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, r := range in {
+		label := sanitizeWatermarkLabel(r.Label)
+		if label == "" || seen[label] {
+			continue
+		}
+		seen[label] = true
+		kwSeen := make(map[string]bool, len(r.Keywords))
+		kws := make([]string, 0, len(r.Keywords))
+		for _, kw := range r.Keywords {
+			kw = strings.TrimSpace(kw)
+			if kw == "" {
+				continue
+			}
+			lk := strings.ToLower(kw)
+			if kwSeen[lk] {
+				continue
+			}
+			kwSeen[lk] = true
+			kws = append(kws, kw)
+		}
+		if len(kws) == 0 {
+			kws = []string{label}
+		}
+		out = append(out, CustomWatermarkRule{
+			Label:    label,
+			Keywords: kws,
+			Color:    normalizeHexColor(r.Color),
+			Enabled:  r.Enabled,
+		})
+	}
+	return out
+}
+
+func isASCIIAlphaNum(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+}
+
+func isPureASCIIAlphaNum(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !isASCIIAlphaNum(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func matchesWatermarkKeyword(text, kw string) bool {
+	kw = strings.TrimSpace(kw)
+	if kw == "" || strings.TrimSpace(text) == "" {
+		return false
+	}
+	lowerText := strings.ToLower(text)
+	lowerKw := strings.ToLower(kw)
+	if !isPureASCIIAlphaNum(lowerKw) {
+		return strings.Contains(lowerText, lowerKw)
+	}
+	offset := 0
+	for {
+		idx := strings.Index(lowerText[offset:], lowerKw)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(lowerKw)
+		leftOK := start == 0
+		if !leftOK {
+			r, _ := utf8.DecodeLastRuneInString(lowerText[:start])
+			leftOK = !isASCIIAlphaNum(r)
+		}
+		rightOK := end == len(lowerText)
+		if !rightOK {
+			r, _ := utf8.DecodeRuneInString(lowerText[end:])
+			rightOK = !isASCIIAlphaNum(r)
+		}
+		if leftOK && rightOK {
+			return true
+		}
+		offset = start + 1
+	}
+}
+
+// MatchCustomWatermarkRules returns enabled custom badge labels matching any provided text.
+func MatchCustomWatermarkRules(rules []CustomWatermarkRule, texts ...string) []string {
+	if len(rules) == 0 || len(texts) == 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool)
+	for _, r := range rules {
+		if !r.Enabled {
+			continue
+		}
+		label := sanitizeWatermarkLabel(r.Label)
+		if label == "" || seen[label] {
+			continue
+		}
+		kws := r.Keywords
+		if len(kws) == 0 {
+			kws = []string{label}
+		}
+		matched := false
+		for _, kw := range kws {
+			for _, text := range texts {
+				if matchesWatermarkKeyword(text, kw) {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if matched {
+			seen[label] = true
+			out = append(out, label)
+		}
+	}
+	return out
+}
+
+// CustomWatermarkColorMap builds a label -> #RRGGBB map for enabled/configured custom watermark rules.
+func CustomWatermarkColorMap(rules []CustomWatermarkRule) map[string]string {
+	if len(rules) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(rules))
+	for _, r := range rules {
+		label := sanitizeWatermarkLabel(r.Label)
+		col := normalizeHexColor(r.Color)
+		if label != "" && col != "" {
+			out[label] = col
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
 	return out
 }
 
@@ -929,6 +1146,11 @@ func (a *ArtworkConfig) normalize() {
 		a.WatermarkBadges = []string{"4K", "HDR", "VR", "SUB", "UC"}
 	} else {
 		a.WatermarkBadges = cleanUpperStringSlice(a.WatermarkBadges)
+	}
+	if a.WatermarkCustomRules == nil {
+		a.WatermarkCustomRules = DefaultCustomWatermarkRules()
+	} else {
+		a.WatermarkCustomRules = normalizeCustomWatermarkRules(a.WatermarkCustomRules)
 	}
 }
 
@@ -983,6 +1205,9 @@ func (a *ArtworkConfig) applyPatch(p ArtworkConfigPatch) {
 	}
 	if p.WatermarkBadges != nil {
 		a.WatermarkBadges = cleanUpperStringSlice(*p.WatermarkBadges)
+	}
+	if p.WatermarkCustomRules != nil {
+		a.WatermarkCustomRules = normalizeCustomWatermarkRules(*p.WatermarkCustomRules)
 	}
 }
 

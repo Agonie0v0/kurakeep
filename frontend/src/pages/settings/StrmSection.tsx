@@ -339,9 +339,9 @@ export function StrmSection({
               size="sm"
               variant="secondary"
               data-testid="goto-strm-sync-btn"
-              onClick={() => onNavigate('maintenance', 'strm')}
+              onClick={() => onNavigate('strm', 'sync')}
             >
-              前往 STRM 同步
+              同步与状态
               <ChevronRight size={14} aria-hidden="true" />
             </Button>
           ) : undefined

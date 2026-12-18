@@ -137,9 +137,9 @@ function buildProbes(d: DiagnosticsResponse): Probe[] {
         badge: !d.strm.enabled ? '未启用' : d.strm.ok ? '就绪' : '异常',
         tone: !d.strm.enabled ? '' : d.strm.ok ? 'b-ok' : 'b-danger',
         meta: join(d.strm.output_root, d.strm.message),
-        actionRoute: 'maintenance',
-        actionTab: 'strm',
-        actionLabel: 'STRM 同步',
+        actionRoute: 'strm',
+        actionTab: d.strm.enabled ? 'sync' : 'config',
+        actionLabel: 'STRM 与直链',
       }
     : null;
 

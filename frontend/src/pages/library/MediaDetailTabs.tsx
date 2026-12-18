@@ -239,6 +239,7 @@ const WATERMARK_BADGE_OPTIONS: ReadonlyArray<{ value: string; label: string }> =
   { value: 'UC', label: 'UC · 无码' },
   { value: 'VR', label: 'VR' },
   { value: 'HDR', label: 'HDR' },
+  { value: 'LTX', label: 'LTX · 破解模型' },
 ];
 const WATERMARK_POSITIONS: ReadonlyArray<readonly [WatermarkPosition, string]> = [
   ['top_left', '左上角'],
@@ -285,6 +286,34 @@ export function ArtworkTabPanel({
     };
   }, [onCropOpenChange]);
 
+  const [customBadgeOptions, setCustomBadgeOptions] = useState<
+    ReadonlyArray<{ value: string; label: string }>
+  >([]);
+
+  useEffect(() => {
+    let active = true;
+    void api
+      .getConfig()
+      .then((cfg) => {
+        if (!active) return;
+        const builtin = new Set(WATERMARK_BADGE_OPTIONS.map((b) => b.value));
+        const extras: Array<{ value: string; label: string }> = [];
+        for (const rule of cfg.artwork?.watermark_custom_rules ?? []) {
+          const code = (rule.label || '').trim().toUpperCase();
+          if (!code || builtin.has(code)) continue;
+          builtin.add(code);
+          extras.push({ value: code, label: `${code} · 自定义` });
+        }
+        setCustomBadgeOptions(extras);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const allWatermarkOptions = [...WATERMARK_BADGE_OPTIONS, ...customBadgeOptions];
+
   const [wmBadges, setWmBadges] = useState<string[]>(() => {
     const out: string[] = [];
     if (item.quality_tier === '4K' || item.quality_tier === '8K') out.push(item.quality_tier);
@@ -292,6 +321,10 @@ export function ArtworkTabPanel({
     if (item.is_uncensored) out.push('UC');
     if (item.is_vr) out.push('VR');
     if (item.is_hdr) out.push('HDR');
+    const combined = `${item.target_dir} ${item.title} ${item.original_title} ${item.number}`;
+    if (/(?:^|[^A-Za-z0-9])LTX(?:$|[^A-Za-z0-9])/i.test(combined)) {
+      out.push('LTX');
+    }
     return out.length > 0 ? out : ['4K'];
   });
   const [wmPos, setWmPos] = useState<WatermarkPosition>('top_left');
@@ -443,7 +476,7 @@ export function ArtworkTabPanel({
           </Button>
         </div>
         <div className="media-check-grid">
-          {WATERMARK_BADGE_OPTIONS.map((b) => (
+          {allWatermarkOptions.map((b) => (
             <label className="media-check-label" key={b.value}>
               <input
                 type="checkbox"

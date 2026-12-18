@@ -582,7 +582,8 @@ func TestV204Issue10_UnifiedArticleSubtreeProtectionAcrossAllEntries(t *testing.
 				eng, ms, _, _, leaf := newArticleSafetyEngine(t)
 				folder := ms.addDir(leaf, "Willow", 100)
 				vid := ms.addFile(folder, "Willow.mp4", 20<<20, 100)
-				note := ms.addFile(folder, "saved.url", 50, 100)
+				attach := ms.addFile(folder, "notes.zip", 1024, 100)
+				clutter := ms.addFile(folder, "saved.url", 50, 100)
 				cfg, err := eng.db.LoadConfig(ctx)
 				if err != nil {
 					t.Fatal(err)
@@ -609,10 +610,10 @@ func TestV204Issue10_UnifiedArticleSubtreeProtectionAcrossAllEntries(t *testing.
 					t.Fatalf("RunScopedOrganize err = %v", err)
 				}
 				if entryPoint == "scoped_live" {
-					if rec.IngestedCount != 0 || len(ms.moveCalls) != 0 || !ms.exists(note) || ms.nodes[vid].parentID != folder {
+					if rec.IngestedCount != 0 || len(ms.moveCalls) != 0 || !ms.exists(attach) || !ms.exists(clutter) || ms.nodes[vid].parentID != folder {
 						t.Fatalf("active download must not be touched in scoped_live: rec=%+v moves=%d", rec, len(ms.moveCalls))
 					}
-					// Once download finishes, moving succeeds while preserving saved.url attachment.
+					// Once download finishes, moving succeeds: real attachments stay preserved while known clutter is cleaned.
 					ms.setOfflineTasks(nil)
 					rec2, err := eng.RunScopedOrganize(ctx, ScopedOrganizeRequest{
 						SourceDir:  "/Article/影像/甲组",
@@ -621,8 +622,8 @@ func TestV204Issue10_UnifiedArticleSubtreeProtectionAcrossAllEntries(t *testing.
 						Mode:       config.OrganizeModeMove,
 						Trigger:    "openapi",
 					})
-					if err != nil || rec2.IngestedCount != 1 || !ms.exists(note) {
-						t.Fatalf("completed Article scoped move must preserve saved.url: rec=%+v err=%v note=%v", rec2, err, ms.exists(note))
+					if err != nil || rec2.IngestedCount != 1 || !ms.exists(attach) || ms.exists(clutter) {
+						t.Fatalf("completed Article scoped move must preserve notes.zip and clean saved.url: rec=%+v err=%v attach=%v clutter=%v", rec2, err, ms.exists(attach), ms.exists(clutter))
 					}
 					return
 				}
@@ -637,11 +638,11 @@ func TestV204Issue10_UnifiedArticleSubtreeProtectionAcrossAllEntries(t *testing.
 				} else {
 					_, err = eng.ApproveReviewItemVersion(ctx, r.ID, false, r.PlanID)
 				}
-				if err == nil || !strings.Contains(err.Error(), "下载进行中") || len(ms.moveCalls) != 0 || !ms.exists(note) {
-					t.Fatalf("expected active download block & preserved attachment, err=%v moves=%d note=%v", err, len(ms.moveCalls), ms.exists(note))
+				if err == nil || !strings.Contains(err.Error(), "下载进行中") || len(ms.moveCalls) != 0 || !ms.exists(attach) || !ms.exists(clutter) {
+					t.Fatalf("expected active download block & untouched files, err=%v moves=%d attach=%v clutter=%v", err, len(ms.moveCalls), ms.exists(attach), ms.exists(clutter))
 				}
 
-				// Clear offline task -> approval succeeds and still preserves saved.url.
+				// Clear offline task -> approval succeeds, preserves real attachment, and cleans known clutter.
 				ms.setOfflineTasks(nil)
 				var hist *db.HistoryItem
 				if entryPoint == "approve_plan_id" {
@@ -649,8 +650,8 @@ func TestV204Issue10_UnifiedArticleSubtreeProtectionAcrossAllEntries(t *testing.
 				} else {
 					hist, err = eng.ApproveReviewItemVersion(ctx, r.ID, false, r.PlanID)
 				}
-				if err != nil || hist == nil || !ms.exists(note) {
-					t.Fatalf("completed Article approval must succeed and preserve saved.url: hist=%+v err=%v note=%v", hist, err, ms.exists(note))
+				if err != nil || hist == nil || !ms.exists(attach) || ms.exists(clutter) {
+					t.Fatalf("completed Article approval must preserve notes.zip and clean saved.url: hist=%+v err=%v attach=%v clutter=%v", hist, err, ms.exists(attach), ms.exists(clutter))
 				}
 			})
 		}

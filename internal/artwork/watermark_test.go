@@ -157,3 +157,26 @@ func TestWatermarkHyphenPosAndChineseBadges(t *testing.T) {
 		t.Fatal("Chinese badge aliases should render identically to SUB/UC/LEAK")
 	}
 }
+
+func TestApplyWatermarksCustomBadgeColors(t *testing.T) {
+	const W, H = 600, 900
+	src := solid(W, H, color.RGBA{128, 128, 128, 255})
+	ref := solid(W, H, color.RGBA{128, 128, 128, 255})
+
+	// Built-in LTX badge draws with emerald color distinct from unknown gray fallback.
+	ltx := ApplyWatermarksWithColors(src, []string{"LTX"}, "top_right", "pill", nil)
+	if regionChanged(ltx, ref, image.Rect(W-220, 0, W, 120)) < 100 {
+		t.Fatal("expected LTX watermark pixels in top_right")
+	}
+	ltxExplicit := ApplyWatermarksWithColors(src, []string{"LTX"}, "top_right", "pill", map[string]string{"LTX": "#10B981"})
+	if regionChanged(ltx, ltxExplicit, ltx.Bounds()) != 0 {
+		t.Fatal("expected built-in LTX color to match #10B981")
+	}
+
+	// Custom hex color overrides default neutral gray for arbitrary custom labels.
+	customColored := ApplyWatermarksWithColors(src, []string{"AI"}, "top_left", "pill", map[string]string{"AI": "#FF00AA"})
+	customDefault := ApplyWatermarksWithColors(src, []string{"AI"}, "top_left", "pill", nil)
+	if regionChanged(customColored, customDefault, image.Rect(0, 0, 220, 120)) < 100 {
+		t.Fatal("expected custom hex color to render differently from default gray")
+	}
+}

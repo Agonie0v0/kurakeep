@@ -36,6 +36,7 @@ import type {
   ScraperTabId,
   SettingsTabId,
   StrmSyncProgress,
+  StrmTabId,
   SystemStatus,
   SystemVersionInfo,
   UpdateCheckResponse,
@@ -55,6 +56,7 @@ const OverviewPage = lazy(() => import('./pages/OverviewPage').then(m => ({ defa
 const RulesHubPage = lazy(() => import('./pages/RulesHubPage').then(m => ({ default: m.RulesHubPage })));
 const ScraperCenterPage = lazy(() => import('./pages/ScraperCenterPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
+const StrmPage = lazy(() => import('./pages/StrmPage').then(m => ({ default: m.StrmPage })));
 
 const OfflineAddModal = lazy(() => import('./components/OfflineAddModal').then(m => ({ default: m.OfflineAddModal })));
 
@@ -104,6 +106,7 @@ function parseHashRoute(): ResolvedNavRoute {
 const GUARD_LABELS: Record<string, string> = {
   settings: '系统设置',
   scraper: '刮削中心',
+  strm: 'STRM 与直链配置',
   organize: '整理中心',
   'organize:article': 'Article 联动',
   'rules:words': '识别词与命名规则',
@@ -820,13 +823,23 @@ function AppContent() {
         />
       ) : null}
 
+      {route.page === 'strm' ? (
+        <StrmPage
+          activeTab={(route.tab as StrmTabId) ?? 'sync'}
+          onTabChange={(tab) => navigate('strm', tab)}
+          liveStrmProgress={liveStrmProgress}
+          onNavigate={navigate}
+          onRefreshAll={refreshRuntimeData}
+          registerDirtyGuard={registerDirtyGuard}
+        />
+      ) : null}
+
       {route.page === 'maintenance' ? (
         <GovernancePage
           activeTab={(route.tab as MaintenanceTabId) ?? 'backfill'}
           initialCleanupTab={route.cleanupTab}
           onTabChange={(tab) => navigate('maintenance', tab)}
           counts={{ dupCount, deadlinkCount, embyPendingCount }}
-          liveStrmProgress={liveStrmProgress}
           onNavigate={navigate}
           onOpenLibraryMissing={(kind, scope) =>
             openLibrary({

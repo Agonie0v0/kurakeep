@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Agonie0v0/kurakeep/internal/cleaner"
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/jav"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
@@ -380,5 +382,84 @@ func TestArticleManualOverridesSettlePeriodWhileSchedulerRespectsIt(t *testing.T
 	orgPart, err := eng.OrganizeInboxItems(ctx, []InboxTargetItem{partTarget}, false, false)
 	if err != nil || orgPart.OK || orgPart.Approved != 0 || len(orgPart.Errors) == 0 || !strings.Contains(orgPart.Errors[0], "临时文件") {
 		t.Fatalf("manual live write must still block folder with .part temp file: res=%+v err=%v", orgPart, err)
+	}
+}
+
+func TestArticleAdVideosAndPromoClutterCleanedWhileAttachmentsPreserved(t *testing.T) {
+	ctx := t.Context()
+	eng, ms, _, section, _ := newArticleSafetyEngine(t)
+	leaf := ms.addDir(section, "无码破解", 100)
+	ms.ensurePath("/library/jav")
+	cfg, err := eng.db.LoadConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.JavLibrary = "/library/jav"
+	cfg.Engine.MinVideoMB = 100
+	cfg.Engine.ProtectUnknownFiles = true
+	cfg.Engine.MaxItemsPerRun = 10
+	cfg.Scraper.Enabled = true
+	cfg.Translator.Enabled = false
+	cfg.Translator.TranslateTitle = false
+	cfg.Jav.DirTemplate = "{number} {title}"
+	cfg.Article.Rules = append(cfg.Article.Rules, config.ArticleRule{
+		Section:  "影像",
+		Category: "无码破解",
+		Target:   "jav",
+	})
+	if err := eng.db.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	scraperFactory, _ := newMockScraperFactory(t, nil, nil)
+	eng.scraperFactory = scraperFactory
+
+	// 1. Folder with qualifying main video + small BT ad videos + promo txt + html (no attachments)
+	cleanDir := ms.addDir(leaf, "SSIS-001-LTX", 100)
+	ms.addFile(cleanDir, "489155.com@SSIS-001-LTX.mp4", 200<<20, 100)
+	ms.addFile(cleanDir, "台湾uu美少女直播 20年信誉保证服务全球.mp4", 5<<20, 100)
+	ms.addFile(cleanDir, "社 區 最 新 情 報.mp4", 3<<20, 100)
+	ms.addFile(cleanDir, "最 新 位 址 獲 取：489155.com 收藏不迷路.txt", 128, 100)
+	ms.addFile(cleanDir, "聚 合 全 網 H 直 播.html", 256, 100)
+
+	// Verify LTX custom watermark rule auto-detects from folder/file name.
+	badges := collectArtworkBadges(
+		jav.ParseResult{},
+		cleaner.QualityInfo{},
+		false,
+		nil,
+		"SSIS-001-LTX",
+		[]string{"/Article/影像/无码破解/SSIS-001-LTX", "489155.com@SSIS-001-LTX.mp4"},
+		cfg.Artwork.WatermarkBadges,
+		cfg.Artwork.WatermarkCustomRules,
+	)
+	if !slices.Contains(badges, "LTX") {
+		t.Fatalf("expected LTX badge auto-detected for SSIS-001-LTX, got %v", badges)
+	}
+
+	run, err := eng.RunOnce(ctx, nil, "scheduler")
+	if err != nil || run.IngestedCount != 1 || run.ReviewCount != 0 || run.DeletedCount < 4 {
+		t.Fatalf("expected Article ad-clutter item auto-organized & cleaned, got run=%+v err=%v", run, err)
+	}
+	if ms.exists(cleanDir) {
+		t.Fatalf("expected empty source dir removed after cleaning ad clutter, remaining=%v", testNames(ms.listChildrenByPath(cleanDir)))
+	}
+	if got := testNames(ms.listChildrenByPath("/library/jav/SSIS-001 日本語タイトル")); !slices.Equal(got, []string{"SSIS-001.mp4"}) {
+		t.Fatalf("unexpected organized files = %v", got)
+	}
+
+	// 2. Same ad clutter alongside a real user attachment (notes.zip) -> ad clutter cleaned, notes.zip preserved!
+	attachDir := ms.addDir(leaf, "SSIS-001-LTX-ATTACH", 100)
+	ms.addFile(attachDir, "489155.com@SSIS-001-LTX.mp4", 200<<20, 100)
+	ms.addFile(attachDir, "台湾uu美少女直播 20年信誉保证服务全球.mp4", 5<<20, 100)
+	ms.addFile(attachDir, "最 新 位 址 獲 取：489155.com 收藏不迷路.txt", 128, 100)
+	ms.addFile(attachDir, "聚 合 全 網 H 直 播.html", 256, 100)
+	ms.addFile(attachDir, "notes.zip", 2<<20, 100)
+
+	run2, err := eng.RunOnce(ctx, nil, "scheduler")
+	if err != nil || run2.IngestedCount != 1 || run2.DeletedCount != 3 {
+		t.Fatalf("expected 3 ad files cleaned while preserving notes.zip, got run=%+v err=%v", run2, err)
+	}
+	if got := testNames(ms.listChildrenByPath(attachDir)); !slices.Equal(got, []string{"notes.zip"}) {
+		t.Fatalf("expected only notes.zip preserved in source dir, got %v", got)
 	}
 }
