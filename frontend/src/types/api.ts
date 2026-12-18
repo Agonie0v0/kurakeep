@@ -522,6 +522,7 @@ export interface InboxEntry {
 export interface InboxResponse {
   backend: BackendType | string;
   configured: boolean;
+  cached?: boolean;
   refreshed_at: number;
   inboxes: InboxInfo[];
   items: InboxEntry[];
@@ -540,6 +541,7 @@ export interface InboxChildItem {
 
 export interface InboxChildrenResponse {
   ref: string;
+  cached?: boolean;
   items: InboxChildItem[];
 }
 
@@ -555,6 +557,7 @@ export interface InboxOrganizeResponse {
   plan_ids?: Record<string, number>;
   ok: boolean;
   approved: number;
+  approved_source_ids?: string[];
   failed: number;
   records: HistoryItem[];
   errors: string[];

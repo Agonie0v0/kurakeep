@@ -219,6 +219,11 @@ type Engine struct {
 	offlineMu           sync.Mutex
 	offlineActiveSeen   map[string]struct{}
 
+	inboxCacheMu       sync.RWMutex
+	inboxCacheSig      string
+	inboxCache         map[string]*inboxCacheEntry
+	inboxChildrenCache map[string]*inboxChildrenCacheEntry
+
 	lastBackupErrAt    time.Time
 	lastDeadlinkErrAt  time.Time
 	lastOfflineErrAt   time.Time
@@ -1205,6 +1210,11 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 			if hist != nil && hist.Action == "ingested" {
 				if !dryRun {
 					liveIngested = append(liveIngested, *hist)
+					if !wasSplit {
+						e.pruneInboxCache(cfg, item.entry.ID)
+					} else {
+						e.pruneInboxCache(cfg, unitEntry.ID)
+					}
 				}
 				junkDeleted := 0
 				if unitEntry.IsDir && isDestructiveOrganizeMode(plan.OrganizeMode) {
@@ -1228,6 +1238,7 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 				return e.abortRun(ctx, rec, pacer, advisor, dryRun, cErr)
 			}
 			rec.DeletedCount += deletedJunk
+			e.pruneInboxCache(cfg, item.entry.ID)
 		}
 		e.updateRunProgress("organizing", idx+1, len(workItems))
 	}
@@ -3167,6 +3178,7 @@ func (e *Engine) approveSnapshot(ctx context.Context, latest *db.OrganizePlanRec
 	}
 	if !dryRun {
 		e.updateOrganizePlanSnapshotStatus(ctx, latest.ID, planStatusApplied)
+		e.pruneInboxCache(cfg, snap.SourceID)
 		if hist != nil && (hist.Action == "ingested" || hist.Action == "replaced") {
 			e.scheduleEmbyPostIngest(cfg, []db.HistoryItem{*hist})
 		}

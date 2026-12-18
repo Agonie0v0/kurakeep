@@ -1243,3 +1243,140 @@ func TestForceRouteOverrideAndArbitraryDirPreservesInboxRef(t *testing.T) {
 		}
 	}
 }
+
+func TestInboxAndChildrenCacheReusePruneAndConfigInvalidation(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1733630000, 0)
+	settlingMtime := now.Add(-2 * time.Minute).Unix()
+	settledMtime := now.Add(-30 * time.Minute).Unix()
+
+	database := newTestDB(t)
+	spy := newSpyStorage(config.BackendCD2)
+
+	mixedID := spy.ensurePath("/dl")
+	javID := spy.ensurePath("/dl/jav")
+	spy.ensurePath("/media/jav")
+	spy.ensurePath("/media/cn")
+
+	dCn := spy.addDir(mixedID, "测试国产缓存片", settlingMtime)
+	spy.addFile(dCn, "movie.mp4", 300*1024*1024, settlingMtime)
+	dJav := spy.addDir(javID, "SSIS-816", settledMtime)
+	spy.addFile(dJav, "SSIS-816.mp4", 300*1024*1024, settledMtime)
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.BackendCD2
+	cfg.Cd2Address = "127.0.0.1:19798"
+	cfg.Cd2Token = "tok"
+	cfg.MixedInbox = "/dl"
+	cfg.JavInbox = "/dl/jav"
+	cfg.JavLibrary = "/media/jav"
+	cfg.CnLibrary = "/media/cn"
+	cfg.Engine.DryRun = false
+	cfg.Engine.SettleMinutes = 10
+	cfg.Scraper.Enabled = false
+	cfg.Translator.Enabled = false
+	cfg.Cover.Enabled = false
+	if err := database.SaveConfig(ctx, cfg); err != nil {
+		t.Fatalf("SaveConfig error = %v", err)
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return spy, nil }),
+		WithNowFunc(func() time.Time { return now }),
+		WithOpDelayOverride(0, 0),
+	)
+
+	// 1. Before any live fetch, CacheOnly returns empty cache state with 0 cloud calls.
+	spy.resetListDirHistory()
+	emptyCache, err := eng.ListInboxEntriesWithOptions(ctx, "", InboxListOptions{CacheOnly: true})
+	if err != nil {
+		t.Fatalf("CacheOnly(empty) error = %v", err)
+	}
+	if emptyCache.Cached || emptyCache.RefreshedAt != 0 || len(emptyCache.Items) != 0 || spy.listDirCount() != 0 {
+		t.Fatalf("expected cache miss with 0 storage calls, got %+v calls=%d", emptyCache, spy.listDirCount())
+	}
+
+	// 2. Live fetch populates cache.
+	live, err := eng.ListInboxEntries(ctx, "")
+	if err != nil {
+		t.Fatalf("ListInboxEntries error = %v", err)
+	}
+	if live.Cached || len(live.Items) != 2 || spy.listDirCount() == 0 {
+		t.Fatalf("unexpected live fetch: cached=%v len=%d calls=%d", live.Cached, len(live.Items), spy.listDirCount())
+	}
+
+	// 3. Subsequent CacheOnly read hits cache with 0 cloud calls, merges new SQLite reviews,
+	//    and recomputes Settling when clock advances past SettleMinutes.
+	if _, err := eng.DismissInboxItems(ctx, []InboxTargetItem{{
+		SourceID:   dJav,
+		SourceName: "SSIS-816",
+		InboxRef:   "/dl/jav",
+		RouteHint:  "jav",
+		IsDir:      true,
+	}}); err != nil {
+		t.Fatalf("DismissInboxItems error = %v", err)
+	}
+	now = now.Add(15 * time.Minute)
+	spy.resetListDirHistory()
+
+	cachedAll, err := eng.ListInboxEntriesWithOptions(ctx, "", InboxListOptions{CacheOnly: true})
+	if err != nil {
+		t.Fatalf("CacheOnly(hit) error = %v", err)
+	}
+	if !cachedAll.Cached || len(cachedAll.Items) != 2 || spy.listDirCount() != 0 {
+		t.Fatalf("expected cache hit with 0 calls, got cached=%v len=%d calls=%d", cachedAll.Cached, len(cachedAll.Items), spy.listDirCount())
+	}
+	for _, it := range cachedAll.Items {
+		if it.SourceID == dCn && it.Settling {
+			t.Fatalf("expected Settling recomputed to false after advancing clock, got %+v", it)
+		}
+		if it.SourceID == dJav && it.ReviewStatus != "dismissed" {
+			t.Fatalf("expected fresh dismissed review attached on cached read, got %+v", it)
+		}
+	}
+
+	// 4. Route-filtered cache read slices the cached "all" snapshot with 0 cloud calls.
+	cachedJav, err := eng.ListInboxEntriesWithOptions(ctx, "jav", InboxListOptions{CacheOnly: true})
+	if err != nil || !cachedJav.Cached || len(cachedJav.Items) != 1 || cachedJav.Items[0].SourceID != dJav || spy.listDirCount() != 0 {
+		t.Fatalf("unexpected route cache hit: res=%+v err=%v calls=%d", cachedJav, err, spy.listDirCount())
+	}
+
+	// 5. Children cache reuses listing on second PreferCache call with 0 cloud calls.
+	ch1, err := eng.ListInboxChildrenWithOptions(ctx, dCn, InboxListOptions{PreferCache: true})
+	if err != nil || ch1.Cached || len(ch1.Items) != 1 {
+		t.Fatalf("first children fetch failed: res=%+v err=%v", ch1, err)
+	}
+	spy.resetListDirHistory()
+	ch2, err := eng.ListInboxChildrenWithOptions(ctx, dCn, InboxListOptions{PreferCache: true})
+	if err != nil || !ch2.Cached || len(ch2.Items) != 1 || spy.listDirCount() != 0 {
+		t.Fatalf("expected cached children with 0 calls, got res=%+v err=%v calls=%d", ch2, err, spy.listDirCount())
+	}
+
+	// 6. Live Organize prunes the organized source_id from inbox cache and returns ApprovedSourceIDs.
+	orgRes, err := eng.OrganizeInboxItems(ctx, []InboxTargetItem{{
+		SourceID:   dCn,
+		SourceName: "测试国产缓存片",
+		InboxRef:   "/dl",
+		RouteHint:  "mixed",
+		IsDir:      true,
+		Mtime:      settlingMtime,
+	}}, false, false)
+	if err != nil || !orgRes.OK || orgRes.Approved != 1 || !slices.Equal(orgRes.ApprovedSourceIDs, []string{dCn}) {
+		t.Fatalf("OrganizeInboxItems failed: res=%+v err=%v", orgRes, err)
+	}
+	spy.resetListDirHistory()
+	afterPrune, err := eng.ListInboxEntriesWithOptions(ctx, "", InboxListOptions{CacheOnly: true})
+	if err != nil || !afterPrune.Cached || len(afterPrune.Items) != 1 || afterPrune.Items[0].SourceID != dJav || spy.listDirCount() != 0 {
+		t.Fatalf("expected organized item pruned from cache, got res=%+v err=%v calls=%d", afterPrune, err, spy.listDirCount())
+	}
+
+	// 7. Changing inbox configuration automatically invalidates cache.
+	cfg.MixedInbox = "/dl-new"
+	if err := database.SaveConfig(ctx, cfg); err != nil {
+		t.Fatalf("SaveConfig(changed) error = %v", err)
+	}
+	afterCfgChange, err := eng.ListInboxEntriesWithOptions(ctx, "", InboxListOptions{CacheOnly: true})
+	if err != nil || afterCfgChange.Cached || afterCfgChange.RefreshedAt != 0 || spy.listDirCount() != 0 {
+		t.Fatalf("expected cache invalidated after config change, got res=%+v err=%v calls=%d", afterCfgChange, err, spy.listDirCount())
+	}
+}

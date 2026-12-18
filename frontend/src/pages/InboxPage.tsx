@@ -18,7 +18,7 @@ import {
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { api } from '../lib/api';
 import { useCategories } from '../lib/categories';
-import { normalizeReviewItem, toInboxTargetItem } from '../lib/format';
+import { formatShortTime, normalizeReviewItem, toInboxTargetItem } from '../lib/format';
 import '../styles/stitch-ingest.css';
 import type {
   InboxEntry,
@@ -225,7 +225,16 @@ export function InboxPage({
   const queue = useReviewQueue(publishPendingCount, syncReviewsAndCount, typeFilter);
   syncInboxRef.current = browse.syncInboxWithReviews;
 
-  // 切换页面与任务完成只同步本地记录，云盘内容由用户主动读取。
+  // 首次进入手动整理页时自动读取后端收件箱缓存（0 次网盘请求）。
+  const cacheHydratedRef = useRef(false);
+  useEffect(() => {
+    if (unconfigured || resolvedTab !== 'browse') return;
+    if (cacheHydratedRef.current) return;
+    cacheHydratedRef.current = true;
+    void browse.loadCachedInbox();
+  }, [unconfigured, resolvedTab, browse.loadCachedInbox]);
+
+  // 切换页面与任务完成只同步本地记录与后端缓存，不主动请求云盘。
   useEffect(() => {
     if (!unconfigured && resolvedTab === 'queue') void queue.loadQueue(queue.queueStatus);
   }, [resolvedTab, unconfigured, queue.queueStatus, queue.loadQueue, refreshNonce]);
@@ -235,9 +244,10 @@ export function InboxPage({
     if (prevRefreshNonceRef.current === refreshNonce) return;
     prevRefreshNonceRef.current = refreshNonce;
     if (!unconfigured && resolvedTab !== 'queue' && browse.inboxData) {
+      void browse.loadCachedInbox();
       void syncReviewsAndCount();
     }
-  }, [refreshNonce, unconfigured, resolvedTab, syncReviewsAndCount, browse.inboxData]);
+  }, [refreshNonce, unconfigured, resolvedTab, syncReviewsAndCount, browse.inboxData, browse.loadCachedInbox]);
 
   const activeBrowseEntry = useMemo(() => {
     const list = browse.filteredBrowseItems;
@@ -800,6 +810,10 @@ export function InboxPage({
   const visibleCount =
     activeTab === 'browse' ? browse.filteredBrowseItems.length : queue.filteredQueueItems.length;
 
+  const inboxMetaText = browse.inboxData?.refreshed_at
+    ? `${visibleCount} 项 · ${browse.inboxData.cached ? '缓存于' : '同步于'} ${formatShortTime(browse.inboxData.refreshed_at)}`
+    : `${visibleCount} 项`;
+
   const embeddedModeBar = embedded ? (
     <div className="ow-toolbar" role="region" aria-label="手动整理模式">
       <div className="ow-toolbar-group">
@@ -813,7 +827,7 @@ export function InboxPage({
           ]}
         />
         {resolvedTab === 'browse' && browse.inboxData ? (
-          <span className="t-meta tnum">{visibleCount} 项</span>
+          <span className="t-meta tnum">{inboxMetaText}</span>
         ) : null}
         {onNavigate ? (
           <Button
@@ -1100,7 +1114,7 @@ export function InboxPage({
           engineRunning={engineRunning}
           onNavigate={onNavigate}
           onPendingSync={syncReviewsAndCount}
-          onRefreshComplete={browse.invalidateInbox}
+          onRefreshComplete={browse.loadCachedInbox}
         />
       </>
     );
@@ -1244,7 +1258,7 @@ export function InboxPage({
       {!embedded ? (
         <PageHeader
           title="手动整理"
-          meta={`${visibleCount} 项`}
+          meta={inboxMetaText}
           actions={
             <>
               <Button data-testid="inbox-refresh" loading={rescanBusy} disabled={bulkBusy} onClick={handleRescan}>

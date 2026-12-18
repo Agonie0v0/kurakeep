@@ -21,6 +21,15 @@ func (s *Server) resolveEffectiveDryRun(ctx context.Context, explicit *bool) (bo
 	return cfg.Engine.DryRun, nil
 }
 
+func isTruthyQuery(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
 	route := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("route")))
 	switch route {
@@ -37,7 +46,12 @@ func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	res, err := s.engine.ListInboxEntries(r.Context(), route)
+	opts := engine.InboxListOptions{
+		CacheOnly:    isTruthyQuery(r.URL.Query().Get("cache_only")),
+		PreferCache:  isTruthyQuery(r.URL.Query().Get("prefer_cache")),
+		ForceRefresh: isTruthyQuery(r.URL.Query().Get("refresh")),
+	}
+	res, err := s.engine.ListInboxEntriesWithOptions(r.Context(), route, opts)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -52,7 +66,13 @@ func (s *Server) handleListInboxChildren(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	res, err := s.engine.ListInboxChildren(r.Context(), ref)
+	forceRefresh := isTruthyQuery(r.URL.Query().Get("refresh"))
+	opts := engine.InboxListOptions{
+		CacheOnly:    isTruthyQuery(r.URL.Query().Get("cache_only")),
+		PreferCache:  !forceRefresh,
+		ForceRefresh: forceRefresh,
+	}
+	res, err := s.engine.ListInboxChildrenWithOptions(r.Context(), ref, opts)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return

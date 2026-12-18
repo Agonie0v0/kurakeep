@@ -183,8 +183,18 @@ func TestTranslatorTestDetectsBadOutputs(t *testing.T) {
 		return decodeMap(t, raw)
 	}
 
-	// 1. 日文对话/拒答返回应判失败并保留原文与返回文本
-	mockReply = "「新人女優デビュー作品」についてのご質問ですが、性的な内容を含む作品の紹介はお受けできません。"
+	// 1. 中文敏感词审查拒答在 translator 层直接报错拦截，不污染译文
+	mockReply = "抱歉，系统检测到您当前输入的信息存在敏感内容，我无法响应您的请求，请检查后重新输入。"
+	resRefusal := postTest("連れ込みSEX隠し撮り 303")
+	if resRefusal["ok"] != false {
+		t.Fatalf("expected ok=false for moderation refusal, got %+v", resRefusal)
+	}
+	if msg, _ := resRefusal["message"].(string); !strings.Contains(msg, "内容审查拒答") {
+		t.Fatalf("expected message to mention 内容审查拒答, got %q", msg)
+	}
+
+	// 2. 日文普通对话反问（未命中拒答短语）由测试接口语义校验拦截并保留原文与返回文本
+	mockReply = "「新人女優デビュー作品」についてのご質問ですが、具体的に何をお知りになりたいでしょうか？"
 	res1 := postTest("新人女優デビュー作品")
 	if res1["ok"] != false {
 		t.Fatalf("expected ok=false for Japanese conversational reply, got %+v", res1)
@@ -196,7 +206,7 @@ func TestTranslatorTestDetectsBadOutputs(t *testing.T) {
 		t.Fatalf("expected message to mention 日文假名, got %q", msg)
 	}
 
-	// 2. 原样回显应判失败
+	// 3. 原样回显应判失败
 	mockReply = "新人女優デビュー作品"
 	res2 := postTest("新人女優デビュー作品")
 	if res2["ok"] != false {
@@ -206,8 +216,8 @@ func TestTranslatorTestDetectsBadOutputs(t *testing.T) {
 		t.Fatalf("expected message to mention 完全一致, got %q", msg)
 	}
 
-	// 3. 无假名但异常冗长回复应判失败
-	mockReply = strings.Repeat("抱歉，我无法协助处理或回答该请求。", 8)
+	// 4. 无假名但异常冗长回复应判失败
+	mockReply = strings.Repeat("这是一个无关的冗长解释说明段落。", 8)
 	res3 := postTest("新人女優デビュー作品")
 	if res3["ok"] != false {
 		t.Fatalf("expected ok=false for verbose reply, got %+v", res3)
@@ -216,7 +226,7 @@ func TestTranslatorTestDetectsBadOutputs(t *testing.T) {
 		t.Fatalf("expected message to mention 异常冗长, got %q", msg)
 	}
 
-	// 4. 正常中文译文应成功并写入 INFO 日志
+	// 5. 正常中文译文应成功并写入 INFO 日志
 	mockReply = "新人女优出道作品"
 	res4 := postTest("新人女優デビュー作品")
 	if res4["ok"] != true || res4["translated"] != "新人女优出道作品" {
@@ -234,20 +244,23 @@ func TestTranslatorTestDetectsBadOutputs(t *testing.T) {
 		t.Fatalf("unmarshal logs: %v", err)
 	}
 
-	var warnCount int
-	var foundInfo bool
+	var warnAbnormalCount int
+	var foundRefusalWarn, foundInfo bool
 	for _, item := range logsPayload.Items {
 		if item.Module != "scraper" {
 			continue
 		}
+		if item.Level == "WARN" && strings.Contains(item.Message, "翻译测试失败 [openai]") && strings.Contains(item.Message, "内容审查拒答") {
+			foundRefusalWarn = true
+		}
 		if item.Level == "WARN" && strings.Contains(item.Message, "翻译测试结果异常 [openai]") {
-			warnCount++
+			warnAbnormalCount++
 		}
 		if item.Level == "INFO" && strings.Contains(item.Message, "翻译测试成功 [openai]") {
 			foundInfo = true
 		}
 	}
-	if warnCount != 3 || !foundInfo {
-		t.Fatalf("unexpected translator test logs: warnCount=%d foundInfo=%v items=%+v", warnCount, foundInfo, logsPayload.Items)
+	if !foundRefusalWarn || warnAbnormalCount != 3 || !foundInfo {
+		t.Fatalf("unexpected translator test logs: refusal=%v abnormal=%d foundInfo=%v items=%+v", foundRefusalWarn, warnAbnormalCount, foundInfo, logsPayload.Items)
 	}
 }

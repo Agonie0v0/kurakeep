@@ -356,16 +356,30 @@ export const api = {
   },
 
   // On-demand Inbox
-  listInbox: (route?: string) => {
-    const clean = route?.trim();
-    return request<InboxResponse>(
-      clean ? `/api/inbox?route=${encodeURIComponent(clean)}` : '/api/inbox',
-    );
+  listInbox: (
+    opts?:
+      | string
+      | { route?: string; cacheOnly?: boolean; preferCache?: boolean; refresh?: boolean },
+  ) => {
+    const params = new URLSearchParams();
+    if (typeof opts === 'string') {
+      const clean = opts.trim();
+      if (clean) params.set('route', clean);
+    } else if (opts) {
+      const clean = opts.route?.trim();
+      if (clean) params.set('route', clean);
+      if (opts.cacheOnly) params.set('cache_only', '1');
+      if (opts.preferCache) params.set('prefer_cache', '1');
+      if (opts.refresh) params.set('refresh', '1');
+    }
+    const qs = params.toString();
+    return request<InboxResponse>(qs ? `/api/inbox?${qs}` : '/api/inbox');
   },
-  listInboxChildren: (ref: string) =>
-    request<InboxChildrenResponse>(
-      `/api/inbox/children?ref=${encodeURIComponent(ref)}`,
-    ),
+  listInboxChildren: (ref: string, refresh = false) => {
+    const params = new URLSearchParams({ ref });
+    if (refresh) params.set('refresh', '1');
+    return request<InboxChildrenResponse>(`/api/inbox/children?${params.toString()}`);
+  },
   prepareInbox: (items: InboxTargetItem[], scrape = true) =>
     request<InboxPrepareResponse>('/api/inbox/prepare', {
       method: 'POST',

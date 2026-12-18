@@ -387,13 +387,15 @@ func sameArticleFiles(previous, current []storage.Entry) bool {
 	return true
 }
 
-// Recheck a manual selection before approval, including previously queued items.
-func (e *Engine) checkArticleDownload(ctx context.Context, client storage.Client, cfg config.AppConfig, item inboxWorkItem, files []storage.Entry) error {
+// Recheck a manual selection before live write, including previously queued items.
+// Manual operations take priority over the automated settle period; read-only previews
+// never modify cloud files and skip live-write guards.
+func (e *Engine) checkArticleDownload(ctx context.Context, client storage.Client, cfg config.AppConfig, item inboxWorkItem, files []storage.Entry, forLiveWrite bool) error {
+	if !forLiveWrite {
+		return nil
+	}
 	if articleIncomplete(item.entry, files) {
 		return errors.New("Article 下载目录仍有临时文件，请在下载完成后重试")
-	}
-	if settled, msg := e.checkSettling(item.entry, files, cfg.Engine.SettleMinutes); !settled {
-		return errors.New(msg)
 	}
 	snapshot, err := loadOfflineTaskSnapshot(ctx, client, cfg)
 	if err != nil {

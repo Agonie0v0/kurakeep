@@ -114,7 +114,13 @@ export function useInboxActions({
         );
       }
       if (!dryRun && res.approved > 0) {
-        if (res.approved === targets.length) removeOrganized(new Set(targets.map((target) => target.source_id)));
+        const approvedIds =
+          Array.isArray(res.approved_source_ids) && res.approved_source_ids.length > 0
+            ? new Set(res.approved_source_ids)
+            : res.approved === targets.length
+              ? new Set(targets.map((target) => target.source_id))
+              : null;
+        if (approvedIds) removeOrganized(approvedIds);
         else invalidateInbox();
       }
       await syncReviewsAndCount();

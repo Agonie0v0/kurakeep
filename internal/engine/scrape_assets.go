@@ -1647,7 +1647,7 @@ func (e *Engine) validateOrganizePlanSnapshot(
 		entry := storage.Entry{ID: snap.SourceID, Name: snap.SourceName, IsDir: snap.IsDir}
 		inboxID := firstNonEmpty(snap.SourceParentID, artMatch.categoryID)
 		item := inboxWorkItem{entry: entry, inboxRef: snap.SourceDir, inboxID: inboxID, article: article}
-		if err := e.checkArticleDownload(ctx, client, cfg, item, snap.Files); err != nil {
+		if err := e.checkArticleDownload(ctx, client, cfg, item, snap.Files, true); err != nil {
 			return nil, err
 		}
 	}
