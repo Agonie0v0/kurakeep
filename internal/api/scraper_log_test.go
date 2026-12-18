@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -151,5 +152,102 @@ func TestScraperTestWritesLogsAndPublishesSSE(t *testing.T) {
 	if !foundSingleWarn || !foundBatchSummary || !foundRedactedInitErr {
 		t.Fatalf("missing expected scraper logs: single=%v batch=%v initErr=%v items=%+v",
 			foundSingleWarn, foundBatchSummary, foundRedactedInitErr, logsPayload.Items)
+	}
+}
+
+func TestTranslatorTestDetectsBadOutputs(t *testing.T) {
+	var mockReply string
+	trSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]string{"content": mockReply}}},
+		})
+	}))
+	defer trSrv.Close()
+
+	env := setupTestEnvWithOptions(t, WithInitialPassword("secret"))
+	env.login(t, "secret")
+
+	postTest := func(text string) map[string]any {
+		resp, raw := env.doJSON(t, http.MethodPost, "/api/translator/test", map[string]any{
+			"text":        text,
+			"provider":    "openai",
+			"base_url":    trSrv.URL,
+			"api_key":     "sk-test",
+			"model":       "gpt-test",
+			"target_lang": "zh-CN",
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST /api/translator/test status = %d, body=%s", resp.StatusCode, raw)
+		}
+		return decodeMap(t, raw)
+	}
+
+	// 1. 日文对话/拒答返回应判失败并保留原文与返回文本
+	mockReply = "「新人女優デビュー作品」についてのご質問ですが、性的な内容を含む作品の紹介はお受けできません。"
+	res1 := postTest("新人女優デビュー作品")
+	if res1["ok"] != false {
+		t.Fatalf("expected ok=false for Japanese conversational reply, got %+v", res1)
+	}
+	if res1["original"] != "新人女優デビュー作品" || res1["translated"] != mockReply {
+		t.Fatalf("expected original & translated preserved, got %+v", res1)
+	}
+	if msg, _ := res1["message"].(string); !strings.Contains(msg, "日文假名") {
+		t.Fatalf("expected message to mention 日文假名, got %q", msg)
+	}
+
+	// 2. 原样回显应判失败
+	mockReply = "新人女優デビュー作品"
+	res2 := postTest("新人女優デビュー作品")
+	if res2["ok"] != false {
+		t.Fatalf("expected ok=false for echo reply, got %+v", res2)
+	}
+	if msg, _ := res2["message"].(string); !strings.Contains(msg, "完全一致") {
+		t.Fatalf("expected message to mention 完全一致, got %q", msg)
+	}
+
+	// 3. 无假名但异常冗长回复应判失败
+	mockReply = strings.Repeat("抱歉，我无法协助处理或回答该请求。", 8)
+	res3 := postTest("新人女優デビュー作品")
+	if res3["ok"] != false {
+		t.Fatalf("expected ok=false for verbose reply, got %+v", res3)
+	}
+	if msg, _ := res3["message"].(string); !strings.Contains(msg, "异常冗长") {
+		t.Fatalf("expected message to mention 异常冗长, got %q", msg)
+	}
+
+	// 4. 正常中文译文应成功并写入 INFO 日志
+	mockReply = "新人女优出道作品"
+	res4 := postTest("新人女優デビュー作品")
+	if res4["ok"] != true || res4["translated"] != "新人女优出道作品" {
+		t.Fatalf("expected ok=true for valid Chinese translation, got %+v", res4)
+	}
+
+	resp, raw := env.doJSON(t, http.MethodGet, "/api/logs?limit=50", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/logs status = %d, body=%s", resp.StatusCode, raw)
+	}
+	var logsPayload struct {
+		Items []db.LogEntry `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &logsPayload); err != nil {
+		t.Fatalf("unmarshal logs: %v", err)
+	}
+
+	var warnCount int
+	var foundInfo bool
+	for _, item := range logsPayload.Items {
+		if item.Module != "scraper" {
+			continue
+		}
+		if item.Level == "WARN" && strings.Contains(item.Message, "翻译测试结果异常 [openai]") {
+			warnCount++
+		}
+		if item.Level == "INFO" && strings.Contains(item.Message, "翻译测试成功 [openai]") {
+			foundInfo = true
+		}
+	}
+	if warnCount != 3 || !foundInfo {
+		t.Fatalf("unexpected translator test logs: warnCount=%d foundInfo=%v items=%+v", warnCount, foundInfo, logsPayload.Items)
 	}
 }

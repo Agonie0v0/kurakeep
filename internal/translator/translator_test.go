@@ -33,7 +33,12 @@ func openaiServer(t *testing.T, calls *int32, fn func(system, user string) strin
 			http.Error(w, "bad payload", 400)
 			return
 		}
-		out := fn(req.Messages[0].Content, req.Messages[1].Content)
+		_, userPayload, ok := strings.Cut(req.Messages[1].Content, ":\n\n")
+		if !ok {
+			http.Error(w, "missing user prompt separator", 400)
+			return
+		}
+		out := fn(req.Messages[0].Content, userPayload)
 		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": out}}}})
 	}))
 }
@@ -75,6 +80,70 @@ func TestOpenAIHappyAndPrompts(t *testing.T) {
 	raw, err := tr.Translate(bg, "Hi there")
 	if err != nil || raw != "译:Hi there" {
 		t.Fatalf("raw=%q err=%v", raw, err)
+	}
+}
+
+func TestOpenAIUserPromptFallbackAndThinkStrip(t *testing.T) {
+	var paths []string
+	var userMsgs []string
+	var replyContent string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		var req struct {
+			Messages []struct{ Role, Content string }
+		}
+		b, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(b, &req); err != nil || len(req.Messages) != 2 {
+			http.Error(w, "bad payload", 400)
+			return
+		}
+		userMsgs = append(userMsgs, req.Messages[1].Content)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]string{"content": replyContent}}},
+		})
+	}))
+	defer srv.Close()
+
+	// 1. user 消息内携带翻译指令与占位符提示，并正确过滤 <think> 推理标签
+	replyContent = "<think>internal reasoning</think>\n新人女优 ⟦A1⟧ ⟦G1⟧作品"
+	tr := newOpenAI(srv, func(o *Options) {
+		o.TargetLang = "zh-CN"
+		o.PreserveActors = true
+		o.Glossary = map[string]string{"デビュー": "出道"}
+	})
+	got, err := tr.TranslateTitle(bg, "新人女優 Aoi Sola デビュー作品", []string{"Aoi Sola"})
+	if err != nil || got != "新人女优 Aoi Sola 出道作品" {
+		t.Fatalf("got=%q err=%v", got, err)
+	}
+	if len(userMsgs) != 1 {
+		t.Fatalf("expected 1 call, got %d", len(userMsgs))
+	}
+	for _, want := range []string{"Translate", "Simplified Chinese", "⟦A1⟧", "⟦G1⟧", "新人女優"} {
+		if !strings.Contains(userMsgs[0], want) {
+			t.Errorf("user prompt %q missing %q", userMsgs[0], want)
+		}
+	}
+
+	// 2. 纯 <think> 无正文返回空响应错误，且 BaseURL 已含 /chat/completions 不重复拼接
+	replyContent = "<think>only thoughts</think>"
+	tr2 := New(Options{
+		Enabled:  true,
+		Provider: "openai",
+		BaseURL:  srv.URL + "/chat/completions",
+		APIKey:   "sk-secret",
+	})
+	if _, err := tr2.Translate(bg, "新人女優デビュー作品"); err == nil || !strings.Contains(err.Error(), "empty response") {
+		t.Fatalf("expected empty response error for think-only reply, got err=%v", err)
+	}
+	if len(paths) != 2 || paths[1] != "/chat/completions" {
+		t.Fatalf("unexpected request paths: %v", paths)
+	}
+
+	// 3. 普通文本过滤 <think>
+	replyContent = "<think>internal reasoning</think>\n新人女优出道作品"
+	got, err = tr2.Translate(bg, "新人女優デビュー作品")
+	if err != nil || got != "新人女优出道作品" {
+		t.Fatalf("got=%q err=%v", got, err)
 	}
 }
 
@@ -153,6 +222,10 @@ func TestDeepLX(t *testing.T) {
 
 func TestGoogle(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("User-Agent"), "Mozilla/5.0") {
+			http.Error(w, "missing browser UA", 400)
+			return
+		}
 		q := r.URL.Query()
 		if q.Get("client") != "gtx" || q.Get("sl") != "auto" || q.Get("tl") != "zh-CN" || q.Get("dt") != "t" {
 			http.Error(w, "bad query", 400)
@@ -172,6 +245,18 @@ func TestGoogle(t *testing.T) {
 	tr = New(Options{Enabled: true, Provider: "google", BaseURL: srvErr.URL, TranslateTitle: true})
 	if _, err := tr.TranslateTitle(bg, "Hello", nil); err == nil || !strings.Contains(err.Error(), "503") {
 		t.Fatalf("err=%v", err)
+	}
+	srv429 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `<html><title>Sorry...</title></html>`)
+	}))
+	defer srv429.Close()
+	tr = New(Options{Enabled: true, Provider: "google", BaseURL: srv429.URL, TranslateTitle: true})
+	if _, err := tr.TranslateTitle(bg, "Hello", nil); err == nil ||
+		!strings.Contains(err.Error(), "HTTP 429") ||
+		!strings.Contains(err.Error(), "Google 限流") ||
+		strings.Contains(err.Error(), "<html>") {
+		t.Fatalf("unexpected 429 error: %v", err)
 	}
 }
 

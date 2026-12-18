@@ -3,10 +3,13 @@ package translator
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"strings"
 )
 
 const tokenHint = " Tokens that look like ⟦A1⟧ or ⟦G2⟧ are placeholders: copy them verbatim into the output, exactly once each, without altering or translating them."
+
+var thinkBlockRe = regexp.MustCompile("(?is)<think>.*?</think>")
 
 func (t *Translator) systemPrompt(kind string, hasTokens bool) string {
 	target := langName(t.opts.TargetLang)
@@ -30,11 +33,32 @@ func (t *Translator) systemPrompt(kind string, hasTokens bool) string {
 	return p
 }
 
+func (t *Translator) userPrompt(kind, text string, hasTokens bool) string {
+	target := langName(t.opts.TargetLang)
+	var inst string
+	switch kind {
+	case kindTitle:
+		inst = "Translate the following catalogue title into " + target + ". Keep alphanumeric codes unchanged and output only the translated title"
+	case kindSummary:
+		inst = "Translate the following synopsis into fluent " + target + ". Keep alphanumeric codes unchanged and output only the translation"
+	default:
+		inst = "Translate the following text into " + target + ". Output only the translation"
+	}
+	if hasTokens {
+		inst += ", preserving placeholders like ⟦A1⟧ or ⟦G1⟧ verbatim"
+	}
+	return inst + ":\n\n" + text
+}
+
 func (t *Translator) openai(ctx context.Context, kind, text string, hasTokens bool) (string, error) {
 	const name = "openai"
 	base := strings.TrimRight(strings.TrimSpace(t.opts.BaseURL), "/")
 	if base == "" {
 		base = "https://api.openai.com/v1"
+	}
+	endpoint := base
+	if !strings.HasSuffix(strings.ToLower(base), "/chat/completions") {
+		endpoint = base + "/chat/completions"
 	}
 	model := t.opts.Model
 	if model == "" {
@@ -45,14 +69,14 @@ func (t *Translator) openai(ctx context.Context, kind, text string, hasTokens bo
 		"temperature": 0,
 		"messages": []map[string]string{
 			{"role": "system", "content": t.systemPrompt(kind, hasTokens)},
-			{"role": "user", "content": text},
+			{"role": "user", "content": t.userPrompt(kind, text, hasTokens)},
 		},
 	})
 	headers := map[string]string{}
 	if t.opts.APIKey != "" {
 		headers["Authorization"] = "Bearer " + t.opts.APIKey
 	}
-	body, err := t.postJSON(ctx, name, base+"/chat/completions", payload, headers)
+	body, err := t.postJSON(ctx, name, endpoint, payload, headers)
 	if err != nil {
 		return "", err
 	}
@@ -66,8 +90,13 @@ func (t *Translator) openai(ctx context.Context, kind, text string, hasTokens bo
 	if err := json.Unmarshal(body, &r); err != nil {
 		return "", t.errorf(name, "decode response: %v: %s", err, snippet(body))
 	}
-	if len(r.Choices) == 0 || strings.TrimSpace(r.Choices[0].Message.Content) == "" {
+	if len(r.Choices) == 0 {
 		return "", t.errorf(name, "empty response: %s", snippet(body))
 	}
-	return strings.TrimSpace(r.Choices[0].Message.Content), nil
+	rawContent := strings.TrimSpace(r.Choices[0].Message.Content)
+	content := strings.TrimSpace(thinkBlockRe.ReplaceAllString(rawContent, ""))
+	if content == "" {
+		return "", t.errorf(name, "empty response: %s", snippet(body))
+	}
+	return content, nil
 }
