@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
@@ -967,6 +969,55 @@ func (s *Server) handleClearScraperCache(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+func countJapaneseKana(s string) int {
+	n := 0
+	for _, r := range s {
+		if unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) {
+			n++
+		}
+	}
+	return n
+}
+
+func looksChineseText(s string) bool {
+	han, letters := 0, 0
+	for _, r := range s {
+		switch {
+		case unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r):
+			return false
+		case unicode.Is(unicode.Han, r):
+			han++
+			letters++
+		case unicode.IsLetter(r):
+			letters++
+		}
+	}
+	return han > 0 && han*2 >= letters
+}
+
+func validateTranslatorTestOutput(targetLang, sample, translated string) string {
+	src := strings.TrimSpace(sample)
+	out := strings.TrimSpace(translated)
+	if src == "" || out == "" {
+		return ""
+	}
+	targetZh := strings.HasPrefix(strings.ToLower(strings.TrimSpace(targetLang)), "zh")
+	if targetZh && !looksChineseText(src) {
+		if out == src {
+			return "返回内容与原文完全一致，接口可能未执行翻译"
+		}
+		if countJapaneseKana(src) > 0 && countJapaneseKana(out) >= 3 {
+			return "译文仍包含大量日文假名，接口可能忽略了翻译指令或返回了对话回复"
+		}
+	}
+	srcRunes := utf8.RuneCountInString(src)
+	outRunes := utf8.RuneCountInString(out)
+	if srcRunes <= 30 && outRunes >= 80 && outRunes > srcRunes*4 {
+		return "返回内容异常冗长，模型可能将原文当成了对话提问或触发了拒答"
+	}
+	return ""
+}
+
 func (s *Server) handleTestTranslator(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Text       string                        `json:"text"`
@@ -1049,6 +1100,21 @@ func (s *Server) handleTestTranslator(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if warnMsg := validateTranslatorTestOutput(tc.TargetLang, sample, translated); warnMsg != "" {
+		s.recordScraperLog("WARN", "翻译测试结果异常 [%s] (%dms): %s", tc.Provider, latency, warnMsg)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":          false,
+			"provider":    tc.Provider,
+			"target_lang": tc.TargetLang,
+			"original":    sample,
+			"translated":  translated,
+			"latency_ms":  latency,
+			"message":     warnMsg,
+		})
+		return
+	}
+
+	s.recordScraperLog("INFO", "翻译测试成功 [%s] (%dms)", tc.Provider, latency)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"provider":    tc.Provider,

@@ -8,7 +8,10 @@ import (
 	"strings"
 )
 
-const googleDefaultURL = "https://translate.googleapis.com/translate_a/single"
+const (
+	googleDefaultURL = "https://translate.googleapis.com/translate_a/single"
+	googleUserAgent  = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
 
 func (t *Translator) google(ctx context.Context, text string) (string, error) {
 	const name = "google"
@@ -31,8 +34,14 @@ func (t *Translator) google(ctx context.Context, text string) (string, error) {
 	if err != nil {
 		return "", t.errorf(name, "bad request: %v", err)
 	}
+	req.Header.Set("User-Agent", googleUserAgent)
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
 	body, err := t.do(req, name)
 	if err != nil {
+		if strings.Contains(err.Error(), "HTTP 429:") {
+			return "", t.errorf(name, "HTTP 429: Google 限流或触发风控（共享代理节点 IP 常见，请切换代理节点或改用其他翻译服务）")
+		}
 		return "", err
 	}
 	var root []any
