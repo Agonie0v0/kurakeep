@@ -158,10 +158,10 @@ export function StrmSyncTab({ onNavigate, liveProgress }: StrmSyncTabProps) {
                 <Button
                   size="sm"
                   variant="primary"
-                  onClick={() => onNavigate('scraper', 'media')}
+                  onClick={() => onNavigate('strm', 'config')}
                 >
                   <SettingsIcon size={14} aria-hidden="true" />
-                  前往「刮削中心 → 输出与水印」开启
+                  前往「生成与 302 配置」开启
                 </Button>
               ) : undefined
             }
@@ -206,10 +206,10 @@ export function StrmSyncTab({ onNavigate, liveProgress }: StrmSyncTabProps) {
           {onNavigate ? (
             <Button
               size="sm"
-              onClick={() => onNavigate('scraper', 'media')}
+              onClick={() => onNavigate('strm', 'config')}
             >
               <SettingsIcon size={14} aria-hidden="true" />
-              STRM 配置
+              生成与 302 配置
             </Button>
           ) : null}
         </div>

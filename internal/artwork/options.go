@@ -12,9 +12,10 @@ type Options struct {
 	JPEGQuality               int // 默认 88
 	SmartFaceCrop             bool
 	Watermark                 bool
-	WatermarkPosition         string   // top_left|top_right|bottom_left|bottom_right
-	WatermarkStyle            string   // pill|ribbon|minimal
-	Badges                    []string // 4K 8K HDR VR SUB UC LEAK
+	WatermarkPosition         string            // top_left|top_right|bottom_left|bottom_right
+	WatermarkStyle            string            // pill|ribbon|minimal
+	Badges                    []string          // 4K 8K HDR VR SUB UC LEAK 或自定义徽章（如 LTX）
+	BadgeColors               map[string]string // 可选：自定义徽章名 -> #RRGGBB
 	PreferHD                  bool
 	MinHDWidth, MinHDHeight   int // 默认 1000x600
 	MaxExtraFanart            int
@@ -84,6 +85,16 @@ func (o Options) Normalize() Options {
 		badges = append(badges, b)
 	}
 	o.Badges = badges
+	if len(o.BadgeColors) > 0 {
+		colors := make(map[string]string, len(o.BadgeColors))
+		for k, v := range o.BadgeColors {
+			nk := NormalizeBadge(k)
+			if nk != "" && strings.TrimSpace(v) != "" {
+				colors[nk] = strings.TrimSpace(v)
+			}
+		}
+		o.BadgeColors = colors
+	}
 	return o
 }
 

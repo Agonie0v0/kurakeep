@@ -6,6 +6,7 @@ import {
   FlaskConical,
   FolderOpen,
   LayoutDashboard,
+  Link2,
   ListChecks,
   MoreHorizontal,
   Radar,
@@ -29,6 +30,7 @@ import type {
   RulesTabId,
   ScraperTabId,
   SettingsTabId,
+  StrmTabId,
 } from '../types/api';
 
 export interface NavTabDef<T extends NavSubTab = NavSubTab> {
@@ -79,7 +81,7 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
       {
         id: 'media',
         label: '输出与水印',
-        keywords: '封面 海报 剧照 预告片 NFO 水印 4K 8K VR 中字 STRM 302 直链 media artwork strm',
+        keywords: '封面 海报 剧照 预告片 NFO 水印 4K 8K VR 中字 LTX 自定义水印 media artwork',
       },
       {
         id: 'openapi',
@@ -176,10 +178,29 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
     keywords: '演员 档案 重名 合并 别名 头像 补齐 Emby 同步 actors',
   },
   {
+    id: 'strm',
+    name: 'STRM 与直链',
+    icon: Link2,
+    keywords: 'strm 302 直链 播放 签名 代理 同步 增量 索引 云盘 孤儿 字幕',
+    defaultTab: 'sync',
+    tabs: [
+      {
+        id: 'sync',
+        label: '同步与状态',
+        keywords: 'strm 同步 增量 索引 云盘 孤儿 字幕 缓存 sync status',
+      },
+      {
+        id: 'config',
+        label: '生成与 302 配置',
+        keywords: 'strm 配置 302 代理 签名 密钥 前缀 映射 预览 测链 config',
+      },
+    ],
+  },
+  {
     id: 'maintenance',
     name: '补齐与洗版',
     icon: ShieldCheck,
-    keywords: '补齐 缺失 智能洗版 重复文件 死链 清理 二次洗版 STRM 同步 Emby maintenance governance replacement backfill strm',
+    keywords: '补齐 缺失 智能洗版 重复文件 死链 清理 二次洗版 Emby maintenance governance replacement backfill',
     defaultTab: 'backfill',
     tabs: [
       {
@@ -201,11 +222,6 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
         id: 'rewash',
         label: '二次洗版',
         keywords: '重新清洗 批量重命名 存量 rewash',
-      },
-      {
-        id: 'strm',
-        label: 'STRM 同步',
-        keywords: 'strm 302 直链 同步 增量 索引 云盘 孤儿 字幕',
       },
       {
         id: 'emby',
@@ -344,7 +360,7 @@ export const NAV_GROUPS: readonly NavGroupDef[] = [
   {
     id: 'media',
     label: '媒体管理',
-    sectionIds: ['library', 'actors', 'maintenance', 'explorer'],
+    sectionIds: ['library', 'actors', 'strm', 'maintenance', 'explorer'],
   },
   {
     id: 'system',
@@ -372,7 +388,8 @@ export interface ResolvedNavRoute {
 const SCRAPER_TABS = new Set<ScraperTabId>(['search', 'sources', 'translate', 'media', 'openapi']);
 const ORGANIZE_TABS = new Set<OrganizeTabId>(['run', 'inbox', 'routes', 'schedule', 'article', 'runs']);
 const LIBRARY_TABS = new Set<LibraryTabId>(['posters', 'roots', 'emby', 'history']);
-const MAINTENANCE_TABS = new Set<MaintenanceTabId>(['backfill', 'replacement', 'cleanup', 'rewash', 'strm', 'emby']);
+const STRM_TABS = new Set<StrmTabId>(['sync', 'config']);
+const MAINTENANCE_TABS = new Set<MaintenanceTabId>(['backfill', 'replacement', 'cleanup', 'rewash', 'emby']);
 const RULES_TABS = new Set<RulesTabId>(['sandbox', 'words', 'learning', 'blacklist', 'replay']);
 const OPS_TABS = new Set<OpsTabId>(['logs', 'runs', 'health', 'backup']);
 const SETTINGS_DISPLAY_TABS = new Set<SettingsTabId>(['storage', 'notify', 'appearance', 'system']);
@@ -492,6 +509,9 @@ export function resolveNavRoute(
       return { page: 'actors' };
 
     case 'maintenance': {
+      if (tab === 'strm') {
+        return { page: 'strm', tab: 'sync' };
+      }
       const resolvedTab = normalizeMaintenanceTab(tab, 'backfill');
       if (
         resolvedTab === 'cleanup' &&
@@ -508,6 +528,9 @@ export function resolveNavRoute(
       return { page: 'maintenance', tab: resolvedTab };
     }
     case 'governance': {
+      if (tab === 'strm') {
+        return { page: 'strm', tab: 'sync' };
+      }
       const resolvedTab = normalizeMaintenanceTab(tab, 'replacement');
       if (
         resolvedTab === 'cleanup' &&
@@ -532,7 +555,10 @@ export function resolveNavRoute(
     case 'gov-rewash':
       return { page: 'maintenance', tab: 'rewash' };
     case 'strm':
-      return { page: 'maintenance', tab: 'strm' };
+      return {
+        page: 'strm',
+        tab: STRM_TABS.has(tab as StrmTabId) ? (tab as StrmTabId) : 'sync',
+      };
     case 'gov-emby':
       return { page: 'maintenance', tab: 'emby' };
 

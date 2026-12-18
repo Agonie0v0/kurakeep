@@ -1,10 +1,11 @@
-import { FolderRoot, RefreshCw, Sparkles } from 'lucide-react';
+import { FolderRoot, Link2, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import { TagListInput } from '../../components/TagListInput';
-import { Button, InlineRow, Segmented } from '../../components/ui';
+import { Button, InlineRow, Segmented, Stack } from '../../components/ui';
 import type {
   ArtworkConfig,
   CoverConfig,
   CoverMode,
+  CustomWatermarkRule,
   NavPage,
   OverwritePolicy,
   PublicAiConfig,
@@ -33,6 +34,15 @@ import {
   TextInput,
 } from './fields';
 
+export const DEFAULT_CUSTOM_WATERMARK_RULES: CustomWatermarkRule[] = [
+  {
+    label: 'LTX',
+    keywords: ['LTX'],
+    color: '#10B981',
+    enabled: true,
+  },
+];
+
 export const DEFAULT_ARTWORK_CONFIG: ArtworkConfig = {
   enabled: true,
   mode: 'local_strm',
@@ -51,6 +61,7 @@ export const DEFAULT_ARTWORK_CONFIG: ArtworkConfig = {
   watermark_position: 'top_right',
   watermark_style: 'pill',
   watermark_badges: ['8K', '4K', 'HDR', 'VR', 'SUB', 'UC'],
+  watermark_custom_rules: DEFAULT_CUSTOM_WATERMARK_RULES,
 };
 
 export const DEFAULT_SUBTITLE_CONFIG: SubtitleConfig = {
@@ -86,6 +97,26 @@ const COVER_MODE_OPTIONS = [
 ] as const satisfies readonly { value: CoverMode; label: string }[];
 
 const WATERMARK_BADGE_PRESETS = ['8K', '4K', 'HDR', 'VR', 'SUB', 'UC'] as const;
+const WATERMARK_COLOR_SWATCHES = [
+  '#10B981',
+  '#06B6D4',
+  '#8B5CF6',
+  '#EC4899',
+  '#F59E0B',
+  '#EF4444',
+] as const;
+
+function sanitizeBadgeLabel(raw: string): string {
+  return raw
+    .toUpperCase()
+    .replace(/[^A-Z0-9._+-]/g, '')
+    .slice(0, 12);
+}
+
+function normalizeHexInput(raw: string | undefined): string {
+  const s = (raw || '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toUpperCase() : '#10B981';
+}
 const SUBTITLE_PROVIDER_PRESETS = [
   { id: 'opensubtitles', label: 'OpenSubtitles' },
   { id: 'subtitlecat', label: 'SubtitleCat' },
@@ -135,12 +166,41 @@ export function MediaArtworkSection({
   const artwork: ArtworkConfig = {
     ...DEFAULT_ARTWORK_CONFIG,
     ...(config.artwork ?? {}),
+    watermark_custom_rules:
+      config.artwork?.watermark_custom_rules ?? DEFAULT_CUSTOM_WATERMARK_RULES,
   };
 
   const updateArtwork = (patch: Partial<ArtworkConfig>) => {
     onChange({
       ...config,
       artwork: { ...artwork, ...patch },
+    });
+  };
+
+  const customRules = artwork.watermark_custom_rules ?? [];
+
+  const updateCustomRule = (idx: number, patch: Partial<CustomWatermarkRule>) => {
+    const next = customRules.map((rule, i) =>
+      i === idx ? { ...rule, ...patch } : rule,
+    );
+    updateArtwork({ watermark_custom_rules: next });
+  };
+
+  const handleAddCustomRule = () => {
+    const nextColor =
+      WATERMARK_COLOR_SWATCHES[customRules.length % WATERMARK_COLOR_SWATCHES.length] ??
+      '#10B981';
+    updateArtwork({
+      watermark_custom_rules: [
+        ...customRules,
+        { label: '', keywords: [], color: nextColor, enabled: true },
+      ],
+    });
+  };
+
+  const handleRemoveCustomRule = (idx: number) => {
+    updateArtwork({
+      watermark_custom_rules: customRules.filter((_, i) => i !== idx),
     });
   };
 
@@ -296,7 +356,7 @@ export function MediaArtworkSection({
         </Field>
 
         <div className="field-span-2">
-          <Field label="水印徽章类型" hint="勾选命中影片属性时自动叠加到海报角标。">
+          <Field label="内置水印徽章类型" hint="勾选命中影片属性时自动叠加到海报角标。">
             <div className="u-flex u-wrap u-gap-2">
               {WATERMARK_BADGE_PRESETS.map((badge) => {
                 const active = (artwork.watermark_badges ?? []).includes(badge);
@@ -315,10 +375,164 @@ export function MediaArtworkSection({
             </div>
           </Field>
         </div>
+
+        <div className="field-span-2" data-testid="custom-watermark-rules">
+          <Stack gap="2">
+            <InlineRow justify="between" gap="2" wrap>
+              <div>
+                <div className="t-label">自定义水印规则（关键词自动识别）</div>
+                <div className="t-meta">
+                  当文件名、目录名或标签命中关键词时自动叠加对应角标（内置 LTX 规则；纯字母数字关键词按词边界匹配，角标支持 1~12 位 ASCII 字符）。
+                </div>
+              </div>
+              <Button
+                size="xs"
+                variant="secondary"
+                data-testid="add-custom-watermark-btn"
+                onClick={handleAddCustomRule}
+              >
+                <Plus size={13} aria-hidden="true" />
+                添加水印规则
+              </Button>
+            </InlineRow>
+
+            {customRules.length === 0 ? (
+              <div className="kv">
+                <span className="t-meta">
+                  暂无自定义水印规则；可点击右上角添加，例如 LTX、AI、60FPS 等特色资源标识。
+                </span>
+              </div>
+            ) : (
+              <Stack gap="2">
+                {customRules.map((rule, idx) => {
+                  const swatchColor = normalizeHexInput(rule.color);
+                  return (
+                    <div
+                      key={idx}
+                      className="kv u-gap-2"
+                      data-testid={`custom-watermark-rule-${idx}`}
+                    >
+                      <Stack gap="2" className="u-w-full">
+                        <InlineRow gap="2" wrap justify="between">
+                          <InlineRow gap="2" wrap>
+                            <label className="u-inline-flex u-items-center u-gap-1 t-meta">
+                              <input
+                                type="checkbox"
+                                checked={rule.enabled}
+                                aria-label={`启用第 ${idx + 1} 条自定义水印规则`}
+                                onChange={(e) =>
+                                  updateCustomRule(idx, { enabled: e.target.checked })
+                                }
+                              />
+                              启用
+                            </label>
+                            <span
+                              className="mono"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                padding: '2px 8px',
+                                borderRadius: '999px',
+                                fontSize: '11px',
+                                fontWeight: 700,
+                                letterSpacing: '0.04em',
+                                color: '#fff',
+                                backgroundColor: swatchColor,
+                                opacity: rule.enabled ? 1 : 0.45,
+                              }}
+                            >
+                              {rule.label.trim() || 'PREVIEW'}
+                            </span>
+                            <TextInput
+                              mono
+                              style={{ width: '128px' }}
+                              maxLength={12}
+                              value={rule.label}
+                              placeholder="角标，如 LTX"
+                              aria-label={`第 ${idx + 1} 条自定义水印角标`}
+                              onChange={(e) =>
+                                updateCustomRule(idx, {
+                                  label: sanitizeBadgeLabel(e.target.value),
+                                })
+                              }
+                            />
+                            <input
+                              type="color"
+                              value={swatchColor}
+                              aria-label={`第 ${idx + 1} 条自定义水印颜色`}
+                              title="选择角标底色"
+                              style={{
+                                width: '30px',
+                                height: '30px',
+                                padding: '2px',
+                                border: '1px solid var(--border-subtle, #d1d5db)',
+                                borderRadius: '6px',
+                                background: 'transparent',
+                                cursor: 'pointer',
+                              }}
+                              onChange={(e) =>
+                                updateCustomRule(idx, {
+                                  color: e.target.value.toUpperCase(),
+                                })
+                              }
+                            />
+                            <InlineRow gap="1">
+                              {WATERMARK_COLOR_SWATCHES.map((hex) => (
+                                <button
+                                  key={hex}
+                                  type="button"
+                                  aria-label={`选用颜色 ${hex}`}
+                                  title={hex}
+                                  onClick={() => updateCustomRule(idx, { color: hex })}
+                                  style={{
+                                    width: '16px',
+                                    height: '16px',
+                                    borderRadius: '999px',
+                                    border:
+                                      swatchColor === hex
+                                        ? '2px solid currentColor'
+                                        : '1px solid rgba(0,0,0,0.2)',
+                                    backgroundColor: hex,
+                                    cursor: 'pointer',
+                                    padding: 0,
+                                  }}
+                                />
+                              ))}
+                            </InlineRow>
+                          </InlineRow>
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            aria-label={`删除第 ${idx + 1} 条自定义水印规则`}
+                            onClick={() => handleRemoveCustomRule(idx)}
+                          >
+                            <Trash2 size={13} aria-hidden="true" />
+                            删除
+                          </Button>
+                        </InlineRow>
+                        <TagListInput
+                          mono
+                          value={rule.keywords ?? []}
+                          placeholder="触发关键词（逗号分隔），如：LTX, LTX破解"
+                          aria-label={`第 ${idx + 1} 条自定义水印关键词`}
+                          onChange={(keywords) => updateCustomRule(idx, { keywords })}
+                        />
+                      </Stack>
+                    </div>
+                  );
+                })}
+              </Stack>
+            )}
+          </Stack>
+        </div>
       </div>
 
       {onNavigate ? (
         <InlineRow gap="2" wrap className="u-mt-2" data-testid="media-shortcuts">
+          <Button size="xs" variant="secondary" onClick={() => onNavigate('strm', 'sync')}>
+            <Link2 size={13} aria-hidden="true" />
+            STRM 与直链
+          </Button>
           <Button size="xs" variant="secondary" onClick={() => onNavigate('library', 'roots')}>
             <FolderRoot size={13} aria-hidden="true" />
             索引目录

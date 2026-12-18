@@ -1341,3 +1341,62 @@ func TestApplyUpdateDisjointDualSectionSync(t *testing.T) {
 		t.Fatalf("expected APIKey synced across both structs, got tpdb=%q scr=%q", cfg.TPDB.APIKey, scrTPDB.APIKey)
 	}
 }
+
+func TestCustomWatermarkRulesDefaultsNormalizeMatchAndPatch(t *testing.T) {
+	cfg := DefaultConfig()
+	if len(cfg.Artwork.WatermarkCustomRules) != 1 || cfg.Artwork.WatermarkCustomRules[0].Label != "LTX" || !cfg.Artwork.WatermarkCustomRules[0].Enabled {
+		t.Fatalf("expected default enabled LTX rule, got %+v", cfg.Artwork.WatermarkCustomRules)
+	}
+
+	rules := append(cfg.Artwork.WatermarkCustomRules,
+		CustomWatermarkRule{Label: "AI-UP", Keywords: []string{"AI修复", "4K-AI"}, Color: "#8b5cf6", Enabled: true},
+		CustomWatermarkRule{Label: "OFF", Keywords: []string{"LTX"}, Color: "#EF4444", Enabled: false},
+	)
+	if got := MatchCustomWatermarkRules(rules, "489155.com@IPTD-535-LTX.mp4"); !slices.Equal(got, []string{"LTX"}) {
+		t.Fatalf("expected LTX matched on IPTD-535-LTX, got %v", got)
+	}
+	if got := MatchCustomWatermarkRules(rules, "中文LTX破解"); !slices.Equal(got, []string{"LTX"}) {
+		t.Fatalf("expected LTX matched with CJK boundaries, got %v", got)
+	}
+	if got := MatchCustomWatermarkRules(rules, "myLTXfoo.mp4"); len(got) != 0 {
+		t.Fatalf("expected ASCII word boundary to ignore myLTXfoo, got %v", got)
+	}
+	if got := MatchCustomWatermarkRules(rules, "[AI修复] 经典作品"); !slices.Equal(got, []string{"AI-UP"}) {
+		t.Fatalf("expected CJK keyword matched AI-UP, got %v", got)
+	}
+
+	colors := CustomWatermarkColorMap(rules)
+	if colors["LTX"] != "#10B981" || colors["AI-UP"] != "#8B5CF6" {
+		t.Fatalf("unexpected CustomWatermarkColorMap: %+v", colors)
+	}
+
+	// Explicit empty slice via patch must survive Normalize and JSON round-trip.
+	empty := []CustomWatermarkRule{}
+	cfg.ApplyUpdate(AppConfigPatch{
+		Artwork: &ArtworkConfigPatch{
+			WatermarkCustomRules: &empty,
+		},
+	})
+	if cfg.Artwork.WatermarkCustomRules == nil || len(cfg.Artwork.WatermarkCustomRules) != 0 {
+		t.Fatalf("expected explicit empty rules preserved, got %#v", cfg.Artwork.WatermarkCustomRules)
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reloaded AppConfig
+	if err := json.Unmarshal(raw, &reloaded); err != nil {
+		t.Fatal(err)
+	}
+	reloaded.Normalize()
+	if reloaded.Artwork.WatermarkCustomRules == nil || len(reloaded.Artwork.WatermarkCustomRules) != 0 {
+		t.Fatalf("expected empty rules preserved after JSON reload, got %#v", reloaded.Artwork.WatermarkCustomRules)
+	}
+
+	// Legacy JSON without watermark_custom_rules upgrades with default LTX rule.
+	var legacy AppConfig
+	legacy.Normalize()
+	if len(legacy.Artwork.WatermarkCustomRules) != 1 || legacy.Artwork.WatermarkCustomRules[0].Label != "LTX" {
+		t.Fatalf("expected nil custom rules normalized to default LTX, got %+v", legacy.Artwork.WatermarkCustomRules)
+	}
+}

@@ -23,6 +23,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/subtitle"
 	"github.com/Agonie0v0/kurakeep/internal/tpdb"
 	"github.com/Agonie0v0/kurakeep/internal/translator"
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -226,7 +227,7 @@ func buildResourcePlan(
 		plan, err = buildCleanPlan(ctx, entry, files, qualifyingVideos, cfg, cat, advisor, opts, plan)
 	}
 	if err == nil && opts.Article != nil {
-		checkArticlePlan(plan, cat, entry.Name, qualifyingVideos)
+		checkArticlePlan(plan, cat, entry.Name, qualifyingVideos, minBytes)
 	}
 	return plan, err
 }
@@ -400,8 +401,55 @@ func selectKeptVideosAndSubs(
 	return keptVideos, keptVideoIDs, subs
 }
 
-func isKnownJunkFile(f storage.Entry, _ int64) bool {
+var promotionalAdKeywords = []string{
+	"最新网址", "最新網址", "最新位址", "最新地址", "最新域名",
+	"地址发布", "地址發佈", "地址获取", "地址獲取", "位址获取", "位址獲取",
+	"网址发布", "網址發佈", "永久地址", "永久域名", "回家地址",
+	"防迷路", "收藏不迷路", "回家不迷路", "防失联", "防失聯",
+	"发布页", "發佈頁", "导航页", "導航頁", "福利导航", "福利導航",
+	"社区最新", "社區最新", "最新情报", "最新情報", "论坛最新", "論壇最新", "社区公告", "社區公告",
+	"聚合全网", "聚合全網",
+	"信誉保证", "信譽保證", "信誉老台", "信譽老台", "信誉平台", "信譽平台", "服务全球", "服務全球", "全球信誉", "全球信譽",
+	"澳门赌场", "澳門賭場", "澳门新葡京", "澳門新葡京", "威尼斯人", "开云体育", "開雲體育", "体育投注", "體育投注",
+	"美女荷官", "在线发牌", "在線發牌", "真人荷官", "真人视讯", "真人視訊", "棋牌游戏", "棋牌遊戲",
+	"美少女直播", "美女直播", "美女主播", "色情直播", "裸聊直播", "激情直播", "午夜直播", "福利直播", "h直播",
+	"同城约炮", "同城約炮", "免费看片", "免費看片", "手机看片", "手機看片", "永久免费", "永久免費",
+	"扫码下载", "掃碼下載", "扫码进群", "掃碼進群", "下载app", "下載app", "官方app",
+	"联系客服", "聯繫客服", "招代理", "充值送", "首存送", "注册送", "註冊送", "提现秒到", "提現秒到", "免费试玩", "免費試玩",
+	"电报群", "電報群", "telegram群", "tg群", "tg频道", "tg頻道",
+	"宣传视频", "宣傳視頻", "广告视频", "廣告視頻",
+	"sehuatang", "98tang", "色花堂", "草榴", "桃花族",
+}
+
+func isPromotionalAdName(name string) bool {
+	ext := filepathExtLower(name)
+	stem := strings.TrimSuffix(name, ext)
+	normalized := strings.ToLower(norm.NFKC.String(stem))
+	var compact strings.Builder
+	compact.Grow(len(normalized))
+	for _, r := range normalized {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		compact.WriteRune(r)
+	}
+	s := compact.String()
+	if s == "" {
+		return false
+	}
+	for _, kw := range promotionalAdKeywords {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isKnownJunkFile(f storage.Entry, minBytes int64) bool {
 	if f.IsDir {
+		return false
+	}
+	if isAlwaysProtectedFile(f.Name) {
 		return false
 	}
 	base := strings.ToLower(strings.TrimSpace(f.Name))
@@ -410,11 +458,15 @@ func isKnownJunkFile(f storage.Entry, _ int64) bool {
 		return true
 	}
 	switch filepathExtLower(f.Name) {
-	case ".url", ".html", ".htm", ".mht", ".torrent", ".lnk":
+	case ".url", ".html", ".htm", ".mht", ".torrent", ".lnk", ".chm", ".apk":
 		return true
-	default:
-		return false
+	case ".txt":
+		return isPromotionalAdName(f.Name)
 	}
+	if minBytes > 0 && cleaner.IsVideo(f.Name) && f.Size < minBytes && isPromotionalAdName(f.Name) {
+		return true
+	}
+	return false
 }
 
 func isAlwaysProtectedFile(name string) bool {
@@ -450,7 +502,23 @@ func classifyNonKeptFiles(
 		if _, ok := keptIDs[f.ID]; ok {
 			continue
 		}
-		if isArticle || !protectUnknown {
+		if isArticle {
+			if isAlwaysProtectedFile(f.Name) {
+				plan.ProtectedFiles = append(plan.ProtectedFiles, f)
+				continue
+			}
+			if isKnownJunkFile(f, minBytes) {
+				plan.Junk = append(plan.Junk, f)
+				continue
+			}
+			if !protectUnknown && (!cleaner.IsVideo(f.Name) || f.Size < minBytes) {
+				plan.Junk = append(plan.Junk, f)
+				continue
+			}
+			plan.ProtectedFiles = append(plan.ProtectedFiles, f)
+			continue
+		}
+		if !protectUnknown {
 			plan.Junk = append(plan.Junk, f)
 			continue
 		}

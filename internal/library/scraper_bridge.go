@@ -377,7 +377,7 @@ func effectiveArtworkConfig(cfg config.AppConfig, categoryID string) config.Artw
 	return art
 }
 
-func badgesForItem(it *db.MediaItem, configured []string) []string {
+func badgesForItem(it *db.MediaItem, configured []string, customRules []config.CustomWatermarkRule) []string {
 	if it == nil {
 		return nil
 	}
@@ -409,6 +409,20 @@ func badgesForItem(it *db.MediaItem, configured []string) []string {
 	if it.IsUncensored && want("UC") {
 		out = append(out, "UC")
 	}
+	texts := make([]string, 0, 6+len(it.Tags)+len(it.Genres)+len(it.UserTags))
+	for _, s := range []string{it.TargetDir, it.Title, it.OriginalTitle, it.Number, it.OriginalNumber, it.Suffix} {
+		if strings.TrimSpace(s) != "" {
+			texts = append(texts, s)
+		}
+	}
+	texts = append(texts, it.Tags...)
+	texts = append(texts, it.Genres...)
+	texts = append(texts, it.UserTags...)
+	for _, custom := range config.MatchCustomWatermarkRules(customRules, texts...) {
+		if !slices.Contains(out, custom) {
+			out = append(out, custom)
+		}
+	}
 	return out
 }
 
@@ -418,7 +432,8 @@ func artworkOptsForItem(art config.ArtworkConfig, it *db.MediaItem) artwork.Opti
 		Watermark:         art.WatermarkEnabled,
 		WatermarkPosition: art.WatermarkPosition,
 		WatermarkStyle:    art.WatermarkStyle,
-		Badges:            badgesForItem(it, art.WatermarkBadges),
+		Badges:            badgesForItem(it, art.WatermarkBadges, art.WatermarkCustomRules),
+		BadgeColors:       config.CustomWatermarkColorMap(art.WatermarkCustomRules),
 		PreferHD:          art.PreferHDPoster,
 		MaxExtraFanart:    art.MaxExtrafanart,
 	}.Normalize()

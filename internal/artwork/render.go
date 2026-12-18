@@ -37,12 +37,12 @@ func RenderArtwork(posterSrc, fanartSrc image.Image, opts Options) (*Rendered, e
 	pr := PosterCropRect(posterSrc, float64(opts.PosterWidth)/float64(opts.PosterHeight), opts.SmartFaceCrop)
 	poster := scaleCrop(posterSrc, pr, opts.PosterWidth, opts.PosterHeight)
 	if wm {
-		poster = ApplyWatermarks(poster, opts.Badges, opts.WatermarkPosition, opts.WatermarkStyle)
+		poster = ApplyWatermarksWithColors(poster, opts.Badges, opts.WatermarkPosition, opts.WatermarkStyle, opts.BadgeColors)
 	}
 	// thumb / fanart
 	thumb := scaleCrop(fanartSrc, coverRect(fanartSrc.Bounds(), opts.ThumbWidth, opts.ThumbHeight), opts.ThumbWidth, opts.ThumbHeight)
 	if wm {
-		thumb = ApplyWatermarks(thumb, opts.Badges, opts.WatermarkPosition, opts.WatermarkStyle)
+		thumb = ApplyWatermarksWithColors(thumb, opts.Badges, opts.WatermarkPosition, opts.WatermarkStyle, opts.BadgeColors)
 	}
 	fanart := scaleCrop(fanartSrc, coverRect(fanartSrc.Bounds(), opts.FanartWidth, opts.FanartHeight), opts.FanartWidth, opts.FanartHeight)
 

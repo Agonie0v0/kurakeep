@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"image/draw"
 	"math"
+	"strconv"
 	"strings"
 )
 
@@ -21,11 +22,28 @@ var badgeColors = map[string]color.RGBA{
 	"SUB":  {40, 110, 220, 255},
 	"UC":   {210, 40, 40, 255},
 	"LEAK": {200, 30, 150, 255},
+	"LTX":  {16, 185, 129, 255},
 }
 
 var neutralGray = color.RGBA{110, 110, 110, 255}
 
-func parseBadges(names []string) []badge {
+func parseHexColor(raw string) (color.RGBA, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "#")
+	if len(s) == 3 {
+		s = string([]byte{s[0], s[0], s[1], s[1], s[2], s[2]})
+	}
+	if len(s) != 6 {
+		return color.RGBA{}, false
+	}
+	v, err := strconv.ParseUint(s, 16, 32)
+	if err != nil {
+		return color.RGBA{}, false
+	}
+	return color.RGBA{R: uint8(v >> 16), G: uint8(v >> 8), B: uint8(v), A: 255}, true
+}
+
+func parseBadges(names []string, customColors map[string]string) []badge {
 	var out []badge
 	for _, n := range names {
 		n = NormalizeBadge(n)
@@ -33,7 +51,16 @@ func parseBadges(names []string) []badge {
 		if len(t) == 0 {
 			continue
 		}
-		col, ok := badgeColors[n]
+		var col color.RGBA
+		var ok bool
+		if len(customColors) > 0 {
+			if raw, exists := customColors[n]; exists {
+				col, ok = parseHexColor(raw)
+			}
+		}
+		if !ok {
+			col, ok = badgeColors[n]
+		}
 		if !ok {
 			col = neutralGray
 		}
@@ -46,10 +73,15 @@ func parseBadges(names []string) []badge {
 // position: top_left|top_right|bottom_left|bottom_right（未知视为 top_left）；
 // style: pill|ribbon|minimal（未知视为 pill）。多个徽章沿竖直边从该角落堆叠。
 func ApplyWatermarks(img image.Image, badges []string, position, style string) *image.RGBA {
+	return ApplyWatermarksWithColors(img, badges, position, style, nil)
+}
+
+// ApplyWatermarksWithColors 支持通过 customColors（徽章名 -> #RRGGBB）覆盖徽章配色。
+func ApplyWatermarksWithColors(img image.Image, badges []string, position, style string, customColors map[string]string) *image.RGBA {
 	b := img.Bounds()
 	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	draw.Draw(dst, dst.Bounds(), img, b.Min, draw.Src)
-	specs := parseBadges(badges)
+	specs := parseBadges(badges, customColors)
 	if len(specs) == 0 || dst.Bounds().Empty() {
 		return dst
 	}

@@ -206,8 +206,14 @@ func (e *Engine) executeIngestWithCover(
 				cat = synthesizeFallbackCategory(plan.MediaType, cfg)
 			}
 			primaryName := ""
-			if len(plan.Moves) > 0 {
-				primaryName = plan.Moves[0].TargetName
+			sourceFileNames := make([]string, 0, len(plan.Moves))
+			for i, mv := range plan.Moves {
+				if i == 0 {
+					primaryName = mv.TargetName
+				}
+				if mv.Source.Name != "" {
+					sourceFileNames = append(sourceFileNames, mv.Source.Name)
+				}
 			}
 			jobState := scrapeJobState{
 				HistoryID:        hist.ID,
@@ -217,6 +223,8 @@ func (e *Engine) executeIngestWithCover(
 				PrimaryFileID:    execRes.PrimaryFileID,
 				PrimaryVideoName: primaryName,
 				OriginalName:     originalName,
+				SourcePath:       hist.SourcePath,
+				SourceFileNames:  sourceFileNames,
 				CategoryID:       plan.MediaType,
 				Number:           plan.Number,
 				Suffix:           plan.Suffix,

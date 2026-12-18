@@ -544,6 +544,9 @@ export function SettingsPage({
                   <Button size="sm" onClick={() => onNavigate('scraper', 'media')}>
                     输出与水印
                   </Button>
+                  <Button size="sm" onClick={() => onNavigate('strm', 'sync')}>
+                    STRM 与直链
+                  </Button>
                   <Button size="sm" onClick={() => onNavigate('maintenance', 'replacement')}>
                     智能洗版
                   </Button>

@@ -33,13 +33,10 @@ func articleIncomplete(entry storage.Entry, files []storage.Entry) bool {
 }
 
 // A download may contain multiple works. Restrict automatic scrape to a single
-// title or a complete set of parts, and never treat small videos as junk.
+// title or a complete set of parts. Small (< MinVideoMB) clips alongside a
+// qualifying main video (e.g. BT promo/ad clips) are classified during junk/protected
+// file handling instead of blocking the whole item into review.
 func articlePlanRisk(cat config.CategoryConfig, cfg config.AppConfig, files, videos []storage.Entry) string {
-	for _, f := range files {
-		if !f.IsDir && cleaner.IsVideo(f.Name) && f.Size < int64(cfg.Engine.MinVideoMB)<<20 {
-			return "Article 包含低于体积门槛的视频，请核对后整理"
-		}
-	}
 	if cat.Pipeline != config.PipelineScrape {
 		return ""
 	}
@@ -106,9 +103,9 @@ func articleTPDBRisk(plan *resourcePlan, entryName string, videos []storage.Entr
 	return ""
 }
 
-func checkArticlePlan(plan *resourcePlan, cat config.CategoryConfig, entryName string, videos []storage.Entry) {
-	for _, f := range plan.Junk {
-		if cleaner.IsVideo(f.Name) {
+func checkArticlePlan(plan *resourcePlan, cat config.CategoryConfig, entryName string, videos []storage.Entry, minBytes int64) {
+	for _, f := range plan.ProtectedFiles {
+		if cleaner.IsVideo(f.Name) && f.Size >= minBytes {
 			plan.Reason = "Article 包含多部视频，请拆分或选择只归档"
 			break
 		}
@@ -116,9 +113,8 @@ func checkArticlePlan(plan *resourcePlan, cat config.CategoryConfig, entryName s
 			plan.Reason = "Article 存在未配对字幕，请核对后整理"
 		}
 	}
-	// Article attachments (archives, artwork, NFOs) belong to the user. The
-	// live empty-directory check will retain any nonempty source directory.
-	plan.Junk = nil
+	// Article attachments (archives, artwork, NFOs, unknown non-ad files) are preserved in
+	// ProtectedFiles by classifyNonKeptFiles; only unambiguous ad/OS junk stays in plan.Junk.
 	if plan.Reason == "" && cat.Pipeline == config.PipelineScrape {
 		switch {
 		case plan.Movie == nil:
@@ -136,6 +132,7 @@ func checkArticlePlan(plan *resourcePlan, cat config.CategoryConfig, entryName s
 		// An incomplete plan must never qualify for direct approval from the inbox.
 		plan.NeedsReview = true
 		plan.Moves = nil
+		plan.Junk = nil
 		plan.TargetDir, plan.RelDir = "", ""
 		plan.MediaType = ""
 		plan.Movie = nil

@@ -7,7 +7,6 @@ import type {
   MaintenanceTabId,
   NavPage,
   RegisterDirtyGuard,
-  StrmSyncProgress,
 } from '../types/api';
 import { BackfillView } from './library/BackfillView';
 import { DeadlinksTab } from './governance/DeadlinksTab';
@@ -15,7 +14,6 @@ import { DuplicatesTab } from './governance/DuplicatesTab';
 import { EmbyTab } from './governance/EmbyTab';
 import { ReplacementTab } from './governance/ReplacementTab';
 import { RewashTab } from './governance/RewashTab';
-import { StrmSyncTab } from './governance/StrmSyncTab';
 import '../styles/media-library.css';
 import '../styles/stitch-media-sandbox.css';
 import '../styles/stitch-ingest.css';
@@ -30,7 +28,6 @@ export interface GovernancePageProps {
   subTab?: string;
   onTabChange?: (tab: MaintenanceTabId) => void;
   registerDirtyGuard?: RegisterDirtyGuard;
-  liveStrmProgress?: StrmSyncProgress | null;
   counts?: {
     dupCount?: number;
     deadlinkCount?: number;
@@ -86,7 +83,6 @@ export function GovernancePage({
   subTab,
   onTabChange,
   registerDirtyGuard,
-  liveStrmProgress,
   counts,
   onNavigate,
   onOpenLibraryMissing,
@@ -165,7 +161,6 @@ export function GovernancePage({
             badge: cleanupBadge > 0 ? cleanupBadge : undefined,
           },
           { id: 'rewash', label: '二次洗版' },
-          { id: 'strm', label: 'STRM 同步' },
           { id: 'emby', label: 'Emby 同步', badge: counts?.embyPendingCount },
         ]}
       />
@@ -232,10 +227,6 @@ export function GovernancePage({
       ) : null}
 
       {currentTab === 'rewash' ? <RewashTab /> : null}
-
-      {currentTab === 'strm' ? (
-        <StrmSyncTab onNavigate={onNavigate} liveProgress={liveStrmProgress} />
-      ) : null}
 
       {currentTab === 'emby' ? (
         <EmbyTab

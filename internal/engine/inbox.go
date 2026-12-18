@@ -1372,8 +1372,17 @@ func (e *Engine) planTargetReview(
 	if plan.NoVideo {
 		return nil, plan, entry, errors.New("未找到大于最小体积的视频文件")
 	}
-	if articleOrigin {
-		plan.Junk = nil
+	if articleOrigin && article == nil && len(plan.Junk) > 0 {
+		minBytes := int64(max(0, cfg.Engine.MinVideoMB)) * 1024 * 1024
+		filtered := plan.Junk[:0]
+		for _, jf := range plan.Junk {
+			if jf.IsDir || isAlwaysProtectedFile(jf.Name) || (cleaner.IsVideo(jf.Name) && jf.Size >= minBytes) {
+				plan.ProtectedFiles = append(plan.ProtectedFiles, jf)
+				continue
+			}
+			filtered = append(filtered, jf)
+		}
+		plan.Junk = filtered
 	}
 
 	if !plan.NeedsReview && strings.TrimSpace(plan.MediaType) != "" && plan.OrganizeMode != config.OrganizeModeInplace {

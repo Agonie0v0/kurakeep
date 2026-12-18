@@ -38,6 +38,8 @@ type scrapeJobState struct {
 	PrimaryFileID    string              `json:"primary_file_id,omitempty"`
 	PrimaryVideoName string              `json:"primary_video_name,omitempty"`
 	OriginalName     string              `json:"original_name,omitempty"`
+	SourcePath       string              `json:"source_path,omitempty"`
+	SourceFileNames  []string            `json:"source_file_names,omitempty"`
 	CategoryID       string              `json:"category_id,omitempty"`
 	Number           string              `json:"number,omitempty"`
 	Suffix           string              `json:"suffix,omitempty"`
@@ -430,7 +432,16 @@ func (e *Engine) persistReviewSnapshot(ctx context.Context, runID int64, sourceK
 	return e.saveOrganizePlanSnapshot(ctx, runID, sourceKey, status, in, false)
 }
 
-func collectArtworkBadges(parsed jav.ParseResult, q cleaner.QualityInfo, hasSub bool, movie *metadata.Movie, rawName string, allowed []string) []string {
+func collectArtworkBadges(
+	parsed jav.ParseResult,
+	q cleaner.QualityInfo,
+	hasSub bool,
+	movie *metadata.Movie,
+	rawName string,
+	extraTexts []string,
+	allowed []string,
+	customRules []config.CustomWatermarkRule,
+) []string {
 	var detected []string
 	add := func(b string) {
 		if !slices.Contains(detected, b) {
@@ -461,6 +472,11 @@ func collectArtworkBadges(parsed jav.ParseResult, q cleaner.QualityInfo, hasSub 
 	if strings.Contains(upper, "LEAK") || strings.Contains(rawName, "流出") {
 		add("LEAK")
 	}
+	matchTexts := make([]string, 0, 2+len(extraTexts))
+	if rawName != "" {
+		matchTexts = append(matchTexts, rawName)
+	}
+	matchTexts = append(matchTexts, extraTexts...)
 	if movie != nil {
 		for _, tag := range append(append([]string(nil), movie.Tags...), movie.Genres...) {
 			ut := strings.ToUpper(tag)
@@ -470,20 +486,28 @@ func collectArtworkBadges(parsed jav.ParseResult, q cleaner.QualityInfo, hasSub 
 			if strings.Contains(ut, "LEAK") || strings.Contains(tag, "流出") {
 				add("LEAK")
 			}
+			matchTexts = append(matchTexts, tag)
 		}
 	}
 
+	var out []string
 	if len(allowed) == 0 {
-		return detected
+		out = append(out, detected...)
+	} else {
+		allowedSet := make(map[string]bool, len(allowed))
+		for _, a := range allowed {
+			allowedSet[strings.ToUpper(strings.TrimSpace(a))] = true
+		}
+		out = make([]string, 0, len(detected))
+		for _, b := range detected {
+			if allowedSet[b] {
+				out = append(out, b)
+			}
+		}
 	}
-	allowedSet := make(map[string]bool, len(allowed))
-	for _, a := range allowed {
-		allowedSet[strings.ToUpper(strings.TrimSpace(a))] = true
-	}
-	out := make([]string, 0, len(detected))
-	for _, b := range detected {
-		if allowedSet[b] {
-			out = append(out, b)
+	for _, custom := range config.MatchCustomWatermarkRules(customRules, matchTexts...) {
+		if !slices.Contains(out, custom) {
+			out = append(out, custom)
 		}
 	}
 	return out
@@ -899,13 +923,25 @@ func (e *Engine) executeScrapeAssetDelivery(
 		if dlErr != nil {
 			recordFailure("artwork", dlErr)
 		} else if posterImg != nil || fanartImg != nil {
-			badges := collectArtworkBadges(st.Parsed, st.Quality, hasSub, st.Movie, st.OriginalName, cfg.Artwork.WatermarkBadges)
+			extraTexts := make([]string, 0, 3+len(st.SourceFileNames))
+			if st.SourcePath != "" {
+				extraTexts = append(extraTexts, st.SourcePath)
+			}
+			if st.PrimaryVideoName != "" {
+				extraTexts = append(extraTexts, st.PrimaryVideoName)
+			}
+			if st.TargetDir != "" {
+				extraTexts = append(extraTexts, st.TargetDir)
+			}
+			extraTexts = append(extraTexts, st.SourceFileNames...)
+			badges := collectArtworkBadges(st.Parsed, st.Quality, hasSub, st.Movie, st.OriginalName, extraTexts, cfg.Artwork.WatermarkBadges, cfg.Artwork.WatermarkCustomRules)
 			rendered, rErr := artwork.RenderArtwork(posterImg, fanartImg, artwork.Options{
 				SmartFaceCrop:     cfg.Artwork.SmartFaceCrop,
 				Watermark:         watermarkEnabled,
 				WatermarkPosition: cfg.Artwork.WatermarkPosition,
 				WatermarkStyle:    cfg.Artwork.WatermarkStyle,
 				Badges:            badges,
+				BadgeColors:       config.CustomWatermarkColorMap(cfg.Artwork.WatermarkCustomRules),
 				PreferHD:          cfg.Artwork.PreferHDPoster,
 				MaxExtraFanart:    cfg.Artwork.MaxExtrafanart,
 			})
@@ -1643,7 +1679,18 @@ func (e *Engine) validateOrganizePlanSnapshot(
 		return nil, err
 	}
 	if artMatch.inSubtree || article != nil {
-		snap.Junk = nil
+		minBytes := int64(max(0, cfg.Engine.MinVideoMB)) * 1024 * 1024
+		filtered := snap.Junk[:0]
+		for _, jf := range snap.Junk {
+			if jf.IsDir || isAlwaysProtectedFile(jf.Name) || (cleaner.IsVideo(jf.Name) && jf.Size >= minBytes) {
+				continue
+			}
+			if cfg.Engine.ProtectUnknownFiles && !isKnownJunkFile(jf, minBytes) {
+				continue
+			}
+			filtered = append(filtered, jf)
+		}
+		snap.Junk = filtered
 		entry := storage.Entry{ID: snap.SourceID, Name: snap.SourceName, IsDir: snap.IsDir}
 		inboxID := firstNonEmpty(snap.SourceParentID, artMatch.categoryID)
 		item := inboxWorkItem{entry: entry, inboxRef: snap.SourceDir, inboxID: inboxID, article: article}

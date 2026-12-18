@@ -192,8 +192,10 @@ export function InboxPreviewPanel({
   const actors = (movie?.actors ?? []).filter(Boolean);
   const studio = (movie?.maker || movie?.label || '').trim();
   const totalSize = norm.files.reduce((sum, f) => sum + (f.size ?? 0), 0);
-  const targetFiles =
-    norm.previewFiles.length > 0 ? norm.previewFiles : norm.files.map((f) => f.name);
+  const hasOrganizePlan = norm.previewFiles.length > 0;
+  const targetFiles = hasOrganizePlan
+    ? norm.previewFiles
+    : norm.files.map((f) => f.name);
   const conf = computeReviewConfidence(review);
 
   const selectedProviders = draft.providers ?? [];
@@ -826,7 +828,7 @@ export function InboxPreviewPanel({
           >
             <span className="u-inline-flex u-items-center u-gap-1 u-accent">
               <CheckCircle2 size={14} aria-hidden="true" />
-              保留 {filesMeta.videos.length} 视频
+              {hasOrganizePlan ? '保留' : '源目录'} {filesMeta.videos.length} 视频
               {filesMeta.subtitles.length > 0 ? ` · ${filesMeta.subtitles.length} 字幕` : ''}
               {filesMeta.attachments.length > 0 ? ` · ${filesMeta.attachments.length} 附件` : ''}
               {totalSize > 0 ? ` (${formatBytes(totalSize)})` : ''}
@@ -852,7 +854,9 @@ export function InboxPreviewPanel({
                 清理冗余 {norm.deletedFiles.length} 项
               </span>
             ) : (
-              <span className="t-meta">无冗余文件</span>
+              <span className="t-meta">
+                {hasOrganizePlan ? '无冗余文件' : '尚未生成整理计划'}
+              </span>
             )}
             <button
               type="button"
@@ -868,7 +872,9 @@ export function InboxPreviewPanel({
           <div className="stitch-file-buckets" data-testid="review-file-buckets">
             <div className="stitch-file-bucket">
               <span className="t-label u-accent">
-                保留视频 / 字幕 / 附件 ({targetFiles.length})
+                {hasOrganizePlan
+                  ? `保留视频 / 字幕 / 附件 (${targetFiles.length})`
+                  : `源目录全部文件 (${targetFiles.length}，尚未生成整理计划)`}
               </span>
               <ul className="stitch-file-list">
                 {filesMeta.videos.map((f) => (

@@ -468,7 +468,7 @@ func (s *Service) ManualCropPoster(ctx context.Context, itemID int64, x, y, w, h
 	thumbJPEG := thumbRendered.ThumbJPEG
 	if opts.Watermark && len(opts.Badges) > 0 {
 		if dec, derr := decodeArtworkImage(posterJPEG); derr == nil {
-			wm := artwork.ApplyWatermarks(dec, opts.Badges, opts.WatermarkPosition, opts.WatermarkStyle)
+			wm := artwork.ApplyWatermarksWithColors(dec, opts.Badges, opts.WatermarkPosition, opts.WatermarkStyle, opts.BadgeColors)
 			if re, rerr := encodeArtworkJPEG(wm, opts.JPEGQuality); rerr == nil {
 				posterJPEG = re
 			}
@@ -530,7 +530,7 @@ func (s *Service) ApplyWatermarks(ctx context.Context, itemID int64, badges []st
 	defer ic.close()
 	art := effectiveArtworkConfig(ic.cfg, ic.item.CategoryID)
 	if len(badges) == 0 {
-		badges = badgesForItem(ic.item, art.WatermarkBadges)
+		badges = badgesForItem(ic.item, art.WatermarkBadges, art.WatermarkCustomRules)
 	}
 	if len(badges) == 0 {
 		return nil, fmt.Errorf("%w: no watermark badges provided or matched", ErrInvalidArgument)
@@ -551,7 +551,7 @@ func (s *Service) ApplyWatermarks(ctx context.Context, itemID int64, badges []st
 		return nil, err
 	}
 	opts := artworkOptsForItem(art, ic.item)
-	wmPoster := artwork.ApplyWatermarks(posterImg, badges, pos, style)
+	wmPoster := artwork.ApplyWatermarksWithColors(posterImg, badges, pos, style, opts.BadgeColors)
 	posterJPEG, err := encodeArtworkJPEG(wmPoster, opts.JPEGQuality)
 	if err != nil {
 		return nil, err
@@ -574,7 +574,7 @@ func (s *Service) ApplyWatermarks(ctx context.Context, itemID int64, badges []st
 
 	if thumbBytes, _, terr := s.GetArtworkBytes(ctx, itemID, "thumb"); terr == nil {
 		if thumbImg, derr := decodeArtworkImage(thumbBytes); derr == nil {
-			wmThumb := artwork.ApplyWatermarks(thumbImg, badges, pos, style)
+			wmThumb := artwork.ApplyWatermarksWithColors(thumbImg, badges, pos, style, opts.BadgeColors)
 			if thumbJPEG, eerr := encodeArtworkJPEG(wmThumb, opts.JPEGQuality); eerr == nil {
 				delT, warnsT, fErr := s.deliverFile(ctx, ic, art, "thumb.jpg", thumbJPEG, config.OverwriteReplace)
 				out.Delivered = append(out.Delivered, delT...)

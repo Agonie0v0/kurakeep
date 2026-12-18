@@ -90,6 +90,7 @@ export type NavSectionId =
   | 'offline'
   | 'library'
   | 'actors'
+  | 'strm'
   | 'maintenance'
   | 'explorer'
   | 'rules'
@@ -101,7 +102,8 @@ export type CanonicalNavPage = NavSectionId;
 export type ScraperTabId = 'search' | 'sources' | 'translate' | 'media' | 'openapi';
 export type OrganizeTabId = 'run' | 'inbox' | 'routes' | 'schedule' | 'article' | 'runs';
 export type LibraryTabId = 'posters' | 'roots' | 'emby' | 'history';
-export type MaintenanceTabId = 'backfill' | 'replacement' | 'cleanup' | 'rewash' | 'strm' | 'emby';
+export type StrmTabId = 'sync' | 'config';
+export type MaintenanceTabId = 'backfill' | 'replacement' | 'cleanup' | 'rewash' | 'emby';
 export type RulesTabId = 'sandbox' | 'words' | 'learning' | 'blacklist' | 'replay';
 export type OpsTabId = 'logs' | 'runs' | 'health' | 'backup';
 export type SettingsTabId =
@@ -129,6 +131,7 @@ export type NavSubTab =
   | ScraperTabId
   | OrganizeTabId
   | LibraryTabId
+  | StrmTabId
   | MaintenanceTabId
   | RulesTabId
   | OpsTabId
@@ -1097,6 +1100,13 @@ export interface TranslatorConfigPatch {
   glossary?: Record<string, string>;
 }
 
+export interface CustomWatermarkRule {
+  label: string;
+  keywords: string[];
+  color?: string;
+  enabled: boolean;
+}
+
 export interface ArtworkConfig {
   enabled: boolean;
   mode: CoverMode;
@@ -1115,6 +1125,7 @@ export interface ArtworkConfig {
   watermark_position: WatermarkPosition;
   watermark_style: WatermarkStyle;
   watermark_badges: string[];
+  watermark_custom_rules?: CustomWatermarkRule[];
 }
 
 export interface SubtitleConfig {

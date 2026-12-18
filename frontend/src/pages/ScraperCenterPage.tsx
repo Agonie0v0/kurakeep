@@ -21,7 +21,6 @@ import type {
   AppConfigPatch,
   NavPage,
   PublicAppConfig,
-  PublicStrmConfig,
   RegisterDirtyGuard,
   ScraperTabId,
   SystemVersionInfo,
@@ -30,15 +29,11 @@ import { ScraperSearchLab } from './ScraperLabPage';
 import { Divider } from './settings/fields';
 import {
   DEFAULT_ARTWORK_CONFIG,
-  DEFAULT_STRM_CONFIG,
   DEFAULT_SUBTITLE_CONFIG,
   MediaAiSection,
   MediaArtworkSection,
   MediaCoverSection,
   MediaSubtitleSection,
-  StrmSection,
-  buildStrmDraftPatch,
-  normalizeStrmConfig,
   parseCapturePercents,
 } from './settings/MediaSection';
 import { DEFAULT_OPENAPI_CONFIG, OpenApiSection } from './settings/OpenApiSection';
@@ -84,7 +79,7 @@ const EMPTY_SCRAPER_SECRETS: ScraperSecrets = {
 
 type ScraperCenterPatch = Pick<
   AppConfigPatch,
-  'scraper' | 'tpdb' | 'translator' | 'artwork' | 'subtitle' | 'cover' | 'ai' | 'openapi' | 'strm'
+  'scraper' | 'tpdb' | 'translator' | 'artwork' | 'subtitle' | 'cover' | 'ai' | 'openapi'
 >;
 
 function normalizeScraperConfig(rawCfg: PublicAppConfig): PublicAppConfig {
@@ -115,6 +110,8 @@ function normalizeScraperConfig(rawCfg: PublicAppConfig): PublicAppConfig {
     artwork: {
       ...DEFAULT_ARTWORK_CONFIG,
       ...(rawCfg.artwork ?? {}),
+      watermark_custom_rules:
+        rawCfg.artwork?.watermark_custom_rules ?? DEFAULT_ARTWORK_CONFIG.watermark_custom_rules,
     },
     subtitle: {
       ...DEFAULT_SUBTITLE_CONFIG,
@@ -124,7 +121,6 @@ function normalizeScraperConfig(rawCfg: PublicAppConfig): PublicAppConfig {
       ...DEFAULT_OPENAPI_CONFIG,
       ...(rawCfg.openapi ?? {}),
     },
-    strm: normalizeStrmConfig(rawCfg.strm ?? DEFAULT_STRM_CONFIG),
   };
 }
 
@@ -148,6 +144,8 @@ function buildCenterPatchSnapshot(
   const artworkCfg = {
     ...DEFAULT_ARTWORK_CONFIG,
     ...(config.artwork ?? {}),
+    watermark_custom_rules:
+      config.artwork?.watermark_custom_rules ?? DEFAULT_ARTWORK_CONFIG.watermark_custom_rules,
   };
   const subtitleCfg = {
     ...DEFAULT_SUBTITLE_CONFIG,
@@ -203,7 +201,6 @@ function buildCenterPatchSnapshot(
       ...config.cover,
       capture_percents: parseCapturePercents(capturePercentsText),
     },
-    strm: buildStrmDraftPatch(normalizeStrmConfig(config.strm)),
   };
 
   if (secrets.tpdbApiKey.trim() && patch.tpdb) {
@@ -235,7 +232,6 @@ function diffScraperCenterPatch(
     'cover',
     'ai',
     'openapi',
-    'strm',
   ] as const) {
     const updated = patch[section];
     if (updated) {
@@ -306,26 +302,6 @@ export function ScraperCenterPage({
   const handleDiscard = () => {
     if (!baselineConfig) return;
     applyConfigSnapshot(baselineConfig);
-  };
-
-  const handleStrmSecretRotated = (nextStrm: PublicStrmConfig) => {
-    const mergeSecretMeta = (
-      prev: PublicAppConfig | null,
-    ): PublicAppConfig | null => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        strm: {
-          ...normalizeStrmConfig(prev.strm),
-          sign_secret_set: nextStrm.sign_secret_set,
-          sign_secret_masked: nextStrm.sign_secret_masked,
-        },
-      };
-    };
-    setConfig(mergeSecretMeta);
-    setBaselineConfig(mergeSecretMeta);
-    notifyConfigUpdated('scraper-center');
-    void refreshDiagnosticsCache();
   };
 
   const handleSave = async () => {
@@ -603,14 +579,6 @@ export function ScraperCenterPage({
                 </Panel>
               </div>
             </div>
-            <Panel>
-              <StrmSection
-                config={config}
-                onChange={setConfig}
-                onNavigate={onNavigate}
-                onStrmSecretRotated={handleStrmSecretRotated}
-              />
-            </Panel>
           </Stack>
         ) : (
           renderPlaceholder()
