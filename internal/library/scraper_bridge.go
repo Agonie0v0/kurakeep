@@ -433,7 +433,11 @@ func artworkDeliveryMode(cfg config.AppConfig, ic *itemContext, art config.Artwo
 		// For indexed local roots whose target_dir lives directly on the local filesystem,
 		// delivering via cloud mode writes directly into target_dir (through LocalClient.ReplaceFile).
 		if mode == "" || mode == config.ArtworkModeLocalStrm {
-			if strings.TrimSpace(cfg.Cover.LocalStrmRoot) == "" {
+			effRoot := cfg.Cover.LocalStrmRoot
+			if cfg.Strm.Enabled {
+				effRoot = cfg.EffectiveStrmOutputRoot()
+			}
+			if strings.TrimSpace(effRoot) == "" {
 				return config.ArtworkModeCloud
 			}
 		}
@@ -456,9 +460,14 @@ func (s *Service) deliverFile(
 		return nil, nil, fmt.Errorf("cover service not configured")
 	}
 	mode := artworkDeliveryMode(ic.cfg, ic, art)
-	metaRoot := firstNonEmpty(art.MetadataRoot, ic.cfg.Cover.LocalStrmRoot)
+	localRoot, localRelDir := resolveLibraryLocalStrm(ic.cfg, ic.item.CategoryID, ic.item.TargetDir, ic.relDir)
+	metaRoot := firstNonEmpty(art.MetadataRoot, localRoot)
+	deliveryRelDir := ic.relDir
+	if ic.cfg.Strm.Enabled && (mode == config.ArtworkModeLocalStrm || mode == config.ArtworkModeBoth || (mode == config.ArtworkModeMetadataDir && strings.TrimSpace(art.MetadataRoot) == "")) {
+		deliveryRelDir = localRelDir
+	}
 	pacer := storage.NewPacerFromConfig(ic.cfg.Engine, false, nil)
-	return s.cover.DeliverArtifact(ctx, ic.cfg.Cover.LocalStrmRoot, metaRoot, mode, ic.relDir, ic.item.TargetDirID, relFile, data, overwrite, ic.client, pacer)
+	return s.cover.DeliverArtifact(ctx, localRoot, metaRoot, mode, deliveryRelDir, ic.item.TargetDirID, relFile, data, overwrite, ic.client, pacer)
 }
 
 func (s *Service) saveArtworkCache(itemID int64, posterJPEG, fanartJPEG []byte) string {

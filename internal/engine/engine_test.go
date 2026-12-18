@@ -39,6 +39,7 @@ type mockNode struct {
 	isDir    bool
 	size     int64
 	mtime    int64
+	pickCode string
 }
 
 type mockStorage struct {
@@ -94,6 +95,10 @@ func (m *mockStorage) addDir(parentID, name string, mtime int64) string {
 }
 
 func (m *mockStorage) addFile(parentID, name string, size, mtime int64) string {
+	return m.addFileWithPickCode(parentID, name, size, mtime, "")
+}
+
+func (m *mockStorage) addFileWithPickCode(parentID, name string, size, mtime int64, pickCode string) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.seq++
@@ -101,7 +106,7 @@ func (m *mockStorage) addFile(parentID, name string, size, mtime int64) string {
 	if m.backend == config.BackendCD2 {
 		id = joinCD2ChildPath(parentID, name)
 	}
-	m.nodes[id] = &mockNode{id: id, parentID: parentID, name: name, isDir: false, size: size, mtime: mtime}
+	m.nodes[id] = &mockNode{id: id, parentID: parentID, name: name, isDir: false, size: size, mtime: mtime, pickCode: pickCode}
 	return id
 }
 
@@ -223,11 +228,12 @@ func (m *mockStorage) ListDir(ctx context.Context, dirID string) ([]storage.Entr
 	for _, n := range m.nodes {
 		if n.parentID == dirID {
 			out = append(out, storage.Entry{
-				ID:    n.id,
-				Name:  n.name,
-				IsDir: n.isDir,
-				Size:  n.size,
-				Mtime: n.mtime,
+				ID:       n.id,
+				Name:     n.name,
+				IsDir:    n.isDir,
+				Size:     n.size,
+				Mtime:    n.mtime,
+				PickCode: n.pickCode,
 			})
 		}
 	}

@@ -35,6 +35,7 @@ type MoveEntry struct {
 	DestDir         string `json:"dest_dir"`                      // destination directory path
 	DestDirID       string `json:"dest_dir_id,omitempty"`         // destination directory ID
 	MovedID         string `json:"moved_id"`                      // file ID after move
+	PickCode        string `json:"pick_code,omitempty"`           // 115 pick_code (or backend file key)
 	Size            int64  `json:"size,omitempty"`
 	Mtime           int64  `json:"mtime,omitempty"`
 	Fingerprint     string `json:"fingerprint,omitempty"`
@@ -69,6 +70,7 @@ type InstalledFile struct {
 	Name        string `json:"name"`
 	Path        string `json:"path"`
 	FileID      string `json:"file_id"`
+	PickCode    string `json:"pick_code,omitempty"`
 	Size        int64  `json:"size"`
 	Mtime       int64  `json:"mtime,omitempty"`
 	Fingerprint string `json:"fingerprint,omitempty"`
@@ -331,6 +333,7 @@ func (s *Service) Execute(ctx context.Context, plan *Plan, mediaItemID int64) (*
 				DestDir:         targetDir,
 				DestDirID:       targetDirID,
 				MovedID:         srcID,
+				PickCode:        idInfo.PickCode,
 				Size:            idInfo.Size,
 				Mtime:           idInfo.Mtime,
 				Fingerprint:     idInfo.Fingerprint,
@@ -625,6 +628,7 @@ func (s *Service) moveFileWithIdentity(ctx context.Context, kind, action, fromPa
 		DestDir:         destDirPath,
 		DestDirID:       destDirID,
 		MovedID:         movedID,
+		PickCode:        idInfo.PickCode,
 		Size:            idInfo.Size,
 		Mtime:           idInfo.Mtime,
 		Fingerprint:     idInfo.Fingerprint,
@@ -636,6 +640,7 @@ func (s *Service) verifyExecuteSteps(ctx context.Context, plan *Plan, recycleSte
 	addExpected := func(f VideoFile) {
 		id := fileIdentity{
 			ID:          f.FileID,
+			PickCode:    f.PickCode,
 			Size:        f.Size,
 			Mtime:       f.Mtime,
 			Fingerprint: f.Fingerprint,
@@ -672,7 +677,7 @@ func (s *Service) verifyExecuteSteps(ctx context.Context, plan *Plan, recycleSte
 		if !ok {
 			return fileIdentity{}, fmt.Errorf("执行前校验失败，文件不存在或ID已失效: %s", st.FromPath)
 		}
-		expSize, expMtime, expFP := st.Size, st.Mtime, st.Fingerprint
+		expSize, expMtime, expFP, expPickCode := st.Size, st.Mtime, st.Fingerprint, st.PickCode
 		if vf, found := expectedByKey[pathKey(st.FromPath)]; found {
 			if vf.Size > 0 {
 				expSize = vf.Size
@@ -683,6 +688,9 @@ func (s *Service) verifyExecuteSteps(ctx context.Context, plan *Plan, recycleSte
 			if vf.Fingerprint != "" {
 				expFP = vf.Fingerprint
 			}
+			if vf.PickCode != "" {
+				expPickCode = vf.PickCode
+			}
 		} else if vf, found := expectedByKey["id:"+st.FileID]; found {
 			if vf.Size > 0 {
 				expSize = vf.Size
@@ -692,6 +700,9 @@ func (s *Service) verifyExecuteSteps(ctx context.Context, plan *Plan, recycleSte
 			}
 			if vf.Fingerprint != "" {
 				expFP = vf.Fingerprint
+			}
+			if vf.PickCode != "" {
+				expPickCode = vf.PickCode
 			}
 		}
 		if isExistingAsset {
@@ -719,6 +730,7 @@ func (s *Service) verifyExecuteSteps(ctx context.Context, plan *Plan, recycleSte
 		}
 		return fileIdentity{
 			ID:          ent.ID,
+			PickCode:    firstNonEmpty(ent.PickCode, expPickCode),
 			Size:        ent.Size,
 			Mtime:       ent.Mtime,
 			Fingerprint: liveFP,
@@ -816,6 +828,7 @@ func (s *Service) verifyRestoreEntries(ctx context.Context, installMoves, recycl
 		}
 		verifiedInstalls[i] = fileIdentity{
 			ID:          ent.ID,
+			PickCode:    firstNonEmpty(ent.PickCode, m.PickCode),
 			Size:        ent.Size,
 			Mtime:       ent.Mtime,
 			Fingerprint: liveFP,
@@ -844,6 +857,7 @@ func (s *Service) verifyRestoreEntries(ctx context.Context, installMoves, recycl
 		}
 		verifiedRecycles[i] = fileIdentity{
 			ID:          ent.ID,
+			PickCode:    firstNonEmpty(ent.PickCode, m.PickCode),
 			Size:        ent.Size,
 			Mtime:       ent.Mtime,
 			Fingerprint: liveFP,

@@ -260,7 +260,13 @@ func writeRouteError(w http.ResponseWriter, r *http.Request, status int, code, m
 	writeError(w, status, msg)
 }
 
-func (s *Server) requireOpenAPIAuth(requiredScope string) func(http.Handler) http.Handler {
+func (s *Server) requireOpenAPIAuth(requiredScopes ...string) func(http.Handler) http.Handler {
+	cleanScopes := make([]string, 0, len(requiredScopes))
+	for _, sc := range requiredScopes {
+		if t := strings.ToLower(strings.TrimSpace(sc)); t != "" {
+			cleanScopes = append(cleanScopes, t)
+		}
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if isMetadataScrapeRoute(r) {
@@ -287,9 +293,18 @@ func (s *Server) requireOpenAPIAuth(requiredScope string) func(http.Handler) htt
 				return
 			}
 
-			if !hasAPIKeyScope(key.Scopes, requiredScope) {
-				writeRouteError(w, r, http.StatusForbidden, "unauthorized", "API Key 缺少所需权限 scope: "+requiredScope)
-				return
+			if len(cleanScopes) > 0 {
+				allowedScope := false
+				for _, reqScope := range cleanScopes {
+					if hasAPIKeyScope(key.Scopes, reqScope) {
+						allowedScope = true
+						break
+					}
+				}
+				if !allowedScope {
+					writeRouteError(w, r, http.StatusForbidden, "unauthorized", "API Key 缺少所需权限 scope: "+strings.Join(cleanScopes, " 或 "))
+					return
+				}
 			}
 
 			if allowed, retryAfter := s.allowOpenAPIRequest(key, cfg); !allowed {

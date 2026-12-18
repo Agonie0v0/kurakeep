@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronRight, FolderOpen, TestTube2, Workflow } from 'lucide-react';
+import { ChevronRight, FolderOpen, QrCode, TestTube2, Workflow } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, InlineRow, Segmented } from '../../components/ui';
 import { api } from '../../lib/api';
@@ -11,6 +11,7 @@ import type {
   StorageTestResponse,
 } from '../../types/api';
 import { CategorySection, type PickDirHandler } from './CategorySection';
+import { P115QRLoginModal } from './P115QRLoginModal';
 import {
   Block,
   CLEAR_SECRET_SENTINEL,
@@ -92,6 +93,7 @@ export interface StorageSectionProps {
   onChange: (next: PublicAppConfig) => void;
   onCd2TokenChange: (val: string) => void;
   onCookies115Change: (val: string) => void;
+  onP115QRSuccess?: (switchedBackend: boolean) => Promise<void> | void;
   onPickDir?: PickDirHandler;
   onArticle: () => void;
   onOpenRoutes?: () => void;
@@ -104,6 +106,7 @@ export function StorageSection({
   onChange,
   onCd2TokenChange,
   onCookies115Change,
+  onP115QRSuccess,
   onArticle,
   onOpenRoutes,
 }: StorageSectionProps) {
@@ -111,6 +114,7 @@ export function StorageSection({
   const [testingStorage, setTestingStorage] = useState(false);
   const [storageResult, setStorageResult] =
     useState<StorageTestResponse | null>(null);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
   const testSequence = useRef(0);
   useEffect(() => {
     testSequence.current += 1;
@@ -254,20 +258,31 @@ export function StorageSection({
                   />
                 }
               >
-                <TextArea
-                  id="cfg-115-cookies"
-                  rows={3}
-                  mono
-                  value={cookies115Input === CLEAR_SECRET_SENTINEL ? '' : cookies115Input}
-                  onChange={(e) => onCookies115Change(e.target.value)}
-                  placeholder={
-                    cookies115Input === CLEAR_SECRET_SENTINEL
-                      ? '保存后清空 Cookie，输入新值可替换'
-                      : config.cookies_115_set
-                        ? '留空保持不变'
-                        : 'UID=...; CID=...; SEID=...; KID=...'
-                  }
-                />
+                <InlineRow gap="2" align="start" wrap className="u-w-full">
+                  <TextArea
+                    id="cfg-115-cookies"
+                    rows={3}
+                    mono
+                    className="u-flex-wrap-item"
+                    value={cookies115Input === CLEAR_SECRET_SENTINEL ? '' : cookies115Input}
+                    onChange={(e) => onCookies115Change(e.target.value)}
+                    placeholder={
+                      cookies115Input === CLEAR_SECRET_SENTINEL
+                        ? '保存后清空 Cookie，输入新值可替换'
+                        : config.cookies_115_set
+                          ? '留空保持不变'
+                          : 'UID=...; CID=...; SEID=...; KID=...'
+                    }
+                  />
+                  <Button
+                    size="sm"
+                    data-testid="p115-qr-login-btn"
+                    onClick={() => setQrModalOpen(true)}
+                  >
+                    <QrCode size={14} aria-hidden="true" />
+                    扫码登录获取 Cookie
+                  </Button>
+                </InlineRow>
               </Field>
             </div>
           )}
@@ -293,6 +308,17 @@ export function StorageSection({
         config={config}
         onOpenRoutes={onOpenRoutes ?? onArticle}
         onArticle={onArticle}
+      />
+
+      <P115QRLoginModal
+        open={qrModalOpen}
+        currentBackend={config.backend}
+        onClose={() => setQrModalOpen(false)}
+        onConfirmed={async (switchedBackend) => {
+          onCookies115Change('');
+          await onP115QRSuccess?.(switchedBackend);
+          setQrModalOpen(false);
+        }}
       />
     </>
   );

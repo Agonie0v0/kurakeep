@@ -115,10 +115,11 @@ func (s *Service) Config() config.ReplacementConfig { return s.cfg }
 
 // VideoFile is one video file of a version.
 type VideoFile struct {
-	Path          string `json:"path"`                    // storage path ("/lib/ABC-123/ABC-123.mp4")
-	FileID        string `json:"file_id,omitempty"`       // storage ID; defaults to Path (path-ID backends)
+	Path          string `json:"path"`                      // storage path ("/lib/ABC-123/ABC-123.mp4")
+	FileID        string `json:"file_id,omitempty"`         // storage ID; defaults to Path (path-ID backends)
 	StorageFileID string `json:"storage_file_id,omitempty"` // explicit storage file ID (mirrors FileID)
-	ParentDirID   string `json:"parent_dir_id,omitempty"` // direct parent directory ID
+	PickCode      string `json:"pick_code,omitempty"`       // 115 pick_code (or backend file key)
+	ParentDirID   string `json:"parent_dir_id,omitempty"`   // direct parent directory ID
 	TargetName    string `json:"target_name,omitempty"`   // target filename after install rename
 	Size          int64  `json:"size"`
 	Mtime         int64  `json:"mtime,omitempty"`
@@ -195,6 +196,7 @@ type Step struct {
 	FromPath      string `json:"from_path"`
 	FileID        string `json:"file_id"`
 	StorageFileID string `json:"storage_file_id,omitempty"`
+	PickCode      string `json:"pick_code,omitempty"`
 	ParentDirID   string `json:"parent_dir_id,omitempty"`
 	Size          int64  `json:"size,omitempty"`
 	Mtime         int64  `json:"mtime,omitempty"`
@@ -887,6 +889,7 @@ func relChildPath(base, target string) (string, bool) {
 
 type fileIdentity struct {
 	ID          string
+	PickCode    string
 	Size        int64
 	Mtime       int64
 	Fingerprint string
@@ -1206,6 +1209,7 @@ func buildSteps(existing, incoming Version, assetIDs map[string]fileIdentity) []
 			FromPath:      f.Path,
 			FileID:        f.FileID,
 			StorageFileID: firstNonEmpty(f.StorageFileID, f.FileID),
+			PickCode:      f.PickCode,
 			ParentDirID:   parentID,
 			Size:          f.Size,
 			Mtime:         f.Mtime,
@@ -1261,7 +1265,7 @@ func buildSteps(existing, incoming Version, assetIDs map[string]fileIdentity) []
 			Fingerprint:   id.Fingerprint,
 		})
 	}
-	install := func(kind, p, fileID, parentDirID, targetName string, size, mtime int64, fp string) {
+	install := func(kind, p, fileID, pickCode, parentDirID, targetName string, size, mtime int64, fp string) {
 		sameDir := pathKey(path.Dir(p)) == pathKey(existing.Dir)
 		if !sameDir && parentDirID != "" && existing.DirID != "" && parentDirID == existing.DirID {
 			sameDir = true
@@ -1275,6 +1279,7 @@ func buildSteps(existing, incoming Version, assetIDs map[string]fileIdentity) []
 				FromPath:      p,
 				FileID:        fileID,
 				StorageFileID: fileID,
+				PickCode:      pickCode,
 				ParentDirID:   parentDirID,
 				Size:          size,
 				Mtime:         mtime,
@@ -1291,6 +1296,7 @@ func buildSteps(existing, incoming Version, assetIDs map[string]fileIdentity) []
 			FromPath:      p,
 			FileID:        fileID,
 			StorageFileID: fileID,
+			PickCode:      pickCode,
 			ParentDirID:   parentDirID,
 			Size:          size,
 			Mtime:         mtime,
@@ -1300,14 +1306,14 @@ func buildSteps(existing, incoming Version, assetIDs map[string]fileIdentity) []
 		})
 	}
 	for _, f := range incoming.Files {
-		install(KindVideo, f.Path, f.FileID, firstNonEmpty(f.ParentDirID, incoming.DirID), f.TargetName, f.Size, f.Mtime, f.Fingerprint)
+		install(KindVideo, f.Path, f.FileID, f.PickCode, firstNonEmpty(f.ParentDirID, incoming.DirID), f.TargetName, f.Size, f.Mtime, f.Fingerprint)
 	}
 	for _, a := range incoming.Assets {
 		if existingAssets[pathKey(a)] {
 			continue // shared, already listed as keep
 		}
 		id := assetIDs[pathKey(a)]
-		install(KindAsset, a, incoming.assetID(a), firstNonEmpty(incoming.assetParentDirID(a), incoming.DirID), incoming.assetTargetName(a), id.Size, id.Mtime, id.Fingerprint)
+		install(KindAsset, a, incoming.assetID(a), "", firstNonEmpty(incoming.assetParentDirID(a), incoming.DirID), incoming.assetTargetName(a), id.Size, id.Mtime, id.Fingerprint)
 	}
 	return steps
 }

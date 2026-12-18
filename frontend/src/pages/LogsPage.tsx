@@ -84,7 +84,8 @@ export function LogsPage({
         !diagnostics.ffmpeg.ok ||
         (diagnostics.scraper?.enabled && !diagnostics.scraper.ok) ||
         (diagnostics.emby?.enabled && diagnostics.emby.configured && !diagnostics.emby.ok) ||
-        (diagnostics.tpdb?.enabled && diagnostics.tpdb.configured && !diagnostics.tpdb.ok)),
+        (diagnostics.tpdb?.enabled && diagnostics.tpdb.configured && !diagnostics.tpdb.ok) ||
+        (diagnostics.strm?.enabled && !diagnostics.strm.ok)),
   );
 
   const headerMeta = (

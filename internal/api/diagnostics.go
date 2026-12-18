@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/notify"
 	"github.com/Agonie0v0/kurakeep/internal/scraper"
+	"github.com/Agonie0v0/kurakeep/internal/strm"
 	"github.com/Agonie0v0/kurakeep/internal/tpdb"
 )
 
@@ -108,6 +110,15 @@ type diagTPDB struct {
 	Message    string `json:"message"`
 }
 
+type diagStrm struct {
+	Enabled    bool   `json:"enabled"`
+	OK         bool   `json:"ok"`
+	Status     string `json:"status"`
+	OutputRoot string `json:"output_root"`
+	Writable   bool   `json:"writable"`
+	Message    string `json:"message"`
+}
+
 type diagnosticsResponse struct {
 	CheckedAt        int64                        `json:"checked_at"`
 	Cached           bool                         `json:"cached"`
@@ -125,6 +136,7 @@ type diagnosticsResponse struct {
 	Scheduler        diagScheduler                `json:"scheduler"`
 	Notify           *diagNotify                  `json:"notify,omitempty"`
 	Emby             *diagEmby                    `json:"emby,omitempty"`
+	Strm             *diagStrm                    `json:"strm,omitempty"`
 }
 
 func cloneDiagnosticsResponse(in diagnosticsResponse) diagnosticsResponse {
@@ -149,6 +161,10 @@ func cloneDiagnosticsResponse(in diagnosticsResponse) diagnosticsResponse {
 	if in.Emby != nil {
 		e := *in.Emby
 		out.Emby = &e
+	}
+	if in.Strm != nil {
+		st := *in.Strm
+		out.Strm = &st
 	}
 	return out
 }
@@ -250,6 +266,12 @@ func diagnosticsConfigFingerprint(cfg config.AppConfig) string {
 	writeInt("eng_poll", cfg.Engine.PollSeconds)
 	writeBool("eng_dry", cfg.Engine.DryRun)
 	writeInt("eng_diag_ttl", cfg.Engine.DiagnosticsCacheMin)
+
+	writeBool("strm_en", cfg.Strm.Enabled)
+	write("strm_root", cfg.EffectiveStrmOutputRoot())
+	write("strm_mount", cfg.Cover.LocalMountPrefix)
+	write("strm_mode", cfg.Strm.ContentMode)
+	write("strm_play", cfg.Strm.PlaybackMode)
 
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -382,6 +404,58 @@ func (s *Server) populateStaticDiagnostics(ctx context.Context, cfg config.AppCo
 	if st.LastRunAt != nil {
 		res.Scheduler.LastRunAt = *st.LastRunAt
 	}
+	res.Strm = checkDiagStrm(cfg)
+}
+
+func checkDiagStrm(cfg config.AppConfig) *diagStrm {
+	if !cfg.Strm.Enabled {
+		return nil
+	}
+	d := &diagStrm{
+		Enabled:    true,
+		OutputRoot: strings.TrimSpace(cfg.EffectiveStrmOutputRoot()),
+	}
+	root, err := strm.ResolveOutputRoot(cfg)
+	if err != nil {
+		d.OK = false
+		d.Status = "error"
+		d.Message = err.Error()
+		return d
+	}
+	d.OutputRoot = root
+	writable, errMsg := probeDirectoryWritable(root)
+	d.Writable = writable
+	if !writable {
+		d.OK = false
+		d.Status = "error"
+		d.Message = errMsg
+		return d
+	}
+	d.OK = true
+	d.Status = "ok"
+	d.Message = "STRM 输出目录存在且可写"
+	return d
+}
+
+func probeDirectoryWritable(dir string) (bool, string) {
+	info, err := os.Stat(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, "STRM 输出目录不存在: " + dir
+		}
+		return false, "访问 STRM 输出目录失败: " + err.Error()
+	}
+	if !info.IsDir() {
+		return false, "STRM 输出路径不是目录: " + dir
+	}
+	f, err := os.CreateTemp(dir, ".kurakeep_write_probe_*")
+	if err != nil {
+		return false, "STRM 输出目录不可写: " + err.Error()
+	}
+	probeName := f.Name()
+	_ = f.Close()
+	_ = os.Remove(probeName)
+	return true, ""
 }
 
 func (s *Server) buildOfflineDiagnosticsSkeleton(ctx context.Context, cfg config.AppConfig, ttlSec int) diagnosticsResponse {

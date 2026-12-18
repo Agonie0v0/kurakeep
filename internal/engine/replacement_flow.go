@@ -228,6 +228,7 @@ func (e *Engine) buildExistingReplacementVersion(ctx context.Context, mi *db.Med
 				Path:          f.FilePath,
 				FileID:        f.StorageFileID,
 				StorageFileID: f.StorageFileID,
+				PickCode:      f.PickCode,
 				ParentDirID:   targetDirID,
 				Size:          f.Size,
 				Mtime:         f.Mtime,
@@ -288,6 +289,7 @@ func buildIncomingReplacementVersion(unitItem inboxWorkItem, plan *resourcePlan,
 				Path:          fp,
 				FileID:        m.Source.ID,
 				StorageFileID: m.Source.ID,
+				PickCode:      m.Source.PickCode,
 				ParentDirID:   parentID,
 				TargetName:    targetName,
 				Size:          m.Source.Size,
@@ -438,7 +440,7 @@ func (e *Engine) insertReplacementHistory(ctx context.Context, in replacementHis
 }
 
 // Populate identity only on the row created by this ingest in the current store.
-func (e *Engine) enrichIngestedMediaIdentity(ctx context.Context, cfg config.AppConfig, client storage.Client, hist *db.HistoryItem, actions []db.RunAction) {
+func (e *Engine) enrichIngestedMediaIdentity(ctx context.Context, cfg config.AppConfig, client storage.Client, hist *db.HistoryItem, actions []db.RunAction, moves []fileMovePlan) {
 	if e == nil || e.db == nil || hist == nil || hist.DryRun || hist.ID <= 0 {
 		return
 	}
@@ -453,6 +455,19 @@ func (e *Engine) enrichIngestedMediaIdentity(ctx context.Context, cfg config.App
 	files, fErr := e.db.ListMediaFiles(ctx, itemID)
 	if fErr != nil || len(files) == 0 {
 		return
+	}
+	pickByTargetName := make(map[string]string, len(moves))
+	for _, m := range moves {
+		if pc := strings.TrimSpace(m.Source.PickCode); pc != "" {
+			if tn := strings.TrimSpace(m.TargetName); tn != "" {
+				pickByTargetName[strings.ToLower(tn)] = pc
+			}
+			if sn := strings.TrimSpace(m.Source.Name); sn != "" {
+				if _, exists := pickByTargetName[strings.ToLower(sn)]; !exists {
+					pickByTargetName[strings.ToLower(sn)] = pc
+				}
+			}
+		}
 	}
 	verified := make(map[string]fileIdentity, len(actions))
 	for _, act := range actions {
@@ -482,6 +497,10 @@ func (e *Engine) enrichIngestedMediaIdentity(ctx context.Context, cfg config.App
 			}
 		}
 		changed := false
+		if pc := pickByTargetName[strings.ToLower(strings.TrimSpace(f.FileName))]; pc != "" && f.PickCode != pc {
+			f.PickCode = pc
+			changed = true
+		}
 		if !ok && strings.TrimSpace(hist.TargetDirID) != "" {
 			if !dirListed {
 				if entries, lErr := client.ListDir(ctx, hist.TargetDirID); lErr == nil {
@@ -493,6 +512,10 @@ func (e *Engine) enrichIngestedMediaIdentity(ctx context.Context, cfg config.App
 				if !ent.IsDir && strings.EqualFold(ent.Name, f.FileName) {
 					if ent.ID != "" && f.StorageFileID != ent.ID {
 						f.StorageFileID = ent.ID
+						changed = true
+					}
+					if ent.PickCode != "" && f.PickCode != ent.PickCode {
+						f.PickCode = ent.PickCode
 						changed = true
 					}
 					if ent.Size > 0 && f.Size == 0 {
@@ -654,6 +677,9 @@ func (e *Engine) tryAutoReplaceOnIngest(
 			Number:       plan.Number,
 			Suffix:       plan.Suffix,
 		}, mi, replRes)
+		if !dryRun && cfg.Strm.Enabled && cfg.Strm.SyncOnLifecycle {
+			e.syncStrmAfterReplacementExecute(ctx, cfg, client, plan.MediaType, existing.Dir, replRes)
+		}
 		if !dryRun && hist != nil && hist.ID > 0 {
 			e.scheduleEmbyPostIngest(cfg, []db.HistoryItem{*hist})
 		}
@@ -762,6 +788,9 @@ func (e *Engine) executeReplacementSnapshot(
 		if err := cleanup.execute(ctx, client, pacer, snap.SourceID, reserved, true, "清理洗版垃圾文件: "); err != nil {
 			return nil, err
 		}
+	}
+	if cfg.Strm.Enabled && cfg.Strm.SyncOnLifecycle {
+		e.syncStrmAfterReplacementExecute(ctx, cfg, client, firstNonEmpty(snap.CategoryID, mi.CategoryID), mi.TargetDir, res)
 	}
 	msg := ""
 	if res != nil && res.Record != nil {

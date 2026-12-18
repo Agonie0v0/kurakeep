@@ -130,6 +130,19 @@ function buildProbes(d: DiagnosticsResponse): Probe[] {
       }
     : null;
 
+  const strmProbe: Probe | null = d.strm
+    ? {
+        key: 'strm',
+        label: '原生 STRM',
+        badge: !d.strm.enabled ? '未启用' : d.strm.ok ? '就绪' : '异常',
+        tone: !d.strm.enabled ? '' : d.strm.ok ? 'b-ok' : 'b-danger',
+        meta: join(d.strm.output_root, d.strm.message),
+        actionRoute: 'maintenance',
+        actionTab: 'strm',
+        actionLabel: 'STRM 同步',
+      }
+    : null;
+
   const storageLabel =
     d.storage.backend === 'local'
       ? '本地存储'
@@ -205,6 +218,7 @@ function buildProbes(d: DiagnosticsResponse): Probe[] {
     },
     notifyProbe,
     embyProbe,
+    ...(strmProbe ? [strmProbe] : []),
     {
       key: 'scheduler',
       label: '定时整理',

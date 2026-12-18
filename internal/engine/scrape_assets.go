@@ -577,7 +577,11 @@ func effectiveArtifactRoots(cfg config.AppConfig) (localStrmRoot, metadataRoot, 
 	if mode == "" {
 		mode = config.ArtworkModeLocalStrm
 	}
-	localStrmRoot = strings.TrimSpace(cfg.Cover.LocalStrmRoot)
+	if cfg.Strm.Enabled {
+		localStrmRoot = strings.TrimSpace(cfg.EffectiveStrmOutputRoot())
+	} else {
+		localStrmRoot = strings.TrimSpace(cfg.Cover.LocalStrmRoot)
+	}
 	metadataRoot = strings.TrimSpace(cfg.Artwork.MetadataRoot)
 	if localStrmRoot == "" && mode != config.ArtworkModeMetadataDir {
 		localStrmRoot = metadataRoot
@@ -780,6 +784,10 @@ func (e *Engine) executeScrapeAssetDelivery(
 	}
 	artEnabled, nfoEnabled, watermarkEnabled, extraEnabled, trailerEnabled, onlineSubEnabled := scrapeCategoryArtworkFlags(cfg, cat)
 	localStrmRoot, metadataRoot, mode, overwrite := effectiveArtifactRoots(cfg)
+	deliveryRelDir := st.RelDir
+	if cfg.Strm.Enabled && (mode == config.ArtworkModeLocalStrm || mode == config.ArtworkModeBoth || (mode == config.ArtworkModeMetadataDir && strings.TrimSpace(cfg.Artwork.MetadataRoot) == "")) {
+		deliveryRelDir = resolveEngineLocalStrmRelDir(cfg, st.CategoryID, st.TargetDir, st.RelDir)
+	}
 	dl := e.effectiveArtworkDownloader(cfg)
 
 	var (
@@ -804,7 +812,7 @@ func (e *Engine) executeScrapeAssetDelivery(
 		if len(data) == 0 {
 			return nil, true, nil
 		}
-		d, warns, fErr := e.coverSvc.DeliverArtifact(ctx, localStrmRoot, metadataRoot, mode, st.RelDir, st.TargetDirID, relPath, data, overwrite, client, pacer)
+		d, warns, fErr := e.coverSvc.DeliverArtifact(ctx, localStrmRoot, metadataRoot, mode, deliveryRelDir, st.TargetDirID, relPath, data, overwrite, client, pacer)
 		for _, w := range warns {
 			e.logf("WARN", "artwork", runID, "%s: %s", st.RelDir, w)
 		}
@@ -1061,7 +1069,7 @@ func (e *Engine) executeScrapeAssetDelivery(
 	if fatalErr == nil && nfoEnabled && (st.Movie != nil || st.Number != "") && !st.CompletedSteps["nfo"] {
 		dateAdded := e.nowFn().Format("2006-01-02")
 		doc := movieToNFODoc(st.Movie, st.Number, dateAdded, st.HasPoster, st.HasThumb, st.HasFanart, st.ExtraFanarts, st.TrailerFile)
-		existingXML := readExistingMovieNFOBytes(ctx, localStrmRoot, metadataRoot, mode, st.RelDir, st.TargetDirID, client, downloadOptsFromConfig(cfg))
+		existingXML := readExistingMovieNFOBytes(ctx, localStrmRoot, metadataRoot, mode, deliveryRelDir, st.TargetDirID, client, downloadOptsFromConfig(cfg))
 		var locked []string
 		if st.Movie != nil {
 			locked = st.Movie.LockedFields
@@ -1110,7 +1118,7 @@ func (e *Engine) executeScrapeAssetDelivery(
 	if posterIdx >= 0 && hist.CoverFile != "" {
 		syncedArts[posterIdx].CacheFile = hist.CoverFile
 	}
-	e.syncIngestedMediaCatalog(ctx, cfg, client, hist, st.RelDir, st.Movie, string(nfoBytes), hasSub, localStrmRoot, metadataRoot, syncedArts)
+	e.syncIngestedMediaCatalog(ctx, cfg, client, hist, deliveryRelDir, st.Movie, string(nfoBytes), hasSub, localStrmRoot, metadataRoot, syncedArts)
 
 	if job != nil && e.db != nil && job.ID > 0 {
 		st.HistoryID = hist.ID

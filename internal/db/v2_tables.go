@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS media_files (
 	file_name TEXT NOT NULL DEFAULT '',
 	file_path TEXT NOT NULL DEFAULT '',
 	storage_file_id TEXT NOT NULL DEFAULT '',
+	pick_code TEXT NOT NULL DEFAULT '',
 	size INTEGER NOT NULL DEFAULT 0,
 	mtime INTEGER NOT NULL DEFAULT 0,
 	part INTEGER NOT NULL DEFAULT 0,
@@ -306,6 +307,7 @@ func (d *DB) initV2Tables(ctx context.Context) error {
 		{"media_items", "scan_revision", "INTEGER NOT NULL DEFAULT 0"},
 		{"media_items", "revision", "INTEGER NOT NULL DEFAULT 0"},
 		{"media_files", "mtime", "INTEGER NOT NULL DEFAULT 0"},
+		{"media_files", "pick_code", "TEXT NOT NULL DEFAULT ''"},
 		{"media_assets", "mtime", "INTEGER NOT NULL DEFAULT 0"},
 		{"media_assets", "fingerprint", "TEXT NOT NULL DEFAULT ''"},
 	}

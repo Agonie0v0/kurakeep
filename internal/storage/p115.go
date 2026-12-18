@@ -8,22 +8,31 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/deadblue/elevengo"
 	llapi "github.com/deadblue/elevengo/lowlevel/api"
+	llclient "github.com/deadblue/elevengo/lowlevel/client"
 	eerrors "github.com/deadblue/elevengo/lowlevel/errors"
+	lltypes "github.com/deadblue/elevengo/lowlevel/types"
 	"github.com/deadblue/elevengo/option"
 )
 
 const (
 	p115DefaultOpTimeout = 30 * time.Second
 	p115BatchMoveChunk   = 100
+	p115PickCodeCacheMax = 4096
 )
 
-var _ ExplorerMover = (*P115Client)(nil)
+var (
+	_ ExplorerMover     = (*P115Client)(nil)
+	_ DirectURLResolver = (*P115Client)(nil)
+)
 
 // Parse115Cookie parses UID, CID, SEID, and optional KID from a 115 cookie string.
 func Parse115Cookie(raw string) (*elevengo.Credential, error) {
@@ -93,7 +102,12 @@ func NewP115Client(cookie string, opts ...*option.AgentOptions) (*P115Client, er
 }
 
 func newP115Client(cred *elevengo.Credential, gate *p115Gate, opts ...*option.AgentOptions) *P115Client {
-	c := &P115Client{cred: cred, uploadSlot: make(chan struct{}, 1)}
+	c := &P115Client{
+		cred:           cred,
+		uploadSlot:     make(chan struct{}, 1),
+		directURLCache: NewDirectURLCache(),
+		pickCodeCache:  make(map[string]string),
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			c.opts = *opt
@@ -216,7 +230,15 @@ func (c *P115Client) ListDir(ctx context.Context, dirID string) ([]Entry, error)
 				id = f.CategoryId
 			}
 			mtime := parse115Stamp(f.UpdatedTime, f.ModifiedTime)
-			entries = append(entries, Entry{ID: id, Name: f.Name, IsDir: isDir, Size: f.Size.Int64(), Mtime: mtime})
+			entries = append(entries, Entry{
+				ID:       id,
+				Name:     f.Name,
+				IsDir:    isDir,
+				Size:     f.Size.Int64(),
+				Mtime:    mtime,
+				PickCode: strings.TrimSpace(f.PickCode),
+				Sha1:     strings.TrimSpace(f.Sha1),
+			})
 		}
 		if len(entries) >= spec.Result.Count {
 			return entries, nil
@@ -716,11 +738,13 @@ func (c *P115Client) StatObject(ctx context.Context, id string) (Entry, string, 
 		hash = "sha1:" + sha1Hex
 	}
 	return Entry{
-		ID:    entryID,
-		Name:  f.Name,
-		IsDir: isDir,
-		Size:  f.Size.Int64(),
-		Mtime: parse115Stamp(f.UpdatedTime, f.ModifiedTime),
+		ID:       entryID,
+		Name:     f.Name,
+		IsDir:    isDir,
+		Size:     f.Size.Int64(),
+		Mtime:    parse115Stamp(f.UpdatedTime, f.ModifiedTime),
+		PickCode: strings.TrimSpace(f.PickCode),
+		Sha1:     strings.TrimSpace(f.Sha1),
 	}, parentID, hash, nil
 }
 
@@ -855,4 +879,291 @@ func (c *P115Client) ReplaceFile(ctx context.Context, parentDirID, fileName stri
 		return ReplaceResult{}, &StopRunError{Message: "115 客户端未初始化"}
 	}
 	return ReplaceFile(ctx, c, c, parentDirID, fileName, data, policy, pacer)
+}
+
+// DirectURLCacheStats returns hit/miss counters and cached entry count for this 115 client.
+func (c *P115Client) DirectURLCacheStats() DirectURLCacheStats {
+	if c == nil || c.directURLCache == nil {
+		return DirectURLCacheStats{}
+	}
+	return c.directURLCache.Stats()
+}
+
+// CacheStats returns direct URL cache hits, misses, and current entry count for this 115 client.
+func (c *P115Client) CacheStats() (hits, misses int64, size int) {
+	stats := c.DirectURLCacheStats()
+	return stats.Hits, stats.Misses, stats.Size
+}
+
+// ResetDirectURLCache clears cached direct URLs and fileID-to-pickCode mappings for this 115 client.
+func (c *P115Client) ResetDirectURLCache() {
+	if c == nil {
+		return
+	}
+	if c.directURLCache != nil {
+		c.directURLCache.Reset()
+	}
+	c.pickCodeMu.Lock()
+	clear(c.pickCodeCache)
+	c.pickCodeOrder = nil
+	c.pickCodeMu.Unlock()
+}
+
+// ResolveDirectURL resolves a cached, UA-scoped 115 direct download URL without invoking DownloadCreateTicket.
+func (c *P115Client) ResolveDirectURL(ctx context.Context, req DirectURLRequest) (*DirectURLResult, error) {
+	if err := checkContextCanceled(ctx); err != nil {
+		return nil, err
+	}
+	if c == nil || c.cred == nil {
+		return nil, &StopRunError{Message: "115 客户端未初始化"}
+	}
+	if c.directURLCache == nil {
+		c.directURLCache = NewDirectURLCache()
+	}
+
+	fileID := strings.TrimSpace(req.FileID)
+	pickCode := strings.TrimSpace(req.PickCode)
+	ua := strings.TrimSpace(req.UserAgent)
+
+	if pickCode == "" && fileID == "" {
+		return nil, errors.New("115 解析直链需要 FileID 或 PickCode")
+	}
+
+	if pickCode == "" && fileID != "" {
+		if cachedPC, ok := c.getCachedPickCode(fileID); ok {
+			pickCode = cachedPC
+		} else {
+			resolvedPC, err := c.lookupPickCode(ctx, fileID)
+			if err != nil {
+				return nil, err
+			}
+			pickCode = resolvedPC
+		}
+	} else if pickCode != "" && fileID != "" {
+		c.setCachedPickCode(fileID, pickCode)
+	}
+
+	cacheKey := DirectURLCacheKey{
+		Backend:   "115",
+		Scope:     c.StorageInstanceID(),
+		Key:       firstNonEmptyStr(pickCode, fileID),
+		UserAgent: ua,
+	}
+
+	return c.directURLCache.Resolve(ctx, cacheKey, func(loadCtx context.Context) (*DirectURLResult, error) {
+		callCtx := loadCtx
+		if ua != "" {
+			callCtx = WithP115UserAgent(loadCtx, ua)
+		}
+		res, err := runP115WithContext(callCtx, c, func() (*DirectURLResult, error) {
+			var dlResult lltypes.DownloadResult
+			var err error
+			if c.downloadSpecFn != nil {
+				dlResult, err = c.downloadSpecFn(c.http.ctx, pickCode)
+			} else {
+				spec := (&llapi.DownloadSpec{}).Init(pickCode)
+				err = c.agent.LowlevelClient().CallApi(spec, c.http.ctx)
+				dlResult = spec.Result
+			}
+			if err != nil {
+				return nil, err
+			}
+			var llc llclient.Client
+			if c.agent != nil {
+				llc = c.agent.LowlevelClient()
+			}
+			return buildP115DirectURLResult(dlResult, pickCode, ua, llc)
+		})
+		if err != nil {
+			return nil, sanitizeP115DirectURLError(err)
+		}
+		return res, nil
+	})
+}
+
+func (c *P115Client) getCachedPickCode(fileID string) (string, bool) {
+	if c == nil || fileID == "" {
+		return "", false
+	}
+	c.pickCodeMu.RLock()
+	pc, ok := c.pickCodeCache[fileID]
+	c.pickCodeMu.RUnlock()
+	return pc, ok && pc != ""
+}
+
+func (c *P115Client) setCachedPickCode(fileID, pickCode string) {
+	if c == nil || fileID == "" || pickCode == "" {
+		return
+	}
+	c.pickCodeMu.Lock()
+	defer c.pickCodeMu.Unlock()
+	if c.pickCodeCache == nil {
+		c.pickCodeCache = make(map[string]string)
+	}
+	if _, exists := c.pickCodeCache[fileID]; !exists {
+		for len(c.pickCodeCache) >= p115PickCodeCacheMax && len(c.pickCodeOrder) > 0 {
+			oldest := c.pickCodeOrder[0]
+			c.pickCodeOrder = c.pickCodeOrder[1:]
+			delete(c.pickCodeCache, oldest)
+		}
+		c.pickCodeOrder = append(c.pickCodeOrder, fileID)
+	}
+	c.pickCodeCache[fileID] = pickCode
+}
+
+func (c *P115Client) lookupPickCode(ctx context.Context, fileID string) (string, error) {
+	f, err := runP115WithContext(ctx, c, func() (elevengo.File, error) {
+		if c.fileGetFn != nil {
+			return c.fileGetFn(c.http.ctx, fileID)
+		}
+		var out elevengo.File
+		err := c.agent.FileGet(fileID, &out)
+		return out, err
+	})
+	if err != nil {
+		return "", wrapCloudOpError("115 获取文件属性失败: "+fileID, sanitizeP115ErrorCause(err))
+	}
+	pc := strings.TrimSpace(f.PickCode)
+	if pc == "" {
+		return "", fmt.Errorf("115 文件缺少 PickCode: %s", fileID)
+	}
+	c.setCachedPickCode(fileID, pc)
+	return pc, nil
+}
+
+func buildP115DirectURLResult(
+	dlResult lltypes.DownloadResult,
+	pickCode string,
+	reqUA string,
+	llc llclient.Client,
+) (*DirectURLResult, error) {
+	if len(dlResult) == 0 {
+		return nil, eerrors.ErrDownloadEmpty
+	}
+	var chosen *lltypes.DownloadInfo
+	for _, info := range dlResult {
+		if info != nil {
+			chosen = info
+			break
+		}
+	}
+	if chosen == nil {
+		return nil, eerrors.ErrDownloadEmpty
+	}
+	if size, _ := chosen.FileSize.Int64(); size == 0 {
+		return nil, eerrors.ErrDownloadDirectory
+	}
+	dlURL := strings.TrimSpace(chosen.Url.Url)
+	if dlURL == "" {
+		return nil, eerrors.ErrDownloadEmpty
+	}
+
+	effectiveUA := strings.TrimSpace(reqUA)
+	if effectiveUA == "" && llc != nil {
+		effectiveUA = strings.TrimSpace(llc.GetUserAgent())
+	}
+
+	headers := make(map[string]string, 2)
+	if effectiveUA != "" {
+		headers["User-Agent"] = effectiveUA
+	}
+	if llc != nil {
+		if cookieStr := formatCookieHeader(llc.ExportCookies(dlURL)); cookieStr != "" {
+			headers["Cookie"] = cookieStr
+		}
+	}
+
+	resolvedPC := strings.TrimSpace(chosen.PickCode)
+	if resolvedPC == "" {
+		resolvedPC = pickCode
+	}
+
+	return &DirectURLResult{
+		URL:      dlURL,
+		Headers:  headers,
+		PickCode: resolvedPC,
+	}, nil
+}
+
+func formatCookieHeader(cookies map[string]string) string {
+	if len(cookies) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(cookies))
+	for k, v := range cookies {
+		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return ""
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for i, k := range keys {
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(cookies[k])
+	}
+	return b.String()
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+var (
+	reRedactedURL    = regexp.MustCompile(`https?://[^\s"'<>]+`)
+	reRedactedCookie = regexp.MustCompile(`(?i)\b(UID|CID|SEID|KID)=[^;\s"']+`)
+)
+
+func sanitizeSensitiveText(msg string) string {
+	if msg == "" {
+		return ""
+	}
+	s := reRedactedURL.ReplaceAllString(msg, "[redacted-url]")
+	s = reRedactedCookie.ReplaceAllString(s, "$1=[redacted]")
+	return s
+}
+
+func sanitizeP115ErrorCause(err error) error {
+	if err == nil {
+		return nil
+	}
+	var uerr *url.Error
+	for errors.As(err, &uerr) && uerr.Err != nil {
+		err = uerr.Err
+		uerr = nil
+	}
+	var stopErr *StopRunError
+	if errors.As(err, &stopErr) {
+		cleanMsg := sanitizeSensitiveText(stopErr.Message)
+		cleanCause := sanitizeP115ErrorCause(stopErr.Err)
+		if cleanMsg != stopErr.Message || cleanCause != stopErr.Err {
+			return &StopRunError{Message: cleanMsg, Err: cleanCause}
+		}
+		return err
+	}
+	raw := err.Error()
+	clean := sanitizeSensitiveText(raw)
+	if clean != raw {
+		return errors.New(clean)
+	}
+	return err
+}
+
+func sanitizeP115DirectURLError(err error) error {
+	if err == nil {
+		return nil
+	}
+	cause := sanitizeP115ErrorCause(err)
+	return wrapCloudOpError("115 获取下载直链失败", cause)
 }

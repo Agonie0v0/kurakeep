@@ -63,9 +63,13 @@ func (s *Service) snapshotMedia(ctx context.Context, mediaItemID int64) *MediaSn
 // files that were already in the target directory (keep steps). Videos first, ordered by part then name.
 func installedFiles(plan *Plan, performed []MoveEntry, keepSteps []Step) []InstalledFile {
 	partOf := map[string]int{}
+	pickCodeOf := map[string]string{}
 	incomingPaths := map[string]bool{}
 	for _, f := range plan.Incoming.Files {
 		partOf[pathKey(f.Path)] = f.Part
+		if f.PickCode != "" {
+			pickCodeOf[pathKey(f.Path)] = f.PickCode
+		}
 		incomingPaths[pathKey(f.Path)] = true
 	}
 	for _, a := range plan.Incoming.Assets {
@@ -78,7 +82,8 @@ func installedFiles(plan *Plan, performed []MoveEntry, keepSteps []Step) []Insta
 		}
 		out = append(out, InstalledFile{
 			Kind: m.Kind, Name: m.Name, Path: m.DestPath, FileID: firstNonEmpty(m.MovedID, m.DestPath),
-			Size: m.Size, Mtime: m.Mtime, Fingerprint: m.Fingerprint, Part: partOf[pathKey(m.OrigPath)],
+			PickCode: firstNonEmpty(m.PickCode, pickCodeOf[pathKey(m.OrigPath)]),
+			Size:     m.Size, Mtime: m.Mtime, Fingerprint: m.Fingerprint, Part: partOf[pathKey(m.OrigPath)],
 		})
 	}
 	for _, st := range keepSteps {
@@ -88,7 +93,9 @@ func installedFiles(plan *Plan, performed []MoveEntry, keepSteps []Step) []Insta
 		}
 		out = append(out, InstalledFile{
 			Kind: st.Kind, Name: firstNonEmpty(st.Name, path.Base(st.FromPath)), Path: st.FromPath,
-			FileID: firstNonEmpty(st.FileID, st.FromPath), Size: st.Size, Mtime: st.Mtime,
+			FileID:   firstNonEmpty(st.FileID, st.FromPath),
+			PickCode: firstNonEmpty(st.PickCode, pickCodeOf[pathKey(st.FromPath)]),
+			Size:     st.Size, Mtime: st.Mtime,
 			Fingerprint: st.Fingerprint, Part: partOf[pathKey(st.FromPath)],
 		})
 	}
@@ -216,6 +223,7 @@ func (s *Service) syncMediaAfterExecute(ctx context.Context, mediaItemID int64, 
 			FileName:      f.Name,
 			FilePath:      f.Path,
 			StorageFileID: f.FileID,
+			PickCode:      f.PickCode,
 			Size:          f.Size,
 			Mtime:         f.Mtime,
 			Part:          f.Part,
@@ -339,6 +347,9 @@ func (s *Service) syncMediaAfterRestore(ctx context.Context, rec *db.Replacement
 		if i, ok := index[pathKey(m.DestPath)]; ok {
 			f := &files[i]
 			f.StorageFileID = firstNonEmpty(m.MovedID, m.DestPath)
+			if m.PickCode != "" {
+				f.PickCode = m.PickCode
+			}
 			if m.Size > 0 {
 				f.Size = m.Size
 			}
@@ -363,6 +374,7 @@ func (s *Service) syncMediaAfterRestore(ctx context.Context, rec *db.Replacement
 			FileName:      m.Name,
 			FilePath:      m.DestPath,
 			StorageFileID: firstNonEmpty(m.MovedID, m.DestPath),
+			PickCode:      m.PickCode,
 			Size:          m.Size,
 			Mtime:         m.Mtime,
 			Part:          part,
@@ -388,6 +400,9 @@ func (s *Service) syncMediaAfterRestore(ctx context.Context, rec *db.Replacement
 					continue
 				}
 				cf.StorageFileID = ent.ID
+				if ent.PickCode != "" {
+					cf.PickCode = ent.PickCode
+				}
 				cf.Size = ent.Size
 				cf.Mtime = ent.Mtime
 				if !storage.IsContentHash(cf.Fingerprint) {

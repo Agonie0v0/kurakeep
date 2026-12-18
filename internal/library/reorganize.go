@@ -412,8 +412,14 @@ func (s *Service) applyWork(ctx context.Context, prevRootID int64, ic *itemConte
 
 // A configured STRM directory may contain user-owned files. Only relocate
 // files with matching creation records, original roots and exact contents.
-func (s *Service) planLocalArtifacts(ctx context.Context, ic *itemContext, newDir string, pacer *storage.Pacer, out *ReorganizeResult) ([]workTransfer, error) {
-	root := ic.cfg.Cover.LocalStrmRoot
+func (s *Service) planLocalArtifacts(ctx context.Context, ic *itemContext, targetCatID, targetCloudDir, newDir string, pacer *storage.Pacer, out *ReorganizeResult) ([]workTransfer, error) {
+	root, srcRelDir := resolveLibraryLocalStrm(ic.cfg, ic.item.CategoryID, ic.item.TargetDir, ic.relDir)
+	_, dstRelDir := resolveLibraryLocalStrm(ic.cfg, targetCatID, targetCloudDir, newDir)
+	if !ic.cfg.Strm.Enabled {
+		root = ic.cfg.Cover.LocalStrmRoot
+		srcRelDir = ic.relDir
+		dstRelDir = newDir
+	}
 	if root == "" {
 		return nil, nil
 	}
@@ -422,8 +428,8 @@ func (s *Service) planLocalArtifacts(ctx context.Context, ic *itemContext, newDi
 		out.Warnings = append(out.Warnings, "本地 STRM 根不可用，附件已保留在原处")
 		return nil, nil
 	}
-	source := path.Join("/", ic.relDir)
-	dest := path.Join("/", newDir)
+	source := path.Join("/", srcRelDir)
+	dest := path.Join("/", dstRelDir)
 	if source == "/" || dest == source || client.StorageInstanceID() == ic.item.StorageScope {
 		return nil, nil
 	}

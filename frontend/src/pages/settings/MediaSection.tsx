@@ -9,10 +9,18 @@ import type {
   OverwritePolicy,
   PublicAiConfig,
   PublicAppConfig,
+  PublicStrmConfig,
   SubtitleConfig,
   WatermarkPosition,
   WatermarkStyle,
 } from '../../types/api';
+import { StrmSection } from './StrmSection';
+export {
+  DEFAULT_STRM_CONFIG,
+  StrmSection,
+  buildStrmDraftPatch,
+  normalizeStrmConfig,
+} from './StrmSection';
 import {
   Block,
   CLEAR_SECRET_SENTINEL,
@@ -116,6 +124,7 @@ export interface MediaSectionProps
     MediaSubtitleSectionProps,
     MediaAiSectionProps {
   onNavigate?: (page: NavPage, subTab?: string) => void;
+  onStrmSecretRotated?: (nextStrm: PublicStrmConfig) => void;
 }
 
 export function MediaArtworkSection({
@@ -684,6 +693,7 @@ export function MediaSection({
   onOpensubtitlesApiKeyChange,
   onAiApiKeyChange,
   onNavigate,
+  onStrmSecretRotated,
 }: MediaSectionProps) {
   return (
     <>
@@ -709,6 +719,13 @@ export function MediaSection({
         aiApiKeyInput={aiApiKeyInput}
         onChange={onChange}
         onAiApiKeyChange={onAiApiKeyChange}
+      />
+      <Divider />
+      <StrmSection
+        config={config}
+        onChange={onChange}
+        onNavigate={onNavigate}
+        onStrmSecretRotated={onStrmSecretRotated}
       />
     </>
   );

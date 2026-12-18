@@ -192,11 +192,14 @@ func (e *Engine) executeIngestWithCover(
 				return nil, err
 			}
 			if !dryRun {
-				e.enrichIngestedMediaIdentity(ctx, cfg, client, hist, execRes.Actions)
+				e.enrichIngestedMediaIdentity(ctx, cfg, client, hist, execRes.Actions, plan.Moves)
 			}
 		}
-		// Record after asset delivery (deferred so the fatal-error return path records too).
+		// Record after asset/STRM delivery (deferred so the fatal-error return path records too).
 		defer recordActions(hist.ID)
+		if !dryRun && cfg.Strm.Enabled && cfg.Strm.SyncOnIngest {
+			e.syncIngestedStrm(ctx, cfg, client, plan, execRes, hist, runID)
+		}
 		if !dryRun && e.coverSvc != nil {
 			cat, ok := cfg.CategoryByID(plan.MediaType)
 			if !ok {
@@ -306,13 +309,15 @@ func (e *Engine) executeIngestWithCover(
 		}
 
 		// Deliver cover image FIRST so movie.nfo reflects actual cover delivery and cloud sidecars are recorded in KeptFiles.
+		coverCfg := effectiveCoverConfigForLocalStrm(cfg)
+		strmRelDir := resolveEngineLocalStrmRelDir(cfg, plan.MediaType, plan.TargetDir, plan.RelDir)
 		if coverEnabled && chosenImg != nil && coverFatalErr == nil {
 			var renderErr error
 			posterJPEG, fanartJPEG, renderErr = cover.RenderCovers(chosenImg, cfg.Cover.GenerateFanart)
 			if renderErr != nil {
 				e.logf("WARN", "cover", runID, "封面渲染失败 (%s): %v", plan.RelDir, renderErr)
 			} else {
-				delivered, warnings, deliverErr := e.coverSvc.DeliverWithError(ctx, cfg.Cover, plan.RelDir, execRes.TargetDirID, posterJPEG, fanartJPEG, client, pacer)
+				delivered, warnings, deliverErr := e.coverSvc.DeliverWithError(ctx, coverCfg, strmRelDir, execRes.TargetDirID, posterJPEG, fanartJPEG, client, pacer)
 				coverDelivered = delivered
 				for _, w := range warnings {
 					e.logf("WARN", "cover", runID, "%s: %s", plan.RelDir, w)
@@ -335,7 +340,7 @@ func (e *Engine) executeIngestWithCover(
 		}
 
 		if nfoEnabled && coverFatalErr == nil {
-			nfoDelivered, nfoBytes, coverFatalErr = e.deliverCNMetadataNFODetailed(ctx, runID, cfg, hist, originalName, plan.CleanTitle, plan.RelDir, execRes.TargetDirID, hasPoster, hasFanart, client, pacer)
+			nfoDelivered, nfoBytes, coverFatalErr = e.deliverCNMetadataNFODetailed(ctx, runID, cfg, hist, originalName, plan.CleanTitle, strmRelDir, execRes.TargetDirID, hasPoster, hasFanart, client, pacer)
 		}
 	}
 
@@ -345,9 +350,14 @@ func (e *Engine) executeIngestWithCover(
 			return nil, err
 		}
 		if !dryRun {
-			e.enrichIngestedMediaIdentity(ctx, cfg, client, hist, execRes.Actions)
+			e.enrichIngestedMediaIdentity(ctx, cfg, client, hist, execRes.Actions, plan.Moves)
+			if cfg.Strm.Enabled && cfg.Strm.SyncOnIngest {
+				e.syncIngestedStrm(ctx, cfg, client, plan, execRes, hist, runID)
+			}
 		}
 		recordActions(hist.ID)
+	} else if !dryRun && cfg.Strm.Enabled && cfg.Strm.SyncOnIngest {
+		e.syncIngestedStrm(ctx, cfg, client, plan, execRes, hist, runID)
 	}
 
 	if coverEnabled && !dryRun && e.coverSvc != nil && len(posterJPEG) > 0 {
@@ -397,7 +407,9 @@ func (e *Engine) executeIngestWithCover(
 				Data:      nfoBytes,
 			})
 		}
-		e.syncIngestedMediaCatalog(ctx, cfg, client, hist, plan.RelDir, nil, string(nfoBytes), plan.HasLocalSub, cfg.Cover.LocalStrmRoot, "", cnArts)
+		coverCfg := effectiveCoverConfigForLocalStrm(cfg)
+		strmRelDir := resolveEngineLocalStrmRelDir(cfg, plan.MediaType, plan.TargetDir, plan.RelDir)
+		e.syncIngestedMediaCatalog(ctx, cfg, client, hist, strmRelDir, nil, string(nfoBytes), plan.HasLocalSub, coverCfg.LocalStrmRoot, "", cnArts)
 	}
 
 	if coverFatalErr != nil {
@@ -427,7 +439,12 @@ func (e *Engine) persistAndDeliverCover(
 		return err
 	}
 
-	delivered, warnings, deliverErr := e.coverSvc.DeliverWithError(ctx, cfg.Cover, relDir, targetDirID, posterJPEG, fanartJPEG, client, pacer)
+	coverCfg := effectiveCoverConfigForLocalStrm(cfg)
+	strmRelDir := relDir
+	if hist != nil {
+		strmRelDir = resolveEngineLocalStrmRelDir(cfg, hist.MediaType, hist.TargetDir, relDir)
+	}
+	delivered, warnings, deliverErr := e.coverSvc.DeliverWithError(ctx, coverCfg, strmRelDir, targetDirID, posterJPEG, fanartJPEG, client, pacer)
 	for _, w := range warnings {
 		e.logf("WARN", "cover", runID, "%s: %s", relDir, w)
 	}
@@ -486,11 +503,25 @@ func (e *Engine) GetHistoryCoverBytes(ctx context.Context, historyID int64) ([]b
 	}
 	relDir := deriveCategoryRelDir(item, cfg)
 	if relDir != "" {
-		for _, root := range []string{cfg.Cover.LocalStrmRoot, cfg.Artwork.MetadataRoot} {
-			if strings.TrimSpace(root) == "" {
-				continue
+		type rootRelPair struct {
+			root string
+			rel  string
+		}
+		var pairs []rootRelPair
+		if cfg.Strm.Enabled {
+			effRoot := strings.TrimSpace(cfg.EffectiveStrmOutputRoot())
+			effRel := resolveEngineLocalStrmRelDir(cfg, item.MediaType, item.TargetDir, relDir)
+			if effRoot != "" && effRel != "" {
+				pairs = append(pairs, rootRelPair{root: effRoot, rel: effRel})
 			}
-			if b, readErr := e.coverSvc.ReadLocalStrmPoster(root, relDir); readErr == nil && len(b) > 0 {
+		}
+		for _, root := range []string{cfg.Cover.LocalStrmRoot, cfg.Artwork.MetadataRoot} {
+			if strings.TrimSpace(root) != "" {
+				pairs = append(pairs, rootRelPair{root: root, rel: relDir})
+			}
+		}
+		for _, p := range pairs {
+			if b, readErr := e.coverSvc.ReadLocalStrmPoster(p.root, p.rel); readErr == nil && len(b) > 0 {
 				if name, saveErr := e.coverSvc.SaveCache(item.ID, b, nil); saveErr == nil && name != item.CoverFile {
 					_ = e.db.UpdateHistoryCover(ctx, item.ID, name, item.CoverSource)
 				}

@@ -579,3 +579,192 @@ func TestV2CacheJobsPlansReplacementAndAPIKeys(t *testing.T) {
 		t.Fatalf("expected 0 api keys after delete, got %+v err=%v", list, err)
 	}
 }
+
+func TestV2MediaFilesPickCodeMigrationAndCRUD(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "data")
+	dbPath := filepath.Join(dataDir, "kurakeep.db")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatalf("mkdir dataDir: %v", err)
+	}
+
+	// Seed a legacy v2 DB whose media_files table lacks the pick_code column.
+	rawDB, err := openSingleConnSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("open legacy v2 db: %v", err)
+	}
+	_, err = rawDB.Exec(`
+		CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL, updated_at INTEGER NOT NULL);
+		CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, mode TEXT NOT NULL DEFAULT '', trigger TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '', started_at INTEGER NOT NULL DEFAULT 0, finished_at INTEGER NOT NULL DEFAULT 0, entries_total INTEGER NOT NULL DEFAULT 0, jav_count INTEGER NOT NULL DEFAULT 0, cn_count INTEGER NOT NULL DEFAULT 0, skipped_count INTEGER NOT NULL DEFAULT 0, review_count INTEGER NOT NULL DEFAULT 0, deleted_count INTEGER NOT NULL DEFAULT 0, ops_used INTEGER NOT NULL DEFAULT 0, ai_calls INTEGER NOT NULL DEFAULT 0, ai_failures INTEGER NOT NULL DEFAULT 0, error_msg TEXT NOT NULL DEFAULT '');
+		CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL DEFAULT 0, ts INTEGER NOT NULL DEFAULT 0, dry_run INTEGER NOT NULL DEFAULT 0, media_type TEXT NOT NULL DEFAULT '', action TEXT NOT NULL DEFAULT '', original_name TEXT NOT NULL DEFAULT '', source_path TEXT NOT NULL DEFAULT '', jav_number TEXT NOT NULL DEFAULT '', jav_provider TEXT NOT NULL DEFAULT '', jav_id TEXT NOT NULL DEFAULT '', jav_title TEXT NOT NULL DEFAULT '', jav_actors TEXT NOT NULL DEFAULT '[]', jav_cover_url TEXT NOT NULL DEFAULT '', jav_suffix TEXT NOT NULL DEFAULT '', target_dir TEXT NOT NULL DEFAULT '', kept_files TEXT NOT NULL DEFAULT '[]', deleted_files TEXT NOT NULL DEFAULT '[]', ai_used INTEGER NOT NULL DEFAULT 0, message TEXT NOT NULL DEFAULT '', cover_file TEXT NOT NULL DEFAULT '', cover_source TEXT NOT NULL DEFAULT '', target_dir_id TEXT NOT NULL DEFAULT '', primary_file_id TEXT NOT NULL DEFAULT '', file_size INTEGER NOT NULL DEFAULT 0, quality_tier TEXT NOT NULL DEFAULT '', quality_json TEXT NOT NULL DEFAULT '', fingerprint TEXT NOT NULL DEFAULT '', suspect_reason TEXT NOT NULL DEFAULT '', last_checked_at INTEGER NOT NULL DEFAULT 0, link_status TEXT NOT NULL DEFAULT '', emby_status TEXT NOT NULL DEFAULT '', user_rating INTEGER NOT NULL DEFAULT 0, user_tags TEXT NOT NULL DEFAULT '[]', emby_item_id TEXT NOT NULL DEFAULT '');
+		CREATE TABLE review_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, source_key TEXT UNIQUE NOT NULL, source_dir TEXT NOT NULL DEFAULT '', source_id TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', is_dir INTEGER NOT NULL DEFAULT 0, route_hint TEXT NOT NULL DEFAULT '', files_json TEXT NOT NULL DEFAULT '[]', detected_type TEXT NOT NULL DEFAULT '', detected_number TEXT NOT NULL DEFAULT '', jav_suffix TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', manual_number TEXT NOT NULL DEFAULT '', manual_type TEXT NOT NULL DEFAULT '', scraped_json TEXT NOT NULL DEFAULT '{}', preview_target_dir TEXT NOT NULL DEFAULT '', preview_files_json TEXT NOT NULL DEFAULT '[]', deleted_files_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+		CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL DEFAULT 0, level TEXT NOT NULL DEFAULT 'INFO', module TEXT NOT NULL DEFAULT '', run_id INTEGER NOT NULL DEFAULT 0, message TEXT NOT NULL DEFAULT '');
+		CREATE TABLE media_items (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, scan_revision INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0,
+			history_id INTEGER NOT NULL DEFAULT 0, root_id INTEGER NOT NULL DEFAULT 0, item_key TEXT UNIQUE NOT NULL,
+			category_id TEXT NOT NULL DEFAULT '', number TEXT NOT NULL DEFAULT '', original_number TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL DEFAULT '', original_title TEXT NOT NULL DEFAULT '', translated_title TEXT NOT NULL DEFAULT '',
+			summary TEXT NOT NULL DEFAULT '', original_summary TEXT NOT NULL DEFAULT '', translated_summary TEXT NOT NULL DEFAULT '',
+			provider TEXT NOT NULL DEFAULT '', provider_id TEXT NOT NULL DEFAULT '', homepage TEXT NOT NULL DEFAULT '',
+			release_date TEXT NOT NULL DEFAULT '', year INTEGER NOT NULL DEFAULT 0, runtime INTEGER NOT NULL DEFAULT 0,
+			director TEXT NOT NULL DEFAULT '', maker TEXT NOT NULL DEFAULT '', label TEXT NOT NULL DEFAULT '', series TEXT NOT NULL DEFAULT '',
+			genres_json TEXT NOT NULL DEFAULT '[]', tags_json TEXT NOT NULL DEFAULT '[]', actors_json TEXT NOT NULL DEFAULT '[]',
+			user_rating INTEGER NOT NULL DEFAULT 0, user_tags_json TEXT NOT NULL DEFAULT '[]', suffix TEXT NOT NULL DEFAULT '',
+			quality_tier TEXT NOT NULL DEFAULT '', has_subtitle INTEGER NOT NULL DEFAULT 0, is_uncensored INTEGER NOT NULL DEFAULT 0,
+			is_vr INTEGER NOT NULL DEFAULT 0, is_hdr INTEGER NOT NULL DEFAULT 0, target_dir TEXT NOT NULL DEFAULT '',
+			target_dir_id TEXT NOT NULL DEFAULT '', primary_file_id TEXT NOT NULL DEFAULT '', file_size INTEGER NOT NULL DEFAULT 0,
+			nfo_xml TEXT NOT NULL DEFAULT '', nfo_updated_at INTEGER NOT NULL DEFAULT 0, locked_fields_json TEXT NOT NULL DEFAULT '[]',
+			field_traces_json TEXT NOT NULL DEFAULT '{}', emby_item_id TEXT NOT NULL DEFAULT '', emby_status TEXT NOT NULL DEFAULT '',
+			link_status TEXT NOT NULL DEFAULT '', storage_scope TEXT NOT NULL DEFAULT '', ingested_at INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0
+		);
+		CREATE TABLE media_files (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, media_item_id INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+			version_id INTEGER NOT NULL DEFAULT 0, file_key TEXT UNIQUE NOT NULL, kind TEXT NOT NULL DEFAULT 'video',
+			file_name TEXT NOT NULL DEFAULT '', file_path TEXT NOT NULL DEFAULT '', storage_file_id TEXT NOT NULL DEFAULT '',
+			size INTEGER NOT NULL DEFAULT 0, mtime INTEGER NOT NULL DEFAULT 0, part INTEGER NOT NULL DEFAULT 0,
+			lang TEXT NOT NULL DEFAULT '', fingerprint TEXT NOT NULL DEFAULT '', quality_json TEXT NOT NULL DEFAULT '{}',
+			created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0
+		);
+		INSERT INTO media_items (id, item_key, category_id, number, title, target_dir, storage_scope)
+		VALUES (1, 'scope:115:1001::work:/lib/SSIS-001::jav:ssis-001', 'jav', 'SSIS-001', 'Legacy Item', '/lib/SSIS-001', '115:1001');
+		INSERT INTO media_files (media_item_id, file_key, kind, file_name, file_path, storage_file_id, size)
+		VALUES (1, 'item:1:video:ssis-001.mp4', 'video', 'SSIS-001.mp4', '/lib/SSIS-001/SSIS-001.mp4', 'fid-legacy', 2048);
+	`)
+	_ = rawDB.Close()
+	if err != nil {
+		t.Fatalf("seed legacy v2 schema: %v", err)
+	}
+
+	// Open upgrades legacy DB losslessly and adds media_files.pick_code.
+	database, err := Open(dataDir)
+	if err != nil {
+		t.Fatalf("Open(legacy v2 db) error = %v", err)
+	}
+	defer database.Close()
+	ctx := context.Background()
+
+	// Verify pick_code column exists via PRAGMA table_info.
+	rows, err := database.sqlDB.QueryContext(ctx, `PRAGMA table_info(media_files)`)
+	if err != nil {
+		t.Fatalf("PRAGMA table_info(media_files): %v", err)
+	}
+	hasPickCode := false
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		if name == "pick_code" {
+			hasPickCode = true
+		}
+	}
+	rows.Close()
+	if !hasPickCode {
+		t.Fatal("expected pick_code column migrated on legacy media_files table")
+	}
+
+	// Existing row preserved with empty PickCode.
+	legacyFiles, err := database.ListMediaFiles(ctx, 1)
+	if err != nil || len(legacyFiles) != 1 || legacyFiles[0].StorageFileID != "fid-legacy" || legacyFiles[0].PickCode != "" {
+		t.Fatalf("legacy ListMediaFiles = (%+v, %v)", legacyFiles, err)
+	}
+
+	// UpsertMediaFile populates PickCode.
+	if err := database.UpsertMediaFile(ctx, &MediaFile{
+		MediaItemID:   1,
+		FileKey:       "item:1:video:ssis-001.mp4",
+		Kind:          "video",
+		FileName:      "SSIS-001.mp4",
+		FilePath:      "/lib/SSIS-001/SSIS-001.mp4",
+		StorageFileID: "fid-legacy",
+		PickCode:      "pc-legacy-1",
+		Size:          2048,
+	}); err != nil {
+		t.Fatalf("UpsertMediaFile(set pick_code): %v", err)
+	}
+	files, err := database.ListMediaFiles(ctx, 1)
+	if err != nil || len(files) != 1 || files[0].PickCode != "pc-legacy-1" {
+		t.Fatalf("ListMediaFiles after PickCode upsert = (%+v, %v)", files, err)
+	}
+
+	// Same storage_file_id with empty PickCode preserves existing PickCode.
+	if err := database.UpsertMediaFile(ctx, &MediaFile{
+		MediaItemID:   1,
+		FileKey:       "item:1:video:ssis-001.mp4",
+		Kind:          "video",
+		FileName:      "SSIS-001.mp4",
+		FilePath:      "/lib/SSIS-001/SSIS-001.mp4",
+		StorageFileID: "fid-legacy",
+		PickCode:      "",
+		Size:          2048,
+	}); err != nil {
+		t.Fatalf("UpsertMediaFile(empty pick_code same fid): %v", err)
+	}
+	files, err = database.ListMediaFiles(ctx, 1)
+	if err != nil || len(files) != 1 || files[0].PickCode != "pc-legacy-1" {
+		t.Fatalf("expected PickCode preserved for same storage_file_id, got %+v err=%v", files, err)
+	}
+
+	// Changed storage_file_id with empty PickCode clears stale PickCode.
+	if err := database.UpsertMediaFile(ctx, &MediaFile{
+		MediaItemID:   1,
+		FileKey:       "item:1:video:ssis-001.mp4",
+		Kind:          "video",
+		FileName:      "SSIS-001.mp4",
+		FilePath:      "/lib/SSIS-001/SSIS-001.mp4",
+		StorageFileID: "fid-new",
+		PickCode:      "",
+		Size:          4096,
+	}); err != nil {
+		t.Fatalf("UpsertMediaFile(empty pick_code new fid): %v", err)
+	}
+	files, err = database.ListMediaFiles(ctx, 1)
+	if err != nil || len(files) != 1 || files[0].PickCode != "" || files[0].StorageFileID != "fid-new" {
+		t.Fatalf("expected stale PickCode cleared when storage_file_id changed, got %+v err=%v", files, err)
+	}
+
+	// ReplaceMediaFilesForItem and SaveLibraryIndex persist PickCode.
+	if err := database.ReplaceMediaFilesForItem(ctx, 1, []MediaFile{
+		{
+			Kind:          "video",
+			FileName:      "SSIS-001.mp4",
+			FilePath:      "/lib/SSIS-001/SSIS-001.mp4",
+			StorageFileID: "fid-new",
+			PickCode:      "pc-replaced",
+			Size:          4096,
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceMediaFilesForItem: %v", err)
+	}
+	files, err = database.ListMediaFiles(ctx, 1)
+	if err != nil || len(files) != 1 || files[0].PickCode != "pc-replaced" {
+		t.Fatalf("ListMediaFiles after ReplaceMediaFilesForItem = (%+v, %v)", files, err)
+	}
+
+	item2 := &MediaItem{
+		CategoryID:   "jav",
+		Number:       "ABP-999",
+		Title:        "SaveIndex Test",
+		TargetDir:    "/lib/ABP-999",
+		StorageScope: "115:1001",
+	}
+	if err := database.SaveLibraryIndex(ctx, nil, item2, []MediaFile{
+		{
+			Kind:          "video",
+			FileName:      "ABP-999.mp4",
+			FilePath:      "/lib/ABP-999/ABP-999.mp4",
+			StorageFileID: "fid-abp",
+			PickCode:      "pc-abp-999",
+			Size:          8192,
+		},
+	}, nil); err != nil {
+		t.Fatalf("SaveLibraryIndex: %v", err)
+	}
+	files2, err := database.ListMediaFiles(ctx, item2.ID)
+	if err != nil || len(files2) != 1 || files2[0].PickCode != "pc-abp-999" {
+		t.Fatalf("ListMediaFiles(item2) = (%+v, %v)", files2, err)
+	}
+}
