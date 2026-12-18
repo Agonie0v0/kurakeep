@@ -120,6 +120,7 @@ type AppConfig struct {
 	Notify      NotifyConfig      `json:"notify"`
 	Emby        EmbyConfig        `json:"emby"`
 	DeadLink    DeadLinkConfig    `json:"deadlink"`
+	Strm        StrmConfig        `json:"strm"`
 
 	jsonMigrated bool
 }
@@ -292,6 +293,7 @@ type PublicAppConfig struct {
 	Notify           PublicNotifyConfig      `json:"notify"`
 	Emby             PublicEmbyConfig        `json:"emby"`
 	DeadLink         DeadLinkConfig          `json:"deadlink"`
+	Strm             PublicStrmConfig        `json:"strm"`
 }
 
 // PublicTPDBConfig is the API-safe view of TPDBConfig with APIKey masked.
@@ -380,6 +382,7 @@ type AppConfigPatch struct {
 	Notify      *NotifyConfigPatch      `json:"notify"`
 	Emby        *EmbyConfigPatch        `json:"emby"`
 	DeadLink    *DeadLinkConfigPatch    `json:"deadlink"`
+	Strm        *StrmConfigPatch        `json:"strm"`
 }
 
 // TPDBConfigPatch represents a partial update payload for TPDBConfig.
@@ -702,6 +705,7 @@ func DefaultConfig() AppConfig {
 			IntervalDays: 7,
 			BatchLimit:   50,
 		},
+		Strm: DefaultStrmConfig(),
 	}
 }
 
@@ -751,6 +755,7 @@ func (c AppConfig) Clone() AppConfig {
 	if c.Categories != nil {
 		out.Categories = cloneCategorySlice(c.Categories)
 	}
+	out.Strm = c.Strm.clone()
 	return out
 }
 
@@ -770,7 +775,78 @@ func (c AppConfig) RedactedCopy() AppConfig {
 	out.Notify.BarkKey = ""
 	out.Notify.WebhookSecret = ""
 	out.Emby.APIKey = ""
+	out.Strm.SignSecret = ""
 	return out
+}
+
+// SanitizeForExport returns a deep copy of AppConfig prepared for export.
+// When includeSecrets is false, all credential and signing secret fields are cleared.
+func (c AppConfig) SanitizeForExport(includeSecrets bool) AppConfig {
+	if includeSecrets {
+		return c.Clone()
+	}
+	return c.RedactedCopy()
+}
+
+// ImportFromConfig merges incoming configuration into c, preserving existing persisted secrets
+// when incoming secret fields are empty and clearing them when ClearSecretSentinel is passed.
+func (c *AppConfig) ImportFromConfig(incoming AppConfig) {
+	if c == nil {
+		return
+	}
+	next := incoming.Clone()
+	next.Cd2Token = mergeImportedSecret(next.Cd2Token, c.Cd2Token)
+	next.Cookies115 = mergeImportedSecret(next.Cookies115, c.Cookies115)
+	next.TPDB.APIKey = mergeImportedSecret(next.TPDB.APIKey, c.TPDB.APIKey)
+	next.Translator.APIKey = mergeImportedSecret(next.Translator.APIKey, c.Translator.APIKey)
+	next.Subtitle.OpenSubtitlesAPIKey = mergeImportedSecret(next.Subtitle.OpenSubtitlesAPIKey, c.Subtitle.OpenSubtitlesAPIKey)
+	next.OpenAPI.WebhookSecret = mergeImportedSecret(next.OpenAPI.WebhookSecret, c.OpenAPI.WebhookSecret)
+	next.Scraper.ProxyURL = MergeImportedProxyURL(next.Scraper.ProxyURL, c.Scraper.ProxyURL)
+	next.Notify.ProxyURL = MergeImportedProxyURL(next.Notify.ProxyURL, c.Notify.ProxyURL)
+
+	for rawID, p := range next.Scraper.Providers {
+		id := strings.ToUpper(strings.TrimSpace(rawID))
+		if curP, ok := c.Scraper.Providers[id]; ok {
+			p.APIKey = mergeImportedSecret(p.APIKey, curP.APIKey)
+			p.Token = mergeImportedSecret(p.Token, curP.Token)
+			p.Cookie = mergeImportedSecret(p.Cookie, curP.Cookie)
+			p.Headers = MergeImportedSensitiveMap(p.Headers, curP.Headers)
+			p.Extra = MergeImportedSensitiveMap(p.Extra, curP.Extra)
+			next.Scraper.Providers[rawID] = p
+		}
+	}
+	prevPlugins := make(map[string]CustomPluginConfig, len(c.Scraper.CustomPlugins))
+	for _, pl := range c.Scraper.CustomPlugins {
+		if id := sanitizeCategoryID(pl.ID); id != "" {
+			prevPlugins[id] = pl
+		}
+	}
+	for i := range next.Scraper.CustomPlugins {
+		id := sanitizeCategoryID(next.Scraper.CustomPlugins[i].ID)
+		if prevPL, ok := prevPlugins[id]; ok {
+			next.Scraper.CustomPlugins[i].Headers = MergeImportedSensitiveMap(next.Scraper.CustomPlugins[i].Headers, prevPL.Headers)
+		}
+	}
+
+	next.Ai.APIKey = mergeImportedSecret(next.Ai.APIKey, c.Ai.APIKey)
+	next.Notify.TelegramBotToken = mergeImportedSecret(next.Notify.TelegramBotToken, c.Notify.TelegramBotToken)
+	next.Notify.BarkKey = mergeImportedSecret(next.Notify.BarkKey, c.Notify.BarkKey)
+	next.Notify.WebhookSecret = mergeImportedSecret(next.Notify.WebhookSecret, c.Notify.WebhookSecret)
+	next.Emby.APIKey = mergeImportedSecret(next.Emby.APIKey, c.Emby.APIKey)
+	next.Strm.SignSecret = mergeImportedSecret(next.Strm.SignSecret, c.Strm.SignSecret)
+	next.Normalize()
+	*c = next
+}
+
+// EffectiveStrmOutputRoot returns the effective local STRM output root directory,
+// falling back from Strm.OutputRoot to Cover.LocalStrmRoot and then Artwork.MetadataRoot.
+func (c AppConfig) EffectiveStrmOutputRoot() string {
+	for _, raw := range []string{c.Strm.OutputRoot, c.Cover.LocalStrmRoot, c.Artwork.MetadataRoot} {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 // UnmarshalJSON decodes AppConfig and migrates legacy v1 scraper, AI, and cover settings.
@@ -953,6 +1029,7 @@ func (c *AppConfig) normalize(runLegacyMigration bool) {
 	c.Subtitle.normalize()
 	c.Replacement.normalize()
 	c.OpenAPI.normalize()
+	c.Strm.normalize()
 
 	if c.Backup.Hour < 0 {
 		c.Backup.Hour = 0
@@ -1203,6 +1280,7 @@ func (c AppConfig) ToPublic() PublicAppConfig {
 			VerifyDelayMin:  cloned.Emby.VerifyDelayMin,
 		},
 		DeadLink: cloned.DeadLink,
+		Strm:     cloned.Strm.toPublic(),
 	}
 }
 
@@ -1296,6 +1374,9 @@ func (c *AppConfig) ApplyUpdate(patch AppConfigPatch) {
 	}
 	if patch.DeadLink != nil {
 		c.applyDeadLinkPatch(*patch.DeadLink)
+	}
+	if patch.Strm != nil {
+		c.Strm.applyPatch(*patch.Strm)
 	}
 
 	scraperPatchedTPDB := false
@@ -1643,6 +1724,17 @@ func normalizeSecretValue(v string) string {
 	trimmed := strings.TrimSpace(v)
 	if trimmed == ClearSecretSentinel {
 		return ""
+	}
+	return trimmed
+}
+
+func mergeImportedSecret(incoming, current string) string {
+	trimmed := strings.TrimSpace(incoming)
+	if trimmed == ClearSecretSentinel {
+		return ""
+	}
+	if trimmed == "" {
+		return current
 	}
 	return trimmed
 }

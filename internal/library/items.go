@@ -23,6 +23,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/nfo"
 	"github.com/Agonie0v0/kurakeep/internal/scraper"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
+	"github.com/Agonie0v0/kurakeep/internal/strm"
 	"github.com/Agonie0v0/kurakeep/internal/subtitle"
 )
 
@@ -531,22 +532,40 @@ func findNFOAsset(assets []db.MediaAsset) *db.MediaAsset {
 	return fallback
 }
 
+func resolveLibraryLocalStrm(cfg config.AppConfig, categoryID, targetDir, relDir string) (string, string) {
+	if !cfg.Strm.Enabled {
+		return strings.TrimSpace(cfg.Cover.LocalStrmRoot), relDir
+	}
+	root := strings.TrimSpace(cfg.EffectiveStrmOutputRoot())
+	effRel := relDir
+	if resolved, err := strm.ResolveCategoryRelDir(cfg, categoryID, targetDir, relDir); err == nil && strings.TrimSpace(resolved) != "" {
+		effRel = resolved
+	}
+	return root, effRel
+}
+
 func altNFOPathForItem(cfg config.AppConfig, ic *itemContext, nfoFileName, mode string) string {
 	if ic == nil || ic.item == nil || ic.relDir == "" {
 		return ""
 	}
 	art := effectiveArtworkConfig(cfg, ic.item.CategoryID)
+	strmRoot, strmRelDir := resolveLibraryLocalStrm(cfg, ic.item.CategoryID, ic.item.TargetDir, ic.relDir)
 	var root string
+	rel := ic.relDir
 	switch mode {
 	case config.ArtworkModeMetadataDir:
-		root = firstNonEmpty(art.MetadataRoot, cfg.Cover.LocalStrmRoot)
+		root = firstNonEmpty(art.MetadataRoot, strmRoot)
+		if cfg.Strm.Enabled && strings.TrimSpace(art.MetadataRoot) == "" {
+			rel = strmRelDir
+		}
 	case config.ArtworkModeLocalStrm, config.ArtworkModeBoth:
-		root = cfg.Cover.LocalStrmRoot
+		root = strmRoot
+		rel = strmRelDir
 	}
-	if strings.TrimSpace(root) == "" {
+	if strings.TrimSpace(root) == "" || strings.TrimSpace(rel) == "" {
 		return ""
 	}
-	dir, err := cover.ResolveLocalStrmDir(root, ic.relDir)
+	dir, err := cover.ResolveLocalStrmDir(root, rel)
 	if err != nil {
 		return ""
 	}
@@ -646,14 +665,24 @@ func (s *Service) loadExistingNFOBytes(ctx context.Context, ic *itemContext) []b
 	art := effectiveArtworkConfig(ic.cfg, ic.item.CategoryID)
 	mode := artworkDeliveryMode(ic.cfg, ic, art)
 
-	readLocalAlt := func(root string) []byte {
-		if strings.TrimSpace(root) == "" || ic.relDir == "" {
+	readLocalAlt := func(root, rel string) []byte {
+		if strings.TrimSpace(root) == "" || strings.TrimSpace(rel) == "" {
 			return nil
 		}
-		if dir, err := cover.ResolveLocalStrmDir(root, ic.relDir); err == nil {
+		if dir, err := cover.ResolveLocalStrmDir(root, rel); err == nil {
 			if raw, rerr := os.ReadFile(filepath.Join(dir, nfoFileName)); rerr == nil && len(raw) > 0 {
 				return raw
 			}
+		}
+		return nil
+	}
+	strmRoot, strmRelDir := resolveLibraryLocalStrm(ic.cfg, ic.item.CategoryID, ic.item.TargetDir, ic.relDir)
+	readLocalStrmAlt := func() []byte {
+		if b := readLocalAlt(strmRoot, strmRelDir); len(b) > 0 {
+			return b
+		}
+		if ic.cfg.Strm.Enabled {
+			return readLocalAlt(ic.cfg.Cover.LocalStrmRoot, ic.relDir)
 		}
 		return nil
 	}
@@ -699,20 +728,24 @@ func (s *Service) loadExistingNFOBytes(ctx context.Context, ic *itemContext) []b
 
 	switch mode {
 	case config.ArtworkModeMetadataDir:
-		metaRoot := firstNonEmpty(art.MetadataRoot, ic.cfg.Cover.LocalStrmRoot)
-		for _, b := range [][]byte{readLocalAlt(metaRoot), readAuthoritativeAlt(), readDB(), readCloudMedia()} {
+		metaRoot := firstNonEmpty(art.MetadataRoot, strmRoot)
+		metaRel := ic.relDir
+		if ic.cfg.Strm.Enabled && strings.TrimSpace(art.MetadataRoot) == "" {
+			metaRel = strmRelDir
+		}
+		for _, b := range [][]byte{readLocalAlt(metaRoot, metaRel), readAuthoritativeAlt(), readDB(), readCloudMedia()} {
 			if len(b) > 0 {
 				return b
 			}
 		}
 	case config.ArtworkModeLocalStrm:
-		for _, b := range [][]byte{readLocalAlt(ic.cfg.Cover.LocalStrmRoot), readAuthoritativeAlt(), readDB(), readCloudMedia()} {
+		for _, b := range [][]byte{readLocalStrmAlt(), readAuthoritativeAlt(), readDB(), readCloudMedia()} {
 			if len(b) > 0 {
 				return b
 			}
 		}
 	case config.ArtworkModeBoth:
-		for _, b := range [][]byte{readLocalAlt(ic.cfg.Cover.LocalStrmRoot), readCloudMedia(), readAuthoritativeAlt(), readDB()} {
+		for _, b := range [][]byte{readLocalStrmAlt(), readCloudMedia(), readAuthoritativeAlt(), readDB()} {
 			if len(b) > 0 {
 				return b
 			}
@@ -725,7 +758,7 @@ func (s *Service) loadExistingNFOBytes(ctx context.Context, ic *itemContext) []b
 				}
 			}
 		}
-		for _, b := range [][]byte{readCloudMedia(), readLocalAlt(ic.cfg.Cover.LocalStrmRoot), readLocalAlt(ic.cfg.Artwork.MetadataRoot), readDB()} {
+		for _, b := range [][]byte{readCloudMedia(), readLocalStrmAlt(), readLocalAlt(ic.cfg.Artwork.MetadataRoot, ic.relDir), readDB()} {
 			if len(b) > 0 {
 				return b
 			}
@@ -1447,8 +1480,16 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 			targetRelDir = rel
 		}
 	}
-	if !isMultiWorkDir && (mode == config.OrganizeModeMove || mode == config.OrganizeModeReorganize) && ic.relDir != "" && targetRelDir != "" && (ic.relDir != targetRelDir || (targetRoot != nil && targetRoot.ID != initial.RootID)) {
-		local, err := s.planLocalArtifacts(ctx, ic, targetRelDir, pacer, out)
+	targetCategoryID := ic.item.CategoryID
+	if targetRoot != nil && strings.TrimSpace(targetRoot.CategoryID) != "" {
+		targetCategoryID = targetRoot.CategoryID
+	}
+	_, srcStrmRel := resolveLibraryLocalStrm(ic.cfg, ic.item.CategoryID, ic.item.TargetDir, ic.relDir)
+	_, dstStrmRel := resolveLibraryLocalStrm(ic.cfg, targetCategoryID, storedTargetDir, targetRelDir)
+	if !isMultiWorkDir && (mode == config.OrganizeModeMove || mode == config.OrganizeModeReorganize) &&
+		srcStrmRel != "" && dstStrmRel != "" &&
+		(srcStrmRel != dstStrmRel || (targetRoot != nil && targetRoot.ID != initial.RootID)) {
+		local, err := s.planLocalArtifacts(ctx, ic, targetCategoryID, storedTargetDir, targetRelDir, pacer, out)
 		if err != nil {
 			return nil, err
 		}

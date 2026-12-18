@@ -26,6 +26,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/notify"
 	"github.com/Agonie0v0/kurakeep/internal/scraper"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
+	"github.com/Agonie0v0/kurakeep/internal/strm"
 	"github.com/Agonie0v0/kurakeep/internal/subtitle"
 	"github.com/Agonie0v0/kurakeep/internal/tpdb"
 )
@@ -180,6 +181,7 @@ type Engine struct {
 	db                *db.DB
 	hub               *Hub
 	coverSvc          *cover.Service
+	strmSvc           *strm.Service
 	storageFactory    func(config.AppConfig) (storage.Client, error)
 	scraperFactory    func(config.AppConfig) (*scraper.Engine, error)
 	artworkDownloader *artwork.Downloader
@@ -221,6 +223,7 @@ type Engine struct {
 	lastDeadlinkErrAt  time.Time
 	lastOfflineErrAt   time.Time
 	lastReplPurgeErrAt time.Time
+	lastStrmSyncErrAt  time.Time
 
 	integMu      sync.Mutex
 	notifier     *notify.Notifier
@@ -246,6 +249,7 @@ func New(database *db.DB, hub *Hub, opts ...Option) *Engine {
 		db:                database,
 		hub:               hub,
 		coverSvc:          cover.NewService(coverDir),
+		strmSvc:           &strm.Service{EntryPickCode: func(ent storage.Entry) string { return ent.PickCode }},
 		storageFactory:    storage.NewClientFactory(),
 		nowFn:             time.Now,
 		phase:             "idle",
@@ -292,7 +296,7 @@ func (e *Engine) Start(ctx context.Context) {
 	e.schedCancel = cancel
 	e.stateMu.Unlock()
 
-	e.schedWG.Add(6)
+	e.schedWG.Add(7)
 	go func() {
 		defer e.schedWG.Done()
 		e.hub.RunHeartbeat(bgCtx, defaultPingInterval)
@@ -316,6 +320,10 @@ func (e *Engine) Start(ctx context.Context) {
 	go func() {
 		defer e.schedWG.Done()
 		e.replacementPurgeLoop(bgCtx)
+	}()
+	go func() {
+		defer e.schedWG.Done()
+		e.strmSyncLoop(bgCtx)
 	}()
 	if e.db != nil {
 		if cfg, err := e.db.LoadConfig(bgCtx); err == nil {
@@ -1441,6 +1449,7 @@ func (e *Engine) handleJavScrapeUnavailable(
 type execStorageResult struct {
 	TargetDirID   string
 	PrimaryFileID string
+	MovedFileIDs  map[int]string
 	Actions       []db.RunAction
 }
 
@@ -1455,7 +1464,9 @@ func (e *Engine) executeStoragePlan(
 	runID int64,
 	reserved map[string]struct{},
 ) (execStorageResult, error) {
-	var res execStorageResult
+	res := execStorageResult{
+		MovedFileIDs: make(map[int]string, len(plan.Moves)),
+	}
 	backend := client.BackendName()
 	isPathBased := isPathBasedBackend(backend)
 	isDry := pacer != nil && pacer.DryRun
@@ -1581,6 +1592,9 @@ func (e *Engine) executeStoragePlan(
 				Status:     "applied",
 			})
 			seq++
+			if dstID != "" {
+				res.MovedFileIDs[i] = dstID
+			}
 			if i == 0 {
 				res.PrimaryFileID = dstID
 			}
@@ -1612,6 +1626,9 @@ func (e *Engine) executeStoragePlan(
 				Status:     "applied",
 			})
 			seq++
+			if dstID != "" {
+				res.MovedFileIDs[i] = dstID
+			}
 			if i == 0 {
 				res.PrimaryFileID = dstID
 			}
@@ -1686,6 +1703,9 @@ func (e *Engine) executeStoragePlan(
 					Status:     "applied",
 				})
 				seq++
+			}
+			if postMoveID != "" {
+				res.MovedFileIDs[i] = postMoveID
 			}
 			if i == 0 {
 				res.PrimaryFileID = postMoveID

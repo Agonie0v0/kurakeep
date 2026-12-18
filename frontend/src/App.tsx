@@ -35,6 +35,7 @@ import type {
   RulesTabId,
   ScraperTabId,
   SettingsTabId,
+  StrmSyncProgress,
   SystemStatus,
   SystemVersionInfo,
   UpdateCheckResponse,
@@ -178,6 +179,7 @@ function AppContent() {
   const [updateCheck, setUpdateCheck] = useState<UpdateCheckResponse | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [liveUpdateState, setLiveUpdateState] = useState<UpdateState | null>(null);
+  const [liveStrmProgress, setLiveStrmProgress] = useState<StrmSyncProgress | null>(null);
 
   const [paletteMovies, setPaletteMovies] = useState<HistoryItem[]>([]);
   const [paletteReviews, setPaletteReviews] = useState<ReviewItem[]>([]);
@@ -471,6 +473,7 @@ function AppContent() {
     setUpdateCheck(null);
     setVersionInfo(null);
     setLiveUpdateState(null);
+    setLiveStrmProgress(null);
     panelRequest.current?.abort();
     offlineRequest.current++;
     statusRevision.current++;
@@ -529,6 +532,7 @@ function AppContent() {
     onLog: handleLogEvent,
     onUpdate: handleUpdateEvent,
     onAppearance: appearance.receiveProfile,
+    onStrmSync: setLiveStrmProgress,
   });
 
   const handleTriggerRun = useCallback(
@@ -822,6 +826,7 @@ function AppContent() {
           initialCleanupTab={route.cleanupTab}
           onTabChange={(tab) => navigate('maintenance', tab)}
           counts={{ dupCount, deadlinkCount, embyPendingCount }}
+          liveStrmProgress={liveStrmProgress}
           onNavigate={navigate}
           onOpenLibraryMissing={(kind, scope) =>
             openLibrary({

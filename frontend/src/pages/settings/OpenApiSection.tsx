@@ -35,6 +35,7 @@ const SCOPE_OPTIONS = [
   { id: 'metadata', label: 'metadata（刮削/搜索）' },
   { id: 'actors', label: 'actors（演员查询）' },
   { id: 'organize', label: 'organize（提交整理）' },
+  { id: 'strm', label: 'strm（STRM Webhook）' },
   { id: '*', label: '*（全部权限）' },
 ] as const;
 
@@ -47,6 +48,18 @@ function buildMetadataScrapeExample(origin: string): string {
     "include_images": true,
     "include_hd_poster": true,
     "translate": true
+  }'`;
+}
+
+function buildStrmWebhookExample(origin: string): string {
+  return `curl -X POST ${origin}/api/integrations/strm/webhook \\
+  -H "X-API-Key: kk_your_api_key" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "action": "file",
+    "path": "/媒体库/电影/Sample.Movie.2025.mkv",
+    "pick_code": "a1b2c3d4e5",
+    "dry_run": false
   }'`;
 }
 
@@ -89,6 +102,7 @@ export function OpenApiSection({
       ? window.location.origin
       : 'http://localhost:8080';
   const metadataScrapeExample = buildMetadataScrapeExample(apiOrigin);
+  const strmWebhookExample = buildStrmWebhookExample(apiOrigin);
 
   const updateOpenAPI = (patch: Partial<OpenAPIConfig>) => {
     onChange({
@@ -340,7 +354,7 @@ export function OpenApiSection({
             <Field
               label="允许目录前缀（allowed_dirs，可选）"
               htmlFor="cfg-oa-key-dirs"
-              hint="每行或逗号分隔；留空不限制，配置后 organize 提交仅允许操作白名单前缀内路径。"
+              hint="每行或逗号分隔；留空不限制，配置后 organize 提交与 STRM Webhook 仅允许操作白名单前缀内路径。"
             >
               <TextArea
                 id="cfg-oa-key-dirs"
@@ -444,6 +458,32 @@ export function OpenApiSection({
           </pre>
           <span className="t-meta">
             番号查询每次重新获取资料，仅接受示例中的四个字段，请求体上限 4 KiB。使用 filename、url、providers 或 no_cache 时，请改用 /api/integrations/metadata/scrape/extended。
+          </span>
+        </Stack>
+      </Block>
+
+      <Divider />
+
+      <Block
+        title="STRM Webhook 示例"
+        hint="供外部下载/网盘监听服务触发增量生成 .strm（需要 strm 或 organize 权限，支持 file / batch_files / directory_scan）。"
+        actions={
+          <Button
+            size="sm"
+            onClick={() => copyText(strmWebhookExample, 'STRM Webhook 示例')}
+          >
+            <Copy size={13} aria-hidden="true" />
+            复制 curl
+          </Button>
+        }
+      >
+        <Stack gap="2">
+          <pre className="mono t-meta" style={{ whiteSpace: 'pre-wrap', overflow: 'auto', margin: 0 }}>
+            {strmWebhookExample}
+          </pre>
+          <span className="t-meta mono u-break-word">
+            • batch_files：&#123; "action": "batch_files", "items": [&#123; "path": "...", "file_id": "...", "pick_code": "..." &#125;] &#125;
+            <br />• directory_scan：&#123; "action": "directory_scan", "directory_path": "/媒体库/电影", "dry_run": false &#125;
           </span>
         </Stack>
       </Block>

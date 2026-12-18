@@ -157,6 +157,7 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		s.invalidateOfflineCache()
 		s.invalidateDiagnosticsCache()
 		s.invalidateScraperImageCache()
+		s.invalidatePlaybackClient()
 		s.engine.NotifyConfigChanged()
 		return nil
 	})

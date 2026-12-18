@@ -16,6 +16,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/cover"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
+	"github.com/Agonie0v0/kurakeep/internal/strm"
 )
 
 const rollbackSafetyNote = "仅对本轮保留并移动的文件和目录执行有限回滚，已删除的冗余文件不会从云盘回收站恢复。"
@@ -290,6 +291,7 @@ func (e *Engine) ResolveDuplicateGroup(ctx context.Context, groupID int64, actio
 				}
 				return nil
 			}
+			e.removeDuplicateVersionStrms(cfg, version, retained)
 			deleted++
 			dir := version.item.TargetDirID
 			if dir != "" && dir != "/" && dir != "0" && !isReservedDirEntry(dir, true, reserved, isPathBasedBackend(client.BackendName())) {
@@ -506,6 +508,12 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 			oldVideoStem := strings.TrimSuffix(expectedOldVideo, filepathExtLower(expectedOldVideo))
 			updatedKeptFiles := append([]string(nil), hist.KeptFiles...)
 			renamedMap := make(map[string]string)
+			var oldVideoNames []string
+			if expectedOldVideo != "" {
+				oldVideoNames = append(oldVideoNames, expectedOldVideo)
+			}
+			var newVideos []strm.SyncVideoInput
+			var subRenames []strm.SubtitleRenamePair
 
 			if entries, lErr := client.ListDir(ctx, newDirID); lErr == nil && len(entries) > 0 {
 				var primaryEntry *storage.Entry
@@ -516,15 +524,16 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 						continue
 					}
 					videoEntries = append(videoEntries, ent)
-					if newPrimaryFileID != "" && ent.ID == newPrimaryFileID {
-						primaryEntry = &entries[i]
-						break
+					if newPrimaryFileID != "" && ent.ID == newPrimaryFileID && primaryEntry == nil {
+						vCopy := entries[i]
+						primaryEntry = &vCopy
 					}
 				}
 				if primaryEntry == nil {
 					for i := range entries {
 						if !entries[i].IsDir && cleaner.IsVideo(entries[i].Name) && strings.EqualFold(entries[i].Name, expectedOldVideo) {
-							primaryEntry = &entries[i]
+							vCopy := entries[i]
+							primaryEntry = &vCopy
 							break
 						}
 					}
@@ -535,12 +544,16 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 				}
 
 				if primaryEntry != nil {
+					if !strings.EqualFold(primaryEntry.Name, expectedOldVideo) {
+						oldVideoNames = append(oldVideoNames, primaryEntry.Name)
+					}
 					oldExt := filepathExtLower(primaryEntry.Name)
 					actualOldStem := strings.TrimSuffix(primaryEntry.Name, oldExt)
 					if actualOldStem != "" {
 						oldVideoStem = actualOldStem
 					}
 					newVideoName := newBase + oldExt
+					postVideoName := primaryEntry.Name
 					if primaryEntry.Name != newVideoName {
 						if vErr := client.Rename(ctx, primaryEntry.ID, newVideoName, pacer); vErr != nil {
 							e.logf("WARN", "rewash", 0, "重命名目录内视频文件失败 (#%d %s -> %s): %v", hist.ID, primaryEntry.Name, newVideoName, vErr)
@@ -554,6 +567,7 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 						} else {
 							renamedMap[strings.ToLower(primaryEntry.Name)] = newVideoName
 							renamedMap[strings.ToLower(expectedOldVideo)] = newVideoName
+							postVideoName = newVideoName
 							if isCD2 && strings.HasPrefix(newDirID, "/") {
 								newPrimaryFileID = joinCD2ChildPath(newDirID, newVideoName)
 							} else {
@@ -562,6 +576,28 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 						}
 					} else if newPrimaryFileID == "" {
 						newPrimaryFileID = primaryEntry.ID
+					}
+
+					newVideos = append(newVideos, strm.SyncVideoInput{
+						CloudFilePath: joinBackendChildPath(newDir, postVideoName),
+						FileID:        firstNonEmpty(newPrimaryFileID, primaryEntry.ID),
+						PickCode:      primaryEntry.PickCode,
+						FileName:      postVideoName,
+						Size:          primaryEntry.Size,
+						Mtime:         primaryEntry.Mtime,
+					})
+					for _, ve := range videoEntries {
+						if ve.ID == primaryEntry.ID {
+							continue
+						}
+						newVideos = append(newVideos, strm.SyncVideoInput{
+							CloudFilePath: joinBackendChildPath(newDir, ve.Name),
+							FileID:        ve.ID,
+							PickCode:      ve.PickCode,
+							FileName:      ve.Name,
+							Size:          ve.Size,
+							Mtime:         ve.Mtime,
+						})
 					}
 
 					// Rename matching-stem subtitle sidecars inside cloud folder if present.
@@ -573,6 +609,12 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 							if newSubName, ok := replaceMatchingFileStem(ent.Name, oldVideoStem, newBase); ok && newSubName != ent.Name {
 								if sErr := client.Rename(ctx, ent.ID, newSubName, pacer); sErr == nil {
 									renamedMap[strings.ToLower(ent.Name)] = newSubName
+									if strm.IsSubtitle(newSubName) {
+										subRenames = append(subRenames, strm.SubtitleRenamePair{
+											OldName: ent.Name,
+											NewName: newSubName,
+										})
+									}
 								}
 							}
 						}
@@ -589,9 +631,11 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 			}
 
 			libDir := normalizeDisplaySlash(categoryLibraryDirForHistory(cfg, hist.MediaType))
-			if e.coverSvc != nil && strings.TrimSpace(cfg.Cover.LocalStrmRoot) != "" {
-				oldRel := relPathUnderLib(oldDir, libDir)
-				newRel := relPathUnderLib(newDir, libDir)
+			oldRel := relPathUnderLib(oldDir, libDir)
+			newRel := relPathUnderLib(newDir, libDir)
+			if cfg.Strm.Enabled {
+				e.syncRewashStrm(ctx, cfg, client, hist.MediaType, oldDir, oldRel, newDir, newRel, oldVideoStem, newBase, oldVideoNames, newVideos, subRenames)
+			} else if e.coverSvc != nil && strings.TrimSpace(cfg.Cover.LocalStrmRoot) != "" {
 				if oldRel != "" && newRel != "" {
 					if strmErr := e.coverSvc.RenameLocalStrmDir(cfg.Cover.LocalStrmRoot, oldRel, newRel); strmErr != nil {
 						e.logf("WARN", "rewash", 0, "重命名本地 STRM 目录失败 (%s -> %s): %v", oldRel, newRel, strmErr)
@@ -813,7 +857,7 @@ func (e *Engine) CleanDeadLink(ctx context.Context, historyID int64) error {
 		if err != nil {
 			return err
 		}
-		if cfg, cfgErr := e.db.LoadConfig(ctx); cfgErr == nil && cfg.Cover.LocalStrmRoot != "" {
+		if cfg, cfgErr := e.db.LoadConfig(ctx); cfgErr == nil {
 			removeLocalStrmForHistory(cfg, *target)
 		}
 		return e.db.UpdateHistoryAction(ctx, historyID, "deleted_deadlink", "死链记录已清理")
@@ -1108,10 +1152,6 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 }
 
 func removeLocalStrmForHistory(cfg config.AppConfig, rec db.HistoryItem) {
-	root := strings.TrimSpace(cfg.Cover.LocalStrmRoot)
-	if root == "" {
-		return
-	}
 	lib := strings.TrimSpace(cfg.CategoryLibraryDir(rec.MediaType))
 	if lib == "" {
 		if rec.MediaType == mediaTypeJAV {
@@ -1121,6 +1161,17 @@ func removeLocalStrmForHistory(cfg config.AppConfig, rec db.HistoryItem) {
 		}
 	}
 	relDir := relPathUnderLib(rec.TargetDir, lib)
+	if cfg.Strm.Enabled {
+		if cfg.Strm.SyncOnLifecycle && strings.TrimSpace(cfg.EffectiveStrmOutputRoot()) != "" {
+			svc := &strm.Service{}
+			_, _ = svc.RemoveStrmsForDir(cfg, rec.MediaType, rec.TargetDir, relDir, false)
+		}
+		return
+	}
+	root := strings.TrimSpace(cfg.Cover.LocalStrmRoot)
+	if root == "" {
+		return
+	}
 	if relDir == "" {
 		return
 	}
@@ -1390,7 +1441,7 @@ func (e *Engine) deliverCNMetadataNFODetailed(
 		e.logf("WARN", "nfo", runID, "生成国产 movie.nfo 失败 (%s): %v", relDir, err)
 		return nil, nil, nil
 	}
-	delivered, warns, fatalErr := e.coverSvc.DeliverNFOWithError(ctx, cfg.Cover, relDir, targetDirID, nfoBytes, client, pacer)
+	delivered, warns, fatalErr := e.coverSvc.DeliverNFOWithError(ctx, effectiveCoverConfigForLocalStrm(cfg), relDir, targetDirID, nfoBytes, client, pacer)
 	for _, w := range warns {
 		e.logf("WARN", "nfo", runID, "写入 movie.nfo 警告 (%s): %s", relDir, w)
 	}
@@ -1655,8 +1706,8 @@ func rollbackArtifact(ctx context.Context, cfg config.AppConfig, client storage.
 			return errors.New("附件缺少创建凭据，已保留")
 		}
 		var local *storage.LocalClient
-		for _, root := range []string{cfg.Cover.LocalStrmRoot, cfg.Artwork.MetadataRoot} {
-			if root == "" {
+		for _, root := range []string{cfg.Strm.OutputRoot, cfg.EffectiveStrmOutputRoot(), cfg.Cover.LocalStrmRoot, cfg.Artwork.MetadataRoot} {
+			if strings.TrimSpace(root) == "" {
 				continue
 			}
 			candidate, err := storage.NewLocalClient(root)
@@ -1687,8 +1738,11 @@ func rollbackArtifact(ctx context.Context, cfg config.AppConfig, client storage.
 	if err := rollbackDeleteFile(ctx, client, id, &want, pacer, "回滚清理生成附件"); err != nil {
 		return err
 	}
-	if parent := path.Dir(id); meta.ArtifactScope != "" && parent != "/" {
-		if err := rollbackDeleteEmptyDir(ctx, client, parent, pacer, "回滚清理空附件目录"); err != nil && !errors.Is(err, storage.ErrDirNotEmpty) && !errors.Is(err, errRollbackDirSkipped) {
+	for parent := path.Dir(id); meta.ArtifactScope != "" && parent != "/" && parent != "."; parent = path.Dir(parent) {
+		if err := rollbackDeleteEmptyDir(ctx, client, parent, pacer, "回滚清理空附件目录"); err != nil {
+			if errors.Is(err, storage.ErrDirNotEmpty) || errors.Is(err, errRollbackDirSkipped) {
+				break
+			}
 			return err
 		}
 	}

@@ -8,10 +8,12 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/deadblue/elevengo"
 	eerrors "github.com/deadblue/elevengo/lowlevel/errors"
+	lltypes "github.com/deadblue/elevengo/lowlevel/types"
 	"github.com/deadblue/elevengo/option"
 	"github.com/deadblue/elevengo/plugin"
 )
@@ -69,6 +71,24 @@ func (h *p115HTTP) Jar() http.CookieJar {
 	return nil
 }
 
+type p115UserAgentCtxKey struct{}
+
+// WithP115UserAgent returns a context carrying a per-request User-Agent override for p115HTTP.
+func WithP115UserAgent(ctx context.Context, ua string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, p115UserAgentCtxKey{}, strings.TrimSpace(ua))
+}
+
+func p115UserAgentFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	ua, _ := ctx.Value(p115UserAgentCtxKey{}).(string)
+	return strings.TrimSpace(ua)
+}
+
 func (h *p115HTTP) Do(req *http.Request) (*http.Response, error) {
 	g := h.gate
 	if err := g.check(); err != nil {
@@ -90,7 +110,12 @@ func (h *p115HTTP) Do(req *http.Request) (*http.Response, error) {
 	if err := h.ctx.Err(); err != nil {
 		return nil, wrapStopRun("115 请求已取消或超时", err)
 	}
-	resp, err := h.base.Do(req.WithContext(h.ctx))
+	outReq := req.WithContext(h.ctx)
+	if ua := p115UserAgentFromContext(h.ctx); ua != "" {
+		outReq = req.Clone(h.ctx)
+		outReq.Header.Set("User-Agent", ua)
+	}
+	resp, err := h.base.Do(outReq)
 	now := time.Now()
 	g.next = now.Add(g.interval)
 	if write {
@@ -251,10 +276,15 @@ func runP115WithContext[T any](ctx context.Context, c *P115Client, fn func() (T,
 			c.http.ctx = nil
 			<-c.http.gate.slot
 		}()
-		c.http.ctx, c.http.lastErr = callCtx, nil
+		sessionCtx := callCtx
+		if p115UserAgentFromContext(callCtx) != "" {
+			sessionCtx = WithP115UserAgent(callCtx, "")
+		}
+		c.http.ctx, c.http.lastErr = sessionCtx, nil
 		var v T
 		err := c.ensureSession()
 		if err == nil {
+			c.http.ctx = callCtx
 			v, err = fn()
 		}
 		done <- opResult{val: v, err: c.handleError(err)}
@@ -285,4 +315,12 @@ type P115Client struct {
 	authRetry  time.Time
 	authErr    error
 	verifiedAt time.Time
+
+	directURLCache *DirectURLCache
+	pickCodeMu     sync.RWMutex
+	pickCodeCache  map[string]string
+	pickCodeOrder  []string
+
+	fileGetFn      func(ctx context.Context, fileID string) (elevengo.File, error)
+	downloadSpecFn func(ctx context.Context, pickCode string) (lltypes.DownloadResult, error)
 }

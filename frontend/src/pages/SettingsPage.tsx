@@ -349,6 +349,40 @@ export function SettingsPage({
     }
   };
 
+  const handleP115QRSuccess = async (switchedBackend: boolean) => {
+    setSecrets((s) => ({ ...s, cookies115: '' }));
+    try {
+      const fresh = await api.getConfig();
+      setConfig((prev) =>
+        prev
+          ? {
+              ...prev,
+              backend: switchedBackend ? fresh.backend : prev.backend,
+              cookies_115_set: fresh.cookies_115_set,
+              cookies_115_masked: fresh.cookies_115_masked,
+            }
+          : fresh,
+      );
+      setBaselineConfig((prev) =>
+        prev
+          ? {
+              ...prev,
+              backend: switchedBackend ? fresh.backend : prev.backend,
+              cookies_115_set: fresh.cookies_115_set,
+              cookies_115_masked: fresh.cookies_115_masked,
+            }
+          : fresh,
+      );
+      notifyConfigUpdated('settings');
+      await Promise.allSettled([onRefreshAll(), refreshDiagnosticsCache()]);
+    } catch (err) {
+      toast.error(
+        '刷新配置失败',
+        err instanceof Error ? err.message : undefined,
+      );
+    }
+  };
+
   const storageDirty = Boolean(
     config &&
       baselineConfig &&
@@ -498,6 +532,7 @@ export function SettingsPage({
                   onCookies115Change={(cookies115) =>
                     setSecrets((s) => ({ ...s, cookies115 }))
                   }
+                  onP115QRSuccess={handleP115QRSuccess}
                 />
               </Panel>
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AppearanceProfile } from '../lib/theme-presets';
-import type { LogEntry, SystemStatus, UpdateState } from '../types/api';
+import type { LogEntry, StrmSyncProgress, SystemStatus, UpdateState } from '../types/api';
 
 interface UseEventStreamOptions {
   enabled: boolean;
@@ -9,19 +9,22 @@ interface UseEventStreamOptions {
   onLog?: (logs: LogEntry[]) => void;
   onUpdate?: (state: UpdateState) => void;
   onAppearance?: (profile?: AppearanceProfile) => void;
+  onStrmSync?: (progress: StrmSyncProgress) => void;
 }
 
-export function useEventStream({ enabled, onStatus, onLog, onUpdate, onAppearance, syncStatus }: UseEventStreamOptions) {
+export function useEventStream({ enabled, onStatus, onLog, onUpdate, onAppearance, onStrmSync, syncStatus }: UseEventStreamOptions) {
   const [connected, setConnected] = useState(false);
 
   const onStatusRef = useRef(onStatus);
   const onLogRef = useRef(onLog);
   const onUpdateRef = useRef(onUpdate);
   const onAppearanceRef = useRef(onAppearance);
+  const onStrmSyncRef = useRef(onStrmSync);
   onAppearanceRef.current = onAppearance;
   onStatusRef.current = onStatus;
   onLogRef.current = onLog;
   onUpdateRef.current = onUpdate;
+  onStrmSyncRef.current = onStrmSync;
 
   useEffect(() => {
     if (!enabled) {
@@ -97,6 +100,16 @@ export function useEventStream({ enabled, onStatus, onLog, onUpdate, onAppearanc
         try {
           const parsed = JSON.parse((ev as MessageEvent).data) as UpdateState;
           onUpdateRef.current?.(parsed);
+        } catch {
+          // ignore malformed payload
+        }
+      });
+
+      es.addEventListener('strm_sync', (ev) => {
+        if (cancelled) return;
+        try {
+          const parsed = JSON.parse((ev as MessageEvent).data) as StrmSyncProgress;
+          onStrmSyncRef.current?.(parsed);
         } catch {
           // ignore malformed payload
         }

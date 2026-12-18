@@ -14,6 +14,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/Agonie0v0/kurakeep/internal/notify"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
+	"github.com/Agonie0v0/kurakeep/internal/strm"
 )
 
 const secretClearSentinel = "__CLEAR__"
@@ -103,6 +104,9 @@ func applySecretClearSentinels(cfg *config.AppConfig, patch config.AppConfigPatc
 	}
 	if patch.Emby != nil && isClear(patch.Emby.APIKey) {
 		cfg.Emby.APIKey = ""
+	}
+	if patch.Strm != nil && isClear(patch.Strm.SignSecret) {
+		cfg.Strm.SignSecret = ""
 	}
 }
 
@@ -271,6 +275,14 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	prevCats := cfg.EffectiveCategories()
 	cfg.ApplyUpdate(patch)
 	applySecretClearSentinels(&cfg, patch)
+	if cfg.Strm.Enabled && strings.TrimSpace(cfg.Strm.SignSecret) == "" {
+		secret, genErr := strm.GenerateSignSecret()
+		if genErr != nil {
+			writeError(w, http.StatusInternalServerError, genErr.Error())
+			return
+		}
+		cfg.Strm.SignSecret = secret
+	}
 	if err := cfg.ValidateArticle(); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -284,6 +296,7 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	s.invalidateOfflineCache()
 	s.invalidateDiagnosticsCache()
+	s.invalidatePlaybackClient()
 	if patch.Scraper != nil || patch.Translator != nil || patch.TPDB != nil {
 		s.invalidateScraperImageCache()
 	}
@@ -824,7 +837,15 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 			fullIncoming.Notify.BarkKey = mergeImportedSecret(fullIncoming.Notify.BarkKey, curCfg.Notify.BarkKey)
 			fullIncoming.Notify.WebhookSecret = mergeImportedSecret(fullIncoming.Notify.WebhookSecret, curCfg.Notify.WebhookSecret)
 			fullIncoming.Emby.APIKey = mergeImportedSecret(fullIncoming.Emby.APIKey, curCfg.Emby.APIKey)
+			fullIncoming.Strm.SignSecret = mergeImportedSecret(fullIncoming.Strm.SignSecret, curCfg.Strm.SignSecret)
 			fullIncoming.Normalize()
+			if fullIncoming.Strm.Enabled && strings.TrimSpace(fullIncoming.Strm.SignSecret) == "" {
+				secret, genErr := strm.GenerateSignSecret()
+				if genErr != nil {
+					return genErr
+				}
+				fullIncoming.Strm.SignSecret = secret
+			}
 			savedCfg = fullIncoming
 		}
 
@@ -837,6 +858,7 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 		s.invalidateOfflineCache()
 		s.invalidateDiagnosticsCache()
 		s.invalidateScraperImageCache()
+		s.invalidatePlaybackClient()
 		s.engine.NotifyConfigChanged()
 		return nil
 	})

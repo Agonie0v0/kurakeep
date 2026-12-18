@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -193,13 +194,20 @@ func (e *Engine) ExecuteReplacement(ctx context.Context, plan *replacement.Plan,
 		}
 		out = res
 		refreshCfg = cfg
+		catID := ""
 		if mediaItemID > 0 {
-			if mi, gErr := e.db.GetMediaItem(ctx, mediaItemID); gErr == nil && mi != nil && strings.TrimSpace(mi.TargetDir) != "" {
-				refreshPath = strings.TrimSpace(mi.TargetDir)
+			if mi, gErr := e.db.GetMediaItem(ctx, mediaItemID); gErr == nil && mi != nil {
+				catID = strings.TrimSpace(mi.CategoryID)
+				if strings.TrimSpace(mi.TargetDir) != "" {
+					refreshPath = strings.TrimSpace(mi.TargetDir)
+				}
 			}
 		}
 		if refreshPath == "" && plan != nil {
 			refreshPath = strings.TrimSpace(plan.TargetDir)
+		}
+		if cfg.Strm.Enabled && cfg.Strm.SyncOnLifecycle && refreshPath != "" {
+			e.syncStrmAfterReplacementExecute(ctx, cfg, client, catID, refreshPath, res)
 		}
 		return nil
 	})
@@ -217,7 +225,11 @@ func (e *Engine) RestoreReplacement(ctx context.Context, recordID int64) (*repla
 	if e.db == nil {
 		return nil, errors.New("database is nil")
 	}
-	var out *replacement.RestoreResult
+	var (
+		out         *replacement.RestoreResult
+		refreshCfg  config.AppConfig
+		refreshPath string
+	)
 	err := e.WithMaintenanceLock(func() error {
 		cfg, err := e.db.LoadConfig(ctx)
 		if err != nil {
@@ -232,15 +244,38 @@ func (e *Engine) RestoreReplacement(ctx context.Context, recordID int64) (*repla
 		}
 		defer closeIfCloser(client)
 
+		var manifest replacement.Manifest
+		var catID, targetDir string
+		if rec, rErr := e.db.GetReplacementRecord(ctx, recordID); rErr == nil && rec != nil {
+			_ = json.Unmarshal([]byte(rec.Reason), &manifest)
+			targetDir = strings.TrimSpace(manifest.TargetDir)
+			if rec.MediaItemID > 0 {
+				if mi, gErr := e.db.GetMediaItem(ctx, rec.MediaItemID); gErr == nil && mi != nil {
+					catID = strings.TrimSpace(mi.CategoryID)
+					if targetDir == "" {
+						targetDir = strings.TrimSpace(mi.TargetDir)
+					}
+				}
+			}
+		}
+
 		svc := e.NewReplacementService(client, cfg.Replacement).WithStorageConfig(cfg)
 		svc.Pacer = e.newPacerWithBackoff(ctx, cfg, false, nil)
 		res, restErr := svc.Restore(ctx, recordID)
 		if restErr != nil {
 			return restErr
 		}
+		if cfg.Strm.Enabled && cfg.Strm.SyncOnLifecycle && targetDir != "" {
+			e.syncStrmAfterReplacementRestore(ctx, cfg, client, catID, targetDir, &manifest, res)
+		}
+		refreshCfg = cfg
+		refreshPath = targetDir
 		out = res
 		return nil
 	})
+	if err == nil && refreshPath != "" {
+		e.scheduleEmbyPathRefresh(refreshCfg, []string{refreshPath})
+	}
 	return out, err
 }
 

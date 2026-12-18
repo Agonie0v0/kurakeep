@@ -1,0 +1,774 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/config"
+	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/engine"
+	"github.com/Agonie0v0/kurakeep/internal/storage"
+	"github.com/Agonie0v0/kurakeep/internal/strm"
+	"github.com/go-chi/chi/v5"
+)
+
+const maxProxyRedirects = 5
+
+var strmProxyHTTPClient = func() *http.Client {
+	baseTransport, _ := http.DefaultTransport.(*http.Transport)
+	var transport http.RoundTripper
+	if baseTransport != nil {
+		transport = baseTransport.Clone()
+	} else {
+		transport = http.DefaultTransport
+	}
+	return &http.Client{
+		Timeout:   0,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxProxyRedirects {
+				return errors.New("上游媒体重定向次数过多")
+			}
+			// Never forward cookies or authorization headers across different redirect hosts.
+			if len(via) > 0 && via[len(via)-1] != nil && via[len(via)-1].URL != nil && req.URL != nil {
+				prevHost := strings.ToLower(via[len(via)-1].URL.Host)
+				nextHost := strings.ToLower(req.URL.Host)
+				if prevHost != nextHost {
+					req.Header.Del("Cookie")
+					req.Header.Del("Authorization")
+					req.Header.Del("Proxy-Authorization")
+				}
+			}
+			return nil
+		},
+	}
+}()
+
+type strmCacheStatsPayload struct {
+	Hits   int64 `json:"hits"`
+	Misses int64 `json:"misses"`
+	Size   int   `json:"size"`
+}
+
+func playbackClientFingerprint(cfg config.AppConfig, backend string) string {
+	b := strings.ToLower(strings.TrimSpace(backend))
+	h := sha256.New()
+	write := func(k, v string) {
+		_, _ = h.Write([]byte(k))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(strings.TrimSpace(v)))
+		_, _ = h.Write([]byte{0})
+	}
+	write("backend", b)
+	switch b {
+	case config.Backend115:
+		write("cookies_115", cfg.Cookies115)
+	case config.BackendCD2:
+		write("cd2_addr", cfg.Cd2Address)
+		write("cd2_token", cfg.Cd2Token)
+		write("cd2_http", cfg.Cover.Cd2HttpBaseURL)
+		write("local_mount", cfg.Cover.LocalMountPrefix)
+	case config.BackendLocal:
+		write("local_root", cfg.LocalRoot)
+	default:
+		write("cookies_115", cfg.Cookies115)
+		write("cd2_addr", cfg.Cd2Address)
+		write("cd2_token", cfg.Cd2Token)
+		write("local_root", cfg.LocalRoot)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *Server) invalidatePlaybackClient() {
+	if s == nil {
+		return
+	}
+	s.playbackMu.Lock()
+	old := s.playbackClient
+	s.playbackClient = nil
+	s.playbackKey = ""
+	s.playbackMu.Unlock()
+
+	if closer, ok := old.(io.Closer); ok && closer != nil {
+		_ = closer.Close()
+	}
+}
+
+func (s *Server) getPlaybackClient(cfg config.AppConfig, backend string) (storage.Client, error) {
+	b := strings.ToLower(strings.TrimSpace(backend))
+	if b == "" {
+		b = normalizedBackend(cfg)
+	}
+	key := playbackClientFingerprint(cfg, b)
+
+	s.playbackMu.Lock()
+	defer s.playbackMu.Unlock()
+
+	if s.playbackClient != nil && s.playbackKey == key {
+		return s.playbackClient, nil
+	}
+
+	effCfg := cfg.Clone()
+	effCfg.Backend = b
+	var (
+		cli storage.Client
+		err error
+	)
+	if s.playbackFactory != nil {
+		cli, err = s.playbackFactory(effCfg)
+	} else {
+		cli, err = s.engine.NewStorageClient(effCfg)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	old := s.playbackClient
+	s.playbackClient = cli
+	s.playbackKey = key
+	if old != nil && old != cli {
+		if closer, ok := old.(io.Closer); ok && closer != nil {
+			_ = closer.Close()
+		}
+	}
+	return cli, nil
+}
+
+func (s *Server) playbackCacheStats() strmCacheStatsPayload {
+	if s == nil {
+		return strmCacheStatsPayload{}
+	}
+	s.playbackMu.Lock()
+	cli := s.playbackClient
+	s.playbackMu.Unlock()
+	if cli == nil {
+		return strmCacheStatsPayload{}
+	}
+	type cacheStatsProvider interface {
+		CacheStats() (hits, misses int64, size int)
+	}
+	if cp, ok := cli.(cacheStatsProvider); ok {
+		hits, misses, size := cp.CacheStats()
+		return strmCacheStatsPayload{
+			Hits:   hits,
+			Misses: misses,
+			Size:   size,
+		}
+	}
+	return strmCacheStatsPayload{}
+}
+
+func strmRouteParam(r *http.Request, key string) string {
+	val := chi.URLParam(r, key)
+	if r != nil && r.URL != nil && r.URL.RawPath != "" {
+		if unescaped, err := url.PathUnescape(val); err == nil {
+			return unescaped
+		}
+	}
+	return val
+}
+
+func sanitizePlayError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return "目标云端文件不存在"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "解析直链超时"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "请求已取消"
+	}
+	return "解析直链失败"
+}
+
+func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.db.LoadConfig(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加载配置失败")
+		return
+	}
+	if !cfg.Strm.Enabled || strings.TrimSpace(cfg.Strm.SignSecret) == "" {
+		writeError(w, http.StatusNotFound, "STRM 播放未启用")
+		return
+	}
+
+	backend := strings.ToLower(strings.TrimSpace(strmRouteParam(r, "backend")))
+	ref := strmRouteParam(r, "ref")
+	filename := strmRouteParam(r, "filename")
+	sig := strings.TrimSpace(r.URL.Query().Get("sig"))
+
+	if !strm.VerifySignature(cfg.Strm.SignSecret, backend, ref, filename, sig) {
+		writeError(w, http.StatusForbidden, "无效的播放签名")
+		return
+	}
+
+	dlReq := storage.DirectURLRequest{
+		UserAgent: r.UserAgent(),
+		Options: storage.DownloadOptions{
+			Cd2HttpBaseURL:   cfg.Cover.Cd2HttpBaseURL,
+			LocalMountPrefix: cfg.Cover.LocalMountPrefix,
+		},
+	}
+	switch backend {
+	case config.Backend115:
+		pickCode, fileID, decErr := strm.DecodePlaybackRef115(ref)
+		if decErr != nil {
+			writeError(w, http.StatusBadRequest, "无效的 115 播放引用")
+			return
+		}
+		dlReq.PickCode = pickCode
+		dlReq.FileID = fileID
+	case config.BackendCD2:
+		cloudPath, decErr := strm.DecodePlaybackRefCD2(ref)
+		if decErr != nil {
+			writeError(w, http.StatusBadRequest, "无效的 CD2 播放引用")
+			return
+		}
+		dlReq.FilePath = cloudPath
+		dlReq.FileID = cloudPath
+	default:
+		writeError(w, http.StatusBadRequest, "不支持的播放存储后端")
+		return
+	}
+
+	cli, err := s.getPlaybackClient(cfg, backend)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "存储客户端不可用")
+		return
+	}
+	resolver, ok := cli.(storage.DirectURLResolver)
+	if !ok || resolver == nil {
+		writeError(w, http.StatusBadRequest, "当前存储后端不支持直链解析")
+		return
+	}
+
+	resolved, err := resolver.ResolveDirectURL(r.Context(), dlReq)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeError(w, http.StatusNotFound, "目标云端文件不存在")
+			return
+		}
+		writeError(w, http.StatusBadGateway, sanitizePlayError(err))
+		return
+	}
+	if resolved == nil || strings.TrimSpace(resolved.URL) == "" {
+		writeError(w, http.StatusBadGateway, "上游未返回有效播放直链")
+		return
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	if mode != config.StrmPlaybackRedirect && mode != config.StrmPlaybackProxy {
+		mode = strings.ToLower(strings.TrimSpace(cfg.Strm.PlaybackMode))
+	}
+	if mode == config.StrmPlaybackProxy {
+		s.proxyStrmStream(w, r, resolved)
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Location", resolved.URL)
+	w.WriteHeader(http.StatusFound)
+}
+
+func (s *Server) proxyStrmStream(w http.ResponseWriter, r *http.Request, resolved *storage.DirectURLResult) {
+	upReq, err := http.NewRequestWithContext(r.Context(), r.Method, resolved.URL, nil)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "构造上游代理请求失败")
+		return
+	}
+	for k, v := range resolved.Headers {
+		if strings.TrimSpace(k) != "" && v != "" {
+			upReq.Header.Set(k, v)
+		}
+	}
+	if upReq.Header.Get("User-Agent") == "" && r.UserAgent() != "" {
+		upReq.Header.Set("User-Agent", r.UserAgent())
+	}
+	for _, hdr := range []string{
+		"Range",
+		"If-Range",
+		"If-Match",
+		"If-None-Match",
+		"If-Modified-Since",
+		"If-Unmodified-Since",
+	} {
+		if val := r.Header.Get(hdr); val != "" {
+			upReq.Header.Set(hdr, val)
+		}
+	}
+
+	upResp, err := strmProxyHTTPClient.Do(upReq)
+	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		writeError(w, http.StatusBadGateway, "请求上游媒体流失败")
+		return
+	}
+	defer upResp.Body.Close()
+
+	// Security allowlist: never forward Set-Cookie, Authorization, tokens, or signed redirect locations.
+	for _, hdr := range []string{
+		"Content-Type",
+		"Content-Length",
+		"Content-Range",
+		"Accept-Ranges",
+		"ETag",
+		"Last-Modified",
+		"Content-Disposition",
+	} {
+		if val := upResp.Header.Get(hdr); val != "" {
+			w.Header().Set(hdr, val)
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(upResp.StatusCode)
+
+	if r.Method != http.MethodHead {
+		_, _ = io.Copy(w, upResp.Body)
+	}
+}
+
+func countStrmFilesUnderRoot(root string) int {
+	if strings.TrimSpace(root) == "" {
+		return 0
+	}
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return 0
+	}
+	count := 0
+	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, wErr error) error {
+		if wErr != nil || d == nil {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !d.IsDir() && strings.EqualFold(filepath.Ext(d.Name()), ".strm") {
+			count++
+		}
+		return nil
+	})
+	return count
+}
+
+func (s *Server) handleStrmStatus(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.db.LoadConfig(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	outputRoot := strings.TrimSpace(cfg.EffectiveStrmOutputRoot())
+	writable := false
+	rootErrMsg := ""
+	fileCount := 0
+
+	if resolvedRoot, rErr := strm.ResolveOutputRoot(cfg); rErr != nil {
+		rootErrMsg = rErr.Error()
+	} else {
+		outputRoot = resolvedRoot
+		writable, rootErrMsg = probeDirectoryWritable(resolvedRoot)
+		fileCount = countStrmFilesUnderRoot(resolvedRoot)
+	}
+
+	layoutMode := cfg.Strm.LayoutMode
+	if layoutMode == "" {
+		layoutMode = config.StrmLayoutPreserveCategory
+	}
+	contentMode := cfg.Strm.ContentMode
+	if contentMode == "" {
+		contentMode = config.StrmContentKuraKeep302
+	}
+	playbackMode := cfg.Strm.PlaybackMode
+	if playbackMode == "" {
+		playbackMode = config.StrmPlaybackRedirect
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"enabled":              cfg.Strm.Enabled,
+		"output_root":          outputRoot,
+		"output_root_writable": writable,
+		"output_root_error":    rootErrMsg,
+		"strm_file_count":      fileCount,
+		"layout_mode":          layoutMode,
+		"content_mode":         contentMode,
+		"playback_mode":        playbackMode,
+		"sign_secret_set":      strings.TrimSpace(cfg.Strm.SignSecret) != "",
+		"cache_stats":          s.playbackCacheStats(),
+		"last_sync":            s.engine.GetStrmLastSync(r.Context()),
+	})
+}
+
+func (s *Server) handleStrmPreview(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		CloudPath      string                 `json:"cloud_path"`
+		CloudTargetDir string                 `json:"cloud_target_dir"`
+		RelDir         string                 `json:"rel_dir"`
+		FileName       string                 `json:"file_name"`
+		CategoryID     string                 `json:"category_id"`
+		Backend        string                 `json:"backend"`
+		PickCode       string                 `json:"pick_code"`
+		FileID         string                 `json:"file_id"`
+		StrmOverride   *config.StrmConfigPatch `json:"strm_override"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+
+	cfg, err := s.db.LoadConfig(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	previewCfg := cfg.Clone()
+	if req.StrmOverride != nil {
+		previewCfg.ApplyUpdate(config.AppConfigPatch{Strm: req.StrmOverride})
+		if req.StrmOverride.SignSecret != nil && strings.TrimSpace(*req.StrmOverride.SignSecret) == secretClearSentinel {
+			previewCfg.Strm.SignSecret = ""
+		}
+	}
+
+	warnings := make([]string, 0)
+	mode := strings.ToLower(strings.TrimSpace(previewCfg.Strm.ContentMode))
+	if mode == "" {
+		mode = config.StrmContentKuraKeep302
+	}
+	if mode == config.StrmContentKuraKeep302 && strings.TrimSpace(previewCfg.Strm.SignSecret) == "" {
+		previewCfg.Strm.SignSecret = "preview_placeholder_secret"
+		warnings = append(warnings, "尚未生成签名密钥 (sign_secret)，预览链接使用临时占位签名")
+	}
+
+	cloudPath := strings.TrimSpace(req.CloudPath)
+	cloudTargetDir := strings.TrimSpace(req.CloudTargetDir)
+	fileName := strings.TrimSpace(req.FileName)
+	if cloudPath != "" {
+		norm := strings.ReplaceAll(cloudPath, `\`, "/")
+		if fileName == "" {
+			fileName = path.Base(norm)
+		}
+		if cloudTargetDir == "" {
+			d := path.Dir(norm)
+			if d != "." {
+				cloudTargetDir = d
+			}
+		}
+	}
+
+	categoryID := strings.TrimSpace(req.CategoryID)
+	relDir := strings.TrimSpace(req.RelDir)
+	var extraSubdir, extraRelSub string
+	if cloudTargetDir != "" && (categoryID == "" || relDir == "") {
+		// Derive category/extra mapping from normalized cloud directory when omitted.
+		bestPrefix := ""
+		if categoryID == "" {
+			for _, cat := range previewCfg.EffectiveCategories() {
+				lib := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(cat.LibraryDir), `\`, "/"), "/")
+				normCloud := strings.TrimRight(strings.ReplaceAll(cloudTargetDir, `\`, "/"), "/")
+				if lib != "" && (normCloud == lib || strings.HasPrefix(normCloud, lib+"/")) && len(lib) > len(bestPrefix) {
+					bestPrefix = lib
+					categoryID = cat.ID
+					if relDir == "" {
+						relDir = strings.Trim(strings.TrimPrefix(normCloud, lib), "/")
+					}
+				}
+			}
+		}
+		normCloud := strings.TrimRight(strings.ReplaceAll(cloudTargetDir, `\`, "/"), "/")
+		bestExtraLen := len(bestPrefix)
+		for _, extra := range previewCfg.Strm.ExtraSyncDirs {
+			if !extra.Enabled || strings.TrimSpace(extra.CloudDir) == "" {
+				continue
+			}
+			exPrefix := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(extra.CloudDir), `\`, "/"), "/")
+			if exPrefix != "" && (normCloud == exPrefix || strings.HasPrefix(normCloud, exPrefix+"/")) && len(exPrefix) > bestExtraLen {
+				bestExtraLen = len(exPrefix)
+				categoryID = ""
+				extraSubdir = strings.TrimSpace(extra.LocalSubdir)
+				if extraSubdir == "" {
+					extraSubdir = path.Base(exPrefix)
+				}
+				extraRelSub = strings.Trim(strings.TrimPrefix(normCloud, exPrefix), "/")
+			}
+		}
+	}
+
+	res, err := s.engine.StrmService().Preview(previewCfg, strm.PreviewRequest{
+		CategoryID:     categoryID,
+		CloudTargetDir: cloudTargetDir,
+		RelDir:         relDir,
+		ExtraSubdir:    extraSubdir,
+		ExtraRelSubDir: extraRelSub,
+		Backend:        strings.TrimSpace(req.Backend),
+		CloudFilePath:  cloudPath,
+		FileID:         strings.TrimSpace(req.FileID),
+		PickCode:       strings.TrimSpace(req.PickCode),
+		FileName:       fileName,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"output_root":     res.OutputRoot,
+		"rel_dir":         res.RelDir,
+		"local_dir":       res.LocalDir,
+		"strm_file_name":  res.StrmFileName,
+		"local_strm_path": res.TargetStrmPath,
+		"strm_content":    res.Content,
+		"warnings":        warnings,
+	})
+}
+
+func (s *Server) handleStrmSync(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Source       string `json:"source"`
+		DryRun       bool   `json:"dry_run"`
+		CleanOrphans *bool  `json:"clean_orphans"`
+		TargetDir    string `json:"target_dir"`
+		CategoryID   string `json:"category_id"`
+		ExtraDirID   string `json:"extra_dir_id"`
+	}
+	if err := readOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	cleanOrphans := false
+	if req.CleanOrphans != nil {
+		cleanOrphans = *req.CleanOrphans
+	}
+	res, err := s.engine.SyncStrm(r.Context(), engine.StrmSyncRequest{
+		Source:       req.Source,
+		DryRun:       req.DryRun,
+		CleanOrphans: cleanOrphans,
+		TargetDir:    req.TargetDir,
+		CategoryID:   req.CategoryID,
+		ExtraDirID:   req.ExtraDirID,
+	})
+	if err != nil {
+		if errors.Is(err, engine.ErrMaintenanceBusy) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		if errors.Is(err, engine.ErrNotConfigured) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleStrmTestPlay(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Backend   string `json:"backend"`
+		FileID    string `json:"file_id"`
+		PickCode  string `json:"pick_code"`
+		CloudPath string `json:"cloud_path"`
+		UserAgent string `json:"user_agent"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+
+	cfg, err := s.db.LoadConfig(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	backend := strings.ToLower(strings.TrimSpace(req.Backend))
+	if backend == "" {
+		backend = normalizedBackend(cfg)
+	}
+	ua := strings.TrimSpace(req.UserAgent)
+	if ua == "" {
+		ua = r.UserAgent()
+	}
+	playbackMode := strings.ToLower(strings.TrimSpace(cfg.Strm.PlaybackMode))
+	if playbackMode == "" {
+		playbackMode = config.StrmPlaybackRedirect
+	}
+
+	if strings.TrimSpace(req.FileID) == "" && strings.TrimSpace(req.PickCode) == "" && strings.TrimSpace(req.CloudPath) == "" {
+		writeError(w, http.StatusBadRequest, "请提供 file_id、pick_code 或 cloud_path")
+		return
+	}
+
+	cli, err := s.getPlaybackClient(cfg, backend)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":            false,
+			"backend":       backend,
+			"playback_mode": playbackMode,
+			"error":         "存储客户端初始化失败",
+		})
+		return
+	}
+	resolver, ok := cli.(storage.DirectURLResolver)
+	if !ok || resolver == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":            false,
+			"backend":       backend,
+			"playback_mode": playbackMode,
+			"error":         "当前存储后端不支持直链解析",
+		})
+		return
+	}
+
+	start := time.Now()
+	resolved, err := resolver.ResolveDirectURL(r.Context(), storage.DirectURLRequest{
+		FileID:    strings.TrimSpace(req.FileID),
+		PickCode:  strings.TrimSpace(req.PickCode),
+		FilePath:  strings.TrimSpace(req.CloudPath),
+		UserAgent: ua,
+		Options: storage.DownloadOptions{
+			Cd2HttpBaseURL:   cfg.Cover.Cd2HttpBaseURL,
+			LocalMountPrefix: cfg.Cover.LocalMountPrefix,
+		},
+	})
+	elapsedMs := time.Since(start).Milliseconds()
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":            false,
+			"backend":       backend,
+			"elapsed_ms":    elapsedMs,
+			"playback_mode": playbackMode,
+			"error":         sanitizePlayError(err),
+		})
+		return
+	}
+
+	targetHost := ""
+	if resolved != nil && strings.TrimSpace(resolved.URL) != "" {
+		if parsed, pErr := url.Parse(resolved.URL); pErr == nil {
+			targetHost = parsed.Host
+		}
+	}
+	var expiresAt int64
+	cached := false
+	if resolved != nil {
+		cached = resolved.Cached
+		if resolved.ExpiresAt > 0 {
+			expiresAt = resolved.ExpiresAt
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"backend":       backend,
+		"target_host":   targetHost,
+		"cached":        cached,
+		"expires_at":    expiresAt,
+		"elapsed_ms":    elapsedMs,
+		"playback_mode": playbackMode,
+	})
+}
+
+func (s *Server) handleStrmRotateSecret(w http.ResponseWriter, r *http.Request) {
+	newSecret, err := strm.GenerateSignSecret()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+
+	var updatedCfg config.AppConfig
+	lockErr := s.engine.WithMaintenanceLock(func() error {
+		cfg, loadErr := s.db.LoadConfig(r.Context())
+		if loadErr != nil {
+			return loadErr
+		}
+		cfg.Strm.SignSecret = newSecret
+		if saveErr := s.db.SaveConfig(r.Context(), cfg); saveErr != nil {
+			return saveErr
+		}
+		s.invalidatePlaybackClient()
+		s.invalidateDiagnosticsCache()
+		s.engine.NotifyConfigChanged()
+		updatedCfg = cfg
+		return nil
+	})
+	if lockErr != nil {
+		if errors.Is(lockErr, engine.ErrMaintenanceBusy) {
+			writeError(w, http.StatusConflict, lockErr.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, lockErr.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"strm":    toAPIPublicConfig(updatedCfg).Strm,
+		"message": "STRM 签名密钥已轮换，旧签名播放链接已立即失效；请执行一次 STRM 同步以更新现有 .strm 文件",
+	})
+}
+
+func (s *Server) handleIntegrationStrmWebhook(w http.ResponseWriter, r *http.Request) {
+	var req engine.StrmWebhookRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+
+	key, _ := r.Context().Value(apiKeyCtxKey{}).(*db.APIKey)
+	if key != nil && len(key.AllowedDirs) > 0 {
+		checkPath := func(p string) bool {
+			trimmed := strings.TrimSpace(p)
+			if trimmed == "" {
+				return true
+			}
+			return isPathAllowedByDirs(trimmed, key.AllowedDirs)
+		}
+		if !checkPath(req.Path) || !checkPath(req.DirectoryPath) {
+			writeError(w, http.StatusForbidden, "目标路径不在 API Key 允许目录范围内")
+			return
+		}
+		for _, item := range req.Items {
+			if !checkPath(item.Path) {
+				writeError(w, http.StatusForbidden, "批量文件包含不在 API Key 允许目录范围内的路径")
+				return
+			}
+		}
+	}
+
+	res, err := s.engine.TriggerStrmWebhook(r.Context(), req)
+	if err != nil {
+		if errors.Is(err, engine.ErrMaintenanceBusy) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		if errors.Is(err, engine.ErrNotConfigured) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}

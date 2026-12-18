@@ -19,6 +19,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/nfo"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
+	"github.com/Agonie0v0/kurakeep/internal/strm"
 )
 
 const maxActorReadNFOSize int64 = 10 << 20
@@ -174,9 +175,14 @@ func (s *Service) syncMoviesNFOAfterActorChange(ctx context.Context, movieIDs []
 			continue
 		}
 		mode := artworkDeliveryModeForNFO(cfg, root, art)
-		metaRoot := firstNonEmptyActor(art.MetadataRoot, cfg.Cover.LocalStrmRoot)
-		wantLocal := (mode == config.ArtworkModeLocalStrm || mode == config.ArtworkModeBoth) && strings.TrimSpace(cfg.Cover.LocalStrmRoot) != "" && relDir != ""
-		wantMeta := mode == config.ArtworkModeMetadataDir && strings.TrimSpace(metaRoot) != "" && relDir != ""
+		localStrmRoot, localStrmRelDir := resolveActorLocalStrm(cfg, item, relDir)
+		metaRoot := firstNonEmptyActor(art.MetadataRoot, localStrmRoot)
+		deliveryRelDir := relDir
+		if mode == config.ArtworkModeLocalStrm || mode == config.ArtworkModeBoth || (mode == config.ArtworkModeMetadataDir && strings.TrimSpace(art.MetadataRoot) == "") {
+			deliveryRelDir = localStrmRelDir
+		}
+		wantLocal := (mode == config.ArtworkModeLocalStrm || mode == config.ArtworkModeBoth) && strings.TrimSpace(localStrmRoot) != "" && deliveryRelDir != ""
+		wantMeta := mode == config.ArtworkModeMetadataDir && strings.TrimSpace(metaRoot) != "" && deliveryRelDir != ""
 		wantCloud := (mode == config.ArtworkModeCloud || mode == config.ArtworkModeBoth) && strings.TrimSpace(item.TargetDirID) != ""
 
 		if wantCloud && cloudClient == nil && cloudWarn != "" {
@@ -195,10 +201,10 @@ func (s *Service) syncMoviesNFOAfterActorChange(ctx context.Context, movieIDs []
 		pacer := storage.NewPacerFromConfig(cfg.Engine, false, nil)
 		delivered, delWarns, fatalErr := covSvc.DeliverArtifact(
 			ctx,
-			cfg.Cover.LocalStrmRoot,
+			localStrmRoot,
 			metaRoot,
 			mode,
-			relDir,
+			deliveryRelDir,
 			item.TargetDirID,
 			nfoFileName,
 			xmlBytes,
@@ -374,11 +380,21 @@ func loadExistingNFOBytesForActorSync(
 	}
 	if configLoaded && relDir != "" {
 		art := effectiveArtworkConfigForNFO(cfg, item.CategoryID)
-		for _, root := range []string{art.MetadataRoot, cfg.Cover.LocalStrmRoot} {
-			if strings.TrimSpace(root) == "" {
+		localStrmRoot, localStrmRelDir := resolveActorLocalStrm(cfg, item, relDir)
+		type rootRelCandidate struct {
+			root string
+			rel  string
+		}
+		cands := []rootRelCandidate{
+			{root: art.MetadataRoot, rel: relDir},
+			{root: localStrmRoot, rel: localStrmRelDir},
+			{root: cfg.Cover.LocalStrmRoot, rel: relDir},
+		}
+		for _, c := range cands {
+			if strings.TrimSpace(c.root) == "" || strings.TrimSpace(c.rel) == "" {
 				continue
 			}
-			if dir, err := cover.ResolveLocalStrmDir(root, relDir); err == nil {
+			if dir, err := cover.ResolveLocalStrmDir(c.root, c.rel); err == nil {
 				if raw, rerr := os.ReadFile(filepath.Join(dir, nfoFileName)); rerr == nil && len(raw) > 0 {
 					return raw
 				}
@@ -471,6 +487,7 @@ func updateNFOAssetAfterWrite(
 	hasCloud := slices.Contains(delivered, "cloud:"+nfoFileName)
 	hasMeta := slices.Contains(delivered, "metadata:"+nfoFileName)
 	hasLocal := slices.Contains(delivered, nfoFileName)
+	localStrmRoot, localStrmRelDir := resolveActorLocalStrm(cfg, item, relDir)
 	switch {
 	case hasCloud:
 		asset.LocalPath = joinSlashActor(item.TargetDir, nfoFileName)
@@ -491,8 +508,12 @@ func updateNFOAssetAfterWrite(
 			}
 		}
 	case hasMeta:
-		metaRoot := firstNonEmptyActor(art.MetadataRoot, cfg.Cover.LocalStrmRoot)
-		if dir, err := cover.ResolveLocalStrmDir(metaRoot, relDir); err == nil {
+		metaRoot := firstNonEmptyActor(art.MetadataRoot, localStrmRoot)
+		metaRel := relDir
+		if strings.TrimSpace(art.MetadataRoot) == "" {
+			metaRel = localStrmRelDir
+		}
+		if dir, err := cover.ResolveLocalStrmDir(metaRoot, metaRel); err == nil {
 			p := filepath.Join(dir, nfoFileName)
 			asset.LocalPath = filepath.ToSlash(p)
 			asset.SourceURL = "metadata_dir"
@@ -501,7 +522,7 @@ func updateNFOAssetAfterWrite(
 			}
 		}
 	case hasLocal:
-		if dir, err := cover.ResolveLocalStrmDir(cfg.Cover.LocalStrmRoot, relDir); err == nil {
+		if dir, err := cover.ResolveLocalStrmDir(localStrmRoot, localStrmRelDir); err == nil {
 			p := filepath.Join(dir, nfoFileName)
 			asset.LocalPath = filepath.ToSlash(p)
 			asset.SourceURL = "local_strm"
@@ -511,6 +532,23 @@ func updateNFOAssetAfterWrite(
 		}
 	}
 	_ = d.UpsertMediaAsset(ctx, asset)
+}
+
+func resolveActorLocalStrm(cfg config.AppConfig, item *db.MediaItem, relDir string) (string, string) {
+	if !cfg.Strm.Enabled {
+		return cfg.Cover.LocalStrmRoot, relDir
+	}
+	root := cfg.EffectiveStrmOutputRoot()
+	effRelDir := relDir
+	var categoryID, targetDir string
+	if item != nil {
+		categoryID = item.CategoryID
+		targetDir = item.TargetDir
+	}
+	if resolved, err := strm.ResolveCategoryRelDir(cfg, categoryID, targetDir, relDir); err == nil && strings.TrimSpace(resolved) != "" {
+		effRelDir = resolved
+	}
+	return root, effRelDir
 }
 
 func effectiveArtworkConfigForNFO(cfg config.AppConfig, categoryID string) config.ArtworkConfig {

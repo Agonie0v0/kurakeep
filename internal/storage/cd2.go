@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -45,6 +46,8 @@ type Cd2Client struct {
 	token               string
 	useTLS              bool
 	forceOfflineRefresh atomic.Bool
+	cacheOnce           sync.Once
+	directURLCache      *DirectURLCache
 }
 
 // SetForceRefresh toggles whether subsequent CD2 offline task queries request remote cache refresh.
@@ -99,10 +102,11 @@ func NewCd2Client(address, token string) (*Cd2Client, error) {
 		return nil, wrapStopRun("连接 CloudDrive2 失败", err)
 	}
 	return &Cd2Client{
-		conn:   conn,
-		target: target,
-		token:  strings.TrimSpace(token),
-		useTLS: useTLS,
+		conn:           conn,
+		target:         target,
+		token:          strings.TrimSpace(token),
+		useTLS:         useTLS,
+		directURLCache: NewDirectURLCache(),
 	}, nil
 }
 
@@ -803,9 +807,103 @@ func isCD2AlreadyExists(errMsg string) bool {
 	return strings.Contains(trimmed, "已存在") || strings.Contains(trimmed, "已经存在")
 }
 
-var _ FileReplaceClient = (*Cd2Client)(nil)
-var _ FileMovePathClient = (*Cd2Client)(nil)
-var _ SafeDeleteClient = (*Cd2Client)(nil)
+var (
+	_ FileReplaceClient  = (*Cd2Client)(nil)
+	_ FileMovePathClient = (*Cd2Client)(nil)
+	_ SafeDeleteClient   = (*Cd2Client)(nil)
+	_ DirectURLResolver  = (*Cd2Client)(nil)
+)
+
+func (c *Cd2Client) getDirectURLCache() *DirectURLCache {
+	if c == nil {
+		return nil
+	}
+	c.cacheOnce.Do(func() {
+		if c.directURLCache == nil {
+			c.directURLCache = NewDirectURLCache()
+		}
+	})
+	return c.directURLCache
+}
+
+// DirectURLCacheStats returns hit/miss counters and cached entry count for this CD2 client.
+func (c *Cd2Client) DirectURLCacheStats() DirectURLCacheStats {
+	cache := c.getDirectURLCache()
+	if cache == nil {
+		return DirectURLCacheStats{}
+	}
+	return cache.Stats()
+}
+
+// CacheStats returns direct URL cache hits, misses, and current entry count for this CD2 client.
+func (c *Cd2Client) CacheStats() (hits, misses int64, size int) {
+	stats := c.DirectURLCacheStats()
+	return stats.Hits, stats.Misses, stats.Size
+}
+
+// ResetDirectURLCache clears cached direct URLs for this CD2 client.
+func (c *Cd2Client) ResetDirectURLCache() {
+	if cache := c.getDirectURLCache(); cache != nil {
+		cache.Reset()
+	}
+}
+
+// ResolveDirectURL resolves a cached HTTP direct URL for CD2, always ignoring LocalMountPrefix.
+func (c *Cd2Client) ResolveDirectURL(ctx context.Context, req DirectURLRequest) (*DirectURLResult, error) {
+	if err := checkContextCanceled(ctx); err != nil {
+		return nil, err
+	}
+	if c == nil || c.conn == nil {
+		return nil, &StopRunError{Message: "CloudDrive2 客户端未初始化"}
+	}
+
+	rawTarget := strings.TrimSpace(req.FilePath)
+	if rawTarget == "" {
+		rawTarget = strings.TrimSpace(req.FileID)
+	}
+	if rawTarget == "" {
+		return nil, errors.New("CD2 解析直链需要 FilePath 或 FileID")
+	}
+	targetPath := cleanCD2Path(rawTarget)
+	if targetPath == "/" {
+		return nil, errors.New("CD2 直链目标不能是根目录")
+	}
+
+	httpBase := strings.TrimRight(strings.TrimSpace(req.Options.Cd2HttpBaseURL), "/")
+	scope := c.StorageInstanceID()
+	if httpBase != "" {
+		if scope != "" {
+			scope += "|" + httpBase
+		} else {
+			scope = httpBase
+		}
+	}
+
+	cacheKey := DirectURLCacheKey{
+		Backend:   "cd2",
+		Scope:     scope,
+		Key:       targetPath,
+		UserAgent: strings.TrimSpace(req.UserAgent),
+	}
+
+	cache := c.getDirectURLCache()
+	return cache.Resolve(ctx, cacheKey, func(loadCtx context.Context) (*DirectURLResult, error) {
+		// Force HTTP direct URL resolution by omitting LocalMountPrefix.
+		src, err := c.GetDownloadSource(loadCtx, targetPath, DownloadOptions{
+			Cd2HttpBaseURL: req.Options.Cd2HttpBaseURL,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if src == nil || strings.TrimSpace(src.URL) == "" {
+			return nil, fmt.Errorf("CD2 未返回可用下载直链: %s", targetPath)
+		}
+		return &DirectURLResult{
+			URL:     strings.TrimSpace(src.URL),
+			Headers: src.Headers,
+		}, nil
+	})
+}
 
 // StatObject fetches live entry metadata, parent directory path, and optional hash (e.g. "sha256:..."/"sha1:...") for a CD2 path.
 func (c *Cd2Client) StatObject(ctx context.Context, id string) (Entry, string, string, error) {

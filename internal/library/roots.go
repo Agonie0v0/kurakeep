@@ -1379,18 +1379,27 @@ func (s *Service) indexScannedDir(
 			}
 			meta := s.loadItemScanMeta(ctx, existing.ID)
 			expectedKeys := make(map[string]struct{}, len(g.Videos)+len(subFiles))
+			expectedPickCodes := make(map[string]string, len(g.Videos)+len(subFiles))
 			for _, vf := range g.Videos {
-				expectedKeys[fmt.Sprintf("item:%d:video:%s", existing.ID, strings.ToLower(vf.Name))] = struct{}{}
+				k := fmt.Sprintf("item:%d:video:%s", existing.ID, strings.ToLower(vf.Name))
+				expectedKeys[k] = struct{}{}
+				if ent := videoByName[vf.Name]; ent.PickCode != "" {
+					expectedPickCodes[k] = ent.PickCode
+				}
 			}
 			for _, sf := range subFiles {
-				expectedKeys[fmt.Sprintf("item:%d:sub:%s", existing.ID, strings.ToLower(sf.Name))] = struct{}{}
+				k := fmt.Sprintf("item:%d:sub:%s", existing.ID, strings.ToLower(sf.Name))
+				expectedKeys[k] = struct{}{}
+				if ent := subByName[sf.Name]; ent.PickCode != "" {
+					expectedPickCodes[k] = ent.PickCode
+				}
 			}
 			if existing.RootID == root.ID &&
 				existing.ItemKey == itemKey && db.NormalizeStorageScope(existing.StorageScope) == storageScope && meta.ListingSignature == signature &&
 				d.dirMtime > 0 &&
 				meta.SourceMtime == d.dirMtime &&
 				existing.FileSize == sumWorkVideoBytes(g.Videos, videoByName) &&
-				itemFilesMatchKeysAndIdentity(priorFiles, expectedKeys, supportsLocalHash) {
+				itemFilesMatchKeysAndIdentity(priorFiles, expectedKeys, expectedPickCodes, supportsLocalHash) {
 				meta.LastScannedAt = nowUnix
 				s.saveItemScanMeta(ctx, existing.ID, meta)
 				skipped++
@@ -1496,6 +1505,7 @@ func (s *Service) indexScannedDir(
 				FileName:      vf.Name,
 				FilePath:      joinSlash(d.dirPath, vf.Name),
 				StorageFileID: ent.ID,
+				PickCode:      ent.PickCode,
 				Size:          ent.Size,
 				Mtime:         ent.Mtime,
 				Part:          part,
@@ -1513,6 +1523,7 @@ func (s *Service) indexScannedDir(
 				FileName:      sf.Name,
 				FilePath:      joinSlash(d.dirPath, sf.Name),
 				StorageFileID: ent.ID,
+				PickCode:      ent.PickCode,
 				Size:          ent.Size,
 				Mtime:         ent.Mtime,
 				Part:          info.Part,
@@ -1563,7 +1574,7 @@ func (s *Service) computeFileFingerprint(ctx context.Context, client storage.Cli
 	return fp
 }
 
-func itemFilesMatchKeysAndIdentity(files []db.MediaFile, expectedKeys map[string]struct{}, requireHash bool) bool {
+func itemFilesMatchKeysAndIdentity(files []db.MediaFile, expectedKeys map[string]struct{}, expectedPickCodes map[string]string, requireHash bool) bool {
 	if len(files) != len(expectedKeys) {
 		return false
 	}
@@ -1572,6 +1583,9 @@ func itemFilesMatchKeysAndIdentity(files []db.MediaFile, expectedKeys map[string
 			return false
 		}
 		if f.StorageFileID == "" || f.Mtime <= 0 || (requireHash && !storage.IsContentHash(f.Fingerprint)) {
+			return false
+		}
+		if wantPC := expectedPickCodes[f.FileKey]; wantPC != "" && f.PickCode != wantPC {
 			return false
 		}
 	}

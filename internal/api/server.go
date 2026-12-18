@@ -24,6 +24,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/Agonie0v0/kurakeep/internal/library"
 	"github.com/Agonie0v0/kurakeep/internal/scraper"
+	"github.com/Agonie0v0/kurakeep/internal/storage"
 	"github.com/Agonie0v0/kurakeep/internal/updater"
 	"github.com/Agonie0v0/kurakeep/web"
 	"github.com/go-chi/chi/v5"
@@ -92,6 +93,28 @@ func WithShutdownContext(ctx context.Context) ServerOption {
 	}
 }
 
+// WithPlaybackClientFactory overrides how Server creates cached storage clients for /strm/play and test-play (primarily for tests).
+func WithPlaybackClientFactory(fn func(config.AppConfig) (storage.Client, error)) ServerOption {
+	return func(s *Server) {
+		if fn != nil {
+			s.playbackFactory = fn
+		}
+	}
+}
+
+type p115QRManager interface {
+	Start(ctx context.Context, app string) (*storage.P115QRStartResult, error)
+	Poll(ctx context.Context, sessionID string) (*storage.P115QRPollResult, error)
+}
+
+func withP115QRService(svc p115QRManager) ServerOption {
+	return func(s *Server) {
+		if svc != nil {
+			s.p115QR = svc
+		}
+	}
+}
+
 // Server exposes the REST/SSE HTTP API and embedded SPA static assets.
 type Server struct {
 	db              *db.DB
@@ -141,6 +164,13 @@ type Server struct {
 	metadataSlots  chan struct{}
 	openAPITasksMu sync.Mutex
 	openAPITasks   map[string]*openAPITask
+
+	playbackMu      sync.Mutex
+	playbackKey     string
+	playbackClient  storage.Client
+	playbackFactory func(config.AppConfig) (storage.Client, error)
+
+	p115QR p115QRManager
 }
 
 // NewServer constructs and wires the HTTP router with auth middleware, API endpoints, and embedded SPA assets.
@@ -163,6 +193,9 @@ func NewServer(database *db.DB, eng *engine.Engine, opts ...ServerOption) (*Serv
 		if opt != nil {
 			opt(s)
 		}
+	}
+	if s.p115QR == nil {
+		s.p115QR = storage.NewP115QRLoginManager()
 	}
 	baseCtx := s.shutdownCtx
 	if baseCtx == nil {
@@ -205,11 +238,15 @@ func NewServer(database *db.DB, eng *engine.Engine, opts ...ServerOption) (*Serv
 	return s, nil
 }
 
-// Close cancels Server-owned background probe signals.
+// Close cancels Server-owned background probe signals and closes cached playback storage clients.
 func (s *Server) Close() {
-	if s != nil && s.shutdownCancel != nil {
+	if s == nil {
+		return
+	}
+	if s.shutdownCancel != nil {
 		s.shutdownCancel()
 	}
+	s.invalidatePlaybackClient()
 }
 
 // ServeHTTP implements http.Handler.
@@ -320,6 +357,10 @@ func (s *Server) buildRouter() chi.Router {
 	r.Use(middleware.Recoverer)
 	r.Use(securityHeadersMiddleware)
 
+	// Public HMAC-signed STRM playback endpoints (no session cookie or CSRF required).
+	r.Get("/strm/play/{backend}/{ref}/{filename}", s.handleStrmPlay)
+	r.Head("/strm/play/{backend}/{ref}/{filename}", s.handleStrmPlay)
+
 	r.Route("/api", func(api chi.Router) {
 		api.Use(csrfProtectionMiddleware)
 		api.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
@@ -338,6 +379,7 @@ func (s *Server) buildRouter() chi.Router {
 			ext.With(s.requireOpenAPIAuth("organize")).Post("/organize/submit", s.handleIntegrationOrganizeSubmit)
 			ext.With(s.requireOpenAPIAuth("organize")).Get("/tasks/{id}", s.handleIntegrationGetTask)
 			ext.With(s.requireOpenAPIAuth("actors")).Post("/actors/lookup", s.handleIntegrationActorsLookup)
+			ext.With(s.requireOpenAPIAuth("strm", "organize")).Post("/strm/webhook", s.handleIntegrationStrmWebhook)
 		})
 
 		api.Group(func(priv chi.Router) {
@@ -544,6 +586,15 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/offline/tasks", s.handleAddOfflineTasks)
 			priv.Post("/offline/tasks/retry", s.handleRetryOfflineTask)
 			priv.Delete("/offline/tasks", s.handleDeleteOfflineTasks)
+
+			// Native STRM & 115 QR login
+			priv.Get("/strm/status", s.handleStrmStatus)
+			priv.Post("/strm/preview", s.handleStrmPreview)
+			priv.Post("/strm/sync", s.handleStrmSync)
+			priv.Post("/strm/test-play", s.handleStrmTestPlay)
+			priv.Post("/strm/rotate-secret", s.handleStrmRotateSecret)
+			priv.Post("/storage/115/qr/start", s.handleP115QRStart)
+			priv.Post("/storage/115/qr/poll", s.handleP115QRPoll)
 		})
 
 		api.NotFound(func(w http.ResponseWriter, _ *http.Request) {

@@ -335,6 +335,9 @@ type OpenAPIConfig struct {
 	WebhookSecret       string `json:"webhook_secret"`
 }
 
+// OpenAPIValidScopes lists the canonical permission scopes supported by KuraKeep OpenAPI keys.
+var OpenAPIValidScopes = []string{"metadata", "organize", "actors", "strm"}
+
 // PublicOpenAPIConfig is the API-safe view of OpenAPIConfig with WebhookSecret masked.
 type PublicOpenAPIConfig struct {
 	Enabled             bool   `json:"enabled"`

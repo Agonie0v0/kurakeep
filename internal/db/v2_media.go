@@ -119,6 +119,7 @@ type MediaFile struct {
 	FileName      string `json:"file_name"`
 	FilePath      string `json:"file_path"`
 	StorageFileID string `json:"storage_file_id"`
+	PickCode      string `json:"pick_code,omitempty"`
 	Size          int64  `json:"size"`
 	Mtime         int64  `json:"mtime"`
 	Part          int    `json:"part"`
@@ -1826,8 +1827,8 @@ func upsertMediaFile(ctx context.Context, sqlDB mediaWriter, f *MediaFile) error
 		ctx,
 		`INSERT INTO media_files (
 			media_item_id, version_id, file_key, kind, file_name, file_path,
-			storage_file_id, size, mtime, part, lang, fingerprint, quality_json, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			storage_file_id, pick_code, size, mtime, part, lang, fingerprint, quality_json, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(file_key) DO UPDATE SET
 			media_item_id = excluded.media_item_id,
 			version_id = excluded.version_id,
@@ -1835,6 +1836,11 @@ func upsertMediaFile(ctx context.Context, sqlDB mediaWriter, f *MediaFile) error
 			file_name = excluded.file_name,
 			file_path = excluded.file_path,
 			storage_file_id = excluded.storage_file_id,
+			pick_code = CASE
+				WHEN excluded.pick_code != '' THEN excluded.pick_code
+				WHEN excluded.storage_file_id != '' AND excluded.storage_file_id != media_files.storage_file_id THEN ''
+				ELSE media_files.pick_code
+			END,
 			size = excluded.size,
 			mtime = excluded.mtime,
 			part = excluded.part,
@@ -1845,7 +1851,7 @@ func upsertMediaFile(ctx context.Context, sqlDB mediaWriter, f *MediaFile) error
 		RETURNING id, created_at, updated_at`,
 		f.MediaItemID, f.VersionID, f.FileKey, strings.ToLower(strings.TrimSpace(f.Kind)),
 		strings.TrimSpace(f.FileName), strings.TrimSpace(f.FilePath), strings.TrimSpace(f.StorageFileID),
-		f.Size, f.Mtime, f.Part, strings.TrimSpace(f.Lang), strings.TrimSpace(f.Fingerprint), qJSON, now, now,
+		strings.TrimSpace(f.PickCode), f.Size, f.Mtime, f.Part, strings.TrimSpace(f.Lang), strings.TrimSpace(f.Fingerprint), qJSON, now, now,
 	).Scan(&f.ID, &f.CreatedAt, &f.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("upsert media file %q: %w", f.FileKey, err)
@@ -1902,8 +1908,8 @@ func (d *DB) ReplaceMediaFilesForItem(ctx context.Context, mediaItemID int64, fi
 			ctx,
 			`INSERT INTO media_files (
 				media_item_id, version_id, file_key, kind, file_name, file_path,
-				storage_file_id, size, mtime, part, lang, fingerprint, quality_json, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				storage_file_id, pick_code, size, mtime, part, lang, fingerprint, quality_json, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(file_key) DO UPDATE SET
 				media_item_id = excluded.media_item_id,
 				version_id = excluded.version_id,
@@ -1911,6 +1917,11 @@ func (d *DB) ReplaceMediaFilesForItem(ctx context.Context, mediaItemID int64, fi
 				file_name = excluded.file_name,
 				file_path = excluded.file_path,
 				storage_file_id = excluded.storage_file_id,
+				pick_code = CASE
+					WHEN excluded.pick_code != '' THEN excluded.pick_code
+					WHEN excluded.storage_file_id != '' AND excluded.storage_file_id != media_files.storage_file_id THEN ''
+					ELSE media_files.pick_code
+				END,
 				size = excluded.size,
 				mtime = excluded.mtime,
 				part = excluded.part,
@@ -1921,7 +1932,7 @@ func (d *DB) ReplaceMediaFilesForItem(ctx context.Context, mediaItemID int64, fi
 			RETURNING id, created_at, updated_at`,
 			f.MediaItemID, f.VersionID, f.FileKey, f.Kind,
 			strings.TrimSpace(f.FileName), strings.TrimSpace(f.FilePath), strings.TrimSpace(f.StorageFileID),
-			f.Size, f.Mtime, f.Part, strings.TrimSpace(f.Lang), strings.TrimSpace(f.Fingerprint), qJSON, now, now,
+			strings.TrimSpace(f.PickCode), f.Size, f.Mtime, f.Part, strings.TrimSpace(f.Lang), strings.TrimSpace(f.Fingerprint), qJSON, now, now,
 		).Scan(&f.ID, &f.CreatedAt, &f.UpdatedAt); err != nil {
 			return fmt.Errorf("insert replacement media file %q: %w", f.FileKey, err)
 		}
@@ -2034,7 +2045,7 @@ func (d *DB) ListMediaFiles(ctx context.Context, mediaItemID int64) ([]MediaFile
 	rows, err := sqlDB.QueryContext(
 		ctx,
 		`SELECT id, media_item_id, version_id, file_key, kind, file_name, file_path,
-			storage_file_id, size, mtime, part, lang, fingerprint, quality_json, created_at, updated_at
+			storage_file_id, pick_code, size, mtime, part, lang, fingerprint, quality_json, created_at, updated_at
 		FROM media_files WHERE media_item_id = ? ORDER BY kind ASC, part ASC, id ASC`,
 		mediaItemID,
 	)
@@ -2048,7 +2059,7 @@ func (d *DB) ListMediaFiles(ctx context.Context, mediaItemID int64) ([]MediaFile
 		var f MediaFile
 		if err := rows.Scan(
 			&f.ID, &f.MediaItemID, &f.VersionID, &f.FileKey, &f.Kind, &f.FileName, &f.FilePath,
-			&f.StorageFileID, &f.Size, &f.Mtime, &f.Part, &f.Lang, &f.Fingerprint, &f.QualityJSON,
+			&f.StorageFileID, &f.PickCode, &f.Size, &f.Mtime, &f.Part, &f.Lang, &f.Fingerprint, &f.QualityJSON,
 			&f.CreatedAt, &f.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan media file: %w", err)

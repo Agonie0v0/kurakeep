@@ -52,6 +52,35 @@ func recordArtifact(ctx context.Context, scope, id string, data []byte) {
 	log.mu.Unlock()
 }
 
+// RecordLocalArtifact records a newly created file at targetPath under root into the
+// active TrackArtifacts context so RollbackRun can safely delete it on batch rollback.
+func RecordLocalArtifact(ctx context.Context, root, targetPath string, data []byte) {
+	if ctx == nil || strings.TrimSpace(root) == "" || strings.TrimSpace(targetPath) == "" {
+		return
+	}
+	if _, ok := ctx.Value(artifactLogKey{}).(*artifactLog); !ok {
+		return
+	}
+	absRoot, err := filepath.Abs(strings.TrimSpace(root))
+	if err != nil {
+		return
+	}
+	absTarget, err := filepath.Abs(strings.TrimSpace(targetPath))
+	if err != nil {
+		return
+	}
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil || rel == "" || rel == "." || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return
+	}
+	client, err := storage.NewLocalClient(absRoot)
+	if err != nil {
+		return
+	}
+	recordArtifact(ctx, client.StorageInstanceID(), "/"+filepath.ToSlash(rel), data)
+}
+
 // Use the same overwrite policy and creation result for local and cloud assets.
 func writeLocalFile(ctx context.Context, root, target string, data []byte, policy storage.OverwritePolicy) error {
 	root, err := filepath.Abs(strings.TrimSpace(root))

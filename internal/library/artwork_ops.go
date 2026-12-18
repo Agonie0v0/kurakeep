@@ -85,15 +85,26 @@ func (s *Service) GetArtworkBytes(ctx context.Context, itemID int64, kind string
 		}
 	}
 	artCfg := effectiveArtworkConfig(ic.cfg, ic.item.CategoryID)
+	strmRoot, strmRelDir := resolveLibraryLocalStrm(ic.cfg, ic.item.CategoryID, ic.item.TargetDir, ic.relDir)
+	type artDirCandidate struct {
+		root string
+		rel  string
+	}
+	var artCands []artDirCandidate
+	if ic.cfg.Strm.Enabled && strmRoot != "" && strmRelDir != "" {
+		artCands = append(artCands, artDirCandidate{root: strmRoot, rel: strmRelDir})
+	}
 	localRoots := uniqueStrings([]string{ic.cfg.Cover.LocalStrmRoot, ic.cfg.Artwork.MetadataRoot, artCfg.MetadataRoot})
 	for _, root := range localRoots {
-		if ic.relDir == "" {
-			continue
+		if ic.relDir != "" {
+			artCands = append(artCands, artDirCandidate{root: root, rel: ic.relDir})
 		}
-		if dir, derr := cover.ResolveLocalStrmDir(root, ic.relDir); derr == nil {
+	}
+	for _, c := range artCands {
+		if dir, derr := cover.ResolveLocalStrmDir(c.root, c.rel); derr == nil {
 			for _, name := range candidates {
 				candPath := filepath.Join(dir, filepath.FromSlash(name))
-				data, rerr := readContainedFile(root, candPath, maxArtworkReadBytes)
+				data, rerr := readContainedFile(c.root, candPath, maxArtworkReadBytes)
 				if rerr == nil && len(data) > 0 {
 					return data, detectContentType(data, name), nil
 				}
@@ -102,6 +113,9 @@ func (s *Service) GetArtworkBytes(ctx context.Context, itemID int64, kind string
 				}
 			}
 		}
+	}
+	if strmRoot != "" {
+		localRoots = uniqueStrings(append([]string{strmRoot}, localRoots...))
 	}
 
 	// 3. Check recorded media_assets & storage directory.

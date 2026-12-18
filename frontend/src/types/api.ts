@@ -101,7 +101,7 @@ export type CanonicalNavPage = NavSectionId;
 export type ScraperTabId = 'search' | 'sources' | 'translate' | 'media' | 'openapi';
 export type OrganizeTabId = 'run' | 'inbox' | 'routes' | 'schedule' | 'article' | 'runs';
 export type LibraryTabId = 'posters' | 'roots' | 'emby' | 'history';
-export type MaintenanceTabId = 'backfill' | 'replacement' | 'cleanup' | 'rewash' | 'emby';
+export type MaintenanceTabId = 'backfill' | 'replacement' | 'cleanup' | 'rewash' | 'strm' | 'emby';
 export type RulesTabId = 'sandbox' | 'words' | 'learning' | 'blacklist' | 'replay';
 export type OpsTabId = 'logs' | 'runs' | 'health' | 'backup';
 export type SettingsTabId =
@@ -962,6 +962,14 @@ export interface DiagnosticsResponse {
     latency_ms?: number;
     message: string;
   };
+  strm?: {
+    enabled: boolean;
+    ok: boolean;
+    status: string;
+    output_root: string;
+    writable: boolean;
+    message: string;
+  };
   scheduler: {
     enabled: boolean;
     /** unix 秒，无则 0 */
@@ -1316,6 +1324,77 @@ export interface ArticleConfig {
   rules: ArticleRule[];
 }
 
+export type StrmLayoutMode = 'preserve_category' | 'flat_legacy' | 'prefix_map';
+export type StrmContentMode = 'kurakeep_302' | 'path_replace' | 'url_prefix';
+export type StrmPlaybackMode = 'redirect' | 'proxy';
+
+export interface StrmPrefixRule {
+  cloud_prefix: string;
+  local_subdir: string;
+  content_prefix?: string;
+}
+
+export interface StrmExtraSyncDir {
+  id: string;
+  name: string;
+  cloud_dir: string;
+  local_subdir: string;
+  enabled: boolean;
+}
+
+export interface PublicStrmConfig {
+  enabled: boolean;
+  output_root: string;
+  layout_mode: StrmLayoutMode;
+  content_mode: StrmContentMode;
+  playback_base_url: string;
+  playback_mode: StrmPlaybackMode;
+  sign_secret_set: boolean;
+  sign_secret_masked: string;
+  path_replace_from: string;
+  path_replace_to: string;
+  url_prefix: string;
+  url_strip_prefix: string;
+  url_encode: boolean;
+  sync_subtitles: boolean;
+  max_subtitle_mb: number;
+  sync_on_ingest: boolean;
+  sync_on_lifecycle: boolean;
+  clean_orphans: boolean;
+  schedule_enabled: boolean;
+  schedule_minutes: number;
+  min_video_mb: number;
+  exclude_names: string[];
+  prefix_rules: StrmPrefixRule[];
+  extra_sync_dirs: StrmExtraSyncDir[];
+}
+
+export interface StrmConfigPatch {
+  enabled?: boolean;
+  output_root?: string;
+  layout_mode?: StrmLayoutMode | string;
+  content_mode?: StrmContentMode | string;
+  playback_base_url?: string;
+  playback_mode?: StrmPlaybackMode | string;
+  sign_secret?: string;
+  path_replace_from?: string;
+  path_replace_to?: string;
+  url_prefix?: string;
+  url_strip_prefix?: string;
+  url_encode?: boolean;
+  sync_subtitles?: boolean;
+  max_subtitle_mb?: number;
+  sync_on_ingest?: boolean;
+  sync_on_lifecycle?: boolean;
+  clean_orphans?: boolean;
+  schedule_enabled?: boolean;
+  schedule_minutes?: number;
+  min_video_mb?: number;
+  exclude_names?: string[];
+  prefix_rules?: StrmPrefixRule[];
+  extra_sync_dirs?: StrmExtraSyncDir[];
+}
+
 export interface PublicAppConfig {
   backend: BackendType;
   cd2_address: string;
@@ -1343,6 +1422,7 @@ export interface PublicAppConfig {
   ai: PublicAiConfig;
   words: WordsConfig;
   cover: CoverConfig;
+  strm?: PublicStrmConfig;
   backup?: BackupConfig;
   notify?: PublicNotifyConfig;
   emby?: PublicEmbyConfig;
@@ -1380,6 +1460,7 @@ export interface AppConfigPatch {
   };
   words?: Partial<WordsConfig>;
   cover?: Partial<CoverConfig>;
+  strm?: StrmConfigPatch;
   backup?: Partial<BackupConfig>;
   notify?: NotifyConfigPatch;
   emby?: EmbyConfigPatch;
@@ -2485,4 +2566,182 @@ export interface APIKeyInfo {
 
 export interface CreatedAPIKey extends APIKeyInfo {
   token: string;
+}
+
+/* ==================== 原生 STRM 与 115 扫码登录接口类型 ==================== */
+
+export interface StrmCacheStats {
+  hits: number;
+  misses: number;
+  size: number;
+}
+
+export interface StrmLastSyncSummary {
+  source: 'index' | 'storage' | string;
+  finished_at: number;
+  created: number;
+  updated: number;
+  unchanged: number;
+  removed: number;
+  collisions: number;
+  errors: number;
+  duration_ms: number;
+  incomplete?: boolean;
+  error?: string;
+}
+
+export interface StrmStatusResponse {
+  enabled: boolean;
+  output_root: string;
+  output_root_writable: boolean;
+  output_root_error: string;
+  strm_file_count: number;
+  layout_mode: StrmLayoutMode;
+  content_mode: StrmContentMode;
+  playback_mode: StrmPlaybackMode;
+  sign_secret_set: boolean;
+  cache_stats: StrmCacheStats;
+  last_sync: StrmLastSyncSummary | null;
+}
+
+export interface StrmPreviewRequest {
+  cloud_path?: string;
+  cloud_target_dir?: string;
+  rel_dir?: string;
+  file_name?: string;
+  category_id?: string;
+  backend?: BackendType | string;
+  pick_code?: string;
+  file_id?: string;
+  strm_override?: StrmConfigPatch;
+}
+
+export interface StrmPreviewResponse {
+  output_root: string;
+  rel_dir: string;
+  local_dir: string;
+  strm_file_name: string;
+  local_strm_path: string;
+  strm_content: string;
+  warnings: string[];
+}
+
+export interface StrmSyncRequest {
+  source?: 'index' | 'storage';
+  dry_run?: boolean;
+  clean_orphans?: boolean;
+  target_dir?: string;
+  category_id?: string;
+  extra_dir_id?: string;
+}
+
+export interface StrmSyncStats {
+  total_videos: number;
+  created: number;
+  updated: number;
+  unchanged: number;
+  skipped_collisions: number;
+  subtitles_created: number;
+  subtitles_updated: number;
+  subtitles_unchanged: number;
+  subtitles_skipped: number;
+  orphans_removed: number;
+  empty_dirs_removed: number;
+  errors: number;
+}
+
+export interface StrmCollisionCandidate {
+  CategoryID?: string;
+  CloudTargetDir?: string;
+  RelDir?: string;
+  CloudFilePath?: string;
+  FileID?: string;
+  PickCode?: string;
+  FileName: string;
+  Size: number;
+  Mtime: number;
+  Backend?: string;
+  LocalDir?: string;
+  TargetStrmPath?: string;
+}
+
+export interface StrmCollisionSkip {
+  TargetStrmPath: string;
+  Winner: StrmCollisionCandidate;
+  Skipped: StrmCollisionCandidate;
+  Reason: string;
+}
+
+export interface StrmSyncResult {
+  output_root: string;
+  dry_run: boolean;
+  incomplete: boolean;
+  stats: StrmSyncStats;
+  collisions?: StrmCollisionSkip[];
+  warnings?: string[];
+}
+
+export interface StrmSyncProgress {
+  phase: string;
+  current: number;
+  total: number;
+  target?: string;
+  message?: string;
+}
+
+export interface StrmTestPlayRequest {
+  backend?: BackendType | string;
+  file_id?: string;
+  pick_code?: string;
+  cloud_path?: string;
+  user_agent?: string;
+}
+
+export interface StrmTestPlayResponse {
+  ok: boolean;
+  backend: string;
+  target_host?: string;
+  cached?: boolean;
+  expires_at?: number;
+  elapsed_ms?: number;
+  playback_mode?: StrmPlaybackMode | string;
+  error?: string;
+}
+
+export interface StrmRotateSecretResponse {
+  ok: boolean;
+  strm: PublicStrmConfig;
+  message: string;
+}
+
+export type P115QRApp =
+  | 'tv'
+  | 'alipaymini'
+  | 'wechatmini'
+  | 'qandroid'
+  | 'web'
+  | 'android'
+  | 'ios';
+
+export interface P115QRStartResponse {
+  session_id: string;
+  app: P115QRApp | string;
+  qr_png_base64: string;
+  expires_at: number;
+}
+
+export interface P115QRPollRequest {
+  session_id: string;
+  auto_save?: boolean;
+  switch_backend?: boolean;
+}
+
+export interface P115QRPollResponse {
+  status: 'pending' | 'confirmed' | 'cancelled' | 'expired';
+  user_id?: number;
+  user_name?: string;
+  is_vip?: boolean;
+  account_scope?: string;
+  saved: boolean;
+  cookies_115_set: boolean;
 }

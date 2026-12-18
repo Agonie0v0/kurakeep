@@ -26,11 +26,13 @@ const DefaultMaxCollectDepth = 6
 
 // Entry describes a file or directory on a remote cloud storage backend.
 type Entry struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	IsDir bool   `json:"is_dir"`
-	Size  int64  `json:"size"`
-	Mtime int64  `json:"mtime"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	IsDir    bool   `json:"is_dir"`
+	Size     int64  `json:"size"`
+	Mtime    int64  `json:"mtime"`
+	PickCode string `json:"pick_code,omitempty"`
+	Sha1     string `json:"sha1,omitempty"`
 }
 
 // Client abstracts remote file operations across CloudDrive2 and 115 backends.
@@ -69,6 +71,29 @@ type DownloadSource struct {
 type FileAccessClient interface {
 	GetDownloadSource(ctx context.Context, fileID string, opts DownloadOptions) (*DownloadSource, error)
 	DownloadBytes(ctx context.Context, fileID string, maxBytes int64, opts DownloadOptions) ([]byte, error)
+}
+
+// DirectURLRequest describes a request to resolve a short-lived HTTP 302 direct URL.
+type DirectURLRequest struct {
+	FileID    string
+	PickCode  string
+	FilePath  string
+	UserAgent string
+	Options   DownloadOptions
+}
+
+// DirectURLResult holds a resolved direct URL, optional headers, cache metadata, and expiration.
+type DirectURLResult struct {
+	URL       string            `json:"url"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	ExpiresAt int64             `json:"expires_at,omitempty"`
+	Cached    bool              `json:"cached,omitempty"`
+	PickCode  string            `json:"pick_code,omitempty"`
+}
+
+// DirectURLResolver is an optional storage capability for resolving cached HTTP 302 direct URLs.
+type DirectURLResolver interface {
+	ResolveDirectURL(ctx context.Context, req DirectURLRequest) (*DirectURLResult, error)
 }
 
 // FileUploadClient is an optional storage capability for uploading small cover files back to cloud storage.

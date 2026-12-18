@@ -86,6 +86,10 @@ import type {
   OfflineRetryPayload,
   OfflineSubmitResponse,
   OrganizePlanRecord,
+  P115QRApp,
+  P115QRPollRequest,
+  P115QRPollResponse,
+  P115QRStartResponse,
   PublicAppConfig,
   ReplacementExecutePayload,
   ReplacementExecuteResult,
@@ -115,6 +119,14 @@ import type {
   ScraperURLPayload,
   ScraperURLResponse,
   StorageTestResponse,
+  StrmPreviewRequest,
+  StrmPreviewResponse,
+  StrmRotateSecretResponse,
+  StrmStatusResponse,
+  StrmSyncRequest,
+  StrmSyncResult,
+  StrmTestPlayRequest,
+  StrmTestPlayResponse,
   SubtitleDownloadOptions,
   SubtitleFileView,
   SubtitlePreview,
@@ -1281,6 +1293,42 @@ export const api = {
     request<{ ok: boolean; item: HistoryItem }>(`/api/history/${id}/cover/upload`, {
       method: 'POST',
       body: JSON.stringify({ image_url }),
+    }),
+
+  // Native STRM & 115 QR Login
+  getStrmStatus: () => request<StrmStatusResponse>('/api/strm/status'),
+  previewStrm: (req: StrmPreviewRequest) =>
+    request<StrmPreviewResponse>('/api/strm/preview', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+  syncStrm: (req: StrmSyncRequest = {}) =>
+    request<StrmSyncResult>(
+      '/api/strm/sync',
+      {
+        method: 'POST',
+        body: JSON.stringify(req),
+      },
+      { timeoutMs: 300_000 },
+    ),
+  testStrmPlay: (req: StrmTestPlayRequest) =>
+    request<StrmTestPlayResponse>('/api/strm/test-play', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+  rotateStrmSecret: () =>
+    request<StrmRotateSecretResponse>('/api/strm/rotate-secret', {
+      method: 'POST',
+    }),
+  startP115QRLogin: (app: P115QRApp = 'tv') =>
+    request<P115QRStartResponse>('/api/storage/115/qr/start', {
+      method: 'POST',
+      body: JSON.stringify({ app }),
+    }),
+  pollP115QRLogin: (req: P115QRPollRequest) =>
+    request<P115QRPollResponse>('/api/storage/115/qr/poll', {
+      method: 'POST',
+      body: JSON.stringify(req),
     }),
 };
 
