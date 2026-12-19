@@ -281,6 +281,9 @@ func hashLocalFile(ctx context.Context, p string) (string, error) {
 	if st.IsDir() {
 		return "", fmt.Errorf("%w: %s", ErrIsDirectory, p)
 	}
+	if !st.Mode().IsRegular() {
+		return "", ErrContentHashUnsupported
+	}
 	f, err := os.Open(p)
 	if err != nil {
 		return "", err

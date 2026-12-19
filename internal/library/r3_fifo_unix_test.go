@@ -12,11 +12,13 @@ import (
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
 func TestR3StrmRejectsFIFONamedPipe(t *testing.T) {
 	ctx := context.Background()
 	d, covSvc, dataDir, libRoot := setupTestEnv(t)
+	mountDir := t.TempDir()
 
 	cfg, err := d.LoadConfig(ctx)
 	if err != nil {
@@ -24,6 +26,7 @@ func TestR3StrmRejectsFIFONamedPipe(t *testing.T) {
 	}
 	cfg.Backend = config.BackendLocal
 	cfg.LocalRoot = libRoot
+	cfg.Cover.LocalMountPrefix = mountDir
 	if err := d.SaveConfig(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -32,9 +35,16 @@ func TestR3StrmRejectsFIFONamedPipe(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fifoPath := filepath.Join(dir, "pipe.mp4")
+	fifoPath := filepath.Join(mountDir, "pipe.mp4")
 	if err := syscall.Mkfifo(fifoPath, 0o644); err != nil {
 		t.Skipf("mkfifo unsupported in this environment: %v", err)
+	}
+	mountCli, err := storage.NewLocalClient(mountDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storage.ComputeFileSHA256(ctx, mountCli, "/pipe.mp4"); !errors.Is(err, storage.ErrContentHashUnsupported) {
+		t.Fatalf("ComputeFileSHA256(FIFO) = %v, want ErrContentHashUnsupported", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "FIFO-001.strm"), []byte(fifoPath+"\n"), 0o644); err != nil {
 		t.Fatal(err)
