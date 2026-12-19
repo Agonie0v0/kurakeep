@@ -7,7 +7,7 @@ import (
 
 // Build-time metadata populated via -ldflags -X.
 var (
-	Version   = "v2.1.3"
+	Version   = "v2.1.4"
 	Commit    = "none"
 	BuildTime = "unknown"
 	Repo      = "Agonie0v0/kurakeep"
@@ -27,7 +27,7 @@ type Info struct {
 func Current() Info {
 	ver := strings.TrimSpace(Version)
 	if ver == "" {
-		ver = "v2.1.3"
+		ver = "v2.1.4"
 	}
 	commit := strings.TrimSpace(Commit)
 	if commit == "" {
