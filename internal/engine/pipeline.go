@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/Agonie0v0/kurakeep/internal/ai"
 	"github.com/Agonie0v0/kurakeep/internal/cleaner"
@@ -496,37 +495,6 @@ func isRelatedSerialCompanion(normFolder, normStem, rawStem, cleanedStem string)
 		}
 	}
 	return false
-}
-
-func stripLeadingFolderPrefix(cleanedStem, origFolder string) (string, bool) {
-	target := normalizeCompactFold(origFolder)
-	if target == "" || strings.TrimSpace(cleanedStem) == "" {
-		return "", false
-	}
-	targetRunes := []rune(target)
-	matched := 0
-	endByte := -1
-	for i, r := range cleanedStem {
-		if unicode.IsSpace(r) {
-			continue
-		}
-		folded := normalizeCompactFold(string(r))
-		for _, fr := range folded {
-			if matched >= len(targetRunes) || fr != targetRunes[matched] {
-				return "", false
-			}
-			matched++
-		}
-		if matched == len(targetRunes) {
-			endByte = i + utf8.RuneLen(r)
-			break
-		}
-	}
-	if endByte < 0 {
-		return "", false
-	}
-	rest := strings.TrimLeft(cleanedStem[endByte:], " \t-_.·—–：:|/\\")
-	return strings.TrimSpace(rest), true
 }
 
 func serialInfoMatchKey(si cleaner.SerialInfo) string {
@@ -1171,66 +1139,6 @@ func buildCleanPlan(
 					return serialMatches[i].entry.Name < serialMatches[j].entry.Name
 				})
 
-				maxOrder := 0
-				for _, sm := range serialMatches {
-					if !sm.info.CustomLabel && sm.info.Order > maxOrder {
-						maxOrder = sm.info.Order
-					}
-				}
-				padWidth := 2
-				if maxOrder >= 100 {
-					padWidth = 3
-				}
-
-				plan.CleanTitle = folderTitle
-				plan.RelDir = folderTitle
-				plan.TargetDir = joinDisplayPath(libDir, plan.RelDir)
-
-				usedNames := make(map[string]struct{}, len(qualifyingVideos))
-				keptIDs := make(map[string]struct{}, len(qualifyingVideos))
-				plan.Moves = make([]fileMovePlan, 0, len(qualifyingVideos))
-				targetStemBySrcNameLower := make(map[string]string, len(qualifyingVideos))
-				targetStemBySrcStemLower := make(map[string]string, len(qualifyingVideos))
-				targetStemBySerialKey := make(map[string]string, len(serialMatches))
-				folderTargetStem := ""
-
-				recordMovedVideo := func(src storage.Entry, targetFile string, si *cleaner.SerialInfo) {
-					ext := filepathExtLower(targetFile)
-					targetStem := strings.TrimSuffix(targetFile, ext)
-					srcExt := filepathExtLower(src.Name)
-					srcStem := strings.TrimSuffix(src.Name, srcExt)
-					targetStemBySrcNameLower[strings.ToLower(src.Name)] = targetStem
-					if srcStem != "" {
-						targetStemBySrcStemLower[strings.ToLower(srcStem)] = targetStem
-					}
-					if si != nil {
-						if k := serialInfoMatchKey(*si); k != "" {
-							targetStemBySerialKey[k] = targetStem
-						}
-					}
-					if strings.EqualFold(targetStem, folderTitle) && folderTargetStem == "" {
-						folderTargetStem = targetStem
-					}
-				}
-
-				for _, sm := range serialMatches {
-					label := cleaner.FormatSerialLabel(sm.info, padWidth)
-					ext := filepathExtLower(sm.entry.Name)
-					fileStem := sanitizeCNTitle(folderTitle+" "+label, maxLen+len([]rune(label))+1)
-					if fileStem == "" {
-						fileStem = label
-					}
-					targetFile := deduplicateFileName(fileStem+ext, usedNames)
-					usedNames[strings.ToLower(targetFile)] = struct{}{}
-					keptIDs[sm.entry.ID] = struct{}{}
-					plan.Moves = append(plan.Moves, fileMovePlan{
-						Source:     sm.entry,
-						TargetName: targetFile,
-					})
-					siCopy := sm.info
-					recordMovedVideo(sm.entry, targetFile, &siCopy)
-				}
-
 				minBytes := int64(cfg.Engine.MinVideoMB) * 1024 * 1024
 				if minBytes < 0 {
 					minBytes = 0
@@ -1244,6 +1152,12 @@ func buildCleanPlan(
 				)
 				normFolder := normalizeCompactFold(folderTitle)
 				normFullFolder := normalizeCompactFold(fullFolderTitle)
+
+				type relatedCompanion struct {
+					entry         storage.Entry
+					matchesFolder bool
+				}
+				relatedCompanions := make([]relatedCompanion, 0, len(companions))
 				if len(companions) > 0 {
 					sort.SliceStable(companions, func(i, j int) bool {
 						return companions[i].Name < companions[j].Name
@@ -1267,54 +1181,77 @@ func buildCleanPlan(
 							!isRelatedSerialCompanion(normFullFolder, normStem, rawStem, cleanedStem) {
 							continue
 						}
-
-						keywordMatch := isSerialCompanionKeywordMatch(rawStem, cleanedStem)
-						var targetBase string
-						switch {
-						case cleanedStem == "" || normStem == "" || normStem == normFolder ||
-							(normFullFolder != "" && normStem == normFullFolder) ||
-							(!keywordMatch && strings.Contains(normFolder, normStem)):
-							targetBase = folderTitle
-						case manualOverride != "" && normFullFolder != "" && normFullFolder != normFolder:
-							suffix, stripped := stripLeadingFolderPrefix(cleanedStem, fullFolderTitle)
-							if !stripped {
-								if rawOrig := sanitizeCNTitle(entry.Name, maxLen+24); rawOrig != "" && rawOrig != fullFolderTitle {
-									suffix, stripped = stripLeadingFolderPrefix(cleanedStem, rawOrig)
-								}
-							}
-							switch {
-							case stripped && suffix == "":
-								targetBase = folderTitle
-							case stripped:
-								targetBase = sanitizeCNTitle(folderTitle+" "+suffix, maxLen+24)
-							case !keywordMatch && strings.Contains(normFullFolder, normStem):
-								targetBase = folderTitle
-							case normFolder != "" && strings.Contains(normStem, normFolder):
-								targetBase = cleanedStem
-							default:
-								targetBase = sanitizeCNTitle(folderTitle+" "+cleanedStem, maxLen+24)
-							}
-						case normFolder != "" && strings.Contains(normStem, normFolder):
-							// Keep cleanedStem intact so subtitles such as "幕后花絮"/"彩蛋" are preserved.
-							targetBase = cleanedStem
-						default:
-							targetBase = sanitizeCNTitle(folderTitle+" "+cleanedStem, maxLen+24)
-						}
-						if targetBase == "" {
-							targetBase = cleanedStem
-						}
-						if targetBase == "" {
-							targetBase = folderTitle
-						}
-						targetFile := deduplicateFileName(targetBase+ext, usedNames)
-						usedNames[strings.ToLower(targetFile)] = struct{}{}
-						keptIDs[v.ID] = struct{}{}
-						plan.Moves = append(plan.Moves, fileMovePlan{
-							Source:     v,
-							TargetName: targetFile,
+						matchesFolder := normStem != "" && (normStem == normFolder || (normFullFolder != "" && normStem == normFullFolder))
+						relatedCompanions = append(relatedCompanions, relatedCompanion{
+							entry:         v,
+							matchesFolder: matchesFolder,
 						})
-						recordMovedVideo(v, targetFile, nil)
 					}
+				}
+
+				totalVideos := len(serialMatches) + len(relatedCompanions)
+				padWidth := 2
+				if totalVideos >= 100 {
+					padWidth = 3
+				}
+
+				plan.CleanTitle = folderTitle
+				plan.RelDir = folderTitle
+				plan.TargetDir = joinDisplayPath(libDir, plan.RelDir)
+
+				usedNames := make(map[string]struct{}, totalVideos)
+				keptIDs := make(map[string]struct{}, totalVideos)
+				plan.Moves = make([]fileMovePlan, 0, totalVideos)
+				targetStemBySrcNameLower := make(map[string]string, totalVideos)
+				targetStemBySrcStemLower := make(map[string]string, totalVideos)
+				targetStemBySerialKey := make(map[string]string, len(serialMatches))
+				folderTargetStem := ""
+
+				recordMovedVideo := func(src storage.Entry, targetFile string, si *cleaner.SerialInfo, matchesFolder bool) {
+					ext := filepathExtLower(targetFile)
+					targetStem := strings.TrimSuffix(targetFile, ext)
+					srcExt := filepathExtLower(src.Name)
+					srcStem := strings.TrimSuffix(src.Name, srcExt)
+					targetStemBySrcNameLower[strings.ToLower(src.Name)] = targetStem
+					if srcStem != "" {
+						targetStemBySrcStemLower[strings.ToLower(srcStem)] = targetStem
+					}
+					if si != nil {
+						if k := serialInfoMatchKey(*si); k != "" {
+							targetStemBySerialKey[k] = targetStem
+						}
+					}
+					if matchesFolder && folderTargetStem == "" {
+						folderTargetStem = targetStem
+					}
+				}
+
+				seqNum := 1
+				for _, sm := range serialMatches {
+					ext := filepathExtLower(sm.entry.Name)
+					targetFile := deduplicateFileName(fmt.Sprintf("%0*d%s", padWidth, seqNum, ext), usedNames)
+					seqNum++
+					usedNames[strings.ToLower(targetFile)] = struct{}{}
+					keptIDs[sm.entry.ID] = struct{}{}
+					plan.Moves = append(plan.Moves, fileMovePlan{
+						Source:     sm.entry,
+						TargetName: targetFile,
+					})
+					siCopy := sm.info
+					recordMovedVideo(sm.entry, targetFile, &siCopy, false)
+				}
+
+				for _, rc := range relatedCompanions {
+					ext := filepathExtLower(rc.entry.Name)
+					targetFile := deduplicateFileName(fmt.Sprintf("%0*d%s", padWidth, seqNum, ext), usedNames)
+					seqNum++
+					usedNames[strings.ToLower(targetFile)] = struct{}{}
+					keptIDs[rc.entry.ID] = struct{}{}
+					plan.Moves = append(plan.Moves, fileMovePlan{
+						Source:     rc.entry,
+						TargetName: targetFile,
+					})
+					recordMovedVideo(rc.entry, targetFile, nil, rc.matchesFolder)
 				}
 
 				// Match and move external subtitles alongside serial/companion videos.
@@ -1464,10 +1401,13 @@ func buildCleanPlan(
 			usedTargetNames := make(map[string]struct{}, len(keptVideos)+len(subs))
 			videoStemsByPart := make(map[int]string, len(keptVideos))
 			firstVideoStem := ""
+			padWidth := 2
+			if len(keptVideos) >= 100 {
+				padWidth = 3
+			}
 			for i, kv := range keptVideos {
 				ext := filepathExtLower(kv.entry.Name)
-				partTag := jav.FormatPart(kv.part, cfg.Jav)
-				targetName := deduplicateFileName(cleanTitle+partTag+ext, usedTargetNames)
+				targetName := deduplicateFileName(fmt.Sprintf("%0*d%s", padWidth, i+1, ext), usedTargetNames)
 				usedTargetNames[strings.ToLower(targetName)] = struct{}{}
 				stem := strings.TrimSuffix(targetName, ext)
 				if i == 0 {
@@ -1545,7 +1485,8 @@ func buildCleanPlan(
 	plan.TargetDir = joinDisplayPath(libDir, plan.RelDir)
 
 	ext := filepathExtLower(mainVideo.Name)
-	targetFile := cleanTitle + ext
+	targetFile := "01" + ext
+	usedTargetNames := map[string]struct{}{strings.ToLower(targetFile): {}}
 	plan.Moves = []fileMovePlan{{
 		Source:     mainVideo,
 		TargetName: targetFile,
@@ -1557,7 +1498,15 @@ func buildCleanPlan(
 	if minBytes < 0 {
 		minBytes = 0
 	}
-	classifyNonKeptFiles(plan, files, map[string]struct{}{mainVideo.ID: {}}, minBytes, cfg.Engine.ProtectUnknownFiles, opts.Article != nil, false)
+	var subs []subEntry
+	if len(qualifyingVideos) == 1 && effectiveKeepSubtitles(cfg, cat) {
+		_, _, subs = selectKeptVideosAndSubs(files, qualifyingVideos, cfg, cat)
+	}
+	if len(subs) > 0 {
+		appendSubtitlesAndCollectJunk(plan, entry.Name, files, map[string]struct{}{mainVideo.ID: {}}, 1, subs, usedTargetNames, "01", nil, minBytes, cfg.Engine.ProtectUnknownFiles, opts.Article != nil)
+	} else {
+		classifyNonKeptFiles(plan, files, map[string]struct{}{mainVideo.ID: {}}, minBytes, cfg.Engine.ProtectUnknownFiles, opts.Article != nil, false)
+	}
 	return plan, nil
 }
 

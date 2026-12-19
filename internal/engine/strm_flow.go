@@ -173,6 +173,23 @@ func (e *Engine) saveStrmLastSync(ctx context.Context, sum StrmLastSyncSummary) 
 	_ = e.db.SetKV(context.Background(), kvStrmLastSyncJSON, string(data))
 }
 
+func formatStrmSyncScope(req StrmSyncRequest) string {
+	var parts []string
+	if v := strings.TrimSpace(req.CategoryID); v != "" {
+		parts = append(parts, "category="+v)
+	}
+	if v := strings.TrimSpace(req.ExtraDirID); v != "" {
+		parts = append(parts, "extra_dir="+v)
+	}
+	if v := strings.TrimSpace(req.TargetDir); v != "" {
+		parts = append(parts, "target_dir="+v)
+	}
+	if len(parts) == 0 {
+		return "all"
+	}
+	return strings.Join(parts, ",")
+}
+
 // SyncStrm runs a manual or scheduled STRM synchronization from local media DB index ("index")
 // or remote/local storage scan ("storage"), serialized via WithMaintenanceLock and broadcasting SSE progress.
 func (e *Engine) SyncStrm(ctx context.Context, req StrmSyncRequest) (*strm.SyncResult, error) {
@@ -187,24 +204,31 @@ func (e *Engine) SyncStrm(ctx context.Context, req StrmSyncRequest) (*strm.SyncR
 	if source == "" {
 		source = "index"
 	}
+	scope := formatStrmSyncScope(req)
 	if source != "index" && source != "storage" {
-		return nil, fmt.Errorf("不支持的 STRM 同步数据源: %q (仅支持 index 或 storage)", req.Source)
+		err := fmt.Errorf("不支持的 STRM 同步数据源: %q (仅支持 index 或 storage)", req.Source)
+		e.logf("WARN", "strm", 0, "STRM 同步失败: source=%s dry_run=%t clean_orphans=%t scope=%s err=%v", source, req.DryRun, req.CleanOrphans, scope, err)
+		return nil, err
 	}
 
 	var out *strm.SyncResult
 	lockErr := e.WithMaintenanceLock(func() error {
 		cfg, err := e.db.LoadConfig(ctx)
 		if err != nil {
+			e.logf("ERROR", "strm", 0, "STRM 同步失败: source=%s dry_run=%t clean_orphans=%t scope=%s err=加载配置失败: %v", source, req.DryRun, req.CleanOrphans, scope, err)
 			return err
 		}
 		if !cfg.Strm.Enabled {
+			e.logf("WARN", "strm", 0, "STRM 同步跳过: source=%s dry_run=%t clean_orphans=%t scope=%s reason=STRM 功能未启用", source, req.DryRun, req.CleanOrphans, scope)
 			return errors.New("STRM 功能未启用")
 		}
 		if source == "storage" && !strmStorageAuthConfigured(cfg) {
+			e.logf("WARN", "strm", 0, "STRM 同步跳过: source=%s dry_run=%t clean_orphans=%t scope=%s reason=存储后端未配置完整", source, req.DryRun, req.CleanOrphans, scope)
 			return ErrNotConfigured
 		}
 
 		started := time.Now()
+		e.logf("INFO", "strm", 0, "开始 STRM 同步: source=%s dry_run=%t clean_orphans=%t scope=%s", source, req.DryRun, req.CleanOrphans, scope)
 		svc := e.cloneStrmService(nil, func(p strm.SyncProgress) {
 			if e.hub != nil {
 				e.hub.Publish("strm_sync", p)
@@ -258,6 +282,11 @@ func (e *Engine) SyncStrm(ctx context.Context, req StrmSyncRequest) (*strm.SyncR
 
 		durMs := time.Since(started).Milliseconds()
 		if syncErr != nil {
+			level := "ERROR"
+			if errors.Is(syncErr, context.Canceled) {
+				level = "WARN"
+			}
+			e.logf(level, "strm", 0, "STRM 同步失败: source=%s dry_run=%t clean_orphans=%t scope=%s duration_ms=%d err=%v", source, req.DryRun, req.CleanOrphans, scope, durMs, syncErr)
 			if e.hub != nil {
 				e.hub.Publish("strm_sync", strm.SyncProgress{
 					Phase:   "error",
@@ -276,6 +305,25 @@ func (e *Engine) SyncStrm(ctx context.Context, req StrmSyncRequest) (*strm.SyncR
 		}
 
 		out = syncRes
+		e.logf(
+			"INFO",
+			"strm",
+			0,
+			"STRM 同步完成: source=%s dry_run=%t clean_orphans=%t scope=%s total=%d created=%d updated=%d unchanged=%d removed=%d collisions=%d errors=%d incomplete=%t duration_ms=%d",
+			source,
+			req.DryRun,
+			req.CleanOrphans,
+			scope,
+			syncRes.Stats.TotalVideos,
+			syncRes.Stats.Created,
+			syncRes.Stats.Updated,
+			syncRes.Stats.Unchanged,
+			syncRes.Stats.OrphansRemoved,
+			syncRes.Stats.SkippedCollisions,
+			syncRes.Stats.Errors,
+			syncRes.Incomplete,
+			durMs,
+		)
 		if e.hub != nil {
 			e.hub.Publish("strm_sync", strm.SyncProgress{
 				Phase:   "done",
@@ -301,6 +349,9 @@ func (e *Engine) SyncStrm(ctx context.Context, req StrmSyncRequest) (*strm.SyncR
 		return nil
 	})
 	if lockErr != nil {
+		if errors.Is(lockErr, ErrMaintenanceBusy) {
+			e.logf("WARN", "strm", 0, "STRM 同步跳过: source=%s dry_run=%t clean_orphans=%t scope=%s err=%v", source, req.DryRun, req.CleanOrphans, scope, lockErr)
+		}
 		return nil, lockErr
 	}
 	return out, nil

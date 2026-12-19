@@ -14,6 +14,7 @@ import {
   TestTube2,
 } from 'lucide-react';
 import { DirPickerDialog } from '../../components/DirPickerDialog';
+import { OrganizeProgressCard } from '../../components/OrganizeProgressCard';
 import { useToast } from '../../components/Toast';
 import {
   Badge,
@@ -37,13 +38,19 @@ import type {
   InboxOrganizeResponse,
   InboxPrepareResponse,
   InboxTargetItem,
+  LogEntry,
   NavPage,
+  SystemStatus,
 } from '../../types/api';
 import { TypeBadge } from './shared';
 
 export interface ManualDirTabProps {
   backend?: string;
   engineRunning?: boolean;
+  status?: SystemStatus | null;
+  liveLogs?: LogEntry[];
+  sseConnected?: boolean;
+  onCancelRun?: () => Promise<void> | void;
   onNavigate?: (page: NavPage, subTab?: string) => void;
   onPendingSync?: () => Promise<void> | void;
   onRefreshComplete?: () => Promise<void> | void;
@@ -82,6 +89,10 @@ function entryKindBadge(entry: ExplorerEntry) {
 export function ManualDirTab({
   backend: backendProp,
   engineRunning = false,
+  status,
+  liveLogs,
+  sseConnected,
+  onCancelRun,
   onNavigate,
   onPendingSync,
   onRefreshComplete,
@@ -108,6 +119,10 @@ export function ManualDirTab({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   const [busyAction, setBusyAction] = useState<'prepare' | 'dry' | 'live' | null>(null);
+  const [organizeRunInfo, setOrganizeRunInfo] = useState<{
+    label: string;
+    startedAtMs: number;
+  } | null>(null);
   const [confirmLiveOpen, setConfirmLiveOpen] = useState(false);
   const [confirmLiveError, setConfirmLiveError] = useState('');
   const [execResult, setExecResult] = useState<ManualExecResult | null>(null);
@@ -347,7 +362,14 @@ export function ManualDirTab({
     if (targets.length === 0 || actionPending.current || listLoading || engineRunning) return;
     actionPending.current = true;
     setBusyAction(dryRun ? 'dry' : 'live');
-    if (!dryRun) setConfirmLiveError('');
+    setOrganizeRunInfo({
+      label: dryRun ? `正在试运行 ${targets.length} 项` : `正在整理 ${targets.length} 项`,
+      startedAtMs: Date.now(),
+    });
+    if (!dryRun) {
+      setConfirmLiveOpen(false);
+      setConfirmLiveError('');
+    }
     try {
       const res = await api.organizeInbox(targets, dryRun, scrapeEnabled);
       setExecResult({
@@ -366,7 +388,6 @@ export function ManualDirTab({
         );
       }
       if (!dryRun) {
-        setConfirmLiveOpen(false);
         setSelectedIds(new Set());
         if (res.approved > 0) {
           if (res.approved === targets.length) {
@@ -382,11 +403,11 @@ export function ManualDirTab({
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : dryRun ? '试运行失败' : '正式入库失败';
-      if (!dryRun) setConfirmLiveError(msg);
       toast.error(dryRun ? '试运行失败' : '正式入库失败', msg);
     } finally {
       actionPending.current = false;
       setBusyAction(null);
+      setOrganizeRunInfo(null);
     }
   };
 
@@ -407,6 +428,16 @@ export function ManualDirTab({
 
   return (
     <div className="stitch-view" data-testid="manual-dir-tab">
+      <OrganizeProgressCard
+        status={status}
+        liveLogs={liveLogs}
+        inFlight={busyAction === 'live' || busyAction === 'dry'}
+        actionLabel={organizeRunInfo?.label}
+        startedAtMs={organizeRunInfo?.startedAtMs ?? null}
+        sseConnected={sseConnected}
+        onCancelRun={onCancelRun}
+      />
+
       {/* 目录选择工具栏 */}
       <section className="stitch-card stitch-card-pad" aria-label="选择云盘目录" inert={Boolean(busyAction)}>
         <div className="stitch-card-head">

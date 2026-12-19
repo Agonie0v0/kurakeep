@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/netguard"
@@ -27,6 +28,12 @@ type MediaProbeInfo struct {
 	Codec    string  `json:"codec,omitempty"`
 	Bitrate  int64   `json:"bitrate,omitempty"`
 	Duration float64 `json:"duration,omitempty"`
+}
+
+// CaptureOptions configures frame capture behavior for CaptureBestWithOptions.
+type CaptureOptions struct {
+	CheckAntiFake            bool
+	SkipProbeIfDurationKnown bool
 }
 
 // CaptureResult holds the best captured cover frame together with probe metadata and anti-fake findings.
@@ -46,10 +53,12 @@ type capturedFrame struct {
 }
 
 const (
-	defaultProbeTimeout   = 15 * time.Second
-	defaultCaptureTimeout = 25 * time.Second
-	cmdWaitDelay          = 3 * time.Second
-	minSampleGapSec       = 0.8
+	defaultProbeTimeout     = 15 * time.Second
+	defaultCaptureTimeout   = 25 * time.Second
+	cmdWaitDelay            = 3 * time.Second
+	minSampleGapSec         = 0.8
+	earlyStopScoreThreshold = 40.0
+	maxAntiFakeConcurrency  = 3
 )
 
 // Capturer wraps ffmpeg and ffprobe to capture single remote or local video frames.
@@ -297,6 +306,14 @@ func (c *Capturer) CaptureBest(ctx context.Context, src *storage.DownloadSource,
 // highest-scoring frame, and optionally runs 3-frame dHash / flatness anti-fake analysis with
 // zero extra stream pulls.
 func (c *Capturer) CaptureBestDetailed(ctx context.Context, src *storage.DownloadSource, percents []int, checkAntiFake bool) (*CaptureResult, error) {
+	return c.CaptureBestWithOptions(ctx, src, percents, CaptureOptions{
+		CheckAntiFake: checkAntiFake,
+	})
+}
+
+// CaptureBestWithOptions captures frames with configurable early-stop, concurrent anti-fake
+// sampling, and optional skipping of ffprobe when src.Duration is already known.
+func (c *Capturer) CaptureBestWithOptions(ctx context.Context, src *storage.DownloadSource, percents []int, opts CaptureOptions) (*CaptureResult, error) {
 	if !c.Available() {
 		return nil, errors.New("系统未安装 ffmpeg，无法抽帧")
 	}
@@ -307,12 +324,23 @@ func (c *Capturer) CaptureBestDetailed(ctx context.Context, src *storage.Downloa
 		percents = []int{15, 30, 50}
 	}
 
-	probe, probeErr := c.ProbeMediaInfo(ctx, src)
-	var dur float64
-	if probeErr == nil && probe != nil && probe.Duration > 0 {
-		dur = probe.Duration
-	} else if src.Duration > 0 {
+	var (
+		probe *MediaProbeInfo
+		dur   float64
+	)
+	if opts.SkipProbeIfDurationKnown && src.Duration > 0 {
 		dur = src.Duration
+	} else {
+		var probeErr error
+		probe, probeErr = c.ProbeMediaInfo(ctx, src)
+		if probeErr != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if probeErr == nil && probe != nil && probe.Duration > 0 {
+			dur = probe.Duration
+		} else if src.Duration > 0 {
+			dur = src.Duration
+		}
 	}
 
 	timestamps := buildSampleTimestamps(dur, percents)
@@ -326,39 +354,110 @@ func (c *Capturer) CaptureBestDetailed(ctx context.Context, src *storage.Downloa
 		firstSuccessIdx     = -1
 		laterDecodeFailures = 0
 	)
-	for idx, ts := range timestamps {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+
+	if !opts.CheckAntiFake {
+		sampleTimestamps := timestamps
+		if dur > 0 && len(timestamps) >= 2 {
+			sampleTimestamps = reorderTimestampsPrimaryFirst(timestamps)
 		}
-		img, err := c.CaptureAt(ctx, src, ts)
-		if err != nil {
+		for _, ts := range sampleTimestamps {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			lastErr = err
-			if firstSuccessIdx >= 0 {
-				laterDecodeFailures++
+			img, err := c.CaptureAt(ctx, src, ts)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				lastErr = err
+				continue
 			}
-			continue
+			score := ScoreFrame(img)
+			frames = append(frames, capturedFrame{
+				img:   img,
+				ts:    ts,
+				score: score,
+			})
+			if bestImg == nil || score > bestScore {
+				bestImg = img
+				bestTs = ts
+				bestScore = score
+			}
+			if score >= earlyStopScoreThreshold {
+				break
+			}
 		}
-		if firstSuccessIdx < 0 {
-			firstSuccessIdx = idx
+	} else {
+		type slotResult struct {
+			img image.Image
+			ts  float64
+			err error
 		}
-		score := ScoreFrame(img)
-		var hash uint64
-		if checkAntiFake {
-			hash = ComputeDHash(img)
+		results := make([]slotResult, len(timestamps))
+		workers := min(maxAntiFakeConcurrency, len(timestamps))
+		if workers <= 1 {
+			for idx, ts := range timestamps {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				img, err := c.CaptureAt(ctx, src, ts)
+				results[idx] = slotResult{img: img, ts: ts, err: err}
+			}
+		} else {
+			sem := make(chan struct{}, workers)
+			var wg sync.WaitGroup
+		sampleLoop:
+			for idx, ts := range timestamps {
+				select {
+				case <-ctx.Done():
+					break sampleLoop
+				case sem <- struct{}{}:
+				}
+				wg.Add(1)
+				go func(i int, t float64) {
+					defer wg.Done()
+					defer func() { <-sem }()
+					if ctx.Err() != nil {
+						results[i] = slotResult{ts: t, err: ctx.Err()}
+						return
+					}
+					img, err := c.CaptureAt(ctx, src, t)
+					results[i] = slotResult{img: img, ts: t, err: err}
+				}(idx, ts)
+			}
+			wg.Wait()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 		}
-		frames = append(frames, capturedFrame{
-			img:   img,
-			ts:    ts,
-			score: score,
-			dhash: hash,
-		})
-		if bestImg == nil || score > bestScore {
-			bestImg = img
-			bestTs = ts
-			bestScore = score
+
+		for idx, r := range results {
+			if r.err != nil {
+				lastErr = r.err
+				if firstSuccessIdx >= 0 {
+					laterDecodeFailures++
+				}
+				continue
+			}
+			if r.img == nil {
+				continue
+			}
+			if firstSuccessIdx < 0 {
+				firstSuccessIdx = idx
+			}
+			score := ScoreFrame(r.img)
+			hash := ComputeDHash(r.img)
+			frames = append(frames, capturedFrame{
+				img:   r.img,
+				ts:    r.ts,
+				score: score,
+				dhash: hash,
+			})
+			if bestImg == nil || score > bestScore {
+				bestImg = r.img
+				bestTs = r.ts
+				bestScore = score
+			}
 		}
 	}
 
@@ -381,13 +480,25 @@ func (c *Capturer) CaptureBestDetailed(ctx context.Context, src *storage.Downloa
 		Probe:      probe,
 		FrameCount: len(frames),
 	}
-	if checkAntiFake {
+	if opts.CheckAntiFake {
 		res.SuspectReason = evaluateAntiFakeFrames(frames)
 		if res.SuspectReason == "" && dur >= 10.0 && firstSuccessIdx >= 0 && laterDecodeFailures >= 2 {
 			res.SuspectReason = "视频后段多处抽帧解码失败，疑似流截断或文件损坏"
 		}
 	}
 	return res, nil
+}
+
+func reorderTimestampsPrimaryFirst(timestamps []float64) []float64 {
+	if len(timestamps) <= 1 {
+		return timestamps
+	}
+	mid := len(timestamps) / 2
+	out := make([]float64, 0, len(timestamps))
+	out = append(out, timestamps[mid])
+	out = append(out, timestamps[:mid]...)
+	out = append(out, timestamps[mid+1:]...)
+	return out
 }
 
 func buildSampleTimestamps(dur float64, percents []int) []float64 {
@@ -552,11 +663,15 @@ func buildProbeDurationArgs(target string, isLocal bool, headers map[string]stri
 func buildCaptureAtArgs(target string, isLocal bool, headers map[string]string, sec float64) []string {
 	args := []string{"-hide_banner", "-loglevel", "error", "-protocol_whitelist", mediaProtocolWhitelist(isLocal, true)}
 	if !isLocal {
+		args = append(args, "-rw_timeout", "15000000")
 		args = append(args, buildHTTPHeaderArgs(headers)...)
 	}
 	args = append(args,
+		"-analyzeduration", "2000000",
+		"-probesize", "2000000",
 		"-ss", fmt.Sprintf("%.3f", sec),
 		"-i", target,
+		"-an", "-sn", "-dn",
 		"-frames:v", "1",
 		"-q:v", "2",
 		"-f", "image2pipe",

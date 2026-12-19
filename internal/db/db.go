@@ -70,6 +70,8 @@ type DB struct {
 	maxLogs    int64
 	logCount   atomic.Int64
 	pruneMu    sync.Mutex
+	logSinksMu sync.RWMutex
+	logSinks   []func(LogEntry)
 	itemLeases map[int64]int
 	dirLeases  map[string]int
 
@@ -365,10 +367,12 @@ type LogEntry struct {
 
 // LogFilter specifies query filters for logs retrieval.
 type LogFilter struct {
-	Limit int
-	Level string
-	Query string
-	RunID *int64
+	Limit    int
+	Level    string
+	Module   string
+	Query    string
+	RunID    *int64
+	BeforeID int64
 }
 
 // Open opens (or creates) {dataDir}/kurakeep.db, configures SQLite PRAGMAs, and initializes all tables.
@@ -2483,6 +2487,31 @@ func (d *DB) UpdateReviewItemScrape(ctx context.Context, id int64, upd ReviewScr
 	return nil
 }
 
+// AddLogSink registers a thread-safe callback invoked with a copy of each persisted LogEntry after InsertLog succeeds.
+func (d *DB) AddLogSink(fn func(LogEntry)) {
+	if d == nil || fn == nil {
+		return
+	}
+	d.logSinksMu.Lock()
+	d.logSinks = append(d.logSinks, fn)
+	d.logSinksMu.Unlock()
+}
+
+func (d *DB) emitLogSinks(entry LogEntry) {
+	d.logSinksMu.RLock()
+	if len(d.logSinks) == 0 {
+		d.logSinksMu.RUnlock()
+		return
+	}
+	sinks := make([]func(LogEntry), len(d.logSinks))
+	copy(sinks, d.logSinks)
+	d.logSinksMu.RUnlock()
+
+	for _, sink := range sinks {
+		sink(entry)
+	}
+}
+
 // InsertLog inserts a log entry and prunes old rows when exceeding the retention cap (10,000 rows).
 func (d *DB) InsertLog(ctx context.Context, entry *LogEntry) error {
 	if entry == nil {
@@ -2495,6 +2524,15 @@ func (d *DB) InsertLog(ctx context.Context, entry *LogEntry) error {
 		entry.Level = "INFO"
 	}
 
+	if err := d.insertLogLocked(ctx, entry); err != nil {
+		return err
+	}
+
+	d.emitLogSinks(*entry)
+	return nil
+}
+
+func (d *DB) insertLogLocked(ctx context.Context, entry *LogEntry) error {
 	sqlDB, err := d.rlockDB()
 	if err != nil {
 		return err
@@ -2586,16 +2624,24 @@ func (d *DB) QueryLogsByFilter(ctx context.Context, f LogFilter) ([]LogEntry, er
 	if limit <= 0 {
 		limit = defaultLogsLimit
 	}
-	clauses := make([]string, 0, 3)
-	args := make([]any, 0, 5)
+	clauses := make([]string, 0, 5)
+	args := make([]any, 0, 7)
 
 	if f.RunID != nil {
 		clauses = append(clauses, `run_id = ?`)
 		args = append(args, *f.RunID)
 	}
+	if f.BeforeID > 0 {
+		clauses = append(clauses, `id < ?`)
+		args = append(args, f.BeforeID)
+	}
 	if lvl := strings.TrimSpace(f.Level); lvl != "" && !strings.EqualFold(lvl, "all") {
 		clauses = append(clauses, `UPPER(level) = UPPER(?)`)
 		args = append(args, lvl)
+	}
+	if mod := strings.TrimSpace(f.Module); mod != "" && !strings.EqualFold(mod, "all") {
+		clauses = append(clauses, `LOWER(module) = LOWER(?)`)
+		args = append(args, mod)
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		pat := "%" + escapeLike(q) + "%"

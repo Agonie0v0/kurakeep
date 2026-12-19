@@ -34,7 +34,6 @@ import {
   StatusDot,
   TableWrap,
   Toggle,
-  type BadgeVariant,
 } from '../components/ui';
 import { changedFields } from '../lib/changedFields';
 import { api } from '../lib/api';
@@ -50,6 +49,11 @@ import {
   formatTimestamp,
   phaseLabel,
 } from '../lib/format';
+import {
+  logLevelBadgeVariant,
+  mergeAndSortLogs,
+  normalizeLogLevel,
+} from '../lib/logs';
 import '../styles/settings-anchor.css';
 import '../styles/organize-workbench.css';
 import type {
@@ -111,24 +115,6 @@ const RUN_STATUS_META: Record<string, [string, string]> = {
 
 function errMsg(err: unknown): string | undefined {
   return err instanceof Error ? err.message : undefined;
-}
-
-function normalizeLogLevel(raw: string): string {
-  const upper = (raw || 'INFO').trim().toUpperCase();
-  return upper === 'WARNING' ? 'WARN' : upper;
-}
-
-function logLevelBadgeVariant(level: string): BadgeVariant {
-  switch (level) {
-    case 'ERROR':
-      return 'danger';
-    case 'WARN':
-      return 'warn';
-    case 'INFO':
-      return 'brand';
-    default:
-      return 'neutral';
-  }
 }
 
 function triggerLabel(trigger: string): string {
@@ -265,11 +251,13 @@ export function AutoOrganizePage({
   } | null>(null);
 
   const [autoFollowLogs, setAutoFollowLogs] = useState(true);
+  const [initialRunLogs, setInitialRunLogs] = useState<LogEntry[]>([]);
   const logListRef = useRef<HTMLOListElement>(null);
   const prevRunningRef = useRef<boolean | null>(null);
   const prevLastRunAtRef = useRef<string | number | null | undefined>(undefined);
   const configReqSeqRef = useRef(0);
   const runsReqSeqRef = useRef(0);
+  const runLogsReqSeqRef = useRef(0);
 
   const loadConfig = useCallback(async () => {
     const seq = ++configReqSeqRef.current;
@@ -324,6 +312,20 @@ export function AutoOrganizePage({
   }, [currentTab, loadRecentRuns]);
 
   useEffect(() => {
+    if (currentTab !== 'run') return;
+    const seq = ++runLogsReqSeqRef.current;
+    void api
+      .getLogs({ limit: 100 })
+      .then((res) => {
+        if (seq !== runLogsReqSeqRef.current) return;
+        setInitialRunLogs(Array.isArray(res.items) ? res.items : []);
+      })
+      .catch(() => {
+        // Ignore initial log preload failure; SSE liveLogs will still render
+      });
+  }, [currentTab]);
+
+  useEffect(() => {
     if (!status) return;
     const finished = prevRunningRef.current === true && !status.running;
     const runAtChanged =
@@ -336,7 +338,10 @@ export function AutoOrganizePage({
     }
   }, [status, currentTab, loadRecentRuns]);
 
-  const recentLiveLogs = useMemo(() => liveLogs.slice(-30), [liveLogs]);
+  const recentLiveLogs = useMemo(
+    () => mergeAndSortLogs(initialRunLogs, liveLogs, 100),
+    [initialRunLogs, liveLogs],
+  );
   const lastLogId = recentLiveLogs.at(-1)?.id;
 
   useEffect(() => {
@@ -401,11 +406,16 @@ export function AutoOrganizePage({
   const isRunning = Boolean(status?.running);
   const hasError = Boolean(status?.last_error);
 
+  const stepCurrent = status?.step_current ?? 0;
+  const stepTotal = status?.step_total ?? 0;
   const processed = status?.processed ?? 0;
   const totalItems = status?.total ?? 0;
+  const hasStepProgress = stepTotal > 0;
+  const progressCurrent = hasStepProgress ? stepCurrent : processed;
+  const progressTotal = hasStepProgress ? stepTotal : totalItems;
   const progressPct =
-    totalItems > 0
-      ? Math.min(100, Math.round((processed / totalItems) * 100))
+    progressTotal > 0
+      ? Math.min(100, Math.round((progressCurrent / progressTotal) * 100))
       : isRunning
         ? 8
         : 0;
@@ -912,9 +922,16 @@ export function AutoOrganizePage({
                         : `${phaseLabel(status?.phase ?? '')}`}
                     </span>
                     <span className="ow-progress-counts mono">
-                      {processed} / {totalItems} ({progressPct}%)
+                      {progressTotal > 0
+                        ? `${progressCurrent} / ${progressTotal} (${progressPct}%)`
+                        : '进行中…'}
                     </span>
                   </div>
+                  {status?.detail ? (
+                    <div className="t-meta trunc" title={status.detail}>
+                      {status.detail}
+                    </div>
+                  ) : null}
                   <ProgressBar
                     value={progressPct}
                     tone={isRunning ? 'accent' : hasError ? 'danger' : 'ok'}
@@ -937,7 +954,7 @@ export function AutoOrganizePage({
                 ref={logListRef}
                 className="ow-log-list"
                 role="log"
-                aria-label="最近 30 条实时日志"
+                aria-label="最近 100 条实时日志"
                 aria-live="off"
                 data-testid="auto-organize-live-logs"
                 onScroll={() => {
@@ -1240,6 +1257,7 @@ export function AutoOrganizePage({
             status={status}
             liveLogs={liveLogs}
             sseConnected={sseConnected}
+            onCancelRun={onCancelRun}
             refreshNonce={refreshNonce}
           />
         </div>

@@ -20,6 +20,7 @@ type CNMovieNFO struct {
 	Tag           string
 	HasPoster     bool
 	HasFanart     bool
+	ThumbFile     string
 }
 
 type xmlMovieNFO struct {
@@ -62,7 +63,9 @@ func RenderCNNFO(meta CNMovieNFO) ([]byte, error) {
 		DateAdded:     dateAdded,
 		Tag:           tag,
 	}
-	if meta.HasPoster {
+	if thumb := sanitizeXMLText(meta.ThumbFile); thumb != "" {
+		doc.Thumb = thumb
+	} else if meta.HasPoster {
 		doc.Thumb = "poster.jpg"
 	}
 	if meta.HasFanart {

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/ai"
 	"github.com/Agonie0v0/kurakeep/internal/cleaner"
@@ -755,6 +756,7 @@ func (e *Engine) PrepareInboxItems(ctx context.Context, targets []InboxTargetIte
 	}
 
 	lockErr := e.WithMaintenanceLock(func() error {
+		startTime := time.Now()
 		cfg, err := e.db.LoadConfig(ctx)
 		if err != nil {
 			return err
@@ -785,11 +787,14 @@ func (e *Engine) PrepareInboxItems(ctx context.Context, targets []InboxTargetIte
 			return err
 		}
 
+		e.logf("INFO", "workbench", 0, "开始预处理收件箱条目: 共 %d 项 (live_scrape=%v, backend=%s)", len(resolved), liveScrape, backend)
+
 		for _, target := range resolved {
 			displayName := targetDisplayName(target)
 			if ctx.Err() != nil {
 				res.Failed++
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: 任务已取消", displayName))
+				e.logf("WARN", "workbench", 0, "预处理已中止 (%s): 任务已取消", displayName)
 				haltRemainingTargets(len(targets), res.Prepared, &res.Failed, &res.Errors)
 				break
 			}
@@ -797,12 +802,14 @@ func (e *Engine) PrepareInboxItems(ctx context.Context, targets []InboxTargetIte
 			if resMatcher != nil && resMatcher.isDirectlyReserved(normalizeSourceID(backend, target.SourceID), joinDisplayPath(target.InboxRef, target.SourceName), target.IsDir) {
 				res.Failed++
 				res.Errors = append(res.Errors, displayName+" 已有指定范围或洗版任务，请到工作台核对后处理")
+				e.logf("WARN", "workbench", 0, "预处理跳过 (%s): 已有指定范围或洗版任务", displayName)
 				continue
 			}
 			rev, _, err := e.prepareTargetReview(ctx, client, cfg, scraperEng, advisor, reserved, isCD2, target, liveScrape)
 			if err != nil {
 				res.Failed++
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, err))
+				e.logf("ERROR", "workbench", 0, "预处理失败 (%s): %v", displayName, err)
 				var stopErr *storage.StopRunError
 				if errors.As(err, &stopErr) {
 					haltRemainingTargets(len(targets), res.Prepared, &res.Failed, &res.Errors)
@@ -813,9 +820,11 @@ func (e *Engine) PrepareInboxItems(ctx context.Context, targets []InboxTargetIte
 
 			res.Prepared++
 			res.Items = append(res.Items, *rev)
+			e.logf("INFO", "workbench", 0, "预处理完成 (%d/%d): %s -> %s", res.Prepared, len(resolved), displayName, rev.PreviewTargetDir)
 		}
 
 		res.OK = res.Failed == 0
+		e.logf("INFO", "workbench", 0, "预处理结束: 成功=%d 失败=%d 耗时=%s", res.Prepared, res.Failed, time.Since(startTime).Round(time.Millisecond))
 		return nil
 	})
 	if lockErr != nil {
@@ -870,16 +879,23 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 	if err != nil {
 		return nil, err
 	}
-	pacer := e.newPacerWithBackoff(runCtx, cfg, dryRun, func(ops, maxOps int, what string, sleeping bool) {
-		e.updateOps(ops, maxOps)
-	})
 	var runID int64
 	if rec != nil {
 		runID = rec.ID
 	}
+	startTime := time.Now()
+	pacer := e.newPacerWithBackoff(runCtx, cfg, dryRun, func(ops, maxOps int, what string, sleeping bool) {
+		e.updateOpsWithDetail(ops, maxOps, what, sleeping)
+		if sleeping {
+			e.logf("DEBUG", "pacer", runID, "[%d/%d] %s (限速冷却)", ops, maxOps, what)
+		} else {
+			e.logf("DEBUG", "pacer", runID, "[%d/%d] %s", ops, maxOps, what)
+		}
+	})
 
 	scraperEng, err := e.NewScraperEngine(cfg)
 	if err != nil {
+		e.logf("ERROR", "workbench", runID, "初始化刮削引擎失败: %v", err)
 		finish(pacer, "failed", err.Error())
 		return nil, formatScraperInitError(err)
 	}
@@ -888,6 +904,12 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 	isCD2 := isPathBasedBackend(client.BackendName())
 	tgPromptsSent := 0
 	hitRisk := false
+
+	modeLabel := "live"
+	if dryRun {
+		modeLabel = "dry_run"
+	}
+	e.logf("INFO", "workbench", runID, "开始手动整理收件箱条目: 共 %d 项 (mode=%s, live_scrape=%v, backend=%s)", len(targets), modeLabel, liveScrape, backend)
 
 	upsertPendingIfLive := func(rev *db.ReviewItem, wasPending bool, plan *resourcePlan, entry storage.Entry) error {
 		if dryRun || rev == nil {
@@ -907,11 +929,14 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 	}
 
 	for idx, target := range targets {
-		e.updateRunProgress("organizing", idx, len(targets))
 		displayName := targetDisplayName(target)
+		e.updateRunProgress("organizing", idx, len(targets))
+		e.updateStepProgress("organizing", fmt.Sprintf("正在整理 (%d/%d): %s", idx+1, len(targets), displayName), 0, 0)
+		e.logf("INFO", "workbench", runID, "正在整理 (%d/%d): %s", idx+1, len(targets), displayName)
 		if runCtx.Err() != nil {
 			res.Failed++
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: 任务已取消", displayName))
+			e.logf("WARN", "workbench", runID, "手动整理已中止 (%d/%d): %s", idx+1, len(targets), displayName)
 			haltRemainingTargetsWithCancel(len(targets), res.Approved, &res.Failed, &res.Errors, true)
 			break
 		}
@@ -920,11 +945,13 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 		if sourceID == "" {
 			res.Failed++
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: 缺少 source_id", displayName))
+			e.logf("WARN", "workbench", runID, "跳过整理 (%s): 缺少 source_id", displayName)
 			continue
 		}
 		if isReservedDirEntry(sourceID, target.IsDir, reserved, isCD2) {
 			res.Failed++
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: 不能直接整理保留目录", displayName))
+			e.logf("WARN", "workbench", runID, "跳过整理 (%s): 不能直接整理保留目录", displayName)
 			continue
 		}
 
@@ -935,6 +962,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 		if dbErr != nil && !errors.Is(dbErr, sql.ErrNoRows) {
 			res.Failed++
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, dbErr))
+			e.logf("ERROR", "workbench", runID, "读取待确认状态失败 (%s): %v", displayName, dbErr)
 			continue
 		}
 		wasPending := existing != nil && db.IsNonTerminalReviewStatus(existing.Status)
@@ -948,6 +976,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 		if err != nil {
 			res.Failed++
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, err))
+			e.logf("ERROR", "workbench", runID, "读取整理计划快照失败 (%s): %v", displayName, err)
 			continue
 		}
 		usePrepared := isPreparedPendingReview(existing)
@@ -967,12 +996,14 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 			if effType == "" {
 				res.Failed++
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: 未能自动识别分类，请在工作台选择目标分类", displayName))
+				e.logf("WARN", "workbench", runID, "%s: 未能自动识别分类，请在工作台选择目标分类", displayName)
 				continue
 			}
 			existingMovie, _ := unmarshalScrapedPayload(existing.ScrapedJSON)
 			if shouldReviewOnScrapeFail(cfg, effType, existingMovie) {
 				res.Failed++
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: 刮削失败，已转入待确认队列", displayName))
+				e.logf("WARN", "workbench", runID, "%s: 刮削失败，已转入待确认队列", displayName)
 				continue
 			}
 			hist, execErr = e.approveOneWithDeps(runCtx, existing.ID, dryRun, cfg, client, pacer, runID, reserved, target.PlanID)
@@ -990,6 +1021,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 			if err != nil {
 				res.Failed++
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, err))
+				e.logf("ERROR", "workbench", runID, "规划整理失败 (%s): %v", displayName, err)
 				var stopErr *storage.StopRunError
 				if errors.As(err, &stopErr) {
 					if !isCancelError(runCtx, err) {
@@ -1004,6 +1036,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 				if upErr := upsertPendingIfLive(rev, wasPending, plan, entry); upErr != nil {
 					res.Failed++
 					res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, upErr))
+					e.logf("ERROR", "workbench", runID, "写入待确认队列失败 (%s): %v", displayName, upErr)
 					continue
 				}
 				if rec != nil {
@@ -1011,6 +1044,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 				}
 				res.Failed++
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: 未能自动识别分类，已转入待确认队列", displayName))
+				e.logf("WARN", "workbench", runID, "%s: %s，已转入待确认队列", displayName, firstNonEmpty(plan.Reason, "未能自动识别分类"))
 				continue
 			}
 
@@ -1024,12 +1058,14 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 						}
 						res.Failed++
 						res.Errors = append(res.Errors, fmt.Sprintf("%s: %s（按策略跳过）", displayName, blockReason))
+						e.logf("WARN", "workbench", runID, "%s: %s（按策略跳过）", displayName, blockReason)
 						continue
 					}
 					rev.Reason = blockReason
 					if upErr := upsertPendingIfLive(rev, wasPending, plan, entry); upErr != nil {
 						res.Failed++
 						res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, upErr))
+						e.logf("ERROR", "workbench", runID, "写入待确认队列失败 (%s): %v", displayName, upErr)
 						continue
 					}
 					if rec != nil {
@@ -1037,6 +1073,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 					}
 					res.Failed++
 					res.Errors = append(res.Errors, fmt.Sprintf("%s: %s，已转入待确认队列", displayName, blockReason))
+					e.logf("WARN", "workbench", runID, "%s: %s，已转入待确认队列", displayName, blockReason)
 					continue
 				}
 			}
@@ -1045,6 +1082,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 				if upErr := upsertPendingIfLive(rev, wasPending, plan, entry); upErr != nil {
 					res.Failed++
 					res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, upErr))
+					e.logf("ERROR", "workbench", runID, "写入待确认队列失败 (%s): %v", displayName, upErr)
 					continue
 				}
 				if rec != nil {
@@ -1052,6 +1090,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 				}
 				res.Failed++
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: 刮削失败，已转入待确认队列", displayName))
+				e.logf("WARN", "workbench", runID, "%s: 刮削失败，已转入待确认队列 (%s)", displayName, plan.ScrapeErr)
 				continue
 			}
 
@@ -1065,6 +1104,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 						if upErr := upsertPendingIfLive(rev, wasPending, plan, entry); upErr != nil {
 							res.Failed++
 							res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, upErr))
+							e.logf("ERROR", "workbench", runID, "写入待确认队列失败 (%s): %v", displayName, upErr)
 							continue
 						}
 						if rec != nil {
@@ -1072,6 +1112,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 						}
 						res.Failed++
 						res.Errors = append(res.Errors, fmt.Sprintf("%s: %s，已转入待确认队列", displayName, dupReason))
+						e.logf("WARN", "workbench", runID, "%s: %s，已转入待确认队列", displayName, dupReason)
 						continue
 					}
 				}
@@ -1098,6 +1139,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 		if execErr != nil {
 			res.Failed++
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, execErr))
+			e.logf("ERROR", "workbench", runID, "执行整理失败 (%s): %v", displayName, execErr)
 			var stopErr *storage.StopRunError
 			if errors.As(execErr, &stopErr) {
 				if !isCancelError(runCtx, execErr) {
@@ -1118,6 +1160,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 		if rec != nil && hist != nil {
 			recordIngestedRunStats(rec, hist.MediaType, len(hist.DeletedFiles))
 		}
+		e.logf("INFO", "workbench", runID, "整理完成 (%d/%d): %s -> %s (cover=%s)", idx+1, len(targets), displayName, hist.TargetDir, hist.CoverSource)
 		e.updateRunProgress("organizing", idx+1, len(targets))
 	}
 
@@ -1141,6 +1184,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 			errMsg = res.Errors[0]
 		}
 	}
+	e.logf("INFO", "workbench", runID, "手动整理结束: 成功=%d 失败=%d 操作=%d 耗时=%s (status=%s)", res.Approved, res.Failed, pacer.Ops(), time.Since(startTime).Round(time.Millisecond), status)
 	finish(pacer, status, errMsg)
 	return res, nil
 }

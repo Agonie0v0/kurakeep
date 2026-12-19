@@ -295,7 +295,7 @@ export function actionLabel(action: string): string {
 }
 
 export function phaseLabel(phase: string): string {
-  switch (phase) {
+  switch ((phase || '').trim().toLowerCase()) {
     case 'idle':
     case '':
       return '空闲';
@@ -307,6 +307,10 @@ export function phaseLabel(phase: string): string {
       return '整理文件';
     case 'cleaning':
       return '清理文件';
+    case 'cover':
+      return '生成封面';
+    case 'strm':
+      return '生成 STRM';
     case 'cancelling':
       return '正在停止';
     default:

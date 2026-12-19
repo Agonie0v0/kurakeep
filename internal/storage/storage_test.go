@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -46,6 +47,8 @@ type mockCD2Server struct {
 	writeShortBytes  bool
 	closeFailMsg     string
 	existingFiles    map[string][]byte // if present, CreateFile returns AlreadyExists until renamed/deleted
+	moveResultPaths  []string
+	moveErrMsg       string
 }
 
 func (m *mockCD2Server) checkAuth(ctx context.Context) error {
@@ -176,8 +179,13 @@ func (m *mockCD2Server) moveFileHandler(ctx context.Context, dec func(any) error
 	}
 	m.mu.Lock()
 	m.moved = append(m.moved, req)
+	resPaths := append([]string(nil), m.moveResultPaths...)
+	errMsg := m.moveErrMsg
 	m.mu.Unlock()
-	return &fileOperationResult{Success: true}, nil
+	if errMsg != "" {
+		return &fileOperationResult{Success: false, ErrorMessage: errMsg}, nil
+	}
+	return &fileOperationResult{Success: true, ResultFilePaths: resPaths}, nil
 }
 
 func (m *mockCD2Server) deleteFilesHandler(ctx context.Context, dec func(any) error) (any, error) {
@@ -1442,4 +1450,193 @@ func (s *stubFUSEClient) ResolveOSPath(idOrPath string) (string, bool) {
 		return s.rootPath, true
 	}
 	return s.filePath, true
+}
+
+func TestP115BatchRenameAndBatchMove(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		renameForms []url.Values
+		moveForms   []url.Values
+		getIDCalls  int
+	)
+	tr := &mock115Transport{
+		handler: func(req *http.Request, body string) (int, string) {
+			switch req.URL.Path {
+			case "/app/uploadinfo":
+				return 200, `{"state":true,"errno":0,"user_id":1001,"userkey":"ukey"}`
+			case "/files/getid":
+				mu.Lock()
+				getIDCalls++
+				mu.Unlock()
+				return 200, `{"state":true,"id":"777"}`
+			case "/files/batch_rename":
+				vals, _ := url.ParseQuery(body)
+				mu.Lock()
+				renameForms = append(renameForms, vals)
+				mu.Unlock()
+				return 200, `{"state":true}`
+			case "/files/move":
+				vals, _ := url.ParseQuery(body)
+				mu.Lock()
+				moveForms = append(moveForms, vals)
+				mu.Unlock()
+				return 200, `{"state":true}`
+			default:
+				return 404, `{"state":false}`
+			}
+		},
+	}
+
+	client, err := NewP115Client("UID=1001_A1_1; CID=c1; SEID=s1", option.Agent().WithHttpClient(tr).WithVersion("27.0.5.7"))
+	if err != nil {
+		t.Fatalf("NewP115Client: %v", err)
+	}
+	client.http.gate.interval = 0
+	ctx := t.Context()
+
+	// Empty BatchRename -> 0 ops, 0 requests.
+	pacer := NewPacer(0, 0, 20, false, nil)
+	if err := client.BatchRename(ctx, nil, pacer); err != nil {
+		t.Fatalf("BatchRename(nil) error = %v", err)
+	}
+	if pacer.Ops() != 0 {
+		t.Fatalf("pacer.Ops() = %d, want 0", pacer.Ops())
+	}
+
+	// 55 renames -> chunked into 2 calls (50 + 5), spending 2 Pacer ops.
+	renames := make(map[string]string, 55)
+	for i := 1; i <= 55; i++ {
+		renames[fmt.Sprintf("f%03d", i)] = fmt.Sprintf("%02d.mp4", i)
+	}
+	if err := client.BatchRename(ctx, renames, pacer); err != nil {
+		t.Fatalf("BatchRename(55) error = %v", err)
+	}
+	if pacer.Ops() != 2 {
+		t.Fatalf("BatchRename(55) ops = %d, want 2", pacer.Ops())
+	}
+	mu.Lock()
+	gotRenames := len(renameForms)
+	mu.Unlock()
+	if gotRenames != 2 {
+		t.Fatalf("BatchRename HTTP calls = %d, want 2", gotRenames)
+	}
+
+	// Invalid empty target name must return *StopRunError.
+	var stopErr *StopRunError
+	if err := client.BatchRename(ctx, map[string]string{"f1": "   "}, pacer); !errors.As(err, &stopErr) {
+		t.Fatalf("BatchRename(empty name) = %v, want *StopRunError", err)
+	}
+
+	// DryRun BatchRename spends Pacer ops without HTTP calls.
+	dryPacer := NewPacer(0, 0, 10, true, nil)
+	if err := client.BatchRename(ctx, map[string]string{"f1": "01.mp4", "f2": "02.mp4"}, dryPacer); err != nil {
+		t.Fatalf("BatchRename(dry) error = %v", err)
+	}
+	if dryPacer.Ops() != 1 {
+		t.Fatalf("BatchRename(dry) ops = %d, want 1", dryPacer.Ops())
+	}
+	mu.Lock()
+	if len(renameForms) != 2 {
+		mu.Unlock()
+		t.Fatalf("DryRun BatchRename triggered unexpected HTTP call")
+	}
+	mu.Unlock()
+
+	// 105 IDs (plus 1 duplicate) -> 105 unique IDs chunked into 2 BatchMove calls (100 + 5), resolving dest once.
+	moveIDs := make([]string, 0, 106)
+	for i := 1; i <= 105; i++ {
+		moveIDs = append(moveIDs, fmt.Sprintf("9%04d", i))
+	}
+	moveIDs = append(moveIDs, "90001") // duplicate
+	dstMap, err := client.BatchMove(ctx, moveIDs, "/Library/CN", pacer)
+	if err != nil {
+		t.Fatalf("BatchMove(105) error = %v", err)
+	}
+	if pacer.Ops() != 4 { // 2 from BatchRename + 2 from BatchMove
+		t.Fatalf("total ops after BatchMove(105) = %d, want 4", pacer.Ops())
+	}
+	if len(dstMap) != 105 || dstMap["90001"] != "90001" || dstMap["90105"] != "90105" {
+		t.Fatalf("unexpected BatchMove dstMap len=%d sample=%q", len(dstMap), dstMap["90105"])
+	}
+	mu.Lock()
+	gotMoves := len(moveForms)
+	gotGetID := getIDCalls
+	mu.Unlock()
+	if gotMoves != 2 || gotGetID != 1 {
+		t.Fatalf("BatchMove HTTP calls=%d (want 2), getIDCalls=%d (want 1)", gotMoves, gotGetID)
+	}
+
+	// DryRun BatchMove spends 1 op, returns id->id, 0 network calls.
+	dryMap, err := client.BatchMove(ctx, []string{"90001", "90002"}, "/Library/CN", dryPacer)
+	if err != nil || len(dryMap) != 2 || dryMap["90001"] != "90001" || dryMap["90002"] != "90002" {
+		t.Fatalf("BatchMove(dry) = (%+v, %v)", dryMap, err)
+	}
+	mu.Lock()
+	if len(moveForms) != 2 {
+		mu.Unlock()
+		t.Fatalf("DryRun BatchMove triggered unexpected HTTP call")
+	}
+	mu.Unlock()
+}
+
+func TestCd2BatchMoveAndResultFilePaths(t *testing.T) {
+	srv := &mockCD2Server{
+		expectedAuth:    "tok",
+		moveResultPaths: []string{"/lib/cn/Work/01 (1).mp4", "02.mp4"},
+	}
+	addr := startMockCD2Server(t, srv)
+	client, err := NewCd2Client(addr, "tok")
+	if err != nil {
+		t.Fatalf("NewCd2Client: %v", err)
+	}
+	defer client.Close()
+
+	ctx := t.Context()
+	pacer := NewPacer(0, 0, 10, false, nil)
+	dstMap, err := client.BatchMove(ctx, []string{"/inbox/01.mp4", "/inbox/02.mp4"}, "/lib/cn/Work", pacer)
+	if err != nil {
+		t.Fatalf("Cd2Client.BatchMove error = %v", err)
+	}
+	if pacer.Ops() != 1 {
+		t.Fatalf("BatchMove ops = %d, want 1", pacer.Ops())
+	}
+	if dstMap["/inbox/01.mp4"] != "/lib/cn/Work/01 (1).mp4" || dstMap["/inbox/02.mp4"] != "/lib/cn/Work/02.mp4" {
+		t.Fatalf("unexpected BatchMove dstMap: %+v", dstMap)
+	}
+	srv.mu.Lock()
+	if len(srv.moved) != 1 || len(srv.moved[0].TheFilePaths) != 2 || srv.moved[0].DestPath != "/lib/cn/Work" || srv.moved[0].ConflictPolicy != cd2ConflictPolicyRename {
+		srv.mu.Unlock()
+		t.Fatalf("unexpected MoveFile RPC payload: %+v", srv.moved)
+	}
+	srv.moveResultPaths = nil
+	srv.mu.Unlock()
+
+	// Empty ResultFilePaths returns empty map without error.
+	emptyMap, err := client.BatchMove(ctx, []string{"/inbox/03.mp4", "/inbox/04.mp4"}, "/lib/cn/Work", pacer)
+	if err != nil || len(emptyMap) != 0 {
+		t.Fatalf("BatchMove(empty results) = (%+v, %v)", emptyMap, err)
+	}
+
+	// DryRun spends 1 op and sends 0 RPCs.
+	dryPacer := NewPacer(0, 0, 5, true, nil)
+	if _, err := client.BatchMove(ctx, []string{"/inbox/05.mp4", "/inbox/06.mp4"}, "/lib/cn/Work", dryPacer); err != nil {
+		t.Fatalf("BatchMove(dry) error = %v", err)
+	}
+	if dryPacer.Ops() != 1 {
+		t.Fatalf("dryPacer.Ops() = %d, want 1", dryPacer.Ops())
+	}
+	srv.mu.Lock()
+	if len(srv.moved) != 2 {
+		srv.mu.Unlock()
+		t.Fatalf("DryRun BatchMove sent unexpected RPC")
+	}
+	srv.moveErrMsg = "destination not found"
+	srv.mu.Unlock()
+
+	// NotFound error message wraps as regular not-found error (not *StopRunError).
+	_, err = client.BatchMove(ctx, []string{"/inbox/05.mp4"}, "/missing", pacer)
+	var stopErr *StopRunError
+	if err == nil || errors.As(err, &stopErr) || !IsNotFoundError(err) {
+		t.Fatalf("expected regular not-found error, got %T (%v)", err, err)
+	}
 }

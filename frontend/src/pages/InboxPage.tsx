@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { FolderOpen, HardDrive, Inbox, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { OrganizeProgressCard } from '../components/OrganizeProgressCard';
 import { useToast } from '../components/Toast';
 import {
   Badge,
@@ -115,6 +116,7 @@ export interface InboxPageProps {
   status?: SystemStatus | null;
   liveLogs?: LogEntry[];
   sseConnected?: boolean;
+  onCancelRun?: () => Promise<void> | void;
   /** 从概览跳转待确认时，自动选中该条 */
   focusReviewId?: number;
   /** 后台整理完成时的外部刷新信号 */
@@ -132,6 +134,9 @@ export function InboxPage({
   onPendingCountChange,
   onLearnCountChange,
   status,
+  liveLogs,
+  sseConnected,
+  onCancelRun,
   focusReviewId,
   refreshNonce = 0,
 }: InboxPageProps) {
@@ -156,6 +161,10 @@ export function InboxPage({
   const [confirmBusy, setConfirmBusy] = useState(false);
   const confirming = useRef(false);
   const [confirmError, setConfirmError] = useState('');
+  const [liveOrganize, setLiveOrganize] = useState<{
+    label: string;
+    startedAtMs: number;
+  } | null>(null);
   const [blockTarget, setBlockTarget] = useState<ReviewItem | null>(null);
   const [blockSourceInput, setBlockSourceInput] = useState('');
   const [blockBusy, setBlockBusy] = useState(false);
@@ -683,37 +692,67 @@ export function InboxPage({
 
   const executeConfirm = async () => {
     if (!confirmState || confirming.current) return;
+    const action = confirmState;
+    const isOrganizeConfirm =
+      action.kind === 'inbox-organize' ||
+      action.kind === 'inbox-unscraped-with-draft' ||
+      action.kind === 'review-approve-one' ||
+      action.kind === 'review-approve-batch';
+
     confirming.current = true;
-    setConfirmBusy(true);
     setConfirmError('');
+
+    if (isOrganizeConfirm) {
+      const actionLabel =
+        action.kind === 'inbox-organize'
+          ? `正在整理 ${action.label}`
+          : action.kind === 'inbox-unscraped-with-draft'
+            ? `正在整理 ${action.entry.source_name}`
+            : action.kind === 'review-approve-one'
+              ? `正在整理 ${action.item.source_name}`
+              : `正在批量整理 ${action.ids.length} 项`;
+      setConfirmState(null);
+      setLiveOrganize({ label: actionLabel, startedAtMs: Date.now() });
+      try {
+        if (action.kind === 'inbox-organize') {
+          const key =
+            action.targets.length === 1
+              ? browse.allInboxItems.find((it) => it.source_id === action.targets[0]!.source_id)
+                  ?.source_key
+              : undefined;
+          await browse.executeOrganizeTargets(
+            action.targets,
+            false,
+            key,
+            browseScrapeEnabled,
+          );
+        } else if (action.kind === 'inbox-unscraped-with-draft') {
+          await handleOrganizeUnscrapedWithDraft(action.entry, false, false);
+        } else if (action.kind === 'review-approve-one') {
+          await handleApproveReviewWithDraft(
+            action.item,
+            false,
+            action.browseKey,
+            false,
+          );
+        } else {
+          await queue.handleBatchApproveReview(action.ids, false, action.planIds);
+        }
+      } catch (err) {
+        toast.error('整理失败', err instanceof Error ? err.message : '操作失败');
+      } finally {
+        confirming.current = false;
+        setLiveOrganize(null);
+      }
+      return;
+    }
+
+    setConfirmBusy(true);
     try {
-      if (confirmState.kind === 'inbox-organize') {
-        const key =
-          confirmState.targets.length === 1
-            ? browse.allInboxItems.find((it) => it.source_id === confirmState.targets[0]!.source_id)
-                ?.source_key
-            : undefined;
-        await browse.executeOrganizeTargets(
-          confirmState.targets,
-          false,
-          key,
-          browseScrapeEnabled,
-        );
-      } else if (confirmState.kind === 'inbox-unscraped-with-draft') {
-        await handleOrganizeUnscrapedWithDraft(confirmState.entry, false, true);
-      } else if (confirmState.kind === 'inbox-dismiss') {
-        await browse.handleDismissEntries(confirmState.entries, confirmState.isBatch);
-      } else if (confirmState.kind === 'review-approve-one') {
-        await handleApproveReviewWithDraft(
-          confirmState.item,
-          false,
-          confirmState.browseKey,
-          true,
-        );
-      } else if (confirmState.kind === 'review-approve-batch') {
-        await queue.handleBatchApproveReview(confirmState.ids, false, confirmState.planIds);
+      if (action.kind === 'inbox-dismiss') {
+        await browse.handleDismissEntries(action.entries, action.isBatch);
       } else {
-        await queue.handleDismissReviewOne(confirmState.item);
+        await queue.handleDismissReviewOne(action.item);
       }
       setConfirmState(null);
     } catch (err) {
@@ -830,7 +869,19 @@ export function InboxPage({
         : queue.queueStatus === 'pending' || queue.queueStatus === 'all'
           ? queue.selectableQueueIds.length
           : 0;
-  const bulkBusy = browse.browseBusyGlobal || queue.queueBusyGlobal;
+  const bulkBusy = browse.browseBusyGlobal || queue.queueBusyGlobal || liveOrganize !== null;
+
+  const progressCardEl = (
+    <OrganizeProgressCard
+      status={status}
+      liveLogs={liveLogs}
+      inFlight={liveOrganize !== null}
+      actionLabel={liveOrganize?.label}
+      startedAtMs={liveOrganize?.startedAtMs ?? null}
+      sseConnected={sseConnected}
+      onCancelRun={onCancelRun}
+    />
+  );
 
   const handleBulkApprove = () => {
     if (bulkCount === 0) return;
@@ -940,6 +991,8 @@ export function InboxPage({
             meta={effectivePendingCount > 0 ? `${effectivePendingCount} 条待核对` : undefined}
           />
         )}
+
+        {progressCardEl}
 
         <div className="stitch-review-topbar">
           <div className="stitch-review-topbar-left">
@@ -1195,6 +1248,10 @@ export function InboxPage({
         <ManualDirTab
           backend={status?.backend || browse.inboxData?.backend}
           engineRunning={engineRunning}
+          status={status}
+          liveLogs={liveLogs}
+          sseConnected={sseConnected}
+          onCancelRun={onCancelRun}
           onNavigate={onNavigate}
           onPendingSync={syncReviewsAndCount}
           onRefreshComplete={browse.loadCachedInbox}
@@ -1217,6 +1274,7 @@ export function InboxPage({
           />
         ) : null}
         {embedded ? embeddedModeBar : manualWorkspaceTabsEl}
+        {progressCardEl}
         <section className="panel" data-testid="inbox-page" aria-busy={rescanBusy}>
           <EmptyState
             icon={<Inbox size={22} />}
@@ -1350,6 +1408,8 @@ export function InboxPage({
       ) : null}
 
       {embedded ? embeddedModeBar : manualWorkspaceTabsEl}
+
+      {progressCardEl}
 
       <section className="stitch-card stitch-card-pad" aria-label="本次执行选项">
         <div className="u-flex u-items-center u-between u-gap-3 u-wrap">

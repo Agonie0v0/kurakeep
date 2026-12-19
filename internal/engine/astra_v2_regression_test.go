@@ -243,11 +243,11 @@ func TestAstraA2_MultiWorkCleanSplitJunkRulesAndInplaceSafety(t *testing.T) {
 		}
 
 		work1Got := testNames(ms.listChildrenByPath("/media/cn/第一部作品"))
-		if !slices.Equal(work1Got, []string{"第一部作品-CD1.mp4", "第一部作品-CD2.mp4"}) {
+		if !slices.Equal(work1Got, []string{"01.mp4", "02.mp4"}) {
 			t.Fatalf("work1 parts mismatch: %v", work1Got)
 		}
 		work2Got := testNames(ms.listChildrenByPath("/media/cn/第二部作品"))
-		if !slices.Equal(work2Got, []string{"第二部作品.mp4"}) {
+		if !slices.Equal(work2Got, []string{"01.mp4"}) {
 			t.Fatalf("work2 mismatch: %v", work2Got)
 		}
 

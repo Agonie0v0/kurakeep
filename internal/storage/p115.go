@@ -25,13 +25,16 @@ import (
 
 const (
 	p115DefaultOpTimeout = 30 * time.Second
+	p115BatchRenameChunk = 50
 	p115BatchMoveChunk   = 100
 	p115PickCodeCacheMax = 4096
 )
 
 var (
-	_ ExplorerMover     = (*P115Client)(nil)
-	_ DirectURLResolver = (*P115Client)(nil)
+	_ ExplorerMover         = (*P115Client)(nil)
+	_ DirectURLResolver     = (*P115Client)(nil)
+	_ FileBatchRenameClient = (*P115Client)(nil)
+	_ FileBatchMoveClient   = (*P115Client)(nil)
 )
 
 // Parse115Cookie parses UID, CID, SEID, and optional KID from a 115 cookie string.
@@ -341,6 +344,67 @@ func (c *P115Client) Rename(ctx context.Context, id, newName string, pacer *Pace
 	return nil
 }
 
+// BatchRename renames multiple file/directory IDs on 115 in chunks of 50, spending 1 Pacer op per chunk.
+func (c *P115Client) BatchRename(ctx context.Context, renames map[string]string, pacer *Pacer) error {
+	if err := checkContextCanceled(ctx); err != nil {
+		return err
+	}
+	if c == nil || c.cred == nil {
+		return &StopRunError{Message: "115 客户端未初始化"}
+	}
+	if len(renames) == 0 {
+		return nil
+	}
+
+	type renamePair struct {
+		id      string
+		newName string
+	}
+	pairs := make([]renamePair, 0, len(renames))
+	for rawID, rawName := range renames {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		newName := strings.TrimSpace(rawName)
+		if newName == "" {
+			return &StopRunError{Message: "新文件名不能为空"}
+		}
+		pairs = append(pairs, renamePair{id: id, newName: newName})
+	}
+	if len(pairs) == 0 {
+		return nil
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		return pairs[i].id < pairs[j].id
+	})
+
+	for start := 0; start < len(pairs); start += p115BatchRenameChunk {
+		end := start + p115BatchRenameChunk
+		if end > len(pairs) {
+			end = len(pairs)
+		}
+		chunkPairs := pairs[start:end]
+		if err := pacer.Act(ctx, fmt.Sprintf("批量重命名 %d 个文件", len(chunkPairs))); err != nil {
+			return err
+		}
+		if pacer != nil && pacer.DryRun {
+			continue
+		}
+		chunk := make(map[string]string, len(chunkPairs))
+		for _, p := range chunkPairs {
+			chunk[p.id] = p.newName
+		}
+		err := c.exec(ctx, func() error {
+			return c.agent.FileBatchRename(chunk)
+		})
+		if err != nil {
+			return wrapCloudOpError("115 批量重命名失败", err)
+		}
+	}
+	return nil
+}
+
 // Move moves a file or directory ID into targetDirID on 115.
 func (c *P115Client) Move(ctx context.Context, id, targetDirID string, pacer *Pacer) error {
 	if err := checkContextCanceled(ctx); err != nil {
@@ -375,6 +439,76 @@ func (c *P115Client) Move(ctx context.Context, id, targetDirID string, pacer *Pa
 		return wrapCloudOpError("115 移动文件失败", err)
 	}
 	return nil
+}
+
+// BatchMove moves multiple file/directory IDs into targetDirID on 115 in chunks of p115BatchMoveChunk,
+// spending 1 Pacer op per chunk and returning a map of id -> id.
+func (c *P115Client) BatchMove(ctx context.Context, ids []string, targetDirID string, pacer *Pacer) (map[string]string, error) {
+	if err := checkContextCanceled(ctx); err != nil {
+		return nil, err
+	}
+	if c == nil || c.cred == nil {
+		return nil, &StopRunError{Message: "115 客户端未初始化"}
+	}
+
+	cleaned := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleaned = append(cleaned, id)
+	}
+	result := make(map[string]string, len(cleaned))
+	if len(cleaned) == 0 {
+		return result, nil
+	}
+
+	destID := strings.TrimSpace(targetDirID)
+	if destID == "" || destID == "/" {
+		destID = "0"
+	}
+	resolvedDest := false
+
+	for start := 0; start < len(cleaned); start += p115BatchMoveChunk {
+		end := start + p115BatchMoveChunk
+		if end > len(cleaned) {
+			end = len(cleaned)
+		}
+		batch := cleaned[start:end]
+		if err := pacer.Act(ctx, fmt.Sprintf("批量移动 %d 个文件 -> %s", len(batch), destID)); err != nil {
+			return nil, err
+		}
+		if pacer != nil && pacer.DryRun {
+			for _, id := range batch {
+				result[id] = id
+			}
+			continue
+		}
+		if !resolvedDest && !isAllDigits(destID) {
+			resolved, err := c.ResolveDir(ctx, destID)
+			if err != nil {
+				return nil, err
+			}
+			destID = resolved
+			resolvedDest = true
+		}
+		err := c.exec(ctx, func() error {
+			return c.agent.FileMove(destID, batch)
+		})
+		if err != nil {
+			return nil, wrapCloudOpError("115 批量移动文件失败", err)
+		}
+		for _, id := range batch {
+			result[id] = id
+		}
+	}
+	return result, nil
 }
 
 // MoveFiles batch-moves files or directories into destDirRef on 115, implementing ExplorerMover.

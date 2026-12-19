@@ -57,6 +57,17 @@ type FileMovePathClient interface {
 	MoveWithResult(ctx context.Context, id, targetDirID string, pacer *Pacer) (string, error)
 }
 
+// FileBatchRenameClient is an optional capability for backends that can rename multiple files in one request.
+type FileBatchRenameClient interface {
+	BatchRename(ctx context.Context, renames map[string]string, pacer *Pacer) error
+}
+
+// FileBatchMoveClient is an optional capability for backends that can move multiple files into targetDirID in one request.
+// The returned map maps each source ID/path to its actual destination ID/path when reported by the backend.
+type FileBatchMoveClient interface {
+	BatchMove(ctx context.Context, ids []string, targetDirID string, pacer *Pacer) (map[string]string, error)
+}
+
 // DownloadOptions configures how remote download URLs or local FUSE paths are resolved.
 type DownloadOptions struct {
 	Cd2HttpBaseURL   string

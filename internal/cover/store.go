@@ -72,6 +72,14 @@ func (s *Service) CaptureBestDetailed(ctx context.Context, src *storage.Download
 	return s.capturer.CaptureBestDetailed(ctx, src, percents, checkAntiFake)
 }
 
+// CaptureBestWithOptions captures frames with configurable early-stop, concurrency, and ffprobe skipping.
+func (s *Service) CaptureBestWithOptions(ctx context.Context, src *storage.DownloadSource, percents []int, opts CaptureOptions) (*CaptureResult, error) {
+	if s == nil || s.capturer == nil {
+		return nil, errors.New("cover service unavailable")
+	}
+	return s.capturer.CaptureBestWithOptions(ctx, src, percents, opts)
+}
+
 // CachePosterName returns the canonical cached poster filename for a history record.
 func CachePosterName(historyID int64) string {
 	return fmt.Sprintf("h_%d_poster.jpg", historyID)
@@ -334,8 +342,63 @@ func (s *Service) DeliverNFOWithError(
 	client storage.Client,
 	pacer *storage.Pacer,
 ) (delivered []string, warnings []string, fatalErr error) {
-	if len(nfoXML) == 0 {
+	return s.DeliverNamedNFOWithError(ctx, cfg, relDir, targetDirID, "movie.nfo", nfoXML, client, pacer)
+}
+
+// DeliverNamedPosterWithError writes a named poster file (e.g. "<videoStem>-poster.jpg") according to cfg.Mode
+// using the same local_strm / cloud / both delivery and artifact tracking semantics as DeliverWithError.
+func (s *Service) DeliverNamedPosterWithError(
+	ctx context.Context,
+	cfg config.CoverConfig,
+	relDir string,
+	targetDirID string,
+	fileName string,
+	posterJPEG []byte,
+	client storage.Client,
+	pacer *storage.Pacer,
+) (delivered []string, warnings []string, fatalErr error) {
+	name := strings.TrimSpace(fileName)
+	if name == "" {
+		name = "poster.jpg"
+	}
+	return s.deliverNamedFileWithError(ctx, cfg, relDir, targetDirID, name, posterJPEG, client, pacer)
+}
+
+// DeliverNamedNFOWithError writes a named NFO file (e.g. "<videoStem>.nfo" or "movie.nfo") according to cfg.Mode
+// using the same local_strm / cloud / both delivery and artifact tracking semantics as DeliverNFOWithError.
+func (s *Service) DeliverNamedNFOWithError(
+	ctx context.Context,
+	cfg config.CoverConfig,
+	relDir string,
+	targetDirID string,
+	fileName string,
+	nfoXML []byte,
+	client storage.Client,
+	pacer *storage.Pacer,
+) (delivered []string, warnings []string, fatalErr error) {
+	name := strings.TrimSpace(fileName)
+	if name == "" {
+		name = "movie.nfo"
+	}
+	return s.deliverNamedFileWithError(ctx, cfg, relDir, targetDirID, name, nfoXML, client, pacer)
+}
+
+func (s *Service) deliverNamedFileWithError(
+	ctx context.Context,
+	cfg config.CoverConfig,
+	relDir string,
+	targetDirID string,
+	fileName string,
+	data []byte,
+	client storage.Client,
+	pacer *storage.Pacer,
+) (delivered []string, warnings []string, fatalErr error) {
+	if len(data) == 0 {
 		return nil, nil, nil
+	}
+	cleanName := strings.TrimSpace(fileName)
+	if cleanName == "" || strings.ContainsAny(cleanName, "/\\\x00") || cleanName == "." || cleanName == ".." || filepath.Base(cleanName) != cleanName {
+		return nil, []string{fmt.Sprintf("非法文件名: %q", fileName)}, nil
 	}
 
 	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
@@ -349,7 +412,7 @@ func (s *Service) DeliverNFOWithError(
 	if wantLocal {
 		if strings.TrimSpace(cfg.LocalStrmRoot) == "" {
 			if mode == config.CoverModeLocalStrm {
-				warnings = append(warnings, "未设置本地 STRM 封面目录，跳过写入本地 movie.nfo")
+				warnings = append(warnings, fmt.Sprintf("未设置本地 STRM 封面目录，跳过写入本地 %s", cleanName))
 			}
 		} else {
 			destDir, err := ResolveLocalStrmDir(cfg.LocalStrmRoot, relDir)
@@ -358,11 +421,11 @@ func (s *Service) DeliverNFOWithError(
 			} else if err := os.MkdirAll(destDir, 0o755); err != nil {
 				warnings = append(warnings, "创建本地 STRM 目录失败: "+err.Error())
 			} else {
-				nfoPath := filepath.Join(destDir, "movie.nfo")
-				if err := writeLocalFile(ctx, cfg.LocalStrmRoot, nfoPath, nfoXML, storage.OverwriteOverwrite); err != nil {
-					warnings = append(warnings, "写入本地 movie.nfo 失败: "+err.Error())
+				dstPath := filepath.Join(destDir, cleanName)
+				if err := writeLocalFile(ctx, cfg.LocalStrmRoot, dstPath, data, storage.OverwriteOverwrite); err != nil {
+					warnings = append(warnings, fmt.Sprintf("写入本地 %s 失败: %v", cleanName, err))
 				} else {
-					delivered = append(delivered, "movie.nfo")
+					delivered = append(delivered, cleanName)
 				}
 			}
 		}
@@ -371,27 +434,27 @@ func (s *Service) DeliverNFOWithError(
 	if wantCloud {
 		if ctx != nil && ctx.Err() != nil {
 			fatalErr = ctx.Err()
-			warnings = append(warnings, fmt.Sprintf("[中断] 任务已取消或超时，已中止云端 movie.nfo 上传: %v", fatalErr))
+			warnings = append(warnings, fmt.Sprintf("[中断] 任务已取消或超时，已中止云端 %s 上传: %v", cleanName, fatalErr))
 			return delivered, warnings, fatalErr
 		}
 		if targetDirID == "" {
-			warnings = append(warnings, "缺少云端目标目录 ID，跳过上传 movie.nfo 到网盘")
+			warnings = append(warnings, fmt.Sprintf("缺少云端目标目录 ID，跳过上传 %s 到网盘", cleanName))
 		} else if !supportsCloudFileUpload(client) {
 			warnings = append(warnings, "当前存储客户端不支持文件上传")
 		} else {
-			if id, created, warns, err := uploadOrReplaceCloudFile(ctx, client, targetDirID, "movie.nfo", nfoXML, pacer); err != nil {
+			if id, created, warns, err := uploadOrReplaceCloudFile(ctx, client, targetDirID, cleanName, data, pacer); err != nil {
 				warnings = append(warnings, warns...)
 				if isFatalCloudUploadErr(err) {
-					warnings = append(warnings, fmt.Sprintf("[中断] 云端上传已中止 (movie.nfo): %v", err))
+					warnings = append(warnings, fmt.Sprintf("[中断] 云端上传已中止 (%s): %v", cleanName, err))
 					return delivered, warnings, err
 				}
-				warnings = append(warnings, "上传云端 movie.nfo 失败: "+err.Error())
+				warnings = append(warnings, fmt.Sprintf("上传云端 %s 失败: %v", cleanName, err))
 			} else {
 				warnings = append(warnings, warns...)
 				if created {
-					recordArtifact(ctx, "", id, nfoXML)
+					recordArtifact(ctx, "", id, data)
 				}
-				delivered = append(delivered, "cloud:movie.nfo")
+				delivered = append(delivered, "cloud:"+cleanName)
 			}
 		}
 	}

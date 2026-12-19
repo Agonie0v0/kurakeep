@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"mime"
@@ -541,6 +542,89 @@ func csrfProtectionMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) logf(level, module, format string, args ...any) {
+	if s == nil || s.db == nil {
+		return
+	}
+	lvl := strings.ToUpper(strings.TrimSpace(level))
+	if lvl == "" {
+		lvl = "INFO"
+	}
+	entry := &db.LogEntry{
+		Ts:      time.Now().Unix(),
+		Level:   lvl,
+		Module:  strings.TrimSpace(module),
+		Message: fmt.Sprintf(format, args...),
+	}
+	if err := s.db.InsertLog(context.Background(), entry); err == nil {
+		if s.engine != nil && s.engine.Hub() != nil {
+			s.engine.Hub().PublishLog(*entry)
+		}
+	}
+}
+
+type statusCaptureWriter struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (w *statusCaptureWriter) WriteHeader(code int) {
+	if !w.wroteHeader && (code < 100 || code >= 200 || code == http.StatusSwitchingProtocols) {
+		w.status = code
+		w.wroteHeader = true
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusCaptureWriter) Write(b []byte) (int, error) {
+	if !w.wroteHeader {
+		w.status = http.StatusOK
+		w.wroteHeader = true
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *statusCaptureWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *statusCaptureWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+var httpLogLineReplacer = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", "\t", " ")
+
+func (s *Server) httpErrorLogMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/strm/play/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		started := time.Now()
+		sw := &statusCaptureWriter{
+			ResponseWriter: w,
+			status:         http.StatusOK,
+		}
+		next.ServeHTTP(sw, r)
+		if sw.status >= http.StatusInternalServerError {
+			safePath := httpLogLineReplacer.Replace(r.URL.Path)
+			s.logf(
+				"ERROR",
+				"api",
+				"%s %s -> %d (%dms) ip=%s",
+				r.Method,
+				safePath,
+				sw.status,
+				time.Since(started).Milliseconds(),
+				clientIPFromRequest(r),
+			)
+		}
+	})
+}
+
 func (s *Server) newScraperEngine(cfg config.AppConfig) (*scraper.Engine, error) {
 	if s.scraperFactory != nil {
 		return s.scraperFactory(cfg)
@@ -550,6 +634,7 @@ func (s *Server) newScraperEngine(cfg config.AppConfig) (*scraper.Engine, error)
 
 func (s *Server) buildRouter() chi.Router {
 	r := chi.NewRouter()
+	r.Use(s.httpErrorLogMiddleware)
 	r.Use(middleware.Recoverer)
 	r.Use(securityHeadersMiddleware)
 

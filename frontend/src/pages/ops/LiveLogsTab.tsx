@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
+  ChevronUp,
   Download,
   Pause,
   Play,
@@ -11,6 +12,7 @@ import { useToast } from '../../components/Toast';
 import { Panel, SearchInput, Segmented } from '../../components/ui';
 import { api } from '../../lib/api';
 import { formatShortTime, formatTimestamp } from '../../lib/format';
+import { mergeAndSortLogs, normalizeLogLevel } from '../../lib/logs';
 import type { LogEntry } from '../../types/api';
 
 const LEVEL_OPTIONS = [
@@ -21,10 +23,22 @@ const LEVEL_OPTIONS = [
   { value: 'DEBUG', label: 'DEBUG' },
 ] as const;
 
-const normLvl = (raw: string) => {
-  const u = (raw || 'INFO').toUpperCase();
-  return u === 'WARNING' ? 'WARN' : u;
-};
+const LIMIT_OPTIONS = [500, 1000, 2000] as const;
+
+const BUILTIN_MODULES = [
+  'engine',
+  'strm',
+  'cover',
+  'workbench',
+  'pacer',
+  'api',
+  'scraper',
+  'nfo',
+  'offline',
+  'emby',
+] as const;
+
+const LOG_MERGE_CAP = 3000;
 
 const lvlClass = (lvl: string) =>
   lvl === 'ERROR'
@@ -35,48 +49,14 @@ const lvlClass = (lvl: string) =>
         ? 'b-accent'
         : '';
 
-function logTimestampMs(ts: number | string | undefined): number {
-  if (typeof ts === 'number') {
-    if (!Number.isFinite(ts) || ts <= 0) return 0;
-    return ts < 1e12 ? ts * 1000 : ts;
-  }
-  if (typeof ts === 'string') {
-    const trimmed = ts.trim();
-    if (!trimmed) return 0;
-    const asNum = Number(trimmed);
-    if (Number.isFinite(asNum) && asNum > 0) {
-      return asNum < 1e12 ? asNum * 1000 : asNum;
+function findOldestLogId(entries: readonly LogEntry[]): number | null {
+  let minId = Infinity;
+  for (const item of entries) {
+    if (item.id > 0 && item.id < minId) {
+      minId = item.id;
     }
-    const parsed = Date.parse(trimmed);
-    return Number.isFinite(parsed) ? parsed : 0;
   }
-  return 0;
-}
-
-function mergeAndSortLogs(history: LogEntry[], liveList: LogEntry[]): LogEntry[] {
-  const byKey = new Map<string, { entry: LogEntry; tsMs: number; idGroup: 0 | 1; order: number }>();
-  let order = 0;
-  for (const item of [...history, ...liveList]) {
-    const key =
-      item.id > 0 ? `id:${item.id}` : `${item.ts}-${item.module}-${item.message}`;
-    byKey.set(key, {
-      entry: item,
-      tsMs: logTimestampMs(item.ts),
-      idGroup: item.id > 0 ? 0 : 1,
-      order: order++,
-    });
-  }
-  return Array.from(byKey.values())
-    .sort((a, b) => {
-      if (a.tsMs !== b.tsMs) return a.tsMs - b.tsMs;
-      if (a.idGroup !== b.idGroup) return a.idGroup - b.idGroup;
-      if (a.idGroup === 0 && a.entry.id !== b.entry.id) {
-        return a.entry.id - b.entry.id;
-      }
-      return a.order - b.order;
-    })
-    .slice(-800)
-    .map((item) => item.entry);
+  return Number.isFinite(minId) ? minId : null;
 }
 
 export interface LiveLogsTabProps {
@@ -93,10 +73,13 @@ export function LiveLogsTab({
   const toast = useToast();
   const [historyLogs, setHistoryLogs] = useState<LogEntry[]>([]);
   const [logsLoading, setLogsLoading] = useState(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [hasMoreOlder, setHasMoreOlder] = useState(false);
   const [logsError, setLogsError] = useState('');
   const [live, setLive] = useState(true);
   const [pausedSnapshot, setPausedSnapshot] = useState<LogEntry[] | null>(null);
   const [follow, setFollow] = useState(true);
+  const [fetchLimit, setFetchLimit] = useState<number>(500);
   const [levelFilter, setLevelFilter] = useState<string>('all');
   const [moduleFilter, setModuleFilter] = useState('all');
   const [query, setQuery] = useState('');
@@ -107,6 +90,8 @@ export function LiveLogsTab({
   liveRef.current = live;
   const liveLogsRef = useRef(liveLogs);
   liveLogsRef.current = liveLogs;
+  const historyLogsRef = useRef(historyLogs);
+  historyLogsRef.current = historyLogs;
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -121,19 +106,26 @@ export function LiveLogsTab({
     async (opts?: { manual?: boolean }) => {
       const seq = ++reqSeqRef.current;
       setLogsLoading(true);
+      setLoadingOlder(false);
       setLogsError('');
       try {
         const res = await api.getLogs({
-          limit: runFilter !== null ? 500 : 300,
+          limit: fetchLimit,
           run_id: runFilter ?? undefined,
           level: levelFilter !== 'all' ? levelFilter : undefined,
+          module: moduleFilter !== 'all' ? moduleFilter : undefined,
           q: debouncedQuery || undefined,
         });
         if (seq !== reqSeqRef.current) return;
         const nextHistory = Array.isArray(res.items) ? res.items : [];
         setHistoryLogs(nextHistory);
+        setHasMoreOlder(
+          nextHistory.length >= fetchLimit && findOldestLogId(nextHistory) !== null,
+        );
         if (!liveRef.current) {
-          setPausedSnapshot(mergeAndSortLogs(nextHistory, liveLogsRef.current));
+          setPausedSnapshot(
+            mergeAndSortLogs(nextHistory, liveLogsRef.current, LOG_MERGE_CAP),
+          );
           if (opts?.manual) {
             toast.info(
               '已刷新暂停快照',
@@ -152,22 +144,109 @@ export function LiveLogsTab({
         }
       }
     },
-    [debouncedQuery, levelFilter, runFilter, toast],
+    [debouncedQuery, fetchLimit, levelFilter, moduleFilter, runFilter, toast],
   );
 
   useEffect(() => {
     void loadHistoryLogs();
   }, [loadHistoryLogs]);
 
+  const oldestLoadedId = useMemo(
+    () => findOldestLogId(historyLogs),
+    [historyLogs],
+  );
+
+  const loadOlderLogs = useCallback(async () => {
+    if (loadingOlder || logsLoading || !hasMoreOlder || oldestLoadedId === null) {
+      return;
+    }
+    const seq = reqSeqRef.current;
+    setLoadingOlder(true);
+    setFollow(false);
+    setLogsError('');
+    try {
+      const res = await api.getLogs({
+        limit: fetchLimit,
+        before_id: oldestLoadedId,
+        run_id: runFilter ?? undefined,
+        level: levelFilter !== 'all' ? levelFilter : undefined,
+        module: moduleFilter !== 'all' ? moduleFilter : undefined,
+        q: debouncedQuery || undefined,
+      });
+      if (seq !== reqSeqRef.current) return;
+      const olderItems = Array.isArray(res.items) ? res.items : [];
+      if (olderItems.length === 0) {
+        setHasMoreOlder(false);
+        return;
+      }
+
+      const listEl = listRef.current;
+      const prevScrollHeight = listEl?.scrollHeight ?? 0;
+      const prevScrollTop = listEl?.scrollTop ?? 0;
+
+      const nextHistory = mergeAndSortLogs(
+        olderItems,
+        historyLogsRef.current,
+        LOG_MERGE_CAP,
+      );
+      const nextOldestId = findOldestLogId(nextHistory);
+      const progressed = nextOldestId !== null && nextOldestId < oldestLoadedId;
+
+      setHistoryLogs(nextHistory);
+      setHasMoreOlder(
+        progressed &&
+          olderItems.length >= fetchLimit &&
+          nextHistory.length < LOG_MERGE_CAP,
+      );
+
+      if (!liveRef.current) {
+        setPausedSnapshot(
+          mergeAndSortLogs(nextHistory, liveLogsRef.current, LOG_MERGE_CAP),
+        );
+      }
+
+      if (listEl) {
+        window.requestAnimationFrame(() => {
+          const currentEl = listRef.current;
+          if (!currentEl) return;
+          const delta = currentEl.scrollHeight - prevScrollHeight;
+          if (delta > 0) {
+            currentEl.scrollTop = prevScrollTop + delta;
+          }
+        });
+      }
+    } catch (err) {
+      if (seq !== reqSeqRef.current) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      setLogsError(`加载更早日志失败：${msg}`);
+      toast.error('加载更早日志失败', msg);
+    } finally {
+      if (seq === reqSeqRef.current) {
+        setLoadingOlder(false);
+      }
+    }
+  }, [
+    debouncedQuery,
+    fetchLimit,
+    hasMoreOlder,
+    levelFilter,
+    loadingOlder,
+    logsLoading,
+    moduleFilter,
+    oldestLoadedId,
+    runFilter,
+    toast,
+  ]);
+
   const mergedLogs = useMemo(
-    () => mergeAndSortLogs(historyLogs, liveLogs),
+    () => mergeAndSortLogs(historyLogs, liveLogs, LOG_MERGE_CAP),
     [historyLogs, liveLogs],
   );
 
   const displayedSource = live ? mergedLogs : (pausedSnapshot ?? mergedLogs);
 
   const modules = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(BUILTIN_MODULES);
     for (const entry of displayedSource) {
       if (entry.module?.trim()) set.add(entry.module.trim());
     }
@@ -184,7 +263,7 @@ export function LiveLogsTab({
   const filteredLogs = useMemo(
     () =>
       displayedSource.filter((entry) => {
-        const lvl = normLvl(entry.level);
+        const lvl = normalizeLogLevel(entry.level);
         if (levelFilter !== 'all' && lvl !== levelFilter) return false;
         const mod = (entry.module || 'core').trim();
         if (moduleFilter !== 'all' && mod !== moduleFilter) return false;
@@ -208,7 +287,7 @@ export function LiveLogsTab({
     const text = filteredLogs
       .map(
         (e) =>
-          `[${formatTimestamp(e.ts)}] [${normLvl(e.level)}] [${e.module || 'core'}]${e.run_id ? ` [#${e.run_id}]` : ''} ${e.message}`,
+          `[${formatTimestamp(e.ts)}] [${normalizeLogLevel(e.level)}] [${e.module || 'core'}]${e.run_id ? ` [#${e.run_id}]` : ''} ${e.message}`,
       )
       .join('\n');
     const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
@@ -256,6 +335,19 @@ export function LiveLogsTab({
               {modules.map((mod) => (
                 <option key={mod} value={mod}>
                   {mod}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="单次加载条数"
+              className="input"
+              data-testid="logs-limit-select"
+              value={fetchLimit}
+              onChange={(e) => setFetchLimit(Number(e.target.value) || 500)}
+            >
+              {LIMIT_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt} 条
                 </option>
               ))}
             </select>
@@ -366,8 +458,28 @@ export function LiveLogsTab({
             }
           }}
         >
+          {!logsLoading && (filteredLogs.length > 0 || hasMoreOlder) ? (
+            <li className="logs-terminal-load-more">
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                data-testid="logs-load-older"
+                disabled={logsLoading || loadingOlder || !hasMoreOlder || oldestLoadedId === null}
+                onClick={() => void loadOlderLogs()}
+              >
+                <ChevronUp size={13} aria-hidden="true" />
+                {loadingOlder
+                  ? '正在加载更早日志…'
+                  : hasMoreOlder
+                    ? '加载更早日志'
+                    : historyLogs.length >= LOG_MERGE_CAP
+                      ? `已达显示上限 (${LOG_MERGE_CAP} 条)`
+                      : '已无更早日志'}
+              </button>
+            </li>
+          ) : null}
           {filteredLogs.map((entry, idx) => {
-            const lvl = normLvl(entry.level);
+            const lvl = normalizeLogLevel(entry.level);
             const mod = (entry.module || 'core').trim();
             return (
               <li

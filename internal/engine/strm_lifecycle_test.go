@@ -127,19 +127,22 @@ func TestStrmLifecycle_IngestUnifiedDirPickCodeAndRollback(t *testing.T) {
 
 	// Preserve category layout puts CN category ("cn") files under <strmRoot>/cn/<cleanTitle>/...
 	unifiedDir := filepath.Join(strmRoot, "cn", "国产多段 测试作品")
-	cd1Strm := filepath.Join(unifiedDir, "国产多段 测试作品-CD1.strm")
-	cd2Strm := filepath.Join(unifiedDir, "国产多段 测试作品-CD2.strm")
-	cd1Sub := filepath.Join(unifiedDir, "国产多段 测试作品-CD1.srt")
+	cd1Strm := filepath.Join(unifiedDir, "01.strm")
+	cd2Strm := filepath.Join(unifiedDir, "02.strm")
+	cd1Sub := filepath.Join(unifiedDir, "01.srt")
 	posterPath := filepath.Join(unifiedDir, "poster.jpg")
-	nfoPath := filepath.Join(unifiedDir, "movie.nfo")
+	cd1Poster := filepath.Join(unifiedDir, "01-poster.jpg")
+	cd2Poster := filepath.Join(unifiedDir, "02-poster.jpg")
+	cd1Nfo := filepath.Join(unifiedDir, "01.nfo")
+	cd2Nfo := filepath.Join(unifiedDir, "02.nfo")
 
-	for _, p := range []string{cd1Strm, cd2Strm, cd1Sub, posterPath, nfoPath} {
+	for _, p := range []string{cd1Strm, cd2Strm, cd1Sub, posterPath, cd1Poster, cd2Poster, cd1Nfo, cd2Nfo} {
 		if _, statErr := os.Stat(p); statErr != nil {
 			t.Fatalf("expected unified artifact %s: %v", p, statErr)
 		}
 	}
-	assertValid302StrmContent(t, cd1Strm, secret, "115", "pc_cd1_xyz", "国产多段 测试作品-CD1.mp4")
-	assertValid302StrmContent(t, cd2Strm, secret, "115", "pc_cd2_xyz", "国产多段 测试作品-CD2.mp4")
+	assertValid302StrmContent(t, cd1Strm, secret, "115", "pc_cd1_xyz", "01.mp4")
+	assertValid302StrmContent(t, cd2Strm, secret, "115", "pc_cd2_xyz", "02.mp4")
 
 	// Verify PickCode propagated into DB media_files.
 	items, _, err := database.QueryMediaItems(ctx, db.MediaFilter{Page: 1, PageSize: 20})
@@ -154,7 +157,7 @@ func TestStrmLifecycle_IngestUnifiedDirPickCodeAndRollback(t *testing.T) {
 	for _, f := range files {
 		gotPickCodes[f.FileName] = f.PickCode
 	}
-	if gotPickCodes["国产多段 测试作品-CD1.mp4"] != "pc_cd1_xyz" || gotPickCodes["国产多段 测试作品-CD2.mp4"] != "pc_cd2_xyz" {
+	if gotPickCodes["01.mp4"] != "pc_cd1_xyz" || gotPickCodes["02.mp4"] != "pc_cd2_xyz" {
 		t.Fatalf("unexpected media_files PickCodes: %+v", gotPickCodes)
 	}
 
@@ -169,7 +172,7 @@ func TestStrmLifecycle_IngestUnifiedDirPickCodeAndRollback(t *testing.T) {
 		t.Fatalf("RollbackRun = (%+v, %v)", rbRes, err)
 	}
 
-	for _, removedPath := range []string{cd1Strm, cd2Strm, cd1Sub, posterPath, nfoPath} {
+	for _, removedPath := range []string{cd1Strm, cd2Strm, cd1Sub, posterPath, cd1Poster, cd2Poster, cd1Nfo, cd2Nfo} {
 		if _, statErr := os.Stat(removedPath); !os.IsNotExist(statErr) {
 			t.Fatalf("expected artifact %s removed on rollback, statErr=%v", removedPath, statErr)
 		}
@@ -226,16 +229,16 @@ func TestStrmLifecycle_RewashRenamesAndRewritesStrmAndSubtitle(t *testing.T) {
 	if rec.CnCount != 1 {
 		t.Fatalf("RunOnce CnCount = %d, rec=%+v", rec.CnCount, rec)
 	}
-	oldStrm := filepath.Join(strmRoot, "cn", "原始旧名称", "原始旧名称.strm")
+	oldStrm := filepath.Join(strmRoot, "cn", "原始旧名称", "01.strm")
 	if _, err := os.Stat(oldStrm); err != nil {
 		t.Fatalf("expected old strm %s: %v", oldStrm, err)
 	}
 	// Attach matching-stem subtitle to the ingested cloud directory & local STRM dir before Rewash.
 	ingestedCloudDir := ms.ensurePath("/library/cn/原始旧名称")
 	subData := []byte("sub")
-	subID := ms.addFileWithPickCode(ingestedCloudDir, "原始旧名称.srt", int64(len(subData)), 102, "pc_rewash_sub")
+	subID := ms.addFileWithPickCode(ingestedCloudDir, "01.srt", int64(len(subData)), 102, "pc_rewash_sub")
 	ms.setBlob(subID, subData)
-	oldSub := filepath.Join(strmRoot, "cn", "原始旧名称", "原始旧名称.srt")
+	oldSub := filepath.Join(strmRoot, "cn", "原始旧名称", "01.srt")
 	if err := os.WriteFile(oldSub, subData, 0o644); err != nil {
 		t.Fatal(err)
 	}

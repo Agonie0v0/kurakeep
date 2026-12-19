@@ -91,21 +91,23 @@ func TestV214_SerialCompanionNamingNarrowMergeSubtitlesAndTotalFileSize(t *testi
 		for _, m := range plan.Moves {
 			byID[m.Source.ID] = m.TargetName
 		}
-		ft := plan.CleanTitle
-		if byID["c_sub"] != ft+" 幕后花絮.mp4" {
-			t.Fatalf("companion subtitle suffix erased: got %q, want %q", byID["c_sub"], ft+" 幕后花絮.mp4")
+		if byID["s1"] != "01.mp4" || byID["s2"] != "02.mp4" {
+			t.Fatalf("serial targets = (%q, %q), want (01.mp4, 02.mp4)", byID["s1"], byID["s2"])
 		}
-		if byID["c_bonus"] != ft+" SP01.mkv" {
-			t.Fatalf("bonus companion target = %q, want %q", byID["c_bonus"], ft+" SP01.mkv")
+		if byID["c_bonus"] != "03.mkv" {
+			t.Fatalf("bonus companion target = %q, want 03.mkv", byID["c_bonus"])
 		}
-		if byID["sub1"] != ft+" 01.zh.srt" {
-			t.Fatalf("sub1 target = %q, want %q", byID["sub1"], ft+" 01.zh.srt")
+		if byID["c_sub"] != "04.mp4" {
+			t.Fatalf("companion target = %q, want 04.mp4", byID["c_sub"])
 		}
-		if byID["sub2"] != ft+" 02.ass" {
-			t.Fatalf("sub2 target = %q, want %q", byID["sub2"], ft+" 02.ass")
+		if byID["sub1"] != "01.zh.srt" {
+			t.Fatalf("sub1 target = %q, want 01.zh.srt", byID["sub1"])
 		}
-		if byID["sub_c"] != ft+" 幕后花絮.srt" {
-			t.Fatalf("sub_c target = %q, want %q", byID["sub_c"], ft+" 幕后花絮.srt")
+		if byID["sub2"] != "02.ass" {
+			t.Fatalf("sub2 target = %q, want 02.ass", byID["sub2"])
+		}
+		if byID["sub_c"] != "04.srt" {
+			t.Fatalf("sub_c target = %q, want 04.srt", byID["sub_c"])
 		}
 	})
 

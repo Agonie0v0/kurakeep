@@ -23,6 +23,8 @@ import (
 )
 
 func main() {
+	log.SetOutput(os.Stdout)
+	log.SetFlags(log.LstdFlags)
 	if err := run(os.Args[1:]); err != nil {
 		log.Printf("%v", err)
 		os.Exit(1)
@@ -30,6 +32,8 @@ func main() {
 }
 
 func run(args []string) error {
+	log.SetOutput(os.Stdout)
+	log.SetFlags(log.LstdFlags)
 	if isSelfUpdateHelperInvocation(args) {
 		return runSelfUpdateHelperMode(args)
 	}
@@ -49,6 +53,9 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("open database (%s): %w", dataDir, err)
 	}
+	database.AddLogSink(func(entry db.LogEntry) {
+		log.Printf("%s", formatLogEntryForStdout(entry))
+	})
 	defer func() {
 		if closeErr := database.Close(); closeErr != nil {
 			log.Printf("close database error: %v", closeErr)
@@ -115,6 +122,24 @@ func run(args []string) error {
 		}
 		return nil
 	}
+}
+
+var stdoutLogSingleLineReplacer = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
+
+func formatLogEntryForStdout(entry db.LogEntry) string {
+	level := strings.ToUpper(strings.TrimSpace(entry.Level))
+	if level == "" {
+		level = "INFO"
+	}
+	module := strings.TrimSpace(stdoutLogSingleLineReplacer.Replace(entry.Module))
+	if module == "" {
+		module = "app"
+	}
+	msg := strings.TrimSpace(stdoutLogSingleLineReplacer.Replace(entry.Message))
+	if entry.RunID > 0 {
+		return fmt.Sprintf("[%s] [%s] [#%d] %s", level, module, entry.RunID, msg)
+	}
+	return fmt.Sprintf("[%s] [%s] %s", level, module, msg)
 }
 
 func envOrFirst(keys []string, fallback string) string {

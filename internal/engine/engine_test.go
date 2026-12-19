@@ -736,9 +736,9 @@ func TestMixedInboxRoutingJavAndCnWithMultiPartsAndSubtitles(t *testing.T) {
 				t.Fatalf("HEYZO target files = %v, want %v", heyzoGot, heyzoWant)
 			}
 
-			// Check CN target folder & renamed main file (date stripped).
+			// Check CN target folder & renamed main file (date stripped, purely sequential 01.ext).
 			cnGot := testNames(ms.listChildrenByPath("/media/cn/深圳约拍实录"))
-			cnWant := []string{"深圳约拍实录.mp4"}
+			cnWant := []string{"01.mp4"}
 			if !slices.Equal(cnGot, cnWant) {
 				t.Fatalf("CN target files = %v, want %v", cnGot, cnWant)
 			}
@@ -1177,7 +1177,7 @@ func TestCnAiAdvisorPickMainAndRefineTitle(t *testing.T) {
 		t.Fatalf("unexpected multi-work split AI run stats: %+v", rec)
 	}
 	got := testNames(ms.listChildrenByPath("/media/cn/2025-02-14 酒店高清完整版"))
-	if !slices.Equal(got, []string{"2025-02-14 酒店高清完整版.mp4"}) {
+	if !slices.Equal(got, []string{"01.mp4"}) {
 		t.Fatalf("AI refined target files = %v", got)
 	}
 	// Verify PickMainIndex selects the AI-picked main video and never marks extra qualifying video as junk.
@@ -1330,9 +1330,9 @@ func TestCnFolderKeywordWithSerialSubfiles(t *testing.T) {
 
 	got := testNames(ms.listChildrenByPath("/media/cn/日理万机女房东 娜娜"))
 	want := []string{
-		"日理万机女房东 娜娜 01.mp4",
-		"日理万机女房东 娜娜 02.mp4",
-		"日理万机女房东 娜娜 03.mkv",
+		"01.mp4",
+		"02.mp4",
+		"03.mkv",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("serial folder target files = %v, want %v", got, want)
@@ -1413,10 +1413,10 @@ func TestSandboxFolderSerialPaths(t *testing.T) {
 	if len(results) != 4 {
 		t.Fatalf("expected 4 results, got %d", len(results))
 	}
-	if results[0].TargetPath != "/media/cn/日理万机女房东 娜娜/日理万机女房东 娜娜 01.mp4" {
+	if results[0].TargetPath != "/media/cn/日理万机女房东 娜娜/01.mp4" {
 		t.Errorf("sandbox CN[0] = %q", results[0].TargetPath)
 	}
-	if results[1].TargetPath != "/media/cn/日理万机女房东 娜娜/日理万机女房东 娜娜 02.mp4" {
+	if results[1].TargetPath != "/media/cn/日理万机女房东 娜娜/02.mp4" {
 		t.Errorf("sandbox CN[1] = %q", results[1].TargetPath)
 	}
 	if results[2].TargetFile != "SSIS-001-C-CD1.mp4" || results[3].TargetFile != "SSIS-001-C-CD2.mp4" {
@@ -1507,7 +1507,7 @@ func TestCnBundledCoverLocalStrmCloudUploadAndManualReplace(t *testing.T) {
 
 	// Verify cloud folder received poster.jpg & fanart.jpg along with video.
 	cloudFiles := testNames(ms.listChildrenByPath("/media/cn/国产剧情测试"))
-	wantCloud := []string{"fanart.jpg", "poster.jpg", "国产剧情测试.mp4"}
+	wantCloud := []string{"01.mp4", "fanart.jpg", "poster.jpg"}
 	if !slices.Equal(cloudFiles, wantCloud) {
 		t.Fatalf("cloud target files = %v, want %v", cloudFiles, wantCloud)
 	}

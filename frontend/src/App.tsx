@@ -531,7 +531,7 @@ function AppContent() {
   }, [handleStatusEvent]);
 
   const handleLogEvent = useCallback((entries: LogEntry[]) => {
-    setLiveLogs((prev) => [...prev, ...entries].slice(-500));
+    setLiveLogs((prev) => [...prev, ...entries].slice(-1500));
   }, []);
 
   const handleUpdateEvent = useCallback((state: UpdateState) => {
@@ -806,6 +806,7 @@ function AppContent() {
           status={status}
           liveLogs={liveLogs}
           sseConnected={sseConnected}
+          onCancelRun={handleCancelRun}
           focusReviewId={inboxCtx?.reviewId}
           refreshNonce={inboxRefreshNonce}
         />

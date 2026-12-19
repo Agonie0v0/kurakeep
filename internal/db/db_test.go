@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -2071,5 +2072,181 @@ func TestLocalNormalizeDBSourceIDNonTerminalStatusesAndAtomicScrapeUpdate(t *tes
 	afterFail, err := database.GetReviewItem(ctx, localJav.ID)
 	if err != nil || afterFail.PlanID != nextPlan.ID || afterFail.ManualNumber != "SSIS-001" {
 		t.Fatalf("failed UpdateReviewItemScrapeWithPlan corrupted existing review/plan_id: %+v err=%v", afterFail, err)
+	}
+}
+
+func TestAddLogSinkAndLockFreedom(t *testing.T) {
+	database := openTestDB(t)
+	ctx := context.Background()
+
+	// Nil sink must be safely ignored.
+	database.AddLogSink(nil)
+
+	var (
+		mu         sync.Mutex
+		gotSink1   []LogEntry
+		gotSink2   []LogEntry
+		connMuFree bool
+	)
+
+	database.AddLogSink(func(e LogEntry) {
+		// Verify connMu has been released before invoking sinks by acquiring an exclusive write lock.
+		if database.connMu.TryLock() {
+			database.connMu.Unlock()
+			mu.Lock()
+			connMuFree = true
+			mu.Unlock()
+		}
+		// Mutate local copy to verify isolation across sinks and caller.
+		orig := e
+		e.Message = "mutated-by-sink-1"
+		mu.Lock()
+		gotSink1 = append(gotSink1, orig)
+		mu.Unlock()
+	})
+
+	database.AddLogSink(func(e LogEntry) {
+		// Sinks must be able to read DB safely without deadlocking.
+		if _, err := database.QueryLogsByFilter(ctx, LogFilter{Limit: 1}); err != nil {
+			t.Errorf("QueryLogsByFilter inside sink failed: %v", err)
+		}
+		mu.Lock()
+		gotSink2 = append(gotSink2, e)
+		mu.Unlock()
+	})
+
+	// Failed InsertLog (nil entry) must NOT trigger sinks.
+	if err := database.InsertLog(ctx, nil); err == nil {
+		t.Fatal("expected error for nil LogEntry")
+	}
+
+	// Single-threaded InsertLog deterministically proves connMu is released before sinks run.
+	first := &LogEntry{Level: "INFO", Module: "strm", RunID: 9, Message: "sync-first"}
+	if err := database.InsertLog(ctx, first); err != nil {
+		t.Fatalf("InsertLog(first) failed: %v", err)
+	}
+	mu.Lock()
+	wasFree := connMuFree
+	mu.Unlock()
+	if !wasFree {
+		t.Fatal("expected connMu to be released before log sinks are invoked")
+	}
+
+	// Concurrent inserts + concurrent AddLogSink must be race-free.
+	var wg sync.WaitGroup
+	const workers = 4
+	const perWorker = 10
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(workerID int) {
+			defer wg.Done()
+			for i := 0; i < perWorker; i++ {
+				if i == 3 {
+					database.AddLogSink(func(LogEntry) {})
+				}
+				entry := &LogEntry{
+					Level:   "INFO",
+					Module:  "strm",
+					RunID:   int64(workerID + 1),
+					Message: fmt.Sprintf("w%d-msg-%d", workerID, i),
+				}
+				if err := database.InsertLog(ctx, entry); err != nil {
+					t.Errorf("InsertLog failed: %v", err)
+				}
+				if entry.ID <= 0 || entry.Message != fmt.Sprintf("w%d-msg-%d", workerID, i) {
+					t.Errorf("unexpected caller entry after InsertLog: %+v", entry)
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	wantTotal := 1 + workers*perWorker
+	if len(gotSink1) != wantTotal || len(gotSink2) != wantTotal {
+		t.Fatalf("sink counts = (%d, %d), want %d", len(gotSink1), len(gotSink2), wantTotal)
+	}
+	for i, e := range gotSink2 {
+		if e.ID <= 0 || e.Ts <= 0 || e.Module != "strm" || e.Message == "mutated-by-sink-1" {
+			t.Fatalf("sink2[%d] unexpected entry: %+v", i, e)
+		}
+	}
+}
+
+func TestQueryLogsByFilterBeforeIDAndModule(t *testing.T) {
+	database := openTestDB(t)
+	ctx := context.Background()
+
+	seed := []LogEntry{
+		{Ts: 100, Level: "INFO", Module: "engine", RunID: 1, Message: "m1"},
+		{Ts: 101, Level: "INFO", Module: "strm", RunID: 0, Message: "m2"},
+		{Ts: 102, Level: "WARN", Module: "STRM", RunID: 0, Message: "m3"},
+		{Ts: 103, Level: "ERROR", Module: "api", RunID: 0, Message: "m4"},
+		{Ts: 104, Level: "INFO", Module: "strm", RunID: 0, Message: "m5"},
+		{Ts: 105, Level: "INFO", Module: "cover", RunID: 2, Message: "m6"},
+		{Ts: 106, Level: "ERROR", Module: "strm", RunID: 0, Message: "m7"},
+	}
+	ids := make([]int64, len(seed))
+	for i := range seed {
+		entry := seed[i]
+		if err := database.InsertLog(ctx, &entry); err != nil {
+			t.Fatalf("InsertLog(%d): %v", i, err)
+		}
+		ids[i] = entry.ID
+	}
+
+	// 1. Module filter is case-insensitive.
+	strmLogs, err := database.QueryLogsByFilter(ctx, LogFilter{Module: "StRm", Limit: 20})
+	if err != nil {
+		t.Fatalf("QueryLogsByFilter(strm): %v", err)
+	}
+	if len(strmLogs) != 4 {
+		t.Fatalf("strm logs len = %d, want 4: %+v", len(strmLogs), strmLogs)
+	}
+	if strmLogs[0].Message != "m7" || strmLogs[1].Message != "m5" || strmLogs[2].Message != "m3" || strmLogs[3].Message != "m2" {
+		t.Fatalf("unexpected strm order: %+v", strmLogs)
+	}
+
+	// 2. Module "all" / "ALL" / "" returns all modules.
+	for _, mod := range []string{"", "all", "ALL"} {
+		all, err := database.QueryLogsByFilter(ctx, LogFilter{Module: mod, Limit: 20})
+		if err != nil {
+			t.Fatalf("QueryLogsByFilter(%q): %v", mod, err)
+		}
+		if len(all) != len(seed) {
+			t.Fatalf("Module=%q returned %d logs, want %d", mod, len(all), len(seed))
+		}
+	}
+
+	// 3. BeforeID pagination walks strictly backward without overlap.
+	page1, err := database.QueryLogsByFilter(ctx, LogFilter{Limit: 3})
+	if err != nil || len(page1) != 3 {
+		t.Fatalf("page1 len=%d err=%v", len(page1), err)
+	}
+	page2, err := database.QueryLogsByFilter(ctx, LogFilter{Limit: 3, BeforeID: page1[len(page1)-1].ID})
+	if err != nil || len(page2) != 3 {
+		t.Fatalf("page2 len=%d err=%v", len(page2), err)
+	}
+	page3, err := database.QueryLogsByFilter(ctx, LogFilter{Limit: 3, BeforeID: page2[len(page2)-1].ID})
+	if err != nil || len(page3) != 1 {
+		t.Fatalf("page3 len=%d err=%v", len(page3), err)
+	}
+	if page1[0].ID != ids[6] || page2[0].ID != ids[3] || page3[0].ID != ids[0] {
+		t.Fatalf("unexpected pagination IDs: p1=%v p2=%v p3=%v", page1, page2, page3)
+	}
+
+	// 4. Combined BeforeID + Module + Level.
+	combo, err := database.QueryLogsByFilter(ctx, LogFilter{
+		Module:   "strm",
+		Level:    "warn",
+		BeforeID: ids[4], // strictly before m5 -> only m3 (WARN) matches
+		Limit:    10,
+	})
+	if err != nil {
+		t.Fatalf("combo query err=%v", err)
+	}
+	if len(combo) != 1 || combo[0].Message != "m3" {
+		t.Fatalf("unexpected combo result: %+v", combo)
 	}
 }

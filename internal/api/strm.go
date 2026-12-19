@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -163,6 +165,79 @@ func sanitizePlayError(err error) string {
 	return "解析直链失败"
 }
 
+var (
+	strmLogURLRegex      = regexp.MustCompile(`https?://[^\s"'<>]+`)
+	strmLogHeaderSecRe   = regexp.MustCompile(`(?i)\b(authorization|cookie|set-cookie)\s*[:=]\s*(?:bearer\s+|basic\s+)?[^\s,;]+`)
+	strmLogKeyValSecRe   = regexp.MustCompile(`(?i)\b(sig|sign|signature|token|access_token|refresh_token|secret|sign_secret|password|passwd|cookie|cookies|seid|cid|uid|kid|auth|apikey|api_key)\s*[:=]\s*[^\s&;,"')]+`)
+)
+
+func truncateStrmUA(raw string) string {
+	cleaned := strings.TrimSpace(httpLogLineReplacer.Replace(raw))
+	if cleaned == "" {
+		return "-"
+	}
+	runes := []rune(cleaned)
+	if len(runes) <= 80 {
+		return cleaned
+	}
+	return string(runes[:77]) + "..."
+}
+
+func extractURLHostname(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u == nil {
+		return ""
+	}
+	return strings.TrimSpace(u.Hostname())
+}
+
+func sanitizeStrmLogField(raw string) string {
+	return strings.TrimSpace(httpLogLineReplacer.Replace(raw))
+}
+
+func sanitizeStrmLogError(err error, secrets ...string) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.TrimSpace(httpLogLineReplacer.Replace(err.Error()))
+	if msg == "" {
+		return ""
+	}
+	msg = strmLogURLRegex.ReplaceAllStringFunc(msg, func(match string) string {
+		trimmed := strings.TrimRight(match, ".,;:)]}")
+		suffix := match[len(trimmed):]
+		u, parseErr := url.Parse(trimmed)
+		if parseErr != nil || u == nil || u.Scheme == "" || u.Host == "" {
+			return "[redacted-url]" + suffix
+		}
+		host := strings.TrimSpace(u.Hostname())
+		if host == "" {
+			return "[redacted-url]" + suffix
+		}
+		if port := strings.TrimSpace(u.Port()); port != "" {
+			host = host + ":" + port
+		}
+		hasExtra := (u.Path != "" && u.Path != "/") || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != ""
+		if hasExtra {
+			return u.Scheme + "://" + host + "/[redacted]" + suffix
+		}
+		return u.Scheme + "://" + host + suffix
+	})
+	msg = strmLogHeaderSecRe.ReplaceAllString(msg, "$1=[redacted]")
+	msg = strmLogKeyValSecRe.ReplaceAllString(msg, "$1=[redacted]")
+	for _, sec := range secrets {
+		s := strings.TrimSpace(sec)
+		if len(s) >= 4 {
+			msg = strings.ReplaceAll(msg, s, "[redacted]")
+		}
+	}
+	runes := []rune(msg)
+	if len(runes) > 500 {
+		msg = string(runes[:497]) + "..."
+	}
+	return msg
+}
+
 func resolvedHeaderValue(headers map[string]string, name string) string {
 	for k, v := range headers {
 		if strings.EqualFold(strings.TrimSpace(k), name) {
@@ -173,60 +248,102 @@ func resolvedHeaderValue(headers map[string]string, name string) string {
 }
 
 func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
+	method := r.Method
+	clientIP := clientIPFromRequest(r)
+	ua := truncateStrmUA(r.UserAgent())
+	backend := strings.ToLower(strings.TrimSpace(strmRouteParam(r, "backend")))
+	ref := strmRouteParam(r, "ref")
+	filename := strmRouteParam(r, "filename")
+
+	logBackend := sanitizeStrmLogField(backend)
+	if logBackend == "" {
+		logBackend = "-"
+	}
+	logFile := sanitizeStrmLogField(filename)
+	logPlay := func(level, format string, args ...any) {
+		detail := fmt.Sprintf(format, args...)
+		s.logf(
+			level,
+			"strm",
+			"play method=%s backend=%s filename=%q ip=%s ua=%q elapsed_ms=%d %s",
+			method,
+			logBackend,
+			logFile,
+			clientIP,
+			ua,
+			time.Since(started).Milliseconds(),
+			detail,
+		)
+	}
+
 	cfg, err := s.db.LoadConfig(r.Context())
 	if err != nil {
+		logPlay("ERROR", "status=%d reason=config_load_error err=%s", http.StatusInternalServerError, sanitizeStrmLogError(err))
 		writeError(w, http.StatusInternalServerError, "加载配置失败")
 		return
 	}
 	if !cfg.Strm.Enabled || strings.TrimSpace(cfg.Strm.SignSecret) == "" {
+		reason := "strm_disabled"
+		if cfg.Strm.Enabled {
+			reason = "sign_secret_missing"
+		}
+		logPlay("WARN", "status=%d reason=%s", http.StatusNotFound, reason)
 		writeError(w, http.StatusNotFound, "STRM 播放未启用")
 		return
 	}
 
-	backend := strings.ToLower(strings.TrimSpace(strmRouteParam(r, "backend")))
-	ref := strmRouteParam(r, "ref")
-	filename := strmRouteParam(r, "filename")
 	sig := strings.TrimSpace(r.URL.Query().Get("sig"))
-
 	if !strm.VerifySignature(cfg.Strm.SignSecret, backend, ref, filename, sig) {
+		logPlay("WARN", "status=%d reason=invalid_signature", http.StatusForbidden)
 		writeError(w, http.StatusForbidden, "无效的播放签名")
 		return
 	}
 
+	secrets := []string{cfg.Strm.SignSecret, cfg.Cd2Token, cfg.Cookies115}
+
 	if backend == config.BackendLocal {
 		localPathRef, decErr := strm.DecodePlaybackRefCD2(ref)
 		if decErr != nil {
+			logPlay("WARN", "status=%d reason=invalid_ref", http.StatusBadRequest)
 			writeError(w, http.StatusBadRequest, "无效的本地播放引用")
 			return
 		}
 		cli, cliErr := s.getPlaybackClient(cfg, config.BackendLocal)
 		if cliErr != nil {
+			logPlay("ERROR", "status=%d reason=storage_client_init_error err=%s", http.StatusBadGateway, sanitizeStrmLogError(cliErr, secrets...))
 			writeError(w, http.StatusBadGateway, "存储客户端不可用")
 			return
 		}
 		pathResolver, ok := cli.(storage.OSPathResolver)
 		if !ok || pathResolver == nil {
+			logPlay("ERROR", "status=%d reason=unsupported_path_resolver", http.StatusBadRequest)
 			writeError(w, http.StatusBadRequest, "当前存储后端不支持本地路径解析")
 			return
 		}
 		osPath, ok := pathResolver.ResolveOSPath(localPathRef)
 		if !ok || strings.TrimSpace(osPath) == "" {
+			logPlay("WARN", "status=%d reason=local_path_out_of_bounds", http.StatusForbidden)
 			writeError(w, http.StatusForbidden, "播放路径越界或无效")
 			return
 		}
 		st, statErr := os.Stat(osPath)
 		if statErr != nil {
 			if errors.Is(statErr, os.ErrNotExist) {
+				logPlay("WARN", "status=%d reason=local_file_missing", http.StatusNotFound)
 				writeError(w, http.StatusNotFound, "目标本地文件不存在")
 				return
 			}
+			logPlay("ERROR", "status=%d reason=local_stat_error err=%s", http.StatusBadGateway, sanitizeStrmLogError(statErr, secrets...))
 			writeError(w, http.StatusBadGateway, "读取本地媒体文件失败")
 			return
 		}
 		if st.IsDir() {
+			logPlay("WARN", "status=%d reason=local_path_is_dir", http.StatusBadRequest)
 			writeError(w, http.StatusBadRequest, "目标播放路径不是有效文件")
 			return
 		}
+		logPlay("INFO", "mode=local status=%d", http.StatusOK)
 		w.Header().Set("Cache-Control", "no-store")
 		http.ServeFile(w, r, osPath)
 		return
@@ -243,6 +360,7 @@ func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
 	case config.Backend115:
 		pickCode, fileID, decErr := strm.DecodePlaybackRef115(ref)
 		if decErr != nil {
+			logPlay("WARN", "status=%d reason=invalid_ref", http.StatusBadRequest)
 			writeError(w, http.StatusBadRequest, "无效的 115 播放引用")
 			return
 		}
@@ -251,37 +369,45 @@ func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
 	case config.BackendCD2:
 		cloudPath, decErr := strm.DecodePlaybackRefCD2(ref)
 		if decErr != nil {
+			logPlay("WARN", "status=%d reason=invalid_ref", http.StatusBadRequest)
 			writeError(w, http.StatusBadRequest, "无效的 CD2 播放引用")
 			return
 		}
 		dlReq.FilePath = cloudPath
 		dlReq.FileID = cloudPath
 	default:
+		logPlay("WARN", "status=%d reason=unsupported_backend", http.StatusBadRequest)
 		writeError(w, http.StatusBadRequest, "不支持的播放存储后端")
 		return
 	}
 
 	cli, err := s.getPlaybackClient(cfg, backend)
 	if err != nil {
+		logPlay("ERROR", "status=%d reason=storage_client_init_error err=%s", http.StatusBadGateway, sanitizeStrmLogError(err, secrets...))
 		writeError(w, http.StatusBadGateway, "存储客户端不可用")
 		return
 	}
 	resolver, ok := cli.(storage.DirectURLResolver)
 	if !ok || resolver == nil {
+		logPlay("ERROR", "status=%d reason=unsupported_direct_url_resolver", http.StatusBadRequest)
 		writeError(w, http.StatusBadRequest, "当前存储后端不支持直链解析")
 		return
 	}
 
 	resolved, err := resolver.ResolveDirectURL(r.Context(), dlReq)
 	if err != nil {
+		status := http.StatusBadGateway
+		clientMsg := sanitizePlayError(err)
 		if errors.Is(err, os.ErrNotExist) {
-			writeError(w, http.StatusNotFound, "目标云端文件不存在")
-			return
+			status = http.StatusNotFound
+			clientMsg = "目标云端文件不存在"
 		}
-		writeError(w, http.StatusBadGateway, sanitizePlayError(err))
+		logPlay("ERROR", "status=%d reason=resolve_direct_url_error err=%s", status, sanitizeStrmLogError(err, secrets...))
+		writeError(w, status, clientMsg)
 		return
 	}
 	if resolved == nil || strings.TrimSpace(resolved.URL) == "" {
+		logPlay("ERROR", "status=%d reason=empty_direct_url", http.StatusBadGateway)
 		writeError(w, http.StatusBadGateway, "上游未返回有效播放直链")
 		return
 	}
@@ -304,18 +430,29 @@ func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
 		upUA := strings.TrimSpace(resolvedHeaderValue(resolved.Headers, "User-Agent"))
 		upAuth := strings.TrimSpace(resolvedHeaderValue(resolved.Headers, "Authorization"))
 		if (upUA != "" && upUA != playerUA) || upAuth != "" {
+			fallbackReason := "ua_mismatch"
+			if upAuth != "" && upUA != "" && upUA != playerUA {
+				fallbackReason = "auth_header_and_ua_mismatch"
+			} else if upAuth != "" {
+				fallbackReason = "auth_header_required"
+			}
+			if mode != config.StrmPlaybackProxy {
+				logPlay("INFO", "cd2 auto-proxy fallback reason=%s target_host=%s", fallbackReason, extractURLHostname(resolved.URL))
+			}
 			mode = config.StrmPlaybackProxy
 		}
 	}
 
 	if mode == config.StrmPlaybackProxy {
-		s.proxyStrmStream(w, r, cli, resolver, dlReq, resolved)
+		s.proxyStrmStream(w, r, cli, resolver, dlReq, resolved, logPlay, secrets)
 		return
 	}
 
+	targetHost := extractURLHostname(resolved.URL)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Location", resolved.URL)
 	w.WriteHeader(http.StatusFound)
+	logPlay("INFO", "mode=redirect cached=%t target_host=%s status=%d", resolved.Cached, targetHost, http.StatusFound)
 }
 
 func doStrmProxyRequest(r *http.Request, resolved *storage.DirectURLResult) (*http.Response, error) {
@@ -353,12 +490,17 @@ func (s *Server) proxyStrmStream(
 	resolver storage.DirectURLResolver,
 	dlReq storage.DirectURLRequest,
 	resolved *storage.DirectURLResult,
+	logPlay func(level, format string, args ...any),
+	secrets []string,
 ) {
+	targetHost := extractURLHostname(resolved.URL)
 	upResp, err := doStrmProxyRequest(r, resolved)
 	if err != nil {
 		if r.Context().Err() != nil {
+			logPlay("WARN", "mode=proxy cached=%t target_host=%s reason=client_canceled err=%s", resolved.Cached, targetHost, sanitizeStrmLogError(err, secrets...))
 			return
 		}
+		logPlay("ERROR", "mode=proxy cached=%t target_host=%s status=%d reason=upstream_request_error err=%s", resolved.Cached, targetHost, http.StatusBadGateway, sanitizeStrmLogError(err, secrets...))
 		writeError(w, http.StatusBadGateway, "请求上游媒体流失败")
 		return
 	}
@@ -366,26 +508,35 @@ func (s *Server) proxyStrmStream(
 	// On upstream 403 for a cached direct URL, evict cache and retry once with a freshly resolved URL.
 	if upResp.StatusCode == http.StatusForbidden && resolved.Cached && resolver != nil {
 		if inv, ok := any(cli).(interface{ InvalidateDirectURL(storage.DirectURLRequest) }); ok {
+			logPlay("WARN", "mode=proxy cached=true target_host=%s status=%d reason=upstream_403_cache_retry", targetHost, upResp.StatusCode)
 			_ = upResp.Body.Close()
 			inv.InvalidateDirectURL(dlReq)
 			fresh, reErr := resolver.ResolveDirectURL(r.Context(), dlReq)
 			if reErr != nil {
+				status := http.StatusBadGateway
+				clientMsg := sanitizePlayError(reErr)
 				if errors.Is(reErr, os.ErrNotExist) {
-					writeError(w, http.StatusNotFound, "目标云端文件不存在")
-					return
+					status = http.StatusNotFound
+					clientMsg = "目标云端文件不存在"
 				}
-				writeError(w, http.StatusBadGateway, sanitizePlayError(reErr))
+				logPlay("ERROR", "mode=proxy cached=false target_host=%s status=%d reason=retry_resolve_error err=%s", targetHost, status, sanitizeStrmLogError(reErr, secrets...))
+				writeError(w, status, clientMsg)
 				return
 			}
 			if fresh == nil || strings.TrimSpace(fresh.URL) == "" {
+				logPlay("ERROR", "mode=proxy cached=false target_host=%s status=%d reason=retry_empty_direct_url", targetHost, http.StatusBadGateway)
 				writeError(w, http.StatusBadGateway, "上游未返回有效播放直链")
 				return
 			}
+			resolved = fresh
+			targetHost = extractURLHostname(resolved.URL)
 			retryResp, retryErr := doStrmProxyRequest(r, fresh)
 			if retryErr != nil {
 				if r.Context().Err() != nil {
+					logPlay("WARN", "mode=proxy cached=%t target_host=%s reason=retry_client_canceled err=%s", resolved.Cached, targetHost, sanitizeStrmLogError(retryErr, secrets...))
 					return
 				}
+				logPlay("ERROR", "mode=proxy cached=%t target_host=%s status=%d reason=retry_upstream_request_error err=%s", resolved.Cached, targetHost, http.StatusBadGateway, sanitizeStrmLogError(retryErr, secrets...))
 				writeError(w, http.StatusBadGateway, "请求上游媒体流失败")
 				return
 			}
@@ -410,6 +561,15 @@ func (s *Server) proxyStrmStream(
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(upResp.StatusCode)
+
+	switch {
+	case upResp.StatusCode >= 200 && upResp.StatusCode < 300:
+		logPlay("INFO", "mode=proxy cached=%t target_host=%s status=%d", resolved.Cached, targetHost, upResp.StatusCode)
+	case upResp.StatusCode >= 500:
+		logPlay("ERROR", "mode=proxy cached=%t target_host=%s status=%d reason=upstream_non_2xx", resolved.Cached, targetHost, upResp.StatusCode)
+	default:
+		logPlay("WARN", "mode=proxy cached=%t target_host=%s status=%d reason=upstream_non_2xx", resolved.Cached, targetHost, upResp.StatusCode)
+	}
 
 	if r.Method != http.MethodHead {
 		_, _ = io.Copy(w, upResp.Body)
@@ -690,8 +850,11 @@ func (s *Server) handleStrmTestPlay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	secrets := []string{cfg.Strm.SignSecret, cfg.Cd2Token, cfg.Cookies115}
+
 	cli, err := s.getPlaybackClient(cfg, backend)
 	if err != nil {
+		s.logf("WARN", "strm", "test-play backend=%s playback_mode=%s ok=false reason=storage_client_init_error err=%s", sanitizeStrmLogField(backend), playbackMode, sanitizeStrmLogError(err, secrets...))
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":            false,
 			"backend":       backend,
@@ -702,6 +865,7 @@ func (s *Server) handleStrmTestPlay(w http.ResponseWriter, r *http.Request) {
 	}
 	resolver, ok := cli.(storage.DirectURLResolver)
 	if !ok || resolver == nil {
+		s.logf("WARN", "strm", "test-play backend=%s playback_mode=%s ok=false reason=unsupported_direct_url_resolver", sanitizeStrmLogField(backend), playbackMode)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":            false,
 			"backend":       backend,
@@ -724,6 +888,7 @@ func (s *Server) handleStrmTestPlay(w http.ResponseWriter, r *http.Request) {
 	})
 	elapsedMs := time.Since(start).Milliseconds()
 	if err != nil {
+		s.logf("WARN", "strm", "test-play backend=%s playback_mode=%s elapsed_ms=%d ok=false err=%s", sanitizeStrmLogField(backend), playbackMode, elapsedMs, sanitizeStrmLogError(err, secrets...))
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":            false,
 			"backend":       backend,
@@ -735,10 +900,12 @@ func (s *Server) handleStrmTestPlay(w http.ResponseWriter, r *http.Request) {
 	}
 
 	targetHost := ""
+	logHost := ""
 	if resolved != nil && strings.TrimSpace(resolved.URL) != "" {
 		if parsed, pErr := url.Parse(resolved.URL); pErr == nil {
 			targetHost = parsed.Host
 		}
+		logHost = extractURLHostname(resolved.URL)
 	}
 	var expiresAt int64
 	cached := false
@@ -748,6 +915,8 @@ func (s *Server) handleStrmTestPlay(w http.ResponseWriter, r *http.Request) {
 			expiresAt = resolved.ExpiresAt
 		}
 	}
+
+	s.logf("INFO", "strm", "test-play backend=%s playback_mode=%s target_host=%s cached=%t elapsed_ms=%d ok=true", sanitizeStrmLogField(backend), playbackMode, logHost, cached, elapsedMs)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,

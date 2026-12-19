@@ -66,13 +66,14 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleQueryLogs(w http.ResponseWriter, r *http.Request) {
-	limit := 200
+	limit := 500
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
 		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
-			limit = min(parsed, 1000)
+			limit = min(parsed, 2000)
 		}
 	}
 	level := strings.TrimSpace(r.URL.Query().Get("level"))
+	module := strings.TrimSpace(r.URL.Query().Get("module"))
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 
 	var runIDPtr *int64
@@ -85,11 +86,23 @@ func (s *Server) handleQueryLogs(w http.ResponseWriter, r *http.Request) {
 		runIDPtr = &parsedRun
 	}
 
+	var beforeID int64
+	if rawBefore := strings.TrimSpace(r.URL.Query().Get("before_id")); rawBefore != "" {
+		parsedBefore, err := strconv.ParseInt(rawBefore, 10, 64)
+		if err != nil || parsedBefore <= 0 {
+			writeError(w, http.StatusBadRequest, "无效的 before_id 参数")
+			return
+		}
+		beforeID = parsedBefore
+	}
+
 	items, err := s.db.QueryLogsByFilter(r.Context(), db.LogFilter{
-		Limit: limit,
-		Level: level,
-		Query: query,
-		RunID: runIDPtr,
+		Limit:    limit,
+		Level:    level,
+		Module:   module,
+		Query:    query,
+		RunID:    runIDPtr,
+		BeforeID: beforeID,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

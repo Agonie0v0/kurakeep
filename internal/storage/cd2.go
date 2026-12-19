@@ -383,6 +383,95 @@ func (c *Cd2Client) MoveWithResult(ctx context.Context, id, targetDirID string, 
 	return "", nil
 }
 
+// BatchMove moves multiple paths into targetDirID in a single MoveFile RPC using Rename conflict policy,
+// spending 1 Pacer op and mapping ResultFilePaths back to srcPath -> dstPath when provided.
+func (c *Cd2Client) BatchMove(ctx context.Context, ids []string, targetDirID string, pacer *Pacer) (map[string]string, error) {
+	if err := checkContextCanceled(ctx); err != nil {
+		return nil, err
+	}
+	if c == nil || c.conn == nil {
+		return nil, &StopRunError{Message: "CloudDrive2 客户端未初始化"}
+	}
+	cleaned := cleanCD2PathList(ids)
+	result := make(map[string]string, len(cleaned))
+	if len(cleaned) == 0 {
+		return result, nil
+	}
+	dest := cleanCD2Path(targetDirID)
+
+	if err := pacer.Act(ctx, fmt.Sprintf("批量移动 %d 个文件 -> %s", len(cleaned), dest)); err != nil {
+		return nil, err
+	}
+	if pacer != nil && pacer.DryRun {
+		return result, nil
+	}
+
+	callCtx, cancel := c.callContext(ctx)
+	defer cancel()
+
+	req := moveFileRequest{
+		TheFilePaths:   cleaned,
+		DestPath:       dest,
+		ConflictPolicy: cd2ConflictPolicyRename,
+	}
+	var resp fileOperationResult
+	if err := c.conn.Invoke(callCtx, cd2MethodMoveFile, &req, &resp); err != nil {
+		return nil, wrapCloudOpError("CD2 批量移动失败", err)
+	}
+	if !resp.Success {
+		if isCloudNotFoundMessage(resp.ErrorMessage) {
+			return nil, wrapNotFoundError(fmt.Sprintf("CD2 批量移动失败 (-> %s): %s", dest, resp.ErrorMessage), nil)
+		}
+		return nil, &StopRunError{
+			Message: fmt.Sprintf("CD2 批量移动失败 (-> %s): %s", dest, resp.ErrorMessage),
+		}
+	}
+
+	if len(resp.ResultFilePaths) == len(cleaned) {
+		for i, raw := range resp.ResultFilePaths {
+			p := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+			if p == "" {
+				continue
+			}
+			if strings.HasPrefix(p, "/") {
+				result[cleaned[i]] = cleanCD2Path(p)
+			} else {
+				result[cleaned[i]] = joinCD2Path(dest, p)
+			}
+		}
+	} else if len(resp.ResultFilePaths) > 0 {
+		srcByBase := make(map[string]string, len(cleaned))
+		dupBase := make(map[string]bool)
+		for _, src := range cleaned {
+			b := path.Base(src)
+			if _, exists := srcByBase[b]; exists {
+				dupBase[b] = true
+			} else {
+				srcByBase[b] = src
+			}
+		}
+		for _, raw := range resp.ResultFilePaths {
+			p := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+			if p == "" {
+				continue
+			}
+			var dst string
+			if strings.HasPrefix(p, "/") {
+				dst = cleanCD2Path(p)
+			} else {
+				dst = joinCD2Path(dest, p)
+			}
+			b := path.Base(dst)
+			if !dupBase[b] {
+				if src, ok := srcByBase[b]; ok {
+					result[src] = dst
+				}
+			}
+		}
+	}
+	return result, nil
+}
+
 // Delete removes one or more paths on CloudDrive2.
 func (c *Cd2Client) Delete(ctx context.Context, ids []string, pacer *Pacer, what string) error {
 	if len(ids) == 0 {
@@ -918,10 +1007,11 @@ func isCD2AlreadyExists(errMsg string) bool {
 }
 
 var (
-	_ FileReplaceClient  = (*Cd2Client)(nil)
-	_ FileMovePathClient = (*Cd2Client)(nil)
-	_ SafeDeleteClient   = (*Cd2Client)(nil)
-	_ DirectURLResolver  = (*Cd2Client)(nil)
+	_ FileReplaceClient   = (*Cd2Client)(nil)
+	_ FileMovePathClient  = (*Cd2Client)(nil)
+	_ FileBatchMoveClient = (*Cd2Client)(nil)
+	_ SafeDeleteClient    = (*Cd2Client)(nil)
+	_ DirectURLResolver   = (*Cd2Client)(nil)
 )
 
 func (c *Cd2Client) getDirectURLCache() *DirectURLCache {

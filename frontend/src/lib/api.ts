@@ -350,13 +350,24 @@ export const api = {
     }),
   cancelRun: () => request<{ ok: boolean }>('/api/run/cancel', { method: 'POST' }),
   getRuns: (limit = 30) => request<{ items: RunRecord[] }>(`/api/runs?limit=${limit}`),
-  getLogs: (params: { limit?: number; level?: string; q?: string; run_id?: number } = {}) => {
+  getLogs: (params: {
+    limit?: number;
+    level?: string;
+    module?: string;
+    q?: string;
+    run_id?: number;
+    before_id?: number;
+  } = {}) => {
     const sp = new URLSearchParams();
-    sp.set('limit', String(params.limit ?? 200));
+    sp.set('limit', String(params.limit ?? 500));
     if (params.level) sp.set('level', params.level);
+    if (params.module) sp.set('module', params.module);
     if (params.q) sp.set('q', params.q);
     if (params.run_id !== undefined && params.run_id > 0) {
       sp.set('run_id', String(params.run_id));
+    }
+    if (params.before_id !== undefined && params.before_id > 0) {
+      sp.set('before_id', String(params.before_id));
     }
     return request<{ items: LogEntry[] }>(`/api/logs?${sp.toString()}`);
   },

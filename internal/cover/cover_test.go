@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"image"
 	"image/color"
@@ -14,6 +15,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -989,5 +993,449 @@ func TestDeliverAndDeliverNFOPreferFileReplaceClientOverwrite(t *testing.T) {
 	arts := CreatedArtifacts(ctx)
 	if len(arts) != 1 || arts[0].ID != "id-fanart.jpg" {
 		t.Fatalf("CreatedArtifacts = %+v, want only newly created fanart.jpg", arts)
+	}
+}
+
+func TestBuildCaptureAtArgsFastFlags(t *testing.T) {
+	indexOf := func(args []string, flag string) int {
+		for i, a := range args {
+			if a == flag {
+				return i
+			}
+		}
+		return -1
+	}
+
+	// Local file: fast probe limits before -i, disable audio/sub/data after -i, no -rw_timeout.
+	localArgs := buildCaptureAtArgs("clip.mp4", true, nil, 12.5)
+	iIdx := indexOf(localArgs, "-i")
+	if iIdx < 0 || iIdx+1 >= len(localArgs) || localArgs[iIdx+1] != "clip.mp4" {
+		t.Fatalf("missing -i clip.mp4 in localArgs: %v", localArgs)
+	}
+	if ad := indexOf(localArgs, "-analyzeduration"); ad < 0 || ad > iIdx || localArgs[ad+1] != "2000000" {
+		t.Fatalf("expected -analyzeduration 2000000 before -i: %v", localArgs)
+	}
+	if ps := indexOf(localArgs, "-probesize"); ps < 0 || ps > iIdx || localArgs[ps+1] != "2000000" {
+		t.Fatalf("expected -probesize 2000000 before -i: %v", localArgs)
+	}
+	if indexOf(localArgs, "-rw_timeout") >= 0 {
+		t.Fatalf("unexpected -rw_timeout for local input: %v", localArgs)
+	}
+	for _, disableFlag := range []string{"-an", "-sn", "-dn"} {
+		if idx := indexOf(localArgs, disableFlag); idx <= iIdx {
+			t.Fatalf("expected %s after -i in localArgs: %v", disableFlag, localArgs)
+		}
+	}
+
+	// Remote HTTP(S) URL: must include -rw_timeout 15000000 before -i in addition to fast probe & stream disable flags.
+	remoteArgs := buildCaptureAtArgs("https://cdn.example/video.mp4", false, map[string]string{"User-Agent": "KuraKeep/1.0"}, 30.0)
+	riIdx := indexOf(remoteArgs, "-i")
+	if riIdx < 0 || riIdx+1 >= len(remoteArgs) || remoteArgs[riIdx+1] != "https://cdn.example/video.mp4" {
+		t.Fatalf("missing -i URL in remoteArgs: %v", remoteArgs)
+	}
+	if rw := indexOf(remoteArgs, "-rw_timeout"); rw < 0 || rw > riIdx || remoteArgs[rw+1] != "15000000" {
+		t.Fatalf("expected -rw_timeout 15000000 before -i: %v", remoteArgs)
+	}
+	if ad := indexOf(remoteArgs, "-analyzeduration"); ad < 0 || ad > riIdx || remoteArgs[ad+1] != "2000000" {
+		t.Fatalf("expected -analyzeduration 2000000 before -i: %v", remoteArgs)
+	}
+	if ps := indexOf(remoteArgs, "-probesize"); ps < 0 || ps > riIdx || remoteArgs[ps+1] != "2000000" {
+		t.Fatalf("expected -probesize 2000000 before -i: %v", remoteArgs)
+	}
+	for _, disableFlag := range []string{"-an", "-sn", "-dn"} {
+		if idx := indexOf(remoteArgs, disableFlag); idx <= riIdx {
+			t.Fatalf("expected %s after -i in remoteArgs: %v", disableFlag, remoteArgs)
+		}
+	}
+}
+
+// TestFakeMediaBinHelper acts as a controllable fake ffmpeg/ffprobe child process when KURAKEEP_FAKE_BIN_DIR is set.
+func TestFakeMediaBinHelper(t *testing.T) {
+	logDir := os.Getenv("KURAKEEP_FAKE_BIN_DIR")
+	if logDir == "" {
+		return
+	}
+	// Args after "--": [tool, ...toolArgs]
+	dashIdx := -1
+	for i, a := range os.Args {
+		if a == "--" {
+			dashIdx = i
+			break
+		}
+	}
+	if dashIdx < 0 || dashIdx+1 >= len(os.Args) {
+		os.Exit(2)
+	}
+	tool := os.Args[dashIdx+1]
+	toolArgs := os.Args[dashIdx+2:]
+	mode := os.Getenv("KURAKEEP_FAKE_BIN_MODE")
+
+	ssVal := ""
+	for i := 0; i+1 < len(toolArgs); i++ {
+		if toolArgs[i] == "-ss" {
+			ssVal = toolArgs[i+1]
+			break
+		}
+	}
+	startNs := time.Now().UnixNano()
+	if sleepMs, err := strconv.Atoi(os.Getenv("KURAKEEP_FAKE_SLEEP_MS")); err == nil && sleepMs > 0 && tool == "ffmpeg" {
+		time.Sleep(time.Duration(sleepMs) * time.Millisecond)
+	}
+	endNs := time.Now().UnixNano()
+
+	logFile := filepath.Join(logDir, fmt.Sprintf("%020d_%d_%s.log", startNs, os.Getpid(), tool))
+	_ = os.WriteFile(logFile, []byte(fmt.Sprintf("%s|%s|%d|%d\n", tool, ssVal, startNs, endNs)), 0o644)
+
+	if tool == "ffprobe" {
+		_, _ = os.Stdout.WriteString(`{"streams":[{"width":1280,"height":720,"codec_name":"h264","bit_rate":"2500000","duration":"100.0"}],"format":{"duration":"100.0","bit_rate":"2500000"}}`)
+		os.Exit(0)
+	}
+
+	var img image.Image
+	switch mode {
+	case "early_stop_rich":
+		img = makeRichImage(640, 360)
+	case "mid_dark_first_rich":
+		if ssVal == "30.000" {
+			img = makeSolidImage(640, 360, color.RGBA{R: 5, G: 5, B: 5, A: 255})
+		} else {
+			img = makeRichImage(640, 360)
+		}
+	case "mid_fail_first_dark_last_rich":
+		switch ssVal {
+		case "30.000":
+			os.Exit(1)
+		case "15.000":
+			img = makeSolidImage(640, 360, color.RGBA{R: 8, G: 8, B: 8, A: 255})
+		default:
+			img = makeRichImage(640, 360)
+		}
+	case "antifake_distinct":
+		switch ssVal {
+		case "15.000":
+			img = makeRichImage(640, 360)
+		case "30.000":
+			img = makeStripedImage(640, 360, true)
+		default:
+			img = makeStripedImage(640, 360, false)
+		}
+	default:
+		img = makeRichImage(640, 360)
+	}
+
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		os.Exit(3)
+	}
+	_, _ = os.Stdout.Write(buf.Bytes())
+	os.Exit(0)
+}
+
+func makeFakeMediaShims(t *testing.T) (ffmpegShim, ffprobeShim string) {
+	t.Helper()
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	shimDir := t.TempDir()
+	build := func(tool string) string {
+		if filepath.Ext(selfExe) == ".exe" {
+			p := filepath.Join(shimDir, "fake-"+tool+".bat")
+			script := "@echo off\r\n\"" + selfExe + "\" -test.run=^TestFakeMediaBinHelper$ -- " + tool + " %*\r\n"
+			if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		}
+		p := filepath.Join(shimDir, "fake-"+tool)
+		script := "#!/bin/sh\nexec \"" + selfExe + "\" -test.run='^TestFakeMediaBinHelper$' -- " + tool + " \"$@\"\n"
+		if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	return build("ffmpeg"), build("ffprobe")
+}
+
+type fakeBinCall struct {
+	tool    string
+	ss      string
+	startNs int64
+	endNs   int64
+}
+
+func readFakeBinCalls(t *testing.T, logDir string) []fakeBinCall {
+	t.Helper()
+	entries, err := os.ReadDir(logDir)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", logDir, err)
+	}
+	var calls []fakeBinCall
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(logDir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts := strings.Split(strings.TrimSpace(string(raw)), "|")
+		if len(parts) != 4 {
+			continue
+		}
+		sNs, _ := strconv.ParseInt(parts[2], 10, 64)
+		eNs, _ := strconv.ParseInt(parts[3], 10, 64)
+		calls = append(calls, fakeBinCall{tool: parts[0], ss: parts[1], startNs: sNs, endNs: eNs})
+	}
+	sort.Slice(calls, func(i, j int) bool { return calls[i].startNs < calls[j].startNs })
+	return calls
+}
+
+func TestCaptureBestFastEarlyStopSkipProbeAndConcurrentAntiFake(t *testing.T) {
+	ffmpegShim, ffprobeShim := makeFakeMediaShims(t)
+	newCap := func() *Capturer {
+		return &Capturer{
+			FFmpegPath:     ffmpegShim,
+			FFprobePath:    ffprobeShim,
+			ProbeTimeout:   10 * time.Second,
+			CaptureTimeout: 10 * time.Second,
+		}
+	}
+
+	t.Run("early_stop_single_ffmpeg_and_skip_probe", func(t *testing.T) {
+		logDir := t.TempDir()
+		t.Setenv("KURAKEEP_FAKE_BIN_DIR", logDir)
+		t.Setenv("KURAKEEP_FAKE_BIN_MODE", "early_stop_rich")
+		t.Setenv("KURAKEEP_FAKE_SLEEP_MS", "0")
+
+		res, err := newCap().CaptureBestWithOptions(context.Background(), &storage.DownloadSource{
+			LocalPath: "clip.mp4",
+			Duration:  100.0,
+		}, []int{15, 30, 50}, CaptureOptions{
+			CheckAntiFake:            false,
+			SkipProbeIfDurationKnown: true,
+		})
+		if err != nil {
+			t.Fatalf("CaptureBestWithOptions err = %v", err)
+		}
+		if res.FrameCount != 1 || res.Timestamp != 30.0 || res.Probe != nil || res.Image == nil {
+			t.Fatalf("unexpected res: %+v", res)
+		}
+		calls := readFakeBinCalls(t, logDir)
+		if len(calls) != 1 || calls[0].tool != "ffmpeg" || calls[0].ss != "30.000" {
+			t.Fatalf("expected exactly 1 ffmpeg call at 30.000 and 0 ffprobe calls, got %+v", calls)
+		}
+	})
+
+	t.Run("fallback_when_middle_scores_below_40", func(t *testing.T) {
+		logDir := t.TempDir()
+		t.Setenv("KURAKEEP_FAKE_BIN_DIR", logDir)
+		t.Setenv("KURAKEEP_FAKE_BIN_MODE", "mid_dark_first_rich")
+		t.Setenv("KURAKEEP_FAKE_SLEEP_MS", "0")
+
+		res, err := newCap().CaptureBestWithOptions(context.Background(), &storage.DownloadSource{
+			LocalPath: "clip.mp4",
+			Duration:  100.0,
+		}, []int{15, 30, 50}, CaptureOptions{
+			CheckAntiFake:            false,
+			SkipProbeIfDurationKnown: true,
+		})
+		if err != nil {
+			t.Fatalf("CaptureBestWithOptions err = %v", err)
+		}
+		if res.FrameCount != 2 || res.Timestamp != 15.0 || ScoreFrame(res.Image) < 40 {
+			t.Fatalf("unexpected res: frameCount=%d ts=%.1f score=%.1f", res.FrameCount, res.Timestamp, ScoreFrame(res.Image))
+		}
+		calls := readFakeBinCalls(t, logDir)
+		if len(calls) != 2 || calls[0].ss != "30.000" || calls[1].ss != "15.000" {
+			t.Fatalf("expected order [30.000, 15.000] stopping before 50.000, got %+v", calls)
+		}
+	})
+
+	t.Run("fallback_through_all_percents_when_mid_fails_and_first_dark", func(t *testing.T) {
+		logDir := t.TempDir()
+		t.Setenv("KURAKEEP_FAKE_BIN_DIR", logDir)
+		t.Setenv("KURAKEEP_FAKE_BIN_MODE", "mid_fail_first_dark_last_rich")
+		t.Setenv("KURAKEEP_FAKE_SLEEP_MS", "0")
+
+		res, err := newCap().CaptureBestWithOptions(context.Background(), &storage.DownloadSource{
+			LocalPath: "clip.mp4",
+			Duration:  100.0,
+		}, []int{15, 30, 50}, CaptureOptions{
+			CheckAntiFake:            false,
+			SkipProbeIfDurationKnown: true,
+		})
+		if err != nil {
+			t.Fatalf("CaptureBestWithOptions err = %v", err)
+		}
+		if res.Timestamp != 50.0 || ScoreFrame(res.Image) < 40 {
+			t.Fatalf("expected 50.0s rich frame selected, got ts=%.1f score=%.1f", res.Timestamp, ScoreFrame(res.Image))
+		}
+		calls := readFakeBinCalls(t, logDir)
+		if len(calls) != 3 || calls[0].ss != "30.000" || calls[1].ss != "15.000" || calls[2].ss != "50.000" {
+			t.Fatalf("expected call order [30.000, 15.000, 50.000], got %+v", calls)
+		}
+	})
+
+	t.Run("probes_when_skip_disabled_or_duration_unknown", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			dur      float64
+			skipFlag bool
+		}{
+			{name: "skip_false_known_dur", dur: 100.0, skipFlag: false},
+			{name: "skip_true_unknown_dur", dur: 0, skipFlag: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				logDir := t.TempDir()
+				t.Setenv("KURAKEEP_FAKE_BIN_DIR", logDir)
+				t.Setenv("KURAKEEP_FAKE_BIN_MODE", "early_stop_rich")
+				t.Setenv("KURAKEEP_FAKE_SLEEP_MS", "0")
+
+				res, err := newCap().CaptureBestWithOptions(context.Background(), &storage.DownloadSource{
+					LocalPath: "clip.mp4",
+					Duration:  tc.dur,
+				}, []int{15, 30, 50}, CaptureOptions{
+					CheckAntiFake:            false,
+					SkipProbeIfDurationKnown: tc.skipFlag,
+				})
+				if err != nil {
+					t.Fatalf("CaptureBestWithOptions err = %v", err)
+				}
+				if res.Probe == nil || res.Probe.Width != 1280 || res.Probe.Height != 720 {
+					t.Fatalf("expected ffprobe metadata populated, got %+v", res.Probe)
+				}
+				calls := readFakeBinCalls(t, logDir)
+				if len(calls) != 2 || calls[0].tool != "ffprobe" || calls[1].tool != "ffmpeg" {
+					t.Fatalf("expected 1 ffprobe + 1 early-stop ffmpeg call, got %+v", calls)
+				}
+			})
+		}
+	})
+
+	t.Run("antifake_samples_all_three_concurrently", func(t *testing.T) {
+		logDir := t.TempDir()
+		t.Setenv("KURAKEEP_FAKE_BIN_DIR", logDir)
+		t.Setenv("KURAKEEP_FAKE_BIN_MODE", "antifake_distinct")
+		t.Setenv("KURAKEEP_FAKE_SLEEP_MS", "250")
+
+		res, err := newCap().CaptureBestWithOptions(context.Background(), &storage.DownloadSource{
+			LocalPath: "clip.mp4",
+			Duration:  100.0,
+		}, []int{15, 30, 50}, CaptureOptions{
+			CheckAntiFake:            true,
+			SkipProbeIfDurationKnown: true,
+		})
+		if err != nil {
+			t.Fatalf("CaptureBestWithOptions(antifake) err = %v", err)
+		}
+		if res.FrameCount != 3 || res.SuspectReason != "" || res.Image == nil {
+			t.Fatalf("unexpected antifake result: %+v", res)
+		}
+		calls := readFakeBinCalls(t, logDir)
+		if len(calls) != 3 {
+			t.Fatalf("expected 3 ffmpeg calls for anti-fake, got %+v", calls)
+		}
+		var seenSS []string
+		for _, c := range calls {
+			seenSS = append(seenSS, c.ss)
+		}
+		sort.Strings(seenSS)
+		if !slices.Equal(seenSS, []string{"15.000", "30.000", "50.000"}) {
+			t.Fatalf("expected all 3 percents sampled, got %v", seenSS)
+		}
+		// Verify concurrency: the latest start timestamp occurred BEFORE the earliest end timestamp.
+		earliestEnd := calls[0].endNs
+		latestStart := calls[0].startNs
+		for _, c := range calls[1:] {
+			if c.endNs < earliestEnd {
+				earliestEnd = c.endNs
+			}
+			if c.startNs > latestStart {
+				latestStart = c.startNs
+			}
+		}
+		if latestStart >= earliestEnd {
+			t.Fatalf("expected concurrent overlap among 3 anti-fake captures, calls=%+v", calls)
+		}
+	})
+}
+
+func TestRenderCNNFOThumbFileAndDeliverNamedHelpers(t *testing.T) {
+	// 1. Custom ThumbFile overrides default poster.jpg.
+	customXML, err := RenderCNNFO(CNMovieNFO{
+		Title:         "合集 01",
+		OriginalTitle: "01.mp4",
+		HasPoster:     true,
+		HasFanart:     true,
+		ThumbFile:     "01-poster.jpg",
+	})
+	if err != nil {
+		t.Fatalf("RenderCNNFO custom ThumbFile err = %v", err)
+	}
+	if !strings.Contains(string(customXML), "<thumb>01-poster.jpg</thumb>") {
+		t.Fatalf("expected custom thumb in NFO:\n%s", string(customXML))
+	}
+
+	// 2. Empty ThumbFile with HasPoster=true defaults to poster.jpg.
+	defaultXML, err := RenderCNNFO(CNMovieNFO{
+		Title:     "默认封面",
+		HasPoster: true,
+	})
+	if err != nil {
+		t.Fatalf("RenderCNNFO default thumb err = %v", err)
+	}
+	if !strings.Contains(string(defaultXML), "<thumb>poster.jpg</thumb>") {
+		t.Fatalf("expected default poster.jpg thumb in NFO:\n%s", string(defaultXML))
+	}
+
+	// 3. DeliverNamedPosterWithError & DeliverNamedNFOWithError in both mode with FileReplaceClient + artifact tracking.
+	svc := NewService(t.TempDir())
+	strmRoot := t.TempDir()
+	rc := &mockReplaceClient{}
+	ctx := TrackArtifacts(context.Background())
+	cfg := config.CoverConfig{
+		Mode:          config.CoverModeBoth,
+		LocalStrmRoot: strmRoot,
+	}
+
+	pDel, pWarn, pErr := svc.DeliverNamedPosterWithError(ctx, cfg, "多集作品", "dir-88", "01-poster.jpg", []byte("jpeg-01"), rc, nil)
+	if pErr != nil || len(pWarn) != 0 || !slices.Equal(pDel, []string{"01-poster.jpg", "cloud:01-poster.jpg"}) {
+		t.Fatalf("DeliverNamedPosterWithError = (%v, %v, %v)", pDel, pWarn, pErr)
+	}
+	nDel, nWarn, nErr := svc.DeliverNamedNFOWithError(ctx, cfg, "多集作品", "dir-88", "01.nfo", customXML, rc, nil)
+	if nErr != nil || len(nWarn) != 0 || !slices.Equal(nDel, []string{"01.nfo", "cloud:01.nfo"}) {
+		t.Fatalf("DeliverNamedNFOWithError = (%v, %v, %v)", nDel, nWarn, nErr)
+	}
+
+	if got, err := os.ReadFile(filepath.Join(strmRoot, "多集作品", "01-poster.jpg")); err != nil || string(got) != "jpeg-01" {
+		t.Fatalf("local 01-poster.jpg = (%q, %v)", string(got), err)
+	}
+	if got, err := os.ReadFile(filepath.Join(strmRoot, "多集作品", "01.nfo")); err != nil || !bytes.Equal(got, customXML) {
+		t.Fatalf("local 01.nfo mismatch: err=%v", err)
+	}
+	if len(rc.replaceCalls) != 2 || rc.replaceCalls[0].fileName != "01-poster.jpg" || rc.replaceCalls[1].fileName != "01.nfo" {
+		t.Fatalf("unexpected replaceCalls: %+v", rc.replaceCalls)
+	}
+	// Expect 4 tracked artifacts (2 local + 2 cloud).
+	if arts := CreatedArtifacts(ctx); len(arts) != 4 {
+		t.Fatalf("expected 4 tracked artifacts (2 local + 2 cloud), got %d: %+v", len(arts), arts)
+	}
+
+	// 4. Reject traversal file names safely.
+	for _, bad := range []string{"../evil.jpg", `sub\01.nfo`, "a/b.jpg"} {
+		if d, w, e := svc.DeliverNamedPosterWithError(ctx, cfg, "多集作品", "dir-88", bad, []byte("x"), rc, nil); e != nil || len(d) != 0 || len(w) == 0 {
+			t.Fatalf("expected traversal rejection for %q, got (%v, %v, %v)", bad, d, w, e)
+		}
+	}
+
+	// 5. StopRunError surfaces as fatalErr.
+	stopClient := &mockUploadClient{
+		failMap: map[string]error{"02-poster.jpg": &storage.StopRunError{Message: "rate limited"}},
+	}
+	_, _, fatalErr := svc.DeliverNamedPosterWithError(context.Background(), config.CoverConfig{Mode: config.CoverModeCloud}, "多集作品", "dir-88", "02-poster.jpg", []byte("x"), stopClient, nil)
+	var stopErr *storage.StopRunError
+	if !errors.As(fatalErr, &stopErr) {
+		t.Fatalf("expected *storage.StopRunError, got %v", fatalErr)
 	}
 }

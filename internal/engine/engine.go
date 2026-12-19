@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -90,6 +91,9 @@ var (
 type SystemStatus struct {
 	Running          bool   `json:"running"`
 	Phase            string `json:"phase"`
+	Detail           string `json:"detail,omitempty"`
+	StepCurrent      int    `json:"step_current,omitempty"`
+	StepTotal        int    `json:"step_total,omitempty"`
 	CurrentRunID     int64  `json:"current_run_id"`
 	Processed        int    `json:"processed"`
 	Total            int    `json:"total"`
@@ -209,6 +213,9 @@ type Engine struct {
 
 	running       bool
 	phase         string
+	detail        string
+	stepCurrent   int
+	stepTotal     int
 	currentRunID  int64
 	processed     int
 	total         int
@@ -405,6 +412,9 @@ func (e *Engine) StatusWithConfig(cfg config.AppConfig) SystemStatus {
 	st := SystemStatus{
 		Running:          e.running,
 		Phase:            e.phase,
+		Detail:           e.detail,
+		StepCurrent:      e.stepCurrent,
+		StepTotal:        e.stepTotal,
 		CurrentRunID:     e.currentRunID,
 		Processed:        e.processed,
 		Total:            e.total,
@@ -562,6 +572,9 @@ func (e *Engine) initRunState(cfg config.AppConfig, dryRun bool, trigger string)
 	e.stateMu.Lock()
 	e.running = true
 	e.phase = "scanning"
+	e.detail = ""
+	e.stepCurrent = 0
+	e.stepTotal = 0
 	e.currentRunID = rec.ID
 	e.processed = 0
 	e.total = 0
@@ -594,11 +607,44 @@ func (e *Engine) updateRunProgress(phase string, processed, total int) {
 	e.hub.PublishStatus(e.Status())
 }
 
+func (e *Engine) updateStepProgress(phase, detail string, stepCur, stepTotal int) {
+	e.stateMu.Lock()
+	if phase != "" && e.phase != "cancelling" {
+		e.phase = phase
+	}
+	e.detail = detail
+	if stepCur >= 0 {
+		e.stepCurrent = stepCur
+	}
+	if stepTotal >= 0 {
+		e.stepTotal = stepTotal
+	}
+	e.stateMu.Unlock()
+	e.hub.PublishStatus(e.Status())
+}
+
 func (e *Engine) updateOps(ops, maxOps int) {
 	e.stateMu.Lock()
 	e.opsUsed = ops
 	if maxOps > 0 {
 		e.maxOps = maxOps
+	}
+	e.stateMu.Unlock()
+	e.hub.PublishStatus(e.Status())
+}
+
+func (e *Engine) updateOpsWithDetail(ops, maxOps int, what string, sleeping bool) {
+	e.stateMu.Lock()
+	e.opsUsed = ops
+	if maxOps > 0 {
+		e.maxOps = maxOps
+	}
+	if trimmed := strings.TrimSpace(what); trimmed != "" {
+		if sleeping {
+			e.detail = trimmed + " (限速冷却)"
+		} else {
+			e.detail = trimmed
+		}
 	}
 	e.stateMu.Unlock()
 	e.hub.PublishStatus(e.Status())
@@ -623,6 +669,9 @@ func (e *Engine) finishRunState(rec *db.RunRecord, errMsg string) {
 	e.stateMu.Lock()
 	e.running = false
 	e.phase = "idle"
+	e.detail = ""
+	e.stepCurrent = 0
+	e.stepTotal = 0
 	e.currentRunID = 0
 	e.cancelCurrent = nil
 	e.lastRunAt = &nowUnix
@@ -668,7 +717,7 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 	aliases := e.loadTitleAliases(ctx)
 	var liveIngested []db.HistoryItem
 	pacer := e.newPacerWithBackoff(ctx, cfg, dryRun, func(ops, maxOps int, what string, sleeping bool) {
-		e.updateOps(ops, maxOps)
+		e.updateOpsWithDetail(ops, maxOps, what, sleeping)
 		if sleeping {
 			e.logf("DEBUG", "pacer", rec.ID, "[%d/%d] %s (限速冷却)", ops, maxOps, what)
 		} else {
@@ -1501,7 +1550,9 @@ func (e *Engine) executeStoragePlan(
 	}
 	backend := client.BackendName()
 	isPathBased := isPathBasedBackend(backend)
+	_, isLocal := client.(storage.OSPathResolver)
 	isDry := pacer != nil && pacer.DryRun
+	logMod := firstNonEmpty(plan.MediaType, "engine")
 
 	mode := strings.ToLower(strings.TrimSpace(plan.OrganizeMode))
 	if mode == "" {
@@ -1545,6 +1596,7 @@ func (e *Engine) executeStoragePlan(
 			plan.InplaceDir = targetDirID
 		}
 	} else {
+		e.updateStepProgress("organizing", fmt.Sprintf("准备目标目录: %s", plan.RelDir), 0, len(plan.Moves))
 		var createdActions []db.RunAction
 		var err error
 		targetDirID, createdActions, seq, err = ensureTargetDirWithActions(ctx, client, libDirID, plan.RelDir, pacer, runID, backend, 1)
@@ -1554,6 +1606,9 @@ func (e *Engine) executeStoragePlan(
 		}
 		res.TargetDirID = targetDirID
 		res.Actions = append(res.Actions, createdActions...)
+		if len(createdActions) > 0 {
+			e.logf("INFO", logMod, runID, "已创建目标目录: %s (%d 级)", plan.TargetDir, len(createdActions))
+		}
 	}
 
 	var copyClient storage.FileCopyClient
@@ -1584,179 +1639,555 @@ func (e *Engine) executeStoragePlan(
 		fileParents = mapSubtreeFileParents(ctx, client, entry.ID, reserved, isPathBased)
 	}
 
-	for i, m := range plan.Moves {
-		curID := m.Source.ID
-		fileOrigParentID := origParentID
-		transfer := newTransferIdentity(cfg, client, m.Source, plan.SourceHashes, isDry)
-		if isPathBased && strings.HasPrefix(curID, "/") {
-			fileOrigParentID = path.Dir(curID)
-		} else if plan.FileParents != nil {
-			if pID := strings.TrimSpace(firstNonEmpty(plan.FileParents[curID], plan.FileParents[normalizeSourceID(backend, curID)])); pID != "" {
-				fileOrigParentID = pID
+	isMoveOrInplace := mode != config.OrganizeModeCopy && mode != config.OrganizeModeHardlink && mode != config.OrganizeModeSymlink
+	if !isLocal && isMoveOrInplace && len(plan.Moves) >= 2 {
+		items := make([]moveExecItem, len(plan.Moves))
+		needRename := make([]int, 0, len(plan.Moves))
+		for i, m := range plan.Moves {
+			curID := m.Source.ID
+			fileOrigParentID := origParentID
+			if isPathBased && strings.HasPrefix(curID, "/") {
+				fileOrigParentID = path.Dir(curID)
+			} else if plan.FileParents != nil {
+				if pID := strings.TrimSpace(firstNonEmpty(plan.FileParents[curID], plan.FileParents[normalizeSourceID(backend, curID)])); pID != "" {
+					fileOrigParentID = pID
+				}
+			} else if fileParents != nil {
+				if pID := strings.TrimSpace(fileParents[curID]); pID != "" {
+					fileOrigParentID = pID
+				}
 			}
-		} else if fileParents != nil {
-			if pID := strings.TrimSpace(fileParents[curID]); pID != "" {
-				fileOrigParentID = pID
+			items[i] = moveExecItem{
+				idx:          i,
+				move:         m,
+				curID:        curID,
+				origParentID: fileOrigParentID,
+				finalID:      curID,
+			}
+			if m.Source.Name != m.TargetName {
+				needRename = append(needRename, i)
 			}
 		}
 
-		switch mode {
-		case config.OrganizeModeCopy:
-			opPacer, err := transfer.before(ctx, curID, pacer, "复制")
-			if err != nil {
-				return res, err
+		// Phase 1: Batch rename (if supported and collision-free) or sequential rename.
+		if len(needRename) > 0 {
+			brc, supportsBatchRename := client.(storage.FileBatchRenameClient)
+			useBatchRename := supportsBatchRename && brc != nil && len(needRename) >= 2
+			if useBatchRename && hasBatchRenameCollision(items, needRename, plan, fileParents, origParentID, backend, isPathBased) {
+				useBatchRename = false
+				e.logf("INFO", logMod, runID, "检测到同目录命名冲突，回退为逐个重命名 %d 个文件: %s", len(needRename), entry.Name)
 			}
-			dstID, err := copyClient.CopyFile(ctx, curID, targetDirID, m.TargetName, opPacer)
-			if err != nil {
-				return res, err
+			if useBatchRename {
+				e.updateStepProgress("organizing", fmt.Sprintf("批量重命名 %d 个文件", len(needRename)), 0, len(plan.Moves))
+				e.logf("INFO", logMod, runID, "批量重命名 %d 个文件: %s", len(needRename), entry.Name)
+				renameMap := make(map[string]string, len(needRename))
+				for _, idx := range needRename {
+					renameMap[items[idx].curID] = items[idx].move.TargetName
+				}
+				if err := brc.BatchRename(ctx, renameMap, pacer); err != nil {
+					return res, err
+				}
+				for _, idx := range needRename {
+					preID := items[idx].curID
+					m := items[idx].move
+					if isPathBased && strings.HasPrefix(items[idx].curID, "/") {
+						items[idx].curID = joinBackendChildPath(path.Dir(items[idx].curID), m.TargetName)
+					}
+					items[idx].finalID = items[idx].curID
+					res.Actions = append(res.Actions, db.RunAction{
+						RunID:      runID,
+						Seq:        seq,
+						ActionType: "rename",
+						Backend:    backend,
+						SrcID:      preID,
+						DstID:      items[idx].curID,
+						OldName:    m.Source.Name,
+						NewName:    m.TargetName,
+						ParentID:   items[idx].origParentID,
+						Status:     "applied",
+					})
+					seq++
+				}
+			} else {
+				for k, idx := range needRename {
+					m := items[idx].move
+					preID := items[idx].curID
+					e.updateStepProgress("organizing", fmt.Sprintf("重命名 %s (%d/%d)", m.TargetName, k+1, len(needRename)), k+1, len(needRename))
+					if err := client.Rename(ctx, preID, m.TargetName, pacer); err != nil {
+						return res, err
+					}
+					if isPathBased && strings.HasPrefix(items[idx].curID, "/") {
+						items[idx].curID = joinBackendChildPath(path.Dir(items[idx].curID), m.TargetName)
+					}
+					items[idx].finalID = items[idx].curID
+					res.Actions = append(res.Actions, db.RunAction{
+						RunID:      runID,
+						Seq:        seq,
+						ActionType: "rename",
+						Backend:    backend,
+						SrcID:      preID,
+						DstID:      items[idx].curID,
+						OldName:    m.Source.Name,
+						NewName:    m.TargetName,
+						ParentID:   items[idx].origParentID,
+						Status:     "applied",
+					})
+					seq++
+				}
 			}
-			res.Actions = append(res.Actions, db.RunAction{
-				RunID:      runID,
-				Seq:        seq,
-				ActionType: "copy",
-				Backend:    backend,
-				SrcID:      curID,
-				DstID:      dstID,
-				MetaJSON:   transfer.metadata(ctx, dstID),
-				OldName:    m.Source.Name,
-				NewName:    m.TargetName,
-				ParentID:   fileOrigParentID,
-				Status:     "applied",
-			})
-			seq++
-			if dstID != "" {
-				res.MovedFileIDs[i] = dstID
-			}
-			if i == 0 {
-				res.PrimaryFileID = dstID
-			}
+		}
 
-		case config.OrganizeModeHardlink, config.OrganizeModeSymlink:
-			lmode := storage.LinkHard
-			if mode == config.OrganizeModeSymlink {
-				lmode = storage.LinkSoft
+		// Phase 2: Batch move (if supported) or sequential move.
+		if mode != config.OrganizeModeInplace {
+			needMove := make([]int, 0, len(items))
+			for i := range items {
+				if items[i].origParentID != targetDirID {
+					needMove = append(needMove, i)
+				}
 			}
-			opPacer, err := transfer.before(ctx, curID, pacer, "创建链接")
-			if err != nil {
-				return res, err
-			}
-			dstID, err := linkClient.LinkFile(ctx, curID, targetDirID, m.TargetName, lmode, opPacer)
-			if err != nil {
-				return res, err
-			}
-			res.Actions = append(res.Actions, db.RunAction{
-				RunID:      runID,
-				Seq:        seq,
-				ActionType: mode,
-				Backend:    backend,
-				SrcID:      curID,
-				DstID:      dstID,
-				MetaJSON:   transfer.metadata(ctx, dstID),
-				OldName:    m.Source.Name,
-				NewName:    m.TargetName,
-				ParentID:   fileOrigParentID,
-				Status:     "applied",
-			})
-			seq++
-			if dstID != "" {
-				res.MovedFileIDs[i] = dstID
-			}
-			if i == 0 {
-				res.PrimaryFileID = dstID
-			}
-
-		default: // move, reorganize, inplace
-			if m.Source.Name != m.TargetName {
-				preID := curID
-				opPacer, err := transfer.before(ctx, curID, pacer, "重命名")
+			bmc, supportsBatchMove := client.(storage.FileBatchMoveClient)
+			if supportsBatchMove && bmc != nil && len(needMove) >= 2 {
+				e.updateStepProgress("organizing", fmt.Sprintf("批量移动 %d 个文件 -> %s", len(needMove), plan.RelDir), 0, len(needMove))
+				e.logf("INFO", logMod, runID, "批量移动 %d 个文件 -> %s", len(needMove), plan.TargetDir)
+				moveIDs := make([]string, len(needMove))
+				for k, idx := range needMove {
+					moveIDs[k] = items[idx].curID
+				}
+				dstMap, err := bmc.BatchMove(ctx, moveIDs, targetDirID, pacer)
 				if err != nil {
 					return res, err
 				}
-				if err := client.Rename(ctx, curID, m.TargetName, opPacer); err != nil {
+
+				var (
+					targetEntries []storage.Entry
+					targetListErr error
+				)
+				if !isDry && isPathBased && strings.HasPrefix(targetDirID, "/") {
+					targetEntries, targetListErr = client.ListDir(ctx, targetDirID)
+				}
+
+				for _, idx := range needMove {
+					m := items[idx].move
+					preMoveID := items[idx].curID
+					postMoveID := preMoveID
+					var moveMetaJSON string
+					if isPathBased && strings.HasPrefix(targetDirID, "/") {
+						if isDry {
+							postMoveID = ""
+							moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, "预演模式未实际移动文件")
+						} else {
+							actualMoveDst := ""
+							if dstMap != nil {
+								actualMoveDst = strings.TrimSpace(dstMap[preMoveID])
+								if actualMoveDst == "" {
+									actualMoveDst = strings.TrimSpace(dstMap[normalizeReservedID(preMoveID, true)])
+								}
+							}
+							expectedDst := joinBackendChildPath(targetDirID, m.TargetName)
+							confirmedDst, reason := verifyBatchMovedDestination(ctx, client, targetDirID, actualMoveDst, expectedDst, m.Source, targetEntries, targetListErr)
+							postMoveID = confirmedDst
+							if confirmedDst == "" {
+								moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, reason)
+							}
+						}
+					} else if dstMap != nil {
+						if mapped := strings.TrimSpace(dstMap[preMoveID]); mapped != "" {
+							postMoveID = mapped
+						}
+					}
+					items[idx].finalID = postMoveID
+					res.Actions = append(res.Actions, db.RunAction{
+						RunID:      runID,
+						Seq:        seq,
+						ActionType: "move",
+						Backend:    backend,
+						SrcID:      preMoveID,
+						DstID:      postMoveID,
+						MetaJSON:   moveMetaJSON,
+						OldName:    m.TargetName,
+						NewName:    plan.TargetDir,
+						ParentID:   items[idx].origParentID,
+						Status:     "applied",
+					})
+					seq++
+				}
+			} else {
+				for k, idx := range needMove {
+					m := items[idx].move
+					preMoveID := items[idx].curID
+					e.updateStepProgress("organizing", fmt.Sprintf("移动 %s (%d/%d)", m.TargetName, k+1, len(needMove)), k+1, len(needMove))
+					var (
+						actualMoveDst string
+						err           error
+					)
+					if mpc, ok := client.(storage.FileMovePathClient); ok && mpc != nil {
+						actualMoveDst, err = mpc.MoveWithResult(ctx, preMoveID, targetDirID, pacer)
+					} else {
+						err = client.Move(ctx, preMoveID, targetDirID, pacer)
+					}
+					if err != nil {
+						return res, err
+					}
+					postMoveID := preMoveID
+					var moveMetaJSON string
+					if isPathBased && strings.HasPrefix(targetDirID, "/") {
+						expectedDst := joinBackendChildPath(targetDirID, m.TargetName)
+						confirmedDst, reason := verifyMovedDestination(ctx, client, actualMoveDst, expectedDst, m.Source)
+						postMoveID = confirmedDst
+						if confirmedDst == "" {
+							moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, reason)
+						}
+					}
+					items[idx].finalID = postMoveID
+					res.Actions = append(res.Actions, db.RunAction{
+						RunID:      runID,
+						Seq:        seq,
+						ActionType: "move",
+						Backend:    backend,
+						SrcID:      preMoveID,
+						DstID:      postMoveID,
+						MetaJSON:   moveMetaJSON,
+						OldName:    m.TargetName,
+						NewName:    plan.TargetDir,
+						ParentID:   items[idx].origParentID,
+						Status:     "applied",
+					})
+					seq++
+				}
+			}
+		}
+
+		for i, it := range items {
+			if it.finalID != "" {
+				res.MovedFileIDs[i] = it.finalID
+			}
+			if i == 0 {
+				res.PrimaryFileID = it.finalID
+			}
+		}
+	} else {
+		for i, m := range plan.Moves {
+			curID := m.Source.ID
+			fileOrigParentID := origParentID
+			transfer := newTransferIdentity(cfg, client, m.Source, plan.SourceHashes, isDry)
+			if isPathBased && strings.HasPrefix(curID, "/") {
+				fileOrigParentID = path.Dir(curID)
+			} else if plan.FileParents != nil {
+				if pID := strings.TrimSpace(firstNonEmpty(plan.FileParents[curID], plan.FileParents[normalizeSourceID(backend, curID)])); pID != "" {
+					fileOrigParentID = pID
+				}
+			} else if fileParents != nil {
+				if pID := strings.TrimSpace(fileParents[curID]); pID != "" {
+					fileOrigParentID = pID
+				}
+			}
+
+			switch mode {
+			case config.OrganizeModeCopy:
+				e.updateStepProgress("organizing", fmt.Sprintf("复制 %s (%d/%d)", m.TargetName, i+1, len(plan.Moves)), i+1, len(plan.Moves))
+				opPacer, err := transfer.before(ctx, curID, pacer, "复制")
+				if err != nil {
 					return res, err
 				}
-				if isPathBased && strings.HasPrefix(curID, "/") {
-					curID = joinBackendChildPath(path.Dir(curID), m.TargetName)
+				dstID, err := copyClient.CopyFile(ctx, curID, targetDirID, m.TargetName, opPacer)
+				if err != nil {
+					return res, err
 				}
 				res.Actions = append(res.Actions, db.RunAction{
 					RunID:      runID,
 					Seq:        seq,
-					ActionType: "rename",
+					ActionType: "copy",
 					Backend:    backend,
-					SrcID:      preID,
-					DstID:      curID,
-					MetaJSON:   transfer.metadata(ctx, curID),
+					SrcID:      curID,
+					DstID:      dstID,
+					MetaJSON:   transfer.metadata(ctx, dstID),
 					OldName:    m.Source.Name,
 					NewName:    m.TargetName,
 					ParentID:   fileOrigParentID,
 					Status:     "applied",
 				})
 				seq++
-			}
-			postMoveID := curID
-			if mode != config.OrganizeModeInplace && fileOrigParentID != targetDirID {
-				preMoveID := curID
-				opPacer, err := transfer.before(ctx, curID, pacer, "移动")
+				if dstID != "" {
+					res.MovedFileIDs[i] = dstID
+				}
+				if i == 0 {
+					res.PrimaryFileID = dstID
+				}
+
+			case config.OrganizeModeHardlink, config.OrganizeModeSymlink:
+				e.updateStepProgress("organizing", fmt.Sprintf("创建链接 %s (%d/%d)", m.TargetName, i+1, len(plan.Moves)), i+1, len(plan.Moves))
+				lmode := storage.LinkHard
+				if mode == config.OrganizeModeSymlink {
+					lmode = storage.LinkSoft
+				}
+				opPacer, err := transfer.before(ctx, curID, pacer, "创建链接")
 				if err != nil {
 					return res, err
 				}
-				var actualMoveDst string
-				if mpc, ok := client.(storage.FileMovePathClient); ok && mpc != nil {
-					actualMoveDst, err = mpc.MoveWithResult(ctx, curID, targetDirID, opPacer)
-				} else {
-					err = client.Move(ctx, curID, targetDirID, opPacer)
-				}
+				dstID, err := linkClient.LinkFile(ctx, curID, targetDirID, m.TargetName, lmode, opPacer)
 				if err != nil {
 					return res, err
-				}
-				var moveMetaJSON string
-				if isPathBased && strings.HasPrefix(targetDirID, "/") {
-					expectedDst := joinBackendChildPath(targetDirID, m.TargetName)
-					confirmedDst, reason := verifyMovedDestination(ctx, client, actualMoveDst, expectedDst, m.Source)
-					postMoveID = confirmedDst
-					if confirmedDst == "" {
-						moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, reason)
-					}
-				}
-				if moveMetaJSON == "" && postMoveID != "" {
-					moveMetaJSON = transfer.metadata(ctx, postMoveID)
 				}
 				res.Actions = append(res.Actions, db.RunAction{
 					RunID:      runID,
 					Seq:        seq,
-					ActionType: "move",
+					ActionType: mode,
 					Backend:    backend,
-					SrcID:      preMoveID,
-					DstID:      postMoveID,
-					MetaJSON:   moveMetaJSON,
-					OldName:    m.TargetName,
-					NewName:    plan.TargetDir,
+					SrcID:      curID,
+					DstID:      dstID,
+					MetaJSON:   transfer.metadata(ctx, dstID),
+					OldName:    m.Source.Name,
+					NewName:    m.TargetName,
 					ParentID:   fileOrigParentID,
 					Status:     "applied",
 				})
 				seq++
-			}
-			if postMoveID != "" {
-				res.MovedFileIDs[i] = postMoveID
-			}
-			if i == 0 {
-				res.PrimaryFileID = postMoveID
+				if dstID != "" {
+					res.MovedFileIDs[i] = dstID
+				}
+				if i == 0 {
+					res.PrimaryFileID = dstID
+				}
+
+			default: // move, reorganize, inplace
+				if m.Source.Name != m.TargetName {
+					e.updateStepProgress("organizing", fmt.Sprintf("重命名 %s (%d/%d)", m.TargetName, i+1, len(plan.Moves)), i+1, len(plan.Moves))
+					preID := curID
+					opPacer, err := transfer.before(ctx, curID, pacer, "重命名")
+					if err != nil {
+						return res, err
+					}
+					if err := client.Rename(ctx, curID, m.TargetName, opPacer); err != nil {
+						return res, err
+					}
+					if isPathBased && strings.HasPrefix(curID, "/") {
+						curID = joinBackendChildPath(path.Dir(curID), m.TargetName)
+					}
+					res.Actions = append(res.Actions, db.RunAction{
+						RunID:      runID,
+						Seq:        seq,
+						ActionType: "rename",
+						Backend:    backend,
+						SrcID:      preID,
+						DstID:      curID,
+						MetaJSON:   transfer.metadata(ctx, curID),
+						OldName:    m.Source.Name,
+						NewName:    m.TargetName,
+						ParentID:   fileOrigParentID,
+						Status:     "applied",
+					})
+					seq++
+				}
+				postMoveID := curID
+				if mode != config.OrganizeModeInplace && fileOrigParentID != targetDirID {
+					e.updateStepProgress("organizing", fmt.Sprintf("移动 %s (%d/%d)", m.TargetName, i+1, len(plan.Moves)), i+1, len(plan.Moves))
+					preMoveID := curID
+					opPacer, err := transfer.before(ctx, curID, pacer, "移动")
+					if err != nil {
+						return res, err
+					}
+					var actualMoveDst string
+					if mpc, ok := client.(storage.FileMovePathClient); ok && mpc != nil {
+						actualMoveDst, err = mpc.MoveWithResult(ctx, curID, targetDirID, opPacer)
+					} else {
+						err = client.Move(ctx, curID, targetDirID, opPacer)
+					}
+					if err != nil {
+						return res, err
+					}
+					var moveMetaJSON string
+					if isPathBased && strings.HasPrefix(targetDirID, "/") {
+						expectedDst := joinBackendChildPath(targetDirID, m.TargetName)
+						confirmedDst, reason := verifyMovedDestination(ctx, client, actualMoveDst, expectedDst, m.Source)
+						postMoveID = confirmedDst
+						if confirmedDst == "" {
+							moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, reason)
+						}
+					}
+					if moveMetaJSON == "" && postMoveID != "" {
+						moveMetaJSON = transfer.metadata(ctx, postMoveID)
+					}
+					res.Actions = append(res.Actions, db.RunAction{
+						RunID:      runID,
+						Seq:        seq,
+						ActionType: "move",
+						Backend:    backend,
+						SrcID:      preMoveID,
+						DstID:      postMoveID,
+						MetaJSON:   moveMetaJSON,
+						OldName:    m.TargetName,
+						NewName:    plan.TargetDir,
+						ParentID:   fileOrigParentID,
+						Status:     "applied",
+					})
+					seq++
+				}
+				if postMoveID != "" {
+					res.MovedFileIDs[i] = postMoveID
+				}
+				if i == 0 {
+					res.PrimaryFileID = postMoveID
+				}
 			}
 		}
 	}
 
 	if cleanupSource {
-		e.updateRunProgress("cleaning", -1, -1)
+		e.updateStepProgress("cleaning", fmt.Sprintf("清理源目录垃圾 (%d 个文件)", len(plan.Junk)), 0, len(plan.Junk))
+		if len(plan.Junk) > 0 {
+			e.logf("INFO", logMod, runID, "清理源目录垃圾: %s (%d 个文件)", entry.Name, len(plan.Junk))
+		}
 		if err := cleanup.execute(ctx, client, pacer, entry.ID, reserved, entry.ID != targetDirID, "清理垃圾文件: "); err != nil {
 			return res, err
 		}
 	}
 
-	if runID > 0 {
-		e.logf("DEBUG", plan.MediaType, runID, "已执行云端归档 (mode=%s): %s -> %s (%d 个保留文件, %d 个垃圾)",
-			mode, entry.Name, plan.TargetDir, len(plan.Moves), len(plan.Junk))
-	}
+	e.logf("INFO", logMod, runID, "已执行云端归档 (mode=%s): %s -> %s (%d 个保留文件, %d 个垃圾)",
+		mode, entry.Name, plan.TargetDir, len(plan.Moves), len(plan.Junk))
 	return res, nil
+}
+
+type moveExecItem struct {
+	idx          int
+	move         fileMovePlan
+	curID        string
+	origParentID string
+	finalID      string
+}
+
+func hasBatchRenameCollision(
+	items []moveExecItem,
+	needRename []int,
+	plan *resourcePlan,
+	fileParents map[string]string,
+	origParentID string,
+	backend string,
+	isPathBased bool,
+) bool {
+	resolveParent := func(f storage.Entry) string {
+		if isPathBased && strings.HasPrefix(f.ID, "/") {
+			return path.Dir(f.ID)
+		}
+		if plan.FileParents != nil {
+			if pID := strings.TrimSpace(firstNonEmpty(plan.FileParents[f.ID], plan.FileParents[normalizeSourceID(backend, f.ID)])); pID != "" {
+				return pID
+			}
+		}
+		if fileParents != nil {
+			if pID := strings.TrimSpace(fileParents[f.ID]); pID != "" {
+				return pID
+			}
+		}
+		return origParentID
+	}
+
+	currentByParent := make(map[string]map[string][]string)
+	addCurrent := func(parent, name, id string) {
+		lower := strings.ToLower(strings.TrimSpace(name))
+		if lower == "" {
+			return
+		}
+		if currentByParent[parent] == nil {
+			currentByParent[parent] = make(map[string][]string)
+		}
+		currentByParent[parent][lower] = append(currentByParent[parent][lower], id)
+	}
+
+	for _, it := range items {
+		addCurrent(it.origParentID, it.move.Source.Name, it.move.Source.ID)
+	}
+	for _, jf := range plan.Junk {
+		if !jf.IsDir {
+			addCurrent(resolveParent(jf), jf.Name, jf.ID)
+		}
+	}
+	for _, pf := range plan.ProtectedFiles {
+		if !pf.IsDir {
+			addCurrent(resolveParent(pf), pf.Name, pf.ID)
+		}
+	}
+
+	targetsByParent := make(map[string]map[string]bool)
+	for _, idx := range needRename {
+		it := items[idx]
+		p := it.origParentID
+		tgtLower := strings.ToLower(strings.TrimSpace(it.move.TargetName))
+		if tgtLower == "" {
+			return true
+		}
+		if targetsByParent[p] == nil {
+			targetsByParent[p] = make(map[string]bool)
+		}
+		if targetsByParent[p][tgtLower] {
+			return true
+		}
+		targetsByParent[p][tgtLower] = true
+		for _, existingID := range currentByParent[p][tgtLower] {
+			if existingID != it.move.Source.ID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func verifyBatchMovedDestination(
+	ctx context.Context,
+	client storage.Client,
+	targetDirID string,
+	actualDst string,
+	expectedDst string,
+	src storage.Entry,
+	targetEntries []storage.Entry,
+	targetListErr error,
+) (string, string) {
+	normTargetDir := normalizeReservedID(targetDirID, true)
+	findInListing := func(normPath string) (storage.Entry, bool) {
+		base := path.Base(normPath)
+		for _, ent := range targetEntries {
+			if normalizeReservedID(ent.ID, true) == normPath || ent.Name == base {
+				return ent, true
+			}
+		}
+		return storage.Entry{}, false
+	}
+
+	if trimmed := strings.TrimSpace(actualDst); trimmed != "" {
+		normActual := normalizeReservedID(trimmed, true)
+		if path.Dir(normActual) != normTargetDir || targetListErr != nil {
+			return verifyMovedDestination(ctx, client, normActual, expectedDst, src)
+		}
+		ent, ok := findInListing(normActual)
+		if !ok {
+			return "", fmt.Sprintf("服务端返回移动目标路径 %s 但无法核实文件存在，拒绝自动回滚，请人工核对", normActual)
+		}
+		if ent.IsDir {
+			return "", fmt.Sprintf("服务端返回移动目标路径 %s 为目录而非文件，拒绝自动回滚，请人工核对", normActual)
+		}
+		if src.Size > 0 && ent.Size != src.Size {
+			return "", fmt.Sprintf("移动目标 %s 大小 (%d) 与源文件 (%d) 不一致，拒绝自动回滚，请人工核对", normActual, ent.Size, src.Size)
+		}
+		return normActual, ""
+	}
+
+	normExpected := normalizeReservedID(expectedDst, true)
+	if targetListErr != nil {
+		return "", fmt.Sprintf("未确认移动后的实际目标路径且 %s 不存在，拒绝自动回滚，请人工核对", normExpected)
+	}
+	ent, ok := findInListing(normExpected)
+	if !ok {
+		return "", fmt.Sprintf("未确认移动后的实际目标路径且 %s 不存在，拒绝自动回滚，请人工核对", normExpected)
+	}
+	if ent.IsDir {
+		return "", fmt.Sprintf("目标位置 %s 为目录而非文件，拒绝自动回滚，请人工核对", normExpected)
+	}
+	if src.Size > 0 && ent.Size != src.Size {
+		return "", fmt.Sprintf("目标位置 %s 文件大小 (%d) 与已移动源文件 (%d) 不一致，疑似重名冲突并已自动改名，拒绝自动回滚以免误移旧文件，请人工核对", normExpected, ent.Size, src.Size)
+	}
+	if src.Mtime > 0 && ent.Mtime > 0 && ent.Mtime != src.Mtime {
+		return "", fmt.Sprintf("目标位置 %s 修改时间 (%d) 与已移动源文件 (%d) 不一致，无法确认是否为本轮移动文件，拒绝自动回滚，请人工核对", normExpected, ent.Mtime, src.Mtime)
+	}
+	return normExpected, ""
 }
 
 func ensureTargetDirWithActions(
@@ -2958,6 +3389,9 @@ func (e *Engine) beginInteractiveSession(
 	e.stateMu.Lock()
 	e.running = true
 	e.phase = "organizing"
+	e.detail = ""
+	e.stepCurrent = 0
+	e.stepTotal = 0
 	if rec != nil {
 		e.currentRunID = rec.ID
 	} else {
@@ -2985,6 +3419,9 @@ func (e *Engine) beginInteractiveSession(
 		e.stateMu.Lock()
 		e.running = false
 		e.phase = "idle"
+		e.detail = ""
+		e.stepCurrent = 0
+		e.stepTotal = 0
 		e.currentRunID = 0
 		e.cancelCurrent = nil
 		e.stateMu.Unlock()
@@ -3026,23 +3463,34 @@ func (e *Engine) ApproveReviewItemVersion(ctx context.Context, id int64, dryRun 
 	if err != nil {
 		return nil, err
 	}
+	var runID int64
+	if rec != nil {
+		runID = rec.ID
+	}
+	startTime := time.Now()
 	pacer := e.newPacerWithBackoff(runCtx, cfg, dryRun, func(ops, maxOps int, what string, sleeping bool) {
-		e.updateOps(ops, maxOps)
+		e.updateOpsWithDetail(ops, maxOps, what, sleeping)
+		if sleeping {
+			e.logf("DEBUG", "pacer", runID, "[%d/%d] %s (限速冷却)", ops, maxOps, what)
+		} else {
+			e.logf("DEBUG", "pacer", runID, "[%d/%d] %s", ops, maxOps, what)
+		}
 	})
 	var reserved map[string]struct{}
 	if !dryRun {
 		reserved = e.resolveReservedDirs(runCtx, client, cfg)
 	}
-	var runID int64
-	if rec != nil {
-		runID = rec.ID
-	}
+
+	e.updateStepProgress("organizing", fmt.Sprintf("正在批准待确认条目 #%d", id), 0, 1)
+	e.logf("INFO", "workbench", runID, "开始批准待确认条目 #%d (dry_run=%v, plan_id=%d, backend=%s)", id, dryRun, planID, effectiveBackendName(cfg, client))
 
 	hist, err := e.approveOneWithDeps(runCtx, id, dryRun, cfg, client, pacer, runID, reserved, planID)
 	if err != nil {
 		if isCancelError(runCtx, err) {
+			e.logf("WARN", "workbench", runID, "批准待确认条目 #%d 已中止 (ops=%d, 耗时=%s): %v", id, pacer.Ops(), time.Since(startTime).Round(time.Millisecond), err)
 			finish(pacer, "cancelled", "用户手动中止")
 		} else {
+			e.logf("ERROR", "workbench", runID, "批准待确认条目 #%d 失败 (ops=%d, 耗时=%s): %v", id, pacer.Ops(), time.Since(startTime).Round(time.Millisecond), err)
 			if !dryRun && isStopRunError(err) {
 				e.recordRiskBackoffOutcome(context.Background(), cfg, true)
 			}
@@ -3057,6 +3505,7 @@ func (e *Engine) ApproveReviewItemVersion(ctx context.Context, id int64, dryRun 
 	if !dryRun {
 		e.recordRiskBackoffOutcome(context.Background(), cfg, false)
 	}
+	e.logf("INFO", "workbench", runID, "批准待确认条目 #%d 完成: %s -> %s (ops=%d, 耗时=%s)", id, hist.OriginalName, hist.TargetDir, pacer.Ops(), time.Since(startTime).Round(time.Millisecond))
 	finish(pacer, "completed", "")
 	return hist, nil
 }
@@ -3096,35 +3545,47 @@ func (e *Engine) ApproveReviewBatchVersions(ctx context.Context, ids []int64, dr
 	if err != nil {
 		return 0, len(ids), []string{err.Error()}
 	}
+	var runID int64
+	if rec != nil {
+		runID = rec.ID
+	}
+	startTime := time.Now()
 	pacer := e.newPacerWithBackoff(runCtx, cfg, dryRun, func(ops, maxOps int, what string, sleeping bool) {
-		e.updateOps(ops, maxOps)
+		e.updateOpsWithDetail(ops, maxOps, what, sleeping)
+		if sleeping {
+			e.logf("DEBUG", "pacer", runID, "[%d/%d] %s (限速冷却)", ops, maxOps, what)
+		} else {
+			e.logf("DEBUG", "pacer", runID, "[%d/%d] %s", ops, maxOps, what)
+		}
 	})
 	var reserved map[string]struct{}
 	if !dryRun {
 		reserved = e.resolveReservedDirs(runCtx, client, cfg)
 	}
-	var runID int64
-	if rec != nil {
-		runID = rec.ID
-	}
+
+	e.logf("INFO", "workbench", runID, "开始批量批准待确认条目: 共 %d 项 (dry_run=%v, backend=%s)", len(ids), dryRun, effectiveBackendName(cfg, client))
 
 	hitRisk := false
 	for idx, id := range ids {
 		e.updateRunProgress("organizing", idx, len(ids))
+		e.updateStepProgress("organizing", fmt.Sprintf("正在批准 (%d/%d): #%d", idx+1, len(ids), id), 0, 0)
 		if runCtx.Err() != nil {
 			failed++
 			errs = append(errs, fmt.Sprintf("#%d: 已取消", id))
+			e.logf("WARN", "workbench", runID, "批量批准已中止 (%d/%d): #%d", idx+1, len(ids), id)
 			continue
 		}
 		if planIDs != nil && planIDs[id] <= 0 {
 			failed++
 			errs = append(errs, fmt.Sprintf("#%d: %v", id, ErrNoValidSnapshot))
+			e.logf("WARN", "workbench", runID, "批量批准跳过 #%d: %v", id, ErrNoValidSnapshot)
 			continue
 		}
 		hist, err := e.approveOneWithDeps(runCtx, id, dryRun, cfg, client, pacer, runID, reserved, planIDs[id])
 		if err != nil {
 			failed++
 			errs = append(errs, fmt.Sprintf("#%d: %v", id, err))
+			e.logf("ERROR", "workbench", runID, "批量批准条目 #%d 失败: %v", id, err)
 			var stopErr *storage.StopRunError
 			if errors.As(err, &stopErr) {
 				if !isCancelError(runCtx, err) {
@@ -3169,6 +3630,7 @@ func (e *Engine) ApproveReviewBatchVersions(ctx context.Context, ids []int64, dr
 			errMsg = errs[0]
 		}
 	}
+	e.logf("INFO", "workbench", runID, "批量批准结束: 成功=%d 失败=%d 操作=%d 耗时=%s (status=%s)", approved, failed, pacer.Ops(), time.Since(startTime).Round(time.Millisecond), status)
 	finish(pacer, status, errMsg)
 	return approved, failed, errs
 }
@@ -3314,7 +3776,6 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 
 	entries := make([]sandboxEntry, 0, len(inputs))
 	groupedJavNames := make(map[string][]string)
-	cnMaxOrderByDir := make(map[string]int)
 
 	for _, raw := range inputs {
 		trimmed := strings.TrimSpace(raw)
@@ -3341,9 +3802,6 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 		var si cleaner.SerialInfo
 		if dirPart != "" && !cleaner.IsGenericDirName(dirPart) {
 			si = cleaner.ParseSerialVideoWithOptions(baseName, cfg.Words, cfg.Words.NormalizeSimplified)
-			if si.IsSerial && !si.CustomLabel && si.Order > cnMaxOrderByDir[dirPart] {
-				cnMaxOrderByDir[dirPart] = si.Order
-			}
 		}
 
 		entries = append(entries, sandboxEntry{
@@ -3383,13 +3841,114 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 		tpdbClient = newTPDBClient(cfg)
 	}
 
-	results := make([]SandboxResultItem, 0, len(entries))
-	for _, ent := range entries {
+	// Pre-classify entries and compute deterministic sequential numbering (01.ext, 02.ext...)
+	// for PipelineClean inputs grouped by dirPart.
+	classifications := make([]ClassificationResult, len(entries))
+	cleanDirGroups := make(map[string][]int)
+	cnSeqByIdx := make(map[int]int, len(entries))
+	cnPadByIdx := make(map[int]int, len(entries))
+
+	for i, ent := range entries {
 		classifyName := ent.baseName
 		if ent.dirPart != "" {
 			classifyName = ent.dirPart
 		}
 		clf := ClassifyEntry(ctx, classifyName, []storage.Entry{{Name: ent.baseName}}, mode, "", cfg, nil, false)
+		classifications[i] = clf
+		if clf.Ambiguous || strings.TrimSpace(clf.CategoryID) == "" {
+			continue
+		}
+		cat, ok := cfg.CategoryByID(clf.CategoryID)
+		if !ok {
+			cat = synthesizeFallbackCategory(clf.CategoryID, cfg)
+		}
+		pipeline := strings.ToLower(strings.TrimSpace(cat.Pipeline))
+		isClean := pipeline == config.PipelineClean ||
+			(pipeline == config.PipelineScrape && strings.EqualFold(cat.Scraper, config.ScraperTPDB) && len(cat.ScraperProviders) == 0 && !tpdbReady)
+		if !isClean || filepathExtLower(ent.baseName) == "" {
+			continue
+		}
+		if ent.dirPart != "" {
+			cleanDirGroups[ent.dirPart] = append(cleanDirGroups[ent.dirPart], i)
+		} else {
+			cnSeqByIdx[i] = 1
+			cnPadByIdx[i] = 2
+		}
+	}
+
+	for _, idxs := range cleanDirGroups {
+		var serialIdxs, otherIdxs []int
+		for _, idx := range idxs {
+			if entries[idx].serial.IsSerial {
+				serialIdxs = append(serialIdxs, idx)
+			} else {
+				otherIdxs = append(otherIdxs, idx)
+			}
+		}
+
+		var ordered []int
+		if len(serialIdxs) >= 2 {
+			sort.SliceStable(serialIdxs, func(a, b int) bool {
+				ea, eb := entries[serialIdxs[a]], entries[serialIdxs[b]]
+				if ea.serial.Order != eb.serial.Order {
+					return ea.serial.Order < eb.serial.Order
+				}
+				return ea.baseName < eb.baseName
+			})
+			sort.SliceStable(otherIdxs, func(a, b int) bool {
+				return entries[otherIdxs[a]].baseName < entries[otherIdxs[b]].baseName
+			})
+			ordered = append(ordered, serialIdxs...)
+			ordered = append(ordered, otherIdxs...)
+		} else {
+			groupNames := make([]string, len(idxs))
+			for k, idx := range idxs {
+				groupNames[k] = entries[idx].baseName
+			}
+			partMap := jav.DetectFolderParts(groupNames)
+			if len(partMap) >= 2 {
+				ordered = append([]int(nil), idxs...)
+				sort.SliceStable(ordered, func(a, b int) bool {
+					pa, pb := partMap[entries[ordered[a]].baseName], partMap[entries[ordered[b]].baseName]
+					if (pa > 0) != (pb > 0) {
+						return pa > 0
+					}
+					if pa != pb {
+						return pa < pb
+					}
+					return entries[ordered[a]].baseName < entries[ordered[b]].baseName
+				})
+			} else if len(serialIdxs) > 0 {
+				sort.SliceStable(serialIdxs, func(a, b int) bool {
+					ea, eb := entries[serialIdxs[a]], entries[serialIdxs[b]]
+					if ea.serial.Order != eb.serial.Order {
+						return ea.serial.Order < eb.serial.Order
+					}
+					return ea.baseName < eb.baseName
+				})
+				sort.SliceStable(otherIdxs, func(a, b int) bool {
+					return entries[otherIdxs[a]].baseName < entries[otherIdxs[b]].baseName
+				})
+				ordered = append(ordered, serialIdxs...)
+				ordered = append(ordered, otherIdxs...)
+			} else {
+				ordered = idxs
+			}
+		}
+
+		padWidth := 2
+		if len(ordered) >= 100 {
+			padWidth = 3
+		}
+		for pos, entryIdx := range ordered {
+			cnSeqByIdx[entryIdx] = pos + 1
+			cnPadByIdx[entryIdx] = padWidth
+		}
+	}
+
+	results := make([]SandboxResultItem, 0, len(entries))
+	for entIdx, ent := range entries {
+		clf := classifications[entIdx]
 		if clf.Ambiguous || strings.TrimSpace(clf.CategoryID) == "" {
 			results = append(results, SandboxResultItem{
 				Input:     ent.raw,
@@ -3424,17 +3983,15 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 			targetDir := joinDisplayPath(libDir, cleanTitle)
 			targetFile := ""
 			if ext != "" {
-				if ent.serial.IsSerial {
-					padWidth := 2
-					if cnMaxOrderByDir[ent.dirPart] >= 100 {
-						padWidth = 3
-					}
-					label := cleaner.FormatSerialLabel(ent.serial, padWidth)
-					fileStem := sanitizeCNTitle(cleanTitle+" "+label, maxLen+len([]rune(label))+1)
-					targetFile = fileStem + ext
-				} else {
-					targetFile = cleanTitle + ext
+				seqNum := cnSeqByIdx[entIdx]
+				if seqNum <= 0 {
+					seqNum = 1
 				}
+				padWidth := cnPadByIdx[entIdx]
+				if padWidth < 2 {
+					padWidth = 2
+				}
+				targetFile = fmt.Sprintf("%0*d%s", padWidth, seqNum, ext)
 			}
 			resItem.CleanTitle = cleanTitle
 			resItem.TargetDir = targetDir

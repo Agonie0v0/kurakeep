@@ -94,14 +94,17 @@ func TestCNSerialCollectionIncludesCompanionVideosAndExcludesPromoJunk(t *testin
 			for _, m := range plan.Moves {
 				targetsBySource[m.Source.ID] = m.TargetName
 			}
-			if got := targetsBySource["comp:main"]; got != folderTitle+".mp4" {
-				t.Fatalf("companion target = %q, want %q", got, folderTitle+".mp4")
+			if got := targetsBySource["ser:044.mp4"]; got != "01.mp4" {
+				t.Fatalf("044.mp4 target = %q, want %q", got, "01.mp4")
 			}
-			if got := targetsBySource["ser:044.mp4"]; got != folderTitle+" 44.mp4" {
-				t.Fatalf("044.mp4 target = %q, want %q", got, folderTitle+" 44.mp4")
+			if got := targetsBySource["ser:046.mp4"]; got != "02.mp4" {
+				t.Fatalf("046.mp4 target = %q, want %q", got, "02.mp4")
 			}
-			if got := targetsBySource["ser:055.mp4"]; got != folderTitle+" 55.mp4" {
-				t.Fatalf("055.mp4 target = %q, want %q", got, folderTitle+" 55.mp4")
+			if got := targetsBySource["ser:055.mp4"]; got != "09.mp4" {
+				t.Fatalf("055.mp4 target = %q, want %q", got, "09.mp4")
+			}
+			if got := targetsBySource["comp:main"]; got != "10.mp4" {
+				t.Fatalf("companion target = %q, want %q", got, "10.mp4")
 			}
 
 			junkNames := extractEntryNames(plan.Junk)
@@ -194,19 +197,20 @@ func TestCNSerialCompanionSubtitlesAndGuards(t *testing.T) {
 		for _, m := range plan.Moves {
 			byID[m.Source.ID] = m.TargetName
 		}
-		ft := plan.CleanTitle
-		if byID["c1"] != ft+" 花絮.mp4" {
-			t.Fatalf("c1 target = %q, want %q", byID["c1"], ft+" 花絮.mp4")
+		if byID["s1"] != "01.mp4" || byID["s2"] != "02.mp4" {
+			t.Fatalf("serial targets = (%q, %q), want (01.mp4, 02.mp4)", byID["s1"], byID["s2"])
 		}
-		if byID["c2"] != ft+" 彩蛋.mkv" {
-			t.Fatalf("c2 target = %q, want %q", byID["c2"], ft+" 彩蛋.mkv")
+		if byID["c4"] != "03.mp4" {
+			t.Fatalf("c4 target = %q, want 03.mp4", byID["c4"])
 		}
-		overlapping := []string{byID["c3"], byID["c4"]}
-		slices.Sort(overlapping)
-		wantOverlap := []string{ft + ".mp4", ft + "_2.mp4"}
-		slices.Sort(wantOverlap)
-		if !slices.Equal(overlapping, wantOverlap) {
-			t.Fatalf("overlapping companion targets = %v, want %v", overlapping, wantOverlap)
+		if byID["c2"] != "04.mkv" {
+			t.Fatalf("c2 target = %q, want 04.mkv", byID["c2"])
+		}
+		if byID["c1"] != "05.mp4" {
+			t.Fatalf("c1 target = %q, want 05.mp4", byID["c1"])
+		}
+		if byID["c3"] != "06.mp4" {
+			t.Fatalf("c3 target = %q, want 06.mp4", byID["c3"])
 		}
 	})
 
@@ -428,18 +432,20 @@ func TestCNSerialKeywordFolderManualOverrideAndDuplicateSubtitles(t *testing.T) 
 		for _, m := range plan.Moves {
 			byID[m.Source.ID] = m.TargetName
 		}
-		ft := plan.CleanTitle
-		if byID["c_huaxu"] != ft+" 花絮.mp4" {
-			t.Fatalf("c_huaxu target = %q, want %q", byID["c_huaxu"], ft+" 花絮.mp4")
+		if byID["s1"] != "01.mp4" || byID["s2"] != "02.mp4" {
+			t.Fatalf("serial targets = (%q, %q), want (01.mp4, 02.mp4)", byID["s1"], byID["s2"])
 		}
-		if byID["c_muhou"] != ft+" 幕后.mp4" {
-			t.Fatalf("c_muhou target = %q, want %q", byID["c_muhou"], ft+" 幕后.mp4")
+		if byID["c_sp"] != "03.mkv" {
+			t.Fatalf("c_sp target = %q, want 03.mkv", byID["c_sp"])
 		}
-		if byID["c_sp"] != ft+" SP01.mkv" {
-			t.Fatalf("c_sp target = %q, want %q", byID["c_sp"], ft+" SP01.mkv")
+		if byID["c_muhou"] != "04.mp4" {
+			t.Fatalf("c_muhou target = %q, want 04.mp4", byID["c_muhou"])
 		}
-		if byID["c_exact"] != ft+".mp4" {
-			t.Fatalf("c_exact target = %q, want %q", byID["c_exact"], ft+".mp4")
+		if byID["c_huaxu"] != "05.mp4" {
+			t.Fatalf("c_huaxu target = %q, want 05.mp4", byID["c_huaxu"])
+		}
+		if byID["c_exact"] != "06.mp4" {
+			t.Fatalf("c_exact target = %q, want 06.mp4", byID["c_exact"])
 		}
 	})
 
@@ -461,18 +467,24 @@ func TestCNSerialKeywordFolderManualOverrideAndDuplicateSubtitles(t *testing.T) 
 		if plan.NeedsReview || len(plan.ProtectedFiles) != 0 || len(plan.Moves) != 5 {
 			t.Fatalf("unexpected plan: needsReview=%v moves=%+v protected=%+v", plan.NeedsReview, plan.Moves, plan.ProtectedFiles)
 		}
+		if plan.CleanTitle != "全新精选合集" || plan.TargetDir != "/library/cn/全新精选合集" {
+			t.Fatalf("unexpected override folder: CleanTitle=%q TargetDir=%q", plan.CleanTitle, plan.TargetDir)
+		}
 		byID := make(map[string]string, len(plan.Moves))
 		for _, m := range plan.Moves {
 			byID[m.Source.ID] = m.TargetName
 		}
-		if byID["c_prefixed"] != "全新精选合集 幕后花絮.mp4" {
-			t.Fatalf("c_prefixed target = %q, want %q", byID["c_prefixed"], "全新精选合集 幕后花絮.mp4")
+		if byID["s1"] != "01.mp4" || byID["s2"] != "02.mp4" {
+			t.Fatalf("serial targets = (%q, %q), want (01.mp4, 02.mp4)", byID["s1"], byID["s2"])
 		}
-		if byID["c_exact"] != "全新精选合集.mp4" {
-			t.Fatalf("c_exact target = %q, want %q", byID["c_exact"], "全新精选合集.mp4")
+		if byID["c_exact"] != "03.mp4" {
+			t.Fatalf("c_exact target = %q, want 03.mp4", byID["c_exact"])
 		}
-		if byID["c_short"] != "全新精选合集 花絮.mp4" {
-			t.Fatalf("c_short target = %q, want %q", byID["c_short"], "全新精选合集 花絮.mp4")
+		if byID["c_short"] != "04.mp4" {
+			t.Fatalf("c_short target = %q, want 04.mp4", byID["c_short"])
+		}
+		if byID["c_prefixed"] != "05.mp4" {
+			t.Fatalf("c_prefixed target = %q, want 05.mp4", byID["c_prefixed"])
 		}
 	})
 
@@ -513,13 +525,13 @@ func TestCNSerialKeywordFolderManualOverrideAndDuplicateSubtitles(t *testing.T) 
 				for _, m := range plan.Moves {
 					byID[m.Source.ID] = m.TargetName
 				}
-				if byID["sub1_big"] != plan.CleanTitle+" 01.chs.srt" {
+				if byID["sub1_big"] != "01.chs.srt" {
 					t.Fatalf("expected larger subtitle kept, got %q", byID["sub1_big"])
 				}
 				if _, movedSmall := byID["sub1_small"]; movedSmall {
 					t.Fatalf("smaller duplicate subtitle must not be moved alongside larger one")
 				}
-				if byID["sub2"] != plan.CleanTitle+" 02.zh.srt" {
+				if byID["sub2"] != "02.zh.srt" {
 					t.Fatalf("sub2 target = %q", byID["sub2"])
 				}
 			})
@@ -622,11 +634,11 @@ func TestCNSerialDuplicateSubtitlesMoveDeletesSourceDirCleanly(t *testing.T) {
 		}
 
 		targetDir := filepath.Join(libRoot, "迷人的猫老师 写真合集")
-		gotBig, err := os.ReadFile(filepath.Join(targetDir, "迷人的猫老师 写真合集 01.chs.srt"))
+		gotBig, err := os.ReadFile(filepath.Join(targetDir, "01.chs.srt"))
 		if err != nil || string(gotBig) != string(bigSub) {
 			t.Fatalf("expected larger subtitle moved into target library: got=%q err=%v", gotBig, err)
 		}
-		if _, err := os.Stat(filepath.Join(targetDir, "迷人的猫老师 写真合集 02.zh.srt")); err != nil {
+		if _, err := os.Stat(filepath.Join(targetDir, "02.zh.srt")); err != nil {
 			t.Fatalf("expected ep2 subtitle moved into target library: %v", err)
 		}
 		if _, err := os.Stat(filepath.Join(srcDir, "01.sc.srt")); !os.IsNotExist(err) {
@@ -708,7 +720,7 @@ func TestCNSerialDuplicateSubtitlesMoveDeletesSourceDirCleanly(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(srcDir, "01.sc.srt")); err != nil {
 			t.Fatalf("copy mode must preserve 01.sc.srt in source dir, err=%v", err)
 		}
-		if _, err := os.Stat(filepath.Join(libRoot, "迷人的猫老师 写真合集", "迷人的猫老师 写真合集 01.chs.srt")); err != nil {
+		if _, err := os.Stat(filepath.Join(libRoot, "迷人的猫老师 写真合集", "01.chs.srt")); err != nil {
 			t.Fatalf("copy mode must copy larger subtitle to target library, err=%v", err)
 		}
 	})

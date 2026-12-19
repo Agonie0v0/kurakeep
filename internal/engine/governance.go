@@ -1428,37 +1428,59 @@ func (e *Engine) deliverCNMetadataNFODetailed(
 	client storage.Client,
 	pacer *storage.Pacer,
 ) ([]string, []byte, error) {
+	return e.deliverCNNamedNFODetailed(ctx, runID, cfg, hist, "movie.nfo", originalName, "", cleanTitle, relDir, targetDirID, hasPoster, "", hasFanart, client, pacer)
+}
+
+func (e *Engine) deliverCNNamedNFODetailed(
+	ctx context.Context,
+	runID int64,
+	cfg config.AppConfig,
+	hist *db.HistoryItem,
+	fileName string,
+	originalName string,
+	fallbackDateSource string,
+	title string,
+	relDir string,
+	targetDirID string,
+	hasPoster bool,
+	thumbFile string,
+	hasFanart bool,
+	client storage.Client,
+	pacer *storage.Pacer,
+) ([]string, []byte, error) {
 	if e.coverSvc == nil || hist == nil {
 		return nil, nil, nil
 	}
+	nfoFileName := strings.TrimSpace(fileName)
+	if nfoFileName == "" {
+		nfoFileName = "movie.nfo"
+	}
 	premiered, _ := cleaner.ExtractDate(originalName)
-	nfoBytes, err := cover.RenderCNNFO(cover.CNMovieNFO{
-		Title:         cleanTitle,
+	if premiered == "" && fallbackDateSource != "" {
+		premiered, _ = cleaner.ExtractDate(fallbackDateSource)
+	}
+	meta := cover.CNMovieNFO{
+		Title:         title,
 		OriginalTitle: originalName,
 		Premiered:     premiered,
 		DateAdded:     e.nowFn().Format("2006-01-02"),
 		HasPoster:     hasPoster,
 		HasFanart:     hasFanart,
-	})
+	}
+	if hasPoster && strings.TrimSpace(thumbFile) != "" {
+		meta.ThumbFile = thumbFile
+	}
+	nfoBytes, err := cover.RenderCNNFO(meta)
 	if err != nil {
-		e.logf("WARN", "nfo", runID, "生成国产 movie.nfo 失败 (%s): %v", relDir, err)
+		e.logf("WARN", "nfo", runID, "生成国产 %s 失败 (%s): %v", nfoFileName, relDir, err)
 		return nil, nil, nil
 	}
-	delivered, warns, fatalErr := e.coverSvc.DeliverNFOWithError(ctx, effectiveCoverConfigForLocalStrm(cfg), relDir, targetDirID, nfoBytes, client, pacer)
+	delivered, warns, fatalErr := e.coverSvc.DeliverNamedNFOWithError(ctx, effectiveCoverConfigForLocalStrm(cfg), relDir, targetDirID, nfoFileName, nfoBytes, client, pacer)
 	for _, w := range warns {
-		e.logf("WARN", "nfo", runID, "写入 movie.nfo 警告 (%s): %s", relDir, w)
+		e.logf("WARN", "nfo", runID, "写入 %s 警告 (%s): %s", nfoFileName, relDir, w)
 	}
 	if len(delivered) > 0 {
-		hasNFO := false
-		for _, kf := range hist.KeptFiles {
-			if strings.EqualFold(kf, "movie.nfo") {
-				hasNFO = true
-				break
-			}
-		}
-		if !hasNFO {
-			hist.KeptFiles = append(hist.KeptFiles, "movie.nfo")
-		}
+		hist.KeptFiles, _ = appendKeptFileIfMissing(hist.KeptFiles, nfoFileName)
 	}
 	return delivered, nfoBytes, fatalErr
 }

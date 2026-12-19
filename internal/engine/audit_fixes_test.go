@@ -1219,8 +1219,8 @@ func TestAudit_DeepNestedFolderDoesNotBlockSubsequentItems(t *testing.T) {
 	if !ms.exists(deepRoot) {
 		t.Fatalf("deep folder held in review must remain untouched in inbox")
 	}
-	if !ms.exists("/library/cn/正常后续国产片/正常后续国产片.mp4") {
-		t.Fatalf("subsequent normal item must be organized to /library/cn/正常后续国产片/正常后续国产片.mp4")
+	if !ms.exists("/library/cn/正常后续国产片/01.mp4") {
+		t.Fatalf("subsequent normal item must be organized to /library/cn/正常后续国产片/01.mp4")
 	}
 }
 
