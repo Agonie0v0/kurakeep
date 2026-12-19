@@ -345,39 +345,41 @@ export function categorizeReviewFiles(item: ReviewItem): CategorizedReviewFiles 
     else attachments.push(name);
   }
 
-  const deletedSet = new Set(norm.deletedFiles.map((n) => n.toLowerCase()));
-  const attachmentSet = new Set(attachments.map((n) => n.toLowerCase()));
+  let protectedFiles: Array<{ name: string; size?: number }>;
+  if (norm.hasExactProtectedFiles) {
+    protectedFiles = norm.protectedFiles.map((f) => ({ name: f.name, size: f.size }));
+  } else if (norm.previewFiles.length > 0) {
+    const deletedSet = new Set(norm.deletedFiles.map((n) => n.toLowerCase()));
+    const attachmentSet = new Set(attachments.map((n) => n.toLowerCase()));
 
-  // Source files in norm.files that are neither deleted junk nor matched kept videos/subtitles/attachments
-  const nonDeleted = norm.files.filter(
-    (f) => !f.is_dir && f.name && !deletedSet.has(f.name.toLowerCase()),
-  );
-  const srcVideos = nonDeleted
-    .filter((f) => VIDEO_EXTS.has(fileExtLower(f.name)))
-    .sort((a, b) => (b.size ?? 0) - (a.size ?? 0));
-  const srcSubs = nonDeleted
-    .filter((f) => SUBTITLE_EXTS.has(fileExtLower(f.name)))
-    .sort((a, b) => (b.size ?? 0) - (a.size ?? 0));
+    // Legacy fallback when no plan snapshot / protected_files_json is present
+    const nonDeleted = norm.files.filter(
+      (f) => !f.is_dir && f.name && !deletedSet.has(f.name.toLowerCase()),
+    );
+    const srcVideos = nonDeleted
+      .filter((f) => VIDEO_EXTS.has(fileExtLower(f.name)))
+      .sort((a, b) => (b.size ?? 0) - (a.size ?? 0));
+    const srcSubs = nonDeleted
+      .filter((f) => SUBTITLE_EXTS.has(fileExtLower(f.name)))
+      .sort((a, b) => (b.size ?? 0) - (a.size ?? 0));
 
-  const keptSourceNames = new Set<string>();
-  const videoTake = norm.previewFiles.length > 0 ? videos.length : srcVideos.length;
-  for (let i = 0; i < Math.min(videoTake, srcVideos.length); i++) {
-    keptSourceNames.add(srcVideos[i]!.name.toLowerCase());
+    const keptSourceNames = new Set<string>();
+    for (let i = 0; i < Math.min(videos.length, srcVideos.length); i++) {
+      keptSourceNames.add(srcVideos[i]!.name.toLowerCase());
+    }
+    for (let i = 0; i < Math.min(subtitles.length, srcSubs.length); i++) {
+      keptSourceNames.add(srcSubs[i]!.name.toLowerCase());
+    }
+
+    protectedFiles = nonDeleted
+      .filter((f) => {
+        const lower = f.name.toLowerCase();
+        return !keptSourceNames.has(lower) && !attachmentSet.has(lower);
+      })
+      .map((f) => ({ name: f.name, size: f.size }));
+  } else {
+    protectedFiles = [];
   }
-  const subTake = norm.previewFiles.length > 0 ? subtitles.length : srcSubs.length;
-  for (let i = 0; i < Math.min(subTake, srcSubs.length); i++) {
-    keptSourceNames.add(srcSubs[i]!.name.toLowerCase());
-  }
-
-  const protectedFiles =
-    norm.previewFiles.length === 0
-      ? []
-      : nonDeleted
-          .filter((f) => {
-            const lower = f.name.toLowerCase();
-            return !keptSourceNames.has(lower) && !attachmentSet.has(lower);
-          })
-          .map((f) => ({ name: f.name, size: f.size }));
 
   return {
     videos,

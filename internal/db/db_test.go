@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -1742,5 +1743,163 @@ func TestReplaceFromFileCanceledContextNeverClosesDB(t *testing.T) {
 	val, ok, err := database.GetKV(ctx, "k")
 	if err != nil || !ok || val != "after" {
 		t.Fatalf("active DB unusable or corrupted after canceled ReplaceFromFile: (%q, %v, %v)", val, ok, err)
+	}
+}
+
+func TestReviewItemProtectedFilesJSONHydration(t *testing.T) {
+	database := openTestDB(t)
+	ctx := context.Background()
+
+	// 1. Legacy review item without plan_id: ProtectedFilesJSON stays "" and is omitted from JSON.
+	legacy := &ReviewItem{
+		SourceKey:  "cd2:mixed:/inbox/legacy",
+		SourceDir:  "/inbox",
+		SourceID:   "/inbox/legacy",
+		SourceName: "legacy",
+		IsDir:      true,
+		RouteHint:  "mixed",
+		Status:     "pending",
+	}
+	if err := database.UpsertReviewItem(ctx, legacy); err != nil {
+		t.Fatalf("UpsertReviewItem(legacy): %v", err)
+	}
+	gotLegacy, err := database.GetReviewItem(ctx, legacy.ID)
+	if err != nil {
+		t.Fatalf("GetReviewItem(legacy): %v", err)
+	}
+	if gotLegacy.ProtectedFilesJSON != "" {
+		t.Fatalf("legacy ProtectedFilesJSON = %q, want empty", gotLegacy.ProtectedFilesJSON)
+	}
+	rawLegacy, err := json.Marshal(gotLegacy)
+	if err != nil {
+		t.Fatalf("json.Marshal(legacy): %v", err)
+	}
+	if strings.Contains(string(rawLegacy), "protected_files_json") {
+		t.Fatalf("expected protected_files_json omitted when empty, got %s", rawLegacy)
+	}
+
+	// 2. Plan snapshot exists with 0 protected files (key omitted in plan_json): returns explicit "[]".
+	cleanItem := &ReviewItem{
+		SourceKey:  "cd2:cn:/inbox/clean",
+		SourceDir:  "/inbox",
+		SourceID:   "/inbox/clean",
+		SourceName: "clean",
+		IsDir:      true,
+		RouteHint:  "cn",
+		Status:     "pending",
+	}
+	if err := database.UpsertReviewItem(ctx, cleanItem); err != nil {
+		t.Fatalf("UpsertReviewItem(clean): %v", err)
+	}
+	cleanPlan := &OrganizePlanRecord{
+		ReviewID:     cleanItem.ID,
+		SourceKey:    cleanItem.SourceKey,
+		CategoryID:   "cn",
+		OrganizeMode: "move",
+		Status:       "planned",
+		PlanJSON:     `{"backend":"cd2","source_id":"/inbox/clean","moves":[{"source":{"id":"v1","name":"01.mp4","is_dir":false,"size":100,"mtime":1},"target_name":"clean 01.mp4"}]}`,
+	}
+	if err := database.SaveOrganizePlan(ctx, cleanPlan); err != nil {
+		t.Fatalf("SaveOrganizePlan(clean): %v", err)
+	}
+	gotClean, err := database.GetReviewItem(ctx, cleanItem.ID)
+	if err != nil {
+		t.Fatalf("GetReviewItem(clean): %v", err)
+	}
+	if gotClean.ProtectedFilesJSON != "[]" {
+		t.Fatalf("clean ProtectedFilesJSON = %q, want %q", gotClean.ProtectedFilesJSON, "[]")
+	}
+	rawClean, err := json.Marshal(gotClean)
+	if err != nil {
+		t.Fatalf("json.Marshal(clean): %v", err)
+	}
+	if !strings.Contains(string(rawClean), `"protected_files_json":"[]"`) {
+		t.Fatalf("expected explicit [] in JSON for clean snapshot, got %s", rawClean)
+	}
+
+	// 3. Plan snapshot exists with non-empty protected_files: returns exact entries across all query paths.
+	protItem := &ReviewItem{
+		SourceKey:  "cd2:cn:/inbox/protected",
+		SourceDir:  "/inbox",
+		SourceID:   "/inbox/protected",
+		SourceName: "protected",
+		IsDir:      true,
+		RouteHint:  "cn",
+		Status:     "pending",
+	}
+	if err := database.UpsertReviewItem(ctx, protItem); err != nil {
+		t.Fatalf("UpsertReviewItem(protected): %v", err)
+	}
+	protPlan := &OrganizePlanRecord{
+		ReviewID:     protItem.ID,
+		SourceKey:    protItem.SourceKey,
+		CategoryID:   "cn",
+		OrganizeMode: "move",
+		Status:       "draft",
+		PlanJSON:     `{"backend":"cd2","source_id":"/inbox/protected","protected_files":[{"id":"p1","name":"489155.com@companion.mp4","is_dir":false,"size":794000000,"mtime":1700000000}]}`,
+	}
+	if err := database.SaveOrganizePlan(ctx, protPlan); err != nil {
+		t.Fatalf("SaveOrganizePlan(protected): %v", err)
+	}
+
+	checkProtected := func(label string, item *ReviewItem) {
+		t.Helper()
+		var parsed []struct {
+			ID    string `json:"id"`
+			Name  string `json:"name"`
+			IsDir bool   `json:"is_dir"`
+			Size  int64  `json:"size"`
+			Mtime int64  `json:"mtime"`
+		}
+		if err := json.Unmarshal([]byte(item.ProtectedFilesJSON), &parsed); err != nil {
+			t.Fatalf("%s: unmarshal ProtectedFilesJSON (%q) err = %v", label, item.ProtectedFilesJSON, err)
+		}
+		if len(parsed) != 1 || parsed[0].ID != "p1" || parsed[0].Name != "489155.com@companion.mp4" || parsed[0].Size != 794000000 || parsed[0].Mtime != 1700000000 || parsed[0].IsDir {
+			t.Fatalf("%s: unexpected parsed protected_files = %+v", label, parsed)
+		}
+	}
+
+	byID, err := database.GetReviewItem(ctx, protItem.ID)
+	if err != nil {
+		t.Fatalf("GetReviewItem(protected): %v", err)
+	}
+	checkProtected("GetReviewItem", byID)
+
+	byKey, err := database.GetReviewItemBySourceKey(ctx, protItem.SourceKey)
+	if err != nil {
+		t.Fatalf("GetReviewItemBySourceKey(protected): %v", err)
+	}
+	checkProtected("GetReviewItemBySourceKey", byKey)
+
+	bySource, err := database.FindPendingReviewBySource(ctx, "cd2", protItem.SourceKey, protItem.SourceID)
+	if err != nil || bySource == nil {
+		t.Fatalf("FindPendingReviewBySource(protected): item=%v err=%v", bySource, err)
+	}
+	checkProtected("FindPendingReviewBySource", bySource)
+
+	listed, err := database.ListReviewItems(ctx, "pending")
+	if err != nil {
+		t.Fatalf("ListReviewItems(pending): %v", err)
+	}
+	foundProt, foundClean, foundLegacy := false, false, false
+	for i := range listed {
+		switch listed[i].ID {
+		case protItem.ID:
+			checkProtected("ListReviewItems(protected)", &listed[i])
+			foundProt = true
+		case cleanItem.ID:
+			if listed[i].ProtectedFilesJSON != "[]" {
+				t.Fatalf("ListReviewItems(clean) ProtectedFilesJSON = %q, want []", listed[i].ProtectedFilesJSON)
+			}
+			foundClean = true
+		case legacy.ID:
+			if listed[i].ProtectedFilesJSON != "" {
+				t.Fatalf("ListReviewItems(legacy) ProtectedFilesJSON = %q, want empty", listed[i].ProtectedFilesJSON)
+			}
+			foundLegacy = true
+		}
+	}
+	if !foundProt || !foundClean || !foundLegacy {
+		t.Fatalf("missing items in ListReviewItems: prot=%v clean=%v legacy=%v", foundProt, foundClean, foundLegacy)
 	}
 }

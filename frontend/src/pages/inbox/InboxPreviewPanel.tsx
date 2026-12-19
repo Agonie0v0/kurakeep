@@ -196,6 +196,16 @@ export function InboxPreviewPanel({
   const targetFiles = hasOrganizePlan
     ? norm.previewFiles
     : norm.files.map((f) => f.name);
+  const protectedHint = '受保护文件将原样保留在源目录，不会被移动或删除，以防误删';
+  const protectedSummaryTitle =
+    filesMeta.protectedFiles.length > 0
+      ? [
+          `${protectedHint}：`,
+          ...filesMeta.protectedFiles.map(
+            (f) => `${f.name}${f.size && f.size > 0 ? ` (${formatBytes(f.size)})` : ''}`,
+          ),
+        ].join('\n')
+      : '';
   const conf = computeReviewConfidence(review);
 
   const selectedProviders = draft.providers ?? [];
@@ -836,7 +846,7 @@ export function InboxPreviewPanel({
             {filesMeta.protectedFiles.length > 0 ? (
               <span
                 className="u-inline-flex u-items-center u-gap-1 u-warn"
-                title={filesMeta.protectedFiles.map((f) => f.name).join('\n')}
+                title={protectedSummaryTitle}
               >
                 <ShieldAlert size={14} aria-hidden="true" />
                 受保护文件 {filesMeta.protectedFiles.length} 项
@@ -898,13 +908,21 @@ export function InboxPreviewPanel({
 
             {filesMeta.protectedFiles.length > 0 ? (
               <div className="stitch-file-bucket">
-                <span className="t-label u-warn">
+                <span className="t-label u-warn" title={protectedHint}>
                   受保护未知文件 ({filesMeta.protectedFiles.length})
                 </span>
+                <span className="t-meta">{protectedHint}</span>
                 <ul className="stitch-file-list">
-                  {filesMeta.protectedFiles.map((f) => (
-                    <li key={`p-${f.name}`} title={`${f.name}${f.size ? ` (${formatBytes(f.size)})` : ''}`}>
-                      [保护] {f.name}
+                  {filesMeta.protectedFiles.map((f, idx) => (
+                    <li
+                      key={`p-${f.name}-${idx}`}
+                      className="u-flex u-items-center u-gap-1 u-min-w-0"
+                      title={`${f.name}${f.size && f.size > 0 ? ` (${formatBytes(f.size)})` : ''} — ${protectedHint}`}
+                    >
+                      <span className="trunc">[保护] {f.name}</span>
+                      {f.size && f.size > 0 ? (
+                        <span className="u-shrink-0 u-muted">· {formatBytes(f.size)}</span>
+                      ) : null}
                     </li>
                   ))}
                 </ul>

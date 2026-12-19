@@ -852,3 +852,123 @@ func TestExplorerSpaceCacheAcrossSubdirsAndForce(t *testing.T) {
 	}
 	mock.mu.Unlock()
 }
+
+func TestExplorerJunkDetectionForSmallPromoVideos(t *testing.T) {
+	const mb = int64(1024 * 1024)
+
+	t.Run("cd2_list_and_search", func(t *testing.T) {
+		mock := newAPIMockExplorerStorage(config.BackendCD2)
+		dir := "/115/inbox/pack"
+		files := []storage.CloudFileInfo{
+			{ID: dir + "/promo1.mp4", FullPath: dir + "/promo1.mp4", Name: "台湾uu美少女直播 20年信誉保证服务全球.mp4", Size: 13 * mb},
+			{ID: dir + "/promo2.mp4", FullPath: dir + "/promo2.mp4", Name: "社 區 最 新 情 報.mp4", Size: 14 * mb},
+			{ID: dir + "/promo_exact.mp4", FullPath: dir + "/promo_exact.mp4", Name: "台湾uu美少女直播 20年信誉保证服务全球_50mb.mp4", Size: 50 * mb},
+			{ID: dir + "/promo_big.mp4", FullPath: dir + "/promo_big.mp4", Name: "台湾uu美少女直播 20年信誉保证服务全球_big.mp4", Size: 60 * mb},
+			{ID: dir + "/normal_small.mp4", FullPath: dir + "/normal_small.mp4", Name: "花絮.mp4", Size: 10 * mb},
+			{ID: dir + "/normal_big.mp4", FullPath: dir + "/normal_big.mp4", Name: "044.mp4", Size: 596 * mb},
+			{ID: dir + "/ad.txt", FullPath: dir + "/ad.txt", Name: "最 新 位 址 獲 取.txt", Size: 136},
+		}
+		mock.subFilesByDir[dir] = files
+		mock.searchResults = files
+
+		env := setupExplorerTestEnv(t, mock)
+		env.login(t, "secret")
+		configureStorage(t, env, map[string]any{
+			"backend":     config.BackendCD2,
+			"cd2_address": "127.0.0.1:19798",
+			"cd2_token":   "tok",
+			"engine": map[string]any{
+				"min_video_mb": 50,
+			},
+		})
+
+		assertItems := func(t *testing.T, raw []byte) {
+			t.Helper()
+			items := decodeMap(t, raw)["items"].([]any)
+			byName := make(map[string]map[string]any, len(items))
+			for _, it := range items {
+				m := it.(map[string]any)
+				byName[m["name"].(string)] = m
+			}
+			for _, tc := range []struct {
+				name     string
+				wantJunk bool
+				wantKind string
+			}{
+				{"台湾uu美少女直播 20年信誉保证服务全球.mp4", true, "junk"},
+				{"社 區 最 新 情 報.mp4", true, "junk"},
+				{"台湾uu美少女直播 20年信誉保证服务全球_50mb.mp4", false, "video"},
+				{"台湾uu美少女直播 20年信誉保证服务全球_big.mp4", false, "video"},
+				{"花絮.mp4", false, "video"},
+				{"044.mp4", false, "video"},
+				{"最 新 位 址 獲 取.txt", true, "junk"},
+			} {
+				got, ok := byName[tc.name]
+				if !ok {
+					t.Fatalf("missing item %q in response", tc.name)
+				}
+				if got["is_junk"] != tc.wantJunk || got["kind"] != tc.wantKind {
+					t.Errorf("%q: got is_junk=%v kind=%v, want is_junk=%v kind=%q", tc.name, got["is_junk"], got["kind"], tc.wantJunk, tc.wantKind)
+				}
+			}
+		}
+
+		resp, raw := env.doJSON(t, http.MethodGet, "/api/explorer/list?ref="+url.QueryEscape(dir), nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("list status=%d body=%s", resp.StatusCode, raw)
+		}
+		assertItems(t, raw)
+
+		resp, raw = env.doJSON(t, http.MethodGet, "/api/explorer/search?ref="+url.QueryEscape(dir)+"&q=mp4", nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("search status=%d body=%s", resp.StatusCode, raw)
+		}
+		assertItems(t, raw)
+	})
+
+	t.Run("115_listdir_and_zero_min_video_mb_guard", func(t *testing.T) {
+		mock115 := &apiMock115ExplorerStorage{
+			apiMockStorage: newAPIMockStorage(),
+			dirItems: map[string][]storage.Entry{
+				"100": {
+					{ID: "1", Name: "社 區 最 新 情 報.mp4", Size: 14 * mb},
+					{ID: "2", Name: "clip.mp4", Size: 14 * mb},
+				},
+			},
+		}
+		env := setupExplorerTestEnv(t, mock115)
+		env.login(t, "secret")
+		configureStorage(t, env, map[string]any{
+			"backend":     config.Backend115,
+			"cookies_115": "UID=1_A1_1; CID=c; SEID=s",
+			"engine": map[string]any{
+				"min_video_mb": 50,
+			},
+		})
+
+		resp, raw := env.doJSON(t, http.MethodGet, "/api/explorer/list?ref=100", nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("115 list status=%d body=%s", resp.StatusCode, raw)
+		}
+		items := decodeMap(t, raw)["items"].([]any)
+		for _, it := range items {
+			m := it.(map[string]any)
+			switch m["name"].(string) {
+			case "社 區 最 新 情 報.mp4":
+				if m["is_junk"] != true || m["kind"] != "junk" {
+					t.Fatalf("expected 115 small promo video as junk, got %+v", m)
+				}
+			case "clip.mp4":
+				if m["is_junk"] != false || m["kind"] != "video" {
+					t.Fatalf("expected 115 small normal video as video, got %+v", m)
+				}
+			}
+		}
+
+		// Unit check: minVideoBytes == 0 never marks any video as junk.
+		item := classifyEntry(storage.Entry{ID: "1", Name: "社 區 最 新 情 報.mp4", Size: 14 * mb}, config.DefaultWords(), 0)
+		if item.IsJunk || item.Kind != "video" {
+			t.Fatalf("minVideoBytes=0 must never mark video as junk, got %+v", item)
+		}
+	})
+}

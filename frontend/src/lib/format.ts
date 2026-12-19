@@ -1,6 +1,7 @@
 import type {
   FieldTrace,
   InboxEntry,
+  InboxFileItem,
   InboxTargetItem,
   Movie,
   ProviderTrace,
@@ -107,12 +108,55 @@ export function safeParseJsonArray<T = string>(
   return [];
 }
 
+function toInboxFileItem(raw: unknown): InboxFileItem | null {
+  if (typeof raw === 'string') {
+    const name = raw.trim();
+    return name ? { name } : null;
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    const name = typeof obj.name === 'string' ? obj.name : '';
+    if (!name) return null;
+    return {
+      id: typeof obj.id === 'string' ? obj.id : undefined,
+      name,
+      is_dir: typeof obj.is_dir === 'boolean' ? obj.is_dir : undefined,
+      size: typeof obj.size === 'number' && Number.isFinite(obj.size) ? obj.size : undefined,
+      mtime: typeof obj.mtime === 'number' && Number.isFinite(obj.mtime) ? obj.mtime : undefined,
+    };
+  }
+  return null;
+}
+
+function parseProtectedFilesJson(raw: string | undefined | null): {
+  protectedFiles: InboxFileItem[];
+  hasExactProtectedFiles: boolean;
+} {
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    return { protectedFiles: [], hasExactProtectedFiles: false };
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return { protectedFiles: [], hasExactProtectedFiles: false };
+    }
+    const protectedFiles = parsed
+      .map(toInboxFileItem)
+      .filter((f): f is InboxFileItem => f !== null);
+    return { protectedFiles, hasExactProtectedFiles: true };
+  } catch {
+    return { protectedFiles: [], hasExactProtectedFiles: false };
+  }
+}
+
 export interface NormalizedReviewData {
   effectiveType: string;
   effectiveNumber: string;
-  files: Array<{ name: string; size?: number; is_dir?: boolean }>;
+  files: InboxFileItem[];
   previewFiles: string[];
   deletedFiles: string[];
+  protectedFiles: InboxFileItem[];
+  hasExactProtectedFiles: boolean;
   movie: Movie | null;
   candidates: SearchCandidate[];
   fieldTraces: FieldTrace[];
@@ -131,17 +175,26 @@ export function normalizeReviewItem(item: ReviewItem): NormalizedReviewData {
     .toLowerCase();
   const effectiveNumber = (item.manual_number || item.detected_number || '').trim();
 
-  const rawFiles = item.files ?? safeParseJsonArray(item.files_json);
-  const files = rawFiles.map((f) =>
+  const rawFiles = item.files ?? safeParseJsonArray<string | InboxFileItem>(item.files_json);
+  const files: InboxFileItem[] = rawFiles.map((f) =>
     typeof f === 'string'
       ? { name: f }
-      : { name: f.name || '', size: f.size, is_dir: f.is_dir },
+      : {
+          id: f.id,
+          name: f.name || '',
+          size: f.size,
+          is_dir: f.is_dir,
+          mtime: f.mtime,
+        },
   );
 
   const previewFiles =
     item.preview_files ?? safeParseJsonArray<string>(item.preview_files_json);
   const deletedFiles =
     item.deleted_files ?? safeParseJsonArray<string>(item.deleted_files_json);
+  const { protectedFiles, hasExactProtectedFiles } = parseProtectedFilesJson(
+    item.protected_files_json,
+  );
 
   let scraped: ScrapeResultPayload | null = item.scraped ?? null;
   if (!scraped && typeof item.scraped_json === 'string' && item.scraped_json.trim() !== '') {
@@ -203,6 +256,8 @@ export function normalizeReviewItem(item: ReviewItem): NormalizedReviewData {
     files,
     previewFiles,
     deletedFiles,
+    protectedFiles,
+    hasExactProtectedFiles,
     movie,
     candidates,
     fieldTraces,

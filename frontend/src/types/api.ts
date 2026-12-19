@@ -447,6 +447,14 @@ export interface ScrapeResultPayload {
   release_date?: string;
 }
 
+export interface InboxFileItem {
+  id?: string;
+  name: string;
+  is_dir?: boolean;
+  size?: number;
+  mtime?: number;
+}
+
 export interface ReviewItem {
   id: number;
   plan_id: number;
@@ -458,7 +466,7 @@ export interface ReviewItem {
   source_name: string;
   is_dir: boolean | number;
   route_hint: string;
-  files?: Array<string | { id?: string; name: string; size?: number; is_dir?: boolean }>;
+  files?: Array<string | InboxFileItem>;
   files_json?: string;
   detected_type: string;
   detected_number: string;
@@ -478,6 +486,7 @@ export interface ReviewItem {
   preview_files_json?: string;
   deleted_files?: string[];
   deleted_files_json?: string;
+  protected_files_json?: string;
   created_at: number | string;
   updated_at: number | string;
 }

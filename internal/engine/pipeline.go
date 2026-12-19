@@ -421,7 +421,9 @@ var promotionalAdKeywords = []string{
 	"sehuatang", "98tang", "色花堂", "草榴", "桃花族",
 }
 
-func isPromotionalAdName(name string) bool {
+// IsPromotionalAdName reports whether name matches known promotional/ad file keywords
+// (ignoring whitespace, case, and full-width/half-width variants).
+func IsPromotionalAdName(name string) bool {
 	ext := filepathExtLower(name)
 	stem := strings.TrimSuffix(name, ext)
 	normalized := strings.ToLower(norm.NFKC.String(stem))
@@ -461,9 +463,9 @@ func isKnownJunkFile(f storage.Entry, minBytes int64) bool {
 	case ".url", ".html", ".htm", ".mht", ".torrent", ".lnk", ".chm", ".apk":
 		return true
 	case ".txt":
-		return isPromotionalAdName(f.Name)
+		return IsPromotionalAdName(f.Name)
 	}
-	if minBytes > 0 && cleaner.IsVideo(f.Name) && f.Size < minBytes && isPromotionalAdName(f.Name) {
+	if minBytes > 0 && cleaner.IsVideo(f.Name) && f.Size < minBytes && IsPromotionalAdName(f.Name) {
 		return true
 	}
 	return false
@@ -985,10 +987,13 @@ func buildCleanPlan(
 			info  cleaner.SerialInfo
 		}
 		serialMatches := make([]serialMatch, 0, len(qualifyingVideos))
+		companions := make([]storage.Entry, 0, len(qualifyingVideos))
 		for _, v := range qualifyingVideos {
 			si := cleaner.ParseSerialVideoWithOptions(v.Name, cfg.Words, cfg.Words.NormalizeSimplified)
 			if si.IsSerial {
 				serialMatches = append(serialMatches, serialMatch{entry: v, info: si})
+			} else {
+				companions = append(companions, v)
 			}
 		}
 
@@ -1029,9 +1034,9 @@ func buildCleanPlan(
 				plan.RelDir = folderTitle
 				plan.TargetDir = joinDisplayPath(libDir, plan.RelDir)
 
-				usedNames := make(map[string]struct{}, len(serialMatches))
-				keptIDs := make(map[string]struct{}, len(serialMatches))
-				plan.Moves = make([]fileMovePlan, 0, len(serialMatches))
+				usedNames := make(map[string]struct{}, len(qualifyingVideos))
+				keptIDs := make(map[string]struct{}, len(qualifyingVideos))
+				plan.Moves = make([]fileMovePlan, 0, len(qualifyingVideos))
 
 				for _, sm := range serialMatches {
 					label := cleaner.FormatSerialLabel(sm.info, padWidth)
@@ -1053,6 +1058,51 @@ func buildCleanPlan(
 				if minBytes < 0 {
 					minBytes = 0
 				}
+
+				// Include companion titled/subtitled qualifying videos in the same serial collection.
+				if len(companions) > 0 {
+					sort.SliceStable(companions, func(i, j int) bool {
+						return companions[i].Name < companions[j].Name
+					})
+					normFolder := normalizeCompactFold(folderTitle)
+					for _, v := range companions {
+						if v.Size < minBytes || IsPromotionalAdName(v.Name) {
+							continue
+						}
+						ext := filepathExtLower(v.Name)
+						rawStem := strings.TrimSpace(v.Name)
+						if ext != "" && len(rawStem) > len(ext) && strings.EqualFold(rawStem[len(rawStem)-len(ext):], ext) {
+							rawStem = rawStem[:len(rawStem)-len(ext)]
+						}
+						cleanedStem := sanitizeCNTitle(
+							cleanCNTitleWithAliases(rawStem, maxLen, cfg.Words, opts.Aliases, opts.TrackAliasHits, opts.IncrementHit),
+							maxLen,
+						)
+						normStem := normalizeCompactFold(cleanedStem)
+
+						var targetBase string
+						if cleanedStem == "" || normStem == "" || normStem == normFolder ||
+							strings.Contains(normFolder, normStem) || strings.Contains(normStem, normFolder) {
+							targetBase = folderTitle
+						} else {
+							targetBase = sanitizeCNTitle(folderTitle+" "+cleanedStem, maxLen+24)
+							if targetBase == "" {
+								targetBase = cleanedStem
+							}
+							if targetBase == "" {
+								targetBase = folderTitle
+							}
+						}
+						targetFile := deduplicateFileName(targetBase+ext, usedNames)
+						usedNames[strings.ToLower(targetFile)] = struct{}{}
+						keptIDs[v.ID] = struct{}{}
+						plan.Moves = append(plan.Moves, fileMovePlan{
+							Source:     v,
+							TargetName: targetFile,
+						})
+					}
+				}
+
 				classifyNonKeptFiles(plan, files, keptIDs, minBytes, cfg.Engine.ProtectUnknownFiles, opts.Article != nil, false)
 				if len(plan.Moves) > 0 {
 					plan.FileSize = plan.Moves[0].Source.Size
@@ -1439,6 +1489,18 @@ func collectUniqueNames(names ...string) []string {
 		out = append(out, t)
 	}
 	return out
+}
+
+func normalizeCompactFold(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range norm.NFKC.String(s) {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		b.WriteRune(unicode.ToLower(r))
+	}
+	return b.String()
 }
 
 func sanitizeCNTitle(s string, maxLen int) string {

@@ -2647,7 +2647,7 @@ func (e *Engine) RescrapeReviewItemDetailed(
 			ManualType:       targetType,
 			ManualTitle:      sanitizedManual,
 			JavSuffix:        "",
-			Reason:           "",
+			Reason:           strings.TrimSpace(plan.Reason),
 			ScrapedJSON:      "{}",
 			PreviewTargetDir: plan.TargetDir,
 			PreviewFilesJSON: marshalMoveTargets(plan.Moves),
@@ -3711,22 +3711,23 @@ func buildReviewItemFromPlan(
 		deleted = marshalEntryNames(plan.Junk)
 	}
 	return &db.ReviewItem{
-		SourceKey:        fmt.Sprintf("%s:%s:%s", backend, routeHint, entry.ID),
-		SourceDir:        sourceDir,
-		SourceID:         entry.ID,
-		SourceName:       entry.Name,
-		IsDir:            entry.IsDir,
-		RouteHint:        routeHint,
-		FilesJSON:        string(filesJSON),
-		DetectedType:     plan.MediaType,
-		DetectedNumber:   plan.Number,
-		JavSuffix:        plan.Suffix,
-		Reason:           reason,
-		Status:           "pending",
-		ScrapedJSON:      marshalScrapedPayload(plan.Movie, plan.Candidates),
-		PreviewTargetDir: plan.TargetDir,
-		PreviewFilesJSON: marshalMoveTargets(plan.Moves),
-		DeletedFilesJSON: deleted,
+		SourceKey:          fmt.Sprintf("%s:%s:%s", backend, routeHint, entry.ID),
+		SourceDir:          sourceDir,
+		SourceID:           entry.ID,
+		SourceName:         entry.Name,
+		IsDir:              entry.IsDir,
+		RouteHint:          routeHint,
+		FilesJSON:          string(filesJSON),
+		DetectedType:       plan.MediaType,
+		DetectedNumber:     plan.Number,
+		JavSuffix:          plan.Suffix,
+		Reason:             reason,
+		Status:             "pending",
+		ScrapedJSON:        marshalScrapedPayload(plan.Movie, plan.Candidates),
+		PreviewTargetDir:   plan.TargetDir,
+		PreviewFilesJSON:   marshalMoveTargets(plan.Moves),
+		DeletedFilesJSON:   deleted,
+		ProtectedFilesJSON: marshalEntriesJSON(plan.ProtectedFiles),
 	}
 }
 
@@ -3822,6 +3823,17 @@ func extractEntryNames(entries []storage.Entry) []string {
 
 func marshalEntryNames(entries []storage.Entry) string {
 	b, err := json.Marshal(extractEntryNames(entries))
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+func marshalEntriesJSON(entries []storage.Entry) string {
+	if entries == nil {
+		entries = []storage.Entry{}
+	}
+	b, err := json.Marshal(entries)
 	if err != nil {
 		return "[]"
 	}
@@ -3929,15 +3941,18 @@ func splitWorkUnitsIfMultiWork(item inboxWorkItem, files []storage.Entry, filePa
 	if !cleaner.IsGenericDirName(item.entry.Name) {
 		serialCount := 0
 		qualCount := 0
+		hasJAVCompanion := false
 		for _, f := range files {
 			if !f.IsDir && cleaner.IsVideo(f.Name) && f.Size >= minBytes {
 				qualCount++
 				if cleaner.ParseSerialVideoWithOptions(f.Name, cfg.Words, cfg.Words.NormalizeSimplified).IsSerial {
 					serialCount++
+				} else if jav.ParseName(f.Name).IsJAV {
+					hasJAVCompanion = true
 				}
 			}
 		}
-		if qualCount >= 2 && serialCount >= 2 && serialCount == qualCount {
+		if qualCount >= 2 && serialCount >= 2 && !hasJAVCompanion {
 			return defaultUnit, false
 		}
 	}

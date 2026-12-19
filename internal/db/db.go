@@ -50,7 +50,8 @@ const (
 		preview_files_json, deleted_files_json, created_at, updated_at,
 		plan_id,
 		COALESCE((SELECT p.organize_mode FROM organize_plans p WHERE p.id = review_queue.plan_id), ''),
-		COALESCE((SELECT p.status FROM organize_plans p WHERE p.id = review_queue.plan_id), '')`
+		COALESCE((SELECT p.status FROM organize_plans p WHERE p.id = review_queue.plan_id), ''),
+		COALESCE((SELECT p.plan_json FROM organize_plans p WHERE p.id = review_queue.plan_id), '')`
 )
 
 var (
@@ -331,11 +332,12 @@ type ReviewItem struct {
 	ManualType       string `json:"manual_type"`
 	ManualTitle      string `json:"manual_title"`
 	ScrapedJSON      string `json:"scraped_json"`
-	PreviewTargetDir string `json:"preview_target_dir"`
-	PreviewFilesJSON string `json:"preview_files_json"`
-	DeletedFilesJSON string `json:"deleted_files_json"`
-	CreatedAt        int64  `json:"created_at"`
-	UpdatedAt        int64  `json:"updated_at"`
+	PreviewTargetDir   string `json:"preview_target_dir"`
+	PreviewFilesJSON   string `json:"preview_files_json"`
+	DeletedFilesJSON   string `json:"deleted_files_json"`
+	ProtectedFilesJSON string `json:"protected_files_json,omitempty"`
+	CreatedAt          int64  `json:"created_at"`
+	UpdatedAt          int64  `json:"updated_at"`
 }
 
 // ReviewScrapeUpdate updates manual scrape metadata and preview fields for a review item.
@@ -2624,10 +2626,32 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
+func extractProtectedFilesJSON(planJSON string) string {
+	trimmed := strings.TrimSpace(planJSON)
+	if trimmed == "" {
+		return ""
+	}
+	var snap struct {
+		ProtectedFiles []json.RawMessage `json:"protected_files"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &snap); err != nil {
+		return ""
+	}
+	if len(snap.ProtectedFiles) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(snap.ProtectedFiles)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
 func scanReviewRow(s rowScanner) (ReviewItem, error) {
 	var (
 		item     ReviewItem
 		isDirInt int
+		planJSON string
 	)
 	err := s.Scan(
 		&item.ID, &item.SourceKey, &item.SourceDir, &item.SourceID, &item.SourceName,
@@ -2636,11 +2660,13 @@ func scanReviewRow(s rowScanner) (ReviewItem, error) {
 		&item.ManualNumber, &item.ManualType, &item.ManualTitle, &item.ScrapedJSON,
 		&item.PreviewTargetDir, &item.PreviewFilesJSON, &item.DeletedFilesJSON,
 		&item.CreatedAt, &item.UpdatedAt, &item.PlanID, &item.OrganizeMode, &item.PlanStatus,
+		&planJSON,
 	)
 	if err != nil {
 		return item, err
 	}
 	item.IsDir = isDirInt != 0
+	item.ProtectedFilesJSON = extractProtectedFilesJSON(planJSON)
 	return item, nil
 }
 
