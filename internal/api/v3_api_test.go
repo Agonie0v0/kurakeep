@@ -157,7 +157,8 @@ func TestV3ExplorerFlow(t *testing.T) {
 	env.ms.addFile("/inbox", "readme.txt", 1, 7)
 	env.ms.addFile("/inbox", "最新地址 点击进入.jpg", 1, 7)
 	env.ms.addFile("/inbox", "notes.dat", 1, 7)
-	env.ms.addFile("/inbox", "永久地址.mp4", 1000, 7)
+	env.ms.addFile("/inbox", "永久地址.mp4", 100<<20, 7)
+	env.ms.addFile("/inbox", "社 區 最 新 情 報.mp4", 14<<20, 7)
 
 	resp, raw := env.doJSON(t, http.MethodGet, "/api/explorer/roots", nil)
 	if resp.StatusCode != http.StatusOK {
@@ -210,6 +211,7 @@ func TestV3ExplorerFlow(t *testing.T) {
 		"最新地址 点击进入.jpg": {"image", true},
 		"notes.dat":     {"other", false},
 		"永久地址.mp4":      {"video", false},
+		"社 區 最 新 情 報.mp4": {"junk", true},
 		"alpha":         {"dir", false},
 	}
 	for name, w := range want {

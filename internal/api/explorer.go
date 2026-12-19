@@ -17,6 +17,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/cleaner"
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
@@ -186,7 +187,11 @@ func (s *Server) handleExplorerRoots(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"backend": backend, "items": items})
 }
 
-func classifyEntry(e storage.Entry, words config.WordsConfig) explorerItem {
+func explorerMinVideoBytes(cfg config.AppConfig) int64 {
+	return int64(max(0, cfg.Engine.MinVideoMB)) * 1024 * 1024
+}
+
+func classifyEntry(e storage.Entry, words config.WordsConfig, minVideoBytes int64) explorerItem {
 	item := explorerItem{ID: e.ID, Name: e.Name, IsDir: e.IsDir, Size: e.Size, Mtime: e.Mtime, Kind: "dir"}
 	if e.IsDir {
 		return item
@@ -211,10 +216,15 @@ func classifyEntry(e storage.Entry, words config.WordsConfig) explorerItem {
 			}
 		}
 	}
+	if !item.IsJunk && isVideo && minVideoBytes > 0 && item.Size < minVideoBytes && engine.IsPromotionalAdName(item.Name) {
+		item.IsJunk = true
+	}
 
 	_, isSub := subtitleExts[ext]
 	_, isImg := imageExts[ext]
 	switch {
+	case isVideo && item.IsJunk:
+		item.Kind = "junk"
 	case isVideo:
 		item.Kind = "video"
 	case isSub:
@@ -229,7 +239,7 @@ func classifyEntry(e storage.Entry, words config.WordsConfig) explorerItem {
 	return item
 }
 
-func classifyCloudFileInfo(f storage.CloudFileInfo, words config.WordsConfig) explorerItem {
+func classifyCloudFileInfo(f storage.CloudFileInfo, words config.WordsConfig, minVideoBytes int64) explorerItem {
 	id := f.FullPath
 	if id == "" {
 		id = f.ID
@@ -241,7 +251,7 @@ func classifyCloudFileInfo(f storage.CloudFileInfo, words config.WordsConfig) ex
 		Size:  f.Size,
 		Mtime: f.ModTime,
 	}
-	item := classifyEntry(entry, words)
+	item := classifyEntry(entry, words, minVideoBytes)
 	item.FullPath = f.FullPath
 	item.CanDeletePermanently = f.CanDeletePermanently
 	item.ReadOnly = f.ReadOnly
@@ -470,6 +480,7 @@ func (s *Server) handleExplorerList(w http.ResponseWriter, r *http.Request) {
 	var dirInfo *storage.CloudFileInfo
 	var space *storage.CloudSpaceInfo
 
+	minVideoBytes := explorerMinVideoBytes(cfg)
 	if lister, ok := client.(storage.ExplorerSubFileLister); ok {
 		files, err := lister.ListSubFiles(ctx, resolved, forceRefresh)
 		if err != nil {
@@ -478,7 +489,7 @@ func (s *Server) handleExplorerList(w http.ResponseWriter, r *http.Request) {
 		}
 		items = make([]explorerItem, 0, len(files))
 		for _, f := range files {
-			items = append(items, classifyCloudFileInfo(f, cfg.Words))
+			items = append(items, classifyCloudFileInfo(f, cfg.Words, minVideoBytes))
 		}
 		if finder, ok := client.(storage.ExplorerInfoFinder); ok {
 			if info, infoErr := finder.FindFileInfo(ctx, resolved); infoErr == nil {
@@ -509,7 +520,7 @@ func (s *Server) handleExplorerList(w http.ResponseWriter, r *http.Request) {
 		}
 		items = make([]explorerItem, 0, len(entries))
 		for _, e := range entries {
-			items = append(items, classifyEntry(e, cfg.Words))
+			items = append(items, classifyEntry(e, cfg.Words, minVideoBytes))
 		}
 	}
 	sortExplorerItems(items)
@@ -1085,6 +1096,7 @@ func (s *Server) handleExplorerSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var items []explorerItem
+	minVideoBytes := explorerMinVideoBytes(cfg)
 	if searcher, ok := client.(storage.ExplorerSearcher); ok {
 		files, err := searcher.SearchFiles(ctx, resolved, q, forceRefresh, fuzzy)
 		if err != nil {
@@ -1093,7 +1105,7 @@ func (s *Server) handleExplorerSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		items = make([]explorerItem, 0, len(files))
 		for _, f := range files {
-			items = append(items, classifyCloudFileInfo(f, cfg.Words))
+			items = append(items, classifyCloudFileInfo(f, cfg.Words, minVideoBytes))
 		}
 	} else {
 		entries, err := client.ListDir(ctx, resolved)
@@ -1111,7 +1123,7 @@ func (s *Server) handleExplorerSearch(w http.ResponseWriter, r *http.Request) {
 			} else if !strings.EqualFold(e.Name, q) {
 				continue
 			}
-			items = append(items, classifyEntry(e, cfg.Words))
+			items = append(items, classifyEntry(e, cfg.Words, minVideoBytes))
 		}
 	}
 	sortExplorerItems(items)

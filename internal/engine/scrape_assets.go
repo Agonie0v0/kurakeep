@@ -359,6 +359,7 @@ func (e *Engine) saveOrganizePlanSnapshot(
 		in.Review.PlanID = rec.ID
 		in.Review.OrganizeMode = mode
 		in.Review.PlanStatus = status
+		in.Review.ProtectedFilesJSON = marshalEntriesJSON(plan.ProtectedFiles)
 	}
 	return rec.ID
 }
