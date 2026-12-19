@@ -23,38 +23,6 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-const maxProxyRedirects = 5
-
-var strmProxyHTTPClient = func() *http.Client {
-	baseTransport, _ := http.DefaultTransport.(*http.Transport)
-	var transport http.RoundTripper
-	if baseTransport != nil {
-		transport = baseTransport.Clone()
-	} else {
-		transport = http.DefaultTransport
-	}
-	return &http.Client{
-		Timeout:   0,
-		Transport: transport,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxProxyRedirects {
-				return errors.New("上游媒体重定向次数过多")
-			}
-			// Never forward cookies or authorization headers across different redirect hosts.
-			if len(via) > 0 && via[len(via)-1] != nil && via[len(via)-1].URL != nil && req.URL != nil {
-				prevHost := strings.ToLower(via[len(via)-1].URL.Host)
-				nextHost := strings.ToLower(req.URL.Host)
-				if prevHost != nextHost {
-					req.Header.Del("Cookie")
-					req.Header.Del("Authorization")
-					req.Header.Del("Proxy-Authorization")
-				}
-			}
-			return nil
-		},
-	}
-}()
-
 type strmCacheStatsPayload struct {
 	Hits   int64 `json:"hits"`
 	Misses int64 `json:"misses"`
@@ -195,6 +163,15 @@ func sanitizePlayError(err error) string {
 	return "解析直链失败"
 }
 
+func resolvedHeaderValue(headers map[string]string, name string) string {
+	for k, v := range headers {
+		if strings.EqualFold(strings.TrimSpace(k), name) {
+			return v
+		}
+	}
+	return ""
+}
+
 func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.db.LoadConfig(r.Context())
 	if err != nil {
@@ -213,6 +190,45 @@ func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
 
 	if !strm.VerifySignature(cfg.Strm.SignSecret, backend, ref, filename, sig) {
 		writeError(w, http.StatusForbidden, "无效的播放签名")
+		return
+	}
+
+	if backend == config.BackendLocal {
+		localPathRef, decErr := strm.DecodePlaybackRefCD2(ref)
+		if decErr != nil {
+			writeError(w, http.StatusBadRequest, "无效的本地播放引用")
+			return
+		}
+		cli, cliErr := s.getPlaybackClient(cfg, config.BackendLocal)
+		if cliErr != nil {
+			writeError(w, http.StatusBadGateway, "存储客户端不可用")
+			return
+		}
+		pathResolver, ok := cli.(storage.OSPathResolver)
+		if !ok || pathResolver == nil {
+			writeError(w, http.StatusBadRequest, "当前存储后端不支持本地路径解析")
+			return
+		}
+		osPath, ok := pathResolver.ResolveOSPath(localPathRef)
+		if !ok || strings.TrimSpace(osPath) == "" {
+			writeError(w, http.StatusForbidden, "播放路径越界或无效")
+			return
+		}
+		st, statErr := os.Stat(osPath)
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				writeError(w, http.StatusNotFound, "目标本地文件不存在")
+				return
+			}
+			writeError(w, http.StatusBadGateway, "读取本地媒体文件失败")
+			return
+		}
+		if st.IsDir() {
+			writeError(w, http.StatusBadRequest, "目标播放路径不是有效文件")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		http.ServeFile(w, r, osPath)
 		return
 	}
 
@@ -270,12 +286,30 @@ func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
-	if mode != config.StrmPlaybackRedirect && mode != config.StrmPlaybackProxy {
-		mode = strings.ToLower(strings.TrimSpace(cfg.Strm.PlaybackMode))
+	// Never allow unauthenticated ?mode=proxy to bypass an admin's redirect global policy.
+	// Query param may only downgrade from proxy to redirect.
+	mode := strings.ToLower(strings.TrimSpace(cfg.Strm.PlaybackMode))
+	if mode != config.StrmPlaybackProxy {
+		mode = config.StrmPlaybackRedirect
 	}
+	if qMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode"))); qMode == config.StrmPlaybackRedirect {
+		mode = config.StrmPlaybackRedirect
+	}
+
+	// Auto-proxy CD2 direct URLs that require server-held Authorization headers or a bound
+	// upstream User-Agent differing from the player's UA (prevents 401/403 on 302).
+	// For 115, never let an unauthenticated empty User-Agent bypass global redirect or ?mode=redirect.
+	playerUA := strings.TrimSpace(r.UserAgent())
+	if backend == config.BackendCD2 {
+		upUA := strings.TrimSpace(resolvedHeaderValue(resolved.Headers, "User-Agent"))
+		upAuth := strings.TrimSpace(resolvedHeaderValue(resolved.Headers, "Authorization"))
+		if (upUA != "" && upUA != playerUA) || upAuth != "" {
+			mode = config.StrmPlaybackProxy
+		}
+	}
+
 	if mode == config.StrmPlaybackProxy {
-		s.proxyStrmStream(w, r, resolved)
+		s.proxyStrmStream(w, r, cli, resolver, dlReq, resolved)
 		return
 	}
 
@@ -284,11 +318,10 @@ func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusFound)
 }
 
-func (s *Server) proxyStrmStream(w http.ResponseWriter, r *http.Request, resolved *storage.DirectURLResult) {
+func doStrmProxyRequest(r *http.Request, resolved *storage.DirectURLResult) (*http.Response, error) {
 	upReq, err := http.NewRequestWithContext(r.Context(), r.Method, resolved.URL, nil)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "构造上游代理请求失败")
-		return
+		return nil, err
 	}
 	for k, v := range resolved.Headers {
 		if strings.TrimSpace(k) != "" && v != "" {
@@ -310,14 +343,54 @@ func (s *Server) proxyStrmStream(w http.ResponseWriter, r *http.Request, resolve
 			upReq.Header.Set(hdr, val)
 		}
 	}
+	return safeStreamProxyClient.Do(upReq)
+}
 
-	upResp, err := strmProxyHTTPClient.Do(upReq)
+func (s *Server) proxyStrmStream(
+	w http.ResponseWriter,
+	r *http.Request,
+	cli storage.Client,
+	resolver storage.DirectURLResolver,
+	dlReq storage.DirectURLRequest,
+	resolved *storage.DirectURLResult,
+) {
+	upResp, err := doStrmProxyRequest(r, resolved)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
 		}
 		writeError(w, http.StatusBadGateway, "请求上游媒体流失败")
 		return
+	}
+
+	// On upstream 403 for a cached direct URL, evict cache and retry once with a freshly resolved URL.
+	if upResp.StatusCode == http.StatusForbidden && resolved.Cached && resolver != nil {
+		if inv, ok := any(cli).(interface{ InvalidateDirectURL(storage.DirectURLRequest) }); ok {
+			_ = upResp.Body.Close()
+			inv.InvalidateDirectURL(dlReq)
+			fresh, reErr := resolver.ResolveDirectURL(r.Context(), dlReq)
+			if reErr != nil {
+				if errors.Is(reErr, os.ErrNotExist) {
+					writeError(w, http.StatusNotFound, "目标云端文件不存在")
+					return
+				}
+				writeError(w, http.StatusBadGateway, sanitizePlayError(reErr))
+				return
+			}
+			if fresh == nil || strings.TrimSpace(fresh.URL) == "" {
+				writeError(w, http.StatusBadGateway, "上游未返回有效播放直链")
+				return
+			}
+			retryResp, retryErr := doStrmProxyRequest(r, fresh)
+			if retryErr != nil {
+				if r.Context().Err() != nil {
+					return
+				}
+				writeError(w, http.StatusBadGateway, "请求上游媒体流失败")
+				return
+			}
+			upResp = retryResp
+		}
 	}
 	defer upResp.Body.Close()
 

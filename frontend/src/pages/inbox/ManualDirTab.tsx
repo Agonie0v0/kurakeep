@@ -209,6 +209,20 @@ export function ManualDirTab({
     });
   }, [items, kindFilter, query]);
 
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const visibleSet = new Set(visibleItems.map((it) => it.id));
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (visibleSet.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [visibleItems]);
+
   const selectedEntries = useMemo(
     () => visibleItems.filter((item) => selectedIds.has(item.id)),
     [visibleItems, selectedIds],
@@ -543,7 +557,10 @@ export function ManualDirTab({
                 value={routeStrategy}
                 aria-label="目标分类"
                 data-testid="manual-route-select"
-                onChange={(e) => setRouteStrategy(e.target.value)}
+                onChange={(e) => {
+                  setRouteStrategy(e.target.value);
+                  setExecResult(null);
+                }}
               >
                 <option value="auto">自动识别</option>
                 {categories.map((cat) => (
@@ -557,7 +574,10 @@ export function ManualDirTab({
 
             <Toggle
               checked={scrapeEnabled}
-              onChange={setScrapeEnabled}
+              onChange={(next) => {
+                setScrapeEnabled(next);
+                setExecResult(null);
+              }}
               disabled={busyAction !== null}
               ariaLabel="在线刮削"
               label="在线刮削"

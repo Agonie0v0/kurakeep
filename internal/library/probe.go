@@ -3,11 +3,13 @@ package library
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/Agonie0v0/kurakeep/internal/cleaner"
 	"github.com/Agonie0v0/kurakeep/internal/cover"
 	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/netguard"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
@@ -58,10 +60,12 @@ func (s *Service) ProbeItem(ctx context.Context, itemID int64) (*ProbeResult, er
 	}
 	fileID := ic.item.PrimaryFileID
 	fileSize := ic.item.FileSize
+	isStrm := false
 	if primary != nil {
 		if fileID == "" {
 			fileID = primary.StorageFileID
 		}
+		isStrm = primary.Kind == "strm" || strings.EqualFold(filepath.Ext(strings.TrimSpace(primary.FileName)), ".strm")
 		if primary.Size > 0 {
 			fileSize = primary.Size
 		}
@@ -76,13 +80,36 @@ func (s *Service) ProbeItem(ctx context.Context, itemID int64) (*ProbeResult, er
 			Error:          "missing primary video file",
 		}, nil
 	}
+	if !isStrm {
+		isStrm = strings.EqualFold(filepath.Ext(strings.TrimSpace(fileID)), ".strm")
+	}
 	acc, ok := ic.client.(storage.FileAccessClient)
 	if !ok || acc == nil {
 		return nil, fmt.Errorf("%w: backend %s does not support file access", ErrUnsupported, ic.client.BackendName())
 	}
-	src, err := acc.GetDownloadSource(ctx, fileID, downloadOptsFromConfig(ic.cfg))
+	dlOpts := downloadOptsFromConfig(ic.cfg)
+	src, err := acc.GetDownloadSource(ctx, fileID, dlOpts)
 	if err != nil {
 		return nil, err
+	}
+	if !isStrm && src != nil {
+		isStrm = strings.EqualFold(filepath.Ext(strings.TrimSpace(src.LocalPath)), ".strm")
+	}
+	if isStrm {
+		resolvedSrc, resolvedSize, _, strmErr := s.resolveStrmDownloadSource(ctx, ic, acc, fileID, src, dlOpts)
+		if strmErr != nil {
+			return nil, strmErr
+		}
+		src = resolvedSrc
+		if resolvedSize > 0 {
+			fileSize = resolvedSize
+		} else if strings.TrimSpace(src.URL) != "" {
+			fileSize = 0
+		}
+	} else if src != nil && strings.TrimSpace(src.LocalPath) == "" && strings.TrimSpace(src.URL) != "" {
+		if err := netguard.ValidateNoCloudMetadataURLWithDNS(ctx, src.URL); err != nil {
+			return nil, fmt.Errorf("%w: 探测源地址不安全: %v", ErrInvalidArgument, err)
+		}
 	}
 	probe, err := s.opts.Prober.ProbeMediaInfo(ctx, src)
 	if err != nil {
@@ -138,8 +165,15 @@ func (s *Service) ProbeItem(ctx context.Context, itemID int64) (*ProbeResult, er
 	return res, nil
 }
 
+// MaxBatchProbeItems limits the maximum number of items probed in a single BatchProbe call
+// to prevent unbounded remote ffprobe storms against cloud backends like 115.
+const MaxBatchProbeItems = 50
+
 // BatchProbe runs ProbeItem across itemIDs.
 func (s *Service) BatchProbe(ctx context.Context, itemIDs []int64) (*BatchResult, error) {
+	if len(itemIDs) > MaxBatchProbeItems {
+		return nil, fmt.Errorf("%w: 单次批量探测最多支持 %d 条，当前请求 %d 条，请分批执行", ErrInvalidArgument, MaxBatchProbeItems, len(itemIDs))
+	}
 	res := &BatchResult{
 		Total:   len(itemIDs),
 		Results: make([]BatchItemStatus, 0, len(itemIDs)),

@@ -199,12 +199,35 @@ func (s *Server) handleTestEmby(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		testCfg := cfg.Clone()
-		if req.BaseURL != nil && strings.TrimSpace(*req.BaseURL) != "" {
+		baseURLOverridden := false
+		if req.BaseURL != nil {
 			testCfg.Emby.BaseURL = strings.TrimRight(strings.TrimSpace(*req.BaseURL), "/")
+			baseURLOverridden = true
 		}
-		testCfg.Emby.APIKey = resolveSecretOverride(req.APIKey, testCfg.Emby.APIKey)
+		crossOriginBlocked := false
+		if baseURLOverridden && testCfg.Emby.BaseURL == "" {
+			testCfg.Emby.APIKey = ""
+		} else if baseURLOverridden && !sameHTTPOrigin(cfg.Emby.BaseURL, testCfg.Emby.BaseURL, "") {
+			if isExplicitNewSecret(req.APIKey) {
+				testCfg.Emby.APIKey = strings.TrimSpace(*req.APIKey)
+			} else if isSecretClear(req.APIKey) {
+				testCfg.Emby.APIKey = ""
+			} else {
+				testCfg.Emby.APIKey = ""
+				crossOriginBlocked = true
+				ok = false
+				msg = "Emby 目标地址已变更，请显式提供新的 API Key"
+			}
+		} else {
+			testCfg.Emby.APIKey = resolveSecretOverride(req.APIKey, testCfg.Emby.APIKey)
+		}
 
-		if strings.TrimSpace(testCfg.Emby.BaseURL) == "" || strings.TrimSpace(testCfg.Emby.APIKey) == "" {
+		if crossOriginBlocked {
+			// Reject cross-origin test without explicit credentials.
+		} else if metaErr := validateNoCloudMetadataURL(testCfg.Emby.BaseURL); metaErr != nil {
+			ok = false
+			msg = metaErr.Error()
+		} else if strings.TrimSpace(testCfg.Emby.BaseURL) == "" || strings.TrimSpace(testCfg.Emby.APIKey) == "" {
 			ok = false
 			msg = "Emby 未启用或未配置地址与 API Key"
 		} else {

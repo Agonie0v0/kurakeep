@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
+	"github.com/deadblue/elevengo"
 	llapi "github.com/deadblue/elevengo/lowlevel/api"
 	eerrors "github.com/deadblue/elevengo/lowlevel/errors"
+	lltypes "github.com/deadblue/elevengo/lowlevel/types"
 	"github.com/deadblue/elevengo/option"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -129,7 +131,7 @@ func TestP115RiskStopsPageAndQueuedRequests(t *testing.T) {
 			return p115Reply(200, mock115Auth), nil
 		}
 		if r.URL.Query().Get("offset") == "0" {
-			return p115Reply(200, `{"state":true,"count":2,"data":[{"fid":"1","n":"a"}]}`), nil
+			return p115Reply(200, `{"state":true,"cid":"777","count":2,"data":[{"fid":"1","n":"a"}]}`), nil
 		}
 		return p115Reply(200, `{"state":false,"errno":911}`), nil
 	})
@@ -198,7 +200,7 @@ func TestP115CancellationReachesSDKAndQueue(t *testing.T) {
 			return p115Reply(200, mock115Auth), nil
 		}
 		if hits.Add(1) > 1 {
-			return p115Reply(200, `{"state":true,"count":1,"data":[{"fid":"25","n":"test"}]}`), nil
+			return p115Reply(200, `{"state":true,"cid":"777","count":1,"data":[{"fid":"25","n":"test"}]}`), nil
 		}
 		close(entered)
 		select {
@@ -267,7 +269,7 @@ func TestP115UploadRejectsDuplicateBeforeAnyWrite(t *testing.T) {
 		case "/app/uploadinfo":
 			return p115Reply(200, mock115Auth), nil
 		case "/files":
-			return p115Reply(200, `{"state":true,"count":2,"data":[{"fid":"1","n":"poster.jpg"},{"fid":"2","n":"notes.txt"}]}`), nil
+			return p115Reply(200, `{"state":true,"cid":"12","count":2,"data":[{"fid":"1","n":"poster.jpg"},{"fid":"2","n":"notes.txt"}]}`), nil
 		}
 		writes.Add(1)
 		return nil, errors.New("unexpected request")
@@ -289,7 +291,7 @@ func TestP115UploadChallengeStopsBeforeContent(t *testing.T) {
 		case "/app/uploadinfo":
 			return p115Reply(200, mock115Auth), nil
 		case "/files":
-			return p115Reply(200, `{"state":true,"count":0,"data":[]}`), nil
+			return p115Reply(200, `{"state":true,"cid":"12","count":0,"data":[]}`), nil
 		case "/3.0/sampleinitupload.php":
 			return p115Reply(200, `{"state":false,"errno":911}`), nil
 		}
@@ -308,7 +310,7 @@ func TestP115UploadAndDownloadFeedback(t *testing.T) {
 		case "/app/uploadinfo":
 			return p115Reply(200, mock115Auth), nil
 		case "/files":
-			return p115Reply(200, `{"state":true,"count":0,"data":[]}`), nil
+			return p115Reply(200, `{"state":true,"cid":"12","count":0,"data":[]}`), nil
 		case "/3.0/sampleinitupload.php":
 			return p115Reply(200, `{"host":"https://upload.invalid/form","object":"test"}`), nil
 		case "/form":
@@ -332,8 +334,14 @@ func TestP115UploadAndDownloadFeedback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.OpenDownload(stream.Client(), req); err == nil || c.TestConnection(t.Context()) == nil {
-		t.Fatal("download 429 must pause the SDK too")
+	if _, err := c.OpenDownload(stream.Client(), req); err == nil {
+		t.Fatal("download 429 must return an error")
+	}
+	if err := c.http.gate.check(); err != nil {
+		t.Fatalf("CDN download 429 must not pause the SDK gate: %v", err)
+	}
+	if err := c.TestConnection(t.Context()); err != nil {
+		t.Fatalf("main API must stay operational after CDN 429: %v", err)
 	}
 }
 
@@ -376,11 +384,11 @@ func TestP115UploadOversizeReturnsRegularErrorAndSafeDeleteChecksEmpty(t *testin
 		case "/files":
 			switch r.URL.Query().Get("cid") {
 			case "101":
-				return p115Reply(200, `{"state":true,"count":0,"data":[]}`), nil
+				return p115Reply(200, `{"state":true,"cid":"101","count":0,"data":[]}`), nil
 			case "102":
-				return p115Reply(200, `{"state":true,"count":1,"data":[{"fid":"201","n":"movie.mp4","s":1024}]}`), nil
+				return p115Reply(200, `{"state":true,"cid":"102","count":1,"data":[{"fid":"201","n":"movie.mp4","s":1024}]}`), nil
 			}
-			return p115Reply(200, `{"state":true,"count":0,"data":[]}`), nil
+			return p115Reply(200, `{"state":true,"cid":"0","count":0,"data":[]}`), nil
 		case "/rb/delete":
 			raw, _ := io.ReadAll(r.Body)
 			deleted = append(deleted, string(raw))
@@ -431,5 +439,308 @@ func TestP115UploadOversizeReturnsRegularErrorAndSafeDeleteChecksEmpty(t *testin
 	}
 	if len(deleted) != 2 {
 		t.Fatalf("expected 2 delete calls, got %d (%v)", len(deleted), deleted)
+	}
+}
+
+func TestP115ListDirRejectsDirIDFallbackToRoot(t *testing.T) {
+	c := mockP115(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/app/uploadinfo":
+			return p115Reply(200, mock115Auth), nil
+		case "/files":
+			switch r.URL.Query().Get("cid") {
+			case "0":
+				return p115Reply(200, `{"state":true,"cid":"0","count":1,"data":[{"fid":"1","n":"root-file.mp4"}]}`), nil
+			case "888":
+				// 115 silently falls back to root cid=0 for deleted/non-existent directory!
+				return p115Reply(200, `{"state":true,"cid":0,"count":1,"data":[{"fid":"1","n":"root-file.mp4"}]}`), nil
+			case "999":
+				// Mismatched directory returned.
+				return p115Reply(200, `{"state":true,"cid":"123","count":1,"data":[{"fid":"2","n":"other.mp4"}]}`), nil
+			}
+		}
+		return p115Reply(404, `{}`), nil
+	})
+	ctx := t.Context()
+
+	// Root listing ("0") succeeds normally.
+	rootEntries, err := c.ListDir(ctx, "0")
+	if err != nil || len(rootEntries) != 1 || rootEntries[0].Name != "root-file.mp4" {
+		t.Fatalf("ListDir(0) = (%+v, %v)", rootEntries, err)
+	}
+
+	// Deleted dir returning cid=0 MUST fail with not-found error and NEVER return root files.
+	for _, cid := range []string{"888", "999"} {
+		entries, err := c.ListDir(ctx, cid)
+		var stop *StopRunError
+		if err == nil || entries != nil {
+			t.Fatalf("ListDir(%s) unexpectedly succeeded: entries=%+v err=%v", cid, entries, err)
+		}
+		if errors.As(err, &stop) {
+			t.Fatalf("ListDir(%s) returned *StopRunError instead of not-found: %v", cid, err)
+		}
+		if !IsNotFoundError(err) {
+			t.Fatalf("ListDir(%s) expected IsNotFoundError=true, got: %v", cid, err)
+		}
+	}
+}
+
+func TestP115GetDownloadSourceAndDownloadBytesUseCachesAndInvalidate(t *testing.T) {
+	var cdnHits atomic.Int32
+	var cdn403First atomic.Bool
+	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := cdnHits.Add(1)
+		if cdn403First.Load() && n == 1 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte("file-payload-" + strconv.Itoa(int(n))))
+	}))
+	defer cdnSrv.Close()
+
+	var fileGetCalls atomic.Int32
+	var dlSpecCalls atomic.Int32
+
+	c := mockP115(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == strings.TrimPrefix(cdnSrv.URL, "http://") {
+			return http.DefaultClient.Do(r)
+		}
+		switch r.URL.Path {
+		case "/app/uploadinfo":
+			return p115Reply(200, mock115Auth), nil
+		}
+		return p115Reply(404, `{}`), nil
+	})
+	c.fileGetFn = func(_ context.Context, fileID string) (elevengo.File, error) {
+		fileGetCalls.Add(1)
+		return elevengo.File{
+			FileId:        fileID,
+			Name:          "movie.mp4",
+			PickCode:      "pc-" + fileID,
+			MediaDuration: 1842.5,
+		}, nil
+	}
+	c.downloadSpecFn = func(_ context.Context, pickCode string) (lltypes.DownloadResult, error) {
+		n := dlSpecCalls.Add(1)
+		exp := time.Now().Add(45 * time.Minute).Unix()
+		return lltypes.DownloadResult{
+			"201": {
+				FileName: "movie.mp4",
+				FileSize: "4096",
+				PickCode: pickCode,
+				Url:      lltypes.DownloadUrl{Url: cdnSrv.URL + "/v" + strconv.Itoa(int(n)) + "?t=" + strconv.FormatInt(exp, 10)},
+			},
+		}, nil
+	}
+
+	ctx := t.Context()
+
+	// 1. GetDownloadSource caches pickCode, MediaDuration, and directURL.
+	src1, err := c.GetDownloadSource(ctx, "201", DownloadOptions{})
+	if err != nil {
+		t.Fatalf("GetDownloadSource(1) err = %v", err)
+	}
+	if src1.Duration != 1842.5 || !strings.Contains(src1.URL, "/v1?") {
+		t.Fatalf("unexpected src1: %+v", src1)
+	}
+	src2, err := c.GetDownloadSource(ctx, "201", DownloadOptions{})
+	if err != nil {
+		t.Fatalf("GetDownloadSource(2) err = %v", err)
+	}
+	if src2.Duration != 1842.5 || src2.URL != src1.URL {
+		t.Fatalf("expected cached src2 matching src1, got %+v", src2)
+	}
+	if fileGetCalls.Load() != 1 || dlSpecCalls.Load() != 1 {
+		t.Fatalf("expected 1 FileGet and 1 DownloadSpec, got fileGet=%d dlSpec=%d", fileGetCalls.Load(), dlSpecCalls.Load())
+	}
+
+	// 2. DownloadBytes reuses cached directURL; when cached CDN returns 403, it invalidates and retries once WITHOUT locking API!
+	cdn403First.Store(true)
+	data, err := c.DownloadBytes(ctx, "201", 1024, DownloadOptions{})
+	if err != nil {
+		t.Fatalf("DownloadBytes after cached CDN 403 failed: %v", err)
+	}
+	if string(data) != "file-payload-2" {
+		t.Fatalf("DownloadBytes = %q, want file-payload-2", string(data))
+	}
+	if dlSpecCalls.Load() != 2 || fileGetCalls.Load() != 1 {
+		t.Fatalf("expected 1 re-resolve after 403 (dlSpec=2, fileGet=1), got dlSpec=%d fileGet=%d", dlSpecCalls.Load(), fileGetCalls.Load())
+	}
+	// Gate MUST NOT be paused after CDN 403.
+	if err := c.http.gate.check(); err != nil {
+		t.Fatalf("CDN 403 must not pause global 115 gate: %v", err)
+	}
+
+	// 3. Explicit InvalidateDirectURL evicts entry so next GetDownloadSource re-resolves.
+	c.InvalidateDirectURL(DirectURLRequest{FileID: "201"})
+	src3, err := c.GetDownloadSource(ctx, "201", DownloadOptions{})
+	if err != nil || !strings.Contains(src3.URL, "/v3?") || dlSpecCalls.Load() != 3 {
+		t.Fatalf("expected InvalidateDirectURL to force re-resolve: src3=%+v dlSpec=%d err=%v", src3, dlSpecCalls.Load(), err)
+	}
+}
+
+func TestP115JitterHTMLWAFExpandedRiskKeywordsAndCDN403Isolation(t *testing.T) {
+	// 1. Jitter disabled for small test intervals (<100ms) and enabled in [0, 500ms] for production intervals (>=100ms).
+	fastGate := &p115Gate{slot: make(chan struct{}, 1), interval: 10 * time.Millisecond}
+	for range 20 {
+		if j := fastGate.nextJitter(); j != 0 {
+			t.Fatalf("small interval jitter = %v, want 0", j)
+		}
+	}
+	prodGate := newP115Gate()
+	nonZero := false
+	for range 30 {
+		j := prodGate.nextJitter()
+		if j < 0 || j > p115MaxJitter {
+			t.Fatalf("prod jitter %v out of [0, %v]", j, p115MaxJitter)
+		}
+		if j > 0 {
+			nonZero = true
+		}
+	}
+	if !nonZero {
+		t.Fatal("expected non-zero jitter samples for production interval")
+	}
+
+	// 2. HTTP 200 HTML/WAF challenge triggers 30m risk cooldown.
+	cHTML := mockP115(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/app/uploadinfo" {
+			return p115Reply(200, mock115Auth), nil
+		}
+		return p115Reply(200, `<html><body><h1>安全验证</h1></body></html>`), nil
+	})
+	start := time.Now()
+	if _, err := cHTML.ListDir(t.Context(), "777"); err == nil {
+		t.Fatal("expected error on HTML WAF page")
+	}
+	if cHTML.http.gate.pauseUntil.Before(start.Add(29 * time.Minute)) {
+		t.Fatalf("HTML/WAF page must trigger 30m pause, got pauseUntil=%v", cHTML.http.gate.pauseUntil)
+	}
+
+	// 3. Expanded risk keywords trigger 30m risk cooldown.
+	for _, kw := range []string{"安全验证", "系统繁忙", "访问频率", "操作太快", "账号异常", "访问异常", "操作异常", "环境异常", "ip异常", "频繁"} {
+		t.Run("risk_"+kw, func(t *testing.T) {
+			cRisk := mockP115(t, func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/app/uploadinfo" {
+					return p115Reply(200, mock115Auth), nil
+				}
+				return p115Reply(200, `{"state":false,"errno":50001,"error":"触发`+kw+`请稍后"}`), nil
+			})
+			t0 := time.Now()
+			if _, err := cRisk.ListDir(t.Context(), "777"); err == nil {
+				t.Fatalf("expected error for keyword %s", kw)
+			}
+			if cRisk.http.gate.pauseUntil.Before(t0.Add(29 * time.Minute)) {
+				t.Fatalf("keyword %s did not trigger 30m pause: %v", kw, cRisk.http.gate.pauseUntil)
+			}
+		})
+	}
+
+	// 4. CDN 403 on OpenDownload MUST NOT lock the account API, whereas main API 403 MUST lock 30m!
+	cCDN := mockP115(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/app/uploadinfo":
+			return p115Reply(200, mock115Auth), nil
+		case "/files":
+			return p115Reply(200, `{"state":true,"cid":"777","count":0,"data":[]}`), nil
+		}
+		return p115Reply(200, `{"state":true}`), nil
+	})
+	cdn403Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer cdn403Srv.Close()
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, cdn403Srv.URL+"/expired.mp4", nil)
+	if _, err := cCDN.OpenDownload(cdn403Srv.Client(), req); err == nil {
+		t.Fatal("expected error from CDN 403 OpenDownload")
+	}
+	if err := cCDN.http.gate.check(); err != nil {
+		t.Fatalf("CDN 403 must not pause 115 gate: %v", err)
+	}
+	if _, err := cCDN.ListDir(t.Context(), "777"); err != nil {
+		t.Fatalf("API ListDir after CDN 403 must still work: %v", err)
+	}
+
+	// Main API 403 (webapi.115.com) MUST trigger 30m pause.
+	cAPI403 := mockP115(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/app/uploadinfo" {
+			return p115Reply(200, mock115Auth), nil
+		}
+		return p115Reply(http.StatusForbidden, "forbidden"), nil
+	})
+	t0 := time.Now()
+	if _, err := cAPI403.ListDir(t.Context(), "777"); err == nil {
+		t.Fatal("expected error on main API 403")
+	}
+	if cAPI403.http.gate.pauseUntil.Before(t0.Add(29 * time.Minute)) {
+		t.Fatalf("main API 403 must trigger 30m pause, got %v", cAPI403.http.gate.pauseUntil)
+	}
+}
+
+func TestNewClientFactoryCachesUpToFourAndPreservesProdSession(t *testing.T) {
+	factory := NewClientFactory()
+	mkCfg := func(uid string) config.AppConfig {
+		return config.AppConfig{
+			Backend:    config.Backend115,
+			Cookies115: "UID=" + uid + "_A1_1; CID=c" + uid + "; SEID=s" + uid,
+		}
+	}
+
+	prodAny, err := factory(mkCfg("1001"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prod := prodAny.(*P115Client)
+	prod.setCachedPickCode("file1", "pc1")
+	_, _ = prod.directURLCache.Resolve(t.Context(), DirectURLCacheKey{
+		Backend: "115", Scope: prod.StorageInstanceID(), Key: "pc1", UserAgent: "UA",
+	}, func(context.Context) (*DirectURLResult, error) {
+		return &DirectURLResult{URL: "https://cdn.115.com/keep"}, nil
+	})
+
+	// Test 3 temporary cookies (total 4 in cache): prod must stay cached & share gate.
+	for _, uid := range []string{"2001", "2002", "2003"} {
+		tmpAny, err := factory(mkCfg(uid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmp := tmpAny.(*P115Client)
+		if tmp == prod || tmp.http.gate != prod.http.gate {
+			t.Fatalf("temp client %s must be separate instance sharing gate", uid)
+		}
+	}
+
+	// Touch prod again: exact same instance with pickCodeCache & DirectURLCache intact!
+	prodAgain, err := factory(mkCfg("1001"))
+	if err != nil || prodAgain != prod {
+		t.Fatalf("prod client was unexpectedly evicted after temp cookie tests")
+	}
+	if pc, ok := prod.getCachedPickCode("file1"); !ok || pc != "pc1" {
+		t.Fatalf("prod pickCodeCache was wiped: ok=%v pc=%q", ok, pc)
+	}
+	if stats := prod.DirectURLCacheStats(); stats.Size != 1 {
+		t.Fatalf("prod DirectURLCache was wiped: %+v", stats)
+	}
+
+	// Adding 5th distinct cookie evicts LRU (2001), keeping prod (recently used) intact!
+	c2001, _ := factory(mkCfg("2001")) // Wait: don't touch 2001 first; let's inspect via 5th cookie directly.
+	_ = c2001
+	// Re-touch prod, 2002, 2003 so 2001 is strictly LRU.
+	_, _ = factory(mkCfg("1001"))
+	_, _ = factory(mkCfg("2002"))
+	_, _ = factory(mkCfg("2003"))
+	c2004, err := factory(mkCfg("2004"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c2004.(*P115Client).http.gate != prod.http.gate {
+		t.Fatal("5th client must share gate")
+	}
+	// Prod must still be the exact same pointer, while 2001 was evicted (returns a brand new pointer).
+	if p, _ := factory(mkCfg("1001")); p != prod {
+		t.Fatal("recently used prod client was evicted")
+	}
+	if c2001New, _ := factory(mkCfg("2001")); c2001New == c2001 {
+		t.Fatal("LRU client 2001 should have been evicted when exceeding capacity 4")
 	}
 }

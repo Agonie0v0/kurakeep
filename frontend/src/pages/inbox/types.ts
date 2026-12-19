@@ -1,4 +1,5 @@
 import { getCategoryMeta, organizeModeLabel, type CategoryMeta } from '../../lib/categories';
+import { canonicalLockField, normalizeLockedFields } from '../../lib/fieldLocks';
 import { normalizeReviewItem } from '../../lib/format';
 import type {
   CategoryConfig,
@@ -62,8 +63,8 @@ const FIELD_LABEL_MAP: Record<string, string> = Object.fromEntries(
 );
 
 export function fieldTraceLabel(field: string): string {
-  const key = field.trim().toLowerCase();
-  return FIELD_LABEL_MAP[key] ?? field;
+  const canon = canonicalLockField(field);
+  return FIELD_LABEL_MAP[canon] ?? field;
 }
 
 export function isNumberScrapeCategory(
@@ -83,6 +84,7 @@ export type ConfirmActionState =
       kind: 'inbox-organize';
       targets: InboxTargetItem[];
       label: string;
+      isAllVisible?: boolean;
     }
   | {
       kind: 'inbox-unscraped-with-draft';
@@ -98,11 +100,13 @@ export type ConfirmActionState =
       kind: 'review-approve-one';
       item: ReviewItem;
       browseKey?: string;
+      hasPendingEdits?: boolean;
     }
   | {
       kind: 'review-approve-batch';
       ids: number[];
       planIds: Record<number, number>;
+      isAllVisible?: boolean;
     }
   | {
       kind: 'review-dismiss-one';
@@ -162,15 +166,32 @@ function defaultCnTitleFromReview(item: ReviewItem): string {
   return item.source_name.replace(/\.[^.]+$/, '').trim();
 }
 
-export function getDefaultDraftForReview(item: ReviewItem): DraftEdit {
+export function getDefaultDraftForReview(
+  item: ReviewItem,
+  categories?: readonly CategoryConfig[],
+): DraftEdit {
   const type = (item.manual_type || item.detected_type || '').trim().toLowerCase();
   const extras = parseReviewScrapedExtras(item);
+  const number = (item.manual_number || item.detected_number || '').trim();
+  const isUnclassified = type === '';
+  const categoryKnown = Boolean(
+    type && categories?.some((c) => c.id.trim().toLowerCase() === type),
+  );
+  const isNumberScrape =
+    !isUnclassified &&
+    (categories
+      ? isNumberScrapeCategory(getCategoryMeta(categories, type))
+      : type === 'jav');
+  const hasScrapedMovie = Boolean(normalizeReviewItem(item).movie);
+  const suppressAutoCnTitle =
+    isUnclassified ||
+    isNumberScrape ||
+    (!categoryKnown && (number !== '' || hasScrapedMovie));
   return {
-    number: (item.manual_number || item.detected_number || '').trim(),
-    title:
-      type === 'jav' || type === ''
-        ? (item.manual_title || '').trim()
-        : (item.manual_title || '').trim() || defaultCnTitleFromReview(item),
+    number,
+    title: suppressAutoCnTitle
+      ? (item.manual_title || '').trim()
+      : (item.manual_title || '').trim() || defaultCnTitleFromReview(item),
     type,
     suffix: normalizeSuffixChip(item.jav_suffix),
     url: '',
@@ -182,10 +203,27 @@ export function getDefaultDraftForReview(item: ReviewItem): DraftEdit {
 export function getDraftForReview(
   drafts: Record<number, DraftEdit>,
   item: ReviewItem,
+  categories?: readonly CategoryConfig[],
 ): DraftEdit {
   const existing = drafts[item.id];
   if (existing) return existing;
-  return getDefaultDraftForReview(item);
+  return getDefaultDraftForReview(item, categories);
+}
+
+function normalizeStringListKey(
+  list: readonly string[] | undefined,
+  mode: 'lower' | 'upper',
+): string {
+  if (!list || list.length === 0) return '';
+  return Array.from(
+    new Set(
+      list
+        .map((s) => (mode === 'upper' ? s.trim().toUpperCase() : s.trim().toLowerCase()))
+        .filter(Boolean),
+    ),
+  )
+    .sort()
+    .join('\u0000');
 }
 
 export function hasPendingReviewEdits(
@@ -193,7 +231,7 @@ export function hasPendingReviewEdits(
   draft: DraftEdit,
   categories: readonly CategoryConfig[],
 ): boolean {
-  const baseline = getDefaultDraftForReview(item);
+  const baseline = getDefaultDraftForReview(item, categories);
   const catMeta = getCategoryMeta(categories, draft.type);
   const isUnclassified = !draft.type.trim();
   const isNumberScrape = !isUnclassified && isNumberScrapeCategory(catMeta);
@@ -202,10 +240,23 @@ export function hasPendingReviewEdits(
 
   if (draft.type !== baseline.type) return true;
   if ((draft.url ?? '').trim() !== '') return true;
+  if (
+    normalizeStringListKey(draft.providers, 'upper') !==
+    normalizeStringListKey(baseline.providers, 'upper')
+  ) {
+    return true;
+  }
+  if (
+    normalizeLockedFields(draft.locked_fields).join('\u0000') !==
+    normalizeLockedFields(baseline.locked_fields).join('\u0000')
+  ) {
+    return true;
+  }
   if (isNumberScrape) {
     return (
       draft.number.trim() !== baseline.number.trim() ||
-      draftSuffix !== baseSuffix
+      draftSuffix !== baseSuffix ||
+      draft.title.trim() !== baseline.title.trim()
     );
   }
   return draft.title.trim() !== baseline.title.trim();
@@ -280,12 +331,12 @@ export function parseReviewScrapedExtras(item: ReviewItem): ReviewScrapedExtras 
     ]),
   );
 
-  const lockedFields = Array.from(
-    new Set([
-      ...strArr(movieObj, 'locked_fields'),
-      ...fieldTraces.filter((t) => t.locked).map((t) => t.field),
-    ]),
-  );
+  const rawLockedFields = Array.isArray(movieObj?.locked_fields)
+    ? strArr(movieObj, 'locked_fields')
+    : Array.isArray(rawObj?.locked_fields)
+      ? strArr(rawObj, 'locked_fields')
+      : fieldTraces.filter((t) => t.locked).map((t) => t.field);
+  const lockedFields = normalizeLockedFields(rawLockedFields);
 
   const reasonLower = (item.reason || '').toLowerCase();
   const hasConflict =
@@ -394,15 +445,26 @@ export function getConfirmDescription(state: ConfirmActionState | null): string 
   if (!state) return '';
   switch (state.kind) {
     case 'inbox-organize':
+      if (state.isAllVisible) {
+        return `当前未勾选特定条目，确定批量入库当前列表全部 ${state.targets.length} 个可入库项吗？`;
+      }
+      if (state.targets.length > 1) {
+        return `确定批量入库选中的 ${state.targets.length} 项吗？`;
+      }
       return `确定将「${state.label}」入库到媒体库吗？`;
     case 'inbox-unscraped-with-draft':
       return `先应用修改并生成「${state.entry.source_name}」的新预览，核对后再确认入库。`;
     case 'inbox-dismiss':
       return `确定忽略「${state.label}」吗？可在「已忽略」中恢复。`;
     case 'review-approve-one':
+      if (state.hasPendingEdits) {
+        return `检测到未应用的修改，将先更新「${state.item.source_name}」的新预览，核对后再确认入库。`;
+      }
       return `确定将「${state.item.source_name}」${organizeModeLabel(state.item.organize_mode)}到「${state.item.preview_target_dir || '媒体库'}」吗？`;
     case 'review-approve-batch':
-      return `确定批量入库选中的 ${state.ids.length} 个项目吗？`;
+      return state.isAllVisible
+        ? `当前未勾选特定条目，确定批量入库当前列表全部 ${state.ids.length} 个可入库项吗？`
+        : `确定批量入库选中的 ${state.ids.length} 项吗？`;
     case 'review-dismiss-one':
       return `确定忽略「${state.item.source_name}」吗？可在「已忽略」中恢复。`;
   }

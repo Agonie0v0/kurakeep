@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	crand "crypto/rand"
 	"errors"
 	"fmt"
 	"path"
@@ -17,9 +18,11 @@ const backendLocalName = config.BackendLocal
 // BackupPrefix prefixes the temporary backup name created while overwriting an existing file.
 const BackupPrefix = ".kk_bak_"
 
-// backupName returns ".kk_bak_<unix-ts>_<name>".
+// backupName returns ".kk_bak_<unix-nano>_<rand-hex>_<name>".
 func backupName(name string, now time.Time) string {
-	return fmt.Sprintf("%s%d_%s", BackupPrefix, now.Unix(), name)
+	var suffix [4]byte
+	_, _ = crand.Read(suffix[:])
+	return fmt.Sprintf("%s%d_%x_%s", BackupPrefix, now.UnixNano(), suffix, name)
 }
 
 // IsBackupName reports whether name looks like a leftover backup created by ReplaceFile.

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Agonie0v0/kurakeep/internal/netguard"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
@@ -102,7 +103,7 @@ func (c *Capturer) ProbeDuration(ctx context.Context, src *storage.DownloadSourc
 	if src.Duration > 0 {
 		return src.Duration, nil
 	}
-	target, isLocal, tErr := safeMediaInputTarget(src)
+	target, isLocal, tErr := safeMediaInputTargetWithContext(ctx, src)
 	if tErr != nil {
 		return 0, tErr
 	}
@@ -138,7 +139,7 @@ func (c *Capturer) CaptureAt(ctx context.Context, src *storage.DownloadSource, s
 	if src == nil {
 		return nil, errors.New("视频源为空")
 	}
-	target, isLocal, tErr := safeMediaInputTarget(src)
+	target, isLocal, tErr := safeMediaInputTargetWithContext(ctx, src)
 	if tErr != nil {
 		return nil, tErr
 	}
@@ -207,7 +208,7 @@ func (c *Capturer) ProbeMediaInfo(ctx context.Context, src *storage.DownloadSour
 	if src == nil {
 		return nil, errors.New("视频源为空")
 	}
-	target, isLocal, tErr := safeMediaInputTarget(src)
+	target, isLocal, tErr := safeMediaInputTargetWithContext(ctx, src)
 	if tErr != nil {
 		return nil, tErr
 	}
@@ -489,6 +490,10 @@ func (c *Capturer) ffprobeBin() string {
 }
 
 func safeMediaInputTarget(src *storage.DownloadSource) (string, bool, error) {
+	return safeMediaInputTargetWithContext(context.Background(), src)
+}
+
+func safeMediaInputTargetWithContext(ctx context.Context, src *storage.DownloadSource) (string, bool, error) {
 	if src == nil {
 		return "", false, errors.New("视频源为空")
 	}
@@ -507,6 +512,9 @@ func safeMediaInputTarget(src *storage.DownloadSource) (string, bool, error) {
 	lower := strings.ToLower(rawURL)
 	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
 		return "", false, errors.New("不安全的视频直链协议，仅支持 http/https")
+	}
+	if err := netguard.ValidateNoCloudMetadataURLWithDNS(ctx, rawURL); err != nil {
+		return "", false, fmt.Errorf("不安全的视频直链目标: %w", err)
 	}
 	return rawURL, false, nil
 }

@@ -14,6 +14,7 @@ export interface SecuritySectionProps {
 
 const USERNAME_MIN_LEN = 2;
 const USERNAME_MAX_LEN = 32;
+const PASSWORD_MIN_LEN = 8;
 
 export function SecuritySection({
   username,
@@ -60,8 +61,8 @@ export function SecuritySection({
     }
 
     if (hasNewPassword || confirmPassword.length > 0) {
-      if (newPassword.length < 4) {
-        toast.warning('新密码长度至少 4 位');
+      if (!newPassword.trim() || Array.from(newPassword).length < PASSWORD_MIN_LEN) {
+        toast.warning(`新密码长度至少 ${PASSWORD_MIN_LEN} 位`);
         return;
       }
       if (newPassword !== confirmPassword) {
@@ -143,7 +144,7 @@ export function SecuritySection({
           <Field
             label="新密码"
             htmlFor="cfg-sec-new"
-            hint="至少 4 位，留空仅改用户名"
+            hint={`至少 ${PASSWORD_MIN_LEN} 位，留空仅改用户名`}
           >
             <TextInput
               id="cfg-sec-new"

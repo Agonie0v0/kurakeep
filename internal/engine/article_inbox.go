@@ -79,7 +79,7 @@ func articleInboxPage(ctx context.Context, client storage.Client, cfg config.App
 	if err != nil {
 		return nil, 0, err
 	}
-	isCD2 := client.BackendName() == config.BackendCD2
+	isCD2 := isPathBasedBackend(client.BackendName())
 	reserve := func(id string) error {
 		key := normalizeReservedID(id, isCD2)
 		// Checking the CD2 root also rules out all reserved descendants.
@@ -171,7 +171,7 @@ func (e *Engine) prepareInboxTargets(ctx context.Context, client storage.Client,
 	resolved := append([]InboxTargetItem(nil), targets...)
 	for i, target := range resolved {
 		ref := normalizeDisplaySlash(target.InboxRef)
-		if client.BackendName() == config.BackendCD2 && target.SourceID != "" {
+		if isPathBasedBackend(client.BackendName()) && target.SourceID != "" {
 			ref = pathDirDisplay(target.SourceID)
 		}
 		if route, ok := byRef[ref]; ok {
@@ -413,7 +413,7 @@ func resolveSourceParent(ctx context.Context, client storage.Client, cfg config.
 	if err != nil {
 		return "", err
 	}
-	if src == nil || client.BackendName() == config.BackendCD2 || strings.HasPrefix(cfg.Article.Inbox, "/") {
+	if src == nil || isPathBasedBackend(client.BackendName()) || strings.HasPrefix(cfg.Article.Inbox, "/") {
 		return client.ResolveDir(ctx, ref)
 	}
 	id, err := client.ResolveDir(ctx, cfg.Article.Inbox)

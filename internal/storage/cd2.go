@@ -610,40 +610,143 @@ func (c *Cd2Client) UploadFile(ctx context.Context, parentDirID, fileName string
 	createCtx, cancelCreate := c.callContext(ctx)
 	err := c.conn.Invoke(createCtx, cd2MethodCreateFile, &createReq, &createResp)
 	cancelCreate()
-	if err != nil {
-		// If file already exists and CreateFile refused, try deleting old cover once and recreating.
-		if isCD2AlreadyExistsError(err) {
-			delCtx, cancelDel := c.callContext(ctx)
-			var delResp fileOperationResult
-			_ = c.conn.Invoke(delCtx, cd2MethodDeleteFiles, &multiFileRequest{Paths: []string{targetPath}}, &delResp)
-			cancelDel()
 
-			retryCtx, cancelRetry := c.callContext(ctx)
-			retryErr := c.conn.Invoke(retryCtx, cd2MethodCreateFile, &createReq, &createResp)
-			cancelRetry()
-			if retryErr != nil {
-				return "", wrapCloudOpError("CD2 创建文件失败: "+targetPath, retryErr)
+	var (
+		backupNameStr string
+		backupPath    string
+	)
+	restoreBackup := func(cause error, removePartial bool) error {
+		if backupPath == "" {
+			return cause
+		}
+		rbBase := context.WithoutCancel(ctx)
+		var cleanupErrs []error
+		if removePartial {
+			delCtx, cancelDel := c.callContext(rbBase)
+			var delResp fileOperationResult
+			derr := c.conn.Invoke(delCtx, cd2MethodDeleteFiles, &multiFileRequest{Paths: []string{targetPath}}, &delResp)
+			cancelDel()
+			if derr != nil {
+				if !isCloudNotFoundError(derr) {
+					cleanupErrs = append(cleanupErrs, fmt.Errorf("清理半成品残留失败 (%s): %w", targetPath, derr))
+				}
+			} else if !delResp.Success {
+				if !isCloudNotFoundMessage(delResp.ErrorMessage) {
+					msg := strings.TrimSpace(delResp.ErrorMessage)
+					if msg == "" {
+						msg = "unknown error"
+					}
+					cleanupErrs = append(cleanupErrs, fmt.Errorf("清理半成品残留失败 (%s): %s", targetPath, msg))
+				}
 			}
-		} else {
+		}
+		renCtx, cancelRen := c.callContext(rbBase)
+		var renResp fileOperationResult
+		rerr := c.conn.Invoke(renCtx, cd2MethodRenameFile, &renameFileRequest{
+			TheFilePath: backupPath,
+			NewName:     fileName,
+		}, &renResp)
+		cancelRen()
+		if rerr != nil {
+			errs := append([]error{cause, rerr}, cleanupErrs...)
+			return &StopRunError{
+				Message: fmt.Sprintf("CD2 覆盖 %s 失败且无法恢复备份 %s，请手动处理", targetPath, backupNameStr),
+				Err:     errors.Join(errs...),
+			}
+		}
+		if !renResp.Success {
+			errs := append([]error{cause}, cleanupErrs...)
+			return &StopRunError{
+				Message: fmt.Sprintf("CD2 覆盖 %s 失败且无法恢复备份 %s (%s)，请手动处理", targetPath, backupNameStr, renResp.ErrorMessage),
+				Err:     errors.Join(errs...),
+			}
+		}
+		if len(cleanupErrs) > 0 {
+			return fmt.Errorf("CD2 覆盖 %s 失败，已恢复原文件（但%v）: %w", targetPath, errors.Join(cleanupErrs...), cause)
+		}
+		return fmt.Errorf("CD2 覆盖 %s 失败，已恢复原文件: %w", targetPath, cause)
+	}
+
+	if err != nil {
+		if !isCD2AlreadyExistsError(err) {
 			return "", wrapCloudOpError("CD2 创建文件失败: "+targetPath, err)
+		}
+		// Refuse to rename/overwrite an existing directory; otherwise backup cleanup
+		// would recursively delete the directory and everything inside it.
+		info, findErr := c.FindFileInfo(ctx, targetPath)
+		if findErr != nil {
+			if !isGRPCUnimplemented(findErr) {
+				return "", wrapCloudOpError("CD2 校验已存在目标类型失败: "+targetPath, findErr)
+			}
+			entries, listErr := c.ListDir(ctx, parentPath)
+			if listErr != nil {
+				return "", wrapCloudOpError("CD2 校验已存在目标类型失败: "+targetPath, listErr)
+			}
+			for _, e := range entries {
+				if strings.EqualFold(e.Name, fileName) && e.IsDir {
+					return "", fmt.Errorf("CD2 目标位置已存在同名目录 %s，拒绝覆盖: %w", targetPath, ErrAlreadyExists)
+				}
+			}
+		} else if info == nil || info.IsDir || info.IsRoot || info.IsCloudRoot {
+			return "", fmt.Errorf("CD2 目标位置已存在同名目录 %s，拒绝覆盖: %w", targetPath, ErrAlreadyExists)
+		}
+		// Backup existing file by renaming before writing the replacement so the
+		// original is never permanently deleted prior to a verified upload.
+		backupNameStr = backupName(fileName, replaceNow())
+		backupPath = joinCD2Path(parentPath, backupNameStr)
+
+		renCtx, cancelRen := c.callContext(ctx)
+		var renResp fileOperationResult
+		renErr := c.conn.Invoke(renCtx, cd2MethodRenameFile, &renameFileRequest{
+			TheFilePath: targetPath,
+			NewName:     backupNameStr,
+		}, &renResp)
+		cancelRen()
+		if renErr != nil {
+			return "", wrapCloudOpError("CD2 备份原文件失败: "+targetPath, renErr)
+		}
+		if !renResp.Success {
+			return "", &StopRunError{
+				Message: fmt.Sprintf("CD2 备份原文件失败 (%s): %s", targetPath, renResp.ErrorMessage),
+			}
+		}
+
+		retryCtx, cancelRetry := c.callContext(ctx)
+		retryErr := c.conn.Invoke(retryCtx, cd2MethodCreateFile, &createReq, &createResp)
+		cancelRetry()
+		if retryErr != nil {
+			return "", restoreBackup(wrapCloudOpError("CD2 创建文件失败: "+targetPath, retryErr), false)
 		}
 	}
 	if createResp.FileHandle == 0 {
-		return "", &StopRunError{Message: "CD2 CreateFile 未返回有效句柄: " + targetPath}
+		return "", restoreBackup(&StopRunError{Message: "CD2 CreateFile 未返回有效句柄: " + targetPath}, false)
 	}
 
 	closed := false
-	defer func() {
-		if !closed {
-			closeCtx, cancelClose := c.callContext(context.Background())
-			defer cancelClose()
-			var closeRes fileOperationResult
-			_ = c.conn.Invoke(closeCtx, cd2MethodCloseFile, &closeFileRequest{
-				FileHandle:        createResp.FileHandle,
-				UploadImmediately: false,
-			}, &closeRes)
+	abortHandle := func() {
+		if closed {
+			return
 		}
-	}()
+		closed = true
+		closeCtx, cancelClose := c.callContext(context.Background())
+		defer cancelClose()
+		var closeRes fileOperationResult
+		_ = c.conn.Invoke(closeCtx, cd2MethodCloseFile, &closeFileRequest{
+			FileHandle:        createResp.FileHandle,
+			UploadImmediately: false,
+		}, &closeRes)
+	}
+	defer abortHandle()
+
+	cleanupBackup := func() {
+		if backupPath == "" {
+			return
+		}
+		delCtx, cancelDel := c.callContext(context.WithoutCancel(ctx))
+		var delResp fileOperationResult
+		_ = c.conn.Invoke(delCtx, cd2MethodDeleteFiles, &multiFileRequest{Paths: []string{backupPath}}, &delResp)
+		cancelDel()
+	}
 
 	total := len(data)
 	if total == 0 {
@@ -655,20 +758,24 @@ func (c *Cd2Client) UploadFile(ctx context.Context, parentDirID, fileName string
 		}, &closeRes)
 		cancelClose()
 		if cerr != nil {
-			return "", wrapCloudOpError("CD2 关闭文件失败: "+targetPath, cerr)
+			abortHandle()
+			return "", restoreBackup(wrapCloudOpError("CD2 关闭文件失败: "+targetPath, cerr), true)
 		}
 		if !closeRes.Success {
-			return "", &StopRunError{
+			abortHandle()
+			return "", restoreBackup(&StopRunError{
 				Message: fmt.Sprintf("CD2 关闭文件失败 (%s): %s", targetPath, closeRes.ErrorMessage),
-			}
+			}, true)
 		}
 		closed = true
+		cleanupBackup()
 		return targetPath, nil
 	}
 
 	for offset := 0; offset < total; offset += cd2WriteChunkSize {
 		if err := checkContextCanceled(ctx); err != nil {
-			return "", err
+			abortHandle()
+			return "", restoreBackup(err, true)
 		}
 		end := offset + cd2WriteChunkSize
 		if end > total {
@@ -689,17 +796,20 @@ func (c *Cd2Client) UploadFile(ctx context.Context, parentDirID, fileName string
 		werr := c.conn.Invoke(writeCtx, cd2MethodWriteToFile, &writeReq, &writeRes)
 		cancelWrite()
 		if werr != nil {
-			return "", wrapCloudOpError("CD2 写入文件失败: "+targetPath, werr)
+			abortHandle()
+			return "", restoreBackup(wrapCloudOpError("CD2 写入文件失败: "+targetPath, werr), true)
 		}
 		if writeRes.BytesWritten != uint64(len(chunk)) {
-			return "", &StopRunError{
+			abortHandle()
+			return "", restoreBackup(&StopRunError{
 				Message: fmt.Sprintf("CD2 写入字节数不完整 (%s): wrote %d, want %d", targetPath, writeRes.BytesWritten, len(chunk)),
-			}
+			}, true)
 		}
 		if isLast {
 			closed = true
 		}
 	}
+	cleanupBackup()
 	return targetPath, nil
 }
 
@@ -848,25 +958,17 @@ func (c *Cd2Client) ResetDirectURLCache() {
 	}
 }
 
-// ResolveDirectURL resolves a cached HTTP direct URL for CD2, always ignoring LocalMountPrefix.
-func (c *Cd2Client) ResolveDirectURL(ctx context.Context, req DirectURLRequest) (*DirectURLResult, error) {
-	if err := checkContextCanceled(ctx); err != nil {
-		return nil, err
-	}
-	if c == nil || c.conn == nil {
-		return nil, &StopRunError{Message: "CloudDrive2 客户端未初始化"}
-	}
-
+func (c *Cd2Client) directURLCacheKey(req DirectURLRequest) (DirectURLCacheKey, string, error) {
 	rawTarget := strings.TrimSpace(req.FilePath)
 	if rawTarget == "" {
 		rawTarget = strings.TrimSpace(req.FileID)
 	}
 	if rawTarget == "" {
-		return nil, errors.New("CD2 解析直链需要 FilePath 或 FileID")
+		return DirectURLCacheKey{}, "", errors.New("CD2 解析直链需要 FilePath 或 FileID")
 	}
 	targetPath := cleanCD2Path(rawTarget)
 	if targetPath == "/" {
-		return nil, errors.New("CD2 直链目标不能是根目录")
+		return DirectURLCacheKey{}, "", errors.New("CD2 直链目标不能是根目录")
 	}
 
 	httpBase := strings.TrimRight(strings.TrimSpace(req.Options.Cd2HttpBaseURL), "/")
@@ -879,11 +981,44 @@ func (c *Cd2Client) ResolveDirectURL(ctx context.Context, req DirectURLRequest) 
 		}
 	}
 
-	cacheKey := DirectURLCacheKey{
+	// CD2 gRPC GetDownloadUrlPath does not vary by player User-Agent; omit UA
+	// from the cache key so different players reuse the same cached direct URL.
+	return DirectURLCacheKey{
 		Backend:   "cd2",
 		Scope:     scope,
 		Key:       targetPath,
-		UserAgent: strings.TrimSpace(req.UserAgent),
+		UserAgent: "",
+	}, targetPath, nil
+}
+
+// InvalidateDirectURL evicts the cached direct URL matching req (e.g. after an upstream HTTP 403).
+func (c *Cd2Client) InvalidateDirectURL(req DirectURLRequest) {
+	if c == nil {
+		return
+	}
+	cache := c.getDirectURLCache()
+	if cache == nil {
+		return
+	}
+	key, _, err := c.directURLCacheKey(req)
+	if err != nil {
+		return
+	}
+	cache.InvalidateKey(key)
+}
+
+// ResolveDirectURL resolves a cached HTTP direct URL for CD2, always ignoring LocalMountPrefix.
+func (c *Cd2Client) ResolveDirectURL(ctx context.Context, req DirectURLRequest) (*DirectURLResult, error) {
+	if err := checkContextCanceled(ctx); err != nil {
+		return nil, err
+	}
+	if c == nil || c.conn == nil {
+		return nil, &StopRunError{Message: "CloudDrive2 客户端未初始化"}
+	}
+
+	cacheKey, targetPath, err := c.directURLCacheKey(req)
+	if err != nil {
+		return nil, err
 	}
 
 	cache := c.getDirectURLCache()

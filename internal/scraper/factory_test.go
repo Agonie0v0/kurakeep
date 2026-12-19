@@ -245,3 +245,44 @@ func TestBuildEngineFromConfigPropagatesTranslateTimeout(t *testing.T) {
 		t.Fatalf("mergerConfig.TranslateTimeout = %v, want 45s", mc.TranslateTimeout)
 	}
 }
+
+func TestSharedTranslatorPropagatesCustomFieldsAndInvalidatesCache(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.Header.Get("X-Custom-Auth") != "tok-1" {
+			http.Error(w, "bad custom request", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`{"res":{"text":"自定义翻译结果"}}`))
+	}))
+	defer srv.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.Translator = config.TranslatorConfig{
+		Enabled:            true,
+		Provider:           config.TranslatorCustom,
+		BaseURL:            srv.URL,
+		TargetLang:         "zh-CN",
+		TranslateTitle:     true,
+		TimeoutSec:         5,
+		CustomMethod:       "PUT",
+		CustomHeaders:      map[string]string{"X-Custom-Auth": "tok-1"},
+		CustomBodyTemplate: `{"input":"{{text}}"}`,
+		CustomResponsePath: "res.text",
+	}
+
+	tr1 := SharedTranslatorForConfig(cfg)
+	if tr1 == nil {
+		t.Fatal("expected non-nil translator")
+	}
+	got, err := tr1.TranslateTitle(context.Background(), "Hello World", nil)
+	if err != nil || got != "自定义翻译结果" {
+		t.Fatalf("custom translator failed: got=%q err=%v", got, err)
+	}
+
+	cfg2 := cfg.Clone()
+	cfg2.Translator.CustomResponsePath = "other.text"
+	tr2 := SharedTranslatorForConfig(cfg2)
+	if tr2 == nil || tr2 == tr1 {
+		t.Fatal("changing CustomResponsePath must rebuild SharedTranslatorForConfig")
+	}
+}

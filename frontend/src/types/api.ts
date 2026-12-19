@@ -1093,6 +1093,10 @@ export interface PublicTranslatorConfig {
   timeout_sec: number;
   preserve_actors: boolean;
   glossary: Record<string, string>;
+  custom_method?: string;
+  custom_headers?: Record<string, string>;
+  custom_body_template?: string;
+  custom_response_path?: string;
 }
 
 export interface TranslatorConfigPatch {
@@ -1107,6 +1111,10 @@ export interface TranslatorConfigPatch {
   timeout_sec?: number;
   preserve_actors?: boolean;
   glossary?: Record<string, string>;
+  custom_method?: string;
+  custom_headers?: Record<string, string>;
+  custom_body_template?: string;
+  custom_response_path?: string;
 }
 
 export interface CustomWatermarkRule {
@@ -1795,6 +1803,7 @@ export interface OfflineTargetOption {
   key: string;
   label: string;
   ref: string;
+  resolved_ref?: string;
   configured?: boolean;
 }
 
@@ -1803,6 +1812,8 @@ export interface OfflineListResponse {
   configured: boolean;
   backend: BackendType | string;
   targets: OfflineTargetOption[];
+  inbox_refs?: string[];
+  has_unresolved_inbox?: boolean;
   tasks: OfflineTask[];
   synced_at?: number;
   from_cache?: boolean;

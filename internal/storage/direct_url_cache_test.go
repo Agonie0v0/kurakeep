@@ -261,7 +261,7 @@ func TestP115ListDirStatObjectPickCodeAndSha1(t *testing.T) {
 		case "/app/uploadinfo":
 			return p115Reply(200, mock115Auth), nil
 		case "/files":
-			return p115Reply(200, `{"state":true,"count":2,"data":[{"fid":"201","cid":"777","n":"movie.mp4","s":4096,"pc":"pc201","sha":"AABBCC1122","te":"1700000100"},{"fid":"","cid":"101","pid":"777","n":"sub","te":"1700000000"}]}`), nil
+			return p115Reply(200, `{"state":true,"cid":"777","count":2,"data":[{"fid":"201","cid":"777","n":"movie.mp4","s":4096,"pc":"pc201","sha":"AABBCC1122","te":"1700000100"},{"fid":"","cid":"101","pid":"777","n":"sub","te":"1700000000"}]}`), nil
 		case "/files/get_info":
 			return p115Reply(200, `{"state":true,"data":[{"fid":"201","cid":"777","n":"movie.mp4","s":"4096","pc":"pc201","sha":"AABBCC1122","te":"1700000100"}]}`), nil
 		}
@@ -303,7 +303,7 @@ func TestP115UserAgentPerRequestIsolation(t *testing.T) {
 		case "/files/get_info":
 			return p115Reply(200, `{"state":true,"data":[{"fid":"201","cid":"777","n":"movie.mp4","s":"1024","pc":"pc201"}]}`), nil
 		case "/files":
-			return p115Reply(200, `{"state":true,"count":0,"data":[]}`), nil
+			return p115Reply(200, `{"state":true,"cid":"777","count":0,"data":[]}`), nil
 		}
 		return p115Reply(404, `{}`), nil
 	})
@@ -612,22 +612,38 @@ func TestCd2ResolveDirectURLIgnoresMountPrefixAndCaches(t *testing.T) {
 		t.Fatalf("expected cache hit for normalized CD2 path, got res2=%+v err=%v rpcCalls=%d", res2, err, rpcCalls.Load())
 	}
 
-	// Different UA triggers singleflight deduplication.
+	// Different player UA MUST share the same CD2 cached direct URL (no extra RPC).
+	res3, err := client.ResolveDirectURL(ctx, DirectURLRequest{
+		FilePath:  "/library/movie.mp4",
+		UserAgent: "VLC/3.0",
+		Options:   DownloadOptions{Cd2HttpBaseURL: "https://cd2.example.com"},
+	})
+	if err != nil || !res3.Cached || rpcCalls.Load() != 1 {
+		t.Fatalf("expected CD2 cache hit across different UAs, got res3=%+v err=%v rpcCalls=%d", res3, err, rpcCalls.Load())
+	}
+
+	// InvalidateDirectURL evicts the entry so concurrent mixed-UA callers trigger singleflight RPC #2.
+	client.InvalidateDirectURL(DirectURLRequest{
+		FilePath: "/library/movie.mp4",
+		Options:  DownloadOptions{Cd2HttpBaseURL: "https://cd2.example.com"},
+	})
 	blockRPC.Store(true)
 	var wg sync.WaitGroup
+	uas := []string{"VLC/3.0", "Infuse/1.0", "MPV/0.38", "PotPlayer"}
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
-		go func() {
+		ua := uas[i%len(uas)]
+		go func(playerUA string) {
 			defer wg.Done()
 			r, err := client.ResolveDirectURL(ctx, DirectURLRequest{
 				FilePath:  "/library/movie.mp4",
-				UserAgent: "VLC/3.0",
+				UserAgent: playerUA,
 				Options:   DownloadOptions{Cd2HttpBaseURL: "https://cd2.example.com"},
 			})
 			if err != nil || r == nil || r.URL != "https://cd2.example.com/static/movie.mp4" {
 				t.Errorf("concurrent CD2 ResolveDirectURL failed: %+v err=%v", r, err)
 			}
-		}()
+		}(ua)
 	}
 	<-entered
 	time.Sleep(20 * time.Millisecond)
@@ -639,11 +655,145 @@ func TestCd2ResolveDirectURLIgnoresMountPrefixAndCaches(t *testing.T) {
 	}
 
 	hits, misses, size := client.CacheStats()
-	if hits != 8 || misses != 2 || size != 2 {
-		t.Fatalf("CD2 CacheStats = (%d, %d, %d), want (8, 2, 2)", hits, misses, size)
+	if hits != 9 || misses != 2 || size != 1 {
+		t.Fatalf("CD2 CacheStats = (%d, %d, %d), want (9, 2, 1)", hits, misses, size)
 	}
 	client.ResetDirectURLCache()
 	if stats := client.DirectURLCacheStats(); stats.Hits != 0 || stats.Misses != 0 || stats.Size != 0 {
 		t.Fatalf("expected reset CD2 stats, got %+v", stats)
+	}
+}
+
+func TestDirectURLCacheShortAndExpiredTTLNotExtended(t *testing.T) {
+	now := time.Unix(1_750_000_000, 0)
+	cache := NewDirectURLCacheWithOptions(16, 30*time.Minute, 60*time.Second, 5*time.Minute)
+	cache.now = func() time.Time { return now }
+	ctx := t.Context()
+
+	// 1. Remaining lifetime 30s (< minTTL 60s): MUST cap at exp - 5s (now + 25s), NEVER now + 60s.
+	exp30s := now.Add(30 * time.Second).Unix()
+	res30, err := cache.Resolve(ctx, DirectURLCacheKey{Backend: "115", Scope: "s", Key: "k30", UserAgent: "UA"}, func(context.Context) (*DirectURLResult, error) {
+		return &DirectURLResult{URL: fmt.Sprintf("https://cdn.115.com/f?t=%d", exp30s)}, nil
+	})
+	if err != nil {
+		t.Fatalf("Resolve(30s) err = %v", err)
+	}
+	wantExp30 := now.Add(25 * time.Second).Unix()
+	if res30.ExpiresAt != wantExp30 {
+		t.Fatalf("30s link ExpiresAt = %d, want %d (exp - 5s)", res30.ExpiresAt, wantExp30)
+	}
+	if stats := cache.Stats(); stats.Size != 1 {
+		t.Fatalf("expected 30s link cached for 25s, size=%d", stats.Size)
+	}
+
+	// 2. Remaining lifetime 4s (exp - 5s <= now): MUST NOT be cached.
+	var calls4s atomic.Int32
+	exp4s := now.Add(4 * time.Second).Unix()
+	key4s := DirectURLCacheKey{Backend: "115", Scope: "s", Key: "k4", UserAgent: "UA"}
+	for range 2 {
+		res4, err := cache.Resolve(ctx, key4s, func(context.Context) (*DirectURLResult, error) {
+			calls4s.Add(1)
+			return &DirectURLResult{URL: fmt.Sprintf("https://cdn.115.com/f?t=%d", exp4s)}, nil
+		})
+		if err != nil || res4.Cached {
+			t.Fatalf("Resolve(4s) unexpected: res=%+v err=%v", res4, err)
+		}
+	}
+	if calls4s.Load() != 2 {
+		t.Fatalf("almost-expired link must not be cached: calls=%d, want 2", calls4s.Load())
+	}
+
+	// 3. Already expired link (t = now - 60s): MUST NOT be cached.
+	var callsExpired atomic.Int32
+	expPast := now.Add(-60 * time.Second).Unix()
+	keyPast := DirectURLCacheKey{Backend: "115", Scope: "s", Key: "kpast", UserAgent: "UA"}
+	for range 2 {
+		resPast, err := cache.Resolve(ctx, keyPast, func(context.Context) (*DirectURLResult, error) {
+			callsExpired.Add(1)
+			return &DirectURLResult{URL: fmt.Sprintf("https://cdn.115.com/f?t=%d", expPast)}, nil
+		})
+		if err != nil || resPast.Cached {
+			t.Fatalf("Resolve(past) unexpected: res=%+v err=%v", resPast, err)
+		}
+	}
+	if callsExpired.Load() != 2 {
+		t.Fatalf("expired link must not be cached: calls=%d, want 2", callsExpired.Load())
+	}
+}
+
+func TestDirectURLCacheSingleflightSurvivesFirstCallerCancel(t *testing.T) {
+	cache := NewDirectURLCache()
+	key := DirectURLCacheKey{Backend: "115", Scope: "115:1001", Key: "pc-cancel", UserAgent: "Infuse/1.0"}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var loaderCalls atomic.Int32
+	var loaderCtxErr atomic.Value
+
+	leaderCtx, cancelLeader := context.WithCancel(t.Context())
+	leaderErrCh := make(chan error, 1)
+	go func() {
+		_, err := cache.Resolve(leaderCtx, key, func(loadCtx context.Context) (*DirectURLResult, error) {
+			loaderCalls.Add(1)
+			close(started)
+			<-release
+			if err := loadCtx.Err(); err != nil {
+				loaderCtxErr.Store(err)
+				return nil, err
+			}
+			return &DirectURLResult{URL: "https://cdn.115.com/survived"}, nil
+		})
+		leaderErrCh <- err
+	}()
+
+	<-started
+
+	// Attach a second waiter with a live context.
+	waiterResCh := make(chan *DirectURLResult, 1)
+	waiterErrCh := make(chan error, 1)
+	go func() {
+		res, err := cache.Resolve(t.Context(), key, func(context.Context) (*DirectURLResult, error) {
+			t.Error("waiter unexpectedly invoked loader")
+			return nil, errors.New("unexpected")
+		})
+		waiterResCh <- res
+		waiterErrCh <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+
+	// Cancel leader's context: leader must return promptly, while loader & waiter succeed!
+	cancelLeader()
+	select {
+	case err := <-leaderErrCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("leader error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("leader did not return promptly after cancellation")
+	}
+
+	close(release)
+	select {
+	case err := <-waiterErrCh:
+		res := <-waiterResCh
+		if err != nil || res == nil || res.URL != "https://cdn.115.com/survived" {
+			t.Fatalf("waiter failed after leader cancel: res=%+v err=%v", res, err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waiter timed out")
+	}
+	if v := loaderCtxErr.Load(); v != nil {
+		t.Fatalf("loader context was canceled by leader disconnect: %v", v)
+	}
+	if loaderCalls.Load() != 1 {
+		t.Fatalf("loaderCalls = %d, want 1", loaderCalls.Load())
+	}
+	// Result should also be cached for subsequent requests.
+	cachedRes, err := cache.Resolve(t.Context(), key, func(context.Context) (*DirectURLResult, error) {
+		t.Fatal("expected cache hit after survived singleflight")
+		return nil, nil
+	})
+	if err != nil || !cachedRes.Cached || cachedRes.URL != "https://cdn.115.com/survived" {
+		t.Fatalf("unexpected cached result: %+v err=%v", cachedRes, err)
 	}
 }

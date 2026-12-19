@@ -84,6 +84,7 @@ export type AutoOrganizeTabId = OrganizeTabId;
 
 export interface AutoOrganizePageProps {
   activeTab: OrganizeTabId;
+  initialInboxMode?: 'browse' | 'manual';
   onTabChange: (tab: OrganizeTabId) => void;
   status: SystemStatus | null;
   liveLogs: LogEntry[];
@@ -203,6 +204,7 @@ function editableRoutes(cfg: PublicAppConfig) {
 
 export function AutoOrganizePage({
   activeTab,
+  initialInboxMode,
   onTabChange,
   status,
   liveLogs,
@@ -228,6 +230,15 @@ export function AutoOrganizePage({
     activeTab === 'runs'
       ? activeTab
       : 'run';
+
+  const [inboxMode, setInboxMode] = useState<'browse' | 'manual'>(
+    initialInboxMode ?? 'browse',
+  );
+  useEffect(() => {
+    if (currentTab === 'inbox') {
+      setInboxMode(initialInboxMode ?? 'browse');
+    }
+  }, [currentTab, initialInboxMode]);
 
   const [config, setConfig] = useState<PublicAppConfig | null>(null);
   const [baselineConfig, setBaselineConfig] = useState<PublicAppConfig | null>(null);
@@ -352,9 +363,8 @@ export function AutoOrganizePage({
   const startsSchedule = Boolean(engineChanges.scheduler_enabled ||
     (config?.engine.scheduler_enabled && engineChanges.dry_run === false));
 
-  const isTabDirty =
-    (currentTab === 'routes' && routesDirty) ||
-    (currentTab === 'schedule' && scheduleDirty);
+  const anyDirty = routesDirty || scheduleDirty;
+  const savingAny = savingRoutes || savingSchedule;
 
   const routesDirtyRef = useRef(routesDirty);
   routesDirtyRef.current = routesDirty;
@@ -592,6 +602,50 @@ export function AutoOrganizePage({
     }
   };
 
+  const handleDiscardAll = () => {
+    if (!baselineConfig) return;
+    const baseNormalized = normalizeAppConfig(baselineConfig);
+    setConfig(baseNormalized);
+  };
+
+  const handleSaveAll = async () => {
+    if (!config || savingAny) return;
+    if (routesDirty && !scheduleDirty) {
+      await handleSaveRoutes();
+      return;
+    }
+    if (scheduleDirty && !routesDirty) {
+      await handleSaveSchedule();
+      return;
+    }
+    if (!routesDirty && !scheduleDirty) return;
+    setSavingRoutes(true);
+    setSavingSchedule(true);
+    try {
+      const updated = await api.updateConfig({
+        ...routeChanges,
+        mixed_inbox: routeChanges.mixed_inbox?.trim(),
+        ...(Object.keys(engineChanges).length > 0 ? { engine: engineChanges } : {}),
+        ...(Object.keys(deadlinkChanges).length > 0 ? { deadlink: deadlinkChanges } : {}),
+      });
+      const savedNormalized = normalizeAppConfig(updated);
+      const savedCategories = cloneCategories(
+        resolveFallbackCategories(savedNormalized),
+      );
+      setBaselineConfig(savedNormalized);
+      setConfig(normalizeAppConfig(updated));
+      syncGlobalCategories(savedCategories);
+      notifyConfigUpdated('auto-organize');
+      await onRefreshAll();
+      toast.success('分类路由与定时计划已保存');
+    } catch (err) {
+      toast.error('保存配置失败', errMsg(err));
+    } finally {
+      setSavingRoutes(false);
+      setSavingSchedule(false);
+    }
+  };
+
   const handlePickDir: PickDirHandler = useCallback(
     (fieldPath, label, options) => {
       if (!config) return;
@@ -663,7 +717,7 @@ export function AutoOrganizePage({
 
   return (
     <div
-      className={`ow-page${isTabDirty ? ' is-dirty' : ''}`}
+      className={`ow-page${anyDirty ? ' is-dirty' : ''}`}
       data-testid="auto-organize-page"
     >
       <PageHeader
@@ -1172,6 +1226,13 @@ export function AutoOrganizePage({
         <div className="stack" data-testid="organize-inbox-tab">
           <InboxPage
             embedded
+            activeSubTab={inboxMode}
+            onTabChange={(tab) => {
+              if (tab === 'browse' || tab === 'manual') {
+                setInboxMode(tab);
+                onNavigate('organize', tab === 'manual' ? 'manual' : 'inbox');
+              }
+            }}
             counts={counts}
             onNavigate={onNavigate}
             onPendingCountChange={onPendingCountChange}
@@ -1260,7 +1321,7 @@ export function AutoOrganizePage({
         />
       ) : null}
 
-      {currentTab === 'routes' && routesDirty ? (
+      {currentTab === 'routes' && routesDirty && !scheduleDirty ? (
         <div className="kk-dirty-bar" role="region" aria-label="未保存的分类路由更改">
           <span className="kk-dirty-bar-text">分类路由有未保存更改</span>
           <div className="kk-dirty-bar-actions">
@@ -1287,7 +1348,7 @@ export function AutoOrganizePage({
         </div>
       ) : null}
 
-      {currentTab === 'schedule' && scheduleDirty ? (
+      {currentTab === 'schedule' && scheduleDirty && !routesDirty ? (
         <div className="kk-dirty-bar" role="region" aria-label="未保存的定时计划更改">
           <span className="kk-dirty-bar-text">定时计划有未保存更改</span>
           <div className="kk-dirty-bar-actions">
@@ -1309,6 +1370,60 @@ export function AutoOrganizePage({
             >
               <Save size={14} aria-hidden="true" />
               保存定时计划
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {anyDirty &&
+      !(currentTab === 'routes' && routesDirty && !scheduleDirty) &&
+      !(currentTab === 'schedule' && scheduleDirty && !routesDirty) ? (
+        <div
+          className="kk-dirty-bar"
+          role="region"
+          aria-label="未保存的整理中心更改"
+          data-testid="auto-organize-cross-tab-dirty-bar"
+        >
+          <span className="kk-dirty-bar-text">
+            {[routesDirty ? '分类路由' : '', scheduleDirty ? '定时计划' : '']
+              .filter(Boolean)
+              .join(' / ')}
+            有未保存更改，未保存前整理任务将按旧配置执行
+          </span>
+          <div className="kk-dirty-bar-actions">
+            {(currentTab !== 'routes' && routesDirty) ||
+            (currentTab !== 'schedule' && scheduleDirty) ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={savingAny}
+                onClick={() =>
+                  onTabChange(
+                    currentTab !== 'routes' && routesDirty ? 'routes' : 'schedule',
+                  )
+                }
+              >
+                查看更改项
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={savingAny}
+              onClick={handleDiscardAll}
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+              撤销更改
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={savingAny}
+              data-testid="auto-organize-save-all"
+              onClick={() => void handleSaveAll()}
+            >
+              <Save size={14} aria-hidden="true" />
+              保存更改
             </Button>
           </div>
         </div>

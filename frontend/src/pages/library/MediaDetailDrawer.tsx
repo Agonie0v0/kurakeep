@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
 } from 'react';
@@ -27,6 +28,7 @@ import {
   Button,
   Callout,
   Cluster,
+  ConfirmDialog,
   InlineRow,
   SectionTabs,
   Skeleton,
@@ -37,8 +39,16 @@ import {
   buildCnCoverUrl,
   buildEmbyImageUrl,
   buildMediaArtworkUrl,
+  type NFODeliveryResult,
 } from '../../lib/api';
 import { useCategories } from '../../lib/categories';
+import {
+  countLogicalLockedFields,
+  fieldLockAliases,
+  isFieldLocked,
+  normalizeLockedFields,
+  toggleFieldLock as toggleFieldLockList,
+} from '../../lib/fieldLocks';
 import { formatBytes } from '../../lib/format';
 import { safeExternalHref } from '../../lib/url';
 import type {
@@ -46,6 +56,7 @@ import type {
   MediaDetail,
   MediaItem,
   MediaItemMetaUpdate,
+  NFODocumentView,
 } from '../../types/api';
 import {
   ActionsTabPanel,
@@ -95,10 +106,72 @@ function parseListInput(raw: string): string[] {
   );
 }
 
+function serializeMetaSnapshot(fields: {
+  number: string;
+  title: string;
+  originalTitle: string;
+  summary: string;
+  originalSummary: string;
+  releaseDate: string;
+  year: string;
+  runtime: string;
+  director: string;
+  maker: string;
+  label: string;
+  series: string;
+  actors: string[];
+  genres: string[];
+  tags: string[];
+  lockedFields: string[];
+  lockData: boolean | null;
+  hasSubtitle: boolean;
+  isUncensored: boolean;
+  isVR: boolean;
+  isHDR: boolean;
+}): string {
+  return JSON.stringify({
+    number: fields.number.trim(),
+    title: fields.title.trim(),
+    originalTitle: fields.originalTitle.trim(),
+    summary: fields.summary.trim(),
+    originalSummary: fields.originalSummary.trim(),
+    releaseDate: fields.releaseDate.trim(),
+    year: fields.year.trim(),
+    runtime: fields.runtime.trim(),
+    director: fields.director.trim(),
+    maker: fields.maker.trim(),
+    label: fields.label.trim(),
+    series: fields.series.trim(),
+    actors: fields.actors,
+    genres: fields.genres,
+    tags: fields.tags,
+    lockedFields: normalizeLockedFields(fields.lockedFields),
+    lockData: fields.lockData,
+    hasSubtitle: fields.hasSubtitle,
+    isUncensored: fields.isUncensored,
+    isVR: fields.isVR,
+    isHDR: fields.isHDR,
+  });
+}
+
+type PendingUnsavedAction =
+  | { kind: 'close' }
+  | { kind: 'switch'; nextItemId: number | null }
+  | { kind: 'actor'; actor: string }
+  | { kind: 'reload-nfo' };
+
 function findTrace(traces: FieldTrace[] | undefined, candidates: string[]): FieldTrace | undefined {
   if (!traces || traces.length === 0) return undefined;
-  const set = new Set(candidates.map((c) => c.toLowerCase()));
-  return traces.find((t) => set.has((t.field || '').toLowerCase()));
+  const set = new Set<string>();
+  for (const c of candidates) {
+    const low = c.trim().toLowerCase();
+    if (!low) continue;
+    set.add(low);
+    for (const alias of fieldLockAliases(low)) {
+      set.add(alias);
+    }
+  }
+  return traces.find((t) => set.has((t.field || '').trim().toLowerCase()));
 }
 
 function FieldLabelWithLockAndTrace({
@@ -117,7 +190,7 @@ function FieldLabelWithLockAndTrace({
   trace?: FieldTrace;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const isLocked = lockedFields.some((f) => f.toLowerCase() === lockKey.toLowerCase());
+  const isLocked = isFieldLocked(lockedFields, lockKey);
   const hasDiff =
     trace &&
     trace.original_value &&
@@ -194,6 +267,7 @@ function FieldLabelWithLockAndTrace({
 export interface MediaDetailDrawerProps {
   itemId: number | null;
   onClose: () => void;
+  onCancelSwitch?: (currentItemId: number) => void;
   onItemUpdated?: (item: MediaItem) => void;
   onItemDeleted?: (id: number) => void;
   onSelectActor?: (actor: string) => void;
@@ -202,6 +276,7 @@ export interface MediaDetailDrawerProps {
 export function MediaDetailDrawer({
   itemId,
   onClose,
+  onCancelSwitch,
   onItemUpdated,
   onItemDeleted,
   onSelectActor,
@@ -209,6 +284,7 @@ export function MediaDetailDrawer({
   const toast = useToast();
   const { getMeta } = useCategories();
 
+  const [displayedItemId, setDisplayedItemId] = useState<number | null>(itemId);
   const [activeTab, setActiveTab] = useState<DetailTab>('meta');
   const [detail, setDetail] = useState<MediaDetail | null>(null);
   const [loading, setLoading] = useState(false);
@@ -232,7 +308,10 @@ export function MediaDetailDrawer({
   const [genresText, setGenresText] = useState('');
   const [tagsText, setTagsText] = useState('');
   const [lockedFields, setLockedFields] = useState<string[]>([]);
-  const [lockData, setLockData] = useState(false);
+  const [lockData, setLockData] = useState<boolean | null>(null);
+  const [lockDataBaseline, setLockDataBaseline] = useState<boolean | null>(null);
+  const lockDataTouchedRef = useRef(false);
+  const lockDataInputRef = useRef<HTMLInputElement | null>(null);
 
   const [hasSubtitle, setHasSubtitle] = useState(false);
   const [isUncensored, setIsUncensored] = useState(false);
@@ -247,49 +326,209 @@ export function MediaDetailDrawer({
   const [savingMeta, setSavingMeta] = useState(false);
   const [quickBusy, setQuickBusy] = useState<'probe' | 'rescrape' | null>(null);
 
+  // NFO XML 编辑态提升至抽屉层，切 Tab 不覆盖未保存修改
+  const [nfoLoadedItemId, setNfoLoadedItemId] = useState<number | null>(null);
+  const [nfoLoading, setNfoLoading] = useState(false);
+  const [nfoSaving, setNfoSaving] = useState(false);
+  const [nfoError, setNfoError] = useState('');
+  const [nfoDocInfo, setNfoDocInfo] = useState<NFODocumentView['document']>(null);
+  const [nfoXml, setNfoXml] = useState('');
+  const [nfoBaselineXml, setNfoBaselineXml] = useState('');
+  const [nfoDelivery, setNfoDelivery] = useState<NFODeliveryResult | null>(null);
+  const nfoReqSeqRef = useRef(0);
+
   const [playerOpen, setPlayerOpen] = useState(false);
   const [playerKind, setPlayerKind] = useState<'feature' | 'trailer'>('feature');
   const [cropOpen, setCropOpen] = useState(false);
   const [subtitleEditorOpen, setSubtitleEditorOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
-  const hasChildModalOpen =
-    playerOpen || cropOpen || subtitleEditorOpen || deleteConfirmOpen;
+  const [unsavedConfirm, setUnsavedConfirm] = useState<PendingUnsavedAction | null>(null);
+  const bypassUnsavedRef = useRef(false);
 
-  const syncFormFromDetail = useCallback((d: MediaDetail) => {
-    const it = d.item;
-    setNumber(it.number || '');
-    setTitle(it.translated_title || it.title || '');
-    setOriginalTitle(it.original_title || '');
-    setSummary(it.translated_summary || it.summary || '');
-    setOriginalSummary(it.original_summary || '');
-    setReleaseDate(it.release_date || '');
-    setYear(it.year > 0 ? String(it.year) : '');
-    setRuntime(it.runtime > 0 ? String(it.runtime) : '');
-    setDirector(it.director || '');
-    setMaker(it.maker || '');
-    setLabel(it.label || '');
-    setSeries(it.series || '');
-    setActorsText((it.actors ?? []).join(', '));
-    setGenresText((it.genres ?? []).join(', '));
-    setTagsText((it.tags ?? []).join(', '));
-    setLockedFields(Array.isArray(it.locked_fields) ? it.locked_fields : []);
-    setHasSubtitle(Boolean(it.has_subtitle));
-    setIsUncensored(Boolean(it.is_uncensored));
-    setIsVR(Boolean(it.is_vr));
-    setIsHDR(Boolean(it.is_hdr));
-    setUserRating(it.user_rating ?? 0);
-    setUserTags(Array.isArray(it.user_tags) ? it.user_tags : []);
+  const hasChildModalOpen =
+    playerOpen ||
+    cropOpen ||
+    subtitleEditorOpen ||
+    deleteConfirmOpen ||
+    unsavedConfirm !== null;
+
+  const detailRef = useRef<MediaDetail | null>(null);
+  detailRef.current = detail;
+
+  const syncFormFromDetail = useCallback(
+    (
+      d: MediaDetail,
+      preserveDirtyFrom?: MediaItem | null,
+      savedLockData?: boolean | null,
+    ) => {
+      const it = d.item;
+      if (!preserveDirtyFrom || preserveDirtyFrom.id !== it.id) {
+        setNumber(it.number || '');
+        setTitle(it.translated_title || it.title || '');
+        setOriginalTitle(it.original_title || '');
+        setSummary(it.translated_summary || it.summary || '');
+        setOriginalSummary(it.original_summary || '');
+        setReleaseDate(it.release_date || '');
+        setYear(it.year > 0 ? String(it.year) : '');
+        setRuntime(it.runtime > 0 ? String(it.runtime) : '');
+        setDirector(it.director || '');
+        setMaker(it.maker || '');
+        setLabel(it.label || '');
+        setSeries(it.series || '');
+        setActorsText((it.actors ?? []).join(', '));
+        setGenresText((it.genres ?? []).join(', '));
+        setTagsText((it.tags ?? []).join(', '));
+        setLockedFields(Array.isArray(it.locked_fields) ? it.locked_fields : []);
+        const nextLockData = savedLockData !== undefined ? savedLockData : null;
+        lockDataTouchedRef.current = false;
+        setLockData(nextLockData);
+        setLockDataBaseline(nextLockData);
+        setHasSubtitle(Boolean(it.has_subtitle));
+        setIsUncensored(Boolean(it.is_uncensored));
+        setIsVR(Boolean(it.is_vr));
+        setIsHDR(Boolean(it.is_hdr));
+        setUserRating(it.user_rating ?? 0);
+        setUserTags(Array.isArray(it.user_tags) ? it.user_tags : []);
+        return;
+      }
+
+      const prev = preserveDirtyFrom;
+      const prevTitle = prev.translated_title || prev.title || '';
+      const nextTitle = it.translated_title || it.title || '';
+      const prevSummary = prev.translated_summary || prev.summary || '';
+      const nextSummary = it.translated_summary || it.summary || '';
+      const prevYear = prev.year > 0 ? String(prev.year) : '';
+      const nextYear = it.year > 0 ? String(it.year) : '';
+      const prevRuntime = prev.runtime > 0 ? String(prev.runtime) : '';
+      const nextRuntime = it.runtime > 0 ? String(it.runtime) : '';
+
+      setNumber((cur) =>
+        cur.trim() === (prev.number || '').trim() ? it.number || '' : cur,
+      );
+      setTitle((cur) => (cur.trim() === prevTitle.trim() ? nextTitle : cur));
+      setOriginalTitle((cur) =>
+        cur.trim() === (prev.original_title || '').trim() ? it.original_title || '' : cur,
+      );
+      setSummary((cur) => (cur.trim() === prevSummary.trim() ? nextSummary : cur));
+      setOriginalSummary((cur) =>
+        cur.trim() === (prev.original_summary || '').trim() ? it.original_summary || '' : cur,
+      );
+      setReleaseDate((cur) =>
+        cur.trim() === (prev.release_date || '').trim() ? it.release_date || '' : cur,
+      );
+      setYear((cur) => (cur.trim() === prevYear ? nextYear : cur));
+      setRuntime((cur) => (cur.trim() === prevRuntime ? nextRuntime : cur));
+      setDirector((cur) =>
+        cur.trim() === (prev.director || '').trim() ? it.director || '' : cur,
+      );
+      setMaker((cur) =>
+        cur.trim() === (prev.maker || '').trim() ? it.maker || '' : cur,
+      );
+      setLabel((cur) =>
+        cur.trim() === (prev.label || '').trim() ? it.label || '' : cur,
+      );
+      setSeries((cur) =>
+        cur.trim() === (prev.series || '').trim() ? it.series || '' : cur,
+      );
+      setActorsText((cur) =>
+        JSON.stringify(parseListInput(cur)) ===
+        JSON.stringify(parseListInput((prev.actors ?? []).join(', ')))
+          ? (it.actors ?? []).join(', ')
+          : cur,
+      );
+      setGenresText((cur) =>
+        JSON.stringify(parseListInput(cur)) ===
+        JSON.stringify(parseListInput((prev.genres ?? []).join(', ')))
+          ? (it.genres ?? []).join(', ')
+          : cur,
+      );
+      setTagsText((cur) =>
+        JSON.stringify(parseListInput(cur)) ===
+        JSON.stringify(parseListInput((prev.tags ?? []).join(', ')))
+          ? (it.tags ?? []).join(', ')
+          : cur,
+      );
+      setLockedFields((cur) =>
+        JSON.stringify(normalizeLockedFields(cur)) ===
+        JSON.stringify(normalizeLockedFields(prev.locked_fields ?? []))
+          ? Array.isArray(it.locked_fields)
+            ? it.locked_fields
+            : []
+          : cur,
+      );
+      setHasSubtitle((cur) =>
+        cur === Boolean(prev.has_subtitle) ? Boolean(it.has_subtitle) : cur,
+      );
+      setIsUncensored((cur) =>
+        cur === Boolean(prev.is_uncensored) ? Boolean(it.is_uncensored) : cur,
+      );
+      setIsVR((cur) => (cur === Boolean(prev.is_vr) ? Boolean(it.is_vr) : cur));
+      setIsHDR((cur) => (cur === Boolean(prev.is_hdr) ? Boolean(it.is_hdr) : cur));
+      setUserRating(it.user_rating ?? 0);
+      setUserTags(Array.isArray(it.user_tags) ? it.user_tags : []);
+    },
+    [],
+  );
+
+  const resetNfoState = useCallback(() => {
+    nfoReqSeqRef.current += 1;
+    setNfoLoadedItemId(null);
+    setNfoLoading(false);
+    setNfoSaving(false);
+    setNfoError('');
+    setNfoDocInfo(null);
+    setNfoXml('');
+    setNfoBaselineXml('');
+    setNfoDelivery(null);
+  }, []);
+
+  const loadNfo = useCallback(async (id: number) => {
+    const seq = ++nfoReqSeqRef.current;
+    setNfoLoading(true);
+    setNfoError('');
+    try {
+      const res = await api.getMediaItemNFO(id);
+      if (seq !== nfoReqSeqRef.current) return;
+      const nextXml = res.xml ?? '';
+      const doc = res.document ?? null;
+      setNfoXml(nextXml);
+      setNfoBaselineXml(nextXml);
+      setNfoDocInfo(doc);
+      setNfoLoadedItemId(id);
+      if (doc && typeof doc === 'object') {
+        const docLock = Boolean(doc.LockData);
+        setLockDataBaseline(docLock);
+        if (!lockDataTouchedRef.current) {
+          setLockData(docLock);
+        }
+      }
+    } catch (err) {
+      if (seq !== nfoReqSeqRef.current) return;
+      setNfoError(err instanceof Error ? err.message : '读取 NFO 失败');
+    } finally {
+      if (seq === nfoReqSeqRef.current) {
+        setNfoLoading(false);
+      }
+    }
   }, []);
 
   const loadDetail = useCallback(
-    async (id: number, signal?: AbortSignal) => {
+    async (
+      id: number,
+      signal?: AbortSignal,
+      opts?: { preserveDirtyMeta?: boolean; notifyUpdated?: boolean },
+    ) => {
       setLoading(true);
       setError('');
       try {
         const res = await api.getMediaItem(id, signal);
         if (signal?.aborted) return;
+        const prevItem = opts?.preserveDirtyMeta ? detailRef.current?.item ?? null : null;
         setDetail(res);
-        syncFormFromDetail(res);
+        syncFormFromDetail(res, prevItem);
+        if (opts?.notifyUpdated) {
+          onItemUpdated?.(res.item);
+        }
       } catch (err) {
         if (signal?.aborted) return;
         setError(err instanceof Error ? err.message : '加载影片详情失败');
@@ -297,11 +536,119 @@ export function MediaDetailDrawer({
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [syncFormFromDetail],
+    [onItemUpdated, syncFormFromDetail],
   );
 
+  const metaDirty = useMemo(() => {
+    const it = detail?.item;
+    if (!it || it.id !== displayedItemId) return false;
+    const baseline = serializeMetaSnapshot({
+      number: it.number || '',
+      title: it.translated_title || it.title || '',
+      originalTitle: it.original_title || '',
+      summary: it.translated_summary || it.summary || '',
+      originalSummary: it.original_summary || '',
+      releaseDate: it.release_date || '',
+      year: it.year > 0 ? String(it.year) : '',
+      runtime: it.runtime > 0 ? String(it.runtime) : '',
+      director: it.director || '',
+      maker: it.maker || '',
+      label: it.label || '',
+      series: it.series || '',
+      actors: parseListInput((it.actors ?? []).join(', ')),
+      genres: parseListInput((it.genres ?? []).join(', ')),
+      tags: parseListInput((it.tags ?? []).join(', ')),
+      lockedFields: Array.isArray(it.locked_fields) ? it.locked_fields : [],
+      lockData: lockDataBaseline,
+      hasSubtitle: Boolean(it.has_subtitle),
+      isUncensored: Boolean(it.is_uncensored),
+      isVR: Boolean(it.is_vr),
+      isHDR: Boolean(it.is_hdr),
+    });
+    const current = serializeMetaSnapshot({
+      number,
+      title,
+      originalTitle,
+      summary,
+      originalSummary,
+      releaseDate,
+      year,
+      runtime,
+      director,
+      maker,
+      label,
+      series,
+      actors: parseListInput(actorsText),
+      genres: parseListInput(genresText),
+      tags: parseListInput(tagsText),
+      lockedFields,
+      lockData,
+      hasSubtitle,
+      isUncensored,
+      isVR,
+      isHDR,
+    });
+    return baseline !== current;
+  }, [
+    detail,
+    displayedItemId,
+    number,
+    title,
+    originalTitle,
+    summary,
+    originalSummary,
+    releaseDate,
+    year,
+    runtime,
+    director,
+    maker,
+    label,
+    series,
+    actorsText,
+    genresText,
+    tagsText,
+    lockedFields,
+    lockData,
+    lockDataBaseline,
+    hasSubtitle,
+    isUncensored,
+    isVR,
+    isHDR,
+  ]);
+
+  const nfoDirty =
+    displayedItemId !== null &&
+    nfoLoadedItemId === displayedItemId &&
+    nfoXml !== nfoBaselineXml;
+  const hasUnsavedChanges = metaDirty || nfoDirty;
+  const hasUnsavedChangesRef = useRef(hasUnsavedChanges);
+  hasUnsavedChangesRef.current = hasUnsavedChanges;
+  const nfoDirtyRef = useRef(nfoDirty);
+  nfoDirtyRef.current = nfoDirty;
+
+  // 拦截外部切换 itemId（关闭或切换至其他条目）时的未保存修改
   useEffect(() => {
-    if (!itemId) {
+    if (itemId === displayedItemId) {
+      bypassUnsavedRef.current = false;
+      return;
+    }
+    if (bypassUnsavedRef.current) {
+      bypassUnsavedRef.current = false;
+      setUnsavedConfirm(null);
+      setDisplayedItemId(itemId);
+      return;
+    }
+    if (displayedItemId !== null && hasUnsavedChangesRef.current) {
+      setUnsavedConfirm({ kind: 'switch', nextItemId: itemId });
+      return;
+    }
+    setUnsavedConfirm(null);
+    setDisplayedItemId(itemId);
+  }, [itemId, displayedItemId]);
+
+  useEffect(() => {
+    resetNfoState();
+    if (!displayedItemId) {
       setDetail(null);
       return;
     }
@@ -310,21 +657,76 @@ export function MediaDetailDrawer({
     setCropOpen(false);
     setSubtitleEditorOpen(false);
     setDeleteConfirmOpen(false);
+    setUnsavedConfirm(null);
     setTagInput('');
-    setLockData(false);
+    lockDataTouchedRef.current = false;
+    setLockData(null);
+    setLockDataBaseline(null);
     const ctrl = new AbortController();
-    void loadDetail(itemId, ctrl.signal);
+    void loadDetail(displayedItemId, ctrl.signal);
     return () => ctrl.abort();
-  }, [itemId, loadDetail]);
+  }, [displayedItemId, loadDetail, resetNfoState]);
 
   useEffect(() => {
-    if (!itemId) return;
+    if (lockDataInputRef.current) {
+      lockDataInputRef.current.indeterminate = lockData === null;
+    }
+  }, [lockData, activeTab, detail]);
+
+  // 离开 NFO 标签时清理旧错误状态，避免之前加载失败永久锁死后续重新加载
+  useEffect(() => {
+    if (activeTab !== 'nfo' && nfoError) {
+      setNfoError('');
+    }
+  }, [activeTab, nfoError]);
+
+  // 切入「NFO 编辑」标签时按需懒加载，切走再切回时不重拉覆盖；失败时不自动死循环重试
+  useEffect(() => {
+    if (
+      activeTab !== 'nfo' ||
+      !displayedItemId ||
+      nfoLoadedItemId === displayedItemId ||
+      nfoLoading ||
+      Boolean(nfoError)
+    ) {
+      return;
+    }
+    void loadNfo(displayedItemId);
+  }, [activeTab, displayedItemId, nfoLoadedItemId, nfoLoading, nfoError, loadNfo]);
+
+  const requestClose = useCallback(() => {
+    if (hasUnsavedChangesRef.current) {
+      setUnsavedConfirm({ kind: 'close' });
+      return;
+    }
+    bypassUnsavedRef.current = true;
+    setDisplayedItemId(null);
+    onClose();
+  }, [onClose]);
+
+  const requestSelectActor = useCallback(
+    (name: string) => {
+      if (!onSelectActor) return;
+      if (hasUnsavedChangesRef.current) {
+        setUnsavedConfirm({ kind: 'actor', actor: name });
+        return;
+      }
+      bypassUnsavedRef.current = true;
+      setDisplayedItemId(null);
+      onSelectActor(name);
+      onClose();
+    },
+    [onClose, onSelectActor],
+  );
+
+  useEffect(() => {
+    if (!displayedItemId) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !hasChildModalOpen) onClose();
+      if (e.key === 'Escape' && !hasChildModalOpen) requestClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [itemId, hasChildModalOpen, onClose]);
+  }, [displayedItemId, hasChildModalOpen, requestClose]);
 
   const parsedTraces = useMemo<FieldTrace[]>(() => {
     if (detail?.field_traces && detail.field_traces.length > 0) {
@@ -340,27 +742,123 @@ export function MediaDetailDrawer({
     }
   }, [detail]);
 
-  if (!itemId) return null;
+  if (!displayedItemId) return null;
 
   const item = detail?.item ?? null;
   const hasTrailer = Boolean(
     detail?.assets.some((a) => a.kind === 'trailer' && a.status === 'present'),
   );
 
-  const handleDetailUpdated = (next: MediaDetail) => {
+  const handleDetailUpdated = (
+    next: MediaDetail,
+    opts?: {
+      preserveNfo?: boolean;
+      preserveDirtyMeta?: boolean;
+      savedLockData?: boolean | null;
+    },
+  ) => {
+    const prevItem = opts?.preserveDirtyMeta ? detailRef.current?.item ?? null : null;
     setDetail(next);
-    syncFormFromDetail(next);
+    syncFormFromDetail(next, prevItem, opts?.savedLockData);
     setArtBust(Date.now());
+    if (!opts?.preserveNfo && !nfoDirtyRef.current) {
+      setNfoLoadedItemId(null);
+      setNfoError('');
+    }
     onItemUpdated?.(next.item);
   };
 
   const toggleFieldLock = (key: string) => {
-    const low = key.toLowerCase();
-    setLockedFields((prev) =>
-      prev.some((f) => f.toLowerCase() === low)
-        ? prev.filter((f) => f.toLowerCase() !== low)
-        : [...prev, low],
-    );
+    setLockedFields((prev) => toggleFieldLockList(prev, key));
+  };
+
+  const handleSaveNfo = async () => {
+    if (!item) return;
+    if (!nfoXml.trim()) {
+      toast.warning('NFO XML 内容不能为空');
+      return;
+    }
+    setNfoSaving(true);
+    try {
+      const updated = await api.updateMediaItemNFO(item.id, nfoXml);
+      handleDetailUpdated(updated, { preserveNfo: true });
+      const del = updated.nfo_delivery ?? null;
+      setNfoDelivery(del);
+      setNfoBaselineXml(nfoXml);
+      const status = del?.status;
+      if (!status || status === 'synced') {
+        toast.success('movie.nfo 已保存并同步元数据');
+        void loadNfo(item.id);
+      } else if (status === 'failed') {
+        toast.error(
+          'NFO 已保存到数据库，但写入磁盘失败',
+          del?.warnings?.join('；') || undefined,
+        );
+      } else if (status === 'partial') {
+        toast.warning(
+          'NFO 已保存到数据库，部分目标写入存在警告',
+          del?.warnings?.join('；') || undefined,
+        );
+      } else {
+        toast.warning(
+          'NFO 仅保存在数据库缓存中（未配置写入目标）',
+          del?.warnings?.join('；') || undefined,
+        );
+      }
+    } catch (err) {
+      toast.error('保存 NFO 失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setNfoSaving(false);
+    }
+  };
+
+  const handleRequestReloadNfo = () => {
+    if (!item) return;
+    if (nfoDirty) {
+      setUnsavedConfirm({ kind: 'reload-nfo' });
+      return;
+    }
+    setNfoDelivery(null);
+    void loadNfo(item.id);
+  };
+
+  const handleCancelUnsavedAction = () => {
+    const action = unsavedConfirm;
+    setUnsavedConfirm(null);
+    if (action?.kind === 'switch' && displayedItemId !== null) {
+      onCancelSwitch?.(displayedItemId);
+    }
+  };
+
+  const handleConfirmUnsavedAction = () => {
+    const action = unsavedConfirm;
+    setUnsavedConfirm(null);
+    if (!action) return;
+    if (action.kind === 'reload-nfo') {
+      if (item) {
+        setNfoDelivery(null);
+        void loadNfo(item.id);
+      }
+      return;
+    }
+    if (action.kind === 'switch') {
+      setDisplayedItemId(action.nextItemId);
+      if (action.nextItemId === null) {
+        bypassUnsavedRef.current = true;
+        onClose();
+      }
+      return;
+    }
+    if (action.kind === 'actor') {
+      bypassUnsavedRef.current = true;
+      setDisplayedItemId(null);
+      onSelectActor?.(action.actor);
+      onClose();
+      return;
+    }
+    bypassUnsavedRef.current = true;
+    setDisplayedItemId(null);
+    onClose();
   };
 
   const handleSaveMeta = async (e?: FormEvent) => {
@@ -368,6 +866,7 @@ export function MediaDetailDrawer({
     if (!item) return;
     setSavingMeta(true);
     try {
+      const savedLockData = lockData;
       const patch: MediaItemMetaUpdate = {
         number: number.trim(),
         title: title.trim(),
@@ -393,11 +892,11 @@ export function MediaDetailDrawer({
         is_vr: isVR,
         is_hdr: isHDR,
         locked_fields: lockedFields,
-        lock_data: lockData,
+        ...(savedLockData !== null ? { lock_data: savedLockData } : {}),
         sync_nfo: true,
       };
       const updated = await api.updateMediaItem(item.id, patch);
-      handleDetailUpdated(updated);
+      handleDetailUpdated(updated, { savedLockData });
       toast.success('元数据已保存并同步 movie.nfo');
     } catch (err) {
       toast.error('保存元数据失败', err instanceof Error ? err.message : undefined);
@@ -413,7 +912,13 @@ export function MediaDetailDrawer({
     setUserRating(nextRating);
     try {
       const updated = await api.updateMediaItem(item.id, { user_rating: nextRating });
-      handleDetailUpdated(updated);
+      setDetail(updated);
+      setUserRating(updated.item.user_rating ?? nextRating);
+      if (!nfoDirtyRef.current) {
+        setNfoLoadedItemId(null);
+        setNfoError('');
+      }
+      onItemUpdated?.(updated.item);
     } catch (err) {
       setUserRating(prev);
       toast.error('更新评分失败', err instanceof Error ? err.message : undefined);
@@ -429,25 +934,41 @@ export function MediaDetailDrawer({
       setTagInput('');
       return;
     }
+    const prevTags = userTags;
     const next = [...userTags, clean];
     setTagInput('');
     setUserTags(next);
     try {
       const updated = await api.updateMediaItem(item.id, { user_tags: next });
-      handleDetailUpdated(updated);
+      setDetail(updated);
+      setUserTags(Array.isArray(updated.item.user_tags) ? updated.item.user_tags : next);
+      if (!nfoDirtyRef.current) {
+        setNfoLoadedItemId(null);
+        setNfoError('');
+      }
+      onItemUpdated?.(updated.item);
     } catch (err) {
+      setUserTags(prevTags);
       toast.error('添加标签失败', err instanceof Error ? err.message : undefined);
     }
   };
 
   const handleRemoveUserTag = async (target: string) => {
     if (!item) return;
+    const prevTags = userTags;
     const next = userTags.filter((t) => t !== target);
     setUserTags(next);
     try {
       const updated = await api.updateMediaItem(item.id, { user_tags: next });
-      handleDetailUpdated(updated);
+      setDetail(updated);
+      setUserTags(Array.isArray(updated.item.user_tags) ? updated.item.user_tags : next);
+      if (!nfoDirtyRef.current) {
+        setNfoLoadedItemId(null);
+        setNfoError('');
+      }
+      onItemUpdated?.(updated.item);
     } catch (err) {
+      setUserTags(prevTags);
       toast.error('删除标签失败', err instanceof Error ? err.message : undefined);
     }
   };
@@ -459,7 +980,10 @@ export function MediaDetailDrawer({
       const res = await api.probeMediaItem(item.id);
       if (res.probed) {
         toast.success(`探测成功：${res.quality_tier} (LTX: ${res.ltx_quality_tier})`);
-        await loadDetail(item.id);
+        await loadDetail(item.id, undefined, {
+          preserveDirtyMeta: true,
+          notifyUpdated: true,
+        });
       } else {
         toast.warning('未能获取有效媒体流信息', res.error);
       }
@@ -500,7 +1024,7 @@ export function MediaDetailDrawer({
     <div
       className="overlay"
       onClick={() => {
-        if (!hasChildModalOpen) onClose();
+        if (!hasChildModalOpen) requestClose();
       }}
       role="dialog"
       aria-modal="true"
@@ -514,7 +1038,7 @@ export function MediaDetailDrawer({
         <button
           type="button"
           className="emby-drawer-close"
-          onClick={onClose}
+          onClick={requestClose}
           aria-label="关闭详情"
           data-testid="media-drawer-close-btn"
         >
@@ -535,7 +1059,7 @@ export function MediaDetailDrawer({
                 icon={<AlertTriangle size={16} />}
                 title="无法读取影片详情"
                 actions={
-                  <Button size="sm" onClick={() => void loadDetail(itemId)}>
+                  <Button size="sm" onClick={() => void loadDetail(displayedItemId)}>
                     重试
                   </Button>
                 }
@@ -673,8 +1197,8 @@ export function MediaDetailDrawer({
                   active={activeTab}
                   onChange={setActiveTab}
                   tabs={[
-                    { id: 'meta', label: '元数据编辑' },
-                    { id: 'nfo', label: 'NFO 编辑' },
+                    { id: 'meta', label: '元数据编辑', dot: metaDirty, dotTone: 'warn' },
+                    { id: 'nfo', label: 'NFO 编辑', dot: nfoDirty, dotTone: 'warn' },
                     { id: 'artwork', label: '图片管理' },
                     { id: 'subtitles', label: '字幕管理' },
                     { id: 'actions', label: '重刮 / 整理 / 文件' },
@@ -762,10 +1286,7 @@ export function MediaDetailDrawer({
                               key={name}
                               type="button"
                               className="emby-cast-btn"
-                              onClick={() => {
-                                onSelectActor(name);
-                                onClose();
-                              }}
+                              onClick={() => requestSelectActor(name)}
                             >
                               <span
                                 className={`emby-cast-avatar art-${artIndexFor(name)}`}
@@ -1075,13 +1596,27 @@ export function MediaDetailDrawer({
                           </label>
                           <label className="media-check-label">
                             <input
+                              ref={lockDataInputRef}
                               type="checkbox"
-                              checked={lockData}
-                              onChange={(e) => setLockData(e.target.checked)}
+                              checked={lockData === true}
+                              data-testid="media-meta-lockdata-checkbox"
+                              onChange={(e) => {
+                                lockDataTouchedRef.current = true;
+                                setLockData(e.target.checked);
+                              }}
                             />
                             写入 NFO &lt;lockdata&gt;true&lt;/lockdata&gt;
+                            {lockData === null ? (
+                              <span className="t-meta">（保持原值）</span>
+                            ) : null}
                           </label>
                         </div>
+
+                        {lockData === null ? (
+                          <span className="t-meta" data-testid="media-lockdata-hint">
+                            未加载 NFO 时保持原锁定状态；勾选/取消可显式覆盖。
+                          </span>
+                        ) : null}
 
                         {parsedTraces.length > 0 ? (
                           <div className="u-grid u-gap-1">
@@ -1104,7 +1639,8 @@ export function MediaDetailDrawer({
 
                       <InlineRow justify="between" wrap gap="2">
                         <span className="t-meta">
-                          已锁定 {lockedFields.length} 个字段（重刮与 NFO 合并时将保留锁定值）
+                          已锁定 {countLogicalLockedFields(lockedFields)} 个字段（重刮与 NFO 合并时将保留锁定值）
+                          {metaDirty ? ' · 有未保存修改' : ''}
                         </span>
                         <Button
                           type="submit"
@@ -1122,8 +1658,16 @@ export function MediaDetailDrawer({
 
                 {activeTab === 'nfo' ? (
                   <NfoTabPanel
-                    itemId={item.id}
-                    onDetailUpdated={handleDetailUpdated}
+                    loading={nfoLoading}
+                    saving={nfoSaving}
+                    error={nfoError}
+                    docInfo={nfoDocInfo}
+                    xml={nfoXml}
+                    dirty={nfoDirty}
+                    delivery={nfoDelivery}
+                    onXmlChange={setNfoXml}
+                    onReload={handleRequestReloadNfo}
+                    onSave={() => void handleSaveNfo()}
                   />
                 ) : null}
 
@@ -1133,7 +1677,10 @@ export function MediaDetailDrawer({
                     artBust={artBust}
                     onArtworkMutated={() => {
                       setArtBust(Date.now());
-                      void loadDetail(item.id);
+                      void loadDetail(item.id, undefined, {
+                        preserveDirtyMeta: true,
+                        notifyUpdated: true,
+                      });
                     }}
                     onPlayTrailer={() => {
                       setPlayerKind('trailer');
@@ -1146,7 +1693,12 @@ export function MediaDetailDrawer({
                 {activeTab === 'subtitles' ? (
                   <SubtitlesTabPanel
                     detail={detail}
-                    onDetailRefresh={() => void loadDetail(item.id)}
+                    onDetailRefresh={() =>
+                      void loadDetail(item.id, undefined, {
+                        preserveDirtyMeta: true,
+                        notifyUpdated: true,
+                      })
+                    }
                     onSubtitleEditorOpenChange={setSubtitleEditorOpen}
                   />
                 ) : null}
@@ -1156,6 +1708,8 @@ export function MediaDetailDrawer({
                     detail={detail}
                     onDetailUpdated={handleDetailUpdated}
                     onItemDeleted={(deletedId) => {
+                      bypassUnsavedRef.current = true;
+                      setDisplayedItemId(null);
                       onItemDeleted?.(deletedId);
                       onClose();
                     }}
@@ -1178,6 +1732,27 @@ export function MediaDetailDrawer({
           onClose={() => setPlayerOpen(false)}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={unsavedConfirm !== null}
+        title={
+          unsavedConfirm?.kind === 'reload-nfo'
+            ? '放弃未保存的 NFO 编辑？'
+            : '存在未保存的修改'
+        }
+        tone="warning"
+        confirmLabel={
+          unsavedConfirm?.kind === 'reload-nfo' ? '放弃并重新加载' : '放弃修改并离开'
+        }
+        cancelLabel="继续编辑"
+        description={
+          unsavedConfirm?.kind === 'reload-nfo'
+            ? '重新加载将从服务端拉取最新 movie.nfo 并覆盖你当前未保存的 XML 编辑。'
+            : `当前${[metaDirty ? '元数据' : '', nfoDirty ? 'NFO 源码' : ''].filter(Boolean).join('与')}有未保存的修改，确定放弃这些修改吗？`
+        }
+        onCancel={handleCancelUnsavedAction}
+        onConfirm={handleConfirmUnsavedAction}
+      />
     </div>,
     document.body,
   );

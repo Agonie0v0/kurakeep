@@ -235,6 +235,7 @@ func TestMediaLibraryEndToEnd(t *testing.T) {
 	_ = mw.Close()
 	upReq, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("%s/api/media/items/%d/artwork/upload", ts.URL, itemID), &mpBuf)
 	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upReq.Header.Set("X-Requested-With", "KuraKeep")
 	upResp, err := env.client.Do(upReq)
 	if err != nil || upResp.StatusCode != http.StatusOK {
 		t.Fatalf("artwork upload failed: err=%v resp=%v", err, upResp)
@@ -396,7 +397,7 @@ func TestMediaNFODeliveryStatusAndIndexedOnlyRootDelete(t *testing.T) {
 	env.login(t, "secret")
 
 	// Start with local_strm mode targeting a regular file -> NFO delivery fails with warning while DB saves!
-	blockedStrmRoot := filepath.Join(dataDir, "blocked-strm-file")
+	blockedStrmRoot := filepath.Join(t.TempDir(), "blocked-strm-file")
 	_ = os.WriteFile(blockedStrmRoot, []byte("not-a-directory"), 0o644)
 	configureStorage(t, env, map[string]any{
 		"backend":    "local",

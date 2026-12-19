@@ -22,6 +22,7 @@ import (
 
 const (
 	offlineListCacheTTL     = 30 * time.Second
+	offline115DirCacheTTL   = 10 * time.Minute
 	offlineListRPCTimeout   = 25 * time.Second
 	kvOfflineTrackedHashes  = "offline_tracked_hashes"
 	kvOfflineSnapshot       = "offline_snapshot_v1"
@@ -35,6 +36,11 @@ type offlineListCacheEntry struct {
 	expiresAt time.Time
 }
 
+type offline115DirCacheEntry struct {
+	resolved  map[string]string
+	expiresAt time.Time
+}
+
 type offlineListFlight struct {
 	done       chan struct{}
 	resp       offlineListResponse
@@ -44,34 +50,39 @@ type offlineListFlight struct {
 }
 
 type offlineTargetOption struct {
-	Key        string `json:"key"`
-	Label      string `json:"label"`
-	Ref        string `json:"ref"`
-	Configured bool   `json:"configured"`
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Ref         string `json:"ref"`
+	ResolvedRef string `json:"resolved_ref,omitempty"`
+	Configured  bool   `json:"configured"`
 }
 
 type offlineListResponse struct {
-	Supported   bool                  `json:"supported"`
-	Configured  bool                  `json:"configured"`
-	Backend     string                `json:"backend"`
-	Targets     []offlineTargetOption `json:"targets"`
-	Tasks       []storage.OfflineTask `json:"tasks"`
-	QuotaTotal  int                   `json:"quota_total"`
-	QuotaRemain int                   `json:"quota_remain"`
-	Quota       *storage.OfflineQuota `json:"quota,omitempty"`
-	SyncedAt    int64                 `json:"synced_at,omitempty"`
-	FromCache   bool                  `json:"from_cache,omitempty"`
+	Supported          bool                  `json:"supported"`
+	Configured         bool                  `json:"configured"`
+	Backend            string                `json:"backend"`
+	Targets            []offlineTargetOption `json:"targets"`
+	InboxRefs          []string              `json:"inbox_refs,omitempty"`
+	HasUnresolvedInbox bool                  `json:"has_unresolved_inbox,omitempty"`
+	Tasks              []storage.OfflineTask `json:"tasks"`
+	QuotaTotal         int                   `json:"quota_total"`
+	QuotaRemain        int                   `json:"quota_remain"`
+	Quota              *storage.OfflineQuota `json:"quota,omitempty"`
+	SyncedAt           int64                 `json:"synced_at,omitempty"`
+	FromCache          bool                  `json:"from_cache,omitempty"`
 }
 
 type persistedOfflineSnapshot struct {
-	Fingerprint string                `json:"fingerprint"`
-	SyncedAt    int64                 `json:"synced_at"`
-	Backend     string                `json:"backend"`
-	Supported   bool                  `json:"supported"`
-	Tasks       []storage.OfflineTask `json:"tasks"`
-	QuotaTotal  int                   `json:"quota_total"`
-	QuotaRemain int                   `json:"quota_remain"`
-	Quota       *storage.OfflineQuota `json:"quota,omitempty"`
+	Fingerprint       string                `json:"fingerprint"`
+	SyncedAt          int64                 `json:"synced_at"`
+	Backend           string                `json:"backend"`
+	Supported         bool                  `json:"supported"`
+	Tasks             []storage.OfflineTask `json:"tasks"`
+	InboxRefs         []string              `json:"inbox_refs,omitempty"`
+	ResolvedTargetMap map[string]string     `json:"resolved_target_map,omitempty"`
+	QuotaTotal        int                   `json:"quota_total"`
+	QuotaRemain       int                   `json:"quota_remain"`
+	Quota             *storage.OfflineQuota `json:"quota,omitempty"`
 }
 
 type persistedOfflineLocalTasks struct {
@@ -107,6 +118,300 @@ func buildOfflineTargets(cfg config.AppConfig) []offlineTargetOption {
 		})
 	}
 	return targets
+}
+
+func collectArticleRuleSubdirRefs(cfg config.AppConfig) []string {
+	root := strings.TrimSpace(cfg.Article.Inbox)
+	if root == "" || isAllDigits(root) || len(cfg.Article.Rules) == 0 {
+		return nil
+	}
+	base := strings.TrimRight(strings.ReplaceAll(root, "\\", "/"), "/")
+	if base == "" {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(cfg.Article.Rules))
+	out := make([]string, 0, len(cfg.Article.Rules))
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		if _, dup := seen[p]; dup {
+			return
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	for _, rule := range cfg.Article.Rules {
+		sec := strings.Trim(strings.ReplaceAll(strings.TrimSpace(rule.Section), "\\", "/"), "/")
+		cat := strings.Trim(strings.ReplaceAll(strings.TrimSpace(rule.Category), "\\", "/"), "/")
+		switch {
+		case sec != "" && cat != "":
+			add(base + "/" + sec + "/" + cat)
+		case sec != "":
+			add(base + "/" + sec)
+		case cat != "":
+			add(base + "/" + cat)
+		}
+	}
+	return out
+}
+
+func collectConfiguredOfflineInboxRefs(cfg config.AppConfig, targets []offlineTargetOption, resolvedByRaw map[string]string, extra ...[]string) []string {
+	seen := make(map[string]struct{})
+	out := make([]string, 0, len(targets)+4)
+	add := func(v string) {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return
+		}
+		if _, dup := seen[trimmed]; dup {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	addWithResolved := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		add(trimmed)
+		if resolvedByRaw != nil {
+			if resolved := strings.TrimSpace(resolvedByRaw[trimmed]); resolved != "" {
+				add(resolved)
+			}
+		}
+	}
+
+	addWithResolved(cfg.MixedInbox)
+	for _, t := range targets {
+		addWithResolved(t.Ref)
+		add(t.ResolvedRef)
+	}
+	for _, cat := range cfg.EnabledCategories() {
+		addWithResolved(cat.InboxDir)
+	}
+	addWithResolved(cfg.Article.Inbox)
+	for _, sub := range collectArticleRuleSubdirRefs(cfg) {
+		addWithResolved(sub)
+	}
+	for _, list := range extra {
+		for _, v := range list {
+			add(v)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func hasUnresolved115Inbox(backend string, cfg config.AppConfig, targets []offlineTargetOption, resolvedMap map[string]string) bool {
+	if !strings.EqualFold(strings.TrimSpace(backend), config.Backend115) {
+		return false
+	}
+	isUnresolved := func(raw string) bool {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || isAllDigits(trimmed) {
+			return false
+		}
+		if resolvedMap != nil {
+			if cid := strings.TrimSpace(resolvedMap[trimmed]); isAllDigits(cid) {
+				return false
+			}
+		}
+		return true
+	}
+	if isUnresolved(cfg.MixedInbox) {
+		return true
+	}
+	for _, t := range targets {
+		if !t.Configured {
+			continue
+		}
+		ref := strings.TrimSpace(t.Ref)
+		if ref == "" || isAllDigits(ref) {
+			continue
+		}
+		if isAllDigits(strings.TrimSpace(t.ResolvedRef)) {
+			continue
+		}
+		if isUnresolved(ref) {
+			return true
+		}
+	}
+	for _, cat := range cfg.EnabledCategories() {
+		if isUnresolved(cat.InboxDir) {
+			return true
+		}
+	}
+	if isUnresolved(cfg.Article.Inbox) {
+		return true
+	}
+	return false
+}
+
+func collect115OfflineRawRefs(cfg config.AppConfig, targets []offlineTargetOption) []string {
+	rawRefs := make([]string, 0, len(targets)+4)
+	seenRaw := make(map[string]struct{})
+	addRaw := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		if _, dup := seenRaw[trimmed]; dup {
+			return
+		}
+		seenRaw[trimmed] = struct{}{}
+		rawRefs = append(rawRefs, trimmed)
+	}
+	addRaw(cfg.MixedInbox)
+	for _, t := range targets {
+		if t.Configured {
+			addRaw(t.Ref)
+		}
+	}
+	for _, cat := range cfg.EnabledCategories() {
+		addRaw(cat.InboxDir)
+	}
+	addRaw(cfg.Article.Inbox)
+	for _, sub := range collectArticleRuleSubdirRefs(cfg) {
+		addRaw(sub)
+	}
+	return rawRefs
+}
+
+func applyResolved115Targets(targets []offlineTargetOption, resolvedMap map[string]string) []offlineTargetOption {
+	outTargets := append([]offlineTargetOption(nil), targets...)
+	if len(resolvedMap) == 0 {
+		return outTargets
+	}
+	for i := range outTargets {
+		if !outTargets[i].Configured {
+			continue
+		}
+		ref := strings.TrimSpace(outTargets[i].Ref)
+		if ref == "" {
+			continue
+		}
+		if cid := strings.TrimSpace(resolvedMap[ref]); cid != "" {
+			outTargets[i].ResolvedRef = cid
+		}
+	}
+	return outTargets
+}
+
+func cloneStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func resolve115OfflineInboxRefs(ctx context.Context, client storage.Client, cfg config.AppConfig, targets []offlineTargetOption) ([]offlineTargetOption, map[string]string) {
+	return resolve115OfflineInboxRefsWithSeed(ctx, client, cfg, targets, nil)
+}
+
+func resolve115OfflineInboxRefsWithSeed(ctx context.Context, client storage.Client, cfg config.AppConfig, targets []offlineTargetOption, seed map[string]string) ([]offlineTargetOption, map[string]string) {
+	outTargets := append([]offlineTargetOption(nil), targets...)
+	if client == nil {
+		return outTargets, nil
+	}
+	resolvedMap := make(map[string]string)
+	for k, v := range seed {
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if k != "" && v != "" {
+			resolvedMap[k] = v
+		}
+	}
+	rawRefs := collect115OfflineRawRefs(cfg, outTargets)
+	for _, raw := range rawRefs {
+		if isAllDigits(raw) {
+			resolvedMap[raw] = raw
+			continue
+		}
+		if existing := strings.TrimSpace(resolvedMap[raw]); isAllDigits(existing) {
+			continue
+		}
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
+		if cid, err := client.ResolveDir(ctx, raw); err == nil {
+			cid = strings.TrimSpace(cid)
+			if cid != "" {
+				resolvedMap[raw] = cid
+			}
+		}
+	}
+	outTargets = applyResolved115Targets(outTargets, resolvedMap)
+	if len(resolvedMap) == 0 {
+		return outTargets, nil
+	}
+	return outTargets, resolvedMap
+}
+
+func (s *Server) resolve115OfflineInboxRefsCached(ctx context.Context, client storage.Client, cfg config.AppConfig, targets []offlineTargetOption, fp string, force bool) ([]offlineTargetOption, map[string]string) {
+	if s == nil || client == nil {
+		return resolve115OfflineInboxRefs(ctx, client, cfg, targets)
+	}
+	now := time.Now()
+	var invalidated bool
+	if !force {
+		s.offlineCacheMu.Lock()
+		invalidated = s.offline115DirInvalidated
+		if entry, ok := s.offline115Dirs[fp]; ok && now.Before(entry.expiresAt) {
+			cached := cloneStringMap(entry.resolved)
+			s.offlineCacheMu.Unlock()
+			return applyResolved115Targets(targets, cached), cached
+		}
+		s.offlineCacheMu.Unlock()
+	}
+
+	var seed map[string]string
+	if !force && !invalidated {
+		s.offlineTrackMu.Lock()
+		snap, hasSnap := s.readPersistedOfflineSnapshotLocked(ctx, fp)
+		s.offlineTrackMu.Unlock()
+		if hasSnap && len(snap.ResolvedTargetMap) > 0 {
+			seed = snap.ResolvedTargetMap
+		}
+	}
+
+	outTargets, resolvedMap := resolve115OfflineInboxRefsWithSeed(ctx, client, cfg, targets, seed)
+
+	if ctx == nil || ctx.Err() == nil {
+		cachedCopy := cloneStringMap(resolvedMap)
+		if cachedCopy == nil {
+			cachedCopy = map[string]string{}
+		}
+		s.offlineCacheMu.Lock()
+		if s.offline115Dirs == nil {
+			s.offline115Dirs = make(map[string]offline115DirCacheEntry)
+		}
+		if len(s.offline115Dirs) >= 32 {
+			expNow := time.Now()
+			for k, v := range s.offline115Dirs {
+				if !expNow.Before(v.expiresAt) {
+					delete(s.offline115Dirs, k)
+				}
+			}
+			if len(s.offline115Dirs) >= 32 {
+				s.offline115Dirs = make(map[string]offline115DirCacheEntry)
+			}
+		}
+		s.offline115Dirs[fp] = offline115DirCacheEntry{
+			resolved:  cachedCopy,
+			expiresAt: time.Now().Add(offline115DirCacheTTL),
+		}
+		s.offline115DirInvalidated = false
+		s.offlineCacheMu.Unlock()
+	}
+	return outTargets, resolvedMap
 }
 
 func (s *Server) openOfflineClient(w http.ResponseWriter, r *http.Request) (config.AppConfig, storage.OfflineClient, func(), bool) {
@@ -169,6 +474,14 @@ func offlineConfigFingerprint(cfg config.AppConfig) string {
 	_, _ = h.Write([]byte(strings.TrimSpace(cfg.MixedInbox)))
 	if cfg.Article.Inbox != "" {
 		_, _ = h.Write([]byte("\x00article\x00" + cfg.Article.Inbox))
+		for _, rule := range cfg.Article.Rules {
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(strings.TrimSpace(rule.Section)))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(strings.TrimSpace(rule.Category)))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(strings.TrimSpace(rule.Target)))
+		}
 	}
 	for _, cat := range cfg.EnabledCategories() {
 		_, _ = h.Write([]byte{0})
@@ -186,6 +499,9 @@ func cloneOfflineListResponse(in offlineListResponse) offlineListResponse {
 	if in.Targets != nil {
 		out.Targets = append([]offlineTargetOption(nil), in.Targets...)
 	}
+	if in.InboxRefs != nil {
+		out.InboxRefs = append([]string(nil), in.InboxRefs...)
+	}
 	if in.Tasks != nil {
 		out.Tasks = append([]storage.OfflineTask(nil), in.Tasks...)
 	}
@@ -196,10 +512,22 @@ func cloneOfflineListResponse(in offlineListResponse) offlineListResponse {
 	return out
 }
 
+func (s *Server) invalidateOffline115DirCache() {
+	if s == nil {
+		return
+	}
+	s.offlineCacheMu.Lock()
+	s.offline115Dirs = nil
+	s.offline115DirInvalidated = true
+	s.offlineCacheMu.Unlock()
+}
+
 func (s *Server) invalidateOfflineCache() {
 	s.offlineCacheMu.Lock()
 	s.offlineEpoch++
 	s.offlineCache = nil
+	s.offline115Dirs = nil
+	s.offline115DirInvalidated = true
 	s.offlineCacheMu.Unlock()
 }
 
@@ -257,6 +585,7 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 			Configured: false,
 			Backend:    backend,
 			Targets:    targets,
+			InboxRefs:  collectConfiguredOfflineInboxRefs(cfg, targets, nil),
 			Tasks:      []storage.OfflineTask{},
 		})
 		return
@@ -282,13 +611,13 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	fetchOfflineList := func(parentCtx context.Context, forceRefresh bool) (offlineListResponse, int, map[string]any, error) {
+	fetchOfflineList := func(parentCtx context.Context, forceRefresh bool) (offlineListResponse, map[string]string, int, map[string]any, error) {
 		queryCtx, cancel := context.WithTimeout(parentCtx, offlineListRPCTimeout)
 		defer cancel()
 
 		client, cerr := s.engine.NewStorageClient(cfg)
 		if cerr != nil {
-			return offlineListResponse{}, http.StatusBadRequest, map[string]any{
+			return offlineListResponse{}, nil, http.StatusBadRequest, map[string]any{
 				"error":      "云盘存储连接失败: " + cerr.Error(),
 				"supported":  false,
 				"configured": true,
@@ -312,8 +641,9 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 				Configured: true,
 				Backend:    curBackend,
 				Targets:    targets,
+				InboxRefs:  collectConfiguredOfflineInboxRefs(cfg, targets, nil),
 				Tasks:      []storage.OfflineTask{},
-			}, http.StatusOK, nil, nil
+			}, nil, http.StatusOK, nil, nil
 		}
 
 		var res storage.OfflineListResult
@@ -333,7 +663,7 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 			res, lerr = oc.ListOfflineTasks(queryCtx)
 		}
 		if lerr != nil {
-			return offlineListResponse{}, http.StatusBadGateway, map[string]any{
+			return offlineListResponse{}, nil, http.StatusBadGateway, map[string]any{
 				"error":      lerr.Error(),
 				"supported":  true,
 				"configured": true,
@@ -350,6 +680,14 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 			curBackend = res.Backend
 		}
 
+		respTargets := append([]offlineTargetOption(nil), targets...)
+		var resolvedMap map[string]string
+		if strings.EqualFold(curBackend, config.Backend115) {
+			respTargets, resolvedMap = s.resolve115OfflineInboxRefsCached(queryCtx, client, cfg, respTargets, offlineConfigFingerprint(cfg), forceRefresh)
+		}
+		inboxRefs := collectConfiguredOfflineInboxRefs(cfg, respTargets, resolvedMap)
+		hasUnresolved := hasUnresolved115Inbox(curBackend, cfg, respTargets, resolvedMap)
+
 		quota := res.Quota
 		if quota == nil && (res.QuotaTotal > 0 || res.QuotaRemain > 0) {
 			used := res.QuotaTotal - res.QuotaRemain
@@ -364,15 +702,17 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 		}
 
 		return offlineListResponse{
-			Supported:   true,
-			Configured:  true,
-			Backend:     curBackend,
-			Targets:     targets,
-			Tasks:       tasks,
-			QuotaTotal:  res.QuotaTotal,
-			QuotaRemain: res.QuotaRemain,
-			Quota:       quota,
-		}, http.StatusOK, nil, nil
+			Supported:          true,
+			Configured:         true,
+			Backend:            curBackend,
+			Targets:            respTargets,
+			InboxRefs:          inboxRefs,
+			HasUnresolvedInbox: hasUnresolved,
+			Tasks:              tasks,
+			QuotaTotal:         res.QuotaTotal,
+			QuotaRemain:        res.QuotaRemain,
+			Quota:              quota,
+		}, resolvedMap, http.StatusOK, nil, nil
 	}
 
 	writeOfflineResult := func(resp offlineListResponse, statusCode int, errBody map[string]any, ferr error) {
@@ -389,9 +729,7 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 
 	cacheKey := offlineConfigFingerprint(cfg)
 	flightKey := cacheKey + ":sync"
-	// 115 has a single listing mode. An explicit refresh and an ordinary
-	// sync can share the same in-flight query.
-	if force && backend == config.BackendCD2 {
+	if force {
 		flightKey = cacheKey + ":force"
 	}
 
@@ -447,9 +785,9 @@ func (s *Server) handleListOfflineTasks(w http.ResponseWriter, r *http.Request) 
 		}
 	}()
 
-	resp, statusCode, errBody, ferr := fetchOfflineList(ctx, force)
+	resp, resolvedMap, statusCode, errBody, ferr := fetchOfflineList(ctx, force)
 	if ferr == nil && statusCode == http.StatusOK {
-		s.persistSyncedOfflineSnapshot(context.Background(), cacheKey, startEpoch, time.Now().Unix(), &resp)
+		s.persistSyncedOfflineSnapshot(context.Background(), cacheKey, startEpoch, time.Now().Unix(), resolvedMap, &resp)
 	}
 	flight.resp = resp
 	flight.statusCode = statusCode
@@ -1158,11 +1496,14 @@ func (s *Server) loadCachedOfflineResponse(ctx context.Context, cfg config.AppCo
 	local, _ := s.readPersistedOfflineLocalTasksLocked(ctx, fp)
 	s.offlineTrackMu.Unlock()
 
+	cachedTargets := append([]offlineTargetOption(nil), targets...)
 	var (
 		syncedAt    int64
 		quotaTotal  int
 		quotaRemain int
 		quota       *storage.OfflineQuota
+		resolvedMap map[string]string
+		snapRefs    []string
 	)
 	if hasSnap {
 		if !snap.Supported {
@@ -1174,6 +1515,18 @@ func (s *Server) loadCachedOfflineResponse(ctx context.Context, cfg config.AppCo
 		syncedAt = snap.SyncedAt
 		quotaTotal = snap.QuotaTotal
 		quotaRemain = snap.QuotaRemain
+		resolvedMap = snap.ResolvedTargetMap
+		snapRefs = snap.InboxRefs
+		if len(resolvedMap) > 0 {
+			for i := range cachedTargets {
+				if !cachedTargets[i].Configured {
+					continue
+				}
+				if cid := strings.TrimSpace(resolvedMap[strings.TrimSpace(cachedTargets[i].Ref)]); cid != "" {
+					cachedTargets[i].ResolvedRef = cid
+				}
+			}
+		}
 		if snap.Quota != nil {
 			q := *snap.Quota
 			quota = &q
@@ -1181,20 +1534,22 @@ func (s *Server) loadCachedOfflineResponse(ctx context.Context, cfg config.AppCo
 	}
 
 	return offlineListResponse{
-		Supported:   supported,
-		Configured:  true,
-		Backend:     backend,
-		Targets:     targets,
-		Tasks:       mergeOfflineTasks(local.Tasks, snap.Tasks),
-		QuotaTotal:  quotaTotal,
-		QuotaRemain: quotaRemain,
-		Quota:       quota,
-		SyncedAt:    syncedAt,
-		FromCache:   true,
+		Supported:          supported,
+		Configured:         true,
+		Backend:            backend,
+		Targets:            cachedTargets,
+		InboxRefs:          collectConfiguredOfflineInboxRefs(cfg, cachedTargets, resolvedMap, snapRefs),
+		HasUnresolvedInbox: hasUnresolved115Inbox(backend, cfg, cachedTargets, resolvedMap),
+		Tasks:              mergeOfflineTasks(local.Tasks, snap.Tasks),
+		QuotaTotal:         quotaTotal,
+		QuotaRemain:        quotaRemain,
+		Quota:              quota,
+		SyncedAt:           syncedAt,
+		FromCache:          true,
 	}
 }
 
-func (s *Server) persistSyncedOfflineSnapshot(ctx context.Context, fp string, startEpoch uint64, syncedAt int64, resp *offlineListResponse) {
+func (s *Server) persistSyncedOfflineSnapshot(ctx context.Context, fp string, startEpoch uint64, syncedAt int64, resolvedMap map[string]string, resp *offlineListResponse) {
 	if resp == nil {
 		return
 	}
@@ -1254,15 +1609,34 @@ func (s *Server) persistSyncedOfflineSnapshot(ctx context.Context, fp string, st
 		q := *resp.Quota
 		quotaCopy = &q
 	}
+	var resolvedCopy map[string]string
+	if len(resolvedMap) > 0 {
+		resolvedCopy = make(map[string]string, len(resolvedMap))
+		for k, v := range resolvedMap {
+			if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+				resolvedCopy[strings.TrimSpace(k)] = strings.TrimSpace(v)
+			}
+		}
+	}
+	for _, t := range resp.Targets {
+		if strings.TrimSpace(t.Ref) != "" && strings.TrimSpace(t.ResolvedRef) != "" {
+			if resolvedCopy == nil {
+				resolvedCopy = make(map[string]string)
+			}
+			resolvedCopy[strings.TrimSpace(t.Ref)] = strings.TrimSpace(t.ResolvedRef)
+		}
+	}
 	s.writePersistedOfflineSnapshotLocked(ctx, persistedOfflineSnapshot{
-		Fingerprint: fp,
-		SyncedAt:    syncedAt,
-		Backend:     resp.Backend,
-		Supported:   resp.Supported,
-		Tasks:       append([]storage.OfflineTask(nil), resp.Tasks...),
-		QuotaTotal:  resp.QuotaTotal,
-		QuotaRemain: resp.QuotaRemain,
-		Quota:       quotaCopy,
+		Fingerprint:       fp,
+		SyncedAt:          syncedAt,
+		Backend:           resp.Backend,
+		Supported:         resp.Supported,
+		Tasks:             append([]storage.OfflineTask(nil), resp.Tasks...),
+		InboxRefs:         append([]string(nil), resp.InboxRefs...),
+		ResolvedTargetMap: resolvedCopy,
+		QuotaTotal:        resp.QuotaTotal,
+		QuotaRemain:       resp.QuotaRemain,
+		Quota:             quotaCopy,
 	})
 }
 

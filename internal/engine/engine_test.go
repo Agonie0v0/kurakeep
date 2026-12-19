@@ -467,10 +467,11 @@ func newMockTranslatorServer(t *testing.T) *httptest.Server {
 			Text string `json:"text"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		translated := strings.ReplaceAll(req.Text, "日本語タイトル", "日语标题") + "-译"
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"code": 200,
-			"data": req.Text + "-译",
+			"data": translated,
 		})
 	}))
 	t.Cleanup(srv.Close)
@@ -717,7 +718,7 @@ func TestMixedInboxRoutingJavAndCnWithMultiPartsAndSubtitles(t *testing.T) {
 			}
 
 			// Check JAV SSIS-001 target folder & kept video/subtitle files.
-			ssisGot := testNames(ms.listChildrenByPath("/media/jav/三上悠亚/SSIS-001 日本語タイトル-译"))
+			ssisGot := testNames(ms.listChildrenByPath("/media/jav/三上悠亚/SSIS-001 日语标题-译"))
 			ssisWant := []string{
 				"SSIS-001-C-CD1.mp4",
 				"SSIS-001-C-CD1.zh.srt",
@@ -1383,7 +1384,7 @@ func TestJavFolderWithNumericSerialParts(t *testing.T) {
 	if rec.JavCount != 1 {
 		t.Fatalf("unexpected RunRecord: %+v", rec)
 	}
-	got := testNames(ms.listChildrenByPath("/media/jav/三上悠亚/SSIS-001 日本語タイトル-译"))
+	got := testNames(ms.listChildrenByPath("/media/jav/三上悠亚/SSIS-001 日语标题-译"))
 	want := []string{"SSIS-001-C-CD1.mp4", "SSIS-001-C-CD2.mp4"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("JAV numeric serial target files = %v, want %v", got, want)

@@ -648,6 +648,7 @@ func TestExplorerCD2FullOperationsAndSecurity(t *testing.T) {
 
 		req, _ := http.NewRequest(http.MethodPost, env.httpTS.URL+"/api/explorer/upload", &mp)
 		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("X-Requested-With", "KuraKeep")
 		upResp, err := env.client.Do(req)
 		if err != nil {
 			t.Fatalf("upload error = %v", err)
@@ -673,6 +674,7 @@ func TestExplorerCD2FullOperationsAndSecurity(t *testing.T) {
 		_ = mw.Close()
 		req, _ := http.NewRequest(http.MethodPost, env.httpTS.URL+"/api/explorer/upload", &mp)
 		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("X-Requested-With", "KuraKeep")
 		upResp, _ := env.client.Do(req)
 		_ = upResp.Body.Close()
 		if upResp.StatusCode != http.StatusBadRequest {

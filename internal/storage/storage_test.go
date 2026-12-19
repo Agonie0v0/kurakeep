@@ -45,6 +45,7 @@ type mockCD2Server struct {
 	writeCalls       int
 	writeShortBytes  bool
 	closeFailMsg     string
+	existingFiles    map[string][]byte // if present, CreateFile returns AlreadyExists until renamed/deleted
 }
 
 func (m *mockCD2Server) checkAuth(ctx context.Context) error {
@@ -94,6 +95,18 @@ func (m *mockCD2Server) findFileByPathHandler(ctx context.Context, dec func(any)
 	}
 	m.mu.Lock()
 	f, ok := m.findFiles[req.Path]
+	if !ok && m.existingFiles != nil {
+		if data, exists := m.existingFiles[req.Path]; exists {
+			f = cd2File{
+				ID:           "existing-" + req.Path,
+				Name:         filepath.Base(req.Path),
+				FullPathName: req.Path,
+				Size:         int64(len(data)),
+				IsDirectory:  false,
+			}
+			ok = true
+		}
+	}
 	m.mu.Unlock()
 	if !ok {
 		return nil, status.Error(codes.NotFound, "file not found: "+req.Path)
@@ -142,6 +155,13 @@ func (m *mockCD2Server) renameFileHandler(ctx context.Context, dec func(any) err
 	}
 	m.mu.Lock()
 	m.renamed = append(m.renamed, req)
+	if m.existingFiles != nil {
+		if oldData, ok := m.existingFiles[req.TheFilePath]; ok {
+			delete(m.existingFiles, req.TheFilePath)
+			newPath := joinCD2Path(filepath.ToSlash(filepath.Dir(req.TheFilePath)), req.NewName)
+			m.existingFiles[newPath] = oldData
+		}
+	}
 	m.mu.Unlock()
 	return &fileOperationResult{Success: true, ResultFilePaths: []string{req.NewName}}, nil
 }
@@ -170,6 +190,11 @@ func (m *mockCD2Server) deleteFilesHandler(ctx context.Context, dec func(any) er
 	}
 	m.mu.Lock()
 	m.deleted = append(m.deleted, req)
+	if m.existingFiles != nil {
+		for _, p := range req.Paths {
+			delete(m.existingFiles, p)
+		}
+	}
 	m.mu.Unlock()
 	return &fileOperationResult{Success: true}, nil
 }
@@ -201,6 +226,12 @@ func (m *mockCD2Server) createFileHandler(ctx context.Context, dec func(any) err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	fullPath := joinCD2Path(req.ParentPath, req.FileName)
+	if m.existingFiles != nil {
+		if _, exists := m.existingFiles[fullPath]; exists {
+			return nil, status.Error(codes.AlreadyExists, "file already exists: "+fullPath)
+		}
+	}
 	m.nextHandle++
 	h := m.nextHandle
 	if m.openHandles == nil {
@@ -209,7 +240,7 @@ func (m *mockCD2Server) createFileHandler(ctx context.Context, dec func(any) err
 	if m.openBuffers == nil {
 		m.openBuffers = make(map[uint64][]byte)
 	}
-	m.openHandles[h] = joinCD2Path(req.ParentPath, req.FileName)
+	m.openHandles[h] = fullPath
 	return &createFileResult{FileHandle: h}, nil
 }
 
@@ -239,6 +270,9 @@ func (m *mockCD2Server) writeToFileHandler(ctx context.Context, dec func(any) er
 				m.uploaded = make(map[string][]byte)
 			}
 			m.uploaded[fullPath] = buf
+			if m.existingFiles != nil {
+				m.existingFiles[fullPath] = buf
+			}
 		}
 		delete(m.openHandles, req.FileHandle)
 		delete(m.openBuffers, req.FileHandle)
@@ -1281,4 +1315,131 @@ func TestCd2SafeDeleteClientChecksEmptyAndRoots(t *testing.T) {
 	if len(deleted) != 2 || deleted[0].Paths[0] != "/115/empty" || deleted[1].Paths[0] != "/115/nonempty/a" {
 		t.Fatalf("unexpected deleted requests: %+v", deleted)
 	}
+}
+
+func TestCD2UploadFileSafeBackupOverwriteAndRollback(t *testing.T) {
+	origNow := replaceNow
+	replaceNow = func() time.Time { return time.Unix(1700001234, 0) }
+	t.Cleanup(func() { replaceNow = origNow })
+
+	srv := &mockCD2Server{
+		expectedAuth: "tok",
+		existingFiles: map[string][]byte{
+			"/lib/poster.jpg": []byte("original-poster-bytes"),
+		},
+	}
+	addr := startMockCD2Server(t, srv)
+	client, err := NewCd2Client(addr, "tok")
+	if err != nil {
+		t.Fatalf("NewCd2Client: %v", err)
+	}
+	defer client.Close()
+	ctx := t.Context()
+
+	// 1. Write fails mid-upload -> original file MUST be restored from backup, NEVER lost!
+	srv.mu.Lock()
+	srv.writeCalls = 0
+	srv.writeFailAtChunk = 1
+	srv.mu.Unlock()
+
+	_, err = client.UploadFile(ctx, "/lib", "poster.jpg", []byte("corrupt-new-bytes"), nil)
+	if err == nil {
+		t.Fatal("expected UploadFile error on write failure")
+	}
+	srv.mu.Lock()
+	restored := append([]byte(nil), srv.existingFiles["/lib/poster.jpg"]...)
+	renamed := append([]renameFileRequest(nil), srv.renamed...)
+	srv.writeFailAtChunk = 0
+	srv.mu.Unlock()
+
+	if string(restored) != "original-poster-bytes" {
+		t.Fatalf("original file was lost or corrupted on failed overwrite: got %q", string(restored))
+	}
+	if len(renamed) != 2 || renamed[0].TheFilePath != "/lib/poster.jpg" || !strings.HasPrefix(renamed[0].NewName, BackupPrefix) || renamed[1].NewName != "poster.jpg" {
+		t.Fatalf("expected backup rename + restore rename, got %+v", renamed)
+	}
+
+	// 2. Successful overwrite -> backup renamed, new bytes written, backup deleted AFTER write!
+	srv.mu.Lock()
+	srv.renamed = nil
+	srv.deleted = nil
+	srv.mu.Unlock()
+
+	gotPath, err := client.UploadFile(ctx, "/lib", "poster.jpg", []byte("brand-new-poster"), nil)
+	if err != nil || gotPath != "/lib/poster.jpg" {
+		t.Fatalf("UploadFile(overwrite) = (%q, %v)", gotPath, err)
+	}
+	srv.mu.Lock()
+	finalBytes := append([]byte(nil), srv.existingFiles["/lib/poster.jpg"]...)
+	deleted := append([]multiFileRequest(nil), srv.deleted...)
+	renamedOK := append([]renameFileRequest(nil), srv.renamed...)
+	srv.mu.Unlock()
+
+	if string(finalBytes) != "brand-new-poster" {
+		t.Fatalf("final file content = %q, want brand-new-poster", string(finalBytes))
+	}
+	if len(renamedOK) != 1 || !strings.HasPrefix(renamedOK[0].NewName, BackupPrefix) {
+		t.Fatalf("expected 1 backup rename, got %+v", renamedOK)
+	}
+	if len(deleted) != 1 || len(deleted[0].Paths) != 1 || !strings.Contains(deleted[0].Paths[0], BackupPrefix) {
+		t.Fatalf("expected only backup deleted after write success, got %+v", deleted)
+	}
+}
+
+func TestCloudFUSEDetectionAndComputeFileSHA256Skip(t *testing.T) {
+	mounts := strings.Join([]string{
+		`/dev/sda1 / ext4 rw,relatime 0 0`,
+		`CloudDrive /mnt/clouddrive fuse.clouddrive rw,nosuid,nodev 0 0`,
+		`115remote: /mnt/rclone\040drive fuse.rclone rw,nosuid 0 0`,
+		`cd2fs /mnt/cd2 fuse.cd2 rw 0 0`,
+		`/dev/sdb1 /mnt/clouddrive/local_disk ext4 rw 0 0`,
+	}, "\n")
+
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"/data/local/video.mp4", false},
+		{"/mnt/clouddrive", true},
+		{"/mnt/clouddrive/115/Movie/a.mp4", true},
+		{"/mnt/rclone drive/video.mp4", true},
+		{"/mnt/cd2/115/a.mkv", true},
+		{"/mnt/clouddrive/local_disk/a.mp4", false}, // more-specific ext4 mount wins
+		{"/mnt/clouddrive2/a.mp4", false},           // prefix boundary respected
+	}
+	for _, tc := range cases {
+		if got := parseProcMountsIsCloudFUSE(mounts, tc.path); got != tc.want {
+			t.Errorf("parseProcMountsIsCloudFUSE(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+
+	// Verify ComputeFileSHA256 returns ErrContentHashUnsupported when procMountsReader reports a FUSE mount
+	// (using a POSIX OSPathResolver stub so this runs identically on both Windows and Linux).
+	origReader := procMountsReader
+	procMountsReader = func() ([]byte, error) {
+		return []byte(mounts), nil
+	}
+	t.Cleanup(func() { procMountsReader = origReader })
+
+	fuseStub := &stubFUSEClient{rootPath: "/mnt/clouddrive", filePath: "/mnt/clouddrive/115/movie.mp4"}
+	if !IsCloudFUSEClient(fuseStub) {
+		t.Fatal("expected IsCloudFUSEClient(fuseStub) == true")
+	}
+	if _, err := ComputeFileSHA256(t.Context(), fuseStub, "/115/movie.mp4"); !errors.Is(err, ErrContentHashUnsupported) {
+		t.Fatalf("ComputeFileSHA256 on FUSE mount = %v, want ErrContentHashUnsupported", err)
+	}
+}
+
+type stubFUSEClient struct {
+	Client
+	rootPath string
+	filePath string
+}
+
+func (s *stubFUSEClient) BackendName() string { return "local" }
+func (s *stubFUSEClient) ResolveOSPath(idOrPath string) (string, bool) {
+	if idOrPath == "/" {
+		return s.rootPath, true
+	}
+	return s.filePath, true
 }

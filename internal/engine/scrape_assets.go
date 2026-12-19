@@ -208,16 +208,16 @@ func (e *Engine) effectiveArtworkDownloader(cfg config.AppConfig) *artwork.Downl
 	return artwork.SharedDownloaderForProxy(cfg.Scraper.ProxyURL)
 }
 
-func (e *Engine) saveOrganizePlanSnapshot(
+func (e *Engine) buildOrganizePlanRecord(
 	ctx context.Context,
 	runID int64,
 	sourceKey string,
 	status string,
 	in planSnapshotInput,
 	dryRun bool,
-) int64 {
+) (*db.OrganizePlanRecord, bool) {
 	if e == nil || e.db == nil || in.Plan == nil {
-		return 0
+		return nil, false
 	}
 	plan := in.Plan
 	mode := strings.ToLower(strings.TrimSpace(plan.OrganizeMode))
@@ -339,7 +339,7 @@ func (e *Engine) saveOrganizePlanSnapshot(
 	}
 	raw, err := json.Marshal(snap)
 	if err != nil {
-		return 0
+		return nil, false
 	}
 	rec := &db.OrganizePlanRecord{
 		RunID:        runID,
@@ -352,14 +352,29 @@ func (e *Engine) saveOrganizePlanSnapshot(
 		PlanJSON:     string(raw),
 	}
 	rec.ReviewID = snap.ReviewID
+	return rec, true
+}
+
+func (e *Engine) saveOrganizePlanSnapshot(
+	ctx context.Context,
+	runID int64,
+	sourceKey string,
+	status string,
+	in planSnapshotInput,
+	dryRun bool,
+) int64 {
+	rec, ok := e.buildOrganizePlanRecord(ctx, runID, sourceKey, status, in, dryRun)
+	if !ok || rec == nil {
+		return 0
+	}
 	if err := e.db.SaveOrganizePlan(ctx, rec); err != nil {
 		return 0
 	}
 	if in.Review != nil {
 		in.Review.PlanID = rec.ID
-		in.Review.OrganizeMode = mode
-		in.Review.PlanStatus = status
-		in.Review.ProtectedFilesJSON = marshalEntriesJSON(plan.ProtectedFiles)
+		in.Review.OrganizeMode = rec.OrganizeMode
+		in.Review.PlanStatus = rec.Status
+		in.Review.ProtectedFilesJSON = marshalEntriesJSON(in.Plan.ProtectedFiles)
 	}
 	return rec.ID
 }
@@ -418,6 +433,18 @@ func (e *Engine) latestOrganizePlanForSource(ctx context.Context, sourceKey stri
 		return nil, err
 	}
 	return &plans[0], nil
+}
+
+func (e *Engine) buildReviewSnapshotRecord(ctx context.Context, runID int64, sourceKey string, in planSnapshotInput) (*db.OrganizePlanRecord, bool) {
+	if e == nil || e.db == nil || strings.TrimSpace(sourceKey) == "" || in.Plan == nil {
+		return nil, false
+	}
+	plan := in.Plan
+	status := planStatusPlanned
+	if plan.NoVideo || plan.NeedsReview || plan.Conflict || strings.TrimSpace(plan.MediaType) == "" || len(plan.Moves) == 0 || in.TaskKind == snapshotTaskAmbiguousReplacement || shouldReviewOnScrapeFail(in.Cfg, plan.MediaType, plan.Movie) {
+		status = planStatusDraft
+	}
+	return e.buildOrganizePlanRecord(ctx, runID, sourceKey, status, in, false)
 }
 
 // A draft retains scope and source identity, but cannot be executed.
@@ -1613,7 +1640,7 @@ func (e *Engine) validateOrganizePlanSnapshot(
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
-		if review == nil || review.PlanID != planRec.ID || review.SourceKey != planRec.SourceKey || review.Status != "pending" {
+		if review == nil || review.PlanID != planRec.ID || review.SourceKey != planRec.SourceKey || !db.IsNonTerminalReviewStatus(review.Status) {
 			return nil, markStale()
 		}
 	}
@@ -1931,8 +1958,15 @@ func buildResourcePlanFromSnapshot(snap *organizePlanSnapshot) *resourcePlan {
 		HasLocalSub:    hasSub,
 	}
 	if len(plan.Moves) > 0 {
-		plan.FileSize = plan.Moves[0].Source.Size
-		plan.Quality = cleaner.ParseQualityFromNames(plan.Moves[0].Source.Name, snap.SourceName)
+		plan.FileSize = sumMovedVideoFileSize(plan.Moves)
+		qualitySrc := plan.Moves[0].Source.Name
+		for i := range plan.Moves {
+			if cleaner.IsVideo(plan.Moves[i].Source.Name) {
+				qualitySrc = plan.Moves[i].Source.Name
+				break
+			}
+		}
+		plan.Quality = cleaner.ParseQualityFromNames(qualitySrc, snap.SourceName)
 	}
 	return plan
 }

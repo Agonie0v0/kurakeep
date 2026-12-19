@@ -6,9 +6,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/Agonie0v0/kurakeep/internal/netguard"
 )
 
 func TestClientConfigured(t *testing.T) {
@@ -316,7 +319,7 @@ func TestEmbyProxyValidationAndSecretRedaction(t *testing.T) {
 		Enabled:  true,
 		BaseURL:  "http://emby.local:8096",
 		APIKey:   "emby-key-123",
-		ProxyURL: "socks5://user:PROXY_PASS_999@127.0.0.1:1080",
+		ProxyURL: "ftp://user:PROXY_PASS_999@127.0.0.1:1080",
 	})
 	_, _, err := cBadProxy.TestConnection(context.Background())
 	if err == nil {
@@ -467,5 +470,150 @@ func TestSharedTransportWindowsForwardSlashUNCAndVerifyFallback(t *testing.T) {
 	}
 	if !vr.Found || vr.ItemID != "m-777" {
 		t.Fatalf("expected fallback to find m-777 via JAV code, got %+v (queries=%v)", vr, queries)
+	}
+}
+
+func TestEmbyCloudMetadataSSRFRedirectAndSocks5Proxy(t *testing.T) {
+	// 1. socks5 / socks5h proxy URLs are accepted; cloud metadata proxies are rejected.
+	for _, validProxy := range []string{"socks5://127.0.0.1:1080", "socks5h://192.168.1.5:1080"} {
+		if _, err := validateProxyURL(validProxy); err != nil {
+			t.Fatalf("validateProxyURL(%q) unexpected err=%v", validProxy, err)
+		}
+	}
+	for _, badProxy := range []string{"socks5://169.254.169.254:1080", "socks5://100.100.100.200:1080", "http://[fd00:ec2::254]:8080", "http://2852039166:8080"} {
+		if _, err := validateProxyURL(badProxy); err == nil {
+			t.Fatalf("validateProxyURL(%q) must block cloud metadata host", badProxy)
+		}
+	}
+
+	// 2. Direct cloud metadata URLs (including 100.100.100.200, fd00:ec2::254, decimal/octal/hex IPv4) are blocked.
+	for _, badBase := range []string{
+		"http://169.254.169.254",
+		"http://100.100.100.200",
+		"http://[fd00:ec2::254]",
+		"http://2852039166",
+		"http://0251.0376.0251.0376",
+		"http://0xa9fea9fe",
+		"http://1684301000",
+		"http://metadata.google.internal",
+	} {
+		c := NewClient(Options{Enabled: true, BaseURL: badBase, APIKey: "k"})
+		if _, _, err := c.TestConnection(context.Background()); err == nil {
+			t.Fatalf("Emby TestConnection(%q) must block cloud metadata host", badBase)
+		}
+	}
+
+	// Legitimate LAN/loopback hosts must remain allowed.
+	for _, okHost := range []string{"127.0.0.1", "192.168.1.100", "10.0.0.5"} {
+		if isCloudMetadataHost(okHost) {
+			t.Fatalf("legitimate LAN host %q must not be flagged as cloud metadata", okHost)
+		}
+	}
+
+	// 3. Cross-host redirect strips X-Emby-Token / Authorization / Cookie.
+	var gotToken, gotAuth, gotCookie string
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotToken = r.Header.Get("X-Emby-Token")
+		gotAuth = r.Header.Get("Authorization")
+		gotCookie = r.Header.Get("Cookie")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ServerName":"Redirected","Version":"4.8"}`))
+	}))
+	defer targetSrv.Close()
+
+	redirToTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+"/System/Info", http.StatusFound)
+	}))
+	defer redirToTarget.Close()
+
+	cRedir := NewClient(Options{Enabled: true, BaseURL: redirToTarget.URL, APIKey: "emby-secret-tok"})
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, redirToTarget.URL+"/System/Info", nil)
+	req.Header.Set("X-Emby-Token", "emby-secret-tok")
+	req.Header.Set("Authorization", "Bearer secret-auth")
+	req.Header.Set("Cookie", "sid=secret-cookie")
+	resp, err := cRedir.httpClient.Do(req)
+	if err != nil {
+		t.Fatalf("cross-host redirect to legitimate server failed: %v", err)
+	}
+	resp.Body.Close()
+	if gotToken != "" || gotAuth != "" || gotCookie != "" {
+		t.Fatalf("cross-host redirect leaked credentials: token=%q auth=%q cookie=%q", gotToken, gotAuth, gotCookie)
+	}
+
+	// 4. Redirect to cloud metadata host MUST be blocked.
+	for _, metaTarget := range []string{
+		"http://169.254.169.254/latest/meta-data/",
+		"http://100.100.100.200/latest/meta-data/",
+		"http://[fd00:ec2::254]/latest/meta-data/",
+		"http://2852039166/latest/meta-data/",
+	} {
+		metaRedir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, metaTarget, http.StatusFound)
+		}))
+		cMeta := NewClient(Options{Enabled: true, BaseURL: metaRedir.URL, APIKey: "k"})
+		_, _, err := cMeta.TestConnection(context.Background())
+		metaRedir.Close()
+		if err == nil {
+			t.Fatalf("Emby redirect to %q must be blocked", metaTarget)
+		}
+	}
+
+	// 5. DNS rebinding to cloud metadata IP is blocked by dialEmbySafeContext.
+	origLookup := embyLookupNetIP
+	t.Cleanup(func() { embyLookupNetIP = origLookup })
+	for _, badIP := range []string{"169.254.169.254", "100.100.100.200", "fd00:ec2::254"} {
+		ip := netip.MustParseAddr(badIP)
+		embyLookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{ip}, nil
+		}
+		if _, err := dialEmbySafeContext(context.Background(), "tcp", "emby-rebind.invalid:8096"); err == nil {
+			t.Fatalf("dialEmbySafeContext must block DNS resolving to %s", badIP)
+		}
+	}
+}
+
+func TestEmbyNoProxyAndProxyModeMetadataNipIOBlocking(t *testing.T) {
+	// 1. sharedEmbyTransport MUST have Proxy == nil to prevent HTTP_PROXY env bypass.
+	if sharedEmbyTransport.Proxy != nil {
+		t.Fatal("sharedEmbyTransport.Proxy must be nil")
+	}
+
+	// 2. Proxy-mode client MUST block domains resolving to cloud metadata IPs before hitting the proxy!
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(proxySrv.Close)
+
+	origLookup := netguard.LookupNetIP
+	t.Cleanup(func() { netguard.LookupNetIP = origLookup })
+	netguard.LookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch strings.ToLower(strings.TrimSuffix(host, ".")) {
+		case "169.254.169.254.nip.io":
+			return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+		case "100.100.100.200.nip.io":
+			return []netip.Addr{netip.MustParseAddr("100.100.100.200")}, nil
+		default:
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		}
+	}
+
+	for _, badBase := range []string{
+		"http://169.254.169.254.nip.io:8096",
+		"http://100.100.100.200.nip.io:8096",
+	} {
+		c := NewClient(Options{
+			Enabled:  true,
+			BaseURL:  badBase,
+			APIKey:   "k",
+			ProxyURL: proxySrv.URL,
+		})
+		if _, _, err := c.TestConnection(context.Background()); err == nil {
+			t.Fatalf("proxied Emby client must block %s", badBase)
+		}
+	}
+	if proxyHits.Load() != 0 {
+		t.Fatalf("proxy must receive 0 hits for cloud metadata domains, got %d", proxyHits.Load())
 	}
 }

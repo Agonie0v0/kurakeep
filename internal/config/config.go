@@ -766,7 +766,7 @@ func (c AppConfig) RedactedCopy() AppConfig {
 	out.Cookies115 = ""
 	out.TPDB.APIKey = ""
 	out.Scraper.redact()
-	out.Translator.APIKey = ""
+	out.Translator.redact()
 	out.Subtitle.OpenSubtitlesAPIKey = ""
 	out.OpenAPI.WebhookSecret = ""
 	out.Ai.APIKey = ""
@@ -799,6 +799,7 @@ func (c *AppConfig) ImportFromConfig(incoming AppConfig) {
 	next.Cookies115 = mergeImportedSecret(next.Cookies115, c.Cookies115)
 	next.TPDB.APIKey = mergeImportedSecret(next.TPDB.APIKey, c.TPDB.APIKey)
 	next.Translator.APIKey = mergeImportedSecret(next.Translator.APIKey, c.Translator.APIKey)
+	next.Translator.CustomHeaders = MergeImportedSensitiveMap(next.Translator.CustomHeaders, c.Translator.CustomHeaders)
 	next.Subtitle.OpenSubtitlesAPIKey = mergeImportedSecret(next.Subtitle.OpenSubtitlesAPIKey, c.Subtitle.OpenSubtitlesAPIKey)
 	next.OpenAPI.WebhookSecret = mergeImportedSecret(next.OpenAPI.WebhookSecret, c.OpenAPI.WebhookSecret)
 	next.Scraper.ProxyURL = MergeImportedProxyURL(next.Scraper.ProxyURL, c.Scraper.ProxyURL)
@@ -1411,33 +1412,6 @@ func (c *AppConfig) ApplyUpdate(patch AppConfigPatch) {
 		c.syncScraperProviderToTPDB()
 	case patch.TPDB != nil:
 		c.syncTPDBToScraperProvider()
-	}
-
-	if patch.Artwork != nil {
-		if patch.Cover != nil {
-			filteredCover := *patch.Cover
-			if patch.Artwork.Enabled != nil {
-				filteredCover.Enabled = nil
-			}
-			if patch.Artwork.Mode != nil {
-				filteredCover.Mode = nil
-			}
-			if patch.Artwork.MetadataRoot != nil {
-				filteredCover.LocalStrmRoot = nil
-			}
-			if patch.Artwork.DownloadFanart != nil {
-				filteredCover.GenerateFanart = nil
-			}
-			if patch.Artwork.GenerateNFO != nil {
-				filteredCover.GenerateNfo = nil
-			}
-			c.syncPatchedCoverToArtwork(filteredCover)
-			c.syncPatchedArtworkToCover(*patch.Artwork)
-		} else {
-			c.syncPatchedArtworkToCover(*patch.Artwork)
-		}
-	} else if patch.Cover != nil {
-		c.syncPatchedCoverToArtwork(*patch.Cover)
 	}
 
 	c.normalize(false)

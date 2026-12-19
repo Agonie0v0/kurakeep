@@ -159,7 +159,7 @@ export function MediaIndexView({
   const [appliedQuery, setAppliedQuery] = useState<string>(initialQuery.trim());
   const [page, setPage] = useState<number>(1);
 
-  // 跨页多选与批量操作
+  // 当前可见列表多选与批量操作（切筛选/分页时自动清理隐藏项）
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const [batchBusy, setBatchBusy] = useState<'rescrape' | 'probe' | 'backfill' | null>(null);
 
@@ -318,8 +318,42 @@ export function MediaIndexView({
   };
 
   const pageIds = useMemo(() => items.map((it) => it.id), [items]);
+  const visibleSelectedIds = useMemo(
+    () => pageIds.filter((id) => selectedIds.has(id)),
+    [pageIds, selectedIds],
+  );
   const allPageSelected =
     pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id));
+
+  useEffect(() => {
+    setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, [
+    rootId,
+    categoryId,
+    missingKind,
+    quality,
+    subtitleFlag,
+    actor,
+    appliedTag,
+    minRating,
+    appliedQuery,
+    page,
+  ]);
+
+  useEffect(() => {
+    if (req.loading) return;
+    const visibleSet = new Set(pageIds);
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<number>();
+      for (const id of prev) {
+        if (visibleSet.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [pageIds, req.loading]);
 
   const toggleSelectPage = () => {
     setSelectedIds((prev) => {
@@ -334,7 +368,7 @@ export function MediaIndexView({
   };
 
   const handleBatchRescrape = async () => {
-    const ids = Array.from(selectedIds);
+    const ids = visibleSelectedIds;
     if (ids.length === 0) return;
     setBatchBusy('rescrape');
     try {
@@ -358,7 +392,7 @@ export function MediaIndexView({
   };
 
   const handleBatchProbe = async () => {
-    const ids = Array.from(selectedIds);
+    const ids = visibleSelectedIds;
     if (ids.length === 0) return;
     setBatchBusy('probe');
     try {
@@ -376,7 +410,7 @@ export function MediaIndexView({
   };
 
   const handleBatchBackfill = async () => {
-    const ids = Array.from(selectedIds);
+    const ids = visibleSelectedIds;
     if (ids.length === 0) return;
     setBatchBusy('backfill');
     try {
@@ -861,11 +895,11 @@ export function MediaIndexView({
         ) : null}
       </div>
 
-      {/* 跨页多选批量操作条 */}
-      {selectedIds.size > 0 ? (
+      {/* 当前可见多选批量操作条 */}
+      {visibleSelectedIds.length > 0 ? (
         <div className="media-batch-bar" data-testid="media-batch-bar">
           <div className="media-batch-info">
-            <span>已跨页选中 {selectedIds.size} 部影片</span>
+            <span>已选中 {visibleSelectedIds.length} 部影片</span>
             <Button
               size="sm"
               variant="ghost"
@@ -1100,6 +1134,7 @@ export function MediaIndexView({
       <MediaDetailDrawer
         itemId={activeItemId}
         onClose={() => setActiveItemId(null)}
+        onCancelSwitch={(currentId) => setActiveItemId(currentId)}
         onItemUpdated={handleItemUpdated}
         onItemDeleted={handleItemDeleted}
         onSelectActor={(name) => {

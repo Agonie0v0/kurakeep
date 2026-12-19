@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -396,4 +398,384 @@ func TestReviewProtectedFilesJSONAndRescrapePreservesPlanReason(t *testing.T) {
 	if rescrapedArch.Reason != "" {
 		t.Fatalf("expected empty Reason after archive rescrape, got %q", rescrapedArch.Reason)
 	}
+}
+
+func TestCNSerialKeywordFolderManualOverrideAndDuplicateSubtitles(t *testing.T) {
+	const mb = int64(1024 * 1024)
+	cfg := config.DefaultConfig()
+	cfg.CnLibrary = "/library/cn"
+	cfg.Engine.MinVideoMB = 50
+	cfg.Engine.ProtectUnknownFiles = true
+
+	t.Run("folder_containing_companion_keyword_keeps_companion_suffix", func(t *testing.T) {
+		entry := storage.Entry{ID: "/inbox/dir_kw", Name: "迷人的猫老师 幕后花絮合集", IsDir: true}
+		files := []storage.Entry{
+			{ID: "s1", Name: "01.mp4", Size: 200 * mb},
+			{ID: "s2", Name: "02.mp4", Size: 210 * mb},
+			{ID: "c_huaxu", Name: "花絮.mp4", Size: 120 * mb},
+			{ID: "c_muhou", Name: "幕后.mp4", Size: 110 * mb},
+			{ID: "c_sp", Name: "SP01.mkv", Size: 95 * mb},
+			{ID: "c_exact", Name: "迷人的猫老师 幕后花絮合集.mp4", Size: 300 * mb},
+		}
+		plan, err := buildResourcePlan(context.Background(), entry, files, "cn", cfg, nil, nil, planOptions{})
+		if err != nil {
+			t.Fatalf("buildResourcePlan error = %v", err)
+		}
+		if plan.NeedsReview || len(plan.ProtectedFiles) != 0 || len(plan.Moves) != 6 {
+			t.Fatalf("unexpected plan: needsReview=%v moves=%+v protected=%+v", plan.NeedsReview, plan.Moves, plan.ProtectedFiles)
+		}
+		byID := make(map[string]string, len(plan.Moves))
+		for _, m := range plan.Moves {
+			byID[m.Source.ID] = m.TargetName
+		}
+		ft := plan.CleanTitle
+		if byID["c_huaxu"] != ft+" 花絮.mp4" {
+			t.Fatalf("c_huaxu target = %q, want %q", byID["c_huaxu"], ft+" 花絮.mp4")
+		}
+		if byID["c_muhou"] != ft+" 幕后.mp4" {
+			t.Fatalf("c_muhou target = %q, want %q", byID["c_muhou"], ft+" 幕后.mp4")
+		}
+		if byID["c_sp"] != ft+" SP01.mkv" {
+			t.Fatalf("c_sp target = %q, want %q", byID["c_sp"], ft+" SP01.mkv")
+		}
+		if byID["c_exact"] != ft+".mp4" {
+			t.Fatalf("c_exact target = %q, want %q", byID["c_exact"], ft+".mp4")
+		}
+	})
+
+	t.Run("manual_override_replaces_old_folder_prefix_in_companions", func(t *testing.T) {
+		entry := storage.Entry{ID: "/inbox/dir_manual", Name: "迷人的猫老师 写真合集", IsDir: true}
+		files := []storage.Entry{
+			{ID: "s1", Name: "01.mp4", Size: 200 * mb},
+			{ID: "s2", Name: "02.mp4", Size: 210 * mb},
+			{ID: "c_prefixed", Name: "迷人的猫老师 写真合集 幕后花絮.mp4", Size: 150 * mb},
+			{ID: "c_exact", Name: "489155.com@迷人的猫老师 写真合集.mp4", Size: 280 * mb},
+			{ID: "c_short", Name: "花絮.mp4", Size: 100 * mb},
+		}
+		plan, err := buildResourcePlan(context.Background(), entry, files, "cn", cfg, nil, nil, planOptions{
+			OverrideTitle: "全新精选合集",
+		})
+		if err != nil {
+			t.Fatalf("buildResourcePlan(manualOverride) error = %v", err)
+		}
+		if plan.NeedsReview || len(plan.ProtectedFiles) != 0 || len(plan.Moves) != 5 {
+			t.Fatalf("unexpected plan: needsReview=%v moves=%+v protected=%+v", plan.NeedsReview, plan.Moves, plan.ProtectedFiles)
+		}
+		byID := make(map[string]string, len(plan.Moves))
+		for _, m := range plan.Moves {
+			byID[m.Source.ID] = m.TargetName
+		}
+		if byID["c_prefixed"] != "全新精选合集 幕后花絮.mp4" {
+			t.Fatalf("c_prefixed target = %q, want %q", byID["c_prefixed"], "全新精选合集 幕后花絮.mp4")
+		}
+		if byID["c_exact"] != "全新精选合集.mp4" {
+			t.Fatalf("c_exact target = %q, want %q", byID["c_exact"], "全新精选合集.mp4")
+		}
+		if byID["c_short"] != "全新精选合集 花絮.mp4" {
+			t.Fatalf("c_short target = %q, want %q", byID["c_short"], "全新精选合集 花絮.mp4")
+		}
+	})
+
+	t.Run("duplicate_same_language_subtitles_do_not_trigger_review", func(t *testing.T) {
+		entry := storage.Entry{ID: "/inbox/dir_subs", Name: "迷人的猫老师 写真合集", IsDir: true}
+		files := []storage.Entry{
+			{ID: "s1", Name: "01.mp4", Size: 200 * mb},
+			{ID: "s2", Name: "02.mp4", Size: 210 * mb},
+			{ID: "sub1_big", Name: "01.chs.srt", Size: 16384},
+			{ID: "sub1_small", Name: "01.sc.srt", Size: 8192},
+			{ID: "sub2", Name: "02.zh.srt", Size: 10240},
+		}
+		for _, tc := range []struct {
+			name      string
+			routeHint string
+			article   *articleSource
+		}{
+			{name: "cn_inbox", routeHint: "cn"},
+			{name: "article_cn", routeHint: "mixed", article: &articleSource{section: "国产原创区", category: "国产原创"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				plan, err := buildResourcePlan(context.Background(), entry, files, tc.routeHint, cfg, nil, nil, planOptions{
+					Article: tc.article,
+				})
+				if err != nil {
+					t.Fatalf("buildResourcePlan error = %v", err)
+				}
+				if plan.NeedsReview || plan.Reason != "" {
+					t.Fatalf("duplicate same-language subtitle must not trigger NeedsReview: needsReview=%v reason=%q", plan.NeedsReview, plan.Reason)
+				}
+				if len(plan.ProtectedFiles) != 0 {
+					t.Fatalf("expected no protected files for superseded duplicate subtitle: protected=%+v", plan.ProtectedFiles)
+				}
+				if len(plan.Junk) != 1 || plan.Junk[0].ID != "sub1_small" {
+					t.Fatalf("expected superseded smaller duplicate subtitle queued in plan.Junk, got junk=%+v", plan.Junk)
+				}
+				byID := make(map[string]string, len(plan.Moves))
+				for _, m := range plan.Moves {
+					byID[m.Source.ID] = m.TargetName
+				}
+				if byID["sub1_big"] != plan.CleanTitle+" 01.chs.srt" {
+					t.Fatalf("expected larger subtitle kept, got %q", byID["sub1_big"])
+				}
+				if _, movedSmall := byID["sub1_small"]; movedSmall {
+					t.Fatalf("smaller duplicate subtitle must not be moved alongside larger one")
+				}
+				if byID["sub2"] != plan.CleanTitle+" 02.zh.srt" {
+					t.Fatalf("sub2 target = %q", byID["sub2"])
+				}
+			})
+		}
+
+		// Truly unmatched subtitle MUST still trigger NeedsReview and stay in ProtectedFiles.
+		filesWithUnmatched := append(slices.Clone(files), storage.Entry{ID: "sub_orphan", Name: "99.chs.srt", Size: 4096})
+		planOrphan, err := buildResourcePlan(context.Background(), entry, filesWithUnmatched, "cn", cfg, nil, nil, planOptions{})
+		if err != nil {
+			t.Fatalf("buildResourcePlan(orphan sub) error = %v", err)
+		}
+		if !planOrphan.NeedsReview || len(planOrphan.ProtectedFiles) != 1 || planOrphan.ProtectedFiles[0].ID != "sub_orphan" {
+			t.Fatalf("truly unmatched subtitle must still trigger NeedsReview: needsReview=%v reason=%q protected=%+v", planOrphan.NeedsReview, planOrphan.Reason, planOrphan.ProtectedFiles)
+		}
+	})
+}
+
+func TestCNSerialDuplicateSubtitlesMoveDeletesSourceDirCleanly(t *testing.T) {
+	ctx := context.Background()
+	stamp := time.Unix(1736000000, 0)
+	now := stamp.Add(time.Hour)
+
+	writeSizedFile := func(t *testing.T, p string, size int64, body []byte) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if len(body) > 0 {
+			if err := os.WriteFile(p, body, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			f, err := os.Create(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Truncate(size); err != nil {
+				_ = f.Close()
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Chtimes(p, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("move_deletes_superseded_sub_and_removes_source_dir", func(t *testing.T) {
+		root := t.TempDir()
+		srcDir := filepath.Join(root, "inbox", "cn", "迷人的猫老师 写真合集")
+		libRoot := filepath.Join(root, "library", "cn")
+		if err := os.MkdirAll(libRoot, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeSizedFile(t, filepath.Join(srcDir, "01.mp4"), 2<<20, nil)
+		writeSizedFile(t, filepath.Join(srcDir, "02.mp4"), 3<<20, nil)
+		bigSub := []byte("1\n00:00:01,000 --> 00:00:03,000\n" + strings.Repeat("大字幕内容", 40) + "\n")
+		smallSub := []byte("1\n00:00:01,000 --> 00:00:03,000\n小字幕\n")
+		sub2 := []byte("1\n00:00:01,000 --> 00:00:03,000\n第二集字幕\n")
+		writeSizedFile(t, filepath.Join(srcDir, "01.chs.srt"), 0, bigSub)
+		writeSizedFile(t, filepath.Join(srcDir, "01.sc.srt"), 0, smallSub)
+		writeSizedFile(t, filepath.Join(srcDir, "02.zh.srt"), 0, sub2)
+		if err := os.Chtimes(srcDir, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+
+		lc, err := storage.NewLocalClient(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		database := newTestDB(t)
+		cfg := config.DefaultConfig()
+		cfg.Backend = config.BackendLocal
+		cfg.LocalRoot = root
+		cfg.CnInbox = "/inbox/cn"
+		cfg.CnLibrary = "/library/cn"
+		cfg.Cover.Enabled = false
+		cfg.Engine.DryRun = false
+		cfg.Engine.MinVideoMB = 1
+		cfg.Engine.ProtectUnknownFiles = true
+		if err := database.SaveConfig(ctx, cfg); err != nil {
+			t.Fatal(err)
+		}
+
+		eng := New(database, NewHub(),
+			WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return lc, nil }),
+			WithNowFunc(func() time.Time { return now }),
+			WithOpDelayOverride(0, 0),
+		)
+
+		dryRun := false
+		rec, err := eng.RunOnce(ctx, &dryRun, "manual")
+		if err != nil {
+			t.Fatalf("RunOnce(move) error = %v", err)
+		}
+		if rec.CnCount != 1 || rec.ReviewCount != 0 {
+			t.Fatalf("unexpected run stats: %+v", rec)
+		}
+
+		targetDir := filepath.Join(libRoot, "迷人的猫老师 写真合集")
+		gotBig, err := os.ReadFile(filepath.Join(targetDir, "迷人的猫老师 写真合集 01.chs.srt"))
+		if err != nil || string(gotBig) != string(bigSub) {
+			t.Fatalf("expected larger subtitle moved into target library: got=%q err=%v", gotBig, err)
+		}
+		if _, err := os.Stat(filepath.Join(targetDir, "迷人的猫老师 写真合集 02.zh.srt")); err != nil {
+			t.Fatalf("expected ep2 subtitle moved into target library: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(srcDir, "01.sc.srt")); !os.IsNotExist(err) {
+			t.Fatalf("expected smaller duplicate subtitle 01.sc.srt deleted, stat err=%v", err)
+		}
+		if _, err := os.Stat(srcDir); !os.IsNotExist(err) {
+			t.Fatalf("expected source dir completely removed, stat err=%v", err)
+		}
+
+		// Subsequent scan must find no residual empty directory and must NOT pollute review_queue.
+		rec2, err := eng.RunOnce(ctx, &dryRun, "manual")
+		if err != nil {
+			t.Fatalf("second RunOnce error = %v", err)
+		}
+		if rec2.EntriesTotal != 0 || rec2.ReviewCount != 0 {
+			t.Fatalf("second scan should see 0 entries and 0 reviews, got %+v", rec2)
+		}
+		reviews, err := database.ListReviewItems(ctx, "pending")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(reviews) != 0 {
+			t.Fatalf("expected clean review_queue, got %+v", reviews)
+		}
+	})
+
+	t.Run("copy_mode_preserves_superseded_sub_and_source_dir", func(t *testing.T) {
+		root := t.TempDir()
+		srcDir := filepath.Join(root, "inbox", "cn", "迷人的猫老师 写真合集")
+		libRoot := filepath.Join(root, "library", "cn")
+		if err := os.MkdirAll(libRoot, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeSizedFile(t, filepath.Join(srcDir, "01.mp4"), 2<<20, nil)
+		writeSizedFile(t, filepath.Join(srcDir, "02.mp4"), 3<<20, nil)
+		bigSub := []byte("1\n00:00:01,000 --> 00:00:03,000\n" + strings.Repeat("大字幕内容", 40) + "\n")
+		smallSub := []byte("1\n00:00:01,000 --> 00:00:03,000\n小字幕\n")
+		writeSizedFile(t, filepath.Join(srcDir, "01.chs.srt"), 0, bigSub)
+		writeSizedFile(t, filepath.Join(srcDir, "01.sc.srt"), 0, smallSub)
+		if err := os.Chtimes(srcDir, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+
+		lc, err := storage.NewLocalClient(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		database := newTestDB(t)
+		cfg := config.DefaultConfig()
+		cfg.Backend = config.BackendLocal
+		cfg.LocalRoot = root
+		cfg.CnInbox = "/inbox/cn"
+		cfg.CnLibrary = "/library/cn"
+		cfg.Cover.Enabled = false
+		cfg.Engine.DryRun = false
+		cfg.Engine.MinVideoMB = 1
+		cfg.Engine.ProtectUnknownFiles = true
+		cfg.Normalize()
+		for i := range cfg.Categories {
+			if cfg.Categories[i].ID == "cn" {
+				cfg.Categories[i].OrganizeMode = config.OrganizeModeCopy
+			}
+		}
+		if err := database.SaveConfig(ctx, cfg); err != nil {
+			t.Fatal(err)
+		}
+
+		eng := New(database, NewHub(),
+			WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return lc, nil }),
+			WithNowFunc(func() time.Time { return now }),
+			WithOpDelayOverride(0, 0),
+		)
+
+		dryRun := false
+		rec, err := eng.RunOnce(ctx, &dryRun, "manual")
+		if err != nil || rec.CnCount != 1 {
+			t.Fatalf("RunOnce(copy) = (%+v, %v)", rec, err)
+		}
+		if _, err := os.Stat(filepath.Join(srcDir, "01.sc.srt")); err != nil {
+			t.Fatalf("copy mode must preserve 01.sc.srt in source dir, err=%v", err)
+		}
+		if _, err := os.Stat(filepath.Join(libRoot, "迷人的猫老师 写真合集", "迷人的猫老师 写真合集 01.chs.srt")); err != nil {
+			t.Fatalf("copy mode must copy larger subtitle to target library, err=%v", err)
+		}
+	})
+
+	t.Run("split_mode_move_cleans_superseded_sub_and_parent_dir", func(t *testing.T) {
+		root := t.TempDir()
+		packDir := filepath.Join(root, "inbox", "jav", "多部合集包")
+		libRoot := filepath.Join(root, "library", "jav")
+		if err := os.MkdirAll(libRoot, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeSizedFile(t, filepath.Join(packDir, "SSIS-001.mp4"), 2<<20, nil)
+		writeSizedFile(t, filepath.Join(packDir, "SSIS-002.mp4"), 2<<20, nil)
+		bigSub := []byte("1\n00:00:01,000 --> 00:00:03,000\n" + strings.Repeat("大字幕", 40) + "\n")
+		smallSub := []byte("1\n00:00:01,000 --> 00:00:03,000\n小\n")
+		writeSizedFile(t, filepath.Join(packDir, "SSIS-001.chs.srt"), 0, bigSub)
+		writeSizedFile(t, filepath.Join(packDir, "SSIS-001.sc.srt"), 0, smallSub)
+		if err := os.Chtimes(packDir, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+
+		lc, err := storage.NewLocalClient(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		database := newTestDB(t)
+		cfg := config.DefaultConfig()
+		cfg.Backend = config.BackendLocal
+		cfg.LocalRoot = root
+		cfg.JavInbox = "/inbox/jav"
+		cfg.JavLibrary = "/library/jav"
+		cfg.Scraper.Enabled = false
+		cfg.Scraper.OnScrapeFail = config.OnScrapeFailFallbackNumber
+		cfg.Cover.Enabled = false
+		cfg.Engine.DryRun = false
+		cfg.Engine.MinVideoMB = 1
+		cfg.Engine.ProtectUnknownFiles = true
+		cfg.Jav.KeepSubtitles = true
+		cfg.Jav.DirTemplate = "{number}"
+		cfg.Jav.FileTemplate = "{number}"
+		if err := database.SaveConfig(ctx, cfg); err != nil {
+			t.Fatal(err)
+		}
+
+		eng := New(database, NewHub(),
+			WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return lc, nil }),
+			WithNowFunc(func() time.Time { return now }),
+			WithOpDelayOverride(0, 0),
+		)
+
+		dryRun := false
+		rec, err := eng.RunOnce(ctx, &dryRun, "manual")
+		if err != nil {
+			t.Fatalf("RunOnce(split move) error = %v", err)
+		}
+		if rec.JavCount != 2 || rec.ReviewCount != 0 {
+			t.Fatalf("expected both split works ingested with 0 reviews, got %+v", rec)
+		}
+		gotBig, err := os.ReadFile(filepath.Join(libRoot, "SSIS-001", "SSIS-001.chs.srt"))
+		if err != nil || string(gotBig) != string(bigSub) {
+			t.Fatalf("expected larger subtitle moved into SSIS-001 dir: got=%q err=%v", gotBig, err)
+		}
+		if _, err := os.Stat(filepath.Join(packDir, "SSIS-001.sc.srt")); !os.IsNotExist(err) {
+			t.Fatalf("expected superseded SSIS-001.sc.srt cleaned in split mode, stat err=%v", err)
+		}
+		if _, err := os.Stat(packDir); !os.IsNotExist(err) {
+			t.Fatalf("expected split parent dir completely deleted, stat err=%v", err)
+		}
+	})
 }

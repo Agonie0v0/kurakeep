@@ -11,6 +11,10 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -65,6 +69,7 @@ type DownloadSource struct {
 	LocalPath string
 	Headers   map[string]string
 	Duration  float64
+	Cached    bool
 }
 
 // FileAccessClient is an optional storage capability for reading bundled images or resolving video stream URLs.
@@ -218,6 +223,9 @@ func ComputeFileSHA256(ctx context.Context, client Client, fileID string) (strin
 	}
 	if r, ok := client.(OSPathResolver); ok {
 		if p, ok := r.ResolveOSPath(fileID); ok {
+			if IsCloudFUSEPath(p) {
+				return "", ErrContentHashUnsupported
+			}
 			return hashLocalFile(ctx, p)
 		}
 	}
@@ -233,6 +241,9 @@ func ComputeFileSHA256(ctx context.Context, client Client, fileID string) (strin
 		return "", ErrContentHashUnsupported
 	}
 	if strings.TrimSpace(src.LocalPath) != "" {
+		if IsCloudFUSEPath(src.LocalPath) {
+			return "", ErrContentHashUnsupported
+		}
 		return hashLocalFile(ctx, src.LocalPath)
 	}
 	if strings.TrimSpace(src.URL) == "" {
@@ -687,12 +698,283 @@ func EnsureDir(ctx context.Context, c Client, parentID, relPath string, pacer *P
 	return curID, nil
 }
 
-// NewClientFactory scopes one active 115 session to an engine. A credential
-// change always creates a separate cookie jar. A shared gate also covers
-// concurrent requests that are still finishing on the previous session.
+const (
+	procMountsCacheTTL        = 5 * time.Second
+	winDriveRemote     uint32 = 4 // DRIVE_REMOTE
+)
+
+type procMountEntry struct {
+	dev        string
+	mountPoint string
+	fsType     string
+}
+
+var (
+	procMountsReader = func() ([]byte, error) {
+		if runtime.GOOS != "linux" {
+			return nil, os.ErrNotExist
+		}
+		return os.ReadFile("/proc/mounts")
+	}
+	procMountsNow = time.Now
+
+	procMountsCacheMu     sync.Mutex
+	procMountsCacheAt     time.Time
+	procMountsCacheValid  bool
+	procMountsCacheReader uintptr
+	procMountsCacheList   []procMountEntry
+)
+
+func resetProcMountsCache() {
+	procMountsCacheMu.Lock()
+	procMountsCacheValid = false
+	procMountsCacheList = nil
+	procMountsCacheReader = 0
+	procMountsCacheAt = time.Time{}
+	procMountsCacheMu.Unlock()
+}
+
+func readProcMountsCached() ([]procMountEntry, error) {
+	reader := procMountsReader
+	if reader == nil {
+		return nil, os.ErrNotExist
+	}
+	readerPtr := reflect.ValueOf(reader).Pointer()
+	now := procMountsNow()
+
+	procMountsCacheMu.Lock()
+	if procMountsCacheValid && procMountsCacheReader == readerPtr && now.Sub(procMountsCacheAt) < procMountsCacheTTL {
+		entries := procMountsCacheList
+		procMountsCacheMu.Unlock()
+		return entries, nil
+	}
+	procMountsCacheMu.Unlock()
+
+	raw, err := reader()
+	if err != nil {
+		return nil, err
+	}
+	entries := parseProcMountEntries(string(raw))
+
+	procMountsCacheMu.Lock()
+	procMountsCacheList = entries
+	procMountsCacheAt = now
+	procMountsCacheReader = readerPtr
+	procMountsCacheValid = true
+	procMountsCacheMu.Unlock()
+	return entries, nil
+}
+
+func isWindowsUNCPath(p string) bool {
+	s := strings.TrimSpace(p)
+	if s == "" {
+		return false
+	}
+	upper := strings.ToUpper(s)
+	if strings.HasPrefix(upper, `\\?\UNC\`) || strings.HasPrefix(upper, `//?/UNC/`) {
+		return true
+	}
+	if strings.HasPrefix(s, `\\?\`) || strings.HasPrefix(s, `\\.\`) || strings.HasPrefix(s, `//?/`) || strings.HasPrefix(s, `//./`) {
+		return false
+	}
+	if strings.HasPrefix(s, `\\`) {
+		rest := strings.TrimPrefix(s, `\\`)
+		parts := strings.Split(rest, `\`)
+		return len(parts) >= 2 && strings.TrimSpace(parts[0]) != "" && strings.TrimSpace(parts[1]) != ""
+	}
+	if strings.HasPrefix(s, `//`) && runtime.GOOS == "windows" {
+		rest := strings.TrimPrefix(s, `//`)
+		parts := strings.Split(rest, `/`)
+		return len(parts) >= 2 && strings.TrimSpace(parts[0]) != "" && strings.TrimSpace(parts[1]) != ""
+	}
+	return false
+}
+
+func isWindowsCloudOrNetworkMount(driveType uint32, volName, fsName string) bool {
+	if driveType == winDriveRemote {
+		return true
+	}
+	fsLower := strings.ToLower(strings.TrimSpace(fsName))
+	volLower := strings.ToLower(strings.TrimSpace(volName))
+	for _, kw := range []string{
+		"fuse", "winfsp", "rclone", "clouddrive", "cd2",
+		"dokan", "webdav", "davfs", "alist", "openlist",
+		"raidrive", "s3fs", "ossfs", "cosfs", "115",
+	} {
+		if (fsLower != "" && strings.Contains(fsLower, kw)) ||
+			(volLower != "" && strings.Contains(volLower, kw)) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsCloudFUSEPath reports whether targetPath sits on a cloud-drive FUSE mount
+// (e.g. fuse.clouddrive, fuse.rclone, fuse.cd2, fuse.alist) or a Windows network/UNC/WinFsp mount.
+func IsCloudFUSEPath(targetPath string) bool {
+	p := strings.TrimSpace(targetPath)
+	if p == "" {
+		return false
+	}
+	if isWindowsUNCPath(p) {
+		return true
+	}
+	if runtime.GOOS == "windows" && isWindowsCloudOrNetworkPath(p) {
+		return true
+	}
+	if !strings.HasPrefix(p, "/") {
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+	}
+	if resolved, err := filepath.EvalSymlinks(p); err == nil && resolved != "" {
+		p = resolved
+	}
+	if isWindowsUNCPath(p) {
+		return true
+	}
+	if runtime.GOOS == "windows" && isWindowsCloudOrNetworkPath(p) {
+		return true
+	}
+	entries, err := readProcMountsCached()
+	if err != nil || len(entries) == 0 {
+		return false
+	}
+	return matchProcMountsIsCloudFUSE(entries, p)
+}
+
+// IsCloudFUSEClient reports whether client's root resolves to a cloud-drive FUSE mount.
+func IsCloudFUSEClient(client Client) bool {
+	if client == nil {
+		return false
+	}
+	r, ok := client.(OSPathResolver)
+	if !ok {
+		return false
+	}
+	rootPath, ok := r.ResolveOSPath("/")
+	if !ok || strings.TrimSpace(rootPath) == "" {
+		return false
+	}
+	return IsCloudFUSEPath(rootPath)
+}
+
+func parseProcMountEntries(raw string) []procMountEntry {
+	var out []procMountEntry
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			continue
+		}
+		mp := path.Clean(unescapeProcMountField(fields[1]))
+		if !strings.HasPrefix(mp, "/") {
+			continue
+		}
+		out = append(out, procMountEntry{
+			dev:        unescapeProcMountField(fields[0]),
+			mountPoint: mp,
+			fsType:     fields[2],
+		})
+	}
+	return out
+}
+
+func parseProcMountsIsCloudFUSE(raw, targetPath string) bool {
+	return matchProcMountsIsCloudFUSE(parseProcMountEntries(raw), targetPath)
+}
+
+func matchProcMountsIsCloudFUSE(entries []procMountEntry, targetPath string) bool {
+	cleaned := path.Clean(filepath.ToSlash(strings.TrimSpace(targetPath)))
+	if cleaned == "" || cleaned == "." || !strings.HasPrefix(cleaned, "/") {
+		return false
+	}
+	bestLen := -1
+	bestDev := ""
+	bestFS := ""
+	for _, ent := range entries {
+		mp := ent.mountPoint
+		matched := false
+		if mp == "/" {
+			matched = true
+		} else if cleaned == mp || strings.HasPrefix(cleaned, mp+"/") {
+			matched = true
+		}
+		if matched && len(mp) >= bestLen {
+			bestLen = len(mp)
+			bestDev = ent.dev
+			bestFS = ent.fsType
+		}
+	}
+	if bestLen < 0 {
+		return false
+	}
+	return isCloudFUSEMount(bestDev, bestFS)
+}
+
+func unescapeProcMountField(s string) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+3 < len(s) {
+			if v, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
+				b.WriteByte(byte(v))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func isCloudFUSEMount(device, fsType string) bool {
+	ft := strings.ToLower(strings.TrimSpace(fsType))
+	dev := strings.ToLower(strings.TrimSpace(device))
+	if ft == "" {
+		return false
+	}
+	switch ft {
+	case "fuse.clouddrive", "fuse.clouddrive2", "fuse.cd2",
+		"fuse.rclone", "fuse.alist", "fuse.openlist",
+		"fuse.115", "fuse.p115", "fuse.davfs", "fuse.davfs2",
+		"fuse.s3fs", "fuse.ossfs", "fuse.cosfs", "fuse.webdav":
+		return true
+	}
+	if ft == "fuse" || strings.HasPrefix(ft, "fuse.") {
+		for _, kw := range []string{"clouddrive", "cd2", "rclone", "alist", "openlist", "115", "webdav", "davfs", "s3fs", "ossfs", "cosfs"} {
+			if strings.Contains(ft, kw) || strings.Contains(dev, kw) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+const p115ClientCacheMax = 4
+
+type p115CredKey struct {
+	uid, cid, kid, seid string
+}
+
+type p115CachedClient struct {
+	client   *P115Client
+	lastUsed uint64
+}
+
+// NewClientFactory caches up to 4 active 115 sessions keyed by their credential
+// 4-tuple sharing one rate-limit gate, so probing temporary cookies never evicts
+// or wipes the active production session, DirectURLCache, or pickCodeCache.
 func NewClientFactory() func(config.AppConfig) (Client, error) {
 	var mu sync.Mutex
-	var current *P115Client
+	clients := make(map[p115CredKey]*p115CachedClient, p115ClientCacheMax)
+	var seq uint64
 	gate := newP115Gate()
 	return func(cfg config.AppConfig) (Client, error) {
 		if !strings.EqualFold(strings.TrimSpace(cfg.Backend), config.Backend115) {
@@ -702,12 +984,38 @@ func NewClientFactory() func(config.AppConfig) (Client, error) {
 		if err != nil {
 			return nil, err
 		}
+		key := p115CredKey{
+			uid:  cred.UID,
+			cid:  cred.CID,
+			kid:  cred.KID,
+			seid: cred.SEID,
+		}
 		mu.Lock()
 		defer mu.Unlock()
-		if current == nil || *current.cred != *cred {
-			current = newP115Client(cred, gate)
+		seq++
+		if entry, ok := clients[key]; ok {
+			entry.lastUsed = seq
+			return entry.client, nil
 		}
-		return current, nil
+		for len(clients) >= p115ClientCacheMax {
+			var oldestKey p115CredKey
+			var oldestSeq uint64
+			first := true
+			for k, v := range clients {
+				if first || v.lastUsed < oldestSeq {
+					oldestKey = k
+					oldestSeq = v.lastUsed
+					first = false
+				}
+			}
+			if first {
+				break
+			}
+			delete(clients, oldestKey)
+		}
+		c := newP115Client(cred, gate)
+		clients[key] = &p115CachedClient{client: c, lastUsed: seq}
+		return c, nil
 	}
 }
 

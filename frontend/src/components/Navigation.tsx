@@ -382,6 +382,7 @@ export interface ResolvedNavRoute {
   tab?: NavSubTab;
   cleanupTab?: CleanupTabId;
   rulesSubView?: 'learn' | 'aliases';
+  inboxSubView?: 'browse' | 'manual';
   runId?: number;
 }
 
@@ -439,12 +440,17 @@ export function resolveNavRoute(
   const rawSub = (subTab || '').trim();
   let tabPart = rawSub;
   let runId: number | undefined;
+  let modeParam: 'browse' | 'manual' | undefined;
   const querySplit = rawSub.split(/[?&]/);
   if (querySplit.length > 1) {
     tabPart = querySplit[0] ?? '';
     const sp = new URLSearchParams(querySplit.slice(1).join('&'));
     const rawRun = Number.parseInt(sp.get('run') || '', 10);
     if (Number.isInteger(rawRun) && rawRun > 0) runId = rawRun;
+    const rawMode = sp.get('mode')?.trim().toLowerCase();
+    if (rawMode === 'manual' || rawMode === 'browse') {
+      modeParam = rawMode;
+    }
   }
   const tab = tabPart.trim().toLowerCase();
 
@@ -462,9 +468,18 @@ export function resolveNavRoute(
       return { page: 'scraper', tab: 'sources' };
 
     case 'organize':
-      return { page: 'organize', tab: normalizeOrganizeTab(tab) };
     case 'auto-organize':
     case 'auto':
+      if (tab === 'manual' || tab === 'inbox:manual') {
+        return { page: 'organize', tab: 'inbox', inboxSubView: 'manual' };
+      }
+      if (tab === 'inbox') {
+        return {
+          page: 'organize',
+          tab: 'inbox',
+          inboxSubView: modeParam === 'manual' ? 'manual' : 'browse',
+        };
+      }
       return { page: 'organize', tab: normalizeOrganizeTab(tab) };
     case 'article':
       return { page: 'organize', tab: 'article' };
@@ -474,12 +489,16 @@ export function resolveNavRoute(
       if (tab === 'learn') {
         return { page: 'rules', tab: 'learning', rulesSubView: 'learn' };
       }
-      return { page: 'organize', tab: 'inbox' };
+      if (tab === 'manual') {
+        return { page: 'organize', tab: 'inbox', inboxSubView: 'manual' };
+      }
+      return { page: 'organize', tab: 'inbox', inboxSubView: 'browse' };
     case 'manual':
     case 'manual-organize':
+      return { page: 'organize', tab: 'inbox', inboxSubView: 'manual' };
     case 'upload':
     case 'inbox-browse':
-      return { page: 'organize', tab: 'inbox' };
+      return { page: 'organize', tab: 'inbox', inboxSubView: 'browse' };
 
     case 'review':
     case 'inbox-queue':
@@ -675,13 +694,22 @@ export function toCanonicalRoute(
 export function formatNavHash(
   page: NavPage | string,
   subTab?: NavSubTab | string,
-  extra?: Pick<ResolvedNavRoute, 'cleanupTab' | 'rulesSubView' | 'runId'>,
+  extra?: Pick<ResolvedNavRoute, 'cleanupTab' | 'rulesSubView' | 'inboxSubView' | 'runId'>,
 ): string {
   const resolved = resolveNavRoute(page, subTab);
   const sec = SECTION_META[resolved.page];
   const cleanupTab = extra?.cleanupTab ?? resolved.cleanupTab;
   const rulesSubView = extra?.rulesSubView ?? resolved.rulesSubView;
+  const inboxSubView = extra?.inboxSubView ?? resolved.inboxSubView;
   const runId = extra?.runId ?? resolved.runId;
+
+  if (
+    resolved.page === 'organize' &&
+    resolved.tab === 'inbox' &&
+    inboxSubView === 'manual'
+  ) {
+    return '#/organize?tab=inbox&mode=manual';
+  }
 
   if (
     resolved.page === 'maintenance' &&

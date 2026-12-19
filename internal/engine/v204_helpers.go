@@ -14,6 +14,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/jav"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
+	"github.com/Agonie0v0/kurakeep/internal/subtitle"
 )
 
 // captureInitialLocalCleanableHashes computes SHA-256 hashes for cleanable local files at
@@ -35,7 +36,7 @@ func captureInitialLocalCleanableHashes(ctx context.Context, client storage.Clie
 			continue
 		}
 		if cfg.Engine.ProtectUnknownFiles {
-			if !isKnownJunkFile(f, minBytes) {
+			if !isKnownJunkFile(f, minBytes) && !jav.ParseSubtitle(f.Name).IsSub && !subtitle.ParseSubtitleFile(f.Name).IsSubtitle {
 				continue
 			}
 		} else if qualVideos == 1 && cleaner.IsVideo(f.Name) && f.Size >= minBytes {

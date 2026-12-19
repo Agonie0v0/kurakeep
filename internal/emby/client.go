@@ -7,13 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/netguard"
 )
 
 const (
@@ -23,14 +27,21 @@ const (
 )
 
 var (
+	embyLookupNetIP func(ctx context.Context, host string) ([]netip.Addr, error)
+
 	sharedEmbyTransport = func() *http.Transport {
+		var tr *http.Transport
 		if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
-			return base.Clone()
+			tr = base.Clone()
+		} else {
+			tr = &http.Transport{}
 		}
-		return &http.Transport{}
+		tr.Proxy = nil
+		tr.DialContext = dialEmbySafeContext
+		return tr
 	}()
 
-	proxyTransportCache sync.Map // map[string]*http.Transport
+	proxyTransportCache sync.Map // map[string]http.RoundTripper
 
 	javCodeSearchRe = regexp.MustCompile(`(?i)(?:FC2-PPV-\d{5,7}|HEYZO-\d{3,4}|\d{6}[-_]\d{2,3}|\d{0,3}[A-Z]{2,6}-\d{2,5})`)
 
@@ -121,6 +132,23 @@ func collectSecrets(opts Options) []string {
 	return out
 }
 
+func isCloudMetadataIP(addr netip.Addr) bool {
+	return netguard.IsCloudMetadataIP(addr)
+}
+
+func isCloudMetadataHost(host string) bool {
+	return netguard.IsCloudMetadataHost(host)
+}
+
+func dialEmbySafeContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if embyLookupNetIP != nil {
+		orig := netguard.LookupNetIP
+		netguard.LookupNetIP = embyLookupNetIP
+		defer func() { netguard.LookupNetIP = orig }()
+	}
+	return netguard.DialNoCloudMetadataContext(ctx, network, address)
+}
+
 func validateProxyURL(raw string) (*url.URL, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -128,14 +156,19 @@ func validateProxyURL(raw string) (*url.URL, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, errors.New("Emby 代理地址格式无效，请检查 http:// 或 https:// 代理 URL")
+		return nil, errors.New("Emby 代理地址格式无效，请检查代理 URL")
 	}
 	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return nil, fmt.Errorf("Emby 代理地址协议不支持（%s），仅支持 http:// 或 https://", u.Scheme)
+	switch scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, fmt.Errorf("Emby 代理地址协议不支持（%s），仅支持 http://、https://、socks5:// 或 socks5h://", u.Scheme)
 	}
 	if strings.TrimSpace(u.Hostname()) == "" {
-		return nil, errors.New("Emby 代理地址缺少主机名，请填写完整的 http:// 或 https:// 代理 URL")
+		return nil, errors.New("Emby 代理地址缺少主机名，请填写完整的代理 URL")
+	}
+	if netguard.IsCloudMetadataHost(u.Hostname()) {
+		return nil, errors.New("Emby 代理地址禁止指向云元数据或链路本地地址")
 	}
 	return u, nil
 }
@@ -153,8 +186,13 @@ func validateBaseURL(raw string) error {
 	if (scheme != "http" && scheme != "https") || strings.TrimSpace(u.Hostname()) == "" {
 		return errors.New("Emby 服务地址无效，需以 http:// 或 https:// 开头并包含主机名")
 	}
+	if netguard.IsCloudMetadataHost(u.Hostname()) {
+		return fmt.Errorf("Emby 服务地址禁止访问云元数据或链路本地地址 (%s)", strings.ToLower(strings.TrimSpace(u.Hostname())))
+	}
 	return nil
 }
+
+var embyCheckRedirect = netguard.CheckNoCloudMetadataRedirect(5, "X-Emby-Token")
 
 func buildHTTPClient(timeout time.Duration, proxyURL string) (*http.Client, error) {
 	parsedProxy, err := validateProxyURL(proxyURL)
@@ -163,15 +201,17 @@ func buildHTTPClient(timeout time.Duration, proxyURL string) (*http.Client, erro
 	}
 	if parsedProxy == nil {
 		return &http.Client{
-			Timeout:   timeout,
-			Transport: sharedEmbyTransport,
+			Timeout:       timeout,
+			Transport:     sharedEmbyTransport,
+			CheckRedirect: embyCheckRedirect,
 		}, nil
 	}
 	key := parsedProxy.String()
 	if cached, ok := proxyTransportCache.Load(key); ok {
 		return &http.Client{
-			Timeout:   timeout,
-			Transport: cached.(*http.Transport),
+			Timeout:       timeout,
+			Transport:     cached.(http.RoundTripper),
+			CheckRedirect: embyCheckRedirect,
 		}, nil
 	}
 	var transport *http.Transport
@@ -180,11 +220,14 @@ func buildHTTPClient(timeout time.Duration, proxyURL string) (*http.Client, erro
 	} else {
 		transport = &http.Transport{}
 	}
+	transport.DialContext = dialEmbySafeContext
 	transport.Proxy = http.ProxyURL(parsedProxy)
-	actual, _ := proxyTransportCache.LoadOrStore(key, transport)
+	guarded := netguard.WrapProxyMetadataGuard(transport)
+	actual, _ := proxyTransportCache.LoadOrStore(key, guarded)
 	return &http.Client{
-		Timeout:   timeout,
-		Transport: actual.(*http.Transport),
+		Timeout:       timeout,
+		Transport:     actual.(http.RoundTripper),
+		CheckRedirect: embyCheckRedirect,
 	}, nil
 }
 

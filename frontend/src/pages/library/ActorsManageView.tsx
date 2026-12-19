@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -145,7 +145,11 @@ export function ActorsManageView({
   const [deleteConfirmActor, setDeleteConfirmActor] = useState<ActorView | null>(null);
   const [deletingActor, setDeletingActor] = useState(false);
 
+  const loadActorsSeqRef = useRef(0);
+  const editDetailSeqRef = useRef(0);
+
   const loadActors = useCallback(async () => {
+    const seq = ++loadActorsSeqRef.current;
     setLoading(true);
     try {
       const res = await api.listActors({
@@ -153,13 +157,35 @@ export function ActorsManageView({
         sync_status: syncStatusFilter || undefined,
         limit: 500,
       });
+      if (seq !== loadActorsSeqRef.current) return;
       setActors(res.items ?? []);
     } catch (err) {
+      if (seq !== loadActorsSeqRef.current) return;
       toast.error('读取演员列表失败', err instanceof Error ? err.message : undefined);
     } finally {
-      setLoading(false);
+      if (seq === loadActorsSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [appliedQuery, syncStatusFilter, toast]);
+
+  useEffect(() => {
+    setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, [appliedQuery, syncStatusFilter]);
+
+  useEffect(() => {
+    const visibleSet = new Set(actors.map((a) => a.id));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<number>();
+      for (const id of prev) {
+        if (visibleSet.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [actors]);
 
   useEffect(() => {
     void loadActors();
@@ -318,7 +344,13 @@ export function ActorsManageView({
     }
   };
 
+  const closeEditorModal = () => {
+    editDetailSeqRef.current += 1;
+    setEditorOpen(false);
+  };
+
   const openCreateModal = () => {
+    editDetailSeqRef.current += 1;
     setEditingId(null);
     setEditingDetail(null);
     setFormName('');
@@ -331,6 +363,7 @@ export function ActorsManageView({
   };
 
   const openEditModal = async (actor: ActorView) => {
+    const seq = ++editDetailSeqRef.current;
     setEditingId(actor.id);
     setEditingDetail(null);
     setFormName(actor.name);
@@ -342,6 +375,7 @@ export function ActorsManageView({
     setEditorOpen(true);
     try {
       const detail = await api.getActor(actor.id);
+      if (seq !== editDetailSeqRef.current) return;
       setEditingDetail(detail);
     } catch {
       // keep optimistic summary values
@@ -422,7 +456,10 @@ export function ActorsManageView({
     });
   };
 
-  const selectedArray = Array.from(selectedIds);
+  const visibleSelectedActors = useMemo(
+    () => actors.filter((a) => selectedIds.has(a.id)),
+    [actors, selectedIds],
+  );
   const embyPct =
     embyStatus && embyStatus.total > 0
       ? Math.round((embyStatus.done / embyStatus.total) * 100)
@@ -456,22 +493,20 @@ export function ActorsManageView({
             <Plus size={13} aria-hidden="true" />
             新增演员
           </Button>
-          {selectedArray.length >= 2 ? (
+          {visibleSelectedActors.length >= 2 ? (
             <Button
               size="sm"
               variant="coral"
               onClick={() => {
-                const candidateActors = selectedArray
-                  .map((id) => actors.find((a) => a.id === id))
-                  .filter((a): a is ActorView => Boolean(a));
-                if (candidateActors.length >= 2) {
-                  void handlePreviewMerge(candidateActors[0]!.id, candidateActors);
-                }
+                void handlePreviewMerge(
+                  visibleSelectedActors[0]!.id,
+                  visibleSelectedActors,
+                );
               }}
               data-testid="media-actors-merge-selected-btn"
             >
               <GitMerge size={13} aria-hidden="true" />
-              合并选中 ({selectedArray.length})
+              合并选中 ({visibleSelectedActors.length})
             </Button>
           ) : null}
         </InlineRow>
@@ -764,7 +799,7 @@ export function ActorsManageView({
       {/* 新增 / 编辑演员档案弹窗 */}
       <Modal
         open={editorOpen}
-        onClose={savingActor ? undefined : () => setEditorOpen(false)}
+        onClose={savingActor ? undefined : closeEditorModal}
         title={editingId ? `编辑演员 · ${formName}` : '新增演员'}
         className="media-modal-medium"
         footer={
@@ -781,7 +816,7 @@ export function ActorsManageView({
                 删除索引
               </Button>
             ) : null}
-            <Button variant="secondary" onClick={() => setEditorOpen(false)} disabled={savingActor}>
+            <Button variant="secondary" onClick={closeEditorModal} disabled={savingActor}>
               取消
             </Button>
             <Button

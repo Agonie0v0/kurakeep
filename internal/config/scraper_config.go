@@ -177,48 +177,60 @@ type ScraperConfigPatch struct {
 
 // TranslatorConfig configures metadata title and summary translation.
 type TranslatorConfig struct {
-	Enabled          bool              `json:"enabled"`
-	Provider         string            `json:"provider"` // openai | deepl | deeplx | google | custom
-	BaseURL          string            `json:"base_url"`
-	APIKey           string            `json:"api_key"`
-	Model            string            `json:"model"`
-	TargetLang       string            `json:"target_lang"`
-	TranslateTitle   bool              `json:"translate_title"`
-	TranslateSummary bool              `json:"translate_summary"`
-	TimeoutSec       int               `json:"timeout_sec"`
-	PreserveActors   bool              `json:"preserve_actors"`
-	Glossary         map[string]string `json:"glossary"`
+	Enabled            bool              `json:"enabled"`
+	Provider           string            `json:"provider"` // openai | deepl | deeplx | google | custom
+	BaseURL            string            `json:"base_url"`
+	APIKey             string            `json:"api_key"`
+	Model              string            `json:"model"`
+	TargetLang         string            `json:"target_lang"`
+	TranslateTitle     bool              `json:"translate_title"`
+	TranslateSummary   bool              `json:"translate_summary"`
+	TimeoutSec         int               `json:"timeout_sec"`
+	PreserveActors     bool              `json:"preserve_actors"`
+	Glossary           map[string]string `json:"glossary"`
+	CustomMethod       string            `json:"custom_method"`
+	CustomHeaders      map[string]string `json:"custom_headers"`
+	CustomBodyTemplate string            `json:"custom_body_template"`
+	CustomResponsePath string            `json:"custom_response_path"`
 }
 
-// PublicTranslatorConfig is the API-safe view of TranslatorConfig with APIKey masked.
+// PublicTranslatorConfig is the API-safe view of TranslatorConfig with APIKey and sensitive CustomHeaders masked.
 type PublicTranslatorConfig struct {
-	Enabled          bool              `json:"enabled"`
-	Provider         string            `json:"provider"`
-	BaseURL          string            `json:"base_url"`
-	APIKeySet        bool              `json:"api_key_set"`
-	APIKeyMasked     string            `json:"api_key_masked"`
-	Model            string            `json:"model"`
-	TargetLang       string            `json:"target_lang"`
-	TranslateTitle   bool              `json:"translate_title"`
-	TranslateSummary bool              `json:"translate_summary"`
-	TimeoutSec       int               `json:"timeout_sec"`
-	PreserveActors   bool              `json:"preserve_actors"`
-	Glossary         map[string]string `json:"glossary"`
+	Enabled            bool              `json:"enabled"`
+	Provider           string            `json:"provider"`
+	BaseURL            string            `json:"base_url"`
+	APIKeySet          bool              `json:"api_key_set"`
+	APIKeyMasked       string            `json:"api_key_masked"`
+	Model              string            `json:"model"`
+	TargetLang         string            `json:"target_lang"`
+	TranslateTitle     bool              `json:"translate_title"`
+	TranslateSummary   bool              `json:"translate_summary"`
+	TimeoutSec         int               `json:"timeout_sec"`
+	PreserveActors     bool              `json:"preserve_actors"`
+	Glossary           map[string]string `json:"glossary"`
+	CustomMethod       string            `json:"custom_method"`
+	CustomHeaders      map[string]string `json:"custom_headers"`
+	CustomBodyTemplate string            `json:"custom_body_template"`
+	CustomResponsePath string            `json:"custom_response_path"`
 }
 
 // TranslatorConfigPatch represents a partial update payload for TranslatorConfig.
 type TranslatorConfigPatch struct {
-	Enabled          *bool              `json:"enabled"`
-	Provider         *string            `json:"provider"`
-	BaseURL          *string            `json:"base_url"`
-	APIKey           *string            `json:"api_key"`
-	Model            *string            `json:"model"`
-	TargetLang       *string            `json:"target_lang"`
-	TranslateTitle   *bool              `json:"translate_title"`
-	TranslateSummary *bool              `json:"translate_summary"`
-	TimeoutSec       *int               `json:"timeout_sec"`
-	PreserveActors   *bool              `json:"preserve_actors"`
-	Glossary         *map[string]string `json:"glossary"`
+	Enabled            *bool              `json:"enabled"`
+	Provider           *string            `json:"provider"`
+	BaseURL            *string            `json:"base_url"`
+	APIKey             *string            `json:"api_key"`
+	Model              *string            `json:"model"`
+	TargetLang         *string            `json:"target_lang"`
+	TranslateTitle     *bool              `json:"translate_title"`
+	TranslateSummary   *bool              `json:"translate_summary"`
+	TimeoutSec         *int               `json:"timeout_sec"`
+	PreserveActors     *bool              `json:"preserve_actors"`
+	Glossary           *map[string]string `json:"glossary"`
+	CustomMethod       *string            `json:"custom_method"`
+	CustomHeaders      *map[string]string `json:"custom_headers"`
+	CustomBodyTemplate *string            `json:"custom_body_template"`
+	CustomResponsePath *string            `json:"custom_response_path"`
 }
 
 // CustomWatermarkRule defines a user-configurable keyword-triggered poster watermark badge.
@@ -430,6 +442,7 @@ func DefaultTranslatorConfig() TranslatorConfig {
 		TimeoutSec:       20,
 		PreserveActors:   true,
 		Glossary:         map[string]string{},
+		CustomHeaders:    map[string]string{},
 	}
 }
 
@@ -834,23 +847,35 @@ func (t TranslatorConfig) clone() TranslatorConfig {
 	if t.Glossary != nil {
 		out.Glossary = maps.Clone(t.Glossary)
 	}
+	if t.CustomHeaders != nil {
+		out.CustomHeaders = maps.Clone(t.CustomHeaders)
+	}
 	return out
+}
+
+func (t *TranslatorConfig) redact() {
+	t.APIKey = ""
+	t.CustomHeaders = redactSensitiveMap(t.CustomHeaders)
 }
 
 func (t TranslatorConfig) toPublic() PublicTranslatorConfig {
 	return PublicTranslatorConfig{
-		Enabled:          t.Enabled,
-		Provider:         t.Provider,
-		BaseURL:          t.BaseURL,
-		APIKeySet:        strings.TrimSpace(t.APIKey) != "",
-		APIKeyMasked:     MaskSecret(t.APIKey),
-		Model:            t.Model,
-		TargetLang:       t.TargetLang,
-		TranslateTitle:   t.TranslateTitle,
-		TranslateSummary: t.TranslateSummary,
-		TimeoutSec:       t.TimeoutSec,
-		PreserveActors:   t.PreserveActors,
-		Glossary:         nonNilStringMap(t.Glossary),
+		Enabled:            t.Enabled,
+		Provider:           t.Provider,
+		BaseURL:            t.BaseURL,
+		APIKeySet:          strings.TrimSpace(t.APIKey) != "",
+		APIKeyMasked:       MaskSecret(t.APIKey),
+		Model:              t.Model,
+		TargetLang:         t.TargetLang,
+		TranslateTitle:     t.TranslateTitle,
+		TranslateSummary:   t.TranslateSummary,
+		TimeoutSec:         t.TimeoutSec,
+		PreserveActors:     t.PreserveActors,
+		Glossary:           nonNilStringMap(t.Glossary),
+		CustomMethod:       t.CustomMethod,
+		CustomHeaders:      nonNilStringMap(maskSensitiveMap(t.CustomHeaders)),
+		CustomBodyTemplate: t.CustomBodyTemplate,
+		CustomResponsePath: t.CustomResponsePath,
 	}
 }
 
@@ -874,6 +899,10 @@ func (t *TranslatorConfig) normalize() {
 		t.TimeoutSec = 180
 	}
 	t.Glossary = cleanStringMapNonNil(t.Glossary)
+	t.CustomMethod = strings.ToUpper(strings.TrimSpace(t.CustomMethod))
+	t.CustomHeaders = cleanStringMapNonNil(t.CustomHeaders)
+	t.CustomBodyTemplate = strings.TrimSpace(t.CustomBodyTemplate)
+	t.CustomResponsePath = strings.TrimSpace(t.CustomResponsePath)
 }
 
 func (t *TranslatorConfig) applyPatch(p TranslatorConfigPatch) {
@@ -907,6 +936,18 @@ func (t *TranslatorConfig) applyPatch(p TranslatorConfigPatch) {
 	}
 	if p.Glossary != nil {
 		t.Glossary = maps.Clone(*p.Glossary)
+	}
+	if p.CustomMethod != nil {
+		t.CustomMethod = *p.CustomMethod
+	}
+	if p.CustomHeaders != nil {
+		t.CustomHeaders = mergeSensitiveMapPatch(*p.CustomHeaders, t.CustomHeaders)
+	}
+	if p.CustomBodyTemplate != nil {
+		t.CustomBodyTemplate = *p.CustomBodyTemplate
+	}
+	if p.CustomResponsePath != nil {
+		t.CustomResponsePath = *p.CustomResponsePath
 	}
 }
 
@@ -1425,18 +1466,12 @@ func (c *AppConfig) migrateLegacyFromFlags(
 		c.syncScraperProviderToTPDB()
 	}
 
-	// 4. Sync Cover <-> Artwork when only one is supplied in JSON.
+	// 4. Migrate legacy JSON Cover <-> Artwork when only one section is supplied in JSON.
 	if fromJSON {
 		if hasCover && !hasArtwork {
 			c.syncArtworkFromCover()
 		} else if hasArtwork && !hasCover {
 			c.syncCoverFromArtwork()
-		}
-	} else {
-		if c.Artwork.MetadataRoot == "" && strings.TrimSpace(c.Cover.LocalStrmRoot) != "" {
-			c.Artwork.MetadataRoot = c.Cover.LocalStrmRoot
-		} else if c.Cover.LocalStrmRoot == "" && strings.TrimSpace(c.Artwork.MetadataRoot) != "" {
-			c.Cover.LocalStrmRoot = c.Artwork.MetadataRoot
 		}
 	}
 
@@ -1545,45 +1580,6 @@ func (c *AppConfig) syncCoverFromArtwork() {
 	}
 	c.Cover.GenerateFanart = c.Artwork.DownloadFanart
 	c.Cover.GenerateNfo = c.Artwork.GenerateNFO
-}
-
-func (c *AppConfig) syncPatchedCoverToArtwork(p CoverConfigPatch) {
-	if p.Enabled != nil {
-		c.Artwork.Enabled = c.Cover.Enabled
-	}
-	if p.Mode != nil {
-		c.Artwork.Mode = c.Cover.Mode
-	}
-	if p.LocalStrmRoot != nil {
-		c.Artwork.MetadataRoot = c.Cover.LocalStrmRoot
-	}
-	if p.GenerateFanart != nil {
-		c.Artwork.DownloadFanart = c.Cover.GenerateFanart
-	}
-	if p.GenerateNfo != nil {
-		c.Artwork.GenerateNFO = c.Cover.GenerateNfo
-	}
-}
-
-func (c *AppConfig) syncPatchedArtworkToCover(p ArtworkConfigPatch) {
-	if p.Enabled != nil {
-		c.Cover.Enabled = c.Artwork.Enabled
-	}
-	if p.Mode != nil {
-		switch strings.ToLower(strings.TrimSpace(c.Artwork.Mode)) {
-		case CoverModeLocalStrm, CoverModeCloud, CoverModeBoth, CoverModeMetadataDir:
-			c.Cover.Mode = strings.ToLower(strings.TrimSpace(c.Artwork.Mode))
-		}
-	}
-	if p.MetadataRoot != nil {
-		c.Cover.LocalStrmRoot = c.Artwork.MetadataRoot
-	}
-	if p.DownloadFanart != nil {
-		c.Cover.GenerateFanart = c.Artwork.DownloadFanart
-	}
-	if p.GenerateNFO != nil {
-		c.Cover.GenerateNfo = c.Artwork.GenerateNFO
-	}
 }
 
 func cleanUpperStringSlice(in []string) []string {
@@ -1754,13 +1750,42 @@ func maskProxyURLPassword(raw string) string {
 	return trimmed
 }
 
+func normalizedProxyOrigin(u *url.URL) (scheme, host, port string, ok bool) {
+	if u == nil {
+		return "", "", "", false
+	}
+	scheme = strings.ToLower(strings.TrimSpace(u.Scheme))
+	host = strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if scheme == "" || host == "" {
+		return "", "", "", false
+	}
+	port = strings.TrimSpace(u.Port())
+	if port == "" {
+		switch scheme {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		case "socks", "socks4", "socks4a", "socks5", "socks5h":
+			port = "1080"
+		}
+	}
+	return scheme, host, port, true
+}
+
+func sameProxyOrigin(a, b *url.URL) bool {
+	sa, ha, pa, okA := normalizedProxyOrigin(a)
+	sb, hb, pb, okB := normalizedProxyOrigin(b)
+	return okA && okB && sa == sb && ha == hb && pa == pb
+}
+
 func isMaskedProxyMatch(incoming, current string) bool {
 	inU, err1 := url.Parse(strings.TrimSpace(incoming))
 	curU, err2 := url.Parse(strings.TrimSpace(current))
 	if err1 != nil || err2 != nil || curU.User == nil || inU.User == nil {
 		return false
 	}
-	if !strings.EqualFold(inU.Scheme, curU.Scheme) || !strings.EqualFold(inU.Host, curU.Host) || inU.Path != curU.Path {
+	if !sameProxyOrigin(inU, curU) || inU.Path != curU.Path || inU.RawQuery != curU.RawQuery || inU.Fragment != curU.Fragment {
 		return false
 	}
 	if pwd, hasPwd := inU.User.Password(); hasPwd {
@@ -1770,39 +1795,88 @@ func isMaskedProxyMatch(incoming, current string) bool {
 	return !curHasPwd && inU.User.Username() == maskedProxyPasswordSentinel
 }
 
-func applyProxyURLPatch(dst *string, src *string) {
-	if dst == nil || src == nil {
-		return
-	}
-	trimmed := strings.TrimSpace(*src)
-	if trimmed == "" || trimmed == ClearSecretSentinel {
-		*dst = ""
-		return
-	}
-	if isMaskedProxyMatch(trimmed, *dst) {
-		return
-	}
-	*dst = trimmed
-}
-
-// MergeImportedProxyURL merges an imported proxy URL against the currently persisted one,
-// preserving existing userinfo when the import comes from a redacted/public export of the same endpoint.
-func MergeImportedProxyURL(incoming, current string) string {
+// resolveMaskedProxyURL resolves an incoming proxy URL against the persisted one.
+// The persisted real credential is restored ONLY when incoming and current share the same
+// normalized proxy origin (scheme + host + default-port normalized port) and matching username.
+// If Scheme or Host/Port changed while carrying the masked sentinel ("******"), the stored
+// credential is NEVER copied to the new endpoint and the literal sentinel "******" is NEVER persisted.
+func resolveMaskedProxyURL(incoming, current string) string {
 	trimmed := strings.TrimSpace(incoming)
-	if trimmed == ClearSecretSentinel {
-		return ""
-	}
-	if trimmed == "" {
+	if trimmed == "" || trimmed == ClearSecretSentinel {
 		return ""
 	}
 	if isMaskedProxyMatch(trimmed, current) {
 		return current
 	}
 	inU, err1 := url.Parse(trimmed)
+	if err1 != nil {
+		if strings.Contains(trimmed, maskedProxyPasswordSentinel+"@") {
+			return stripProxyURLCredentials(trimmed)
+		}
+		return trimmed
+	}
+	if inU.User == nil {
+		return trimmed
+	}
+	curU, err2 := url.Parse(strings.TrimSpace(current))
+	sameOrigin := err2 == nil && sameProxyOrigin(inU, curU)
+
+	if pwd, hasPwd := inU.User.Password(); hasPwd {
+		if pwd != maskedProxyPasswordSentinel {
+			return trimmed
+		}
+		if sameOrigin && curU.User != nil {
+			if curPwd, curHasPwd := curU.User.Password(); curHasPwd && curPwd != "" && inU.User.Username() == curU.User.Username() {
+				inU.User = url.UserPassword(inU.User.Username(), curPwd)
+				return inU.String()
+			}
+		}
+		// Never persist the literal "******" sentinel when origin/user changed or no matching stored password exists.
+		if u := inU.User.Username(); u != "" && u != maskedProxyPasswordSentinel {
+			inU.User = url.User(u)
+		} else {
+			inU.User = nil
+		}
+		return inU.String()
+	}
+
+	if inU.User.Username() == maskedProxyPasswordSentinel {
+		if sameOrigin && curU.User != nil {
+			if _, curHasPwd := curU.User.Password(); !curHasPwd && curU.User.Username() != "" {
+				inU.User = url.User(curU.User.Username())
+				return inU.String()
+			}
+		}
+		inU.User = nil
+		return inU.String()
+	}
+
+	return trimmed
+}
+
+func applyProxyURLPatch(dst *string, src *string) {
+	if dst == nil || src == nil {
+		return
+	}
+	*dst = resolveMaskedProxyURL(*src, *dst)
+}
+
+// MergeImportedProxyURL merges an imported proxy URL against the currently persisted one,
+// preserving existing userinfo when the import comes from a redacted/public export of the same endpoint
+// or retains the masked password sentinel on the same normalized proxy origin.
+func MergeImportedProxyURL(incoming, current string) string {
+	trimmed := strings.TrimSpace(incoming)
+	if trimmed == ClearSecretSentinel || trimmed == "" {
+		return ""
+	}
+	resolved := resolveMaskedProxyURL(trimmed, current)
+	if resolved != trimmed {
+		return resolved
+	}
+	inU, err1 := url.Parse(trimmed)
 	curU, err2 := url.Parse(strings.TrimSpace(current))
 	if err1 == nil && err2 == nil && inU.User == nil && curU.User != nil &&
-		strings.EqualFold(inU.Scheme, curU.Scheme) &&
-		strings.EqualFold(inU.Host, curU.Host) &&
+		sameProxyOrigin(inU, curU) &&
 		inU.Path == curU.Path {
 		return current
 	}

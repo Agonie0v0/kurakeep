@@ -447,7 +447,7 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 		defer closeIfCloser(client)
 
 		pacer := e.newPacerWithBackoff(ctx, cfg, false, nil)
-		isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
+		isPathBased := isPathBasedBackend(client.BackendName())
 
 		for _, it := range items {
 			if ctx.Err() != nil {
@@ -496,7 +496,7 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 
 			newDirID := dirID
 			newPrimaryFileID := hist.PrimaryFileID
-			if isCD2 && strings.HasPrefix(dirID, "/") {
+			if isPathBased && strings.HasPrefix(dirID, "/") {
 				newDirID = joinCD2ChildPath(pathDirDisplay(dirID), newBase)
 				if strings.HasPrefix(hist.PrimaryFileID, dirID+"/") {
 					newPrimaryFileID = newDirID + strings.TrimPrefix(hist.PrimaryFileID, dirID)
@@ -568,7 +568,7 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 							renamedMap[strings.ToLower(primaryEntry.Name)] = newVideoName
 							renamedMap[strings.ToLower(expectedOldVideo)] = newVideoName
 							postVideoName = newVideoName
-							if isCD2 && strings.HasPrefix(newDirID, "/") {
+							if isPathBased && strings.HasPrefix(newDirID, "/") {
 								newPrimaryFileID = joinCD2ChildPath(newDirID, newVideoName)
 							} else {
 								newPrimaryFileID = primaryEntry.ID
@@ -728,7 +728,7 @@ func (e *Engine) ScanDeadLinks(ctx context.Context, limit int) (*DeadlinksScanRe
 		defer closeIfCloser(client)
 
 		pacer := e.newPacerWithBackoff(ctx, cfg, false, nil)
-		isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
+		isPathBased := isPathBasedBackend(client.BackendName())
 
 		for _, item := range targets {
 			if ctx.Err() != nil {
@@ -791,7 +791,7 @@ func (e *Engine) ScanDeadLinks(ctx context.Context, limit int) (*DeadlinksScanRe
 				}
 			} else if strings.TrimSpace(item.TargetDir) != "" {
 				dirToCheck := strings.TrimSpace(item.TargetDir)
-				if isCD2 {
+				if isPathBased {
 					dirToCheck = normalizeReservedID(dirToCheck, true)
 				} else {
 					resolvedID, rErr := client.ResolveDir(ctx, dirToCheck)
@@ -1142,6 +1142,9 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 				res.OK = false
 				res.Errors = append(res.Errors, fmt.Sprintf("history #%d 清理媒体库索引失败: %v", histID, dErr))
 			}
+		}
+		if res.Reverted > 0 {
+			e.InvalidateInboxCache()
 		}
 		return nil
 	})

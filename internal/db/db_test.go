@@ -1903,3 +1903,173 @@ func TestReviewItemProtectedFilesJSONHydration(t *testing.T) {
 		t.Fatalf("missing items in ListReviewItems: prot=%v clean=%v legacy=%v", foundProt, foundClean, foundLegacy)
 	}
 }
+
+func TestLocalNormalizeDBSourceIDNonTerminalStatusesAndAtomicScrapeUpdate(t *testing.T) {
+	ctx := context.Background()
+	database, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer database.Close()
+
+	// 1. normalizeDBSourceID treats local backend identically to path-based cd2.
+	if got := normalizeDBSourceID("local", `inbox\jav\SSIS-001/`, ""); got != "/inbox/jav/SSIS-001" {
+		t.Fatalf("normalizeDBSourceID(local) = %q, want /inbox/jav/SSIS-001", got)
+	}
+	if got := normalizeDBSourceID("115", "123456789", ""); got != "123456789" {
+		t.Fatalf("normalizeDBSourceID(115) = %q, want 123456789", got)
+	}
+
+	// Upsert physical duplicates on local backend with mixed vs specific route and trailing slash must deduplicate.
+	localMixed := &ReviewItem{
+		SourceKey:  "local:mixed:/inbox/jav/SSIS-001",
+		SourceDir:  "/inbox/jav",
+		SourceID:   `inbox\jav\SSIS-001/`,
+		SourceName: "SSIS-001",
+		IsDir:      true,
+		RouteHint:  "mixed",
+		Status:     "pending",
+	}
+	if err := database.UpsertReviewItem(ctx, localMixed); err != nil {
+		t.Fatalf("UpsertReviewItem(localMixed): %v", err)
+	}
+	localJav := &ReviewItem{
+		SourceKey:  "local:jav:/inbox/jav/SSIS-001",
+		SourceDir:  "/inbox/jav",
+		SourceID:   "/inbox/jav/SSIS-001",
+		SourceName: "SSIS-001",
+		IsDir:      true,
+		RouteHint:  "jav",
+		Status:     "edited",
+	}
+	if err := database.UpsertReviewItem(ctx, localJav); err != nil {
+		t.Fatalf("UpsertReviewItem(localJav): %v", err)
+	}
+	if localJav.ID != localMixed.ID {
+		t.Fatalf("expected local duplicate routes to merge into single row, got %d vs %d", localJav.ID, localMixed.ID)
+	}
+
+	// 2. Non-terminal statuses (matched, needs_review, edited) behave consistently across all queries.
+	matchedItem := &ReviewItem{
+		SourceKey:  "local:jav:/inbox/jav/SSIS-002",
+		SourceDir:  "/inbox/jav",
+		SourceID:   "/inbox/jav/SSIS-002",
+		SourceName: "SSIS-002",
+		IsDir:      true,
+		RouteHint:  "jav",
+		Status:     "matched",
+	}
+	needsItem := &ReviewItem{
+		SourceKey:  "local:cn:/inbox/cn/Work-003",
+		SourceDir:  "/inbox/cn",
+		SourceID:   "/inbox/cn/Work-003",
+		SourceName: "Work-003",
+		IsDir:      true,
+		RouteHint:  "cn",
+		Status:     "needs_review",
+	}
+	dismissedItem := &ReviewItem{
+		SourceKey:  "local:cn:/inbox/cn/Ignored-004",
+		SourceDir:  "/inbox/cn",
+		SourceID:   "/inbox/cn/Ignored-004",
+		SourceName: "Ignored-004",
+		IsDir:      true,
+		RouteHint:  "cn",
+		Status:     "dismissed",
+	}
+	for _, it := range []*ReviewItem{matchedItem, needsItem, dismissedItem} {
+		if err := database.UpsertReviewItem(ctx, it); err != nil {
+			t.Fatalf("UpsertReviewItem(%s): %v", it.SourceKey, err)
+		}
+	}
+
+	// SaveOrganizePlan binds to edited / matched / needs_review rows without failing.
+	pEdited := &OrganizePlanRecord{
+		SourceKey:    localJav.SourceKey,
+		CategoryID:   "jav",
+		OrganizeMode: "move",
+		Status:       "planned",
+		SourcePath:   "/inbox/jav/SSIS-001",
+		TargetDir:    "/lib/jav/SSIS-001",
+		PlanJSON:     `{"explicit_category_id":"jav"}`,
+		ReviewID:     localJav.ID,
+	}
+	if err := database.SaveOrganizePlan(ctx, pEdited); err != nil {
+		t.Fatalf("SaveOrganizePlan(edited): %v", err)
+	}
+	if pEdited.ID <= 0 {
+		t.Fatalf("expected positive plan ID")
+	}
+
+	pendingList, err := database.ListReviewItems(ctx, "pending")
+	if err != nil {
+		t.Fatalf("ListReviewItems(pending): %v", err)
+	}
+	if len(pendingList) != 3 {
+		t.Fatalf("ListReviewItems(pending) returned %d items, want 3 (edited+matched+needs_review, excluding dismissed)", len(pendingList))
+	}
+
+	stats, err := database.GetDashboardStats(ctx)
+	if err != nil {
+		t.Fatalf("GetDashboardStats: %v", err)
+	}
+	if stats.Totals.PendingReview != 3 {
+		t.Fatalf("GetDashboardStats.PendingReview = %d, want 3", stats.Totals.PendingReview)
+	}
+
+	reservations, err := database.ListPendingReviewReservations(ctx, "local", true)
+	if err != nil {
+		t.Fatalf("ListPendingReviewReservations: %v", err)
+	}
+	if len(reservations) != 3 {
+		t.Fatalf("ListPendingReviewReservations = %d, want 3", len(reservations))
+	}
+	sources, err := database.PendingReviewSources(ctx, "local", true)
+	if err != nil {
+		t.Fatalf("PendingReviewSources: %v", err)
+	}
+	if sources["/inbox/jav/SSIS-001"] != pEdited.ID {
+		t.Fatalf("PendingReviewSources missing edited item: %+v", sources)
+	}
+
+	// 3. UpdateReviewItemScrapeWithPlan atomically updates scrape + plan_id, and rolls back cleanly on failure.
+	nextPlan := &OrganizePlanRecord{
+		SourceKey:    localJav.SourceKey,
+		CategoryID:   "jav",
+		OrganizeMode: "move",
+		Status:       "planned",
+		SourcePath:   "/inbox/jav/SSIS-001",
+		TargetDir:    "/lib/jav/SSIS-001-v2",
+		PlanJSON:     `{"explicit_category_id":"jav","v":2}`,
+		ReviewID:     localJav.ID,
+	}
+	if err := database.UpdateReviewItemScrapeWithPlan(ctx, localJav.ID, ReviewScrapeUpdate{
+		ManualNumber:     "SSIS-001",
+		ManualType:       "jav",
+		PreviewTargetDir: "/lib/jav/SSIS-001-v2",
+	}, nextPlan); err != nil {
+		t.Fatalf("UpdateReviewItemScrapeWithPlan: %v", err)
+	}
+	reloaded, err := database.GetReviewItem(ctx, localJav.ID)
+	if err != nil || reloaded.PlanID != nextPlan.ID || reloaded.PreviewTargetDir != "/lib/jav/SSIS-001-v2" {
+		t.Fatalf("unexpected reloaded item after atomic update: %+v err=%v", reloaded, err)
+	}
+
+	// Failing atomic update (wrong source_key) MUST roll back without zeroing existing plan_id or inserting orphan plan.
+	badPlan := &OrganizePlanRecord{
+		SourceKey:    "local:jav:/inbox/jav/WRONG",
+		CategoryID:   "jav",
+		OrganizeMode: "move",
+		Status:       "planned",
+		PlanJSON:     `{}`,
+	}
+	if err := database.UpdateReviewItemScrapeWithPlan(ctx, localJav.ID, ReviewScrapeUpdate{
+		ManualNumber: "BAD-999",
+	}, badPlan); err == nil {
+		t.Fatal("expected error when UpdateReviewItemScrapeWithPlan source_key mismatches")
+	}
+	afterFail, err := database.GetReviewItem(ctx, localJav.ID)
+	if err != nil || afterFail.PlanID != nextPlan.ID || afterFail.ManualNumber != "SSIS-001" {
+		t.Fatalf("failed UpdateReviewItemScrapeWithPlan corrupted existing review/plan_id: %+v err=%v", afterFail, err)
+	}
+}

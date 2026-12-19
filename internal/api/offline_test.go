@@ -404,6 +404,7 @@ func TestOfflineEndpointsListAddJSONMultipartAndDelete(t *testing.T) {
 		t.Fatalf("NewRequest error = %v", err)
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("X-Requested-With", "KuraKeep")
 	mpHTTPResp, err := env.client.Do(req)
 	if err != nil {
 		t.Fatalf("multipart POST /api/offline/tasks error = %v", err)
@@ -466,6 +467,7 @@ func TestOfflineEndpointsListAddJSONMultipartAndDelete(t *testing.T) {
 	_ = badW.Close()
 	badReq, _ := http.NewRequest(http.MethodPost, env.offlineTS.URL+"/api/offline/tasks", &badBuf)
 	badReq.Header.Set("Content-Type", badW.FormDataContentType())
+	badReq.Header.Set("X-Requested-With", "KuraKeep")
 	badResp, err := env.client.Do(badReq)
 	if err != nil {
 		t.Fatalf("bad multipart error = %v", err)

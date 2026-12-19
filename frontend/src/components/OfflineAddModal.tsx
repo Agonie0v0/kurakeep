@@ -108,6 +108,9 @@ function normalizeOfflineTargets(raw: unknown): OfflineTargetOption[] {
       key: typeof item.key === 'string' ? item.key : String(item.ref ?? ''),
       label: typeof item.label === 'string' ? item.label : String(item.key ?? item.ref ?? ''),
       ref: typeof item.ref === 'string' ? item.ref : '',
+      ...(typeof item.resolved_ref === 'string' && item.resolved_ref.trim()
+        ? { resolved_ref: item.resolved_ref }
+        : {}),
       configured: typeof item.configured === 'boolean' ? item.configured : Boolean(item.ref),
     }));
 }
@@ -193,6 +196,7 @@ export interface OfflineComposerProps {
   backend?: string;
   autoOrganize?: boolean;
   onAutoOrganizeChange?: (next: boolean) => void;
+  configUpdateSource?: string;
   onSubmitted?: (res: OfflineSubmitResponse) => void | Promise<void>;
   onNavigate?: (page: NavPage, subTab?: string) => void;
   submitLabel?: string;
@@ -207,6 +211,7 @@ export function OfflineComposer({
   backend,
   autoOrganize: autoOrganizeProp,
   onAutoOrganizeChange,
+  configUpdateSource = 'offline-modal',
   onSubmitted,
   onNavigate,
   submitLabel = '提交任务',
@@ -257,7 +262,7 @@ export function OfflineComposer({
     void api
       .updateConfig({ engine: { auto_organize_offline: next } })
       .then(() => {
-        notifyConfigUpdated('offline-modal');
+        notifyConfigUpdated(configUpdateSource);
       })
       .catch((err) => {
         setLocalAutoOrganize(prev);

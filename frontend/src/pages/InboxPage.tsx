@@ -17,10 +17,12 @@ import {
 } from '../components/ui';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { api } from '../lib/api';
-import { useCategories } from '../lib/categories';
+import { getCategoryMeta, useCategories } from '../lib/categories';
+import { notifyConfigUpdated } from '../lib/configSync';
 import { formatShortTime, normalizeReviewItem, toInboxTargetItem } from '../lib/format';
 import '../styles/stitch-ingest.css';
 import type {
+  CategoryConfig,
   InboxEntry,
   InboxTabId,
   LogEntry,
@@ -56,12 +58,23 @@ import { useInboxBrowse } from './inbox/useInboxBrowse';
 import { useReviewQueue } from './inbox/useReviewQueue';
 import { LearnTab } from './rules/LearnTab';
 
-function getDefaultDraftForEntry(entry: InboxEntry): DraftEdit {
+function getDefaultDraftForEntry(
+  entry: InboxEntry,
+  categories?: readonly CategoryConfig[],
+): DraftEdit {
   const type = (entry.guess_type || '').trim().toLowerCase();
+  const isUnclassified = type === '';
+  const isNumberScrape =
+    !isUnclassified &&
+    (categories
+      ? isNumberScrapeCategory(getCategoryMeta(categories, type))
+      : type === 'jav');
   return {
     type,
     number: entry.guess_number.trim(),
-    title: (entry.guess_clean_title || entry.source_name.replace(/\.[^.]+$/, '')).trim(),
+    title: isNumberScrape
+      ? ''
+      : (entry.guess_clean_title || entry.source_name.replace(/\.[^.]+$/, '')).trim(),
     suffix: normalizeSuffixChip(entry.guess_suffix),
   };
 }
@@ -330,7 +343,7 @@ export function InboxPage({
   };
 
   const hasUnscrapedDraftOverride = (entry: InboxEntry): boolean => {
-    const defaultDraft = getDefaultDraftForEntry(entry);
+    const defaultDraft = getDefaultDraftForEntry(entry, categories);
     const customDraft = unscrapedDrafts[entry.source_key];
     return Boolean(
       customDraft &&
@@ -361,9 +374,16 @@ export function InboxPage({
     const providers = (override?.providers ?? draft.providers ?? [])
       .map((p) => p.trim())
       .filter(Boolean);
-    const lockedFields = (override?.locked_fields ?? draft.locked_fields ?? [])
-      .map((f) => f.trim())
-      .filter(Boolean);
+    const rawLockedFields =
+      override?.locked_fields !== undefined
+        ? override.locked_fields
+        : draft.locked_fields;
+    const lockedFields =
+      rawLockedFields !== undefined
+        ? Array.from(
+            new Set(rawLockedFields.map((f) => f.trim()).filter(Boolean)),
+          )
+        : undefined;
 
     return {
       catMeta,
@@ -377,7 +397,7 @@ export function InboxPage({
         movie_id: override?.movie_id,
         url: scrapeUrl || undefined,
         providers: providers.length > 0 ? providers : undefined,
-        locked_fields: lockedFields.length > 0 ? lockedFields : undefined,
+        ...(lockedFields !== undefined ? { locked_fields: lockedFields } : {}),
       },
     };
   };
@@ -435,7 +455,7 @@ export function InboxPage({
     browseKey?: string,
     silentToast = false,
   ): Promise<ReviewItem> => {
-    const draft = getDraftForReview(drafts, item);
+    const draft = getDraftForReview(drafts, item, categories);
     const { catMeta, isCleanOrArchive, payload } = buildRescrapePayload(
       draft,
       item.jav_suffix,
@@ -497,7 +517,7 @@ export function InboxPage({
     browseKey?: string,
     rethrow = false,
   ) => {
-    const currentDraft = getDraftForReview(drafts, item);
+    const currentDraft = getDraftForReview(drafts, item, categories);
     const needsRescrape = hasPendingReviewEdits(item, currentDraft, categories);
     let targetItem = item;
     try {
@@ -548,7 +568,7 @@ export function InboxPage({
     rethrow = false,
   ) => {
     const customDraft =
-      unscrapedDrafts[entry.source_key] ?? getDefaultDraftForEntry(entry);
+      unscrapedDrafts[entry.source_key] ?? getDefaultDraftForEntry(entry, categories);
     const busyLabel = dryRun ? 'dry' : 'live';
     browse.setEntryBusy(entry.source_key, busyLabel);
     try {
@@ -608,6 +628,7 @@ export function InboxPage({
         blockTarget.id,
         blockSourceInput.trim() || undefined,
       );
+      notifyConfigUpdated('inbox-block-source');
       toast.success(
         '已忽略并屏蔽来源',
         res.source ? `已将「${res.source}」加入来源黑名单` : '来源黑名单已更新',
@@ -629,6 +650,35 @@ export function InboxPage({
   const openConfirm = (next: ConfirmActionState) => {
     setConfirmError('');
     setConfirmState(next);
+  };
+
+  const requestLiveOrganizeBrowseEntry = (entry: InboxEntry) => {
+    setSelectedBrowseKey(entry.source_key);
+    if (
+      entry.review &&
+      (entry.review_status === 'pending' || entry.review.status === 'pending')
+    ) {
+      openConfirm({
+        kind: 'review-approve-one',
+        item: entry.review,
+        browseKey: entry.source_key,
+        hasPendingEdits: hasPendingReviewEdits(
+          entry.review,
+          getDraftForReview(drafts, entry.review, categories),
+          categories,
+        ),
+      });
+      return;
+    }
+    if (!entry.review && hasUnscrapedDraftOverride(entry)) {
+      openConfirm({ kind: 'inbox-unscraped-with-draft', entry });
+      return;
+    }
+    openConfirm({
+      kind: 'inbox-organize',
+      targets: [toInboxTargetItem(entry)],
+      label: entry.source_name,
+    });
   };
 
   const executeConfirm = async () => {
@@ -789,13 +839,17 @@ export function InboxPage({
       openConfirm({
         kind: 'inbox-organize',
         targets: entries.map(toInboxTargetItem),
-        label: `${entries.length} 个条目`,
+        label: bulkHasSelection
+          ? `选中的 ${entries.length} 项`
+          : `当前列表全部 ${entries.length} 个可入库项`,
+        isAllVisible: !bulkHasSelection,
       });
     } else {
       openConfirm({
         kind: 'review-approve-batch',
         planIds: queue.planVersions(),
         ids: bulkHasSelection ? queueSelectedIds : queue.selectableQueueIds,
+        isAllVisible: !bulkHasSelection,
       });
     }
   };
@@ -853,7 +907,11 @@ export function InboxPage({
             disabled={bulkCount === 0 || engineRunning || rescanBusy || bulkBusy}
             onClick={handleBulkApprove}
           >
-            开始整理{bulkCount > 0 ? ` ${bulkCount}` : ''}
+            {bulkCount > 0
+              ? bulkHasSelection
+                ? `整理选中 ${bulkCount}`
+                : `整理全部 ${bulkCount}`
+              : '开始整理'}
           </Button>
         </div>
       ) : null}
@@ -932,7 +990,11 @@ export function InboxPage({
               disabled={bulkCount === 0 || engineRunning || rescanBusy || bulkBusy}
               onClick={handleBulkApprove}
             >
-              开始整理{bulkCount > 0 ? ` ${bulkCount}` : ''}
+              {bulkCount > 0
+                ? bulkHasSelection
+                  ? `整理选中 ${bulkCount}`
+                  : `整理全部 ${bulkCount}`
+                : '开始整理'}
             </Button>
           </div>
         </div>
@@ -962,7 +1024,17 @@ export function InboxPage({
               onToggleSelectAll={queue.toggleQueueSelectAll}
               onToggleSelect={queue.toggleQueueSelect}
               onClearSelection={() => queue.setSelectedReviewIds(new Set())}
-              onLiveApproveOne={(it) => openConfirm({ kind: 'review-approve-one', item: it })}
+              onLiveApproveOne={(it) =>
+                openConfirm({
+                  kind: 'review-approve-one',
+                  item: it,
+                  hasPendingEdits: hasPendingReviewEdits(
+                    it,
+                    getDraftForReview(drafts, it, categories),
+                    categories,
+                  ),
+                })
+              }
               onDismissOne={(it) => openConfirm({ kind: 'review-dismiss-one', item: it })}
               onRestoreOne={(it) => void queue.handleRestoreReviewOne(it)}
             />
@@ -984,14 +1056,24 @@ export function InboxPage({
               <InboxPreviewPanel
                 mode="review"
                 review={item}
-                draft={getDraftForReview(drafts, item)}
+                draft={getDraftForReview(drafts, item, categories)}
                 busyAction={queue.reviewBusyMap[item.id] || (bulkBusy || rescanBusy ? 'pending' : undefined)}
                 engineRunning={engineRunning}
                 availableProviders={scraperProviders}
                 onDraftChange={(patch, fallback) => setDraft(item.id, patch, fallback)}
                 onRescrape={(override) => void handleRescrapeReview(item, override)}
                 onDryRun={() => void handleApproveReviewWithDraft(item, true)}
-                onLiveOrganize={() => openConfirm({ kind: 'review-approve-one', item })}
+                onLiveOrganize={() =>
+                  openConfirm({
+                    kind: 'review-approve-one',
+                    item,
+                    hasPendingEdits: hasPendingReviewEdits(
+                      item,
+                      getDraftForReview(drafts, item, categories),
+                      categories,
+                    ),
+                  })
+                }
                 onDismiss={() => openConfirm({ kind: 'review-dismiss-one', item })}
                 onBlockSource={() => {
                   setBlockSourceInput('');
@@ -1022,6 +1104,7 @@ export function InboxPage({
               kind: 'review-approve-batch',
               planIds: queue.planVersions(),
               ids: queueSelectedIds,
+              isAllVisible: false,
             })
           }
         />
@@ -1177,7 +1260,7 @@ export function InboxPage({
       <InboxPreviewPanel
         mode="browse"
         review={entry.review}
-        draft={getDraftForReview(drafts, entry.review)}
+        draft={getDraftForReview(drafts, entry.review, categories)}
         busyAction={browse.entryBusyMap[entry.source_key] || queue.reviewBusyMap[entry.review.id] || (bulkBusy || rescanBusy ? 'pending' : undefined)}
         engineRunning={engineRunning}
         availableProviders={scraperProviders}
@@ -1186,13 +1269,7 @@ export function InboxPage({
         onDryRun={() =>
           void handleApproveReviewWithDraft(entry.review!, true, entry.source_key)
         }
-        onLiveOrganize={() =>
-          openConfirm({
-            kind: 'review-approve-one',
-            item: entry.review!,
-            browseKey: entry.source_key,
-          })
-        }
+        onLiveOrganize={() => requestLiveOrganizeBrowseEntry(entry)}
         onDismiss={() =>
           openConfirm({
             kind: 'inbox-dismiss',
@@ -1210,7 +1287,7 @@ export function InboxPage({
     ) : (
       <InboxUnscrapedInspector
         entry={entry}
-        draft={unscrapedDrafts[entry.source_key] ?? getDefaultDraftForEntry(entry)}
+        draft={unscrapedDrafts[entry.source_key] ?? getDefaultDraftForEntry(entry, categories)}
         busyAction={browse.entryBusyMap[entry.source_key] || (bulkBusy || rescanBusy ? 'pending' : undefined)}
         engineRunning={engineRunning}
         childState={entry.is_dir ? browse.childrenCache[entry.source_id] : undefined}
@@ -1228,17 +1305,7 @@ export function InboxPage({
             );
           }
         }}
-        onLiveOrganize={() => {
-          if (hasUnscrapedDraftOverride(entry)) {
-            openConfirm({ kind: 'inbox-unscraped-with-draft', entry });
-          } else {
-            openConfirm({
-              kind: 'inbox-organize',
-              targets: [toInboxTargetItem(entry)],
-              label: entry.source_name,
-            });
-          }
-        }}
+        onLiveOrganize={() => requestLiveOrganizeBrowseEntry(entry)}
         onDismiss={() =>
           openConfirm({
             kind: 'inbox-dismiss',
@@ -1271,7 +1338,11 @@ export function InboxPage({
                 disabled={bulkCount === 0 || engineRunning || rescanBusy || bulkBusy}
                 onClick={handleBulkApprove}
               >
-                开始整理{bulkCount > 0 ? ` ${bulkCount}` : ''}
+                {bulkCount > 0
+                  ? bulkHasSelection
+                    ? `整理选中 ${bulkCount}`
+                    : `整理全部 ${bulkCount}`
+                  : '开始整理'}
               </Button>
             </>
           }
@@ -1358,13 +1429,7 @@ export function InboxPage({
                 onToggleDir={browse.toggleDirExpand}
                 onRetryChildren={(dirId) => void browse.loadFolderChildren(dirId, true)}
                 onPrepareOne={(entry) => void handlePrepareBrowseEntry(entry)}
-                onLiveOrganizeOne={(entry) =>
-                  openConfirm({
-                    kind: 'inbox-organize',
-                    targets: [toInboxTargetItem(entry)],
-                    label: entry.source_name,
-                  })
-                }
+                onLiveOrganizeOne={(entry) => requestLiveOrganizeBrowseEntry(entry)}
                 onDismissOne={(entry) =>
                   openConfirm({
                     kind: 'inbox-dismiss',
@@ -1434,7 +1499,8 @@ export function InboxPage({
           openConfirm({
             kind: 'inbox-organize',
             targets: browse.selectedBrowseEntries.map(toInboxTargetItem),
-            label: `${browse.selectedBrowseEntries.length} 个条目`,
+            label: `选中的 ${browse.selectedBrowseEntries.length} 项`,
+            isAllVisible: false,
           })
         }
         onDismissBrowse={() =>

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
+	"github.com/Agonie0v0/kurakeep/internal/netguard"
 	"github.com/Agonie0v0/kurakeep/internal/scraper/merger"
 	"github.com/Agonie0v0/kurakeep/internal/scraper/ratelimit"
 )
@@ -70,16 +71,44 @@ type allowedLiteralEndpoint struct {
 	port string
 }
 
-var lookupNetIP = func(ctx context.Context, host string) ([]netip.Addr, error) {
-	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-}
+var lookupNetIP func(ctx context.Context, host string) ([]netip.Addr, error)
 
 var tpdbAPITransport = func() *http.Transport {
+	var tr *http.Transport
 	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
-		return base.Clone()
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
 	}
-	return &http.Transport{}
+	tr.Proxy = nil
+	tr.DialContext = dialSafeAPIContext
+	return tr
 }()
+
+func isCloudMetadataIP(addr netip.Addr) bool {
+	return netguard.IsCloudMetadataIP(addr)
+}
+
+func isCloudMetadataHost(host string) bool {
+	return netguard.IsCloudMetadataHost(host)
+}
+
+func validateTPDBTargetURL(rawURL string) error {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return errors.New("TPDB 地址无效，需以 http:// 或 https:// 开头并包含主机名")
+	}
+	return netguard.ValidateNoCloudMetadataURL(trimmed)
+}
+
+func dialSafeAPIContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if lookupNetIP != nil {
+		orig := netguard.LookupNetIP
+		netguard.LookupNetIP = lookupNetIP
+		defer func() { netguard.LookupNetIP = orig }()
+	}
+	return netguard.DialNoCloudMetadataContext(ctx, network, address)
+}
 
 var tpdbImageTransport = func() *http.Transport {
 	var tr *http.Transport
@@ -126,7 +155,16 @@ func dialSafeImageContext(ctx context.Context, network, address string) (net.Con
 		return nil, fmt.Errorf("禁止访问本地或内网域名 (%s)", cleanHost)
 	}
 
-	ips, err := lookupNetIP(ctx, cleanHost)
+	resolveFn := lookupNetIP
+	if resolveFn == nil {
+		resolveFn = netguard.LookupNetIP
+	}
+	if resolveFn == nil {
+		resolveFn = func(lctx context.Context, h string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(lctx, "ip", h)
+		}
+	}
+	ips, err := resolveFn(ctx, cleanHost)
 	if err != nil {
 		return nil, err
 	}
@@ -196,8 +234,9 @@ func NewClientWithDoer(baseURL, apiKey string, timeout time.Duration, doer Doer)
 		timeout = DefaultTimeout
 	}
 	hc := &http.Client{
-		Timeout:   timeout,
-		Transport: tpdbAPITransport,
+		Timeout:       timeout,
+		Transport:     tpdbAPITransport,
+		CheckRedirect: netguard.CheckNoCloudMetadataRedirect(5),
 	}
 	if doer == nil {
 		doer = hc
@@ -242,6 +281,9 @@ func (c *Client) newRequest(ctx context.Context, rawURL string) (*http.Request, 
 }
 
 func (c *Client) doGet(ctx context.Context, rawURL string) (int, []byte, error) {
+	if err := validateTPDBTargetURL(rawURL); err != nil {
+		return 0, nil, err
+	}
 	req, err := c.newRequest(ctx, rawURL)
 	if err != nil {
 		return 0, nil, fmt.Errorf("构造 TPDB 请求失败: %s", c.sanitizeError(err))
@@ -713,6 +755,9 @@ func IsAllowedImageURL(rawURL, configuredBaseURL string) bool {
 	if addr, addrErr := netip.ParseAddr(host); addrErr == nil && isAlwaysBlockedIP(addr) {
 		return false
 	}
+	if addr, ok := netguard.ParseNonStandardIPv4(host); ok && isAlwaysBlockedIP(addr) {
+		return false
+	}
 
 	cfgBase := strings.TrimSpace(configuredBaseURL)
 	var cfgU *url.URL
@@ -763,7 +808,11 @@ func IsAllowedImageURL(rawURL, configuredBaseURL string) bool {
 }
 
 func normalizeHost(h string) string {
-	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+	clean := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+	if strings.HasPrefix(clean, "[") && strings.HasSuffix(clean, "]") {
+		clean = strings.TrimSpace(clean[1 : len(clean)-1])
+	}
+	return clean
 }
 
 func effectivePort(u *url.URL, scheme string) string {
@@ -784,14 +833,11 @@ func matchesAllowedTPDBDomain(host string) bool {
 }
 
 func isAlwaysBlockedIP(addr netip.Addr) bool {
-	if !addr.IsValid() {
+	if netguard.IsCloudMetadataIP(addr) {
 		return true
 	}
-	unmapped := addr.Unmap()
-	return unmapped.IsLinkLocalUnicast() ||
-		unmapped.IsLinkLocalMulticast() ||
-		unmapped.IsMulticast() ||
-		unmapped.IsUnspecified() ||
+	unmapped := addr.Unmap().WithZone("")
+	return unmapped.IsMulticast() ||
 		(unmapped.Is4() && (zeroNetPrefix.Contains(unmapped) || cgnatPrefix.Contains(unmapped)))
 }
 
@@ -812,11 +858,13 @@ func isLocalOrPrivateHost(host string) bool {
 		strings.HasSuffix(host, ".localdomain") {
 		return true
 	}
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return false
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return isBlockedImageIP(addr)
 	}
-	return isBlockedImageIP(addr)
+	if addr, ok := netguard.ParseNonStandardIPv4(host); ok {
+		return isBlockedImageIP(addr)
+	}
+	return false
 }
 
 // --- JSON models & decoding helpers ---

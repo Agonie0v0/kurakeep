@@ -7,12 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/netguard"
 )
 
 const (
@@ -24,12 +28,36 @@ const (
 
 var telegramBotPathRe = regexp.MustCompile(`/bot[^/\s?]+`)
 
+var notifyLookupNetIP func(ctx context.Context, host string) ([]netip.Addr, error)
+
 var sharedNotifyTransport = func() *http.Transport {
+	var tr *http.Transport
 	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
-		return base.Clone()
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
 	}
-	return &http.Transport{}
+	tr.Proxy = nil
+	tr.DialContext = dialNotifySafeContext
+	return tr
 }()
+
+func isCloudMetadataIP(addr netip.Addr) bool {
+	return netguard.IsCloudMetadataIP(addr)
+}
+
+func isCloudMetadataHost(host string) bool {
+	return netguard.IsCloudMetadataHost(host)
+}
+
+func dialNotifySafeContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if notifyLookupNetIP != nil {
+		orig := netguard.LookupNetIP
+		netguard.LookupNetIP = notifyLookupNetIP
+		defer func() { netguard.LookupNetIP = orig }()
+	}
+	return netguard.DialNoCloudMetadataContext(ctx, network, address)
+}
 
 // Options configures notification behavior and channel credentials.
 // It is intentionally decoupled from internal/config so this package compiles in isolation.
@@ -142,14 +170,19 @@ func validateProxyURL(raw string) (*url.URL, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, errors.New("代理地址格式无效，请检查 http:// 或 https:// 代理 URL")
+		return nil, errors.New("代理地址格式无效，请检查代理 URL")
 	}
 	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return nil, fmt.Errorf("代理地址协议不支持（%s），仅支持 http:// 或 https://", u.Scheme)
+	switch scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, fmt.Errorf("代理地址协议不支持（%s），仅支持 http://、https://、socks5:// 或 socks5h://", u.Scheme)
 	}
 	if strings.TrimSpace(u.Hostname()) == "" {
-		return nil, errors.New("代理地址缺少主机名，请填写完整的 http:// 或 https:// 代理 URL")
+		return nil, errors.New("代理地址缺少主机名，请填写完整的代理 URL")
+	}
+	if isCloudMetadataHost(u.Hostname()) {
+		return nil, errors.New("代理地址禁止指向云元数据或链路本地地址")
 	}
 	return u, nil
 }
@@ -167,8 +200,13 @@ func validateHTTPURL(raw, label string) error {
 	if (scheme != "http" && scheme != "https") || strings.TrimSpace(u.Hostname()) == "" {
 		return fmt.Errorf("%s 地址无效，需以 http:// 或 https:// 开头并包含主机名", label)
 	}
+	if isCloudMetadataHost(u.Hostname()) {
+		return fmt.Errorf("%s 地址禁止访问云元数据或链路本地地址", label)
+	}
 	return nil
 }
+
+var notifyCheckRedirect = netguard.CheckNoCloudMetadataRedirect(5, "X-KuraKeep-Secret")
 
 func buildHTTPClient(timeout time.Duration, proxyURL string) (*http.Client, error) {
 	if timeout <= 0 {
@@ -180,8 +218,9 @@ func buildHTTPClient(timeout time.Duration, proxyURL string) (*http.Client, erro
 	}
 	if parsedProxy == nil {
 		return &http.Client{
-			Timeout:   timeout,
-			Transport: sharedNotifyTransport,
+			Timeout:       timeout,
+			Transport:     sharedNotifyTransport,
+			CheckRedirect: notifyCheckRedirect,
 		}, nil
 	}
 	var transport *http.Transport
@@ -190,12 +229,12 @@ func buildHTTPClient(timeout time.Duration, proxyURL string) (*http.Client, erro
 	} else {
 		transport = &http.Transport{}
 	}
-	if parsedProxy != nil {
-		transport.Proxy = http.ProxyURL(parsedProxy)
-	}
+	transport.DialContext = dialNotifySafeContext
+	transport.Proxy = http.ProxyURL(parsedProxy)
 	return &http.Client{
-		Timeout:   timeout,
-		Transport: transport,
+		Timeout:       timeout,
+		Transport:     netguard.WrapProxyMetadataGuard(transport),
+		CheckRedirect: notifyCheckRedirect,
 	}, nil
 }
 

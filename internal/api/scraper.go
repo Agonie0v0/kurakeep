@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -299,6 +302,51 @@ func redactScraperProxyURL(msg, proxyRaw string) string {
 	return msg
 }
 
+func sanitizeCrossOriginSensitiveMap(patchMap *map[string]string, savedMap, appliedMap map[string]string) (map[string]string, bool) {
+	blocked := false
+	if patchMap == nil {
+		cleaned := make(map[string]string, len(appliedMap))
+		for k, v := range appliedMap {
+			if isSensitivePluginHeaderKey(k) {
+				if strings.TrimSpace(v) != "" {
+					blocked = true
+				}
+				continue
+			}
+			cleaned[k] = v
+		}
+		if len(cleaned) == 0 {
+			return nil, blocked
+		}
+		return cleaned, blocked
+	}
+	cleaned := make(map[string]string, len(*patchMap))
+	for k, rawVal := range *patchMap {
+		key := strings.TrimSpace(k)
+		if key == "" {
+			continue
+		}
+		if !isSensitivePluginHeaderKey(key) {
+			cleaned[key] = rawVal
+			continue
+		}
+		trimmed := strings.TrimSpace(rawVal)
+		if trimmed == "" || trimmed == secretClearSentinel {
+			continue
+		}
+		savedVal, hasSavedVal := findHeaderCaseInsensitive(savedMap, key)
+		if strings.Contains(trimmed, "••••") || (hasSavedVal && trimmed == config.MaskSecret(savedVal)) {
+			blocked = true
+			continue
+		}
+		cleaned[key] = rawVal
+	}
+	if len(cleaned) == 0 {
+		return nil, blocked
+	}
+	return cleaned, blocked
+}
+
 func (s *Server) handleTestScraper(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Provider   string                                 `json:"provider"`
@@ -342,6 +390,119 @@ func (s *Server) handleTestScraper(w http.ResponseWriter, r *http.Request) {
 	}
 	testCfg.ApplyUpdate(patch)
 	applySecretClearSentinels(&testCfg, patch)
+	if patch.Scraper != nil && patch.Scraper.ProxyURL != nil {
+		testCfg.Scraper.ProxyURL = stripCrossHostMaskedProxyPassword(cfg.Scraper.ProxyURL, *patch.Scraper.ProxyURL, testCfg.Scraper.ProxyURL)
+	}
+
+	targetProv := strings.ToUpper(strings.TrimSpace(req.Provider))
+	writeBlockedProvider := func(blockedID, msg string) {
+		res := scraper.ProviderTestResult{
+			Provider: blockedID,
+			OK:       false,
+			Message:  msg,
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       false,
+			"provider": blockedID,
+			"message":  msg,
+			"result":   res,
+			"results":  []scraper.ProviderTestResult{res},
+		})
+	}
+
+	// Cross-origin credential protection for scraper test overrides.
+	var tpdbProvPatchAPIKey *string
+	if patch.Scraper != nil && patch.Scraper.Providers != nil {
+		for rawID, pp := range *patch.Scraper.Providers {
+			if strings.EqualFold(strings.TrimSpace(rawID), "TPDB") {
+				tpdbProvPatchAPIKey = pp.APIKey
+				break
+			}
+		}
+	}
+	if patch.TPDB != nil && patch.TPDB.BaseURL != nil {
+		if !sameHTTPOrigin(cfg.TPDB.BaseURL, testCfg.TPDB.BaseURL, tpdb.DefaultBaseURL) &&
+			!isExplicitNewSecret(patch.TPDB.APIKey) && !isExplicitNewSecret(tpdbProvPatchAPIKey) {
+			testCfg.TPDB.APIKey = ""
+			if tp, ok := testCfg.Scraper.Providers["TPDB"]; ok {
+				tp.APIKey = ""
+				testCfg.Scraper.Providers["TPDB"] = tp
+			}
+			if !isSecretClear(patch.TPDB.APIKey) && !isSecretClear(tpdbProvPatchAPIKey) && strings.TrimSpace(cfg.TPDB.APIKey) != "" {
+				if targetProv == "" || targetProv == "TPDB" {
+					writeBlockedProvider("TPDB", "TPDB 目标地址已变更，请显式提供新的 API Key")
+					return
+				}
+			}
+		}
+	}
+	if patch.Scraper != nil && patch.Scraper.Providers != nil {
+		defaults := config.DefaultBuiltinProviders()
+		rawIDs := make([]string, 0, len(*patch.Scraper.Providers))
+		for rawID := range *patch.Scraper.Providers {
+			rawIDs = append(rawIDs, rawID)
+		}
+		sort.Strings(rawIDs)
+
+		for _, rawID := range rawIDs {
+			pp := (*patch.Scraper.Providers)[rawID]
+			if pp.BaseURL == nil {
+				continue
+			}
+			id := strings.ToUpper(strings.TrimSpace(rawID))
+			savedP := cfg.Scraper.Providers[id]
+			curP, ok := testCfg.Scraper.Providers[id]
+			if !ok {
+				continue
+			}
+			defBase := defaults[id].BaseURL
+			if sameHTTPOrigin(savedP.BaseURL, curP.BaseURL, defBase) {
+				continue
+			}
+			blocked := false
+			effectiveAPIKeyPatch := pp.APIKey
+			if id == "TPDB" && !isExplicitNewSecret(effectiveAPIKeyPatch) && patch.TPDB != nil && (isExplicitNewSecret(patch.TPDB.APIKey) || isSecretClear(patch.TPDB.APIKey)) {
+				effectiveAPIKeyPatch = patch.TPDB.APIKey
+			}
+			if !isExplicitNewSecret(effectiveAPIKeyPatch) {
+				curP.APIKey = ""
+				if !isSecretClear(effectiveAPIKeyPatch) && strings.TrimSpace(savedP.APIKey) != "" {
+					blocked = true
+				}
+			}
+			if !isExplicitNewSecret(pp.Token) {
+				curP.Token = ""
+				if !isSecretClear(pp.Token) && strings.TrimSpace(savedP.Token) != "" {
+					blocked = true
+				}
+			}
+			if !isExplicitNewSecret(pp.Cookie) {
+				curP.Cookie = ""
+				if !isSecretClear(pp.Cookie) && strings.TrimSpace(savedP.Cookie) != "" {
+					blocked = true
+				}
+			}
+			cleanedHeaders, headersBlocked := sanitizeCrossOriginSensitiveMap(pp.Headers, savedP.Headers, curP.Headers)
+			curP.Headers = cleanedHeaders
+			if headersBlocked {
+				blocked = true
+			}
+			cleanedExtra, extraBlocked := sanitizeCrossOriginSensitiveMap(pp.Extra, savedP.Extra, curP.Extra)
+			curP.Extra = cleanedExtra
+			if extraBlocked {
+				blocked = true
+			}
+
+			testCfg.Scraper.Providers[id] = curP
+			if id == "TPDB" {
+				testCfg.TPDB.APIKey = curP.APIKey
+			}
+			if blocked && (targetProv == "" || targetProv == id) {
+				writeBlockedProvider(id, fmt.Sprintf("数据源 %s 目标地址已变更，请显式提供新的凭证", id))
+				return
+			}
+		}
+	}
 
 	eng, err := s.newScraperEngine(testCfg)
 	if err != nil {
@@ -809,6 +970,9 @@ func (r pluginTestRequest) toPluginConfig() plugins.Config {
 			resultsPath = strings.TrimSpace(r.Rules["results_path"])
 		}
 	}
+	if detailURL != "" && r.BaseURL != "" && !strings.HasPrefix(detailURL, "http://") && !strings.HasPrefix(detailURL, "https://") {
+		detailURL = strings.TrimRight(strings.TrimSpace(r.BaseURL), "/") + "/" + strings.TrimLeft(detailURL, "/")
+	}
 	return plugins.Config{
 		ID:                strings.TrimSpace(r.ID),
 		Name:              strings.TrimSpace(r.Name),
@@ -831,6 +995,222 @@ func (r pluginTestRequest) toPluginConfig() plugins.Config {
 	}
 }
 
+var pluginTemplatePlaceholderRe = regexp.MustCompile(`\{\{[^}]*\}\}`)
+
+func isSensitivePluginHeaderKey(k string) bool {
+	lower := strings.ToLower(strings.TrimSpace(k))
+	if lower == "" {
+		return false
+	}
+	switch lower {
+	case "authorization", "cookie", "set-cookie", "proxy-authorization", "x-api-key":
+		return true
+	}
+	return strings.Contains(lower, "token") ||
+		strings.Contains(lower, "key") ||
+		strings.Contains(lower, "secret") ||
+		strings.Contains(lower, "password") ||
+		strings.Contains(lower, "cookie")
+}
+
+func isPureMaskDots(s string) bool {
+	if s == "" {
+		return false
+	}
+	count := 0
+	for _, r := range s {
+		if r != '•' {
+			return false
+		}
+		count++
+	}
+	return count >= 4
+}
+
+func findHeaderCaseInsensitive(m map[string]string, key string) (string, bool) {
+	if v, ok := m[key]; ok {
+		return v, true
+	}
+	for k, v := range m {
+		if strings.EqualFold(strings.TrimSpace(k), strings.TrimSpace(key)) {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func normalizePluginDomain(raw string) string {
+	d := strings.ToLower(strings.TrimSpace(raw))
+	d = strings.TrimPrefix(d, "*.")
+	d = strings.TrimPrefix(d, ".")
+	d = strings.TrimSuffix(d, ".")
+	return d
+}
+
+func domainMatchesAllowed(candidate string, allowed []string) bool {
+	c := normalizePluginDomain(candidate)
+	if c == "" {
+		return false
+	}
+	for _, raw := range allowed {
+		a := normalizePluginDomain(raw)
+		if a == "" {
+			continue
+		}
+		if c == a || strings.HasSuffix(c, "."+a) {
+			return true
+		}
+	}
+	return false
+}
+
+func canonicalPluginURLOrigin(raw string) (string, string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", false
+	}
+	// Replace template placeholders in path/query so url.Parse can inspect scheme://host:port cleanly.
+	sanitized := pluginTemplatePlaceholderRe.ReplaceAllString(trimmed, "placeholder")
+	origin, ok := canonicalHTTPOrigin(sanitized, "")
+	if !ok {
+		return "", "", false
+	}
+	u, err := url.Parse(sanitized)
+	if err != nil || u == nil {
+		return "", "", false
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	return origin, host, true
+}
+
+func pluginTargetSameOrigin(pc plugins.Config, rawBaseURL string, saved config.CustomPluginConfig) bool {
+	pcType := strings.ToLower(strings.TrimSpace(pc.Type))
+	savedKind := strings.ToLower(strings.TrimSpace(saved.Kind))
+	if pcType == "" || savedKind == "" || !strings.EqualFold(pcType, savedKind) {
+		return false
+	}
+	if len(saved.AllowedDomains) == 0 || len(pc.AllowedDomains) == 0 {
+		return false
+	}
+	for _, d := range pc.AllowedDomains {
+		if !domainMatchesAllowed(d, saved.AllowedDomains) {
+			return false
+		}
+	}
+	if pcType == "script_rule" {
+		if strings.TrimSpace(pc.Script) != strings.TrimSpace(saved.Script) {
+			return false
+		}
+	}
+
+	savedBase := strings.TrimRight(strings.TrimSpace(saved.BaseURL), "/")
+	resolveSaved := func(raw string) string {
+		u := strings.TrimSpace(raw)
+		if u != "" && savedBase != "" && !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+			return savedBase + "/" + strings.TrimLeft(u, "/")
+		}
+		return u
+	}
+	savedOrigins := make(map[string]struct{})
+	for _, uStr := range []string{saved.BaseURL, resolveSaved(saved.URLTemplate), resolveSaved(saved.Rules["detail_url"])} {
+		if strings.TrimSpace(uStr) == "" {
+			continue
+		}
+		if origin, _, ok := canonicalPluginURLOrigin(uStr); ok {
+			savedOrigins[origin] = struct{}{}
+		}
+	}
+
+	checkedIncoming := 0
+	for _, inURL := range []string{rawBaseURL, pc.SearchURL, pc.DetailURL} {
+		if strings.TrimSpace(inURL) == "" {
+			continue
+		}
+		checkedIncoming++
+		origin, host, ok := canonicalPluginURLOrigin(inURL)
+		if !ok {
+			return false
+		}
+		if len(savedOrigins) > 0 {
+			if _, exists := savedOrigins[origin]; !exists {
+				return false
+			}
+		} else if !domainMatchesAllowed(host, saved.AllowedDomains) {
+			return false
+		}
+	}
+	if len(savedOrigins) > 0 && checkedIncoming == 0 {
+		if pcType != "script_rule" || strings.TrimSpace(saved.Script) == "" || strings.TrimSpace(pc.Script) != strings.TrimSpace(saved.Script) {
+			return false
+		}
+	}
+	return true
+}
+
+func restorePluginTestMaskedHeaders(pc *plugins.Config, rawBaseURL string, savedPlugins []config.CustomPluginConfig, isLive bool) error {
+	if pc == nil || len(pc.Headers) == 0 {
+		return nil
+	}
+	var (
+		savedPL  config.CustomPluginConfig
+		hasSaved bool
+	)
+	if id := strings.TrimSpace(pc.ID); id != "" {
+		for _, pl := range savedPlugins {
+			if strings.EqualFold(strings.TrimSpace(pl.ID), id) {
+				savedPL = pl
+				hasSaved = true
+				break
+			}
+		}
+	}
+
+	cloned := maps.Clone(pc.Headers)
+	hasMasked := false
+	for k, v := range cloned {
+		if !isSensitivePluginHeaderKey(k) {
+			continue
+		}
+		trimmed := strings.TrimSpace(v)
+		if trimmed == secretClearSentinel {
+			delete(cloned, k)
+			continue
+		}
+		savedVal, okSavedVal := "", false
+		if hasSaved {
+			savedVal, okSavedVal = findHeaderCaseInsensitive(savedPL.Headers, k)
+		}
+		isMasked := strings.Contains(trimmed, "••••") || (okSavedVal && trimmed != "" && trimmed == config.MaskSecret(savedVal))
+		if isMasked {
+			hasMasked = true
+		}
+	}
+
+	if hasMasked {
+		if !hasSaved || !pluginTargetSameOrigin(*pc, rawBaseURL, savedPL) {
+			if isLive {
+				return errors.New("插件目标域名或源已变更，禁止继承已保存的敏感 Header，请重新填写完整凭证")
+			}
+		} else {
+			for k, v := range cloned {
+				if !isSensitivePluginHeaderKey(k) {
+					continue
+				}
+				trimmed := strings.TrimSpace(v)
+				savedVal, okSavedVal := findHeaderCaseInsensitive(savedPL.Headers, k)
+				if okSavedVal && (trimmed == config.MaskSecret(savedVal) || isPureMaskDots(trimmed)) {
+					cloned[k] = savedVal
+				} else if strings.Contains(trimmed, "••••") && isLive {
+					return errors.New("无法还原脱敏的敏感 Header，请重新填写完整凭证")
+				}
+			}
+		}
+	}
+
+	pc.Headers = cloned
+	return nil
+}
+
 func (s *Server) handleTestScraperPlugin(w http.ResponseWriter, r *http.Request) {
 	var rawReq pluginTestRequest
 	if err := readJSON(r, &rawReq); err != nil {
@@ -838,7 +1218,10 @@ func (s *Server) handleTestScraperPlugin(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var pc plugins.Config
+	var (
+		pc         plugins.Config
+		rawBaseURL string
+	)
 	if rawReq.Plugin != nil && len(*rawReq.Plugin) > 0 && string(*rawReq.Plugin) != "null" {
 		var nested pluginTestRequest
 		if err := json.Unmarshal(*rawReq.Plugin, &nested); err != nil {
@@ -846,8 +1229,33 @@ func (s *Server) handleTestScraperPlugin(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		pc = nested.toPluginConfig()
+		rawBaseURL = strings.TrimSpace(nested.BaseURL)
 	} else {
 		pc = rawReq.toPluginConfig()
+		rawBaseURL = strings.TrimSpace(rawReq.BaseURL)
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(rawReq.Mode))
+	sample := strings.TrimSpace(rawReq.Sample)
+	isLive := mode != "validate" && sample != ""
+
+	var (
+		savedCfg    config.AppConfig
+		hasSavedCfg bool
+	)
+	if cfg, cfgErr := s.db.LoadConfig(r.Context()); cfgErr == nil {
+		savedCfg = cfg
+		hasSavedCfg = true
+	}
+
+	if err := restorePluginTestMaskedHeaders(&pc, rawBaseURL, savedCfg.Scraper.CustomPlugins, isLive); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      false,
+			"valid":   false,
+			"error":   err.Error(),
+			"message": err.Error(),
+		})
+		return
 	}
 
 	if err := plugins.Validate(pc); err != nil {
@@ -860,9 +1268,7 @@ func (s *Server) handleTestScraperPlugin(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	mode := strings.ToLower(strings.TrimSpace(rawReq.Mode))
-	sample := strings.TrimSpace(rawReq.Sample)
-	if mode == "validate" || sample == "" {
+	if !isLive {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      true,
 			"valid":   true,
@@ -872,11 +1278,11 @@ func (s *Server) handleTestScraperPlugin(w http.ResponseWriter, r *http.Request)
 	}
 
 	var provOpts providers.Options
-	if cfg, cfgErr := s.db.LoadConfig(r.Context()); cfgErr == nil {
+	if hasSavedCfg {
 		provOpts = providers.Options{
-			ProxyURL:   cfg.Scraper.ProxyURL,
-			UserAgent:  cfg.Scraper.UserAgent,
-			TimeoutSec: cfg.Scraper.TimeoutSec,
+			ProxyURL:   savedCfg.Scraper.ProxyURL,
+			UserAgent:  savedCfg.Scraper.UserAgent,
+			TimeoutSec: savedCfg.Scraper.TimeoutSec,
 		}
 	}
 	prov, err := plugins.New(pc, provOpts)
@@ -1018,11 +1424,51 @@ func validateTranslatorTestOutput(targetLang, sample, translated string) string 
 	return ""
 }
 
+const maxTranslatorTestResponseRunes = 2048
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:maxRunes])
+}
+
+func translatorDefaultBaseURL(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case config.TranslatorOpenAI, "":
+		return "https://api.openai.com/v1"
+	case config.TranslatorDeepL:
+		return "https://api-free.deepl.com"
+	case config.TranslatorGoogle:
+		return "https://translate.googleapis.com/translate_a/single"
+	default:
+		return ""
+	}
+}
+
+func isLoopbackHTTPOrigin(origin string) bool {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || u == nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if host == "localhost" {
+		return true
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.Unmap().IsLoopback()
+	}
+	return false
+}
+
 func (s *Server) handleTestTranslator(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Text       string                        `json:"text"`
 		Actors     []string                      `json:"actors"`
 		Translator *config.TranslatorConfigPatch `json:"translator"`
+		Scraper    *config.ScraperConfigPatch    `json:"scraper"`
+		ProxyURL   *string                       `json:"proxy_url"`
 		config.TranslatorConfigPatch
 	}
 	if err := readOptionalJSON(r, &req); err != nil {
@@ -1037,6 +1483,20 @@ func (s *Server) handleTestTranslator(w http.ResponseWriter, r *http.Request) {
 	}
 
 	testCfg := cfg.Clone()
+	var incomingProxy *string
+	if req.Scraper != nil && req.Scraper.ProxyURL != nil {
+		incomingProxy = req.Scraper.ProxyURL
+	}
+	if req.ProxyURL != nil {
+		incomingProxy = req.ProxyURL
+	}
+	if incomingProxy != nil {
+		proxyPatch := config.AppConfigPatch{
+			Scraper: &config.ScraperConfigPatch{ProxyURL: incomingProxy},
+		}
+		testCfg.ApplyUpdate(proxyPatch)
+		testCfg.Scraper.ProxyURL = stripCrossHostMaskedProxyPassword(cfg.Scraper.ProxyURL, *incomingProxy, testCfg.Scraper.ProxyURL)
+	}
 	if req.Translator != nil {
 		patch := config.AppConfigPatch{Translator: req.Translator}
 		testCfg.ApplyUpdate(patch)
@@ -1046,10 +1506,116 @@ func (s *Server) handleTestTranslator(w http.ResponseWriter, r *http.Request) {
 	testCfg.ApplyUpdate(flatPatch)
 	applySecretClearSentinels(&testCfg, flatPatch)
 
+	apiKeyPatch := req.APIKey
+	if !isExplicitNewSecret(apiKeyPatch) && req.Translator != nil && (apiKeyPatch == nil || isExplicitNewSecret(req.Translator.APIKey)) {
+		apiKeyPatch = req.Translator.APIKey
+	}
+	customHeadersPatch := req.CustomHeaders
+	if customHeadersPatch == nil && req.Translator != nil {
+		customHeadersPatch = req.Translator.CustomHeaders
+	}
+
+	targetProvider := strings.ToLower(strings.TrimSpace(testCfg.Translator.Provider))
+	if targetProvider != config.TranslatorCustom {
+		testCfg.Translator.CustomHeaders = nil
+	}
+
+	baseURLOverridden := req.BaseURL != nil || (req.Translator != nil && req.Translator.BaseURL != nil)
+	providerChanged := !strings.EqualFold(strings.TrimSpace(cfg.Translator.Provider), targetProvider)
+	savedSanitizedBase := pluginTemplatePlaceholderRe.ReplaceAllString(cfg.Translator.BaseURL, "placeholder")
+	newSanitizedBase := pluginTemplatePlaceholderRe.ReplaceAllString(testCfg.Translator.BaseURL, "placeholder")
+	savedOrigin, okSaved := canonicalHTTPOrigin(savedSanitizedBase, translatorDefaultBaseURL(cfg.Translator.Provider))
+	newOrigin, okNew := canonicalHTTPOrigin(newSanitizedBase, translatorDefaultBaseURL(testCfg.Translator.Provider))
+	sameOrigin := okSaved && okNew && savedOrigin == newOrigin
+
+	if (baseURLOverridden || providerChanged) && !sameOrigin {
+		if !isExplicitNewSecret(apiKeyPatch) {
+			testCfg.Translator.APIKey = ""
+			keylessAllowed := targetProvider == config.TranslatorGoogle ||
+				targetProvider == config.TranslatorDeepLX ||
+				(targetProvider == config.TranslatorOpenAI && okNew && isLoopbackHTTPOrigin(newOrigin))
+			if !keylessAllowed && !isSecretClear(apiKeyPatch) && strings.TrimSpace(cfg.Translator.APIKey) != "" {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok":       false,
+					"provider": testCfg.Translator.Provider,
+					"message":  "翻译器目标地址已变更，请显式提供新的 API Key",
+				})
+				return
+			}
+		}
+
+		// Never inherit saved sensitive CustomHeaders across origins (only applicable to custom provider).
+		if targetProvider == config.TranslatorCustom {
+			if customHeadersPatch == nil {
+				hadSavedSensitive := false
+				cleaned := make(map[string]string, len(testCfg.Translator.CustomHeaders))
+				for k, v := range testCfg.Translator.CustomHeaders {
+					if isSensitivePluginHeaderKey(k) {
+						if strings.TrimSpace(v) != "" {
+							hadSavedSensitive = true
+						}
+						continue
+					}
+					cleaned[k] = v
+				}
+				testCfg.Translator.CustomHeaders = cleaned
+				if hadSavedSensitive {
+					writeJSON(w, http.StatusOK, map[string]any{
+						"ok":       false,
+						"provider": testCfg.Translator.Provider,
+						"message":  "翻译器目标地址已变更，禁止自动继承已保存的敏感 CustomHeaders，请显式提供新凭证",
+					})
+					return
+				}
+			} else {
+				cleaned := make(map[string]string, len(*customHeadersPatch))
+				for k, rawVal := range *customHeadersPatch {
+					key := strings.TrimSpace(k)
+					if key == "" {
+						continue
+					}
+					if !isSensitivePluginHeaderKey(key) {
+						cleaned[key] = rawVal
+						continue
+					}
+					trimmed := strings.TrimSpace(rawVal)
+					if trimmed == "" || trimmed == secretClearSentinel {
+						continue
+					}
+					savedVal, hasSavedVal := findHeaderCaseInsensitive(cfg.Translator.CustomHeaders, key)
+					if strings.Contains(trimmed, "••••") || (hasSavedVal && trimmed == config.MaskSecret(savedVal)) {
+						writeJSON(w, http.StatusOK, map[string]any{
+							"ok":       false,
+							"provider": testCfg.Translator.Provider,
+							"message":  "翻译器目标地址已变更，禁止继承已保存的敏感 CustomHeaders，请重新填写完整凭证",
+						})
+						return
+					}
+					cleaned[key] = rawVal
+				}
+				testCfg.Translator.CustomHeaders = cleaned
+			}
+		}
+	} else if targetProvider == config.TranslatorCustom && customHeadersPatch != nil && len(testCfg.Translator.CustomHeaders) > 0 {
+		// Same-origin: also restore pure "••••••" placeholders for saved sensitive headers.
+		restored := maps.Clone(testCfg.Translator.CustomHeaders)
+		for k, v := range restored {
+			if !isSensitivePluginHeaderKey(k) {
+				continue
+			}
+			if isPureMaskDots(strings.TrimSpace(v)) {
+				if savedVal, ok := findHeaderCaseInsensitive(cfg.Translator.CustomHeaders, k); ok {
+					restored[k] = savedVal
+				}
+			}
+		}
+		testCfg.Translator.CustomHeaders = restored
+	}
+
 	tc := testCfg.Translator
 	if req.Enabled == nil && (req.Translator == nil || req.Translator.Enabled == nil) {
 		// Allow testing unsaved translator settings before toggling Enabled on.
-		if tc.BaseURL != "" || tc.APIKey != "" || tc.Provider == config.TranslatorGoogle || tc.Provider == config.TranslatorDeepLX {
+		if tc.BaseURL != "" || tc.APIKey != "" || tc.Provider == config.TranslatorGoogle || tc.Provider == config.TranslatorDeepLX || tc.Provider == config.TranslatorCustom {
 			tc.Enabled = true
 		}
 	}
@@ -1061,24 +1627,52 @@ func (s *Server) handleTestTranslator(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if metaErr := validateNoCloudMetadataURL(pluginTemplatePlaceholderRe.ReplaceAllString(tc.BaseURL, "placeholder")); metaErr != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       false,
+			"provider": tc.Provider,
+			"message":  metaErr.Error(),
+		})
+		return
+	}
+
+	timeoutSec := tc.TimeoutSec
+	if timeoutSec <= 0 {
+		timeoutSec = 15
+	}
+	safeClient, clientErr := newMetadataSafeHTTPClient(time.Duration(timeoutSec)*time.Second, testCfg.Scraper.ProxyURL)
+	if clientErr != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       false,
+			"provider": tc.Provider,
+			"message":  clientErr.Error(),
+		})
+		return
+	}
+
 	sample := strings.TrimSpace(req.Text)
 	if sample == "" {
 		sample = "新人女優デビュー作品"
 	}
 
 	tr := translator.New(translator.Options{
-		Enabled:          true,
-		Provider:         tc.Provider,
-		BaseURL:          tc.BaseURL,
-		APIKey:           tc.APIKey,
-		Model:            tc.Model,
-		TargetLang:       tc.TargetLang,
-		TranslateTitle:   true,
-		TranslateSummary: true,
-		TimeoutSec:       tc.TimeoutSec,
-		ProxyURL:         testCfg.Scraper.ProxyURL,
-		PreserveActors:   tc.PreserveActors,
-		Glossary:         tc.Glossary,
+		Enabled:            true,
+		Provider:           tc.Provider,
+		BaseURL:            tc.BaseURL,
+		APIKey:             tc.APIKey,
+		Model:              tc.Model,
+		TargetLang:         tc.TargetLang,
+		TranslateTitle:     true,
+		TranslateSummary:   true,
+		TimeoutSec:         timeoutSec,
+		ProxyURL:           testCfg.Scraper.ProxyURL,
+		PreserveActors:     tc.PreserveActors,
+		Glossary:           tc.Glossary,
+		CustomMethod:       tc.CustomMethod,
+		CustomBodyTemplate: tc.CustomBodyTemplate,
+		CustomHeaders:      tc.CustomHeaders,
+		CustomResponsePath: tc.CustomResponsePath,
+		HTTPClient:         safeClient,
 	})
 
 	start := time.Now()
@@ -1100,14 +1694,16 @@ func (s *Server) handleTestTranslator(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if warnMsg := validateTranslatorTestOutput(tc.TargetLang, sample, translated); warnMsg != "" {
+	warnMsg := validateTranslatorTestOutput(tc.TargetLang, sample, translated)
+	truncatedTranslated := truncateRunes(translated, maxTranslatorTestResponseRunes)
+	if warnMsg != "" {
 		s.recordScraperLog("WARN", "翻译测试结果异常 [%s] (%dms): %s", tc.Provider, latency, warnMsg)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":          false,
 			"provider":    tc.Provider,
 			"target_lang": tc.TargetLang,
 			"original":    sample,
-			"translated":  translated,
+			"translated":  truncatedTranslated,
 			"latency_ms":  latency,
 			"message":     warnMsg,
 		})
@@ -1120,7 +1716,7 @@ func (s *Server) handleTestTranslator(w http.ResponseWriter, r *http.Request) {
 		"provider":    tc.Provider,
 		"target_lang": tc.TargetLang,
 		"original":    sample,
-		"translated":  translated,
+		"translated":  truncatedTranslated,
 		"latency_ms":  latency,
 		"message":     "翻译测试成功",
 	})

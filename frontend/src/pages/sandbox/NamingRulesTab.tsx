@@ -91,6 +91,52 @@ const TOGGLE_FIELDS = [
 
 type WordArrayKey = 'ad_words' | 'tech_tokens' | 'bracket_hints';
 
+type PendingWordInputs = Record<WordArrayKey, string>;
+
+const EMPTY_PENDING_WORD_INPUTS: PendingWordInputs = {
+  ad_words: '',
+  tech_tokens: '',
+  bracket_hints: '',
+};
+
+function parseWordTokens(raw: string): string[] {
+  return raw
+    .split(/[\n,，]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function mergePendingWords(
+  base: WordsConfig,
+  pending: PendingWordInputs,
+): { merged: WordsConfig; addedCount: number } {
+  let addedCount = 0;
+  const mergeKey = (key: WordArrayKey): string[] => {
+    const existing = base[key] ?? [];
+    const tokens = parseWordTokens(pending[key]);
+    if (tokens.length === 0) return existing;
+    const seen = new Set(existing);
+    const next = [...existing];
+    for (const token of tokens) {
+      if (!seen.has(token)) {
+        seen.add(token);
+        next.push(token);
+        addedCount += 1;
+      }
+    }
+    return next;
+  };
+  return {
+    merged: {
+      ...base,
+      ad_words: mergeKey('ad_words'),
+      tech_tokens: mergeKey('tech_tokens'),
+      bracket_hints: mergeKey('bracket_hints'),
+    },
+    addedCount,
+  };
+}
+
 const WORD_LISTS: ReadonlyArray<{ key: WordArrayKey; title: string }> = [
   { key: 'ad_words', title: '广告词' },
   { key: 'tech_tokens', title: '画质与编码词' },
@@ -108,10 +154,14 @@ interface NamingPreviewCases {
 interface NamingRulesController {
   loading: boolean;
   isDirty: boolean;
+  isJavDirty: boolean;
+  pendingWordCount: number;
   jav: JavConfig | null;
   setJav: (next: JavConfig) => void;
   words: WordsConfig | null;
   setWords: (next: WordsConfig) => void;
+  pendingWordInputs: PendingWordInputs;
+  setPendingWordInput: (key: WordArrayKey, val: string) => void;
   activeField: 'dir' | 'file';
   setActiveField: (field: 'dir' | 'file') => void;
   saving: boolean;
@@ -177,6 +227,8 @@ function useNamingRules(
   draftWords?: WordsConfig | null,
   onWordsDraftChange?: (words: WordsConfig | null) => void,
   registerDirtyGuard?: RegisterDirtyGuard,
+  onJavDirtyChange?: (dirty: boolean) => void,
+  onPendingWordCountChange?: (count: number) => void,
 ): NamingRulesController {
   const toast = useToast();
   const [loading, setLoading] = useState(true);
@@ -184,30 +236,107 @@ function useNamingRules(
   const [baselineJav, setBaselineJav] = useState<JavConfig | null>(null);
   const [words, setWordsState] = useState<WordsConfig | null>(draftWords ?? null);
   const [baselineWords, setBaselineWords] = useState<EditableWordsFields | null>(null);
+  const [pendingWordInputs, setPendingWordInputs] = useState<PendingWordInputs>(
+    EMPTY_PENDING_WORD_INPUTS,
+  );
   const [activeField, setActiveField] = useState<'dir' | 'file'>('dir');
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const draftWordsRef = useRef(draftWords);
   draftWordsRef.current = draftWords;
+  const wordsRef = useRef(words);
+  wordsRef.current = words;
+  const baselineWordsRef = useRef(baselineWords);
+  baselineWordsRef.current = baselineWords;
+  const pendingWordInputsRef = useRef(pendingWordInputs);
+  pendingWordInputsRef.current = pendingWordInputs;
 
-  const isDirty = useMemo(() => {
-    if (!jav || !words || !baselineJav || !baselineWords) return false;
-    if (JSON.stringify(jav) !== JSON.stringify(baselineJav)) return true;
+  const isJavDirty = useMemo(() => {
+    if (!jav || !baselineJav) return false;
+    return JSON.stringify(jav) !== JSON.stringify(baselineJav);
+  }, [baselineJav, jav]);
+
+  const pendingWordCount = useMemo(
+    () => (words ? mergePendingWords(words, pendingWordInputs).addedCount : 0),
+    [pendingWordInputs, words],
+  );
+  const hasPendingWordTokens = pendingWordCount > 0;
+
+  const isWordsDirty = useMemo(() => {
+    if (!words || !baselineWords) return false;
+    if (hasPendingWordTokens) return true;
     return JSON.stringify(pickEditableWords(words)) !== JSON.stringify(baselineWords);
-  }, [baselineJav, baselineWords, jav, words]);
+  }, [baselineWords, hasPendingWordTokens, words]);
 
+  const isDirty = isJavDirty || isWordsDirty;
+
+  const isJavDirtyRef = useRef(isJavDirty);
+  isJavDirtyRef.current = isJavDirty;
+  const isWordsDirtyRef = useRef(isWordsDirty);
+  isWordsDirtyRef.current = isWordsDirty;
   const isDirtyRef = useRef(isDirty);
   isDirtyRef.current = isDirty;
   const savingRef = useRef(saving);
   savingRef.current = saving;
 
-  const setWords = useCallback(
-    (next: WordsConfig) => {
-      setWordsState(next);
-      onWordsDraftChange?.(next);
+  useEffect(() => {
+    onJavDirtyChange?.(isJavDirty);
+  }, [isJavDirty, onJavDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onJavDirtyChange?.(false);
+    };
+  }, [onJavDirtyChange]);
+
+  useEffect(() => {
+    onPendingWordCountChange?.(pendingWordCount);
+  }, [onPendingWordCountChange, pendingWordCount]);
+
+  useEffect(() => {
+    return () => {
+      onPendingWordCountChange?.(0);
+    };
+  }, [onPendingWordCountChange]);
+
+  const publishWordsDraft = useCallback(
+    (nextWords: WordsConfig, nextPending: PendingWordInputs) => {
+      const { merged } = mergePendingWords(nextWords, nextPending);
+      const base = baselineWordsRef.current;
+      if (
+        base &&
+        JSON.stringify(pickEditableWords(merged)) === JSON.stringify(base)
+      ) {
+        onWordsDraftChange?.(null);
+      } else {
+        onWordsDraftChange?.(merged);
+      }
     },
     [onWordsDraftChange],
+  );
+
+  const setPendingWordInput = useCallback(
+    (key: WordArrayKey, val: string) => {
+      const prev = pendingWordInputsRef.current;
+      if (prev[key] === val) return;
+      const next = { ...prev, [key]: val };
+      pendingWordInputsRef.current = next;
+      setPendingWordInputs(next);
+      if (wordsRef.current) {
+        publishWordsDraft(wordsRef.current, next);
+      }
+    },
+    [publishWordsDraft],
+  );
+
+  const setWords = useCallback(
+    (next: WordsConfig) => {
+      wordsRef.current = next;
+      setWordsState(next);
+      publishWordsDraft(next, pendingWordInputsRef.current);
+    },
+    [publishWordsDraft],
   );
 
   const loadRulesAndWords = useCallback(
@@ -218,12 +347,20 @@ function useNamingRules(
         setJav(cfg.jav);
         setBaselineJav(cfg.jav);
         const draft = discardDraft ? null : draftWordsRef.current;
-        setWordsState({
+        const nextWords: WordsConfig = {
           ...(draft ?? cfg.words),
           blocked_sources: cfg.words.blocked_sources ?? [],
-        });
-        setBaselineWords(pickEditableWords(cfg.words));
-        if (discardDraft) onWordsDraftChange?.(null);
+        };
+        wordsRef.current = nextWords;
+        setWordsState(nextWords);
+        const nextBase = pickEditableWords(cfg.words);
+        baselineWordsRef.current = nextBase;
+        setBaselineWords(nextBase);
+        if (discardDraft) {
+          pendingWordInputsRef.current = EMPTY_PENDING_WORD_INPUTS;
+          setPendingWordInputs(EMPTY_PENDING_WORD_INPUTS);
+          onWordsDraftChange?.(null);
+        }
       } catch (err) {
         toast.error('加载规则失败', err instanceof Error ? err.message : undefined);
       } finally {
@@ -238,7 +375,13 @@ function useNamingRules(
   }, [loadRulesAndWords]);
 
   useEffect(() => {
-    return registerDirtyGuard?.('rules:words', () => isDirtyRef.current);
+    if (!registerDirtyGuard) return;
+    const unsubJav = registerDirtyGuard('rules:jav', () => isJavDirtyRef.current);
+    const unsubWords = registerDirtyGuard('rules:words', () => isWordsDirtyRef.current);
+    return () => {
+      unsubJav();
+      unsubWords();
+    };
   }, [registerDirtyGuard]);
 
   useEffect(() => {
@@ -284,37 +427,57 @@ function useNamingRules(
 
   const handleSave = useCallback(async () => {
     if (!jav || !words) return;
+    const { merged, addedCount: mergedPendingCount } = mergePendingWords(
+      words,
+      pendingWordInputs,
+    );
+
     setSaving(true);
     try {
       const updatedCfg = await api.updateConfig({
         jav,
         words: {
-          ad_words: words.ad_words,
-          tech_tokens: words.tech_tokens,
-          bracket_hints: words.bracket_hints,
-          normalize_simplified: words.normalize_simplified,
+          ad_words: merged.ad_words,
+          tech_tokens: merged.tech_tokens,
+          bracket_hints: merged.bracket_hints,
+          normalize_simplified: merged.normalize_simplified,
         },
       });
       setJav(updatedCfg.jav);
       setBaselineJav(updatedCfg.jav);
+      wordsRef.current = updatedCfg.words;
       setWordsState(updatedCfg.words);
-      setBaselineWords(pickEditableWords(updatedCfg.words));
+      const nextBase = pickEditableWords(updatedCfg.words);
+      baselineWordsRef.current = nextBase;
+      setBaselineWords(nextBase);
+      pendingWordInputsRef.current = EMPTY_PENDING_WORD_INPUTS;
+      setPendingWordInputs(EMPTY_PENDING_WORD_INPUTS);
       onWordsDraftChange?.(null);
       notifyConfigUpdated('naming-rules');
-      toast.success('命名规则已保存');
+      toast.success(
+        '命名规则已保存',
+        mergedPendingCount > 0
+          ? `已自动合并输入框中未点击添加的 ${mergedPendingCount} 个词条`
+          : undefined,
+      );
     } catch (err) {
       toast.error('保存失败', err instanceof Error ? err.message : undefined);
     } finally {
       setSaving(false);
     }
-  }, [jav, onWordsDraftChange, toast, words]);
+  }, [jav, onWordsDraftChange, pendingWordInputs, toast, words]);
 
   const handleResetWords = useCallback(async () => {
     setResetting(true);
     try {
       const resetRes = await api.resetWords();
+      wordsRef.current = resetRes;
       setWordsState(resetRes);
-      setBaselineWords(pickEditableWords(resetRes));
+      const nextBase = pickEditableWords(resetRes);
+      baselineWordsRef.current = nextBase;
+      setBaselineWords(nextBase);
+      pendingWordInputsRef.current = EMPTY_PENDING_WORD_INPUTS;
+      setPendingWordInputs(EMPTY_PENDING_WORD_INPUTS);
       onWordsDraftChange?.(null);
       setConfirmResetOpen(false);
       notifyConfigUpdated('naming-rules');
@@ -329,10 +492,14 @@ function useNamingRules(
   return {
     loading,
     isDirty,
+    isJavDirty,
+    pendingWordCount,
     jav,
     setJav,
     words,
     setWords,
+    pendingWordInputs,
+    setPendingWordInput,
     activeField,
     setActiveField,
     saving,
@@ -543,12 +710,16 @@ function NamingPreviewPanel({
 
 function WordsLibraryPanel({
   words,
+  pendingWordInputs,
+  onPendingWordInputChange,
   busy = false,
   onChangeWords,
   onOpenReset,
   onNavigate,
 }: {
   words: WordsConfig;
+  pendingWordInputs: PendingWordInputs;
+  onPendingWordInputChange: (key: WordArrayKey, val: string) => void;
   busy?: boolean;
   onChangeWords: (next: WordsConfig) => void;
   onOpenReset: () => void;
@@ -590,6 +761,8 @@ function WordsLibraryPanel({
             key={key}
             title={title}
             items={words[key] ?? []}
+            inputValue={pendingWordInputs[key]}
+            onInputChange={(val) => onPendingWordInputChange(key, val)}
             onChange={(next) => onChangeWords({ ...words, [key]: next })}
           />
         ))}
@@ -614,17 +787,28 @@ function WordsLibraryPanel({
 export interface NamingRulesTabProps {
   draftWords?: WordsConfig | null;
   onWordsDraftChange?: (words: WordsConfig | null) => void;
-  onNavigate?: (page: NavPage, subTab?: string) => void;
+  onJavDirtyChange?: (dirty: boolean) => void;
+  onPendingWordCountChange?: (count: number) => void;
+  onNavigate?: (page: NavPage, subTab?: string) => boolean | void;
   registerDirtyGuard?: RegisterDirtyGuard;
 }
 
 export function NamingRulesTab({
   draftWords,
   onWordsDraftChange,
+  onJavDirtyChange,
+  onPendingWordCountChange,
   onNavigate,
   registerDirtyGuard,
 }: NamingRulesTabProps = {}) {
-  const rules = useNamingRules(draftWords, onWordsDraftChange, registerDirtyGuard);
+  const toast = useToast();
+  const rules = useNamingRules(
+    draftWords,
+    onWordsDraftChange,
+    registerDirtyGuard,
+    onJavDirtyChange,
+    onPendingWordCountChange,
+  );
 
   if (rules.loading || !rules.jav || !rules.words) {
     return (
@@ -656,6 +840,8 @@ export function NamingRulesTab({
           <NamingPreviewPanel jav={rules.jav} previewCases={rules.previewCases} />
           <WordsLibraryPanel
             words={rules.words}
+            pendingWordInputs={rules.pendingWordInputs}
+            onPendingWordInputChange={rules.setPendingWordInput}
             busy={rules.saving || rules.resetting}
             onChangeWords={rules.setWords}
             onOpenReset={() => rules.setConfirmResetOpen(true)}
@@ -671,7 +857,21 @@ export function NamingRulesTab({
         data-testid="rules-save-bar"
       >
         {onNavigate ? (
-          <Button variant="secondary" onClick={() => onNavigate('rules', 'replay')}>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              const switched = onNavigate('rules', 'replay');
+              if (
+                switched !== false &&
+                !onPendingWordCountChange &&
+                rules.pendingWordCount > 0
+              ) {
+                toast.info(
+                  `已将输入框中 ${rules.pendingWordCount} 个未提交词条纳入回放草稿`,
+                );
+              }
+            }}
+          >
             历史对比
           </Button>
         ) : null}
@@ -703,22 +903,31 @@ export function NamingRulesTab({
 function WordListEditor({
   title,
   items,
+  inputValue,
+  onInputChange,
   onChange,
 }: {
   title: string;
   items: string[];
+  inputValue: string;
+  onInputChange: (val: string) => void;
   onChange: (next: string[]) => void;
 }) {
-  const [input, setInput] = useState('');
+  const pendingTokens = useMemo(() => parseWordTokens(inputValue), [inputValue]);
+  const newPendingCount = useMemo(() => {
+    if (pendingTokens.length === 0) return 0;
+    const existing = new Set(items);
+    const uniqueNew = new Set<string>();
+    for (const token of pendingTokens) {
+      if (!existing.has(token)) uniqueNew.add(token);
+    }
+    return uniqueNew.size;
+  }, [items, pendingTokens]);
 
   const addWords = () => {
-    const tokens = input
-      .split(/[\n,，]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (tokens.length === 0) return;
-    onChange(Array.from(new Set([...items, ...tokens])));
-    setInput('');
+    if (pendingTokens.length === 0) return;
+    onChange(Array.from(new Set([...items, ...pendingTokens])));
+    onInputChange('');
   };
 
   return (
@@ -731,8 +940,8 @@ function WordListEditor({
       <InlineRow gap="2">
         <input
           type="text"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
+          value={inputValue}
+          onChange={(e) => onInputChange(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
@@ -748,6 +957,11 @@ function WordListEditor({
           添加
         </button>
       </InlineRow>
+      {newPendingCount > 0 ? (
+        <span className="t-meta u-warn">
+          输入框中有 {newPendingCount} 个未添加词条（可点「添加」，直接点「保存」或切换「队列回放」时也会自动纳入）
+        </span>
+      ) : null}
       <Cluster gap="2">
         {items.map((word) => (
           <span key={word} className="badge badge-tag mono">

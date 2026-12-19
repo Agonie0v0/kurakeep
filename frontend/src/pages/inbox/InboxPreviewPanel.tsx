@@ -22,6 +22,11 @@ import {
   useCategories,
 } from '../../lib/categories';
 import {
+  countLogicalLockedFields,
+  isFieldLocked,
+  toggleFieldLock,
+} from '../../lib/fieldLocks';
+import {
   formatBytes,
   formatShortTime,
   normalizeReviewItem,
@@ -256,14 +261,10 @@ export function InboxPreviewPanel({
   };
 
   const toggleLockedField = (fieldId: string) => {
-    const key = fieldId.trim().toLowerCase();
-    const cur = new Set(lockedFields.map((f) => f.trim().toLowerCase()));
-    if (cur.has(key)) cur.delete(key);
-    else cur.add(key);
-    onDraftChange({ locked_fields: Array.from(cur) }, draft);
+    onDraftChange({ locked_fields: toggleFieldLock(lockedFields, fieldId) }, draft);
   };
 
-  const lockedSet = new Set(lockedFields.map((f) => f.trim().toLowerCase()));
+  const lockedFieldCount = countLogicalLockedFields(lockedFields);
 
   const bodyContent = (
     <>
@@ -464,7 +465,7 @@ export function InboxPreviewPanel({
             >
               {showTraces ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
               字段来源溯源 ({extras.fieldTraces.length})
-              {lockedFields.length > 0 ? ` · 已锁定 ${lockedFields.length}` : ''}
+              {lockedFieldCount > 0 ? ` · 已锁定 ${lockedFieldCount}` : ''}
             </button>
             {extras.providerTraces.length > 0 ? (
               <span className="t-meta tnum">
@@ -477,7 +478,7 @@ export function InboxPreviewPanel({
           {showTraces ? (
             <div className="stitch-trace-grid" data-testid="review-field-traces">
               {extras.fieldTraces.map((trace) => {
-                const isLocked = lockedSet.has(trace.field.trim().toLowerCase());
+                const isLocked = isFieldLocked(lockedFields, trace.field);
                 const hasDiffTrans =
                   Boolean(trace.original_value) &&
                   Boolean(trace.translated_value) &&
@@ -686,7 +687,7 @@ export function InboxPreviewPanel({
               {showAdvancedRescrape ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
               精准重刮选项（指定详情页链接 / 勾选数据源 / 字段锁定）
               {selectedProviders.length > 0 ? ` · ${selectedProviders.length} 源` : ''}
-              {lockedFields.length > 0 ? ` · ${lockedFields.length} 锁` : ''}
+              {lockedFieldCount > 0 ? ` · ${lockedFieldCount} 锁` : ''}
             </button>
 
             {showAdvancedRescrape ? (
@@ -732,6 +733,9 @@ export function InboxPreviewPanel({
                       placeholder="留空则使用刮削片名"
                       aria-label="手动标题覆盖"
                       onChange={(e) => onDraftChange({ title: e.target.value }, draft)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !isBusy) onRescrape();
+                      }}
                     />
                   </label>
                 ) : null}
@@ -776,7 +780,7 @@ export function InboxPreviewPanel({
                 <div className="kk-field">
                   <div className="u-flex u-items-center u-between u-gap-2">
                     <span className="t-label">锁定字段（重刮时保留现有值不被覆盖）</span>
-                    {lockedFields.length > 0 ? (
+                    {lockedFieldCount > 0 ? (
                       <button
                         type="button"
                         className="stitch-link-btn"
@@ -789,7 +793,7 @@ export function InboxPreviewPanel({
                   </div>
                   <div className="stitch-provider-chips" role="group" aria-label="锁定元数据字段">
                     {LOCKABLE_FIELD_OPTIONS.map((f) => {
-                      const pressed = lockedSet.has(f.id);
+                      const pressed = isFieldLocked(lockedFields, f.id);
                       return (
                         <button
                           key={f.id}
@@ -1002,9 +1006,10 @@ export function InboxPreviewPanel({
               loading={busyAction === 'live'}
               disabled={isBusy || engineRunning}
               data-testid="review-confirm-btn"
+              title={dirty ? '检测到未应用的修改，点击将先更新预览' : undefined}
               onClick={onLiveOrganize}
             >
-              开始整理
+              {dirty ? '应用修改并预览' : '开始整理'}
             </Button>
           </>
         ) : review.status === 'dismissed' && onRestore ? (
@@ -1133,7 +1138,22 @@ export function InboxUnscrapedInspector({
             value={draft.type}
             disabled={isBusy}
             aria-label="媒体分类"
-            onChange={(e) => onDraftChange({ type: e.target.value }, draft)}
+            onChange={(e) => {
+              const nextType = e.target.value;
+              const nextMeta = getMeta(nextType);
+              const nextIsNumberScrape =
+                Boolean(nextType.trim()) && isNumberScrapeCategory(nextMeta);
+              const autoTitle = (
+                entry.guess_clean_title || entry.source_name.replace(/\.[^.]+$/, '')
+              ).trim();
+              if (nextIsNumberScrape && draft.title.trim() === autoTitle) {
+                onDraftChange({ type: nextType, title: '' }, draft);
+              } else if (!nextIsNumberScrape && !draft.title.trim()) {
+                onDraftChange({ type: nextType, title: autoTitle }, draft);
+              } else {
+                onDraftChange({ type: nextType }, draft);
+              }
+            }}
           >
             <option value="">待分类（未指定）</option>
             {categories.map((cat) => (

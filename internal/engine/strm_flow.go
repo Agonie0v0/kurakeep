@@ -241,6 +241,11 @@ func (e *Engine) SyncStrm(ctx context.Context, req StrmSyncRequest) (*strm.SyncR
 			} else {
 				defer closeIfCloser(client)
 				pacer := e.newPacerWithBackoff(ctx, cfg, req.DryRun, nil)
+				// Read-only STRM tree scanning must NOT be truncated by the write-oriented
+				// MaxOpsPerRun (default 60), which would otherwise leave SyncFromStorage permanently
+				// incomplete and rescanning the same first 60 directories every schedule cycle.
+				// Keep pacer delay & backoff intact while allowing full read traversal.
+				pacer.MaxOps = 0
 				cleanOpt := req.CleanOrphans
 				syncRes, syncErr = svc.SyncFromStorage(ctx, cfg, client, pacer, strm.SyncStorageOptions{
 					TargetDir:    strings.TrimSpace(req.TargetDir),
@@ -531,10 +536,48 @@ func cleanIndexOrphanStrms(ctx context.Context, cfg config.AppConfig, res *strm.
 	}
 	absOut = filepath.Clean(absOut)
 
+	// Protect all configured ExtraSyncDirs so index-based orphan cleanup never deletes
+	// .strm files managed by extra cloud sync directories.
+	var protectedExtraDirs []string
+	for _, extra := range cfg.Strm.ExtraSyncDirs {
+		sub := strings.TrimSpace(extra.LocalSubdir)
+		if sub == "" && strings.TrimSpace(extra.CloudDir) != "" {
+			normCloud := normalizeDisplaySlash(extra.CloudDir)
+			if normCloud != "" && normCloud != "/" {
+				sub = path.Base(normCloud)
+			}
+		}
+		if sub == "" {
+			continue
+		}
+		if extraDir, dErr := strm.ResolveExtraDirLocalPath(outputRoot, sub, ""); dErr == nil && strings.TrimSpace(extraDir) != "" {
+			protectedExtraDirs = append(protectedExtraDirs, filepath.Clean(extraDir))
+		}
+	}
+	isProtectedExtraPath := func(p string) bool {
+		if len(protectedExtraDirs) == 0 {
+			return false
+		}
+		key := normalizeStrmFSKey(p)
+		for _, extraDir := range protectedExtraDirs {
+			if key == normalizeStrmFSKey(extraDir) || isPathStrictlyInside(extraDir, p) {
+				return true
+			}
+		}
+		return false
+	}
+
+	if len(scopeDirs) == 0 && strings.TrimSpace(req.TargetDir) == "" && strings.TrimSpace(req.CategoryID) == "" {
+		addScope(outputRoot)
+	}
+
 	for _, scopeDir := range scopeDirs {
 		if ctx.Err() != nil {
 			res.Incomplete = true
 			return
+		}
+		if isProtectedExtraPath(scopeDir) {
+			continue
 		}
 		st, statErr := os.Stat(scopeDir)
 		if statErr != nil || !st.IsDir() {
@@ -549,6 +592,12 @@ func cleanIndexOrphanStrms(ctx context.Context, cfg config.AppConfig, res *strm.
 				return nil
 			}
 			if d.Type()&os.ModeSymlink != 0 {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if isProtectedExtraPath(p) {
 				if d.IsDir() {
 					return fs.SkipDir
 				}
@@ -578,7 +627,7 @@ func cleanIndexOrphanStrms(ctx context.Context, cfg config.AppConfig, res *strm.
 		if !dryRun && len(subdirs) > 0 {
 			sort.Slice(subdirs, func(i, j int) bool { return len(subdirs[i]) > len(subdirs[j]) })
 			for _, dir := range subdirs {
-				if !isPathStrictlyInside(absOut, dir) {
+				if !isPathStrictlyInside(absOut, dir) || isProtectedExtraPath(dir) {
 					continue
 				}
 				if os.Remove(dir) == nil {
@@ -861,11 +910,29 @@ func (e *Engine) TriggerStrmWebhook(ctx context.Context, req StrmWebhookRequest)
 				}
 			}
 
+			var client storage.Client
+			hasSubtitles := false
+			for _, key := range order {
+				if len(groups[key].subs) > 0 {
+					hasSubtitles = true
+					break
+				}
+			}
+			if cfg.Strm.SyncSubtitles && hasSubtitles {
+				c, cErr := e.NewStorageClient(cfg)
+				if cErr != nil {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("初始化存储客户端失败，字幕同步已跳过: %v", cErr))
+				} else {
+					client = c
+					defer closeIfCloser(client)
+				}
+			}
+
 			svc := e.cloneStrmService(nil, nil)
 			seenRefresh := make(map[string]struct{})
 			for _, key := range order {
 				grp := groups[key]
-				if len(grp.videos) == 0 {
+				if len(grp.videos) == 0 && !(cfg.Strm.SyncSubtitles && len(grp.subs) > 0) {
 					continue
 				}
 				relDir := grp.matched.relDir
@@ -878,7 +945,7 @@ func (e *Engine) TriggerStrmWebhook(ctx context.Context, req StrmWebhookRequest)
 						relDir = grp.matched.extraSubdir
 					}
 				}
-				syncRes, sErr := svc.SyncItem(ctx, cfg, nil, strm.SyncItemInput{
+				syncRes, sErr := svc.SyncItem(ctx, cfg, client, strm.SyncItemInput{
 					CategoryID:     categoryID,
 					CloudTargetDir: grp.cloudDir,
 					RelDir:         relDir,

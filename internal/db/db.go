@@ -1615,7 +1615,7 @@ func (d *DB) dashboardStatsLocked(ctx context.Context, tx *sql.Tx) (DashboardSta
 	if err != nil {
 		return DashboardStats{}, err
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM review_queue WHERE status = 'pending'`).Scan(&stats.Totals.PendingReview); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM review_queue WHERE `+nonTerminalReviewStatusesSQL).Scan(&stats.Totals.PendingReview); err != nil {
 		return DashboardStats{}, fmt.Errorf("query pending review total: %w", err)
 	}
 	return stats.clone(), nil
@@ -1751,7 +1751,20 @@ func queryDashboardHistory(ctx context.Context, sqlDB *sql.Tx) (DashboardStats, 
 	return stats, nil
 }
 
-const nonTerminalReviewStatusesSQL = `LOWER(TRIM(status)) IN ('pending', 'matched', 'needs_review', 'edited')`
+const (
+	nonTerminalReviewStatusesSQL       = `LOWER(TRIM(status)) IN ('pending', 'matched', 'needs_review', 'edited')`
+	nonTerminalReviewStatusesSQLAliasQ = `LOWER(TRIM(q.status)) IN ('pending', 'matched', 'needs_review', 'edited')`
+)
+
+// IsNonTerminalReviewStatus reports whether status represents an active (non-terminal) review_queue state.
+func IsNonTerminalReviewStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "pending", "matched", "needs_review", "edited":
+		return true
+	default:
+		return false
+	}
+}
 
 // UpsertReviewItem inserts or updates a review_queue record keyed by SourceKey,
 // enforcing physical uniqueness per (backend, normalized_source_id) for non-terminal items.
@@ -2163,7 +2176,8 @@ func normalizeDBSourceID(backend, sourceID, fallbackKeyID string) string {
 	if id == "" {
 		return ""
 	}
-	if !strings.EqualFold(strings.TrimSpace(backend), config.BackendCD2) {
+	b := strings.ToLower(strings.TrimSpace(backend))
+	if b != config.BackendCD2 && b != config.BackendLocal {
 		return id
 	}
 	s := strings.ReplaceAll(id, `\`, "/")
@@ -2351,16 +2365,19 @@ func (d *DB) ListReviewItems(ctx context.Context, status string) ([]ReviewItem, 
 
 // ListReviewItemsLimited optionally restricts the result to the newest entries.
 func (d *DB) ListReviewItemsLimited(ctx context.Context, status string, limit int) ([]ReviewItem, error) {
-	status = strings.TrimSpace(status)
+	normStatus := strings.ToLower(strings.TrimSpace(status))
 	var (
 		query string
 		args  []any
 	)
-	if status == "" || strings.EqualFold(status, "all") {
+	switch normStatus {
+	case "", "all":
 		query = `SELECT` + reviewSelectCols + ` FROM review_queue ORDER BY updated_at DESC, id DESC`
-	} else {
-		query = `SELECT` + reviewSelectCols + ` FROM review_queue WHERE status = ? ORDER BY updated_at DESC, id DESC`
-		args = append(args, status)
+	case "pending":
+		query = `SELECT` + reviewSelectCols + ` FROM review_queue WHERE ` + nonTerminalReviewStatusesSQL + ` ORDER BY updated_at DESC, id DESC`
+	default:
+		query = `SELECT` + reviewSelectCols + ` FROM review_queue WHERE LOWER(TRIM(status)) = ? ORDER BY updated_at DESC, id DESC`
+		args = append(args, normStatus)
 	}
 	if limit > 0 {
 		query += ` LIMIT ?`

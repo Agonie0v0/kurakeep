@@ -109,7 +109,21 @@ func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filepath.Base(targetPath)))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 	http.ServeFile(w, r, targetPath)
+}
+
+var errLibraryBusyForRestore = errors.New("媒体库正在执行扫描或回填任务，请稍后再试")
+
+func (s *Server) isLibraryBusy() bool {
+	if s == nil || s.library == nil {
+		return false
+	}
+	if busy, ok := any(s.library).(interface{ IsBusy() bool }); ok {
+		return busy.IsBusy()
+	}
+	return false
 }
 
 func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
@@ -136,11 +150,19 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.isLibraryBusy() {
+		writeError(w, http.StatusConflict, errLibraryBusyForRestore.Error())
+		return
+	}
+
 	var preRestoreName string
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
 
 	lockErr := s.engine.WithMaintenanceLock(func() error {
+		if s.isLibraryBusy() {
+			return errLibraryBusyForRestore
+		}
 		if preInfo, bErr := s.db.CreateBackup(r.Context(), "pre-restore"); bErr != nil {
 			return bErr
 		} else {
@@ -158,11 +180,12 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		s.invalidateDiagnosticsCache()
 		s.invalidateScraperImageCache()
 		s.invalidatePlaybackClient()
+		s.invalidateInboxCache()
 		s.engine.NotifyConfigChanged()
 		return nil
 	})
 	if lockErr != nil {
-		if errors.Is(lockErr, engine.ErrMaintenanceBusy) {
+		if errors.Is(lockErr, engine.ErrMaintenanceBusy) || errors.Is(lockErr, errLibraryBusyForRestore) {
 			writeError(w, http.StatusConflict, lockErr.Error())
 			return
 		}

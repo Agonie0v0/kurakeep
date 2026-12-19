@@ -6,18 +6,504 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
+	"github.com/Agonie0v0/kurakeep/internal/netguard"
 	"github.com/Agonie0v0/kurakeep/internal/notify"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 	"github.com/Agonie0v0/kurakeep/internal/strm"
 )
 
 const secretClearSentinel = "__CLEAR__"
+
+func isExplicitNewSecret(incoming *string) bool {
+	if incoming == nil {
+		return false
+	}
+	trimmed := strings.TrimSpace(*incoming)
+	return trimmed != "" && trimmed != secretClearSentinel
+}
+
+func isSecretClear(incoming *string) bool {
+	return incoming != nil && strings.TrimSpace(*incoming) == secretClearSentinel
+}
+
+func canonicalHTTPOrigin(raw, defaultURL string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		s = strings.TrimSpace(defaultURL)
+	}
+	if s == "" {
+		return "", false
+	}
+	u, err := url.Parse(s)
+	if err != nil || u == nil {
+		return "", false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if (scheme != "http" && scheme != "https") || host == "" {
+		return "", false
+	}
+	port := strings.TrimSpace(u.Port())
+	if port == "" {
+		if scheme == "http" {
+			port = "80"
+		} else {
+			port = "443"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(host, port), true
+}
+
+func sameHTTPOrigin(savedRaw, incomingRaw, defaultURL string) bool {
+	so, ok1 := canonicalHTTPOrigin(savedRaw, defaultURL)
+	io, ok2 := canonicalHTTPOrigin(incomingRaw, defaultURL)
+	return ok1 && ok2 && so == io
+}
+
+func canonicalCD2Origin(raw string) (string, bool) {
+	target, useTLS := storage.NormalizeCd2Address(raw)
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return "", false
+	}
+	scheme := "http"
+	if useTLS {
+		scheme = "https"
+	}
+	if h, p, err := net.SplitHostPort(target); err == nil {
+		host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+		port := strings.TrimSpace(p)
+		if host == "" || port == "" {
+			return "", false
+		}
+		return scheme + "://" + net.JoinHostPort(host, port), true
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.Trim(strings.TrimSpace(target), "[]"), "."))
+	if host == "" {
+		return "", false
+	}
+	port := "80"
+	if useTLS {
+		port = "443"
+	}
+	return scheme + "://" + net.JoinHostPort(host, port), true
+}
+
+func sameCD2Origin(savedRaw, incomingRaw string) bool {
+	so, ok1 := canonicalCD2Origin(savedRaw)
+	io, ok2 := canonicalCD2Origin(incomingRaw)
+	return ok1 && ok2 && so == io
+}
+
+var metadataLookupNetIP func(ctx context.Context, host string) ([]netip.Addr, error)
+
+func isCloudMetadataIP(addr netip.Addr) bool {
+	return netguard.IsCloudMetadataIP(addr)
+}
+
+func isCloudMetadataHost(host string) bool {
+	return netguard.IsCloudMetadataHost(host)
+}
+
+func validateNoCloudMetadataURL(rawURL string) error {
+	return netguard.ValidateNoCloudMetadataURL(rawURL)
+}
+
+func dialNoCloudMetadataContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if metadataLookupNetIP != nil {
+		orig := netguard.LookupNetIP
+		netguard.LookupNetIP = metadataLookupNetIP
+		defer func() { netguard.LookupNetIP = orig }()
+	}
+	return netguard.DialNoCloudMetadataContext(ctx, network, address)
+}
+
+func newMetadataSafeHTTPClient(timeout time.Duration, proxyURL string) (*http.Client, error) {
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	tr.Proxy = nil
+	tr.DialContext = dialNoCloudMetadataContext
+	var rt http.RoundTripper = tr
+	if p := strings.TrimSpace(proxyURL); p != "" {
+		u, err := url.Parse(p)
+		if err != nil || u == nil || strings.TrimSpace(u.Host) == "" || strings.TrimSpace(u.Hostname()) == "" {
+			return nil, errors.New("代理地址格式无效")
+		}
+		scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+		switch scheme {
+		case "http", "https", "socks5", "socks5h":
+		default:
+			return nil, errors.New("代理地址仅支持 http、https、socks5 或 socks5h 协议")
+		}
+		if netguard.IsCloudMetadataHost(u.Hostname()) {
+			return nil, errors.New("代理地址禁止指向云元数据或链路本地地址")
+		}
+		tr.Proxy = http.ProxyURL(u)
+		rt = netguard.WrapProxyMetadataGuard(tr)
+	}
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     rt,
+		CheckRedirect: netguard.CheckNoCloudMetadataRedirect(5),
+	}, nil
+}
+
+var forbiddenPosixSystemDirs = []string{
+	"/etc",
+	"/proc",
+	"/sys",
+	"/dev",
+	"/var/run",
+}
+
+func isWindowsDriveRootSyntax(raw string) bool {
+	if len(raw) < 2 {
+		return false
+	}
+	c := raw[0]
+	isDrive := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+	if !isDrive || raw[1] != ':' {
+		return false
+	}
+	rest := strings.Trim(strings.ReplaceAll(raw[2:], `\`, "/"), "/")
+	return rest == ""
+}
+
+func matchForbiddenPosixSystemDir(rawSlash string) (string, bool) {
+	cleaned := path.Clean(strings.ReplaceAll(strings.TrimSpace(rawSlash), `\`, "/"))
+	if cleaned == "/" {
+		return "/", true
+	}
+	lower := strings.ToLower(cleaned)
+	for _, fp := range forbiddenPosixSystemDirs {
+		if lower == fp || strings.HasPrefix(lower, fp+"/") {
+			return fp, true
+		}
+	}
+	return "", false
+}
+
+func normalizeOSPathForCompare(p string) string {
+	c := filepath.Clean(p)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(c)
+	}
+	return c
+}
+
+func isWithinOSDir(parent, child string) bool {
+	p := normalizeOSPathForCompare(parent)
+	c := normalizeOSPathForCompare(child)
+	rel, err := filepath.Rel(p, c)
+	if err != nil {
+		return false
+	}
+	rel = filepath.Clean(rel)
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func pathsOverlap(a, b string) bool {
+	return isWithinOSDir(a, b) || isWithinOSDir(b, a)
+}
+
+func evalSymlinksBestEffort(absPath string) string {
+	cur := filepath.Clean(absPath)
+	var tail []string
+	for {
+		if realPath, err := filepath.EvalSymlinks(cur); err == nil {
+			out := filepath.Clean(realPath)
+			for i := len(tail) - 1; i >= 0; i-- {
+				out = filepath.Join(out, tail[i])
+			}
+			return filepath.Clean(out)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(absPath)
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func validateLocalPathBoundary(rawPath, label, dataDir string) error {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return nil
+	}
+	if strings.ContainsRune(trimmed, 0) {
+		return fmt.Errorf("%s 包含非法空字符", label)
+	}
+	if isWindowsDriveRootSyntax(trimmed) {
+		return fmt.Errorf("%s 不能指向系统根目录 (%s)", label, trimmed)
+	}
+	if matched, bad := matchForbiddenPosixSystemDir(trimmed); bad {
+		if matched == "/" {
+			return fmt.Errorf("%s 不能指向系统根目录 (/)", label)
+		}
+		return fmt.Errorf("%s 不能指向系统敏感目录 (%s)", label, matched)
+	}
+
+	absPath, err := filepath.Abs(trimmed)
+	if err != nil {
+		return fmt.Errorf("%s 路径无效: %w", label, err)
+	}
+	absPath = filepath.Clean(absPath)
+	if filepath.Dir(absPath) == absPath {
+		return fmt.Errorf("%s 不能指向系统根目录 (%s)", label, absPath)
+	}
+
+	realPath := evalSymlinksBestEffort(absPath)
+	if filepath.Dir(realPath) == realPath {
+		return fmt.Errorf("%s 不能指向系统根目录 (%s)", label, realPath)
+	}
+	if matched, bad := matchForbiddenPosixSystemDir(filepath.ToSlash(realPath)); bad {
+		if matched == "/" {
+			return fmt.Errorf("%s 不能指向系统根目录 (/)", label)
+		}
+		return fmt.Errorf("%s 不能指向系统敏感目录 (%s)", label, matched)
+	}
+
+	if strings.TrimSpace(dataDir) != "" {
+		if absData, dErr := filepath.Abs(strings.TrimSpace(dataDir)); dErr == nil {
+			absData = filepath.Clean(absData)
+			realData := evalSymlinksBestEffort(absData)
+			if pathsOverlap(absPath, absData) || pathsOverlap(realPath, realData) {
+				return fmt.Errorf("%s 不能等于、包含或位于服务器数据目录内", label)
+			}
+		}
+	}
+	return nil
+}
+
+func normalizedProxyOrigin(u *url.URL) (string, bool) {
+	if u == nil {
+		return "", false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if scheme == "" || host == "" {
+		return "", false
+	}
+	port := strings.TrimSpace(u.Port())
+	if port == "" {
+		switch scheme {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		case "socks5", "socks5h":
+			port = "1080"
+		}
+	}
+	if port != "" {
+		return scheme + "://" + net.JoinHostPort(host, port), true
+	}
+	return scheme + "://" + host, true
+}
+
+func stripCrossHostMaskedProxyPassword(savedProxy, rawIncoming, resolvedProxy string) string {
+	const maskedSentinel = "******"
+	trimmedIn := strings.TrimSpace(rawIncoming)
+	trimmedRes := strings.TrimSpace(resolvedProxy)
+	if trimmedIn == "" || trimmedRes == "" {
+		return resolvedProxy
+	}
+	inU, err1 := url.Parse(trimmedIn)
+	if err1 != nil || inU == nil || inU.User == nil {
+		return resolvedProxy
+	}
+	pwd, hasPwd := inU.User.Password()
+	usedMask := (hasPwd && pwd == maskedSentinel) || inU.User.Username() == maskedSentinel
+	if !usedMask {
+		return resolvedProxy
+	}
+	savedU, err2 := url.Parse(strings.TrimSpace(savedProxy))
+	savedOrig, okSaved := normalizedProxyOrigin(savedU)
+	inOrig, okIn := normalizedProxyOrigin(inU)
+	sameEndpoint := err2 == nil && okSaved && okIn && savedOrig == inOrig
+	if sameEndpoint {
+		return resolvedProxy
+	}
+	resU, err3 := url.Parse(trimmedRes)
+	if err3 != nil || resU == nil {
+		return resolvedProxy
+	}
+	if u := inU.User.Username(); u != "" && u != maskedSentinel {
+		resU.User = url.User(u)
+	} else {
+		resU.User = nil
+	}
+	return resU.String()
+}
+
+func validateConfigLocalPaths(cfg config.AppConfig, dataDir string) error {
+	checks := []struct {
+		val   string
+		label string
+	}{
+		{cfg.LocalRoot, "local_root"},
+		{cfg.Strm.OutputRoot, "strm.output_root"},
+		{cfg.Cover.LocalStrmRoot, "cover.local_strm_root"},
+		{cfg.Cover.LocalMountPrefix, "cover.local_mount_prefix"},
+		{cfg.Artwork.MetadataRoot, "artwork.metadata_root"},
+	}
+	for _, c := range checks {
+		if err := validateLocalPathBoundary(c.val, c.label, dataDir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validatePatchedConfigLocalPaths(prevCfg, nextCfg config.AppConfig, patch config.AppConfigPatch, dataDir string) error {
+	checks := []struct {
+		passed bool
+		prev   string
+		next   string
+		label  string
+	}{
+		{patch.LocalRoot != nil, prevCfg.LocalRoot, nextCfg.LocalRoot, "local_root"},
+		{patch.Strm != nil && patch.Strm.OutputRoot != nil, prevCfg.Strm.OutputRoot, nextCfg.Strm.OutputRoot, "strm.output_root"},
+		{patch.Cover != nil && patch.Cover.LocalStrmRoot != nil, prevCfg.Cover.LocalStrmRoot, nextCfg.Cover.LocalStrmRoot, "cover.local_strm_root"},
+		{patch.Cover != nil && patch.Cover.LocalMountPrefix != nil, prevCfg.Cover.LocalMountPrefix, nextCfg.Cover.LocalMountPrefix, "cover.local_mount_prefix"},
+		{patch.Artwork != nil && patch.Artwork.MetadataRoot != nil, prevCfg.Artwork.MetadataRoot, nextCfg.Artwork.MetadataRoot, "artwork.metadata_root"},
+	}
+	for _, c := range checks {
+		if !c.passed {
+			continue
+		}
+		if strings.TrimSpace(c.next) == strings.TrimSpace(c.prev) {
+			continue
+		}
+		if err := validateLocalPathBoundary(c.next, c.label, dataDir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateMediaRootLocalPath(cfg config.AppConfig, backend, rootPath, dataDir string) error {
+	if !strings.EqualFold(strings.TrimSpace(backend), config.BackendLocal) {
+		return nil
+	}
+	rp := strings.TrimSpace(rootPath)
+	if rp == "" {
+		return nil
+	}
+	if strings.ContainsRune(rp, 0) {
+		return errors.New("本地媒体库根目录包含非法空字符")
+	}
+	if hasParentTraversalSegment(rp) {
+		return errors.New("本地媒体库根目录不能包含路径穿越段 (..)")
+	}
+
+	lr := strings.TrimSpace(cfg.LocalRoot)
+	if lr == "" {
+		return validateLocalPathBoundary(rp, "本地媒体库根目录", dataDir)
+	}
+
+	// Explicit Windows drive root or Windows volume path (e.g. "C:\", "D:\Movies") is an independent
+	// host path and must be validated directly without being blocked by an unused legacy cfg.LocalRoot.
+	if isWindowsDriveRootSyntax(rp) || filepath.VolumeName(rp) != "" {
+		return validateLocalPathBoundary(rp, "本地媒体库根目录", dataDir)
+	}
+
+	absLR, absLRErr := filepath.Abs(lr)
+	if absLRErr == nil {
+		absLR = filepath.Clean(absLR)
+	}
+
+	// Standalone POSIX absolute path (matching library.isStandaloneLocalRootPath): if rp is not "/" and
+	// not inside absLR and not an existing virtual subdir under absLR, and exists as a standalone host
+	// directory, validate rp directly without failing on an unused legacy cfg.LocalRoot.
+	if filepath.IsAbs(rp) && cleanSlashPath(rp) != "/" {
+		inLR := false
+		if absLRErr == nil {
+			if absRP, rpErr := filepath.Abs(rp); rpErr == nil && isWithinOSDir(absLR, filepath.Clean(absRP)) {
+				inLR = true
+			}
+		}
+		if !inLR {
+			virtualExists := false
+			if absLRErr == nil {
+				relSlash := strings.TrimPrefix(cleanSlashPath(rp), "/")
+				virtualOS := filepath.Join(absLR, filepath.FromSlash(relSlash))
+				if st, statErr := os.Stat(virtualOS); statErr == nil && st.IsDir() {
+					virtualExists = true
+				}
+			}
+			if !virtualExists {
+				if st, statErr := os.Stat(rp); statErr == nil && st.IsDir() {
+					return validateLocalPathBoundary(rp, "本地媒体库根目录", dataDir)
+				}
+			}
+		}
+	}
+
+	if err := validateLocalPathBoundary(lr, "local_root", dataDir); err != nil {
+		return err
+	}
+	if absLRErr != nil {
+		return fmt.Errorf("local_root 路径无效: %w", absLRErr)
+	}
+
+	// Virtual root "/" inside a validated cfg.LocalRoot maps directly to cfg.LocalRoot.
+	if cleanSlashPath(rp) == "/" {
+		return nil
+	}
+
+	// If rp is already an absolute OS path inside absLR (e.g. Linux localRoot or localRoot/sub), validate directly.
+	if filepath.IsAbs(rp) {
+		if absRP, rpErr := filepath.Abs(rp); rpErr == nil && isWithinOSDir(absLR, filepath.Clean(absRP)) {
+			return validateLocalPathBoundary(absRP, "本地媒体库根目录", dataDir)
+		}
+	}
+
+	// Resolve as a virtual subpath inside cfg.LocalRoot and check symlink/boundary containment.
+	relSlash := strings.TrimPrefix(cleanSlashPath(rp), "/")
+	virtualOS := filepath.Join(absLR, filepath.FromSlash(relSlash))
+	if err := validateLocalPathBoundary(virtualOS, "本地媒体库根目录", dataDir); err != nil {
+		return err
+	}
+
+	// Match library.isStandaloneLocalRootPath: if virtualOS exists as a directory inside localRoot,
+	// it is strictly a virtual subpath and never falls back to a host OS path.
+	if st, statErr := os.Stat(virtualOS); statErr == nil && st.IsDir() {
+		return nil
+	}
+
+	// Otherwise, if rp could fall back to a host OS path (POSIX absolute path) or targets a forbidden
+	// POSIX system path like /etc, validate rp itself against host boundaries.
+	if filepath.IsAbs(rp) {
+		return validateLocalPathBoundary(rp, "本地媒体库根目录", dataDir)
+	}
+	if matched, bad := matchForbiddenPosixSystemDir(rp); bad && matched != "/" {
+		return fmt.Errorf("本地媒体库根目录不能指向系统敏感目录 (%s)", matched)
+	}
+	return nil
+}
 
 func resolveSecretOverride(incoming *string, current string) string {
 	if incoming == nil {
@@ -272,6 +758,7 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	prevCfg := cfg.Clone()
 	prevCats := cfg.EffectiveCategories()
 	cfg.ApplyUpdate(patch)
 	applySecretClearSentinels(&cfg, patch)
@@ -284,6 +771,10 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		cfg.Strm.SignSecret = secret
 	}
 	if err := cfg.ValidateArticle(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validatePatchedConfigLocalPaths(prevCfg, cfg, patch, s.dbDataDir()); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -420,21 +911,36 @@ type storageTestOverride struct {
 	LocalRoot  *string `json:"local_root"`
 }
 
-func applyStorageTestOverride(base config.AppConfig, ov storageTestOverride) config.AppConfig {
+func applyStorageTestOverride(base config.AppConfig, ov storageTestOverride) (config.AppConfig, error) {
 	out := base.Clone()
 	if ov.Backend != nil && strings.TrimSpace(*ov.Backend) != "" {
 		out.Backend = strings.ToLower(strings.TrimSpace(*ov.Backend))
 	}
-	if ov.Cd2Address != nil && strings.TrimSpace(*ov.Cd2Address) != "" {
+	cd2AddrOverridden := false
+	if ov.Cd2Address != nil {
+		cd2AddrOverridden = true
 		out.Cd2Address = strings.TrimSpace(*ov.Cd2Address)
 	}
-	if ov.LocalRoot != nil && strings.TrimSpace(*ov.LocalRoot) != "" {
+	if ov.LocalRoot != nil {
 		out.LocalRoot = strings.TrimSpace(*ov.LocalRoot)
 	}
-	out.Cd2Token = resolveSecretOverride(ov.Cd2Token, out.Cd2Token)
+	if cd2AddrOverridden && !sameCD2Origin(base.Cd2Address, out.Cd2Address) {
+		if isExplicitNewSecret(ov.Cd2Token) {
+			out.Cd2Token = strings.TrimSpace(*ov.Cd2Token)
+		} else if isSecretClear(ov.Cd2Token) {
+			out.Cd2Token = ""
+		} else {
+			out.Cd2Token = ""
+			if out.Backend == config.BackendCD2 && out.Cd2Address != "" && strings.TrimSpace(base.Cd2Token) != "" {
+				return out, errors.New("CloudDrive2 目标地址已变更，请显式提供新的 Token")
+			}
+		}
+	} else {
+		out.Cd2Token = resolveSecretOverride(ov.Cd2Token, out.Cd2Token)
+	}
 	out.Cookies115 = resolveSecretOverride(ov.Cookies115, out.Cookies115)
 	out.Normalize()
-	return out
+	return out, nil
 }
 
 func (s *Server) handleTestStorage(w http.ResponseWriter, r *http.Request) {
@@ -450,7 +956,42 @@ func (s *Server) handleTestStorage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	testCfg := applyStorageTestOverride(cfg, ov)
+	testCfg, ovErr := applyStorageTestOverride(cfg, ov)
+	if ovErr != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      false,
+			"backend": testCfg.Backend,
+			"message": ovErr.Error(),
+		})
+		return
+	}
+	if testCfg.Backend == config.BackendCD2 && strings.TrimSpace(testCfg.Cd2Address) == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      false,
+			"backend": testCfg.Backend,
+			"message": "CloudDrive2 地址不能为空",
+		})
+		return
+	}
+	if testCfg.Backend == config.BackendLocal && strings.TrimSpace(testCfg.LocalRoot) == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      false,
+			"backend": testCfg.Backend,
+			"message": "本地存储根目录不能为空",
+		})
+		return
+	}
+	if testCfg.Backend == config.BackendLocal || (ov.LocalRoot != nil && strings.TrimSpace(*ov.LocalRoot) != "") {
+		if pathErr := validateLocalPathBoundary(testCfg.LocalRoot, "local_root", s.dbDataDir()); pathErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"ok":      false,
+				"backend": testCfg.Backend,
+				"error":   pathErr.Error(),
+				"message": pathErr.Error(),
+			})
+			return
+		}
+	}
 
 	client, err := s.engine.NewStorageClient(testCfg)
 	if err != nil {
@@ -519,7 +1060,25 @@ func (s *Server) handleListDirs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	testCfg := applyStorageTestOverride(cfg, req.storageTestOverride)
+	testCfg, ovErr := applyStorageTestOverride(cfg, req.storageTestOverride)
+	if ovErr != nil {
+		writeError(w, http.StatusBadRequest, ovErr.Error())
+		return
+	}
+	if testCfg.Backend == config.BackendCD2 && strings.TrimSpace(testCfg.Cd2Address) == "" {
+		writeError(w, http.StatusBadRequest, "CloudDrive2 地址不能为空")
+		return
+	}
+	if testCfg.Backend == config.BackendLocal && strings.TrimSpace(testCfg.LocalRoot) == "" {
+		writeError(w, http.StatusBadRequest, "本地存储根目录不能为空")
+		return
+	}
+	if testCfg.Backend == config.BackendLocal || (req.storageTestOverride.LocalRoot != nil && strings.TrimSpace(*req.storageTestOverride.LocalRoot) != "") {
+		if pathErr := validateLocalPathBoundary(testCfg.LocalRoot, "local_root", s.dbDataDir()); pathErr != nil {
+			writeError(w, http.StatusBadRequest, pathErr.Error())
+			return
+		}
+	}
 
 	client, err := s.engine.NewStorageClient(testCfg)
 	if err != nil {
@@ -636,6 +1195,53 @@ func (s *Server) handleTestNotify(w http.ResponseWriter, r *http.Request) {
 	testCfg.ApplyUpdate(cfgPatch)
 	applySecretClearSentinels(&testCfg, cfgPatch)
 
+	var preflightErrors []notify.ChannelResult
+	if np := cfgPatch.Notify; np != nil {
+		if np.ProxyURL != nil {
+			testCfg.Notify.ProxyURL = stripCrossHostMaskedProxyPassword(cfg.Notify.ProxyURL, *np.ProxyURL, testCfg.Notify.ProxyURL)
+		}
+		// Cross-origin credential protection: never inherit stored secrets when target URL changes origin.
+		if np.TelegramBaseURL != nil && !sameHTTPOrigin(cfg.Notify.TelegramBaseURL, testCfg.Notify.TelegramBaseURL, "https://api.telegram.org") {
+			if !isExplicitNewSecret(np.TelegramBotToken) {
+				testCfg.Notify.TelegramBotToken = ""
+				if testCfg.Notify.TelegramEnabled && !isSecretClear(np.TelegramBotToken) && strings.TrimSpace(cfg.Notify.TelegramBotToken) != "" {
+					testCfg.Notify.TelegramEnabled = false
+					preflightErrors = append(preflightErrors, notify.ChannelResult{
+						Channel: "telegram",
+						OK:      false,
+						Message: "Telegram 目标地址已变更，请显式提供新的 Bot Token",
+					})
+				}
+			}
+		}
+		if np.BarkURL != nil && !sameHTTPOrigin(cfg.Notify.BarkURL, testCfg.Notify.BarkURL, "https://api.day.app") {
+			if !isExplicitNewSecret(np.BarkKey) {
+				testCfg.Notify.BarkKey = ""
+				if testCfg.Notify.BarkEnabled && !isSecretClear(np.BarkKey) && strings.TrimSpace(cfg.Notify.BarkKey) != "" {
+					testCfg.Notify.BarkEnabled = false
+					preflightErrors = append(preflightErrors, notify.ChannelResult{
+						Channel: "bark",
+						OK:      false,
+						Message: "Bark 目标地址已变更，请显式提供新的 Device Key",
+					})
+				}
+			}
+		}
+		if np.WebhookURL != nil && !sameHTTPOrigin(cfg.Notify.WebhookURL, testCfg.Notify.WebhookURL, "") {
+			if !isExplicitNewSecret(np.WebhookSecret) {
+				testCfg.Notify.WebhookSecret = ""
+				if testCfg.Notify.WebhookEnabled && !isSecretClear(np.WebhookSecret) && strings.TrimSpace(cfg.Notify.WebhookSecret) != "" {
+					testCfg.Notify.WebhookEnabled = false
+					preflightErrors = append(preflightErrors, notify.ChannelResult{
+						Channel: "webhook",
+						OK:      false,
+						Message: "Webhook 目标地址已变更，请显式提供新的 Webhook Secret",
+					})
+				}
+			}
+		}
+	}
+
 	notifier := notify.New(notify.Options{
 		Enabled:          testCfg.Notify.Enabled,
 		NotifyOnSuccess:  testCfg.Notify.NotifyOnSuccess,
@@ -654,7 +1260,7 @@ func (s *Server) handleTestNotify(w http.ResponseWriter, r *http.Request) {
 		WebhookURL:       testCfg.Notify.WebhookURL,
 		WebhookSecret:    testCfg.Notify.WebhookSecret,
 	})
-	results := notifier.SendTest(r.Context())
+	results := append(preflightErrors, notifier.SendTest(r.Context())...)
 	if len(results) == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      false,
@@ -775,6 +1381,10 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if err := validateConfigLocalPaths(preview, s.dbDataDir()); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 
 	s.configMu.Lock()
@@ -805,6 +1415,7 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 			fullIncoming.Cookies115 = mergeImportedSecret(fullIncoming.Cookies115, curCfg.Cookies115)
 			fullIncoming.TPDB.APIKey = mergeImportedSecret(fullIncoming.TPDB.APIKey, curCfg.TPDB.APIKey)
 			fullIncoming.Translator.APIKey = mergeImportedSecret(fullIncoming.Translator.APIKey, curCfg.Translator.APIKey)
+			fullIncoming.Translator.CustomHeaders = config.MergeImportedSensitiveMap(fullIncoming.Translator.CustomHeaders, curCfg.Translator.CustomHeaders)
 			fullIncoming.Subtitle.OpenSubtitlesAPIKey = mergeImportedSecret(fullIncoming.Subtitle.OpenSubtitlesAPIKey, curCfg.Subtitle.OpenSubtitlesAPIKey)
 			fullIncoming.OpenAPI.WebhookSecret = mergeImportedSecret(fullIncoming.OpenAPI.WebhookSecret, curCfg.OpenAPI.WebhookSecret)
 			fullIncoming.Scraper.ProxyURL = config.MergeImportedProxyURL(fullIncoming.Scraper.ProxyURL, curCfg.Scraper.ProxyURL)

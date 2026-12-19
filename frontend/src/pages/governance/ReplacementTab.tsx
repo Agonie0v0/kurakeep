@@ -244,15 +244,20 @@ function StorageVersionPickerModal({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const loadDirSeqRef = useRef(0);
+  const currentRefRef = useRef(currentRef);
+  currentRefRef.current = currentRef;
 
   const loadDir = useCallback(async (ref: string, nextStack?: string[]) => {
     const clean = ref.trim();
     if (!clean) return;
+    const seq = ++loadDirSeqRef.current;
     setLoading(true);
     setError('');
     setSelectedIds(new Set());
     try {
       const res = await api.listExplorer(clean, false);
+      if (seq !== loadDirSeqRef.current) return;
       const resolved = res.current || res.ref || clean;
       setCurrentRef(resolved);
       setParentRef(res.parent_ref || res.parent || '');
@@ -262,14 +267,21 @@ function StorageVersionPickerModal({
       setPathInput(resolved);
       setItems(Array.isArray(res.items) ? res.items : []);
     } catch (err) {
+      if (seq !== loadDirSeqRef.current) return;
       setError(getErrorMessage(err) ?? '读取目录失败');
     } finally {
-      setLoading(false);
+      if (seq === loadDirSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      loadDirSeqRef.current += 1;
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setSelectedIds(new Set());
     setError('');
@@ -279,15 +291,16 @@ function StorageVersionPickerModal({
         if (cancelled) return;
         const configured = (res.items ?? []).filter((r) => r.configured && r.ref);
         setRoots(configured);
-        if (configured[0]?.ref && !currentRef) {
+        if (configured[0]?.ref && !currentRefRef.current) {
           void loadDir(configured[0].ref, []);
         }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
+      loadDirSeqRef.current += 1;
     };
-  }, [open, currentRef, loadDir]);
+  }, [open, loadDir]);
 
   if (!open) return null;
 
@@ -537,6 +550,7 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
   const [restoreTarget, setRestoreTarget] = useState<ReplacementRecord | null>(null);
   const [restoring, setRestoring] = useState(false);
   const recordsReqSeq = useRef(0);
+  const mediaDetailReqSeq = useRef(0);
 
   // 内联洗版与画质策略配置
   const [policyOpen, setPolicyOpen] = useState(false);
@@ -616,6 +630,7 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
   useEffect(() => {
     return onConfigUpdated((source) => {
       if (source === 'replacement-policy') return;
+      setPlan(null);
       if (!policyDirtyRef.current && (policyOpen || policyBaseline !== null)) {
         void loadPolicy();
       }
@@ -649,6 +664,7 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
       setPolicyBaseline(merged);
       setPolicyDraft(merged);
       syncPolicyNumbers(merged);
+      setPlan(null);
       notifyConfigUpdated('replacement-policy');
       toast.success('洗版与画质策略已保存');
     } catch (err) {
@@ -706,15 +722,20 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
   }, [loadRecords, recordFilter]);
 
   const handleSelectMediaItem = async (itemId: number) => {
+    const seq = ++mediaDetailReqSeq.current;
     setSelectedMediaId(itemId);
     setPlan(null);
     if (itemId <= 0) {
       setSelectedMediaDetail(null);
+      setExistingStrmPath('');
+      setStrmOriginalPath('');
+      setLoadingDetail(false);
       return;
     }
     setLoadingDetail(true);
     try {
       const detail = await api.getMediaItem(itemId);
+      if (seq !== mediaDetailReqSeq.current) return;
       setSelectedMediaDetail(detail);
       if (!incomingNumber.trim() && detail.item.number) {
         setIncomingNumber(detail.item.number);
@@ -727,28 +748,65 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
         setStrmOriginalPath('');
       }
     } catch (err) {
+      if (seq !== mediaDetailReqSeq.current) return;
       toast.error('加载媒体库条目详情失败', getErrorMessage(err));
       setSelectedMediaDetail(null);
     } finally {
-      setLoadingDetail(false);
+      if (seq === mediaDetailReqSeq.current) {
+        setLoadingDetail(false);
+      }
     }
   };
 
   const applyStoragePick = (target: 'existing' | 'incoming', picked: Partial<ReplacementVersion>) => {
     setPlan(null);
+    const nextDir = (picked.dir ?? '').trim();
+    const nextFiles =
+      picked.files && picked.files.length > 0 ? picked.files : [emptyVideoFile()];
+    const nextAssetsRaw = (picked.assets ?? []).join('\n');
+    const nextAssetIds = picked.asset_ids ? { ...picked.asset_ids } : {};
+
     if (target === 'existing') {
-      if (picked.number && !existingNumber.trim()) setExistingNumber(picked.number);
-      if (picked.dir) setExistingDir(picked.dir);
-      if (picked.files && picked.files.length > 0) setExistingFiles(picked.files);
-      if (picked.assets && picked.assets.length > 0) setExistingAssetsRaw(picked.assets.join('\n'));
-      if (picked.asset_ids) setExistingAssetIds(picked.asset_ids);
+      const dirChanged = nextDir !== existingDir.trim();
+      if (picked.number) {
+        setExistingNumber(picked.number);
+      } else if (dirChanged) {
+        setExistingNumber('');
+      }
+      if (dirChanged) {
+        setExistingProductId('');
+        setExistingStrmPath('');
+        setStrmOriginalPath('');
+      }
+      setExistingDir(nextDir);
+      setExistingFiles(nextFiles);
+      setExistingAssetsRaw(nextAssetsRaw);
+      setExistingAssetIds(nextAssetIds);
     } else {
-      if (picked.number && !incomingNumber.trim()) setIncomingNumber(picked.number);
-      if (picked.dir) setIncomingDir(picked.dir);
-      if (picked.files && picked.files.length > 0) setIncomingFiles(picked.files);
-      if (picked.assets && picked.assets.length > 0) setIncomingAssetsRaw(picked.assets.join('\n'));
-      if (picked.asset_ids) setIncomingAssetIds(picked.asset_ids);
+      const dirChanged = nextDir !== incomingDir.trim();
+      if (picked.number) {
+        setIncomingNumber(picked.number);
+      } else if (dirChanged) {
+        setIncomingNumber('');
+      }
+      if (dirChanged) {
+        setIncomingProductId('');
+      }
+      setIncomingDir(nextDir);
+      setIncomingFiles(nextFiles);
+      setIncomingAssetsRaw(nextAssetsRaw);
+      setIncomingAssetIds(nextAssetIds);
     }
+  };
+
+  const updateExistingFiles = (next: ReplacementVideoFile[]) => {
+    setExistingFiles(next);
+    setPlan(null);
+  };
+
+  const updateIncomingFiles = (next: ReplacementVideoFile[]) => {
+    setIncomingFiles(next);
+    setPlan(null);
   };
 
   const handlePreview = async () => {
@@ -1317,7 +1375,10 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
                       className="input mono"
                       value={existingNumber}
                       placeholder="如 SSIS-001"
-                      onChange={(e) => setExistingNumber(e.target.value)}
+                      onChange={(e) => {
+                        setExistingNumber(e.target.value);
+                        setPlan(null);
+                      }}
                     />
                   </label>
                   <label className="kk-field">
@@ -1327,7 +1388,10 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
                       className="input mono"
                       value={existingProductId}
                       placeholder="可选"
-                      onChange={(e) => setExistingProductId(e.target.value)}
+                      onChange={(e) => {
+                        setExistingProductId(e.target.value);
+                        setPlan(null);
+                      }}
                     />
                   </label>
                 </div>
@@ -1338,10 +1402,13 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
                     className="input mono"
                     value={existingDir}
                     placeholder="/library/SSIS-001"
-                    onChange={(e) => setExistingDir(e.target.value)}
+                    onChange={(e) => {
+                      setExistingDir(e.target.value);
+                      setPlan(null);
+                    }}
                   />
                 </label>
-                {renderVideoFilesEditor(existingFiles, setExistingFiles, '/library/SSIS-001')}
+                {renderVideoFilesEditor(existingFiles, updateExistingFiles, '/library/SSIS-001')}
                 <label className="kk-field">
                   <span className="t-label">附属资产路径（可选，每行一个 NFO/海报/字幕）</span>
                   <textarea
@@ -1349,7 +1416,10 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
                     className="input mono"
                     value={existingAssetsRaw}
                     placeholder="/library/SSIS-001/poster.jpg"
-                    onChange={(e) => setExistingAssetsRaw(e.target.value)}
+                    onChange={(e) => {
+                      setExistingAssetsRaw(e.target.value);
+                      setPlan(null);
+                    }}
                   />
                 </label>
               </Stack>
@@ -1364,7 +1434,10 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
                   className="input mono"
                   value={existingStrmPath}
                   placeholder="/strm/SSIS-001/SSIS-001.strm"
-                  onChange={(e) => setExistingStrmPath(e.target.value)}
+                  onChange={(e) => {
+                    setExistingStrmPath(e.target.value);
+                    setPlan(null);
+                  }}
                 />
               </label>
               <label className="kk-field">
@@ -1374,7 +1447,10 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
                   className="input mono"
                   value={strmOriginalPath}
                   placeholder="/library/SSIS-001/SSIS-001-1080p.mp4"
-                  onChange={(e) => setStrmOriginalPath(e.target.value)}
+                  onChange={(e) => {
+                    setStrmOriginalPath(e.target.value);
+                    setPlan(null);
+                  }}
                 />
               </label>
             </div>
@@ -1398,7 +1474,10 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
                   className="input mono"
                   value={incomingNumber}
                   placeholder="如 SSIS-001"
-                  onChange={(e) => setIncomingNumber(e.target.value)}
+                  onChange={(e) => {
+                    setIncomingNumber(e.target.value);
+                    setPlan(null);
+                  }}
                 />
               </label>
               <label className="kk-field">
@@ -1408,7 +1487,10 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
                   className="input mono"
                   value={incomingProductId}
                   placeholder="可选"
-                  onChange={(e) => setIncomingProductId(e.target.value)}
+                  onChange={(e) => {
+                    setIncomingProductId(e.target.value);
+                    setPlan(null);
+                  }}
                 />
               </label>
             </div>
@@ -1420,11 +1502,14 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
                 className="input mono"
                 value={incomingDir}
                 placeholder="/inbox/SSIS-001-4K"
-                onChange={(e) => setIncomingDir(e.target.value)}
+                onChange={(e) => {
+                  setIncomingDir(e.target.value);
+                  setPlan(null);
+                }}
               />
             </label>
 
-            {renderVideoFilesEditor(incomingFiles, setIncomingFiles, '/inbox/SSIS-001-4K')}
+            {renderVideoFilesEditor(incomingFiles, updateIncomingFiles, '/inbox/SSIS-001-4K')}
 
             <label className="kk-field">
               <span className="t-label">新版附属资产路径（可选，每行一个）</span>
@@ -1433,7 +1518,10 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
                 className="input mono"
                 value={incomingAssetsRaw}
                 placeholder="/inbox/SSIS-001-4K/SSIS-001.zh.srt"
-                onChange={(e) => setIncomingAssetsRaw(e.target.value)}
+                onChange={(e) => {
+                  setIncomingAssetsRaw(e.target.value);
+                  setPlan(null);
+                }}
               />
             </label>
 
@@ -1444,7 +1532,10 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
                 className="input mono"
                 value={libraryRoot}
                 placeholder="/library"
-                onChange={(e) => setLibraryRoot(e.target.value)}
+                onChange={(e) => {
+                  setLibraryRoot(e.target.value);
+                  setPlan(null);
+                }}
               />
             </label>
           </div>

@@ -35,6 +35,50 @@ const lvlClass = (lvl: string) =>
         ? 'b-accent'
         : '';
 
+function logTimestampMs(ts: number | string | undefined): number {
+  if (typeof ts === 'number') {
+    if (!Number.isFinite(ts) || ts <= 0) return 0;
+    return ts < 1e12 ? ts * 1000 : ts;
+  }
+  if (typeof ts === 'string') {
+    const trimmed = ts.trim();
+    if (!trimmed) return 0;
+    const asNum = Number(trimmed);
+    if (Number.isFinite(asNum) && asNum > 0) {
+      return asNum < 1e12 ? asNum * 1000 : asNum;
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+
+function mergeAndSortLogs(history: LogEntry[], liveList: LogEntry[]): LogEntry[] {
+  const byKey = new Map<string, { entry: LogEntry; tsMs: number; idGroup: 0 | 1; order: number }>();
+  let order = 0;
+  for (const item of [...history, ...liveList]) {
+    const key =
+      item.id > 0 ? `id:${item.id}` : `${item.ts}-${item.module}-${item.message}`;
+    byKey.set(key, {
+      entry: item,
+      tsMs: logTimestampMs(item.ts),
+      idGroup: item.id > 0 ? 0 : 1,
+      order: order++,
+    });
+  }
+  return Array.from(byKey.values())
+    .sort((a, b) => {
+      if (a.tsMs !== b.tsMs) return a.tsMs - b.tsMs;
+      if (a.idGroup !== b.idGroup) return a.idGroup - b.idGroup;
+      if (a.idGroup === 0 && a.entry.id !== b.entry.id) {
+        return a.entry.id - b.entry.id;
+      }
+      return a.order - b.order;
+    })
+    .slice(-800)
+    .map((item) => item.entry);
+}
+
 export interface LiveLogsTabProps {
   liveLogs: LogEntry[];
   runFilter: number | null;
@@ -59,6 +103,10 @@ export function LiveLogsTab({
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const listRef = useRef<HTMLOListElement>(null);
   const reqSeqRef = useRef(0);
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  const liveLogsRef = useRef(liveLogs);
+  liveLogsRef.current = liveLogs;
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -69,47 +117,52 @@ export function LiveLogsTab({
     return () => window.clearTimeout(timer);
   }, [query, debouncedQuery]);
 
-  const loadHistoryLogs = useCallback(async () => {
-    const seq = ++reqSeqRef.current;
-    setLogsLoading(true);
-    setLogsError('');
-    try {
-      const res = await api.getLogs({
-        limit: runFilter !== null ? 500 : 300,
-        run_id: runFilter ?? undefined,
-        level: levelFilter !== 'all' ? levelFilter : undefined,
-        q: debouncedQuery || undefined,
-      });
-      if (seq !== reqSeqRef.current) return;
-      setHistoryLogs(Array.isArray(res.items) ? res.items : []);
-    } catch (err) {
-      if (seq !== reqSeqRef.current) return;
-      const msg = err instanceof Error ? err.message : String(err);
-      setLogsError(`加载日志失败：${msg}`);
-      toast.error('加载日志失败', msg);
-    } finally {
-      if (seq === reqSeqRef.current) {
-        setLogsLoading(false);
+  const loadHistoryLogs = useCallback(
+    async (opts?: { manual?: boolean }) => {
+      const seq = ++reqSeqRef.current;
+      setLogsLoading(true);
+      setLogsError('');
+      try {
+        const res = await api.getLogs({
+          limit: runFilter !== null ? 500 : 300,
+          run_id: runFilter ?? undefined,
+          level: levelFilter !== 'all' ? levelFilter : undefined,
+          q: debouncedQuery || undefined,
+        });
+        if (seq !== reqSeqRef.current) return;
+        const nextHistory = Array.isArray(res.items) ? res.items : [];
+        setHistoryLogs(nextHistory);
+        if (!liveRef.current) {
+          setPausedSnapshot(mergeAndSortLogs(nextHistory, liveLogsRef.current));
+          if (opts?.manual) {
+            toast.info(
+              '已刷新暂停快照',
+              '实时日志仍处于暂停状态，点击「继续」恢复实时流',
+            );
+          }
+        }
+      } catch (err) {
+        if (seq !== reqSeqRef.current) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        setLogsError(`加载日志失败：${msg}`);
+        toast.error('加载日志失败', msg);
+      } finally {
+        if (seq === reqSeqRef.current) {
+          setLogsLoading(false);
+        }
       }
-    }
-  }, [debouncedQuery, levelFilter, runFilter, toast]);
+    },
+    [debouncedQuery, levelFilter, runFilter, toast],
+  );
 
   useEffect(() => {
     void loadHistoryLogs();
   }, [loadHistoryLogs]);
 
-  const mergedLogs = useMemo(() => {
-    const byKey = new Map<string, LogEntry>();
-    for (const item of [...historyLogs, ...liveLogs]) {
-      byKey.set(
-        item.id > 0 ? `id:${item.id}` : `${item.ts}-${item.module}-${item.message}`,
-        item,
-      );
-    }
-    return Array.from(byKey.values())
-      .sort((a, b) => (a.id > 0 && b.id > 0 ? a.id - b.id : 0))
-      .slice(-800);
-  }, [historyLogs, liveLogs]);
+  const mergedLogs = useMemo(
+    () => mergeAndSortLogs(historyLogs, liveLogs),
+    [historyLogs, liveLogs],
+  );
 
   const displayedSource = live ? mergedLogs : (pausedSnapshot ?? mergedLogs);
 
@@ -180,8 +233,11 @@ export function LiveLogsTab({
       <Panel
         title="实时日志流"
         badge={
-          <span className="badge tnum">
-            {filteredLogs.length} / {displayedSource.length}
+          <span className="u-inline-flex u-items-center u-gap-1">
+            <span className="badge tnum">
+              {filteredLogs.length} / {displayedSource.length}
+            </span>
+            {!live ? <span className="badge b-warn">已暂停</span> : null}
           </span>
         }
         actions={levelSeg}
@@ -272,9 +328,10 @@ export function LiveLogsTab({
             <button
               type="button"
               className="btn btn-sm btn-ghost btn-icon"
-              aria-label="刷新日志"
+              aria-label={live ? '刷新日志' : '刷新暂停快照'}
+              title={live ? '刷新日志' : '刷新当前快照（保持暂停状态）'}
               disabled={logsLoading}
-              onClick={() => void loadHistoryLogs()}
+              onClick={() => void loadHistoryLogs({ manual: true })}
             >
               <RefreshCw size={13} className={logsLoading ? 'kk-spin' : undefined} aria-hidden="true" />
             </button>

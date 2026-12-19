@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
+	"github.com/Agonie0v0/kurakeep/internal/netguard"
 )
 
 // DefaultUserAgent is used when Options.UserAgent is empty.
@@ -245,7 +246,19 @@ func NewBase(name, defaultRoot string, opts Options) *Base {
 		root = strings.TrimRight(defaultRoot, "/")
 	}
 	if opts.HTTP == nil {
-		opts.HTTP = &http.Client{Timeout: 20 * time.Second}
+		var tr *http.Transport
+		if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
+			tr = dt.Clone()
+		} else {
+			tr = &http.Transport{}
+		}
+		tr.Proxy = nil
+		tr.DialContext = netguard.DialNoCloudMetadataContext
+		opts.HTTP = &http.Client{
+			Timeout:       20 * time.Second,
+			Transport:     tr,
+			CheckRedirect: netguard.CheckNoCloudMetadataRedirect(5),
+		}
 	}
 	if opts.MaxBytes <= 0 {
 		opts.MaxBytes = DefaultMaxBytes

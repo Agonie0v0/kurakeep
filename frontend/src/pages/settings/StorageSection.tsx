@@ -88,6 +88,7 @@ export function hasOrganizingFolders(config: PublicAppConfig): boolean {
 
 export interface StorageSectionProps {
   config: PublicAppConfig;
+  baselineBackend?: BackendType;
   cd2TokenInput: string;
   cookies115Input: string;
   onChange: (next: PublicAppConfig) => void;
@@ -101,6 +102,7 @@ export interface StorageSectionProps {
 
 export function StorageSection({
   config,
+  baselineBackend,
   cd2TokenInput,
   cookies115Input,
   onChange,
@@ -277,7 +279,12 @@ export function StorageSection({
                   <Button
                     size="sm"
                     data-testid="p115-qr-login-btn"
-                    onClick={() => setQrModalOpen(true)}
+                    onClick={() => {
+                      if (cookies115Input === CLEAR_SECRET_SENTINEL) {
+                        onCookies115Change('');
+                      }
+                      setQrModalOpen(true);
+                    }}
                   >
                     <QrCode size={14} aria-hidden="true" />
                     扫码登录获取 Cookie
@@ -312,7 +319,7 @@ export function StorageSection({
 
       <P115QRLoginModal
         open={qrModalOpen}
-        currentBackend={config.backend}
+        currentBackend={baselineBackend ?? config.backend}
         onClose={() => setQrModalOpen(false)}
         onConfirmed={async (switchedBackend) => {
           onCookies115Change('');

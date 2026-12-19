@@ -1658,20 +1658,12 @@ func (s *Server) handleEmbyWebhook(w http.ResponseWriter, r *http.Request) {
 
 	providedToken := extractWebhookToken(r)
 	expectedSecret := strings.TrimSpace(cfg.OpenAPI.WebhookSecret)
-	embyKey := strings.TrimSpace(cfg.Emby.APIKey)
-	switch {
-	case expectedSecret != "":
-		if providedToken == "" || !constantTimeTokenEqual(providedToken, expectedSecret) {
-			writeError(w, http.StatusUnauthorized, "Webhook 密钥验证失败")
-			return
-		}
-	case embyKey != "":
-		if providedToken == "" || !constantTimeTokenEqual(providedToken, embyKey) {
-			writeError(w, http.StatusUnauthorized, "Webhook Token 验证失败")
-			return
-		}
-	default:
+	if expectedSecret == "" {
 		writeError(w, http.StatusUnauthorized, "Webhook 未配置验证密钥")
+		return
+	}
+	if providedToken == "" || !constantTimeTokenEqual(providedToken, expectedSecret) {
+		writeError(w, http.StatusUnauthorized, "Webhook 密钥验证失败")
 		return
 	}
 

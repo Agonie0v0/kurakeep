@@ -33,13 +33,10 @@ export function DirPickerDialog({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const reqSeqRef = useRef(0);
-  const pendingRef = useRef(false);
   const rootRef = backend === '115' ? '0' : '/';
 
   const loadDir = useCallback(
     async (ref: string, stackUpdater?: (prev: string[]) => string[]) => {
-      if (pendingRef.current) return;
-      pendingRef.current = true;
       const seq = ++reqSeqRef.current;
       setLoading(true);
       setError('');
@@ -60,7 +57,6 @@ export function DirPickerDialog({
         setItems(null);
       } finally {
         if (seq === reqSeqRef.current) {
-          pendingRef.current = false;
           setLoading(false);
         }
       }
@@ -76,12 +72,11 @@ export function DirPickerDialog({
     setItems(null);
     setHistoryStack([]);
     setError('');
-    setLoading(false);
+    void loadDir(startRef);
     return () => {
       reqSeqRef.current += 1;
-      pendingRef.current = false;
     };
-  }, [open, initialRef, rootRef]);
+  }, [open, initialRef, rootRef, loadDir]);
 
   const isAtRoot = !currentRef || currentRef === '/' || currentRef === '0';
   const canGoUp = historyStack.length > 0 || !isAtRoot;
@@ -118,6 +113,9 @@ export function DirPickerDialog({
     const target = manualInput.trim() || rootRef;
     void loadDir(target, target === currentRef ? undefined : () => []);
   };
+
+  const trimmedInput = manualInput.trim();
+  const hasUnloadedInput = !loading && trimmedInput !== currentRef;
 
   return (
     <Modal
@@ -167,9 +165,21 @@ export function DirPickerDialog({
             onClick={handleJump}
             loading={loading}
           >
-            {items && currentRef === manualInput.trim() ? '刷新目录' : '打开目录'}
+            {items && currentRef === trimmedInput ? '刷新目录' : '打开目录'}
           </Button>
         </div>
+
+        {!error && hasUnloadedInput ? (
+          <div
+            className="t-meta u-warn"
+            role="status"
+            data-testid="dir-picker-unloaded-hint"
+          >
+            {trimmedInput
+              ? '路径已修改，请先按 Enter 或点击「打开目录」加载后再选择此目录。'
+              : '请输入目录路径并点击「打开目录」。'}
+          </div>
+        ) : null}
 
         {loading ? (
           <Stack gap="2">
@@ -233,7 +243,10 @@ export function DirPickerDialog({
             <Button
               size="sm"
               variant="primary"
-              disabled={loading || Boolean(error) || !currentRef || currentRef !== manualInput.trim()}
+              disabled={loading || Boolean(error) || !currentRef || hasUnloadedInput}
+              title={
+                hasUnloadedInput ? '请先点击「打开目录」加载已输入的路径' : undefined
+              }
               onClick={() => {
                 onSelect(currentRef);
                 onClose();

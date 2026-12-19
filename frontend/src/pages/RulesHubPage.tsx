@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useToast } from '../components/Toast';
 import { PageHeader, SectionTabs, Segmented } from '../components/ui';
 import { formatNavHash, resolveNavRoute } from '../components/Navigation';
 import type { NavPage, RegisterDirtyGuard, RulesTabId, WordsConfig } from '../types/api';
@@ -11,14 +12,14 @@ import { SandboxTestTab } from './sandbox/SandboxTestTab';
 
 export interface RulesHubPageProps {
   activeTab?: RulesTabId;
-  onTabChange?: (tab: RulesTabId) => void;
+  onTabChange?: (tab: RulesTabId) => boolean | void;
   draftWords?: WordsConfig | null;
   onWordsDraftChange?: (words: WordsConfig | null) => void;
   counts?: {
     learnCount?: number;
   };
   onLearnCountChange?: (count: number) => void;
-  onNavigate?: (page: NavPage, subTab?: string) => void;
+  onNavigate?: (page: NavPage, subTab?: string) => boolean | void;
   initialLearningView?: LearningSubView;
   registerDirtyGuard?: RegisterDirtyGuard;
 }
@@ -36,6 +37,7 @@ export function RulesHubPage({
   initialLearningView,
   registerDirtyGuard,
 }: RulesHubPageProps) {
+  const toast = useToast();
   const [localTab, setLocalTab] = useState<RulesTabId>(activeTab ?? 'sandbox');
   const [localDraftWords, setLocalDraftWords] = useState<WordsConfig | null>(null);
   const [localLearnCount, setLocalLearnCount] = useState<number>(
@@ -44,6 +46,8 @@ export function RulesHubPage({
   const [learningView, setLearningView] = useState<LearningSubView>(
     initialLearningView ?? 'learn',
   );
+  const [javDirty, setJavDirty] = useState(false);
+  const [pendingWordCount, setPendingWordCount] = useState(0);
 
   const currentTab: RulesTabId = activeTab ?? localTab;
   const draftWords =
@@ -51,11 +55,22 @@ export function RulesHubPage({
   const handleWordsDraftChange = onWordsDraftChange ?? setLocalDraftWords;
   const learnCount = counts?.learnCount ?? localLearnCount;
 
+  const javDirtyRef = useRef(false);
+  javDirtyRef.current = currentTab === 'words' && javDirty;
+  const pendingWordCountRef = useRef(0);
+  pendingWordCountRef.current = currentTab === 'words' ? pendingWordCount : 0;
   const hasReplayDraftRef = useRef(false);
   hasReplayDraftRef.current = currentTab === 'replay' && draftWords !== null;
   useEffect(() => {
     return registerDirtyGuard?.('rules:replay', () => hasReplayDraftRef.current);
   }, [registerDirtyGuard]);
+
+  useEffect(() => {
+    if (currentTab !== 'words') {
+      setJavDirty(false);
+      setPendingWordCount(0);
+    }
+  }, [currentTab]);
 
   useEffect(() => {
     if (activeTab) setLocalTab(activeTab);
@@ -66,15 +81,45 @@ export function RulesHubPage({
   }, [initialLearningView]);
 
   const handleTabChange = useCallback(
-    (next: RulesTabId) => {
-      if (onTabChange) {
-        onTabChange(next);
-        return;
+    (next: RulesTabId): boolean => {
+      if (
+        !registerDirtyGuard &&
+        currentTab === 'words' &&
+        next !== 'words' &&
+        javDirtyRef.current
+      ) {
+        const confirmed = window.confirm(
+          '日区命名模板有未保存的更改，离开此标签将丢失这些修改。确定放弃更改并切换？',
+        );
+        if (!confirmed) return false;
       }
-      setLocalTab(next);
-      onNavigate?.('rules', next);
+      const shouldNotifyPending =
+        currentTab === 'words' &&
+        next === 'replay' &&
+        pendingWordCountRef.current > 0;
+      const pendingCount = pendingWordCountRef.current;
+
+      let switched = true;
+      if (onTabChange) {
+        const res = onTabChange(next);
+        switched = res !== false;
+      } else {
+        const res = onNavigate?.('rules', next);
+        if (res === false) {
+          switched = false;
+        } else {
+          setLocalTab(next);
+        }
+      }
+
+      if (switched && shouldNotifyPending) {
+        toast.info(
+          `已将输入框中 ${pendingCount} 个未提交词条纳入回放草稿`,
+        );
+      }
+      return switched;
     },
-    [onNavigate, onTabChange],
+    [currentTab, onNavigate, onTabChange, registerDirtyGuard, toast],
   );
 
   const handleLearningViewChange = useCallback(
@@ -100,27 +145,30 @@ export function RulesHubPage({
   );
 
   const handleInnerNavigate = useCallback(
-    (page: NavPage, subTab?: string) => {
+    (page: NavPage, subTab?: string): boolean => {
       const resolved = resolveNavRoute(page, subTab);
       if (resolved.page === 'rules') {
         const nextTab = (resolved.tab as RulesTabId) ?? 'sandbox';
         if (nextTab === 'learning' && subTab?.toLowerCase() === 'aliases') {
+          if (onNavigate) {
+            const ok = onNavigate('rules', 'aliases') !== false;
+            if (ok) setLearningView('aliases');
+            return ok;
+          }
           setLearningView('aliases');
-          if (onNavigate) {
-            onNavigate('rules', 'aliases');
-            return;
-          }
+          return handleTabChange(nextTab);
         } else if (nextTab === 'learning' && subTab?.toLowerCase() === 'learn') {
-          setLearningView('learn');
           if (onNavigate) {
-            onNavigate('rules', 'learn');
-            return;
+            const ok = onNavigate('rules', 'learn') !== false;
+            if (ok) setLearningView('learn');
+            return ok;
           }
+          setLearningView('learn');
+          return handleTabChange(nextTab);
         }
-        handleTabChange(nextTab);
-        return;
+        return handleTabChange(nextTab);
       }
-      onNavigate?.(page, subTab);
+      return onNavigate?.(page, subTab) !== false;
     },
     [handleTabChange, onNavigate],
   );
@@ -135,7 +183,12 @@ export function RulesHubPage({
         onChange={handleTabChange}
         tabs={[
           { id: 'sandbox', label: '编号测试' },
-          { id: 'words', label: '识别词与命名' },
+          {
+            id: 'words',
+            label: '识别词与命名',
+            dot: javDirty || draftWords !== null || pendingWordCount > 0,
+            dotTone: 'warn',
+          },
           { id: 'learning', label: '别名学习', badge: learnCount },
           { id: 'blacklist', label: '黑名单' },
           { id: 'replay', label: '队列回放' },
@@ -149,6 +202,8 @@ export function RulesHubPage({
           <NamingRulesTab
             draftWords={draftWords}
             onWordsDraftChange={handleWordsDraftChange}
+            onJavDirtyChange={setJavDirty}
+            onPendingWordCountChange={setPendingWordCount}
             onNavigate={handleInnerNavigate}
             registerDirtyGuard={registerDirtyGuard}
           />

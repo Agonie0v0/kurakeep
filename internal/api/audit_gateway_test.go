@@ -305,6 +305,7 @@ func TestExplorer115CapabilitiesUploadCapAndDownloadName(t *testing.T) {
 		_ = mw.Close()
 		req, _ := http.NewRequest(http.MethodPost, targetEnv.httpTS.URL+"/api/explorer/upload", &buf)
 		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("X-Requested-With", "KuraKeep")
 		res, err := targetEnv.client.Do(req)
 		if err != nil {
 			t.Fatalf("upload request error=%v", err)
@@ -397,6 +398,7 @@ func TestOffline115RootFallbackAndTrackedHashesKV(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodPost, env.offlineTS.URL+"/api/offline/tasks", &mp)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("X-Requested-With", "KuraKeep")
 	mpResp, err := env.client.Do(req)
 	if err != nil {
 		t.Fatalf("multipart offline add error=%v", err)
@@ -647,6 +649,28 @@ func TestAuthSessionSecretRotationAndLoginRateLimit(t *testing.T) {
 			t.Fatalf("CSRF case %q got %d, want %d", tc.name, resp.StatusCode, tc.wantStatus)
 		}
 	}
+	// Cookie-authenticated empty-body write without Origin, Sec-Fetch-Site, Content-Type, or X-Requested-With MUST be rejected.
+	bareWriteReq, _ := http.NewRequest(http.MethodPost, env.httpTS.URL+"/api/words/reset", nil)
+	bareWriteResp, err := env.client.Do(bareWriteReq)
+	if err != nil {
+		t.Fatalf("bare write request err=%v", err)
+	}
+	bareWriteResp.Body.Close()
+	if bareWriteResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cookie-authenticated bare write without X-Requested-With got %d, want 403", bareWriteResp.StatusCode)
+	}
+	// Adding X-Requested-With allows cookie-authenticated empty-body write.
+	xhrWriteReq, _ := http.NewRequest(http.MethodPost, env.httpTS.URL+"/api/words/reset", nil)
+	xhrWriteReq.Header.Set("X-Requested-With", "KuraKeep")
+	xhrWriteResp, err := env.client.Do(xhrWriteReq)
+	if err != nil {
+		t.Fatalf("xhr write request err=%v", err)
+	}
+	xhrWriteResp.Body.Close()
+	if xhrWriteResp.StatusCode != http.StatusOK {
+		t.Fatalf("cookie-authenticated bare write with X-Requested-With got %d, want 200", xhrWriteResp.StatusCode)
+	}
+
 	// Same-origin Origin + Sec-Fetch-Site=same-origin + JSON succeeds.
 	sameOriginReq, _ := http.NewRequest(http.MethodPost, env.httpTS.URL+"/api/words/reset", nil)
 	sameOriginReq.Header.Set("Origin", env.httpTS.URL)

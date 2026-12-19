@@ -77,9 +77,12 @@ type inboxCacheEntry struct {
 	items       []InboxEntry
 }
 
+const maxInboxChildrenCacheEntries = 256
+
 type inboxChildrenCacheEntry struct {
 	ref   string
 	items []InboxChildItem
+	seq   uint64
 }
 
 // InboxChildItem describes one immediate child inside an inbox folder.
@@ -143,11 +146,12 @@ type inboxRouteSpec struct {
 
 func inboxCacheSignature(cfg config.AppConfig) string {
 	type catSig struct {
-		ID         string `json:"id"`
-		InboxDir   string `json:"inbox_dir"`
-		LibraryDir string `json:"library_dir"`
-		Pipeline   string `json:"pipeline"`
-		Scraper    string `json:"scraper"`
+		ID         string                   `json:"id"`
+		InboxDir   string                   `json:"inbox_dir"`
+		LibraryDir string                   `json:"library_dir"`
+		Pipeline   string                   `json:"pipeline"`
+		Scraper    string                   `json:"scraper"`
+		MatchRules config.CategoryMatchRule `json:"match_rules"`
 	}
 	enabled := cfg.EnabledCategories()
 	cats := make([]catSig, 0, len(enabled))
@@ -158,32 +162,95 @@ func inboxCacheSignature(cfg config.AppConfig) string {
 			LibraryDir: strings.TrimSpace(c.LibraryDir),
 			Pipeline:   strings.TrimSpace(c.Pipeline),
 			Scraper:    strings.TrimSpace(c.Scraper),
+			MatchRules: c.MatchRules,
 		})
 	}
 	snap := struct {
-		Backend      string               `json:"backend"`
-		Cd2Address   string               `json:"cd2_address"`
-		Cd2Token     string               `json:"cd2_token"`
-		Cookies115   string               `json:"cookies_115"`
-		LocalRoot    string               `json:"local_root"`
-		MixedInbox   string               `json:"mixed_inbox"`
-		ArticleInbox string               `json:"article_inbox"`
-		ArticleRules []config.ArticleRule `json:"article_rules,omitempty"`
-		Categories   []catSig             `json:"categories,omitempty"`
+		Backend                 string               `json:"backend"`
+		Cd2Address              string               `json:"cd2_address"`
+		Cd2Token                string               `json:"cd2_token"`
+		Cookies115              string               `json:"cookies_115"`
+		LocalRoot               string               `json:"local_root"`
+		MixedInbox              string               `json:"mixed_inbox"`
+		ArticleInbox            string               `json:"article_inbox"`
+		ArticleRules            []config.ArticleRule `json:"article_rules,omitempty"`
+		Categories              []catSig             `json:"categories,omitempty"`
+		Words                   config.WordsConfig   `json:"words"`
+		JavMaxTitleLen          int                  `json:"jav_max_title_len"`
+		JavKeepChineseSuffix    bool                 `json:"jav_keep_chinese_suffix"`
+		JavKeepUncensoredSuffix bool                 `json:"jav_keep_uncensored_suffix"`
+		EngineMinVideoMB        int                  `json:"engine_min_video_mb"`
 	}{
-		Backend:      strings.TrimSpace(cfg.Backend),
-		Cd2Address:   strings.TrimSpace(cfg.Cd2Address),
-		Cd2Token:     strings.TrimSpace(cfg.Cd2Token),
-		Cookies115:   strings.TrimSpace(cfg.Cookies115),
-		LocalRoot:    strings.TrimSpace(cfg.LocalRoot),
-		MixedInbox:   strings.TrimSpace(cfg.MixedInbox),
-		ArticleInbox: strings.TrimSpace(cfg.Article.Inbox),
-		ArticleRules: cfg.Article.Rules,
-		Categories:   cats,
+		Backend:                 strings.TrimSpace(cfg.Backend),
+		Cd2Address:              strings.TrimSpace(cfg.Cd2Address),
+		Cd2Token:                strings.TrimSpace(cfg.Cd2Token),
+		Cookies115:              strings.TrimSpace(cfg.Cookies115),
+		LocalRoot:               strings.TrimSpace(cfg.LocalRoot),
+		MixedInbox:              strings.TrimSpace(cfg.MixedInbox),
+		ArticleInbox:            strings.TrimSpace(cfg.Article.Inbox),
+		ArticleRules:            cfg.Article.Rules,
+		Categories:              cats,
+		Words:                   cfg.Words,
+		JavMaxTitleLen:          cfg.Jav.MaxTitleLen,
+		JavKeepChineseSuffix:    cfg.Jav.KeepChineseSuffix,
+		JavKeepUncensoredSuffix: cfg.Jav.KeepUncensoredSuffix,
+		EngineMinVideoMB:        cfg.Engine.MinVideoMB,
 	}
 	raw, _ := json.Marshal(snap)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
+}
+
+// InvalidateInboxCache clears all cached inbox listings and children snapshots and bumps
+// the mutation sequence so in-flight scans cannot write back stale snapshots.
+func (e *Engine) InvalidateInboxCache() {
+	if e == nil {
+		return
+	}
+	e.inboxCacheMu.Lock()
+	e.inboxMutationSeq++
+	e.inboxCache = make(map[string]*inboxCacheEntry)
+	e.inboxChildrenCache = make(map[string]*inboxChildrenCacheEntry)
+	e.inboxCacheMu.Unlock()
+}
+
+func (e *Engine) currentInboxMutationSeq() uint64 {
+	if e == nil {
+		return 0
+	}
+	e.inboxCacheMu.RLock()
+	seq := e.inboxMutationSeq
+	e.inboxCacheMu.RUnlock()
+	return seq
+}
+
+func (e *Engine) putInboxChildrenCacheLocked(key string, entry *inboxChildrenCacheEntry) {
+	if e.inboxChildrenCache == nil {
+		e.inboxChildrenCache = make(map[string]*inboxChildrenCacheEntry)
+	}
+	if _, exists := e.inboxChildrenCache[key]; !exists {
+		for len(e.inboxChildrenCache) >= maxInboxChildrenCacheEntries {
+			var oldestKey string
+			var oldestSeq uint64
+			first := true
+			for k, v := range e.inboxChildrenCache {
+				var s uint64
+				if v != nil {
+					s = v.seq
+				}
+				if first || s < oldestSeq {
+					first = false
+					oldestKey = k
+					oldestSeq = s
+				}
+			}
+			if first {
+				break
+			}
+			delete(e.inboxChildrenCache, oldestKey)
+		}
+	}
+	e.inboxChildrenCache[key] = entry
 }
 
 func (e *Engine) ensureInboxCacheSigLocked(sig string) {
@@ -240,7 +307,7 @@ func (e *Engine) readInboxCache(sig, cacheKey string) (*inboxCacheEntry, bool) {
 	return nil, false
 }
 
-func (e *Engine) writeInboxCache(sig, cacheKey string, backend string, refreshedAt int64, inboxes []InboxInfo, items []InboxEntry, clearChildren bool) {
+func (e *Engine) writeInboxCache(sig, cacheKey string, expectedSeq uint64, backend string, refreshedAt int64, inboxes []InboxInfo, items []InboxEntry, clearChildren bool) {
 	cleanItems := make([]InboxEntry, len(items))
 	for i, it := range items {
 		it.ReviewID = 0
@@ -250,12 +317,17 @@ func (e *Engine) writeInboxCache(sig, cacheKey string, backend string, refreshed
 	}
 	e.inboxCacheMu.Lock()
 	defer e.inboxCacheMu.Unlock()
+	if e.inboxMutationSeq != expectedSeq {
+		return
+	}
 	e.ensureInboxCacheSigLocked(sig)
 	if clearChildren {
 		e.inboxChildrenCache = make(map[string]*inboxChildrenCacheEntry)
 	}
 	if cacheKey == "all" {
 		e.inboxCache = make(map[string]*inboxCacheEntry)
+	} else if clearChildren {
+		delete(e.inboxCache, "all")
 	}
 	e.inboxCache[cacheKey] = &inboxCacheEntry{
 		backend:     backend,
@@ -286,6 +358,7 @@ func (e *Engine) pruneInboxCache(cfg config.AppConfig, sourceIDs ...string) {
 	}
 	e.inboxCacheMu.Lock()
 	defer e.inboxCacheMu.Unlock()
+	e.inboxMutationSeq++
 	for _, ent := range e.inboxCache {
 		if ent == nil || len(ent.items) == 0 {
 			continue
@@ -436,10 +509,11 @@ func (e *Engine) ListInboxEntriesWithOptions(ctx context.Context, routeFilter st
 		}
 	}
 
+	startSeq := e.currentInboxMutationSeq()
 	routes := configuredInboxRoutes(cfg, normalizedFilter)
 	includeArticle := cfg.Article.Inbox != "" && (normalizedFilter == "" || normalizedFilter == "all" || normalizedFilter == "mixed")
 	if len(routes) == 0 && !includeArticle {
-		e.writeInboxCache(sig, cacheKey, effectiveBackendName(cfg, nil), nowUnix, resp.Inboxes, resp.Items, opts.ForceRefresh)
+		e.writeInboxCache(sig, cacheKey, startSeq, effectiveBackendName(cfg, nil), nowUnix, resp.Inboxes, resp.Items, opts.ForceRefresh)
 		return resp, nil
 	}
 
@@ -455,7 +529,7 @@ func (e *Engine) ListInboxEntriesWithOptions(ctx context.Context, routeFilter st
 	defer closeIfCloser(client)
 
 	backend := effectiveBackendName(cfg, client)
-	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
+	isCD2 := isPathBasedBackend(client.BackendName())
 	reserved, nonMixedReserved := e.resolveReservedDirsWithNonMixed(ctx, client, cfg)
 	if includeArticle {
 		articleRoutes, err := articleInboxRoutes(ctx, client, cfg, reserved)
@@ -560,7 +634,7 @@ func (e *Engine) ListInboxEntriesWithOptions(ctx context.Context, routeFilter st
 	})
 
 	attachReviewsAndSettling(cfg, backend, nowUnix, reviews, resp.Items)
-	e.writeInboxCache(sig, cacheKey, backend, nowUnix, resp.Inboxes, resp.Items, opts.ForceRefresh)
+	e.writeInboxCache(sig, cacheKey, startSeq, backend, nowUnix, resp.Inboxes, resp.Items, opts.ForceRefresh)
 
 	return resp, nil
 }
@@ -608,6 +682,7 @@ func (e *Engine) ListInboxChildrenWithOptions(ctx context.Context, ref string, o
 		}
 	}
 
+	startSeq := e.currentInboxMutationSeq()
 	client, err := e.storageFactory(cfg)
 	if err != nil {
 		return nil, err
@@ -647,11 +722,14 @@ func (e *Engine) ListInboxChildrenWithOptions(ctx context.Context, ref string, o
 	})
 
 	e.inboxCacheMu.Lock()
-	e.ensureInboxCacheSigLocked(sig)
-	cachedEntry := &inboxChildrenCacheEntry{ref: resolved, items: slices.Clone(items)}
-	e.inboxChildrenCache[trimmed] = cachedEntry
-	if resolved != trimmed {
-		e.inboxChildrenCache[resolved] = cachedEntry
+	if e.inboxMutationSeq == startSeq {
+		e.ensureInboxCacheSigLocked(sig)
+		e.inboxChildrenSeq++
+		cachedEntry := &inboxChildrenCacheEntry{ref: resolved, items: slices.Clone(items), seq: e.inboxChildrenSeq}
+		e.putInboxChildrenCacheLocked(trimmed, cachedEntry)
+		if resolved != trimmed {
+			e.putInboxChildrenCacheLocked(resolved, cachedEntry)
+		}
 	}
 	e.inboxCacheMu.Unlock()
 
@@ -696,7 +774,7 @@ func (e *Engine) PrepareInboxItems(ctx context.Context, targets []InboxTargetIte
 			return formatScraperInitError(err)
 		}
 		advisor := ai.NewAdvisorFromConfig(cfg.Ai)
-		isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
+		isCD2 := isPathBasedBackend(client.BackendName())
 		resolved, reserved, err := e.prepareInboxTargets(ctx, client, cfg, targets)
 		if err != nil {
 			return err
@@ -807,7 +885,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 	}
 	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
 	backend := effectiveBackendName(cfg, client)
-	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
+	isCD2 := isPathBasedBackend(client.BackendName())
 	tgPromptsSent := 0
 	hitRisk := false
 
@@ -859,7 +937,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, dbErr))
 			continue
 		}
-		wasPending := existing != nil && strings.EqualFold(strings.TrimSpace(existing.Status), "pending")
+		wasPending := existing != nil && db.IsNonTerminalReviewStatus(existing.Status)
 
 		var (
 			hist    *db.HistoryItem
@@ -1376,7 +1454,7 @@ func (e *Engine) planTargetReview(
 		minBytes := int64(max(0, cfg.Engine.MinVideoMB)) * 1024 * 1024
 		filtered := plan.Junk[:0]
 		for _, jf := range plan.Junk {
-			if jf.IsDir || isAlwaysProtectedFile(jf.Name) || (cleaner.IsVideo(jf.Name) && jf.Size >= minBytes) {
+			if jf.IsDir || (!plan.isSupersededSub(jf.ID) && isAlwaysProtectedFile(jf.Name)) || (cleaner.IsVideo(jf.Name) && jf.Size >= minBytes) {
 				plan.ProtectedFiles = append(plan.ProtectedFiles, jf)
 				continue
 			}
@@ -1532,7 +1610,7 @@ func normalizeSourceID(backend, id string) string {
 	if trimmed == "" {
 		return ""
 	}
-	if !strings.EqualFold(strings.TrimSpace(backend), config.BackendCD2) {
+	if !isPathBasedBackend(backend) {
 		return trimmed
 	}
 	s := strings.ReplaceAll(trimmed, `\`, "/")
@@ -1552,7 +1630,7 @@ func resolveEffectiveRoute(cfg config.AppConfig, backend, sourceID, fallbackRout
 	if normID == "" {
 		return fallback
 	}
-	isCD2 := strings.EqualFold(strings.TrimSpace(backend), config.BackendCD2)
+	isCD2 := isPathBasedBackend(backend)
 
 	bestID := ""
 	bestLen := -1
@@ -1611,7 +1689,7 @@ func resolveTargetEffectiveRoute(ctx context.Context, client storage.Client, cfg
 		if refRoute := resolveEffectiveRoute(cfg, backend, trimmedRef, "mixed"); refRoute != "mixed" {
 			return refRoute
 		}
-		if client != nil && !strings.EqualFold(client.BackendName(), config.BackendCD2) {
+		if client != nil && !isPathBasedBackend(client.BackendName()) {
 			if refID, err := client.ResolveDir(ctx, trimmedRef); err == nil && strings.TrimSpace(refID) != "" {
 				for _, cat := range cfg.EnabledCategories() {
 					if strings.TrimSpace(cat.InboxDir) == "" {
@@ -1674,7 +1752,7 @@ func effectiveReviewMediaType(item *db.ReviewItem) string {
 }
 
 func isPreparedPendingReview(item *db.ReviewItem) bool {
-	if item == nil || !strings.EqualFold(item.Status, "pending") {
+	if item == nil || !db.IsNonTerminalReviewStatus(item.Status) {
 		return false
 	}
 	scraped := strings.TrimSpace(item.ScrapedJSON)

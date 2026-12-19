@@ -477,7 +477,7 @@ func TestDisabledAndFlagsPassthrough(t *testing.T) {
 
 func TestChinesePassthrough(t *testing.T) {
 	var calls int32
-	srv := openaiServer(t, &calls, func(sys, user string) string { return "译:" + user })
+	srv := openaiServer(t, &calls, func(sys, user string) string { return "这是日语汉字标题" })
 	defer srv.Close()
 	tr := newOpenAI(srv, nil)
 	for _, s := range []string{"这是一个中文标题 ABC-123", "纯中文简介。"} {
@@ -489,8 +489,114 @@ func TestChinesePassthrough(t *testing.T) {
 		t.Errorf("calls=%d", calls)
 	}
 	// 含假名的日文需要翻译
-	if got, err := tr.TranslateTitle(bg, "これは日本語の漢字タイトル", nil); err != nil || got == "これは日本語の漢字タイトル" {
+	if got, err := tr.TranslateTitle(bg, "これは日本語の漢字タイトル", nil); err != nil || got != "这是日语汉字标题" {
 		t.Errorf("japanese should be translated: %q %v", got, err)
+	}
+}
+
+func TestValidateOutputAndProductionRejection(t *testing.T) {
+	if err := ValidateOutput("zh-CN", "新人女優デビュー作品", "新人女优出道作品"); err != nil {
+		t.Fatalf("valid Chinese output rejected: %v", err)
+	}
+	if err := ValidateOutput("zh-CN", "新人女優デビュー作品", "「新人女優デビュー作品」についてのご質問ですが、何をお知りになりたいでしょうか？"); err == nil || !strings.Contains(err.Error(), "日文假名") {
+		t.Fatalf("expected Japanese kana residual error, got %v", err)
+	}
+	if err := ValidateOutput("zh-CN", "新人女優デビュー作品", strings.Repeat("这是一个无关的冗长解释说明段落。", 8)); err == nil || !strings.Contains(err.Error(), "异常冗长") {
+		t.Fatalf("expected verbosity error, got %v", err)
+	}
+	// Translating to Japanese must NOT reject kana.
+	if err := ValidateOutput("ja", "New Actress Debut", "新人女優デビュー作品"); err != nil {
+		t.Fatalf("ja target should allow kana: %v", err)
+	}
+
+	var calls int32
+	var reply string
+	srv := openaiServer(t, &calls, func(sys, user string) string { return reply })
+	defer srv.Close()
+
+	tr := newOpenAI(srv, func(o *Options) {
+		o.TargetLang = "zh-CN"
+		o.PreserveActors = true
+	})
+
+	// 1. Japanese conversational reply is rejected in TranslateTitle and NOT cached.
+	reply = "「新人女優デビュー作品」についてのご質問ですが、具体的に何をお知りになりたいでしょうか？"
+	if _, err := tr.TranslateTitle(bg, "新人女優デビュー作品", nil); err == nil || !strings.Contains(err.Error(), "日文假名") {
+		t.Fatalf("TranslateTitle should reject kana reply, got err=%v", err)
+	}
+	// 2. Verbose babbling is rejected in TranslateSummary.
+	reply = strings.Repeat("这是一个完全跑题且异常冗长的回复段落。", 8)
+	if _, err := tr.TranslateSummary(bg, "新人女優デビュー作品", nil); err == nil || !strings.Contains(err.Error(), "异常冗长") {
+		t.Fatalf("TranslateSummary should reject verbose reply, got err=%v", err)
+	}
+	// 3. Subsequent valid translation succeeds (proving rejected output was not cached).
+	reply = "新人女优出道作品"
+	if got, err := tr.TranslateTitle(bg, "新人女優デビュー作品", nil); err != nil || got != "新人女优出道作品" {
+		t.Fatalf("valid TranslateTitle after rejection failed: got=%q err=%v", got, err)
+	}
+	// 4. Preserved katakana actor name (明日花キララ -> 3 kana) must NOT trigger false positive.
+	reply = "⟦A1⟧ 出道特别篇"
+	if got, err := tr.TranslateTitle(bg, "明日花キララ デビュー特別編", []string{"明日花キララ"}); err != nil || got != "明日花キララ 出道特别篇" {
+		t.Fatalf("preserved katakana actor wrongly rejected: got=%q err=%v", got, err)
+	}
+
+	// 5. Katakana proper nouns inside real Chinese translations (hiragana < 3, Han > 0, katakana < 8, ratio <= 25%) MUST pass.
+	katakanaProperNounCases := []struct {
+		orig string
+		out  string
+	}{
+		{"新人女優マリアのデビュー作品紹介", "人气新人女优マリア最新出道精选合集简介"},
+		{"アリス主演の学園純愛ストーリー", "人气女优アリス主演的校园纯爱故事完整收录版本"},
+		{"エスワン最新特別企画のご案内", "由知名片商エスワン打造的全新特别企划完整介绍"},
+		// Exact 25% boundary: 4 katakana / 16 letters (12 Han + 4 Katakana).
+		{"エスワン新作紹介文", "知名片商エスワン全新力作正式上线"},
+	}
+	for _, tc := range katakanaProperNounCases {
+		if err := ValidateOutput("zh-CN", tc.orig, tc.out); err != nil {
+			t.Fatalf("valid Chinese output with katakana proper noun %q rejected: %v", tc.out, err)
+		}
+		reply = tc.out
+		if got, err := tr.TranslateSummary(bg, tc.orig, nil); err != nil || got != tc.out {
+			t.Fatalf("TranslateSummary wrongly rejected %q: got=%q err=%v", tc.out, got, err)
+		}
+	}
+
+	// 6. Reject when hiragana >= 3, no Chinese Han, katakana >= 8, or katakana ratio > 25%.
+	rejectCases := []struct {
+		name string
+		orig string
+		out  string
+	}{
+		{
+			name: "hiragana_ge_3_in_long_chinese",
+			orig: "新人女優デビュー作品",
+			out:  "这是一段很长的中文剧情简介说明文字但是混入了これは三个平假名",
+		},
+		{
+			name: "no_han_katakana",
+			orig: "新人女優マリア",
+			out:  "Hello world マリア",
+		},
+		{
+			name: "katakana_ge_8_even_in_long_chinese",
+			orig: "エスワン新人マリアとアリス特別企画",
+			out:  "这是一段非常非常长的中文剧情简介用来介绍本次特别企划的所有亮点细节包含マリア和アリス以及エスワン等全部精彩内容完整收录",
+		},
+		{
+			name: "katakana_ratio_gt_25_pct",
+			orig: "新人女優デビュー作品",
+			out:  "新人女優デビュー作品",
+		},
+		{
+			name: "just_over_25_pct_boundary",
+			orig: "エスワン新作紹介",
+			out:  "知名片商エスワン全新力作上线上", // 4 katakana / 15 letters = 26.7%
+		},
+	}
+	for _, tc := range rejectCases {
+		if err := ValidateOutput("zh-CN", tc.orig, tc.out); err == nil || !strings.Contains(err.Error(), "日文假名") {
+			t.Fatalf("case %s (%q): expected kana rejection, got err=%v", tc.name, tc.out, err)
+		}
 	}
 }
 

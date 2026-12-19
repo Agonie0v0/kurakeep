@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
+	"github.com/Agonie0v0/kurakeep/internal/netguard"
 	"github.com/Agonie0v0/kurakeep/internal/scraper/plugins"
 	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
 	"github.com/Agonie0v0/kurakeep/internal/scraper/ratelimit"
@@ -58,7 +59,7 @@ type Engine struct {
 	mu       sync.Mutex
 	states   map[string]*pstate
 	injected map[string]*pstate
-	trs      map[string]*http.Transport
+	trs      map[string]http.RoundTripper
 }
 
 type pstate struct {
@@ -80,7 +81,7 @@ func New(cfg Config) (*Engine, error) {
 			return nil, fmt.Errorf("provider %s: %w", name, err)
 		}
 	}
-	return &Engine{cfg: cfg, states: map[string]*pstate{}, injected: map[string]*pstate{}, trs: map[string]*http.Transport{}}, nil
+	return &Engine{cfg: cfg, states: map[string]*pstate{}, injected: map[string]*pstate{}, trs: map[string]http.RoundTripper{}}, nil
 }
 
 // Register injects a ready-made provider (tests, embedders). It takes part in routing like a plugin.
@@ -102,7 +103,7 @@ func (e *Engine) CloseIdleConnections() {
 		return
 	}
 	e.mu.Lock()
-	trs := make([]*http.Transport, 0, len(e.trs))
+	trs := make([]http.RoundTripper, 0, len(e.trs))
 	for _, tr := range e.trs {
 		if tr != nil {
 			trs = append(trs, tr)
@@ -122,7 +123,9 @@ func (e *Engine) CloseIdleConnections() {
 	e.mu.Unlock()
 
 	for _, tr := range trs {
-		tr.CloseIdleConnections()
+		if ci, ok := tr.(interface{ CloseIdleConnections() }); ok {
+			ci.CloseIdleConnections()
+		}
 	}
 	if e.cfg.HTTPClient != nil {
 		e.cfg.HTTPClient.CloseIdleConnections()
@@ -186,7 +189,7 @@ func (e *Engine) timeoutFor(name string) time.Duration {
 	return time.Duration(t) * time.Second
 }
 
-func (e *Engine) transportFor(proxy string) (*http.Transport, error) {
+func (e *Engine) transportFor(proxy string) (http.RoundTripper, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if t, ok := e.trs[proxy]; ok {
@@ -212,7 +215,11 @@ func (e *Engine) optionsFor(name string) (providers.Options, error) {
 		if err != nil {
 			return providers.Options{}, err
 		}
-		client = &http.Client{Transport: tr, Timeout: timeout}
+		client = &http.Client{
+			Transport:     tr,
+			Timeout:       timeout,
+			CheckRedirect: netguard.CheckNoCloudMetadataRedirect(5),
+		}
 	}
 	conc := e.cfg.MaxConcurrency
 	if s.MaxConcurrency > 0 {

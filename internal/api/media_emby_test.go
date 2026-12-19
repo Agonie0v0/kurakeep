@@ -38,6 +38,10 @@ func doTestRequest(t *testing.T, client *http.Client, method, fullURL string, bo
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		req.Header.Set("X-Requested-With", "KuraKeep")
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("%s %s error = %v", method, fullURL, err)

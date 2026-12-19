@@ -864,7 +864,15 @@ func TestV2ReviewURLScrapeFieldLockAndLegacyCompat(t *testing.T) {
 				return []metadata.SearchCandidate{{ID: "db-1", Number: "SSIS-001", Provider: "JAVDB", Title: "JAVDB Candidate Title", Score: 8.5}}, nil
 			},
 			movie: func(context.Context, string) (*metadata.Movie, error) {
-				return &metadata.Movie{ID: "db-1", Number: "SSIS-001", Provider: "JAVDB", Title: "JAVDB Candidate Title", Actors: []string{"三上悠亚"}}, nil
+				return &metadata.Movie{
+					ID:              "db-1",
+					Number:          "SSIS-001",
+					Provider:        "JAVDB",
+					Title:           "JAVDB Candidate Title",
+					OriginalTitle:   "日本語オリジナルタイトル",
+					TranslatedTitle: "旧机翻标题",
+					Actors:          []string{"三上悠亚"},
+				}, nil
 			},
 		})
 		return sc, nil
@@ -923,8 +931,180 @@ func TestV2ReviewURLScrapeFieldLockAndLegacyCompat(t *testing.T) {
 		t.Fatalf("RescrapeReviewItemDetailed(LockedFields) error = %v", err)
 	}
 	mv, _ := unmarshalScrapedPayload(afterLock.ScrapedJSON)
-	if mv == nil || mv.Title != "URL Scraped Title" || !slices.Contains(mv.Actors, "三上悠亚") {
+	if mv == nil || mv.Title != "URL Scraped Title" || !slices.Contains(mv.Actors, "三上悠亚") || !slices.Equal(mv.LockedFields, []string{"title"}) {
 		t.Fatalf("expected locked title preserved & actors updated, got %+v", mv)
+	}
+
+	// 2b. Omitting LockedFields (nil) inherits existing locks -> title stays locked.
+	afterNilLocks, err := eng.RescrapeReviewItemDetailed(context.Background(), loaded.ID, ReviewRescrapeOptions{
+		Number:       "SSIS-001",
+		MediaType:    "jav",
+		Provider:     "JAVDB",
+		MovieID:      "db-1",
+		LockedFields: nil,
+	})
+	if err != nil {
+		t.Fatalf("RescrapeReviewItemDetailed(nil LockedFields) error = %v", err)
+	}
+	mvNil, _ := unmarshalScrapedPayload(afterNilLocks.ScrapedJSON)
+	if mvNil == nil || mvNil.Title != "URL Scraped Title" || !slices.Equal(mvNil.LockedFields, []string{"title"}) {
+		t.Fatalf("omitted LockedFields should inherit existing lock, got %+v", mvNil)
+	}
+
+	// 2c. Explicit empty slice LockedFields: []string{} unlocks ALL fields -> JAVDB title overwrites and LockedFields is cleared.
+	afterUnlockAll, err := eng.RescrapeReviewItemDetailed(context.Background(), loaded.ID, ReviewRescrapeOptions{
+		Number:       "SSIS-001",
+		MediaType:    "jav",
+		Provider:     "JAVDB",
+		MovieID:      "db-1",
+		LockedFields: []string{},
+	})
+	if err != nil {
+		t.Fatalf("RescrapeReviewItemDetailed(unlock all) error = %v", err)
+	}
+	mvUnlocked, _ := unmarshalScrapedPayload(afterUnlockAll.ScrapedJSON)
+	if mvUnlocked == nil || mvUnlocked.Title != "旧机翻标题" || mvUnlocked.TranslatedTitle != "旧机翻标题" || len(mvUnlocked.LockedFields) != 0 {
+		t.Fatalf("explicit empty LockedFields must unlock all fields and clear LockedFields, got %+v", mvUnlocked)
+	}
+	if afterUnlockAll.PreviewTargetDir != "/media/jav/三上悠亚/SSIS-001 旧机翻标题" {
+		t.Fatalf("unexpected unlocked preview target dir: %q", afterUnlockAll.PreviewTargetDir)
+	}
+
+	// 2d. JAV manual title is preserved in ManualTitle, Movie.Title, and PreviewTargetDir without breaking empty-title scraping.
+	afterManualTitle, err := eng.RescrapeReviewItemDetailed(context.Background(), loaded.ID, ReviewRescrapeOptions{
+		Number:      "SSIS-001",
+		MediaType:   "jav",
+		Provider:    "JAVDB",
+		MovieID:     "db-1",
+		ManualTitle: "人工修订日区标题",
+	})
+	if err != nil {
+		t.Fatalf("RescrapeReviewItemDetailed(JAV ManualTitle) error = %v", err)
+	}
+	if afterManualTitle.ManualTitle != "人工修订日区标题" {
+		t.Fatalf("JAV ManualTitle = %q, want 人工修订日区标题", afterManualTitle.ManualTitle)
+	}
+	if afterManualTitle.PreviewTargetDir != "/media/jav/三上悠亚/SSIS-001 人工修订日区标题" {
+		t.Fatalf("JAV ManualTitle PreviewTargetDir = %q", afterManualTitle.PreviewTargetDir)
+	}
+	mvManual, _ := unmarshalScrapedPayload(afterManualTitle.ScrapedJSON)
+	if mvManual == nil || mvManual.Title != "人工修订日区标题" || mvManual.TranslatedTitle != "" || mvManual.OriginalTitle != "日本語オリジナルタイトル" {
+		t.Fatalf("JAV ManualTitle must set Title, clear stale TranslatedTitle, and preserve OriginalTitle: %+v", mvManual)
+	}
+
+	// 2e. Clearing ManualTitle (empty) restores normal scraped title and TranslatedTitle.
+	afterClearManual, err := eng.RescrapeReviewItemDetailed(context.Background(), loaded.ID, ReviewRescrapeOptions{
+		Number:      "SSIS-001",
+		MediaType:   "jav",
+		Provider:    "JAVDB",
+		MovieID:     "db-1",
+		ManualTitle: "",
+	})
+	if err != nil {
+		t.Fatalf("RescrapeReviewItemDetailed(clear JAV ManualTitle) error = %v", err)
+	}
+	if afterClearManual.ManualTitle != "" || afterClearManual.PreviewTargetDir != "/media/jav/三上悠亚/SSIS-001 旧机翻标题" {
+		t.Fatalf("clearing JAV ManualTitle should restore scraped title, got manual=%q dir=%q", afterClearManual.ManualTitle, afterClearManual.PreviewTargetDir)
+	}
+	mvCleared, _ := unmarshalScrapedPayload(afterClearManual.ScrapedJSON)
+	if mvCleared == nil || mvCleared.Title != "旧机翻标题" || mvCleared.TranslatedTitle != "旧机翻标题" {
+		t.Fatalf("clearing JAV ManualTitle should keep scraped TranslatedTitle: %+v", mvCleared)
+	}
+
+	// 2f. TPDB branch also honors explicit empty LockedFields: []string{} (unlock all) vs nil (inherit).
+	tpdbSrv := newMockTPDBServer(t)
+	defer tpdbSrv.Close()
+	western := presetByID(t, "western")
+	western.Enabled = true
+	western.LibraryDir = "/media/western"
+	cfg.Categories = append(cfg.EffectiveCategories(), western)
+	cfg.TPDB.Enabled = true
+	cfg.TPDB.BaseURL = tpdbSrv.URL
+	cfg.TPDB.APIKey = "tpdb-key"
+	if err := database.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	tpdbItem := &db.ReviewItem{
+		SourceKey:    "cd2:mixed:tpdb1",
+		SourceDir:    "/dl",
+		SourceID:     "tpdb1",
+		SourceName:   "Brazzers.24.05.01.Scene.mp4",
+		IsDir:        false,
+		RouteHint:    "mixed",
+		DetectedType: "western",
+		FilesJSON:    `[{"id":"tpdb1","name":"Brazzers.24.05.01.Scene.mp4","size":209715200,"is_dir":false}]`,
+		Status:       "pending",
+	}
+	if err := database.UpsertReviewItem(context.Background(), tpdbItem); err != nil {
+		t.Fatal(err)
+	}
+	tpdbLoaded, err := database.GetReviewItemBySourceKey(context.Background(), tpdbItem.SourceKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// First select scene-1, then switch to scene-2 while locking title -> keeps "Sunny Pool Party".
+	if _, err := eng.RescrapeReviewItemDetailed(context.Background(), tpdbLoaded.ID, ReviewRescrapeOptions{
+		MediaType: "western",
+		Provider:  "TPDB",
+		MovieID:   "scene-1",
+	}); err != nil {
+		t.Fatalf("TPDB initial GetScene error = %v", err)
+	}
+	tpdbLocked, err := eng.RescrapeReviewItemDetailed(context.Background(), tpdbLoaded.ID, ReviewRescrapeOptions{
+		MediaType:    "western",
+		Provider:     "TPDB",
+		MovieID:      "scene-2",
+		LockedFields: []string{"title"},
+	})
+	if err != nil {
+		t.Fatalf("TPDB lock title error = %v", err)
+	}
+	mvTPDBLocked, _ := unmarshalScrapedPayload(tpdbLocked.ScrapedJSON)
+	if mvTPDBLocked == nil || mvTPDBLocked.Title != "Sunny Pool Party" || !slices.Equal(mvTPDBLocked.LockedFields, []string{"title"}) {
+		t.Fatalf("TPDB locked title mismatch: %+v", mvTPDBLocked)
+	}
+	// Explicit empty slice unlocks all in TPDB -> title updates to "Midnight Rooftop" and LockedFields clears.
+	tpdbUnlocked, err := eng.RescrapeReviewItemDetailed(context.Background(), tpdbLoaded.ID, ReviewRescrapeOptions{
+		MediaType:    "western",
+		Provider:     "TPDB",
+		MovieID:      "scene-2",
+		LockedFields: []string{},
+	})
+	if err != nil {
+		t.Fatalf("TPDB unlock all error = %v", err)
+	}
+	mvTPDBUnlocked, _ := unmarshalScrapedPayload(tpdbUnlocked.ScrapedJSON)
+	if mvTPDBUnlocked == nil || mvTPDBUnlocked.Title != "Midnight Rooftop" || len(mvTPDBUnlocked.LockedFields) != 0 {
+		t.Fatalf("TPDB unlock all failed: %+v", mvTPDBUnlocked)
+	}
+
+	// TPDB manual title applies to Movie.Title / PreviewTargetDir, clears stale TranslatedTitle, and preserves OriginalTitle.
+	mvTPDBUnlocked.TranslatedTitle = "旧欧美机翻标题"
+	if err := database.UpdateReviewItemScrape(context.Background(), tpdbLoaded.ID, db.ReviewScrapeUpdate{
+		ManualType:       "western",
+		ScrapedJSON:      marshalScrapedPayload(mvTPDBUnlocked, nil),
+		PreviewTargetDir: tpdbUnlocked.PreviewTargetDir,
+		PreviewFilesJSON: tpdbUnlocked.PreviewFilesJSON,
+		DeletedFilesJSON: tpdbUnlocked.DeletedFilesJSON,
+	}); err != nil {
+		t.Fatalf("seed TPDB TranslatedTitle: %v", err)
+	}
+	tpdbManual, err := eng.RescrapeReviewItemDetailed(context.Background(), tpdbLoaded.ID, ReviewRescrapeOptions{
+		MediaType:    "western",
+		Provider:     "TPDB",
+		MovieID:      "scene-2",
+		ManualTitle:  "人工欧美标题",
+		LockedFields: []string{"title"},
+	})
+	if err != nil {
+		t.Fatalf("TPDB ManualTitle error = %v", err)
+	}
+	if tpdbManual.ManualTitle != "人工欧美标题" || tpdbManual.PreviewTargetDir != "/media/western/Vixen/2024-06-15 人工欧美标题" {
+		t.Fatalf("TPDB ManualTitle preview mismatch: manual=%q dir=%q", tpdbManual.ManualTitle, tpdbManual.PreviewTargetDir)
+	}
+	mvTPDBManual, _ := unmarshalScrapedPayload(tpdbManual.ScrapedJSON)
+	if mvTPDBManual == nil || mvTPDBManual.Title != "人工欧美标题" || mvTPDBManual.TranslatedTitle != "" || mvTPDBManual.OriginalTitle != "Midnight Rooftop" {
+		t.Fatalf("TPDB ManualTitle must override Title, clear TranslatedTitle, and keep OriginalTitle: %+v", mvTPDBManual)
 	}
 
 	// 3. Verify unmarshalScrapedPayload legacy compat (bare Movie JSON vs wrapped JSON).

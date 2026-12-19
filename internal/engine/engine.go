@@ -36,6 +36,17 @@ func isPathBasedBackend(backend string) bool {
 	return b == config.BackendCD2 || b == config.BackendLocal
 }
 
+func isCloudStorageBackend(cfg config.AppConfig, client storage.Client) bool {
+	b := ""
+	if client != nil {
+		b = strings.ToLower(strings.TrimSpace(client.BackendName()))
+	}
+	if b == "" {
+		b = strings.ToLower(strings.TrimSpace(effectiveBackendName(cfg, client)))
+	}
+	return b == config.Backend115 || b == config.BackendCD2
+}
+
 func joinBackendChildPath(parentDir, name string) string {
 	return joinCD2ChildPath(parentDir, name)
 }
@@ -221,6 +232,8 @@ type Engine struct {
 
 	inboxCacheMu       sync.RWMutex
 	inboxCacheSig      string
+	inboxMutationSeq   uint64
+	inboxChildrenSeq   uint64
 	inboxCache         map[string]*inboxCacheEntry
 	inboxChildrenCache map[string]*inboxChildrenCacheEntry
 
@@ -1085,6 +1098,11 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 					if err := cleanup.execute(ctx, client, pacer, parent, reserved, unitEntry.IsDir, "删除无合格视频条目: "); err != nil {
 						return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
 					}
+					if !wasSplit {
+						e.pruneInboxCache(cfg, item.entry.ID)
+					} else {
+						e.pruneInboxCache(cfg, unitEntry.ID)
+					}
 				}
 				rec.DeletedCount += len(delNames)
 				_ = e.db.InsertHistory(context.Background(), &db.HistoryItem{
@@ -1214,6 +1232,9 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 						e.pruneInboxCache(cfg, item.entry.ID)
 					} else {
 						e.pruneInboxCache(cfg, unitEntry.ID)
+						if execErr == nil && isDestructiveOrganizeMode(plan.OrganizeMode) && len(plan.Junk) > 0 {
+							splitCleanup.addDeletable(ctx, client, plan.Junk, initialHashes)
+						}
 					}
 				}
 				junkDeleted := 0
@@ -1327,7 +1348,7 @@ func (e *Engine) enqueueOrSimulateReview(
 			rev.PreviewFilesJSON = "[]"
 		}
 		prev, prevErr := e.db.GetReviewItemBySourceKey(ctx, rev.SourceKey)
-		wasPending := prevErr == nil && prev != nil && strings.EqualFold(strings.TrimSpace(prev.Status), "pending")
+		wasPending := prevErr == nil && prev != nil && db.IsNonTerminalReviewStatus(prev.Status)
 		if err := e.db.UpsertReviewItem(ctx, rev); err != nil {
 			return false, err
 		}
@@ -2218,7 +2239,7 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 		}
 
 		backend := effectiveBackendName(cfg, client)
-		isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
+		isCD2 := isPathBasedBackend(client.BackendName())
 		var offlineSnap offlineTaskSnapshot
 		if cfg.Article.Inbox != "" {
 			offlineSnap, err = loadOfflineTaskSnapshot(ctx, client, cfg)
@@ -2564,7 +2585,7 @@ func (e *Engine) RescrapeReviewItemDetailed(
 	if opts.PlanID != 0 && opts.PlanID != item.PlanID {
 		return nil, ErrPlanStale
 	}
-	if item.Status != "pending" {
+	if !db.IsNonTerminalReviewStatus(item.Status) {
 		return nil, ErrNoValidSnapshot
 	}
 	var prior organizePlanSnapshot
@@ -2656,10 +2677,7 @@ func (e *Engine) RescrapeReviewItemDetailed(
 
 	case (strings.EqualFold(catCfg.Scraper, config.ScraperTPDB) || strings.EqualFold(provider, tpdb.ProviderName)) && scrapeURL == "" && len(opts.Providers) == 0:
 		existingMovie, existingCands := unmarshalScrapedPayload(item.ScrapedJSON)
-		lockedFields := opts.LockedFields
-		if len(lockedFields) == 0 && existingMovie != nil {
-			lockedFields = existingMovie.LockedFields
-		}
+		lockedFields := resolveRescrapeLockedFields(opts.LockedFields, existingMovie)
 		var selectedMovie *metadata.Movie
 		var conflictNote string
 
@@ -2698,6 +2716,16 @@ func (e *Engine) RescrapeReviewItemDetailed(
 				existingCands = res.Candidates
 			}
 		}
+		if selectedMovie != nil {
+			if len(lockedFields) > 0 {
+				selectedMovie.LockedFields = metadata.UniqueStrings(lockedFields)
+			} else {
+				selectedMovie.LockedFields = nil
+			}
+			if opts.LockedFields != nil {
+				syncMovieFieldTraceLocks(selectedMovie, lockedFields)
+			}
+		}
 
 		plan, err = buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, scraperEng, advisor, planOptions{
 			OverrideType:   targetType,
@@ -2734,10 +2762,7 @@ func (e *Engine) RescrapeReviewItemDetailed(
 
 	default:
 		existingMovie, existingCands := unmarshalScrapedPayload(item.ScrapedJSON)
-		lockedFields := opts.LockedFields
-		if len(lockedFields) == 0 && existingMovie != nil {
-			lockedFields = existingMovie.LockedFields
-		}
+		lockedFields := resolveRescrapeLockedFields(opts.LockedFields, existingMovie)
 		var (
 			selectedMovie *metadata.Movie
 			conflictNote  string
@@ -2801,15 +2826,27 @@ func (e *Engine) RescrapeReviewItemDetailed(
 				if res.Conflict {
 					conflictNote = res.ConflictReason
 				}
+			} else if existingMovie != nil && metadata.SameNumber(existingMovie.Number, number) {
+				cp := *existingMovie
+				selectedMovie = &cp
 			}
 		}
-		if selectedMovie != nil && len(lockedFields) > 0 {
-			selectedMovie.LockedFields = metadata.UniqueStrings(lockedFields)
+		if selectedMovie != nil {
+			if len(lockedFields) > 0 {
+				selectedMovie.LockedFields = metadata.UniqueStrings(lockedFields)
+			} else {
+				selectedMovie.LockedFields = nil
+			}
+			if opts.LockedFields != nil {
+				syncMovieFieldTraceLocks(selectedMovie, lockedFields)
+			}
 		}
 
+		sanitizedManual := sanitizeCNTitle(manualTitle, maxLen)
 		plan, err = buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, scraperEng, advisor, planOptions{
 			OverrideType:   targetType,
 			OverrideNumber: number,
+			OverrideTitle:  sanitizedManual,
 			ExistingMovie:  selectedMovie,
 			ExistingCands:  existingCands,
 			LockedFields:   lockedFields,
@@ -2827,7 +2864,7 @@ func (e *Engine) RescrapeReviewItemDetailed(
 		upd = db.ReviewScrapeUpdate{
 			ManualNumber:     plan.Number,
 			ManualType:       targetType,
-			ManualTitle:      "",
+			ManualTitle:      sanitizedManual,
 			JavSuffix:        plan.Suffix,
 			Reason:           firstNonEmpty(conflictNote, strings.TrimSpace(plan.Reason)),
 			ScrapedJSON:      marshalScrapedPayload(plan.Movie, plan.Candidates),
@@ -2858,21 +2895,44 @@ func (e *Engine) RescrapeReviewItemDetailed(
 	if !isDestructiveOrganizeMode(plan.OrganizeMode) {
 		upd.DeletedFilesJSON = "[]"
 	}
+	// Re-evaluate blocked-source and duplicate-intercept warnings on the updated plan
+	// so rescrape/manual edits do not silently clear active guardrails.
+	if strings.EqualFold(catCfg.Pipeline, config.PipelineClean) && upd.Reason == "" {
+		if rule := cleaner.MatchBlockedSource([]string{entry.Name, item.SourceDir}, cfg.Words.BlockedSources); rule != "" {
+			upd.Reason = "命中屏蔽来源: " + rule
+		}
+	}
+	if cfg.Engine.DuplicateIntercept && upd.Reason == "" {
+		if fp := computePlanFingerprint(entry.Name, plan); fp != "" {
+			if dupHits, dupErr := e.db.FindIngestedByFingerprint(ctx, fp); dupErr == nil && len(dupHits) > 0 {
+				dupTitle := firstNonEmpty(dupHits[0].JavTitle, dupHits[0].JavNumber, dupHits[0].OriginalName)
+				upd.Reason = "命中库内疑似重复: " + dupTitle
+			}
+		}
+	}
 	if !verified {
 		// Preserve offline metadata edits as a draft until the user scans the actual source.
 		snapIn.Client = nil
 		plan.NeedsReview = true
+		if upd.Reason == "" {
+			if origReason := strings.TrimSpace(item.Reason); origReason != "" {
+				upd.Reason = origReason
+			} else {
+				upd.Reason = "离线草稿尚未校验源文件，请刷新收件箱重新扫描后再执行整理"
+			}
+		}
 	} else {
 		// Scraping can take a while. Check the original identity again before publishing the new plan.
 		if err := e.verifySnapshotSource(ctx, client, &prior, e.resolveReservedDirs(ctx, client, cfg), false); err != nil {
 			return nil, err
 		}
 	}
-	if err := e.db.UpdateReviewItemScrape(ctx, id, upd); err != nil {
-		return nil, err
-	}
-	if e.persistReviewSnapshot(ctx, 0, item.SourceKey, snapIn) == 0 {
+	planRec, ok := e.buildReviewSnapshotRecord(ctx, 0, item.SourceKey, snapIn)
+	if !ok || planRec == nil {
 		return nil, ErrNoValidSnapshot
+	}
+	if err := e.db.UpdateReviewItemScrapeWithPlan(ctx, id, upd, planRec); err != nil {
+		return nil, err
 	}
 	return e.db.GetReviewItem(ctx, id)
 }
@@ -3892,7 +3952,7 @@ func isDismissedMatchAt(dismissedMap map[string]int64, sourceKey, backend, normI
 	if !ok {
 		return false
 	}
-	if strings.EqualFold(strings.TrimSpace(backend), config.BackendCD2) && entryMtime > 0 && updatedAt > 0 && entryMtime > updatedAt {
+	if isPathBasedBackend(backend) && entryMtime > 0 && updatedAt > 0 && entryMtime > updatedAt {
 		return false
 	}
 	return true
@@ -4070,6 +4130,38 @@ func prepareSplitSourceCleanup(ctx context.Context, client storage.Client, cfg c
 	return splitSourceCleanup{deletable: deletable, hashes: c.hashes}
 }
 
+func (c *splitSourceCleanup) addDeletable(ctx context.Context, client storage.Client, entries []storage.Entry, initialHashes map[string]string) {
+	if c == nil || len(entries) == 0 {
+		return
+	}
+	if c.deletable == nil {
+		c.deletable = make(map[storage.Entry]bool, len(entries))
+	}
+	var added []storage.Entry
+	for _, f := range entries {
+		if f.IsDir || f.ID == "" {
+			continue
+		}
+		if !c.deletable[f] {
+			c.deletable[f] = true
+			added = append(added, f)
+		}
+	}
+	if len(added) == 0 {
+		return
+	}
+	extra := prepareSourceCleanup(ctx, client, added)
+	extra.requireHashes(initialHashes)
+	if extra.hashes != nil {
+		if c.hashes == nil {
+			c.hashes = make(map[string]string, len(extra.hashes))
+		}
+		for k, v := range extra.hashes {
+			c.hashes[k] = v
+		}
+	}
+}
+
 func (c splitSourceCleanup) execute(
 	ctx context.Context,
 	client storage.Client,
@@ -4103,6 +4195,48 @@ func (c splitSourceCleanup) execute(
 		return 0, err
 	}
 	return len(cleanup.files), nil
+}
+
+// resolveRescrapeLockedFields distinguishes omitted LockedFields (nil -> inherit existing)
+// from an explicitly supplied slice (including empty []string{} -> unlock all fields).
+// When optsLocked is non-nil, existing.LockedFields is updated in place so downstream
+// merger / lock-preservation helpers never re-lock fields that were explicitly unlocked.
+func resolveRescrapeLockedFields(optsLocked []string, existing *metadata.Movie) []string {
+	if optsLocked != nil {
+		cleaned := metadata.UniqueStrings(optsLocked)
+		if len(cleaned) == 0 {
+			if existing != nil {
+				existing.LockedFields = nil
+			}
+			return nil
+		}
+		if existing != nil {
+			existing.LockedFields = cleaned
+		}
+		return cleaned
+	}
+	if existing != nil && len(existing.LockedFields) > 0 {
+		return metadata.UniqueStrings(existing.LockedFields)
+	}
+	return nil
+}
+
+func syncMovieFieldTraceLocks(movie *metadata.Movie, lockedFields []string) {
+	if movie == nil || len(movie.FieldTraces) == 0 {
+		return
+	}
+	lockedSet := metadata.NormalizeLockedFields(lockedFields)
+	traces := make([]metadata.FieldTrace, len(movie.FieldTraces))
+	copy(traces, movie.FieldTraces)
+	for i := range traces {
+		if len(lockedSet) == 0 {
+			traces[i].Locked = false
+			continue
+		}
+		canon := metadata.NormalizeLockedField(traces[i].Field)
+		traces[i].Locked = lockedSet[canon] || lockedSet[traces[i].Field]
+	}
+	movie.FieldTraces = traces
 }
 
 func preserveLockedMovieFields(existing, incoming *metadata.Movie, locked []string) {

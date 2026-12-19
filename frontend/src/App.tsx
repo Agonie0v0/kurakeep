@@ -91,6 +91,14 @@ function parseHashRoute(): ResolvedNavRoute {
   ) {
     base.cleanupTab = 'deadlinks';
   }
+  const queryMode = params.get('mode')?.trim().toLowerCase();
+  if (
+    base.page === 'organize' &&
+    base.tab === 'inbox' &&
+    (queryMode === 'manual' || queryMode === 'browse')
+  ) {
+    base.inboxSubView = queryMode;
+  }
   const rawRun = Number.parseInt(params.get('run')?.trim() || '', 10);
   if (
     base.page === 'ops' &&
@@ -109,6 +117,7 @@ const GUARD_LABELS: Record<string, string> = {
   strm: 'STRM 与直链配置',
   organize: '整理中心',
   'organize:article': 'Article 联动',
+  'rules:jav': '日区命名模板',
   'rules:words': '识别词与命名规则',
   'rules:replay': '识别词与命名规则',
   'maintenance:replacement': '智能洗版策略',
@@ -118,6 +127,9 @@ const GUARD_LABELS: Record<string, string> = {
 function guardBlocksTransition(key: string, next: ResolvedNavRoute): boolean {
   const [guardPage, guardTab] = key.split(':');
   if (!guardPage) return true;
+  if (key === 'rules:jav') {
+    return !(next.page === 'rules' && next.tab === 'words');
+  }
   if (key === 'rules:words' || key === 'rules:replay') {
     return !(next.page === 'rules' && (next.tab === 'words' || next.tab === 'replay'));
   }
@@ -756,6 +768,7 @@ function AppContent() {
       {route.page === 'organize' ? (
         <AutoOrganizePage
           activeTab={(route.tab as OrganizeTabId) ?? 'run'}
+          initialInboxMode={route.inboxSubView}
           onTabChange={(tab) => navigate('organize', tab)}
           status={status}
           liveLogs={liveLogs}

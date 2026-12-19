@@ -103,10 +103,11 @@ func NewP115Client(cookie string, opts ...*option.AgentOptions) (*P115Client, er
 
 func newP115Client(cred *elevengo.Credential, gate *p115Gate, opts ...*option.AgentOptions) *P115Client {
 	c := &P115Client{
-		cred:           cred,
-		uploadSlot:     make(chan struct{}, 1),
-		directURLCache: NewDirectURLCache(),
-		pickCodeCache:  make(map[string]string),
+		cred:               cred,
+		uploadSlot:         make(chan struct{}, 1),
+		directURLCache:     NewDirectURLCache(),
+		pickCodeCache:      make(map[string]string),
+		mediaDurationCache: make(map[string]float64),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -221,6 +222,12 @@ func (c *P115Client) ListDir(ctx context.Context, dirID string) ([]Entry, error)
 		if err != nil {
 			return nil, wrapCloudOpError("列举 115 目录失败: "+targetID, err)
 		}
+		if targetID != "0" && spec.Result.DirId != "" && spec.Result.DirId != targetID {
+			return nil, wrapNotFoundError(
+				fmt.Sprintf("115 目录不存在或已回退 (请求 cid=%s, 实际 cid=%s)", targetID, spec.Result.DirId),
+				eerrors.ErrNotExist,
+			)
+		}
 		for _, f := range spec.Result.Files {
 			if f == nil {
 				return nil, &StopRunError{Message: "115 目录条目缺失，已停止操作"}
@@ -230,13 +237,17 @@ func (c *P115Client) ListDir(ctx context.Context, dirID string) ([]Entry, error)
 				id = f.CategoryId
 			}
 			mtime := parse115Stamp(f.UpdatedTime, f.ModifiedTime)
+			pc := strings.TrimSpace(f.PickCode)
+			if !isDir && f.FileId != "" && pc != "" {
+				c.setCachedFileMeta(f.FileId, pc, f.MediaDuration, true)
+			}
 			entries = append(entries, Entry{
 				ID:       id,
 				Name:     f.Name,
 				IsDir:    isDir,
 				Size:     f.Size.Int64(),
 				Mtime:    mtime,
-				PickCode: strings.TrimSpace(f.PickCode),
+				PickCode: pc,
 				Sha1:     strings.TrimSpace(f.Sha1),
 			})
 		}
@@ -462,7 +473,8 @@ func (c *P115Client) Delete(ctx context.Context, ids []string, pacer *Pacer, wha
 	return nil
 }
 
-// GetDownloadSource creates an authenticated 115 download ticket and captures media duration when available.
+// GetDownloadSource resolves an authenticated 115 download source via pickCodeCache and
+// directURLCache while preserving cached MediaDuration from FileGet.
 func (c *P115Client) GetDownloadSource(ctx context.Context, fileID string, _ DownloadOptions) (*DownloadSource, error) {
 	if err := checkContextCanceled(ctx); err != nil {
 		return nil, err
@@ -470,36 +482,41 @@ func (c *P115Client) GetDownloadSource(ctx context.Context, fileID string, _ Dow
 	if c == nil || c.cred == nil {
 		return nil, &StopRunError{Message: "115 客户端未初始化"}
 	}
-	f, err := runP115WithContext(ctx, c, func() (elevengo.File, error) {
-		var out elevengo.File
-		err := c.agent.FileGet(fileID, &out)
-		return out, err
+	fid := strings.TrimSpace(fileID)
+	if fid == "" {
+		return nil, errors.New("115 文件 ID 不能为空")
+	}
+
+	pickCode, ok := c.getCachedPickCode(fid)
+	if !ok {
+		var err error
+		pickCode, err = c.lookupPickCode(ctx, fid)
+		if err != nil {
+			return nil, err
+		}
+	}
+	dur := c.getCachedDuration(fid)
+
+	res, err := c.ResolveDirectURL(ctx, DirectURLRequest{
+		FileID:   fid,
+		PickCode: pickCode,
 	})
 	if err != nil {
-		return nil, wrapCloudOpError("115 获取文件属性失败: "+fileID, err)
+		return nil, err
 	}
-	if strings.TrimSpace(f.PickCode) == "" {
-		return nil, fmt.Errorf("115 文件缺少 PickCode: %s", fileID)
-	}
-	ticket, err := runP115WithContext(ctx, c, func() (elevengo.DownloadTicket, error) {
-		var out elevengo.DownloadTicket
-		err := c.agent.DownloadCreateTicket(f.PickCode, &out)
-		return out, err
-	})
-	if err != nil {
-		return nil, wrapCloudOpError("115 创建下载链接失败: "+f.Name, err)
-	}
-	if strings.TrimSpace(ticket.Url) == "" {
-		return nil, fmt.Errorf("115 未返回有效下载地址: %s", f.Name)
+	if res == nil || strings.TrimSpace(res.URL) == "" {
+		return nil, fmt.Errorf("115 未返回有效下载地址: %s", fid)
 	}
 	return &DownloadSource{
-		URL:      ticket.Url,
-		Headers:  ticket.Headers,
-		Duration: f.MediaDuration,
+		URL:      res.URL,
+		Headers:  res.Headers,
+		Duration: dur,
+		Cached:   res.Cached,
 	}, nil
 }
 
-// DownloadBytes downloads small files (such as bundled cover images) up to maxBytes from 115.
+// DownloadBytes downloads small files (such as bundled cover images) up to maxBytes from 115,
+// reusing pickCodeCache and directURLCache and retrying once if a cached CDN URL returns 403.
 func (c *P115Client) DownloadBytes(ctx context.Context, fileID string, maxBytes int64, opts DownloadOptions) ([]byte, error) {
 	if err := checkContextCanceled(ctx); err != nil {
 		return nil, err
@@ -507,55 +524,113 @@ func (c *P115Client) DownloadBytes(ctx context.Context, fileID string, maxBytes 
 	if c == nil || c.cred == nil {
 		return nil, &StopRunError{Message: "115 客户端未初始化"}
 	}
+	fid := strings.TrimSpace(fileID)
+	if fid == "" {
+		return nil, errors.New("115 文件 ID 不能为空")
+	}
 	if maxBytes <= 0 {
 		maxBytes = 16 << 20
 	}
-	f, err := runP115WithContext(ctx, c, func() (elevengo.File, error) {
-		var out elevengo.File
-		err := c.agent.FileGet(fileID, &out)
-		return out, err
-	})
-	if err != nil {
-		return nil, wrapCloudOpError("115 获取文件属性失败: "+fileID, err)
-	}
-	if strings.TrimSpace(f.PickCode) == "" {
-		return nil, fmt.Errorf("115 文件缺少 PickCode: %s", fileID)
-	}
 
-	ticket, ticketErr := runP115WithContext(ctx, c, func() (elevengo.DownloadTicket, error) {
-		var out elevengo.DownloadTicket
-		err := c.agent.DownloadCreateTicket(f.PickCode, &out)
-		return out, err
-	})
-	if ticketErr != nil && !errors.Is(ticketErr, eerrors.ErrDownloadEmpty) {
-		return nil, wrapCloudOpError("115 创建下载链接失败", ticketErr)
-	}
-	url := ticket.Url
-	if strings.TrimSpace(url) == "" {
-		url, err = runP115WithContext(ctx, c, func() (string, error) {
-			return c.agent.ImageGetUrl(f.PickCode)
-		})
-		if err != nil {
-			return nil, wrapCloudOpError("115 获取图片链接失败", err)
-		}
-	}
-	if strings.TrimSpace(url) == "" {
-		return nil, fmt.Errorf("115 下载文件内容失败: %s", fileID)
-	}
-	// Fetch already sends the authenticated headers. A second unguarded HTTP
-	// client would replay the same request on timeout or a risk response.
-	return runP115WithContext(ctx, c, func() ([]byte, error) {
-		body, err := c.agent.Fetch(url)
+	pickCode, ok := c.getCachedPickCode(fid)
+	if !ok {
+		var err error
+		pickCode, err = c.lookupPickCode(ctx, fid)
 		if err != nil {
 			return nil, err
 		}
-		defer body.Close()
-		data, err := io.ReadAll(io.LimitReader(body, maxBytes+1))
+	}
+
+	fetchURL := func(targetURL string, headers map[string]string) ([]byte, error) {
+		reqCtx, cancel := withTimeoutCap(ctx, p115DefaultOpTimeout)
+		defer cancel()
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range headers {
+			if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+				req.Header.Set(k, v)
+			}
+		}
+		// Gate only through response headers via OpenDownload so body reads (up to 16 MiB)
+		// do not block the 115 API gate slot and CDN failures never pause main API requests.
+		resp, err := c.OpenDownload(c.downloadHTTPClient(), req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+		if err != nil {
+			return nil, err
+		}
 		if int64(len(data)) > maxBytes {
 			return nil, fmt.Errorf("file size exceeds limit %d bytes", maxBytes)
 		}
-		return data, err
-	})
+		return data, nil
+	}
+
+	dlReq := DirectURLRequest{FileID: fid, PickCode: pickCode, UserAgent: p115UserAgentFromContext(ctx), Options: opts}
+	for attempt := 0; attempt < 2; attempt++ {
+		res, resErr := c.ResolveDirectURL(ctx, dlReq)
+		if resErr != nil && !errors.Is(resErr, eerrors.ErrDownloadEmpty) {
+			return nil, resErr
+		}
+		var (
+			dlURL     string
+			headers   map[string]string
+			fromCache bool
+		)
+		if resErr == nil && res != nil {
+			dlURL = strings.TrimSpace(res.URL)
+			headers = res.Headers
+			fromCache = res.Cached
+		}
+		if dlURL == "" {
+			type imgTarget struct {
+				url     string
+				headers map[string]string
+			}
+			imgRes, err := runP115WithContext(ctx, c, func() (imgTarget, error) {
+				u, uerr := c.agent.ImageGetUrl(pickCode)
+				if uerr != nil {
+					return imgTarget{}, uerr
+				}
+				u = strings.TrimSpace(u)
+				hdrs := make(map[string]string, 2)
+				if c.agent != nil {
+					llc := c.agent.LowlevelClient()
+					if ua := strings.TrimSpace(llc.GetUserAgent()); ua != "" {
+						hdrs["User-Agent"] = ua
+					}
+					if cookieStr := formatCookieHeader(llc.ExportCookies(u)); cookieStr != "" {
+						hdrs["Cookie"] = cookieStr
+					}
+				}
+				return imgTarget{url: u, headers: hdrs}, nil
+			})
+			if err != nil {
+				return nil, wrapCloudOpError("115 获取图片链接失败", err)
+			}
+			dlURL = imgRes.url
+			headers = imgRes.headers
+			fromCache = false
+		}
+		if strings.TrimSpace(dlURL) == "" {
+			return nil, fmt.Errorf("115 下载文件内容失败: %s", fid)
+		}
+		data, err := fetchURL(dlURL, headers)
+		if err == nil {
+			return data, nil
+		}
+		var cdnErr *p115CDNForbiddenError
+		if attempt == 0 && fromCache && errors.As(err, &cdnErr) {
+			c.InvalidateDirectURL(dlReq)
+			continue
+		}
+		return nil, err
+	}
+	return nil, fmt.Errorf("115 下载文件内容失败: %s", fid)
 }
 
 // UploadFile uses create-only semantics for both explorer and generated files.
@@ -637,10 +712,14 @@ func (c *P115Client) UploadFile(ctx context.Context, parentDirID, fileName strin
 		return "", wrapCloudOpError("115 初始化上传失败", err)
 	}
 	upload := (&llapi.UploadSampleSpec{}).Init(pid, fileName, size, bytes.NewReader(data), &initSpec.Result)
-	err = c.exec(ctx, func() error {
+	err = c.exec(withP115OSSUploadRequest(ctx, true), func() error {
 		return c.agent.LowlevelClient().CallApi(upload, c.http.ctx)
 	})
 	if err != nil {
+		var ossErr *p115OSSUploadError
+		if errors.As(err, &ossErr) {
+			return "", fmt.Errorf("115 上传文件失败: %s: %w", fileName, err)
+		}
 		return "", wrapCloudOpError("115 上传文件失败: "+fileName, err)
 	}
 	if upload.Result.FileId == "" {
@@ -905,8 +984,43 @@ func (c *P115Client) ResetDirectURLCache() {
 	}
 	c.pickCodeMu.Lock()
 	clear(c.pickCodeCache)
+	clear(c.mediaDurationCache)
 	c.pickCodeOrder = nil
 	c.pickCodeMu.Unlock()
+}
+
+// InvalidateDirectURL evicts the cached direct URL matching req (e.g. after an upstream HTTP 403).
+func (c *P115Client) InvalidateDirectURL(req DirectURLRequest) {
+	if c == nil || c.directURLCache == nil {
+		return
+	}
+	fileID := strings.TrimSpace(req.FileID)
+	pickCode := strings.TrimSpace(req.PickCode)
+	ua := strings.TrimSpace(req.UserAgent)
+	if pickCode == "" && fileID != "" {
+		if cachedPC, ok := c.getCachedPickCode(fileID); ok {
+			pickCode = cachedPC
+		}
+	}
+	scope := c.StorageInstanceID()
+	key := firstNonEmptyStr(pickCode, fileID)
+	if key == "" {
+		return
+	}
+	c.directURLCache.InvalidateKey(DirectURLCacheKey{
+		Backend:   "115",
+		Scope:     scope,
+		Key:       key,
+		UserAgent: ua,
+	})
+	if fileID != "" && fileID != key {
+		c.directURLCache.InvalidateKey(DirectURLCacheKey{
+			Backend:   "115",
+			Scope:     scope,
+			Key:       fileID,
+			UserAgent: ua,
+		})
+	}
 }
 
 // ResolveDirectURL resolves a cached, UA-scoped 115 direct download URL without invoking DownloadCreateTicket.
@@ -924,6 +1038,9 @@ func (c *P115Client) ResolveDirectURL(ctx context.Context, req DirectURLRequest)
 	fileID := strings.TrimSpace(req.FileID)
 	pickCode := strings.TrimSpace(req.PickCode)
 	ua := strings.TrimSpace(req.UserAgent)
+	if ua == "" {
+		ua = p115UserAgentFromContext(ctx)
+	}
 
 	if pickCode == "" && fileID == "" {
 		return nil, errors.New("115 解析直链需要 FileID 或 PickCode")
@@ -991,7 +1108,21 @@ func (c *P115Client) getCachedPickCode(fileID string) (string, bool) {
 	return pc, ok && pc != ""
 }
 
+func (c *P115Client) getCachedDuration(fileID string) float64 {
+	if c == nil || fileID == "" {
+		return 0
+	}
+	c.pickCodeMu.RLock()
+	dur := c.mediaDurationCache[fileID]
+	c.pickCodeMu.RUnlock()
+	return dur
+}
+
 func (c *P115Client) setCachedPickCode(fileID, pickCode string) {
+	c.setCachedFileMeta(fileID, pickCode, 0, false)
+}
+
+func (c *P115Client) setCachedFileMeta(fileID, pickCode string, duration float64, hasDuration bool) {
 	if c == nil || fileID == "" || pickCode == "" {
 		return
 	}
@@ -1000,15 +1131,25 @@ func (c *P115Client) setCachedPickCode(fileID, pickCode string) {
 	if c.pickCodeCache == nil {
 		c.pickCodeCache = make(map[string]string)
 	}
-	if _, exists := c.pickCodeCache[fileID]; !exists {
+	if c.mediaDurationCache == nil {
+		c.mediaDurationCache = make(map[string]float64)
+	}
+	prevPickCode, exists := c.pickCodeCache[fileID]
+	if !exists {
 		for len(c.pickCodeCache) >= p115PickCodeCacheMax && len(c.pickCodeOrder) > 0 {
 			oldest := c.pickCodeOrder[0]
 			c.pickCodeOrder = c.pickCodeOrder[1:]
 			delete(c.pickCodeCache, oldest)
+			delete(c.mediaDurationCache, oldest)
 		}
 		c.pickCodeOrder = append(c.pickCodeOrder, fileID)
 	}
 	c.pickCodeCache[fileID] = pickCode
+	if hasDuration {
+		if duration > 0 || !exists || prevPickCode != pickCode || c.mediaDurationCache[fileID] == 0 {
+			c.mediaDurationCache[fileID] = duration
+		}
+	}
 }
 
 func (c *P115Client) lookupPickCode(ctx context.Context, fileID string) (string, error) {
@@ -1027,7 +1168,7 @@ func (c *P115Client) lookupPickCode(ctx context.Context, fileID string) (string,
 	if pc == "" {
 		return "", fmt.Errorf("115 文件缺少 PickCode: %s", fileID)
 	}
-	c.setCachedPickCode(fileID, pc)
+	c.setCachedFileMeta(fileID, pc, f.MediaDuration, true)
 	return pc, nil
 }
 

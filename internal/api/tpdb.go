@@ -31,10 +31,27 @@ func (s *Server) handleTestTPDB(w http.ResponseWriter, r *http.Request) {
 	}
 
 	baseURL := strings.TrimSpace(cfg.TPDB.BaseURL)
-	if req.BaseURL != nil && strings.TrimSpace(*req.BaseURL) != "" {
+	baseURLOverridden := false
+	if req.BaseURL != nil {
 		baseURL = strings.TrimSpace(*req.BaseURL)
+		baseURLOverridden = true
 	}
-	apiKey := resolveSecretOverride(req.APIKey, strings.TrimSpace(cfg.TPDB.APIKey))
+	var apiKey string
+	if baseURLOverridden && !sameHTTPOrigin(cfg.TPDB.BaseURL, baseURL, tpdb.DefaultBaseURL) {
+		if isExplicitNewSecret(req.APIKey) {
+			apiKey = strings.TrimSpace(*req.APIKey)
+		} else if isSecretClear(req.APIKey) {
+			apiKey = ""
+		} else {
+			writeJSON(w, http.StatusOK, tpdb.TestResult{
+				OK:      false,
+				Message: "TPDB 目标地址已变更，请显式提供新的 API Key",
+			})
+			return
+		}
+	} else {
+		apiKey = resolveSecretOverride(req.APIKey, strings.TrimSpace(cfg.TPDB.APIKey))
+	}
 	timeoutSec := cfg.TPDB.TimeoutSec
 	if req.TimeoutSec != nil && *req.TimeoutSec > 0 {
 		timeoutSec = *req.TimeoutSec

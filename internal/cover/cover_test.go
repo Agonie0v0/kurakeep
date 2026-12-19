@@ -896,3 +896,98 @@ func TestCapturerTargetSchemeWhitelistAndLeadingDashProtection(t *testing.T) {
 		t.Fatalf("expected -i %q in capture args: %v", wantPrefix, args)
 	}
 }
+
+type mockReplaceClient struct {
+	storage.Client
+	replaceCalls []struct {
+		dirID    string
+		fileName string
+		policy   storage.OverwritePolicy
+		data     []byte
+	}
+	uploadCalls int
+	existing    map[string]bool
+}
+
+func (m *mockReplaceClient) UploadFile(_ context.Context, parentDirID, fileName string, data []byte, _ *storage.Pacer) (string, error) {
+	m.uploadCalls++
+	return "", errors.New("UploadFile must not be called when FileReplaceClient is implemented")
+}
+
+func (m *mockReplaceClient) ReplaceFile(_ context.Context, parentDirID, fileName string, data []byte, policy storage.OverwritePolicy, _ *storage.Pacer) (storage.ReplaceResult, error) {
+	m.replaceCalls = append(m.replaceCalls, struct {
+		dirID    string
+		fileName string
+		policy   storage.OverwritePolicy
+		data     []byte
+	}{
+		dirID:    parentDirID,
+		fileName: fileName,
+		policy:   policy,
+		data:     append([]byte(nil), data...),
+	})
+	action := storage.ReplaceActionCreated
+	if m.existing[fileName] {
+		action = storage.ReplaceActionReplaced
+	}
+	if m.existing == nil {
+		m.existing = map[string]bool{}
+	}
+	m.existing[fileName] = true
+	return storage.ReplaceResult{ID: "id-" + fileName, Action: action}, nil
+}
+
+func TestDeliverAndDeliverNFOPreferFileReplaceClientOverwrite(t *testing.T) {
+	svc := NewService(t.TempDir())
+	rc := &mockReplaceClient{
+		existing: map[string]bool{
+			"poster.jpg": true,
+			"movie.nfo":  true,
+		},
+	}
+
+	ctx := TrackArtifacts(context.Background())
+	delivered, warnings, fatalErr := svc.DeliverWithError(
+		ctx,
+		config.CoverConfig{Mode: config.CoverModeCloud},
+		"MovieA",
+		"dir-77",
+		[]byte("new-poster"),
+		[]byte("new-fanart"),
+		rc,
+		nil,
+	)
+	if fatalErr != nil || len(warnings) != 0 || len(delivered) != 2 {
+		t.Fatalf("DeliverWithError = (%v, %v, %v)", delivered, warnings, fatalErr)
+	}
+	nfoDelivered, nfoWarnings, nfoFatal := svc.DeliverNFOWithError(
+		ctx,
+		config.CoverConfig{Mode: config.CoverModeCloud},
+		"MovieA",
+		"dir-77",
+		[]byte("<movie><title>Updated</title></movie>"),
+		rc,
+		nil,
+	)
+	if nfoFatal != nil || len(nfoWarnings) != 0 || len(nfoDelivered) != 1 {
+		t.Fatalf("DeliverNFOWithError = (%v, %v, %v)", nfoDelivered, nfoWarnings, nfoFatal)
+	}
+	if rc.uploadCalls != 0 {
+		t.Fatalf("UploadFile was called %d times instead of ReplaceFile", rc.uploadCalls)
+	}
+	if len(rc.replaceCalls) != 3 {
+		t.Fatalf("expected 3 ReplaceFile calls (poster, fanart, nfo), got %d", len(rc.replaceCalls))
+	}
+	wantNames := []string{"poster.jpg", "fanart.jpg", "movie.nfo"}
+	for i, want := range wantNames {
+		call := rc.replaceCalls[i]
+		if call.dirID != "dir-77" || call.fileName != want || call.policy != storage.OverwriteOverwrite {
+			t.Fatalf("replaceCalls[%d] = %+v, want dir-77/%s policy=%s", i, call, want, storage.OverwriteOverwrite)
+		}
+	}
+	// Only newly created fanart.jpg should be recorded in TrackArtifacts; replaced poster.jpg & movie.nfo must not be deleted on rollback.
+	arts := CreatedArtifacts(ctx)
+	if len(arts) != 1 || arts[0].ID != "id-fanart.jpg" {
+		t.Fatalf("CreatedArtifacts = %+v, want only newly created fanart.jpg", arts)
+	}
+}

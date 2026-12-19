@@ -3,6 +3,7 @@ package actor
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -137,7 +138,13 @@ func (s *Service) syncMoviesNFOAfterActorChange(ctx context.Context, movieIDs []
 		}
 
 		relDir := relativeDirForNFO(root, item.TargetDir)
-		existingRaw := loadExistingNFOBytesForActorSync(ctx, cfg, configLoaded, item, assets, relDir, nfoFileName, cloudClient)
+		existingRaw, readStopErr := loadExistingNFOBytesForActorSync(ctx, cfg, configLoaded, item, assets, relDir, nfoFileName, cloudClient)
+		if readStopErr != nil {
+			errMsg := fmt.Sprintf("读取影片 %d (%s) 远端 NFO 中止: %v", item.ID, nfoFileName, readStopErr)
+			warnings = append(warnings, errMsg)
+			markNFOAssetFailed(ctx, s.db, item, assets, errMsg)
+			break
+		}
 		hadExistingNFO := strings.TrimSpace(item.NFOXML) != "" || len(existingRaw) > 0 || hasPresentOrPendingNFOAsset(assets)
 
 		var doc *nfo.Document
@@ -219,6 +226,9 @@ func (s *Service) syncMoviesNFOAfterActorChange(ctx context.Context, movieIDs []
 			errMsg := fmt.Sprintf("写回影片 %d (%s) 失败: %v", item.ID, nfoFileName, fatalErr)
 			warnings = append(warnings, errMsg)
 			markNFOAssetFailed(ctx, s.db, item, assets, errMsg)
+			if isActorNFOSyncStopErr(fatalErr) {
+				break
+			}
 			continue
 		}
 		if len(delivered) == 0 {
@@ -226,10 +236,22 @@ func (s *Service) syncMoviesNFOAfterActorChange(ctx context.Context, movieIDs []
 			markNFOAssetFailed(ctx, s.db, item, assets, errMsg)
 			continue
 		}
-		updateNFOAssetAfterWrite(ctx, s.db, cfg, art, item, relDir, nfoFileName, xmlBytes, delivered, cloudClient)
+		postStopErr := updateNFOAssetAfterWrite(ctx, s.db, cfg, art, item, relDir, nfoFileName, xmlBytes, delivered, cloudClient)
 		synced++
+		if postStopErr != nil {
+			warnings = append(warnings, fmt.Sprintf("影片 %d (%s) 写回后回查目录中止: %v", item.ID, nfoFileName, postStopErr))
+			break
+		}
 	}
 	return synced, warnings
+}
+
+func isActorNFOSyncStopErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var stopErr *storage.StopRunError
+	return errors.As(err, &stopErr) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func mergeActorListIntoNFO(existing []nfo.Actor, canonicalNames []string) []nfo.Actor {
@@ -374,9 +396,9 @@ func loadExistingNFOBytesForActorSync(
 	assets []db.MediaAsset,
 	relDir, nfoFileName string,
 	cloudClient storage.Client,
-) []byte {
+) ([]byte, error) {
 	if item != nil && strings.TrimSpace(item.NFOXML) != "" {
-		return []byte(item.NFOXML)
+		return []byte(item.NFOXML), nil
 	}
 	if configLoaded && relDir != "" {
 		art := effectiveArtworkConfigForNFO(cfg, item.CategoryID)
@@ -396,7 +418,7 @@ func loadExistingNFOBytesForActorSync(
 			}
 			if dir, err := cover.ResolveLocalStrmDir(c.root, c.rel); err == nil {
 				if raw, rerr := os.ReadFile(filepath.Join(dir, nfoFileName)); rerr == nil && len(raw) > 0 {
-					return raw
+					return raw, nil
 				}
 			}
 		}
@@ -405,28 +427,40 @@ func loadExistingNFOBytesForActorSync(
 		if strings.EqualFold(a.Kind, "nfo") && a.Status == "present" && a.LocalPath != "" &&
 			(a.SourceURL == "local_strm" || a.SourceURL == "metadata_dir") {
 			if raw, err := os.ReadFile(filepath.FromSlash(a.LocalPath)); err == nil && len(raw) > 0 {
-				return raw
+				return raw, nil
 			}
 		}
 	}
 	if cloudClient != nil && item != nil && item.TargetDirID != "" {
 		if acc, ok := cloudClient.(storage.FileAccessClient); ok && acc != nil {
-			if entries, err := cloudClient.ListDir(ctx, item.TargetDirID); err == nil {
-				dlOpts := storage.DownloadOptions{
-					Cd2HttpBaseURL:   cfg.Cover.Cd2HttpBaseURL,
-					LocalMountPrefix: cfg.Cover.LocalMountPrefix,
+			entries, err := cloudClient.ListDir(ctx, item.TargetDirID)
+			if err != nil {
+				if isActorNFOSyncStopErr(err) {
+					return nil, err
 				}
-				for _, e := range entries {
-					if !e.IsDir && strings.EqualFold(e.Name, nfoFileName) {
-						if raw, derr := acc.DownloadBytes(ctx, e.ID, maxActorReadNFOSize, dlOpts); derr == nil && len(raw) > 0 {
-							return raw
+				return nil, nil
+			}
+			dlOpts := storage.DownloadOptions{
+				Cd2HttpBaseURL:   cfg.Cover.Cd2HttpBaseURL,
+				LocalMountPrefix: cfg.Cover.LocalMountPrefix,
+			}
+			for _, e := range entries {
+				if !e.IsDir && strings.EqualFold(e.Name, nfoFileName) {
+					raw, derr := acc.DownloadBytes(ctx, e.ID, maxActorReadNFOSize, dlOpts)
+					if derr != nil {
+						if isActorNFOSyncStopErr(derr) {
+							return nil, derr
 						}
+						return nil, nil
+					}
+					if len(raw) > 0 {
+						return raw, nil
 					}
 				}
 			}
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func markNFOAssetFailed(ctx context.Context, d *db.DB, item *db.MediaItem, assets []db.MediaAsset, errMsg string) {
@@ -470,9 +504,9 @@ func updateNFOAssetAfterWrite(
 	xmlBytes []byte,
 	delivered []string,
 	cloudClient storage.Client,
-) {
+) error {
 	if d == nil || item == nil || len(delivered) == 0 {
-		return
+		return nil
 	}
 	fp := fmt.Sprintf("sha256:%x", sha256.Sum256(xmlBytes))
 	asset := &db.MediaAsset{
@@ -488,6 +522,7 @@ func updateNFOAssetAfterWrite(
 	hasMeta := slices.Contains(delivered, "metadata:"+nfoFileName)
 	hasLocal := slices.Contains(delivered, nfoFileName)
 	localStrmRoot, localStrmRelDir := resolveActorLocalStrm(cfg, item, relDir)
+	var stopErr error
 	switch {
 	case hasCloud:
 		asset.LocalPath = joinSlashActor(item.TargetDir, nfoFileName)
@@ -497,7 +532,12 @@ func updateNFOAssetAfterWrite(
 			asset.SourceURL = "cloud"
 		}
 		if cloudClient != nil && item.TargetDirID != "" {
-			if entries, err := cloudClient.ListDir(ctx, item.TargetDirID); err == nil {
+			entries, err := cloudClient.ListDir(ctx, item.TargetDirID)
+			if err != nil {
+				if isActorNFOSyncStopErr(err) {
+					stopErr = err
+				}
+			} else {
 				for _, e := range entries {
 					if !e.IsDir && e.Name == nfoFileName {
 						asset.CloudFileID = e.ID
@@ -532,6 +572,7 @@ func updateNFOAssetAfterWrite(
 		}
 	}
 	_ = d.UpsertMediaAsset(ctx, asset)
+	return stopErr
 }
 
 func resolveActorLocalStrm(cfg config.AppConfig, item *db.MediaItem, relDir string) (string, string) {

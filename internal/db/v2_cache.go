@@ -481,13 +481,108 @@ func (d *DB) SaveOrganizePlan(ctx context.Context, p *OrganizePlanRecord) error 
 		// Attaching the exact revision avoids aliasing a dry-run or background
 		// execution which happens to use the same source key.
 		res, err := tx.ExecContext(ctx, `UPDATE review_queue SET plan_id = ?
-			WHERE id = ? AND source_key = ? AND status = 'pending'`, p.ID, p.ReviewID, p.SourceKey)
+			WHERE id = ? AND source_key = ? AND `+nonTerminalReviewStatusesSQL, p.ID, p.ReviewID, p.SourceKey)
 		if err != nil {
 			return fmt.Errorf("bind review plan: %w", err)
 		}
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
 			return fmt.Errorf("review #%d is no longer pending", p.ReviewID)
 		}
+	}
+	return tx.Commit()
+}
+
+// UpdateReviewItemScrapeWithPlan atomically saves a new organize_plans revision and updates the
+// review_queue scrape fields + plan_id in a single transaction. If either step fails, the old
+// plan_id and review state remain intact.
+func (d *DB) UpdateReviewItemScrapeWithPlan(ctx context.Context, id int64, upd ReviewScrapeUpdate, p *OrganizePlanRecord) error {
+	if id <= 0 {
+		return errors.New("review item id must be positive")
+	}
+	if p == nil {
+		return errors.New("organize plan is nil")
+	}
+	p.SourceKey = strings.TrimSpace(p.SourceKey)
+	if p.SourceKey == "" {
+		return errors.New("organize plan source_key is required")
+	}
+	p.OrganizeMode = strings.ToLower(strings.TrimSpace(p.OrganizeMode))
+	if p.OrganizeMode == "" {
+		p.OrganizeMode = "move"
+	}
+	p.Status = strings.ToLower(strings.TrimSpace(p.Status))
+	if p.Status == "" {
+		p.Status = "planned"
+	}
+	if strings.TrimSpace(p.PlanJSON) == "" || !json.Valid([]byte(p.PlanJSON)) {
+		p.PlanJSON = "{}"
+	}
+	scraped := upd.ScrapedJSON
+	if scraped == "" {
+		scraped = "{}"
+	}
+	previewFiles := upd.PreviewFilesJSON
+	if previewFiles == "" {
+		previewFiles = "[]"
+	}
+	deletedFiles := upd.DeletedFilesJSON
+	if deletedFiles == "" {
+		deletedFiles = "[]"
+	}
+	now := time.Now().Unix()
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin update review scrape with plan tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `UPDATE organize_plans SET status = 'superseded', updated_at = ?
+		WHERE source_key = ? AND status IN ('planned', 'draft')`, now, p.SourceKey); err != nil {
+		return fmt.Errorf("supersede organize plans: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, `INSERT INTO organize_plans (
+		run_id, source_key, root_id, category_id, organize_mode, status,
+		source_path, target_dir, plan_json, created_at, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	RETURNING id, created_at, updated_at`,
+		p.RunID, p.SourceKey, p.RootID, p.CategoryID, p.OrganizeMode, p.Status,
+		strings.TrimSpace(p.SourcePath), strings.TrimSpace(p.TargetDir), p.PlanJSON, now, now,
+	).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		return fmt.Errorf("save organize plan: %w", err)
+	}
+
+	res, err := tx.ExecContext(
+		ctx,
+		`UPDATE review_queue SET
+			plan_id = ?,
+			manual_number = ?,
+			manual_type = ?,
+			manual_title = ?,
+			jav_suffix = ?,
+			reason = ?,
+			scraped_json = ?,
+			preview_target_dir = ?,
+			preview_files_json = ?,
+			deleted_files_json = ?,
+			updated_at = ?
+		WHERE id = ? AND source_key = ? AND `+nonTerminalReviewStatusesSQL,
+		p.ID,
+		upd.ManualNumber, upd.ManualType, upd.ManualTitle, upd.JavSuffix, upd.Reason,
+		scraped, upd.PreviewTargetDir, previewFiles, deletedFiles,
+		now, id, p.SourceKey,
+	)
+	if err != nil {
+		return fmt.Errorf("update review item scrape with plan %d: %w", id, err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("review #%d is no longer pending", id)
 	}
 	return tx.Commit()
 }
@@ -521,7 +616,7 @@ func (d *DB) ListPendingReviewReservations(ctx context.Context, backend string, 
 		COALESCE(p.source_path, ''), COALESCE(p.plan_json, '')
 	FROM review_queue q
 	LEFT JOIN organize_plans p ON p.id = q.plan_id
-	WHERE LOWER(TRIM(q.status)) = 'pending'
+	WHERE `+nonTerminalReviewStatusesSQLAliasQ+`
 	  AND (q.plan_id = 0 OR p.id IS NULL OR LOWER(TRIM(p.status)) != 'applied')`
 	var args []any
 	if b != "" {
@@ -706,7 +801,7 @@ func (d *DB) PendingReviewSources(ctx context.Context, backend string, includeAm
 	defer d.connMu.RUnlock()
 	rows, err := sqlDB.QueryContext(ctx, `SELECT q.source_id, q.plan_id FROM review_queue q
 		JOIN organize_plans p ON p.id = q.plan_id
-		WHERE q.status = 'pending' AND q.source_key LIKE ? AND p.status != 'applied'
+		WHERE `+nonTerminalReviewStatusesSQLAliasQ+` AND q.source_key LIKE ? AND p.status != 'applied'
 		AND (json_extract(p.plan_json, '$.explicit_mode') IS NOT NULL
 			OR json_extract(p.plan_json, '$.explicit_target_dir') IS NOT NULL
 			OR json_extract(p.plan_json, '$.explicit_category_id') IS NOT NULL

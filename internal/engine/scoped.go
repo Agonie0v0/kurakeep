@@ -119,7 +119,7 @@ func (e *Engine) collectScopedSourceItems(
 	req ScopedOrganizeRequest,
 ) ([]inboxWorkItem, map[string]struct{}, error) {
 	backend := effectiveBackendName(cfg, client)
-	isCD2 := strings.EqualFold(client.BackendName(), config.BackendCD2)
+	isCD2 := isPathBasedBackend(client.BackendName())
 	reserved, _ := e.resolveReservedDirsWithNonMixed(ctx, client, cfg)
 
 	sourceID, err := client.ResolveDir(ctx, req.SourceDir)

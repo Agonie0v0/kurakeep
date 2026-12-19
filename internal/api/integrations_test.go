@@ -1261,7 +1261,7 @@ func TestEmbyWebhookFailClosedAndSingleFlightLocks(t *testing.T) {
 		}
 	}
 
-	// 2. Only Emby.APIKey configured -> empty or wrong token MUST reject with 401; valid Emby.APIKey succeeds.
+	// 2. Only Emby.APIKey configured (WebhookSecret unset) -> MUST reject with 401 (no insecure fallback to outbound Emby.APIKey).
 	configureStorage(t, env, map[string]any{
 		"emby": map[string]any{
 			"enabled":  true,
@@ -1278,14 +1278,14 @@ func TestEmbyWebhookFailClosedAndSingleFlightLocks(t *testing.T) {
 	}{
 		{"/api/webhooks/emby", http.StatusUnauthorized},
 		{"/api/webhooks/emby?token=wrong", http.StatusUnauthorized},
-		{"/api/webhooks/emby?token=emby-only-key", http.StatusOK},
+		{"/api/webhooks/emby?token=emby-only-key", http.StatusUnauthorized},
 	} {
 		resp, _ := env.doJSON(t, http.MethodPost, tc.path, map[string]any{
 			"Event": "library.new",
 			"Item":  map[string]any{"Id": "item-1"},
 		})
 		if resp.StatusCode != tc.want {
-			t.Fatalf("%s with Emby.APIKey status = %d, want %d", tc.path, resp.StatusCode, tc.want)
+			t.Fatalf("%s without WebhookSecret status = %d, want %d", tc.path, resp.StatusCode, tc.want)
 		}
 	}
 

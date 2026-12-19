@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/actor"
 	"github.com/Agonie0v0/kurakeep/internal/config"
@@ -23,6 +25,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/emby"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/Agonie0v0/kurakeep/internal/library"
+	"github.com/Agonie0v0/kurakeep/internal/netguard"
 	"github.com/Agonie0v0/kurakeep/internal/scraper"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 	"github.com/Agonie0v0/kurakeep/internal/updater"
@@ -145,11 +148,13 @@ type Server struct {
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
 
-	offlineCacheMu  sync.Mutex
-	offlineCache    map[string]offlineListCacheEntry
-	offlineFlights  map[string]*offlineListFlight
-	offlineEpoch    uint64
-	offlineTrackMu  sync.Mutex
+	offlineCacheMu           sync.Mutex
+	offlineCache             map[string]offlineListCacheEntry
+	offlineFlights           map[string]*offlineListFlight
+	offlineEpoch             uint64
+	offline115Dirs           map[string]offline115DirCacheEntry
+	offline115DirInvalidated bool
+	offlineTrackMu           sync.Mutex
 	explorerSpaceMu sync.Mutex
 	explorerSpace   map[string]explorerSpaceCacheEntry
 	embyClientMu    sync.Mutex
@@ -162,6 +167,7 @@ type Server struct {
 	openAPIRateMu  sync.Mutex
 	openAPIRate    map[int64]*openAPITokenBucket
 	metadataSlots  chan struct{}
+	transcodeSlots chan struct{}
 	openAPITasksMu sync.Mutex
 	openAPITasks   map[string]*openAPITask
 
@@ -182,12 +188,13 @@ func NewServer(database *db.DB, eng *engine.Engine, opts ...ServerOption) (*Serv
 		return nil, errors.New("api: engine is nil")
 	}
 	s := &Server{
-		db:            database,
-		engine:        eng,
-		diagFlights:   make(map[string]*diagnosticsFlight),
-		openAPIRate:   make(map[int64]*openAPITokenBucket),
-		metadataSlots: make(chan struct{}, 2),
-		openAPITasks:  make(map[string]*openAPITask),
+		db:             database,
+		engine:         eng,
+		diagFlights:    make(map[string]*diagnosticsFlight),
+		openAPIRate:    make(map[int64]*openAPITokenBucket),
+		metadataSlots:  make(chan struct{}, 2),
+		transcodeSlots: make(chan struct{}, 2),
+		openAPITasks:   make(map[string]*openAPITask),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -218,6 +225,11 @@ func NewServer(database *db.DB, eng *engine.Engine, opts ...ServerOption) (*Serv
 	if s.actors == nil {
 		s.actors = actor.NewDefault(database, dataDir)
 	}
+	if setter, ok := any(s.actors).(interface {
+		SetStorageFactory(func(config.AppConfig) (storage.Client, error))
+	}); ok {
+		setter.SetStorageFactory(eng.NewStorageClient)
+	}
 
 	am, err := NewAuthManagerWithUsername(database, s.initialUsername, s.initialPassword)
 	if err != nil {
@@ -247,6 +259,54 @@ func (s *Server) Close() {
 		s.shutdownCancel()
 	}
 	s.invalidatePlaybackClient()
+}
+
+func (s *Server) dbDataDir() string {
+	if s == nil || s.db == nil {
+		return ""
+	}
+	p := strings.TrimSpace(s.db.Path())
+	if p == "" || p == ":memory:" {
+		return ""
+	}
+	return filepath.Dir(p)
+}
+
+func (s *Server) invalidateInboxCache() {
+	if s == nil {
+		return
+	}
+	s.invalidateOffline115DirCache()
+	if s.engine == nil {
+		return
+	}
+	if inv, ok := any(s.engine).(interface{ InvalidateInboxCache() }); ok {
+		inv.InvalidateInboxCache()
+	}
+}
+
+const maxStreamProxyRedirects = 5
+
+var safeStreamProxyClient = newSafeStreamProxyClient()
+
+func newSafeStreamProxyClient() *http.Client {
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	tr.Proxy = nil
+	tr.DialContext = dialNoCloudMetadataContext
+	tr.ResponseHeaderTimeout = 30 * time.Second
+	tr.MaxIdleConns = 64
+	tr.MaxIdleConnsPerHost = 16
+	tr.IdleConnTimeout = 90 * time.Second
+	return &http.Client{
+		Timeout:       0,
+		Transport:     tr,
+		CheckRedirect: netguard.CheckNoCloudMetadataRedirect(maxStreamProxyRedirects),
+	}
 }
 
 // ServeHTTP implements http.Handler.
@@ -280,6 +340,131 @@ func isMultipartUploadPath(p string) bool {
 	return false
 }
 
+func defaultPortForOriginScheme(scheme string) string {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return ""
+	}
+}
+
+func parseHostPortForCSRF(rawHost, fallbackPort string) (hostname, port string, explicitPort bool, ok bool) {
+	h := strings.TrimSpace(rawHost)
+	if h == "" || strings.ContainsAny(h, "/\\@?# \t\r\n") {
+		return "", "", false, false
+	}
+	if host, p, err := net.SplitHostPort(h); err == nil {
+		host = strings.ToLower(strings.TrimSuffix(strings.Trim(strings.TrimSpace(host), "[]"), "."))
+		p = strings.TrimSpace(p)
+		if host == "" {
+			return "", "", false, false
+		}
+		if p != "" {
+			if !isAllDigits(p) {
+				return "", "", false, false
+			}
+			return host, p, true, true
+		}
+		return host, fallbackPort, false, fallbackPort != ""
+	}
+	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		host := strings.ToLower(strings.TrimSpace(h[1 : len(h)-1]))
+		if host == "" {
+			return "", "", false, false
+		}
+		return host, fallbackPort, false, fallbackPort != ""
+	}
+	if strings.Contains(h, ":") {
+		return "", "", false, false
+	}
+	host := strings.ToLower(strings.TrimSuffix(h, "."))
+	if host == "" {
+		return "", "", false, false
+	}
+	return host, fallbackPort, false, fallbackPort != ""
+}
+
+func firstForwardedPort(xfpHeader string) string {
+	xfp := strings.TrimSpace(strings.Split(strings.TrimSpace(xfpHeader), ",")[0])
+	if xfp == "" || !isAllDigits(xfp) {
+		return ""
+	}
+	return xfp
+}
+
+func shouldTrustCSRFForwardedHeaders(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	remoteIP, _ := remoteAddrFromRequest(r)
+	if !remoteIP.IsValid() {
+		return false
+	}
+	if strings.TrimSpace(os.Getenv("KURAKEEP_TRUSTED_PROXIES")) != "" {
+		return isTrustedProxyAddr(remoteIP, parseTrustedProxyCIDRs())
+	}
+	return remoteIP.IsLoopback() || remoteIP.IsPrivate()
+}
+
+func csrfCandidateHostMatches(originHost, originPort, defaultPort, candidateHost, trustedXFP string) bool {
+	candHost, candPort, explicitPort, ok := parseHostPortForCSRF(candidateHost, defaultPort)
+	if !ok {
+		return false
+	}
+	if !strings.EqualFold(originHost, candHost) {
+		return false
+	}
+	if originPort == candPort {
+		return true
+	}
+	// Reverse proxies (e.g. Synology/Nginx `proxy_set_header Host $host`) strip the non-default port
+	// from Host/X-Forwarded-Host and pass it via X-Forwarded-Port.
+	if !explicitPort && trustedXFP != "" && originPort == trustedXFP {
+		return true
+	}
+	return false
+}
+
+func originMatchesRequestHost(originURL *url.URL, r *http.Request) bool {
+	if originURL == nil || r == nil || originURL.Host == "" {
+		return false
+	}
+	defaultPort := defaultPortForOriginScheme(originURL.Scheme)
+	if defaultPort == "" {
+		return false
+	}
+	originHost := strings.ToLower(strings.TrimSuffix(strings.Trim(strings.TrimSpace(originURL.Hostname()), "[]"), "."))
+	if originHost == "" {
+		return false
+	}
+	originPort := strings.TrimSpace(originURL.Port())
+	if originPort == "" {
+		originPort = defaultPort
+	}
+
+	trustedXFP := ""
+	trustForwarded := shouldTrustCSRFForwardedHeaders(r)
+	if trustForwarded {
+		trustedXFP = firstForwardedPort(r.Header.Get("X-Forwarded-Port"))
+	}
+
+	if r.Host != "" && csrfCandidateHostMatches(originHost, originPort, defaultPort, r.Host, trustedXFP) {
+		return true
+	}
+	if trustForwarded {
+		if xfh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfh != "" {
+			firstHost := strings.TrimSpace(strings.Split(xfh, ",")[0])
+			if firstHost != "" && csrfCandidateHostMatches(originHost, originPort, defaultPort, firstHost, trustedXFP) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func csrfProtectionMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -294,14 +479,15 @@ func csrfProtectionMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if extractAPIKeyFromRequest(r) != "" {
-			if _, err := r.Cookie(sessionCookieName); err != nil {
-				next.ServeHTTP(w, r)
-				return
-			}
+		_, sessionCookieErr := r.Cookie(sessionCookieName)
+		hasSessionCookie := sessionCookieErr == nil
+		if extractAPIKeyFromRequest(r) != "" && !hasSessionCookie {
+			next.ServeHTTP(w, r)
+			return
 		}
 
-		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" {
 			if strings.EqualFold(origin, "null") {
 				writeError(w, http.StatusForbidden, "CSRF 校验失败：非法请求来源")
 				return
@@ -312,31 +498,41 @@ func csrfProtectionMiddleware(next http.Handler) http.Handler {
 				return
 			}
 			scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
-			if (scheme != "http" && scheme != "https") || u.Host == "" || r.Host == "" || !strings.EqualFold(u.Host, r.Host) {
+			if (scheme != "http" && scheme != "https") || u.Host == "" || !originMatchesRequestHost(u, r) {
 				writeError(w, http.StatusForbidden, "CSRF 校验失败：请求来源不匹配")
 				return
 			}
 		}
 
-		if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
+		sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+		if sfs != "" {
 			if sfs != "same-origin" && sfs != "none" {
 				writeError(w, http.StatusForbidden, "CSRF 校验失败：禁止跨站写请求")
 				return
 			}
 		}
 
-		if rawCT := strings.TrimSpace(r.Header.Get("Content-Type")); rawCT != "" {
-			mediaType, _, err := mime.ParseMediaType(rawCT)
+		rawCT := strings.TrimSpace(r.Header.Get("Content-Type"))
+		mediaType := ""
+		if rawCT != "" {
+			mt, _, err := mime.ParseMediaType(rawCT)
 			if err != nil {
 				writeError(w, http.StatusUnsupportedMediaType, "不支持的 Content-Type")
 				return
 			}
-			mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+			mediaType = strings.ToLower(strings.TrimSpace(mt))
 			switch {
 			case mediaType == "application/json" || strings.HasSuffix(mediaType, "+json"):
 			case mediaType == "multipart/form-data" && isMultipartUploadPath(p):
 			default:
 				writeError(w, http.StatusUnsupportedMediaType, "写接口仅接受 application/json 请求")
+				return
+			}
+		}
+
+		if hasSessionCookie && origin == "" && sfs == "" && (rawCT == "" || mediaType == "multipart/form-data") {
+			if strings.TrimSpace(r.Header.Get("X-Requested-With")) == "" {
+				writeError(w, http.StatusForbidden, "CSRF 校验失败：缺少安全请求头")
 				return
 			}
 		}

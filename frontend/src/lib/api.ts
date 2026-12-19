@@ -205,12 +205,18 @@ export function setUnauthorizedHandler(handler: (() => void) | null) {
   onUnauthorizedHandler = handler;
 }
 
+const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
 async function request<T>(
   path: string,
   init: RequestInit = {},
   options: { skipUnauthorized?: boolean; timeoutMs?: number } = {},
 ): Promise<T> {
+  const method = (init.method ?? 'GET').toUpperCase();
   const headers = new Headers(init.headers);
+  if (WRITE_METHODS.has(method) && !headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'KuraKeep');
+  }
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }

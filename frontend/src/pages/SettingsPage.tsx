@@ -515,6 +515,7 @@ export function SettingsPage({
               <Panel>
                 <StorageSection
                   config={config}
+                  baselineBackend={baselineConfig?.backend ?? config.backend}
                   cd2TokenInput={secrets.cd2Token}
                   onArticle={() => {
                     if (isDirty) toast.warning('请先保存或撤销设置更改');

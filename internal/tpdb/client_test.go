@@ -891,3 +891,48 @@ func TestNewClientWithDoerRoutesRequests(t *testing.T) {
 		t.Fatalf("custom doer calls = %d, want 2 (search + detail)", doer.calls.Load())
 	}
 }
+
+func TestCloudMetadataExtendedIPsAndNonStandardIPv4(t *testing.T) {
+	for _, badBase := range []string{
+		"http://100.100.100.200",
+		"http://[fd00:ec2::254]",
+		"http://2852039166",
+		"http://0251.0376.0251.0376",
+		"http://0xa9fea9fe",
+		"http://1684301000",
+		"http://0x646464c8",
+	} {
+		c := NewClient(badBase, "k", 2*time.Second)
+		if res, err := c.TestConnection(context.Background()); err == nil || (res != nil && res.OK) {
+			t.Fatalf("tpdb.TestConnection(%q) must block cloud metadata host, got res=%+v err=%v", badBase, res, err)
+		}
+		if IsAllowedImageURL(badBase+"/a.jpg", badBase) {
+			t.Fatalf("IsAllowedImageURL(%q) must block cloud metadata host", badBase)
+		}
+	}
+	for _, okHost := range []string{"127.0.0.1", "192.168.1.20", "10.0.0.5"} {
+		if isCloudMetadataHost(okHost) {
+			t.Fatalf("legitimate LAN host %q must not be blocked", okHost)
+		}
+	}
+	origLookup := lookupNetIP
+	t.Cleanup(func() { lookupNetIP = origLookup })
+	for _, badIP := range []string{"100.100.100.200", "fd00:ec2::254"} {
+		ip := netip.MustParseAddr(badIP)
+		lookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{ip}, nil
+		}
+		if _, err := dialSafeAPIContext(context.Background(), "tcp", "tpdb-rebind.invalid:80"); err == nil {
+			t.Fatalf("dialSafeAPIContext must block DNS resolving to %s", badIP)
+		}
+	}
+}
+
+func TestTPDBAPITransportDisablesEnvProxy(t *testing.T) {
+	if tpdbAPITransport.Proxy != nil {
+		t.Fatal("tpdbAPITransport.Proxy must be nil to prevent HTTP_PROXY env bypass")
+	}
+	if tpdbImageTransport.Proxy != nil {
+		t.Fatal("tpdbImageTransport.Proxy must be nil to prevent HTTP_PROXY env bypass")
+	}
+}

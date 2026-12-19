@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Agonie0v0/kurakeep/internal/netguard"
 	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
 )
 
@@ -21,7 +22,7 @@ var lookupIP = func(ctx context.Context, host string) ([]netip.Addr, error) {
 }
 
 func isAlwaysBlockedIP(a netip.Addr) bool {
-	if !a.IsValid() {
+	if !a.IsValid() || netguard.IsCloudMetadataIP(a) {
 		return true
 	}
 	a = a.Unmap()
@@ -101,6 +102,9 @@ func (e *Engine) checkImageURL(raw string) (*url.URL, error) {
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	if host == "" {
 		return nil, errors.New("scraper: image url has no host")
+	}
+	if netguard.IsCloudMetadataHost(host) {
+		return nil, fmt.Errorf("scraper: image host %s is a forbidden cloud metadata address", host)
 	}
 	if e.cfg.AllowPrivateImageHosts {
 		return u, nil
@@ -193,27 +197,36 @@ func (e *Engine) imageClient() *http.Client {
 	if e.cfg.HTTPClient != nil && e.cfg.HTTPClient.Transport != nil && e.cfg.AllowPrivateImageHosts {
 		tr = e.cfg.HTTPClient.Transport
 	} else {
-		proxied, err := newTransport(e.cfg.ProxyURL)
-		if err != nil {
-			proxied = baseTransport()
+		var proxied http.RoundTripper
+		proxyFn := envProxy
+		if pu, err := validateProxy(e.cfg.ProxyURL); err == nil && pu != nil {
+			proxyFn = http.ProxyURL(pu)
+			if p, perr := newTransport(e.cfg.ProxyURL); perr == nil {
+				proxied = p
+			}
+		}
+		if proxied == nil {
+			pt := baseTransport()
+			pt.Proxy = proxyFn
+			pt.DialContext = netguard.DialNoCloudMetadataContext
+			proxied = netguard.WrapProxyMetadataGuard(pt)
 		}
 		direct := baseTransport()
 		direct.Proxy = nil
 		if !e.cfg.AllowPrivateImageHosts {
 			direct.DialContext = dialSafeContext
-		}
-		proxyFn := envProxy
-		if pu, _ := validateProxy(e.cfg.ProxyURL); pu != nil {
-			proxyFn = http.ProxyURL(pu)
+		} else {
+			direct.DialContext = netguard.DialNoCloudMetadataContext
 		}
 		tr = &imageRT{allowPrivate: e.cfg.AllowPrivateImageHosts, proxyFn: proxyFn, proxied: proxied, direct: direct}
 	}
+	baseRedirect := netguard.CheckNoCloudMetadataRedirect(5)
 	return &http.Client{
 		Timeout:   timeout,
 		Transport: tr,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return errors.New("scraper: too many image redirects")
+			if err := baseRedirect(r, via); err != nil {
+				return fmt.Errorf("scraper: redirect blocked: %w", err)
 			}
 			if _, err := e.checkImageURL(r.URL.String()); err != nil {
 				return fmt.Errorf("scraper: redirect blocked: %w", err)

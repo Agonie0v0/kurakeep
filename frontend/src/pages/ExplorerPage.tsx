@@ -899,6 +899,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
   };
 
   const loadDetail = useCallback(async (entry: ExplorerEntry, force = false) => {
+    if (!entry.has_detail) return;
     const reqId = ++detailReqIdRef.current;
     setDetailTarget(entry);
     setDetailLoading(true);
@@ -1667,19 +1668,21 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
                   </button>
                 </>
               ) : null}
-              <button
-                type="button"
-                role="menuitem"
-                className="explorer-menu-item"
-                onClick={() => {
-                  const target = menuEntry;
-                  setRowMenu(null);
-                  void loadDetail(target, false);
-                }}
-              >
-                <Info size={14} aria-hidden="true" />
-                属性详情
-              </button>
+              {menuEntry.has_detail ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="explorer-menu-item"
+                  onClick={() => {
+                    const target = menuEntry;
+                    setRowMenu(null);
+                    void loadDetail(target, false);
+                  }}
+                >
+                  <Info size={14} aria-hidden="true" />
+                  属性详情
+                </button>
+              ) : null}
               {isJunk(menuEntry) ? (
                 <button
                   type="button"
@@ -1692,7 +1695,12 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
                 </button>
               ) : null}
 
-              <div className="explorer-menu-divider" />
+              {((!menuEntry.is_dir && canDownload) ||
+                Boolean(menuEntry.has_detail) ||
+                isJunk(menuEntry)) &&
+              (!menuEntryReadOnly || (canCopy && !readOnly) || menuCanPermDelete) ? (
+                <div className="explorer-menu-divider" />
+              ) : null}
 
               {!menuEntryReadOnly ? (
                 <button

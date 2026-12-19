@@ -17,6 +17,8 @@ const (
 	defaultDirectURLTTL             = 30 * time.Minute
 	minDirectURLTTL                 = 60 * time.Second
 	directURLExpiryMargin           = 5 * time.Minute
+	directURLHardExpiryBuffer       = 5 * time.Second
+	defaultDirectURLLoadTimeout     = 30 * time.Second
 )
 
 // DirectURLCacheKey uniquely scopes cached direct URLs by backend, storage instance,
@@ -179,84 +181,97 @@ func (c *DirectURLCache) Resolve(
 	c.misses++
 	c.mu.Unlock()
 
-	var (
-		resolved *DirectURLResult
-		loadErr  error
-	)
-	completed := false
-	defer func() {
-		if r := recover(); r != nil {
-			panicErr := fmt.Errorf("direct url loader panic: %v", r)
+	loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultDirectURLLoadTimeout)
+	go func() {
+		defer cancel()
+		completed := false
+		defer func() {
+			if r := recover(); r != nil {
+				panicErr := fmt.Errorf("direct url loader panic: %v", r)
+				c.mu.Lock()
+				if c.inflight[normKey] == call {
+					delete(c.inflight, normKey)
+				}
+				call.err = panicErr
+				c.mu.Unlock()
+				close(call.done)
+				return
+			}
+			if !completed {
+				c.mu.Lock()
+				if c.inflight[normKey] == call {
+					delete(c.inflight, normKey)
+				}
+				if call.err == nil {
+					call.err = errors.New("direct url loader aborted")
+				}
+				c.mu.Unlock()
+				close(call.done)
+			}
+		}()
+
+		resolved, loadErr := loader(loadCtx)
+		if loadErr == nil && (resolved == nil || strings.TrimSpace(resolved.URL) == "") {
+			loadErr = errors.New("直链解析结果为空")
+		}
+
+		if loadErr != nil {
 			c.mu.Lock()
 			if c.inflight[normKey] == call {
 				delete(c.inflight, normKey)
 			}
-			call.err = panicErr
+			call.err = loadErr
 			c.mu.Unlock()
+			completed = true
 			close(call.done)
-			panic(r)
+			return
 		}
-		if !completed {
-			c.mu.Lock()
-			if c.inflight[normKey] == call {
-				delete(c.inflight, normKey)
-			}
-			if call.err == nil {
-				call.err = errors.New("direct url loader aborted")
-			}
-			c.mu.Unlock()
-			close(call.done)
-		}
-	}()
 
-	resolved, loadErr = loader(ctx)
-	if loadErr == nil && (resolved == nil || strings.TrimSpace(resolved.URL) == "") {
-		loadErr = errors.New("直链解析结果为空")
-	}
-
-	if loadErr != nil {
+		stored := cloneDirectURLResult(resolved, false)
 		c.mu.Lock()
+		storeNow := c.currentTime()
+		expiresAt := computeDirectURLExpiry(
+			stored.URL,
+			stored.ExpiresAt,
+			storeNow,
+			c.defaultTTL,
+			c.minTTL,
+			c.expiryMargin,
+		)
+		if expiresAt.After(storeNow) {
+			stored.ExpiresAt = expiresAt.Unix()
+		} else {
+			stored.ExpiresAt = 0
+		}
+
 		if c.inflight[normKey] == call {
 			delete(c.inflight, normKey)
 		}
-		call.err = loadErr
+		if !call.invalidated && expiresAt.After(storeNow) {
+			c.evictIfNeededLocked(storeNow, normKey)
+			c.seq++
+			c.entries[normKey] = directURLCacheEntry{
+				result:    stored,
+				expiresAt: expiresAt,
+				seq:       c.seq,
+			}
+		}
+		call.res = stored
 		c.mu.Unlock()
+
 		completed = true
 		close(call.done)
-		return nil, loadErr
-	}
+	}()
 
-	stored := cloneDirectURLResult(resolved, false)
-	c.mu.Lock()
-	storeNow := c.currentTime()
-	expiresAt := computeDirectURLExpiry(
-		stored.URL,
-		stored.ExpiresAt,
-		storeNow,
-		c.defaultTTL,
-		c.minTTL,
-		c.expiryMargin,
-	)
-	stored.ExpiresAt = expiresAt.Unix()
-
-	if c.inflight[normKey] == call {
-		delete(c.inflight, normKey)
-	}
-	if !call.invalidated {
-		c.evictIfNeededLocked(storeNow, normKey)
-		c.seq++
-		c.entries[normKey] = directURLCacheEntry{
-			result:    stored,
-			expiresAt: expiresAt,
-			seq:       c.seq,
+	select {
+	case <-call.done:
+		if call.err != nil {
+			return nil, call.err
 		}
+		return cloneDirectURLResult(call.res, false), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	call.res = stored
-	c.mu.Unlock()
-
-	completed = true
-	close(call.done)
-	return cloneDirectURLResult(stored, false), nil
 }
 
 // evictIfNeededLocked prunes expired entries and evicts the oldest entry when at capacity.
@@ -351,6 +366,22 @@ func (c *DirectURLCache) Reset() {
 	c.misses = 0
 }
 
+func parseDirectURLExpiryUnix(raw string) (int64, bool) {
+	ts, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	// Accept 10-digit Unix seconds [2001-09-09, 2286-11-20)
+	if ts >= 1_000_000_000 && ts < 10_000_000_000 {
+		return ts, true
+	}
+	// Convert 13-digit Unix milliseconds to seconds
+	if ts >= 1_000_000_000_000 && ts < 10_000_000_000_000 {
+		return ts / 1000, true
+	}
+	return 0, false
+}
+
 func computeDirectURLExpiry(
 	rawURL string,
 	explicitExpiresAt int64,
@@ -359,13 +390,13 @@ func computeDirectURLExpiry(
 ) time.Time {
 	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil {
 		if rawT := strings.TrimSpace(u.Query().Get("t")); rawT != "" {
-			if ts, err := strconv.ParseInt(rawT, 10, 64); err == nil && ts > 0 {
-				return clampDirectURLExpiry(time.Unix(ts, 0).Add(-margin), now, minTTL)
+			if ts, ok := parseDirectURLExpiryUnix(rawT); ok {
+				return clampDirectURLExpiry(time.Unix(ts, 0), now, minTTL, margin)
 			}
 		}
 	}
 	if explicitExpiresAt > 0 {
-		return clampDirectURLExpiry(time.Unix(explicitExpiresAt, 0).Add(-margin), now, minTTL)
+		return clampDirectURLExpiry(time.Unix(explicitExpiresAt, 0), now, minTTL, margin)
 	}
 	ttl := defaultTTL
 	if ttl < minTTL {
@@ -374,10 +405,17 @@ func computeDirectURLExpiry(
 	return now.Add(ttl)
 }
 
-func clampDirectURLExpiry(target, now time.Time, minTTL time.Duration) time.Time {
-	minAt := now.Add(minTTL)
-	if target.Before(minAt) {
-		return minAt
+func clampDirectURLExpiry(realExpiry, now time.Time, minTTL, margin time.Duration) time.Time {
+	hardCap := realExpiry.Add(-directURLHardExpiryBuffer)
+	if !hardCap.After(now) {
+		return hardCap
+	}
+	target := realExpiry.Add(-margin)
+	if minAt := now.Add(minTTL); target.Before(minAt) {
+		target = minAt
+	}
+	if target.After(hardCap) {
+		return hardCap
 	}
 	return target
 }

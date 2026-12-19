@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
+	"github.com/Agonie0v0/kurakeep/internal/netguard"
 	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
 	"github.com/Agonie0v0/kurakeep/internal/scraper/ratelimit"
 )
@@ -296,18 +297,27 @@ func validateProxy(raw string) (*url.URL, error) {
 	if u.Hostname() == "" {
 		return nil, errors.New("scraper: proxy url has no host")
 	}
+	if netguard.IsCloudMetadataHost(u.Hostname()) {
+		return nil, fmt.Errorf("scraper: proxy host %q is a forbidden cloud metadata address", u.Hostname())
+	}
 	return u, nil
 }
 
-func newTransport(proxyRaw string) (*http.Transport, error) {
+func newTransport(proxyRaw string) (http.RoundTripper, error) {
 	tr := baseTransport()
+	tr.DialContext = netguard.DialNoCloudMetadataContext
 	pu, err := validateProxy(proxyRaw)
 	if err != nil {
 		return nil, err
 	}
 	if pu != nil {
+		if netguard.IsCloudMetadataHost(pu.Hostname()) {
+			return nil, fmt.Errorf("scraper: proxy host %q is a forbidden cloud metadata address", pu.Hostname())
+		}
 		tr.Proxy = http.ProxyURL(pu)
+		return netguard.WrapProxyMetadataGuard(tr), nil
 	}
+	tr.Proxy = nil
 	return tr, nil
 }
 

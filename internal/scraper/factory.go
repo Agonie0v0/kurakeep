@@ -177,19 +177,23 @@ func buildTranslatorWithClient(cfg config.AppConfig, httpClient *http.Client) *t
 		return nil
 	}
 	return translator.New(translator.Options{
-		Enabled:          tc.Enabled,
-		Provider:         tc.Provider,
-		BaseURL:          tc.BaseURL,
-		APIKey:           tc.APIKey,
-		Model:            tc.Model,
-		TargetLang:       tc.TargetLang,
-		TranslateTitle:   tc.TranslateTitle,
-		TranslateSummary: tc.TranslateSummary,
-		TimeoutSec:       tc.TimeoutSec,
-		ProxyURL:         cfg.Scraper.ProxyURL,
-		PreserveActors:   tc.PreserveActors,
-		Glossary:         maps.Clone(tc.Glossary),
-		HTTPClient:       httpClient,
+		Enabled:            tc.Enabled,
+		Provider:           tc.Provider,
+		BaseURL:            tc.BaseURL,
+		APIKey:             tc.APIKey,
+		Model:              tc.Model,
+		TargetLang:         tc.TargetLang,
+		TranslateTitle:     tc.TranslateTitle,
+		TranslateSummary:   tc.TranslateSummary,
+		TimeoutSec:         tc.TimeoutSec,
+		ProxyURL:           cfg.Scraper.ProxyURL,
+		PreserveActors:     tc.PreserveActors,
+		Glossary:           maps.Clone(tc.Glossary),
+		CustomMethod:       tc.CustomMethod,
+		CustomHeaders:      maps.Clone(tc.CustomHeaders),
+		CustomBodyTemplate: tc.CustomBodyTemplate,
+		CustomResponsePath: tc.CustomResponsePath,
+		HTTPClient:         httpClient,
 	})
 }
 
@@ -431,31 +435,39 @@ func hashTranslatorFactoryConfig(cfg config.AppConfig) string {
 		return ""
 	}
 	snap := struct {
-		Enabled          bool              `json:"enabled"`
-		Provider         string            `json:"provider"`
-		BaseURL          string            `json:"base_url"`
-		APIKey           string            `json:"api_key"`
-		Model            string            `json:"model"`
-		TargetLang       string            `json:"target_lang"`
-		TranslateTitle   bool              `json:"translate_title"`
-		TranslateSummary bool              `json:"translate_summary"`
-		TimeoutSec       int               `json:"timeout_sec"`
-		ProxyURL         string            `json:"proxy_url"`
-		PreserveActors   bool              `json:"preserve_actors"`
-		Glossary         map[string]string `json:"glossary,omitempty"`
+		Enabled            bool              `json:"enabled"`
+		Provider           string            `json:"provider"`
+		BaseURL            string            `json:"base_url"`
+		APIKey             string            `json:"api_key"`
+		Model              string            `json:"model"`
+		TargetLang         string            `json:"target_lang"`
+		TranslateTitle     bool              `json:"translate_title"`
+		TranslateSummary   bool              `json:"translate_summary"`
+		TimeoutSec         int               `json:"timeout_sec"`
+		ProxyURL           string            `json:"proxy_url"`
+		PreserveActors     bool              `json:"preserve_actors"`
+		Glossary           map[string]string `json:"glossary,omitempty"`
+		CustomMethod       string            `json:"custom_method,omitempty"`
+		CustomHeaders      map[string]string `json:"custom_headers,omitempty"`
+		CustomBodyTemplate string            `json:"custom_body_template,omitempty"`
+		CustomResponsePath string            `json:"custom_response_path,omitempty"`
 	}{
-		Enabled:          tc.Enabled,
-		Provider:         tc.Provider,
-		BaseURL:          tc.BaseURL,
-		APIKey:           tc.APIKey,
-		Model:            tc.Model,
-		TargetLang:       tc.TargetLang,
-		TranslateTitle:   tc.TranslateTitle,
-		TranslateSummary: tc.TranslateSummary,
-		TimeoutSec:       tc.TimeoutSec,
-		ProxyURL:         cfg.Scraper.ProxyURL,
-		PreserveActors:   tc.PreserveActors,
-		Glossary:         normMap(tc.Glossary),
+		Enabled:            tc.Enabled,
+		Provider:           tc.Provider,
+		BaseURL:            tc.BaseURL,
+		APIKey:             tc.APIKey,
+		Model:              tc.Model,
+		TargetLang:         tc.TargetLang,
+		TranslateTitle:     tc.TranslateTitle,
+		TranslateSummary:   tc.TranslateSummary,
+		TimeoutSec:         tc.TimeoutSec,
+		ProxyURL:           cfg.Scraper.ProxyURL,
+		PreserveActors:     tc.PreserveActors,
+		Glossary:           normMap(tc.Glossary),
+		CustomMethod:       tc.CustomMethod,
+		CustomHeaders:      normMap(tc.CustomHeaders),
+		CustomBodyTemplate: tc.CustomBodyTemplate,
+		CustomResponsePath: tc.CustomResponsePath,
 	}
 	raw, _ := json.Marshal(snap)
 	sum := sha256.Sum256(raw)

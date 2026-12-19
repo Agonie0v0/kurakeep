@@ -54,78 +54,31 @@ import { SubtitleEditorModal } from './SubtitleEditorModal';
 
 /* ==================== NFO 编辑器标签页 ==================== */
 
+export interface NfoTabPanelProps {
+  loading: boolean;
+  saving: boolean;
+  error: string;
+  docInfo: NFODocumentView['document'];
+  xml: string;
+  dirty: boolean;
+  delivery: NFODeliveryResult | null;
+  onXmlChange: (nextXml: string) => void;
+  onReload: () => void;
+  onSave: () => void;
+}
+
 export function NfoTabPanel({
-  itemId,
-  onDetailUpdated,
-}: {
-  itemId: number;
-  onDetailUpdated: (detail: MediaDetail) => void;
-}) {
-  const toast = useToast();
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const [docInfo, setDocInfo] = useState<NFODocumentView['document']>(null);
-  const [xml, setXml] = useState('');
-  const [delivery, setDelivery] = useState<NFODeliveryResult | null>(null);
-
-  const loadNfo = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const res = await api.getMediaItemNFO(itemId);
-      setXml(res.xml ?? '');
-      setDocInfo(res.document ?? null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '读取 NFO 失败');
-    } finally {
-      setLoading(false);
-    }
-  }, [itemId]);
-
-  useEffect(() => {
-    setDelivery(null);
-    void loadNfo();
-  }, [loadNfo]);
-
-  const handleSave = async () => {
-    if (!xml.trim()) {
-      toast.warning('NFO XML 内容不能为空');
-      return;
-    }
-    setSaving(true);
-    try {
-      const updated = await api.updateMediaItemNFO(itemId, xml);
-      onDetailUpdated(updated);
-      const del = updated.nfo_delivery ?? null;
-      setDelivery(del);
-      const status = del?.status;
-      if (!status || status === 'synced') {
-        toast.success('movie.nfo 已保存并同步元数据');
-        void loadNfo();
-      } else if (status === 'failed') {
-        toast.error(
-          'NFO 已保存到数据库，但写入磁盘失败',
-          del?.warnings?.join('；') || undefined,
-        );
-      } else if (status === 'partial') {
-        toast.warning(
-          'NFO 已保存到数据库，部分目标写入存在警告',
-          del?.warnings?.join('；') || undefined,
-        );
-      } else {
-        toast.warning(
-          'NFO 仅保存在数据库缓存中（未配置写入目标）',
-          del?.warnings?.join('；') || undefined,
-        );
-      }
-    } catch (err) {
-      toast.error('保存 NFO 失败', err instanceof Error ? err.message : undefined);
-    } finally {
-      setSaving(false);
-    }
-  };
-
+  loading,
+  saving,
+  error,
+  docInfo,
+  xml,
+  dirty,
+  delivery,
+  onXmlChange,
+  onReload,
+  onSave,
+}: NfoTabPanelProps) {
   if (loading) {
     return (
       <div className="u-grid u-gap-2">
@@ -165,7 +118,7 @@ export function NfoTabPanel({
               size="sm"
               variant="secondary"
               loading={saving}
-              onClick={() => void handleSave()}
+              onClick={onSave}
               data-testid="media-nfo-retry-btn"
             >
               <RefreshCw size={13} aria-hidden="true" />
@@ -199,9 +152,10 @@ export function NfoTabPanel({
           {docExtraCount > 0 ? (
             <span className="badge">保留 {docExtraCount} 个扩展节点</span>
           ) : null}
+          {dirty ? <Badge variant="warn">未保存</Badge> : null}
         </InlineRow>
         <InlineRow gap="2">
-          <Button size="sm" onClick={() => void loadNfo()} disabled={saving}>
+          <Button size="sm" onClick={onReload} disabled={saving}>
             <RefreshCw size={13} aria-hidden="true" />
             重新加载
           </Button>
@@ -209,7 +163,7 @@ export function NfoTabPanel({
             size="sm"
             variant="primary"
             loading={saving}
-            onClick={() => void handleSave()}
+            onClick={onSave}
             data-testid="media-nfo-save-btn"
           >
             <Save size={13} aria-hidden="true" />
@@ -223,7 +177,7 @@ export function NfoTabPanel({
         aria-label="movie.nfo XML 编辑器"
         data-testid="media-nfo-textarea"
         value={xml}
-        onChange={(e) => setXml(e.target.value)}
+        onChange={(e) => onXmlChange(e.target.value)}
         spellCheck={false}
       />
     </div>
@@ -901,7 +855,10 @@ export function ActionsTabPanel({
   onConfirmDeleteOpenChange,
 }: {
   detail: MediaDetail;
-  onDetailUpdated: (detail: MediaDetail) => void;
+  onDetailUpdated: (
+    detail: MediaDetail,
+    opts?: { preserveDirtyMeta?: boolean },
+  ) => void;
   onItemDeleted: (id: number) => void;
   onConfirmDeleteOpenChange?: (open: boolean) => void;
 }) {
@@ -1019,7 +976,7 @@ export function ActionsTabPanel({
       toast.success(dryRun ? '已生成整理预览' : '文件重新整理完成');
       if (!dryRun) {
         const fresh = await api.getMediaItem(item.id);
-        onDetailUpdated(fresh);
+        onDetailUpdated(fresh, { preserveDirtyMeta: true });
         if (res.new_root_id && res.new_root_id !== item.root_id) {
           setOrgRootDir('');
         }
@@ -1039,7 +996,7 @@ export function ActionsTabPanel({
       if (res.probed) {
         toast.success(`画质探测完成：${res.quality_tier || '未知'} (LTX: ${res.ltx_quality_tier})`);
         const fresh = await api.getMediaItem(item.id);
-        onDetailUpdated(fresh);
+        onDetailUpdated(fresh, { preserveDirtyMeta: true });
       } else {
         toast.warning('画质探测未获取有效流信息', res.error);
       }

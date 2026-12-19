@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -161,6 +162,67 @@ func alreadyChinese(s string) bool {
 	return han > 0 && han*2 >= letters
 }
 
+func hasExcessiveJapaneseKana(s string) bool {
+	cleaned := restoreRe.ReplaceAllString(s, "")
+	hiragana, katakana, han, letters := 0, 0, 0, 0
+	for _, r := range cleaned {
+		switch {
+		case unicode.Is(unicode.Hiragana, r):
+			hiragana++
+			letters++
+		case unicode.Is(unicode.Katakana, r):
+			katakana++
+			letters++
+		case unicode.Is(unicode.Han, r):
+			han++
+			letters++
+		case unicode.IsLetter(r):
+			letters++
+		}
+	}
+	// Hiragana >= 3 is a strong indicator of untranslated Japanese sentences or LLM replies.
+	if hiragana >= 3 {
+		return true
+	}
+	if hiragana+katakana < 3 {
+		return false
+	}
+	// Allow katakana proper nouns (e.g. マリア / アリス / エスワン) inside Chinese translations
+	// when Chinese Han characters are present, katakana count < 8, and kana ratio <= 25%.
+	if han == 0 || katakana >= 8 || letters == 0 {
+		return true
+	}
+	return (hiragana+katakana)*4 > letters
+}
+
+// ValidateOutput checks translated text for residual Japanese kana (when translating into Chinese)
+// and abnormally verbose responses (e.g. LLM conversational replies or refusals).
+func ValidateOutput(targetLang, original, translated string) error {
+	return validateOutputParts(targetLang, original, translated, original, translated)
+}
+
+func validateOutputParts(targetLang, origSrc, preRestoreOut, fullSrc, finalOut string) error {
+	src := strings.TrimSpace(origSrc)
+	out := strings.TrimSpace(preRestoreOut)
+	fullOut := strings.TrimSpace(finalOut)
+	if src == "" || out == "" || fullOut == "" {
+		return nil
+	}
+	targetZh := strings.HasPrefix(strings.ToLower(strings.TrimSpace(targetLang)), "zh")
+	if targetZh && !alreadyChinese(src) {
+		if hasExcessiveJapaneseKana(out) {
+			return errors.New("译文仍包含大量日文假名，接口可能忽略了翻译指令或返回了对话回复")
+		}
+	}
+	srcRunes := utf8.RuneCountInString(strings.TrimSpace(fullSrc))
+	outRunes := utf8.RuneCountInString(fullOut)
+	if (srcRunes <= 30 && outRunes >= 80 && outRunes > srcRunes*4) ||
+		(srcRunes > 30 && srcRunes <= 100 && outRunes >= 250 && outRunes > srcRunes*4) {
+		return errors.New("返回内容异常冗长，模型可能将原文当成了对话提问或触发了拒答")
+	}
+	return nil
+}
+
 // ---------- 占位符保护（演员名 / 术语表） ----------
 
 type protEntry struct {
@@ -258,23 +320,56 @@ func restore(text string, used []protEntry) (string, bool) {
 }
 
 func (t *Translator) translateProtected(ctx context.Context, kind, text string, actors []string) (string, error) {
+	validate := kind == kindTitle || kind == kindSummary
 	es := t.buildEntries(actors)
 	if len(es) == 0 {
-		return t.callProvider(ctx, kind, text, false)
+		out, err := t.callProvider(ctx, kind, text, false)
+		if err != nil {
+			return "", err
+		}
+		if validate {
+			if vErr := ValidateOutput(t.opts.TargetLang, text, out); vErr != nil {
+				return "", t.errorf(t.opts.Provider, "%v", vErr)
+			}
+		}
+		return out, nil
 	}
 	masked, used := protect(text, es)
 	if len(used) == 0 {
-		return t.callProvider(ctx, kind, text, false)
+		out, err := t.callProvider(ctx, kind, text, false)
+		if err != nil {
+			return "", err
+		}
+		if validate {
+			if vErr := ValidateOutput(t.opts.TargetLang, text, out); vErr != nil {
+				return "", t.errorf(t.opts.Provider, "%v", vErr)
+			}
+		}
+		return out, nil
 	}
 	out, err := t.callProvider(ctx, kind, masked, true)
 	if err != nil {
 		return "", err
 	}
 	if res, ok := restore(out, used); ok {
+		if validate {
+			if vErr := validateOutputParts(t.opts.TargetLang, text, out, text, res); vErr != nil {
+				return "", t.errorf(t.opts.Provider, "%v", vErr)
+			}
+		}
 		return res, nil
 	}
 	// 占位符丢失：放弃保护，直接翻译原文
-	return t.callProvider(ctx, kind, text, false)
+	fallback, err := t.callProvider(ctx, kind, text, false)
+	if err != nil {
+		return "", err
+	}
+	if validate {
+		if vErr := ValidateOutput(t.opts.TargetLang, text, fallback); vErr != nil {
+			return "", t.errorf(t.opts.Provider, "%v", vErr)
+		}
+	}
+	return fallback, nil
 }
 
 // ---------- 提供方分发与 HTTP ----------

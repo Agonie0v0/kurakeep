@@ -16,6 +16,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/emby"
+	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
 type fakeEmbyClient struct {
@@ -681,5 +682,80 @@ func TestEmbyTargetedBackfillEmptyPeopleZeroPushes(t *testing.T) {
 	if st.Total != 0 || len(fake.updatedMeta) != 0 || len(fake.uploadedImages) != 0 {
 		t.Fatalf("expected 0 pushes when Emby returns 0 people, got status=%+v updated=%+v uploaded=%d",
 			st, fake.updatedMeta, len(fake.uploadedImages))
+	}
+}
+
+func TestSetStorageFactory(t *testing.T) {
+	fake := newFakeEmbyClient()
+	svc, database, _ := openTestService(t, fake)
+	ctx := context.Background()
+
+	// nil argument is a safe no-op and must not clear the default factory.
+	svc.SetStorageFactory(nil)
+	if svc.storageFactory == nil {
+		t.Fatal("SetStorageFactory(nil) cleared storageFactory")
+	}
+
+	rootDir := t.TempDir()
+	movieDir := filepath.Join(rootDir, "SSIS-777")
+	if err := os.MkdirAll(movieDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(movieDir, "movie.nfo"), []byte(`<movie><title>T</title><actor><name>OldName</name></actor></movie>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.BackendLocal
+	cfg.LocalRoot = rootDir
+	cfg.Artwork.Mode = config.ArtworkModeCloud
+	cfg.Artwork.GenerateNFO = true
+	if err := database.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	lc, err := storage.NewLocalClient(rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := db.NormalizeStorageScope(storage.InstanceID(cfg, lc))
+
+	var factoryCalls atomic.Int32
+	svc.SetStorageFactory(func(c config.AppConfig) (storage.Client, error) {
+		factoryCalls.Add(1)
+		return storage.NewClientFromConfig(c)
+	})
+
+	item := &db.MediaItem{
+		ItemKey:      db.CanonicalMediaItemKeyForScope(scope, "/SSIS-777", "jav:SSIS-777"),
+		CategoryID:   "jav",
+		Number:       "SSIS-777",
+		Title:        "T",
+		Actors:       []string{"OldName"},
+		TargetDir:    "/SSIS-777",
+		TargetDirID:  "/SSIS-777",
+		StorageScope: scope,
+		NFOXML:       `<movie><title>T</title><actor><name>OldName</name></actor></movie>`,
+	}
+	if err := database.UpsertMediaItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SyncFromLibrary(ctx); err != nil {
+		t.Fatal(err)
+	}
+	actors, err := svc.ListActors(ctx, ListQuery{Query: "OldName"})
+	if err != nil || len(actors) != 1 {
+		t.Fatalf("expected 1 actor OldName, got %+v err=%v", actors, err)
+	}
+
+	// Renaming the actor triggers NFO write-back via the injected storageFactory!
+	view, err := svc.UpsertActor(ctx, ActorInput{ID: actors[0].ID, Name: "NewName"})
+	if err != nil {
+		t.Fatalf("UpsertActor rename: %v", err)
+	}
+	if factoryCalls.Load() == 0 {
+		t.Fatal("expected injected SetStorageFactory callback to be invoked during NFO sync")
+	}
+	if view.NFOSynced != 1 {
+		t.Fatalf("expected NFOSynced=1, got %+v", view)
 	}
 }

@@ -210,9 +210,12 @@ func TestReplaceFilePoliciesGeneric(t *testing.T) {
 			if err != nil || res.Action != ReplaceActionReplaced || res.ID == "" || res.ID == existingID && idStyle115 {
 				t.Fatalf("overwrite = (%+v, %v)", res, err)
 			}
-			wantOps := []string{"rename:.kk_bak_1700000000_movie.nfo", "upload:movie.nfo", "delete"}
-			if strings.Join(m.ops, ",") != strings.Join(wantOps, ",") {
-				t.Fatalf("ops = %v, want %v", m.ops, wantOps)
+			if len(m.ops) != 3 ||
+				!strings.HasPrefix(m.ops[0], "rename:.kk_bak_1700000000000000000_") ||
+				!strings.HasSuffix(m.ops[0], "_movie.nfo") ||
+				m.ops[1] != "upload:movie.nfo" ||
+				m.ops[2] != "delete" {
+				t.Fatalf("ops = %v, want [rename:.kk_bak_1700000000000000000_*_movie.nfo upload:movie.nfo delete]", m.ops)
 			}
 			if c, _ := m.contentOf(dir, "movie.nfo"); c != "new-nfo" {
 				t.Fatalf("overwrite content = %q", c)
@@ -408,7 +411,7 @@ func (m *mock115FS) handler(t *testing.T) func(*http.Request, string) (int, stri
 			for id, name := range m.files {
 				items = append(items, fmt.Sprintf(`{"fid":"%s","cid":"777","n":%q,"s":10,"te":"1700000100"}`, id, name))
 			}
-			return 200, fmt.Sprintf(`{"state":true,"count":%d,"order":"user_ptime","is_asc":0,"data":[%s]}`, len(items), strings.Join(items, ","))
+			return 200, fmt.Sprintf(`{"state":true,"cid":"777","count":%d,"order":"user_ptime","is_asc":0,"data":[%s]}`, len(items), strings.Join(items, ","))
 		case "/files/batch_rename":
 			vals, _ := url.ParseQuery(body)
 			for k, v := range vals {

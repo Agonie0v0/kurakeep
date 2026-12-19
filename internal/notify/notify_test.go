@@ -7,12 +7,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/netguard"
 )
 
 func TestConfiguredChannels(t *testing.T) {
@@ -365,7 +368,7 @@ func TestProxyValidationRoutingAndSecretRedaction(t *testing.T) {
 	// Invalid proxies return friendly Chinese error without leaking proxy password
 	badProxies := []string{
 		"://bad-url",
-		"socks5://127.0.0.1:1080",
+		"ftp://127.0.0.1:1080",
 		"http://",
 		"http://:8080",
 		"http://user:TOP_SECRET_PASS@",
@@ -983,5 +986,110 @@ func TestTelegramPollerGroupChatUserAuthAndEarlyAck(t *testing.T) {
 	}
 	if calls[4].path != "/botgrp-tok/answerCallbackQuery" {
 		t.Fatalf("expected only early answerCallbackQuery (no editMessageText) on failed slow approve, got %+v", calls[4])
+	}
+}
+
+func TestSocks5ProxyAndCloudMetadataSSRFHardening(t *testing.T) {
+	// 1. socks5 and socks5h proxies are accepted by validateProxyURL.
+	for _, validProxy := range []string{
+		"socks5://127.0.0.1:1080",
+		"socks5h://user:pass@192.168.1.2:1080",
+		"http://10.0.0.2:7890",
+		"https://proxy.example.com:8443",
+	} {
+		u, err := validateProxyURL(validProxy)
+		if err != nil || u == nil {
+			t.Fatalf("validateProxyURL(%q) unexpected err=%v", validProxy, err)
+		}
+	}
+
+	// 2. Cloud metadata hosts (including Alibaba Cloud 100.100.100.200, AWS IPv6 fd00:ec2::254,
+	// and decimal/octal/hex IPv4 encodings) must be rejected for both proxy and target URLs.
+	metadataHosts := []string{
+		"169.254.169.254",
+		"100.100.100.200",
+		"[fd00:ec2::254]",
+		"2852039166",
+		"0251.0376.0251.0376",
+		"0xa9fea9fe",
+		"1684301000",
+		"0144.0144.0144.0310",
+		"0x646464c8",
+		"metadata.google.internal",
+	}
+	for _, host := range metadataHosts {
+		if _, err := validateProxyURL("socks5://" + host + ":1080"); err == nil {
+			t.Fatalf("validateProxyURL(socks5://%s:1080) must reject cloud metadata host", host)
+		}
+		if err := validateHTTPURL("http://"+host+"/hook", "Webhook"); err == nil {
+			t.Fatalf("validateHTTPURL(http://%s/hook) must reject cloud metadata host", host)
+		}
+	}
+
+	// 3. Legitimate LAN / loopback hosts must NOT be flagged as cloud metadata.
+	for _, allowedHost := range []string{"127.0.0.1", "192.168.1.50", "10.0.0.8", "172.16.0.10", "100.64.0.1"} {
+		if isCloudMetadataHost(allowedHost) {
+			t.Fatalf("legitimate LAN/loopback host %q must not be blocked", allowedHost)
+		}
+	}
+
+	// 4. DNS resolving to 100.100.100.200 or fd00:ec2::254 must be blocked at DialContext time.
+	origLookup := notifyLookupNetIP
+	t.Cleanup(func() { notifyLookupNetIP = origLookup })
+	for _, badIP := range []string{"100.100.100.200", "fd00:ec2::254"} {
+		ip := netip.MustParseAddr(badIP)
+		notifyLookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{ip}, nil
+		}
+		if _, err := dialNotifySafeContext(context.Background(), "tcp", "rebind.example.invalid:80"); err == nil {
+			t.Fatalf("dialNotifySafeContext must reject DNS resolving to %s", badIP)
+		}
+	}
+}
+
+func TestNotifyNoProxyAndProxyModeMetadataNipIOBlocking(t *testing.T) {
+	// 1. sharedNotifyTransport MUST have Proxy == nil to prevent HTTP_PROXY env bypass.
+	if sharedNotifyTransport.Proxy != nil {
+		t.Fatal("sharedNotifyTransport.Proxy must be nil")
+	}
+
+	// 2. Proxy-mode Notifier MUST block domains resolving to cloud metadata IPs before hitting the proxy!
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(proxySrv.Close)
+
+	origLookup := netguard.LookupNetIP
+	t.Cleanup(func() { netguard.LookupNetIP = origLookup })
+	netguard.LookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch strings.ToLower(strings.TrimSuffix(host, ".")) {
+		case "169.254.169.254.nip.io":
+			return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+		case "100.100.100.200.nip.io":
+			return []netip.Addr{netip.MustParseAddr("100.100.100.200")}, nil
+		default:
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		}
+	}
+
+	for _, badWebhook := range []string{
+		"http://169.254.169.254.nip.io/hook",
+		"http://100.100.100.200.nip.io/hook",
+	} {
+		n := New(Options{
+			Enabled:        true,
+			ProxyURL:       proxySrv.URL,
+			WebhookEnabled: true,
+			WebhookURL:     badWebhook,
+		})
+		res := n.SendTest(context.Background())
+		if len(res) != 1 || res[0].OK {
+			t.Fatalf("proxied Notifier must block %s, got %+v", badWebhook, res)
+		}
+	}
+	if proxyHits.Load() != 0 {
+		t.Fatalf("proxy must receive 0 hits for cloud metadata domains, got %d", proxyHits.Load())
 	}
 }

@@ -4,6 +4,7 @@ import { useToast } from '../components/Toast';
 import {
   Badge,
   Button,
+  Callout,
   ConfirmDialog,
   InlineRow,
   PageHeader,
@@ -167,7 +168,7 @@ export function StrmPage({
     });
   }, [loadConfig]);
 
-  const showDirtyBar = isDirty && activeTab === 'config';
+  const showDirtyBar = isDirty;
   const strmEnabled = Boolean(config?.strm?.enabled);
 
   return (
@@ -210,12 +211,43 @@ export function StrmPage({
         onChange={onTabChange}
         tabs={[
           { id: 'sync', label: '同步与状态' },
-          { id: 'config', label: '生成与 302 配置' },
+          { id: 'config', label: '生成与 302 配置', dot: isDirty, dotTone: 'warn' },
         ]}
       />
 
       {activeTab === 'sync' ? (
-        <StrmSyncTab onNavigate={onNavigate} liveProgress={liveStrmProgress} />
+        <>
+          {isDirty ? (
+            <Callout
+              tone="warn"
+              title="STRM 配置有未保存更改"
+              data-testid="strm-sync-dirty-callout"
+              actions={
+                <InlineRow gap="2">
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    disabled={saving}
+                    onClick={() => onTabChange('config')}
+                  >
+                    查看配置
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="primary"
+                    loading={saving}
+                    onClick={() => void handleSave()}
+                  >
+                    保存配置
+                  </Button>
+                </InlineRow>
+              }
+            >
+              当前同步任务将按服务端已保存的旧配置执行，建议先保存更改后再触发同步。
+            </Callout>
+          ) : null}
+          <StrmSyncTab onNavigate={onNavigate} liveProgress={liveStrmProgress} />
+        </>
       ) : null}
 
       {activeTab === 'config' ? (
@@ -247,8 +279,22 @@ export function StrmPage({
 
       {showDirtyBar ? (
         <div className="kk-dirty-bar" role="region" aria-label="STRM 配置未保存更改">
-          <span className="kk-dirty-bar-text">STRM 与 302 配置有未保存更改</span>
+          <span className="kk-dirty-bar-text">
+            {activeTab === 'sync'
+              ? 'STRM 与 302 配置有未保存更改（当前同步将使用旧配置）'
+              : 'STRM 与 302 配置有未保存更改'}
+          </span>
           <div className="kk-dirty-bar-actions">
+            {activeTab !== 'config' ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={saving}
+                onClick={() => onTabChange('config')}
+              >
+                查看配置
+              </Button>
+            ) : null}
             <Button
               size="sm"
               variant="secondary"

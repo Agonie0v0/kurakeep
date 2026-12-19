@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
+	"github.com/Agonie0v0/kurakeep/internal/netguard"
 	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
 )
 
@@ -731,5 +732,143 @@ func TestScraperRedactsSecretsAndProxyCredentials(t *testing.T) {
 				t.Fatalf("govDoer leaked %q in error: %s", secret, msg)
 			}
 		}
+	}
+}
+
+func TestScraperTransportBlocksCloudMetadataSSRF(t *testing.T) {
+	// 1. Direct transport must explicitly disable Proxy and block all cloud metadata endpoints
+	// while still allowing local loopback httptest servers.
+	rt, err := newTransport("")
+	if err != nil {
+		t.Fatalf("newTransport(\"\") error = %v", err)
+	}
+	directTr, ok := rt.(*http.Transport)
+	if !ok || directTr == nil {
+		t.Fatalf("expected direct *http.Transport, got %T", rt)
+	}
+	if directTr.Proxy != nil {
+		t.Fatal("direct transport must explicitly set Proxy = nil")
+	}
+
+	e := newEngine(t, Config{})
+	opts, err := e.optionsFor("FANZA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, metaURL := range []string{
+		"http://169.254.169.254/latest/meta-data/",
+		"http://100.100.100.200/latest/meta-data/",
+		"http://[fd00:ec2::254]/latest/meta-data/",
+		"http://metadata.google.internal/computeMetadata/v1/",
+		"http://0xa9fea9fe/latest/meta-data/",
+	} {
+		req, _ := http.NewRequest(http.MethodGet, metaURL, nil)
+		if _, err := opts.HTTP.Do(req); err == nil {
+			t.Errorf("direct scraper client must block cloud metadata URL %q", metaURL)
+		}
+	}
+
+	// Local loopback httptest server must still be reachable.
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "ok-local")
+	}))
+	defer okSrv.Close()
+	reqOK, _ := http.NewRequest(http.MethodGet, okSrv.URL+"/ping", nil)
+	respOK, err := opts.HTTP.Do(reqOK)
+	if err != nil {
+		t.Fatalf("loopback httptest server should remain allowed, got err=%v", err)
+	}
+	respOK.Body.Close()
+
+	// 2. Proxy URL targeting cloud metadata host must be rejected at config/transport creation time.
+	for _, badProxy := range []string{
+		"http://169.254.169.254:8080",
+		"http://100.100.100.200:8080",
+		"http://metadata.google.internal:8080",
+		"http://[fd00:ec2::254]:8080",
+	} {
+		if _, err := New(Config{ProxyURL: badProxy}); err == nil {
+			t.Errorf("New(ProxyURL=%q) must be rejected", badProxy)
+		}
+		if _, err := newTransport(badProxy); err == nil {
+			t.Errorf("newTransport(%q) must be rejected", badProxy)
+		}
+	}
+
+	// 3. Proxied transport must block literal and DNS-resolved cloud metadata targets BEFORE reaching proxy.
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		fmt.Fprint(w, "proxied")
+	}))
+	defer proxySrv.Close()
+
+	origLookup := netguard.LookupNetIP
+	netguard.LookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch strings.ToLower(strings.TrimSuffix(host, ".")) {
+		case "169.254.169.254.nip.io":
+			return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+		case "100.100.100.200.nip.io":
+			return []netip.Addr{netip.MustParseAddr("100.100.100.200")}, nil
+		default:
+			return nil, fmt.Errorf("no such host %s", host)
+		}
+	}
+	defer func() { netguard.LookupNetIP = origLookup }()
+
+	pe := newEngine(t, Config{ProxyURL: proxySrv.URL})
+	pOpts, err := pe.optionsFor("FANZA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, metaURL := range []string{
+		"http://169.254.169.254/latest/meta-data/",
+		"http://169.254.169.254.nip.io/latest/meta-data/",
+		"http://100.100.100.200.nip.io/latest/meta-data/",
+		"http://metadata.google.internal/computeMetadata/v1/",
+	} {
+		req, _ := http.NewRequest(http.MethodGet, metaURL, nil)
+		if _, err := pOpts.HTTP.Do(req); err == nil {
+			t.Errorf("proxied scraper client must block %q before contacting proxy", metaURL)
+		}
+	}
+	if proxyHits.Load() != 0 {
+		t.Fatalf("proxy should not be contacted for cloud metadata URLs, got %d hits", proxyHits.Load())
+	}
+
+	// 4. 302 redirect to cloud metadata must be blocked, and cross-host redirects must strip sensitive headers.
+	redirToMeta := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+	}))
+	defer redirToMeta.Close()
+
+	reqMetaRedir, _ := http.NewRequest(http.MethodGet, redirToMeta.URL+"/start", nil)
+	if _, err := opts.HTTP.Do(reqMetaRedir); err == nil {
+		t.Fatal("302 redirect to 169.254.169.254 must be blocked")
+	}
+
+	var gotAuth, gotCookie string
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotCookie = r.Header.Get("Cookie")
+		fmt.Fprint(w, "reached-target")
+	}))
+	defer targetSrv.Close()
+
+	crossHostRedir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+"/dest", http.StatusFound)
+	}))
+	defer crossHostRedir.Close()
+
+	reqCross, _ := http.NewRequest(http.MethodGet, crossHostRedir.URL+"/src", nil)
+	reqCross.Header.Set("Authorization", "Bearer top-secret")
+	reqCross.Header.Set("Cookie", "sid=secret")
+	respCross, err := opts.HTTP.Do(reqCross)
+	if err != nil {
+		t.Fatalf("cross-host local redirect failed: %v", err)
+	}
+	respCross.Body.Close()
+	if gotAuth != "" || gotCookie != "" {
+		t.Fatalf("cross-host redirect leaked sensitive headers: auth=%q cookie=%q", gotAuth, gotCookie)
 	}
 }

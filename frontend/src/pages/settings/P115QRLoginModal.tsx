@@ -9,7 +9,7 @@ import {
   Modal,
   Stack,
 } from '../../components/ui';
-import { api } from '../../lib/api';
+import { ApiError, api } from '../../lib/api';
 import type {
   BackendType,
   P115QRApp,
@@ -28,7 +28,12 @@ const QR_APP_OPTIONS: readonly { value: P115QRApp; label: string }[] = [
   { value: 'ios', label: 'iOS 端（ios）' },
 ];
 
-type QRSessionStatus = 'idle' | 'pending' | 'confirmed' | 'cancelled' | 'expired';
+type QRSessionStatus = 'idle' | 'pending' | 'confirmed' | 'cancelled' | 'expired' | 'error';
+
+const BASE_POLL_INTERVAL_MS = 2000;
+const MAX_POLL_BACKOFF_MS = 30000;
+const MAX_CONSECUTIVE_POLL_ERRORS = 5;
+const FATAL_POLL_STATUS_CODES = new Set([400, 401, 403, 404, 410]);
 
 export interface P115QRLoginModalProps {
   open: boolean;
@@ -108,6 +113,8 @@ export function P115QRLoginModal({
 
     let cancelled = false;
     let pollInFlight = false;
+    let pollTimerId: number | undefined;
+    let consecutiveErrors = 0;
     const sessionId = session.session_id;
     const expiresAt = session.expires_at;
 
@@ -121,6 +128,13 @@ export function P115QRLoginModal({
     updateRemaining();
     const countdownTimer = window.setInterval(updateRemaining, 1000);
 
+    const scheduleNextPoll = (delayMs: number) => {
+      if (cancelled) return;
+      pollTimerId = window.setTimeout(() => {
+        void pollOnce();
+      }, delayMs);
+    };
+
     const pollOnce = async () => {
       if (cancelled || pollInFlight) return;
       if (Math.floor(Date.now() / 1000) >= expiresAt) {
@@ -128,6 +142,7 @@ export function P115QRLoginModal({
         return;
       }
       pollInFlight = true;
+      let nextDelay: number | null = BASE_POLL_INTERVAL_MS;
       try {
         const res = await api.pollP115QRLogin({
           session_id: sessionId,
@@ -135,7 +150,10 @@ export function P115QRLoginModal({
           switch_backend: switchBackendRef.current,
         });
         if (cancelled) return;
+        consecutiveErrors = 0;
+        setErrorMsg('');
         if (res.status === 'confirmed') {
+          nextDelay = null;
           setStatus('confirmed');
           setConfirmedInfo(res);
           const accountLabel =
@@ -149,28 +167,50 @@ export function P115QRLoginModal({
           return;
         }
         if (res.status === 'cancelled') {
+          nextDelay = null;
           setStatus('cancelled');
           return;
         }
         if (res.status === 'expired') {
+          nextDelay = null;
           setStatus('expired');
+          return;
         }
       } catch (err) {
         if (cancelled) return;
-        setErrorMsg(err instanceof Error ? err.message : '轮询扫码状态失败');
+        const msg = err instanceof Error ? err.message : '轮询扫码状态失败';
+        const isFatal =
+          err instanceof ApiError && FATAL_POLL_STATUS_CODES.has(err.status);
+        consecutiveErrors += 1;
+        if (isFatal || consecutiveErrors >= MAX_CONSECUTIVE_POLL_ERRORS) {
+          nextDelay = null;
+          setStatus('error');
+          setErrorMsg(`${msg}（已停止轮询，请重新生成二维码）`);
+        } else {
+          nextDelay = Math.min(
+            MAX_POLL_BACKOFF_MS,
+            BASE_POLL_INTERVAL_MS * Math.pow(2, consecutiveErrors),
+          );
+          setErrorMsg(
+            `${msg}（${Math.round(nextDelay / 1000)} 秒后重试，第 ${consecutiveErrors}/${MAX_CONSECUTIVE_POLL_ERRORS} 次）`,
+          );
+        }
       } finally {
         pollInFlight = false;
+        if (!cancelled && nextDelay !== null) {
+          scheduleNextPoll(nextDelay);
+        }
       }
     };
 
-    const pollTimer = window.setInterval(() => {
-      void pollOnce();
-    }, 2000);
+    scheduleNextPoll(BASE_POLL_INTERVAL_MS);
 
     return () => {
       cancelled = true;
       window.clearInterval(countdownTimer);
-      window.clearInterval(pollTimer);
+      if (pollTimerId !== undefined) {
+        window.clearTimeout(pollTimerId);
+      }
     };
   }, [open, session, status, toast]);
 
@@ -278,6 +318,10 @@ export function P115QRLoginModal({
             ) : status === 'cancelled' ? (
               <Callout tone="warn" title="已在手机端取消授权">
                 <span className="t-meta">请点击右下角「重新生成二维码」再次尝试。</span>
+              </Callout>
+            ) : status === 'error' ? (
+              <Callout tone="danger" title="扫码状态轮询已中断">
+                <span className="t-meta">请检查网络或服务状态后点击右下角「重新生成二维码」重试。</span>
               </Callout>
             ) : (
               <Callout tone="warn" title="二维码已过期">

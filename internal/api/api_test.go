@@ -332,6 +332,10 @@ func (e *testEnv) doJSON(t *testing.T, method, path string, body any) (*http.Res
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		req.Header.Set("X-Requested-With", "KuraKeep")
+	}
 	resp, err := e.client.Do(req)
 	if err != nil {
 		t.Fatalf("%s %s error = %v", method, path, err)
@@ -1153,6 +1157,7 @@ func TestSandboxReviewHistoryExportDashboardSSEAndSPA(t *testing.T) {
 
 	upReq, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("%s/api/history/%d/cover/upload", env.httpTS.URL, cnID), &bodyBuf)
 	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upReq.Header.Set("X-Requested-With", "KuraKeep")
 	upResp, err := env.client.Do(upReq)
 	if err != nil {
 		t.Fatalf("POST cover/upload error = %v", err)

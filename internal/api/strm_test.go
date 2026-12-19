@@ -203,7 +203,9 @@ func TestStrmPlayRedirectHeadProxyCachingAndRotation(t *testing.T) {
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("invalid sig status = %d, body=%s", resp.StatusCode, raw)
 	}
-	badBackendURL := buildSignedTestPlayURL(t, env.httpTS.URL, oldSecret, "local", strm.EncodePlaybackRefCD2("/a.mp4"), "a.mp4", false)
+	badRef := strm.EncodePlaybackRefCD2("/a.mp4")
+	badSig := strm.ComputeSignature(oldSecret, "s3", badRef, "a.mp4")
+	badBackendURL := env.httpTS.URL + "/strm/play/s3/" + url.PathEscape(badRef) + "/a.mp4?sig=" + badSig
 	resp, _ = noRedirectClient.Get(badBackendURL)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusBadRequest {
@@ -235,10 +237,11 @@ func TestStrmPlayRedirectHeadProxyCachingAndRotation(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 5. CD2 HEAD request returns 302 + Location with empty body & reuses cached client (factoryCalls == 1).
+	// 5. CD2 HEAD request with matching UA returns 302 + Location with empty body & reuses cached client.
 	cd2Ref := strm.EncodePlaybackRefCD2("/电影库/Movie 1080p.mp4")
 	playCD2URL := buildSignedTestPlayURL(t, env.httpTS.URL, oldSecret, "cd2", cd2Ref, "Movie 1080p.mp4", false)
 	headReq, _ := http.NewRequest(http.MethodHead, playCD2URL, nil)
+	headReq.Header.Set("User-Agent", "UpstreamUA/1.0")
 	resp, err = noRedirectClient.Do(headReq)
 	if err != nil {
 		t.Fatal(err)
@@ -253,18 +256,45 @@ func TestStrmPlayRedirectHeadProxyCachingAndRotation(t *testing.T) {
 		t.Fatalf("expected 2 factory calls across 115->cd2 switch, got %d", factoryCalls.Load())
 	}
 	// Another CD2 call MUST reuse cached client (factoryCalls remains 2).
-	resp2, err := noRedirectClient.Get(playCD2URL)
+	getCD2Req, _ := http.NewRequest(http.MethodGet, playCD2URL, nil)
+	getCD2Req.Header.Set("User-Agent", "UpstreamUA/1.0")
+	resp2, err := noRedirectClient.Do(getCD2Req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusFound {
+		t.Fatalf("expected CD2 matching-UA GET to redirect 302, got %d", resp2.StatusCode)
+	}
 	if factoryCalls.Load() != 2 {
 		t.Fatalf("expected CD2 client reused (factoryCalls=2), got %d", factoryCalls.Load())
 	}
 
-	// 6. Proxy mode (?mode=proxy) streams Range bytes without leaking Set-Cookie / Authorization.
-	proxyURL := play115URL + "&mode=proxy"
-	rangeReq, _ := http.NewRequest(http.MethodGet, proxyURL, nil)
+	// 6. Unauthenticated ?mode=proxy MUST NOT bypass global redirect policy.
+	proxyBypassURL := play115URL + "&mode=proxy"
+	bypassReq, _ := http.NewRequest(http.MethodGet, proxyBypassURL, nil)
+	bypassReq.Header.Set("User-Agent", "Infuse/8.0")
+	resp, err = noRedirectClient.Do(bypassReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("?mode=proxy under global redirect mode status = %d, want 302", resp.StatusCode)
+	}
+
+	// Enable global proxy mode -> streams Range bytes without leaking Set-Cookie / Authorization,
+	// while ?mode=redirect is allowed to downgrade back to 302.
+	putProxyResp, rawPutProxy := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
+		"strm": map[string]any{
+			"playback_mode": "proxy",
+		},
+	})
+	if putProxyResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT playback_mode=proxy = %d body=%s", putProxyResp.StatusCode, rawPutProxy)
+	}
+	rangeReq, _ := http.NewRequest(http.MethodGet, play115URL, nil)
+	rangeReq.Header.Set("User-Agent", "Infuse/8.0")
 	rangeReq.Header.Set("Range", "bytes=2-9")
 	resp, err = noRedirectClient.Do(rangeReq)
 	if err != nil {
@@ -288,7 +318,8 @@ func TestStrmPlayRedirectHeadProxyCachingAndRotation(t *testing.T) {
 	mu.Unlock()
 
 	// Proxy HEAD request forwards status and headers without body.
-	proxyHeadReq, _ := http.NewRequest(http.MethodHead, proxyURL, nil)
+	proxyHeadReq, _ := http.NewRequest(http.MethodHead, play115URL, nil)
+	proxyHeadReq.Header.Set("User-Agent", "Infuse/8.0")
 	resp, err = noRedirectClient.Do(proxyHeadReq)
 	if err != nil {
 		t.Fatal(err)
@@ -303,6 +334,35 @@ func TestStrmPlayRedirectHeadProxyCachingAndRotation(t *testing.T) {
 		t.Fatalf("expected upstream HEAD, got %s", lastUpMethod)
 	}
 	mu.Unlock()
+
+	// ?mode=redirect downgrades global proxy mode to 302.
+	downgradeReq, _ := http.NewRequest(http.MethodGet, play115URL+"&mode=redirect", nil)
+	downgradeReq.Header.Set("User-Agent", "Infuse/8.0")
+	resp, err = noRedirectClient.Do(downgradeReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("?mode=redirect downgrade status = %d, want 302", resp.StatusCode)
+	}
+
+	// Restore redirect mode and warm playback client cache before secret rotation assertion below.
+	if r2, b2 := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
+		"strm": map[string]any{"playback_mode": "redirect"},
+	}); r2.StatusCode != http.StatusOK {
+		t.Fatalf("restore redirect mode = %d body=%s", r2.StatusCode, b2)
+	}
+	warmReq, _ := http.NewRequest(http.MethodGet, play115URL, nil)
+	warmReq.Header.Set("User-Agent", "Infuse/8.0")
+	warmResp, err := noRedirectClient.Do(warmReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	warmResp.Body.Close()
+	if warmResp.StatusCode != http.StatusFound {
+		t.Fatalf("warm playback cache before rotate-secret status = %d, want 302", warmResp.StatusCode)
+	}
 
 	// 7. POST /api/strm/rotate-secret invalidates old signatures and playback client cache immediately.
 	prevCloseCalls := closeCalls.Load()

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -28,27 +29,10 @@ var (
 	subtitleExts = map[string]struct{}{".srt": {}, ".ass": {}, ".ssa": {}, ".sub": {}, ".vtt": {}, ".sup": {}, ".idx": {}}
 	imageExts    = map[string]struct{}{".jpg": {}, ".jpeg": {}, ".png": {}, ".webp": {}, ".gif": {}, ".bmp": {}}
 
-	explorerDownloadTransport = newExplorerDownloadTransport()
-	explorerDownloadClient    = &http.Client{Transport: explorerDownloadTransport}
-
 	maxExplorerFallbackUploadBytes int64 = 64 << 20
 	maxExplorerSpoolBytes          int64 = 512 << 20
 	maxExplorerStreamUploadBytes   int64 = 16 << 30
 )
-
-func newExplorerDownloadTransport() *http.Transport {
-	var tr *http.Transport
-	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
-		tr = base.Clone()
-	} else {
-		tr = &http.Transport{}
-	}
-	tr.ResponseHeaderTimeout = 30 * time.Second
-	tr.MaxIdleConns = 64
-	tr.MaxIdleConnsPerHost = 16
-	tr.IdleConnTimeout = 90 * time.Second
-	return tr
-}
 
 type explorerRoot struct {
 	Key        string `json:"key"`
@@ -318,6 +302,16 @@ func buildExplorerCapabilities(backend, resolved string, dirInfo *storage.CloudF
 			CanUpload:          !isRoot,
 			CanDownload:        true,
 			ReadOnly:           false,
+		}
+	}
+	if backend == config.BackendLocal {
+		return explorerCapabilities{
+			CanSearch:   true,
+			CanCopy:     true,
+			CanMove:     true,
+			CanUpload:   true,
+			CanDownload: true,
+			ReadOnly:    false,
 		}
 	}
 	if backend != config.BackendCD2 {
@@ -734,9 +728,16 @@ func isSameOrSubpathForBackend(backend, srcRef, destRef string) bool {
 		return false
 	}
 	b := strings.ToLower(strings.TrimSpace(backend))
-	if b == config.BackendCD2 || strings.ContainsAny(s, `/\`) || strings.ContainsAny(d, `/\`) || (!isAllDigits(s) && !isAllDigits(d)) {
+	if b == config.BackendCD2 || b == config.BackendLocal || strings.ContainsAny(s, `/\`) || strings.ContainsAny(d, `/\`) || (!isAllDigits(s) && !isAllDigits(d)) {
 		sc := cleanSlashPath(s)
 		dc := cleanSlashPath(d)
+		if b == config.BackendLocal && runtime.GOOS == "windows" {
+			sc = strings.ToLower(sc)
+			dc = strings.ToLower(dc)
+		}
+		if sc == "/" {
+			return true
+		}
 		return sc == dc || strings.HasPrefix(dc, sc+"/")
 	}
 	return s == d
@@ -809,6 +810,7 @@ func (s *Server) handleExplorerMkdir(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	s.invalidateInboxCache()
 	s.auditExplorer(ctx, fmt.Sprintf("云盘浏览器新建目录: %s / %s", resolved, name))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "name": name, "parent": resolved})
 }
@@ -846,6 +848,7 @@ func (s *Server) handleExplorerRename(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	s.invalidateInboxCache()
 	s.auditExplorer(ctx, fmt.Sprintf("云盘浏览器重命名: %s -> %s", id, newName))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "new_name": newName})
 }
@@ -888,6 +891,7 @@ func (s *Server) handleExplorerDelete(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		s.invalidateInboxCache()
 		s.auditExplorer(ctx, fmt.Sprintf("云盘浏览器永久删除 %d 项: %s", len(refs), strings.Join(refs, ", ")))
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": len(refs), "permanent": true})
 		return
@@ -898,6 +902,7 @@ func (s *Server) handleExplorerDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	s.invalidateInboxCache()
 	s.auditExplorer(ctx, fmt.Sprintf("云盘浏览器删除 %d 项: %s", len(refs), strings.Join(refs, ", ")))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": len(refs), "permanent": false})
 }
@@ -972,19 +977,26 @@ func (s *Server) handleExplorerMove(w http.ResponseWriter, r *http.Request) {
 
 	if mover, ok := client.(storage.ExplorerMover); ok {
 		if err := mover.MoveFiles(ctx, refs, resolvedDest, policy, req.MoveAcrossClouds); err != nil {
+			s.invalidateInboxCache()
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
 	} else {
 		pacer := explorerPacer(cfg)
+		movedAny := false
 		for _, ref := range refs {
 			if err := client.Move(ctx, ref, resolvedDest, pacer); err != nil {
+				if movedAny {
+					s.invalidateInboxCache()
+				}
 				writeError(w, http.StatusBadGateway, err.Error())
 				return
 			}
+			movedAny = true
 		}
 	}
 
+	s.invalidateInboxCache()
 	s.auditExplorer(ctx, fmt.Sprintf("云盘浏览器移动 %d 项 -> %s", len(refs), resolvedDest))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "moved": len(refs)})
 }
@@ -1021,8 +1033,9 @@ func (s *Server) handleExplorerCopy(w http.ResponseWriter, r *http.Request) {
 	}
 	defer closeFn()
 
-	copier, ok := client.(storage.ExplorerCopier)
-	if !ok {
+	copier, isExplorerCopier := client.(storage.ExplorerCopier)
+	fileCopier, isFileCopier := client.(storage.FileCopyClient)
+	if !isExplorerCopier && !isFileCopier {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("当前存储后端 (%s) 暂不支持复制文件，请使用移动功能或切换到 CloudDrive2", normalizedBackend(cfg)))
 		return
 	}
@@ -1039,13 +1052,13 @@ func (s *Server) handleExplorerCopy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	if cleanSlashPath(resolvedDest) == "/" {
-		writeError(w, http.StatusBadRequest, "不能复制到云盘根目录 /")
-		return
-	}
 	backendName := normalizedBackend(cfg)
 	if strings.TrimSpace(client.BackendName()) != "" {
 		backendName = strings.ToLower(strings.TrimSpace(client.BackendName()))
+	}
+	if backendName == config.BackendCD2 && cleanSlashPath(resolvedDest) == "/" {
+		writeError(w, http.StatusBadRequest, "不能复制到云盘根目录 /")
+		return
 	}
 	for _, ref := range refs {
 		if isSameOrSubpathForBackend(backendName, ref, resolvedDest) {
@@ -1054,10 +1067,27 @@ func (s *Server) handleExplorerCopy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := copier.CopyFiles(ctx, refs, resolvedDest, policy); err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
+	if isExplorerCopier {
+		if err := copier.CopyFiles(ctx, refs, resolvedDest, policy); err != nil {
+			s.invalidateInboxCache()
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+	} else {
+		pacer := explorerPacer(cfg)
+		copiedAny := false
+		for _, ref := range refs {
+			if _, err := fileCopier.CopyFile(ctx, ref, resolvedDest, "", pacer); err != nil {
+				if copiedAny {
+					s.invalidateInboxCache()
+				}
+				writeError(w, http.StatusBadGateway, err.Error())
+				return
+			}
+			copiedAny = true
+		}
 	}
+	s.invalidateInboxCache()
 	s.auditExplorer(ctx, fmt.Sprintf("云盘浏览器复制 %d 项 -> %s", len(refs), resolvedDest))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "copied": len(refs)})
 }
@@ -1314,9 +1344,9 @@ func (s *Server) handleExplorerDownload(w http.ResponseWriter, r *http.Request) 
 
 	var upResp *http.Response
 	if direct, ok := client.(*storage.P115Client); ok {
-		upResp, err = direct.OpenDownload(explorerDownloadClient, upReq)
+		upResp, err = direct.OpenDownload(safeStreamProxyClient, upReq)
 	} else {
-		upResp, err = explorerDownloadClient.Do(upReq)
+		upResp, err = safeStreamProxyClient.Do(upReq)
 	}
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "请求远端下载流失败: "+err.Error())
@@ -1569,6 +1599,7 @@ func (s *Server) handleExplorerUpload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	s.invalidateInboxCache()
 	s.auditExplorer(ctx, fmt.Sprintf("云盘浏览器上传文件: %s (%d bytes)", uploadedPath, writtenSize))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":   true,

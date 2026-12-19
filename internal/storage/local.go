@@ -41,6 +41,7 @@ var (
 	_ FileCopyClient     = (*LocalClient)(nil)
 	_ FileLinkClient     = (*LocalClient)(nil)
 	_ FileReplaceClient  = (*LocalClient)(nil)
+	_ ExplorerCopier     = (*LocalClient)(nil)
 	_ OSPathResolver     = (*LocalClient)(nil)
 	_ SafeDeleteClient   = (*LocalClient)(nil)
 	_ InstanceIDProvider = (*LocalClient)(nil)
@@ -751,6 +752,448 @@ func (c *LocalClient) ReplaceFile(ctx context.Context, parentDirID, fileName str
 		res.Warnings = append(res.Warnings, fmt.Sprintf("新文件已写入，但删除备份 %s 失败: %v", filepath.Base(bak), err))
 	}
 	return res, nil
+}
+
+// CopyFiles batch-copies files and directory trees into destPath honoring CD2Conflict* policies,
+// implementing ExplorerCopier with full symlink and LocalRoot confinement checks.
+func (c *LocalClient) CopyFiles(ctx context.Context, paths []string, destPath string, conflictPolicy uint32) error {
+	if err := checkContextCanceled(ctx); err != nil {
+		return err
+	}
+	if c == nil || c.root == "" {
+		return &StopRunError{Message: "本地存储未初始化"}
+	}
+	switch conflictPolicy {
+	case CD2ConflictOverwrite, CD2ConflictRename, CD2ConflictSkip:
+	default:
+		return &StopRunError{Message: fmt.Sprintf("不支持的冲突策略: %d", conflictPolicy)}
+	}
+
+	cleaned := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, raw := range paths {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		cleaned = append(cleaned, trimmed)
+	}
+	if len(cleaned) == 0 {
+		return &StopRunError{Message: "请指定要复制的文件或目录"}
+	}
+
+	dstDirRel, dstDirAbs, err := c.resolve(destPath, true)
+	if err != nil {
+		return err
+	}
+	dstNeedCreate := false
+	if st, serr := os.Stat(dstDirAbs); serr == nil {
+		if !st.IsDir() {
+			return fmt.Errorf("本地复制目标不是目录 (%s): %w", dstDirRel, ErrNotDirectory)
+		}
+	} else if errors.Is(serr, fs.ErrNotExist) {
+		dstNeedCreate = true
+	} else {
+		return localOpErr("检查本地目标目录失败: "+dstDirRel, serr)
+	}
+	if err := c.ensureInsideReal(dstDirAbs); err != nil {
+		return err
+	}
+	dstDirReal, err := c.resolveRealPathBestEffort(dstDirAbs)
+	if err != nil {
+		return localOpErr("解析本地目标目录失败: "+dstDirRel, err)
+	}
+
+	type copySource struct {
+		rel   string
+		abs   string
+		lstat fs.FileInfo
+	}
+	sources := make([]copySource, 0, len(cleaned))
+	for _, raw := range cleaned {
+		if err := checkContextCanceled(ctx); err != nil {
+			return err
+		}
+		srcRel, srcAbs, err := c.resolve(raw, true)
+		if err != nil {
+			return err
+		}
+		if srcRel == "/" || filepath.Clean(srcAbs) == filepath.Clean(c.root) || (c.realRoot != "" && filepath.Clean(srcAbs) == filepath.Clean(c.realRoot)) {
+			return &StopRunError{Message: "不能复制本地根目录"}
+		}
+		srcLstat, err := os.Lstat(srcAbs)
+		if err != nil {
+			return localOpErr("本地源文件不存在: "+srcRel, err)
+		}
+		if srcLstat.Mode()&fs.ModeSymlink != 0 {
+			if _, serr := c.validateSymlinkTarget(srcAbs); serr != nil {
+				return localOpErr("本地复制源符号链接越界: "+srcRel, serr)
+			}
+		}
+		srcReal, serr := filepath.EvalSymlinks(srcAbs)
+		if serr != nil {
+			srcReal = srcAbs
+		}
+		srcStat, _ := os.Stat(srcAbs)
+		isDir := srcLstat.IsDir() || (srcStat != nil && srcStat.IsDir())
+		if isDir && (isUnderOS(srcAbs, dstDirAbs) || isUnderOS(srcReal, dstDirReal)) {
+			return &StopRunError{Message: "不能将目录复制到其自身或子目录内: " + srcRel}
+		}
+		sources = append(sources, copySource{rel: srcRel, abs: srcAbs, lstat: srcLstat})
+	}
+
+	if dstNeedCreate {
+		if mkErr := os.MkdirAll(dstDirAbs, 0o755); mkErr != nil {
+			return localOpErr("创建本地目标目录失败: "+dstDirRel, mkErr)
+		}
+	}
+	if err := c.ensureInsideReal(dstDirAbs); err != nil {
+		return err
+	}
+	dstDirReal, err = filepath.EvalSymlinks(dstDirAbs)
+	if err != nil {
+		return localOpErr("解析本地目标目录失败: "+dstDirRel, err)
+	}
+	if dstDirReal != c.realRoot && !isUnderOS(c.realRoot, dstDirReal) {
+		return fmt.Errorf("%w: %s", ErrPathEscapesRoot, dstDirRel)
+	}
+
+	for _, src := range sources {
+		if err := checkContextCanceled(ctx); err != nil {
+			return err
+		}
+		srcRel, srcAbs, srcLstat := src.rel, src.abs, src.lstat
+
+		baseName := filepath.Base(srcAbs)
+		dstAbs := filepath.Join(dstDirAbs, baseName)
+		dstInfo, lerr := os.Lstat(dstAbs)
+		if lerr != nil && !errors.Is(lerr, fs.ErrNotExist) {
+			return localOpErr("检查本地复制目标失败: "+joinCD2Path(dstDirRel, baseName), lerr)
+		}
+		if lerr == nil {
+			switch conflictPolicy {
+			case CD2ConflictSkip:
+				continue
+			case CD2ConflictRename:
+				newDst, rerr := nextAvailableCopyDest(dstDirAbs, baseName, srcLstat.IsDir())
+				if rerr != nil {
+					return localOpErr("本地复制生成新名称失败: "+srcRel, rerr)
+				}
+				if err := c.ensureInsideReal(filepath.Dir(newDst)); err != nil {
+					return err
+				}
+				if err := c.copyEntrySafe(ctx, srcAbs, newDst); err != nil {
+					_ = os.RemoveAll(newDst)
+					return localOpErr("本地复制失败: "+srcRel, err)
+				}
+			case CD2ConflictOverwrite:
+				if os.SameFile(srcLstat, dstInfo) {
+					continue
+				}
+				if filepath.Clean(dstAbs) == filepath.Clean(c.root) || (c.realRoot != "" && filepath.Clean(dstAbs) == filepath.Clean(c.realRoot)) {
+					return &StopRunError{Message: "拒绝覆盖本地根目录"}
+				}
+				tmpName := ".kk_copy_" + strings.TrimPrefix(backupName(baseName, replaceNow()), BackupPrefix)
+				tmpPath := filepath.Join(dstDirAbs, tmpName)
+				if err := c.copyEntrySafe(ctx, srcAbs, tmpPath); err != nil {
+					_ = os.RemoveAll(tmpPath)
+					return localOpErr("本地复制失败: "+srcRel, err)
+				}
+				bakPath := filepath.Join(dstDirAbs, backupName(baseName, replaceNow()))
+				if err := os.Rename(dstAbs, bakPath); err != nil {
+					_ = os.RemoveAll(tmpPath)
+					return localOpErr("本地复制备份原目标失败: "+joinCD2Path(dstDirRel, baseName), err)
+				}
+				if err := os.Rename(tmpPath, dstAbs); err != nil {
+					_ = os.RemoveAll(tmpPath)
+					_ = os.Rename(bakPath, dstAbs)
+					return localOpErr("本地复制覆盖目标失败: "+joinCD2Path(dstDirRel, baseName), err)
+				}
+				_ = os.RemoveAll(bakPath)
+			}
+			continue
+		}
+
+		if err := c.copyEntrySafe(ctx, srcAbs, dstAbs); err != nil {
+			_ = os.RemoveAll(dstAbs)
+			return localOpErr("本地复制失败: "+srcRel, err)
+		}
+	}
+	return nil
+}
+
+const maxLocalSymlinkHops = 40
+
+func splitLocalPathSegments(p string) []string {
+	raw := strings.ReplaceAll(p, `\`, "/")
+	parts := strings.Split(raw, "/")
+	out := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		out = append(out, seg)
+	}
+	return out
+}
+
+// resolveRealPathBestEffort resolves the deepest existing ancestor of absPath via EvalSymlinks,
+// verifies containment in c.realRoot, and appends any remaining non-existent tail segments
+// (rejecting any ".." segment in the tail).
+func (c *LocalClient) resolveRealPathBestEffort(absPath string) (string, error) {
+	cur := filepath.Clean(absPath)
+	var tail []string
+	for {
+		realPath, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			realPath = filepath.Clean(realPath)
+			if realPath != c.realRoot && !isUnderOS(c.realRoot, realPath) {
+				return "", fmt.Errorf("%w: %s", ErrPathEscapesRoot, absPath)
+			}
+			out := realPath
+			for i := len(tail) - 1; i >= 0; i-- {
+				if tail[i] == ".." {
+					return "", fmt.Errorf("%w: %s", ErrPathEscapesRoot, absPath)
+				}
+				out = filepath.Join(out, tail[i])
+			}
+			out = filepath.Clean(out)
+			if out != c.realRoot && !isUnderOS(c.realRoot, out) {
+				return "", fmt.Errorf("%w: %s", ErrPathEscapesRoot, absPath)
+			}
+			return out, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", fmt.Errorf("%w: %s", ErrPathEscapesRoot, absPath)
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+// resolveSymlinkFromDir walks rawTarget component-by-component starting from baseDir,
+// expanding intermediate symlinks (without lexical filepath.Clean collapse over ".."),
+// ensuring the longest existing ancestor prefix stays within c.realRoot, and rejecting
+// any ".." segment in the non-existent tail.
+func (c *LocalClient) resolveSymlinkFromDir(baseDir, rawTarget string) (string, error) {
+	realBase, err := filepath.EvalSymlinks(baseDir)
+	if err != nil {
+		return "", err
+	}
+	realBase = filepath.Clean(realBase)
+	if realBase != c.realRoot && !isUnderOS(c.realRoot, realBase) {
+		return "", fmt.Errorf("%w: %s", ErrPathEscapesRoot, baseDir)
+	}
+
+	initStart := func(fromDir, target string) (string, []string, error) {
+		if strings.ContainsRune(target, 0) {
+			return "", nil, fmt.Errorf("%w: %s", ErrPathEscapesRoot, target)
+		}
+		if isWindowsUNCPath(target) && !isUnderOS(c.realRoot, target) {
+			return "", nil, fmt.Errorf("%w: %s", ErrPathEscapesRoot, target)
+		}
+		if runtime.GOOS == "windows" {
+			if len(target) >= 6 && strings.HasPrefix(target, `\\?\`) && target[5] == ':' {
+				target = target[4:]
+			}
+			vol := filepath.VolumeName(target)
+			if vol != "" {
+				if !filepath.IsAbs(target) {
+					return "", nil, fmt.Errorf("%w: %s", ErrPathEscapesRoot, target)
+				}
+				rest := strings.TrimPrefix(target, vol)
+				return vol + string(filepath.Separator), splitLocalPathSegments(rest), nil
+			}
+			if strings.HasPrefix(target, `\`) || strings.HasPrefix(target, "/") {
+				bvol := filepath.VolumeName(fromDir)
+				return bvol + string(filepath.Separator), splitLocalPathSegments(target), nil
+			}
+			return fromDir, splitLocalPathSegments(target), nil
+		}
+		if filepath.IsAbs(target) {
+			return string(filepath.Separator), splitLocalPathSegments(target), nil
+		}
+		return fromDir, splitLocalPathSegments(target), nil
+	}
+
+	cur, queue, err := initStart(realBase, rawTarget)
+	if err != nil {
+		return "", err
+	}
+	hops := 0
+	missing := false
+	longestExisting := cur
+	var missingTail []string
+
+	for len(queue) > 0 {
+		seg := queue[0]
+		queue = queue[1:]
+
+		if missing {
+			if seg == ".." {
+				return "", fmt.Errorf("%w: %s", ErrPathEscapesRoot, rawTarget)
+			}
+			missingTail = append(missingTail, seg)
+			continue
+		}
+
+		if seg == ".." {
+			cur = filepath.Dir(cur)
+			longestExisting = cur
+			continue
+		}
+
+		next := filepath.Join(cur, seg)
+		info, lerr := os.Lstat(next)
+		if lerr != nil {
+			if errors.Is(lerr, fs.ErrNotExist) {
+				missing = true
+				longestExisting = cur
+				missingTail = append(missingTail, seg)
+				continue
+			}
+			return "", lerr
+		}
+
+		if info.Mode()&fs.ModeSymlink != 0 {
+			hops++
+			if hops > maxLocalSymlinkHops {
+				return "", fmt.Errorf("%w: 符号链接层级过深", ErrPathEscapesRoot)
+			}
+			target, rerr := os.Readlink(next)
+			if rerr != nil {
+				return "", rerr
+			}
+			newCur, newSegs, ierr := initStart(cur, target)
+			if ierr != nil {
+				return "", ierr
+			}
+			cur = newCur
+			longestExisting = cur
+			queue = append(newSegs, queue...)
+			continue
+		}
+
+		cur = next
+		longestExisting = cur
+	}
+
+	realAncestor, err := filepath.EvalSymlinks(longestExisting)
+	if err != nil {
+		return "", err
+	}
+	realAncestor = filepath.Clean(realAncestor)
+	if realAncestor != c.realRoot && !isUnderOS(c.realRoot, realAncestor) {
+		return "", fmt.Errorf("%w: %s", ErrPathEscapesRoot, rawTarget)
+	}
+	resolved := realAncestor
+	for _, seg := range missingTail {
+		if seg == ".." {
+			return "", fmt.Errorf("%w: %s", ErrPathEscapesRoot, rawTarget)
+		}
+		resolved = filepath.Join(resolved, seg)
+	}
+	resolved = filepath.Clean(resolved)
+	if resolved != c.realRoot && !isUnderOS(c.realRoot, resolved) {
+		return "", fmt.Errorf("%w: %s", ErrPathEscapesRoot, rawTarget)
+	}
+	return resolved, nil
+}
+
+func (c *LocalClient) validateSymlinkTarget(linkAbs string) (string, error) {
+	realTarget, err := filepath.EvalSymlinks(linkAbs)
+	if err == nil {
+		if realTarget != c.realRoot && !isUnderOS(c.realRoot, realTarget) {
+			return "", fmt.Errorf("%w: %s", ErrPathEscapesRoot, linkAbs)
+		}
+		return realTarget, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	rawTarget, rerr := os.Readlink(linkAbs)
+	if rerr != nil {
+		return "", rerr
+	}
+	return c.resolveSymlinkFromDir(filepath.Dir(linkAbs), rawTarget)
+}
+
+func (c *LocalClient) copyEntrySafe(ctx context.Context, srcAbs, dstAbs string) error {
+	if err := checkContextCanceled(ctx); err != nil {
+		return err
+	}
+	info, err := os.Lstat(srcAbs)
+	if err != nil {
+		return err
+	}
+	switch {
+	case info.Mode()&fs.ModeSymlink != 0:
+		safeTarget, err := c.validateSymlinkTarget(srcAbs)
+		if err != nil {
+			return err
+		}
+		rawTarget, err := os.Readlink(srcAbs)
+		if err != nil {
+			return err
+		}
+		linkTarget := rawTarget
+		if !filepath.IsAbs(rawTarget) {
+			if _, rerr := c.resolveSymlinkFromDir(filepath.Dir(dstAbs), rawTarget); rerr != nil {
+				linkTarget = safeTarget
+			}
+		}
+		return os.Symlink(linkTarget, dstAbs)
+	case info.IsDir():
+		if err := c.ensureInsideReal(srcAbs); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(dstAbs, info.Mode().Perm()|0o700); err != nil {
+			return err
+		}
+		des, err := os.ReadDir(srcAbs)
+		if err != nil {
+			return err
+		}
+		for _, de := range des {
+			if err := c.copyEntrySafe(ctx, filepath.Join(srcAbs, de.Name()), filepath.Join(dstAbs, de.Name())); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		if err := c.ensureInsideReal(srcAbs); err != nil {
+			return err
+		}
+		return copyFileExclusive(ctx, srcAbs, dstAbs)
+	}
+}
+
+func nextAvailableCopyDest(dirAbs, baseName string, isDir bool) (string, error) {
+	ext := ""
+	stem := baseName
+	if !isDir {
+		e := filepath.Ext(baseName)
+		if e != "" && e != baseName {
+			ext = e
+			stem = strings.TrimSuffix(baseName, e)
+		}
+	}
+	for i := 1; i <= 10000; i++ {
+		cand := fmt.Sprintf("%s (%d)%s", stem, i, ext)
+		full := filepath.Join(dirAbs, cand)
+		if _, err := os.Lstat(full); errors.Is(err, fs.ErrNotExist) {
+			return full, nil
+		}
+	}
+	return "", fmt.Errorf("无法为 %s 生成不冲突的复制文件名", baseName)
 }
 
 // CopyFile copies a regular file into targetDirID (as newName, or the source name when empty).

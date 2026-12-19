@@ -6,12 +6,51 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Agonie0v0/kurakeep/internal/config"
 )
 
 const (
 	defaultWatchTickInterval = 10 * time.Second
 	defaultWatchIntervalSec  = 300
+	minCloudWatchIntervalSec = 1800
 )
+
+func isCloudWatchBackend(backend string) bool {
+	switch strings.ToLower(strings.TrimSpace(backend)) {
+	case config.Backend115, config.BackendCD2:
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeWatchIntervalSec(backend string, intervalSec int) int {
+	if intervalSec <= 0 {
+		intervalSec = defaultWatchIntervalSec
+	}
+	if isCloudWatchBackend(backend) && intervalSec < minCloudWatchIntervalSec {
+		return minCloudWatchIntervalSec
+	}
+	return intervalSec
+}
+
+// IsBusy reports whether any root scan/mutation reservation or asset backfill job is active.
+func (s *Service) IsBusy() bool {
+	if s == nil {
+		return false
+	}
+	s.scanMu.Lock()
+	scanBusy := len(s.scanning) > 0
+	s.scanMu.Unlock()
+	if scanBusy {
+		return true
+	}
+	s.backfillMu.Lock()
+	backfillBusy := s.backfill.Running
+	s.backfillMu.Unlock()
+	return backfillBusy
+}
 
 // StartScheduler starts a background loop that polls enabled library_roots with WatchEnabled=true
 // and triggers incremental scans whenever (now - LastScannedAt) >= WatchIntervalSec.
@@ -111,10 +150,7 @@ func (s *Service) syncCategoryWatchedRoots(ctx context.Context) {
 		if libDir == "" {
 			continue
 		}
-		interval := cat.WatchIntervalSec
-		if interval <= 0 {
-			interval = defaultWatchIntervalSec
-		}
+		interval := normalizeWatchIntervalSec(backend, cat.WatchIntervalSec)
 		cleanTarget := cleanSlash(libDir)
 		matchedIdx := -1
 		for i, r := range existing {
@@ -147,7 +183,9 @@ func (s *Service) syncCategoryWatchedRoots(ctx context.Context) {
 			continue
 		}
 		cur := existing[matchedIdx]
-		needUpdate := !cur.WatchEnabled || (cat.WatchIntervalSec > 0 && cur.WatchIntervalSec != cat.WatchIntervalSec)
+		needUpdate := !cur.WatchEnabled ||
+			(cat.WatchIntervalSec > 0 && cur.WatchIntervalSec != interval) ||
+			(isCloudWatchBackend(cur.Backend) && cur.WatchIntervalSec < minCloudWatchIntervalSec)
 		if !needUpdate {
 			continue
 		}
@@ -180,10 +218,6 @@ func (s *Service) pollWatchedRoots(ctx context.Context) {
 		if !r.WatchEnabled {
 			continue
 		}
-		intervalSec := int64(r.WatchIntervalSec)
-		if intervalSec <= 0 {
-			intervalSec = defaultWatchIntervalSec
-		}
 
 		rootMu := s.rootSchedLock(r.ID)
 		rootMu.Lock()
@@ -193,10 +227,7 @@ func (s *Service) pollWatchedRoots(ctx context.Context) {
 			rootMu.Unlock()
 			continue
 		}
-		fInterval := int64(fresh.WatchIntervalSec)
-		if fInterval <= 0 {
-			fInterval = defaultWatchIntervalSec
-		}
+		fInterval := int64(normalizeWatchIntervalSec(fresh.Backend, fresh.WatchIntervalSec))
 
 		nowUnix := s.now().Unix()
 		s.schedMu.Lock()

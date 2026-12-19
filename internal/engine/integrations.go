@@ -554,7 +554,7 @@ func (e *Engine) maybeSendTelegramReviewPromptAsync(cfg config.AppConfig, item *
 	if e == nil || item == nil || item.ID <= 0 {
 		return
 	}
-	if !strings.EqualFold(strings.TrimSpace(item.Status), "pending") {
+	if !db.IsNonTerminalReviewStatus(item.Status) {
 		return
 	}
 	if !telegramReviewPromptConfigured(cfg) {

@@ -4,6 +4,7 @@ import {
   Clock,
   Download,
   FolderInput,
+  FolderOpen,
   Play,
   RefreshCw,
   RotateCw,
@@ -36,6 +37,7 @@ import {
   type BadgeVariant,
 } from '../components/ui';
 import { ApiError, api } from '../lib/api';
+import { onConfigUpdated } from '../lib/configSync';
 import { formatBytes, formatShortTime } from '../lib/format';
 import '../styles/stitch-ingest.css';
 import type {
@@ -70,6 +72,93 @@ function inferSourceTag(task: OfflineTask): string | null {
   if (url.startsWith('http://') || url.startsWith('https://')) return 'HTTP';
   if (task.name?.toLowerCase().endsWith('.torrent')) return 'Torrent';
   return null;
+}
+
+function isNumericCid(ref: string): boolean {
+  return /^\d+$/.test(ref);
+}
+
+function isWindowsPathRef(ref: string): boolean {
+  return /^[a-zA-Z]:(?:[\\/]|$)/.test(ref);
+}
+
+function isPathLikeRef(ref: string): boolean {
+  return ref.startsWith('/') || isWindowsPathRef(ref);
+}
+
+function normalizeCompareRef(raw: string | undefined | null): string {
+  const s = (raw ?? '').trim();
+  if (!s) return '';
+  if (isWindowsPathRef(s)) {
+    const slashed = s.replace(/\\/g, '/').replace(/\/+/g, '/');
+    const withRoot = slashed.length === 2 ? `${slashed}/` : slashed;
+    const trimmed =
+      withRoot.length > 3 ? withRoot.replace(/\/+$/, '') : withRoot;
+    return trimmed.toLowerCase();
+  }
+  if (s.startsWith('/')) {
+    const collapsed = s.replace(/\\/g, '/').replace(/\/+/g, '/');
+    return collapsed.length > 1 ? collapsed.replace(/\/+$/, '') : '/';
+  }
+  return s;
+}
+
+function matchesInboxRef(cand: string, inboxRef: string): boolean {
+  if (cand === inboxRef) return true;
+  if (inboxRef === '/') {
+    return cand.startsWith('/');
+  }
+  if (/^[a-z]:\/$/.test(inboxRef)) {
+    return cand.startsWith(inboxRef);
+  }
+  if (isPathLikeRef(inboxRef) && isPathLikeRef(cand)) {
+    return cand.startsWith(`${inboxRef}/`);
+  }
+  return false;
+}
+
+function isTaskInConfiguredInbox(
+  task: OfflineTask,
+  configuredInboxRefs: readonly string[],
+  backend?: string,
+  hasUnresolvedPathInbox = false,
+): boolean {
+  if (configuredInboxRefs.length === 0 && !hasUnresolvedPathInbox) return false;
+  const normalizedSavePath = normalizeCompareRef(task.save_path);
+  const normalizedDirId = normalizeCompareRef(task.dir_id);
+  const candidates = [normalizedSavePath, normalizedDirId].filter(Boolean);
+  if (candidates.length === 0) return false;
+
+  if (
+    candidates.some((cand) =>
+      configuredInboxRefs.some((inboxRef) => matchesInboxRef(cand, inboxRef)),
+    )
+  ) {
+    return true;
+  }
+
+  // 115 后端：任务仅有纯数字 dir_id（无 save_path）且未直接命中已知 CID 时，
+  // 若存在未解析出数字 CID 的路径型收件箱，或收件箱集合与任务引用不可比，
+  // 不误判为「非收件箱」而隐藏「整理收件箱」按钮。
+  const is115 = (backend ?? '').trim().toLowerCase() === '115';
+  if (is115) {
+    const taskOnlyNumericDirId =
+      !normalizedSavePath && isNumericCid(normalizedDirId);
+    if (taskOnlyNumericDirId && hasUnresolvedPathInbox) {
+      return true;
+    }
+    const taskHasNumeric = candidates.some(isNumericCid);
+    const taskHasPath = candidates.some(isPathLikeRef);
+    const inboxHasNumeric = configuredInboxRefs.some(isNumericCid);
+    const inboxHasPath = configuredInboxRefs.some(isPathLikeRef);
+    const hasComparableSet =
+      (taskHasNumeric && inboxHasNumeric) || (taskHasPath && inboxHasPath);
+    if (!hasComparableSet) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 export function OfflinePage({
@@ -176,6 +265,13 @@ export function OfflinePage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshNonce]);
 
+  useEffect(() => {
+    return onConfigUpdated((source) => {
+      if (source === 'offline-page') return;
+      void syncAutoOrganizeConfig();
+    });
+  }, [syncAutoOrganizeConfig]);
+
   const tasks = useMemo(
     () => (Array.isArray(data?.tasks) ? data.tasks : []),
     [data],
@@ -194,10 +290,40 @@ export function OfflinePage({
   const targetLabelMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const t of targets) {
-      if (t.ref) map.set(t.ref, t.label);
+      for (const raw of [t.ref, t.resolved_ref]) {
+        const norm = normalizeCompareRef(raw);
+        if (norm) map.set(norm, t.label);
+        if (raw) map.set(raw, t.label);
+      }
     }
     return map;
   }, [targets]);
+
+  const configuredInboxRefs = useMemo(() => {
+    const refs = new Set<string>();
+    for (const raw of data?.inbox_refs ?? []) {
+      const norm = normalizeCompareRef(raw);
+      if (norm) refs.add(norm);
+    }
+    for (const t of targets) {
+      if (t.configured === false) continue;
+      for (const raw of [t.ref, t.resolved_ref]) {
+        const norm = normalizeCompareRef(raw);
+        if (norm) refs.add(norm);
+      }
+    }
+    return Array.from(refs);
+  }, [data?.inbox_refs, targets]);
+
+  const hasUnresolvedPathInbox = useMemo(() => {
+    if (Boolean(data?.has_unresolved_inbox)) return true;
+    return targets.some(
+      (t) =>
+        t.configured !== false &&
+        isPathLikeRef((t.ref ?? '').trim()) &&
+        !isNumericCid((t.resolved_ref ?? '').trim()),
+    );
+  }, [data?.has_unresolved_inbox, targets]);
 
   const counts = useMemo(() => {
     let running = 0;
@@ -322,6 +448,7 @@ export function OfflinePage({
           loadingTargets={loading && !data && !fallbackCtx}
           backend={effectiveBackend}
           autoOrganize={autoOrganize}
+          configUpdateSource="offline-page"
           onAutoOrganizeChange={(next) => {
             configRequest.current++;
             setAutoOrganize(next);
@@ -468,10 +595,21 @@ export function OfflinePage({
                     const displayName = task.name || task.url || task.info_hash;
                     const sourceTag = inferSourceTag(task);
                     const rawTargetRef = task.save_path || task.dir_id || '';
+                    const normalizedSavePath = normalizeCompareRef(task.save_path);
+                    const normalizedDirId = normalizeCompareRef(task.dir_id);
                     const dirLabel =
-                      (rawTargetRef && targetLabelMap.get(rawTargetRef)) ||
+                      (normalizedSavePath && targetLabelMap.get(normalizedSavePath)) ||
+                      (task.save_path && targetLabelMap.get(task.save_path)) ||
+                      (normalizedDirId && targetLabelMap.get(normalizedDirId)) ||
+                      (task.dir_id && targetLabelMap.get(task.dir_id)) ||
                       rawTargetRef ||
                       '默认目录';
+                    const inInbox = isTaskInConfiguredInbox(
+                      task,
+                      configuredInboxRefs,
+                      effectiveBackend,
+                      hasUnresolvedPathInbox,
+                    );
                     const updated = formatShortTime(task.update_time || task.add_time);
                     const retryId =
                       task.info_hash || task.url || task.save_path || task.name;
@@ -529,37 +667,72 @@ export function OfflinePage({
                         </td>
                         <td className="mono tnum u-nowrap">{formatBytes(task.size)}</td>
                         <td className="u-max-w-cell-sm">
-                          <span
-                            className="mono t-meta trunc u-block"
-                            title={rawTargetRef || dirLabel}
-                          >
-                            {dirLabel}
-                          </span>
+                          <div className="u-flex u-items-center u-gap-1 u-min-w-0">
+                            <span
+                              className="mono t-meta trunc"
+                              title={rawTargetRef || dirLabel}
+                            >
+                              {dirLabel}
+                            </span>
+                            {st === 'done' && !inInbox ? (
+                              <span
+                                className="badge"
+                                title="此任务保存路径不在已配置的收件箱目录中，全局「整理收件箱」不会处理它"
+                              >
+                                非收件箱
+                              </span>
+                            ) : null}
+                          </div>
                         </td>
                         <td className="mono t-meta tnum u-nowrap">{updated}</td>
                         <td className="u-right u-nowrap">
                           <div className="u-inline-flex u-items-center u-gap-1">
                             {st === 'done' ? (
-                              <>
-                                <Button
-                                  size="sm"
-                                  variant="primary"
-                                  data-testid="offline-organize-btn"
-                                  onClick={onConfirmRun}
-                                >
-                                  <Play size={12} aria-hidden="true" />
-                                  整理收件箱
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  data-testid="offline-inbox-btn"
-                                  onClick={() => onNavigate('organize', 'inbox')}
-                                >
-                                  <FolderInput size={13} aria-hidden="true" />
-                                  收件箱
-                                </Button>
-                              </>
+                              inInbox ? (
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="primary"
+                                    data-testid="offline-organize-btn"
+                                    onClick={onConfirmRun}
+                                  >
+                                    <Play size={12} aria-hidden="true" />
+                                    整理收件箱
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    data-testid="offline-inbox-btn"
+                                    onClick={() => onNavigate('organize', 'inbox')}
+                                  >
+                                    <FolderInput size={13} aria-hidden="true" />
+                                    收件箱
+                                  </Button>
+                                </>
+                              ) : (
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    data-testid="offline-manual-btn"
+                                    title="该任务未下载至收件箱，可前往手动整理选择目录处理"
+                                    onClick={() => onNavigate('organize', 'manual')}
+                                  >
+                                    <FolderInput size={13} aria-hidden="true" />
+                                    手动整理
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    data-testid="offline-explorer-btn"
+                                    title="前往云盘文件查看下载结果"
+                                    onClick={() => onNavigate('explorer')}
+                                  >
+                                    <FolderOpen size={13} aria-hidden="true" />
+                                    云盘文件
+                                  </Button>
+                                </>
+                              )
                             ) : canRetry ? (
                               <Button
                                 size="sm"

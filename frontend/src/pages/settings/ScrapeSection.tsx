@@ -3,6 +3,8 @@ import {
   CheckCircle2,
   Code2,
   Eraser,
+  Eye,
+  EyeOff,
   Languages,
   Plus,
   RotateCcw,
@@ -131,6 +133,10 @@ export const DEFAULT_TRANSLATOR_CONFIG: PublicTranslatorConfig = {
   timeout_sec: 20,
   preserve_actors: true,
   glossary: {},
+  custom_method: '',
+  custom_headers: {},
+  custom_body_template: '',
+  custom_response_path: '',
 };
 
 const PROVIDER_META: Record<
@@ -235,6 +241,313 @@ function KeyValueMapEditor({
   );
 }
 
+function isSensitiveHeaderName(key: string): boolean {
+  const lower = key.trim().toLowerCase();
+  if (!lower) return false;
+  if (
+    lower === 'authorization' ||
+    lower === 'cookie' ||
+    lower === 'set-cookie' ||
+    lower === 'proxy-authorization' ||
+    lower === 'x-api-key'
+  ) {
+    return true;
+  }
+  return (
+    lower.includes('token') ||
+    lower.includes('key') ||
+    lower.includes('secret') ||
+    lower.includes('password') ||
+    lower.includes('cookie')
+  );
+}
+
+function isMaskedHeaderValue(raw: string): boolean {
+  return raw.includes('••••') || raw.includes('******');
+}
+
+function hasResidualMaskChars(initialMaskedValue: string, nextVal: string): boolean {
+  if (isMaskedHeaderValue(nextVal)) return true;
+  if (initialMaskedValue.includes('•') && nextVal.includes('•')) return true;
+  if (initialMaskedValue.includes('******') && nextVal.includes('*****')) return true;
+  return false;
+}
+
+function extractReplacementFromMaskedEdit(
+  prevMasked: string,
+  nextVal: string,
+): string {
+  let prefix = 0;
+  const minLen = Math.min(prevMasked.length, nextVal.length);
+  while (prefix < minLen && prevMasked[prefix] === nextVal[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    prevMasked[prevMasked.length - 1 - suffix] ===
+      nextVal[nextVal.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  const inserted = nextVal.slice(prefix, nextVal.length - suffix);
+  if (!inserted || hasResidualMaskChars(prevMasked, inserted)) {
+    return '';
+  }
+  return inserted;
+}
+
+interface HeaderRowItem {
+  id: string;
+  key: string;
+  value: string;
+  reveal: boolean;
+  wasMasked: boolean;
+  initialKey: string;
+  initialMaskedValue: string;
+}
+
+function HeaderMapEditor({
+  id,
+  label,
+  hint,
+  keyPlaceholder = 'Header 名称，如 Authorization',
+  valuePlaceholder = 'Header 值',
+  value,
+  resetKey,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  hint?: string;
+  keyPlaceholder?: string;
+  valuePlaceholder?: string;
+  value: Record<string, string> | undefined;
+  resetKey?: number | string;
+  onChange: (next: Record<string, string>) => void;
+}) {
+  const rowSeqRef = useRef(0);
+  const toRows = (map: Record<string, string> | undefined): HeaderRowItem[] =>
+    Object.entries(map ?? {}).map(([k, v]) => {
+      const masked = isMaskedHeaderValue(v);
+      return {
+        id: `hdr-${++rowSeqRef.current}`,
+        key: k,
+        value: v,
+        reveal: false,
+        wasMasked: masked,
+        initialKey: masked ? k.trim().toLowerCase() : '',
+        initialMaskedValue: masked ? v : '',
+      };
+    });
+
+  const isUnmodifiedMaskedRow = (r: HeaderRowItem): boolean =>
+    r.wasMasked &&
+    r.initialKey !== '' &&
+    r.key.trim().toLowerCase() === r.initialKey &&
+    r.value.trim() === r.initialMaskedValue.trim();
+
+  const isResidualMaskedRow = (r: HeaderRowItem): boolean => {
+    const trimmed = r.value.trim();
+    if (!trimmed) return false;
+    if (!isMaskedHeaderValue(trimmed)) return false;
+    return !isUnmodifiedMaskedRow(r);
+  };
+
+  const serialized = JSON.stringify(value ?? {});
+  const lastCommittedRef = useRef(serialized);
+  const lastResetKeyRef = useRef(resetKey);
+  const [rows, setRows] = useState<HeaderRowItem[]>(() => toRows(value));
+
+  useEffect(() => {
+    const resetChanged = resetKey !== lastResetKeyRef.current;
+    if (resetChanged || serialized !== lastCommittedRef.current) {
+      lastResetKeyRef.current = resetKey;
+      lastCommittedRef.current = serialized;
+      setRows(toRows(value));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serialized, resetKey]);
+
+  const commitRows = (nextRows: HeaderRowItem[]) => {
+    setRows(nextRows);
+    const out: Record<string, string> = {};
+    for (const r of nextRows) {
+      const k = r.key.trim();
+      const v = r.value.trim();
+      if (!k || !v) continue;
+      if (isResidualMaskedRow(r)) continue;
+      out[k] = v;
+    }
+    lastCommittedRef.current = JSON.stringify(out);
+    onChange(out);
+  };
+
+  const hasEmptyValueRow = rows.some(
+    (r) => r.key.trim() !== '' && r.value.trim() === '',
+  );
+  const hasResidualMaskRow = rows.some(isResidualMaskedRow);
+
+  return (
+    <Field
+      label={label}
+      htmlFor={id}
+      hint={
+        hint ??
+        '含 Authorization / Cookie / Token / Key / Secret 等敏感请求头默认以密码框掩码显示；已脱敏项保持原占位符不变即保留原值，输入新值覆盖，点击右侧删除移除该项。'
+      }
+      extra={
+        <Button
+          size="xs"
+          variant="ghost"
+          onClick={() =>
+            setRows((prev) => [
+              ...prev,
+              {
+                id: `hdr-${++rowSeqRef.current}`,
+                key: '',
+                value: '',
+                reveal: false,
+                wasMasked: false,
+                initialKey: '',
+                initialMaskedValue: '',
+              },
+            ])
+          }
+        >
+          <Plus size={12} aria-hidden="true" />
+          添加请求头
+        </Button>
+      }
+    >
+      <Stack gap="2" id={id}>
+        {rows.length === 0 ? (
+          <span className="t-meta">暂无自定义请求头，点击右上角「添加请求头」新增。</span>
+        ) : (
+          rows.map((row, index) => {
+            const sensitive = isSensitiveHeaderName(row.key);
+            const stillMasked = isUnmodifiedMaskedRow(row);
+            return (
+              <InlineRow key={row.id} gap="2" wrap>
+                <input
+                  type="text"
+                  className="input is-sm mono"
+                  style={{ width: '12rem', flex: '0 1 12rem' }}
+                  aria-label={`${label} 名称 ${index + 1}`}
+                  placeholder={keyPlaceholder}
+                  value={row.key}
+                  onChange={(e) => {
+                    const nextKey = e.target.value;
+                    const next = rows.map((r) => {
+                      if (r.id !== row.id) return r;
+                      if (
+                        r.wasMasked &&
+                        nextKey.trim().toLowerCase() !== r.initialKey
+                      ) {
+                        return {
+                          ...r,
+                          key: nextKey,
+                          value: '',
+                          wasMasked: false,
+                          initialKey: '',
+                          initialMaskedValue: '',
+                        };
+                      }
+                      return { ...r, key: nextKey };
+                    });
+                    commitRows(next);
+                  }}
+                />
+                <input
+                  type={sensitive && !row.reveal ? 'password' : 'text'}
+                  className="input is-sm mono u-flex-1"
+                  aria-label={`${label} 值 ${index + 1}`}
+                  placeholder={
+                    row.wasMasked || row.key.trim() !== ''
+                      ? '输入新值覆盖，或点击右侧删除'
+                      : valuePlaceholder
+                  }
+                  title={
+                    stillMasked
+                      ? '保持原脱敏占位符表示保留不变；输入新值表示覆盖，点击右侧删除移除该项'
+                      : undefined
+                  }
+                  value={row.value}
+                  onChange={(e) => {
+                    const rawNextVal = e.target.value;
+                    const next = rows.map((r) => {
+                      if (r.id !== row.id) return r;
+                      if (r.wasMasked && rawNextVal !== r.initialMaskedValue) {
+                        const cleanedVal = hasResidualMaskChars(
+                          r.initialMaskedValue,
+                          rawNextVal,
+                        )
+                          ? extractReplacementFromMaskedEdit(
+                              r.initialMaskedValue,
+                              rawNextVal,
+                            )
+                          : rawNextVal;
+                        return {
+                          ...r,
+                          value: cleanedVal,
+                          wasMasked: false,
+                          initialKey: '',
+                          initialMaskedValue: '',
+                        };
+                      }
+                      return { ...r, value: rawNextVal };
+                    });
+                    commitRows(next);
+                  }}
+                />
+                {sensitive ? (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    aria-label={row.reveal ? '隐藏请求头值' : '显示请求头值'}
+                    title={row.reveal ? '隐藏敏感值' : '显示敏感值'}
+                    onClick={() =>
+                      setRows((prev) =>
+                        prev.map((r) =>
+                          r.id === row.id ? { ...r, reveal: !r.reveal } : r,
+                        ),
+                      )
+                    }
+                  >
+                    {row.reveal ? (
+                      <EyeOff size={13} aria-hidden="true" />
+                    ) : (
+                      <Eye size={13} aria-hidden="true" />
+                    )}
+                  </Button>
+                ) : null}
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  aria-label={`删除请求头 ${row.key || index + 1}`}
+                  onClick={() => commitRows(rows.filter((r) => r.id !== row.id))}
+                >
+                  <Trash2 size={13} aria-hidden="true" />
+                </Button>
+              </InlineRow>
+            );
+          })
+        )}
+        {hasEmptyValueRow ? (
+          <span className="t-meta u-warn">
+            值为空的请求头保存时将被删除；如需覆盖请输入新值，如需移除可点击右侧删除按钮。
+          </span>
+        ) : null}
+        {hasResidualMaskRow ? (
+          <span className="t-meta u-warn">
+            检测到残缺掩码占位符，保存时将忽略该项；请重新输入完整的明文请求头值。
+          </span>
+        ) : null}
+      </Stack>
+    </Field>
+  );
+}
+
 export function buildScraperDraftPatch(
   scraper: PublicScraperConfig,
   providerSecrets: Record<string, ProviderSecretInputs>,
@@ -287,6 +600,10 @@ export function buildTranslatorDraftPatch(
     timeout_sec: tr.timeout_sec,
     preserve_actors: tr.preserve_actors,
     glossary: tr.glossary,
+    custom_method: tr.custom_method ?? '',
+    custom_headers: tr.custom_headers ?? {},
+    custom_body_template: tr.custom_body_template ?? '',
+    custom_response_path: tr.custom_response_path ?? '',
   };
   if (apiKeyInput.trim()) {
     patch.api_key = apiKeyInput.trim();
@@ -297,6 +614,7 @@ export function buildTranslatorDraftPatch(
 export interface ScrapeSectionProps {
   mode?: ScrapeSectionMode;
   config: PublicAppConfig;
+  resetKey?: number | string;
   providerSecrets: Record<string, ProviderSecretInputs>;
   tpdbApiKeyInput: string;
   translatorApiKeyInput: string;
@@ -315,6 +633,7 @@ export interface ScrapeSectionProps {
 export function ScrapeSection({
   mode = 'full',
   config,
+  resetKey,
   providerSecrets,
   tpdbApiKeyInput,
   translatorApiKeyInput,
@@ -343,6 +662,7 @@ export function ScrapeSection({
     ...DEFAULT_TRANSLATOR_CONFIG,
     ...(config.translator ?? {}),
     glossary: config.translator?.glossary ?? {},
+    custom_headers: config.translator?.custom_headers ?? {},
   };
 
   const tpdbCfg: PublicTPDBConfig = {
@@ -467,14 +787,40 @@ export function ScrapeSection({
           ...(tpdbApiKeyInput.trim() ? { api_key: tpdbApiKeyInput.trim() } : {}),
         },
       });
-      const item = res.result ?? res.results?.[0];
+      const item =
+        res.result ??
+        res.results?.find((r) => r.provider.toUpperCase() === id.toUpperCase()) ??
+        res.results?.[0];
       if (item) {
         setProvResults((prev) => ({ ...prev, [id]: item }));
         if (item.ok) toast.success(`${id} 连接正常`, item.title || item.message);
-        else toast.error(`${id} 测试失败`, item.message);
+        else toast.error(`${id} 测试失败`, item.message || res.message);
+      } else {
+        const msg = (res.message || '').trim() || (res.ok ? '测试完成' : '测试失败');
+        const fallbackItem: ScraperProviderTestResult = {
+          provider: id,
+          ok: Boolean(res.ok),
+          message: msg,
+          latency_ms: 0,
+          candidates: 0,
+        };
+        setProvResults((prev) => ({ ...prev, [id]: fallbackItem }));
+        if (res.ok) toast.success(`${id} 连接正常`, msg);
+        else toast.error(`${id} 测试失败`, msg);
       }
     } catch (err) {
-      toast.error(`测试 ${id} 失败`, err instanceof Error ? err.message : undefined);
+      const msg = err instanceof Error ? err.message : '测试请求失败';
+      setProvResults((prev) => ({
+        ...prev,
+        [id]: {
+          provider: id,
+          ok: false,
+          message: msg,
+          latency_ms: 0,
+          candidates: 0,
+        },
+      }));
+      toast.error(`测试 ${id} 失败`, msg);
     } finally {
       setTestingProvId(null);
     }
@@ -734,7 +1080,15 @@ export function ScrapeSection({
           </Field>
 
           <div className="field-span-2">
-            <Field label="网络代理（Proxy URL）" htmlFor="cfg-scr-proxy">
+            <Field
+              label="网络代理（Proxy URL）"
+              htmlFor="cfg-scr-proxy"
+              hint={
+                scraper.proxy_url.includes('******')
+                  ? '检测到代理密码掩码（******）：保留 ****** 仅修改地址或端口时将自动保留原密码；输入新密码可替换，清空或填 __CLEAR__ 可移除代理。'
+                  : '支持 http://user:pass@host:port 或 socks5://...（含密码时保存后将以 ****** 掩码显示）。'
+              }
+            >
               <TextInput
                 id="cfg-scr-proxy"
                 type="text"
@@ -821,9 +1175,11 @@ export function ScrapeSection({
                   <InlineRow gap="2">
                     {testRes ? (
                       <Badge variant={testRes.ok ? 'ok' : 'danger'}>
-                        {testRes.ok
-                          ? `正常 ${testRes.latency_ms}ms`
-                          : `失败: ${testRes.message.slice(0, 18)}`}
+                        <span title={testRes.message}>
+                          {testRes.ok
+                            ? `正常 ${testRes.latency_ms}ms`
+                            : `失败: ${testRes.message.slice(0, 18)}`}
+                        </span>
                       </Badge>
                     ) : null}
                     <Button
@@ -843,6 +1199,10 @@ export function ScrapeSection({
                 {testRes?.ok && testRes.title ? (
                   <span className="t-meta trunc" title={testRes.title}>
                     实测命中：{testRes.title}
+                  </span>
+                ) : testRes && !testRes.ok && testRes.message ? (
+                  <span className="t-meta u-danger u-break-word" title={testRes.message}>
+                    失败原因：{testRes.message}
                   </span>
                 ) : null}
 
@@ -1214,6 +1574,76 @@ export function ScrapeSection({
             />
           </Field>
 
+          {translator.provider === 'custom' ? (
+            <>
+              <Field
+                label="自定义请求方法 (custom_method)"
+                htmlFor="cfg-tr-custom-method"
+                hint="留空默认 POST；GET 时可在 Base URL 中使用 {{text}} / {{target}} / {{source}} / {{api_key}}。"
+              >
+                <SelectInput
+                  id="cfg-tr-custom-method"
+                  value={translator.custom_method ?? ''}
+                  onChange={(e) =>
+                    updateTranslator({ custom_method: e.target.value })
+                  }
+                >
+                  <option value="">默认 (POST)</option>
+                  <option value="POST">POST</option>
+                  <option value="GET">GET</option>
+                  <option value="PUT">PUT</option>
+                </SelectInput>
+              </Field>
+
+              <Field
+                label="响应提取路径 (custom_response_path)"
+                htmlFor="cfg-tr-custom-resp"
+                hint="点分隔 JSON 路径（支持数组下标，如 data.0.text）；留空直接取响应纯文本。"
+              >
+                <TextInput
+                  id="cfg-tr-custom-resp"
+                  type="text"
+                  mono
+                  value={translator.custom_response_path ?? ''}
+                  onChange={(e) =>
+                    updateTranslator({ custom_response_path: e.target.value })
+                  }
+                  placeholder="data.translated_text"
+                />
+              </Field>
+
+              <div className="field-span-2">
+                <Field
+                  label="请求体模板 (custom_body_template)"
+                  htmlFor="cfg-tr-custom-body"
+                  hint="支持占位符 {{text}}、{{source}}、{{target}}、{{api_key}}，留空使用默认 JSON 结构。"
+                >
+                  <TextArea
+                    id="cfg-tr-custom-body"
+                    rows={3}
+                    mono
+                    value={translator.custom_body_template ?? ''}
+                    onChange={(e) =>
+                      updateTranslator({ custom_body_template: e.target.value })
+                    }
+                    placeholder={'{"text":"{{text}}","source":"{{source}}","target":"{{target}}"}'}
+                  />
+                </Field>
+              </div>
+
+              <div className="field-span-2">
+                <HeaderMapEditor
+                  id="cfg-tr-custom-headers"
+                  label="自定义请求头 (custom_headers)"
+                  hint="支持在值中使用 {{api_key}}；敏感请求头默认掩码显示，已脱敏项保持原占位符不变即保留原值，输入新值覆盖，点击右侧删除移除该项。"
+                  value={translator.custom_headers}
+                  resetKey={resetKey}
+                  onChange={(custom_headers) => updateTranslator({ custom_headers })}
+                />
+              </div>
+            </>
+          ) : null}
+
           <div className="field-span-2">
             <KeyValueMapEditor
               id="cfg-tr-glossary"
@@ -1448,12 +1878,12 @@ export function ScrapeSection({
                     </Field>
 
                     <div className="field-span-2">
-                      <KeyValueMapEditor
+                      <HeaderMapEditor
                         id={`pl-headers-${idx}`}
-                        label="自定义请求头（每行 Header=Value）"
-                        placeholder={'Accept=application/json'}
+                        label="自定义请求头"
+                        valuePlaceholder="application/json 或 Bearer ..."
                         value={pl.headers}
-                        rows={2}
+                        resetKey={resetKey}
                         onChange={(headers) => updatePlugin(idx, { headers })}
                       />
                     </div>

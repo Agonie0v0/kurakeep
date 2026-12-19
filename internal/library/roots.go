@@ -148,6 +148,10 @@ func (s *Service) AddRoot(ctx context.Context, in RootInput) (*db.LibraryRoot, e
 	if rp == "" {
 		return nil, fmt.Errorf("%w: root_path is required", ErrInvalidArgument)
 	}
+	watchInterval := in.WatchIntervalSec
+	if in.WatchEnabled || watchInterval > 0 {
+		watchInterval = normalizeWatchIntervalSec(backend, watchInterval)
+	}
 	r := &db.LibraryRoot{
 		Name:             strings.TrimSpace(in.Name),
 		CategoryID:       strings.ToLower(strings.TrimSpace(in.CategoryID)),
@@ -157,7 +161,7 @@ func (s *Service) AddRoot(ctx context.Context, in RootInput) (*db.LibraryRoot, e
 		OrganizeMode:     strings.ToLower(strings.TrimSpace(in.OrganizeMode)),
 		Status:           "online",
 		WatchEnabled:     in.WatchEnabled,
-		WatchIntervalSec: in.WatchIntervalSec,
+		WatchIntervalSec: watchInterval,
 	}
 	if cfg, err := s.loadConfig(ctx); err == nil {
 		r.StorageScope = s.storageScopeForRoot(cfg, r, nil)
@@ -204,7 +208,11 @@ func (s *Service) UpdateRoot(ctx context.Context, id int64, in RootInput) (*db.L
 		cur.RootPath = strings.TrimSpace(in.RootPath)
 	}
 	cur.WatchEnabled = in.WatchEnabled
-	cur.WatchIntervalSec = in.WatchIntervalSec
+	watchInterval := in.WatchIntervalSec
+	if cur.WatchEnabled || watchInterval > 0 {
+		watchInterval = normalizeWatchIntervalSec(cur.Backend, watchInterval)
+	}
+	cur.WatchIntervalSec = watchInterval
 
 	newPath := cleanSlash(cur.RootPath)
 	pathOrBackendChanged := !strings.EqualFold(oldBackend, cur.Backend) ||
@@ -1165,7 +1173,7 @@ func (s *Service) ScanRootWithOptions(ctx context.Context, id int64, opts ScanOp
 	res.DiscoveredDirs = len(dirs)
 	res.Errors = walkErrs
 
-	renamed, err := s.renamedItems(ctx, client, storageScope, dirs, snapshot)
+	renamed, err := s.renamedItems(ctx, cfg, client, storageScope, dirs, snapshot)
 	if err != nil {
 		return res, err
 	}
@@ -1276,7 +1284,7 @@ func (s *Service) indexScannedDir(
 
 	groups := jav.GroupFilesByWork(fileNames)
 	multiWork := countVideoGroups(groups) > 1
-	supportsLocalHash := isLocalStorage(client)
+	supportsLocalHash := supportsLocalContentHashForConfig(client, cfg) && !isCloudFUSEEntryForConfig(client, d.dirID, cfg)
 	signature := listingSignature(d)
 
 	// Fast lookup maps by file name.
@@ -1534,7 +1542,7 @@ func (s *Service) indexScannedDir(
 		if err := checkIndexedVideos(priorFiles, files, existing != nil && existing.ID == renamed[itemKey]); err != nil {
 			return created, updated, skipped, seenKeys, err
 		}
-		assets := s.discoveredAssets(ctx, client, d, priorAssets, pending || altNFO, files, effectiveNFO, posterEnt, thumbEnt, fanartEnt, trailer)
+		assets := s.discoveredAssets(ctx, cfg, client, d, priorAssets, pending || altNFO, files, effectiveNFO, posterEnt, thumbEnt, fanartEnt, trailer)
 		if err := s.db.SaveLibraryIndex(ctx, root, item, files, assets); err != nil {
 			return created, updated, skipped, seenKeys, err
 		}

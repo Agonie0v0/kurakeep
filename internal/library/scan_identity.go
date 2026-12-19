@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -55,12 +57,103 @@ func pendingNFODifference(ctx context.Context, client storage.Client, cfg config
 	return "磁盘 XML 与库内编辑内容不同"
 }
 
-func (s *Service) discoveredAssets(ctx context.Context, client storage.Client, d scannedDir, prior []db.MediaAsset, preserveNFO bool, files []db.MediaFile, nfo, poster, thumb, fanart, trailer *storage.Entry) []db.MediaAsset {
+var (
+	isCloudFUSEClientFn = storage.IsCloudFUSEClient
+	isCloudFUSEPathFn   = storage.IsCloudFUSEPath
+)
+
+func supportsLocalContentHash(client storage.Client) bool {
+	if !isLocalStorage(client) {
+		return false
+	}
+	return !isCloudFUSEClientFn(client)
+}
+
+func supportsLocalContentHashForConfig(client storage.Client, cfg config.AppConfig) bool {
+	if !supportsLocalContentHash(client) {
+		return false
+	}
+	if mountPrefix := strings.TrimSpace(cfg.Cover.LocalMountPrefix); mountPrefix != "" {
+		if r, ok := client.(storage.OSPathResolver); ok {
+			if rootPath, ok := r.ResolveOSPath("/"); ok && isUnderLocalMountPrefix(rootPath, mountPrefix) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isCloudFUSEEntry(client storage.Client, id string) bool {
+	return isCloudFUSEEntryForConfig(client, id, config.AppConfig{})
+}
+
+func isCloudFUSEEntryForConfig(client storage.Client, id string, cfg config.AppConfig) bool {
+	if client == nil || strings.TrimSpace(id) == "" {
+		return false
+	}
+	r, ok := client.(storage.OSPathResolver)
+	if !ok {
+		return false
+	}
+	p, ok := r.ResolveOSPath(id)
+	if !ok || strings.TrimSpace(p) == "" {
+		return false
+	}
+	if isCloudFUSEPathFn(p) {
+		return true
+	}
+	if mountPrefix := strings.TrimSpace(cfg.Cover.LocalMountPrefix); mountPrefix != "" {
+		if isUnderLocalMountPrefix(p, mountPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isUnderLocalMountPrefix(targetPath, mountPrefix string) bool {
+	mp := strings.TrimSpace(mountPrefix)
+	tp := strings.TrimSpace(targetPath)
+	if mp == "" || tp == "" {
+		return false
+	}
+	absMount, err := filepath.Abs(mp)
+	if err != nil {
+		return false
+	}
+	if realMount, err := filepath.EvalSymlinks(absMount); err == nil && realMount != "" {
+		absMount = realMount
+	}
+	absTarget, err := filepath.Abs(tp)
+	if err != nil {
+		return false
+	}
+	if realTarget, err := filepath.EvalSymlinks(absTarget); err == nil && realTarget != "" {
+		absTarget = realTarget
+	}
+	return isPathSameOrUnderOS(absMount, absTarget)
+}
+
+func isPathSameOrUnderOS(base, target string) bool {
+	b := filepath.Clean(base)
+	t := filepath.Clean(target)
+	if runtime.GOOS == "windows" {
+		b = strings.ToLower(b)
+		t = strings.ToLower(t)
+	}
+	rel, err := filepath.Rel(b, t)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
+}
+
+func (s *Service) discoveredAssets(ctx context.Context, cfg config.AppConfig, client storage.Client, d scannedDir, prior []db.MediaAsset, preserveNFO bool, files []db.MediaFile, nfo, poster, thumb, fanart, trailer *storage.Entry) []db.MediaAsset {
 	var assets []db.MediaAsset
 	byKey := map[string]db.MediaAsset{}
 	for _, a := range prior {
 		byKey[a.Kind+"/"+a.AssetKey] = a
 	}
+	canHash := supportsLocalContentHashForConfig(client, cfg) && !isCloudFUSEEntryForConfig(client, d.dirID, cfg)
 	record := func(kind, key, dir string, ent *storage.Entry, fp string) {
 		lookup := kind + "/" + key
 		a := byKey[lookup]
@@ -75,7 +168,7 @@ func (s *Service) discoveredAssets(ctx context.Context, client storage.Client, d
 			a.LocalPath = joinSlash(dir, ent.Name)
 			a.CloudFileID = ent.ID
 			if fp == "" {
-				fp = s.computeFileFingerprint(ctx, client, *ent, isLocalStorage(client))
+				fp = s.computeFileFingerprint(ctx, client, *ent, canHash)
 			}
 			a.Size, a.Mtime, a.Fingerprint = ent.Size, ent.Mtime, fp
 			a.Status, a.ErrorMsg = "present", ""
@@ -106,9 +199,9 @@ func (s *Service) discoveredAssets(ctx context.Context, client storage.Client, d
 
 // Preserve user metadata on an external rename only for a one-to-one match
 // between a missing work and a new location. Equal names alone never qualify.
-func (s *Service) renamedItems(ctx context.Context, client storage.Client, scope string, dirs []scannedDir, prior map[int64]db.RootScanItem) (map[string]int64, error) {
+func (s *Service) renamedItems(ctx context.Context, cfg config.AppConfig, client storage.Client, scope string, dirs []scannedDir, prior map[int64]db.RootScanItem) (map[string]int64, error) {
 	result := make(map[string]int64)
-	if !isLocalStorage(client) || len(prior) == 0 {
+	if !supportsLocalContentHashForConfig(client, cfg) || len(prior) == 0 {
 		return result, nil
 	}
 	type work struct {
@@ -191,12 +284,20 @@ func (s *Service) renamedItems(ctx context.Context, client storage.Client, scope
 			continue
 		}
 		var hashes []string
+		skipWork := false
 		for _, f := range w.files {
+			if isCloudFUSEEntryForConfig(client, f.ID, cfg) {
+				skipWork = true
+				break
+			}
 			fp, err := storage.ComputeFileSHA256(ctx, client, f.ID)
 			if err != nil {
 				return nil, err
 			}
 			hashes = append(hashes, fp)
+		}
+		if skipWork {
+			continue
 		}
 		slices.Sort(hashes)
 		sig := strings.Join(hashes, ",")

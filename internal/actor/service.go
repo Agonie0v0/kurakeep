@@ -88,6 +88,15 @@ func NewDefault(d *db.DB, dataDir string) *Service {
 	return New(d, loadCfg, newEmbyClientFromConfig, dataDir)
 }
 
+// SetStorageFactory replaces the storage client factory used by NFO write-backs when fn != nil
+// (e.g. to inject a shared rate-limited 115 client factory from the API server).
+func (s *Service) SetStorageFactory(fn func(config.AppConfig) (storage.Client, error)) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.storageFactory = fn
+}
+
 func newEmbyClientFromConfig(cfg config.AppConfig) EmbyClient {
 	mappings := make([]emby.PathMapping, 0, len(cfg.Emby.PathMappings))
 	for _, m := range cfg.Emby.PathMappings {

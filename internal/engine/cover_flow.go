@@ -304,8 +304,9 @@ func (e *Engine) executeIngestWithCover(
 				} else {
 					e.logf("WARN", "cover", runID, "运行环境未安装 ffmpeg，跳过远程抽帧 (%s)", plan.RelDir)
 				}
-			} else if coverEnabled && chosenImg != nil {
-				// Reused bundled image; still enrich quality metadata via ffprobe if available.
+			} else if coverEnabled && chosenImg != nil && !isCloudStorageBackend(cfg, client) {
+				// Reused bundled image on local storage; enrich quality metadata via local ffprobe if available.
+				// Skip unconditional remote download-ticket + ffprobe on cloud backends (115/cd2) to avoid API probe storms.
 				if src, srcErr := acc.GetDownloadSource(ctx, execRes.PrimaryFileID, downloadOptsFromConfig(cfg)); srcErr == nil {
 					if probe, pErr := e.coverSvc.ProbeMediaInfo(ctx, src); pErr == nil && probe != nil {
 						mergeProbeIntoHistory(hist, plan.Quality, probe)

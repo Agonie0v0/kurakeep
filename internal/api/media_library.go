@@ -12,11 +12,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/cover"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/Agonie0v0/kurakeep/internal/library"
+	"github.com/Agonie0v0/kurakeep/internal/netguard"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
+	"github.com/Agonie0v0/kurakeep/internal/strm"
 	"github.com/Agonie0v0/kurakeep/internal/subtitle"
 	"github.com/go-chi/chi/v5"
 )
@@ -84,12 +87,37 @@ func (s *Server) handleCreateMediaRoot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
+	cfg, cfgErr := s.db.LoadConfig(r.Context())
+	if cfgErr != nil {
+		writeError(w, http.StatusInternalServerError, cfgErr.Error())
+		return
+	}
+	effBackend := strings.ToLower(strings.TrimSpace(in.Backend))
+	if effBackend == "" {
+		effBackend = normalizedBackend(cfg)
+	}
+	if pathErr := validateMediaRootLocalPath(cfg, effBackend, in.RootPath, s.dbDataDir()); pathErr != nil {
+		writeError(w, http.StatusBadRequest, pathErr.Error())
+		return
+	}
 	root, err := s.library.AddRoot(r.Context(), in)
 	if err != nil {
 		writeLibraryError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, root)
+}
+
+func sameMediaRootPath(backend, a, b string) bool {
+	na := strings.TrimSpace(a)
+	nb := strings.TrimSpace(b)
+	if na == nb {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(backend), config.BackendLocal) {
+		return normalizeOSPathForCompare(na) == normalizeOSPathForCompare(nb)
+	}
+	return cleanSlashPath(na) == cleanSlashPath(nb)
 }
 
 func (s *Server) handleUpdateMediaRoot(w http.ResponseWriter, r *http.Request) {
@@ -102,6 +130,33 @@ func (s *Server) handleUpdateMediaRoot(w http.ResponseWriter, r *http.Request) {
 	if err := readJSON(r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
+	}
+	cfg, cfgErr := s.db.LoadConfig(r.Context())
+	if cfgErr != nil {
+		writeError(w, http.StatusInternalServerError, cfgErr.Error())
+		return
+	}
+	effBackend := strings.ToLower(strings.TrimSpace(in.Backend))
+	effRootPath := strings.TrimSpace(in.RootPath)
+	curBackend := ""
+	curRootPath := ""
+	hasCur := false
+	if cur, getErr := s.library.GetRoot(r.Context(), id); getErr == nil && cur != nil {
+		hasCur = true
+		curBackend = strings.ToLower(strings.TrimSpace(cur.Backend))
+		curRootPath = strings.TrimSpace(cur.RootPath)
+		if effBackend == "" {
+			effBackend = curBackend
+		}
+		if effRootPath == "" {
+			effRootPath = curRootPath
+		}
+	}
+	if !hasCur || effBackend != curBackend || !sameMediaRootPath(effBackend, effRootPath, curRootPath) {
+		if pathErr := validateMediaRootLocalPath(cfg, effBackend, effRootPath, s.dbDataDir()); pathErr != nil {
+			writeError(w, http.StatusBadRequest, pathErr.Error())
+			return
+		}
 	}
 	root, err := s.library.UpdateRoot(r.Context(), id, in)
 	if err != nil {
@@ -683,6 +738,208 @@ func (s *Server) handleDownloadMediaSubtitle(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, view)
 }
 
+func parseLocalStrmPlayTarget(rawURL string) (backend, ref string, ok bool) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u == nil {
+		return "", "", false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return "", "", false
+	}
+	parts := strings.Split(strings.TrimPrefix(u.EscapedPath(), "/"), "/")
+	if len(parts) < 4 || parts[0] != "strm" || parts[1] != "play" {
+		return "", "", false
+	}
+	rawBackend, bErr := url.PathUnescape(parts[2])
+	rawRef, rErr := url.PathUnescape(parts[3])
+	if bErr != nil || rErr != nil {
+		return "", "", false
+	}
+	backend = strings.ToLower(strings.TrimSpace(rawBackend))
+	ref = strings.TrimSpace(rawRef)
+	if (backend != config.Backend115 && backend != config.BackendCD2) || ref == "" {
+		return "", "", false
+	}
+	return backend, ref, true
+}
+
+func (s *Server) invalidateLocalStrmPlayCache(ctx context.Context, r *http.Request, rawURL string, dlSrc *storage.DownloadSource) bool {
+	if s == nil || s.db == nil {
+		return false
+	}
+	backend, ref, ok := parseLocalStrmPlayTarget(rawURL)
+	if !ok {
+		return false
+	}
+	s.playbackMu.Lock()
+	pbCli := s.playbackClient
+	s.playbackMu.Unlock()
+	if pbCli == nil || !strings.EqualFold(pbCli.BackendName(), backend) {
+		return false
+	}
+	inv, ok := any(pbCli).(interface{ InvalidateDirectURL(storage.DirectURLRequest) })
+	if !ok || inv == nil {
+		return false
+	}
+	cfg, err := s.db.LoadConfig(ctx)
+	if err != nil {
+		return false
+	}
+	baseReq := storage.DirectURLRequest{
+		Options: storage.DownloadOptions{
+			Cd2HttpBaseURL:   cfg.Cover.Cd2HttpBaseURL,
+			LocalMountPrefix: cfg.Cover.LocalMountPrefix,
+		},
+	}
+	switch backend {
+	case config.Backend115:
+		pickCode, fileID, decErr := strm.DecodePlaybackRef115(ref)
+		if decErr != nil {
+			return false
+		}
+		baseReq.PickCode = pickCode
+		baseReq.FileID = fileID
+	case config.BackendCD2:
+		cloudPath, decErr := strm.DecodePlaybackRefCD2(ref)
+		if decErr != nil {
+			return false
+		}
+		baseReq.FilePath = cloudPath
+		baseReq.FileID = cloudPath
+	default:
+		return false
+	}
+	uas := []string{"", "Go-http-client/1.1"}
+	if dlSrc != nil {
+		if ua := strings.TrimSpace(resolvedHeaderValue(dlSrc.Headers, "User-Agent")); ua != "" {
+			uas = append(uas, ua)
+		}
+	}
+	if r != nil {
+		if ua := strings.TrimSpace(r.UserAgent()); ua != "" {
+			uas = append(uas, ua)
+		}
+	}
+	seenUA := make(map[string]struct{}, len(uas))
+	for _, ua := range uas {
+		if _, dup := seenUA[ua]; dup {
+			continue
+		}
+		seenUA[ua] = struct{}{}
+		req := baseReq
+		req.UserAgent = ua
+		inv.InvalidateDirectURL(req)
+	}
+	return true
+}
+
+func (s *Server) invalidateMediaItemDirectURL(ctx context.Context, itemID int64, assetKind string, src *library.StreamSource) bool {
+	if s == nil || s.db == nil || s.engine == nil {
+		return false
+	}
+	cfg, err := s.db.LoadConfig(ctx)
+	if err != nil {
+		return false
+	}
+	item, err := s.db.GetMediaItem(ctx, itemID)
+	if err != nil || item == nil {
+		return false
+	}
+
+	var fileID string
+	var dlSrc *storage.DownloadSource
+	if src != nil {
+		fileID = strings.TrimSpace(src.FileID)
+		dlSrc = src.DownloadSource
+	}
+	if fileID == "" {
+		kind := strings.ToLower(strings.TrimSpace(assetKind))
+		if kind == "" || kind == "video" {
+			kind = "feature"
+		}
+		switch kind {
+		case "feature":
+			if files, ferr := s.db.ListMediaFiles(ctx, itemID); ferr == nil {
+				for _, f := range files {
+					if f.Kind == "video" || f.Kind == "strm" {
+						fileID = strings.TrimSpace(f.StorageFileID)
+						break
+					}
+				}
+			}
+			if fileID == "" {
+				fileID = strings.TrimSpace(item.PrimaryFileID)
+			}
+		case "trailer":
+			if assets, aerr := s.db.ListMediaAssets(ctx, itemID); aerr == nil {
+				for _, a := range assets {
+					if a.Kind == "trailer" && a.Status == "present" {
+						fileID = strings.TrimSpace(firstNonEmptyStr(a.CloudFileID, a.LocalPath))
+						break
+					}
+				}
+			}
+		}
+	}
+	if fileID == "" {
+		return false
+	}
+
+	effCfg := cfg.Clone()
+	if item.RootID > 0 {
+		if root, rerr := s.db.GetLibraryRoot(ctx, item.RootID); rerr == nil && root != nil && strings.TrimSpace(root.Backend) != "" {
+			effCfg.Backend = root.Backend
+		}
+	}
+
+	dlOpts := storage.DownloadOptions{
+		Cd2HttpBaseURL:   cfg.Cover.Cd2HttpBaseURL,
+		LocalMountPrefix: cfg.Cover.LocalMountPrefix,
+	}
+	invalidateOn := func(cli storage.Client) bool {
+		inv, ok := any(cli).(interface{ InvalidateDirectURL(storage.DirectURLRequest) })
+		if !ok || inv == nil {
+			return false
+		}
+		inv.InvalidateDirectURL(storage.DirectURLRequest{
+			FileID:   fileID,
+			FilePath: fileID,
+			Options:  dlOpts,
+		})
+		if dlSrc != nil {
+			if ua := strings.TrimSpace(resolvedHeaderValue(dlSrc.Headers, "User-Agent")); ua != "" {
+				inv.InvalidateDirectURL(storage.DirectURLRequest{
+					FileID:    fileID,
+					FilePath:  fileID,
+					UserAgent: ua,
+					Options:   dlOpts,
+				})
+			}
+		}
+		return true
+	}
+
+	invalidated := false
+	if cli, cliErr := s.engine.NewStorageClient(effCfg); cliErr == nil && cli != nil {
+		if closer, ok := cli.(io.Closer); ok {
+			defer closer.Close()
+		}
+		if invalidateOn(cli) {
+			invalidated = true
+		}
+	}
+	s.playbackMu.Lock()
+	pbCli := s.playbackClient
+	s.playbackMu.Unlock()
+	if pbCli != nil && strings.EqualFold(pbCli.BackendName(), effCfg.Backend) {
+		if invalidateOn(pbCli) {
+			invalidated = true
+		}
+	}
+	return invalidated
+}
+
 func (s *Server) handleStreamMediaItem(w http.ResponseWriter, r *http.Request) {
 	id, err := parsePathInt64(r, "id")
 	if err != nil {
@@ -699,6 +956,17 @@ func (s *Server) handleStreamMediaItem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if transcode && s.transcodeSlots != nil {
+		select {
+		case s.transcodeSlots <- struct{}{}:
+			defer func() { <-s.transcodeSlots }()
+		default:
+			w.Header().Set("Retry-After", "5")
+			writeError(w, http.StatusTooManyRequests, "当前转码并发数已达上限，请稍后再试")
+			return
+		}
+	}
+
 	src, err := s.library.ResolveStream(r.Context(), id, kind, transcode)
 	if err != nil {
 		writeLibraryError(w, err)
@@ -710,6 +978,12 @@ func (s *Server) handleStreamMediaItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if transcode {
+		if rawURL := strings.TrimSpace(src.DownloadSource.URL); rawURL != "" {
+			if err := netguard.ValidateNoCloudMetadataURLWithDNS(r.Context(), rawURL); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
 		cmd, err := s.library.BuildFFmpegCommand(r.Context(), src.DownloadSource, true, seekSec)
 		if err != nil {
 			writeLibraryError(w, err)
@@ -755,6 +1029,28 @@ func (s *Server) handleStreamMediaItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	doStreamRequest := func(dlSrc *storage.DownloadSource) (*http.Response, error) {
+		rawURL := strings.TrimSpace(dlSrc.URL)
+		parsed, uerr := url.Parse(rawURL)
+		if uerr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return nil, errors.New("不支持的流媒体协议")
+		}
+		upReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, rawURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range dlSrc.Headers {
+			upReq.Header.Set(k, v)
+		}
+		if rng := r.Header.Get("Range"); rng != "" {
+			upReq.Header.Set("Range", rng)
+		}
+		if ifRng := r.Header.Get("If-Range"); ifRng != "" {
+			upReq.Header.Set("If-Range", ifRng)
+		}
+		return safeStreamProxyClient.Do(upReq)
+	}
+
 	rawURL := strings.TrimSpace(src.DownloadSource.URL)
 	parsed, uerr := url.Parse(rawURL)
 	if uerr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
@@ -762,26 +1058,44 @@ func (s *Server) handleStreamMediaItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, rawURL, nil)
+	resp, err := doStreamRequest(src.DownloadSource)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
-	}
-	for k, v := range src.DownloadSource.Headers {
-		upReq.Header.Set(k, v)
-	}
-	if rng := r.Header.Get("Range"); rng != "" {
-		upReq.Header.Set("Range", rng)
-	}
-	if ifRng := r.Header.Get("If-Range"); ifRng != "" {
-		upReq.Header.Set("If-Range", ifRng)
 	}
 
-	streamClient := &http.Client{Timeout: 0}
-	resp, err := streamClient.Do(upReq)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
+	shouldRetry := false
+	if resp.StatusCode == http.StatusForbidden {
+		if src.DownloadSource.Cached {
+			shouldRetry = s.invalidateMediaItemDirectURL(r.Context(), id, kind, src)
+		} else {
+			shouldRetry = s.invalidateLocalStrmPlayCache(r.Context(), r, rawURL, src.DownloadSource)
+		}
+	}
+	if shouldRetry {
+		_ = resp.Body.Close()
+		freshSrc, freshErr := s.library.ResolveStream(r.Context(), id, kind, transcode)
+		if freshErr != nil {
+			writeLibraryError(w, freshErr)
+			return
+		}
+		if freshSrc == nil || freshSrc.DownloadSource == nil {
+			writeError(w, http.StatusNotFound, "找不到可播放的流媒体源")
+			return
+		}
+		retryURL := strings.TrimSpace(freshSrc.DownloadSource.URL)
+		retryParsed, retryUErr := url.Parse(retryURL)
+		if retryUErr != nil || (retryParsed.Scheme != "http" && retryParsed.Scheme != "https") {
+			writeError(w, http.StatusBadRequest, "不支持的流媒体协议")
+			return
+		}
+		retryResp, retryErr := doStreamRequest(freshSrc.DownloadSource)
+		if retryErr != nil {
+			writeError(w, http.StatusBadGateway, retryErr.Error())
+			return
+		}
+		src = freshSrc
+		resp = retryResp
 	}
 	defer resp.Body.Close()
 

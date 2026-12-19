@@ -106,6 +106,7 @@ function normalizeScraperConfig(rawCfg: PublicAppConfig): PublicAppConfig {
       ...DEFAULT_TRANSLATOR_CONFIG,
       ...(rawCfg.translator ?? {}),
       glossary: rawCfg.translator?.glossary ?? {},
+      custom_headers: rawCfg.translator?.custom_headers ?? {},
     },
     artwork: {
       ...DEFAULT_ARTWORK_CONFIG,
@@ -268,6 +269,7 @@ export function ScraperCenterPage({
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [saving, setSaving] = useState(false);
   const [confirmRefreshOpen, setConfirmRefreshOpen] = useState(false);
+  const [snapshotRevision, setSnapshotRevision] = useState(0);
 
   const applyConfigSnapshot = useCallback((rawCfg: PublicAppConfig) => {
     const normalized = normalizeScraperConfig(rawCfg);
@@ -279,6 +281,7 @@ export function ScraperCenterPage({
     setCapturePercentsText(percents);
     setBaselinePercents(percents);
     setSecrets(EMPTY_SCRAPER_SECRETS);
+    setSnapshotRevision((rev) => rev + 1);
   }, []);
 
   const loadConfig = useCallback(async () => {
@@ -470,6 +473,7 @@ export function ScraperCenterPage({
             <ScrapeSection
               mode="sources"
               config={config}
+              resetKey={snapshotRevision}
               providerSecrets={secrets.providerSecrets}
               tpdbApiKeyInput={secrets.tpdbApiKey}
               translatorApiKeyInput={secrets.translatorApiKey}
@@ -505,6 +509,7 @@ export function ScraperCenterPage({
             <ScrapeSection
               mode="translate"
               config={config}
+              resetKey={snapshotRevision}
               providerSecrets={secrets.providerSecrets}
               tpdbApiKeyInput={secrets.tpdbApiKey}
               translatorApiKeyInput={secrets.translatorApiKey}

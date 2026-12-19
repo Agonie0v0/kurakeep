@@ -445,7 +445,7 @@ func (s offlineTaskSnapshot) matchesDoneTask(backend string, item inboxWorkItem)
 }
 
 func offlineTaskMatchesWorkItem(backend string, task storage.OfflineTask, item inboxWorkItem) bool {
-	isCD2 := strings.EqualFold(strings.TrimSpace(backend), config.BackendCD2)
+	isCD2 := isPathBasedBackend(backend)
 	entryID := normalizeSourceID(backend, item.entry.ID)
 	entryName := strings.TrimSpace(item.entry.Name)
 

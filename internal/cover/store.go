@@ -174,6 +174,36 @@ func (s *Service) Deliver(
 	return delivered, warnings
 }
 
+func uploadOrReplaceCloudFile(
+	ctx context.Context,
+	client storage.Client,
+	targetDirID, fileName string,
+	data []byte,
+	pacer *storage.Pacer,
+) (id string, created bool, warnings []string, err error) {
+	if rc, ok := client.(storage.FileReplaceClient); ok {
+		res, rerr := rc.ReplaceFile(ctx, targetDirID, fileName, data, storage.OverwriteOverwrite, pacer)
+		return res.ID, res.Action == storage.ReplaceActionCreated, res.Warnings, rerr
+	}
+	uploader, ok := client.(storage.FileUploadClient)
+	if !ok {
+		return "", false, nil, errors.New("当前存储客户端不支持文件上传")
+	}
+	id, err = uploader.UploadFile(ctx, targetDirID, fileName, data, pacer)
+	return id, err == nil, nil, err
+}
+
+func supportsCloudFileUpload(client storage.Client) bool {
+	if client == nil {
+		return false
+	}
+	if _, ok := client.(storage.FileReplaceClient); ok {
+		return true
+	}
+	_, ok := client.(storage.FileUploadClient)
+	return ok
+}
+
 // DeliverWithError writes poster/fanart according to cfg.Mode and surfaces fatal cloud stop/cancellation errors,
 // aborting any remaining cloud uploads immediately when *storage.StopRunError or context cancellation occurs.
 func (s *Service) DeliverWithError(
@@ -236,17 +266,21 @@ func (s *Service) DeliverWithError(
 		}
 		if targetDirID == "" {
 			warnings = append(warnings, "缺少云端目标目录 ID，跳过上传封面到网盘")
-		} else if uploader, ok := client.(storage.FileUploadClient); !ok || client == nil {
+		} else if !supportsCloudFileUpload(client) {
 			warnings = append(warnings, "当前存储客户端不支持文件上传")
 		} else {
-			if id, err := uploader.UploadFile(ctx, targetDirID, "poster.jpg", posterJPEG, pacer); err != nil {
+			if id, created, warns, err := uploadOrReplaceCloudFile(ctx, client, targetDirID, "poster.jpg", posterJPEG, pacer); err != nil {
+				warnings = append(warnings, warns...)
 				if isFatalCloudUploadErr(err) {
 					warnings = append(warnings, fmt.Sprintf("[中断] 云端上传已中止 (poster.jpg): %v", err))
 					return delivered, warnings, err
 				}
 				warnings = append(warnings, "上传云端 poster.jpg 失败: "+err.Error())
 			} else {
-				recordArtifact(ctx, "", id, posterJPEG)
+				warnings = append(warnings, warns...)
+				if created {
+					recordArtifact(ctx, "", id, posterJPEG)
+				}
 				delivered = append(delivered, "cloud:poster.jpg")
 			}
 			if len(fanartJPEG) > 0 {
@@ -255,14 +289,18 @@ func (s *Service) DeliverWithError(
 					warnings = append(warnings, fmt.Sprintf("[中断] 任务已取消或超时，已中止云端 fanart.jpg 上传: %v", fatalErr))
 					return delivered, warnings, fatalErr
 				}
-				if id, err := uploader.UploadFile(ctx, targetDirID, "fanart.jpg", fanartJPEG, pacer); err != nil {
+				if id, created, warns, err := uploadOrReplaceCloudFile(ctx, client, targetDirID, "fanart.jpg", fanartJPEG, pacer); err != nil {
+					warnings = append(warnings, warns...)
 					if isFatalCloudUploadErr(err) {
 						warnings = append(warnings, fmt.Sprintf("[中断] 云端上传已中止 (fanart.jpg): %v", err))
 						return delivered, warnings, err
 					}
 					warnings = append(warnings, "上传云端 fanart.jpg 失败: "+err.Error())
 				} else {
-					recordArtifact(ctx, "", id, fanartJPEG)
+					warnings = append(warnings, warns...)
+					if created {
+						recordArtifact(ctx, "", id, fanartJPEG)
+					}
 					delivered = append(delivered, "cloud:fanart.jpg")
 				}
 			}
@@ -338,17 +376,21 @@ func (s *Service) DeliverNFOWithError(
 		}
 		if targetDirID == "" {
 			warnings = append(warnings, "缺少云端目标目录 ID，跳过上传 movie.nfo 到网盘")
-		} else if uploader, ok := client.(storage.FileUploadClient); !ok || client == nil {
+		} else if !supportsCloudFileUpload(client) {
 			warnings = append(warnings, "当前存储客户端不支持文件上传")
 		} else {
-			if id, err := uploader.UploadFile(ctx, targetDirID, "movie.nfo", nfoXML, pacer); err != nil {
+			if id, created, warns, err := uploadOrReplaceCloudFile(ctx, client, targetDirID, "movie.nfo", nfoXML, pacer); err != nil {
+				warnings = append(warnings, warns...)
 				if isFatalCloudUploadErr(err) {
 					warnings = append(warnings, fmt.Sprintf("[中断] 云端上传已中止 (movie.nfo): %v", err))
 					return delivered, warnings, err
 				}
 				warnings = append(warnings, "上传云端 movie.nfo 失败: "+err.Error())
 			} else {
-				recordArtifact(ctx, "", id, nfoXML)
+				warnings = append(warnings, warns...)
+				if created {
+					recordArtifact(ctx, "", id, nfoXML)
+				}
 				delivered = append(delivered, "cloud:movie.nfo")
 			}
 		}

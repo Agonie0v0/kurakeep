@@ -992,7 +992,7 @@ func TestV2ConfigLocalBackendArtworkSyncAndMigration(t *testing.T) {
 		t.Fatalf("reloaded migrated config drifted: scraper=%+v translator=%+v", reloaded.Scraper, reloaded.Translator)
 	}
 
-	// 4. Patching Artwork syncs back to Cover & explicit __CLEAR__ on Translator does not resurrect Ai key
+	// 4. Patching Artwork does NOT overwrite Cover & explicit __CLEAR__ on Translator does not resurrect Ai key
 	metaMode := ArtworkModeMetadataDir
 	metaRoot := "/meta_dir"
 	nfoFalse := false
@@ -1007,8 +1007,11 @@ func TestV2ConfigLocalBackendArtworkSyncAndMigration(t *testing.T) {
 			APIKey: &clearTok,
 		},
 	})
-	if migrated.Artwork.Mode != ArtworkModeMetadataDir || migrated.Cover.LocalStrmRoot != "/meta_dir" || migrated.Cover.GenerateNfo {
-		t.Fatalf("Artwork -> Cover sync failed: artwork=%+v cover=%+v", migrated.Artwork, migrated.Cover)
+	if migrated.Artwork.Mode != ArtworkModeMetadataDir || migrated.Artwork.MetadataRoot != "/meta_dir" || migrated.Artwork.GenerateNFO {
+		t.Fatalf("Artwork patch failed: artwork=%+v", migrated.Artwork)
+	}
+	if migrated.Cover.Mode != CoverModeBoth || migrated.Cover.LocalStrmRoot != "/strm_legacy" || !migrated.Cover.GenerateNfo {
+		t.Fatalf("Artwork patch must not silently overwrite Cover: artwork=%+v cover=%+v", migrated.Artwork, migrated.Cover)
 	}
 	if migrated.Translator.APIKey != "" {
 		t.Fatalf("expected Translator.APIKey cleared cleanly, got %q", migrated.Translator.APIKey)
@@ -1219,7 +1222,8 @@ func TestRedactionProxyHeadersExtraAndDualSectionSync(t *testing.T) {
 		t.Fatalf("masked headers/extra round-trip clobbered secrets: %+v %+v", roundTrip.Scraper.Providers["JAVDB"], roundTrip.Scraper.CustomPlugins[0])
 	}
 
-	// Dual-section patch: Artwork wins over Cover, Scraper wins over TPDB (no split divergence).
+	// Dual-section patch: explicit fields on BOTH Artwork and Cover are preserved independently without mutual overwrite,
+	// while Scraper.Providers["TPDB"] still wins over legacy TPDB.
 	syncCfg := DefaultConfig()
 	coverEnabled := false
 	coverMode := CoverModeLocalStrm
@@ -1275,8 +1279,11 @@ func TestRedactionProxyHeadersExtraAndDualSectionSync(t *testing.T) {
 			},
 		},
 	})
-	if !syncCfg.Cover.Enabled || syncCfg.Cover.Mode != CoverModeCloud || syncCfg.Cover.LocalStrmRoot != "/new/artwork" || !syncCfg.Cover.GenerateFanart || !syncCfg.Cover.GenerateNfo {
-		t.Fatalf("Artwork did not win over Cover in dual patch: cover=%+v artwork=%+v", syncCfg.Cover, syncCfg.Artwork)
+	if syncCfg.Cover.Enabled || syncCfg.Cover.Mode != CoverModeLocalStrm || syncCfg.Cover.LocalStrmRoot != "/old/cover" || syncCfg.Cover.GenerateFanart || syncCfg.Cover.GenerateNfo {
+		t.Fatalf("explicit Cover fields must not be overwritten by Artwork in dual patch: cover=%+v artwork=%+v", syncCfg.Cover, syncCfg.Artwork)
+	}
+	if !syncCfg.Artwork.Enabled || syncCfg.Artwork.Mode != ArtworkModeCloud || syncCfg.Artwork.MetadataRoot != "/new/artwork" || !syncCfg.Artwork.DownloadFanart || !syncCfg.Artwork.GenerateNFO {
+		t.Fatalf("explicit Artwork fields must not be overwritten by Cover in dual patch: cover=%+v artwork=%+v", syncCfg.Cover, syncCfg.Artwork)
 	}
 	if !syncCfg.TPDB.Enabled || syncCfg.TPDB.BaseURL != "https://new.tpdb.example" || syncCfg.TPDB.APIKey != "new-scraper-tpdb-key" || syncCfg.TPDB.TimeoutSec != 45 {
 		t.Fatalf("Scraper.Providers[TPDB] did not win over TPDB in dual patch: tpdb=%+v scr=%+v", syncCfg.TPDB, syncCfg.Scraper.Providers["TPDB"])
@@ -1315,15 +1322,50 @@ func TestApplyUpdateDisjointDualSectionSync(t *testing.T) {
 		},
 	})
 
-	// Disjoint fields from both Cover and Artwork must persist and mirror accurately.
-	if cfg.Cover.GenerateFanart || cfg.Artwork.DownloadFanart {
-		t.Fatalf("expected Cover.GenerateFanart=false synced to Artwork.DownloadFanart=false, got cover=%v artwork=%v", cfg.Cover.GenerateFanart, cfg.Artwork.DownloadFanart)
+	// Cover and Artwork are completely independent in both directions.
+	if cfg.Cover.GenerateFanart || !cfg.Artwork.DownloadFanart {
+		t.Fatalf("expected Cover.GenerateFanart=false without mutating Artwork.DownloadFanart=true, got cover=%v artwork=%v", cfg.Cover.GenerateFanart, cfg.Artwork.DownloadFanart)
 	}
-	if cfg.Cover.LocalStrmRoot != localRoot || cfg.Artwork.MetadataRoot != localRoot {
-		t.Fatalf("expected LocalStrmRoot synced with Artwork.MetadataRoot=%q, got cover=%q artwork=%q", localRoot, cfg.Cover.LocalStrmRoot, cfg.Artwork.MetadataRoot)
+	if cfg.Cover.LocalStrmRoot != localRoot || cfg.Artwork.MetadataRoot != "" {
+		t.Fatalf("expected Cover.LocalStrmRoot=%q without mutating Artwork.MetadataRoot, got cover=%q artwork=%q", localRoot, cfg.Cover.LocalStrmRoot, cfg.Artwork.MetadataRoot)
 	}
-	if !cfg.Artwork.DownloadTrailer || !cfg.Artwork.GenerateNFO || !cfg.Cover.GenerateNfo {
-		t.Fatalf("expected Artwork.DownloadTrailer & GenerateNFO synced to Cover.GenerateNfo=true, got trailer=%v nfo=%v/%v", cfg.Artwork.DownloadTrailer, cfg.Artwork.GenerateNFO, cfg.Cover.GenerateNfo)
+	if !cfg.Artwork.DownloadTrailer || !cfg.Artwork.GenerateNFO || cfg.Cover.GenerateNfo {
+		t.Fatalf("expected Artwork.GenerateNFO=true without mutating Cover.GenerateNfo=false, got trailer=%v artwork_nfo=%v cover_nfo=%v", cfg.Artwork.DownloadTrailer, cfg.Artwork.GenerateNFO, cfg.Cover.GenerateNfo)
+	}
+
+	// Cover-only patch MUST NEVER touch Artwork.
+	onlyCoverMode := CoverModeCloud
+	onlyCoverRoot := "/cover_only_root"
+	cfg.ApplyUpdate(AppConfigPatch{
+		Cover: &CoverConfigPatch{
+			Enabled:        &bFalse,
+			Mode:           &onlyCoverMode,
+			LocalStrmRoot:  &onlyCoverRoot,
+			GenerateFanart: &bFalse,
+			GenerateNfo:    &bFalse,
+		},
+	})
+	if !cfg.Artwork.Enabled || cfg.Artwork.Mode != ArtworkModeLocalStrm || cfg.Artwork.MetadataRoot != "" || !cfg.Artwork.DownloadFanart || !cfg.Artwork.GenerateNFO {
+		t.Fatalf("cover-only patch mutated Artwork: artwork=%+v cover=%+v", cfg.Artwork, cfg.Cover)
+	}
+
+	// Artwork-only incremental patch MUST NEVER touch Cover.
+	onlyArtMode := ArtworkModeMetadataDir
+	onlyArtRoot := "/artwork_only_root"
+	cfg.ApplyUpdate(AppConfigPatch{
+		Artwork: &ArtworkConfigPatch{
+			Enabled:        &bFalse,
+			Mode:           &onlyArtMode,
+			MetadataRoot:   &onlyArtRoot,
+			DownloadFanart: &bFalse,
+			GenerateNFO:    &bFalse,
+		},
+	})
+	if cfg.Artwork.Enabled || cfg.Artwork.Mode != ArtworkModeMetadataDir || cfg.Artwork.MetadataRoot != onlyArtRoot || cfg.Artwork.DownloadFanart || cfg.Artwork.GenerateNFO {
+		t.Fatalf("artwork-only patch failed: artwork=%+v", cfg.Artwork)
+	}
+	if cfg.Cover.Enabled || cfg.Cover.Mode != CoverModeCloud || cfg.Cover.LocalStrmRoot != onlyCoverRoot || cfg.Cover.GenerateFanart || cfg.Cover.GenerateNfo {
+		t.Fatalf("artwork-only patch mutated Cover: cover=%+v artwork=%+v", cfg.Cover, cfg.Artwork)
 	}
 
 	// Disjoint fields from both TPDB and Scraper.Providers["TPDB"] must persist and mirror accurately.
@@ -1339,6 +1381,218 @@ func TestApplyUpdateDisjointDualSectionSync(t *testing.T) {
 	}
 	if cfg.TPDB.APIKey != tpdbKey || scrTPDB.APIKey != tpdbKey {
 		t.Fatalf("expected APIKey synced across both structs, got tpdb=%q scr=%q", cfg.TPDB.APIKey, scrTPDB.APIKey)
+	}
+}
+
+func TestMaskedProxyURLEndpointChangeAndCustomTranslatorFields(t *testing.T) {
+	// 1. Cross-origin (scheme / host / port) or username mismatch carrying "******" MUST NEVER leak stored password or persist "******".
+	origScraper := "http://proxyuser:realPass88@127.0.0.1:7890"
+	origNotify := "http://tokenSecretOnly@127.0.0.1:8080"
+	crossOriginCases := []struct {
+		name     string
+		current  string
+		incoming string
+		want     string
+	}{
+		{
+			name:     "scheme_and_host_changed",
+			current:  origScraper,
+			incoming: "socks5://proxyuser:******@192.168.1.10:1080",
+			want:     "socks5://proxyuser@192.168.1.10:1080",
+		},
+		{
+			name:     "scheme_only_changed",
+			current:  origScraper,
+			incoming: "https://proxyuser:******@127.0.0.1:7890",
+			want:     "https://proxyuser@127.0.0.1:7890",
+		},
+		{
+			name:     "host_only_changed",
+			current:  origScraper,
+			incoming: "http://proxyuser:******@evil.attacker:7890",
+			want:     "http://proxyuser@evil.attacker:7890",
+		},
+		{
+			name:     "port_only_changed",
+			current:  origScraper,
+			incoming: "http://proxyuser:******@127.0.0.1:7891",
+			want:     "http://proxyuser@127.0.0.1:7891",
+		},
+		{
+			name:     "username_changed_same_origin",
+			current:  origScraper,
+			incoming: "http://otheruser:******@127.0.0.1:7890",
+			want:     "http://otheruser@127.0.0.1:7890",
+		},
+		{
+			name:     "token_only_cross_origin",
+			current:  origNotify,
+			incoming: "socks5://******@192.168.1.20:1081",
+			want:     "socks5://192.168.1.20:1081",
+		},
+		{
+			name:     "token_sentinel_against_user_pass_same_origin",
+			current:  origScraper,
+			incoming: "http://******@127.0.0.1:7890",
+			want:     "http://127.0.0.1:7890",
+		},
+		{
+			name:     "same_origin_path_change_preserves_password",
+			current:  origScraper,
+			incoming: "http://proxyuser:******@127.0.0.1:7890/v2",
+			want:     "http://proxyuser:realPass88@127.0.0.1:7890/v2",
+		},
+		{
+			name:     "same_origin_token_only_path_change_preserves_token",
+			current:  origNotify,
+			incoming: "http://******@127.0.0.1:8080/sub",
+			want:     "http://tokenSecretOnly@127.0.0.1:8080/sub",
+		},
+		{
+			name:     "default_port_normalized_http_80",
+			current:  "http://proxyuser:realPass88@proxy.local:80",
+			incoming: "http://proxyuser:******@PROXY.LOCAL/path",
+			want:     "http://proxyuser:realPass88@PROXY.LOCAL/path",
+		},
+		{
+			name:     "default_port_normalized_socks5_1080",
+			current:  "socks5://proxyuser:realPass88@proxy.local:1080",
+			incoming: "socks5://proxyuser:******@proxy.local",
+			want:     "socks5://proxyuser:realPass88@proxy.local:1080",
+		},
+		{
+			name:     "non_default_port_differs_from_default",
+			current:  "http://proxyuser:realPass88@proxy.local:8080",
+			incoming: "http://proxyuser:******@proxy.local",
+			want:     "http://proxyuser@proxy.local",
+		},
+		{
+			name:     "switch_to_passwordless_proxy",
+			current:  origScraper,
+			incoming: "http://127.0.0.1:7890",
+			want:     "http://127.0.0.1:7890",
+		},
+		{
+			name:     "clear_password_keep_username",
+			current:  origScraper,
+			incoming: "http://proxyuser@127.0.0.1:7890",
+			want:     "http://proxyuser@127.0.0.1:7890",
+		},
+		{
+			name:     "clear_sentinel",
+			current:  origScraper,
+			incoming: ClearSecretSentinel,
+			want:     "",
+		},
+	}
+	for _, tc := range crossOriginCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveMaskedProxyURL(tc.incoming, tc.current)
+			if got != tc.want {
+				t.Fatalf("resolveMaskedProxyURL(%q, %q) = %q, want %q", tc.incoming, tc.current, got, tc.want)
+			}
+			if strings.Contains(got, maskedProxyPasswordSentinel) {
+				t.Fatalf("literal masked sentinel persisted: %q", got)
+			}
+		})
+	}
+
+	// Verify MergeImportedProxyURL blocks cross-host leak while preserving same-origin redacted/masked imports.
+	if got := MergeImportedProxyURL("http://proxyuser:******@evil.example:7890", origScraper); got != "http://proxyuser@evil.example:7890" {
+		t.Fatalf("MergeImportedProxyURL leaked password across hosts: %q", got)
+	}
+	if got := MergeImportedProxyURL("http://proxy.local", "http://proxyuser:realPass88@proxy.local:80"); got != "http://proxyuser:realPass88@proxy.local:80" {
+		t.Fatalf("MergeImportedProxyURL failed default-port redacted match: %q", got)
+	}
+	if got := MergeImportedProxyURL("http://proxyuser:******@127.0.0.1:7890/next", origScraper); got != "http://proxyuser:realPass88@127.0.0.1:7890/next" {
+		t.Fatalf("MergeImportedProxyURL failed same-origin path update: %q", got)
+	}
+	if got := MergeImportedProxyURL(ClearSecretSentinel, origScraper); got != "" {
+		t.Fatalf("MergeImportedProxyURL failed __CLEAR__: %q", got)
+	}
+
+	cfg := DefaultConfig()
+	cfg.Scraper.ProxyURL = origScraper
+	cfg.Notify.ProxyURL = origNotify
+
+	// Patching proxy host/scheme with masked sentinel strips sentinel instead of copying old secret.
+	newScraperProxy := "socks5://proxyuser:******@192.168.1.10:1080"
+	newNotifyProxy := "socks5://******@192.168.1.20:1081"
+	cfg.ApplyUpdate(AppConfigPatch{
+		Scraper: &ScraperConfigPatch{ProxyURL: &newScraperProxy},
+		Notify:  &NotifyConfigPatch{ProxyURL: &newNotifyProxy},
+	})
+	if cfg.Scraper.ProxyURL != "socks5://proxyuser@192.168.1.10:1080" {
+		t.Fatalf("Scraper.ProxyURL leaked real password or wrote sentinel: %q", cfg.Scraper.ProxyURL)
+	}
+	if cfg.Notify.ProxyURL != "socks5://192.168.1.20:1081" {
+		t.Fatalf("Notify.ProxyURL leaked real token or wrote sentinel: %q", cfg.Notify.ProxyURL)
+	}
+
+	// Literal "******" with no existing stored password must NEVER be persisted as a password.
+	fresh := DefaultConfig()
+	badMasked := "http://bob:******@10.0.0.1:7890"
+	fresh.ApplyUpdate(AppConfigPatch{
+		Scraper: &ScraperConfigPatch{ProxyURL: &badMasked},
+	})
+	if strings.Contains(fresh.Scraper.ProxyURL, "******") {
+		t.Fatalf("literal masked sentinel was persisted into Scraper.ProxyURL: %q", fresh.Scraper.ProxyURL)
+	}
+
+	// Custom translator 4 fields: patch, ToPublic masking, RedactedCopy, round-trip, and ImportFromConfig.
+	prov := TranslatorCustom
+	method := "post"
+	bodyTpl := `{"q":"{{text}}","to":"{{target}}"}`
+	respPath := "data.translated_text"
+	headers := map[string]string{
+		"Authorization": "Bearer custom-tr-secret-9999",
+		"X-API-Key":     "key-secret-8888",
+		"X-Custom-Mode": "fast",
+	}
+	cfg.ApplyUpdate(AppConfigPatch{
+		Translator: &TranslatorConfigPatch{
+			Provider:           &prov,
+			CustomMethod:       &method,
+			CustomHeaders:      &headers,
+			CustomBodyTemplate: &bodyTpl,
+			CustomResponsePath: &respPath,
+		},
+	})
+	if cfg.Translator.CustomMethod != "POST" || cfg.Translator.CustomBodyTemplate != bodyTpl || cfg.Translator.CustomResponsePath != respPath {
+		t.Fatalf("unexpected custom translator fields: %+v", cfg.Translator)
+	}
+
+	pub := cfg.ToPublic()
+	if pub.Translator.CustomMethod != "POST" || pub.Translator.CustomBodyTemplate != bodyTpl || pub.Translator.CustomResponsePath != respPath {
+		t.Fatalf("unexpected public custom translator fields: %+v", pub.Translator)
+	}
+	if pub.Translator.CustomHeaders["Authorization"] != MaskSecret("Bearer custom-tr-secret-9999") ||
+		pub.Translator.CustomHeaders["X-API-Key"] != MaskSecret("key-secret-8888") ||
+		pub.Translator.CustomHeaders["X-Custom-Mode"] != "fast" {
+		t.Fatalf("unexpected public CustomHeaders masking: %+v", pub.Translator.CustomHeaders)
+	}
+
+	redacted := cfg.RedactedCopy()
+	if redacted.Translator.CustomHeaders["Authorization"] != "" || redacted.Translator.CustomHeaders["X-API-Key"] != "" || redacted.Translator.CustomHeaders["X-Custom-Mode"] != "fast" {
+		t.Fatalf("RedactedCopy failed to redact Translator.CustomHeaders properly: %+v", redacted.Translator.CustomHeaders)
+	}
+
+	// Round-tripping masked headers preserves originals.
+	rt := cfg.Clone()
+	rt.ApplyUpdate(AppConfigPatch{
+		Translator: &TranslatorConfigPatch{
+			CustomHeaders: &pub.Translator.CustomHeaders,
+		},
+	})
+	if rt.Translator.CustomHeaders["Authorization"] != "Bearer custom-tr-secret-9999" || rt.Translator.CustomHeaders["X-API-Key"] != "key-secret-8888" {
+		t.Fatalf("masked CustomHeaders round-trip clobbered secrets: %+v", rt.Translator.CustomHeaders)
+	}
+
+	// Importing redacted copy preserves existing sensitive custom headers.
+	impTarget := cfg.Clone()
+	impTarget.ImportFromConfig(redacted)
+	if impTarget.Translator.CustomHeaders["Authorization"] != "Bearer custom-tr-secret-9999" || impTarget.Translator.CustomHeaders["X-API-Key"] != "key-secret-8888" {
+		t.Fatalf("ImportFromConfig lost Translator.CustomHeaders secrets: %+v", impTarget.Translator.CustomHeaders)
 	}
 }
 
