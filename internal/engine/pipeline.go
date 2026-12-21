@@ -8,6 +8,7 @@ import (
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -229,6 +230,7 @@ func buildResourcePlan(
 		return qualifyingVideos[i].Name < qualifyingVideos[j].Name
 	})
 
+	effectiveRelDirs := effectiveFileRelDirs(entry, files, opts.FileRelDirs)
 	plan := &resourcePlan{
 		SourceParentID: opts.SourceParentID,
 	}
@@ -237,7 +239,7 @@ func buildResourcePlan(
 		if opts.Article != nil {
 			return plan, nil
 		}
-		clf := ClassifyEntry(ctx, entry.Name, files, routeHint, opts.OverrideType, cfg, advisor, false)
+		clf := ClassifyEntryWithRelDirs(ctx, entry.Name, files, effectiveRelDirs, routeHint, opts.OverrideType, cfg, advisor, false)
 		plan.Parsed = clf.ParsedJAV
 		plan.Number = clf.ParsedJAV.Number
 		plan.Suffix = jav.BuildSuffix(clf.ParsedJAV, cfg.Jav)
@@ -266,7 +268,7 @@ func buildResourcePlan(
 		// Article requires independent evidence for routing and number lookup.
 		opts.AllowAI = false
 	} else {
-		clf = ClassifyEntry(ctx, entry.Name, qualifyingVideos, routeHint, opts.OverrideType, cfg, advisor, opts.AllowAI)
+		clf = ClassifyEntryWithRelDirs(ctx, entry.Name, qualifyingVideos, effectiveRelDirs, routeHint, opts.OverrideType, cfg, advisor, opts.AllowAI)
 	}
 	if clf.AiUsed {
 		plan.AiUsed = true
@@ -1326,6 +1328,11 @@ func planCleanVideoTargetNames(
 		}
 	}
 
+	cleanOpts := cleaner.CleanOptions{
+		NormalizeSimplified: cfg.Words.NormalizeSimplified,
+		Aliases:             aliases,
+	}
+
 	useSerial := make([]bool, n)
 	serialCount := 0
 	for i, v := range ordered {
@@ -1349,6 +1356,8 @@ func planCleanVideoTargetNames(
 				}
 			}
 		case !cleaner.HasMeaningfulKeyword(v.name, cfg.Words, cfg.Words.NormalizeSimplified):
+			serial = true
+		case isFolderSeriesEpisode(v.name, normFolder, normFullFolder, cfg.Words, cleanOpts):
 			serial = true
 		default:
 			vidKeyword := sanitizeCNTitle(
@@ -1438,12 +1447,14 @@ type cleanTreePlanOptions struct {
 }
 
 type cleanDirNode struct {
-	rawName   string
-	cleanName string
-	videos    []cleanTreeVideoInput
-	subtitles []cleanTreeSubInput
-	children  []*cleanDirNode
-	childByLo map[string]*cleanDirNode
+	rawName      string
+	cleanName    string
+	rawWeak      bool
+	inferredName bool
+	videos       []cleanTreeVideoInput
+	subtitles    []cleanTreeSubInput
+	children     []*cleanDirNode
+	childByLo    map[string]*cleanDirNode
 }
 
 func (n *cleanDirNode) getOrCreateChild(seg string) *cleanDirNode {
@@ -1499,13 +1510,729 @@ func resolveFileRelDir(entry storage.Entry, f storage.Entry, fileRelDirs map[str
 	return ""
 }
 
+func effectiveFileRelDirs(entry storage.Entry, files []storage.Entry, explicit map[string]string) map[string]string {
+	if len(explicit) > 0 {
+		out := explicit
+		copied := false
+		for _, f := range files {
+			if f.IsDir {
+				continue
+			}
+			if _, ok := out[f.ID]; ok {
+				continue
+			}
+			if rel := resolveFileRelDir(entry, f, nil); rel != "" {
+				if !copied {
+					out = make(map[string]string, len(explicit)+len(files))
+					for k, v := range explicit {
+						out[k] = v
+					}
+					copied = true
+				}
+				out[f.ID] = rel
+			}
+		}
+		return out
+	}
+	if !entry.IsDir {
+		return nil
+	}
+	var inferred map[string]string
+	for _, f := range files {
+		if f.IsDir {
+			continue
+		}
+		if rel := resolveFileRelDir(entry, f, nil); rel != "" {
+			if inferred == nil {
+				inferred = make(map[string]string, len(files))
+			}
+			inferred[f.ID] = rel
+		}
+	}
+	return inferred
+}
+
+var weakCNSubdirNames = map[string]struct{}{
+	"新建文件夹": {}, "新建文件夾": {}, "new folder": {}, "newfolder": {},
+	"下载": {}, "download": {}, "downloads": {},
+	"未命名": {}, "未命名合集": {}, "untitled": {},
+	"资源": {}, "视频": {}, "影片": {}, "合集": {}, "视频合集": {}, "影片合集": {}, "资源合集": {},
+	"video": {}, "videos": {}, "clip": {}, "clips": {}, "movie": {}, "movies": {},
+	"file": {}, "files": {}, "folder": {}, "folders": {}, "media": {},
+	"misc": {}, "other": {}, "others": {}, "temp": {}, "tmp": {},
+	"其他": {}, "其它": {},
+}
+
+var genericSeriesStopwords = map[string]struct{}{
+	"合集": {}, "合辑": {}, "特辑": {}, "特典": {}, "花絮": {}, "短片": {}, "视频": {},
+	"私信": {}, "新作": {}, "正片": {}, "未命名合集": {}, "未命名": {}, "精选": {},
+	"番外": {}, "预告": {}, "预览": {}, "片段": {}, "剪辑": {}, "直播": {}, "录屏": {},
+	"回放": {}, "资源": {}, "影片": {}, "全集": {}, "下载": {},
+	"video": {}, "videos": {}, "clip": {}, "clips": {}, "bonus": {},
+	"extra": {}, "extras": {}, "special": {}, "misc": {}, "other": {},
+}
+
+var (
+	weakGenericTrailingNumRe = regexp.MustCompile(`(?i)^(?:新建文件夹|new\s*folder|untitled|folder|video|videos|clips?)\s*(?:\(\d+\)|\d+)$`)
+	seriesTailRe             = regexp.MustCompile(`(?i)^(?:\d{1,3}|(?:p|ep|part|cd|disc|no|vol|v)\s*\d{1,3}|第\s*\d{1,3}\s*(?:集|部|段|期|节|话|辑|篇|p)|(?:上集|中集|下集|上部|中部|下部|上篇|中篇|下篇|上辑|中辑|下辑|前篇|后篇|前集|后集|续集|续篇|番外篇|完结篇|终章|番外|续|终|完结|上|中|下)(?:\s*\d{1,3})?|[a-z])$`)
+	attachedSeriesMarkerRe   = regexp.MustCompile(`(?i)^(?:\d{1,3}|(?:part|ep|cd|disc|vol)\s*\d{1,3}|第\s*\d{1,3}\s*(?:集|部|段|期|节|话|辑|篇|p)|(?:上集|中集|下集|上部|中部|下部|上篇|中篇|下篇|上辑|中辑|下辑|前篇|后篇|前集|后集|续集|续篇|番外篇|完结篇|终章|番外)(?:\d{1,3})?)$`)
+	epTrailParenNumRe        = regexp.MustCompile(`(?i)[\(\[（【]\s*(?:(?:p|ep|part|cd|disc|no|vol|v)\s*)?(\d{1,3})\s*[\)\]）】]\s*$`)
+	epTrailCJKSetRe          = regexp.MustCompile(`(?i)第\s*(\d{1,3})\s*(?:集|部|段|期|节|话|辑|篇|p)\s*$`)
+	epTrailSepNumRe          = regexp.MustCompile(`(?i)[\s._\-—–]+(?:(?:p|ep|part|cd|disc|no|vol|v)\s*)?(\d{1,3})\s*$`)
+	epTrailBracketAdjNumRe   = regexp.MustCompile(`[》】」』）\)\]]\s*(\d{1,3})\s*$`)
+	epTrailSequelWordRe      = regexp.MustCompile(`(?:[\s._\-—–\(\[（【《]+)(续集|续篇|续|番外篇|番外|完结篇|完结|终章|终)[\)\]）】》]*\s*$`)
+	epTrailLetterRe          = regexp.MustCompile(`[\s._\-—–]+([A-Za-z])\s*$`)
+	epTrailTechBracketRe     = regexp.MustCompile(`(?i)(?:\s*[\(\[（【]\s*(?:ai[^\)\]）】]*|(?:\d{3,4}[pi]|4k|8k|2k|60fps|120fps|hevc|x265|x264|hdr\d*|10bit|高清|超清|无水印|修复版?)(?:[\s._\-]*(?:\d{3,4}[pi]|4k|8k|2k|60fps|120fps|hevc|x265|x264|hdr\d*|10bit|高清|超清|无水印|修复版?))*)\s*[\)\]）】])+\s*$`)
+)
+
+func isWeakCNSubdirName(rawName string, words config.WordsConfig, normSimp bool) bool {
+	trimmed := strings.TrimSpace(rawName)
+	if trimmed == "" || cleaner.IsGenericDirName(trimmed) {
+		return true
+	}
+	normRaw := norm.NFKC.String(trimmed)
+	if normSimp {
+		normRaw = cleaner.ToSimplified(normRaw)
+	}
+	normLower := strings.ToLower(strings.TrimSpace(normRaw))
+	if _, ok := weakCNSubdirNames[normLower]; ok || weakGenericTrailingNumRe.MatchString(normLower) {
+		return true
+	}
+	if !cleaner.HasMeaningfulKeyword(trimmed, words, normSimp) {
+		return true
+	}
+	cleaned := sanitizeCNTitle(cleanCNTitleWithAliases(trimmed, 80, words, nil, false, nil), 80)
+	if cleaned == "" || cleaner.IsGenericDirName(cleaned) {
+		return true
+	}
+	cleanedLower := strings.ToLower(strings.TrimSpace(cleaned))
+	if _, ok := weakCNSubdirNames[cleanedLower]; ok || weakGenericTrailingNumRe.MatchString(cleanedLower) {
+		return true
+	}
+	return false
+}
+
+func collectNodeVideosForInference(n *cleanDirNode) []cleanTreeVideoInput {
+	if len(n.videos) > 0 {
+		return n.videos
+	}
+	var out []cleanTreeVideoInput
+	var collect func(cur *cleanDirNode)
+	collect = func(cur *cleanDirNode) {
+		out = append(out, cur.videos...)
+		for _, ch := range cur.children {
+			collect(ch)
+		}
+	}
+	collect(n)
+	return out
+}
+
+func inferWeakSubdirTitle(
+	ch *cleanDirNode,
+	normParent string,
+	normFullParent string,
+	maxLen int,
+	words config.WordsConfig,
+	cleanOpts cleaner.CleanOptions,
+) string {
+	vids := collectNodeVideosForInference(ch)
+	if len(vids) == 0 {
+		return ""
+	}
+	counts := make(map[string]int, len(vids))
+	display := make(map[string]string, len(vids))
+	totalTitled := 0
+	for _, v := range vids {
+		gKey, gTitle, _ := cleaner.ExtractGroupKeyword(v.entry.Name, words, cleanOpts)
+		if gKey == "" {
+			continue
+		}
+		if (normParent != "" && gKey == normParent) || (normFullParent != "" && gKey == normFullParent) {
+			continue
+		}
+		counts[gKey]++
+		totalTitled++
+		if _, exists := display[gKey]; !exists && gTitle != "" {
+			display[gKey] = gTitle
+		}
+	}
+	if totalTitled == 0 || len(counts) == 0 {
+		return ""
+	}
+	topKey := ""
+	topCount := 0
+	for k, c := range counts {
+		if c > topCount || (c == topCount && (topKey == "" || naturalNameLess(display[k], display[topKey]))) {
+			topKey = k
+			topCount = c
+		}
+	}
+	if topCount >= 1 && (len(counts) == 1 || topCount*10 >= totalTitled*7) {
+		return sanitizeCNTitle(display[topKey], maxLen)
+	}
+	return ""
+}
+
+func isSpecificSeriesKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	cjk := 0
+	asciiAlnum := 0
+	allDigits := true
+	for _, r := range key {
+		if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) {
+			cjk++
+			allDigits = false
+		} else if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			asciiAlnum++
+			allDigits = false
+		} else if r >= '0' && r <= '9' {
+			asciiAlnum++
+		}
+	}
+	if allDigits {
+		return false
+	}
+	return cjk >= 2 || asciiAlnum >= 4
+}
+
+func isGenericSeriesStopword(key string) bool {
+	_, ok := genericSeriesStopwords[strings.ToLower(strings.TrimSpace(key))]
+	return ok
+}
+
+func splitTitleSegments(s string) []string {
+	s = norm.NFKC.String(s)
+	return strings.FieldsFunc(s, func(r rune) bool {
+		if unicode.IsSpace(r) {
+			return true
+		}
+		switch r {
+		case '《', '》', '【', '】', '「', '」', '『', '』', '(', ')', '（', '）', '[', ']', '{', '}', '_', '-', '—', '–', '·', '•', '|', '/', '\\', ':', '：':
+			return true
+		}
+		return false
+	})
+}
+
+func isSeriesOrderTail(tail []string) bool {
+	if len(tail) == 0 {
+		return true
+	}
+	joined := strings.TrimSpace(strings.Join(tail, " "))
+	if seriesTailRe.MatchString(joined) {
+		return true
+	}
+	if len(tail) <= 2 {
+		allMatch := true
+		for _, seg := range tail {
+			if !seriesTailRe.MatchString(strings.TrimSpace(seg)) {
+				allMatch = false
+				break
+			}
+		}
+		if allMatch {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesSeriesTitleSegments(gTitle, targetKey string) bool {
+	if gTitle == "" || targetKey == "" {
+		return false
+	}
+	segs := splitTitleSegments(gTitle)
+	if len(segs) == 0 {
+		return false
+	}
+	maxStart := 0
+	if len(segs) >= 2 {
+		maxStart = 1
+	}
+	for startIdx := 0; startIdx <= maxStart; startIdx++ {
+		// 1. Multi-segment exact prefix match followed by empty or series-order tail.
+		combined := ""
+		for endIdx := startIdx; endIdx < len(segs); endIdx++ {
+			combined += normalizeCompactFold(segs[endIdx])
+			if combined == targetKey {
+				if isSeriesOrderTail(segs[endIdx+1:]) {
+					return true
+				}
+				break
+			}
+			if len(combined) >= len(targetKey) {
+				break
+			}
+		}
+		// 2. Attached marker within the segment itself (e.g. "老师3" or "睡衣特辑03").
+		normSeg := normalizeCompactFold(segs[startIdx])
+		if strings.HasPrefix(normSeg, targetKey) && len(normSeg) > len(targetKey) {
+			rest := strings.TrimPrefix(normSeg, targetKey)
+			if attachedSeriesMarkerRe.MatchString(rest) && isSeriesOrderTail(segs[startIdx+1:]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isFolderSeriesEpisode(
+	videoName string,
+	normFolder string,
+	normFullFolder string,
+	words config.WordsConfig,
+	cleanOpts cleaner.CleanOptions,
+) bool {
+	if normFolder == "" && normFullFolder == "" {
+		return false
+	}
+	gKey, gTitle, _ := cleaner.ExtractGroupKeyword(videoName, words, cleanOpts)
+	if gKey == "" {
+		return false
+	}
+	for _, targetKey := range []string{normFolder, normFullFolder} {
+		if targetKey == "" {
+			continue
+		}
+		if gKey == targetKey {
+			return true
+		}
+		if isSpecificSeriesKey(targetKey) && !isGenericSeriesStopword(targetKey) && matchesSeriesTitleSegments(gTitle, targetKey) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractSeriesEpisodeOrder(
+	videoName string,
+	serial cleaner.SerialInfo,
+	normFolder string,
+	words config.WordsConfig,
+) (rankGroup int, order int, ok bool) {
+	if serial.IsSerial {
+		if !serial.CustomLabel {
+			return 1, serial.Order, true
+		}
+		return 2, serial.Order, true
+	}
+	ext := filepathExtLower(videoName)
+	stem := strings.TrimSuffix(strings.TrimSpace(videoName), ext)
+	if stem == "" {
+		return 0, 0, false
+	}
+	cleaned := norm.NFKC.String(stem)
+	if words.NormalizeSimplified {
+		cleaned = cleaner.ToSimplified(cleaned)
+	}
+	// Strip trailing tech-only parentheses like "(AI增强4K)" so trailing numbers/parts remain visible.
+	cleaned = strings.TrimSpace(epTrailTechBracketRe.ReplaceAllString(cleaned, ""))
+	for _, re := range []*regexp.Regexp{epTrailParenNumRe, epTrailCJKSetRe, epTrailSepNumRe, epTrailBracketAdjNumRe} {
+		if m := re.FindStringSubmatch(cleaned); len(m) == 2 {
+			if n, err := strconv.Atoi(m[1]); err == nil && n >= 0 && n <= 999 {
+				return 1, n, true
+			}
+		}
+	}
+	if normFolder != "" {
+		normStem := normalizeCompactFold(cleaned)
+		if strings.HasPrefix(normStem, normFolder) && len(normStem) > len(normFolder) {
+			rest := strings.TrimPrefix(normStem, normFolder)
+			if n, err := strconv.Atoi(rest); err == nil && n >= 0 && n <= 999 {
+				return 1, n, true
+			}
+		}
+	}
+	if _, ord, matched := parseCJKPartSuffix(cleaned); matched {
+		return 2, ord, true
+	}
+	if m := epTrailSequelWordRe.FindStringSubmatch(cleaned); len(m) == 2 {
+		switch m[1] {
+		case "续", "续集", "续篇":
+			return 2, 4, true
+		case "番外", "番外篇":
+			return 2, 5, true
+		case "终", "终章", "完结", "完结篇":
+			return 2, 6, true
+		}
+	}
+	if m := epTrailLetterRe.FindStringSubmatch(cleaned); len(m) == 2 {
+		upper := strings.ToUpper(m[1])
+		return 2, 10 + int(upper[0]-'A') + 1, true
+	}
+	return 0, 0, false
+}
+
+func extractParentAndCreatorPrefixes(
+	node *cleanDirNode,
+	normNode string,
+	normFullNode string,
+	maxLen int,
+	words config.WordsConfig,
+	aliases []cleaner.TitleAlias,
+) map[string]struct{} {
+	prefixes := make(map[string]struct{}, 8)
+	addPrefix := func(raw string) {
+		k := normalizeCompactFold(raw)
+		if k != "" {
+			prefixes[k] = struct{}{}
+		}
+	}
+	addPrefix(normNode)
+	addPrefix(normFullNode)
+	for _, src := range []string{
+		node.cleanName,
+		sanitizeCNTitle(cleanCNTitleWithAliases(node.rawName, maxLen+24, words, aliases, false, nil), maxLen+24),
+	} {
+		for _, tok := range splitTitleSegments(src) {
+			k := normalizeCompactFold(tok)
+			if isSpecificSeriesKey(k) || len([]rune(k)) >= 2 {
+				prefixes[k] = struct{}{}
+			}
+		}
+		// Strip common collection suffixes like "娜娜合集" -> "娜娜".
+		normSrc := normalizeCompactFold(src)
+		for _, suf := range []string{"作品集", "合集", "合辑", "全集", "精选"} {
+			if strings.HasSuffix(normSrc, suf) && len(normSrc) > len(suf) {
+				base := strings.TrimSuffix(normSrc, suf)
+				if isSpecificSeriesKey(base) {
+					prefixes[base] = struct{}{}
+				}
+			}
+		}
+	}
+
+	// Detect shared leading creator token when >= 3 children and >= 50% share the same leading token.
+	if len(node.children) >= 3 {
+		leadCounts := make(map[string]int, len(node.children))
+		for _, ch := range node.children {
+			segs := splitTitleSegments(ch.cleanName)
+			if len(segs) < 2 {
+				continue
+			}
+			lead := normalizeCompactFold(segs[0])
+			if lead != "" {
+				leadCounts[lead]++
+			}
+		}
+		for lead, cnt := range leadCounts {
+			if cnt*2 >= len(node.children) {
+				prefixes[lead] = struct{}{}
+			}
+		}
+	}
+	return prefixes
+}
+
+func stripLeadingPrefixKey(title string, prefixes map[string]struct{}) string {
+	if title == "" || len(prefixes) == 0 {
+		return ""
+	}
+	segs := splitTitleSegments(title)
+	if len(segs) >= 2 {
+		lead := normalizeCompactFold(segs[0])
+		if _, ok := prefixes[lead]; ok {
+			rest := normalizeCompactFold(strings.Join(segs[1:], ""))
+			if rest != "" {
+				return rest
+			}
+		}
+	}
+	normTitle := normalizeCompactFold(title)
+	bestPrefix := ""
+	for p := range prefixes {
+		if len([]rune(p)) < 2 || len(p) >= len(normTitle) {
+			continue
+		}
+		if strings.HasPrefix(normTitle, p) && len(p) > len(bestPrefix) {
+			bestPrefix = p
+		}
+	}
+	if bestPrefix != "" {
+		return strings.TrimPrefix(normTitle, bestPrefix)
+	}
+	return ""
+}
+
+func dominantDirectVideoGroupKey(
+	videos []cleanTreeVideoInput,
+	exclude map[string]struct{},
+	words config.WordsConfig,
+	cleanOpts cleaner.CleanOptions,
+) string {
+	if len(videos) == 0 {
+		return ""
+	}
+	counts := make(map[string]int, len(videos))
+	totalTitled := 0
+	for _, v := range videos {
+		gKey, _, _ := cleaner.ExtractGroupKeyword(v.entry.Name, words, cleanOpts)
+		if gKey == "" {
+			continue
+		}
+		totalTitled++
+		if _, excluded := exclude[gKey]; excluded {
+			continue
+		}
+		counts[gKey]++
+	}
+	if totalTitled == 0 || len(counts) == 0 {
+		return ""
+	}
+	topKey := ""
+	topCount := 0
+	for k, c := range counts {
+		if c > topCount || (c == topCount && (topKey == "" || k < topKey)) {
+			topKey = k
+			topCount = c
+		}
+	}
+	if topCount >= 1 && topCount*10 >= totalTitled*7 && isSpecificSeriesKey(topKey) {
+		return topKey
+	}
+	return ""
+}
+
+func mergeRootVideosIntoMatchingChildren(
+	node *cleanDirNode,
+	normNode string,
+	normFullNode string,
+	maxLen int,
+	opts cleanTreePlanOptions,
+	cleanOpts cleaner.CleanOptions,
+) {
+	if !opts.allowSubDirs || len(node.children) == 0 || len(node.videos) == 0 {
+		return
+	}
+
+	parentPrefixes := extractParentAndCreatorPrefixes(node, normNode, normFullNode, maxLen, opts.cfg.Words, opts.aliases)
+
+	type childSeriesKeys struct {
+		child      *cleanDirNode
+		exactKeys  map[string]struct{}
+		partialKey map[string]struct{}
+	}
+	childEntries := make([]childSeriesKeys, 0, len(node.children))
+	for _, ch := range node.children {
+		exact := make(map[string]struct{}, 4)
+		partial := make(map[string]struct{}, 4)
+		addKey := func(k string) {
+			if k == "" || !isSpecificSeriesKey(k) {
+				return
+			}
+			if _, excluded := parentPrefixes[k]; excluded {
+				return
+			}
+			if k == normalizeCompactFold("未命名合集") {
+				return
+			}
+			exact[k] = struct{}{}
+			if !isGenericSeriesStopword(k) {
+				partial[k] = struct{}{}
+			}
+		}
+
+		chKey := normalizeCompactFold(ch.cleanName)
+		addKey(chKey)
+		if stripped := stripLeadingPrefixKey(ch.cleanName, parentPrefixes); stripped != "" && stripped != chKey {
+			addKey(stripped)
+		}
+		if domKey := dominantDirectVideoGroupKey(ch.videos, parentPrefixes, opts.cfg.Words, cleanOpts); domKey != "" {
+			addKey(domKey)
+			if strippedDom := stripLeadingPrefixKey(domKey, parentPrefixes); strippedDom != "" && strippedDom != domKey {
+				addKey(strippedDom)
+			}
+		}
+
+		if len(exact) > 0 {
+			childEntries = append(childEntries, childSeriesKeys{
+				child:      ch,
+				exactKeys:  exact,
+				partialKey: partial,
+			})
+		}
+	}
+	if len(childEntries) == 0 {
+		return
+	}
+
+	mergedDestByVideoID := make(map[string]*cleanDirNode)
+	keptRootVideos := make([]cleanTreeVideoInput, 0, len(node.videos))
+
+	for _, v := range node.videos {
+		gKey, gTitle, _ := cleaner.ExtractGroupKeyword(v.entry.Name, opts.cfg.Words, cleanOpts)
+		if gKey == "" {
+			keptRootVideos = append(keptRootVideos, v)
+			continue
+		}
+
+		vExactCands := make([]string, 0, 2)
+		vExactCands = append(vExactCands, gKey)
+		if stripped := stripLeadingPrefixKey(gTitle, parentPrefixes); stripped != "" && stripped != gKey {
+			vExactCands = append(vExactCands, stripped)
+		}
+
+		var level1Matches []*cleanDirNode
+		for _, ce := range childEntries {
+			matched := false
+			for _, cand := range vExactCands {
+				if _, ok := ce.exactKeys[cand]; ok {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				level1Matches = append(level1Matches, ce.child)
+			}
+		}
+
+		var targetChild *cleanDirNode
+		if len(level1Matches) == 1 {
+			targetChild = level1Matches[0]
+		} else if len(level1Matches) == 0 {
+			var level2Matches []*cleanDirNode
+			for _, ce := range childEntries {
+				matched := false
+				for pk := range ce.partialKey {
+					if matchesSeriesTitleSegments(gTitle, pk) {
+						matched = true
+						break
+					}
+				}
+				if matched {
+					level2Matches = append(level2Matches, ce.child)
+				}
+			}
+			if len(level2Matches) == 1 {
+				targetChild = level2Matches[0]
+			}
+		}
+
+		if targetChild == nil {
+			keptRootVideos = append(keptRootVideos, v)
+			continue
+		}
+		targetChild.videos = append(targetChild.videos, v)
+		mergedDestByVideoID[v.entry.ID] = targetChild
+	}
+
+	if len(mergedDestByVideoID) == 0 {
+		return
+	}
+
+	// Move matched root subtitles alongside their merged root videos BEFORE trimming node.videos.
+	if len(node.subtitles) > 0 {
+		videoNames := make([]string, len(node.videos))
+		videoByNameLower := make(map[string]cleanTreeVideoInput, len(node.videos))
+		videoByStemLower := make(map[string]cleanTreeVideoInput, len(node.videos))
+		for i, v := range node.videos {
+			videoNames[i] = v.entry.Name
+			videoByNameLower[strings.ToLower(v.entry.Name)] = v
+			ext := filepathExtLower(v.entry.Name)
+			if stem := strings.TrimSuffix(v.entry.Name, ext); stem != "" {
+				videoByStemLower[strings.ToLower(strings.TrimSpace(stem))] = v
+			}
+		}
+		rawSubNames := make([]string, len(node.subtitles))
+		for i, s := range node.subtitles {
+			rawSubNames[i] = s.entry.Name
+		}
+		allNames := make([]string, 0, len(videoNames)+len(rawSubNames))
+		allNames = append(allNames, videoNames...)
+		allNames = append(allNames, rawSubNames...)
+		folderParts := jav.DetectFolderParts(allNames)
+
+		bestVideoBySub := make(map[string]string, len(node.subtitles))
+		bestPartBySub := make(map[string]int, len(node.subtitles))
+		bestScoreBySub := make(map[string]int, len(node.subtitles))
+		for _, p := range subtitle.Match(videoNames, rawSubNames) {
+			if prev, ok := bestScoreBySub[p.Subtitle]; !ok || p.Score > prev {
+				bestScoreBySub[p.Subtitle] = p.Score
+				bestVideoBySub[p.Subtitle] = p.Video
+				bestPartBySub[p.Subtitle] = p.Part
+			}
+		}
+
+		videoByUniquePart := make(map[int]cleanTreeVideoInput)
+		partDup := make(map[int]bool)
+		for _, v := range node.videos {
+			if p := folderParts[v.entry.Name]; p > 0 {
+				if _, exists := videoByUniquePart[p]; exists {
+					partDup[p] = true
+				} else {
+					videoByUniquePart[p] = v
+				}
+			}
+		}
+
+		keptRootSubs := make([]cleanTreeSubInput, 0, len(node.subtitles))
+		for _, sub := range node.subtitles {
+			sf := sub.entry
+			subInfo := subtitle.ParseSubtitleFile(sf.Name)
+			javSub := jav.ParseSubtitle(sf.Name)
+			ext := filepathExtLower(sf.Name)
+			rawSubStem := strings.TrimSuffix(sf.Name, ext)
+
+			var matchedVideo *cleanTreeVideoInput
+			if subInfo.Stem != "" {
+				if v, ok := videoByStemLower[strings.ToLower(strings.TrimSpace(subInfo.Stem))]; ok {
+					matchedVideo = &v
+				}
+			}
+			if matchedVideo == nil && rawSubStem != "" {
+				if v, ok := videoByStemLower[strings.ToLower(strings.TrimSpace(rawSubStem))]; ok {
+					matchedVideo = &v
+				}
+			}
+			if matchedVideo == nil {
+				if vn := bestVideoBySub[sf.Name]; vn != "" {
+					if v, ok := videoByNameLower[strings.ToLower(vn)]; ok {
+						matchedVideo = &v
+					}
+				}
+			}
+			if matchedVideo == nil {
+				p := javSub.Part
+				if p == 0 {
+					p = folderParts[sf.Name]
+				}
+				if p == 0 {
+					p = bestPartBySub[sf.Name]
+				}
+				if p > 0 && !partDup[p] {
+					if v, ok := videoByUniquePart[p]; ok {
+						matchedVideo = &v
+					}
+				}
+			}
+
+			if matchedVideo != nil {
+				if dest := mergedDestByVideoID[matchedVideo.entry.ID]; dest != nil {
+					dest.subtitles = append(dest.subtitles, sub)
+					continue
+				}
+			}
+			keptRootSubs = append(keptRootSubs, sub)
+		}
+		node.subtitles = keptRootSubs
+	}
+
+	node.videos = keptRootVideos
+}
+
 type cleanClassifiedVideo struct {
-	input      cleanTreeVideoInput
-	serial     cleaner.SerialInfo
-	part       int
-	hasKW      bool
-	groupKey   string
-	groupTitle string
+	input            cleanTreeVideoInput
+	serial           cleaner.SerialInfo
+	part             int
+	hasKW            bool
+	groupKey         string
+	groupTitle       string
+	hasEpisodeOrder  bool
+	episodeRankGroup int
+	episodeOrder     int
 }
 
 func orderCleanClassifiedVideos(items []cleanClassifiedVideo, allowSerialLead bool) []cleanClassifiedVideo {
@@ -1515,7 +2242,7 @@ func orderCleanClassifiedVideos(items []cleanClassifiedVideo, allowSerialLead bo
 	var serialMatches, nonSerials []cleanClassifiedVideo
 	partCount := 0
 	for _, it := range items {
-		if it.serial.IsSerial {
+		if it.serial.IsSerial || it.hasEpisodeOrder {
 			serialMatches = append(serialMatches, it)
 		} else {
 			nonSerials = append(nonSerials, it)
@@ -1527,8 +2254,25 @@ func orderCleanClassifiedVideos(items []cleanClassifiedVideo, allowSerialLead bo
 	switch {
 	case allowSerialLead && len(serialMatches) >= 2:
 		sort.SliceStable(serialMatches, func(i, j int) bool {
-			if serialMatches[i].serial.Order != serialMatches[j].serial.Order {
-				return serialMatches[i].serial.Order < serialMatches[j].serial.Order
+			gi, oi := serialMatches[i].episodeRankGroup, serialMatches[i].episodeOrder
+			if !serialMatches[i].hasEpisodeOrder {
+				gi, oi = 1, serialMatches[i].serial.Order
+				if serialMatches[i].serial.CustomLabel {
+					gi = 2
+				}
+			}
+			gj, oj := serialMatches[j].episodeRankGroup, serialMatches[j].episodeOrder
+			if !serialMatches[j].hasEpisodeOrder {
+				gj, oj = 1, serialMatches[j].serial.Order
+				if serialMatches[j].serial.CustomLabel {
+					gj = 2
+				}
+			}
+			if gi != gj {
+				return gi < gj
+			}
+			if oi != oj {
+				return oi < oj
 			}
 			return naturalNameLess(serialMatches[i].input.entry.Name, serialMatches[j].input.entry.Name)
 		})
@@ -1655,33 +2399,6 @@ func planCleanDirectoryTree(
 	walkNode = func(node *cleanDirNode, outSubDir string, isRoot bool) {
 		usedChildDirs := make(map[string]struct{}, len(node.children)+len(node.videos))
 
-		// 1. Preserve & optimize pre-existing video-bearing subfolders.
-		if len(node.children) > 0 {
-			sort.SliceStable(node.children, func(i, j int) bool {
-				return naturalNameLess(node.children[i].rawName, node.children[j].rawName)
-			})
-			for _, ch := range node.children {
-				chTitle := sanitizeCNTitle(
-					cleanCNTitleWithAliases(ch.rawName, maxLen, opts.cfg.Words, opts.aliases, opts.trackAliasHits, opts.incrementHit),
-					maxLen,
-				)
-				if chTitle == "" {
-					chTitle = sanitizeCNTitle(ch.rawName, maxLen)
-				}
-				if chTitle == "" {
-					chTitle = "未命名合集"
-				}
-				chTitle = deduplicateDirName(chTitle, usedChildDirs)
-				usedChildDirs[strings.ToLower(chTitle)] = struct{}{}
-				ch.cleanName = chTitle
-				walkNode(ch, joinRelSubDir(outSubDir, chTitle), false)
-			}
-		}
-
-		if len(node.videos) == 0 {
-			return
-		}
-
 		nodeFullTitle := sanitizeCNTitle(
 			cleanCNTitleWithAliases(node.rawName, maxLen+24, opts.cfg.Words, opts.aliases, false, nil),
 			maxLen+24,
@@ -1689,16 +2406,85 @@ func planCleanDirectoryTree(
 		normNode := normalizeCompactFold(node.cleanName)
 		normFullNode := normalizeCompactFold(nodeFullTitle)
 
+		cleanOpts := cleaner.CleanOptions{
+			NormalizeSimplified: opts.cfg.Words.NormalizeSimplified,
+			Aliases:             opts.aliases,
+		}
+
+		// 1. Resolve pre-existing video-bearing subfolders: infer weak/garbled folder names from
+		// internal videos (Requirement C.1) and merge duplicate-topic sibling subfolders (Requirement C.2).
+		if len(node.children) > 0 {
+			sort.SliceStable(node.children, func(i, j int) bool {
+				return naturalNameLess(node.children[i].rawName, node.children[j].rawName)
+			})
+			mergedChildren := make([]*cleanDirNode, 0, len(node.children))
+			childByTopic := make(map[string]*cleanDirNode, len(node.children))
+			for _, ch := range node.children {
+				ch.rawWeak = isWeakCNSubdirName(ch.rawName, opts.cfg.Words, opts.cfg.Words.NormalizeSimplified)
+				var chTitle string
+				if ch.rawWeak {
+					if inferred := inferWeakSubdirTitle(ch, normNode, normFullNode, maxLen, opts.cfg.Words, cleanOpts); inferred != "" {
+						chTitle = inferred
+						ch.inferredName = true
+					}
+				}
+				if chTitle == "" {
+					chTitle = sanitizeCNTitle(
+						cleanCNTitleWithAliases(ch.rawName, maxLen, opts.cfg.Words, opts.aliases, opts.trackAliasHits, opts.incrementHit),
+						maxLen,
+					)
+				}
+				if chTitle == "" {
+					chTitle = sanitizeCNTitle(ch.rawName, maxLen)
+				}
+				if chTitle == "" {
+					chTitle = "未命名合集"
+				}
+
+				topicKey := normalizeCompactFold(chTitle)
+				if topicKey != "" && chTitle != "未命名合集" {
+					if existing, dup := childByTopic[topicKey]; dup {
+						existing.videos = append(existing.videos, ch.videos...)
+						existing.subtitles = append(existing.subtitles, ch.subtitles...)
+						existing.children = append(existing.children, ch.children...)
+						if existing.rawWeak && !ch.rawWeak {
+							existing.rawName = ch.rawName
+							existing.rawWeak = false
+							existing.inferredName = false
+						}
+						continue
+					}
+				}
+
+				chTitle = deduplicateDirName(chTitle, usedChildDirs)
+				usedChildDirs[strings.ToLower(chTitle)] = struct{}{}
+				ch.cleanName = chTitle
+				if topicKey != "" && chTitle != "未命名合集" {
+					childByTopic[topicKey] = ch
+				}
+				mergedChildren = append(mergedChildren, ch)
+			}
+			node.children = mergedChildren
+
+			// 2. Cross-level same-series merge (Requirement D): move root loose videos & matched
+			// subtitles into uniquely matching existing child subfolders BEFORE walking children.
+			mergeRootVideosIntoMatchingChildren(node, normNode, normFullNode, maxLen, opts, cleanOpts)
+
+			// 3. Walk finalized children recursively.
+			for _, ch := range node.children {
+				walkNode(ch, joinRelSubDir(outSubDir, ch.cleanName), false)
+			}
+		}
+
+		if len(node.videos) == 0 {
+			return
+		}
+
 		videoNames := make([]string, len(node.videos))
 		for i, v := range node.videos {
 			videoNames[i] = v.entry.Name
 		}
 		partMap := jav.DetectFolderParts(videoNames)
-
-		cleanOpts := cleaner.CleanOptions{
-			NormalizeSimplified: opts.cfg.Words.NormalizeSimplified,
-			Aliases:             opts.aliases,
-		}
 
 		classified := make([]cleanClassifiedVideo, len(node.videos))
 		groupCount := make(map[string]int, len(node.videos))
@@ -1708,20 +2494,29 @@ func planCleanDirectoryTree(
 			part := partMap[v.entry.Name]
 			hasKW := cleaner.HasMeaningfulKeyword(v.entry.Name, opts.cfg.Words, opts.cfg.Words.NormalizeSimplified)
 			gKey, gTitle, _ := cleaner.ExtractGroupKeyword(v.entry.Name, opts.cfg.Words, cleanOpts)
-			isSelfFolder := gKey != "" && (gKey == normNode || (normFullNode != "" && gKey == normFullNode))
+			isSeriesEp := isFolderSeriesEpisode(v.entry.Name, normNode, normFullNode, opts.cfg.Words, cleanOpts)
+			isSelfFolder := (gKey != "" && (gKey == normNode || (normFullNode != "" && gKey == normFullNode))) || isSeriesEp
 			if gKey != "" && !isSelfFolder {
 				groupCount[gKey]++
 				if _, exists := groupDisplay[gKey]; !exists && gTitle != "" {
 					groupDisplay[gKey] = gTitle
 				}
 			}
+			var epGroup, epOrd int
+			var hasEpOrd bool
+			if si.IsSerial || isSeriesEp {
+				epGroup, epOrd, hasEpOrd = extractSeriesEpisodeOrder(v.entry.Name, si, normNode, opts.cfg.Words)
+			}
 			classified[i] = cleanClassifiedVideo{
-				input:      v,
-				serial:     si,
-				part:       part,
-				hasKW:      hasKW && !isSelfFolder,
-				groupKey:   gKey,
-				groupTitle: gTitle,
+				input:            v,
+				serial:           si,
+				part:             part,
+				hasKW:            hasKW && !isSelfFolder,
+				groupKey:         gKey,
+				groupTitle:       gTitle,
+				hasEpisodeOrder:  hasEpOrd,
+				episodeRankGroup: epGroup,
+				episodeOrder:     epOrd,
 			}
 		}
 
@@ -1823,7 +2618,7 @@ func planCleanDirectoryTree(
 		if !shouldBucket {
 			// Flat leaf folder: preserve existing Round-1 keyword + serial planning behavior.
 			nodeIsDir := opts.rootIsDir || !isRoot
-			allowSerialLead := nodeIsDir && !cleaner.IsGenericDirName(node.rawName)
+			allowSerialLead := nodeIsDir && (!cleaner.IsGenericDirName(node.rawName) || node.inferredName)
 			ordered := orderCleanClassifiedVideos(classified, allowSerialLead)
 			specs := make([]cleanVideoSpec, len(ordered))
 			for i, cv := range ordered {

@@ -372,17 +372,17 @@ func (m *pendingReservationMatcher) isEntryFullyReserved(
 	if client == nil {
 		return false
 	}
-	files, err := storage.CollectResourceExcluding(ctx, client, entry, storage.DefaultMaxCollectDepth, reserved)
+	files, fileParents, fileRelDirs, err := storage.CollectResourceExcludingWithMeta(ctx, client, entry, storage.DefaultMaxCollectDepth, reserved)
 	if err != nil || len(files) == 0 {
 		return false
 	}
-	units, _ := splitWorkUnitsIfMultiWork(inboxWorkItem{
+	units, _ := splitWorkUnitsIfMultiWork(ctx, client, inboxWorkItem{
 		entry:     entry,
 		inboxRef:  inboxRef,
 		inboxID:   inboxID,
 		routeHint: routeHint,
 		article:   article,
-	}, files, nil, cfg)
+	}, files, fileParents, fileRelDirs, cfg)
 	for _, u := range units {
 		if !m.isUnitReserved(inboxRef, u) {
 			return false

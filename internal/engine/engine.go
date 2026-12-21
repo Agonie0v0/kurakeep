@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -964,7 +965,7 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 			initialHashes = captureInitialLocalCleanableHashes(ctx, client, cfg, files)
 		}
 
-		units, wasSplit := splitWorkUnitsIfMultiWork(item, files, fileParents, cfg)
+		units, wasSplit := splitWorkUnitsIfMultiWork(ctx, client, item, files, fileParents, fileRelDirs, cfg)
 		var splitCleanup splitSourceCleanup
 		if wasSplit {
 			rec.EntriesTotal += len(units) - 1
@@ -983,6 +984,10 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 				continue
 			}
 			unitFiles := unit.files
+			unitRelDirs := fileRelDirs
+			if wasSplit || unit.fileRelDirs != nil {
+				unitRelDirs = unit.fileRelDirs
+			}
 			unitItem := item
 			unitItem.entry = unitEntry
 			if unit.sourceParentID != "" {
@@ -1013,7 +1018,7 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 				},
 				SourceParentID:   unitItem.inboxID,
 				SourceDirPath:    resolveSourceOSDir(client, unitEntry, unitItem.inboxID),
-				FileRelDirs:      fileRelDirs,
+				FileRelDirs:      unitRelDirs,
 				GroupFolderTitle: item.groupTitle,
 			})
 			if err != nil {
@@ -1023,8 +1028,8 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 				plan.SourceHashes = initialHashes
 			}
 			plan.FileParents = unitFileParents(unitFiles, fileParents, unitItem.inboxID)
-			if len(fileRelDirs) > 0 {
-				plan.FileRelDirs = fileRelDirs
+			if len(unitRelDirs) > 0 {
+				plan.FileRelDirs = unitRelDirs
 			}
 			reviewInput.applyOverrides(plan)
 			if !isDestructiveOrganizeMode(plan.OrganizeMode) {
@@ -1338,7 +1343,7 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 						e.pruneInboxCache(cfg, item.entry.ID)
 					} else {
 						e.pruneInboxCache(cfg, unitEntry.ID)
-						if execErr == nil && isDestructiveOrganizeMode(plan.OrganizeMode) && len(plan.Junk) > 0 {
+						if !unitEntry.IsDir && execErr == nil && isDestructiveOrganizeMode(plan.OrganizeMode) && len(plan.Junk) > 0 {
 							splitCleanup.addDeletable(ctx, client, plan.Junk, initialHashes)
 						}
 					}
@@ -3095,10 +3100,14 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 			if isDismissedMatchAt(dismissedMap, sourceKey, backend, normID, maxEntryMtime(item.entry, files)) {
 				continue
 			}
-			units, _ := splitWorkUnitsIfMultiWork(item, files, fileParents, cfg)
+			units, wasSplit := splitWorkUnitsIfMultiWork(ctx, client, item, files, fileParents, fileRelDirs, cfg)
 			for _, unit := range units {
 				if resMatcher != nil && resMatcher.isUnitReserved(item.inboxRef, unit) {
 					continue
+				}
+				unitRelDirs := fileRelDirs
+				if wasSplit || unit.fileRelDirs != nil {
+					unitRelDirs = unit.fileRelDirs
 				}
 				parentID := firstNonEmpty(unit.sourceParentID, item.inboxID)
 				unitNormID := normalizeSourceID(backend, unit.entry.ID)
@@ -3115,7 +3124,7 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 					Aliases:          aliases,
 					SourceParentID:   parentID,
 					SourceDirPath:    resolveSourceOSDir(client, unit.entry, parentID),
-					FileRelDirs:      fileRelDirs,
+					FileRelDirs:      unitRelDirs,
 					GroupFolderTitle: item.groupTitle,
 				}
 				var manualConflictReason string
@@ -3160,8 +3169,8 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 					return err
 				}
 				plan.FileParents = unitFileParents(unit.files, fileParents, parentID)
-				if len(fileRelDirs) > 0 {
-					plan.FileRelDirs = fileRelDirs
+				if len(unitRelDirs) > 0 {
+					plan.FileRelDirs = unitRelDirs
 				}
 				if manualConflictReason != "" {
 					plan.Conflict = true
@@ -4898,17 +4907,324 @@ func closeIfCloser(v any) {
 type splitWorkUnit struct {
 	entry          storage.Entry
 	files          []storage.Entry
+	fileRelDirs    map[string]string
 	sourceParentID string
 }
 
-func splitWorkUnitsIfMultiWork(item inboxWorkItem, files []storage.Entry, fileParents map[string]string, cfg config.AppConfig) ([]splitWorkUnit, bool) {
+type rootWorkGroup struct {
+	primary  storage.Entry
+	videos   []storage.Entry
+	allFiles []storage.Entry
+	maxMtime int64
+}
+
+func splitFirstRelSegment(rel string) (string, string) {
+	norm := cleanMoveSubDir(rel)
+	if norm == "" {
+		return "", ""
+	}
+	if idx := strings.IndexByte(norm, '/'); idx >= 0 {
+		return strings.TrimSpace(norm[:idx]), cleanMoveSubDir(norm[idx+1:])
+	}
+	return norm, ""
+}
+
+func groupFilesIntoWorkEntries(files []storage.Entry, minBytes int64) []rootWorkGroup {
+	pathToEntry := make(map[string]storage.Entry, len(files))
+	var paths []string
+	for _, f := range files {
+		if f.IsDir {
+			continue
+		}
+		isQualVid := cleaner.IsVideo(f.Name) && f.Size >= minBytes
+		isSub := jav.ParseSubtitle(f.Name).IsSub
+		if !isQualVid && !isSub {
+			continue
+		}
+		p := f.ID + "/" + f.Name
+		paths = append(paths, p)
+		pathToEntry[p] = f
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	groups := jav.GroupFilesByWork(paths)
+	out := make([]rootWorkGroup, 0, len(groups))
+	for _, g := range groups {
+		if len(g.Videos) == 0 {
+			continue
+		}
+		var rg rootWorkGroup
+		for i, vf := range g.Videos {
+			if ent, ok := pathToEntry[vf.Path]; ok {
+				rg.videos = append(rg.videos, ent)
+				rg.allFiles = append(rg.allFiles, ent)
+				if i == 0 {
+					rg.primary = ent
+				}
+				if ent.Mtime > rg.maxMtime {
+					rg.maxMtime = ent.Mtime
+				}
+			}
+		}
+		for _, sf := range g.Subtitles {
+			if ent, ok := pathToEntry[sf.Path]; ok {
+				rg.allFiles = append(rg.allFiles, ent)
+				if ent.Mtime > rg.maxMtime {
+					rg.maxMtime = ent.Mtime
+				}
+			}
+		}
+		if len(rg.videos) > 0 && rg.primary.ID != "" {
+			out = append(out, rg)
+		}
+	}
+	return out
+}
+
+func trySplitMixedSubDirs(
+	ctx context.Context,
+	client storage.Client,
+	item inboxWorkItem,
+	files []storage.Entry,
+	fileParents map[string]string,
+	fileRelDirs map[string]string,
+	minBytes int64,
+	cfg config.AppConfig,
+) ([]splitWorkUnit, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	type subDirBucket struct {
+		name       string
+		files      []storage.Entry
+		qualVideos []storage.Entry
+		relDirs    map[string]string
+		maxMtime   int64
+	}
+	subMap := make(map[string]*subDirBucket)
+	var (
+		rootFiles      []storage.Entry
+		rootQualVideos []storage.Entry
+	)
+	for _, f := range files {
+		if f.IsDir {
+			continue
+		}
+		firstSeg, restRel := splitFirstRelSegment(fileRelDirs[f.ID])
+		isQualVid := cleaner.IsVideo(f.Name) && f.Size >= minBytes
+		if firstSeg == "" {
+			rootFiles = append(rootFiles, f)
+			if isQualVid {
+				rootQualVideos = append(rootQualVideos, f)
+			}
+			continue
+		}
+		b, ok := subMap[firstSeg]
+		if !ok {
+			b = &subDirBucket{name: firstSeg}
+			subMap[firstSeg] = b
+		}
+		b.files = append(b.files, f)
+		if f.Mtime > b.maxMtime {
+			b.maxMtime = f.Mtime
+		}
+		if isQualVid {
+			b.qualVideos = append(b.qualVideos, f)
+		}
+		if restRel != "" {
+			if b.relDirs == nil {
+				b.relDirs = make(map[string]string)
+			}
+			b.relDirs[f.ID] = restRel
+		}
+	}
+
+	videoSubDirs := make([]*subDirBucket, 0, len(subMap))
+	for _, b := range subMap {
+		if len(b.qualVideos) > 0 {
+			videoSubDirs = append(videoSubDirs, b)
+		}
+	}
+	if len(videoSubDirs) == 0 {
+		return nil, false
+	}
+	sort.Slice(videoSubDirs, func(i, j int) bool {
+		if cmp := naturalCompareStrings(videoSubDirs[i].name, videoSubDirs[j].name); cmp != 0 {
+			return cmp < 0
+		}
+		return videoSubDirs[i].name < videoSubDirs[j].name
+	})
+
+	distinctCats := make(map[string]struct{})
+	hasScrapeSubDir := false
+	for _, sub := range videoSubDirs {
+		sort.SliceStable(sub.qualVideos, func(i, j int) bool {
+			if sub.qualVideos[i].Size != sub.qualVideos[j].Size {
+				return sub.qualVideos[i].Size > sub.qualVideos[j].Size
+			}
+			return sub.qualVideos[i].Name < sub.qualVideos[j].Name
+		})
+		clf := ClassifyEntryWithRelDirs(ctx, sub.name, sub.qualVideos, sub.relDirs, "mixed", "", cfg, nil, false)
+		if catID := strings.ToLower(strings.TrimSpace(clf.CategoryID)); catID != "" {
+			distinctCats[catID] = struct{}{}
+			cat, ok := cfg.CategoryByID(catID)
+			if !ok {
+				cat = synthesizeFallbackCategory(catID, cfg)
+			}
+			if strings.EqualFold(strings.TrimSpace(cat.Pipeline), config.PipelineScrape) {
+				hasScrapeSubDir = true
+			}
+		}
+	}
+
+	var rootGroups []rootWorkGroup
+	if len(rootQualVideos) > 0 {
+		rootGroups = groupFilesIntoWorkEntries(rootFiles, minBytes)
+		for _, rg := range rootGroups {
+			clf := ClassifyEntryWithRelDirs(ctx, "", rg.videos, nil, "mixed", "", cfg, nil, false)
+			if catID := strings.ToLower(strings.TrimSpace(clf.CategoryID)); catID != "" {
+				distinctCats[catID] = struct{}{}
+			}
+		}
+	}
+
+	isGenericRoot := cleaner.IsGenericDirName(item.entry.Name)
+	if len(distinctCats) <= 1 && !hasScrapeSubDir && !isGenericRoot {
+		return nil, false
+	}
+
+	shouldSplitBySubDir := len(distinctCats) >= 2 ||
+		(len(videoSubDirs) >= 2 && hasScrapeSubDir) ||
+		(len(videoSubDirs) >= 2 && len(rootQualVideos) == 0 && isGenericRoot)
+	if !shouldSplitBySubDir {
+		return nil, false
+	}
+
+	var childDirsByName map[string]storage.Entry
+	if client != nil {
+		if children, err := client.ListDir(ctx, item.entry.ID); err == nil {
+			childDirsByName = make(map[string]storage.Entry, len(children))
+			for _, ch := range children {
+				if !ch.IsDir {
+					continue
+				}
+				childDirsByName[ch.Name] = ch
+				normName := strings.Trim(strings.ReplaceAll(strings.TrimSpace(ch.Name), `\`, "/"), "/")
+				if normName != "" {
+					if _, exists := childDirsByName[normName]; !exists {
+						childDirsByName[normName] = ch
+					}
+				}
+			}
+		}
+	}
+
+	units := make([]splitWorkUnit, 0, len(videoSubDirs)+len(rootGroups))
+	for _, sub := range videoSubDirs {
+		var childDir storage.Entry
+		found := false
+		if childDirsByName != nil {
+			if ch, ok := childDirsByName[sub.name]; ok && strings.TrimSpace(ch.ID) != "" {
+				childDir = ch
+				found = true
+			}
+		}
+		if !found && fileParents != nil {
+			for _, f := range sub.files {
+				if sub.relDirs != nil && sub.relDirs[f.ID] != "" {
+					continue
+				}
+				if pid := strings.TrimSpace(fileParents[f.ID]); pid != "" && pid != item.entry.ID {
+					childDir = storage.Entry{
+						ID:    pid,
+						Name:  sub.name,
+						IsDir: true,
+					}
+					found = true
+					break
+				}
+			}
+		}
+		if !found && strings.HasPrefix(strings.TrimSpace(item.entry.ID), "/") {
+			childDir = storage.Entry{
+				ID:    joinBackendChildPath(strings.TrimSpace(item.entry.ID), sub.name),
+				Name:  sub.name,
+				IsDir: true,
+			}
+			found = true
+		}
+		if !found || strings.TrimSpace(childDir.ID) == "" {
+			return nil, false
+		}
+		mtime := childDir.Mtime
+		if sub.maxMtime > mtime {
+			mtime = sub.maxMtime
+		}
+		units = append(units, splitWorkUnit{
+			entry: storage.Entry{
+				ID:    childDir.ID,
+				Name:  firstNonEmpty(childDir.Name, sub.name),
+				IsDir: true,
+				Mtime: mtime,
+			},
+			files:          sub.files,
+			fileRelDirs:    sub.relDirs,
+			sourceParentID: item.entry.ID,
+		})
+	}
+
+	for _, rg := range rootGroups {
+		if len(rg.allFiles) == 0 || rg.primary.ID == "" {
+			continue
+		}
+		units = append(units, splitWorkUnit{
+			entry: storage.Entry{
+				ID:    rg.primary.ID,
+				Name:  rg.primary.Name,
+				IsDir: false,
+				Size:  rg.primary.Size,
+				Mtime: rg.maxMtime,
+			},
+			files:          rg.allFiles,
+			fileRelDirs:    nil,
+			sourceParentID: item.entry.ID,
+		})
+	}
+
+	if len(units) < 2 {
+		return nil, false
+	}
+	return units, true
+}
+
+func splitWorkUnitsIfMultiWork(
+	ctx context.Context,
+	client storage.Client,
+	item inboxWorkItem,
+	files []storage.Entry,
+	fileParents map[string]string,
+	fileRelDirs map[string]string,
+	cfg config.AppConfig,
+) ([]splitWorkUnit, bool) {
 	defaultUnit := []splitWorkUnit{{
 		entry:          item.entry,
 		files:          files,
+		fileRelDirs:    fileRelDirs,
 		sourceParentID: item.inboxID,
 	}}
 	if item.article != nil || !item.entry.IsDir {
 		return defaultUnit, false
+	}
+	minBytes := int64(cfg.Engine.MinVideoMB) * 1024 * 1024
+	if minBytes < 0 {
+		minBytes = 0
+	}
+	normRoute := strings.ToLower(strings.TrimSpace(item.routeHint))
+	if (normRoute == "" || normRoute == "mixed") && len(fileRelDirs) > 0 {
+		if subUnits, ok := trySplitMixedSubDirs(ctx, client, item, files, fileParents, fileRelDirs, minBytes, cfg); ok {
+			return subUnits, true
+		}
 	}
 	if item.routeHint != "" && item.routeHint != "mixed" {
 		if cat, ok := cfg.CategoryByID(item.routeHint); ok {
@@ -4919,10 +5235,6 @@ func splitWorkUnitsIfMultiWork(item inboxWorkItem, files []storage.Entry, filePa
 				return defaultUnit, false
 			}
 		}
-	}
-	minBytes := int64(cfg.Engine.MinVideoMB) * 1024 * 1024
-	if minBytes < 0 {
-		minBytes = 0
 	}
 	if !cleaner.IsGenericDirName(item.entry.Name) {
 		serialCount := 0

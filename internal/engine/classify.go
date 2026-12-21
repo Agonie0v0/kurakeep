@@ -68,7 +68,32 @@ func ClassifyEntry(
 	advisor *ai.Advisor,
 	allowAI bool,
 ) ClassificationResult {
-	parsedJAV := parseBestJAV(entryName, videos)
+	return ClassifyEntryWithRelDirs(ctx, entryName, videos, nil, routeHint, overrideType, cfg, advisor, allowAI)
+}
+
+// ClassifyEntryWithRelDirs works like ClassifyEntry while also incorporating intermediate
+// subfolder path segments (from fileRelDirs) into both JAV number parsing and category matching.
+func ClassifyEntryWithRelDirs(
+	ctx context.Context,
+	entryName string,
+	videos []storage.Entry,
+	fileRelDirs map[string]string,
+	routeHint string,
+	overrideType string,
+	cfg config.AppConfig,
+	advisor *ai.Advisor,
+	allowAI bool,
+) ClassificationResult {
+	relSegs := collectRelDirSegments(videos, fileRelDirs)
+	javInputs := videos
+	if len(relSegs) > 0 {
+		javInputs = make([]storage.Entry, 0, len(videos)+len(relSegs))
+		javInputs = append(javInputs, videos...)
+		for _, seg := range relSegs {
+			javInputs = append(javInputs, storage.Entry{Name: seg})
+		}
+	}
+	parsedJAV := parseBestJAV(entryName, javInputs)
 
 	if normOverride := strings.ToLower(strings.TrimSpace(overrideType)); normOverride != "" {
 		if cat, ok := cfg.CategoryByID(normOverride); ok {
@@ -93,7 +118,7 @@ func ClassifyEntry(
 	}
 
 	enabledCats := cfg.EnabledCategories()
-	candidates := collectClassificationNames(entryName, videos)
+	candidates := collectClassificationNamesWithRelDirs(entryName, videos, relSegs)
 
 	// Priority 1a: user-defined case-insensitive keywords.
 	for _, cat := range enabledCats {
@@ -201,9 +226,46 @@ func ClassifyEntry(
 	}
 }
 
+func collectRelDirSegments(videos []storage.Entry, fileRelDirs map[string]string) []string {
+	if len(fileRelDirs) == 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]struct{})
+	addRel := func(raw string) {
+		norm := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+		norm = strings.Trim(norm, "/")
+		if norm == "" || norm == "." {
+			return
+		}
+		for _, seg := range strings.Split(norm, "/") {
+			seg = strings.TrimSpace(seg)
+			if seg == "" || seg == "." || seg == ".." {
+				continue
+			}
+			key := strings.ToLower(seg)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, seg)
+		}
+	}
+	for _, v := range videos {
+		if rel, ok := fileRelDirs[v.ID]; ok {
+			addRel(rel)
+		}
+	}
+	return out
+}
+
 func collectClassificationNames(entryName string, videos []storage.Entry) []string {
-	out := make([]string, 0, 1+len(videos))
-	seen := make(map[string]struct{}, 1+len(videos))
+	return collectClassificationNamesWithRelDirs(entryName, videos, nil)
+}
+
+func collectClassificationNamesWithRelDirs(entryName string, videos []storage.Entry, relSegs []string) []string {
+	out := make([]string, 0, 1+len(relSegs)+len(videos))
+	seen := make(map[string]struct{}, 1+len(relSegs)+len(videos))
 	add := func(s string) {
 		trimmed := strings.TrimSpace(s)
 		if trimmed == "" {
@@ -216,6 +278,9 @@ func collectClassificationNames(entryName string, videos []storage.Entry) []stri
 		out = append(out, trimmed)
 	}
 	add(entryName)
+	for _, seg := range relSegs {
+		add(seg)
+	}
 	for _, v := range videos {
 		add(v.Name)
 	}

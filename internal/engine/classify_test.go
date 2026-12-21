@@ -209,3 +209,284 @@ func TestClassifyEntryAICategoryFallback(t *testing.T) {
 		t.Fatalf("allowAI=false: got %+v, want ambiguous", resNoAI)
 	}
 }
+
+func TestClassifyEntryWithRelDirs(t *testing.T) {
+	ctx := context.Background()
+	baseCfg := testClassifyAllPresetsConfig()
+	serialVideo := []storage.Entry{{ID: "v1", Name: "01.mp4"}}
+
+	t.Run("garbled outer dir with intermediate category subfolder", func(t *testing.T) {
+		// Baseline: without relDirs, date outer dir + pure serial video is ambiguous.
+		baseline := ClassifyEntryWithRelDirs(ctx, "20261222", serialVideo, nil, "mixed", "", baseCfg, nil, false)
+		if baseline.CategoryID != "" || !baseline.Ambiguous {
+			t.Fatalf("baseline without relDirs: got %+v, want ambiguous", baseline)
+		}
+
+		cases := []struct {
+			name        string
+			relDir      string
+			wantCat     string
+			wantJAVNum  string
+			expectIsJAV bool
+		}{
+			{
+				name:    "OnlyFans matches western",
+				relDir:  "OnlyFans",
+				wantCat: "western",
+			},
+			{
+				name:    "Korean BJ matches kr",
+				relDir:  "韩国BJ",
+				wantCat: "kr",
+			},
+			{
+				name:    "Anime collection matches anime",
+				relDir:  "里番合集",
+				wantCat: "anime",
+			},
+			{
+				name:    "CN photoshoot matches cn",
+				relDir:  "国产约拍",
+				wantCat: "cn",
+			},
+			{
+				name:        "JAV code folder matches jav and parses number",
+				relDir:      "SSIS-001",
+				wantCat:     "jav",
+				wantJAVNum:  "SSIS-001",
+				expectIsJAV: true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				res := ClassifyEntryWithRelDirs(
+					ctx,
+					"20261222",
+					serialVideo,
+					map[string]string{"v1": tc.relDir},
+					"mixed",
+					"",
+					baseCfg,
+					nil,
+					false,
+				)
+				if res.CategoryID != tc.wantCat || res.Ambiguous {
+					t.Fatalf("relDir=%q: got %+v, want category=%q Ambiguous=false", tc.relDir, res, tc.wantCat)
+				}
+				if tc.expectIsJAV {
+					if !res.ParsedJAV.IsJAV || res.ParsedJAV.Number != tc.wantJAVNum {
+						t.Fatalf("relDir=%q: got ParsedJAV=%+v, want IsJAV=true Number=%q", tc.relDir, res.ParsedJAV, tc.wantJAVNum)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("multi-level paths backslashes and dot or empty segments", func(t *testing.T) {
+		cases := []struct {
+			name          string
+			relDir        string
+			wantCat       string
+			wantAmbiguous bool
+		}{
+			{
+				name:    "deep slash path",
+				relDir:  "level1/OnlyFans/sub",
+				wantCat: "western",
+			},
+			{
+				name:    "windows backslashes",
+				relDir:  `OnlyFans\sub`,
+				wantCat: "western",
+			},
+			{
+				name:    "mixed slashes with dots and empty segments",
+				relDir:  `/./../level1//OnlyFans\.\..\sub/`,
+				wantCat: "western",
+			},
+			{
+				name:          "single dot ignored",
+				relDir:        ".",
+				wantAmbiguous: true,
+			},
+			{
+				name:          "parent traversal and empty segments ignored",
+				relDir:        `./../..//\.\..`,
+				wantAmbiguous: true,
+			},
+			{
+				name:          "blank relDir ignored",
+				relDir:        "   ",
+				wantAmbiguous: true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				res := ClassifyEntryWithRelDirs(
+					ctx,
+					"20261222",
+					serialVideo,
+					map[string]string{"v1": tc.relDir},
+					"mixed",
+					"",
+					baseCfg,
+					nil,
+					false,
+				)
+				if res.CategoryID != tc.wantCat || res.Ambiguous != tc.wantAmbiguous {
+					t.Fatalf("relDir=%q: got %+v, want category=%q Ambiguous=%v", tc.relDir, res, tc.wantCat, tc.wantAmbiguous)
+				}
+			})
+		}
+	})
+
+	t.Run("user-defined keyword and regex rules match relDir segments", func(t *testing.T) {
+		customCfg := testClassifyAllPresetsConfig()
+		customCfg.Categories = append(customCfg.Categories,
+			config.CategoryConfig{
+				ID:       "onlyfans",
+				Name:     "OnlyFans",
+				Enabled:  true,
+				Pipeline: config.PipelineArchive,
+				MatchRules: config.CategoryMatchRule{
+					Keywords: []string{"onlyfans"},
+				},
+			},
+			config.CategoryConfig{
+				ID:       "vip_series",
+				Name:     "VIP Series",
+				Enabled:  true,
+				Pipeline: config.PipelineArchive,
+				MatchRules: config.CategoryMatchRule{
+					Regex: `(?i)^VIP-[0-9]{4}$`,
+				},
+			},
+		)
+		customCfg.Normalize()
+
+		kwRes := ClassifyEntryWithRelDirs(
+			ctx,
+			"20261222",
+			serialVideo,
+			map[string]string{"v1": "level1/OnlyFans/pack"},
+			"mixed",
+			"",
+			customCfg,
+			nil,
+			false,
+		)
+		if kwRes.CategoryID != "onlyfans" || kwRes.Confidence != "keyword" || kwRes.Ambiguous {
+			t.Fatalf("custom keyword relDir: got %+v, want onlyfans/keyword", kwRes)
+		}
+
+		reRes := ClassifyEntryWithRelDirs(
+			ctx,
+			"20261222",
+			serialVideo,
+			map[string]string{"v1": `archive\VIP-2026\disc1`},
+			"mixed",
+			"",
+			customCfg,
+			nil,
+			false,
+		)
+		if reRes.CategoryID != "vip_series" || reRes.Confidence != "regex" || reRes.Ambiguous {
+			t.Fatalf("custom regex relDir: got %+v, want vip_series/regex", reRes)
+		}
+	})
+
+	t.Run("manual override and explicit routeHint beat relDir signals", func(t *testing.T) {
+		overrideRes := ClassifyEntryWithRelDirs(
+			ctx,
+			"20261222",
+			serialVideo,
+			map[string]string{"v1": "SSIS-001"},
+			"mixed",
+			"cn",
+			baseCfg,
+			nil,
+			false,
+		)
+		if overrideRes.CategoryID != "cn" || overrideRes.Confidence != "manual" || overrideRes.Ambiguous {
+			t.Fatalf("manual override: got %+v, want cn/manual", overrideRes)
+		}
+		if !overrideRes.ParsedJAV.IsJAV || overrideRes.ParsedJAV.Number != "SSIS-001" {
+			t.Fatalf("manual override should still parse JAV from relDir: got %+v", overrideRes.ParsedJAV)
+		}
+
+		routeRes := ClassifyEntryWithRelDirs(
+			ctx,
+			"20261222",
+			serialVideo,
+			map[string]string{"v1": "OnlyFans"},
+			"anime",
+			"",
+			baseCfg,
+			nil,
+			false,
+		)
+		if routeRes.CategoryID != "anime" || routeRes.Confidence != "route" || routeRes.Ambiguous {
+			t.Fatalf("explicit routeHint: got %+v, want anime/route", routeRes)
+		}
+
+		// Override still beats explicit routeHint even with relDirs present.
+		bothRes := ClassifyEntryWithRelDirs(
+			ctx,
+			"20261222",
+			serialVideo,
+			map[string]string{"v1": "OnlyFans"},
+			"anime",
+			"kr",
+			baseCfg,
+			nil,
+			false,
+		)
+		if bothRes.CategoryID != "kr" || bothRes.Confidence != "manual" || bothRes.Ambiguous {
+			t.Fatalf("override over routeHint: got %+v, want kr/manual", bothRes)
+		}
+	})
+
+	t.Run("unrelated fileRelDirs keys are ignored", func(t *testing.T) {
+		unrelatedMap := map[string]string{
+			"other-1": "OnlyFans",
+			"other-2": "SSIS-001",
+			"other-3": "韩国BJ",
+		}
+		res := ClassifyEntryWithRelDirs(
+			ctx,
+			"20261222",
+			serialVideo,
+			unrelatedMap,
+			"mixed",
+			"",
+			baseCfg,
+			nil,
+			false,
+		)
+		if res.CategoryID != "" || !res.Ambiguous || res.ParsedJAV.IsJAV {
+			t.Fatalf("unrelated relDirs should be ignored: got %+v, want ambiguous with IsJAV=false", res)
+		}
+
+		mixedMap := map[string]string{
+			"v1":      "国产约拍",
+			"other-1": "OnlyFans",
+			"other-2": "SSIS-001",
+		}
+		resMatched := ClassifyEntryWithRelDirs(
+			ctx,
+			"20261222",
+			serialVideo,
+			mixedMap,
+			"mixed",
+			"",
+			baseCfg,
+			nil,
+			false,
+		)
+		if resMatched.CategoryID != "cn" || resMatched.Ambiguous || resMatched.ParsedJAV.IsJAV {
+			t.Fatalf("only passed video's relDir should apply: got %+v, want cn with IsJAV=false", resMatched)
+		}
+	})
+}
