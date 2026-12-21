@@ -3893,10 +3893,10 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 				if ea.serial.Order != eb.serial.Order {
 					return ea.serial.Order < eb.serial.Order
 				}
-				return ea.baseName < eb.baseName
+				return naturalNameLess(ea.baseName, eb.baseName)
 			})
 			sort.SliceStable(otherIdxs, func(a, b int) bool {
-				return entries[otherIdxs[a]].baseName < entries[otherIdxs[b]].baseName
+				return naturalNameLess(entries[otherIdxs[a]].baseName, entries[otherIdxs[b]].baseName)
 			})
 			ordered = append(ordered, serialIdxs...)
 			ordered = append(ordered, otherIdxs...)
@@ -3916,23 +3916,13 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 					if pa != pb {
 						return pa < pb
 					}
-					return entries[ordered[a]].baseName < entries[ordered[b]].baseName
+					return naturalNameLess(entries[ordered[a]].baseName, entries[ordered[b]].baseName)
 				})
-			} else if len(serialIdxs) > 0 {
-				sort.SliceStable(serialIdxs, func(a, b int) bool {
-					ea, eb := entries[serialIdxs[a]], entries[serialIdxs[b]]
-					if ea.serial.Order != eb.serial.Order {
-						return ea.serial.Order < eb.serial.Order
-					}
-					return ea.baseName < eb.baseName
-				})
-				sort.SliceStable(otherIdxs, func(a, b int) bool {
-					return entries[otherIdxs[a]].baseName < entries[otherIdxs[b]].baseName
-				})
-				ordered = append(ordered, serialIdxs...)
-				ordered = append(ordered, otherIdxs...)
 			} else {
-				ordered = idxs
+				ordered = append([]int(nil), idxs...)
+				sort.SliceStable(ordered, func(a, b int) bool {
+					return naturalNameLess(entries[ordered[a]].baseName, entries[ordered[b]].baseName)
+				})
 			}
 		}
 
@@ -4547,8 +4537,13 @@ func splitWorkUnitsIfMultiWork(item inboxWorkItem, files []storage.Entry, filePa
 		return defaultUnit, false
 	}
 	if item.routeHint != "" && item.routeHint != "mixed" {
-		if cat, ok := cfg.CategoryByID(item.routeHint); ok && strings.EqualFold(cat.Pipeline, config.PipelineArchive) {
-			return defaultUnit, false
+		if cat, ok := cfg.CategoryByID(item.routeHint); ok {
+			if strings.EqualFold(cat.Pipeline, config.PipelineArchive) {
+				return defaultUnit, false
+			}
+			if !cleaner.IsGenericDirName(item.entry.Name) && strings.EqualFold(cat.Pipeline, config.PipelineClean) {
+				return defaultUnit, false
+			}
 		}
 	}
 	minBytes := int64(cfg.Engine.MinVideoMB) * 1024 * 1024
@@ -4603,7 +4598,7 @@ func splitWorkUnitsIfMultiWork(item inboxWorkItem, files []storage.Entry, filePa
 			}
 		}
 	}
-	if vidGroups < 2 || (javCount == 1 && isJavScrapeCategory(cfg, item.routeHint)) {
+	if vidGroups < 2 || (javCount == 1 && isJavScrapeCategory(cfg, item.routeHint)) || (!cleaner.IsGenericDirName(item.entry.Name) && javCount == 0) {
 		return defaultUnit, false
 	}
 

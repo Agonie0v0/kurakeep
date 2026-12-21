@@ -457,44 +457,169 @@ var promotionalAdKeywords = []string{
 	"宣传视频", "宣傳視頻", "广告视频", "廣告視頻",
 }
 
-var (
-	serialCompanionFeatureRe       = regexp.MustCompile(`(?i)(?:^|[^a-z])(making|extra|bonus|sp|ova|special)(?:[^a-z]|$)`)
-	serialCompanionChineseKeywords = []string{
-		"花絮", "彩蛋", "特典", "番外", "幕后", "幕後", "特别篇", "特別篇", "采访", "採訪",
+func parseCJKPartSuffix(stem string) (base string, order int, ok bool) {
+	trimmed := strings.TrimSpace(stem)
+	if trimmed == "" {
+		return "", 0, false
 	}
-)
-
-func isSerialCompanionKeywordMatch(rawStem, cleanedStem string) bool {
-	for _, s := range []string{rawStem, cleanedStem} {
-		trimmed := strings.TrimSpace(s)
-		if trimmed == "" {
-			continue
+	suffixOrder := func(token string) (int, bool) {
+		switch token {
+		case "上集", "上部", "上辑", "上篇", "前篇", "前集":
+			return 1, true
+		case "中集", "中部", "中辑", "中篇":
+			return 2, true
+		case "下集", "下部", "下辑", "下篇", "后篇", "后集":
+			return 3, true
+		case "上":
+			return 1, true
+		case "中":
+			return 2, true
+		case "下":
+			return 3, true
+		default:
+			return 0, false
 		}
-		for _, kw := range serialCompanionChineseKeywords {
-			if strings.Contains(trimmed, kw) {
-				return true
+	}
+	// Bracketed trailing part tag, e.g. "JJ(上)", "JJ（下）", "JJ[中]", "JJ【上集】".
+	bracketPairs := [][2]string{{"(", ")"}, {"（", "）"}, {"[", "]"}, {"【", "】"}}
+	for _, bp := range bracketPairs {
+		if strings.HasSuffix(trimmed, bp[1]) {
+			openIdx := strings.LastIndex(trimmed, bp[0])
+			if openIdx > 0 {
+				inner := strings.TrimSpace(trimmed[openIdx+len(bp[0]) : len(trimmed)-len(bp[1])])
+				if ord, matched := suffixOrder(inner); matched {
+					prefix := strings.TrimRight(trimmed[:openIdx], "-_ .")
+					if prefix != "" {
+						return prefix, ord, true
+					}
+				}
 			}
 		}
-		if serialCompanionFeatureRe.MatchString(trimmed) {
-			return true
+	}
+	// Multi-char CJK part suffixes (allowed with or without separator).
+	for _, cand := range []struct {
+		suffix string
+		order  int
+	}{
+		{"上集", 1}, {"上部", 1}, {"上辑", 1}, {"上篇", 1}, {"前篇", 1}, {"前集", 1},
+		{"中集", 2}, {"中部", 2}, {"中辑", 2}, {"中篇", 2},
+		{"下集", 3}, {"下部", 3}, {"下辑", 3}, {"下篇", 3}, {"后篇", 3}, {"后集", 3},
+	} {
+		if strings.HasSuffix(trimmed, cand.suffix) {
+			prefix := strings.TrimRight(trimmed[:len(trimmed)-len(cand.suffix)], "-_ .")
+			if prefix != "" {
+				return prefix, cand.order, true
+			}
 		}
 	}
-	return false
+	// Single-char 上/中/下 requires a preceding separator so ordinary words like "爱上" are unaffected.
+	for _, cand := range []struct {
+		suffix string
+		order  int
+	}{
+		{"上", 1}, {"中", 2}, {"下", 3},
+	} {
+		if strings.HasSuffix(trimmed, cand.suffix) {
+			rawPrefix := trimmed[:len(trimmed)-len(cand.suffix)]
+			prefix := strings.TrimRight(rawPrefix, "-_ .")
+			if prefix != "" && len(prefix) < len(rawPrefix) {
+				return prefix, cand.order, true
+			}
+		}
+	}
+	return trimmed, 0, false
 }
 
-func isRelatedSerialCompanion(normFolder, normStem, rawStem, cleanedStem string) bool {
-	if isSerialCompanionKeywordMatch(rawStem, cleanedStem) {
-		return true
-	}
-	if normFolder != "" && normStem != "" {
-		if normStem == normFolder || strings.Contains(normStem, normFolder) {
-			return true
+func isASCIIDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+func naturalCompareStrings(a, b string) int {
+	la := strings.ToLower(a)
+	lb := strings.ToLower(b)
+	ia, ib := 0, 0
+	tieBreak := 0
+	for ia < len(la) && ib < len(lb) {
+		if isASCIIDigit(la[ia]) && isASCIIDigit(lb[ib]) {
+			ea := ia
+			for ea < len(la) && isASCIIDigit(la[ea]) {
+				ea++
+			}
+			eb := ib
+			for eb < len(lb) && isASCIIDigit(lb[eb]) {
+				eb++
+			}
+			sa, sb := ia, ib
+			for sa < ea && la[sa] == '0' {
+				sa++
+			}
+			for sb < eb && lb[sb] == '0' {
+				sb++
+			}
+			sigLenA, sigLenB := ea-sa, eb-sb
+			if sigLenA != sigLenB {
+				if sigLenA < sigLenB {
+					return -1
+				}
+				return 1
+			}
+			for k := 0; k < sigLenA; k++ {
+				if la[sa+k] != lb[sb+k] {
+					if la[sa+k] < lb[sb+k] {
+						return -1
+					}
+					return 1
+				}
+			}
+			if tieBreak == 0 && (ea-ia) != (eb-ib) {
+				if (ea - ia) < (eb - ib) {
+					tieBreak = -1
+				} else {
+					tieBreak = 1
+				}
+			}
+			ia, ib = ea, eb
+			continue
 		}
-		if len([]rune(normStem)) >= 2 && strings.Contains(normFolder, normStem) {
-			return true
+		if la[ia] != lb[ib] {
+			if la[ia] < lb[ib] {
+				return -1
+			}
+			return 1
 		}
+		ia++
+		ib++
 	}
-	return false
+	if ia < len(la) {
+		return 1
+	}
+	if ib < len(lb) {
+		return -1
+	}
+	return tieBreak
+}
+
+func naturalNameLess(a, b string) bool {
+	stemA := strings.TrimSuffix(a, filepathExtLower(a))
+	stemB := strings.TrimSuffix(b, filepathExtLower(b))
+	baseA, ordA, okA := parseCJKPartSuffix(stemA)
+	baseB, ordB, okB := parseCJKPartSuffix(stemB)
+	if cmp := naturalCompareStrings(baseA, baseB); cmp != 0 {
+		return cmp < 0
+	}
+	if okA != okB {
+		return !okA
+	}
+	if okA && ordA != ordB {
+		return ordA < ordB
+	}
+	if cmp := naturalCompareStrings(stemA, stemB); cmp != 0 {
+		return cmp < 0
+	}
+	if cmp := naturalCompareStrings(a, b); cmp != 0 {
+		return cmp < 0
+	}
+	return a < b
 }
 
 func serialInfoMatchKey(si cleaner.SerialInfo) string {
@@ -551,7 +676,7 @@ func isKnownJunkFile(f storage.Entry, minBytes int64) bool {
 	case ".txt":
 		return IsPromotionalAdName(f.Name)
 	}
-	if minBytes > 0 && cleaner.IsVideo(f.Name) && f.Size < minBytes && IsPromotionalAdName(f.Name) {
+	if minBytes > 0 && cleaner.IsVideo(f.Name) && f.Size < minBytes {
 		return true
 	}
 	return false
@@ -1100,338 +1225,75 @@ func buildCleanPlan(
 	manualOverride := sanitizeCNTitle(opts.OverrideTitle, maxLen)
 	allowAI := opts.AllowAI && manualOverride == ""
 
-	// Special multi-file case: folder carries keywords while >= 2 qualifying videos are serial numbers (01.mp4, 02.mp4, P1, 第1集, 上/下...).
-	if entry.IsDir && !cleaner.IsGenericDirName(entry.Name) && len(qualifyingVideos) >= 2 {
-		type serialMatch struct {
-			entry storage.Entry
-			info  cleaner.SerialInfo
-		}
-		serialMatches := make([]serialMatch, 0, len(qualifyingVideos))
-		companions := make([]storage.Entry, 0, len(qualifyingVideos))
-		for _, v := range qualifyingVideos {
-			si := cleaner.ParseSerialVideoWithOptions(v.Name, cfg.Words, cfg.Words.NormalizeSimplified)
-			if si.IsSerial {
-				serialMatches = append(serialMatches, serialMatch{entry: v, info: si})
-			} else {
-				companions = append(companions, v)
-			}
-		}
-
-		if len(serialMatches) >= 2 {
-			folderTitle := manualOverride
-			if folderTitle == "" {
-				folderTitle = cleanCNTitleWithAliases(entry.Name, maxLen, cfg.Words, opts.Aliases, opts.TrackAliasHits, opts.IncrementHit)
-				if allowAI && advisor != nil && advisor.Enabled() && len([]rune(strings.ReplaceAll(folderTitle, " ", ""))) < 4 {
-					if refined, err := advisor.RefineTitle(ctx, []string{entry.Name}, folderTitle); err == nil {
-						if sanitized := sanitizeCNTitle(refined, maxLen); sanitized != "" {
-							folderTitle = sanitized
-							plan.AiUsed = true
-						}
-					}
-				}
-				folderTitle = sanitizeCNTitle(folderTitle, maxLen)
-			}
-			if folderTitle != "" {
-				sort.SliceStable(serialMatches, func(i, j int) bool {
-					if serialMatches[i].info.Order != serialMatches[j].info.Order {
-						return serialMatches[i].info.Order < serialMatches[j].info.Order
-					}
-					return serialMatches[i].entry.Name < serialMatches[j].entry.Name
-				})
-
-				minBytes := int64(cfg.Engine.MinVideoMB) * 1024 * 1024
-				if minBytes < 0 {
-					minBytes = 0
-				}
-
-				// Include only related or bonus/extra companion qualifying videos in the same serial collection.
-				// Unrelated feature videos remain unkept and are routed to ProtectedFiles for manual review.
-				fullFolderTitle := sanitizeCNTitle(
-					cleanCNTitleWithAliases(entry.Name, maxLen+24, cfg.Words, opts.Aliases, false, nil),
-					maxLen+24,
-				)
-				normFolder := normalizeCompactFold(folderTitle)
-				normFullFolder := normalizeCompactFold(fullFolderTitle)
-
-				type relatedCompanion struct {
-					entry         storage.Entry
-					matchesFolder bool
-				}
-				relatedCompanions := make([]relatedCompanion, 0, len(companions))
-				if len(companions) > 0 {
-					sort.SliceStable(companions, func(i, j int) bool {
-						return companions[i].Name < companions[j].Name
-					})
-					for _, v := range companions {
-						if v.Size < minBytes {
-							continue
-						}
-						ext := filepathExtLower(v.Name)
-						rawStem := strings.TrimSpace(v.Name)
-						if ext != "" && len(rawStem) > len(ext) && strings.EqualFold(rawStem[len(rawStem)-len(ext):], ext) {
-							rawStem = rawStem[:len(rawStem)-len(ext)]
-						}
-						cleanedStem := sanitizeCNTitle(
-							cleanCNTitleWithAliases(rawStem, maxLen+24, cfg.Words, opts.Aliases, opts.TrackAliasHits, opts.IncrementHit),
-							maxLen+24,
-						)
-						normStem := normalizeCompactFold(cleanedStem)
-
-						if !isRelatedSerialCompanion(normFolder, normStem, rawStem, cleanedStem) &&
-							!isRelatedSerialCompanion(normFullFolder, normStem, rawStem, cleanedStem) {
-							continue
-						}
-						matchesFolder := normStem != "" && (normStem == normFolder || (normFullFolder != "" && normStem == normFullFolder))
-						relatedCompanions = append(relatedCompanions, relatedCompanion{
-							entry:         v,
-							matchesFolder: matchesFolder,
-						})
-					}
-				}
-
-				totalVideos := len(serialMatches) + len(relatedCompanions)
-				padWidth := 2
-				if totalVideos >= 100 {
-					padWidth = 3
-				}
-
-				plan.CleanTitle = folderTitle
-				plan.RelDir = folderTitle
-				plan.TargetDir = joinDisplayPath(libDir, plan.RelDir)
-
-				usedNames := make(map[string]struct{}, totalVideos)
-				keptIDs := make(map[string]struct{}, totalVideos)
-				plan.Moves = make([]fileMovePlan, 0, totalVideos)
-				targetStemBySrcNameLower := make(map[string]string, totalVideos)
-				targetStemBySrcStemLower := make(map[string]string, totalVideos)
-				targetStemBySerialKey := make(map[string]string, len(serialMatches))
-				folderTargetStem := ""
-
-				recordMovedVideo := func(src storage.Entry, targetFile string, si *cleaner.SerialInfo, matchesFolder bool) {
-					ext := filepathExtLower(targetFile)
-					targetStem := strings.TrimSuffix(targetFile, ext)
-					srcExt := filepathExtLower(src.Name)
-					srcStem := strings.TrimSuffix(src.Name, srcExt)
-					targetStemBySrcNameLower[strings.ToLower(src.Name)] = targetStem
-					if srcStem != "" {
-						targetStemBySrcStemLower[strings.ToLower(srcStem)] = targetStem
-					}
-					if si != nil {
-						if k := serialInfoMatchKey(*si); k != "" {
-							targetStemBySerialKey[k] = targetStem
-						}
-					}
-					if matchesFolder && folderTargetStem == "" {
-						folderTargetStem = targetStem
-					}
-				}
-
-				seqNum := 1
-				for _, sm := range serialMatches {
-					ext := filepathExtLower(sm.entry.Name)
-					targetFile := deduplicateFileName(fmt.Sprintf("%0*d%s", padWidth, seqNum, ext), usedNames)
-					seqNum++
-					usedNames[strings.ToLower(targetFile)] = struct{}{}
-					keptIDs[sm.entry.ID] = struct{}{}
-					plan.Moves = append(plan.Moves, fileMovePlan{
-						Source:     sm.entry,
-						TargetName: targetFile,
-					})
-					siCopy := sm.info
-					recordMovedVideo(sm.entry, targetFile, &siCopy, false)
-				}
-
-				for _, rc := range relatedCompanions {
-					ext := filepathExtLower(rc.entry.Name)
-					targetFile := deduplicateFileName(fmt.Sprintf("%0*d%s", padWidth, seqNum, ext), usedNames)
-					seqNum++
-					usedNames[strings.ToLower(targetFile)] = struct{}{}
-					keptIDs[rc.entry.ID] = struct{}{}
-					plan.Moves = append(plan.Moves, fileMovePlan{
-						Source:     rc.entry,
-						TargetName: targetFile,
-					})
-					recordMovedVideo(rc.entry, targetFile, nil, rc.matchesFolder)
-				}
-
-				// Match and move external subtitles alongside serial/companion videos.
-				if effectiveKeepSubtitles(cfg, cat) {
-					var subCandidates []storage.Entry
-					var rawSubNames []string
-					for _, f := range files {
-						if f.IsDir {
-							continue
-						}
-						if _, ok := keptIDs[f.ID]; ok {
-							continue
-						}
-						if jav.ParseSubtitle(f.Name).IsSub || subtitle.ParseSubtitleFile(f.Name).IsSubtitle {
-							subCandidates = append(subCandidates, f)
-							rawSubNames = append(rawSubNames, f.Name)
-						}
-					}
-					if len(subCandidates) > 0 {
-						movedVideoNames := make([]string, 0, len(plan.Moves))
-						for _, m := range plan.Moves {
-							if cleaner.IsVideo(m.Source.Name) {
-								movedVideoNames = append(movedVideoNames, m.Source.Name)
-							}
-						}
-						bestVideoBySub := make(map[string]string, len(subCandidates))
-						bestScoreBySub := make(map[string]int, len(subCandidates))
-						for _, p := range subtitle.Match(movedVideoNames, rawSubNames) {
-							if prev, ok := bestScoreBySub[p.Subtitle]; !ok || p.Score > prev {
-								bestScoreBySub[p.Subtitle] = p.Score
-								bestVideoBySub[p.Subtitle] = p.Video
-							}
-						}
-						sort.SliceStable(subCandidates, func(i, j int) bool {
-							if subCandidates[i].Size != subCandidates[j].Size {
-								return subCandidates[i].Size > subCandidates[j].Size
-							}
-							return subCandidates[i].Name < subCandidates[j].Name
-						})
-						keptSubCount := 0
-						for _, sf := range subCandidates {
-							javSub := jav.ParseSubtitle(sf.Name)
-							subInfo := subtitle.ParseSubtitleFile(sf.Name)
-							if javSub.LangSuffix == "" && subInfo.Lang != "" {
-								if normTag := jav.ParseSubtitle("x." + subInfo.Lang + ".srt").LangSuffix; normTag != "" {
-									javSub.LangSuffix = normTag
-								}
-							}
-							ext := filepathExtLower(sf.Name)
-							rawSubStem := strings.TrimSuffix(sf.Name, ext)
-
-							matchedStem := ""
-							if subInfo.Stem != "" {
-								matchedStem = targetStemBySrcStemLower[strings.ToLower(strings.TrimSpace(subInfo.Stem))]
-							}
-							if matchedStem == "" && rawSubStem != "" {
-								matchedStem = targetStemBySrcStemLower[strings.ToLower(strings.TrimSpace(rawSubStem))]
-							}
-							if matchedStem == "" {
-								if vidName := bestVideoBySub[sf.Name]; vidName != "" {
-									matchedStem = targetStemBySrcNameLower[strings.ToLower(vidName)]
-								}
-							}
-							if matchedStem == "" && subInfo.Stem != "" {
-								si := cleaner.ParseSerialVideoWithOptions(subInfo.Stem+".mp4", cfg.Words, cfg.Words.NormalizeSimplified)
-								if k := serialInfoMatchKey(si); k != "" {
-									matchedStem = targetStemBySerialKey[k]
-								}
-							}
-							if matchedStem == "" && subInfo.Stem != "" {
-								normSubStem := normalizeCompactFold(sanitizeCNTitle(
-									cleanCNTitleWithAliases(subInfo.Stem, maxLen+24, cfg.Words, opts.Aliases, false, nil),
-									maxLen+24,
-								))
-								if normSubStem != "" && (normSubStem == normFolder || (normFullFolder != "" && normSubStem == normFullFolder)) {
-									matchedStem = folderTargetStem
-									if matchedStem == "" && len(plan.Moves) > 0 {
-										firstExt := filepathExtLower(plan.Moves[0].TargetName)
-										matchedStem = strings.TrimSuffix(plan.Moves[0].TargetName, firstExt)
-									}
-								}
-							}
-							if matchedStem == "" {
-								continue
-							}
-							subTarget := jav.RenderSubtitleName(matchedStem, javSub, ext)
-							if _, exists := usedNames[strings.ToLower(subTarget)]; exists {
-								// Smaller same-language duplicate for an already-matched video is superseded,
-								// not an unmatched subtitle; mark handled and queue in plan.Junk so destructive
-								// move/reorganize modes delete it cleanly without leaving a residual source dir.
-								keptIDs[sf.ID] = struct{}{}
-								plan.Junk = append(plan.Junk, sf)
-								plan.markSupersededSub(sf.ID)
-								continue
-							}
-							usedNames[strings.ToLower(subTarget)] = struct{}{}
-							keptIDs[sf.ID] = struct{}{}
-							keptSubCount++
-							plan.Moves = append(plan.Moves, fileMovePlan{
-								Source:     sf,
-								TargetName: subTarget,
-							})
-						}
-						plan.HasLocalSub = keptSubCount > 0
-					}
-				}
-
-				classifyNonKeptFiles(plan, files, keptIDs, minBytes, cfg.Engine.ProtectUnknownFiles, opts.Article != nil, false)
-				plan.FileSize = sumMovedVideoFileSize(plan.Moves)
-				for i := range plan.Moves {
-					if cleaner.IsVideo(plan.Moves[i].Source.Name) {
-						plan.Quality = cleaner.ParseQualityFromNames(plan.Moves[i].Source.Name, entry.Name)
-						break
-					}
-				}
-				return plan, nil
-			}
-		}
+	minBytes := int64(cfg.Engine.MinVideoMB) * 1024 * 1024
+	if minBytes < 0 {
+		minBytes = 0
 	}
 
+	type cleanVideoItem struct {
+		entry  storage.Entry
+		serial cleaner.SerialInfo
+		part   int
+	}
+	videoItems := make([]cleanVideoItem, len(qualifyingVideos))
 	videoNames := make([]string, len(qualifyingVideos))
+	serialMatches := make([]cleanVideoItem, 0, len(qualifyingVideos))
+	nonSerialVideos := make([]cleanVideoItem, 0, len(qualifyingVideos))
 	for i, v := range qualifyingVideos {
 		videoNames[i] = v.Name
-	}
-	partMap := jav.DetectFolderParts(videoNames)
-	if cfg.Jav.KeepMultiParts && len(partMap) >= 2 {
-		keptVideos, keptVideoIDs, subs := selectKeptVideosAndSubs(files, qualifyingVideos, cfg, cat)
-		if len(keptVideos) >= 2 {
-			titleSrc := entry.Name
-			if entry.IsDir && len(keptVideos) > 0 {
-				titleSrc = cleaner.ChooseTitleSource(entry.Name, keptVideos[0].entry.Name)
-			} else if !entry.IsDir {
-				titleSrc = stripTrailingPartTag(entry.Name)
-			}
-			cleanTitle := manualOverride
-			if cleanTitle == "" {
-				cleanTitle = cleanCNTitleWithAliases(titleSrc, maxLen, cfg.Words, opts.Aliases, opts.TrackAliasHits, opts.IncrementHit)
-				cleanTitle = sanitizeCNTitle(cleanTitle, maxLen)
-				if cleanTitle == "" {
-					cleanTitle = "未命名视频"
-				}
-			}
-			plan.CleanTitle = cleanTitle
-			plan.RelDir = cleanTitle
-			plan.TargetDir = joinDisplayPath(libDir, plan.RelDir)
-
-			usedTargetNames := make(map[string]struct{}, len(keptVideos)+len(subs))
-			videoStemsByPart := make(map[int]string, len(keptVideos))
-			firstVideoStem := ""
-			padWidth := 2
-			if len(keptVideos) >= 100 {
-				padWidth = 3
-			}
-			for i, kv := range keptVideos {
-				ext := filepathExtLower(kv.entry.Name)
-				targetName := deduplicateFileName(fmt.Sprintf("%0*d%s", padWidth, i+1, ext), usedTargetNames)
-				usedTargetNames[strings.ToLower(targetName)] = struct{}{}
-				stem := strings.TrimSuffix(targetName, ext)
-				if i == 0 {
-					firstVideoStem = stem
-				}
-				if kv.part > 0 {
-					videoStemsByPart[kv.part] = stem
-				}
-				plan.Moves = append(plan.Moves, fileMovePlan{
-					Source:     kv.entry,
-					TargetName: targetName,
-				})
-			}
-			minBytes := int64(cfg.Engine.MinVideoMB) * 1024 * 1024
-			if minBytes < 0 {
-				minBytes = 0
-			}
-			appendSubtitlesAndCollectJunk(plan, entry.Name, files, keptVideoIDs, len(keptVideos), subs, usedTargetNames, firstVideoStem, videoStemsByPart, minBytes, cfg.Engine.ProtectUnknownFiles, opts.Article != nil)
-			return plan, nil
+		si := cleaner.ParseSerialVideoWithOptions(v.Name, cfg.Words, cfg.Words.NormalizeSimplified)
+		item := cleanVideoItem{entry: v, serial: si}
+		videoItems[i] = item
+		if si.IsSerial {
+			serialMatches = append(serialMatches, item)
+		} else {
+			nonSerialVideos = append(nonSerialVideos, item)
 		}
 	}
 
+	partMap := jav.DetectFolderParts(videoNames)
+	for i := range videoItems {
+		videoItems[i].part = partMap[videoItems[i].entry.Name]
+	}
+
+	// Keep ALL qualifying videos in CN/clean pipeline and number them deterministically from 01.
+	var orderedVideos []cleanVideoItem
+	switch {
+	case entry.IsDir && !cleaner.IsGenericDirName(entry.Name) && len(serialMatches) >= 2:
+		sort.SliceStable(serialMatches, func(i, j int) bool {
+			if serialMatches[i].serial.Order != serialMatches[j].serial.Order {
+				return serialMatches[i].serial.Order < serialMatches[j].serial.Order
+			}
+			return naturalNameLess(serialMatches[i].entry.Name, serialMatches[j].entry.Name)
+		})
+		sort.SliceStable(nonSerialVideos, func(i, j int) bool {
+			return naturalNameLess(nonSerialVideos[i].entry.Name, nonSerialVideos[j].entry.Name)
+		})
+		orderedVideos = make([]cleanVideoItem, 0, len(videoItems))
+		orderedVideos = append(orderedVideos, serialMatches...)
+		orderedVideos = append(orderedVideos, nonSerialVideos...)
+	case len(videoItems) >= 2 && len(partMap) >= 2:
+		orderedVideos = append([]cleanVideoItem(nil), videoItems...)
+		sort.SliceStable(orderedVideos, func(i, j int) bool {
+			pi, pj := orderedVideos[i].part, orderedVideos[j].part
+			if (pi > 0) != (pj > 0) {
+				return pi > 0
+			}
+			if pi != pj {
+				return pi < pj
+			}
+			return naturalNameLess(orderedVideos[i].entry.Name, orderedVideos[j].entry.Name)
+		})
+	default:
+		orderedVideos = append([]cleanVideoItem(nil), videoItems...)
+		sort.SliceStable(orderedVideos, func(i, j int) bool {
+			return naturalNameLess(orderedVideos[i].entry.Name, orderedVideos[j].entry.Name)
+		})
+	}
+
+	// Choose folder title source; when folder name is generic, pick representative video (with optional AI advisor).
 	mainIdx := 0
-	if allowAI && len(qualifyingVideos) >= 2 && advisor != nil && advisor.Enabled() {
+	if allowAI && (!entry.IsDir || cleaner.IsGenericDirName(entry.Name)) && len(qualifyingVideos) >= 2 && advisor != nil && advisor.Enabled() {
 		// v1 rule: invoke AI when the second largest video is >= 70% of the largest.
 		if qualifyingVideos[1].Size*100 >= qualifyingVideos[0].Size*70 {
 			cands := make([]cleaner.VideoCandidate, len(qualifyingVideos))
@@ -1449,64 +1311,229 @@ func buildCleanPlan(
 			}
 		}
 	}
+	repVideoName := qualifyingVideos[mainIdx].Name
 
-	mainVideo := qualifyingVideos[mainIdx]
-	titleSrc := mainVideo.Name
-	if entry.IsDir {
-		titleSrc = cleaner.ChooseTitleSource(entry.Name, mainVideo.Name)
-	}
-
-	cleanTitle := manualOverride
-	if cleanTitle == "" {
-		cleanTitle = cleanCNTitleWithAliases(titleSrc, maxLen, cfg.Words, opts.Aliases, opts.TrackAliasHits, opts.IncrementHit)
-
+	folderTitle := manualOverride
+	if folderTitle == "" {
+		titleSrc := repVideoName
+		if entry.IsDir && !cleaner.IsGenericDirName(entry.Name) {
+			titleSrc = entry.Name
+		} else if !entry.IsDir {
+			if len(partMap) >= 2 {
+				titleSrc = stripTrailingPartTag(entry.Name)
+			} else {
+				titleSrc = entry.Name
+			}
+		}
+		folderTitle = cleanCNTitleWithAliases(titleSrc, maxLen, cfg.Words, opts.Aliases, opts.TrackAliasHits, opts.IncrementHit)
 		if allowAI && advisor != nil && advisor.Enabled() {
-			trimmedBody := strings.ReplaceAll(strings.TrimSpace(cleanTitle), " ", "")
+			trimmedBody := strings.ReplaceAll(strings.TrimSpace(folderTitle), " ", "")
 			if len([]rune(trimmedBody)) < 4 {
-				origNames := collectUniqueNames(entry.Name, mainVideo.Name)
-				if refined, err := advisor.RefineTitle(ctx, origNames, cleanTitle); err == nil {
-					sanitized := sanitizeCNTitle(refined, maxLen)
-					if sanitized != "" {
-						cleanTitle = sanitized
+				origNames := collectUniqueNames(entry.Name, repVideoName)
+				if refined, err := advisor.RefineTitle(ctx, origNames, folderTitle); err == nil {
+					if sanitized := sanitizeCNTitle(refined, maxLen); sanitized != "" {
+						folderTitle = sanitized
 						plan.AiUsed = true
 					}
 				}
 			}
 		}
-
-		cleanTitle = sanitizeCNTitle(cleanTitle, maxLen)
-		if cleanTitle == "" {
-			cleanTitle = "未命名视频"
+		folderTitle = sanitizeCNTitle(folderTitle, maxLen)
+		if folderTitle == "" {
+			folderTitle = "未命名视频"
 		}
 	}
 
-	plan.CleanTitle = cleanTitle
-	plan.RelDir = cleanTitle
+	fullFolderTitle := sanitizeCNTitle(
+		cleanCNTitleWithAliases(entry.Name, maxLen+24, cfg.Words, opts.Aliases, false, nil),
+		maxLen+24,
+	)
+	normFolder := normalizeCompactFold(folderTitle)
+	normFullFolder := normalizeCompactFold(fullFolderTitle)
+
+	padWidth := 2
+	if len(orderedVideos) >= 100 {
+		padWidth = 3
+	}
+
+	plan.CleanTitle = folderTitle
+	plan.RelDir = folderTitle
 	plan.TargetDir = joinDisplayPath(libDir, plan.RelDir)
 
-	ext := filepathExtLower(mainVideo.Name)
-	targetFile := "01" + ext
-	usedTargetNames := map[string]struct{}{strings.ToLower(targetFile): {}}
-	plan.Moves = []fileMovePlan{{
-		Source:     mainVideo,
-		TargetName: targetFile,
-	}}
-	plan.FileSize = mainVideo.Size
-	plan.Quality = cleaner.ParseQualityFromNames(mainVideo.Name, entry.Name)
+	usedNames := make(map[string]struct{}, len(orderedVideos))
+	keptIDs := make(map[string]struct{}, len(orderedVideos))
+	plan.Moves = make([]fileMovePlan, 0, len(orderedVideos))
+	targetStemBySrcNameLower := make(map[string]string, len(orderedVideos))
+	targetStemBySrcStemLower := make(map[string]string, len(orderedVideos))
+	targetStemBySerialKey := make(map[string]string, len(orderedVideos))
+	targetStemByPart := make(map[int]string, len(orderedVideos))
+	folderTargetStem := ""
 
-	minBytes := int64(cfg.Engine.MinVideoMB) * 1024 * 1024
-	if minBytes < 0 {
-		minBytes = 0
+	for idx, item := range orderedVideos {
+		ext := filepathExtLower(item.entry.Name)
+		targetFile := deduplicateFileName(fmt.Sprintf("%0*d%s", padWidth, idx+1, ext), usedNames)
+		usedNames[strings.ToLower(targetFile)] = struct{}{}
+		keptIDs[item.entry.ID] = struct{}{}
+		plan.Moves = append(plan.Moves, fileMovePlan{
+			Source:     item.entry,
+			TargetName: targetFile,
+		})
+
+		targetStem := strings.TrimSuffix(targetFile, ext)
+		srcExt := filepathExtLower(item.entry.Name)
+		srcStem := strings.TrimSuffix(item.entry.Name, srcExt)
+		targetStemBySrcNameLower[strings.ToLower(item.entry.Name)] = targetStem
+		if srcStem != "" {
+			targetStemBySrcStemLower[strings.ToLower(srcStem)] = targetStem
+		}
+		if item.serial.IsSerial {
+			if k := serialInfoMatchKey(item.serial); k != "" {
+				targetStemBySerialKey[k] = targetStem
+			}
+		}
+		if item.part > 0 {
+			if _, exists := targetStemByPart[item.part]; !exists {
+				targetStemByPart[item.part] = targetStem
+			}
+		}
+		if folderTargetStem == "" && srcStem != "" {
+			normStem := normalizeCompactFold(sanitizeCNTitle(
+				cleanCNTitleWithAliases(srcStem, maxLen+24, cfg.Words, opts.Aliases, false, nil),
+				maxLen+24,
+			))
+			if normStem != "" && (normStem == normFolder || (normFullFolder != "" && normStem == normFullFolder)) {
+				folderTargetStem = targetStem
+			}
+		}
 	}
-	var subs []subEntry
-	if len(qualifyingVideos) == 1 && effectiveKeepSubtitles(cfg, cat) {
-		_, _, subs = selectKeptVideosAndSubs(files, qualifyingVideos, cfg, cat)
+
+	// Match and move external subtitles alongside numbered videos.
+	if effectiveKeepSubtitles(cfg, cat) {
+		var subCandidates []storage.Entry
+		var rawSubNames []string
+		for _, f := range files {
+			if f.IsDir {
+				continue
+			}
+			if _, ok := keptIDs[f.ID]; ok {
+				continue
+			}
+			if jav.ParseSubtitle(f.Name).IsSub || subtitle.ParseSubtitleFile(f.Name).IsSubtitle {
+				subCandidates = append(subCandidates, f)
+				rawSubNames = append(rawSubNames, f.Name)
+			}
+		}
+		if len(subCandidates) > 0 {
+			movedVideoNames := make([]string, 0, len(orderedVideos))
+			for _, item := range orderedVideos {
+				movedVideoNames = append(movedVideoNames, item.entry.Name)
+			}
+			allNames := make([]string, 0, len(movedVideoNames)+len(rawSubNames))
+			allNames = append(allNames, movedVideoNames...)
+			allNames = append(allNames, rawSubNames...)
+			folderParts := jav.DetectFolderParts(allNames)
+
+			bestVideoBySub := make(map[string]string, len(subCandidates))
+			bestPartBySub := make(map[string]int, len(subCandidates))
+			bestScoreBySub := make(map[string]int, len(subCandidates))
+			for _, p := range subtitle.Match(movedVideoNames, rawSubNames) {
+				if prev, ok := bestScoreBySub[p.Subtitle]; !ok || p.Score > prev {
+					bestScoreBySub[p.Subtitle] = p.Score
+					bestVideoBySub[p.Subtitle] = p.Video
+					bestPartBySub[p.Subtitle] = p.Part
+				}
+			}
+
+			sort.SliceStable(subCandidates, func(i, j int) bool {
+				if subCandidates[i].Size != subCandidates[j].Size {
+					return subCandidates[i].Size > subCandidates[j].Size
+				}
+				return subCandidates[i].Name < subCandidates[j].Name
+			})
+			keptSubCount := 0
+			for _, sf := range subCandidates {
+				javSub := jav.ParseSubtitle(sf.Name)
+				subInfo := subtitle.ParseSubtitleFile(sf.Name)
+				if javSub.LangSuffix == "" && subInfo.Lang != "" {
+					if normTag := jav.ParseSubtitle("x." + subInfo.Lang + ".srt").LangSuffix; normTag != "" {
+						javSub.LangSuffix = normTag
+					}
+				}
+				ext := filepathExtLower(sf.Name)
+				rawSubStem := strings.TrimSuffix(sf.Name, ext)
+
+				matchedStem := ""
+				if len(orderedVideos) == 1 {
+					firstExt := filepathExtLower(plan.Moves[0].TargetName)
+					matchedStem = strings.TrimSuffix(plan.Moves[0].TargetName, firstExt)
+				}
+				if matchedStem == "" && subInfo.Stem != "" {
+					matchedStem = targetStemBySrcStemLower[strings.ToLower(strings.TrimSpace(subInfo.Stem))]
+				}
+				if matchedStem == "" && rawSubStem != "" {
+					matchedStem = targetStemBySrcStemLower[strings.ToLower(strings.TrimSpace(rawSubStem))]
+				}
+				if matchedStem == "" {
+					if vidName := bestVideoBySub[sf.Name]; vidName != "" {
+						matchedStem = targetStemBySrcNameLower[strings.ToLower(vidName)]
+					}
+				}
+				if matchedStem == "" && subInfo.Stem != "" {
+					si := cleaner.ParseSerialVideoWithOptions(subInfo.Stem+".mp4", cfg.Words, cfg.Words.NormalizeSimplified)
+					if k := serialInfoMatchKey(si); k != "" {
+						matchedStem = targetStemBySerialKey[k]
+					}
+				}
+				if matchedStem == "" {
+					p := javSub.Part
+					if p == 0 {
+						p = folderParts[sf.Name]
+					}
+					if p == 0 {
+						p = bestPartBySub[sf.Name]
+					}
+					if p > 0 {
+						matchedStem = targetStemByPart[p]
+					}
+				}
+				if matchedStem == "" && subInfo.Stem != "" {
+					normSubStem := normalizeCompactFold(sanitizeCNTitle(
+						cleanCNTitleWithAliases(subInfo.Stem, maxLen+24, cfg.Words, opts.Aliases, false, nil),
+						maxLen+24,
+					))
+					if normSubStem != "" && (normSubStem == normFolder || (normFullFolder != "" && normSubStem == normFullFolder)) {
+						matchedStem = folderTargetStem
+						if matchedStem == "" && len(plan.Moves) > 0 {
+							firstExt := filepathExtLower(plan.Moves[0].TargetName)
+							matchedStem = strings.TrimSuffix(plan.Moves[0].TargetName, firstExt)
+						}
+					}
+				}
+				if matchedStem == "" {
+					continue
+				}
+				subTarget := jav.RenderSubtitleName(matchedStem, javSub, ext)
+				if _, exists := usedNames[strings.ToLower(subTarget)]; exists {
+					keptIDs[sf.ID] = struct{}{}
+					plan.Junk = append(plan.Junk, sf)
+					plan.markSupersededSub(sf.ID)
+					continue
+				}
+				usedNames[strings.ToLower(subTarget)] = struct{}{}
+				keptIDs[sf.ID] = struct{}{}
+				keptSubCount++
+				plan.Moves = append(plan.Moves, fileMovePlan{
+					Source:     sf,
+					TargetName: subTarget,
+				})
+			}
+			plan.HasLocalSub = keptSubCount > 0
+		}
 	}
-	if len(subs) > 0 {
-		appendSubtitlesAndCollectJunk(plan, entry.Name, files, map[string]struct{}{mainVideo.ID: {}}, 1, subs, usedTargetNames, "01", nil, minBytes, cfg.Engine.ProtectUnknownFiles, opts.Article != nil)
-	} else {
-		classifyNonKeptFiles(plan, files, map[string]struct{}{mainVideo.ID: {}}, minBytes, cfg.Engine.ProtectUnknownFiles, opts.Article != nil, false)
-	}
+
+	classifyNonKeptFiles(plan, files, keptIDs, minBytes, cfg.Engine.ProtectUnknownFiles, opts.Article != nil, false)
+	plan.FileSize = sumMovedVideoFileSize(plan.Moves)
+	plan.Quality = cleaner.ParseQualityFromNames(orderedVideos[0].entry.Name, entry.Name)
 	return plan, nil
 }
 

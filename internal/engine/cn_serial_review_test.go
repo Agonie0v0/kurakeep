@@ -214,23 +214,35 @@ func TestCNSerialCompanionSubtitlesAndGuards(t *testing.T) {
 		}
 	})
 
-	t.Run("large_promo_video_not_auto_included", func(t *testing.T) {
-		entry := storage.Entry{ID: "/inbox/dir2", Name: "迷人的猫老师 写真合集", IsDir: true}
+	t.Run("all_qualifying_videos_numbered_and_small_videos_cleaned", func(t *testing.T) {
+		entry := storage.Entry{ID: "/inbox/dir2", Name: "【ynf66.cc】JJ 10-17 职场清冷御姐", IsDir: true}
 		files := []storage.Entry{
-			{ID: "s1", Name: "01.mp4", Size: 200 * mb},
-			{ID: "s2", Name: "02.mp4", Size: 210 * mb},
+			{ID: "jj10", Name: "JJ-10.mp4", Size: 200 * mb},
+			{ID: "jj2", Name: "JJ-2.mp4", Size: 210 * mb},
+			{ID: "jj1", Name: "JJ-1.mp4", Size: 190 * mb},
 			{ID: "ad_big", Name: "台湾uu美少女直播 20年信誉保证服务全球.mp4", Size: 100 * mb},
+			{ID: "small_non_ad", Name: "sample.mp4", Size: 5 * mb},
 		}
 		plan, err := buildResourcePlan(context.Background(), entry, files, "cn", cfg, nil, nil, planOptions{})
 		if err != nil {
 			t.Fatalf("buildResourcePlan error = %v", err)
 		}
-		if len(plan.Moves) != 2 || len(plan.ProtectedFiles) != 1 || plan.ProtectedFiles[0].ID != "ad_big" || !plan.NeedsReview {
-			t.Fatalf("large promo video must be protected for review, not moved: moves=%+v protected=%+v needsReview=%v", plan.Moves, plan.ProtectedFiles, plan.NeedsReview)
+		if plan.NeedsReview || len(plan.ProtectedFiles) != 0 || len(plan.Moves) != 4 {
+			t.Fatalf("all qualifying CN videos must be numbered without protection: needsReview=%v reason=%q moves=%+v protected=%+v", plan.NeedsReview, plan.Reason, plan.Moves, plan.ProtectedFiles)
+		}
+		byID := make(map[string]string, len(plan.Moves))
+		for _, m := range plan.Moves {
+			byID[m.Source.ID] = m.TargetName
+		}
+		if byID["jj1"] != "01.mp4" || byID["jj2"] != "02.mp4" || byID["jj10"] != "03.mp4" || byID["ad_big"] != "04.mp4" {
+			t.Fatalf("unexpected numbered targets: %+v", byID)
+		}
+		if len(plan.Junk) != 1 || plan.Junk[0].ID != "small_non_ad" {
+			t.Fatalf("expected small non-ad video queued directly in Junk even with ProtectUnknownFiles=true, got %+v", plan.Junk)
 		}
 	})
 
-	t.Run("non_serial_two_videos_still_protected", func(t *testing.T) {
+	t.Run("irregular_and_cjk_part_videos_numbered_sequentially", func(t *testing.T) {
 		entry := storage.Entry{ID: "/inbox/dir3", Name: "普通双视频合集", IsDir: true}
 		files := []storage.Entry{
 			{ID: "v1", Name: "01.mp4", Size: 200 * mb},
@@ -240,8 +252,15 @@ func TestCNSerialCompanionSubtitlesAndGuards(t *testing.T) {
 		if err != nil {
 			t.Fatalf("buildResourcePlan error = %v", err)
 		}
-		if !plan.NeedsReview || len(plan.Moves) != 1 || len(plan.ProtectedFiles) != 1 || plan.ProtectedFiles[0].ID != "v1" {
-			t.Fatalf("expected non-serial fallback protection unchanged, got needsReview=%v moves=%+v protected=%+v", plan.NeedsReview, plan.Moves, plan.ProtectedFiles)
+		if plan.NeedsReview || len(plan.Moves) != 2 || len(plan.ProtectedFiles) != 0 {
+			t.Fatalf("expected CN multi-video numbered cleanly without protection, got needsReview=%v moves=%+v protected=%+v", plan.NeedsReview, plan.Moves, plan.ProtectedFiles)
+		}
+		byID := make(map[string]string, len(plan.Moves))
+		for _, m := range plan.Moves {
+			byID[m.Source.ID] = m.TargetName
+		}
+		if byID["v1"] != "01.mp4" || byID["v2"] != "02.mp4" {
+			t.Fatalf("unexpected targets: %+v", byID)
 		}
 
 		artPlan, err := buildResourcePlan(context.Background(), entry, files, "mixed", cfg, nil, nil, planOptions{
@@ -250,8 +269,46 @@ func TestCNSerialCompanionSubtitlesAndGuards(t *testing.T) {
 		if err != nil {
 			t.Fatalf("buildResourcePlan(article) error = %v", err)
 		}
-		if !artPlan.NeedsReview || !strings.Contains(artPlan.Reason, "Article 包含多部视频") || len(artPlan.ProtectedFiles) != 1 {
-			t.Fatalf("expected Article multi-video rejection when <2 serial videos, got %+v", artPlan)
+		if artPlan.NeedsReview || len(artPlan.Moves) != 2 || len(artPlan.ProtectedFiles) != 0 {
+			t.Fatalf("expected Article CN multi-video numbered cleanly, got %+v", artPlan)
+		}
+
+		// Irregular Chinese names ordered naturally without protection.
+		irrEntry := storage.Entry{ID: "/inbox/irr", Name: "无规律合集", IsDir: true}
+		irrFiles := []storage.Entry{
+			{ID: "sunset", Name: "日落.mp4", Size: 180 * mb},
+			{ID: "dawn", Name: "清晨.mp4", Size: 190 * mb},
+		}
+		irrPlan, err := buildResourcePlan(context.Background(), irrEntry, irrFiles, "cn", cfg, nil, nil, planOptions{})
+		if err != nil {
+			t.Fatalf("buildResourcePlan(irregular) error = %v", err)
+		}
+		if irrPlan.NeedsReview || len(irrPlan.ProtectedFiles) != 0 || len(irrPlan.Moves) != 2 {
+			t.Fatalf("unexpected irregular plan: %+v", irrPlan)
+		}
+		if irrPlan.Moves[0].Source.ID != "sunset" || irrPlan.Moves[0].TargetName != "01.mp4" ||
+			irrPlan.Moves[1].Source.ID != "dawn" || irrPlan.Moves[1].TargetName != "02.mp4" {
+			t.Fatalf("unexpected irregular ordering: %+v", irrPlan.Moves)
+		}
+
+		// CJK part suffixes (上/中/下) ordered logically as 01/02/03.
+		cjkEntry := storage.Entry{ID: "/inbox/cjk", Name: "三部曲", IsDir: true}
+		cjkFiles := []storage.Entry{
+			{ID: "xia", Name: "JJ-下.mp4", Size: 150 * mb},
+			{ID: "zhong", Name: "JJ-中.mp4", Size: 160 * mb},
+			{ID: "shang", Name: "JJ-上.mp4", Size: 170 * mb},
+		}
+		cjkPlan, err := buildResourcePlan(context.Background(), cjkEntry, cjkFiles, "cn", cfg, nil, nil, planOptions{})
+		if err != nil {
+			t.Fatalf("buildResourcePlan(cjk parts) error = %v", err)
+		}
+		if cjkPlan.NeedsReview || len(cjkPlan.ProtectedFiles) != 0 || len(cjkPlan.Moves) != 3 {
+			t.Fatalf("unexpected cjk part plan: %+v", cjkPlan)
+		}
+		if cjkPlan.Moves[0].Source.ID != "shang" || cjkPlan.Moves[0].TargetName != "01.mp4" ||
+			cjkPlan.Moves[1].Source.ID != "zhong" || cjkPlan.Moves[1].TargetName != "02.mp4" ||
+			cjkPlan.Moves[2].Source.ID != "xia" || cjkPlan.Moves[2].TargetName != "03.mp4" {
+			t.Fatalf("unexpected cjk part ordering: %+v", cjkPlan.Moves)
 		}
 	})
 }
@@ -293,10 +350,11 @@ func TestReviewProtectedFilesJSONAndRescrapePreservesPlanReason(t *testing.T) {
 	ms.ensurePath("/library/cn")
 	ms.ensurePath("/library/archive")
 
-	// Folder with 2 non-serial, non-multipart qualifying videos -> 794MB kept, 596MB protected, NeedsReview=true with plan.Reason.
+	// Folder with 2 serial qualifying videos + 1 unmatched subtitle -> unmatched subtitle protected, NeedsReview=true with plan.Reason.
 	dir := ms.addDir(cnInbox, "普通双视频包", settledMtime)
-	ms.addFile(dir, "main_feature.mp4", 794*mb, settledMtime)
-	extraID := ms.addFile(dir, "other_movie.mp4", 596*mb, settledMtime)
+	ms.addFile(dir, "01.mp4", 794*mb, settledMtime)
+	ms.addFile(dir, "02.mp4", 596*mb, settledMtime)
+	extraID := ms.addFile(dir, "99.chs.srt", 4096, settledMtime)
 
 	cfg := config.DefaultConfig()
 	cfg.Backend = config.BackendCD2
@@ -359,7 +417,7 @@ func TestReviewProtectedFilesJSONAndRescrapePreservesPlanReason(t *testing.T) {
 
 	// Verify both in-memory returned item and DB-reloaded item expose exact protected_files_json.
 	protMem := parseProtected(t, initial.ProtectedFilesJSON)
-	if len(protMem) != 1 || protMem[0].ID != extraID || protMem[0].Name != "other_movie.mp4" || protMem[0].Size != 596*mb {
+	if len(protMem) != 1 || protMem[0].ID != extraID || protMem[0].Name != "99.chs.srt" || protMem[0].Size != 4096 {
 		t.Fatalf("unexpected in-memory ProtectedFilesJSON = %+v", protMem)
 	}
 	loaded, err := database.GetReviewItem(ctx, initial.ID)
@@ -367,7 +425,7 @@ func TestReviewProtectedFilesJSONAndRescrapePreservesPlanReason(t *testing.T) {
 		t.Fatalf("GetReviewItem error = %v", err)
 	}
 	protBefore := parseProtected(t, loaded.ProtectedFilesJSON)
-	if len(protBefore) != 1 || protBefore[0].ID != extraID || protBefore[0].Name != "other_movie.mp4" || protBefore[0].Size != 596*mb {
+	if len(protBefore) != 1 || protBefore[0].ID != extraID || protBefore[0].Name != "99.chs.srt" || protBefore[0].Size != 4096 {
 		t.Fatalf("unexpected DB-hydrated ProtectedFilesJSON = %+v", protBefore)
 	}
 
@@ -380,11 +438,11 @@ func TestReviewProtectedFilesJSONAndRescrapePreservesPlanReason(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RescrapeReviewItemDetailed(cn) error = %v", err)
 	}
-	if rescrapedCN.Reason == "" || !strings.Contains(rescrapedCN.Reason, "多部视频") {
+	if rescrapedCN.Reason == "" || !strings.Contains(rescrapedCN.Reason, "未配对字幕") {
 		t.Fatalf("RescrapeReviewItemDetailed(cn) swallowed plan.Reason, got %q", rescrapedCN.Reason)
 	}
 	protAfterCN := parseProtected(t, rescrapedCN.ProtectedFilesJSON)
-	if len(protAfterCN) != 1 || protAfterCN[0].ID != extraID || protAfterCN[0].Name != "other_movie.mp4" {
+	if len(protAfterCN) != 1 || protAfterCN[0].ID != extraID || protAfterCN[0].Name != "99.chs.srt" {
 		t.Fatalf("unexpected ProtectedFilesJSON after CN rescrape: %+v", protAfterCN)
 	}
 

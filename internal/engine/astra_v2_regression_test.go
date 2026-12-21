@@ -203,7 +203,7 @@ func TestAstraA2_MultiWorkCleanSplitJunkRulesAndInplaceSafety(t *testing.T) {
 		cnInbox := ms.ensurePath("/dl/cn")
 		ms.ensurePath("/media/cn")
 
-		pack := ms.addDir(cnInbox, "国产合集打包", settledMtime)
+		pack := ms.addDir(cnInbox, "新建文件夹", settledMtime)
 		ms.addFile(pack, "第一部作品 CD1.mp4", 200<<20, settledMtime)
 		ms.addFile(pack, "第一部作品 CD2.mp4", 210<<20, settledMtime)
 		ms.addFile(pack, "第二部作品.mp4", 250<<20, settledMtime)
@@ -251,13 +251,60 @@ func TestAstraA2_MultiWorkCleanSplitJunkRulesAndInplaceSafety(t *testing.T) {
 			t.Fatalf("work2 mismatch: %v", work2Got)
 		}
 
-		for _, kept := range []string{pack, poster, fanart, notes, small} {
+		for _, kept := range []string{pack, poster, fanart, notes} {
 			if !ms.exists(kept) {
 				t.Fatalf("expected protected file/dir %q preserved", kept)
 			}
 		}
-		if ms.exists(clutter) || ms.exists(thumbs) {
-			t.Fatalf("expected unambiguous OS/ad clutter cleaned")
+		if ms.exists(small) || ms.exists(clutter) || ms.exists(thumbs) {
+			t.Fatalf("expected below-MinVideoMB clip and unambiguous OS/ad clutter cleaned")
+		}
+	})
+
+	t.Run("named_cn_folder_with_prefix_serials_not_split_and_cleans_small_video", func(t *testing.T) {
+		database := newTestDB(t)
+		ms := newMockStorage(config.BackendCD2)
+		cnInbox := ms.ensurePath("/dl/cn")
+		ms.ensurePath("/media/cn")
+
+		pack := ms.addDir(cnInbox, "【ynf66.cc】JJ 10-17 职场清冷御姐", settledMtime)
+		ms.addFile(pack, "JJ-2.mp4", 386<<20, settledMtime)
+		ms.addFile(pack, "JJ-1.mp4", 372<<20, settledMtime)
+		small := ms.addFile(pack, "preview_clip.mp4", 2<<20, settledMtime)
+
+		cfg := config.DefaultConfig()
+		cfg.Backend = config.BackendCD2
+		cfg.Cd2Address = "127.0.0.1:19798"
+		cfg.Cd2Token = "tok"
+		cfg.CnInbox = "/dl/cn"
+		cfg.CnLibrary = "/media/cn"
+		cfg.Cover.Enabled = false
+		cfg.Engine.DryRun = false
+		cfg.Engine.MinVideoMB = 50
+		cfg.Engine.ProtectUnknownFiles = true
+		cfg.Engine.SettleMinutes = 5
+		if err := database.SaveConfig(ctx, cfg); err != nil {
+			t.Fatal(err)
+		}
+
+		eng := New(database, NewHub(),
+			WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+			WithNowFunc(func() time.Time { return now }),
+			WithOpDelayOverride(0, 0),
+		)
+		rec, err := eng.RunOnce(ctx, nil, "manual")
+		if err != nil {
+			t.Fatalf("RunOnce err = %v", err)
+		}
+		if rec.CnCount != 1 || rec.IngestedCount != 1 || rec.ReviewCount != 0 {
+			t.Fatalf("expected 1 unsplit CN collection ingested cleanly, got %+v", rec)
+		}
+		got := testNames(ms.listChildrenByPath("/media/cn/JJ 10 17 职场清冷御姐"))
+		if !slices.Equal(got, []string{"01.mp4", "02.mp4"}) {
+			t.Fatalf("unexpected target files = %v, want [01.mp4 02.mp4]", got)
+		}
+		if ms.exists(small) || ms.exists(pack) {
+			t.Fatalf("expected small clip deleted and empty source dir removed")
 		}
 	})
 

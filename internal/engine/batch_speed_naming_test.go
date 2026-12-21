@@ -254,6 +254,21 @@ func TestCNSequentialNaming_100PlusSingleSubAndSandbox(t *testing.T) {
 		if results[3].TargetPath != "/media/cn/单独国产影片/01.mp4" {
 			t.Fatalf("results[3] (standalone) = %q, want /media/cn/单独国产影片/01.mp4", results[3].TargetPath)
 		}
+
+		prefixedResults, err := eng.TestSandbox(t.Context(), []string{
+			"职场清冷御姐/JJ-10.mp4",
+			"职场清冷御姐/JJ-2.mp4",
+			"职场清冷御姐/JJ-1.mp4",
+		}, "cn", false)
+		if err != nil {
+			t.Fatalf("TestSandbox(prefixed) error = %v", err)
+		}
+		if len(prefixedResults) != 3 ||
+			prefixedResults[0].TargetPath != "/media/cn/职场清冷御姐/03.mp4" ||
+			prefixedResults[1].TargetPath != "/media/cn/职场清冷御姐/02.mp4" ||
+			prefixedResults[2].TargetPath != "/media/cn/职场清冷御姐/01.mp4" {
+			t.Fatalf("unexpected natural-order sandbox results: %+v", prefixedResults)
+		}
 	})
 }
 

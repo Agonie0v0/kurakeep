@@ -111,9 +111,10 @@ func TestV214_SerialCompanionNamingNarrowMergeSubtitlesAndTotalFileSize(t *testi
 		}
 	})
 
-	t.Run("promo_titled_qualifying_companion_not_deleted_and_unrelated_feature_protected_even_when_protect_false", func(t *testing.T) {
+	t.Run("cn_keeps_all_qualifying_videos_and_cleans_small_videos_while_jav_protects_extras", func(t *testing.T) {
 		cfg := config.DefaultConfig()
 		cfg.CnLibrary = "/library/cn"
+		cfg.JavLibrary = "/library/jav"
 		cfg.Engine.MinVideoMB = 50
 		cfg.Engine.ProtectUnknownFiles = false
 
@@ -121,38 +122,44 @@ func TestV214_SerialCompanionNamingNarrowMergeSubtitlesAndTotalFileSize(t *testi
 		files := []storage.Entry{
 			{ID: "s1", Name: "01.mp4", Size: 200 * mb},
 			{ID: "s2", Name: "02.mp4", Size: 210 * mb},
-			// Qualifying companion matching folder title even with promo keyword in prefix MUST be kept, NEVER deleted.
 			{ID: "c_promo_title", Name: "信誉保证@迷人的猫老师 写真合集.mp4", Size: 180 * mb},
-			// Unrelated large feature video MUST NOT be auto-merged AND MUST NOT be put in plan.Junk even with ProtectUnknownFiles=false.
 			{ID: "unrelated", Name: "完全无关的另一部电影.mp4", Size: 500 * mb},
-			// Small promo clip (< minBytes) is still junk.
 			{ID: "tiny_ad", Name: "社区最新情报.mp4", Size: 5 * mb},
+			{ID: "tiny_sample", Name: "sample.mp4", Size: 3 * mb},
 		}
 
 		plan, err := buildResourcePlan(context.Background(), entry, files, "cn", cfg, nil, nil, planOptions{})
 		if err != nil {
 			t.Fatalf("buildResourcePlan error = %v", err)
 		}
+		if plan.NeedsReview || len(plan.ProtectedFiles) != 0 || len(plan.Moves) != 4 {
+			t.Fatalf("expected all qualifying CN videos numbered cleanly without protection: needsReview=%v protected=%+v moves=%+v", plan.NeedsReview, plan.ProtectedFiles, plan.Moves)
+		}
 		byID := make(map[string]string, len(plan.Moves))
 		for _, m := range plan.Moves {
 			byID[m.Source.ID] = m.TargetName
 		}
-		if _, ok := byID["c_promo_title"]; !ok {
-			t.Fatalf("qualifying title-matching companion with promo keyword must be kept in Moves, got %+v", plan.Moves)
-		}
-		if _, ok := byID["unrelated"]; ok {
-			t.Fatalf("unrelated large feature must not be auto-merged into Moves: %+v", plan.Moves)
-		}
-		if !plan.NeedsReview || len(plan.ProtectedFiles) != 1 || plan.ProtectedFiles[0].ID != "unrelated" {
-			t.Fatalf("unrelated large feature must be protected for review even when ProtectUnknownFiles=false: needsReview=%v protected=%+v", plan.NeedsReview, plan.ProtectedFiles)
-		}
-		for _, jf := range plan.Junk {
-			if jf.ID == "c_promo_title" || jf.ID == "unrelated" {
-				t.Fatalf("qualifying video %q must NEVER be marked as junk", jf.ID)
+		for _, id := range []string{"s1", "s2", "c_promo_title", "unrelated"} {
+			if _, ok := byID[id]; !ok {
+				t.Fatalf("qualifying CN video %q must be kept in Moves, got %+v", id, plan.Moves)
 			}
 		}
-		if len(plan.Junk) != 1 || plan.Junk[0].ID != "tiny_ad" {
-			t.Fatalf("expected only tiny_ad in plan.Junk, got %+v", plan.Junk)
+		if len(plan.Junk) != 2 {
+			t.Fatalf("expected both small videos (tiny_ad, tiny_sample) in plan.Junk, got %+v", plan.Junk)
+		}
+
+		// JAV scrape pipeline MUST still protect extra unrelated qualifying video even when ProtectUnknownFiles=false.
+		javEntry := storage.Entry{ID: "/inbox/jav/SSIS-001", Name: "SSIS-001", IsDir: true}
+		javFiles := []storage.Entry{
+			{ID: "j1", Name: "SSIS-001.mp4", Size: 500 * mb},
+			{ID: "j_extra", Name: "unrelated_movie.mp4", Size: 300 * mb},
+		}
+		javPlan, err := buildResourcePlan(context.Background(), javEntry, javFiles, "jav", cfg, nil, nil, planOptions{})
+		if err != nil {
+			t.Fatalf("buildResourcePlan(jav) error = %v", err)
+		}
+		if !javPlan.NeedsReview || len(javPlan.ProtectedFiles) != 1 || javPlan.ProtectedFiles[0].ID != "j_extra" {
+			t.Fatalf("expected JAV scrape pipeline to protect extra qualifying video, got needsReview=%v protected=%+v", javPlan.NeedsReview, javPlan.ProtectedFiles)
 		}
 	})
 }

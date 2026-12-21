@@ -198,6 +198,29 @@ export function InboxPreviewPanel({
   const studio = (movie?.maker || movie?.label || '').trim();
   const totalSize = norm.files.reduce((sum, f) => sum + (f.size ?? 0), 0);
   const hasOrganizePlan = norm.previewFiles.length > 0;
+  const keptSize = (() => {
+    if (!hasOrganizePlan) return totalSize;
+    const excludedCounts = new Map<string, number>();
+    for (const name of norm.deletedFiles) {
+      const key = name.trim().toLowerCase();
+      if (key) excludedCounts.set(key, (excludedCounts.get(key) ?? 0) + 1);
+    }
+    for (const f of filesMeta.protectedFiles) {
+      const key = f.name.trim().toLowerCase();
+      if (key) excludedCounts.set(key, (excludedCounts.get(key) ?? 0) + 1);
+    }
+    let excludedBytes = 0;
+    for (const f of norm.files) {
+      if (f.is_dir) continue;
+      const key = f.name.trim().toLowerCase();
+      const count = excludedCounts.get(key) ?? 0;
+      if (count > 0) {
+        excludedBytes += f.size ?? 0;
+        excludedCounts.set(key, count - 1);
+      }
+    }
+    return Math.max(0, totalSize - excludedBytes);
+  })();
   const targetFiles = hasOrganizePlan
     ? norm.previewFiles
     : norm.files.map((f) => f.name);
@@ -845,7 +868,7 @@ export function InboxPreviewPanel({
               {hasOrganizePlan ? '保留' : '源目录'} {filesMeta.videos.length} 视频
               {filesMeta.subtitles.length > 0 ? ` · ${filesMeta.subtitles.length} 字幕` : ''}
               {filesMeta.attachments.length > 0 ? ` · ${filesMeta.attachments.length} 附件` : ''}
-              {totalSize > 0 ? ` (${formatBytes(totalSize)})` : ''}
+              {keptSize > 0 ? ` (${formatBytes(keptSize)})` : ''}
             </span>
             {filesMeta.protectedFiles.length > 0 ? (
               <span

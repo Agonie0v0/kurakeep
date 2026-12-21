@@ -56,6 +56,9 @@ func TestArticleScheduledIngestion(t *testing.T) {
 			bundle := ms.addDir(cn, "双片合集", old)
 			ms.addFile(bundle, "清晨.mp4", size, old)
 			ms.addFile(bundle, "日落.mp4", size, old)
+			javBundle := ms.addDir(jav, "双番号合集", old)
+			ms.addFile(javBundle, "SSIS-002.mp4", size, old)
+			ms.addFile(javBundle, "SSIS-003.mp4", size, old)
 			recent := ms.addDir(cn, "码头新作", old)
 			ms.addFile(recent, "码头新作.mp4", size, now.Unix())
 			ms.addFile(cn, "Rivers.mp4", size, old)
@@ -70,7 +73,7 @@ func TestArticleScheduledIngestion(t *testing.T) {
 
 			dry := true
 			preview, err := eng.RunOnce(ctx, &dry, "manual")
-			if err != nil || preview.IngestedCount != 2 {
+			if err != nil || preview.IngestedCount != 3 {
 				t.Fatalf("preview = %+v, err = %v", preview, err)
 			}
 			if pending, err := database.ListReviewItems(ctx, "pending"); err != nil || len(pending) != 0 {
@@ -78,7 +81,7 @@ func TestArticleScheduledIngestion(t *testing.T) {
 			}
 
 			run, err := eng.RunOnce(ctx, nil, "scheduler")
-			if err != nil || run.JavCount != 1 || run.CnCount != 1 {
+			if err != nil || run.JavCount != 1 || run.CnCount != 2 {
 				t.Fatalf("scheduled run = %+v, err = %v", run, err)
 			}
 			checkFiles := func(dir string, want ...string) {
@@ -88,10 +91,11 @@ func TestArticleScheduledIngestion(t *testing.T) {
 				}
 			}
 			checkFiles("/library/cn/Willow", "01.mp4")
+			checkFiles("/library/cn/双片合集", "01.mp4", "02.mp4")
 			checkFiles("/library/jav/SSIS-001 日本語タイトル", "SSIS-001.mkv")
-			checkFiles(cn, "ABP-123.mp4", "Rivers.mp4", "双片合集", "短片.mp4", "码头新作")
-			checkFiles(jav, "MISS-404.mp4")
-			checkFiles(bundle, "日落.mp4", "清晨.mp4")
+			checkFiles(cn, "ABP-123.mp4", "Rivers.mp4", "短片.mp4", "码头新作")
+			checkFiles(jav, "MISS-404.mp4", "双番号合集")
+			checkFiles(javBundle, "SSIS-002.mp4", "SSIS-003.mp4")
 			checkFiles(recent, "码头新作.mp4")
 			pending, err := database.ListReviewItems(ctx, "pending")
 			if err != nil {
@@ -104,7 +108,7 @@ func TestArticleScheduledIngestion(t *testing.T) {
 				}
 				names = append(names, rev.SourceName)
 			}
-			for _, want := range []string{"ABP-123.mp4", "双片合集", "MISS-404.mp4"} {
+			for _, want := range []string{"ABP-123.mp4", "双番号合集", "MISS-404.mp4"} {
 				if !slices.Contains(names, want) {
 					t.Errorf("missing review for %q, got %v", want, names)
 				}

@@ -1180,14 +1180,15 @@ func TestCnAiAdvisorPickMainAndRefineTitle(t *testing.T) {
 	if !slices.Equal(got, []string{"01.mp4"}) {
 		t.Fatalf("AI refined target files = %v", got)
 	}
-	// Verify PickMainIndex selects the AI-picked main video and never marks extra qualifying video as junk.
+	// Verify PickMainIndex selects the AI-picked representative video for title refinement
+	// while numbering both qualifying CN videos sequentially without protecting either.
 	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
 	plan, pErr := buildResourcePlan(context.Background(), storage.Entry{ID: dir, Name: "新建文件夹", IsDir: true}, []storage.Entry{
 		{ID: dir + "/ad_promo_video.mp4", Name: "ad_promo_video.mp4", Size: 100 * 1024 * 1024, Mtime: settledMtime},
 		{ID: dir + "/小美.mp4", Name: "小美.mp4", Size: 80 * 1024 * 1024, Mtime: settledMtime},
 	}, "cn", cfg, nil, advisor, planOptions{AllowAI: true})
-	if pErr != nil || !plan.AiUsed || !plan.NeedsReview || len(plan.Junk) != 0 || len(plan.ProtectedFiles) != 1 {
-		t.Fatalf("expected AI PickMainIndex with extra video protected (never junk), got %+v err=%v", plan, pErr)
+	if pErr != nil || !plan.AiUsed || plan.NeedsReview || len(plan.Junk) != 0 || len(plan.ProtectedFiles) != 0 || len(plan.Moves) != 2 || plan.CleanTitle != "2025-02-14 酒店高清完整版" {
+		t.Fatalf("expected AI PickMainIndex with both CN videos numbered and none protected, got %+v err=%v", plan, pErr)
 	}
 }
 

@@ -118,7 +118,7 @@ func TestV203SplitCleanupRejectsSameSizeSameTimeReplacement(t *testing.T) {
 	if err := os.Mkdir(v202OSPath(cfg.LocalRoot, cfg.CnLibrary), 0755); err != nil {
 		t.Fatal(err)
 	}
-	const pack = "/inbox/国产合集打包/"
+	const pack = "/inbox/新建文件夹/"
 	stamp := time.Unix(1700000000, 0)
 	for _, name := range []string{"第一部作品.mp4", "第二部作品.mp4"} {
 		writeReviewSource(t, cfg.LocalRoot, InboxTargetItem{SourceID: pack + name, Size: 2 << 20, Mtime: stamp.Unix()})
