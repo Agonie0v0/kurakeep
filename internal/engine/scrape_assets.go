@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/artwork"
 	"github.com/Agonie0v0/kurakeep/internal/cleaner"
@@ -395,7 +396,13 @@ func (e *Engine) updateOrganizePlanSnapshotStatus(ctx context.Context, id int64,
 	if e == nil || e.db == nil || id <= 0 {
 		return
 	}
-	_ = e.db.UpdateOrganizePlanStatus(ctx, id, status)
+	baseCtx := ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), 10*time.Second)
+	defer cancel()
+	_ = e.db.UpdateOrganizePlanStatus(dbCtx, id, status)
 }
 
 // markOrganizePlansForSource also retires drafts so dismissal applies to every pending version.

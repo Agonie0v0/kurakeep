@@ -1506,7 +1506,6 @@ type cleanClassifiedVideo struct {
 	hasKW      bool
 	groupKey   string
 	groupTitle string
-	isGarbled  bool
 }
 
 func orderCleanClassifiedVideos(items []cleanClassifiedVideo, allowSerialLead bool) []cleanClassifiedVideo {
@@ -1566,13 +1565,13 @@ func orderCleanClassifiedVideos(items []cleanClassifiedVideo, allowSerialLead bo
 // directory tree (shared by buildCleanPlan and TestSandbox):
 //   - Pre-existing video subfolders are preserved (not flattened), their folder names are cleaned,
 //     and the same rules apply recursively inside them.
-//   - Whenever a directory level has pre-existing subfolders, multiple/partial similar-title clusters,
-//     or a mix of random-hash/garbled videos and titled videos, ALL videos at that level are placed
-//     into clean subfolders so the directory root has zero loose files:
+//   - Whenever a directory level has pre-existing subfolders or distinct similar-title clusters,
+//     ALL videos at that level are placed into clean subfolders so the directory root has zero loose files:
 //       * >=2 similar-title videos -> "<keyword>/01.ext", "02.ext"...
-//       * garbled/hash/serial/self-titled videos -> "<parentDirTitle>/01.ext", "02.ext"...
-//       * unique titled single videos -> "<cleanTitle>/<cleanedVideoWithTechTags>.ext"
-//   - Otherwise (simple leaf work folder), videos stay flat in that directory using planCleanVideoTargetNames.
+//       * all remaining root videos (garbled/hash/serial/self-titled + unique standalone titled)
+//         -> ONE single "<parentDirTitle>/" subfolder (hashes/serials numbered 01.ext..., titled keep cleaned keywords + tech tags)
+//   - Otherwise (no pre-existing subfolders and no distinct similar-title cluster), videos stay flat
+//     in that directory using planCleanVideoTargetNames.
 func planCleanDirectoryTree(
 	videos []cleanTreeVideoInput,
 	subs []cleanTreeSubInput,
@@ -1723,7 +1722,6 @@ func planCleanDirectoryTree(
 				hasKW:      hasKW && !isSelfFolder,
 				groupKey:   gKey,
 				groupTitle: gTitle,
-				isGarbled:  !si.IsSerial && part == 0 && !hasKW && gKey == "",
 			}
 		}
 
@@ -1734,9 +1732,7 @@ func planCleanDirectoryTree(
 		}
 		similarMap := make(map[string]*similarBucket)
 		var similarGroups []*similarBucket
-		var uniqueTitled []cleanClassifiedVideo
-		var unreadableOrSerial []cleanClassifiedVideo
-		hasGarbled := false
+		var remainingRoot []cleanClassifiedVideo
 
 		for _, cv := range classified {
 			if cv.groupKey != "" && groupCount[cv.groupKey] >= 2 {
@@ -1752,14 +1748,7 @@ func planCleanDirectoryTree(
 				b.items = append(b.items, cv)
 				continue
 			}
-			if cv.hasKW {
-				uniqueTitled = append(uniqueTitled, cv)
-				continue
-			}
-			if cv.isGarbled {
-				hasGarbled = true
-			}
-			unreadableOrSerial = append(unreadableOrSerial, cv)
+			remainingRoot = append(remainingRoot, cv)
 		}
 
 		sort.SliceStable(similarGroups, func(i, j int) bool {
@@ -1775,8 +1764,7 @@ func planCleanDirectoryTree(
 
 		shouldBucket := opts.allowSubDirs && (hasExistingSubDirs ||
 			len(similarGroups) >= 2 ||
-			(len(similarGroups) == 1 && hasNonGroupRootVideos) ||
-			(hasGarbled && len(uniqueTitled) > 0))
+			(len(similarGroups) == 1 && hasNonGroupRootVideos))
 
 		// Track target (subDir, stem) for subtitle matching within this source directory node.
 		targetBySrcNameLower := make(map[string]videoMatchTarget, len(node.videos))
@@ -1888,8 +1876,9 @@ func planCleanDirectoryTree(
 				}
 			}
 
-			// 2b. Unreadable / random-hash / serial / self-titled videos -> "<parentDirTitle>/01.ext", "02.ext"...
-			if len(unreadableOrSerial) > 0 {
+			// 2b. All remaining root videos (garbled/hash/serial/self-titled + unique standalone titled)
+			// -> ONE single "<parentDirTitle>/" subfolder (avoids per-video folder explosion).
+			if len(remainingRoot) > 0 {
 				parentBucket := sanitizeCNTitle(node.cleanName, maxLen)
 				if parentBucket == "" {
 					parentBucket = "未命名合集"
@@ -1898,50 +1887,60 @@ func planCleanDirectoryTree(
 				usedChildDirs[strings.ToLower(parentBucket)] = struct{}{}
 				subDir := joinRelSubDir(outSubDir, parentBucket)
 
-				ordered := orderCleanClassifiedVideos(unreadableOrSerial, true)
-				padWidth := 2
-				if len(ordered) >= 100 {
-					padWidth = 3
-				}
+				ordered := orderCleanClassifiedVideos(remainingRoot, true)
 				used := ensureUsedMap(subDir)
-				for idx, cv := range ordered {
+				if len(ordered) == 1 {
+					cv := ordered[0]
 					ext := filepathExtLower(cv.input.entry.Name)
-					targetFile := deduplicateFileName(fmt.Sprintf("%0*d%s", padWidth, idx+1, ext), used)
-					recordVideoTarget(cv, subDir, targetFile)
-				}
-			}
-
-			// 2c. Unique titled standalone videos -> "<cleanTitle>/<cleanedVideoWithTechTags>.ext"
-			if len(uniqueTitled) > 0 {
-				sort.SliceStable(uniqueTitled, func(i, j int) bool {
-					return naturalNameLess(uniqueTitled[i].input.entry.Name, uniqueTitled[j].input.entry.Name)
-				})
-				for _, cv := range uniqueTitled {
-					vidDir := sanitizeCNTitle(cv.groupTitle, maxLen)
-					if vidDir == "" {
-						vidDir = sanitizeCNTitle(
-							cleanCNTitleWithAliases(cv.input.entry.Name, maxLen, opts.cfg.Words, opts.aliases, opts.trackAliasHits, opts.incrementHit),
+					var targetFile string
+					if cv.hasKW {
+						vidStem := sanitizeCNTitle(
+							cleanCNVideoNameWithAliases(cv.input.entry.Name, maxLen, opts.cfg.Words, opts.aliases, opts.trackAliasHits, opts.incrementHit),
 							maxLen,
 						)
+						if vidStem == "" {
+							vidStem = sanitizeCNTitle(cv.groupTitle, maxLen)
+						}
+						if vidStem == "" {
+							vidStem = "01"
+						}
+						targetFile = deduplicateFileName(vidStem+ext, used)
+					} else {
+						targetFile = deduplicateFileName("01"+ext, used)
 					}
-					if vidDir == "" {
-						vidDir = firstNonEmpty(sanitizeCNTitle(node.cleanName, maxLen), "未命名视频")
-					}
-					vidDir = deduplicateDirName(vidDir, usedChildDirs)
-					usedChildDirs[strings.ToLower(vidDir)] = struct{}{}
-					subDir := joinRelSubDir(outSubDir, vidDir)
-
-					ext := filepathExtLower(cv.input.entry.Name)
-					vidStem := sanitizeCNTitle(
-						cleanCNVideoNameWithAliases(cv.input.entry.Name, maxLen, opts.cfg.Words, opts.aliases, opts.trackAliasHits, opts.incrementHit),
-						maxLen,
-					)
-					if vidStem == "" {
-						vidStem = vidDir
-					}
-					used := ensureUsedMap(subDir)
-					targetFile := deduplicateFileName(vidStem+ext, used)
 					recordVideoTarget(cv, subDir, targetFile)
+				} else {
+					specs := make([]cleanVideoSpec, len(ordered))
+					orderedPartCount := 0
+					for i, cv := range ordered {
+						specs[i] = cleanVideoSpec{
+							name:   cv.input.entry.Name,
+							serial: cv.serial,
+							part:   cv.part,
+						}
+						if cv.part > 0 {
+							orderedPartCount++
+						}
+					}
+					targets := planCleanVideoTargetNames(
+						specs,
+						node.rawName,
+						true,
+						parentBucket,
+						normalizeCompactFold(parentBucket),
+						normFullNode,
+						false,
+						orderedPartCount,
+						maxLen,
+						opts.cfg,
+						opts.aliases,
+						opts.trackAliasHits,
+						opts.incrementHit,
+					)
+					for i, cv := range ordered {
+						targetFile := deduplicateFileName(targets[i], used)
+						recordVideoTarget(cv, subDir, targetFile)
+					}
 				}
 			}
 		}

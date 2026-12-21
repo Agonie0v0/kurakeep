@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/cleaner"
 	"github.com/Agonie0v0/kurakeep/internal/config"
@@ -1495,7 +1496,11 @@ func (e *Engine) recordRunActions(ctx context.Context, cfg config.AppConfig, cli
 	if client != nil {
 		backend = client.BackendName()
 	}
-	created := cover.CreatedArtifacts(ctx)
+	baseCtx := ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	created := cover.CreatedArtifacts(baseCtx)
 	byDir, separate := groupCreatedArtifacts(actions, created)
 	for _, artifact := range separate {
 		m := runActionMeta{StorageInstanceID: storageInstanceID(cfg, client), ArtifactScope: artifact.LocalScope, IdentityCaptured: true, Size: artifact.Size, Fingerprint: artifact.Fingerprint, RecordedCreation: true}
@@ -1505,7 +1510,9 @@ func (e *Engine) recordRunActions(ctx context.Context, cfg config.AppConfig, cli
 		raw, _ := json.Marshal(m)
 		actions = append(actions, db.RunAction{Seq: len(actions) + 1, ActionType: "artifact", DstID: artifact.ID, MetaJSON: string(raw)})
 	}
-	metas := buildRunActionMetas(ctx, cfg, client, actions, byDir)
+	metaCtx, metaCancel := context.WithTimeout(context.WithoutCancel(baseCtx), 30*time.Second)
+	defer metaCancel()
+	metas := buildRunActionMetas(metaCtx, cfg, client, actions, byDir)
 	for i := range actions {
 		act := actions[i]
 		act.RunID = runID
@@ -1622,10 +1629,60 @@ func rollbackKey(id string) string {
 	return id
 }
 
+type cachedParentListing struct {
+	entries  []storage.Entry
+	notFound bool
+}
+
 func buildRunActionMetas(ctx context.Context, cfg config.AppConfig, client storage.Client, actions []db.RunAction, byDir map[string][]fileIdentity) []string {
 	instance := storageInstanceID(cfg, client)
 	out := make([]string, len(actions))
 	bySrc := make(map[string]fileIdentity)
+	var dirCache map[string]cachedParentListing
+	if client != nil && isPathBasedBackend(client.BackendName()) {
+		dirCache = make(map[string]cachedParentListing)
+	}
+	captureIdentity := func(id string) (fileIdentity, bool) {
+		if client == nil || !isPathBasedBackend(client.BackendName()) || strings.TrimSpace(id) == "" {
+			return fileIdentity{}, false
+		}
+		norm := normalizeReservedID(id, true)
+		if norm == "" || norm == "/" {
+			return fileIdentity{}, false
+		}
+		parent := path.Dir(norm)
+		base := path.Base(norm)
+		cached, hit := dirCache[parent]
+		if !hit {
+			entries, err := client.ListDir(ctx, parent)
+			if err != nil {
+				if isNotFoundError(err) {
+					dirCache[parent] = cachedParentListing{notFound: true}
+				}
+				return fileIdentity{}, false
+			}
+			cached = cachedParentListing{entries: entries}
+			dirCache[parent] = cached
+		}
+		if cached.notFound {
+			return fileIdentity{}, false
+		}
+		for _, ent := range cached.entries {
+			if ent.Name == base || normalizeReservedID(ent.ID, true) == norm {
+				ident := fileIdentity{
+					Path:  norm,
+					IsDir: ent.IsDir,
+					Size:  ent.Size,
+					Mtime: ent.Mtime,
+				}
+				if !ent.IsDir {
+					ident.Fingerprint = contentHashIfCheap(ctx, client, id)
+				}
+				return ident, true
+			}
+		}
+		return fileIdentity{}, false
+	}
 	// Reverse order: a rename whose result was moved afterwards inherits the move's identity (same file).
 	for i := len(actions) - 1; i >= 0; i-- {
 		a := actions[i]
@@ -1646,7 +1703,7 @@ func buildRunActionMetas(ctx context.Context, cfg config.AppConfig, client stora
 		// A later move is stronger evidence than a new occupant at the old name.
 		ident, ok := bySrc[rollbackKey(a.DstID)]
 		if !ok {
-			ident, ok = captureFileIdentity(ctx, client, a.DstID)
+			ident, ok = captureIdentity(a.DstID)
 		}
 		if ok {
 			m.IdentityCaptured = true
@@ -1657,7 +1714,7 @@ func buildRunActionMetas(ctx context.Context, cfg config.AppConfig, client stora
 				}
 			}
 			if a.ActionType == "copy" || a.ActionType == "hardlink" || a.ActionType == "symlink" {
-				if srcIdent, srcOK := captureFileIdentity(ctx, client, a.SrcID); srcOK && !srcIdent.IsDir {
+				if srcIdent, srcOK := captureIdentity(a.SrcID); srcOK && !srcIdent.IsDir {
 					m.SrcMtime = srcIdent.Mtime
 				}
 			}

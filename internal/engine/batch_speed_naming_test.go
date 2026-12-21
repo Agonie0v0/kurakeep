@@ -218,21 +218,23 @@ func TestCNSequentialNaming_100PlusSingleSubAndSandbox(t *testing.T) {
 			byID[m.Source.ID] = m.TargetName
 			subByID[m.Source.ID] = m.SubDir
 		}
-		// Mixed garbled hashes + standalone titled videos -> bucketed into clean subfolders (zero loose root files).
+		// Flat folder with NO pre-existing subdirs and NO similar-title cluster: stays FLAT (SubDir == "").
+		for id, sd := range subByID {
+			if sd != "" {
+				t.Fatalf("expected flat folder (SubDir == \"\") for %q, got SubDir=%q", id, sd)
+			}
+		}
 		if byID["h1"] != "01.mp4" || byID["h2"] != "02.mp4" || byID["n1"] != "03.mp4" {
 			t.Fatalf("expected hash/serial files numbered 01..03, got h1=%q h2=%q n1=%q", byID["h1"], byID["h2"], byID["n1"])
 		}
-		if subByID["h1"] != "OnlyFans博主合集" || subByID["h2"] != "OnlyFans博主合集" || subByID["n1"] != "OnlyFans博主合集" {
-			t.Fatalf("expected hash/serial files grouped under OnlyFans博主合集, got %+v", subByID)
+		if byID["kw1"] != "1被吃 绑架强制.mp4" {
+			t.Fatalf("kw1 = %q, want 1被吃 绑架强制.mp4", byID["kw1"])
 		}
-		if byID["kw1"] != "1被吃 绑架强制.mp4" || subByID["kw1"] != "1被吃 绑架强制" {
-			t.Fatalf("kw1 = (%q, %q), want (1被吃 绑架强制, 1被吃 绑架强制.mp4)", subByID["kw1"], byID["kw1"])
+		if byID["kw2"] != "2.8私信 萝卜插入双洞 (AI增强4K).mp4" {
+			t.Fatalf("kw2 = %q, want 2.8私信 萝卜插入双洞 (AI增强4K).mp4", byID["kw2"])
 		}
-		if byID["kw2"] != "2.8私信 萝卜插入双洞 (AI增强4K).mp4" || subByID["kw2"] != "2.8私信 萝卜插入双洞" {
-			t.Fatalf("kw2 = (%q, %q), want (2.8私信 萝卜插入双洞, 2.8私信 萝卜插入双洞 (AI增强4K).mp4)", subByID["kw2"], byID["kw2"])
-		}
-		if byID["sub_kw2"] != "2.8私信 萝卜插入双洞 (AI增强4K).chs.srt" || subByID["sub_kw2"] != "2.8私信 萝卜插入双洞" {
-			t.Fatalf("sub_kw2 = (%q, %q), want matching keyword subtitle in same subdir", subByID["sub_kw2"], byID["sub_kw2"])
+		if byID["sub_kw2"] != "2.8私信 萝卜插入双洞 (AI增强4K).chs.srt" {
+			t.Fatalf("sub_kw2 = %q, want matching keyword subtitle", byID["sub_kw2"])
 		}
 	})
 
