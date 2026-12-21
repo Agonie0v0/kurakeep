@@ -315,6 +315,14 @@ export function phaseLabel(phase: string): string {
       return '生成封面';
     case 'strm':
       return '生成 STRM';
+    case 'strm_sync':
+      return '同步 STRM';
+    case 'rollback':
+      return '回滚运行';
+    case 'purge':
+      return '彻底删除';
+    case 'maintenance':
+      return '后台维护';
     case 'cancelling':
       return '正在停止';
     default:

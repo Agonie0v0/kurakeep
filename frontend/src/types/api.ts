@@ -200,6 +200,8 @@ export interface AuthMeResponse {
 export interface SystemStatus {
   running: boolean;
   phase: string;
+  active_task?: string;
+  cancellable?: boolean;
   detail?: string;
   step_current?: number;
   step_total?: number;

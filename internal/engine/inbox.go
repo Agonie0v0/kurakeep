@@ -755,7 +755,7 @@ func (e *Engine) PrepareInboxItems(ctx context.Context, targets []InboxTargetIte
 		return res, nil
 	}
 
-	lockErr := e.WithMaintenanceLock(func() error {
+	lockErr := e.WithMaintenanceTask(ctx, "scanning", "预处理收件箱", true, func(ctx context.Context) error {
 		startTime := time.Now()
 		cfg, err := e.db.LoadConfig(ctx)
 		if err != nil {
@@ -839,7 +839,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 		ctx = context.Background()
 	}
 	if !e.runMu.TryLock() {
-		return nil, ErrAlreadyRunning
+		return nil, e.busyError(ErrAlreadyRunning)
 	}
 	defer e.runMu.Unlock()
 

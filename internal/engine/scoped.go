@@ -40,7 +40,7 @@ func (e *Engine) RunScopedOrganize(ctx context.Context, req ScopedOrganizeReques
 	}
 
 	if !e.runMu.TryLock() {
-		return nil, ErrAlreadyRunning
+		return nil, e.busyError(ErrAlreadyRunning)
 	}
 	defer e.runMu.Unlock()
 

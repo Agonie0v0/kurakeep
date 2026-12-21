@@ -114,17 +114,90 @@ func (e *Engine) WithMaintenanceLock(fn func() error) error {
 	if fn == nil {
 		return nil
 	}
+	return e.WithMaintenanceTask(e.effectiveCtx(), "maintenance", "后台维护", false, func(context.Context) error {
+		return fn()
+	})
+}
+
+// WithMaintenanceTask runs fn under the exclusive run lock while broadcasting active task status
+// over SSE (phase, active_task, detail, cancellable). When cancellable is true, CancelCurrentRun
+// cancels taskCtx so background tasks such as STRM sync can be stopped gracefully from the UI.
+func (e *Engine) WithMaintenanceTask(
+	ctx context.Context,
+	phase string,
+	taskLabel string,
+	cancellable bool,
+	fn func(taskCtx context.Context) error,
+) error {
+	if fn == nil {
+		return nil
+	}
 	if e.IsRunning() {
-		return ErrMaintenanceBusy
+		return e.busyError(ErrMaintenanceBusy)
 	}
 	if !e.runMu.TryLock() {
-		return ErrMaintenanceBusy
+		return e.busyError(ErrMaintenanceBusy)
 	}
 	defer e.runMu.Unlock()
 	if e.IsRunning() {
-		return ErrMaintenanceBusy
+		return e.busyError(ErrMaintenanceBusy)
 	}
-	return fn()
+
+	phase = strings.TrimSpace(phase)
+	if phase == "" {
+		phase = "maintenance"
+	}
+	taskLabel = strings.TrimSpace(taskLabel)
+	if taskLabel == "" {
+		taskLabel = "后台维护"
+	}
+	if ctx == nil {
+		ctx = e.effectiveCtx()
+	}
+
+	taskCtx := ctx
+	var taskCancel context.CancelFunc
+	if cancellable {
+		taskCtx, taskCancel = context.WithCancel(ctx)
+		defer taskCancel()
+	}
+
+	e.stateMu.Lock()
+	e.running = true
+	e.phase = phase
+	e.activeTask = taskLabel
+	e.cancellable = cancellable
+	e.detail = "正在执行 " + taskLabel
+	e.stepCurrent = 0
+	e.stepTotal = 0
+	e.currentRunID = 0
+	e.processed = 0
+	e.total = 0
+	e.opsUsed = 0
+	e.cancelCurrent = taskCancel
+	e.stateMu.Unlock()
+	if e.hub != nil {
+		e.hub.PublishStatus(e.Status())
+	}
+
+	// Declared AFTER defer e.runMu.Unlock() so idle state is always restored BEFORE releasing runMu.
+	defer func() {
+		e.stateMu.Lock()
+		e.running = false
+		e.phase = "idle"
+		e.activeTask = ""
+		e.cancellable = false
+		e.detail = ""
+		e.stepCurrent = 0
+		e.stepTotal = 0
+		e.cancelCurrent = nil
+		e.stateMu.Unlock()
+		if e.hub != nil {
+			e.hub.PublishStatus(e.Status())
+		}
+	}()
+
+	return fn(taskCtx)
 }
 
 // ReloadConfigAndNotify reloads config from DB and synchronizes background integrations and scheduler state.

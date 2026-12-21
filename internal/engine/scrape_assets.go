@@ -1993,7 +1993,7 @@ func (e *Engine) ApproveOrganizePlan(ctx context.Context, planID int64) (*db.His
 		return nil, errors.New("database is nil")
 	}
 	if !e.runMu.TryLock() {
-		return nil, ErrAlreadyRunning
+		return nil, e.busyError(ErrAlreadyRunning)
 	}
 	defer e.runMu.Unlock()
 

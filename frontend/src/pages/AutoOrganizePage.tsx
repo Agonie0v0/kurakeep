@@ -781,28 +781,48 @@ export function AutoOrganizePage({
             <div className="ow-control-head">
               <div className="ow-control-badges">
                 <StatusDot tone={isRunning ? 'ok' : hasError ? 'danger' : 'neutral'} live={isRunning} />
-                {isRunning ? phaseLabel(status?.phase ?? '')
+                {isRunning
+                  ? status?.phase === 'cancelling'
+                    ? '正在停止…'
+                    : status?.current_run_id === 0 && status?.active_task
+                      ? `正在执行 ${status.active_task}`
+                      : phaseLabel(status?.phase ?? '')
                   : needsDrive ? '请先连接云盘'
                   : needsFolders ? '请选择收件箱和存放目录'
                   : !status || !savedConfig ? '正在读取设置…'
                   : needsSave ? '请先保存更改'
                   : '整理收件箱'}
+                {isRunning && status?.detail ? (
+                  <span className="t-meta" title={status.detail}>
+                    · {status.detail}
+                  </span>
+                ) : null}
                 {!sseConnected && isRunning && <Badge variant="warn">正在重新连接</Badge>}
               </div>
 
               <div className="ow-control-actions">
                 {isRunning ? (
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    loading={runBusy === 'cancel'}
-                    disabled={runBusy !== null}
-                    data-testid="auto-organize-cancel-btn"
-                    onClick={() => void handleCancelRun()}
-                  >
-                    <Square size={13} aria-hidden="true" />
-                    停止整理
-                  </Button>
+                  status?.cancellable !== false ? (
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      loading={runBusy === 'cancel'}
+                      disabled={runBusy !== null || status?.phase === 'cancelling'}
+                      data-testid="auto-organize-cancel-btn"
+                      onClick={() => void handleCancelRun()}
+                    >
+                      <Square size={13} aria-hidden="true" />
+                      {status?.phase === 'cancelling'
+                        ? '正在停止…'
+                        : status?.current_run_id === 0 && status?.active_task
+                          ? `停止${status.active_task}`
+                          : '停止整理'}
+                    </Button>
+                  ) : (
+                    <Badge variant="warn">
+                      正在执行{status?.active_task ? ` ${status.active_task}` : '后台维护'}…
+                    </Badge>
+                  )
                 ) : needsDrive ? (
                   <Button variant="primary" onClick={() => onNavigate('settings', 'storage')}>连接云盘</Button>
                 ) : needsFolders || needsSave ? (

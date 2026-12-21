@@ -174,9 +174,18 @@ export function OrganizeProgressCard({
   const opsPillTone =
     opsPct >= 90 ? 'is-danger' : opsPct >= 70 ? 'is-warn' : '';
 
+  const canCancel = Boolean(onCancelRun) && status?.cancellable !== false;
+  const cancelLabel =
+    activeRunId === 0 && status?.active_task
+      ? `停止${status.active_task}`
+      : '停止整理';
   const phaseText =
     isRunning && status?.phase
-      ? phaseLabel(status.phase)
+      ? status.phase === 'cancelling'
+        ? phaseLabel(status.phase)
+        : activeRunId === 0 && status.active_task
+          ? `正在执行 ${status.active_task}`
+          : phaseLabel(status.phase)
       : actionLabel || '正在整理';
   const detailText =
     status?.detail?.trim() ||
@@ -187,7 +196,7 @@ export function OrganizeProgressCard({
         : '');
 
   const handleCancel = async () => {
-    if (!onCancelRun || cancelling || isCancelling) return;
+    if (!canCancel || !onCancelRun || cancelling || isCancelling) return;
     setCancelling(true);
     try {
       await onCancelRun();
@@ -247,7 +256,7 @@ export function OrganizeProgressCard({
               ? `${progressCurrent} / ${progressTotal} (${progressPct}%)`
               : '进行中…'}
           </span>
-          {onCancelRun ? (
+          {canCancel ? (
             <Button
               size="sm"
               variant="danger"
@@ -257,7 +266,7 @@ export function OrganizeProgressCard({
               onClick={() => void handleCancel()}
             >
               <Square size={12} aria-hidden="true" />
-              {isCancelling ? '正在停止…' : '停止整理'}
+              {isCancelling ? '正在停止…' : cancelLabel}
             </Button>
           ) : null}
         </div>

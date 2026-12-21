@@ -24,6 +24,7 @@ import type {
   RegisterDirtyGuard,
   StrmSyncProgress,
   StrmTabId,
+  SystemStatus,
 } from '../types/api';
 import { StrmSyncTab } from './governance/StrmSyncTab';
 import {
@@ -37,7 +38,9 @@ import './settings/setup.css';
 export interface StrmPageProps {
   activeTab: StrmTabId;
   onTabChange: (tab: StrmTabId) => void;
+  status?: SystemStatus | null;
   liveStrmProgress?: StrmSyncProgress | null;
+  onCancelRun?: () => Promise<void>;
   onNavigate: (page: NavPage, subTab?: string) => void;
   onRefreshAll: () => Promise<void>;
   registerDirtyGuard?: RegisterDirtyGuard;
@@ -57,7 +60,9 @@ function serializeStrmState(cfg: PublicAppConfig): string {
 export function StrmPage({
   activeTab,
   onTabChange,
+  status,
   liveStrmProgress,
+  onCancelRun,
   onNavigate,
   onRefreshAll,
   registerDirtyGuard,
@@ -246,7 +251,12 @@ export function StrmPage({
               当前同步任务将按服务端已保存的旧配置执行，建议先保存更改后再触发同步。
             </Callout>
           ) : null}
-          <StrmSyncTab onNavigate={onNavigate} liveProgress={liveStrmProgress} />
+          <StrmSyncTab
+            onNavigate={onNavigate}
+            status={status}
+            liveProgress={liveStrmProgress}
+            onCancelRun={onCancelRun}
+          />
         </>
       ) : null}
 

@@ -133,7 +133,7 @@ func (e *Engine) PurgeMediaItem(ctx context.Context, itemID int64, req PurgeMedi
 	}
 
 	var result *PurgeMediaResult
-	err := e.WithMaintenanceLock(func() error {
+	err := e.WithMaintenanceTask(ctx, "purge", "彻底删除", false, func(ctx context.Context) error {
 		cfg, err := e.db.LoadConfig(ctx)
 		if err != nil {
 			return err
@@ -650,7 +650,7 @@ func (e *Engine) HandleEmbyDeletedWebhook(ctx context.Context, cfg config.AppCon
 func (e *Engine) runEmbyLinkedDeleteWithLock(ctx context.Context, cfg config.AppConfig, ev *emby.WebhookEvent, embyPath, cloudPath string) {
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		err := e.WithMaintenanceLock(func() error {
+		err := e.WithMaintenanceTask(ctx, "purge", "Emby 联动删除", false, func(ctx context.Context) error {
 			e.executeEmbyLinkedDelete(ctx, cfg, ev, embyPath, cloudPath)
 			return nil
 		})

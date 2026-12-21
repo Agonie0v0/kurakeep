@@ -841,7 +841,9 @@ function AppContent() {
         <StrmPage
           activeTab={(route.tab as StrmTabId) ?? 'sync'}
           onTabChange={(tab) => navigate('strm', tab)}
+          status={status}
           liveStrmProgress={liveStrmProgress}
+          onCancelRun={handleCancelRun}
           onNavigate={navigate}
           onRefreshAll={refreshRuntimeData}
           registerDirtyGuard={registerDirtyGuard}

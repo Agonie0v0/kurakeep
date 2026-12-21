@@ -104,7 +104,7 @@ func (e *Engine) ScanDuplicates(ctx context.Context) (int, error) {
 		return 0, errors.New("database is nil")
 	}
 	var groups int
-	err := e.WithMaintenanceLock(func() error {
+	err := e.WithMaintenanceTask(ctx, "scanning", "重复扫描", true, func(ctx context.Context) error {
 		rows, err := e.db.ListIngestedForFingerprint(ctx)
 		if err != nil {
 			return err
@@ -249,7 +249,7 @@ func (e *Engine) ResolveDuplicateGroup(ctx context.Context, groupID int64, actio
 
 	deleted := 0
 	var errs []string
-	err = e.WithMaintenanceLock(func() error {
+	err = e.WithMaintenanceTask(ctx, "cleaning", "重复文件清理", false, func(ctx context.Context) error {
 		cfg, err := e.db.LoadConfig(ctx)
 		if err != nil {
 			return err
@@ -422,7 +422,7 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 		return res, nil
 	}
 
-	lockErr := e.WithMaintenanceLock(func() error {
+	lockErr := e.WithMaintenanceTask(ctx, "organizing", "批量重洗命名", true, func(ctx context.Context) error {
 		cfg, err := e.db.LoadConfig(ctx)
 		if err != nil {
 			return err
@@ -707,7 +707,7 @@ func (e *Engine) ScanDeadLinks(ctx context.Context, limit int) (*DeadlinksScanRe
 		Message: "巡检完成",
 	}
 
-	lockErr := e.WithMaintenanceLock(func() error {
+	lockErr := e.WithMaintenanceTask(ctx, "scanning", "死链巡检", true, func(ctx context.Context) error {
 		cfg, err := e.db.LoadConfig(ctx)
 		if err != nil {
 			return err
@@ -886,7 +886,7 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 		return res, nil
 	}
 
-	lockErr := e.WithMaintenanceLock(func() error {
+	lockErr := e.WithMaintenanceTask(ctx, "rollback", "运行回滚", false, func(ctx context.Context) error {
 		cfg, err := e.db.LoadConfig(ctx)
 		if err != nil {
 			return err

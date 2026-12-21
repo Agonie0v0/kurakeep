@@ -212,7 +212,7 @@ func (e *Engine) SyncStrm(ctx context.Context, req StrmSyncRequest) (*strm.SyncR
 	}
 
 	var out *strm.SyncResult
-	lockErr := e.WithMaintenanceLock(func() error {
+	lockErr := e.WithMaintenanceTask(ctx, "strm_sync", "STRM 同步", true, func(ctx context.Context) error {
 		cfg, err := e.db.LoadConfig(ctx)
 		if err != nil {
 			e.logf("ERROR", "strm", 0, "STRM 同步失败: source=%s dry_run=%t clean_orphans=%t scope=%s err=加载配置失败: %v", source, req.DryRun, req.CleanOrphans, scope, err)
@@ -229,11 +229,28 @@ func (e *Engine) SyncStrm(ctx context.Context, req StrmSyncRequest) (*strm.SyncR
 
 		started := time.Now()
 		e.logf("INFO", "strm", 0, "开始 STRM 同步: source=%s dry_run=%t clean_orphans=%t scope=%s", source, req.DryRun, req.CleanOrphans, scope)
+
+		var lastStatusPush time.Time
+		lastProgressPhase := ""
 		svc := e.cloneStrmService(nil, func(p strm.SyncProgress) {
 			if e.hub != nil {
 				e.hub.Publish("strm_sync", p)
 			}
+			now := time.Now()
+			if p.Phase != lastProgressPhase || now.Sub(lastStatusPush) >= 400*time.Millisecond {
+				lastProgressPhase = p.Phase
+				lastStatusPush = now
+				detail := strings.TrimSpace(p.Message)
+				if detail == "" && strings.TrimSpace(p.Target) != "" {
+					detail = "正在同步: " + strings.TrimSpace(p.Target)
+				}
+				if detail == "" {
+					detail = "正在执行 STRM 同步 (" + source + ")"
+				}
+				e.updateStepProgress("strm_sync", detail, p.Current, p.Total)
+			}
 		})
+		e.updateStepProgress("strm_sync", "开始 STRM 同步 ("+source+")", 0, 0)
 		if e.hub != nil {
 			e.hub.Publish("strm_sync", strm.SyncProgress{
 				Phase:   "start",
@@ -281,12 +298,21 @@ func (e *Engine) SyncStrm(ctx context.Context, req StrmSyncRequest) (*strm.SyncR
 		}
 
 		durMs := time.Since(started).Milliseconds()
+		if syncErr == nil && ctx.Err() != nil {
+			syncErr = ctx.Err()
+		}
 		if syncErr != nil {
-			level := "ERROR"
-			if errors.Is(syncErr, context.Canceled) {
-				level = "WARN"
+			if isCancelError(ctx, syncErr) {
+				e.logf("WARN", "strm", 0, "STRM 同步已手动中止: source=%s dry_run=%t clean_orphans=%t scope=%s duration_ms=%d", source, req.DryRun, req.CleanOrphans, scope, durMs)
+				if e.hub != nil {
+					e.hub.Publish("strm_sync", strm.SyncProgress{
+						Phase:   "cancelled",
+						Message: "STRM 同步已手动中止",
+					})
+				}
+				return context.Canceled
 			}
-			e.logf(level, "strm", 0, "STRM 同步失败: source=%s dry_run=%t clean_orphans=%t scope=%s duration_ms=%d err=%v", source, req.DryRun, req.CleanOrphans, scope, durMs, syncErr)
+			e.logf("ERROR", "strm", 0, "STRM 同步失败: source=%s dry_run=%t clean_orphans=%t scope=%s duration_ms=%d err=%v", source, req.DryRun, req.CleanOrphans, scope, durMs, syncErr)
 			if e.hub != nil {
 				e.hub.Publish("strm_sync", strm.SyncProgress{
 					Phase:   "error",
@@ -1190,8 +1216,12 @@ func (e *Engine) maybeRunScheduledStrmSync(ctx context.Context) {
 			return
 		}
 		e.stateMu.Lock()
-		e.lastStrmSyncErrAt = now
+		e.lastStrmSyncErrAt = e.nowFn()
 		e.stateMu.Unlock()
+		if errors.Is(syncErr, context.Canceled) {
+			e.logf("INFO", "strm", 0, "定时 STRM 同步已手动中止，将在冷却后重试")
+			return
+		}
 		e.logf("WARN", "strm", 0, "定时 STRM 同步失败: %v", syncErr)
 		return
 	}

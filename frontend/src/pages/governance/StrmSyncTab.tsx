@@ -6,6 +6,7 @@ import {
   Play,
   RefreshCw,
   Settings as SettingsIcon,
+  Square,
 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import {
@@ -33,6 +34,7 @@ import type {
   StrmStatusResponse,
   StrmSyncProgress,
   StrmSyncResult,
+  SystemStatus,
 } from '../../types/api';
 import { Block, Field, TextInput } from '../settings/fields';
 import { getErrorMessage } from './shared';
@@ -70,10 +72,12 @@ function playbackModeLabel(mode: StrmPlaybackMode | string): string {
 
 export interface StrmSyncTabProps {
   onNavigate?: (page: NavPage, subTab?: string) => void;
+  status?: SystemStatus | null;
   liveProgress?: StrmSyncProgress | null;
+  onCancelRun?: () => Promise<void>;
 }
 
-export function StrmSyncTab({ onNavigate, liveProgress }: StrmSyncTabProps) {
+export function StrmSyncTab({ onNavigate, status, liveProgress, onCancelRun }: StrmSyncTabProps) {
   const toast = useToast();
   const [statusData, setStatusData] = useState<StrmStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -81,8 +85,30 @@ export function StrmSyncTab({ onNavigate, liveProgress }: StrmSyncTabProps) {
   const [targetDir, setTargetDir] = useState('');
   const [cleanOrphans, setCleanOrphans] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [confirmCleanOpen, setConfirmCleanOpen] = useState(false);
   const [syncResult, setSyncResult] = useState<StrmSyncResult | null>(null);
+
+  const isBgStrmRunning = Boolean(
+    status?.running &&
+      (status.phase === 'strm_sync' ||
+        status.active_task === 'STRM 同步' ||
+        (status.phase === 'cancelling' && status.active_task === 'STRM 同步')),
+  );
+  const isSyncActive = syncing || isBgStrmRunning;
+  const isCancelling =
+    cancelling || (isBgStrmRunning && status?.phase === 'cancelling');
+  const otherTaskBusy = Boolean(status?.running && !isBgStrmRunning);
+
+  const handleStopSync = async () => {
+    if (!onCancelRun || isCancelling) return;
+    setCancelling(true);
+    try {
+      await onCancelRun();
+    } finally {
+      setCancelling(false);
+    }
+  };
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
@@ -325,11 +351,29 @@ export function StrmSyncTab({ onNavigate, liveProgress }: StrmSyncTabProps) {
             <span>同步完成后清理失效孤儿 .strm（仅删本地失效 .strm 与空目录，绝不删除云盘原件）</span>
           </label>
 
-          {syncing ? (
-            <Callout tone="info" title="正在执行 STRM 同步…">
+          {isSyncActive ? (
+            <Callout
+              tone={isCancelling ? 'warn' : 'info'}
+              title={isCancelling ? '正在停止 STRM 同步…' : '正在执行 STRM 同步…'}
+              actions={
+                onCancelRun ? (
+                  <Button
+                    size="xs"
+                    variant="danger"
+                    loading={cancelling}
+                    disabled={isCancelling}
+                    data-testid="strm-sync-cancel-btn"
+                    onClick={() => void handleStopSync()}
+                  >
+                    <Square size={12} aria-hidden="true" />
+                    {isCancelling ? '正在停止…' : '停止同步'}
+                  </Button>
+                ) : undefined
+              }
+            >
               <Stack gap="2">
                 <span className="t-meta">
-                  {liveProgress?.message || '正在扫描并对比本地 STRM 树，请稍候…'}
+                  {liveProgress?.message || status?.detail || '正在扫描并对比本地 STRM 树，请稍候…'}
                 </span>
                 {liveProgress?.target ? (
                   <span className="t-meta mono u-break-all">
@@ -345,13 +389,19 @@ export function StrmSyncTab({ onNavigate, liveProgress }: StrmSyncTabProps) {
                 ) : null}
               </Stack>
             </Callout>
+          ) : otherTaskBusy ? (
+            <Callout tone="warn" title={`当前正在执行 ${status?.active_task || '其他任务'}，暂不可启动同步`}>
+              <span className="t-meta">
+                {status?.detail || '请等待当前任务完成或中止后再执行 STRM 同步。'}
+              </span>
+            </Callout>
           ) : null}
 
           <InlineRow gap="2" wrap>
             <Button
               size="sm"
-              loading={syncing}
-              disabled={syncing}
+              loading={isSyncActive}
+              disabled={isSyncActive || otherTaskBusy}
               data-testid="strm-sync-dryrun-btn"
               onClick={() => void executeSync(true)}
             >
@@ -361,8 +411,8 @@ export function StrmSyncTab({ onNavigate, liveProgress }: StrmSyncTabProps) {
             <Button
               size="sm"
               variant="primary"
-              loading={syncing}
-              disabled={syncing}
+              loading={isSyncActive}
+              disabled={isSyncActive || otherTaskBusy}
               data-testid="strm-sync-run-btn"
               onClick={() => {
                 if (cleanOrphans) {

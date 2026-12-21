@@ -90,6 +90,8 @@ var (
 type SystemStatus struct {
 	Running          bool   `json:"running"`
 	Phase            string `json:"phase"`
+	ActiveTask       string `json:"active_task,omitempty"`
+	Cancellable      bool   `json:"cancellable,omitempty"`
 	Detail           string `json:"detail,omitempty"`
 	StepCurrent      int    `json:"step_current,omitempty"`
 	StepTotal        int    `json:"step_total,omitempty"`
@@ -212,6 +214,8 @@ type Engine struct {
 
 	running       bool
 	phase         string
+	activeTask    string
+	cancellable   bool
 	detail        string
 	stepCurrent   int
 	stepTotal     int
@@ -419,6 +423,8 @@ func (e *Engine) StatusWithConfig(cfg config.AppConfig) SystemStatus {
 	st := SystemStatus{
 		Running:          e.running,
 		Phase:            e.phase,
+		ActiveTask:       e.activeTask,
+		Cancellable:      e.cancellable,
 		Detail:           e.detail,
 		StepCurrent:      e.stepCurrent,
 		StepTotal:        e.stepTotal,
@@ -454,10 +460,10 @@ func (e *Engine) StatusWithConfig(cfg config.AppConfig) SystemStatus {
 	return st
 }
 
-// CancelCurrentRun signals any running organizer task to stop gracefully.
+// CancelCurrentRun signals any running organizer or cancellable maintenance task to stop gracefully.
 func (e *Engine) CancelCurrentRun() bool {
 	e.stateMu.Lock()
-	if !e.running || e.cancelCurrent == nil {
+	if !e.running || !e.cancellable || e.cancelCurrent == nil {
 		e.stateMu.Unlock()
 		return false
 	}
@@ -466,14 +472,48 @@ func (e *Engine) CancelCurrentRun() bool {
 	e.stateMu.Unlock()
 
 	cancel()
-	e.hub.PublishStatus(e.Status())
+	if e.hub != nil {
+		e.hub.PublishStatus(e.Status())
+	}
 	return true
+}
+
+func runTriggerTaskLabel(trigger string, dryRun bool) string {
+	if dryRun {
+		return "预览整理"
+	}
+	switch strings.ToLower(strings.TrimSpace(trigger)) {
+	case "scheduler", "schedule":
+		return "定时整理"
+	case "offline_auto":
+		return "离线自动整理"
+	case "inbox_organize":
+		return "手动整理"
+	case "review_approve", "review_batch":
+		return "待确认批准"
+	case "scoped":
+		return "指定目录整理"
+	case "telegram":
+		return "Telegram 整理"
+	default:
+		return "整理收件箱"
+	}
+}
+
+func (e *Engine) busyError(sentinel error) error {
+	e.stateMu.RLock()
+	task := strings.TrimSpace(e.activeTask)
+	e.stateMu.RUnlock()
+	if task == "" {
+		return sentinel
+	}
+	return fmt.Errorf("%w（当前正在执行：%s）", sentinel, task)
 }
 
 // StartRun validates configuration, creates a RunRecord, and executes the run asynchronously.
 func (e *Engine) StartRun(dryRunOverride *bool, trigger string) (int64, error) {
 	if !e.runMu.TryLock() {
-		return 0, ErrAlreadyRunning
+		return 0, e.busyError(ErrAlreadyRunning)
 	}
 
 	cfg, err := e.db.LoadConfig(context.Background())
@@ -527,7 +567,7 @@ func (e *Engine) RunOnce(ctx context.Context, dryRunOverride *bool, trigger stri
 		ctx = context.Background()
 	}
 	if !e.runMu.TryLock() {
-		return nil, ErrAlreadyRunning
+		return nil, e.busyError(ErrAlreadyRunning)
 	}
 	defer e.runMu.Unlock()
 
@@ -579,6 +619,8 @@ func (e *Engine) initRunState(cfg config.AppConfig, dryRun bool, trigger string)
 	e.stateMu.Lock()
 	e.running = true
 	e.phase = "scanning"
+	e.activeTask = runTriggerTaskLabel(trigger, dryRun)
+	e.cancellable = true
 	e.detail = ""
 	e.stepCurrent = 0
 	e.stepTotal = 0
@@ -676,6 +718,8 @@ func (e *Engine) finishRunState(rec *db.RunRecord, errMsg string) {
 	e.stateMu.Lock()
 	e.running = false
 	e.phase = "idle"
+	e.activeTask = ""
+	e.cancellable = false
 	e.detail = ""
 	e.stepCurrent = 0
 	e.stepTotal = 0
@@ -2947,7 +2991,7 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 		scanned int
 		pending []db.ReviewItem
 	)
-	lockErr := e.WithMaintenanceLock(func() error {
+	lockErr := e.WithMaintenanceTask(ctx, "scanning", "扫描收件箱", true, func(ctx context.Context) error {
 		cfg, err := e.db.LoadConfig(ctx)
 		if err != nil {
 			return err
@@ -3249,7 +3293,7 @@ func (e *Engine) RescrapeReviewItemDetailed(
 		ctx = context.Background()
 	}
 	if !e.runMu.TryLock() {
-		return nil, ErrAlreadyRunning
+		return nil, e.busyError(ErrAlreadyRunning)
 	}
 	defer e.runMu.Unlock()
 	item, err := e.db.GetReviewItem(ctx, id)
@@ -3704,6 +3748,8 @@ func (e *Engine) beginInteractiveSession(
 	e.stateMu.Lock()
 	e.running = true
 	e.phase = "organizing"
+	e.activeTask = runTriggerTaskLabel(trigger, dryRun)
+	e.cancellable = true
 	e.detail = ""
 	e.stepCurrent = 0
 	e.stepTotal = 0
@@ -3734,6 +3780,8 @@ func (e *Engine) beginInteractiveSession(
 		e.stateMu.Lock()
 		e.running = false
 		e.phase = "idle"
+		e.activeTask = ""
+		e.cancellable = false
 		e.detail = ""
 		e.stepCurrent = 0
 		e.stepTotal = 0
@@ -3757,7 +3805,7 @@ func (e *Engine) ApproveReviewItemVersion(ctx context.Context, id int64, dryRun 
 		ctx = context.Background()
 	}
 	if !e.runMu.TryLock() {
-		return nil, ErrAlreadyRunning
+		return nil, e.busyError(ErrAlreadyRunning)
 	}
 	defer e.runMu.Unlock()
 
@@ -3839,7 +3887,7 @@ func (e *Engine) ApproveReviewBatchVersions(ctx context.Context, ids []int64, dr
 		return 0, 0, errs
 	}
 	if !e.runMu.TryLock() {
-		return 0, len(ids), []string{ErrAlreadyRunning.Error()}
+		return 0, len(ids), []string{e.busyError(ErrAlreadyRunning).Error()}
 	}
 	defer e.runMu.Unlock()
 
