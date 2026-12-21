@@ -691,10 +691,22 @@ func TestCollectResourceDepthAndSingleFile(t *testing.T) {
 		t.Fatalf("CollectResource(single) = (%+v, %v)", single, err)
 	}
 
-	// Recursive within depth=2
-	files, err := CollectResource(ctx, client, Entry{ID: "/root", Name: "root", IsDir: true}, 2)
+	// Recursive within depth=2 (verify both CollectResource and CollectResourceExcludingWithMeta relDirs)
+	files, parents, relDirs, err := CollectResourceExcludingWithMeta(ctx, client, Entry{ID: "/root", Name: "root", IsDir: true}, 2, nil)
 	if err != nil || len(files) != 3 {
-		t.Fatalf("CollectResource(depth=2) = (%d files, %v), want 3", len(files), err)
+		t.Fatalf("CollectResourceExcludingWithMeta(depth=2) = (%d files, %v), want 3", len(files), err)
+	}
+	if len(parents) != 3 {
+		t.Fatalf("parents count = %d, want 3", len(parents))
+	}
+	if relDirs["/root/a.mp4"] != "" {
+		t.Fatalf("root file relDir = %q, want empty", relDirs["/root/a.mp4"])
+	}
+	if relDirs["/root/sub1/b.srt"] != "sub1" {
+		t.Fatalf("sub1 file relDir = %q, want sub1", relDirs["/root/sub1/b.srt"])
+	}
+	if relDirs["/root/sub1/sub2/c.nfo"] != "sub1/sub2" {
+		t.Fatalf("sub1/sub2 file relDir = %q, want sub1/sub2", relDirs["/root/sub1/sub2/c.nfo"])
 	}
 
 	// Exceeding maxDepth=1 must return a regular descriptive error (NOT *StopRunError) so one deep folder does not abort the whole run.

@@ -86,8 +86,9 @@ type organizePlanSnapshot struct {
 	// v2 fields.
 	Version           int               `json:"version,omitempty"`
 	StorageInstanceID string            `json:"storage_instance_id,omitempty"`
-	FileHashes        map[string]string `json:"file_hashes,omitempty"`  // normalized file ID -> "sha256:<hex>"
-	FileParents       map[string]string `json:"file_parents,omitempty"` // normalized file ID -> direct parent dir ID
+	FileHashes        map[string]string `json:"file_hashes,omitempty"`   // normalized file ID -> "sha256:<hex>"
+	FileParents       map[string]string `json:"file_parents,omitempty"`  // normalized file ID -> direct parent dir ID
+	FileRelDirs       map[string]string `json:"file_rel_dirs,omitempty"` // normalized file ID -> relative subdir path under source dir
 	// Explicit request overrides (OpenAPI scoped runs / manual choices) take precedence over category defaults.
 	ExplicitMode           string                    `json:"explicit_mode,omitempty"`
 	ExplicitTargetDir      string                    `json:"explicit_target_dir,omitempty"`
@@ -333,6 +334,17 @@ func (e *Engine) buildOrganizePlanRecord(
 			}
 		}
 		snap.FileParents = fp
+	}
+	if len(plan.FileRelDirs) > 0 {
+		relDirs := make(map[string]string, len(plan.FileRelDirs))
+		for k, v := range plan.FileRelDirs {
+			if v = strings.TrimSpace(v); v != "" {
+				relDirs[normalizeSourceID(snap.Backend, k)] = v
+			}
+		}
+		if len(relDirs) > 0 {
+			snap.FileRelDirs = relDirs
+		}
 	}
 	if status == planStatusPlanned && !snap.hasSourceIdentity(in.Client) {
 		status = planStatusDraft
@@ -1955,6 +1967,7 @@ func buildResourcePlanFromSnapshot(snap *organizePlanSnapshot) *resourcePlan {
 		Movie:          movieCopy,
 		SourceParentID: snap.SourceParentID,
 		FileParents:    snap.FileParents,
+		FileRelDirs:    snap.FileRelDirs,
 		HasLocalSub:    hasSub,
 	}
 	if len(plan.Moves) > 0 {

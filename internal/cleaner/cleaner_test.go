@@ -581,3 +581,136 @@ func TestQualityParsingAndJSON(t *testing.T) {
 		t.Errorf("expected zero QualityInfo on invalid JSON, got %+v", bad)
 	}
 }
+
+func TestHasMeaningfulKeywordAndSeriesPrefixAndVideoNamePreservesTechTags(t *testing.T) {
+	words := config.DefaultWords()
+
+	// 1. HasMeaningfulKeyword distinguishes real subject keywords from random hashes, exports, Topaz tags, and serials.
+	keywordCases := []struct {
+		name string
+		want bool
+	}{
+		{"0h22jsrtbpem31p3ht7a7_source_3840x2160_ahq-12.mp4", false},
+		{"0hg3k0d30fernzdzuquiq_source.mp4", false},
+		{"1.mp4", false},
+		{"044.mp4", false},
+		{"P2.mkv", false},
+		{"VID_20250311_153022_1.mp4", false},
+		{"mmexport1712345678901.mp4", false},
+		{"raw_video.mp4", false},
+		{"main.mp4", false},
+		{"1080p_4K_HEVC_60fps.mp4", false},
+		{"JJ-1.mp4", false},
+		{"1被吃 绑架强制.mp4", true},
+		{"2.8私信 萝卜插入双洞（AI增强4K）.mp4", true},
+		{"Shower POV Play 4K.mp4", true},
+		{"花絮.mkv", true},
+		{"日落.mp4", true},
+	}
+	for _, tc := range keywordCases {
+		if got := HasMeaningfulKeyword(tc.name, words, true); got != tc.want {
+			t.Errorf("HasMeaningfulKeyword(%q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	// 2. ExtractSeriesPrefix groups same-prefix multi-part series cleanly.
+	prefixCases := []struct {
+		name    string
+		wantPfx string
+		wantOK  bool
+	}{
+		{"JJ-1.mp4", "jj", true},
+		{"JJ-10.mp4", "jj", true},
+		{"JJ-上.mp4", "jj", true},
+		{"JJ-下.mp4", "jj", true},
+		{"主播_01.mp4", "主播", true},
+		{"主播(2).mp4", "主播", true},
+		{"清冷御姐 第1集.mp4", "清冷御姐", true},
+		{"1被吃 绑架强制.mp4", "", false},
+		{"2.8私信 萝卜插入双洞（AI增强4K）.mp4", "", false},
+	}
+	for _, tc := range prefixCases {
+		pfx, ok := ExtractSeriesPrefix(tc.name, words, true)
+		if ok != tc.wantOK || pfx != tc.wantPfx {
+			t.Errorf("ExtractSeriesPrefix(%q) = (%q, %v), want (%q, %v)", tc.name, pfx, ok, tc.wantPfx, tc.wantOK)
+		}
+	}
+
+	// 3. CleanVideoNameWithOptions strips ad/domain noise while PRESERVING (AI增强4K) / resolution / codec tags!
+	videoNameCases := []struct {
+		raw  string
+		want string
+	}{
+		{
+			raw:  "2.8私信 萝卜插入双洞（AI增强4K）.mp4",
+			want: "2.8私信 萝卜插入双洞 (AI增强4K)",
+		},
+		{
+			raw:  "1被吃 绑架强制.mp4",
+			want: "1被吃 绑架强制",
+		},
+		{
+			raw:  "www.98T.la@小美 温泉旅行 (4K修复版 60fps HEVC).mp4",
+			want: "小美 温泉旅行 (4K修复版 60fps HEVC)",
+		},
+		{
+			raw:  "【98堂最新地址 sehuatang.org】重磅新作 玩偶姐姐 森林第一集 [AI修复4K高码率].mkv",
+			want: "玩偶姐姐 森林第一集 [AI修复4K高码率]",
+		},
+		{
+			raw:  "hhd800.com@2024.05.01【最新首发】糖心Vlog-小猫咪的日常(1080P高清60帧无水印版).mp4",
+			want: "糖心Vlog-小猫咪的日常 (1080P高清60帧无水印版)",
+		},
+		{
+			raw:  "[91porn.com] 单集测试片 1080p.mp4",
+			want: "单集测试片 1080p",
+		},
+	}
+	for _, tc := range videoNameCases {
+		got := CleanVideoNameWithOptions(tc.raw, 60, words, CleanOptions{NormalizeSimplified: true})
+		if got != tc.want {
+			t.Errorf("CleanVideoNameWithOptions(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestExtractGroupKeyword(t *testing.T) {
+	words := config.DefaultWords()
+	opts := CleanOptions{NormalizeSimplified: true}
+
+	cases := []struct {
+		name      string
+		wantKey   string
+		wantTitle string
+		wantTrail bool
+	}{
+		{"温泉旅行_0h22jsrtbpem31p3ht7a7_source.mp4", "温泉旅行", "温泉旅行", true},
+		{"温泉旅行_9k3a1p8z (AI增强4K).mp4", "温泉旅行", "温泉旅行", true},
+		{"温泉旅行_a1b2c3.mp4", "温泉旅行", "温泉旅行", true},
+		{"温泉旅行_d4e5f6.mp4", "温泉旅行", "温泉旅行", true},
+		{"JJ-1.mp4", "jj", "JJ", true},
+		{"JJ-2.mp4", "jj", "JJ", true},
+		{"JJ-上.mp4", "jj", "JJ", true},
+		{"主播小美_01.mp4", "主播小美", "主播小美", true},
+		{"主播小美_02 (AI增强4K).mp4", "主播小美", "主播小美", true},
+		{"2.8私信 萝卜插入双洞（AI增强4K）.mp4", "28私信萝卜插入双洞", "2.8私信 萝卜插入双洞", false},
+		{"已批准影片.mp4", "已批准影片", "已批准影片", false},
+		{"已批准影片.mkv", "已批准影片", "已批准影片", false},
+		{"独特主题001剧情实录.mp4", "独特主题001剧情实录", "独特主题001剧情实录", false},
+		{"独特主题002剧情实录.mp4", "独特主题002剧情实录", "独特主题002剧情实录", false},
+		{"0h22jsrtbpem31p3ht7a7_source_3840x2160_ahq-12.mp4", "", "", false},
+		{"0hg3k0d30fernzdzuquiq_source.mp4", "", "", false},
+		{"1.mp4", "", "", false},
+		{"044.mp4", "", "", false},
+		{"raw_video.mp4", "", "", false},
+		{"main.mp4", "", "", false},
+	}
+
+	for _, tc := range cases {
+		gotKey, gotTitle, gotTrail := ExtractGroupKeyword(tc.name, words, opts)
+		if gotKey != tc.wantKey || gotTitle != tc.wantTitle || gotTrail != tc.wantTrail {
+			t.Errorf("ExtractGroupKeyword(%q) = (%q, %q, %v), want (%q, %q, %v)",
+				tc.name, gotKey, gotTitle, gotTrail, tc.wantKey, tc.wantTitle, tc.wantTrail)
+		}
+	}
+}

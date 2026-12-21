@@ -54,7 +54,7 @@ func collectWorkItemFiles(
 	client storage.Client,
 	item inboxWorkItem,
 	reserved map[string]struct{},
-) ([]storage.Entry, map[string]string, error) {
+) ([]storage.Entry, map[string]string, map[string]string, error) {
 	if len(item.groupedFiles) > 0 {
 		files := slices.Clone(item.groupedFiles)
 		parents := make(map[string]string, len(files))
@@ -63,9 +63,9 @@ func collectWorkItemFiles(
 				parents[f.ID] = item.inboxID
 			}
 		}
-		return files, parents, nil
+		return files, parents, nil, nil
 	}
-	return storage.CollectResourceExcludingWithParents(ctx, client, item.entry, storage.DefaultMaxCollectDepth, reserved)
+	return storage.CollectResourceExcludingWithMeta(ctx, client, item.entry, storage.DefaultMaxCollectDepth, reserved)
 }
 
 func unitFileParents(files []storage.Entry, collected map[string]string, fallbackParent string) map[string]string {
@@ -437,6 +437,7 @@ func groupDirectoryEntries(
 		memberIdxs   []int
 		maxEntryIdx  int
 		maxMtime     int64
+		groupTitle   string
 	}
 	idxToGroup := make(map[int]*fileGroup)
 
@@ -587,6 +588,250 @@ func groupDirectoryEntries(
 		}
 	}
 
+	// Clean-pipeline loose-file grouping (inbox root):
+	//   1) >=2 non-JAV videos sharing the same core keyword (differing in trailing hash/serial/part)
+	//      -> grouped into one work unit titled by that keyword (numbered 01, 02... inside).
+	//   2) >=2 pure random-hash/no-keyword videos -> grouped into one work unit titled by the parent
+	//      inbox directory name (fallback: category name), numbered 01, 02... inside.
+	if article == nil {
+		isCleanRoute := func(route string) (config.CategoryConfig, bool) {
+			r := strings.ToLower(strings.TrimSpace(route))
+			if r == "" || r == "mixed" {
+				return config.CategoryConfig{}, false
+			}
+			cat, ok := cfg.CategoryByID(r)
+			if !ok {
+				return config.CategoryConfig{}, false
+			}
+			return cat, strings.EqualFold(strings.TrimSpace(cat.Pipeline), config.PipelineClean)
+		}
+
+		parentDirTitleForClean := func(cat config.CategoryConfig) string {
+			normRef := normalizeDisplaySlash(inboxRef)
+			if strings.HasPrefix(normRef, "/") {
+				if base := strings.TrimSpace(path.Base(normRef)); base != "" && base != "/" && base != "." {
+					cleaned := cleaner.CleanTitleWithOptions(base, cfg.Jav.MaxTitleLen, cfg.Words, cleaner.CleanOptions{
+						NormalizeSimplified: cfg.Words.NormalizeSimplified,
+					})
+					if cleaned != "" {
+						return cleaned
+					}
+					return base
+				}
+			}
+			if name := strings.TrimSpace(cat.Name); name != "" {
+				return name
+			}
+			return strings.TrimSpace(cat.ID)
+		}
+
+		type looseVideoInfo struct {
+			idx          int
+			entry        storage.Entry
+			route        string
+			cat          config.CategoryConfig
+			groupKey     string
+			groupTitle   string
+			hadTrail     bool
+			hasKW        bool
+			isSerial     bool
+			attachedSubs []idxEntry
+		}
+		isSingleVideoGroup := func(fg *fileGroup) (videoCount int, subs []idxEntry) {
+			if fg == nil {
+				return 0, nil
+			}
+			for _, mIdx := range fg.memberIdxs {
+				me := entries[mIdx]
+				if cleaner.IsVideo(me.Name) && me.Size >= minBytes {
+					videoCount++
+				} else if jav.ParseSubtitle(me.Name).IsSub || subtitle.ParseSubtitleFile(me.Name).IsSubtitle {
+					subs = append(subs, idxEntry{idx: mIdx, entry: me})
+				}
+			}
+			return videoCount, subs
+		}
+		var looseClean []looseVideoInfo
+		var ungroupedSubs []idxEntry
+		for i, e := range entries {
+			if e.IsDir {
+				continue
+			}
+			existingFG := idxToGroup[i]
+			if cleaner.IsVideo(e.Name) && e.Size >= minBytes {
+				var preSubs []idxEntry
+				if existingFG != nil {
+					vc, subs := isSingleVideoGroup(existingFG)
+					if vc != 1 {
+						// Already part of a multi-part video group (e.g. CD1+CD2): keep intact.
+						continue
+					}
+					preSubs = subs
+				}
+				effRoute := resolveEffectiveRoute(cfg, backend, e.ID, fallbackRoute)
+				cat, ok := isCleanRoute(effRoute)
+				if !ok || jav.ParseName(e.Name).IsJAV {
+					continue
+				}
+				si := cleaner.ParseSerialVideoWithOptions(e.Name, cfg.Words, cfg.Words.NormalizeSimplified)
+				hasKW := cleaner.HasMeaningfulKeyword(e.Name, cfg.Words, cfg.Words.NormalizeSimplified)
+				gKey, gTitle, hadTrail := cleaner.ExtractGroupKeyword(e.Name, cfg.Words, cleaner.CleanOptions{
+					NormalizeSimplified: cfg.Words.NormalizeSimplified,
+				})
+				looseClean = append(looseClean, looseVideoInfo{
+					idx:          i,
+					entry:        e,
+					route:        effRoute,
+					cat:          cat,
+					groupKey:     gKey,
+					groupTitle:   gTitle,
+					hadTrail:     hadTrail,
+					hasKW:        hasKW,
+					isSerial:     si.IsSerial,
+					attachedSubs: preSubs,
+				})
+			} else if existingFG == nil && (jav.ParseSubtitle(e.Name).IsSub || subtitle.ParseSubtitleFile(e.Name).IsSubtitle) {
+				ungroupedSubs = append(ungroupedSubs, idxEntry{idx: i, entry: e})
+			}
+		}
+
+		if len(looseClean) >= 2 {
+			byRouteAndKey := make(map[string][]looseVideoInfo)
+			var keyOrder []string
+			noKWByRoute := make(map[string][]looseVideoInfo)
+			var noKWRouteOrder []string
+
+			for _, lv := range looseClean {
+				if lv.groupKey != "" {
+					rk := lv.route + "\x00" + lv.groupKey
+					if _, exists := byRouteAndKey[rk]; !exists {
+						keyOrder = append(keyOrder, rk)
+					}
+					byRouteAndKey[rk] = append(byRouteAndKey[rk], lv)
+				} else if !lv.hasKW {
+					if _, exists := noKWByRoute[lv.route]; !exists {
+						noKWRouteOrder = append(noKWRouteOrder, lv.route)
+					}
+					noKWByRoute[lv.route] = append(noKWByRoute[lv.route], lv)
+				}
+			}
+
+			var newCleanGroups []*fileGroup
+			makeCleanFileGroup := func(members []looseVideoInfo, title string) *fileGroup {
+				sort.SliceStable(members, func(a, b int) bool {
+					return naturalNameLess(members[a].entry.Name, members[b].entry.Name)
+				})
+				fg := &fileGroup{
+					primary:      members[0].entry,
+					groupedFiles: make([]storage.Entry, 0, len(members)),
+					memberIdxs:   make([]int, 0, len(members)),
+					groupTitle:   title,
+				}
+				seenIdx := make(map[int]bool, len(members)*2)
+				addMember := func(idx int, ent storage.Entry) {
+					if seenIdx[idx] {
+						return
+					}
+					seenIdx[idx] = true
+					fg.groupedFiles = append(fg.groupedFiles, ent)
+					fg.memberIdxs = append(fg.memberIdxs, idx)
+					if idx > fg.maxEntryIdx {
+						fg.maxEntryIdx = idx
+					}
+					if ent.Mtime > fg.maxMtime {
+						fg.maxMtime = ent.Mtime
+					}
+				}
+				for _, m := range members {
+					addMember(m.idx, m.entry)
+				}
+				for _, m := range members {
+					for _, sub := range m.attachedSubs {
+						addMember(sub.idx, sub.entry)
+					}
+				}
+				for _, mIdx := range fg.memberIdxs {
+					idxToGroup[mIdx] = fg
+				}
+				return fg
+			}
+
+			// 1. Similar-title loose videos (>=2 sharing groupKey, at least one with trailing suffix
+			// so identical-stem format duplicates like "影片.mp4"+"影片.mkv" stay separate for dedup checks).
+			for _, rk := range keyOrder {
+				members := byRouteAndKey[rk]
+				if len(members) < 2 {
+					continue
+				}
+				anyTrail := false
+				distinctStems := make(map[string]struct{}, len(members))
+				title := ""
+				for _, m := range members {
+					if m.hadTrail {
+						anyTrail = true
+					}
+					ext := filepathExtLower(m.entry.Name)
+					distinctStems[strings.ToLower(strings.TrimSuffix(m.entry.Name, ext))] = struct{}{}
+					if title == "" && m.groupTitle != "" {
+						title = m.groupTitle
+					}
+				}
+				if !anyTrail || len(distinctStems) < 2 {
+					continue
+				}
+				newCleanGroups = append(newCleanGroups, makeCleanFileGroup(members, title))
+			}
+
+			// 2. Pure random-hash / no-keyword loose videos (>=2 in same clean route).
+			for _, rt := range noKWRouteOrder {
+				members := noKWByRoute[rt]
+				if len(members) < 2 {
+					continue
+				}
+				title := parentDirTitleForClean(members[0].cat)
+				newCleanGroups = append(newCleanGroups, makeCleanFileGroup(members, title))
+			}
+
+			// Attach matching loose subtitles to newly created clean groups.
+			if len(newCleanGroups) > 0 && len(ungroupedSubs) > 0 {
+				stemToGroup := make(map[string]*fileGroup)
+				for _, fg := range newCleanGroups {
+					for _, vf := range fg.groupedFiles {
+						ext := filepathExtLower(vf.Name)
+						st := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(vf.Name, ext)))
+						if st != "" {
+							stemToGroup[st] = fg
+						}
+					}
+				}
+				for _, subIE := range ungroupedSubs {
+					if idxToGroup[subIE.idx] != nil {
+						continue
+					}
+					subInfo := subtitle.ParseSubtitleFile(subIE.entry.Name)
+					ext := filepathExtLower(subIE.entry.Name)
+					rawStem := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(subIE.entry.Name, ext)))
+					targetFG := stemToGroup[strings.ToLower(strings.TrimSpace(subInfo.Stem))]
+					if targetFG == nil && rawStem != "" {
+						targetFG = stemToGroup[rawStem]
+					}
+					if targetFG == nil {
+						continue
+					}
+					targetFG.groupedFiles = append(targetFG.groupedFiles, subIE.entry)
+					targetFG.memberIdxs = append(targetFG.memberIdxs, subIE.idx)
+					idxToGroup[subIE.idx] = targetFG
+					if subIE.idx > targetFG.maxEntryIdx {
+						targetFG.maxEntryIdx = subIE.idx
+					}
+					if subIE.entry.Mtime > targetFG.maxMtime {
+						targetFG.maxMtime = subIE.entry.Mtime
+					}
+				}
+			}
+		}
+	}
+
 	emittedGroups := make(map[*fileGroup]bool)
 	out := make([]groupedDirWorkItem, 0, len(entries))
 	for i, e := range entries {
@@ -608,6 +853,7 @@ func groupDirectoryEntries(
 					routeHint:    effectiveRoute,
 					article:      article,
 					groupedFiles: fg.groupedFiles,
+					groupTitle:   fg.groupTitle,
 				},
 				maxEntryIdx: fg.maxEntryIdx,
 			})

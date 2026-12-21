@@ -440,7 +440,7 @@ func (e *Engine) insertReplacementHistory(ctx context.Context, in replacementHis
 }
 
 // Populate identity only on the row created by this ingest in the current store.
-func (e *Engine) enrichIngestedMediaIdentity(ctx context.Context, cfg config.AppConfig, client storage.Client, hist *db.HistoryItem, actions []db.RunAction, moves []fileMovePlan) {
+func (e *Engine) enrichIngestedMediaIdentity(ctx context.Context, cfg config.AppConfig, client storage.Client, hist *db.HistoryItem, actions []db.RunAction, moves []fileMovePlan, movedFileIDs map[int]string) {
 	if e == nil || e.db == nil || hist == nil || hist.DryRun || hist.ID <= 0 {
 		return
 	}
@@ -456,16 +456,35 @@ func (e *Engine) enrichIngestedMediaIdentity(ctx context.Context, cfg config.App
 	if fErr != nil || len(files) == 0 {
 		return
 	}
-	pickByTargetName := make(map[string]string, len(moves))
-	for _, m := range moves {
-		if pc := strings.TrimSpace(m.Source.PickCode); pc != "" {
-			if tn := strings.TrimSpace(m.TargetName); tn != "" {
-				pickByTargetName[strings.ToLower(tn)] = pc
+	type movedMeta struct {
+		fileID   string
+		pickCode string
+		size     int64
+		mtime    int64
+	}
+	metaByRel := make(map[string]movedMeta, len(moves)*2)
+	for i, m := range moves {
+		postID := ""
+		if movedFileIDs != nil {
+			postID = strings.TrimSpace(movedFileIDs[i])
+		}
+		mm := movedMeta{
+			fileID:   postID,
+			pickCode: strings.TrimSpace(m.Source.PickCode),
+			size:     m.Source.Size,
+			mtime:    m.Source.Mtime,
+		}
+		if rel := strings.TrimSpace(m.TargetRelPath()); rel != "" {
+			metaByRel[strings.ToLower(rel)] = mm
+		}
+		if tn := strings.TrimSpace(m.TargetName); tn != "" {
+			if _, exists := metaByRel[strings.ToLower(tn)]; !exists {
+				metaByRel[strings.ToLower(tn)] = mm
 			}
-			if sn := strings.TrimSpace(m.Source.Name); sn != "" {
-				if _, exists := pickByTargetName[strings.ToLower(sn)]; !exists {
-					pickByTargetName[strings.ToLower(sn)] = pc
-				}
+		}
+		if sn := strings.TrimSpace(m.Source.Name); sn != "" {
+			if _, exists := metaByRel[strings.ToLower(sn)]; !exists {
+				metaByRel[strings.ToLower(sn)] = mm
 			}
 		}
 	}
@@ -488,6 +507,25 @@ func (e *Engine) enrichIngestedMediaIdentity(ctx context.Context, cfg config.App
 		default:
 			continue
 		}
+		changed := false
+		if mm, hit := metaByRel[strings.ToLower(strings.TrimSpace(f.FileName))]; hit {
+			if mm.fileID != "" && f.StorageFileID == "" {
+				f.StorageFileID = mm.fileID
+				changed = true
+			}
+			if mm.pickCode != "" && f.PickCode != mm.pickCode {
+				f.PickCode = mm.pickCode
+				changed = true
+			}
+			if mm.size > 0 && f.Size == 0 {
+				f.Size = mm.size
+				changed = true
+			}
+			if mm.mtime != 0 && f.Mtime == 0 {
+				f.Mtime = mm.mtime
+				changed = true
+			}
+		}
 		ref := firstNonEmpty(f.StorageFileID, f.FilePath)
 		ident, ok := fileIdentity{}, false
 		if ref != "" {
@@ -495,11 +533,6 @@ func (e *Engine) enrichIngestedMediaIdentity(ctx context.Context, cfg config.App
 			if !ok {
 				ident, ok = captureFileIdentity(ctx, client, ref)
 			}
-		}
-		changed := false
-		if pc := pickByTargetName[strings.ToLower(strings.TrimSpace(f.FileName))]; pc != "" && f.PickCode != pc {
-			f.PickCode = pc
-			changed = true
 		}
 		if !ok && strings.TrimSpace(hist.TargetDirID) != "" {
 			if !dirListed {

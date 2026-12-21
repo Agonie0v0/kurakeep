@@ -92,6 +92,49 @@ func cleanCNTitleWithAliases(
 	return cleaned
 }
 
+// cleanCNVideoNameWithAliases cleans a CN/clean-pipeline video filename while preserving
+// technical tags such as (AI增强4K), 4K, 1080P, 60fps, HEVC, etc.
+func cleanCNVideoNameWithAliases(
+	raw string,
+	maxLen int,
+	words config.WordsConfig,
+	aliases []cleaner.TitleAlias,
+	trackHits bool,
+	incrementHit func(pattern string),
+) string {
+	opts := cleaner.CleanOptions{
+		NormalizeSimplified: words.NormalizeSimplified,
+		Aliases:             aliases,
+	}
+	cleaned := cleaner.CleanVideoNameWithOptions(raw, maxLen, words, opts)
+	if !trackHits || incrementHit == nil || len(aliases) == 0 {
+		return cleaned
+	}
+
+	withoutAliases := cleaner.CleanVideoNameWithOptions(raw, maxLen, words, cleaner.CleanOptions{
+		NormalizeSimplified: words.NormalizeSimplified,
+	})
+	if cleaned == withoutAliases {
+		return cleaned
+	}
+
+	seen := make(map[string]struct{})
+	for _, alias := range aliases {
+		if _, dup := seen[alias.Pattern]; dup {
+			continue
+		}
+		single := cleaner.CleanVideoNameWithOptions(raw, maxLen, words, cleaner.CleanOptions{
+			NormalizeSimplified: words.NormalizeSimplified,
+			Aliases:             []cleaner.TitleAlias{alias},
+		})
+		if single != withoutAliases {
+			seen[alias.Pattern] = struct{}{}
+			incrementHit(alias.Pattern)
+		}
+	}
+	return cleaned
+}
+
 func computePlanFingerprint(rawName string, plan *resourcePlan) string {
 	if plan == nil {
 		return ""

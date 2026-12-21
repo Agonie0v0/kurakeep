@@ -90,8 +90,8 @@ func TestArticleScheduledIngestion(t *testing.T) {
 					t.Errorf("contents of %q = %v, want %v", dir, got, want)
 				}
 			}
-			checkFiles("/library/cn/Willow", "01.mp4")
-			checkFiles("/library/cn/双片合集", "01.mp4", "02.mp4")
+			checkFiles("/library/cn/Willow", "Willow 1080p.mp4")
+			checkFiles("/library/cn/双片合集", "日落.mp4", "清晨.mp4")
 			checkFiles("/library/jav/SSIS-001 日本語タイトル", "SSIS-001.mkv")
 			checkFiles(cn, "ABP-123.mp4", "Rivers.mp4", "短片.mp4", "码头新作")
 			checkFiles(jav, "MISS-404.mp4", "双番号合集")
@@ -121,8 +121,8 @@ func TestArticleScheduledIngestion(t *testing.T) {
 			if err != nil || next.IngestedCount != 2 {
 				t.Fatalf("second scheduled run = %+v, err = %v", next, err)
 			}
-			checkFiles("/library/cn/Rivers", "01.mp4")
-			checkFiles("/library/cn/码头新作", "01.mp4")
+			checkFiles("/library/cn/Rivers", "Rivers.mp4")
+			checkFiles("/library/cn/码头新作", "码头新作.mp4")
 			checkFiles(section, "乙组", "甲组")
 		})
 	}

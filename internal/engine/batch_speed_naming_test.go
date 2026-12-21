@@ -190,8 +190,80 @@ func TestCNSequentialNaming_100PlusSingleSubAndSandbox(t *testing.T) {
 		if len(plan.Moves) != 101 {
 			t.Fatalf("len(Moves) = %d, want 101", len(plan.Moves))
 		}
-		if plan.Moves[0].TargetName != "001.mp4" || plan.Moves[99].TargetName != "100.mp4" || plan.Moves[100].TargetName != "101.mkv" {
+		if plan.Moves[0].TargetName != "001.mp4" || plan.Moves[99].TargetName != "100.mp4" || plan.Moves[100].TargetName != "花絮.mkv" {
 			t.Fatalf("unexpected 3-digit targets: first=%q 100th=%q last=%q", plan.Moves[0].TargetName, plan.Moves[99].TargetName, plan.Moves[100].TargetName)
+		}
+	})
+
+	t.Run("mixed_creator_folder_keeps_keywords_with_tech_tags_and_numbers_hashes_serials", func(t *testing.T) {
+		entry := storage.Entry{ID: "/inbox/cn/OnlyFans博主合集", Name: "OnlyFans博主合集", IsDir: true}
+		files := []storage.Entry{
+			{ID: "h1", Name: "0h22jsrtbpem31p3ht7a7_source_3840x2160_ahq-12.mp4", Size: 200 * mb},
+			{ID: "h2", Name: "0hg3k0d30fernzdzuquiq_source.mp4", Size: 210 * mb},
+			{ID: "n1", Name: "1.mp4", Size: 180 * mb},
+			{ID: "kw1", Name: "1被吃 绑架强制.mp4", Size: 220 * mb},
+			{ID: "kw2", Name: "2.8私信 萝卜插入双洞（AI增强4K）.mp4", Size: 260 * mb},
+			{ID: "sub_kw2", Name: "2.8私信 萝卜插入双洞（AI增强4K）.chs.srt", Size: 4096},
+		}
+		plan, err := buildResourcePlan(t.Context(), entry, files, "cn", cfg, nil, nil, planOptions{})
+		if err != nil {
+			t.Fatalf("buildResourcePlan error = %v", err)
+		}
+		if plan.NeedsReview || len(plan.ProtectedFiles) != 0 || len(plan.Moves) != 6 {
+			t.Fatalf("unexpected plan: needsReview=%v moves=%+v protected=%+v", plan.NeedsReview, plan.Moves, plan.ProtectedFiles)
+		}
+		byID := make(map[string]string, len(plan.Moves))
+		subByID := make(map[string]string, len(plan.Moves))
+		for _, m := range plan.Moves {
+			byID[m.Source.ID] = m.TargetName
+			subByID[m.Source.ID] = m.SubDir
+		}
+		// Mixed garbled hashes + standalone titled videos -> bucketed into clean subfolders (zero loose root files).
+		if byID["h1"] != "01.mp4" || byID["h2"] != "02.mp4" || byID["n1"] != "03.mp4" {
+			t.Fatalf("expected hash/serial files numbered 01..03, got h1=%q h2=%q n1=%q", byID["h1"], byID["h2"], byID["n1"])
+		}
+		if subByID["h1"] != "OnlyFans博主合集" || subByID["h2"] != "OnlyFans博主合集" || subByID["n1"] != "OnlyFans博主合集" {
+			t.Fatalf("expected hash/serial files grouped under OnlyFans博主合集, got %+v", subByID)
+		}
+		if byID["kw1"] != "1被吃 绑架强制.mp4" || subByID["kw1"] != "1被吃 绑架强制" {
+			t.Fatalf("kw1 = (%q, %q), want (1被吃 绑架强制, 1被吃 绑架强制.mp4)", subByID["kw1"], byID["kw1"])
+		}
+		if byID["kw2"] != "2.8私信 萝卜插入双洞 (AI增强4K).mp4" || subByID["kw2"] != "2.8私信 萝卜插入双洞" {
+			t.Fatalf("kw2 = (%q, %q), want (2.8私信 萝卜插入双洞, 2.8私信 萝卜插入双洞 (AI增强4K).mp4)", subByID["kw2"], byID["kw2"])
+		}
+		if byID["sub_kw2"] != "2.8私信 萝卜插入双洞 (AI增强4K).chs.srt" || subByID["sub_kw2"] != "2.8私信 萝卜插入双洞" {
+			t.Fatalf("sub_kw2 = (%q, %q), want matching keyword subtitle in same subdir", subByID["sub_kw2"], byID["sub_kw2"])
+		}
+	})
+
+	t.Run("pad_width_uses_serial_count_not_total_count", func(t *testing.T) {
+		entry := storage.Entry{ID: "/inbox/cn/百片混合合集", Name: "百片混合合集", IsDir: true}
+		files := make([]storage.Entry, 0, 103)
+		for i := 1; i <= 100; i++ {
+			files = append(files, storage.Entry{
+				ID:   fmt.Sprintf("kw-%03d", i),
+				Name: fmt.Sprintf("独特主题%03d剧情实录.mp4", i),
+				Size: 100 * mb,
+			})
+		}
+		files = append(files,
+			storage.Entry{ID: "h1", Name: "0h22jsrtbpem31p3ht7a7_source.mp4", Size: 100 * mb},
+			storage.Entry{ID: "h2", Name: "0hg3k0d30fernzdzuquiq_source.mp4", Size: 100 * mb},
+		)
+		plan, err := buildResourcePlan(t.Context(), entry, files, "cn", cfg, nil, nil, planOptions{})
+		if err != nil {
+			t.Fatalf("buildResourcePlan error = %v", err)
+		}
+		byID := make(map[string]string, len(plan.Moves))
+		for _, m := range plan.Moves {
+			byID[m.Source.ID] = m.TargetName
+		}
+		// Total videos = 102, but only 2 need numbering -> 2-digit width 01.mp4 / 02.mp4!
+		if byID["h1"] != "01.mp4" || byID["h2"] != "02.mp4" {
+			t.Fatalf("expected 2-digit serial width for 2 hash files, got h1=%q h2=%q", byID["h1"], byID["h2"])
+		}
+		if byID["kw-001"] != "独特主题001剧情实录.mp4" {
+			t.Fatalf("expected keyword file preserved, got %q", byID["kw-001"])
 		}
 	})
 
@@ -213,7 +285,7 @@ func TestCNSequentialNaming_100PlusSingleSubAndSandbox(t *testing.T) {
 		for _, m := range plan.Moves {
 			byID[m.Source.ID] = m.TargetName
 		}
-		if byID["v1"] != "01.mp4" || byID["s1"] != "01.chs.srt" || !plan.HasLocalSub {
+		if byID["v1"] != "单集测试片 1080p.mp4" || byID["s1"] != "单集测试片 1080p.chs.srt" || !plan.HasLocalSub {
 			t.Fatalf("unexpected single-video CN moves: %+v hasSub=%v", byID, plan.HasLocalSub)
 		}
 		if len(plan.Junk) != 1 || plan.Junk[0].ID != "ad" {
@@ -248,11 +320,11 @@ func TestCNSequentialNaming_100PlusSingleSubAndSandbox(t *testing.T) {
 		if results[1].TargetPath != "/media/cn/迷人的猫老师 写真合集/01.mp4" {
 			t.Fatalf("results[1] (044.mp4) = %q, want .../01.mp4", results[1].TargetPath)
 		}
-		if results[2].TargetPath != "/media/cn/迷人的猫老师 写真合集/03.mkv" {
-			t.Fatalf("results[2] (花絮.mkv) = %q, want .../03.mkv", results[2].TargetPath)
+		if results[2].TargetPath != "/media/cn/迷人的猫老师 写真合集/花絮.mkv" {
+			t.Fatalf("results[2] (花絮.mkv) = %q, want .../花絮.mkv", results[2].TargetPath)
 		}
-		if results[3].TargetPath != "/media/cn/单独国产影片/01.mp4" {
-			t.Fatalf("results[3] (standalone) = %q, want /media/cn/单独国产影片/01.mp4", results[3].TargetPath)
+		if results[3].TargetPath != "/media/cn/单独国产影片/单独国产影片 1080p.mp4" {
+			t.Fatalf("results[3] (standalone) = %q, want /media/cn/单独国产影片/单独国产影片 1080p.mp4", results[3].TargetPath)
 		}
 
 		prefixedResults, err := eng.TestSandbox(t.Context(), []string{
@@ -320,9 +392,10 @@ func TestExecuteStoragePlan_P115BatchRenameMoveCleanupAndRollback(t *testing.T) 
 		t.Fatalf("unexpected RunRecord: %+v", rec)
 	}
 
-	// Verify batch ops were used: 1 BatchRename, 0 single Renames, 1 BatchMove, 0 single Moves, 1 Batch Delete!
-	if len(ms.batchRenameCalls) != 1 || len(ms.batchRenameCalls[0]) != 4 {
-		t.Fatalf("expected 1 BatchRename of 4 files, got %+v", ms.batchRenameCalls)
+	// Verify batch ops were used: 1 BatchRename of the 3 serial files (花絮.mkv keeps its keyword name!),
+	// 0 single Renames, 1 BatchMove of all 4 files, 0 single Moves, 1 Batch Delete!
+	if len(ms.batchRenameCalls) != 1 || len(ms.batchRenameCalls[0]) != 3 {
+		t.Fatalf("expected 1 BatchRename of 3 renamed files, got %+v", ms.batchRenameCalls)
 	}
 	if len(ms.renameCalls) != 0 {
 		t.Fatalf("expected 0 sequential Rename calls, got %v", ms.renameCalls)
@@ -349,7 +422,7 @@ func TestExecuteStoragePlan_P115BatchRenameMoveCleanupAndRollback(t *testing.T) 
 	}
 
 	gotFiles := testNames(ms.listChildrenByPath("/library/cn/极速批量整理测试合集"))
-	wantFiles := []string{"01.mp4", "02.mp4", "03.mp4", "04.mkv"}
+	wantFiles := []string{"01.mp4", "02.mp4", "03.mp4", "花絮.mkv"}
 	if !slices.Equal(gotFiles, wantFiles) {
 		t.Fatalf("target files = %v, want %v", gotFiles, wantFiles)
 	}
@@ -368,8 +441,8 @@ func TestExecuteStoragePlan_P115BatchRenameMoveCleanupAndRollback(t *testing.T) 
 			moveActs++
 		}
 	}
-	if renameActs != 4 || moveActs != 4 {
-		t.Fatalf("expected 4 rename + 4 move RunActions for rollback, got rename=%d move=%d", renameActs, moveActs)
+	if renameActs != 3 || moveActs != 4 {
+		t.Fatalf("expected 3 rename + 4 move RunActions for rollback (花絮.mkv kept unchanged), got rename=%d move=%d", renameActs, moveActs)
 	}
 
 	// Re-create original source dir (since DeleteEmptyDir removed it) or let rollback fall back to inbox.

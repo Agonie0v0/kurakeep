@@ -632,8 +632,8 @@ func TestOrganizeInboxItemsReusePreparedScrapeFailDryRunLiveAndBusy(t *testing.T
 		t.Fatalf("jav target files = %v, want [SSIS-001-C.mp4]", javGot)
 	}
 	cnGot := testNames(spy.listChildrenByPath("/media/cn/国产测试片"))
-	if !slices.Equal(cnGot, []string{"01.mp4"}) {
-		t.Fatalf("cn target files = %v, want [01.mp4]", cnGot)
+	if !slices.Equal(cnGot, []string{"国产测试片.mp4"}) {
+		t.Fatalf("cn target files = %v, want [国产测试片.mp4]", cnGot)
 	}
 	revJav, _ := database.GetReviewItemBySourceKey(context.Background(), "cd2:mixed:"+dJav)
 	if revJav.Status != "approved" {
@@ -1158,8 +1158,8 @@ func TestForceRouteOverrideAndArbitraryDirPreservesInboxRef(t *testing.T) {
 		if orgRes.Records[0].MediaType != "cn" {
 			t.Fatalf("expected re-planned MediaType=cn, got %q (%+v)", orgRes.Records[0].MediaType, orgRes.Records[0])
 		}
-		if !spy.exists("/media/cn/重规划测试片/01.mp4") {
-			t.Fatalf("expected file ingested to /media/cn/重规划测试片/01.mp4")
+		if !spy.exists("/media/cn/重规划测试片/重规划测试片.mp4") {
+			t.Fatalf("expected file ingested to /media/cn/重规划测试片/重规划测试片.mp4")
 		}
 	}
 
@@ -1238,7 +1238,7 @@ func TestForceRouteOverrideAndArbitraryDirPreservesInboxRef(t *testing.T) {
 			t.Fatalf("115 OrganizeInboxItems(arbitrary dir, ForceRoute) failed: res=%+v err=%v", orgCustom, err)
 		}
 		gotCN := testNames(spy.listChildrenByPath("/media/cn/任意目录直入库"))
-		if !slices.Equal(gotCN, []string{"01.mp4"}) {
+		if !slices.Equal(gotCN, []string{"任意目录直入库.mp4"}) {
 			t.Fatalf("expected arbitrary dir file ingested to /media/cn/任意目录直入库, got %v", gotCN)
 		}
 	}

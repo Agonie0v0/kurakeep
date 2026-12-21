@@ -97,8 +97,8 @@ func TestV214_SerialCompanionNamingNarrowMergeSubtitlesAndTotalFileSize(t *testi
 		if byID["c_bonus"] != "03.mkv" {
 			t.Fatalf("bonus companion target = %q, want 03.mkv", byID["c_bonus"])
 		}
-		if byID["c_sub"] != "04.mp4" {
-			t.Fatalf("companion target = %q, want 04.mp4", byID["c_sub"])
+		if byID["c_sub"] != "迷人的猫老师 写真合集 幕后花絮.mp4" {
+			t.Fatalf("companion target = %q, want 迷人的猫老师 写真合集 幕后花絮.mp4", byID["c_sub"])
 		}
 		if byID["sub1"] != "01.zh.srt" {
 			t.Fatalf("sub1 target = %q, want 01.zh.srt", byID["sub1"])
@@ -106,8 +106,8 @@ func TestV214_SerialCompanionNamingNarrowMergeSubtitlesAndTotalFileSize(t *testi
 		if byID["sub2"] != "02.ass" {
 			t.Fatalf("sub2 target = %q, want 02.ass", byID["sub2"])
 		}
-		if byID["sub_c"] != "04.srt" {
-			t.Fatalf("sub_c target = %q, want 04.srt", byID["sub_c"])
+		if byID["sub_c"] != "迷人的猫老师 写真合集 幕后花絮.srt" {
+			t.Fatalf("sub_c target = %q, want 迷人的猫老师 写真合集 幕后花絮.srt", byID["sub_c"])
 		}
 	})
 

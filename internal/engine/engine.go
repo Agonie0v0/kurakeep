@@ -10,7 +10,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -697,6 +696,7 @@ type inboxWorkItem struct {
 	routeHint    string
 	article      *articleSource
 	groupedFiles []storage.Entry
+	groupTitle   string
 }
 
 func (e *Engine) executeRun(ctx context.Context, rec *db.RunRecord, cfg config.AppConfig, dryRun bool) error {
@@ -852,7 +852,7 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 			continue
 		}
 
-		files, fileParents, err := collectWorkItemFiles(ctx, client, item, reserved)
+		files, fileParents, fileRelDirs, err := collectWorkItemFiles(ctx, client, item, reserved)
 		if err != nil {
 			if isStopRunError(err) || ctx.Err() != nil {
 				return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
@@ -967,8 +967,10 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 						_ = e.db.IncrementAliasHits(context.Background(), pattern)
 					}
 				},
-				SourceParentID: unitItem.inboxID,
-				SourceDirPath:  resolveSourceOSDir(client, unitEntry, unitItem.inboxID),
+				SourceParentID:   unitItem.inboxID,
+				SourceDirPath:    resolveSourceOSDir(client, unitEntry, unitItem.inboxID),
+				FileRelDirs:      fileRelDirs,
+				GroupFolderTitle: item.groupTitle,
 			})
 			if err != nil {
 				return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
@@ -977,6 +979,9 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 				plan.SourceHashes = initialHashes
 			}
 			plan.FileParents = unitFileParents(unitFiles, fileParents, unitItem.inboxID)
+			if len(fileRelDirs) > 0 {
+				plan.FileRelDirs = fileRelDirs
+			}
 			reviewInput.applyOverrides(plan)
 			if !isDestructiveOrganizeMode(plan.OrganizeMode) {
 				splitAllDestructive = false
@@ -1536,10 +1541,11 @@ func (e *Engine) handleJavScrapeUnavailable(
 }
 
 type execStorageResult struct {
-	TargetDirID   string
-	PrimaryFileID string
-	MovedFileIDs  map[int]string
-	Actions       []db.RunAction
+	TargetDirID     string
+	TargetSubDirIDs map[string]string
+	PrimaryFileID   string
+	MovedFileIDs    map[int]string
+	Actions         []db.RunAction
 }
 
 func (e *Engine) executeStoragePlan(
@@ -1619,6 +1625,58 @@ func (e *Engine) executeStoragePlan(
 		}
 	}
 
+	// Pre-create any nested target subdirectories requested by plan.Moves (e.g. CN hierarchical bucketing).
+	subDirCreated := make(map[string]bool)
+	if mode != config.OrganizeModeInplace && hasNonEmptyMoveSubDir(plan.Moves) {
+		res.TargetSubDirIDs = make(map[string]string)
+		seenSubs := make(map[string]struct{})
+		var uniqueSubs []string
+		for _, m := range plan.Moves {
+			sub := cleanMoveSubDir(m.SubDir)
+			if sub == "" {
+				continue
+			}
+			key := strings.ToLower(sub)
+			if _, ok := seenSubs[key]; ok {
+				continue
+			}
+			seenSubs[key] = struct{}{}
+			uniqueSubs = append(uniqueSubs, sub)
+		}
+		for _, sub := range uniqueSubs {
+			subID, subActs, nextSeq, err := ensureTargetDirWithActions(ctx, client, targetDirID, sub, pacer, runID, backend, seq)
+			if err != nil {
+				res.Actions = append(res.Actions, subActs...)
+				return res, err
+			}
+			seq = nextSeq
+			res.Actions = append(res.Actions, subActs...)
+			res.TargetSubDirIDs[sub] = subID
+			if len(subActs) > 0 {
+				subDirCreated[subID] = true
+			}
+		}
+	}
+
+	destDirIDForMove := func(m fileMovePlan) string {
+		if mode != config.OrganizeModeInplace {
+			if sub := cleanMoveSubDir(m.SubDir); sub != "" && res.TargetSubDirIDs != nil {
+				if id := strings.TrimSpace(res.TargetSubDirIDs[sub]); id != "" {
+					return id
+				}
+			}
+		}
+		return targetDirID
+	}
+	destDirPathForMove := func(m fileMovePlan) string {
+		if mode != config.OrganizeModeInplace {
+			if sub := cleanMoveSubDir(m.SubDir); sub != "" {
+				return joinDisplayPath(plan.TargetDir, sub)
+			}
+		}
+		return plan.TargetDir
+	}
+
 	var copyClient storage.FileCopyClient
 	var linkClient storage.FileLinkClient
 	switch mode {
@@ -1670,6 +1728,8 @@ func (e *Engine) executeStoragePlan(
 				move:         m,
 				curID:        curID,
 				origParentID: fileOrigParentID,
+				dstDirID:     destDirIDForMove(m),
+				dstDirPath:   destDirPathForMove(m),
 				finalID:      curID,
 			}
 			if m.Source.Name != m.TargetName {
@@ -1677,13 +1737,68 @@ func (e *Engine) executeStoragePlan(
 			}
 		}
 
-		// Phase 1: Batch rename (if supported and collision-free) or sequential rename.
-		if len(needRename) > 0 {
+		// When files from the same source directory are split into different target subdirectories
+		// (e.g. two clusters both renaming their first video to "01.mp4"), moving BEFORE renaming
+		// avoids same-source-directory filename collisions while keeping BatchMove + BatchRename fast
+		// and preserving exact RollbackRun reversibility.
+		moveFirst := false
+		if mode != config.OrganizeModeInplace && hasNonEmptyMoveSubDir(plan.Moves) && len(needRename) > 0 {
+			canMoveFirst := true
+			srcNamesByDst := make(map[string]map[string]bool)
+			for _, it := range items {
+				if it.origParentID == it.dstDirID {
+					continue
+				}
+				lower := strings.ToLower(strings.TrimSpace(it.move.Source.Name))
+				if srcNamesByDst[it.dstDirID] == nil {
+					srcNamesByDst[it.dstDirID] = make(map[string]bool)
+				}
+				if srcNamesByDst[it.dstDirID][lower] {
+					canMoveFirst = false
+					break
+				}
+				srcNamesByDst[it.dstDirID][lower] = true
+			}
+			if canMoveFirst && !isDry {
+				for dstID, wantNames := range srcNamesByDst {
+					if subDirCreated[dstID] {
+						continue
+					}
+					existing, lErr := client.ListDir(ctx, dstID)
+					if lErr != nil {
+						canMoveFirst = false
+						break
+					}
+					for _, ent := range existing {
+						if !ent.IsDir && wantNames[strings.ToLower(strings.TrimSpace(ent.Name))] {
+							canMoveFirst = false
+							break
+						}
+					}
+					if !canMoveFirst {
+						break
+					}
+				}
+			}
+			moveFirst = canMoveFirst
+		}
+
+		runRenamePhase := func(inTargetDirs bool) error {
+			if len(needRename) == 0 {
+				return nil
+			}
 			brc, supportsBatchRename := client.(storage.FileBatchRenameClient)
 			useBatchRename := supportsBatchRename && brc != nil && len(needRename) >= 2
-			if useBatchRename && hasBatchRenameCollision(items, needRename, plan, fileParents, origParentID, backend, isPathBased) {
-				useBatchRename = false
-				e.logf("INFO", logMod, runID, "检测到同目录命名冲突，回退为逐个重命名 %d 个文件: %s", len(needRename), entry.Name)
+			if useBatchRename {
+				if inTargetDirs {
+					if hasTargetDirBatchRenameCollision(items, needRename) {
+						useBatchRename = false
+						e.logf("INFO", logMod, runID, "检测到目标目录命名冲突，回退为逐个重命名 %d 个文件: %s", len(needRename), entry.Name)
+					}
+				} else if hasBatchRenameCollision(items, needRename, plan, fileParents, origParentID, backend, isPathBased) {
+					useBatchRename = false
+					e.logf("INFO", logMod, runID, "检测到同目录命名冲突，回退为逐个重命名 %d 个文件: %s", len(needRename), entry.Name)
+				}
 			}
 			if useBatchRename {
 				e.updateStepProgress("organizing", fmt.Sprintf("批量重命名 %d 个文件", len(needRename)), 0, len(plan.Moves))
@@ -1693,7 +1808,7 @@ func (e *Engine) executeStoragePlan(
 					renameMap[items[idx].curID] = items[idx].move.TargetName
 				}
 				if err := brc.BatchRename(ctx, renameMap, pacer); err != nil {
-					return res, err
+					return err
 				}
 				for _, idx := range needRename {
 					preID := items[idx].curID
@@ -1702,6 +1817,10 @@ func (e *Engine) executeStoragePlan(
 						items[idx].curID = joinBackendChildPath(path.Dir(items[idx].curID), m.TargetName)
 					}
 					items[idx].finalID = items[idx].curID
+					parentID := items[idx].origParentID
+					if inTargetDirs {
+						parentID = items[idx].dstDirID
+					}
 					res.Actions = append(res.Actions, db.RunAction{
 						RunID:      runID,
 						Seq:        seq,
@@ -1711,7 +1830,7 @@ func (e *Engine) executeStoragePlan(
 						DstID:      items[idx].curID,
 						OldName:    m.Source.Name,
 						NewName:    m.TargetName,
-						ParentID:   items[idx].origParentID,
+						ParentID:   parentID,
 						Status:     "applied",
 					})
 					seq++
@@ -1722,12 +1841,16 @@ func (e *Engine) executeStoragePlan(
 					preID := items[idx].curID
 					e.updateStepProgress("organizing", fmt.Sprintf("重命名 %s (%d/%d)", m.TargetName, k+1, len(needRename)), k+1, len(needRename))
 					if err := client.Rename(ctx, preID, m.TargetName, pacer); err != nil {
-						return res, err
+						return err
 					}
 					if isPathBased && strings.HasPrefix(items[idx].curID, "/") {
 						items[idx].curID = joinBackendChildPath(path.Dir(items[idx].curID), m.TargetName)
 					}
 					items[idx].finalID = items[idx].curID
+					parentID := items[idx].origParentID
+					if inTargetDirs {
+						parentID = items[idx].dstDirID
+					}
 					res.Actions = append(res.Actions, db.RunAction{
 						RunID:      runID,
 						Seq:        seq,
@@ -1737,131 +1860,181 @@ func (e *Engine) executeStoragePlan(
 						DstID:      items[idx].curID,
 						OldName:    m.Source.Name,
 						NewName:    m.TargetName,
-						ParentID:   items[idx].origParentID,
+						ParentID:   parentID,
 						Status:     "applied",
 					})
 					seq++
 				}
 			}
+			return nil
 		}
 
-		// Phase 2: Batch move (if supported) or sequential move.
-		if mode != config.OrganizeModeInplace {
-			needMove := make([]int, 0, len(items))
+		runMovePhase := func(beforeRename bool) error {
+			if mode == config.OrganizeModeInplace {
+				return nil
+			}
+			var dstOrder []string
+			byDst := make(map[string][]int)
+			totalNeedMove := 0
 			for i := range items {
-				if items[i].origParentID != targetDirID {
-					needMove = append(needMove, i)
+				if items[i].origParentID != items[i].dstDirID {
+					dst := items[i].dstDirID
+					if _, exists := byDst[dst]; !exists {
+						dstOrder = append(dstOrder, dst)
+					}
+					byDst[dst] = append(byDst[dst], i)
+					totalNeedMove++
 				}
 			}
+			if totalNeedMove == 0 {
+				return nil
+			}
 			bmc, supportsBatchMove := client.(storage.FileBatchMoveClient)
-			if supportsBatchMove && bmc != nil && len(needMove) >= 2 {
-				e.updateStepProgress("organizing", fmt.Sprintf("批量移动 %d 个文件 -> %s", len(needMove), plan.RelDir), 0, len(needMove))
-				e.logf("INFO", logMod, runID, "批量移动 %d 个文件 -> %s", len(needMove), plan.TargetDir)
-				moveIDs := make([]string, len(needMove))
-				for k, idx := range needMove {
-					moveIDs[k] = items[idx].curID
-				}
-				dstMap, err := bmc.BatchMove(ctx, moveIDs, targetDirID, pacer)
-				if err != nil {
-					return res, err
-				}
-
-				var (
-					targetEntries []storage.Entry
-					targetListErr error
-				)
-				if !isDry && isPathBased && strings.HasPrefix(targetDirID, "/") {
-					targetEntries, targetListErr = client.ListDir(ctx, targetDirID)
-				}
-
-				for _, idx := range needMove {
-					m := items[idx].move
-					preMoveID := items[idx].curID
-					postMoveID := preMoveID
-					var moveMetaJSON string
-					if isPathBased && strings.HasPrefix(targetDirID, "/") {
-						if isDry {
-							postMoveID = ""
-							moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, "预演模式未实际移动文件")
-						} else {
-							actualMoveDst := ""
-							if dstMap != nil {
-								actualMoveDst = strings.TrimSpace(dstMap[preMoveID])
-								if actualMoveDst == "" {
-									actualMoveDst = strings.TrimSpace(dstMap[normalizeReservedID(preMoveID, true)])
+			movedSoFar := 0
+			for _, dstID := range dstOrder {
+				group := byDst[dstID]
+				dstDisplay := items[group[0]].dstDirPath
+				if supportsBatchMove && bmc != nil && len(group) >= 2 {
+					e.updateStepProgress("organizing", fmt.Sprintf("批量移动 %d 个文件 -> %s", len(group), dstDisplay), movedSoFar, totalNeedMove)
+					e.logf("INFO", logMod, runID, "批量移动 %d 个文件 -> %s", len(group), dstDisplay)
+					moveIDs := make([]string, len(group))
+					for k, idx := range group {
+						moveIDs[k] = items[idx].curID
+					}
+					dstMap, err := bmc.BatchMove(ctx, moveIDs, dstID, pacer)
+					if err != nil {
+						return err
+					}
+					var (
+						targetEntries []storage.Entry
+						targetListErr error
+					)
+					if !isDry && isPathBased && strings.HasPrefix(dstID, "/") {
+						targetEntries, targetListErr = client.ListDir(ctx, dstID)
+					}
+					for _, idx := range group {
+						m := items[idx].move
+						curName := m.TargetName
+						if beforeRename {
+							curName = m.Source.Name
+						}
+						preMoveID := items[idx].curID
+						postMoveID := preMoveID
+						var moveMetaJSON string
+						if isPathBased && strings.HasPrefix(dstID, "/") {
+							if isDry {
+								postMoveID = ""
+								moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, "预演模式未实际移动文件")
+							} else {
+								actualMoveDst := ""
+								if dstMap != nil {
+									actualMoveDst = strings.TrimSpace(dstMap[preMoveID])
+									if actualMoveDst == "" {
+										actualMoveDst = strings.TrimSpace(dstMap[normalizeReservedID(preMoveID, true)])
+									}
+								}
+								expectedDst := joinBackendChildPath(dstID, curName)
+								confirmedDst, reason := verifyBatchMovedDestination(ctx, client, dstID, actualMoveDst, expectedDst, m.Source, targetEntries, targetListErr)
+								postMoveID = confirmedDst
+								if confirmedDst == "" {
+									moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, reason)
 								}
 							}
-							expectedDst := joinBackendChildPath(targetDirID, m.TargetName)
-							confirmedDst, reason := verifyBatchMovedDestination(ctx, client, targetDirID, actualMoveDst, expectedDst, m.Source, targetEntries, targetListErr)
-							postMoveID = confirmedDst
-							if confirmedDst == "" {
-								moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, reason)
+						} else if dstMap != nil {
+							if mapped := strings.TrimSpace(dstMap[preMoveID]); mapped != "" {
+								postMoveID = mapped
 							}
 						}
-					} else if dstMap != nil {
-						if mapped := strings.TrimSpace(dstMap[preMoveID]); mapped != "" {
-							postMoveID = mapped
+						items[idx].curID = postMoveID
+						items[idx].finalID = postMoveID
+						res.Actions = append(res.Actions, db.RunAction{
+							RunID:      runID,
+							Seq:        seq,
+							ActionType: "move",
+							Backend:    backend,
+							SrcID:      preMoveID,
+							DstID:      postMoveID,
+							MetaJSON:   moveMetaJSON,
+							OldName:    curName,
+							NewName:    dstDisplay,
+							ParentID:   items[idx].origParentID,
+							Status:     "applied",
+						})
+						seq++
+					}
+					movedSoFar += len(group)
+				} else {
+					for _, idx := range group {
+						movedSoFar++
+						m := items[idx].move
+						curName := m.TargetName
+						if beforeRename {
+							curName = m.Source.Name
 						}
-					}
-					items[idx].finalID = postMoveID
-					res.Actions = append(res.Actions, db.RunAction{
-						RunID:      runID,
-						Seq:        seq,
-						ActionType: "move",
-						Backend:    backend,
-						SrcID:      preMoveID,
-						DstID:      postMoveID,
-						MetaJSON:   moveMetaJSON,
-						OldName:    m.TargetName,
-						NewName:    plan.TargetDir,
-						ParentID:   items[idx].origParentID,
-						Status:     "applied",
-					})
-					seq++
-				}
-			} else {
-				for k, idx := range needMove {
-					m := items[idx].move
-					preMoveID := items[idx].curID
-					e.updateStepProgress("organizing", fmt.Sprintf("移动 %s (%d/%d)", m.TargetName, k+1, len(needMove)), k+1, len(needMove))
-					var (
-						actualMoveDst string
-						err           error
-					)
-					if mpc, ok := client.(storage.FileMovePathClient); ok && mpc != nil {
-						actualMoveDst, err = mpc.MoveWithResult(ctx, preMoveID, targetDirID, pacer)
-					} else {
-						err = client.Move(ctx, preMoveID, targetDirID, pacer)
-					}
-					if err != nil {
-						return res, err
-					}
-					postMoveID := preMoveID
-					var moveMetaJSON string
-					if isPathBased && strings.HasPrefix(targetDirID, "/") {
-						expectedDst := joinBackendChildPath(targetDirID, m.TargetName)
-						confirmedDst, reason := verifyMovedDestination(ctx, client, actualMoveDst, expectedDst, m.Source)
-						postMoveID = confirmedDst
-						if confirmedDst == "" {
-							moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, reason)
+						preMoveID := items[idx].curID
+						e.updateStepProgress("organizing", fmt.Sprintf("移动 %s (%d/%d)", curName, movedSoFar, totalNeedMove), movedSoFar, totalNeedMove)
+						var (
+							actualMoveDst string
+							err           error
+						)
+						if mpc, ok := client.(storage.FileMovePathClient); ok && mpc != nil {
+							actualMoveDst, err = mpc.MoveWithResult(ctx, preMoveID, dstID, pacer)
+						} else {
+							err = client.Move(ctx, preMoveID, dstID, pacer)
 						}
+						if err != nil {
+							return err
+						}
+						postMoveID := preMoveID
+						var moveMetaJSON string
+						if isPathBased && strings.HasPrefix(dstID, "/") {
+							if isDry {
+								postMoveID = ""
+								moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, "预演模式未实际移动文件")
+							} else {
+								expectedDst := joinBackendChildPath(dstID, curName)
+								confirmedDst, reason := verifyMovedDestination(ctx, client, actualMoveDst, expectedDst, m.Source)
+								postMoveID = confirmedDst
+								if confirmedDst == "" {
+									moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, reason)
+								}
+							}
+						}
+						items[idx].curID = postMoveID
+						items[idx].finalID = postMoveID
+						res.Actions = append(res.Actions, db.RunAction{
+							RunID:      runID,
+							Seq:        seq,
+							ActionType: "move",
+							Backend:    backend,
+							SrcID:      preMoveID,
+							DstID:      postMoveID,
+							MetaJSON:   moveMetaJSON,
+							OldName:    curName,
+							NewName:    dstDisplay,
+							ParentID:   items[idx].origParentID,
+							Status:     "applied",
+						})
+						seq++
 					}
-					items[idx].finalID = postMoveID
-					res.Actions = append(res.Actions, db.RunAction{
-						RunID:      runID,
-						Seq:        seq,
-						ActionType: "move",
-						Backend:    backend,
-						SrcID:      preMoveID,
-						DstID:      postMoveID,
-						MetaJSON:   moveMetaJSON,
-						OldName:    m.TargetName,
-						NewName:    plan.TargetDir,
-						ParentID:   items[idx].origParentID,
-						Status:     "applied",
-					})
-					seq++
 				}
+			}
+			return nil
+		}
+
+		if moveFirst {
+			if err := runMovePhase(true); err != nil {
+				return res, err
+			}
+			if err := runRenamePhase(true); err != nil {
+				return res, err
+			}
+		} else {
+			if err := runRenamePhase(false); err != nil {
+				return res, err
+			}
+			if err := runMovePhase(false); err != nil {
+				return res, err
 			}
 		}
 
@@ -1877,6 +2050,8 @@ func (e *Engine) executeStoragePlan(
 		for i, m := range plan.Moves {
 			curID := m.Source.ID
 			fileOrigParentID := origParentID
+			dstDirID := destDirIDForMove(m)
+			dstDirPath := destDirPathForMove(m)
 			transfer := newTransferIdentity(cfg, client, m.Source, plan.SourceHashes, isDry)
 			if isPathBased && strings.HasPrefix(curID, "/") {
 				fileOrigParentID = path.Dir(curID)
@@ -1897,7 +2072,7 @@ func (e *Engine) executeStoragePlan(
 				if err != nil {
 					return res, err
 				}
-				dstID, err := copyClient.CopyFile(ctx, curID, targetDirID, m.TargetName, opPacer)
+				dstID, err := copyClient.CopyFile(ctx, curID, dstDirID, m.TargetName, opPacer)
 				if err != nil {
 					return res, err
 				}
@@ -1932,7 +2107,7 @@ func (e *Engine) executeStoragePlan(
 				if err != nil {
 					return res, err
 				}
-				dstID, err := linkClient.LinkFile(ctx, curID, targetDirID, m.TargetName, lmode, opPacer)
+				dstID, err := linkClient.LinkFile(ctx, curID, dstDirID, m.TargetName, lmode, opPacer)
 				if err != nil {
 					return res, err
 				}
@@ -1958,6 +2133,92 @@ func (e *Engine) executeStoragePlan(
 				}
 
 			default: // move, reorganize, inplace
+				moveBeforeRename := mode != config.OrganizeModeInplace &&
+					cleanMoveSubDir(m.SubDir) != "" &&
+					fileOrigParentID != dstDirID &&
+					m.Source.Name != m.TargetName &&
+					subDirCreated[dstDirID]
+
+				if moveBeforeRename {
+					e.updateStepProgress("organizing", fmt.Sprintf("移动 %s (%d/%d)", m.Source.Name, i+1, len(plan.Moves)), i+1, len(plan.Moves))
+					preMoveID := curID
+					opPacer, err := transfer.before(ctx, curID, pacer, "移动")
+					if err != nil {
+						return res, err
+					}
+					var actualMoveDst string
+					if mpc, ok := client.(storage.FileMovePathClient); ok && mpc != nil {
+						actualMoveDst, err = mpc.MoveWithResult(ctx, curID, dstDirID, opPacer)
+					} else {
+						err = client.Move(ctx, curID, dstDirID, opPacer)
+					}
+					if err != nil {
+						return res, err
+					}
+					postMoveID := curID
+					var moveMetaJSON string
+					if isPathBased && strings.HasPrefix(dstDirID, "/") {
+						expectedDst := joinBackendChildPath(dstDirID, m.Source.Name)
+						confirmedDst, reason := verifyMovedDestination(ctx, client, actualMoveDst, expectedDst, m.Source)
+						postMoveID = confirmedDst
+						if confirmedDst == "" {
+							moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, reason)
+						}
+					}
+					if moveMetaJSON == "" && postMoveID != "" {
+						moveMetaJSON = transfer.metadata(ctx, postMoveID)
+					}
+					res.Actions = append(res.Actions, db.RunAction{
+						RunID:      runID,
+						Seq:        seq,
+						ActionType: "move",
+						Backend:    backend,
+						SrcID:      preMoveID,
+						DstID:      postMoveID,
+						MetaJSON:   moveMetaJSON,
+						OldName:    m.Source.Name,
+						NewName:    dstDirPath,
+						ParentID:   fileOrigParentID,
+						Status:     "applied",
+					})
+					seq++
+
+					curID = postMoveID
+					e.updateStepProgress("organizing", fmt.Sprintf("重命名 %s (%d/%d)", m.TargetName, i+1, len(plan.Moves)), i+1, len(plan.Moves))
+					preRenID := curID
+					opPacer, err = transfer.before(ctx, curID, pacer, "重命名")
+					if err != nil {
+						return res, err
+					}
+					if err := client.Rename(ctx, curID, m.TargetName, opPacer); err != nil {
+						return res, err
+					}
+					if isPathBased && strings.HasPrefix(curID, "/") {
+						curID = joinBackendChildPath(path.Dir(curID), m.TargetName)
+					}
+					res.Actions = append(res.Actions, db.RunAction{
+						RunID:      runID,
+						Seq:        seq,
+						ActionType: "rename",
+						Backend:    backend,
+						SrcID:      preRenID,
+						DstID:      curID,
+						MetaJSON:   transfer.metadata(ctx, curID),
+						OldName:    m.Source.Name,
+						NewName:    m.TargetName,
+						ParentID:   dstDirID,
+						Status:     "applied",
+					})
+					seq++
+					if curID != "" {
+						res.MovedFileIDs[i] = curID
+					}
+					if i == 0 {
+						res.PrimaryFileID = curID
+					}
+					continue
+				}
+
 				if m.Source.Name != m.TargetName {
 					e.updateStepProgress("organizing", fmt.Sprintf("重命名 %s (%d/%d)", m.TargetName, i+1, len(plan.Moves)), i+1, len(plan.Moves))
 					preID := curID
@@ -1987,7 +2248,7 @@ func (e *Engine) executeStoragePlan(
 					seq++
 				}
 				postMoveID := curID
-				if mode != config.OrganizeModeInplace && fileOrigParentID != targetDirID {
+				if mode != config.OrganizeModeInplace && fileOrigParentID != dstDirID {
 					e.updateStepProgress("organizing", fmt.Sprintf("移动 %s (%d/%d)", m.TargetName, i+1, len(plan.Moves)), i+1, len(plan.Moves))
 					preMoveID := curID
 					opPacer, err := transfer.before(ctx, curID, pacer, "移动")
@@ -1996,16 +2257,16 @@ func (e *Engine) executeStoragePlan(
 					}
 					var actualMoveDst string
 					if mpc, ok := client.(storage.FileMovePathClient); ok && mpc != nil {
-						actualMoveDst, err = mpc.MoveWithResult(ctx, curID, targetDirID, opPacer)
+						actualMoveDst, err = mpc.MoveWithResult(ctx, curID, dstDirID, opPacer)
 					} else {
-						err = client.Move(ctx, curID, targetDirID, opPacer)
+						err = client.Move(ctx, curID, dstDirID, opPacer)
 					}
 					if err != nil {
 						return res, err
 					}
 					var moveMetaJSON string
-					if isPathBased && strings.HasPrefix(targetDirID, "/") {
-						expectedDst := joinBackendChildPath(targetDirID, m.TargetName)
+					if isPathBased && strings.HasPrefix(dstDirID, "/") {
+						expectedDst := joinBackendChildPath(dstDirID, m.TargetName)
 						confirmedDst, reason := verifyMovedDestination(ctx, client, actualMoveDst, expectedDst, m.Source)
 						postMoveID = confirmedDst
 						if confirmedDst == "" {
@@ -2024,7 +2285,7 @@ func (e *Engine) executeStoragePlan(
 						DstID:      postMoveID,
 						MetaJSON:   moveMetaJSON,
 						OldName:    m.TargetName,
-						NewName:    plan.TargetDir,
+						NewName:    dstDirPath,
 						ParentID:   fileOrigParentID,
 						Status:     "applied",
 					})
@@ -2060,7 +2321,44 @@ type moveExecItem struct {
 	move         fileMovePlan
 	curID        string
 	origParentID string
+	dstDirID     string
+	dstDirPath   string
 	finalID      string
+}
+
+func hasTargetDirBatchRenameCollision(items []moveExecItem, needRename []int) bool {
+	currentByDst := make(map[string]map[string][]string)
+	for _, it := range items {
+		lower := strings.ToLower(strings.TrimSpace(it.move.Source.Name))
+		if lower == "" {
+			continue
+		}
+		if currentByDst[it.dstDirID] == nil {
+			currentByDst[it.dstDirID] = make(map[string][]string)
+		}
+		currentByDst[it.dstDirID][lower] = append(currentByDst[it.dstDirID][lower], it.move.Source.ID)
+	}
+	targetsByDst := make(map[string]map[string]bool)
+	for _, idx := range needRename {
+		it := items[idx]
+		tgtLower := strings.ToLower(strings.TrimSpace(it.move.TargetName))
+		if tgtLower == "" {
+			return true
+		}
+		if targetsByDst[it.dstDirID] == nil {
+			targetsByDst[it.dstDirID] = make(map[string]bool)
+		}
+		if targetsByDst[it.dstDirID][tgtLower] {
+			return true
+		}
+		targetsByDst[it.dstDirID][tgtLower] = true
+		for _, existingID := range currentByDst[it.dstDirID][tgtLower] {
+			if existingID != it.move.Source.ID {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func hasBatchRenameCollision(
@@ -2721,7 +3019,7 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 			if isDismissedMatchAt(dismissedMap, sourceKey, backend, normID, item.entry.Mtime) {
 				continue
 			}
-			files, fileParents, err := collectWorkItemFiles(ctx, client, item, reserved)
+			files, fileParents, fileRelDirs, err := collectWorkItemFiles(ctx, client, item, reserved)
 			if err != nil {
 				if isStopRunError(err) || ctx.Err() != nil {
 					return err
@@ -2767,12 +3065,14 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 					return findErr
 				}
 				planOpts := planOptions{
-					Article:        item.article,
-					LiveScrape:     true,
-					AllowAI:        true,
-					Aliases:        aliases,
-					SourceParentID: parentID,
-					SourceDirPath:  resolveSourceOSDir(client, unit.entry, parentID),
+					Article:          item.article,
+					LiveScrape:       true,
+					AllowAI:          true,
+					Aliases:          aliases,
+					SourceParentID:   parentID,
+					SourceDirPath:    resolveSourceOSDir(client, unit.entry, parentID),
+					FileRelDirs:      fileRelDirs,
+					GroupFolderTitle: item.groupTitle,
 				}
 				var manualConflictReason string
 				var preservedManualNum, preservedManualTitle, preservedManualType string
@@ -2816,6 +3116,9 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 					return err
 				}
 				plan.FileParents = unitFileParents(unit.files, fileParents, parentID)
+				if len(fileRelDirs) > 0 {
+					plan.FileRelDirs = fileRelDirs
+				}
 				if manualConflictReason != "" {
 					plan.Conflict = true
 					plan.NeedsReview = true
@@ -3094,9 +3397,13 @@ func (e *Engine) RescrapeReviewItemDetailed(
 			Aliases:        aliases,
 			SourceParentID: sourceParentID,
 			SourceDirPath:  localMediaDir,
+			FileRelDirs:    prior.FileRelDirs,
 		})
 		if err != nil {
 			return nil, err
+		}
+		if len(prior.FileRelDirs) > 0 {
+			plan.FileRelDirs = prior.FileRelDirs
 		}
 		sanitizedManual := sanitizeCNTitle(manualTitle, maxLen)
 		if strings.EqualFold(catCfg.Pipeline, config.PipelineClean) && sanitizedManual != "" {
@@ -3849,16 +4156,31 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 		tpdbClient = newTPDBClient(cfg)
 	}
 
-	// Pre-classify entries and compute deterministic sequential numbering (01.ext, 02.ext...)
-	// for PipelineClean inputs grouped by dirPart.
+	// Pre-classify entries and compute deterministic target directories/filenames
+	// for PipelineClean inputs grouped by top-level directory (sharing planCleanDirectoryTree with buildCleanPlan).
 	classifications := make([]ClassificationResult, len(entries))
 	cleanDirGroups := make(map[string][]int)
-	cnSeqByIdx := make(map[int]int, len(entries))
-	cnPadByIdx := make(map[int]int, len(entries))
+	cnTargetFileByIdx := make(map[int]string, len(entries))
+	cnTargetSubDirByIdx := make(map[int]string, len(entries))
+	cnRootCleanTitleByIdx := make(map[int]string, len(entries))
+
+	splitTopAndRelDir := func(dirPart string) (topDir, relSubDir string) {
+		norm := strings.Trim(strings.ReplaceAll(strings.TrimSpace(dirPart), `\`, "/"), "/")
+		if norm == "" {
+			return "", ""
+		}
+		if slash := strings.Index(norm, "/"); slash >= 0 {
+			return strings.TrimSpace(norm[:slash]), cleanMoveSubDir(norm[slash+1:])
+		}
+		return norm, ""
+	}
 
 	for i, ent := range entries {
+		topDir, _ := splitTopAndRelDir(ent.dirPart)
 		classifyName := ent.baseName
-		if ent.dirPart != "" {
+		if topDir != "" {
+			classifyName = topDir
+		} else if ent.dirPart != "" {
 			classifyName = ent.dirPart
 		}
 		clf := ClassifyEntry(ctx, classifyName, []storage.Entry{{Name: ent.baseName}}, mode, "", cfg, nil, false)
@@ -3876,71 +4198,68 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 		if !isClean || filepathExtLower(ent.baseName) == "" {
 			continue
 		}
-		if ent.dirPart != "" {
-			cleanDirGroups[ent.dirPart] = append(cleanDirGroups[ent.dirPart], i)
+		if topDir != "" {
+			cleanDirGroups[topDir] = append(cleanDirGroups[topDir], i)
 		} else {
-			cnSeqByIdx[i] = 1
-			cnPadByIdx[i] = 2
+			cleanTitle := sanitizeCNTitle(cleanCNTitleWithAliases(ent.baseName, maxLen, cfg.Words, aliases, false, nil), maxLen)
+			if cleanTitle == "" {
+				cleanTitle = "未命名视频"
+			}
+			targets := planCleanVideoTargetNames(
+				[]cleanVideoSpec{{name: ent.baseName, serial: ent.serial}},
+				ent.baseName,
+				false,
+				cleanTitle,
+				normalizeCompactFold(cleanTitle),
+				"",
+				false,
+				0,
+				maxLen,
+				cfg,
+				aliases,
+				false,
+				nil,
+			)
+			cnRootCleanTitleByIdx[i] = cleanTitle
+			if len(targets) == 1 {
+				cnTargetFileByIdx[i] = targets[0]
+			}
 		}
 	}
 
-	for _, idxs := range cleanDirGroups {
-		var serialIdxs, otherIdxs []int
-		for _, idx := range idxs {
-			if entries[idx].serial.IsSerial {
-				serialIdxs = append(serialIdxs, idx)
-			} else {
-				otherIdxs = append(otherIdxs, idx)
-			}
+	for topDir, idxs := range cleanDirGroups {
+		firstName := entries[idxs[0]].baseName
+		titleSrc := cleaner.ChooseTitleSource(topDir, firstName)
+		folderTitle := sanitizeCNTitle(cleanCNTitleWithAliases(titleSrc, maxLen, cfg.Words, aliases, false, nil), maxLen)
+		if folderTitle == "" {
+			folderTitle = "未命名视频"
 		}
 
-		var ordered []int
-		if len(serialIdxs) >= 2 {
-			sort.SliceStable(serialIdxs, func(a, b int) bool {
-				ea, eb := entries[serialIdxs[a]], entries[serialIdxs[b]]
-				if ea.serial.Order != eb.serial.Order {
-					return ea.serial.Order < eb.serial.Order
-				}
-				return naturalNameLess(ea.baseName, eb.baseName)
-			})
-			sort.SliceStable(otherIdxs, func(a, b int) bool {
-				return naturalNameLess(entries[otherIdxs[a]].baseName, entries[otherIdxs[b]].baseName)
-			})
-			ordered = append(ordered, serialIdxs...)
-			ordered = append(ordered, otherIdxs...)
-		} else {
-			groupNames := make([]string, len(idxs))
-			for k, idx := range idxs {
-				groupNames[k] = entries[idx].baseName
-			}
-			partMap := jav.DetectFolderParts(groupNames)
-			if len(partMap) >= 2 {
-				ordered = append([]int(nil), idxs...)
-				sort.SliceStable(ordered, func(a, b int) bool {
-					pa, pb := partMap[entries[ordered[a]].baseName], partMap[entries[ordered[b]].baseName]
-					if (pa > 0) != (pb > 0) {
-						return pa > 0
-					}
-					if pa != pb {
-						return pa < pb
-					}
-					return naturalNameLess(entries[ordered[a]].baseName, entries[ordered[b]].baseName)
-				})
-			} else {
-				ordered = append([]int(nil), idxs...)
-				sort.SliceStable(ordered, func(a, b int) bool {
-					return naturalNameLess(entries[ordered[a]].baseName, entries[ordered[b]].baseName)
-				})
+		treeInputs := make([]cleanTreeVideoInput, len(idxs))
+		for pos, entryIdx := range idxs {
+			_, relSub := splitTopAndRelDir(entries[entryIdx].dirPart)
+			treeInputs[pos] = cleanTreeVideoInput{
+				idx: entryIdx,
+				entry: storage.Entry{
+					ID:   fmt.Sprintf("sb-%d", entryIdx),
+					Name: entries[entryIdx].baseName,
+				},
+				relDir: relSub,
 			}
 		}
-
-		padWidth := 2
-		if len(ordered) >= 100 {
-			padWidth = 3
-		}
-		for pos, entryIdx := range ordered {
-			cnSeqByIdx[entryIdx] = pos + 1
-			cnPadByIdx[entryIdx] = padWidth
+		vidTargets, _ := planCleanDirectoryTree(treeInputs, nil, cleanTreePlanOptions{
+			rootRawName:    topDir,
+			rootIsDir:      true,
+			rootCleanTitle: folderTitle,
+			allowSubDirs:   true,
+			maxLen:         maxLen,
+			cfg:            cfg,
+			aliases:        aliases,
+		})
+		for _, vt := range vidTargets {
+			cnRootCleanTitleByIdx[vt.idx] = folderTitle
+			cnTargetSubDirByIdx[vt.idx] = vt.subDir
+			cnTargetFileByIdx[vt.idx] = vt.targetName
 		}
 	}
 
@@ -3969,27 +4288,26 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 		ext := filepathExtLower(ent.baseName)
 
 		runCleanSandbox := func(note string) {
-			titleSrc := ent.baseName
-			if ent.dirPart != "" {
-				titleSrc = cleaner.ChooseTitleSource(ent.dirPart, ent.baseName)
-			}
-			cleanTitle := cleanCNTitleWithAliases(titleSrc, maxLen, cfg.Words, aliases, false, nil)
-			cleanTitle = sanitizeCNTitle(cleanTitle, maxLen)
+			cleanTitle := cnRootCleanTitleByIdx[entIdx]
 			if cleanTitle == "" {
-				cleanTitle = "未命名视频"
+				topDir, _ := splitTopAndRelDir(ent.dirPart)
+				titleSrc := ent.baseName
+				if topDir != "" {
+					titleSrc = cleaner.ChooseTitleSource(topDir, ent.baseName)
+				}
+				cleanTitle = sanitizeCNTitle(cleanCNTitleWithAliases(titleSrc, maxLen, cfg.Words, aliases, false, nil), maxLen)
+				if cleanTitle == "" {
+					cleanTitle = "未命名视频"
+				}
 			}
-			targetDir := joinDisplayPath(libDir, cleanTitle)
+			relDir := joinRelSubDir(cleanTitle, cnTargetSubDirByIdx[entIdx])
+			targetDir := joinDisplayPath(libDir, relDir)
 			targetFile := ""
 			if ext != "" {
-				seqNum := cnSeqByIdx[entIdx]
-				if seqNum <= 0 {
-					seqNum = 1
+				targetFile = cnTargetFileByIdx[entIdx]
+				if targetFile == "" {
+					targetFile = "01" + ext
 				}
-				padWidth := cnPadByIdx[entIdx]
-				if padWidth < 2 {
-					padWidth = 2
-				}
-				targetFile = fmt.Sprintf("%0*d%s", padWidth, seqNum, ext)
 			}
 			resItem.CleanTitle = cleanTitle
 			resItem.TargetDir = targetDir
@@ -4415,7 +4733,7 @@ func firstNonEmpty(values ...string) string {
 func extractMoveTargetNames(moves []fileMovePlan) []string {
 	out := make([]string, len(moves))
 	for i, m := range moves {
-		out[i] = m.TargetName
+		out[i] = m.TargetRelPath()
 	}
 	return out
 }

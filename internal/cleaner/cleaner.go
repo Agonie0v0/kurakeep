@@ -94,10 +94,23 @@ var (
 	deviceExportRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])((?:mmexport|wx_camera|rpreplay_final|screenrecorder|douyin|kuaishou|lv_\d+|share)[._\-]?\d{6,}|(?:s?vid|img|mov|pxl|dsc)[._\-]\d{8}[._\-]\d{4,6}(?:[._\-]\d{1,4})?)(?:$|[^a-z0-9])`)
 	clipSegRe      = regexp.MustCompile(`(?i)(?:^|[\s._\-—–])((?:seg(?:ment)?|cut|clip|chunk)[._\-]?\d{1,4}|merged|trimmed|losslesscut)(?:$|[\s._\-—–])`)
 
-	bracketRe = regexp.MustCompile(`[【\[「『（(｟{]([^】\]」』）)｠}]*)[】\]」』）)｠}]`)
-	emojiRe   = regexp.MustCompile(`[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{2190}-\x{21FF}\x{FE0F}\x{200D}]`)
-	sepRe     = regexp.MustCompile(`[._\-—–·•|/\\:：;；,，、~～!！?？'"“”‘’#@*＊+]+`)
-	spaceRe   = regexp.MustCompile(`\s+`)
+	// Export / AI-upscale model tokens and generic placeholder names that carry no subject keywords by themselves.
+	exportOnlyTokenRe = regexp.MustCompile(`(?i)^(?:source|original|orig|raw|export|output|final|master|main|part|full|copy|rec|record|stream|download|hd|sd|fhd|uhd|topaz|upscale|upscaled|enhanced|encoded|reencode|ahq|amq|alq|ghq|gcg|prob|iris|nyx|rhea|apollo|chronos|proteus|gaia|artemis|theia|dionysus|video|movie|clip|file|media|untitled|default|temp|tmp|unknown|new)$`)
+	exportModelCodeRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])((?:ahq|amq|alq|ghq|gcg|prob|iris|nyx|rhea|apollo|chronos|proteus|gaia|artemis|theia|dionysus)[-_]?\d{1,3})(?:$|[^a-z0-9])`)
+
+	// Trailing series/part suffixes used to detect same-prefix multi-part collections (e.g. JJ-1/JJ-2, 主播_01/主播_02, JJ-上/JJ-下).
+	seriesTrailNumRe     = regexp.MustCompile(`(?i)^(.+?)[\s._\-—–]+(?:(?:p|ep|part|cd|disc|no|vol|v)\s*)?(\d{1,3})$`)
+	seriesTrailParenRe   = regexp.MustCompile(`^(.+?)\s*[\(\[（【]\s*(\d{1,3})\s*[\)\]）】]$`)
+	seriesTrailCJKSetRe  = regexp.MustCompile(`(?i)^(.+?)[\s._\-—–]*第\s*(\d{1,3})\s*(?:集|部|段|期|节|话|辑|篇|p)$`)
+	seriesTrailCJKPartRe = regexp.MustCompile(`^(.+?)[\s._\-—–]+(?:上集|中集|下集|上部|中部|下部|上篇|中篇|下篇|前篇|后篇|上|中|下)$`)
+	seriesTrailCJKParBRe = regexp.MustCompile(`^(.+?)\s*[\(\[（【]\s*(?:上集|中集|下集|上部|中部|下部|上篇|中篇|下篇|前篇|后篇|上|中|下)\s*[\)\]）】]$`)
+	seriesTrailLetterRe  = regexp.MustCompile(`^(.+?)[\s._\-—–]+([A-Za-z])$`)
+
+	bracketRe       = regexp.MustCompile(`[【\[「『（(｟{]([^】\]」』）)｠}]*)[】\]」』）)｠}]`)
+	emojiRe         = regexp.MustCompile(`[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{2190}-\x{21FF}\x{FE0F}\x{200D}]`)
+	sepRe           = regexp.MustCompile(`[._\-—–·•|/\\:：;；,，、~～!！?？'"“”‘’#@*＊+]+`)
+	videoNoiseSepRe = regexp.MustCompile(`[_—–·•|/\\:：;；,，、~～!！?？'"“”‘’#@*＊+]+`)
+	spaceRe         = regexp.MustCompile(`\s+`)
 )
 
 func stripKnownExt(name string) (stem string, ext string) {
@@ -588,6 +601,577 @@ func CleanTitleWithOptions(raw string, maxLen int, words config.WordsConfig, opt
 		text = strings.TrimRightFunc(string(runes[:maxLen]), unicode.IsSpace)
 	}
 	return text
+}
+
+func cleanVideoSegmentPass(s string, adTokRe *regexp.Regexp, stripDatesFlag bool) string {
+	s = stripDomains(s)
+	if adTokRe != nil {
+		s = adTokRe.ReplaceAllString(s, " ")
+	}
+	s = stripPreDateNoise(s)
+	if stripDatesFlag {
+		s = stripDates(s)
+	}
+	s = stripCaptureGroup1(s, timecodeRe)
+	s = stripCaptureGroup1(s, numericChainRe)
+	s = stripCaptureGroup1(s, clipSegRe)
+	s = emojiRe.ReplaceAllString(s, " ")
+	s = videoNoiseSepRe.ReplaceAllString(s, " ")
+	s = strings.TrimSpace(spaceRe.ReplaceAllString(s, " "))
+	if s == "" {
+		return ""
+	}
+	fields := strings.Fields(s)
+	kept := make([]string, 0, len(fields))
+	for _, tok := range fields {
+		if isGarbageToken(tok) {
+			continue
+		}
+		kept = append(kept, tok)
+	}
+	out := strings.Join(kept, " ")
+	out = strings.Trim(out, " -._")
+	return out
+}
+
+func bracketPairForToken(raw string) (open, close string) {
+	for _, r := range raw {
+		switch r {
+		case '[', '【', '「', '『', '{':
+			return "[", "]"
+		default:
+			return "(", ")"
+		}
+	}
+	return "(", ")"
+}
+
+func truncatePreservingBrackets(s string, maxLen int) string {
+	runes := []rune(s)
+	if len(runes) <= maxLen {
+		return s
+	}
+	cut := string(runes[:maxLen])
+	// If truncation sliced inside an unclosed "(" or "[", trim back before that opener.
+	for _, pair := range [][2]string{{"(", ")"}, {"[", "]"}} {
+		lastOpen := strings.LastIndex(cut, pair[0])
+		lastClose := strings.LastIndex(cut, pair[1])
+		if lastOpen > lastClose && lastOpen > 0 {
+			cut = cut[:lastOpen]
+		}
+	}
+	return strings.TrimRightFunc(cut, func(r rune) bool {
+		return unicode.IsSpace(r) || r == '-' || r == '.' || r == '_'
+	})
+}
+
+// CleanVideoNameWithOptions cleans a CN/clean-pipeline video filename by removing spam/ad domains,
+// ad words, machine noise, and leading promo words while PRESERVING technical tags such as
+// (AI增强4K), 4K, 1080P, 60fps, HEVC, etc.
+func CleanVideoNameWithOptions(raw string, maxLen int, words config.WordsConfig, opts CleanOptions) string {
+	if maxLen <= 0 {
+		maxLen = 60
+	}
+	if words.AdWords == nil && words.BracketHints == nil && words.TechTokens == nil {
+		words = config.DefaultWords()
+	}
+
+	stem, _ := stripKnownExt(raw)
+	originalStem := stem
+	text := norm.NFKC.String(stem)
+	if opts.NormalizeSimplified {
+		text = ToSimplified(text)
+	}
+	adTokRe := buildWordListRegex(words.AdWords, opts.NormalizeSimplified)
+
+	// 1) Process brackets: drop spam/ad/promo-only brackets, preserve non-ad brackets (e.g. (AI增强4K), [4K]).
+	type preservedBracket struct {
+		placeholder string
+		rendered    string
+	}
+	var keptBrackets []preservedBracket
+
+	text = bracketRe.ReplaceAllStringFunc(text, func(match string) string {
+		sub := bracketRe.FindStringSubmatch(match)
+		if len(sub) < 2 {
+			return " "
+		}
+		inner := sub[1]
+		if isAdBracketInner(inner, words, opts.NormalizeSimplified) {
+			return " "
+		}
+		cleanedInner := cleanVideoSegmentPass(inner, adTokRe, true)
+		// Drop brackets that only contained leading promo words like 【最新首发】 or 【重磅新作】.
+		promoStripped := cleanedInner
+		for i := 0; i < 3; i++ {
+			next := strings.TrimSpace(leadingPromoRe.ReplaceAllString(promoStripped, ""))
+			if next == promoStripped {
+				break
+			}
+			promoStripped = next
+		}
+		if promoStripped == "" {
+			return " "
+		}
+		open, close := bracketPairForToken(match)
+		ph := fmt.Sprintf("\x00KKB%d\x00", len(keptBrackets))
+		keptBrackets = append(keptBrackets, preservedBracket{
+			placeholder: ph,
+			rendered:    open + cleanedInner + close,
+		})
+		return " " + ph + " "
+	})
+
+	adStripped := stripDomains(text)
+	if adTokRe != nil {
+		adStripped = adTokRe.ReplaceAllString(adStripped, " ")
+	}
+	for _, b := range keptBrackets {
+		adStripped = strings.ReplaceAll(adStripped, b.placeholder, b.rendered)
+	}
+	adStrippedStem := strings.Trim(strings.TrimSpace(spaceRe.ReplaceAllString(adStripped, " ")), " _-")
+
+	// 2) Clean outer text while keeping placeholders intact (NUL bytes are not matched by videoNoiseSepRe).
+	text = cleanVideoSegmentPass(text, adTokRe, true)
+
+	// Restore preserved brackets and tidy spacing around them (keep e.g. "双洞(AI增强4K)" or "标题 [4K]").
+	for _, b := range keptBrackets {
+		text = strings.ReplaceAll(text, b.placeholder, b.rendered)
+	}
+	text = strings.TrimSpace(spaceRe.ReplaceAllString(text, " "))
+
+	// 3) Strip leading promo prefixes without touching middle plot text.
+	for i := 0; i < 3; i++ {
+		next := strings.TrimSpace(leadingPromoRe.ReplaceAllString(text, ""))
+		next = strings.Trim(next, " -")
+		if next == text {
+			break
+		}
+		text = next
+	}
+
+	if text == "" {
+		text = adStrippedStem
+	}
+	if text == "" {
+		text = strings.TrimSpace(spaceRe.ReplaceAllString(originalStem, " "))
+	}
+
+	if len(opts.Aliases) > 0 {
+		text = applyTitleAliases(text, opts.Aliases, opts.NormalizeSimplified)
+	}
+
+	return truncatePreservingBrackets(text, maxLen)
+}
+
+func isMeaningfulASCIIWord(tok string) bool {
+	if len(tok) < 3 || isGarbageToken(tok) || exportOnlyTokenRe.MatchString(tok) {
+		return false
+	}
+	letters := 0
+	for i := 0; i < len(tok); i++ {
+		b := tok[i]
+		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') {
+			letters++
+		} else if b < '0' || b > '9' {
+			return false
+		}
+	}
+	if letters < 3 {
+		return false
+	}
+	return true
+}
+
+func hasCJKOrScriptRune(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) ||
+			unicode.Is(unicode.Hiragana, r) ||
+			unicode.Is(unicode.Katakana, r) ||
+			unicode.Is(unicode.Hangul, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasMeaningfulKeyword reports whether raw contains real descriptive subject keywords
+// (as opposed to pure serial numbers, random hashes, device exports, platform "_source" /
+// Topaz AI model tags, or bare resolution/codec labels).
+func HasMeaningfulKeyword(raw string, words config.WordsConfig, normalizeSimplified bool) bool {
+	if ParseSerialVideoWithOptions(raw, words, normalizeSimplified).IsSerial {
+		return false
+	}
+	if words.AdWords == nil && words.BracketHints == nil && words.TechTokens == nil {
+		words = config.DefaultWords()
+	}
+	stem, _ := stripKnownExt(raw)
+	text := norm.NFKC.String(stem)
+	if normalizeSimplified {
+		text = ToSimplified(text)
+	}
+	adTokRe := buildWordListRegex(words.AdWords, normalizeSimplified)
+	customTokRe := buildTokenRegex(words, normalizeSimplified)
+
+	text = bracketRe.ReplaceAllStringFunc(text, func(match string) string {
+		sub := bracketRe.FindStringSubmatch(match)
+		if len(sub) < 2 {
+			return " "
+		}
+		inner := sub[1]
+		if isAdBracketInner(inner, words, normalizeSimplified) {
+			return " "
+		}
+		innerNoAd := stripDomains(inner)
+		if adTokRe != nil {
+			innerNoAd = adTokRe.ReplaceAllString(innerNoAd, " ")
+		}
+		if strings.TrimSpace(sepRe.ReplaceAllString(innerNoAd, " ")) == "" {
+			return " "
+		}
+		return " " + inner + " "
+	})
+
+	text = stripCaptureGroup1(text, exportModelCodeRe)
+	text = cleanTextPass(text, customTokRe, true, true)
+	for i := 0; i < 3; i++ {
+		next := strings.TrimSpace(leadingPromoRe.ReplaceAllString(text, ""))
+		if next == text {
+			break
+		}
+		text = next
+	}
+	if text == "" {
+		return false
+	}
+
+	for _, tok := range strings.Fields(text) {
+		if hasCJKOrScriptRune(tok) {
+			return true
+		}
+		if isMeaningfulASCIIWord(tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// ExtractSeriesPrefix detects filenames of the form "<prefix>-1", "<prefix>_02", "<prefix>(1)",
+// "<prefix> 第1集", "<prefix>-上", or "<prefix>-A" and returns a normalized compact prefix key
+// suitable for grouping same-prefix multi-part videos inside a folder.
+func ExtractSeriesPrefix(raw string, words config.WordsConfig, normalizeSimplified bool) (string, bool) {
+	if words.AdWords == nil && words.BracketHints == nil && words.TechTokens == nil {
+		words = config.DefaultWords()
+	}
+	stem, _ := stripKnownExt(raw)
+	text := norm.NFKC.String(stem)
+	if normalizeSimplified {
+		text = ToSimplified(text)
+	}
+	customTokRe := buildTokenRegex(words, normalizeSimplified)
+
+	// Remove spam brackets and strip tech/domain noise before checking trailing sequence markers,
+	// while keeping ordinary parentheses like "(1)" or "(上)".
+	text = bracketRe.ReplaceAllStringFunc(text, func(match string) string {
+		sub := bracketRe.FindStringSubmatch(match)
+		if len(sub) < 2 {
+			return " "
+		}
+		if isAdBracketInner(sub[1], words, normalizeSimplified) {
+			return " "
+		}
+		return match
+	})
+	text = stripNoise(text, customTokRe)
+	text = stripCaptureGroup1(text, exportModelCodeRe)
+	text = strings.TrimSpace(spaceRe.ReplaceAllString(text, " "))
+	if text == "" {
+		return "", false
+	}
+
+	var prefix string
+	switch {
+	case seriesTrailParenRe.MatchString(text):
+		prefix = seriesTrailParenRe.FindStringSubmatch(text)[1]
+	case seriesTrailCJKParBRe.MatchString(text):
+		prefix = seriesTrailCJKParBRe.FindStringSubmatch(text)[1]
+	case seriesTrailCJKSetRe.MatchString(text):
+		prefix = seriesTrailCJKSetRe.FindStringSubmatch(text)[1]
+	case seriesTrailCJKPartRe.MatchString(text):
+		prefix = seriesTrailCJKPartRe.FindStringSubmatch(text)[1]
+	case seriesTrailNumRe.MatchString(text):
+		prefix = seriesTrailNumRe.FindStringSubmatch(text)[1]
+	case seriesTrailLetterRe.MatchString(text):
+		prefix = seriesTrailLetterRe.FindStringSubmatch(text)[1]
+	default:
+		return "", false
+	}
+
+	prefix = strings.TrimSpace(sepRe.ReplaceAllString(prefix, " "))
+	prefix = strings.ReplaceAll(strings.ToLower(prefix), " ", "")
+	if prefix == "" {
+		return "", false
+	}
+	// Pure digits as prefix (e.g. "2024-01") are not a series prefix.
+	allDigits := true
+	for i := 0; i < len(prefix); i++ {
+		if prefix[i] < '0' || prefix[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return "", false
+	}
+	return prefix, true
+}
+
+var (
+	groupTrailSepTokenRe = regexp.MustCompile(`^(.+?)[\s._\-—–]+([A-Za-z0-9]+)$`)
+	groupTrailParenIdxRe = regexp.MustCompile(`^(.+?)\s*[\(\[（【]\s*(?:\d{1,3}|上集|中集|下集|上部|中部|下部|上篇|中篇|下篇|前篇|后篇|上|中|下)\s*[\)\]）】]$`)
+)
+
+func isShortTrailingHashToken(tok string) bool {
+	if len(tok) < 4 {
+		return false
+	}
+	if isGarbageToken(tok) {
+		return true
+	}
+	allHex := true
+	hasDigit := false
+	hasLetter := false
+	transitions := 0
+	prevDigit := false
+	for i := 0; i < len(tok); i++ {
+		b := tok[i]
+		isDigit := b >= '0' && b <= '9'
+		isLetter := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+		if !isDigit && !isLetter {
+			return false
+		}
+		if isDigit {
+			hasDigit = true
+		} else {
+			hasLetter = true
+			if !((b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) {
+				allHex = false
+			}
+		}
+		if i > 0 && isDigit != prevDigit {
+			transitions++
+		}
+		prevDigit = isDigit
+	}
+	if !hasDigit || !hasLetter {
+		return false
+	}
+	// Pure hex (e.g. a1b2, 9f3c1e) or rapidly alternating alnum (e.g. 9k3a1p, x7f2a).
+	return allHex || transitions >= 2
+}
+
+func isShortCleanASCIIPrefix(s string) bool {
+	if len(s) < 2 || exportOnlyTokenRe.MatchString(s) || isGarbageToken(s) {
+		return false
+	}
+	letters := 0
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') {
+			letters++
+		} else if b != ' ' && (b < '0' || b > '9') {
+			return false
+		}
+	}
+	return letters >= 2
+}
+
+func compactGroupKey(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// ExtractGroupKeyword extracts a normalized core subject key and clean display title from raw
+// by stripping ad domains/words, tech-only tags/brackets (e.g. (AI增强4K), 4K, 1080p, HEVC),
+// machine noise, and trailing serial/part/random-hash suffixes.
+// hadTrailingSuffix reports whether a trailing serial/part/random-hash/export token was peeled off
+// (distinguishing multi-clip series like "温泉旅行_a1b2.mp4"+"温泉旅行_c3d4.mp4" from identical-stem
+// format duplicates like "影片.mp4"+"影片.mkv").
+// Pure random hashes, bare serials, and export-only filenames return ("", "", false).
+func ExtractGroupKeyword(raw string, words config.WordsConfig, opts CleanOptions) (groupKey string, displayTitle string, hadTrailingSuffix bool) {
+	if ParseSerialVideoWithOptions(raw, words, opts.NormalizeSimplified).IsSerial {
+		return "", "", false
+	}
+	if words.AdWords == nil && words.BracketHints == nil && words.TechTokens == nil {
+		words = config.DefaultWords()
+	}
+
+	stem, _ := stripKnownExt(raw)
+	text := norm.NFKC.String(stem)
+	if opts.NormalizeSimplified {
+		text = ToSimplified(text)
+	}
+	customTokRe := buildTokenRegex(words, opts.NormalizeSimplified)
+
+	// 1. Strip spam/ad brackets and tech-only brackets (e.g. (AI增强4K), [4K 60fps]), while keeping
+	// trailing index parentheses like "(1)" / "(上)" for peeling in step 3.
+	text = bracketRe.ReplaceAllStringFunc(text, func(match string) string {
+		sub := bracketRe.FindStringSubmatch(match)
+		if len(sub) < 2 {
+			return " "
+		}
+		inner := strings.TrimSpace(sub[1])
+		if inner == "" || isAdBracketInner(inner, words, opts.NormalizeSimplified) {
+			return " "
+		}
+		if groupTrailParenIdxRe.MatchString("x" + match) {
+			return match
+		}
+		// Check if bracket is purely tech/export/machine noise.
+		probe := stripNoise(inner, customTokRe)
+		probe = stripCaptureGroup1(probe, exportModelCodeRe)
+		probe = stripMachineNoise(probe, true)
+		probe = stripDates(probe)
+		probe = emojiRe.ReplaceAllString(probe, " ")
+		probe = sepRe.ReplaceAllString(probe, " ")
+		probe = strings.TrimSpace(spaceRe.ReplaceAllString(probe, " "))
+		meaningful := false
+		for _, tok := range strings.Fields(probe) {
+			if isGarbageToken(tok) || exportOnlyTokenRe.MatchString(tok) {
+				continue
+			}
+			if hasCJKOrScriptRune(tok) || isMeaningfulASCIIWord(tok) {
+				meaningful = true
+				break
+			}
+		}
+		if !meaningful {
+			return " "
+		}
+		return " " + inner + " "
+	})
+
+	// 2. Strip ads, tech tokens, export model codes, dates, machine noise, and emojis while keeping
+	// decimal dots (e.g. "2.8私信") and separators for trailing-suffix detection.
+	text = stripNoise(text, customTokRe)
+	text = stripCaptureGroup1(text, exportModelCodeRe)
+	text = stripPreDateNoise(text)
+	text = stripDates(text)
+	text = stripCaptureGroup1(text, timecodeRe)
+	text = stripCaptureGroup1(text, numericChainRe)
+	text = stripCaptureGroup1(text, clipSegRe)
+	text = emojiRe.ReplaceAllString(text, " ")
+	text = strings.TrimSpace(spaceRe.ReplaceAllString(text, " "))
+	if text == "" {
+		return "", "", false
+	}
+
+	// 3. Iteratively peel trailing serial/part/random-hash/export suffixes.
+	strippedTrail := false
+	for i := 0; i < 6; i++ {
+		cur := strings.Trim(strings.TrimSpace(text), " -._")
+		if cur == "" {
+			break
+		}
+		next := cur
+		switch {
+		case groupTrailParenIdxRe.MatchString(cur):
+			next = groupTrailParenIdxRe.FindStringSubmatch(cur)[1]
+			strippedTrail = true
+		case seriesTrailCJKSetRe.MatchString(cur):
+			next = seriesTrailCJKSetRe.FindStringSubmatch(cur)[1]
+			strippedTrail = true
+		case seriesTrailCJKPartRe.MatchString(cur):
+			next = seriesTrailCJKPartRe.FindStringSubmatch(cur)[1]
+			strippedTrail = true
+		case seriesTrailNumRe.MatchString(cur):
+			next = seriesTrailNumRe.FindStringSubmatch(cur)[1]
+			strippedTrail = true
+		case seriesTrailLetterRe.MatchString(cur):
+			next = seriesTrailLetterRe.FindStringSubmatch(cur)[1]
+			strippedTrail = true
+		case groupTrailSepTokenRe.MatchString(cur):
+			m := groupTrailSepTokenRe.FindStringSubmatch(cur)
+			if len(m) == 3 && (isShortTrailingHashToken(m[2]) || exportOnlyTokenRe.MatchString(m[2])) {
+				next = m[1]
+				strippedTrail = true
+			}
+		}
+		next = strings.Trim(strings.TrimSpace(next), " -._")
+		if next == cur || next == "" {
+			break
+		}
+		text = next
+	}
+
+	// 4. Clean separators/garbage tokens and leading promos.
+	text = videoNoiseSepRe.ReplaceAllString(text, " ")
+	text = strings.TrimSpace(spaceRe.ReplaceAllString(text, " "))
+	fields := strings.Fields(text)
+	kept := make([]string, 0, len(fields))
+	for _, tok := range fields {
+		t := strings.Trim(tok, "-._")
+		if t == "" || isGarbageToken(t) || exportOnlyTokenRe.MatchString(t) {
+			if isGarbageToken(t) {
+				strippedTrail = true
+			}
+			continue
+		}
+		kept = append(kept, t)
+	}
+	text = strings.Trim(strings.Join(kept, " "), " -._")
+	for i := 0; i < 3; i++ {
+		next := strings.TrimSpace(leadingPromoRe.ReplaceAllString(text, ""))
+		next = strings.Trim(next, " -._")
+		if next == text {
+			break
+		}
+		text = next
+	}
+	if text == "" {
+		return "", "", false
+	}
+
+	if len(opts.Aliases) > 0 {
+		text = strings.TrimSpace(applyTitleAliases(text, opts.Aliases, opts.NormalizeSimplified))
+	}
+
+	meaningful := false
+	for _, tok := range strings.Fields(text) {
+		if hasCJKOrScriptRune(tok) || isMeaningfulASCIIWord(tok) {
+			meaningful = true
+			break
+		}
+	}
+	if !meaningful && strippedTrail && isShortCleanASCIIPrefix(text) {
+		meaningful = true
+	}
+	if !meaningful {
+		return "", "", false
+	}
+
+	key := compactGroupKey(text)
+	if key == "" {
+		return "", "", false
+	}
+	// Reject pure-digit keys (e.g. "202401").
+	allDigits := true
+	for _, r := range key {
+		if r < '0' || r > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return "", "", false
+	}
+	return key, text, strippedTrail
 }
 
 // SerialInfo describes a video filename that carries only an episode/index marker rather than full title keywords.

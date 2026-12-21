@@ -70,7 +70,7 @@ func TestArticleBatchProgressAndPendingReview(t *testing.T) {
 	if got := testNames(ms.listChildrenByPath(leaf)); !slices.Equal(got, []string{"A", "ABP-123.mp4", "Busy.mp4"}) {
 		t.Fatalf("remaining items = %v", got)
 	}
-	if got := testNames(ms.listChildrenByPath("/library/cn/Willow")); !slices.Equal(got, []string{"01.mp4"}) {
+	if got := testNames(ms.listChildrenByPath("/library/cn/Willow")); !slices.Equal(got, []string{"Willow.mp4"}) {
 		t.Fatalf("library = %v", got)
 	}
 }
@@ -88,7 +88,7 @@ func TestArticleKeepsAttachments(t *testing.T) {
 	if got := testNames(ms.listChildrenByPath(folder)); !slices.Equal(got, []string{"movie.nfo", "notes.zip"}) {
 		t.Fatalf("source attachments = %v", got)
 	}
-	if got := testNames(ms.listChildrenByPath("/library/cn/Willow")); !slices.Equal(got, []string{"01.mp4"}) {
+	if got := testNames(ms.listChildrenByPath("/library/cn/Willow")); !slices.Equal(got, []string{"Willow.mp4"}) {
 		t.Fatalf("library = %v", got)
 	}
 }
@@ -298,7 +298,7 @@ func TestArticleManual115RoutingLevels(t *testing.T) {
 	if err != nil || result.Approved != 1 || result.Failed != 2 || len(result.Records) != 1 || result.Records[0].SourcePath != ref+"/Willow.mp4" {
 		t.Fatalf("organize = %+v, err = %v", result, err)
 	}
-	if got := testNames(ms.listChildrenByPath("/library/cn/Willow")); !ms.exists(section) || !ms.exists(leaf) || !slices.Equal(got, []string{"01.mp4"}) {
+	if got := testNames(ms.listChildrenByPath("/library/cn/Willow")); !ms.exists(section) || !ms.exists(leaf) || !slices.Equal(got, []string{"Willow.mp4"}) {
 		t.Fatalf("expected both routing directories and the organized file, got %v", got)
 	}
 }
@@ -358,8 +358,8 @@ func TestArticleManualOverridesSettlePeriodWhileSchedulerRespectsIt(t *testing.T
 	if err != nil || !org.OK || org.Approved != 1 {
 		t.Fatalf("manual organize should override settle period: res=%+v err=%v", org, err)
 	}
-	if got := testNames(ms.listChildrenByPath("/library/cn/Willow")); !slices.Equal(got, []string{"01.mp4"}) {
-		t.Fatalf("expected 01.mp4 organized immediately, got %v", got)
+	if got := testNames(ms.listChildrenByPath("/library/cn/Willow")); !slices.Equal(got, []string{"Willow.mp4"}) {
+		t.Fatalf("expected Willow.mp4 organized immediately, got %v", got)
 	}
 
 	// 2. Folder containing an active .part temp file: read-only preview allowed, live write still blocked.

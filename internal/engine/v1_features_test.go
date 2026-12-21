@@ -432,7 +432,7 @@ func TestV1_RewashAndRollbackBothBackends(t *testing.T) {
 			// Create dummy local STRM file to verify RenameLocalStrmDir
 			oldStrmDir := filepath.Join(strmRoot, "测试影片")
 			_ = os.MkdirAll(oldStrmDir, 0o755)
-			_ = os.WriteFile(filepath.Join(oldStrmDir, "01.strm"), []byte("x"), 0o644)
+			_ = os.WriteFile(filepath.Join(oldStrmDir, "测试影片 1080p.strm"), []byte("x"), 0o644)
 
 			execRes, err := eng.RewashExecute(context.Background(), "", []RewashExecuteItem{{
 				HistoryID: prev.Items[0].HistoryID,

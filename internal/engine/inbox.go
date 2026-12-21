@@ -1449,7 +1449,7 @@ func (e *Engine) planTargetReview(
 		}
 	}
 
-	files, fileParents, err := storage.CollectResourceExcludingWithParents(ctx, client, entry, storage.DefaultMaxCollectDepth, reserved)
+	files, fileParents, fileRelDirs, err := storage.CollectResourceExcludingWithMeta(ctx, client, entry, storage.DefaultMaxCollectDepth, reserved)
 	if err != nil {
 		return nil, nil, entry, err
 	}
@@ -1481,6 +1481,7 @@ func (e *Engine) planTargetReview(
 		},
 		SourceParentID: sourceParentID,
 		SourceDirPath:  resolveSourceOSDir(client, entry, sourceParentID),
+		FileRelDirs:    fileRelDirs,
 	})
 	if err != nil {
 		return nil, nil, entry, err
@@ -1490,6 +1491,9 @@ func (e *Engine) planTargetReview(
 	}
 	if len(fileParents) > 0 {
 		plan.FileParents = fileParents
+	}
+	if len(fileRelDirs) > 0 {
+		plan.FileRelDirs = fileRelDirs
 	}
 	if plan.NoVideo {
 		return nil, plan, entry, errors.New("未找到大于最小体积的视频文件")

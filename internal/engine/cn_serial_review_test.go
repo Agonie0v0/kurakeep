@@ -203,14 +203,14 @@ func TestCNSerialCompanionSubtitlesAndGuards(t *testing.T) {
 		if byID["c4"] != "03.mp4" {
 			t.Fatalf("c4 target = %q, want 03.mp4", byID["c4"])
 		}
-		if byID["c2"] != "04.mkv" {
-			t.Fatalf("c2 target = %q, want 04.mkv", byID["c2"])
+		if byID["c2"] != "彩蛋.mkv" {
+			t.Fatalf("c2 target = %q, want 彩蛋.mkv", byID["c2"])
 		}
-		if byID["c1"] != "05.mp4" {
-			t.Fatalf("c1 target = %q, want 05.mp4", byID["c1"])
+		if byID["c1"] != "花絮.mp4" {
+			t.Fatalf("c1 target = %q, want 花絮.mp4", byID["c1"])
 		}
-		if byID["c3"] != "06.mp4" {
-			t.Fatalf("c3 target = %q, want 06.mp4", byID["c3"])
+		if byID["c3"] != "04.mp4" {
+			t.Fatalf("c3 target = %q, want 04.mp4", byID["c3"])
 		}
 	})
 
@@ -234,8 +234,8 @@ func TestCNSerialCompanionSubtitlesAndGuards(t *testing.T) {
 		for _, m := range plan.Moves {
 			byID[m.Source.ID] = m.TargetName
 		}
-		if byID["jj1"] != "01.mp4" || byID["jj2"] != "02.mp4" || byID["jj10"] != "03.mp4" || byID["ad_big"] != "04.mp4" {
-			t.Fatalf("unexpected numbered targets: %+v", byID)
+		if byID["jj1"] != "01.mp4" || byID["jj2"] != "02.mp4" || byID["jj10"] != "03.mp4" || byID["ad_big"] != "台湾uu美少女直播 20年信誉保证服务全球.mp4" {
+			t.Fatalf("unexpected targets: %+v", byID)
 		}
 		if len(plan.Junk) != 1 || plan.Junk[0].ID != "small_non_ad" {
 			t.Fatalf("expected small non-ad video queued directly in Junk even with ProtectUnknownFiles=true, got %+v", plan.Junk)
@@ -259,7 +259,7 @@ func TestCNSerialCompanionSubtitlesAndGuards(t *testing.T) {
 		for _, m := range plan.Moves {
 			byID[m.Source.ID] = m.TargetName
 		}
-		if byID["v1"] != "01.mp4" || byID["v2"] != "02.mp4" {
+		if byID["v1"] != "01.mp4" || byID["v2"] != "完整正片.mp4" {
 			t.Fatalf("unexpected targets: %+v", byID)
 		}
 
@@ -286,9 +286,9 @@ func TestCNSerialCompanionSubtitlesAndGuards(t *testing.T) {
 		if irrPlan.NeedsReview || len(irrPlan.ProtectedFiles) != 0 || len(irrPlan.Moves) != 2 {
 			t.Fatalf("unexpected irregular plan: %+v", irrPlan)
 		}
-		if irrPlan.Moves[0].Source.ID != "sunset" || irrPlan.Moves[0].TargetName != "01.mp4" ||
-			irrPlan.Moves[1].Source.ID != "dawn" || irrPlan.Moves[1].TargetName != "02.mp4" {
-			t.Fatalf("unexpected irregular ordering: %+v", irrPlan.Moves)
+		if irrPlan.Moves[0].Source.ID != "sunset" || irrPlan.Moves[0].TargetName != "日落.mp4" ||
+			irrPlan.Moves[1].Source.ID != "dawn" || irrPlan.Moves[1].TargetName != "清晨.mp4" {
+			t.Fatalf("unexpected irregular keyword naming: %+v", irrPlan.Moves)
 		}
 
 		// CJK part suffixes (上/中/下) ordered logically as 01/02/03.
@@ -496,14 +496,14 @@ func TestCNSerialKeywordFolderManualOverrideAndDuplicateSubtitles(t *testing.T) 
 		if byID["c_sp"] != "03.mkv" {
 			t.Fatalf("c_sp target = %q, want 03.mkv", byID["c_sp"])
 		}
-		if byID["c_muhou"] != "04.mp4" {
-			t.Fatalf("c_muhou target = %q, want 04.mp4", byID["c_muhou"])
+		if byID["c_muhou"] != "幕后.mp4" {
+			t.Fatalf("c_muhou target = %q, want 幕后.mp4", byID["c_muhou"])
 		}
-		if byID["c_huaxu"] != "05.mp4" {
-			t.Fatalf("c_huaxu target = %q, want 05.mp4", byID["c_huaxu"])
+		if byID["c_huaxu"] != "花絮.mp4" {
+			t.Fatalf("c_huaxu target = %q, want 花絮.mp4", byID["c_huaxu"])
 		}
-		if byID["c_exact"] != "06.mp4" {
-			t.Fatalf("c_exact target = %q, want 06.mp4", byID["c_exact"])
+		if byID["c_exact"] != "04.mp4" {
+			t.Fatalf("c_exact target = %q, want 04.mp4", byID["c_exact"])
 		}
 	})
 
@@ -538,11 +538,11 @@ func TestCNSerialKeywordFolderManualOverrideAndDuplicateSubtitles(t *testing.T) 
 		if byID["c_exact"] != "03.mp4" {
 			t.Fatalf("c_exact target = %q, want 03.mp4", byID["c_exact"])
 		}
-		if byID["c_short"] != "04.mp4" {
-			t.Fatalf("c_short target = %q, want 04.mp4", byID["c_short"])
+		if byID["c_short"] != "花絮.mp4" {
+			t.Fatalf("c_short target = %q, want 花絮.mp4", byID["c_short"])
 		}
-		if byID["c_prefixed"] != "05.mp4" {
-			t.Fatalf("c_prefixed target = %q, want 05.mp4", byID["c_prefixed"])
+		if byID["c_prefixed"] != "迷人的猫老师 写真合集 幕后花絮.mp4" {
+			t.Fatalf("c_prefixed target = %q, want 迷人的猫老师 写真合集 幕后花絮.mp4", byID["c_prefixed"])
 		}
 	})
 

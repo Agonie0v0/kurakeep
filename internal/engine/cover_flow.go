@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -103,6 +104,7 @@ type movedVideoEntry struct {
 	fileID     string
 	sourceName string
 	targetName string
+	subDir     string
 	stem       string
 }
 
@@ -140,6 +142,7 @@ func collectMovedVideos(plan *resourcePlan, execRes execStorageResult) []movedVi
 			fileID:     fileID,
 			sourceName: m.Source.Name,
 			targetName: m.TargetName,
+			subDir:     cleanMoveSubDir(m.SubDir),
 			stem:       videoStem(m.TargetName),
 		})
 	}
@@ -311,7 +314,7 @@ func (e *Engine) executeIngestWithCover(
 				return nil, err
 			}
 			if !dryRun {
-				e.enrichIngestedMediaIdentity(ctx, cfg, client, hist, execRes.Actions, plan.Moves)
+				e.enrichIngestedMediaIdentity(ctx, cfg, client, hist, execRes.Actions, plan.Moves, execRes.MovedFileIDs)
 			}
 		}
 		// Record after asset/STRM delivery (deferred so the fatal-error return path records too).
@@ -403,12 +406,21 @@ func (e *Engine) executeIngestWithCover(
 		hasDestination := !(mode == config.CoverModeLocalStrm && strings.TrimSpace(coverCfg.LocalStrmRoot) == "")
 
 		videos := collectMovedVideos(plan, execRes)
+		hasVideoSubDirs := false
+		for _, v := range videos {
+			if v.subDir != "" {
+				hasVideoSubDirs = true
+				break
+			}
+		}
 
-		if len(videos) >= 2 {
-			// Multi-video folder: per-video cover extraction, folder poster/fanart, <stem>-poster.jpg, and <stem>.nfo.
+		if len(videos) >= 2 || hasVideoSubDirs {
+			// Multi-video or nested-subdir folder: per-video cover extraction, top-level & per-subdir
+			// folder poster/fanart, per-video <stem>-poster.jpg, and per-subdir / per-video NFO.
 			videoImgs := make([]image.Image, len(videos))
 			videoImgSource := make([]string, len(videos))
 			videoHasPoster := make([]bool, len(videos))
+			videoPosterJPEG := make([][]byte, len(videos))
 
 			if coverEnabled {
 				e.logf("INFO", "cover", runID, "开始为 %s 抽取 %d 个视频封面", plan.RelDir, len(videos))
@@ -506,9 +518,9 @@ func (e *Engine) executeIngestWithCover(
 										curStep := int(stepDone.Add(1))
 										e.updateStepProgress("cover", fmt.Sprintf("已提取封面 (%d/%d): %s", curStep, totalVideos, job.video.targetName), curStep, totalVideos)
 										if capRes != nil && capRes.Image != nil {
-											e.logf("INFO", "cover", runID, "视频封面抽帧完成 (%d/%d) [%.1fs]: %s/%s", done, totalToCapture, capRes.Timestamp, plan.RelDir, job.video.targetName)
+											e.logf("INFO", "cover", runID, "视频封面抽帧完成 (%d/%d) [%.1fs]: %s/%s", done, totalToCapture, capRes.Timestamp, plan.RelDir, joinRelSubDir(job.video.subDir, job.video.targetName))
 										} else {
-											e.logf("WARN", "cover", runID, "视频封面抽帧失败 (%d/%d): %s/%s (%v)", done, totalToCapture, plan.RelDir, job.video.targetName, capErr)
+											e.logf("WARN", "cover", runID, "视频封面抽帧失败 (%d/%d): %s/%s (%v)", done, totalToCapture, plan.RelDir, joinRelSubDir(job.video.subDir, job.video.targetName), capErr)
 										}
 									}
 								}()
@@ -549,7 +561,7 @@ func (e *Engine) executeIngestWithCover(
 					}
 				}
 
-				// Deliver folder cover (poster.jpg + optional fanart.jpg).
+				// Deliver top-level folder cover (poster.jpg + optional fanart.jpg).
 				if folderImg != nil && coverFatalErr == nil {
 					e.updateStepProgress("cover", fmt.Sprintf("正在写入封面文件: %s", plan.RelDir), 0, len(videos))
 					var renderErr error
@@ -579,48 +591,187 @@ func (e *Engine) executeIngestWithCover(
 					}
 				}
 
-				// Deliver per-video <stem>-poster.jpg for every video, falling back to folder posterJPEG so zero videos are left without a cover.
-				if coverFatalErr == nil && hasDestination {
-					for i, v := range videos {
+				// Pre-render each video's poster bytes (reusing top-level posterJPEG when matching).
+				for i := range videos {
+					if videoImgs[i] != nil {
+						if i == folderImgFromVideoIdx && len(posterJPEG) > 0 {
+							videoPosterJPEG[i] = posterJPEG
+						} else {
+							pBytes, _, renderErr := cover.RenderCovers(videoImgs[i], false)
+							if renderErr != nil {
+								e.logf("WARN", "cover", runID, "视频封面渲染失败，回退目录封面 (%s/%s): %v", plan.RelDir, videos[i].targetName, renderErr)
+								videoPosterJPEG[i] = posterJPEG
+							} else {
+								videoPosterJPEG[i] = pBytes
+							}
+						}
+					} else {
+						videoPosterJPEG[i] = posterJPEG
+					}
+				}
+			}
+
+			// Group videos by target SubDir ("" for root, or "温泉旅行", "睡衣特辑", etc.).
+			var subDirOrder []string
+			idxsBySubDir := make(map[string][]int)
+			for i, v := range videos {
+				if _, exists := idxsBySubDir[v.subDir]; !exists {
+					subDirOrder = append(subDirOrder, v.subDir)
+				}
+				idxsBySubDir[v.subDir] = append(idxsBySubDir[v.subDir], i)
+			}
+
+			subDirHasPoster := make(map[string]bool, len(subDirOrder))
+			subDirHasFanart := make(map[string]bool, len(subDirOrder))
+			subDirHasPoster[""] = hasPoster
+			subDirHasFanart[""] = hasFanart
+
+			resolveSubTargets := func(sub string) (subStrmRel, subCloudDirID, subTitle string) {
+				subStrmRel = joinRelSubDir(strmRelDir, sub)
+				subCloudDirID = execRes.TargetDirID
+				if sub != "" && execRes.TargetSubDirIDs != nil {
+					if id := strings.TrimSpace(execRes.TargetSubDirIDs[sub]); id != "" {
+						subCloudDirID = id
+					}
+				}
+				subTitle = plan.CleanTitle
+				if sub != "" {
+					subTitle = path.Base(sub)
+				}
+				return subStrmRel, subCloudDirID, subTitle
+			}
+
+			// Deliver per-SubDir folder covers (poster.jpg + optional fanart.jpg) when nested SubDirs exist.
+			if coverEnabled && coverFatalErr == nil && hasDestination && hasVideoSubDirs {
+				for _, sub := range subDirOrder {
+					if sub == "" {
+						continue
+					}
+					idxs := idxsBySubDir[sub]
+					subStrmRel, subCloudDirID, _ := resolveSubTargets(sub)
+					var subPoster, subFanart []byte
+					var subImg image.Image
+					var subSrc string
+					for _, vi := range idxs {
+						if videoImgs[vi] != nil {
+							subImg = videoImgs[vi]
+							subSrc = videoImgSource[vi]
+							break
+						}
+					}
+					if subImg != nil {
+						pBytes, fBytes, rErr := cover.RenderCovers(subImg, cfg.Cover.GenerateFanart)
+						if rErr == nil {
+							subPoster, subFanart = pBytes, fBytes
+						}
+					}
+					if len(subPoster) == 0 {
+						subPoster = posterJPEG
+						subFanart = fanartJPEG
+						subSrc = coverSource
+					}
+					if len(subPoster) == 0 {
+						continue
+					}
+					sDel, sWarns, sFatalErr := e.coverSvc.DeliverWithError(ctx, coverCfg, subStrmRel, subCloudDirID, subPoster, subFanart, client, pacer)
+					for _, w := range sWarns {
+						e.logf("WARN", "cover", runID, "%s/%s: %s", plan.RelDir, sub, w)
+					}
+					subDirHasPoster[sub] = slices.Contains(sDel, "poster.jpg") || slices.Contains(sDel, "cloud:poster.jpg")
+					subDirHasFanart[sub] = slices.Contains(sDel, "fanart.jpg") || slices.Contains(sDel, "cloud:fanart.jpg")
+					if slices.Contains(sDel, "cloud:poster.jpg") {
+						hist.KeptFiles, _ = appendKeptFileIfMissing(hist.KeptFiles, joinRelSubDir(sub, "poster.jpg"))
+					}
+					if slices.Contains(sDel, "cloud:fanart.jpg") {
+						hist.KeptFiles, _ = appendKeptFileIfMissing(hist.KeptFiles, joinRelSubDir(sub, "fanart.jpg"))
+					}
+					if pTok := filterDeliveredTokens(sDel, "poster.jpg"); len(pTok) > 0 {
+						extraCNArts = append(extraCNArts, ingestedArtifactRecord{
+							Kind:      "poster",
+							AssetKey:  "poster:" + joinRelSubDir(sub, "poster.jpg"),
+							RelPath:   joinRelSubDir(sub, "poster.jpg"),
+							Provider:  subSrc,
+							Delivered: pTok,
+							Data:      subPoster,
+						})
+					}
+					if fTok := filterDeliveredTokens(sDel, "fanart.jpg"); len(fTok) > 0 {
+						extraCNArts = append(extraCNArts, ingestedArtifactRecord{
+							Kind:      "fanart",
+							AssetKey:  "fanart:" + joinRelSubDir(sub, "fanart.jpg"),
+							RelPath:   joinRelSubDir(sub, "fanart.jpg"),
+							Provider:  subSrc,
+							Delivered: fTok,
+							Data:      subFanart,
+						})
+					}
+					if sFatalErr != nil {
+						coverFatalErr = sFatalErr
+						break
+					}
+				}
+			}
+
+			// Deliver per-video <stem>-poster.jpg into each video's exact SubDir.
+			if coverEnabled && coverFatalErr == nil && hasDestination {
+				writtenCount := 0
+				for _, sub := range subDirOrder {
+					idxs := idxsBySubDir[sub]
+					subStrmRel, subCloudDirID, _ := resolveSubTargets(sub)
+					for _, i := range idxs {
+						v := videos[i]
 						if v.stem == "" {
 							continue
 						}
-						posterName := v.stem + "-poster.jpg"
-						var vidPosterJPEG []byte
-						if videoImgs[i] != nil {
-							if i == folderImgFromVideoIdx && len(posterJPEG) > 0 {
-								vidPosterJPEG = posterJPEG
-							} else {
-								pBytes, _, renderErr := cover.RenderCovers(videoImgs[i], false)
-								if renderErr != nil {
-									e.logf("WARN", "cover", runID, "视频封面渲染失败，回退目录封面 (%s/%s): %v", plan.RelDir, v.targetName, renderErr)
-									vidPosterJPEG = posterJPEG
-								} else {
-									vidPosterJPEG = pBytes
-								}
-							}
-						} else {
-							vidPosterJPEG = posterJPEG
-						}
+						vidPosterJPEG := videoPosterJPEG[i]
 						if len(vidPosterJPEG) == 0 {
 							continue
 						}
-						e.updateStepProgress("cover", fmt.Sprintf("正在写入封面文件 (%d/%d): %s", i+1, len(videos), posterName), i+1, len(videos))
-						vDelivered, vWarns, vFatalErr := e.coverSvc.DeliverNamedPosterWithError(ctx, coverCfg, strmRelDir, execRes.TargetDirID, posterName, vidPosterJPEG, client, pacer)
+						posterName := v.stem + "-poster.jpg"
+						// Single-video subdir: reuse posterJPEG locally only (no redundant cloud upload alongside poster.jpg).
+						if sub != "" && len(idxs) == 1 {
+							if wantLocal && strings.TrimSpace(coverCfg.LocalStrmRoot) != "" {
+								localOnlyCfg := coverCfg
+								localOnlyCfg.Mode = config.CoverModeLocalStrm
+								vDelivered, vWarns, _ := e.coverSvc.DeliverNamedPosterWithError(ctx, localOnlyCfg, subStrmRel, subCloudDirID, posterName, vidPosterJPEG, nil, nil)
+								for _, w := range vWarns {
+									e.logf("WARN", "cover", runID, "%s/%s: %s", plan.RelDir, sub, w)
+								}
+								if slices.Contains(vDelivered, posterName) {
+									videoHasPoster[i] = true
+								}
+								if vTok := filterDeliveredTokens(vDelivered, posterName); len(vTok) > 0 {
+									relPoster := joinRelSubDir(sub, posterName)
+									extraCNArts = append(extraCNArts, ingestedArtifactRecord{
+										Kind:      "poster",
+										AssetKey:  "poster:" + joinRelSubDir(sub, v.stem),
+										RelPath:   relPoster,
+										Provider:  firstNonEmpty(videoImgSource[i], coverSource),
+										Delivered: vTok,
+										Data:      vidPosterJPEG,
+									})
+								}
+							}
+							continue
+						}
+						writtenCount++
+						e.updateStepProgress("cover", fmt.Sprintf("正在写入封面文件 (%d/%d): %s", writtenCount, len(videos), posterName), writtenCount, len(videos))
+						vDelivered, vWarns, vFatalErr := e.coverSvc.DeliverNamedPosterWithError(ctx, coverCfg, subStrmRel, subCloudDirID, posterName, vidPosterJPEG, client, pacer)
 						for _, w := range vWarns {
-							e.logf("WARN", "cover", runID, "%s: %s", plan.RelDir, w)
+							e.logf("WARN", "cover", runID, "%s: %s", joinRelSubDir(plan.RelDir, sub), w)
 						}
 						if slices.Contains(vDelivered, posterName) || slices.Contains(vDelivered, "cloud:"+posterName) {
 							videoHasPoster[i] = true
 						}
 						if slices.Contains(vDelivered, "cloud:"+posterName) {
-							hist.KeptFiles, _ = appendKeptFileIfMissing(hist.KeptFiles, posterName)
+							hist.KeptFiles, _ = appendKeptFileIfMissing(hist.KeptFiles, joinRelSubDir(sub, posterName))
 						}
 						if vTok := filterDeliveredTokens(vDelivered, posterName); len(vTok) > 0 {
+							relPoster := joinRelSubDir(sub, posterName)
 							extraCNArts = append(extraCNArts, ingestedArtifactRecord{
 								Kind:      "poster",
-								AssetKey:  "poster:" + v.stem,
-								RelPath:   posterName,
+								AssetKey:  "poster:" + joinRelSubDir(sub, v.stem),
+								RelPath:   relPoster,
 								Provider:  firstNonEmpty(videoImgSource[i], coverSource),
 								Delivered: vTok,
 								Data:      vidPosterJPEG,
@@ -631,43 +782,94 @@ func (e *Engine) executeIngestWithCover(
 							break
 						}
 					}
+					if coverFatalErr != nil {
+						break
+					}
 				}
 			}
 
-			// Generate per-video <stem>.nfo for multi-video folders.
+			// Generate NFOs into each SubDir: multi-video dir -> <stem>.nfo; single-video nested subdir -> movie.nfo.
 			if nfoEnabled && coverFatalErr == nil {
 				if !hasDestination {
 					e.logf("WARN", "nfo", runID, "未设置本地 STRM 封面目录，跳过写入本地视频 NFO (%s)", plan.RelDir)
 				} else {
-					for i, v := range videos {
-						if v.stem == "" {
+					nfoStep := 0
+					for _, sub := range subDirOrder {
+						idxs := idxsBySubDir[sub]
+						subStrmRel, subCloudDirID, subTitle := resolveSubTargets(sub)
+						if sub != "" && len(idxs) == 1 {
+							nfoStep++
+							v := videos[idxs[0]]
+							e.updateStepProgress("cover", fmt.Sprintf("正在写入 NFO 文件 (%d/%d): %s/movie.nfo", nfoStep, len(videos), sub), nfoStep, len(videos))
+							vNFODel, vNFOBytes, vNFOErr := e.deliverCNNamedNFODetailed(
+								ctx, runID, cfg, hist,
+								"movie.nfo", v.sourceName, originalName, subTitle,
+								subStrmRel, subCloudDirID,
+								subDirHasPoster[sub], "poster.jpg", subDirHasFanart[sub],
+								client, pacer,
+							)
+							if slices.Contains(vNFODel, "cloud:movie.nfo") {
+								hist.KeptFiles, _ = appendKeptFileIfMissing(hist.KeptFiles, joinRelSubDir(sub, "movie.nfo"))
+							}
+							if nTok := filterDeliveredTokens(vNFODel, "movie.nfo"); len(nTok) > 0 {
+								relNFO := joinRelSubDir(sub, "movie.nfo")
+								extraCNArts = append(extraCNArts, ingestedArtifactRecord{
+									Kind:      "nfo",
+									AssetKey:  "nfo:" + relNFO,
+									RelPath:   relNFO,
+									Delivered: nTok,
+									Data:      vNFOBytes,
+								})
+								if len(nfoBytes) == 0 {
+									nfoBytes = vNFOBytes
+								}
+							}
+							if vNFOErr != nil {
+								coverFatalErr = vNFOErr
+								break
+							}
 							continue
 						}
-						nfoName := v.stem + ".nfo"
-						posterName := v.stem + "-poster.jpg"
-						nfoTitle := formatMultiVideoNFOTitle(plan.CleanTitle, v.stem)
-						e.updateStepProgress("cover", fmt.Sprintf("正在写入 NFO 文件 (%d/%d): %s", i+1, len(videos), nfoName), i+1, len(videos))
-						vNFODel, vNFOBytes, vNFOErr := e.deliverCNNamedNFODetailed(
-							ctx, runID, cfg, hist,
-							nfoName, v.sourceName, originalName, nfoTitle,
-							strmRelDir, execRes.TargetDirID,
-							videoHasPoster[i], posterName, hasFanart,
-							client, pacer,
-						)
-						if nTok := filterDeliveredTokens(vNFODel, nfoName); len(nTok) > 0 {
-							extraCNArts = append(extraCNArts, ingestedArtifactRecord{
-								Kind:      "nfo",
-								AssetKey:  "nfo:" + v.stem,
-								RelPath:   nfoName,
-								Delivered: nTok,
-								Data:      vNFOBytes,
-							})
-							if len(nfoBytes) == 0 {
-								nfoBytes = vNFOBytes
+
+						for _, i := range idxs {
+							v := videos[i]
+							if v.stem == "" {
+								continue
+							}
+							nfoStep++
+							nfoName := v.stem + ".nfo"
+							posterName := v.stem + "-poster.jpg"
+							nfoTitle := formatMultiVideoNFOTitle(subTitle, v.stem)
+							e.updateStepProgress("cover", fmt.Sprintf("正在写入 NFO 文件 (%d/%d): %s", nfoStep, len(videos), nfoName), nfoStep, len(videos))
+							vNFODel, vNFOBytes, vNFOErr := e.deliverCNNamedNFODetailed(
+								ctx, runID, cfg, hist,
+								nfoName, v.sourceName, originalName, nfoTitle,
+								subStrmRel, subCloudDirID,
+								videoHasPoster[i], posterName, subDirHasFanart[sub],
+								client, pacer,
+							)
+							if sub != "" && slices.Contains(vNFODel, "cloud:"+nfoName) {
+								hist.KeptFiles, _ = appendKeptFileIfMissing(hist.KeptFiles, joinRelSubDir(sub, nfoName))
+							}
+							if nTok := filterDeliveredTokens(vNFODel, nfoName); len(nTok) > 0 {
+								relNFO := joinRelSubDir(sub, nfoName)
+								extraCNArts = append(extraCNArts, ingestedArtifactRecord{
+									Kind:      "nfo",
+									AssetKey:  "nfo:" + joinRelSubDir(sub, v.stem),
+									RelPath:   relNFO,
+									Delivered: nTok,
+									Data:      vNFOBytes,
+								})
+								if len(nfoBytes) == 0 {
+									nfoBytes = vNFOBytes
+								}
+							}
+							if vNFOErr != nil {
+								coverFatalErr = vNFOErr
+								break
 							}
 						}
-						if vNFOErr != nil {
-							coverFatalErr = vNFOErr
+						if coverFatalErr != nil {
 							break
 						}
 					}
@@ -795,7 +997,7 @@ func (e *Engine) executeIngestWithCover(
 			return nil, err
 		}
 		if !dryRun {
-			e.enrichIngestedMediaIdentity(ctx, cfg, client, hist, execRes.Actions, plan.Moves)
+			e.enrichIngestedMediaIdentity(ctx, cfg, client, hist, execRes.Actions, plan.Moves, execRes.MovedFileIDs)
 			if cfg.Strm.Enabled && cfg.Strm.SyncOnIngest {
 				e.syncIngestedStrm(ctx, cfg, client, plan, execRes, hist, runID)
 			}

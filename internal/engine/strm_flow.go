@@ -431,35 +431,58 @@ func (p *dbStrmIndexProvider) ListIndexItems(ctx context.Context) ([]strm.IndexI
 			if fErr != nil || len(files) == 0 {
 				continue
 			}
-			videos := make([]strm.SyncVideoInput, 0, len(files))
+			var subOrder []string
+			bySub := make(map[string][]strm.SyncVideoInput)
 			for _, f := range files {
-				if f.Kind == "strm" || strings.EqualFold(path.Ext(strings.TrimSpace(f.FileName)), ".strm") {
+				normName := strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(f.FileName), `\`, "/"), "/")
+				if f.Kind == "strm" || strings.EqualFold(path.Ext(normName), ".strm") {
 					continue
 				}
-				if f.Kind != "video" && !cleaner.IsVideo(f.FileName) {
+				if f.Kind != "video" && !cleaner.IsVideo(normName) {
 					continue
 				}
-				cloudPath := firstNonEmpty(f.FilePath, joinBackendChildPath(item.TargetDir, f.FileName))
-				videos = append(videos, strm.SyncVideoInput{
+				sub := ""
+				baseName := normName
+				if slash := strings.LastIndex(normName, "/"); slash >= 0 {
+					sub = cleanMoveSubDir(normName[:slash])
+					baseName = normName[slash+1:]
+				}
+				if baseName == "" {
+					continue
+				}
+				cloudPath := firstNonEmpty(f.FilePath, joinBackendChildPath(item.TargetDir, normName))
+				if _, exists := bySub[sub]; !exists {
+					subOrder = append(subOrder, sub)
+				}
+				bySub[sub] = append(bySub[sub], strm.SyncVideoInput{
 					CloudFilePath: cloudPath,
 					FileID:        firstNonEmpty(f.StorageFileID, cloudPath),
 					PickCode:      f.PickCode,
-					FileName:      f.FileName,
+					FileName:      baseName,
 					Size:          f.Size,
 					Mtime:         f.Mtime,
 				})
 			}
-			if len(videos) == 0 {
-				continue
+			for _, sub := range subOrder {
+				vids := bySub[sub]
+				if len(vids) == 0 {
+					continue
+				}
+				recCloudDir := item.TargetDir
+				recRelDir := relDir
+				if sub != "" {
+					recCloudDir = joinDisplayPath(item.TargetDir, sub)
+					recRelDir = joinRelSubDir(relDir, sub)
+				}
+				records = append(records, strm.IndexItemRecord{
+					ItemID:         item.ID,
+					CategoryID:     catID,
+					CloudTargetDir: recCloudDir,
+					RelDir:         recRelDir,
+					Backend:        backend,
+					Videos:         vids,
+				})
 			}
-			records = append(records, strm.IndexItemRecord{
-				ItemID:         item.ID,
-				CategoryID:     catID,
-				CloudTargetDir: item.TargetDir,
-				RelDir:         relDir,
-				Backend:        backend,
-				Videos:         videos,
-			})
 		}
 		if fetched >= total {
 			break
@@ -1200,10 +1223,13 @@ func (e *Engine) syncIngestedStrm(
 		return
 	}
 
-	var (
+	type strmSubGroup struct {
+		subDir string
 		videos []strm.SyncVideoInput
 		subs   []strm.SubtitleCandidate
-	)
+	}
+	var groupOrder []string
+	groups := make(map[string]*strmSubGroup)
 	for i, m := range plan.Moves {
 		name := strings.TrimSpace(m.TargetName)
 		if name == "" {
@@ -1212,14 +1238,25 @@ func (e *Engine) syncIngestedStrm(
 		if name == "" {
 			continue
 		}
+		sub := cleanMoveSubDir(m.SubDir)
+		g := groups[sub]
+		if g == nil {
+			g = &strmSubGroup{subDir: sub}
+			groups[sub] = g
+			groupOrder = append(groupOrder, sub)
+		}
 		postID := ""
 		if execRes.MovedFileIDs != nil {
 			postID = execRes.MovedFileIDs[i]
 		}
 		fileID := firstNonEmpty(postID, m.Source.ID)
+		cloudDir := plan.TargetDir
+		if sub != "" {
+			cloudDir = joinDisplayPath(plan.TargetDir, sub)
+		}
 		if cleaner.IsVideo(name) {
-			videos = append(videos, strm.SyncVideoInput{
-				CloudFilePath: joinBackendChildPath(plan.TargetDir, name),
+			g.videos = append(g.videos, strm.SyncVideoInput{
+				CloudFilePath: joinBackendChildPath(cloudDir, name),
 				FileID:        fileID,
 				PickCode:      m.Source.PickCode,
 				FileName:      name,
@@ -1227,7 +1264,7 @@ func (e *Engine) syncIngestedStrm(
 				Mtime:         m.Source.Mtime,
 			})
 		} else if strm.IsSubtitle(name) {
-			subs = append(subs, strm.SubtitleCandidate{
+			g.subs = append(g.subs, strm.SubtitleCandidate{
 				FileID:   fileID,
 				FileName: name,
 				Size:     m.Source.Size,
@@ -1235,31 +1272,45 @@ func (e *Engine) syncIngestedStrm(
 			})
 		}
 	}
-	if len(videos) == 0 {
-		return
-	}
 
 	svc := e.cloneStrmService(func(root, targetPath string, data []byte) {
 		cover.RecordLocalArtifact(ctx, root, targetPath, data)
 	}, nil)
 
-	res, err := svc.SyncItem(ctx, cfg, client, strm.SyncItemInput{
-		CategoryID:     plan.MediaType,
-		CloudTargetDir: plan.TargetDir,
-		RelDir:         plan.RelDir,
-		Backend:        effectiveBackendName(cfg, client),
-		Videos:         videos,
-		Subtitles:      subs,
-	}, false)
-	if err != nil {
-		e.logf("WARN", "strm", runID, "入库自动生成 STRM 失败 (%s): %v", plan.RelDir, err)
-		return
+	backend := effectiveBackendName(cfg, client)
+	var totalCreated, totalUpdated, totalSubs int
+	for _, sub := range groupOrder {
+		g := groups[sub]
+		if len(g.videos) == 0 {
+			continue
+		}
+		cloudDir := plan.TargetDir
+		relDir := plan.RelDir
+		if sub != "" {
+			cloudDir = joinDisplayPath(plan.TargetDir, sub)
+			relDir = joinRelSubDir(plan.RelDir, sub)
+		}
+		res, err := svc.SyncItem(ctx, cfg, client, strm.SyncItemInput{
+			CategoryID:     plan.MediaType,
+			CloudTargetDir: cloudDir,
+			RelDir:         relDir,
+			Backend:        backend,
+			Videos:         g.videos,
+			Subtitles:      g.subs,
+		}, false)
+		if err != nil {
+			e.logf("WARN", "strm", runID, "入库自动生成 STRM 失败 (%s): %v", relDir, err)
+			continue
+		}
+		for _, w := range res.Warnings {
+			e.logf("WARN", "strm", runID, "STRM (%s): %s", relDir, w)
+		}
+		totalCreated += res.Stats.Created
+		totalUpdated += res.Stats.Updated
+		totalSubs += res.Stats.SubtitlesCreated
 	}
-	for _, w := range res.Warnings {
-		e.logf("WARN", "strm", runID, "STRM (%s): %s", plan.RelDir, w)
-	}
-	if res.Stats.Created > 0 || res.Stats.Updated > 0 || res.Stats.SubtitlesCreated > 0 {
-		e.logf("INFO", "strm", runID, "入库 STRM 同步完成 (%s): 新增 %d, 更新 %d, 字幕 %d", plan.RelDir, res.Stats.Created, res.Stats.Updated, res.Stats.SubtitlesCreated)
+	if totalCreated > 0 || totalUpdated > 0 || totalSubs > 0 {
+		e.logf("INFO", "strm", runID, "入库 STRM 同步完成 (%s): 新增 %d, 更新 %d, 字幕 %d", plan.RelDir, totalCreated, totalUpdated, totalSubs)
 	}
 }
 
