@@ -34,6 +34,32 @@ type MediaProbeInfo struct {
 type CaptureOptions struct {
 	CheckAntiFake            bool
 	SkipProbeIfDurationKnown bool
+	LargerProbe              bool
+	ShallowFallbackOnly      bool
+}
+
+var (
+	// ErrCaptureTimeout indicates ffmpeg exceeded its capture timeout or was killed (e.g. slow 4K seek or OOM).
+	ErrCaptureTimeout = errors.New("抽帧超时或进程被终止（可能为4K远程读取慢或内存受限）")
+	// ErrCaptureRateLimited indicates remote storage rejected or throttled the request (HTTP 403/429/503).
+	ErrCaptureRateLimited = errors.New("远端存储拒绝或限流（HTTP 403/429/503）")
+	// ErrCaptureTransient indicates a transient remote stream/header error (e.g. moov atom not found or I/O reset).
+	ErrCaptureTransient = errors.New("远端视频流瞬时读取失败")
+)
+
+// IsTimeoutCaptureError reports whether err was caused by capture timeout or SIGKILL/OOM.
+func IsTimeoutCaptureError(err error) bool {
+	return errors.Is(err, ErrCaptureTimeout)
+}
+
+// IsRateLimitCaptureError reports whether err indicates remote HTTP throttling or rejection.
+func IsRateLimitCaptureError(err error) bool {
+	return errors.Is(err, ErrCaptureRateLimited)
+}
+
+// IsTransientCaptureError reports whether err is a transient remote capture error worth a single paced retry.
+func IsTransientCaptureError(err error) bool {
+	return errors.Is(err, ErrCaptureTimeout) || errors.Is(err, ErrCaptureTransient)
 }
 
 // CaptureResult holds the best captured cover frame together with probe metadata and anti-fake findings.
@@ -54,7 +80,7 @@ type capturedFrame struct {
 
 const (
 	defaultProbeTimeout     = 15 * time.Second
-	defaultCaptureTimeout   = 25 * time.Second
+	defaultCaptureTimeout   = 45 * time.Second
 	cmdWaitDelay            = 3 * time.Second
 	minSampleGapSec         = 0.8
 	earlyStopScoreThreshold = 40.0
@@ -145,6 +171,10 @@ func (c *Capturer) ProbeDuration(ctx context.Context, src *storage.DownloadSourc
 
 // CaptureAt extracts a single frame at sec using fast input seeking.
 func (c *Capturer) CaptureAt(ctx context.Context, src *storage.DownloadSource, sec float64) (image.Image, error) {
+	return c.captureAtWithOptions(ctx, src, sec, false)
+}
+
+func (c *Capturer) captureAtWithOptions(ctx context.Context, src *storage.DownloadSource, sec float64, largerProbe bool) (image.Image, error) {
 	if src == nil {
 		return nil, errors.New("视频源为空")
 	}
@@ -166,7 +196,7 @@ func (c *Capturer) CaptureAt(ctx context.Context, src *storage.DownloadSource, s
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	args := buildCaptureAtArgs(target, isLocal, src.Headers, sec)
+	args := buildCaptureAtArgsWithProbe(target, isLocal, src.Headers, sec, largerProbe)
 
 	cmd := exec.CommandContext(cctx, c.ffmpegBin(), args...)
 	cmd.WaitDelay = cmdWaitDelay
@@ -197,7 +227,7 @@ func (c *Capturer) CaptureAt(ctx context.Context, src *storage.DownloadSource, s
 		return nil, fmt.Errorf("ffmpeg 输出图像体积超过 %d MB 上限 (ss=%.1fs)", MaxCoverBytes/(1024*1024), sec)
 	}
 	if waitErr != nil {
-		return nil, fmt.Errorf("ffmpeg 抽帧失败 (ss=%.1fs): %w (%s)", sec, waitErr, trimCmdErr(stderr.Bytes()))
+		return nil, classifyFFmpegCaptureError(ctx, cctx, isLocal, sec, waitErr, stderr.Bytes())
 	}
 	if len(data) == 0 {
 		return nil, fmt.Errorf("ffmpeg 未输出图像数据 (ss=%.1fs)", sec)
@@ -210,6 +240,45 @@ func (c *Capturer) CaptureAt(ctx context.Context, src *storage.DownloadSource, s
 		return nil, fmt.Errorf("解码 ffmpeg 输出帧失败: %w", decErr)
 	}
 	return img, nil
+}
+
+func classifyFFmpegCaptureError(parentCtx, cmdCtx context.Context, isLocal bool, sec float64, waitErr error, stderr []byte) error {
+	errMsg := trimCmdErr(stderr)
+	if parentCtx != nil && parentCtx.Err() != nil {
+		return parentCtx.Err()
+	}
+	timedOut := cmdCtx != nil && errors.Is(cmdCtx.Err(), context.DeadlineExceeded)
+	lowerWait := strings.ToLower(waitErr.Error())
+	if timedOut || strings.Contains(lowerWait, "signal: killed") {
+		return fmt.Errorf("%w: ffmpeg 抽帧失败 (ss=%.1fs): %w (%s)", ErrCaptureTimeout, sec, waitErr, errMsg)
+	}
+	if !isLocal {
+		lowerErr := strings.ToLower(errMsg)
+		switch {
+		case strings.Contains(lowerErr, "429 too many") ||
+			strings.Contains(lowerErr, "server returned 429") ||
+			strings.Contains(lowerErr, "http error 429") ||
+			strings.Contains(lowerErr, "403 forbidden") ||
+			strings.Contains(lowerErr, "server returned 403") ||
+			strings.Contains(lowerErr, "http error 403") ||
+			strings.Contains(lowerErr, "503 service") ||
+			strings.Contains(lowerErr, "server returned 503") ||
+			strings.Contains(lowerErr, "http error 503"):
+			return fmt.Errorf("%w: ffmpeg 抽帧失败 (ss=%.1fs): %w (%s)", ErrCaptureRateLimited, sec, waitErr, errMsg)
+		case strings.Contains(lowerErr, "moov atom not found") ||
+			strings.Contains(lowerErr, "invalid data found") ||
+			strings.Contains(lowerErr, "connection reset") ||
+			strings.Contains(lowerErr, "connection refused") ||
+			strings.Contains(lowerErr, "broken pipe") ||
+			strings.Contains(lowerErr, "timed out") ||
+			strings.Contains(lowerErr, "i/o error") ||
+			strings.Contains(lowerErr, "end of file") ||
+			strings.Contains(lowerErr, "server returned 5") ||
+			strings.Contains(lowerErr, "http error 5"):
+			return fmt.Errorf("%w: ffmpeg 抽帧失败 (ss=%.1fs): %w (%s)", ErrCaptureTransient, sec, waitErr, errMsg)
+		}
+	}
+	return fmt.Errorf("ffmpeg 抽帧失败 (ss=%.1fs): %w (%s)", sec, waitErr, errMsg)
 }
 
 // ProbeMediaInfo probes video resolution, codec, bitrate, and duration in a single ffprobe JSON call.
@@ -328,7 +397,9 @@ func (c *Capturer) CaptureBestWithOptions(ctx context.Context, src *storage.Down
 		probe *MediaProbeInfo
 		dur   float64
 	)
-	if opts.SkipProbeIfDurationKnown && src.Duration > 0 {
+	if opts.ShallowFallbackOnly {
+		dur = src.Duration
+	} else if opts.SkipProbeIfDurationKnown && src.Duration > 0 {
 		dur = src.Duration
 	} else {
 		var probeErr error
@@ -343,7 +414,12 @@ func (c *Capturer) CaptureBestWithOptions(ctx context.Context, src *storage.Down
 		}
 	}
 
-	timestamps := buildSampleTimestamps(dur, percents)
+	var timestamps []float64
+	if opts.ShallowFallbackOnly {
+		timestamps = []float64{shallowFallbackTimestamp(dur)}
+	} else {
+		timestamps = buildSampleTimestamps(dur, percents)
+	}
 
 	var (
 		frames              []capturedFrame
@@ -357,19 +433,46 @@ func (c *Capturer) CaptureBestWithOptions(ctx context.Context, src *storage.Down
 
 	if !opts.CheckAntiFake {
 		sampleTimestamps := timestamps
-		if dur > 0 && len(timestamps) >= 2 {
+		if !opts.ShallowFallbackOnly && dur > 0 && len(timestamps) >= 2 {
 			sampleTimestamps = reorderTimestampsPrimaryFirst(timestamps)
 		}
+		triedShallowAfterTimeout := false
 		for _, ts := range sampleTimestamps {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			img, err := c.CaptureAt(ctx, src, ts)
+			img, err := c.captureAtWithOptions(ctx, src, ts, opts.LargerProbe)
 			if err != nil {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
 				lastErr = err
+				// Never hammer a rate-limited or broken remote stream with back-to-back retries.
+				if IsRateLimitCaptureError(err) || errors.Is(err, ErrCaptureTransient) {
+					break
+				}
+				// On deep-seek timeout, skip other deep offsets and try at most one shallow offset.
+				if IsTimeoutCaptureError(err) && ts > 30 && !triedShallowAfterTimeout && !opts.ShallowFallbackOnly {
+					triedShallowAfterTimeout = true
+					shallowTS := shallowFallbackTimestamp(dur)
+					if shallowTS < ts {
+						if sImg, sErr := c.captureAtWithOptions(ctx, src, shallowTS, opts.LargerProbe); sErr == nil {
+							sScore := ScoreFrame(sImg)
+							frames = append(frames, capturedFrame{img: sImg, ts: shallowTS, score: sScore})
+							if bestImg == nil || sScore > bestScore {
+								bestImg = sImg
+								bestTs = shallowTS
+								bestScore = sScore
+							}
+						} else {
+							if ctx.Err() != nil {
+								return nil, ctx.Err()
+							}
+							lastErr = sErr
+						}
+					}
+					break
+				}
 				continue
 			}
 			score := ScoreFrame(img)
@@ -400,7 +503,7 @@ func (c *Capturer) CaptureBestWithOptions(ctx context.Context, src *storage.Down
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
-				img, err := c.CaptureAt(ctx, src, ts)
+				img, err := c.captureAtWithOptions(ctx, src, ts, opts.LargerProbe)
 				results[idx] = slotResult{img: img, ts: ts, err: err}
 			}
 		} else {
@@ -421,7 +524,7 @@ func (c *Capturer) CaptureBestWithOptions(ctx context.Context, src *storage.Down
 						results[i] = slotResult{ts: t, err: ctx.Err()}
 						return
 					}
-					img, err := c.CaptureAt(ctx, src, t)
+					img, err := c.captureAtWithOptions(ctx, src, t, opts.LargerProbe)
 					results[i] = slotResult{img: img, ts: t, err: err}
 				}(idx, ts)
 			}
@@ -462,6 +565,12 @@ func (c *Capturer) CaptureBestWithOptions(ctx context.Context, src *storage.Down
 	}
 
 	if len(frames) == 0 {
+		if IsRateLimitCaptureError(lastErr) || IsTimeoutCaptureError(lastErr) || errors.Is(lastErr, ErrCaptureTransient) {
+			return &CaptureResult{
+				Probe:      probe,
+				FrameCount: 0,
+			}, lastErr
+		}
 		const decodeReason = "视频无法解码或文件损坏"
 		res := &CaptureResult{
 			Probe:         probe,
@@ -487,6 +596,23 @@ func (c *Capturer) CaptureBestWithOptions(ctx context.Context, src *storage.Down
 		}
 	}
 	return res, nil
+}
+
+func shallowFallbackTimestamp(dur float64) float64 {
+	if dur <= 0 {
+		return 5.0
+	}
+	if dur <= 2.0 {
+		return max(0.1, dur*0.3)
+	}
+	ts := dur * 0.05
+	if ts < 2.0 {
+		ts = min(2.0, dur*0.3)
+	}
+	if ts > 10.0 {
+		ts = 10.0
+	}
+	return ts
 }
 
 func reorderTimestampsPrimaryFirst(timestamps []float64) []float64 {
@@ -661,14 +787,25 @@ func buildProbeDurationArgs(target string, isLocal bool, headers map[string]stri
 }
 
 func buildCaptureAtArgs(target string, isLocal bool, headers map[string]string, sec float64) []string {
+	return buildCaptureAtArgsWithProbe(target, isLocal, headers, sec, false)
+}
+
+func buildCaptureAtArgsWithProbe(target string, isLocal bool, headers map[string]string, sec float64, largerProbe bool) []string {
 	args := []string{"-hide_banner", "-loglevel", "error", "-protocol_whitelist", mediaProtocolWhitelist(isLocal, true)}
 	if !isLocal {
-		args = append(args, "-rw_timeout", "15000000")
+		args = append(args, "-rw_timeout", "30000000")
 		args = append(args, buildHTTPHeaderArgs(headers)...)
 	}
+	analyzeDur := "2000000"
+	probeSize := "2000000"
+	if largerProbe {
+		analyzeDur = "5000000"
+		probeSize = "10000000"
+	}
 	args = append(args,
-		"-analyzeduration", "2000000",
-		"-probesize", "2000000",
+		"-threads", "2",
+		"-analyzeduration", analyzeDur,
+		"-probesize", probeSize,
 		"-ss", fmt.Sprintf("%.3f", sec),
 		"-i", target,
 		"-an", "-sn", "-dn",

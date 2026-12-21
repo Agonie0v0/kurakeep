@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math/rand/v2"
 	"os"
 	"path"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/cleaner"
 	"github.com/Agonie0v0/kurakeep/internal/config"
@@ -19,6 +21,228 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
+
+const (
+	remoteInterFetchMin        = 1500 * time.Millisecond
+	remoteInterFetchMax        = 3000 * time.Millisecond
+	transientCooldown          = 5 * time.Second
+	rateLimitCooldown          = 15 * time.Second
+	retryBackoffMin            = 3 * time.Second
+	retryBackoffMax            = 6 * time.Second
+	consecFailSerialThreshold  = 2
+	consecFailBreakerThreshold = 5
+	consecRiskBreakerThreshold = 3
+)
+
+type directURLInvalidator interface {
+	InvalidateDirectURL(req storage.DirectURLRequest)
+}
+
+func isRemoteCoverCapture(client storage.Client, dlOpts storage.DownloadOptions) bool {
+	if strings.TrimSpace(dlOpts.LocalMountPrefix) != "" {
+		return false
+	}
+	if client != nil && strings.EqualFold(strings.TrimSpace(client.BackendName()), config.BackendLocal) {
+		return false
+	}
+	return true
+}
+
+func isLocalDownloadSource(src *storage.DownloadSource) bool {
+	return src != nil && strings.TrimSpace(src.LocalPath) != ""
+}
+
+func invalidateCachedDirectURL(client storage.Client, fileID string) {
+	if inv, ok := client.(directURLInvalidator); ok && inv != nil {
+		inv.InvalidateDirectURL(storage.DirectURLRequest{FileID: fileID, FilePath: fileID})
+	}
+}
+
+func sleepContextDuration(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func (e *Engine) remoteCaptureJitter(minD, maxD time.Duration) time.Duration {
+	if e != nil && e.delayOverride {
+		return 0
+	}
+	if maxD <= minD {
+		return max(0, minD)
+	}
+	return minD + time.Duration(rand.Int64N(int64(maxD-minD)+1))
+}
+
+func (e *Engine) remoteCaptureCooldown(d time.Duration) time.Duration {
+	if e != nil && e.delayOverride {
+		return 0
+	}
+	return max(0, d)
+}
+
+type remoteCaptureGuard struct {
+	mu                sync.Mutex
+	consecFailures    int
+	consecRiskErrors  int
+	serialOnly        bool
+	breakerOpen       bool
+	coolUntil         time.Time
+	retriesUsed       int
+	maxBatchRetries   int
+	transientCooldown time.Duration
+	rateLimitCooldown time.Duration
+}
+
+func newRemoteCaptureGuard(totalVideos int, transientCD, rateLimitCD time.Duration) *remoteCaptureGuard {
+	return &remoteCaptureGuard{
+		maxBatchRetries:   min(10, max(2, totalVideos/5)),
+		transientCooldown: transientCD,
+		rateLimitCooldown: rateLimitCD,
+	}
+}
+
+func (g *remoteCaptureGuard) isBreakerOpen() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.breakerOpen
+}
+
+func (g *remoteCaptureGuard) isSerialOnly() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.serialOnly
+}
+
+func (g *remoteCaptureGuard) waitCooldown(ctx context.Context) bool {
+	for {
+		g.mu.Lock()
+		if g.breakerOpen {
+			g.mu.Unlock()
+			return false
+		}
+		until := g.coolUntil
+		g.mu.Unlock()
+		if until.IsZero() {
+			return ctx.Err() == nil
+		}
+		rem := time.Until(until)
+		if rem <= 0 {
+			return ctx.Err() == nil
+		}
+		if !sleepContextDuration(ctx, rem) {
+			return false
+		}
+	}
+}
+
+func (g *remoteCaptureGuard) recordSuccess() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.consecFailures = 0
+	g.consecRiskErrors = 0
+	// Keep serialOnly sticky once degraded for stability.
+}
+
+func (g *remoteCaptureGuard) recordRateLimit(now time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.consecRiskErrors++
+	g.consecFailures++
+	g.serialOnly = true
+	if g.rateLimitCooldown > 0 {
+		if target := now.Add(g.rateLimitCooldown); target.After(g.coolUntil) {
+			g.coolUntil = target
+		}
+	}
+	if g.consecRiskErrors >= consecRiskBreakerThreshold || g.consecFailures >= consecFailBreakerThreshold {
+		g.breakerOpen = true
+	}
+}
+
+func (g *remoteCaptureGuard) recordTransientFailure(now time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.consecFailures++
+	if g.consecFailures >= consecFailSerialThreshold {
+		g.serialOnly = true
+		if g.transientCooldown > 0 {
+			if target := now.Add(g.transientCooldown); target.After(g.coolUntil) {
+				g.coolUntil = target
+			}
+		}
+	}
+	if g.consecFailures >= consecFailBreakerThreshold {
+		g.breakerOpen = true
+	}
+}
+
+func (g *remoteCaptureGuard) tryClaimRetry() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.breakerOpen || g.retriesUsed >= g.maxBatchRetries {
+		return false
+	}
+	g.retriesUsed++
+	return true
+}
+
+func (e *Engine) captureWithSingleTransientRetry(
+	ctx context.Context,
+	client storage.Client,
+	acc storage.FileAccessClient,
+	fileID string,
+	dlOpts storage.DownloadOptions,
+	src *storage.DownloadSource,
+	percents []int,
+	initialFn func(src *storage.DownloadSource) (*cover.CaptureResult, error),
+) (res *cover.CaptureResult, retried bool, stopErr error, err error) {
+	res, err = initialFn(src)
+	if err == nil && res != nil && res.Image != nil {
+		return res, false, nil, nil
+	}
+	if ctx.Err() != nil || isLocalDownloadSource(src) {
+		return res, false, nil, err
+	}
+	if cover.IsRateLimitCaptureError(err) || !cover.IsTransientCaptureError(err) {
+		return res, false, nil, err
+	}
+	if !sleepContextDuration(ctx, e.remoteCaptureJitter(retryBackoffMin, retryBackoffMax)) {
+		return res, false, nil, ctx.Err()
+	}
+	invalidateCachedDirectURL(client, fileID)
+	retrySrc, srcErr := acc.GetDownloadSource(ctx, fileID, dlOpts)
+	if srcErr != nil {
+		if isStopRunError(srcErr) {
+			return res, true, srcErr, srcErr
+		}
+		return res, true, nil, err
+	}
+	retryRes, retryErr := e.coverSvc.CaptureBestWithOptions(ctx, retrySrc, percents, cover.CaptureOptions{
+		CheckAntiFake:            false,
+		SkipProbeIfDurationKnown: true,
+		LargerProbe:              true,
+		ShallowFallbackOnly:      true,
+	})
+	if retryErr == nil && retryRes != nil && retryRes.Image != nil {
+		if retryRes.Probe == nil && res != nil {
+			retryRes.Probe = res.Probe
+		}
+		return retryRes, true, nil, nil
+	}
+	if retryErr != nil {
+		return res, true, nil, retryErr
+	}
+	return res, true, nil, err
+}
 
 func downloadOptsFromConfig(cfg config.AppConfig) storage.DownloadOptions {
 	return storage.DownloadOptions{
@@ -440,107 +664,302 @@ func (e *Engine) executeIngestWithCover(
 					if !e.coverSvc.FFmpegAvailable() {
 						e.logf("WARN", "cover", runID, "运行环境未安装 ffmpeg，跳过远程抽帧 (%s)", plan.RelDir)
 					} else if acc, ok := client.(storage.FileAccessClient); ok && acc != nil {
-						type captureJob struct {
+						type captureOutcome struct {
 							videoIdx int
-							video    movedVideoEntry
-							src      *storage.DownloadSource
+							res      *cover.CaptureResult
+							err      error
 						}
 						dlOpts := downloadOptsFromConfig(cfg)
-						jobs := make([]captureJob, 0, len(needCaptureIdxs))
-						for _, vi := range needCaptureIdxs {
-							if ctx.Err() != nil {
-								coverFatalErr = ctx.Err()
-								break
+						isRemote := isRemoteCoverCapture(client, dlOpts)
+						maxCaptureWorkers := 3
+						if isRemote {
+							maxCaptureWorkers = 2
+						}
+						totalToCapture := len(needCaptureIdxs)
+						totalVideos := len(videos)
+						workers := min(maxCaptureWorkers, totalToCapture)
+
+						guard := newRemoteCaptureGuard(
+							totalToCapture,
+							e.remoteCaptureCooldown(transientCooldown),
+							e.remoteCaptureCooldown(rateLimitCooldown),
+						)
+
+						captureCtx, captureCancel := context.WithCancel(ctx)
+						defer captureCancel()
+
+						outcomes := make([]captureOutcome, totalToCapture)
+						var (
+							srcMu             sync.Mutex
+							serialMu          sync.Mutex
+							fatalMu           sync.Mutex
+							nextJobIdx        int
+							fetchedCount      int
+							skippedAfterFetch atomic.Int32
+							doneCount         atomic.Int32
+							stepDone          atomic.Int32
+						)
+						stepDone.Store(int32(totalVideos - totalToCapture))
+
+						setFatalErr := func(err error) {
+							fatalMu.Lock()
+							if coverFatalErr == nil {
+								coverFatalErr = err
 							}
-							v := videos[vi]
-							src, srcErr := acc.GetDownloadSource(ctx, v.fileID, dlOpts)
-							if srcErr != nil {
-								if isStopRunError(srcErr) {
-									coverFatalErr = srcErr
-									e.logf("WARN", "cover", runID, "获取视频直链触发中止 (%s/%s): %v", plan.RelDir, v.targetName, srcErr)
-									break
-								}
-								e.logf("WARN", "cover", runID, "获取视频直链失败，跳过抽帧 (%s/%s): %v", plan.RelDir, v.targetName, srcErr)
-								continue
-							}
-							jobs = append(jobs, captureJob{videoIdx: vi, video: v, src: src})
+							fatalMu.Unlock()
+							captureCancel()
+						}
+						hasFatalErr := func() bool {
+							fatalMu.Lock()
+							defer fatalMu.Unlock()
+							return coverFatalErr != nil
 						}
 
-						if coverFatalErr == nil && len(jobs) > 0 {
-							type captureOutcome struct {
-								videoIdx int
-								res      *cover.CaptureResult
-								err      error
-							}
-							outcomes := make([]captureOutcome, len(jobs))
-							const maxCaptureWorkers = 3
-							workers := min(maxCaptureWorkers, len(jobs))
-							jobCh := make(chan int, len(jobs))
-							for ji := range jobs {
-								jobCh <- ji
-							}
-							close(jobCh)
+						fetchNextJobAndSource := func() (ji int, vi int, v movedVideoEntry, src *storage.DownloadSource, ok bool) {
+							srcMu.Lock()
+							defer srcMu.Unlock()
 
-							totalToCapture := len(jobs)
-							totalVideos := len(videos)
-							var doneCount atomic.Int32
-							var stepDone atomic.Int32
-							stepDone.Store(int32(totalVideos - totalToCapture))
-							var wg sync.WaitGroup
-							for w := 0; w < workers; w++ {
-								wg.Add(1)
-								go func() {
-									defer wg.Done()
-									for ji := range jobCh {
-										if ctx.Err() != nil {
-											outcomes[ji] = captureOutcome{videoIdx: jobs[ji].videoIdx, err: ctx.Err()}
-											continue
-										}
-										job := jobs[ji]
-										var (
-											capRes *cover.CaptureResult
-											capErr error
-										)
-										if job.videoIdx == 0 {
-											capRes, capErr = e.coverSvc.CaptureBestDetailed(ctx, job.src, cfg.Cover.CapturePercents, cfg.Cover.AntiFakeEnabled)
-										} else {
-											capRes, capErr = e.coverSvc.CaptureBestWithOptions(ctx, job.src, cfg.Cover.CapturePercents, cover.CaptureOptions{
-												CheckAntiFake:            false,
-												SkipProbeIfDurationKnown: true,
-											})
-										}
-										outcomes[ji] = captureOutcome{
-											videoIdx: job.videoIdx,
-											res:      capRes,
-											err:      capErr,
-										}
-										done := int(doneCount.Add(1))
-										curStep := int(stepDone.Add(1))
-										e.updateStepProgress("cover", fmt.Sprintf("已提取封面 (%d/%d): %s", curStep, totalVideos, job.video.targetName), curStep, totalVideos)
-										if capRes != nil && capRes.Image != nil {
-											e.logf("INFO", "cover", runID, "视频封面抽帧完成 (%d/%d) [%.1fs]: %s/%s", done, totalToCapture, capRes.Timestamp, plan.RelDir, joinRelSubDir(job.video.subDir, job.video.targetName))
-										} else {
-											e.logf("WARN", "cover", runID, "视频封面抽帧失败 (%d/%d): %s/%s (%v)", done, totalToCapture, plan.RelDir, joinRelSubDir(job.video.subDir, job.video.targetName), capErr)
+							if hasFatalErr() || captureCtx.Err() != nil || guard.isBreakerOpen() {
+								return 0, 0, movedVideoEntry{}, nil, false
+							}
+							if nextJobIdx >= totalToCapture {
+								return 0, 0, movedVideoEntry{}, nil, false
+							}
+							if fetchedCount > 0 && isRemote {
+								if !sleepContextDuration(captureCtx, e.remoteCaptureJitter(remoteInterFetchMin, remoteInterFetchMax)) {
+									return 0, 0, movedVideoEntry{}, nil, false
+								}
+								if hasFatalErr() || captureCtx.Err() != nil || guard.isBreakerOpen() {
+									return 0, 0, movedVideoEntry{}, nil, false
+								}
+							}
+
+							ji = nextJobIdx
+							nextJobIdx++
+							vi = needCaptureIdxs[ji]
+							v = videos[vi]
+							fetchedCount++
+
+							s, srcErr := acc.GetDownloadSource(captureCtx, v.fileID, dlOpts)
+							if srcErr != nil {
+								if isStopRunError(srcErr) {
+									e.logf("WARN", "cover", runID, "获取视频直链触发中止 (%s/%s): %v", plan.RelDir, v.targetName, srcErr)
+									setFatalErr(srcErr)
+									return 0, 0, movedVideoEntry{}, nil, false
+								}
+								if captureCtx.Err() == nil {
+									e.logf("WARN", "cover", runID, "获取视频直链失败，跳过抽帧 (%s/%s): %v", plan.RelDir, v.targetName, srcErr)
+									if isRemote {
+										guard.recordTransientFailure(time.Now())
+									}
+									outcomes[ji] = captureOutcome{videoIdx: vi, err: srcErr}
+									doneCount.Add(1)
+									curStep := int(stepDone.Add(1))
+									e.updateStepProgress("cover", fmt.Sprintf("已提取封面 (%d/%d): %s", curStep, totalVideos, v.targetName), curStep, totalVideos)
+								}
+								return ji, vi, v, nil, true
+							}
+							return ji, vi, v, s, true
+						}
+
+						refetchSourceSerialized := func(v movedVideoEntry) (*storage.DownloadSource, error) {
+							srcMu.Lock()
+							defer srcMu.Unlock()
+
+							if hasFatalErr() || captureCtx.Err() != nil || guard.isBreakerOpen() {
+								return nil, captureCtx.Err()
+							}
+							invalidateCachedDirectURL(client, v.fileID)
+							fetchedCount++
+							s, srcErr := acc.GetDownloadSource(captureCtx, v.fileID, dlOpts)
+							if srcErr != nil && isStopRunError(srcErr) {
+								e.logf("WARN", "cover", runID, "获取视频直链触发中止 (%s/%s): %v", plan.RelDir, v.targetName, srcErr)
+								setFatalErr(srcErr)
+								return nil, srcErr
+							}
+							return s, srcErr
+						}
+
+						runOneJob := func() bool {
+							if hasFatalErr() || captureCtx.Err() != nil || guard.isBreakerOpen() {
+								return false
+							}
+							if !guard.waitCooldown(captureCtx) {
+								return false
+							}
+
+							holdingSerial := false
+							defer func() {
+								if holdingSerial {
+									serialMu.Unlock()
+								}
+							}()
+							if isRemote && guard.isSerialOnly() {
+								serialMu.Lock()
+								holdingSerial = true
+								if hasFatalErr() || captureCtx.Err() != nil || guard.isBreakerOpen() {
+									return false
+								}
+								if !guard.waitCooldown(captureCtx) {
+									return false
+								}
+							}
+
+							ji, vi, v, src, ok := fetchNextJobAndSource()
+							if !ok {
+								return false
+							}
+							if src == nil {
+								return true
+							}
+
+							if guard.isBreakerOpen() || hasFatalErr() || captureCtx.Err() != nil {
+								if guard.isBreakerOpen() && !hasFatalErr() && captureCtx.Err() == nil {
+									skippedAfterFetch.Add(1)
+								}
+								return false
+							}
+
+							if isRemote && !holdingSerial && guard.isSerialOnly() {
+								serialMu.Lock()
+								holdingSerial = true
+								if hasFatalErr() || captureCtx.Err() != nil || guard.isBreakerOpen() {
+									if guard.isBreakerOpen() && !hasFatalErr() && captureCtx.Err() == nil {
+										skippedAfterFetch.Add(1)
+									}
+									return false
+								}
+								if !guard.waitCooldown(captureCtx) {
+									if guard.isBreakerOpen() && !hasFatalErr() && captureCtx.Err() == nil {
+										skippedAfterFetch.Add(1)
+									}
+									return false
+								}
+							}
+
+							var (
+								capRes  *cover.CaptureResult
+								capErr  error
+								retried bool
+							)
+							if vi == 0 {
+								capRes, capErr = e.coverSvc.CaptureBestDetailed(captureCtx, src, cfg.Cover.CapturePercents, cfg.Cover.AntiFakeEnabled)
+							} else {
+								capRes, capErr = e.coverSvc.CaptureBestWithOptions(captureCtx, src, cfg.Cover.CapturePercents, cover.CaptureOptions{
+									CheckAntiFake:            false,
+									SkipProbeIfDurationKnown: true,
+								})
+							}
+
+							if captureCtx.Err() != nil {
+								outcomes[ji] = captureOutcome{videoIdx: vi, res: capRes, err: captureCtx.Err()}
+								return false
+							}
+
+							localSrc := isLocalDownloadSource(src)
+							if capRes != nil && capRes.Image != nil {
+								guard.recordSuccess()
+							} else if capErr != nil {
+								switch {
+								case cover.IsRateLimitCaptureError(capErr):
+									// Never retry immediately on rate limit / HTTP 403 / 429 / 503.
+									guard.recordRateLimit(time.Now())
+								case cover.IsTransientCaptureError(capErr) && !localSrc:
+									guard.recordTransientFailure(time.Now())
+									if !guard.isBreakerOpen() && guard.tryClaimRetry() {
+										if sleepContextDuration(captureCtx, e.remoteCaptureJitter(retryBackoffMin, retryBackoffMax)) &&
+											!guard.isBreakerOpen() && !hasFatalErr() && captureCtx.Err() == nil {
+											retrySrc, retrySrcErr := refetchSourceSerialized(v)
+											if retrySrcErr == nil && retrySrc != nil && !guard.isBreakerOpen() && captureCtx.Err() == nil {
+												retryRes, retryErr := e.coverSvc.CaptureBestWithOptions(captureCtx, retrySrc, cfg.Cover.CapturePercents, cover.CaptureOptions{
+													CheckAntiFake:            false,
+													SkipProbeIfDurationKnown: true,
+													LargerProbe:              true,
+													ShallowFallbackOnly:      true,
+												})
+												if captureCtx.Err() != nil {
+													outcomes[ji] = captureOutcome{videoIdx: vi, res: capRes, err: captureCtx.Err()}
+													return false
+												}
+												if retryErr == nil && retryRes != nil && retryRes.Image != nil {
+													if retryRes.Probe == nil && capRes != nil {
+														retryRes.Probe = capRes.Probe
+													}
+													capRes, capErr = retryRes, nil
+													retried = true
+													guard.recordSuccess()
+												} else if retryErr != nil {
+													capErr = retryErr
+													if cover.IsRateLimitCaptureError(retryErr) {
+														guard.recordRateLimit(time.Now())
+													}
+												}
+											} else if retrySrcErr != nil && !isStopRunError(retrySrcErr) && captureCtx.Err() == nil {
+												e.logf("WARN", "cover", runID, "重试获取视频直链失败 (%s/%s): %v", plan.RelDir, v.targetName, retrySrcErr)
+											}
 										}
 									}
-								}()
-							}
-							wg.Wait()
-							if coverFatalErr == nil && ctx.Err() != nil {
-								coverFatalErr = ctx.Err()
-							}
-							for _, out := range outcomes {
-								if out.videoIdx == 0 && out.res != nil {
-									mergeProbeIntoHistory(hist, plan.Quality, out.res.Probe)
-									if reason := trimNonEmpty(out.res.SuspectReason); reason != "" {
-										hist.SuspectReason = reason
-										e.logf("WARN", "cover", runID, "防假片检测发现异常 (%s): %s", plan.RelDir, reason)
+								default:
+									if !localSrc {
+										guard.recordTransientFailure(time.Now())
 									}
 								}
-								if out.res != nil && out.res.Image != nil {
-									videoImgs[out.videoIdx] = out.res.Image
-									videoImgSource[out.videoIdx] = "ffmpeg"
+							}
+
+							outcomes[ji] = captureOutcome{
+								videoIdx: vi,
+								res:      capRes,
+								err:      capErr,
+							}
+							done := int(doneCount.Add(1))
+							curStep := int(stepDone.Add(1))
+							e.updateStepProgress("cover", fmt.Sprintf("已提取封面 (%d/%d): %s", curStep, totalVideos, v.targetName), curStep, totalVideos)
+							if capRes != nil && capRes.Image != nil {
+								if retried {
+									e.logf("INFO", "cover", runID, "视频封面重试抽帧完成 (%d/%d) [%.1fs]: %s/%s", done, totalToCapture, capRes.Timestamp, plan.RelDir, joinRelSubDir(v.subDir, v.targetName))
+								} else {
+									e.logf("INFO", "cover", runID, "视频封面抽帧完成 (%d/%d) [%.1fs]: %s/%s", done, totalToCapture, capRes.Timestamp, plan.RelDir, joinRelSubDir(v.subDir, v.targetName))
 								}
+							} else {
+								e.logf("WARN", "cover", runID, "视频封面抽帧失败 (%d/%d): %s/%s (%v)", done, totalToCapture, plan.RelDir, joinRelSubDir(v.subDir, v.targetName), capErr)
+							}
+							return true
+						}
+
+						var wg sync.WaitGroup
+						for w := 0; w < workers; w++ {
+							wg.Add(1)
+							go func() {
+								defer wg.Done()
+								for runOneJob() {
+								}
+							}()
+						}
+						wg.Wait()
+
+						if coverFatalErr == nil && ctx.Err() != nil {
+							coverFatalErr = ctx.Err()
+						}
+						if coverFatalErr == nil && ctx.Err() == nil && guard.isBreakerOpen() {
+							remaining := (totalToCapture - nextJobIdx) + int(skippedAfterFetch.Load())
+							if remaining > 0 {
+								e.logf("WARN", "cover", runID, "连续触发远端抽帧限流或超时，为保护网盘风控已暂停剩余 %d 个视频抽帧，其余视频将复用目录主封面", remaining)
+							}
+						}
+						for _, out := range outcomes {
+							if out.res == nil {
+								continue
+							}
+							if out.videoIdx == 0 {
+								mergeProbeIntoHistory(hist, plan.Quality, out.res.Probe)
+								if reason := trimNonEmpty(out.res.SuspectReason); reason != "" {
+									hist.SuspectReason = reason
+									e.logf("WARN", "cover", runID, "防假片检测发现异常 (%s): %s", plan.RelDir, reason)
+								}
+							}
+							if out.res.Image != nil {
+								videoImgs[out.videoIdx] = out.res.Image
+								videoImgSource[out.videoIdx] = "ffmpeg"
 							}
 						}
 					}
@@ -892,14 +1311,23 @@ func (e *Engine) executeIngestWithCover(
 							targetLabel = videos[0].targetName
 						}
 						e.updateStepProgress("cover", fmt.Sprintf("正在抽取封面 (%d 个视频): %s", totalVids, plan.RelDir), 0, totalVids)
-						src, srcErr := acc.GetDownloadSource(ctx, primaryFileID, downloadOptsFromConfig(cfg))
+						dlOpts := downloadOptsFromConfig(cfg)
+						src, srcErr := acc.GetDownloadSource(ctx, primaryFileID, dlOpts)
 						if srcErr != nil {
 							if isStopRunError(srcErr) {
 								coverFatalErr = srcErr
 							}
 							e.logf("WARN", "cover", runID, "获取视频直链失败，跳过自动抽帧 (%s): %v", plan.RelDir, srcErr)
 						} else {
-							capRes, capErr := e.coverSvc.CaptureBestDetailed(ctx, src, cfg.Cover.CapturePercents, cfg.Cover.AntiFakeEnabled)
+							capRes, retried, retryStopErr, capErr := e.captureWithSingleTransientRetry(
+								ctx, client, acc, primaryFileID, dlOpts, src, cfg.Cover.CapturePercents,
+								func(s *storage.DownloadSource) (*cover.CaptureResult, error) {
+									return e.coverSvc.CaptureBestDetailed(ctx, s, cfg.Cover.CapturePercents, cfg.Cover.AntiFakeEnabled)
+								},
+							)
+							if retryStopErr != nil {
+								coverFatalErr = retryStopErr
+							}
 							e.updateStepProgress("cover", fmt.Sprintf("已提取封面 (1/%d): %s", totalVids, targetLabel), 1, totalVids)
 							if capRes != nil {
 								mergeProbeIntoHistory(hist, plan.Quality, capRes.Probe)
@@ -910,7 +1338,11 @@ func (e *Engine) executeIngestWithCover(
 								if capRes.Image != nil {
 									chosenImg = capRes.Image
 									coverSource = "ffmpeg"
-									e.logf("INFO", "cover", runID, "远程抽帧择优完成 (%.1fs): %s", capRes.Timestamp, plan.RelDir)
+									if retried {
+										e.logf("INFO", "cover", runID, "远程抽帧重试择优完成 (%.1fs): %s", capRes.Timestamp, plan.RelDir)
+									} else {
+										e.logf("INFO", "cover", runID, "远程抽帧择优完成 (%.1fs): %s", capRes.Timestamp, plan.RelDir)
+									}
 								}
 							}
 							if capErr != nil {
@@ -1237,20 +1669,32 @@ func (e *Engine) RecaptureHistoryCover(ctx context.Context, historyID int64, tim
 			return errors.New("未找到该记录对应的云端视频文件（可能已移动或删除）")
 		}
 
-		src, err := acc.GetDownloadSource(ctx, fileID, downloadOptsFromConfig(cfg))
+		dlOpts := downloadOptsFromConfig(cfg)
+		src, err := acc.GetDownloadSource(ctx, fileID, dlOpts)
 		if err != nil {
 			return err
 		}
 
-		var img image.Image
-		if timestampSec != nil && *timestampSec >= 0 {
-			img, err = e.coverSvc.CaptureAt(ctx, src, *timestampSec)
-		} else {
-			img, _, err = e.coverSvc.CaptureBest(ctx, src, cfg.Cover.CapturePercents)
-		}
+		capRes, _, _, err := e.captureWithSingleTransientRetry(
+			ctx, client, acc, fileID, dlOpts, src, cfg.Cover.CapturePercents,
+			func(s *storage.DownloadSource) (*cover.CaptureResult, error) {
+				if timestampSec != nil && *timestampSec >= 0 {
+					img, cErr := e.coverSvc.CaptureAt(ctx, s, *timestampSec)
+					if cErr != nil {
+						return nil, cErr
+					}
+					return &cover.CaptureResult{Image: img, Timestamp: *timestampSec}, nil
+				}
+				return e.coverSvc.CaptureBestDetailed(ctx, s, cfg.Cover.CapturePercents, false)
+			},
+		)
 		if err != nil {
 			return err
 		}
+		if capRes == nil || capRes.Image == nil {
+			return errors.New("未能抽取到有效视频帧")
+		}
+		img := capRes.Image
 
 		relDir := deriveCategoryRelDir(item, cfg)
 		pacer := e.newPacerWithBackoff(ctx, cfg, false, nil)

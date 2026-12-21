@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,13 +31,14 @@ import (
 
 type cnCoverSpyStorage struct {
 	*mockStorage
-	spyMu       sync.Mutex
-	sourcesByID map[string]*storage.DownloadSource
-	errByID     map[string]error
-	calls       []string
-	delay       time.Duration
-	active      atomic.Int32
-	maxActive   atomic.Int32
+	spyMu           sync.Mutex
+	sourcesByID     map[string]*storage.DownloadSource
+	errByID         map[string]error
+	calls           []string
+	invalidateCalls []storage.DirectURLRequest
+	delay           time.Duration
+	active          atomic.Int32
+	maxActive       atomic.Int32
 }
 
 func newCNCoverSpyStorage(backend string) *cnCoverSpyStorage {
@@ -45,6 +47,46 @@ func newCNCoverSpyStorage(backend string) *cnCoverSpyStorage {
 		sourcesByID: make(map[string]*storage.DownloadSource),
 		errByID:     make(map[string]error),
 	}
+}
+
+func (s *cnCoverSpyStorage) InvalidateDirectURL(req storage.DirectURLRequest) {
+	s.spyMu.Lock()
+	s.invalidateCalls = append(s.invalidateCalls, req)
+	s.spyMu.Unlock()
+}
+
+func (s *cnCoverSpyStorage) getSourceCallsFor(fileID string) int {
+	s.spyMu.Lock()
+	defer s.spyMu.Unlock()
+	n := 0
+	for _, id := range s.calls {
+		if id == fileID {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *cnCoverSpyStorage) totalGetSourceCalls() int {
+	s.spyMu.Lock()
+	defer s.spyMu.Unlock()
+	return len(s.calls)
+}
+
+func (s *cnCoverSpyStorage) distinctGetSourceFileIDs() int {
+	s.spyMu.Lock()
+	defer s.spyMu.Unlock()
+	seen := make(map[string]struct{}, len(s.calls))
+	for _, id := range s.calls {
+		seen[id] = struct{}{}
+	}
+	return len(seen)
+}
+
+func (s *cnCoverSpyStorage) totalInvalidateCalls() int {
+	s.spyMu.Lock()
+	defer s.spyMu.Unlock()
+	return len(s.invalidateCalls)
 }
 
 func (s *cnCoverSpyStorage) GetDownloadSource(ctx context.Context, fileID string, opts storage.DownloadOptions) (*storage.DownloadSource, error) {
@@ -927,5 +969,545 @@ func TestCNCoverMultiVideoEndToEndRunOnce(t *testing.T) {
 		if !slices.Contains(hists[0].KeptFiles, nfoFile) {
 			t.Errorf("KeptFiles missing %s: %v", nfoFile, hists[0].KeptFiles)
 		}
+	}
+}
+
+// TestFakeEngineCoverMediaBinHelper acts as a fast deterministic fake ffmpeg/ffprobe binary when
+// KURAKEEP_ENGINE_FAKE_MEDIA_DIR is set.
+func TestFakeEngineCoverMediaBinHelper(t *testing.T) {
+	logDir := os.Getenv("KURAKEEP_ENGINE_FAKE_MEDIA_DIR")
+	if logDir == "" {
+		return
+	}
+	dashIdx := -1
+	for i, a := range os.Args {
+		if a == "--" {
+			dashIdx = i
+			break
+		}
+	}
+	if dashIdx < 0 || dashIdx+1 >= len(os.Args) {
+		os.Exit(2)
+	}
+	tool := os.Args[dashIdx+1]
+	toolArgs := os.Args[dashIdx+2:]
+	mode := os.Getenv("KURAKEEP_ENGINE_FAKE_MEDIA_MODE")
+
+	var inputArg, probeSize, ssStr string
+	for i := 0; i < len(toolArgs); i++ {
+		switch toolArgs[i] {
+		case "-i":
+			if i+1 < len(toolArgs) {
+				inputArg = toolArgs[i+1]
+			}
+		case "-probesize":
+			if i+1 < len(toolArgs) {
+				probeSize = toolArgs[i+1]
+			}
+		case "-ss":
+			if i+1 < len(toolArgs) {
+				ssStr = toolArgs[i+1]
+			}
+		}
+	}
+
+	logFile := filepath.Join(logDir, fmt.Sprintf("%020d_%d_%s.log", time.Now().UnixNano(), os.Getpid(), tool))
+	_ = os.WriteFile(logFile, []byte(fmt.Sprintf("%s|%s|%s|%s\n", tool, inputArg, probeSize, ssStr)), 0o644)
+
+	if tool == "ffprobe" {
+		_, _ = os.Stdout.WriteString(`{"streams":[{"width":1920,"height":1080,"codec_name":"h264","bit_rate":"5000000","duration":"120.0"}],"format":{"duration":"120.0","bit_rate":"5000000"}}`)
+		os.Exit(0)
+	}
+
+	emitColorJPEG := func(seed uint8) {
+		img := image.NewRGBA(image.Rect(0, 0, 640, 360))
+		for y := 0; y < 360; y++ {
+			for x := 0; x < 640; x++ {
+				img.SetRGBA(x, y, color.RGBA{
+					R: uint8((x*255/640 + int(seed)*41) % 256),
+					G: uint8((y*255/360 + int(seed)*79) % 256),
+					B: uint8(((x ^ y) + int(seed)*131) % 256),
+					A: 255,
+				})
+			}
+		}
+		var buf bytes.Buffer
+		_ = jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90})
+		_, _ = os.Stdout.Write(buf.Bytes())
+		os.Exit(0)
+	}
+
+	switch mode {
+	case "transient_retry_once":
+		if strings.HasSuffix(inputArg, "/v1.mp4") {
+			emitColorJPEG(11)
+		}
+		if strings.HasSuffix(inputArg, "/v2.mp4") {
+			ssVal, err := strconv.ParseFloat(ssStr, 64)
+			if probeSize == "10000000" && err == nil && ssVal <= 10.0 {
+				emitColorJPEG(77)
+			}
+			_, _ = fmt.Fprintln(os.Stderr, "mov,mp4,m4a,3gp,3g2,mj2: moov atom not found")
+			os.Exit(1)
+		}
+		emitColorJPEG(23)
+	case "rate_limit_429":
+		_, _ = fmt.Fprintln(os.Stderr, "http: Server returned 429 Too Many Requests")
+		os.Exit(1)
+	case "video0_ok_rest_timeout":
+		if strings.HasSuffix(inputArg, "/v0.mp4") {
+			emitColorJPEG(33)
+		}
+		_, _ = fmt.Fprintln(os.Stderr, "Error reading stream: Connection timed out")
+		os.Exit(1)
+	default:
+		emitColorJPEG(5)
+	}
+}
+
+func installFakeEngineCoverMediaBins(t *testing.T, mode string) (*cover.Service, string) {
+	t.Helper()
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	logDir := t.TempDir()
+	shimDir := t.TempDir()
+	t.Setenv("KURAKEEP_ENGINE_FAKE_MEDIA_DIR", logDir)
+	t.Setenv("KURAKEEP_ENGINE_FAKE_MEDIA_MODE", mode)
+
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if filepath.Ext(selfExe) == ".exe" {
+			shimPath := filepath.Join(shimDir, tool+".bat")
+			script := fmt.Sprintf("@echo off\r\n\"%s\" \"-test.run=^TestFakeEngineCoverMediaBinHelper$\" -- %s %%*\r\nexit /b %%ERRORLEVEL%%\r\n", selfExe, tool)
+			if err := os.WriteFile(shimPath, []byte(script), 0o755); err != nil {
+				t.Fatalf("write %s shim: %v", tool, err)
+			}
+		} else {
+			shimPath := filepath.Join(shimDir, tool)
+			script := fmt.Sprintf("#!/bin/sh\nexec \"%s\" -test.run='^TestFakeEngineCoverMediaBinHelper$' -- %s \"$@\"\n", selfExe, tool)
+			if err := os.WriteFile(shimPath, []byte(script), 0o755); err != nil {
+				t.Fatalf("write %s shim: %v", tool, err)
+			}
+		}
+	}
+
+	origPath := os.Getenv("PATH")
+	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+origPath)
+	return cover.NewService(t.TempDir()), logDir
+}
+
+type fakeMediaCall struct {
+	Tool      string
+	Input     string
+	ProbeSize string
+	SS        string
+}
+
+func readFakeMediaCalls(t *testing.T, logDir string) []fakeMediaCall {
+	t.Helper()
+	entries, err := os.ReadDir(logDir)
+	if err != nil {
+		t.Fatalf("read fake media log dir: %v", err)
+	}
+	var calls []fakeMediaCall
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".log") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(logDir, ent.Name()))
+		if err != nil {
+			continue
+		}
+		parts := strings.Split(strings.TrimSpace(string(raw)), "|")
+		if len(parts) < 4 {
+			continue
+		}
+		calls = append(calls, fakeMediaCall{
+			Tool:      parts[0],
+			Input:     parts[1],
+			ProbeSize: parts[2],
+			SS:        parts[3],
+		})
+	}
+	return calls
+}
+
+func TestCNCoverMulti_TransientErrorRetriesOnceWithURLRefreshAndSucceeds(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1736000000, 0)
+	settled := now.Add(-30 * time.Minute).Unix()
+
+	coverSvc, logDir := installFakeEngineCoverMediaBins(t, "transient_retry_once")
+
+	database := newTestDB(t)
+	spy := newCNCoverSpyStorage(config.BackendCD2)
+	spy.delay = 10 * time.Millisecond
+	cnInbox := spy.ensurePath("/downloads/cn")
+	cnLib := spy.ensurePath("/media/cn")
+
+	srcDir := spy.addDir(cnInbox, "瞬时失败重试合集", settled)
+	id1 := spy.addFile(srcDir, "v1.mp4", 300*1024*1024, settled)
+	id2 := spy.addFile(srcDir, "v2.mp4", 300*1024*1024, settled)
+	movedID1 := "/media/cn/瞬时失败重试合集/01.mp4"
+	movedID2 := "/media/cn/瞬时失败重试合集/02.mp4"
+	spy.sourcesByID[movedID1] = &storage.DownloadSource{URL: "http://127.0.0.1:19798/v1.mp4", Duration: 120.0}
+	spy.sourcesByID[movedID2] = &storage.DownloadSource{URL: "http://127.0.0.1:19798/v2.mp4", Duration: 120.0}
+
+	strmRoot := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.BackendCD2
+	cfg.Cd2Address = "127.0.0.1:19798"
+	cfg.Cd2Token = "tok"
+	cfg.CnInbox = "/downloads/cn"
+	cfg.CnLibrary = "/media/cn"
+	cfg.Cover = config.CoverConfig{
+		Enabled:            true,
+		Mode:               config.CoverModeLocalStrm,
+		LocalStrmRoot:      strmRoot,
+		PreferBundledImage: false,
+		CaptureEnabled:     true,
+		CapturePercents:    []int{15, 30, 50},
+		GenerateFanart:     false,
+		GenerateNfo:        true,
+		AntiFakeEnabled:    false,
+	}
+	if err := database.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return spy, nil }),
+		WithNowFunc(func() time.Time { return now }),
+		WithOpDelayOverride(0, 0),
+		WithCoverService(coverSvc),
+	)
+
+	runRec := &db.RunRecord{StartedAt: now.Unix(), Status: "running", Trigger: "test"}
+	if err := database.CreateRun(ctx, runRec); err != nil {
+		t.Fatal(err)
+	}
+
+	plan := &resourcePlan{
+		MediaType:  mediaTypeCN,
+		CleanTitle: "瞬时失败重试合集",
+		RelDir:     "瞬时失败重试合集",
+		TargetDir:  "/media/cn/瞬时失败重试合集",
+		Moves: []fileMovePlan{
+			{Source: storage.Entry{ID: id1, Name: "v1.mp4", Size: 300 * 1024 * 1024}, TargetName: "01.mp4"},
+			{Source: storage.Entry{ID: id2, Name: "v2.mp4", Size: 300 * 1024 * 1024}, TargetName: "02.mp4"},
+		},
+	}
+	entry := storage.Entry{ID: srcDir, Name: "瞬时失败重试合集", IsDir: true, Mtime: settled}
+	if _, err := eng.executeIngestWithCover(ctx, cfg, spy, storage.NewPacer(0, 0, 0, false, nil), entry, cnLib, "/downloads/cn/瞬时失败重试合集", entry.Name, plan, runRec.ID, false, "", nil, 0); err != nil {
+		t.Fatalf("executeIngestWithCover error = %v", err)
+	}
+
+	// 1. GetDownloadSource stayed strictly serialized (maxActive == 1) and refreshed movedID2 exactly once.
+	if got := spy.maxActive.Load(); got != 1 {
+		t.Fatalf("GetDownloadSource maxActive = %d, want 1", got)
+	}
+	if got := spy.getSourceCallsFor(movedID1); got != 1 {
+		t.Fatalf("GetDownloadSource calls for movedID1 = %d, want 1", got)
+	}
+	if got := spy.getSourceCallsFor(movedID2); got != 2 {
+		t.Fatalf("GetDownloadSource calls for movedID2 = %d, want 2 (initial + 1 refresh)", got)
+	}
+	if got := spy.totalInvalidateCalls(); got < 1 {
+		t.Fatalf("InvalidateDirectURL calls = %d, want >= 1", got)
+	}
+	spy.spyMu.Lock()
+	invCalls := slices.Clone(spy.invalidateCalls)
+	spy.spyMu.Unlock()
+	if invCalls[0].FileID != movedID2 || invCalls[0].FilePath != movedID2 {
+		t.Fatalf("expected InvalidateDirectURL for %s, got %+v", movedID2, invCalls[0])
+	}
+
+	// 2. Verify video 2 got its own distinct cover (not a fallback copy of video 1's cover).
+	localDir := filepath.Join(strmRoot, "瞬时失败重试合集")
+	p01, err := os.ReadFile(filepath.Join(localDir, "01-poster.jpg"))
+	if err != nil || len(p01) == 0 {
+		t.Fatalf("missing 01-poster.jpg: %v", err)
+	}
+	p02, err := os.ReadFile(filepath.Join(localDir, "02-poster.jpg"))
+	if err != nil || len(p02) == 0 {
+		t.Fatalf("missing 02-poster.jpg: %v", err)
+	}
+	if bytes.Equal(p01, p02) {
+		t.Fatalf("expected 02-poster.jpg to contain its own retried frame, not fallback copy of 01-poster.jpg")
+	}
+
+	// 3. Verify fake ffmpeg received a retry call for v2.mp4 with -probesize 10000000 and -ss <= 10.
+	calls := readFakeMediaCalls(t, logDir)
+	var sawLargerProbeShallowRetry bool
+	for _, c := range calls {
+		if c.Tool == "ffmpeg" && strings.HasSuffix(c.Input, "/v2.mp4") && c.ProbeSize == "10000000" {
+			if ssVal, err := strconv.ParseFloat(c.SS, 64); err == nil && ssVal <= 10.0 {
+				sawLargerProbeShallowRetry = true
+			}
+		}
+	}
+	if !sawLargerProbeShallowRetry {
+		t.Fatalf("expected retry ffmpeg call for v2.mp4 with -probesize 10000000 and -ss <= 10, got calls=%+v", calls)
+	}
+
+	// 4. Verify retry completion INFO log was emitted.
+	logs, err := database.QueryLogsForRun(ctx, 200, "", "", runRec.ID)
+	if err != nil {
+		t.Fatalf("QueryLogsForRun: %v", err)
+	}
+	var sawRetryLog bool
+	for _, lg := range logs {
+		if strings.Contains(lg.Message, "视频封面重试抽帧完成") {
+			sawRetryLog = true
+			break
+		}
+	}
+	if !sawRetryLog {
+		t.Errorf("expected INFO log '视频封面重试抽帧完成'")
+	}
+}
+
+func TestCNCoverMulti_RateLimitNeverRetriesAndTripsCircuitBreaker(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1736000000, 0)
+	settled := now.Add(-30 * time.Minute).Unix()
+
+	coverSvc, logDir := installFakeEngineCoverMediaBins(t, "rate_limit_429")
+
+	database := newTestDB(t)
+	spy := newCNCoverSpyStorage(config.Backend115)
+	cnInbox := spy.ensurePath("/downloads/cn")
+	cnLib := spy.ensurePath("/media/cn")
+
+	srcDir := spy.addDir(cnInbox, "限流熔断测试合集", settled)
+	moves := make([]fileMovePlan, 0, 6)
+	videoIDs := make([]string, 0, 6)
+	for i := 0; i < 6; i++ {
+		name := fmt.Sprintf("%02d.mp4", i+1)
+		id := spy.addFile(srcDir, name, 200*1024*1024, settled)
+		videoIDs = append(videoIDs, id)
+		spy.sourcesByID[id] = &storage.DownloadSource{
+			URL:      fmt.Sprintf("http://127.0.0.1:19798/v%d.mp4", i),
+			Duration: 120.0,
+		}
+		moves = append(moves, fileMovePlan{
+			Source:     storage.Entry{ID: id, Name: name, Size: 200 * 1024 * 1024},
+			TargetName: name,
+		})
+	}
+
+	strmRoot := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.Backend115
+	cfg.Cookies115 = "UID=1_A1_1; CID=2; SEID=3"
+	cfg.CnInbox = "/downloads/cn"
+	cfg.CnLibrary = "/media/cn"
+	cfg.Cover = config.CoverConfig{
+		Enabled:            true,
+		Mode:               config.CoverModeLocalStrm,
+		LocalStrmRoot:      strmRoot,
+		PreferBundledImage: false,
+		CaptureEnabled:     true,
+		CapturePercents:    []int{15, 30, 50},
+		GenerateFanart:     false,
+		GenerateNfo:        true,
+		AntiFakeEnabled:    false,
+	}
+	if err := database.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return spy, nil }),
+		WithNowFunc(func() time.Time { return now }),
+		WithOpDelayOverride(0, 0),
+		WithCoverService(coverSvc),
+	)
+
+	runRec := &db.RunRecord{StartedAt: now.Unix(), Status: "running", Trigger: "test"}
+	if err := database.CreateRun(ctx, runRec); err != nil {
+		t.Fatal(err)
+	}
+
+	plan := &resourcePlan{
+		MediaType:  mediaTypeCN,
+		CleanTitle: "限流熔断测试合集",
+		RelDir:     "限流熔断测试合集",
+		TargetDir:  "/media/cn/限流熔断测试合集",
+		Moves:      moves,
+	}
+	entry := storage.Entry{ID: srcDir, Name: "限流熔断测试合集", IsDir: true, Mtime: settled}
+	hist, err := eng.executeIngestWithCover(ctx, cfg, spy, storage.NewPacer(0, 0, 0, false, nil), entry, cnLib, "/downloads/cn/限流熔断测试合集", entry.Name, plan, runRec.ID, false, "", nil, 0)
+	if err != nil {
+		t.Fatalf("executeIngestWithCover should succeed cleanly when circuit breaker trips, got err = %v", err)
+	}
+	if hist == nil || hist.ID <= 0 {
+		t.Fatalf("expected history item persisted, got %+v", hist)
+	}
+
+	// 1. No video retried: <= 1 GetDownloadSource call per video and 0 InvalidateDirectURL calls.
+	if got := spy.totalInvalidateCalls(); got != 0 {
+		t.Fatalf("expected 0 InvalidateDirectURL calls on HTTP 429 rate limit, got %d", got)
+	}
+	for _, id := range videoIDs {
+		if n := spy.getSourceCallsFor(id); n > 1 {
+			t.Fatalf("video %s had %d GetDownloadSource calls, want <= 1 (never retry rate limit)", id, n)
+		}
+	}
+	if totalSrc := spy.totalGetSourceCalls(); totalSrc < 3 || totalSrc > 4 {
+		t.Fatalf("total GetDownloadSource calls = %d, want in [3,4] after 3 consecutive 429 trips breaker", totalSrc)
+	}
+
+	// 2. Total ffmpeg calls <= 4 and each attempted video called ffmpeg at most once.
+	calls := readFakeMediaCalls(t, logDir)
+	ffmpegCalls := 0
+	ffmpegByInput := make(map[string]int)
+	for _, c := range calls {
+		if c.Tool == "ffmpeg" {
+			ffmpegCalls++
+			ffmpegByInput[c.Input]++
+		}
+	}
+	if ffmpegCalls < 3 || ffmpegCalls > 4 {
+		t.Fatalf("total ffmpeg calls = %d, want in [3,4] (calls=%+v)", ffmpegCalls, calls)
+	}
+	for inp, cnt := range ffmpegByInput {
+		if cnt > 1 {
+			t.Fatalf("ffmpeg called %d times for %s on 429 rate limit, want <= 1", cnt, inp)
+		}
+	}
+
+	// 3. Verify circuit breaker WARN log emitted exactly once.
+	logs, err := database.QueryLogsForRun(ctx, 200, "", "", runRec.ID)
+	if err != nil {
+		t.Fatalf("QueryLogsForRun: %v", err)
+	}
+	breakerWarnCount := 0
+	for _, lg := range logs {
+		if lg.Level == "WARN" && strings.Contains(lg.Message, "连续触发远端抽帧限流或超时，为保护网盘风控已暂停剩余") {
+			breakerWarnCount++
+		}
+	}
+	if breakerWarnCount != 1 {
+		t.Fatalf("expected exactly 1 circuit breaker WARN log, got %d", breakerWarnCount)
+	}
+}
+
+func TestCNCoverMulti_ConsecutiveTimeoutsTripCircuitBreakerAndReuseMainCover(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1736000000, 0)
+	settled := now.Add(-30 * time.Minute).Unix()
+
+	coverSvc, _ := installFakeEngineCoverMediaBins(t, "video0_ok_rest_timeout")
+
+	database := newTestDB(t)
+	spy := newCNCoverSpyStorage(config.Backend115)
+	cnInbox := spy.ensurePath("/downloads/cn")
+	cnLib := spy.ensurePath("/media/cn")
+
+	srcDir := spy.addDir(cnInbox, "连续超时熔断复用主封面", settled)
+	moves := make([]fileMovePlan, 0, 8)
+	for i := 0; i < 8; i++ {
+		name := fmt.Sprintf("%02d.mp4", i+1)
+		id := spy.addFile(srcDir, name, 200*1024*1024, settled)
+		spy.sourcesByID[id] = &storage.DownloadSource{
+			URL:      fmt.Sprintf("http://127.0.0.1:19798/v%d.mp4", i),
+			Duration: 120.0,
+		}
+		moves = append(moves, fileMovePlan{
+			Source:     storage.Entry{ID: id, Name: name, Size: 200 * 1024 * 1024},
+			TargetName: name,
+		})
+	}
+
+	strmRoot := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.Backend115
+	cfg.Cookies115 = "UID=1_A1_1; CID=2; SEID=3"
+	cfg.CnInbox = "/downloads/cn"
+	cfg.CnLibrary = "/media/cn"
+	cfg.Cover = config.CoverConfig{
+		Enabled:            true,
+		Mode:               config.CoverModeLocalStrm,
+		LocalStrmRoot:      strmRoot,
+		PreferBundledImage: false,
+		CaptureEnabled:     true,
+		CapturePercents:    []int{15, 30, 50},
+		GenerateFanart:     false,
+		GenerateNfo:        true,
+		AntiFakeEnabled:    false,
+	}
+	if err := database.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return spy, nil }),
+		WithNowFunc(func() time.Time { return now }),
+		WithOpDelayOverride(0, 0),
+		WithCoverService(coverSvc),
+	)
+
+	runRec := &db.RunRecord{StartedAt: now.Unix(), Status: "running", Trigger: "test"}
+	if err := database.CreateRun(ctx, runRec); err != nil {
+		t.Fatal(err)
+	}
+
+	plan := &resourcePlan{
+		MediaType:  mediaTypeCN,
+		CleanTitle: "连续超时熔断复用主封面",
+		RelDir:     "连续超时熔断复用主封面",
+		TargetDir:  "/media/cn/连续超时熔断复用主封面",
+		Moves:      moves,
+	}
+	entry := storage.Entry{ID: srcDir, Name: "连续超时熔断复用主封面", IsDir: true, Mtime: settled}
+	hist, err := eng.executeIngestWithCover(ctx, cfg, spy, storage.NewPacer(0, 0, 0, false, nil), entry, cnLib, "/downloads/cn/连续超时熔断复用主封面", entry.Name, plan, runRec.ID, false, "", nil, 0)
+	if err != nil {
+		t.Fatalf("executeIngestWithCover error = %v", err)
+	}
+	if hist == nil || hist.ID <= 0 {
+		t.Fatalf("expected persisted history item, got %+v", hist)
+	}
+
+	// 1. Breaker tripped after 5 consecutive failures, so fewer than all 8 distinct videos were fetched.
+	if distinct := spy.distinctGetSourceFileIDs(); distinct >= 8 {
+		t.Fatalf("expected circuit breaker to skip remaining videos, but all %d distinct videos were fetched", distinct)
+	}
+	// Batch retries are strictly capped at maxBatchRetries = min(10, max(2, 8/5)) = 2.
+	if inv := spy.totalInvalidateCalls(); inv > 2 {
+		t.Fatalf("expected bounded batch retries <= 2 (InvalidateDirectURL calls), got %d", inv)
+	}
+
+	// 2. Main poster.jpg exists and ALL 8 videos (including skipped ones) received <stem>-poster.jpg reusing main cover.
+	localDir := filepath.Join(strmRoot, "连续超时熔断复用主封面")
+	mainPoster, err := os.ReadFile(filepath.Join(localDir, "poster.jpg"))
+	if err != nil || len(mainPoster) == 0 {
+		t.Fatalf("missing main poster.jpg: err=%v", err)
+	}
+	for i := 1; i <= 8; i++ {
+		pName := fmt.Sprintf("%02d-poster.jpg", i)
+		pBytes, err := os.ReadFile(filepath.Join(localDir, pName))
+		if err != nil || len(pBytes) == 0 {
+			t.Fatalf("missing fallback %s: err=%v", pName, err)
+		}
+		if !bytes.Equal(pBytes, mainPoster) {
+			t.Errorf("expected %s to reuse main poster.jpg bytes", pName)
+		}
+	}
+
+	// 3. Breaker warning log emitted exactly once.
+	logs, err := database.QueryLogsForRun(ctx, 200, "", "", runRec.ID)
+	if err != nil {
+		t.Fatalf("QueryLogsForRun: %v", err)
+	}
+	breakerWarnCount := 0
+	for _, lg := range logs {
+		if lg.Level == "WARN" && strings.Contains(lg.Message, "连续触发远端抽帧限流或超时，为保护网盘风控已暂停剩余") {
+			breakerWarnCount++
+		}
+	}
+	if breakerWarnCount != 1 {
+		t.Fatalf("expected exactly 1 circuit breaker WARN log, got %d", breakerWarnCount)
 	}
 }

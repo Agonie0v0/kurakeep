@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -12,6 +13,9 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -997,6 +1001,10 @@ func TestDeliverAndDeliverNFOPreferFileReplaceClientOverwrite(t *testing.T) {
 }
 
 func TestBuildCaptureAtArgsFastFlags(t *testing.T) {
+	if defaultCaptureTimeout != 45*time.Second {
+		t.Fatalf("defaultCaptureTimeout = %v, want 45s", defaultCaptureTimeout)
+	}
+
 	indexOf := func(args []string, flag string) int {
 		for i, a := range args {
 			if a == flag {
@@ -1006,11 +1014,14 @@ func TestBuildCaptureAtArgsFastFlags(t *testing.T) {
 		return -1
 	}
 
-	// Local file: fast probe limits before -i, disable audio/sub/data after -i, no -rw_timeout.
+	// Local file: -threads 2 and fast probe limits before -i, disable audio/sub/data after -i, no -rw_timeout.
 	localArgs := buildCaptureAtArgs("clip.mp4", true, nil, 12.5)
 	iIdx := indexOf(localArgs, "-i")
 	if iIdx < 0 || iIdx+1 >= len(localArgs) || localArgs[iIdx+1] != "clip.mp4" {
 		t.Fatalf("missing -i clip.mp4 in localArgs: %v", localArgs)
+	}
+	if th := indexOf(localArgs, "-threads"); th < 0 || th > iIdx || localArgs[th+1] != "2" {
+		t.Fatalf("expected -threads 2 before -i in localArgs: %v", localArgs)
 	}
 	if ad := indexOf(localArgs, "-analyzeduration"); ad < 0 || ad > iIdx || localArgs[ad+1] != "2000000" {
 		t.Fatalf("expected -analyzeduration 2000000 before -i: %v", localArgs)
@@ -1027,14 +1038,17 @@ func TestBuildCaptureAtArgsFastFlags(t *testing.T) {
 		}
 	}
 
-	// Remote HTTP(S) URL: must include -rw_timeout 15000000 before -i in addition to fast probe & stream disable flags.
+	// Remote HTTP(S) URL: must include -rw_timeout 30000000 and -threads 2 before -i in addition to fast probe & stream disable flags.
 	remoteArgs := buildCaptureAtArgs("https://cdn.example/video.mp4", false, map[string]string{"User-Agent": "KuraKeep/1.0"}, 30.0)
 	riIdx := indexOf(remoteArgs, "-i")
 	if riIdx < 0 || riIdx+1 >= len(remoteArgs) || remoteArgs[riIdx+1] != "https://cdn.example/video.mp4" {
 		t.Fatalf("missing -i URL in remoteArgs: %v", remoteArgs)
 	}
-	if rw := indexOf(remoteArgs, "-rw_timeout"); rw < 0 || rw > riIdx || remoteArgs[rw+1] != "15000000" {
-		t.Fatalf("expected -rw_timeout 15000000 before -i: %v", remoteArgs)
+	if rw := indexOf(remoteArgs, "-rw_timeout"); rw < 0 || rw > riIdx || remoteArgs[rw+1] != "30000000" {
+		t.Fatalf("expected -rw_timeout 30000000 before -i: %v", remoteArgs)
+	}
+	if th := indexOf(remoteArgs, "-threads"); th < 0 || th > riIdx || remoteArgs[th+1] != "2" {
+		t.Fatalf("expected -threads 2 before -i in remoteArgs: %v", remoteArgs)
 	}
 	if ad := indexOf(remoteArgs, "-analyzeduration"); ad < 0 || ad > riIdx || remoteArgs[ad+1] != "2000000" {
 		t.Fatalf("expected -analyzeduration 2000000 before -i: %v", remoteArgs)
@@ -1046,6 +1060,37 @@ func TestBuildCaptureAtArgsFastFlags(t *testing.T) {
 		if idx := indexOf(remoteArgs, disableFlag); idx <= riIdx {
 			t.Fatalf("expected %s after -i in remoteArgs: %v", disableFlag, remoteArgs)
 		}
+	}
+
+	// Larger probe mode: -analyzeduration 5000000 and -probesize 10000000 before -i (plus -threads 2 and remote -rw_timeout 30000000).
+	largerRemoteArgs := buildCaptureAtArgsWithProbe("https://cdn.example/4k.mp4", false, nil, 5.0, true)
+	liIdx := indexOf(largerRemoteArgs, "-i")
+	if liIdx < 0 || liIdx+1 >= len(largerRemoteArgs) || largerRemoteArgs[liIdx+1] != "https://cdn.example/4k.mp4" {
+		t.Fatalf("missing -i URL in largerRemoteArgs: %v", largerRemoteArgs)
+	}
+	if rw := indexOf(largerRemoteArgs, "-rw_timeout"); rw < 0 || rw > liIdx || largerRemoteArgs[rw+1] != "30000000" {
+		t.Fatalf("expected -rw_timeout 30000000 before -i in largerRemoteArgs: %v", largerRemoteArgs)
+	}
+	if th := indexOf(largerRemoteArgs, "-threads"); th < 0 || th > liIdx || largerRemoteArgs[th+1] != "2" {
+		t.Fatalf("expected -threads 2 before -i in largerRemoteArgs: %v", largerRemoteArgs)
+	}
+	if ad := indexOf(largerRemoteArgs, "-analyzeduration"); ad < 0 || ad > liIdx || largerRemoteArgs[ad+1] != "5000000" {
+		t.Fatalf("expected -analyzeduration 5000000 before -i in largerRemoteArgs: %v", largerRemoteArgs)
+	}
+	if ps := indexOf(largerRemoteArgs, "-probesize"); ps < 0 || ps > liIdx || largerRemoteArgs[ps+1] != "10000000" {
+		t.Fatalf("expected -probesize 10000000 before -i in largerRemoteArgs: %v", largerRemoteArgs)
+	}
+
+	largerLocalArgs := buildCaptureAtArgsWithProbe("clip.mp4", true, nil, 5.0, true)
+	lliIdx := indexOf(largerLocalArgs, "-i")
+	if indexOf(largerLocalArgs, "-rw_timeout") >= 0 {
+		t.Fatalf("unexpected -rw_timeout for largerLocalArgs: %v", largerLocalArgs)
+	}
+	if ad := indexOf(largerLocalArgs, "-analyzeduration"); ad < 0 || ad > lliIdx || largerLocalArgs[ad+1] != "5000000" {
+		t.Fatalf("expected -analyzeduration 5000000 before -i in largerLocalArgs: %v", largerLocalArgs)
+	}
+	if ps := indexOf(largerLocalArgs, "-probesize"); ps < 0 || ps > lliIdx || largerLocalArgs[ps+1] != "10000000" {
+		t.Fatalf("expected -probesize 10000000 before -i in largerLocalArgs: %v", largerLocalArgs)
 	}
 }
 
@@ -1078,13 +1123,18 @@ func TestFakeMediaBinHelper(t *testing.T) {
 		}
 	}
 	startNs := time.Now().UnixNano()
+	argsJSON, _ := json.Marshal(toolArgs)
+	logFile := filepath.Join(logDir, fmt.Sprintf("%020d_%d_%s.log", startNs, os.Getpid(), tool))
+	writeLog := func(end int64) {
+		_ = os.WriteFile(logFile, []byte(fmt.Sprintf("%s|%s|%d|%d\n%s\n", tool, ssVal, startNs, end, string(argsJSON))), 0o644)
+	}
+	// Persist an initial log entry before any sleep so timeout-killed runs are still recorded.
+	writeLog(startNs)
 	if sleepMs, err := strconv.Atoi(os.Getenv("KURAKEEP_FAKE_SLEEP_MS")); err == nil && sleepMs > 0 && tool == "ffmpeg" {
 		time.Sleep(time.Duration(sleepMs) * time.Millisecond)
 	}
 	endNs := time.Now().UnixNano()
-
-	logFile := filepath.Join(logDir, fmt.Sprintf("%020d_%d_%s.log", startNs, os.Getpid(), tool))
-	_ = os.WriteFile(logFile, []byte(fmt.Sprintf("%s|%s|%d|%d\n", tool, ssVal, startNs, endNs)), 0o644)
+	writeLog(endNs)
 
 	if tool == "ffprobe" {
 		_, _ = os.Stdout.WriteString(`{"streams":[{"width":1280,"height":720,"codec_name":"h264","bit_rate":"2500000","duration":"100.0"}],"format":{"duration":"100.0","bit_rate":"2500000"}}`)
@@ -1118,6 +1168,26 @@ func TestFakeMediaBinHelper(t *testing.T) {
 			img = makeStripedImage(640, 360, true)
 		default:
 			img = makeStripedImage(640, 360, false)
+		}
+	case "remote_429":
+		_, _ = os.Stderr.WriteString("[https @ 0x0] HTTP error 429 Too Many Requests: Server returned 429 Too Many Requests\n")
+		os.Exit(1)
+	case "moov_not_found":
+		_, _ = os.Stderr.WriteString("[mov,mp4,m4a,3gp,3g2,mj2 @ 0x0] moov atom not found\n")
+		os.Exit(1)
+	case "deep_timeout_shallow_ok":
+		ssNum, parseErr := strconv.ParseFloat(ssVal, 64)
+		if parseErr != nil {
+			os.Exit(1)
+		}
+		if ssNum > 30 {
+			time.Sleep(1500 * time.Millisecond)
+			os.Exit(1)
+		}
+		if ssNum <= 10 {
+			img = makeRichImage(640, 360)
+		} else {
+			os.Exit(1)
 		}
 	default:
 		img = makeRichImage(640, 360)
@@ -1162,6 +1232,7 @@ type fakeBinCall struct {
 	ss      string
 	startNs int64
 	endNs   int64
+	args    []string
 }
 
 func readFakeBinCalls(t *testing.T, logDir string) []fakeBinCall {
@@ -1179,13 +1250,21 @@ func readFakeBinCalls(t *testing.T, logDir string) []fakeBinCall {
 		if err != nil {
 			t.Fatal(err)
 		}
-		parts := strings.Split(strings.TrimSpace(string(raw)), "|")
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) == 0 {
+			continue
+		}
+		parts := strings.Split(strings.TrimSpace(lines[0]), "|")
 		if len(parts) != 4 {
 			continue
 		}
 		sNs, _ := strconv.ParseInt(parts[2], 10, 64)
 		eNs, _ := strconv.ParseInt(parts[3], 10, 64)
-		calls = append(calls, fakeBinCall{tool: parts[0], ss: parts[1], startNs: sNs, endNs: eNs})
+		var parsedArgs []string
+		if len(lines) >= 2 && strings.TrimSpace(lines[1]) != "" {
+			_ = json.Unmarshal([]byte(strings.TrimSpace(lines[1])), &parsedArgs)
+		}
+		calls = append(calls, fakeBinCall{tool: parts[0], ss: parts[1], startNs: sNs, endNs: eNs, args: parsedArgs})
 	}
 	sort.Slice(calls, func(i, j int) bool { return calls[i].startNs < calls[j].startNs })
 	return calls
@@ -1438,4 +1517,304 @@ func TestRenderCNNFOThumbFileAndDeliverNamedHelpers(t *testing.T) {
 	if !errors.As(fatalErr, &stopErr) {
 		t.Fatalf("expected *storage.StopRunError, got %v", fatalErr)
 	}
+}
+
+func TestCaptureErrorClassification_TimeoutRateLimitTransientAndLocalCorrupt(t *testing.T) {
+	baseCtx := context.Background()
+
+	// 1. Deadline exceeded on command context -> ErrCaptureTimeout (and transient, not rate-limit).
+	expiredCtx, cancel := context.WithDeadline(baseCtx, time.Now().Add(-time.Second))
+	defer cancel()
+	timeoutErr := classifyFFmpegCaptureError(baseCtx, expiredCtx, false, 180.0, errors.New("exit status 1"), []byte("read timeout"))
+	if !IsTimeoutCaptureError(timeoutErr) || !errors.Is(timeoutErr, ErrCaptureTimeout) {
+		t.Fatalf("expected timeout error for expired cmdCtx, got %v", timeoutErr)
+	}
+	if !IsTransientCaptureError(timeoutErr) || IsRateLimitCaptureError(timeoutErr) {
+		t.Fatalf("unexpected helper flags for timeout error: transient=%v rateLimit=%v", IsTransientCaptureError(timeoutErr), IsRateLimitCaptureError(timeoutErr))
+	}
+
+	// 2. signal: killed (e.g. OOM killer) -> ErrCaptureTimeout even on local file.
+	killedErr := classifyFFmpegCaptureError(baseCtx, baseCtx, true, 90.0, errors.New("signal: killed"), nil)
+	if !IsTimeoutCaptureError(killedErr) || !errors.Is(killedErr, ErrCaptureTimeout) {
+		t.Fatalf("expected timeout error for signal: killed, got %v", killedErr)
+	}
+	if IsRateLimitCaptureError(killedErr) {
+		t.Fatalf("killed error must not be classified as rate-limit: %v", killedErr)
+	}
+
+	// 3. Parent context cancellation propagates unchanged (not misclassified).
+	canceledParent, cancelParent := context.WithCancel(baseCtx)
+	cancelParent()
+	if got := classifyFFmpegCaptureError(canceledParent, baseCtx, false, 10.0, errors.New("exit status 1"), []byte("Server returned 429")); !errors.Is(got, context.Canceled) {
+		t.Fatalf("expected parent context.Canceled to propagate, got %v", got)
+	}
+
+	// 4. Remote HTTP 403 / 429 / 503 -> ErrCaptureRateLimited (not timeout, not transient).
+	for _, msg := range []string{
+		"Server returned 403 Forbidden (access denied)",
+		"HTTP error 429 Too Many Requests",
+		"Server returned 503 Service Unavailable",
+	} {
+		err := classifyFFmpegCaptureError(baseCtx, baseCtx, false, 30.0, errors.New("exit status 1"), []byte(msg))
+		if !IsRateLimitCaptureError(err) || !errors.Is(err, ErrCaptureRateLimited) {
+			t.Fatalf("stderr %q: expected rate-limit error, got %v", msg, err)
+		}
+		if IsTimeoutCaptureError(err) || IsTransientCaptureError(err) {
+			t.Fatalf("stderr %q: rate-limit error must not be timeout/transient (timeout=%v transient=%v)", msg, IsTimeoutCaptureError(err), IsTransientCaptureError(err))
+		}
+	}
+
+	// 5. Remote transient stream/network errors -> ErrCaptureTransient (and NOT rate-limit or timeout).
+	for _, msg := range []string{
+		"[mov,mp4,m4a,3gp,3g2,mj2 @ 0x0] moov atom not found",
+		"Invalid data found when processing input",
+		"Connection reset by peer",
+		"Server returned 500 Internal Server Error",
+		"Connection timed out",
+	} {
+		err := classifyFFmpegCaptureError(baseCtx, baseCtx, false, 30.0, errors.New("exit status 1"), []byte(msg))
+		if !IsTransientCaptureError(err) || !errors.Is(err, ErrCaptureTransient) {
+			t.Fatalf("stderr %q: expected transient error, got %v", msg, err)
+		}
+		if IsRateLimitCaptureError(err) || IsTimeoutCaptureError(err) {
+			t.Fatalf("stderr %q: transient error must not be rate-limit or timeout (rateLimit=%v timeout=%v)", msg, IsRateLimitCaptureError(err), IsTimeoutCaptureError(err))
+		}
+	}
+
+	// 6. Local corrupt file (moov atom not found / Invalid data found) -> plain decode error (neither timeout, rate-limit, nor transient).
+	for _, msg := range []string{
+		"[mov,mp4,m4a,3gp,3g2,mj2 @ 0x0] moov atom not found",
+		"Invalid data found when processing input",
+	} {
+		err := classifyFFmpegCaptureError(baseCtx, baseCtx, true, 30.0, errors.New("exit status 1"), []byte(msg))
+		if err == nil {
+			t.Fatalf("expected non-nil error for local stderr %q", msg)
+		}
+		if IsTimeoutCaptureError(err) || IsRateLimitCaptureError(err) || IsTransientCaptureError(err) {
+			t.Fatalf("local stderr %q must remain plain decode error, got timeout=%v rateLimit=%v transient=%v (%v)",
+				msg, IsTimeoutCaptureError(err), IsRateLimitCaptureError(err), IsTransientCaptureError(err), err)
+		}
+	}
+}
+
+func TestCaptureBestWithOptions_AntiRiskShortCircuitAndShallowFallback(t *testing.T) {
+	ffmpegShim, ffprobeShim := makeFakeMediaShims(t)
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer remoteSrv.Close()
+	remoteURL := remoteSrv.URL + "/movie.mp4"
+
+	newCap := func(timeout time.Duration) *Capturer {
+		return &Capturer{
+			FFmpegPath:     ffmpegShim,
+			FFprobePath:    ffprobeShim,
+			ProbeTimeout:   10 * time.Second,
+			CaptureTimeout: timeout,
+		}
+	}
+
+	hasFlagPair := func(args []string, flag, value string) bool {
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == flag && args[i+1] == value {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("remote_429_rate_limit_short_circuits_after_one_call", func(t *testing.T) {
+		logDir := t.TempDir()
+		t.Setenv("KURAKEEP_FAKE_BIN_DIR", logDir)
+		t.Setenv("KURAKEEP_FAKE_BIN_MODE", "remote_429")
+		t.Setenv("KURAKEEP_FAKE_SLEEP_MS", "0")
+
+		res, err := newCap(10*time.Second).CaptureBestWithOptions(context.Background(), &storage.DownloadSource{
+			URL:      remoteURL,
+			Duration: 600.0,
+		}, []int{15, 30, 50}, CaptureOptions{
+			CheckAntiFake:            false,
+			SkipProbeIfDurationKnown: true,
+		})
+		if err == nil {
+			t.Fatal("expected error on remote 429 rate-limit")
+		}
+		if !IsRateLimitCaptureError(err) {
+			t.Fatalf("expected IsRateLimitCaptureError(err)==true, got %v", err)
+		}
+		if res == nil || res.SuspectReason != "" || res.FrameCount != 0 {
+			t.Fatalf("expected empty SuspectReason and FrameCount=0 on rate-limit, got %+v", res)
+		}
+		calls := readFakeBinCalls(t, logDir)
+		if len(calls) != 1 || calls[0].tool != "ffmpeg" {
+			t.Fatalf("expected exactly 1 ffmpeg call (immediate break on 429), got %d calls: %+v", len(calls), calls)
+		}
+	})
+
+	t.Run("remote_moov_not_found_short_circuits_but_local_corrupt_marks_decode_failure", func(t *testing.T) {
+		// Remote URL: transient error breaks immediately after 1 call, SuspectReason stays "".
+		logDir := t.TempDir()
+		t.Setenv("KURAKEEP_FAKE_BIN_DIR", logDir)
+		t.Setenv("KURAKEEP_FAKE_BIN_MODE", "moov_not_found")
+		t.Setenv("KURAKEEP_FAKE_SLEEP_MS", "0")
+
+		res, err := newCap(10*time.Second).CaptureBestWithOptions(context.Background(), &storage.DownloadSource{
+			URL:      remoteURL,
+			Duration: 600.0,
+		}, []int{15, 30, 50}, CaptureOptions{
+			CheckAntiFake:            false,
+			SkipProbeIfDurationKnown: true,
+		})
+		if err == nil {
+			t.Fatal("expected error on remote moov atom not found")
+		}
+		if !IsTransientCaptureError(err) || !errors.Is(err, ErrCaptureTransient) || IsRateLimitCaptureError(err) {
+			t.Fatalf("expected transient (non-rate-limit) error, got %v", err)
+		}
+		if res == nil || res.SuspectReason != "" || res.FrameCount != 0 {
+			t.Fatalf("expected empty SuspectReason on remote transient error, got %+v", res)
+		}
+		calls := readFakeBinCalls(t, logDir)
+		if len(calls) != 1 || calls[0].tool != "ffmpeg" {
+			t.Fatalf("expected exactly 1 ffmpeg call (immediate break on remote moov error), got %d calls: %+v", len(calls), calls)
+		}
+
+		// Local file: genuine corrupt file does NOT classify as transient and still marks SuspectReason.
+		localLogDir := t.TempDir()
+		t.Setenv("KURAKEEP_FAKE_BIN_DIR", localLogDir)
+		localRes, localErr := newCap(10*time.Second).CaptureBestWithOptions(context.Background(), &storage.DownloadSource{
+			LocalPath: "corrupt.mp4",
+			Duration:  600.0,
+		}, []int{15, 30, 50}, CaptureOptions{
+			CheckAntiFake:            false,
+			SkipProbeIfDurationKnown: true,
+		})
+		if localErr == nil {
+			t.Fatal("expected error on local corrupt file")
+		}
+		if IsTransientCaptureError(localErr) || IsRateLimitCaptureError(localErr) || IsTimeoutCaptureError(localErr) {
+			t.Fatalf("local corrupt file must not be classified as transient/rate-limit/timeout: %v", localErr)
+		}
+		if localRes == nil || localRes.SuspectReason != "视频无法解码或文件损坏" {
+			t.Fatalf("expected local corrupt SuspectReason=%q, got %+v", "视频无法解码或文件损坏", localRes)
+		}
+		localCalls := readFakeBinCalls(t, localLogDir)
+		if len(localCalls) != 3 {
+			t.Fatalf("expected local corrupt file to try all 3 timestamps, got %d calls: %+v", len(localCalls), localCalls)
+		}
+	})
+
+	t.Run("deep_seek_timeout_falls_back_to_single_shallow_frame", func(t *testing.T) {
+		logDir := t.TempDir()
+		t.Setenv("KURAKEEP_FAKE_BIN_DIR", logDir)
+		t.Setenv("KURAKEEP_FAKE_BIN_MODE", "deep_timeout_shallow_ok")
+		t.Setenv("KURAKEEP_FAKE_SLEEP_MS", "0")
+
+		res, err := newCap(800*time.Millisecond).CaptureBestWithOptions(context.Background(), &storage.DownloadSource{
+			URL:      remoteURL,
+			Duration: 600.0,
+		}, []int{15, 30, 50}, CaptureOptions{
+			CheckAntiFake:            false,
+			SkipProbeIfDurationKnown: true,
+		})
+		if err != nil {
+			t.Fatalf("expected shallow fallback to succeed after deep-seek timeout, got err=%v", err)
+		}
+		if res == nil || res.Image == nil || res.FrameCount != 1 || res.SuspectReason != "" {
+			t.Fatalf("unexpected shallow fallback result: %+v", res)
+		}
+		if res.Timestamp > 10.0 || res.Timestamp <= 0 {
+			t.Fatalf("expected shallow fallback timestamp in (0, 10], got %.3f", res.Timestamp)
+		}
+		calls := readFakeBinCalls(t, logDir)
+		if len(calls) != 2 {
+			t.Fatalf("expected exactly 2 calls (1 deep timeout + 1 shallow fallback), got %d: %+v", len(calls), calls)
+		}
+		firstSS, err1 := strconv.ParseFloat(calls[0].ss, 64)
+		secondSS, err2 := strconv.ParseFloat(calls[1].ss, 64)
+		if err1 != nil || err2 != nil || firstSS <= 30 || secondSS > 10 {
+			t.Fatalf("expected call 1 ss>30 and call 2 ss<=10, got calls=%+v", calls)
+		}
+	})
+
+	t.Run("shallow_fallback_only_with_larger_probe_skips_ffprobe_and_uses_larger_probe_flags", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			dur    float64
+			wantTS float64
+		}{
+			{name: "known_long_duration", dur: 600.0, wantTS: 10.0},
+			{name: "unknown_duration", dur: 0, wantTS: 5.0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				logDir := t.TempDir()
+				t.Setenv("KURAKEEP_FAKE_BIN_DIR", logDir)
+				t.Setenv("KURAKEEP_FAKE_BIN_MODE", "early_stop_rich")
+				t.Setenv("KURAKEEP_FAKE_SLEEP_MS", "0")
+
+				res, err := newCap(10*time.Second).CaptureBestWithOptions(context.Background(), &storage.DownloadSource{
+					URL:      remoteURL,
+					Duration: tc.dur,
+				}, []int{15, 30, 50}, CaptureOptions{
+					CheckAntiFake:       false,
+					LargerProbe:         true,
+					ShallowFallbackOnly: true,
+				})
+				if err != nil {
+					t.Fatalf("CaptureBestWithOptions err = %v", err)
+				}
+				if res == nil || res.Image == nil || res.FrameCount != 1 || res.Probe != nil {
+					t.Fatalf("unexpected res: %+v", res)
+				}
+				if res.Timestamp > 10.0 || math.Abs(res.Timestamp-tc.wantTS) > 1e-6 {
+					t.Fatalf("res.Timestamp = %.3f, want %.3f (<= 10s)", res.Timestamp, tc.wantTS)
+				}
+				calls := readFakeBinCalls(t, logDir)
+				if len(calls) != 1 || calls[0].tool != "ffmpeg" {
+					t.Fatalf("expected exactly 1 ffmpeg call and 0 ffprobe calls, got %+v", calls)
+				}
+				if !hasFlagPair(calls[0].args, "-probesize", "10000000") {
+					t.Fatalf("expected -probesize 10000000 in args: %v", calls[0].args)
+				}
+				if !hasFlagPair(calls[0].args, "-analyzeduration", "5000000") {
+					t.Fatalf("expected -analyzeduration 5000000 in args: %v", calls[0].args)
+				}
+				if !hasFlagPair(calls[0].args, "-threads", "2") {
+					t.Fatalf("expected -threads 2 in args: %v", calls[0].args)
+				}
+				if !hasFlagPair(calls[0].args, "-rw_timeout", "30000000") {
+					t.Fatalf("expected -rw_timeout 30000000 in args: %v", calls[0].args)
+				}
+				ssNum, err := strconv.ParseFloat(calls[0].ss, 64)
+				if err != nil || ssNum > 10.0 || math.Abs(ssNum-tc.wantTS) > 1e-6 {
+					t.Fatalf("expected -ss %.3f (<= 10s), got %q", tc.wantTS, calls[0].ss)
+				}
+			})
+		}
+	})
+
+	t.Run("shallow_fallback_timestamp_edge_durations", func(t *testing.T) {
+		cases := []struct {
+			dur  float64
+			want float64
+		}{
+			{dur: -5.0, want: 5.0},
+			{dur: 0, want: 5.0},
+			{dur: 0.2, want: 0.1},
+			{dur: 1.0, want: 0.3},
+			{dur: 2.0, want: 0.6},
+			{dur: 10.0, want: 2.0},
+			{dur: 60.0, want: 3.0},
+			{dur: 3600.0, want: 10.0},
+		}
+		for _, tc := range cases {
+			got := shallowFallbackTimestamp(tc.dur)
+			if math.Abs(got-tc.want) > 1e-9 {
+				t.Errorf("shallowFallbackTimestamp(%.1f) = %.6f, want %.6f", tc.dur, got, tc.want)
+			}
+			if got <= 0 || got > 10.0 {
+				t.Errorf("shallowFallbackTimestamp(%.1f) = %.6f out of (0, 10] bounds", tc.dur, got)
+			}
+		}
+	})
 }
