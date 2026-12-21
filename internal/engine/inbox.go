@@ -884,14 +884,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 		runID = rec.ID
 	}
 	startTime := time.Now()
-	pacer := e.newPacerWithBackoff(runCtx, cfg, dryRun, func(ops, maxOps int, what string, sleeping bool) {
-		e.updateOpsWithDetail(ops, maxOps, what, sleeping)
-		if sleeping {
-			e.logf("DEBUG", "pacer", runID, "[%d/%d] %s (限速冷却)", ops, maxOps, what)
-		} else {
-			e.logf("DEBUG", "pacer", runID, "[%d/%d] %s", ops, maxOps, what)
-		}
-	})
+	pacer := e.newTrackedPacer(runCtx, cfg, dryRun, runID)
 
 	scraperEng, err := e.NewScraperEngine(cfg)
 	if err != nil {

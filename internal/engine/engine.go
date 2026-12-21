@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -683,21 +684,44 @@ func (e *Engine) updateOps(ops, maxOps int) {
 	e.hub.PublishStatus(e.Status())
 }
 
-func (e *Engine) updateOpsWithDetail(ops, maxOps int, what string, sleeping bool) {
+func (e *Engine) updateOpsWithDetail(ops, maxOps int, detail string) {
 	e.stateMu.Lock()
 	e.opsUsed = ops
 	if maxOps > 0 {
 		e.maxOps = maxOps
 	}
-	if trimmed := strings.TrimSpace(what); trimmed != "" {
-		if sleeping {
-			e.detail = trimmed + " (限速冷却)"
-		} else {
-			e.detail = trimmed
-		}
+	if trimmed := strings.TrimSpace(detail); trimmed != "" {
+		e.detail = trimmed
 	}
 	e.stateMu.Unlock()
 	e.hub.PublishStatus(e.Status())
+}
+
+func (e *Engine) newTrackedPacer(ctx context.Context, cfg config.AppConfig, dryRun bool, runID int64) *storage.Pacer {
+	mult := 1.0
+	if !dryRun {
+		mult = e.loadRiskBackoffMultiplier(ctx, cfg)
+	}
+	level := "INFO"
+	if dryRun {
+		level = "DEBUG"
+	}
+	backoffSuffix := ""
+	if !dryRun && mult > 1 {
+		backoffSuffix = fmt.Sprintf(" (风控退避 x%s)", strconv.FormatFloat(mult, 'f', -1, 64))
+	}
+	return e.newPacerWithBackoff(ctx, cfg, dryRun, func(ops, maxOps int, what string, _ bool) {
+		detail := strings.TrimSpace(what)
+		if detail != "" && backoffSuffix != "" {
+			detail += backoffSuffix
+		}
+		e.updateOpsWithDetail(ops, maxOps, detail)
+		if maxOps > 0 {
+			e.logf(level, "pacer", runID, "[%d/%d] %s%s", ops, maxOps, what, backoffSuffix)
+		} else {
+			e.logf(level, "pacer", runID, "[%d] %s%s", ops, what, backoffSuffix)
+		}
+	})
 }
 
 func (e *Engine) newPacer(cfg config.EngineConfig, dryRun bool, onOp func(ops, maxOps int, what string, sleeping bool)) *storage.Pacer {
@@ -769,14 +793,7 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
 	aliases := e.loadTitleAliases(ctx)
 	var liveIngested []db.HistoryItem
-	pacer := e.newPacerWithBackoff(ctx, cfg, dryRun, func(ops, maxOps int, what string, sleeping bool) {
-		e.updateOpsWithDetail(ops, maxOps, what, sleeping)
-		if sleeping {
-			e.logf("DEBUG", "pacer", rec.ID, "[%d/%d] %s (限速冷却)", ops, maxOps, what)
-		} else {
-			e.logf("DEBUG", "pacer", rec.ID, "[%d/%d] %s", ops, maxOps, what)
-		}
-	})
+	pacer := e.newTrackedPacer(ctx, cfg, dryRun, rec.ID)
 
 	scraperEng, err := e.NewScraperEngine(cfg)
 	if err != nil {
@@ -3840,14 +3857,7 @@ func (e *Engine) ApproveReviewItemVersion(ctx context.Context, id int64, dryRun 
 		runID = rec.ID
 	}
 	startTime := time.Now()
-	pacer := e.newPacerWithBackoff(runCtx, cfg, dryRun, func(ops, maxOps int, what string, sleeping bool) {
-		e.updateOpsWithDetail(ops, maxOps, what, sleeping)
-		if sleeping {
-			e.logf("DEBUG", "pacer", runID, "[%d/%d] %s (限速冷却)", ops, maxOps, what)
-		} else {
-			e.logf("DEBUG", "pacer", runID, "[%d/%d] %s", ops, maxOps, what)
-		}
-	})
+	pacer := e.newTrackedPacer(runCtx, cfg, dryRun, runID)
 	var reserved map[string]struct{}
 	if !dryRun {
 		reserved = e.resolveReservedDirs(runCtx, client, cfg)
@@ -3922,14 +3932,7 @@ func (e *Engine) ApproveReviewBatchVersions(ctx context.Context, ids []int64, dr
 		runID = rec.ID
 	}
 	startTime := time.Now()
-	pacer := e.newPacerWithBackoff(runCtx, cfg, dryRun, func(ops, maxOps int, what string, sleeping bool) {
-		e.updateOpsWithDetail(ops, maxOps, what, sleeping)
-		if sleeping {
-			e.logf("DEBUG", "pacer", runID, "[%d/%d] %s (限速冷却)", ops, maxOps, what)
-		} else {
-			e.logf("DEBUG", "pacer", runID, "[%d/%d] %s", ops, maxOps, what)
-		}
-	})
+	pacer := e.newTrackedPacer(runCtx, cfg, dryRun, runID)
 	var reserved map[string]struct{}
 	if !dryRun {
 		reserved = e.resolveReservedDirs(runCtx, client, cfg)

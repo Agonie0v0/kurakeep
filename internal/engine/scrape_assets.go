@@ -2047,13 +2047,11 @@ func (e *Engine) ApproveOrganizePlan(ctx context.Context, planID int64) (*db.His
 	if err != nil {
 		return nil, err
 	}
-	pacer := e.newPacerWithBackoff(runCtx, cfg, false, func(ops, maxOps int, what string, sleeping bool) {
-		e.updateOps(ops, maxOps)
-	})
 	var runID int64
 	if rec != nil {
 		runID = rec.ID
 	}
+	pacer := e.newTrackedPacer(runCtx, cfg, false, runID)
 
 	hist, execErr := e.executeValidatedSnapshot(runCtx, cfg, client, pacer, planRec, snap, runID, false, reserved, "工作台手动批准入库")
 	if execErr != nil {

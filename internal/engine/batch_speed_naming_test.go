@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -787,6 +788,11 @@ drained1:
 	if !slices.Contains(logModules, "workbench") || !slices.Contains(logModules, "pacer") {
 		t.Fatalf("expected both workbench and pacer SSE logs, got modules=%v", logModules)
 	}
+	for _, d := range statusDetails {
+		if strings.Contains(d, "限速冷却") {
+			t.Fatalf("unexpected misleading cooldown suffix in normal status detail: %q", d)
+		}
+	}
 	finalStatus := eng.Status()
 	if finalStatus.Running || finalStatus.Detail != "" || finalStatus.StepCurrent != 0 || finalStatus.StepTotal != 0 {
 		t.Fatalf("expected progress fields cleared after finish, got %+v", finalStatus)
@@ -831,5 +837,82 @@ drained1:
 	if !hasPrepareStart || !hasApproveStart || !hasApproveDone || !hasOrganizeDone {
 		t.Fatalf("missing expected persisted logs: prepare=%v approveStart=%v approveDone=%v organizeDone=%v",
 			hasPrepareStart, hasApproveStart, hasApproveDone, hasOrganizeDone)
+	}
+}
+
+func TestTrackedPacer_LogLevelAndRiskBackoffSuffix(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.Open(filepath.Join(t.TempDir(), "pacer_logs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	eng := New(database, nil)
+	eng.delayOverride = true
+	eng.delayMin = time.Millisecond
+	eng.delayMax = time.Millisecond
+
+	cfg := config.DefaultConfig()
+	cfg.Engine.MaxOpsPerRun = 500
+	cfg.Engine.CrossRunBackoff = true
+	cfg.Engine.BackoffMaxMultiplier = 4
+
+	// 1. Live mode with normal delay (no active risk backoff): INFO level, no misleading cooldown suffix.
+	livePacer := eng.newTrackedPacer(ctx, cfg, false, 11)
+	if err := livePacer.Act(ctx, "重命名: a.mp4 -> 01.mp4"); err != nil {
+		t.Fatalf("livePacer.Act failed: %v", err)
+	}
+	if detail := eng.Status().Detail; detail != "重命名: a.mp4 -> 01.mp4" {
+		t.Fatalf("live normal status detail = %q, want clean detail without cooldown suffix", detail)
+	}
+
+	// 2. Live mode with active cross-run risk backoff (streak=1 -> x2): INFO level with explicit backoff suffix.
+	eng.recordRiskBackoffOutcome(ctx, cfg, true)
+	backoffPacer := eng.newTrackedPacer(ctx, cfg, false, 12)
+	if err := backoffPacer.Act(ctx, "移动: 01.mp4 -> /lib/01.mp4"); err != nil {
+		t.Fatalf("backoffPacer.Act failed: %v", err)
+	}
+	if detail := eng.Status().Detail; detail != "移动: 01.mp4 -> /lib/01.mp4 (风控退避 x2)" {
+		t.Fatalf("live backoff status detail = %q, want explicit backoff suffix", detail)
+	}
+
+	// 3. Dry-run mode: DEBUG level and no backoff suffix even when backoff streak is non-zero.
+	dryPacer := eng.newTrackedPacer(ctx, cfg, true, 13)
+	if err := dryPacer.Act(ctx, "重命名: b.mp4 -> 02.mp4"); err != nil {
+		t.Fatalf("dryPacer.Act failed: %v", err)
+	}
+
+	logs, err := database.QueryLogs(ctx, 20, "", "pacer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byRun := make(map[int64]db.LogEntry, len(logs))
+	for _, l := range logs {
+		byRun[l.RunID] = l
+	}
+
+	l11, ok := byRun[11]
+	if !ok {
+		t.Fatalf("missing pacer log for run 11: %+v", logs)
+	}
+	if l11.Level != "INFO" || l11.Message != "[1/500] 重命名: a.mp4 -> 01.mp4" {
+		t.Fatalf("run 11 log = (%s, %q), want (INFO, %q)", l11.Level, l11.Message, "[1/500] 重命名: a.mp4 -> 01.mp4")
+	}
+
+	l12, ok := byRun[12]
+	if !ok {
+		t.Fatalf("missing pacer log for run 12: %+v", logs)
+	}
+	if l12.Level != "INFO" || l12.Message != "[1/500] 移动: 01.mp4 -> /lib/01.mp4 (风控退避 x2)" {
+		t.Fatalf("run 12 log = (%s, %q), want (INFO, %q)", l12.Level, l12.Message, "[1/500] 移动: 01.mp4 -> /lib/01.mp4 (风控退避 x2)")
+	}
+
+	l13, ok := byRun[13]
+	if !ok {
+		t.Fatalf("missing pacer log for run 13: %+v", logs)
+	}
+	if l13.Level != "DEBUG" || l13.Message != "[1/500] 重命名: b.mp4 -> 02.mp4" {
+		t.Fatalf("run 13 log = (%s, %q), want (DEBUG, %q)", l13.Level, l13.Message, "[1/500] 重命名: b.mp4 -> 02.mp4")
 	}
 }
