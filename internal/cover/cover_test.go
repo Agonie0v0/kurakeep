@@ -1181,11 +1181,11 @@ func TestFakeMediaBinHelper(t *testing.T) {
 			os.Exit(1)
 		}
 		if ssNum > 30 {
-			time.Sleep(1500 * time.Millisecond)
+			time.Sleep(3200 * time.Millisecond)
 			os.Exit(1)
 		}
 		if ssNum <= 10 {
-			img = makeRichImage(640, 360)
+			img = makeRichImage(320, 180)
 		} else {
 			os.Exit(1)
 		}
@@ -1710,7 +1710,7 @@ func TestCaptureBestWithOptions_AntiRiskShortCircuitAndShallowFallback(t *testin
 		t.Setenv("KURAKEEP_FAKE_BIN_MODE", "deep_timeout_shallow_ok")
 		t.Setenv("KURAKEEP_FAKE_SLEEP_MS", "0")
 
-		res, err := newCap(800*time.Millisecond).CaptureBestWithOptions(context.Background(), &storage.DownloadSource{
+		res, err := newCap(2000*time.Millisecond).CaptureBestWithOptions(context.Background(), &storage.DownloadSource{
 			URL:      remoteURL,
 			Duration: 600.0,
 		}, []int{15, 30, 50}, CaptureOptions{

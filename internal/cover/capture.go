@@ -221,6 +221,16 @@ func (c *Capturer) captureAtWithOptions(ctx context.Context, src *storage.Downlo
 	}
 	waitErr := cmd.Wait()
 	if readErr != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if errors.Is(cctx.Err(), context.DeadlineExceeded) {
+			cause := waitErr
+			if cause == nil {
+				cause = readErr
+			}
+			return nil, classifyFFmpegCaptureError(ctx, cctx, isLocal, sec, cause, stderr.Bytes())
+		}
 		return nil, readErr
 	}
 	if overflow {
