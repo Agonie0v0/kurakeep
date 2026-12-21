@@ -129,6 +129,8 @@ const ACTION_OPTIONS = [
   ['ingested', '仅入库成功'],
   ['', '全部记录（含预览）'],
   ['review', '待确认'],
+  ['deleted_manual', '已彻底删除'],
+  ['deleted_emby', 'Emby联动删除'],
   ['skipped', '已跳过'],
   ['dismissed', '已忽略'],
   ['error', '异常'],

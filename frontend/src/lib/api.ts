@@ -65,12 +65,16 @@ import type {
   LibrarySummary,
   LogEntry,
   MediaArtworkCropPayload,
+  MediaBatchPurgeRequest,
+  MediaBatchPurgeResponse,
   MediaBatchResult,
   MediaDetail,
   MediaItemMetaUpdate,
   MediaItemsQuery,
   MediaItemsResponse,
   MediaProbeResult,
+  MediaPurgeRequest,
+  MediaPurgeResponse,
   MediaReorganizeOptions,
   MediaReorganizeResult,
   MediaRescrapeOptions,
@@ -970,6 +974,11 @@ export const api = {
     }),
   deleteMediaItem: (id: number) =>
     request<{ ok: boolean }>(`/api/media/items/${id}`, { method: 'DELETE' }),
+  purgeMediaItem: (id: number, body: MediaPurgeRequest) =>
+    request<MediaPurgeResponse>(`/api/media/items/${id}/purge`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   getMediaItemNFO: (id: number) =>
     request<NFODocumentView>(`/api/media/items/${id}/nfo`),
   updateMediaItemNFO: (id: number, xml: string) =>
@@ -1091,6 +1100,11 @@ export const api = {
     request<MediaBatchResult>('/api/media/batch/probe', {
       method: 'POST',
       body: JSON.stringify({ item_ids }),
+    }),
+  batchPurgeMedia: (body: MediaBatchPurgeRequest) =>
+    request<MediaBatchPurgeResponse>('/api/media/batch/purge', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
   listScrapeJobs: (params?: { status?: string; limit?: number }) => {
     const sp = new URLSearchParams();

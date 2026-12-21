@@ -25,6 +25,7 @@ import {
   ConfirmDialog,
   InlineRow,
   Skeleton,
+  Stack,
   TableWrap,
 } from '../../components/ui';
 import {
@@ -889,10 +890,14 @@ export function ActionsTabPanel({
   const [probeResult, setProbeResult] = useState<MediaProbeResult | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [confirmPurge, setConfirmPurge] = useState(false);
+  const [purging, setPurging] = useState(false);
+  const [purgeDeleteLocalStrm, setPurgeDeleteLocalStrm] = useState(true);
+  const [purgeNotifyEmby, setPurgeNotifyEmby] = useState(true);
 
   useEffect(() => {
-    onConfirmDeleteOpenChange?.(confirmDelete);
-  }, [confirmDelete, onConfirmDeleteOpenChange]);
+    onConfirmDeleteOpenChange?.(confirmDelete || confirmPurge);
+  }, [confirmDelete, confirmPurge, onConfirmDeleteOpenChange]);
 
   useEffect(() => {
     return () => {
@@ -906,6 +911,8 @@ export function ActionsTabPanel({
     setRescrapeOut(null);
     setReorgResult(null);
     setProbeResult(null);
+    setConfirmDelete(false);
+    setConfirmPurge(false);
   }, [item.id, item.number, item.original_number]);
 
   useEffect(() => {
@@ -1020,6 +1027,44 @@ export function ActionsTabPanel({
       setDeleting(false);
     }
   };
+
+  const handleOpenPurge = () => {
+    setPurgeDeleteLocalStrm(true);
+    setPurgeNotifyEmby(true);
+    setConfirmPurge(true);
+  };
+
+  const handlePurgeItem = async () => {
+    setPurging(true);
+    try {
+      const res = await api.purgeMediaItem(item.id, {
+        confirm: true,
+        delete_local_strm: purgeDeleteLocalStrm,
+        notify_emby: purgeNotifyEmby,
+      });
+      const summary = `已彻底删除：清理云盘 ${res.cloud_deleted_files} 个文件、本地 ${res.local_deleted_files} 个文件`;
+      const warnText =
+        res.warnings && res.warnings.length > 0
+          ? res.warnings.join('；')
+          : undefined;
+      if (warnText) {
+        toast.warning(summary, warnText);
+      } else {
+        toast.success(summary);
+      }
+      setConfirmPurge(false);
+      onItemDeleted(item.id);
+    } catch (err) {
+      toast.error('彻底删除失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setPurging(false);
+    }
+  };
+
+  const videoFileCount = detail.files.filter((f) => f.kind === 'video').length;
+  const itemDisplayName = [item.number, item.translated_title || item.title]
+    .filter(Boolean)
+    .join(' · ') || `#${item.id}`;
 
   return (
     <div className="u-grid u-gap-4" data-testid="media-actions-tab">
@@ -1407,8 +1452,8 @@ export function ActionsTabPanel({
         </div>
       ) : null}
 
-      {/* 安全移除索引 */}
-      <InlineRow justify="between" className="u-pt-3">
+      {/* 安全移除索引 / 一键彻底删除 */}
+      <InlineRow justify="between" wrap gap="2" className="u-pt-3">
         <span className="t-meta mono u-break-all">
           目录：{item.target_dir || '—'}
           {item.root_id > 0 ? (
@@ -1432,15 +1477,26 @@ export function ActionsTabPanel({
             ) : null;
           })()}
         </span>
-        <Button
-          size="sm"
-          variant="danger"
-          onClick={() => setConfirmDelete(true)}
-          data-testid="media-delete-item-btn"
-        >
-          <Trash2 size={13} aria-hidden="true" />
-          移除索引
-        </Button>
+        <InlineRow gap="2" className="u-shrink-0">
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setConfirmDelete(true)}
+            data-testid="media-delete-item-btn"
+          >
+            <Trash2 size={13} aria-hidden="true" />
+            移除索引
+          </Button>
+          <Button
+            size="sm"
+            variant="danger"
+            onClick={handleOpenPurge}
+            data-testid="media-purge-item-btn"
+          >
+            <Trash2 size={13} aria-hidden="true" />
+            彻底删除
+          </Button>
+        </InlineRow>
       </InlineRow>
 
       <ConfirmDialog
@@ -1452,6 +1508,51 @@ export function ActionsTabPanel({
         busy={deleting}
         onCancel={() => setConfirmDelete(false)}
         onConfirm={() => void handleDeleteIndex()}
+      />
+
+      <ConfirmDialog
+        open={confirmPurge}
+        title="彻底删除媒体文件？"
+        tone="danger"
+        description={`即将彻底删除「${itemDisplayName}」。将同时删除网盘/源存储原文件（115/CD2 移入回收站，本地存储不可恢复）与媒体库索引。`}
+        detail={
+          <Stack gap="2" data-testid="media-purge-dialog">
+            <div className="media-trace-detail">
+              <div className="mono u-break-all">目录：{item.target_dir || '—'}</div>
+              <div className="tnum">
+                视频文件：{videoFileCount} 个 · 总体积：
+                {item.file_size ? formatBytes(item.file_size) : '—'}
+              </div>
+            </div>
+            <label className="media-check-label">
+              <input
+                type="checkbox"
+                checked={purgeDeleteLocalStrm}
+                disabled={purging}
+                data-testid="media-purge-local-strm"
+                onChange={(e) => setPurgeDeleteLocalStrm(e.target.checked)}
+              />
+              同时删除本地 STRM、封面与 NFO 文件
+            </label>
+            <label className="media-check-label">
+              <input
+                type="checkbox"
+                checked={purgeNotifyEmby}
+                disabled={purging}
+                data-testid="media-purge-notify-emby"
+                onChange={(e) => setPurgeNotifyEmby(e.target.checked)}
+              />
+              通知 Emby 刷新移除该条目
+            </label>
+          </Stack>
+        }
+        confirmLabel="确认彻底删除"
+        busyLabel="正在彻底删除…"
+        busy={purging}
+        onCancel={() => {
+          if (!purging) setConfirmPurge(false);
+        }}
+        onConfirm={() => void handlePurgeItem()}
       />
     </div>
   );

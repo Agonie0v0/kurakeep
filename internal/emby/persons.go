@@ -438,33 +438,60 @@ func (c *Client) TriggerRefreshByID(ctx context.Context, itemID string, replaceA
 	return nil
 }
 
-type embyWebhookPayload struct {
-	Event string `json:"Event"`
-	Item  *struct {
-		ID string `json:"Id"`
-	} `json:"Item"`
+// WebhookItem describes the Emby Item payload inside an inbound webhook event.
+type WebhookItem struct {
+	ID       string `json:"Id"`
+	Name     string `json:"Name"`
+	Type     string `json:"Type"`
+	Path     string `json:"Path"`
+	IsFolder bool   `json:"IsFolder"`
+}
+
+// WebhookEvent represents a parsed Emby webhook payload.
+type WebhookEvent struct {
+	Event string       `json:"Event"`
+	Title string       `json:"Title"`
+	Item  *WebhookItem `json:"Item"`
+}
+
+// ParseWebhookEvent validates payload size, unmarshals the JSON webhook event,
+// and trims whitespace from Event, Title, and Item string fields.
+func ParseWebhookEvent(payload []byte) (*WebhookEvent, error) {
+	if len(payload) == 0 {
+		return nil, errors.New("Emby Webhook 内容为空")
+	}
+	if len(payload) > maxWebhookPayloadBytes {
+		return nil, errors.New("Emby Webhook 内容超过 1MB 上限")
+	}
+	var ev WebhookEvent
+	if err := json.Unmarshal(payload, &ev); err != nil {
+		return nil, errors.New("解析 Emby Webhook 内容失败")
+	}
+	ev.Event = strings.TrimSpace(ev.Event)
+	ev.Title = strings.TrimSpace(ev.Title)
+	if ev.Item != nil {
+		ev.Item.ID = strings.TrimSpace(ev.Item.ID)
+		ev.Item.Name = strings.TrimSpace(ev.Item.Name)
+		ev.Item.Type = strings.TrimSpace(ev.Item.Type)
+		ev.Item.Path = strings.TrimSpace(ev.Item.Path)
+	}
+	return &ev, nil
 }
 
 // HandleWebhookItemAdded parses an Emby webhook ({"Event":"library.new","Item":{"Id":...}})
 // and triggers a metadata refresh for the new item. Non-"library.new" events are ignored with ("", nil).
 func (c *Client) HandleWebhookItemAdded(ctx context.Context, payload []byte) (string, error) {
-	if len(payload) == 0 {
-		return "", errors.New("Emby Webhook 内容为空")
+	ev, err := ParseWebhookEvent(payload)
+	if err != nil {
+		return "", err
 	}
-	if len(payload) > maxWebhookPayloadBytes {
-		return "", errors.New("Emby Webhook 内容超过 1MB 上限")
-	}
-	var msg embyWebhookPayload
-	if err := json.Unmarshal(payload, &msg); err != nil {
-		return "", errors.New("解析 Emby Webhook 内容失败")
-	}
-	if !strings.EqualFold(strings.TrimSpace(msg.Event), "library.new") {
+	if !strings.EqualFold(ev.Event, "library.new") {
 		return "", nil
 	}
-	if msg.Item == nil || strings.TrimSpace(msg.Item.ID) == "" {
+	if ev.Item == nil || ev.Item.ID == "" {
 		return "", errors.New("Emby Webhook 缺少条目 ID")
 	}
-	itemID := strings.TrimSpace(msg.Item.ID)
+	itemID := ev.Item.ID
 	if !validItemIDRegex.MatchString(itemID) {
 		return "", fmt.Errorf("%w: 非法的条目 ID", ErrInvalidImageParam)
 	}

@@ -32,6 +32,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/artwork"
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/emby"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/Agonie0v0/kurakeep/internal/library"
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
@@ -1677,10 +1678,28 @@ func (s *Server) handleEmbyWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var parsed struct {
-		Event string `json:"Event"`
+	ev, parseErr := emby.ParseWebhookEvent(body)
+	eventName := ""
+	if parseErr == nil && ev != nil {
+		eventName = ev.Event
 	}
-	_ = json.Unmarshal(body, &parsed)
+
+	if strings.EqualFold(eventName, "library.deleted") {
+		delItemID := ""
+		if ev.Item != nil {
+			delItemID = ev.Item.ID
+		}
+		delStatus := s.engine.HandleEmbyDeletedWebhook(r.Context(), cfg, ev)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                    true,
+			"event":                 ev.Event,
+			"item_id":               delItemID,
+			"delete_queued":         delStatus.Queued,
+			"delete_skipped_reason": delStatus.SkippedReason,
+			"circuit_open":          delStatus.CircuitOpen,
+		})
+		return
+	}
 
 	cli := s.embyClientForConfig(cfg)
 	var itemID string
@@ -1695,7 +1714,7 @@ func (s *Server) handleEmbyWebhook(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	actorsTriggered := false
 	backfillTriggered := false
-	if strings.EqualFold(strings.TrimSpace(parsed.Event), "library.new") {
+	if strings.EqualFold(eventName, "library.new") {
 		if parseQueryBool(q.Get("sync_actors")) {
 			if s.embyWebhookSyncRunning.CompareAndSwap(false, true) {
 				actorsTriggered = true
@@ -1724,7 +1743,7 @@ func (s *Server) handleEmbyWebhook(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                 true,
-		"event":              parsed.Event,
+		"event":              eventName,
 		"item_id":            itemID,
 		"actors_triggered":   actorsTriggered,
 		"backfill_triggered": backfillTriggered,

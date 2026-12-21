@@ -1330,6 +1330,8 @@ export interface PublicEmbyConfig {
   path_mappings: EmbyPathMapping[];
   refresh_delay_sec: number;
   verify_delay_min: number;
+  webhook_delete_enabled?: boolean;
+  webhook_delete_max_ops?: number;
 }
 
 export interface EmbyConfigPatch {
@@ -1339,6 +1341,8 @@ export interface EmbyConfigPatch {
   path_mappings?: EmbyPathMapping[];
   refresh_delay_sec?: number;
   verify_delay_min?: number;
+  webhook_delete_enabled?: boolean;
+  webhook_delete_max_ops?: number;
 }
 
 export interface DeadlinkConfig {
@@ -2336,6 +2340,52 @@ export interface MediaBatchResult {
   succeeded: number;
   failed: number;
   results: MediaBatchItemStatus[];
+}
+
+export interface MediaPurgeRequest {
+  confirm: boolean;
+  delete_local_strm?: boolean;
+  notify_emby?: boolean;
+}
+
+export interface MediaPurgeResponse {
+  ok: boolean;
+  item_id: number;
+  target_dir: string;
+  cloud_deleted_files: number;
+  cloud_deleted_dirs: number;
+  local_deleted_files: number;
+  local_deleted_dirs: number;
+  emby_notified: boolean;
+  warnings?: string[];
+}
+
+export interface MediaBatchPurgeRequest {
+  item_ids: number[];
+  confirm: boolean;
+  delete_local_strm?: boolean;
+  notify_emby?: boolean;
+}
+
+export interface MediaBatchPurgeItemResult {
+  item_id: number;
+  ok: boolean;
+  target_dir?: string;
+  cloud_deleted_files?: number;
+  local_deleted_files?: number;
+  emby_notified?: boolean;
+  error?: string;
+  warnings?: string[];
+}
+
+export interface MediaBatchPurgeResponse {
+  ok: boolean;
+  total: number;
+  succeeded: number;
+  failed: number;
+  cloud_deleted_files: number;
+  local_deleted_files: number;
+  items: MediaBatchPurgeItemResult[];
 }
 
 export interface ScrapeJob {

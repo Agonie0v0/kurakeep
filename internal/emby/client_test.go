@@ -617,3 +617,269 @@ func TestEmbyNoProxyAndProxyModeMetadataNipIOBlocking(t *testing.T) {
 		t.Fatalf("proxy must receive 0 hits for cloud metadata domains, got %d", proxyHits.Load())
 	}
 }
+
+func TestReverseMapEmbyPath(t *testing.T) {
+	var nilClient *Client
+	if got, ok := nilClient.ReverseMapEmbyPath("/media/strm/a.strm"); ok || got != "" {
+		t.Fatalf("nil client ReverseMapEmbyPath = (%q, %v), want (\"\", false)", got, ok)
+	}
+
+	noMapClient := NewClient(Options{})
+	if got, ok := noMapClient.ReverseMapEmbyPath("/media/strm/a.strm"); ok || got != "" {
+		t.Fatalf("no-mapping ReverseMapEmbyPath = (%q, %v), want (\"\", false)", got, ok)
+	}
+
+	c := NewClient(Options{
+		PathMappings: []PathMapping{
+			{CloudPrefix: "/115/媒体库", EmbyPrefix: "/media/strm"},
+			{CloudPrefix: "/115/国产", EmbyPrefix: "/media/strm/cn/"},
+			{CloudPrefix: "/115/WinLib", EmbyPrefix: `D:\strm\`},
+			{CloudPrefix: "/115/WinSub", EmbyPrefix: "D:/strm/sub"},
+			{CloudPrefix: "/115/DriveRoot", EmbyPrefix: `E:\`},
+			{CloudPrefix: "/115/NAS", EmbyPrefix: `\\NAS\strm\`},
+			{CloudPrefix: "D:/CloudLocal", EmbyPrefix: "/emby/local"},
+			{CloudPrefix: "//NAS/CloudShare", EmbyPrefix: "/emby/share"},
+		},
+	})
+
+	cases := []struct {
+		name      string
+		in        string
+		wantCloud string
+		wantMatch bool
+	}{
+		{
+			name:      "empty path",
+			in:        "   ",
+			wantCloud: "",
+			wantMatch: false,
+		},
+		{
+			name:      "posix longest prefix wins",
+			in:        "/media/strm/cn/foo/01.strm",
+			wantCloud: "/115/国产/foo/01.strm",
+			wantMatch: true,
+		},
+		{
+			name:      "posix shorter prefix",
+			in:        "/media/strm/jav/ABC-123/ABC-123.strm",
+			wantCloud: "/115/媒体库/jav/ABC-123/ABC-123.strm",
+			wantMatch: true,
+		},
+		{
+			name:      "posix exact prefix match",
+			in:        "/media/strm/cn",
+			wantCloud: "/115/国产",
+			wantMatch: true,
+		},
+		{
+			name:      "posix segment boundary prevents partial match",
+			in:        "/media/strm2/foo/01.strm",
+			wantCloud: "",
+			wantMatch: false,
+		},
+		{
+			name:      "windows backslash path case-insensitive",
+			in:        `d:\STRM\foo\01.strm`,
+			wantCloud: "/115/WinLib/foo/01.strm",
+			wantMatch: true,
+		},
+		{
+			name:      "windows forward-slash longest prefix wins",
+			in:        "D:/STRM/SUB/bar/02.strm",
+			wantCloud: "/115/WinSub/bar/02.strm",
+			wantMatch: true,
+		},
+		{
+			name:      "windows drive root prefix",
+			in:        `e:\Movies\01.strm`,
+			wantCloud: "/115/DriveRoot/Movies/01.strm",
+			wantMatch: true,
+		},
+		{
+			name:      "windows segment boundary prevents partial match",
+			in:        `D:\strm2\foo\01.strm`,
+			wantCloud: "",
+			wantMatch: false,
+		},
+		{
+			name:      "unc backslash path case-insensitive",
+			in:        `\\nas\STRM\foo\01.strm`,
+			wantCloud: "/115/NAS/foo/01.strm",
+			wantMatch: true,
+		},
+		{
+			name:      "unc forward-slash path",
+			in:        "//NAS/strm/foo/01.strm",
+			wantCloud: "/115/NAS/foo/01.strm",
+			wantMatch: true,
+		},
+		{
+			name:      "unc segment boundary prevents partial match",
+			in:        `\\NAS\strm2\foo\01.strm`,
+			wantCloud: "",
+			wantMatch: false,
+		},
+		{
+			name:      "preserves drive prefix when CloudPrefix uses it",
+			in:        "/emby/local/JAV/SSIS-001",
+			wantCloud: "D:/CloudLocal/JAV/SSIS-001",
+			wantMatch: true,
+		},
+		{
+			name:      "preserves UNC prefix when CloudPrefix uses it",
+			in:        "/emby/share/CN/01.strm",
+			wantCloud: "//NAS/CloudShare/CN/01.strm",
+			wantMatch: true,
+		},
+		{
+			name:      "unmatched path returns false",
+			in:        "/other/mount/video.mkv",
+			wantCloud: "",
+			wantMatch: false,
+		},
+		{
+			name:      "rejects parent traversal dot-dot segment",
+			in:        "/media/strm/cn/../../Personal/video.mp4",
+			wantCloud: "",
+			wantMatch: false,
+		},
+		{
+			name:      "rejects dot segment",
+			in:        "/media/strm/cn/./01.strm",
+			wantCloud: "",
+			wantMatch: false,
+		},
+		{
+			name:      "rejects windows backslash traversal",
+			in:        `D:\strm\sub\..\..\secret\video.mp4`,
+			wantCloud: "",
+			wantMatch: false,
+		},
+		{
+			name:      "rejects NUL byte in path",
+			in:        "/media/strm/cn/foo\x00/01.strm",
+			wantCloud: "",
+			wantMatch: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := c.ReverseMapEmbyPath(tc.in)
+			if ok != tc.wantMatch || got != tc.wantCloud {
+				t.Fatalf("ReverseMapEmbyPath(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.wantCloud, tc.wantMatch)
+			}
+		})
+	}
+}
+
+func TestRefreshDeletedPaths(t *testing.T) {
+	var (
+		reqCount atomic.Int32
+		gotToken string
+		gotBody  mediaUpdatedRequest
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqCount.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/Library/Media/Updated" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		gotToken = r.Header.Get("X-Emby-Token")
+		gotBody = mediaUpdatedRequest{}
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Errorf("decode body failed: %v", err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	c := NewClient(Options{
+		Enabled: true,
+		BaseURL: srv.URL,
+		APIKey:  "del-api-key",
+		PathMappings: []PathMapping{
+			{CloudPrefix: "/115/JAV", EmbyPrefix: "/media/jav"},
+			{CloudPrefix: "/115/Win", EmbyPrefix: `D:\Emby`},
+			{CloudPrefix: "/115/WinFwd", EmbyPrefix: "E:/Emby"},
+			{CloudPrefix: "/115/UNC", EmbyPrefix: `\\NAS\Share`},
+			{CloudPrefix: "/115/UNCFwd", EmbyPrefix: "//NAS/Share"},
+		},
+	})
+
+	// Empty paths make zero HTTP requests.
+	if err := c.RefreshDeletedPaths(context.Background(), []string{"", "  "}); err != nil {
+		t.Fatalf("RefreshDeletedPaths empty error: %v", err)
+	}
+	if reqCount.Load() != 0 {
+		t.Fatalf("expected 0 requests for empty paths, got %d", reqCount.Load())
+	}
+
+	// Sibling POSIX paths deduplicate shared parent Modified, plus Windows backslash and UNC paths.
+	err := c.RefreshDeletedPaths(context.Background(), []string{
+		"/115/JAV/ABC-123/01.strm",
+		"/115/JAV/ABC-123/02.strm",
+		"/115/JAV/ABC-123/01.strm", // duplicate
+		"/115/Win/JAV/SSIS-001",
+		"/115/UNC/CN/clip.strm",
+	})
+	if err != nil {
+		t.Fatalf("RefreshDeletedPaths error: %v", err)
+	}
+	if reqCount.Load() != 1 {
+		t.Fatalf("reqCount = %d, want 1", reqCount.Load())
+	}
+	if gotToken != "del-api-key" {
+		t.Fatalf("X-Emby-Token = %q, want del-api-key", gotToken)
+	}
+
+	want := []mediaUpdateItem{
+		{Path: "/media/jav/ABC-123/01.strm", UpdateType: "Deleted"},
+		{Path: "/media/jav/ABC-123", UpdateType: "Modified"},
+		{Path: "/media/jav/ABC-123/02.strm", UpdateType: "Deleted"},
+		{Path: `D:\Emby\JAV\SSIS-001`, UpdateType: "Deleted"},
+		{Path: `D:\Emby\JAV`, UpdateType: "Modified"},
+		{Path: `\\NAS\Share\CN\clip.strm`, UpdateType: "Deleted"},
+		{Path: `\\NAS\Share\CN`, UpdateType: "Modified"},
+	}
+	if len(gotBody.Updates) != len(want) {
+		t.Fatalf("Updates len = %d, want %d: %+v", len(gotBody.Updates), len(want), gotBody.Updates)
+	}
+	for i := range want {
+		if gotBody.Updates[i] != want[i] {
+			t.Fatalf("Updates[%d] = %+v, want %+v", i, gotBody.Updates[i], want[i])
+		}
+	}
+
+	// Root parents (POSIX "/", drive roots "D:\" & "E:/", UNC share roots "\\NAS\Share" & "//NAS/Share") must be skipped!
+	cRoot := NewClient(Options{
+		Enabled: true,
+		BaseURL: srv.URL,
+		APIKey:  "del-api-key",
+		PathMappings: []PathMapping{
+			{CloudPrefix: "/115/WinRoot", EmbyPrefix: `D:\`},
+			{CloudPrefix: "/115/WinFwdRoot", EmbyPrefix: "E:/"},
+			{CloudPrefix: "/115/UNCRoot", EmbyPrefix: `\\NAS\Share`},
+			{CloudPrefix: "/115/UNCFwdRoot", EmbyPrefix: "//NAS/Share"},
+		},
+	})
+	err = cRoot.RefreshDeletedPaths(context.Background(), []string{
+		"/toponly",
+		"/115/WinRoot/topdir",
+		"/115/WinFwdRoot/topdir",
+		"/115/UNCRoot/topdir",
+		"/115/UNCFwdRoot/topdir",
+	})
+	if err != nil {
+		t.Fatalf("RefreshDeletedPaths root parent test error: %v", err)
+	}
+	for _, u := range gotBody.Updates {
+		if u.UpdateType != "Deleted" {
+			t.Fatalf("expected root parents to be skipped (only Deleted updates), got %+v", gotBody.Updates)
+		}
+	}
+	if len(gotBody.Updates) != 5 {
+		t.Fatalf("expected 5 Deleted updates for top-level paths, got %+v", gotBody.Updates)
+	}
+}

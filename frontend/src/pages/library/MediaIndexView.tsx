@@ -10,6 +10,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Star,
+  Trash2,
   X,
 } from 'lucide-react';
 import { ArtCoverSources, MediaTile } from '../../components/HistoryDetailDrawer';
@@ -17,11 +18,14 @@ import { useToast } from '../../components/Toast';
 import {
   Badge,
   Button,
+  Callout,
   Chip,
+  ConfirmDialog,
   EmptyState,
   InlineRow,
   SearchInput,
   Skeleton,
+  Stack,
   TableWrap,
 } from '../../components/ui';
 import { ApiError, api } from '../../lib/api';
@@ -161,7 +165,10 @@ export function MediaIndexView({
 
   // 当前可见列表多选与批量操作（切筛选/分页时自动清理隐藏项）
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
-  const [batchBusy, setBatchBusy] = useState<'rescrape' | 'probe' | 'backfill' | null>(null);
+  const [batchBusy, setBatchBusy] = useState<'rescrape' | 'probe' | 'backfill' | 'purge' | null>(null);
+  const [batchPurgeOpen, setBatchPurgeOpen] = useState(false);
+  const [batchPurgeLocalStrm, setBatchPurgeLocalStrm] = useState(true);
+  const [batchPurgeNotifyEmby, setBatchPurgeNotifyEmby] = useState(true);
 
   // 详情抽屉与封面刷新
   const [activeItemId, setActiveItemId] = useState<number | null>(null);
@@ -431,6 +438,59 @@ export function MediaIndexView({
       } else {
         toast.error('启动一键补齐失败', err instanceof Error ? err.message : undefined);
       }
+    } finally {
+      setBatchBusy(null);
+    }
+  };
+
+  const handleOpenBatchPurge = () => {
+    if (visibleSelectedIds.length === 0) return;
+    if (visibleSelectedIds.length > 20) {
+      toast.warning('单次批量彻底删除上限为 20 部，请分批操作');
+      return;
+    }
+    setBatchPurgeLocalStrm(true);
+    setBatchPurgeNotifyEmby(true);
+    setBatchPurgeOpen(true);
+  };
+
+  const handleBatchPurge = async () => {
+    const ids = visibleSelectedIds;
+    if (ids.length === 0) {
+      setBatchPurgeOpen(false);
+      return;
+    }
+    if (ids.length > 20) {
+      toast.warning('单次批量彻底删除上限为 20 部，请分批操作');
+      setBatchPurgeOpen(false);
+      return;
+    }
+    setBatchBusy('purge');
+    try {
+      const res = await api.batchPurgeMedia({
+        item_ids: ids,
+        confirm: true,
+        delete_local_strm: batchPurgeLocalStrm,
+        notify_emby: batchPurgeNotifyEmby,
+      });
+      const summary = `批量彻底删除完成：成功 ${res.succeeded} / ${res.total}，清理云盘 ${res.cloud_deleted_files} 个、本地 ${res.local_deleted_files} 个文件`;
+      if (res.failed > 0) {
+        const firstErr = res.items.find((it) => !it.ok && it.error)?.error;
+        toast.warning(
+          summary,
+          `失败 ${res.failed} 项${firstErr ? `：${firstErr}` : ''}`,
+        );
+      } else {
+        toast.success(summary);
+      }
+      setBatchPurgeOpen(false);
+      setSelectedIds(new Set());
+      if (activeItemId !== null && ids.includes(activeItemId)) {
+        setActiveItemId(null);
+      }
+      reload();
+    } catch (err) {
+      toast.error('批量彻底删除失败', err instanceof Error ? err.message : undefined);
     } finally {
       setBatchBusy(null);
     }
@@ -941,6 +1001,17 @@ export function MediaIndexView({
               <Sparkles size={13} aria-hidden="true" />
               一键补齐选中项
             </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              loading={batchBusy === 'purge'}
+              disabled={batchBusy !== null}
+              onClick={handleOpenBatchPurge}
+              data-testid="media-batch-purge-btn"
+            >
+              <Trash2 size={13} aria-hidden="true" />
+              批量彻底删除
+            </Button>
           </div>
         </div>
       ) : null}
@@ -1141,6 +1212,47 @@ export function MediaIndexView({
           setActor(name);
           setPage(1);
         }}
+      />
+
+      <ConfirmDialog
+        open={batchPurgeOpen}
+        title="批量彻底删除选中作品？"
+        tone="danger"
+        description={`即将彻底删除选中的 ${visibleSelectedIds.length} 部作品，同时移除网盘/源存储原文件与媒体库索引。`}
+        detail={
+          <Stack gap="2" data-testid="media-batch-purge-dialog">
+            <Callout tone="danger">
+              115 / CloudDrive2 网盘原文件将移入回收站，本地存储原文件删除后不可恢复，请谨慎确认。
+            </Callout>
+            <label className="media-check-label">
+              <input
+                type="checkbox"
+                checked={batchPurgeLocalStrm}
+                disabled={batchBusy === 'purge'}
+                data-testid="media-batch-purge-local-strm"
+                onChange={(e) => setBatchPurgeLocalStrm(e.target.checked)}
+              />
+              同时删除本地 STRM、封面与 NFO 文件
+            </label>
+            <label className="media-check-label">
+              <input
+                type="checkbox"
+                checked={batchPurgeNotifyEmby}
+                disabled={batchBusy === 'purge'}
+                data-testid="media-batch-purge-notify-emby"
+                onChange={(e) => setBatchPurgeNotifyEmby(e.target.checked)}
+              />
+              通知 Emby 刷新移除该条目
+            </label>
+          </Stack>
+        }
+        confirmLabel="确认批量彻底删除"
+        busyLabel="正在批量彻底删除…"
+        busy={batchBusy === 'purge'}
+        onCancel={() => {
+          if (batchBusy !== 'purge') setBatchPurgeOpen(false);
+        }}
+        onConfirm={() => void handleBatchPurge()}
       />
     </div>
   );

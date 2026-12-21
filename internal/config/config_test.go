@@ -1654,3 +1654,105 @@ func TestCustomWatermarkRulesDefaultsNormalizeMatchAndPatch(t *testing.T) {
 		t.Fatalf("expected nil custom rules normalized to default LTX, got %+v", legacy.Artwork.WatermarkCustomRules)
 	}
 }
+
+func TestEmbyWebhookDeleteConfigDefaultsNormalizePublicAndPatch(t *testing.T) {
+	// 1. Defaults
+	cfg := DefaultConfig()
+	if cfg.Emby.WebhookDeleteEnabled {
+		t.Fatal("expected Emby.WebhookDeleteEnabled default false")
+	}
+	if cfg.Emby.WebhookDeleteMaxOps != 10 {
+		t.Fatalf("expected Emby.WebhookDeleteMaxOps default 10, got %d", cfg.Emby.WebhookDeleteMaxOps)
+	}
+
+	// 2. Normalize clamping: 0 -> 10, negative -> 10, 200 -> 100, valid values preserved
+	var zero AppConfig
+	zero.Normalize()
+	if zero.Emby.WebhookDeleteEnabled || zero.Emby.WebhookDeleteMaxOps != 10 {
+		t.Fatalf("unexpected zero Emby webhook delete normalize: %+v", zero.Emby)
+	}
+
+	cfg.Emby.WebhookDeleteMaxOps = -3
+	cfg.Normalize()
+	if cfg.Emby.WebhookDeleteMaxOps != 10 {
+		t.Fatalf("negative WebhookDeleteMaxOps = %d, want 10", cfg.Emby.WebhookDeleteMaxOps)
+	}
+
+	cfg.Emby.WebhookDeleteMaxOps = 200
+	cfg.Normalize()
+	if cfg.Emby.WebhookDeleteMaxOps != 100 {
+		t.Fatalf("clamped WebhookDeleteMaxOps = %d, want 100", cfg.Emby.WebhookDeleteMaxOps)
+	}
+
+	cfg.Emby.WebhookDeleteMaxOps = 25
+	cfg.Emby.WebhookDeleteEnabled = true
+	cfg.Normalize()
+	if !cfg.Emby.WebhookDeleteEnabled || cfg.Emby.WebhookDeleteMaxOps != 25 {
+		t.Fatalf("valid WebhookDelete fields altered by Normalize: %+v", cfg.Emby)
+	}
+
+	// 3. ToPublic + JSON tags
+	pub := cfg.ToPublic()
+	if !pub.Emby.WebhookDeleteEnabled || pub.Emby.WebhookDeleteMaxOps != 25 {
+		t.Fatalf("ToPublic dropped Emby webhook delete fields: %+v", pub.Emby)
+	}
+	rawPub, err := json.Marshal(pub.Emby)
+	if err != nil {
+		t.Fatalf("marshal PublicEmbyConfig: %v", err)
+	}
+	if !strings.Contains(string(rawPub), `"webhook_delete_enabled":true`) || !strings.Contains(string(rawPub), `"webhook_delete_max_ops":25`) {
+		t.Fatalf("unexpected PublicEmbyConfig JSON: %s", rawPub)
+	}
+
+	// 4. Clone / RedactedCopy / SanitizeForExport / ImportFromConfig preserve fields
+	cloned := cfg.Clone()
+	if !cloned.Emby.WebhookDeleteEnabled || cloned.Emby.WebhookDeleteMaxOps != 25 {
+		t.Fatalf("Clone dropped webhook delete fields: %+v", cloned.Emby)
+	}
+	exported := cfg.SanitizeForExport(false)
+	if !exported.Emby.WebhookDeleteEnabled || exported.Emby.WebhookDeleteMaxOps != 25 {
+		t.Fatalf("SanitizeForExport dropped webhook delete fields: %+v", exported.Emby)
+	}
+	target := DefaultConfig()
+	target.Emby.APIKey = "existing-key"
+	target.ImportFromConfig(exported)
+	if !target.Emby.WebhookDeleteEnabled || target.Emby.WebhookDeleteMaxOps != 25 || target.Emby.APIKey != "existing-key" {
+		t.Fatalf("ImportFromConfig failed to preserve webhook delete fields & APIKey: %+v", target.Emby)
+	}
+
+	// 5. applyEmbyPatch partial updates & clamping
+	patched := DefaultConfig()
+	en := true
+	patched.ApplyUpdate(AppConfigPatch{
+		Emby: &EmbyConfigPatch{WebhookDeleteEnabled: &en},
+	})
+	if !patched.Emby.WebhookDeleteEnabled || patched.Emby.WebhookDeleteMaxOps != 10 {
+		t.Fatalf("partial bool patch unexpected state: %+v", patched.Emby)
+	}
+
+	zeroOps := 0
+	patched.ApplyUpdate(AppConfigPatch{
+		Emby: &EmbyConfigPatch{WebhookDeleteMaxOps: &zeroOps},
+	})
+	if !patched.Emby.WebhookDeleteEnabled || patched.Emby.WebhookDeleteMaxOps != 10 {
+		t.Fatalf("zero max_ops patch should clamp to 10 while keeping enabled=true: %+v", patched.Emby)
+	}
+
+	overOps := 200
+	patched.ApplyUpdate(AppConfigPatch{
+		Emby: &EmbyConfigPatch{WebhookDeleteMaxOps: &overOps},
+	})
+	if patched.Emby.WebhookDeleteMaxOps != 100 {
+		t.Fatalf("over max_ops patch should clamp to 100, got %d", patched.Emby.WebhookDeleteMaxOps)
+	}
+
+	// JSON patch round-trip
+	var jsonPatch AppConfigPatch
+	if err := json.Unmarshal([]byte(`{"emby":{"webhook_delete_enabled":false,"webhook_delete_max_ops":42}}`), &jsonPatch); err != nil {
+		t.Fatalf("unmarshal emby patch: %v", err)
+	}
+	patched.ApplyUpdate(jsonPatch)
+	if patched.Emby.WebhookDeleteEnabled || patched.Emby.WebhookDeleteMaxOps != 42 {
+		t.Fatalf("JSON patch unexpected state: %+v", patched.Emby)
+	}
+}

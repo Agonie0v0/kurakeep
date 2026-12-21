@@ -283,6 +283,10 @@ export function actionLabel(action: string): string {
       return '等待文件稳定';
     case 'deleted_no_video':
       return '无合格视频';
+    case 'deleted_manual':
+      return '已彻底删除';
+    case 'deleted_emby':
+      return 'Emby联动删除';
     case 'skipped':
       return '已跳过';
     case 'dismissed':

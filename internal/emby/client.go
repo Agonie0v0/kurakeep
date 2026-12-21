@@ -331,6 +331,107 @@ func (c *Client) MapCloudPath(cloudPath string) string {
 	return joinEmbyPath(bestEmbyPrefix, suffix)
 }
 
+// hasUnsafePathSegment reports whether raw contains NUL bytes or "." / ".." path segments.
+func hasUnsafePathSegment(raw string) bool {
+	if strings.ContainsRune(raw, '\x00') {
+		return true
+	}
+	norm := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == "." || seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+// ReverseMapEmbyPath maps an Emby-visible path back to its cloud path using the longest matching EmbyPrefix.
+// Returns ("", false) if c is nil, embyPath is empty, contains traversal segments, or no mapping matches.
+func (c *Client) ReverseMapEmbyPath(embyPath string) (string, bool) {
+	if c == nil || len(c.opts.PathMappings) == 0 {
+		return "", false
+	}
+	rawTrim := strings.TrimSpace(embyPath)
+	if rawTrim == "" || hasUnsafePathSegment(rawTrim) {
+		return "", false
+	}
+	normEmby := normalizeCloudSlashPath(rawTrim)
+	if normEmby == "" || hasUnsafePathSegment(normEmby) {
+		return "", false
+	}
+
+	matchAgainstMappings := func(candidate string) (int, string, string) {
+		bestLen := -1
+		var bestCP, bestEP string
+		for _, m := range c.opts.PathMappings {
+			if hasUnsafePathSegment(m.CloudPrefix) || hasUnsafePathSegment(m.EmbyPrefix) {
+				continue
+			}
+			cp := normalizeCloudSlashPath(m.CloudPrefix)
+			ep := normalizeCloudSlashPath(m.EmbyPrefix)
+			if cp == "" || ep == "" {
+				continue
+			}
+			if !hasPathPrefix(candidate, ep) {
+				continue
+			}
+			if len(ep) > bestLen {
+				bestLen = len(ep)
+				bestCP = cp
+				bestEP = ep
+			}
+		}
+		return bestLen, bestCP, bestEP
+	}
+
+	activeEmby := normEmby
+	bestLen, bestCloudPrefix, bestEmbyPrefix := matchAgainstMappings(activeEmby)
+	if bestLen < 0 && strings.HasPrefix(normEmby, "//") && looksLikeDoubledCloudSlashes(rawTrim) {
+		singleSlash := normEmby[1:]
+		if l, cp, ep := matchAgainstMappings(singleSlash); l >= 0 {
+			activeEmby = singleSlash
+			bestLen, bestCloudPrefix, bestEmbyPrefix = l, cp, ep
+		}
+	}
+	if bestLen < 0 {
+		return "", false
+	}
+
+	suffix := extractRelativePathSuffix(activeEmby, bestEmbyPrefix)
+	if hasUnsafePathSegment(suffix) {
+		return "", false
+	}
+	out := joinCloudPath(bestCloudPrefix, suffix)
+	if out == "" || hasUnsafePathSegment(out) {
+		return "", false
+	}
+	return out, true
+}
+
+func joinCloudPath(cloudPrefix, suffix string) string {
+	cp := normalizeCloudSlashPath(cloudPrefix)
+	cleanSuffix := strings.Trim(strings.ReplaceAll(suffix, "\\", "/"), "/")
+	for strings.Contains(cleanSuffix, "//") {
+		cleanSuffix = strings.ReplaceAll(cleanSuffix, "//", "/")
+	}
+	if cp == "" {
+		if cleanSuffix == "" {
+			return ""
+		}
+		return "/" + cleanSuffix
+	}
+	if cleanSuffix == "" {
+		return cp
+	}
+	if cp == "/" {
+		return "/" + cleanSuffix
+	}
+	if strings.HasSuffix(cp, "/") {
+		return cp + cleanSuffix
+	}
+	return cp + "/" + cleanSuffix
+}
+
 func looksLikeDoubledCloudSlashes(raw string) bool {
 	s := strings.TrimRight(strings.TrimSpace(raw), `/\`)
 	if strings.HasPrefix(s, `\\`) {
@@ -668,6 +769,49 @@ func (c *Client) RefreshPaths(ctx context.Context, cloudPaths []string) error {
 			UpdateType: "Created",
 		})
 	}
+	return c.postMediaUpdates(ctx, updates)
+}
+
+// RefreshDeletedPaths maps deleted cloud paths to Emby paths and notifies Emby of both
+// the deleted entries ("Deleted") and their parent directories ("Modified"), skipping roots.
+func (c *Client) RefreshDeletedPaths(ctx context.Context, cloudPaths []string) error {
+	if err := c.checkReady(); err != nil {
+		return err
+	}
+	type updateKey struct {
+		path       string
+		updateType string
+	}
+	seen := make(map[updateKey]struct{}, len(cloudPaths)*2)
+	updates := make([]mediaUpdateItem, 0, len(cloudPaths)*2)
+	addUpdate := func(p, updateType string) {
+		if p == "" {
+			return
+		}
+		k := updateKey{path: p, updateType: updateType}
+		if _, dup := seen[k]; dup {
+			return
+		}
+		seen[k] = struct{}{}
+		updates = append(updates, mediaUpdateItem{
+			Path:       p,
+			UpdateType: updateType,
+		})
+	}
+	for _, p := range cloudPaths {
+		mapped := c.MapCloudPath(p)
+		if mapped == "" {
+			continue
+		}
+		addUpdate(mapped, "Deleted")
+		if parent := embyParentDir(mapped); parent != "" {
+			addUpdate(parent, "Modified")
+		}
+	}
+	return c.postMediaUpdates(ctx, updates)
+}
+
+func (c *Client) postMediaUpdates(ctx context.Context, updates []mediaUpdateItem) error {
 	if len(updates) == 0 {
 		return nil
 	}
@@ -698,6 +842,81 @@ func (c *Client) RefreshPaths(ctx context.Context, cloudPaths []string) error {
 		return fmt.Errorf("Emby 刷新媒体库失败 (HTTP %d)", resp.StatusCode)
 	}
 	return nil
+}
+
+func embyParentDir(p string) string {
+	s := strings.TrimSpace(p)
+	if s == "" {
+		return ""
+	}
+	// UNC backslash style: \\server\share\dir\file
+	if strings.HasPrefix(s, `\\`) {
+		trimmed := strings.TrimRight(s[2:], `\`)
+		if trimmed == "" {
+			return ""
+		}
+		parts := strings.Split(trimmed, `\`)
+		// Skip UNC share root (\\server\share) and shallower paths
+		if len(parts) <= 3 {
+			return ""
+		}
+		return `\\` + strings.Join(parts[:len(parts)-1], `\`)
+	}
+	// UNC forward-slash style: //server/share/dir/file
+	if strings.HasPrefix(s, "//") {
+		trimmed := strings.TrimRight(s[2:], "/")
+		if trimmed == "" {
+			return ""
+		}
+		parts := strings.Split(trimmed, "/")
+		if len(parts) <= 3 {
+			return ""
+		}
+		return "//" + strings.Join(parts[:len(parts)-1], "/")
+	}
+	// Windows drive letter: D:\... or D:/...
+	if hasWindowsDrivePrefix(s) {
+		drive := s[:2]
+		rest := s[2:]
+		sep := "/"
+		if strings.HasPrefix(rest, `\`) || (!strings.HasPrefix(rest, "/") && strings.Contains(rest, `\`)) {
+			sep = `\`
+		}
+		normRest := strings.Trim(strings.ReplaceAll(rest, `\`, "/"), "/")
+		if normRest == "" {
+			return ""
+		}
+		idx := strings.LastIndex(normRest, "/")
+		if idx <= 0 {
+			// Parent would be drive root (D:\ or D:/) -> skip
+			return ""
+		}
+		parentRest := normRest[:idx]
+		if sep == `\` {
+			parentRest = strings.ReplaceAll(parentRest, "/", `\`)
+		}
+		return drive + sep + parentRest
+	}
+	// Backslash-only path without drive letter
+	if strings.Contains(s, `\`) && !strings.Contains(s, "/") {
+		trimmed := strings.TrimRight(s, `\`)
+		idx := strings.LastIndex(trimmed, `\`)
+		if idx <= 0 {
+			return ""
+		}
+		return trimmed[:idx]
+	}
+	// POSIX path
+	trimmed := strings.TrimRight(s, "/")
+	if trimmed == "" {
+		return ""
+	}
+	idx := strings.LastIndex(trimmed, "/")
+	if idx <= 0 {
+		// Parent would be "/" or relative root -> skip
+		return ""
+	}
+	return trimmed[:idx]
 }
 
 type embyItem struct {

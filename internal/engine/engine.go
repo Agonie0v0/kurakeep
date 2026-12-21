@@ -257,6 +257,12 @@ type Engine struct {
 	pollerDone   chan struct{}
 	pollerKey    string
 	bgWG         sync.WaitGroup
+
+	purgeMu               sync.Mutex
+	selfDeletedPaths      map[string]time.Time
+	webhookDedup          map[string]time.Time
+	webhookDeleteTimes    []time.Time
+	webhookCircuitAlertAt time.Time
 }
 
 // New constructs an Engine backed by database and SSE hub.
@@ -282,6 +288,8 @@ func New(database *db.DB, hub *Hub, opts ...Option) *Engine {
 		schedWake:         make(chan struct{}, 1),
 		offlineWake:       make(chan struct{}, 1),
 		offlineActiveSeen: make(map[string]struct{}),
+		selfDeletedPaths:  make(map[string]time.Time),
+		webhookDedup:      make(map[string]time.Time),
 	}
 	for _, opt := range opts {
 		if opt != nil {

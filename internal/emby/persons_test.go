@@ -416,3 +416,70 @@ func TestGetItemPeople(t *testing.T) {
 		t.Fatalf("expected empty people slice for missing item, got (%+v, %v)", empty, err)
 	}
 }
+
+func TestParseWebhookEvent(t *testing.T) {
+	// 1. library.deleted file payload with whitespace trimming
+	ev, err := ParseWebhookEvent([]byte(`{
+		"Event": " library.deleted ",
+		"Title": " Deleted Movie ",
+		"Item": {
+			"Id": " 12345 ",
+			"Name": " ABC-123 ",
+			"Type": " Movie ",
+			"Path": " /media/strm/jav/ABC-123/ABC-123.strm ",
+			"IsFolder": false
+		}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseWebhookEvent file payload error: %v", err)
+	}
+	if ev.Event != "library.deleted" || ev.Title != "Deleted Movie" || ev.Item == nil {
+		t.Fatalf("unexpected parsed event: %+v", ev)
+	}
+	if ev.Item.ID != "12345" || ev.Item.Name != "ABC-123" || ev.Item.Type != "Movie" || ev.Item.Path != "/media/strm/jav/ABC-123/ABC-123.strm" || ev.Item.IsFolder {
+		t.Fatalf("unexpected parsed file item: %+v", ev.Item)
+	}
+
+	// 2. library.deleted folder payload
+	evFolder, err := ParseWebhookEvent([]byte(`{
+		"Event": "library.deleted",
+		"Item": {
+			"Id": "folder-9",
+			"Name": "ABC-123",
+			"Type": "Folder",
+			"Path": "/media/strm/jav/ABC-123",
+			"IsFolder": true
+		}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseWebhookEvent folder payload error: %v", err)
+	}
+	if evFolder.Item == nil || !evFolder.Item.IsFolder || evFolder.Item.Type != "Folder" || evFolder.Item.Path != "/media/strm/jav/ABC-123" {
+		t.Fatalf("unexpected parsed folder item: %+v", evFolder.Item)
+	}
+
+	// 3. library.new payload
+	evNew, err := ParseWebhookEvent([]byte(`{"Event":"library.new","Item":{"Id":"item-1","Name":"New"}}`))
+	if err != nil {
+		t.Fatalf("ParseWebhookEvent library.new error: %v", err)
+	}
+	if evNew.Event != "library.new" || evNew.Item == nil || evNew.Item.ID != "item-1" {
+		t.Fatalf("unexpected library.new event: %+v", evNew)
+	}
+
+	// 4. Empty payload
+	if _, err := ParseWebhookEvent(nil); err == nil || err.Error() != "Emby Webhook 内容为空" {
+		t.Fatalf("expected empty webhook error, got %v", err)
+	}
+
+	// 5. Oversized payload (> 1MB)
+	oversized := make([]byte, maxWebhookPayloadBytes+1)
+	if _, err := ParseWebhookEvent(oversized); err == nil || err.Error() != "Emby Webhook 内容超过 1MB 上限" {
+		t.Fatalf("expected oversized webhook error, got %v", err)
+	}
+
+	// 6. Invalid JSON
+	if _, err := ParseWebhookEvent([]byte(`{bad json`)); err == nil || err.Error() != "解析 Emby Webhook 内容失败" {
+		t.Fatalf("expected invalid JSON error, got %v", err)
+	}
+}

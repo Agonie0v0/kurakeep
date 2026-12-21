@@ -428,6 +428,39 @@ func (d *DB) TouchLibraryRootScanned(ctx context.Context, id int64, scannedAt in
 	return nil
 }
 
+// RefreshLibraryRootStats recomputes item_count and total_bytes for rootID from media_items.
+func (d *DB) RefreshLibraryRootStats(ctx context.Context, rootID int64) error {
+	if rootID <= 0 {
+		return nil
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	return refreshLibraryRootStats(ctx, sqlDB, rootID, time.Now().Unix())
+}
+
+func refreshLibraryRootStats(ctx context.Context, w mediaWriter, rootID, now int64) error {
+	if rootID <= 0 {
+		return nil
+	}
+	if _, err := w.ExecContext(
+		ctx,
+		`UPDATE library_roots
+		 SET (item_count, total_bytes) = (
+			SELECT COUNT(*), COALESCE(SUM(file_size), 0) FROM media_items WHERE root_id = ?
+		 ),
+		     updated_at = ?
+		 WHERE id = ?`,
+		rootID, now, rootID,
+	); err != nil {
+		return fmt.Errorf("refresh library root stats %d: %w", rootID, err)
+	}
+	return nil
+}
+
 // DeleteLibraryRoot removes a root; when deleteItems is false, associated media_items are detached (root_id = 0) instead of deleted.
 func (d *DB) DeleteLibraryRoot(ctx context.Context, id int64, deleteItems bool) error {
 	sqlDB, err := d.rlockDB()
@@ -796,6 +829,81 @@ func (d *DB) AdoptMediaItemKey(ctx context.Context, id int64, newItemKey string)
 // matching canonical keys as well as legacy root:<id>:dir:... and dir:<cat>:... keys.
 func (d *DB) FindMediaItemForDirWork(ctx context.Context, rootID int64, targetDir, workKey, number string) (*MediaItem, error) {
 	return d.FindMediaItemForScopeDirWork(ctx, rootID, "", targetDir, workKey, number)
+}
+
+// FindMediaItemsByTargetDir returns all MediaItems matching normalized targetDir, ordered by id ASC.
+func (d *DB) FindMediaItemsByTargetDir(ctx context.Context, targetDir string) ([]MediaItem, error) {
+	normDir := normalizeMigrationPath(targetDir)
+	if normDir == "" {
+		return []MediaItem{}, nil
+	}
+	lowerDir := strings.ToLower(normDir)
+	trimmedDir := strings.TrimRight(lowerDir, "/")
+	if trimmedDir == "" {
+		trimmedDir = "/"
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	rows, err := sqlDB.QueryContext(
+		ctx,
+		`SELECT`+mediaItemSelectCols+` FROM media_items m
+		WHERE (
+			(LOWER(REPLACE(TRIM(m.target_dir), '\', '/')) = '/' AND ? = '/') OR
+			LOWER(RTRIM(REPLACE(TRIM(m.target_dir), '\', '/'), '/')) = ?
+		)
+		ORDER BY m.id ASC`,
+		lowerDir, trimmedDir,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("find media items by target_dir %q: %w", targetDir, err)
+	}
+	defer rows.Close()
+
+	out := make([]MediaItem, 0)
+	for rows.Next() {
+		it, scanErr := scanMediaItemRow(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan media item by target_dir: %w", scanErr)
+		}
+		out = append(out, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate media items by target_dir: %w", err)
+	}
+	return out, nil
+}
+
+// FindMediaItemByEmbyItemID looks up a MediaItem by its emby_item_id.
+// Returns sql.ErrNoRows if embyItemID is empty or no matching row exists.
+func (d *DB) FindMediaItemByEmbyItemID(ctx context.Context, embyItemID string) (*MediaItem, error) {
+	id := strings.TrimSpace(embyItemID)
+	if id == "" {
+		return nil, sql.ErrNoRows
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	row := sqlDB.QueryRowContext(
+		ctx,
+		`SELECT`+mediaItemSelectCols+` FROM media_items m WHERE m.emby_item_id = ? ORDER BY m.id ASC LIMIT 1`,
+		id,
+	)
+	item, err := scanMediaItemRow(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, sql.ErrNoRows
+		}
+		return nil, fmt.Errorf("find media item by emby_item_id %q: %w", id, err)
+	}
+	return &item, nil
 }
 
 // FindMediaItemForScopeDirWork locates an existing MediaItem within storageScope (or unscoped legacy rows)
@@ -2032,6 +2140,94 @@ func pruneStaleMediaFiles(ctx context.Context, tx *sql.Tx, mediaItemID int64, ke
 		}
 	}
 	return nil
+}
+
+// DeleteMediaFile removes a media_files row by ID, cleans up matching subtitle assets when applicable,
+// recomputes the parent media_item's file_size, and refreshes its library_root stats if root_id > 0.
+func (d *DB) DeleteMediaFile(ctx context.Context, fileID int64) error {
+	if fileID <= 0 {
+		return sql.ErrNoRows
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		mediaItemID int64
+		kind        string
+		fileName    string
+	)
+	if err := tx.QueryRowContext(
+		ctx,
+		`SELECT media_item_id, kind, file_name FROM media_files WHERE id = ?`,
+		fileID,
+	).Scan(&mediaItemID, &kind, &fileName); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return sql.ErrNoRows
+		}
+		return fmt.Errorf("lookup media file %d: %w", fileID, err)
+	}
+
+	if strings.EqualFold(kind, "subtitle") && strings.TrimSpace(fileName) != "" {
+		if _, err := tx.ExecContext(
+			ctx,
+			`DELETE FROM media_assets WHERE media_item_id = ? AND kind = 'subtitle' AND LOWER(asset_key) = LOWER(?)`,
+			mediaItemID, strings.TrimSpace(fileName),
+		); err != nil {
+			return fmt.Errorf("delete subtitle asset for media file %d: %w", fileID, err)
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM media_files WHERE id = ?`, fileID); err != nil {
+		return fmt.Errorf("delete media file %d: %w", fileID, err)
+	}
+
+	var (
+		videoCount int
+		videoBytes int64
+		totalBytes int64
+	)
+	if err := tx.QueryRowContext(
+		ctx,
+		`SELECT
+			COALESCE(SUM(CASE WHEN kind IN ('video', 'strm') THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN kind IN ('video', 'strm') THEN size ELSE 0 END), 0),
+			COALESCE(SUM(size), 0)
+		FROM media_files WHERE media_item_id = ?`,
+		mediaItemID,
+	).Scan(&videoCount, &videoBytes, &totalBytes); err != nil {
+		return fmt.Errorf("recompute media item %d file size: %w", mediaItemID, err)
+	}
+	newSize := totalBytes
+	if videoCount > 0 {
+		newSize = videoBytes
+	}
+
+	now := time.Now().Unix()
+	if _, err := tx.ExecContext(
+		ctx,
+		`UPDATE media_items SET file_size = ?, updated_at = ? WHERE id = ?`,
+		newSize, now, mediaItemID,
+	); err != nil {
+		return fmt.Errorf("update media item %d file size: %w", mediaItemID, err)
+	}
+
+	var rootID int64
+	if err := tx.QueryRowContext(ctx, `SELECT root_id FROM media_items WHERE id = ?`, mediaItemID).Scan(&rootID); err == nil && rootID > 0 {
+		if err := refreshLibraryRootStats(ctx, tx, rootID, now); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
 }
 
 // ListMediaFiles returns all files attached to mediaItemID.

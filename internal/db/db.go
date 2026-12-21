@@ -1464,6 +1464,39 @@ func (d *DB) FindIngestedByFingerprint(ctx context.Context, fp string) ([]Histor
 	)
 }
 
+// FindHistoryByTargetDir returns non-dry-run history records matching normalized targetDir, ordered by id DESC.
+func (d *DB) FindHistoryByTargetDir(ctx context.Context, targetDir string) ([]HistoryItem, error) {
+	normDir := normalizeMigrationPath(targetDir)
+	if normDir == "" {
+		return []HistoryItem{}, nil
+	}
+	lowerDir := strings.ToLower(normDir)
+	trimmedDir := strings.TrimRight(lowerDir, "/")
+	if trimmedDir == "" {
+		trimmedDir = "/"
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	return scanHistoryRows(
+		ctx,
+		sqlDB,
+		`SELECT`+historySelectCols+`
+		FROM history
+		WHERE dry_run = 0 AND (
+			(LOWER(REPLACE(TRIM(target_dir), '\', '/')) = '/' AND ? = '/') OR
+			LOWER(RTRIM(REPLACE(TRIM(target_dir), '\', '/'), '/')) = ?
+		)
+		ORDER BY id DESC`,
+		lowerDir,
+		trimmedDir,
+	)
+}
+
 // ListHistoryForLinkCheck returns live-ingested items ordered least-recently checked first.
 func (d *DB) ListHistoryForLinkCheck(ctx context.Context, limit int) ([]HistoryItem, error) {
 	if limit <= 0 {

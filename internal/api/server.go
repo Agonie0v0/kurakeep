@@ -784,6 +784,7 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Get("/media/items/{id}", s.handleGetMediaItem)
 			priv.Patch("/media/items/{id}", s.handleUpdateMediaItem)
 			priv.Delete("/media/items/{id}", s.handleDeleteMediaItem)
+			priv.Post("/media/items/{id}/purge", s.handlePurgeMediaItem)
 			priv.Get("/media/items/{id}/nfo", s.handleGetMediaItemNFO)
 			priv.Put("/media/items/{id}/nfo", s.handleUpdateMediaItemNFO)
 			priv.Post("/media/items/{id}/rescrape", s.handleRescrapeMediaItem)
@@ -805,6 +806,7 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Get("/media/backfill/status", s.handleBackfillStatus)
 			priv.Post("/media/batch/rescrape", s.handleBatchRescrape)
 			priv.Post("/media/batch/probe", s.handleBatchProbe)
+			priv.Post("/media/batch/purge", s.handleBatchPurgeMedia)
 
 			priv.Get("/scrape/jobs", s.handleListScrapeJobs)
 			priv.Post("/scrape/jobs/{id}/retry", s.handleRetryScrapeJob)

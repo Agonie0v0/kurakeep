@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { ArrowRight, Plus, Trash2, Tv } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Check, Copy, Plus, Trash2, Tv } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Button, InlineRow } from '../../components/ui';
+import { Button, Callout, InlineRow } from '../../components/ui';
 import { api } from '../../lib/api';
 import type {
   EmbyPathMapping,
@@ -29,15 +29,23 @@ export const DEFAULT_EMBY_CONFIG: PublicEmbyConfig = {
   path_mappings: [],
   refresh_delay_sec: 30,
   verify_delay_min: 10,
+  webhook_delete_enabled: false,
+  webhook_delete_max_ops: 10,
 };
 
 function normalizeEmby(config: PublicAppConfig): PublicEmbyConfig {
+  const rawMaxOps = config.emby?.webhook_delete_max_ops;
   return {
     ...DEFAULT_EMBY_CONFIG,
     ...(config.emby ?? {}),
     path_mappings: Array.isArray(config.emby?.path_mappings)
       ? config.emby.path_mappings
       : [],
+    webhook_delete_enabled: Boolean(config.emby?.webhook_delete_enabled ?? false),
+    webhook_delete_max_ops:
+      typeof rawMaxOps === 'number' && Number.isFinite(rawMaxOps) && rawMaxOps >= 1
+        ? Math.min(100, Math.round(rawMaxOps))
+        : 10,
   };
 }
 
@@ -60,6 +68,11 @@ export interface EmbyServerSectionProps {
 }
 
 export interface EmbyMappingsSectionProps {
+  config: PublicAppConfig;
+  onChange: (next: PublicAppConfig) => void;
+}
+
+export interface EmbyWebhookSectionProps {
   config: PublicAppConfig;
   onChange: (next: PublicAppConfig) => void;
 }
@@ -312,6 +325,131 @@ export function EmbyMappingsSection({
   );
 }
 
+export function EmbyWebhookSection({
+  config,
+  onChange,
+}: EmbyWebhookSectionProps) {
+  const toast = useToast();
+  const [copied, setCopied] = useState(false);
+
+  const emby = normalizeEmby(config);
+  const updateEmby = (patch: Partial<PublicEmbyConfig>) =>
+    patchEmby(config, patch, onChange);
+
+  const webhookSecretSet = Boolean(config.openapi?.webhook_secret_set);
+  const webhookUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/api/webhooks/emby?token=<Webhook签名密钥>`;
+
+  const handleCopyWebhookUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(webhookUrl);
+      setCopied(true);
+      toast.success('已复制 Emby Webhook 回调地址');
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch (err) {
+      toast.error('复制失败', err instanceof Error ? err.message : undefined);
+    }
+  };
+
+  return (
+    <Block title="Emby 删除联动 Webhook">
+      <Field label="Emby Webhook 回调地址" htmlFor="cfg-emby-webhook-url">
+        <InlineRow gap="2" className="u-w-full">
+          <TextInput
+            id="cfg-emby-webhook-url"
+            type="text"
+            mono
+            readOnly
+            value={webhookUrl}
+            aria-label="Emby Webhook 回调地址"
+            onFocus={(e) => e.currentTarget.select()}
+          />
+          <Button
+            size="sm"
+            className="u-shrink-0"
+            onClick={() => void handleCopyWebhookUrl()}
+            data-testid="emby-webhook-copy-btn"
+          >
+            {copied ? (
+              <Check size={14} aria-hidden="true" />
+            ) : (
+              <Copy size={14} aria-hidden="true" />
+            )}
+            {copied ? '已复制' : '复制回调地址'}
+          </Button>
+        </InlineRow>
+      </Field>
+
+      {!webhookSecretSet ? (
+        <Callout
+          tone="warn"
+          icon={<AlertTriangle size={15} />}
+          title="尚未配置 Webhook 签名密钥"
+          data-testid="emby-webhook-secret-warning"
+        >
+          Emby Webhook 回调校验依赖签名密钥，请先前往「系统设置 / 开放接口」配置
+          <code className="mono">Webhook 签名密钥</code>，再将上方地址中的占位符替换为实际密钥。
+        </Callout>
+      ) : null}
+
+      <div>
+        <SwitchRow
+          title="允许 Emby 删除联动删除网盘文件"
+          desc="收到 Emby library.deleted 事件时，自动删除对应网盘原文件（115/CD2 移入回收站）并清理本地残留封面、NFO 与索引；多视频合集删单集仅删该视频。"
+          checked={Boolean(emby.webhook_delete_enabled)}
+          onChange={(v) => updateEmby({ webhook_delete_enabled: v })}
+          ariaLabel="允许 Emby 删除联动删除网盘文件"
+        />
+      </div>
+
+      {emby.webhook_delete_enabled ? (
+        <>
+          <Callout
+            tone="warn"
+            icon={<AlertTriangle size={15} />}
+            title="已开启 Emby 删除联动"
+            data-testid="emby-webhook-delete-warning"
+          >
+            在 Emby 中删除影片将同步删除源存储文件（115 / CloudDrive2 移入回收站，本地存储不可恢复）。请务必配置合理的熔断上限。
+          </Callout>
+
+          <div className="field-grid">
+            <Field
+              label="10 分钟安全熔断上限"
+              htmlFor="cfg-emby-webhook-delete-max-ops"
+              hint="10 分钟内超过此次数自动熔断停止并推送告警，防 Emby 异常扫描清空网盘。"
+            >
+              <NumberUnit
+                id="cfg-emby-webhook-delete-max-ops"
+                min={1}
+                max={100}
+                fallback={10}
+                value={emby.webhook_delete_max_ops ?? 10}
+                unit="次"
+                onChange={(v) =>
+                  updateEmby({
+                    webhook_delete_max_ops: Math.min(100, Math.max(1, Math.round(v))),
+                  })
+                }
+              />
+            </Field>
+          </div>
+        </>
+      ) : null}
+
+      <div className="t-meta">
+        <div>
+          配置步骤：在 Emby 后台「通知 → Webhooks」添加上述地址（将
+          <code className="mono">&lt;Webhook签名密钥&gt;</code>替换为实际密钥），勾选
+          <code className="mono">媒体库 → 已删除项目</code>。
+        </div>
+        <div>
+          并在 Emby 用户权限中开启「允许删除媒体」，方可触发删除回调。
+        </div>
+      </div>
+    </Block>
+  );
+}
+
 export function EmbySection({
   config,
   embyApiKeyInput,
@@ -326,6 +464,8 @@ export function EmbySection({
         onChange={onChange}
         onEmbyApiKeyChange={onEmbyApiKeyChange}
       />
+      <Divider />
+      <EmbyWebhookSection config={config} onChange={onChange} />
       <Divider />
       <EmbyMappingsSection config={config} onChange={onChange} />
     </>

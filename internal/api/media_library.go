@@ -352,6 +352,57 @@ func (s *Server) handleDeleteMediaItem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func writePurgeError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, engine.ErrPurgeConfirmRequired), errors.Is(err, engine.ErrPurgeBatchLimitExceeded):
+		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, engine.ErrPurgeItemNotFound), errors.Is(err, sql.ErrNoRows):
+		writeError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, engine.ErrPurgeStorageMismatch),
+		errors.Is(err, engine.ErrPurgeRootProtected),
+		errors.Is(err, engine.ErrMaintenanceBusy),
+		errors.Is(err, engine.ErrAlreadyRunning):
+		writeError(w, http.StatusConflict, err.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+func (s *Server) handlePurgeMediaItem(w http.ResponseWriter, r *http.Request) {
+	id, err := parsePathInt64(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var req struct {
+		Confirm         bool  `json:"confirm"`
+		DeleteLocalStrm *bool `json:"delete_local_strm"`
+		NotifyEmby      *bool `json:"notify_emby"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	deleteLocalStrm := true
+	if req.DeleteLocalStrm != nil {
+		deleteLocalStrm = *req.DeleteLocalStrm
+	}
+	notifyEmby := true
+	if req.NotifyEmby != nil {
+		notifyEmby = *req.NotifyEmby
+	}
+	res, err := s.engine.PurgeMediaItem(r.Context(), id, engine.PurgeMediaRequest{
+		Confirm:         req.Confirm,
+		DeleteLocalStrm: deleteLocalStrm,
+		NotifyEmby:      notifyEmby,
+	})
+	if err != nil {
+		writePurgeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleGetMediaItemNFO(w http.ResponseWriter, r *http.Request) {
 	id, err := parsePathInt64(r, "id")
 	if err != nil {
@@ -1205,6 +1256,45 @@ func (s *Server) handleBatchProbe(w http.ResponseWriter, r *http.Request) {
 	res, err := s.library.BatchProbe(r.Context(), req.ItemIDs)
 	if err != nil {
 		writeLibraryError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleBatchPurgeMedia(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ItemIDs         []int64 `json:"item_ids"`
+		Confirm         bool    `json:"confirm"`
+		DeleteLocalStrm *bool   `json:"delete_local_strm"`
+		NotifyEmby      *bool   `json:"notify_emby"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if len(req.ItemIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "item_ids 不能为空")
+		return
+	}
+	if !req.Confirm {
+		writeError(w, http.StatusBadRequest, engine.ErrPurgeConfirmRequired.Error())
+		return
+	}
+	deleteLocalStrm := true
+	if req.DeleteLocalStrm != nil {
+		deleteLocalStrm = *req.DeleteLocalStrm
+	}
+	notifyEmby := true
+	if req.NotifyEmby != nil {
+		notifyEmby = *req.NotifyEmby
+	}
+	res, err := s.engine.BatchPurgeMediaItems(r.Context(), req.ItemIDs, engine.PurgeMediaRequest{
+		Confirm:         req.Confirm,
+		DeleteLocalStrm: deleteLocalStrm,
+		NotifyEmby:      notifyEmby,
+	})
+	if err != nil {
+		writePurgeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

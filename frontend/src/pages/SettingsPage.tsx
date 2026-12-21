@@ -26,6 +26,7 @@ import {
   DEFAULT_EMBY_CONFIG,
   EmbyMappingsSection,
   EmbyServerSection,
+  EmbyWebhookSection,
 } from './settings/EmbySection';
 import { Block, Divider } from './settings/fields';
 import {
@@ -181,6 +182,13 @@ function editableNotifyEmbySettings(
       path_mappings: embyCfg.path_mappings,
       refresh_delay_sec: embyCfg.refresh_delay_sec,
       verify_delay_min: embyCfg.verify_delay_min,
+      webhook_delete_enabled: Boolean(embyCfg.webhook_delete_enabled ?? false),
+      webhook_delete_max_ops:
+        typeof embyCfg.webhook_delete_max_ops === 'number' &&
+        Number.isFinite(embyCfg.webhook_delete_max_ops) &&
+        embyCfg.webhook_delete_max_ops >= 1
+          ? Math.min(100, Math.round(embyCfg.webhook_delete_max_ops))
+          : 10,
     },
   };
 
@@ -590,6 +598,8 @@ export function SettingsPage({
                       setSecrets((s) => ({ ...s, embyApiKey }))
                     }
                   />
+                  <Divider />
+                  <EmbyWebhookSection config={config} onChange={setConfig} />
                   <Divider />
                   <details className="setup-fold">
                     <summary>Emby 目录对应关系</summary>

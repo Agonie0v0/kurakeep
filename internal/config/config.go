@@ -246,12 +246,14 @@ type PathMapping struct {
 
 // EmbyConfig configures Emby server refresh and visibility verification.
 type EmbyConfig struct {
-	Enabled         bool          `json:"enabled"`
-	BaseURL         string        `json:"base_url"`
-	APIKey          string        `json:"api_key"`
-	PathMappings    []PathMapping `json:"path_mappings"`
-	RefreshDelaySec int           `json:"refresh_delay_sec"`
-	VerifyDelayMin  int           `json:"verify_delay_min"`
+	Enabled              bool          `json:"enabled"`
+	BaseURL              string        `json:"base_url"`
+	APIKey               string        `json:"api_key"`
+	PathMappings         []PathMapping `json:"path_mappings"`
+	RefreshDelaySec      int           `json:"refresh_delay_sec"`
+	VerifyDelayMin       int           `json:"verify_delay_min"`
+	WebhookDeleteEnabled bool          `json:"webhook_delete_enabled"`
+	WebhookDeleteMaxOps  int           `json:"webhook_delete_max_ops"`
 }
 
 // DeadLinkConfig configures periodic library dead-link verification.
@@ -342,13 +344,15 @@ type PublicNotifyConfig struct {
 
 // PublicEmbyConfig is the API-safe view of EmbyConfig with APIKey masked.
 type PublicEmbyConfig struct {
-	Enabled         bool          `json:"enabled"`
-	BaseURL         string        `json:"base_url"`
-	APIKeySet       bool          `json:"api_key_set"`
-	APIKeyMasked    string        `json:"api_key_masked"`
-	PathMappings    []PathMapping `json:"path_mappings"`
-	RefreshDelaySec int           `json:"refresh_delay_sec"`
-	VerifyDelayMin  int           `json:"verify_delay_min"`
+	Enabled              bool          `json:"enabled"`
+	BaseURL              string        `json:"base_url"`
+	APIKeySet            bool          `json:"api_key_set"`
+	APIKeyMasked         string        `json:"api_key_masked"`
+	PathMappings         []PathMapping `json:"path_mappings"`
+	RefreshDelaySec      int           `json:"refresh_delay_sec"`
+	VerifyDelayMin       int           `json:"verify_delay_min"`
+	WebhookDeleteEnabled bool          `json:"webhook_delete_enabled"`
+	WebhookDeleteMaxOps  int           `json:"webhook_delete_max_ops"`
 }
 
 // AppConfigPatch represents a partial update payload for AppConfig.
@@ -492,12 +496,14 @@ type NotifyConfigPatch struct {
 
 // EmbyConfigPatch represents a partial update payload for EmbyConfig.
 type EmbyConfigPatch struct {
-	Enabled         *bool          `json:"enabled"`
-	BaseURL         *string        `json:"base_url"`
-	APIKey          *string        `json:"api_key"`
-	PathMappings    *[]PathMapping `json:"path_mappings"`
-	RefreshDelaySec *int           `json:"refresh_delay_sec"`
-	VerifyDelayMin  *int           `json:"verify_delay_min"`
+	Enabled              *bool          `json:"enabled"`
+	BaseURL              *string        `json:"base_url"`
+	APIKey               *string        `json:"api_key"`
+	PathMappings         *[]PathMapping `json:"path_mappings"`
+	RefreshDelaySec      *int           `json:"refresh_delay_sec"`
+	VerifyDelayMin       *int           `json:"verify_delay_min"`
+	WebhookDeleteEnabled *bool          `json:"webhook_delete_enabled"`
+	WebhookDeleteMaxOps  *int           `json:"webhook_delete_max_ops"`
 }
 
 // DeadLinkConfigPatch represents a partial update payload for DeadLinkConfig.
@@ -695,10 +701,12 @@ func DefaultConfig() AppConfig {
 			BarkURL:                "https://api.day.app",
 		},
 		Emby: EmbyConfig{
-			Enabled:         false,
-			PathMappings:    []PathMapping{},
-			RefreshDelaySec: 30,
-			VerifyDelayMin:  5,
+			Enabled:              false,
+			PathMappings:         []PathMapping{},
+			RefreshDelaySec:      30,
+			VerifyDelayMin:       5,
+			WebhookDeleteEnabled: false,
+			WebhookDeleteMaxOps:  10,
 		},
 		DeadLink: DeadLinkConfig{
 			Enabled:      false,
@@ -1076,6 +1084,11 @@ func (c *AppConfig) normalize(runLegacyMigration bool) {
 	} else if c.Emby.VerifyDelayMin > 120 {
 		c.Emby.VerifyDelayMin = 120
 	}
+	if c.Emby.WebhookDeleteMaxOps <= 0 {
+		c.Emby.WebhookDeleteMaxOps = 10
+	} else if c.Emby.WebhookDeleteMaxOps > 100 {
+		c.Emby.WebhookDeleteMaxOps = 100
+	}
 
 	if c.DeadLink.IntervalDays <= 0 {
 		c.DeadLink.IntervalDays = 7
@@ -1272,13 +1285,15 @@ func (c AppConfig) ToPublic() PublicAppConfig {
 			WebhookSecretMasked:    MaskSecret(cloned.Notify.WebhookSecret),
 		},
 		Emby: PublicEmbyConfig{
-			Enabled:         cloned.Emby.Enabled,
-			BaseURL:         cloned.Emby.BaseURL,
-			APIKeySet:       strings.TrimSpace(cloned.Emby.APIKey) != "",
-			APIKeyMasked:    MaskSecret(cloned.Emby.APIKey),
-			PathMappings:    cloned.Emby.PathMappings,
-			RefreshDelaySec: cloned.Emby.RefreshDelaySec,
-			VerifyDelayMin:  cloned.Emby.VerifyDelayMin,
+			Enabled:              cloned.Emby.Enabled,
+			BaseURL:              cloned.Emby.BaseURL,
+			APIKeySet:            strings.TrimSpace(cloned.Emby.APIKey) != "",
+			APIKeyMasked:         MaskSecret(cloned.Emby.APIKey),
+			PathMappings:         cloned.Emby.PathMappings,
+			RefreshDelaySec:      cloned.Emby.RefreshDelaySec,
+			VerifyDelayMin:       cloned.Emby.VerifyDelayMin,
+			WebhookDeleteEnabled: cloned.Emby.WebhookDeleteEnabled,
+			WebhookDeleteMaxOps:  cloned.Emby.WebhookDeleteMaxOps,
 		},
 		DeadLink: cloned.DeadLink,
 		Strm:     cloned.Strm.toPublic(),
@@ -1664,6 +1679,12 @@ func (c *AppConfig) applyEmbyPatch(p EmbyConfigPatch) {
 	}
 	if p.VerifyDelayMin != nil {
 		c.Emby.VerifyDelayMin = *p.VerifyDelayMin
+	}
+	if p.WebhookDeleteEnabled != nil {
+		c.Emby.WebhookDeleteEnabled = *p.WebhookDeleteEnabled
+	}
+	if p.WebhookDeleteMaxOps != nil {
+		c.Emby.WebhookDeleteMaxOps = *p.WebhookDeleteMaxOps
 	}
 }
 
