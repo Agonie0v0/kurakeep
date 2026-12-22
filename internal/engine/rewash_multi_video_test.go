@@ -171,7 +171,8 @@ func TestRewashMultiVideoAndNestedSubdirs(t *testing.T) {
 			}
 
 			// Seed local STRM, poster, NFO (including old noisy <title>), subtitle, and a locked NFO for safety check.
-			localRootDir := filepath.Join(strmRoot, "onlyfans", "Nana taipei")
+			// With StrmLayoutPreserveCategory and LibraryDir="/lib/OnlyFans", strm.ResolveLocalDir maps to "OnlyFans/Nana taipei".
+			localRootDir := filepath.Join(strmRoot, "OnlyFans", "Nana taipei")
 			localSubDir := filepath.Join(localRootDir, "睡衣特辑")
 			if err := os.MkdirAll(localSubDir, 0o755); err != nil {
 				t.Fatal(err)
