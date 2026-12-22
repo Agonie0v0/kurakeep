@@ -6,6 +6,7 @@ import {
   RefreshCw,
   RotateCcw,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import {
@@ -120,6 +121,7 @@ export function BackfillView({
   const [loadingJobs, setLoadingJobs] = useState(true);
   const [jobStatusFilter, setJobStatusFilter] = useState<string>('');
   const [retryingJobId, setRetryingJobId] = useState<number | null>(null);
+  const [clearingJobs, setClearingJobs] = useState(false);
   const [expandedJobId, setExpandedJobId] = useState<number | null>(null);
 
   useEffect(() => {
@@ -273,6 +275,24 @@ export function BackfillView({
       toast.error(`重试作业 #${jobId} 失败`, err instanceof Error ? err.message : undefined);
     } finally {
       setRetryingJobId(null);
+    }
+  };
+
+  const handleClearJobs = async () => {
+    setClearingJobs(true);
+    try {
+      const res = await api.clearScrapeJobs(jobStatusFilter || undefined);
+      if (res.deleted > 0) {
+        toast.success(`已清理 ${res.deleted} 条作业记录`);
+      } else {
+        toast.info('当前筛选下无可清理的非运行作业');
+      }
+      setExpandedJobId(null);
+      await loadJobs();
+    } catch (err) {
+      toast.error('清理作业记录失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setClearingJobs(false);
     }
   };
 
@@ -476,18 +496,31 @@ export function BackfillView({
       <div className="panel-body">
         <InlineRow justify="between" wrap gap="2">
           <strong className="t-section">刮削与补齐作业队列 (scrape_jobs)</strong>
-          <select
-            className="input emby-filter-select"
-            aria-label="按作业状态筛选"
-            value={jobStatusFilter}
-            onChange={(e) => setJobStatusFilter(e.target.value)}
-          >
-            {JOB_STATUS_OPTIONS.map(([val, lbl]) => (
-              <option key={val || 'all'} value={val}>
-                {lbl}
-              </option>
-            ))}
-          </select>
+          <InlineRow gap="2" wrap>
+            <select
+              className="input emby-filter-select"
+              aria-label="按作业状态筛选"
+              value={jobStatusFilter}
+              onChange={(e) => setJobStatusFilter(e.target.value)}
+            >
+              {JOB_STATUS_OPTIONS.map(([val, lbl]) => (
+                <option key={val || 'all'} value={val}>
+                  {lbl}
+                </option>
+              ))}
+            </select>
+            <Button
+              size="sm"
+              variant="ghost"
+              loading={clearingJobs}
+              disabled={jobs.filter((j) => j.status !== 'running').length === 0}
+              onClick={() => void handleClearJobs()}
+              data-testid="media-clear-scrape-jobs-btn"
+            >
+              <Trash2 size={13} aria-hidden="true" />
+              清理历史记录
+            </Button>
+          </InlineRow>
         </InlineRow>
 
         {loadingJobs ? (
@@ -505,7 +538,7 @@ export function BackfillView({
               <thead>
                 <tr>
                   <th>ID</th>
-                  <th>番号 / 键</th>
+                  <th>作品 / 番号</th>
                   <th>状态</th>
                   <th>当前 / 失败步骤</th>
                   <th>重试次数</th>
@@ -522,14 +555,21 @@ export function BackfillView({
                     j.status === 'needs_review';
                   const parsed = parseJobSteps(j.result_json);
                   const isExpanded = expandedJobId === j.id;
+                  const primaryLabel =
+                    j.number && j.item_title
+                      ? `${j.number} · ${j.item_title}`
+                      : j.number || j.item_title || '—';
+                  const secondaryLabel = j.target_dir || j.source_key;
                   return (
                     <Fragment key={j.id}>
                       <tr>
                         <td className="mono tnum">#{j.id}</td>
                         <td>
-                          <div className="mono t-item">{j.number || '—'}</div>
-                          <div className="t-meta mono trunc" style={{ maxWidth: '12rem' }} title={j.source_key}>
-                            {j.source_key}
+                          <div className="t-item trunc" style={{ maxWidth: '16rem' }} title={primaryLabel}>
+                            {primaryLabel}
+                          </div>
+                          <div className="t-meta mono trunc" style={{ maxWidth: '16rem' }} title={secondaryLabel}>
+                            {secondaryLabel}
                           </div>
                         </td>
                         <td>{jobStatusBadge(j.status)}</td>
@@ -598,10 +638,12 @@ export function BackfillView({
                                         ? 'ok'
                                         : stepStatus === 'failed'
                                           ? 'danger'
-                                          : 'neutral'
+                                          : stepStatus === 'skipped'
+                                            ? 'warn'
+                                            : 'neutral'
                                     }
                                   >
-                                    {stepName}: {stepStatus}
+                                    {stepName}: {stepStatus === 'skipped' ? '跳过' : stepStatus}
                                   </Badge>
                                 ))}
                               </InlineRow>

@@ -2462,6 +2462,8 @@ export interface ScrapeJob {
   media_item_id: number;
   source_key: string;
   number: string;
+  item_title?: string;
+  target_dir?: string;
   category_id: string;
   status: 'pending' | 'running' | 'done' | 'partial_assets' | 'failed' | 'needs_review' | string;
   step: string;

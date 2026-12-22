@@ -821,6 +821,7 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/media/batch/purge/start", s.handleBatchPurgeMediaStart)
 
 			priv.Get("/scrape/jobs", s.handleListScrapeJobs)
+			priv.Delete("/scrape/jobs", s.handleClearScrapeJobs)
 			priv.Post("/scrape/jobs/{id}/retry", s.handleRetryScrapeJob)
 			priv.Get("/organize/plans", s.handleListOrganizePlans)
 			priv.Post("/organize/plans/{id}/approve", s.handleApproveOrganizePlan)

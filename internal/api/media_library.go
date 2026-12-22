@@ -1655,6 +1655,19 @@ func (s *Server) handleListScrapeJobs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": jobs})
 }
 
+func (s *Server) handleClearScrapeJobs(w http.ResponseWriter, r *http.Request) {
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	deleted, err := s.db.ClearScrapeJobs(r.Context(), status)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"deleted": deleted,
+	})
+}
+
 func (s *Server) handleRetryScrapeJob(w http.ResponseWriter, r *http.Request) {
 	id, err := parsePathInt64(r, "id")
 	if err != nil {

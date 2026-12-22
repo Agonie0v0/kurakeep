@@ -1172,6 +1172,11 @@ export const api = {
     const qs = sp.toString();
     return request<{ items: ScrapeJob[] }>(qs ? `/api/scrape/jobs?${qs}` : '/api/scrape/jobs');
   },
+  clearScrapeJobs: (status?: string) => {
+    const clean = (status || '').trim();
+    const qs = clean ? `?status=${encodeURIComponent(clean)}` : '';
+    return request<{ ok: boolean; deleted: number }>(`/api/scrape/jobs${qs}`, { method: 'DELETE' });
+  },
   retryScrapeJob: (id: number) =>
     request<ScrapeJob>(`/api/scrape/jobs/${id}/retry`, { method: 'POST' }),
   listOrganizePlans: (params?: { run_id?: number; source_key?: string; limit?: number }) => {

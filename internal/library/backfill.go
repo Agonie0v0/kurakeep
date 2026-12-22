@@ -1,10 +1,13 @@
 package library
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"slices"
 	"strings"
 
@@ -267,8 +270,12 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 
 	var traces []metadata.ProviderTrace
 	didScrape := false
-	if state.Steps["scrape"] != "done" {
-		if needsMetadataScrape(ic.item, state) {
+	canScrape := shouldScrapeMetadataForItem(ic.cfg, ic.item)
+	if state.Steps["scrape"] != "done" && state.Steps["scrape"] != "skipped" {
+		if !canScrape {
+			state.Steps["scrape"] = "skipped"
+			delete(state.Errors, "scrape")
+		} else if needsMetadataScrape(ic.item, state) {
 			eng, eerr := s.opts.ScraperFactory(ic.cfg)
 			if eerr != nil {
 				state.Steps["scrape"] = "failed"
@@ -309,9 +316,12 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 					s.syncActorsFromItem(ctx, ic.item.ID, ic.item.Actors)
 				}
 			}
+			state.Steps["scrape"] = "done"
+			delete(state.Errors, "scrape")
+		} else {
+			state.Steps["scrape"] = "done"
+			delete(state.Errors, "scrape")
 		}
-		state.Steps["scrape"] = "done"
-		delete(state.Errors, "scrape")
 	}
 
 	mv := state.Movie
@@ -334,7 +344,28 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 			return
 		}
 		imgFetched = true
-		posterImg, fanartImg, posterURL, fanartURL, _ = s.fetchRemoteArtworkImages(ctx, ic.cfg, mv, art.PreferHDPoster)
+		if canScrape || strings.TrimSpace(mv.PosterURL) != "" || strings.TrimSpace(mv.CoverURL) != "" || strings.TrimSpace(mv.ThumbURL) != "" {
+			posterImg, fanartImg, posterURL, fanartURL, _ = s.fetchRemoteArtworkImages(ctx, ic.cfg, mv, art.PreferHDPoster)
+		}
+		// Fallback to existing local/cached poster or fanart so clean-pipeline items (or items
+		// that already have poster/fanart on disk) can derive missing thumb/poster/fanart offline.
+		if posterImg == nil {
+			if b, _, gerr := s.GetArtworkBytes(ctx, ic.item.ID, "poster"); gerr == nil && len(b) > 0 {
+				if decoded, _, derr := image.Decode(bytes.NewReader(b)); derr == nil {
+					posterImg = decoded
+				}
+			}
+		}
+		if fanartImg == nil {
+			for _, fallbackKind := range []string{"fanart", "thumb"} {
+				if b, _, gerr := s.GetArtworkBytes(ctx, ic.item.ID, fallbackKind); gerr == nil && len(b) > 0 {
+					if decoded, _, derr := image.Decode(bytes.NewReader(b)); derr == nil {
+						fanartImg = decoded
+						break
+					}
+				}
+			}
+		}
 	}
 
 	// Execute non-NFO asset steps first so newly backfilled poster/thumb/fanart/trailer
@@ -353,7 +384,7 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 	}
 
 	for _, kind := range orderedKinds {
-		if state.Steps[kind] == "done" {
+		if state.Steps[kind] == "done" || state.Steps[kind] == "skipped" {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -361,12 +392,21 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 			state.Errors[kind] = ctx.Err().Error()
 			break
 		}
+		if !canScrape && (kind == "extrafanart" || kind == "trailer" || kind == "subtitle") {
+			state.Steps[kind] = "skipped"
+			delete(state.Errors, kind)
+			continue
+		}
 		var stepErr error
 		switch kind {
 		case "poster":
 			ensureImages()
 			if posterImg == nil && fanartImg == nil {
-				stepErr = fmt.Errorf("no poster image URL or download failed")
+				if !canScrape {
+					stepErr = fmt.Errorf("非刮削分类且本地尚无可用封面图，请先抽帧或上传封面")
+				} else {
+					stepErr = fmt.Errorf("no poster image URL or download failed")
+				}
 			} else {
 				rendered, rerr := artwork.RenderArtwork(posterImg, fanartImg, opts)
 				if rerr != nil {
@@ -386,7 +426,11 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 		case "thumb":
 			ensureImages()
 			if posterImg == nil && fanartImg == nil {
-				stepErr = fmt.Errorf("no thumb image URL or download failed")
+				if !canScrape {
+					stepErr = fmt.Errorf("非刮削分类且本地尚无可用封面图，请先抽帧或上传封面")
+				} else {
+					stepErr = fmt.Errorf("no thumb image URL or download failed")
+				}
 			} else {
 				rendered, rerr := artwork.RenderArtwork(posterImg, fanartImg, opts)
 				if rerr != nil {
@@ -405,7 +449,11 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 		case "fanart":
 			ensureImages()
 			if posterImg == nil && fanartImg == nil {
-				stepErr = fmt.Errorf("no fanart image URL or download failed")
+				if !canScrape {
+					stepErr = fmt.Errorf("非刮削分类且本地尚无可用封面图，请先抽帧或上传封面")
+				} else {
+					stepErr = fmt.Errorf("no fanart image URL or download failed")
+				}
 			} else {
 				rendered, rerr := artwork.RenderArtwork(posterImg, fanartImg, opts)
 				if rerr != nil {
@@ -554,7 +602,7 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 	var failedSteps, errMsgs []string
 	doneCount := 0
 	for _, k := range state.Kinds {
-		if state.Steps[k] == "done" {
+		if state.Steps[k] == "done" || state.Steps[k] == "skipped" {
 			doneCount++
 		} else {
 			failedSteps = append(failedSteps, k)
@@ -586,6 +634,27 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 func (s *Service) persistJobState(ctx context.Context, jobID int64, status, step, failedStep, errMsg, tracesJSON string, state *jobStepState) {
 	resRaw, _ := json.Marshal(state)
 	_ = s.db.UpdateScrapeJobProgress(ctx, jobID, status, step, failedStep, errMsg, tracesJSON, string(resRaw))
+}
+
+// shouldScrapeMetadataForItem reports whether an item belongs to a scrape pipeline or
+// carries an explicit catalog number eligible for online metadata scraping.
+func shouldScrapeMetadataForItem(cfg config.AppConfig, it *db.MediaItem) bool {
+	if it == nil {
+		return false
+	}
+	hasNumber := strings.TrimSpace(it.Number) != "" || strings.TrimSpace(it.OriginalNumber) != ""
+	if cat, ok := cfg.CategoryByID(it.CategoryID); ok {
+		switch strings.ToLower(strings.TrimSpace(cat.Pipeline)) {
+		case config.PipelineScrape:
+			return true
+		case config.PipelineClean:
+			return hasNumber
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(it.CategoryID), "jav") {
+		return true
+	}
+	return hasNumber
 }
 
 func needsMetadataScrape(it *db.MediaItem, state *jobStepState) bool {

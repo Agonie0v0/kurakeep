@@ -29,6 +29,8 @@ type ScrapeJob struct {
 	MediaItemID int64  `json:"media_item_id"`
 	SourceKey   string `json:"source_key"`
 	Number      string `json:"number"`
+	ItemTitle   string `json:"item_title,omitempty"`
+	TargetDir   string `json:"target_dir,omitempty"`
 	CategoryID  string `json:"category_id"`
 	Status      string `json:"status"` // pending | running | done | partial_assets | failed | needs_review
 	Step        string `json:"step"`
@@ -250,10 +252,13 @@ func (d *DB) GetScrapeJob(ctx context.Context, id int64) (*ScrapeJob, error) {
 
 	row := sqlDB.QueryRowContext(
 		ctx,
-		`SELECT id, job_key, media_item_id, source_key, number, category_id,
-			status, step, failed_step, attempts, max_attempts, error_msg,
-			traces_json, result_json, created_at, updated_at, finished_at
-		FROM scrape_jobs WHERE id = ?`,
+		`SELECT sj.id, sj.job_key, sj.media_item_id, sj.source_key, sj.number,
+			COALESCE(mi.title, ''), COALESCE(mi.target_dir, ''),
+			sj.category_id, sj.status, sj.step, sj.failed_step, sj.attempts, sj.max_attempts,
+			sj.error_msg, sj.traces_json, sj.result_json, sj.created_at, sj.updated_at, sj.finished_at
+		FROM scrape_jobs sj
+		LEFT JOIN media_items mi ON mi.id = sj.media_item_id
+		WHERE sj.id = ?`,
 		id,
 	)
 	j, err := scanScrapeJobRow(row)
@@ -341,16 +346,22 @@ func (d *DB) ListScrapeJobs(ctx context.Context, status string, limit int) ([]Sc
 	)
 	st := strings.ToLower(strings.TrimSpace(status))
 	if st == "" || st == "all" {
-		q = `SELECT id, job_key, media_item_id, source_key, number, category_id,
-			status, step, failed_step, attempts, max_attempts, error_msg,
-			traces_json, result_json, created_at, updated_at, finished_at
-		FROM scrape_jobs ORDER BY updated_at DESC, id DESC LIMIT ?`
+		q = `SELECT sj.id, sj.job_key, sj.media_item_id, sj.source_key, sj.number,
+			COALESCE(mi.title, ''), COALESCE(mi.target_dir, ''),
+			sj.category_id, sj.status, sj.step, sj.failed_step, sj.attempts, sj.max_attempts,
+			sj.error_msg, sj.traces_json, sj.result_json, sj.created_at, sj.updated_at, sj.finished_at
+		FROM scrape_jobs sj
+		LEFT JOIN media_items mi ON mi.id = sj.media_item_id
+		ORDER BY sj.updated_at DESC, sj.id DESC LIMIT ?`
 		args = []any{limit}
 	} else {
-		q = `SELECT id, job_key, media_item_id, source_key, number, category_id,
-			status, step, failed_step, attempts, max_attempts, error_msg,
-			traces_json, result_json, created_at, updated_at, finished_at
-		FROM scrape_jobs WHERE status = ? ORDER BY updated_at DESC, id DESC LIMIT ?`
+		q = `SELECT sj.id, sj.job_key, sj.media_item_id, sj.source_key, sj.number,
+			COALESCE(mi.title, ''), COALESCE(mi.target_dir, ''),
+			sj.category_id, sj.status, sj.step, sj.failed_step, sj.attempts, sj.max_attempts,
+			sj.error_msg, sj.traces_json, sj.result_json, sj.created_at, sj.updated_at, sj.finished_at
+		FROM scrape_jobs sj
+		LEFT JOIN media_items mi ON mi.id = sj.media_item_id
+		WHERE sj.status = ? ORDER BY sj.updated_at DESC, sj.id DESC LIMIT ?`
 		args = []any{st, limit}
 	}
 
@@ -390,12 +401,14 @@ func (d *DB) ListRetryableScrapeJobs(ctx context.Context, limit int) ([]ScrapeJo
 
 	rows, err := sqlDB.QueryContext(
 		ctx,
-		`SELECT id, job_key, media_item_id, source_key, number, category_id,
-			status, step, failed_step, attempts, max_attempts, error_msg,
-			traces_json, result_json, created_at, updated_at, finished_at
-		FROM scrape_jobs
-		WHERE status IN ('failed', 'partial_assets') AND attempts < max_attempts
-		ORDER BY updated_at ASC, id ASC LIMIT ?`,
+		`SELECT sj.id, sj.job_key, sj.media_item_id, sj.source_key, sj.number,
+			COALESCE(mi.title, ''), COALESCE(mi.target_dir, ''),
+			sj.category_id, sj.status, sj.step, sj.failed_step, sj.attempts, sj.max_attempts,
+			sj.error_msg, sj.traces_json, sj.result_json, sj.created_at, sj.updated_at, sj.finished_at
+		FROM scrape_jobs sj
+		LEFT JOIN media_items mi ON mi.id = sj.media_item_id
+		WHERE sj.status IN ('failed', 'partial_assets') AND sj.attempts < sj.max_attempts
+		ORDER BY sj.updated_at ASC, sj.id ASC LIMIT ?`,
 		limit,
 	)
 	if err != nil {
@@ -414,10 +427,37 @@ func (d *DB) ListRetryableScrapeJobs(ctx context.Context, limit int) ([]ScrapeJo
 	return out, rows.Err()
 }
 
+// ClearScrapeJobs deletes non-running scrape_jobs optionally filtered by status.
+func (d *DB) ClearScrapeJobs(ctx context.Context, status string) (int64, error) {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return 0, err
+	}
+	defer d.connMu.RUnlock()
+
+	st := strings.ToLower(strings.TrimSpace(status))
+	var (
+		res sql.Result
+	)
+	if st == "" || st == "all" {
+		res, err = sqlDB.ExecContext(ctx, `DELETE FROM scrape_jobs WHERE status <> 'running'`)
+	} else if st == "running" {
+		return 0, nil
+	} else {
+		res, err = sqlDB.ExecContext(ctx, `DELETE FROM scrape_jobs WHERE status = ? AND status <> 'running'`, st)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("clear scrape jobs: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 func scanScrapeJobRow(s rowScanner) (ScrapeJob, error) {
 	var j ScrapeJob
 	err := s.Scan(
-		&j.ID, &j.JobKey, &j.MediaItemID, &j.SourceKey, &j.Number, &j.CategoryID,
+		&j.ID, &j.JobKey, &j.MediaItemID, &j.SourceKey, &j.Number,
+		&j.ItemTitle, &j.TargetDir, &j.CategoryID,
 		&j.Status, &j.Step, &j.FailedStep, &j.Attempts, &j.MaxAttempts, &j.ErrorMsg,
 		&j.TracesJSON, &j.ResultJSON, &j.CreatedAt, &j.UpdatedAt, &j.FinishedAt,
 	)
