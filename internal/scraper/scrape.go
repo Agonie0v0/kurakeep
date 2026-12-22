@@ -16,6 +16,12 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
 )
 
+const (
+	maxStructuredCandidates         = 12
+	maxStructuredFallbackCandidates = 6
+	maxFreeTextCandidates           = 12
+)
+
 type searchOutcome struct {
 	idx    int
 	name   string
@@ -425,6 +431,7 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 	}
 
 	var allCands []metadata.SearchCandidate
+	var validCands []metadata.SearchCandidate
 	var errMsgs []string
 	var timedOut bool
 	success := 0
@@ -457,6 +464,7 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 				valid = append(valid, c)
 			}
 		}
+		validCands = append(validCands, valid...)
 		// LOCAL_NFO finding nothing on disk is passive and must not mask remote 5xx failures as ErrNotFound.
 		if o.name != "LOCAL_NFO" || len(valid) > 0 {
 			success++
@@ -525,7 +533,34 @@ func (e *Engine) scrapeCore(ctx context.Context, id metadata.NumberIdentity, tex
 		}
 		picks = append(picks, p)
 	}
-	res.Candidates = e.rankCandidates(allCands, id, structured, names, text)
+	if structured {
+		if len(validCands) > 0 {
+			ranked := e.rankCandidates(validCands, id, structured, names, text)
+			if len(ranked) > maxStructuredCandidates {
+				ranked = ranked[:maxStructuredCandidates]
+			}
+			res.Candidates = ranked
+		} else {
+			fallback := make([]metadata.SearchCandidate, 0, len(allCands))
+			for _, c := range allCands {
+				if providers.LooksLikeErrorPage(c.Title, "") != nil {
+					continue
+				}
+				fallback = append(fallback, c)
+			}
+			ranked := e.rankCandidates(fallback, id, structured, names, text)
+			if len(ranked) > maxStructuredFallbackCandidates {
+				ranked = ranked[:maxStructuredFallbackCandidates]
+			}
+			res.Candidates = ranked
+		}
+	} else {
+		ranked := e.rankCandidates(allCands, id, structured, names, text)
+		if len(ranked) > maxFreeTextCandidates {
+			ranked = ranked[:maxFreeTextCandidates]
+		}
+		res.Candidates = ranked
+	}
 
 	if len(picks) == 0 {
 		if timedOut {

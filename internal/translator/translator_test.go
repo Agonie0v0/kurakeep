@@ -253,6 +253,14 @@ func TestDeepLX(t *testing.T) {
 }
 
 func TestGoogle(t *testing.T) {
+	origDelays, origInterval := googleRetryDelays, googleDefaultMinInterval
+	googleRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+	googleDefaultMinInterval = 0
+	defer func() {
+		googleRetryDelays = origDelays
+		googleDefaultMinInterval = origInterval
+	}()
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(r.Header.Get("User-Agent"), "Mozilla/5.0") {
 			http.Error(w, "missing browser UA", 400)
@@ -616,5 +624,315 @@ func TestContextAndUnknownProvider(t *testing.T) {
 	}
 	if _, err := New(Options{Enabled: true, Provider: "x"}).Translate(bg, "Hello"); err == nil {
 		t.Error("expected unknown provider error")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestNewProxyNilWhenUnset(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:18080")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:18080")
+
+	tr := New(Options{Enabled: true, Provider: "google"})
+	httpTr, ok := tr.client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("expected *http.Transport, got %T", tr.client.Transport)
+	}
+	if httpTr.Proxy != nil {
+		t.Fatal("expected Transport.Proxy == nil when ProxyURL is empty (must not inherit HTTP_PROXY)")
+	}
+	if tr.googleMinInterval != googleDefaultMinInterval {
+		t.Fatalf("googleMinInterval = %v, want %v", tr.googleMinInterval, googleDefaultMinInterval)
+	}
+
+	trProxy := New(Options{Enabled: true, Provider: "google", ProxyURL: "http://127.0.0.1:7890"})
+	proxyTr := trProxy.client.Transport.(*http.Transport)
+	if proxyTr.Proxy == nil {
+		t.Fatal("expected Transport.Proxy != nil when ProxyURL is set")
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://translate.googleapis.com", nil)
+	gotProxy, err := proxyTr.Proxy(req)
+	if err != nil || gotProxy == nil || gotProxy.String() != "http://127.0.0.1:7890" {
+		t.Fatalf("got proxy=%v err=%v, want http://127.0.0.1:7890", gotProxy, err)
+	}
+
+	trCustomClient := New(Options{Enabled: true, Provider: "google", HTTPClient: &http.Client{}})
+	if trCustomClient.googleMinInterval != 0 {
+		t.Fatalf("expected googleMinInterval == 0 when HTTPClient is injected, got %v", trCustomClient.googleMinInterval)
+	}
+}
+
+func TestGoogleEdgeActorStrippingNoPlaceholder(t *testing.T) {
+	var calls int32
+	var seenQueries []string
+	var replyText string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		seenQueries = append(seenQueries, r.URL.Query().Get("q"))
+		b, _ := json.Marshal([]any{[]any{[]any{replyText, r.URL.Query().Get("q")}}})
+		_, _ = w.Write(b)
+	}))
+	defer srv.Close()
+
+	tr := New(Options{
+		Enabled:        true,
+		Provider:       "google",
+		BaseURL:        srv.URL,
+		TargetLang:     "zh-CN",
+		TranslateTitle: true,
+		PreserveActors: true,
+		HTTPClient:     srv.Client(),
+	})
+
+	// 1. Trailing kana actor name is stripped before calling Google and re-attached verbatim.
+	replyText = "被下药赤身求助的社长女儿惨遭追击强暴"
+	orig := "昏・ドラッグを飲まされ裸で助けを求めてきた社長の娘を追撃レ×プ 桃尻かなめ"
+	got, err := tr.TranslateTitle(bg, orig, []string{"桃尻かなめ"})
+	if err != nil {
+		t.Fatalf("TranslateTitle error = %v", err)
+	}
+	want := "被下药赤身求助的社长女儿惨遭追击强暴 桃尻かなめ"
+	if got != want {
+		t.Fatalf("got = %q, want %q", got, want)
+	}
+	if calls != 1 {
+		t.Fatalf("expected 1 Google request, got %d", calls)
+	}
+	wantQ := "昏・ドラッグを飲まされ裸で助けを求めてきた社長の娘を追撃レ×プ"
+	if seenQueries[0] != wantQ || strings.Contains(seenQueries[0], "⟦") || strings.Contains(seenQueries[0], "桃尻かなめ") {
+		t.Fatalf("unexpected query sent to Google: %q", seenQueries[0])
+	}
+
+	// 2. Leading bracketed + multiple trailing actors with various delimiters.
+	replyText = "新人出道特别企划"
+	orig2 := "【桃尻かなめ】新人デビュー特別企画　桃尻かなめ / 三上悠亜"
+	got2, err := tr.TranslateTitle(bg, orig2, []string{"かなめ", "桃尻かなめ", "三上悠亜"})
+	if err != nil {
+		t.Fatalf("TranslateTitle multi-edge error = %v", err)
+	}
+	want2 := "【桃尻かなめ】新人出道特别企划　桃尻かなめ / 三上悠亜"
+	if got2 != want2 {
+		t.Fatalf("got2 = %q, want %q", got2, want2)
+	}
+	if calls != 2 || seenQueries[1] != "新人デビュー特別企画" {
+		t.Fatalf("calls=%d query=%q", calls, seenQueries[1])
+	}
+
+	// 3. Stripping leaving empty or punctuation-only abandons stripping and keeps original text.
+	if p, c, s := stripEdgeActors("桃尻かなめ", []string{"桃尻かなめ"}); p != "" || c != "桃尻かなめ" || s != "" {
+		t.Fatalf("pure actor should not strip: (%q, %q, %q)", p, c, s)
+	}
+	if p, c, s := stripEdgeActors("【桃尻かなめ】 / 三上悠亜", []string{"桃尻かなめ", "三上悠亜"}); p != "" || c != "【桃尻かなめ】 / 三上悠亜" || s != "" {
+		t.Fatalf("actors+punctuation only should not strip: (%q, %q, %q)", p, c, s)
+	}
+}
+
+func TestNonLLMMiddleActorRelaxedRestore(t *testing.T) {
+	cases := []struct {
+		name      string
+		provider  string
+		rewritten string
+		want      string
+	}{
+		{"cjk_brackets", "google", "新人女优 【A1】 的出道作品 [G9]", "新人女优 桃尻かなめ 的出道作品 [G9]"},
+		{"square_brackets", "google", "新人女优 [A1] 的出道作品", "新人女优 桃尻かなめ 的出道作品"},
+		{"guillemet_brackets", "google", "新人女优 《 A1 》 的出道作品", "新人女优 桃尻かなめ 的出道作品"},
+		{"corner_brackets_fullwidth_digit", "google", "新人女优 「A１」 的出道作品", "新人女优 桃尻かなめ 的出道作品"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				atomic.AddInt32(&calls, 1)
+				b, _ := json.Marshal([]any{[]any{[]any{tc.rewritten, r.URL.Query().Get("q")}}})
+				_, _ = w.Write(b)
+			}))
+			defer srv.Close()
+
+			tr := New(Options{
+				Enabled:        true,
+				Provider:       tc.provider,
+				BaseURL:        srv.URL,
+				TargetLang:     "zh-CN",
+				TranslateTitle: true,
+				PreserveActors: true,
+				HTTPClient:     srv.Client(),
+			})
+			got, err := tr.TranslateTitle(bg, "新人女優 桃尻かなめ のデビュー作品", []string{"桃尻かなめ"})
+			if err != nil {
+				t.Fatalf("TranslateTitle error = %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got = %q, want %q", got, tc.want)
+			}
+			if calls != 1 {
+				t.Fatalf("expected 1 call without fallback, got %d", calls)
+			}
+		})
+	}
+}
+
+func TestGoogleRetryRotationPacingAndCancel(t *testing.T) {
+	origDelays, origInterval := googleRetryDelays, googleDefaultMinInterval
+	defer func() {
+		googleRetryDelays = origDelays
+		googleDefaultMinInterval = origInterval
+	}()
+
+	// 1. Custom BaseURL: 429 -> 503 -> 200 succeeds on 3rd attempt, staying on custom BaseURL.
+	googleRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		switch n {
+		case 1:
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, "rate limited")
+		case 2:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, "unavailable")
+		default:
+			_, _ = io.WriteString(w, `[[["重试成功","retry ok",null,null,1]],null,"en"]`)
+		}
+	}))
+	defer srv.Close()
+
+	tr := New(Options{
+		Enabled:        true,
+		Provider:       "google",
+		BaseURL:        srv.URL,
+		TranslateTitle: true,
+		HTTPClient:     srv.Client(),
+	})
+	got, err := tr.TranslateTitle(bg, "retry ok", nil)
+	if err != nil || got != "重试成功" {
+		t.Fatalf("got=%q err=%v", got, err)
+	}
+	if calls != 3 {
+		t.Fatalf("expected 3 attempts (429->503->200), got %d", calls)
+	}
+
+	// 2. Persistent 429 exhausts retries and returns friendly message.
+	var calls429 int32
+	srv429 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls429, 1)
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `<html>Sorry</html>`)
+	}))
+	defer srv429.Close()
+	tr429 := New(Options{
+		Enabled:        true,
+		Provider:       "google",
+		BaseURL:        srv429.URL,
+		TranslateTitle: true,
+		HTTPClient:     srv429.Client(),
+	})
+	if _, err := tr429.TranslateTitle(bg, "still 429", nil); err == nil ||
+		!strings.Contains(err.Error(), "HTTP 429") ||
+		!strings.Contains(err.Error(), "Google 限流") {
+		t.Fatalf("unexpected persistent 429 error: %v", err)
+	}
+	if calls429 != 3 {
+		t.Fatalf("expected 3 attempts before failing 429, got %d", calls429)
+	}
+
+	// 3. Default BaseURL ("") rotates googleDefaultURLs across retries.
+	var seenHosts []string
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		seenHosts = append(seenHosts, req.URL.Host)
+		if len(seenHosts) < 3 {
+			return &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Body:       io.NopCloser(strings.NewReader("too many")),
+				Header:     make(http.Header),
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`[[["轮换成功","rotate",null,null,1]],null,"en"]`)),
+			Header:     make(http.Header),
+		}, nil
+	})}
+	trRotate := New(Options{
+		Enabled:        true,
+		Provider:       "google",
+		TranslateTitle: true,
+		HTTPClient:     client,
+	})
+	gotRotate, err := trRotate.TranslateTitle(bg, "rotate", nil)
+	if err != nil || gotRotate != "轮换成功" {
+		t.Fatalf("rotate got=%q err=%v", gotRotate, err)
+	}
+	wantHosts := []string{"translate.googleapis.com", "translate.google.com", "translate.googleapis.com"}
+	if strings.Join(seenHosts, ",") != strings.Join(wantHosts, ",") {
+		t.Fatalf("seenHosts = %v, want %v", seenHosts, wantHosts)
+	}
+
+	// 4. Context cancellation during retry backoff aborts promptly.
+	googleRetryDelays = []time.Duration{2 * time.Second, 2 * time.Second}
+	var cancelCalls int32
+	srvCancel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&cancelCalls, 1)
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, "429")
+	}))
+	defer srvCancel.Close()
+	trCancel := New(Options{
+		Enabled:        true,
+		Provider:       "google",
+		BaseURL:        srvCancel.URL,
+		TranslateTitle: true,
+		HTTPClient:     srvCancel.Client(),
+	})
+	ctx, cancel := context.WithTimeout(bg, 40*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = trCancel.TranslateTitle(ctx, "cancel me", nil)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected context cancellation error")
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("retry backoff ignored ctx cancel: elapsed=%v", elapsed)
+	}
+	if cancelCalls != 1 {
+		t.Fatalf("expected 1 call before ctx cancelled during backoff, got %d", cancelCalls)
+	}
+
+	// 5. Pacing enforces googleMinInterval and respects ctx cancellation.
+	googleRetryDelays = []time.Duration{time.Millisecond}
+	var paceTimes []time.Time
+	srvPace := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paceTimes = append(paceTimes, time.Now())
+		b, _ := json.Marshal([]any{[]any{[]any{"译:" + r.URL.Query().Get("q"), r.URL.Query().Get("q")}}})
+		_, _ = w.Write(b)
+	}))
+	defer srvPace.Close()
+	trPace := New(Options{
+		Enabled:        true,
+		Provider:       "google",
+		BaseURL:        srvPace.URL,
+		TranslateTitle: true,
+		HTTPClient:     srvPace.Client(),
+	})
+	trPace.googleMinInterval = 35 * time.Millisecond
+	if _, err := trPace.TranslateTitle(bg, "first text", nil); err != nil {
+		t.Fatalf("first pace call err=%v", err)
+	}
+	if _, err := trPace.TranslateTitle(bg, "second text", nil); err != nil {
+		t.Fatalf("second pace call err=%v", err)
+	}
+	if len(paceTimes) != 2 || paceTimes[1].Sub(paceTimes[0]) < 25*time.Millisecond {
+		t.Fatalf("expected pacing gap >= 25ms, times=%v", paceTimes)
+	}
+	// Cancel while waiting for pace slot.
+	trPace.googleMinInterval = 2 * time.Second
+	paceCtx, paceCancel := context.WithTimeout(bg, 30*time.Millisecond)
+	defer paceCancel()
+	if _, err := trPace.TranslateTitle(paceCtx, "third text", nil); err == nil {
+		t.Fatal("expected ctx cancellation during google pace wait")
 	}
 }

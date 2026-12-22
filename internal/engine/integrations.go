@@ -876,6 +876,7 @@ func (e *Engine) VerifyEmbyItems(ctx context.Context, historyIDs []int64, refres
 		} else {
 			res.Missing++
 			_ = e.db.UpdateHistoryEmbyStatus(ctx, item.ID, "missing")
+			e.logf("INFO", "emby", 0, "Emby 核验未匹配 (#%d %s): emby_path=%s reason=%s", item.ID, vOpts.SearchHint, vr.EmbyPath, vr.Reason)
 		}
 	}
 	return res, nil
@@ -896,7 +897,32 @@ func embySearchHint(item db.HistoryItem) string {
 
 func embyVerifyOptionsForHistory(cfg config.AppConfig, item db.HistoryItem) emby.VerifyOptions {
 	opts := emby.VerifyOptions{
-		SearchHint: embySearchHint(item),
+		SearchHint:         embySearchHint(item),
+		FallbackRecentScan: true,
+	}
+
+	var extraTerms []string
+	extraSeen := make(map[string]struct{}, 6)
+	addExtraTerm := func(t string) {
+		t = strings.TrimSpace(t)
+		if utf8.RuneCountInString(t) < 2 {
+			return
+		}
+		key := strings.ToLower(t)
+		if _, dup := extraSeen[key]; dup {
+			return
+		}
+		extraSeen[key] = struct{}{}
+		extraTerms = append(extraTerms, t)
+	}
+	if title := strings.TrimSpace(item.JavTitle); title != "" {
+		addExtraTerm(title)
+		if num := strings.TrimSpace(item.JavNumber); num != "" && len(title) > len(num) && strings.EqualFold(title[:len(num)], num) {
+			addExtraTerm(strings.TrimLeft(title[len(num):], " \t-_—–·."))
+		}
+		if fields := strings.Fields(title); len(fields) >= 2 && utf8.RuneCountInString(fields[0]) >= 4 {
+			addExtraTerm(fields[0])
+		}
 	}
 
 	var alts []string
@@ -975,7 +1001,12 @@ func embyVerifyOptionsForHistory(cfg config.AppConfig, item db.HistoryItem) emby
 		if len(stems) > 3 {
 			stems = stems[:3]
 		}
-		opts.ExtraTerms = stems
+		for _, s := range stems {
+			addExtraTerm(s)
+		}
+	}
+	if len(extraTerms) > 0 {
+		opts.ExtraTerms = extraTerms
 	}
 	return opts
 }

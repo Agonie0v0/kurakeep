@@ -1437,8 +1437,13 @@ func (c *AppConfig) migrateLegacyFromFlags(
 	}
 
 	// 2. Migrate legacy scraper and AI settings to Translator when needed.
+	translatorProvider := strings.ToLower(strings.TrimSpace(c.Translator.Provider))
+	translatorExplicitlyConfigured := c.Translator.Enabled ||
+		(translatorProvider != "" && translatorProvider != TranslatorOpenAI) ||
+		strings.TrimSpace(c.Translator.APIKey) != "" ||
+		strings.TrimSpace(c.Translator.BaseURL) != ""
 	shouldMigrateTranslator := (fromJSON && (hasLegacyScraper || hasAi) && !hasTranslator) ||
-		(!fromJSON && strings.TrimSpace(c.Translator.APIKey) == "" && strings.TrimSpace(c.Translator.BaseURL) == "")
+		(!fromJSON && !translatorExplicitlyConfigured)
 	if shouldMigrateTranslator {
 		translateTitle := c.Translator.TranslateTitle
 		if hasLegacyScraper {

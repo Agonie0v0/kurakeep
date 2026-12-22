@@ -1756,3 +1756,56 @@ func TestEmbyWebhookDeleteConfigDefaultsNormalizePublicAndPatch(t *testing.T) {
 		t.Fatalf("JSON patch unexpected state: %+v", patched.Emby)
 	}
 }
+
+func TestNormalizePreservesExplicitTranslatorOverAiMigration(t *testing.T) {
+	// 1. Explicit keyless provider (e.g. google) must NOT be overwritten to openai even when Ai is enabled with APIKey.
+	for _, enabled := range []bool{false, true} {
+		for _, prov := range []string{TranslatorGoogle, TranslatorDeepL, TranslatorDeepLX, TranslatorCustom} {
+			cfg := DefaultConfig()
+			cfg.Ai.Enabled = true
+			cfg.Ai.BaseURL = "https://api.ai.example/v1"
+			cfg.Ai.APIKey = "sk-ai-secret"
+			cfg.Ai.Model = "gpt-4o-mini"
+			cfg.Translator.Enabled = enabled
+			cfg.Translator.Provider = prov
+			cfg.Translator.BaseURL = ""
+			cfg.Translator.APIKey = ""
+			cfg.Normalize()
+
+			if cfg.Translator.Provider != prov {
+				t.Fatalf("enabled=%v prov=%q: Normalize overwrote Translator.Provider to %q", enabled, prov, cfg.Translator.Provider)
+			}
+			if cfg.Translator.Enabled != enabled {
+				t.Fatalf("enabled=%v prov=%q: Normalize overwrote Translator.Enabled to %v", enabled, prov, cfg.Translator.Enabled)
+			}
+			if cfg.Translator.APIKey != "" || cfg.Translator.BaseURL != "" {
+				t.Fatalf("enabled=%v prov=%q: Normalize copied Ai credentials into Translator: %+v", enabled, prov, cfg.Translator)
+			}
+		}
+	}
+
+	// 2. Explicitly enabled Translator (even with default/empty provider and empty key/url) must NOT be overwritten.
+	cfgEnabled := DefaultConfig()
+	cfgEnabled.Ai.Enabled = true
+	cfgEnabled.Ai.APIKey = "sk-ai-secret"
+	cfgEnabled.Ai.BaseURL = "https://api.ai.example/v1"
+	cfgEnabled.Translator.Enabled = true
+	cfgEnabled.Translator.Provider = ""
+	cfgEnabled.Translator.BaseURL = ""
+	cfgEnabled.Translator.APIKey = ""
+	cfgEnabled.Normalize()
+	if cfgEnabled.Translator.APIKey != "" || cfgEnabled.Translator.BaseURL != "" {
+		t.Fatalf("explicitly enabled Translator was overwritten by Ai config: %+v", cfgEnabled.Translator)
+	}
+
+	// 3. Untouched default Translator still migrates from Ai when Ai is enabled with APIKey.
+	cfgDefault := DefaultConfig()
+	cfgDefault.Ai.Enabled = true
+	cfgDefault.Ai.BaseURL = "https://api.ai.example/v1"
+	cfgDefault.Ai.APIKey = "sk-ai-secret"
+	cfgDefault.Ai.Model = "gpt-4o-mini"
+	cfgDefault.Normalize()
+	if !cfgDefault.Translator.Enabled || cfgDefault.Translator.Provider != TranslatorOpenAI || cfgDefault.Translator.APIKey != "sk-ai-secret" {
+		t.Fatalf("untouched default Translator should still migrate from Ai: %+v", cfgDefault.Translator)
+	}
+}

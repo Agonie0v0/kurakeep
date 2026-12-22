@@ -872,3 +872,124 @@ func TestScraperTransportBlocksCloudMetadataSSRF(t *testing.T) {
 		t.Fatalf("cross-host redirect leaked sensitive headers: auth=%q cookie=%q", gotAuth, gotCookie)
 	}
 }
+
+type staticSearchProvider struct {
+	name   string
+	cands  []metadata.SearchCandidate
+	movies map[string]metadata.Movie
+}
+
+func (p *staticSearchProvider) Name() string { return p.name }
+
+func (p *staticSearchProvider) Search(_ context.Context, _ providers.Query) ([]metadata.SearchCandidate, error) {
+	out := make([]metadata.SearchCandidate, len(p.cands))
+	copy(out, p.cands)
+	return out, nil
+}
+
+func (p *staticSearchProvider) GetMovie(_ context.Context, id string) (*metadata.Movie, error) {
+	if mv, ok := p.movies[id]; ok {
+		cp := mv
+		return &cp, nil
+	}
+	return nil, metadata.ErrNotFound
+}
+
+func TestScrapeByNumberFiltersUnrelatedCandidates(t *testing.T) {
+	javdbCands := []metadata.SearchCandidate{
+		{ID: "javdb-fsdss281", Number: "FSDSS-281", Title: "FSDSS-281 Exact Match", Provider: "JAVDB", ReleaseDate: "2021-09-09"},
+	}
+	unrelatedNumbers := []string{
+		"FSDSS-289", "SSIS-001", "IPZZ-999", "ABP-101", "MIDE-888",
+		"SNIS-456", "PRED-321", "JUQ-777", "MIDV-123", "CAWD-555",
+		"STARS-666", "SONE-042", "START-010", "EBWH-088", "JUR-204",
+	}
+	for i, num := range unrelatedNumbers {
+		javdbCands = append(javdbCands, metadata.SearchCandidate{
+			ID:          fmt.Sprintf("javdb-noise-%02d", i),
+			Number:      num,
+			Title:       num + " Unrelated Recommendation",
+			Provider:    "JAVDB",
+			ReleaseDate: "2022-01-01",
+		})
+	}
+	javdb := &staticSearchProvider{
+		name:  "JAVDB",
+		cands: javdbCands,
+		movies: map[string]metadata.Movie{
+			"javdb-fsdss281": {
+				ID: "javdb-fsdss281", Number: "FSDSS-281", Title: "FSDSS-281 Exact Match",
+				Provider: "JAVDB", ReleaseDate: "2021-09-09", Actors: []string{"女優A"},
+			},
+		},
+	}
+	javbus := &staticSearchProvider{
+		name: "JAVBUS",
+		cands: []metadata.SearchCandidate{
+			{ID: "FSDSS-281", Number: "FSDSS-281", Title: "FSDSS-281 Exact Match", Provider: "JAVBUS", ReleaseDate: "2021-09-09"},
+		},
+		movies: map[string]metadata.Movie{
+			"FSDSS-281": {
+				ID: "FSDSS-281", Number: "FSDSS-281", Title: "FSDSS-281 Exact Match",
+				Provider: "JAVBUS", ReleaseDate: "2021-09-09", Actors: []string{"女優A"},
+			},
+		},
+	}
+
+	e := newEngine(t, Config{ProviderPriority: []string{"JAVDB", "JAVBUS"}}, javdb, javbus)
+	res, err := e.ScrapeByNumber(context.Background(), "FSDSS-281", nil)
+	if err != nil {
+		t.Fatalf("ScrapeByNumber(FSDSS-281) unexpected error: %v", err)
+	}
+	if len(res.Candidates) != 2 {
+		t.Fatalf("len(res.Candidates) = %d, want 2; got: %+v", len(res.Candidates), res.Candidates)
+	}
+	gotProviders := map[string]bool{}
+	for _, c := range res.Candidates {
+		if !strings.EqualFold(c.Number, "FSDSS-281") {
+			t.Fatalf("unrelated candidate leaked into res.Candidates: %+v", c)
+		}
+		gotProviders[strings.ToUpper(c.Provider)] = true
+	}
+	if !gotProviders["JAVDB"] || !gotProviders["JAVBUS"] {
+		t.Fatalf("expected candidates from both JAVDB and JAVBUS, got %+v", res.Candidates)
+	}
+
+	t.Run("fallback caps low-tier candidates and excludes error pages", func(t *testing.T) {
+		lowCands := make([]metadata.SearchCandidate, 0, 11)
+		lowCands = append(lowCands, metadata.SearchCandidate{
+			ID:       "javdb-err",
+			Number:   "FSDSS-999",
+			Title:    "Service unavailable",
+			Provider: "JAVDB",
+			Score:    99,
+		})
+		for i := 0; i < 10; i++ {
+			num := fmt.Sprintf("SSIS-%03d", 500+i)
+			lowCands = append(lowCands, metadata.SearchCandidate{
+				ID:       fmt.Sprintf("javdb-low-%02d", i),
+				Number:   num,
+				Title:    num + " Low Match",
+				Provider: "JAVDB",
+			})
+		}
+		noisy := &staticSearchProvider{name: "JAVDB", cands: lowCands}
+		eng := newEngine(t, Config{ProviderPriority: []string{"JAVDB"}}, noisy)
+
+		res, err := eng.ScrapeByNumber(context.Background(), "FSDSS-281", nil)
+		if !errors.Is(err, metadata.ErrNotFound) {
+			t.Fatalf("expected metadata.ErrNotFound, got %v", err)
+		}
+		if res == nil {
+			t.Fatal("expected non-nil ScrapeResult with fallback candidates")
+		}
+		if len(res.Candidates) != maxStructuredFallbackCandidates {
+			t.Fatalf("len(res.Candidates) = %d, want %d; got: %+v", len(res.Candidates), maxStructuredFallbackCandidates, res.Candidates)
+		}
+		for _, c := range res.Candidates {
+			if c.ID == "javdb-err" || providers.LooksLikeErrorPage(c.Title, "") != nil {
+				t.Fatalf("error page candidate must be excluded from fallback candidates: %+v", c)
+			}
+		}
+	})
+}

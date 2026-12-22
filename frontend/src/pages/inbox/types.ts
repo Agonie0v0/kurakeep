@@ -62,9 +62,116 @@ const FIELD_LABEL_MAP: Record<string, string> = Object.fromEntries(
   LOCKABLE_FIELD_OPTIONS.map((o) => [o.id, o.label]),
 );
 
+const FIELD_TRACE_LABEL_MAP: Record<string, string> = {
+  ...FIELD_LABEL_MAP,
+  number: '番号',
+  original_number: '原番号',
+  title: '片名',
+  translated_title: '译名',
+  original_title: '原标题',
+  summary: '简介',
+  plot: '简介',
+  translated_summary: '译文简介',
+  original_summary: '原文简介',
+  director: '导演',
+  maker: '片商',
+  studio: '片商',
+  label: '发行商',
+  series: '系列',
+  set: '系列',
+  release_date: '发行日',
+  year: '年份',
+  homepage: '详情页',
+  website: '详情页',
+  trailer_url: '预告片',
+  trailer: '预告片',
+  cover_url: '封面',
+  cover: '封面',
+  big_cover_url: '高清封面',
+  poster_url: '海报',
+  poster: '海报',
+  hd_poster_url: '高清海报',
+  thumb_url: '缩略图',
+  thumb: '缩略图',
+  big_thumb_url: '高清缩略图',
+  runtime: '时长',
+  score: '评分',
+  rating: '评分',
+  votes: '评分人数',
+  actors: '演员',
+  genres: '类型',
+  tags: '标签',
+  extra_fanart: '剧照',
+};
+
 export function fieldTraceLabel(field: string): string {
-  const canon = canonicalLockField(field);
-  return FIELD_LABEL_MAP[canon] ?? field;
+  const raw = field.trim().toLowerCase();
+  if (!raw) return field;
+  if (FIELD_TRACE_LABEL_MAP[raw]) return FIELD_TRACE_LABEL_MAP[raw];
+  const canon = canonicalLockField(raw);
+  return FIELD_TRACE_LABEL_MAP[canon] ?? field;
+}
+
+const FIELD_TRACE_REASON_MAP: Record<string, string> = {
+  'only source with a value': '仅该数据源提供',
+  'highest-priority non-empty value': '按优先级采用主源',
+  'highest-priority non-empty actor list': '按优先级采用演员表',
+  'actor aliases applied': '已应用演员别名',
+  'tag aliases/blacklist applied': '已应用标签映射与过滤',
+  'same filtered union as genres': '与类型一致（已去重过滤）',
+  translated: '已自动翻译',
+  'translation supplied by source': '数据源自带译文',
+  'locked by user': '用户已锁定',
+  'existing value preserved': '保留原有值',
+  'existing year preserved': '保留原有年份',
+  'top-priority source number': '采用主源番号',
+  'canonical form of parsed number': '使用标准规范番号',
+};
+
+function translateFieldTraceReasonSegment(segment: string): string {
+  const trimmed = segment.trim();
+  if (!trimmed) return '';
+  const low = trimmed.toLowerCase();
+  if (FIELD_TRACE_REASON_MAP[low]) {
+    return FIELD_TRACE_REASON_MAP[low];
+  }
+  const unionCapped = trimmed.match(/^union of (\d+) sources?,\s*capped at (\d+)$/i);
+  if (unionCapped) {
+    return `合并 ${unionCapped[1]} 个数据源（上限 ${unionCapped[2]} 张）`;
+  }
+  const unionPlain = trimmed.match(/^union of (\d+) sources?$/i);
+  if (unionPlain) {
+    return `合并 ${unionPlain[1]} 个数据源`;
+  }
+  const verified = trimmed.match(/^verified against (.+)$/i);
+  if (verified) {
+    return `已与 ${verified[1]!.trim()} 核验`;
+  }
+  return trimmed;
+}
+
+export function formatFieldTraceReason(reason?: string | null): string {
+  const raw = (reason || '').trim();
+  if (!raw) return '';
+  return raw
+    .split(';')
+    .map(translateFieldTraceReasonSegment)
+    .filter(Boolean)
+    .join(' · ');
+}
+
+function normalizeMatchNumber(raw?: string | null): string {
+  return (raw || '').trim().toUpperCase().replace(/[\s_-]+/g, '');
+}
+
+export function candidateMatchesNumber(
+  candNumber?: string | null,
+  targetNumber?: string | null,
+): boolean {
+  const left = normalizeMatchNumber(candNumber);
+  const right = normalizeMatchNumber(targetNumber);
+  if (!left || !right) return false;
+  return left === right;
 }
 
 export function isNumberScrapeCategory(

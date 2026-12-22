@@ -922,3 +922,70 @@ func TestVerifyItemVisibleWithOptions_StrmTailAndExtraTerms(t *testing.T) {
 		t.Fatalf("expected Found=true ItemID=emby-of-1 via STRM tail + extra term, got %+v", vr)
 	}
 }
+
+func TestVerifyItemVisibleWithOptions_JavNfoTitleAndRecentScanFallback(t *testing.T) {
+	// 1. JAV movie whose Emby Name comes from movie.nfo <title> (without the JAV code prefix).
+	// SearchTerm="FSDSS-281" returns 0 items, while stripped leaf title / ExtraTerms hits it.
+	const nfoTitle = "昏●ドラッグを飲まされ裸で助けを求めてきた社長の娘を追撃レ×プ 桃尻かなめ"
+	srv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/Items" && r.URL.Query().Get("SearchTerm") == nfoTitle {
+			_, _ = w.Write([]byte(`{"Items":[{"Id":"emby-jav-281","Name":"` + nfoTitle + `","Type":"Movie","Path":"/strm/日区/多人/FSDSS-281 ` + nfoTitle + `/FSDSS-281.strm"}],"TotalRecordCount":1}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"Items":[],"TotalRecordCount":0}`))
+	}))
+	defer srv1.Close()
+
+	c1 := NewClient(Options{
+		Enabled: true,
+		BaseURL: srv1.URL,
+		APIKey:  "k",
+		PathMappings: []PathMapping{
+			{CloudPrefix: "/115open/kurakeep/media", EmbyPrefix: "/strm"},
+		},
+	})
+	vr1, err := c1.VerifyItemVisibleWithOptions(
+		context.Background(),
+		"/115open/kurakeep/media/日区/多人/FSDSS-281 "+nfoTitle,
+		VerifyOptions{SearchHint: "FSDSS-281", ExtraTerms: []string{nfoTitle}},
+	)
+	if err != nil {
+		t.Fatalf("VerifyItemVisibleWithOptions JAV NFO title error: %v", err)
+	}
+	if !vr1.Found || vr1.ItemID != "emby-jav-281" {
+		t.Fatalf("expected JAV NFO title match emby-jav-281, got %+v", vr1)
+	}
+
+	// 2. When Emby item Name differs completely from SearchTerm/title, FallbackRecentScan matches by exact Path.
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		q := r.URL.Query()
+		if r.URL.Path == "/Items" && q.Get("SearchTerm") == "" && q.Get("SortBy") == "DateCreated" {
+			_, _ = w.Write([]byte(`{"Items":[{"Id":"emby-recent-1","Name":"完全不同的自定义标题","Type":"Movie","Path":"/strm/日区/多人/FSDSS-281 昏●ドラッグ/FSDSS-281.strm"}],"TotalRecordCount":1}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"Items":[],"TotalRecordCount":0}`))
+	}))
+	defer srv2.Close()
+
+	c2 := NewClient(Options{
+		Enabled: true,
+		BaseURL: srv2.URL,
+		APIKey:  "k",
+		PathMappings: []PathMapping{
+			{CloudPrefix: "/115open/kurakeep/media", EmbyPrefix: "/strm"},
+		},
+	})
+	vr2, err := c2.VerifyItemVisibleWithOptions(
+		context.Background(),
+		"/115open/kurakeep/media/日区/多人/FSDSS-281 昏●ドラッグ",
+		VerifyOptions{SearchHint: "FSDSS-281", FallbackRecentScan: true},
+	)
+	if err != nil {
+		t.Fatalf("VerifyItemVisibleWithOptions FallbackRecentScan error: %v", err)
+	}
+	if !vr2.Found || vr2.ItemID != "emby-recent-1" {
+		t.Fatalf("expected FallbackRecentScan path match emby-recent-1, got %+v", vr2)
+	}
+}

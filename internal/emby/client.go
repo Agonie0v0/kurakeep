@@ -933,9 +933,10 @@ type embyItemsResp struct {
 
 // VerifyOptions configures enhanced Emby visibility verification.
 type VerifyOptions struct {
-	SearchHint    string
-	ExtraTerms    []string // Additional fallback search terms (e.g. inner video stems for multi-video packs)
-	AltMatchPaths []string // Additional path/tail candidates (e.g. STRM relative category/folder path)
+	SearchHint         string
+	ExtraTerms         []string // Additional fallback search terms (e.g. NFO title or inner video stems)
+	AltMatchPaths      []string // Additional path/tail candidates (e.g. STRM relative category/folder path)
+	FallbackRecentScan bool     // When SearchTerm queries miss, scan recently created items by Path
 }
 
 // VerifyItemVisible queries Emby items by searchHint (with fallback to leaf folder stem / JAV code)
@@ -1004,34 +1005,19 @@ func (c *Client) VerifyItemVisibleWithOptions(ctx context.Context, cloudTargetDi
 			return VerifyResult{EmbyPath: embyDir}, err
 		}
 		totalCandidates += len(items)
-
-		bestIdx := -1
-		bestScore := 0
-		for i, item := range items {
-			for dirIdx, candidateDir := range matchDirs {
-				score := scoreItemPathMatch(candidateDir, item.Path, item.Type)
-				if score > 0 && dirIdx == 0 {
-					// Strongly prefer exact mapped Emby directory over fallback tail matches.
-					score += 20
-				}
-				if score > bestScore {
-					bestScore = score
-					bestIdx = i
-				}
-			}
+		if vr, ok := matchBestVerifyItem(items, matchDirs, embyDir); ok {
+			return vr, nil
 		}
-		if bestIdx >= 0 {
-			matched := items[bestIdx]
-			matchedPath := strings.TrimSpace(matched.Path)
-			if matchedPath == "" {
-				matchedPath = embyDir
-			}
-			return VerifyResult{
-				Found:    true,
-				ItemID:   matched.ID,
-				ItemName: matched.Name,
-				EmbyPath: matchedPath,
-			}, nil
+	}
+
+	if opts.FallbackRecentScan {
+		recent, err := c.searchVerifyRecentItems(ctx)
+		if err != nil {
+			return VerifyResult{EmbyPath: embyDir}, err
+		}
+		totalCandidates += len(recent)
+		if vr, ok := matchBestVerifyItem(recent, matchDirs, embyDir); ok {
+			return vr, nil
 		}
 	}
 
@@ -1044,6 +1030,38 @@ func (c *Client) VerifyItemVisibleWithOptions(ctx context.Context, cloudTargetDi
 		EmbyPath: embyDir,
 		Reason:   reason,
 	}, nil
+}
+
+func matchBestVerifyItem(items []embyItem, matchDirs []string, embyDir string) (VerifyResult, bool) {
+	bestIdx := -1
+	bestScore := 0
+	for i, item := range items {
+		for dirIdx, candidateDir := range matchDirs {
+			score := scoreItemPathMatch(candidateDir, item.Path, item.Type)
+			if score > 0 && dirIdx == 0 {
+				// Strongly prefer exact mapped Emby directory over fallback tail matches.
+				score += 20
+			}
+			if score > bestScore {
+				bestScore = score
+				bestIdx = i
+			}
+		}
+	}
+	if bestIdx < 0 {
+		return VerifyResult{}, false
+	}
+	matched := items[bestIdx]
+	matchedPath := strings.TrimSpace(matched.Path)
+	if matchedPath == "" {
+		matchedPath = embyDir
+	}
+	return VerifyResult{
+		Found:    true,
+		ItemID:   matched.ID,
+		ItemName: matched.Name,
+		EmbyPath: matchedPath,
+	}, true
 }
 
 func buildVerifySearchTerms(embyDir, searchHint string) []string {
@@ -1074,6 +1092,10 @@ func buildVerifySearchTerms(embyDir, searchHint string) []string {
 	add(leaf)
 	if code := javCodeSearchRe.FindString(leaf); code != "" {
 		add(code)
+		if len(leaf) > len(code) && strings.EqualFold(leaf[:len(code)], code) {
+			tail := strings.TrimLeft(leaf[len(code):], " \t-_—–·.")
+			add(tail)
+		}
 	}
 	if code := javCodeSearchRe.FindString(searchHint); code != "" {
 		add(code)
@@ -1096,6 +1118,21 @@ func (c *Client) searchVerifyItems(ctx context.Context, term string) ([]embyItem
 	if term != "" {
 		params.Set("SearchTerm", term)
 	}
+	return c.queryVerifyItems(ctx, params)
+}
+
+func (c *Client) searchVerifyRecentItems(ctx context.Context) ([]embyItem, error) {
+	params := url.Values{}
+	params.Set("Recursive", "true")
+	params.Set("IncludeItemTypes", "Movie,Video,Episode")
+	params.Set("Fields", "Path")
+	params.Set("SortBy", "DateCreated")
+	params.Set("SortOrder", "Descending")
+	params.Set("Limit", "200")
+	return c.queryVerifyItems(ctx, params)
+}
+
+func (c *Client) queryVerifyItems(ctx context.Context, params url.Values) ([]embyItem, error) {
 	endpoint := c.opts.BaseURL + "/Items?" + params.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)

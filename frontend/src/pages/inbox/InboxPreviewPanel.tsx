@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
@@ -35,9 +35,11 @@ import { safeExternalHref } from '../../lib/url';
 import type { CategoryConfig, InboxEntry, ReviewItem } from '../../types/api';
 import { CoverArt, TypeBadge } from './shared';
 import {
+  candidateMatchesNumber,
   categorizeReviewFiles,
   computeReviewConfidence,
   fieldTraceLabel,
+  formatFieldTraceReason,
   hasPendingReviewEdits,
   isNumberScrapeCategory,
   LOCKABLE_FIELD_OPTIONS,
@@ -174,8 +176,14 @@ export function InboxPreviewPanel({
 }: InboxPreviewPanelProps) {
   const { categories, getMeta } = useCategories();
   const [showAdvancedRescrape, setShowAdvancedRescrape] = useState(false);
-  const [showTraces, setShowTraces] = useState(true);
+  const [showTraces, setShowTraces] = useState(false);
+  const [showAllCandidates, setShowAllCandidates] = useState(false);
   const [showFileDetails, setShowFileDetails] = useState(false);
+
+  useEffect(() => {
+    setShowAllCandidates(false);
+    setShowTraces(false);
+  }, [review.id]);
 
   const norm = normalizeReviewItem(review);
   const extras = parseReviewScrapedExtras(review);
@@ -289,6 +297,46 @@ export function InboxPreviewPanel({
 
   const lockedFieldCount = countLogicalLockedFields(lockedFields);
 
+  const { primaryCandidates, extraCandidates } = (() => {
+    const all = norm.candidates;
+    if (all.length === 0) {
+      return { primaryCandidates: [] as typeof all, extraCandidates: [] as typeof all };
+    }
+    if (isNumberScrape && norm.effectiveNumber) {
+      const matched: typeof all = [];
+      const unmatched: typeof all = [];
+      for (const c of all) {
+        const key = `${c.provider}::${c.id}`;
+        if (candidateMatchesNumber(c.number, norm.effectiveNumber) || key === currentKey) {
+          matched.push(c);
+        } else {
+          unmatched.push(c);
+        }
+      }
+      if (matched.length > 0) {
+        return {
+          primaryCandidates: matched.slice(0, 4),
+          extraCandidates: [...matched.slice(4), ...unmatched],
+        };
+      }
+    }
+    return {
+      primaryCandidates: all.slice(0, 4),
+      extraCandidates: all.slice(4),
+    };
+  })();
+
+  const hasRedundantSingleCandidate =
+    primaryCandidates.length === 1 &&
+    extraCandidates.length === 0 &&
+    `${primaryCandidates[0]!.provider}::${primaryCandidates[0]!.id}` === currentKey;
+  const shouldShowCandidates =
+    (primaryCandidates.length > 0 || extraCandidates.length > 0) &&
+    !hasRedundantSingleCandidate;
+  const visibleCandidates = showAllCandidates
+    ? [...primaryCandidates, ...extraCandidates]
+    : primaryCandidates;
+
   const bodyContent = (
     <>
       {/* 1. Scrape / Media Preview Card */}
@@ -387,7 +435,24 @@ export function InboxPreviewPanel({
       ) : null}
 
       {extras.warnings.length > 0 ? (
-        <Callout tone="warn" title={`刮削告警 (${extras.warnings.length})`}>
+        <Callout
+          tone="warn"
+          title={`刮削告警 (${extras.warnings.length})`}
+          actions={
+            isPending ? (
+              <Button
+                size="xs"
+                variant="secondary"
+                loading={busyAction === 'rescrape'}
+                disabled={isBusy}
+                onClick={() => onRescrape()}
+              >
+                <RotateCw size={12} aria-hidden="true" />
+                重试刮削
+              </Button>
+            ) : undefined
+          }
+        >
           <ul className="u-m-0 u-grid u-gap-1" style={{ paddingLeft: '1rem' }}>
             {extras.warnings.map((w, i) => (
               <li key={`${i}-${w}`} className="u-break-word">
@@ -427,16 +492,28 @@ export function InboxPreviewPanel({
         </Stack>
       ) : null}
 
-      {/* 2. Multi-source Candidate Selector */}
-      {norm.candidates.length > 0 ? (
+      {/* 4. 精简后的多源刮削候选 */}
+      {shouldShowCandidates ? (
         <Stack gap="2">
-          <span className="t-label">{candidateLabel}</span>
+          <div className="u-flex u-items-center u-between u-gap-2">
+            <span className="t-label">{candidateLabel}</span>
+            {extraCandidates.length > 0 ? (
+              <button
+                type="button"
+                className="stitch-link-btn"
+                onClick={() => setShowAllCandidates((v) => !v)}
+              >
+                {showAllCandidates ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                {showAllCandidates ? '收起多余候选' : `展开其余 ${extraCandidates.length} 个候选`}
+              </button>
+            ) : null}
+          </div>
           <div
             role="group"
             aria-label="多源刮削匹配候选"
             className="u-grid-auto u-gap-2"
           >
-            {norm.candidates.map((cand) => {
+            {visibleCandidates.map((cand) => {
               const key = `${cand.provider}::${cand.id}`;
               const isCurrent = key === currentKey;
               return (
@@ -477,111 +554,7 @@ export function InboxPreviewPanel({
         </Stack>
       ) : null}
 
-      {/* 3. FieldTraces 多源字段溯源与锁定 */}
-      {extras.fieldTraces.length > 0 ? (
-        <Stack gap="2">
-          <div className="u-flex u-items-center u-between u-gap-2">
-            <button
-              type="button"
-              className="stitch-link-btn"
-              onClick={() => setShowTraces((v) => !v)}
-            >
-              {showTraces ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-              字段来源溯源 ({extras.fieldTraces.length})
-              {lockedFieldCount > 0 ? ` · 已锁定 ${lockedFieldCount}` : ''}
-            </button>
-            {extras.providerTraces.length > 0 ? (
-              <span className="t-meta tnum">
-                数据源响应 {extras.providerTraces.filter((t) => t.ok).length}/
-                {extras.providerTraces.length}
-              </span>
-            ) : null}
-          </div>
-
-          {showTraces ? (
-            <div className="stitch-trace-grid" data-testid="review-field-traces">
-              {extras.fieldTraces.map((trace) => {
-                const isLocked = isFieldLocked(lockedFields, trace.field);
-                const hasDiffTrans =
-                  Boolean(trace.original_value) &&
-                  Boolean(trace.translated_value) &&
-                  trace.original_value !== trace.translated_value;
-                return (
-                  <div key={trace.field} className="stitch-trace-card">
-                    <div className="stitch-trace-head">
-                      <span className="u-inline-flex u-items-center u-gap-1 u-min-w-0">
-                        <strong className="t-label">{fieldTraceLabel(trace.field)}</strong>
-                        {trace.provider ? (
-                          <span className="badge b-accent mono">{trace.provider}</span>
-                        ) : null}
-                        {(() => {
-                          const sourceHref = safeExternalHref(trace.source_url);
-                          if (!sourceHref) return null;
-                          return (
-                            <a
-                              href={sourceHref}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="t-meta"
-                              title={sourceHref}
-                              aria-label={`查看 ${fieldTraceLabel(trace.field)} 来源页面`}
-                            >
-                              <ExternalLink size={12} aria-hidden="true" />
-                            </a>
-                          );
-                        })()}
-                      </span>
-                      <button
-                        type="button"
-                        className="stitch-lock-btn"
-                        aria-pressed={isLocked}
-                        disabled={isBusy}
-                        title={isLocked ? '点击解锁该字段，下次重刮将覆盖' : '点击锁定该字段，下次重刮保持不变'}
-                        onClick={() => toggleLockedField(trace.field)}
-                      >
-                        {isLocked ? <Lock size={11} /> : <Unlock size={11} />}
-                        {isLocked ? '已锁定' : '锁定'}
-                      </button>
-                    </div>
-
-                    {hasDiffTrans ? (
-                      <div className="t-meta u-grid u-gap-1">
-                        <span className="trunc" title={trace.translated_value}>
-                          译：{trace.translated_value}
-                        </span>
-                        <span className="trunc u-muted" title={trace.original_value}>
-                          原：{trace.original_value}
-                        </span>
-                      </div>
-                    ) : trace.original_value || trace.translated_value ? (
-                      <div
-                        className="t-meta trunc"
-                        title={trace.translated_value || trace.original_value}
-                      >
-                        {trace.translated_value || trace.original_value}
-                      </div>
-                    ) : null}
-
-                    {trace.reason ? (
-                      <div className="t-meta u-muted trunc" title={trace.reason}>
-                        {trace.reason}
-                      </div>
-                    ) : null}
-
-                    {trace.candidates && trace.candidates.length > 1 ? (
-                      <div className="t-meta u-muted trunc" title={trace.candidates.map((c) => `${c.provider}: ${c.value}`).join('\n')}>
-                        多源候选：{trace.candidates.map((c) => c.provider).join(' / ')}
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          ) : null}
-        </Stack>
-      ) : null}
-
-      {/* 4. Dynamic Override Form + 高级重刮控制（URL / 数据源勾选 / 手动标题 / 字段锁定） */}
+      {/* 5. 动态表单（目标类型 / 番号 / 后缀标记 / 片名预览） */}
       <div className="u-grid u-gap-3">
         <div className={isNumberScrape ? 'stitch-review-form-3' : 'stitch-review-form-2'}>
           <label className="kk-field">
@@ -697,149 +670,9 @@ export function InboxPreviewPanel({
             />
           </label>
         ) : null}
-
-        {/* 高级重刮控制栏：指定详情页链接 (url)、数据源勾选 (providers)、手动标题、锁定字段 */}
-        {isPending ? (
-          <div>
-            <button
-              type="button"
-              className="stitch-link-btn"
-              data-testid="review-advanced-toggle"
-              onClick={() => setShowAdvancedRescrape((v) => !v)}
-            >
-              {showAdvancedRescrape ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-              精准重刮选项（指定详情页链接 / 勾选数据源 / 字段锁定）
-              {selectedProviders.length > 0 ? ` · ${selectedProviders.length} 源` : ''}
-              {lockedFieldCount > 0 ? ` · ${lockedFieldCount} 锁` : ''}
-            </button>
-
-            {showAdvancedRescrape ? (
-              <div className="stitch-rescrape-advanced u-mt-2" data-testid="review-rescrape-advanced">
-                <label className="kk-field">
-                  <span className="t-label u-inline-flex u-items-center u-gap-1">
-                    <Link2 size={12} aria-hidden="true" />
-                    指定详情页链接（可选，留空按番号/关键词刮削）
-                  </span>
-                  <div className="u-flex u-items-center u-gap-2">
-                    <input
-                      type="url"
-                      className="input mono u-flex-1"
-                      value={draft.url ?? ''}
-                      disabled={isBusy}
-                      placeholder="https://www.javbus.com/... 或 https://www.dmm.co.jp/..."
-                      aria-label="指定详情页链接"
-                      onChange={(e) => onDraftChange({ url: e.target.value }, draft)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !isBusy) onRescrape();
-                      }}
-                    />
-                    {(draft.url ?? '').trim() ? (
-                      <Button
-                        size="sm"
-                        disabled={isBusy}
-                        onClick={() => onRescrape({ url: (draft.url ?? '').trim() })}
-                      >
-                        按链接刮削
-                      </Button>
-                    ) : null}
-                  </div>
-                </label>
-
-                {isNumberScrape ? (
-                  <label className="kk-field">
-                    <span className="t-label">手动标题覆盖（可选）</span>
-                    <input
-                      type="text"
-                      className="input"
-                      value={draft.title}
-                      disabled={isBusy}
-                      placeholder="留空则使用刮削片名"
-                      aria-label="手动标题覆盖"
-                      onChange={(e) => onDraftChange({ title: e.target.value }, draft)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !isBusy) onRescrape();
-                      }}
-                    />
-                  </label>
-                ) : null}
-
-                <div className="kk-field">
-                  <div className="u-flex u-items-center u-between u-gap-2">
-                    <span className="t-label">数据源勾选（留空使用全局优先级）</span>
-                    {selectedProviders.length > 0 ? (
-                      <button
-                        type="button"
-                        className="stitch-link-btn"
-                        disabled={isBusy}
-                        onClick={() => onDraftChange({ providers: [] }, draft)}
-                      >
-                        清空重选
-                      </button>
-                    ) : null}
-                  </div>
-                  <div className="stitch-provider-chips" role="group" aria-label="勾选刮削数据源">
-                    {providerList.map((prov) => {
-                      const pressed = selectedProviders.some(
-                        (p) => p.toUpperCase() === prov.id.toUpperCase(),
-                      );
-                      return (
-                        <button
-                          key={prov.id}
-                          type="button"
-                          className="stitch-provider-chip"
-                          aria-pressed={pressed}
-                          disabled={isBusy}
-                          title={prov.enabled ? `${prov.name}（已启用）` : `${prov.name}（全局未启用，勾选可强制本次使用）`}
-                          onClick={() => toggleProvider(prov.id)}
-                        >
-                          {prov.name}
-                          {!prov.enabled ? <span className="u-muted">*</span> : null}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="kk-field">
-                  <div className="u-flex u-items-center u-between u-gap-2">
-                    <span className="t-label">锁定字段（重刮时保留现有值不被覆盖）</span>
-                    {lockedFieldCount > 0 ? (
-                      <button
-                        type="button"
-                        className="stitch-link-btn"
-                        disabled={isBusy}
-                        onClick={() => onDraftChange({ locked_fields: [] }, draft)}
-                      >
-                        全部解锁
-                      </button>
-                    ) : null}
-                  </div>
-                  <div className="stitch-provider-chips" role="group" aria-label="锁定元数据字段">
-                    {LOCKABLE_FIELD_OPTIONS.map((f) => {
-                      const pressed = isFieldLocked(lockedFields, f.id);
-                      return (
-                        <button
-                          key={f.id}
-                          type="button"
-                          className="stitch-lock-btn"
-                          aria-pressed={pressed}
-                          disabled={isBusy}
-                          onClick={() => toggleLockedField(f.id)}
-                        >
-                          {pressed ? <Lock size={11} /> : <Unlock size={11} />}
-                          {f.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
       </div>
 
-      {/* 5. Before / After Move Path Diff + 文件保留/保护/清理明细 */}
+      {/* 6. Before / After Move Path Diff + 文件保留/保护/清理明细 */}
       <div className="stitch-diff-box" data-testid="review-path-diff">
         <div className="u-flex u-items-center u-between u-gap-2">
           <span className="t-label">整理路径预览</span>
@@ -973,6 +806,254 @@ export function InboxPreviewPanel({
           </div>
         ) : null}
       </div>
+
+      {/* 7. 高级折叠区（精准重刮选项 + 字段来源溯源，均默认折叠） */}
+      {isPending || extras.fieldTraces.length > 0 ? (
+        <Stack gap="2">
+          {isPending ? (
+            <div>
+              <button
+                type="button"
+                className="stitch-link-btn"
+                data-testid="review-advanced-toggle"
+                onClick={() => setShowAdvancedRescrape((v) => !v)}
+              >
+                {showAdvancedRescrape ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                精准重刮选项（指定详情页链接 / 勾选数据源 / 字段锁定）
+                {selectedProviders.length > 0 ? ` · ${selectedProviders.length} 源` : ''}
+                {lockedFieldCount > 0 ? ` · ${lockedFieldCount} 锁` : ''}
+              </button>
+
+              {showAdvancedRescrape ? (
+                <div className="stitch-rescrape-advanced u-mt-2" data-testid="review-rescrape-advanced">
+                  <label className="kk-field">
+                    <span className="t-label u-inline-flex u-items-center u-gap-1">
+                      <Link2 size={12} aria-hidden="true" />
+                      指定详情页链接（可选，留空按番号/关键词刮削）
+                    </span>
+                    <div className="u-flex u-items-center u-gap-2">
+                      <input
+                        type="url"
+                        className="input mono u-flex-1"
+                        value={draft.url ?? ''}
+                        disabled={isBusy}
+                        placeholder="https://www.javbus.com/... 或 https://www.dmm.co.jp/..."
+                        aria-label="指定详情页链接"
+                        onChange={(e) => onDraftChange({ url: e.target.value }, draft)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !isBusy) onRescrape();
+                        }}
+                      />
+                      {(draft.url ?? '').trim() ? (
+                        <Button
+                          size="sm"
+                          disabled={isBusy}
+                          onClick={() => onRescrape({ url: (draft.url ?? '').trim() })}
+                        >
+                          按链接刮削
+                        </Button>
+                      ) : null}
+                    </div>
+                  </label>
+
+                  {isNumberScrape ? (
+                    <label className="kk-field">
+                      <span className="t-label">手动标题覆盖（可选）</span>
+                      <input
+                        type="text"
+                        className="input"
+                        value={draft.title}
+                        disabled={isBusy}
+                        placeholder="留空则使用刮削片名"
+                        aria-label="手动标题覆盖"
+                        onChange={(e) => onDraftChange({ title: e.target.value }, draft)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !isBusy) onRescrape();
+                        }}
+                      />
+                    </label>
+                  ) : null}
+
+                  <div className="kk-field">
+                    <div className="u-flex u-items-center u-between u-gap-2">
+                      <span className="t-label">数据源勾选（留空使用全局优先级）</span>
+                      {selectedProviders.length > 0 ? (
+                        <button
+                          type="button"
+                          className="stitch-link-btn"
+                          disabled={isBusy}
+                          onClick={() => onDraftChange({ providers: [] }, draft)}
+                        >
+                          清空重选
+                        </button>
+                      ) : null}
+                    </div>
+                    <div className="stitch-provider-chips" role="group" aria-label="勾选刮削数据源">
+                      {providerList.map((prov) => {
+                        const pressed = selectedProviders.some(
+                          (p) => p.toUpperCase() === prov.id.toUpperCase(),
+                        );
+                        return (
+                          <button
+                            key={prov.id}
+                            type="button"
+                            className="stitch-provider-chip"
+                            aria-pressed={pressed}
+                            disabled={isBusy}
+                            title={prov.enabled ? `${prov.name}（已启用）` : `${prov.name}（全局未启用，勾选可强制本次使用）`}
+                            onClick={() => toggleProvider(prov.id)}
+                          >
+                            {prov.name}
+                            {!prov.enabled ? <span className="u-muted">*</span> : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="kk-field">
+                    <div className="u-flex u-items-center u-between u-gap-2">
+                      <span className="t-label">锁定字段（重刮时保留现有值不被覆盖）</span>
+                      {lockedFieldCount > 0 ? (
+                        <button
+                          type="button"
+                          className="stitch-link-btn"
+                          disabled={isBusy}
+                          onClick={() => onDraftChange({ locked_fields: [] }, draft)}
+                        >
+                          全部解锁
+                        </button>
+                      ) : null}
+                    </div>
+                    <div className="stitch-provider-chips" role="group" aria-label="锁定元数据字段">
+                      {LOCKABLE_FIELD_OPTIONS.map((f) => {
+                        const pressed = isFieldLocked(lockedFields, f.id);
+                        return (
+                          <button
+                            key={f.id}
+                            type="button"
+                            className="stitch-lock-btn"
+                            aria-pressed={pressed}
+                            disabled={isBusy}
+                            onClick={() => toggleLockedField(f.id)}
+                          >
+                            {pressed ? <Lock size={11} /> : <Unlock size={11} />}
+                            {f.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {extras.fieldTraces.length > 0 ? (
+            <Stack gap="2">
+              <div className="u-flex u-items-center u-between u-gap-2">
+                <button
+                  type="button"
+                  className="stitch-link-btn"
+                  onClick={() => setShowTraces((v) => !v)}
+                >
+                  {showTraces ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                  字段来源溯源 ({extras.fieldTraces.length})
+                  {lockedFieldCount > 0 ? ` · 已锁定 ${lockedFieldCount}` : ''}
+                </button>
+                {extras.providerTraces.length > 0 ? (
+                  <span className="t-meta tnum">
+                    数据源响应 {extras.providerTraces.filter((t) => t.ok).length}/
+                    {extras.providerTraces.length}
+                  </span>
+                ) : null}
+              </div>
+
+              {showTraces ? (
+                <div className="stitch-trace-grid" data-testid="review-field-traces">
+                  {extras.fieldTraces.map((trace) => {
+                    const isLocked = isFieldLocked(lockedFields, trace.field);
+                    const hasDiffTrans =
+                      Boolean(trace.original_value) &&
+                      Boolean(trace.translated_value) &&
+                      trace.original_value !== trace.translated_value;
+                    const reasonText = formatFieldTraceReason(trace.reason);
+                    return (
+                      <div key={trace.field} className="stitch-trace-card">
+                        <div className="stitch-trace-head">
+                          <span className="u-inline-flex u-items-center u-gap-1 u-min-w-0">
+                            <strong className="t-label">{fieldTraceLabel(trace.field)}</strong>
+                            {trace.provider ? (
+                              <span className="badge b-accent mono">{trace.provider}</span>
+                            ) : null}
+                            {(() => {
+                              const sourceHref = safeExternalHref(trace.source_url);
+                              if (!sourceHref) return null;
+                              return (
+                                <a
+                                  href={sourceHref}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="t-meta"
+                                  title={sourceHref}
+                                  aria-label={`查看 ${fieldTraceLabel(trace.field)} 来源页面`}
+                                >
+                                  <ExternalLink size={12} aria-hidden="true" />
+                                </a>
+                              );
+                            })()}
+                          </span>
+                          <button
+                            type="button"
+                            className="stitch-lock-btn"
+                            aria-pressed={isLocked}
+                            disabled={isBusy}
+                            title={isLocked ? '点击解锁该字段，下次重刮将覆盖' : '点击锁定该字段，下次重刮保持不变'}
+                            onClick={() => toggleLockedField(trace.field)}
+                          >
+                            {isLocked ? <Lock size={11} /> : <Unlock size={11} />}
+                            {isLocked ? '已锁定' : '锁定'}
+                          </button>
+                        </div>
+
+                        {hasDiffTrans ? (
+                          <div className="t-meta u-grid u-gap-1">
+                            <span className="trunc" title={trace.translated_value}>
+                              译：{trace.translated_value}
+                            </span>
+                            <span className="trunc u-muted" title={trace.original_value}>
+                              原：{trace.original_value}
+                            </span>
+                          </div>
+                        ) : trace.original_value || trace.translated_value ? (
+                          <div
+                            className="t-meta trunc"
+                            title={trace.translated_value || trace.original_value}
+                          >
+                            {trace.translated_value || trace.original_value}
+                          </div>
+                        ) : null}
+
+                        {reasonText ? (
+                          <div className="t-meta u-muted trunc" title={reasonText}>
+                            {reasonText}
+                          </div>
+                        ) : null}
+
+                        {trace.candidates && trace.candidates.length > 1 ? (
+                          <div className="t-meta u-muted trunc" title={trace.candidates.map((c) => `${c.provider}: ${c.value}`).join('\n')}>
+                            多源候选：{trace.candidates.map((c) => c.provider).join(' / ')}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </Stack>
+          ) : null}
+        </Stack>
+      ) : null}
     </>
   );
 

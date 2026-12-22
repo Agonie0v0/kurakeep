@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -54,10 +55,13 @@ type Options struct {
 
 // Translator 翻译器，并发安全。
 type Translator struct {
-	opts    Options
-	client  *http.Client
-	initErr error
-	cache   *cache
+	opts              Options
+	client            *http.Client
+	initErr           error
+	cache             *cache
+	googleMu          sync.Mutex
+	googleLast        time.Time
+	googleMinInterval time.Duration
 }
 
 // New 创建翻译器并填充默认值。
@@ -78,7 +82,9 @@ func New(opts Options) *Translator {
 	t := &Translator{opts: opts, cache: newCache(opts.CacheTTL, 2048)}
 	t.client = opts.HTTPClient
 	if t.client == nil {
+		t.googleMinInterval = googleDefaultMinInterval
 		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.Proxy = nil
 		if p := strings.TrimSpace(opts.ProxyURL); p != "" {
 			u, err := url.Parse(p)
 			if err != nil || u.Host == "" {
@@ -232,7 +238,249 @@ type protEntry struct {
 	fold    bool // 大小写不敏感（术语表）
 }
 
-var restoreRe = regexp.MustCompile(`(?i)⟦\s*([AG])\s*(\d+)\s*⟧`)
+var restoreRe = regexp.MustCompile(`(?i)(?:⟦|【|\[|《|「)\s*([AGＡＧ])\s*([0-9０-９]+)\s*(?:⟧|】|\]|》|」)`)
+
+func normalizePlaceholderToken(kind, num string) string {
+	var k byte
+	switch strings.ToUpper(kind) {
+	case "A", "Ａ":
+		k = 'A'
+	case "G", "Ｇ":
+		k = 'G'
+	default:
+		return ""
+	}
+	var sb strings.Builder
+	sb.Grow(len(num) + 8)
+	sb.WriteString("⟦")
+	sb.WriteByte(k)
+	for _, r := range num {
+		if r >= '０' && r <= '９' {
+			r = '0' + (r - '０')
+		}
+		sb.WriteRune(r)
+	}
+	sb.WriteString("⟧")
+	return sb.String()
+}
+
+func isActorSep(r rune) bool {
+	if unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case '/', '／', '・', '·', '|', '｜', '-', '－', '—', '–', ',', '、', '，':
+		return true
+	}
+	return false
+}
+
+func matchOpenBracket(r rune) (rune, bool) {
+	switch r {
+	case '[':
+		return ']', true
+	case '【':
+		return '】', true
+	case '(':
+		return ')', true
+	case '（':
+		return '）', true
+	case '「':
+		return '」', true
+	case '『':
+		return '』', true
+	}
+	return 0, false
+}
+
+func matchCloseBracket(r rune) (rune, bool) {
+	switch r {
+	case ']':
+		return '[', true
+	case '】':
+		return '【', true
+	case ')':
+		return '(', true
+	case '）':
+		return '（', true
+	case '」':
+		return '「', true
+	case '』':
+		return '『', true
+	}
+	return 0, false
+}
+
+func hasMeaningfulCore(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func skipSpacesLeft(s string, i int) int {
+	for i < len(s) {
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		i += sz
+	}
+	return i
+}
+
+func skipActorSepsLeft(s string, i int) int {
+	for i < len(s) {
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if !isActorSep(r) {
+			break
+		}
+		i += sz
+	}
+	return i
+}
+
+func skipSpacesRight(s string, j int) int {
+	for j > 0 {
+		r, sz := utf8.DecodeLastRuneInString(s[:j])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		j -= sz
+	}
+	return j
+}
+
+func skipActorSepsRight(s string, j int) int {
+	for j > 0 {
+		r, sz := utf8.DecodeLastRuneInString(s[:j])
+		if !isActorSep(r) {
+			break
+		}
+		j -= sz
+	}
+	return j
+}
+
+func stripLeadingActor(s, actor string) (int, bool) {
+	i := skipSpacesLeft(s, 0)
+	if i >= len(s) {
+		return 0, false
+	}
+	if r, sz := utf8.DecodeRuneInString(s[i:]); r != utf8.RuneError {
+		if closeB, ok := matchOpenBracket(r); ok {
+			pos := skipSpacesLeft(s, i+sz)
+			if strings.HasPrefix(s[pos:], actor) {
+				pos = skipSpacesLeft(s, pos+len(actor))
+				if cr, csz := utf8.DecodeRuneInString(s[pos:]); cr == closeB {
+					return skipActorSepsLeft(s, pos+csz), true
+				}
+			}
+		}
+	}
+	if !strings.HasPrefix(s[i:], actor) {
+		return 0, false
+	}
+	pos := i + len(actor)
+	if pos == len(s) {
+		return pos, true
+	}
+	nr, _ := utf8.DecodeRuneInString(s[pos:])
+	if isActorSep(nr) {
+		return skipActorSepsLeft(s, pos), true
+	}
+	if _, isOpen := matchOpenBracket(nr); isOpen {
+		return pos, true
+	}
+	return 0, false
+}
+
+func stripTrailingActor(s, actor string) (int, bool) {
+	j := skipSpacesRight(s, len(s))
+	if j <= 0 {
+		return len(s), false
+	}
+	if r, sz := utf8.DecodeLastRuneInString(s[:j]); r != utf8.RuneError {
+		if openB, ok := matchCloseBracket(r); ok {
+			pos := skipSpacesRight(s, j-sz)
+			if strings.HasSuffix(s[:pos], actor) {
+				pos = skipSpacesRight(s, pos-len(actor))
+				if or, osz := utf8.DecodeLastRuneInString(s[:pos]); or == openB {
+					return skipActorSepsRight(s, pos-osz), true
+				}
+			}
+		}
+	}
+	if !strings.HasSuffix(s[:j], actor) {
+		return len(s), false
+	}
+	pos := j - len(actor)
+	if pos == 0 {
+		return 0, true
+	}
+	pr, _ := utf8.DecodeLastRuneInString(s[:pos])
+	if isActorSep(pr) {
+		return skipActorSepsRight(s, pos), true
+	}
+	if _, isClose := matchCloseBracket(pr); isClose {
+		return pos, true
+	}
+	return len(s), false
+}
+
+// stripEdgeActors 剥离文本首尾独立出现的演员名（按长度降序，支持常见分隔符与成对括号）。
+// 若剥离后剩余核心文本为空或仅剩标点/空白，则放弃剥离返回原文。
+func stripEdgeActors(text string, actors []string) (prefix, core, suffix string) {
+	seen := make(map[string]bool, len(actors))
+	cleaned := make([]string, 0, len(actors))
+	for _, a := range actors {
+		a = strings.TrimSpace(a)
+		if a == "" || seen[a] {
+			continue
+		}
+		seen[a] = true
+		cleaned = append(cleaned, a)
+	}
+	if len(cleaned) == 0 {
+		return "", text, ""
+	}
+	sort.SliceStable(cleaned, func(i, j int) bool { return len(cleaned[i]) > len(cleaned[j]) })
+
+	start, end := 0, len(text)
+	for start < end {
+		changed := false
+		for _, a := range cleaned {
+			if adv, ok := stripLeadingActor(text[start:end], a); ok && adv > 0 {
+				start += adv
+				changed = true
+				break
+			}
+		}
+		if changed {
+			continue
+		}
+		for _, a := range cleaned {
+			if newLen, ok := stripTrailingActor(text[start:end], a); ok && newLen < end-start {
+				end = start + newLen
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	if start == 0 && end == len(text) {
+		return "", text, ""
+	}
+	core = text[start:end]
+	if !hasMeaningfulCore(core) {
+		return "", text, ""
+	}
+	return text[:start], core, text[end:]
+}
 
 func (t *Translator) buildEntries(actors []string) []protEntry {
 	var es []protEntry
@@ -304,7 +552,10 @@ func restore(text string, used []protEntry) (string, bool) {
 	found := map[string]bool{}
 	out := restoreRe.ReplaceAllStringFunc(text, func(m string) string {
 		sub := restoreRe.FindStringSubmatch(m)
-		tok := "⟦" + strings.ToUpper(sub[1]) + sub[2] + "⟧"
+		if len(sub) < 3 {
+			return m
+		}
+		tok := normalizePlaceholderToken(sub[1], sub[2])
 		if rep, ok := byToken[tok]; ok {
 			found[tok] = true
 			return rep
@@ -321,31 +572,35 @@ func restore(text string, used []protEntry) (string, bool) {
 
 func (t *Translator) translateProtected(ctx context.Context, kind, text string, actors []string) (string, error) {
 	validate := kind == kindTitle || kind == kindSummary
+	prefix, core, suffix := "", text, ""
+	if t.opts.Provider != "openai" && t.opts.PreserveActors && len(actors) > 0 {
+		prefix, core, suffix = stripEdgeActors(text, actors)
+	}
 	es := t.buildEntries(actors)
 	if len(es) == 0 {
-		out, err := t.callProvider(ctx, kind, text, false)
+		out, err := t.callProvider(ctx, kind, core, false)
 		if err != nil {
 			return "", err
 		}
 		if validate {
-			if vErr := ValidateOutput(t.opts.TargetLang, text, out); vErr != nil {
+			if vErr := ValidateOutput(t.opts.TargetLang, core, out); vErr != nil {
 				return "", t.errorf(t.opts.Provider, "%v", vErr)
 			}
 		}
-		return out, nil
+		return prefix + out + suffix, nil
 	}
-	masked, used := protect(text, es)
+	masked, used := protect(core, es)
 	if len(used) == 0 {
-		out, err := t.callProvider(ctx, kind, text, false)
+		out, err := t.callProvider(ctx, kind, core, false)
 		if err != nil {
 			return "", err
 		}
 		if validate {
-			if vErr := ValidateOutput(t.opts.TargetLang, text, out); vErr != nil {
+			if vErr := ValidateOutput(t.opts.TargetLang, core, out); vErr != nil {
 				return "", t.errorf(t.opts.Provider, "%v", vErr)
 			}
 		}
-		return out, nil
+		return prefix + out + suffix, nil
 	}
 	out, err := t.callProvider(ctx, kind, masked, true)
 	if err != nil {
@@ -353,23 +608,23 @@ func (t *Translator) translateProtected(ctx context.Context, kind, text string, 
 	}
 	if res, ok := restore(out, used); ok {
 		if validate {
-			if vErr := validateOutputParts(t.opts.TargetLang, text, out, text, res); vErr != nil {
+			if vErr := validateOutputParts(t.opts.TargetLang, core, out, core, res); vErr != nil {
 				return "", t.errorf(t.opts.Provider, "%v", vErr)
 			}
 		}
-		return res, nil
+		return prefix + res + suffix, nil
 	}
 	// 占位符丢失：放弃保护，直接翻译原文
-	fallback, err := t.callProvider(ctx, kind, text, false)
+	fallback, err := t.callProvider(ctx, kind, core, false)
 	if err != nil {
 		return "", err
 	}
 	if validate {
-		if vErr := ValidateOutput(t.opts.TargetLang, text, fallback); vErr != nil {
+		if vErr := ValidateOutput(t.opts.TargetLang, core, fallback); vErr != nil {
 			return "", t.errorf(t.opts.Provider, "%v", vErr)
 		}
 	}
-	return fallback, nil
+	return prefix + fallback + suffix, nil
 }
 
 // ---------- 提供方分发与 HTTP ----------

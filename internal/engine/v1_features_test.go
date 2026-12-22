@@ -665,6 +665,47 @@ func TestV1_DeadlinksEmbyNotifyBackoffAndTgPoller(t *testing.T) {
 		t.Fatalf("expected history updated to synced/emby-recheck-1, got %+v err=%v", updatedMissing, err)
 	}
 
+	// Verify JAV item whose Emby Name comes from movie.nfo <title> (without JAV number) matches cleanly.
+	const javNfoTitle = "昏●ドラッグを飲まされ裸で助けを求めてきた社長の娘を追撃レ×プ 桃尻かなめ"
+	hJavMissing := &db.HistoryItem{
+		Ts:           now.Unix() + 20,
+		Action:       "ingested",
+		MediaType:    "jav",
+		OriginalName: "fsdss-281_LTX_A2.mp4",
+		JavNumber:    "FSDSS-281",
+		JavTitle:     javNfoTitle,
+		TargetDir:    "/115open/kurakeep/media/日区/多人/FSDSS-281 " + javNfoTitle,
+		KeptFiles:    []string{"FSDSS-281.mp4"},
+		EmbyStatus:   "missing",
+	}
+	if err := database.InsertHistory(context.Background(), hJavMissing); err != nil {
+		t.Fatalf("InsertHistory jav missing item: %v", err)
+	}
+	embyJavSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/Items" && r.URL.Query().Get("SearchTerm") == javNfoTitle {
+			_, _ = w.Write([]byte(`{"Items":[{"Id":"emby-jav-281","Name":"` + javNfoTitle + `","Type":"Movie","Path":"/strm/日区/多人/FSDSS-281 ` + javNfoTitle + `/FSDSS-281.strm"}],"TotalRecordCount":1}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"Items":[],"TotalRecordCount":0}`))
+	}))
+	defer embyJavSrv.Close()
+
+	cfgJav, _ := database.LoadConfig(context.Background())
+	cfgJav.Emby.BaseURL = embyJavSrv.URL
+	cfgJav.Emby.PathMappings = []config.PathMapping{{CloudPrefix: "/115open/kurakeep/media", EmbyPrefix: "/strm"}}
+	if err := database.SaveConfig(context.Background(), cfgJav); err != nil {
+		t.Fatalf("SaveConfig jav recheck: %v", err)
+	}
+	vRes3, err := eng.VerifyEmbyItems(context.Background(), nil, false)
+	if err != nil || vRes3.Checked != 1 || vRes3.Synced != 1 || vRes3.Missing != 0 {
+		t.Fatalf("expected JAV NFO title item synced, got res=%+v err=%v", vRes3, err)
+	}
+	updatedJav, err := database.GetHistory(context.Background(), hJavMissing.ID)
+	if err != nil || updatedJav.EmbyStatus != "synced" || updatedJav.EmbyItemID != "emby-jav-281" {
+		t.Fatalf("expected jav history updated to synced/emby-jav-281, got %+v err=%v", updatedJav, err)
+	}
+
 	// TestNotify + Cross-run Risk Backoff + MaintenanceLock
 	nOK, nRes, err := eng.TestNotify(context.Background())
 	if err != nil || !nOK || len(nRes) == 0 || webhookCalls.Load() < 1 {
