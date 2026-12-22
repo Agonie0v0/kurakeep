@@ -1221,4 +1221,14 @@ func TestGetHistoryByIDDryRunDefaultsDiagnosticsTPDBDashboardCacheAndUpdateLock(
 	if updResp.StatusCode != http.StatusConflict {
 		t.Fatalf("POST /api/system/update/apply during maintenance lock status=%d body=%s, want 409", updResp.StatusCode, updRaw)
 	}
+
+	// 5. Once idle, POST /api/system/update/apply must NOT self-lock with 409 Conflict;
+	// it must reach updater.StartUpdate (which returns 400 ErrSelfUpdateUnavailable in test env).
+	idleResp, idleRaw := env.doJSON(t, http.MethodPost, "/api/system/update/apply", map[string]any{"force": false})
+	if idleResp.StatusCode == http.StatusConflict {
+		t.Fatalf("POST /api/system/update/apply when idle self-locked with 409: body=%s", idleRaw)
+	}
+	if idleResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST /api/system/update/apply when idle status=%d body=%s, want 400 (self-update unavailable in test)", idleResp.StatusCode, idleRaw)
+	}
 }

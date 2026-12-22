@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -31,24 +32,23 @@ func (s *Server) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.engine.Status().Running {
-		writeError(w, http.StatusConflict, "当前有整理任务正在运行，请先中止或等待完成后再升级")
-		return
-	}
-
 	var st updater.UpdateState
-	err := s.engine.WithMaintenanceLock(func() error {
-		if s.engine.Status().Running {
+	err := s.engine.WithMaintenanceTask(r.Context(), "updating", "在线更新", false, func(taskCtx context.Context) error {
+		if s.isLibraryBusy() {
 			return engine.ErrMaintenanceBusy
 		}
 		var startErr error
-		st, startErr = s.updater.StartUpdate(r.Context(), req.Force)
+		st, startErr = s.updater.StartUpdate(taskCtx, req.Force)
 		return startErr
 	})
 	if err != nil {
 		switch {
 		case errors.Is(err, engine.ErrMaintenanceBusy):
-			writeError(w, http.StatusConflict, "当前有整理或维护任务正在运行，请先中止或等待完成后再升级")
+			msg := strings.TrimSpace(err.Error())
+			if msg == "" {
+				msg = "当前有整理或维护任务正在运行，请先中止或等待完成后再升级"
+			}
+			writeError(w, http.StatusConflict, msg)
 		case errors.Is(err, updater.ErrUpdateInProgress):
 			writeError(w, http.StatusConflict, err.Error())
 		case errors.Is(err, updater.ErrSelfUpdateUnavailable):
