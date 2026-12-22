@@ -678,16 +678,21 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Get("/runs", s.handleListRuns)
 			priv.Get("/logs", s.handleQueryLogs)
 			priv.Get("/events", s.handleSSEEvents)
+			priv.Get("/tasks/bg", s.handleGetBgTasks)
+			priv.Post("/tasks/bg/{kind}/cancel", s.handleCancelBgTask)
+			priv.Delete("/tasks/bg/{kind}", s.handleDismissBgTask)
 
 			priv.Get("/inbox", s.handleListInbox)
 			priv.Get("/inbox/children", s.handleListInboxChildren)
 			priv.Post("/inbox/prepare", s.handlePrepareInbox)
 			priv.Post("/inbox/organize", s.handleOrganizeInbox)
+			priv.Post("/inbox/organize/start", s.handleOrganizeInboxStart)
 			priv.Post("/inbox/dismiss", s.handleDismissInbox)
 
 			priv.Get("/review", s.handleListReview)
 			priv.Post("/review/scan", s.handleScanReview)
 			priv.Post("/review/approve-batch", s.handleApproveReviewBatch)
+			priv.Post("/review/approve-batch/start", s.handleApproveReviewBatchStart)
 			priv.Post("/review/{id}/rescrape", s.handleRescrapeReview)
 			priv.Post("/review/{id}/block-source", s.handleBlockReviewSource)
 			priv.Post("/review/{id}/approve", s.handleApproveReview)
@@ -712,9 +717,11 @@ func (s *Server) buildRouter() chi.Router {
 
 			priv.Post("/library/rewash/preview", s.handleRewashPreview)
 			priv.Post("/library/rewash/execute", s.handleRewashExecute)
+			priv.Post("/library/rewash/start", s.handleRewashStart)
 
 			priv.Get("/deadlinks", s.handleGetDeadlinks)
 			priv.Post("/deadlinks/scan", s.handleScanDeadlinks)
+			priv.Post("/deadlinks/scan/start", s.handleDeadlinksScanStart)
 			priv.Post("/deadlinks/{id}/clean", s.handleCleanDeadlink)
 
 			priv.Post("/test/emby", s.handleTestEmby)
@@ -729,6 +736,7 @@ func (s *Server) buildRouter() chi.Router {
 
 			priv.Get("/runs/{id}/actions", s.handleListRunActions)
 			priv.Post("/runs/{id}/rollback", s.handleRollbackRun)
+			priv.Post("/runs/{id}/rollback/start", s.handleRollbackRunStart)
 
 			priv.Get("/system/backups", s.handleListBackups)
 			priv.Post("/system/backups", s.handleCreateBackup)
@@ -806,8 +814,11 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/media/backfill/run", s.handleBackfillRun)
 			priv.Get("/media/backfill/status", s.handleBackfillStatus)
 			priv.Post("/media/batch/rescrape", s.handleBatchRescrape)
+			priv.Post("/media/batch/rescrape/start", s.handleBatchRescrapeStart)
 			priv.Post("/media/batch/probe", s.handleBatchProbe)
+			priv.Post("/media/batch/probe/start", s.handleBatchProbeStart)
 			priv.Post("/media/batch/purge", s.handleBatchPurgeMedia)
+			priv.Post("/media/batch/purge/start", s.handleBatchPurgeMediaStart)
 
 			priv.Get("/scrape/jobs", s.handleListScrapeJobs)
 			priv.Post("/scrape/jobs/{id}/retry", s.handleRetryScrapeJob)
@@ -875,6 +886,7 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Get("/strm/status", s.handleStrmStatus)
 			priv.Post("/strm/preview", s.handleStrmPreview)
 			priv.Post("/strm/sync", s.handleStrmSync)
+			priv.Post("/strm/sync/start", s.handleStrmSyncStart)
 			priv.Post("/strm/test-play", s.handleStrmTestPlay)
 			priv.Post("/strm/rotate-secret", s.handleStrmRotateSecret)
 			priv.Post("/storage/115/qr/start", s.handleP115QRStart)

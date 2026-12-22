@@ -251,6 +251,16 @@ func TestRewashMultiVideoAndNestedSubdirs(t *testing.T) {
 			if pit.Conflict || pit.InnerVideoChanges != 5 {
 				t.Fatalf("expected conflict=false inner_video_changes=5, got %+v", pit)
 			}
+			wantPreviewFiles := []RewashPreviewFile{
+				{RelSubDir: "", OldName: v1Name, NewName: "娜娜 正片SM调教系列我的主人是舅妈.mp4"},
+				{RelSubDir: "", OldName: v2Name, NewName: "足.mp4"},
+				{RelSubDir: "", OldName: v3Name, NewName: "我想你啦.mp4"},
+				{RelSubDir: "", OldName: v4Name, NewName: "日理万机女房东.mp4"},
+				{RelSubDir: "睡衣特辑", OldName: subVName, NewName: "2.8私信 萝卜插入双洞.mp4"},
+			}
+			if !slices.Equal(pit.Files, wantPreviewFiles) {
+				t.Fatalf("pit.Files = %+v, want %+v", pit.Files, wantPreviewFiles)
+			}
 
 			// 2. RewashExecute renames only inner videos & sidecars, never renaming top-level dir.
 			execRes, err := eng.RewashExecute(ctx, "/lib/OnlyFans", []RewashExecuteItem{{
@@ -589,5 +599,138 @@ func TestRewashBatchRenameAndCollisionDedup(t *testing.T) {
 	}
 	if prev2.WillRename != 0 || len(prev2.Items) != 0 {
 		t.Fatalf("expected 0 pending rewash items after collision dedup (idempotent), got %+v", prev2)
+	}
+}
+
+func TestStartRewashAsync_ProgressAndCompletion(t *testing.T) {
+	const mb = int64(1024 * 1024)
+	ctx := t.Context()
+
+	database := newTestDB(t)
+	ms := newBatchMockStorage(config.Backend115)
+	ms.strictMissingDirs = true
+	ms.ensurePath("/inbox/OnlyFans")
+	libRootID := ms.ensurePath("/lib/OnlyFans")
+	dirID := ms.addDir(libRootID, "Nana taipei", 100)
+	subDirID := ms.addDir(dirID, "睡衣特辑", 100)
+
+	v1Name := "www.98T.la@nana_taipei娜娜2024-02-19Onlyfans正片SM调教系列我的主人是舅妈(1).mp4"
+	v2Name := "足_3840x2160_ghq-5.mp4"
+	v3Name := "我想你啦_3840x2160_chf-12.mp4"
+	v4Name := "www.98T.la@nana-20240311-[日理万机女房东].mp4"
+	v5Name := "01.mp4"
+	subVName := "2.8私信 萝卜插入双洞 (AI增强4K).mp4"
+
+	v1ID := ms.addFileWithPickCode(dirID, v1Name, 300*mb, 101, "pc_v1")
+	ms.addFileWithPickCode(dirID, v2Name, 220*mb, 102, "pc_v2")
+	ms.addFileWithPickCode(dirID, v3Name, 240*mb, 103, "pc_v3")
+	ms.addFileWithPickCode(dirID, v4Name, 250*mb, 104, "pc_v4")
+	ms.addFileWithPickCode(dirID, v5Name, 180*mb, 105, "pc_v5")
+	ms.addFileWithPickCode(subDirID, subVName, 260*mb, 106, "pc_sub1")
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.Backend115
+	cfg.Cookies115 = "UID=4001_A1_1; CID=2; SEID=3; KID=4"
+	cfg.Categories = []config.CategoryConfig{{
+		ID:         "onlyfans",
+		Name:       "OnlyFans",
+		Enabled:    true,
+		Pipeline:   config.PipelineClean,
+		InboxDir:   "/inbox/OnlyFans",
+		LibraryDir: "/lib/OnlyFans",
+	}}
+	if err := database.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	histItem := &db.HistoryItem{
+		Ts:            time.Unix(1735000000, 0).Unix(),
+		Action:        "ingested",
+		MediaType:     "onlyfans",
+		OriginalName:  "Nana taipei",
+		JavTitle:      "Nana taipei",
+		TargetDir:     "/lib/OnlyFans/Nana taipei",
+		TargetDirID:   dirID,
+		PrimaryFileID: v1ID,
+		StorageScope:  storageInstanceID(cfg, ms),
+		KeptFiles: []string{
+			v1Name,
+			v2Name,
+			v3Name,
+			v4Name,
+			v5Name,
+			"睡衣特辑/" + subVName,
+		},
+	}
+	if err := database.InsertHistory(ctx, histItem); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+		WithOpDelayOverride(0, 0),
+	)
+
+	prev, err := eng.RewashPreview(ctx, "/lib/OnlyFans")
+	if err != nil || len(prev.Items) != 1 {
+		t.Fatalf("RewashPreview = (%+v, %v)", prev, err)
+	}
+	pit := prev.Items[0]
+
+	snap, err := eng.StartRewashAsync("/lib/OnlyFans", []RewashExecuteItem{{
+		HistoryID: pit.HistoryID,
+		DirID:     pit.DirID,
+		OldDir:    pit.OldDir,
+		NewDir:    pit.NewDir,
+	}})
+	if err != nil {
+		t.Fatalf("StartRewashAsync error = %v", err)
+	}
+	if snap == nil || !snap.Running || snap.Status != BgTaskRunning {
+		t.Fatalf("expected initial snapshot running=true status=running, got %+v", snap)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	var finalSnap BgTaskSnapshot
+	for {
+		finalSnap = eng.BgTasks().Get(BgKindRewash)
+		if !finalSnap.Running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for async rewash completion, last snapshot=%+v", finalSnap)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	if finalSnap.Status != BgTaskDone {
+		t.Fatalf("expected final status=done, got %+v", finalSnap)
+	}
+	if finalSnap.Total < 5 || finalSnap.Done != finalSnap.Total {
+		t.Fatalf("expected total>=5 and done==total, got total=%d done=%d (snap=%+v)", finalSnap.Total, finalSnap.Done, finalSnap)
+	}
+	if finalSnap.SubTotal != 1 || finalSnap.SubDone != 1 || finalSnap.Succeeded != 1 {
+		t.Fatalf("expected sub_total=1 sub_done=1 succeeded=1, got %+v", finalSnap)
+	}
+	if rf, ok := finalSnap.Meta["renamed_files"].(int); !ok || rf != 5 {
+		t.Fatalf("expected meta[renamed_files]=5, got %#v", finalSnap.Meta["renamed_files"])
+	}
+
+	gotRootCloud := testNames(ms.listChildrenByPath("/lib/OnlyFans/Nana taipei"))
+	wantRootCloud := []string{
+		"01.mp4",
+		"娜娜 正片SM调教系列我的主人是舅妈.mp4",
+		"我想你啦.mp4",
+		"日理万机女房东.mp4",
+		"睡衣特辑",
+		"足.mp4",
+	}
+	if !slices.Equal(gotRootCloud, wantRootCloud) {
+		t.Fatalf("root cloud files = %v, want %v", gotRootCloud, wantRootCloud)
+	}
+	gotSubCloud := testNames(ms.listChildrenByPath("/lib/OnlyFans/Nana taipei/睡衣特辑"))
+	wantSubCloud := []string{"2.8私信 萝卜插入双洞.mp4"}
+	if !slices.Equal(gotSubCloud, wantSubCloud) {
+		t.Fatalf("sub cloud files = %v, want %v", gotSubCloud, wantSubCloud)
 	}
 }

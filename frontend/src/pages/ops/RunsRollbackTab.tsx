@@ -7,6 +7,7 @@ import {
   Square,
   TestTube2,
 } from 'lucide-react';
+import { InlineTaskProgress, useBgTask } from '../../components/InlineTaskProgress';
 import { PreviewResults } from '../../components/PreviewResults';
 import { useToast } from '../../components/Toast';
 import {
@@ -72,10 +73,14 @@ export function RunsRollbackTab({
   const [runActions, setRunActions] = useState<RunActionRecord[]>([]);
   const [actionsLoading, setActionsLoading] = useState(false);
   const [rollbackTarget, setRollbackTarget] = useState<RunRecord | null>(null);
-  const [rollingBack, setRollingBack] = useState(false);
+  const [startingRollback, setStartingRollback] = useState(false);
   const [runBusy, setRunBusy] = useState<'dry' | 'cancel' | null>(null);
   const initialMountRef = useRef(true);
   const actionReqSeqRef = useRef(0);
+  const selectedRunRef = useRef<RunRecord | undefined>(undefined);
+  selectedRunRef.current = selectedRun;
+  const onRefreshAllRef = useRef(onRefreshAll);
+  onRefreshAllRef.current = onRefreshAll;
 
   const loadRuns = useCallback(async () => {
     setRunsLoading(true);
@@ -93,11 +98,11 @@ export function RunsRollbackTab({
     async (run: RunRecord) => {
       const seq = ++actionReqSeqRef.current;
       setSelectedId(run.id);
-    if (run.mode === 'dry_run') {
-      setRunActions([]);
-      setActionsLoading(false);
-      return;
-    }
+      if (run.mode === 'dry_run') {
+        setRunActions([]);
+        setActionsLoading(false);
+        return;
+      }
       setActionsLoading(true);
       try {
         const res = await api.listRunActions(run.id);
@@ -115,6 +120,31 @@ export function RunsRollbackTab({
     },
     [toast],
   );
+
+  const rollbackTask = useBgTask('rollback', {
+    onFinished: (snap) => {
+      if (snap.status === 'failed') {
+        toast.error('撤销失败', snap.message || snap.errors?.[0]);
+      } else if (snap.status === 'cancelled') {
+        toast.warning('撤销已停止', snap.message || `已还原 ${snap.succeeded} 个动作`);
+      } else if (snap.failed > 0 || (snap.errors?.length ?? 0) > 0) {
+        toast.warning(
+          '撤销部分完成',
+          snap.message || snap.errors?.slice(0, 2).join('；'),
+        );
+      } else {
+        toast.success(
+          '撤销完成',
+          snap.message || `已逆序还原 ${snap.succeeded} 个动作`,
+        );
+      }
+      void Promise.all([loadRuns(), onRefreshAllRef.current?.()]);
+      const currentSelected = selectedRunRef.current;
+      if (currentSelected) {
+        void loadActionsForRun(currentSelected);
+      }
+    },
+  });
 
   useEffect(() => {
     void loadRuns();
@@ -146,32 +176,21 @@ export function RunsRollbackTab({
   };
 
   const handleConfirmRollback = async () => {
-    if (!rollbackTarget) return;
-    setRollingBack(true);
+    if (!rollbackTarget || startingRollback || rollbackTask.running) return;
+    const target = rollbackTarget;
+    setStartingRollback(true);
     try {
-      const res = await api.rollbackRun(rollbackTarget.id);
-      if (res.failed > 0 || res.errors?.length > 0) {
-        toast.warning(
-          res.failed > 0
-            ? `批次 #${rollbackTarget.id} 撤销部分完成：还原 ${res.reverted}，失败 ${res.failed}`
-            : `批次 #${rollbackTarget.id} 文件已还原，已保留非空目录`,
-          res.errors?.slice(0, 2).join('；') || res.note,
-        );
-      } else {
-        toast.success(
-          `批次 #${rollbackTarget.id} 撤销完成`,
-          `已逆序还原 ${res.reverted} 项保留文件${res.note ? ` · ${res.note}` : ''}`,
-        );
-      }
+      const snap = await api.startRollbackRun(target.id);
       setRollbackTarget(null);
-      await Promise.all([loadRuns(), onRefreshAll?.()]);
-      if (selectedRun?.id === rollbackTarget.id) {
-        await loadActionsForRun(rollbackTarget);
-      }
+      rollbackTask.adopt(snap);
+      toast.info(
+        `已启动批次 #${target.id} 后台撤销`,
+        '可在当前页面查看进度，或自由切换其他页面',
+      );
     } catch (err) {
-      toast.error('撤销失败', errMsg(err));
+      toast.error('启动撤销失败', errMsg(err));
     } finally {
-      setRollingBack(false);
+      setStartingRollback(false);
     }
   };
 
@@ -216,6 +235,14 @@ export function RunsRollbackTab({
           )}
         </div>
       </div>
+
+      <InlineTaskProgress
+        task={rollbackTask.task}
+        cancelling={rollbackTask.cancelling}
+        onCancel={() => void rollbackTask.cancel()}
+        onDismiss={() => void rollbackTask.dismiss()}
+        unitLabel="个动作"
+      />
 
       <div className="split">
         <Panel title="整理记录" flush>
@@ -346,6 +373,7 @@ export function RunsRollbackTab({
                               <Button
                                 size="sm"
                                 className="btn-danger"
+                                disabled={rollbackTask.running || startingRollback}
                                 onClick={() => setRollbackTarget(run)}
                               >
                                 <RotateCcw size={13} aria-hidden="true" />
@@ -424,11 +452,11 @@ export function RunsRollbackTab({
         title={`撤销整理 #${rollbackTarget?.id ?? ''}？`}
         tone="danger"
         confirmLabel="确认撤销"
-        busyLabel="正在撤销…"
-        busy={rollingBack}
-        description="将按记录逆序撤销文件变更：移动或重命名的文件将移回原目录并恢复原名；复制、硬链接与软链接仅在原文件仍存在且校验一致时删除目标副本（原文件缺失或已变化时保留最后一份文件）。洗版回收的文件仍保留在回收站中，非空目录内的个人文件会保留。"
+        busyLabel="正在启动…"
+        busy={startingRollback}
+        description="将在后台按记录逆序撤销文件变更：移动或重命名的文件将移回原目录并恢复原名；复制、硬链接与软链接仅在原文件仍存在且校验一致时删除目标副本（原文件缺失或已变化时保留最后一份文件）。洗版回收的文件仍保留在回收站中，非空目录内的个人文件会保留。"
         onCancel={() => {
-          if (!rollingBack) setRollbackTarget(null);
+          if (!startingRollback) setRollbackTarget(null);
         }}
         onConfirm={() => void handleConfirmRollback()}
       />

@@ -61,6 +61,36 @@ func (s *Server) handleRollbackRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleRollbackRunStart(w http.ResponseWriter, r *http.Request) {
+	id, err := parseReviewID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的运行记录 ID")
+		return
+	}
+	var req struct {
+		Confirm bool `json:"confirm"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if !req.Confirm {
+		writeError(w, http.StatusBadRequest, "请确认回滚操作 (confirm: true)")
+		return
+	}
+
+	snap, err := s.engine.StartRollbackRunAsync(id)
+	if err != nil {
+		if errors.Is(err, engine.ErrMaintenanceBusy) || errors.Is(err, engine.ErrAlreadyRunning) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, snap)
+}
+
 func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.db.LoadConfig(r.Context())
 	if err != nil {

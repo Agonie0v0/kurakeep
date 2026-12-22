@@ -233,6 +233,42 @@ func (s *Server) handleApproveReviewBatch(w http.ResponseWriter, r *http.Request
 	})
 }
 
+func (s *Server) handleApproveReviewBatchStart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs     []int64         `json:"ids"`
+		PlanIDs map[int64]int64 `json:"plan_ids"`
+		DryRun  *bool           `json:"dry_run"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if len(req.IDs) == 0 {
+		writeError(w, http.StatusBadRequest, "ids 不能为空")
+		return
+	}
+	dryRun, dryErr := s.resolveEffectiveDryRun(r.Context(), req.DryRun)
+	if dryErr != nil {
+		writeError(w, http.StatusInternalServerError, dryErr.Error())
+		return
+	}
+	if !dryRun && len(req.PlanIDs) == 0 {
+		writeError(w, http.StatusConflict, engine.ErrNoValidSnapshot.Error())
+		return
+	}
+	snap, err := s.engine.StartApproveReviewBatchAsync(req.IDs, dryRun, req.PlanIDs)
+	if err != nil {
+		switch {
+		case errors.Is(err, engine.ErrAlreadyRunning), errors.Is(err, engine.ErrMaintenanceBusy), errors.Is(err, engine.ErrNoValidSnapshot):
+			writeError(w, http.StatusConflict, err.Error())
+		default:
+			writeError(w, http.StatusBadRequest, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusAccepted, snap)
+}
+
 func parseReviewID(r *http.Request) (int64, error) {
 	raw := chi.URLParam(r, "id")
 	id, err := strconv.ParseInt(raw, 10, 64)

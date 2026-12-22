@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '../../components/Toast';
 import { api } from '../../lib/api';
 import { normalizeReviewItem } from '../../lib/format';
-import type { ReviewItem } from '../../types/api';
+import type { BgTaskSnapshot, ReviewItem } from '../../types/api';
 import type { QueueStatusFilter, TypeFilter } from './types';
 
 export function useReviewQueue(
@@ -21,6 +21,8 @@ export function useReviewQueue(
   const [reviewBusyMap, setReviewBusyMap] = useState<Record<number, string>>({});
   const [queueBatchBusy, setQueueBatchBusy] = useState<'dry' | 'live' | null>(null);
   const queueSelectAllRef = useRef<HTMLInputElement | null>(null);
+  const queueStatusRef = useRef<QueueStatusFilter>(queueStatus);
+  queueStatusRef.current = queueStatus;
   const loadSeqRef = useRef(0);
   const scanningRef = useRef(false);
 
@@ -144,27 +146,63 @@ export function useReviewQueue(
 
   const planVersions = () => Object.fromEntries(queueItems.map((item) => [item.id, item.plan_id]));
 
-  const handleBatchApproveReview = async (ids: number[], dryRun: boolean, versions = planVersions()) => {
-    if (ids.length === 0) return;
+  const handleBatchApproveReview = async (
+    ids: number[],
+    dryRun: boolean,
+    versions = planVersions(),
+    onTaskStarted?: (snap: BgTaskSnapshot) => void,
+  ): Promise<BgTaskSnapshot | null> => {
+    if (ids.length === 0) return null;
     setQueueBatchBusy(dryRun ? 'dry' : 'live');
     try {
-      const res = await api.approveReviewBatch(ids, dryRun, versions);
-      if (res.failed > 0) {
-        toast.warning(
-          `批量处理完成：成功 ${res.approved}，失败 ${res.failed}`,
-          res.errors?.slice(0, 3).join('；'),
-        );
-      } else {
-        toast.success(dryRun ? `已完成 ${res.approved} 条模拟整理` : `已入库 ${res.approved} 条`);
-      }
-      await loadQueue(queueStatus);
-      await syncReviewsAndCount();
+      const snap = await api.startApproveReviewBatch(ids, dryRun, versions);
+      onTaskStarted?.(snap);
+      toast.info(
+        dryRun ? '已在后台启动批量模拟整理' : '已在后台启动批量入库',
+        `共 ${ids.length} 条，可随时切换页面或在进度条点击停止`,
+      );
+      return snap;
     } catch (err) {
-      toast.error('批量入库失败', err instanceof Error ? err.message : undefined);
+      toast.error(
+        dryRun ? '启动批量模拟整理失败' : '启动批量入库失败',
+        err instanceof Error ? err.message : undefined,
+      );
+      return null;
     } finally {
       setQueueBatchBusy(null);
     }
   };
+
+  const applyBatchApproveFinished = useCallback(
+    async (snap: BgTaskSnapshot) => {
+      const isDryRun = Boolean(snap.meta?.dry_run);
+      const actionLabel = isDryRun ? '批量模拟整理' : '批量入库';
+      const errDetail = snap.errors?.slice(0, 3).join('；') || undefined;
+      if (snap.status === 'cancelled') {
+        toast.warning(
+          `${actionLabel}已停止：成功 ${snap.succeeded}，失败 ${snap.failed}`,
+          snap.message || errDetail,
+        );
+      } else if (snap.status === 'failed') {
+        toast.error(`${actionLabel}失败`, snap.message || errDetail);
+      } else if (snap.failed > 0) {
+        toast.warning(
+          `${actionLabel}完成：成功 ${snap.succeeded}，失败 ${snap.failed}`,
+          errDetail,
+        );
+      } else {
+        toast.success(
+          isDryRun
+            ? `已完成 ${snap.succeeded} 条模拟整理`
+            : `已入库 ${snap.succeeded} 条`,
+          snap.message || undefined,
+        );
+      }
+      await loadQueue(queueStatusRef.current);
+      await syncReviewsAndCount();
+    },
+    [loadQueue, syncReviewsAndCount, toast],
+  );
 
   const filteredQueueItems = useMemo(() => {
     const q = queueQuery.trim().toLowerCase();
@@ -251,6 +289,6 @@ export function useReviewQueue(
     filteredQueueItems, selectableQueueIds, visibleSelectedReviewIds, allQueueSelected,
     setReviewBusy, updateQueueItem, loadQueue, handleScanAllReview,
     handleApproveReviewOne, handleDismissReviewOne, handleRestoreReviewOne,
-    handleBatchApproveReview, planVersions, toggleQueueSelectAll, toggleQueueSelect, setQueueItemExpanded,
+    handleBatchApproveReview, applyBatchApproveFinished, planVersions, toggleQueueSelectAll, toggleQueueSelect, setQueueItemExpanded,
   };
 }

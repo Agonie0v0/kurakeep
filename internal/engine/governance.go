@@ -30,17 +30,25 @@ type DuplicateGroupWithRecords struct {
 	Records []db.HistoryItem `json:"records"`
 }
 
+// RewashPreviewFile describes one inner video file rename planned during a CN rewash.
+type RewashPreviewFile struct {
+	RelSubDir string `json:"rel_sub_dir,omitempty"`
+	OldName   string `json:"old_name"`
+	NewName   string `json:"new_name"`
+}
+
 // RewashPreviewItem describes one proposed CN directory / inner-video rewash.
 type RewashPreviewItem struct {
-	HistoryID         int64  `json:"history_id"`
-	DirID             string `json:"dir_id"`
-	OldDir            string `json:"old_dir"`
-	NewDir            string `json:"new_dir"`
-	OldVideo          string `json:"old_video"`
-	NewVideo          string `json:"new_video"`
-	InnerVideoChanges int    `json:"inner_video_changes,omitempty"`
-	Conflict          bool   `json:"conflict"`
-	Reason            string `json:"reason"`
+	HistoryID         int64               `json:"history_id"`
+	DirID             string              `json:"dir_id"`
+	OldDir            string              `json:"old_dir"`
+	NewDir            string              `json:"new_dir"`
+	OldVideo          string              `json:"old_video"`
+	NewVideo          string              `json:"new_video"`
+	InnerVideoChanges int                 `json:"inner_video_changes,omitempty"`
+	Files             []RewashPreviewFile `json:"files,omitempty"`
+	Conflict          bool                `json:"conflict"`
+	Reason            string              `json:"reason"`
 }
 
 // RewashPreviewResult matches POST /api/library/rewash/preview.
@@ -658,9 +666,20 @@ func (e *Engine) RewashPreview(ctx context.Context, dirRef string) (*RewashPrevi
 			}
 		}
 
+		sort.SliceStable(dirOrder, func(i, j int) bool {
+			if dirOrder[i] == "" {
+				return dirOrder[j] != ""
+			}
+			if dirOrder[j] == "" {
+				return false
+			}
+			return naturalNameLess(dirOrder[i], dirOrder[j])
+		})
+
 		innerChanges := 0
 		sampleOldVideo := ""
 		sampleNewVideo := ""
+		var previewFiles []RewashPreviewFile
 
 		if videoCount >= 2 || hasNestedVideo {
 			for _, relSub := range dirOrder {
@@ -671,21 +690,44 @@ func (e *Engine) RewashPreview(ctx context.Context, dirRef string) (*RewashPrevi
 				}
 				planned := planRewashDirVideoRenames(grp.entries, dirTitle, maxLen, cfg, aliases)
 				innerChanges += len(planned)
+				for _, p := range planned {
+					previewFiles = append(previewFiles, RewashPreviewFile{
+						RelSubDir: relSub,
+						OldName:   p.entry.Name,
+						NewName:   p.targetName,
+					})
+				}
 				if sampleOldVideo == "" && len(planned) > 0 {
 					sampleOldVideo = formatRewashKeptRel(relSub, planned[0].entry.Name)
 					sampleNewVideo = formatRewashKeptRel(relSub, planned[0].targetName)
 				}
 			}
-		} else if videoCount == 1 && !dirChanged {
+		} else if videoCount == 1 {
 			ext := filepathExtLower(singleVideoName)
-			cleanStem := sanitizeCNTitle(cleanCNVideoNameWithAliases(singleVideoName, maxLen, cfg.Words, aliases, false, nil), maxLen)
-			if cleanStem == "" {
-				cleanStem = newTitle
-			}
-			if targetName := cleanStem + ext; cleanStem != "" && targetName != singleVideoName {
-				innerChanges = 1
-				sampleOldVideo = formatRewashKeptRel(singleVideoRel, singleVideoName)
-				sampleNewVideo = formatRewashKeptRel(singleVideoRel, targetName)
+			if !dirChanged {
+				cleanStem := sanitizeCNTitle(cleanCNVideoNameWithAliases(singleVideoName, maxLen, cfg.Words, aliases, false, nil), maxLen)
+				if cleanStem == "" {
+					cleanStem = newTitle
+				}
+				if targetName := cleanStem + ext; cleanStem != "" && targetName != singleVideoName {
+					innerChanges = 1
+					sampleOldVideo = formatRewashKeptRel(singleVideoRel, singleVideoName)
+					sampleNewVideo = formatRewashKeptRel(singleVideoRel, targetName)
+					previewFiles = append(previewFiles, RewashPreviewFile{
+						RelSubDir: singleVideoRel,
+						OldName:   singleVideoName,
+						NewName:   targetName,
+					})
+				}
+			} else {
+				targetName := newTitle + ext
+				if singleVideoName != targetName {
+					previewFiles = append(previewFiles, RewashPreviewFile{
+						RelSubDir: singleVideoRel,
+						OldName:   singleVideoName,
+						NewName:   targetName,
+					})
+				}
 			}
 		}
 
@@ -708,6 +750,7 @@ func (e *Engine) RewashPreview(ctx context.Context, dirRef string) (*RewashPrevi
 			OldVideo:          oldVideo,
 			NewVideo:          newVideo,
 			InnerVideoChanges: innerChanges,
+			Files:             previewFiles,
 		}
 
 		normNewLower := strings.ToLower(normalizeDisplaySlash(newDir))
@@ -742,20 +785,212 @@ func (e *Engine) RewashPreview(ctx context.Context, dirRef string) (*RewashPrevi
 	return res, nil
 }
 
+func estimateRewashItemFiles(
+	hist db.HistoryItem,
+	it RewashExecuteItem,
+	maxLen int,
+	cfg config.AppConfig,
+	aliases []cleaner.TitleAlias,
+) int {
+	oldDir := strings.TrimSpace(hist.TargetDir)
+	if oldDir == "" {
+		oldDir = strings.TrimSpace(it.OldDir)
+	}
+	newBase := sanitizeCNTitle(pathBaseDisplay(firstNonEmpty(strings.TrimSpace(it.NewDir), oldDir)), maxLen)
+	if newBase == "" {
+		return 0
+	}
+	newDir := joinDisplayPath(pathDirDisplay(oldDir), newBase)
+	dirChanged := normalizeDisplaySlash(oldDir) != normalizeDisplaySlash(newDir)
+
+	type keptDirGroup struct {
+		entries []storage.Entry
+	}
+	dirOrder := make([]string, 0, 4)
+	dirGroups := make(map[string]*keptDirGroup)
+	videoCount := 0
+	hasNestedVideo := false
+	var singleVideoName string
+
+	for _, kf := range hist.KeptFiles {
+		relSub, fileName := splitRewashKeptRel(kf)
+		if fileName == "" {
+			continue
+		}
+		grp := dirGroups[relSub]
+		if grp == nil {
+			grp = &keptDirGroup{}
+			dirGroups[relSub] = grp
+			dirOrder = append(dirOrder, relSub)
+		}
+		grp.entries = append(grp.entries, storage.Entry{Name: fileName})
+		if cleaner.IsVideo(fileName) {
+			videoCount++
+			if relSub != "" {
+				hasNestedVideo = true
+			}
+			if videoCount == 1 {
+				singleVideoName = fileName
+			}
+		}
+	}
+
+	est := 0
+	if dirChanged {
+		est++
+	}
+	if videoCount >= 2 || hasNestedVideo {
+		for _, relSub := range dirOrder {
+			dirTitle := newBase
+			if relSub != "" {
+				dirTitle = pathBaseDisplay(relSub)
+			}
+			est += len(planRewashDirVideoRenames(dirGroups[relSub].entries, dirTitle, maxLen, cfg, aliases))
+		}
+	} else if videoCount == 1 {
+		ext := filepathExtLower(singleVideoName)
+		if !dirChanged {
+			cleanStem := sanitizeCNTitle(cleanCNVideoNameWithAliases(singleVideoName, maxLen, cfg.Words, aliases, false, nil), maxLen)
+			if cleanStem == "" {
+				cleanStem = newBase
+			}
+			if cleanStem != "" && cleanStem+ext != singleVideoName {
+				est++
+			}
+		} else if newBase+ext != singleVideoName {
+			est++
+		}
+	}
+	return est
+}
+
 // RewashExecute renames selected clean-pipeline directories and inner primary/multi-video/sidecar files
 // in cloud storage, local STRM/NFO mirror, and SQLite history + media index.
 func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []RewashExecuteItem) (*RewashExecuteResult, error) {
-	if e.db == nil {
+	res, _, err := e.rewashExecuteInternal(ctx, dirRef, items)
+	if err != nil {
+		if isStopRunError(err) {
+			if res != nil {
+				res.OK = false
+			}
+			return res, nil
+		}
+		return nil, err
+	}
+	return res, nil
+}
+
+// StartRewashAsync validates and launches CN directory/file rewash asynchronously in the background.
+func (e *Engine) StartRewashAsync(dirRef string, items []RewashExecuteItem) (*BgTaskSnapshot, error) {
+	if e == nil || e.db == nil {
 		return nil, errors.New("database is nil")
+	}
+	if len(items) == 0 {
+		return nil, errors.New("请选择至少一条待重洗记录")
+	}
+	if e.IsEngineBusy() {
+		return nil, e.busyError(ErrMaintenanceBusy)
+	}
+
+	itemsCopy := append([]RewashExecuteItem(nil), items...)
+	estimatedFiles := 0
+	if cfg, err := e.db.LoadConfig(e.effectiveCtx()); err == nil {
+		aliases := e.loadTitleAliases(e.effectiveCtx())
+		maxLen := cfg.Jav.MaxTitleLen
+		if maxLen <= 0 {
+			maxLen = 60
+		}
+		if allRows, rErr := e.db.ListIngestedByMediaTypes(e.effectiveCtx(), cleanPipelineMediaTypes(cfg), 0); rErr == nil {
+			byID := make(map[int64]db.HistoryItem, len(allRows))
+			for _, r := range allRows {
+				byID[r.ID] = r
+			}
+			for _, it := range itemsCopy {
+				if hist, ok := byID[it.HistoryID]; ok {
+					estimatedFiles += estimateRewashItemFiles(hist, it, maxLen, cfg, aliases)
+				}
+			}
+		}
+	}
+
+	taskCtx, cancel := context.WithCancel(e.effectiveCtx())
+	snap, ok := e.bgTasks.Begin(BgKindRewash, "批量重洗命名", estimatedFiles, len(itemsCopy), true, cancel, map[string]any{
+		"dir_ref":       dirRef,
+		"renamed_files": 0,
+	})
+	if !ok {
+		cancel()
+		return nil, ErrMaintenanceBusy
+	}
+
+	e.RunBgTracked(func(_ context.Context) {
+		defer cancel()
+		res, renamedFiles, err := e.rewashExecuteInternal(taskCtx, dirRef, itemsCopy)
+		status := BgTaskDone
+		var errs []string
+		renamedDirs := 0
+		skippedDirs := 0
+		if res != nil {
+			renamedDirs = res.Renamed
+			skippedDirs = res.Skipped
+			errs = append(errs, res.Errors...)
+		}
+		if err != nil && !errors.Is(err, context.Canceled) && !isStopRunError(err) {
+			errs = append(errs, err.Error())
+		}
+		summaryMsg := ""
+		switch {
+		case taskCtx.Err() != nil || errors.Is(err, context.Canceled):
+			status = BgTaskCancelled
+			summaryMsg = fmt.Sprintf("重洗已停止：已完成 %d/%d 个目录，重命名 %d 个文件", renamedDirs, len(itemsCopy), renamedFiles)
+		case err != nil || (res != nil && !res.OK && renamedDirs == 0):
+			status = BgTaskFailed
+			summaryMsg = fmt.Sprintf("重洗失败：处理 %d 个目录，重命名 %d 个文件，错误 %d 项", renamedDirs, renamedFiles, len(errs))
+		default:
+			if skippedDirs > 0 {
+				summaryMsg = fmt.Sprintf("重洗完成：处理 %d 个目录，重命名 %d 个文件，跳过 %d 个", renamedDirs, renamedFiles, skippedDirs)
+			} else {
+				summaryMsg = fmt.Sprintf("重洗完成：处理 %d 个目录，重命名 %d 个文件", renamedDirs, renamedFiles)
+			}
+		}
+		e.bgTasks.Finish(BgKindRewash, status, summaryMsg, errs, func(s *BgTaskSnapshot) {
+			s.SubTotal = len(itemsCopy)
+			if status == BgTaskDone {
+				s.SubDone = len(itemsCopy)
+				if s.Done > s.Total {
+					s.Total = s.Done
+				} else if s.Done < s.Total {
+					s.Total = s.Done
+				}
+			}
+			s.Succeeded = renamedDirs
+			s.Skipped = skippedDirs
+			s.Failed = len(errs)
+			s.Current = ""
+			if s.Meta == nil {
+				s.Meta = make(map[string]any)
+			}
+			s.Meta["dir_ref"] = dirRef
+			s.Meta["renamed_files"] = renamedFiles
+		})
+	})
+
+	return &snap, nil
+}
+
+func (e *Engine) rewashExecuteInternal(ctx context.Context, dirRef string, items []RewashExecuteItem) (*RewashExecuteResult, int, error) {
+	if e.db == nil {
+		return nil, 0, errors.New("database is nil")
 	}
 	res := &RewashExecuteResult{
 		OK:     true,
 		Errors: make([]string, 0),
 	}
 	if len(items) == 0 {
-		return res, nil
+		return res, 0, nil
 	}
 
+	totalRenamedFiles := 0
 	lockErr := e.WithMaintenanceTask(ctx, "organizing", "批量重洗命名", true, func(ctx context.Context) error {
 		cfg, err := e.db.LoadConfig(ctx)
 		if err != nil {
@@ -775,6 +1010,41 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 			byID[r.ID] = r
 		}
 
+		totalDirs := len(items)
+		estByItem := make([]int, totalDirs)
+		totalFiles := 0
+		for i, it := range items {
+			if hist, ok := byID[it.HistoryID]; ok {
+				est := estimateRewashItemFiles(hist, it, maxLen, cfg, aliases)
+				estByItem[i] = est
+				totalFiles += est
+			}
+		}
+		doneFiles := 0
+		dirDoneCount := 0
+
+		updateProgress := func(current, msg string) {
+			if doneFiles > totalFiles {
+				totalFiles = doneFiles
+			}
+			e.bgTasks.Update(BgKindRewash, func(s *BgTaskSnapshot) {
+				s.Total = totalFiles
+				s.Done = doneFiles
+				s.SubTotal = totalDirs
+				s.SubDone = dirDoneCount
+				s.Succeeded = res.Renamed
+				s.Skipped = res.Skipped
+				s.Failed = len(res.Errors)
+				s.Current = current
+				s.Message = msg
+				if s.Meta == nil {
+					s.Meta = make(map[string]any)
+				}
+				s.Meta["renamed_files"] = totalRenamedFiles
+			})
+			e.updateStepProgress("organizing", msg, doneFiles, totalFiles)
+		}
+
 		client, err := e.storageFactory(cfg)
 		if err != nil {
 			return err
@@ -786,7 +1056,7 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 		scope := storageInstanceID(cfg, client)
 		brc, supportsBatchRename := client.(storage.FileBatchRenameClient)
 
-		for _, it := range items {
+		for dirIdx, it := range items {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -794,6 +1064,8 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 			if !ok {
 				res.Skipped++
 				res.Errors = append(res.Errors, fmt.Sprintf("#%d 未找到对应入库记录", it.HistoryID))
+				dirDoneCount++
+				updateProgress(it.OldDir, fmt.Sprintf("跳过记录 (%d/%d): #%d 未找到", dirIdx+1, totalDirs, it.HistoryID))
 				continue
 			}
 			oldDir := strings.TrimSpace(hist.TargetDir)
@@ -803,6 +1075,8 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 			newBase := sanitizeCNTitle(pathBaseDisplay(firstNonEmpty(strings.TrimSpace(it.NewDir), oldDir)), maxLen)
 			if newBase == "" {
 				res.Skipped++
+				dirDoneCount++
+				updateProgress(oldDir, fmt.Sprintf("跳过目录 (%d/%d): 目标名称为空", dirIdx+1, totalDirs))
 				continue
 			}
 			newDir := joinDisplayPath(pathDirDisplay(oldDir), newBase)
@@ -815,27 +1089,38 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 			if dirID == "" {
 				res.Skipped++
 				res.Errors = append(res.Errors, fmt.Sprintf("#%d 缺少目录 ID", hist.ID))
+				dirDoneCount++
+				updateProgress(oldDir, fmt.Sprintf("跳过目录 (%d/%d): 缺少目录 ID", dirIdx+1, totalDirs))
 				continue
 			}
+
+			updateProgress(oldDir, fmt.Sprintf("正在扫描目录 (%d/%d): %s", dirIdx+1, totalDirs, newBase))
 
 			newDirID := dirID
 			newPrimaryFileID := hist.PrimaryFileID
 			if dirChanged {
 				if renErr := client.Rename(ctx, dirID, newBase, pacer); renErr != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
 					res.OK = false
 					res.Errors = append(res.Errors, fmt.Sprintf("#%d 重命名失败: %v", hist.ID, renErr))
 					if isStopRunError(renErr) {
 						e.recordRiskBackoffOutcome(ctx, cfg, true)
 						return renErr
 					}
+					dirDoneCount++
+					updateProgress(oldDir, fmt.Sprintf("目录重命名失败 (%d/%d): %s", dirIdx+1, totalDirs, newBase))
 					continue
 				}
+				doneFiles++
 				if isPathBased && strings.HasPrefix(dirID, "/") {
 					newDirID = joinCD2ChildPath(pathDirDisplay(dirID), newBase)
 					if strings.HasPrefix(hist.PrimaryFileID, dirID+"/") {
 						newPrimaryFileID = newDirID + strings.TrimPrefix(hist.PrimaryFileID, dirID)
 					}
 				}
+				updateProgress(newBase, fmt.Sprintf("正在重洗 (%d/%d 文件): %s", doneFiles, totalFiles, newBase))
 			} else {
 				newDir = oldDir
 			}
@@ -873,26 +1158,38 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 			}
 
 			persistItemState := func(syncLocal bool) error {
+				pCtx := ctx
+				var pCancel context.CancelFunc
+				if pCtx == nil || pCtx.Err() != nil {
+					base := ctx
+					if base == nil {
+						base = context.Background()
+					}
+					pCtx, pCancel = context.WithTimeout(context.WithoutCancel(base), 15*time.Second)
+					defer pCancel()
+				}
 				finalKept := applyKeptRenames()
 				if syncLocal {
 					libDir := normalizeDisplaySlash(categoryLibraryDirForHistory(cfg, hist.MediaType))
 					oldRel := relPathUnderLib(oldDir, libDir)
 					newRel := relPathUnderLib(newDir, libDir)
-					e.syncRewashStrmTree(ctx, cfg, client, hist.MediaType, oldDir, oldRel, newDir, newRel, dirChanged, subSyncs)
+					e.syncRewashStrmTree(pCtx, cfg, client, hist.MediaType, oldDir, oldRel, newDir, newRel, dirChanged, subSyncs)
 				}
 				fp := cleaner.ComputeCNFingerprint(hist.OriginalName, newBase)
-				if updErr := e.db.UpdateHistoryRewash(ctx, hist.ID, newBase, newDir, finalKept, newDirID, newPrimaryFileID, fp); updErr != nil {
+				if updErr := e.db.UpdateHistoryRewash(pCtx, hist.ID, newBase, newDir, finalKept, newDirID, newPrimaryFileID, fp); updErr != nil {
 					return updErr
 				}
-				e.syncRewashMediaIndex(ctx, hist, scope, newBase, newDir, newDirID, newPrimaryFileID, dirChanged, isPathBased, renamedByRel, renamedStorageID)
+				e.syncRewashMediaIndex(pCtx, hist, scope, newBase, newDir, newDirID, newPrimaryFileID, dirChanged, isPathBased, renamedByRel, renamedStorageID)
 				return nil
 			}
 
 			treeNodes, totalVideos, hasVideoSubdirs, walkErr := collectRewashDirTree(ctx, client, newDirID, newBase, rewashMaxTreeDepth)
-			if walkErr != nil && isStopRunError(walkErr) {
-				res.OK = false
-				res.Errors = append(res.Errors, fmt.Sprintf("#%d 扫描目录触发风控: %v", hist.ID, walkErr))
-				e.recordRiskBackoffOutcome(ctx, cfg, true)
+			if walkErr != nil {
+				if isStopRunError(walkErr) {
+					res.OK = false
+					res.Errors = append(res.Errors, fmt.Sprintf("#%d 扫描目录触发风控: %v", hist.ID, walkErr))
+					e.recordRiskBackoffOutcome(ctx, cfg, true)
+				}
 				if dirChanged {
 					_ = persistItemState(true)
 				}
@@ -962,10 +1259,32 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 						}
 					}
 					newVideoName := targetStem + oldExt
+					actualForItem := 0
+					if dirChanged {
+						actualForItem++
+					}
+					if primaryEntry.Name != newVideoName {
+						actualForItem++
+					}
+					if actualForItem > estByItem[dirIdx] {
+						totalFiles += actualForItem - estByItem[dirIdx]
+					}
 					postVideoName := primaryEntry.Name
 					postFileID := primaryEntry.ID
 					if primaryEntry.Name != newVideoName {
+						if ctx.Err() != nil {
+							if dirChanged {
+								_ = persistItemState(true)
+							}
+							return ctx.Err()
+						}
 						if vErr := client.Rename(ctx, primaryEntry.ID, newVideoName, pacer); vErr != nil {
+							if ctx.Err() != nil {
+								if dirChanged {
+									_ = persistItemState(true)
+								}
+								return ctx.Err()
+							}
 							e.logf("WARN", "rewash", 0, "重命名目录内视频文件失败 (#%d %s -> %s): %v", hist.ID, primaryEntry.Name, newVideoName, vErr)
 							if isStopRunError(vErr) && !isNotFoundError(vErr) {
 								res.OK = false
@@ -976,8 +1295,13 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 								}
 								return vErr
 							}
+							doneFiles++
+							currentLabel := newBase + " / " + primaryEntry.Name
+							updateProgress(currentLabel, fmt.Sprintf("正在重洗 (%d/%d 文件): %s", doneFiles, totalFiles, currentLabel))
 						} else {
 							innerRenamedCount++
+							totalRenamedFiles++
+							doneFiles++
 							renamedByRel[strings.ToLower(primaryEntry.Name)] = newVideoName
 							renamedByBase[strings.ToLower(primaryEntry.Name)] = newVideoName
 							if expectedOldVideo != "" {
@@ -993,6 +1317,8 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 							if oldVideoStem != "" && targetStem != "" && oldVideoStem != targetStem {
 								stemPairs = append(stemPairs, rewashStemPair{oldStem: oldVideoStem, newStem: targetStem})
 							}
+							currentLabel := newBase + " / " + newVideoName
+							updateProgress(currentLabel, fmt.Sprintf("正在重洗 (%d/%d 文件): %s", doneFiles, totalFiles, currentLabel))
 						}
 					} else {
 						if newPrimaryFileID == "" {
@@ -1065,24 +1391,46 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 					})
 				}
 			} else {
-				// Multi-video / nested collection: recursively rewash each directory's non-serial videos & sidecars.
-				var stopErr error
-				for _, node := range treeNodes {
-					if ctx.Err() != nil {
-						stopErr = ctx.Err()
-						break
-					}
+				// Multi-video / nested collection: pre-plan all subdirs so totalFiles grows monotonically before renaming.
+				plannedByNode := make([][]rewashPlannedVideoRename, len(treeNodes))
+				dirVideosByNode := make([][]storage.Entry, len(treeNodes))
+				actualForItem := 0
+				if dirChanged {
+					actualForItem++
+				}
+				for ni, node := range treeNodes {
 					var dirVideoEntries []storage.Entry
 					for _, ent := range node.entries {
 						if !ent.IsDir && cleaner.IsVideo(ent.Name) {
 							dirVideoEntries = append(dirVideoEntries, ent)
 						}
 					}
+					dirVideosByNode[ni] = dirVideoEntries
+					if len(dirVideoEntries) == 0 {
+						continue
+					}
+					planned := planRewashDirVideoRenames(node.entries, node.dirTitle, maxLen, cfg, aliases)
+					plannedByNode[ni] = planned
+					actualForItem += len(planned)
+				}
+				if actualForItem > estByItem[dirIdx] {
+					totalFiles += actualForItem - estByItem[dirIdx]
+				}
+				updateProgress(newBase, fmt.Sprintf("正在重洗目录 (%d/%d): %s（待改名 %d 个文件）", dirIdx+1, totalDirs, newBase, actualForItem))
+
+				// Recursively rewash each directory's non-serial videos & sidecars.
+				var stopErr error
+				for ni, node := range treeNodes {
+					if ctx.Err() != nil {
+						stopErr = ctx.Err()
+						break
+					}
+					dirVideoEntries := dirVideosByNode[ni]
 					if len(dirVideoEntries) == 0 {
 						continue
 					}
 
-					planned := planRewashDirVideoRenames(node.entries, node.dirTitle, maxLen, cfg, aliases)
+					planned := plannedByNode[ni]
 					subNewCloudDir := newDir
 					if node.relSubDir != "" {
 						subNewCloudDir = joinDisplayPath(newDir, node.relSubDir)
@@ -1105,6 +1453,7 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 						doneByID[p.entry.ID] = dv
 						doneList = append(doneList, dv)
 						innerRenamedCount++
+						totalRenamedFiles++
 
 						oldRelPath := formatRewashKeptRel(node.relSubDir, p.entry.Name)
 						newRelPath := formatRewashKeptRel(node.relSubDir, p.targetName)
@@ -1118,9 +1467,17 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 						}
 					}
 
+					fileLabel := func(name string) string {
+						return newBase + " / " + formatRewashKeptRel(node.relSubDir, name)
+					}
+
 					useBatch := supportsBatchRename && brc != nil && len(planned) >= 2 && !hasInDirRenameCollision(planned)
 					if useBatch {
 						for start := 0; start < len(planned); start += rewashBatchRenameChunk {
+							if ctx.Err() != nil {
+								stopErr = ctx.Err()
+								break
+							}
 							end := start + rewashBatchRenameChunk
 							if end > len(planned) {
 								end = len(planned)
@@ -1131,21 +1488,37 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 								renameMap[p.entry.ID] = p.targetName
 							}
 							if bErr := brc.BatchRename(ctx, renameMap, pacer); bErr != nil {
-								if isStopRunError(bErr) {
+								if isStopRunError(bErr) || ctx.Err() != nil {
 									stopErr = bErr
+									if ctx.Err() != nil {
+										stopErr = ctx.Err()
+									}
 									break
 								}
 								e.logf("WARN", "rewash", 0, "批量重命名目录内视频失败，回退逐个执行 (#%d %s): %v", hist.ID, node.relSubDir, bErr)
 								for _, p := range chunk {
+									if ctx.Err() != nil {
+										stopErr = ctx.Err()
+										break
+									}
 									if rErr := client.Rename(ctx, p.entry.ID, p.targetName, pacer); rErr != nil {
-										if isStopRunError(rErr) {
+										if isStopRunError(rErr) || ctx.Err() != nil {
 											stopErr = rErr
+											if ctx.Err() != nil {
+												stopErr = ctx.Err()
+											}
 											break
 										}
 										e.logf("WARN", "rewash", 0, "重命名视频失败 (#%d %s -> %s): %v", hist.ID, p.entry.Name, p.targetName, rErr)
+										doneFiles++
+										curLabel := fileLabel(p.entry.Name)
+										updateProgress(curLabel, fmt.Sprintf("正在重洗 (%d/%d 文件): %s", doneFiles, totalFiles, curLabel))
 										continue
 									}
 									recordVideoDone(p)
+									doneFiles++
+									curLabel := fileLabel(p.targetName)
+									updateProgress(curLabel, fmt.Sprintf("正在重洗 (%d/%d 文件): %s", doneFiles, totalFiles, curLabel))
 								}
 								if stopErr != nil {
 									break
@@ -1155,18 +1528,34 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 							for _, p := range chunk {
 								recordVideoDone(p)
 							}
+							doneFiles += len(chunk)
+							curLabel := fileLabel(chunk[len(chunk)-1].targetName)
+							updateProgress(curLabel, fmt.Sprintf("正在重洗 (%d/%d 文件): %s", doneFiles, totalFiles, curLabel))
 						}
 					} else {
 						for _, p := range planned {
+							if ctx.Err() != nil {
+								stopErr = ctx.Err()
+								break
+							}
 							if rErr := client.Rename(ctx, p.entry.ID, p.targetName, pacer); rErr != nil {
-								if isStopRunError(rErr) {
+								if isStopRunError(rErr) || ctx.Err() != nil {
 									stopErr = rErr
+									if ctx.Err() != nil {
+										stopErr = ctx.Err()
+									}
 									break
 								}
 								e.logf("WARN", "rewash", 0, "重命名视频失败 (#%d %s -> %s): %v", hist.ID, p.entry.Name, p.targetName, rErr)
+								doneFiles++
+								curLabel := fileLabel(p.entry.Name)
+								updateProgress(curLabel, fmt.Sprintf("正在重洗 (%d/%d 文件): %s", doneFiles, totalFiles, curLabel))
 								continue
 							}
 							recordVideoDone(p)
+							doneFiles++
+							curLabel := fileLabel(p.targetName)
+							updateProgress(curLabel, fmt.Sprintf("正在重洗 (%d/%d 文件): %s", doneFiles, totalFiles, curLabel))
 						}
 					}
 
@@ -1219,6 +1608,10 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 
 						if supportsBatchRename && brc != nil && len(sidecars) >= 2 {
 							for start := 0; start < len(sidecars); start += rewashBatchRenameChunk {
+								if ctx.Err() != nil {
+									stopErr = ctx.Err()
+									break
+								}
 								end := start + rewashBatchRenameChunk
 								if end > len(sidecars) {
 									end = len(sidecars)
@@ -1229,15 +1622,25 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 									sMap[sc.entry.ID] = sc.newName
 								}
 								if bErr := brc.BatchRename(ctx, sMap, pacer); bErr != nil {
-									if isStopRunError(bErr) {
+									if isStopRunError(bErr) || ctx.Err() != nil {
 										stopErr = bErr
+										if ctx.Err() != nil {
+											stopErr = ctx.Err()
+										}
 										break
 									}
 									for _, sc := range chunk {
+										if ctx.Err() != nil {
+											stopErr = ctx.Err()
+											break
+										}
 										if sErr := client.Rename(ctx, sc.entry.ID, sc.newName, pacer); sErr == nil {
 											recordSidecarDone(sc)
-										} else if isStopRunError(sErr) {
+										} else if isStopRunError(sErr) || ctx.Err() != nil {
 											stopErr = sErr
+											if ctx.Err() != nil {
+												stopErr = ctx.Err()
+											}
 											break
 										}
 									}
@@ -1252,9 +1655,16 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 							}
 						} else {
 							for _, sc := range sidecars {
+								if ctx.Err() != nil {
+									stopErr = ctx.Err()
+									break
+								}
 								if sErr := client.Rename(ctx, sc.entry.ID, sc.newName, pacer); sErr != nil {
-									if isStopRunError(sErr) {
+									if isStopRunError(sErr) || ctx.Err() != nil {
 										stopErr = sErr
+										if ctx.Err() != nil {
+											stopErr = ctx.Err()
+										}
 										break
 									}
 									continue
@@ -1309,8 +1719,10 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 				}
 
 				if stopErr != nil {
-					res.OK = false
-					res.Errors = append(res.Errors, fmt.Sprintf("#%d 批量重洗触发风控/中止，已保存当前进度: %v", hist.ID, stopErr))
+					if !errors.Is(stopErr, context.Canceled) {
+						res.OK = false
+						res.Errors = append(res.Errors, fmt.Sprintf("#%d 批量重洗触发风控/中止，已保存当前进度: %v", hist.ID, stopErr))
+					}
 					if isStopRunError(stopErr) {
 						e.recordRiskBackoffOutcome(ctx, cfg, true)
 					}
@@ -1323,26 +1735,25 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 
 			if !dirChanged && innerRenamedCount == 0 {
 				res.Skipped++
+				dirDoneCount++
+				updateProgress(newBase, fmt.Sprintf("目录无需变更 (%d/%d): %s", dirIdx+1, totalDirs, newBase))
 				continue
 			}
 
 			if updErr := persistItemState(true); updErr != nil {
 				res.Errors = append(res.Errors, fmt.Sprintf("#%d 更新数据库失败: %v", hist.ID, updErr))
 				res.OK = false
+				dirDoneCount++
+				updateProgress(newBase, fmt.Sprintf("保存记录失败 (%d/%d): %s", dirIdx+1, totalDirs, newBase))
 				continue
 			}
 			res.Renamed++
+			dirDoneCount++
+			updateProgress(newBase, fmt.Sprintf("已完成目录 (%d/%d): %s", dirDoneCount, totalDirs, newBase))
 		}
 		return nil
 	})
-	if lockErr != nil {
-		if isStopRunError(lockErr) {
-			res.OK = false
-			return res, nil
-		}
-		return nil, lockErr
-	}
-	return res, nil
+	return res, totalRenamedFiles, lockErr
 }
 
 func (e *Engine) syncRewashMediaIndex(
@@ -1477,6 +1888,86 @@ func (e *Engine) GetDeadlinksOverview(ctx context.Context) (*DeadlinksOverviewRe
 
 // ScanDeadLinks checks a batch of ingested records against cloud storage via cursor order, stopping cleanly on risk limits.
 func (e *Engine) ScanDeadLinks(ctx context.Context, limit int) (*DeadlinksScanResult, error) {
+	res, err := e.scanDeadLinksInternal(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// StartDeadlinksScanAsync validates and launches deadlink inspection asynchronously in the background.
+func (e *Engine) StartDeadlinksScanAsync(limit int) (*BgTaskSnapshot, error) {
+	if e == nil || e.db == nil {
+		return nil, errors.New("database is nil")
+	}
+	if e.IsEngineBusy() {
+		return nil, e.busyError(ErrMaintenanceBusy)
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+
+	taskCtx, cancel := context.WithCancel(e.effectiveCtx())
+	snap, ok := e.bgTasks.Begin(BgKindDeadlinks, "失效文件巡检", 0, 0, true, cancel, map[string]any{
+		"limit": limit,
+	})
+	if !ok {
+		cancel()
+		return nil, ErrMaintenanceBusy
+	}
+
+	e.RunBgTracked(func(_ context.Context) {
+		defer cancel()
+		res, err := e.scanDeadLinksInternal(taskCtx, limit)
+		status := BgTaskDone
+		var errs []string
+		checked, missing := 0, 0
+		stoppedEarly := false
+		msg := ""
+		if res != nil {
+			checked = res.Checked
+			missing = res.Missing
+			stoppedEarly = res.StoppedEarly
+			msg = res.Message
+		}
+		switch {
+		case taskCtx.Err() != nil || errors.Is(err, context.Canceled):
+			status = BgTaskCancelled
+			msg = fmt.Sprintf("巡检已停止：已检查 %d 条，发现失效 %d 条", checked, missing)
+		case err != nil:
+			status = BgTaskFailed
+			errs = append(errs, err.Error())
+			msg = fmt.Sprintf("巡检失败：%v", err)
+		default:
+			if msg == "" {
+				msg = fmt.Sprintf("巡检完成，共检查 %d 条，发现缺失 %d 条", checked, missing)
+			}
+		}
+		e.bgTasks.Finish(BgKindDeadlinks, status, msg, errs, func(s *BgTaskSnapshot) {
+			if status == BgTaskDone {
+				if s.Total < checked {
+					s.Total = checked
+				} else if checked == 0 {
+					s.Total = 0
+				}
+			}
+			s.Done = checked
+			s.Succeeded = checked
+			s.Failed = missing
+			s.Current = ""
+			if s.Meta == nil {
+				s.Meta = make(map[string]any)
+			}
+			s.Meta["checked"] = checked
+			s.Meta["missing"] = missing
+			s.Meta["stopped_early"] = stoppedEarly
+		})
+	})
+
+	return &snap, nil
+}
+
+func (e *Engine) scanDeadLinksInternal(ctx context.Context, limit int) (*DeadlinksScanResult, error) {
 	if e.db == nil {
 		return nil, errors.New("database is nil")
 	}
@@ -1502,6 +1993,13 @@ func (e *Engine) ScanDeadLinks(ctx context.Context, limit int) (*DeadlinksScanRe
 			return nil
 		}
 
+		e.bgTasks.Update(BgKindDeadlinks, func(s *BgTaskSnapshot) {
+			s.Total = len(targets)
+			s.Done = 0
+			s.Message = fmt.Sprintf("准备巡检 %d 条入库记录…", len(targets))
+		})
+		e.updateStepProgress("scanning", fmt.Sprintf("准备巡检 %d 条入库记录…", len(targets)), 0, len(targets))
+
 		client, err := e.storageFactory(cfg)
 		if err != nil {
 			return err
@@ -1511,7 +2009,7 @@ func (e *Engine) ScanDeadLinks(ctx context.Context, limit int) (*DeadlinksScanRe
 		pacer := e.newPacerWithBackoff(ctx, cfg, false, nil)
 		isPathBased := isPathBasedBackend(client.BackendName())
 
-		for _, item := range targets {
+		for idx, item := range targets {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -1616,16 +2114,25 @@ func (e *Engine) ScanDeadLinks(ctx context.Context, limit int) (*DeadlinksScanRe
 				res.Missing++
 			}
 			_ = e.db.UpdateHistoryLinkCheck(ctx, item.ID, e.nowFn().Unix(), linkStatus)
+
+			currentLabel := firstNonEmpty(strings.TrimSpace(item.JavTitle), strings.TrimSpace(item.OriginalName), pathBaseDisplay(item.TargetDir))
+			progressMsg := fmt.Sprintf("已检查 %d / %d 条，发现失效 %d 条", res.Checked, len(targets), res.Missing)
+			e.bgTasks.Update(BgKindDeadlinks, func(s *BgTaskSnapshot) {
+				s.Total = len(targets)
+				s.Done = idx + 1
+				s.Succeeded = res.Checked
+				s.Failed = res.Missing
+				s.Current = currentLabel
+				s.Message = progressMsg
+			})
+			e.updateStepProgress("scanning", progressMsg, idx+1, len(targets))
 		}
 		if !res.StoppedEarly {
 			res.Message = fmt.Sprintf("巡检完成，共检查 %d 条，发现缺失 %d 条", res.Checked, res.Missing)
 		}
 		return nil
 	})
-	if lockErr != nil {
-		return nil, lockErr
-	}
-	return res, nil
+	return res, lockErr
 }
 
 // CleanDeadLink marks a deadlink history record as deleted_deadlink and cleans local STRM files if present.
@@ -1643,6 +2150,80 @@ func (e *Engine) CleanDeadLink(ctx context.Context, historyID int64) error {
 		}
 		return e.db.UpdateHistoryAction(ctx, historyID, "deleted_deadlink", "死链记录已清理")
 	})
+}
+
+// StartRollbackRunAsync validates and launches a non-cancellable run rollback asynchronously in the background.
+func (e *Engine) StartRollbackRunAsync(runID int64) (*BgTaskSnapshot, error) {
+	if e == nil || e.db == nil {
+		return nil, errors.New("database is nil")
+	}
+	if runID <= 0 {
+		return nil, errors.New("invalid run_id")
+	}
+	if e.IsEngineBusy() {
+		return nil, e.busyError(ErrMaintenanceBusy)
+	}
+
+	snap, ok := e.bgTasks.Begin(BgKindRollback, fmt.Sprintf("撤销批次 #%d", runID), 0, 0, false, nil, map[string]any{
+		"run_id": runID,
+	})
+	if !ok {
+		return nil, ErrMaintenanceBusy
+	}
+
+	e.RunBgTracked(func(bgCtx context.Context) {
+		res, err := e.RollbackRun(bgCtx, runID)
+		status := BgTaskDone
+		var errs []string
+		reverted, skipped, failed := 0, 0, 0
+		note := rollbackSafetyNote
+		if res != nil {
+			reverted = res.Reverted
+			skipped = res.Skipped
+			failed = res.Failed
+			note = res.Note
+			errs = append(errs, res.Errors...)
+		}
+		if err != nil {
+			status = BgTaskFailed
+			errs = append(errs, err.Error())
+		} else if res != nil && !res.OK && reverted == 0 && failed > 0 {
+			status = BgTaskFailed
+		}
+		msg := ""
+		switch {
+		case err != nil:
+			msg = fmt.Sprintf("撤销批次 #%d 失败：%v", runID, err)
+		case failed > 0:
+			msg = fmt.Sprintf("批次 #%d 回滚完成：已撤销 %d 项，失败 %d 项，跳过 %d 项", runID, reverted, failed, skipped)
+		case skipped > 0:
+			msg = fmt.Sprintf("批次 #%d 回滚完成：已撤销 %d 项，跳过 %d 项", runID, reverted, skipped)
+		default:
+			msg = fmt.Sprintf("批次 #%d 回滚完成：已撤销 %d 项", runID, reverted)
+		}
+		e.bgTasks.Finish(BgKindRollback, status, msg, errs, func(s *BgTaskSnapshot) {
+			if s.Total == 0 {
+				s.Total = reverted + failed + skipped
+			}
+			if status == BgTaskDone && s.Done < s.Total {
+				s.Done = s.Total
+			}
+			s.Succeeded = reverted
+			s.Failed = failed
+			s.Skipped = skipped
+			s.Current = ""
+			if s.Meta == nil {
+				s.Meta = make(map[string]any)
+			}
+			s.Meta["run_id"] = runID
+			s.Meta["reverted"] = reverted
+			s.Meta["skipped"] = skipped
+			s.Meta["failed"] = failed
+			s.Meta["note"] = note
+		})
+	})
+
+	return &snap, nil
 }
 
 // RollbackRun replays non-deleted actions for runID in reverse sequence order.
@@ -1668,6 +2249,14 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 	}
 
 	lockErr := e.WithMaintenanceTask(ctx, "rollback", "运行回滚", false, func(ctx context.Context) error {
+		totalActions := len(actions)
+		e.bgTasks.Update(BgKindRollback, func(s *BgTaskSnapshot) {
+			s.Total = totalActions
+			s.Done = 0
+			s.Message = fmt.Sprintf("准备撤销 %d 项操作…", totalActions)
+		})
+		e.updateStepProgress("rollback", fmt.Sprintf("准备撤销 %d 项操作…", totalActions), 0, totalActions)
+
 		cfg, err := e.db.LoadConfig(ctx)
 		if err != nil {
 			return err
@@ -1702,12 +2291,28 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 		remappedID := make(map[string]string)
 		curInstance := storageInstanceID(cfg, client)
 
-		for i := len(actions) - 1; i >= 0; i-- {
+		reportActionProgress := func(done int, act db.RunAction) {
+			curLabel := firstNonEmpty(strings.TrimSpace(act.OldName), strings.TrimSpace(act.NewName), strings.TrimSpace(act.DstID), act.ActionType)
+			msg := fmt.Sprintf("正在回滚 (%d/%d): %s", done, totalActions, curLabel)
+			e.bgTasks.Update(BgKindRollback, func(s *BgTaskSnapshot) {
+				s.Total = totalActions
+				s.Done = done
+				s.Succeeded = res.Reverted
+				s.Failed = res.Failed
+				s.Skipped = res.Skipped
+				s.Current = curLabel
+				s.Message = msg
+			})
+			e.updateStepProgress("rollback", msg, done, totalActions)
+		}
+
+		for i, idx := len(actions)-1, 0; i >= 0; i, idx = i-1, idx+1 {
 			act := actions[i]
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			if strings.EqualFold(act.Status, "reverted") || strings.EqualFold(act.Status, "skipped") {
+				reportActionProgress(idx+1, act)
 				continue
 			}
 			if act.HistoryID > 0 {
@@ -1884,11 +2489,13 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 					res.Skipped++
 					res.Errors = append(res.Errors, fmt.Sprintf("action #%d (%s): %v", act.ID, act.ActionType, opErr))
 					_ = e.db.UpdateRunActionStatus(ctx, act.ID, "skipped")
+					reportActionProgress(idx+1, act)
 					continue
 				}
 				if isRollbackDirKeptError(opErr) {
 					res.OK = false
 					res.Errors = append(res.Errors, fmt.Sprintf("action #%d (%s): %v", act.ID, act.ActionType, opErr))
+					reportActionProgress(idx+1, act)
 					continue
 				}
 				res.OK = false
@@ -1897,6 +2504,7 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 					historyHasFailure[act.HistoryID] = true
 				}
 				res.Errors = append(res.Errors, fmt.Sprintf("action #%d (%s): %v", act.ID, act.ActionType, opErr))
+				reportActionProgress(idx+1, act)
 				if isStopRunError(opErr) {
 					e.recordRiskBackoffOutcome(ctx, cfg, true)
 					return opErr
@@ -1906,6 +2514,7 @@ func (e *Engine) RollbackRun(ctx context.Context, runID int64) (*RunRollbackResu
 
 			res.Reverted++
 			_ = e.db.UpdateRunActionStatus(ctx, act.ID, "reverted")
+			reportActionProgress(idx+1, act)
 		}
 		if res.Skipped > 0 {
 			res.Note = fmt.Sprintf("%s；%d 项空目录清理因当前存储无法安全验证空目录而跳过", res.Note, res.Skipped)

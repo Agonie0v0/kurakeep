@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from 'react';
 import { useToast } from '../../components/Toast';
 import { api } from '../../lib/api';
 import { toInboxTargetItem } from '../../lib/format';
-import type { InboxEntry, InboxTargetItem, ReviewItem } from '../../types/api';
+import type { BgTaskSnapshot, InboxEntry, InboxTargetItem, ReviewItem } from '../../types/api';
 
 interface UseInboxActionsOptions {
   invalidateInbox: () => void;
@@ -83,8 +83,9 @@ export function useInboxActions({
     dryRun: boolean,
     singleSourceKey?: string,
     scrape = true,
-  ) => {
-    if (targets.length === 0) return;
+    onTaskStarted?: (snap: BgTaskSnapshot) => void,
+  ): Promise<BgTaskSnapshot | null> => {
+    if (targets.length === 0) return null;
     if (singleSourceKey) setEntryBusy(singleSourceKey, dryRun ? 'dry' : 'live');
     else setBrowseBatchBusy(dryRun ? 'dry' : 'live');
 
@@ -93,47 +94,79 @@ export function useInboxActions({
         ...target,
         plan_id: target.plan_id ?? previewIds.current.get(target.source_id),
       }));
-      const res = await api.organizeInbox(items, dryRun, scrape);
-      if (dryRun) {
-        for (const [source, id] of Object.entries(res.plan_ids ?? {})) {
-          previewIds.current.set(source, id);
-        }
-      } else if (res.approved === targets.length) {
-        for (const target of targets) previewIds.current.delete(target.source_id);
-      }
-      if (res.failed > 0) {
-        toast.warning(
-          `${dryRun ? '模拟整理' : '入库'}完成：成功 ${res.approved}，失败 ${res.failed}`,
-          res.errors?.slice(0, 3).join('；'),
-        );
-      } else {
-        const firstTarget = res.records?.[0]?.target_dir;
-        toast.success(
-          dryRun ? `已完成 ${res.approved} 项模拟整理` : `已入库 ${res.approved} 项`,
-          targets.length === 1 ? firstTarget || targets[0]!.source_name : undefined,
-        );
-      }
-      if (!dryRun && res.approved > 0) {
-        const approvedIds =
-          Array.isArray(res.approved_source_ids) && res.approved_source_ids.length > 0
-            ? new Set(res.approved_source_ids)
-            : res.approved === targets.length
-              ? new Set(targets.map((target) => target.source_id))
-              : null;
-        if (approvedIds) removeOrganized(approvedIds);
-        else invalidateInbox();
-      }
-      await syncReviewsAndCount();
+      const snap = await api.startOrganizeInbox(items, dryRun, scrape);
+      onTaskStarted?.(snap);
+      toast.info(
+        dryRun ? '已在后台启动模拟整理' : '已在后台启动整理入库',
+        `共 ${targets.length} 项，可随时切换页面或在进度条点击停止`,
+      );
+      return snap;
     } catch (err) {
       toast.error(
-        dryRun ? '模拟整理失败' : '入库失败',
+        dryRun ? '启动模拟整理失败' : '启动入库失败',
         err instanceof Error ? err.message : undefined,
       );
+      return null;
     } finally {
       if (singleSourceKey) setEntryBusy(singleSourceKey);
       else setBrowseBatchBusy(null);
     }
   };
+
+  const applyOrganizeFinished = useCallback(
+    async (snap: BgTaskSnapshot) => {
+      const meta = snap.meta ?? {};
+      const isDryRun = Boolean(meta.dry_run);
+      const rawPlanIds = meta.plan_ids;
+      if (rawPlanIds && typeof rawPlanIds === 'object' && !Array.isArray(rawPlanIds)) {
+        for (const [source, id] of Object.entries(rawPlanIds as Record<string, unknown>)) {
+          const numId = Number(id);
+          if (Number.isFinite(numId) && numId > 0) {
+            previewIds.current.set(source, numId);
+          }
+        }
+      }
+
+      if (!isDryRun && snap.succeeded > 0) {
+        const rawApproved = meta.approved_source_ids;
+        const approvedIds = Array.isArray(rawApproved)
+          ? rawApproved.map((v) => String(v)).filter(Boolean)
+          : [];
+        if (approvedIds.length > 0) {
+          for (const sid of approvedIds) previewIds.current.delete(sid);
+          removeOrganized(new Set(approvedIds));
+        } else {
+          previewIds.current.clear();
+          invalidateInbox();
+        }
+      }
+
+      const actionLabel = isDryRun ? '模拟整理' : '整理入库';
+      const errDetail = snap.errors?.slice(0, 3).join('；') || undefined;
+      if (snap.status === 'cancelled') {
+        toast.warning(
+          `${actionLabel}已停止：已完成 ${snap.succeeded}，失败 ${snap.failed}`,
+          snap.message || errDetail,
+        );
+      } else if (snap.status === 'failed') {
+        toast.error(`${actionLabel}失败`, snap.message || errDetail);
+      } else if (snap.failed > 0) {
+        toast.warning(
+          `${actionLabel}完成：成功 ${snap.succeeded}，失败 ${snap.failed}`,
+          errDetail,
+        );
+      } else {
+        toast.success(
+          isDryRun
+            ? `已完成 ${snap.succeeded} 项模拟整理`
+            : `已入库 ${snap.succeeded} 项`,
+          snap.message || undefined,
+        );
+      }
+      await syncReviewsAndCount();
+    },
+    [invalidateInbox, removeOrganized, syncReviewsAndCount, toast],
+  );
 
   const handleDismissEntries = async (entries: InboxEntry[], isBatch: boolean) => {
     if (entries.length === 0) return;
@@ -180,6 +213,7 @@ export function useInboxActions({
     setEntryBusy,
     handlePrepareEntries,
     executeOrganizeTargets,
+    applyOrganizeFinished,
     handleDismissEntries,
     handleRestoreFromBrowse,
   };

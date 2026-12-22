@@ -14,6 +14,7 @@ import {
   TestTube2,
 } from 'lucide-react';
 import { DirPickerDialog } from '../../components/DirPickerDialog';
+import { InlineTaskProgress, useBgTask } from '../../components/InlineTaskProgress';
 import { OrganizeProgressCard } from '../../components/OrganizeProgressCard';
 import { useToast } from '../../components/Toast';
 import {
@@ -119,10 +120,6 @@ export function ManualDirTab({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   const [busyAction, setBusyAction] = useState<'prepare' | 'dry' | 'live' | null>(null);
-  const [organizeRunInfo, setOrganizeRunInfo] = useState<{
-    label: string;
-    startedAtMs: number;
-  } | null>(null);
   const [confirmLiveOpen, setConfirmLiveOpen] = useState(false);
   const [confirmLiveError, setConfirmLiveError] = useState('');
   const [execResult, setExecResult] = useState<ManualExecResult | null>(null);
@@ -130,7 +127,74 @@ export function ManualDirTab({
   const dirReqSeqRef = useRef(0);
   const pendingDirRef = useRef('');
   const actionPending = useRef(false);
+  const dryPlanIdsRef = useRef<Record<string, number>>({});
   const selectAllRef = useRef<HTMLInputElement | null>(null);
+
+  const organizeTask = useBgTask('inbox_organize', {
+    onFinished: (snap) => {
+      const meta = snap.meta ?? {};
+      const isDryRun = Boolean(meta.dry_run);
+      const rawPlanIds = meta.plan_ids;
+      if (rawPlanIds && typeof rawPlanIds === 'object' && !Array.isArray(rawPlanIds)) {
+        const nextPlanIds: Record<string, number> = { ...dryPlanIdsRef.current };
+        for (const [source, id] of Object.entries(rawPlanIds as Record<string, unknown>)) {
+          const numId = Number(id);
+          if (Number.isFinite(numId) && numId > 0) {
+            nextPlanIds[source] = numId;
+          }
+        }
+        dryPlanIdsRef.current = nextPlanIds;
+      }
+
+      const actionLabel = isDryRun ? '试运行' : '正式入库';
+      const errDetail = snap.errors?.slice(0, 3).join('；') || undefined;
+      if (snap.status === 'cancelled') {
+        toast.warning(
+          `${actionLabel}已停止：成功 ${snap.succeeded}，失败 ${snap.failed}`,
+          snap.message || errDetail,
+        );
+      } else if (snap.status === 'failed') {
+        toast.error(`${actionLabel}失败`, snap.message || errDetail);
+      } else if (snap.failed > 0) {
+        toast.warning(
+          `${actionLabel}完成：成功 ${snap.succeeded}，失败 ${snap.failed}`,
+          errDetail,
+        );
+      } else {
+        toast.success(
+          isDryRun
+            ? `试运行通过 ${snap.succeeded} 项`
+            : `正式入库完成 ${snap.succeeded} 项`,
+          snap.message || undefined,
+        );
+      }
+
+      if (!isDryRun) {
+        if (snap.succeeded > 0) {
+          setSelectedIds(new Set());
+          const rawApproved = meta.approved_source_ids;
+          const approvedIds = Array.isArray(rawApproved)
+            ? rawApproved.map((v) => String(v)).filter(Boolean)
+            : [];
+          if (approvedIds.length > 0) {
+            const removed = new Set(approvedIds);
+            for (const sid of approvedIds) delete dryPlanIdsRef.current[sid];
+            setListData((prev) =>
+              prev
+                ? { ...prev, items: prev.items.filter((item) => !removed.has(item.id)) }
+                : prev,
+            );
+          } else {
+            dryPlanIdsRef.current = {};
+            setListData(null);
+            setListError('已整理完成，请刷新目录查看剩余文件。');
+          }
+          void onRefreshComplete?.();
+        }
+        void onPendingSync?.();
+      }
+    },
+  });
 
   const effectiveBackend = listData?.backend || rootsData?.backend || backendProp || 'cd2';
   const resolvedCurrent = listData?.current || listData?.ref || currentRef;
@@ -145,6 +209,7 @@ export function ManualDirTab({
       setListData(null);
       setSelectedIds(new Set());
       setExecResult(null);
+      dryPlanIdsRef.current = {};
       setCurrentRef(cleanRef);
       setPathInput(cleanRef);
       setListLoading(true);
@@ -308,7 +373,9 @@ export function ManualDirTab({
     const inboxRef = resolvedCurrent || currentRef;
     const planIds = execResult?.mode === 'prepare'
       ? Object.fromEntries(execResult.data.items.map((item) => [item.source_id, item.plan_id]))
-      : execResult?.mode === 'dry' ? execResult.data.plan_ids : undefined;
+      : execResult?.mode === 'dry'
+        ? execResult.data.plan_ids
+        : dryPlanIdsRef.current;
     return selectedEntries.map((entry) => ({
       source_id: entry.id,
       plan_id: planIds?.[entry.id],
@@ -359,55 +426,38 @@ export function ManualDirTab({
 
   const handleOrganize = async (dryRun: boolean) => {
     const targets = buildTargets();
-    if (targets.length === 0 || actionPending.current || listLoading || engineRunning) return;
+    if (
+      targets.length === 0 ||
+      actionPending.current ||
+      listLoading ||
+      engineRunning ||
+      organizeTask.running
+    ) {
+      return;
+    }
     actionPending.current = true;
     setBusyAction(dryRun ? 'dry' : 'live');
-    setOrganizeRunInfo({
-      label: dryRun ? `正在试运行 ${targets.length} 项` : `正在整理 ${targets.length} 项`,
-      startedAtMs: Date.now(),
-    });
     if (!dryRun) {
       setConfirmLiveOpen(false);
       setConfirmLiveError('');
     }
     try {
-      const res = await api.organizeInbox(targets, dryRun, scrapeEnabled);
-      setExecResult({
-        mode: dryRun ? 'dry' : 'live',
-        data: { ...res, records: res.records ?? [], errors: res.errors ?? [] },
-      });
-      if (res.failed > 0) {
-        toast.warning(
-          `${dryRun ? '试运行' : '正式入库'}完成：成功 ${res.approved}，失败 ${res.failed}`,
-          res.errors?.slice(0, 3).join('；'),
-        );
-      } else {
-        toast.success(
-          dryRun ? `试运行通过 ${res.approved} 项` : `正式入库完成 ${res.approved} 项`,
-          res.records?.[0]?.target_dir || undefined,
-        );
-      }
+      const snap = await api.startOrganizeInbox(targets, dryRun, scrapeEnabled);
+      organizeTask.adopt(snap);
+      setExecResult(null);
       if (!dryRun) {
         setSelectedIds(new Set());
-        if (res.approved > 0) {
-          if (res.approved === targets.length) {
-            const organized = new Set(targets.map((target) => target.source_id));
-            setListData((prev) => prev && ({ ...prev, items: prev.items.filter((item) => !organized.has(item.id)) }));
-          } else {
-            setListData(null);
-            setListError('已整理部分文件，请刷新目录查看剩余文件。');
-          }
-          await onRefreshComplete?.();
-        }
-        await onPendingSync?.();
       }
+      toast.info(
+        dryRun ? '已在后台启动试运行' : '已在后台启动正式入库',
+        `共 ${targets.length} 项，可随时切换页面或在进度条点击停止`,
+      );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : dryRun ? '试运行失败' : '正式入库失败';
-      toast.error(dryRun ? '试运行失败' : '正式入库失败', msg);
+      const msg = err instanceof Error ? err.message : dryRun ? '启动试运行失败' : '启动正式入库失败';
+      toast.error(dryRun ? '启动试运行失败' : '启动正式入库失败', msg);
     } finally {
       actionPending.current = false;
       setBusyAction(null);
-      setOrganizeRunInfo(null);
     }
   };
 
@@ -428,12 +478,16 @@ export function ManualDirTab({
 
   return (
     <div className="stitch-view" data-testid="manual-dir-tab">
+      <InlineTaskProgress
+        task={organizeTask.task}
+        cancelling={organizeTask.cancelling}
+        onCancel={() => void organizeTask.cancel()}
+        onDismiss={() => void organizeTask.dismiss()}
+        unitLabel="项"
+      />
       <OrganizeProgressCard
         status={status}
         liveLogs={liveLogs}
-        inFlight={busyAction === 'live' || busyAction === 'dry'}
-        actionLabel={organizeRunInfo?.label}
-        startedAtMs={organizeRunInfo?.startedAtMs ?? null}
         sseConnected={sseConnected}
         onCancelRun={onCancelRun}
       />
@@ -684,7 +738,7 @@ export function ManualDirTab({
             <Button
               size="sm"
               loading={busyAction === 'dry'}
-              disabled={selectedEntries.length === 0 || busyAction !== null || engineRunning}
+              disabled={selectedEntries.length === 0 || busyAction !== null || engineRunning || organizeTask.running}
               data-testid="manual-dry-btn"
               onClick={() => void handleOrganize(true)}
             >
@@ -695,7 +749,7 @@ export function ManualDirTab({
               size="sm"
               variant="primary"
               loading={busyAction === 'live'}
-              disabled={selectedEntries.length === 0 || busyAction !== null || engineRunning}
+              disabled={selectedEntries.length === 0 || busyAction !== null || engineRunning || organizeTask.running}
               data-testid="manual-live-btn"
               onClick={() => {
                 setConfirmLiveError('');

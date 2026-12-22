@@ -1644,6 +1644,12 @@ export interface DuplicateResolveResponse {
   errors?: string[];
 }
 
+export interface RewashPreviewFile {
+  rel_sub_dir?: string;
+  old_name: string;
+  new_name: string;
+}
+
 export interface RewashPreviewItem {
   history_id: number;
   dir_id: string;
@@ -1652,8 +1658,44 @@ export interface RewashPreviewItem {
   old_video: string;
   new_video: string;
   inner_video_changes?: number;
+  files?: RewashPreviewFile[];
   conflict: boolean;
   reason: string;
+}
+
+export type BgTaskKind =
+  | 'rewash'
+  | 'strm_sync'
+  | 'deadlinks'
+  | 'rollback'
+  | 'inbox_organize'
+  | 'review_approve'
+  | 'media_purge'
+  | 'media_rescrape'
+  | 'media_probe';
+
+export type BgTaskStatus = 'idle' | 'running' | 'done' | 'cancelled' | 'failed';
+
+export interface BgTaskSnapshot {
+  kind: BgTaskKind | string;
+  title?: string;
+  running: boolean;
+  cancellable: boolean;
+  status: BgTaskStatus;
+  total: number;
+  done: number;
+  sub_total?: number;
+  sub_done?: number;
+  succeeded: number;
+  failed: number;
+  skipped: number;
+  current?: string;
+  message?: string;
+  errors?: string[];
+  started_at?: number;
+  finished_at?: number;
+  updated_at?: number;
+  meta?: Record<string, unknown>;
 }
 
 export interface RewashPreviewResponse {

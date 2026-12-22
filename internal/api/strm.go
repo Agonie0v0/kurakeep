@@ -813,6 +813,46 @@ func (s *Server) handleStrmSync(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleStrmSyncStart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Source       string `json:"source"`
+		DryRun       bool   `json:"dry_run"`
+		CleanOrphans *bool  `json:"clean_orphans"`
+		TargetDir    string `json:"target_dir"`
+		CategoryID   string `json:"category_id"`
+		ExtraDirID   string `json:"extra_dir_id"`
+	}
+	if err := readOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	cleanOrphans := false
+	if req.CleanOrphans != nil {
+		cleanOrphans = *req.CleanOrphans
+	}
+	snap, err := s.engine.StartSyncStrmAsync(engine.StrmSyncRequest{
+		Source:       req.Source,
+		DryRun:       req.DryRun,
+		CleanOrphans: cleanOrphans,
+		TargetDir:    req.TargetDir,
+		CategoryID:   req.CategoryID,
+		ExtraDirID:   req.ExtraDirID,
+	})
+	if err != nil {
+		if errors.Is(err, engine.ErrMaintenanceBusy) || errors.Is(err, engine.ErrAlreadyRunning) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		if errors.Is(err, engine.ErrNotConfigured) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, snap)
+}
+
 func (s *Server) handleStrmTestPlay(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Backend   string `json:"backend"`

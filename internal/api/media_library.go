@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -1261,6 +1262,302 @@ func (s *Server) handleBatchProbe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func dedupeMediaItemIDs(itemIDs []int64) []int64 {
+	out := make([]int64, 0, len(itemIDs))
+	seen := make(map[int64]struct{}, len(itemIDs))
+	for _, id := range itemIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+func (s *Server) handleBatchRescrapeStart(w http.ResponseWriter, r *http.Request) {
+	if s.library == nil {
+		writeError(w, http.StatusServiceUnavailable, "媒体库服务未初始化")
+		return
+	}
+	var req struct {
+		ItemIDs []int64                  `json:"item_ids"`
+		Options *library.RescrapeOptions `json:"options"`
+		library.RescrapeOptions
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	ids := dedupeMediaItemIDs(req.ItemIDs)
+	if len(ids) == 0 {
+		writeError(w, http.StatusBadRequest, "item_ids 不能为空")
+		return
+	}
+	opts := req.RescrapeOptions
+	if req.Options != nil {
+		opts = *req.Options
+	}
+
+	taskCtx, cancel := context.WithCancel(context.Background())
+	snap, ok := s.engine.BgTasks().Begin(engine.BgKindMediaRescrape, "批量重新刮削", len(ids), 0, true, cancel, nil)
+	if !ok {
+		cancel()
+		writeError(w, http.StatusConflict, "已有批量重新刮削任务正在运行")
+		return
+	}
+
+	s.engine.RunBgTracked(func(bgCtx context.Context) {
+		stop := context.AfterFunc(bgCtx, cancel)
+		defer stop()
+		defer cancel()
+
+		var (
+			succeeded int
+			failed    int
+			errs      []string
+		)
+		for i, id := range ids {
+			if taskCtx.Err() != nil {
+				remaining := len(ids) - i
+				if remaining > 0 {
+					failed += remaining
+					errs = append(errs, fmt.Sprintf("任务已取消，剩余 %d 项中止", remaining))
+				}
+				break
+			}
+			label := fmt.Sprintf("#%d", id)
+			if s.db != nil {
+				if it, gErr := s.db.GetMediaItem(taskCtx, id); gErr == nil && it != nil {
+					label = firstNonEmptyStr(it.Title, it.Number, label)
+				}
+			}
+			s.engine.BgTasks().Update(engine.BgKindMediaRescrape, func(st *engine.BgTaskSnapshot) {
+				st.Total = len(ids)
+				st.Done = i
+				st.Succeeded = succeeded
+				st.Failed = failed
+				st.Current = label
+				st.Message = fmt.Sprintf("正在重新刮削 (%d/%d): %s", i+1, len(ids), label)
+			})
+
+			res, err := s.library.RescrapeItem(taskCtx, id, opts)
+			if err != nil {
+				failed++
+				errs = append(errs, fmt.Sprintf("%s: %v", label, err))
+				s.engine.BgTasks().Update(engine.BgKindMediaRescrape, func(st *engine.BgTaskSnapshot) {
+					st.Total = len(ids)
+					st.Done = i + 1
+					st.Succeeded = succeeded
+					st.Failed = failed
+					st.Current = label
+				})
+				var stopErr *storage.StopRunError
+				if errors.As(err, &stopErr) || taskCtx.Err() != nil {
+					remaining := len(ids) - (i + 1)
+					if remaining > 0 {
+						failed += remaining
+						errs = append(errs, fmt.Sprintf("任务中止，剩余 %d 项未执行", remaining))
+					}
+					break
+				}
+				continue
+			}
+
+			doneLabel := label
+			if res != nil {
+				if t := strings.TrimSpace(res.Movie.Title); t != "" {
+					doneLabel = t
+				} else if res.Item != nil && strings.TrimSpace(res.Item.Item.Title) != "" {
+					doneLabel = strings.TrimSpace(res.Item.Item.Title)
+				}
+			}
+			succeeded++
+			s.engine.BgTasks().Update(engine.BgKindMediaRescrape, func(st *engine.BgTaskSnapshot) {
+				st.Total = len(ids)
+				st.Done = i + 1
+				st.Succeeded = succeeded
+				st.Failed = failed
+				st.Current = doneLabel
+			})
+		}
+
+		status := engine.BgTaskDone
+		msg := ""
+		if taskCtx.Err() != nil {
+			status = engine.BgTaskCancelled
+			msg = fmt.Sprintf("已停止：成功 %d，失败 %d", succeeded, failed)
+		} else if failed > 0 && succeeded == 0 {
+			status = engine.BgTaskFailed
+			msg = fmt.Sprintf("批量重新刮削失败：%d 项未通过", failed)
+		} else if failed > 0 {
+			msg = fmt.Sprintf("部分完成：成功 %d，失败 %d", succeeded, failed)
+		} else {
+			msg = fmt.Sprintf("批量重新刮削完成：共 %d 项", succeeded)
+		}
+
+		s.engine.BgTasks().Finish(engine.BgKindMediaRescrape, status, msg, errs, func(st *engine.BgTaskSnapshot) {
+			st.Total = len(ids)
+			st.Done = succeeded + failed
+			st.Succeeded = succeeded
+			st.Failed = failed
+			st.Current = ""
+			if st.Meta == nil {
+				st.Meta = make(map[string]any)
+			}
+			st.Meta["item_ids"] = ids
+		})
+	})
+
+	writeJSON(w, http.StatusAccepted, snap)
+}
+
+func (s *Server) handleBatchProbeStart(w http.ResponseWriter, r *http.Request) {
+	if s.library == nil {
+		writeError(w, http.StatusServiceUnavailable, "媒体库服务未初始化")
+		return
+	}
+	var req struct {
+		ItemIDs []int64 `json:"item_ids"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	ids := dedupeMediaItemIDs(req.ItemIDs)
+	if len(ids) == 0 {
+		writeError(w, http.StatusBadRequest, "item_ids 不能为空")
+		return
+	}
+	if len(ids) > library.MaxBatchProbeItems {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("单次批量探测最多支持 %d 条，当前请求 %d 条，请分批执行", library.MaxBatchProbeItems, len(ids)))
+		return
+	}
+
+	taskCtx, cancel := context.WithCancel(context.Background())
+	snap, ok := s.engine.BgTasks().Begin(engine.BgKindMediaProbe, "批量画质探测", len(ids), 0, true, cancel, nil)
+	if !ok {
+		cancel()
+		writeError(w, http.StatusConflict, "已有批量画质探测任务正在运行")
+		return
+	}
+
+	s.engine.RunBgTracked(func(bgCtx context.Context) {
+		stop := context.AfterFunc(bgCtx, cancel)
+		defer stop()
+		defer cancel()
+
+		var (
+			succeeded int
+			failed    int
+			errs      []string
+		)
+		for i, id := range ids {
+			if taskCtx.Err() != nil {
+				remaining := len(ids) - i
+				if remaining > 0 {
+					failed += remaining
+					errs = append(errs, fmt.Sprintf("任务已取消，剩余 %d 项中止", remaining))
+				}
+				break
+			}
+			label := fmt.Sprintf("#%d", id)
+			if s.db != nil {
+				if it, gErr := s.db.GetMediaItem(taskCtx, id); gErr == nil && it != nil {
+					label = firstNonEmptyStr(it.Title, it.Number, label)
+				}
+			}
+			s.engine.BgTasks().Update(engine.BgKindMediaProbe, func(st *engine.BgTaskSnapshot) {
+				st.Total = len(ids)
+				st.Done = i
+				st.Succeeded = succeeded
+				st.Failed = failed
+				st.Current = label
+				st.Message = fmt.Sprintf("正在画质探测 (%d/%d): %s", i+1, len(ids), label)
+			})
+
+			pr, err := s.library.ProbeItem(taskCtx, id)
+			if err != nil {
+				failed++
+				errs = append(errs, fmt.Sprintf("%s: %v", label, err))
+				s.engine.BgTasks().Update(engine.BgKindMediaProbe, func(st *engine.BgTaskSnapshot) {
+					st.Total = len(ids)
+					st.Done = i + 1
+					st.Succeeded = succeeded
+					st.Failed = failed
+					st.Current = label
+				})
+				var stopErr *storage.StopRunError
+				if errors.As(err, &stopErr) || taskCtx.Err() != nil {
+					remaining := len(ids) - (i + 1)
+					if remaining > 0 {
+						failed += remaining
+						errs = append(errs, fmt.Sprintf("任务中止，剩余 %d 项未执行", remaining))
+					}
+					break
+				}
+				continue
+			}
+			if pr == nil || !pr.Probed {
+				failed++
+				errMsg := "探测失败"
+				if pr != nil && strings.TrimSpace(pr.Error) != "" {
+					errMsg = pr.Error
+				}
+				errs = append(errs, fmt.Sprintf("%s: %s", label, errMsg))
+				s.engine.BgTasks().Update(engine.BgKindMediaProbe, func(st *engine.BgTaskSnapshot) {
+					st.Total = len(ids)
+					st.Done = i + 1
+					st.Succeeded = succeeded
+					st.Failed = failed
+					st.Current = label
+				})
+				continue
+			}
+
+			succeeded++
+			s.engine.BgTasks().Update(engine.BgKindMediaProbe, func(st *engine.BgTaskSnapshot) {
+				st.Total = len(ids)
+				st.Done = i + 1
+				st.Succeeded = succeeded
+				st.Failed = failed
+				st.Current = label
+			})
+		}
+
+		status := engine.BgTaskDone
+		msg := ""
+		if taskCtx.Err() != nil {
+			status = engine.BgTaskCancelled
+			msg = fmt.Sprintf("已停止：成功 %d，失败 %d", succeeded, failed)
+		} else if failed > 0 && succeeded == 0 {
+			status = engine.BgTaskFailed
+			msg = fmt.Sprintf("批量画质探测失败：%d 项未通过", failed)
+		} else if failed > 0 {
+			msg = fmt.Sprintf("部分完成：成功 %d，失败 %d", succeeded, failed)
+		} else {
+			msg = fmt.Sprintf("批量画质探测完成：共 %d 项", succeeded)
+		}
+
+		s.engine.BgTasks().Finish(engine.BgKindMediaProbe, status, msg, errs, func(st *engine.BgTaskSnapshot) {
+			st.Total = len(ids)
+			st.Done = succeeded + failed
+			st.Succeeded = succeeded
+			st.Failed = failed
+			st.Current = ""
+			if st.Meta == nil {
+				st.Meta = make(map[string]any)
+			}
+			st.Meta["item_ids"] = ids
+		})
+	})
+
+	writeJSON(w, http.StatusAccepted, snap)
+}
+
 func (s *Server) handleBatchPurgeMedia(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ItemIDs         []int64 `json:"item_ids"`
@@ -1298,6 +1595,45 @@ func (s *Server) handleBatchPurgeMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleBatchPurgeMediaStart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ItemIDs         []int64 `json:"item_ids"`
+		Confirm         bool    `json:"confirm"`
+		DeleteLocalStrm *bool   `json:"delete_local_strm"`
+		NotifyEmby      *bool   `json:"notify_emby"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if len(req.ItemIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "item_ids 不能为空")
+		return
+	}
+	if !req.Confirm {
+		writeError(w, http.StatusBadRequest, engine.ErrPurgeConfirmRequired.Error())
+		return
+	}
+	deleteLocalStrm := true
+	if req.DeleteLocalStrm != nil {
+		deleteLocalStrm = *req.DeleteLocalStrm
+	}
+	notifyEmby := true
+	if req.NotifyEmby != nil {
+		notifyEmby = *req.NotifyEmby
+	}
+	snap, err := s.engine.StartBatchPurgeAsync(req.ItemIDs, engine.PurgeMediaRequest{
+		Confirm:         req.Confirm,
+		DeleteLocalStrm: deleteLocalStrm,
+		NotifyEmby:      notifyEmby,
+	})
+	if err != nil {
+		writePurgeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, snap)
 }
 
 func (s *Server) handleListScrapeJobs(w http.ResponseWriter, r *http.Request) {

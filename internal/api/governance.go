@@ -124,6 +124,27 @@ func (s *Server) handleRewashExecute(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleRewashStart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DirRef string                     `json:"dir_ref"`
+		Items  []engine.RewashExecuteItem `json:"items"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	snap, err := s.engine.StartRewashAsync(req.DirRef, req.Items)
+	if err != nil {
+		if errors.Is(err, engine.ErrMaintenanceBusy) || errors.Is(err, engine.ErrAlreadyRunning) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, snap)
+}
+
 func (s *Server) handleGetDeadlinks(w http.ResponseWriter, r *http.Request) {
 	res, err := s.engine.GetDeadlinksOverview(r.Context())
 	if err != nil {
@@ -151,6 +172,26 @@ func (s *Server) handleScanDeadlinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleDeadlinksScanStart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Limit int `json:"limit"`
+	}
+	if err := readOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	snap, err := s.engine.StartDeadlinksScanAsync(req.Limit)
+	if err != nil {
+		if errors.Is(err, engine.ErrMaintenanceBusy) || errors.Is(err, engine.ErrAlreadyRunning) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, snap)
 }
 
 func (s *Server) handleCleanDeadlink(w http.ResponseWriter, r *http.Request) {

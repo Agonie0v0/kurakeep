@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { FolderOpen, HardDrive, Inbox, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { InlineTaskProgress, useBgTask } from '../components/InlineTaskProgress';
 import { OrganizeProgressCard } from '../components/OrganizeProgressCard';
 import { useToast } from '../components/Toast';
 import {
@@ -246,6 +247,28 @@ export function InboxPage({
   const browse = useInboxBrowse(syncReviewsAndCount, typeFilter);
   const queue = useReviewQueue(publishPendingCount, syncReviewsAndCount, typeFilter);
   syncInboxRef.current = browse.syncInboxWithReviews;
+
+  const inboxOrganizeTask = useBgTask('inbox_organize', {
+    enabled: !unconfigured && resolvedTab !== 'manual',
+    onFinished: (snap) => {
+      void browse.applyOrganizeFinished(snap).then(() => {
+        if (activeTab === 'queue') {
+          void queue.loadQueue(queue.queueStatus);
+        }
+      });
+    },
+  });
+
+  const reviewApproveTask = useBgTask('review_approve', {
+    enabled: !unconfigured,
+    onFinished: (snap) => {
+      const rawApproved = snap.meta?.approved_source_ids;
+      if (!snap.meta?.dry_run && Array.isArray(rawApproved) && rawApproved.length > 0) {
+        browse.removeOrganized(new Set(rawApproved.map(String).filter(Boolean)));
+      }
+      void queue.applyBatchApproveFinished(snap);
+    },
+  });
 
   // 首次进入手动整理页时自动读取后端收件箱缓存（0 次网盘请求）。
   const cacheHydratedRef = useRef(false);
@@ -693,26 +716,18 @@ export function InboxPage({
   const executeConfirm = async () => {
     if (!confirmState || confirming.current) return;
     const action = confirmState;
-    const isOrganizeConfirm =
+    const isAsyncBgConfirm =
       action.kind === 'inbox-organize' ||
-      action.kind === 'inbox-unscraped-with-draft' ||
-      action.kind === 'review-approve-one' ||
       action.kind === 'review-approve-batch';
+    const isSyncOrganizeConfirm =
+      action.kind === 'inbox-unscraped-with-draft' ||
+      action.kind === 'review-approve-one';
 
     confirming.current = true;
     setConfirmError('');
 
-    if (isOrganizeConfirm) {
-      const actionLabel =
-        action.kind === 'inbox-organize'
-          ? `正在整理 ${action.label}`
-          : action.kind === 'inbox-unscraped-with-draft'
-            ? `正在整理 ${action.entry.source_name}`
-            : action.kind === 'review-approve-one'
-              ? `正在整理 ${action.item.source_name}`
-              : `正在批量整理 ${action.ids.length} 项`;
-      setConfirmState(null);
-      setLiveOrganize({ label: actionLabel, startedAtMs: Date.now() });
+    if (isAsyncBgConfirm) {
+      setConfirmBusy(true);
       try {
         if (action.kind === 'inbox-organize') {
           const key =
@@ -720,23 +735,55 @@ export function InboxPage({
               ? browse.allInboxItems.find((it) => it.source_id === action.targets[0]!.source_id)
                   ?.source_key
               : undefined;
-          await browse.executeOrganizeTargets(
+          const snap = await browse.executeOrganizeTargets(
             action.targets,
             false,
             key,
             browseScrapeEnabled,
+            inboxOrganizeTask.adopt,
           );
-        } else if (action.kind === 'inbox-unscraped-with-draft') {
+          if (snap) {
+            browse.setSelectedKeys(new Set());
+          }
+        } else {
+          const snap = await queue.handleBatchApproveReview(
+            action.ids,
+            false,
+            action.planIds,
+            reviewApproveTask.adopt,
+          );
+          if (snap) {
+            queue.setSelectedReviewIds(new Set());
+          }
+        }
+        setConfirmState(null);
+      } catch (err) {
+        toast.error('启动整理失败', err instanceof Error ? err.message : '操作失败');
+        setConfirmState(null);
+      } finally {
+        confirming.current = false;
+        setConfirmBusy(false);
+      }
+      return;
+    }
+
+    if (isSyncOrganizeConfirm) {
+      const actionLabel =
+        action.kind === 'inbox-unscraped-with-draft'
+          ? `正在整理 ${action.entry.source_name}`
+          : `正在整理 ${action.item.source_name}`;
+      setConfirmState(null);
+      setLiveOrganize({ label: actionLabel, startedAtMs: Date.now() });
+      try {
+        if (action.kind === 'inbox-unscraped-with-draft') {
           await handleOrganizeUnscrapedWithDraft(action.entry, false, false);
-        } else if (action.kind === 'review-approve-one') {
+        } else {
           await handleApproveReviewWithDraft(
             action.item,
             false,
             action.browseKey,
             false,
           );
-        } else {
-          await queue.handleBatchApproveReview(action.ids, false, action.planIds);
         }
       } catch (err) {
         toast.error('整理失败', err instanceof Error ? err.message : '操作失败');
@@ -869,18 +916,39 @@ export function InboxPage({
         : queue.queueStatus === 'pending' || queue.queueStatus === 'all'
           ? queue.selectableQueueIds.length
           : 0;
+  const bgOrganizeRunning = inboxOrganizeTask.running || reviewApproveTask.running;
   const bulkBusy = browse.browseBusyGlobal || queue.queueBusyGlobal || liveOrganize !== null;
 
   const progressCardEl = (
-    <OrganizeProgressCard
-      status={status}
-      liveLogs={liveLogs}
-      inFlight={liveOrganize !== null}
-      actionLabel={liveOrganize?.label}
-      startedAtMs={liveOrganize?.startedAtMs ?? null}
-      sseConnected={sseConnected}
-      onCancelRun={onCancelRun}
-    />
+    <>
+      {inboxOrganizeTask.task || reviewApproveTask.task ? (
+        <Stack gap="2" style={{ marginBottom: '0.75rem' }}>
+          <InlineTaskProgress
+            task={inboxOrganizeTask.task}
+            cancelling={inboxOrganizeTask.cancelling}
+            onCancel={() => void inboxOrganizeTask.cancel()}
+            onDismiss={() => void inboxOrganizeTask.dismiss()}
+            unitLabel="项"
+          />
+          <InlineTaskProgress
+            task={reviewApproveTask.task}
+            cancelling={reviewApproveTask.cancelling}
+            onCancel={() => void reviewApproveTask.cancel()}
+            onDismiss={() => void reviewApproveTask.dismiss()}
+            unitLabel="条"
+          />
+        </Stack>
+      ) : null}
+      <OrganizeProgressCard
+        status={status}
+        liveLogs={liveLogs}
+        inFlight={liveOrganize !== null}
+        actionLabel={liveOrganize?.label}
+        startedAtMs={liveOrganize?.startedAtMs ?? null}
+        sseConnected={sseConnected}
+        onCancelRun={onCancelRun}
+      />
+    </>
   );
 
   const handleBulkApprove = () => {
@@ -955,7 +1023,7 @@ export function InboxPage({
             size="sm"
             variant="primary"
             loading={browse.browseBatchBusy === 'live'}
-            disabled={bulkCount === 0 || engineRunning || rescanBusy || bulkBusy}
+            disabled={bulkCount === 0 || engineRunning || bgOrganizeRunning || rescanBusy || bulkBusy}
             onClick={handleBulkApprove}
           >
             {bulkCount > 0
@@ -1040,7 +1108,7 @@ export function InboxPage({
               size="sm"
               variant="primary"
               loading={queue.queueBatchBusy === 'live'}
-              disabled={bulkCount === 0 || engineRunning || rescanBusy || bulkBusy}
+              disabled={bulkCount === 0 || engineRunning || bgOrganizeRunning || rescanBusy || bulkBusy}
               onClick={handleBulkApprove}
             >
               {bulkCount > 0
@@ -1151,7 +1219,14 @@ export function InboxPage({
           onLiveBrowse={() => {}}
           onDismissBrowse={() => {}}
           onClearQueue={() => queue.setSelectedReviewIds(new Set())}
-          onDryRunQueue={() => void queue.handleBatchApproveReview(queueSelectedIds, true)}
+          onDryRunQueue={() =>
+            void queue.handleBatchApproveReview(
+              queueSelectedIds,
+              true,
+              queue.planVersions(),
+              reviewApproveTask.adopt,
+            )
+          }
           onLiveQueue={() =>
             openConfirm({
               kind: 'review-approve-batch',
@@ -1360,6 +1435,7 @@ export function InboxPage({
               true,
               entry.source_key,
               browseScrapeEnabled,
+              inboxOrganizeTask.adopt,
             );
           }
         }}
@@ -1393,7 +1469,7 @@ export function InboxPage({
               <Button
                 variant="primary"
                 loading={browse.browseBatchBusy === 'live'}
-                disabled={bulkCount === 0 || engineRunning || rescanBusy || bulkBusy}
+                disabled={bulkCount === 0 || engineRunning || bgOrganizeRunning || rescanBusy || bulkBusy}
                 onClick={handleBulkApprove}
               >
                 {bulkCount > 0
@@ -1553,6 +1629,7 @@ export function InboxPage({
             true,
             undefined,
             browseScrapeEnabled,
+            inboxOrganizeTask.adopt,
           )
         }
         onLiveBrowse={() =>

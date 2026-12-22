@@ -20,6 +20,8 @@ import type {
   BackupItem,
   BackupRestoreResponse,
   BackupsListResponse,
+  BgTaskKind,
+  BgTaskSnapshot,
   BlockSourceResponse,
   CategoryConfig,
   ConfigImportResponse,
@@ -412,6 +414,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ items, dry_run: dryRun, scrape }),
     }),
+  startOrganizeInbox: (items: InboxTargetItem[], dryRun: boolean, scrape = true) =>
+    request<BgTaskSnapshot>('/api/inbox/organize/start', {
+      method: 'POST',
+      body: JSON.stringify({ items, dry_run: dryRun, scrape }),
+    }),
   dismissInbox: (items: InboxTargetItem[]) =>
     request<InboxDismissResponse>('/api/inbox/dismiss', {
       method: 'POST',
@@ -475,6 +482,11 @@ export const api = {
         body: JSON.stringify({ ids, dry_run, plan_ids }),
       },
     ),
+  startApproveReviewBatch: (ids: number[], dry_run: boolean, plan_ids: Record<number, number>) =>
+    request<BgTaskSnapshot>('/api/review/approve-batch/start', {
+      method: 'POST',
+      body: JSON.stringify({ ids, dry_run, plan_ids }),
+    }),
 
   // Sandbox & Replay
   testSandbox: (payload: {
@@ -547,9 +559,19 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  startRewash: (payload: { dir_ref?: string; items: RewashExecuteItem[] }) =>
+    request<BgTaskSnapshot>('/api/library/rewash/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   listDeadlinks: () => request<DeadlinksListResponse>('/api/deadlinks'),
   scanDeadlinks: (limit?: number) =>
     request<DeadlinksScanResponse>('/api/deadlinks/scan', {
+      method: 'POST',
+      body: JSON.stringify(limit !== undefined ? { limit } : {}),
+    }),
+  startDeadlinksScan: (limit?: number) =>
+    request<BgTaskSnapshot>('/api/deadlinks/scan/start', {
       method: 'POST',
       body: JSON.stringify(limit !== undefined ? { limit } : {}),
     }),
@@ -576,6 +598,25 @@ export const api = {
     request<RunRollbackResponse>(`/api/runs/${id}/rollback`, {
       method: 'POST',
       body: JSON.stringify({ confirm: true }),
+    }),
+  startRollbackRun: (id: number) =>
+    request<BgTaskSnapshot>(`/api/runs/${id}/rollback/start`, {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
+    }),
+
+  // Unified Background Tasks (status / cancel / dismiss)
+  getBgTaskStatus: (kind: BgTaskKind | string) =>
+    request<BgTaskSnapshot>(`/api/tasks/bg?kind=${encodeURIComponent(kind)}`),
+  listBgTasks: () => request<{ items: BgTaskSnapshot[] }>('/api/tasks/bg'),
+  cancelBgTask: (kind: BgTaskKind | string) =>
+    request<{ ok: boolean; cancelled?: boolean; task?: BgTaskSnapshot }>(
+      `/api/tasks/bg/${encodeURIComponent(kind)}/cancel`,
+      { method: 'POST' },
+    ),
+  dismissBgTask: (kind: BgTaskKind | string) =>
+    request<{ ok: boolean }>(`/api/tasks/bg/${encodeURIComponent(kind)}`, {
+      method: 'DELETE',
     }),
 
   // System Backups & Config Migration
@@ -1099,13 +1140,28 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ item_ids, ...(options ? { options } : {}) }),
     }),
+  startBatchRescrapeMedia: (item_ids: number[], options?: MediaRescrapeOptions) =>
+    request<BgTaskSnapshot>('/api/media/batch/rescrape/start', {
+      method: 'POST',
+      body: JSON.stringify({ item_ids, ...(options ? { options } : {}) }),
+    }),
   batchProbeMedia: (item_ids: number[]) =>
     request<MediaBatchResult>('/api/media/batch/probe', {
       method: 'POST',
       body: JSON.stringify({ item_ids }),
     }),
+  startBatchProbeMedia: (item_ids: number[]) =>
+    request<BgTaskSnapshot>('/api/media/batch/probe/start', {
+      method: 'POST',
+      body: JSON.stringify({ item_ids }),
+    }),
   batchPurgeMedia: (body: MediaBatchPurgeRequest) =>
     request<MediaBatchPurgeResponse>('/api/media/batch/purge', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  startBatchPurgeMedia: (body: MediaBatchPurgeRequest) =>
+    request<BgTaskSnapshot>('/api/media/batch/purge/start', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -1359,6 +1415,11 @@ export const api = {
       },
       { timeoutMs: 300_000 },
     ),
+  startStrmSync: (req: StrmSyncRequest = {}) =>
+    request<BgTaskSnapshot>('/api/strm/sync/start', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
   testStrmPlay: (req: StrmTestPlayRequest) =>
     request<StrmTestPlayResponse>('/api/strm/test-play', {
       method: 'POST',

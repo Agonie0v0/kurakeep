@@ -268,6 +268,8 @@ type Engine struct {
 	webhookDedup          map[string]time.Time
 	webhookDeleteTimes    []time.Time
 	webhookCircuitAlertAt time.Time
+
+	bgTasks *BgTaskRegistry
 }
 
 // New constructs an Engine backed by database and SSE hub.
@@ -295,6 +297,7 @@ func New(database *db.DB, hub *Hub, opts ...Option) *Engine {
 		offlineActiveSeen: make(map[string]struct{}),
 		selfDeletedPaths:  make(map[string]time.Time),
 		webhookDedup:      make(map[string]time.Time),
+		bgTasks:           NewBgTaskRegistry(),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -3958,6 +3961,14 @@ func (e *Engine) ApproveReviewBatchVersions(ctx context.Context, ids []int64, dr
 	for idx, id := range ids {
 		e.updateRunProgress("organizing", idx, len(ids))
 		e.updateStepProgress("organizing", fmt.Sprintf("正在批准 (%d/%d): #%d", idx+1, len(ids), id), 0, 0)
+		e.bgTasks.Update(BgKindReviewApprove, func(s *BgTaskSnapshot) {
+			s.Total = len(ids)
+			s.Done = idx
+			s.Succeeded = approved
+			s.Failed = failed
+			s.Current = fmt.Sprintf("待确认条目 #%d", id)
+			s.Message = fmt.Sprintf("正在处理 (%d/%d)", idx+1, len(ids))
+		})
 		if runCtx.Err() != nil {
 			failed++
 			errs = append(errs, fmt.Sprintf("#%d: 已取消", id))
@@ -3999,6 +4010,11 @@ func (e *Engine) ApproveReviewBatchVersions(ctx context.Context, ids []int64, dr
 			recordIngestedRunStats(rec, hist.MediaType, len(hist.DeletedFiles))
 		}
 		e.updateRunProgress("organizing", idx+1, len(ids))
+		e.bgTasks.Update(BgKindReviewApprove, func(s *BgTaskSnapshot) {
+			s.Done = idx + 1
+			s.Succeeded = approved
+			s.Failed = failed
+		})
 	}
 
 	if !dryRun {

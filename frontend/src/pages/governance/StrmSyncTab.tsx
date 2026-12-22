@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Eye,
@@ -8,6 +8,7 @@ import {
   Settings as SettingsIcon,
   Square,
 } from 'lucide-react';
+import { InlineTaskProgress, useBgTask } from '../../components/InlineTaskProgress';
 import { useToast } from '../../components/Toast';
 import {
   Badge,
@@ -27,6 +28,7 @@ import {
 import { api } from '../../lib/api';
 import { formatShortTime } from '../../lib/format';
 import type {
+  BgTaskSnapshot,
   NavPage,
   StrmContentMode,
   StrmLayoutMode,
@@ -70,6 +72,14 @@ function playbackModeLabel(mode: StrmPlaybackMode | string): string {
   return mode === 'proxy' ? '服务端代理兜底' : '302 直链重定向';
 }
 
+function extractStrmSyncResult(snap: BgTaskSnapshot | null): StrmSyncResult | null {
+  const raw = snap?.meta?.result;
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Partial<StrmSyncResult>;
+  if (!candidate.stats || typeof candidate.stats !== 'object') return null;
+  return candidate as StrmSyncResult;
+}
+
 export interface StrmSyncTabProps {
   onNavigate?: (page: NavPage, subTab?: string) => void;
   status?: SystemStatus | null;
@@ -84,31 +94,10 @@ export function StrmSyncTab({ onNavigate, status, liveProgress, onCancelRun }: S
   const [source, setSource] = useState<'index' | 'storage'>('index');
   const [targetDir, setTargetDir] = useState('');
   const [cleanOrphans, setCleanOrphans] = useState(false);
-  const [syncing, setSyncing] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [confirmCleanOpen, setConfirmCleanOpen] = useState(false);
   const [syncResult, setSyncResult] = useState<StrmSyncResult | null>(null);
-
-  const isBgStrmRunning = Boolean(
-    status?.running &&
-      (status.phase === 'strm_sync' ||
-        status.active_task === 'STRM 同步' ||
-        (status.phase === 'cancelling' && status.active_task === 'STRM 同步')),
-  );
-  const isSyncActive = syncing || isBgStrmRunning;
-  const isCancelling =
-    cancelling || (isBgStrmRunning && status?.phase === 'cancelling');
-  const otherTaskBusy = Boolean(status?.running && !isBgStrmRunning);
-
-  const handleStopSync = async () => {
-    if (!onCancelRun || isCancelling) return;
-    setCancelling(true);
-    try {
-      await onCancelRun();
-    } finally {
-      setCancelling(false);
-    }
-  };
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
@@ -122,43 +111,107 @@ export function StrmSyncTab({ onNavigate, status, liveProgress, onCancelRun }: S
     }
   }, [toast]);
 
+  const strmTask = useBgTask('strm_sync', {
+    onFinished: (snap) => {
+      const res = extractStrmSyncResult(snap);
+      if (res) {
+        setSyncResult(res);
+      }
+      if (snap.status === 'failed') {
+        toast.error('STRM 同步失败', snap.message || snap.errors?.[0]);
+      } else if (snap.status === 'cancelled') {
+        toast.warning('STRM 同步已停止', snap.message);
+      } else if (res?.incomplete) {
+        toast.warning(
+          res.dry_run ? '试运行预览完成（扫描不完整）' : 'STRM 同步完成（扫描不完整）',
+          '已自动跳过孤儿清理以防止误删。',
+        );
+      } else if (snap.failed > 0 || (snap.errors?.length ?? 0) > 0) {
+        toast.warning('STRM 同步完成（存在错误）', snap.message);
+      } else if (res) {
+        toast.success(
+          res.dry_run ? 'STRM 试运行预览完成' : 'STRM 同步完成',
+          `新增 ${res.stats.created} · 更新 ${res.stats.updated} · 未变 ${res.stats.unchanged} · 清理 ${res.stats.orphans_removed}`,
+        );
+      } else {
+        toast.success('STRM 同步完成', snap.message);
+      }
+      void loadStatus();
+    },
+  });
+
+  // Restore structured result if navigating back after a completed background sync.
+  useEffect(() => {
+    if (!strmTask.running && strmTask.task && !syncResult) {
+      const res = extractStrmSyncResult(strmTask.task);
+      if (res) setSyncResult(res);
+    }
+  }, [strmTask.running, strmTask.task, syncResult]);
+
+  const isBgStrmRunning = Boolean(
+    status?.running &&
+      (status.phase === 'strm_sync' ||
+        status.active_task === 'STRM 同步' ||
+        (status.phase === 'cancelling' && status.active_task === 'STRM 同步')),
+  );
+  const isSyncActive = strmTask.running || isBgStrmRunning;
+  const isCancelling =
+    strmTask.cancelling || cancelling || (isBgStrmRunning && status?.phase === 'cancelling');
+  const otherTaskBusy = Boolean(status?.running && !isBgStrmRunning && !strmTask.running);
+
+  const mergedBgTask = useMemo<BgTaskSnapshot | null>(() => {
+    const t = strmTask.task;
+    if (!t) return null;
+    if (!t.running || !liveProgress) return t;
+    return {
+      ...t,
+      total: t.total > 0 ? t.total : liveProgress.total,
+      done: t.total > 0 ? t.done : liveProgress.current,
+      current: t.current || liveProgress.target,
+      message: t.message || liveProgress.message,
+    };
+  }, [strmTask.task, liveProgress]);
+
+  const hasBgTaskBanner = Boolean(mergedBgTask && mergedBgTask.status !== 'idle');
+
+  const handleStopSync = async () => {
+    if (!onCancelRun || isCancelling) return;
+    setCancelling(true);
+    try {
+      await onCancelRun();
+    } finally {
+      setCancelling(false);
+    }
+  };
+
   useEffect(() => {
     void loadStatus();
   }, [loadStatus]);
 
   const executeSync = async (dryRun: boolean) => {
-    if (syncing) return;
-    setSyncing(true);
+    if (starting || isSyncActive) return;
+    setStarting(true);
     setConfirmCleanOpen(false);
     try {
-      const res = await api.syncStrm({
+      const snap = await api.startStrmSync({
         source,
         dry_run: dryRun,
         clean_orphans: cleanOrphans,
         target_dir: targetDir.trim() || undefined,
       });
-      setSyncResult(res);
-      if (res.incomplete) {
-        toast.warning(
-          dryRun ? '试运行预览完成（扫描不完整）' : 'STRM 同步完成（扫描不完整）',
-          '已自动跳过孤儿清理以防止误删。',
-        );
-      } else {
-        toast.success(
-          dryRun ? 'STRM 试运行预览完成' : 'STRM 同步完成',
-          `新增 ${res.stats.created} · 更新 ${res.stats.updated} · 未变 ${res.stats.unchanged} · 清理 ${res.stats.orphans_removed}`,
-        );
-      }
-      if (!dryRun) {
-        await loadStatus();
-      }
+      setSyncResult(null);
+      strmTask.adopt(snap);
+      toast.info(
+        dryRun ? '已启动 STRM 试运行预览' : '已启动后台 STRM 同步',
+        '可在当前页面查看进度，或自由切换其他页面',
+      );
     } catch (err) {
       toast.error(
-        dryRun ? 'STRM 试运行预览失败' : 'STRM 同步失败',
+        dryRun ? 'STRM 试运行预览启动失败' : 'STRM 同步启动失败',
         getErrorMessage(err),
       );
     } finally {
-      setSyncing(false);
+      setStarting(false);
     }
   };
 
@@ -223,7 +276,6 @@ export function StrmSyncTab({ onNavigate, status, liveProgress, onCancelRun }: S
           <Button
             size="sm"
             loading={loading}
-            disabled={syncing}
             onClick={() => void loadStatus()}
           >
             <RefreshCw size={14} aria-hidden="true" />
@@ -309,6 +361,14 @@ export function StrmSyncTab({ onNavigate, status, liveProgress, onCancelRun }: S
 
       <Panel title="执行 STRM 同步">
         <Stack gap="3">
+          <InlineTaskProgress
+            task={mergedBgTask}
+            cancelling={strmTask.cancelling}
+            onCancel={() => void strmTask.cancel()}
+            onDismiss={() => void strmTask.dismiss()}
+            unitLabel="个目录"
+          />
+
           <Block>
             <div className="field-grid">
               <div className="field-span-2">
@@ -332,7 +392,7 @@ export function StrmSyncTab({ onNavigate, status, liveProgress, onCancelRun }: S
                     id="strm-sync-target-dir"
                     mono
                     value={targetDir}
-                    disabled={syncing}
+                    disabled={isSyncActive}
                     onChange={(e) => setTargetDir(e.target.value)}
                     placeholder="/媒体库/日区"
                   />
@@ -345,13 +405,13 @@ export function StrmSyncTab({ onNavigate, status, liveProgress, onCancelRun }: S
             <input
               type="checkbox"
               checked={cleanOrphans}
-              disabled={syncing}
+              disabled={isSyncActive}
               onChange={(e) => setCleanOrphans(e.target.checked)}
             />
             <span>同步完成后清理失效孤儿 .strm（仅删本地失效 .strm 与空目录，绝不删除云盘原件）</span>
           </label>
 
-          {isSyncActive ? (
+          {!hasBgTaskBanner && isBgStrmRunning ? (
             <Callout
               tone={isCancelling ? 'warn' : 'info'}
               title={isCancelling ? '正在停止 STRM 同步…' : '正在执行 STRM 同步…'}
@@ -400,7 +460,7 @@ export function StrmSyncTab({ onNavigate, status, liveProgress, onCancelRun }: S
           <InlineRow gap="2" wrap>
             <Button
               size="sm"
-              loading={isSyncActive}
+              loading={starting}
               disabled={isSyncActive || otherTaskBusy}
               data-testid="strm-sync-dryrun-btn"
               onClick={() => void executeSync(true)}
@@ -411,7 +471,7 @@ export function StrmSyncTab({ onNavigate, status, liveProgress, onCancelRun }: S
             <Button
               size="sm"
               variant="primary"
-              loading={isSyncActive}
+              loading={starting}
               disabled={isSyncActive || otherTaskBusy}
               data-testid="strm-sync-run-btn"
               onClick={() => {
@@ -423,7 +483,7 @@ export function StrmSyncTab({ onNavigate, status, liveProgress, onCancelRun }: S
               }}
             >
               <Play size={14} aria-hidden="true" />
-              开始同步
+              {isSyncActive ? '同步进行中…' : '开始同步'}
             </Button>
           </InlineRow>
         </Stack>
@@ -550,12 +610,12 @@ export function StrmSyncTab({ onNavigate, status, liveProgress, onCancelRun }: S
         title="确认执行 STRM 同步并清理孤儿文件？"
         tone="danger"
         confirmLabel="确认同步并清理"
-        busyLabel="同步中…"
-        busy={syncing}
-        description="本次同步将在结束后清理本地输出目录中已无对应云端视频的失效 .strm 文件及空目录（仅删除本地 .strm 与空目录，绝不会触碰网盘原件）。"
+        busyLabel="正在启动…"
+        busy={starting}
+        description="本次同步将在后台执行，并在结束后清理本地输出目录中已无对应云端视频的失效 .strm 文件及空目录（仅删除本地 .strm 与空目录，绝不会触碰网盘原件）。"
         detail={`数据源：${source === 'storage' ? '扫描云盘增量同步' : '媒体库索引'}${targetDir.trim() ? ` · 限定目录：${targetDir.trim()}` : ''}`}
         onCancel={() => {
-          if (!syncing) setConfirmCleanOpen(false);
+          if (!starting) setConfirmCleanOpen(false);
         }}
         onConfirm={() => void executeSync(false)}
       />

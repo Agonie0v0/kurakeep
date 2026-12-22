@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Clapperboard,
@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { ArtCoverSources, MediaTile } from '../../components/HistoryDetailDrawer';
+import { InlineTaskProgress, useBgTask } from '../../components/InlineTaskProgress';
 import { useToast } from '../../components/Toast';
 import {
   Badge,
@@ -325,6 +326,98 @@ export function MediaIndexView({
   };
 
   const pageIds = useMemo(() => items.map((it) => it.id), [items]);
+  const pageIdsRef = useRef<number[]>(pageIds);
+  pageIdsRef.current = pageIds;
+  const rescrapeIdsRef = useRef<number[]>([]);
+
+  const purgeTask = useBgTask('media_purge', {
+    onFinished: (snap) => {
+      const errDetail = snap.errors?.slice(0, 3).join('；') || undefined;
+      const summary =
+        snap.message ||
+        `批量彻底删除${snap.status === 'cancelled' ? '已停止' : '完成'}：成功 ${snap.succeeded} / ${snap.total}`;
+      if (snap.status === 'cancelled') {
+        toast.warning(summary, errDetail);
+      } else if (snap.status === 'failed') {
+        toast.error(summary, errDetail);
+      } else if (snap.failed > 0) {
+        toast.warning(summary, `失败 ${snap.failed} 项${errDetail ? `：${errDetail}` : ''}`);
+      } else {
+        toast.success(summary);
+      }
+      reload();
+    },
+  });
+
+  const rescrapeTask = useBgTask('media_rescrape', {
+    onFinished: (snap) => {
+      const bustNow = Date.now();
+      const metaIds = Array.isArray(snap.meta?.item_ids)
+        ? (snap.meta.item_ids as unknown[])
+            .map(Number)
+            .filter((n) => Number.isFinite(n) && n > 0)
+        : [];
+      const idsToBust =
+        metaIds.length > 0
+          ? metaIds
+          : rescrapeIdsRef.current.length > 0
+            ? rescrapeIdsRef.current
+            : pageIdsRef.current;
+      rescrapeIdsRef.current = [];
+      if (idsToBust.length > 0) {
+        setCoverBusts((prev) => {
+          const next = { ...prev };
+          for (const id of idsToBust) next[id] = bustNow;
+          return next;
+        });
+      }
+      const errDetail = snap.errors?.slice(0, 3).join('；') || undefined;
+      if (snap.status === 'cancelled') {
+        toast.warning(
+          `批量重刮已停止：成功 ${snap.succeeded} / ${snap.total}`,
+          snap.message || errDetail,
+        );
+      } else if (snap.status === 'failed') {
+        toast.error('批量重刮失败', snap.message || errDetail);
+      } else if (snap.failed > 0) {
+        toast.warning(
+          `批量重刮完成：成功 ${snap.succeeded} / ${snap.total}`,
+          `失败 ${snap.failed} 项${errDetail ? `：${errDetail}` : ''}`,
+        );
+      } else {
+        toast.success(
+          `批量重刮完成：成功 ${snap.succeeded} / ${snap.total}`,
+          snap.message || undefined,
+        );
+      }
+      reload();
+    },
+  });
+
+  const probeTask = useBgTask('media_probe', {
+    onFinished: (snap) => {
+      const errDetail = snap.errors?.slice(0, 3).join('；') || undefined;
+      if (snap.status === 'cancelled') {
+        toast.warning(
+          `批量画质探测已停止：成功 ${snap.succeeded} / ${snap.total}`,
+          snap.message || errDetail,
+        );
+      } else if (snap.status === 'failed') {
+        toast.error('批量画质探测失败', snap.message || errDetail);
+      } else if (snap.failed > 0) {
+        toast.warning(
+          `批量画质探测完成：成功 ${snap.succeeded} / ${snap.total}`,
+          `失败 ${snap.failed} 项${errDetail ? `：${errDetail}` : ''}`,
+        );
+      } else {
+        toast.success(
+          `批量画质探测完成：成功 ${snap.succeeded} / ${snap.total}`,
+          snap.message || undefined,
+        );
+      }
+      reload();
+    },
+  });
   const visibleSelectedIds = useMemo(
     () => pageIds.filter((id) => selectedIds.has(id)),
     [pageIds, selectedIds],
@@ -376,23 +469,22 @@ export function MediaIndexView({
 
   const handleBatchRescrape = async () => {
     const ids = visibleSelectedIds;
-    if (ids.length === 0) return;
+    if (ids.length === 0 || rescrapeTask.running) return;
     setBatchBusy('rescrape');
     try {
-      const res = await api.batchRescrapeMedia(ids, { overwrite_policy: 'fill_missing' });
-      toast.success(
-        `批量重刮完成：成功 ${res.succeeded} / ${res.total}`,
-        res.failed > 0 ? `失败 ${res.failed} 项` : undefined,
-      );
-      const bustNow = Date.now();
-      setCoverBusts((prev) => {
-        const next = { ...prev };
-        for (const id of ids) next[id] = bustNow;
-        return next;
+      rescrapeIdsRef.current = ids;
+      const snap = await api.startBatchRescrapeMedia(ids, {
+        overwrite_policy: 'fill_missing',
       });
-      reload();
+      rescrapeTask.adopt(snap);
+      setSelectedIds(new Set());
+      toast.info(
+        `已在后台启动批量重刮（${ids.length} 部）`,
+        '可随时切换页面或在进度条点击停止',
+      );
     } catch (err) {
-      toast.error('批量重刮失败', err instanceof Error ? err.message : undefined);
+      rescrapeIdsRef.current = [];
+      toast.error('启动批量重刮失败', err instanceof Error ? err.message : undefined);
     } finally {
       setBatchBusy(null);
     }
@@ -400,17 +492,18 @@ export function MediaIndexView({
 
   const handleBatchProbe = async () => {
     const ids = visibleSelectedIds;
-    if (ids.length === 0) return;
+    if (ids.length === 0 || probeTask.running) return;
     setBatchBusy('probe');
     try {
-      const res = await api.batchProbeMedia(ids);
-      toast.success(
-        `批量画质探测完成：成功 ${res.succeeded} / ${res.total}`,
-        res.failed > 0 ? `失败 ${res.failed} 项` : undefined,
+      const snap = await api.startBatchProbeMedia(ids);
+      probeTask.adopt(snap);
+      setSelectedIds(new Set());
+      toast.info(
+        `已在后台启动批量画质探测（${ids.length} 部）`,
+        '可随时切换页面或在进度条点击停止',
       );
-      reload();
     } catch (err) {
-      toast.error('批量探测画质失败', err instanceof Error ? err.message : undefined);
+      toast.error('启动批量探测画质失败', err instanceof Error ? err.message : undefined);
     } finally {
       setBatchBusy(null);
     }
@@ -467,30 +560,24 @@ export function MediaIndexView({
     }
     setBatchBusy('purge');
     try {
-      const res = await api.batchPurgeMedia({
+      const snap = await api.startBatchPurgeMedia({
         item_ids: ids,
         confirm: true,
         delete_local_strm: batchPurgeLocalStrm,
         notify_emby: batchPurgeNotifyEmby,
       });
-      const summary = `批量彻底删除完成：成功 ${res.succeeded} / ${res.total}，清理云盘 ${res.cloud_deleted_files} 个、本地 ${res.local_deleted_files} 个文件`;
-      if (res.failed > 0) {
-        const firstErr = res.items.find((it) => !it.ok && it.error)?.error;
-        toast.warning(
-          summary,
-          `失败 ${res.failed} 项${firstErr ? `：${firstErr}` : ''}`,
-        );
-      } else {
-        toast.success(summary);
-      }
       setBatchPurgeOpen(false);
       setSelectedIds(new Set());
       if (activeItemId !== null && ids.includes(activeItemId)) {
         setActiveItemId(null);
       }
-      reload();
+      purgeTask.adopt(snap);
+      toast.info(
+        `已在后台启动批量彻底删除（${ids.length} 部）`,
+        '可随时切换页面或在进度条点击停止',
+      );
     } catch (err) {
-      toast.error('批量彻底删除失败', err instanceof Error ? err.message : undefined);
+      toast.error('启动批量彻底删除失败', err instanceof Error ? err.message : undefined);
     } finally {
       setBatchBusy(null);
     }
@@ -955,6 +1042,33 @@ export function MediaIndexView({
         ) : null}
       </div>
 
+      {/* 后台批量任务非阻塞进度条 */}
+      {purgeTask.task || rescrapeTask.task || probeTask.task ? (
+        <Stack gap="2" style={{ marginBottom: '0.75rem' }}>
+          <InlineTaskProgress
+            task={purgeTask.task}
+            cancelling={purgeTask.cancelling}
+            onCancel={() => void purgeTask.cancel()}
+            onDismiss={() => void purgeTask.dismiss()}
+            unitLabel="部"
+          />
+          <InlineTaskProgress
+            task={rescrapeTask.task}
+            cancelling={rescrapeTask.cancelling}
+            onCancel={() => void rescrapeTask.cancel()}
+            onDismiss={() => void rescrapeTask.dismiss()}
+            unitLabel="部"
+          />
+          <InlineTaskProgress
+            task={probeTask.task}
+            cancelling={probeTask.cancelling}
+            onCancel={() => void probeTask.cancel()}
+            onDismiss={() => void probeTask.dismiss()}
+            unitLabel="部"
+          />
+        </Stack>
+      ) : null}
+
       {/* 当前可见多选批量操作条 */}
       {visibleSelectedIds.length > 0 ? (
         <div className="media-batch-bar" data-testid="media-batch-bar">
@@ -973,7 +1087,7 @@ export function MediaIndexView({
             <Button
               size="sm"
               loading={batchBusy === 'rescrape'}
-              disabled={batchBusy !== null}
+              disabled={batchBusy !== null || rescrapeTask.running}
               onClick={() => void handleBatchRescrape()}
               data-testid="media-batch-rescrape"
             >
@@ -983,7 +1097,7 @@ export function MediaIndexView({
             <Button
               size="sm"
               loading={batchBusy === 'probe'}
-              disabled={batchBusy !== null}
+              disabled={batchBusy !== null || probeTask.running}
               onClick={() => void handleBatchProbe()}
               data-testid="media-batch-probe"
             >
@@ -1005,7 +1119,7 @@ export function MediaIndexView({
               size="sm"
               variant="danger"
               loading={batchBusy === 'purge'}
-              disabled={batchBusy !== null}
+              disabled={batchBusy !== null || purgeTask.running}
               onClick={handleOpenBatchPurge}
               data-testid="media-batch-purge-btn"
             >

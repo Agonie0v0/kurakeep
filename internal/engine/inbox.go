@@ -923,8 +923,17 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 
 	for idx, target := range targets {
 		displayName := targetDisplayName(target)
+		itemName := firstNonEmpty(target.SourceName, target.SourceID)
 		e.updateRunProgress("organizing", idx, len(targets))
 		e.updateStepProgress("organizing", fmt.Sprintf("正在整理 (%d/%d): %s", idx+1, len(targets), displayName), 0, 0)
+		e.bgTasks.Update(BgKindInboxOrganize, func(s *BgTaskSnapshot) {
+			s.Total = len(targets)
+			s.Done = idx
+			s.Succeeded = res.Approved
+			s.Failed = res.Failed
+			s.Current = itemName
+			s.Message = fmt.Sprintf("正在整理 (%d/%d): %s", idx+1, len(targets), itemName)
+		})
 		e.logf("INFO", "workbench", runID, "正在整理 (%d/%d): %s", idx+1, len(targets), displayName)
 		if runCtx.Err() != nil {
 			res.Failed++
@@ -1155,7 +1164,19 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 		}
 		e.logf("INFO", "workbench", runID, "整理完成 (%d/%d): %s -> %s (cover=%s)", idx+1, len(targets), displayName, hist.TargetDir, hist.CoverSource)
 		e.updateRunProgress("organizing", idx+1, len(targets))
+		e.bgTasks.Update(BgKindInboxOrganize, func(s *BgTaskSnapshot) {
+			s.Total = len(targets)
+			s.Done = idx + 1
+			s.Succeeded = res.Approved
+			s.Failed = res.Failed
+		})
 	}
+	e.bgTasks.Update(BgKindInboxOrganize, func(s *BgTaskSnapshot) {
+		s.Total = len(targets)
+		s.Done = res.Approved + res.Failed
+		s.Succeeded = res.Approved
+		s.Failed = res.Failed
+	})
 
 	if !dryRun {
 		if hitRisk {
@@ -1180,6 +1201,104 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 	e.logf("INFO", "workbench", runID, "手动整理结束: 成功=%d 失败=%d 操作=%d 耗时=%s (status=%s)", res.Approved, res.Failed, pacer.Ops(), time.Since(startTime).Round(time.Millisecond), status)
 	finish(pacer, status, errMsg)
 	return res, nil
+}
+
+// StartOrganizeInboxAsync validates and launches selective inbox organization asynchronously in the background.
+func (e *Engine) StartOrganizeInboxAsync(items []InboxTargetItem, dryRun bool, scrape bool) (*BgTaskSnapshot, error) {
+	if e == nil || e.db == nil {
+		return nil, errors.New("database is nil")
+	}
+	if len(items) == 0 {
+		return nil, errors.New("items 不能为空")
+	}
+	if e.IsEngineBusy() {
+		return nil, e.busyError(ErrAlreadyRunning)
+	}
+
+	itemsCopy := append([]InboxTargetItem(nil), items...)
+	taskCtx, cancel := context.WithCancel(e.effectiveCtx())
+	title := "收件箱批量入库"
+	if dryRun {
+		title = "收件箱模拟整理"
+	}
+	snap, ok := e.bgTasks.Begin(BgKindInboxOrganize, title, len(itemsCopy), 0, true, cancel, map[string]any{
+		"dry_run": dryRun,
+	})
+	if !ok {
+		cancel()
+		return nil, ErrMaintenanceBusy
+	}
+
+	e.RunBgTracked(func(_ context.Context) {
+		defer cancel()
+		res, err := e.OrganizeInboxItems(taskCtx, itemsCopy, dryRun, scrape)
+		if err != nil {
+			status := BgTaskFailed
+			msg := err.Error()
+			if taskCtx.Err() != nil {
+				status = BgTaskCancelled
+				msg = "收件箱整理已停止"
+			}
+			e.bgTasks.Finish(BgKindInboxOrganize, status, msg, []string{err.Error()}, func(s *BgTaskSnapshot) {
+				s.Current = ""
+			})
+			return
+		}
+
+		status := BgTaskDone
+		summaryMsg := ""
+		if taskCtx.Err() != nil {
+			status = BgTaskCancelled
+			summaryMsg = fmt.Sprintf("已停止：成功 %d，未完成/失败 %d", res.Approved, res.Failed)
+		} else if res.Failed > 0 && res.Approved == 0 {
+			status = BgTaskFailed
+			summaryMsg = fmt.Sprintf("批量整理失败：%d 项未通过", res.Failed)
+		} else if res.Failed > 0 {
+			summaryMsg = fmt.Sprintf("部分完成：成功 %d，失败 %d", res.Approved, res.Failed)
+		} else if dryRun {
+			summaryMsg = fmt.Sprintf("模拟整理完成：共通过 %d 项", res.Approved)
+		} else {
+			summaryMsg = fmt.Sprintf("批量入库完成：共入库 %d 项", res.Approved)
+		}
+
+		firstTargetDir := ""
+		for _, rec := range res.Records {
+			if td := strings.TrimSpace(rec.TargetDir); td != "" {
+				firstTargetDir = td
+				break
+			}
+		}
+
+		e.bgTasks.Finish(BgKindInboxOrganize, status, summaryMsg, res.Errors, func(s *BgTaskSnapshot) {
+			done := res.Approved + res.Failed
+			if done > s.Total {
+				s.Total = done
+			}
+			s.Done = done
+			s.Succeeded = res.Approved
+			s.Failed = res.Failed
+			s.Current = ""
+			if s.Meta == nil {
+				s.Meta = make(map[string]any)
+			}
+			s.Meta["dry_run"] = dryRun
+			if len(res.ApprovedSourceIDs) > 0 {
+				s.Meta["approved_source_ids"] = append([]string(nil), res.ApprovedSourceIDs...)
+			}
+			if len(res.PlanIDs) > 0 {
+				planIDsCopy := make(map[string]int64, len(res.PlanIDs))
+				for k, v := range res.PlanIDs {
+					planIDsCopy[k] = v
+				}
+				s.Meta["plan_ids"] = planIDsCopy
+			}
+			if firstTargetDir != "" {
+				s.Meta["first_target_dir"] = firstTargetDir
+			}
+		})
+	})
+
+	return &snap, nil
 }
 
 func (e *Engine) simulatePlannedTargetIngest(

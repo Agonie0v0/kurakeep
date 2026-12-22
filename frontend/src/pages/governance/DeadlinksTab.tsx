@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Link2Off, RefreshCw } from 'lucide-react';
+import { Link2Off, RefreshCw } from 'lucide-react';
+import { InlineTaskProgress, useBgTask } from '../../components/InlineTaskProgress';
 import { useToast } from '../../components/Toast';
 import {
   Button,
@@ -14,11 +15,7 @@ import {
 } from '../../components/ui';
 import { api } from '../../lib/api';
 import { formatTimestamp } from '../../lib/format';
-import type {
-  DeadlinksListResponse,
-  DeadlinksScanResponse,
-  HistoryItem,
-} from '../../types/api';
+import type { DeadlinksListResponse, HistoryItem } from '../../types/api';
 import { TypeBadge } from '../inbox/shared';
 import { getErrorMessage } from './shared';
 
@@ -34,8 +31,7 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
   const [data, setData] = useState<DeadlinksListResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [batchLimit, setBatchLimit] = useState(20);
-  const [scanning, setScanning] = useState(false);
-  const [scanResult, setScanResult] = useState<DeadlinksScanResponse | null>(null);
+  const [starting, setStarting] = useState(false);
   const [cleanTarget, setCleanTarget] = useState<HistoryItem | null>(null);
   const [cleaning, setCleaning] = useState(false);
 
@@ -53,25 +49,36 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
     }
   }, [toast]);
 
+  const deadlinksTask = useBgTask('deadlinks', {
+    onFinished: (snap) => {
+      if (snap.status === 'failed') {
+        toast.error('云盘检查失败', snap.message || snap.errors?.[0]);
+      } else if (snap.status === 'cancelled') {
+        toast.warning('已停止检查', snap.message || `已检查 ${snap.done} 条`);
+      } else if (snap.failed > 0 || (snap.errors?.length ?? 0) > 0) {
+        toast.warning('云盘检查完成（存在异常）', snap.message || `已检查 ${snap.done} 条`);
+      } else {
+        toast.success('检查完成', snap.message || `已检查 ${snap.done} 条`);
+      }
+      void loadDeadlinks();
+    },
+  });
+
   useEffect(() => {
     void loadDeadlinks();
   }, [loadDeadlinks]);
 
   const handleScan = async () => {
-    setScanning(true);
+    if (starting || deadlinksTask.running) return;
+    setStarting(true);
     try {
-      const res = await api.scanDeadlinks(batchLimit);
-      setScanResult(res);
-      if (res.stopped_early) {
-        toast.warning('已停止检查', res.message || `已检查 ${res.checked} 条`);
-      } else {
-        toast.success('检查完成', `检查 ${res.checked} 条，发现失效文件 ${res.missing} 条`);
-      }
-      await loadDeadlinks();
+      const snap = await api.startDeadlinksScan(batchLimit);
+      deadlinksTask.adopt(snap);
+      toast.info('已启动后台云盘检查', '可在当前页面查看进度，或自由切换其他页面');
     } catch (err) {
-      toast.error('云盘检查失败', getErrorMessage(err));
+      toast.error('云盘检查启动失败', getErrorMessage(err));
     } finally {
-      setScanning(false);
+      setStarting(false);
     }
   };
 
@@ -107,6 +114,7 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
             className="input"
             aria-label="单批检查上限"
             value={batchLimit}
+            disabled={deadlinksTask.running}
             onChange={(e) => setBatchLimit(Number(e.target.value))}
           >
             <option value={20}>每批 20 条</option>
@@ -114,12 +122,25 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
             <option value={100}>每批 100 条</option>
             <option value={200}>每批 200 条</option>
           </select>
-          <Button variant="primary" loading={scanning} onClick={() => void handleScan()}>
+          <Button
+            variant="primary"
+            loading={starting}
+            disabled={deadlinksTask.running}
+            onClick={() => void handleScan()}
+          >
             <RefreshCw size={14} aria-hidden="true" />
-            检查云盘
+            {deadlinksTask.running ? '检查中…' : '检查云盘'}
           </Button>
         </div>
       </div>
+
+      <InlineTaskProgress
+        task={deadlinksTask.task}
+        cancelling={deadlinksTask.cancelling}
+        onCancel={() => void deadlinksTask.cancel()}
+        onDismiss={() => void deadlinksTask.dismiss()}
+        unitLabel="条"
+      />
 
       <Panel title="检查进度">
         <div className="kv u-gap-2">
@@ -130,16 +151,6 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
           </InlineRow>
           <ProgressBar value={pct} minVisible={totalIngested > 0} ariaLabel="检查进度" />
         </div>
-
-        {scanResult ? (
-          <div className={`notice-bar ${scanResult.stopped_early ? '' : 'is-info'}`}>
-            <span className="u-inline-flex u-items-center u-gap-1">
-              {scanResult.stopped_early ? <AlertTriangle size={14} aria-hidden="true" /> : null}
-              最近检查：已检查 {scanResult.checked} 条 · 发现失效 {scanResult.missing} 条
-              {scanResult.message ? ` · ${scanResult.message}` : ''}
-            </span>
-          </div>
-        ) : null}
 
         {loading ? (
           <Skeleton size="lg" />

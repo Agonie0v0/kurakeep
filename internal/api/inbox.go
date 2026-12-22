@@ -319,6 +319,48 @@ func (s *Server) handleOrganizeInbox(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleOrganizeInboxStart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Items  []engine.InboxTargetItem `json:"items"`
+		DryRun *bool                    `json:"dry_run"`
+		Scrape *bool                    `json:"scrape"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if len(req.Items) == 0 {
+		writeError(w, http.StatusBadRequest, "items 不能为空")
+		return
+	}
+	dryRun, dryErr := s.resolveEffectiveDryRun(r.Context(), req.DryRun)
+	if dryErr != nil {
+		writeError(w, http.StatusInternalServerError, dryErr.Error())
+		return
+	}
+	scrape := true
+	if req.Scrape != nil {
+		scrape = *req.Scrape
+	}
+
+	for i := range req.Items {
+		req.Items[i].RequirePreviewVersion = !dryRun
+	}
+	snap, err := s.engine.StartOrganizeInboxAsync(req.Items, dryRun, scrape)
+	if err != nil {
+		switch {
+		case errors.Is(err, engine.ErrAlreadyRunning), errors.Is(err, engine.ErrMaintenanceBusy):
+			writeError(w, http.StatusConflict, err.Error())
+		case errors.Is(err, engine.ErrNotConfigured):
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			writeError(w, http.StatusBadRequest, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusAccepted, snap)
+}
+
 func (s *Server) handleDismissInbox(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Items []engine.InboxTargetItem `json:"items"`

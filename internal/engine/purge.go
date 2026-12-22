@@ -217,8 +217,28 @@ func (e *Engine) BatchPurgeMediaItems(ctx context.Context, itemIDs []int64, req 
 				})
 				out.Failed++
 			}
+			e.bgTasks.Update(BgKindMediaPurge, func(s *BgTaskSnapshot) {
+				s.Total = len(deduped)
+				s.Done = out.Succeeded + out.Failed
+				s.Succeeded = out.Succeeded
+				s.Failed = out.Failed
+			})
 			break
 		}
+		label := fmt.Sprintf("#%d", id)
+		if e.bgTasks != nil && e.bgTasks.Get(BgKindMediaPurge).Running {
+			if it, gErr := e.db.GetMediaItem(ctx, id); gErr == nil && it != nil {
+				label = firstNonEmpty(it.Title, it.Number, it.TargetDir, label)
+			}
+		}
+		e.bgTasks.Update(BgKindMediaPurge, func(s *BgTaskSnapshot) {
+			s.Total = len(deduped)
+			s.Done = i
+			s.Succeeded = out.Succeeded
+			s.Failed = out.Failed
+			s.Current = label
+			s.Message = fmt.Sprintf("正在彻底删除 (%d/%d)", i+1, len(deduped))
+		})
 		itemRes, err := e.PurgeMediaItem(ctx, id, req)
 		if err != nil {
 			out.Items = append(out.Items, BatchPurgeItemResult{
@@ -227,6 +247,13 @@ func (e *Engine) BatchPurgeMediaItems(ctx context.Context, itemIDs []int64, req 
 				Error:  err.Error(),
 			})
 			out.Failed++
+			e.bgTasks.Update(BgKindMediaPurge, func(s *BgTaskSnapshot) {
+				s.Total = len(deduped)
+				s.Done = i + 1
+				s.Succeeded = out.Succeeded
+				s.Failed = out.Failed
+				s.Current = label
+			})
 			var stopErr *storage.StopRunError
 			if errors.As(err, &stopErr) || ctx.Err() != nil {
 				for j := i + 1; j < len(deduped); j++ {
@@ -237,6 +264,12 @@ func (e *Engine) BatchPurgeMediaItems(ctx context.Context, itemIDs []int64, req 
 					})
 					out.Failed++
 				}
+				e.bgTasks.Update(BgKindMediaPurge, func(s *BgTaskSnapshot) {
+					s.Total = len(deduped)
+					s.Done = out.Succeeded + out.Failed
+					s.Succeeded = out.Succeeded
+					s.Failed = out.Failed
+				})
 				break
 			}
 			continue
@@ -253,9 +286,118 @@ func (e *Engine) BatchPurgeMediaItems(ctx context.Context, itemIDs []int64, req 
 		out.Succeeded++
 		out.CloudDeletedFiles += itemRes.CloudDeletedFiles
 		out.LocalDeletedFiles += itemRes.LocalDeletedFiles
+		doneLabel := label
+		if doneLabel == fmt.Sprintf("#%d", id) && strings.TrimSpace(itemRes.TargetDir) != "" {
+			doneLabel = itemRes.TargetDir
+		}
+		e.bgTasks.Update(BgKindMediaPurge, func(s *BgTaskSnapshot) {
+			s.Total = len(deduped)
+			s.Done = i + 1
+			s.Succeeded = out.Succeeded
+			s.Failed = out.Failed
+			s.Current = doneLabel
+		})
 	}
 	out.OK = out.Failed == 0
 	return out, nil
+}
+
+// StartBatchPurgeAsync validates and launches batch media purging asynchronously in the background.
+func (e *Engine) StartBatchPurgeAsync(itemIDs []int64, req PurgeMediaRequest) (*BgTaskSnapshot, error) {
+	if e == nil || e.db == nil {
+		return nil, errors.New("database is nil")
+	}
+	if !req.Confirm {
+		return nil, ErrPurgeConfirmRequired
+	}
+	if len(itemIDs) == 0 {
+		return nil, errors.New("item_ids 不能为空")
+	}
+
+	deduped := make([]int64, 0, len(itemIDs))
+	seen := make(map[int64]struct{}, len(itemIDs))
+	for _, id := range itemIDs {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		deduped = append(deduped, id)
+	}
+	if len(deduped) == 0 {
+		return nil, errors.New("item_ids 不能为空")
+	}
+	if len(deduped) > maxBatchPurgeItems {
+		return nil, ErrPurgeBatchLimitExceeded
+	}
+	if e.IsEngineBusy() {
+		return nil, ErrMaintenanceBusy
+	}
+
+	taskCtx, cancel := context.WithCancel(e.effectiveCtx())
+	snap, ok := e.bgTasks.Begin(BgKindMediaPurge, "批量彻底删除", len(deduped), 0, true, cancel, nil)
+	if !ok {
+		cancel()
+		return nil, ErrMaintenanceBusy
+	}
+
+	reqCopy := req
+	e.RunBgTracked(func(_ context.Context) {
+		defer cancel()
+		res, err := e.BatchPurgeMediaItems(taskCtx, deduped, reqCopy)
+		if err != nil {
+			status := BgTaskFailed
+			msg := err.Error()
+			if taskCtx.Err() != nil {
+				status = BgTaskCancelled
+				msg = "批量彻底删除已停止"
+			}
+			e.bgTasks.Finish(BgKindMediaPurge, status, msg, []string{err.Error()}, func(s *BgTaskSnapshot) {
+				s.Current = ""
+			})
+			return
+		}
+
+		deletedIDs := make([]int64, 0, res.Succeeded)
+		var errs []string
+		for _, item := range res.Items {
+			if item.OK {
+				deletedIDs = append(deletedIDs, item.ItemID)
+			} else if strings.TrimSpace(item.Error) != "" {
+				errs = append(errs, fmt.Sprintf("#%d: %s", item.ItemID, item.Error))
+			}
+		}
+
+		status := BgTaskDone
+		fileSummary := fmt.Sprintf("云端删除 %d 个文件 · 本地清理 %d 个文件", res.CloudDeletedFiles, res.LocalDeletedFiles)
+		msg := ""
+		if taskCtx.Err() != nil {
+			status = BgTaskCancelled
+			msg = fmt.Sprintf("已停止：成功 %d，失败 %d · %s", res.Succeeded, res.Failed, fileSummary)
+		} else if res.Failed > 0 && res.Succeeded == 0 {
+			status = BgTaskFailed
+			msg = fmt.Sprintf("批量彻底删除失败：%d 项未完成", res.Failed)
+		} else if res.Failed > 0 {
+			msg = fmt.Sprintf("部分完成（成功 %d / 失败 %d）：%s", res.Succeeded, res.Failed, fileSummary)
+		} else {
+			msg = fmt.Sprintf("批量彻底删除完成（%d 项）：%s", res.Succeeded, fileSummary)
+		}
+
+		e.bgTasks.Finish(BgKindMediaPurge, status, msg, errs, func(s *BgTaskSnapshot) {
+			s.Total = res.Total
+			s.Done = res.Succeeded + res.Failed
+			s.Succeeded = res.Succeeded
+			s.Failed = res.Failed
+			s.Current = ""
+			if s.Meta == nil {
+				s.Meta = make(map[string]any)
+			}
+			s.Meta["deleted_ids"] = deletedIDs
+			s.Meta["cloud_deleted_files"] = res.CloudDeletedFiles
+			s.Meta["local_deleted_files"] = res.LocalDeletedFiles
+		})
+	})
+
+	return &snap, nil
 }
 
 func (e *Engine) purgeMediaItemLocked(

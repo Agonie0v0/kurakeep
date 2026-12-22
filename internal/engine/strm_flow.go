@@ -227,6 +227,112 @@ func formatStrmSyncScope(req StrmSyncRequest) string {
 	return strings.Join(parts, ",")
 }
 
+// StartSyncStrmAsync validates and launches STRM synchronization asynchronously in the background.
+func (e *Engine) StartSyncStrmAsync(req StrmSyncRequest) (*BgTaskSnapshot, error) {
+	if e == nil || e.db == nil {
+		return nil, errors.New("database is nil")
+	}
+	source := strings.ToLower(strings.TrimSpace(req.Source))
+	if source == "" {
+		source = "index"
+	}
+	if source != "index" && source != "storage" {
+		return nil, fmt.Errorf("不支持的 STRM 同步数据源: %q (仅支持 index 或 storage)", req.Source)
+	}
+	cfg, err := e.db.LoadConfig(e.effectiveCtx())
+	if err != nil {
+		return nil, err
+	}
+	if !cfg.Strm.Enabled {
+		return nil, errors.New("STRM 功能未启用")
+	}
+	if source == "storage" && !strmStorageAuthConfigured(cfg) {
+		return nil, ErrNotConfigured
+	}
+	if e.IsEngineBusy() {
+		return nil, e.busyError(ErrMaintenanceBusy)
+	}
+
+	reqCopy := req
+	reqCopy.Source = source
+	title := "STRM 同步"
+	if reqCopy.DryRun {
+		title = "STRM 同步试运行"
+	} else if source == "storage" {
+		title = "STRM 云端全量同步"
+	}
+
+	taskCtx, cancel := context.WithCancel(e.effectiveCtx())
+	snap, ok := e.bgTasks.Begin(BgKindStrmSync, title, 0, 0, true, cancel, map[string]any{
+		"dry_run": reqCopy.DryRun,
+		"source":  source,
+	})
+	if !ok {
+		cancel()
+		return nil, ErrMaintenanceBusy
+	}
+
+	e.RunBgTracked(func(_ context.Context) {
+		defer cancel()
+		res, syncErr := e.SyncStrm(taskCtx, reqCopy)
+		status := BgTaskDone
+		var errs []string
+		msg := ""
+		switch {
+		case isCancelError(taskCtx, syncErr):
+			status = BgTaskCancelled
+			msg = "STRM 同步已手动停止"
+		case syncErr != nil:
+			status = BgTaskFailed
+			errs = append(errs, syncErr.Error())
+			msg = fmt.Sprintf("STRM 同步失败：%v", syncErr)
+		case res != nil:
+			prefix := "STRM 同步完成"
+			if reqCopy.DryRun {
+				prefix = "STRM 试运行完成"
+			}
+			msg = fmt.Sprintf("%s：新增 %d，更新 %d，未变 %d，清理 %d",
+				prefix,
+				res.Stats.Created,
+				res.Stats.Updated,
+				res.Stats.Unchanged,
+				res.Stats.OrphansRemoved,
+			)
+			if res.Incomplete {
+				msg += "（部分目录未完整扫描）"
+			}
+			if res.Stats.Errors > 0 {
+				msg += fmt.Sprintf("，错误 %d", res.Stats.Errors)
+			}
+		default:
+			msg = "STRM 同步完成"
+		}
+		e.bgTasks.Finish(BgKindStrmSync, status, msg, errs, func(s *BgTaskSnapshot) {
+			if res != nil {
+				s.Total = res.Stats.TotalVideos
+				s.Done = res.Stats.TotalVideos
+				s.Succeeded = res.Stats.Created + res.Stats.Updated + res.Stats.Unchanged
+				s.Failed = res.Stats.Errors
+				s.Skipped = res.Stats.SkippedCollisions
+				if s.Meta == nil {
+					s.Meta = make(map[string]any)
+				}
+				s.Meta["dry_run"] = reqCopy.DryRun
+				s.Meta["source"] = source
+				s.Meta["created"] = res.Stats.Created
+				s.Meta["updated"] = res.Stats.Updated
+				s.Meta["unchanged"] = res.Stats.Unchanged
+				s.Meta["orphans_removed"] = res.Stats.OrphansRemoved
+				s.Meta["incomplete"] = res.Incomplete
+				s.Meta["total_videos"] = res.Stats.TotalVideos
+			}
+			s.Current = ""
+		})
+	})
+
+	return &snap, nil
+}
+
 // SyncStrm runs a manual or scheduled STRM synchronization from local media DB index ("index")
 // or remote/local storage scan ("storage"), serialized via WithMaintenanceLock and broadcasting SSE progress.
 func (e *Engine) SyncStrm(ctx context.Context, req StrmSyncRequest) (*strm.SyncResult, error) {
@@ -275,6 +381,19 @@ func (e *Engine) SyncStrm(ctx context.Context, req StrmSyncRequest) (*strm.SyncR
 			if e.hub != nil {
 				e.hub.Publish("strm_sync", p)
 			}
+			detail := strings.TrimSpace(p.Message)
+			if detail == "" && strings.TrimSpace(p.Target) != "" {
+				detail = "正在同步: " + strings.TrimSpace(p.Target)
+			}
+			if detail == "" {
+				detail = "正在执行 STRM 同步 (" + source + ")"
+			}
+			e.bgTasks.Update(BgKindStrmSync, func(s *BgTaskSnapshot) {
+				s.Total = p.Total
+				s.Done = p.Current
+				s.Current = strings.TrimSpace(p.Target)
+				s.Message = detail
+			})
 			now := time.Now()
 			scanTargetChanged := p.Phase == "scan" && (p.Current != lastProgressCurrent || p.Total != lastProgressTotal)
 			if p.Phase != lastProgressPhase || scanTargetChanged || now.Sub(lastStatusPush) >= 250*time.Millisecond {
@@ -282,13 +401,6 @@ func (e *Engine) SyncStrm(ctx context.Context, req StrmSyncRequest) (*strm.SyncR
 				lastProgressCurrent = p.Current
 				lastProgressTotal = p.Total
 				lastStatusPush = now
-				detail := strings.TrimSpace(p.Message)
-				if detail == "" && strings.TrimSpace(p.Target) != "" {
-					detail = "正在同步: " + strings.TrimSpace(p.Target)
-				}
-				if detail == "" {
-					detail = "正在执行 STRM 同步 (" + source + ")"
-				}
 				stepCur, stepTotal := p.Current, p.Total
 				if p.Phase == "scan" && stepTotal > 0 && stepCur > 0 {
 					// Scan emits 1-based target index upon entering a root; report completed
@@ -297,6 +409,9 @@ func (e *Engine) SyncStrm(ctx context.Context, req StrmSyncRequest) (*strm.SyncR
 				}
 				e.updateStepProgress("strm_sync", detail, stepCur, stepTotal)
 			}
+		})
+		e.bgTasks.Update(BgKindStrmSync, func(s *BgTaskSnapshot) {
+			s.Message = "开始 STRM 同步 (" + source + ")"
 		})
 		e.updateStepProgress("strm_sync", "开始 STRM 同步 ("+source+")", 0, 0)
 		if e.hub != nil {
