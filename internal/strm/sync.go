@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/cleaner"
 	"github.com/Agonie0v0/kurakeep/internal/config"
@@ -463,6 +464,7 @@ func (s *Service) SyncFromStorage(
 	)
 	seenScope := make(map[string]struct{}, len(targets))
 
+	var lastProgressAt time.Time
 	for idx, target := range targets {
 		if ctx.Err() != nil {
 			res.Incomplete = true
@@ -482,8 +484,9 @@ func (s *Service) SyncFromStorage(
 			Current: idx + 1,
 			Total:   len(targets),
 			Target:  target.cloudRoot,
-			Message: "扫描云端目录",
+			Message: fmt.Sprintf("扫描云端目录 (%d/%d): %s", idx+1, len(targets), target.cloudRoot),
 		})
+		lastProgressAt = time.Now()
 
 		if pacer != nil {
 			if pErr := pacer.Act(ctx, "解析STRM同步目录: "+target.cloudRoot); pErr != nil {
@@ -538,6 +541,16 @@ func (s *Service) SyncFromStorage(
 				return !isFatalStorageErr(listErr) || ctx.Err() == nil
 			}
 			res.Stats.ScannedDirs++
+			if res.Stats.ScannedDirs == 1 || time.Since(lastProgressAt) >= 200*time.Millisecond {
+				lastProgressAt = time.Now()
+				s.emitProgress(SyncProgress{
+					Phase:   "scan",
+					Current: idx + 1,
+					Total:   len(targets),
+					Target:  cloudDir,
+					Message: fmt.Sprintf("扫描云端目录 (%d/%d): 已扫描 %d 个目录 · %s", idx+1, len(targets), res.Stats.ScannedDirs, cloudDir),
+				})
+			}
 
 			var (
 				subdirs     []storage.Entry

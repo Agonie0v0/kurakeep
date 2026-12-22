@@ -1939,16 +1939,29 @@ func (e *Engine) executeStoragePlan(
 			if mode == config.OrganizeModeInplace {
 				return nil
 			}
-			var dstOrder []string
-			byDst := make(map[string][]int)
+			type moveGroupKey struct {
+				dstID     string
+				srcParent string
+			}
+			var groupOrder []moveGroupKey
+			byGroup := make(map[moveGroupKey][]int)
 			totalNeedMove := 0
 			for i := range items {
 				if items[i].origParentID != items[i].dstDirID {
-					dst := items[i].dstDirID
-					if _, exists := byDst[dst]; !exists {
-						dstOrder = append(dstOrder, dst)
+					var srcParentKey string
+					if isPathBased && strings.HasPrefix(items[i].curID, "/") {
+						srcParentKey = normalizeReservedID(path.Dir(items[i].curID), true)
+					} else {
+						srcParentKey = strings.TrimSpace(items[i].origParentID)
 					}
-					byDst[dst] = append(byDst[dst], i)
+					key := moveGroupKey{
+						dstID:     items[i].dstDirID,
+						srcParent: srcParentKey,
+					}
+					if _, exists := byGroup[key]; !exists {
+						groupOrder = append(groupOrder, key)
+					}
+					byGroup[key] = append(byGroup[key], i)
 					totalNeedMove++
 				}
 			}
@@ -1957,8 +1970,9 @@ func (e *Engine) executeStoragePlan(
 			}
 			bmc, supportsBatchMove := client.(storage.FileBatchMoveClient)
 			movedSoFar := 0
-			for _, dstID := range dstOrder {
-				group := byDst[dstID]
+			for _, key := range groupOrder {
+				dstID := key.dstID
+				group := byGroup[key]
 				dstDisplay := items[group[0]].dstDirPath
 				if supportsBatchMove && bmc != nil && len(group) >= 2 {
 					e.updateStepProgress("organizing", fmt.Sprintf("批量移动 %d 个文件 -> %s", len(group), dstDisplay), movedSoFar, totalNeedMove)

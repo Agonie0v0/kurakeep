@@ -1,11 +1,16 @@
 package engine
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Agonie0v0/kurakeep/internal/ai"
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
@@ -545,6 +550,115 @@ func TestCNHierarchy_AmbiguousOrCreatorOnlyPrefixNeverFalseMerges(t *testing.T) 
 					t.Fatalf("ambiguous 温泉夜_3.mp4 must stay in parent bucket 合集测试, got SubDir=%q", m.SubDir)
 				}
 			}
+		}
+	})
+}
+
+func TestBuildCleanPlan_ExplicitShortDirNameNeverOverwrittenByAI(t *testing.T) {
+	const mb = int64(1024 * 1024)
+	const gb = int64(1024) * mb
+	ctx := t.Context()
+
+	var aiCalls atomic.Int32
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		aiCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]string{"content": `{"ok":true,"title":"日常聊天直播"}`}},
+			},
+		})
+	}))
+	defer aiSrv.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.CnLibrary = "/library/cn"
+	cfg.Engine.MinVideoMB = 50
+	cfg.Ai = config.AiConfig{
+		Enabled: true,
+		BaseURL: aiSrv.URL,
+		APIKey:  "sk-test",
+		Model:   "gpt-4o-mini",
+	}
+	advisor := ai.NewAdvisorFromConfig(cfg.Ai)
+	if !advisor.Enabled() {
+		t.Fatal("expected test AI advisor to be enabled")
+	}
+
+	// Verify weak-dir classifier distinguishes explicit creator names from generic/numeric/hash placeholders.
+	for _, meaningful := range []string{"玩偶", "娜娜", "柚子猫", "糖心", "Nana_taipei"} {
+		if isWeakCNSubdirName(meaningful, cfg.Words, cfg.Words.NormalizeSimplified) {
+			t.Errorf("isWeakCNSubdirName(%q) = true, want false", meaningful)
+		}
+	}
+	for _, weak := range []string{"新建文件夹", "001", "20261222", "a8f92d1c"} {
+		if !isWeakCNSubdirName(weak, cfg.Words, cfg.Words.NormalizeSimplified) {
+			t.Errorf("isWeakCNSubdirName(%q) = false, want true", weak)
+		}
+	}
+
+	t.Run("explicit_2char_dir_玩偶_never_overwritten", func(t *testing.T) {
+		aiCalls.Store(0)
+		entry := storage.Entry{ID: "/inbox/cn/玩偶", Name: "玩偶", IsDir: true}
+		files := []storage.Entry{
+			{ID: "/inbox/cn/玩偶/日常聊天直播.mp4", Name: "日常聊天直播.mp4", Size: 3 * gb},
+			{ID: "/inbox/cn/玩偶/香港玩偶_01.mp4", Name: "香港玩偶_01.mp4", Size: 500 * mb},
+		}
+		plan, err := buildResourcePlan(ctx, entry, files, "cn", cfg, nil, advisor, planOptions{AllowAI: true})
+		if err != nil {
+			t.Fatalf("buildResourcePlan error = %v", err)
+		}
+		if plan.CleanTitle != "玩偶" || plan.RelDir != "玩偶" {
+			t.Fatalf("expected CleanTitle=玩偶 RelDir=玩偶, got CleanTitle=%q RelDir=%q", plan.CleanTitle, plan.RelDir)
+		}
+		if plan.AiUsed {
+			t.Fatalf("expected plan.AiUsed=false for explicit dir 玩偶, got true")
+		}
+		if got := aiCalls.Load(); got != 0 {
+			t.Fatalf("expected aiCalls=0 for explicit dir 玩偶, got %d", got)
+		}
+	})
+
+	t.Run("explicit_3char_dir_柚子猫_never_overwritten", func(t *testing.T) {
+		aiCalls.Store(0)
+		entry := storage.Entry{ID: "/inbox/cn/柚子猫", Name: "柚子猫", IsDir: true}
+		files := []storage.Entry{
+			{ID: "/inbox/cn/柚子猫/日常聊天直播.mp4", Name: "日常聊天直播.mp4", Size: 2 * gb},
+		}
+		plan, err := buildResourcePlan(ctx, entry, files, "cn", cfg, nil, advisor, planOptions{AllowAI: true})
+		if err != nil {
+			t.Fatalf("buildResourcePlan error = %v", err)
+		}
+		if plan.CleanTitle != "柚子猫" || plan.RelDir != "柚子猫" {
+			t.Fatalf("expected CleanTitle=柚子猫 RelDir=柚子猫, got CleanTitle=%q RelDir=%q", plan.CleanTitle, plan.RelDir)
+		}
+		if plan.AiUsed {
+			t.Fatalf("expected plan.AiUsed=false for explicit dir 柚子猫, got true")
+		}
+		if got := aiCalls.Load(); got != 0 {
+			t.Fatalf("expected aiCalls=0 for explicit dir 柚子猫, got %d", got)
+		}
+	})
+
+	t.Run("generic_or_weak_dir_still_uses_AI_RefineTitle", func(t *testing.T) {
+		for _, dirName := range []string{"新建文件夹", "001"} {
+			t.Run(dirName, func(t *testing.T) {
+				aiCalls.Store(0)
+				entry := storage.Entry{ID: "/inbox/cn/" + dirName, Name: dirName, IsDir: true}
+				files := []storage.Entry{
+					{ID: "/inbox/cn/" + dirName + "/ab.mp4", Name: "ab.mp4", Size: 200 * mb},
+				}
+				plan, err := buildResourcePlan(ctx, entry, files, "cn", cfg, nil, advisor, planOptions{AllowAI: true})
+				if err != nil {
+					t.Fatalf("buildResourcePlan(%s) error = %v", dirName, err)
+				}
+				if got := aiCalls.Load(); got < 1 {
+					t.Fatalf("expected aiCalls >= 1 for weak/generic dir %q, got %d", dirName, got)
+				}
+				if !plan.AiUsed || plan.CleanTitle != "日常聊天直播" || plan.RelDir != "日常聊天直播" {
+					t.Fatalf("expected AI refined title 日常聊天直播 for %q, got AiUsed=%v CleanTitle=%q RelDir=%q", dirName, plan.AiUsed, plan.CleanTitle, plan.RelDir)
+				}
+			})
 		}
 	})
 }

@@ -145,6 +145,14 @@ func (c *cd2BatchOnlyStorage) BatchMove(ctx context.Context, ids []string, targe
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.batchMoveCalls = append(c.batchMoveCalls, slices.Clone(ids))
+	if len(ids) >= 2 {
+		firstParent := path.Dir(ids[0])
+		for _, id := range ids[1:] {
+			if path.Dir(id) != firstParent {
+				return nil, &storage.StopRunError{Message: "CD2 批量移动失败: are not in the same parent"}
+			}
+		}
+	}
 	res := make(map[string]string, len(ids))
 	if pacer != nil && pacer.DryRun {
 		return res, nil
@@ -640,6 +648,107 @@ func TestExecuteStoragePlan_CD2BatchMoveSingleListDirConfirmationAndRollback(t *
 				t.Fatalf("rollback restored files = %v, want [044.mp4 046.mp4 055.mp4]", restored)
 			}
 		})
+	}
+}
+
+func TestExecuteStoragePlan_CrossParentMergedMoveRespectsSameParentBatchMove(t *testing.T) {
+	const mb = int64(1024 * 1024)
+	ctx := t.Context()
+	now := time.Unix(1736000000, 0)
+	settled := now.Add(-30 * time.Minute).Unix()
+
+	database := newTestDB(t)
+	ms := newCD2BatchOnlyStorage(true)
+	ms.strictMissingDirs = true
+	inboxRoot := ms.ensurePath("/inbox")
+	libRoot := ms.ensurePath("/lib/OnlyFans")
+
+	dir := ms.addDir(inboxRoot, "玩偶", settled)
+	subDir := ms.addDir(dir, "2024-08-18", settled)
+	fA := ms.addFile(subDir, "a.mp4", 200*mb, settled)
+	fB := ms.addFile(dir, "b.mp4", 210*mb, settled)
+	fC := ms.addFile(dir, "c.mp4", 220*mb, settled)
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.BackendCD2
+	cfg.Cd2Address = "127.0.0.1:19798"
+	cfg.Cd2Token = "tok"
+	cfg.CnInbox = "/inbox"
+	cfg.CnLibrary = "/lib/OnlyFans"
+	cfg.Cover.Enabled = false
+	cfg.Engine.DryRun = false
+	cfg.Engine.MinVideoMB = 50
+	if err := database.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+		WithNowFunc(func() time.Time { return now }),
+		WithOpDelayOverride(0, 0),
+	)
+
+	entry := storage.Entry{ID: dir, Name: "玩偶", IsDir: true, Mtime: settled}
+	plan := &resourcePlan{
+		MediaType:    "cn",
+		RelDir:       "玩偶",
+		TargetDir:    "/lib/OnlyFans/玩偶",
+		OrganizeMode: config.OrganizeModeMove,
+		Moves: []fileMovePlan{
+			{Source: storage.Entry{ID: fA, Name: "a.mp4", Size: 200 * mb, Mtime: settled}, TargetName: "01.mp4", SubDir: "HongKongDoll"},
+			{Source: storage.Entry{ID: fB, Name: "b.mp4", Size: 210 * mb, Mtime: settled}, TargetName: "02.mp4", SubDir: "HongKongDoll"},
+			{Source: storage.Entry{ID: fC, Name: "c.mp4", Size: 220 * mb, Mtime: settled}, TargetName: "03.mp4", SubDir: "HongKongDoll"},
+		},
+	}
+
+	pacer := storage.NewPacer(0, 0, 50, false, nil)
+	execRes, err := eng.executeStoragePlan(ctx, cfg, ms, pacer, entry, libRoot, plan, 1, nil)
+	if err != nil {
+		t.Fatalf("executeStoragePlan error = %v", err)
+	}
+
+	// Strict CD2 assertion: BatchMove receives ONLY the 2 same-parent root files; single Move handles the 1 subfolder file.
+	if len(ms.batchMoveCalls) != 1 {
+		t.Fatalf("expected exactly 1 BatchMove call, got %d (%+v)", len(ms.batchMoveCalls), ms.batchMoveCalls)
+	}
+	if !slices.Equal(ms.batchMoveCalls[0], []string{"/inbox/玩偶/b.mp4", "/inbox/玩偶/c.mp4"}) {
+		t.Fatalf("BatchMove args = %v, want [/inbox/玩偶/b.mp4 /inbox/玩偶/c.mp4]", ms.batchMoveCalls[0])
+	}
+	if len(ms.moveCalls) != 1 || ms.moveCalls[0] != "/inbox/玩偶/2024-08-18/a.mp4->/lib/OnlyFans/玩偶/HongKongDoll" {
+		t.Fatalf("single Move calls = %v, want [/inbox/玩偶/2024-08-18/a.mp4->/lib/OnlyFans/玩偶/HongKongDoll]", ms.moveCalls)
+	}
+
+	targetSubDir := "/lib/OnlyFans/玩偶/HongKongDoll"
+	gotFiles := testNames(ms.listChildrenByPath(targetSubDir))
+	wantFiles := []string{"01.mp4", "02.mp4", "03.mp4"}
+	if !slices.Equal(gotFiles, wantFiles) {
+		t.Fatalf("target files = %v, want %v", gotFiles, wantFiles)
+	}
+	for i, wantName := range wantFiles {
+		if execRes.MovedFileIDs[i] != path.Join(targetSubDir, wantName) {
+			t.Fatalf("MovedFileIDs[%d] = %q, want %q", i, execRes.MovedFileIDs[i], path.Join(targetSubDir, wantName))
+		}
+	}
+
+	// Record actions and verify RollbackRun cleanly restores all 3 files to their original parent directories.
+	runRec := &db.RunRecord{Mode: "live", Trigger: "manual", Status: "completed", StartedAt: now.Unix()}
+	if err := database.CreateRun(ctx, runRec); err != nil {
+		t.Fatal(err)
+	}
+	eng.recordRunActions(ctx, cfg, ms, runRec.ID, 0, execRes.Actions)
+	rb, err := eng.RollbackRun(ctx, runRec.ID)
+	if err != nil || !rb.OK {
+		t.Fatalf("RollbackRun = (%+v, %v)", rb, err)
+	}
+
+	if gotSub := testNames(ms.listChildrenByPath(subDir)); !slices.Equal(gotSub, []string{"a.mp4"}) {
+		t.Fatalf("rollback subfolder files = %v, want [a.mp4]", gotSub)
+	}
+	if gotRoot := testNames(ms.listChildrenByPath(dir)); !slices.Equal(gotRoot, []string{"2024-08-18", "b.mp4", "c.mp4"}) {
+		t.Fatalf("rollback root dir children = %v, want [2024-08-18 b.mp4 c.mp4]", gotRoot)
+	}
+	if gotRemaining := testNames(ms.listChildrenByPath(targetSubDir)); len(gotRemaining) != 0 {
+		t.Fatalf("target subdir should be empty after rollback, got %v", gotRemaining)
 	}
 }
 

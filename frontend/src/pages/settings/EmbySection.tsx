@@ -1,5 +1,14 @@
 import { useState } from 'react';
-import { AlertTriangle, ArrowRight, Check, Copy, Plus, Trash2, Tv } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Check,
+  Copy,
+  KeyRound,
+  Plus,
+  Trash2,
+  Tv,
+} from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import { Button, Callout, InlineRow } from '../../components/ui';
 import { api } from '../../lib/api';
@@ -74,7 +83,21 @@ export interface EmbyMappingsSectionProps {
 
 export interface EmbyWebhookSectionProps {
   config: PublicAppConfig;
+  openapiWebhookSecretInput?: string;
   onChange: (next: PublicAppConfig) => void;
+  onOpenapiWebhookSecretChange?: (val: string) => void;
+}
+
+function generateWebhookSecret(): string {
+  const bytes = new Uint8Array(18);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 export interface EmbySectionProps
@@ -327,7 +350,9 @@ export function EmbyMappingsSection({
 
 export function EmbyWebhookSection({
   config,
+  openapiWebhookSecretInput = '',
   onChange,
+  onOpenapiWebhookSecretChange,
 }: EmbyWebhookSectionProps) {
   const toast = useToast();
   const [copied, setCopied] = useState(false);
@@ -337,7 +362,15 @@ export function EmbyWebhookSection({
     patchEmby(config, patch, onChange);
 
   const webhookSecretSet = Boolean(config.openapi?.webhook_secret_set);
-  const webhookUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/api/webhooks/emby?token=<Webhook签名密钥>`;
+  const webhookSecretMasked = config.openapi?.webhook_secret_masked ?? '';
+  const stagingClear = openapiWebhookSecretInput === CLEAR_SECRET_SENTINEL;
+  const draftSecret = stagingClear ? '' : openapiWebhookSecretInput.trim();
+  const effectiveSecretConfigured =
+    Boolean(draftSecret) || (webhookSecretSet && !stagingClear);
+  const tokenSegment = draftSecret
+    ? encodeURIComponent(draftSecret)
+    : '<Webhook签名密钥>';
+  const webhookUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/api/webhooks/emby?token=${tokenSegment}`;
 
   const handleCopyWebhookUrl = async () => {
     try {
@@ -350,9 +383,72 @@ export function EmbyWebhookSection({
     }
   };
 
+  const handleGenerateSecret = () => {
+    if (!onOpenapiWebhookSecretChange) return;
+    onOpenapiWebhookSecretChange(generateWebhookSecret());
+    toast.success('已生成随机签名密钥，请点击保存生效');
+  };
+
   return (
     <Block title="Emby 删除联动 Webhook">
-      <Field label="Emby Webhook 回调地址" htmlFor="cfg-emby-webhook-url">
+      {onOpenapiWebhookSecretChange ? (
+        <Field
+          label="Webhook 签名密钥"
+          htmlFor="cfg-emby-webhook-secret"
+          hint="可自定义输入任意密钥或点击「随机生成」（与「刮削中心 / 开放接口」共用同一签名密钥）。"
+          extra={
+            <SecretStatusExtra
+              isSet={webhookSecretSet}
+              masked={webhookSecretMasked}
+              inputValue={openapiWebhookSecretInput}
+              onStageClear={() =>
+                onOpenapiWebhookSecretChange(CLEAR_SECRET_SENTINEL)
+              }
+              onUndoClear={() => onOpenapiWebhookSecretChange('')}
+            />
+          }
+        >
+          <InlineRow gap="2" className="u-w-full">
+            <TextInput
+              id="cfg-emby-webhook-secret"
+              type="text"
+              mono
+              autoComplete="off"
+              spellCheck={false}
+              value={stagingClear ? '' : openapiWebhookSecretInput}
+              onChange={(e) => onOpenapiWebhookSecretChange(e.target.value)}
+              placeholder={
+                stagingClear
+                  ? '保存后清空，输入新值可替换'
+                  : webhookSecretSet
+                    ? '留空保持不变，输入新密钥可替换'
+                    : '输入自定义签名密钥，或点击右侧随机生成'
+              }
+              data-testid="emby-webhook-secret-input"
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              className="u-shrink-0"
+              onClick={handleGenerateSecret}
+              data-testid="emby-webhook-generate-secret-btn"
+            >
+              <KeyRound size={14} aria-hidden="true" />
+              随机生成
+            </Button>
+          </InlineRow>
+        </Field>
+      ) : null}
+
+      <Field
+        label="Emby Webhook 回调地址"
+        htmlFor="cfg-emby-webhook-url"
+        hint={
+          draftSecret
+            ? '已自动填入上方输入的签名密钥，保存设置后即可复制粘贴到 Emby。'
+            : undefined
+        }
+      >
         <InlineRow gap="2" className="u-w-full">
           <TextInput
             id="cfg-emby-webhook-url"
@@ -379,15 +475,15 @@ export function EmbyWebhookSection({
         </InlineRow>
       </Field>
 
-      {!webhookSecretSet ? (
+      {!effectiveSecretConfigured ? (
         <Callout
           tone="warn"
           icon={<AlertTriangle size={15} />}
           title="尚未配置 Webhook 签名密钥"
           data-testid="emby-webhook-secret-warning"
         >
-          Emby Webhook 回调校验依赖签名密钥，请先前往「系统设置 / 开放接口」配置
-          <code className="mono">Webhook 签名密钥</code>，再将上方地址中的占位符替换为实际密钥。
+          Emby Webhook 回调校验依赖签名密钥，请直接在上方自定义输入或点击「随机生成」
+          <code className="mono">Webhook 签名密钥</code>并保存设置（也可在「刮削中心 / 开放接口」统一管理）。
         </Callout>
       ) : null}
 

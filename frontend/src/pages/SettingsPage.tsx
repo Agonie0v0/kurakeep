@@ -108,6 +108,7 @@ interface SecretInputs {
   barkKey: string;
   webhookSecret: string;
   embyApiKey: string;
+  openapiWebhookSecret: string;
 }
 
 const EMPTY_SECRETS: SecretInputs = {
@@ -117,6 +118,7 @@ const EMPTY_SECRETS: SecretInputs = {
   barkKey: '',
   webhookSecret: '',
   embyApiKey: '',
+  openapiWebhookSecret: '',
 };
 
 /**
@@ -204,6 +206,11 @@ function editableNotifyEmbySettings(
   if (secrets.embyApiKey.trim() && patch.emby) {
     patch.emby.api_key = secrets.embyApiKey.trim();
   }
+  if (secrets.openapiWebhookSecret.trim()) {
+    patch.openapi = {
+      webhook_secret: secrets.openapiWebhookSecret.trim(),
+    };
+  }
   return patch;
 }
 
@@ -238,12 +245,13 @@ function serializeNotifyEmbySnapshot(
     barkKey: secrets.barkKey,
     webhookSecret: secrets.webhookSecret,
     embyApiKey: secrets.embyApiKey,
+    openapiWebhookSecret: secrets.openapiWebhookSecret,
   });
 }
 
 function changedSettings(before: AppConfigPatch, after: AppConfigPatch): AppConfigPatch {
   const patch = changedFields(before, after);
-  for (const section of ['notify', 'emby'] as const) {
+  for (const section of ['notify', 'emby', 'openapi'] as const) {
     const updated = patch[section];
     if (updated) patch[section] = changedFields(before[section], updated);
   }
@@ -599,7 +607,14 @@ export function SettingsPage({
                     }
                   />
                   <Divider />
-                  <EmbyWebhookSection config={config} onChange={setConfig} />
+                  <EmbyWebhookSection
+                    config={config}
+                    openapiWebhookSecretInput={secrets.openapiWebhookSecret}
+                    onChange={setConfig}
+                    onOpenapiWebhookSecretChange={(openapiWebhookSecret) =>
+                      setSecrets((s) => ({ ...s, openapiWebhookSecret }))
+                    }
+                  />
                   <Divider />
                   <details className="setup-fold">
                     <summary>Emby 目录对应关系</summary>

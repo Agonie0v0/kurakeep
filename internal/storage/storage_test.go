@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -49,6 +50,7 @@ type mockCD2Server struct {
 	existingFiles    map[string][]byte // if present, CreateFile returns AlreadyExists until renamed/deleted
 	moveResultPaths  []string
 	moveErrMsg       string
+	onMoveFile       func(req moveFileRequest) (*fileOperationResult, error)
 }
 
 func (m *mockCD2Server) checkAuth(ctx context.Context) error {
@@ -179,9 +181,13 @@ func (m *mockCD2Server) moveFileHandler(ctx context.Context, dec func(any) error
 	}
 	m.mu.Lock()
 	m.moved = append(m.moved, req)
+	onMove := m.onMoveFile
 	resPaths := append([]string(nil), m.moveResultPaths...)
 	errMsg := m.moveErrMsg
 	m.mu.Unlock()
+	if onMove != nil {
+		return onMove(req)
+	}
 	if errMsg != "" {
 		return &fileOperationResult{Success: false, ErrorMessage: errMsg}, nil
 	}
@@ -1650,5 +1656,98 @@ func TestCd2BatchMoveAndResultFilePaths(t *testing.T) {
 	var stopErr *StopRunError
 	if err == nil || errors.As(err, &stopErr) || !IsNotFoundError(err) {
 		t.Fatalf("expected regular not-found error, got %T (%v)", err, err)
+	}
+}
+
+func TestCd2BatchMoveMixedParentsSplitsBySourceParent(t *testing.T) {
+	srv := &mockCD2Server{
+		expectedAuth: "tok",
+		onMoveFile: func(req moveFileRequest) (*fileOperationResult, error) {
+			if len(req.TheFilePaths) >= 2 {
+				firstParent := path.Dir(req.TheFilePaths[0])
+				for _, p := range req.TheFilePaths[1:] {
+					if path.Dir(p) != firstParent {
+						return nil, status.Errorf(codes.DataLoss, "move_entries error: %v are not in the same parent", req.TheFilePaths)
+					}
+				}
+			}
+			resPaths := make([]string, len(req.TheFilePaths))
+			for i, p := range req.TheFilePaths {
+				resPaths[i] = joinCD2Path(req.DestPath, path.Base(p))
+			}
+			return &fileOperationResult{Success: true, ResultFilePaths: resPaths}, nil
+		},
+	}
+	addr := startMockCD2Server(t, srv)
+	client, err := NewCd2Client(addr, "tok")
+	if err != nil {
+		t.Fatalf("NewCd2Client: %v", err)
+	}
+	defer client.Close()
+
+	ctx := t.Context()
+
+	// Mixed source parents: must split into 2 same-parent MoveFile RPCs in encounter order.
+	mixedPacer := NewPacer(0, 0, 10, false, nil)
+	dstMap, err := client.BatchMove(ctx, []string{"/inbox/sub/a.mp4", "/inbox/b.mp4", "/inbox/c.mp4"}, "/lib/cn/Work", mixedPacer)
+	if err != nil {
+		t.Fatalf("Cd2Client.BatchMove(mixed parents) error = %v", err)
+	}
+	if mixedPacer.Ops() != 2 {
+		t.Fatalf("mixedPacer.Ops() = %d, want 2", mixedPacer.Ops())
+	}
+	if len(dstMap) != 3 ||
+		dstMap["/inbox/sub/a.mp4"] != "/lib/cn/Work/a.mp4" ||
+		dstMap["/inbox/b.mp4"] != "/lib/cn/Work/b.mp4" ||
+		dstMap["/inbox/c.mp4"] != "/lib/cn/Work/c.mp4" {
+		t.Fatalf("unexpected mixed BatchMove dstMap: %+v", dstMap)
+	}
+
+	srv.mu.Lock()
+	mixedMoved := append([]moveFileRequest(nil), srv.moved...)
+	srv.moved = nil
+	srv.mu.Unlock()
+
+	if len(mixedMoved) != 2 {
+		t.Fatalf("expected 2 MoveFile RPCs for 2 source parents, got %d (%+v)", len(mixedMoved), mixedMoved)
+	}
+	for i, req := range mixedMoved {
+		if req.DestPath != "/lib/cn/Work" || req.ConflictPolicy != cd2ConflictPolicyRename {
+			t.Fatalf("RPC %d unexpected dest/policy: %+v", i, req)
+		}
+		if len(req.TheFilePaths) == 0 {
+			t.Fatalf("RPC %d had empty TheFilePaths", i)
+		}
+		parent := path.Dir(req.TheFilePaths[0])
+		for _, p := range req.TheFilePaths[1:] {
+			if path.Dir(p) != parent {
+				t.Fatalf("RPC %d mixed parents in single MoveFile: %+v", i, req.TheFilePaths)
+			}
+		}
+	}
+	if len(mixedMoved[0].TheFilePaths) != 1 || mixedMoved[0].TheFilePaths[0] != "/inbox/sub/a.mp4" {
+		t.Fatalf("RPC 0 paths = %v, want [/inbox/sub/a.mp4]", mixedMoved[0].TheFilePaths)
+	}
+	if len(mixedMoved[1].TheFilePaths) != 2 || mixedMoved[1].TheFilePaths[0] != "/inbox/b.mp4" || mixedMoved[1].TheFilePaths[1] != "/inbox/c.mp4" {
+		t.Fatalf("RPC 1 paths = %v, want [/inbox/b.mp4 /inbox/c.mp4]", mixedMoved[1].TheFilePaths)
+	}
+
+	// Same source parent: must still issue exactly 1 MoveFile RPC and spend 1 Pacer op.
+	samePacer := NewPacer(0, 0, 10, false, nil)
+	sameMap, err := client.BatchMove(ctx, []string{"/inbox/b.mp4", "/inbox/c.mp4"}, "/lib/cn/Work", samePacer)
+	if err != nil {
+		t.Fatalf("Cd2Client.BatchMove(same parent) error = %v", err)
+	}
+	if samePacer.Ops() != 1 {
+		t.Fatalf("samePacer.Ops() = %d, want 1", samePacer.Ops())
+	}
+	if len(sameMap) != 2 || sameMap["/inbox/b.mp4"] != "/lib/cn/Work/b.mp4" || sameMap["/inbox/c.mp4"] != "/lib/cn/Work/c.mp4" {
+		t.Fatalf("unexpected same-parent BatchMove dstMap: %+v", sameMap)
+	}
+	srv.mu.Lock()
+	sameMoved := append([]moveFileRequest(nil), srv.moved...)
+	srv.mu.Unlock()
+	if len(sameMoved) != 1 || len(sameMoved[0].TheFilePaths) != 2 {
+		t.Fatalf("expected 1 MoveFile RPC for same-parent batch, got %+v", sameMoved)
 	}
 }

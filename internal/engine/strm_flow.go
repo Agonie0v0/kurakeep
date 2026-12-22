@@ -28,6 +28,9 @@ const (
 	kvStrmSchedLastAt  = "strm_sched_last_at"
 
 	minStrmScheduleMinutes = 10
+
+	strmReadScanDelayMin = 300 * time.Millisecond
+	strmReadScanDelayMax = 800 * time.Millisecond
 )
 
 // StrmSyncRequest configures an explicit or scheduled STRM synchronization run.
@@ -173,6 +176,40 @@ func (e *Engine) saveStrmLastSync(ctx context.Context, sum StrmLastSyncSummary) 
 	_ = e.db.SetKV(context.Background(), kvStrmLastSyncJSON, string(data))
 }
 
+// newStrmReadScanPacer builds an uncapped, read-only pacer for STRM directory traversal.
+// Read-only ResolveDir/ListDir scanning must not inherit write-oriented OpDelay (3s-8s)
+// or write-failure CrossRunBackoff multipliers (up to 3x -> 9s-24s per directory).
+func (e *Engine) newStrmReadScanPacer(cfg config.AppConfig, dryRun bool) *storage.Pacer {
+	if dryRun || strings.EqualFold(strings.TrimSpace(cfg.Backend), config.BackendLocal) {
+		return storage.NewPacer(0, 0, 0, dryRun, nil)
+	}
+	if e != nil && e.delayOverride {
+		return storage.NewPacer(e.delayMin, e.delayMax, 0, dryRun, nil)
+	}
+
+	minD := strmReadScanDelayMin
+	maxD := strmReadScanDelayMax
+
+	cfgMin := time.Duration(cfg.Engine.OpDelayMinSec) * time.Second
+	cfgMax := time.Duration(cfg.Engine.OpDelayMaxSec) * time.Second
+	if cfgMin < 0 {
+		cfgMin = 0
+	}
+	if cfgMax < cfgMin {
+		cfgMax = cfgMin
+	}
+	if cfgMin < minD {
+		minD = cfgMin
+	}
+	if cfgMax < maxD {
+		maxD = cfgMax
+	}
+	if maxD < minD {
+		maxD = minD
+	}
+	return storage.NewPacer(minD, maxD, 0, false, nil)
+}
+
 func formatStrmSyncScope(req StrmSyncRequest) string {
 	var parts []string
 	if v := strings.TrimSpace(req.CategoryID); v != "" {
@@ -232,13 +269,18 @@ func (e *Engine) SyncStrm(ctx context.Context, req StrmSyncRequest) (*strm.SyncR
 
 		var lastStatusPush time.Time
 		lastProgressPhase := ""
+		lastProgressCurrent := -1
+		lastProgressTotal := -1
 		svc := e.cloneStrmService(nil, func(p strm.SyncProgress) {
 			if e.hub != nil {
 				e.hub.Publish("strm_sync", p)
 			}
 			now := time.Now()
-			if p.Phase != lastProgressPhase || now.Sub(lastStatusPush) >= 400*time.Millisecond {
+			scanTargetChanged := p.Phase == "scan" && (p.Current != lastProgressCurrent || p.Total != lastProgressTotal)
+			if p.Phase != lastProgressPhase || scanTargetChanged || now.Sub(lastStatusPush) >= 250*time.Millisecond {
 				lastProgressPhase = p.Phase
+				lastProgressCurrent = p.Current
+				lastProgressTotal = p.Total
 				lastStatusPush = now
 				detail := strings.TrimSpace(p.Message)
 				if detail == "" && strings.TrimSpace(p.Target) != "" {
@@ -247,7 +289,13 @@ func (e *Engine) SyncStrm(ctx context.Context, req StrmSyncRequest) (*strm.SyncR
 				if detail == "" {
 					detail = "正在执行 STRM 同步 (" + source + ")"
 				}
-				e.updateStepProgress("strm_sync", detail, p.Current, p.Total)
+				stepCur, stepTotal := p.Current, p.Total
+				if p.Phase == "scan" && stepTotal > 0 && stepCur > 0 {
+					// Scan emits 1-based target index upon entering a root; report completed
+					// roots so SystemStatus does not jump to 100% while traversing the last root.
+					stepCur--
+				}
+				e.updateStepProgress("strm_sync", detail, stepCur, stepTotal)
 			}
 		})
 		e.updateStepProgress("strm_sync", "开始 STRM 同步 ("+source+")", 0, 0)
@@ -281,12 +329,7 @@ func (e *Engine) SyncStrm(ctx context.Context, req StrmSyncRequest) (*strm.SyncR
 				syncErr = cErr
 			} else {
 				defer closeIfCloser(client)
-				pacer := e.newPacerWithBackoff(ctx, cfg, req.DryRun, nil)
-				// Read-only STRM tree scanning must NOT be truncated by the write-oriented
-				// MaxOpsPerRun (default 60), which would otherwise leave SyncFromStorage permanently
-				// incomplete and rescanning the same first 60 directories every schedule cycle.
-				// Keep pacer delay & backoff intact while allowing full read traversal.
-				pacer.MaxOps = 0
+				pacer := e.newStrmReadScanPacer(cfg, req.DryRun)
 				cleanOpt := req.CleanOrphans
 				syncRes, syncErr = svc.SyncFromStorage(ctx, cfg, client, pacer, strm.SyncStorageOptions{
 					TargetDir:    strings.TrimSpace(req.TargetDir),

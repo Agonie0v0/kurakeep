@@ -383,8 +383,10 @@ func (c *Cd2Client) MoveWithResult(ctx context.Context, id, targetDirID string, 
 	return "", nil
 }
 
-// BatchMove moves multiple paths into targetDirID in a single MoveFile RPC using Rename conflict policy,
-// spending 1 Pacer op and mapping ResultFilePaths back to srcPath -> dstPath when provided.
+// BatchMove moves multiple paths into targetDirID using Rename conflict policy, automatically
+// splitting into same-parent MoveFile RPCs (CloudDrive2 requires all entries in one MoveFile
+// request to share the same parent directory), spending 1 Pacer op per source parent and
+// mapping ResultFilePaths back to srcPath -> dstPath when provided.
 func (c *Cd2Client) BatchMove(ctx context.Context, ids []string, targetDirID string, pacer *Pacer) (map[string]string, error) {
 	if err := checkContextCanceled(ctx); err != nil {
 		return nil, err
@@ -399,72 +401,88 @@ func (c *Cd2Client) BatchMove(ctx context.Context, ids []string, targetDirID str
 	}
 	dest := cleanCD2Path(targetDirID)
 
-	if err := pacer.Act(ctx, fmt.Sprintf("批量移动 %d 个文件 -> %s", len(cleaned), dest)); err != nil {
-		return nil, err
-	}
-	if pacer != nil && pacer.DryRun {
-		return result, nil
+	var parentOrder []string
+	byParent := make(map[string][]string)
+	for _, srcPath := range cleaned {
+		parent := path.Dir(srcPath)
+		if _, exists := byParent[parent]; !exists {
+			parentOrder = append(parentOrder, parent)
+		}
+		byParent[parent] = append(byParent[parent], srcPath)
 	}
 
-	callCtx, cancel := c.callContext(ctx)
-	defer cancel()
+	for _, parent := range parentOrder {
+		if err := checkContextCanceled(ctx); err != nil {
+			return nil, err
+		}
+		batch := byParent[parent]
+		if err := pacer.Act(ctx, fmt.Sprintf("批量移动 %d 个文件 -> %s", len(batch), dest)); err != nil {
+			return nil, err
+		}
+		if pacer != nil && pacer.DryRun {
+			continue
+		}
 
-	req := moveFileRequest{
-		TheFilePaths:   cleaned,
-		DestPath:       dest,
-		ConflictPolicy: cd2ConflictPolicyRename,
-	}
-	var resp fileOperationResult
-	if err := c.conn.Invoke(callCtx, cd2MethodMoveFile, &req, &resp); err != nil {
-		return nil, wrapCloudOpError("CD2 批量移动失败", err)
-	}
-	if !resp.Success {
-		if isCloudNotFoundMessage(resp.ErrorMessage) {
-			return nil, wrapNotFoundError(fmt.Sprintf("CD2 批量移动失败 (-> %s): %s", dest, resp.ErrorMessage), nil)
+		callCtx, cancel := c.callContext(ctx)
+		req := moveFileRequest{
+			TheFilePaths:   batch,
+			DestPath:       dest,
+			ConflictPolicy: cd2ConflictPolicyRename,
 		}
-		return nil, &StopRunError{
-			Message: fmt.Sprintf("CD2 批量移动失败 (-> %s): %s", dest, resp.ErrorMessage),
+		var resp fileOperationResult
+		err := c.conn.Invoke(callCtx, cd2MethodMoveFile, &req, &resp)
+		cancel()
+		if err != nil {
+			return nil, wrapCloudOpError("CD2 批量移动失败", err)
 		}
-	}
+		if !resp.Success {
+			if isCloudNotFoundMessage(resp.ErrorMessage) {
+				return nil, wrapNotFoundError(fmt.Sprintf("CD2 批量移动失败 (-> %s): %s", dest, resp.ErrorMessage), nil)
+			}
+			return nil, &StopRunError{
+				Message: fmt.Sprintf("CD2 批量移动失败 (-> %s): %s", dest, resp.ErrorMessage),
+			}
+		}
 
-	if len(resp.ResultFilePaths) == len(cleaned) {
-		for i, raw := range resp.ResultFilePaths {
-			p := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
-			if p == "" {
-				continue
+		if len(resp.ResultFilePaths) == len(batch) {
+			for i, raw := range resp.ResultFilePaths {
+				p := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+				if p == "" {
+					continue
+				}
+				if strings.HasPrefix(p, "/") {
+					result[batch[i]] = cleanCD2Path(p)
+				} else {
+					result[batch[i]] = joinCD2Path(dest, p)
+				}
 			}
-			if strings.HasPrefix(p, "/") {
-				result[cleaned[i]] = cleanCD2Path(p)
-			} else {
-				result[cleaned[i]] = joinCD2Path(dest, p)
+		} else if len(resp.ResultFilePaths) > 0 {
+			srcByBase := make(map[string]string, len(batch))
+			dupBase := make(map[string]bool)
+			for _, src := range batch {
+				b := path.Base(src)
+				if _, exists := srcByBase[b]; exists {
+					dupBase[b] = true
+				} else {
+					srcByBase[b] = src
+				}
 			}
-		}
-	} else if len(resp.ResultFilePaths) > 0 {
-		srcByBase := make(map[string]string, len(cleaned))
-		dupBase := make(map[string]bool)
-		for _, src := range cleaned {
-			b := path.Base(src)
-			if _, exists := srcByBase[b]; exists {
-				dupBase[b] = true
-			} else {
-				srcByBase[b] = src
-			}
-		}
-		for _, raw := range resp.ResultFilePaths {
-			p := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
-			if p == "" {
-				continue
-			}
-			var dst string
-			if strings.HasPrefix(p, "/") {
-				dst = cleanCD2Path(p)
-			} else {
-				dst = joinCD2Path(dest, p)
-			}
-			b := path.Base(dst)
-			if !dupBase[b] {
-				if src, ok := srcByBase[b]; ok {
-					result[src] = dst
+			for _, raw := range resp.ResultFilePaths {
+				p := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+				if p == "" {
+					continue
+				}
+				var dst string
+				if strings.HasPrefix(p, "/") {
+					dst = cleanCD2Path(p)
+				} else {
+					dst = joinCD2Path(dest, p)
+				}
+				b := path.Base(dst)
+				if !dupBase[b] {
+					if src, ok := srcByBase[b]; ok {
+						result[src] = dst
+					}
 				}
 			}
 		}

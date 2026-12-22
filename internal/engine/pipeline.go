@@ -2924,7 +2924,11 @@ func buildCleanPlan(
 			}
 		}
 		folderTitle = cleanCNTitleWithAliases(titleSrc, maxLen, cfg.Words, opts.Aliases, opts.TrackAliasHits, opts.IncrementHit)
-		if allowAI && advisor != nil && advisor.Enabled() {
+		explicitMeaningfulDir := entry.IsDir &&
+			!cleaner.IsGenericDirName(entry.Name) &&
+			!isWeakCNSubdirName(entry.Name, cfg.Words, cfg.Words.NormalizeSimplified) &&
+			strings.TrimSpace(folderTitle) != ""
+		if allowAI && !explicitMeaningfulDir && advisor != nil && advisor.Enabled() {
 			trimmedBody := strings.ReplaceAll(strings.TrimSpace(folderTitle), " ", "")
 			if len([]rune(trimmedBody)) < 4 {
 				origNames := collectUniqueNames(entry.Name, repVideoName)

@@ -919,3 +919,113 @@ func TestRenameOrRewriteRemoveAndPreview(t *testing.T) {
 		t.Fatalf("Preview must not create directories or files on disk")
 	}
 }
+
+func TestSyncFromStorageEmitsSubdirScanProgress(t *testing.T) {
+	ctx := context.Background()
+	outRoot := filepath.Join(t.TempDir(), "strm")
+	cfg := testStrmBaseConfig(outRoot)
+	cfg.Categories = []config.CategoryConfig{
+		{
+			ID:         "jav",
+			Name:       "日区",
+			Enabled:    true,
+			Pipeline:   config.PipelineScrape,
+			LibraryDir: "/library/jav",
+		},
+		{
+			ID:         "onlyfans",
+			Name:       "OnlyFans",
+			Enabled:    true,
+			Pipeline:   config.PipelineClean,
+			LibraryDir: "/media/OnlyFans",
+		},
+	}
+	cfg.Normalize()
+
+	mc := newMockCloudStorage(config.BackendCD2)
+	mc.dirs["/library/jav"] = []mockEntry{
+		{entry: storage.Entry{ID: "/library/jav/SSIS-001.mp4", Name: "SSIS-001.mp4", Size: 200 << 20, Mtime: 500}},
+	}
+	mc.dirs["/media/OnlyFans"] = []mockEntry{
+		{entry: storage.Entry{ID: "/media/OnlyFans/Nana_taipei", Name: "Nana_taipei", IsDir: true}},
+		{entry: storage.Entry{ID: "/media/OnlyFans/玩偶", Name: "玩偶", IsDir: true}},
+	}
+	mc.dirs["/media/OnlyFans/Nana_taipei"] = []mockEntry{
+		{entry: storage.Entry{ID: "/media/OnlyFans/Nana_taipei/睡衣特辑", Name: "睡衣特辑", IsDir: true}},
+	}
+	mc.dirs["/media/OnlyFans/Nana_taipei/睡衣特辑"] = []mockEntry{
+		{entry: storage.Entry{ID: "/media/OnlyFans/Nana_taipei/睡衣特辑/nana01.mp4", Name: "nana01.mp4", Size: 200 << 20, Mtime: 600}},
+	}
+	mc.dirs["/media/OnlyFans/玩偶"] = []mockEntry{
+		{entry: storage.Entry{ID: "/media/OnlyFans/玩偶/私信", Name: "私信", IsDir: true}},
+	}
+	mc.dirs["/media/OnlyFans/玩偶/私信"] = []mockEntry{
+		{entry: storage.Entry{ID: "/media/OnlyFans/玩偶/私信/doll01.mp4", Name: "doll01.mp4", Size: 200 << 20, Mtime: 700}},
+	}
+
+	var scanEvents []SyncProgress
+	svc := NewService()
+	svc.OnProgress = func(p SyncProgress) {
+		if p.Phase == "scan" {
+			scanEvents = append(scanEvents, p)
+		}
+	}
+
+	// Use a 210ms read pacer so each subdirectory exceeds the 200ms in-walk progress throttle,
+	// matching real remote cloud ListDir timing without taking long in tests (~1.7s total).
+	pacer := storage.NewPacer(210*time.Millisecond, 210*time.Millisecond, 0, false, nil)
+	res, err := svc.SyncFromStorage(ctx, cfg, mc, pacer, SyncStorageOptions{}, false)
+	if err != nil {
+		t.Fatalf("SyncFromStorage failed: %v", err)
+	}
+	if res.Incomplete {
+		t.Fatalf("expected complete scan, warnings=%v", res.Warnings)
+	}
+	if res.Stats.ScannedDirs != 6 || res.Stats.Created != 3 {
+		t.Fatalf("unexpected stats: %+v", res.Stats)
+	}
+
+	var (
+		sawRoot1       bool
+		sawRoot2       bool
+		sawCountedScan int
+		sawNanaSubdir  bool
+		sawDollSubdir  bool
+	)
+	for _, ev := range scanEvents {
+		if ev.Total != 2 || ev.Current < 1 || ev.Current > 2 {
+			t.Fatalf("unexpected scan progress bounds: %+v", ev)
+		}
+		if ev.Message == "扫描云端目录" {
+			t.Fatalf("expected descriptive scan message instead of static placeholder: %+v", ev)
+		}
+		if strings.Contains(ev.Message, "扫描云端目录 (1/2): /library/jav") && ev.Current == 1 && ev.Target == "/library/jav" {
+			sawRoot1 = true
+		}
+		if strings.Contains(ev.Message, "扫描云端目录 (2/2): /media/OnlyFans") && ev.Current == 2 && ev.Target == "/media/OnlyFans" {
+			sawRoot2 = true
+		}
+		if strings.Contains(ev.Message, "已扫描") {
+			sawCountedScan++
+		}
+		if strings.Contains(ev.Message, "已扫描") && strings.Contains(ev.Message, "/media/OnlyFans/Nana_taipei/睡衣特辑") && ev.Target == "/media/OnlyFans/Nana_taipei/睡衣特辑" && ev.Current == 2 {
+			sawNanaSubdir = true
+		}
+		if strings.Contains(ev.Message, "已扫描") && strings.Contains(ev.Message, "/media/OnlyFans/玩偶/私信") && ev.Target == "/media/OnlyFans/玩偶/私信" && ev.Current == 2 {
+			sawDollSubdir = true
+		}
+	}
+
+	if !sawRoot1 || !sawRoot2 {
+		t.Fatalf("expected initial root scan events for both targets, got: %+v", scanEvents)
+	}
+	if sawCountedScan < 5 {
+		t.Fatalf("expected live subdirectory scan count updates (>=5), got %d events: %+v", sawCountedScan, scanEvents)
+	}
+	if !sawNanaSubdir {
+		t.Fatalf("expected scan progress for /media/OnlyFans/Nana_taipei/睡衣特辑, got: %+v", scanEvents)
+	}
+	if !sawDollSubdir {
+		t.Fatalf("expected scan progress for /media/OnlyFans/玩偶/私信, got: %+v", scanEvents)
+	}
+}
