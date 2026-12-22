@@ -616,6 +616,55 @@ func TestV1_DeadlinksEmbyNotifyBackoffAndTgPoller(t *testing.T) {
 		t.Fatalf("GetEmbyStatus err=%v st=%+v", err, st)
 	}
 
+	// Verify missing items ARE re-checked when VerifyEmbyItems is called with empty historyIDs
+	// (no more "检查 0 条"), and multi-video collections match via STRM tail + kept video stems even without PathMappings.
+	hMissing := &db.HistoryItem{
+		Ts:           now.Unix() + 10,
+		Action:       "ingested",
+		MediaType:    "onlyfans",
+		OriginalName: "玩偶",
+		JavTitle:     "玩偶",
+		TargetDir:    "/115open/kurakeep/media/OnlyFans/玩偶",
+		KeptFiles:    []string{"01.mp4", "睡衣特辑/日理万机女房东.mp4"},
+		EmbyStatus:   "missing",
+	}
+	if err := database.InsertHistory(context.Background(), hMissing); err != nil {
+		t.Fatalf("InsertHistory missing item: %v", err)
+	}
+	embyRecheckSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/Items" && r.URL.Query().Get("SearchTerm") == "日理万机女房东" {
+			_, _ = w.Write([]byte(`{"Items":[{"Id":"emby-recheck-1","Name":"日理万机女房东","Type":"Movie","Path":"/strm/OnlyFans/玩偶/睡衣特辑/日理万机女房东.strm"}],"TotalRecordCount":1}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"Items":[],"TotalRecordCount":0}`))
+	}))
+	defer embyRecheckSrv.Close()
+
+	cfgRecheck, _ := database.LoadConfig(context.Background())
+	cfgRecheck.Categories = append(cfgRecheck.Categories, config.CategoryConfig{
+		ID:         "onlyfans",
+		Name:       "OnlyFans",
+		Enabled:    true,
+		Pipeline:   config.PipelineClean,
+		InboxDir:   "/115open/kurakeep/download/OnlyFans",
+		LibraryDir: "/115open/kurakeep/media/OnlyFans",
+	})
+	cfgRecheck.Emby.BaseURL = embyRecheckSrv.URL
+	cfgRecheck.Emby.PathMappings = nil // Deliberately omit PathMappings
+	if err := database.SaveConfig(context.Background(), cfgRecheck); err != nil {
+		t.Fatalf("SaveConfig recheck: %v", err)
+	}
+
+	vRes2, err := eng.VerifyEmbyItems(context.Background(), nil, false)
+	if err != nil || vRes2.Checked != 1 || vRes2.Synced != 1 || vRes2.Missing != 0 {
+		t.Fatalf("expected missing item re-checked & synced without PathMappings, got res=%+v err=%v", vRes2, err)
+	}
+	updatedMissing, err := database.GetHistory(context.Background(), hMissing.ID)
+	if err != nil || updatedMissing.EmbyStatus != "synced" || updatedMissing.EmbyItemID != "emby-recheck-1" {
+		t.Fatalf("expected history updated to synced/emby-recheck-1, got %+v err=%v", updatedMissing, err)
+	}
+
 	// TestNotify + Cross-run Risk Backoff + MaintenanceLock
 	nOK, nRes, err := eng.TestNotify(context.Background())
 	if err != nil || !nOK || len(nRes) == 0 || webhookCalls.Load() < 1 {

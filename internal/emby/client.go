@@ -931,9 +931,24 @@ type embyItemsResp struct {
 	TotalRecordCount int        `json:"TotalRecordCount"`
 }
 
+// VerifyOptions configures enhanced Emby visibility verification.
+type VerifyOptions struct {
+	SearchHint    string
+	ExtraTerms    []string // Additional fallback search terms (e.g. inner video stems for multi-video packs)
+	AltMatchPaths []string // Additional path/tail candidates (e.g. STRM relative category/folder path)
+}
+
 // VerifyItemVisible queries Emby items by searchHint (with fallback to leaf folder stem / JAV code)
 // and verifies whether any item path matches the mapped Emby directory (including .strm files inside the target folder).
 func (c *Client) VerifyItemVisible(ctx context.Context, cloudTargetDir, searchHint string) (VerifyResult, error) {
+	return c.VerifyItemVisibleWithOptions(ctx, cloudTargetDir, VerifyOptions{
+		SearchHint: searchHint,
+	})
+}
+
+// VerifyItemVisibleWithOptions queries Emby using primary + fallback terms and matches against
+// the mapped Emby directory as well as optional alternate paths/tails (e.g. STRM layout).
+func (c *Client) VerifyItemVisibleWithOptions(ctx context.Context, cloudTargetDir string, opts VerifyOptions) (VerifyResult, error) {
 	if err := c.checkReady(); err != nil {
 		return VerifyResult{}, err
 	}
@@ -942,9 +957,47 @@ func (c *Client) VerifyItemVisible(ctx context.Context, cloudTargetDir, searchHi
 		return VerifyResult{Found: false, Reason: "目标路径为空"}, errors.New("目标路径不能为空")
 	}
 
-	terms := buildVerifySearchTerms(embyDir, searchHint)
-	totalCandidates := 0
+	matchDirs := make([]string, 0, 1+len(opts.AltMatchPaths))
+	matchSeen := make(map[string]struct{}, 1+len(opts.AltMatchPaths))
+	addMatchDir := func(p string) {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			return
+		}
+		key := normalizeForMatch(trimmed)
+		if key == "" {
+			return
+		}
+		if _, dup := matchSeen[key]; dup {
+			return
+		}
+		matchSeen[key] = struct{}{}
+		matchDirs = append(matchDirs, trimmed)
+	}
+	addMatchDir(embyDir)
+	for _, alt := range opts.AltMatchPaths {
+		addMatchDir(alt)
+	}
 
+	terms := buildVerifySearchTerms(embyDir, opts.SearchHint)
+	termSeen := make(map[string]struct{}, len(terms)+len(opts.ExtraTerms))
+	for _, t := range terms {
+		termSeen[strings.ToLower(t)] = struct{}{}
+	}
+	for _, extra := range opts.ExtraTerms {
+		t := strings.TrimSpace(extra)
+		if t == "" || t == "/" || t == "//" || t == "." || t == `\` {
+			continue
+		}
+		key := strings.ToLower(t)
+		if _, dup := termSeen[key]; dup {
+			continue
+		}
+		termSeen[key] = struct{}{}
+		terms = append(terms, t)
+	}
+
+	totalCandidates := 0
 	for _, term := range terms {
 		items, err := c.searchVerifyItems(ctx, term)
 		if err != nil {
@@ -955,10 +1008,16 @@ func (c *Client) VerifyItemVisible(ctx context.Context, cloudTargetDir, searchHi
 		bestIdx := -1
 		bestScore := 0
 		for i, item := range items {
-			score := scoreItemPathMatch(embyDir, item.Path, item.Type)
-			if score > bestScore {
-				bestScore = score
-				bestIdx = i
+			for dirIdx, candidateDir := range matchDirs {
+				score := scoreItemPathMatch(candidateDir, item.Path, item.Type)
+				if score > 0 && dirIdx == 0 {
+					// Strongly prefer exact mapped Emby directory over fallback tail matches.
+					score += 20
+				}
+				if score > bestScore {
+					bestScore = score
+					bestIdx = i
+				}
 			}
 		}
 		if bestIdx >= 0 {
@@ -1116,8 +1175,8 @@ func isSafeRelativeNeedle(normDir, normItem string) bool {
 	if rem == "" {
 		return true
 	}
-	// Allow at most 2 levels inside target directory (e.g. <movie>.strm or CD1/<movie>.strm)
-	return strings.Count(rem, "/") <= 1
+	// Allow at most 3 levels inside target directory (e.g. <movie>.strm, sub/<movie>.strm, or sub/part/<movie>.strm)
+	return strings.Count(rem, "/") <= 2
 }
 
 // scoreItemPathMatch returns >0 when itemPath belongs to or matches embyDir (case-insensitive),

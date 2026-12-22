@@ -4,16 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/Agonie0v0/kurakeep/internal/cleaner"
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/emby"
 	"github.com/Agonie0v0/kurakeep/internal/notify"
 	"github.com/Agonie0v0/kurakeep/internal/replacement"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
+	"github.com/Agonie0v0/kurakeep/internal/strm"
 )
 
 const (
@@ -829,7 +834,7 @@ func (e *Engine) VerifyEmbyItems(ctx context.Context, historyIDs []int64, refres
 			}
 		}
 	} else {
-		targets, err = e.db.ListHistoryForEmbyVerify(ctx, 100)
+		targets, err = e.db.ListHistoryUnsyncedForEmbyVerify(ctx, 100)
 		if err != nil {
 			return nil, err
 		}
@@ -854,10 +859,10 @@ func (e *Engine) VerifyEmbyItems(ctx context.Context, historyIDs []int64, refres
 		if ctx.Err() != nil {
 			return res, ctx.Err()
 		}
-		hint := embySearchHint(item)
-		vr, err := cli.VerifyItemVisible(ctx, item.TargetDir, hint)
+		vOpts := embyVerifyOptionsForHistory(cfg, item)
+		vr, err := cli.VerifyItemVisibleWithOptions(ctx, item.TargetDir, vOpts)
 		if err != nil {
-			e.logf("WARN", "emby", 0, "校验 Emby 入库状态失败 (#%d %s): %v", item.ID, hint, err)
+			e.logf("WARN", "emby", 0, "校验 Emby 入库状态失败 (#%d %s): %v", item.ID, vOpts.SearchHint, err)
 			res.OK = false
 			continue
 		}
@@ -887,6 +892,92 @@ func embySearchHint(item db.HistoryItem) string {
 		return strings.TrimSpace(item.JavNumber)
 	}
 	return pathBaseDisplay(item.TargetDir)
+}
+
+func embyVerifyOptionsForHistory(cfg config.AppConfig, item db.HistoryItem) emby.VerifyOptions {
+	opts := emby.VerifyOptions{
+		SearchHint: embySearchHint(item),
+	}
+
+	var alts []string
+	altSeen := make(map[string]struct{}, 3)
+	addAlt := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		key := strings.ToLower(strings.ReplaceAll(p, `\`, "/"))
+		if _, dup := altSeen[key]; dup {
+			return
+		}
+		altSeen[key] = struct{}{}
+		alts = append(alts, p)
+	}
+
+	libDir := normalizeDisplaySlash(categoryLibraryDirForHistory(cfg, item.MediaType))
+	relDir := relPathUnderLib(item.TargetDir, libDir)
+	if cfg.Strm.Enabled {
+		if rel, err := strm.ResolveCategoryRelDir(cfg, item.MediaType, item.TargetDir, relDir); err == nil && rel != "" {
+			addAlt(rel)
+		}
+		if localDir, err := strm.ResolveLocalDir(cfg, item.MediaType, item.TargetDir, relDir); err == nil && localDir != "" {
+			addAlt(localDir)
+		}
+	}
+	if libDir != "" && relDir != "" {
+		catBase := pathBaseDisplay(libDir)
+		if catBase != "" && !strings.EqualFold(catBase, relDir) && !strings.HasPrefix(strings.ToLower(relDir), strings.ToLower(catBase)+"/") {
+			addAlt(catBase + "/" + relDir)
+		}
+	}
+	opts.AltMatchPaths = alts
+
+	var stems []string
+	stemSeen := make(map[string]struct{}, len(item.KeptFiles))
+	for _, kf := range item.KeptFiles {
+		norm := strings.TrimSpace(strings.ReplaceAll(kf, `\`, "/"))
+		if norm == "" {
+			continue
+		}
+		base := path.Base(norm)
+		if !cleaner.IsVideo(base) {
+			continue
+		}
+		if cleaner.ParseSerialVideoWithOptions(base, cfg.Words, cfg.Words.NormalizeSimplified).IsSerial {
+			continue
+		}
+		ext := filepathExtLower(base)
+		stem := strings.TrimSpace(strings.TrimSuffix(base, ext))
+		if utf8.RuneCountInString(stem) < 2 {
+			continue
+		}
+		key := strings.ToLower(stem)
+		if _, dup := stemSeen[key]; dup {
+			continue
+		}
+		stemSeen[key] = struct{}{}
+		stems = append(stems, stem)
+	}
+	if len(stems) > 0 {
+		sort.SliceStable(stems, func(i, j int) bool {
+			ri := utf8.RuneCountInString(stems[i])
+			rj := utf8.RuneCountInString(stems[j])
+			scoreI := ri
+			if ri > 24 {
+				scoreI = 24 - (ri-24)/4
+			}
+			scoreJ := rj
+			if rj > 24 {
+				scoreJ = 24 - (rj-24)/4
+			}
+			return scoreI > scoreJ
+		})
+		if len(stems) > 3 {
+			stems = stems[:3]
+		}
+		opts.ExtraTerms = stems
+	}
+	return opts
 }
 
 func (e *Engine) scheduleEmbyPostIngest(cfg config.AppConfig, items []db.HistoryItem) {
@@ -959,7 +1050,7 @@ func (e *Engine) scheduleEmbyPostIngest(cfg config.AppConfig, items []db.History
 			if vCtx.Err() != nil {
 				return
 			}
-			vr, err := cli.VerifyItemVisible(vCtx, item.TargetDir, embySearchHint(item))
+			vr, err := cli.VerifyItemVisibleWithOptions(vCtx, item.TargetDir, embyVerifyOptionsForHistory(cfg, item))
 			if err != nil {
 				e.logf("WARN", "emby", 0, "自动校验 Emby 入库失败 (#%d): %v", item.ID, err)
 				continue

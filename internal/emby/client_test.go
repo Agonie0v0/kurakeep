@@ -883,3 +883,42 @@ func TestRefreshDeletedPaths(t *testing.T) {
 		t.Fatalf("expected 5 Deleted updates for top-level paths, got %+v", gotBody.Updates)
 	}
 }
+
+func TestVerifyItemVisibleWithOptions_StrmTailAndExtraTerms(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/Items" {
+			term := r.URL.Query().Get("SearchTerm")
+			w.Header().Set("Content-Type", "application/json")
+			// Folder name "玩偶" returns nothing (inner videos stripped folder prefix);
+			// inner video stem "日理万机女房东" hits the STRM item under /strm/OnlyFans/玩偶/.
+			if term == "日理万机女房东" {
+				_, _ = w.Write([]byte(`{"Items":[{"Id":"emby-of-1","Name":"日理万机女房东","Type":"Movie","Path":"/strm/OnlyFans/玩偶/睡衣特辑/日理万机女房东.strm"}],"TotalRecordCount":1}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"Items":[],"TotalRecordCount":0}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	// No PathMappings configured at all: cloud path is /115open/kurakeep/media/OnlyFans/玩偶,
+	// while Emby sees /strm/OnlyFans/玩偶/睡衣特辑/日理万机女房东.strm.
+	c := NewClient(Options{
+		Enabled: true,
+		BaseURL: srv.URL,
+		APIKey:  "k",
+	})
+
+	vr, err := c.VerifyItemVisibleWithOptions(context.Background(), "/115open/kurakeep/media/OnlyFans/玩偶", VerifyOptions{
+		SearchHint:    "玩偶",
+		ExtraTerms:    []string{"日理万机女房东"},
+		AltMatchPaths: []string{"OnlyFans/玩偶"},
+	})
+	if err != nil {
+		t.Fatalf("VerifyItemVisibleWithOptions error: %v", err)
+	}
+	if !vr.Found || vr.ItemID != "emby-of-1" {
+		t.Fatalf("expected Found=true ItemID=emby-of-1 via STRM tail + extra term, got %+v", vr)
+	}
+}

@@ -1566,6 +1566,30 @@ func (d *DB) ListHistoryForEmbyVerify(ctx context.Context, limit int) ([]History
 	)
 }
 
+// ListHistoryUnsyncedForEmbyVerify returns all live-ingested items whose Emby status is not "synced"
+// (both pending and missing), prioritizing pending items first.
+func (d *DB) ListHistoryUnsyncedForEmbyVerify(ctx context.Context, limit int) ([]HistoryItem, error) {
+	if limit <= 0 {
+		limit = defaultEmbyVerifyLimit
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	return scanHistoryRows(
+		ctx,
+		sqlDB,
+		`SELECT`+historySelectCols+`
+		FROM history
+		WHERE dry_run = 0 AND action = 'ingested' AND LOWER(TRIM(emby_status)) <> 'synced'
+		ORDER BY CASE WHEN LOWER(TRIM(emby_status)) IN ('', 'pending') THEN 0 ELSE 1 END, ts DESC, id DESC LIMIT ?`,
+		limit,
+	)
+}
+
 // ListAllHistoryForExport returns all matching history items without pagination.
 func (d *DB) ListAllHistoryForExport(ctx context.Context, f HistoryFilter) ([]HistoryItem, error) {
 	whereSQL, args := buildHistoryWhere(f)

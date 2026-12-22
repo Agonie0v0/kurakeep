@@ -9,6 +9,7 @@ import { useToast } from '../../components/Toast';
 import {
   Badge,
   Button,
+  Callout,
   Cluster,
   EmptyState,
   KpiStrip,
@@ -149,6 +150,27 @@ export function EmbyTab({ onNavigate, onCountChange }: EmbyTabProps) {
           ]}
         />
       </Panel>
+
+      {statusData.missing > 0 ? (
+        <Callout
+          tone="info"
+          title="如何排查「未匹配」记录？"
+          actions={
+            onNavigate ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => onNavigate('settings', 'emby')}
+              >
+                <SettingsIcon size={13} aria-hidden="true" />
+                检查 Emby 目录映射
+              </Button>
+            ) : undefined
+          }
+        >
+          若影片已在 Emby 媒体库中显示但仍标记「未匹配」，请先点击右上角「刷新并检查」重新核验；若仍未命中，请检查 Emby 媒体库是否已扫描到对应 STRM/挂载目录，或在「系统设置 → 通知与 Emby」中配置正确的目录对应关系。
+        </Callout>
+      ) : null}
 
       <Panel title="待同步与未匹配" flush>
         {statusData.items.length === 0 ? (
