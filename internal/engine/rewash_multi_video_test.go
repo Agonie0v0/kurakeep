@@ -1,10 +1,16 @@
 package engine
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -732,5 +738,193 @@ func TestStartRewashAsync_ProgressAndCompletion(t *testing.T) {
 	wantSubCloud := []string{"2.8私信 萝卜插入双洞.mp4"}
 	if !slices.Equal(gotSubCloud, wantSubCloud) {
 		t.Fatalf("sub cloud files = %v, want %v", gotSubCloud, wantSubCloud)
+	}
+}
+
+type hookRenameStorage struct {
+	*mockStorage
+	onRename func(id, newName string) error
+}
+
+func (h *hookRenameStorage) Rename(ctx context.Context, id, newName string, pacer *storage.Pacer) error {
+	if h.onRename != nil {
+		if err := h.onRename(id, newName); err != nil {
+			return err
+		}
+	}
+	return h.mockStorage.Rename(ctx, id, newName, pacer)
+}
+
+func TestRewashImmediatePerFileStrmSync_SyncOnLifecycleOffAndEmbyRefresh(t *testing.T) {
+	const mb = int64(1024 * 1024)
+	ctx := t.Context()
+
+	var embyMu sync.Mutex
+	var embyUpdatedPaths []string
+	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/Library/Media/Updated" && r.Method == http.MethodPost {
+			var body struct {
+				Updates []struct {
+					Path       string `json:"Path"`
+					UpdateType string `json:"UpdateType"`
+				} `json:"Updates"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			embyMu.Lock()
+			for _, u := range body.Updates {
+				embyUpdatedPaths = append(embyUpdatedPaths, u.Path)
+			}
+			embyMu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer embySrv.Close()
+
+	database := newTestDB(t)
+	baseMS := newMockStorage(config.BackendCD2)
+	baseMS.strictMissingDirs = true
+	baseMS.ensurePath("/inbox/OnlyFans")
+	libRoot := baseMS.ensurePath("/lib/OnlyFans")
+	dirID := baseMS.addDir(libRoot, "Nana taipei", 100)
+
+	// Note: ListDir sorts lexicographically, and '我' (U+6211) < '足' (U+8DB3),
+	// so v1 ("我想你啦_...") is renamed first and v2 ("足_...") is renamed second.
+	v1Name := "我想你啦_3840x2160_chf-12.mp4"
+	v2Name := "足_3840x2160_ghq-5.mp4"
+	v1ID := baseMS.addFileWithPickCode(dirID, v1Name, 200*mb, 101, "pc_imm_1")
+	baseMS.addFileWithPickCode(dirID, v2Name, 210*mb, 102, "pc_imm_2")
+
+	strmRoot := t.TempDir()
+	localDir := filepath.Join(strmRoot, "OnlyFans", "Nana taipei")
+	if err := os.MkdirAll(localDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeLocal := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(localDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeLocal("我想你啦_3840x2160_chf-12.strm", "/mnt/old/我想你啦_3840x2160_chf-12.mp4\n")
+	writeLocal("我想你啦_3840x2160_chf-12-poster.jpg", "poster1")
+	writeLocal("我想你啦_3840x2160_chf-12.nfo", "<movie><title>Nana taipei 我想你啦 3840x2160 chf-12</title></movie>")
+	writeLocal("足_3840x2160_ghq-5.strm", "/mnt/old/足_3840x2160_ghq-5.mp4\n")
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.BackendCD2
+	cfg.Cd2Address = "127.0.0.1:19798"
+	cfg.Cd2Token = "tok"
+	cfg.Categories = []config.CategoryConfig{{
+		ID:         "onlyfans",
+		Name:       "OnlyFans",
+		Enabled:    true,
+		Pipeline:   config.PipelineClean,
+		InboxDir:   "/inbox/OnlyFans",
+		LibraryDir: "/lib/OnlyFans",
+	}}
+	cfg.Strm = config.DefaultStrmConfig()
+	cfg.Strm.Enabled = true
+	cfg.Strm.OutputRoot = strmRoot
+	cfg.Strm.LayoutMode = config.StrmLayoutPreserveCategory
+	cfg.Strm.ContentMode = config.StrmContentPathReplace
+	cfg.Strm.PathReplaceFrom = "/lib"
+	cfg.Strm.PathReplaceTo = "/mnt/cloud"
+	// Deliberately disable SyncOnLifecycle to prove explicit rewash still rewrites .strm content cleanly.
+	cfg.Strm.SyncOnLifecycle = false
+	cfg.Emby.Enabled = true
+	cfg.Emby.BaseURL = embySrv.URL
+	cfg.Emby.APIKey = "test-emby-key"
+	cfg.Emby.RefreshDelaySec = 0
+	cfg.Emby.PathMappings = []config.PathMapping{{
+		CloudPrefix: "/lib/OnlyFans",
+		EmbyPrefix:  "/emby/OnlyFans",
+	}}
+	if err := database.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	histItem := &db.HistoryItem{
+		Ts:            time.Unix(1735000000, 0).Unix(),
+		Action:        "ingested",
+		MediaType:     "onlyfans",
+		OriginalName:  "Nana taipei",
+		JavTitle:      "Nana taipei",
+		TargetDir:     "/lib/OnlyFans/Nana taipei",
+		TargetDirID:   dirID,
+		PrimaryFileID: v1ID,
+		StorageScope:  storageInstanceID(cfg, baseMS),
+		KeptFiles:     []string{v1Name, v2Name},
+	}
+	if err := database.InsertHistory(ctx, histItem); err != nil {
+		t.Fatal(err)
+	}
+
+	renameCount := 0
+	firstSyncedBeforeSecond := false
+	diagMsg := ""
+	wrapped := &hookRenameStorage{
+		mockStorage: baseMS,
+		onRename: func(id, newName string) error {
+			renameCount++
+			if renameCount == 2 {
+				// Before the 2nd video even renames, the 1st video's local .strm, poster & NFO MUST already be updated!
+				_, oldErr := os.Stat(filepath.Join(localDir, "我想你啦_3840x2160_chf-12.strm"))
+				newBytes, newErr := os.ReadFile(filepath.Join(localDir, "我想你啦.strm"))
+				_, posterErr := os.Stat(filepath.Join(localDir, "我想你啦-poster.jpg"))
+				nfoBytes, nfoErr := os.ReadFile(filepath.Join(localDir, "我想你啦.nfo"))
+				if os.IsNotExist(oldErr) && newErr == nil && posterErr == nil && nfoErr == nil &&
+					strings.Contains(string(newBytes), "/mnt/cloud/OnlyFans/Nana taipei/我想你啦.mp4") &&
+					strings.Contains(string(nfoBytes), "<title>Nana taipei 我想你啦</title>") {
+					firstSyncedBeforeSecond = true
+				} else {
+					diagMsg = fmt.Sprintf("oldErr=%v newErr=%v newStrm=%q posterErr=%v nfoErr=%v nfo=%q",
+						oldErr, newErr, string(newBytes), posterErr, nfoErr, string(nfoBytes))
+				}
+				return context.Canceled
+			}
+			return nil
+		},
+	}
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return wrapped, nil }),
+		WithOpDelayOverride(0, 0),
+	)
+
+	_, _ = eng.RewashExecute(ctx, "/lib/OnlyFans", []RewashExecuteItem{{
+		HistoryID: histItem.ID,
+		DirID:     dirID,
+		OldDir:    "/lib/OnlyFans/Nana taipei",
+		NewDir:    "/lib/OnlyFans/Nana taipei",
+	}})
+
+	if !firstSyncedBeforeSecond {
+		t.Fatalf("expected 1st video local .strm (with rewritten path), poster, and NFO title to sync IMMEDIATELY before 2nd video renamed; diag=%s", diagMsg)
+	}
+
+	if _, err := os.Stat(filepath.Join(localDir, "足_3840x2160_ghq-5.strm")); err != nil {
+		t.Fatalf("expected untouched 2nd video .strm to remain intact: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	notified := false
+	for time.Now().Before(deadline) {
+		embyMu.Lock()
+		if slices.Contains(embyUpdatedPaths, "/emby/OnlyFans/Nana taipei") {
+			notified = true
+		}
+		embyMu.Unlock()
+		if notified {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !notified {
+		embyMu.Lock()
+		got := append([]string(nil), embyUpdatedPaths...)
+		embyMu.Unlock()
+		t.Fatalf("expected Emby /Library/Media/Updated for /emby/OnlyFans/Nana taipei, got %v", got)
 	}
 }

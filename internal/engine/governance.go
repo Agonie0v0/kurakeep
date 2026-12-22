@@ -1051,6 +1051,26 @@ func (e *Engine) rewashExecuteInternal(ctx context.Context, dirRef string, items
 		}
 		defer closeIfCloser(client)
 
+		var embyRefreshPaths []string
+		embyRefreshSeen := make(map[string]struct{})
+		addEmbyRefreshPath := func(p string) {
+			norm := normalizeDisplaySlash(p)
+			if norm == "" || norm == "/" {
+				return
+			}
+			key := strings.ToLower(norm)
+			if _, exists := embyRefreshSeen[key]; exists {
+				return
+			}
+			embyRefreshSeen[key] = struct{}{}
+			embyRefreshPaths = append(embyRefreshPaths, norm)
+		}
+		defer func() {
+			if len(embyRefreshPaths) > 0 {
+				e.scheduleEmbyPathRefresh(cfg, embyRefreshPaths)
+			}
+		}()
+
 		pacer := e.newPacerWithBackoff(ctx, cfg, false, nil)
 		isPathBased := isPathBasedBackend(client.BackendName())
 		scope := storageInstanceID(cfg, client)
@@ -1096,6 +1116,11 @@ func (e *Engine) rewashExecuteInternal(ctx context.Context, dirRef string, items
 
 			updateProgress(oldDir, fmt.Sprintf("正在扫描目录 (%d/%d): %s", dirIdx+1, totalDirs, newBase))
 
+			libDir := normalizeDisplaySlash(categoryLibraryDirForHistory(cfg, hist.MediaType))
+			oldRel := relPathUnderLib(oldDir, libDir)
+			newRel := relPathUnderLib(newDir, libDir)
+			localDirMoved := false
+
 			newDirID := dirID
 			newPrimaryFileID := hist.PrimaryFileID
 			if dirChanged {
@@ -1119,6 +1144,11 @@ func (e *Engine) rewashExecuteInternal(ctx context.Context, dirRef string, items
 					if strings.HasPrefix(hist.PrimaryFileID, dirID+"/") {
 						newPrimaryFileID = newDirID + strings.TrimPrefix(hist.PrimaryFileID, dirID)
 					}
+				}
+				localDirMoved = e.syncRewashLocalDirMove(cfg, hist.MediaType, oldDir, oldRel, newDir, newRel, true)
+				addEmbyRefreshPath(newDir)
+				if parentOld := pathDirDisplay(oldDir); parentOld != "" && parentOld != "/" {
+					addEmbyRefreshPath(parentOld)
 				}
 				updateProgress(newBase, fmt.Sprintf("正在重洗 (%d/%d 文件): %s", doneFiles, totalFiles, newBase))
 			} else {
@@ -1157,23 +1187,29 @@ func (e *Engine) rewashExecuteInternal(ctx context.Context, dirRef string, items
 				return out
 			}
 
+			detachedOpCtx := func() (context.Context, context.CancelFunc) {
+				base := ctx
+				if base == nil {
+					base = context.Background()
+				}
+				return context.WithTimeout(context.WithoutCancel(base), 15*time.Second)
+			}
+
 			persistItemState := func(syncLocal bool) error {
 				pCtx := ctx
 				var pCancel context.CancelFunc
 				if pCtx == nil || pCtx.Err() != nil {
-					base := ctx
-					if base == nil {
-						base = context.Background()
-					}
-					pCtx, pCancel = context.WithTimeout(context.WithoutCancel(base), 15*time.Second)
+					pCtx, pCancel = detachedOpCtx()
 					defer pCancel()
 				}
 				finalKept := applyKeptRenames()
 				if syncLocal {
-					libDir := normalizeDisplaySlash(categoryLibraryDirForHistory(cfg, hist.MediaType))
-					oldRel := relPathUnderLib(oldDir, libDir)
-					newRel := relPathUnderLib(newDir, libDir)
-					e.syncRewashStrmTree(pCtx, cfg, client, hist.MediaType, oldDir, oldRel, newDir, newRel, dirChanged, subSyncs)
+					if dirChanged && !localDirMoved {
+						localDirMoved = e.syncRewashLocalDirMove(cfg, hist.MediaType, oldDir, oldRel, newDir, newRel, true)
+					}
+					for _, sub := range subSyncs {
+						e.syncRewashSubDir(pCtx, cfg, client, hist.MediaType, oldDir, oldRel, newDir, newRel, dirChanged, localDirMoved, sub)
+					}
 				}
 				fp := cleaner.ComputeCNFingerprint(hist.OriginalName, newBase)
 				if updErr := e.db.UpdateHistoryRewash(pCtx, hist.ID, newBase, newDir, finalKept, newDirID, newPrimaryFileID, fp); updErr != nil {
@@ -1381,6 +1417,7 @@ func (e *Engine) rewashExecuteInternal(ctx context.Context, dirRef string, items
 				}
 
 				if dirChanged || innerRenamedCount > 0 {
+					addEmbyRefreshPath(newDir)
 					subSyncs = append(subSyncs, rewashSubDirSync{
 						relSubDir:     "",
 						dirTitle:      newBase,
@@ -1444,7 +1481,7 @@ func (e *Engine) rewashExecuteInternal(ctx context.Context, dirRef string, items
 					doneByID := make(map[string]doneVideo, len(planned))
 					var doneList []doneVideo
 
-					recordVideoDone := func(p rewashPlannedVideoRename) {
+					recordVideoDone := func(p rewashPlannedVideoRename) doneVideo {
 						postID := p.entry.ID
 						if isPathBased && strings.HasPrefix(node.dirID, "/") {
 							postID = joinCD2ChildPath(node.dirID, p.targetName)
@@ -1465,6 +1502,45 @@ func (e *Engine) rewashExecuteInternal(ctx context.Context, dirRef string, items
 						if newPrimaryFileID != "" && newPrimaryFileID == p.entry.ID {
 							newPrimaryFileID = postID
 						}
+						return dv
+					}
+
+					// Immediately reflect renamed cloud videos to local .strm / -poster.jpg / .nfo / <title>
+					// so progress is visible on disk right away and survives mid-folder cancellation or crashes.
+					syncBatchLocal := func(batch []doneVideo) {
+						if len(batch) == 0 {
+							return
+						}
+						stemPairs := make([]rewashStemPair, 0, len(batch))
+						oldVideoNames := make([]string, 0, len(batch))
+						newVideos := make([]strm.SyncVideoInput, 0, len(batch))
+						for _, dv := range batch {
+							oldVideoNames = append(oldVideoNames, dv.planned.entry.Name)
+							if dv.planned.oldStem != "" && dv.planned.newStem != "" && dv.planned.oldStem != dv.planned.newStem {
+								stemPairs = append(stemPairs, rewashStemPair{
+									oldStem: dv.planned.oldStem,
+									newStem: dv.planned.newStem,
+								})
+							}
+							newVideos = append(newVideos, strm.SyncVideoInput{
+								CloudFilePath: joinBackendChildPath(subNewCloudDir, dv.planned.targetName),
+								FileID:        dv.postFileID,
+								PickCode:      dv.planned.entry.PickCode,
+								FileName:      dv.planned.targetName,
+								Size:          dv.planned.entry.Size,
+								Mtime:         dv.planned.entry.Mtime,
+							})
+						}
+						sCtx, sCancel := detachedOpCtx()
+						defer sCancel()
+						e.syncRewashSubDir(sCtx, cfg, client, hist.MediaType, oldDir, oldRel, newDir, newRel, dirChanged, localDirMoved, rewashSubDirSync{
+							relSubDir:     node.relSubDir,
+							dirTitle:      node.dirTitle,
+							stemPairs:     stemPairs,
+							oldVideoNames: oldVideoNames,
+							newVideos:     newVideos,
+						})
+						addEmbyRefreshPath(subNewCloudDir)
 					}
 
 					fileLabel := func(name string) string {
@@ -1515,7 +1591,8 @@ func (e *Engine) rewashExecuteInternal(ctx context.Context, dirRef string, items
 										updateProgress(curLabel, fmt.Sprintf("正在重洗 (%d/%d 文件): %s", doneFiles, totalFiles, curLabel))
 										continue
 									}
-									recordVideoDone(p)
+									dv := recordVideoDone(p)
+									syncBatchLocal([]doneVideo{dv})
 									doneFiles++
 									curLabel := fileLabel(p.targetName)
 									updateProgress(curLabel, fmt.Sprintf("正在重洗 (%d/%d 文件): %s", doneFiles, totalFiles, curLabel))
@@ -1525,9 +1602,11 @@ func (e *Engine) rewashExecuteInternal(ctx context.Context, dirRef string, items
 								}
 								continue
 							}
+							chunkDone := make([]doneVideo, 0, len(chunk))
 							for _, p := range chunk {
-								recordVideoDone(p)
+								chunkDone = append(chunkDone, recordVideoDone(p))
 							}
+							syncBatchLocal(chunkDone)
 							doneFiles += len(chunk)
 							curLabel := fileLabel(chunk[len(chunk)-1].targetName)
 							updateProgress(curLabel, fmt.Sprintf("正在重洗 (%d/%d 文件): %s", doneFiles, totalFiles, curLabel))
@@ -1552,7 +1631,8 @@ func (e *Engine) rewashExecuteInternal(ctx context.Context, dirRef string, items
 								updateProgress(curLabel, fmt.Sprintf("正在重洗 (%d/%d 文件): %s", doneFiles, totalFiles, curLabel))
 								continue
 							}
-							recordVideoDone(p)
+							dv := recordVideoDone(p)
+							syncBatchLocal([]doneVideo{dv})
 							doneFiles++
 							curLabel := fileLabel(p.targetName)
 							updateProgress(curLabel, fmt.Sprintf("正在重洗 (%d/%d 文件): %s", doneFiles, totalFiles, curLabel))
@@ -1674,43 +1754,39 @@ func (e *Engine) rewashExecuteInternal(ctx context.Context, dirRef string, items
 						}
 					}
 
-					if dirChanged || len(doneList) > 0 {
-						stemPairs := make([]rewashStemPair, 0, len(doneList))
-						oldVideoNames := make([]string, 0, len(doneList))
-						for _, dv := range doneList {
-							oldVideoNames = append(oldVideoNames, dv.planned.entry.Name)
-							if dv.planned.oldStem != "" && dv.planned.newStem != "" && dv.planned.oldStem != dv.planned.newStem {
-								stemPairs = append(stemPairs, rewashStemPair{
-									oldStem: dv.planned.oldStem,
-									newStem: dv.planned.newStem,
-								})
-							}
-						}
-						newVideos := make([]strm.SyncVideoInput, 0, len(dirVideoEntries))
+					// Sync any cloud-renamed subtitles and, when top-level dir changed, rewrite .strm URLs
+					// for unchanged sibling videos in this directory so they point to newDir.
+					var unchangedNewVideos []strm.SyncVideoInput
+					if dirChanged {
 						for _, ve := range dirVideoEntries {
-							postName := ve.Name
-							postID := ve.ID
-							if dv, ok := doneByID[ve.ID]; ok {
-								postName = dv.planned.targetName
-								postID = dv.postFileID
+							if _, alreadySynced := doneByID[ve.ID]; alreadySynced {
+								continue
 							}
-							newVideos = append(newVideos, strm.SyncVideoInput{
-								CloudFilePath: joinBackendChildPath(subNewCloudDir, postName),
-								FileID:        postID,
+							unchangedNewVideos = append(unchangedNewVideos, strm.SyncVideoInput{
+								CloudFilePath: joinBackendChildPath(subNewCloudDir, ve.Name),
+								FileID:        ve.ID,
 								PickCode:      ve.PickCode,
-								FileName:      postName,
+								FileName:      ve.Name,
 								Size:          ve.Size,
 								Mtime:         ve.Mtime,
 							})
 						}
-						subSyncs = append(subSyncs, rewashSubDirSync{
-							relSubDir:     node.relSubDir,
-							dirTitle:      node.dirTitle,
-							stemPairs:     stemPairs,
-							oldVideoNames: oldVideoNames,
-							newVideos:     newVideos,
-							subRenames:    subRenames,
+					}
+					if len(subRenames) > 0 || len(unchangedNewVideos) > 0 {
+						sCtx, sCancel := detachedOpCtx()
+						e.syncRewashSubDir(sCtx, cfg, client, hist.MediaType, oldDir, oldRel, newDir, newRel, dirChanged, localDirMoved, rewashSubDirSync{
+							relSubDir:  node.relSubDir,
+							dirTitle:   node.dirTitle,
+							newVideos:  unchangedNewVideos,
+							subRenames: subRenames,
 						})
+						sCancel()
+						addEmbyRefreshPath(subNewCloudDir)
+					}
+
+					if len(doneList) > 0 {
+						// Persist DB progress per subdirectory so history & media_files stay aligned even on crash.
+						_ = persistItemState(false)
 					}
 
 					if stopErr != nil {
@@ -1727,7 +1803,7 @@ func (e *Engine) rewashExecuteInternal(ctx context.Context, dirRef string, items
 						e.recordRiskBackoffOutcome(ctx, cfg, true)
 					}
 					if dirChanged || innerRenamedCount > 0 {
-						_ = persistItemState(true)
+						_ = persistItemState(false)
 					}
 					return stopErr
 				}
@@ -1740,7 +1816,7 @@ func (e *Engine) rewashExecuteInternal(ctx context.Context, dirRef string, items
 				continue
 			}
 
-			if updErr := persistItemState(true); updErr != nil {
+			if updErr := persistItemState(!isMultiCollection); updErr != nil {
 				res.Errors = append(res.Errors, fmt.Sprintf("#%d 更新数据库失败: %v", hist.ID, updErr))
 				res.OK = false
 				dirDoneCount++
