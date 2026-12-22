@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"os"
@@ -28,16 +30,17 @@ type DuplicateGroupWithRecords struct {
 	Records []db.HistoryItem `json:"records"`
 }
 
-// RewashPreviewItem describes one proposed CN directory rename.
+// RewashPreviewItem describes one proposed CN directory / inner-video rewash.
 type RewashPreviewItem struct {
-	HistoryID int64  `json:"history_id"`
-	DirID     string `json:"dir_id"`
-	OldDir    string `json:"old_dir"`
-	NewDir    string `json:"new_dir"`
-	OldVideo  string `json:"old_video"`
-	NewVideo  string `json:"new_video"`
-	Conflict  bool   `json:"conflict"`
-	Reason    string `json:"reason"`
+	HistoryID         int64  `json:"history_id"`
+	DirID             string `json:"dir_id"`
+	OldDir            string `json:"old_dir"`
+	NewDir            string `json:"new_dir"`
+	OldVideo          string `json:"old_video"`
+	NewVideo          string `json:"new_video"`
+	InnerVideoChanges int    `json:"inner_video_changes,omitempty"`
+	Conflict          bool   `json:"conflict"`
+	Reason            string `json:"reason"`
 }
 
 // RewashPreviewResult matches POST /api/library/rewash/preview.
@@ -307,6 +310,259 @@ func (e *Engine) ResolveDuplicateGroup(ctx context.Context, groupID int64, actio
 	return deleted, errs, err
 }
 
+const (
+	rewashMaxTreeDepth     = 8
+	rewashBatchRenameChunk = 50
+)
+
+type rewashStemPair struct {
+	oldStem string
+	newStem string
+}
+
+type rewashSubDirSync struct {
+	relSubDir     string
+	dirTitle      string
+	stemPairs     []rewashStemPair
+	oldVideoNames []string
+	newVideos     []strm.SyncVideoInput
+	subRenames    []strm.SubtitleRenamePair
+}
+
+type rewashDirNode struct {
+	relSubDir string
+	dirID     string
+	dirTitle  string
+	entries   []storage.Entry
+}
+
+type rewashPlannedVideoRename struct {
+	entry      storage.Entry
+	oldStem    string
+	newStem    string
+	targetName string
+}
+
+func splitRewashKeptRel(raw string) (relSubDir, fileName string) {
+	norm := strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/"), "/")
+	if norm == "" {
+		return "", ""
+	}
+	dir := path.Dir(norm)
+	if dir == "." || dir == "/" {
+		dir = ""
+	}
+	return dir, path.Base(norm)
+}
+
+func formatRewashKeptRel(relSubDir, fileName string) string {
+	if strings.TrimSpace(relSubDir) == "" {
+		return fileName
+	}
+	return strings.Trim(strings.ReplaceAll(relSubDir, `\`, "/"), "/") + "/" + fileName
+}
+
+func deduplicateRewashFileName(name string, occupied map[string]struct{}) string {
+	if _, exists := occupied[strings.ToLower(name)]; !exists {
+		return name
+	}
+	ext := filepathExtLower(name)
+	stem := strings.TrimSuffix(name, ext)
+	for i := 2; ; i++ {
+		cand := fmt.Sprintf("%s (%d)%s", stem, i, ext)
+		if _, exists := occupied[strings.ToLower(cand)]; !exists {
+			return cand
+		}
+	}
+}
+
+// planRewashDirVideoRenames computes deterministic, collision-safe pure-keyword target filenames
+// for all non-serial videos inside one directory of a multi-video collection.
+func planRewashDirVideoRenames(
+	entries []storage.Entry,
+	dirTitle string,
+	maxLen int,
+	cfg config.AppConfig,
+	aliases []cleaner.TitleAlias,
+) []rewashPlannedVideoRename {
+	occupied := make(map[string]struct{}, len(entries))
+	type candidate struct {
+		entry     storage.Entry
+		ext       string
+		oldStem   string
+		cleanStem string
+	}
+	var cands []candidate
+
+	for _, ent := range entries {
+		if ent.IsDir {
+			continue
+		}
+		if !cleaner.IsVideo(ent.Name) {
+			occupied[strings.ToLower(ent.Name)] = struct{}{}
+			continue
+		}
+		if cleaner.ParseSerialVideoWithOptions(ent.Name, cfg.Words, cfg.Words.NormalizeSimplified).IsSerial {
+			occupied[strings.ToLower(ent.Name)] = struct{}{}
+			continue
+		}
+		ext := filepathExtLower(ent.Name)
+		oldStem := strings.TrimSuffix(ent.Name, ext)
+		rawStem := cleanCNVideoNameWithAliases(ent.Name, maxLen, cfg.Words, aliases, false, nil)
+		rawStem = stripRedundantFolderPrefix(rawStem, dirTitle)
+		cleanStem := sanitizeCNTitle(rawStem, maxLen)
+		if cleanStem == "" || cleanStem+ext == ent.Name {
+			occupied[strings.ToLower(ent.Name)] = struct{}{}
+			continue
+		}
+		cands = append(cands, candidate{
+			entry:     ent,
+			ext:       ext,
+			oldStem:   oldStem,
+			cleanStem: cleanStem,
+		})
+	}
+
+	if len(cands) == 0 {
+		return nil
+	}
+
+	out := make([]rewashPlannedVideoRename, 0, len(cands))
+	for _, c := range cands {
+		targetName := deduplicateRewashFileName(c.cleanStem+c.ext, occupied)
+		occupied[strings.ToLower(targetName)] = struct{}{}
+		if targetName == c.entry.Name {
+			continue
+		}
+		out = append(out, rewashPlannedVideoRename{
+			entry:      c.entry,
+			oldStem:    c.oldStem,
+			newStem:    strings.TrimSuffix(targetName, c.ext),
+			targetName: targetName,
+		})
+	}
+	return out
+}
+
+func hasInDirRenameCollision(renames []rewashPlannedVideoRename) bool {
+	if len(renames) < 2 {
+		return false
+	}
+	srcSet := make(map[string]struct{}, len(renames))
+	for _, r := range renames {
+		srcSet[strings.ToLower(r.entry.Name)] = struct{}{}
+	}
+	for _, r := range renames {
+		if strings.EqualFold(r.entry.Name, r.targetName) {
+			continue
+		}
+		if _, hitsSrc := srcSet[strings.ToLower(r.targetName)]; hitsSrc {
+			return true
+		}
+	}
+	return false
+}
+
+func isDirLevelSidecarFile(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "poster.jpg", "fanart.jpg", "thumb.jpg", "landscape.jpg", "banner.jpg", "movie.nfo", "folder.jpg":
+		return true
+	default:
+		return false
+	}
+}
+
+func replaceMatchingSidecarStem(fileName, oldStem, newStem string) (string, bool) {
+	if oldStem == "" || newStem == "" || len(fileName) <= len(oldStem) {
+		return "", false
+	}
+	if !strings.EqualFold(fileName[:len(oldStem)], oldStem) {
+		return "", false
+	}
+	rest := fileName[len(oldStem):]
+	if strings.HasPrefix(rest, ".") {
+		return newStem + rest, true
+	}
+	lowerRest := strings.ToLower(rest)
+	for _, suf := range []string{"-poster.", "-fanart.", "-thumb.", "-landscape.", "-banner.", "-clearlogo."} {
+		if strings.HasPrefix(lowerRest, suf) {
+			return newStem + rest, true
+		}
+	}
+	return "", false
+}
+
+func collectRewashDirTree(
+	ctx context.Context,
+	client storage.Client,
+	rootDirID string,
+	rootTitle string,
+	maxDepth int,
+) ([]rewashDirNode, int, bool, error) {
+	var nodes []rewashDirNode
+	totalVideos := 0
+	hasVideoSubdirs := false
+
+	var walk func(relSubDir, dirID, dirTitle string, depth int) error
+	walk = func(relSubDir, dirID, dirTitle string, depth int) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		entries, err := client.ListDir(ctx, dirID)
+		if err != nil {
+			if isStopRunError(err) {
+				return err
+			}
+			return nil
+		}
+		var files []storage.Entry
+		var subdirs []storage.Entry
+		dirVideos := 0
+		for _, ent := range entries {
+			if ent.IsDir {
+				name := strings.TrimSpace(ent.Name)
+				if name == "" || strings.HasPrefix(name, ".") || strings.EqualFold(name, "@eaDir") {
+					continue
+				}
+				subdirs = append(subdirs, ent)
+				continue
+			}
+			files = append(files, ent)
+			if cleaner.IsVideo(ent.Name) {
+				dirVideos++
+			}
+		}
+		totalVideos += dirVideos
+		if relSubDir != "" && dirVideos > 0 {
+			hasVideoSubdirs = true
+		}
+		nodes = append(nodes, rewashDirNode{
+			relSubDir: relSubDir,
+			dirID:     dirID,
+			dirTitle:  dirTitle,
+			entries:   files,
+		})
+
+		if depth >= maxDepth || len(subdirs) == 0 {
+			return nil
+		}
+		sort.SliceStable(subdirs, func(i, j int) bool {
+			return naturalNameLess(subdirs[i].Name, subdirs[j].Name)
+		})
+		for _, sub := range subdirs {
+			if err := walk(joinRelSubDir(relSubDir, sub.Name), sub.ID, sub.Name, depth+1); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	if err := walk("", rootDirID, rootTitle, 0); err != nil {
+		return nodes, totalVideos, hasVideoSubdirs, err
+	}
+	return nodes, totalVideos, hasVideoSubdirs, nil
+}
+
 // RewashPreview computes a dry-run rename plan for existing ingested clean-pipeline items using current word rules and aliases.
 func (e *Engine) RewashPreview(ctx context.Context, dirRef string) (*RewashPreviewResult, error) {
 	if e.db == nil {
@@ -364,40 +620,116 @@ func (e *Engine) RewashPreview(ctx context.Context, dirRef string) (*RewashPrevi
 		}
 		parentDir := pathDirDisplay(oldDir)
 		newDir := joinDisplayPath(parentDir, newTitle)
-		if normalizeDisplaySlash(newDir) == normalizeDisplaySlash(oldDir) {
+		dirChanged := normalizeDisplaySlash(newDir) != normalizeDisplaySlash(oldDir)
+
+		// Inspect KeptFiles (zero extra cloud API calls) to detect inner-video cleanups
+		// for both single-video works and multi-video / nested collections.
+		type keptDirGroup struct {
+			relSubDir string
+			entries   []storage.Entry
+		}
+		dirOrder := make([]string, 0, 4)
+		dirGroups := make(map[string]*keptDirGroup)
+		videoCount := 0
+		hasNestedVideo := false
+		var singleVideoRel, singleVideoName string
+
+		for _, kf := range r.KeptFiles {
+			relSub, fileName := splitRewashKeptRel(kf)
+			if fileName == "" {
+				continue
+			}
+			grp := dirGroups[relSub]
+			if grp == nil {
+				grp = &keptDirGroup{relSubDir: relSub}
+				dirGroups[relSub] = grp
+				dirOrder = append(dirOrder, relSub)
+			}
+			grp.entries = append(grp.entries, storage.Entry{Name: fileName})
+			if cleaner.IsVideo(fileName) {
+				videoCount++
+				if relSub != "" {
+					hasNestedVideo = true
+				}
+				if videoCount == 1 {
+					singleVideoRel = relSub
+					singleVideoName = fileName
+				}
+			}
+		}
+
+		innerChanges := 0
+		sampleOldVideo := ""
+		sampleNewVideo := ""
+
+		if videoCount >= 2 || hasNestedVideo {
+			for _, relSub := range dirOrder {
+				grp := dirGroups[relSub]
+				dirTitle := newTitle
+				if relSub != "" {
+					dirTitle = pathBaseDisplay(relSub)
+				}
+				planned := planRewashDirVideoRenames(grp.entries, dirTitle, maxLen, cfg, aliases)
+				innerChanges += len(planned)
+				if sampleOldVideo == "" && len(planned) > 0 {
+					sampleOldVideo = formatRewashKeptRel(relSub, planned[0].entry.Name)
+					sampleNewVideo = formatRewashKeptRel(relSub, planned[0].targetName)
+				}
+			}
+		} else if videoCount == 1 && !dirChanged {
+			ext := filepathExtLower(singleVideoName)
+			cleanStem := sanitizeCNTitle(cleanCNVideoNameWithAliases(singleVideoName, maxLen, cfg.Words, aliases, false, nil), maxLen)
+			if cleanStem == "" {
+				cleanStem = newTitle
+			}
+			if targetName := cleanStem + ext; cleanStem != "" && targetName != singleVideoName {
+				innerChanges = 1
+				sampleOldVideo = formatRewashKeptRel(singleVideoRel, singleVideoName)
+				sampleNewVideo = formatRewashKeptRel(singleVideoRel, targetName)
+			}
+		}
+
+		if !dirChanged && innerChanges == 0 {
 			continue
 		}
 
 		oldVideo := firstVideoFileName(r.KeptFiles, oldTitle+".mp4")
 		newVideo := newTitle + filepathExtLower(oldVideo)
+		if sampleOldVideo != "" {
+			oldVideo = sampleOldVideo
+			newVideo = sampleNewVideo
+		}
 
 		item := RewashPreviewItem{
-			HistoryID: r.ID,
-			DirID:     r.TargetDirID,
-			OldDir:    oldDir,
-			NewDir:    newDir,
-			OldVideo:  oldVideo,
-			NewVideo:  newVideo,
+			HistoryID:         r.ID,
+			DirID:             r.TargetDirID,
+			OldDir:            oldDir,
+			NewDir:            newDir,
+			OldVideo:          oldVideo,
+			NewVideo:          newVideo,
+			InnerVideoChanges: innerChanges,
 		}
 
 		normNewLower := strings.ToLower(normalizeDisplaySlash(newDir))
 		if strings.TrimSpace(r.TargetDirID) == "" {
 			item.Conflict = true
 			item.Reason = "缺少云盘目录 ID (target_dir_id)"
-		} else if ownerID, exists := existingDirs[normNewLower]; exists && ownerID != r.ID {
-			item.Conflict = true
-			item.Reason = "目标目录已存在同名入库记录"
-		} else if prevIdx, dup := targetOwner[normNewLower]; dup {
-			item.Conflict = true
-			item.Reason = "与其他待回洗目录目标重名"
-			if !res.Items[prevIdx].Conflict {
-				res.Items[prevIdx].Conflict = true
-				res.Items[prevIdx].Reason = "与其他待回洗目录目标重名"
-				res.Conflicts++
-				res.WillRename--
+		} else if dirChanged {
+			if ownerID, exists := existingDirs[normNewLower]; exists && ownerID != r.ID {
+				item.Conflict = true
+				item.Reason = "目标目录已存在同名入库记录"
+			} else if prevIdx, dup := targetOwner[normNewLower]; dup {
+				item.Conflict = true
+				item.Reason = "与其他待回洗目录目标重名"
+				if !res.Items[prevIdx].Conflict {
+					res.Items[prevIdx].Conflict = true
+					res.Items[prevIdx].Reason = "与其他待回洗目录目标重名"
+					res.Conflicts++
+					res.WillRename--
+				}
+			} else {
+				targetOwner[normNewLower] = len(res.Items)
 			}
-		} else {
-			targetOwner[normNewLower] = len(res.Items)
 		}
 
 		if item.Conflict {
@@ -410,7 +742,8 @@ func (e *Engine) RewashPreview(ctx context.Context, dirRef string) (*RewashPrevi
 	return res, nil
 }
 
-// RewashExecute renames selected clean-pipeline directories and inner primary/sidecar files in cloud storage, local STRM mirror, and SQLite history.
+// RewashExecute renames selected clean-pipeline directories and inner primary/multi-video/sidecar files
+// in cloud storage, local STRM/NFO mirror, and SQLite history + media index.
 func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []RewashExecuteItem) (*RewashExecuteResult, error) {
 	if e.db == nil {
 		return nil, errors.New("database is nil")
@@ -428,6 +761,7 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 		if err != nil {
 			return err
 		}
+		aliases := e.loadTitleAliases(ctx)
 		maxLen := cfg.Jav.MaxTitleLen
 		if maxLen <= 0 {
 			maxLen = 60
@@ -449,6 +783,8 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 
 		pacer := e.newPacerWithBackoff(ctx, cfg, false, nil)
 		isPathBased := isPathBasedBackend(client.BackendName())
+		scope := storageInstanceID(cfg, client)
+		brc, supportsBatchRename := client.(storage.FileBatchRenameClient)
 
 		for _, it := range items {
 			if ctx.Err() != nil {
@@ -464,16 +800,13 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 			if oldDir == "" {
 				oldDir = strings.TrimSpace(it.OldDir)
 			}
-			newBase := sanitizeCNTitle(pathBaseDisplay(it.NewDir), maxLen)
+			newBase := sanitizeCNTitle(pathBaseDisplay(firstNonEmpty(strings.TrimSpace(it.NewDir), oldDir)), maxLen)
 			if newBase == "" {
 				res.Skipped++
 				continue
 			}
 			newDir := joinDisplayPath(pathDirDisplay(oldDir), newBase)
-			if normalizeDisplaySlash(oldDir) == normalizeDisplaySlash(newDir) {
-				res.Skipped++
-				continue
-			}
+			dirChanged := normalizeDisplaySlash(oldDir) != normalizeDisplaySlash(newDir)
 
 			dirID := strings.TrimSpace(hist.TargetDirID)
 			if dirID == "" {
@@ -485,55 +818,121 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 				continue
 			}
 
-			if renErr := client.Rename(ctx, dirID, newBase, pacer); renErr != nil {
-				res.OK = false
-				res.Errors = append(res.Errors, fmt.Sprintf("#%d 重命名失败: %v", hist.ID, renErr))
-				if isStopRunError(renErr) {
-					e.recordRiskBackoffOutcome(ctx, cfg, true)
-					return renErr
-				}
-				continue
-			}
-
 			newDirID := dirID
 			newPrimaryFileID := hist.PrimaryFileID
-			if isPathBased && strings.HasPrefix(dirID, "/") {
-				newDirID = joinCD2ChildPath(pathDirDisplay(dirID), newBase)
-				if strings.HasPrefix(hist.PrimaryFileID, dirID+"/") {
-					newPrimaryFileID = newDirID + strings.TrimPrefix(hist.PrimaryFileID, dirID)
+			if dirChanged {
+				if renErr := client.Rename(ctx, dirID, newBase, pacer); renErr != nil {
+					res.OK = false
+					res.Errors = append(res.Errors, fmt.Sprintf("#%d 重命名失败: %v", hist.ID, renErr))
+					if isStopRunError(renErr) {
+						e.recordRiskBackoffOutcome(ctx, cfg, true)
+						return renErr
+					}
+					continue
 				}
+				if isPathBased && strings.HasPrefix(dirID, "/") {
+					newDirID = joinCD2ChildPath(pathDirDisplay(dirID), newBase)
+					if strings.HasPrefix(hist.PrimaryFileID, dirID+"/") {
+						newPrimaryFileID = newDirID + strings.TrimPrefix(hist.PrimaryFileID, dirID)
+					}
+				}
+			} else {
+				newDir = oldDir
 			}
 
 			oldTitle := firstNonEmpty(strings.TrimSpace(hist.JavTitle), pathBaseDisplay(oldDir))
-			expectedOldVideo := firstVideoFileName(hist.KeptFiles, oldTitle+".mp4")
-			oldVideoStem := strings.TrimSuffix(expectedOldVideo, filepathExtLower(expectedOldVideo))
 			updatedKeptFiles := append([]string(nil), hist.KeptFiles...)
-			renamedMap := make(map[string]string)
-			var oldVideoNames []string
-			if expectedOldVideo != "" {
-				oldVideoNames = append(oldVideoNames, expectedOldVideo)
-			}
-			var newVideos []strm.SyncVideoInput
-			var subRenames []strm.SubtitleRenamePair
+			renamedByRel := make(map[string]string)   // lower(relPath) -> newRelPath
+			renamedByBase := make(map[string]string)  // lower(rootBaseName) -> newBaseName (fallback for legacy flat kept_files)
+			renamedStorageID := make(map[string]string)
+			var subSyncs []rewashSubDirSync
+			innerRenamedCount := 0
 
-			if entries, lErr := client.ListDir(ctx, newDirID); lErr == nil && len(entries) > 0 {
+			applyKeptRenames := func() []string {
+				out := append([]string(nil), updatedKeptFiles...)
+				if len(renamedByRel) == 0 && len(renamedByBase) == 0 {
+					return out
+				}
+				for i, kf := range out {
+					relSub, fileName := splitRewashKeptRel(kf)
+					if fileName == "" {
+						continue
+					}
+					normRel := formatRewashKeptRel(relSub, fileName)
+					if mapped, ok := renamedByRel[strings.ToLower(normRel)]; ok {
+						out[i] = mapped
+						continue
+					}
+					if relSub == "" {
+						if mapped, ok := renamedByBase[strings.ToLower(fileName)]; ok {
+							out[i] = mapped
+						}
+					}
+				}
+				return out
+			}
+
+			persistItemState := func(syncLocal bool) error {
+				finalKept := applyKeptRenames()
+				if syncLocal {
+					libDir := normalizeDisplaySlash(categoryLibraryDirForHistory(cfg, hist.MediaType))
+					oldRel := relPathUnderLib(oldDir, libDir)
+					newRel := relPathUnderLib(newDir, libDir)
+					e.syncRewashStrmTree(ctx, cfg, client, hist.MediaType, oldDir, oldRel, newDir, newRel, dirChanged, subSyncs)
+				}
+				fp := cleaner.ComputeCNFingerprint(hist.OriginalName, newBase)
+				if updErr := e.db.UpdateHistoryRewash(ctx, hist.ID, newBase, newDir, finalKept, newDirID, newPrimaryFileID, fp); updErr != nil {
+					return updErr
+				}
+				e.syncRewashMediaIndex(ctx, hist, scope, newBase, newDir, newDirID, newPrimaryFileID, dirChanged, isPathBased, renamedByRel, renamedStorageID)
+				return nil
+			}
+
+			treeNodes, totalVideos, hasVideoSubdirs, walkErr := collectRewashDirTree(ctx, client, newDirID, newBase, rewashMaxTreeDepth)
+			if walkErr != nil && isStopRunError(walkErr) {
+				res.OK = false
+				res.Errors = append(res.Errors, fmt.Sprintf("#%d 扫描目录触发风控: %v", hist.ID, walkErr))
+				e.recordRiskBackoffOutcome(ctx, cfg, true)
+				if dirChanged {
+					_ = persistItemState(true)
+				}
+				return walkErr
+			}
+
+			isMultiCollection := totalVideos >= 2 || hasVideoSubdirs
+			if !isMultiCollection {
+				// Traditional single-video work (also supports !dirChanged when the lone video carries noisy tags).
+				expectedOldVideo := firstVideoFileName(hist.KeptFiles, oldTitle+".mp4")
+				oldVideoStem := strings.TrimSuffix(expectedOldVideo, filepathExtLower(expectedOldVideo))
+				var oldVideoNames []string
+				if expectedOldVideo != "" {
+					oldVideoNames = append(oldVideoNames, expectedOldVideo)
+				}
+				var newVideos []strm.SyncVideoInput
+				var subRenames []strm.SubtitleRenamePair
+				var stemPairs []rewashStemPair
+
+				var rootEntries []storage.Entry
+				if len(treeNodes) > 0 {
+					rootEntries = treeNodes[0].entries
+				}
 				var primaryEntry *storage.Entry
 				var videoEntries []storage.Entry
-				for i := range entries {
-					ent := entries[i]
+				for i := range rootEntries {
+					ent := rootEntries[i]
 					if ent.IsDir || !cleaner.IsVideo(ent.Name) {
 						continue
 					}
 					videoEntries = append(videoEntries, ent)
 					if newPrimaryFileID != "" && ent.ID == newPrimaryFileID && primaryEntry == nil {
-						vCopy := entries[i]
+						vCopy := rootEntries[i]
 						primaryEntry = &vCopy
 					}
 				}
 				if primaryEntry == nil {
-					for i := range entries {
-						if !entries[i].IsDir && cleaner.IsVideo(entries[i].Name) && strings.EqualFold(entries[i].Name, expectedOldVideo) {
-							vCopy := entries[i]
+					for i := range rootEntries {
+						if !rootEntries[i].IsDir && cleaner.IsVideo(rootEntries[i].Name) && strings.EqualFold(rootEntries[i].Name, expectedOldVideo) {
+							vCopy := rootEntries[i]
 							primaryEntry = &vCopy
 							break
 						}
@@ -553,8 +952,18 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 					if actualOldStem != "" {
 						oldVideoStem = actualOldStem
 					}
-					newVideoName := newBase + oldExt
+					targetStem := newBase
+					if !dirChanged {
+						cleaned := sanitizeCNTitle(cleanCNVideoNameWithAliases(primaryEntry.Name, maxLen, cfg.Words, aliases, false, nil), maxLen)
+						if cleaned != "" {
+							targetStem = cleaned
+						} else {
+							targetStem = actualOldStem
+						}
+					}
+					newVideoName := targetStem + oldExt
 					postVideoName := primaryEntry.Name
+					postFileID := primaryEntry.ID
 					if primaryEntry.Name != newVideoName {
 						if vErr := client.Rename(ctx, primaryEntry.ID, newVideoName, pacer); vErr != nil {
 							e.logf("WARN", "rewash", 0, "重命名目录内视频文件失败 (#%d %s -> %s): %v", hist.ID, primaryEntry.Name, newVideoName, vErr)
@@ -562,26 +971,41 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 								res.OK = false
 								res.Errors = append(res.Errors, fmt.Sprintf("#%d 视频重命名触发风控: %v", hist.ID, vErr))
 								e.recordRiskBackoffOutcome(ctx, cfg, true)
-								_ = e.db.UpdateHistoryRewash(ctx, hist.ID, newBase, newDir, updatedKeptFiles, newDirID, newPrimaryFileID, cleaner.ComputeCNFingerprint(hist.OriginalName, newBase))
+								if dirChanged {
+									_ = persistItemState(true)
+								}
 								return vErr
 							}
 						} else {
-							renamedMap[strings.ToLower(primaryEntry.Name)] = newVideoName
-							renamedMap[strings.ToLower(expectedOldVideo)] = newVideoName
+							innerRenamedCount++
+							renamedByRel[strings.ToLower(primaryEntry.Name)] = newVideoName
+							renamedByBase[strings.ToLower(primaryEntry.Name)] = newVideoName
+							if expectedOldVideo != "" {
+								renamedByRel[strings.ToLower(expectedOldVideo)] = newVideoName
+								renamedByBase[strings.ToLower(expectedOldVideo)] = newVideoName
+							}
 							postVideoName = newVideoName
 							if isPathBased && strings.HasPrefix(newDirID, "/") {
-								newPrimaryFileID = joinCD2ChildPath(newDirID, newVideoName)
-							} else {
-								newPrimaryFileID = primaryEntry.ID
+								postFileID = joinCD2ChildPath(newDirID, newVideoName)
+							}
+							renamedStorageID[strings.ToLower(primaryEntry.Name)] = postFileID
+							newPrimaryFileID = postFileID
+							if oldVideoStem != "" && targetStem != "" && oldVideoStem != targetStem {
+								stemPairs = append(stemPairs, rewashStemPair{oldStem: oldVideoStem, newStem: targetStem})
 							}
 						}
-					} else if newPrimaryFileID == "" {
-						newPrimaryFileID = primaryEntry.ID
+					} else {
+						if newPrimaryFileID == "" {
+							newPrimaryFileID = primaryEntry.ID
+						}
+						if dirChanged && oldVideoStem != "" && targetStem != "" && oldVideoStem != targetStem {
+							stemPairs = append(stemPairs, rewashStemPair{oldStem: oldVideoStem, newStem: targetStem})
+						}
 					}
 
 					newVideos = append(newVideos, strm.SyncVideoInput{
 						CloudFilePath: joinBackendChildPath(newDir, postVideoName),
-						FileID:        firstNonEmpty(newPrimaryFileID, primaryEntry.ID),
+						FileID:        firstNonEmpty(newPrimaryFileID, postFileID),
 						PickCode:      primaryEntry.PickCode,
 						FileName:      postVideoName,
 						Size:          primaryEntry.Size,
@@ -601,15 +1025,21 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 						})
 					}
 
-					// Rename matching-stem subtitle sidecars inside cloud folder if present.
-					if oldVideoStem != "" {
-						for _, ent := range entries {
-							if ent.IsDir || ent.ID == primaryEntry.ID || isGeneratedSidecarFile(ent.Name) {
+					// Rename matching-stem sidecars inside cloud folder if present.
+					if oldVideoStem != "" && targetStem != "" && oldVideoStem != targetStem {
+						for _, ent := range rootEntries {
+							if ent.IsDir || ent.ID == primaryEntry.ID || isDirLevelSidecarFile(ent.Name) {
 								continue
 							}
-							if newSubName, ok := replaceMatchingFileStem(ent.Name, oldVideoStem, newBase); ok && newSubName != ent.Name {
+							if newSubName, ok := replaceMatchingSidecarStem(ent.Name, oldVideoStem, targetStem); ok && newSubName != ent.Name {
 								if sErr := client.Rename(ctx, ent.ID, newSubName, pacer); sErr == nil {
-									renamedMap[strings.ToLower(ent.Name)] = newSubName
+									renamedByRel[strings.ToLower(ent.Name)] = newSubName
+									renamedByBase[strings.ToLower(ent.Name)] = newSubName
+									if isPathBased && strings.HasPrefix(newDirID, "/") {
+										renamedStorageID[strings.ToLower(ent.Name)] = joinCD2ChildPath(newDirID, newSubName)
+									} else {
+										renamedStorageID[strings.ToLower(ent.Name)] = ent.ID
+									}
 									if strm.IsSubtitle(newSubName) {
 										subRenames = append(subRenames, strm.SubtitleRenamePair{
 											OldName: ent.Name,
@@ -620,34 +1050,283 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 							}
 						}
 					}
+				} else if dirChanged && oldVideoStem != "" && oldVideoStem != newBase {
+					stemPairs = append(stemPairs, rewashStemPair{oldStem: oldVideoStem, newStem: newBase})
 				}
-			}
 
-			if len(renamedMap) > 0 {
-				for i, kf := range updatedKeptFiles {
-					if mapped, ok := renamedMap[strings.ToLower(strings.TrimSpace(kf))]; ok {
-						updatedKeptFiles[i] = mapped
+				if dirChanged || innerRenamedCount > 0 {
+					subSyncs = append(subSyncs, rewashSubDirSync{
+						relSubDir:     "",
+						dirTitle:      newBase,
+						stemPairs:     stemPairs,
+						oldVideoNames: oldVideoNames,
+						newVideos:     newVideos,
+						subRenames:    subRenames,
+					})
+				}
+			} else {
+				// Multi-video / nested collection: recursively rewash each directory's non-serial videos & sidecars.
+				var stopErr error
+				for _, node := range treeNodes {
+					if ctx.Err() != nil {
+						stopErr = ctx.Err()
+						break
 					}
-				}
-			}
+					var dirVideoEntries []storage.Entry
+					for _, ent := range node.entries {
+						if !ent.IsDir && cleaner.IsVideo(ent.Name) {
+							dirVideoEntries = append(dirVideoEntries, ent)
+						}
+					}
+					if len(dirVideoEntries) == 0 {
+						continue
+					}
 
-			libDir := normalizeDisplaySlash(categoryLibraryDirForHistory(cfg, hist.MediaType))
-			oldRel := relPathUnderLib(oldDir, libDir)
-			newRel := relPathUnderLib(newDir, libDir)
-			if cfg.Strm.Enabled {
-				e.syncRewashStrm(ctx, cfg, client, hist.MediaType, oldDir, oldRel, newDir, newRel, oldVideoStem, newBase, oldVideoNames, newVideos, subRenames)
-			} else if e.coverSvc != nil && strings.TrimSpace(cfg.Cover.LocalStrmRoot) != "" {
-				if oldRel != "" && newRel != "" {
-					if strmErr := e.coverSvc.RenameLocalStrmDir(cfg.Cover.LocalStrmRoot, oldRel, newRel); strmErr != nil {
-						e.logf("WARN", "rewash", 0, "重命名本地 STRM 目录失败 (%s -> %s): %v", oldRel, newRel, strmErr)
+					planned := planRewashDirVideoRenames(node.entries, node.dirTitle, maxLen, cfg, aliases)
+					subNewCloudDir := newDir
+					if node.relSubDir != "" {
+						subNewCloudDir = joinDisplayPath(newDir, node.relSubDir)
+					}
+
+					// Track successfully renamed videos in this directory (keyed by original entry ID).
+					type doneVideo struct {
+						planned    rewashPlannedVideoRename
+						postFileID string
+					}
+					doneByID := make(map[string]doneVideo, len(planned))
+					var doneList []doneVideo
+
+					recordVideoDone := func(p rewashPlannedVideoRename) {
+						postID := p.entry.ID
+						if isPathBased && strings.HasPrefix(node.dirID, "/") {
+							postID = joinCD2ChildPath(node.dirID, p.targetName)
+						}
+						dv := doneVideo{planned: p, postFileID: postID}
+						doneByID[p.entry.ID] = dv
+						doneList = append(doneList, dv)
+						innerRenamedCount++
+
+						oldRelPath := formatRewashKeptRel(node.relSubDir, p.entry.Name)
+						newRelPath := formatRewashKeptRel(node.relSubDir, p.targetName)
+						renamedByRel[strings.ToLower(oldRelPath)] = newRelPath
+						if node.relSubDir == "" {
+							renamedByBase[strings.ToLower(p.entry.Name)] = p.targetName
+						}
+						renamedStorageID[strings.ToLower(oldRelPath)] = postID
+						if newPrimaryFileID != "" && newPrimaryFileID == p.entry.ID {
+							newPrimaryFileID = postID
+						}
+					}
+
+					useBatch := supportsBatchRename && brc != nil && len(planned) >= 2 && !hasInDirRenameCollision(planned)
+					if useBatch {
+						for start := 0; start < len(planned); start += rewashBatchRenameChunk {
+							end := start + rewashBatchRenameChunk
+							if end > len(planned) {
+								end = len(planned)
+							}
+							chunk := planned[start:end]
+							renameMap := make(map[string]string, len(chunk))
+							for _, p := range chunk {
+								renameMap[p.entry.ID] = p.targetName
+							}
+							if bErr := brc.BatchRename(ctx, renameMap, pacer); bErr != nil {
+								if isStopRunError(bErr) {
+									stopErr = bErr
+									break
+								}
+								e.logf("WARN", "rewash", 0, "批量重命名目录内视频失败，回退逐个执行 (#%d %s): %v", hist.ID, node.relSubDir, bErr)
+								for _, p := range chunk {
+									if rErr := client.Rename(ctx, p.entry.ID, p.targetName, pacer); rErr != nil {
+										if isStopRunError(rErr) {
+											stopErr = rErr
+											break
+										}
+										e.logf("WARN", "rewash", 0, "重命名视频失败 (#%d %s -> %s): %v", hist.ID, p.entry.Name, p.targetName, rErr)
+										continue
+									}
+									recordVideoDone(p)
+								}
+								if stopErr != nil {
+									break
+								}
+								continue
+							}
+							for _, p := range chunk {
+								recordVideoDone(p)
+							}
+						}
 					} else {
-						renameLocalStrmInnerFiles(cfg.Cover.LocalStrmRoot, newRel, oldVideoStem, newBase)
+						for _, p := range planned {
+							if rErr := client.Rename(ctx, p.entry.ID, p.targetName, pacer); rErr != nil {
+								if isStopRunError(rErr) {
+									stopErr = rErr
+									break
+								}
+								e.logf("WARN", "rewash", 0, "重命名视频失败 (#%d %s -> %s): %v", hist.ID, p.entry.Name, p.targetName, rErr)
+								continue
+							}
+							recordVideoDone(p)
+						}
 					}
+
+					// Rename matching-stem cloud sidecars (subtitles, NFO, posters) for every video renamed in this dir.
+					var subRenames []strm.SubtitleRenamePair
+					if len(doneList) > 0 && stopErr == nil {
+						type sidecarRename struct {
+							entry   storage.Entry
+							newName string
+						}
+						var sidecars []sidecarRename
+						sidecarSeen := make(map[string]struct{})
+						for _, dv := range doneList {
+							if dv.planned.oldStem == "" || dv.planned.newStem == "" || dv.planned.oldStem == dv.planned.newStem {
+								continue
+							}
+							for _, ent := range node.entries {
+								if ent.IsDir || cleaner.IsVideo(ent.Name) || isDirLevelSidecarFile(ent.Name) {
+									continue
+								}
+								if _, used := sidecarSeen[ent.ID]; used {
+									continue
+								}
+								if newSubName, ok := replaceMatchingSidecarStem(ent.Name, dv.planned.oldStem, dv.planned.newStem); ok && newSubName != ent.Name {
+									sidecarSeen[ent.ID] = struct{}{}
+									sidecars = append(sidecars, sidecarRename{entry: ent, newName: newSubName})
+								}
+							}
+						}
+
+						recordSidecarDone := func(sc sidecarRename) {
+							oldRelPath := formatRewashKeptRel(node.relSubDir, sc.entry.Name)
+							newRelPath := formatRewashKeptRel(node.relSubDir, sc.newName)
+							renamedByRel[strings.ToLower(oldRelPath)] = newRelPath
+							if node.relSubDir == "" {
+								renamedByBase[strings.ToLower(sc.entry.Name)] = sc.newName
+							}
+							postID := sc.entry.ID
+							if isPathBased && strings.HasPrefix(node.dirID, "/") {
+								postID = joinCD2ChildPath(node.dirID, sc.newName)
+							}
+							renamedStorageID[strings.ToLower(oldRelPath)] = postID
+							if strm.IsSubtitle(sc.newName) {
+								subRenames = append(subRenames, strm.SubtitleRenamePair{
+									OldName: sc.entry.Name,
+									NewName: sc.newName,
+								})
+							}
+						}
+
+						if supportsBatchRename && brc != nil && len(sidecars) >= 2 {
+							for start := 0; start < len(sidecars); start += rewashBatchRenameChunk {
+								end := start + rewashBatchRenameChunk
+								if end > len(sidecars) {
+									end = len(sidecars)
+								}
+								chunk := sidecars[start:end]
+								sMap := make(map[string]string, len(chunk))
+								for _, sc := range chunk {
+									sMap[sc.entry.ID] = sc.newName
+								}
+								if bErr := brc.BatchRename(ctx, sMap, pacer); bErr != nil {
+									if isStopRunError(bErr) {
+										stopErr = bErr
+										break
+									}
+									for _, sc := range chunk {
+										if sErr := client.Rename(ctx, sc.entry.ID, sc.newName, pacer); sErr == nil {
+											recordSidecarDone(sc)
+										} else if isStopRunError(sErr) {
+											stopErr = sErr
+											break
+										}
+									}
+									if stopErr != nil {
+										break
+									}
+									continue
+								}
+								for _, sc := range chunk {
+									recordSidecarDone(sc)
+								}
+							}
+						} else {
+							for _, sc := range sidecars {
+								if sErr := client.Rename(ctx, sc.entry.ID, sc.newName, pacer); sErr != nil {
+									if isStopRunError(sErr) {
+										stopErr = sErr
+										break
+									}
+									continue
+								}
+								recordSidecarDone(sc)
+							}
+						}
+					}
+
+					if dirChanged || len(doneList) > 0 {
+						stemPairs := make([]rewashStemPair, 0, len(doneList))
+						oldVideoNames := make([]string, 0, len(doneList))
+						for _, dv := range doneList {
+							oldVideoNames = append(oldVideoNames, dv.planned.entry.Name)
+							if dv.planned.oldStem != "" && dv.planned.newStem != "" && dv.planned.oldStem != dv.planned.newStem {
+								stemPairs = append(stemPairs, rewashStemPair{
+									oldStem: dv.planned.oldStem,
+									newStem: dv.planned.newStem,
+								})
+							}
+						}
+						newVideos := make([]strm.SyncVideoInput, 0, len(dirVideoEntries))
+						for _, ve := range dirVideoEntries {
+							postName := ve.Name
+							postID := ve.ID
+							if dv, ok := doneByID[ve.ID]; ok {
+								postName = dv.planned.targetName
+								postID = dv.postFileID
+							}
+							newVideos = append(newVideos, strm.SyncVideoInput{
+								CloudFilePath: joinBackendChildPath(subNewCloudDir, postName),
+								FileID:        postID,
+								PickCode:      ve.PickCode,
+								FileName:      postName,
+								Size:          ve.Size,
+								Mtime:         ve.Mtime,
+							})
+						}
+						subSyncs = append(subSyncs, rewashSubDirSync{
+							relSubDir:     node.relSubDir,
+							dirTitle:      node.dirTitle,
+							stemPairs:     stemPairs,
+							oldVideoNames: oldVideoNames,
+							newVideos:     newVideos,
+							subRenames:    subRenames,
+						})
+					}
+
+					if stopErr != nil {
+						break
+					}
+				}
+
+				if stopErr != nil {
+					res.OK = false
+					res.Errors = append(res.Errors, fmt.Sprintf("#%d 批量重洗触发风控/中止，已保存当前进度: %v", hist.ID, stopErr))
+					if isStopRunError(stopErr) {
+						e.recordRiskBackoffOutcome(ctx, cfg, true)
+					}
+					if dirChanged || innerRenamedCount > 0 {
+						_ = persistItemState(true)
+					}
+					return stopErr
 				}
 			}
 
-			fp := cleaner.ComputeCNFingerprint(hist.OriginalName, newBase)
-			if updErr := e.db.UpdateHistoryRewash(ctx, hist.ID, newBase, newDir, updatedKeptFiles, newDirID, newPrimaryFileID, fp); updErr != nil {
+			if !dirChanged && innerRenamedCount == 0 {
+				res.Skipped++
+				continue
+			}
+
+			if updErr := persistItemState(true); updErr != nil {
 				res.Errors = append(res.Errors, fmt.Sprintf("#%d 更新数据库失败: %v", hist.ID, updErr))
 				res.OK = false
 				continue
@@ -664,6 +1343,107 @@ func (e *Engine) RewashExecute(ctx context.Context, dirRef string, items []Rewas
 		return nil, lockErr
 	}
 	return res, nil
+}
+
+func (e *Engine) syncRewashMediaIndex(
+	ctx context.Context,
+	hist db.HistoryItem,
+	scope string,
+	newBase, newDir, newDirID, newPrimaryFileID string,
+	dirChanged, isPathBased bool,
+	renamedByRel map[string]string,
+	renamedStorageID map[string]string,
+) {
+	if e.db == nil || hist.ID <= 0 {
+		return
+	}
+	mediaID, err := e.db.MediaItemIDForHistory(ctx, hist.ID, scope)
+	if err != nil || mediaID <= 0 {
+		items, fErr := e.db.FindMediaItemsByTargetDir(ctx, hist.TargetDir)
+		if fErr == nil {
+			for _, candidate := range items {
+				if candidate.HistoryID == hist.ID {
+					mediaID = candidate.ID
+					break
+				}
+			}
+		}
+	}
+	if mediaID <= 0 {
+		return
+	}
+	mi, err := e.db.GetMediaItem(ctx, mediaID)
+	if err != nil || mi == nil {
+		return
+	}
+	if dirChanged {
+		mi.Title = newBase
+		mi.TranslatedTitle = newBase
+		mi.TargetDir = newDir
+		mi.TargetDirID = newDirID
+		if newKey := db.CanonicalMediaItemKeyForScope(mi.StorageScope, newDir, ""); newKey != "" && newKey != mi.ItemKey {
+			if adoptErr := e.db.AdoptMediaItemKey(ctx, mi.ID, newKey); adoptErr == nil {
+				mi.ItemKey = newKey
+			}
+		}
+	}
+	if newPrimaryFileID != "" {
+		mi.PrimaryFileID = newPrimaryFileID
+	}
+	if err := e.db.UpsertMediaItem(ctx, mi); err != nil {
+		e.logf("WARN", "rewash", 0, "同步媒体库条目 #%d 失败: %v", mi.ID, err)
+	}
+
+	files, err := e.db.ListMediaFiles(ctx, mediaID)
+	if err != nil || len(files) == 0 {
+		return
+	}
+	oldNormDir := normalizeDisplaySlash(hist.TargetDir)
+	newNormDir := normalizeDisplaySlash(newDir)
+	changed := false
+	for i := range files {
+		mf := &files[i]
+		relSub, baseName := splitRewashKeptRel(mf.FileName)
+		normRel := formatRewashKeptRel(relSub, baseName)
+		// Also derive rel path from FilePath if FileName was stored as a bare basename inside a subdir.
+		if relSub == "" && oldNormDir != "" {
+			fpNorm := normalizeDisplaySlash(mf.FilePath)
+			if strings.HasPrefix(strings.ToLower(fpNorm), strings.ToLower(oldNormDir)+"/") {
+				relFromPath := strings.TrimLeft(fpNorm[len(oldNormDir):], "/")
+				if relFromPath != "" {
+					normRel = relFromPath
+				}
+			}
+		}
+		if mapped, ok := renamedByRel[strings.ToLower(normRel)]; ok {
+			mf.FileName = mapped
+			mf.FilePath = joinDisplayPath(newNormDir, mapped)
+			mf.FileKey = ""
+			if sid, ok := renamedStorageID[strings.ToLower(normRel)]; ok && sid != "" {
+				mf.StorageFileID = sid
+			} else if isPathBased && strings.HasPrefix(newDirID, "/") {
+				mf.StorageFileID = joinCD2ChildPath(newDirID, mapped)
+			}
+			changed = true
+			continue
+		}
+		if dirChanged && oldNormDir != "" && newNormDir != "" {
+			fpNorm := normalizeDisplaySlash(mf.FilePath)
+			if strings.HasPrefix(strings.ToLower(fpNorm), strings.ToLower(oldNormDir)+"/") {
+				mf.FilePath = newNormDir + fpNorm[len(oldNormDir):]
+				changed = true
+			}
+			if isPathBased && strings.HasPrefix(hist.TargetDirID, "/") && strings.HasPrefix(mf.StorageFileID, hist.TargetDirID+"/") {
+				mf.StorageFileID = newDirID + strings.TrimPrefix(mf.StorageFileID, hist.TargetDirID)
+				changed = true
+			}
+		}
+	}
+	if changed {
+		if err := e.db.ReplaceMediaFilesForItem(ctx, mediaID, files); err != nil {
+			e.logf("WARN", "rewash", 0, "同步媒体库文件列表 #%d 失败: %v", mediaID, err)
+		}
+	}
 }
 
 // GetDeadlinksOverview returns current missing-link records plus check progress counts.
@@ -1313,18 +2093,105 @@ func renameLocalStrmInnerFiles(localStrmRoot, relDir, oldStem, newBase string) {
 	if err != nil {
 		return
 	}
+	renameLocalDirSidecarsAndUpdateNFO(destDir, oldStem, newBase, newBase, true, nil)
+}
+
+func renameLocalDirSidecarsAndUpdateNFO(
+	destDir, oldStem, newStem, dirTitle string,
+	renameStrm bool,
+	deferredSubtitles map[string]struct{},
+) {
+	if strings.TrimSpace(destDir) == "" || oldStem == "" || newStem == "" {
+		return
+	}
 	entries, err := os.ReadDir(destDir)
 	if err != nil {
 		return
 	}
+	nfoTarget := ""
 	for _, entry := range entries {
-		if entry.IsDir() || isGeneratedSidecarFile(entry.Name()) {
+		if entry.IsDir() || isDirLevelSidecarFile(entry.Name()) {
 			continue
 		}
-		if newName, ok := replaceMatchingFileStem(entry.Name(), oldStem, newBase); ok && newName != entry.Name() {
-			_ = os.Rename(filepath.Join(destDir, entry.Name()), filepath.Join(destDir, newName))
+		lowerName := strings.ToLower(entry.Name())
+		if !renameStrm && strings.HasSuffix(lowerName, ".strm") {
+			continue
+		}
+		if deferredSubtitles != nil {
+			if _, deferSub := deferredSubtitles[lowerName]; deferSub {
+				continue
+			}
+		}
+		newName, ok := replaceMatchingSidecarStem(entry.Name(), oldStem, newStem)
+		if !ok || newName == entry.Name() {
+			continue
+		}
+		oldPath := filepath.Join(destDir, entry.Name())
+		newPath := filepath.Join(destDir, newName)
+		if err := os.Rename(oldPath, newPath); err == nil {
+			if strings.HasSuffix(strings.ToLower(newName), ".nfo") {
+				nfoTarget = newPath
+			}
 		}
 	}
+	if nfoTarget == "" {
+		cand := filepath.Join(destDir, newStem+".nfo")
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			nfoTarget = cand
+		}
+	}
+	if nfoTarget != "" {
+		cleanNFOTitle := formatMultiVideoNFOTitle(dirTitle, newStem)
+		updateLocalNFOTitle(nfoTarget, cleanNFOTitle, oldStem, newStem)
+	}
+}
+
+func escapeXMLText(s string) string {
+	var buf bytes.Buffer
+	_ = xml.EscapeText(&buf, []byte(s))
+	return buf.String()
+}
+
+func updateLocalNFOTitle(nfoPath, cleanTitle, oldStem, newStem string) {
+	if strings.TrimSpace(nfoPath) == "" || strings.TrimSpace(cleanTitle) == "" {
+		return
+	}
+	raw, err := os.ReadFile(nfoPath)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	content := string(raw)
+	lower := strings.ToLower(content)
+	if !strings.Contains(lower, "<movie") {
+		return
+	}
+	if strings.Contains(strings.ReplaceAll(lower, " ", ""), "<lockdata>true</lockdata>") {
+		return
+	}
+	openIdx := strings.Index(lower, "<title>")
+	if openIdx < 0 {
+		return
+	}
+	valStart := openIdx + len("<title>")
+	closeRel := strings.Index(lower[valStart:], "</title>")
+	if closeRel < 0 {
+		return
+	}
+	valEnd := valStart + closeRel
+	escapedTitle := escapeXMLText(strings.TrimSpace(cleanTitle))
+	updated := content[:valStart] + escapedTitle + content[valEnd:]
+
+	if oldStem != "" && newStem != "" && oldStem != newStem {
+		oldThumb := "<thumb>" + escapeXMLText(oldStem+"-poster.jpg") + "</thumb>"
+		newThumb := "<thumb>" + escapeXMLText(newStem+"-poster.jpg") + "</thumb>"
+		if strings.Contains(updated, oldThumb) {
+			updated = strings.Replace(updated, oldThumb, newThumb, 1)
+		}
+	}
+	if updated == content {
+		return
+	}
+	_ = os.WriteFile(nfoPath, []byte(updated), 0o644)
 }
 
 func ensureCD2DirExistsForRollback(ctx context.Context, client storage.Client, dirPath string, pacer *storage.Pacer) error {

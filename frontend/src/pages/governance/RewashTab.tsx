@@ -22,7 +22,8 @@ import type {
 import { getErrorMessage } from './shared';
 
 const isActionableRewash = (item: RewashPreviewItem) =>
-  !item.conflict && item.old_dir !== item.new_dir;
+  !item.conflict &&
+  (item.old_dir !== item.new_dir || (item.inner_video_changes ?? 0) > 0);
 
 export function RewashTab() {
   const toast = useToast();
@@ -246,6 +247,9 @@ export function RewashTab() {
                   <tbody>
                     {preview.items.map((item) => {
                       const actionable = isActionableRewash(item);
+                      const dirChanged = item.old_dir !== item.new_dir;
+                      const innerChanges = item.inner_video_changes ?? 0;
+                      const innerOnly = !dirChanged && innerChanges > 0;
                       return (
                         <tr key={`${item.history_id}-${item.dir_id}`}>
                           <td>
@@ -268,13 +272,28 @@ export function RewashTab() {
                           <td>
                             <div
                               className={`mono t-item u-break-all ${
-                                item.conflict ? 'u-warn' : actionable ? 'u-accent' : 'u-ink'
+                                item.conflict
+                                  ? 'u-warn'
+                                  : dirChanged && actionable
+                                    ? 'u-accent'
+                                    : 'u-ink'
                               }`}
                             >
                               {item.new_dir}
+                              {innerOnly ? (
+                                <span className="t-meta">（目录名不变）</span>
+                              ) : null}
                             </div>
                             {item.new_video ? (
-                              <div className="t-meta mono">{item.new_video}</div>
+                              <div
+                                className={`t-meta mono ${
+                                  actionable && item.new_video !== item.old_video
+                                    ? 'u-accent'
+                                    : ''
+                                }`}
+                              >
+                                {item.new_video}
+                              </div>
                             ) : null}
                           </td>
                           <td>
@@ -284,7 +303,17 @@ export function RewashTab() {
                                 {item.reason ? <span className="t-meta">{item.reason}</span> : null}
                               </Stack>
                             ) : actionable ? (
-                              <span className="badge b-accent">将重命名</span>
+                              innerOnly ? (
+                                <span className="badge b-accent">
+                                  将重洗 {innerChanges} 个内嵌视频
+                                </span>
+                              ) : innerChanges > 0 ? (
+                                <span className="badge b-accent">
+                                  目录 + {innerChanges} 个视频
+                                </span>
+                              ) : (
+                                <span className="badge b-accent">将重命名</span>
+                              )
                             ) : (
                               <span className="badge">无变化</span>
                             )}
@@ -318,7 +347,7 @@ export function RewashTab() {
         confirmLabel={`确认重命名 (${selectedItems.length})`}
         busyLabel="正在重命名…"
         busy={executing}
-        description={`将重命名云盘中选中的 ${selectedItems.length} 个目录，同步更新入库记录和本地 STRM 目录。`}
+        description={`将同步重命名所选的 ${selectedItems.length} 项目录及其内部可清洗的视频、同干侧车、本地 STRM 与 NFO 标题，并更新入库索引。`}
         onCancel={() => {
           if (!executing) setConfirmOpen(false);
         }}

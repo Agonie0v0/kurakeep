@@ -150,7 +150,7 @@ func TestCNHierarchy_WeakSubdirInferredFromInternalVideos(t *testing.T) {
 	wantRel := map[string]string{
 		"/inbox/cn/Nana合集/001/娜娜 旗袍_01.mp4":        "娜娜 旗袍/01.mp4",
 		"/inbox/cn/Nana合集/001/娜娜 旗袍_02.mp4":        "娜娜 旗袍/02.mp4",
-		"/inbox/cn/Nana合集/a8f92d1c/海边约拍 (AI增强4K).mp4": "海边约拍/海边约拍 (AI增强4K).mp4",
+		"/inbox/cn/Nana合集/a8f92d1c/海边约拍 (AI增强4K).mp4": "海边约拍/海边约拍.mp4",
 		"/inbox/cn/Nana合集/2026-12-22/温泉夜_1.mp4":    "温泉夜/01.mp4",
 		"/inbox/cn/Nana合集/2026-12-22/温泉夜_2.mp4":    "温泉夜/02.mp4",
 		"/inbox/cn/Nana合集/睡衣特辑/01.mp4":             "睡衣特辑/01.mp4",
@@ -264,7 +264,7 @@ func TestCNHierarchy_RootLooseVideosMergedIntoSameSeriesSubfolder_PlanSandboxAnd
 		"老师_1.mp4":                 "老师/01.mp4",
 		"《老师》3.mp4":                "老师/02.mp4",
 		"0h22jsrt.mp4":             "Nana taipei/01.mp4",
-		"娜娜 七夕节快乐 (AI增强4K).mp4":    "Nana taipei/娜娜 七夕节快乐 (AI增强4K).mp4",
+		"娜娜 七夕节快乐 (AI增强4K).mp4":    "Nana taipei/娜娜 七夕节快乐.mp4",
 	}
 	if len(gotRel) != len(wantRel) {
 		t.Fatalf("moved count = %d, want %d\ngot=%+v", len(gotRel), len(wantRel), gotRel)
@@ -306,7 +306,7 @@ func TestCNHierarchy_RootLooseVideosMergedIntoSameSeriesSubfolder_PlanSandboxAnd
 		"Nana taipei/老师/老师_1.mp4":                "/library/cn/Nana taipei/老师/01.mp4",
 		"Nana taipei/《老师》3.mp4":                  "/library/cn/Nana taipei/老师/02.mp4",
 		"Nana taipei/0h22jsrt.mp4":               "/library/cn/Nana taipei/Nana taipei/01.mp4",
-		"Nana taipei/娜娜 七夕节快乐 (AI增强4K).mp4":      "/library/cn/Nana taipei/Nana taipei/娜娜 七夕节快乐 (AI增强4K).mp4",
+		"Nana taipei/娜娜 七夕节快乐 (AI增强4K).mp4":      "/library/cn/Nana taipei/Nana taipei/娜娜 七夕节快乐.mp4",
 	}
 	for _, r := range sbRes {
 		if want, ok := sbWant[r.Input]; ok && r.TargetPath != want {
@@ -402,7 +402,7 @@ func TestCNHierarchy_RootLooseVideosMergedIntoSameSeriesSubfolder_PlanSandboxAnd
 			if got := testNames(ms.listChildrenByPath("/library/cn/Nana taipei/老师")); !slices.Equal(got, []string{"01.mp4", "02.mp4"}) {
 				t.Fatalf("%s 老师 = %v", backend, got)
 			}
-			if got := testNames(ms.listChildrenByPath("/library/cn/Nana taipei/Nana taipei")); !slices.Equal(got, []string{"01.mp4", "娜娜 七夕节快乐 (AI增强4K).mp4"}) {
+			if got := testNames(ms.listChildrenByPath("/library/cn/Nana taipei/Nana taipei")); !slices.Equal(got, []string{"01.mp4", "娜娜 七夕节快乐.mp4"}) {
 				t.Fatalf("%s Nana taipei bucket = %v", backend, got)
 			}
 
@@ -497,7 +497,7 @@ func TestCNHierarchy_RootSimilarGroupMergesIntoExistingSubfolderWithoutDuplicate
 		}
 		if gotRel["01.mp4"] != "睡衣特辑/01.mp4" ||
 			gotRel["睡衣特辑_02.mp4"] != "睡衣特辑/02.mp4" ||
-			gotRel["睡衣特辑 拍摄花絮 (AI增强4K).mp4"] != "睡衣特辑/睡衣特辑 拍摄花絮 (AI增强4K).mp4" {
+			gotRel["睡衣特辑 拍摄花絮 (AI增强4K).mp4"] != "睡衣特辑/拍摄花絮.mp4" {
 			t.Fatalf("unexpected targets: %+v", gotRel)
 		}
 	})

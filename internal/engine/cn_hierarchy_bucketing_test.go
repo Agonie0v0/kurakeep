@@ -54,14 +54,14 @@ func TestCNHierarchicalPack_NoLooseFilesAtRoot_PlanAndSandbox(t *testing.T) {
 	if plan.NeedsReview || len(plan.ProtectedFiles) != 0 {
 		t.Fatalf("unexpected review/protected: needsReview=%v reason=%q protected=%+v", plan.NeedsReview, plan.Reason, plan.ProtectedFiles)
 	}
-	if plan.CleanTitle != "OnlyFans某博主" || plan.TargetDir != "/library/cn/OnlyFans某博主" {
+	if plan.CleanTitle != "某博主" || plan.TargetDir != "/library/cn/某博主" {
 		t.Fatalf("unexpected root target: cleanTitle=%q targetDir=%q", plan.CleanTitle, plan.TargetDir)
 	}
 
 	gotRel := make(map[string]string, len(plan.Moves))
 	for _, m := range plan.Moves {
 		if strings.TrimSpace(m.SubDir) == "" {
-			t.Fatalf("expected ZERO loose files at root of OnlyFans某博主, got %+v", m)
+			t.Fatalf("expected ZERO loose files at root of 某博主, got %+v", m)
 		}
 		gotRel[m.Source.Name] = m.TargetRelPath()
 	}
@@ -71,15 +71,15 @@ func TestCNHierarchicalPack_NoLooseFilesAtRoot_PlanAndSandbox(t *testing.T) {
 		"0h99dddd88ee77ff_source.mp4":                       "睡衣特辑/02.mp4",
 		"温泉夜_1.mp4":                                         "温泉合集/温泉夜/01.mp4",
 		"温泉夜_2.mp4":                                         "温泉合集/温泉夜/02.mp4",
-		"独立花絮 (AI增强4K).mp4":                                 "温泉合集/温泉合集/独立花絮 (AI增强4K).mp4",
+		"独立花絮 (AI增强4K).mp4":                                 "温泉合集/温泉合集/独立花絮.mp4",
 		"海边约拍_0h22jsrt.mp4":                                 "海边约拍/01.mp4",
 		"海边约拍_9k3a1p8z (AI增强4K).mp4":                        "海边约拍/02.mp4",
 		"海边约拍_0h22jsrt.chs.srt":                             "海边约拍/01.chs.srt",
-		"0h22jsrtbpem31p3ht7a7_source_3840x2160_ahq-12.mp4": "OnlyFans某博主/01.mp4",
-		"0hg3k0d30fernzdzuquiq_source.mp4":                  "OnlyFans某博主/02.mp4",
-		"1.mp4":                                             "OnlyFans某博主/03.mp4",
-		"2.8私信 萝卜插入双洞（AI增强4K）.mp4":                          "OnlyFans某博主/2.8私信 萝卜插入双洞 (AI增强4K).mp4",
-		"2.8私信 萝卜插入双洞（AI增强4K）.chs.srt":                      "OnlyFans某博主/2.8私信 萝卜插入双洞 (AI增强4K).chs.srt",
+		"0h22jsrtbpem31p3ht7a7_source_3840x2160_ahq-12.mp4": "某博主/01.mp4",
+		"0hg3k0d30fernzdzuquiq_source.mp4":                  "某博主/02.mp4",
+		"1.mp4":                                             "某博主/03.mp4",
+		"2.8私信 萝卜插入双洞（AI增强4K）.mp4":                          "某博主/2.8私信 萝卜插入双洞.mp4",
+		"2.8私信 萝卜插入双洞（AI增强4K）.chs.srt":                      "某博主/2.8私信 萝卜插入双洞.chs.srt",
 	}
 	if len(gotRel) != len(wantRel) {
 		t.Fatalf("moved count = %d, want %d\ngot=%+v", len(gotRel), len(wantRel), gotRel)
@@ -116,11 +116,11 @@ func TestCNHierarchicalPack_NoLooseFilesAtRoot_PlanAndSandbox(t *testing.T) {
 		t.Fatalf("TestSandbox error = %v", err)
 	}
 	sbWant := map[string]string{
-		"【91porn.com】OnlyFans某博主/[91porn.com] 睡衣特辑/0h11aaaa11bb22cc_source.mp4":            "/library/cn/OnlyFans某博主/睡衣特辑/01.mp4",
-		"【91porn.com】OnlyFans某博主/海边约拍_0h22jsrt.mp4":                                        "/library/cn/OnlyFans某博主/海边约拍/01.mp4",
-		"【91porn.com】OnlyFans某博主/海边约拍_9k3a1p8z (AI增强4K).mp4":                               "/library/cn/OnlyFans某博主/海边约拍/02.mp4",
-		"【91porn.com】OnlyFans某博主/0h22jsrtbpem31p3ht7a7_source_3840x2160_ahq-12.mp4":        "/library/cn/OnlyFans某博主/OnlyFans某博主/01.mp4",
-		"【91porn.com】OnlyFans某博主/2.8私信 萝卜插入双洞（AI增强4K）.mp4":                                 "/library/cn/OnlyFans某博主/OnlyFans某博主/2.8私信 萝卜插入双洞 (AI增强4K).mp4",
+		"【91porn.com】OnlyFans某博主/[91porn.com] 睡衣特辑/0h11aaaa11bb22cc_source.mp4":     "/library/cn/某博主/睡衣特辑/01.mp4",
+		"【91porn.com】OnlyFans某博主/海边约拍_0h22jsrt.mp4":                                 "/library/cn/某博主/海边约拍/01.mp4",
+		"【91porn.com】OnlyFans某博主/海边约拍_9k3a1p8z (AI增强4K).mp4":                        "/library/cn/某博主/海边约拍/02.mp4",
+		"【91porn.com】OnlyFans某博主/0h22jsrtbpem31p3ht7a7_source_3840x2160_ahq-12.mp4": "/library/cn/某博主/某博主/01.mp4",
+		"【91porn.com】OnlyFans某博主/2.8私信 萝卜插入双洞（AI增强4K）.mp4":                          "/library/cn/某博主/某博主/2.8私信 萝卜插入双洞.mp4",
 	}
 	for _, r := range sbRes {
 		if want, ok := sbWant[r.Input]; ok && r.TargetPath != want {
@@ -242,8 +242,8 @@ func TestCNHierarchicalPack_P115AndCD2_ExecuteRollbackStrmCover(t *testing.T) {
 			if got := testNames(ms.listChildrenByPath("/library/cn/某博主/海边约拍")); !slices.Equal(got, []string{"01.chs.srt", "01.mp4", "02.mp4"}) {
 				t.Fatalf("海边约拍 files = %v, want [01.chs.srt 01.mp4 02.mp4]", got)
 			}
-			if got := testNames(ms.listChildrenByPath("/library/cn/某博主/某博主")); !slices.Equal(got, []string{"01.mp4", "02.mp4", "2.8私信 萝卜插入双洞 (AI增强4K).mp4"}) {
-				t.Fatalf("某博主 files = %v, want [01.mp4 02.mp4 2.8私信 萝卜插入双洞 (AI增强4K).mp4]", got)
+			if got := testNames(ms.listChildrenByPath("/library/cn/某博主/某博主")); !slices.Equal(got, []string{"01.mp4", "02.mp4", "2.8私信 萝卜插入双洞.mp4"}) {
+				t.Fatalf("某博主 files = %v, want [01.mp4 02.mp4 2.8私信 萝卜插入双洞.mp4]", got)
 			}
 
 			// 2. Verify local STRM + covers + NFO were generated in matching nested local subdirectories!
@@ -260,9 +260,9 @@ func TestCNHierarchicalPack_P115AndCD2_ExecuteRollbackStrmCover(t *testing.T) {
 				filepath.Join(strmRoot, "cn", "某博主", "某博主", "poster.jpg"),
 				filepath.Join(strmRoot, "cn", "某博主", "某博主", "01.strm"),
 				filepath.Join(strmRoot, "cn", "某博主", "某博主", "02.strm"),
-				filepath.Join(strmRoot, "cn", "某博主", "某博主", "2.8私信 萝卜插入双洞 (AI增强4K).strm"),
-				filepath.Join(strmRoot, "cn", "某博主", "某博主", "2.8私信 萝卜插入双洞 (AI增强4K)-poster.jpg"),
-				filepath.Join(strmRoot, "cn", "某博主", "某博主", "2.8私信 萝卜插入双洞 (AI增强4K).nfo"),
+				filepath.Join(strmRoot, "cn", "某博主", "某博主", "2.8私信 萝卜插入双洞.strm"),
+				filepath.Join(strmRoot, "cn", "某博主", "某博主", "2.8私信 萝卜插入双洞-poster.jpg"),
+				filepath.Join(strmRoot, "cn", "某博主", "某博主", "2.8私信 萝卜插入双洞.nfo"),
 			}
 			for _, p := range localChecks {
 				if _, err := os.Stat(p); err != nil {
@@ -384,7 +384,7 @@ func TestCNInboxRootLooseFiles_GroupingAndDuplicateSafety(t *testing.T) {
 	if got := testNames(ms.listChildrenByPath("/media/OnlyFans/OnlyFans")); !slices.Equal(got, []string{"01.mp4", "02.mp4"}) {
 		t.Fatalf("OnlyFans parent-bucket files = %v, want [01.mp4 02.mp4]", got)
 	}
-	if got := testNames(ms.listChildrenByPath("/media/OnlyFans/2 8私信 萝卜插入双洞")); !slices.Equal(got, []string{"2.8私信 萝卜插入双洞 (AI增强4K).mp4"}) {
+	if got := testNames(ms.listChildrenByPath("/media/OnlyFans/2.8私信 萝卜插入双洞")); !slices.Equal(got, []string{"2.8私信 萝卜插入双洞.mp4"}) {
 		t.Fatalf("standalone video files = %v", got)
 	}
 
@@ -514,8 +514,8 @@ func TestCNHierarchicalPack_NoFolderExplosionForManyUniqueVideos(t *testing.T) {
 			t.Fatalf("expected 3 hash files numbered 01..03, got %q, %q, %q",
 				bySrc[hashFiles[0]].TargetName, bySrc[hashFiles[1]].TargetName, bySrc[hashFiles[2]].TargetName)
 		}
-		if got := bySrc["独特主题001剧情实录（AI增强4K）.mp4"].TargetName; got != "独特主题001剧情实录 (AI增强4K).mp4" {
-			t.Fatalf("first titled video = %q, want 独特主题001剧情实录 (AI增强4K).mp4", got)
+		if got := bySrc["独特主题001剧情实录（AI增强4K）.mp4"].TargetName; got != "独特主题001剧情实录.mp4" {
+			t.Fatalf("first titled video = %q, want 独特主题001剧情实录.mp4", got)
 		}
 		for i := 2; i <= 100; i++ {
 			name := fmt.Sprintf("独特主题%03d剧情实录.mp4", i)
@@ -592,8 +592,8 @@ func TestCNHierarchicalPack_NoFolderExplosionForManyUniqueVideos(t *testing.T) {
 			t.Fatalf("expected 3 hash files numbered 01..03, got %q, %q, %q",
 				bySrc[hashFiles[0]].TargetName, bySrc[hashFiles[1]].TargetName, bySrc[hashFiles[2]].TargetName)
 		}
-		if got := bySrc["独特主题001剧情实录（AI增强4K）.mp4"].TargetName; got != "独特主题001剧情实录 (AI增强4K).mp4" {
-			t.Fatalf("first titled video = %q, want 独特主题001剧情实录 (AI增强4K).mp4", got)
+		if got := bySrc["独特主题001剧情实录（AI增强4K）.mp4"].TargetName; got != "独特主题001剧情实录.mp4" {
+			t.Fatalf("first titled video = %q, want 独特主题001剧情实录.mp4", got)
 		}
 		for i := 2; i <= 100; i++ {
 			name := fmt.Sprintf("独特主题%03d剧情实录.mp4", i)
@@ -686,7 +686,7 @@ func TestCNHierarchicalPack_NoFolderExplosionForManyUniqueVideos(t *testing.T) {
 				if len(parentBucketFiles) != 103 {
 					t.Fatalf("%s parent bucket file count = %d, want 103", backend, len(parentBucketFiles))
 				}
-				for _, want := range []string{"01.mp4", "02.mp4", "03.mp4", "独特主题001剧情实录 (AI增强4K).mp4", "独特主题100剧情实录.mp4"} {
+				for _, want := range []string{"01.mp4", "02.mp4", "03.mp4", "独特主题001剧情实录.mp4", "独特主题100剧情实录.mp4"} {
 					if !slices.Contains(parentBucketFiles, want) {
 						t.Fatalf("%s parent bucket missing %q", backend, want)
 					}

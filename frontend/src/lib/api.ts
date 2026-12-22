@@ -36,6 +36,7 @@ import type {
   EmbyBrowseMode,
   EmbyBrowseResponse,
   EmbyGenresResponse,
+  EmbyHomeResponse,
   EmbyItemDetailResponse,
   EmbyStatusResponse,
   EmbySyncStatus,
@@ -762,6 +763,8 @@ export const api = {
       { signal },
     );
   },
+  getEmbyHome: (signal?: AbortSignal) =>
+    request<EmbyHomeResponse>('/api/emby/home', { signal }),
   getEmbyItemDetail: (id: string) =>
     request<EmbyItemDetailResponse>(`/api/emby/items/${encodeURIComponent(id)}`),
   getEmbyGenres: (parentId?: string, signal?: AbortSignal) => {

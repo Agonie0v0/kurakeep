@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const (
@@ -21,7 +22,13 @@ const (
 	maxEmbyImageBytes      = 16 << 20
 	defaultImageMaxWidth   = 800
 	maxAllowedImageWidth   = 2000
-	defaultItemFieldsParam = "Path,Overview,Genres,People,Tags,Studios,ProductionYear,PremiereDate,DateCreated,RunTimeTicks,Container,MediaSources,UserData,CommunityRating,OriginalTitle,ChildCount,ParentId,IsFolder"
+	defaultItemFieldsParam = "Path,Overview,Genres,People,Tags,Studios,ProductionYear,PremiereDate,DateCreated,RunTimeTicks,Container,MediaSources,UserData,CommunityRating,OriginalTitle,ChildCount,ParentId,IsFolder,SeriesName,ParentIndexNumber,IndexNumber"
+	homeResumeFieldsParam  = "Path,MediaSources,MediaStreams,Overview,ImageTags,BackdropImageTags,UserData,RunTimeTicks,ProductionYear,OriginalTitle,DateCreated,ParentId,SeriesName,ParentIndexNumber,IndexNumber"
+	homeSectionFieldsParam = "Path,MediaSources,MediaStreams,Genres,Tags,People,Overview,ImageTags,BackdropImageTags,UserData,DateCreated,ProductionYear,CommunityRating,RunTimeTicks,OriginalTitle,ParentId,SeriesName,ParentIndexNumber,IndexNumber"
+	maxHomeSections        = 12
+	homeSectionItemLimit   = 12
+	homeResumeLimit        = 12
+	homeConcurrencyLimit   = 4
 )
 
 var (
@@ -43,6 +50,9 @@ type LibraryView struct {
 	ID             string `json:"id"`
 	Name           string `json:"name"`
 	CollectionType string `json:"collection_type"`
+	HasPrimary     bool   `json:"has_primary,omitempty"`
+	HasBackdrop    bool   `json:"has_backdrop,omitempty"`
+	ItemCount      int    `json:"item_count,omitempty"`
 }
 
 // BrowseQuery specifies filtering, sorting, mode, and pagination for Emby library browsing.
@@ -116,6 +126,25 @@ type BrowseItem struct {
 	Container       string      `json:"container,omitempty"`
 	People          []PersonRef `json:"people,omitempty"`
 	ParentID        string      `json:"parent_id,omitempty"`
+	SeriesName      string      `json:"series_name,omitempty"`
+	SeasonNumber    int         `json:"season_number,omitempty"`
+	EpisodeNumber   int         `json:"episode_number,omitempty"`
+}
+
+// HomeSection represents one Emby library shelf with its latest items.
+type HomeSection struct {
+	ViewID         string       `json:"view_id"`
+	ViewName       string       `json:"view_name"`
+	CollectionType string       `json:"collection_type,omitempty"`
+	Total          int          `json:"total"`
+	Items          []BrowseItem `json:"items"`
+}
+
+// HomeResult aggregates top-level views, continue-watching resume items, and per-library latest shelves.
+type HomeResult struct {
+	Views    []LibraryView `json:"views"`
+	Resume   []BrowseItem  `json:"resume"`
+	Sections []HomeSection `json:"sections"`
 }
 
 // BrowseResult bundles a page of Emby library items and the total matching count.
@@ -174,10 +203,12 @@ func (c *Client) doGetJSON(ctx context.Context, endpoint string) ([]byte, error)
 }
 
 type embyViewDTO struct {
-	ID             string `json:"Id"`
-	ItemID         string `json:"ItemId"`
-	Name           string `json:"Name"`
-	CollectionType string `json:"CollectionType"`
+	ID                string            `json:"Id"`
+	ItemID            string            `json:"ItemId"`
+	Name              string            `json:"Name"`
+	CollectionType    string            `json:"CollectionType"`
+	ImageTags         map[string]string `json:"ImageTags"`
+	BackdropImageTags []string          `json:"BackdropImageTags"`
 }
 
 type embyViewsEnvelope struct {
@@ -220,6 +251,8 @@ func parseLibraryViews(body []byte) ([]LibraryView, error) {
 			ID:             id,
 			Name:           strings.TrimSpace(d.Name),
 			CollectionType: strings.TrimSpace(d.CollectionType),
+			HasPrimary:     hasImageTag(d.ImageTags, "Primary"),
+			HasBackdrop:    len(d.BackdropImageTags) > 0 || hasImageTag(d.ImageTags, "Backdrop"),
 		})
 	}
 	return views, nil
@@ -496,6 +529,9 @@ type embyBrowseItemDTO struct {
 	UserData          *embyUserData      `json:"UserData"`
 	ImageTags         map[string]string  `json:"ImageTags"`
 	BackdropImageTags []string           `json:"BackdropImageTags"`
+	SeriesName        string             `json:"SeriesName"`
+	ParentIndexNumber int                `json:"ParentIndexNumber"`
+	IndexNumber       int                `json:"IndexNumber"`
 }
 
 type embyBrowseRespDTO struct {
@@ -881,7 +917,150 @@ func (c *Client) mapBrowseItem(dto embyBrowseItemDTO) BrowseItem {
 		Container:       strings.TrimSpace(dto.Container),
 		People:          people,
 		ParentID:        strings.TrimSpace(dto.ParentID),
+		SeriesName:      strings.TrimSpace(dto.SeriesName),
+		SeasonNumber:    dto.ParentIndexNumber,
+		EpisodeNumber:   dto.IndexNumber,
 	}
+}
+
+// BrowseHome aggregates library views, continue-watching items, and latest items per library shelf.
+func (c *Client) BrowseHome(ctx context.Context) (*HomeResult, error) {
+	if err := c.checkReady(); err != nil {
+		return nil, err
+	}
+
+	uid, err := c.resolvePreferredUserID(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	views, err := c.ListViews(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if views == nil {
+		views = []LibraryView{}
+	}
+
+	sectionCount := len(views)
+	if sectionCount > maxHomeSections {
+		sectionCount = maxHomeSections
+	}
+
+	var (
+		resume       = []BrowseItem{}
+		rawSections  = make([]HomeSection, sectionCount)
+		sectionTotal = make([]int, sectionCount)
+		sem          = make(chan struct{}, homeConcurrencyLimit)
+		wg           sync.WaitGroup
+	)
+
+	if uid != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+
+			params := url.Values{}
+			params.Set("Recursive", "true")
+			params.Set("Limit", strconv.Itoa(homeResumeLimit))
+			params.Set("ImageTypeLimit", "1")
+			params.Set("Fields", homeResumeFieldsParam)
+			endpoint := fmt.Sprintf("%s/Users/%s/Items/Resume?%s", c.opts.BaseURL, url.PathEscape(uid), params.Encode())
+
+			body, rErr := c.doGetJSON(ctx, endpoint)
+			if rErr != nil {
+				return
+			}
+			var parsed embyBrowseRespDTO
+			if json.Unmarshal(body, &parsed) != nil || len(parsed.Items) == 0 {
+				return
+			}
+			mapped := make([]BrowseItem, 0, len(parsed.Items))
+			for _, dto := range parsed.Items {
+				mapped = append(mapped, c.mapBrowseItem(dto))
+			}
+			resume = mapped
+		}()
+	}
+
+	for i := 0; i < sectionCount; i++ {
+		idx := i
+		view := views[idx]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+
+			params := url.Values{}
+			params.Set("ParentId", view.ID)
+			params.Set("Recursive", "true")
+			params.Set("IncludeItemTypes", "Movie,Video,Series")
+			params.Set("SortBy", "DateCreated")
+			params.Set("SortOrder", "Descending")
+			params.Set("Limit", strconv.Itoa(homeSectionItemLimit))
+			params.Set("ImageTypeLimit", "1")
+			params.Set("Fields", homeSectionFieldsParam)
+
+			var endpoint string
+			if uid != "" {
+				endpoint = fmt.Sprintf("%s/Users/%s/Items?%s", c.opts.BaseURL, url.PathEscape(uid), params.Encode())
+			} else {
+				endpoint = c.opts.BaseURL + "/Items?" + params.Encode()
+			}
+
+			body, sErr := c.doGetJSON(ctx, endpoint)
+			if sErr != nil {
+				return
+			}
+			var parsed embyBrowseRespDTO
+			if json.Unmarshal(body, &parsed) != nil {
+				return
+			}
+			items := make([]BrowseItem, 0, len(parsed.Items))
+			for _, dto := range parsed.Items {
+				items = append(items, c.mapBrowseItem(dto))
+			}
+			total := parsed.TotalRecordCount
+			if total < len(items) {
+				total = len(items)
+			}
+			sectionTotal[idx] = total
+			rawSections[idx] = HomeSection{
+				ViewID:         view.ID,
+				ViewName:       view.Name,
+				CollectionType: view.CollectionType,
+				Total:          total,
+				Items:          items,
+			}
+		}()
+	}
+
+	wg.Wait()
+
+	sections := make([]HomeSection, 0, sectionCount)
+	for i := 0; i < sectionCount; i++ {
+		views[i].ItemCount = sectionTotal[i]
+		if len(rawSections[i].Items) > 0 {
+			sections = append(sections, rawSections[i])
+		}
+	}
+
+	return &HomeResult{
+		Views:    views,
+		Resume:   resume,
+		Sections: sections,
+	}, nil
 }
 
 // GetItemDetail fetches full metadata and breadcrumb ancestors for a single Emby item.

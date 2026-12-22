@@ -1266,12 +1266,14 @@ type cleanVideoSpec struct {
 }
 
 // planCleanVideoTargetNames decides each CN/clean-pipeline video's target filename:
-//   - Single video: keeps cleaned keywords (with tech tags like (AI增强4K)/1080P/HEVC preserved);
-//     when the video itself carries no keywords, falls back to the cleaned folder name.
-//   - Multi-video folder: keeps cleaned keywords for videos that carry distinct meaningful keywords,
-//     while numbering pure serials, same-prefix series (JJ-1/JJ-2, 主播_01/02, JJ-上/下),
-//     random hashes / platform exports (_source, ahq-12, VID_...), and folder-duplicate names
-//     sequentially from 01 (or 001 when >= 100 files require numbering).
+//   - Single video: keeps pure cleaned keywords (stripping URL ads, watermarks, resolutions,
+//     frame rates, and export model tags); when the video itself carries no keywords, falls
+//     back to the cleaned folder name.
+//   - Multi-video folder: keeps pure cleaned keywords (stripping redundant leading folder/creator
+//     prefix) for videos that carry distinct meaningful keywords, while numbering pure serials,
+//     same-prefix series (JJ-1/JJ-2, 主播_01/02, JJ-上/下), random hashes / platform exports
+//     (_source, ahq-12, VID_...), and folder-duplicate names sequentially from 01 (or 001 when
+//     >= 100 files require numbering).
 func planCleanVideoTargetNames(
 	ordered []cleanVideoSpec,
 	entryName string,
@@ -1293,7 +1295,7 @@ func planCleanVideoTargetNames(
 		return out
 	}
 
-	// Single-video work: prefer cleaned keyword filename with tech tags preserved.
+	// Single-video work: prefer pure cleaned keyword filename.
 	if n == 1 {
 		v := ordered[0]
 		ext := filepathExtLower(v.name)
@@ -1386,10 +1388,9 @@ func planCleanVideoTargetNames(
 		ext := filepathExtLower(v.name)
 		var targetFile string
 		if !useSerial[i] {
-			cleanStem := sanitizeCNTitle(
-				cleanCNVideoNameWithAliases(v.name, maxLen, cfg.Words, aliases, trackHits, incrementHit),
-				maxLen,
-			)
+			rawStem := cleanCNVideoNameWithAliases(v.name, maxLen, cfg.Words, aliases, trackHits, incrementHit)
+			rawStem = stripRedundantFolderPrefix(rawStem, folderTitle)
+			cleanStem := sanitizeCNTitle(rawStem, maxLen)
 			if cleanStem != "" {
 				targetFile = deduplicateFileName(cleanStem+ext, usedNames)
 			}
@@ -1402,6 +1403,181 @@ func planCleanVideoTargetNames(
 		out[i] = targetFile
 	}
 	return out
+}
+
+var folderPrefixStopWords = map[string]struct{}{
+	"the": {}, "and": {}, "for": {}, "with": {}, "from": {}, "this": {}, "that": {},
+	"new": {}, "hot": {}, "top": {}, "all": {}, "pro": {}, "vip": {}, "sex": {}, "xxx": {},
+	"best": {}, "full": {}, "part": {}, "vol": {}, "set": {}, "pack": {}, "only": {}, "fans": {},
+	"free": {}, "real": {}, "live": {}, "show": {}, "video": {}, "videos": {}, "movie": {}, "movies": {},
+	"clip": {}, "clips": {}, "girl": {}, "girls": {}, "boy": {}, "boys": {}, "our": {}, "you": {},
+	"your": {}, "her": {}, "his": {}, "one": {}, "two": {}, "raw": {}, "cam": {},
+}
+
+func isFolderPrefixSep(r rune) bool {
+	if unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case '-', '_', '·', ':', '：', '—', '–', '|', '/':
+		return true
+	default:
+		return false
+	}
+}
+
+func isASCIILatinOrDigit(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+}
+
+func splitFolderPrefixTokens(s string) []string {
+	var tokens []string
+	var cur []rune
+	for _, r := range s {
+		if isFolderPrefixSep(r) {
+			if len(cur) > 0 {
+				tokens = append(tokens, string(cur))
+				cur = cur[:0]
+			}
+			continue
+		}
+		cur = append(cur, r)
+	}
+	if len(cur) > 0 {
+		tokens = append(tokens, string(cur))
+	}
+	return tokens
+}
+
+func matchNormalizedFolderPrefix(stemRunes []rune, tokens []string, requireExplicitSepAfterNonLatin bool) (string, bool) {
+	if len(stemRunes) == 0 || len(tokens) == 0 {
+		return "", false
+	}
+	idx := 0
+	for ti, tok := range tokens {
+		if ti > 0 {
+			for idx < len(stemRunes) && isFolderPrefixSep(stemRunes[idx]) {
+				idx++
+			}
+		}
+		tokRunes := []rune(tok)
+		if idx+len(tokRunes) > len(stemRunes) {
+			return "", false
+		}
+		for j, tr := range tokRunes {
+			if unicode.ToLower(stemRunes[idx+j]) != unicode.ToLower(tr) {
+				return "", false
+			}
+		}
+		idx += len(tokRunes)
+	}
+	if idx == 0 || idx >= len(stemRunes) {
+		return "", false
+	}
+
+	lastMatched := stemRunes[idx-1]
+	nextRune := stemRunes[idx]
+	if isASCIILatinOrDigit(lastMatched) {
+		if isASCIILatinOrDigit(nextRune) {
+			return "", false
+		}
+	} else if requireExplicitSepAfterNonLatin && !isFolderPrefixSep(nextRune) {
+		return "", false
+	}
+
+	for idx < len(stemRunes) && isFolderPrefixSep(stemRunes[idx]) {
+		idx++
+	}
+	if idx >= len(stemRunes) {
+		return "", false
+	}
+	return strings.TrimSpace(string(stemRunes[idx:])), true
+}
+
+func isValidStrippedStem(rest string) bool {
+	rest = strings.TrimSpace(rest)
+	if rest == "" {
+		return false
+	}
+	validCount := 0
+	hasLetter := false
+	for _, r := range rest {
+		if unicode.IsLetter(r) {
+			hasLetter = true
+			validCount++
+		} else if unicode.IsDigit(r) {
+			validCount++
+		}
+	}
+	return hasLetter && validCount >= 2
+}
+
+// stripRedundantFolderPrefix strips a redundant leading folder/creator prefix from a cleaned video stem
+// when the video sits inside folderTitle (e.g. "Nana taipei" -> "nana-我的老师第二部" becomes "我的老师第二部").
+// It preserves cleanedVideoStem unchanged if stripping would leave an empty, numeric-only, or <2 char stem.
+func stripRedundantFolderPrefix(cleanedVideoStem, folderTitle string) string {
+	stem := strings.TrimSpace(cleanedVideoStem)
+	folder := strings.TrimSpace(folderTitle)
+	if stem == "" || folder == "" {
+		return cleanedVideoStem
+	}
+	tokens := splitFolderPrefixTokens(folder)
+	if len(tokens) == 0 {
+		return cleanedVideoStem
+	}
+	stemRunes := []rune(stem)
+
+	// 1. Try stripping the full folder title first (case- and separator-insensitive).
+	fullValidChars := 0
+	for _, tok := range tokens {
+		for _, r := range tok {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				fullValidChars++
+			}
+		}
+	}
+	if fullValidChars >= 2 {
+		if rest, ok := matchNormalizedFolderPrefix(stemRunes, tokens, false); ok {
+			if isValidStrippedStem(rest) {
+				return rest
+			}
+			// Full folder title matched but remaining stem is unsafe (e.g. "Nana taipei 1"); do not degrade to first-token strip.
+			return cleanedVideoStem
+		}
+	}
+
+	// 2. For multi-word folder titles (e.g. "Nana taipei"), also allow stripping a non-stopword first token.
+	if len(tokens) >= 2 {
+		first := tokens[0]
+		firstRunes := []rune(first)
+		allASCII := true
+		hasLetter := false
+		for _, r := range firstRunes {
+			if !isASCIILatinOrDigit(r) {
+				allASCII = false
+			}
+			if unicode.IsLetter(r) {
+				hasLetter = true
+			}
+		}
+		if hasLetter {
+			if allASCII {
+				if len(firstRunes) >= 3 {
+					if _, stop := folderPrefixStopWords[strings.ToLower(first)]; !stop {
+						if rest, ok := matchNormalizedFolderPrefix(stemRunes, []string{first}, false); ok && isValidStrippedStem(rest) {
+							return rest
+						}
+					}
+				}
+			} else if len(firstRunes) >= 2 {
+				if rest, ok := matchNormalizedFolderPrefix(stemRunes, []string{first}, true); ok && isValidStrippedStem(rest) {
+					return rest
+				}
+			}
+		}
+	}
+
+	return cleanedVideoStem
 }
 
 type cleanTreeVideoInput struct {
@@ -2689,10 +2865,9 @@ func planCleanDirectoryTree(
 					ext := filepathExtLower(cv.input.entry.Name)
 					var targetFile string
 					if cv.hasKW {
-						vidStem := sanitizeCNTitle(
-							cleanCNVideoNameWithAliases(cv.input.entry.Name, maxLen, opts.cfg.Words, opts.aliases, opts.trackAliasHits, opts.incrementHit),
-							maxLen,
-						)
+						rawStem := cleanCNVideoNameWithAliases(cv.input.entry.Name, maxLen, opts.cfg.Words, opts.aliases, opts.trackAliasHits, opts.incrementHit)
+						rawStem = stripRedundantFolderPrefix(rawStem, parentBucket)
+						vidStem := sanitizeCNTitle(rawStem, maxLen)
 						if vidStem == "" {
 							vidStem = sanitizeCNTitle(cv.groupTitle, maxLen)
 						}

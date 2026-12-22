@@ -53,22 +53,28 @@ var genericDirNames = map[string]struct{}{
 	"未命名": {}, "untitled": {}, "资源": {}, "视频": {}, "影片": {},
 }
 
+const commonDomainTLDs = `online|group|store|space|world|today|cloud|click|adult|video|movie|film|info|mobi|site|asia|buzz|club|live|link|life|news|wiki|work|zone|cool|plus|best|love|sexy|porn|pics|shop|tech|cyou|wang|team|com|net|org|biz|top|vip|xyz|cfd|lol|lat|ink|fun|icu|pro|win|bid|red|kim|one|pub|run|moe|acg|ren|xin|ltd|xxx|sex|cam|tube|app|cc|la|cn|io|me|to|co|pw|gg|ws|in|tw|hk|jp|uk|de|ru|sx|fm|bz|si|us|im|su|ac|sh|vc|cx|li|st|so|is|ms|nu|eu|tv`
+
 var (
-	urlRe          = regexp.MustCompile(`(?i)https?://[^\s\]\)】）}]+`)
-	domainAtRe     = regexp.MustCompile(`(?i)(?:^|[\s\[【(（])(?:https?://)?(?:www\.)?[a-z0-9][a-z0-9.\-]{0,40}\.[a-z]{2,10}\s*@`)
-	leadingAtTagRe = regexp.MustCompile(`(?i)^\s*[a-z0-9][a-z0-9._\-]{1,30}\s*@`)
-	wwwDomainRe    = regexp.MustCompile(`(?i)\bwww\.[a-z0-9][a-z0-9\-]{0,40}(?:\.[a-z0-9\-]{1,30})*\.[a-z]{2,10}(?:/[^\s\]\)】）}]*)?`)
-	domainRe       = regexp.MustCompile(`(?i)\b[a-z0-9][a-z0-9\-]{1,30}\.(?:com|net|cc|xyz|top|vip|cn|io|org|site|club|info|one|app|live|tv|la|me|to|co|pw|gg|ws|in|tw|hk|jp|uk|de|ru|biz|pro|sx|fm|bz|si|us|im|su|fun|icu|cyou|shop|work|link|online|space|world|tech|pub|moe|ac|sh)\b(?:/[^\s\]\)】）}]*)?`)
+	urlRe          = regexp.MustCompile(`(?i)https?://(?:www\.)?[a-z0-9][a-z0-9.\-]{0,60}\.[a-z]{2,10}(?::\d{2,5})?(?:/[a-z0-9._~:/?#\[\]!$&'()*+,;=%\-]*)?(?:\s*[@＠])?`)
+	wwwDomainAtRe  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(www\.[a-z0-9][a-z0-9\-]{0,30}(?:\.[a-z0-9\-]{1,24})*\.[a-z]{2,10}\s*[@＠])`)
+	domainAtRe     = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])([a-z0-9][a-z0-9\-]{0,30}(?:\.[a-z0-9\-]{1,24})*\.[a-z]{2,10}\s*[@＠])`)
+	leadingAtTagRe = regexp.MustCompile(`(?i)^\s*[a-z0-9][a-z0-9._\-]{1,30}\s*[@＠]`)
+	wwwDomainRe    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(www\.[a-z0-9][a-z0-9\-]{0,40}(?:\.[a-z0-9\-]{1,30})*\.[a-z]{2,10}(?:/[a-z0-9._~:/?#\[\]!$&'()*+,;=%\-]*)?)(?:$|[^a-z0-9])`)
+	domainRe       = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])((?:[a-z0-9][a-z0-9\-]{0,20}\.[a-z0-9][a-z0-9\-]{0,30}|[a-z0-9][a-z0-9\-]{1,30})\.(?:` + commonDomainTLDs + `)(?:/[a-z0-9._~:/?#\[\]!$&'()*+,;=%\-]*)?)(?:$|[^a-z0-9])`)
 
 	// Built-in technical spec & edition stripping (effective even when DB stores older custom word lists).
-	builtinFrameRateRe = regexp.MustCompile(`(?i)(^|[^0-9])(?:24|25|30|48|50|60|90|120|144|240)\s*(?:fps\b|hz\b|帧率|帧)`)
-	builtinResCodecRe  = regexp.MustCompile(`(?i)\b(?:480[pi]|720[pi]|1080[pi]|1440[pi]|2160[pi]|4320[pi]|(?:ai\s*)?(?:2k|4k|8k)|\d{3,4}x\d{3,4}|10bit|8bit|hdr10?|x\.?26[45]|h\.?26[45]|hevc|avc|av1|aac|ac3|dts|flac|web-?dl|webrip|bluray|bdrip|dvdrip|hdrip|hdtv|remux|60fps|30fps|120fps)\b`)
-	builtinCNTechRe    = regexp.MustCompile(`(?i)(?:AI高清修复版?|AI超清修复版?|AI修复版?|AI增强版?|高清修复版?|超清修复版?|4K修复版?|修复版|重制版|增强版|补帧版|插帧版|精修版|典藏版|珍藏版|无水印版?|去水印版?|未删减版?|无删减版?|完整无删减|完整版|高清版|超清版|蓝光原盘|蓝光版?|原画质|原画版?|纯享版|纯净版|加长版|国语中字|中文字幕|双语字幕|超高码率|高码率|高画质|补帧|插帧|超清|高清)`)
-	builtinBracketHint = regexp.MustCompile(`(?i)(?:永久地址|最新地址|发布页|最新域名|防走失|防屏蔽|论坛|社区|98堂|色花堂)`)
+	builtinFrameRateASCIIRe = regexp.MustCompile(`(?i)(?:^|[^0-9])((?:24|25|30|48|50|60|90|120|144|240)\s*(?:fps|hz))(?:$|[^a-z0-9])`)
+	builtinFrameRateCJKRe   = regexp.MustCompile(`(?i)(?:^|[^0-9])((?:24|25|30|48|50|60|90|120|144|240)\s*(?:帧率|帧))`)
+	builtinResCodecRe       = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])((?:480[pi]|540[pi]|720[pi]|1080[pi]|1440[pi]|2160[pi]|4320[pi]|(?:ai\s*)?(?:2k|4k|8k)|\d{3,4}[x×]\d{3,4}|10bit|8bit|hdr10\+?|uhd|fhd|topaz|x\.?26[45]|h\.?26[45]|hevc|avc|av1|aac|ac3|dts|flac|web-?dl|webrip|blu-?ray|bdrip|dvdrip|hdrip|hdtv|remux))(?:$|[^a-z0-9])`)
+	builtinCNTechRe         = regexp.MustCompile(`(?i)(?:AI画质增强版?|AI高清修复版?|AI超清修复版?|AI增强(?:[248]K)?版?|AI修复(?:[248]K)?版?|AI超分(?:[248]K)?版?|AI高清版?|AI超清版?|(?:AI\s*)?[248]K(?:修复版?|超清版?|高清版?|重制版?|增强版?|画质)|画质增强版?|高清修复版?|超清修复版?|修复版|重制版|增强版|补帧版|插帧版|精修版|典藏版|珍藏版|无水印版?|去水印版?|未删减版?|无删减版?|完整无删减|完整版|高清版|超清版|蓝光原盘|蓝光版?|原画质|原画版?|纯享版|纯净版|加长版|国语中字|中文字幕|双语字幕|超高码率|高码率|高画质|补帧|插帧|超清|高清)`)
+	builtinBracketHint      = regexp.MustCompile(`(?i)(?:永久地址|最新地址|发布页|最新域名|防走失|防屏蔽|论坛|社区|98堂|色花堂)`)
+	platformWatermarkRe     = regexp.MustCompile(`(?i)onlyfans`)
+	trailingCopyIndexRe     = regexp.MustCompile(`\s*\(\s*\d{1,2}\s*\)\s*$`)
 
 	// Group 1: full date; Group 2/3/4: separated Y/M/D; Group 5/6/7: compact Y/M/D
-	dateRe      = regexp.MustCompile(`(?:^|[^0-9])((20\d{2})[-年./](1[0-2]|0?[1-9])[-月./](3[01]|[12]\d|0?[1-9])日?|(20\d{2})(1[0-2]|0[1-9])(3[01]|[12]\d|0[1-9]))(?:$|[^0-9])`)
-	yearMonthRe = regexp.MustCompile(`(?:^|[^0-9])((20\d{2})\s*年\s*(1[0-2]|0?[1-9])\s*月)`)
+	dateRe      = regexp.MustCompile(`(?:^|[^0-9])((199\d|20\d{2})[-年./](1[0-2]|0?[1-9])[-月./](3[01]|[12]\d|0?[1-9])日?|(199\d|20\d{2})(1[0-2]|0[1-9])(3[01]|[12]\d|0[1-9]))(?:$|[^0-9])`)
+	yearMonthRe = regexp.MustCompile(`(?:^|[^0-9])((199\d|20\d{2})\s*年\s*(1[0-2]|0?[1-9])\s*月)`)
 	shortDateRe = regexp.MustCompile(`(?:^|[^0-9])((1[0-2]|0?[1-9])月(3[01]|[12]\d|0?[1-9])[日号])`)
 	// Leading promotional prefixes stripped only from the beginning of the remaining title body.
 	leadingPromoRe = regexp.MustCompile(`^(?:最新新作|重磅新作|最新首发|重磅首发|独家首发|全网首发|网盘首发|最新流出|内部流出|会员专享|付费资源|精品推荐|强烈推荐|每日更新|免费观看|在线观看|合集下载|新作|新片|首发|独家|最新|重磅)`)
@@ -82,10 +88,10 @@ var (
 	// Source tag helper patterns.
 	leadingPrefixAtRe = regexp.MustCompile(`^\s*@([a-zA-Z0-9._\-\p{Han}]{2,32})`)
 	leadingBracketRe  = regexp.MustCompile(`^\s*[【\[「『（(｟{]([^】\]」』）)｠}]+)[】\]」』）)｠}]`)
-	domainExtractRe   = regexp.MustCompile(`(?i)(?:https?://)?(?:www\.)?([a-z0-9][a-z0-9\-]{0,40}(?:\.[a-z0-9\-]{1,30})*\.(?:com|net|cc|xyz|top|vip|cn|io|org|site|club|info|one|app|live|tv|la|me|to|co|pw|gg|ws|in|tw|hk|jp|uk|de|ru|biz|pro|sx|fm|bz|si|us|im|su|fun|icu|cyou|shop|work|link|online|space|world|tech|pub|moe|ac|sh))\b`)
-	urlHostExtractRe  = regexp.MustCompile(`(?i)https?://(?:www\.)?([a-z0-9][a-z0-9.\-]{1,60}\.[a-z]{2,10})(?:[:/\s\]\)】）}?#]|$)`)
-	wwwHostExtractRe  = regexp.MustCompile(`(?i)\bwww\.([a-z0-9][a-z0-9.\-]{1,60}\.[a-z]{2,10})(?:[:/\s\]\)】）}?#@]|$)`)
-	domainAtHostRe    = regexp.MustCompile(`(?i)(?:^|[\s\[【(（])(?:https?://)?(?:www\.)?([a-z0-9][a-z0-9.\-]{0,40}\.[a-z]{2,10})\s*@`)
+	domainExtractRe   = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:https?://)?(?:www\.)?((?:[a-z0-9][a-z0-9\-]{0,20}\.[a-z0-9][a-z0-9\-]{0,30}|[a-z0-9][a-z0-9\-]{1,30})\.(?:` + commonDomainTLDs + `))(?:$|[^a-z0-9])`)
+	urlHostExtractRe  = regexp.MustCompile(`(?i)https?://(?:www\.)?([a-z0-9][a-z0-9.\-]{1,60}\.[a-z]{2,10})(?:[:/\s\]\)】）}?#@＠]|$)`)
+	wwwHostExtractRe  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])www\.([a-z0-9][a-z0-9\-]{0,40}(?:\.[a-z0-9\-]{1,30})*\.[a-z]{2,10})(?:$|[^a-z0-9])`)
+	domainAtHostRe    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:https?://)?(?:www\.)?([a-z0-9][a-z0-9\-]{0,30}(?:\.[a-z0-9\-]{1,24})*\.[a-z]{2,10})\s*[@＠]`)
 
 	// Machine-generated noise patterns stripped before sepRe destroys delimiters.
 	uuidRe         = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:$|[^a-z0-9])`)
@@ -95,8 +101,8 @@ var (
 	clipSegRe      = regexp.MustCompile(`(?i)(?:^|[\s._\-—–])((?:seg(?:ment)?|cut|clip|chunk)[._\-]?\d{1,4}|merged|trimmed|losslesscut)(?:$|[\s._\-—–])`)
 
 	// Export / AI-upscale model tokens and generic placeholder names that carry no subject keywords by themselves.
-	exportOnlyTokenRe = regexp.MustCompile(`(?i)^(?:source|original|orig|raw|export|output|final|master|main|part|full|copy|rec|record|stream|download|hd|sd|fhd|uhd|topaz|upscale|upscaled|enhanced|encoded|reencode|ahq|amq|alq|ghq|gcg|prob|iris|nyx|rhea|apollo|chronos|proteus|gaia|artemis|theia|dionysus|video|movie|clip|file|media|untitled|default|temp|tmp|unknown|new)$`)
-	exportModelCodeRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])((?:ahq|amq|alq|ghq|gcg|prob|iris|nyx|rhea|apollo|chronos|proteus|gaia|artemis|theia|dionysus)[-_]?\d{1,3})(?:$|[^a-z0-9])`)
+	exportOnlyTokenRe = regexp.MustCompile(`(?i)^(?:source|original|orig|raw|export|output|final|master|main|part|full|copy|rec|record|stream|download|hd|sd|fhd|uhd|topaz|upscale|upscaled|enhanced|encoded|reencode|ahq|amq|alq|ghq|gcg|chf|chr|apo|apf|prob|iris|nyx|rhea|apollo|chronos|proteus|gaia|artemis|theia|dionysus|video|movie|clip|file|media|untitled|default|temp|tmp|unknown|new)$`)
+	exportModelCodeRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])((?:ahq|amq|alq|ghq|gcg|chf|chr|apo|apf|prob|iris|nyx|rhea|apollo|chronos|proteus|gaia|artemis|theia|dionysus|thd|thf|thm|dtv|ddv|dtd)[-_]?\d{1,3}|(?:ahq|amq|alq|ghq|gcg|chf))(?:$|[^a-z0-9])`)
 
 	// Trailing series/part suffixes used to detect same-prefix multi-part collections (e.g. JJ-1/JJ-2, 主播_01/主播_02, JJ-上/JJ-下).
 	seriesTrailNumRe     = regexp.MustCompile(`(?i)^(.+?)[\s._\-—–]+(?:(?:p|ep|part|cd|disc|no|vol|v)\s*)?(\d{1,3})$`)
@@ -106,11 +112,12 @@ var (
 	seriesTrailCJKParBRe = regexp.MustCompile(`^(.+?)\s*[\(\[（【]\s*(?:上集|中集|下集|上部|中部|下部|上篇|中篇|下篇|前篇|后篇|上|中|下)\s*[\)\]）】]$`)
 	seriesTrailLetterRe  = regexp.MustCompile(`^(.+?)[\s._\-—–]+([A-Za-z])$`)
 
-	bracketRe       = regexp.MustCompile(`[【\[「『（(｟{]([^】\]」』）)｠}]*)[】\]」』）)｠}]`)
-	emojiRe         = regexp.MustCompile(`[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{2190}-\x{21FF}\x{FE0F}\x{200D}]`)
-	sepRe           = regexp.MustCompile(`[._\-—–·•|/\\:：;；,，、~～!！?？'"“”‘’#@*＊+]+`)
-	videoNoiseSepRe = regexp.MustCompile(`[_—–·•|/\\:：;；,，、~～!！?？'"“”‘’#@*＊+]+`)
-	spaceRe         = regexp.MustCompile(`\s+`)
+	bracketRe         = regexp.MustCompile(`[【\[「『（(｟{]([^】\]」』）)｠}]*)[】\]」』）)｠}]`)
+	emojiRe           = regexp.MustCompile(`[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{2190}-\x{21FF}\x{FE0F}\x{200D}]`)
+	sepRe             = regexp.MustCompile(`[._\-—–·•|/\\:：;；,，、~～!！?？'"“”‘’#@*＊+]+`)
+	nonDotHyphenSepRe = regexp.MustCompile(`[_—–·•|/\\:：;；,，、~～!！?？'"“”‘’#@*＊+\[\]【】()（）「」『』{}]+`)
+	videoNoiseSepRe   = regexp.MustCompile(`[_—–·•|/\\:：;；,，、~～!！?？'"“”‘’#@*＊+]+`)
+	spaceRe           = regexp.MustCompile(`\s+`)
 )
 
 func stripKnownExt(name string) (stem string, ext string) {
@@ -249,7 +256,7 @@ func isAdBracketInner(inner string, words config.WordsConfig, normalizeSimplifie
 		return true
 	}
 	// If bracket contains a domain/URL without a following "@title" payload, treat the whole bracket as site spam.
-	if !domainAtRe.MatchString(inner) && (urlRe.MatchString(inner) || wwwDomainRe.MatchString(inner) || domainRe.MatchString(inner)) {
+	if !wwwDomainAtRe.MatchString(inner) && !domainAtRe.MatchString(inner) && (urlRe.MatchString(inner) || wwwDomainRe.MatchString(inner) || domainRe.MatchString(inner)) {
 		return true
 	}
 	return false
@@ -257,26 +264,136 @@ func isAdBracketInner(inner string, words config.WordsConfig, normalizeSimplifie
 
 func stripDomains(s string) string {
 	s = urlRe.ReplaceAllString(s, " ")
-	for i := 0; i < 3; i++ {
-		next := domainAtRe.ReplaceAllString(s, " ")
-		if next == s {
-			break
-		}
-		s = next
-	}
+	s = stripCaptureGroup1(s, wwwDomainAtRe)
+	s = stripCaptureGroup1(s, domainAtRe)
 	s = leadingAtTagRe.ReplaceAllString(s, " ")
-	s = wwwDomainRe.ReplaceAllString(s, " ")
-	s = domainRe.ReplaceAllString(s, " ")
+	s = stripCaptureGroup1(s, wwwDomainRe)
+	s = stripCaptureGroup1(s, domainRe)
 	return s
 }
 
 func stripNoise(s string, customTokRe *regexp.Regexp) string {
 	s = stripDomains(s)
-	s = builtinFrameRateRe.ReplaceAllString(s, "${1} ")
-	s = builtinResCodecRe.ReplaceAllString(s, " ")
+	s = stripCaptureGroup1(s, builtinFrameRateASCIIRe)
+	s = stripCaptureGroup1(s, builtinFrameRateCJKRe)
 	s = builtinCNTechRe.ReplaceAllString(s, " ")
+	s = stripCaptureGroup1(s, builtinResCodecRe)
+	s = stripCaptureGroup1(s, exportModelCodeRe)
 	if customTokRe != nil {
 		s = customTokRe.ReplaceAllString(s, " ")
+	}
+	return s
+}
+
+func stripPlatformWatermarks(s string) string {
+	if !platformWatermarkRe.MatchString(s) {
+		return s
+	}
+	candidate := platformWatermarkRe.ReplaceAllString(s, " ")
+	if strings.TrimSpace(sepRe.ReplaceAllString(candidate, " ")) == "" {
+		return s
+	}
+	return candidate
+}
+
+func stripTrailingCopyIndex(s string) string {
+	for i := 0; i < 3; i++ {
+		loc := trailingCopyIndexRe.FindStringIndex(s)
+		if loc == nil {
+			break
+		}
+		prefix := strings.TrimSpace(s[:loc[0]])
+		if prefix == "" || strings.HasSuffix(prefix, "第") {
+			break
+		}
+		if strings.TrimSpace(sepRe.ReplaceAllString(prefix, " ")) == "" {
+			break
+		}
+		s = prefix
+	}
+	return s
+}
+
+func isInlineWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+func isASCIILetterRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+}
+
+func isASCIIDigitRune(r rune) bool {
+	return r >= '0' && r <= '9'
+}
+
+// isCodeHyphenAt reports whether runes[i] == '-' sits inside a JAV/code-style token
+// such as SSIS-001 or IPZZ-938 (2-6 ASCII letters followed by '-' and 2-5 ASCII digits).
+func isCodeHyphenAt(runes []rune, i int) bool {
+	left := 0
+	for j := i - 1; j >= 0 && isASCIILetterRune(runes[j]); j-- {
+		left++
+	}
+	if left < 2 || left > 6 {
+		return false
+	}
+	if i-1-left >= 0 && isInlineWordRune(runes[i-1-left]) {
+		return false
+	}
+	right := 0
+	for j := i + 1; j < len(runes) && isASCIIDigitRune(runes[j]); j++ {
+		right++
+	}
+	if right < 2 || right > 5 {
+		return false
+	}
+	if i+1+right < len(runes) && isInlineWordRune(runes[i+1+right]) {
+		return false
+	}
+	return true
+}
+
+func normalizeInlinePunctuation(s string, keepInlineHyphen bool) string {
+	s = nonDotHyphenSepRe.ReplaceAllString(s, " ")
+	runes := []rune(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	for i, r := range runes {
+		switch r {
+		case '.':
+			if i > 0 && i+1 < len(runes) && isASCIIDigitRune(runes[i-1]) && isASCIIDigitRune(runes[i+1]) {
+				b.WriteRune('.')
+			} else {
+				b.WriteByte(' ')
+			}
+		case '-':
+			keep := false
+			if i > 0 && i+1 < len(runes) {
+				if keepInlineHyphen {
+					keep = isInlineWordRune(runes[i-1]) && isInlineWordRune(runes[i+1])
+				} else {
+					keep = isCodeHyphenAt(runes, i)
+				}
+			}
+			if keep {
+				b.WriteRune('-')
+			} else {
+				b.WriteByte(' ')
+			}
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return strings.TrimSpace(spaceRe.ReplaceAllString(b.String(), " "))
+}
+
+func stripLeadingPromos(s string) string {
+	for i := 0; i < 3; i++ {
+		next := strings.TrimSpace(leadingPromoRe.ReplaceAllString(s, ""))
+		next = strings.Trim(next, " -")
+		if next == s {
+			break
+		}
+		s = next
 	}
 	return s
 }
@@ -378,6 +495,7 @@ func cleanTextPass(s string, customTokRe *regexp.Regexp, stripClipSeg, filterGar
 	s = stripPreDateNoise(s)
 	s = stripDates(s)
 	s = stripMachineNoise(s, stripClipSeg)
+	s = stripPlatformWatermarks(s)
 	s = emojiRe.ReplaceAllString(s, " ")
 	s = sepRe.ReplaceAllString(s, " ")
 	s = strings.TrimSpace(spaceRe.ReplaceAllString(s, " "))
@@ -515,6 +633,19 @@ func CleanTitle(raw string, maxLen int, words config.WordsConfig) string {
 // CleanTitleWithOptions cleans a noisy CN file/folder name with configurable Traditional->Simplified
 // normalization and canonical alias replacements.
 func CleanTitleWithOptions(raw string, maxLen int, words config.WordsConfig, opts CleanOptions) string {
+	return cleanNameCore(raw, maxLen, words, opts, false)
+}
+
+// CleanVideoNameWithOptions cleans a CN/clean-pipeline video filename into pure subject keywords,
+// thoroughly stripping ad domains, URLs, ad words, platform watermarks, resolutions/4K/frame rates,
+// codecs, AI enhancement and Topaz model tags, dates, machine noise, decorative brackets, and
+// trailing duplicate download indices while preserving valid inline hyphens (e.g. 修女-续, SSIS-001)
+// and decimal tokens (e.g. 2.8私信).
+func CleanVideoNameWithOptions(raw string, maxLen int, words config.WordsConfig, opts CleanOptions) string {
+	return cleanNameCore(raw, maxLen, words, opts, true)
+}
+
+func cleanNameCore(raw string, maxLen int, words config.WordsConfig, opts CleanOptions, keepInlineHyphen bool) string {
 	if maxLen <= 0 {
 		maxLen = 60
 	}
@@ -533,7 +664,7 @@ func CleanTitleWithOptions(raw string, maxLen int, words config.WordsConfig, opt
 
 	// 1) Strip ad-brackets FIRST (before stripDomains removes domain hints inside brackets),
 	// and capture adStrippedStem right after ad-brackets, domains, and ad-words removal
-	// so fallback on date/pure-number filenames never resurrects ad domains!
+	// so fallback on date/pure-number filenames never resurrects ad domains.
 	text = bracketRe.ReplaceAllStringFunc(text, func(match string) string {
 		sub := bracketRe.FindStringSubmatch(match)
 		if len(sub) < 2 {
@@ -559,31 +690,65 @@ func CleanTitleWithOptions(raw string, maxLen int, words config.WordsConfig, opt
 	}
 	adStrippedStem := strings.Trim(strings.TrimSpace(spaceRe.ReplaceAllString(adStripped, " ")), " _-")
 
-	// Clean remaining non-ad brackets.
+	// 2) Drop tech-only, date-only, promo-only, and empty brackets before checking trailing copy indices
+	// such as "(1)" so trailing "(1)(4K60帧)" exposes "(1)" cleanly while keeping content brackets intact.
 	text = bracketRe.ReplaceAllStringFunc(text, func(match string) string {
 		sub := bracketRe.FindStringSubmatch(match)
 		if len(sub) < 2 {
 			return " "
 		}
-		cleanedInner := cleanTextPass(sub[1], customTokRe, true, true)
+		inner := sub[1]
+		if strings.TrimSpace(inner) == "" {
+			return " "
+		}
+		cleanedInner := cleanTextPass(inner, customTokRe, true, true)
+		cleanedInner = stripLeadingPromos(cleanedInner)
 		if cleanedInner == "" {
 			return " "
 		}
-		return " " + cleanedInner + " "
+		return match
 	})
 
-	// 2) Strip domains/tech specs, dates, machine noise, emojis/separators, and meaningless numeric/hash tokens
-	text = cleanTextPass(text, customTokRe, true, true)
+	// 3) Strip domains, tech specs, Topaz model codes, ad/custom tokens, dates, machine noise, and emojis.
+	text = stripNoise(text, customTokRe)
+	text = stripPreDateNoise(text)
+	text = stripDates(text)
+	text = stripMachineNoise(text, true)
+	text = emojiRe.ReplaceAllString(text, " ")
 
-	// 5) Strip leading promo words (e.g. 新作/最新/首发) without touching middle plot text
-	for i := 0; i < 3; i++ {
-		next := strings.TrimSpace(leadingPromoRe.ReplaceAllString(text, ""))
-		next = strings.Trim(next, " -")
-		if next == text {
-			break
+	// 4) Strip trailing duplicate download copy indices like "(1)" / "(2)" when real title precedes them.
+	text = stripTrailingCopyIndex(text)
+
+	// 5) Unwrap remaining content brackets (e.g. [日理万机女房东], 【原创】) into plain keywords.
+	text = bracketRe.ReplaceAllStringFunc(text, func(match string) string {
+		sub := bracketRe.FindStringSubmatch(match)
+		if len(sub) < 2 {
+			return " "
 		}
-		text = next
-	}
+		inner := stripNoise(sub[1], customTokRe)
+		inner = stripPreDateNoise(inner)
+		inner = stripDates(inner)
+		inner = stripMachineNoise(inner, true)
+		inner = emojiRe.ReplaceAllString(inner, " ")
+		inner = normalizeInlinePunctuation(inner, keepInlineHyphen)
+		inner = stripGarbageTokens(inner)
+		inner = stripLeadingPromos(inner)
+		if inner == "" {
+			return " "
+		}
+		return " " + inner + " "
+	})
+
+	// 6) Strip platform watermarks (e.g. OnlyFans) only when meaningful text remains.
+	text = stripPlatformWatermarks(text)
+
+	// 7) Normalize separators, remove isolated/dangling hyphens and stray brackets, and drop garbage tokens.
+	text = normalizeInlinePunctuation(text, keepInlineHyphen)
+	text = stripGarbageTokens(text)
+
+	// 8) Strip leading promo words (e.g. 新作/最新/首发) without touching middle plot text.
+	text = stripLeadingPromos(text)
+	text = strings.Trim(text, " -._")
 
 	if text == "" {
 		text = adStrippedStem
@@ -598,170 +763,11 @@ func CleanTitleWithOptions(raw string, maxLen int, words config.WordsConfig, opt
 
 	runes := []rune(text)
 	if len(runes) > maxLen {
-		text = strings.TrimRightFunc(string(runes[:maxLen]), unicode.IsSpace)
+		text = strings.TrimRightFunc(string(runes[:maxLen]), func(r rune) bool {
+			return unicode.IsSpace(r) || r == '-' || r == '.' || r == '_'
+		})
 	}
 	return text
-}
-
-func cleanVideoSegmentPass(s string, adTokRe *regexp.Regexp, stripDatesFlag bool) string {
-	s = stripDomains(s)
-	if adTokRe != nil {
-		s = adTokRe.ReplaceAllString(s, " ")
-	}
-	s = stripPreDateNoise(s)
-	if stripDatesFlag {
-		s = stripDates(s)
-	}
-	s = stripCaptureGroup1(s, timecodeRe)
-	s = stripCaptureGroup1(s, numericChainRe)
-	s = stripCaptureGroup1(s, clipSegRe)
-	s = emojiRe.ReplaceAllString(s, " ")
-	s = videoNoiseSepRe.ReplaceAllString(s, " ")
-	s = strings.TrimSpace(spaceRe.ReplaceAllString(s, " "))
-	if s == "" {
-		return ""
-	}
-	fields := strings.Fields(s)
-	kept := make([]string, 0, len(fields))
-	for _, tok := range fields {
-		if isGarbageToken(tok) {
-			continue
-		}
-		kept = append(kept, tok)
-	}
-	out := strings.Join(kept, " ")
-	out = strings.Trim(out, " -._")
-	return out
-}
-
-func bracketPairForToken(raw string) (open, close string) {
-	for _, r := range raw {
-		switch r {
-		case '[', '【', '「', '『', '{':
-			return "[", "]"
-		default:
-			return "(", ")"
-		}
-	}
-	return "(", ")"
-}
-
-func truncatePreservingBrackets(s string, maxLen int) string {
-	runes := []rune(s)
-	if len(runes) <= maxLen {
-		return s
-	}
-	cut := string(runes[:maxLen])
-	// If truncation sliced inside an unclosed "(" or "[", trim back before that opener.
-	for _, pair := range [][2]string{{"(", ")"}, {"[", "]"}} {
-		lastOpen := strings.LastIndex(cut, pair[0])
-		lastClose := strings.LastIndex(cut, pair[1])
-		if lastOpen > lastClose && lastOpen > 0 {
-			cut = cut[:lastOpen]
-		}
-	}
-	return strings.TrimRightFunc(cut, func(r rune) bool {
-		return unicode.IsSpace(r) || r == '-' || r == '.' || r == '_'
-	})
-}
-
-// CleanVideoNameWithOptions cleans a CN/clean-pipeline video filename by removing spam/ad domains,
-// ad words, machine noise, and leading promo words while PRESERVING technical tags such as
-// (AI增强4K), 4K, 1080P, 60fps, HEVC, etc.
-func CleanVideoNameWithOptions(raw string, maxLen int, words config.WordsConfig, opts CleanOptions) string {
-	if maxLen <= 0 {
-		maxLen = 60
-	}
-	if words.AdWords == nil && words.BracketHints == nil && words.TechTokens == nil {
-		words = config.DefaultWords()
-	}
-
-	stem, _ := stripKnownExt(raw)
-	originalStem := stem
-	text := norm.NFKC.String(stem)
-	if opts.NormalizeSimplified {
-		text = ToSimplified(text)
-	}
-	adTokRe := buildWordListRegex(words.AdWords, opts.NormalizeSimplified)
-
-	// 1) Process brackets: drop spam/ad/promo-only brackets, preserve non-ad brackets (e.g. (AI增强4K), [4K]).
-	type preservedBracket struct {
-		placeholder string
-		rendered    string
-	}
-	var keptBrackets []preservedBracket
-
-	text = bracketRe.ReplaceAllStringFunc(text, func(match string) string {
-		sub := bracketRe.FindStringSubmatch(match)
-		if len(sub) < 2 {
-			return " "
-		}
-		inner := sub[1]
-		if isAdBracketInner(inner, words, opts.NormalizeSimplified) {
-			return " "
-		}
-		cleanedInner := cleanVideoSegmentPass(inner, adTokRe, true)
-		// Drop brackets that only contained leading promo words like 【最新首发】 or 【重磅新作】.
-		promoStripped := cleanedInner
-		for i := 0; i < 3; i++ {
-			next := strings.TrimSpace(leadingPromoRe.ReplaceAllString(promoStripped, ""))
-			if next == promoStripped {
-				break
-			}
-			promoStripped = next
-		}
-		if promoStripped == "" {
-			return " "
-		}
-		open, close := bracketPairForToken(match)
-		ph := fmt.Sprintf("\x00KKB%d\x00", len(keptBrackets))
-		keptBrackets = append(keptBrackets, preservedBracket{
-			placeholder: ph,
-			rendered:    open + cleanedInner + close,
-		})
-		return " " + ph + " "
-	})
-
-	adStripped := stripDomains(text)
-	if adTokRe != nil {
-		adStripped = adTokRe.ReplaceAllString(adStripped, " ")
-	}
-	for _, b := range keptBrackets {
-		adStripped = strings.ReplaceAll(adStripped, b.placeholder, b.rendered)
-	}
-	adStrippedStem := strings.Trim(strings.TrimSpace(spaceRe.ReplaceAllString(adStripped, " ")), " _-")
-
-	// 2) Clean outer text while keeping placeholders intact (NUL bytes are not matched by videoNoiseSepRe).
-	text = cleanVideoSegmentPass(text, adTokRe, true)
-
-	// Restore preserved brackets and tidy spacing around them (keep e.g. "双洞(AI增强4K)" or "标题 [4K]").
-	for _, b := range keptBrackets {
-		text = strings.ReplaceAll(text, b.placeholder, b.rendered)
-	}
-	text = strings.TrimSpace(spaceRe.ReplaceAllString(text, " "))
-
-	// 3) Strip leading promo prefixes without touching middle plot text.
-	for i := 0; i < 3; i++ {
-		next := strings.TrimSpace(leadingPromoRe.ReplaceAllString(text, ""))
-		next = strings.Trim(next, " -")
-		if next == text {
-			break
-		}
-		text = next
-	}
-
-	if text == "" {
-		text = adStrippedStem
-	}
-	if text == "" {
-		text = strings.TrimSpace(spaceRe.ReplaceAllString(originalStem, " "))
-	}
-
-	if len(opts.Aliases) > 0 {
-		text = applyTitleAliases(text, opts.Aliases, opts.NormalizeSimplified)
-	}
-
-	return truncatePreservingBrackets(text, maxLen)
 }
 
 func isMeaningfulASCIIWord(tok string) bool {
@@ -1206,20 +1212,7 @@ func ParseSerialVideoWithOptions(name string, words config.WordsConfig, normaliz
 			return " "
 		}
 		inner := sub[1]
-		lowerInner := strings.ToLower(inner)
-		for _, hint := range words.BracketHints {
-			h := strings.TrimSpace(hint)
-			if normalizeSimplified && h != "" {
-				h = ToSimplified(h)
-			}
-			if h != "" && strings.Contains(lowerInner, strings.ToLower(h)) {
-				return " "
-			}
-		}
-		if builtinBracketHint.MatchString(inner) {
-			return " "
-		}
-		if !domainAtRe.MatchString(inner) && (urlRe.MatchString(inner) || wwwDomainRe.MatchString(inner) || domainRe.MatchString(inner)) {
+		if isAdBracketInner(inner, words, normalizeSimplified) {
 			return " "
 		}
 		return " " + inner + " "

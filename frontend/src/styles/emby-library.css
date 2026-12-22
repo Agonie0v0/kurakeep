@@ -1508,3 +1508,687 @@
     padding-inline: 1rem;
   }
 }
+
+/* ==================== Emby 客户端风格聚合首页（SenPlayer / VidHub / Infuse 风格） ==================== */
+
+.emby-subbar.is-home {
+  background: var(--content-bg);
+  padding-block: 0.625rem;
+}
+
+.emby-context-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  padding: 0.5rem 1.25rem;
+  background: var(--content-bg);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.emby-context-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: var(--fs-meta);
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.emby-context-query {
+  font-size: var(--fs-meta);
+  color: var(--muted);
+}
+
+.emby-home-container {
+  display: flex;
+  flex-direction: column;
+  gap: 1.75rem;
+  padding: 1.375rem 1.25rem 1.75rem;
+  min-width: 0;
+}
+
+.emby-home-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.emby-shelf-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.emby-shelf-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  line-height: 1.3;
+}
+
+.emby-shelf-count {
+  font-size: var(--fs-meta);
+  font-weight: 550;
+  color: var(--muted);
+}
+
+.emby-shelf-head-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.125rem 0.375rem 0.125rem 0;
+  border-radius: var(--r-ctl);
+  color: var(--ink);
+  transition: color 140ms var(--ease);
+}
+
+.emby-shelf-head-btn:hover,
+.emby-shelf-head-btn:focus-visible {
+  color: var(--accent);
+}
+
+.emby-shelf-chevron {
+  color: var(--muted);
+  transition: transform 160ms var(--ease), color 140ms var(--ease);
+}
+
+.emby-shelf-head-btn:hover .emby-shelf-chevron,
+.emby-shelf-head-btn:focus-visible .emby-shelf-chevron {
+  color: var(--accent);
+  transform: translateX(3px);
+}
+
+/* ---- 横向滚动轨道 & 桌面端悬浮左右翻页箭头 ---- */
+.emby-shelf-wrap {
+  position: relative;
+  min-width: 0;
+  margin-inline: -0.25rem;
+}
+
+.emby-shelf-track {
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
+  overflow-x: auto;
+  overflow-y: visible;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: 0.25rem;
+  padding: 0.25rem;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.emby-shelf-track::-webkit-scrollbar {
+  display: none;
+}
+
+.emby-shelf-arrow {
+  position: absolute;
+  top: 42%;
+  transform: translateY(-50%);
+  z-index: 6;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: color-mix(in oklch, var(--surface-solid) 88%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--content-border);
+  color: var(--ink);
+  box-shadow: 0 6px 18px oklch(0 0 0 / 0.18);
+  opacity: 0;
+  transition: opacity 160ms var(--ease), transform 160ms var(--ease), background 140ms var(--ease), color 140ms var(--ease);
+}
+
+.emby-shelf-arrow.is-left {
+  left: 0.5rem;
+}
+
+.emby-shelf-arrow.is-right {
+  right: 0.5rem;
+}
+
+.emby-shelf-wrap:hover .emby-shelf-arrow,
+.emby-shelf-wrap:focus-within .emby-shelf-arrow {
+  opacity: 1;
+}
+
+.emby-shelf-arrow:hover {
+  background: var(--surface-solid);
+  color: var(--accent);
+  transform: translateY(-50%) scale(1.06);
+}
+
+/* ---- 第一层：媒体库横向入口卡片（16:9，参考 SenPlayer/VidHub） ---- */
+.emby-view-card {
+  flex: 0 0 14.75rem;
+  width: 14.75rem;
+  scroll-snap-align: start;
+  display: grid;
+  gap: 0.4375rem;
+  text-align: left;
+  color: inherit;
+  min-width: 0;
+}
+
+.emby-view-card-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 0.875rem;
+  overflow: hidden;
+  border: 1px solid oklch(1 0 0 / 0.12);
+  box-shadow: var(--shadow-sm);
+  transition: transform 200ms var(--ease), box-shadow 200ms var(--ease), border-color 180ms var(--ease);
+}
+
+.emby-view-card:hover .emby-view-card-frame,
+.emby-view-card:focus-visible .emby-view-card-frame {
+  transform: translateY(-3px);
+  border-color: var(--accent-line);
+  box-shadow: var(--content-shadow);
+}
+
+/* 8 套精选低饱和质感渐变色板（参考截图：青绿、橄榄金、草绿、赤陶橙、靛蓝、玫瑰紫、湖蓝、松石） */
+.emby-view-tone-1 {
+  background: radial-gradient(circle at 22% 20%, oklch(0.66 0.12 178 / 0.85), transparent 62%),
+    linear-gradient(135deg, oklch(0.5 0.11 182), oklch(0.32 0.07 195));
+}
+
+.emby-view-tone-2 {
+  background: radial-gradient(circle at 22% 20%, oklch(0.76 0.14 96 / 0.85), transparent 62%),
+    linear-gradient(135deg, oklch(0.6 0.13 94), oklch(0.38 0.08 82));
+}
+
+.emby-view-tone-3 {
+  background: radial-gradient(circle at 22% 20%, oklch(0.68 0.14 142 / 0.85), transparent 62%),
+    linear-gradient(135deg, oklch(0.52 0.12 140), oklch(0.32 0.07 152));
+}
+
+.emby-view-tone-4 {
+  background: radial-gradient(circle at 22% 20%, oklch(0.68 0.15 36 / 0.85), transparent 62%),
+    linear-gradient(135deg, oklch(0.54 0.14 34), oklch(0.33 0.08 24));
+}
+
+.emby-view-tone-5 {
+  background: radial-gradient(circle at 22% 20%, oklch(0.66 0.15 268 / 0.85), transparent 62%),
+    linear-gradient(135deg, oklch(0.5 0.14 268), oklch(0.31 0.08 278));
+}
+
+.emby-view-tone-6 {
+  background: radial-gradient(circle at 22% 20%, oklch(0.66 0.14 338 / 0.85), transparent 62%),
+    linear-gradient(135deg, oklch(0.5 0.13 336), oklch(0.31 0.08 320));
+}
+
+.emby-view-tone-7 {
+  background: radial-gradient(circle at 22% 20%, oklch(0.66 0.13 232 / 0.85), transparent 62%),
+    linear-gradient(135deg, oklch(0.5 0.12 234), oklch(0.3 0.07 245));
+}
+
+.emby-view-tone-8 {
+  background: radial-gradient(circle at 22% 20%, oklch(0.7 0.12 162 / 0.85), transparent 62%),
+    linear-gradient(135deg, oklch(0.52 0.11 164), oklch(0.32 0.06 178));
+}
+
+.emby-view-card-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 220ms var(--ease), transform 280ms var(--ease);
+}
+
+.emby-view-card-img.is-loaded {
+  opacity: 1;
+}
+
+.emby-view-card:hover .emby-view-card-img.is-loaded {
+  transform: scale(1.04);
+}
+
+/* 右侧斜向微缩海报拼贴（3~4 张作品缩略图斜排，呼应 SenPlayer 视觉韵味） */
+.emby-view-collage {
+  position: absolute;
+  top: -0.75rem;
+  right: -0.625rem;
+  bottom: -0.75rem;
+  width: 56%;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.375rem;
+  transform: rotate(-12deg);
+  transform-origin: center;
+  pointer-events: none;
+  opacity: 0.94;
+}
+
+.emby-view-collage-tile {
+  border-radius: 0.375rem;
+  overflow: hidden;
+  background: oklch(0.18 0.02 260 / 0.35);
+  box-shadow: 0 4px 10px oklch(0 0 0 / 0.32);
+  aspect-ratio: 2 / 3;
+}
+
+.emby-view-collage-tile.tile-2,
+.emby-view-collage-tile.tile-4 {
+  transform: translateY(0.5rem);
+}
+
+.emby-view-collage-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.emby-view-glyph {
+  position: absolute;
+  right: 1rem;
+  bottom: 0.75rem;
+  color: oklch(1 0 0 / 0.22);
+  pointer-events: none;
+  transform: rotate(-8deg);
+}
+
+.emby-view-card-scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    95deg,
+    oklch(0.12 0.02 260 / 0.62) 0%,
+    oklch(0.12 0.02 260 / 0.32) 48%,
+    transparent 82%
+  );
+}
+
+.emby-view-card-frame.has-photo .emby-view-card-scrim {
+  background: linear-gradient(
+    180deg,
+    oklch(0.1 0.02 260 / 0.14) 0%,
+    oklch(0.1 0.02 260 / 0.76) 100%
+  );
+}
+
+.emby-view-card-copy {
+  position: relative;
+  z-index: 2;
+  height: 100%;
+  padding: 0.875rem 1rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 0.25rem;
+  max-width: 66%;
+  color: #ffffff;
+}
+
+.emby-view-card-frame.has-photo .emby-view-card-copy {
+  justify-content: flex-end;
+  max-width: 100%;
+}
+
+.emby-view-card-heading {
+  font-size: 1.0625rem;
+  font-weight: 750;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  text-shadow: 0 1px 6px oklch(0 0 0 / 0.36);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.emby-view-card-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: oklch(1 0 0 / 0.8);
+}
+
+.emby-view-card-accent {
+  width: 0.1875rem;
+  height: 0.625rem;
+  border-radius: 999px;
+  background: oklch(0.95 0.08 160);
+}
+
+.emby-view-card-count {
+  margin-top: 0.25rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  background: oklch(0.12 0.02 260 / 0.42);
+  border: 1px solid oklch(1 0 0 / 0.18);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: oklch(1 0 0 / 0.92);
+  line-height: 1.3;
+}
+
+.emby-view-card-footer {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-inline: 0.125rem;
+  min-width: 0;
+}
+
+.emby-view-card-name {
+  font-size: 0.84375rem;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.emby-view-card-sub {
+  font-size: 0.75rem;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+/* ---- 第二层：继续观看 16:9 剧照行 ---- */
+.emby-resume-card {
+  flex: 0 0 17rem;
+  width: 17rem;
+  scroll-snap-align: start;
+  display: grid;
+  gap: 0.4375rem;
+  text-align: left;
+  color: inherit;
+  min-width: 0;
+}
+
+.emby-resume-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 0.75rem;
+  overflow: hidden;
+  border: 1px solid var(--content-border);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-sm);
+  transition: transform 180ms var(--ease), border-color 180ms var(--ease), box-shadow 180ms var(--ease);
+}
+
+.emby-resume-card:hover .emby-resume-frame,
+.emby-resume-card:focus-visible .emby-resume-frame {
+  transform: translateY(-2px);
+  border-color: var(--accent-line);
+  box-shadow: var(--content-shadow);
+}
+
+.emby-resume-card.is-selected .emby-resume-frame {
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.emby-resume-card:hover .emby-poster-overlay,
+.emby-resume-card:focus-visible .emby-poster-overlay {
+  opacity: 1;
+}
+
+.emby-resume-card:hover .emby-poster-play,
+.emby-resume-card:focus-visible .emby-poster-play {
+  transform: scale(1);
+}
+
+.emby-resume-progress {
+  position: absolute;
+  left: 0.625rem;
+  right: 0.625rem;
+  bottom: 0.5rem;
+  z-index: 4;
+  height: 0.25rem;
+  border-radius: 999px;
+  background: oklch(1 0 0 / 0.28);
+  overflow: hidden;
+  pointer-events: none;
+  box-shadow: 0 1px 4px oklch(0 0 0 / 0.35);
+}
+
+.emby-resume-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: oklch(0.98 0.01 260);
+}
+
+/* ---- 第三层：各分库最新内容 2:3 海报行 ---- */
+.emby-shelf-poster-slot {
+  flex: 0 0 10.25rem;
+  width: 10.25rem;
+  scroll-snap-align: start;
+  min-width: 0;
+}
+
+/* ---- 优雅重构的无封面占位海报卡（明暗模式高对比、柔和渐变、无丑陋黑框文件名） ---- */
+.emby-clean-cover {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.emby-clean-cover-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 200ms var(--ease), transform 260ms var(--ease);
+}
+
+.emby-clean-cover-img.is-loaded {
+  opacity: 1;
+}
+
+.emby-poster-card:hover .emby-clean-cover-img.is-loaded,
+.emby-backdrop-card:hover .emby-clean-cover-img.is-loaded,
+.emby-resume-card:hover .emby-clean-cover-img.is-loaded {
+  transform: scale(1.03);
+}
+
+/* 8 套柔和精致的无封面渐变底（低刺眼饱和度，暗亮主题均稳重通透） */
+.emby-tone-1 {
+  background: radial-gradient(circle at 75% 18%, oklch(0.64 0.11 18 / 0.42), transparent 58%),
+    linear-gradient(160deg, oklch(0.39 0.08 18), oklch(0.24 0.04 24));
+}
+
+.emby-tone-2 {
+  background: radial-gradient(circle at 75% 18%, oklch(0.62 0.11 286 / 0.42), transparent 58%),
+    linear-gradient(160deg, oklch(0.37 0.08 286), oklch(0.23 0.04 275));
+}
+
+.emby-tone-3 {
+  background: radial-gradient(circle at 75% 18%, oklch(0.64 0.09 200 / 0.42), transparent 58%),
+    linear-gradient(160deg, oklch(0.37 0.07 204), oklch(0.23 0.04 218));
+}
+
+.emby-tone-4 {
+  background: radial-gradient(circle at 75% 18%, oklch(0.68 0.11 54 / 0.42), transparent 58%),
+    linear-gradient(160deg, oklch(0.4 0.08 50), oklch(0.25 0.04 40));
+}
+
+.emby-tone-5 {
+  background: radial-gradient(circle at 75% 18%, oklch(0.63 0.11 248 / 0.42), transparent 58%),
+    linear-gradient(160deg, oklch(0.37 0.08 248), oklch(0.23 0.04 260));
+}
+
+.emby-tone-6 {
+  background: radial-gradient(circle at 75% 18%, oklch(0.64 0.1 156 / 0.42), transparent 58%),
+    linear-gradient(160deg, oklch(0.37 0.07 158), oklch(0.23 0.04 172));
+}
+
+.emby-tone-7 {
+  background: radial-gradient(circle at 75% 18%, oklch(0.63 0.11 334 / 0.42), transparent 58%),
+    linear-gradient(160deg, oklch(0.38 0.08 334), oklch(0.23 0.04 316));
+}
+
+.emby-tone-8 {
+  background: radial-gradient(circle at 75% 18%, oklch(0.66 0.09 84 / 0.42), transparent 58%),
+    linear-gradient(160deg, oklch(0.39 0.07 80), oklch(0.24 0.04 68));
+}
+
+.emby-clean-placeholder {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  padding: 0.875rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.625rem;
+  text-align: center;
+  background: linear-gradient(
+    180deg,
+    transparent 35%,
+    oklch(0.12 0.02 260 / 0.32) 100%
+  );
+}
+
+.emby-clean-placeholder-icon {
+  width: 3.125rem;
+  height: 3.125rem;
+  border-radius: 0.875rem;
+  display: grid;
+  place-items: center;
+  background: oklch(1 0 0 / 0.1);
+  border: 1px solid oklch(1 0 0 / 0.14);
+  color: oklch(0.96 0.01 260 / 0.84);
+  flex-shrink: 0;
+}
+
+.emby-clean-placeholder-title {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: oklch(0.96 0.01 260 / 0.9);
+  max-width: 100%;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  word-break: break-word;
+  text-shadow: 0 1px 4px oklch(0 0 0 / 0.25);
+}
+
+/* ---- 首页骨架屏 ---- */
+.emby-home-skeleton-views {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(12rem, 1fr));
+  gap: 1rem;
+  overflow: hidden;
+}
+
+.emby-home-skeleton-posters {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(8.5rem, 1fr));
+  gap: 1rem;
+  overflow: hidden;
+}
+
+/* ---- 首页响应式与触控适配 ---- */
+@media (hover: none) {
+  .emby-shelf-arrow {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .emby-home-container {
+    gap: 1.375rem;
+    padding: 1rem 1rem 1.375rem;
+  }
+
+  .emby-context-bar {
+    padding-inline: 1rem;
+  }
+
+  .emby-view-card {
+    flex-basis: 13rem;
+    width: 13rem;
+  }
+
+  .emby-resume-card {
+    flex-basis: 15.25rem;
+    width: 15.25rem;
+  }
+
+  .emby-shelf-poster-slot {
+    flex-basis: 9.25rem;
+    width: 9.25rem;
+  }
+
+  .emby-home-skeleton-views {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .emby-home-skeleton-posters {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 580px) {
+  .emby-shelf-arrow {
+    display: none;
+  }
+
+  .emby-view-card {
+    flex-basis: 11.75rem;
+    width: 11.75rem;
+  }
+
+  .emby-resume-card {
+    flex-basis: 14rem;
+    width: 14rem;
+  }
+
+  .emby-shelf-poster-slot {
+    flex-basis: 8.5rem;
+    width: 8.5rem;
+  }
+
+  .emby-home-skeleton-posters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .emby-shelf-arrow,
+  .emby-shelf-chevron,
+  .emby-view-card-frame,
+  .emby-view-card-img,
+  .emby-resume-frame,
+  .emby-clean-cover-img {
+    transition: none;
+  }
+
+  .emby-view-card:hover .emby-view-card-img.is-loaded,
+  .emby-poster-card:hover .emby-clean-cover-img.is-loaded,
+  .emby-backdrop-card:hover .emby-clean-cover-img.is-loaded,
+  .emby-resume-card:hover .emby-clean-cover-img.is-loaded {
+    transform: none;
+  }
+}

@@ -207,13 +207,18 @@ function Shortcuts({ onNavigate, onNewOffline }: Pick<OverviewPageProps, 'onNavi
   );
 }
 
-function Metric({ icon: Icon, title, value, onClick, id }: {
-  icon: LucideIcon; title: string; value: ReactNode; onClick: () => void; id: string;
+function Metric({ icon: Icon, title, value, subtitle, onClick, id }: {
+  icon: LucideIcon; title: string; value: ReactNode; subtitle?: ReactNode; onClick: () => void; id: string;
 }) {
   return (
     <button className="desk-panel desk-metric" data-testid={`kpi-${id}`} onClick={onClick}>
       <span className="metric-title"><Icon />{title}<ArrowUpRight /></span>
       <strong className="trunc">{value}</strong>
+      {subtitle && (
+        <span className="trunc u-muted" style={{ fontSize: 'var(--fs-meta)', lineHeight: 1.3 }}>
+          {subtitle}
+        </span>
+      )}
     </button>
   );
 }
@@ -421,7 +426,12 @@ export function OverviewPage(props: OverviewPageProps) {
     <RefreshCw className={refreshing ? 'kk-spin' : ''} />
   </button>;
   const active = offlineTasks?.filter(isOfflineTaskActive).length;
-  const total = panel?.totals.total_ingested ?? 0;
+  const totalIngested = panel?.totals.total_ingested ?? 0;
+  const totalVideos = panel ? (panel.total_videos ?? totalIngested) : 0;
+  const librarySubtitle =
+    totalVideos > totalIngested && totalIngested > 0
+      ? `${number.format(totalIngested)} 个合集/作品`
+      : undefined;
   return (
     <div className="desk">
       <EngineBanner
@@ -435,9 +445,10 @@ export function OverviewPage(props: OverviewPageProps) {
       {!panel && !error && <div role="status" aria-label="正在读取概览"><Skeleton panel /></div>}
       {panel && <>
         <div className="desk-metrics" data-testid="overview-kpi-grid">
-          <Metric icon={Library} id="library" title="已入库" value={number.format(total)}
+          <Metric icon={Library} id="library" title="已入库" value={number.format(totalVideos)}
+            subtitle={librarySubtitle}
             onClick={() => onNavigate('library')} />
-          <Metric icon={HardDrive} id="storage" title="媒体容量" value={total ? formatBytes(panel.total_bytes) : '0 B'}
+          <Metric icon={HardDrive} id="storage" title="媒体容量" value={totalIngested ? formatBytes(panel.total_bytes) : '0 B'}
             onClick={() => setLedgerOpen(true)} />
           <Metric icon={ListChecks} id="pending" title="待确认" value={number.format(panel.counts.pending)}
             onClick={() => onNavigate('review')} />

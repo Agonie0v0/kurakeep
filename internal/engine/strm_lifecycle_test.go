@@ -229,16 +229,16 @@ func TestStrmLifecycle_RewashRenamesAndRewritesStrmAndSubtitle(t *testing.T) {
 	if rec.CnCount != 1 {
 		t.Fatalf("RunOnce CnCount = %d, rec=%+v", rec.CnCount, rec)
 	}
-	oldStrm := filepath.Join(strmRoot, "cn", "原始旧名称", "原始旧名称 1080p.strm")
+	oldStrm := filepath.Join(strmRoot, "cn", "原始旧名称", "原始旧名称.strm")
 	if _, err := os.Stat(oldStrm); err != nil {
 		t.Fatalf("expected old strm %s: %v", oldStrm, err)
 	}
 	// Attach matching-stem subtitle to the ingested cloud directory & local STRM dir before Rewash.
 	ingestedCloudDir := ms.ensurePath("/library/cn/原始旧名称")
 	subData := []byte("sub")
-	subID := ms.addFileWithPickCode(ingestedCloudDir, "原始旧名称 1080p.srt", int64(len(subData)), 102, "pc_rewash_sub")
+	subID := ms.addFileWithPickCode(ingestedCloudDir, "原始旧名称.srt", int64(len(subData)), 102, "pc_rewash_sub")
 	ms.setBlob(subID, subData)
-	oldSub := filepath.Join(strmRoot, "cn", "原始旧名称", "原始旧名称 1080p.srt")
+	oldSub := filepath.Join(strmRoot, "cn", "原始旧名称", "原始旧名称.srt")
 	if err := os.WriteFile(oldSub, subData, 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -104,6 +104,53 @@ func (s *Server) handleUpdateHistoryMeta(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+// handleGetEmbyHome handles GET /api/emby/home.
+func (s *Server) handleGetEmbyHome(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.db.LoadConfig(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	cli := s.embyClientForConfig(cfg)
+	if !cli.Configured() {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"configured": false,
+			"server_url": "",
+			"views":      []emby.LibraryView{},
+			"resume":     []emby.BrowseItem{},
+			"sections":   []emby.HomeSection{},
+		})
+		return
+	}
+
+	res, err := cli.BrowseHome(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	views := res.Views
+	if views == nil {
+		views = []emby.LibraryView{}
+	}
+	resume := res.Resume
+	if resume == nil {
+		resume = []emby.BrowseItem{}
+	}
+	sections := res.Sections
+	if sections == nil {
+		sections = []emby.HomeSection{}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured": true,
+		"server_url": cli.BaseURL(),
+		"views":      views,
+		"resume":     resume,
+		"sections":   sections,
+	})
+}
+
 // handleBrowseEmbyLibrary handles GET /api/emby/library.
 func (s *Server) handleBrowseEmbyLibrary(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.db.LoadConfig(r.Context())

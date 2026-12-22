@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestListViewsPrimaryAndFallbacks(t *testing.T) {
@@ -651,4 +652,226 @@ func TestBrowseItemsAdminUserPreferenceCachingAndActorsMode(t *testing.T) {
 	if actRes.Items[1].ID != "person-arata" || actRes.Items[1].Type != "Person" || actRes.Items[1].ChildCount != 19 {
 		t.Fatalf("actor[1] mismatch: %+v", actRes.Items[1])
 	}
+}
+
+func TestBrowseHome(t *testing.T) {
+	const apiKey = "emby-home-key"
+
+	t.Run("aggregates views resume and ordered non-empty sections", func(t *testing.T) {
+		var resumeQuery string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Emby-Token") != apiKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/Library/MediaFolders":
+				http.NotFound(w, r)
+			case "/Users":
+				_ = json.NewEncoder(w).Encode([]map[string]any{
+					{
+						"Id":   "user-admin",
+						"Name": "Admin",
+						"Policy": map[string]any{
+							"IsAdministrator": true,
+							"IsDisabled":      false,
+						},
+					},
+				})
+			case "/Users/user-admin/Views":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Items": []map[string]any{
+						{
+							"Id":                "view-cn",
+							"Name":              "国产",
+							"CollectionType":    "movies",
+							"ImageTags":         map[string]string{"Primary": "vtag-cn"},
+							"BackdropImageTags": []string{"vbd-cn"},
+						},
+						{
+							"Id":             "view-empty",
+							"Name":           "空片库",
+							"CollectionType": "homevideos",
+						},
+						{
+							"Id":                "view-jp",
+							"Name":              "日区",
+							"CollectionType":    "tvshows",
+							"BackdropImageTags": []string{"vbd-jp"},
+						},
+					},
+				})
+			case "/Users/user-admin/Items/Resume":
+				resumeQuery = r.URL.RawQuery
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"TotalRecordCount": 2,
+					"Items": []map[string]any{
+						{
+							"Id":                "ep-1",
+							"Name":              "番外篇 第 12 集",
+							"Type":              "Episode",
+							"SeriesName":        "一起同过窗",
+							"ParentIndexNumber": 1,
+							"IndexNumber":       12,
+							"RunTimeTicks":      27000000000,
+							"BackdropImageTags": []string{"bd-ep1"},
+							"UserData": map[string]any{
+								"Played":           false,
+								"PlayedPercentage": 48.5,
+							},
+						},
+						{
+							"Id":             "mov-resume",
+							"Name":           "流浪地球2",
+							"Type":           "Movie",
+							"ProductionYear": 2023,
+							"ImageTags":      map[string]string{"Primary": "p-mov"},
+							"UserData": map[string]any{
+								"PlayedPercentage": 73.2,
+							},
+						},
+					},
+				})
+			case "/Users/user-admin/Items":
+				parentID := r.URL.Query().Get("ParentId")
+				switch parentID {
+				case "view-cn":
+					// Deliberately delay view-cn slightly longer than view-jp to verify deterministic order.
+					time.Sleep(25 * time.Millisecond)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"TotalRecordCount": 166,
+						"Items": []map[string]any{
+							{
+								"Id":             "cn-1",
+								"Name":           "国产精选",
+								"Type":           "Movie",
+								"ProductionYear": 2025,
+								"Width":          3840,
+								"Height":         2160,
+								"ImageTags":      map[string]string{"Primary": "p-cn1"},
+							},
+						},
+					})
+				case "view-empty":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"TotalRecordCount": 0,
+						"Items":            []any{},
+					})
+				case "view-jp":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"TotalRecordCount": 42,
+						"Items": []map[string]any{
+							{
+								"Id":                "jp-1",
+								"Name":              "日剧新番",
+								"Type":              "Series",
+								"SeriesName":        "日剧新番",
+								"ParentIndexNumber": 2,
+								"IndexNumber":       3,
+								"CommunityRating":   9.1,
+								"ImageTags":         map[string]string{"Primary": "p-jp1"},
+							},
+						},
+					})
+				default:
+					http.NotFound(w, r)
+				}
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+		res, err := c.BrowseHome(context.Background())
+		if err != nil {
+			t.Fatalf("BrowseHome error: %v", err)
+		}
+
+		if !strings.Contains(resumeQuery, "Recursive=true") || !strings.Contains(resumeQuery, "Limit=12") {
+			t.Fatalf("unexpected resume query: %s", resumeQuery)
+		}
+
+		// Views retain all 3 libraries (including empty) with has_primary, has_backdrop, and item_count populated.
+		if len(res.Views) != 3 {
+			t.Fatalf("len(Views) = %d, want 3", len(res.Views))
+		}
+		if !res.Views[0].HasPrimary || !res.Views[0].HasBackdrop || res.Views[0].ItemCount != 166 {
+			t.Fatalf("view[0] mismatch: %+v", res.Views[0])
+		}
+		if res.Views[1].ID != "view-empty" || res.Views[1].HasPrimary || res.Views[1].HasBackdrop || res.Views[1].ItemCount != 0 {
+			t.Fatalf("view[1] mismatch: %+v", res.Views[1])
+		}
+		if res.Views[2].HasPrimary || !res.Views[2].HasBackdrop || res.Views[2].ItemCount != 42 {
+			t.Fatalf("view[2] mismatch: %+v", res.Views[2])
+		}
+
+		// Resume items map playback_pct, series_name, season_number, episode_number.
+		if len(res.Resume) != 2 {
+			t.Fatalf("len(Resume) = %d, want 2", len(res.Resume))
+		}
+		ep := res.Resume[0]
+		if ep.ID != "ep-1" || ep.SeriesName != "一起同过窗" || ep.SeasonNumber != 1 || ep.EpisodeNumber != 12 || ep.PlaybackPct != 48.5 || !ep.HasBackdrop {
+			t.Fatalf("resume[0] mismatch: %+v", ep)
+		}
+		if res.Resume[1].PlaybackPct != 73.2 || !res.Resume[1].HasPrimary {
+			t.Fatalf("resume[1] mismatch: %+v", res.Resume[1])
+		}
+
+		// Empty section filtered out while preserving view order (view-cn before view-jp).
+		if len(res.Sections) != 2 {
+			t.Fatalf("len(Sections) = %d, want 2: %+v", len(res.Sections), res.Sections)
+		}
+		if res.Sections[0].ViewID != "view-cn" || res.Sections[0].Total != 166 || len(res.Sections[0].Items) != 1 || res.Sections[0].Items[0].QualityTier != "4K" {
+			t.Fatalf("section[0] mismatch: %+v", res.Sections[0])
+		}
+		if res.Sections[1].ViewID != "view-jp" || res.Sections[1].Total != 42 || res.Sections[1].Items[0].SeasonNumber != 2 || res.Sections[1].Items[0].EpisodeNumber != 3 {
+			t.Fatalf("section[1] mismatch: %+v", res.Sections[1])
+		}
+	})
+
+	t.Run("degrades gracefully when Resume endpoint fails", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Emby-Token") != apiKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/Users":
+				_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": "u-1", "Name": "admin"}})
+			case "/Library/MediaFolders":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Items": []map[string]any{
+						{"Id": "v-1", "Name": "电影", "CollectionType": "movies"},
+					},
+				})
+			case "/Users/u-1/Items/Resume":
+				w.WriteHeader(http.StatusInternalServerError)
+			case "/Users/u-1/Items":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"TotalRecordCount": 5,
+					"Items": []map[string]any{
+						{"Id": "m-1", "Name": "影片 A", "Type": "Movie"},
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+		res, err := c.BrowseHome(context.Background())
+		if err != nil {
+			t.Fatalf("BrowseHome should not fail when Resume fails, got: %v", err)
+		}
+		if res.Resume == nil || len(res.Resume) != 0 {
+			t.Fatalf("expected non-nil empty Resume slice, got: %#v", res.Resume)
+		}
+		if len(res.Sections) != 1 || res.Sections[0].Total != 5 || res.Views[0].ItemCount != 5 {
+			t.Fatalf("unexpected sections/views on resume degradation: %+v", res)
+		}
+	})
 }

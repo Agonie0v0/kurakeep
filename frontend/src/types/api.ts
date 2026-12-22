@@ -297,6 +297,7 @@ export interface PanelResponse extends Omit<DashboardResponse, 'storage_ok' | 's
   categories: CategoryConfig[];
   total_bytes: number;
   count_4k: number;
+  total_videos?: number;
 }
 
 export interface RunRecord {
@@ -1650,6 +1651,7 @@ export interface RewashPreviewItem {
   new_dir: string;
   old_video: string;
   new_video: string;
+  inner_video_changes?: number;
   conflict: boolean;
   reason: string;
 }
@@ -1856,6 +1858,9 @@ export interface EmbyLibraryView {
   id: string;
   name: string;
   collection_type?: string;
+  has_primary?: boolean;
+  has_backdrop?: boolean;
+  item_count?: number;
 }
 
 export type EmbyBrowseMode = 'movies' | 'folders' | 'actors';
@@ -1905,6 +1910,25 @@ export interface EmbyBrowseItem {
   container?: string;
   people?: EmbyBrowsePerson[];
   parent_id?: string;
+  series_name?: string;
+  season_number?: number;
+  episode_number?: number;
+}
+
+export interface EmbyHomeSection {
+  view_id: string;
+  view_name: string;
+  collection_type?: string;
+  total: number;
+  items: EmbyBrowseItem[];
+}
+
+export interface EmbyHomeResponse {
+  configured: boolean;
+  server_url?: string;
+  views: EmbyLibraryView[];
+  resume: EmbyBrowseItem[];
+  sections: EmbyHomeSection[];
 }
 
 export interface EmbyBrowseResponse {

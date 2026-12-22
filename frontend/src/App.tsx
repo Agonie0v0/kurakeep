@@ -393,7 +393,7 @@ function AppContent() {
       const next = await api.getPanel(req.signal);
       if (req.signal.aborted) return;
       if (revision === statusRevision.current) acceptStatus(next.status);
-      setLibraryTotal(next.totals.total_ingested);
+      setLibraryTotal(next.total_videos ?? next.totals.total_ingested);
       setPendingCount(next.counts.pending);
       setDupCount(next.counts.duplicates);
       setDeadlinkCount(next.counts.deadlinks);

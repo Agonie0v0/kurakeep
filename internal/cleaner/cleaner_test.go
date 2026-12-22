@@ -2,6 +2,7 @@ package cleaner
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"unicode"
 
@@ -212,7 +213,7 @@ func TestCleanTitleRealWorldNoisyCases(t *testing.T) {
 		{
 			name: "false-positive protection for CJK numbers units and handles",
 			raw:  "91大神 18岁00后学妹 170cm 5000元 糖心Vlog OnlyFans Nana99.mp4",
-			want: "91大神 18岁00后学妹 170cm 5000元 糖心Vlog OnlyFans Nana99",
+			want: "91大神 18岁00后学妹 170cm 5000元 糖心Vlog Nana99",
 		},
 		{
 			name: "pure-timestamp fallback preserves original stem",
@@ -636,14 +637,15 @@ func TestHasMeaningfulKeywordAndSeriesPrefixAndVideoNamePreservesTechTags(t *tes
 		}
 	}
 
-	// 3. CleanVideoNameWithOptions strips ad/domain noise while PRESERVING (AI增强4K) / resolution / codec tags!
+	// 3. CleanVideoNameWithOptions strips ad/domain noise AND technical tags (AI增强4K, 4K, 1080p, 60fps, HEVC, etc.)
+	// to retain only pure subject keywords.
 	videoNameCases := []struct {
 		raw  string
 		want string
 	}{
 		{
 			raw:  "2.8私信 萝卜插入双洞（AI增强4K）.mp4",
-			want: "2.8私信 萝卜插入双洞 (AI增强4K)",
+			want: "2.8私信 萝卜插入双洞",
 		},
 		{
 			raw:  "1被吃 绑架强制.mp4",
@@ -651,19 +653,19 @@ func TestHasMeaningfulKeywordAndSeriesPrefixAndVideoNamePreservesTechTags(t *tes
 		},
 		{
 			raw:  "www.98T.la@小美 温泉旅行 (4K修复版 60fps HEVC).mp4",
-			want: "小美 温泉旅行 (4K修复版 60fps HEVC)",
+			want: "小美 温泉旅行",
 		},
 		{
 			raw:  "【98堂最新地址 sehuatang.org】重磅新作 玩偶姐姐 森林第一集 [AI修复4K高码率].mkv",
-			want: "玩偶姐姐 森林第一集 [AI修复4K高码率]",
+			want: "玩偶姐姐 森林第一集",
 		},
 		{
 			raw:  "hhd800.com@2024.05.01【最新首发】糖心Vlog-小猫咪的日常(1080P高清60帧无水印版).mp4",
-			want: "糖心Vlog-小猫咪的日常 (1080P高清60帧无水印版)",
+			want: "糖心Vlog-小猫咪的日常",
 		},
 		{
 			raw:  "[91porn.com] 单集测试片 1080p.mp4",
-			want: "单集测试片 1080p",
+			want: "单集测试片",
 		},
 	}
 	for _, tc := range videoNameCases {
@@ -671,6 +673,298 @@ func TestHasMeaningfulKeywordAndSeriesPrefixAndVideoNamePreservesTechTags(t *tes
 		if got != tc.want {
 			t.Errorf("CleanVideoNameWithOptions(%q) = %q, want %q", tc.raw, got, tc.want)
 		}
+	}
+}
+
+func TestCleanPureKeywords_RealUserSamples(t *testing.T) {
+	words := config.DefaultWords()
+	opts := CleanOptions{NormalizeSimplified: true}
+
+	forbiddenNoise := []string{
+		"www.", "98t", ".la", "@", "＠", "onlyfans", "2024-", "2023-", "20240311",
+		"3840x2160", "4k", "60帧", "ai增强", "ghq", "ahq", "chf", "iris3",
+		"?", "~", "- -", "[]", "()", "【】", "（）",
+	}
+
+	samples := []struct {
+		name          string
+		raw           string
+		wantVideoName string
+		wantTitle     string
+		mustContain   []string
+	}{
+		{
+			name:          "sample 01 - 98T.la@ + nana_taipei + date + Onlyfans + trailing (1)",
+			raw:           "www.98T.la@nana_taipei娜娜2024-02-19Onlyfans正片SM调教系列我的主人是舅妈(1).mp4",
+			wantVideoName: "nana taipei娜娜 正片SM调教系列我的主人是舅妈",
+			wantTitle:     "nana taipei娜娜 正片SM调教系列我的主人是舅妈",
+			mustContain:   []string{"nana taipei", "娜娜", "我的主人是舅妈"},
+		},
+		{
+			name:          "sample 02 - 98T.la@ + tilde separators + _iris3",
+			raw:           "www.98T.la@nana_taipei娜娜~榨精女王~富婆攻略手册第二部~女S调教公狗~一小时超长篇_iris3.mp4",
+			wantVideoName: "nana taipei娜娜 榨精女王 富婆攻略手册第二部 女S调教公狗 一小时超长篇",
+			wantTitle:     "nana taipei娜娜 榨精女王 富婆攻略手册第二部 女S调教公狗 一小时超长篇",
+			mustContain:   []string{"榨精女王", "富婆攻略手册第二部", "一小时超长篇"},
+		},
+		{
+			name:          "sample 03 - 98T.la@ + glued Onlyfansnana_taipei + date",
+			raw:           "www.98T.la@Onlyfansnana_taipei娜娜2024-03-31精液搜查官第一部职责所在.mp4",
+			wantVideoName: "nana taipei娜娜 精液搜查官第一部职责所在",
+			wantTitle:     "nana taipei娜娜 精液搜查官第一部职责所在",
+			mustContain:   []string{"nana taipei", "精液搜查官第一部职责所在"},
+		},
+		{
+			name:          "sample 04 - 98T.la@ + Onlyfans + date + (4K60帧)",
+			raw:           "www.98T.la@Onlyfans极品白虎网红小姐姐NANA2024-01-16富婆攻略(4K60帧).mp4",
+			wantVideoName: "极品白虎网红小姐姐NANA 富婆攻略",
+			wantTitle:     "极品白虎网红小姐姐NANA 富婆攻略",
+			mustContain:   []string{"极品白虎网红小姐姐NANA", "富婆攻略"},
+		},
+		{
+			name:          "sample 05 - Onlyfans + date + 完整版(4K60帧)",
+			raw:           "Onlyfans极品白虎网红小姐姐NANA2023-12-28傲娇麋鹿奉命榨精完整版(4K60帧).mp4",
+			wantVideoName: "极品白虎网红小姐姐NANA 傲娇麋鹿奉命榨精",
+			wantTitle:     "极品白虎网红小姐姐NANA 傲娇麋鹿奉命榨精",
+			mustContain:   []string{"极品白虎网红小姐姐NANA", "傲娇麋鹿奉命榨精"},
+		},
+		{
+			name:          "sample 06 - 98T.la@ + nana-YYYYMMDD-[bracketed title]",
+			raw:           "www.98T.la@nana-20240311-[日理万机女房东].mp4",
+			wantVideoName: "nana 日理万机女房东",
+			wantTitle:     "nana 日理万机女房东",
+			mustContain:   []string{"nana", "日理万机女房东"},
+		},
+		{
+			name:          "sample 07 - question marks + 3840x2160 + ahq-12",
+			raw:           "buling?buling?的鞋_3840x2160_ahq-12.mp4",
+			wantVideoName: "buling buling 的鞋",
+			wantTitle:     "buling buling 的鞋",
+			mustContain:   []string{"buling", "的鞋"},
+		},
+		{
+			name:          "sample 08 - single CJK char + 3840x2160 + ghq-5",
+			raw:           "足_3840x2160_ghq-5.mp4",
+			wantVideoName: "足",
+			wantTitle:     "足",
+			mustContain:   []string{"足"},
+		},
+		{
+			name:          "sample 09 - inline hyphen 修女-续 + 3840x2160 + ghq-5",
+			raw:           "修女-续_3840x2160_ghq-5.mp4",
+			wantVideoName: "修女-续",
+			wantTitle:     "修女 续",
+			mustContain:   []string{"修女", "续"},
+		},
+		{
+			name:          "sample 10 - CJK + _3840x2160_ghq-5",
+			raw:           "御姐女上司肉欲勾引男下属_3840x2160_ghq-5.mp4",
+			wantVideoName: "御姐女上司肉欲勾引男下属",
+			wantTitle:     "御姐女上司肉欲勾引男下属",
+			mustContain:   []string{"御姐女上司肉欲勾引男下属"},
+		},
+		{
+			name:          "sample 11 - space-separated 3840x2160 ghq-5",
+			raw:           "心理医生的催眠治疗 3840x2160 ghq-5.mp4",
+			wantVideoName: "心理医生的催眠治疗",
+			wantTitle:     "心理医生的催眠治疗",
+			mustContain:   []string{"心理医生的催眠治疗"},
+		},
+		{
+			name:          "sample 12 - CJK + _3840x2160_chf-12",
+			raw:           "我想你啦_3840x2160_chf-12.mp4",
+			wantVideoName: "我想你啦",
+			wantTitle:     "我想你啦",
+			mustContain:   []string{"我想你啦"},
+		},
+		{
+			name:          "sample 13 - decimal 2.8私信 + (AI增强4K)",
+			raw:           "2.8私信 萝卜插入双洞 (AI增强4K).mp4",
+			wantVideoName: "2.8私信 萝卜插入双洞",
+			wantTitle:     "2.8私信 萝卜插入双洞",
+			mustContain:   []string{"2.8私信", "萝卜插入双洞"},
+		},
+		{
+			name:          "sample 14 - 98T.la@ + long CJK sentence",
+			raw:           "www.98T.la@这是妈妈特地为你准备的，要全部喝下去喔。还要把妈妈脚上的也舔干净才行.mp4",
+			wantVideoName: "这是妈妈特地为你准备的 要全部喝下去喔。还要把妈妈脚上的也舔干净才行",
+			wantTitle:     "这是妈妈特地为你准备的 要全部喝下去喔。还要把妈妈脚上的也舔干净才行",
+			mustContain:   []string{"这是妈妈特地为你准备的", "还要把妈妈脚上的也舔干净才行"},
+		},
+	}
+
+	for _, tc := range samples {
+		t.Run(tc.name, func(t *testing.T) {
+			gotVideo := CleanVideoNameWithOptions(tc.raw, 60, words, opts)
+			if gotVideo != tc.wantVideoName {
+				t.Errorf("CleanVideoNameWithOptions(%q) = %q, want %q", tc.raw, gotVideo, tc.wantVideoName)
+			}
+			gotTitle := CleanTitleWithOptions(tc.raw, 60, words, opts)
+			if gotTitle != tc.wantTitle {
+				t.Errorf("CleanTitleWithOptions(%q) = %q, want %q", tc.raw, gotTitle, tc.wantTitle)
+			}
+
+			for label, got := range map[string]string{"video": gotVideo, "title": gotTitle} {
+				lower := strings.ToLower(got)
+				for _, bad := range forbiddenNoise {
+					if strings.Contains(lower, bad) {
+						t.Errorf("%s result %q still contains forbidden noise %q", label, got, bad)
+					}
+				}
+				for _, kw := range tc.mustContain {
+					if !strings.Contains(got, kw) {
+						t.Errorf("%s result %q missing expected keyword %q", label, got, kw)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCleanPureKeywords_DomainAndTechAndFalsePositiveGuards(t *testing.T) {
+	words := config.DefaultWords()
+	opts := CleanOptions{NormalizeSimplified: true}
+
+	cases := []struct {
+		name          string
+		raw           string
+		wantVideoName string
+		wantTitle     string
+	}{
+		// Enhanced domain & URL edge cases
+		{
+			name:          "CJK glued domain@",
+			raw:           "国产98t.la@极品学妹.mp4",
+			wantVideoName: "国产 极品学妹",
+			wantTitle:     "国产 极品学妹",
+		},
+		{
+			name:          "bare domain glued to CJK",
+			raw:           "sis001.com精液搜查官.mp4",
+			wantVideoName: "精液搜查官",
+			wantTitle:     "精液搜查官",
+		},
+		{
+			name:          "fullwidth @ domain prefix",
+			raw:           "www.98T.la＠温泉旅行.mp4",
+			wantVideoName: "温泉旅行",
+			wantTitle:     "温泉旅行",
+		},
+		{
+			name:          "underscore wrapped www domain and extra TLDs",
+			raw:           "小美_www.t66y.com_1024.cc_abc.buzz_def.cfd_ghi.click_温泉旅行.mp4",
+			wantVideoName: "小美 温泉旅行",
+			wantTitle:     "小美 温泉旅行",
+		},
+		{
+			name:          "https URL with @ glued to CJK",
+			raw:           "https://www.sehuatang.org@玩偶姐姐.mp4",
+			wantVideoName: "玩偶姐姐",
+			wantTitle:     "玩偶姐姐",
+		},
+		{
+			name:          "hyphen before www domain@ preserves prefix",
+			raw:           "nana-www.98T.la@温泉旅行.mp4",
+			wantVideoName: "nana 温泉旅行",
+			wantTitle:     "nana 温泉旅行",
+		},
+		// Topaz & technical model variants
+		{
+			name:          "Topaz model variants stripped",
+			raw:           "温泉旅行_iris-2_prob-4_amq-13_alq-13_gcg-5_nyx-3_rhea-1_apollo-8_chronos-2_proteus-4_gaia-5_artemis-13_theia-2_dionysus-1.mp4",
+			wantVideoName: "温泉旅行",
+			wantTitle:     "温泉旅行",
+		},
+		{
+			name:          "AI tech and resolution specs stripped",
+			raw:           "温泉旅行 2560x1440 1920x1080 1280x720 8K 2K 4K60fps UHD FHD HDR10 10bit HEVC x265 H265 x264 H264 AV1 AAC REMUX WEB-DL WEBRip BluRay BDRip Topaz AI超分 AI画质增强 AI高清 4K超清 高清修复 (2).mp4",
+			wantVideoName: "温泉旅行",
+			wantTitle:     "温泉旅行",
+		},
+		{
+			name:          "1990s embedded date stripped",
+			raw:           "经典合集1999-12-31跨年特辑.mp4",
+			wantVideoName: "经典合集 跨年特辑",
+			wantTitle:     "经典合集 跨年特辑",
+		},
+		{
+			name:          "trailing copy index before tech tag",
+			raw:           "我的主人是舅妈（2）(4K60帧).mp4",
+			wantVideoName: "我的主人是舅妈",
+			wantTitle:     "我的主人是舅妈",
+		},
+		// False-positive protection guards
+		{
+			name:          "standalone OnlyFans directory name not wiped",
+			raw:           "OnlyFans",
+			wantVideoName: "OnlyFans",
+			wantTitle:     "OnlyFans",
+		},
+		{
+			name:          "OnlyFans with domain and 4K only keeps OnlyFans",
+			raw:           "www.98T.la@OnlyFans (4K60帧).mp4",
+			wantVideoName: "OnlyFans",
+			wantTitle:     "OnlyFans",
+		},
+		{
+			name:          "decimal 2.8私信 preserved",
+			raw:           "2.8私信.mp4",
+			wantVideoName: "2.8私信",
+			wantTitle:     "2.8私信",
+		},
+		{
+			name:          "version v2.1 preserved",
+			raw:           "演示视频 v2.1.mp4",
+			wantVideoName: "演示视频 v2.1",
+			wantTitle:     "演示视频 v2.1",
+		},
+		{
+			name:          "JAV code SSIS-001 preserved",
+			raw:           "SSIS-001 温泉旅行.mp4",
+			wantVideoName: "SSIS-001 温泉旅行",
+			wantTitle:     "SSIS-001 温泉旅行",
+		},
+		{
+			name:          "Nana_taipei preserved as Nana taipei",
+			raw:           "Nana_taipei",
+			wantVideoName: "Nana taipei",
+			wantTitle:     "Nana taipei",
+		},
+		{
+			name:          "inline hyphen 修女-续 preserved in video name",
+			raw:           "修女-续.mp4",
+			wantVideoName: "修女-续",
+			wantTitle:     "修女 续",
+		},
+		{
+			name:          "normal English words Iris and Apollo not stripped without model digits",
+			raw:           "Iris Apollo Dancing.mp4",
+			wantVideoName: "Iris Apollo Dancing",
+			wantTitle:     "Iris Apollo Dancing",
+		},
+		{
+			name:          "middle parenthesized episode number not stripped",
+			raw:           "第(1)集 温泉旅行.mp4",
+			wantVideoName: "第 1 集 温泉旅行",
+			wantTitle:     "第 1 集 温泉旅行",
+		},
+		{
+			name:          "bare (1) filename not wiped empty",
+			raw:           "(1).mp4",
+			wantVideoName: "1",
+			wantTitle:     "1",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CleanVideoNameWithOptions(tc.raw, 60, words, opts); got != tc.wantVideoName {
+				t.Errorf("CleanVideoNameWithOptions(%q) = %q, want %q", tc.raw, got, tc.wantVideoName)
+			}
+			if got := CleanTitleWithOptions(tc.raw, 60, words, opts); got != tc.wantTitle {
+				t.Errorf("CleanTitleWithOptions(%q) = %q, want %q", tc.raw, got, tc.wantTitle)
+			}
+		})
 	}
 }
 

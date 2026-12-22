@@ -1613,55 +1613,109 @@ func (e *Engine) removeDuplicateVersionStrms(cfg config.AppConfig, version dupli
 	}
 }
 
-func (e *Engine) syncRewashStrm(
+func (e *Engine) syncRewashStrmTree(
 	ctx context.Context,
 	cfg config.AppConfig,
 	client storage.Client,
-	categoryID, oldDir, oldRel, newDir, newRel, oldVideoStem, newBase string,
-	oldVideoNames []string,
-	newVideos []strm.SyncVideoInput,
-	subRenames []strm.SubtitleRenamePair,
+	categoryID, oldDir, oldRel, newDir, newRel string,
+	dirChanged bool,
+	subSyncs []rewashSubDirSync,
 ) {
-	effRoot := cfg.EffectiveStrmOutputRoot()
-	oldEffRel := resolveEngineLocalStrmRelDir(cfg, categoryID, oldDir, oldRel)
-	newEffRel := resolveEngineLocalStrmRelDir(cfg, categoryID, newDir, newRel)
 	dirMoved := false
-	if e.coverSvc != nil && strings.TrimSpace(effRoot) != "" && oldEffRel != "" && newEffRel != "" {
-		if strmErr := e.coverSvc.RenameLocalStrmDir(effRoot, oldEffRel, newEffRel); strmErr != nil {
-			e.logf("WARN", "rewash", 0, "重命名本地 STRM 目录失败 (%s -> %s): %v", oldEffRel, newEffRel, strmErr)
-		} else {
-			dirMoved = true
-			if !cfg.Strm.SyncOnLifecycle {
-				renameLocalStrmInnerFiles(effRoot, newEffRel, oldVideoStem, newBase)
+	if cfg.Strm.Enabled {
+		effRoot := cfg.EffectiveStrmOutputRoot()
+		oldEffRel := resolveEngineLocalStrmRelDir(cfg, categoryID, oldDir, oldRel)
+		newEffRel := resolveEngineLocalStrmRelDir(cfg, categoryID, newDir, newRel)
+		if dirChanged && e.coverSvc != nil && strings.TrimSpace(effRoot) != "" && oldEffRel != "" && newEffRel != "" && oldEffRel != newEffRel {
+			if strmErr := e.coverSvc.RenameLocalStrmDir(effRoot, oldEffRel, newEffRel); strmErr != nil {
+				e.logf("WARN", "rewash", 0, "重命名本地 STRM 目录失败 (%s -> %s): %v", oldEffRel, newEffRel, strmErr)
 			} else {
-				// Rename non-.strm matching files if not in subRenames? Subtitle rename below handles subtitles;
-				// still preserve any non-.strm sidecars safely via RenameOrRewriteItem or non-strm helper.
+				dirMoved = true
+			}
+		}
+	} else if dirChanged && e.coverSvc != nil && strings.TrimSpace(cfg.Cover.LocalStrmRoot) != "" {
+		if oldRel != "" && newRel != "" && oldRel != newRel {
+			if strmErr := e.coverSvc.RenameLocalStrmDir(cfg.Cover.LocalStrmRoot, oldRel, newRel); strmErr != nil {
+				e.logf("WARN", "rewash", 0, "重命名本地 STRM 目录失败 (%s -> %s): %v", oldRel, newRel, strmErr)
+			} else {
+				dirMoved = true
 			}
 		}
 	}
-	if !cfg.Strm.SyncOnLifecycle {
-		return
+
+	var svc *strm.Service
+	if cfg.Strm.Enabled && cfg.Strm.SyncOnLifecycle {
+		svc = e.cloneStrmService(nil, nil)
 	}
-	oldCloudForStrm := oldDir
-	oldRelForStrm := oldRel
-	if dirMoved {
-		// RenameLocalStrmDir already relocated old .strm and subtitle files into newEffRel.
-		oldCloudForStrm = newDir
-		oldRelForStrm = newRel
-	}
-	svc := e.cloneStrmService(nil, nil)
-	if _, err := svc.RenameOrRewriteItem(ctx, cfg, client, strm.RenameItemInput{
-		CategoryID:      categoryID,
-		OldCloudDir:     oldCloudForStrm,
-		OldRelDir:       oldRelForStrm,
-		NewCloudDir:     newDir,
-		NewRelDir:       newRel,
-		Backend:         effectiveBackendName(cfg, client),
-		OldVideoNames:   oldVideoNames,
-		NewVideos:       newVideos,
-		SubtitleRenames: subRenames,
-	}, false); err != nil {
-		e.logf("WARN", "rewash", 0, "重写二次洗版 STRM 失败 (%s -> %s): %v", oldDir, newDir, err)
+
+	renameStrmDirectly := !cfg.Strm.Enabled || !cfg.Strm.SyncOnLifecycle
+	for _, sub := range subSyncs {
+		subOldCloudDir := oldDir
+		subNewCloudDir := newDir
+		if sub.relSubDir != "" {
+			subOldCloudDir = joinDisplayPath(oldDir, sub.relSubDir)
+			subNewCloudDir = joinDisplayPath(newDir, sub.relSubDir)
+		}
+		subOldRel := joinRelSubDir(oldRel, sub.relSubDir)
+		subNewRel := joinRelSubDir(newRel, sub.relSubDir)
+
+		var localSubDir string
+		if cfg.Strm.Enabled {
+			if d, err := strm.ResolveLocalDir(cfg, categoryID, subNewCloudDir, subNewRel); err == nil {
+				localSubDir = d
+			}
+		} else if strings.TrimSpace(cfg.Cover.LocalStrmRoot) != "" && subNewRel != "" {
+			if d, err := cover.ResolveLocalStrmDir(cfg.Cover.LocalStrmRoot, subNewRel); err == nil {
+				localSubDir = d
+			}
+		}
+
+		if localSubDir != "" {
+			var deferredSubs map[string]struct{}
+			if !renameStrmDirectly && len(sub.subRenames) > 0 {
+				deferredSubs = make(map[string]struct{}, len(sub.subRenames))
+				for _, sr := range sub.subRenames {
+					deferredSubs[strings.ToLower(strings.TrimSpace(sr.OldName))] = struct{}{}
+				}
+			}
+			for _, pair := range sub.stemPairs {
+				renameLocalDirSidecarsAndUpdateNFO(localSubDir, pair.oldStem, pair.newStem, sub.dirTitle, renameStrmDirectly, deferredSubs)
+			}
+			if dirChanged && sub.relSubDir == "" {
+				movieNFO := filepath.Join(localSubDir, "movie.nfo")
+				if st, err := os.Stat(movieNFO); err == nil && !st.IsDir() {
+					updateLocalNFOTitle(movieNFO, sub.dirTitle, "", "")
+				}
+			}
+		}
+
+		if svc == nil {
+			continue
+		}
+		if len(sub.newVideos) == 0 && len(sub.oldVideoNames) == 0 && len(sub.subRenames) == 0 {
+			continue
+		}
+		oldCloudForStrm := subOldCloudDir
+		oldRelForStrm := subOldRel
+		if dirMoved || !dirChanged {
+			// When the parent directory was already renamed locally (or stayed unchanged),
+			// stale .strm and subtitle files live inside subNewCloudDir / subNewRel.
+			oldCloudForStrm = subNewCloudDir
+			oldRelForStrm = subNewRel
+		}
+		if _, err := svc.RenameOrRewriteItem(ctx, cfg, client, strm.RenameItemInput{
+			CategoryID:      categoryID,
+			OldCloudDir:     oldCloudForStrm,
+			OldRelDir:       oldRelForStrm,
+			NewCloudDir:     subNewCloudDir,
+			NewRelDir:       subNewRel,
+			Backend:         effectiveBackendName(cfg, client),
+			OldVideoNames:   sub.oldVideoNames,
+			NewVideos:       sub.newVideos,
+			SubtitleRenames: sub.subRenames,
+		}, false); err != nil {
+			e.logf("WARN", "rewash", 0, "重写二次洗版 STRM 失败 (%s -> %s): %v", subOldCloudDir, subNewCloudDir, err)
+		}
 	}
 }
 

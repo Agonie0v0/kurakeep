@@ -239,10 +239,10 @@ func TestCNSequentialNaming_100PlusSingleSubAndSandbox(t *testing.T) {
 		if byID["kw1"] != "1被吃 绑架强制.mp4" {
 			t.Fatalf("kw1 = %q, want 1被吃 绑架强制.mp4", byID["kw1"])
 		}
-		if byID["kw2"] != "2.8私信 萝卜插入双洞 (AI增强4K).mp4" {
-			t.Fatalf("kw2 = %q, want 2.8私信 萝卜插入双洞 (AI增强4K).mp4", byID["kw2"])
+		if byID["kw2"] != "2.8私信 萝卜插入双洞.mp4" {
+			t.Fatalf("kw2 = %q, want 2.8私信 萝卜插入双洞.mp4", byID["kw2"])
 		}
-		if byID["sub_kw2"] != "2.8私信 萝卜插入双洞 (AI增强4K).chs.srt" {
+		if byID["sub_kw2"] != "2.8私信 萝卜插入双洞.chs.srt" {
 			t.Fatalf("sub_kw2 = %q, want matching keyword subtitle", byID["sub_kw2"])
 		}
 	})
@@ -296,7 +296,7 @@ func TestCNSequentialNaming_100PlusSingleSubAndSandbox(t *testing.T) {
 		for _, m := range plan.Moves {
 			byID[m.Source.ID] = m.TargetName
 		}
-		if byID["v1"] != "单集测试片 1080p.mp4" || byID["s1"] != "单集测试片 1080p.chs.srt" || !plan.HasLocalSub {
+		if byID["v1"] != "单集测试片.mp4" || byID["s1"] != "单集测试片.chs.srt" || !plan.HasLocalSub {
 			t.Fatalf("unexpected single-video CN moves: %+v hasSub=%v", byID, plan.HasLocalSub)
 		}
 		if len(plan.Junk) != 1 || plan.Junk[0].ID != "ad" {
@@ -334,8 +334,8 @@ func TestCNSequentialNaming_100PlusSingleSubAndSandbox(t *testing.T) {
 		if results[2].TargetPath != "/media/cn/迷人的猫老师 写真合集/花絮.mkv" {
 			t.Fatalf("results[2] (花絮.mkv) = %q, want .../花絮.mkv", results[2].TargetPath)
 		}
-		if results[3].TargetPath != "/media/cn/单独国产影片/单独国产影片 1080p.mp4" {
-			t.Fatalf("results[3] (standalone) = %q, want /media/cn/单独国产影片/单独国产影片 1080p.mp4", results[3].TargetPath)
+		if results[3].TargetPath != "/media/cn/单独国产影片/单独国产影片.mp4" {
+			t.Fatalf("results[3] (standalone) = %q, want /media/cn/单独国产影片/单独国产影片.mp4", results[3].TargetPath)
 		}
 
 		prefixedResults, err := eng.TestSandbox(t.Context(), []string{

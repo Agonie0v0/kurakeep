@@ -720,6 +720,7 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/test/emby", s.handleTestEmby)
 			priv.Get("/emby/status", s.handleGetEmbyStatus)
 			priv.Post("/emby/verify", s.handleVerifyEmby)
+			priv.Get("/emby/home", s.handleGetEmbyHome)
 			priv.Get("/emby/library", s.handleBrowseEmbyLibrary)
 			priv.Get("/emby/items/{id}", s.handleGetEmbyItemDetail)
 			priv.Get("/emby/items/{id}/image/{kind}", s.handleGetEmbyItemImage)

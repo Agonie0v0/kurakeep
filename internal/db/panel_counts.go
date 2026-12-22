@@ -3,7 +3,10 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"path"
+	"strings"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
 )
@@ -11,10 +14,11 @@ import (
 // PanelStats adds bounded recent entries and navigation badges to the chart.
 type PanelStats struct {
 	DashboardStats
-	Recent     []HistoryItem `json:"recent"`
-	Counts     PanelCounts   `json:"counts"`
-	TotalBytes int64         `json:"total_bytes"`
-	Count4K    int           `json:"count_4k"`
+	Recent      []HistoryItem `json:"recent"`
+	Counts      PanelCounts   `json:"counts"`
+	TotalBytes  int64         `json:"total_bytes"`
+	Count4K     int           `json:"count_4k"`
+	TotalVideos int           `json:"total_videos"`
 }
 
 type PanelCounts struct {
@@ -26,10 +30,60 @@ type PanelCounts struct {
 }
 
 type panelHistoryStats struct {
-	deadlinks  int
-	emby       int
-	totalBytes int64
-	count4K    int
+	deadlinks     int
+	emby          int
+	totalBytes    int64
+	count4K       int
+	historyVideos int
+}
+
+var panelVideoExtensions = map[string]struct{}{
+	".mp4":  {},
+	".mkv":  {},
+	".avi":  {},
+	".mov":  {},
+	".wmv":  {},
+	".flv":  {},
+	".ts":   {},
+	".m2ts": {},
+	".webm": {},
+	".rmvb": {},
+	".m4v":  {},
+	".mpg":  {},
+	".mpeg": {},
+	".vob":  {},
+	".iso":  {},
+}
+
+func isPanelVideoFile(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return false
+	}
+	ext := strings.ToLower(path.Ext(strings.ReplaceAll(trimmed, `\`, "/")))
+	_, ok := panelVideoExtensions[ext]
+	return ok
+}
+
+func countHistoryKeptVideos(keptJSON string) int {
+	trimmed := strings.TrimSpace(keptJSON)
+	if trimmed == "" || trimmed == "[]" {
+		return 1
+	}
+	var files []string
+	if err := json.Unmarshal([]byte(trimmed), &files); err != nil {
+		return 1
+	}
+	count := 0
+	for _, f := range files {
+		if isPanelVideoFile(f) {
+			count++
+		}
+	}
+	if count == 0 {
+		return 1
+	}
+	return count
 }
 
 // Match the governance and library views in one scan of the covering index.
@@ -44,7 +98,42 @@ func queryPanelHistory(ctx context.Context, tx *sql.Tx) (panelHistoryStats, erro
 		FROM history WHERE dry_run = 0 AND action = 'ingested'`).Scan(
 		&stats.deadlinks, &stats.emby, &stats.totalBytes, &stats.count4K,
 	)
-	return stats, err
+	if err != nil {
+		return stats, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT kept_files FROM history WHERE dry_run = 0 AND action = 'ingested'`)
+	if err != nil {
+		return stats, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var keptJSON string
+		if err := rows.Scan(&keptJSON); err != nil {
+			return stats, err
+		}
+		stats.historyVideos += countHistoryKeptVideos(keptJSON)
+	}
+	if err := rows.Err(); err != nil {
+		return stats, err
+	}
+	return stats, nil
+}
+
+// queryMediaFileVideos counts video files linked to valid media_items outside the
+// history-revision cache so library scans and media deletions reflect immediately.
+func queryMediaFileVideos(ctx context.Context, tx *sql.Tx) (int, error) {
+	var count int
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*)
+		FROM media_files mf
+		INNER JOIN media_items mi ON mi.id = mf.media_item_id
+		WHERE LOWER(TRIM(mf.kind)) = 'video'`).Scan(&count)
+	if err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		return 0, nil
+	}
+	return count, nil
 }
 
 // GetPanelStats reads local statistics and config in one SQLite snapshot. Keep
@@ -71,10 +160,15 @@ func (d *DB) GetPanelStats(ctx context.Context) (PanelStats, config.AppConfig, e
 	if err != nil {
 		return PanelStats{}, config.AppConfig{}, fmt.Errorf("query panel history: %w", err)
 	}
+	mediaFileVideos, err := queryMediaFileVideos(ctx, tx)
+	if err != nil {
+		return PanelStats{}, config.AppConfig{}, fmt.Errorf("query media file videos: %w", err)
+	}
 	panel := PanelStats{
 		DashboardStats: stats,
 		TotalBytes:     history.totalBytes,
 		Count4K:        history.count4K,
+		TotalVideos:    max(history.historyVideos, mediaFileVideos, stats.Totals.TotalIngested),
 		Counts: PanelCounts{
 			Pending:   stats.Totals.PendingReview,
 			Deadlinks: history.deadlinks,

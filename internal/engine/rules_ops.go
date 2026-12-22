@@ -92,8 +92,8 @@ func cleanCNTitleWithAliases(
 	return cleaned
 }
 
-// cleanCNVideoNameWithAliases cleans a CN/clean-pipeline video filename while preserving
-// technical tags such as (AI增强4K), 4K, 1080P, 60fps, HEVC, etc.
+// cleanCNVideoNameWithAliases cleans a CN/clean-pipeline video filename down to pure keywords,
+// stripping URL ads, platform watermarks, resolutions, frame rates, and export model tags.
 func cleanCNVideoNameWithAliases(
 	raw string,
 	maxLen int,

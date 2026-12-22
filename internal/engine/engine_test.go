@@ -736,9 +736,9 @@ func TestMixedInboxRoutingJavAndCnWithMultiPartsAndSubtitles(t *testing.T) {
 				t.Fatalf("HEYZO target files = %v, want %v", heyzoGot, heyzoWant)
 			}
 
-			// Check CN target folder & renamed main file (date stripped, keywords & tech tags preserved).
+			// Check CN target folder & renamed main file (date & resolution stripped, pure keywords preserved).
 			cnGot := testNames(ms.listChildrenByPath("/media/cn/深圳约拍实录"))
-			cnWant := []string{"深圳约拍实录 1080p.mp4"}
+			cnWant := []string{"深圳约拍实录.mp4"}
 			if !slices.Equal(cnGot, cnWant) {
 				t.Fatalf("CN target files = %v, want %v", cnGot, cnWant)
 			}
@@ -1506,9 +1506,9 @@ func TestCnBundledCoverLocalStrmCloudUploadAndManualReplace(t *testing.T) {
 		t.Fatalf("expected local STRM fanart at %s: %v", localFanart, err)
 	}
 
-	// Verify cloud folder received poster.jpg & fanart.jpg along with video (generic main.mp4 inherits cleaned folder name with tech tags).
+	// Verify cloud folder received poster.jpg & fanart.jpg along with video (generic main.mp4 inherits cleaned folder name without quality tags).
 	cloudFiles := testNames(ms.listChildrenByPath("/media/cn/国产剧情测试"))
-	wantCloud := []string{"fanart.jpg", "poster.jpg", "高清国产剧情测试.mp4"}
+	wantCloud := []string{"fanart.jpg", "poster.jpg", "国产剧情测试.mp4"}
 	if !slices.Equal(cloudFiles, wantCloud) {
 		t.Fatalf("cloud target files = %v, want %v", cloudFiles, wantCloud)
 	}

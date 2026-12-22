@@ -1,13 +1,25 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   ArrowDownWideNarrow,
   ArrowLeft,
   ArrowUpNarrowWide,
   Check,
+  ChevronLeft,
   ChevronRight,
   Clapperboard,
+  Film,
   Folder,
   Heart,
+  Library,
+  Play,
   RefreshCw,
   Settings as SettingsIcon,
   Star,
@@ -17,9 +29,7 @@ import {
 } from 'lucide-react';
 import {
   ActorPortrait,
-  ArtCoverSources,
   MediaTile,
-  embyCoverSources,
 } from '../../components/HistoryDetailDrawer';
 import {
   Button,
@@ -28,22 +38,26 @@ import {
   InlineRow,
   Skeleton,
   TableWrap,
+  artIndexFor,
 } from '../../components/ui';
 import { api, buildEmbyImageUrl } from '../../lib/api';
 import { formatBytes } from '../../lib/format';
+import { usePrivacyMode } from '../../lib/theme';
 import { LIBRARY_PAGE_SIZE, LibraryPager } from './LibraryPager';
 import { useLibraryRequest } from './useLibraryRequest';
 import type {
   EmbyBrowseItem,
   EmbyBrowseMode,
+  EmbyHomeSection,
   EmbyLibraryView,
   NavPage,
 } from '../../types/api';
 
-type EmbyTabMode = 'movies' | 'folders' | 'actors' | 'table';
+type EmbyTabMode = 'home' | 'movies' | 'folders' | 'actors' | 'table';
 type EmbyAspectMode = 'posters' | 'backdrops';
 
 const MODE_OPTIONS: ReadonlyArray<{ value: EmbyTabMode; label: string }> = [
+  { value: 'home', label: '首页' },
   { value: 'movies', label: '影片' },
   { value: 'folders', label: '文件夹' },
   { value: 'actors', label: '演员' },
@@ -106,6 +120,8 @@ const FOLDER_TYPES = new Set([
   'Season',
 ]);
 
+const MEDIA_EXT_RE = /\.(mp4|mkv|avi|mov|wmv|flv|webm|m4v|ts|m2ts|rmvb|iso|strm)$/i;
+
 export function embyEffectiveRating(item: EmbyBrowseItem): number {
   if ((item.user_rating ?? 0) > 0) return item.user_rating!;
   if ((item.community_rating ?? 0) > 0) return Number(item.community_rating!.toFixed(1));
@@ -114,6 +130,465 @@ export function embyEffectiveRating(item: EmbyBrowseItem): number {
 
 function isEmbyFolder(item: EmbyBrowseItem): boolean {
   return Boolean(item.is_folder) || (item.type ? FOLDER_TYPES.has(item.type) : false);
+}
+
+function cleanDisplayTitle(raw: string | undefined, fallback: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return fallback;
+  const stripped = trimmed.replace(MEDIA_EXT_RE, '').trim();
+  return stripped || trimmed;
+}
+
+function buildItemCoverSources(
+  item: EmbyBrowseItem,
+  variant: 'poster' | 'backdrop',
+  maxWidth: number,
+): string[] {
+  const out: string[] = [];
+  if (variant === 'poster') {
+    if (item.has_primary) out.push(buildEmbyImageUrl(item.id, 'Primary', maxWidth));
+    if (item.has_backdrop) out.push(buildEmbyImageUrl(item.id, 'Backdrop', maxWidth));
+  } else {
+    if (item.has_backdrop) out.push(buildEmbyImageUrl(item.id, 'Backdrop', maxWidth));
+    if (item.has_primary) out.push(buildEmbyImageUrl(item.id, 'Primary', maxWidth));
+  }
+  return Array.from(new Set(out.filter(Boolean)));
+}
+
+function buildPosterSubLine(item: EmbyBrowseItem, variant: 'poster' | 'backdrop'): string {
+  const resText =
+    item.quality_tier ||
+    (item.width && item.height ? `${item.width}×${item.height}` : '') ||
+    (item.size ? formatBytes(item.size) : '');
+  const yearText = item.production_year ? String(item.production_year) : '';
+  const runtimeText = item.runtime_minutes ? `${item.runtime_minutes} 分钟` : '';
+
+  if (variant === 'backdrop') {
+    const actors = (Array.isArray(item.actors) ? item.actors : []).slice(0, 2).join('、');
+    const parts = [actors, yearText, runtimeText, resText].filter(Boolean);
+    return parts.join(' · ') || 'Emby';
+  }
+  const parts = [yearText, runtimeText, resText].filter(Boolean);
+  if (parts.length > 0) return parts.join(' · ');
+  const actors = (Array.isArray(item.actors) ? item.actors : []).slice(0, 2).join('、');
+  return actors || 'Emby';
+}
+
+function formatEpisodeCode(season?: number, episode?: number): string {
+  const s = season ?? 0;
+  const e = episode ?? 0;
+  if (s > 0 && e > 0) {
+    return `S${String(s).padStart(2, '0')}E${String(e).padStart(2, '0')}`;
+  }
+  if (s > 0) return `S${String(s).padStart(2, '0')}`;
+  if (e > 0) return `E${String(e).padStart(2, '0')}`;
+  return '';
+}
+
+function buildResumeSubLine(item: EmbyBrowseItem): string {
+  const epCode = formatEpisodeCode(item.season_number, item.episode_number);
+  const series = (item.series_name || '').trim();
+  if (epCode || series) {
+    return [epCode, series].filter(Boolean).join(' · ');
+  }
+  const pct =
+    typeof item.playback_pct === 'number' && item.playback_pct > 0
+      ? `已看 ${Math.min(100, Math.round(item.playback_pct))}%`
+      : '';
+  const parts = [
+    item.production_year ? String(item.production_year) : '',
+    item.runtime_minutes ? `${item.runtime_minutes} 分钟` : '',
+    pct,
+  ].filter(Boolean);
+  return parts.join(' · ') || '继续观看';
+}
+
+function collectionTypeBadge(collectionType?: string): string {
+  switch ((collectionType || '').toLowerCase()) {
+    case 'movies':
+      return 'MOVIES';
+    case 'tvshows':
+      return 'SERIES';
+    case 'homevideos':
+      return 'VIDEOS';
+    case 'musicvideos':
+      return 'MUSIC';
+    case 'boxsets':
+      return 'COLLECTIONS';
+    default:
+      return 'LIBRARY';
+  }
+}
+
+/** 精致的 Emby 封面帧：有封面时展示高清图片，无封面或隐私模式时展示柔和渐变 + 轻量图标 + 干净两行片名。 */
+function EmbyMediaCover({
+  sources,
+  alt,
+  seed,
+  title,
+  variant,
+  isFolder = false,
+  isSeries = false,
+}: {
+  sources: string[];
+  alt: string;
+  seed: string;
+  title: string;
+  variant: 'poster' | 'backdrop';
+  isFolder?: boolean;
+  isSeries?: boolean;
+}) {
+  const [privacyMode] = usePrivacyMode();
+  const effectiveSources = useMemo(
+    () => (privacyMode ? [] : sources),
+    [privacyMode, sources],
+  );
+  const sourceKey = effectiveSources.join('|');
+  const prevKeyRef = useRef(sourceKey);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [idx, setIdx] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+
+  useLayoutEffect(() => {
+    if (prevKeyRef.current !== sourceKey) {
+      prevKeyRef.current = sourceKey;
+      setIdx(0);
+      setLoaded(false);
+    }
+  }, [sourceKey]);
+
+  const src = privacyMode ? undefined : effectiveSources[idx];
+
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+    if (!src || !img) {
+      setLoaded(false);
+      return;
+    }
+    if (img.complete && img.naturalWidth > 0) {
+      setLoaded(true);
+    }
+  }, [src]);
+
+  const toneIndex = artIndexFor(seed);
+  const PlaceholderIcon = isFolder ? Folder : isSeries ? Tv : Film;
+
+  return (
+    <div
+      className={[
+        'emby-clean-cover',
+        `emby-tone-${toneIndex}`,
+        `is-${variant}`,
+        loaded && !privacyMode ? 'is-loaded' : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+    >
+      {src ? (
+        <img
+          ref={imgRef}
+          key={src}
+          src={src}
+          loading="lazy"
+          alt={alt}
+          decoding="async"
+          referrerPolicy="no-referrer"
+          className={`emby-clean-cover-img${loaded ? ' is-loaded' : ''}`}
+          onLoad={() => setLoaded(true)}
+          onError={() => {
+            setLoaded(false);
+            setIdx((n) => n + 1);
+          }}
+        />
+      ) : null}
+
+      {!loaded ? (
+        <div className="emby-clean-placeholder" aria-hidden="true">
+          <span className="emby-clean-placeholder-icon">
+            <PlaceholderIcon size={variant === 'poster' ? 28 : 30} strokeWidth={1.5} />
+          </span>
+          <span className="emby-clean-placeholder-title">{title}</span>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** 桌面端带平滑左右翻页箭头的横向滚动轨道。 */
+function HorizontalShelf({
+  label,
+  testId,
+  className,
+  children,
+}: {
+  label: string;
+  testId?: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const [canLeft, setCanLeft] = useState(false);
+  const [canRight, setCanRight] = useState(false);
+
+  const syncArrows = useCallback(() => {
+    const el = trackRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    setCanLeft(el.scrollLeft > 4);
+    setCanRight(maxScroll - el.scrollLeft > 4);
+  }, []);
+
+  useEffect(() => {
+    const el = trackRef.current;
+    if (!el) return;
+    syncArrows();
+    el.addEventListener('scroll', syncArrows, { passive: true });
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(syncArrows);
+      ro.observe(el);
+    }
+    window.addEventListener('resize', syncArrows);
+    return () => {
+      el.removeEventListener('scroll', syncArrows);
+      ro?.disconnect();
+      window.removeEventListener('resize', syncArrows);
+    };
+  }, [syncArrows, children]);
+
+  const scrollByPage = (dir: -1 | 1) => {
+    const el = trackRef.current;
+    if (!el) return;
+    const delta = Math.max(260, Math.round(el.clientWidth * 0.78)) * dir;
+    el.scrollBy({ left: delta, behavior: 'smooth' });
+  };
+
+  return (
+    <div className={`emby-shelf-wrap${className ? ` ${className}` : ''}`} data-testid={testId}>
+      {canLeft ? (
+        <button
+          type="button"
+          className="emby-shelf-arrow is-left"
+          aria-label={`向左滚动 ${label}`}
+          onClick={() => scrollByPage(-1)}
+        >
+          <ChevronLeft size={18} aria-hidden="true" />
+        </button>
+      ) : null}
+
+      <div className="emby-shelf-track" ref={trackRef} role="region" aria-label={label}>
+        {children}
+      </div>
+
+      {canRight ? (
+        <button
+          type="button"
+          className="emby-shelf-arrow is-right"
+          aria-label={`向右滚动 ${label}`}
+          onClick={() => scrollByPage(1)}
+        >
+          <ChevronRight size={18} aria-hidden="true" />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** 首页顶部「媒体库」16:9 入口卡片：优先展示库封面，无封面时呈现渐变 + 斜向微缩海报拼贴装饰。 */
+function LibraryViewCard({
+  view,
+  index,
+  section,
+  onSelect,
+}: {
+  view: EmbyLibraryView;
+  index: number;
+  section?: EmbyHomeSection;
+  onSelect: (viewId: string) => void;
+}) {
+  const [privacyMode] = usePrivacyMode();
+  const coverUrl = useMemo(() => {
+    if (privacyMode) return '';
+    if (view.has_primary) return api.buildEmbyImageUrl(view.id, 'Primary', 600);
+    if (view.has_backdrop) return api.buildEmbyImageUrl(view.id, 'Backdrop', 600);
+    return '';
+  }, [privacyMode, view.id, view.has_primary, view.has_backdrop]);
+
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [imgLoaded, setImgLoaded] = useState(false);
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useLayoutEffect(() => {
+    setImgLoaded(false);
+    setImgFailed(false);
+  }, [coverUrl]);
+
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+    if (!coverUrl || !img) return;
+    if (img.complete && img.naturalWidth > 0) {
+      setImgLoaded(true);
+    }
+  }, [coverUrl]);
+
+  const collageUrls = useMemo(() => {
+    if (privacyMode || !section?.items?.length) return [];
+    const urls: string[] = [];
+    for (const item of section.items) {
+      if (urls.length >= 4) break;
+      if (item.has_primary) {
+        urls.push(api.buildEmbyImageUrl(item.id, 'Primary', 240));
+      } else if (item.has_backdrop) {
+        urls.push(api.buildEmbyImageUrl(item.id, 'Backdrop', 240));
+      }
+    }
+    return urls;
+  }, [privacyMode, section]);
+
+  const itemCount =
+    typeof view.item_count === 'number' && view.item_count > 0
+      ? view.item_count
+      : section?.total ?? 0;
+  const toneIdx = (index % 8) + 1;
+  const showPhoto = Boolean(coverUrl && !imgFailed);
+  const TypeIcon =
+    view.collection_type === 'tvshows'
+      ? Tv
+      : view.collection_type === 'movies'
+        ? Film
+        : Library;
+
+  return (
+    <button
+      type="button"
+      className="emby-view-card"
+      data-testid={`emby-home-view-${view.id}`}
+      aria-label={`进入媒体库 ${view.name}${itemCount > 0 ? `（${itemCount} 项）` : ''}`}
+      onClick={() => onSelect(view.id)}
+    >
+      <div className={`emby-view-card-frame emby-view-tone-${toneIdx}${imgLoaded ? ' has-photo' : ''}`}>
+        {showPhoto ? (
+          <img
+            ref={imgRef}
+            src={coverUrl}
+            alt={view.name}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className={`emby-view-card-img${imgLoaded ? ' is-loaded' : ''}`}
+            onLoad={() => setImgLoaded(true)}
+            onError={() => {
+              setImgLoaded(false);
+              setImgFailed(true);
+            }}
+          />
+        ) : null}
+
+        {!imgLoaded ? (
+          collageUrls.length > 0 ? (
+            <div className="emby-view-collage" aria-hidden="true">
+              {collageUrls.map((u, i) => (
+                <div key={u} className={`emby-view-collage-tile tile-${i + 1}`}>
+                  <img src={u} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="emby-view-glyph" aria-hidden="true">
+              <TypeIcon size={44} strokeWidth={1.35} />
+            </div>
+          )
+        ) : null}
+
+        <div className="emby-view-card-scrim" aria-hidden="true" />
+        <div className="emby-view-card-copy">
+          <div className="emby-view-card-heading">{view.name}</div>
+          <div className="emby-view-card-tag">
+            <span className="emby-view-card-accent" aria-hidden="true" />
+            <span>{collectionTypeBadge(view.collection_type)}</span>
+          </div>
+          {itemCount > 0 ? (
+            <span className="emby-view-card-count tnum">{itemCount} 项</span>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="emby-view-card-footer">
+        <span className="emby-view-card-name">{view.name}</span>
+        {itemCount > 0 ? <span className="emby-view-card-sub tnum">{itemCount} 项</span> : null}
+      </div>
+    </button>
+  );
+}
+
+/** 首页「继续观看」16:9 剧照卡片，带底部播放进度条与清晰剧集/电影副标题。 */
+function ResumeCard({
+  item,
+  selected,
+  onOpen,
+}: {
+  item: EmbyBrowseItem;
+  selected: boolean;
+  onOpen: () => void;
+}) {
+  const title = cleanDisplayTitle(item.name || item.original_title, item.id);
+  const subLine = buildResumeSubLine(item);
+  const pct =
+    typeof item.playback_pct === 'number' && item.playback_pct > 0
+      ? Math.min(100, Math.max(2, Math.round(item.playback_pct)))
+      : 0;
+
+  return (
+    <button
+      type="button"
+      className={`emby-resume-card${selected ? ' is-selected' : ''}`}
+      data-testid={`emby-resume-card-${item.id}`}
+      aria-label={`继续观看 ${title}`}
+      onClick={onOpen}
+    >
+      <div className="emby-resume-frame">
+        <EmbyMediaCover
+          sources={buildItemCoverSources(item, 'backdrop', 540)}
+          alt={title}
+          seed={item.id}
+          title={title}
+          variant="backdrop"
+          isSeries={Boolean(item.series_name || item.type === 'Episode')}
+        />
+        {item.quality_tier ? (
+          <div className="emby-corner-marks-left">
+            <span className="chip-on-art">{item.quality_tier}</span>
+          </div>
+        ) : null}
+        <div className="emby-poster-overlay" aria-hidden="true">
+          <span className="emby-poster-play">
+            <Play size={18} fill="currentColor" />
+          </span>
+        </div>
+        {pct > 0 ? (
+          <div
+            className="emby-resume-progress"
+            role="progressbar"
+            aria-valuenow={pct}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label={`播放进度 ${pct}%`}
+          >
+            <span className="emby-resume-progress-fill" style={{ width: `${pct}%` }} />
+          </div>
+        ) : null}
+      </div>
+
+      <div className="emby-poster-info">
+        <div className="emby-backdrop-title" title={title}>
+          {title}
+        </div>
+        <div className="emby-backdrop-sub tnum" title={subLine}>
+          {subLine}
+        </div>
+      </div>
+    </button>
+  );
 }
 
 interface FolderCrumb {
@@ -152,7 +627,9 @@ export function EmbyBrowserView({
   refreshNonce = 0,
   onSummaryChange,
 }: EmbyBrowserViewProps) {
-  const [mode, setMode] = useState<EmbyTabMode>('movies');
+  const [mode, setMode] = useState<EmbyTabMode>(() =>
+    query || actorFilter ? 'movies' : 'home',
+  );
   const [aspect, setAspect] = useState<EmbyAspectMode>('posters');
   const [parentId, setParentId] = useState<string>('');
   const [folderPath, setFolderPath] = useState<FolderCrumb[]>([]);
@@ -170,17 +647,25 @@ export function EmbyBrowserView({
   const onSummaryRef = useRef(onSummaryChange);
   onSummaryRef.current = onSummaryChange;
 
-  // 外部搜索、详情抽屉选择演员时，先同步页码和模式，避免向 Emby 发送一次旧页码查询。
+  // 外部搜索或在详情抽屉选择演员时，自动切至影片视图并重置页码。
   if (query !== selection.query || actorFilter !== selection.actorFilter) {
+    const queryAdded = Boolean(query && query !== selection.query);
+    const actorAdded = Boolean(actorFilter && actorFilter !== selection.actorFilter);
     setSelection({ query, actorFilter });
     setPage(1);
-    if (actorFilter && actorFilter !== selection.actorFilter) {
+    if (actorAdded) {
       setAlphaFilter('');
       setFolderPath([]);
-      if (mode === 'actors' || mode === 'folders') setMode('movies');
+      if (mode === 'home' || mode === 'actors' || mode === 'folders') {
+        setMode('movies');
+      }
+    } else if (queryAdded && mode === 'home') {
+      setFolderPath([]);
+      setMode('movies');
     }
   }
 
+  const isHomeMode = mode === 'home';
   const currentFolderId =
     folderPath.length > 0 ? folderPath[folderPath.length - 1]!.id : '';
   const inFolderContext = folderPath.length > 0;
@@ -193,70 +678,129 @@ export function EmbyBrowserView({
   const effectiveParentId =
     apiMode === 'folders' ? currentFolderId || undefined : parentId || undefined;
 
-  const loadLibrary = useCallback((signal: AbortSignal) => {
-    const useSort = apiMode !== 'actors' && !(apiMode === 'folders' && sortBy === 'DateCreated');
-    return api.browseEmbyLibrary({
-      mode: apiMode,
-      parent_id: effectiveParentId,
-      q: query || undefined,
-      sort_by: useSort ? sortBy : undefined,
-      sort_order: useSort ? sortOrder : undefined,
-      filter: apiMode === 'movies' ? statusFilter : undefined,
-      genre: apiMode === 'movies' ? genre : undefined,
-      name_starts_with: apiMode === 'folders' ? undefined : alphaFilter,
-      person: apiMode === 'movies' ? actorFilter : undefined,
-      limit: LIBRARY_PAGE_SIZE,
-      start: (page - 1) * LIBRARY_PAGE_SIZE,
-    }, signal);
-  }, [
-    apiMode,
-    effectiveParentId,
-    query,
-    sortBy,
-    sortOrder,
-    statusFilter,
-    genre,
-    alphaFilter,
-    actorFilter,
-    page,
-    refreshNonce,
-  ]);
-  const { data, error, loading, reload } = useLibraryRequest(loadLibrary);
-  const items = data?.items ?? [];
-  const total = data?.total ?? 0;
+  // 首页聚合数据请求
+  const loadHome = useCallback(
+    (signal: AbortSignal) => api.getEmbyHome(signal),
+    [refreshNonce],
+  );
+  const homeReq = useLibraryRequest(loadHome, isHomeMode);
+  const homeData = homeReq.data;
+
+  // 平铺/目录/演员/列表请求
+  const loadLibrary = useCallback(
+    (signal: AbortSignal) => {
+      const useSort = apiMode !== 'actors' && !(apiMode === 'folders' && sortBy === 'DateCreated');
+      return api.browseEmbyLibrary(
+        {
+          mode: apiMode,
+          parent_id: effectiveParentId,
+          q: query || undefined,
+          sort_by: useSort ? sortBy : undefined,
+          sort_order: useSort ? sortOrder : undefined,
+          filter: apiMode === 'movies' ? statusFilter : undefined,
+          genre: apiMode === 'movies' ? genre : undefined,
+          name_starts_with: apiMode === 'folders' ? undefined : alphaFilter,
+          person: apiMode === 'movies' ? actorFilter : undefined,
+          limit: LIBRARY_PAGE_SIZE,
+          start: (page - 1) * LIBRARY_PAGE_SIZE,
+        },
+        signal,
+      );
+    },
+    [
+      apiMode,
+      effectiveParentId,
+      query,
+      sortBy,
+      sortOrder,
+      statusFilter,
+      genre,
+      alphaFilter,
+      actorFilter,
+      page,
+      refreshNonce,
+    ],
+  );
+  const browseReq = useLibraryRequest(loadLibrary, !isHomeMode);
+  const browseData = browseReq.data;
+  const items = browseData?.items ?? [];
+  const browseTotal = browseData?.total ?? 0;
 
   useEffect(() => {
-    if (!data) return;
-    setConfigured(data.configured);
-    setServerUrl(data.server_url ?? '');
-    setViews(data.views ?? []);
-    const last = Math.max(1, Math.ceil(total / LIBRARY_PAGE_SIZE));
+    if (!homeData) return;
+    setConfigured(homeData.configured);
+    setServerUrl(homeData.server_url ?? '');
+    setViews(homeData.views ?? []);
+  }, [homeData]);
+
+  useEffect(() => {
+    if (!browseData) return;
+    setConfigured(browseData.configured);
+    setServerUrl(browseData.server_url ?? '');
+    setViews(browseData.views ?? []);
+    const last = Math.max(1, Math.ceil(browseTotal / LIBRARY_PAGE_SIZE));
     if (page > last) setPage(last);
-  }, [data, total, page]);
+  }, [browseData, browseTotal, page]);
 
   const loadGenres = useCallback(
     (signal: AbortSignal) => api.getEmbyGenres(parentId || undefined, signal),
     [parentId, refreshNonce],
   );
-  const genreResult = useLibraryRequest(loadGenres, configured === true && apiMode === 'movies');
+  const genreResult = useLibraryRequest(
+    loadGenres,
+    configured === true && !isHomeMode && apiMode === 'movies',
+  );
   const genres = genreResult.data?.items ?? [];
 
+  const homeTotal = useMemo(() => {
+    if (!homeData) return 0;
+    const fromViews = (homeData.views ?? []).reduce(
+      (sum, v) => sum + (typeof v.item_count === 'number' ? v.item_count : 0),
+      0,
+    );
+    if (fromViews > 0) return fromViews;
+    return (homeData.sections ?? []).reduce(
+      (sum, s) => sum + (typeof s.total === 'number' ? s.total : 0),
+      0,
+    );
+  }, [homeData]);
+
+  const activeTotal = isHomeMode ? homeTotal : browseTotal;
+  const activeLoading = isHomeMode ? homeReq.loading : browseReq.loading;
+  const activeError = isHomeMode ? homeReq.error : browseReq.error;
+  const activeConfigured = isHomeMode
+    ? (homeData?.configured ?? configured)
+    : (browseData?.configured ?? configured);
+
   const countText = useMemo(() => {
-    if (error) return '读取失败';
-    if (configured === false) return '未配置';
-    if (mode === 'actors') return `${total} 位演员`;
-    return `${total} 项`;
-  }, [configured, mode, total, error]);
+    if (activeError) return '读取失败';
+    if (activeConfigured === false) return '未配置';
+    if (mode === 'actors') return `${activeTotal} 位演员`;
+    return `${activeTotal} 项`;
+  }, [activeConfigured, mode, activeTotal, activeError]);
 
   useEffect(() => {
     onSummaryRef.current?.({
-      configured,
-      total,
+      configured: activeConfigured,
+      total: activeTotal,
       countText,
-      loading,
+      loading: activeLoading,
       serverUrl,
     });
-  }, [configured, total, countText, loading, serverUrl]);
+  }, [activeConfigured, activeTotal, countText, activeLoading, serverUrl]);
+
+  const selectedViewName = useMemo(() => {
+    if (!parentId) return '';
+    return views.find((v) => v.id === parentId)?.name ?? '';
+  }, [views, parentId]);
+
+  const sectionByViewId = useMemo(() => {
+    const map = new Map<string, EmbyHomeSection>();
+    for (const sec of homeData?.sections ?? []) {
+      map.set(sec.view_id, sec);
+    }
+    return map;
+  }, [homeData?.sections]);
 
   const hasFilters = Boolean(
     parentId ||
@@ -279,8 +823,30 @@ export function EmbyBrowserView({
     setPage(1);
   };
 
+  const goHome = () => {
+    setMode('home');
+    setParentId('');
+    setFolderPath([]);
+    setStatusFilter('');
+    setGenre('');
+    setAlphaFilter('');
+    onActorFilterChange('');
+    onClearQuery();
+    setPage(1);
+  };
+
+  const enterLibraryView = (viewId: string) => {
+    setParentId(viewId);
+    setFolderPath([]);
+    setStatusFilter('');
+    setGenre('');
+    setAlphaFilter('');
+    setPage(1);
+    setMode('movies');
+  };
+
   const handleOpenItem = (item: EmbyBrowseItem) => {
-    if (isEmbyFolder(item)) {
+    if (isEmbyFolder(item) && item.type !== 'Series') {
       setFolderPath((prev) => [...prev, { id: item.id, name: item.name || item.id }]);
       setMode((cur) => (cur === 'table' ? 'table' : 'folders'));
       setPage(1);
@@ -289,16 +855,17 @@ export function EmbyBrowserView({
     onOpenDetail(item, serverUrl);
   };
 
-  const renderTile = (item: EmbyBrowseItem, forcedVariant?: EmbyAspectMode) => {
-    const folder = isEmbyFolder(item);
+  const renderTile = (
+    item: EmbyBrowseItem,
+    forcedVariant?: EmbyAspectMode,
+    options?: { inShelf?: boolean },
+  ) => {
+    const folder = isEmbyFolder(item) && item.type !== 'Series';
     const tileVariant: 'poster' | 'backdrop' =
-      forcedVariant === 'backdrops' || (mode === 'folders' && folderPath.length === 0)
+      forcedVariant === 'backdrops' || (!options?.inShelf && mode === 'folders' && folderPath.length === 0)
         ? 'backdrop'
         : 'poster';
-    const title = item.name || item.original_title || item.id;
-    const code =
-      item.original_title && item.original_title !== item.name ? item.original_title : '';
-    const spec = item.quality_tier || (item.size ? formatBytes(item.size) : '');
+    const title = cleanDisplayTitle(item.name || item.original_title, item.id);
     const subLine = folder
       ? [
           item.type === 'CollectionFolder' ? '我的媒体' : '文件夹',
@@ -306,22 +873,7 @@ export function EmbyBrowserView({
         ]
           .filter(Boolean)
           .join(' · ')
-      : tileVariant === 'poster'
-        ? [
-            code,
-            item.production_year ? String(item.production_year) : '',
-            item.runtime_minutes ? `${item.runtime_minutes} 分钟` : '',
-            spec,
-          ]
-            .filter(Boolean)
-            .join(' · ') || 'Emby'
-        : [
-            (Array.isArray(item.actors) ? item.actors : []).slice(0, 2).join('、'),
-            code,
-            item.size ? formatBytes(item.size) : '',
-          ]
-            .filter(Boolean)
-            .join(' · ') || 'Emby';
+      : buildPosterSubLine(item, tileVariant);
 
     const leftBadge = folder
       ? typeof item.child_count === 'number'
@@ -373,13 +925,14 @@ export function EmbyBrowserView({
         }
         onOpen={() => handleOpenItem(item)}
         cover={
-          <ArtCoverSources
-            sources={embyCoverSources(item, tileVariant, 420)}
+          <EmbyMediaCover
+            sources={buildItemCoverSources(item, tileVariant, 420)}
             alt={title}
             seed={item.id}
-            code={item.original_title || item.name || 'Emby'}
+            title={title}
             variant={tileVariant}
-            codeSize={tileVariant === 'poster' ? 'sm' : 'md'}
+            isFolder={folder}
+            isSeries={item.type === 'Series'}
           />
         }
         cornerMarks={corners}
@@ -391,7 +944,38 @@ export function EmbyBrowserView({
     );
   };
 
-  const renderSkeleton = () => {
+  const renderHomeSkeleton = () => (
+    <div className="emby-home-container" data-testid="library-loading">
+      <div className="emby-home-section">
+        <Skeleton size="sm" width="sm" />
+        <div className="emby-home-skeleton-views">
+          {Array.from({ length: 4 }, (_, i) => (
+            <div key={i} className="emby-skeleton-card">
+              <Skeleton className="emby-skeleton-backdrop" />
+              <Skeleton size="sm" width="55" />
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {[0, 1].map((row) => (
+        <div key={row} className="emby-home-section">
+          <Skeleton size="sm" width="sm" />
+          <div className="emby-home-skeleton-posters">
+            {Array.from({ length: 6 }, (_, i) => (
+              <div key={i} className="emby-skeleton-card">
+                <Skeleton className="emby-skeleton-poster" />
+                <Skeleton size="sm" width="88" />
+                <Skeleton size="xs" width="55" />
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+
+  const renderBrowseSkeleton = () => {
     if (mode === 'table') {
       return (
         <div className="panel-body" data-testid="library-loading">
@@ -433,60 +1017,179 @@ export function EmbyBrowserView({
     );
   };
 
-  let body;
-  if (loading && items.length === 0) {
-    body = renderSkeleton();
-  } else if (data?.configured === false) {
-    body = (
-      <div className="panel-body" data-testid="emby-unconfigured-empty">
-        <EmptyState
-          icon={<Tv size={20} />}
-          title="尚未配置 Emby 实库连接"
-          description="配置 Emby 服务地址与 API Key 后，即可在此直接浏览分库片源与海报墙。"
-          actions={
-            onNavigate ? (
+  const renderUnconfigured = () => (
+    <div className="panel-body" data-testid="emby-unconfigured-empty">
+      <EmptyState
+        icon={<Tv size={20} />}
+        title="尚未配置 Emby 实库连接"
+        description="配置 Emby 服务地址与 API Key 后，即可在此直接浏览分库片源与海报墙。"
+        actions={
+          onNavigate ? (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => onNavigate('settings', 'emby')}
+              data-testid="emby-goto-settings"
+            >
+              <SettingsIcon size={14} aria-hidden="true" />
+              前往 Emby 设置
+            </Button>
+          ) : undefined
+        }
+      />
+    </div>
+  );
+
+  const renderError = (errMsg: string, onRetry: () => void) => (
+    <div className="panel-body" data-testid="emby-error-empty">
+      <EmptyState
+        icon={<Tv size={20} />}
+        title="读取 Emby 实库失败"
+        description={errMsg}
+        actions={
+          <>
+            <Button size="sm" variant="primary" onClick={onRetry}>
+              <RefreshCw size={14} aria-hidden="true" />
+              重试连接
+            </Button>
+            {onNavigate ? (
               <Button
                 size="sm"
-                variant="primary"
                 onClick={() => onNavigate('settings', 'emby')}
                 data-testid="emby-goto-settings"
               >
                 <SettingsIcon size={14} aria-hidden="true" />
-                前往 Emby 设置
+                检查 Emby 设置
               </Button>
-            ) : undefined
-          }
-        />
-      </div>
-    );
-  } else if (error) {
-    body = (
-      <div className="panel-body" data-testid="emby-error-empty">
-        <EmptyState
-          icon={<Tv size={20} />}
-          title="读取 Emby 实库失败"
-          description={error}
-          actions={
-            <>
-              <Button size="sm" variant="primary" onClick={reload}>
-                <RefreshCw size={14} aria-hidden="true" />
-                重试连接
-              </Button>
-              {onNavigate ? (
-                <Button
-                  size="sm"
-                  onClick={() => onNavigate('settings', 'emby')}
-                  data-testid="emby-goto-settings"
-                >
-                  <SettingsIcon size={14} aria-hidden="true" />
-                  检查 Emby 设置
+            ) : null}
+          </>
+        }
+      />
+    </div>
+  );
+
+  let body: ReactNode;
+  if (isHomeMode) {
+    if (homeReq.loading && !homeData) {
+      body = renderHomeSkeleton();
+    } else if (homeData?.configured === false) {
+      body = renderUnconfigured();
+    } else if (homeReq.error) {
+      body = renderError(homeReq.error, homeReq.reload);
+    } else {
+      const homeViews = homeData?.views ?? [];
+      const homeResume = homeData?.resume ?? [];
+      const homeSections = homeData?.sections ?? [];
+      if (homeViews.length === 0 && homeResume.length === 0 && homeSections.length === 0) {
+        body = (
+          <div className="panel-body">
+            <EmptyState
+              icon={<Clapperboard size={20} />}
+              title="Emby 媒体库暂无内容"
+              description="当前 Emby 账号下尚未发现媒体库或可浏览的影片条目。"
+              actions={
+                <Button size="sm" onClick={homeReq.reload}>
+                  <RefreshCw size={14} aria-hidden="true" />
+                  重新同步
                 </Button>
-              ) : null}
-            </>
-          }
-        />
-      </div>
-    );
+              }
+            />
+          </div>
+        );
+      } else {
+        body = (
+          <div className="emby-home-container" data-testid="emby-home-view">
+            {/* 第一层：媒体库横向入口卡片行 */}
+            {homeViews.length > 0 ? (
+              <section className="emby-home-section" aria-label="媒体库入口">
+                <div className="emby-shelf-head">
+                  <h3 className="emby-shelf-title">媒体库</h3>
+                  <span className="emby-shelf-count tnum">{homeViews.length} 个分库</span>
+                </div>
+                <HorizontalShelf
+                  label="媒体库"
+                  testId="emby-home-views"
+                  className="emby-shelf-views"
+                >
+                  {homeViews.map((v, idx) => (
+                    <LibraryViewCard
+                      key={v.id}
+                      view={v}
+                      index={idx}
+                      section={sectionByViewId.get(v.id)}
+                      onSelect={enterLibraryView}
+                    />
+                  ))}
+                </HorizontalShelf>
+              </section>
+            ) : null}
+
+            {/* 第二层：继续观看 16:9 剧照行（仅在有记录时渲染） */}
+            {homeResume.length > 0 ? (
+              <section className="emby-home-section" aria-label="继续观看">
+                <div className="emby-shelf-head">
+                  <h3 className="emby-shelf-title">继续观看</h3>
+                  <span className="emby-shelf-count tnum">{homeResume.length} 项</span>
+                </div>
+                <HorizontalShelf
+                  label="继续观看"
+                  testId="emby-home-resume"
+                  className="emby-shelf-resume"
+                >
+                  {homeResume.map((item) => (
+                    <ResumeCard
+                      key={item.id}
+                      item={item}
+                      selected={activeDetailId === item.id}
+                      onOpen={() => onOpenDetail(item, serverUrl)}
+                    />
+                  ))}
+                </HorizontalShelf>
+              </section>
+            ) : null}
+
+            {/* 第三层：各媒体库最新内容横向 2:3 海报行 */}
+            {homeSections.map((sec) => (
+              <section
+                key={sec.view_id}
+                className="emby-home-section"
+                aria-label={`${sec.view_name} 最新内容`}
+                data-testid={`emby-home-section-${sec.view_id}`}
+              >
+                <div className="emby-shelf-head">
+                  <button
+                    type="button"
+                    className="emby-shelf-head-btn"
+                    aria-label={`查看 ${sec.view_name} 全部内容（共 ${sec.total} 项）`}
+                    onClick={() => enterLibraryView(sec.view_id)}
+                  >
+                    <span className="emby-shelf-title">{sec.view_name}</span>
+                    <span className="emby-shelf-count tnum">{sec.total} 项</span>
+                    <ChevronRight size={16} className="emby-shelf-chevron" aria-hidden="true" />
+                  </button>
+                </div>
+                <HorizontalShelf
+                  label={sec.view_name}
+                  className="emby-shelf-posters"
+                >
+                  {sec.items.map((item) => (
+                    <div key={item.id} className="emby-shelf-poster-slot">
+                      {renderTile(item, 'posters', { inShelf: true })}
+                    </div>
+                  ))}
+                </HorizontalShelf>
+              </section>
+            ))}
+          </div>
+        );
+      }
+    }
+  } else if (browseReq.loading && items.length === 0) {
+    body = renderBrowseSkeleton();
+  } else if (browseData?.configured === false) {
+    body = renderUnconfigured();
+  } else if (browseReq.error) {
+    body = renderError(browseReq.error, browseReq.reload);
   } else if (mode === 'actors') {
     if (items.length === 0) {
       body = (
@@ -599,8 +1302,8 @@ export function EmbyBrowserView({
           </thead>
           <tbody>
             {items.map((item) => {
-              const title = item.name || item.original_title || item.id;
-              const folder = isEmbyFolder(item);
+              const title = cleanDisplayTitle(item.name || item.original_title, item.id);
+              const folder = isEmbyFolder(item) && item.type !== 'Series';
               const names = Array.isArray(item.actors) ? item.actors : [];
               const rating = embyEffectiveRating(item);
               return (
@@ -635,7 +1338,11 @@ export function EmbyBrowserView({
                       ) : null}
                       {item.video_codec ? <span className="badge">{item.video_codec}</span> : null}
                       <span className="t-meta">
-                        {item.size ? formatBytes(item.size) : folder && item.child_count ? `${item.child_count} 项` : '—'}
+                        {item.size
+                          ? formatBytes(item.size)
+                          : folder && item.child_count
+                            ? `${item.child_count} 项`
+                            : '—'}
                       </span>
                     </InlineRow>
                   </td>
@@ -688,9 +1395,12 @@ export function EmbyBrowserView({
 
   return (
     <>
-      {/* Emby 浏览模式条 & 分库快捷胶囊 + 筛选排序条 */}
-      {configured !== false ? (
-        <div className="emby-subbar" data-testid="lib-subbar">
+      {/* Emby 浏览模式条（首页模式保持极简干净；平铺/目录/演员/列表模式显示筛选与排序工具） */}
+      {activeConfigured !== false ? (
+        <div
+          className={`emby-subbar${isHomeMode ? ' is-home' : ''}`}
+          data-testid="lib-subbar"
+        >
           <div className="emby-subbar-group">
             <div className="seg" role="group" aria-label="Emby 浏览模式">
               {MODE_OPTIONS.map((opt) => (
@@ -700,11 +1410,15 @@ export function EmbyBrowserView({
                   className={mode === opt.value ? 'on' : undefined}
                   aria-pressed={mode === opt.value}
                   data-testid={
-                    opt.value === 'movies' || opt.value === 'folders'
+                    opt.value === 'home' || opt.value === 'movies' || opt.value === 'folders'
                       ? `emby-mode-${opt.value}`
                       : `lib-mode-${opt.value}`
                   }
                   onClick={() => {
+                    if (opt.value === 'home') {
+                      goHome();
+                      return;
+                    }
                     setMode(opt.value);
                     if (opt.value === 'movies' || opt.value === 'actors') setFolderPath([]);
                     setPage(1);
@@ -715,7 +1429,7 @@ export function EmbyBrowserView({
               ))}
             </div>
 
-            {mode === 'movies' || (mode === 'folders' && folderPath.length > 0) ? (
+            {!isHomeMode && (mode === 'movies' || (mode === 'folders' && folderPath.length > 0)) ? (
               <div className="seg" role="group" aria-label="卡片比例" data-testid="lib-mode-switch">
                 <button
                   type="button"
@@ -738,7 +1452,8 @@ export function EmbyBrowserView({
               </div>
             ) : null}
 
-            {(mode === 'movies' ||
+            {!isHomeMode &&
+            (mode === 'movies' ||
               mode === 'actors' ||
               (mode === 'table' && !inFolderContext)) &&
             views.length > 0 ? (
@@ -782,112 +1497,147 @@ export function EmbyBrowserView({
             ) : null}
           </div>
 
-          <div className="emby-subbar-tools">
-            {actorFilter ? (
-              <button
-                type="button"
-                className="emby-actor-active-chip"
-                aria-label={`清除演员筛选 ${actorFilter}`}
-                data-testid="active-actor-chip"
-                onClick={() => {
-                  onActorFilterChange('');
-                  setPage(1);
-                }}
-              >
-                <span>演员: {actorFilter}</span>
-                <X size={12} aria-hidden="true" />
-              </button>
-            ) : null}
-
-            {apiMode === 'movies' ? (
-              <>
-                <select
-                  className="input emby-filter-select"
-                  aria-label="观看与收藏筛选"
-                  data-testid="emby-status-filter"
-                  value={statusFilter}
-                  onChange={(e) => {
-                    setStatusFilter(e.target.value);
-                    setPage(1);
-                  }}
-                >
-                  {WATCH_FILTER_OPTIONS.map((opt) => (
-                    <option key={opt.value || 'all'} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  className="input emby-filter-select"
-                  aria-label="按类型筛选"
-                  data-testid="emby-genre-filter"
-                  value={genre}
-                  disabled={genreResult.loading}
-                  onChange={(e) => {
-                    setGenre(e.target.value);
-                    setPage(1);
-                  }}
-                >
-                  <option value="">{genreResult.loading ? '读取类型中…' : '全部类型'}</option>
-                  {genre && !genres.includes(genre) && <option value={genre}>{genre}</option>}
-                  {genres.map((g) => (
-                    <option key={g} value={g}>
-                      {g}
-                    </option>
-                  ))}
-                </select>
-                {genreResult.error && (
-                  <Button size="sm" onClick={genreResult.reload}>重试读取类型</Button>
-                )}
-              </>
-            ) : null}
-
-            {mode !== 'actors' ? (
-              <>
-                <select
-                  className="input emby-filter-select"
-                  aria-label="排序字段"
-                  data-testid="emby-sort-select"
-                  value={sortBy}
-                  onChange={(e) => {
-                    setSortBy(e.target.value);
-                    setPage(1);
-                  }}
-                >
-                  {SORT_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-
-                <Button
-                  size="sm"
-                  aria-label={sortOrder === 'Descending' ? '切换为升序' : '切换为降序'}
-                  data-testid="emby-sort-order"
+          {!isHomeMode ? (
+            <div className="emby-subbar-tools">
+              {actorFilter ? (
+                <button
+                  type="button"
+                  className="emby-actor-active-chip"
+                  aria-label={`清除演员筛选 ${actorFilter}`}
+                  data-testid="active-actor-chip"
                   onClick={() => {
-                    setSortOrder((o) => (o === 'Descending' ? 'Ascending' : 'Descending'));
+                    onActorFilterChange('');
                     setPage(1);
                   }}
                 >
-                  {sortOrder === 'Descending' ? (
-                    <ArrowDownWideNarrow size={14} aria-hidden="true" />
-                  ) : (
-                    <ArrowUpNarrowWide size={14} aria-hidden="true" />
+                  <span>演员: {actorFilter}</span>
+                  <X size={12} aria-hidden="true" />
+                </button>
+              ) : null}
+
+              {apiMode === 'movies' ? (
+                <>
+                  <select
+                    className="input emby-filter-select"
+                    aria-label="观看与收藏筛选"
+                    data-testid="emby-status-filter"
+                    value={statusFilter}
+                    onChange={(e) => {
+                      setStatusFilter(e.target.value);
+                      setPage(1);
+                    }}
+                  >
+                    {WATCH_FILTER_OPTIONS.map((opt) => (
+                      <option key={opt.value || 'all'} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    className="input emby-filter-select"
+                    aria-label="按类型筛选"
+                    data-testid="emby-genre-filter"
+                    value={genre}
+                    disabled={genreResult.loading}
+                    onChange={(e) => {
+                      setGenre(e.target.value);
+                      setPage(1);
+                    }}
+                  >
+                    <option value="">{genreResult.loading ? '读取类型中…' : '全部类型'}</option>
+                    {genre && !genres.includes(genre) && <option value={genre}>{genre}</option>}
+                    {genres.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
+                  {genreResult.error && (
+                    <Button size="sm" onClick={genreResult.reload}>
+                      重试读取类型
+                    </Button>
                   )}
-                  {sortOrder === 'Descending' ? '降序' : '升序'}
-                </Button>
-              </>
-            ) : null}
-          </div>
+                </>
+              ) : null}
+
+              {mode !== 'actors' ? (
+                <>
+                  <select
+                    className="input emby-filter-select"
+                    aria-label="排序字段"
+                    data-testid="emby-sort-select"
+                    value={sortBy}
+                    onChange={(e) => {
+                      setSortBy(e.target.value);
+                      setPage(1);
+                    }}
+                  >
+                    {SORT_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  <Button
+                    size="sm"
+                    aria-label={sortOrder === 'Descending' ? '切换为升序' : '切换为降序'}
+                    data-testid="emby-sort-order"
+                    onClick={() => {
+                      setSortOrder((o) => (o === 'Descending' ? 'Ascending' : 'Descending'));
+                      setPage(1);
+                    }}
+                  >
+                    {sortOrder === 'Descending' ? (
+                      <ArrowDownWideNarrow size={14} aria-hidden="true" />
+                    ) : (
+                      <ArrowUpNarrowWide size={14} aria-hidden="true" />
+                    )}
+                    {sortOrder === 'Descending' ? '降序' : '升序'}
+                  </Button>
+                </>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* 分库/搜索返回首页上下文条（从首页点击分库卡片或搜索进入影片模式时提供一键返回首页） */}
+      {!isHomeMode && activeConfigured !== false && mode === 'movies' && (selectedViewName || query) ? (
+        <div className="emby-context-bar" data-testid="emby-context-bar">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={goHome}
+            data-testid="emby-back-home"
+          >
+            <ArrowLeft size={14} aria-hidden="true" />
+            返回首页
+          </Button>
+          {selectedViewName ? (
+            <span className="emby-context-current">
+              <ChevronRight size={13} className="emby-crumb-sep" aria-hidden="true" />
+              <span>{selectedViewName}</span>
+            </span>
+          ) : null}
+          {query ? (
+            <span className="emby-context-query">
+              搜索：“{query}”
+            </span>
+          ) : null}
         </div>
       ) : null}
 
       {/* 文件夹面包屑条（在文件夹模式，或下钻文件夹后切换到列表模式时均保留目录上下文） */}
-      {configured !== false &&
+      {!isHomeMode &&
+      activeConfigured !== false &&
       (mode === 'folders' || (mode === 'table' && inFolderContext)) ? (
-        <nav className="emby-breadcrumbs" aria-label="Emby 文件夹路径" data-testid="emby-folder-breadcrumbs">
+        <nav
+          className="emby-breadcrumbs"
+          aria-label="Emby 文件夹路径"
+          data-testid="emby-folder-breadcrumbs"
+        >
           {folderPath.length > 0 ? (
             <Button
               size="sm"
@@ -947,9 +1697,14 @@ export function EmbyBrowserView({
         </nav>
       ) : null}
 
-      {/* A-Z & # 字母索引条 */}
-      {configured === true && apiMode !== 'folders' ? (
-        <div className="emby-alpha-bar" role="group" aria-label="首字母快速筛选" data-testid="emby-alpha-bar">
+      {/* A-Z & # 字母索引条（首页模式隐藏） */}
+      {!isHomeMode && activeConfigured === true && apiMode !== 'folders' ? (
+        <div
+          className="emby-alpha-bar"
+          role="group"
+          aria-label="首字母快速筛选"
+          data-testid="emby-alpha-bar"
+        >
           {ALPHA_KEYS.map((letter) => {
             const active = alphaFilter === letter;
             return (
@@ -971,8 +1726,8 @@ export function EmbyBrowserView({
         </div>
       ) : null}
 
-      <div aria-busy={loading}>{body}</div>
-      <LibraryPager page={page} total={total} onChange={setPage} />
+      <div aria-busy={activeLoading}>{body}</div>
+      {!isHomeMode ? <LibraryPager page={page} total={browseTotal} onChange={setPage} /> : null}
     </>
   );
 }

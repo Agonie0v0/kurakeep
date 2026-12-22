@@ -90,7 +90,7 @@ func TestArticleScheduledIngestion(t *testing.T) {
 					t.Errorf("contents of %q = %v, want %v", dir, got, want)
 				}
 			}
-			checkFiles("/library/cn/Willow", "Willow 1080p.mp4")
+			checkFiles("/library/cn/Willow", "Willow.mp4")
 			checkFiles("/library/cn/双片合集", "日落.mp4", "清晨.mp4")
 			checkFiles("/library/jav/SSIS-001 日本語タイトル", "SSIS-001.mkv")
 			checkFiles(cn, "ABP-123.mp4", "Rivers.mp4", "短片.mp4", "码头新作")
