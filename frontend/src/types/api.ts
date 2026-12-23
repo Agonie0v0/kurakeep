@@ -1404,6 +1404,7 @@ export interface ArticleConfig {
 export type StrmLayoutMode = 'preserve_category' | 'flat_legacy' | 'prefix_map';
 export type StrmContentMode = 'kurakeep_302' | 'path_replace' | 'url_prefix';
 export type StrmPlaybackMode = 'redirect' | 'proxy';
+export type StrmScheduleSource = 'index' | 'storage';
 
 export interface StrmPrefixRule {
   cloud_prefix: string;
@@ -1440,6 +1441,8 @@ export interface PublicStrmConfig {
   clean_orphans: boolean;
   schedule_enabled: boolean;
   schedule_minutes: number;
+  schedule_source: StrmScheduleSource;
+  schedule_target_dir: string;
   min_video_mb: number;
   exclude_names: string[];
   prefix_rules: StrmPrefixRule[];
@@ -1466,6 +1469,8 @@ export interface StrmConfigPatch {
   clean_orphans?: boolean;
   schedule_enabled?: boolean;
   schedule_minutes?: number;
+  schedule_source?: StrmScheduleSource | string;
+  schedule_target_dir?: string;
   min_video_mb?: number;
   exclude_names?: string[];
   prefix_rules?: StrmPrefixRule[];

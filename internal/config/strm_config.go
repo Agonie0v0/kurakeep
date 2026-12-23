@@ -20,6 +20,10 @@ const (
 	// KuraKeep playback endpoint delivery modes.
 	StrmPlaybackRedirect = "redirect"
 	StrmPlaybackProxy    = "proxy"
+
+	// Scheduled STRM sync sources.
+	StrmScheduleSourceIndex   = "index"
+	StrmScheduleSourceStorage = "storage"
 )
 
 var defaultStrmExcludeNames = []string{".kurakeep_recycle", "@eaDir", "#recycle"}
@@ -58,10 +62,12 @@ type StrmConfig struct {
 	MaxSubtitleMB   int                `json:"max_subtitle_mb"`
 	SyncOnIngest    bool               `json:"sync_on_ingest"`
 	SyncOnLifecycle bool               `json:"sync_on_lifecycle"`
-	CleanOrphans    bool               `json:"clean_orphans"`
-	ScheduleEnabled bool               `json:"schedule_enabled"`
-	ScheduleMinutes int                `json:"schedule_minutes"`
-	MinVideoMB      int                `json:"min_video_mb"`
+	CleanOrphans      bool               `json:"clean_orphans"`
+	ScheduleEnabled   bool               `json:"schedule_enabled"`
+	ScheduleMinutes   int                `json:"schedule_minutes"`
+	ScheduleSource    string             `json:"schedule_source"`
+	ScheduleTargetDir string             `json:"schedule_target_dir"`
+	MinVideoMB        int                `json:"min_video_mb"`
 	ExcludeNames    []string           `json:"exclude_names"`
 	PrefixRules     []StrmPrefixRule   `json:"prefix_rules"`
 	ExtraSyncDirs   []StrmExtraSyncDir `json:"extra_sync_dirs"`
@@ -86,10 +92,12 @@ type PublicStrmConfig struct {
 	MaxSubtitleMB    int                `json:"max_subtitle_mb"`
 	SyncOnIngest     bool               `json:"sync_on_ingest"`
 	SyncOnLifecycle  bool               `json:"sync_on_lifecycle"`
-	CleanOrphans     bool               `json:"clean_orphans"`
-	ScheduleEnabled  bool               `json:"schedule_enabled"`
-	ScheduleMinutes  int                `json:"schedule_minutes"`
-	MinVideoMB       int                `json:"min_video_mb"`
+	CleanOrphans      bool               `json:"clean_orphans"`
+	ScheduleEnabled   bool               `json:"schedule_enabled"`
+	ScheduleMinutes   int                `json:"schedule_minutes"`
+	ScheduleSource    string             `json:"schedule_source"`
+	ScheduleTargetDir string             `json:"schedule_target_dir"`
+	MinVideoMB        int                `json:"min_video_mb"`
 	ExcludeNames     []string           `json:"exclude_names"`
 	PrefixRules      []StrmPrefixRule   `json:"prefix_rules"`
 	ExtraSyncDirs    []StrmExtraSyncDir `json:"extra_sync_dirs"`
@@ -114,10 +122,12 @@ type StrmConfigPatch struct {
 	MaxSubtitleMB   *int                `json:"max_subtitle_mb"`
 	SyncOnIngest    *bool               `json:"sync_on_ingest"`
 	SyncOnLifecycle *bool               `json:"sync_on_lifecycle"`
-	CleanOrphans    *bool               `json:"clean_orphans"`
-	ScheduleEnabled *bool               `json:"schedule_enabled"`
-	ScheduleMinutes *int                `json:"schedule_minutes"`
-	MinVideoMB      *int                `json:"min_video_mb"`
+	CleanOrphans      *bool               `json:"clean_orphans"`
+	ScheduleEnabled   *bool               `json:"schedule_enabled"`
+	ScheduleMinutes   *int                `json:"schedule_minutes"`
+	ScheduleSource    *string             `json:"schedule_source"`
+	ScheduleTargetDir *string             `json:"schedule_target_dir"`
+	MinVideoMB        *int                `json:"min_video_mb"`
 	ExcludeNames    *[]string           `json:"exclude_names"`
 	PrefixRules     *[]StrmPrefixRule   `json:"prefix_rules"`
 	ExtraSyncDirs   *[]StrmExtraSyncDir `json:"extra_sync_dirs"`
@@ -138,6 +148,7 @@ func DefaultStrmConfig() StrmConfig {
 		CleanOrphans:    false,
 		ScheduleEnabled: false,
 		ScheduleMinutes: 360,
+		ScheduleSource:  StrmScheduleSourceIndex,
 		MinVideoMB:      0,
 		ExcludeNames:    slices.Clone(defaultStrmExcludeNames),
 		PrefixRules:     []StrmPrefixRule{},
@@ -190,10 +201,12 @@ func (s StrmConfig) toPublic() PublicStrmConfig {
 		MaxSubtitleMB:    s.MaxSubtitleMB,
 		SyncOnIngest:     s.SyncOnIngest,
 		SyncOnLifecycle:  s.SyncOnLifecycle,
-		CleanOrphans:     s.CleanOrphans,
-		ScheduleEnabled:  s.ScheduleEnabled,
-		ScheduleMinutes:  s.ScheduleMinutes,
-		MinVideoMB:       s.MinVideoMB,
+		CleanOrphans:      s.CleanOrphans,
+		ScheduleEnabled:   s.ScheduleEnabled,
+		ScheduleMinutes:   s.ScheduleMinutes,
+		ScheduleSource:    s.ScheduleSource,
+		ScheduleTargetDir: s.ScheduleTargetDir,
+		MinVideoMB:        s.MinVideoMB,
 		ExcludeNames:     nonNilStringSlice(s.ExcludeNames),
 		PrefixRules:      prefixRules,
 		ExtraSyncDirs:    extraDirs,
@@ -241,6 +254,14 @@ func (s *StrmConfig) normalize() {
 	} else if s.ScheduleMinutes < 10 {
 		s.ScheduleMinutes = 10
 	}
+
+	s.ScheduleSource = strings.ToLower(strings.TrimSpace(s.ScheduleSource))
+	switch s.ScheduleSource {
+	case StrmScheduleSourceIndex, StrmScheduleSourceStorage:
+	default:
+		s.ScheduleSource = StrmScheduleSourceIndex
+	}
+	s.ScheduleTargetDir = strings.TrimSpace(s.ScheduleTargetDir)
 
 	if s.MinVideoMB < 0 {
 		s.MinVideoMB = 0
@@ -311,6 +332,12 @@ func (s *StrmConfig) applyPatch(p StrmConfigPatch) {
 	}
 	if p.ScheduleMinutes != nil {
 		s.ScheduleMinutes = *p.ScheduleMinutes
+	}
+	if p.ScheduleSource != nil {
+		s.ScheduleSource = *p.ScheduleSource
+	}
+	if p.ScheduleTargetDir != nil {
+		s.ScheduleTargetDir = *p.ScheduleTargetDir
 	}
 	if p.MinVideoMB != nil {
 		s.MinVideoMB = *p.MinVideoMB

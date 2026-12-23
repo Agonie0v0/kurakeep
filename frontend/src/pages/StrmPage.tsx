@@ -252,6 +252,7 @@ export function StrmPage({
             </Callout>
           ) : null}
           <StrmSyncTab
+            config={config}
             onNavigate={onNavigate}
             status={status}
             liveProgress={liveStrmProgress}

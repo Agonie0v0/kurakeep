@@ -259,7 +259,11 @@ func (e *Engine) StartSyncStrmAsync(req StrmSyncRequest) (*BgTaskSnapshot, error
 	if reqCopy.DryRun {
 		title = "STRM 同步试运行"
 	} else if source == "storage" {
-		title = "STRM 云端全量同步"
+		if strings.TrimSpace(reqCopy.TargetDir) != "" || strings.TrimSpace(reqCopy.CategoryID) != "" || strings.TrimSpace(reqCopy.ExtraDirID) != "" {
+			title = "STRM 云端定向同步"
+		} else {
+			title = "STRM 云端全量同步"
+		}
 	}
 
 	taskCtx, cancel := context.WithCancel(e.effectiveCtx())
@@ -1350,7 +1354,14 @@ func (e *Engine) maybeRunScheduledStrmSync(ctx context.Context) {
 		return
 	}
 	cfg, err := e.db.LoadConfig(ctx)
-	if err != nil || !cfg.Strm.Enabled || !cfg.Strm.ScheduleEnabled || !strmStorageAuthConfigured(cfg) || e.IsRunning() {
+	if err != nil || !cfg.Strm.Enabled || !cfg.Strm.ScheduleEnabled || e.IsRunning() {
+		return
+	}
+	source := strings.ToLower(strings.TrimSpace(cfg.Strm.ScheduleSource))
+	if source != config.StrmScheduleSourceStorage {
+		source = config.StrmScheduleSourceIndex
+	}
+	if source == config.StrmScheduleSourceStorage && !strmStorageAuthConfigured(cfg) {
 		return
 	}
 
@@ -1374,20 +1385,27 @@ func (e *Engine) maybeRunScheduledStrmSync(ctx context.Context) {
 		}
 	}
 
-	res, syncErr := e.SyncStrm(ctx, StrmSyncRequest{
-		Source:       "storage",
+	req := StrmSyncRequest{
+		Source:       source,
 		DryRun:       false,
 		CleanOrphans: cfg.Strm.CleanOrphans,
-	})
+	}
+	if source == config.StrmScheduleSourceStorage {
+		req.TargetDir = strings.TrimSpace(cfg.Strm.ScheduleTargetDir)
+	}
+	res, syncErr := e.SyncStrm(ctx, req)
 	if syncErr != nil {
 		if errors.Is(syncErr, ErrMaintenanceBusy) {
 			return
 		}
+		nowDone := e.nowFn()
 		e.stateMu.Lock()
-		e.lastStrmSyncErrAt = e.nowFn()
+		e.lastStrmSyncErrAt = nowDone
 		e.stateMu.Unlock()
 		if errors.Is(syncErr, context.Canceled) {
-			e.logf("INFO", "strm", 0, "定时 STRM 同步已手动中止，将在冷却后重试")
+			// Skip the remainder of the current schedule period so manual cancel does not re-trigger shortly after.
+			_ = e.db.SetKV(context.Background(), kvStrmSchedLastAt, strconv.FormatInt(nowDone.Unix(), 10))
+			e.logf("INFO", "strm", 0, "定时 STRM 同步已手动中止，将在下个周期再执行")
 			return
 		}
 		e.logf("WARN", "strm", 0, "定时 STRM 同步失败: %v", syncErr)
@@ -1398,7 +1416,7 @@ func (e *Engine) maybeRunScheduledStrmSync(ctx context.Context) {
 	e.stateMu.Unlock()
 	_ = e.db.SetKV(ctx, kvStrmSchedLastAt, strconv.FormatInt(e.nowFn().Unix(), 10))
 	if res != nil {
-		e.logf("INFO", "strm", 0, "定时 STRM 同步完成: 新增 %d, 更新 %d, 未变 %d, 清理 %d", res.Stats.Created, res.Stats.Updated, res.Stats.Unchanged, res.Stats.OrphansRemoved)
+		e.logf("INFO", "strm", 0, "定时 STRM 同步完成 (%s): 新增 %d, 更新 %d, 未变 %d, 清理 %d", source, res.Stats.Created, res.Stats.Updated, res.Stats.Unchanged, res.Stats.OrphansRemoved)
 	}
 }
 

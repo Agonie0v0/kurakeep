@@ -1,13 +1,16 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ChevronRight,
   Copy,
   Eye,
+  FolderOpen,
   KeyRound,
   Play,
   Plus,
   Trash2,
+  X,
 } from 'lucide-react';
+import { DirPickerDialog } from '../../components/DirPickerDialog';
 import { TagListInput } from '../../components/TagListInput';
 import { useToast } from '../../components/Toast';
 import {
@@ -32,6 +35,7 @@ import type {
   StrmPlaybackMode,
   StrmPrefixRule,
   StrmPreviewResponse,
+  StrmScheduleSource,
   StrmTestPlayResponse,
 } from '../../types/api';
 import { resolveFallbackCategories } from './StorageSection';
@@ -68,6 +72,8 @@ export const DEFAULT_STRM_CONFIG: PublicStrmConfig = {
   clean_orphans: false,
   schedule_enabled: false,
   schedule_minutes: 360,
+  schedule_source: 'index',
+  schedule_target_dir: '',
   min_video_mb: 0,
   exclude_names: ['.kurakeep_recycle', '@eaDir', '#recycle'],
   prefix_rules: [],
@@ -80,6 +86,11 @@ export function normalizeStrmConfig(
   return {
     ...DEFAULT_STRM_CONFIG,
     ...(raw ?? {}),
+    schedule_source: raw?.schedule_source === 'storage' ? 'storage' : 'index',
+    schedule_target_dir:
+      typeof raw?.schedule_target_dir === 'string'
+        ? raw.schedule_target_dir
+        : '',
     exclude_names: Array.isArray(raw?.exclude_names)
       ? raw.exclude_names
       : [...DEFAULT_STRM_CONFIG.exclude_names],
@@ -110,6 +121,8 @@ export function buildStrmDraftPatch(strm: PublicStrmConfig): StrmConfigPatch {
     clean_orphans: strm.clean_orphans,
     schedule_enabled: strm.schedule_enabled,
     schedule_minutes: strm.schedule_minutes,
+    schedule_source: strm.schedule_source,
+    schedule_target_dir: strm.schedule_target_dir.trim(),
     min_video_mb: strm.min_video_mb,
     exclude_names: strm.exclude_names,
     prefix_rules: strm.prefix_rules.map((rule) => ({
@@ -144,6 +157,11 @@ const PLAYBACK_MODE_OPTIONS = [
   { value: 'proxy', label: '服务端流式代理兜底' },
 ] as const satisfies readonly { value: StrmPlaybackMode; label: string }[];
 
+const SCHEDULE_SOURCE_OPTIONS = [
+  { value: 'index', label: '本地索引模式（0 云端请求）' },
+  { value: 'storage', label: '云端扫描模式（遍历云盘目录）' },
+] as const satisfies readonly { value: StrmScheduleSource; label: string }[];
+
 export interface StrmSectionProps {
   config: PublicAppConfig;
   onChange: (next: PublicAppConfig) => void;
@@ -163,6 +181,25 @@ export function StrmSection({
 
   const [confirmRotateOpen, setConfirmRotateOpen] = useState(false);
   const [rotatingSecret, setRotatingSecret] = useState(false);
+  const [scheduleDirPickerOpen, setScheduleDirPickerOpen] = useState(false);
+
+  const quickScheduleDirs = useMemo(() => {
+    const seen = new Set<string>();
+    const out: { label: string; dir: string }[] = [];
+    for (const cat of categories) {
+      const dir = (cat.library_dir ?? '').trim();
+      if (!cat.enabled || !dir || seen.has(dir)) continue;
+      seen.add(dir);
+      out.push({ label: cat.name || cat.id, dir });
+    }
+    for (const extra of strm.extra_sync_dirs) {
+      const dir = (extra.cloud_dir ?? '').trim();
+      if (!extra.enabled || !dir || seen.has(dir)) continue;
+      seen.add(dir);
+      out.push({ label: extra.name || dir, dir });
+    }
+    return out;
+  }, [categories, strm.extra_sync_dirs]);
 
   // 试算预览输入与结果
   const [previewCloudPath, setPreviewCloudPath] = useState(
@@ -648,7 +685,7 @@ export function StrmSection({
           />
           <SwitchRow
             title="启用定时同步"
-            desc="按设定周期在后台自动增量同步 STRM。"
+            desc="按设定周期在后台自动增量同步 STRM（默认使用本地索引模式，0 云端请求）。"
             checked={strm.schedule_enabled}
             onChange={(v) => updateStrm({ schedule_enabled: v })}
             ariaLabel="启用定时同步 STRM"
@@ -698,6 +735,103 @@ export function StrmSection({
               onChange={(v) => updateStrm({ schedule_minutes: v })}
             />
           </Field>
+
+          <div className="field-span-2">
+            <Field
+              label="定时同步模式"
+              hint={
+                strm.schedule_source === 'storage'
+                  ? '定期递归遍历云盘目录以发现外部直接放入云盘的新影片；若不想全盘扫描，可在下方限定单个云盘目录。'
+                  : '推荐：直接根据本地媒体库索引生成/补齐 .strm，不发起任何云盘目录扫描请求，零风控且秒级完成。'
+              }
+            >
+              <Segmented<StrmScheduleSource>
+                ariaLabel="定时同步数据源"
+                value={strm.schedule_source}
+                options={SCHEDULE_SOURCE_OPTIONS}
+                onChange={(schedule_source) => updateStrm({ schedule_source })}
+              />
+            </Field>
+          </div>
+
+          {strm.schedule_source === 'storage' ? (
+            <div className="field-span-2">
+              <Field
+                label="定时云端扫描目录（可选）"
+                htmlFor="cfg-strm-sched-target-dir"
+                hint="留空将扫描全部已启用分类目录与额外同步目录；选择或填写指定目录后，定时任务仅扫描该目录。"
+              >
+                <Stack gap="2">
+                  <InlineRow gap="2" wrap>
+                    <TextInput
+                      id="cfg-strm-sched-target-dir"
+                      mono
+                      style={{ flex: 1, minWidth: 220 }}
+                      value={strm.schedule_target_dir}
+                      onChange={(e) =>
+                        updateStrm({ schedule_target_dir: e.target.value })
+                      }
+                      placeholder="留空扫描全部已启用目录，例如 /115/日区"
+                    />
+                    <Button
+                      size="sm"
+                      type="button"
+                      onClick={() => setScheduleDirPickerOpen(true)}
+                    >
+                      <FolderOpen size={14} aria-hidden="true" />
+                      选择目录
+                    </Button>
+                    {strm.schedule_target_dir.trim() ? (
+                      <Button
+                        size="sm"
+                        type="button"
+                        variant="ghost"
+                        onClick={() => updateStrm({ schedule_target_dir: '' })}
+                      >
+                        <X size={14} aria-hidden="true" />
+                        清空
+                      </Button>
+                    ) : null}
+                  </InlineRow>
+                  {quickScheduleDirs.length > 0 ? (
+                    <InlineRow gap="1" wrap>
+                      <span className="t-meta">快捷选择：</span>
+                      <Button
+                        size="xs"
+                        type="button"
+                        variant={
+                          strm.schedule_target_dir.trim() === ''
+                            ? 'secondary'
+                            : 'ghost'
+                        }
+                        onClick={() => updateStrm({ schedule_target_dir: '' })}
+                      >
+                        全部目录
+                      </Button>
+                      {quickScheduleDirs.map((item) => (
+                        <Button
+                          key={item.dir}
+                          size="xs"
+                          type="button"
+                          variant={
+                            strm.schedule_target_dir.trim() === item.dir
+                              ? 'secondary'
+                              : 'ghost'
+                          }
+                          title={item.dir}
+                          onClick={() =>
+                            updateStrm({ schedule_target_dir: item.dir })
+                          }
+                        >
+                          {item.label}
+                        </Button>
+                      ))}
+                    </InlineRow>
+                  ) : null}
+                </Stack>
+              </Field>
+            </div>
+          ) : null}
 
           <Field
             label="最小视频体积过滤（min_video_mb）"
@@ -1027,6 +1161,18 @@ export function StrmSection({
           if (!rotatingSecret) setConfirmRotateOpen(false);
         }}
         onConfirm={() => void handleRotateSecret()}
+      />
+
+      <DirPickerDialog
+        open={scheduleDirPickerOpen}
+        title="选择定时云端扫描目录"
+        initialRef={strm.schedule_target_dir.trim()}
+        backend={config.backend || 'cd2'}
+        onClose={() => setScheduleDirPickerOpen(false)}
+        onSelect={(picked) => {
+          updateStrm({ schedule_target_dir: picked.trim() });
+          setScheduleDirPickerOpen(false);
+        }}
       />
     </Stack>
   );

@@ -2,12 +2,15 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Eye,
+  FolderOpen,
   Link2,
   Play,
   RefreshCw,
   Settings as SettingsIcon,
   Square,
+  X,
 } from 'lucide-react';
+import { DirPickerDialog } from '../../components/DirPickerDialog';
 import { InlineTaskProgress, useBgTask } from '../../components/InlineTaskProgress';
 import { useToast } from '../../components/Toast';
 import {
@@ -30,6 +33,7 @@ import { formatShortTime } from '../../lib/format';
 import type {
   BgTaskSnapshot,
   NavPage,
+  PublicAppConfig,
   StrmContentMode,
   StrmLayoutMode,
   StrmPlaybackMode,
@@ -38,12 +42,13 @@ import type {
   StrmSyncResult,
   SystemStatus,
 } from '../../types/api';
+import { resolveFallbackCategories } from '../settings/StorageSection';
 import { Block, Field, TextInput } from '../settings/fields';
 import { getErrorMessage } from './shared';
 
 const SYNC_SOURCE_OPTIONS = [
-  { value: 'index', label: '从媒体库索引一键生成（0 云盘请求）' },
-  { value: 'storage', label: '扫描云盘增量同步' },
+  { value: 'index', label: '本地索引模式（0 云端请求）' },
+  { value: 'storage', label: '云端扫描模式（可指定目录）' },
 ] as const;
 
 function layoutModeLabel(mode: StrmLayoutMode | string): string {
@@ -81,23 +86,50 @@ function extractStrmSyncResult(snap: BgTaskSnapshot | null): StrmSyncResult | nu
 }
 
 export interface StrmSyncTabProps {
+  config?: PublicAppConfig | null;
   onNavigate?: (page: NavPage, subTab?: string) => void;
   status?: SystemStatus | null;
   liveProgress?: StrmSyncProgress | null;
   onCancelRun?: () => Promise<void>;
 }
 
-export function StrmSyncTab({ onNavigate, status, liveProgress, onCancelRun }: StrmSyncTabProps) {
+export function StrmSyncTab({
+  config,
+  onNavigate,
+  status,
+  liveProgress,
+  onCancelRun,
+}: StrmSyncTabProps) {
   const toast = useToast();
   const [statusData, setStatusData] = useState<StrmStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [source, setSource] = useState<'index' | 'storage'>('index');
   const [targetDir, setTargetDir] = useState('');
+  const [dirPickerOpen, setDirPickerOpen] = useState(false);
   const [cleanOrphans, setCleanOrphans] = useState(false);
   const [starting, setStarting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [confirmCleanOpen, setConfirmCleanOpen] = useState(false);
   const [syncResult, setSyncResult] = useState<StrmSyncResult | null>(null);
+
+  const quickTargetDirs = useMemo(() => {
+    if (!config) return [];
+    const seen = new Set<string>();
+    const out: { label: string; dir: string }[] = [];
+    for (const cat of resolveFallbackCategories(config)) {
+      const dir = (cat.library_dir ?? '').trim();
+      if (!cat.enabled || !dir || seen.has(dir)) continue;
+      seen.add(dir);
+      out.push({ label: cat.name || cat.id, dir });
+    }
+    for (const extra of config.strm?.extra_sync_dirs ?? []) {
+      const dir = (extra.cloud_dir ?? '').trim();
+      if (!extra.enabled || !dir || seen.has(dir)) continue;
+      seen.add(dir);
+      out.push({ label: extra.name || dir, dir });
+    }
+    return out;
+  }, [config]);
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
@@ -333,7 +365,7 @@ export function StrmSyncTab({ onNavigate, status, liveProgress, onCancelRun }: S
                 '尚无记录'
               ),
               foot: lastSync
-                ? `来源 ${lastSync.source === 'storage' ? '扫描云盘' : '媒体库索引'} · 耗时 ${lastSync.duration_ms} ms`
+                ? `来源 ${lastSync.source === 'storage' ? '云端扫描' : '本地索引'} · 耗时 ${lastSync.duration_ms} ms`
                 : '可执行首次试运行预览或正式同步',
             },
             {
@@ -372,7 +404,14 @@ export function StrmSyncTab({ onNavigate, status, liveProgress, onCancelRun }: S
           <Block>
             <div className="field-grid">
               <div className="field-span-2">
-                <Field label="同步数据源">
+                <Field
+                  label="同步模式"
+                  hint={
+                    source === 'storage'
+                      ? '遍历云盘目录核对差异（可发现外部放入云盘的新影片）；建议在下方选择指定目录，避免全盘扫描。'
+                      : '直接读取本地媒体库索引一键生成/补齐 .strm，不发起任何云盘 API 请求，秒级完成且零风控。'
+                  }
+                >
                   <Segmented<'index' | 'storage'>
                     ariaLabel="STRM 同步数据源"
                     value={source}
@@ -384,18 +423,84 @@ export function StrmSyncTab({ onNavigate, status, liveProgress, onCancelRun }: S
 
               <div className="field-span-2">
                 <Field
-                  label="限定云盘目录（target_dir，可选）"
+                  label={
+                    source === 'storage'
+                      ? '指定云端扫描目录（target_dir，可选）'
+                      : '限定云盘目录前缀（target_dir，可选）'
+                  }
                   htmlFor="strm-sync-target-dir"
-                  hint="留空则同步全部已启用分类目录与额外同步目录；填写后仅同步该目录前缀下的影片。"
+                  hint={
+                    source === 'storage'
+                      ? '留空将扫描全部已启用分类目录与额外同步目录；点击「选择目录」或快捷按钮后，仅扫描所选目录。'
+                      : '留空则同步全部本地索引记录；选择或填写目录后，仅同步该目录前缀下的已索引影片（0 云端请求）。'
+                  }
                 >
-                  <TextInput
-                    id="strm-sync-target-dir"
-                    mono
-                    value={targetDir}
-                    disabled={isSyncActive}
-                    onChange={(e) => setTargetDir(e.target.value)}
-                    placeholder="/媒体库/日区"
-                  />
+                  <Stack gap="2">
+                    <InlineRow gap="2" wrap>
+                      <TextInput
+                        id="strm-sync-target-dir"
+                        mono
+                        style={{ flex: 1, minWidth: 220 }}
+                        value={targetDir}
+                        disabled={isSyncActive}
+                        onChange={(e) => setTargetDir(e.target.value)}
+                        placeholder="留空同步全部目录，例如 /115/日区"
+                      />
+                      <Button
+                        size="sm"
+                        type="button"
+                        disabled={isSyncActive}
+                        data-testid="strm-sync-pick-dir-btn"
+                        onClick={() => setDirPickerOpen(true)}
+                      >
+                        <FolderOpen size={14} aria-hidden="true" />
+                        选择目录
+                      </Button>
+                      {targetDir.trim() ? (
+                        <Button
+                          size="sm"
+                          type="button"
+                          variant="ghost"
+                          disabled={isSyncActive}
+                          onClick={() => setTargetDir('')}
+                        >
+                          <X size={14} aria-hidden="true" />
+                          清空
+                        </Button>
+                      ) : null}
+                    </InlineRow>
+                    {quickTargetDirs.length > 0 ? (
+                      <InlineRow gap="1" wrap>
+                        <span className="t-meta">快捷选择：</span>
+                        <Button
+                          size="xs"
+                          type="button"
+                          disabled={isSyncActive}
+                          variant={targetDir.trim() === '' ? 'secondary' : 'ghost'}
+                          onClick={() => setTargetDir('')}
+                        >
+                          全部目录
+                        </Button>
+                        {quickTargetDirs.map((item) => (
+                          <Button
+                            key={item.dir}
+                            size="xs"
+                            type="button"
+                            disabled={isSyncActive}
+                            variant={
+                              targetDir.trim() === item.dir
+                                ? 'secondary'
+                                : 'ghost'
+                            }
+                            title={item.dir}
+                            onClick={() => setTargetDir(item.dir)}
+                          >
+                            {item.label}
+                          </Button>
+                        ))}
+                      </InlineRow>
+                    ) : null}
+                  </Stack>
                 </Field>
               </div>
             </div>
@@ -613,11 +718,23 @@ export function StrmSyncTab({ onNavigate, status, liveProgress, onCancelRun }: S
         busyLabel="正在启动…"
         busy={starting}
         description="本次同步将在后台执行，并在结束后清理本地输出目录中已无对应云端视频的失效 .strm 文件及空目录（仅删除本地 .strm 与空目录，绝不会触碰网盘原件）。"
-        detail={`数据源：${source === 'storage' ? '扫描云盘增量同步' : '媒体库索引'}${targetDir.trim() ? ` · 限定目录：${targetDir.trim()}` : ''}`}
+        detail={`同步模式：${source === 'storage' ? '云端扫描模式' : '本地索引模式'}${targetDir.trim() ? ` · 指定目录：${targetDir.trim()}` : ' · 全部目录'}`}
         onCancel={() => {
           if (!starting) setConfirmCleanOpen(false);
         }}
         onConfirm={() => void executeSync(false)}
+      />
+
+      <DirPickerDialog
+        open={dirPickerOpen}
+        title="选择 STRM 云端同步目录"
+        initialRef={targetDir.trim()}
+        backend={config?.backend || 'cd2'}
+        onClose={() => setDirPickerOpen(false)}
+        onSelect={(picked) => {
+          setTargetDir(picked.trim());
+          setDirPickerOpen(false);
+        }}
       />
     </div>
   );
