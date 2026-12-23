@@ -206,6 +206,16 @@ func TestHTTPErrorLogMiddleware(t *testing.T) {
 	reqStrm := httptest.NewRequest(http.MethodGet, "/strm/play/115/ref/movie.mp4?sig=abc", nil)
 	mw.ServeHTTP(recStrm, reqStrm)
 
+	// Upstream 502/504 from image proxy endpoints must NOT spam ERROR api logs.
+	mw502 := env.srv.httpErrorLogMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	for _, imgPath := range []string{"/api/scraper/image?url=https://example.com/a.jpg", "/api/tpdb/image?url=https://example.com/b.jpg", "/api/emby/image?id=1"} {
+		recImg := httptest.NewRecorder()
+		reqImg := httptest.NewRequest(http.MethodGet, imgPath, nil)
+		mw502.ServeHTTP(recImg, reqImg)
+	}
+
 	apiLogs, err = env.db.QueryLogsByFilter(context.Background(), db.LogFilter{Module: "api", Limit: 50})
 	if err != nil {
 		t.Fatalf("QueryLogsByFilter(api) after 500: %v", err)

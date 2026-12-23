@@ -135,11 +135,12 @@ type Server struct {
 	appearanceMu    sync.Mutex
 
 	scraperImgMu      sync.Mutex
-	scraperImgEpoch   uint64
-	scraperImgCache   map[string]*list.Element
-	scraperImgLRU     *list.List
-	scraperImgBytes   int64
-	scraperImgFlights map[string]*scraperImgFlight
+	scraperImgEpoch    uint64
+	scraperImgCache    map[string]*list.Element
+	scraperImgLRU      *list.List
+	scraperImgBytes    int64
+	scraperImgNegCache map[string]scraperImgNegEntry
+	scraperImgFlights  map[string]*scraperImgFlight
 
 	diagMu         sync.Mutex
 	diagCache      *diagnosticsCacheEntry
@@ -597,6 +598,10 @@ func (w *statusCaptureWriter) Unwrap() http.ResponseWriter {
 
 var httpLogLineReplacer = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", "\t", " ")
 
+func isImageProxyPath(p string) bool {
+	return p == "/api/scraper/image" || p == "/api/tpdb/image" || p == "/api/emby/image"
+}
+
 func (s *Server) httpErrorLogMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/strm/play/") {
@@ -610,6 +615,11 @@ func (s *Server) httpErrorLogMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(sw, r)
 		if sw.status >= http.StatusInternalServerError {
+			// 外站图床预览代理的 502/504 属于上游资源不可用（前端已自动回退占位或本地缓存），
+			// 不按严重 ERROR 写入运行日志，避免污染整理进度面板。
+			if isImageProxyPath(r.URL.Path) && (sw.status == http.StatusBadGateway || sw.status == http.StatusGatewayTimeout) {
+				return
+			}
 			safePath := httpLogLineReplacer.Replace(r.URL.Path)
 			s.logf(
 				"ERROR",

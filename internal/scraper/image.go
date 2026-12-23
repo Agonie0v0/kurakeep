@@ -236,6 +236,31 @@ func (e *Engine) imageClient() *http.Client {
 	}
 }
 
+func scraperRefererForURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	switch {
+	case strings.Contains(host, "javbus"):
+		return "https://www.javbus.com/"
+	case strings.Contains(host, "jdbstatic"), strings.Contains(host, "javdb"):
+		return "https://javdb.com/"
+	case strings.Contains(host, "dmm.co.jp"), strings.Contains(host, "dmm.com"):
+		return "https://www.dmm.co.jp/"
+	case strings.Contains(host, "mgstage"):
+		return "https://www.mgstage.com/"
+	case strings.Contains(host, "avbase"):
+		return "https://www.avbase.net/"
+	case strings.Contains(host, "fc2.com"):
+		return "https://adult.contents.fc2.com/"
+	case u.Scheme != "" && u.Host != "":
+		return u.Scheme + "://" + u.Host + "/"
+	default:
+		return ""
+	}
+}
+
 // FetchImage downloads an image with SSRF protection: only http(s); loopback, private and
 // link-local targets are rejected both literally and after DNS resolution (rebinding-safe dial),
 // redirects are re-validated, the body is size capped and must be an image.
@@ -253,7 +278,10 @@ func (e *Engine) FetchImage(ctx context.Context, rawURL string) ([]byte, string,
 		ua = providers.DefaultUserAgent
 	}
 	req.Header.Set("User-Agent", ua)
-	req.Header.Set("Accept", "image/*,*/*;q=0.5")
+	req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+	if ref := scraperRefererForURL(u); ref != "" {
+		req.Header.Set("Referer", ref)
+	}
 	resp, err := e.imageClient().Do(req)
 	if err != nil {
 		proxyForRedact := e.cfg.ProxyURL

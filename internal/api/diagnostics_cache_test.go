@@ -467,21 +467,42 @@ func TestScraperImageCacheCoalescingAndTimeoutIsolation(t *testing.T) {
 		t.Fatalf("expected 1 upstream hit for coalesced requests, got %d", coalesceHits)
 	}
 
-	// 3. Healthy image succeeds even if another URL failed/not-found
-	resp, _ := env.doJSON(t, http.MethodGet, "/api/scraper/image?url="+strings.ReplaceAll(imgSrv.URL+"/v1/images/thumb/FANZA/missing", " ", ""), nil)
+	// 3. Healthy image succeeds even if another URL failed/not-found, and failed URL is negative-cached.
+	missingURL := "/api/scraper/image?url=" + strings.ReplaceAll(imgSrv.URL+"/v1/images/thumb/FANZA/missing", " ", "")
+	resp, _ := env.doJSON(t, http.MethodGet, missingURL, nil)
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("missing image status = %d, want 502", resp.StatusCode)
+	}
+	resp, _ = env.doJSON(t, http.MethodGet, missingURL, nil)
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("negative-cached missing image status = %d, want 502", resp.StatusCode)
+	}
+	mu.Lock()
+	missingHits := hits["/v1/images/thumb/FANZA/missing"]
+	mu.Unlock()
+	if missingHits != 1 {
+		t.Fatalf("expected failed image to be negative-cached (hits=%d, want 1)", missingHits)
 	}
 	resp, body := env.doJSON(t, http.MethodGet, "/api/scraper/image?kind=thumb&provider=FANZA&id=healthy", nil)
 	if resp.StatusCode != http.StatusOK || len(body) != 4 {
 		t.Fatalf("healthy image failed: status=%d len=%d", resp.StatusCode, len(body))
 	}
 
-	// 4. Scraper config update clears image cache
+	// 4. Scraper config update clears both positive and negative image caches
 	if resp, _ := env.doJSON(t, http.MethodPut, "/api/config", map[string]any{
 		"scraper": map[string]any{"timeout_sec": 30},
 	}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT /api/config scraper status = %d", resp.StatusCode)
+	}
+	resp, _ = env.doJSON(t, http.MethodGet, missingURL, nil)
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("re-fetch missing after cache invalidation status = %d, want 502", resp.StatusCode)
+	}
+	mu.Lock()
+	missingHitsAfter := hits["/v1/images/thumb/FANZA/missing"]
+	mu.Unlock()
+	if missingHitsAfter != 2 {
+		t.Fatalf("expected negative cache cleared on Scraper config update (hits=%d, want 2)", missingHitsAfter)
 	}
 	resp, _ = env.doJSON(t, http.MethodGet, "/api/scraper/image?kind=thumb&provider=FANZA&id=fast", nil)
 	if resp.StatusCode != http.StatusOK {

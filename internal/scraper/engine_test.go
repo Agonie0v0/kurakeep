@@ -510,6 +510,38 @@ func TestFetchImageSSRFProtection(t *testing.T) {
 	if _, _, err := open.FetchImage(ctx, srv.URL+"/404"); err == nil {
 		t.Fatal("404 must error")
 	}
+
+	// Verify Referer and modern Accept headers are sent on image fetch.
+	var gotReferer, gotAccept string
+	hdrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotReferer = r.Header.Get("Referer")
+		gotAccept = r.Header.Get("Accept")
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
+	}))
+	defer hdrSrv.Close()
+	if _, _, err := open.FetchImage(ctx, hdrSrv.URL+"/cover.jpg"); err != nil {
+		t.Fatalf("FetchImage header check: %v", err)
+	}
+	if gotReferer != hdrSrv.URL+"/" {
+		t.Fatalf("FetchImage Referer = %q, want %q", gotReferer, hdrSrv.URL+"/")
+	}
+	if !strings.Contains(gotAccept, "image/webp") {
+		t.Fatalf("FetchImage Accept = %q, want modern image accept header", gotAccept)
+	}
+	for raw, wantRef := range map[string]string{
+		"https://www.javbus.com/pics/cover/abc.jpg":    "https://www.javbus.com/",
+		"https://c0.jdbstatic.com/covers/ab/abc.jpg":   "https://javdb.com/",
+		"https://pics.dmm.co.jp/digital/video/a/a.jpg": "https://www.dmm.co.jp/",
+		"https://image.mgstage.com/images/a.jpg":       "https://www.mgstage.com/",
+		"https://www.avbase.net/img/a.jpg":             "https://www.avbase.net/",
+		"https://contents-thumbnail2.fc2.com/a.jpg":    "https://adult.contents.fc2.com/",
+	} {
+		u, _ := url.Parse(raw)
+		if got := scraperRefererForURL(u); got != wantRef {
+			t.Fatalf("scraperRefererForURL(%q) = %q, want %q", raw, got, wantRef)
+		}
+	}
 }
 
 func TestInjectedProviderNamesAndRegistry(t *testing.T) {

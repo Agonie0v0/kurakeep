@@ -36,12 +36,19 @@ const (
 	scraperImgCacheMaxItems   = 128
 	scraperImgCacheMaxBytes   = 32 << 20
 	scraperImgCacheMaxItemCap = 8 << 20
+	scraperImgNegCacheTTL     = 5 * time.Minute
+	scraperImgNegCacheMax     = 256
 )
 
 type scraperImgCacheEntry struct {
 	key         string
 	data        []byte
 	contentType string
+}
+
+type scraperImgNegEntry struct {
+	err       error
+	expiresAt time.Time
 }
 
 type scraperImgFlight struct {
@@ -57,7 +64,50 @@ func (s *Server) invalidateScraperImageCache() {
 	s.scraperImgCache = nil
 	s.scraperImgLRU = nil
 	s.scraperImgBytes = 0
+	s.scraperImgNegCache = nil
 	s.scraperImgMu.Unlock()
+}
+
+func (s *Server) lookupScraperImageNegCacheLocked(key string) (error, bool) {
+	if s.scraperImgNegCache == nil {
+		return nil, false
+	}
+	ent, ok := s.scraperImgNegCache[key]
+	if !ok {
+		return nil, false
+	}
+	if time.Now().After(ent.expiresAt) {
+		delete(s.scraperImgNegCache, key)
+		return nil, false
+	}
+	return ent.err, true
+}
+
+func (s *Server) storeScraperImageNegCacheLocked(key string, err error) {
+	if err == nil {
+		return
+	}
+	now := time.Now()
+	if s.scraperImgNegCache == nil {
+		s.scraperImgNegCache = make(map[string]scraperImgNegEntry)
+	}
+	if len(s.scraperImgNegCache) >= scraperImgNegCacheMax {
+		for k, v := range s.scraperImgNegCache {
+			if now.After(v.expiresAt) {
+				delete(s.scraperImgNegCache, k)
+			}
+		}
+		if len(s.scraperImgNegCache) >= scraperImgNegCacheMax {
+			for k := range s.scraperImgNegCache {
+				delete(s.scraperImgNegCache, k)
+				break
+			}
+		}
+	}
+	s.scraperImgNegCache[key] = scraperImgNegEntry{
+		err:       err,
+		expiresAt: now.Add(scraperImgNegCacheTTL),
+	}
 }
 
 func (s *Server) lookupScraperImageCacheLocked(key string) ([]byte, string, bool) {
@@ -794,6 +844,15 @@ func (s *Server) handleScraperImage(w http.ResponseWriter, r *http.Request) {
 		writeScraperImageOK(w, data, ct)
 		return
 	}
+	if negErr, hit := s.lookupScraperImageNegCacheLocked(cacheKey); hit {
+		s.scraperImgMu.Unlock()
+		status := http.StatusBadGateway
+		if isImageClientRejectErr(negErr) {
+			status = http.StatusBadRequest
+		}
+		writeError(w, status, negErr.Error())
+		return
+	}
 	if flight, ok := s.scraperImgFlights[cacheKey]; ok {
 		s.scraperImgMu.Unlock()
 		select {
@@ -864,8 +923,13 @@ func (s *Server) handleScraperImage(w http.ResponseWriter, r *http.Request) {
 		if cur, ok := s.scraperImgFlights[cacheKey]; ok && cur == flight {
 			delete(s.scraperImgFlights, cacheKey)
 		}
-		if fetchErr == nil && s.scraperImgEpoch == startEpoch {
-			s.storeScraperImageCacheLocked(cacheKey, data, ct)
+		if s.scraperImgEpoch == startEpoch {
+			if fetchErr == nil {
+				delete(s.scraperImgNegCache, cacheKey)
+				s.storeScraperImageCacheLocked(cacheKey, data, ct)
+			} else if !errors.Is(fetchErr, context.Canceled) {
+				s.storeScraperImageNegCacheLocked(cacheKey, fetchErr)
+			}
 		}
 		flight.data = data
 		flight.contentType = ct

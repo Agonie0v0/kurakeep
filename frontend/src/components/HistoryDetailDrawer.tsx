@@ -72,13 +72,31 @@ export interface HistoryDetailDrawerProps {
   onSelectActor?: (actor: string) => void;
 }
 
-/** 按优先级给出封面候选地址：刮削源走统一图片代理，本地/截帧走封面缓存，同步项兜底 Emby 代理。 */
+/** 按优先级给出封面候选地址：已入库条目优先读本地缓存封面与 Emby 本地代理，缺省时再回退外站刮削图片代理。 */
 export function coverSources(
   item: HistoryItem,
   variant: 'poster' | 'backdrop',
   bust?: number,
 ): string[] {
   const out: string[] = [];
+  const localCoverUrl = item.cover_file
+    ? buildCnCoverUrl(item.id, bust ? `${item.cover_file}-${bust}` : item.cover_file)
+    : '';
+  const embyUrl = item.emby_item_id
+    ? buildEmbyImageUrl(
+        item.emby_item_id,
+        variant === 'poster' ? 'Primary' : 'Backdrop',
+      )
+    : '';
+
+  if (variant === 'poster') {
+    if (localCoverUrl) out.push(localCoverUrl);
+    if (embyUrl) out.push(embyUrl);
+  } else {
+    if (embyUrl) out.push(embyUrl);
+    if (localCoverUrl) out.push(localCoverUrl);
+  }
+
   const provider = (item.jav_provider || '').trim().toLowerCase();
   if (provider === 'tpdb') {
     const tpdbUrl = resolveScrapeImageUrl({
@@ -106,16 +124,6 @@ export function coverSources(
       kind: variant === 'poster' ? 'primary' : 'backdrop',
     });
     if (resolved) out.push(resolved);
-  }
-  if (item.cover_file) {
-    out.push(buildCnCoverUrl(item.id, bust ? `${item.cover_file}-${bust}` : item.cover_file));
-  }
-  if (item.emby_item_id) {
-    const embyUrl = buildEmbyImageUrl(
-      item.emby_item_id,
-      variant === 'poster' ? 'Primary' : 'Backdrop',
-    );
-    if (embyUrl) out.push(embyUrl);
   }
   return Array.from(new Set(out.filter(Boolean)));
 }
