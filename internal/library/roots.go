@@ -414,6 +414,9 @@ func (m *recycleMatcher) isExcludedDir(dirPath, dirID string) bool {
 		if cand == "" {
 			continue
 		}
+		if storage.HasVirtualSearchPathSegment(cand) {
+			return true
+		}
 		s := strings.ReplaceAll(strings.TrimSpace(cand), `\`, "/")
 		for _, seg := range strings.Split(s, "/") {
 			ls := strings.ToLower(strings.TrimSpace(seg))
@@ -435,6 +438,9 @@ func (m *recycleMatcher) isExcludedFile(filePath, fileID string) bool {
 	for _, cand := range []string{filePath, fileID} {
 		if cand == "" {
 			continue
+		}
+		if storage.HasVirtualSearchPathSegment(cand) {
+			return true
 		}
 		if m.hasExcludedSegment(cand) {
 			return true

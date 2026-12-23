@@ -1117,3 +1117,57 @@ func TestSyncFromStorageEmitsSubdirScanProgress(t *testing.T) {
 		t.Fatalf("expected scan progress for /media/OnlyFans/玩偶/私信, got: %+v", scanEvents)
 	}
 }
+
+func TestSyncFromStorageSkipsVirtualSearchDirAndCleansOrphans(t *testing.T) {
+	ctx := context.Background()
+	outRoot := filepath.Join(t.TempDir(), "strm")
+	cfg := testStrmBaseConfig(outRoot)
+	cfg.Strm.LayoutMode = config.StrmLayoutPreserveCategory
+	cfg.Strm.CleanOrphans = true
+
+	mc := newMockCloudStorage(config.BackendCD2)
+	mc.dirs["/library/jav"] = []mockEntry{
+		{entry: storage.Entry{ID: "/library/jav/葵つかさ", Name: "葵つかさ", IsDir: true}},
+		{entry: storage.Entry{ID: "/library/jav/[Search]352", Name: "[Search]352", IsDir: true}},
+	}
+	mc.dirs["/library/jav/葵つかさ"] = []mockEntry{
+		{entry: storage.Entry{ID: "/library/jav/葵つかさ/SSIS-352", Name: "SSIS-352", IsDir: true}},
+	}
+	mc.dirs["/library/jav/葵つかさ/SSIS-352"] = []mockEntry{
+		{entry: storage.Entry{ID: "/library/jav/葵つかさ/SSIS-352/SSIS-352.mp4", Name: "SSIS-352.mp4", Size: 200 << 20, Mtime: 1700000000}},
+	}
+	mc.dirs["/library/jav/[Search]352"] = []mockEntry{
+		{entry: storage.Entry{ID: "/library/jav/[Search]352/SSIS-352", Name: "SSIS-352", IsDir: true}},
+	}
+	mc.dirs["/library/jav/[Search]352/SSIS-352"] = []mockEntry{
+		{entry: storage.Entry{ID: "/library/jav/[Search]352/SSIS-352/SSIS-352.mp4", Name: "SSIS-352.mp4", Size: 200 << 20, Mtime: 1700000000}},
+	}
+	mc.dirs["/library/国产精选"] = nil
+
+	// Pre-create a previously generated fake STRM inside [Search]352 to verify CleanOrphans removes it.
+	fakeSearchDir := filepath.Join(outRoot, "jav", "[Search]352", "SSIS-352")
+	if err := os.MkdirAll(fakeSearchDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeSearchStrm := filepath.Join(fakeSearchDir, "SSIS-352.strm")
+	if err := os.WriteFile(fakeSearchStrm, []byte("http://example/fake"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService()
+	clean := true
+	res, err := svc.SyncFromStorage(ctx, cfg, mc, nil, SyncStorageOptions{CategoryID: "jav", CleanOrphans: &clean}, false)
+	if err != nil {
+		t.Fatalf("SyncFromStorage failed: %v", err)
+	}
+	if res.Stats.TotalVideos != 1 || res.Stats.Created != 1 || res.Stats.OrphansRemoved != 1 {
+		t.Fatalf("expected 1 real video created and 1 fake [Search] orphan removed, got %+v", res.Stats)
+	}
+	realStrm := filepath.Join(outRoot, "jav", "葵つかさ", "SSIS-352", "SSIS-352.strm")
+	if _, err := os.Stat(realStrm); err != nil {
+		t.Fatalf("expected real STRM %s to exist: %v", realStrm, err)
+	}
+	if _, err := os.Stat(filepath.Join(outRoot, "jav", "[Search]352")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected fake [Search]352 directory to be removed, stat err=%v", err)
+	}
+}

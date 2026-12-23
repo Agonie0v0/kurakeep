@@ -167,7 +167,7 @@ func (c *Cd2Client) ListSubFiles(ctx context.Context, dirPath string, forceRefre
 	if err := stream.CloseSend(); err != nil {
 		return nil, wrapCloudOpError("CD2 CloseSend 失败: "+cleaned, err)
 	}
-	return recvCD2SubFiles(stream, cleaned)
+	return recvCD2SubFiles(stream, cleaned, true)
 }
 
 // FindFileInfo fetches full CloudDriveFile metadata and capabilities for fullPath via FindFileByPath.
@@ -230,7 +230,7 @@ func (c *Cd2Client) SearchFiles(ctx context.Context, dirPath, query string, forc
 	if err := stream.CloseSend(); err != nil {
 		return nil, wrapStopRun("CD2 CloseSend 失败", err)
 	}
-	return recvCD2SubFiles(stream, cleaned)
+	return recvCD2SubFiles(stream, cleaned, false)
 }
 
 // MoveFiles batch-moves paths to destPath on CloudDrive2 with conflict policy and cross-cloud option.
@@ -560,7 +560,7 @@ func readChunkFull(r io.Reader, buf []byte) (int, error) {
 	return n, err
 }
 
-func recvCD2SubFiles(stream grpc.ClientStream, fallbackDir string) ([]CloudFileInfo, error) {
+func recvCD2SubFiles(stream grpc.ClientStream, fallbackDir string, filterSearchResult bool) ([]CloudFileInfo, error) {
 	var out []CloudFileInfo
 	for {
 		var reply subFilesReply
@@ -572,7 +572,26 @@ func recvCD2SubFiles(stream grpc.ClientStream, fallbackDir string) ([]CloudFileI
 			return nil, wrapCloudOpError("CD2 接收文件列表流失败: "+fallbackDir, err)
 		}
 		for _, f := range reply.SubFiles {
-			out = append(out, cd2FileToCloudFileInfo(f, fallbackDir))
+			if filterSearchResult {
+				if isCD2VirtualSearchFile(f) {
+					continue
+				}
+			} else if f.IsDirectory && IsVirtualSearchDirName(f.Name) {
+				continue
+			}
+			info := cd2FileToCloudFileInfo(f, fallbackDir)
+			if !filterSearchResult && HasVirtualSearchPathSegment(info.FullPath) {
+				orig := ""
+				if info.Detail != nil {
+					orig = strings.TrimSpace(info.Detail.OriginalPath)
+				}
+				if orig != "" && !HasVirtualSearchPathSegment(orig) {
+					cleanedOrig := cleanCD2Path(orig)
+					info.FullPath = cleanedOrig
+					info.ID = cleanedOrig
+				}
+			}
+			out = append(out, info)
 		}
 	}
 	return out, nil

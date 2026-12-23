@@ -566,7 +566,13 @@ func (s *Service) SyncFromStorage(
 					continue
 				}
 				if child.IsDir {
+					if storage.IsVirtualSearchDirName(child.Name) || storage.HasVirtualSearchPathSegment(child.ID) {
+						continue
+					}
 					subdirs = append(subdirs, child)
+					continue
+				}
+				if storage.HasVirtualSearchPathSegment(child.ID) {
 					continue
 				}
 				if cleaner.IsVideo(child.Name) {

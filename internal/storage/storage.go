@@ -569,6 +569,28 @@ func CollectResourceExcludingWithParents(ctx context.Context, c Client, entry En
 	return files, parents, err
 }
 
+// IsVirtualSearchDirName reports whether a directory name is a CloudDrive2 virtual search folder
+// such as "[Search]352". CloudDrive2 injects these virtual folders into parent directory listings
+// after GetSearchResults calls, and KuraKeep must never treat them as real media directories.
+func IsVirtualSearchDirName(name string) bool {
+	s := strings.ToLower(strings.TrimSpace(name))
+	return strings.HasPrefix(s, "[search]")
+}
+
+// HasVirtualSearchPathSegment reports whether any path segment in rawPath is a virtual search folder.
+func HasVirtualSearchPathSegment(rawPath string) bool {
+	s := strings.ReplaceAll(strings.TrimSpace(rawPath), `\`, "/")
+	if s == "" {
+		return false
+	}
+	for _, seg := range strings.Split(s, "/") {
+		if IsVirtualSearchDirName(seg) {
+			return true
+		}
+	}
+	return false
+}
+
 // CollectResourceExcludingWithMeta behaves like CollectResourceExcludingWithParents and also returns
 // a map from each collected file ID to its slash-separated relative subdirectory path under entry
 // (empty/absent for files directly inside entry).
@@ -611,7 +633,7 @@ func CollectResourceExcludingWithMeta(ctx context.Context, c Client, entry Entry
 		_, skip := normExcluded[norm]
 		return skip
 	}
-	if isExcluded(entry.ID) {
+	if isExcluded(entry.ID) || (entry.IsDir && (IsVirtualSearchDirName(entry.Name) || HasVirtualSearchPathSegment(entry.ID))) {
 		return nil, nil, nil, nil
 	}
 
@@ -632,7 +654,7 @@ func CollectResourceExcludingWithMeta(ctx context.Context, c Client, entry Entry
 		}
 		for _, child := range children {
 			if child.IsDir {
-				if isExcluded(child.ID) {
+				if isExcluded(child.ID) || IsVirtualSearchDirName(child.Name) || HasVirtualSearchPathSegment(child.ID) {
 					continue
 				}
 				childSeg := strings.Trim(strings.ReplaceAll(strings.TrimSpace(child.Name), `\`, "/"), "/")

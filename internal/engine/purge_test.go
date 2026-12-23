@@ -1343,4 +1343,13 @@ func TestPurgeAndEmbyDeleteSecurityAuditRegressions(t *testing.T) {
 	if !foundSub021 {
 		t.Fatalf("sibling 02.1.srt MUST remain in DB media_files")
 	}
+
+	// 5. CD2 virtual search folders ([Search]*) MUST be rejected by Emby delete webhook.
+	stSearch := eng.HandleEmbyDeletedWebhook(ctx, cfg, &emby.WebhookEvent{
+		Event: "library.deleted",
+		Item:  &emby.WebhookItem{ID: "search352", Type: "Movie", Path: "/media/strm/国产/[Search]352/SSIS-352/SSIS-352.strm"},
+	})
+	if stSearch.Queued || stSearch.SkippedReason != "virtual_search_path" {
+		t.Fatalf("virtual search path MUST be rejected as virtual_search_path, got %+v", stSearch)
+	}
 }

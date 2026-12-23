@@ -14,6 +14,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -1612,5 +1614,98 @@ func TestCD2MultiMountDeleteErrorPreservationAndClearContinue(t *testing.T) {
 	mu.Unlock()
 	if len(gotCleared) != 2 || gotCleared[0] != "/pikpak" || gotCleared[1] != "/115" {
 		t.Fatalf("expected ClearOfflineFiles to continue past /local Unimplemented to [/pikpak /115], got %v", gotCleared)
+	}
+}
+
+func TestCD2FiltersVirtualSearchFoldersAndNormalizesSearchHits(t *testing.T) {
+	ctx := context.Background()
+	srv := &mockCD2FullServer{
+		subFiles: map[string][]cd2File{
+			"/115/日区": {
+				{ID: "/115/日区/葵つかさ", Name: "葵つかさ", FullPathName: "/115/日区/葵つかさ", IsDirectory: true, IsCloudDirectory: true},
+				{ID: "/115/日区/[Search]352", Name: "[Search]352", FullPathName: "/115/日区/[Search]352", IsDirectory: true, IsSearchResult: true},
+				{ID: "/115/日区/[search]abc", Name: "[search]abc", FullPathName: "/115/日区/[search]abc", IsDirectory: true},
+			},
+			"/115/日区/葵つかさ": {
+				{ID: "/115/日区/葵つかさ/SSIS-352.mp4", Name: "SSIS-352.mp4", FullPathName: "/115/日区/葵つかさ/SSIS-352.mp4", Size: 2048},
+			},
+		},
+		searchResults: []cd2File{
+			{
+				ID:             "/115/日区/[Search]352",
+				Name:           "[Search]352",
+				FullPathName:   "/115/日区/[Search]352",
+				IsDirectory:    true,
+				IsSearchResult: true,
+			},
+			{
+				ID:             "/115/日区/[Search]352/SSIS-352.mp4",
+				Name:           "SSIS-352.mp4",
+				FullPathName:   "/115/日区/[Search]352/SSIS-352.mp4",
+				OriginalPath:   "/115/日区/葵つかさ/SSIS-352.mp4",
+				Size:           2048,
+				IsSearchResult: true,
+			},
+		},
+	}
+	addr := startMockCD2FullServer(t, srv)
+	client, err := NewCd2Client(addr, "tok")
+	if err != nil {
+		t.Fatalf("NewCd2Client: %v", err)
+	}
+	defer client.Close()
+
+	// 1. ListDir must filter out IsSearchResult and [Search]* virtual folders.
+	entries, err := client.ListDir(ctx, "/115/日区")
+	if err != nil {
+		t.Fatalf("ListDir error = %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name != "葵つかさ" {
+		t.Fatalf("ListDir should only return real folder 葵つかさ, got %+v", entries)
+	}
+
+	// 2. ListSubFiles must also filter out IsSearchResult and [Search]* virtual folders.
+	subInfos, err := client.ListSubFiles(ctx, "/115/日区", false)
+	if err != nil {
+		t.Fatalf("ListSubFiles error = %v", err)
+	}
+	if len(subInfos) != 1 || subInfos[0].Name != "葵つかさ" {
+		t.Fatalf("ListSubFiles should only return real folder 葵つかさ, got %+v", subInfos)
+	}
+
+	// 3. SearchFiles must preserve real search hits even if IsSearchResult=true, skip [Search]* container dirs,
+	// and normalize virtual FullPathName to clean OriginalPath.
+	hits, err := client.SearchFiles(ctx, "/115/日区", "352", false, true)
+	if err != nil {
+		t.Fatalf("SearchFiles error = %v", err)
+	}
+	if len(hits) != 1 || hits[0].Name != "SSIS-352.mp4" || hits[0].FullPath != "/115/日区/葵つかさ/SSIS-352.mp4" {
+		t.Fatalf("unexpected SearchFiles hits: %+v", hits)
+	}
+
+	// 4. CollectResourceExcluding on local backend must also skip [Search]* folders (e.g. CD2 FUSE mount).
+	localRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(localRoot, "葵つかさ"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(localRoot, "[Search]352"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localRoot, "葵つかさ", "real.mp4"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localRoot, "[Search]352", "ghost.mp4"), []byte("bad"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lc, err := NewLocalClient(localRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collected, err := CollectResourceExcluding(ctx, lc, Entry{ID: "/", Name: "root", IsDir: true}, 4, nil)
+	if err != nil {
+		t.Fatalf("CollectResourceExcluding error = %v", err)
+	}
+	if len(collected) != 1 || collected[0].Name != "real.mp4" {
+		t.Fatalf("expected CollectResourceExcluding to skip [Search]352, got %+v", collected)
 	}
 }

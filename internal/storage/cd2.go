@@ -187,12 +187,18 @@ func (c *Cd2Client) ListDir(ctx context.Context, dirID string) ([]Entry, error) 
 			return nil, wrapCloudOpError("CD2 接收 GetSubFiles 响应失败: "+dirPath, err)
 		}
 		for _, f := range reply.SubFiles {
+			if isCD2VirtualSearchFile(f) {
+				continue
+			}
 			entryID := f.FullPathName
 			if entryID == "" && f.Name != "" {
 				entryID = joinCD2Path(dirPath, f.Name)
 			}
 			if entryID == "" {
 				entryID = f.ID
+			}
+			if HasVirtualSearchPathSegment(entryID) {
+				continue
 			}
 			var mtime int64
 			if f.WriteTime != nil {
@@ -208,6 +214,16 @@ func (c *Cd2Client) ListDir(ctx context.Context, dirID string) ([]Entry, error) 
 		}
 	}
 	return entries, nil
+}
+
+func isCD2VirtualSearchFile(f cd2File) bool {
+	if f.IsSearchResult {
+		return true
+	}
+	if f.IsDirectory && IsVirtualSearchDirName(f.Name) {
+		return true
+	}
+	return HasVirtualSearchPathSegment(f.FullPathName)
 }
 
 // Mkdir creates a folder under parentID and returns its path ID.

@@ -590,6 +590,9 @@ func (p *dbStrmIndexProvider) ListIndexItems(ctx context.Context) ([]strm.IndexI
 			if catFilter != "" && !strings.EqualFold(catID, catFilter) {
 				continue
 			}
+			if storage.HasVirtualSearchPathSegment(item.TargetDir) {
+				continue
+			}
 			normTarget := normalizeDisplaySlash(item.TargetDir)
 			if normFilterDir != "" && normFilterDir != "/" {
 				if normTarget != normFilterDir && !strings.HasPrefix(normTarget, normFilterDir+"/") {

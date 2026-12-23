@@ -666,3 +666,16 @@ func TestMisplacedArtworkSafetyGuards(t *testing.T) {
 		}
 	})
 }
+
+func TestRecycleMatcherExcludesVirtualSearchDirs(t *testing.T) {
+	matcher := newRecycleMatcher(context.Background(), nil, config.DefaultConfig(), "/115open/kurakeep/media/日区")
+	if !matcher.isExcludedDir("/115open/kurakeep/media/日区/[Search]352", "/115open/kurakeep/media/日区/[Search]352") {
+		t.Fatalf("expected [Search]352 dir to be excluded by ScanRoot matcher")
+	}
+	if !matcher.isExcludedFile("/115open/kurakeep/media/日区/[Search]352/SSIS-352/SSIS-352.mp4", "") {
+		t.Fatalf("expected file inside [Search]352 to be excluded by ScanRoot matcher")
+	}
+	if matcher.isExcludedDir("/115open/kurakeep/media/日区/葵つかさ/SSIS-352", "") {
+		t.Fatalf("normal actress dir must NOT be excluded")
+	}
+}

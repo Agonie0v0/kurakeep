@@ -708,6 +708,10 @@ func (e *Engine) HandleEmbyDeletedWebhook(ctx context.Context, cfg config.AppCon
 		e.logf("WARN", "emby", 0, "Emby 删除事件包含非法路径穿越段，已拒绝删除: %s", embyPath)
 		return EmbyDeleteWebhookStatus{SkippedReason: "unmapped_path"}
 	}
+	if storage.HasVirtualSearchPathSegment(embyPath) {
+		e.logf("WARN", "emby", 0, "Emby 删除事件命中 CD2 虚拟搜索目录，已拒绝联动删除网盘: %s", embyPath)
+		return EmbyDeleteWebhookStatus{SkippedReason: "virtual_search_path"}
+	}
 
 	// 1. Self-delete echo suppression (Emby path).
 	if e.isSelfDeletedPath(embyPath) {
@@ -728,6 +732,11 @@ func (e *Engine) HandleEmbyDeletedWebhook(ctx context.Context, cfg config.AppCon
 		}
 		e.logf("WARN", "emby", 0, "Emby 删除事件路径未命中任何目录映射，已拒绝删除: %s", embyPath)
 		return EmbyDeleteWebhookStatus{SkippedReason: "unmapped_path"}
+	}
+
+	if storage.HasVirtualSearchPathSegment(cloudPath) {
+		e.logf("WARN", "emby", 0, "Emby 删除事件反向映射命中 CD2 虚拟搜索目录，已拒绝联动删除网盘: %s (emby=%s)", cloudPath, embyPath)
+		return EmbyDeleteWebhookStatus{SkippedReason: "virtual_search_path", TargetPath: cloudPath}
 	}
 
 	// 3. Self-delete echo suppression (reverse-mapped cloud path).
